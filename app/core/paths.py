@@ -63,6 +63,10 @@ READABLE_DB: dict[str, Path] = {
     "track_pool.db": DATA_DIR / "track_pool.db",
     "buy_signal.db": DATA_DIR / "buy_signal.db",
     "amv_minute.db": DATA_DIR / "amv_minute.db",
+    # 2026-11-21“消息”页新增：快讯事件库（`projects/news-events` 产出，S0/S1）。
+    # 只读：news 插件只 SELECT；抓取写库走采集侧自己的命令（core `/api/news/ingest` 起子进程），
+    # 面板永不对该库写一个字节。
+    "news.db": DATA_DIR / "news" / "news.db",
 }
 
 # 只读 panel JSON 白名单：由生产脚本写入，插件只能读，不能写。
@@ -138,7 +142,9 @@ READABLE_JSON: dict[str, Path] = {
     # 只读；运行时**不依赖 pypinyin**（构建期生成，见 tools/build_pinyin_index.py）。
     "pinyin_index": WS / "engine" / "state" / "pinyin_index.json",
     # HCL 高切低（行业口径）：夏天-activity/工具/hcl_calc.py 落盘，旧 8002 /api/hcl 同源
-    "hcl_latest": WS / "OH-Works" / "临时文件" / "hcl_latest.json",
+    # 2026-11-23 从 OH-Works/临时文件/ 迁到 data/：与 stock_names 同因——临时区受
+    # TTL 7 天清理且不在 git/冷备份覆盖范围，误删即断供面板 /hcl。
+    "hcl_latest": WS / "data" / "hcl_latest.json",
     # 市场温度 J0（2026-10-24 N3）：旧 8800 `/api/temperature_latest.json` 唯一源
     # `engine/server.py:93 TEMPERATURE_FILE`（夏天-activity/工具/temperature_data/，不在 data/panel）。
     "temperature_latest": SUMMER_TOOLS_DIR / "temperature_data" / "temperature_latest.json",
@@ -175,6 +181,10 @@ READABLE_TEXT_DIR: dict[str, Path] = {
     # 旧 8800 `/api/review.md` 的唯一事实源，文件名严格 `日复盘 YYYY-MM-DD.md`。
     # 复盘流程只落 MD，面板按需渲染，本目录只读、插件不写任何文件。
     "daily_review": WS / "夏天-activity" / "每日复盘",
+    # 事件台账（2026-11-21 新增，schema 正本 `OH-Works/任务书/2026-11-21_事件时间轴设计.md` §2）：
+    # 一个事件一个 JSON（`{事件id}.json`），节点是政策/产业/公司的台阶，跨度以月计。
+    # 数据由人录（夏天），页面只读不推；「事件」卡的唯一数据源。
+    "event_ledger": WS / "夏天-activity" / "事件台账",
 }
 
 
