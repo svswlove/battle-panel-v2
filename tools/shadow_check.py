@@ -1,17 +1,17 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""M4 切流前 shadow 双跑工具：同一逻辑请求同时打旧端与新 8810，按域比对。
+"""8810 基线结构比对器（2026-12-02 批 1 改造）。
 
-铁律：
-- 只发 HTTP GET。不连库、不写生产数据、不改旧端口。
-- 结果只落项目内 data/panel_v2/shadow/YYYYMMDD_HHMMSS.json。
+旧端 8800 / 8002 已退役，原有双跑 CLI 已废止；本工具默认改为读取批 0 冻结双基线
+（`docs/baseline/routes_openapi_20261202.json` 与 `shapes_20261202.json`），
+对运行中的 8810 做「路由集合 + HTTP 方法集合 + 顶层字段结构」硬校验（只发 GET，不写生产数据）。
+
+保留原有 `Case` / `CASES` / `compare_*` 比较器函数，供 `tools/test_shadow_comparators.py`
+与 `tools/capture_baseline.py` 复用。
 
 用法：
-    python tools/shadow_check.py --once
-    python tools/shadow_check.py --loop --interval 300
-    python tools/shadow_check.py --once --strict --domains sector,kline
-
-判定口径见 docs/shadow_plan.md。
+    python tools/shadow_check.py
+    python tools/shadow_check.py --base http://127.0.0.1:8810 --json-out <path>
 """
 
 from __future__ import annotations
@@ -24,21 +24,24 @@ import struct
 import sys
 import time
 import traceback
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 try:
-    import requests
-except ImportError:  # pragma: no cover
-    print("需要 requests：pip install requests", file=sys.stderr)
-    raise SystemExit(2)
+    import requests  # type: ignore[import-untyped]
+except ImportError:  # pragma: no cover - 批 0 基线比对纯 stdlib，不强依赖 requests
+    requests = None  # type: ignore[assignment]
 
 # ---------------------------------------------------------------- 常量
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "panel_v2" / "shadow"
+DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.json"
+DEFAULT_SHAPES_BASELINE = ROOT / "docs" / "baseline" / "shapes_20261202.json"
 
 OLD_8800 = os.environ.get("PANEL_SHADOW_OLD_8800", "http://127.0.0.1:8800")
 # 旧 sector 端点在 8002（板块工作台），不在 8800；8800 上这三个路径全部 404。
@@ -1047,7 +1050,9 @@ def _is_conn_refused(err: Any) -> bool:
     return any(m in s for m in marks)
 
 
-def fetch(session: requests.Session, base: str, path: str, params: dict | None) -> dict[str, Any]:
+def fetch(session: Any, base: str, path: str, params: dict | None) -> dict[str, Any]:
+    if requests is None:
+        raise RuntimeError("需要 requests：pip install requests")
     url = base.rstrip("/") + path
     t0 = time.perf_counter()
     last_err = None
@@ -1418,56 +1423,233 @@ def print_summary(payload: dict[str, Any], path: Path, tag: str = "") -> None:
     print(f"  -> {path}")
 
 
+# ---------------------------------------------------------------- 批 0 冻结基线比对器
+
+
+def _extract_openapi_methods(openapi_doc: dict[str, Any]) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    paths = openapi_doc.get("paths") or {}
+    if not isinstance(paths, dict):
+        return out
+    for path, ops in paths.items():
+        if not isinstance(ops, dict):
+            continue
+        for method in ops:
+            out.add((str(path), str(method).lower()))
+    return out
+
+
+def compare_openapi_routes(
+    base_openapi: dict[str, Any],
+    cur_openapi: dict[str, Any],
+) -> dict[str, Any]:
+    """比对 /openapi.json 的路由路径集合与 (path, method) 集合。"""
+    base_paths = set((base_openapi.get("paths") or {}).keys())
+    cur_paths = set((cur_openapi.get("paths") or {}).keys())
+    missing_paths = sorted(base_paths - cur_paths)
+    extra_paths = sorted(cur_paths - base_paths)
+
+    base_methods = _extract_openapi_methods(base_openapi)
+    cur_methods = _extract_openapi_methods(cur_openapi)
+    missing_methods = [list(x) for x in sorted(base_methods - cur_methods)]
+    extra_methods = [list(x) for x in sorted(cur_methods - base_methods)]
+
+    ok = not (missing_paths or extra_paths or missing_methods or extra_methods)
+    return {
+        "ok": ok,
+        "base_paths_count": len(base_paths),
+        "cur_paths_count": len(cur_paths),
+        "missing_paths": missing_paths,
+        "extra_paths": extra_paths,
+        "base_methods_count": len(base_methods),
+        "cur_methods_count": len(cur_methods),
+        "missing_methods": missing_methods,
+        "extra_methods": extra_methods,
+    }
+
+
+def compare_endpoint_shapes(
+    base_shapes: dict[str, Any],
+    fetch_raw_fn: Callable[[str], tuple[int, bytes]],
+) -> dict[str, Any]:
+    """按批 0 shapes_20261202.json 逐端点校验状态码与顶层字段集合。
+
+    口径（见 docs/baseline/README.md）：
+    - 基线 status != 200（已知缺参/缺数据）：跳过，计入 skipped_non200；
+    - 基线 status == 200 且 top[0] == "[non-json]"：断言 200 且非空响应体；
+    - 基线 status == 200 其余 JSON dict：断言 200、可解析为 dict、且基线 top 字段无缺失；
+      新增顶层字段记录在 extras 中，不判 fail。
+    """
+    endpoints = base_shapes.get("endpoints") or {}
+    checked_json = 0
+    checked_nonjson = 0
+    skipped_non200 = 0
+    failures: list[dict[str, Any]] = []
+    extras: list[dict[str, Any]] = []
+
+    for path, spec in sorted(endpoints.items()):
+        if spec.get("status") != 200:
+            skipped_non200 += 1
+            continue
+        top = spec.get("top") or []
+        status, raw = fetch_raw_fn(path)
+
+        if top and str(top[0]) == "[non-json]":
+            checked_nonjson += 1
+            if status != 200 or not raw:
+                failures.append({
+                    "path": path,
+                    "reason": "non_json_unavailable",
+                    "status": status,
+                    "len": len(raw),
+                })
+            continue
+
+        checked_json += 1
+        if status != 200:
+            failures.append({"path": path, "reason": "http_status", "status": status})
+            continue
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            failures.append({"path": path, "reason": "invalid_json", "detail": str(exc)})
+            continue
+        if not isinstance(obj, dict):
+            failures.append({"path": path, "reason": "not_dict", "type": type(obj).__name__})
+            continue
+
+        cur_keys = set(obj.keys())
+        base_keys = set(str(k) for k in top)
+        missing = sorted(base_keys - cur_keys)
+        extra = sorted(cur_keys - base_keys)
+        if missing:
+            failures.append({"path": path, "reason": "missing_top_keys", "missing": missing})
+        if extra:
+            extras.append({"path": path, "extra": extra})
+
+    return {
+        "ok": len(failures) == 0,
+        "total": len(endpoints),
+        "checked_json": checked_json,
+        "checked_nonjson": checked_nonjson,
+        "skipped_non200": skipped_non200,
+        "failures": failures,
+        "extras": extras,
+    }
+
+
+def _http_get_raw(base_url: str, path: str, timeout: int = 20) -> tuple[int, bytes]:
+    url = base_url.rstrip("/") + path
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "panel-v2-baseline-check/1", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read()
+    except Exception:  # noqa: BLE001 - 网络/超时记 0 交由调用方判失败
+        return 0, b""
+
+
+def check_frozen_baseline(
+    base_url: str = NEW_8810,
+    routes_file: Path = DEFAULT_ROUTES_BASELINE,
+    shapes_file: Path = DEFAULT_SHAPES_BASELINE,
+    timeout: int = 20,
+) -> tuple[bool, dict[str, Any]]:
+    """对比运行中 8810 与批 0 冻结基线（OpenAPI 路由 + 顶层字段结构）。"""
+    t0 = time.perf_counter()
+    if not routes_file.is_file():
+        return False, {"ok": False, "error": f"缺少路由基线: {routes_file}"}
+    if not shapes_file.is_file():
+        return False, {"ok": False, "error": f"缺少结构基线: {shapes_file}"}
+
+    base_openapi = json.loads(routes_file.read_text(encoding="utf-8"))
+    base_shapes = json.loads(shapes_file.read_text(encoding="utf-8"))
+
+    st, raw_openapi = _http_get_raw(base_url, "/openapi.json", timeout=timeout)
+    if st != 200:
+        return False, {
+            "ok": False,
+            "base_url": base_url,
+            "error": f"GET /openapi.json failed: HTTP {st}",
+        }
+    cur_openapi = json.loads(raw_openapi.decode("utf-8"))
+
+    routes_cmp = compare_openapi_routes(base_openapi, cur_openapi)
+    shapes_cmp = compare_endpoint_shapes(
+        base_shapes,
+        lambda p: _http_get_raw(base_url, p, timeout=timeout),
+    )
+
+    ok = bool(routes_cmp["ok"] and shapes_cmp["ok"])
+    report = {
+        "tool": "shadow_check",
+        "mode": "frozen_baseline",
+        "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "base_url": base_url,
+        "routes_file": str(routes_file),
+        "shapes_file": str(shapes_file),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+        "ok": ok,
+        "routes": routes_cmp,
+        "shapes": shapes_cmp,
+    }
+    return ok, report
+
+
 # ---------------------------------------------------------------- 主流程
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="M4 shadow 双跑：旧端 vs 新 8810")
-    ap.add_argument("--once", action="store_true", help="跑一轮（默认）")
-    ap.add_argument("--loop", action="store_true", help="循环跑，配合 --interval")
-    ap.add_argument("--interval", type=int, default=300, help="循环间隔秒，默认 300，最小 30")
-    ap.add_argument("--strict", action="store_true", help="float32 精度差异也计入 fail")
-    ap.add_argument("--domains", default="", help="只跑指定域，逗号分隔：sector,amv,battle_plan,kline")
-    ap.add_argument("--out-dir", default="", help="覆盖输出目录（默认项目内 data/panel_v2/shadow）")
+    ap = argparse.ArgumentParser(description="8810 批 0 冻结基线比对（旧 8800/8002 双跑已废止）")
+    ap.add_argument("--base", default=NEW_8810, help="目标服务根地址（默认 http://127.0.0.1:8810）")
+    ap.add_argument("--routes", default=str(DEFAULT_ROUTES_BASELINE), help="OpenAPI 路由基线 JSON")
+    ap.add_argument("--shapes", default=str(DEFAULT_SHAPES_BASELINE), help="端点顶层字段基线 JSON")
+    ap.add_argument("--timeout", type=int, default=20, help="单请求超时秒数")
+    ap.add_argument("--json-out", default="", help="将完整比对结果落盘到指定 JSON 路径")
+    ap.add_argument("--loop", action="store_true", help="已废止的旧双跑循环参数")
     args = ap.parse_args(argv)
 
-    if args.loop and args.interval < MIN_INTERVAL:
-        print(f"--interval 不能小于 {MIN_INTERVAL} 秒", file=sys.stderr)
+    if args.loop:
+        print("shadow_check --loop 已废止：旧端 8800/8002 已退役，请改用批 0 基线比对。", file=sys.stderr)
         return 2
 
-    domains = [d.strip() for d in args.domains.split(",") if d.strip()]
-    cases = CASES
-    if domains:
-        unknown = set(domains) - {c.domain for c in CASES}
-        if unknown:
-            print(f"未知域：{sorted(unknown)}", file=sys.stderr)
-            return 2
-        cases = [c for c in CASES if c.domain in domains]
+    ok, report = check_frozen_baseline(
+        base_url=args.base,
+        routes_file=Path(args.routes),
+        shapes_file=Path(args.shapes),
+        timeout=args.timeout,
+    )
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    out_dir = Path(args.out_dir) if args.out_dir else OUT_DIR
-    session = requests.Session()
-    session.headers.update({"User-Agent": "panel-v2-shadow-check/1", "Accept": "application/json"})
+    if "error" in report:
+        print(f"FAIL  {report['error']}", file=sys.stderr)
+        return 1
 
-    if not args.loop:
-        payload = run_round(session, cases, args.strict)
-        path = write_report(payload, out_dir)
-        print_summary(payload, path)
-        return payload["summary"]["exit_code"]
-
-    # 循环模式：前台跑，Ctrl-C 退出。任何一轮出现 fail/error 记入累计退出码。
-    print(f"shadow loop 启动：{len(cases)} 项，间隔 {args.interval}s，Ctrl-C 结束")
-    worst = 0
-    i = 0
-    try:
-        while True:
-            i += 1
-            payload = run_round(session, cases, args.strict)
-            path = write_report(payload, out_dir)
-            print_summary(payload, path, tag=f"[{i}] ")
-            worst = max(worst, payload["summary"]["exit_code"])
-            time.sleep(args.interval)
-    except KeyboardInterrupt:
-        print(f"\n结束：共 {i} 轮")
-        return worst
+    r = report["routes"]
+    s = report["shapes"]
+    summary = (
+        f"{'PASS' if ok else 'FAIL'}  "
+        f"routes={r['cur_paths_count']}/{r['base_paths_count']} "
+        f"methods={r['cur_methods_count']}/{r['base_methods_count']} "
+        f"shapes_ok={s['checked_json']}+{s['checked_nonjson']} "
+        f"skipped={s['skipped_non200']} fails={len(s['failures'])} extras={len(s['extras'])} "
+        f"({report['elapsed_ms']}ms)"
+    )
+    print(summary)
+    if not ok:
+        if r["missing_paths"] or r["extra_paths"]:
+            print(f"  route_diff missing={r['missing_paths']} extra={r['extra_paths']}")
+        if r["missing_methods"] or r["extra_methods"]:
+            print(f"  method_diff missing={r['missing_methods']} extra={r['extra_methods']}")
+        for fail in s["failures"][:10]:
+            print(f"  shape_fail {fail}")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
