@@ -1,0 +1,1376 @@
+{
+ "captured": "2026-12-02",
+ "total": 120,
+ "endpoints": {
+  "/_plugins": {
+   "status": 200,
+   "top": [
+    "core_version",
+    "errors",
+    "plugins"
+   ]
+  },
+  "/_plugins/health": {
+   "status": 200,
+   "top": [
+    "core_version",
+    "ok",
+    "plugins"
+   ]
+  },
+  "/api/alert_plan.json": {
+   "status": 200,
+   "top": [
+    "meta",
+    "plans"
+   ]
+  },
+  "/api/alert_todo.json": {
+   "status": 200,
+   "top": [
+    "alerts",
+    "date",
+    "meta",
+    "mode",
+    "phase",
+    "todos",
+    "updated_at"
+   ]
+  },
+  "/api/alerts": {
+   "status": 200,
+   "top": [
+    "alerts",
+    "holdings",
+    "near_triggers",
+    "pnl",
+    "source_health",
+    "updated_at",
+    "version",
+    "worst"
+   ]
+  },
+  "/api/amv_live.json": {
+   "status": 200,
+   "top": [
+    "all",
+    "asof",
+    "breadth",
+    "coverage",
+    "forecast",
+    "holdings",
+    "indices",
+    "meta",
+    "phase",
+    "sectors",
+    "source",
+    "state_date"
+   ]
+  },
+  "/api/amv_regime_latest.json": {
+   "status": 200,
+   "top": [
+    "amv",
+    "caliber",
+    "date",
+    "generated_at",
+    "last_switch",
+    "ma10",
+    "pct",
+    "recent_switches",
+    "resonance",
+    "source",
+    "state"
+   ]
+  },
+  "/api/amv_research": {
+   "status": 200,
+   "top": [
+    "asof",
+    "boards",
+    "level",
+    "level_label",
+    "live_date",
+    "live_err",
+    "live_mode",
+    "members",
+    "n",
+    "n_members",
+    "note",
+    "ok"
+   ]
+  },
+  "/api/amv_research.json": {
+   "status": 200,
+   "top": [
+    "asof",
+    "boards",
+    "level",
+    "level_label",
+    "live_date",
+    "live_err",
+    "live_mode",
+    "members",
+    "n",
+    "n_members",
+    "note",
+    "ok"
+   ]
+  },
+  "/api/battle_plan.json": {
+   "status": 200,
+   "top": [
+    "buy_plan",
+    "check_log",
+    "direction_forecast",
+    "market_context",
+    "meta",
+    "module_switches",
+    "notify_types",
+    "operations",
+    "pending_todos",
+    "plan_date",
+    "plan_version",
+    "position_cap"
+   ]
+  },
+  "/api/breadth_880.json": {
+   "status": 200,
+   "top": [
+    "prev",
+    "today"
+   ]
+  },
+  "/api/concept.json": {
+   "status": 200,
+   "top": [
+    "active",
+    "archived",
+    "chain",
+    "counts",
+    "ok",
+    "sector_map",
+    "sector_unresolved",
+    "unresolved_targets",
+    "updated",
+    "watch"
+   ]
+  },
+  "/api/condition/list": {
+   "status": 200,
+   "top": [
+    "conditions",
+    "ok"
+   ]
+  },
+  "/api/dashboard.json": {
+   "status": 200,
+   "top": [
+    "account",
+    "alerts",
+    "engine",
+    "environment",
+    "executor",
+    "meta",
+    "orders_today",
+    "positions",
+    "risk_locks",
+    "watchdog"
+   ]
+  },
+  "/api/etf_sector_map.json": {
+   "status": 200,
+   "top": [
+    "aliases",
+    "aliases_unresolved",
+    "etfs",
+    "generated_by",
+    "map",
+    "mapped",
+    "note",
+    "targets",
+    "unmatched"
+   ]
+  },
+  "/api/gates": {
+   "status": 200,
+   "top": [
+    "gate1",
+    "gate2",
+    "gate3",
+    "updated_at",
+    "version"
+   ]
+  },
+  "/api/health": {
+   "status": 200,
+   "top": [
+    "ok",
+    "plugins",
+    "version"
+   ]
+  },
+  "/api/kline-indicator-settings": {
+   "status": 200,
+   "top": [
+    "annotations",
+    "kline_lc"
+   ]
+  },
+  "/api/kline_sparks": {
+   "status": 400,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/ledger": {
+   "status": 200,
+   "top": [
+    "account",
+    "asof",
+    "book",
+    "conds_expiring",
+    "mode",
+    "ok",
+    "positions",
+    "trades"
+   ]
+  },
+  "/api/notify/list": {
+   "status": 200,
+   "top": [
+    "items",
+    "ok"
+   ]
+  },
+  "/api/notify/receipt": {
+   "status": 200,
+   "top": [
+    "key",
+    "ok",
+    "status"
+   ]
+  },
+  "/api/notify/status": {
+   "status": 200,
+   "top": [
+    "channel",
+    "configured",
+    "consecutive_fails",
+    "dropped",
+    "enabled",
+    "failed",
+    "last_error",
+    "last_fail_ts",
+    "last_msg_id",
+    "last_msg_ts",
+    "last_ok_ts",
+    "ok"
+   ]
+  },
+  "/api/ops.json": {
+   "status": 200,
+   "top": [
+    "daemons",
+    "freshness",
+    "meta",
+    "summary",
+    "tasks"
+   ]
+  },
+  "/api/order/list": {
+   "status": 200,
+   "top": [
+    "account",
+    "conditions",
+    "date",
+    "metrics",
+    "mode",
+    "ok",
+    "orders"
+   ]
+  },
+  "/api/p/alert/alert/decision_points": {
+   "status": 200,
+   "top": [
+    "caliber",
+    "date",
+    "date8",
+    "evaluator",
+    "hits",
+    "is_today",
+    "now",
+    "ok",
+    "plan",
+    "switch"
+   ]
+  },
+  "/api/p/alert/alert/health": {
+   "status": 200,
+   "top": [
+    "notify",
+    "ok",
+    "plans",
+    "quote_count",
+    "uncovered"
+   ]
+  },
+  "/api/p/alert/alert/list": {
+   "status": 200,
+   "top": [
+    "channels",
+    "enums",
+    "flow",
+    "groups",
+    "notify",
+    "ok",
+    "paths",
+    "plans",
+    "stats",
+    "todo",
+    "trade_date",
+    "updated_at"
+   ]
+  },
+  "/api/p/amv/all_a": {
+   "status": 200,
+   "top": [
+    "close",
+    "code",
+    "date",
+    "dist10_pct",
+    "dist20_pct",
+    "dist5_pct",
+    "down_count",
+    "generated_at",
+    "high",
+    "low",
+    "ma10",
+    "ma20"
+   ]
+  },
+  "/api/p/amv/breadth": {
+   "status": 200,
+   "top": [
+    "caliber",
+    "date",
+    "generated_at",
+    "ma_n",
+    "market",
+    "sector_breadth",
+    "sector_level",
+    "source",
+    "transmission",
+    "window",
+    "window_lo"
+   ]
+  },
+  "/api/p/amv/caliber.json": {
+   "status": 200,
+   "top": [
+    "caliber",
+    "engine",
+    "is_amv",
+    "latest_date",
+    "message",
+    "ok"
+   ]
+  },
+  "/api/p/amv/daily": {
+   "status": 200,
+   "top": [
+    "dates",
+    "days",
+    "ma10",
+    "total",
+    "total_yi",
+    "unit"
+   ]
+  },
+  "/api/p/amv/hcl": {
+   "status": 200,
+   "top": [
+    "caliber",
+    "chg_1d",
+    "chg_5d",
+    "date",
+    "hcl_raw",
+    "hcl_smooth",
+    "history_len",
+    "ok",
+    "pct_5y",
+    "peak_all",
+    "series",
+    "series_all"
+   ]
+  },
+  "/api/p/amv/history": {
+   "status": 200,
+   "top": [
+    "code",
+    "dates",
+    "days",
+    "ma10",
+    "total",
+    "total_yi",
+    "unit"
+   ]
+  },
+  "/api/p/amv/indices": {
+   "status": 200,
+   "top": [
+    "indices",
+    "trade_date"
+   ]
+  },
+  "/api/p/amv/live": {
+   "status": 200,
+   "top": [
+    "all",
+    "asof",
+    "breadth",
+    "coverage",
+    "forecast",
+    "holdings",
+    "indices",
+    "meta",
+    "phase",
+    "sectors",
+    "source",
+    "state_date"
+   ]
+  },
+  "/api/p/amv/position_cap": {
+   "status": 200,
+   "top": [
+    "base_pct",
+    "cap_amount",
+    "computed_at",
+    "degraded",
+    "extreme",
+    "factors",
+    "final_pct",
+    "meta",
+    "note",
+    "regime",
+    "sources",
+    "total_asset"
+   ]
+  },
+  "/api/p/amv/regime": {
+   "status": 200,
+   "top": [
+    "amv",
+    "caliber",
+    "date",
+    "generated_at",
+    "last_switch",
+    "ma10",
+    "pct",
+    "recent_switches",
+    "resonance",
+    "source",
+    "state"
+   ]
+  },
+  "/api/p/amv/sectors": {
+   "status": 200,
+   "top": [
+    "sectors",
+    "trade_date"
+   ]
+  },
+  "/api/p/amv/summary": {
+   "status": 200,
+   "top": [
+    "amv",
+    "amv_pct",
+    "asof",
+    "breadth",
+    "consistency",
+    "coverage",
+    "forecast",
+    "phase",
+    "position_cap",
+    "regime",
+    "trade_date"
+   ]
+  },
+  "/api/p/dashboard/health": {
+   "status": 200,
+   "top": [
+    "backend",
+    "card",
+    "data_via",
+    "ok",
+    "plugin",
+    "read_only",
+    "refresh_every_ms",
+    "sources",
+    "write_ops"
+   ]
+  },
+  "/api/p/daxiao/latest": {
+   "status": 200,
+   "top": [
+    "branch1",
+    "branch2",
+    "branch3",
+    "branch4",
+    "duration_s",
+    "fetch",
+    "generated_at",
+    "macro",
+    "plugin",
+    "run_date",
+    "schema",
+    "sources"
+   ]
+  },
+  "/api/p/daxiao/meta": {
+   "status": 200,
+   "top": [
+    "age_seconds",
+    "available",
+    "branches",
+    "dir",
+    "expected8",
+    "file",
+    "generated_at",
+    "macro",
+    "mtime",
+    "mtime_text",
+    "ok",
+    "size"
+   ]
+  },
+  "/api/p/emotion/meta": {
+   "status": 200,
+   "top": [
+    "asof",
+    "band",
+    "caliber",
+    "checks",
+    "hint",
+    "n_trade_dates",
+    "ok",
+    "promotion",
+    "score",
+    "stage",
+    "window"
+   ]
+  },
+  "/api/p/emotion/payload": {
+   "status": 200,
+   "top": [
+    "asof",
+    "bands",
+    "base_score",
+    "burst_sign",
+    "caliber",
+    "caliber_revised",
+    "caliber_revision_note",
+    "caliber_version",
+    "checks",
+    "history",
+    "history_full_n",
+    "min_promotion_sample"
+   ]
+  },
+  "/api/p/event/data": {
+   "status": 200,
+   "top": [
+    "count",
+    "dir",
+    "events",
+    "ok",
+    "quiet_count",
+    "quiet_days",
+    "today",
+    "warnings"
+   ]
+  },
+  "/api/p/intraday/health": {
+   "status": 200,
+   "top": [
+    "card",
+    "ok",
+    "plugin",
+    "read_only",
+    "refresh_every_ms",
+    "sources",
+    "summary_panel",
+    "write_ops"
+   ]
+  },
+  "/api/p/intraday/index-series": {
+   "status": 200,
+   "top": [
+    "code",
+    "ok",
+    "reason",
+    "rows",
+    "source"
+   ]
+  },
+  "/api/p/intraday/summary": {
+   "status": 200,
+   "top": [
+    "all_delta",
+    "all_series",
+    "asof",
+    "boards_total",
+    "date",
+    "first_all",
+    "laggards",
+    "last_all",
+    "last_ts",
+    "leaders",
+    "ok",
+    "snaps"
+   ]
+  },
+  "/api/p/news/home": {
+   "status": 200,
+   "top": [
+    "date",
+    "empty",
+    "focus_ok",
+    "focus_reason",
+    "ok",
+    "q",
+    "sections"
+   ]
+  },
+  "/api/p/news/item": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/news/list": {
+   "status": 200,
+   "top": [
+    "date",
+    "focus_ok",
+    "focus_reason",
+    "limit",
+    "offset",
+    "ok",
+    "rows",
+    "total",
+    "view"
+   ]
+  },
+  "/api/p/news/meta": {
+   "status": 200,
+   "top": [
+    "cooldown",
+    "counts",
+    "date",
+    "dates",
+    "focus",
+    "health",
+    "latest_date",
+    "ok"
+   ]
+  },
+  "/api/p/score/map": {
+   "status": 200,
+   "top": [
+    "asof",
+    "available",
+    "fields",
+    "generated_at",
+    "map",
+    "mtime",
+    "n",
+    "ok",
+    "stale"
+   ]
+  },
+  "/api/p/score/meta": {
+   "status": 200,
+   "top": [
+    "age_seconds",
+    "asof",
+    "available",
+    "caliber",
+    "coverage",
+    "dir",
+    "distribution",
+    "file",
+    "generated_at",
+    "grade_cutoffs",
+    "grade_labels",
+    "grades"
+   ]
+  },
+  "/api/p/score/rows": {
+   "status": 200,
+   "top": [
+    "[non-json]",
+    "389574"
+   ]
+  },
+  "/api/p/sector/board_flow": {
+   "status": 0,
+   "top": [
+    "TimeoutError"
+   ]
+  },
+  "/api/p/sector/board_top": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/sector/catalog": {
+   "status": 200,
+   "top": [
+    "concept",
+    "counts",
+    "index",
+    "l1",
+    "l2",
+    "l3",
+    "levels",
+    "note",
+    "tree"
+   ]
+  },
+  "/api/p/sector/contrib": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/sector/manifest": {
+   "status": 200,
+   "top": [
+    "counts",
+    "coverage",
+    "dates",
+    "latest",
+    "n_days",
+    "total"
+   ]
+  },
+  "/api/p/sector/minute_dates": {
+   "status": 200,
+   "top": [
+    "dates"
+   ]
+  },
+  "/api/p/sector/minute_multi": {
+   "status": 400,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/sector/minute_rank": {
+   "status": 200,
+   "top": [
+    "date",
+    "hhmm",
+    "level",
+    "rows"
+   ]
+  },
+  "/api/p/sector/minute_series": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/sector/rank": {
+   "status": 200,
+   "top": [
+    "date",
+    "level",
+    "n",
+    "period",
+    "rows"
+   ]
+  },
+  "/api/p/sector/rank_recent": {
+   "status": 200,
+   "top": [
+    "codes",
+    "dates",
+    "level",
+    "names",
+    "total",
+    "weight"
+   ]
+  },
+  "/api/p/sector/rank_top": {
+   "status": 200,
+   "top": [
+    "date",
+    "exit",
+    "level",
+    "n",
+    "new",
+    "prev_date",
+    "top_in",
+    "top_out",
+    "total"
+   ]
+  },
+  "/api/p/sector/score_trail": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/sector/search": {
+   "status": 200,
+   "top": [
+    "items",
+    "n",
+    "q"
+   ]
+  },
+  "/api/p/sector/series": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/sector/tree": {
+   "status": 200,
+   "top": [
+    "concept",
+    "counts",
+    "index",
+    "l1",
+    "l2",
+    "l3",
+    "levels",
+    "note",
+    "tree"
+   ]
+  },
+  "/api/p/sector/trend": {
+   "status": 422,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/state_tree/days": {
+   "status": 0,
+   "top": [
+    "TimeoutError"
+   ]
+  },
+  "/api/p/state_tree/intraday": {
+   "status": 500,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/state_tree/tree": {
+   "status": 500,
+   "top": [
+    "[http-error]"
+   ]
+  },
+  "/api/p/thermometer/dims": {
+   "status": 200,
+   "top": [
+    "asof",
+    "caliber",
+    "dims",
+    "missing",
+    "ok",
+    "position_asof",
+    "position_probe",
+    "sentiment_rows",
+    "sentiment_window",
+    "target_window"
+   ]
+  },
+  "/api/p/thermometer/meta": {
+   "status": 200,
+   "top": [
+    "break_from",
+    "break_label",
+    "drift",
+    "four_item_note",
+    "note",
+    "ok",
+    "store",
+    "three_item_note",
+    "windows"
+   ]
+  },
+  "/api/p/valuation/meta": {
+   "status": 200,
+   "top": [
+    "age_seconds",
+    "available",
+    "dir",
+    "file",
+    "mtime",
+    "mtime_text",
+    "ok",
+    "refresh_script",
+    "size",
+    "stale",
+    "url"
+   ]
+  },
+  "/api/p/valuation/view": {
+   "status": 200,
+   "top": [
+    "[non-json]",
+    "235827"
+   ]
+  },
+  "/api/p/watchlist/groups": {
+   "status": 200,
+   "top": [
+    "groups"
+   ]
+  },
+  "/api/p/watchlist/items": {
+   "status": 200,
+   "top": [
+    "group",
+    "items",
+    "kind",
+    "n"
+   ]
+  },
+  "/api/p/watchlist/levels": {
+   "status": 200,
+   "top": [
+    "items",
+    "meta",
+    "n",
+    "quote_asof"
+   ]
+  },
+  "/api/p/watchlist/quotes": {
+   "status": 200,
+   "top": [
+    "asof",
+    "meta",
+    "n",
+    "quotes"
+   ]
+  },
+  "/api/p/watchlist/summary": {
+   "status": 200,
+   "top": [
+    "counts",
+    "groups",
+    "meta",
+    "read_only",
+    "updated_at"
+   ]
+  },
+  "/api/panic": {
+   "status": 200,
+   "top": [
+    "asof",
+    "intraday_series",
+    "items",
+    "live",
+    "mode",
+    "note",
+    "ok",
+    "series",
+    "source",
+    "stage",
+    "state",
+    "trade_date"
+   ]
+  },
+  "/api/paper/feed/status": {
+   "status": 200,
+   "top": [
+    "codes",
+    "codes_count",
+    "connected",
+    "dropped",
+    "error",
+    "host",
+    "interest_errors",
+    "interest_provider",
+    "last_tick_age_s",
+    "last_tick_at",
+    "listener_errors",
+    "queue_len"
+   ]
+  },
+  "/api/paper_account": {
+   "status": 200,
+   "top": [
+    "account",
+    "cash",
+    "equity_curve",
+    "initial_cash",
+    "positions",
+    "positions_list",
+    "realized_pnl",
+    "stats",
+    "trade_date",
+    "updated_at"
+   ]
+  },
+  "/api/position_cap_latest.json": {
+   "status": 200,
+   "top": [
+    "base_pct",
+    "cap_amount",
+    "computed_at",
+    "degraded",
+    "extreme",
+    "factors",
+    "final_pct",
+    "meta",
+    "note",
+    "regime",
+    "sources",
+    "total_asset"
+   ]
+  },
+  "/api/positions.json": {
+   "status": 200,
+   "top": [
+    "date",
+    "holdings",
+    "meta",
+    "selection",
+    "source_audit",
+    "track_signals",
+    "updated_at"
+   ]
+  },
+  "/api/prewarm/status": {
+   "status": 200,
+   "top": [
+    "ok",
+    "plan_tasks",
+    "ready_sources",
+    "state",
+    "trade_clock"
+   ]
+  },
+  "/api/push_types.json": {
+   "status": 200,
+   "top": [
+    "all_whitelist",
+    "channel",
+    "labels",
+    "types"
+   ]
+  },
+  "/api/real_positions": {
+   "status": 200,
+   "top": [
+    "account",
+    "last_synced_at",
+    "manual_positions",
+    "market_value_total",
+    "meta",
+    "positions",
+    "positions_list",
+    "status",
+    "updated_at"
+   ]
+  },
+  "/api/review.md": {
+   "status": 200,
+   "top": [
+    "cache",
+    "charts",
+    "date",
+    "degraded",
+    "error",
+    "file",
+    "html",
+    "mtime_ns",
+    "theme",
+    "title"
+   ]
+  },
+  "/api/review_chart.json": {
+   "status": 200,
+   "top": [
+    "amv",
+    "anomaly",
+    "breadth",
+    "cache",
+    "file",
+    "gaps",
+    "gaps_note",
+    "gate",
+    "head",
+    "index",
+    "ladder",
+    "ledger"
+   ]
+  },
+  "/api/review_six.json": {
+   "status": 200,
+   "top": [
+    "artifact",
+    "available_dates",
+    "cells",
+    "headline",
+    "kind",
+    "meta",
+    "schema_version",
+    "temperature",
+    "verdicts"
+   ]
+  },
+  "/api/search/all": {
+   "status": 200,
+   "top": [
+    "q",
+    "sectors",
+    "stocks"
+   ]
+  },
+  "/api/sector/health": {
+   "status": 200,
+   "top": [
+    "alive",
+    "port"
+   ]
+  },
+  "/api/sector_card.json": {
+   "status": 200,
+   "top": []
+  },
+  "/api/sector_intraday.json": {
+   "status": 200,
+   "top": [
+    "asof",
+    "codes",
+    "date",
+    "source"
+   ]
+  },
+  "/api/sector_spark.json": {
+   "status": 200,
+   "top": []
+  },
+  "/api/sector_track.json": {
+   "status": 200,
+   "top": [
+    "[non-json]",
+    "375204"
+   ]
+  },
+  "/api/sector_track_backfill_status": {
+   "status": 200,
+   "top": [
+    "ok",
+    "running",
+    "status_file"
+   ]
+  },
+  "/api/selection": {
+   "status": 200,
+   "top": [
+    "asof",
+    "board_map",
+    "date",
+    "filter_options",
+    "filters",
+    "freshness",
+    "group_filters",
+    "group_sigs",
+    "groups",
+    "hot_concepts",
+    "meta",
+    "mode"
+   ]
+  },
+  "/api/selection_board_options": {
+   "status": 200,
+   "top": [
+    "catalog",
+    "counts",
+    "favorites"
+   ]
+  },
+  "/api/selection_etf": {
+   "status": 200,
+   "top": [
+    "cats",
+    "date",
+    "generated_at",
+    "meta",
+    "ok",
+    "rows",
+    "sig_meta",
+    "sig_n",
+    "source",
+    "stats",
+    "warnings"
+   ]
+  },
+  "/api/selection_live": {
+   "status": 200,
+   "top": [
+    "asof",
+    "board_map",
+    "date",
+    "error",
+    "filter_options",
+    "filters",
+    "freshness",
+    "group_filters",
+    "group_sigs",
+    "groups",
+    "hot_concepts",
+    "meta"
+   ]
+  },
+  "/api/selection_pool": {
+   "status": 200,
+   "top": [
+    "count",
+    "date",
+    "group_id",
+    "is_current",
+    "items",
+    "keep",
+    "mmdd",
+    "names",
+    "slots"
+   ]
+  },
+  "/api/selection_prefs": {
+   "status": 200,
+   "top": [
+    "boardOn",
+    "boards",
+    "cons",
+    "hot",
+    "inds",
+    "liveGroups",
+    "ma",
+    "maBy",
+    "mcap",
+    "meta",
+    "ntype",
+    "pin"
+   ]
+  },
+  "/api/selection_quotes": {
+   "status": 200,
+   "top": [
+    "asof",
+    "ok",
+    "quotes",
+    "source"
+   ]
+  },
+  "/api/shell/status": {
+   "status": 200,
+   "top": [
+    "data_clock",
+    "engine",
+    "panel_up",
+    "ts"
+   ]
+  },
+  "/api/shell/version": {
+   "status": 200,
+   "top": [
+    "v"
+   ]
+  },
+  "/api/status": {
+   "status": 200,
+   "top": [
+    "code",
+    "kill_reason",
+    "kill_switch_active",
+    "label",
+    "mode",
+    "state",
+    "trade_mode",
+    "updated_at"
+   ]
+  },
+  "/api/temperature_latest.json": {
+   "status": 200,
+   "top": [
+    "band",
+    "cap_effective",
+    "cap_label",
+    "cap_raw",
+    "computed_at",
+    "date",
+    "dimensions",
+    "dims_valid",
+    "note",
+    "regime",
+    "regime_note",
+    "single_stock_cap"
+   ]
+  },
+  "/api/trade_mode": {
+   "status": 200,
+   "top": [
+    "engine_state",
+    "ok",
+    "trade_mode"
+   ]
+  },
+  "/api/ui_notes/list": {
+   "status": 200,
+   "top": [
+    "notes",
+    "ok",
+    "open",
+    "stats"
+   ]
+  },
+  "/api/watchlist.json": {
+   "status": 200,
+   "top": [
+    "groups",
+    "items",
+    "meta",
+    "mode",
+    "quote_asof",
+    "stats",
+    "updated_at"
+   ]
+  },
+  "/api/watchlist/groups": {
+   "status": 200,
+   "top": [
+    "groups",
+    "ok"
+   ]
+  },
+  "/api/watchlist/search": {
+   "status": 200,
+   "top": [
+    "q",
+    "sectors",
+    "stocks"
+   ]
+  },
+  "/api/watchlist/state": {
+   "status": 200,
+   "top": [
+    "code",
+    "kind",
+    "ok",
+    "ts",
+    "watched"
+   ]
+  }
+ }
+}

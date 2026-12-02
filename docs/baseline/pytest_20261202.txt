@@ -1,0 +1,100 @@
+..................s..................................................... [  3%]
+..........................ss............................................ [  6%]
+........................................................................ [  9%]
+........................................................................ [ 13%]
+........................................................................ [ 16%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+........................................................................ [ 26%]
+........................................................................ [ 29%]
+........................................................................ [ 33%]
+........................................................................ [ 36%]
+...........s............................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 49%]
+........................................................................ [ 53%]
+........................................................................ [ 56%]
+........................................................................ [ 59%]
+........................................................................ [ 63%]
+........................................................................ [ 66%]
+........................................................................ [ 69%]
+........................................................................ [ 73%]
+........................................................................ [ 76%]
+..................s..................................................... [ 79%]
+........................................................................ [ 83%]
+........................................................................ [ 86%]
+...................................................................s.... [ 89%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+........................................................................ [ 99%]
+........                                                                 [100%]
+============================== warnings summary ===============================
+app\core\main.py:632: 1 warning
+app/core/tests/test_shell_endpoints.py: 4 warnings
+app/plugins/compat_sector/tests/test_compat_sector.py: 2 warnings
+app/plugins/emotion/tests/test_emotion_contract.py: 1 warning
+app/plugins/paper/tests/test_paper_api.py: 11 warnings
+app/plugins/score/tests/test_score_plugin.py: 10 warnings
+app/plugins/sector/tests/test_sector_contract.py: 1 warning
+app/plugins/thermometer/tests/test_thermometer_contract.py: 1 warning
+app/plugins/thermometer/tests/test_thermometer_dims.py: 1 warning
+app/plugins/valuation/tests/test_valuation_plugin.py: 7 warnings
+app/tests/test_contract.py: 10 warnings
+app/tests/test_fe_shell_bridge.py: 2 warnings
+app/tests/test_notify.py: 3 warnings
+app/tests/test_web_single_source.py: 1 warning
+  C:\Users\65442\Desktop\OH-WorkSpace\projects\panel-v2\app\core\main.py:632: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+..\..\..\..\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\fastapi\applications.py:4681: 2 warnings
+app/core/tests/test_shell_endpoints.py: 8 warnings
+app/plugins/compat_sector/tests/test_compat_sector.py: 4 warnings
+app/plugins/emotion/tests/test_emotion_contract.py: 2 warnings
+app/plugins/paper/tests/test_paper_api.py: 22 warnings
+app/plugins/score/tests/test_score_plugin.py: 20 warnings
+app/plugins/sector/tests/test_sector_contract.py: 2 warnings
+app/plugins/thermometer/tests/test_thermometer_contract.py: 2 warnings
+app/plugins/thermometer/tests/test_thermometer_dims.py: 2 warnings
+app/plugins/valuation/tests/test_valuation_plugin.py: 14 warnings
+app/tests/test_contract.py: 20 warnings
+app/tests/test_fe_shell_bridge.py: 4 warnings
+app/tests/test_notify.py: 6 warnings
+app/tests/test_web_single_source.py: 2 warnings
+  C:\Users\65442\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\fastapi\applications.py:4681: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+app\core\main.py:654: 1 warning
+app/core/tests/test_shell_endpoints.py: 4 warnings
+app/plugins/compat_sector/tests/test_compat_sector.py: 2 warnings
+app/plugins/emotion/tests/test_emotion_contract.py: 1 warning
+app/plugins/paper/tests/test_paper_api.py: 11 warnings
+app/plugins/score/tests/test_score_plugin.py: 10 warnings
+app/plugins/sector/tests/test_sector_contract.py: 1 warning
+app/plugins/thermometer/tests/test_thermometer_contract.py: 1 warning
+app/plugins/thermometer/tests/test_thermometer_dims.py: 1 warning
+app/plugins/valuation/tests/test_valuation_plugin.py: 7 warnings
+app/tests/test_contract.py: 10 warnings
+app/tests/test_fe_shell_bridge.py: 2 warnings
+app/tests/test_notify.py: 3 warnings
+app/tests/test_web_single_source.py: 1 warning
+  C:\Users\65442\Desktop\OH-WorkSpace\projects\panel-v2\app\core\main.py:654: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+2162 passed, 6 skipped, 220 warnings in 157.23s (0:02:37)
