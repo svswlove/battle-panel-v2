@@ -37,8 +37,13 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 PANEL_DIR = Path(__file__).resolve().parents[1]
-WS = PANEL_DIR.parents[1]
-OUT_DIR = PANEL_DIR / "data" / "panel_v2" / "thermometer"
+WS = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else PANEL_DIR.parents[1]
+_OUT_ROOT = (
+    Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
+    if os.environ.get("PANEL_V2_OUT_DIR")
+    else (WS / "data" / "panel_v2")
+)
+OUT_DIR = _OUT_ROOT / "thermometer"
 SERIES_FILE = OUT_DIR / "index_880008_series.json"
 CODE = "880008"
 #: 客户端 vipdoc 根（可用 DSH_880008_VIPDOC 覆盖）

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +33,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import shadow_check as sc  # noqa: E402
 
-BASE_DIR = sc.ROOT / "data" / "panel_v2" / "baseline"
+_OUT_ROOT = (
+    Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
+    if os.environ.get("PANEL_V2_OUT_DIR")
+    else (sc.ROOT.parents[1] / "data" / "panel_v2")
+)
+BASE_DIR = _OUT_ROOT / "baseline"
 BASE_FILE = BASE_DIR / "baseline.json"
 
 

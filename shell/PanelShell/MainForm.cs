@@ -220,7 +220,7 @@ namespace PanelShell
                     "面板服务 45 秒内没有起来。\n\n" +
                     "点下面「重试」再来一次；\n" +
                     "如果一直这样，日志在：\n" +
-                    @"projects\panel-v2\data\panel_v2\logs\open_panel.log",
+                    @"data\panel_v2\logs\open_panel.log",
                     true, true);
             }
             finally

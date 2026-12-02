@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 import time
@@ -55,9 +56,14 @@ from score.compare import compare as compare_payloads, format_text            # 
 from score.tdx import TdxSource                                               # noqa: E402
 
 REPO = TOOLS_DIR.parent                       # projects/panel-v2
-DEFAULT_WS = REPO.parents[1]                  # 工作区根（与 app/core/paths.py 同一推导）
+DEFAULT_WS = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else REPO.parents[1]
 DEFAULT_DATA_DIR = DEFAULT_WS / "data"
-DEFAULT_OUT_DIR = REPO / "data" / "panel_v2" / "score"
+_OUT_ROOT = (
+    Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
+    if os.environ.get("PANEL_V2_OUT_DIR")
+    else (DEFAULT_DATA_DIR / "panel_v2")
+)
+DEFAULT_OUT_DIR = _OUT_ROOT / "score"
 
 
 def log(msg: str) -> None:

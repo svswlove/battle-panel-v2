@@ -4,8 +4,8 @@
   PANEL_V2_WS        工作区根（默认 OH-WorkSpace）
   PANEL_V2_DATA_DIR  数据目录（默认 <WS>/data）
   PANEL_V2_PLUGINS   插件目录（默认 app/plugins）
-  PANEL_V2_OUT_DIR   插件输出目录（默认 <DATA>/panel_v2）
-  PANEL_V2_PAPER_DIR 纸面交易账本目录（默认 <panel-v2>/data/panel_v2/paper）
+  PANEL_V2_OUT_DIR   插件输出目录（默认 <WS>/data/panel_v2）
+  PANEL_V2_PAPER_DIR 纸面交易账本目录（默认 <WS>/data/panel_v2/paper）
 """
 
 from __future__ import annotations
@@ -39,13 +39,13 @@ SUMMER_DIR: Path = WS / "夏天-activity"
 SUMMER_TOOLS_DIR: Path = SUMMER_DIR / "工具"
 PLUGINS_DIR: Path = _env_path("PANEL_V2_PLUGINS", APP_DIR / "plugins")
 
-# 插件唯一可写输出目录：默认放在项目内部，保证打包时自带数据；
-# 需要写到外部时用 PANEL_V2_OUT_DIR 覆盖。
-OUT_DIR: Path = _env_path("PANEL_V2_OUT_DIR", PANEL_V2_DIR / "data" / "panel_v2")
+# 插件唯一可写输出目录：默认落在工作区公共数据根 <WS>/data/panel_v2，
+# 可用 PANEL_V2_OUT_DIR 环境变量覆盖。
+OUT_DIR: Path = _env_path("PANEL_V2_OUT_DIR", DATA_DIR / "panel_v2")
 
 # 纸面交易账本目录（4.1.2 新增，见 docs/paper_trading_architecture.md §3.1）。
 #
-# - 默认落在项目内 `data/panel_v2/paper/`，**与旧 engine/state、data/panel 完全隔离**：
+# - 默认落在 `<WS>/data/panel_v2/paper/`，**与旧 engine/state、data/panel 完全隔离**：
 #   旧 8800 的 cond-push 线程还在写 engine/state/paper_account.json，双写同一文件必炸。
 # - 测试/临时演练用 PANEL_V2_PAPER_DIR 覆盖到临时目录（app/core/paper/state.py
 #   在**每次调用**时重读该环境变量，import 之后设置也生效）。
@@ -62,6 +62,7 @@ READABLE_DB: dict[str, Path] = {
     "ths_index.db": DATA_DIR / "ths_index.db",
     "track_pool.db": DATA_DIR / "track_pool.db",
     "buy_signal.db": DATA_DIR / "buy_signal.db",
+    # [未启用] 停更中，生产者未接入盘后链（只读保留兼容性，页面已标注未启用）
     "amv_minute.db": DATA_DIR / "amv_minute.db",
     # 2026-11-21“消息”页新增：快讯事件库（`projects/news-events` 产出，S0/S1）。
     # 只读：news 插件只 SELECT；抓取写库走采集侧自己的命令（core `/api/news/ingest` 起子进程），
@@ -90,7 +91,7 @@ READABLE_PANEL: dict[str, Path] = {
     "dashboard": PANEL_DIR / "dashboard.json",
     # 2026-10-23 compat 兼容层（第 3 批）：板块域两个大字典端点。
     # 旧 8800 `/api/sector_track.json` 读 `amv_live_sector_track.json`（10.5MB，tick_feed 盘中写），
-    # `/api/etf_sector_map.json` 读 `etf_sector_map.json`（163KB，日更）。
+    # `/api/etf_sector_map.json` 读 `etf_sector_map.json`（163KB，当前手工更新、尚未接入盘后链；接链留批 5）。
     # 两者都是**已有生产文件**，只是之前没登记。
     "amv_live_sector_track": PANEL_DIR / "amv_live_sector_track.json",
     "etf_sector_map": PANEL_DIR / "etf_sector_map.json",
@@ -139,7 +140,7 @@ READABLE_JSON: dict[str, Path] = {
     # 原先放在临时区，被清理/误删就断供。板块详情 / 打分引擎 / 拼音索引共用的唯一源）。
     "stock_names": WS / "data" / "stock_names.json",
     # 拼音索引（2026-10-28）：tools/build_pinyin_index.py 生成，股票+板块名称 → 全拼/首字母。
-    # 只读；运行时**不依赖 pypinyin**（构建期生成，见 tools/build_pinyin_index.py）。
+    # 当前为手工更新（尚未接入盘后链，接链留批 5）。只读；运行时**不依赖 pypinyin**。
     "pinyin_index": WS / "engine" / "state" / "pinyin_index.json",
     # HCL 高切低（行业口径）：夏天-activity/工具/hcl_calc.py 落盘，旧 8002 /api/hcl 同源
     # 2026-11-23 从 OH-Works/临时文件/ 迁到 data/：与 stock_names 同因——临时区受
