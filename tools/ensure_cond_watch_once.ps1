@@ -1,4 +1,4 @@
-# 条件单独立评估进程（cond_watch_v2）探活与拉起（2026-10-28）
+﻿# 条件单独立评估进程（cond_watch_v2）探活与拉起（2026-10-28）
 #
 # 口径：与 ensure_8810_once.ps1 同形——健康则不动，不健康则隐藏窗口拉起。
 #   "健康" = 心跳文件新鲜（ok=true 且 ts 在 120s 内）且 pid 进程存在。
@@ -8,8 +8,10 @@
 $ErrorActionPreference = 'Stop'
 
 $Project = Split-Path -Parent $PSScriptRoot          # tools 的父目录 = panel-v2
-$Python = Join-Path (Split-Path -Parent (Split-Path -Parent $Project)) 'envs\qmt312\Scripts\python.exe'
-$Heartbeat = Join-Path $Project 'data\panel_v2\cond_watch_heartbeat.json'
+$WsRoot = Split-Path -Parent (Split-Path -Parent $Project)
+$Python = Join-Path $WsRoot 'envs\qmt312\Scripts\python.exe'
+$PanelDataDir = if ($env:PANEL_V2_OUT_DIR) { $env:PANEL_V2_OUT_DIR } else { Join-Path $WsRoot 'data\panel_v2' }
+$Heartbeat = Join-Path $PanelDataDir 'cond_watch_heartbeat.json'
 $Script = Join-Path $Project 'app\cond_watch_v2.py'
 
 function Test-CondWatchAlive {

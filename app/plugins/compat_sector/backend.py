@@ -943,23 +943,8 @@ TEMPERATURE_SKELETON = {
 
 
 def build_temperature(ctx: Any) -> Any:
-    """市场温度（旧 8800 `api_temperature`，`engine/server.py:858-865`）：原样透传。
-
-    旧端源 `TEMPERATURE_FILE`（`engine/server.py:93`）= `夏天-activity/工具/temperature_data/
-    temperature_latest.json`，**不在 data/panel** → 登记在 `paths.READABLE_JSON`（名
-    `temperature_latest`），走 `ctx.json_read`（不是 `panel_json`）。
-
-    文件真缺失 → 返回**旧端同构空骨架**（不是 404）：旧端 404 只会在文件不存在时发生，
-    而前端把 404 当「整卡报错」、把 null 字段当「数据不可用」（显 —）。骨架方案见
-    docs/compat_sector.md §5 与 HANDOFF §5 的口径说明。
-    """
-    try:
-        data = ctx.json_read(TEMPERATURE_JSON)
-    except Exception:  # noqa: BLE001 - 未声明 / 未登记 / 文件缺失 → 骨架降级，不 500
-        data = None
-    if not isinstance(data, dict):
-        return copy.deepcopy(TEMPERATURE_SKELETON)
-    return data
+    """市场温度（源已退役废弃，批 2a 摘除读取分支）：固定返回同构空骨架。"""
+    return copy.deepcopy(TEMPERATURE_SKELETON)
 
 
 # ---------------------------------------------------------------- 路由

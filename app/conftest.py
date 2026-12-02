@@ -40,7 +40,7 @@ _HAS_PROD_DATA = (_WS / "data" / "panel").is_dir()
 _ORIG_OUT_DIR = (
     Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
     if os.environ.get("PANEL_V2_OUT_DIR")
-    else (_ROOT / "data" / "panel_v2")
+    else (_WS / "data" / "panel_v2")
 )
 _SESSION_TMP = Path(tempfile.mkdtemp(prefix="panel_v2_pytest_"))
 _TEST_OUT_DIR = (_SESSION_TMP / "out").resolve()

@@ -108,3 +108,21 @@ def test_wake_switch_registered_in_whitelist_and_alert_manifest():
 
     m = load_manifest(ALERT_DIR)
     assert "wake_switch" in m.state_write, "alert manifest 必须声明 data.state=['wake_switch']"
+
+
+def test_kill_switch_is_read_only_removed_from_writable(tmp_path: Path, monkeypatch):
+    """批 2a：kill_switch 从 WRITABLE_STATE 摘除，保留只读（状态灯用），写必须拒。"""
+    assert "kill_switch" not in paths.WRITABLE_STATE
+    assert "kill_switch" in paths.READABLE_STATE
+
+    ks_file = tmp_path / "state" / "kill_switch.json"
+    ks_file.parent.mkdir(parents=True)
+    ks_file.write_text(json.dumps({"active": False, "reason": "ok"}), encoding="utf-8")
+    monkeypatch.setitem(paths.READABLE_STATE, "kill_switch", ks_file)
+
+    pdir = tmp_path / "sprobe"
+    pdir.mkdir()
+    ctx = PluginContext(validate_manifest(_manifest(["kill_switch"]), pdir))
+    assert ctx.state_json("kill_switch")["active"] is False
+    with pytest.raises(PermissionError):
+        ctx.state_write("kill_switch", {"active": True})

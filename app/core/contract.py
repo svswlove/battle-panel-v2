@@ -404,10 +404,14 @@ def validate_manifest(
     if unknown_write:
         raise ContractError(
             f"data.write 含白名单外的文件: {unknown_write}（允许 {sorted(paths.WRITABLE_PANEL)}）")
-    unknown_state = [n for n in state_write if n not in paths.WRITABLE_STATE]
+    unknown_state = [
+        n for n in state_write
+        if n not in paths.WRITABLE_STATE and n not in paths.READABLE_STATE
+    ]
     if unknown_state:
         raise ContractError(
-            f"data.state 含白名单外的状态文件: {unknown_state}（允许 {sorted(paths.WRITABLE_STATE)}）")
+            f"data.state 含白名单外的状态文件: {unknown_state}"
+            f"（允许 {sorted(set(paths.WRITABLE_STATE) | set(paths.READABLE_STATE))}）")
     unknown_misc = [n for n in misc_write if n not in paths.WRITABLE_MISC]
     if unknown_misc:
         raise ContractError(
@@ -818,9 +822,9 @@ class PluginContext:
         """
         if name not in self.manifest.state_write:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.state 声明 {name}")
-        path = paths.state_writable(name)
+        path = paths.state_readable(name)
         if path is None:
-            raise PermissionError(f"{name} 不在可写状态白名单（WRITABLE_STATE）内")
+            raise PermissionError(f"{name} 不在状态白名单（READABLE_STATE / WRITABLE_STATE）内")
         if not path.is_file():
             raise FileNotFoundError(f"状态文件不存在: {path}")
         with open(path, "r", encoding="utf-8") as f:

@@ -9,7 +9,8 @@ $toolsDir = $PSScriptRoot                       # ...\panel-v2\tools
 $root = Split-Path -Parent $toolsDir            # ...\panel-v2
 $projDir = Split-Path -Parent $root             # ...\projects
 $ws = Split-Path -Parent $projDir               # ...\OH-WorkSpace
-$logDir = Join-Path $root "data\panel_v2\logs"
+$panelDataDir = if ($env:PANEL_V2_OUT_DIR) { $env:PANEL_V2_OUT_DIR } else { Join-Path $ws "data\panel_v2" }
+$logDir = Join-Path $panelDataDir "logs"
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
 $py = Join-Path $ws "envs\qmt312\Scripts\python.exe"

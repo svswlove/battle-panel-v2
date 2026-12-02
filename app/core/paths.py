@@ -4,8 +4,8 @@
   PANEL_V2_WS        工作区根（默认 OH-WorkSpace）
   PANEL_V2_DATA_DIR  数据目录（默认 <WS>/data）
   PANEL_V2_PLUGINS   插件目录（默认 app/plugins）
-  PANEL_V2_OUT_DIR   插件输出目录（默认 <DATA>/panel_v2）
-  PANEL_V2_PAPER_DIR 纸面交易账本目录（默认 <panel-v2>/data/panel_v2/paper）
+  PANEL_V2_OUT_DIR   插件输出目录（默认 <WS>/data/panel_v2）
+  PANEL_V2_PAPER_DIR 纸面交易账本目录（默认 <WS>/data/panel_v2/paper）
 """
 
 from __future__ import annotations
@@ -39,13 +39,13 @@ SUMMER_DIR: Path = WS / "夏天-activity"
 SUMMER_TOOLS_DIR: Path = SUMMER_DIR / "工具"
 PLUGINS_DIR: Path = _env_path("PANEL_V2_PLUGINS", APP_DIR / "plugins")
 
-# 插件唯一可写输出目录：默认放在项目内部，保证打包时自带数据；
-# 需要写到外部时用 PANEL_V2_OUT_DIR 覆盖。
-OUT_DIR: Path = _env_path("PANEL_V2_OUT_DIR", PANEL_V2_DIR / "data" / "panel_v2")
+# 插件唯一可写输出目录：默认落在工作区公共数据根 <WS>/data/panel_v2，
+# 可用 PANEL_V2_OUT_DIR 环境变量覆盖。
+OUT_DIR: Path = _env_path("PANEL_V2_OUT_DIR", DATA_DIR / "panel_v2")
 
 # 纸面交易账本目录（4.1.2 新增，见 docs/paper_trading_architecture.md §3.1）。
 #
-# - 默认落在项目内 `data/panel_v2/paper/`，**与旧 engine/state、data/panel 完全隔离**：
+# - 默认落在 `<WS>/data/panel_v2/paper/`，**与旧 engine/state、data/panel 完全隔离**：
 #   旧 8800 的 cond-push 线程还在写 engine/state/paper_account.json，双写同一文件必炸。
 # - 测试/临时演练用 PANEL_V2_PAPER_DIR 覆盖到临时目录（app/core/paper/state.py
 #   在**每次调用**时重读该环境变量，import 之后设置也生效）。
@@ -62,6 +62,7 @@ READABLE_DB: dict[str, Path] = {
     "ths_index.db": DATA_DIR / "ths_index.db",
     "track_pool.db": DATA_DIR / "track_pool.db",
     "buy_signal.db": DATA_DIR / "buy_signal.db",
+    # [未启用] 停更中，生产者未接入盘后链（只读保留兼容性，页面已标注未启用）
     "amv_minute.db": DATA_DIR / "amv_minute.db",
     # 2026-11-21“消息”页新增：快讯事件库（`projects/news-events` 产出，S0/S1）。
     # 只读：news 插件只 SELECT；抓取写库走采集侧自己的命令（core `/api/news/ingest` 起子进程），
@@ -90,7 +91,7 @@ READABLE_PANEL: dict[str, Path] = {
     "dashboard": PANEL_DIR / "dashboard.json",
     # 2026-10-23 compat 兼容层（第 3 批）：板块域两个大字典端点。
     # 旧 8800 `/api/sector_track.json` 读 `amv_live_sector_track.json`（10.5MB，tick_feed 盘中写），
-    # `/api/etf_sector_map.json` 读 `etf_sector_map.json`（163KB，日更）。
+    # `/api/etf_sector_map.json` 读 `etf_sector_map.json`（163KB，当前手工更新、尚未接入盘后链；接链留批 5）。
     # 两者都是**已有生产文件**，只是之前没登记。
     "amv_live_sector_track": PANEL_DIR / "amv_live_sector_track.json",
     "etf_sector_map": PANEL_DIR / "etf_sector_map.json",
@@ -139,15 +140,13 @@ READABLE_JSON: dict[str, Path] = {
     # 原先放在临时区，被清理/误删就断供。板块详情 / 打分引擎 / 拼音索引共用的唯一源）。
     "stock_names": WS / "data" / "stock_names.json",
     # 拼音索引（2026-10-28）：tools/build_pinyin_index.py 生成，股票+板块名称 → 全拼/首字母。
-    # 只读；运行时**不依赖 pypinyin**（构建期生成，见 tools/build_pinyin_index.py）。
+    # 当前为手工更新（尚未接入盘后链，接链留批 5）。只读；运行时**不依赖 pypinyin**。
     "pinyin_index": WS / "engine" / "state" / "pinyin_index.json",
     # HCL 高切低（行业口径）：夏天-activity/工具/hcl_calc.py 落盘，旧 8002 /api/hcl 同源
     # 2026-11-23 从 OH-Works/临时文件/ 迁到 data/：与 stock_names 同因——临时区受
     # TTL 7 天清理且不在 git/冷备份覆盖范围，误删即断供面板 /hcl。
     "hcl_latest": WS / "data" / "hcl_latest.json",
-    # 市场温度 J0（2026-10-24 N3）：旧 8800 `/api/temperature_latest.json` 唯一源
-    # `engine/server.py:93 TEMPERATURE_FILE`（夏天-activity/工具/temperature_data/，不在 data/panel）。
-    "temperature_latest": SUMMER_TOOLS_DIR / "temperature_data" / "temperature_latest.json",
+    # 市场温度 J0（2026-10-24 N3）：源已退役废弃，批 2a 从白名单摘除（接口只返同构空骨架）
     # K 线指标设置（2026-10-24 M1 B1）：旧 8800 `GET/PUT /api/kline-indicator-settings`
     # 的落盘目标（`engine/server.py:715 KLINE_SETTINGS_FILE`，投资科学同款文件的 v2 副本）。
     # 读走本白名单，写走 WRITABLE_MISC（同一路径，见下），读写各一条声明。
@@ -226,9 +225,12 @@ WRITABLE_PANEL: dict[str, Path] = {
 # 语义同 WRITABLE_PANEL：白名单 + 备份 + 原子替换 + 审计，经 ctx.state_write() 访问
 # （见 contract.py）。旧端消费方：执行器 5s 重读、旧壳 /api/status 轮询——文件格式不变。
 STATE_DIR: Path = WS / "engine" / "state"
+# 只读引擎状态白名单（2026-12-03 批 2a）：kill_switch 仅保留状态灯只读，摘除写入口
+READABLE_STATE: dict[str, Path] = {
+    "kill_switch": STATE_DIR / "kill_switch.json",
+}
 WRITABLE_STATE: dict[str, Path] = {
     "engine_state": STATE_DIR / "engine_state.json",
-    "kill_switch": STATE_DIR / "kill_switch.json",
     # UI 备注（旧 /api/ui_notes/* 的落盘目标；在 state 目录、历史归属运维域，随本批一并开写）
     "ui_notes": STATE_DIR / "ui_notes.json",
     # 决策点唤醒总开关（2026-11-16 补登）：`wake_eval` 每轮读它决定要不要调 `wake_agent`。
@@ -272,6 +274,11 @@ def panel_writable(name: str) -> Path | None:
 def state_writable(name: str) -> Path | None:
     """引擎状态文件可写白名单内的名字 -> 绝对路径；不在白名单返回 None。"""
     return WRITABLE_STATE.get(name)
+
+
+def state_readable(name: str) -> Path | None:
+    """引擎状态文件只读白名单（含可写名单）内的名字 -> 绝对路径；不在白名单返回 None。"""
+    return READABLE_STATE.get(name) or WRITABLE_STATE.get(name)
 
 
 # 口径库白名单（v1.2）：纯函数库，只算口径不碰数据源。

@@ -39,9 +39,14 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 PROJECT = Path(__file__).resolve().parents[1]
-WS = PROJECT.parents[1]
+WS = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else PROJECT.parents[1]
 DB_PATH = WS / "data" / "track_pool.db"
-OUT_DIR = PROJECT / "data" / "panel_v2" / "daxiao"
+_OUT_ROOT = (
+    Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
+    if os.environ.get("PANEL_V2_OUT_DIR")
+    else (WS / "data" / "panel_v2")
+)
+OUT_DIR = _OUT_ROOT / "daxiao"
 
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "tools"))

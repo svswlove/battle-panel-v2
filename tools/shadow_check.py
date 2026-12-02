@@ -39,7 +39,12 @@ except ImportError:  # pragma: no cover - 批 0 基线比对纯 stdlib，不强�
 # ---------------------------------------------------------------- 常量
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT_DIR = ROOT / "data" / "panel_v2" / "shadow"
+_OUT_ROOT = (
+    Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
+    if os.environ.get("PANEL_V2_OUT_DIR")
+    else (ROOT.parents[1] / "data" / "panel_v2")
+)
+OUT_DIR = _OUT_ROOT / "shadow"
 DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.json"
 DEFAULT_SHAPES_BASELINE = ROOT / "docs" / "baseline" / "shapes_20261202.json"
 

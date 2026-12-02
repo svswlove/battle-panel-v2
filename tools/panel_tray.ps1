@@ -10,7 +10,10 @@ Add-Type -AssemblyName System.Drawing
 $url    = 'http://127.0.0.1:8810'
 $icoP   = 'C:\ProgramData\PanelV2\panel-v2.ico'
 $openPs = Join-Path $PSScriptRoot 'open_panel.ps1'
-$logDir = Join-Path $PSScriptRoot '..\data\panel_v2\logs'
+$root = Split-Path -Parent $PSScriptRoot
+$wsRoot = Split-Path -Parent (Split-Path -Parent $root)
+$panelDataDir = if ($env:PANEL_V2_OUT_DIR) { $env:PANEL_V2_OUT_DIR } else { Join-Path $wsRoot 'data\panel_v2' }
+$logDir = Join-Path $panelDataDir 'logs'
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
 $log = Join-Path $logDir 'tray.log'
 

@@ -23,8 +23,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import requests
-
 OLD_BASE = "http://127.0.0.1:8002"
 NEW_BASE = "http://127.0.0.1:8810"
 
@@ -59,11 +57,15 @@ MISSING = "<MISSING>"
 
 class Client:
     def __init__(self, base: str):
+        import requests  # noqa: PLC0415 - 仅跑 HTTP 比对时才需 requests，离线测试不强依赖
+
         self.base = base.rstrip("/")
         self.session = requests.Session()
         self.log: list[dict[str, Any]] = []
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        import requests  # noqa: PLC0415
+
         url = self.base + path
         attempts: list[dict[str, Any]] = []
         last_err = None

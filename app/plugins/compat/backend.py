@@ -2035,9 +2035,18 @@ def register(ctx: Any) -> APIRouter:
     # ---- §2.2 需要组装的只读端点 ----
     @router.get("/positions.json")
     def positions_json() -> Dict[str, Any]:
-        """旧端同样走 `/api/{name}.json` 白名单直读 → 透传即一致
-        （`{meta,date,updated_at,holdings,selection,track_signals,source_audit}` 全在里面）。"""
-        return _panel_or_404(ctx, "positions")
+        """旧端同样走 `/api/{name}.json` 白名单直读；若停更超过 14 天且仍有旧持仓则清空并明示缺失。"""
+        doc = _panel_or_404(ctx, "positions")
+        if doc.get("holdings"):
+            ts = _parse_ts(doc.get("updated_at")) or _parse_ts(doc.get("date"))
+            if ts is None or (datetime.now() - ts).total_seconds() > 14 * 86400:
+                return {
+                    **doc,
+                    "holdings": [],
+                    "stale": True,
+                    "stale_notice": "positions.json 已长期停更，持仓数据缺失（不展示过期持仓）",
+                }
+        return doc
 
     @router.get("/gates")
     def gates() -> Dict[str, Any]:

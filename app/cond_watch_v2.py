@@ -9,7 +9,7 @@
 
 ## 评估权（同一时刻只有一个评估者）
 
-- **本进程是默认唯一评估者**：活着时每轮写心跳 `data/panel_v2/cond_watch_heartbeat.json`，
+- **本进程是默认唯一评估者**：活着时每轮写心跳 `<WS>/data/panel_v2/cond_watch_heartbeat.json`，
   面板 `_on_quotes` 见到新鲜心跳（<30s 且 ok）就跳过 `evaluate` / `match_pending`；
 - 本进程**不因面板在而让位**（主人要的是"面板关了也推"，让位就白做）。启动时只探测一次
   面板在不在，写进日志，不影响评估权；
@@ -20,7 +20,7 @@
 
 | | 旧 cond_watch | 本进程 |
 |---|---|---|
-| 账本 | `engine/state/conditional_orders.json` | `data/panel_v2/paper/`（`PANEL_V2_PAPER_DIR` 可覆盖） |
+| 账本 | `engine/state/conditional_orders.json` | `<WS>/data/panel_v2/paper/`（`PANEL_V2_PAPER_DIR` 可覆盖） |
 | 行情 | `server._order_quote`（eltdx 五档 + ATR14/MA5） | `app/core/quotes.order_quote`（同源同口径） |
 | 推送 | 无 | `app/core/notify.enqueue`（QQ 官方 bot，异步 + 300s 去重） |
 | 盘外 | 自退，等 watchdog 拉起 | **常驻**，sleep 60s 等下一轮（主人要的是常驻） |

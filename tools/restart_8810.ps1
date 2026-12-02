@@ -34,7 +34,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$logDir = Join-Path $root 'data\panel_v2\logs'
+$wsRoot = Split-Path -Parent (Split-Path -Parent $root)
+$panelDataDir = if ($env:PANEL_V2_OUT_DIR) { $env:PANEL_V2_OUT_DIR } else { Join-Path $wsRoot 'data\panel_v2' }
+$logDir = Join-Path $panelDataDir 'logs'
 if (-not (Test-Path -LiteralPath $logDir)) {
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 }

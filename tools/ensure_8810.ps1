@@ -98,7 +98,9 @@ function Start-PanelProcess {
     # 崩溃后被保活任务拉起来，**没有任何 traceback 可查**。现在把两个流各写一个文件：
     # Start-Process 的两个重定向不能用同一个文件，且每次启动会截断。
     # 所以启动前先把上一轮的存成 server.prev.*，保证崩溃时至少能看上一轮的尾巴。
-    $logDir = Join-Path $root 'data\panel_v2\logs'
+    $wsRoot = Split-Path -Parent (Split-Path -Parent $root)
+    $panelDataDir = if ($env:PANEL_V2_OUT_DIR) { $env:PANEL_V2_OUT_DIR } else { Join-Path $wsRoot 'data\panel_v2' }
+    $logDir = Join-Path $panelDataDir 'logs'
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     $outLog = Join-Path $logDir 'server.out.log'
     $errLog = Join-Path $logDir 'server.err.log'
