@@ -1,30 +1,25 @@
 # -*- coding: utf-8 -*-
-"""前端单一来源守卫（2026-11-04）。
+"""前端与静态资源单一来源守卫（批 2b · 2026-12-03 改写）。
 
-背景：8810 前端曾有两份副本——`engine/web/`（正本，零拷贝挂载）与
-`app/web/legacy/`（sync_vendor 的 vendoring 目录）。2026-11-04 实测：
-legacy 下 10 个内容页文件没有任何路由指向，改它们不生效；而 vendoring 守卫
-从未进过门禁，`app/lib/VENDOR.json` 里 index.html / kline_order.js 的记录早已静默过期。
+改前本文件断言 `/legacy` 与根静态挂载 `engine/web/` 且 `app/web/legacy/shell.html` 逐字对齐；
+批 2b 已将 K 线 8 个运行时静态脚本与复盘 `review_chart.js` 收编进对应插件目录，
+并从 8810 摘除 `/legacy` 与 `engine/web` 静态挂载。
 
-本测试守四件事：
-1. 挂载源必须是 engine/web（防有人把服务源改到别处）；
-2. `app/web/legacy` 只允许 shell.html（防内容页死副本回流）；
-3. shell.html 的 panel-v2 补丁必须在（防补丁丢失，外壳会指回 8800）；
-4. vendored shell.html 必须与「源 + 补丁重放」逐字一致、且 VENDOR.json 记录同步
-   （防改了源没跑 sync —— 本次翻车的那个场景）。
-
-跑法：pytest app/tests/test_web_single_source.py
-门禁：`pytest app` 全量（cutover_gate.py 的「pytest 全套」）自动覆盖。
+本测试守五件事（全部真实运行，非永真）：
+1. `create_app()` 不再挂载 `/legacy` / `legacy_root`，且不指向项目外部目录；
+2. `app/web/legacy` 已清理，静态壳内无 `kline_*.js` / `review_chart.js` 重复副本；
+3. K 线 8 个运行时脚本 + `VENDOR.md` 均落在 `app/plugins/kline/frontend/` 且通过路由返回 200；
+4. 复盘 `review_chart.js` 落在 `app/plugins/review/frontend/vendor/` 且通过路由返回 200；
+5. `app/lib/VENDOR.json` 的 `libs` 段哈希与磁盘文件严格一致（无 `web` 残留）。
 """
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import sys
 from pathlib import Path
 
-import pytest
+from fastapi.testclient import TestClient
 from starlette.routing import Mount
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -34,11 +29,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.core import paths  # noqa: E402
 from app.core.main import create_app  # noqa: E402
 
-WS = PROJECT_ROOT.parents[1]
-ENGINE_WEB = WS / "engine" / "web"
-LEGACY_DIR = PROJECT_ROOT / "app" / "web" / "legacy"
 MANIFEST = PROJECT_ROOT / "app" / "lib" / "VENDOR.json"
-VENV_SYNC = PROJECT_ROOT / "tools" / "sync_vendor.py"
+LIB_DIR = PROJECT_ROOT / "app" / "lib"
+WEB_DIR = PROJECT_ROOT / "app" / "web"
+KLINE_FE = PROJECT_ROOT / "app" / "plugins" / "kline" / "frontend"
+REVIEW_FE = PROJECT_ROOT / "app" / "plugins" / "review" / "frontend"
 
 
 def _sha256(path: Path) -> str:
@@ -49,77 +44,85 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _sync_vendor_module():
-    """按路径加载 sync_vendor.py，复用它的 SHELL_PATCHES 作为补丁唯一源。"""
-    spec = importlib.util.spec_from_file_location("_panel_v2_sync_vendor", VENV_SYNC)
-    assert spec and spec.loader, f"无法加载 {VENV_SYNC}"
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _apply_patches(text: str) -> str:
-    for old, new in _sync_vendor_module().SHELL_PATCHES:
-        assert old in text, f"engine/web/shell.html 里找不到待替换片段（源已改结构？）：{old[:60]}"
-        text = text.replace(old, new, 1)
-    return text
-
-
-def test_legacy_mounts_point_to_engine_web(tmp_path: Path) -> None:
-    """`/legacy` 与根静态兜底都必须挂 engine/web —— 内容页正本只能有一份。"""
+def test_app_does_not_mount_engine_web(tmp_path: Path) -> None:
+    """8810 不再挂载 engine/web（`/legacy` 与根静态兜底均已摘除）。"""
     app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
     mounts = {r.name: r for r in app.routes if isinstance(r, Mount)}
-    for name in ("legacy", "legacy_root"):
-        assert name in mounts, f"缺少挂载 {name}（legacy_ready 判定或目录不存在？）"
-        directory = getattr(mounts[name].app, "directory", None)
-        assert directory, f"{name} 不是 StaticFiles 或未带 directory"
-        assert Path(directory).resolve() == ENGINE_WEB.resolve(), (
-            f"{name} 挂载到了 {directory}，正本应为 {ENGINE_WEB}。"
-            "内容页只允许零拷贝挂载 engine/web，不要改成副本目录。"
-        )
+    assert "legacy" not in mounts, "8810 不应再挂载 /legacy"
+    assert "legacy_root" not in mounts, "8810 不应再挂载 legacy_root"
+    for name, m in mounts.items():
+        directory = getattr(m.app, "directory", None)
+        if directory:
+            resolved = Path(directory).resolve()
+            assert resolved == PROJECT_ROOT.resolve() or PROJECT_ROOT.resolve() in resolved.parents, (
+                f"StaticFiles mount {name} 指向项目外部目录: {resolved}"
+            )
+
+    with TestClient(app) as client:
+        for dead in ("/legacy/", "/legacy/shell.html", "/kline_lc.js", "/vendor/jquery.min.js"):
+            assert client.get(dead).status_code == 404, f"{dead} 应已下线（返回 404）"
 
 
-def test_legacy_dir_holds_only_patched_shell() -> None:
-    """`app/web/legacy` 只允许 shell.html；内容页副本会让人改错边（改了不生效）。"""
-    extra = sorted(p.name for p in LEGACY_DIR.iterdir() if p.name != "shell.html")
-    assert extra == [], (
-        f"app/web/legacy 下出现多余文件：{extra}。"
-        "内容页正本是 engine/web（8810 零拷贝挂载），副本改了不生效；"
-        "确需 vendoring 请在 tools/sync_vendor.py 的 WEB_FILES 里显式声明并说明理由。"
+def test_no_legacy_copies_under_app_web() -> None:
+    """app/web 下不得残留 legacy/ 目录及重复业务静态脚本。"""
+    assert not (WEB_DIR / "legacy").exists(), "app/web/legacy 应已清理"
+    for pattern in ("kline_*.js", "review_chart.js"):
+        found = list(WEB_DIR.rglob(pattern))
+        assert found == [], f"app/web 下发现多余副本: {found}"
+
+
+def test_kline_vendored_assets_single_source_and_served() -> None:
+    """K 线 8 个运行时脚本全部在插件目录内单源托管，且 HTTP 200 可取。"""
+    expected_urls = [
+        "/plugins/kline/frontend/vendor/lightweight-charts.standalone.production.js",
+        "/plugins/kline/frontend/vendor/lightweight-charts-drawing.umd.js",
+        "/plugins/kline/frontend/vendor/jquery.min.js",
+        "/plugins/kline/frontend/vendor/hqchart.umychart.min.js",
+        "/plugins/kline/frontend/legacy/kline_lc.js",
+        "/plugins/kline/frontend/legacy/kline_quote5.js",
+        "/plugins/kline/frontend/legacy/kline_f10.js",
+        "/plugins/kline/frontend/legacy/kline_order.js",
+    ]
+    assert (KLINE_FE / "vendor" / "VENDOR.md").is_file(), "缺少 VENDOR.md"
+    loader_src = (KLINE_FE / "legacy_modal.js").read_text(encoding="utf-8")
+    assert "'/kline_lc.js" not in loader_src and "'/vendor/" not in loader_src, (
+        "legacy_modal.js 仍引用根静态路径"
     )
+    for url in expected_urls:
+        rel = url.split("/plugins/kline/frontend/", 1)[1]
+        assert (KLINE_FE / rel).is_file(), f"缺少插件静态文件: {rel}"
+        assert url in loader_src, f"legacy_modal.js 未引用: {url}"
+
+    app = create_app(web_dir=paths.WEB_DIR)
+    with TestClient(app) as client:
+        for url in expected_urls:
+            resp = client.get(url)
+            assert resp.status_code == 200, f"{url} 返回 {resp.status_code}"
+            assert len(resp.content) > 1000, f"{url} 内容异常过短"
 
 
-def test_shell_patches_present() -> None:
-    """外壳补丁必须在：ENGINE 同源 + PAGE_BASE 指向 /legacy/。"""
-    text = (LEGACY_DIR / "shell.html").read_text(encoding="utf-8")
-    assert "const ENGINE = window.location.origin;" in text, "ENGINE 同源补丁丢了"
-    assert "const ENGINE = 'http://127.0.0.1:8800';" not in text, "外壳仍写死 8800"
-    assert "PAGE_BASE" in text, "PAGE_BASE 补丁丢了（旧的 iframe 会指回根路径）"
-    assert "f.src = PAGE_BASE + '/?shell=1&theme='" in text, "iframe 未走 PAGE_BASE"
+def test_review_chart_single_source_and_served() -> None:
+    """复盘图表组件 review_chart.js 落在 review 插件内，路径对齐且 HTTP 200。"""
+    vfile = REVIEW_FE / "vendor" / "review_chart.js"
+    assert vfile.is_file(), "缺少 review/frontend/vendor/review_chart.js"
+    src = (REVIEW_FE.parent / "frontend.js").read_text(encoding="utf-8")
+    assert "const RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js';" in src
+    assert "'/legacy/" not in src
+
+    app = create_app(web_dir=paths.WEB_DIR)
+    with TestClient(app) as client:
+        resp = client.get("/plugins/review/frontend/vendor/review_chart.js")
+        assert resp.status_code == 200 and "RVC" in resp.text
 
 
-def test_vendored_shell_equals_source_plus_patches() -> None:
-    """vendored shell.html 必须与「engine/web 原版 + 补丁重放」逐字一致。"""
-    source = (ENGINE_WEB / "shell.html").read_text(encoding="utf-8")
-    expect = _apply_patches(source)
-    got = (LEGACY_DIR / "shell.html").read_text(encoding="utf-8")
-    assert got == expect, (
-        "app/web/legacy/shell.html 与 engine/web/shell.html + 补丁的结果不一致。"
-        "修复：python tools/sync_vendor.py（不要手改 vendored 文件）"
-    )
-
-
-def test_vendor_manifest_in_sync() -> None:
-    """VENDOR.json 记录必须与磁盘一致 —— 源改了没跑 sync 时这条会红。"""
+def test_vendor_libs_manifest_matches_disk() -> None:
+    """VENDOR.json 不再包含 web 段，且所有 libs 记录与 app/lib/*.py 磁盘哈希一致。"""
     mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    rec = (mf.get("web") or {}).get("shell.html") or {}
-    assert rec, "VENDOR.json 缺少 web.shell.html 记录"
-    assert rec.get("source_sha256") == _sha256(ENGINE_WEB / "shell.html"), (
-        "engine/web/shell.html 变了但没重跑 sync。修复：python tools/sync_vendor.py"
-    )
-    assert rec.get("local_sha256") == _sha256(LEGACY_DIR / "shell.html"), (
-        "vendored shell.html 与 VENDOR.json 记录不符。修复：python tools/sync_vendor.py"
-    )
-    assert set(mf.get("web") or {}) == {"shell.html"}, (
-        "VENDOR.json 的 web 段只应记录 shell.html（其余内容页零拷贝挂载，不 vendoring）"
-    )
+    assert "web" not in mf, "VENDOR.json 不应再保留 web 段"
+    libs = mf.get("libs") or {}
+    assert len(libs) == 6
+    for name, rec in libs.items():
+        disk_file = LIB_DIR / f"{name}.py"
+        assert disk_file.is_file(), f"缺少随包口径库: {disk_file}"
+        expect = rec.get("local_sha256") or rec.get("source_sha256")
+        assert _sha256(disk_file) == expect, f"{name}.py 哈希与 VENDOR.json 不符"
