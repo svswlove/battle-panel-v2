@@ -174,12 +174,12 @@ def test_paper_shield_raises_conclusion_band_fonts() -> None:
 
 
 def test_paper_shield_sheet_is_centered_single_column() -> None:
-    """三段同宽：整纸定宽 = 72rem + 两侧页边距，并左右居中（正文不再左对齐留白）。"""
+    """三段同宽：整纸定宽 = 56rem + 两侧页边距，并左右居中（2026-11-23 主人反馈 72rem 过宽收窄）。"""
     css = review_paper._PAPER_SHIELD
     m = re.search(re.escape(SCOPE) + r" \.sheet\{([^}]*)\}", css)
     assert m, "缺 .sheet 定宽规则"
     body = m.group(1)
-    assert "72rem" in body and "var(--pad-x)" in body
+    assert "56rem" in body and "var(--pad-x)" in body
     assert "margin-left:auto" in body and "margin-right:auto" in body
     # 速览带的 dd 不再吃 46em 行长（否则速览带右侧也短一截）
     assert re.search(re.escape(SCOPE) + r" \.brief \.bi dd\{[^}]*max-width:\s*none", css)

@@ -23,6 +23,11 @@
 上下游
     上游：`app/plugins/review/backend.py::/api/review.md` → `source.render_cached`。
     下游：旧前端 `engine/web/index.html` 复盘 Tab（`#panel-review` 容器提供样式）。
+
+显式标记的宽表（工单 20261122-2235）
+    MD 里作者写 `<!-- rvchart line|scatter ... -->` + 紧跟一张表 → 本模块在 markdown 转换前
+    把它换成内联 SVG（`mdchart.py`）。没标记的表不动；标记写错/列名找不到时 mdchart
+    整块回落成表，不抛错。只在本文档视图这条链路上生效，纸面/六格/review_chart 不经过这里。
 """
 
 from __future__ import annotations
@@ -39,10 +44,58 @@ import sys
 #   apply_color_marks(html)         -> html
 
 _MD2HTML = None
+_MDCHART = None
+
+
+def _mdchart():
+    """加载同目录 `mdchart.py`（显式标记的宽表 → 内联 SVG；纯函数，不写盘）。
+
+    工单 20261122-2235 + 补丁：挂在 `_md2html()` 的代理上，**文档 v6 与纸面两个视图
+    同一处生效**（纸面/六格/review_chart 的其他口径不受影响）。
+    加载失败 → RuntimeError（由 render_cached 统一降级）。
+    """
+    global _MDCHART
+    if _MDCHART is not None:
+        return _MDCHART
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "mdchart.py")
+    spec = importlib.util.spec_from_file_location("_panel_v2_review_mdchart", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("无法为 mdchart.py 建立 import spec: %s" % path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    _MDCHART = module
+    return module
+
+
+class _Md2HtmlProxy:
+    """md2html 冻结副本的代理：把「MD 文本 → body_md」这一步统一挂上宽表转图。
+
+    为什么不直接改 `md2html.py`：那份文件是 report-builder 的**逐字复制件**，要能跟上游
+    一字一字对上，不往里面塞业务逻辑。
+    为什么包一层就能两个视图同时生效：文档 v6 走 `extract_title_and_meta`，纸面走
+    `convert_md_to_html`（它内部第一句也是调 extract）；两者都从 `_md2html()` 拿这个对象，
+    所以只有**这一份调用**，以后再加视图也不会漏。
+    同一块被转两次无害：标记第一次就被消耗掉了，第二次 apply 原样返回。
+    """
+
+    def __init__(self, module):
+        self._mod = module
+
+    def __getattr__(self, name):
+        return getattr(self._mod, name)
+
+    def extract_title_and_meta(self, md_text):
+        return self._mod.extract_title_and_meta(_mdchart().apply(md_text))
+
+    def convert_md_to_html(self, md_text, css):
+        return self._mod.convert_md_to_html(_mdchart().apply(md_text), css)
 
 
 def _md2html():
-    """加载同目录 `md2html.py`（冻结接口副本）；失败 → RuntimeError（由 render_cached 降级）。
+    """加载同目录 `md2html.py`（冻结接口副本），返回**代理**（挂着宽表转图）；
+    失败 → RuntimeError（由 render_cached 降级）。
 
     为什么按文件路径加载而不是 `import md2html`：core 用
     `spec_from_file_location("_panel_v2_plugin_review_backend", ...)` 加载本插件，
@@ -59,8 +112,8 @@ def _md2html():
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    _MD2HTML = module
-    return module
+    _MD2HTML = _Md2HtmlProxy(module)   # 代理：两个视图共用这一处宽表转图
+    return _MD2HTML
 
 
 def _inline_svg(body_html, md_dir, max_bytes=2_000_000):

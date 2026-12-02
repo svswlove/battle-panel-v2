@@ -531,6 +531,14 @@ const CSS = [
   '.rv-err{padding:6px 9px;border-radius:var(--radius-sm);background:var(--danger-bg);color:var(--danger-ink,var(--danger));font-size:0.75rem;line-height:1.5;word-break:break-word}',
   '.rv-note-line{padding:6px 9px;border-radius:var(--radius-sm);background:var(--warn-bg);color:var(--warn-ink,var(--warn));font-size:0.75rem;line-height:1.5}',
   '.rv-card-body{min-width:0}',
+  // ---- 缺数据引导卡（2026-11-20）：三行话术由后端 detail 单点维护，这里只管排版 ----
+  '.rv-guide{display:flex;flex-direction:column;gap:5px;background:var(--card);border:var(--border-w) var(--border-style) var(--border-color);border-left:3px solid var(--warn-solid);border-radius:var(--radius-md);padding:10px var(--d-pad-sm);box-shadow:var(--shadow-card),var(--card-hairline)}',
+  '.rv-guide-h{font-size:0.875rem;font-weight:700;color:var(--fg-strong);line-height:1.6;margin:0}',
+  '.rv-guide-intro{font-size:0.75rem;color:var(--dim);line-height:1.6;margin:0;word-break:break-word}',
+  '.rv-guide-row{display:grid;grid-template-columns:68px minmax(0,1fr);gap:8px;align-items:baseline;font-size:0.75rem;line-height:1.7}',
+  '.rv-guide-lb{color:var(--dim);font-weight:600;white-space:nowrap}',
+  '.rv-guide-v{color:var(--fg);word-break:break-all;font-family:var(--font-mono);font-size:0.7rem}',
+  '.rv-guide-foot{font-size:0.6875rem;color:var(--dim);line-height:1.6;border-top:1px solid var(--line-soft);padding-top:5px;margin-top:2px}',
   '.rv-src-foot{font-size:0.66rem;color:var(--dim);line-height:1.6}',
   // ---- 第四视图「六格」（卡片式，规格 v2：两列卡片 + 语义色左边条，全用主题 token） ----
   '.rv-six{display:flex;flex-direction:column;gap:10px}',
@@ -599,6 +607,22 @@ const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({
 }[c]));
 const errText = (e) => (e && e.message ? e.message : String(e));
 
+// 缺数据引导卡（2026-11-20）：后端 detail 是「原因 / 缺文件 / 放这里 / 怎么生成」纯文本，
+// 这里只做转义 + 排版，不另写一份文案（改口径只改后端一处）。
+const GUIDE_LABELS = ['原因', '缺文件', '缺产物', '放这里', '怎么生成', '怎么产', '兜底'];
+function guideHtml(title, detail, foot) {
+  const lines = String(detail == null ? '' : detail)
+    .split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const rows = lines.map((txt) => {
+    const lb = GUIDE_LABELS.find((x) => txt.indexOf(x + '：') === 0);
+    if (!lb) return '<p class="rv-guide-intro">' + esc(txt) + '</p>';
+    return '<div class="rv-guide-row"><span class="rv-guide-lb">' + esc(lb) + '</span>'
+      + '<span class="rv-guide-v">' + esc(txt.slice(lb.length + 1)) + '</span></div>';
+  }).join('');
+  return '<div class="rv-guide"><h2 class="rv-guide-h">' + esc(title) + '</h2>' + rows
+    + (foot ? '<div class="rv-guide-foot">' + esc(foot) + '</div>' : '') + '</div>';
+}
+
 // 复盘 MD 文件 mtime（ns）→ 'YYYY-MM-DD HH:MM'（旧 fmtMtime 逐字搬入：时区用浏览器本地，
 // 缺值/非法 → null，调用方显示「不可用」，不编造）
 function fmtMtime(ns) {
@@ -621,7 +645,7 @@ function lsSetMode(m) {
 }
 
 function curTheme() {
-  try { return document.documentElement.getAttribute('data-theme') || 'nightsail'; } catch (e) { return 'nightsail'; }
+  try { return document.documentElement.getAttribute('data-theme') || 'dark'; } catch (e) { return 'dark'; }
 }
 
 // 旧 7897：blockquote 语义与 md2html 同口径（⚠=warning，💡/📊=highlight）。
@@ -874,11 +898,12 @@ export default {
         } catch (e) {
           const st = e && e.status;
           const payload = (e && e.payload) || {};
-          const detail = payload.detail || errText(e);
-          setHtml(S.el.body, '<div class="card"><h2>复盘 MD 缺失</h2><p class="muted">'
-            + esc(detail) + '</p><div class="src">复盘管线每晚产出 日复盘 {date}.md'
-            + '（夏天-activity/每日复盘/）；面板按需发现最新交易日。'
-            + (st ? '（HTTP ' + st + '）' : '') + '</div></div>', 'doc-miss');
+          // 缺 MD 不再甩一行裸报错：后端 detail 已含「缺什么 / 放哪里 / 怎么生成」，这里转成引导卡
+          setNote('');
+          setHtml(S.el.body, guideHtml(st === 404 ? '复盘 MD 缺失' : '复盘暂不可用',
+            payload.detail || errText(e),
+            '面板只读夏天-activity/每日复盘/，不会自己造文件；补齐后点右上「刷新」即可。'
+            + (st ? '（HTTP ' + st + '）' : '')), 'doc-miss');
           return { ok: true };
         }
         if (!d) return { ok: false, why: '文档数据为空' };
@@ -1052,23 +1077,42 @@ export default {
         const want = S.sixDate || (S.data && (S.data.date || (S.data.meta || {}).trade_date)) || null;
         let d = null;
         let usedWant = false;
+        let detail = '';
         try {
           d = await api.get('/api/review_six.json' + (want ? '?date=' + encodeURIComponent(want) : ''));
           usedWant = !!want;
         } catch (e) {
+          detail = ((e && e.payload) || {}).detail || errText(e);
           if (want) {
-            try { d = await api.get('/api/review_six.json'); } catch (e2) { d = null; }
+            try { d = await api.get('/api/review_six.json'); } catch (e2) {
+              d = null;
+              detail = ((e2 && e2.payload) || {}).detail || errText(e2) || detail;
+            }
           }
         }
-        if (!d) return { ok: false, why: '六格产物不可用（先跑 tools/review_six_build.py）' };
+        if (!d) {
+          // 缺产物不再只闪一行「先跑 tools/review_six_build.py」：直接给引导卡（话术由后端 detail 统一）
+          setStatus('');
+          setNote('');
+          setHtml(S.el.body, guideHtml('六格产物没生成', detail,
+            '六格只读 data/panel 下的产物，面板不自己算、也不拿旧日期顶替；生成后点右上「刷新」。'),
+            'six-miss');
+          return { ok: true };
+        }
         const meta = d.meta || {};
         const key = [meta.target_date, (d.cells || []).length, meta.generated_at || ''].join('|');
         if (S.html['six-key'] === key && body.querySelector('.rv-six')) return { ok: true };
         S.html['six-key'] = key;
         const srcNames = Object.keys(meta.sources || {}).join(' / ');
+        // 口径说明（2026-11-20）：产物带了 meta.caliber_note（非 AMV 口径跑出来的六格）就以它为准，
+        // 并明标「非 AMV 口径」——阈值是按 AMV 校准的，不说清楚会被当成我们的结论。
+        // 没带就是生产默认口径，原样保留旧文案，不加戏。
+        const caliberText = meta.caliber_note
+          ? String(meta.caliber_note) + '（非 AMV 口径）'
+          : 'd1/d5 = 份额Δ（pp）· pct = 板块指数涨跌（%）';
         const top = '<div class="src rv-topline">六格产物: ' + esc(meta.target_date || '—')
           + ' ｜ 生成: ' + esc(meta.generated_at || '—')
-          + ' ｜ 口径: d1/d5 = 份额Δ（pp）· pct = 板块指数涨跌（%）'
+          + ' ｜ 口径: ' + esc(caliberText)
           + ' ｜ 源: ' + esc(srcNames || '—') + '</div>';
         setHtml(S.el.body, top + '<div class="rv-six">'
           + '<div class="rv-six-head"><b>' + esc(d.headline || fallbackHeadline(d)) + '</b></div>'

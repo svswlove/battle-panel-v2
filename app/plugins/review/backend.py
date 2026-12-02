@@ -43,6 +43,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query
 
 # 复盘图表装配器在 core（它直读 sqlite/生产 panel，插件契约不允许直连）
+from app.core import paths as core_paths
 from app.core import review_chart as review_chart_mod
 # 复盘六格读取器在 core（按日文件族读 data/panel/review_six_cells_*；插件只做 HTTP 映射）
 from app.core import review_six as review_six_mod
@@ -92,17 +93,57 @@ def _empty_charts() -> Dict[str, Any]:
     return {"swimlane": None, "track": None}
 
 
-def _review_dir(ctx: Any) -> Path:
+def _review_dir_hint() -> Path:
+    """复盘 MD 目录的**目标绝对路径**（只读白名单常量，不查磁盘）。
+
+    空态要告诉新用户「文件该放哪」，目录还没建时 `ctx.text_dir` 会直接抛错，
+    所以路径从这里取（白名单被改动时退回 SUMMER_DIR 下的同名目录，仅用于文案）。
+    """
+    p = core_paths.text_dir(TEXT_DIR_NAME)
+    return p if p is not None else core_paths.SUMMER_DIR / "每日复盘"
+
+
+def _review_md_guide(date: Optional[str] = None, why: Optional[str] = None) -> str:
+    """复盘页「缺 MD」空态话术：缺什么 / 放哪里 / 怎么生成（一行一条）。
+
+    2026-11-20：空态文案只在本函数维护，前端拿 404 detail 逐行排版，不再写第二份。
+    结构说明文档（docs/CONTENT_SPEC.md）当前不存在，所以指向「仓库 docs/ 下的结构说明」，
+    不写死一个打不开的路径。
+    """
+    target = _review_dir_hint() / ("日复盘 %s.md" % (date or "YYYY-MM-DD"))
+    lines = []
+    if why:
+        lines.append("原因：%s" % why)
+    lines.append("缺文件：复盘 MD —— 文件名严格是「日复盘 YYYY-MM-DD.md」，日期就是复盘那天")
+    lines.append("放这里：%s" % target)
+    lines.append("怎么生成：python tools/seed_demo.py 一键铺一份自洽的演示数据（复盘 MD + 概念总表）；"
+                 "正式内容照仓库 docs/ 下的复盘 MD 结构说明写")
+    return "\n".join(lines)
+
+
+def _review_six_guide(date: Optional[str] = None) -> str:
+    """六格「缺产物」空态话术：缺什么 / 怎么产 / 没数据怎么兜底（一行一条）。"""
+    latest = review_six_mod.panel_dir() / "review_six_cells_latest.json"
+    lines = [
+        "缺产物：%s（面板优先读这份；按日的 review_six_cells_YYYYMMDD.json 也能读）" % latest,
+        "怎么产：python tools/review_six_build.py --date %s" % (date or "YYYY-MM-DD"),
+        "没数据先看效果：python tools/seed_demo.py；只凑齐必需源的，加 --allow-degraded 降级生成",
+    ]
+    return "\n".join(lines)
+
+
+def _review_dir(ctx: Any, date: Optional[str] = None) -> Path:
     """取复盘 MD 目录（`ctx.text_dir("daily_review")`），并把不可用情况翻成 HTTP 语义。
 
     · 未在 manifest / 未在白名单 → PermissionError → 500（配置错，必须暴露，不能假装没数据）
-    · 登记了但目录不存在 → FileNotFoundError → 404（同「没有复盘 MD」，前端显示缺失态）
+    · 登记了但目录不存在 → FileNotFoundError → 404（同「没有复盘 MD」，前端显示引导卡）
     """
     try:
         return ctx.text_dir(TEXT_DIR_NAME)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404,
-                            detail="复盘 MD 目录不存在（%s）" % TEXT_DIR_NAME) from exc
+        raise HTTPException(
+            status_code=404,
+            detail=_review_md_guide(date, "复盘 MD 目录不存在（%s）" % TEXT_DIR_NAME)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=500,
                             detail="复盘 MD 目录未授权：%s" % exc) from exc
@@ -120,11 +161,12 @@ def build_review_md(ctx: Any, date: Optional[str] = None,
     · 渲染异常 → `render_cached` 降级：有历史成功内容就回退并标 degraded，没有就
       返回 html=None + degraded=True；后者前端会显示「渲染降级」而非「文件未找到」。
     """
-    review_dir = _review_dir(ctx)
+    review_dir = _review_dir(ctx, date)
     pick = source.pick_latest(date, review_dir)
     if pick is None:
-        raise HTTPException(status_code=404,
-                            detail="复盘 MD 缺失（%s）" % (date or "最新交易日"))
+        raise HTTPException(
+            status_code=404,
+            detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
     res = source.render_cached(pick, theme or "", render.render_review)
     return {
         "date": pick.date,
@@ -152,11 +194,12 @@ def build_review_md_paper(ctx: Any, date: Optional[str] = None) -> Dict[str, Any
       按渲染失败处理；
     · 有 MD 但从未成功渲染出正文 → 502（旧端口径：有文件但渲染不出，前端显示降级态）。
     """
-    review_dir = _review_dir(ctx)
+    review_dir = _review_dir(ctx, date)
     pick = source.pick_latest(date, review_dir)
     if pick is None:
-        raise HTTPException(status_code=404,
-                            detail="复盘 MD 缺失（%s）" % (date or "最新交易日"))
+        raise HTTPException(
+            status_code=404,
+            detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
     res = source.render_cached(pick, "paper", paper.render_paper,
                                asset_paths=(paper.REPORT_CSS_PATH,))
     if res.get("css") is None and not res.get("degraded"):
@@ -218,11 +261,12 @@ def register(ctx: Any) -> APIRouter:
         与多份生产 panel JSON；插件契约禁止直连，所以放 core）。
         无 MD / 指定日期不存在 → 404；装配失败 → 502（旧前端回退 paper → v6）。
         """
-        review_dir = _review_dir(ctx)
+        review_dir = _review_dir(ctx, date)
         pick = source.pick_latest(date, review_dir)
         if pick is None:
-            raise HTTPException(status_code=404,
-                                detail="复盘 MD 缺失（%s）" % (date or "最新交易日"))
+            raise HTTPException(
+                status_code=404,
+                detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
         try:
             return review_chart_mod.build_cached(pick)
         except review_chart_mod.ReviewChartError as e:
@@ -243,7 +287,9 @@ def register(ctx: Any) -> APIRouter:
         except review_six_mod.ReviewSixError as exc:
             msg = str(exc)
             if "没有" in msg and "产物" in msg or "产物不存在" in msg:
-                raise HTTPException(status_code=404, detail=msg) from exc
+                # 缺产物：原诊断信息 + 「缺什么 / 怎么产 / 怎么兜底」引导（前端逐行排版）
+                raise HTTPException(status_code=404,
+                                    detail=msg + "\n" + _review_six_guide(date)) from exc
             raise HTTPException(status_code=500, detail=msg) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"date 参数不合法：{exc}") from exc

@@ -697,3 +697,229 @@ def test_render_paper_raises_on_missing_file(tmp_path: Path) -> None:
                                     mtime_ns=1, size=1)
     with pytest.raises(RuntimeError):
         review_paper.render_paper(pick)
+
+
+# ---- 11.4 纸面降噪展示变换（2026-11-23）
+
+
+def test_transform_key_metrics_five_cards_and_guards() -> None:
+    """〇、关键数：9 段转 5 卡，双口径并列、千分位上色、AMV 括号无 % 时不误占标签位。"""
+    raw_p = (
+        "<p><strong>关键数</strong>：AMV <strong>129,778.15 亿</strong>（<strong>+3.57%</strong>）"
+        "｜MA10 <strong>137,514.04</strong>，低 <strong>7,735.89 亿（-5.63%）</strong>"
+        "｜结构 <strong>空</strong>（第 7 天）｜个股多头 <strong>15.58%</strong>"
+        "｜涨停 <strong>151</strong>（880006 全口径）／<strong>88</strong>（hithink 池）／跌停 <strong>7</strong>／连板 <strong>10</strong>"
+        "｜两市 <strong>15,529 亿</strong>（<strong>+1,307 亿／+9.2%</strong>）｜全A <strong>4,658↑ / 783↓</strong>"
+        "｜总仓上限 <strong>20%（94,719.34 元）</strong>，实盘 <strong>0 仓</strong></p>"
+    )
+    out = review_paper._transform_key_metrics(raw_p)
+    assert 'class="rv-kpi-bar"' in out
+    assert out.count('class="rv-kpi-item"') == 5
+    assert "AMV 结构 · 广度" in out
+    assert "/ 池" in out and "88" in out and "151" in out       # 双口径并列
+    assert '<span class="rvp-up">+1,307 亿</span>' in out       # 千分位染色，且不用会撞名的 rv-pos
+    assert 'class="rv-pos"' not in out                          # 禁与 frontend.js 持仓卡 .rv-pos 撞名
+
+    # 守卫：括号内为 MA10（无 %/pp）时不误把 MA10 塞进涨跌标签位
+    old_p = (
+        "<p><strong>关键数</strong>：AMV 130,000 亿（MA10 135,000）｜结构 空（第 3 天）"
+        "｜两市 14,000 亿（-500 亿／-3.4%）｜总仓上限 20%（9.47 万）</p>"
+    )
+    out_old = review_paper._transform_key_metrics(old_p)
+    assert 'rv-kpi-tag">MA10' not in out_old
+    assert "MA10 135,000" in out_old
+
+    # 守卫：不足 4 段（如旧模板 3 段）原样回退
+    short_p = "<p><strong>关键数</strong>：AMV 130,000 亿｜state 空｜闸门 20%</p>"
+    assert review_paper._transform_key_metrics(short_p) == short_p
+
+
+def test_transform_index_seesaw_and_time_matrix_guard() -> None:
+    """0.3 指数表 → 零轴双向条（含昨收→今收 + 最低加粗标 + 折叠原表）；分时矩阵不被误吃。"""
+    tbl = (
+        '<div class="table-wrapper"><table><thead><tr>'
+        '<th>指数</th><th>11-20 收盘</th><th>11-23 开盘</th><th>11-23 最低</th>'
+        '<th>11-23 收盘</th><th>全天涨跌</th><th>日内振幅</th></tr></thead><tbody>'
+        '<tr><td>上证50</td><td>2,785.92</td><td>2,767.91</td><td>2,734.17</td>'
+        '<td>2,762.10</td><td>-0.86%</td><td>1.21%</td></tr>'
+        '<tr><td>上证</td><td>3,533.79</td><td>3,503.52</td><td><strong>3,476.65</strong></td>'
+        '<td>3,538.95</td><td>+0.15%</td><td>1.92%</td></tr>'
+        '<tr><td>创业板</td><td>2,212.13</td><td>2,195.52</td><td>2,188.45</td>'
+        '<td>2,280.20</td><td>+3.08%</td><td>4.94%</td></tr>'
+        '</tbody></table></div>'
+    )
+    out = review_paper._transform_index_seesaw(tbl)
+    assert 'class="rv-seesaw"' in out
+    assert "2,785.92<i>→</i>2,762.10" in out            # 昨收 → 今收
+    assert "低 3,476.65" in out                         # 破位最低价标签
+    assert '<details class="rv-fold-tbl">' in out       # 原表折叠零丢失
+    assert out.index("<b>上证50") < out.index("<b>上证<span") < out.index("<b>创业板")
+
+    # 守卫：分时矩阵表（≥3 个 HH:MM 列）即使出现「15:00 收盘」也不被误吃
+    tmat = (
+        '<div class="table-wrapper"><table><thead><tr>'
+        '<th>指数</th><th>14:15</th><th>14:30</th><th>14:45</th><th>15:00 收盘</th><th>涨跌</th>'
+        '</tr></thead><tbody>'
+        '<tr><td>上证50</td><td>-1.7</td><td>-1.1</td><td>-0.5</td><td>0.45</td><td>+0.45%</td></tr>'
+        '<tr><td>沪深300</td><td>-1.8</td><td>-1.5</td><td>-1.2</td><td>-0.76</td><td>-0.76%</td></tr>'
+        '<tr><td>创业板</td><td>-2.4</td><td>-2.6</td><td>-2.8</td><td>-3.54</td><td>-3.54%</td></tr>'
+        '</tbody></table></div>'
+    )
+    assert review_paper._transform_index_seesaw(tmat) == tmat
+
+
+def test_transform_appendix_six_units_yoy_and_coloring() -> None:
+    """附录 A 六格：强共振显示「家」非「板」、保留环比「6（昨 4）」、剔除「残差」着色、兼容带单位表头。"""
+    sec = (
+        '<section class="sec sec--minor tone-note"><h2 class="sec-h">'
+        '<span class="s-t">附录 A、六格判据与明细</span><span class="s-rule"></span></h2>'
+        '<div class="table-wrapper"><table><thead><tr>'
+        '<th>格</th><th>判据</th><th>命中数</th><th>排序</th></tr></thead><tbody>'
+        '<tr><td>持续吸金</td><td>d1&gt;0</td><td><strong>6</strong>（昨 4）</td><td>d5 降序</td></tr>'
+        '<tr><td>冷门背离</td><td>pct&lt;1%</td><td>0</td><td>d5 降序</td></tr>'
+        '<tr><td>强共振</td><td>涨停&gt;0</td><td>24</td><td>d1</td></tr>'
+        '<tr><td>涨停集中</td><td>HHI</td><td>0.0496（5 日均 0.0661）</td><td>—</td></tr>'
+        '</tbody></table></div>'
+        '<p><strong>持续吸金（6）</strong></p>'
+        '<div class="table-wrapper"><table><thead><tr>'
+        '<th>板块</th><th>pct(%)</th><th>d1(pp)</th><th>d5(pp)</th><th>残差</th></tr></thead><tbody>'
+        '<tr><td>元件</td><td>+5.22</td><td>+0.122</td><td>+0.298</td><td>+1.25</td></tr>'
+        '</tbody></table></div>'
+        '<p><strong>强共振（前 5，共 24）</strong></p>'
+        '<div class="table-wrapper"><table><thead><tr>'
+        '<th>板块</th><th>pct</th><th>d1</th><th>d5</th><th>state</th><th>涨停家数</th></tr></thead><tbody>'
+        '<tr><td>元件</td><td>+5.22</td><td>+0.122</td><td>+0.298</td><td>多</td><td>5</td></tr>'
+        '<tr><td>自动化设备</td><td>+6.65</td><td>+0.107</td><td>-0.062</td><td>空</td><td>3</td></tr>'
+        '</tbody></table></div>'
+        '<p><strong>涨停集中</strong>：涨停 88 家（hithink 池），前三 通用设备 12 / 汽车零部件 8（合计 20 家）；'
+        '首板 78 家（88.6%）、2 板 8 家；HHI 0.0496，近 5 日均 0.0661，低于均值 = 更分散。</p>'
+        '<p><strong>HHI 近 5 日</strong>：11-17 0.0571｜11-18 0.0737｜11-19 0.0592｜11-20 0.0911｜11-23 0.0496</p>'
+        '</section>'
+    )
+    out = review_paper._transform_appendix_six(sec)
+    assert 'class="rv-psix"' in out
+    assert "5 家" in out and "5板" not in out              # 涨停家数，不是连板
+    assert "未转多" in out                                 # 强共振空头标识
+    assert "6（昨 4）" in out                              # 环比不被分格标题覆盖
+    assert "88.6%" in out and "88 家（hithink 池）" in out  # 涨停集中可见层补齐
+    assert "<svg" in out and "虚线" in out                  # 有柱图时含虚线说明
+    assert 'class="rvp-up">+5.22</td>' in out             # 带单位后缀表头正常染色（不用 rv-pos）
+    assert 'class="rv-pos"' not in out                     # 禁与 frontend.js 持仓卡撞名
+    assert '<td>+1.25</td>' in out                        # 统计量「残差」不染色
+    assert "今日无命中" not in out                         # 0 命中不与右上角复读
+
+
+def test_global_layout_helpers_evidence_kv_and_pills() -> None:
+    """全局排版辅助：证据格小卡 / 2 列键值表转横向条 / 裁决与基准情景语义标记。"""
+    ev = (
+        "<ul><li><strong>板块标签</strong>：元件、贵金属</li>"
+        "<li><strong>依据</strong>：d1 +0.122</li>"
+        "<li><strong>动作</strong>：只看元件</li></ul>"
+    )
+    ev_out = review_paper._transform_evidence_lists(ev)
+    assert 'class="rvp-ev-card"' in ev_out and "is-tags" in ev_out and "is-act" in ev_out
+
+    kv = (
+        '<div class="table-wrapper"><table><thead><tr><th>项</th><th>值</th></tr></thead>'
+        '<tbody><tr><td>持仓</td><td>无</td></tr><tr><td>闸门</td><td>20%</td></tr></tbody></table></div>'
+    )
+    kv_out = review_paper._transform_kv_tables(kv)
+    assert 'class="rvp-kv-strip"' in kv_out and kv_out.count('class="rvp-kv-cell"') == 2
+
+    st = (
+        '<div class="table-wrapper"><table><thead><tr><th>代码</th><th>裁决</th></tr></thead>'
+        '<tbody><tr><td>002008.SZ</td><td><strong>收紧</strong></td></tr>'
+        '<tr><td>600732.SH</td><td><strong>撤出</strong></td></tr></tbody></table></div>'
+    )
+    st_out = review_paper._enhance_semantic_tables(st)
+    assert "rvp-pill-gold" in st_out and "rvp-pill-red" in st_out
+
+
+def test_prose_wall_transforms_q3_fund_and_news() -> None:
+    """文字墙三件套：三问核销/学到的分层卡、0.2 资金主体三层+四档条、消息面驱动卡+盘后双列卡。"""
+    q3 = (
+        '<div class="quote"><p><strong>今日新挂（明日到期）</strong>：<strong>H20261123-1</strong> A；'
+        '<strong>H20261123-2</strong> B。</p>'
+        '<p><strong>昨日核销（1 命中、1 未命中）</strong>\n'
+        '- <strong>H20261120-1「甲」→ ✅ 命中。</strong> 原因甲。\n'
+        '- <strong>H20261120-2「乙」→ ❌ 未命中。</strong> 原因乙。</p>'
+        '<p><strong>今天真正学到的（两条）</strong>\n'
+        '1. <strong>结论一。</strong> 展开一。\n'
+        '2. <strong>结论二。</strong> 展开二。</p></div>'
+    )
+    q3_out = review_paper._transform_q3_ledger(q3)
+    assert 'class="rvp-ledger"' in q3_out
+    assert q3_out.count('class="rvp-hang-card"') == 2
+    assert "is-hit" in q3_out and "is-miss" in q3_out
+    assert q3_out.count('class="rvp-learn-card"') == 2
+
+    fund = (
+        "<h3>0.2 资金主体三层：谁在动手</h3><ul>"
+        "<li><strong>宽基 ETF 份额</strong>：净申购 <strong>+90.47 亿份</strong>。</li>"
+        "<li><strong>读法</strong>：市场自己的钱。</li>"
+        "<li><strong>两融</strong>：融资余额 <strong>21,508.6 亿（T-1）</strong>、日变 <strong>-418.81 亿</strong>。</li>"
+        "<li><strong>散户 vs 主力</strong>：超大单 <strong>+284.1</strong>、大单 <strong>+13.3</strong>、"
+        "中单 <strong>-183.8</strong>、小单 <strong>-113.7</strong> → <strong>主力净 +297.4 亿</strong>、"
+        "<strong>散户净 -297.5 亿</strong>。</li></ul>"
+    )
+    fund_out = review_paper._transform_fund_layers(fund)
+    assert fund_out.count('class="rvp-fund-card ') == 3
+    assert 'class="rvp-tiers"' in fund_out and "+284.1 亿" in fund_out and "+13.3 亿" in fund_out
+
+    news = (
+        '<section class="sec sec--minor tone-news"><p><strong>核心驱动（今日）</strong></p><ul>'
+        '<li><p><strong>融资保证金（100%→80%）</strong> → 传导链：利好券商 → 资金验证：证券没认账。</p></li>'
+        '</ul><p><strong>盘后增量</strong></p><ul>'
+        '<li><strong>两融</strong>：单日 -418.81 亿</li>'
+        '<li><strong>盘后公告</strong>：回购潮</li></ul></section>'
+    )
+    news_out = review_paper._transform_news_section(news)
+    assert 'class="rvp-news-card"' in news_out and "传导链" in news_out and "资金验证" in news_out
+    assert "融资保证金（100%→80%）" in news_out               # 标题内箭头不被误劈
+    assert news_out.count('class="rvp-post-card"') == 2
+
+    wc = (
+        '<section class="sec sec--minor tone-watch"><ol>'
+        '<li>⭐ <strong>上证 3476.65</strong>：破位看宽基量。</li>'
+        '<li><strong>元件 d1</strong>：续正确认主线。</li></ol></section>'
+        '<section class="sec sec--minor tone-check"><ol>'
+        '<li><strong>⚠ 主链故障</strong>：补跑修复。</li>'
+        '<li><strong>今日新增认识</strong>：d5 先于 d1。</li></ol></section>'
+    )
+    wc_out = review_paper._transform_watch_and_check(wc)
+    assert 'class="rvp-watch-card is-star"' in wc_out and "核心开关" in wc_out
+    assert 'class="rvp-check-card is-err"' in wc_out and 'class="rvp-check-card is-note"' in wc_out
+
+    # 回归 P0：消息面多 <strong> 不跨标签截断 + 「没有认账」不极性反转为资金认账 + 利好兑现
+    news_p0 = (
+        '<section class="sec sec--minor tone-news"><p><strong>核心驱动</strong>——按影响</p><ul>'
+        '<li><p><strong>AI 应用发布</strong>（路透）\n → 议题：商业化\n → <strong>三方压预期</strong>：AI 链暴跌，没有认账。</p></li>'
+        '<li><p><strong>存储涨价</strong> → 传导链：利好 → 资金验证：利好彻底兑现。</p></li>'
+        '</ul></section>'
+    )
+    p0_out = review_paper._transform_news_section(news_p0)
+    assert p0_out.count("<strong>") == p0_out.count("</strong>")
+    assert "资金认账" not in p0_out and "未认账" in p0_out and "利好兑现" in p0_out
+
+    # 回归 P1：ETF 净赎回不硬标「净申购」+ 小单接刀 + 第七节 <ul> 兼容 + 裁决带理由前缀
+    fund_p1 = (
+        "<p><strong>资金主体三层</strong>：</p><ul>"
+        "<li><p><strong>宽基 ETF 份额</strong>：净申赎 <strong>-45.2 亿份</strong>。</p></li>"
+        "<li><p><strong>尾盘 30 分钟结构</strong>：头部集中。</p></li>"
+        "<li><p><strong>散户 vs 主力</strong>：超大单 -10、大单 -20、中单 -5、小单 +35 → 主力净 -30 亿；小单接刀 +35 亿。</p></li>"
+        "</ul>"
+    )
+    f_out = review_paper._transform_fund_layers(fund_p1)
+    assert "净赎回" in f_out and "净申购" not in f_out
+    assert "小单" in f_out and "尾盘 30 分钟结构" in f_out
+
+    chk_ul = '<section class="sec sec--minor tone-check"><ul><li><strong>缺口</strong>：快讯缺失</li><li>裸文本一项</li></ul></section>'
+    c_out = review_paper._transform_watch_and_check(chk_ul)
+    assert c_out.count('class="rvp-check-card') == 2
+
+    ver_pre = (
+        '<div class="table-wrapper"><table><thead><tr><th>标的</th><th>裁决</th></tr></thead>'
+        '<tbody><tr><td>A</td><td><strong>收紧</strong> — 贴线撤</td></tr></tbody></table></div>'
+    )
+    vp_out = review_paper._enhance_semantic_tables(ver_pre)
+    assert "rvp-pill-gold" in vp_out and "贴线撤" in vp_out

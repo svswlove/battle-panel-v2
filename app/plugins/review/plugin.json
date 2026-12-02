@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "review",
   "name": "每日复盘",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "min_core_version": "0.3.1",
   "enabled": true,
   "kind": "domain",

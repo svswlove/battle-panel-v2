@@ -111,6 +111,18 @@ def _round(v: Optional[float], n: int) -> Optional[float]:
     return None if v is None else round(float(v), n)
 
 
+def _rel(path: Path) -> str:
+    """工作区相对路径（正斜杠）；出了工作区就原样给绝对路径。
+
+    2026-11-20：第三方用 --pool-dir 指向工作区以外的目录时，relative_to(WS) 会抛
+    ValueError 把整个生成器打断。台账字段的兼容不应阻断主流程 → 宁可记绝对路径。
+    """
+    try:
+        return path.resolve().relative_to(WS.resolve()).as_posix()
+    except ValueError:
+        return path.resolve().as_posix()
+
+
 # ---------------------------------------------------------------- 源装载 + 日期校验
 def _require(cond: bool, msg: str) -> None:
     """源日期 ≠ 目标日等硬约束：直接退出，不降级、不带病落盘。"""
@@ -170,30 +182,55 @@ def load_limitup_pool(date: str) -> Dict[str, Any]:
     return {"path": path, "items": items, "total": total}
 
 
-def load_regime(date: str) -> Dict[str, Any]:
+def load_regime(date: str, optional: bool = False) -> Dict[str, Any]:
+    """O1 AMV 温度（可选档，2026-11-20 起支持降级）。
+
+    optional=True（--allow-degraded）时缺失/日期不符**不退出**，返回 {"_skip": 原因}；
+    默认仍严格（生产口径不变，缺源即报错）。降级只把温度区留空，不补 0、不拿旧值顶替。
+    """
     path = PANEL_DIR / "amv_regime_latest.json"
-    _require(path.is_file(), f"缺源：{path}")
+    if not path.is_file():
+        if optional:
+            return {"_skip": f"缺源：{path}"}
+        _require(False, f"缺源：{path}")
     doc = _read_json(path)
-    _require(_norm_date(doc.get("date")) == date,
-             f"amv_regime_latest.json date={doc.get('date')} ≠ 目标日 {date}")
+    if _norm_date(doc.get("date")) != date:
+        msg = f"amv_regime_latest.json date={doc.get('date')} ≠ 目标日 {date}"
+        if optional:
+            return {"_skip": msg}
+        _require(False, msg)
     return doc
 
 
-def load_position_cap(date: str) -> Dict[str, Any]:
+def load_position_cap(date: str, optional: bool = False) -> Dict[str, Any]:
+    """O2 仓位闸门（可选档，降级语义同 load_regime）。"""
     path = PANEL_DIR / "position_cap_latest.json"
-    _require(path.is_file(), f"缺源：{path}")
+    if not path.is_file():
+        if optional:
+            return {"_skip": f"缺源：{path}"}
+        _require(False, f"缺源：{path}")
     doc = _read_json(path)
-    _require(_norm_date(doc.get("trade_date")) == date,
-             f"position_cap_latest.json trade_date={doc.get('trade_date')} ≠ 目标日 {date}")
+    if _norm_date(doc.get("trade_date")) != date:
+        msg = f"position_cap_latest.json trade_date={doc.get('trade_date')} ≠ 目标日 {date}"
+        if optional:
+            return {"_skip": msg}
+        _require(False, msg)
     return doc
 
 
-def load_breadth(date: str) -> Dict[str, Any]:
+def load_breadth(date: str, optional: bool = False) -> Dict[str, Any]:
+    """O3 多头家数（可选档，降级语义同 load_regime）。"""
     path = PANEL_DIR / "amv_breadth_latest.json"
-    _require(path.is_file(), f"缺源：{path}")
+    if not path.is_file():
+        if optional:
+            return {"_skip": f"缺源：{path}"}
+        _require(False, f"缺源：{path}")
     doc = _read_json(path)
-    _require(_norm_date(doc.get("date")) == date,
-             f"amv_breadth_latest.json date={doc.get('date')} ≠ 目标日 {date}")
+    if _norm_date(doc.get("date")) != date:
+        msg = f"amv_breadth_latest.json date={doc.get('date')} ≠ 目标日 {date}"
+        if optional:
+            return {"_skip": msg}
+        _require(False, msg)
     return doc
 
 
@@ -263,10 +300,13 @@ def load_l2_map() -> Dict[str, str]:
 def build_temperature(date: str, dates: List[str], regime: Dict[str, Any],
                       cap: Dict[str, Any], breadth: Dict[str, Any],
                       senti: Dict[str, Any], turnover: Dict[str, Any]) -> Dict[str, Any]:
-    amv = float(regime.get("amv") or 0.0)
+    # O1 缺失（降级模式）时 amv/ma10 保持 None：温度区整体留空。
+    # 禁止用 0.0 兜底——0 会被下游读成「AMV 归零」，那是另一条结论，不是「没数据」。
+    amv_raw = regime.get("amv")
+    amv = None if amv_raw is None else float(amv_raw)
     ma10 = regime.get("ma10")
-    excess = None if ma10 is None else round(amv - float(ma10), 2)
-    excess_pct = None if not ma10 else round((amv / float(ma10) - 1) * 100, 4)
+    excess = None if (ma10 is None or amv is None) else round(amv - float(ma10), 2)
+    excess_pct = None if (not ma10 or amv is None) else round((amv / float(ma10) - 1) * 100, 4)
     state = regime.get("state")
     # A（2026-11-03）：AMV 与 MA10 的位置关系必须显式输出；state=多 但 AMV 在 MA10 下方 = 单轨未确认
     unconfirmed = bool(state == "多" and excess is not None and excess < 0)
@@ -281,9 +321,12 @@ def build_temperature(date: str, dates: List[str], regime: Dict[str, Any],
     # 第几天：切换日算第 1 天（交易日口径，来自 sector_daily 的交易日序列）
     sw = regime.get("last_switch") or {}
     sw_date = _norm_date(sw.get("date"))
-    _require(sw_date in dates, f"amv_regime.last_switch.date={sw.get('date')} 不在交易日序列里")
-    day_n = dates.index(date) - dates.index(sw_date) + 1
-    _require(day_n >= 1, f"切换日 {sw_date} 晚于目标日 {date}")
+    if sw_date:
+        _require(sw_date in dates, f"amv_regime.last_switch.date={sw.get('date')} 不在交易日序列里")
+        day_n = dates.index(date) - dates.index(sw_date) + 1
+        _require(day_n >= 1, f"切换日 {sw_date} 晚于目标日 {date}")
+    else:
+        day_n = None   # O1 未提供：不判「第几天」（None ≠ 0，前端显示 —）
     # 上一次切换的方向（给顶部总述判「空转多 / 多转空」）
     prev_dir = None
     for s in reversed((regime.get("recent_switches") or [])[:-1]):
@@ -301,7 +344,7 @@ def build_temperature(date: str, dates: List[str], regime: Dict[str, Any],
     delta_pp = None if (ratio is None or prev_ratio is None) else round((float(ratio) - float(prev_ratio)) * 100, 2)
 
     return {
-        "amv": {"value": round(amv, 2), "unit": "亿"},
+        "amv": {"value": None if amv is None else round(amv, 2), "unit": "亿"},
         "amv_pct": _round(regime.get("pct"), 2),
         "ma10": {"value": _round(ma10, 2), "unit": "亿"},
         "excess": {"value": excess, "unit": "亿", "pct": excess_pct,
@@ -745,11 +788,24 @@ def write_outputs(out: Dict[str, Any], date: str, out_dir: Path, dry_run: bool) 
 
 
 def main(argv=None) -> int:
-    global PANEL_DIR  # noqa: PLW0603 - 测试/换机重定向用；默认即生产路径
+    # noqa: PLW0603 - 测试/换机/第三方重定向专用；默认值即生产路径，不改生产行为
+    global PANEL_DIR, DB_DIR, POOL_DIR, THS_DB, AMV_DB, TRACK_DB, INDEX_DB
     ap = argparse.ArgumentParser(description="复盘六格数据产物生成器")
     ap.add_argument("--date", default=None, help="目标交易日 YYYY-MM-DD / YYYYMMDD（默认取 sector_temp 的 date）")
     ap.add_argument("--panel-dir", default=str(PANEL_DIR))
-    ap.add_argument("--out-dir", default=str(PANEL_DIR))
+    # 2026-11-20 修正：原来 default 直接写死 str(PANEL_DIR)，而 argparse 的 default 在**解析前**就求值，
+    # 于是“只传 --panel-dir 不传 --out-dir”时产物仍落到生产目录（实测把 e2e 测试数据写进了真实
+    # data/panel，污染六格产物）。改为默认 None，解析后再回落到**已被 --panel-dir 改写过的** PANEL_DIR。
+    ap.add_argument("--out-dir", default=None, help="产物目录，默认跟 --panel-dir")
+    # 2026-11-20（对外可用）：三个目录参数 + 降级开关，供独立部署指向自己的数据树。
+    # 默认值全等于生产路径，不传则行为与之前逐字一致。
+    ap.add_argument("--data-dir", default=None,
+                    help="库目录（含 ths_board.db / amv_board.db / track_pool.db / ths_index.db），默认 <WS>/data")
+    ap.add_argument("--pool-dir", default=None, help="涨停池目录（hithink_YYYYMMDD_limitup.json），默认工作区下的 xiaoshi_cache")
+    ap.add_argument("--allow-degraded", action="store_true",
+                    help="O 档源（amv_regime / position_cap / amv_breadth）缺失时降级为「未提供」而不报错")
+    ap.add_argument("--caliber-note", default=None,
+                    help="份额口径说明（如「成交额份额」），原样写进产物 meta.caliber_note，不从推断")
     ap.add_argument("--verdicts", default=None, help="外部 verdicts JSON（只覆盖非空字段）")
     ap.add_argument("--actions", default=None, help="外部动作 JSON（{格key: 动作}，只覆盖非空）")
     ap.add_argument("--relayout", default=None,
@@ -757,9 +813,17 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
 
+    if args.data_dir:
+        DB_DIR = Path(args.data_dir)
+        THS_DB = DB_DIR / "ths_board.db"
+        AMV_DB = DB_DIR / "amv_board.db"
+        TRACK_DB = DB_DIR / "track_pool.db"
+        INDEX_DB = DB_DIR / "ths_index.db"
+    if args.pool_dir:
+        POOL_DIR = Path(args.pool_dir)
     if args.panel_dir != str(PANEL_DIR):
         PANEL_DIR = Path(args.panel_dir)
-    out_dir = Path(args.out_dir)
+    out_dir = Path(args.out_dir) if args.out_dir else PANEL_DIR
 
     # --relayout：只补版式字段（旧产物兼容），不重新计算任何口径
     if args.relayout:
@@ -788,9 +852,9 @@ def main(argv=None) -> int:
     sd_map, dates = load_sector_daily(date)
     ladder = load_ladder(date)
     pool = load_limitup_pool(date)
-    regime = load_regime(date)
-    cap = load_position_cap(date)
-    breadth = load_breadth(date)
+    regime = load_regime(date, optional=args.allow_degraded)
+    cap = load_position_cap(date, optional=args.allow_degraded)
+    breadth = load_breadth(date, optional=args.allow_degraded)
     senti = load_sentiment(date)
     turnover = load_turnover(date)
     l2_map = load_l2_map()
@@ -851,6 +915,10 @@ def main(argv=None) -> int:
 
     # 校验：sentiment 的 2板+/高度 与涨停池逐股统计一致（不一致只警告，不拦）
     warnings: List[str] = []
+    # 降级台账：哪几份 O 档没提供。写进 meta.degraded，前端与回执都看得见（不静默）
+    degraded: List[str] = [v["_skip"] for v in (regime, cap, breadth) if v.get("_skip")]
+    for d in degraded:
+        warnings.append("降级：" + d)
     if senti.get("lb2plus") is not None and int(senti["lb2plus"]) != cells[5]["lb2plus_n"]:
         warnings.append(f"sentiment.lb2plus={senti['lb2plus']} ≠ 涨停池统计 {cells[5]['lb2plus_n']}")
     if senti.get("height") is not None and int(senti["height"]) != (cells[5]["max_height"] or 0):
@@ -872,13 +940,15 @@ def main(argv=None) -> int:
             "trade_date": date,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "builder": "tools/review_six_build.py",
+            "caliber_note": args.caliber_note,
+            "degraded": degraded,
             "sources": {
                 "sector_temp": {"path": "data/panel/sector_temp_latest.json", "date": st.get("date")},
                 "sector_daily": {"path": "data/amv_board.db::sector_daily", "date": date,
                                  "prev_date": prev_d, "d5_date": d5_d},
                 "sector_ladder": {"path": f"data/panel/sector_ladder_{_date8(date)}.json",
                                   "date": _norm_date(ladder.get("trade_date"))},
-                "limitup_pool": {"path": str(pool["path"].relative_to(WS)).replace("\\", "/"),
+                "limitup_pool": {"path": _rel(pool["path"]),
                                  "date": _norm_date(str(pool["path"].stem.split("_")[1])),
                                  "total": pool["total"]},
                 "amv_regime": {"path": "data/panel/amv_regime_latest.json", "date": _norm_date(regime.get("date"))},
