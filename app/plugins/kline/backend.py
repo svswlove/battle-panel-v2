@@ -25,9 +25,26 @@ from __future__ import annotations
 
 import contextlib
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+
+try:
+    from . import f10 as _f10  # type: ignore
+except ImportError:
+    try:
+        from app.plugins.kline import f10 as _f10  # type: ignore
+    except ImportError:
+        import importlib.util as _ilu
+        import sys as _sys
+
+        _f10_spec = _ilu.spec_from_file_location("_panel_v2_kline_f10", Path(__file__).resolve().parent / "f10.py")
+        if _f10_spec is None or _f10_spec.loader is None:
+            raise ImportError("无法加载 kline/f10.py")
+        _f10 = _ilu.module_from_spec(_f10_spec)
+        _sys.modules[_f10_spec.name] = _f10
+        _f10_spec.loader.exec_module(_f10)
 
 AMV_DB = "amv_board.db"
 MAX_LIMIT = 500
@@ -857,6 +874,10 @@ def build_intraday_multi(ctx: Any, ts_code: str, days: int = 5) -> Dict[str, Any
 
 
 def register(ctx: Any) -> APIRouter:
+    reg = getattr(ctx, "register_hook", None)
+    if callable(reg):
+        reg("kline.f10_brief", _f10.f10_brief)
+        reg("kline.f10_valuation_only", _f10.f10_valuation_only)
     router = APIRouter()
 
     @router.get("/bars/{ts_code}")

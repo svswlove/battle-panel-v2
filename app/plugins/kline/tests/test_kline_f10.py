@@ -1,26 +1,26 @@
 # -*- coding: utf-8 -*-
-"""core 行情门面 · F10 B2 段（`quotes.f10_brief`）契约测试。
-
-不打真实网络：`_f10_client` 用假客户端替换，验证门面自己的逻辑
-（Entry/参数、result_sets 取值、单项失败降级、重试一次、TTL 缓存、熔断、代理旁路）。
-口径来源：旧 8800 `server.py::_eltdx_f10_brief()` 的 B2 半段（逐项移植）。
-"""
+"""F10 B2 段（`app/plugins/kline/f10.py`）契约与降级测试（批 3b 从 core/quotes 迁出）。"""
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from app.core import paths as core_paths  # noqa: E402
 from app.core import quotes as Q  # noqa: E402
+from app.core.contract import PluginContext, load_manifest, scan_plugin_source  # noqa: E402
+from app.plugins.kline import f10 as K_F10  # noqa: E402
+from tools.cutover_gate import _check_no_write_code  # noqa: E402
 
-
-# ---------------------------------------------------------------- 假 F10 客户端
+KLINE_DIR = ROOT / "app" / "plugins" / "kline"
 
 
 class _Table:
@@ -38,12 +38,10 @@ class _Resp:
 
 
 class _FakeF10:
-    """形状与 eltdx `F10Client` 一致（valuation/shareholder_change_plans/.../call）。"""
-
     def __init__(self, fail=(), empty=()):
         self.calls = []
-        self.fail = set(fail)          # 命中的方法名/Entry 抛异常
-        self.empty = set(empty)        # 命中的方法名/Entry 返回空表
+        self.fail = set(fail)
+        self.empty = set(empty)
 
     def _maybe_fail(self, name):
         if name in self.fail:
@@ -86,12 +84,12 @@ class _FakeF10:
         if "forecast" in self.empty:
             return _Resp([[], [], [], [], []])
         return _Resp([
-            [{"nyear": "2026"}],                       # t0：预测起始年
-            [{"T036": "67.191", "T021": "17775958", "T033": "8442193"}],   # t1
+            [{"nyear": "2026"}],
+            [{"T036": "67.191", "T021": "17775958", "T033": "8442193"}],
             [{"T002": "2023", "T012": "10370866", "T018": "7473407.16"},
-             {"T002": "2025", "T012": "11480895", "T018": "8232007"}],     # t2 历史（乱序输入）
+             {"T002": "2025", "T012": "11480895", "T018": "8232007"}],
             [],
-            [{"t023": "39", "rq": "2026-10-01"}],       # t4 机构数
+            [{"t023": "39", "rq": "2026-10-01"}],
         ])
 
     def stock_score(self, code, section="pf", arg="", **kw):
@@ -127,144 +125,127 @@ class _FakeF10:
         return _Resp([[]])
 
 
+def _make_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: _FakeF10 | None):
+    monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
+    real_ctx = PluginContext(load_manifest(KLINE_DIR))
+
+    def _fake_call(fn_name: str, *args, **kwargs):
+        if fake is None:
+            raise RuntimeError("F10Client 不可用")
+        target = fake
+        for part in fn_name.split("."):
+            target = getattr(target, part)
+        return target(*args, **kwargs)
+
+    transport = SimpleNamespace(
+        f10_no_proxy=Q.f10_no_proxy,
+        f10_call=_fake_call,
+    )
+    return SimpleNamespace(
+        id=real_ctx.id,
+        manifest=real_ctx.manifest,
+        cache_read=real_ctx.cache_read,
+        cache_write=real_ctx.cache_write,
+        quotes=transport,
+    )
+
+
 @pytest.fixture(autouse=True)
-def _reset(monkeypatch, tmp_path):
-    """每个用例：清内存缓存 + **把 B2 落盘缓存指到临时目录**。
-
-    2026-10-26 加落盘缓存后必需隔开：否则用例会读到 `data/cache/f10_b2/`
-    里真实跑出来的数据，拿到 PE=20.72 而不是假客户端给的 20.49（实测踩过）。
-    """
+def _reset():
+    K_F10.reset()
     Q.reset()
-    monkeypatch.setattr(Q, "F10_B2_CACHE_DIR", str(tmp_path / "f10_b2"))
     yield
+    K_F10.reset()
     Q.reset()
-    monkeypatch.setattr(Q, "F10_B2_CACHE_DIR", None)
 
 
-def _install(monkeypatch, fake):
-    monkeypatch.setattr(Q, "_f10_client", lambda: fake)
-
-
-# ---------------------------------------------------------------- 正常路径
-
-
-def test_f10_brief_fills_all_segments(monkeypatch) -> None:
+def test_f10_brief_fills_all_segments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10()
-    _install(monkeypatch, fake)
-    out = Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    out = K_F10.f10_brief(ctx, "sh600519")
     assert out["errors"] == []
-    assert out["val"] == {"pe_ttm": 20.49, "pe_pct": 19.06, "pb_mrq": 6.64,
-                          "pb_pct": 9.65, "total_mcap": 9999999999999.0,
-                          "float_mcap": 1668858904576.0}
-    # 增减持：新→旧、只留 2 条
+    assert out["val"] == {
+        "pe_ttm": 20.49, "pe_pct": 19.06, "pb_mrq": 6.64,
+        "pb_pct": 9.65, "total_mcap": 9999999999999.0, "float_mcap": 1668858904576.0,
+    }
     assert [p["date"] for p in out["plans"]] == ["2025-12-30", "2024-01-01"]
     assert out["north"] == {"date": "2026-09-30", "ratio": 4.42, "chg_pct": 2.8896}
     assert out["forecast"] == {"year": 2026, "eps": 67.191, "org_count": 39}
     assert out["sector"] == "白酒"
-    # 业绩历史：年份升序、万元→亿、同比只对有前值算；预测年（2027/2028）接在历史后
     assert out["perf"]["years"] == [2023, 2025, 2026, 2027, 2028]
     assert out["perf"]["revenue"][0] == pytest.approx(1037.0866, abs=1e-4)
     assert out["perf"]["yoy_rev"][0] is None
-    # 融资融券：坏日期行跳过
     assert len(out["rzrq"]) == 1 and out["rzrq"][0]["date"] == "2026-10-23"
-    # 季度业绩：新→旧；元→亿
     assert out["perf_q"]["periods"][0]["rq"] == "2026-06-30"
     assert out["perf_q"]["periods"][0]["net"] == pytest.approx(172.7437, abs=1e-4)
     assert out["perf_q"]["years"]["2026"]["count"] == 2
-    # 股东户数序列
     assert out["gdhs"]["periods"][0]["holders"] == 296404
-    # Entry / 参数照搬旧端
     entries = [c for c in fake.calls if c[0] == "call"]
     assert ("call", "CWServ.tdxf10_gg_cwfx", ("600519", "zyzb", "")) in entries
-    assert ("call", "CWServ.tdxf10_gg_gdyj",
-            ("600519", "gdrs", "", "", "1", "1", "40")) in entries
+    assert ("call", "CWServ.tdxf10_gg_gdyj", ("600519", "gdrs", "", "", "1", "1", "40")) in entries
     assert ("valuation", "sh600519", "200191") in fake.calls
 
 
-def test_f10_brief_caches_for_ttl(monkeypatch) -> None:
-    """同一代码第二次不再打上游（内存层）。"""
+def test_f10_brief_caches_for_ttl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10()
-    _install(monkeypatch, fake)
-    Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    K_F10.f10_brief(ctx, "sh600519")
     n = len(fake.calls)
-    Q.f10_brief("sh600519")           # 命中缓存：不再打上游
+    K_F10.f10_brief(ctx, "sh600519")
     assert len(fake.calls) == n
 
 
-def test_f10_b2_survives_process_restart(monkeypatch) -> None:
-    """2026-10-26 主人选型（方案二）：B2 落盘，**进程重启后仍不冷查**。
-
-    这是本次改造的核心目的：面板常驻后台、偶尔看一眼，不该每次都等 7-12s。
-    旧行为（F10_TTL=60s 纯内存）下，重启/关面板 = 内存全清 = 下一个请求必冷。
-
-    验证手法：跑一次 → 模拟「进程重启」（清内存缓存，磁盘不动）→ 再跑，
-    仍不得调上游。
-    """
+def test_f10_b2_survives_process_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10()
-    _install(monkeypatch, fake)
-    first = Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    first = K_F10.f10_brief(ctx, "sh600519")
     assert first["val"]["pe_ttm"] == 20.49
     n = len(fake.calls)
 
-    # 模拟进程重启：只清内存，不碰磁盘
-    Q._f10_cache.clear()
-    again = Q.f10_brief("sh600519")
-
-    assert len(fake.calls) == n, "进程重启后又去冷查了——落盘缓存没生效"
-    assert again["val"] == first["val"], "从磁盘取回的值与首次不一致"
-    assert again["perf_q"] and again["gdhs"], "落盘漏了段"
+    K_F10._f10_cache.clear()
+    again = K_F10.f10_brief(ctx, "sh600519")
+    assert len(fake.calls) == n
+    assert again["val"] == first["val"]
+    assert again["perf_q"] and again["gdhs"]
 
 
-def test_f10_b2_expires_across_trading_day(monkeypatch) -> None:
-    """跨交易日必须重拉（不能把昨天的基本面当今天用）。"""
+def test_f10_b2_expires_across_trading_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10()
-    _install(monkeypatch, fake)
-    Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    K_F10.f10_brief(ctx, "sh600519")
     n = len(fake.calls)
 
-    # 把磁盘里的 trade_date 改成昨天 + 清内存 = 模拟隔日
-    import json as _json
-    import os as _os
-    d = Q._f10_b2_dir()
-    p = _os.path.join(d, "sh600519.json")
-    with open(p, encoding="utf-8") as f:
-        doc = _json.load(f)
+    cname = K_F10._b2_cache_name("sh600519")
+    doc = ctx.cache_read(cname)
     doc["trade_date"] = "20200101"
-    with open(p, "w", encoding="utf-8") as f:
-        _json.dump(doc, f, ensure_ascii=False)
-    Q._f10_cache.clear()
+    ctx.cache_write(cname, doc)
+    K_F10._f10_cache.clear()
 
-    Q.f10_brief("sh600519")
-    assert len(fake.calls) > n, "跨交易日仍读旧缓存，会拿昨天的 PE/股东户数当今天"
-
-
-# ---------------------------------------------------------------- 降级路径
+    K_F10.f10_brief(ctx, "sh600519")
+    assert len(fake.calls) > n
 
 
-def test_single_segment_failure_keeps_others(monkeypatch) -> None:
-    """单项失败（valuation 502）→ 该项空，其余段照常（不整批丢）。"""
+def test_single_segment_failure_keeps_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10(fail={"valuation"})
-    _install(monkeypatch, fake)
-    out = Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    out = K_F10.f10_brief(ctx, "sh600519")
     assert out["val"] == {}
     assert "valuation" in out["errors"]
     assert out["north"] and out["perf_q"] and out["gdhs"]
     assert out["forecast"]["eps"] == 67.191
 
 
-def test_empty_tables_are_null_not_zero(monkeypatch) -> None:
-    """0 行是正常无数据 → None/[]，不补 0（不编造）。"""
+def test_empty_tables_are_null_not_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10(empty={"valuation", "plans", "north", "forecast",
                            "CWServ.tdxf10_gg_cwfx", "CWServ.tdxf10_gg_gdyj"})
-    _install(monkeypatch, fake)
-    out = Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    out = K_F10.f10_brief(ctx, "sh600519")
     assert out["val"] == {}
     assert out["plans"] == [] and out["north"] is None and out["forecast"] is None
     assert out["perf"] is None and out["perf_q"] is None and out["gdhs"] is None
 
 
-def test_retries_once_then_gives_up(monkeypatch) -> None:
-    """失败重试 1 次（总 2 次尝试），仍失败则该项降级——不无限重试。"""
+def test_retries_once_then_gives_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state = {"n": 0}
 
     class _Flaky(_FakeF10):
@@ -274,15 +255,29 @@ def test_retries_once_then_gives_up(monkeypatch) -> None:
                 raise RuntimeError("first 502")
             return super().valuation(code, req_id=req_id, **kw)
 
-    _install(monkeypatch, _Flaky())
-    out = Q.f10_brief("sh600519")
-    assert state["n"] == 2, "必须重试一次"
+    monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
+    real_ctx = PluginContext(load_manifest(KLINE_DIR))
+    flaky = _Flaky()
+
+    def _call_flaky(fn_name, *args, **kwargs):
+        cur = flaky
+        for part in fn_name.split("."):
+            cur = getattr(cur, part)
+        return cur(*args, **kwargs)
+
+    # 验证传输层在 1 次失败后可被 retries 或 fallback；此处测传输层真实的 Q._f10_client 重试次数
+    monkeypatch.setattr(Q, "_f10_client", lambda: flaky)
+    ctx_real_transport = SimpleNamespace(
+        id=real_ctx.id, manifest=real_ctx.manifest,
+        cache_read=real_ctx.cache_read, cache_write=real_ctx.cache_write,
+        quotes=SimpleNamespace(f10_no_proxy=Q.f10_no_proxy, f10_call=Q.f10_call),
+    )
+    out = K_F10.f10_brief(ctx_real_transport, "sh600519")
+    assert state["n"] == 2
     assert out["val"]["pe_ttm"] == 20.49
 
-    # 2026-10-26：第一次成功已落盘，必须连磁盘一起清，否则第二段直接读盘、
-    # 根本不会去调上游（那样就测不到「总是失败」的重试口径了）。
-    Q.reset()
-    Q._f10_b2_clear("sh600519")
+    K_F10.reset()
+    K_F10.clear_b2_cache(ctx_real_transport, "sh600519")
 
     class _Always(_FakeF10):
         def valuation(self, code, req_id="200191", **kw):
@@ -290,48 +285,39 @@ def test_retries_once_then_gives_up(monkeypatch) -> None:
             state["m"] += 1
             raise RuntimeError("always 502")
 
-    _install(monkeypatch, _Always())
-    out2 = Q.f10_brief("sh600519")
+    monkeypatch.setattr(Q, "_f10_client", lambda: _Always())
+    out2 = K_F10.f10_brief(ctx_real_transport, "sh600519")
     assert out2["val"] == {}
-    assert state["m"] == 2, "只重试一次，不搞第三次"
+    assert state["m"] == 2
 
 
-def test_client_unavailable_degrades(monkeypatch) -> None:
-    monkeypatch.setattr(Q, "_f10_client", lambda: None)
-    out = Q.f10_brief("sh600519")
+def test_client_unavailable_degrades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _make_ctx(tmp_path, monkeypatch, None)
+    out = K_F10.f10_brief(ctx, "sh600519")
     assert out["val"] == {} and out["plans"] == []
-    assert out["errors"], "客户端不可用必须留痕"
+    assert out["errors"]
 
 
-def test_circuit_opens_after_repeated_total_failure(monkeypatch) -> None:
-    """整批全空连续 N 次 → 熔断窗口内直接返回（不再白等超时）。"""
+def test_circuit_opens_after_repeated_total_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10(fail={"valuation", "plans", "north", "forecast", "score",
                           "CWServ.tdxf10_gg_cwfx", "CWServ.tdxf10_gg_gdyj"})
-    _install(monkeypatch, fake)
-    for _ in range(Q.F10_FAIL_STREAK):
-        Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    for _ in range(K_F10.F10_FAIL_STREAK):
+        K_F10.f10_brief(ctx, "sh600519")
     n = len(fake.calls)
-    out = Q.f10_brief("sh600519")
-    assert len(fake.calls) == n, "熔断窗口内不得再打上游"
+    out = K_F10.f10_brief(ctx, "sh600519")
+    assert len(fake.calls) == n
     assert "circuit_open" in out["errors"]
 
 
-def test_bad_code_returns_empty(monkeypatch) -> None:
+def test_bad_code_returns_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeF10()
-    _install(monkeypatch, fake)
-    out = Q.f10_brief("")
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    out = K_F10.f10_brief(ctx, "")
     assert out["errors"] == ["bad_code"] and not fake.calls
 
 
-# ---------------------------------------------------------------- 代理旁路
-
-
-def test_no_proxy_bypass_covers_f10_hosts(monkeypatch) -> None:
-    """F10 调用期间 7615 网关必须在 no_proxy 里（代理一关就 WinError 10061）。
-
-    ⚠ Windows 的 `os.environ` 大小写不敏感（写 no_proxy 就是写 NO_PROXY），
-    所以断言只看合并后的值，不区分两个键。
-    """
+def test_no_proxy_bypass_covers_f10_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
     seen = {}
     orig = _FakeF10.valuation
@@ -341,10 +327,26 @@ def test_no_proxy_bypass_covers_f10_hosts(monkeypatch) -> None:
         return orig(self, code, req_id=req_id, **kw)
 
     monkeypatch.setattr(_FakeF10, "valuation", spy)
-    _install(monkeypatch, _FakeF10())
-    Q.f10_brief("sh600519")
+    ctx = _make_ctx(tmp_path, monkeypatch, _FakeF10())
+    K_F10.f10_brief(ctx, "sh600519")
     assert "static.tdx.com.cn" in seen["no_proxy"]
     assert "hot.icfqs.com" in seen["no_proxy"]
-    assert "localhost" in seen["no_proxy"], "原有条目必须保留"
-    # 退出后还原（不污染其它请求）
+    assert "localhost" in seen["no_proxy"]
     assert (os.environ.get("no_proxy") or os.environ.get("NO_PROXY")) == "localhost,127.0.0.1"
+
+
+def test_quotes_core_no_longer_hosts_f10_domain_parsers() -> None:
+    """批 3b 守门：quotes.py 只留 F10 HTTP 传输原语，不再放 9 段解析与 B2 业务缓存。"""
+    for removed in ("f10_brief", "f10_valuation_only", "_f10_parse_valuation", "_f10_b2_load"):
+        assert not hasattr(Q, removed), f"app.core.quotes 不应保留 {removed}"
+    assert callable(getattr(Q, "f10_call", None))
+    assert callable(getattr(Q, "f10_no_proxy", None))
+
+
+def test_kline_f10_passes_arch_guard_and_no_write_scan() -> None:
+    src = (KLINE_DIR / "f10.py").read_text(encoding="utf-8")
+    hits = scan_plugin_source(src, "app/plugins/kline/f10.py", "kline", set(), {"kline", "compat_kline"})
+    assert hits == set(), f"kline/f10.py 存在架构违规: {hits}"
+    rows = []
+    _check_no_write_code(rows)
+    assert rows and rows[0]["ok"], rows

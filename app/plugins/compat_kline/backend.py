@@ -63,6 +63,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core import paths as _core_paths
+from app.core.contract import get_hook as _get_hook
 
 # ---------------------------------------------------------------- 常量（照旧端）
 
@@ -2170,22 +2171,23 @@ def _f10_b1(ctx: Any, glb: str) -> Dict[str, Any]:
 
 
 def _f10_b2(ctx: Any, glb: str, force: bool = False) -> Dict[str, Any]:
-    """B2 段（F10 HTTP 批）→ 门面 `ctx.quotes.f10_brief()` 的结果；不可用 → 全空。
-
-    旧 8800 `_eltdx_f10_brief()` 的 B2 半段：同一 eltdx `F10Client`、同一 Entry/参数/字段名，
-    只是客户端由 core 行情门面持有（插件不得自建行情客户端，CONTRACT §4.1）。
-    """
+    """B2 段（F10 HTTP 批）→ 优先走 `kline.f10`，兼容假门面 `f10_brief()`；不可用 → 全空。"""
     empty: Dict[str, Any] = {"val": {}, "plans": [], "north": None, "forecast": None,
                              "sector": None, "perf": None, "rzrq": [],
                              "perf_q": None, "gdhs": None, "source": None, "errors": [],
                              "fetched_at": None}
     q = _qs(ctx)
     fn = getattr(q, "f10_brief", None)
-    if not callable(fn):
+    hook = _get_hook("kline.f10_brief")
+    has_transport = callable(getattr(q, "f10_call", None)) or callable(getattr(q, "_f10_call", None))
+    if not callable(fn) and not (callable(hook) and has_transport):
         empty["errors"] = ["facade_missing"]
         return empty
     try:
-        res = fn(glb, force=force) if force else fn(glb)
+        if callable(fn):
+            res = fn(glb, force=force) if force else fn(glb)
+        else:
+            res = hook(ctx, glb, force=force)
     except Exception as exc:  # noqa: BLE001 - B2 整体失败不阻塞 B1
         empty["errors"] = ["%s: %s" % (type(exc).__name__, exc)]
         return empty
@@ -2355,9 +2357,17 @@ def register(ctx: Any) -> APIRouter:
         out: Dict[str, Any] = {"ok": True, "code": code, "val": {}, "fetched_at": None}
         try:
             fn = getattr(ctx.quotes, "f10_valuation_only", None)
-            if fn is None:          # 旧门面：不含轻量口 → 前端等完整段
+            hook = _get_hook("kline.f10_valuation_only")
+            has_transport = (
+                callable(getattr(ctx.quotes, "f10_call", None))
+                or callable(getattr(ctx.quotes, "_f10_call", None))
+            )
+            if callable(fn):
+                res = fn(glb)
+            elif callable(hook) and has_transport:
+                res = hook(ctx, glb)
+            else:
                 return out
-            res = fn(glb)
             if isinstance(res, dict):
                 out["val"] = dict(res.get("val") or {})
                 out["fetched_at"] = res.get("fetched_at")
