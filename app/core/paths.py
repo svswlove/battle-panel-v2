@@ -387,6 +387,14 @@ READABLE_LIB: dict[str, LibSpec] = {
             "DEADLINE_T", "SESSION_MINUTES",
         ),
     ),
+    # 恐慌广度口径库（批 3b 下沉 ops）：唯一源 = engine/collectors/panic_breadth.py
+    "panic_breadth": LibSpec(
+        path=WS / "engine" / "collectors" / "panic_breadth.py",
+        exports=(
+            "WINDOW", "MIN_SAMPLE", "raw_from_snapshot", "score_row", "state_of",
+            "prev_trading_day", "turnover_context", "amount_ratio_window", "amount_by_day",
+        ),
+    ),
 }
 
 
@@ -465,9 +473,10 @@ def ensure_out_dir() -> Path:
 
 @dataclass(frozen=True)
 class SubprocessSpec:
-    """受控子进程白名单规格（批 3a）：只允许运行核心登记的固定脚本。"""
+    """受控子进程白名单规格（批 3a/3b）：只允许运行核心登记的固定脚本。"""
     cmd: tuple[str, ...]
     timeout_s: float = 120.0
+    cwd: Path | None = None
 
 
 ALLOWED_SUBPROCESSES: dict[str, SubprocessSpec] = {
@@ -494,6 +503,15 @@ ALLOWED_SUBPROCESSES: dict[str, SubprocessSpec] = {
     "check_panel_consistency": SubprocessSpec(
         cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "check_panel_consistency.py")),
         timeout_s=60.0,
+    ),
+    "news_ingest": SubprocessSpec(
+        cmd=(sys.executable, "-X", "utf8", "-m", "news_events", "ingest"),
+        timeout_s=90.0,
+        cwd=WS / "projects" / "news-events",
+    ),
+    "ops_runner": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "ops_runner.py")),
+        timeout_s=310.0,
     ),
 }
 

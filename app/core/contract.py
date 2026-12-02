@@ -72,6 +72,23 @@ class LockTimeoutError(RuntimeError):
     """跨进程文件锁等待超时。"""
 
 
+# 核心钩子注册表（批 3b）：供插件向 core 控制面注册可调用入口，core 不按域名硬编码。
+_HOOKS: dict[str, Any] = {}
+
+
+def register_hook(name: str, fn: Any) -> None:
+    """注册一个受控运行时钩子（如 news.ingest / ops.run_script）。"""
+    key = _as_str(name, "hook.name")
+    if not callable(fn):
+        raise ValueError(f"hook {key} 必须可调用")
+    _HOOKS[key] = fn
+
+
+def get_hook(name: str) -> Any:
+    """按名字取已注册钩子；未注册返回 None。"""
+    return _HOOKS.get(name)
+
+
 # ---------------------------------------------------------------- 版本
 
 
@@ -945,17 +962,12 @@ class PluginContext:
         """手动触发一个**数据类**计划任务（`POST /api/ops/run` 的实现面）。
 
         必须先在 `manifest.data.ops_run` 声明 `true`，否则 `PermissionError`。
-
-        为什么在 core 而不是插件：底层是 `schtasks /run`（跨进程系统操作），插件侧静态禁
-        子进程。实现与语义单源都在 `app/core/ops_run.py` + 旧仓
-        `engine/ops/ops_status.py::run_manual`（白名单/冷却/文件锁全在旧仓，不复制）。
-
-        返回旧仓原样 dict（`{ok, reason, task, ts, message}`），**异常与超时也返回 dict**
-        （`ok=false` + `reason`）——HTTP 层据此如实回 200/5xx，不静默吞。
-        旧仓缺失/导入失败 → `RuntimeError`（不降级成 `ok:false`，避免「看着触发其实没跑」）。
         """
         if not self.manifest.ops_run:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.ops_run 声明 true")
+        hook = get_hook("ops.run")
+        if callable(hook):
+            return hook(name, timeout_s=timeout_s)
         from app.core import ops_run as _ops_run  # noqa: PLC0415 - 避开循环导入
 
         try:
@@ -964,26 +976,15 @@ class PluginContext:
             raise RuntimeError(str(exc)) from exc
 
     def ops_action(self, name: str) -> dict[str, Any]:
-        """执行一个**固定动作**（`amv_refresh` / `sector_backfill` / `ops_snapshot`，2026-10-24 M1 新增）。
+        """执行一个**固定动作**（`amv_refresh` / `sector_backfill` / `ops_snapshot`）。
 
-        与 `ops_run()` 的区别：那个触发**计划任务名**（白名单在旧仓 `run_manual`）；
-        这个只认 `app/core/ops_run.py::OPS_ACTIONS` 里登记的名字，对应旧 8800
-        固定 handler（`POST /api/amv_refresh`、`/api/sector_track_backfill`）。
-
-        `sector_restart` 已于 2026-10-30 随 8002 下线整条摘除（不再是可调名字；
-        旧口径的 retired/410 桩也一并删，代码里不再留 8002 指针）。
-
-        为什么也在 core：三条都是**起线程/杀进程/拉进程**（插件侧静态禁子进程/线程），
-        而语义单源原本就写在旧 server.py 的处理函数体里（锁、超时、结果形状）。
-
-        声明：同一把门 `manifest.data.ops_run: true`（它守的是「这只手能起后台动作」，
-        不区分是 schtasks 还是固定动作）；不另开字段，免得两份声明漂。
-
-        返回值一律是 dict，带旧端形状；需要翻译成 HTTP 状态的额外带 `http` 键（插件层负责）。
-        未知动作名 → ValueError（调用方 400）。
+        必须先在 `manifest.data.ops_run` 声明 `true`，否则 `PermissionError`。
         """
         if not self.manifest.ops_run:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.ops_run 声明 true")
+        hook = get_hook("ops.action")
+        if callable(hook):
+            return hook(name)
         from app.core import ops_run as _ops_run  # noqa: PLC0415 - 避开循环导入
 
         return _ops_run.run_action(name)
@@ -1165,13 +1166,11 @@ class PluginContext:
             path, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         )
 
-    def data_write_text(self, rel_path: str, content: str) -> Path:
-        """原子写本插件自己 data_dir 下的文件（禁止路径穿越）。"""
+    def _resolve_data_file(self, rel_path: str) -> Path:
+        """把 rel_path 解析为本插件 data_dir 下的安全目标路径（禁止穿越）。"""
         raw = str(rel_path or "").strip()
         if not raw or "\x00" in raw or Path(raw).is_absolute():
             raise ValueError(f"非法相对路径: {rel_path!r}")
-        if not isinstance(content, str):
-            raise ValueError("data_write_text 的 content 必须是 str")
         base = self.data_dir.resolve()
         target = (base / raw).resolve()
         try:
@@ -1180,7 +1179,34 @@ class PluginContext:
             raise ValueError(f"路径越出本插件 data_dir: {rel_path!r}") from exc
         if target == base:
             raise ValueError("不能将 data_dir 本身作为文件路径")
+        return target
+
+    def data_write_text(self, rel_path: str, content: str) -> Path:
+        """原子写本插件自己 data_dir 下的文件（禁止路径穿越）。"""
+        if not isinstance(content, str):
+            raise ValueError("data_write_text 的 content 必须是 str")
+        target = self._resolve_data_file(rel_path)
         return self._atomic_write_text(target, content)
+
+    def data_append_text(self, rel_path: str, content: str) -> Path:
+        """向本插件自己 data_dir 下的日志/流水文本追加一段内容（禁止路径穿越）。"""
+        if not isinstance(content, str):
+            raise ValueError("data_append_text 的 content 必须是 str")
+        target = self._resolve_data_file(rel_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(content)
+        return target
+
+    def register_hook(self, name: str, fn: Any) -> None:
+        """向核心控制面注册受控钩子。"""
+        register_hook(name, fn)
+
+    def notify_status(self) -> dict[str, Any]:
+        """只读读取核心通知通道状态。"""
+        from app.core import notify as _notify  # noqa: PLC0415 - 懒引入
+
+        return _notify.status()
 
     def output_read(self, plugin_id: str, name: str, default: Any = None) -> Any:
         """只读**另一个插件**的输出 JSON（跨插件产销分离，须先在 depends/outputs 声明）。"""
@@ -1229,23 +1255,26 @@ class PluginContext:
             eff_timeout = max(0.05, min(float(timeout_s), spec.timeout_s))
 
         cmd = [*spec.cmd, *clean_args]
+        work_dir = str(spec.cwd or paths.PANEL_V2_DIR)
+        run_kwargs: dict[str, Any] = {
+            "cwd": work_dir,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": eff_timeout,
+            "shell": False,
+            "check": False,
+        }
+        if sys.platform == "win32":
+            run_kwargs["creationflags"] = 0x08000000
         started = time.perf_counter()
         timed_out = False
         rc: int | None = None
         stdout = ""
         stderr = ""
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(paths.PANEL_V2_DIR),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=eff_timeout,
-                shell=False,
-                check=False,
-            )
+            proc = subprocess.run(cmd, **run_kwargs)
             rc = proc.returncode
             stdout = proc.stdout or ""
             stderr = proc.stderr or ""

@@ -333,11 +333,13 @@ def _todo_block() -> Dict[str, Any]:
     }
 
 
-def _notify_health() -> Dict[str, Any]:
-    """QQ 通道状态（只读）：从 core/notify 取，失败不影响页面。"""
+def _notify_health(ctx: Any = None) -> Dict[str, Any]:
+    """QQ 通道状态（只读）：经 ctx.notify_status() 取核心状态，失败不影响页面。"""
     try:
-        from app.core import notify  # noqa: PLC0415 - 懒引入，插件按文件加载时也能用
-        st = notify.status()
+        fn = getattr(ctx, "notify_status", None) if ctx is not None else None
+        if not callable(fn):
+            return {"ok": False, "detail": "notify_status unavailable"}
+        st = fn()
         return {"ok": True, "configured": st.get("configured"),
                 "last_ok_ts": st.get("last_ok_ts"), "consecutive_fails": st.get("consecutive_fails", 0),
                 "last_error": st.get("last_error")}
@@ -553,7 +555,7 @@ def register(ctx: Any) -> APIRouter:
                 "notify_origins": sorted(AS.NOTIFY_ORIGINS),
             },
             "todo": _todo_block(),
-            "notify": _notify_health(),
+            "notify": _notify_health(ctx),
             "paths": {"store": PERSISTENT if PERSISTENT != _DEFAULT_PERSISTENT else STORE.store_path()},
         }
 
@@ -733,6 +735,6 @@ def register(ctx: Any) -> APIRouter:
         uncovered = [c for c in uncovered if c and c not in quotes and c != "880008.SH"]
         return {"ok": True, "quote_count": len(quotes),
                 "plans": len(plans), "uncovered": sorted(set(uncovered)),
-                "notify": _notify_health()}
+                "notify": _notify_health(ctx)}
 
     return router

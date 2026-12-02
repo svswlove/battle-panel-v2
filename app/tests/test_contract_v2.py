@@ -18,7 +18,9 @@ from app.core.contract import (  # noqa: E402
     CORE_VERSION,
     ContractError,
     PluginContext,
+    get_hook,
     load_manifest,
+    register_hook,
     resolve_plugin_order,
     validate_manifest,
 )
@@ -190,3 +192,35 @@ def test_nav_manifest_parsing_and_public(tmp_path: Path) -> None:
     assert pub["nav"] == {"label": "自定义", "icon": "<circle cx='12' cy='12' r='6'/>", "order": 15}
     with pytest.raises(ContractError):
         validate_manifest(_base_manifest("bad_nav", nav={"icon": "x"}), tmp_path / "bad_nav")
+
+
+def test_data_append_text_hooks_notify_and_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
+    work = tmp_path / "workdir"
+    work.mkdir()
+    script = tmp_path / "cwd_echo.py"
+    script.write_text("import os; print(os.getcwd())\n", encoding="utf-8")
+    monkeypatch.setitem(
+        paths.ALLOWED_SUBPROCESSES,
+        "cwd_check",
+        paths.SubprocessSpec(cmd=(sys.executable, str(script)), timeout_s=5.0, cwd=work),
+    )
+
+    m = validate_manifest(_base_manifest("beta", data={"subprocesses": ["cwd_check"]}), tmp_path / "beta")
+    ctx = PluginContext(m)
+
+    p = ctx.data_append_text("logs/a.log", "line1\n")
+    ctx.data_append_text("logs/a.log", "line2\n")
+    assert p.read_text(encoding="utf-8") == "line1\nline2\n"
+    with pytest.raises(ValueError):
+        ctx.data_append_text("../bad.log", "x")
+
+    res = ctx.run_subprocess("cwd_check")
+    assert res["ok"] is True
+    assert Path(res["stdout"].strip()).resolve() == work.resolve()
+
+    ctx.register_hook("demo.batch3b", lambda x: x + 1)
+    assert get_hook("demo.batch3b")(41) == 42
+
+    st = ctx.notify_status()
+    assert isinstance(st, dict) and "configured" in st
