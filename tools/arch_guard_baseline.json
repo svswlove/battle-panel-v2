@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "description": "批 1 架构守门存量违规棘轮清单（三元组: [相对路径, 规则ID, 符号]，不含行号；只许删、禁增新项）",
+  "entries": [
+    [
+      "app/plugins/alert/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.notify"
+    ],
+    [
+      "app/plugins/alert/backend.py",
+      "R2_SYS_PATH",
+      "sys.path.insert"
+    ],
+    [
+      "app/plugins/compat_kline/backend.py",
+      "R2_SYS_PATH",
+      "sys.path.append"
+    ],
+    [
+      "app/plugins/compat_kline/backend.py",
+      "R2_SYS_PATH",
+      "sys.path.assign"
+    ],
+    [
+      "app/plugins/intraday/backend.py",
+      "R3_CROSS_PLUGIN_OUTPUT",
+      "output_read:thermometer"
+    ],
+    [
+      "app/plugins/news/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.news_ingest"
+    ],
+    [
+      "app/plugins/ops/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.panic_calc"
+    ],
+    [
+      "app/plugins/paper/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.paper.orders"
+    ],
+    [
+      "app/plugins/paper/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.paper.service"
+    ],
+    [
+      "app/plugins/review/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.review_chart"
+    ],
+    [
+      "app/plugins/review/backend.py",
+      "R1_CORE_IMPORT",
+      "app.core.review_six"
+    ],
+    [
+      "app/plugins/thermometer/backend.py",
+      "R6_FORBIDDEN_QUOTE",
+      "eltdx.TdxClient"
+    ]
+  ]
+}

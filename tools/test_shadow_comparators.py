@@ -245,3 +245,82 @@ def test_old_null_ok_only_one_direction():
     k2, g2 = gap_filter([{"path": "rows[0].main_flow", "old": 123.0, "new": None}], case.old_null_ok)
     assert not g2 and len(k2) == 1
 
+
+# ---------------------------------------------------------------- 8. 批 0 冻结基线比对器 & cutover_gate 硬拦截
+
+
+def test_compare_openapi_routes_exact_and_diffs():
+    base = {
+        "paths": {
+            "/api/a": {"get": {}},
+            "/api/b": {"get": {}, "post": {}},
+        }
+    }
+    assert S.compare_openapi_routes(base, base)["ok"] is True
+
+    miss_path = {"paths": {"/api/a": {"get": {}}}}
+    r1 = S.compare_openapi_routes(base, miss_path)
+    assert r1["ok"] is False and r1["missing_paths"] == ["/api/b"]
+
+    extra_path = {"paths": {**base["paths"], "/api/c": {"get": {}}}}
+    r2 = S.compare_openapi_routes(base, extra_path)
+    assert r2["ok"] is False and r2["extra_paths"] == ["/api/c"]
+
+    miss_method = {"paths": {"/api/a": {"get": {}}, "/api/b": {"get": {}}}}
+    r3 = S.compare_openapi_routes(base, miss_method)
+    assert r3["ok"] is False and r3["missing_methods"] == [["/api/b", "post"]]
+
+
+def test_compare_endpoint_shapes_enforces_top_keys_and_nonjson():
+    import json as _json
+
+    base_shapes = {
+        "endpoints": {
+            "/api/ok": {"status": 200, "top": ["a", "b"]},
+            "/api/raw": {"status": 200, "top": ["[non-json]", "10"]},
+            "/api/skip": {"status": 422, "top": ["[http-error]"]},
+        }
+    }
+
+    def ok_fetch(path: str) -> tuple[int, bytes]:
+        if path == "/api/ok":
+            return 200, _json.dumps({"a": 1, "b": 2, "c": 3}).encode("utf-8")
+        if path == "/api/raw":
+            return 200, b"<html>ok</html>"
+        raise AssertionError(f"unexpected fetch for non-200 baseline: {path}")
+
+    res = S.compare_endpoint_shapes(base_shapes, ok_fetch)
+    assert res["ok"] is True
+    assert res["checked_json"] == 1 and res["checked_nonjson"] == 1 and res["skipped_non200"] == 1
+    assert res["extras"] == [{"path": "/api/ok", "extra": ["c"]}]
+
+    def missing_key_fetch(path: str) -> tuple[int, bytes]:
+        if path == "/api/ok":
+            return 200, _json.dumps({"a": 1}).encode("utf-8")
+        return 200, b""
+
+    bad = S.compare_endpoint_shapes(base_shapes, missing_key_fetch)
+    assert bad["ok"] is False
+    assert len(bad["failures"]) == 2
+    assert bad["failures"][0]["reason"] == "non_json_unavailable" or bad["failures"][1]["reason"] == "non_json_unavailable"
+    assert any(f["reason"] == "missing_top_keys" and f["missing"] == ["b"] for f in bad["failures"])
+
+    def status_regress_fetch(path: str) -> tuple[int, bytes]:
+        return 500, b'{"error": "boom"}'
+
+    reg = S.compare_endpoint_shapes(base_shapes, status_regress_fetch)
+    assert reg["ok"] is False
+    assert any(f["path"] == "/api/ok" and f["reason"] == "http_status" for f in reg["failures"])
+
+
+def test_cutover_gate_shadow_check_is_hard_gate(monkeypatch):
+    from tools import cutover_gate as CG
+
+    monkeypatch.setattr(CG, "_run", lambda cmd, timeout=180: (1, "route_diff missing=['/api/x']"))
+    rows: list[dict] = []
+    CG._check_shadow(rows)
+    assert len(rows) == 1
+    assert rows[0]["ok"] is False
+    assert not rows[0].get("warn_only"), "批 1 后结构基线回归不得再降级为 warn_only"
+
+
