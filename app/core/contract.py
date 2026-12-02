@@ -14,12 +14,13 @@ import json
 import logging
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import quote
 
 from fastapi import APIRouter
@@ -59,6 +60,7 @@ MANIFEST_FILENAME = "plugin.json"
 _KNOWN_DATA_KEYS: frozenset[str] = frozenset({
     "read", "panel", "json", "lib", "quotes", "feed", "paper",
     "text", "ops_run", "amv_live", "write", "state", "misc", "jsonl",
+    "subprocesses", "outputs",
 })
 
 
@@ -119,6 +121,16 @@ class FrontendSpec:
 
 
 @dataclass(frozen=True)
+class NavSpec:
+    """侧栏导航声明（批 3a：manifest.nav -> shell.js 优先消费）。"""
+
+    label: str
+    icon: str = ""
+    order: int = 100
+    key: str = ""
+
+
+@dataclass(frozen=True)
 class Manifest:
     id: str
     name: str
@@ -162,6 +174,10 @@ class Manifest:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     # `data.jsonl`：允许追加写的 JSONL 流水/审计文件（批 2b，`ctx.jsonl_append`）。
     jsonl_write: tuple[str, ...] = ()
+    # `data.subprocesses` / `data.outputs` / `nav`（批 3a）
+    subprocesses: tuple[str, ...] = ()
+    outputs_read: tuple[str, ...] = ()
+    nav: NavSpec | None = None
 
     @property
     def panel_write(self) -> tuple[str, ...]:
@@ -174,7 +190,7 @@ class Manifest:
 
     def public(self) -> dict[str, Any]:
         """对外清单：不含敏感值、不含原始 manifest 全量。"""
-        return {
+        out = {
             "id": self.id,
             "name": self.name,
             "version": self.version,
@@ -210,10 +226,21 @@ class Manifest:
                 "state": list(self.state_write),
                 "misc": list(self.misc_write),
                 "jsonl": list(self.jsonl_write),
+                "subprocesses": list(self.subprocesses),
             },
             "config": scrub(self.config),
             "depends": list(self.depends),
         }
+        if self.nav is not None:
+            nav_doc: dict[str, Any] = {
+                "label": self.nav.label,
+                "icon": self.nav.icon,
+                "order": self.nav.order,
+            }
+            if self.nav.key:
+                nav_doc["key"] = self.nav.key
+            out["nav"] = nav_doc
+        return out
 
 
 def scrub(value: Any) -> Any:
@@ -303,6 +330,24 @@ def _parse_frontend(raw: Any) -> FrontendSpec:
     return FrontendSpec(module=module, cards=tuple(cards))
 
 
+def _parse_nav(raw: Any) -> NavSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ContractError("manifest 字段 nav 必须是对象")
+    label = _as_str(_require(raw, "label"), "nav.label")
+    icon = raw.get("icon", "")
+    if not isinstance(icon, str):
+        raise ContractError("nav.icon 必须是字符串")
+    order = raw.get("order", 100)
+    if not isinstance(order, int) or isinstance(order, bool):
+        raise ContractError("nav.order 必须是整数")
+    key = raw.get("key", "")
+    if not isinstance(key, str):
+        raise ContractError("nav.key 必须是字符串")
+    return NavSpec(label=label, icon=icon, order=order, key=key.strip())
+
+
 def validate_manifest(
     data: Any,
     directory: Path,
@@ -387,11 +432,13 @@ def validate_manifest(
     misc_write = _as_list(data_block.get("misc", []), "data.misc")
     # data.jsonl：追加型 JSONL 流水/审计写白名单（批 2b，`ctx.jsonl_append`）。
     jsonl_write = _as_list(data_block.get("jsonl", []), "data.jsonl")
+    subprocesses = _as_list(data_block.get("subprocesses", []), "data.subprocesses")
+    outputs_read = _as_list(data_block.get("outputs", []), "data.outputs")
     for item in (data_read + panel_read + json_read + lib_read + text_read
-                 + data_write + state_write + misc_write + jsonl_write):
+                 + data_write + state_write + misc_write + jsonl_write + subprocesses + outputs_read):
         if not isinstance(item, str):
             raise ContractError(
-                "data.read / data.panel / data.json / data.lib / data.text / data.write / data.jsonl 只能包含字符串")
+                "data.read / data.panel / data.json / data.lib / data.text / data.write / data.jsonl / data.subprocesses / data.outputs 只能包含字符串")
     # 2026-10-23：从「v1 必须为空」改为「写白名单」。
     #
     # 背景：迁移旧后端全部端点时，自选池增删改、签收、急停、下单这些**写操作**必须能落盘。
@@ -421,6 +468,14 @@ def validate_manifest(
     if unknown_jsonl:
         raise ContractError(
             f"data.jsonl 含白名单外的流水文件: {unknown_jsonl}（允许 {sorted(paths.WRITABLE_JSONL)}）")
+    unknown_subproc = [n for n in subprocesses if n not in paths.ALLOWED_SUBPROCESSES]
+    if unknown_subproc:
+        raise ContractError(
+            f"data.subprocesses 含白名单外的命令: {unknown_subproc}"
+            f"（允许 {sorted(paths.ALLOWED_SUBPROCESSES)}）")
+    for out_id in outputs_read:
+        if not PLUGIN_ID_RE.match(out_id):
+            raise ContractError(f"data.outputs 插件 id 非法: {out_id}")
     unknown = [n for n in data_read if n not in paths.READABLE_DB]
     if unknown:
         raise ContractError(f"data.read 含白名单外的库: {unknown}（允许 {sorted(paths.READABLE_DB)}）")
@@ -447,13 +502,22 @@ def validate_manifest(
             f"（允许 {sorted(paths.READABLE_TEXT_DIR)}）"
         )
 
+    nav = _parse_nav(data.get("nav"))
+
     config = data.get("config", {})
     if not isinstance(config, dict):
         raise ContractError("manifest 字段 config 必须是对象")
 
-    depends = _as_list(data.get("depends", []), "depends")
-    if depends:
-        raise ContractError(f"v1 不支持 depends: {depends}")
+    depends_raw = _as_list(data.get("depends", []), "depends")
+    depends: list[str] = []
+    for item in depends_raw:
+        dep = _as_str(item, "depends[]")
+        if not PLUGIN_ID_RE.match(dep):
+            raise ContractError(f"depends 插件 id 非法: {dep}")
+        if dep == pid:
+            raise ContractError(f"插件 {pid} 不能依赖自身")
+        if dep not in depends:
+            depends.append(dep)
 
     return Manifest(
         id=pid,
@@ -482,6 +546,9 @@ def validate_manifest(
         directory=directory,
         raw=copy.deepcopy(data),
         jsonl_write=tuple(jsonl_write),
+        subprocesses=tuple(subprocesses),
+        outputs_read=tuple(outputs_read),
+        nav=nav,
     )
 
 
@@ -1066,29 +1133,66 @@ class PluginContext:
             raise ValueError("缓存顶层必须是对象: %s" % path)
         return data
 
-    def cache_write(self, name: str, payload: dict[str, Any]) -> Path:
-        """原子写本插件落盘缓存（tmp → os.replace）。无备份/审计：缓存可重算。"""
-        if not isinstance(payload, dict):
-            raise ValueError("cache_write 的 payload 必须是 dict")
+    @staticmethod
+    def _atomic_write_text(path: Path, text: str) -> Path:
+        """原子写 UTF-8 文本文件（tmp + fsync + os.replace）。"""
         import os as _os
 
-        path = paths.plugin_cache_path(self.id, name)
-        tmp = path.with_name(path.name + ".tmp")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{_os.getpid()}.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            f.write(text)
             f.flush()
             _os.fsync(f.fileno())
         _os.replace(tmp, path)
         return path
 
-    def output_read(self, plugin_id: str, name: str, default: Any = None) -> Any:
-        """只读**另一个插件**的输出 JSON（跨插件产销分离，2026-11-07）。
+    def cache_write(self, name: str, payload: dict[str, Any]) -> Path:
+        """原子写本插件落盘缓存（tmp → os.replace）。无备份/审计：缓存可重算。"""
+        if not isinstance(payload, dict):
+            raise ValueError("cache_write 的 payload 必须是 dict")
+        path = paths.plugin_cache_path(self.id, name)
+        return self._atomic_write_text(
+            path, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
 
-        场景：某个指标由 A 插件产出（如全A 日线序列）、B 插件只消费；让消费方重算就是第二份口径。
-        这里只读、不算、不写。
-        名字白名单同缓存接口；文件不存在/损坏 → 返回 `default`（调用方回退）。
-        """
+    def output_write(self, name: str, payload: dict[str, Any] | list[Any]) -> Path:
+        """原子写本插件自己的输出 JSON（data/panel_v2/<self.id>/<name>.json）。"""
+        if not isinstance(payload, (dict, list)):
+            raise ValueError("output_write 的 payload 必须是 dict 或 list")
+        path = paths.plugin_output_file(self.id, name)
+        return self._atomic_write_text(
+            path, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
+
+    def data_write_text(self, rel_path: str, content: str) -> Path:
+        """原子写本插件自己 data_dir 下的文件（禁止路径穿越）。"""
+        raw = str(rel_path or "").strip()
+        if not raw or "\x00" in raw or Path(raw).is_absolute():
+            raise ValueError(f"非法相对路径: {rel_path!r}")
+        if not isinstance(content, str):
+            raise ValueError("data_write_text 的 content 必须是 str")
+        base = self.data_dir.resolve()
+        target = (base / raw).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError as exc:
+            raise ValueError(f"路径越出本插件 data_dir: {rel_path!r}") from exc
+        if target == base:
+            raise ValueError("不能将 data_dir 本身作为文件路径")
+        return self._atomic_write_text(target, content)
+
+    def output_read(self, plugin_id: str, name: str, default: Any = None) -> Any:
+        """只读**另一个插件**的输出 JSON（跨插件产销分离，须先在 depends/outputs 声明）。"""
         path = paths.plugin_output_file(plugin_id, name)
+        if (
+            plugin_id != self.id
+            and plugin_id not in self.manifest.depends
+            and plugin_id not in self.manifest.outputs_read
+        ):
+            raise PermissionError(
+                f"插件 {self.id} 未在 manifest.depends 声明依赖 {plugin_id}，禁止读取其产物"
+            )
         if not path.is_file():
             return default
         try:
@@ -1096,6 +1200,82 @@ class PluginContext:
                 return json.load(f)
         except Exception:  # noqa: BLE001 - 坏文件当缺失，不拖垮请求
             return default
+
+    def run_subprocess(
+        self,
+        name: str,
+        args: Sequence[str] = (),
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """受控运行核心白名单子进程（shell=False、超时与审计落盘）。"""
+        from datetime import datetime as _dt
+
+        if name not in self.manifest.subprocesses:
+            raise PermissionError(f"插件 {self.id} 未在 manifest.data.subprocesses 声明 {name}")
+        spec = paths.subprocess_spec(name)
+        if spec is None:
+            raise PermissionError(f"{name} 不在核心子进程白名单（ALLOWED_SUBPROCESSES）内")
+        if isinstance(args, (str, bytes)) or not isinstance(args, Sequence):
+            raise ValueError("args 必须是字符串序列")
+        clean_args: list[str] = []
+        for item in args:
+            if not isinstance(item, str) or "\x00" in item:
+                raise ValueError("args 只允许不含 NUL 的字符串")
+            clean_args.append(item)
+
+        eff_timeout = spec.timeout_s
+        if timeout_s is not None:
+            eff_timeout = max(0.05, min(float(timeout_s), spec.timeout_s))
+
+        cmd = [*spec.cmd, *clean_args]
+        started = time.perf_counter()
+        timed_out = False
+        rc: int | None = None
+        stdout = ""
+        stderr = ""
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(paths.PANEL_V2_DIR),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=eff_timeout,
+                shell=False,
+                check=False,
+            )
+            rc = proc.returncode
+            stdout = proc.stdout or ""
+            stderr = proc.stderr or ""
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+            stderr = (exc.stderr if isinstance(exc.stderr, str) else "") or f"timeout after {eff_timeout}s"
+
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        ok = (not timed_out) and rc == 0
+        try:
+            log_dir = paths.OUT_DIR / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            stamp = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(log_dir / "subprocess.log", "a", encoding="utf-8") as f:
+                f.write(
+                    f"{stamp}\tplugin={self.id}\tname={name}\tok={ok}\trc={rc}\tms={duration_ms}\ttimed_out={timed_out}\n"
+                )
+        except OSError:
+            pass
+        self._logger.info("subprocess %s by %s: ok=%s rc=%s ms=%.1f", name, self.id, ok, rc, duration_ms)
+        return {
+            "ok": ok,
+            "name": name,
+            "returncode": rc,
+            "duration_ms": duration_ms,
+            "stdout": stdout,
+            "stderr": stderr,
+            "timed_out": timed_out,
+        }
 
     def lib(self, name: str) -> Any:
         """加载白名单口径库（纯函数模块），**只返回 `LibSpec.exports` 里声明的符号**。
@@ -1166,6 +1346,65 @@ class LoadedPlugin:
     ctx: PluginContext
     router: APIRouter
     load_ms: float
+
+
+def resolve_plugin_order(
+    manifests: list[Manifest],
+) -> tuple[list[Manifest], dict[str, str]]:
+    """校验已启用插件的 depends（缺失/未启用/循环），返回 (拓扑有序列表, {失败插件id: 原因})。"""
+    by_id: dict[str, Manifest] = {m.id: m for m in manifests}
+    errors: dict[str, str] = {}
+
+    # 1. 传递闭包检出缺失或未启用依赖
+    changed = True
+    while changed:
+        changed = False
+        for m in manifests:
+            if m.id in errors:
+                continue
+            for dep in m.depends:
+                if dep not in by_id:
+                    errors[m.id] = f"缺少前置依赖插件或未启用: {dep}"
+                    changed = True
+                    break
+                if dep in errors:
+                    errors[m.id] = f"前置依赖 {dep} 校验失败"
+                    changed = True
+                    break
+
+    # 2. Kahn 拓扑排序（按 id 字典序稳定破平手）
+    valid_ids = [m.id for m in manifests if m.id not in errors]
+    valid_set = set(valid_ids)
+    indegree: dict[str, int] = {pid: 0 for pid in valid_ids}
+    dependents: dict[str, list[str]] = {pid: [] for pid in valid_ids}
+    for pid in valid_ids:
+        for dep in by_id[pid].depends:
+            if dep in valid_set:
+                indegree[pid] += 1
+                dependents[dep].append(pid)
+
+    ready = sorted(pid for pid, deg in indegree.items() if deg == 0)
+    ordered: list[Manifest] = []
+    while ready:
+        cur = ready.pop(0)
+        ordered.append(by_id[cur])
+        for nxt in dependents[cur]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+        ready.sort()
+
+    for pid in valid_ids:
+        if by_id[pid] not in ordered:
+            errors[pid] = f"检测到循环依赖（涉及 {pid} -> {list(by_id[pid].depends)}）"
+
+    return ordered, errors
+
+
+def check_depends_graph(manifests: dict[str, Manifest]) -> dict[str, str]:
+    """检查插件依赖图并返回 {失败插件id: 错误原因}。"""
+    _, errors = resolve_plugin_order(list(manifests.values()))
+    return errors
 
 
 def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlugin:

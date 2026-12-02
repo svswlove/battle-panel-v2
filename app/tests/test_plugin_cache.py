@@ -80,18 +80,25 @@ def test_payload_must_be_dict(ctx) -> None:
         ctx.cache_write("list", [1, 2, 3])
 
 
-def test_output_read_other_plugin(ctx, tmp_path) -> None:
-    """跨插件只读：产品归生产插件，消费方不算第二遍。"""
+def test_output_read_other_plugin(tmp_path, monkeypatch) -> None:
+    """跨插件只读：已声明 depends 的插件可读对方产物，未声明抛 PermissionError。"""
+    monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
+    declared_ctx = load_plugin(PLUGINS / "intraday").ctx
+    undeclared_ctx = load_plugin(PLUGINS / "compat_watchlist").ctx
     out = paths.OUT_DIR / "thermometer"
     out.mkdir(parents=True, exist_ok=True)
     (out / "index_880008_series.json").write_text(
         json.dumps({"merged_last": "20261106", "bars": [1, 2, 3]}), encoding="utf-8")
-    got = ctx.output_read("thermometer", "index_880008_series")
+    got = declared_ctx.output_read("thermometer", "index_880008_series")
     assert got["merged_last"] == "20261106" and got["bars"] == [1, 2, 3]
+    with pytest.raises(PermissionError):
+        undeclared_ctx.output_read("thermometer", "index_880008_series")
 
 
-def test_output_read_missing_returns_default(ctx) -> None:
-    assert ctx.output_read("thermometer", "never_there", default={"x": 1}) == {"x": 1}
+def test_output_read_missing_returns_default(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
+    declared_ctx = load_plugin(PLUGINS / "intraday").ctx
+    assert declared_ctx.output_read("thermometer", "never_there", default={"x": 1}) == {"x": 1}
 
 
 def test_output_read_rejects_bad_names(ctx) -> None:

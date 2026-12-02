@@ -28,6 +28,7 @@ from app.core.contract import (
     Manifest,
     load_manifest,
     load_plugin,
+    resolve_plugin_order,
 )
 
 logger = logging.getLogger("panel_v2.core")
@@ -124,6 +125,8 @@ def discover_plugin_dirs(plugins_dir: Path) -> list[Path]:
 
 def _load_all(plugins_dir: Path) -> list[PluginRecord]:
     records: list[PluginRecord] = []
+    enabled_items: list[tuple[Path, Manifest, float]] = []
+
     for directory in discover_plugin_dirs(plugins_dir):
         started = time.perf_counter()
         try:
@@ -154,13 +157,55 @@ def _load_all(plugins_dir: Path) -> list[PluginRecord]:
             )
             continue
 
+        enabled_items.append((directory, manifest, started))
+
+    dir_by_id = {m.id: d for d, m, _ in enabled_items}
+    started_by_id = {m.id: s for _, m, s in enabled_items}
+    ordered, dep_errors = resolve_plugin_order([m for _, m, _ in enabled_items])
+
+    for pid, err_msg in sorted(dep_errors.items()):
+        m = next(item for _, item, _ in enabled_items if item.id == pid)
+        logger.warning("插件 %s 依赖校验失败: %s", pid, err_msg)
+        records.append(
+            PluginRecord(
+                id=pid,
+                ok=False,
+                error=err_msg,
+                load_ms=round((time.perf_counter() - started_by_id[pid]) * 1000, 2),
+                manifest=m,
+                timeout_ms=m.backend.timeout_ms,
+            )
+        )
+
+    failed_ids: set[str] = set(dep_errors)
+    for manifest in ordered:
+        pid = manifest.id
+        directory = dir_by_id[pid]
+        started = started_by_id[pid]
+        failed_dep = next((d for d in manifest.depends if d in failed_ids), None)
+        if failed_dep is not None:
+            err_msg = f"前置依赖 {failed_dep} 加载失败"
+            logger.warning("插件 %s 跳过加载: %s", pid, err_msg)
+            failed_ids.add(pid)
+            records.append(
+                PluginRecord(
+                    id=pid,
+                    ok=False,
+                    error=err_msg,
+                    load_ms=round((time.perf_counter() - started) * 1000, 2),
+                    manifest=manifest,
+                    timeout_ms=manifest.backend.timeout_ms,
+                )
+            )
+            continue
         try:
             loaded = load_plugin(directory)
         except ContractError as exc:
-            logger.warning("插件 %s 加载失败: %s", manifest.id, exc)
+            logger.warning("插件 %s 加载失败: %s", pid, exc)
+            failed_ids.add(pid)
             records.append(
                 PluginRecord(
-                    id=manifest.id,
+                    id=pid,
                     ok=False,
                     error=str(exc),
                     load_ms=round((time.perf_counter() - started) * 1000, 2),
@@ -181,6 +226,7 @@ def _load_all(plugins_dir: Path) -> list[PluginRecord]:
             )
         )
 
+    records.sort(key=lambda r: r.id)
     return records
 
 
