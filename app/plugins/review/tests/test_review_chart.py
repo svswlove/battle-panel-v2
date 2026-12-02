@@ -20,9 +20,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app.core import review_chart as R
-from app.core import review_six as RSIX
+from app.core import paths as core_paths
+from app.core.contract import PluginContext, load_manifest
+from app.plugins.review import review_chart as R
+from app.plugins.review import review_six as RSIX
 from app.plugins.review import source as RS
+
+REVIEW_PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 MD_OK = """# 日复盘 2026-10-09（周五 · 早盘深杀 · 午后 V 型反转）
 
@@ -433,6 +437,7 @@ class _Base(unittest.TestCase):
             rows = [(b["date8"], b["o"], b["h"], b["l"], b["c"], b.get("amount"))
                     for b in _bars.get(code, [])]
             return sorted(rows)
+        fake_ctx = PluginContext(load_manifest(REVIEW_PLUGIN_DIR))
         self._patches = [
             mock.patch.object(R, "PANEL_DIR", self.panel),
             mock.patch.object(R, "TEMPERATURE_FILE", os.path.join(self.dir, "temperature.json")),
@@ -441,6 +446,8 @@ class _Base(unittest.TestCase):
             mock.patch.object(R, "QMT_CACHE_FILE", os.path.join(self.panel, "real_positions.json")),
             # 六格产物也用 tmp 目录（review_six 自己读 paths.PANEL_DIR，不 patch 就会读生产库）
             mock.patch.object(RSIX, "panel_dir", lambda: Path(self.panel)),
+            mock.patch.dict(core_paths.READABLE_DB, {"track_pool.db": Path(self.track)}),
+            mock.patch.object(R, "_DEFAULT_CTX", fake_ctx),
             mock.patch.object(R, "TRACK_DB", self.track),
             mock.patch.object(R, "_index_series_cached", _fake_idx_series_cached),
             mock.patch.object(RS, "REVIEW_DIR", self.review_dir),

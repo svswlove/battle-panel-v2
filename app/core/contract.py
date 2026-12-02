@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import copy
 import importlib.util
@@ -13,12 +14,13 @@ import json
 import logging
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import quote
 
 from fastapi import APIRouter
@@ -34,15 +36,6 @@ MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # config 里出现这些键名时，对外一律打码（/_plugins 不回传敏感值）
 SENSITIVE_KEY_RE = re.compile(r"(token|secret|passw|credential|api[_-]?key|private|auth)", re.I)
-
-# CONTRACT §4：插件源码禁止直连数据库；契约测试用本常量做静态扫描
-FORBIDDEN_DB_PATTERNS: tuple[str, ...] = (
-    "sqlite3.connect",
-    "pymysql",
-    "psycopg",
-    "mysql.connector",
-    "create_engine",
-)
 
 # CONTRACT §8.1：口径库必须是纯函数库（import 期无副作用）；加载时静态扫描这些模式。
 # 只拦「模块顶层真的去连库/开文件/发网络/起线程」的写法；函数体内的 open() 由人工审。
@@ -67,6 +60,7 @@ MANIFEST_FILENAME = "plugin.json"
 _KNOWN_DATA_KEYS: frozenset[str] = frozenset({
     "read", "panel", "json", "lib", "quotes", "feed", "paper",
     "text", "ops_run", "amv_live", "write", "state", "misc", "jsonl",
+    "subprocesses", "outputs",
 })
 
 
@@ -127,6 +121,16 @@ class FrontendSpec:
 
 
 @dataclass(frozen=True)
+class NavSpec:
+    """侧栏导航声明（批 3a：manifest.nav -> shell.js 优先消费）。"""
+
+    label: str
+    icon: str = ""
+    order: int = 100
+    key: str = ""
+
+
+@dataclass(frozen=True)
 class Manifest:
     id: str
     name: str
@@ -170,6 +174,10 @@ class Manifest:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     # `data.jsonl`：允许追加写的 JSONL 流水/审计文件（批 2b，`ctx.jsonl_append`）。
     jsonl_write: tuple[str, ...] = ()
+    # `data.subprocesses` / `data.outputs` / `nav`（批 3a）
+    subprocesses: tuple[str, ...] = ()
+    outputs_read: tuple[str, ...] = ()
+    nav: NavSpec | None = None
 
     @property
     def panel_write(self) -> tuple[str, ...]:
@@ -182,7 +190,7 @@ class Manifest:
 
     def public(self) -> dict[str, Any]:
         """对外清单：不含敏感值、不含原始 manifest 全量。"""
-        return {
+        out = {
             "id": self.id,
             "name": self.name,
             "version": self.version,
@@ -218,10 +226,21 @@ class Manifest:
                 "state": list(self.state_write),
                 "misc": list(self.misc_write),
                 "jsonl": list(self.jsonl_write),
+                "subprocesses": list(self.subprocesses),
             },
             "config": scrub(self.config),
             "depends": list(self.depends),
         }
+        if self.nav is not None:
+            nav_doc: dict[str, Any] = {
+                "label": self.nav.label,
+                "icon": self.nav.icon,
+                "order": self.nav.order,
+            }
+            if self.nav.key:
+                nav_doc["key"] = self.nav.key
+            out["nav"] = nav_doc
+        return out
 
 
 def scrub(value: Any) -> Any:
@@ -311,6 +330,24 @@ def _parse_frontend(raw: Any) -> FrontendSpec:
     return FrontendSpec(module=module, cards=tuple(cards))
 
 
+def _parse_nav(raw: Any) -> NavSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ContractError("manifest 字段 nav 必须是对象")
+    label = _as_str(_require(raw, "label"), "nav.label")
+    icon = raw.get("icon", "")
+    if not isinstance(icon, str):
+        raise ContractError("nav.icon 必须是字符串")
+    order = raw.get("order", 100)
+    if not isinstance(order, int) or isinstance(order, bool):
+        raise ContractError("nav.order 必须是整数")
+    key = raw.get("key", "")
+    if not isinstance(key, str):
+        raise ContractError("nav.key 必须是字符串")
+    return NavSpec(label=label, icon=icon, order=order, key=key.strip())
+
+
 def validate_manifest(
     data: Any,
     directory: Path,
@@ -395,11 +432,13 @@ def validate_manifest(
     misc_write = _as_list(data_block.get("misc", []), "data.misc")
     # data.jsonl：追加型 JSONL 流水/审计写白名单（批 2b，`ctx.jsonl_append`）。
     jsonl_write = _as_list(data_block.get("jsonl", []), "data.jsonl")
+    subprocesses = _as_list(data_block.get("subprocesses", []), "data.subprocesses")
+    outputs_read = _as_list(data_block.get("outputs", []), "data.outputs")
     for item in (data_read + panel_read + json_read + lib_read + text_read
-                 + data_write + state_write + misc_write + jsonl_write):
+                 + data_write + state_write + misc_write + jsonl_write + subprocesses + outputs_read):
         if not isinstance(item, str):
             raise ContractError(
-                "data.read / data.panel / data.json / data.lib / data.text / data.write / data.jsonl 只能包含字符串")
+                "data.read / data.panel / data.json / data.lib / data.text / data.write / data.jsonl / data.subprocesses / data.outputs 只能包含字符串")
     # 2026-10-23：从「v1 必须为空」改为「写白名单」。
     #
     # 背景：迁移旧后端全部端点时，自选池增删改、签收、急停、下单这些**写操作**必须能落盘。
@@ -429,6 +468,14 @@ def validate_manifest(
     if unknown_jsonl:
         raise ContractError(
             f"data.jsonl 含白名单外的流水文件: {unknown_jsonl}（允许 {sorted(paths.WRITABLE_JSONL)}）")
+    unknown_subproc = [n for n in subprocesses if n not in paths.ALLOWED_SUBPROCESSES]
+    if unknown_subproc:
+        raise ContractError(
+            f"data.subprocesses 含白名单外的命令: {unknown_subproc}"
+            f"（允许 {sorted(paths.ALLOWED_SUBPROCESSES)}）")
+    for out_id in outputs_read:
+        if not PLUGIN_ID_RE.match(out_id):
+            raise ContractError(f"data.outputs 插件 id 非法: {out_id}")
     unknown = [n for n in data_read if n not in paths.READABLE_DB]
     if unknown:
         raise ContractError(f"data.read 含白名单外的库: {unknown}（允许 {sorted(paths.READABLE_DB)}）")
@@ -455,13 +502,22 @@ def validate_manifest(
             f"（允许 {sorted(paths.READABLE_TEXT_DIR)}）"
         )
 
+    nav = _parse_nav(data.get("nav"))
+
     config = data.get("config", {})
     if not isinstance(config, dict):
         raise ContractError("manifest 字段 config 必须是对象")
 
-    depends = _as_list(data.get("depends", []), "depends")
-    if depends:
-        raise ContractError(f"v1 不支持 depends: {depends}")
+    depends_raw = _as_list(data.get("depends", []), "depends")
+    depends: list[str] = []
+    for item in depends_raw:
+        dep = _as_str(item, "depends[]")
+        if not PLUGIN_ID_RE.match(dep):
+            raise ContractError(f"depends 插件 id 非法: {dep}")
+        if dep == pid:
+            raise ContractError(f"插件 {pid} 不能依赖自身")
+        if dep not in depends:
+            depends.append(dep)
 
     return Manifest(
         id=pid,
@@ -490,6 +546,9 @@ def validate_manifest(
         directory=directory,
         raw=copy.deepcopy(data),
         jsonl_write=tuple(jsonl_write),
+        subprocesses=tuple(subprocesses),
+        outputs_read=tuple(outputs_read),
+        nav=nav,
     )
 
 
@@ -654,7 +713,7 @@ class PluginContext:
 
         与 `ctx.quotes`（eltdx 按需拉）互补：这里是**推**，用于下单行情快照的秒级覆盖。
         理由同 `ctx.quotes`：QMT 只允许 core 订阅一次，插件不得自己 `import xtquant`
-        （`FORBIDDEN_QUOTE_PATTERNS` 静态扫描会拦）。
+        （`scan_plugin_source` AST 静态扫描会拦）。
 
         用法：
             ctx.feed.ensure(["600519.SH"])        # 增量登记订阅（只增不减）
@@ -1074,29 +1133,66 @@ class PluginContext:
             raise ValueError("缓存顶层必须是对象: %s" % path)
         return data
 
-    def cache_write(self, name: str, payload: dict[str, Any]) -> Path:
-        """原子写本插件落盘缓存（tmp → os.replace）。无备份/审计：缓存可重算。"""
-        if not isinstance(payload, dict):
-            raise ValueError("cache_write 的 payload 必须是 dict")
+    @staticmethod
+    def _atomic_write_text(path: Path, text: str) -> Path:
+        """原子写 UTF-8 文本文件（tmp + fsync + os.replace）。"""
         import os as _os
 
-        path = paths.plugin_cache_path(self.id, name)
-        tmp = path.with_name(path.name + ".tmp")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{_os.getpid()}.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            f.write(text)
             f.flush()
             _os.fsync(f.fileno())
         _os.replace(tmp, path)
         return path
 
-    def output_read(self, plugin_id: str, name: str, default: Any = None) -> Any:
-        """只读**另一个插件**的输出 JSON（跨插件产销分离，2026-11-07）。
+    def cache_write(self, name: str, payload: dict[str, Any]) -> Path:
+        """原子写本插件落盘缓存（tmp → os.replace）。无备份/审计：缓存可重算。"""
+        if not isinstance(payload, dict):
+            raise ValueError("cache_write 的 payload 必须是 dict")
+        path = paths.plugin_cache_path(self.id, name)
+        return self._atomic_write_text(
+            path, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
 
-        场景：某个指标由 A 插件产出（如全A 日线序列）、B 插件只消费；让消费方重算就是第二份口径。
-        这里只读、不算、不写。
-        名字白名单同缓存接口；文件不存在/损坏 → 返回 `default`（调用方回退）。
-        """
+    def output_write(self, name: str, payload: dict[str, Any] | list[Any]) -> Path:
+        """原子写本插件自己的输出 JSON（data/panel_v2/<self.id>/<name>.json）。"""
+        if not isinstance(payload, (dict, list)):
+            raise ValueError("output_write 的 payload 必须是 dict 或 list")
+        path = paths.plugin_output_file(self.id, name)
+        return self._atomic_write_text(
+            path, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
+
+    def data_write_text(self, rel_path: str, content: str) -> Path:
+        """原子写本插件自己 data_dir 下的文件（禁止路径穿越）。"""
+        raw = str(rel_path or "").strip()
+        if not raw or "\x00" in raw or Path(raw).is_absolute():
+            raise ValueError(f"非法相对路径: {rel_path!r}")
+        if not isinstance(content, str):
+            raise ValueError("data_write_text 的 content 必须是 str")
+        base = self.data_dir.resolve()
+        target = (base / raw).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError as exc:
+            raise ValueError(f"路径越出本插件 data_dir: {rel_path!r}") from exc
+        if target == base:
+            raise ValueError("不能将 data_dir 本身作为文件路径")
+        return self._atomic_write_text(target, content)
+
+    def output_read(self, plugin_id: str, name: str, default: Any = None) -> Any:
+        """只读**另一个插件**的输出 JSON（跨插件产销分离，须先在 depends/outputs 声明）。"""
         path = paths.plugin_output_file(plugin_id, name)
+        if (
+            plugin_id != self.id
+            and plugin_id not in self.manifest.depends
+            and plugin_id not in self.manifest.outputs_read
+        ):
+            raise PermissionError(
+                f"插件 {self.id} 未在 manifest.depends 声明依赖 {plugin_id}，禁止读取其产物"
+            )
         if not path.is_file():
             return default
         try:
@@ -1104,6 +1200,82 @@ class PluginContext:
                 return json.load(f)
         except Exception:  # noqa: BLE001 - 坏文件当缺失，不拖垮请求
             return default
+
+    def run_subprocess(
+        self,
+        name: str,
+        args: Sequence[str] = (),
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """受控运行核心白名单子进程（shell=False、超时与审计落盘）。"""
+        from datetime import datetime as _dt
+
+        if name not in self.manifest.subprocesses:
+            raise PermissionError(f"插件 {self.id} 未在 manifest.data.subprocesses 声明 {name}")
+        spec = paths.subprocess_spec(name)
+        if spec is None:
+            raise PermissionError(f"{name} 不在核心子进程白名单（ALLOWED_SUBPROCESSES）内")
+        if isinstance(args, (str, bytes)) or not isinstance(args, Sequence):
+            raise ValueError("args 必须是字符串序列")
+        clean_args: list[str] = []
+        for item in args:
+            if not isinstance(item, str) or "\x00" in item:
+                raise ValueError("args 只允许不含 NUL 的字符串")
+            clean_args.append(item)
+
+        eff_timeout = spec.timeout_s
+        if timeout_s is not None:
+            eff_timeout = max(0.05, min(float(timeout_s), spec.timeout_s))
+
+        cmd = [*spec.cmd, *clean_args]
+        started = time.perf_counter()
+        timed_out = False
+        rc: int | None = None
+        stdout = ""
+        stderr = ""
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(paths.PANEL_V2_DIR),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=eff_timeout,
+                shell=False,
+                check=False,
+            )
+            rc = proc.returncode
+            stdout = proc.stdout or ""
+            stderr = proc.stderr or ""
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+            stderr = (exc.stderr if isinstance(exc.stderr, str) else "") or f"timeout after {eff_timeout}s"
+
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        ok = (not timed_out) and rc == 0
+        try:
+            log_dir = paths.OUT_DIR / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            stamp = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(log_dir / "subprocess.log", "a", encoding="utf-8") as f:
+                f.write(
+                    f"{stamp}\tplugin={self.id}\tname={name}\tok={ok}\trc={rc}\tms={duration_ms}\ttimed_out={timed_out}\n"
+                )
+        except OSError:
+            pass
+        self._logger.info("subprocess %s by %s: ok=%s rc=%s ms=%.1f", name, self.id, ok, rc, duration_ms)
+        return {
+            "ok": ok,
+            "name": name,
+            "returncode": rc,
+            "duration_ms": duration_ms,
+            "stdout": stdout,
+            "stderr": stderr,
+            "timed_out": timed_out,
+        }
 
     def lib(self, name: str) -> Any:
         """加载白名单口径库（纯函数模块），**只返回 `LibSpec.exports` 里声明的符号**。
@@ -1176,6 +1348,65 @@ class LoadedPlugin:
     load_ms: float
 
 
+def resolve_plugin_order(
+    manifests: list[Manifest],
+) -> tuple[list[Manifest], dict[str, str]]:
+    """校验已启用插件的 depends（缺失/未启用/循环），返回 (拓扑有序列表, {失败插件id: 原因})。"""
+    by_id: dict[str, Manifest] = {m.id: m for m in manifests}
+    errors: dict[str, str] = {}
+
+    # 1. 传递闭包检出缺失或未启用依赖
+    changed = True
+    while changed:
+        changed = False
+        for m in manifests:
+            if m.id in errors:
+                continue
+            for dep in m.depends:
+                if dep not in by_id:
+                    errors[m.id] = f"缺少前置依赖插件或未启用: {dep}"
+                    changed = True
+                    break
+                if dep in errors:
+                    errors[m.id] = f"前置依赖 {dep} 校验失败"
+                    changed = True
+                    break
+
+    # 2. Kahn 拓扑排序（按 id 字典序稳定破平手）
+    valid_ids = [m.id for m in manifests if m.id not in errors]
+    valid_set = set(valid_ids)
+    indegree: dict[str, int] = {pid: 0 for pid in valid_ids}
+    dependents: dict[str, list[str]] = {pid: [] for pid in valid_ids}
+    for pid in valid_ids:
+        for dep in by_id[pid].depends:
+            if dep in valid_set:
+                indegree[pid] += 1
+                dependents[dep].append(pid)
+
+    ready = sorted(pid for pid, deg in indegree.items() if deg == 0)
+    ordered: list[Manifest] = []
+    while ready:
+        cur = ready.pop(0)
+        ordered.append(by_id[cur])
+        for nxt in dependents[cur]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+        ready.sort()
+
+    for pid in valid_ids:
+        if by_id[pid] not in ordered:
+            errors[pid] = f"检测到循环依赖（涉及 {pid} -> {list(by_id[pid].depends)}）"
+
+    return ordered, errors
+
+
+def check_depends_graph(manifests: dict[str, Manifest]) -> dict[str, str]:
+    """检查插件依赖图并返回 {失败插件id: 错误原因}。"""
+    _, errors = resolve_plugin_order(list(manifests.values()))
+    return errors
+
+
 def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlugin:
     """validate → import backend → register(ctx) → APIRouter 校验。
 
@@ -1227,26 +1458,418 @@ def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlu
     )
 
 
+ALLOWED_CORE_MODULES = frozenset({"contract", "paths"})
+KNOWN_RULES = frozenset({
+    "R1_CORE_IMPORT",
+    "R2_SYS_PATH",
+    "R3_CROSS_PLUGIN_OUTPUT",
+    "R4_TRACKED_DATA_OR_VIS",
+    "R5_FORBIDDEN_DB",
+    "R6_FORBIDDEN_QUOTE",
+})
+
+_OUT_INFRA_DIRS = frozenset({
+    "_cache", "_tests", "backups", "baseline", "logs", "paper", "shadow",
+})
+_SYS_PATH_MUTATION_METHODS = frozenset({
+    "insert", "append", "extend", "clear", "pop", "remove", "reverse", "sort",
+})
+_DB_ROOT_MODULES = frozenset({
+    "sqlite3", "duckdb", "pymysql", "psycopg", "psycopg2", "psycopg3",
+    "sqlalchemy", "pyodbc", "cx_Oracle", "oracledb", "aiosqlite", "asyncpg",
+})
+_DB_DOTTED_MODULES = frozenset({"mysql.connector"})
+_DB_CALL_ATTRS = frozenset({"connect", "Connection", "create_engine"})
+_DB_BARE_CALLS = frozenset({"create_engine"})
+_PANDAS_SQL_FUNCS = frozenset({"read_sql", "read_sql_query", "read_sql_table"})
+
+_QUOTE_ROOT_MODULES = frozenset({
+    "eltdx", "xtquant", "pytdx", "akshare", "tushare", "baostock",
+    "efinance", "adata", "jqdatasdk", "requests", "httpx", "aiohttp", "curl_cffi",
+})
+_QUOTE_DOTTED_MODULES = frozenset({"urllib.request", "http.client"})
+_QUOTE_SYMBOL_NAMES = frozenset({"TdxClient", "xtdata", "urlopen"})
+
+
+def _dotted_name(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    cur: ast.AST | None = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _match_prefix(mod: str, dotted_set: frozenset[str]) -> str | None:
+    for prefix in dotted_set:
+        if mod == prefix or mod.startswith(prefix + "."):
+            return prefix
+    return None
+
+
+def _extract_declared_targets(manifest_data: dict) -> set[str]:
+    targets: set[str] = set()
+    depends = manifest_data.get("depends") or []
+    if isinstance(depends, list):
+        for item in depends:
+            if isinstance(item, str) and item.strip():
+                targets.add(item.strip())
+    data = manifest_data.get("data") or {}
+    if isinstance(data, dict):
+        outputs = data.get("outputs") or []
+        if isinstance(outputs, list):
+            for item in outputs:
+                if isinstance(item, str) and item.strip():
+                    targets.add(item.strip())
+    return targets
+
+
+def _collect_str_constants(tree: ast.Module) -> dict[str, str]:
+    consts: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            tgt = stmt.targets[0]
+            if isinstance(tgt, ast.Name) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                consts[tgt.id] = stmt.value.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                consts[stmt.target.id] = stmt.value.value
+    return consts
+
+
+def _resolve_str_expr(expr: ast.AST, str_consts: dict[str, str]) -> str | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.Name):
+        return str_consts.get(expr.id)
+    return None
+
+
+def _is_own_plugin_id_expr(expr: ast.AST) -> bool:
+    return _dotted_name(expr) in {"ctx.id", "self.id", "self.manifest.id", "manifest.id"}
+
+
+def _is_out_dir_expr(expr: ast.AST, paths_aliases: set[str]) -> bool:
+    dotted = _dotted_name(expr)
+    if dotted == "OUT_DIR":
+        return True
+    if dotted and "." in dotted:
+        root, attr = dotted.split(".", 1)
+        if root in paths_aliases and attr == "OUT_DIR":
+            return True
+    if isinstance(expr, ast.Call):
+        fn = _dotted_name(expr.func)
+        if fn in {"Path", "pathlib.Path"} and len(expr.args) == 1:
+            return _is_out_dir_expr(expr.args[0], paths_aliases)
+    return False
+
+
+def _is_data_dir_parent_expr(expr: ast.AST) -> bool:
+    dotted = _dotted_name(expr)
+    return bool(dotted and dotted.endswith("data_dir.parent"))
+
+
+def scan_plugin_source(
+    source: str,
+    rel_path: str,
+    plugin_id: str,
+    declared_targets: set[str] | None = None,
+    all_plugin_ids: set[str] | None = None,
+) -> set[tuple[str, str, str]]:
+    """对单个插件 Python 源码做 AST 架构边界扫描，返回 (rel_path, rule_id, symbol) 集合。"""
+    declared = declared_targets or set()
+    known_plugins = all_plugin_ids or set()
+    hits: set[tuple[str, str, str]] = set()
+
+    try:
+        tree = ast.parse(source, filename=rel_path)
+    except SyntaxError as exc:
+        hits.add((rel_path, "R1_CORE_IMPORT", f"SyntaxError:{exc.msg}"))
+        return hits
+
+    str_consts = _collect_str_constants(tree)
+    core_root_aliases: set[str] = set()
+    paths_aliases: set[str] = {"paths", "core_paths", "_paths", "_core_paths"}
+    paths_func_aliases: dict[str, str] = {}
+    sys_aliases: set[str] = set()
+    sys_path_aliases: set[str] = set()
+    importlib_aliases: set[str] = set()
+    import_module_aliases: set[str] = set()
+    output_read_aliases: set[str] = set()
+    db_mod_aliases: dict[str, str] = {}
+    db_symbol_aliases: dict[str, str] = {}
+    pandas_aliases: set[str] = set()
+    pandas_sql_aliases: dict[str, str] = {}
+    quote_mod_aliases: dict[str, str] = {}
+    quote_symbol_aliases: dict[str, str] = {}
+
+    def add(rule: str, sym: str) -> None:
+        hits.add((rel_path, rule, sym))
+
+    def check_module_name(mod_name: str, check_plugin_id: bool = True) -> None:
+        if mod_name.startswith("app.core."):
+            sub = mod_name.split(".")[2]
+            if sub not in ALLOWED_CORE_MODULES:
+                add("R1_CORE_IMPORT", mod_name)
+        elif check_plugin_id and mod_name.startswith("app.plugins."):
+            other = mod_name.split(".")[2]
+            if other != plugin_id and other not in declared:
+                add("R3_CROSS_PLUGIN_OUTPUT", f"import_plugin:{other}")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name
+                asname = alias.asname or name.split(".")[0]
+                if name == "app.core" and alias.asname:
+                    core_root_aliases.add(alias.asname)
+                elif name == "app.core.paths":
+                    paths_aliases.add(alias.asname or "paths")
+                else:
+                    check_module_name(name)
+                if name == "sys":
+                    sys_aliases.add(asname)
+                elif name == "importlib":
+                    importlib_aliases.add(asname)
+                top = name.split(".")[0]
+                dotted_db = _match_prefix(name, _DB_DOTTED_MODULES)
+                if dotted_db:
+                    add("R5_FORBIDDEN_DB", dotted_db)
+                    if alias.asname:
+                        db_mod_aliases[alias.asname] = dotted_db
+                elif top in _DB_ROOT_MODULES:
+                    add("R5_FORBIDDEN_DB", top)
+                    db_mod_aliases[asname] = top
+                elif top == "pandas":
+                    pandas_aliases.add(asname)
+                dotted_q = _match_prefix(name, _QUOTE_DOTTED_MODULES)
+                if dotted_q:
+                    add("R6_FORBIDDEN_QUOTE", dotted_q)
+                    if alias.asname:
+                        quote_mod_aliases[alias.asname] = dotted_q
+                elif top in _QUOTE_ROOT_MODULES:
+                    add("R6_FORBIDDEN_QUOTE", top)
+                    quote_mod_aliases[asname] = top
+
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mod = node.module
+            if mod == "app.core":
+                for alias in node.names:
+                    if alias.name == "paths":
+                        paths_aliases.add(alias.asname or "paths")
+                    elif alias.name not in ALLOWED_CORE_MODULES:
+                        add("R1_CORE_IMPORT", f"app.core.{alias.name}")
+            elif mod == "app.core.paths":
+                for alias in node.names:
+                    if alias.name in {"plugin_out_dir", "plugin_output_file", "plugin_cache_path"}:
+                        paths_func_aliases[alias.asname or alias.name] = alias.name
+            elif mod == "app.plugins":
+                for alias in node.names:
+                    if alias.name != plugin_id and alias.name not in declared:
+                        add("R3_CROSS_PLUGIN_OUTPUT", f"import_plugin:{alias.name}")
+            else:
+                check_module_name(mod)
+
+            if mod == "sys":
+                for alias in node.names:
+                    if alias.name == "path":
+                        sys_path_aliases.add(alias.asname or "path")
+            elif mod == "importlib":
+                for alias in node.names:
+                    if alias.name == "import_module":
+                        import_module_aliases.add(alias.asname or "import_module")
+
+            top = mod.split(".")[0]
+            dotted_db = _match_prefix(mod, _DB_DOTTED_MODULES)
+            if dotted_db:
+                add("R5_FORBIDDEN_DB", dotted_db)
+                for alias in node.names:
+                    db_symbol_aliases[alias.asname or alias.name] = f"{dotted_db}.{alias.name}"
+            elif top in _DB_ROOT_MODULES:
+                for alias in node.names:
+                    canon = f"{mod}.{alias.name}" if mod != top else f"{top}.{alias.name}"
+                    add("R5_FORBIDDEN_DB", canon)
+                    db_symbol_aliases[alias.asname or alias.name] = canon
+            elif top == "pandas":
+                for alias in node.names:
+                    if alias.name in _PANDAS_SQL_FUNCS:
+                        local = alias.asname or alias.name
+                        canon = f"pandas.{alias.name}"
+                        add("R5_FORBIDDEN_DB", canon)
+                        pandas_sql_aliases[local] = canon
+
+            dotted_q = _match_prefix(mod, _QUOTE_DOTTED_MODULES)
+            if dotted_q:
+                for alias in node.names:
+                    canon = f"{dotted_q}.{alias.name}"
+                    add("R6_FORBIDDEN_QUOTE", canon)
+                    quote_symbol_aliases[alias.asname or alias.name] = canon
+            elif top in _QUOTE_ROOT_MODULES:
+                for alias in node.names:
+                    canon = f"{mod}.{alias.name}" if mod != top else f"{top}.{alias.name}"
+                    add("R6_FORBIDDEN_QUOTE", canon)
+                    quote_symbol_aliases[alias.asname or alias.name] = canon
+
+        elif isinstance(node, ast.Assign):
+            if isinstance(node.value, ast.Attribute):
+                d = _dotted_name(node.value)
+                if d and d.endswith(".path") and d.split(".")[0] in (sys_aliases | {"sys"}):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            sys_path_aliases.add(t.id)
+                elif node.value.attr == "output_read":
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            output_read_aliases.add(t.id)
+            elif isinstance(node.value, ast.Call):
+                fn = _dotted_name(node.value.func)
+                if fn == "getattr" and len(node.value.args) >= 2:
+                    if _resolve_str_expr(node.value.args[1], str_consts) == "output_read":
+                        for t in node.targets:
+                            if isinstance(t, ast.Name):
+                                output_read_aliases.add(t.id)
+
+    sys_path_dotted = {f"{s}.path" for s in sys_aliases | {"sys"}}
+
+    def is_sys_path(expr: ast.AST) -> bool:
+        return (_dotted_name(expr) in sys_path_dotted) or (isinstance(expr, ast.Name) and expr.id in sys_path_aliases)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id in core_root_aliases and node.attr not in ALLOWED_CORE_MODULES:
+                add("R1_CORE_IMPORT", f"app.core.{node.attr}")
+            if node.value.id in pandas_aliases and node.attr in _PANDAS_SQL_FUNCS:
+                add("R5_FORBIDDEN_DB", f"pandas.{node.attr}")
+
+        if isinstance(node, ast.AugAssign) and is_sys_path(node.target):
+            add("R2_SYS_PATH", "sys.path.+=")
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if is_sys_path(t.value if isinstance(t, ast.Subscript) else t):
+                    add("R2_SYS_PATH", "sys.path.assign")
+        elif isinstance(node, ast.Delete):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript) and is_sys_path(t.value):
+                    add("R2_SYS_PATH", "sys.path.assign")
+
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            is_out = _is_out_dir_expr(node.left, paths_aliases)
+            is_parent = _is_data_dir_parent_expr(node.left)
+            if is_out or is_parent:
+                right_val = _resolve_str_expr(node.right, str_consts)
+                if right_val is not None:
+                    if (
+                        right_val != plugin_id
+                        and right_val not in _OUT_INFRA_DIRS
+                        and right_val not in declared
+                        and (is_parent or not known_plugins or right_val in known_plugins)
+                    ):
+                        prefix = "data_dir.parent" if is_parent else "out_dir"
+                        add("R3_CROSS_PLUGIN_OUTPUT", f"{prefix}:{right_val}")
+                elif is_parent:
+                    add("R3_CROSS_PLUGIN_OUTPUT", "data_dir.parent:<dynamic>")
+
+        if isinstance(node, ast.Name) and node.id in _QUOTE_SYMBOL_NAMES and node.id not in quote_symbol_aliases:
+            add("R6_FORBIDDEN_QUOTE", node.id)
+
+        if isinstance(node, ast.Call):
+            fn_dotted = _dotted_name(node.func)
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _SYS_PATH_MUTATION_METHODS:
+                if is_sys_path(node.func.value):
+                    add("R2_SYS_PATH", f"sys.path.{node.func.attr}")
+
+            is_import_mod = (
+                (isinstance(node.func, ast.Name) and node.func.id in import_module_aliases)
+                or (fn_dotted in {f"{imp}.import_module" for imp in importlib_aliases | {"importlib"}})
+            )
+            if is_import_mod and node.args:
+                mod_arg = _resolve_str_expr(node.args[0], str_consts)
+                if mod_arg:
+                    check_module_name(mod_arg)
+                    top = mod_arg.split(".")[0]
+                    if top in _DB_ROOT_MODULES or _match_prefix(mod_arg, _DB_DOTTED_MODULES):
+                        add("R5_FORBIDDEN_DB", mod_arg)
+                    if top in _QUOTE_ROOT_MODULES or _match_prefix(mod_arg, _QUOTE_DOTTED_MODULES):
+                        add("R6_FORBIDDEN_QUOTE", mod_arg)
+
+            if (
+                (isinstance(node.func, ast.Attribute) and node.func.attr == "output_read")
+                or (isinstance(node.func, ast.Name) and node.func.id in output_read_aliases)
+            ) and node.args and not _is_own_plugin_id_expr(node.args[0]):
+                target = _resolve_str_expr(node.args[0], str_consts) or "<dynamic>"
+                if target != plugin_id and target not in declared:
+                    add("R3_CROSS_PLUGIN_OUTPUT", f"output_read:{target}")
+
+            paths_fn: str | None = None
+            if isinstance(node.func, ast.Name) and node.func.id in paths_func_aliases:
+                paths_fn = paths_func_aliases[node.func.id]
+            elif isinstance(node.func, ast.Attribute) and node.func.attr in {
+                "plugin_out_dir", "plugin_output_file", "plugin_cache_path",
+            } and isinstance(node.func.value, ast.Name) and node.func.value.id in paths_aliases:
+                paths_fn = node.func.attr
+            if paths_fn and node.args and not _is_own_plugin_id_expr(node.args[0]):
+                target = _resolve_str_expr(node.args[0], str_consts) or "<dynamic>"
+                if target != plugin_id and target not in declared:
+                    add("R3_CROSS_PLUGIN_OUTPUT", f"{paths_fn}:{target}")
+
+            if isinstance(node.func, ast.Name):
+                if node.func.id in db_symbol_aliases:
+                    add("R5_FORBIDDEN_DB", db_symbol_aliases[node.func.id])
+                elif node.func.id in _DB_BARE_CALLS:
+                    add("R5_FORBIDDEN_DB", node.func.id)
+                if node.func.id in pandas_sql_aliases:
+                    add("R5_FORBIDDEN_DB", pandas_sql_aliases[node.func.id])
+                if node.func.id in quote_symbol_aliases:
+                    add("R6_FORBIDDEN_QUOTE", quote_symbol_aliases[node.func.id])
+            elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                owner = node.func.value.id
+                if (owner in db_mod_aliases or owner in _DB_ROOT_MODULES) and node.func.attr in _DB_CALL_ATTRS:
+                    canon_owner = db_mod_aliases.get(owner, owner)
+                    add("R5_FORBIDDEN_DB", f"{canon_owner}.{node.func.attr}")
+                if owner in quote_mod_aliases:
+                    add("R6_FORBIDDEN_QUOTE", f"{quote_mod_aliases[owner]}.{node.func.attr}")
+            elif fn_dotted:
+                dotted_db = _match_prefix(fn_dotted, _DB_DOTTED_MODULES)
+                if dotted_db and fn_dotted.rsplit(".", 1)[-1] in _DB_CALL_ATTRS:
+                    add("R5_FORBIDDEN_DB", fn_dotted)
+
+    return hits
+
+
+def scan_all_plugins(root: Path | None = None) -> set[tuple[str, str, str]]:
+    """扫描 app/plugins/<id>/**/*.py（排除 tests/ 与 __pycache__/）。"""
+    base = Path(root) if root is not None else Path(__file__).resolve().parents[2]
+    plugins_dir = base / "app" / "plugins"
+    if not plugins_dir.is_dir():
+        return set()
+    plugin_dirs = [d for d in sorted(plugins_dir.iterdir()) if d.is_dir() and (d / "plugin.json").is_file()]
+    all_ids = {d.name for d in plugin_dirs}
+    all_hits: set[tuple[str, str, str]] = set()
+    for pdir in plugin_dirs:
+        manifest_data = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
+        declared = _extract_declared_targets(manifest_data)
+        for py in sorted(pdir.rglob("*.py")):
+            if "tests" in py.parts or "__pycache__" in py.parts:
+                continue
+            rel = py.relative_to(base).as_posix()
+            src = py.read_text(encoding="utf-8", errors="replace")
+            all_hits.update(scan_plugin_source(src, rel, pdir.name, declared, all_ids))
+    return all_hits
+
+
 def find_forbidden_db_usage(source: str) -> list[str]:
-    """静态扫描插件源码里的直连数据库写法（供插件契约测试复用）。"""
-    return [pat for pat in FORBIDDEN_DB_PATTERNS if pat in source]
-
-
-# CONTRACT §4.1：插件不得自己连行情源，一律走 `ctx.quotes`。
-# 理由：若每个插件各自 `TdxClient()`，就是 N 个连接、N 套重连与降级分支；
-# 行情源换地址/换协议时要改 N 处。
-FORBIDDEN_QUOTE_PATTERNS: tuple[str, ...] = (
-    "from eltdx",
-    "import eltdx",
-    "TdxClient",
-    "xtquant",
-    "xtdata",
-)
+    """静态扫描插件源码里的直连数据库写法（单源 AST 扫描器薄封装）。"""
+    hits = scan_plugin_source(source, "<snippet>", "__snippet__")
+    return sorted({sym for _, rule, sym in hits if rule == "R5_FORBIDDEN_DB"})
 
 
 def find_forbidden_quote_usage(source: str) -> list[str]:
-    """静态扫描插件源码里自己连行情源的写法（供插件契约测试复用）。"""
-    return [pat for pat in FORBIDDEN_QUOTE_PATTERNS if pat in source]
+    """静态扫描插件源码里自己连行情源/外网 HTTP 的写法（单源 AST 扫描器薄封装）。"""
+    hits = scan_plugin_source(source, "<snippet>", "__snippet__")
+    return sorted({sym for _, rule, sym in hits if rule == "R6_FORBIDDEN_QUOTE"})
 
 
 def find_forbidden_lib_usage(source: str) -> list[str]:

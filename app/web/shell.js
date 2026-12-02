@@ -789,10 +789,12 @@ function escapeHtml(text) {
   });
 }
 
+const DEFAULT_NAV_ICON = '<circle cx="12" cy="12" r="7"/>';
+
 function railIcon(paths) {
-  // 导航表里的图标 path（逐条照旧版 RAIL_ICONS）；不引图标库、不加依赖。
+  // 导航表里的图标 path（优先 manifest.nav.icon，兜底照旧版 RAIL_ICONS）；不引图标库、不加依赖。
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" '
-    + 'stroke-linecap="round" stroke-linejoin="round">' + paths + '</svg>';
+    + 'stroke-linecap="round" stroke-linejoin="round">' + (paths || DEFAULT_NAV_ICON) + '</svg>';
 }
 
 function renderNav() {
@@ -828,14 +830,64 @@ function renderNav() {
   syncNavActive();
 }
 
-/** 导航表 ∩ 已装载卡片：保持旧版顺序，缺卡（插件禁用/未装）就跳过那一位，不留空位。 */
+/** manifest.nav 优先 + 壳内 NAV 兜底：加新页签只需改插件 manifest.json，不需改 shell.js。 */
 function navItems(pool) {
-  const out = [];
-  for (const nav of NAV) {
-    if (!pool.some(function (c) { return c.key === nav.key; })) continue;
-    out.push({ key: nav.key, label: nav.label, icon: nav.icon });
+  const byKey = new Map();
+  const firstMainByPlugin = new Map();
+  const seenPlugins = [];
+  const seenPid = new Set();
+
+  for (const c of pool) {
+    byKey.set(c.key, c);
+    const prev = firstMainByPlugin.get(c.pluginId);
+    if (!prev || (c.slot === 'main' && prev.slot !== 'main')) {
+      firstMainByPlugin.set(c.pluginId, c);
+    }
+    if (c.plugin && !seenPid.has(c.pluginId)) {
+      seenPid.add(c.pluginId);
+      seenPlugins.push(c.plugin);
+    }
   }
-  return out;
+
+  const manifestNav = new Map();
+  for (const p of seenPlugins) {
+    if (!p || !p.nav || !p.nav.label) continue;
+    const targetKey = (p.nav.key && byKey.has(p.nav.key))
+      ? p.nav.key
+      : (firstMainByPlugin.has(p.id) ? firstMainByPlugin.get(p.id).key : '');
+    if (!targetKey || !byKey.has(targetKey)) continue;
+    manifestNav.set(targetKey, {
+      key: targetKey,
+      label: String(p.nav.label),
+      icon: p.nav.icon || DEFAULT_NAV_ICON,
+      order: typeof p.nav.order === 'number' ? p.nav.order : 100,
+      _src: 0,
+      _idx: manifestNav.size,
+    });
+  }
+
+  const merged = [];
+  for (let i = 0; i < NAV.length; i++) {
+    const nav = NAV[i];
+    if (!byKey.has(nav.key) || manifestNav.has(nav.key)) continue;
+    merged.push({
+      key: nav.key,
+      label: nav.label,
+      icon: nav.icon,
+      order: (i + 1) * 10,
+      _src: 1,
+      _idx: i,
+    });
+  }
+  for (const item of manifestNav.values()) {
+    merged.push(item);
+  }
+  merged.sort(function (a, b) {
+    return (a.order - b.order) || (a._src - b._src) || (a._idx - b._idx);
+  });
+  return merged.map(function (it) {
+    return { key: it.key, label: it.label, icon: it.icon };
+  });
 }
 
 function syncNavActive(loadingKey) {

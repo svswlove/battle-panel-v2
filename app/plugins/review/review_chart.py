@@ -42,16 +42,47 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import sys
 import threading
 from collections import OrderedDict
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
 
-# paths 相对导入（与 engine/common 下其他模块同款；server.py 已把 engine 加入 sys.path）
-# 2026-10-23 迁移：从旧 engine/common/review_chart_data.py 逐字搬运，
-# 只把路径依赖改到 panel-v2 core（算法/字段/缓存键一行未改）。
+from app.core import paths as core_paths  # noqa: E402
 from app.core.paths import DATA_DIR, PANEL_DIR, SUMMER_DIR, SUMMER_TOOLS_DIR, WS as WORKSPACE  # noqa: E402
 from app.core.paths import READABLE_JSON  # noqa: E402 - stock_names 名称→代码补全（仅 ladder leader_code）
+
+try:
+    from . import review_six as _review_six  # type: ignore
+except ImportError:
+    try:
+        from app.plugins.review import review_six as _review_six  # type: ignore
+    except ImportError:
+        import importlib.util as _ilu
+
+        _six_spec = _ilu.spec_from_file_location(
+            "_panel_v2_review_review_six",
+            Path(__file__).resolve().parent / "review_six.py",
+        )
+        if _six_spec is None or _six_spec.loader is None:
+            raise ImportError("无法加载 review 插件的兄弟模块: review_six")
+        _review_six = _ilu.module_from_spec(_six_spec)
+        sys.modules[_six_spec.name] = _review_six
+        _six_spec.loader.exec_module(_review_six)
+
+_CTX_VAR: ContextVar[Any] = ContextVar("review_chart_ctx", default=None)
+_DEFAULT_CTX: Any = None
+
+
+def bind_ctx(ctx: Any) -> None:
+    """绑定插件上下文（由 review.backend.register(ctx) 在装载时注入）。"""
+    global _DEFAULT_CTX
+    _DEFAULT_CTX = ctx
+
+
+def _active_ctx() -> Any:
+    return _CTX_VAR.get() or _DEFAULT_CTX
 
 # ---------------- 常量：数据源路径（测试可 monkeypatch 本模块同名属性） ----------------
 TEMPERATURE_FILE = os.path.join(SUMMER_TOOLS_DIR, "temperature_data", "temperature_latest.json")
@@ -133,12 +164,6 @@ def _read_json(path):
             return json.load(f)
     except (OSError, ValueError):
         return None
-
-
-def _ro_connect(db_path):
-    """SQLite 只读连接（uri ro 模式，物理上排除写路径）。"""
-    uri = "file:" + str(db_path).replace("\\", "/") + "?mode=ro"
-    return sqlite3.connect(uri, uri=True, timeout=5)
 
 
 def _stat_sig(path):
@@ -859,22 +884,24 @@ def parse_md(md_text: str, date: str) -> dict:
 
 # ============================================================ 数据段装配
 def _sentiment_rows(date8):
-    """sentiment 表（ts='close'）→ [row dict]（升序）；表缺失 → []。"""
-    try:
-        con = _ro_connect(TRACK_DB)
-    except sqlite3.Error:
+    """sentiment 表（ts='close'）→ [row dict]（升序）；ctx/库/表缺失 → []。"""
+    ctx = _active_ctx()
+    if ctx is None:
         return []
+    con = None
     try:
+        con = ctx.db_read("track_pool.db")
         cur = con.cursor()
         cur.execute("""select trade_date, stage, stage_note, zt_total, dt_total, height, lb2plus,
                        up_cnt, down_cnt, reseal_rate, premium, promotion_2b, promotion_3b, promotion_4b
                        from sentiment where ts='close' order by trade_date""")
         cols = [c[0] for c in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
-    except sqlite3.Error:
+    except Exception:  # noqa: BLE001 - 缺库/缺表降级为空
         return []
     finally:
-        con.close()
+        if con is not None:
+            con.close()
 
 
 def _index_series(code, date8, n=20):
@@ -921,16 +948,18 @@ _IDX_SERIES_MAX_KEY = 64
 
 
 def _index_series_cached(code, n):
-    """_index_series 的 60s 进程内缓存（键含 n；复盘同一次 build 会对同一码多次调用）。"""
+    """_index_series 的 60s 进程内缓存（经 ctx.quotes.index_daily_bars 取数）。"""
     from datetime import datetime as _dt  # noqa: PLC0415
+    ctx = _active_ctx()
+    if ctx is None:
+        return []
     key = (str(code), int(n), _dt.now().strftime("%Y%m%d%H%M"))
     with _idx_series_cache_lock:
         hit = _idx_series_cache.get(key)
         if hit is not None:
             _idx_series_cache.move_to_end(key)
             return hit
-    from app.core import quotes as _q  # noqa: PLC0415 - 懒引入防环
-    bars = _q.index_daily_bars(code, int(n))
+    bars = ctx.quotes.index_daily_bars(code, int(n))
     rows = [(b["date8"], b["o"], b["h"], b["l"], b["c"], b.get("amount")) for b in bars]
     with _idx_series_cache_lock:
         _idx_series_cache[key] = rows
@@ -941,19 +970,7 @@ def _index_series_cached(code, n):
 
 
 def _prev_trade_date(date8):
-    """复盘日的上一交易日（YYYYMMDD）——eltdx 交易日历（口径唯一源 common.trading_calendar 同链）；
-    不可用 → 上证日线序列推算；再不可用 → None。"""
-    try:
-        from common.trading_calendar import get_trading_dates  # noqa: PLC0415
-        from datetime import datetime as _dt, timedelta as _td  # noqa: PLC0415
-        d = _dt.strptime(str(date8), "%Y%m%d").date()
-        days = [x.replace("-", "") for x in
-                get_trading_dates((d - _td(days=30)).strftime("%Y%m%d"), str(date8))]
-        earlier = [x for x in days if x < str(date8)]
-        if earlier:
-            return earlier[-1]
-    except Exception:  # noqa: BLE001 - 日历不可用 → 序列推算
-        pass
+    """复盘日的上一交易日（YYYYMMDD）——上证日线序列推算；不可用 → None。"""
     series, _ = _index_series("000001.SH", date8, 2)
     if len(series) >= 2:
         return series[-2][0]
@@ -1808,8 +1825,7 @@ def assemble(md_text: str, date: str, md_rel: str) -> dict:
     # ---------- 六格摘要（与第四视图同源：review_six_cells_YYYYMMDD.json，不重算） ----------
     six = {"cells": [], "miss": None}
     try:
-        from app.core import review_six as _rs  # noqa: PLC0415 - 懒引入防环
-        doc = _rs.load(date)
+        doc = _review_six.load(date)
         for c in doc.get("cells") or []:
             six["cells"].append({"key": c.get("key"), "title": c.get("title"),
                                  "n": c.get("n_matched"), "chips": c.get("chips") or [],
@@ -1851,7 +1867,7 @@ def assemble(md_text: str, date: str, md_rel: str) -> dict:
 
     return {
         "ok": True,
-        "meta": {"trade_date": date, "idx_date": date8, "generated_by": "app/core/review_chart.py（服务端装配）",
+        "meta": {"trade_date": date, "idx_date": date8, "generated_by": "app/plugins/review/review_chart.py（服务端装配）",
                  "md_source": md_rel, "miss": miss, "freshness": freshness,
                  "note": "本数据由服务端从唯一源实时装配（非静态快照）；缺数处标 rv-miss，不补数"},
         "head": head, "levels": levels,
@@ -1876,7 +1892,7 @@ def _sources_fingerprint(date8):
         os.path.join(PANEL_DIR, f"review_six_cells_{date8}.json"),
         os.path.join(PANEL_DIR, f"sector_ladder_{date8}.json"),
         os.path.join(PANEL_DIR, f"sector_anomaly_{date8}.json"),
-        TEMPERATURE_FILE, TRACK_DB,
+        TEMPERATURE_FILE, str(core_paths.db_path("track_pool.db") or TRACK_DB),
         os.path.join(PANEL_DIR, "position_cap_latest.json"),
         ALL_A_FILE,   # 2026-10-21：全A 卡数据源，漏在这里会让改盘后仍读旧缓存
     ]
@@ -1944,39 +1960,49 @@ def backfill_ladder_codes(payload):
     return payload
 
 
-def build(pick):
+def build(pick, ctx=None):
     """从 ReviewPick 装配（读 MD → assemble）。MD 读取失败/结构缺失 → ReviewChartError。"""
+    token = _CTX_VAR.set(ctx) if ctx is not None else None
     try:
-        with open(pick.path, encoding="utf-8") as f:
-            md_text = f.read()
-    except OSError as e:
-        raise ReviewChartError(f"复盘 MD 不可读：{e}") from e
-    md_rel = os.path.relpath(pick.path, WORKSPACE).replace(os.sep, "/")
-    data = assemble(md_text, pick.date, md_rel)
-    data["file"] = os.path.basename(pick.path)
-    data["mtime_ns"] = pick.mtime_ns
-    return backfill_ladder_codes(data)
+        try:
+            with open(pick.path, encoding="utf-8") as f:
+                md_text = f.read()
+        except OSError as e:
+            raise ReviewChartError(f"复盘 MD 不可读：{e}") from e
+        md_rel = os.path.relpath(pick.path, WORKSPACE).replace(os.sep, "/")
+        data = assemble(md_text, pick.date, md_rel)
+        data["file"] = os.path.basename(pick.path)
+        data["mtime_ns"] = pick.mtime_ns
+        return backfill_ladder_codes(data)
+    finally:
+        if token is not None:
+            _CTX_VAR.reset(token)
 
 
-def build_cached(pick):
+def build_cached(pick, ctx=None):
     """LRU 缓存包装：key = (MD 指纹, 源文件指纹)。返回副本 + cache=hit|miss。"""
-    key = (pick.path, pick.mtime_ns, pick.size, _sources_fingerprint(pick.date.replace("-", "")))
-    with _cache_lock:
-        hit = _cache.get(key)
-        if hit is not None:
+    token = _CTX_VAR.set(ctx) if ctx is not None else None
+    try:
+        key = (pick.path, pick.mtime_ns, pick.size, _sources_fingerprint(pick.date.replace("-", "")))
+        with _cache_lock:
+            hit = _cache.get(key)
+            if hit is not None:
+                _cache.move_to_end(key)
+                out = dict(hit)
+                out["cache"] = "hit"
+                return out
+        data = build(pick, ctx=ctx)
+        out = dict(data)
+        out["cache"] = "miss"
+        with _cache_lock:
+            _cache[key] = dict(out)
             _cache.move_to_end(key)
-            out = dict(hit)
-            out["cache"] = "hit"
-            return out
-    data = build(pick)
-    out = dict(data)
-    out["cache"] = "miss"
-    with _cache_lock:
-        _cache[key] = dict(out)
-        _cache.move_to_end(key)
-        while len(_cache) > CACHE_MAX:
-            _cache.popitem(last=False)
-    return out
+            while len(_cache) > CACHE_MAX:
+                _cache.popitem(last=False)
+        return out
+    finally:
+        if token is not None:
+            _CTX_VAR.reset(token)
 
 
 def reset_cache():
@@ -1985,7 +2011,7 @@ def reset_cache():
         _cache.clear()
 
 
-if __name__ == "__main__":   # 手动装配核对：python -m app.core.review_chart [YYYY-MM-DD]
+if __name__ == "__main__":   # 手动装配核对：python -m app.plugins.review.review_chart [YYYY-MM-DD]
     import sys as _sys
     _date = _sys.argv[1] if len(_sys.argv) > 1 else None
     # 2026-11-07：旧 common 复盘解析模块已删除；唯一实现 = review 插件的 source.py。

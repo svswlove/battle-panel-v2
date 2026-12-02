@@ -36,5 +36,7 @@
     "write": []
   },
   "config": {},
-  "depends": []
+  "depends": [
+    "thermometer"
+  ]
 }

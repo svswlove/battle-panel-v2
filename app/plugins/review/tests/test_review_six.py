@@ -27,7 +27,7 @@ TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from app.core import review_six as rs  # noqa: E402
+from app.plugins.review import review_six as rs  # noqa: E402
 from app.core.contract import load_manifest  # noqa: E402
 from app.core.main import app  # noqa: E402
 import review_six_build as builder  # noqa: E402
@@ -65,11 +65,11 @@ def _write(directory: Path, date: str, doc: Dict[str, Any]) -> Path:
 
 # ---------------------------------------------------------------- 1. manifest / 前端
 def test_manifest_has_no_new_card():
-    """六格是 review 卡的第四个视图，不是新插件/新卡；也不新增数据权限。"""
+    """六格是 review 卡的第四个视图，不是新插件/新卡；review 只读 track_pool.db 与 quotes。"""
     mf = load_manifest(PLUGIN_DIR)
     assert mf.id == "review"
     assert [c.id for c in mf.frontend.cards] == ["review.main"]
-    assert mf.panel_read == () and mf.data_read == ()
+    assert mf.panel_read == () and mf.data_read == ("track_pool.db",)
 
 
 def test_frontend_has_six_view():

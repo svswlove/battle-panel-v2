@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -460,3 +461,43 @@ def plugin_output_file(plugin_id: str, name: str) -> Path:
 def ensure_out_dir() -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     return OUT_DIR
+
+
+@dataclass(frozen=True)
+class SubprocessSpec:
+    """受控子进程白名单规格（批 3a）：只允许运行核心登记的固定脚本。"""
+    cmd: tuple[str, ...]
+    timeout_s: float = 120.0
+
+
+ALLOWED_SUBPROCESSES: dict[str, SubprocessSpec] = {
+    "jzz_build": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "jzz_build.py")),
+        timeout_s=120.0,
+    ),
+    "review_six_build": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "review_six_build.py")),
+        timeout_s=120.0,
+    ),
+    "diff_sector": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "diff_sector.py")),
+        timeout_s=120.0,
+    ),
+    "index_880008_daily": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "index_880008_daily.py")),
+        timeout_s=120.0,
+    ),
+    "build_stock_names": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "build_stock_names.py")),
+        timeout_s=120.0,
+    ),
+    "check_panel_consistency": SubprocessSpec(
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "check_panel_consistency.py")),
+        timeout_s=60.0,
+    ),
+}
+
+
+def subprocess_spec(name: str) -> SubprocessSpec | None:
+    """受控子进程白名单内的名字 -> SubprocessSpec；不在白名单返回 None。"""
+    return ALLOWED_SUBPROCESSES.get(name)

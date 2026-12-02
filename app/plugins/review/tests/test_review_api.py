@@ -55,6 +55,8 @@ BACKEND_PY = PLUGIN_DIR / "backend.py"
 RENDER_PY = PLUGIN_DIR / "render.py"
 SOURCE_PY = PLUGIN_DIR / "source.py"
 PAPER_PY = PLUGIN_DIR / "paper.py"
+REVIEW_CHART_PY = PLUGIN_DIR / "review_chart.py"
+REVIEW_SIX_PY = PLUGIN_DIR / "review_six.py"
 
 # 旧端 `api_review_md` 返回键（docs/misc_samples/keys_expected.json 的 /api/review.md）
 EXPECTED_KEYS = {"date", "file", "title", "html", "mtime_ns", "charts",
@@ -86,7 +88,8 @@ def test_manifest_root_mount_readonly() -> None:
     assert manifest.backend.entry == "register"
     assert manifest.data_write == ()                     # 全只读，一条写都没有
     assert manifest.text_read == ("daily_review",)       # 只读文本目录声明
-    assert manifest.quotes_read is False                 # 不碰行情源
+    assert manifest.data_read == ("track_pool.db",)      # 只读情绪库走 ctx.db_read
+    assert manifest.quotes_read is True                  # 指数日线走 ctx.quotes
     for name in manifest.text_read:
         assert name in core_paths.READABLE_TEXT_DIR, name
 
@@ -351,8 +354,8 @@ def _top_level_imports(path: Path) -> set:
     return mods
 
 
-@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY],
-                         ids=["backend", "render", "source", "paper"])
+@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_CHART_PY, REVIEW_SIX_PY],
+                         ids=["backend", "render", "source", "paper", "review_chart", "review_six"])
 def test_no_forbidden_imports(path: Path) -> None:
     """AST 取真实 import：禁 sqlite3 / pymysql / common / core / xtquant / eltdx。"""
     mods = _top_level_imports(path)
@@ -377,8 +380,8 @@ def _code_calls(path: Path) -> str:
     return "\n".join(dotted(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call))
 
 
-@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY],
-                         ids=["backend", "render", "source", "paper"])
+@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_CHART_PY, REVIEW_SIX_PY],
+                         ids=["backend", "render", "source", "paper", "review_chart", "review_six"])
 def test_no_direct_db_or_quote_usage(path: Path) -> None:
     calls = _code_calls(path)
     assert find_forbidden_db_usage(calls) == []
@@ -392,8 +395,8 @@ _WRITE_TOKENS = (".write_text(", ".write_bytes(", ".mkdir(", ".touch(", ".unlink
                  "subprocess.", "os.system(", "Popen(")
 
 
-@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY],
-                         ids=["backend", "render", "source", "paper"])
+@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_CHART_PY, REVIEW_SIX_PY],
+                         ids=["backend", "render", "source", "paper", "review_chart", "review_six"])
 def test_backend_source_has_no_write_code(path: Path) -> None:
     """插件代码零写盘（`md2html.py` 例外，见下条用例的说明）。"""
     text = path.read_text(encoding="utf-8")
