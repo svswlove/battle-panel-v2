@@ -42,21 +42,17 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-# 复盘图表装配器在 core（它直读 sqlite/生产 panel，插件契约不允许直连）
 from app.core import paths as core_paths
-from app.core import review_chart as review_chart_mod
-# 复盘六格读取器在 core（按日文件族读 data/panel/review_six_cells_*；插件只做 HTTP 映射）
-from app.core import review_six as review_six_mod
 
 # 插件模块加载方式说明（与 concept / paper 插件同款处理）：
 # 生产时 core 用 `spec_from_file_location("_panel_v2_plugin_review_backend", ...)` 加载，
 # 那种情况下本模块**没有父包**，相对导入不存在；测试里走 `app.plugins.review.backend` 包导入。
 # 因此三级兜底：相对导入 → 包绝对导入 → 按文件路径加载兄弟模块。
 try:                                        # 1) 正常包导入（pytest / 其他模块 import）
-    from . import paper, render, source  # type: ignore
+    from . import paper, render, review_chart as review_chart_mod, review_six as review_six_mod, source  # type: ignore
 except ImportError:                         # pragma: no cover - 由 core 按文件加载时走这里
     try:                                    # 2) 项目根在 sys.path 时的绝对导入
-        from app.plugins.review import paper, render, source  # type: ignore
+        from app.plugins.review import paper, render, review_chart as review_chart_mod, review_six as review_six_mod, source  # type: ignore
     except ImportError:                     # 3) 兜底：按路径加载同目录兄弟模块
         import importlib.util as _ilu
 
@@ -76,6 +72,8 @@ except ImportError:                         # pragma: no cover - 由 core 按文
         source = _sibling("source")   # type: ignore
         render = _sibling("render")   # type: ignore
         paper = _sibling("paper")     # type: ignore（paper 依赖 render，已先加载）
+        review_six_mod = _sibling("review_six")     # type: ignore
+        review_chart_mod = _sibling("review_chart") # type: ignore（依赖 review_six）
 
 PLUGIN_ID = "review"
 
@@ -229,7 +227,8 @@ def build_review_md_paper(ctx: Any, date: Optional[str] = None) -> Dict[str, Any
 
 # ---------------------------------------------------------------- 路由
 def register(ctx: Any) -> APIRouter:
-    """root 挂载：注册 `/review.md`，完整路径 = `/api/review.md`（与旧端同名）。"""
+    """root 挂载：注册 `/review.md` 等复盘路由，完整路径 = `/api/...`（与旧端同名）。"""
+    review_chart_mod.bind_ctx(ctx)
     router = APIRouter()
 
     @router.get("/review.md")
@@ -268,7 +267,7 @@ def register(ctx: Any) -> APIRouter:
                 status_code=404,
                 detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
         try:
-            return review_chart_mod.build_cached(pick)
+            return review_chart_mod.build_cached(pick, ctx=ctx)
         except review_chart_mod.ReviewChartError as e:
             raise HTTPException(status_code=502, detail=f"复盘图表装配失败：{e}") from e
         except Exception as e:  # noqa: BLE001 - 不 500 拖垮面板

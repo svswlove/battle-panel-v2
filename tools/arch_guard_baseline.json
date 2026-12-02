@@ -38,16 +38,6 @@
       "app.core.paper.service"
     ],
     [
-      "app/plugins/review/backend.py",
-      "R1_CORE_IMPORT",
-      "app.core.review_chart"
-    ],
-    [
-      "app/plugins/review/backend.py",
-      "R1_CORE_IMPORT",
-      "app.core.review_six"
-    ],
-    [
       "app/plugins/thermometer/backend.py",
       "R6_FORBIDDEN_QUOTE",
       "eltdx.TdxClient"

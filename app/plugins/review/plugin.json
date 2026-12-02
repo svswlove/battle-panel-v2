@@ -23,18 +23,22 @@
     "mount": "root",
     "timeout_ms": 15000,
     "permissions": [
-      "read:text"
+      "read:text",
+      "read:track_pool",
+      "read:quotes"
     ]
   },
   "data": {
-    "read": [],
+    "read": [
+      "track_pool.db"
+    ],
     "panel": [],
     "json": [],
     "lib": [],
     "text": [
       "daily_review"
     ],
-    "quotes": false,
+    "quotes": true,
     "write": []
   },
   "config": {},
