@@ -18,7 +18,11 @@
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,6 +33,36 @@ os.environ.setdefault("PANEL_V2_PREWARM", "0")
 _ROOT = Path(__file__).resolve().parents[1]                 # panel-v2
 _WS = Path(os.environ.get("PANEL_V2_WS") or _ROOT.parents[1])
 _HAS_PROD_DATA = (_WS / "data" / "panel").is_dir()
+
+# Session 级隔离 PANEL_V2_OUT_DIR / PANEL_V2_PAPER_DIR 到临时目录：
+# 必须在任何测试模块 import app.core.paths / notify / news_* 前强制设置，
+# 防止测试写脏项目内 data/panel_v2/backups/ui_notes/ 或生产数据目录。
+_ORIG_OUT_DIR = (
+    Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()
+    if os.environ.get("PANEL_V2_OUT_DIR")
+    else (_ROOT / "data" / "panel_v2")
+)
+_SESSION_TMP = Path(tempfile.mkdtemp(prefix="panel_v2_pytest_"))
+_TEST_OUT_DIR = (_SESSION_TMP / "out").resolve()
+_TEST_PAPER_DIR = (_SESSION_TMP / "paper").resolve()
+_TEST_OUT_DIR.mkdir(parents=True, exist_ok=True)
+_TEST_PAPER_DIR.mkdir(parents=True, exist_ok=True)
+atexit.register(shutil.rmtree, _SESSION_TMP, ignore_errors=True)
+
+os.environ["PANEL_V2_OUT_DIR"] = str(_TEST_OUT_DIR)
+os.environ["PANEL_V2_PAPER_DIR"] = str(_TEST_PAPER_DIR)
+
+if _HAS_PROD_DATA:
+    _src_880008 = _ORIG_OUT_DIR / "thermometer" / "index_880008_series.json"
+    if _src_880008.is_file():
+        _dst_880008 = _TEST_OUT_DIR / "thermometer" / "index_880008_series.json"
+        _dst_880008.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_src_880008, _dst_880008)
+
+if "app.core.paths" in sys.modules:
+    _paths_mod = sys.modules["app.core.paths"]
+    _paths_mod.OUT_DIR = _TEST_OUT_DIR
+    _paths_mod.PAPER_STATE_DIR = _TEST_PAPER_DIR
 
 # 需要本机生产数据 / 旧引擎文件 / Hana 宿主 skill 资源的用例（nodeid 相对 panel-v2）。
 # 2026-11-15 实测：无数据环境下初测 41 条失败；首次跑 CI 又多出 1 条
@@ -93,3 +127,19 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
         if item.nodeid in _NEEDS_DATA_CASES:
             item.add_marker(pytest.mark.needs_data)
             item.add_marker(skip)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _session_isolated_out_dirs() -> None:
+    _TEST_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    _TEST_PAPER_DIR.mkdir(parents=True, exist_ok=True)
+    os.environ["PANEL_V2_OUT_DIR"] = str(_TEST_OUT_DIR)
+    os.environ["PANEL_V2_PAPER_DIR"] = str(_TEST_PAPER_DIR)
+    if "app.core.paths" in sys.modules:
+        paths_mod = sys.modules["app.core.paths"]
+        assert Path(paths_mod.OUT_DIR) == _TEST_OUT_DIR
+        assert Path(paths_mod.PAPER_STATE_DIR) == _TEST_PAPER_DIR
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    shutil.rmtree(_SESSION_TMP, ignore_errors=True)
