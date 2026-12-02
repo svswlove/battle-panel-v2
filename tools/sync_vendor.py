@@ -31,7 +31,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent          # panel-v2
 WS = ROOT.parents[1]                                    # OH-WorkSpace
 LIB_DIR = ROOT / "app" / "lib"
-WEB_LEGACY = ROOT / "app" / "web" / "legacy"
 MANIFEST = LIB_DIR / "VENDOR.json"
 
 # 口径库：源文件 → 目标名
@@ -69,35 +68,9 @@ LIB_PATCHES: dict[str, tuple[tuple[str, str], ...]] = {
     ),),
 }
 
-# 旧前端：源目录 → 目标目录。
-# 只同步 shell.html：其余内容页由 8810 零拷贝挂载 engine/web（app/core/main.py L488/L543/L546），
-# 复制过来的副本没有任何路由指向，改了也不生效（2026-11-04 前的真实陷阱）。
-# 结构守卫见 app/tests/test_web_single_source.py，别把内容页副本加回来。
-WEB_SRC = WS / "engine" / "web"
-WEB_FILES = ("shell.html",)
-
-
-# 同步后必须重施的本地补丁（源文件里没有）。
-# shell.html 的 ENGINE 改写：本项目要求自包含 + 同源，不能写死 8800。
-SHELL_PATCHES = (
-    (
-        "const ENGINE = 'http://127.0.0.1:8800';",
-        "// 2026-10-23 panel-v2 自包含托管：外壳与内容页同源加载，ENGINE 不再写死 8800。\n"
-        "// 旧仓原版是 'http://127.0.0.1:8800'；本项目要求自包含，所以改成同源 origin：\n"
-        "// 页面从 8810 打开就请求 8810，从 8800 打开就请求 8800（同一份代码两边通用）。\n"
-        "// ⚠ 本文件由 `tools/sync_vendor.py` 从 `engine/web/shell.html` 同步而来，\n"
-        "//   补丁由该脚本自动重施（见 SHELL_PATCHES），不要手改。\n"
-        "const ENGINE = window.location.origin;\n"
-        "// 内容页（index.html）被托管在 `/legacy/` 下：新版 `/` 是六卡壳，不是旧界面。\n"
-        "const PAGE_BASE = /\\/legacy(\\/|$)/.test(window.location.pathname)\n"
-        "  ? window.location.origin + '/legacy'\n"
-        "  : window.location.origin;",
-    ),
-    (
-        "f.src = ENGINE + '/?shell=1&theme='",
-        "f.src = PAGE_BASE + '/?shell=1&theme='",
-    ),
-)
+# 2026-12-03 批 2b：8810 已摘除 /legacy 与根静态挂载，`app/web/legacy/shell.html` 已清理，
+# 本脚本仅负责维护 `app/lib/*.py` 口径库副本。
+WEB_FILES: tuple[str, ...] = ()
 
 
 def _read_text_bytes(p: Path) -> tuple[str, str]:
@@ -121,18 +94,6 @@ def _apply_patches(text: str, patches: tuple, nl: str, tag: str,
             text = text.replace(o, n, 1)
             applied.append(f"{tag} {o.strip()[:40]}")
     return text
-
-
-def apply_web_patches() -> list[str]:
-    """对同步后的前端文件重施本地补丁；返回应用了的补丁说明。"""
-    applied: list[str] = []
-    shell = WEB_LEGACY / "shell.html"
-    if not shell.is_file():
-        return applied
-    src, nl = _read_text_bytes(shell)
-    src = _apply_patches(src, SHELL_PATCHES, nl, "web", applied)
-    shell.write_bytes(src.encode("utf-8"))
-    return applied
 
 
 def apply_lib_patches() -> list[str]:
@@ -177,12 +138,6 @@ def plan() -> tuple[list[tuple[str, Path, Path]], list[str]]:
             missing.append(f"lib:{name} <- {src}")
             continue
         jobs.append((f"lib:{name}", src, LIB_DIR / f"{name}.py"))
-    for fname in WEB_FILES:
-        src = WEB_SRC / fname
-        if not src.is_file():
-            missing.append(f"web:{fname} <- {src}")
-            continue
-        jobs.append((f"web:{fname}", src, WEB_LEGACY / fname))
     return jobs, missing
 
 
@@ -227,13 +182,12 @@ def do_check() -> int:
 def do_sync() -> int:
     jobs, missing = plan()
     LIB_DIR.mkdir(parents=True, exist_ok=True)
-    WEB_LEGACY.mkdir(parents=True, exist_ok=True)
-    mf = {"libs": {}, "web": {}}
+    mf = {"libs": {}}
     for key, src, dst in jobs:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         digest = sha256(src)
-        bucket = "libs" if key.startswith("lib:") else "web"
+        bucket = "libs"
         mf[bucket][key.split(":", 1)[1]] = {
             "source": str(src.relative_to(WS)).replace("\\", "/"),
             "source_sha256": digest,
@@ -242,15 +196,14 @@ def do_sync() -> int:
         print(f"  synced {key:22s} {src.stat().st_size/1024:8.1f} KB")
     # 先写一次（不含 local_sha256），打补丁后再回填
     MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    patched = apply_web_patches()
-    patched += apply_lib_patches()
+    patched = apply_lib_patches()
     if patched:
         print("\n已重施本地补丁：")
         for x in patched:
             print("  ~", x)
     # 回填本地哈希（补丁后的真实字节）
     for key, src, dst in jobs:
-        bucket = "libs" if key.startswith("lib:") else "web"
+        bucket = "libs"
         name = key.split(":", 1)[1]
         if dst.is_file():
             mf[bucket][name]["local_sha256"] = sha256(dst)

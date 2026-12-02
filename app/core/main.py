@@ -508,75 +508,18 @@ def create_app(
 
         app.mount("/static", _RevalidateStatic(directory=str(wdir)), name="static")
 
-        # 2026-10-24 主人裁定 + 知夏审查订正：用户日常用的是 8800 直开 index.html 的完整页面
-        # （自带侧栏/抽屉，非外壳形态）。首页必须与现用形态一致：直接原样服务旧仓 index.html，
-        # 数据请求打到 8810 插件。外壳壳子保留在 /legacy/shell.html（其 postMessage 桥写死
-        # SHELL_ORIGIN=8801，在 8810 下静默失效，属已知限制）；v2 新壳在 /v2/。
-        legacy_dir = wdir / "legacy"
-        legacy_web = paths.WS / "engine" / "web"
-        legacy_ready = legacy_dir.is_dir() and (legacy_dir / "shell.html").is_file()
-        # 旧页文件仍在（`engine/web/index.html`）：首页已不再服务它，只作 `/legacy/` 回滚入口。
-        # 回滚 = 把下面 index() 改成 `FileResponse(legacy_web / "index.html", media_type="text/html; charset=utf-8")`。
-
+        # 2026-12-03 批 2b：8810 不再挂载旧仓 `engine/web`（`/` 与 `/legacy`）。
+        # K 线弹窗 8 个脚本与复盘图表 `review_chart.js` 已收编进对应插件目录，
+        # 由 `/plugins/{plugin_id}/frontend/*` 直接提供；`engine/web` 原目录保留在磁盘作为历史回滚面。
         @app.get("/", include_in_schema=False)
         def index() -> FileResponse:
-            """首页 = v2 壳（2026-10-26 主人拍板收口）。
-
-            改前：首页服务旧仓 index.html，并在 `<head>` 注入 `__V2_OWNED`、在 `<body>` 前注入
-            `v2bridge.js`；桥脚本再往旧页侧栏加一个「v2 插件」Tab，用 iframe 把 `/v2/` 套进来。
-            那是绞杀者迁移的中间态：旧页当壳、v2 卡片当内容。
-
-            为什么收口：旧端口（8800/8801/8002）已停，旧页不再有独立宿主；中间态的代价是实打实的
-            ——首页要读 669KB 旧页、每张卡多一层 iframe、主题靠 postMessage 推、标注要跨 iframe 生效。
-            覆盖核对（切换前实测）：旧页 9 个 Tab（仪表盘/作战表/盘中/板块/概念/复盘/自选池/选股/后台）
-            在 v2 里都有对应卡，另多 K 线 / 活跃市值 / HCL / 纸面 4 张。
-
-            回滚：`/legacy/` 仍完整托管旧仓前端（`engine/web` 只读直挂，见下方 mount），
-            把本函数改回返回 `legacy_web / "index.html"` 即为旧首页。
-            """
+            """首页 = v2 壳（`app/web/shell.html`）。"""
             return FileResponse(wdir / "shell.html", media_type="text/html; charset=utf-8")
 
         @app.get("/v2/", include_in_schema=False)
         @app.get("/v2", include_in_schema=False)
         def v2_shell() -> FileResponse:
             return FileResponse(wdir / "shell.html", media_type="text/html; charset=utf-8")
-
-        # ------------------------------------------------------------ 旧前端托管（2026-10-23；2026-10-24 起为首页）
-        #
-        # 背景：旧面板前端（`engine/web/index.html`，750KB、10 个 Tab）引用了 85 个
-        # `/api/...` 路径。迁移策略是**复用旧前端、换数据源**，不是重做一个界面。
-        #
-        # 做法：
-        # • `shell.html` 单独一份（`app/web/legacy/shell.html`）—— 只改了两处：
-        #   `ENGINE` 从写死的 8800 改成同源 origin；新增 `PAGE_BASE` 把 iframe 指到 `/legacy/`。
-        # • 其余前端文件**不复制**，直接挂载旧仓 `engine/web`（只读），避免双源：
-        #   旧仓前端一更新，8810 立即生效。
-        # • 首页直开 index.html 后，页面里的根相对引用（旧 K 线模块 js、/vendor/*.js、
-        #   /themes.css 等）也落在根路径 —— 所以旧仓 web 目录除了挂 /legacy/ 前缀，
-        #   **还挂在根静态区**（html=True 不用：根的 / 已被手写路由占用，StaticFiles
-        #   只服务文件不抢 / 路由）。手写路由与插件 /api 路由优先于 mount，不受影响。
-        #
-        # 手写路由优先于 mount，所以 `/legacy/shell.html` 会先命中下面这一个，
-        # 其余路径落到旧仓目录。
-        #
-        # 入口：首页 `/`（=旧 index.html）；旧外壳 /legacy/shell.html；v2 新壳 /v2/。
-        if legacy_ready:
-            @app.get("/legacy/shell.html", include_in_schema=False)
-            def legacy_shell() -> FileResponse:
-                return FileResponse(legacy_dir / "shell.html",
-                                    media_type="text/html; charset=utf-8")
-            if legacy_web.is_dir():
-                # html=True：否则 `/legacy/` 不会落到 index.html（会 404），
-                # 而旧外壳的 iframe 正是请求 `PAGE_BASE + '/?shell=1...'`。
-                app.mount("/legacy", StaticFiles(directory=str(legacy_web), html=True), name="legacy")
-                # 根静态：旧 index.html 的根相对引用（旧 K 线模块 js 等）由此服务。
-                # mount 在路由表尾部，不会抢 / 、/api/*、/plugins/* 等手写路由。
-                app.mount("/", StaticFiles(directory=str(legacy_web)), name="legacy_root")
-                logger.info("旧前端已托管: /legacy/shell.html 与根静态（内容页读 %s）", legacy_web)
-            else:
-                logger.warning("旧仓前端目录不存在: %s", legacy_web)
-        else:
-            logger.warning("旧外壳不存在，未托管: %s", legacy_dir)
     else:
         logger.warning("前端目录不存在，静态壳未挂载: %s", wdir)
 

@@ -1,8 +1,10 @@
-# 运行必需
-fastapi>=0.100
-uvicorn>=0.20
-markdown>=3.4          # 复盘/概念 Markdown 渲染
+# 运行必需（Python 3.14.6 实测钉版本）
+fastapi==0.141.1
+uvicorn==0.51.0
+starlette==1.3.1
+pydantic==2.13.4
+markdown==3.10.2
 
 # 测试
-pytest>=7
-httpx>=0.24            # fastapi TestClient
+pytest==9.1.1
+httpx==0.28.1

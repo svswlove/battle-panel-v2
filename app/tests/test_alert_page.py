@@ -14,6 +14,7 @@ import ast
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -21,16 +22,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-try:
-    from app.plugins.alert import backend as B  # noqa: E402
-except ImportError as _exc:  # pragma: no cover - 只在独立部署时走到
-    # 2026-11-15：alert 插件依赖旧引擎的 add_alert / alert_store（条目结构与落盘唯一实现）。
-    # 仓库单独 clone（没有 engine/）时这里会 import 失败——那是环境边界，不是代码 bug，整文件跳过。
-    pytest.skip("alert 插件依赖旧引擎模块（%s），本环境跳过" % _exc, allow_module_level=True)
+from app.core import paths as core_paths  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
+from app.plugins.alert import backend as B  # noqa: E402
+
+PLUGIN_DIR = Path(ROOT) / "app" / "plugins" / "alert"
+_SENTINEL = object()
 
 
-def _endpoint(path, method="POST"):
-    router = B.register(None)
+def _endpoint(path, method="POST", ctx=_SENTINEL):
+    use_ctx = PluginContext(load_manifest(PLUGIN_DIR)) if ctx is _SENTINEL else ctx
+    router = B.register(use_ctx)
     for r in router.routes:
         if getattr(r, "path", None) == path and method in getattr(r, "methods", set()):
             return r.endpoint
@@ -43,6 +45,9 @@ def env(tmp_path, monkeypatch):
     flow = tmp_path / "alert_flow.jsonl"
     quotes = tmp_path / "watchlist_quotes.json"
     quotes.write_text(json.dumps({"quotes": {"600271.SH": {"price": 7.27}}}), encoding="utf-8")
+    monkeypatch.setitem(core_paths.WRITABLE_PANEL, "alert_plan", store)
+    monkeypatch.setitem(core_paths.WRITABLE_JSONL, "alert_flow", flow)
+    monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
     monkeypatch.setattr(B.STORE, "STORE_FILE", str(store))
     monkeypatch.setattr(B.STORE, "FLOW_FILE", str(flow))
     monkeypatch.setattr(B, "QUOTES", str(quotes))
@@ -234,15 +239,15 @@ def test_auto_origin_is_silent_but_visible(env):
     r = _endpoint("/alert/write")({"action": "add", "type": "PRICE_BELOW",
                                    "code": "600271.SH", "value": 7.0})
     assert r["ok"]
-    import alert_store as STORE  # noqa: PLC0415 - 与插件同源
-    code, _ = STORE.add_plan({"dp_id": "AL-PRICE_BELOW-600271.SH-6.8",
-                              "theme": "航天信息 跌破动能下", "level_tag": "动能下",
-                              "condition": {"logic": "AND", "terms": [
-                                  {"metric": "stock_price", "code": "600271.SH",
-                                   "op": "<", "value": 6.8}]},
-                              "confirm_points": 1, "window": "09:35-14:55",
-                              "severity": "notify"},
-                             source="bootstrap", exit_="L2", origin="auto")
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    code, _ = B.STORE.add_plan({"dp_id": "AL-PRICE_BELOW-600271.SH-6.8",
+                                "theme": "航天信息 跌破动能下", "level_tag": "动能下",
+                                "condition": {"logic": "AND", "terms": [
+                                    {"metric": "stock_price", "code": "600271.SH",
+                                     "op": "<", "value": 6.8}]},
+                                "confirm_points": 1, "window": "09:35-14:55",
+                                "severity": "notify"},
+                               source="bootstrap", exit_="L2", origin="auto", ctx=ctx)
     assert code == "added"
     d = _endpoint("/alert/list", "GET")()
     auto = next(p for p in d["plans"] if p["origin"] == "auto")
@@ -262,3 +267,29 @@ def test_backend_never_imports_order_chain():
     flat = " ".join(names)
     for banned in ("cond_watch", "app.core.paper", "PaperOrderService", "broker"):
         assert banned not in flat, "预警插件不得引入下单链：%s" % banned
+
+
+def test_alert_plugin_has_no_engine_sys_path_dependency():
+    """批 2b：alert 插件自包含，禁止 sys.path 注入与旧引擎模块直接 import。"""
+    for fname in ("backend.py", "decisions.py", "store.py", "builder.py", "schema.py", "wake_switch.py"):
+        src = (PLUGIN_DIR / fname).read_text(encoding="utf-8")
+        assert "sys.path" not in src, f"{fname} 不得改 sys.path"
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith(("common", "executor", "buy_module")), (
+                    f"{fname} 不得 import 旧引擎模块: {node.module}"
+                )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name not in ("add_alert", "alert_store") and not alias.name.startswith(("common.", "executor.", "buy_module.")), (
+                        f"{fname} 不得 import 旧引擎模块: {alias.name}"
+                    )
+
+
+def test_write_refused_without_ctx(env):
+    """register(None) 下所有写操作拒绝且不写盘。"""
+    r = _endpoint("/alert/write", ctx=None)({"action": "add", "type": "PRICE_BELOW",
+                                             "code": "600271.SH", "value": 7.0})
+    assert r["ok"] is False
+    assert not env["store"].exists()

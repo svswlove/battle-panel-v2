@@ -260,6 +260,17 @@ WRITABLE_MISC: dict[str, Path] = {
     "watchlist_enrich_cache": SUMMER_TOOLS_DIR / "xiaoshi_cache" / "watchlist_enrich_cache.json",
 }
 
+# 追加型 JSONL 流水/审计白名单（批 2b：供 alert_flow / wake_switch_audit 等走核心写闸）
+WRITABLE_JSONL: dict[str, Path] = {
+    "alert_flow": PANEL_DIR / "alert_flow.jsonl",
+    "wake_switch_audit": STATE_DIR / "wake_switch_audit.jsonl",
+}
+
+
+def jsonl_writable(name: str) -> Path | None:
+    """可追加写 JSONL 白名单内的名字 -> 绝对路径；不在白名单返回 None。"""
+    return WRITABLE_JSONL.get(name)
+
 
 def misc_writable(name: str) -> Path | None:
     """缓存类小文件可写白名单内的名字 -> 绝对路径；不在白名单返回 None。"""

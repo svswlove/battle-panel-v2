@@ -36,13 +36,5 @@
       "bytes": 3560,
       "local_sha256": "dc42e495a471bbc31763f97e9200a0020abddf64731b56529c565769795aa50e"
     }
-  },
-  "web": {
-    "shell.html": {
-      "source": "engine/web/shell.html",
-      "source_sha256": "0121b552ad9f0ef6fdce9ad66eed942f8fc69c9912ad57279cf2fe635c47c28f",
-      "bytes": 25296,
-      "local_sha256": "2b671fe286da40f77ac8a46c8efdbd079eb1bc7c75ee775d89962890e012e83d"
-    }
   }
 }

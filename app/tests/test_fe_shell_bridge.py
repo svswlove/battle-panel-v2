@@ -334,16 +334,17 @@ def test_home_is_v2_shell_not_legacy() -> None:
     assert "统一作战面板" not in html, "首页还在服务旧页（旧页应只在 /legacy/）"
 
 
-def test_legacy_page_still_served_for_rollback() -> None:
-    """旧页必须仍在 `/legacy/` 可访问（回滚入口，不能因为收口就丢掉）。"""
+def test_legacy_mount_detached_from_v2_app() -> None:
+    """批 2b：8810 已断开 `/legacy/` 对旧仓 `engine/web` 的托管；`/` 继续提供 v2 壳。"""
     from fastapi.testclient import TestClient
 
     from app.core.main import create_app
 
     app = create_app(plugins_dir=PLUGINS, web_dir=WEB)
-    res = TestClient(app).get("/legacy/")
-    assert res.status_code == 200
-    assert "统一作战面板" in res.text, "旧页在 /legacy/ 下取不到了，回滚路径已断"
+    with TestClient(app) as client:
+        assert client.get("/legacy/").status_code == 404, "/legacy/ 应已下线"
+        res = client.get("/")
+        assert res.status_code == 200 and "shell.js" in res.text
 
 
 def test_v2bridge_files_stay_retired() -> None:

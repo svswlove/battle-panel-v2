@@ -139,16 +139,16 @@ def test_modal_css_bare_element_rules_are_scoped():
 
 # ---------------------------------------------------------------- 装载器
 
-# 旧页 index.html:9022-9029 的真实顺序（vendor/klinecharts 略：现 LC 不用，v9 旧块已置 text/plain）
+# 旧页 index.html:9022-9029 的真实顺序（批 2b 已收编至插件内 frontend/vendor/ 与 frontend/legacy/）
 EXPECT_ORDER = [
-    "/vendor/lightweight-charts.standalone.production.js",
-    "/vendor/lightweight-charts-drawing.umd.js",
-    "/vendor/jquery.min.js",
-    "/vendor/hqchart.umychart.min.js",
-    "/kline_lc.js",
-    "/kline_quote5.js",
-    "/kline_f10.js",
-    "/kline_order.js",
+    "/plugins/kline/frontend/vendor/lightweight-charts.standalone.production.js",
+    "/plugins/kline/frontend/vendor/lightweight-charts-drawing.umd.js",
+    "/plugins/kline/frontend/vendor/jquery.min.js",
+    "/plugins/kline/frontend/vendor/hqchart.umychart.min.js",
+    "/plugins/kline/frontend/legacy/kline_lc.js",
+    "/plugins/kline/frontend/legacy/kline_quote5.js",
+    "/plugins/kline/frontend/legacy/kline_f10.js",
+    "/plugins/kline/frontend/legacy/kline_order.js",
 ]
 
 
@@ -276,9 +276,9 @@ def test_no_iframe_of_old_page():
 def test_supertrend_single_line_and_hollow_candles():
     """2026-10-28 主人标注 45/46：超级趋势一条线逐点换色、阳线空心；2026-11-02 成交额副图换公式版。
 
-    旧页与 v2 共用 engine/web/kline_lc.js，这里直接读旧文件守行为。
+    批 2b 已将 kline_lc.js 收编进插件内 frontend/legacy/kline_lc.js，直接读插件副本守行为。
     """
-    src = _read(OLD_INDEX.parent / "kline_lc.js")
+    src = _read(LEGACY / "kline_lc.js")
     assert "function supertrendSegs(stv)" in src, "超级趋势缺少分段函数（同一时间必须只有一条线）"
     assert "function supertrendSeriesList(stv, kd, cRise, cFall" in src, "超级趋势缺少分段 series 列表"
     assert "supertrendSeriesList(stv, kd, cRise, cFall, " in src, "主图未按段拆 series"
@@ -297,11 +297,20 @@ def test_supertrend_single_line_and_hollow_candles():
 
 
 def test_legacy_assets_are_plugin_resources():
-    """产物落在插件目录内、由 /plugins/kline/frontend/legacy/ 提供（不改 engine/web）。"""
-    for name in ("modal.html", "modal.css"):
-        assert (LEGACY / name).is_file(), "缺 %s" % name
+    """产物全部落在插件目录内（modal + 4 旧模块 + 4 vendor 库 + VENDOR.md）。"""
+    for name in ("modal.html", "modal.css", "kline_lc.js", "kline_quote5.js", "kline_f10.js", "kline_order.js"):
+        assert (LEGACY / name).is_file(), "缺 legacy/%s" % name
+    for name in (
+        "VENDOR.md",
+        "lightweight-charts.standalone.production.js",
+        "lightweight-charts-drawing.umd.js",
+        "jquery.min.js",
+        "hqchart.umychart.min.js",
+    ):
+        assert (FRONTEND / "vendor" / name).is_file(), "缺 vendor/%s" % name
     src = _read(LEGACY_JS)
     assert "/plugins/kline/frontend/legacy" in src, "资源 URL 不在插件静态路由下"
+    assert "/plugins/kline/frontend/vendor" in src, "vendor URL 不在插件静态路由下"
     assert "?v=${V}" in src, "资源 URL 缺版本串（缓存换不掉）"
 
 
@@ -316,7 +325,7 @@ def test_range_volume_profile_uses_minute_bars():
       3. 分钟量合计 < 日线量 90% 时回退日线根；≥90% 时按日线总量归一（集合竞价约 7% 不该让整日退回日线）；
       4. 库里真有这个覆盖口——否则前端传了也白传（库内部只读 series bars）。
     """
-    src = _read(OLD_INDEX.parent / "kline_lc.js")
+    src = _read(LEGACY / "kline_lc.js")
     assert "volumeProfileBars: function () { return _vpBars(); }" in src, \
         "区间筹码未接 minutes 覆盖口"
     assert '"/api/intraday/"' in src and "?date=" in src, \
@@ -325,6 +334,6 @@ def test_range_volume_profile_uses_minute_bars():
     assert "vf = kv / sumV" in src, "缺「分钟量按日线总量归一」的缩放"
     assert "VP_MIN_POINTS" in src, "缺少点数下限（开盘半小时内不替换）"
     assert "VP_MIN_LADDER" not in src, "旧的 5m/15m 降级阶梯应已删除（历史源能直接给 1m）"
-    vendor = _read(OLD_INDEX.parent / "vendor" / "lightweight-charts-drawing.umd.js")
+    vendor = _read(FRONTEND / "vendor" / "lightweight-charts-drawing.umd.js")
     assert "this.coords.vpBars=" in vendor, "绘图库未挂 volumeProfileBars 覆盖口"
     assert "n.vpBars?n.vpBars():n.bars()" in vendor, "区间筹码算量未走覆盖口"
