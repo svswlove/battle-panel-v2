@@ -3,7 +3,7 @@
 // 目标：把 8800 时代已做好的 K 线完整弹窗**原样**作为插件入口，不重写功能。
 //   · DOM：`frontend/legacy/modal.html`（自 engine/web/index.html 的 #klineModal 原样提取）
 //   · CSS：`frontend/legacy/modal.css`（自同一 <style> 块提取弹窗所需规则，裸元素规则已限定作用域）
-//   · 脚本：沿用 8810 根静态直接提供的旧四模块与四个库（只读 GET，不改旧文件）
+//   · 脚本：已收编进插件目录（`frontend/vendor/` + `frontend/legacy/`），由 `/plugins/kline/frontend/*` 提供
 //
 // 装载顺序照旧页 index.html:9022-9029：vendor LC → LC drawing → jquery → HQChart → kline_lc
 //   → quote5 → f10 → order。经典 script（非 ESM）：四个旧模块都是 IIFE，靠 window.KLineApp 串链。
@@ -36,17 +36,17 @@ const MOUNT_ATTR = 'data-kline-legacy-mount';   // 只给自己插进来的 DOM 
 // 静态资源构建号（2026-11-12）：旧模块与 vendor 库的 ?v= 只跟插件 manifest 版本，
 // 不改 manifest 时浏览器会拿旧 JS。追加构建号，页面刷新即换新。
 const LIBS = [
-  ['lc', '/vendor/lightweight-charts.standalone.production.js?v=' + V + B],
-  ['lc-drawing', '/vendor/lightweight-charts-drawing.umd.js?v=' + V + B],
-  ['jquery', '/vendor/jquery.min.js?v=' + V + B],
-  ['hqchart', '/vendor/hqchart.umychart.min.js?v=' + V + B],
+  ['lc', '/plugins/kline/frontend/vendor/lightweight-charts.standalone.production.js?v=' + V + B],
+  ['lc-drawing', '/plugins/kline/frontend/vendor/lightweight-charts-drawing.umd.js?v=' + V + B],
+  ['jquery', '/plugins/kline/frontend/vendor/jquery.min.js?v=' + V + B],
+  ['hqchart', '/plugins/kline/frontend/vendor/hqchart.umychart.min.js?v=' + V + B],
 ];
 const MODULES = [
   // 2026-10-28：带上 V 缓存串——旧模块改了样式/取数后，浏览器不能继续用缓存。
-  ['kline_lc', '/kline_lc.js?v=' + V + B],
-  ['kline_quote5', '/kline_quote5.js?v=' + V + B],
-  ['kline_f10', '/kline_f10.js?v=' + V + B],
-  ['kline_order', '/kline_order.js?v=' + V + B],
+  ['kline_lc', '/plugins/kline/frontend/legacy/kline_lc.js?v=' + V + B],
+  ['kline_quote5', '/plugins/kline/frontend/legacy/kline_quote5.js?v=' + V + B],
+  ['kline_f10', '/plugins/kline/frontend/legacy/kline_f10.js?v=' + V + B],
+  ['kline_order', '/plugins/kline/frontend/legacy/kline_order.js?v=' + V + B],
 ];
 const PERIOD_KEYS = ['d', 't', 'w', 'm1', 'm5', 'm15', 'm30', 'm60'];
 
