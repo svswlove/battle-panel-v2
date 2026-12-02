@@ -21,8 +21,11 @@
   },
   "data": {
     "panel": [],
+    "lib": ["indicators"],
+    "quotes": true,
     "state": ["wake_switch"],
-    "write": []
+    "write": ["alert_plan"],
+    "jsonl": ["alert_flow", "wake_switch_audit"]
   },
   "config": {},
   "depends": []

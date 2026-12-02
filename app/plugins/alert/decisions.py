@@ -294,10 +294,25 @@ def load_evaluator(now: datetime, plan_file: str) -> Dict[str, Any]:
 
 
 def switch_state() -> Dict[str, Any]:
-    """唤醒总开关状态（唯一实现 = `engine/common/wake_switch.py`）；不可用 → 按开并标异常。"""
+    """唤醒总开关状态（插件内 `wake_switch.py`）；不可用 → 按开并标异常。"""
     try:
-        from common.wake_switch import read_switch  # noqa: PLC0415 - 引擎侧唯一实现
-        return read_switch()
+        try:
+            from . import wake_switch as _ws  # type: ignore
+        except ImportError:
+            try:
+                from app.plugins.alert import wake_switch as _ws  # type: ignore
+            except ImportError:
+                import importlib.util as _ilu  # noqa: PLC0415
+
+                _spec = _ilu.spec_from_file_location(
+                    "_panel_v2_alert_wake_switch",
+                    os.path.join(os.path.dirname(os.path.abspath(__file__)), "wake_switch.py"),
+                )
+                if _spec is None or _spec.loader is None:
+                    raise ImportError("wake_switch")
+                _ws = _ilu.module_from_spec(_spec)
+                _spec.loader.exec_module(_ws)
+        return _ws.read_switch()
     except Exception:  # noqa: BLE001 - 开关模块不可用 = 按开启处理，绝不让卡片打不开
         return {"enabled": True, "ok": False, "reason": "module_unavailable_default_on",
                 "updated_at": None, "by": None, "path": None}

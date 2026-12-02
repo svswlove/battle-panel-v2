@@ -27,13 +27,10 @@ ROOT = Path(__file__).resolve().parents[2]          # projects/panel-v2
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-try:
-    from app.plugins.alert import backend as B
-    from app.plugins.alert import decisions as DU
-    from app.core import paths as core_paths
-    from app.core.contract import PluginContext, load_manifest
-except ImportError as _exc:  # pragma: no cover - 独立部署（无 engine/）才走到
-    pytest.skip("alert 插件依赖旧引擎模块（%s），本环境跳过" % _exc, allow_module_level=True)
+from app.plugins.alert import backend as B
+from app.plugins.alert import decisions as DU
+from app.core import paths as core_paths
+from app.core.contract import PluginContext, load_manifest
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "alert"
 TODAY8 = "20261116"
@@ -95,10 +92,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(DU, "STATUS_FILE", str(state / "wake_eval_status.json"))
     # 开关状态文件走**受控写白名单**（ctx.state_write），审计 jsonl 走模块；两者都指到 tmp
     switch_file = state / "wake_switch.json"
+    audit_file = state / "wake_switch_audit.jsonl"
     monkeypatch.setitem(core_paths.WRITABLE_STATE, "wake_switch", switch_file)
+    monkeypatch.setitem(core_paths.WRITABLE_JSONL, "wake_switch_audit", audit_file)
     monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
     monkeypatch.setattr(B.WAKE_SW, "SWITCH_FILE", str(switch_file))
-    monkeypatch.setattr(B.WAKE_SW, "AUDIT_FILE", str(state / "wake_switch_audit.jsonl"))
+    monkeypatch.setattr(B.WAKE_SW, "AUDIT_FILE", str(audit_file))
     return {"panel": panel, "state": state, "switch": switch_file, "out": tmp_path / "out"}
 
 

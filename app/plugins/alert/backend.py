@@ -32,47 +32,43 @@ K 线右键设预警也打这个前缀；不再占根路径 `/api/alert/*`（那
 from __future__ import annotations
 
 import argparse as _ap
+import importlib
+import importlib.util
 import json
 import os
-import sys
 import threading
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Query
 
-# 2026-11-15 公开化改造：不再写死本机路径，一律由 core.paths 推导（支持 PANEL_V2_WS 覆盖）。
-# 旧引擎目录（engine/）是预警条目的唯一实现源（add_alert / alert_store / common.alert_schema）；
-# 它不存在时本插件加载失败——core 侧只 warning 不中断启动，其余插件照常。
 from app.core import paths as _paths  # noqa: E402
 
-WS = str(_paths.WS)
-ENGINE = str(_paths.WS / "engine")
-for _p in (ENGINE, os.path.join(ENGINE, "tools")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
-import add_alert as AA  # noqa: E402  条目结构与阈值算法唯一实现
-import alert_store as STORE  # noqa: E402  落盘唯一写入口
-from common import alert_schema as AS  # noqa: E402  三张枚举唯一源
-from common import wake_switch as WAKE_SW  # noqa: E402  唤醒总开关（读写唯一实现，路径写死在模块里）
-
-try:                                        # 1) 包导入（pytest / 其他模块 import）
-    from . import decisions as DU  # type: ignore
-except ImportError:                         # pragma: no cover - core 按文件加载时走这里
+def _load_sibling(name: str) -> Any:
+    """加载同目录插件子模块（兼容包导入与 core 按文件路径加载两种方式）。"""
+    if __package__:
+        return importlib.import_module(f".{name}", package=__package__)
     try:
-        from app.plugins.alert import decisions as DU  # type: ignore
-    except ImportError:                     # 3) 兜底：按路径加载同目录兄弟模块
-        import importlib.util as _ilu
+        return importlib.import_module(f"app.plugins.alert.{name}")
+    except ImportError:
+        mod_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+        spec = importlib.util.spec_from_file_location(f"_panel_v2_alert_{name}", mod_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载 alert 插件的 {name} 模块")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
 
-        _du_spec = _ilu.spec_from_file_location(
-            "_panel_v2_alert_decisions", os.path.join(os.path.dirname(os.path.abspath(__file__)), "decisions.py"))
-        if _du_spec is None or _du_spec.loader is None:
-            raise ImportError("无法加载 alert 插件的 decisions 模块")
-        DU = _ilu.module_from_spec(_du_spec)
-        _du_spec.loader.exec_module(DU)
+
+AS = _load_sibling("schema")
+AA = _load_sibling("builder")
+STORE = _load_sibling("store")
+WAKE_SW = _load_sibling("wake_switch")
+DU = _load_sibling("decisions")
 
 PANEL_DIR = str(_paths.PANEL_DIR)
-PERSISTENT = os.path.join(PANEL_DIR, "alert_plan_persistent.json")
+_DEFAULT_PERSISTENT = os.path.join(PANEL_DIR, "alert_plan_persistent.json")
+PERSISTENT = _DEFAULT_PERSISTENT
 QUOTES = os.path.join(PANEL_DIR, "watchlist_quotes.json")
 FOCUS = os.path.join(PANEL_DIR, "focus_levels.json")
 INTRADAY = os.path.join(PANEL_DIR, "intraday.json")
@@ -364,7 +360,7 @@ def _build_args(payload: Dict[str, Any]) -> _ap.Namespace:
     )
 
 
-def _add(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
     code = str(payload.get("code") or "").strip()
     atype = str(payload.get("type") or "").strip().upper()
     name = str(payload.get("name") or code).strip()
@@ -404,7 +400,7 @@ def _add(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "error": "value 必须 > 0"}
 
     try:
-        entry = AA.build_entry(atype, code, name, value, _build_args(payload))
+        entry = AA.build_entry(atype, code, name, value, _build_args(payload), ctx=ctx)
     except Exception as e:  # noqa: BLE001 - 参数不合法按 4xx 返回，不抛 500
         return {"ok": False, "error": "构建条目失败：%r" % e}
     errs = AA.structural_check(entry)
@@ -419,9 +415,15 @@ def _add(payload: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": False, "error": "与持仓保护价冲突：" + "；".join(conflicts)}
 
     try:
-        code_, plan = STORE.add_plan(entry, source=source, exit_=ex, origin=origin,
-                                     note=str(payload.get("note") or ""))
-    except STORE.AlertStoreLocked as e:
+        code_, plan = STORE.add_plan(
+            entry,
+            source=source,
+            exit_=ex,
+            origin=origin,
+            note=str(payload.get("note") or ""),
+            ctx=ctx,
+        )
+    except (STORE.AlertStoreLocked, PermissionError) as e:
         return {"ok": False, "error": str(e)}
     if code_ == "duplicate":
         return {"ok": True, "added": False, "duplicate": True, "dp_id": entry["dp_id"],
@@ -552,7 +554,7 @@ def register(ctx: Any) -> APIRouter:
             },
             "todo": _todo_block(),
             "notify": _notify_health(),
-            "paths": {"store": PERSISTENT},
+            "paths": {"store": PERSISTENT if PERSISTENT != _DEFAULT_PERSISTENT else STORE.store_path()},
         }
 
     @router.post("/alert/write")
@@ -561,14 +563,14 @@ def register(ctx: Any) -> APIRouter:
         action = str(p.get("action") or "").strip().lower()
         with _LOCK:
             if action == "add":
-                return _add(p)
+                return _add(p, ctx=ctx)
             if action == "remove":
                 dp_id = str(p.get("dp_id") or "").strip()
                 if not dp_id:
                     return {"ok": False, "error": "缺 dp_id"}
                 try:
-                    ok = STORE.remove_plan(dp_id)
-                except STORE.AlertStoreLocked as e:
+                    ok = STORE.remove_plan(dp_id, ctx=ctx)
+                except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": bool(ok), "removed": dp_id} if ok else \
                        {"ok": False, "error": "未找到 dp_id：%s" % dp_id}
@@ -578,8 +580,8 @@ def register(ctx: Any) -> APIRouter:
                     return {"ok": False, "error": "缺 dp_id"}
                 enabled = bool(p.get("enabled"))
                 try:
-                    plan = STORE.set_enabled(dp_id, enabled)
-                except STORE.AlertStoreLocked as e:
+                    plan = STORE.set_enabled(dp_id, enabled, ctx=ctx)
+                except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 if plan is None:
                     return {"ok": False, "error": "未找到 dp_id：%s" % dp_id}
@@ -616,8 +618,8 @@ def register(ctx: Any) -> APIRouter:
                     return []
 
                 try:
-                    STORE.bulk_update(_mut)
-                except STORE.AlertStoreLocked as e:
+                    STORE.bulk_update(_mut, ctx=ctx)
+                except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": True, "code": code, "exit": want_exit, "enabled": enabled}
             if action == "review_close":
@@ -645,8 +647,8 @@ def register(ctx: Any) -> APIRouter:
                     return []
 
                 try:
-                    STORE.bulk_update(_mut)
-                except STORE.AlertStoreLocked as e:
+                    STORE.bulk_update(_mut, ctx=ctx)
+                except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": True, "trade_date": today, "stats": stat}
             if action == "reorder_cards":
@@ -654,8 +656,8 @@ def register(ctx: Any) -> APIRouter:
                 if not isinstance(order, list):
                     return {"ok": False, "error": "order 须为数组"}
                 try:
-                    saved = STORE.set_card_order(order)
-                except STORE.AlertStoreLocked as e:
+                    saved = STORE.set_card_order(order, ctx=ctx)
+                except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": True, "count": len(saved)}
             if action == "channels":
@@ -663,8 +665,8 @@ def register(ctx: Any) -> APIRouter:
                 if not isinstance(ch, dict):
                     return {"ok": False, "error": "channels 须为对象"}
                 try:
-                    cur = STORE.set_channels(ch)
-                except STORE.AlertStoreLocked as e:
+                    cur = STORE.set_channels(ch, ctx=ctx)
+                except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": True, "channels": cur}
             return {"ok": False, "error": "action 须为 add/remove/toggle/channels，收到 %r" % action}
@@ -719,7 +721,7 @@ def register(ctx: Any) -> APIRouter:
         WAKE_SW.append_audit({"ts": doc["updated_at"], "enabled": enabled, "by": doc["by"],
                               "source": "alert_panel",
                               "prev_enabled": prev["enabled"], "prev_ok": prev["ok"],
-                              "prev_reason": prev["reason"]})
+                              "prev_reason": prev["reason"]}, ctx=ctx)
         return {"ok": True, "switch": WAKE_SW.read_switch()}
 
     @router.get("/alert/health")

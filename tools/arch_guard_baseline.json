@@ -8,11 +8,6 @@
       "app.core.notify"
     ],
     [
-      "app/plugins/alert/backend.py",
-      "R2_SYS_PATH",
-      "sys.path.insert"
-    ],
-    [
       "app/plugins/compat_kline/backend.py",
       "R2_SYS_PATH",
       "sys.path.append"
