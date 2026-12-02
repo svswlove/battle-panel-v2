@@ -164,10 +164,26 @@ def test_chart_requires_ok_head_meta() -> None:
 
 def test_chart_lib_is_legacy_static() -> None:
     src = _src()
-    assert "RVC_SRC = '/legacy/review_chart.js'" in src, "组件库复用旧仓 review_chart.js（同源静态）"
+    assert "RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js'" in src, (
+        "组件库必须已收编至 review 插件内（frontend/vendor/review_chart.js）"
+    )
+    assert "'/legacy/" not in src, "不得再引用 /legacy/ 挂载路径"
     assert "document.createElement('script')" in src
     assert "window.RVC" in src
     assert "rvc.render(d, mount, S.mode)" in src, "渲染入口必须是 RVC.render(D, mount, mode)"
+
+
+def test_chart_lib_vendored_file_exists_and_served() -> None:
+    """批 2b：review_chart.js 必须落在插件内且可通过 /plugins/review/frontend/vendor/ 提供 200。"""
+    from fastapi.testclient import TestClient
+    from app.core.main import create_app
+
+    vfile = PLUGIN_DIR / "frontend" / "vendor" / "review_chart.js"
+    assert vfile.is_file(), "缺少插件内 review_chart.js"
+    assert "RVC" in vfile.read_text(encoding="utf-8"), "review_chart.js 缺少 RVC 定义"
+    app = create_app()
+    resp = TestClient(app).get("/plugins/review/frontend/vendor/review_chart.js")
+    assert resp.status_code == 200 and "RVC" in resp.text
 
 
 def test_chart_lib_load_has_timeout() -> None:

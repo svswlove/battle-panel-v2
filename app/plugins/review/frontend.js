@@ -5,7 +5,7 @@
 //   旧端降级链「图表模板 → 纸面 → v6 深色」是**自动**回退；本卡把它做成**显式三视图**
 //   （图表 / 纸面 / 文档），每条视图仍保留同一条自动降级链，任一级取数失败即往下走一级：
 //     · 图表：GET /api/review_chart.json → window.RVC.render(D, mount, mode)
-//       （组件库 = 旧仓 review_chart.js，同源静态 /legacy/review_chart.js，懒加载一次）
+//       （组件库 = 已收编至插件内 /plugins/review/frontend/vendor/review_chart.js，懒加载一次）
 //       ok!==true / 缺 head+meta / 组件库不可用 / 渲染抛错 → 回退纸面
 //     · 纸面：GET /api/review.md?paper=1 → paper:true 且未降级且有正文才算成功
 //       （服务端派生 CSS 只作用于 `#panel-review .rv-paper`，故本卡把 root.id 设为
@@ -36,7 +36,7 @@
 const STYLE_ID = 'review-card-css';
 const PAPER_CSS_ID = 'review-paper-css';
 const LS_MODE = 'panel_rv_mode';        // 与旧页同键：简报 / 完整
-const RVC_SRC = '/legacy/review_chart.js';
+const RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js';
 // 2026-11-15（标注 N93 主人）：删「图表」视图——有效信息太少。默认落在「纸面」。
 //   chart 的渲染函数与组件库懒加载代码保留（无入口不执行），仅从视图表与默认值里拿掉。
 const VIEWS = [['paper', '纸面'], ['doc', '文档'], ['six', '六格']];
@@ -667,7 +667,7 @@ function chartsHtml(charts) {
   return out;
 }
 
-// 图表组件库（旧仓 review_chart.js，同源静态资源）：懒加载一次，失败 → 返回 null（不抛）。
+// 图表组件库（已收编进插件 frontend/vendor/review_chart.js）：懒加载一次，失败 → 返回 null（不抛）。
 // 超时兜底（R3 实测踩到）：脚本既不触发 load 也不触发 error 时（网络挂起 / 被拦截），
 // 不能无限等——3s 后当作不可用，让降级链继续走纸面，卡片不留空白。
 const RVC_TIMEOUT_MS = 3000;
