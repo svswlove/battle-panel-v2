@@ -6,15 +6,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import mimetypes
 import os
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,53 +51,13 @@ ASSET_PREFIXES: tuple[str, ...] = ("frontend/", "assets/")
 #   core 只负责起 `tools/restart_8810.ps1`（延迟 2s → 杀端口监听进程 → ensure 拉起）。
 #
 # 2026-10-26 旧端口下线后语义收口（docs/HANDOFF_20261026_old_ports_retire.md）：
-#   8800 已退役，旧的四条转发（急停代理 / 重启引擎 / 签收 / 搜索）现在这样落：
-#     急停  `/api/shell/kill`  → 转发到**本进程** `/api/kill`（rw 插件原生）
-#     重启  `/api/shell/restart` → 2026-10-29 主人裁定改为**重启 8810 自身**
-#                                （分离 helper 杀进程 + ensure 拉起；不再拉起 8800）
-#     签收  `/api/sign`         → rw 插件原生（core 的代理已删）
-#     搜索  compat 插件原生
+#   8800 已退役，重启 `/api/shell/restart` 改为重启 8810 自身
+#   （分离 helper 杀进程 + ensure 拉起；不再拉起 8800）；搜索由 compat 插件原生提供。
 #
 #   /  首页       → v2 壳（2026-10-26 收口；旧页改挂 /legacy/ 作回滚）
 #   /v2/           → 同一份 v2 壳（保留旧书签可用）
 #   /legacy/       → 旧仓前端原样（engine/web 只读直挂）
 QMT312_DIR = paths.WS / "envs" / "qmt312"
-PROBE_TIMEOUT_S = 0.8      # 探活超时：够本机握手，不拖慢外壳（同 engine/shell_server.py）
-WRITE_PROXY_TIMEOUT_S = 8.0  # 急停/签收在 8800 侧要落盘，留足余量（同 engine/shell_server.py）
-
-
-def _http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None,
-               timeout: float = PROBE_TIMEOUT_S) -> Any | None:
-    """极简 HTTP JSON 调用；**连接类失败**返回 None（调用方据此判不可达，不抛穿）。
-
-    `engine/shell_server.py::_http_json` 的同口径复刻（同样的异常集合、同样的空体处理）。
-
-    2026-10-24 验收修：`urllib.error.HTTPError` 是 `URLError` 的子类，原实现把 8800 的
-    422（参数校验）/ 500 也当成「不可达」吞成 None → 代理层误报「引擎未启动」。
-    现单独捕获 HTTPError 并把响应体（JSON）透传出去，由调用方区分「引擎不在」与
-    「引擎在、请求不合法」：前者 None，后者原样返回 8800 的错误体。
-    """
-    data = None
-    headers: dict[str, str] = {}
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as exc:          # 引擎在，但 4xx/5xx：透传其响应体
-        try:
-            raw = exc.read().decode("utf-8", "replace")
-            parsed = json.loads(raw) if raw.strip() else {}
-        except (OSError, ValueError):
-            parsed = {}
-        if not isinstance(parsed, dict):
-            parsed = {"detail": str(parsed)[:300]}
-        return {**parsed, "_http_status": exc.code}
-    except (urllib.error.URLError, OSError, ValueError, TimeoutError):
-        return None
 
 
 def _launcher_python() -> str:
@@ -410,37 +367,9 @@ def create_app(
 
     # ------------------------------------------------------------ 旧引擎外壳端点（批次 0）
     #
-    # 三条都在 core 而不是 compat 插件，理由如下（任务书 §2 的裁决原则）：
-    #   · /api/shell/restart 要拉进程（subprocess / taskkill），插件侧有静态扫描禁令
-    #     （tools/cutover_gate.py 的 banned tokens：subprocess. / Popen( / os.system(），
-    #     任务书明确「若插件契约禁止 subprocess，则 restart 放 core」；
-    #   · /api/shell/kill、/api/sign 是**写类透传**（要 urllib.request.urlopen 才能代理 8800），
-    #     同一个 urlopen 禁令让它们也不能进插件；而急停/签收的口径唯一源在 8800，
-    #     这里只转发 body、不复制任何写逻辑，放 core 不新增业务域。
-    #     （插件里唯一新增的写类路由是 POST /api/shell/search，它同源直调 build_search，零 IO。）
-    @app.post("/api/shell/kill")
-    async def shell_kill(request: Request) -> JSONResponse:
-        """急停 / 解除急停：**转发到本进程原生的 `/api/kill`**（body 透传）。
-
-        2026-10-26：目标从 8800 改为本进程自身。理由：原始写域（kill_switch / engine_state /
-        作战表）已由 mount=root 的 rw 插件原生接管（`/api/kill` 已在路由表里），
-        而 8800 已退役 —— 再往 8800 转就是永远失败。本进程仍**不做**任何状态改写，只转发，
-        口径唯一源还是插件。
-
-        （QMT 关停后急停不再影响真实下单；它现在约束的是纸面仓与条件单评估，
-         按钮仍有意义，故不改语义、只换目标。）
-        """
-        try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001 - 空体/非 JSON：按空对象转
-            body = {}
-        target = str(request.base_url).rstrip("/") + "/api/kill"
-        return JSONResponse(_http_json(target, method="POST", body=body,
-                                       timeout=WRITE_PROXY_TIMEOUT_S))
-
-    # 2026-10-24：`POST /api/sign` 的 core 代理已删——mount=root 的 rw 插件
-    # 原生实现了同名端点（受控写作战表文件，语义含空 buy_plan 不降级/幂等快照），
-    # 插件路由先注册先匹配，core 这条是死代码。旧壳 `/api/sign` 请求现在直达插件。
+    # /api/shell/restart 与 /api/shell/run-script 留在 core：前者需拉起独立恢复进程
+    # （tools/cutover_gate.py 禁止插件直接调 subprocess/Popen），后者只按白名单名字派发脚本。
+    # 历史 /api/shell/kill（转发旧 rw 急停插件）随 rw 插件退役已于 2026-11-25 摘除。
 
     @app.post("/api/shell/run-script")
     def shell_run_script(body: dict) -> JSONResponse:
@@ -464,6 +393,24 @@ def create_app(
         except ops_run.OpsRunError as exc:
             return JSONResponse({"ok": False, "detail": str(exc)}, status_code=503)
         return JSONResponse(res)
+
+    @app.post("/api/news/ingest")
+    def news_ingest(body: dict | None = None) -> JSONResponse:
+        """快讯库立即抓取（2026-11-21「消息」页）。
+
+        语义与口径全在 `app/core/news_ingest.py`（模块 docstring 是正本）：
+        只调采集侧已有命令 `python -m news_events ingest`，不另写抓取；
+        60 秒冷却记在服务端；超时/失败如实返回，不谎报已触发。
+
+        `body.trigger`：`manual`（默认，顶部按钮）或 `page`（页面打开时的兜底补救）。
+        两个值都会记进 `data/panel_v2/logs/news_ingest.log`，便于算账。
+
+        为什么放 core：插件侧有 subprocess 静态禁令，与 `/api/shell/restart` 同一理由。
+        """
+        from app.core import news_ingest as _news_ingest  # noqa: PLC0415 - 懒引入
+
+        trigger = str((body or {}).get("trigger") or "manual").strip().lower()
+        return JSONResponse(_news_ingest.run(trigger=trigger))
 
     @app.post("/api/shell/restart")
     def shell_restart() -> JSONResponse:
@@ -691,6 +638,9 @@ def create_app(
         # 没清单/没就绪就空转，不产生请求；daemon 线程随进程退出。
         from app.core import prewarm as _prewarm  # noqa: PLC0415
         _prewarm.start(app)
+        # 快讯采集定时器已撤（2026-11-21 夏天定）：消息面不做盘中用，只适合事后复盘现拉。
+        # `news_scheduler` 模块保留作排障备用，但面板不再自动启动它；
+        # 按需采集走 `python -m news_events ingest`（见 projects/news-events/README.md）。
         if os.environ.get("PANEL_V2_FEED", "0") != "1":
             return
         from app.core.feed import get_feed  # noqa: PLC0415 - 环境变量关着就不 import

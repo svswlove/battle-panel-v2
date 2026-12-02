@@ -217,11 +217,6 @@ WRITABLE_PANEL: dict[str, Path] = {
     # 2026-10-23（4.7）：选股页筛选设置/选股池写入口（旧 8800 同名端点迁移）
     "selection_filter": PANEL_DIR / "selection_filter.json",
     "selection_pool": PANEL_DIR / "selection_pool.json",
-    # 2026-10-24 周末冲刺（主人裁定：写操作全部原生插件化，不转发旧 8800）：
-    # 旧系统的签收/条目启停/择机单/预警/手动仓位都是 battle_plan.json 的受控写，
-    # 执行器 5s 重读该文件生效（文件即消息总线）。插件直接写它 = 旧执行链照常工作，
-    # 旧 server.py 退出写路径。备份+原子+审计由 ctx.panel_write 统一提供。
-    "battle_plan": PANEL_DIR / "battle_plan.json",
     # 预警持久层（旧 /api/alert_plan/{toggle,delete} 的落盘目标 alert_plan_persistent.json）
     "alert_plan": PANEL_DIR / "alert_plan_persistent.json",
 }

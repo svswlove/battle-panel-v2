@@ -44,3 +44,9 @@ package-lock.json
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# ---- 取数脚本的运行产物与凭据（2026-11-20，tools/data_sources/）----
+# 落盘的是二进制 .cah 与凭据 blob，属于运行产物与本机凭据；源码进库，产物不进。
+tools/data_sources/_out/
+*.cah
+*.blob

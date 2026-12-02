@@ -124,60 +124,16 @@ def test_restart_reports_spawn_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "OSError" in body["detail"]
 
 
-# ---------------------------------------------------------------- kill：转发到本进程
-
-def test_kill_proxies_to_self_api(monkeypatch: pytest.MonkeyPatch) -> None:
-    """急停转发到**本进程** /api/kill（不再是 8800），body 原样透传。"""
-    seen: dict[str, object] = {}
-
-    def fake_http(url, method="GET", body=None, timeout=0.8):
-        # 写代理必须用 WRITE_PROXY_TIMEOUT_S（8s），不是探活级 0.8s
-        assert timeout == core_main.WRITE_PROXY_TIMEOUT_S, (
-            "写代理超时口径变了：期望 %s，实际 %s" % (core_main.WRITE_PROXY_TIMEOUT_S, timeout))
-        seen.update({"url": url, "method": method, "body": body})
-        return {"ok": True, "kill_switch": {"active": True}}
-
-    monkeypatch.setattr(core_main, "_http_json", fake_http)
-    res = _client().post("/api/shell/kill", json={"active": True, "reason": "宿主急停"})
-
-    assert res.status_code == 200
-    assert seen["url"].endswith("/api/kill")
-    assert "8800" not in str(seen["url"]), "转发目标不该再是 8800"
-    assert seen["method"] == "POST"
-    assert seen["body"] == {"active": True, "reason": "宿主急停"}
-    assert res.json() == {"ok": True, "kill_switch": {"active": True}}
-
-
-def test_kill_empty_body_defaults_to_obj(monkeypatch: pytest.MonkeyPatch) -> None:
-    """空 body / 非 JSON → 按空对象转发，不 500。"""
-    seen: dict[str, object] = {}
-    monkeypatch.setattr(core_main, "_http_json",
-                        lambda url, method="GET", body=None, timeout=0.8:
-                        seen.update({"body": body}) or {"ok": True})
-    res = _client().post("/api/shell/kill")
-    assert res.status_code == 200
-    assert seen["body"] == {}
-
-
 # ---------------------------------------------------------------- 死代码守卫
 
-def test_8800_legacy_symbols_stay_deleted() -> None:
-    """已删的 8800 遗留符号不得回潮（2026-10-26 旧端口下线）。
-
-    保留原因：这些函数只在「转发/拉起 8800」时有意义。回潮意味着有人又把旧链路接回来，
-    而 8800 已停服 —— 那会是「看着有代码、运行时永远失败」的静默缺陷。
-    """
+def test_legacy_symbols_stay_deleted() -> None:
+    """已删的 8800 与 legacy shell_kill 代理符号不得回潮。"""
     for name in ("_proxy_engine_write", "build_engine_restart", "_list_python_procs",
                  "ENGINE_BASE", "ENGINE_SERVER_SCRIPT", "RUN_DAEMONS",
-                 "PANEL_DOWN_DETAIL", "RESTART_TIMEOUT_S"):
+                 "PANEL_DOWN_DETAIL", "RESTART_TIMEOUT_S",
+                 "_http_json", "WRITE_PROXY_TIMEOUT_S", "PROBE_TIMEOUT_S"):
         assert not hasattr(core_main, name), (
-            "core.main.%s 应已删除（8800 退役遗留）；若确需恢复，先确认 8800 重新上线" % name)
-
-
-def test_kept_symbols_still_present() -> None:
-    """仍需要的符号不能被误删：_http_json（kill 转发用）、WRITE_PROXY_TIMEOUT_S。"""
-    assert hasattr(core_main, "_http_json")
-    assert core_main.WRITE_PROXY_TIMEOUT_S >= 1.0
+            "core.main.%s 应已删除；不得回潮" % name)
 
 
 # ---------------------------------------------------------------- 真路由挂载（不伪造路由）
@@ -200,14 +156,11 @@ def _real_client() -> TestClient:
 
 
 def test_routes_mounted_on_real_app() -> None:
-    """`/api/shell/kill`、`/api/shell/restart` 挂在真应用上；`/api/sign` 不在 core 路由表。
-
-    2026-10-24：`/api/sign` 已由 battle_plan_rw 插件原生接管（core 代理删除），
-    空插件目录下不该有该路由（防死代码回潮）；插件侧由 battle_plan_rw 自己的测试锁。
-    """
+    """`/api/shell/restart` 挂在真应用上；已退役 `/api/shell/kill` 与 `/api/sign` 不在 core 路由表。"""
     app = _real_client().app
     paths = {(getattr(r, "path", ""), tuple(sorted(getattr(r, "methods", ()) or ())))
              for r in app.routes}
-    assert ("/api/shell/kill", ("POST",)) in paths
+    assert ("/api/shell/kill", ("POST",)) not in paths
     assert ("/api/sign", ("POST",)) not in paths
+    assert ("/api/kill", ("POST",)) not in paths
     assert ("/api/shell/restart", ("POST",)) in paths

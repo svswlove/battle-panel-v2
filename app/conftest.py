@@ -42,7 +42,6 @@ _NEEDS_DATA_CASES = frozenset({
     "app/tests/test_web_single_source.py::test_legacy_mounts_point_to_engine_web",
     "app/tests/test_web_single_source.py::test_vendored_shell_equals_source_plus_patches",
     "app/tests/test_web_single_source.py::test_vendor_manifest_in_sync",
-    "app/plugins/battle_plan_rw/tests/test_bp_batch_switches.py::test_notify_type_keys_match_legacy",
     "app/plugins/compat_misc/tests/test_compat_misc.py::test_selection_board_options",
     "app/plugins/compat_misc/tests/test_compat_misc.py::test_is_custom_board_999_segment",
     "app/plugins/concept/tests/test_concept_api.py::test_concept_index_real",
