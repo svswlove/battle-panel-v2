@@ -81,7 +81,7 @@ discover → validate → import backend → register(ctx) → mount router → 
 - 数据库：只允许通过 `ctx.db_read("amv_board.db")` 获得只读连接：
   - `sqlite3.connect("file:...?mode=ro", uri=True)`
   - `PRAGMA query_only=ON`
-  - 白名单（`app/core/paths.py::READABLE_DB`）：`amv_board.db` / `ths_board.db` / `track_pool.db` / `buy_signal.db` / `amv_minute.db`
+  - 白名单（`app/core/paths.py::READABLE_DB`）：`amv_board.db` / `ths_board.db` / `track_pool.db` / `buy_signal.db` / `amv_minute.db` / `news.db`（2026-11-21 消息页新增，只读）
 - 生产 JSON（`data/panel/*.json`）：只允许通过 `ctx.panel_json("amv_regime_latest")` 读取；名字必须同时出现在 `data.panel` 与核心白名单（`amv_live` / `amv_regime_latest` / `position_cap_latest` / `amv_breadth_latest` / `battle_plan` / `real_positions` / `alert_todo` / `watchlist` / `watchlist_quotes`）。
 - 其他生产 JSON（不在 `data/panel`）：只允许通过 `ctx.json_read("stock_names")` 读取；名字必须同时出现在 `data.json` 与 `READABLE_JSON`（`hcl_latest` / `stock_names`）。**只登记已有生产脚本在写的文件，不新造产物**。
 - v1 插件 `data.write` 必须为空；需要写的数据写 `ctx.data_dir`（`data/panel_v2/<id>/`）。
@@ -185,11 +185,12 @@ discover → validate → import backend → register(ctx) → mount router → 
 
 **规则**：
 
-1. 目录登记在 `paths.READABLE_TEXT_DIR`（当前 `concept_tracking`），插件在 `manifest.data.text` 声明；
-   未声明/未登记 → `ctx.text_dir(name)` 抛 `PermissionError`。
+1. 目录登记在 `paths.READABLE_TEXT_DIR`（当前 `concept_tracking` / `daily_review` / `event_ledger`），
+   插件在 `manifest.data.text` 声明；未声明/未登记 → `ctx.text_dir(name)` 抛 `PermissionError`。
 2. `ctx.text_dir(name)` 只返回目录 Path，**只读**；插件自行读文件，但不得写。
 3. 仍然禁止 `open(...,"w")` / `write_text` / `os.replace` 等写操作（`cutover_gate` 静态扫描）。
-4. 当前使用：`concept` 插件（`/api/concept.json`）。
+4. 当前使用：`concept` 插件（`/api/concept.json`）、`review` 插件（`daily_review`）、
+   `event` 插件（`event_ledger`，事件台账，2026-11-21 新增）。
 
 ### 4.6 实时活跃市值快照（`data.amv_live`，2026-10-24 新增）
 
