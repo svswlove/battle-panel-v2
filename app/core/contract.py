@@ -66,12 +66,16 @@ MANIFEST_FILENAME = "plugin.json"
 # 写错字段名（如 `amv_live` 拼成 `amvlive`）会让插件静默丢能力，方向与「未声明则 PermissionError」相反。
 _KNOWN_DATA_KEYS: frozenset[str] = frozenset({
     "read", "panel", "json", "lib", "quotes", "feed", "paper",
-    "text", "ops_run", "amv_live", "write", "state", "misc",
+    "text", "ops_run", "amv_live", "write", "state", "misc", "jsonl",
 })
 
 
 class ContractError(Exception):
     """manifest 或插件加载违反 docs/CONTRACT.md。"""
+
+
+class LockTimeoutError(RuntimeError):
+    """跨进程文件锁等待超时。"""
 
 
 # ---------------------------------------------------------------- 版本
@@ -164,6 +168,8 @@ class Manifest:
     depends: tuple[str, ...]
     directory: Path
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    # `data.jsonl`：允许追加写的 JSONL 流水/审计文件（批 2b，`ctx.jsonl_append`）。
+    jsonl_write: tuple[str, ...] = ()
 
     @property
     def panel_write(self) -> tuple[str, ...]:
@@ -211,6 +217,7 @@ class Manifest:
                 "write": list(self.data_write),
                 "state": list(self.state_write),
                 "misc": list(self.misc_write),
+                "jsonl": list(self.jsonl_write),
             },
             "config": scrub(self.config),
             "depends": list(self.depends),
@@ -386,11 +393,13 @@ def validate_manifest(
     state_write = _as_list(data_block.get("state", []), "data.state")
     # data.misc：缓存类小文件写白名单（2026-10-24 M1，`ctx.misc_write`）。
     misc_write = _as_list(data_block.get("misc", []), "data.misc")
+    # data.jsonl：追加型 JSONL 流水/审计写白名单（批 2b，`ctx.jsonl_append`）。
+    jsonl_write = _as_list(data_block.get("jsonl", []), "data.jsonl")
     for item in (data_read + panel_read + json_read + lib_read + text_read
-                 + data_write + state_write + misc_write):
+                 + data_write + state_write + misc_write + jsonl_write):
         if not isinstance(item, str):
             raise ContractError(
-                "data.read / data.panel / data.json / data.lib / data.text / data.write 只能包含字符串")
+                "data.read / data.panel / data.json / data.lib / data.text / data.write / data.jsonl 只能包含字符串")
     # 2026-10-23：从「v1 必须为空」改为「写白名单」。
     #
     # 背景：迁移旧后端全部端点时，自选池增删改、签收、急停、下单这些**写操作**必须能落盘。
@@ -416,6 +425,10 @@ def validate_manifest(
     if unknown_misc:
         raise ContractError(
             f"data.misc 含白名单外的缓存文件: {unknown_misc}（允许 {sorted(paths.WRITABLE_MISC)}）")
+    unknown_jsonl = [n for n in jsonl_write if n not in paths.WRITABLE_JSONL]
+    if unknown_jsonl:
+        raise ContractError(
+            f"data.jsonl 含白名单外的流水文件: {unknown_jsonl}（允许 {sorted(paths.WRITABLE_JSONL)}）")
     unknown = [n for n in data_read if n not in paths.READABLE_DB]
     if unknown:
         raise ContractError(f"data.read 含白名单外的库: {unknown}（允许 {sorted(paths.READABLE_DB)}）")
@@ -476,6 +489,7 @@ def validate_manifest(
         depends=tuple(depends),
         directory=directory,
         raw=copy.deepcopy(data),
+        jsonl_write=tuple(jsonl_write),
     )
 
 
@@ -759,6 +773,111 @@ class PluginContext:
         except Exception:  # noqa: BLE001
             pass
         self._logger.info("panel_write %s by %s (%d bytes)", name, self.id, size)
+        return path
+
+    @contextlib.contextmanager
+    def panel_lock(self, name: str, timeout_s: float = 15.0):
+        """对白名单内 `data.write` 文件的跨进程独占锁（`<path>.lock`）。"""
+        if name not in self.manifest.panel_write:
+            raise PermissionError(f"插件 {self.id} 未在 manifest.data.write 声明 {name}")
+        path = paths.panel_writable(name)
+        if path is None:
+            raise PermissionError(f"{name} 不在可写白名单（WRITABLE_PANEL）内")
+
+        import os as _os
+
+        lock_path = str(path) + ".lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = _os.open(lock_path, _os.O_RDWR | _os.O_CREAT, 0o644)
+        locked = False
+        try:
+            if _os.name == "nt":
+                import msvcrt  # noqa: PLC0415 - 仅 Windows 需要
+
+                _os.lseek(fd, 0, _os.SEEK_SET)
+                if _os.fstat(fd).st_size == 0:
+                    _os.write(fd, b"0")
+                    _os.lseek(fd, 0, _os.SEEK_SET)
+                deadline = time.time() + max(0.5, float(timeout_s))
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.time() >= deadline:
+                            raise LockTimeoutError(
+                                f"文件锁超时（{float(timeout_s):.0f}s）：{name}"
+                            ) from None
+                        time.sleep(0.05)
+            else:
+                try:
+                    import fcntl  # noqa: PLC0415 - POSIX 跨进程锁
+                except ImportError:
+                    fcntl = None
+                if fcntl is not None:
+                    deadline = time.time() + max(0.5, float(timeout_s))
+                    while True:
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            locked = True
+                            break
+                        except OSError:
+                            if time.time() >= deadline:
+                                raise LockTimeoutError(
+                                    f"文件锁超时（{float(timeout_s):.0f}s）：{name}"
+                                ) from None
+                            time.sleep(0.05)
+            yield lock_path
+        finally:
+            if locked:
+                try:
+                    if _os.name == "nt":
+                        import msvcrt  # noqa: PLC0415
+
+                        _os.lseek(fd, 0, _os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl  # noqa: PLC0415
+
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            _os.close(fd)
+
+    def jsonl_append(
+        self,
+        name: str,
+        record: dict[str, Any],
+        *,
+        truncate_at: int = 0,
+        keep_lines: int = 0,
+    ) -> Path:
+        """向白名单内追加型 JSONL 流水/审计文件写一行（可选截断）。"""
+        if name not in self.manifest.jsonl_write:
+            raise PermissionError(f"插件 {self.id} 未在 manifest.data.jsonl 声明 {name}")
+        path = paths.jsonl_writable(name)
+        if path is None:
+            raise PermissionError(f"{name} 不在追加写白名单（WRITABLE_JSONL）内")
+        if not isinstance(record, dict):
+            raise ValueError("jsonl_append 的 record 必须是 dict")
+
+        import os as _os
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        if truncate_at > 0 and keep_lines > 0:
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    lines = f.readlines()
+                if len(lines) > truncate_at:
+                    tmp = path.with_name(f"{path.name}.{_os.getpid()}.tmp")
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        f.writelines(lines[-keep_lines:])
+                    _os.replace(tmp, path)
+            except OSError:
+                pass
         return path
 
     # ------------------------------------------------------------ 手动触发计划任务（N2 追补）

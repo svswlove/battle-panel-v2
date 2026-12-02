@@ -28,7 +28,12 @@ from app.core.contract import ContractError, PluginContext, validate_manifest  #
 ALERT_DIR = ROOT / "app" / "plugins" / "alert"
 
 
-def _manifest(state: list[str] | None = None) -> dict:
+def _manifest(
+    state: list[str] | None = None,
+    *,
+    write: list[str] | None = None,
+    jsonl: list[str] | None = None,
+) -> dict:
     return {
         "manifest_version": 1,
         "id": "sprobe",
@@ -38,7 +43,13 @@ def _manifest(state: list[str] | None = None) -> dict:
         "enabled": True,
         "kind": "compat",
         "backend": {"module": "backend", "entry": "register", "mount": "root"},
-        "data": {"read": [], "panel": [], "state": state or [], "write": []},
+        "data": {
+            "read": [],
+            "panel": [],
+            "state": state or [],
+            "write": write or [],
+            "jsonl": jsonl or [],
+        },
     }
 
 
@@ -126,3 +137,52 @@ def test_kill_switch_is_read_only_removed_from_writable(tmp_path: Path, monkeypa
     assert ctx.state_json("kill_switch")["active"] is False
     with pytest.raises(PermissionError):
         ctx.state_write("kill_switch", {"active": True})
+
+
+def test_panel_lock_requires_manifest_and_creates_lock_file(tmp_path: Path, monkeypatch):
+    """批 2b：panel_lock 双白名单校验 + 创建同目录 .lock 哨兵并释放。"""
+    panel_file = tmp_path / "panel" / "alert_plan_persistent.json"
+    monkeypatch.setitem(paths.WRITABLE_PANEL, "alert_plan", panel_file)
+    pdir = tmp_path / "sprobe"
+    pdir.mkdir()
+
+    ctx_no_perm = PluginContext(validate_manifest(_manifest(write=[]), pdir))
+    with pytest.raises(PermissionError):
+        with ctx_no_perm.panel_lock("alert_plan"):
+            pass
+
+    ctx_ok = PluginContext(validate_manifest(_manifest(write=["alert_plan"]), pdir))
+    with ctx_ok.panel_lock("alert_plan") as lock_path:
+        assert Path(lock_path).is_file()
+        assert lock_path == str(panel_file) + ".lock"
+    # 可再次重入获取（说明上次已正常释放）
+    with ctx_ok.panel_lock("alert_plan"):
+        pass
+
+
+def test_jsonl_append_whitelist_append_and_truncate(tmp_path: Path, monkeypatch):
+    """批 2b：jsonl_append 双白名单校验 + 追加写 + 超阈值截断。"""
+    flow_file = tmp_path / "panel" / "alert_flow.jsonl"
+    monkeypatch.setitem(paths.WRITABLE_JSONL, "alert_flow", flow_file)
+    pdir = tmp_path / "sprobe"
+    pdir.mkdir()
+
+    with pytest.raises(ContractError):
+        validate_manifest(_manifest(jsonl=["evil_flow"]), pdir)
+
+    ctx_no_perm = PluginContext(validate_manifest(_manifest(jsonl=[]), pdir))
+    with pytest.raises(PermissionError):
+        ctx_no_perm.jsonl_append("alert_flow", {"i": 1})
+
+    ctx_ok = PluginContext(validate_manifest(_manifest(jsonl=["alert_flow"]), pdir))
+    with pytest.raises(ValueError):
+        ctx_ok.jsonl_append("alert_flow", ["not-a-dict"])  # type: ignore[arg-type]
+
+    for idx in range(5):
+        ctx_ok.jsonl_append("alert_flow", {"i": idx}, truncate_at=3, keep_lines=2)
+    rows = [json.loads(line) for line in flow_file.read_text(encoding="utf-8").splitlines() if line]
+    assert rows == [{"i": 2}, {"i": 3}, {"i": 4}]
+
+    ctx_ok.jsonl_append("alert_flow", {"i": 5}, truncate_at=3, keep_lines=2)
+    rows2 = [json.loads(line) for line in flow_file.read_text(encoding="utf-8").splitlines() if line]
+    assert rows2 == [{"i": 4}, {"i": 5}]
