@@ -13,11 +13,6 @@
       "sys.path.assign"
     ],
     [
-      "app/plugins/news/backend.py",
-      "R1_CORE_IMPORT",
-      "app.core.news_ingest"
-    ],
-    [
       "app/plugins/ops/backend.py",
       "R1_CORE_IMPORT",
       "app.core.panic_calc"

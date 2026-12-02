@@ -37,7 +37,10 @@
     ],
     "lib": [],
     "quotes": false,
-    "write": []
+    "write": [],
+    "subprocesses": [
+      "news_ingest"
+    ]
   },
   "config": {},
   "depends": []
