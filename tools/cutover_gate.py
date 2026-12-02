@@ -105,18 +105,21 @@ def _check_amv(rows: list[dict]) -> None:
 
 
 def _check_no_write(rows: list[dict]) -> None:
-    # 2026-10-24 周末冲刺：battle_plan 升级为原生写域（sign/toggle 等受控写 battle_plan.json），
-    # 写域实现在 battle_plan_rw（mount=root，根路径 /api/sign 等），原 /api/p/battle_plan/plan
-    # 保持只读。探针改为：根路径写域存在（POST /api/sign 空 body 应回 4xx 而非 404）+ 原插件读路径
-    # 仍拒绝盲写（POST /api/p/battle_plan/plan 仍应 405）。
+    # 2026-11-25：battle_plan_rw 与 /api/shell/kill 已正式退役摘除；
+    # 门禁改为确认已加载插件中无 battle_plan* 遗留、退役 POST 端已下线（404/405），且只读领域插件继续拒绝盲写（405）。
     try:
-        code_rw, _ = _request(NEW + "/api/sign", method="POST")
-        code_ro, _ = _request(NEW + "/api/p/battle_plan/plan", method="POST")
-        ok = code_rw != 404 and code_ro == 405
-        rows.append({"item": "battle_plan 写域接管", "ok": ok,
-                     "detail": f"POST /api/sign -> HTTP {code_rw}（非 404=写域在）; POST /api/p/.../plan -> {code_ro} (期望 405)"})
+        code_hp, health = _request(NEW + "/api/health")
+        code_kill, _ = _request(NEW + "/api/shell/kill", method="POST")
+        code_sign, _ = _request(NEW + "/api/sign", method="POST")
+        code_ro, _ = _request(NEW + "/api/p/sector/rank", method="POST")
+        plugins = health.get("plugins") if isinstance(health, dict) else []
+        legacy = [p for p in (plugins or []) if str(p).startswith("battle_plan")]
+        ok = (code_hp == 200 and not legacy and code_kill in (404, 405)
+              and code_sign in (404, 405) and code_ro == 405)
+        rows.append({"item": "退役路由清理 & 只读防线", "ok": ok,
+                     "detail": f"legacy={legacy or '无'}; kill={code_kill} sign={code_sign} (期望 404/405); sector/rank={code_ro} (期望 405)"})
     except Exception as exc:  # noqa: BLE001
-        rows.append({"item": "battle_plan 写域接管", "ok": False, "detail": f"POST 异常: {type(exc).__name__}: {exc}"})
+        rows.append({"item": "退役路由清理 & 只读防线", "ok": False, "detail": f"检查异常: {type(exc).__name__}: {exc}"})
 
 
 def _check_kline(rows: list[dict]) -> None:

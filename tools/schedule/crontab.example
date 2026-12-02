@@ -1,0 +1,52 @@
+# panel-v2 每日数据更新 · crontab 示例（Linux / macOS）
+#
+# 装法：
+#   crontab -e          # 把下面「实际条目」那行按自己的路径改好，粘进去保存
+#   crontab -l          # 回读确认
+#
+# 三条硬注意（踩过就知道疼）：
+#   1. cron 的 PATH 只有 /usr/bin:/bin，python 也未必在；一律写绝对路径。
+#      which python3 先查清楚，venv 的话指到 venv/bin/python。
+#   2. cron 用系统时区。机器不是 Asia/Shanghai 的话 17:30 就不是收盘后 17:30，
+#      要么改机器时区，要么自己换算成 UTC 写（crontab 里可以写 CRON_TZ=Asia/Shanghai，
+#      但那是 Debian/Ubuntu 的 cron 才支持，macOS 不认）。
+#   3. daily_update.py 只往 --data-dir/--panel-dir/--pool-dir 写，不传就用脚本自己的缺省
+#      （工作区根 data/ 与 夏天-activity/工具/xiaoshi_cache）。跨机器部署务必显式传三个目录。
+
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=""
+CRON_TZ=Asia/Shanghai
+
+# ---- 实际条目 ---------------------------------------------------------------
+# 周一到周五 17:30 跑全链；日志按天追加。
+# 结尾的 echo 把退出码也记一行：0=全成功或仅降级，1=必需步失败（看日志头部的汇总表）
+30 17 * * 1-5 cd /opt/panel-v2 && /opt/panel-v2/.venv/bin/python tools/daily_update.py >> /var/log/panel-v2/daily_update.log 2>&1; echo "[$(date '+\%F \%T')] exit=$?" >> /var/log/panel-v2/daily_update.log
+
+# ---- 变体 -------------------------------------------------------------------
+
+# 变体 A：加 flock 防重入（上一趟还没跑完就别叠着跑；6 分钟的量，网络差时可能拖长）
+# 30 17 * * 1-5 flock -n /tmp/panel-v2.lock -c 'cd /opt/panel-v2 && /opt/panel-v2/.venv/bin/python tools/daily_update.py >> /var/log/panel-v2/daily_update.log 2>&1'
+
+# 变体 B：显式指定数据目录（沙盒 / 多套数据并存时）
+# 30 17 * * 1-5 cd /opt/panel-v2 && ./venv/bin/python tools/daily_update.py \
+#     --data-dir /srv/panel/data --panel-dir /srv/panel/data/panel --pool-dir /srv/panel/pool \
+#     >> /var/log/panel-v2/daily_update.log 2>&1
+
+# 变体 C：同花顺口径（有凭据时）。凭据只从环境变量或文件读，别写进 crontab 的注释里
+# HITHINK_KEY_FILE=/etc/panel-v2/hithink.key
+# 30 17 * * 1-5 cd /opt/panel-v2 && ./venv/bin/python tools/daily_update.py \
+#     --board-source ths --ths-key-file "$HITHINK_KEY_FILE" >> /var/log/panel-v2/daily_update.log 2>&1
+
+# 变体 D：日志按天切（省得一个文件长到几个 G；cron 不做轮转）
+# 30 17 * * 1-5 cd /opt/panel-v2 && ./venv/bin/python tools/daily_update.py >> /var/log/panel-v2/daily_update-$(date +\%Y\%m\%d).log 2>&1
+# 0 3 * * * find /var/log/panel-v2 -name 'daily_update-*.log' -mtime +30 -delete
+
+# ---- 验证跑成功了没有 --------------------------------------------------------
+# 看日志尾部的汇总表：
+#   tail -n 40 /var/log/panel-v2/daily_update.log
+# 看产物时间戳（当日应为今天 17:3x 之后）：
+#   ls -l --time-style=full-iso data/amv_board.db data/panel/sector_temp_latest.json \
+#         data/panel/sector_ladder_$(date +\%Y\%m\%d).json \
+#         data/panel/review_six_cells_$(date +\%Y\%m\%d).json
+# 注意：crontab 里 % 有特殊含义（换行），date 的格式串要写 \%。

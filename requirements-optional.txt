@@ -1,0 +1,9 @@
+# 可选依赖 · 只有取数适配器用，主程序（面板本体）不需要
+#
+# 用的是：tools/data_sources/build_boards.py（板块清单 / 成分 / 板块日线）
+#         tools/data_sources/build_sentiment.py（涨停池 / 情绪读数 / 两市成交额）
+#         tools/data_sources/tdx_l2_fetch.py（通达信 L2 .cah，另需 pycryptodome）
+# 装法：pip install -r requirements-optional.txt
+#
+# eltdx = 通达信行情客户端（公开 pip 包），走 7709 直连、无需账号。
+eltdx>=3.3.2
