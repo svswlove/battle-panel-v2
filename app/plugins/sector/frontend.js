@@ -272,7 +272,7 @@ const card = {
     this.l1Box.append(l1Body);
 
     this.status = el('div', { class: 'meta' }, '加载中…');
-    this.body = el('div');
+    this.body = el('div', { class: 'sec-stage' });
     this.note = el('div', { class: 'foot' });
     this.note.innerHTML = '<b>口径</b>：板块 = 同花顺 THS 行业（二级 / 三级）+ 概念；'
       + '活跃市值涨跌幅 = 0AMV 引擎（<b>不复权</b>）环比；真实涨跌幅 = THS 板块指数环比'
@@ -292,7 +292,10 @@ const card = {
       + '<b>虚涨</b>用橙色强调——活跃市值在涨但价格在跌，<b>即使站上多头区间也不可信</b>。'
       + '悬停可看两个百分比和差额（差额 = 换手贡献，pp）。结构观察，不是买卖信号。';
 
-    root.append(this.controls, this.l1Box, this.status, this.body, this.note);
+    this.noteFold = el('details', { class: 'sec-foot-fold' });
+    this.noteFold.append(el('summary', null, '口径与驱动徽标说明'), this.note);
+
+    root.append(this.controls, this.l1Box, this.status, this.body, this.noteFold);
     this.host.append(root);
 
     this._paintControls();
@@ -317,7 +320,16 @@ const card = {
     ));
     // 视图
     this.viewSeg.textContent = '';
-    this.viewSeg.append(seg(VIEWS, this.view, (v) => { this.view = v; this._paintControls(); this._render(); }));
+    this.viewSeg.append(seg(VIEWS, this.view, (v) => {
+      this.view = v;
+      this._paintControls();
+      this._render();
+      if (this.body) {
+        this.body.classList.remove('is-enter');
+        void this.body.offsetWidth;
+        this.body.classList.add('is-enter');
+      }
+    }));
 
     /* 结构标签筛选（单选取一）。
      * 覆盖不足（超出 stock_state 的 31 日）时整排禁用并解释原因，
@@ -395,6 +407,9 @@ const card = {
     const seq = ++this._seq;
     this.status.textContent = '加载中…';
     this.status.style.color = '';
+    const loadTimer = setTimeout(() => {
+      if (!this.destroyed && seq === this._seq && this.body) this.body.classList.add('is-loading');
+    }, 150);
     try {
       if (!this.catalog) this.catalog = await this._api('/catalog');
       // 层级数据缓存在卡内：来回切层级时不重复拉（8002 就是这样才快）。
@@ -421,7 +436,6 @@ const card = {
       if (this.dayA == null || this.dayA > this.dayB) this.dayA = Math.max(0, this.dayB - this.winN);
       await this._loadFlow(seq);
       if (this.destroyed || seq !== this._seq) return;
-      if (this.destroyed || seq !== this._seq) return;
       this._setStatus();
       this._syncSliders();
       this._renderDir();
@@ -431,6 +445,9 @@ const card = {
       if (this.destroyed) return;
       this.status.textContent = '加载失败：' + (err && err.message ? err.message : err);
       this.status.style.color = 'var(--danger-ink)';
+    } finally {
+      clearTimeout(loadTimer);
+      if (!this.destroyed && this.body) this.body.classList.remove('is-loading');
     }
   },
 

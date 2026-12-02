@@ -64,19 +64,19 @@ html{
 }
 
 /* ============================ 工具栏 ============================ */
-.sector-card .controls{padding:6px 12px;margin-bottom:10px;background:var(--paper-card);border:0.5px solid var(--line);border-radius:var(--radius)}
-.sector-card .controls .ctrl-row{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+.sector-card .controls{padding:8px 12px;margin-bottom:10px;background:var(--paper-card);border:1px solid var(--line-soft);border-radius:var(--radius-md,var(--radius));box-shadow:var(--shadow-1,none)}
+.sector-card .controls .ctrl-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;row-gap:6px}
 .sector-card .ctrl-row + .ctrl-row{margin-top:6px}
 .sector-card .ctrl-label{font-family:var(--ui);font-size:12px;color:var(--ink-3)}
 .sector-card .ctrl-hint{font-family:var(--ui);font-size:12px;color:var(--ink-3);margin-left:auto}
 
-.sector-card .seg{display:inline-flex;border:0.5px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--paper-card)}
-.sector-card .seg-btn{font-family:var(--ui);font-size:11px;padding:2px 6px;border:0;background:transparent;color:var(--ink-2);cursor:pointer;white-space:nowrap;line-height:1.6}
-.sector-card .seg-btn + .seg-btn{border-left:0.5px solid var(--line)}
+.sector-card .seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--paper-deep)}
+.sector-card .seg-btn{font-family:var(--ui);font-size:11.5px;padding:3px 9px;border:0;background:transparent;color:var(--ink-2);cursor:pointer;white-space:nowrap;line-height:1.6;transition:background .12s ease,color .12s ease}
+.sector-card .seg-btn + .seg-btn{border-left:1px solid var(--line-soft)}
 .sector-card .seg-btn:hover{background:var(--accent-light)}
-.sector-card .seg-btn.active{background:var(--accent);color:var(--accent-on)}
+.sector-card .seg-btn.active{background:var(--accent);color:var(--accent-on);font-weight:600}
 
-.sector-card .step{font-family:var(--ui);font-size:11px;padding:2px 7px;border:0.5px solid var(--line);border-radius:var(--radius);background:var(--paper-card);color:var(--ink-2);cursor:pointer;line-height:1.6}
+.sector-card .step{font-family:var(--ui);font-size:11.5px;padding:3px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--paper-card);color:var(--ink-2);cursor:pointer;line-height:1.6}
 .sector-card .step:hover:not(:disabled){background:var(--accent-light);color:var(--accent-hover)}
 .sector-card .step:disabled{color:var(--line);cursor:default;background:transparent}
 
@@ -129,14 +129,17 @@ html{
 .sector-card .chip.on{background:var(--accent);border-color:var(--accent);color:var(--accent-on)}
 
 /* ============================ 榜单两栏 ============================ */
-.sector-card .panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
-.sector-card .panel{background:var(--paper-card);border:0.5px solid var(--line);border-radius:var(--radius);padding:12px 14px 6px;min-width:0}
-.sector-card .panel-hd{display:flex;align-items:center;gap:6px;font-family:var(--ui);font-size:13px;color:var(--ink-2);padding:0 0 8px}
-.sector-card .sw{width:10px;height:10px;border-radius:2px}
+.sector-card .panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+.sector-card .panel{background:var(--paper-card);border:1px solid var(--line-soft);border-radius:var(--radius-md,var(--radius));padding:12px 14px 8px;min-width:0;box-shadow:var(--shadow-1,none)}
+.sector-card .panel.side-in{border-top:2px solid var(--in)}
+.sector-card .panel.side-out{border-top:2px solid var(--out)}
+.sector-card .panel.side-idx{border-top:2px solid var(--accent)}
+.sector-card .panel-hd{display:flex;align-items:center;gap:7px;font-family:var(--ui);font-size:13.5px;font-weight:600;color:var(--ink-2);padding:0 0 8px}
+.sector-card .sw{width:10px;height:10px;border-radius:3px}
 .sector-card .sw-in{background:var(--in)}
 .sector-card .sw-out{background:var(--out)}
 
-.sector-card .col-hd{display:grid;grid-template-columns:32px 26px minmax(0,1fr) 42px 50px 54px 54px 54px 62px 46px 12px;gap:7px;padding:4px 2px 6px;font-family:var(--ui);font-size:10.5px;color:var(--ink-3);border-bottom:0.5px solid var(--line)}
+.sector-card .col-hd{display:grid;grid-template-columns:32px 26px minmax(0,1fr) 42px 50px 54px 54px 54px 62px 46px 12px;gap:7px;padding:5px 4px 6px;font-family:var(--ui);font-size:11px;font-weight:500;color:var(--ink-3);background:var(--paper-deep);border-radius:var(--radius) var(--radius) 0 0;border-bottom:1px solid var(--line)}
 .sector-card .col-hd .th{display:inline-flex;align-items:center;justify-content:center;gap:2px;white-space:nowrap;background:none;border:0;font:inherit;color:inherit;padding:0;cursor:default}
 .sector-card .col-hd .ch-mv{grid-column:1;justify-content:flex-start}
 .sector-card .col-hd .ch-nm{grid-column:2 / 4;justify-content:flex-start}
@@ -158,9 +161,9 @@ html{
 .sector-card .list{list-style:none;margin:0;padding:0}
 .sector-card .row{border-bottom:0.5px solid var(--line-soft)}
 .sector-card .row:last-child{border-bottom:none}
-.sector-card .row-hd{display:grid;grid-template-columns:32px 26px minmax(0,1fr) 42px 50px 54px 54px 54px 62px 46px 12px;gap:7px;align-items:center;padding:7px 2px;font-family:var(--ui);font-size:13px;cursor:pointer;background:none;border:0;width:100%;text-align:left;color:var(--ink)}
+.sector-card .row-hd{display:grid;grid-template-columns:32px 26px minmax(0,1fr) 42px 50px 54px 54px 54px 62px 46px 12px;gap:7px;align-items:center;padding:7px 4px;font-family:var(--ui);font-size:13px;cursor:pointer;background:none;border:0;width:100%;text-align:left;color:var(--ink);border-radius:var(--radius)}
 .sector-card .row-body{display:none}
-.sector-card .row-hd:hover{background:var(--accent-light)}
+.sector-card .row-hd:hover{background:color-mix(in srgb,var(--accent) 7%,transparent)}
 
 .sector-card .rk{font-family:var(--mono);font-size:12px;color:var(--ink-3);text-align:center}
 .sector-card .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:3px;min-width:0;text-align:left}
@@ -290,8 +293,14 @@ html{
 .sector-modal.idx-inline .card-tbl td .bd{display:none}
 @media (max-width:1100px){.sector-card .panels.idx{grid-template-columns:minmax(0,1fr)}}
 
-/* ============================ 页脚口径 ============================ */
-.sector-card .foot{font-family:var(--ui);font-size:11.5px;line-height:1.8;color:var(--ink-3);border-top:0.5px solid var(--line);padding-top:10px;margin-top:12px}
+/* ============================ 页脚口径（可折叠，不占首屏） ============================ */
+.sector-card .sec-foot-fold{margin-top:12px;border:1px solid var(--line-soft);border-radius:var(--radius-md,var(--radius));background:var(--paper-card);padding:6px 12px}
+.sector-card .sec-foot-fold > summary{font-family:var(--ui);font-size:11.5px;color:var(--ink-3);cursor:pointer;list-style:none;user-select:none}
+.sector-card .sec-foot-fold > summary::-webkit-details-marker{display:none}
+.sector-card .sec-foot-fold > summary::before{content:'▸ ';color:var(--accent);font-size:10px}
+.sector-card .sec-foot-fold[open] > summary::before{content:'▾ '}
+.sector-card .sec-foot-fold > summary:hover{color:var(--ink-2)}
+.sector-card .foot{font-family:var(--ui);font-size:11.5px;line-height:1.8;color:var(--ink-3);border-top:0.5px solid var(--line-soft);padding-top:8px;margin-top:8px}
 .sector-card .foot b{color:var(--ink-2);font-weight:600}
 
 /* ============================ 视图容器（8002 .vizbox） ============================ */
@@ -482,10 +491,49 @@ html{
 .sector-modal .rb-empty{font-family:var(--font-ui);font-size:12px;color:var(--dim);padding:8px 0}
 .sector-modal .loading{font-family:var(--font-ui);font-size:12px;color:var(--dim);padding:10px 2px}
 .sector-modal .err{color:var(--up-solid)}
+.sector-modal:not(.idx-inline) .modal{animation:secModalIn var(--fx-fast,140ms) var(--ease-press,cubic-bezier(.32,.72,.24,1))}
+@keyframes secModalIn{from{opacity:.68;transform:translateY(4px)}to{opacity:1;transform:none}}
+.sector-modal .sec-skel-wrap{position:relative}
+.sector-modal .sec-skel-spark{height:96px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
+.sector-modal .sec-skel-rows{display:flex;flex-direction:column;gap:8px;padding:6px 0}
+.sector-modal .sec-skel-row{height:18px;border-radius:var(--radius-sm);background:var(--card2);opacity:.85}
+.sector-modal .sec-skel-row:nth-child(odd){width:94%}
+.sector-modal .sec-skel-row:nth-child(even){width:82%}
+.sector-modal .sec-body-wrap{position:relative}
+.sector-modal .sec-body-veil{
+  position:absolute;inset:0;z-index:8;display:flex;align-items:center;justify-content:center;
+  border-radius:var(--radius-sm);
+  background:color-mix(in srgb,var(--card) 78%,transparent);
+  backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+}
+.sector-modal .sec-veil-pill{
+  display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:var(--radius-md);
+  background:var(--card);color:var(--fg-strong);border:var(--border-w) var(--border-style) var(--border-color);
+  box-shadow:var(--shadow-pop);font-size:12px;font-weight:500;
+}
+.sector-modal .sec-spin{
+  width:15px;height:15px;border-radius:50%;flex:none;
+  border:2px solid color-mix(in srgb,var(--accent) 28%,transparent);
+  border-top-color:var(--accent);animation:secSpin 760ms linear infinite;
+}
+@keyframes secSpin{to{transform:rotate(360deg)}}
+.sector-card .sec-stage{position:relative;min-height:120px}
+.sector-card .sec-stage.is-loading{opacity:.58;transition:opacity 120ms ease}
+.sector-card .sec-stage.is-enter{animation:secPaneIn var(--fx-fast,140ms) var(--ease-press,cubic-bezier(.32,.72,.24,1))}
+@keyframes secPaneIn{from{opacity:.65;transform:translateY(4px)}to{opacity:1;transform:none}}
+html[data-userfx="off"] .sector-modal:not(.idx-inline) .modal,
+html[data-userfx="off"] .sector-card .sec-stage.is-enter{animation:none}
+@media (prefers-reduced-motion: reduce){
+  .sector-modal:not(.idx-inline) .modal,.sector-card .sec-stage.is-enter{animation:none}
+  .sector-modal .sec-spin{animation:none;opacity:.75}
+}
 @media (max-width:900px){.sector-modal .card-body{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:700px){.sector-modal{padding:10px}.sector-modal .modal{max-height:92vh;padding:10px 12px 12px}}
 
-/* ============================ 窄屏兜底（8002 断点 1100 / 900 / 700） ============================ */
+/* ============================ 窄屏兜底（更早切单栏防 11 列挤压） ============================ */
+@media (max-width:1180px){
+  .sector-card .panels:not(.idx){grid-template-columns:minmax(0,1fr)}
+}
 @media (max-width:1100px){
   .sector-card .row-hd,.sector-card .col-hd{grid-template-columns:32px 26px minmax(0,1fr) 42px 54px 54px 54px 62px 46px 12px}
   .sector-card .row-hd .weight,.sector-card .col-hd .ch-wt{display:none}
@@ -497,7 +545,6 @@ html{
 }
 @media (max-width:900px){
   .sector-card .panels{grid-template-columns:minmax(0,1fr)}
-  .sector-card .controls .ctrl-row{flex-wrap:wrap;row-gap:4px}
 }
 @media (max-width:760px){.sector-card .viz-grids{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:700px){

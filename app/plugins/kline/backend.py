@@ -262,6 +262,13 @@ def build_intraday(ctx: Any, ts_code: str) -> Dict[str, Any]:
 
     不可用 → `ok=false` + `reason`，**不编造数据**。
     """
+    raw_code = str(ts_code or "").strip().lower()
+    if raw_code in ("", "null", "undefined", "none"):
+        slots = _intraday_slots()
+        return {"code": None, "ok": False, "reason": "empty_code",
+                "session": {"start": "09:30", "end": "15:00", "slots": slots,
+                            "slot_count": len(slots)},
+                "points": [], "count": 0, "source": "none"}
     q = getattr(ctx, "quotes", None)
     if q is None:
         raise HTTPException(status_code=503, detail="ctx.quotes 不可用")

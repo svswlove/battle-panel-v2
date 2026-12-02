@@ -45,9 +45,11 @@ def _clear_score_caches(backend):
     键只含日期/成员指纹 ⇒ 不清会跨测试串数据。"""
     backend._SCORES_CACHE.clear()
     backend._SEC_RANK_CACHE.clear()
+    backend._BULL_MEM.clear()
     yield
     backend._SCORES_CACHE.clear()
     backend._SEC_RANK_CACHE.clear()
+    backend._BULL_MEM.clear()
 
 
 # ---------------------------------------------------------------- 假 ctx + 临时库
@@ -1005,6 +1007,8 @@ def test_all_a_real_pct_uses_tdx_880008() -> None:
 def _reset_flow_cache(backend) -> None:
     """模拟「进程重启」：内存缓存与库戳节流表全清，只剩 FakeCtx 里的假盘。"""
     backend._FLOW_CACHE.clear()
+    backend._RECENT_CACHE.clear()
+    backend._BULL_MEM.clear()
     backend._STAMP.update(t=0.0, v="")
 
 
@@ -1121,3 +1125,30 @@ def test_board_flow_no_disk_io_intraday(backend, ctx: FakeCtx, client: TestClien
     assert client.get("/api/p/sector/board_flow?period=1&level=L2").status_code == 200
     assert ctx.cache_reads == [] and ctx.cache_writes == []
     assert ctx.cache_docs == {}
+
+
+def test_rank_recent_postclose_disk_cache(
+    backend, ctx: FakeCtx, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """rank_recent 盘后落盘命中与库戳/数据日校验。"""
+    ctx.clock = _FakeClock(postclose=True, expected8="20261005")
+    _reset_flow_cache(backend)
+    first = client.get("/api/p/sector/rank_recent?level=L2&days=2").json()
+    assert "rank_recent" in ctx.cache_docs
+    assert first["dates"]
+
+    _reset_flow_cache(backend)
+    monkeypatch.setattr(backend, "_window_dates", lambda *a, **k: (_ for _ in ()).throw(AssertionError("hit cache")))
+    assert client.get("/api/p/sector/rank_recent?level=L2&days=2").json() == first
+
+
+def test_dual_bull_in_memory_reuse(backend, ctx: FakeCtx) -> None:
+    """_dual_bull 两次同 ds/level 不同 cur 子集只查一次库并精确按 cur 过滤。"""
+    _reset_flow_cache(backend)
+    a = backend._dual_bull(ctx, "2026-10-05", "L2", ["881101", "881102"])
+    assert ("bull", "2026-10-05", "L2", backend._STAMP["v"]) in backend._BULL_MEM
+    b = backend._dual_bull(ctx, "2026-10-05", "L2", ["881101"])
+    assert set(a) <= {"881101", "881102"}
+    assert set(b) <= {"881101"}
+    if "881101" in a:
+        assert b["881101"] == a["881101"]

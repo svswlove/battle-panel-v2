@@ -984,6 +984,16 @@ def test_bad_code_returns_400_on_all_endpoints():
         assert c.get(p).status_code == 400, p
 
 
+def test_intraday_null_placeholder_returns_200_empty():
+    """弹窗关闭瞬间 cur.code=null 可能触发 /api/intraday/null：应优雅回 200 ok=False，不刷 400。"""
+    c = _client(_mk_ctx(quotes=_FakeQuotes()))
+    for p in ("/api/intraday/null?date=20261124", "/api/intraday/undefined"):
+        r = c.get(p)
+        assert r.status_code == 200, p
+        body = r.json()
+        assert body["ok"] is False and body["points"] == [] and body["count"] == 0
+
+
 def test_kline_bg_does_not_reject_unknown_code(tmp_path):
     """旧端 `/api/kline_bg` 不校验 ts_code（找不到归属就给空 items + reason），照搬。"""
     ctx = _mk_ctx(tmp_path, quotes=_FakeQuotes(), amv_rows=[], state_rows=[])

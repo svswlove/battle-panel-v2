@@ -22,12 +22,14 @@ const V = '0.9.67';
 const ASSET = `/plugins/kline/frontend/legacy`;
 // 构建号：旧模块与 vendor 库的 URL 缓存串（2026-11-16 换 b 值——修了分时悬停 tooltip
 // 的索引口径，只改 kline_lc.js 不改这里的话，浏览器会继续用缓存里的旧 JS）。
-const B = '&b=20261116a';
+const B = '&b=20261125e';
 
 const CSS_ID = 'kline-legacy-css';
 const CSS_HREF = `${ASSET}/modal.css?v=${V}${B}`;
 const DOM_URL = `${ASSET}/modal.html?v=${V}${B}`;
 const ERR_ID = 'kline-legacy-error';
+const BOOT_TIP_ID = 'kline-legacy-boot-tip';
+const SHIELD_ID = 'kChartShield';
 const MOUNT_ATTR = 'data-kline-legacy-mount';   // 只给自己插进来的 DOM 打标（旧页原生弹窗不插手）
 
 // 旧页装载顺序（vendor klinecharts 略；它只服务已置为 text/plain 的 v9 旧块）
@@ -77,6 +79,177 @@ function clearError() {
   if (el && el.parentNode) el.parentNode.removeChild(el);
 }
 
+// ---------------------------------------------------------------- 图表骨架遮蔽（2026-11-25）
+// 不修改 engine/web/kline_lc.js（只读复用）：在外挂装载层动态注入 #kChartShield，
+// 观察 #klineStatus 文本与切票入口，自动遮住空白画布或上一只股票的残留旧图。
+const SHIELD_MIN_MS = 150;
+const SHIELD_MAX_MS = 8000;
+const SHIELD_FADE_MS = 120;
+const SHIELD_HEIGHTS = [34, 48, 40, 62, 54, 72, 58, 44, 66, 78, 52, 64, 70, 46, 56, 68, 60, 42];
+const shieldSt = {
+  el: null,
+  titleEl: null,
+  subEl: null,
+  visible: false,
+  shownAt: 0,
+  delayTimer: 0,
+  slowTimer: 0,
+  hideTimer: 0,
+  maxTimer: 0,
+};
+
+function kFxOff() {
+  const fx = document.documentElement.getAttribute('data-userfx');
+  if (fx === 'off') return true;
+  try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+}
+
+function ensureShield() {
+  if (shieldSt.el && shieldSt.el.isConnected) return shieldSt.el;
+  const box = document.querySelector('#klineModal .kbox');
+  if (!box) return null;
+  let el = document.getElementById(SHIELD_ID);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = SHIELD_ID;
+    el.className = 'k-chart-shield';
+    el.setAttribute('data-un', '1');
+    el.hidden = true;
+    const bars = document.createElement('div');
+    bars.className = 'kcs-bars';
+    bars.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < SHIELD_HEIGHTS.length; i++) {
+      const bar = document.createElement('i');
+      bar.style.height = SHIELD_HEIGHTS[i] + '%';
+      bars.appendChild(bar);
+    }
+    const pill = document.createElement('div');
+    pill.className = 'kcs-pill';
+    pill.setAttribute('role', 'status');
+    const spin = document.createElement('i');
+    spin.className = 'kcs-spin';
+    spin.setAttribute('aria-hidden', 'true');
+    const txt = document.createElement('div');
+    const t = document.createElement('div');
+    t.className = 'kcs-title';
+    t.textContent = '正在加载 K 线…';
+    const s = document.createElement('div');
+    s.className = 'kcs-sub';
+    s.textContent = '正在等待行情与指标数据';
+    txt.append(t, s);
+    pill.append(spin, txt);
+    el.append(bars, pill);
+    box.appendChild(el);
+  }
+  shieldSt.el = el;
+  shieldSt.titleEl = el.querySelector('.kcs-title');
+  shieldSt.subEl = el.querySelector('.kcs-sub');
+  return el;
+}
+
+function clearShieldTimers() {
+  if (shieldSt.delayTimer) { clearTimeout(shieldSt.delayTimer); shieldSt.delayTimer = 0; }
+  if (shieldSt.slowTimer) { clearTimeout(shieldSt.slowTimer); shieldSt.slowTimer = 0; }
+  if (shieldSt.hideTimer) { clearTimeout(shieldSt.hideTimer); shieldSt.hideTimer = 0; }
+  if (shieldSt.maxTimer) { clearTimeout(shieldSt.maxTimer); shieldSt.maxTimer = 0; }
+}
+
+function showChartShield(label, delayMs) {
+  const el = ensureShield();
+  if (!el) return;
+  clearShieldTimers();
+  const titleText = label ? ('正在加载 ' + label + ' K 线…') : '正在加载 K 线…';
+  const reveal = () => {
+    shieldSt.delayTimer = 0;
+    if (shieldSt.titleEl) shieldSt.titleEl.textContent = titleText;
+    if (shieldSt.subEl) shieldSt.subEl.textContent = '正在等待行情与指标数据';
+    el.classList.remove('is-gone');
+    el.hidden = false;
+    shieldSt.visible = true;
+    shieldSt.shownAt = Date.now();
+    shieldSt.slowTimer = setTimeout(() => {
+      if (shieldSt.visible && shieldSt.subEl) shieldSt.subEl.textContent = '正在拉取行情与计算指标，请稍候…';
+    }, 1500);
+    shieldSt.maxTimer = setTimeout(() => { hideChartShield(true); }, SHIELD_MAX_MS);
+  };
+  if ((delayMs || 0) > 0) shieldSt.delayTimer = setTimeout(reveal, delayMs);
+  else reveal();
+}
+
+function hideChartShield(immediate) {
+  const el = shieldSt.el;
+  clearShieldTimers();
+  if (!el || !shieldSt.visible) {
+    shieldSt.visible = false;
+    if (el) { el.classList.remove('is-gone'); el.hidden = true; }
+    return;
+  }
+  const wait = immediate ? 0 : Math.max(0, SHIELD_MIN_MS - (Date.now() - shieldSt.shownAt));
+  const finish = () => {
+    shieldSt.visible = false;
+    if (immediate || kFxOff()) {
+      el.classList.remove('is-gone');
+      el.hidden = true;
+      return;
+    }
+    el.classList.add('is-gone');
+    shieldSt.hideTimer = setTimeout(() => {
+      el.classList.remove('is-gone');
+      el.hidden = true;
+    }, SHIELD_FADE_MS);
+  };
+  if (wait > 0) shieldSt.hideTimer = setTimeout(finish, wait);
+  else finish();
+}
+
+function bindShield() {
+  const m = document.getElementById('klineModal');
+  if (!m || m.getAttribute(MOUNT_ATTR) !== '1') return;
+  if (m.dataset.shieldBound === '1') return;
+  m.dataset.shieldBound = '1';
+  ensureShield();
+  const status = document.getElementById('klineStatus');
+  if (status) {
+    new MutationObserver(() => {
+      const txt = String(status.textContent || '').trim();
+      const modalEl = document.getElementById('klineModal');
+      if (!modalEl || modalEl.style.display !== 'flex') return;
+      if (txt.indexOf('加载中') >= 0) {
+        if (!shieldSt.visible && !shieldSt.delayTimer) {
+          const title = document.getElementById('klineTitle');
+          showChartShield(title ? String(title.textContent || '').trim() : '', 80);
+        }
+      } else if (txt) {
+        hideChartShield(false);
+      }
+    }).observe(status, { childList: true, characterData: true, subtree: true });
+  }
+  new MutationObserver(() => {
+    if (m.style.display !== 'flex') hideChartShield(true);
+  }).observe(m, { attributes: true, attributeFilter: ['style'] });
+}
+
+function showBootTip(msg) {
+  let el = document.getElementById(BOOT_TIP_ID);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = BOOT_TIP_ID;
+    el.setAttribute('data-un', '1');
+    el.setAttribute('role', 'status');
+    el.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147482900;'
+      + 'padding:8px 14px;border-radius:var(--radius-md);font-size:0.8rem;'
+      + 'background:var(--card2);color:var(--fg-strong);border:var(--border-w) var(--border-style) var(--border-color);'
+      + 'box-shadow:var(--shadow-pop);pointer-events:none;';
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+}
+
+function hideBootTip() {
+  const el = document.getElementById(BOOT_TIP_ID);
+  if (el && el.parentNode) el.parentNode.removeChild(el);
+}
+
 // ---------------------------------------------------------------- CSS / DOM
 
 function ensureCss() {
@@ -86,6 +259,28 @@ function ensureCss() {
   link.rel = 'stylesheet';
   link.href = CSS_HREF;
   document.head.appendChild(link);
+}
+
+// 拦截 engine/web/kline_lc.js 关闭弹窗或切票瞬间因 cur.code=null 误发的 /api/intraday/null 等空码请求
+function installNullCodeFetchGuard() {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  if (window.__klineNullGuardInstalled) return;
+  window.__klineNullGuardInstalled = true;
+  const origFetch = window.fetch.bind(window);
+  const EMPTY_RE = /^\/api\/(?:p\/kline\/)?(?:intraday|intraday_multi|kline|trades|quote5|volume_profile|volume_ticks|f10_brief)\/(?:null|undefined)(?:$|[/?])/i;
+  window.fetch = function (input, init) {
+    try {
+      const raw = typeof input === 'string' ? input : (input && input.url) || '';
+      const path = raw.startsWith('http') ? new URL(raw, window.location.origin).pathname : raw;
+      if (EMPTY_RE.test(path)) {
+        return Promise.resolve(new Response(JSON.stringify({
+          code: null, ok: false, reason: 'empty_code',
+          points: [], days: [], bars: [], rows: [], events: [], count: 0,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+    } catch (e) { /* 解析失败则放行原请求 */ }
+    return origFetch(input, init);
+  };
 }
 
 async function ensureDom() {
@@ -194,8 +389,22 @@ function lsSet(key, on) {
   try { localStorage.setItem(key, on ? '1' : '0'); } catch (e) { /* 隐私模式不致命 */ }
 }
 
-function listWanted() { return lsBool(LIST_KEY, true); }
-function f10Wanted() { return lsBool(F10_KEY, true); }
+const NARROW_BP = 980;
+function isNarrowViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= NARROW_BP;
+}
+function listWanted() {
+  if (isNarrowViewport()) {
+    try { if (localStorage.getItem(LIST_KEY) == null) return false; } catch (e) { return false; }
+  }
+  return lsBool(LIST_KEY, true);
+}
+function f10Wanted() {
+  if (isNarrowViewport()) {
+    try { if (localStorage.getItem(F10_KEY) == null) return false; } catch (e) { return false; }
+  }
+  return lsBool(F10_KEY, true);
+}
 
 function applyListState() {
   const m = document.getElementById('klineModal');
@@ -203,7 +412,8 @@ function applyListState() {
   const btn = document.getElementById('btnListToggle');
   if (!m || !p || !btn) return;
   const has = !!(curList && curList.length > 1);
-  const open = has && listWanted();
+  // 窄窗口下与 F10 互斥：F10 展开时收起列表抽屉，避免两枚抽屉同时覆盖图区两侧
+  const open = has && listWanted() && !(isNarrowViewport() && f10Wanted());
   p.classList.toggle('open', open);
   m.classList.toggle('with-list', open);
   p.setAttribute('aria-hidden', open ? 'false' : 'true');
@@ -336,6 +546,7 @@ function renderKList() {
       b.addEventListener('click', function () {
         const app = window.KLineApp;
         if (!app || typeof app.open !== 'function') return;
+        showChartShield((it.name ? it.name + ' ' : '') + (it.code || ''), 0);
         app.open(it.code, it.name || '', curList);
       });
       frag.appendChild(b);
@@ -355,11 +566,21 @@ function bindPanels() {
   const fb = document.getElementById('btnF10Toggle');
   if (lb) lb.addEventListener('click', function () {
     if (!curList || curList.length < 2) return;
-    lsSet(LIST_KEY, !listWanted());
+    const nextOpen = !listWanted();
+    lsSet(LIST_KEY, nextOpen);
+    if (nextOpen && isNarrowViewport() && f10Wanted()) {
+      lsSet(F10_KEY, false);
+      applyF10State();
+    }
     applyListState();
   });
   if (fb) fb.addEventListener('click', function () {
-    lsSet(F10_KEY, !f10Wanted());
+    const nextOpen = !f10Wanted();
+    lsSet(F10_KEY, nextOpen);
+    if (nextOpen && isNarrowViewport() && listWanted()) {
+      lsSet(LIST_KEY, false);
+      applyListState();
+    }
     applyF10State();
   });
   const title = document.getElementById('klineTitle');
@@ -370,6 +591,16 @@ function bindPanels() {
   }
   applyListState();
   applyF10State();
+  if (typeof window !== 'undefined' && !window.__klineNarrowResizeBound) {
+    window.__klineNarrowResizeBound = true;
+    window.addEventListener('resize', function () {
+      const modal = document.getElementById('klineModal');
+      if (modal && modal.style.display === 'flex') {
+        applyListState();
+        applyF10State();
+      }
+    });
+  }
 }
 
 // ---------------------------------------------------------------- 脚本
@@ -405,12 +636,14 @@ function legacyReady() {
 }
 
 async function doInit() {
+  installNullCodeFetchGuard();
   ensureCss();
   // DOM 必须先于 kline_lc.js 存在：旧模块在脚本求值时就做 `if ($("klineModal")) init()`
   await ensureDom();
   bindMaskClose();                           // 幂等；与旧模块初始化无关，DOM 到位即可绑
   bindStack();                               // 同上：显隐同步进浮层栈 + Esc 只关栈顶
   bindPanels();                              // 列表卡 / F10 卡开关（同上，只绑一次）
+  bindShield();                              // 图表区骨架遮罩（冷启动/切票/切周期）
   if (legacyReady()) return;                 // 已有 library（例如嵌在旧页里）：不重复创建
   for (const [k, src] of LIBS) await loadScript(k, src);
   for (const [k, src] of MODULES) await loadScript(k, src);
@@ -440,14 +673,25 @@ function ensureInit() {
 export async function openKline(o) {
   const opt = o || {};
   const code = String(opt.code || '').trim();
-  if (!code) throw new Error('openKline 需要 code');
-  await ensureInit();
+  const lc = code.toLowerCase();
+  if (!code || lc === 'null' || lc === 'undefined') throw new Error('openKline 需要 code');
+  let bootTimer = 0;
+  if (!legacyReady()) {
+    bootTimer = setTimeout(() => { showBootTip('正在装载 K 线图表引擎…'); }, 120);
+  }
+  try {
+    await ensureInit();
+  } finally {
+    if (bootTimer) clearTimeout(bootTimer);
+    hideBootTip();
+  }
   const app = window.KLineApp;
   // 旧 open 的真实签名：open(code, name, list) —— 第三位是「同列表上下键切票」的上下文。
   // 2026-10-28：壳现在把点击位置所在的列表传进来（shell.js::klineListOf），
   // 旧弹窗的 ↑↓ 切票因此可用；没有上下文时传 null（旧代码对空 list 已判空）。
   // 同一份 list 也喂给左侧列表卡（renderKList），两处永远一致。
   curList = Array.isArray(opt.list) && opt.list.length > 1 ? opt.list : null;
+  showChartShield((opt.name ? opt.name + ' ' : '') + code, 0);
   app.open(code, opt.name || '', curList);
   // 2026-10-30（标注 60）：弹窗刚显示时 chart 宽度还是 0，视口设置被 LC 丢掉 →
   //   首屏左对齐到最旧一根。尺寸稳定后再设两次（120ms 首调，420ms 补抛）。

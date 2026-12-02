@@ -432,6 +432,22 @@ function buildTbody(rows, state, winN, memErr) {
  * @param {function} o.onPeriod (n) => void   切周期（等于板块页顶部周期按钮）
  * @param {function} o.tipShow / o.tipHide    悬停浮标（复用板块页那一个，禁两套）
  */
+function detailSkeletonHtml(title) {
+  let rows = '';
+  for (let i = 0; i < 10; i++) rows += '<div class="sec-skel-row"></div>';
+  return '<div class="sec-skel-wrap">'
+    + '<div class="card-body">'
+    + '<div class="card-left">'
+    + '<div class="card-block"><h4>板块走势</h4><div class="sec-skel-spark"></div></div>'
+    + '<div class="card-block"><h4>板块指数</h4><div class="sec-skel-spark"></div></div>'
+    + '</div>'
+    + '<div class="card-right card-block"><h4>成分股加载中</h4><div class="sec-skel-rows">' + rows + '</div></div>'
+    + '</div>'
+    + '<div class="sec-body-veil"><div class="sec-veil-pill"><i class="sec-spin" aria-hidden="true"></i><span>'
+    + esc(title || '正在加载板块详情…') + '</span></div></div>'
+    + '</div>';
+}
+
 export function openDetail(o) {
   const { code, name, winN, date } = o;
   const prev = document.getElementById('sector-modal');
@@ -466,7 +482,9 @@ export function openDetail(o) {
   if (ov && ov.push) ov.push('sector');
 
   box.innerHTML = '<div class="card-hd"><span class="card-nm">' + esc(name || code)
-    + '</span><button class="card-x" aria-label="关闭">✕</button></div><div class="loading">加载中…</div>';
+    + '</span><span class="card-sub">' + esc(code || '') + '</span>'
+    + '<div class="card-hd-right"><button class="card-x" aria-label="关闭">✕</button></div></div>'
+    + detailSkeletonHtml('正在加载板块详情…');
   box.querySelector('.card-x').addEventListener('click', close);
 
   // 弹窗宽度变化（窗口缩放）→ 两张走势图按新宽度重画（paintCard 里落的 __fitSparks）
@@ -483,23 +501,40 @@ export function openDetail(o) {
   // 2026-10-30（主人标注 53「板块详情内切换显示周期时，就只切换详情内的周期」）：
   //   原来点周期 = close() + onPeriod(n) → 板块页全局周期跟着变、整页重算，关掉详情后回不去。
   //   现在详情自己持一份 winN：点周期只重拉本卡的 /series /members /contrib 再重画，不关窗、不动全局。
-  const st = { winN: winN };
+  const st = { winN: winN, reqSeq: 0 };
   const oi = Object.assign({}, o, { winN: winN });
   const reloadIn = (n) => {
     if (!n || n === st.winN) return;
     st.winN = n; oi.winN = n;
-    delete box.dataset.bound;      // innerHTML 重建 → 卡头按钮是新节点，必须允许重绑
-    box.innerHTML = '<div class="loading">加载中…</div>';
+    const mySeq = ++st.reqSeq;
+    box.querySelectorAll('.cp-btn').forEach((b) => {
+      b.classList.toggle('on', Number(b.dataset.wn) === n);
+    });
+    const bodyEl = box.querySelector('.card-body');
+    let veil = box.querySelector('.sec-body-veil');
+    if (bodyEl && !veil) {
+      let wrap = bodyEl.parentElement;
+      if (!wrap || !wrap.classList.contains('sec-body-wrap')) {
+        wrap = el('div', { class: 'sec-body-wrap' });
+        bodyEl.parentNode.insertBefore(wrap, bodyEl);
+        wrap.appendChild(bodyEl);
+      }
+      veil = el('div', { class: 'sec-body-veil' });
+      veil.innerHTML = '<div class="sec-veil-pill"><i class="sec-spin" aria-hidden="true"></i><span>正在切换 ' + n + ' 日周期…</span></div>';
+      wrap.appendChild(veil);
+    }
     fetchDetail(o.api, oi).then(([sr2, mem2, ct2, kl2]) => {
-      if (closed || !mask.isConnected) return;
+      if (closed || !mask.isConnected || mySeq !== st.reqSeq) return;
+      delete box.dataset.bound;      // paintCard 重建整块 DOM → 允许重绑事件
       attachScore((mem2 && mem2.rows) || []);
       paintCard(box, oi, sr2, mem2, ct2, kl2, { sortKey: 'd_contrib', dir: 1 }, close);
     });
   };
   oi.onPeriodIn = reloadIn;
 
+  const initSeq = ++st.reqSeq;
   fetchDetail(o.api, oi).then(([sr, mem, ct, kl]) => {
-    if (closed || !mask.isConnected) return;
+    if (closed || !mask.isConnected || initSeq !== st.reqSeq) return;
     attachScore((mem && mem.rows) || []);
     paintCard(box, oi, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1 }, close);
   });

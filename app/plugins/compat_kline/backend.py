@@ -1706,6 +1706,18 @@ def _is_postclose(ctx: Any) -> bool:
 
 def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None) -> Dict[str, Any]:
     """当日分时（旧端 `/api/intraday/{ts_code}` 形状）。"""
+    raw_code = str(ts_code or "").strip().lower()
+    if raw_code in ("", "null", "undefined", "none"):
+        slots = _slots()
+        return {
+            "version": "intraday-" + INTRADAY_VERSION, "code": None, "date": None,
+            "adj": "front", "stale": True, "vol_unit": "股", "source": "none",
+            "ok": False, "reason": "empty_code",
+            "prev_close": None,
+            "session": {"start": SESSION_START, "end": SESSION_END,
+                        "slots": slots, "slot_count": len(slots)},
+            "auction": [], "points": [], "count": 0, "date_fallback": False,
+        }
     code = _to_ts(ctx, ts_code)
     if not code:
         raise HTTPException(status_code=400,

@@ -48,11 +48,6 @@ import {
 const CSS = `
 .klm-scrim{position:fixed;inset:0;background:rgba(5,8,15,.78);z-index:9000;display:flex;
   align-items:flex-start;justify-content:center;padding:3vh 12px;overflow:auto}
-/* 半透明主题（frostglass/frostnight/acrylic）的 --card 带 alpha，不给毛玻璃就是「半透明 + 零模糊」，
-   背后正文原封不动透上来。口径同旧页 #klineModal .kbox（2026-10-23 修正）。 */
-:is([data-theme^="frost"],[data-theme="acrylic"]) .klm-box,
-:is([data-theme^="frost"],[data-theme="acrylic"]) .klm-side{
-  backdrop-filter:blur(18px) saturate(1.2);-webkit-backdrop-filter:blur(18px) saturate(1.2)}
 .klm-wrap{display:flex;gap:10px;align-items:flex-start;max-width:100%}
 .klm-box{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-lg);
   box-shadow:var(--shadow-pop);display:flex;flex-direction:column;min-width:520px;flex:0 1 auto}

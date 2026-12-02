@@ -13,14 +13,14 @@
 #klineModal button.mini { padding:2px 10px; font-size:0.75rem; border-radius:var(--radius-sm); }
 #klineModal button.pending { border-style:dashed !important; opacity:.65; }
 #klineModal button[disabled] { opacity:.5; cursor:not-allowed; }
-#klineModal { position:fixed; inset:0; background:rgba(5,8,15,.78); display:none; align-items:center; justify-content:center; gap:12px; z-index:100; }
-:is([data-theme^="frost"], [data-theme="acrylic"]) #klineModal .kbox {
-    backdrop-filter:var(--pop-blur); -webkit-backdrop-filter:var(--pop-blur); }
-:is([data-theme^="frost"], [data-theme="acrylic"]) :is(.st-tip, .k-panel, .k-adjinfo, .dd-menu, .ctx-menu, .sel-sigmenu, .sel-pop, .watch-search-drop, .cp-spec, .rs-panel, #unTip) {
-    backdrop-filter:var(--pop-blur); -webkit-backdrop-filter:var(--pop-blur); }
+#klineModal { position:fixed; inset:0; background:rgba(5,8,15,.78); display:none; align-items:center; justify-content:center; gap:12px; z-index:100;
+    padding:0 10px; box-sizing:border-box; overflow:hidden; max-width:100vw;
+    /* 弹窗纵向尺寸单一源（2026-11-19 主人：K 线 Y 轴拉长、要更多可视面积，88vh → 94vh）：
+       .kbox 与左列表 / 右 F10 / 行情面板同高，改这里一处即可。 */
+    --k-h:94vh; }
 #klineModal .kbox { background:var(--card); border:var(--border-w) var(--border-style) var(--border-color); border-radius:var(--radius-lg);
-                      width:96%; max-width:1100px; height:88vh; display:flex; flex-direction:column; padding:var(--d-pad);
-                      box-shadow:var(--shadow-pop),var(--card-hairline);
+                      flex:1 1 0; min-width:0; width:96%; max-width:min(1100px, calc(100vw - 20px)); height:var(--k-h); display:flex; flex-direction:column; padding:var(--d-pad);
+                      box-sizing:border-box; box-shadow:var(--shadow-pop),var(--card-hairline);
                   clip-path:var(--shape-clip); }
 #klineModal .khead { display:flex; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
 #klineModal .khead .ktitle { color:var(--accent); font-weight:bold; font-size:0.9375rem; white-space:nowrap; flex:0 0 auto; }
@@ -72,7 +72,7 @@
 #klineModal .kbox .klat-bad { color:var(--danger); }
 #klineChart { flex:1; min-height:0; }
 #hq_minute { flex:1; min-height:0; display:none; position:relative; overflow:hidden; }
-#klineModal .k-quote-panel { flex:0 0 auto; width:236px; height:88vh; display:none; flex-direction:column; gap:6px;
+#klineModal .k-quote-panel { flex:0 0 auto; width:236px; height:var(--k-h); display:none; flex-direction:column; gap:6px;
     padding:8px 9px 9px; overflow:hidden;
     background:var(--card); border:var(--border-w) var(--border-style) var(--border-color);
     border-radius:var(--radius-md); box-shadow:var(--card-hairline); clip-path:var(--shape-clip);
@@ -126,7 +126,7 @@
 #klineModal .k-quote-panel .kqp-bar.down { background:var(--down); }
 #klineModal .k-quote-panel .kqp-bar.flat { background:var(--dim); }
 #klineModal .k-quote-panel .kqp-empty { color:var(--dim); text-align:center; padding:6px 0; font-size:0.64rem; }
-#klineModal .k-f10-panel { flex:0 0 auto; width:316px; height:88vh; display:none; flex-direction:column; gap:6px;
+#klineModal .k-f10-panel { flex:0 0 auto; width:316px; height:var(--k-h); display:none; flex-direction:column; gap:6px;
     padding:9px 10px 10px; overflow:hidden;
     background:var(--card); border:var(--border-w) var(--border-style) var(--border-color);
     border-radius:var(--radius-md); box-shadow:var(--card-hairline); clip-path:var(--shape-clip);
@@ -372,7 +372,7 @@
   appearance:none;-webkit-appearance:none;}
 .ko-inp.ko-sel select option {background:var(--card2,#1a2334);color:var(--fg);}
 #koPanel.ko-panel {color-scheme:dark;}
-html[data-theme="moonwhite"] #koPanel.ko-panel, html[data-theme="warmpaper"] #koPanel.ko-panel {color-scheme:light;}
+html[data-theme="light"] #koPanel.ko-panel, html[data-theme="eyecare"] #koPanel.ko-panel {color-scheme:light;}
 .ko-step {flex:0 0 26px;width:26px;height:26px;padding:0;border:1px solid var(--line,#26324a);border-radius:7px;background:transparent;
   color:var(--dim);cursor:pointer;font-size:0.8rem;line-height:1;}
 .ko-step:hover {color:var(--fg);background:rgba(120,150,255,.12);}
@@ -449,7 +449,7 @@ html[data-theme="moonwhite"] #koPanel.ko-panel, html[data-theme="warmpaper"] #ko
 /* ------------------------------------------------------------------ 列表卡片（2026-10-28）
    左侧同列表上下文：可收起/展开（状态记 localStorage）。展开时 .kbox 缩到 900px 给卡片腾位，
    K 线图靠 kline_lc 自建 ResizeObserver 自动重测。只新增规则，不改旧选择器。 */
-#klineModal .k-list-panel { flex:0 0 auto; width:168px; height:88vh; display:none; flex-direction:column; gap:4px;
+#klineModal .k-list-panel { flex:0 0 auto; width:168px; height:var(--k-h); display:none; flex-direction:column; gap:4px;
     padding:9px 6px 8px; background:var(--card); border:var(--border-w) var(--border-style) var(--border-color);
     border-radius:var(--radius-md); box-shadow:var(--card-hairline); clip-path:var(--shape-clip); overflow:hidden; }
 #klineModal .k-list-panel.open { display:flex; }
@@ -476,8 +476,84 @@ html[data-theme="moonwhite"] #koPanel.ko-panel, html[data-theme="warmpaper"] #ko
 #klineModal .k-list-panel .klp-item.on .klp-cd { color:var(--accent-on); opacity:.8; }
 /* 卡片展开时的宽度分配：列表优先占位，F10 收起时把宽度还给 K 线 */
 #klineModal.no-f10 .kbox { max-width:min(1240px, calc(100vw - 40px)); }
-#klineModal.with-list .kbox { max-width:min(900px, calc(100vw - 520px)); }
-/* 列表开 + F10 关：两个卡都让出的宽度全给 K 线 */
-#klineModal.with-list.no-f10 .kbox { max-width:min(1240px, calc(100vw - 220px)); }
+@media (min-width:981px) {
+  #klineModal.with-list .kbox { max-width:min(900px, calc(100vw - 520px)); }
+  /* 列表开 + F10 关：两个卡都让出的宽度全给 K 线 */
+  #klineModal.with-list.no-f10 .kbox { max-width:min(1240px, calc(100vw - 220px)); }
+}
 /* F10 收起：宽度归零（display 仍由 kline_f10.js 控，避免与它抢状态） */
 #klineModal .k-f10-panel.kfp-collapsed { width:0; min-width:0; padding:0; border-width:0; overflow:hidden; opacity:0; }
+
+/* 窄窗口适配（<=980px，含 ~640px 窗口）：侧栏转为抽屉浮层，主图占满可用宽，消除横向溢出与按钮挤压 */
+@media (max-width:980px) {
+  #klineModal { padding:0 8px; gap:0; }
+  #klineModal .kbox { flex:1 1 auto; min-width:0; width:calc(100vw - 16px); max-width:calc(100vw - 16px); }
+  #klineModal.panel-on .kbox,
+  #klineModal.no-f10 .kbox,
+  #klineModal.with-list .kbox,
+  #klineModal.with-list.no-f10 .kbox { width:calc(100vw - 16px); max-width:calc(100vw - 16px); }
+  #klineModal .khead { flex-wrap:wrap; row-gap:4px; }
+  #klineModal .k-f10-panel,
+  #klineModal .k-quote-panel,
+  #klineModal .k-list-panel {
+    position:fixed;
+    top:calc((100vh - var(--k-h)) / 2 + 86px);
+    height:calc(var(--k-h) - 94px);
+    max-height:calc(var(--k-h) - 94px);
+    box-sizing:border-box;
+    box-shadow:var(--shadow-pop),var(--card-hairline);
+  }
+  #klineModal .k-f10-panel {
+    right:12px; left:auto; width:min(316px, calc(100vw - 24px)); z-index:66;
+  }
+  #klineModal .k-quote-panel {
+    right:12px; left:auto; width:min(236px, calc(100vw - 24px)); z-index:64;
+  }
+  #klineModal .k-list-panel {
+    left:12px; right:auto; width:min(184px, calc(100vw - 24px)); z-index:65;
+  }
+}
+
+/* ------------------------------------------------------------------ 弹窗入场与图表骨架遮蔽（2026-11-25）
+   L2 遮盖层：遮住冷启动 / 切票 / 切周期的 0.5–2.6s 空白期；静态骨架条 + 居中转圈，绝不扫光。 */
+#klineModal[style*="flex"] .kbox { animation:kModalBoxIn var(--fx-fast, 140ms) var(--ease-press, cubic-bezier(.32,.72,.24,1)); }
+@keyframes kModalBoxIn { from { opacity:.72; transform:translateY(4px); } to { opacity:1; transform:none; } }
+#klineModal .k-chart-shield {
+  position:absolute; left:10px; right:10px; top:42px; bottom:10px; z-index:20;
+  display:flex; align-items:center; justify-content:center; border-radius:var(--radius-md);
+  background:color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
+  opacity:1; transition:opacity 120ms ease; pointer-events:auto;
+}
+#klineModal .k-chart-shield[hidden] { display:none; }
+#klineModal .k-chart-shield.is-gone { opacity:0; pointer-events:none; }
+#klineModal .kcs-bars {
+  position:absolute; inset:18px 22px; display:flex; align-items:flex-end; gap:6px;
+  opacity:.35; pointer-events:none; overflow:hidden;
+}
+#klineModal .kcs-bars i {
+  flex:1 1 0; display:block; border-radius:2px 2px 0 0;
+  background:var(--card2); border-top:2px solid var(--line-soft);
+}
+#klineModal .kcs-pill {
+  position:relative; z-index:1; display:flex; align-items:center; gap:10px;
+  padding:10px 16px; border-radius:var(--radius-md);
+  background:var(--card); color:var(--fg);
+  border:var(--border-w) var(--border-style) var(--border-color);
+  box-shadow:var(--shadow-pop),var(--card-hairline);
+}
+#klineModal .kcs-spin {
+  width:20px; height:20px; border-radius:50%; flex:none;
+  border:2px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color:var(--accent); animation:kcsSpin 760ms linear infinite;
+}
+@keyframes kcsSpin { to { transform:rotate(360deg); } }
+#klineModal .kcs-title { font-size:0.82rem; font-weight:600; color:var(--fg-strong); }
+#klineModal .kcs-sub { font-size:0.7rem; color:var(--dim); margin-top:2px; }
+html[data-userfx="off"] #klineModal[style*="flex"] .kbox { animation:none; }
+html[data-userfx="off"] #klineModal .k-chart-shield { transition:none; }
+@media (prefers-reduced-motion: reduce) {
+  #klineModal[style*="flex"] .kbox { animation:none; }
+  #klineModal .k-chart-shield { transition:none; }
+  #klineModal .kcs-spin { animation:none; opacity:.75; }
+}

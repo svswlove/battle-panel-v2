@@ -317,7 +317,9 @@ export function buildPanel(o) {
   const selCode = o.selCode || null;
   const stFilter = o.stFilter || 'all';
   const inSide = side === 'in';
-  const panel = el('div', { class: 'panel ' + (inSide ? 'panel-in' : 'panel-out') });
+  const panel = el('div', {
+    class: 'panel ' + (inSide ? 'panel-in' : 'panel-out') + ' side-' + (idxMode ? 'idx' : side),
+  });
 
   const hd = el('div', { class: 'panel-hd' });
   hd.append(el('span', { class: 'sw ' + (inSide ? 'sw-in' : 'sw-out') }), el('span', null, title));

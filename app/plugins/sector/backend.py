@@ -38,6 +38,7 @@ _SEC_RANK_CACHE: Dict[tuple, Dict[str, Dict[str, Any]]] = {}
 _RECENT_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _FLOW_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _STRUCT_CACHE: Dict[tuple, Dict[str, Any]] = {}
+_BULL_MEM: Dict[tuple, Dict[str, bool]] = {}
 _CACHE_MAX = 64          # 每类上限；板块层 × 5 层 × 若干周期，64 足够且不膨胀
 
 # 库戳（2026-11-07 夏天核对）：16:10–16:21 链正在重写 amv_board.db，
@@ -1081,6 +1082,11 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str]) -> D
     if not codes:
         return {}
     with _db_conn(ctx, AMV_DB) as conn:
+        stamp = _db_stamp(conn)
+        bck = ("bull", ds, level or "", stamp)
+        cached = _BULL_MEM.get(bck)
+        if cached is not None:
+            return {c: cached[c] for c in codes if c in cached}
         dts = _window_dates(conn, ds, DUAL_WIN)
         if not dts:
             return {}
@@ -1088,18 +1094,19 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str]) -> D
         sql = "SELECT code, date, amv FROM sector_daily WHERE date>=? AND date<=?"
         params: tuple = (lo, ds)
         if level:
-            sql += " AND level=?"
+            sql += " AND +level=?"
             params = (lo, ds, level)
-        sql += " ORDER BY code, date"
+        # 按 date 走 idx_sd_date 顺序读出，免去全表 (code, date) 临时排序；同 code 追加即保升序
+        sql += " ORDER BY date"
         rows = _fetch(conn, sql, params)
     by_code: Dict[str, List[tuple]] = {}
     for r in rows:
-        if r["code"] not in codes or r["amv"] is None:
+        if r["amv"] is None:
             continue
         entry = by_code.setdefault(r["code"], ([], []))
         entry[0].append(r["date"])
         entry[1].append(float(r["amv"]))
-    out: Dict[str, bool] = {}
+    full_out: Dict[str, bool] = {}
     for code, (dates, values) in by_code.items():
         if not values:
             continue
@@ -1109,10 +1116,13 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str]) -> D
             st = None
         if st is None:
             k = min(len(values), MA_N)
-            out[code] = bool(values[-1] >= sum(values[-k:]) / k)
+            full_out[code] = bool(values[-1] >= sum(values[-k:]) / k)
         else:
-            out[code] = (st == "多")
-    return out
+            full_out[code] = (st == "多")
+    if len(_BULL_MEM) >= _CACHE_MAX:
+        _BULL_MEM.clear()
+    _BULL_MEM[bck] = full_out
+    return {c: full_out[c] for c in codes if c in full_out}
 
 
 # ---------------------------------------------------------------- 盘后落盘缓存
@@ -1125,6 +1135,7 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str]) -> D
 # 失效：`doc["version"]` = amv_board.db 的 mtime+size（链重写库即变），`doc["date"]` = 数据日；
 # 条目键 = (period, level)，写前读-改-写，别的周期/层级不得被冲掉。
 _FLOW_DISK_NAME = "board_flow"
+_RECENT_DISK_NAME = "rank_recent"
 
 
 def _is_postclose(ctx: Any) -> bool:
@@ -1144,6 +1155,11 @@ def _flow_disk_key(period: int, level: Optional[str]) -> str:
     return "p%s|%s" % (period, (level or "ALL").upper())
 
 
+def _recent_disk_key(level: str, days: int) -> str:
+    """近 N 日矩阵落盘键 `<层>|<days>`。"""
+    return "%s|%s" % (level.upper(), days)
+
+
 def _flow_has_data(out: Any) -> bool:
     """有真实分项才算有数据：空榜/降级/error 结构一律不得落盘（铁律 1、2）。"""
     if not isinstance(out, dict) or "error" in out:
@@ -1152,12 +1168,18 @@ def _flow_has_data(out: Any) -> bool:
                for k in ("flow_calc", "amv_pct", "real_pct", "bull"))
 
 
-def _flow_disk_get(ctx: Any, dk: str, ds: str, stamp: str) -> Optional[Dict[str, Any]]:
-    """盘后读盘：库戳与数据日都要对上，条目必须是 dict。任一不符/异常 → None（现算）。"""
+def _recent_has_data(out: Any) -> bool:
+    """近 N 日矩阵非空校验：空日期或空板块集合一律不落盘。"""
+    return (isinstance(out, dict) and "error" not in out
+            and bool(out.get("dates")) and bool(out.get("codes")))
+
+
+def _disk_cache_get(ctx: Any, disk_name: str, dk: str, ds: str, stamp: str) -> Optional[Dict[str, Any]]:
+    """通用盘后读盘：库戳与数据日都要对上，条目必须是 dict。任一不符/异常 → None。"""
     if not stamp:
         return None
     try:
-        doc = ctx.cache_read(_FLOW_DISK_NAME)
+        doc = ctx.cache_read(disk_name)
     except Exception:  # noqa: BLE001 - 首次/未声明/损坏 → 现算
         return None
     if not isinstance(doc, dict) or doc.get("version") != stamp or doc.get("date") != ds:
@@ -1169,12 +1191,13 @@ def _flow_disk_get(ctx: Any, dk: str, ds: str, stamp: str) -> Optional[Dict[str,
     return hit if isinstance(hit, dict) else None
 
 
-def _flow_disk_put(ctx: Any, dk: str, ds: str, stamp: str, out: Dict[str, Any]) -> None:
-    """盘后写盘（读-改-写）：同库戳同数据日的其它 period/level 条目原样保留。"""
-    if not stamp or not _flow_has_data(out):
+def _disk_cache_put(ctx: Any, disk_name: str, dk: str, ds: str, stamp: str,
+                    out: Dict[str, Any], has_data_fn: Any) -> None:
+    """通用盘后写盘（读-改-写）：同库戳同数据日的其它条目原样保留。"""
+    if not stamp or not has_data_fn(out):
         return
     try:
-        doc = ctx.cache_read(_FLOW_DISK_NAME)
+        doc = ctx.cache_read(disk_name)
     except Exception:  # noqa: BLE001 - 首次/损坏 → 新建
         doc = None
     if (not isinstance(doc, dict) or doc.get("version") != stamp
@@ -1185,9 +1208,17 @@ def _flow_disk_put(ctx: Any, dk: str, ds: str, stamp: str, out: Dict[str, Any]) 
     items[dk] = out
     doc["items"] = items
     try:
-        ctx.cache_write(_FLOW_DISK_NAME, doc)
+        ctx.cache_write(disk_name, doc)
     except Exception:  # noqa: BLE001 - 写失败只是下次多算一次，不影响响应
         pass
+
+
+def _flow_disk_get(ctx: Any, dk: str, ds: str, stamp: str) -> Optional[Dict[str, Any]]:
+    return _disk_cache_get(ctx, _FLOW_DISK_NAME, dk, ds, stamp)
+
+
+def _flow_disk_put(ctx: Any, dk: str, ds: str, stamp: str, out: Dict[str, Any]) -> None:
+    _disk_cache_put(ctx, _FLOW_DISK_NAME, dk, ds, stamp, out, _flow_has_data)
 
 
 def build_board_flow(ctx: Any, date: Optional[str], period: int,
@@ -1453,20 +1484,33 @@ def build_contrib(ctx: Any, code: str, date: Optional[str], period: int) -> Dict
 def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
     """GET /rank_recent：最近 N 日该层 share 矩阵（旧 8002 api_rank_recent）。
 
-    带进程内缓存（见 `_RECENT_CACHE` 注释）：键 = (最新交易日, 层, 天数)。
+    带进程内缓存（见 `_RECENT_CACHE` 注释）：键 = (最新交易日, 层, 天数)；
+    盘后（`postclose`）内存 miss 时走落盘缓存，并强制 `+level=?` 走 `idx_sd_date` 避开概念层全表扫描。
     """
+    postclose = _is_postclose(ctx)
     with _db_conn(ctx, AMV_DB) as conn:
         ds = _resolve_date(conn, None)
         if not ds:
             return {"dates": [], "total": [], "level": level, "codes": [], "weight": []}
-        ck = ("rr", ds, level, days, _db_stamp(conn))
+        stamp = _db_stamp(conn)
+        ck = ("rr", ds, level, days, stamp)
         hit = _RECENT_CACHE.get(ck)
         if hit is not None:
             return hit
+        dk = _recent_disk_key(level, days)
+        if postclose:
+            stored = _disk_cache_get(ctx, _RECENT_DISK_NAME, dk, ds, stamp)
+            if stored is not None:
+                if len(_RECENT_CACHE) >= _CACHE_MAX:
+                    _RECENT_CACHE.clear()
+                _RECENT_CACHE[ck] = stored
+                return stored
         dates = list(reversed(_window_dates(conn, ds, days)))
+        if not dates:
+            return {"dates": [], "total": [], "level": level, "codes": [], "weight": []}
         meta = _fetch(conn, "SELECT code, name FROM sector_meta WHERE level=? ORDER BY ord", (level,))
         by_day = {d: {} for d in dates}
-        for r in _fetch(conn, "SELECT date, code, share FROM sector_daily WHERE level=? AND date>=? AND date<=?",
+        for r in _fetch(conn, "SELECT date, code, share FROM sector_daily WHERE +level=? AND date>=? AND date<=?",
                         (level, dates[0], dates[-1])):
             by_day.setdefault(r["date"], {})[r["code"]] = r["share"]
         weight = [[_weight_int(by_day[d].get(m["code"])) for m in meta] for d in dates]
@@ -1478,6 +1522,8 @@ def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
     if len(_RECENT_CACHE) >= _CACHE_MAX:
         _RECENT_CACHE.clear()
     _RECENT_CACHE[ck] = out
+    if postclose:
+        _disk_cache_put(ctx, _RECENT_DISK_NAME, dk, ds, stamp, out, _recent_has_data)
     return out
 
 

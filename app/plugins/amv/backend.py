@@ -1,7 +1,13 @@
 # -*- coding: utf-8 -*-
-"""amv 插件：只读活跃市值（AMV）快照、regime 与仓位上限。
+"""amv 插件：只读活跃市值（AMV）快照、regime 与仓位上限，以及**板块份额口径状态**。
 
-数据契约见 docs/CONTRACT.md；本文件不直连数据库/文件，只用 ctx.panel_json。
+数据契约见 docs/CONTRACT.md；本文件不直连文件系统：面板 JSON 走 ctx.panel_json，
+库表走 ctx.db_read（只读连接），不自己 sqlite3.connect。
+
+口径状态（`GET /api/p/amv/caliber.json`，2026-11-20）：六格的「钱」维度是 AMV 份额，阈值按
+AMV 校准；独立部署只能用替代口径（成交额份额等），数字长得一样但含义不对。能分辨口径的唯一
+线索是 `amv_board.db::store_meta` 的 `engine`/`caliber`，而这张表属于本插件的数据 → 判断与
+端点都放这里（原先放在 core，被契约测试拦下：core 不许碰业务表与业务词）。
 """
 from __future__ import annotations
 
@@ -9,6 +15,7 @@ import contextlib
 from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 DB = "amv_board.db"
 PANEL_LIVE = "amv_live"
@@ -39,6 +46,68 @@ def _db_read(ctx: Any):
         return getter(DB)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503, detail="%s 不可读: %s" % (DB, exc))
+
+
+# ---------------------------------------------------------------- 口径状态
+# engine 里出现 v9 = 死筹源有界递推（AMV 本体）。改口径判定标记时，同步 docs/DATA_SOURCES.md §3。
+CALIBER_ENGINE_MARK = "v9"
+CALIBER_MSG = (
+    "当前板块份额口径：{caliber}，不是 AMV 活跃市值。"
+    "六格与板块资金维度的阈值是按 AMV 校准的，这里只作参考。"
+    "要用完整口径，需自行实现 AMV 计算（见 docs/DATA_SOURCES.md §3）。"
+)
+CALIBER_MSG_NO_ENGINE = (
+    "当前板块份额口径：{caliber}（库内未写 engine 标记），无法确认是 AMV 活跃市值。"
+    "六格与板块资金维度的阈值是按 AMV 校准的，这里只作参考。"
+    "要用完整口径，需自行实现 AMV 计算（见 docs/DATA_SOURCES.md §3）。"
+)
+
+
+def _caliber_unreadable(reason: str) -> Dict[str, Any]:
+    """读不到就说读不到，不 500 拖垮面板（面板其余部分照常）。"""
+    return {
+        "ok": False,
+        "is_amv": False,
+        "caliber": None,
+        "engine": None,
+        "latest_date": None,
+        "message": "口径状态不可读（%s），六格阈值是否可比无法确认。" % reason,
+    }
+
+
+def build_caliber(ctx: Any) -> Dict[str, Any]:
+    """当前板块份额口径：`ok` = 读库成功；`is_amv` = engine 含 v9。
+
+    只 `SELECT store_meta`；不缓存（盘后重建会改 engine/latest_date，缓存只会让提示说谎）。
+    """
+    try:
+        conn = _db_read(ctx)
+    except HTTPException as exc:
+        return _caliber_unreadable(str(exc.detail))
+    try:
+        rows = conn.execute("SELECT key, value FROM store_meta").fetchall()
+    except Exception as exc:  # noqa: BLE001 - 读异常一律降级成状态，绝不 500
+        return _caliber_unreadable(("%s: %s" % (type(exc).__name__, exc))[:200])
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+    meta = {str(k): ("" if v is None else str(v)) for k, v in rows}
+    engine = meta.get("engine") or ""
+    caliber = meta.get("caliber") or ""
+    is_amv = CALIBER_ENGINE_MARK in engine.lower()
+    out: Dict[str, Any] = {
+        "ok": True,
+        "is_amv": is_amv,
+        "caliber": caliber or None,
+        "engine": engine or None,
+        "latest_date": meta.get("latest_date") or None,
+        "message": None,
+    }
+    if not is_amv:
+        template = CALIBER_MSG if engine else CALIBER_MSG_NO_ENGINE
+        out["message"] = template.format(caliber=caliber or "未知")
+    return out
 
 
 def build_daily(ctx: Any, days: int) -> Dict[str, Any]:
@@ -204,6 +273,14 @@ def build_all_a(ctx: Any) -> Dict[str, Any]:
 
 def register(ctx: Any) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/caliber.json")
+    def caliber_json() -> JSONResponse:
+        """板块份额口径状态（只读）。永远 200：`ok=false` 表示读不到，不是请求失败。
+
+        前端按 `is_amv` 决定要不要挂提示条；`message` 是可直接显示的中文一句话。
+        """
+        return JSONResponse(build_caliber(ctx), headers={"Cache-Control": "no-store"})
 
     @router.get("/summary")
     def summary() -> Dict[str, Any]:
