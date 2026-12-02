@@ -1,40 +1,22 @@
 // ============================================================================
-// 仪表盘卡片 · 前端批次 1b（docs/task_fe_batch1b.md）
+// 仪表盘卡片 · 模拟盘工作台视图（已清理 V1 实盘自动交易 / 急停 / auto_buy 残留）
 // ----------------------------------------------------------------------------
-// 行为基准 = 旧 Tab engine/web/index.html 的「账本版」仪表盘（2026-10-21 起生效）：
-//   · 3026-3045  dashShellHtml         壳：徽章行 / 实盘·纸面切换 / asof / meta / 双栏
-//   · 3063-3088  ledgerKpisHtml        KPI 六格（金额与百分比分行；条件单到期警示）
-//   · 3090-3113  ledgerPosHtml         持仓表 14 列（price_source=cost_fallback 灰显「成本」）
-//   · 3115-3125  ledgerTradesHtml      今日成交（买红卖绿）
-//   · 3127-3158  _bookRow / bookActiveHtml / bookHistHtml   活跃单 + 流水记录
-//   · 3203-3243  renderDashboardLedger 引擎 / 执行器 / 看门狗 / 急停 / 签收 / 心跳徽章
-//   · 3047-3053  _setHtml              内容缓存比对（2026-10-21 主人「屏幕一直闪烁」的修法）
-//   · renderDashboard 里 renderDashboardLedger(d) 之后的死代码**不搬**（任务书 §不做）。
-//
-// 契约（任务书 §契约与约束）：
-//   1. 只用 ctx.api.get；数据端点都是 root 挂载的绝对 /api/ 路径（shell.js 不拼插件前缀）。
+// 契约：
+//   1. 只用 ctx.api.get / ctx.api.post；数据端点都是 root 挂载的绝对 /api/ 路径（shell.js 不拼插件前缀）。
 //   2. 颜色一律 themes.css token（--up / --down / --warn / --danger / --dim / --accent 等），
 //      本文件零裸 hex。
 //   3. 骨架只建一次；之后每次刷新都先过 setHtml / setText 的字符串比对，内容没变就不写 DOM。
-//   4. refreshEvery: 3000（旧版 3s）；上一轮还没回来就不叠请求。
-//   5. 零写盘、零 import、不写全局；撤单按钮本批**只读**（点击提示批次 2）。
+//   4. refreshEvery: 3000；上一轮还没回来就不叠请求。
+//   5. 零写盘、零 import、不写全局；活跃单「撤」按钮直调 paper 插件撤单接口并刷新账本。
 // ============================================================================
 
-const LS_LEDGER_MODE = 'panel_ledger_mode';   // 与旧版同名 → 用户已有偏好无损
 const STYLE_ID = 'dashboard-card-css';
 const REFRESH_MS = 3000;
 const TOAST_MS = 2600;
-const DEFAULT_LEDGER_MODE = 'paper';          // 旧版兜底：trade_mode 非 live 即纸面
-const EXEC_STALE_SEC = 90;                    // 执行器心跳超时阈值（与旧版同口径）
 
 // 卡的数据源（与 backend.py::DATA_SOURCES 逐条对应，测试锁一致性）
-const DATA_SOURCES = ['/api/ledger?mode=paper|live', '/api/dashboard.json', '/api/gates', '/api/status'];
+const DATA_SOURCES = ['/api/ledger?mode=paper', '/api/dashboard.json', '/api/gates'];
 
-// 枚举中文化（照旧 index.html 的 M 映射，只取本卡用到的子表）
-const M_STATE = { INIT: '启动中', READY: '就绪', ARMED: '已签收可下单', TRIGGERED: '触发执行中',
-  PAUSED: '已暂停', FROZEN: '急停冻结', ERROR: '异常', OFFLINE: '离线' };
-const M_MODE = { READ_ONLY: '只读', ARMED: '已签收' };
-const M_EXEC = { RUNNING: '运行中', STOPPED: '已停止', ERROR: '异常', EXITED: '已退出', ABSENT: '未运行' };
 const M_WD = { OK: '正常', WARN: '告警', ERROR: '异常' };
 const M_GATE = { GREEN: '绿·开', YELLOW: '黄·警', RED: '红·关', UNKNOWN: '—·无数据' };
 
@@ -64,17 +46,13 @@ const CSS = [
   '.dash-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:1 1 auto;min-width:0}',
   '.dash-meta{font-size:0.62rem;color:var(--dim);word-break:break-all}',
   '.db-mode{display:flex;align-items:center;gap:8px;margin-left:auto}',
-  '.fund-switch{display:inline-flex;gap:6px}',
-  '.fund-switch button{background:var(--card2);color:var(--dim);border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-sm);padding:2px 10px;font-size:0.75rem;font-family:inherit;cursor:pointer}',
-  '.fund-switch button.on{background:var(--card3);color:var(--fg);border-color:var(--accent)}',
   '.lg-asof{font-size:0.7rem;color:var(--dim);font-variant-numeric:tabular-nums}',
   '.badge{display:inline-block;padding:1px 8px;border-radius:var(--radius-pill);background:var(--card2);color:var(--fg);margin:1px 2px;font-size:0.75rem}',
   '.badge.up{background:var(--up-bg);color:var(--up-ink)}',
   '.badge.warn{background:var(--warn-bg);color:var(--warn-ink)}',
   '.badge.danger{background:var(--danger-bg);color:var(--danger-ink)}',
   '.mode-badge{display:inline-block;padding:2px 10px;border-radius:var(--radius-pill);font-size:0.75rem;margin:1px 2px;font-weight:600;white-space:nowrap}',
-  '.mode-badge-paper{background:var(--warn-solid);color:var(--warn-on)}',
-  '.mode-badge-live{background:var(--down-bg);color:var(--down-ink)}',
+  '.mode-badge-paper{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border:1px solid var(--accent)}',
   '.ex-badge{display:inline-block;padding:2px 10px;border-radius:var(--radius-pill);font-size:0.75rem;margin:1px 2px;cursor:default;border:1px solid transparent;user-select:none;white-space:nowrap}',
   '.ex-running{background:var(--down-bg);color:var(--down-ink);border-color:var(--down)}',
   '.ex-stopped{background:var(--line-soft);color:var(--dim);border-color:var(--line)}',
@@ -115,6 +93,7 @@ const CSS = [
   '.bk-fi .px,.bk-fi .st{color:var(--dim);flex:0 0 auto;font-variant-numeric:tabular-nums}',
   '.bk-mini{border:1px solid var(--line);background:transparent;color:var(--dim);border-radius:var(--radius-sm);font-size:0.62rem;padding:0 5px;height:16px;cursor:pointer;line-height:1;font-family:inherit}',
   '.bk-mini:hover{color:var(--accent);border-color:var(--accent)}',
+  '.bk-mini:disabled{opacity:.45;cursor:wait}',
   '.db-toast{align-self:flex-start;font-size:0.72rem;padding:4px 10px;border-radius:var(--radius-sm);background:var(--accent-bg);color:var(--accent-ink,var(--accent));border:1px solid var(--accent)}',
   '.db-src{font-size:0.66rem;color:var(--dim);line-height:1.6}',
   '@media (max-width:1250px){.lg-sum{grid-template-columns:repeat(3,minmax(0,1fr))}}',
@@ -258,11 +237,11 @@ function bookRow(o) {
   const active = o.raw_status === 'ACTIVE' || o.raw_status === 'REPORTED' || o.raw_status === 'PARTIAL';
   const extra = (isCond && o.raw_status === 'ACTIVE' && o.days_left != null)
     ? '<span class="st">剩' + esc(o.days_left) + '天' + (o.expiring ? '⚠' : '') + '</span>' : '';
-  // 本批只读：按钮照旧渲染，点击handler 提示「批次 2 接」（任务书 §功能 6）
   const btn = active
     ? '<button type="button" class="bk-mini" ' + (isCond
-      ? 'data-ccancel="' + esc(o.id) + '"' : 'data-cancel="' + esc(o.id) + '"')
-      + ' title="撤单属批次 2">撤</button>'
+      ? 'data-ccancel="' + esc(o.id) + '" title="撤销模拟条件单"'
+      : 'data-cancel="' + esc(o.id) + '" title="撤销模拟委托"')
+      + '>撤</button>'
     : '';
   return '<div class="bk-fi"><i>' + esc(o.time || '') + '</i>'
     + '<span class="kd">' + tag + '</span>'
@@ -299,42 +278,11 @@ function bookHistHtml(d) {
     : '<p class="muted">今日无流水</p>';
 }
 
-// 引擎徽章行（照旧 renderDashboardLedger 的 engineHtml）
-function engineHtml(dash, status, viewMode) {
+// 顶栏状态徽章（纯模拟盘 + 看门狗健康；已移除 V1 实盘/急停/auto_buy 引擎徽章）
+function engineHtml(dash) {
   const d = dash || {};
-  const e = d.engine || {};
-  const ex = d.executor || {};
   const wd = d.watchdog || {};
-  const ks = e.kill_switch || {};
-  const hb = e.heartbeat || {};
-  const st = e.state || '—';
-  const stCls = st === 'FROZEN' ? 'danger' : (st === 'ARMED' ? 'up' : 'warn');
-
-  // 急停实时源优先 /api/status（kill_switch.json 权威），未拉到回退 dashboard.json
-  const killActive = (status && typeof status.kill_switch_active === 'boolean')
-    ? status.kill_switch_active
-    : !!(ks && ks.active);
-  const tradeMode = (status && (status.trade_mode === 'paper' || status.trade_mode === 'live'))
-    ? status.trade_mode : null;
-  const modeKey = tradeMode || viewMode;
-  const modeSrc = tradeMode
-    ? '数据源 /api/status trade_mode'
-    : 'trade_mode 未上报（/api/status 返回 null）→ 按当前账本视图显示';
-  const modeText = modeKey === 'paper' ? '纸面 [PAPER]' : '实盘';
-  const modeBadge = '<span class="mode-badge ' + (modeKey === 'paper' ? 'mode-badge-paper' : 'mode-badge-live')
-    + '" title="交易模式：' + esc(modeSrc) + '">' + esc(modeText + (tradeMode ? '' : '·视图')) + '</span>';
-
-  let exBadge;
-  if (!ex.present) {
-    exBadge = '<span class="ex-badge ex-stopped" title="执行器状态文件缺失（auto_buy 未运行）">执行器 未运行</span>';
-  } else {
-    const stale = ex.status === 'RUNNING' && ex.heartbeat_age_sec != null && ex.heartbeat_age_sec > EXEC_STALE_SEC;
-    const exCls = (stale || ex.status === 'ERROR') ? 'ex-error' : (ex.status === 'RUNNING' ? 'ex-running' : 'ex-stopped');
-    const exLabel = stale ? '心跳超时' : cnOf(M_EXEC, ex.status);
-    // 2026-11-07：作战表卡已删（预警页顶替），徽标不再跳转
-    exBadge = '<span class="ex-badge ' + exCls + '" title="执行器状态（auto_buy）">执行器 '
-      + esc(exLabel) + '</span>';
-  }
+  const modeBadge = '<span class="mode-badge mode-badge-paper" title="本地模拟盘账本（paper）">模拟盘账本</span>';
 
   let wdBadge;
   if (wd.present) {
@@ -347,18 +295,7 @@ function engineHtml(dash, status, viewMode) {
     wdBadge = '<span class="ex-badge ex-stopped" title="watchdog 状态文件缺失（看门狗未运行）">看门狗 状态文件缺失</span>';
   }
 
-  const killBadge = killActive
-    ? '<span class="badge danger">⛔ 已急停：' + esc(ks.reason || '') + '</span>' : '';
-  // 2026-11-07：签收链已整体删除（主人拍板：只有模拟盘，签收是空壳）——这里不再展示签收态
-  const kv = '<div class="db-kv">'
-    + '<b>心跳</b> ' + esc(hb.last_seen || '—')
-    + ' · 运行 ' + esc(hb.uptime_seconds == null ? 0 : hb.uptime_seconds) + ' 秒'
-    + (hb.version ? ' · ' + esc(hb.version) : '')
-    + '</div>';
-
-  return '<span class="badge ' + stCls + '">' + esc(cnOf(M_STATE, st)) + '</span>'
-    + '<span class="badge">' + esc(cnOf(M_MODE, e.mode || '')) + '</span>'
-    + modeBadge + exBadge + wdBadge + killBadge + kv;
+  return modeBadge + wdBadge;
 }
 
 function metaHtml(dash) {
@@ -407,27 +344,15 @@ export default {
         api: api,
         alive: true,
         loading: false,
-        autoMode: false,        // 用户没存过偏好 → 首帧跟随 /api/status 的 trade_mode
-        mode: DEFAULT_LEDGER_MODE,
         ledger: null,
         dash: null,
         gates: null,
-        status: null,
         html: Object.create(null),   // setHtml 缓存：key -> 上次写入的 HTML（防闪）
         text: Object.create(null),   // setText 缓存
         toastTimer: null,
         el: {},
       };
       this._db = S;
-
-      // ---- 账本视图记忆（旧版键名 panel_ledger_mode）
-      let stored = null;
-      try {
-        const raw = localStorage.getItem(LS_LEDGER_MODE);
-        stored = (raw === 'paper' || raw === 'live') ? raw : null;
-      } catch (e) { stored = null; }
-      S.mode = stored || DEFAULT_LEDGER_MODE;
-      S.autoMode = !stored;
 
       const div = (cls, text) => {
         const el = document.createElement('div');
@@ -442,7 +367,7 @@ export default {
         return el;
       };
 
-      // ---- 骨架（只建一次；之后只换内容，不重建 DOM → 不闪、不丢按钮焦点）
+      // ---- 骨架（只建一次；之后只换内容，不重建 DOM → 不闪）
       const wrap = div('db-root');
 
       const gates = div('gates-strip');
@@ -451,20 +376,8 @@ export default {
       const top = div('dash-top');
       const engine = div('dash-badges');
       const modeBox = div('db-mode');
-      const sw = div('fund-switch');
-      const bLive = document.createElement('button');
-      bLive.type = 'button';
-      bLive.className = 'fund-switch-btn';
-      bLive.setAttribute('data-m', 'live');
-      bLive.textContent = '实盘';
-      const bPaper = document.createElement('button');
-      bPaper.type = 'button';
-      bPaper.className = 'fund-switch-btn';
-      bPaper.setAttribute('data-m', 'paper');
-      bPaper.textContent = '纸面';
       const asof = span('lg-asof', '—');
-      sw.append(bLive, bPaper);
-      modeBox.append(sw, asof);
+      modeBox.append(asof);
       top.append(engine, modeBox);
 
       const meta = div('dash-meta');
@@ -512,16 +425,15 @@ export default {
       const toast = div('db-toast', '');
       toast.hidden = true;
 
-      const src = div('db-src', '数据源：/api/ledger（账本，paper|live）· /api/dashboard.json（引擎/执行器/看门狗）'
-        + ' · /api/gates（三道门）· /api/status（trade_mode / 急停）。'
-        + '撤单属批次 2，本卡只读；点个股走 K 线跳转（data-open-kline，批次 1c 接）。');
+      const src = div('db-src', '数据源：/api/ledger?mode=paper（模拟盘账本）· /api/gates（三道门风控）'
+        + ' · /api/dashboard.json（看门狗状态）。点击个股可打开 K 线与模拟委托面板。');
 
       wrap.append(gates, top, meta, status, grid, toast, src);
       root.append(wrap);
 
       S.el = { wrap: wrap, gates: gates, engine: engine, meta: meta, status: status, kpis: kpis,
         pos: pos, trades: trades, active: active, hist: hist, actN: actN, histN: histN,
-        asof: asof, bLive: bLive, bPaper: bPaper, toast: toast };
+        asof: asof, toast: toast };
 
       // ---- 防闪写入：内容没变就不碰 DOM（旧版 _setHtml 的同一策略）
       const setHtml = (el, html, key) => {
@@ -552,15 +464,7 @@ export default {
         if (S.el.status) S.el.status.className = 'db-status' + (isErr ? ' is-err' : '');
       };
 
-      const clearCaches = () => {
-        // 切视图清缓存：避免先闪一帧旧账本数据（旧版 ledgerSwitch 同做法）
-        S.html = Object.create(null);
-        S.text = Object.create(null);
-      };
-
       const renderMode = () => {
-        if (S.el.bLive) S.el.bLive.className = 'fund-switch-btn' + (S.mode === 'live' ? ' on' : '');
-        if (S.el.bPaper) S.el.bPaper.className = 'fund-switch-btn' + (S.mode === 'paper' ? ' on' : '');
         const lg = S.ledger;
         const asofText = (lg && !lg.__error && lg.ok !== false && lg.asof)
           ? ('更新于 ' + lg.asof) : '—';
@@ -569,7 +473,7 @@ export default {
 
       const render = () => {
         setHtml(S.el.gates, gatesHtml(S.gates), 'gates');
-        setHtml(S.el.engine, engineHtml(S.dash, S.status, S.mode), 'engine');
+        setHtml(S.el.engine, engineHtml(S.dash), 'engine');
         setHtml(S.el.meta, metaHtml(S.dash), 'meta');
         setHtml(S.el.kpis, kpisHtml(S.ledger), 'kpis');
         setHtml(S.el.pos, posHtml(S.ledger), 'pos');
@@ -584,39 +488,24 @@ export default {
         renderMode();
       };
 
-      // ---- 取数（一次拉四份；单份失败只降级那一块，不拖垮整卡）
+      // ---- 取数（一次拉三份；单份失败只降级那一块，不拖垮整卡）
       const load = async () => {
         if (!S.alive || S.loading) return;
         S.loading = true;
-        const modeAtStart = S.mode;
         try {
-          const [lg, dash, gatesData, statusData] = await Promise.all([
-            api.get('/api/ledger?mode=' + modeAtStart).catch((e) => ({ __error: errText(e) })),
+          const [lg, dash, gatesData] = await Promise.all([
+            api.get('/api/ledger?mode=paper').catch((e) => ({ __error: errText(e) })),
             api.get('/api/dashboard.json').catch(() => null),
             api.get('/api/gates').catch(() => null),
-            api.get('/api/status').catch(() => null),
           ]);
           if (!S.alive) return;
-          // 请求在途时用户切了视图 → 这批数据是旧视图的，丢掉
-          if (modeAtStart !== S.mode) return;
           S.ledger = lg;
           if (dash) S.dash = dash;
           if (gatesData) S.gates = gatesData;
-          if (statusData) S.status = statusData;
-          // 首帧跟随交易模式（用户没存过偏好时）
-          if (S.autoMode && statusData && (statusData.trade_mode === 'live' || statusData.trade_mode === 'paper')
-            && statusData.trade_mode !== S.mode) {
-            S.autoMode = false;
-            S.mode = statusData.trade_mode;
-            clearCaches();
-            S.loading = false;
-            await load();
-            return;
-          }
           render();
           if (lg && lg.__error) setStatus('账本加载失败：' + lg.__error, true);
           else if (lg && lg.ok === false) setStatus('账本不可用：' + (lg.error || 'ok=false'), true);
-          else setStatus((S.mode === 'paper' ? '纸面账本' : '实盘账本') + ' · asof ' + ((lg && lg.asof) || '—')
+          else setStatus('模拟盘账本 · asof ' + ((lg && lg.asof) || '—')
             + ' · 每 ' + Math.round(REFRESH_MS / 1000) + 's 刷新', false);
         } finally {
           S.loading = false;
@@ -624,30 +513,34 @@ export default {
       };
       S.load = load;
 
-      // ---- 事件：实盘 / 纸面切换（旧版 ledgerSwitch）
-      const switchMode = (m) => {
-        const next = m === 'live' ? 'live' : 'paper';
-        if (next === S.mode) return;
-        S.mode = next;
-        S.autoMode = false;
-        try { localStorage.setItem(LS_LEDGER_MODE, next); } catch (e) { /* 隐私模式写不进去：忽略 */ }
-        clearCaches();
-        S.ledger = null;
-        render();
-        load();
-      };
-      if (S.el.bLive) S.el.bLive.addEventListener('click', () => switchMode('live'));
-      if (S.el.bPaper) S.el.bPaper.addEventListener('click', () => switchMode('paper'));
-
-      // ---- 事件：撤单按钮（本批只读）
-      wrap.addEventListener('click', (ev) => {
+      // ---- 事件：撤单按钮（直接调模拟盘 paper 撤单接口，成功即重拉账本）
+      wrap.addEventListener('click', async (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
         const btn = t.closest('[data-cancel],[data-ccancel]');
         if (btn) {
-          const oid = btn.getAttribute('data-cancel');
-          const cid = btn.getAttribute('data-ccancel');
-          showToast('撤单属批次 2 接：' + (oid ? ('委托 ' + oid) : ('条件单 ' + cid)) + '（本卡只读）');
+          if (btn.disabled) return;
+          const isCond = btn.hasAttribute('data-ccancel');
+          const id = btn.getAttribute(isCond ? 'data-ccancel' : 'data-cancel') || '';
+          if (!id) return;
+          btn.disabled = true;
+          btn.textContent = '…';
+          try {
+            if (isCond) {
+              await api.post('/api/condition/cancel', { cond_id: id });
+            } else {
+              await api.post('/api/order/cancel', { order_id: id });
+            }
+            if (!S.alive) return;
+            showToast(isCond ? '条件单已撤' : '委托已撤');
+            await load();
+          } catch (e) {
+            if (S.alive) {
+              showToast('撤单失败：' + errText(e));
+              btn.disabled = false;
+              btn.textContent = '撤';
+            }
+          }
           return;
         }
         const jump = t.closest('[data-open-card]');

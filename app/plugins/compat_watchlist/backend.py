@@ -248,6 +248,30 @@ def _cache_put(key: str, value: Any) -> None:
             _CACHE.clear()
 
 
+def _is_cached(key: str, ttl: float = DB_TTL_S, persist: bool = True) -> bool:
+    """检查内存（及可选磁盘）是否已有未过期条目，命中磁盘时顺便回填内存。"""
+    ok, _ = _cache_get(key, ttl)
+    if ok:
+        return True
+    if persist:
+        hit = _DISK["items"].get(key, _MISS)
+        if hit is not _MISS:
+            _cache_put(key, hit)
+            return True
+    return False
+
+
+def _store_cached(key: str, value: Any, persist: bool = True) -> None:
+    _cache_put(key, value)
+    if persist:
+        _disk_put(key, value)
+
+
+def _chunks(seq: List[str], size: int = 400) -> Iterable[List[str]]:
+    for i in range(0, len(seq), size):
+        yield seq[i:i + size]
+
+
 def _cached(key: str, build: Callable[[], Any], ttl: float = CACHE_TTL_S,
             persist: bool = False) -> Any:
     """短 TTL 缓存（同 key 并发重复计算无害，故不在锁内跑查询）。
@@ -788,6 +812,24 @@ def _stock_flow(ctx: Any, code6: str) -> Optional[float]:
     return _cached("flow:" + code6, build, DB_TTL_S, persist=True)
 
 
+def _parse_badges(row: Any) -> List[Dict[str, Any]]:
+    """从 (daily_sigs, weekly_sigs) 单行提取买点徽标列表（单条/批量共用）。"""
+    if not row:
+        return []
+    sigs: List[str] = []
+    for cell in (row[0], row[1]):
+        if cell:
+            sigs += [s for s in str(cell).split(",") if s]
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for s in sigs:
+        meta = _WATCH_SIG_META.get(s)
+        if meta and s not in seen:
+            seen.add(s)
+            out.append({"label": meta[0], "cls": meta[1], "desc": meta[2]})
+    return out
+
+
 def _stock_badges(ctx: Any, ts_code: str, code6: str) -> List[Dict[str, Any]]:
     """买点徽标（日+周）：`buy_signal.db::stock_signal`；先按 ts_code 查，再回退 6 位码。"""
     def build() -> List[Dict[str, Any]]:
@@ -813,20 +855,280 @@ def _stock_badges(ctx: Any, ts_code: str, code6: str) -> List[Dict[str, Any]]:
                         rows = []
             except Exception:  # noqa: BLE001
                 return []
-        sigs: List[str] = []
-        if rows:
-            for cell in (rows[0][0], rows[0][1]):
-                if cell:
-                    sigs += [s for s in str(cell).split(",") if s]
-        out: List[Dict[str, Any]] = []
-        seen: set[str] = set()
-        for s in sigs:
-            meta = _WATCH_SIG_META.get(s)
-            if meta and s not in seen:
-                seen.add(s)
-                out.append({"label": meta[0], "cls": meta[1], "desc": meta[2]})
-        return out
+        return _parse_badges(rows[0] if rows else None)
     return _cached("badges:" + ts_code, build, DB_TTL_S, persist=True)
+
+
+def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
+                       sectors: List[Dict[str, Any]]) -> None:
+    """冷启动批量预热日更库富化项：每个源库仅开 1 次连接，按 IN 批量查并写入同款分层缓存。
+
+    任何分支缺表/异常/窗口不足时直接跳过对应项，保留原有逐只函数作精确兜底，确保口径零偏差。
+    """
+    stock_pairs = [(it["code"], it["code"].split(".")[0]) for it in stocks if it.get("code")]
+    stock_c6 = sorted({c6 for _, c6 in stock_pairs})
+
+    # 1) ths_board.db: sec_of:<code6>
+    need_sec = [c6 for c6 in stock_c6 if not _is_cached("sec_of:" + c6)]
+    if need_sec:
+        with _db(ctx, "ths_board.db") as conn:
+            if conn is not None:
+                try:
+                    sec_map: Dict[str, Dict[str, Any]] = {c6: {"l2": None, "l3": None} for c6 in need_sec}
+                    for ch in _chunks(need_sec):
+                        ph = ",".join("?" for _ in ch)
+                        rows = _rows(
+                            conn,
+                            "SELECT mb.stock,b.code,b.name,b.sw_level FROM board_member mb "
+                            f"JOIN board b ON b.code=mb.board_code WHERE mb.stock IN ({ph})",
+                            tuple(ch),
+                        )
+                        for st, bcode, bname, lv in rows:
+                            entry = sec_map.get(st)
+                            if entry is None:
+                                continue
+                            try:
+                                lvi = int(lv)
+                            except (TypeError, ValueError):
+                                continue
+                            if lvi == 2 and entry["l2"] is None:
+                                entry["l2"] = {"code": bcode, "name": bname}
+                            elif lvi == 3 and entry["l3"] is None:
+                                entry["l3"] = {"code": bcode, "name": bname}
+                    for c6, val in sec_map.items():
+                        _store_cached("sec_of:" + c6, val, persist=True)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    # 2) buy_signal.db: badges:<ts_code>
+    need_badges = [(ts, c6) for ts, c6 in dict(stock_pairs).items()
+                   if not _is_cached("badges:" + ts)]
+    if need_badges:
+        with _db(ctx, "buy_signal.db") as conn:
+            if conn is not None:
+                try:
+                    keys = sorted({ts for ts, _ in need_badges} | {c6 for _, c6 in need_badges})
+                    stk_rows: Dict[str, tuple] = {}
+                    for ch in _chunks(keys):
+                        ph = ",".join("?" for _ in ch)
+                        for k, ds_s, ws_s in _rows(
+                            conn, f"SELECT stock,daily_sigs,weekly_sigs FROM stock_signal WHERE stock IN ({ph})",
+                            tuple(ch),
+                        ):
+                            stk_rows.setdefault(str(k), (ds_s, ws_s))
+                    miss_etf = sorted({k for ts, c6 in need_badges
+                                       if ts not in stk_rows and c6 not in stk_rows
+                                       for k in (ts, c6)})
+                    etf_rows: Dict[str, tuple] = {}
+                    if miss_etf:
+                        try:
+                            for ch in _chunks(miss_etf):
+                                ph = ",".join("?" for _ in ch)
+                                for k, ds_s in _rows(
+                                    conn, f"SELECT etf,daily_sigs FROM etf_signal WHERE etf IN ({ph})",
+                                    tuple(ch),
+                                ):
+                                    etf_rows.setdefault(str(k), (ds_s, None))
+                        except Exception:  # noqa: BLE001
+                            etf_rows = {}
+                    for ts, c6 in need_badges:
+                        row = stk_rows.get(ts) or stk_rows.get(c6) or etf_rows.get(ts) or etf_rows.get(c6)
+                        _store_cached("badges:" + ts, _parse_badges(row), persist=True)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    # 3) amv_board.db: 板块 meta/quote/regime + 个股 regime/flow/div
+    sec_codes_direct = sorted({it["code"] for it in sectors if it.get("code")})
+    sec_levels: set[Tuple[str, str]] = set()
+    for c6 in stock_c6:
+        sec_info = _sector_of(ctx, c6)
+        if sec_info.get("l2"):
+            sec_levels.add(("L2", sec_info["l2"]["code"]))
+        if sec_info.get("l3"):
+            sec_levels.add(("L3", sec_info["l3"]["code"]))
+
+    need_meta = [c for c in sec_codes_direct if not _is_cached("sec_meta:" + c)]
+    need_sq = [c for c in sec_codes_direct if not _is_cached("sec_quote:" + c)]
+    need_reg = [c6 for c6 in stock_c6 if not _is_cached("regime:" + c6)]
+    need_flow = [c6 for c6 in stock_c6 if not _is_cached("flow:" + c6)]
+    need_div = [c6 for c6 in stock_c6 if not _is_cached("div:%s:%d" % (c6, 5))]
+    has_pending_sreg = any(not _is_cached("sec_regime:%s:%s" % (lv, c)) for lv, c in sec_levels)
+    if not (need_meta or need_sq or sec_codes_direct or has_pending_sreg or need_reg or need_flow or need_div):
+        return
+
+    with _db(ctx, "amv_board.db") as conn:
+        if conn is None:
+            return
+        meta_by: Dict[str, Optional[Dict[str, Any]]] = {}
+        if need_meta:
+            try:
+                for ch in _chunks(need_meta):
+                    ph = ",".join("?" for _ in ch)
+                    for code, lv, nm in _rows(
+                        conn, f"SELECT code,level,name FROM sector_meta WHERE code IN ({ph})", tuple(ch)
+                    ):
+                        meta_by[code] = {"level": lv, "name": nm}
+                for code in need_meta:
+                    _store_cached("sec_meta:" + code, meta_by.get(code), persist=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        for c in sec_codes_direct:
+            m = _sector_meta(ctx, c)
+            if m and m.get("level"):
+                sec_levels.add((str(m["level"]), c))
+
+        if need_sq:
+            try:
+                sq_map: Dict[str, Dict[str, Any]] = {}
+                for ch in _chunks(need_sq):
+                    ph = ",".join("?" for _ in ch)
+                    for bcode, dt, pct in _rows(
+                        conn,
+                        f"SELECT board_code,date,pct FROM board_flow WHERE board_code IN ({ph}) "
+                        "AND pct IS NOT NULL ORDER BY date DESC",
+                        tuple(ch),
+                    ):
+                        if bcode not in sq_map:
+                            sq_map[bcode] = {"date": dt, "pct": pct}
+                for c in need_sq:
+                    _store_cached("sec_quote:" + c, sq_map.get(c), persist=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        need_sreg = [(lv, c) for lv, c in sorted(sec_levels)
+                     if not _is_cached("sec_regime:%s:%s" % (lv, c))]
+        lib = _amv_lib(ctx) if (need_sreg or need_reg) else None
+        if need_sreg and lib is not None:
+            try:
+                s_codes = sorted({c for _, c in need_sreg})
+                sd_grp: Dict[Tuple[str, str], Tuple[List[str], List[Optional[float]]]] = {}
+                for ch in _chunks(s_codes):
+                    ph = ",".join("?" for _ in ch)
+                    for lv, code, dt, amv in _rows(
+                        conn,
+                        f"SELECT level,code,date,amv FROM sector_daily WHERE code IN ({ph}) ORDER BY date",
+                        tuple(ch),
+                    ):
+                        pair = sd_grp.setdefault((str(lv), str(code)), ([], []))
+                        pair[0].append(dt)
+                        pair[1].append(float(amv) if amv is not None else None)
+                for lv, code in need_sreg:
+                    dates, vals = sd_grp.get((lv, code), ([], []))
+                    st = None
+                    if vals:
+                        try:
+                            series = lib.compute_regime(dates, vals)["state"]
+                            st = series[-1] if series else None
+                        except Exception:  # noqa: BLE001
+                            st = None
+                    _store_cached("sec_regime:%s:%s" % (lv, code), st, persist=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if need_reg and lib is not None:
+            try:
+                reg_grp: Dict[str, List[Optional[float]]] = {}
+                for ch in _chunks(need_reg):
+                    ph = ",".join("?" for _ in ch)
+                    for st_code, amv in _rows(
+                        conn,
+                        f"SELECT stock,amv FROM stock_amv WHERE stock IN ({ph}) ORDER BY date",
+                        tuple(ch),
+                    ):
+                        reg_grp.setdefault(st_code, []).append(float(amv) if amv is not None else None)
+                for c6 in need_reg:
+                    vals = reg_grp.get(c6)
+                    st = None
+                    if vals:
+                        try:
+                            series = lib.stock_state_series(vals)
+                            st = series[-1] if series else None
+                        except Exception:  # noqa: BLE001
+                            st = None
+                    _store_cached("regime:" + c6, st, persist=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 近 30 个交易日截断点（若 daily_total 存在）：把 stock_state / stock_flow 从全表扫缩到近月索引范围
+        cutoff_30: Optional[str] = None
+        try:
+            dt_rows = _rows(conn, "SELECT date FROM daily_total ORDER BY date DESC LIMIT 30")
+            if dt_rows:
+                cutoff_30 = str(dt_rows[-1][0])
+        except Exception:  # noqa: BLE001
+            cutoff_30 = None
+
+        if need_flow:
+            try:
+                flow_map: Dict[str, Optional[float]] = {}
+                for ch in _chunks(need_flow):
+                    ph = ",".join("?" for _ in ch)
+                    sql = f"SELECT stock_code,main_flow FROM stock_flow WHERE stock_code IN ({ph})"
+                    params: tuple = tuple(ch)
+                    if cutoff_30:
+                        sql += " AND date>=?"
+                        params = (*ch, cutoff_30)
+                    sql += " ORDER BY date DESC"
+                    for sc, mf in _rows(conn, sql, params):
+                        if sc not in flow_map:
+                            if mf is None:
+                                flow_map[sc] = None
+                            else:
+                                try:
+                                    flow_map[sc] = round(float(mf) / 1e4, 2)
+                                except (TypeError, ValueError):
+                                    flow_map[sc] = None
+                for sc, val in flow_map.items():
+                    _store_cached("flow:" + sc, val, persist=True)
+                # 停牌超过 30 个交易日未出现在近月窗口的票，或无 cutoff 时已扫全表但确无记录的票
+                if not cutoff_30:
+                    for c6 in need_flow:
+                        if c6 not in flow_map:
+                            _store_cached("flow:" + c6, None, persist=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if need_div:
+            try:
+                amv_d: Dict[str, Dict[str, float]] = {}
+                alive_d: Dict[str, Dict[str, float]] = {}
+                for ch in _chunks(need_div):
+                    ph = ",".join("?" for _ in ch)
+                    sql_a = f"SELECT stock,date,amv FROM stock_amv WHERE stock IN ({ph})"
+                    sql_s = f"SELECT stock,date,alive FROM stock_state WHERE stock IN ({ph})"
+                    params = (*ch, cutoff_30) if cutoff_30 else tuple(ch)
+                    if cutoff_30:
+                        sql_a += " AND date>=?"
+                        sql_s += " AND date>=?"
+                    for sc, dt, val in _rows(conn, sql_a + " ORDER BY date DESC", params):
+                        if val:
+                            bucket = amv_d.setdefault(sc, {})
+                            if len(bucket) < 6:
+                                bucket[dt] = float(val)
+                    for sc, dt, val in _rows(conn, sql_s + " ORDER BY date DESC", params):
+                        if val:
+                            bucket = alive_d.setdefault(sc, {})
+                            if len(bucket) < 6:
+                                bucket[dt] = float(val)
+                for c6 in need_div:
+                    amv_map = amv_d.get(c6, {})
+                    alive_map = alive_d.get(c6, {})
+                    # 仅当在窗口内确有 >=6 日数据时直接落缓存；否则留给 _stock_div 全史查询兜底
+                    if cutoff_30 and (len(amv_map) < 6 or len(alive_map) < 6):
+                        continue
+                    ds = sorted(set(amv_map) & set(alive_map))
+                    val_out: Optional[float] = None
+                    if len(ds) >= 6:
+                        d0, d1 = ds[0], ds[-1]
+                        m0, m1 = amv_map[d0], amv_map[d1]
+                        a0, a1 = alive_map[d0], alive_map[d1]
+                        if m0 and m1 and a0 and a1:
+                            with contextlib.suppress(ZeroDivisionError):
+                                val_out = round((m1 / m0 - 1) * 100 - ((m1 / a1) / (m0 / a0) - 1) * 100, 2)
+                    _store_cached("div:%s:%d" % (c6, 5), val_out, persist=True)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 # ---------------------------------------------------------------- 行情（EOD / 实时档）
@@ -1016,6 +1318,7 @@ def _build_watchlist(ctx: Any, mode: str = "") -> Dict[str, Any]:
 
     stocks = [it for it in items if it.get("kind") == "stock"]
     sectors = [it for it in items if it.get("kind") == "sector"]
+    _warm_enrich_batch(ctx, stocks, sectors)
     codes = [it["code"] for it in stocks]
     quotes = _eod_quotes_for(ctx, codes) if codes else {}
 

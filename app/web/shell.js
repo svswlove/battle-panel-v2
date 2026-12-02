@@ -15,14 +15,33 @@
 // 读取顺序：旧界面的键优先（那是用户真实在用的入口），写入两套都写，保证红绿两边一致。
 const LS_THEMES = ['panel_theme', 'shell_theme'];
 const LS_FSS = ['panel_fs', 'shell_fs'];
+const LS_FXS = ['panel_fx', 'shell_fx'];
 const LS_RECENT = 'shell_recent_v1';
-const DEFAULT_THEME = 'nightsail';
+const DEFAULT_THEME = 'dark';
+const THEME_ALIASES = {
+  dark: 'dark',
+  nightsail: 'dark',
+  acrylic: 'dark',
+  frostnight: 'dark',
+  light: 'light',
+  moonwhite: 'light',
+  frostglass: 'light',
+  comic: 'light',
+  eyecare: 'eyecare',
+  warmpaper: 'eyecare',
+};
+function normalizeTheme(raw) {
+  const k = String(raw || '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(THEME_ALIASES, k) ? THEME_ALIASES[k] : DEFAULT_THEME;
+}
+
 const DEFAULT_FS = 'md';
+const DEFAULT_FX = 'mid';
 const SEARCH_LIMIT = 12;
 const RECENT_MAX = 8;
 
-const STATUS_CLASS = { RUNNING: 's-running', FROZEN: 's-frozen', READ_ONLY: 's-readonly', DOWN: 's-down' };
-const STATUS_LABEL = { RUNNING: '运行中', FROZEN: '已急停', READ_ONLY: '只读', DOWN: '服务未启动' };
+const STATUS_CLASS = { RUNNING: 's-running', DOWN: 's-down' };
+const STATUS_LABEL = { RUNNING: '运行中', DOWN: '服务未连接' };
 
 // rail 图标：旧壳 9 个 Tab 的 SVG 原样复用（不追求与旧壳逐字一致，但同类卡片尽量同形）；
 // 映射不到的卡片按标题首字渲染（见 railIcon）。
@@ -47,6 +66,13 @@ const NAV = [
     icon: '<path d="M12 3.5a5.5 5.5 0 0 0-5.5 5.5c0 4-1.5 5.5-1.5 5.5h14s-1.5-1.5-1.5-5.5A5.5 5.5 0 0 0 12 3.5z"/><path d="M9.6 18.4a2.6 2.6 0 0 0 4.8 0"/>' },
   { key: 'intraday::intraday.main',         label: '盘中',
     icon: '<path d="M3 12h3.5l2.5-7 4 14 2.5-7H21"/>' },
+  // 2026-11-21 撤下（夏天定）：消息面不做盘中用——盘中全是噪音，只适合事后复盘现拉。
+  // 卡片与插件保留，仍可由 `?card=news::news.main` 打开排障或事后查。
+  // 同批撤掉面板内定时采集（news_scheduler 不再启动）。
+  // 2026-11-21 新增：「事件」= 台账的**纵向**时间轴（一件事走到第几步，跨度以月计），
+  // 与消息页的**日频**流是两层东西。数据只读 `夏天-activity/事件台账/`（人录，不自动抽取）。
+  { key: 'event::event.main',               label: '事件',
+    icon: '<path d="M7 3.5v17"/><circle cx="7" cy="7" r="2.2"/><circle cx="7" cy="14.5" r="2.2"/><path d="M11.5 7h8"/><path d="M11.5 14.5h5.5"/>' },
   { key: 'sector::sector.board',            label: '板块',
     icon: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.2"/>' },
   { key: 'concept::concept.main',           label: '概念',
@@ -79,6 +105,10 @@ const NAV = [
   // 图标取「准星」——仪表盘本体叫「低估成长股雷达」，与旧版图标表无关，故新画一个。
   { key: 'valuation::valuation.main',       label: '估值',
     icon: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v3.2M12 17.3v3.2M3.5 12h3.2M17.3 12h3.2"/>' },
+  // 2026-11-23 新增：大霄观测 = 四块只读观测（底部看板/入场点/好股票/评分卡）；产物 tools/jzz_build.py，页面只读 latest.json，不进决策链。
+  // 拆卸 = 删插件目录 + 删生成脚本 + 删产物 + 撤这一行，core 零改动。
+  { key: 'daxiao::daxiao.main',             label: '大霄',
+    icon: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 16l3.5-4 3 2.5L17 8"/>' },
   { key: 'ops::ops.main',                   label: '后台',
     icon: '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
 ];
@@ -89,8 +119,10 @@ const state = {
                         // 但卡间跳转（dashboard 徽标 → 作战表）仍要能查到别的卡，故留这一份
   modules: new Map(),   // pluginId -> module namespace
   active: null,         // 当前挂载的卡片实例
-  theme: lsGetAny(LS_THEMES, DEFAULT_THEME),
+  selectSeq: 0,         // 切页并发序号：快切时丢弃过期异步加载
+  theme: normalizeTheme(lsGetAny(LS_THEMES, DEFAULT_THEME)),
   fs: lsGetAny(LS_FSS, DEFAULT_FS),
+  fx: lsGetAny(LS_FXS, DEFAULT_FX),
   engineCode: null,
   statusTimer: null,
   note: null,           // 标注模块（/static/v2_note.js，见 bindNote）；就绪前为 null
@@ -99,6 +131,7 @@ const state = {
 
 const el = {
   railTabs: document.getElementById('rail-tabs'),
+  railInk: null,
   railSearch: document.getElementById('rail-search'),
   railNote: document.getElementById('rail-note'),   // 2026-10-28 起已移除（标注入口改悬浮按钮）
   railNotes: document.getElementById('rail-notes'),
@@ -106,21 +139,27 @@ const el = {
   drawer: document.getElementById('drawer'),
   scrim: document.getElementById('scrim'),
   drawerClose: document.getElementById('drawer-close'),
-  themeSel: document.getElementById('theme-sel'),
+  themeSeg: document.getElementById('theme-seg'),
   fsSeg: document.getElementById('fs-seg'),
+  fxSeg: document.getElementById('fx-seg'),
   stat: document.getElementById('stat'),
   statLab: document.getElementById('stat-lab'),
   statData: document.getElementById('stat-data'),
   statTs: document.getElementById('stat-ts'),
   statHint: document.getElementById('stat-hint'),
-  btnKill: document.getElementById('btn-kill'),
   btnRestart: document.getElementById('btn-restart'),
   btnReload: document.getElementById('btn-reload'),
-  actMsg: document.getElementById('act-msg'),
   svcMsg: document.getElementById('svc-msg'),
   stage: document.getElementById('stage'),
+  stageShield: document.getElementById('stage-shield'),
+  shTitle: document.getElementById('sh-title'),
+  shSub: document.getElementById('sh-sub'),
+  reqPill: document.getElementById('req-pill'),
+  reqPillText: document.getElementById('req-pill-text'),
   empty: document.getElementById('empty'),
   banner: document.getElementById('banner'),
+  caliberBanner: null,   // 口径提示条：按需由 JS 建，见 loadCaliber（与故障 banner 分开两条）
+  caliberText: null,
   title: document.getElementById('main-title'),
   sub: document.getElementById('main-sub'),
   version: document.getElementById('core-version'),
@@ -165,6 +204,81 @@ function showBanner(text) {
   el.banner.textContent = text;
 }
 
+// ---------------------------------------------------------------- 口径提示条（2026-11-20）
+//
+// 六格 / 板块资金维度的阈值是按 **AMV 活跃市值份额** 校准的，而 AMV 算法不公开：
+// 换到独立部署，别人只能拿成交额份额之类替代口径，页面长得一模一样、数字含义却不同。
+// 所以由后端 `/api/p/amv/caliber.json` 判一次，不是完整口径就在顶部说明，别让人自己猜。
+//
+// 为什么不复用 #banner：那条是壳的**故障横幅**（boot 会清空它、插件加载失败会整段覆盖），
+// 口径状态是**常驻说明**，两者共用一个节点会互相踩——故另起一条 `#banner-caliber`，
+// 排在故障 banner 之后；故障 banner 的既有用途一个字没动。
+// 元素由 JS 建（不改 shell.html）：能少动一份 markup 就少动。
+const CALIBER_DISMISS_KEY = 'shell_caliber_dismissed';
+
+function caliberBanner() {
+  if (el.caliberBanner) return el.caliberBanner;
+  const box = document.createElement('div');
+  box.className = 'banner caliber-banner';
+  box.id = 'banner-caliber';
+  box.hidden = true;
+  const text = document.createElement('span');
+  text.className = 'caliber-banner-text';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'caliber-banner-close';
+  close.title = '关闭这条提示（本次会话内不再出现）';
+  close.setAttribute('aria-label', '关闭口径提示');
+  close.textContent = '✕';
+  close.addEventListener('click', function () {
+    box.hidden = true;
+    try { sessionStorage.setItem(CALIBER_DISMISS_KEY, text.textContent); } catch (err) { /* 隐私模式：忽略 */ }
+  });
+  box.append(text, close);
+  // 顺序：主标题 → 故障 banner → 口径提示 → 卡片区。
+  if (el.banner && el.banner.parentNode) el.banner.parentNode.insertBefore(box, el.banner.nextSibling);
+  else if (el.stage && el.stage.parentNode) el.stage.parentNode.insertBefore(box, el.stage);
+  el.caliberBanner = box;
+  el.caliberText = text;
+  return box;
+}
+
+function showCaliberNotice(message) {
+  const box = caliberBanner();
+  if (!message) { box.hidden = true; return; }
+  let dismissed = null;
+  try { dismissed = sessionStorage.getItem(CALIBER_DISMISS_KEY); } catch (err) { dismissed = null; }
+  // 同一句话被关过就不再重复弹（会话内）；口径变了 → 文案变 → 重新出现。
+  el.caliberText.textContent = message;
+  box.hidden = (dismissed === message);
+}
+
+// 口径状态启动时拉一次：只有盘后重建引擎才会变，页面开着时刷新一次就够。
+async function loadCaliber() {
+  let data = null;
+  try {
+    const res = await fetch('/api/p/amv/caliber.json', { headers: { Accept: 'application/json' } });
+    // amv 插件未加载（禁用/报错）：404 不算故障，不弹「不可读」吓人，也不假装知道口径。
+    // 库缺失这类真读不到的情况，后端会回 200 + ok:false，不会走到这里。
+    if (res.status === 404) {
+      console.warn('[shell] amv 插件未提供 /api/p/amv/caliber.json，跳过口径提示');
+      return null;
+    }
+    const raw = await res.text();
+    data = raw ? JSON.parse(raw) : null;
+    if (!data) throw new Error('/api/p/amv/caliber.json 返回空');
+  } catch (err) {
+    showCaliberNotice('口径状态不可读（' + err.message + '），六格阈值是否可比无法确认。');
+    return null;
+  }
+  if (data.is_amv === true) { showCaliberNotice(''); return data; }
+  // 后端没给 message（老版本）时按同一套模板现拼，两处文案保持一字不差。
+  showCaliberNotice(data.message || ('当前板块份额口径：' + (data.caliber || '未知')
+    + '，不是 AMV 活跃市值。六格与板块资金维度的阈值是按 AMV 校准的，这里只作参考。'
+    + '要用完整口径，需自行实现 AMV 计算（见 docs/DATA_SOURCES.md §3）。'));
+  return data;
+}
+
 let toastTimer = null;
 function toast(text) {
   if (!el.toast) return;
@@ -205,6 +319,183 @@ function clearStage() {
   el.empty.textContent = '';
 }
 
+// ---------------------------------------------------------------- 双层服务器延迟反馈（L2 遮盖层 + 顶栏请求胶囊）
+//
+// 分层策略（严守动效规范）：
+//   Tier 1 舞台遮蔽（stageShield）：用于首屏启动 / 切页挂载；150ms 内完成不闪现，
+//     超过 150ms 显示静态骨架底衬 + 居中转圈，超过 1800ms 升级慢响应提示；
+//     已显现时保证至少 160ms 驻留再淡出，避免 1 帧闪烁。
+//   Tier 2 页内前景请求胶囊（reqTracker）：仅追踪用户主动触发或卡片挂载后的
+//     前景 ctx.api.get/post；refreshEvery 自动轮询期间（bgRefreshDepth > 0）完全静默。
+const SHIELD_DELAY_MS = 150;
+const SHIELD_MIN_SHOW_MS = 160;
+const SHIELD_SLOW_MS = 1800;
+const SHIELD_FADE_MS = 120;
+const REQ_PILL_DELAY_MS = 200;
+
+let bgRefreshDepth = 0;
+
+function fxOff() {
+  if (state.fx === 'off') return true;
+  try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (err) { return false; }
+}
+
+const stageShield = {
+  seq: 0,
+  shownAt: 0,
+  visible: false,
+  delayTimer: null,
+  slowTimer: null,
+  hideTimer: null,
+
+  syncBounds() {
+    if (!el.stageShield) return;
+    el.stageShield.style.top = (el.stage && el.stage.offsetTop > 0 ? el.stage.offsetTop : 0) + 'px';
+  },
+
+  _clearTimers() {
+    if (this.delayTimer) { clearTimeout(this.delayTimer); this.delayTimer = null; }
+    if (this.slowTimer) { clearTimeout(this.slowTimer); this.slowTimer = null; }
+    if (this.hideTimer) { clearTimeout(this.hideTimer); this.hideTimer = null; }
+  },
+
+  _paintNow(title, sub) {
+    if (!el.stageShield) return;
+    this.syncBounds();
+    if (el.shTitle) el.shTitle.textContent = title || '正在加载页面…';
+    if (el.shSub) el.shSub.textContent = sub || '正在等待服务器返回数据';
+    el.stageShield.classList.remove('is-leaving');
+    el.stageShield.hidden = false;
+    el.stageShield.setAttribute('aria-hidden', 'false');
+    this.visible = true;
+    this.shownAt = Date.now();
+  },
+
+  begin(title, sub, immediate) {
+    this._clearTimers();
+    const mySeq = ++this.seq;
+    const delay = immediate ? 0 : SHIELD_DELAY_MS;
+    const startSlow = () => {
+      this.slowTimer = setTimeout(() => {
+        if (this.seq !== mySeq || !this.visible) return;
+        if (el.shSub) el.shSub.textContent = '服务器正在读取或计算数据，请稍候…';
+      }, SHIELD_SLOW_MS);
+    };
+    if (delay <= 0) {
+      this._paintNow(title, sub);
+      startSlow();
+    } else {
+      this.delayTimer = setTimeout(() => {
+        if (this.seq !== mySeq) return;
+        this._paintNow(title, sub);
+        startSlow();
+      }, delay);
+    }
+    return mySeq;
+  },
+
+  end(mySeq) {
+    if (mySeq != null && mySeq !== this.seq) return;
+    this._clearTimers();
+    if (!this.visible || !el.stageShield) {
+      this.visible = false;
+      return;
+    }
+    const elapsed = Date.now() - this.shownAt;
+    const wait = elapsed < SHIELD_MIN_SHOW_MS ? (SHIELD_MIN_SHOW_MS - elapsed) : 0;
+    const seqAtEnd = this.seq;
+    const doFade = () => {
+      if (this.seq !== seqAtEnd || !el.stageShield) return;
+      this.visible = false;
+      if (fxOff()) {
+        el.stageShield.classList.remove('is-leaving');
+        el.stageShield.hidden = true;
+        el.stageShield.setAttribute('aria-hidden', 'true');
+        return;
+      }
+      el.stageShield.classList.add('is-leaving');
+      this.hideTimer = setTimeout(() => {
+        if (this.seq !== seqAtEnd || !el.stageShield) return;
+        el.stageShield.classList.remove('is-leaving');
+        el.stageShield.hidden = true;
+        el.stageShield.setAttribute('aria-hidden', 'true');
+      }, SHIELD_FADE_MS);
+    };
+    if (wait > 0) this.hideTimer = setTimeout(doFade, wait);
+    else doFade();
+  },
+};
+
+const reqTracker = {
+  inflight: 0,
+  shown: false,
+  startedAt: 0,
+  showTimer: null,
+  hideTimer: null,
+  lastKind: 'get',
+  hasError: false,
+
+  enter(kind) {
+    if (bgRefreshDepth > 0) return false;
+    this.lastKind = kind || 'get';
+    if (this.inflight === 0) {
+      this.startedAt = Date.now();
+      this.hasError = false;
+    }
+    this.inflight += 1;
+    if (this.hideTimer) { clearTimeout(this.hideTimer); this.hideTimer = null; }
+    if (!this.shown && !this.showTimer) {
+      this.showTimer = setTimeout(() => {
+        this.showTimer = null;
+        if (this.inflight <= 0 || stageShield.visible || !el.reqPill) return;
+        el.reqPill.classList.remove('is-done', 'is-err');
+        if (el.reqPillText) {
+          el.reqPillText.textContent = this.lastKind === 'post' ? '提交处理中…' : '读取数据中…';
+        }
+        el.reqPill.hidden = false;
+        this.shown = true;
+      }, REQ_PILL_DELAY_MS);
+    }
+    return true;
+  },
+
+  leave(ok) {
+    if (this.inflight > 0) this.inflight -= 1;
+    if (!ok) this.hasError = true;
+    if (this.inflight > 0) return;
+    if (this.showTimer) { clearTimeout(this.showTimer); this.showTimer = null; }
+    if (!this.shown || !el.reqPill) return;
+    const elapsed = Date.now() - this.startedAt;
+    if (this.hasError) {
+      el.reqPill.classList.remove('is-done');
+      el.reqPill.classList.add('is-err');
+      if (el.reqPillText) el.reqPillText.textContent = '请求未完成';
+      this.hideTimer = setTimeout(() => {
+        if (!el.reqPill) return;
+        el.reqPill.hidden = true;
+        el.reqPill.classList.remove('is-done', 'is-err');
+        this.shown = false;
+      }, 900);
+      return;
+    }
+    if (elapsed >= 500 && !fxOff()) {
+      el.reqPill.classList.remove('is-err');
+      el.reqPill.classList.add('is-done');
+      if (el.reqPillText) el.reqPillText.textContent = '✓ 已同步';
+      this.hideTimer = setTimeout(() => {
+        if (!el.reqPill) return;
+        el.reqPill.hidden = true;
+        el.reqPill.classList.remove('is-done', 'is-err');
+        this.shown = false;
+      }, 450);
+    } else {
+      el.reqPill.hidden = true;
+      el.reqPill.classList.remove('is-done', 'is-err');
+      this.shown = false;
+    }
+  },
+};
+
 function makeCtx(plugin, card) {
   const base = '/api/p/' + encodeURIComponent(plugin.id);
   const args = pendingArgs;
@@ -215,18 +506,25 @@ function makeCtx(plugin, card) {
       base: base,
       async get(path, init) {
         const url = path.startsWith('http') || path.startsWith('/api/') ? path : base + path;
-        const res = await fetch(url, Object.assign({ headers: { Accept: 'application/json' } }, init || {}));
-        const text = await res.text();
-        let data = null;
-        try { data = text ? JSON.parse(text) : null; } catch (err) { data = text; }
-        if (!res.ok) {
-          const detail = data && data.detail ? data.detail : text || res.statusText;
-          const e = new Error('GET ' + url + ' -> ' + res.status + ': ' + detail);
-          e.status = res.status;
-          e.payload = data;
-          throw e;
+        const tracked = reqTracker.enter('get');
+        let ok = false;
+        try {
+          const res = await fetch(url, Object.assign({ headers: { Accept: 'application/json' } }, init || {}));
+          const text = await res.text();
+          let data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (err) { data = text; }
+          if (!res.ok) {
+            const detail = data && data.detail ? data.detail : text || res.statusText;
+            const e = new Error('GET ' + url + ' -> ' + res.status + ': ' + detail);
+            e.status = res.status;
+            e.payload = data;
+            throw e;
+          }
+          ok = true;
+          return data;
+        } finally {
+          if (tracked) reqTracker.leave(ok);
         }
-        return data;
       },
       // 批次 1a（docs/task_fe_batch1a.md §契约 1）：补写通道，与 get 同构——
       // 绝对路径（http / /api/ 开头）不拼插件前缀；body 走 JSON；非 2xx 抛错带 detail。
@@ -239,18 +537,25 @@ function makeCtx(plugin, card) {
           headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
           body: JSON.stringify(body == null ? {} : body),
         }, init || {});
-        const res = await fetch(url, opts);
-        const text = await res.text();
-        let data = null;
-        try { data = text ? JSON.parse(text) : null; } catch (err) { data = text; }
-        if (!res.ok) {
-          const detail = data && data.detail ? data.detail : text || res.statusText;
-          const e = new Error('POST ' + url + ' -> ' + res.status + ': ' + detail);
-          e.status = res.status;
-          e.payload = data;
-          throw e;
+        const tracked = reqTracker.enter('post');
+        let ok = false;
+        try {
+          const res = await fetch(url, opts);
+          const text = await res.text();
+          let data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (err) { data = text; }
+          if (!res.ok) {
+            const detail = data && data.detail ? data.detail : text || res.statusText;
+            const e = new Error('POST ' + url + ' -> ' + res.status + ': ' + detail);
+            e.status = res.status;
+            e.payload = data;
+            throw e;
+          }
+          ok = true;
+          return data;
+        } finally {
+          if (tracked) reqTracker.leave(ok);
         }
-        return data;
       },
     },
     log: function () { console.log.apply(console, ['[' + plugin.id + '/' + card.id + ']'].concat(Array.from(arguments))); },
@@ -276,44 +581,42 @@ function readManifest() {
 }
 
 function buildThemeSel() {
-  const sel = el.themeSel;
-  if (!sel) return;
+  const seg = el.themeSeg;
+  if (!seg) return;
   const manifest = readManifest();
-  // 首帧竞态：外部样式表可能还没解析完 → --theme-manifest 读不到。此时**不能**把用户已存的
-  // 主题改写成默认值（否则 shell_theme=warmpaper 的用户会静默丢偏好），只放一个占位项，
-  // 等 window load 再重建（下面 load 监听里会重新调用本函数）。
-  if (!manifest.length) {
-    sel.textContent = '';
-    const opt = document.createElement('option');
-    opt.value = state.theme;
-    opt.textContent = state.theme;
-    sel.append(opt);
-    sel.value = state.theme;
-    sel.onchange = function () {
-      state.theme = sel.value;
+  const themes = manifest.length ? manifest : [
+    { code: 'dark', name: '黑夜模式' },
+    { code: 'light', name: '白天模式' },
+    { code: 'eyecare', name: '护眼模式' },
+  ];
+  state.theme = normalizeTheme(state.theme);
+  if (!themes.some(function (t) { return t.code === state.theme; })) state.theme = themes[0].code;
+
+  seg.textContent = '';
+  const mark = function () {
+    for (const btn of seg.querySelectorAll('button')) {
+      const on = btn.dataset.theme === state.theme;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+  };
+  for (const t of themes) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.theme = t.code;
+    btn.title = t.name;
+    btn.setAttribute('role', 'radio');
+    btn.textContent = t.name.replace(/模式$/, '') || t.name;
+    btn.onclick = function () {
+      state.theme = t.code;
       lsSetAll(LS_THEMES, state.theme);
+      mark();
       applyTheme();
       pushThemeToFrames();
     };
-    return;
+    seg.append(btn);
   }
-  const themes = manifest;
-  sel.textContent = '';
-  for (const t of themes) {
-    const opt = document.createElement('option');
-    opt.value = t.code;
-    opt.textContent = t.name;
-    sel.append(opt);
-  }
-  // 本地记的主题在清单里不存在（主题被删）→ 回落到第一条，避免挂一个空主题名
-  if (!themes.some(function (t) { return t.code === state.theme; })) state.theme = themes[0].code;
-  sel.value = state.theme;
-  sel.onchange = function () {
-    state.theme = sel.value;
-    lsSetAll(LS_THEMES, state.theme);
-    applyTheme();
-    pushThemeToFrames();
-  };
+  mark();
 }
 
 function buildFsSeg() {
@@ -335,11 +638,30 @@ function buildFsSeg() {
   mark();
 }
 
+function buildFxSeg() {
+  const seg = el.fxSeg;
+  if (!seg) return;
+  const buttons = Array.from(seg.querySelectorAll('button'));
+  const mark = function () {
+    for (const b of buttons) b.classList.toggle('active', b.dataset.fx === state.fx);
+  };
+  for (const b of buttons) {
+    b.onclick = function () {
+      state.fx = b.dataset.fx || DEFAULT_FX;
+      lsSetAll(LS_FXS, state.fx);
+      mark();
+      applyTheme();
+    };
+  }
+  mark();
+}
+
 function applyTheme() {
   // 与旧壳同口径：[data-theme]/[data-fs] 一设，themes.css 的语义层自动整体换肤，
   // 壳与内容卡共用同一份 token，无需在此复制色表。
   document.documentElement.setAttribute('data-theme', state.theme);
   document.documentElement.setAttribute('data-fs', state.fs);
+  document.documentElement.setAttribute('data-userfx', state.fx || DEFAULT_FX);
 }
 
 // 主题/字号变化推给子 frame
@@ -447,10 +769,16 @@ function bindThemeFromParent() {
     const d = event.data || {};
     if (d.type !== THEME_MSG) return;
     if (window.parent !== window && event.source !== window.parent) return;  // 只认父页
-    if (typeof d.theme === 'string' && d.theme) state.theme = d.theme;
+    if (typeof d.theme === 'string' && d.theme) state.theme = normalizeTheme(d.theme);
     if (typeof d.fs === 'string' && d.fs) state.fs = d.fs;
     applyTheme();
-    if (el.themeSel && state.theme) el.themeSel.value = state.theme;
+    if (el.themeSeg) {
+      for (const btn of el.themeSeg.querySelectorAll('button')) {
+        const on = btn.dataset.theme === state.theme;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      }
+    }
   });
 }
 
@@ -474,12 +802,18 @@ function renderNav() {
   const pool = state.allCards.length ? state.allCards : state.cards;
   const items = navItems(pool);
   if (!items.length) {
+    el.railInk = null;
     const tip = document.createElement('div');
     tip.className = 'sp-empty';
     tip.textContent = state.plugins.length ? '无卡片' : '无插件';
     wrap.append(tip);
     return;
   }
+  const ink = document.createElement('span');
+  ink.className = 'rail-ink';
+  ink.setAttribute('aria-hidden', 'true');
+  wrap.append(ink);
+  el.railInk = ink;
   for (const it of items) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -504,20 +838,32 @@ function navItems(pool) {
   return out;
 }
 
-function syncNavActive() {
+function syncNavActive(loadingKey) {
   const activeKey = state.active ? state.active.key : null;
   if (!el.railTabs) return;
+  let activeBtn = null;
   for (const btn of el.railTabs.querySelectorAll('.rail-btn')) {
     const on = btn.dataset.cardKey === activeKey;
+    const ld = !!(loadingKey && btn.dataset.cardKey === loadingKey);
     btn.setAttribute('aria-current', String(on));
     btn.classList.toggle('active', on);
+    btn.classList.toggle('is-loading', ld);
+    if (on) activeBtn = btn;
+  }
+  if (el.railInk) {
+    if (activeBtn) {
+      el.railInk.style.transform = 'translateY(' + activeBtn.offsetTop + 'px)';
+      el.railInk.classList.add('on');
+    } else {
+      el.railInk.classList.remove('on');
+    }
   }
 }
 
 // ---------------------------------------------------------------- 卡片挂载
 // 静态资源构建号（2026-11-12）：插件 JS 的 ?v= 只跟 manifest 版本，发版不动 manifest 时
 // 浏览器会拿旧 JS（启发式缓存）。这里追加一个构建号，页面刷新即换新，不依赖用户硬刷新。
-const ASSET_B = '&b=20261113i';
+const ASSET_B = '&b=20261125f';
 async function loadModule(plugin) {
   if (state.modules.has(plugin.id)) return state.modules.get(plugin.id);
   // 带 manifest 版本号做缓存键：插件升级（version 变）后浏览器必拉新 JS，
@@ -570,10 +916,13 @@ function startRefreshTimer(card) {
   refreshTimer = setInterval(async function () {
     if (document.visibilityState !== 'visible') return;
     if (!state.active || state.active.card !== card) return;
+    bgRefreshDepth += 1;
     try {
       await card.refresh();
     } catch (err) {
       console.warn('[shell] refresh 失败', err);
+    } finally {
+      bgRefreshDepth = Math.max(0, bgRefreshDepth - 1);
     }
   }, every);
 }
@@ -583,6 +932,14 @@ function startRefreshTimer(card) {
 // 卡片自己在 mount 时读。没有入参时恒为 null（卡片按默认行为走）。
 let pendingArgs = null;
 
+function playCardEnter(host) {
+  if (!host || fxOff()) return;
+  host.classList.remove('is-enter');
+  void host.offsetWidth;
+  host.classList.add('is-enter');
+  setTimeout(function () { if (host) host.classList.remove('is-enter'); }, 260);
+}
+
 async function selectCard(key, args) {
   // 查全量卡片（allCards）：`?card=` 单卡模式下 state.cards 只剩 1 张，但卡间跳转仍要能切到别的卡
   // （仪表盘徽标 → 作战表）。state.cards 只决定侧栏渲染什么，不决定「能挂什么」。
@@ -590,16 +947,22 @@ async function selectCard(key, args) {
   const meta = pool.find(function (c) { return c.key === key; });
   if (!meta) return;
 
+  const seq = ++state.selectSeq;
   pendingArgs = args || null;
+  const shieldSeq = stageShield.begin('正在加载「' + meta.title + '」…', '正在等待服务器返回数据');
+  syncNavActive(meta.key);
 
   await unmountActive();
+  if (seq !== state.selectSeq) return;
   clearStage();
   el.empty.hidden = true;
+  if (el.stage) el.stage.scrollTop = 0;
 
-  el.title.textContent = meta.title;
+  if (el.title) el.title.textContent = meta.title;
+  document.title = (meta.title ? meta.title + ' · ' : '') + '作战面板 v2';
   // 2026-11-13 主人：卡头双标题重复很讨厌（标题「自选池」+ 副标题「自选池 · watchlist」）——
   //   插件名与卡标题相同时副标题只留 id（如 `watchlist`），不同时才保留「插件名 · id」。
-  {
+  if (el.sub) {
     const cardTitle = String(meta.title || '').trim();
     const pname = String(meta.pluginName || '').trim();
     el.sub.textContent = (pname && pname !== cardTitle)
@@ -613,15 +976,19 @@ async function selectCard(key, args) {
   el.stage.append(host);
 
   state.active = { key: meta.key, card: null, host: host };
-  syncNavActive();
+  syncNavActive(meta.key);
 
   let impl;
   try {
     const mod = await loadModule(meta.plugin);
+    if (seq !== state.selectSeq) { host.remove(); return; }
     impl = resolveCard(mod, meta);
     if (!impl) throw new Error('frontend.js 中未找到卡片 id=' + meta.id);
     if (typeof impl.mount !== 'function') throw new Error('卡片 ' + meta.id + ' 缺少 mount(el, ctx)');
   } catch (err) {
+    if (seq !== state.selectSeq) { host.remove(); return; }
+    stageShield.end(shieldSeq);
+    syncNavActive(null);
     console.error('[shell] 加载卡片失败', meta.key, err);
     el.stage.append(makeErrorCard('卡片 ' + meta.title + ' 加载失败', err));
     state.active = { key: meta.key, card: null, host: host };
@@ -632,6 +999,14 @@ async function selectCard(key, args) {
   try {
     await impl.mount(host, makeCtx(meta.plugin, impl));
     pendingArgs = null;            // 一次性：只交给本次挂载的卡
+    if (seq !== state.selectSeq) {
+      try { if (typeof impl.unmount === 'function') await impl.unmount(); } catch (e) { /* 忽略过期清理失败 */ }
+      if (host.parentNode) host.remove();
+      return;
+    }
+    stageShield.end(shieldSeq);
+    syncNavActive(null);
+    playCardEnter(host);
     startRefreshTimer(impl);
     // 2026-11-06（P1）：标注圆点按 page 归属，切卡后必须重拉本卡标注 —— 否则新卡的标注
     //   不出现、上一张卡的圆点还挂在屏幕上（实测：选股卡该有 1 个，切过去是 0；切走后旧点残留）。
@@ -640,6 +1015,9 @@ async function selectCard(key, args) {
       try { state.note.refresh(); } catch (noteErr) { /* 标注层出错不影响卡片 */ }
     }
   } catch (err) {
+    if (seq !== state.selectSeq) { host.remove(); return; }
+    stageShield.end(shieldSeq);
+    syncNavActive(null);
     console.error('[shell] mount 失败', meta.key, err);
     host.textContent = '';
     host.append(makeErrorCard('卡片 ' + meta.title + ' 渲染失败', err));
@@ -663,26 +1041,33 @@ function toggleSettings() {
   if (on) closeSettings(); else openSettings();
 }
 
-// ---------------------------------------------------------------- 引擎状态（代理 /api/shell/status）
+// ---------------------------------------------------------------- 工作台状态（/api/health + /api/shell/status）
 async function refreshStatus() {
-  let data = null;
+  let health = null;
+  let statusData = null;
   try {
-    const res = await fetch('/api/shell/status', { cache: 'no-store' });
-    if (res.ok) data = await res.json();
-  } catch (err) { /* 状态端点不可达 → 按 DOWN 渲染，不猜 */ }
+    const [rHealth, rStatus] = await Promise.all([
+      fetch('/api/health', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      fetch('/api/shell/status', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+    ]);
+    health = rHealth;
+    statusData = rStatus;
+  } catch (err) { /* 不可达 → DOWN */ }
 
-  const eng = (data && data.engine) || { code: 'DOWN', label: '服务未启动' };
-  const code = eng.code || 'DOWN';
+  const up = !!(health && health.ok === true);
+  const code = up ? 'RUNNING' : 'DOWN';
   state.engineCode = code;
-  const cls = STATUS_CLASS[code] || 's-readonly';
+  const cls = STATUS_CLASS[code] || 's-down';
   if (el.railGear) el.railGear.className = 'rail-btn ' + cls;
   if (el.stat) el.stat.className = 'stat ' + cls;
-  if (el.statLab) el.statLab.textContent = eng.label || STATUS_LABEL[code] || code;
-  if (el.statTs) el.statTs.textContent = eng.updated_at || '';
-  // 数据日（2026-11-07）：永远把「看到的是哪一天」亮出来，不只给状态词。
-  // 来源 /api/shell/status.data_clock（core.trade_clock.status）；不可用就留空，不猜。
+  if (el.statLab) el.statLab.textContent = STATUS_LABEL[code] || code;
+  if (el.statTs) {
+    const nPlugins = (health && Array.isArray(health.plugins)) ? health.plugins.length : 0;
+    el.statTs.textContent = up ? (nPlugins ? nPlugins + ' 个插件就绪' : '服务在线') : '';
+  }
+
+  const dc = (statusData && statusData.data_clock) || {};
   if (el.statData) {
-    const dc = (data && data.data_clock) || {};
     const d8 = String(dc.expected_data_date || '');
     if (/^\d{8}$/.test(d8)) {
       el.statData.textContent = '数据日 ' + d8.slice(4, 6) + '-' + d8.slice(6, 8);
@@ -696,44 +1081,22 @@ async function refreshStatus() {
     }
   }
 
-  const down = code === 'DOWN';
   if (el.statHint) {
-    el.statHint.textContent = down
-      ? '旧 8800 引擎离线 —— v2 壳与设置仍可用，可在下方「服务」里拉起引擎。'
-      : ('交易模式：' + (eng.trade_mode || '—') + (eng.kill_switch_active ? ' · 急停生效中' : ''));
-  }
-  if (el.btnKill) {
-    // 与旧壳同口径：引擎离线时急停按钮置灰（此时打了也只会拿到 panel_down）
-    el.btnKill.disabled = down;
-    el.btnKill.textContent = code === 'FROZEN' ? '⛔ 解除急停' : '⛔ 急停';
+    if (!up) {
+      el.statHint.textContent = '本地服务未连接（8810），可点击下方「重启面板」尝试拉起。';
+    } else {
+      const clockText = typeof dc.postclose === 'boolean'
+        ? (dc.postclose ? '盘后数据已固定' : '盘中 / 数据更新中')
+        : '';
+      el.statHint.textContent = '本地行情分析与模拟盘模式' + (clockText ? ' · ' + clockText : '');
+    }
   }
 }
 
-// ---------------------------------------------------------------- 操作（急停 / 重启）
-//
-//   2026-11-07：签收链整体删除（主人拍板：系统只有模拟盘，签收是空壳）——`doSign` 与
-//   `#btn-sign` 一并移除，不再保留隐藏入口。
-//   POST /api/shell/kill     → 转发到本进程 /api/kill（body 透传）
+// ---------------------------------------------------------------- 服务操作（重启 8810）
 //   POST /api/shell/restart  → core 路由，重启 8810 自身（2026-10-29）：
 //                                起分离 helper → 延迟 2s 杀进程 + ensure 拉起；
 //                                本页收到 ok 后轮询 /api/health，恢复即 location.reload()
-async function doKill() {
-  const frozen = state.engineCode === 'FROZEN';
-  if (!confirm(frozen ? '确认解除急停？解除后引擎恢复运行。' : '确认执行急停？冻结引擎，禁止一切下单动作。')) return;
-  try {
-    const res = await fetch('/api/shell/kill', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ active: !frozen, reason: frozen ? '宿主解除急停' : '宿主急停' }),
-    });
-    const data = await res.json();
-    setMsg(el.actMsg, data.ok ? (frozen ? '已解除急停' : '已执行急停')
-      : (data.detail || data.error || '操作失败'), !!data.ok);
-  } catch (err) {
-    setMsg(el.actMsg, '操作失败：' + err.message, false);
-  }
-  refreshStatus();
-}
 
 async function doRestart() {
   if (!confirm('确认重启作战面板（8810）？约 3–6 秒页面不可用，就绪后本页会自动刷新。')) return;
@@ -789,7 +1152,7 @@ async function doRestart() {
 // POST /api/shell/search {q, limit} → 分区渲染（股票 / ETF、板块）。
 // 差异（任务书 §3 定的）：v2 的导航单元是卡片 —— 选板块 → 打开 sector 卡；
 // 选个股 → 打开 kline 卡；kline 卡目前没有入参接口，故先 toast 提示，不硬做。
-const searchState = { timer: null };
+const searchState = { timer: null, seq: 0 };
 
 function recentSearches() {
   try { return JSON.parse(localStorage.getItem(LS_RECENT) || '[]') || []; } catch (err) { return []; }
@@ -834,15 +1197,26 @@ function renderSearchResult(payload) {
 }
 
 async function runSearch(q) {
+  const seq = ++searchState.seq;
   if (!q) { renderSearchRecent(); return; }
+  const loadTimer = setTimeout(function () {
+    if (seq === searchState.seq && el.sBody) {
+      el.sBody.innerHTML = '<div class="sp-loading"><i></i><span>正在搜索…</span></div>';
+    }
+  }, 150);
   try {
     const res = await fetch('/api/shell/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ q: q, limit: SEARCH_LIMIT }),
     });
-    renderSearchResult(await res.json());
+    const data = await res.json();
+    clearTimeout(loadTimer);
+    if (seq !== searchState.seq) return;
+    renderSearchResult(data);
   } catch (err) {
+    clearTimeout(loadTimer);
+    if (seq !== searchState.seq) return;
     if (el.sBody) el.sBody.innerHTML = '<p class="sp-empty">搜索失败：' + escapeHtml(err.message) + '</p>';
   }
 }
@@ -1604,23 +1978,7 @@ function ctxItemsHtml(kind, code, name, groups, watched, etfSec) {
     + '<div class="ctx-item" data-act="copy">复制代码</div>';
 }
 
-async function ctxOpen(ev, tgt) {
-  const node = ctxEnsureNode();
-  if (!node || !tgt || !tgt.code) return;
-  // 序号：await 期间可能又右键一次或已被关掉，只让最后一次落地（避免旧结果盖新菜单）
-  const seq = ++ctxState.seq;
-  const [groups, watched, etfSec] = await Promise.all([
-    ctxGroups(tgt.kind),
-    ctxWatched(tgt.kind, tgt.code),
-    tgt.kind === 'stock' ? ctxEtfSectorOf(tgt.code) : Promise.resolve(null),
-  ]);
-  if (seq !== ctxState.seq) return;
-  node.dataset.ctxKind = tgt.kind;
-  node.dataset.ctxCode = tgt.code;
-  node.dataset.ctxName = tgt.name || '';
-  node.innerHTML = ctxItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watched, etfSec);
-  node.hidden = false;
-  // 先量尺寸再定位（hidden 时量不到，故先摆 0,0 显示出来）
+function ctxPosition(node, ev) {
   node.style.left = '0px';
   node.style.top = '0px';
   const r = node.getBoundingClientRect();
@@ -1630,6 +1988,35 @@ async function ctxOpen(ev, tgt) {
   if (top + r.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - r.height - 8);
   node.style.left = left + 'px';
   node.style.top = top + 'px';
+}
+
+async function ctxOpen(ev, tgt) {
+  const node = ctxEnsureNode();
+  if (!node || !tgt || !tgt.code) return;
+  // 序号：await 期间可能又右键一次或已被关掉，只让最后一次落地（避免旧结果盖新菜单）
+  const seq = ++ctxState.seq;
+  const esc = escapeHtml;
+  const headText = tgt.name && tgt.name !== tgt.code ? (tgt.name + ' · ' + tgt.code) : tgt.code;
+  const loadTimer = setTimeout(function () {
+    if (seq !== ctxState.seq) return;
+    node.innerHTML = '<div class="ctx-head">' + esc(headText) + '</div>'
+      + '<div class="ctx-loading"><i></i><span>正在读取菜单…</span></div>';
+    node.hidden = false;
+    ctxPosition(node, ev);
+  }, 120);
+  const [groups, watched, etfSec] = await Promise.all([
+    ctxGroups(tgt.kind),
+    ctxWatched(tgt.kind, tgt.code),
+    tgt.kind === 'stock' ? ctxEtfSectorOf(tgt.code) : Promise.resolve(null),
+  ]);
+  clearTimeout(loadTimer);
+  if (seq !== ctxState.seq) return;
+  node.dataset.ctxKind = tgt.kind;
+  node.dataset.ctxCode = tgt.code;
+  node.dataset.ctxName = tgt.name || '';
+  node.innerHTML = ctxItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watched, etfSec);
+  node.hidden = false;
+  ctxPosition(node, ev);
 }
 
 function ctxRunAction(item) {
@@ -1734,6 +2121,7 @@ async function boot() {
   state.cards = [];
   state.allCards = [];
   state.plugins = [];
+  const bootShieldSeq = stageShield.begin('正在初始化工作台…', '正在加载插件清单', true);
 
   let payload;
   try {
@@ -1741,6 +2129,7 @@ async function boot() {
     if (!res.ok) throw new Error('/_plugins -> ' + res.status);
     payload = await res.json();
   } catch (err) {
+    stageShield.end(bootShieldSeq);
     console.error('[shell] 读取插件清单失败', err);
     showBanner('读取插件清单失败：' + err.message);
     if (el.railTabs) el.railTabs.textContent = '';
@@ -1779,6 +2168,7 @@ async function boot() {
   renderNav();
 
   if (wantCard && !state.cards.length) {
+    stageShield.end(bootShieldSeq);
     // 卡 id 写错/卡被摘除：留一张错误卡（.card.is-error），旧页桥据此 3s 内回退旧界面
     el.empty.hidden = true;
     el.stage.append(makeErrorCard('v2 卡不存在：' + wantCard, '请核对 card id（映射写 v2:<卡 id>）'));
@@ -1788,6 +2178,7 @@ async function boot() {
   }
 
   if (!state.cards.length) {
+    stageShield.end(bootShieldSeq);
     el.empty.hidden = false;
     el.empty.textContent = state.plugins.length ? '已加载插件，但没有声明卡片。' : '暂无插件。';
     el.title.textContent = '面板';
@@ -1813,17 +2204,17 @@ function bindChrome() {
   if (el.railGear) el.railGear.addEventListener('click', toggleSettings);
   if (el.scrim) el.scrim.addEventListener('click', closeSettings);
   if (el.drawerClose) el.drawerClose.addEventListener('click', closeSettings);
-  if (el.btnKill) el.btnKill.addEventListener('click', doKill);
   if (el.btnRestart) el.btnRestart.addEventListener('click', doRestart);
   if (el.btnReload) el.btnReload.addEventListener('click', function () {
     boot().catch(function (err) { showBanner('刷新失败：' + err.message); });
   });
 }
 
-// 先套主题再渲染（避免首帧闪白/闪黑：themes.css 的 :root 已是夜航基线，data-theme 同值也无跳变）
+// 先套主题再渲染（避免首帧闪白/闪黑：themes.css 的 :root 已是黑夜模式基线，data-theme 同值也无跳变）
 applyTheme();
 buildThemeSel();
 buildFsSeg();
+buildFxSeg();
 bindChrome();
 bindSearch();
 bindKlineBridge();
@@ -1843,6 +2234,9 @@ window.addEventListener('load', function () {
 
 refreshStatus();
 state.statusTimer = setInterval(refreshStatus, 5000);
+
+// 口径提示条：启动拉一次（与故障 banner 互不干扰，见 loadCaliber 上方注释）。
+loadCaliber().catch(function (err) { console.warn('[shell] 口径状态读取失败', err); });
 
 boot().catch(function (err) {
   console.error('[shell] 启动失败', err);

@@ -1,0 +1,327 @@
+/* ============================================================
+ * panel-v2/app/web/themes.css · Google Material 3 三主题唯一真相源
+ * ------------------------------------------------------------
+ * 职责：独立维护作战面板 v2 的三套主题（与旧仓 engine/web/themes.css 解耦）：
+ *   1) dark    黑夜模式（默认，M3 Dark Tonal Slate）
+ *   2) light   白天模式（Google M3 Clean Light）
+ *   3) eyecare 护眼模式（Google Play Books 暖纸低蓝光）
+ *
+ * 硬约束：
+ *   - 取消毛玻璃透字与漫画网点，三套主题均使用实心表面与轻量 1px 边界。
+ *   - 严守 A 股红涨绿跌语义（--up 红 / --down 绿 / --warn 黄 / --danger 红），永不互换。
+ *   - 保留完整语义与业务派生 token 名（供 shell 与 26 个插件卡片复用，防换肤破相）。
+ *   - themes.css 本身不定义动画与关键帧（动效节拍由 shell.css 统一调度）。
+ *   - 主题清单唯一源 = --theme-manifest，与下方 [data-theme="..."] 严格一一对应。
+ * ============================================================ */
+
+/* ---------- ① 默认基线 = dark（黑夜模式 · M3 Dark Tonal Slate） ---------- */
+:root,
+[data-theme="dark"]{
+  /* 表面与层级（Tonal 阶梯，实心不透字） */
+  --bg:#131519;
+  --card:#1b1e24;
+  --card2:#232730;
+  --card3:#2c313c;
+  --line:#363c49;
+  --line-soft:rgba(255,255,255,.08);
+
+  /* 文字 */
+  --fg:#e3e5ea;
+  --fg-strong:#ffffff;
+  --dim:#9aa0a6;
+
+  /* 品牌强调色（Google Blue） */
+  --accent:#8ab4f8;
+  --accent-solid:#8ab4f8;
+  --accent-on:#062e6f;
+  --accent-bg:rgba(138,180,248,.14);
+  --accent-ink:#a8c7fa;
+
+  /* A 股语义色：红涨 / 绿跌 / 黄警 / 红危 */
+  --up:#ff6b66;
+  --up-solid:#ee534f;
+  --up-bg:rgba(255,107,102,.14);
+  --up-on:#3b0807;
+  --up-ink:#ff8983;
+
+  --down:#46c97e;
+  --down-solid:#34a853;
+  --down-bg:rgba(70,201,126,.14);
+  --down-on:#042711;
+  --down-ink:#6dd58c;
+
+  --warn:#fdd663;
+  --warn-solid:#fbbc04;
+  --warn-bg:rgba(253,214,99,.14);
+  --warn-on:#332200;
+  --warn-ink:#fdd663;
+
+  --danger:#f28b82;
+  --danger-solid:#ea4335;
+  --danger-bg:rgba(242,139,130,.14);
+  --danger-on:#3b0807;
+  --danger-ink:#f6aea9;
+
+  /* K线主力动向与多空背景带 */
+  --mf-orange:#ff9e3d;
+  --mf-yellow:#ffd600;
+  --bg-layer-stock:#ffc46e;
+  --bg-layer-l3:#b48eff;
+  --bg-layer-l2:#78b4ff;
+
+  /* 温度条 5 色阶 */
+  --temp-cool:#46c97e;
+  --temp-mid:#8fca5c;
+  --temp-warm:#fbbc04;
+  --temp-hot:#ff8f5b;
+  --temp-very-hot:#ee534f;
+
+  /* 复盘 swim lane 与扩展强调色 */
+  --signal-main:#e8a7b8;
+  --signal-repair:#c98aa0;
+  --signal-weak:#8b8da8;
+  --signal-down:#36588a;
+  --signal-anom:#4fd8c8;
+  --signal-none:#5e6090;
+  --purple-300:#c4a7ff;
+  --cyan-300:#4fd8c8;
+  /* 兼容历史组件直接引用（如 sector 结构徽标） */
+  --p-cyan-300:#4fd8c8;
+  --p-purple-300:#b48eff;
+  --p-purple-500:#8b6fe6;
+
+  /* Material 3 圆角、阴影与无毛玻璃材质 */
+  --r-base-sm:6px;
+  --r-base-md:12px;
+  --r-base-lg:16px;
+  --r-base-pill:999px;
+  --shape-clip:none;
+  --shadow-card:0 1px 2px rgba(0,0,0,.32),0 1px 3px 1px rgba(0,0,0,.18);
+  --shadow-pop:0 4px 12px rgba(0,0,0,.42),0 12px 28px rgba(0,0,0,.32);
+  --card-blur:none;
+  --pop-blur:none;
+  --card-noise:none;
+  --card-noise-size:auto;
+  --page-noise:none;
+  --page-noise-size:auto;
+  --card-hairline:0 0 0 0 rgba(0,0,0,0);
+
+  /* 字体与描边 */
+  --font-ui:"Google Sans","Roboto","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-num:"Roboto","Google Sans","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:"Roboto Mono","JetBrains Mono","Cascadia Code","Consolas",ui-monospace,monospace;
+  --border-w:1px;
+  --border-style:solid;
+  --border-color:var(--line);
+
+  /* 主题清单唯一源（format: code|中文名|层级|描述） */
+  --theme-manifest:"dark|黑夜模式|M3|Google Material 3 深色表面;light|白天模式|M3|Google Material 3 纯净浅色;eyecare|护眼模式|M3|Google Material 3 暖纸低蓝光";
+}
+
+/* ---------- ② 白天模式（light · Google M3 Clean Light） ---------- */
+[data-theme="light"]{
+  --bg:#f8fafd;
+  --card:#ffffff;
+  --card2:#f1f4f9;
+  --card3:#e7ecf4;
+  --line:#dadce0;
+  --line-soft:rgba(60,64,67,.08);
+
+  --fg:#1f1f1f;
+  --fg-strong:#111111;
+  --dim:#5f6368;
+
+  --accent:#0b57d0;
+  --accent-solid:#0b57d0;
+  --accent-on:#ffffff;
+  --accent-bg:rgba(11,87,208,.10);
+  --accent-ink:#0b57d0;
+
+  --up:#d93025;
+  --up-solid:#d93025;
+  --up-bg:rgba(217,48,37,.10);
+  --up-on:#ffffff;
+  --up-ink:#b3261e;
+
+  --down:#188038;
+  --down-solid:#188038;
+  --down-bg:rgba(24,128,56,.10);
+  --down-on:#ffffff;
+  --down-ink:#137333;
+
+  --warn:#b06000;
+  --warn-solid:#f9ab00;
+  --warn-bg:rgba(249,171,0,.15);
+  --warn-on:#2a1800;
+  --warn-ink:#8f4e00;
+
+  --danger:#c5221f;
+  --danger-solid:#d93025;
+  --danger-bg:rgba(217,48,37,.10);
+  --danger-on:#ffffff;
+  --danger-ink:#b3261e;
+
+  --mf-orange:#e37400;
+  --mf-yellow:#d99a00;
+  --bg-layer-stock:#a86a14;
+  --bg-layer-l3:#6b45c0;
+  --bg-layer-l2:#1a65c7;
+
+  --temp-cool:#188038;
+  --temp-mid:#4d9a44;
+  --temp-warm:#d98200;
+  --temp-hot:#e85d2a;
+  --temp-very-hot:#d93025;
+
+  --signal-main:#c8647c;
+  --signal-repair:#ad5874;
+  --signal-weak:#666a88;
+  --signal-down:#2c528c;
+  --signal-anom:#00897b;
+  --signal-none:#707594;
+  --purple-300:#7b1fa2;
+  --cyan-300:#00796b;
+  --p-cyan-300:#00796b;
+  --p-purple-300:#6a1b9a;
+  --p-purple-500:#6750a4;
+
+  --r-base-sm:6px;
+  --r-base-md:12px;
+  --r-base-lg:16px;
+  --r-base-pill:999px;
+  --shape-clip:none;
+  --shadow-card:0 1px 2px rgba(60,64,67,.10),0 1px 3px 1px rgba(60,64,67,.06);
+  --shadow-pop:0 2px 6px rgba(60,64,67,.14),0 8px 24px rgba(60,64,67,.16);
+  --card-blur:none;
+  --pop-blur:none;
+  --card-noise:none;
+  --card-noise-size:auto;
+  --page-noise:none;
+  --page-noise-size:auto;
+  --card-hairline:0 0 0 0 rgba(0,0,0,0);
+
+  --font-ui:"Google Sans","Roboto","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-num:"Roboto","Google Sans","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  --border-w:1px;
+  --border-style:solid;
+  --border-color:var(--line);
+}
+
+/* ---------- ③ 护眼模式（eyecare · 暖纸低蓝光长读） ---------- */
+[data-theme="eyecare"]{
+  --bg:#f3ede2;
+  --card:#faf6ee;
+  --card2:#ece4d5;
+  --card3:#e2d8c5;
+  --line:#d3c8b4;
+  --line-soft:rgba(45,40,32,.08);
+
+  --fg:#2b2620;
+  --fg-strong:#1b1713;
+  --dim:#665d52;
+
+  --accent:#1b61b8;
+  --accent-solid:#1b61b8;
+  --accent-on:#faf6ee;
+  --accent-bg:rgba(27,97,184,.11);
+  --accent-ink:#17529e;
+
+  --up:#b83227;
+  --up-solid:#b83227;
+  --up-bg:rgba(184,50,39,.11);
+  --up-on:#faf6ee;
+  --up-ink:#a3291f;
+
+  --down:#256f3a;
+  --down-solid:#256f3a;
+  --down-bg:rgba(37,111,58,.12);
+  --down-on:#faf6ee;
+  --down-ink:#1e6131;
+
+  --warn:#8a5800;
+  --warn-solid:#c78500;
+  --warn-bg:rgba(199,133,0,.15);
+  --warn-on:#261700;
+  --warn-ink:#7a4e00;
+
+  --danger:#ad2b21;
+  --danger-solid:#b83227;
+  --danger-bg:rgba(184,50,39,.11);
+  --danger-on:#faf6ee;
+  --danger-ink:#9e251c;
+
+  --mf-orange:#d96800;
+  --mf-yellow:#b88600;
+  --bg-layer-stock:#8f5a10;
+  --bg-layer-l3:#5c3ba8;
+  --bg-layer-l2:#255f9e;
+
+  --temp-cool:#256f3a;
+  --temp-mid:#548c3e;
+  --temp-warm:#b87600;
+  --temp-hot:#c95626;
+  --temp-very-hot:#b83227;
+
+  --signal-main:#b85b70;
+  --signal-repair:#9f4f68;
+  --signal-weak:#5f6178;
+  --signal-down:#2c4d7a;
+  --signal-anom:#0c7569;
+  --signal-none:#6b687d;
+  --purple-300:#6a359c;
+  --cyan-300:#0c6e62;
+  --p-cyan-300:#0c6e62;
+  --p-purple-300:#6a359c;
+  --p-purple-500:#5c3b96;
+
+  --r-base-sm:6px;
+  --r-base-md:12px;
+  --r-base-lg:16px;
+  --r-base-pill:999px;
+  --shape-clip:none;
+  --shadow-card:0 1px 2px rgba(72,58,38,.09),0 1px 3px 1px rgba(72,58,38,.05);
+  --shadow-pop:0 2px 6px rgba(72,58,38,.12),0 8px 22px rgba(72,58,38,.14);
+  --card-blur:none;
+  --pop-blur:none;
+  --card-noise:none;
+  --card-noise-size:auto;
+  --page-noise:none;
+  --page-noise-size:auto;
+  --card-hairline:0 0 0 0 rgba(0,0,0,0);
+
+  --font-ui:"Google Sans","Roboto","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-num:"Roboto","Google Sans","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  --border-w:1px;
+  --border-style:solid;
+  --border-color:var(--line);
+}
+
+/* ---------- 派生圆角层 ---------- */
+:root{
+  --radius-sm:calc(var(--r-base-sm) * var(--d-radius-scale));
+  --radius-md:calc(var(--r-base-md) * var(--d-radius-scale));
+  --radius-lg:calc(var(--r-base-lg) * var(--d-radius-scale));
+  --radius-pill:var(--r-base-pill);
+}
+
+/* ---------- 字号档 data-fs（兼顾旧 [data-density] 兼容选择器） ---------- */
+:root{
+  --fs-root:100%;
+  --d-radius-scale:1;
+  --d-gap:12px;
+  --d-pad:12px 14px;
+  --d-pad-sm:6px 10px;
+  --d-rowh:1.6;
+  --d-cellpad:6px 8px;
+  --d-font:0.875rem;
+}
+html[data-fs="sm"],[data-density="compact"]{
+  --fs-root:87.5%; --d-radius-scale:.75; --d-gap:8px; --d-pad:7px 10px; --d-pad-sm:4px 7px; --d-rowh:1.35; --d-cellpad:3px 6px;
+}
+html[data-fs="md"],[data-density="comfortable"]{
+  --fs-root:100%; --d-radius-scale:1; --d-gap:12px; --d-pad:12px 14px; --d-pad-sm:6px 10px; --d-rowh:1.6; --d-cellpad:6px 8px;
+}
+html[data-fs="lg"]{
+  --fs-root:112.5%; --d-radius-scale:1; --d-gap:14px; --d-pad:14px 16px; --d-pad-sm:7px 11px; --d-rowh:1.7; --d-cellpad:7px 9px;
+}
+html[data-fs="sm"],html[data-fs="md"],html[data-fs="lg"]{ font-size:var(--fs-root); }

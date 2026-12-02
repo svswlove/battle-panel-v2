@@ -32,9 +32,8 @@ def frontend_files() -> list:
 
 
 FRONTEND_FILES = frontend_files()
-# 主题唯一色表：8810 零拷贝挂载 engine/web（/legacy/themes.css 与根 /themes.css 同源）。
-# 2026-11-04 前曾读 app/web/legacy 的副本，那份副本无路由指向、已删。
-THEMES_CSS = PANEL.parents[1] / "engine" / "web" / "themes.css"
+# 主题唯一色表：v2 独立维护的 Material 3 三主题（/static/themes.css）。
+THEMES_CSS = WEB / "themes.css"
 
 
 def _read(path: Path) -> str:
@@ -301,8 +300,10 @@ def test_undefined_tokens_not_used() -> None:
 def test_shell_css_tokens_exist() -> None:
     """shell.css 的 var() 除自身布局常量外，必须在 themes.css 里有定义。"""
     tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(THEMES_CSS)))
-    local = {"--rail", "--z-rail", "--z-scrim", "--z-drawer", "--z-search", "--z-toast",
-             "--z-note", "--z-note-pop", "--z-note-fab"}
+    local = {"--rail", "--z-rail", "--z-shield", "--z-scrim", "--z-drawer", "--z-search", "--z-toast",
+             "--z-note", "--z-note-pop", "--z-note-fab",
+             "--fx-fast", "--fx-base", "--fx-slow",
+             "--ease-out", "--ease-standard", "--ease-press"}
     used = set(re.findall(r"var\((--[a-z0-9-]+)", _read(WEB / "shell.css")))
     missing = sorted(t for t in used if t not in tokens and t not in local)
     assert not missing, "shell.css 引用未定义 token：%s" % missing

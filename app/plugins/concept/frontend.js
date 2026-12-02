@@ -10,8 +10,9 @@
 //   · 链位视图：上游 → 本环节 → 下游 三段流向卡（_detail 有码才可点，无码显式不可点；
 //     括号内的标的按 in_group 虚线分组，kind='label' 的是类别 chip）
 //   · 已归档视图：概念名 + 归档说明
-//   · 点卡开概况（旧 CpDetail.open 弹层）→ 本卡改为**卡内详情视图**（面包屑 + 返回），
-//     正文由服务端渲染好的 MD→HTML 直接落地，不做二次解析
+//   · 点卡开概况（旧 CpDetail.open 弹层口径）：固定覆盖视口的居中卡片（标题 + ✕ + 正文），
+//     正文由服务端渲染好的 MD→HTML 直接落地；列表原地不动。关闭：✕ / 双击卡片外空白 / Esc。
+//     （R3 曾改成卡内详情视图，用整块卡内容换正文，实测被当成「打开了一整张页面」——已回退）
 //
 // 端点（concept 插件 mount=root，路径与旧端同名，故用绝对 /api/ 前缀，shell 不拼插件前缀）：
 //   GET /api/concept.json            → 总表索引
@@ -47,6 +48,14 @@ const CSS = [
   '.cp-btn:hover{background:var(--card2)}',
   '.cp-err{padding:6px 9px;border-radius:var(--radius-sm);background:var(--danger-bg);color:var(--danger-ink,var(--danger));font-size:0.75rem;line-height:1.5;word-break:break-word}',
   '.cp-empty{color:var(--dim);padding:14px}',
+  // 缺数据引导卡（2026-11-20）：三行话术由后端 error/guide 单点维护，这里只管排版
+  '.cp-guide{display:flex;flex-direction:column;gap:5px;background:var(--card);border:var(--border-w) var(--border-style) var(--border-color);border-left:3px solid var(--warn);border-radius:var(--radius-md);padding:10px 14px}',
+  '.cp-guide-h{font-size:0.875rem;font-weight:700;color:var(--fg-strong);line-height:1.6;margin:0}',
+  '.cp-guide-intro{font-size:0.75rem;color:var(--dim);line-height:1.6;margin:0;word-break:break-word}',
+  '.cp-guide-row{display:grid;grid-template-columns:68px minmax(0,1fr);gap:8px;align-items:baseline;font-size:0.75rem;line-height:1.7}',
+  '.cp-guide-lb{color:var(--dim);font-weight:600;white-space:nowrap}',
+  '.cp-guide-v{color:var(--fg);word-break:break-all;font-family:var(--font-mono);font-size:0.7rem}',
+  '.cp-guide-foot{font-size:0.6875rem;color:var(--dim);line-height:1.6;border-top:1px solid var(--line-soft);padding-top:5px;margin-top:2px}',
   '.cp-body{display:flex;flex-direction:column;gap:var(--d-gap);min-width:0}',
   '.cp-spec{background:var(--card);border:var(--border-w) var(--border-style) var(--line);border-radius:var(--radius-md);padding:10px 12px}',
   '.cp-spec-t{font-size:0.72rem;color:var(--dim);display:flex;justify-content:space-between;gap:10px;margin-bottom:8px}',
@@ -95,10 +104,19 @@ const CSS = [
   '.cp-flow-step.mid .cp-flow-l{color:var(--accent)}',
   '.cp-flow-arrow{align-self:center;color:var(--dim);font-size:0.9rem}',
   '.cp-empty-chip{font-size:0.7rem;color:var(--dim)}',
-  // 详情视图（旧 CpDetail 弹层的卡内替代）
-  '.cp-detail-hd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding-bottom:6px;border-bottom:1px solid var(--line-soft)}',
-  '.cp-detail-t{font-weight:600;color:var(--fg-strong);font-size:0.95rem}',
-  '.cp-detail-hd .cp-upd{margin-left:auto}',
+  // 概念概况弹层（2026-11-19 恢复旧 #cpModal 口径：点概念弹居中卡片，列表原地不动）
+  // z=45：必须低于板块详情弹窗（sector-modal z=50）与 K 线弹窗（z=100）——
+  //   旧页给 99，但那边板块弹窗也是 99（后插入者在上）；v2 的板块弹窗固定 50，
+  //   沿用 99 就会把点开的板块详情盖在下面，看起来像「点了没反应」。
+  '.cp-modal{position:fixed;inset:0;background:rgba(5,8,15,.72);display:none;align-items:center;justify-content:center;z-index:45;padding:20px}',
+  '.cp-modal.on{display:flex}',
+  '.cp-mbox{background:var(--card2);border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-lg);box-shadow:var(--shadow-pop);width:min(940px,96vw);max-height:88vh;display:flex;flex-direction:column;overflow:hidden}',
+  '.cp-mhd{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line-soft);flex-shrink:0}',
+  '.cp-mt{font-weight:600;color:var(--fg-strong);font-size:0.95rem}',
+  '.cp-mhint{font-size:0.68rem;color:var(--dim);white-space:nowrap}',
+  '.cp-mx{margin-left:auto;border:none;background:transparent;color:var(--dim);cursor:pointer;font-size:15px;line-height:1;padding:2px 6px;font-family:inherit}',
+  '.cp-mx:hover{color:var(--fg-strong)}',
+  '.cp-mbody{padding:14px 20px 20px;overflow:auto;min-height:0}',
   // 概况正文（服务端 MD→HTML）：类名与旧 .cp-md 一致，仅此一处样式定义
   '.cp-md{font-size:0.82rem;line-height:1.8;color:var(--fg);min-width:0}',
   '.cp-md h1,.cp-md h2,.cp-md h3,.cp-md h4{color:var(--fg-strong);margin:14px 0 6px;line-height:1.4}',
@@ -137,6 +155,22 @@ const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 const errText = (e) => (e && e.message ? e.message : String(e));
+
+// 缺数据引导卡（2026-11-20）：后端给「原因 / 缺文件 / 放这里 / 怎么生成」纯文本，
+// 这里只做转义 + 排版，不另写一份文案（改口径只改后端一处）。
+const GUIDE_LABELS = ['原因', '缺文件', '缺产物', '放这里', '怎么生成', '怎么产', '兜底'];
+function guideHtml(title, detail, foot) {
+  const lines = String(detail == null ? '' : detail)
+    .split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const rows = lines.map((txt) => {
+    const lb = GUIDE_LABELS.find((x) => txt.indexOf(x + '：') === 0);
+    if (!lb) return '<p class="cp-guide-intro">' + esc(txt) + '</p>';
+    return '<div class="cp-guide-row"><span class="cp-guide-lb">' + esc(lb) + '</span>'
+      + '<span class="cp-guide-v">' + esc(txt.slice(lb.length + 1)) + '</span></div>';
+  }).join('');
+  return '<div class="cp-guide"><h2 class="cp-guide-h">' + esc(title) + '</h2>' + rows
+    + (foot ? '<div class="cp-guide-foot">' + esc(foot) + '</div>' : '') + '</div>';
+}
 // 链位名称串的分隔符（与后端 _CHAIN_SPLIT 同口径）
 const CHAIN_SPLIT = /[/、]/;
 const VIEWS = [['active', '活跃'], ['watch', '观察池'], ['chain', '链位'], ['archived', '已归档']];
@@ -320,13 +354,12 @@ function viewHtml(d, view) {
   return '<div class="cp-grid" data-grid="archived">' + cards + '</div>';
 }
 
-function detailHtml(d, name) {
-  const title = (name || d.slug || '') + ' · 概况';
-  const body = (d && d.ok) ? (d.html || '') : '';
-  return '<div class="cp-detail-hd"><button type="button" class="cp-btn" data-back="1">← 返回列表</button>'
-    + '<span class="cp-detail-t">' + esc(title) + '</span>'
-    + '<span class="cp-upd">概念概况（服务端 MD 渲染）</span></div>'
-    + '<div class="cp-md">' + body + '</div>';
+// 概况正文（服务端 MD→HTML 直接落地，不二次解析）；标题/关闭在弹层头，正文只含 .cp-md
+function detailHtml(d) {
+  const body = (d && d.ok)
+    ? (d.html || '')
+    : '<p class="cp-empty">概况不可用：' + esc((d && d.error) || '未知') + '</p>';
+  return '<div class="cp-md">' + body + '</div>';
 }
 
 // ---------------------------------------------------------------- 卡片
@@ -345,7 +378,7 @@ export default {
         loading: false,
         view: 'active',
         data: null,
-        detail: null,        // {slug, name, html}
+        detail: null,        // 概况弹层状态 {slug, name}；null = 弹层关闭
         html: Object.create(null),
         el: {},
       };
@@ -382,10 +415,28 @@ export default {
         + '服务端 MD 渲染）。本卡只读，零写盘；个股/板块名只带 data-open-kline / data-open-amv 属性占位，'
         + '点击行为由旧页桥接接管。');
 
-      wrap.append(head, status, body, src);
+      // 概况弹层（2026-11-19 恢复旧 #cpModal 口径）：fixed 覆盖视口，正文只在这里渲染，
+      //   卡片列表原地不动——不再把整块卡内容替换成正文（那看起来就是一整张页面）。
+      const modal = div('cp-modal');
+      const mbox = div('cp-mbox');
+      const mhd = div('cp-mhd');
+      const mtitle = div('cp-mt', '概念概况');
+      const mhint = div('cp-mhint', '双击空白 / Esc 关闭');
+      const mclose = document.createElement('button');
+      mclose.type = 'button';
+      mclose.className = 'cp-mx';
+      mclose.setAttribute('data-cpclose', '1');
+      mclose.setAttribute('aria-label', '关闭概念概况');
+      mclose.textContent = '✕';
+      mhd.append(mtitle, mhint, mclose);
+      const mbody = div('cp-mbody');
+      mbox.append(mhd, mbody);
+      modal.append(mbox);
+
+      wrap.append(head, status, body, src, modal);
       root.append(wrap);
 
-      S.el = { head, tabs, upd, searchWrap, input, status, body };
+      S.el = { head, tabs, upd, searchWrap, input, status, body, modal, mtitle, mbody };
 
       const setHtml = (el, html, key) => {
         if (!el) return;
@@ -406,20 +457,20 @@ export default {
       const renderTabs = () => {
         const c = (S.data && S.data.counts) || {};
         const html = VIEWS.map(([key, label]) =>
-          '<button type="button" class="cp-pill' + (S.view === key && !S.detail ? ' active' : '')
+          '<button type="button" class="cp-pill' + (S.view === key ? ' active' : '')
           + '" data-cptab="' + key + '" role="tab" aria-selected="'
-          + (S.view === key && !S.detail ? 'true' : 'false') + '"><b>'
+          + (S.view === key ? 'true' : 'false') + '"><b>'
           + (c[key] || 0) + '</b> ' + label + '</button>').join('');
         setHtml(S.el.tabs, html, 'tabs');
         // 搜索框只在活跃 / 观察池有意义（旧 _cpShowView 同口径）
-        S.el.searchWrap.style.display = (S.view === 'active' || S.view === 'watch') && !S.detail ? '' : 'none';
+        S.el.searchWrap.style.display = (S.view === 'active' || S.view === 'watch') ? '' : 'none';
       };
 
       const applyFilter = () => {
         const grid = S.el.body.querySelector('[data-grid]');
         if (!grid) return;
         // 筛选只对「活跃 / 观察池」生效（旧 _cpShowView：搜索框只在这两视图显示）
-        const on = (S.view === 'active' || S.view === 'watch') && !S.detail;
+        const on = (S.view === 'active' || S.view === 'watch');
         const q = on ? String(S.el.input.value || '').trim().toLowerCase() : '';
         for (const el of grid.children) {
           const hit = !q || String(el.textContent || '').toLowerCase().indexOf(q) >= 0;
@@ -429,10 +480,6 @@ export default {
 
       const render = () => {
         renderTabs();
-        if (S.detail) {
-          setHtml(S.el.body, detailHtml(S.detail, S.detail.name), 'detail');
-          return;
-        }
         const d = S.data || {};
         setHtml(S.el.body, viewHtml(d, S.view), 'view:' + S.view);
         applyFilter();
@@ -447,7 +494,10 @@ export default {
           if (!data || data.ok === false) {
             S.data = null;
             setStatus('概念数据不可用：' + ((data && data.error) || '未知'), true);
-            setHtml(S.el.body, '<div class="cp-empty">概念数据不可用</div>', 'err');
+            // 缺总表：后端已把「缺什么 / 放哪里 / 怎么生成」放 data.guide，这里只排版
+            setHtml(S.el.body, guideHtml('概念总表没找到',
+              (data && (data.guide || data.error)) || '概念数据不可用',
+              '概念页只读 夏天-activity/概念追踪/，不写文件；补好后点右上「刷新」。'), 'err');
             return;
           }
           S.data = data;
@@ -457,57 +507,57 @@ export default {
         } catch (e) {
           if (!S.alive) return;
           S.data = null;
+          // 503（知识库目录不存在等）：detail 已含三步引导，直接渲染成引导卡
+          const payload = (e && e.payload) || {};
           setStatus('概念数据加载失败：' + errText(e), true);
-          setHtml(S.el.body, '<div class="cp-empty">概念数据加载失败</div>', 'err');
+          setHtml(S.el.body, payload.detail
+            ? guideHtml('概念总表没找到', payload.detail,
+              '概念页只读 夏天-activity/概念追踪/，不写文件；补好后点右上「刷新」。')
+            : '<div class="cp-empty">概念数据加载失败</div>', 'err');
         } finally {
           S.loading = false;
         }
       };
       S.load = load;
 
+      // 概况弹层开关：正文只进弹层，列表 DOM 一帧不动（旧 CpDetail.open 口径）
+      const closeDetail = () => {
+        S.detail = null;
+        if (!S.el.modal) return;
+        S.el.modal.classList.remove('on');
+        if (S.el.mbody) S.el.mbody.textContent = '';
+      };
+
       const openDetail = async (slug, name) => {
-        S.detail = { slug, name, ok: false, html: '' };
-        setHtml(S.el.body, '<div class="cp-empty">概况加载中…</div>', 'detail-loading');
-        renderTabs();
+        if (!S.el.modal) return;
+        S.detail = { slug, name };
+        S.el.mtitle.textContent = (name || slug) + ' · 概况';
+        S.el.mbody.innerHTML = '<div class="cp-empty">概况加载中…</div>';
+        S.el.modal.classList.add('on');
         try {
           const d = await api.get('/api/concept.json?slug=' + encodeURIComponent(slug));
-          if (!S.alive) return;
-          S.detail = { slug, name, ok: !!(d && d.ok), html: (d && d.html) || '' };
-          if (!(d && d.ok)) S.detail.error = (d && d.error) || '未知';
+          if (!S.alive || !S.detail || S.detail.slug !== slug) return;   // 期间已关/换卡，不写过期内容
+          S.el.mbody.innerHTML = detailHtml(d);
         } catch (e) {
-          if (!S.alive) return;
+          if (!S.alive || !S.detail || S.detail.slug !== slug) return;
           const st = e && e.status;
-          S.detail = {
-            slug, name, ok: false,
-            html: '<p class="cp-empty">概况' + (st === 404 ? '不可用（该概念无 概况.md）' : '加载失败')
-              + '：' + esc(errText(e)) + '</p>',
-          };
+          S.el.mbody.innerHTML = '<div class="cp-md"><p class="cp-empty">概况' + (st === 404 ? '不可用（该概念无 概况.md）' : '加载失败') + '：' + esc(errText(e)) + '</p></div>';
         }
-        if (!S.alive) return;
-        S.html = Object.create(null);
-        render();
       };
 
-      const backToList = () => {
-        S.detail = null;
-        S.html = Object.create(null);
-        render();
-      };
-
-      // 事件委托：视图切换 / 卡开详情 / 返回（卡片随数据重绘，监听挂稳定的 wrap 上）
-      // 占位芯片（[data-open-kline]/[data-open-amv]）先拦下：它们由 R4 的跨窗口桥
-      // 接管，卡内**不得**当详情入口。旧页靠捕获阶段 stopPropagation 保证「芯片可点、
-      // 卡不误触」（index.html:10936）；iframe 内父页捕获够不到，故本卡自己先判一次。
+      // 事件委托：视图切换 / 卡开概况 / 关弹层（卡片随数据重绘，监听挂稳定的 wrap 上）
+      // 占位芯片（[data-open-kline]/[data-open-amv]）先拦下：它们归壳层 K 线/AMV 桥接，
+      // 卡内**不得**当详情入口。旧页靠捕获阶段 stopPropagation 保证「芯片可点、卡不误触」
+      // （index.html:10936）；v2 卡与壳同 DOM，本卡自己先判一次。
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
         if (t.closest('[data-open-kline],[data-open-amv]')) return;   // 占位芯片：不进详情
-        const back = t.closest('[data-back]');
-        if (back) { backToList(); return; }
+        const x = t.closest('[data-cpclose]');
+        if (x) { closeDetail(); return; }
         const pill = t.closest('[data-cptab]');
         if (pill) {
           S.view = pill.getAttribute('data-cptab') || 'active';
-          S.detail = null;
           // 换视图清掉筛选值：搜索框只在活跃/观察池显示，留着旧值会让别的视图卡片被静默藏掉
           S.el.input.value = '';
           S.html = Object.create(null);
@@ -518,6 +568,29 @@ export default {
         if (card) { openDetail(card.getAttribute('data-slug'), card.getAttribute('data-name')); }
       });
 
+      // 收起：双击卡片外空白（旧页 2026-10-02 主人定：单击遮罩太易误触，不做）
+      wrap.addEventListener('dblclick', (ev) => {
+        if (!S.detail) return;
+        const t = ev.target;
+        if (!t || !t.closest) return;
+        if (t.closest('.cp-mbox')) return;          // 卡片体内双击不动
+        if (t.closest('.cp-modal')) closeDetail();
+      });
+
+      // Esc：只关最上层。K 线（z=100）与板块详情（z=50）都在概况弹层（45）之上——
+      //   它们先关，概况留着继续看。K 线在 capture 阶段就 stopImmediatePropagation，
+      //   这里仍再判一次（防注册顺序变化）；板块详情在其上时同理。
+      const onKey = (ev) => {
+        if (!S.detail) return;
+        if (ev.key !== 'Escape' && ev.key !== 'Esc') return;
+        const km = document.getElementById('klineModal');
+        if (km && km.style.display && km.style.display !== 'none') return;
+        if (document.querySelector('.sector-modal')) return;
+        closeDetail();
+      };
+      document.addEventListener('keydown', onKey);
+      S.onKey = onKey;
+
       S.el.input.addEventListener('input', applyFilter);
 
       await load();
@@ -527,6 +600,9 @@ export default {
       const S = this._cp;
       if (!S) return;
       S.alive = false;
+      if (S.onKey && typeof document !== 'undefined') document.removeEventListener('keydown', S.onKey);
+      if (S.el && S.el.modal && S.el.modal.parentNode) S.el.modal.remove();
+      S.detail = null;
       S.html = Object.create(null);
       this._cp = null;
     },

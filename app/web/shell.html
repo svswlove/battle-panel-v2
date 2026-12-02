@@ -5,10 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>作战面板 v2</title>
 <link rel="icon" type="image/x-icon" href="/static/panel-v2.ico" />
-<!-- 主题唯一源 = legacy/themes.css（sync_vendor 从 engine/web/themes.css 同步）。
-     批次 0 纪律：**不复制**第二份色表，v2 壳与旧壳共用同一份 token；
-     core 的 /static 指向 app/web/，故这里按已挂载的 /legacy 静态路由引用。 -->
-<link rel="stylesheet" href="/legacy/themes.css" />
+<!-- 主题唯一源 = v2 独立 Material 3 色表（/static/themes.css）。 -->
+<link rel="stylesheet" href="/static/themes.css" />
 <link rel="stylesheet" href="/static/shell.css" />
 </head>
 <body>
@@ -37,32 +35,51 @@
 </aside>
 
 <main class="main" id="main">
-  <header class="main-head">
-    <h1 class="main-title" id="main-title">面板</h1>
-    <span class="main-sub" id="main-sub"></span>
-  </header>
+  <h1 class="sr-only" id="main-title">面板</h1>
+  <span class="sr-only" id="main-sub"></span>
+  <span class="req-pill" id="req-pill" data-un="1" hidden aria-live="polite">
+    <i class="req-spin" aria-hidden="true"></i>
+    <span id="req-pill-text">读取数据中…</span>
+  </span>
 
   <div class="banner" id="banner" hidden></div>
 
   <section class="stage" id="stage" aria-live="polite">
     <div class="empty" id="empty">正在加载插件…</div>
   </section>
+
+  <div class="stage-shield" id="stage-shield" data-un="1" hidden aria-hidden="true">
+    <div class="sh-wire" aria-hidden="true">
+      <div class="sh-kpis"><i></i><i></i><i></i><i></i></div>
+      <div class="sh-cols">
+        <div class="sh-box"><span></span><span></span><span></span><span></span></div>
+        <div class="sh-box"><span></span><span></span><span></span></div>
+      </div>
+    </div>
+    <div class="sh-card" role="status" aria-live="polite">
+      <i class="sh-spin" aria-hidden="true"></i>
+      <div class="sh-txt">
+        <div class="sh-title" id="sh-title">正在加载页面…</div>
+        <div class="sh-sub" id="sh-sub">正在等待服务器返回数据</div>
+      </div>
+    </div>
+  </div>
 </main>
 
 <div class="scrim" id="scrim"></div>
 
-<!-- 设置抽屉：照搬旧壳 #drawer（引擎状态 / 主题 / 字号 / 操作 / 服务） -->
+<!-- 设置抽屉（工作台状态 / 主题 / 字号 / 动效 / 服务） -->
 <aside class="drawer" id="drawer" aria-label="设置">
   <div class="dr-hd"><span class="dr-t">设置</span><button type="button" class="dr-x" id="drawer-close" aria-label="关闭">✕</button></div>
   <div class="dr-body">
     <div class="sec">
-      <div class="sec-t">引擎状态</div>
-      <div class="stat s-readonly" id="stat"><span class="dot"></span><span class="lab" id="stat-lab">加载中…</span><span class="dd" id="stat-data"></span><span class="ts" id="stat-ts"></span></div>
+      <div class="sec-t">工作台状态</div>
+      <div class="stat s-running" id="stat"><span class="dot"></span><span class="lab" id="stat-lab">加载中…</span><span class="dd" id="stat-data"></span><span class="ts" id="stat-ts"></span></div>
       <div class="hint" id="stat-hint"></div>
     </div>
     <div class="sec">
-      <div class="sec-t">主题</div>
-      <select id="theme-sel" aria-label="主题"></select>
+      <div class="sec-t">主题风格</div>
+      <div class="seg" id="theme-seg" role="radiogroup" aria-label="主题"></div>
     </div>
     <div class="sec">
       <div class="sec-t">字体大小</div>
@@ -71,16 +88,15 @@
       </div>
     </div>
     <div class="sec">
-      <div class="sec-t">操作</div>
-      <div class="row">
-        <button type="button" class="btn danger" id="btn-kill">⛔ 急停</button>
+      <div class="sec-t">动效力度</div>
+      <div class="seg" id="fx-seg">
+        <button type="button" data-fx="off">关</button><button type="button" data-fx="light">轻</button><button type="button" data-fx="mid">标准</button>
       </div>
-      <div class="msg" id="act-msg"></div>
     </div>
     <div class="sec">
       <div class="sec-t">服务</div>
       <div class="row"><button type="button" class="btn" id="btn-restart">↻ 重启面板</button></div>
-      <div class="hint">重启作战面板进程（8810）：约 3–6 秒不可用，就绪后本页自动刷新。旧 8800 引擎已退役，不在本按钮范围内。</div>
+      <div class="hint">重启作战面板服务（8810）：约 3–6 秒不可用，就绪后本页自动刷新。</div>
       <div class="msg" id="svc-msg"></div>
     </div>
     <div class="sec">
@@ -89,7 +105,7 @@
       <div class="msg" id="core-version"></div>
     </div>
   </div>
-  <div class="dr-ft">v2 壳 · 主题唯一源 legacy/themes.css</div>
+  <div class="dr-ft">作战面板 v2 · Material 3 主题体系</div>
 </aside>
 
 <!-- 搜索面板：照搬旧壳 #sPanel / ShellSearch 交互，fetch 打本进程 /api/shell/search -->

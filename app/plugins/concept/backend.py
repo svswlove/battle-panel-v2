@@ -36,6 +36,9 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+# 只读路径常量（空态文案要给绝对路径，不能在前端猜；与 alert / compat 等插件同款用法）
+from app.core import paths as core_paths
+
 # 插件模块加载方式说明（与 paper 插件同款处理）：
 # 生产时 core 用 `spec_from_file_location("_panel_v2_plugin_concept_backend", ...)` 加载，
 # 那种情况下本模块**没有父包**，相对导入不存在；测试里走 `app.plugins.concept.backend` 包导入。
@@ -284,6 +287,26 @@ def _sector_names(ctx: Any) -> Dict[str, str]:
     return names
 
 
+def _concept_guide(why: Optional[str] = None) -> str:
+    """概念页「缺总表」空态话术：缺什么 / 放哪里 / 怎么生成（一行一条）。
+
+    2026-11-20：文案只在本函数维护，前端拿 error/guide 逐行排版；
+    结构说明文档（docs/CONTENT_SPEC.md）当前不存在，指向「仓库 docs/ 下的结构说明」不写死路径。
+    """
+    base = core_paths.text_dir(TEXT_DIR_NAME)
+    if base is None:                          # 白名单被改动时的兜底，仅用于文案
+        base = core_paths.SUMMER_DIR / "概念追踪"
+    lines = []
+    if why:
+        lines.append("原因：%s" % why)
+    lines.append("缺文件：%s —— 概念页的唯一数据源（活跃/观察池/链位/已归档都从这里读）"
+                 % source.MASTER_NAME)
+    lines.append("放这里：%s" % (base / source.MASTER_NAME))
+    lines.append("怎么生成：python tools/seed_demo.py 一键铺一份自洽的演示数据（复盘 MD + 概念总表）；"
+                 "正式内容照仓库 docs/ 下的复盘/概念 MD 结构说明写")
+    return "\n".join(lines)
+
+
 def build_concept_index(ctx: Any) -> Dict[str, Any]:
     """无 slug → 总表索引（旧端 `JSONResponse(_backfill_chain_codes(load_index()))` 同口径）。
 
@@ -295,6 +318,9 @@ def build_concept_index(ctx: Any) -> Dict[str, Any]:
     # 链位/核心标的是**离散 token**（已按分隔符切开）→ 可安全享用临时名表面兜底
     resolve = _make_name_to_code(table["names"], table["surface"])
     data = source.load_index(concept_dir, _sector_names(ctx), resolve)
+    if data.get("ok") is False:
+        # 2026-11-20：缺总表不再只给一行 error；补一份三步引导（前端渲染成引导卡，error 保持短句）
+        data = dict(data, guide=_concept_guide(str(data.get("error") or "")))
     return _backfill_chain_codes(data, resolve)
 
 
@@ -334,8 +360,9 @@ def register(ctx: Any) -> APIRouter:
             raise
         except FileNotFoundError as e:
             # 2026-11-15：概念知识库目录/文件缺失属「数据不可用」（未部署知识库是常态），
-            # 回 503 与其它插件同语义；其余异常仍 500。
-            raise HTTPException(status_code=503, detail=f"概念知识库不可用：{e}")
+            # 回 503 与其它插件同语义；2026-11-20：detail 附「缺什么 / 放哪里 / 怎么生成」引导。
+            raise HTTPException(status_code=503,
+                                detail="概念知识库不可用：%s\n%s" % (e, _concept_guide()))
         except Exception as e:  # noqa: BLE001 - 兜底：不 500 拖垮面板
             raise HTTPException(status_code=500, detail=f"概念数据读取失败：{e}")
 

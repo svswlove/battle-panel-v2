@@ -235,7 +235,7 @@ def test_panel_css_has_no_raw_colors() -> None:
 
 def test_panel_tokens_are_defined() -> None:
     """引用的 token 必须在 themes.css 里有定义（拼错 token = 样式静默失效）。"""
-    themes = _read(PANEL.parents[1] / "engine" / "web" / "themes.css")
+    themes = _read(PANEL / "app" / "web" / "themes.css")
     tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", themes))
     local = set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(SHELL_CSS)))
     used = set(re.findall(r"var\((--[a-z0-9-]+)", _css_segment()))

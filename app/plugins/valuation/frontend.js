@@ -30,8 +30,14 @@ const CSS = [
   '.val-refresh{font-weight:600}',
   '.val-btn[data-state="running"]{cursor:progress;border-color:var(--accent);color:var(--accent);opacity:0.9}',
   '.val-btn[data-state="failed"]{border-color:var(--danger);color:var(--danger)}',
-  '.val-frame-box{flex:1 1 auto;min-height:0;display:flex;border-radius:var(--radius-md);overflow:hidden;border:var(--border-w) var(--border-style) var(--border-color);background:var(--bg)}',
+  '.val-frame-box{position:relative;flex:1 1 auto;min-height:0;display:flex;border-radius:var(--radius-md);overflow:hidden;border:var(--border-w) var(--border-style) var(--border-color);background:var(--bg)}',
   '.val-frame{flex:1 1 auto;width:100%;height:100%;border:0;display:block;background:var(--bg)}',
+  '.val-loading{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:color-mix(in srgb,var(--bg) 90%,transparent);color:var(--dim);font-size:0.78rem;transition:opacity 120ms ease}',
+  '.val-loading.is-gone{opacity:0;pointer-events:none}',
+  '.val-spin{width:22px;height:22px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 26%,transparent);border-top-color:var(--accent);animation:valSpin 760ms linear infinite}',
+  '@keyframes valSpin{to{transform:rotate(360deg)}}',
+  'html[data-userfx="off"] .val-loading{transition:none}',
+  '@media (prefers-reduced-motion: reduce){.val-loading{transition:none}.val-spin{animation:none;opacity:.75}}',
   '.val-msg{padding:14px 16px;font-size:0.8rem;line-height:1.6;color:var(--fg);background:var(--danger-bg);border:var(--border-w) var(--border-style) var(--danger);border-radius:var(--radius-md);white-space:pre-wrap;word-break:break-word}',
   '.val-msg code{font-family:var(--font-mono);font-size:0.75rem;color:var(--fg-strong)}',
 ];
@@ -269,11 +275,31 @@ export default {
       }
 
       function mountFrame(url, version) {
+        const veil = document.createElement('div');
+        veil.className = 'val-loading';
+        const spin = document.createElement('i');
+        spin.className = 'val-spin';
+        spin.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = '正在加载估值仪表盘…';
+        veil.append(spin, label);
+        let veilGone = false;
+        const hideVeil = function () {
+          if (veilGone) return;
+          veilGone = true;
+          if (veilTimer) { clearTimeout(veilTimer); veilTimer = null; }
+          if (!veil.parentNode) return;
+          veil.classList.add('is-gone');
+          setTimeout(function () { if (veil.parentNode) veil.remove(); }, 130);
+        };
+        let veilTimer = setTimeout(hideVeil, 6000);
+
         const next = document.createElement('iframe');
         next.className = 'val-frame';
         next.title = 'PEG 估值选股仪表盘';
         next.setAttribute('referrerpolicy', 'no-referrer');
         next.addEventListener('load', function () {
+          hideVeil();
           injectNote(next);
           noteBtn.classList.remove('on');      // 换 iframe = 标注模式回到关（新文档里也不会自动开）
           noteBtn.textContent = '标注';
@@ -285,7 +311,7 @@ export default {
         next.dataset.mode = mode;
         next.src = url + (version ? '?v=' + version : '') + '&mode=' + mode;
         box.textContent = '';
-        box.append(next);
+        box.append(next, veil);
         frame = next;
       }
 

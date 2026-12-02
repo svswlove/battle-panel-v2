@@ -7,7 +7,7 @@
   · 只吃 ctx.api.get；数据端点走 root 挂载的 /api/* 绝对路径
   · 刷新纪律：refreshEvery 3000 + _setHtml 同款「内容比对后再写」（防闪）
   · 账本版布局：KPI 六格 / 持仓 14 列 / 今日成交 / 活跃单 / 流水 / 三道门
-  · 本批只读：撤单按钮渲染但点击给「批次 2 接」提示
+  · 活跃单撤单直调 paper 撤单接口（/api/order/cancel、/api/condition/cancel）
 """
 import json
 import re
@@ -89,10 +89,11 @@ def test_only_ctx_api_no_bare_fetch() -> None:
 
 
 def test_consumes_root_endpoints() -> None:
-    """数据端点全部是 root 挂载的绝对 /api/ 路径（shell.js 不拼插件前缀）。"""
+    """数据端点全部是 root 挂载的绝对 /api/ 路径（已去 V1 /api/status 轮询）。"""
     src = _src()
-    for path in ("/api/ledger?mode=", "/api/dashboard.json", "/api/gates", "/api/status"):
+    for path in ("/api/ledger?mode=paper", "/api/dashboard.json", "/api/gates"):
         assert "'" + path in src or '"' + path in src, "缺少端点 %s" % path
+    assert "/api/status" not in src, "已净空 V1 引擎状态接口依赖"
     calls = re.findall(r"""api\.get\(\s*['"]([^'"]+)['"]""", src)
     assert calls, "找不到 api.get 调用"
     for path in calls:
@@ -165,20 +166,21 @@ def test_empty_states() -> None:
     assert "今日无流水" in src
 
 
-def test_ledger_mode_switch_persisted() -> None:
-    """任务书 §功能 2：实盘/纸面切换，localStorage 记忆（沿用旧版键名）。"""
+def test_paper_only_no_v1_live_switch() -> None:
+    """QMT 关停后仅展示模拟盘账本，禁止出现实盘切换/auto_buy 执行器/急停等 V1 残留。"""
     src = _src()
-    assert "panel_ledger_mode" in src
-    assert "localStorage.getItem" in src and "localStorage.setItem" in src
-    assert "switchMode('live')" in src and "switchMode('paper')" in src
+    assert "模拟盘账本" in src
+    for v1_token in ("switchMode", "panel_ledger_mode", "执行器 ", "已急停", "已签收可下单"):
+        assert v1_token not in src, "仍残留 V1 文案/逻辑：%s" % v1_token
 
 
-def test_cancel_button_is_readonly_this_batch() -> None:
-    """任务书 §功能 6：撤单按钮照旧渲染，点击只提示「批次 2 接」，不发写请求。"""
+def test_cancel_button_calls_paper_api() -> None:
+    """活跃单撤单按钮接通 paper 模拟盘撤单接口，成功后重拉账本。"""
     src = _src()
-    assert "data-cancel=\"" in src and "data-ccancel=\"" in src
-    assert "批次 2" in src
-    assert "api.post(" not in src, "本批只读：不应有任何写请求"
+    assert 'data-cancel="' in src and 'data-ccancel="' in src
+    assert "/api/order/cancel" in src and "/api/condition/cancel" in src
+    assert "order_id" in src and "cond_id" in src
+    assert "api.post(" in src
 
 
 def test_gates_strip_rendered() -> None:
@@ -191,12 +193,11 @@ def test_gates_strip_rendered() -> None:
         assert gate in src
 
 
-def test_engine_badges() -> None:
-    """任务书 §功能 1：引擎/执行器/看门狗/急停/签收/心跳 徽章同款齐全。"""
+def test_watchdog_badge_retained() -> None:
+    """保留看门狗健康徽章与模拟盘标志，去除 V1 自动交易徽章。"""
     src = _src()
-    for token in ("执行器 ", "看门狗 ", "已急停", "已签收", "心跳", "纸面 [PAPER]", "实盘"):
-        assert token in src, "引擎徽章缺：%s" % token
-    assert "heartbeat_age_sec" in src and "90" in src, "执行器心跳超时阈值要保留"
+    assert "看门狗 " in src
+    assert "模拟盘账本" in src
 
 
 def test_open_kline_attribute_reserved() -> None:

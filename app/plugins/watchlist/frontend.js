@@ -24,6 +24,7 @@
 // ============================================================================
 
 const LS_MODE = 'wl_mode_v1';          // 盘后 / 实时档记忆（任务书 §功能 2）
+const LS_VIEW = 'wl_view_v1';          // 列表 / 卡片视图记忆（默认 list，零火花请求冷启动秒开）
 const STYLE_ID = 'watchlist-card-css';
 
 const EOD_TTL = 300000;                // 日线序列缓存 5 分钟（旧版一次拉取后永久缓存）
@@ -52,7 +53,25 @@ const LV_CN = { YELLOW: '黄线', WHITE: '白线', EK_OPEN: '动能K下沿', EK_
   N_LOW: 'N型低点', HWM: '保本高水位' };
 
 const CSS = `
-.wl-root{display:flex;flex-direction:column;gap:10px;color:var(--fg)}
+.wl-root{display:flex;flex-direction:column;gap:10px;color:var(--fg);position:relative}
+/* 首屏骨架（2026-11-22）：首次打开时先给形状，避免“空白框架→内容突然砸下来”。
+   实测冷缓存 3.06s，其中 62 只票的火花图占约 3s；骨架只盖取数那一段，出数据即撤。
+   口径：以下三行是骨架版历史说明（已废弃，现行是下方转圈版）——静态灰条，不做无限扫光（规范 L2：扫光等于说“不知道还要多久”）。 */
+/* 首屏加载指示（2026-11-22 主人：要个转圈，而不是一片空白让人以为页面坏了）
+   为何不用骨架卡：灰块只是占位，容易被读成“卡片加载失败了就摆几个空框”，
+   转圈是“正在工作”的标准语义，不承诺进度。
+   定位：居中 + 46vh 最小高，不贴顶，也不会因为容器空而塌成一条（之前遮罩被压扁的坑）。 */
+.wl-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;min-height:46vh;color:var(--dim);font-size:13px;letter-spacing:.02em}
+.wl-spin{width:26px;height:26px;border-radius:50%;
+  border:2px solid var(--line);border-top-color:var(--accent);
+  animation:wlSpin 760ms linear infinite}
+@keyframes wlSpin{to{transform:rotate(360deg)}}
+.wl-loading-txt{color:var(--dim)}
+/* 系统开了减少动画：去掉旋转（防眩晕），文字留着——用户仍能知道在加载 */
+@media (prefers-reduced-motion: reduce){
+  .wl-spin{animation:none;border-top-color:var(--accent);opacity:.6}
+}
 .wl-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .wl-title{margin:0;font-size:0.98rem;font-weight:600;color:var(--fg-strong)}
 .wl-meta{color:var(--dim);font-size:0.7rem}
@@ -88,6 +107,11 @@ const CSS = `
 .wl-gsep{width:1px;height:16px;background:var(--line);margin:0 2px}
 .wl-ginput{border:var(--border-w) var(--border-style) var(--accent);background:var(--card);color:var(--fg);font:inherit;font-size:0.72rem;border-radius:var(--radius-pill);padding:1px 8px;outline:none;min-width:72px}
 .wl-mode{display:inline-flex;align-items:center;gap:6px}
+.wl-view-seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-pill);overflow:hidden;background:var(--card2)}
+.wl-view-btn{border:0;background:transparent;color:var(--dim);font:inherit;font-size:0.72rem;padding:2px 10px;cursor:pointer;line-height:1.55;transition:background .12s ease,color .12s ease}
+.wl-view-btn + .wl-view-btn{border-left:1px solid var(--line-soft)}
+.wl-view-btn:hover{color:var(--fg-strong)}
+.wl-view-btn.is-on{background:var(--accent);color:var(--accent-on);font-weight:600}
 .wl-mode-t{font-size:0.72rem;color:var(--dim)}
 .wl-mode-t.is-on{color:var(--fg-strong);font-weight:600}
 .wl-sw{position:relative;width:38px;height:20px;border-radius:var(--radius-pill);border:var(--border-w) var(--border-style) var(--border-color);background:var(--card2);cursor:pointer;padding:0}
@@ -96,28 +120,56 @@ const CSS = `
 .wl-sw.is-live i{transform:translateX(18px);background:var(--accent-on)}
 .wl-msg{font-size:0.75rem;color:var(--dim);min-height:14px}
 .wl-msg.is-err{color:var(--up)}
-.wl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(246px,1fr));gap:14px}
-.wl-grid.is-sec{grid-template-columns:repeat(auto-fill,minmax(292px,1fr))}
-.wl-wc{background:var(--card2);border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-md);padding:11px 12px;min-height:204px;display:flex;flex-direction:column;cursor:grab;overflow:hidden}
-.wl-wc.is-sec{min-height:240px}
+/* ---- 列表视图（M3 紧凑表格，零火花请求秒开） ---- */
+.wl-list-wrap{background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius-md);overflow:auto;box-shadow:var(--shadow-1,none)}
+.wl-list-tbl{width:100%;border-collapse:collapse;font-size:0.78rem;font-variant-numeric:tabular-nums}
+.wl-list-tbl th{position:sticky;top:0;z-index:2;background:var(--card2);color:var(--dim);font-weight:500;font-size:0.72rem;padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap;user-select:none}
+.wl-list-tbl th.n,.wl-list-tbl td.n{text-align:right}
+.wl-list-tbl th.is-sort{cursor:pointer}
+.wl-list-tbl th.is-sort:hover{color:var(--accent)}
+.wl-list-tbl th.is-on{color:var(--accent);font-weight:600}
+.wl-list-tbl td{padding:7px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle;white-space:nowrap}
+.wl-list-tbl tbody tr:last-child td{border-bottom:none}
+.wl-list-tbl tbody tr:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.wl-list-tbl tr.wl-tr.is-drag{opacity:.45}
+.wl-list-name{display:inline-flex;align-items:center;gap:6px;max-width:190px}
+.wl-list-name .wl-nm{font-size:0.84rem;flex:0 1 auto}
+.wl-list-lv{font-size:0.72rem;color:var(--dim)}
+.wl-list-lv b{font-weight:600;color:var(--fg)}
+.wl-list-lv b.is-near{color:var(--warn)}
+.wl-list-lv b.up{color:var(--up)}
+.wl-list-lv b.down{color:var(--down)}
+.wl-list-act{text-align:right;width:36px}
+.wl-ord{color:var(--dim);font-family:var(--font-mono);font-size:0.72rem;cursor:grab;text-align:center;width:32px}
+/* ---- 卡片视图（现代 M3 卡片重构） ---- */
+.wl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(256px,1fr));gap:14px}
+.wl-grid.is-sec{grid-template-columns:repeat(auto-fill,minmax(296px,1fr))}
+.wl-wc{background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius-lg,var(--radius-md));padding:12px 13px;min-height:212px;display:flex;flex-direction:column;gap:5px;cursor:grab;overflow:hidden;box-shadow:var(--shadow-1,none);transition:border-color .14s ease,transform .14s ease}
+.wl-wc:hover{border-color:var(--line)}
+.wl-wc.is-sec{min-height:244px}
 .wl-wc.is-drag{opacity:.45}
-.wl-wc-hd{display:flex;align-items:baseline;gap:6px}
+.wl-wc-hd{display:flex;align-items:center;gap:6px;min-width:0}
 .wl-cd{font-size:0.72rem;color:var(--dim);font-family:var(--font-mono)}
-.wl-nm{font-size:1rem;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg-strong)}
+.wl-nm{font-size:0.98rem;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg-strong)}
 .wl-nm.is-link,.wl-cd.is-link{cursor:pointer}
 .wl-nm.is-link:hover,.wl-cd.is-link:hover{color:var(--accent);text-decoration:underline dotted;text-underline-offset:2px}
 .wl-wc.is-sec .wl-nm{flex:0 1 auto}
-.wl-bd{font-size:0.62rem;padding:1px 6px;border-radius:5px;background:var(--accent);color:var(--accent-on);font-weight:700}
-.wl-x{border:0;background:transparent;color:var(--dim);cursor:pointer;font-size:0.74rem;padding:0 2px;font-family:inherit}
+.wl-bd{font-size:0.62rem;padding:1px 6px;border-radius:var(--radius-sm);background:var(--accent);color:var(--accent-on);font-weight:700}
+.wl-x{border:0;background:transparent;color:var(--dim);cursor:pointer;font-size:0.74rem;padding:0 3px;font-family:inherit}
 .wl-x:hover{color:var(--up)}
 .wl-wc.is-sec .wl-x{margin-left:auto}
-.wl-px{display:flex;align-items:baseline;justify-content:space-between;margin:3px 0 4px}
-.wl-price{font-size:1.5rem;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums}
-.wl-chg{font-size:0.95rem;font-weight:600;font-variant-numeric:tabular-nums}
-.wl-chg.up{color:var(--up)}
-.wl-chg.down{color:var(--down)}
-.wl-main{width:100%;height:70px;display:block}
+.wl-px{display:flex;align-items:baseline;justify-content:space-between;margin:1px 0 2px}
+.wl-price{font-size:1.45rem;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums;letter-spacing:-0.01em}
+.wl-chg{font-size:0.92rem;font-weight:600;font-variant-numeric:tabular-nums;padding:1px 7px;border-radius:var(--radius-pill);background:var(--card2)}
+.wl-chg.up{color:var(--up);background:var(--up-bg)}
+.wl-chg.down{color:var(--down);background:var(--down-bg)}
+.wl-chart-box{background:var(--card2);border:1px solid var(--line-soft);border-radius:var(--radius-sm);padding:5px 6px}
+.wl-main{width:100%;height:68px;display:block}
+/* 图未补时的一条淡基准线（2026-11-22）：卡片已出、火花图还在路上（实测差 3.3s），
+   完全空白容易被读成“图坏了”。:empty 不支持时自然退化，零副作用。 */
+.wl-main:empty{background:linear-gradient(180deg,transparent 49%,var(--line-soft) 49%,var(--line-soft) 51%,transparent 51%)}
 .wl-sub{width:100%;height:28px;display:block;margin-top:4px}
+.wl-sub:empty{background:var(--line-soft);opacity:.55;border-radius:2px}
 .wl-wc.is-sec .wl-main{flex:2 1 48px;min-height:48px;height:auto}
 .wl-wc.is-sec .wl-sub{flex:1 1 24px;min-height:24px;height:auto}
 .wl-wc.is-sec .wl-main path,.wl-wc.is-sec .wl-sub path{vector-effect:non-scaling-stroke}
@@ -262,6 +314,18 @@ function writeMode(mode) {
   try { localStorage.setItem(LS_MODE, mode); } catch (e) { /* 隐私模式写不进去：忽略 */ }
 }
 
+function readView() {
+  try {
+    return localStorage.getItem(LS_VIEW) === 'card' ? 'card' : 'list';
+  } catch (e) {
+    return 'list';
+  }
+}
+
+function writeView(view) {
+  try { localStorage.setItem(LS_VIEW, view); } catch (e) { /* 隐私模式写不进去：忽略 */ }
+}
+
 // ---------------------------------------------------------------- 卡片
 
 export default {
@@ -280,6 +344,8 @@ export default {
         ctx: ctx,
         root: root,
         mode: readMode(),          // 'eod' 盘后 | 'live' 实时
+        view: readView(),          // 'list' 列表（默认） | 'card' 卡片
+        sort: { key: 'order', dir: 'asc' },
         group: '',                 // 当前分组 id（首帧由 loadAll 兜底）
         data: null,                // /api/watchlist.json 原样
         levels: {},                // code -> 最近关键位（本插件 /levels，保留既有增值）
@@ -376,10 +442,18 @@ export default {
       //   搜索 DOM 仍建但**不挂到页面**：它牵涉下拉/防抖/点外部关闭与 refresh 的「搜索中不重绘」，
       //   整块拆会把那条判断一起带走；先停用，代码留待清理。
       const mmdd = div('wl-groups wl-mmdd');
+      const viewBox = div('wl-view-seg');
+      for (const [k, label] of [['list', '列表'], ['card', '卡片']]) {
+        const vb = document.createElement('button');
+        vb.type = 'button';
+        vb.className = 'wl-view-btn';
+        vb.dataset.wlView = k;
+        vb.textContent = label;
+        viewBox.append(vb);
+      }
       const modeBox = div('wl-mode');
-      // 2026-11-13 主人：排版更简洁 —— 卡内不再重复「自选池」标题（壳已经有一份），
-      //   盘后/实时开关与日期分组同排右侧，分组条独占一行。
-      head.append(meta, div('wl-gap'), modeBox, mmdd);
+      // 2026-11-25：列表/卡片双视图切换与盘后/实时切换置于右端，默认列表模式零火花图秒开。
+      head.append(meta, div('wl-gap'), viewBox, modeBox, mmdd);
 
       const bar = div('wl-bar');
       const groups = div('wl-groups');
@@ -387,12 +461,24 @@ export default {
 
       const msg = div('wl-msg', '');
       const body = div('wl-body');
-      const src = div('wl-src', '拖卡片改组内顺序，拖到分组标签换组；卡片右上 ✕ 移出。'
+      const src = div('wl-src', '列表视图点击表头可排序；卡片与列表均支持拖拽改序或拖到分组标签换组；右上 ✕ 移出。'
         + '数据共用 0AMV 工作台（个股多空=AMV 双线四态；板块多空=AMV 双轨；徽标=buy_signal.db）。');
       wrap.append(head, bar, msg, body, src);
       root.append(wrap);
+
+      // 首屏骨架（2026-11-22 主人：自选页首次打开慢，要个加载动画）
+      // 实测：冷缓存整页 3.06s，卡片形状 61ms 就有了，剩下 3s 在逐只画 62 张火花图；
+      // 关前用户看到的是“空框架 → 内容一次性砸下来”。这里先把形状占住，出数据即撤。
+      // bootOff 幂等：成功路径、失败路径、15s 兜底三条都走它，不会漏挂一个骨架在上面。
+      {
+        const ld = div('wl-loading');
+        ld.appendChild(div('wl-spin'));
+        ld.appendChild(div('wl-loading-txt', '正在加载自选池…'));
+        body.appendChild(ld);
+      }
+      // （数据一到 renderBody 会 body.textContent=''，占位卡自动清掉）
       S.el = { wrap: wrap, head: head, title: title, meta: meta, input: input, drop: drop,
-        mmdd: mmdd,
+        mmdd: mmdd, view: viewBox,
         bar: bar, groups: groups, mode: modeBox, msg: msg, body: body, src: src };
 
       // ---- 分组工具
@@ -479,12 +565,140 @@ export default {
           + '</div>'
           + '<div class="wl-px"><span class="wl-price" title="' + qsrc + '">' + num(q.price, 2) + '</span>'
           + '<span class="wl-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></div>'
+          + '<div class="wl-chart-box">'
           + '<svg class="wl-main" viewBox="0 0 100 52" preserveAspectRatio="none" aria-hidden="true"></svg>'
           + '<svg class="wl-sub" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"></svg>'
+          + '</div>'
           + levelHtml(it.code)
           + '<div class="wl-chips"><span class="wl-chip' + rcls + '"><i class="wl-dot ' + dot + '"></i>'
           + esc(rg || '—') + '</span>' + secchip + dtag + ftag + '</div>'
           + '</div>';
+      };
+
+      // ---- 列表视图行（个股 / 板块共用 wl-wc 与 data-* 语义，支持排序与拖拽）
+      const REGIME_ORD = { '多': 4, '偏多': 3, '偏空': 2, '空': 1 };
+      const sortedGroupItems = (items, isSec) => {
+        if (!S.sort || S.sort.key === 'order') return items;
+        const k = S.sort.key;
+        const mul = S.sort.dir === 'asc' ? 1 : -1;
+        const valOf = (it) => {
+          const q = it.quote || {};
+          if (k === 'price') return q.price;
+          if (k === 'chg') return isSec ? it.pct : q.change_pct;
+          if (k === 'regime') return REGIME_ORD[it.regime] || 0;
+          if (k === 'flow') return it.flow;
+          if (k === 'div') return it.div;
+          if (k === 'lv') {
+            const lv = S.levels[it.code] || S.levels[code6(it.code)];
+            return lv && lv.distance_pct != null ? Math.abs(Number(lv.distance_pct)) : null;
+          }
+          return it.order;
+        };
+        return items.slice().sort((a, b) => {
+          const va = valOf(a);
+          const vb = valOf(b);
+          const na = va == null || !isFinite(Number(va));
+          const nb = vb == null || !isFinite(Number(vb));
+          if (na && nb) return 0;
+          if (na) return 1;
+          if (nb) return -1;
+          return (Number(va) - Number(vb)) * mul;
+        });
+      };
+
+      const listStockRowHtml = (it, idx) => {
+        const q = it.quote || {};
+        const sec = it.sector || {};
+        const l2 = sec.l2 || {};
+        const rg = it.regime || '';
+        const rcls = (rg === '多' || rg === '偏多') ? ' is-bull' : ((rg === '空' || rg === '偏空') ? ' is-bear' : '');
+        const dot = DOT_CLS[rg] || 'dot-flat';
+        const badges = (it.badges || []).slice(0, 2).map((b) => (
+          '<span class="wl-bd" title="' + esc((b && b.desc) || '') + '">' + esc(b && b.label) + '</span>'
+        )).join('');
+        const l2rg = l2.regime || '';
+        const sdot = DOT_CLS[l2rg] || 'dot-flat';
+        const scls = (l2rg === '多' || l2rg === '偏多') ? ' is-bull' : ((l2rg === '空' || l2rg === '偏空') ? ' is-bear' : '');
+        const secHtml = l2.name ? (
+          '<span class="wl-chip is-link' + scls + '" data-role="sector" data-open-amv="' + esc(l2.code)
+          + '" data-open-name="' + esc(l2.name) + '" data-code="' + esc(l2.code)
+          + '" data-name="' + esc(l2.name) + '"><span class="wl-cnm">' + esc(l2.name)
+          + '</span><i class="wl-dot ' + sdot + '"></i></span>'
+        ) : '<span class="wl-list-lv">—</span>';
+        const fl = (it.flow == null || !isFinite(Number(it.flow))) ? null : Number(it.flow);
+        const dv = (it.div == null || !isFinite(Number(it.div))) ? null : Number(it.div);
+        const lv = S.levels[it.code] || S.levels[code6(it.code)];
+        let lvCell = '<span class="wl-list-lv">—</span>';
+        if (lv) {
+          const d = Number(lv.distance_pct);
+          const c = Math.abs(d) <= 1 ? 'is-near' : (d > 0 ? 'up' : 'down');
+          const mark = lv.effective === false ? '·破' : '';
+          lvCell = '<span class="wl-list-lv"><b class="' + c + '">'
+            + esc(LV_CN[lv.level_type] || lv.level_type || '—') + mark + '</b> '
+            + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</span>';
+        }
+        return '<tr class="wl-tr" draggable="true" data-code="' + esc(it.code) + '" data-kind="stock"'
+          + ' data-group="' + esc(it.group || '') + '">'
+          + '<td class="wl-ord">' + (idx + 1) + '</td>'
+          + '<td><span class="wl-cd is-link" data-role="kline" data-open-kline="' + esc(it.code)
+          + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
+          + '" data-name="' + esc(it.name) + '">' + esc(code6(it.code)) + '</span></td>'
+          + '<td><div class="wl-list-name"><span class="wl-nm is-link" data-role="kline" data-open-kline="'
+          + esc(it.code) + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
+          + '" data-name="' + esc(it.name) + '">' + esc(it.name || code6(it.code)) + '</span>' + badges + '</div></td>'
+          + '<td><span class="wl-chip' + rcls + '"><i class="wl-dot ' + dot + '"></i>' + esc(rg || '—') + '</span></td>'
+          + '<td class="n">' + num(q.price, 2) + '</td>'
+          + '<td class="n"><span class="' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></td>'
+          + '<td class="n"><span class="' + (fl == null ? '' : signCls(fl)) + '">'
+          + (fl == null ? '—' : ((fl > 0 ? '+' : '') + fl.toFixed(1) + '亿')) + '</span></td>'
+          + '<td class="n"><span class="' + (dv == null ? '' : signCls(dv)) + '">'
+          + (dv == null ? '—' : ((dv > 0 ? '+' : '') + dv.toFixed(1) + 'pp')) + '</span></td>'
+          + '<td>' + secHtml + '</td>'
+          + '<td class="n">' + lvCell + '</td>'
+          + '<td class="wl-list-act"><button type="button" class="wl-x" data-role="remove" data-code="'
+          + esc(it.code) + '" title="移出自选池">✕</button></td>'
+          + '</tr>';
+      };
+
+      const listSectorRowHtml = (it, idx) => {
+        const rg = it.regime || '';
+        const rcls = (rg === '多') ? ' is-bull' : (rg === '空' ? ' is-bear' : '');
+        const dot = DOT_CLS[rg] || 'dot-flat';
+        return '<tr class="wl-tr is-sec" draggable="true" data-code="' + esc(it.code) + '" data-kind="sector"'
+          + ' data-level="' + esc(it.level || 'L2') + '" data-group="' + esc(it.group || '') + '">'
+          + '<td class="wl-ord">' + (idx + 1) + '</td>'
+          + '<td><span class="wl-nm is-link" data-role="sector" data-open-amv="' + esc(it.code)
+          + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
+          + '" data-name="' + esc(it.name) + '">' + esc(it.name || it.code) + '</span></td>'
+          + '<td>' + (it.level ? '<span class="wl-chip">' + esc(it.level) + '</span>' : '—') + '</td>'
+          + '<td><span class="wl-chip' + rcls + '"><i class="wl-dot ' + dot + '"></i>' + esc(rg || '—') + '</span></td>'
+          + '<td class="n"><span class="' + signCls(it.pct) + '">' + pct(it.pct) + '</span></td>'
+          + '<td class="n"><span class="wl-list-lv">' + esc(it.quote_date || '—') + '</span></td>'
+          + '<td class="wl-list-act"><button type="button" class="wl-x" data-role="remove" data-code="'
+          + esc(it.code) + '" title="移出自选池">✕</button></td>'
+          + '</tr>';
+      };
+
+      const listTableHtml = (items, isSec) => {
+        const th = (label, key, cls) => {
+          const on = S.sort && S.sort.key === key;
+          const arr = on ? (S.sort.dir === 'asc' ? ' ↑' : ' ↓') : '';
+          return '<th class="' + (cls || '') + (key ? ' is-sort' : '') + (on ? ' is-on' : '')
+            + '"' + (key ? ' data-sort="' + key + '"' : '') + '>' + label + arr + '</th>';
+        };
+        const ordered = sortedGroupItems(items, isSec);
+        if (isSec) {
+          return '<div class="wl-list-wrap"><table class="wl-list-tbl"><thead><tr>'
+            + th('#', 'order') + th('板块') + th('层级') + th('多空', 'regime')
+            + th('涨幅', 'chg', 'n') + th('日期', '', 'n') + '<th></th>'
+            + '</tr></thead><tbody>' + ordered.map(listSectorRowHtml).join('') + '</tbody></table></div>';
+        }
+        return '<div class="wl-list-wrap"><table class="wl-list-tbl"><thead><tr>'
+          + th('#', 'order') + th('代码') + th('名称 / 买点') + th('多空', 'regime')
+          + th('现价', 'price', 'n') + th('涨跌%', 'chg', 'n')
+          + th('主力', 'flow', 'n') + th('5日背离', 'div', 'n')
+          + th('所属板块') + th('关键位', 'lv', 'n') + '<th></th>'
+          + '</tr></thead><tbody>' + ordered.map(listStockRowHtml).join('') + '</tbody></table></div>';
       };
 
       // ---- 板块卡片（照旧 Tab watchSectorCardHtml）
@@ -504,10 +718,12 @@ export default {
           + (it.level ? '<span class="wl-chip">' + esc(it.level) + '</span>' : '')
           + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="移出自选池">✕</button>'
           + '</div>'
+          + '<div class="wl-chart-box">'
           + '<svg class="wl-main" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>'
           + '<div class="wl-kv2" data-kv="0">涨幅 <b class="' + signCls(it.pct) + '">' + pct(it.pct) + '</b></div>'
           + '<svg class="wl-sub" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"></svg>'
           + '<div class="wl-kv2" data-kv="1">AMV <b>—</b></div>'
+          + '</div>'
           + '</div>';
       };
 
@@ -557,7 +773,27 @@ export default {
           + sectorGs.map(mk).join('');
       };
 
-      // ---- 盘后 / 实时开关
+      // ---- 列表 / 卡片双视图切换 + 盘后 / 实时开关
+      const renderViewToggle = () => {
+        const box = S.el.view;
+        if (!box) return;
+        for (const btn of box.querySelectorAll('.wl-view-btn')) {
+          const on = btn.dataset.wlView === S.view;
+          btn.classList.toggle('is-on', on);
+          btn.setAttribute('aria-pressed', String(on));
+        }
+      };
+      viewBox.addEventListener('click', (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest('[data-wl-view]') : null;
+        if (!btn) return;
+        const k = btn.dataset.wlView;
+        if (!k || S.view === k) return;
+        S.view = k;
+        writeView(k);
+        lastSig = '';
+        render();
+      });
+
       const renderMode = () => {
         const box = S.el.mode;
         box.textContent = '';
@@ -583,6 +819,7 @@ export default {
       // 实时档不跳（当日分时点位每秒在变，必须重画）；日线缓存过期也不跳（否则图会停在旧数据上）。
       let lastSig = '';
       const eodStale = () => {
+        if (S.view !== 'card') return false;
         for (const it of groupItems()) {
           if (it.kind === 'stock' && !fresh(S.eod.get(it.code), EOD_TTL)) return true;
         }
@@ -590,7 +827,8 @@ export default {
       };
       const dataSig = (d) => {
         const items = (d && d.items) || [];
-        let s = String((d && d.quote_asof) || '') + '#' + S.mode + '#' + S.group + '#' + items.length;
+        let s = String((d && d.quote_asof) || '') + '#' + S.mode + '#' + S.view + '#'
+          + (S.sort ? S.sort.key + ':' + S.sort.dir : '') + '#' + S.group + '#' + items.length;
         for (const it of items) {
           const q = it.quote || {};
           s += '|' + it.code + ',' + it.group + ',' + it.order + ',' + q.price + ',' + q.change_pct
@@ -610,12 +848,13 @@ export default {
           + ' · 行情 ' + relTime(d.quote_asof);
         S.el.groups.innerHTML = groupBarHtml();
         renderMmdd();
+        renderViewToggle();
         renderMode();
         const sig = dataSig(d) + '#' + (MOD.levels.at || 0);
         if (S.mode === 'eod' && sig === lastSig && !eodStale()) return;   // 无变化 → 保留现有 DOM
         lastSig = sig;
         renderBody();
-        hydrate();
+        if (S.view === 'card') hydrate();
       };
 
       const renderBody = () => {
@@ -626,7 +865,12 @@ export default {
         if (!items.length) {
           const gname = (findGroup(S.group) || {}).name || '该分组';
           S.el.body.append(div('wl-empty-hint', '「' + gname
-            + '」暂无卡片。用顶部搜索框加入，或把其它分组的卡片拖到上方同类型分组标签。'));
+            + '」暂无条目。用顶部搜索框加入，或把其它分组的条目拖到上方同类型分组标签。'));
+          return;
+        }
+        if (S.view !== 'card') {
+          S.el.body.innerHTML = listTableHtml(items, cur.kind === 'sector');
+          for (const rowEl of S.el.body.querySelectorAll('.wl-tr')) S.els.set(rowEl.dataset.code, rowEl);
           return;
         }
         const grid = document.createElement('div');
@@ -929,6 +1173,9 @@ export default {
       };
 
       // 实时档并发上限 4（同旧 Tab _watchLiveFetch）+ 序号：切档/切组后旧回调作废
+      // 实时档并发上限（2026-11-22 主人反馈冷启动 5~10s）：4 → 8。
+      // 实测单只分时冷 165–443ms、热 25ms；62 只 / 4 并发 = 15.5 批 ≈ 5s，这就是冷启动的主因。
+      // 本机 FastAPI（同步路由走线程池），8 并发安全；再高会抢文件 IO，收益转负。
       const hydrateLiveStocks = (stocks) => {
         const seq = ++S.liveSeq;
         const codes = stocks.map((x) => x.code);
@@ -937,7 +1184,7 @@ export default {
         const next = () => {
           if (!S.alive || seq !== S.liveSeq) return;
           if (i >= codes.length && running === 0) return;
-          while (running < 4 && i < codes.length) {
+          while (running < 8 && i < codes.length) {
             const code = codes[i];
             i += 1;
             running += 1;
@@ -963,7 +1210,7 @@ export default {
         const next = () => {
           if (!S.alive || seq !== S.eodSeq) return;
           if (i >= todo.length && running === 0) return;
-          while (running < 4 && i < todo.length) {
+          while (running < 8 && i < todo.length) {
             const code = todo[i].code;
             i += 1;
             running += 1;
@@ -1068,23 +1315,29 @@ export default {
 
       const loadAll = async () => {
         if (!S.alive) return;
-        // 条目与关键位并行取（原来串行 await，白等一个 RTT）；关键位 60s 内复用模块缓存
+        // 条目与关键位并行发：若关键位冷启较慢（>180ms），不阻塞自选主表首帧先行画出
         const lc = MOD.levels;
         const levelsP = (lc.data && (Date.now() - lc.at) < LEVELS_CACHE_MS)
           ? Promise.resolve(lc.data)
           : fetchLevels().then((v) => {
             if (v) MOD.levels = { at: Date.now(), data: v };
+            if (S.alive && v && S.data) { S.levels = v; lastSig = ''; render(); }
             return v;
           });
+        const levelsSoftP = Promise.race([
+          levelsP,
+          new Promise((res) => { setTimeout(() => res(null), 180); }),
+        ]);
         let d = null;
         try {
           const r = await Promise.all([
             api.get('/api/watchlist.json' + (S.mode === 'live' ? '?mode=live' : '')),
-            levelsP,
+            levelsSoftP,
           ]);
           d = r[0];
           if (r[1]) S.levels = r[1];
         } catch (e) {
+          body.textContent = '';
           showMsg('加载失败：' + errText(e), true);
           return;
         }
@@ -1380,10 +1633,22 @@ export default {
         deleteGroup(pill.dataset.gid);
       });
 
-      // ---- 事件 · 卡片（✕ 移除 / 名称派发跨卡事件）
+      // ---- 事件 · 卡片/列表（✕ 移除 / 名称派发跨卡事件 / 列表表头排序）
       body.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        const th = t.closest('th[data-sort]');
+        if (th) {
+          const sk = th.dataset.sort;
+          if (S.sort && S.sort.key === sk) {
+            if (S.sort.dir === 'desc') S.sort.dir = 'asc';
+            else S.sort = { key: 'order', dir: 'asc' };
+          } else {
+            S.sort = { key: sk, dir: sk === 'order' ? 'asc' : 'desc' };
+          }
+          render();
+          return;
+        }
         const rm = t.closest('[data-role="remove"]');
         if (rm) {
           ev.stopPropagation();
@@ -1441,7 +1706,7 @@ export default {
           } catch (e) { /* 老浏览器忽略 */ }
           return;
         }
-        const cardEl = ev.target && ev.target.closest ? ev.target.closest('.wl-wc') : null;
+        const cardEl = ev.target && ev.target.closest ? ev.target.closest('.wl-wc,.wl-tr') : null;
         if (!cardEl) return;
         S.drag = { code: cardEl.dataset.code, kind: cardEl.dataset.kind, moved: false };
         cardEl.classList.add('is-drag');
@@ -1475,14 +1740,16 @@ export default {
           }
           return;
         }
-        const cardEl = t.closest('.wl-wc');
+        const cardEl = t.closest('.wl-wc,.wl-tr');
         if (!cardEl || cardEl.dataset.code === S.drag.code) return;
         if (cardEl.dataset.group !== S.group) return;   // 异组卡片不在此重排（换组走分组标签）
         ev.preventDefault();
         const src = S.els.get(S.drag.code);
         if (!src || !cardEl.parentNode) return;
         const r = cardEl.getBoundingClientRect();
-        const after = (ev.clientX - r.left) > r.width / 2;
+        const after = cardEl.tagName === 'TR'
+          ? (ev.clientY - r.top) > r.height / 2
+          : (ev.clientX - r.left) > r.width / 2;
         cardEl.parentNode.insertBefore(src, after ? cardEl.nextSibling : cardEl);
         S.drag.moved = true;
       });
@@ -1515,26 +1782,26 @@ export default {
           saveGroupOrder();
           return;
         }
-        const cardEl = ev.target && ev.target.closest ? ev.target.closest('.wl-wc') : null;
+        const cardEl = ev.target && ev.target.closest ? ev.target.closest('.wl-wc,.wl-tr') : null;
         if (cardEl) cardEl.classList.remove('is-drag');
         clearDropMarks();
         const drag = S.drag;
         S.drag = null;
         if (!drag || !drag.moved) return;
         const codes = [];
-        for (const card of S.el.body.querySelectorAll('.wl-wc')) codes.push(card.dataset.code);
+        for (const card of S.el.body.querySelectorAll('.wl-wc,.wl-tr')) codes.push(card.dataset.code);
         reorderGroup(codes, S.group);   // 组内改序：只提交本组码（带 group）
       });
 
-      // 切 Tab 回来：模块缓存里还有上一帧的条目与日线，先画出来（不等接口），再走正常刷新。
-      // 缓存超过 PAYLOAD_CACHE_MS 就不用（宁可等新数据，也不把旧价当成现价）。
+      // 切 Tab 回来：模块缓存里还有上一帧的条目与日线，先画出来（不等接口），再走后台刷新。
+      // mount 不阻塞等待慢接口：立即返回，让壳撤掉全屏遮蔽，页内按阶段更新。
       const pc = MOD.payload;
       if (pc.data && (Date.now() - pc.at) < PAYLOAD_CACHE_MS) {
         const lc = MOD.levels;
         if (lc.data && (Date.now() - lc.at) < LEVELS_CACHE_MS) S.levels = lc.data;
         applyData(pc.data);
       }
-      await loadAll();
+      loadAll();
     },
 
     async unmount() {

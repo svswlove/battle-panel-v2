@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""dashboard 插件：仪表盘卡的**薄壳**后端（前端批次 1b，docs/task_fe_batch1b.md）。
+"""dashboard 插件：仪表盘卡的**薄壳**后端（已去 V1 实盘自动交易残留，固定消费模拟盘账本）。
 
 本卡的数据全部来自既有 root 挂载端点，前端用 `ctx.api.get('/api/...')` 直接消费
 （shell.js 的 makeCtx 对 `/api/` 开头的路径不拼插件前缀）：
 
 | 端点 | 提供方 | 用途 |
 |---|---|---|
-| `/api/ledger?mode=paper|live` | `paper` 插件（root） | 账户摘要 / 持仓 / 当日成交 / 活跃单 / 流水（主数据） |
-| `/api/dashboard.json` | `compat` 插件（root） | 引擎 / 执行器 / 看门狗 / 环境徽章 |
+| `/api/ledger?mode=paper` | `paper` 插件（root） | 模拟盘账户摘要 / 持仓 / 当日成交 / 活跃单 / 流水（主数据） |
+| `/api/dashboard.json` | `compat` 插件（root） | 看门狗健康摘要与后台快照元数据 |
 | `/api/gates` | `compat` 插件（root） | 三道门状态灯 |
 
 因此本模块**只做健康自省**：不读 panel JSON、不连库、不写盘、不解析行情。
@@ -24,10 +24,9 @@ from fastapi import APIRouter
 
 # 卡的数据源清单（前端 frontend.js 的 DATA_SOURCES 与此逐条对应，测试锁一致性）
 DATA_SOURCES = (
-    "/api/ledger?mode=paper|live",
+    "/api/ledger?mode=paper",
     "/api/dashboard.json",
     "/api/gates",
-    "/api/status",
 )
 
 CARD_ID = "dashboard.main"

@@ -161,6 +161,10 @@ const CSS = [
   '.thm-three{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,0.86fr) minmax(0,1.32fr);gap:6px;align-items:start}',
   '.thm-msg{padding:12px 14px;font-size:0.78rem;line-height:1.7;color:var(--fg);background:var(--danger-bg);border:var(--border-w) var(--border-style) var(--danger);border-radius:var(--radius-md);white-space:pre-wrap;word-break:break-word}',
   '.thm-msg code{font-family:var(--font-mono);font-size:0.72rem;color:var(--fg-strong)}',
+  '.thm-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:36vh;color:var(--dim);font-size:0.78rem}',
+  '.thm-spin{width:22px;height:22px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 26%,transparent);border-top-color:var(--accent);animation:thmSpin 760ms linear infinite}',
+  '@keyframes thmSpin{to{transform:rotate(360deg)}}',
+  '@media (prefers-reduced-motion: reduce){.thm-spin{animation:none;opacity:.75}}',
   '.thm-foot{font-size:0.6rem;color:var(--dim);line-height:1.5;padding:0 2px 2px}',
   '.thm-foot b{color:var(--fg-strong);font-weight:600}',
   '.thm-foot code{font-family:var(--font-mono);font-size:0.62rem}',
@@ -345,6 +349,18 @@ export default {
       root.append(bar);
 
       let cleanup = null;
+      let hasPainted = false;
+
+      function showLoading() {
+        if (hasPainted) {
+          hint.textContent = '刷新读数中…';
+          return;
+        }
+        const box = el('div', 'thm-loading');
+        box.append(el('i', 'thm-spin'), el('span', null, '正在读取市场情绪与恐慌分位…'));
+        root.textContent = '';
+        root.append(bar, box);
+      }
 
       function showMessage(text) {
         const msg = el('div', 'thm-msg');
@@ -354,26 +370,23 @@ export default {
       }
 
       async function load() {
+        showLoading();
         let emotion = null;
         let panic = null;
         let meta = null;
         let emotionErr = null;
         let panicErr = null;
-        try {
-          emotion = await ctx.api.get('/api/p/emotion/payload?history_days=' + EMOTION_WINDOW);
-        } catch (err) {
-          emotionErr = err;
-        }
-        try {
-          panic = await ctx.api.get('/api/panic');
-        } catch (err) {
-          panicErr = err;
-        }
-        try {
-          meta = await ctx.api.get('/meta');
-        } catch (err) {
-          meta = null;   // 口径元信息拿不到不阻断页面：断点用常量兜底，行数显示「缺」
-        }
+        await Promise.all([
+          ctx.api.get('/api/p/emotion/payload?history_days=' + EMOTION_WINDOW)
+            .then((v) => { emotion = v; })
+            .catch((err) => { emotionErr = err; }),
+          ctx.api.get('/api/panic')
+            .then((v) => { panic = v; })
+            .catch((err) => { panicErr = err; }),
+          ctx.api.get('/meta')
+            .then((v) => { meta = v; })
+            .catch(() => { meta = null; }),   // 口径元信息拿不到不阻断页面：断点用常量兜底，行数显示「缺」
+        ]);
 
         // 四维拆解：上游事实（晋级率、全A中位/量能的分位与原始值）由本层透传给插件后端，
         // 四维打分只在后端算一处（见 dims.py）。上游缺哪个就不传，后端会把该项标「缺」。
@@ -428,6 +441,7 @@ export default {
 
       function render(d) {
         const { emotion, panic, meta, today, hist, prev, pdates, panicErr, dims, dimsErr } = d;
+        hasPainted = true;
         root.textContent = '';
         root.append(bar);
 

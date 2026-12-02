@@ -235,3 +235,12 @@ def test_open_uses_batch_sparks() -> None:
     body = m.group(1)
     assert "loadStockSparks" in body, "盘后档主路径必须是批量"
     assert "hydrateEodOneByOne" in body, "批量失败时要退逐票"
+
+
+def test_dual_view_list_and_card_toggle() -> None:
+    """自选页支持列表（默认、零火花图冷启动）与 M3 卡片双视图切换。"""
+    src = _src()
+    assert "wl_view_v1" in src
+    assert "wl-list-tbl" in src and "wl-view-btn" in src
+    assert "if (S.view === 'card') hydrate();" in src
+    assert "await loadAll();" not in src or "loadAll();\n    }," in src

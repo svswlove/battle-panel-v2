@@ -5,7 +5,7 @@
   · 零 import、零裸 fetch、零写盘、零子进程、不写全局、零裸 hex
   · 端点只用绝对 /api/ 路径（concept 插件 mount=root，与旧端同名，不拼插件前缀）
   · 四视图胶囊与旧 renderConcept 一致（活跃/观察池/链位/已归档 + 计数）
-  · 概念卡可点（data-slug）→ 详情（?slug=）；详情返回列表；筛选框只在活跃/观察池
+  · 概念卡可点（data-slug）→ 概况弹层（?slug=）；弹层不替换列表；筛选框只在活跃/观察池
   · 个股名只写 data-open-kline 占位、板块写 data-open-amv，无码 → cp-chip-off（不伪装可点）
   · 链位卡片三段（上游→本环节→下游）；观察池 bull/bear 光谱与徽标
   · 不声明 refreshEvery（总表日频），保留 refresh() 占位
@@ -148,11 +148,37 @@ def test_active_card_opens_detail_only_with_slug() -> None:
     assert "无概况页" in src, "无 slug 的卡片需给出提示文案"
 
 
-def test_detail_has_back_button() -> None:
+def test_detail_opens_centered_modal() -> None:
+    """点概念 → 固定覆盖视口的居中弹层（旧 #cpModal 口径），不再把整块卡内容换成正文。"""
     src = _src()
-    assert 'data-back="1"' in src
-    assert "返回列表" in src
-    assert "backToList" in src
+    assert "'.cp-modal{position:fixed;inset:0" in src
+    assert "'.cp-mbox{" in src and "width:min(940px,96vw)" in src
+    assert "'.cp-mbody{padding:14px 20px 20px;overflow:auto" in src
+    assert "data-cpclose" in src and "✕" in src, "弹层必须有 ✕ 关闭"
+    assert "closeDetail" in src
+    assert "返回列表" not in src, "卡内详情已回退成弹层，不应再留「返回列表」分支"
+    assert "cp-detail-hd" not in src, "卡内详情头已废弃"
+
+
+def test_detail_does_not_replace_list() -> None:
+    """概况正文不得写回列表容器：曾经走 setHtml(S.el.body, ...) → 20 张卡整块消失。"""
+    src = _src()
+    start = src.index("const openDetail")
+    end = src.index("wrap.addEventListener('click'")
+    body = src[start:end]
+    assert "S.el.body" not in body, "概况正文不得落到卡片列表容器"
+    assert "S.el.mbody.innerHTML" in body, "正文入口必须是弹层 body"
+    assert "classList.add('on')" in body, "打开时弹层要显形"
+
+
+def test_detail_close_paths() -> None:
+    """三条关闭路径：✕ / 双击卡片外空白 / Esc；卸载时摘掉 keydown。"""
+    src = _src()
+    assert "closeDetail()" in src
+    assert "addEventListener('dblclick'" in src and "'.cp-mbox'" in src, "双击卡片体不得误关"
+    assert "addEventListener('keydown'" in src
+    assert "removeEventListener('keydown'" in src, "unmount 必须摘 Esc 监听"
+    assert "modal.remove()" in src
 
 
 # ---------------------------------------------------------------- 个股名占位（不绑 K 线）
