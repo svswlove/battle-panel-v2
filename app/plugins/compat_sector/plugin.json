@@ -24,9 +24,7 @@
       "amv_live_sector_track",
       "etf_sector_map"
     ],
-    "json": [
-      "temperature_latest"
-    ],
+    "json": [],
     "lib": [
       "amv_regime",
       "indicators"

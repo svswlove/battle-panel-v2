@@ -278,15 +278,12 @@ def test_manifest_data_write_empty_and_no_undeclared_panel() -> None:
 
 
 def test_manifest_declares_temperature_json() -> None:
-    """N3：temperature_latest 不在 data/panel（在 夏天-activity/工具/temperature_data）
-    → 走 `data.json` + `ctx.json_read`（paths.READABLE_JSON）。
-    """
+    """批 2a：temperature_latest 已从白名单与 manifest 摘除（接口固定返同构骨架）。"""
     from app.core import paths as core_paths
 
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert data["data"]["json"] == ["temperature_latest"]
-    assert "temperature_latest" in core_paths.READABLE_JSON
-    assert core_paths.READABLE_JSON["temperature_latest"].name == "temperature_latest.json"
+    assert data["data"]["json"] == []
+    assert "temperature_latest" not in core_paths.READABLE_JSON
     assert data["version"] == "0.2.1", "2026-10-27 idx_chg 读路径补值 → 0.2.0 → 0.2.1"
 
 
@@ -371,7 +368,7 @@ def test_temperature_fallback_is_old_shape(client: TestClient) -> None:
 
 
 def test_temperature_passthrough_when_available(backend, tmp_path: Path) -> None:
-    """白名单已登记 + manifest 已声明 → 原样透传（走 ctx.json_read，不是 panel_json）。"""
+    """批 2a：temperature_latest 已摘除读分支，即使磁盘残留旧文件也固定返同构空骨架。"""
     doc = {"date": "2026-10-23", "temperature": 65, "band": "高温",
            "dimensions": {"valuation": {"pe": 16.15, "percentile": 44.63, "score": 12}},
            "single_stock_cap": "15%"}
@@ -379,7 +376,8 @@ def test_temperature_passthrough_when_available(backend, tmp_path: Path) -> None
                   jsons={"temperature_latest": doc})
     app = FastAPI()
     app.include_router(backend.register(ctx), prefix="/api")
-    assert TestClient(app).get("/api/temperature_latest.json").json() == doc
+    body = TestClient(app).get("/api/temperature_latest.json").json()
+    assert body["temperature"] is None and body["band"] is None
 
 
 # ---------------------------------------------------------------- sector_card
@@ -908,9 +906,8 @@ def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(core_paths, "READABLE_DB", {"amv_board.db": amv})
     # 落盘缓存指到临时目录：盘后跑测试时不得读写真实 data/panel_v2/_cache
     monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "panel_v2")
-    # temperature 走 json_read：指到不存在的临时文件（白名单声明仍在，读取降级到骨架）
-    monkeypatch.setattr(core_paths, "READABLE_JSON",
-                        {"temperature_latest": tmp_path / "no_temperature.json"})
+    # temperature_latest 已摘白名单：无需再注入 READABLE_JSON
+    monkeypatch.setattr(core_paths, "READABLE_JSON", {})
     web = tmp_path / "web"
     web.mkdir()
     (web / "shell.html").write_text("<!doctype html><title>t</title>", encoding="utf-8")

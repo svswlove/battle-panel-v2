@@ -146,9 +146,7 @@ READABLE_JSON: dict[str, Path] = {
     # 2026-11-23 从 OH-Works/临时文件/ 迁到 data/：与 stock_names 同因——临时区受
     # TTL 7 天清理且不在 git/冷备份覆盖范围，误删即断供面板 /hcl。
     "hcl_latest": WS / "data" / "hcl_latest.json",
-    # 市场温度 J0（2026-10-24 N3）：旧 8800 `/api/temperature_latest.json` 唯一源
-    # `engine/server.py:93 TEMPERATURE_FILE`（夏天-activity/工具/temperature_data/，不在 data/panel）。
-    "temperature_latest": SUMMER_TOOLS_DIR / "temperature_data" / "temperature_latest.json",
+    # 市场温度 J0（2026-10-24 N3）：源已退役废弃，批 2a 从白名单摘除（接口只返同构空骨架）
     # K 线指标设置（2026-10-24 M1 B1）：旧 8800 `GET/PUT /api/kline-indicator-settings`
     # 的落盘目标（`engine/server.py:715 KLINE_SETTINGS_FILE`，投资科学同款文件的 v2 副本）。
     # 读走本白名单，写走 WRITABLE_MISC（同一路径，见下），读写各一条声明。
@@ -227,9 +225,12 @@ WRITABLE_PANEL: dict[str, Path] = {
 # 语义同 WRITABLE_PANEL：白名单 + 备份 + 原子替换 + 审计，经 ctx.state_write() 访问
 # （见 contract.py）。旧端消费方：执行器 5s 重读、旧壳 /api/status 轮询——文件格式不变。
 STATE_DIR: Path = WS / "engine" / "state"
+# 只读引擎状态白名单（2026-12-03 批 2a）：kill_switch 仅保留状态灯只读，摘除写入口
+READABLE_STATE: dict[str, Path] = {
+    "kill_switch": STATE_DIR / "kill_switch.json",
+}
 WRITABLE_STATE: dict[str, Path] = {
     "engine_state": STATE_DIR / "engine_state.json",
-    "kill_switch": STATE_DIR / "kill_switch.json",
     # UI 备注（旧 /api/ui_notes/* 的落盘目标；在 state 目录、历史归属运维域，随本批一并开写）
     "ui_notes": STATE_DIR / "ui_notes.json",
     # 决策点唤醒总开关（2026-11-16 补登）：`wake_eval` 每轮读它决定要不要调 `wake_agent`。
@@ -273,6 +274,11 @@ def panel_writable(name: str) -> Path | None:
 def state_writable(name: str) -> Path | None:
     """引擎状态文件可写白名单内的名字 -> 绝对路径；不在白名单返回 None。"""
     return WRITABLE_STATE.get(name)
+
+
+def state_readable(name: str) -> Path | None:
+    """引擎状态文件只读白名单（含可写名单）内的名字 -> 绝对路径；不在白名单返回 None。"""
+    return READABLE_STATE.get(name) or WRITABLE_STATE.get(name)
 
 
 # 口径库白名单（v1.2）：纯函数库，只算口径不碰数据源。

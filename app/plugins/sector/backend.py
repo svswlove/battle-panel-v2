@@ -1595,6 +1595,9 @@ def build_series(ctx: Any, code: str, level: Optional[str], days: int, period: i
 
 # ---------------------------------------------------------------- 分钟级 AMV（amv_minute.db）
 
+MINUTE_DISABLED_NOTICE = "amv_minute.db 已停更未启用（生产者未接盘后链）"
+
+
 def _minute_db(ctx: Any) -> Any:
     getter = getattr(ctx, "db_read", None)
     if not callable(getter):
@@ -1645,6 +1648,7 @@ def build_minute_rank(ctx: Any, date: Optional[str], level: str, n: int) -> Dict
                             "WHERE date=? AND hhmm=? AND level=? ORDER BY amv DESC LIMIT ?",
                       (d8, latest, level, n))
     return {"date": d8, "hhmm": latest, "level": level,
+            "disabled": True, "notice": MINUTE_DISABLED_NOTICE,
             "rows": [{"code": r["code"], "name": r["name"],
                       "amv": round(r["amv"], 0) if r["amv"] is not None else None,
                       "share": round(r["share"], 6) if r["share"] is not None else None} for r in rows]}
@@ -1678,7 +1682,8 @@ def build_minute_series(ctx: Any, code: str, level: str, date: Optional[str],
                    if (base is not None and r["share"] is not None) else None,
     } for r in rows]
     return {"code": code, "name": name, "date": d8, "level": level,
-            "period": period, "base_share": base, "series": series}
+            "period": period, "base_share": base, "series": series,
+            "disabled": True, "notice": MINUTE_DISABLED_NOTICE}
 
 
 def build_minute_multi(ctx: Any, codes: List[str], level: str, date: Optional[str],
@@ -1710,13 +1715,15 @@ def build_minute_multi(ctx: Any, codes: List[str], level: str, date: Optional[st
                                    if (base is not None and r["share"] is not None) else None,
                     } for r in rows],
                 }
-    return {"date": d8, "level": level, "period": period, "series": out}
+    return {"date": d8, "level": level, "period": period, "series": out,
+            "disabled": True, "notice": MINUTE_DISABLED_NOTICE}
 
 
 def build_minute_dates(ctx: Any) -> Dict[str, Any]:
     """GET /minute_dates ← 旧 8002 `api_minute_dates`（有分钟数据的日期列表）。"""
     with _db_conn(ctx, MINUTE_DB) as conn:
-        return {"dates": _minute_dates(conn)}
+        return {"dates": _minute_dates(conn),
+                "disabled": True, "notice": MINUTE_DISABLED_NOTICE}
 
 
 # ---------------------------------------------------------------- 注册

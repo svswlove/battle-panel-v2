@@ -266,6 +266,18 @@ def test_alert_plan_missing_returns_empty_skeleton_not_404():
     assert body["meta"] == {"persistent": True, "generated_at": "", "source": "server"}
 
 
+def test_positions_json_clears_stale_holdings():
+    """批 2a：positions.json 停更超过 14 天且残留旧 holdings 时，清空 holdings 并明示缺失。"""
+    stale_doc = json.loads(json.dumps(POSITIONS))
+    stale_doc["holdings"] = [{"ts_code": "600000.SH", "name": "浦发银行"}]
+    res = _client(_full_ctx(panels={"positions": stale_doc})).get("/api/positions.json")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["holdings"] == []
+    assert body["stale"] is True
+    assert "停更" in body["stale_notice"]
+
+
 def test_push_types_shape():
     body = _client(_full_ctx()).get("/api/push_types.json").json()
     assert set(body) == {"types", "labels", "all_whitelist", "channel"}
