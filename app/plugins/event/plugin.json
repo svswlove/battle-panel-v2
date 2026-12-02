@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "id": "event",
+  "name": "事件",
+  "version": "0.1.0",
+  "min_core_version": "0.3.1",
+  "enabled": true,
+  "kind": "domain",
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 8000,
+    "permissions": ["read:text"]
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": [
+      {"id": "event.main", "title": "事件", "slot": "main", "order": 17}
+    ]
+  },
+  "data": {
+    "read": [],
+    "panel": [],
+    "json": [],
+    "lib": [],
+    "text": ["event_ledger"],
+    "quotes": false,
+    "write": []
+  },
+  "config": {},
+  "depends": []
+}

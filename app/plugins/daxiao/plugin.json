@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "id": "daxiao",
+  "name": "大霄观测",
+  "version": "0.3.0",
+  "min_core_version": "0.3.1",
+  "enabled": true,
+  "kind": "domain",
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 8000,
+    "permissions": []
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": [
+      {"id": "daxiao.main", "title": "大霄观测", "slot": "main", "order": 76}
+    ]
+  },
+  "data": {
+    "read": [],
+    "panel": [],
+    "json": [],
+    "lib": [],
+    "quotes": false,
+    "write": []
+  },
+  "config": {},
+  "depends": []
+}

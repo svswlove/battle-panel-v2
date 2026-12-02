@@ -1,0 +1,46 @@
+{
+  "version": "i1.0",
+  "updated": "2026-11-21",
+  "owner": "01",
+  "about": "消息重要性星级（1-3）。只做排序与默认裁切，不做存储过滤；与 usability 完全独立，互不覆盖。",
+  "calibration": {
+    "doc": "OH-Works/任务书/2026-11-21_消息页面设计.md §7",
+    "method": "先给档再加权，封顶 3 星、保底 1 星；判据透明可复核，不调模型",
+    "measured": "见 tools/eval_importance.py 输出（每次改规则必跑）"
+  },
+  "event_words_ref": {
+    "note": "「重大事件词」的地缘部分只认这一个源：采集侧 usability 规则里的 u2_geo_military。不复制词表，避免第二套口径漂移。",
+    "usability_rules": "projects/news-events/rules/usability_rules_v1.json",
+    "rule_id": "u2_geo_military"
+  },
+  "event_words_extra": {
+    "note": "只放地缘规则里没有的宏观/公告类事件词；地缘词一律走上面的 ref，不在这里重写。",
+    "words": [
+      "断供", "降准", "降息", "加息", "关税", "并购", "重组", "回购",
+      "业绩预告", "业绩快报", "立案", "处罚", "停产", "涨价", "提价",
+      "制裁", "封锁", "战争"
+    ]
+  },
+  "tiers": {
+    "3": {
+      "label": "必看",
+      "any": [
+        "focus_hit：命中 focus_levels 的代码（已过代码自证）",
+        "cls_level_a：财联社原生 level=A",
+        "event_multi：命中重大事件词，且同组 ≥2 个源"
+      ]
+    },
+    "2": {
+      "label": "重要",
+      "any": [
+        "tradeable_with_code：usability ∈ U1/U2 且带有效代码",
+        "event_single：命中重大事件词但单源",
+        "cls_level_b：财联社原生 level=B"
+      ]
+    },
+    "1": {
+      "label": "其余",
+      "any": ["其余全部（U3 行情复读 / U4 观点 / U5 噪音 / U0 未判定都落这里）"]
+    }
+  }
+}

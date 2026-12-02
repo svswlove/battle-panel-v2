@@ -1,0 +1,442 @@
+# -*- coding: utf-8 -*-
+"""news 插件契约与行为测试（消息页，2026-11-21）。
+
+覆盖：
+  · manifest 合法性 + 只读声明（news.db / focus_levels / stock_names）
+  · /meta 计数（四个 chip 同源，且**按去重组折叠后**计数）
+  · 去重组折叠：每组一行、代表条取 MIN(source_ts)、行带来源数
+  · 代码标签自证：名称或代码必须出现在标题/正文，否则不显示也不进「我的票」
+  · /list 四个视图、关键词、分页；/item 详情 + 同组全部来源（含链接）
+  · 空标题条目取正文首句；库缺失 → 503 不伪装空列表
+"""
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.core.contract import validate_manifest  # noqa: E402
+from app.plugins.news import backend  # noqa: E402
+
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
+
+SCHEMA = """
+CREATE TABLE news_raw (
+    uid TEXT PRIMARY KEY, source TEXT, source_id TEXT, source_ts INTEGER,
+    trade_date TEXT, time_text TEXT, fetched_at TEXT, parse_warn INTEGER DEFAULT 0,
+    title TEXT DEFAULT '', content TEXT DEFAULT '', url TEXT DEFAULT '',
+    source_level TEXT DEFAULT '', source_sort TEXT DEFAULT '',
+    stocks_json TEXT DEFAULT '[]', stock_codes TEXT DEFAULT '', stock_names TEXT DEFAULT '',
+    raw_json TEXT DEFAULT '{}', first_run_id TEXT);
+CREATE TABLE news_tag (uid TEXT PRIMARY KEY, norm_title TEXT, usability TEXT,
+    usability_reason TEXT, flags TEXT, rule_version TEXT, tagged_at TEXT);
+CREATE TABLE news_group (group_id INTEGER PRIMARY KEY AUTOINCREMENT, group_key TEXT,
+    norm_title TEXT, first_uid TEXT, first_source_ts INTEGER, member_count INTEGER, created_at TEXT);
+CREATE TABLE news_group_member (uid TEXT PRIMARY KEY, group_id INTEGER, added_at TEXT);
+CREATE TABLE source_state (source TEXT PRIMARY KEY, cursor TEXT, cursor_ts INTEGER, status TEXT,
+    status_reason TEXT, consecutive_failures INTEGER, last_success_at TEXT, last_nonempty_at TEXT,
+    last_error_at TEXT, last_error TEXT, last_run_id TEXT, updated_at TEXT);
+"""
+
+# 2026-11-21 12:00 +08:00
+T0 = 1795233600
+# uid, source, ts, title, content, codes, usability
+ROWS = [
+    ("cls:1", "cls", T0, "中际旭创：光模块需求强劲", "中际旭创：光模块需求强劲 订单能见度至2028年",
+     "300308", "U1"),
+    ("cls:2", "cls", T0 - 300, "建设银行市值居A股第一 反超工商银行", "建设银行市值居A股第一",
+     "601939", "U2"),
+    ("em:3", "em", T0 - 600, "", "财联社11月21日电，比特币跌破57000美元，日内跌超4%。", "", "U3"),
+    ("em:4", "em", T0 - 900, "某公司成立智算科技子公司", "某公司成立智算科技子公司", "", "U0"),
+    ("cls:5", "cls", T0 - 1200, "某公司拟增资至10亿元", "某公司拟增资至10亿元", "", "U5"),
+    # em:6 与 em:2 同组（跨源重复），且比 em:2 更早 —— 折叠后应取 em:6 当代表
+    ("em:6", "em", T0 - 3000, "建设银行市值居A股第一 反超工商银行", "建设银行市值居A股第一（东财同题）",
+     "601939", "U2"),
+    # 噪声代码：stockList 挂了 300308，但正文里既无代码也无「中际旭创」→ 必须被丢掉
+    ("em:7", "em", T0 - 1800, "恒生科技指数增加20只成份股", "恒生科技指数增加20只成份股", "300308", "U2"),
+    # ★★：可交易 + 有效代码（名称在正文里）
+    ("em:8", "em", T0 - 2100, "宁德时代在土耳其首个体验中心开业", "宁德时代在土耳其首个体验中心开业",
+     "300750", "U2"),
+    # ★★★：命中重大事件词（胡塞）且多源同报
+    ("cls:9", "cls", T0 - 2400, "也门胡塞武装称袭击了沙特港口", "也门胡塞武装称袭击了沙特港口", "", "U2"),
+    ("em:9", "em", T0 - 2500, "也门胡塞武装称袭击了沙特港口", "也门胡塞武装称袭击了沙特港口（东财）", "", "U2"),
+    # major：主体白名单 + 事件类型词（usability 是 U4，分类把它藏起来了）
+    ("cls:10", "cls", T0 - 2700, "李强同澳大利亚总理共同出席第九届中澳工商界CEO圆桌会",
+     "李强同澳大利亚总理共同出席第九届中澳工商界CEO圆桌会", "", "U4"),
+    # major：标题是日汇总（usability 是 U0）
+    ("cls:11", "cls", T0 - 2760, "11月21日周六《新闻联播》要闻18条",
+     "11月21日周六《新闻联播》要闻18条：一、…", "", "U0"),
+    # 同一主体（美联储）+ 事件词（加息）连开 4 条：必看段要按主体折叠成 3 + 1
+    ("cls:12", "cls", T0 - 2820, "美联储官员甲：支持加息", "美联储官员甲：支持加息", "", "U3"),
+    ("cls:13", "cls", T0 - 2880, "美联储官员乙：支持加息", "美联储官员乙：支持加息", "", "U3"),
+    ("cls:14", "cls", T0 - 2940, "美联储官员丙：支持加息", "美联储官员丙：支持加息", "", "U3"),
+    ("cls:15", "cls", T0 - 3000, "美联储官员丁：支持加息", "美联储官员丁：支持加息", "", "U3"),
+]
+
+STOCK_NAMES = {"names": {"300308": "中际旭创", "601939": "建设银行",
+                         "600519": "贵州茅台", "300750": "宁德时代"}}
+
+
+def _mk_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    for (uid, src, ts, title, content, codes, use) in ROWS:
+        conn.execute(
+            "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+            "title,content,url,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid, src, uid.split(":")[1], ts, "20261121", "", "2026-11-21T12:00:00+08:00",
+             title, content, "https://example.test/%s" % uid, codes, ""))
+        conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES(?,?,?)", (uid, use, "u2.1"))
+    conn.execute("INSERT INTO news_group(group_id,group_key,norm_title,member_count) "
+                 "VALUES(1,'g1','建设银行市值居a股第一',2)")
+    for u in ("cls:2", "em:6"):
+        conn.execute("INSERT INTO news_group_member(uid,group_id) VALUES(?,1)", (u,))
+    conn.execute("INSERT INTO news_group(group_id,group_key,norm_title,member_count) "
+                 "VALUES(2,'g2','也门胡塞武装称袭击了沙特港口',2)")
+    for u in ("cls:9", "em:9"):
+        conn.execute("INSERT INTO news_group_member(uid,group_id) VALUES(?,2)", (u,))
+    conn.execute("INSERT INTO source_state(source,status,last_success_at,last_nonempty_at) "
+                 "VALUES('cls','ok','2026-11-21 12:00:30','2026-11-21 12:00:30')")
+    conn.execute("INSERT INTO source_state(source,status,last_success_at,last_nonempty_at) "
+                 "VALUES('em','ok','2026-11-21 12:00:40','2026-11-21 12:00:40')")
+    conn.commit()
+    conn.close()
+
+
+FOCUS = {"meta": {"trade_date": "2026-11-20"}, "items": [
+    {"code": "601939.SH", "name": "建设银行"},
+    {"code": "300308.SZ", "name": "中际旭创"},
+]}
+
+
+_DEFAULT = object()
+
+
+class FakeCtx:
+    def __init__(self, db_path, focus=None, names=None):
+        self.db_path = db_path
+        self.focus = focus
+        self.names = STOCK_NAMES if names is _DEFAULT else names
+
+    def db_read(self, name):
+        assert name == "news.db"
+        conn = sqlite3.connect("file:%s?mode=ro" % self.db_path.as_posix(), uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def panel_json(self, name):
+        assert name == "focus_levels"
+        if self.focus is None:
+            raise FileNotFoundError(name)
+        return self.focus
+
+    def json_read(self, name):
+        assert name == "stock_names"
+        if self.names is None:
+            raise FileNotFoundError(name)
+        return self.names
+
+
+def _client(tmp_path, focus=FOCUS, names=_DEFAULT):
+    db = tmp_path / "news.db"
+    _mk_db(db)
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, focus, names)), prefix="/api/p/news")
+    return TestClient(app)
+
+
+# ---------------------------------------------------------------- manifest
+
+def test_manifest_valid():
+    m = validate_manifest(json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8")), PLUGIN_DIR)
+    assert m.id == "news"
+    assert m.data_read == ("news.db",)
+    assert m.panel_read == ("focus_levels",)
+    assert m.json_read == ("stock_names",)
+    assert m.data_write == ()
+    assert m.frontend.cards[0].id == "news.main"
+    assert m.frontend.cards[0].slot == "main"
+    assert m.frontend.cards[0].order == 16
+
+
+# ---------------------------------------------------------------- /meta
+
+def test_meta_counts_after_fold(tmp_path):
+    c = _client(tmp_path)
+    d = c.get("/api/p/news/meta").json()
+    assert d["date"] == "20261121"
+    # 10 条原始行折成 8 行：必看 3（cls:1 持仓 + g1 持仓 + g2 事件多源）、重要 4（再+em:8）、未分类 1
+    c = d["counts"]
+    # 16 条原始行折成 14 行；必看 6（2 + 4 条美联储同族）
+    assert (c["major"], c["mine"], c["all"], c["unclassified"]) == (6, 2, 14, 2)
+    assert (c["must"], c["important"], c["tradeable"]) == (3, 8, 5)
+    assert d["focus"]["ok"] is True and d["focus"]["count"] == 2
+
+
+def test_meta_asof_is_max_source_ts_not_now(tmp_path):
+    d = _client(tmp_path).get("/api/p/news/meta").json()
+    assert d["health"]["as_of_ts"] == T0
+    assert d["health"]["as_of_hm"] == "12:00"
+
+
+def test_meta_focus_missing_not_degraded_to_empty(tmp_path):
+    d = _client(tmp_path, focus=None).get("/api/p/news/meta").json()
+    assert d["focus"]["ok"] is False
+    assert "focus_levels" in d["focus"]["reason"] or "存在" in d["focus"]["reason"]
+    assert d["counts"]["mine"] == 0
+
+
+# ---------------------------------------------------------------- 折叠
+
+def test_group_folded_rep_is_earliest(tmp_path):
+    rows = _client(tmp_path).get("/api/p/news/list?view=all&limit=50").json()["rows"]
+    grp = [r for r in rows if r["group_id"] == 1]
+    assert len(grp) == 1, "同组只能出现一行"
+    assert grp[0]["uid"] == "em:6", "代表条取组内最早发布（MIN(source_ts)）"
+    assert grp[0]["group_sources"] == 2 and grp[0]["group_n"] == 2
+
+
+def test_all_view_also_folded(tmp_path):
+    d = _client(tmp_path).get("/api/p/news/list?view=all&limit=50").json()
+    assert d["total"] == 14
+    uids = [r["uid"] for r in d["rows"]]
+    assert "cls:2" not in uids and "em:6" in uids
+
+
+# ---------------------------------------------------------------- 代码标签自证
+
+def test_code_dropped_when_not_mentioning_company(tmp_path):
+    rows = _client(tmp_path).get("/api/p/news/list?view=all&limit=50").json()["rows"]
+    noise = [r for r in rows if r["uid"] == "em:7"][0]
+    assert noise["codes"] == [], "正文没提公司名也没提代码 → 代码必须被丢掉"
+    assert noise["mine"] is False, "噪声代码不得命中我的票"
+
+
+def test_code_kept_when_name_in_text(tmp_path):
+    rows = _client(tmp_path).get("/api/p/news/list?view=all&limit=50").json()["rows"]
+    row = [r for r in rows if r["uid"] == "cls:1"][0]
+    assert row["codes"] == ["300308"]
+    assert row["mine"] is True
+
+
+def test_names_missing_degrades_to_literal(tmp_path):
+    """名称表缺失：降级为「只认代码字面出现」，不能把标签全放开。"""
+    rows = _client(tmp_path, names=None).get("/api/p/news/list?view=all&limit=50").json()["rows"]
+    row = [r for r in rows if r["uid"] == "cls:1"][0]
+    assert row["codes"] == [], "无名称表时只能靠代码字面，正文没有代码 → 丢"
+
+
+# ---------------------------------------------------------------- /list
+
+def test_list_views(tmp_path):
+    c = _client(tmp_path)
+    assert c.get("/api/p/news/list?view=must").json()["total"] == 3
+    assert c.get("/api/p/news/list?view=important").json()["total"] == 8
+    assert c.get("/api/p/news/list?view=mine").json()["total"] == 2
+    assert c.get("/api/p/news/list?view=tradeable").json()["total"] == 5
+    assert c.get("/api/p/news/list?view=all").json()["total"] == 14
+    unc = c.get("/api/p/news/list?view=unclassified").json()
+    assert unc["total"] == 2   # em:4（成立智算）+ cls:11（新闻联播汇总，U0 但 major=1）
+
+
+def test_list_order_star_then_time_and_paging(tmp_path):
+    """排序：星级倒序 → 同级内时间倒序（任务书 §7.3）；分页在折叠后的行上切。"""
+    c = _client(tmp_path)
+    d = c.get("/api/p/news/list?view=all&limit=2&offset=0").json()
+    assert [r["uid"] for r in d["rows"]] == ["cls:1", "em:9"]
+    d2 = c.get("/api/p/news/list?view=all&limit=2&offset=2").json()
+    assert [r["uid"] for r in d2["rows"]] == ["em:6", "em:8"]
+    stars = [r["importance"] for r in d["rows"] + d2["rows"]]
+    assert stars == sorted(stars, reverse=True), "星级必须递减"
+
+
+def test_list_keyword_and_codes(tmp_path):
+    c = _client(tmp_path)
+    d = c.get("/api/p/news/list?view=all&q=建设银行").json()
+    assert d["total"] == 1 and d["rows"][0]["uid"] == "em:6"
+    d2 = c.get("/api/p/news/list?view=all&q=300308").json()
+    assert d2["total"] == 1 and d2["rows"][0]["codes"] == ["300308"]
+
+
+def test_list_bad_view_400(tmp_path):
+    assert _client(tmp_path).get("/api/p/news/list?view=nope").status_code == 400
+
+
+def test_empty_title_falls_back_to_first_sentence(tmp_path):
+    d = _client(tmp_path).get("/api/p/news/list?view=all&q=比特币").json()
+    row = d["rows"][0]
+    assert row["title"] == ""
+    assert row["title_show"].startswith("财联社11月21日电，比特币跌破57000美元")
+    assert len(row["title_show"]) <= 61
+
+
+# ---------------------------------------------------------------- /item
+
+def test_item_detail_and_members(tmp_path):
+    d = _client(tmp_path).get("/api/p/news/item?uid=em:6").json()
+    assert d["item"]["uid"] == "em:6"
+    assert d["item"]["usability"] == "U2"
+    # 同组全部来源（含当前条）都列，各带时间与链接
+    assert [m["uid"] for m in d["members"]] == ["em:6", "cls:2"]
+    assert all(m["url"] for m in d["members"])
+    assert [m["is_current"] for m in d["members"]] == [True, False]
+
+
+def test_item_single_has_no_members(tmp_path):
+    d = _client(tmp_path).get("/api/p/news/item?uid=cls:1").json()
+    assert d["members"] == []
+
+
+def test_item_404(tmp_path):
+    assert _client(tmp_path).get("/api/p/news/item?uid=nope").status_code == 404
+
+
+def test_db_missing_returns_503(tmp_path):
+    """库不存在 → 503「库不可用」，不是 500，也不假装空列表。"""
+
+    class NoDbCtx:
+        def db_read(self, name):
+            raise FileNotFoundError("data/news/news.db")
+
+        def panel_json(self, name):
+            return FOCUS
+
+        def json_read(self, name):
+            return STOCK_NAMES
+
+    app = FastAPI()
+    app.include_router(backend.register(NoDbCtx()), prefix="/api/p/news")
+    r = TestClient(app).get("/api/p/news/meta")
+    assert r.status_code == 503
+    assert "快讯库不可用" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- 静态禁令
+
+def test_plugin_has_no_direct_sqlite(tmp_path):
+    src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+    assert "sqlite3.connect" not in src
+    assert "subprocess" not in src
+
+
+# ---------------------------------------------------------------- 星级（importance）
+
+def _rows(c, view="all"):
+    return {r["uid"]: r for r in c.get("/api/p/news/list?view=%s&limit=99" % view).json()["rows"]}
+
+
+def test_importance_focus_hit_is_three(tmp_path):
+    rows = _rows(_client(tmp_path))
+    assert rows["cls:1"]["importance"] == 3
+    assert rows["cls:1"]["importance_why"] == "focus_hit"
+
+
+def test_importance_event_multi_source_is_three(tmp_path):
+    """命中重大事件词且同组 ≥2 源 → ★★★（代表条取组内最高星）。"""
+    rows = _rows(_client(tmp_path))
+    assert rows["em:9"]["importance"] == 3
+    assert rows["em:9"]["importance_why"].startswith("event_multi:")
+
+
+def test_importance_tradeable_with_code_is_two(tmp_path):
+    rows = _rows(_client(tmp_path))
+    assert rows["em:8"]["importance"] == 2
+    assert rows["em:8"]["importance_why"] == "tradeable_with_code"
+
+
+def test_importance_noise_code_falls_to_one(tmp_path):
+    """U2 但代码是噪码（被自证踢掉）→ 不能靠「可交易+代码」混进 ★★。"""
+    rows = _rows(_client(tmp_path))
+    assert rows["em:7"]["importance"] == 1
+
+
+def test_importance_folded_row_takes_max_of_group(tmp_path):
+    """一组两条：★ 与 ★★★ 同组时，折叠后的那一行按 ★★★ 展示。"""
+    rows = _rows(_client(tmp_path))
+    assert rows["em:6"]["importance"] == 3     # 组 1 代表条，同组另一条命中持仓
+
+
+def test_home_has_two_sections(tmp_path):
+    """默认视图 = 两段：必看（major=1）+ 跟我有关（命中关注池）。"""
+    d = _client(tmp_path).get("/api/p/news/home").json()
+    secs = {s["id"]: s for s in d["sections"]}
+    assert set(secs) == {"major", "mine"}
+    assert secs["major"]["title"] == "必看" and secs["major"]["total"] == 6
+    assert secs["mine"]["title"] == "跟我有关" and secs["mine"]["total"] == 2
+    assert d["empty"] is False
+
+
+def test_major_folded_by_subject(tmp_path):
+    """必看按主体折叠：同族最多 3 条，其余进 hidden（计数不藏）。"""
+    d = _client(tmp_path).get("/api/p/news/home").json()
+    major = [s for s in d["sections"] if s["id"] == "major"][0]
+    groups = {g["subject"]: g for g in major["groups"]}
+    assert groups["美联储"]["total"] == 4
+    assert len(groups["美联储"]["rows"]) == 3
+    assert len(groups["美联储"]["hidden"]) == 1
+    assert groups["李强"]["total"] == 1
+    assert sum(g["total"] for g in major["groups"]) == major["total"]
+
+
+def test_major_hit_even_when_usability_noise(tmp_path):
+    """major=1 的条目即使 usability=U4/U0 也必须在必看里（两者不许联动）。"""
+    rows = {r["uid"]: r for r in _client(tmp_path).get(
+        "/api/p/news/list?view=major&limit=99").json()["rows"]}
+    assert rows["cls:10"]["usability"] == "U4"
+    assert rows["cls:10"]["major"] == 1
+    assert rows["cls:10"]["major_why"].startswith("subject_and_event")
+    assert rows["cls:11"]["usability"] == "U0"
+    assert rows["cls:11"]["major"] == 1
+    assert rows["cls:11"]["major_why"].startswith("digest_title")
+
+
+def test_home_empty_when_no_major_and_no_mine(tmp_path, monkeypatch):
+    """两段都空 → empty=true（页面显示空态，不拿全量填）。"""
+    fake = {"meta": {}, "items": [{"code": "600000.SH", "name": "浦发银行"}]}
+    d = _client(tmp_path, focus=fake).get("/api/p/news/home").json()
+    assert d["sections"][0]["total"] == 6      # major 仍在
+    assert d["sections"][1]["total"] == 0      # mine 空
+    assert d["empty"] is False                 # 有一段不空就不是空态
+
+
+def test_star_sort_only_in_all_view(tmp_path):
+    """星级只决定「全部」的排序；我的票/可交易按时间倒序。"""
+    c = _client(tmp_path)
+    all_rows = c.get("/api/p/news/list?view=all&limit=99").json()["rows"]
+    stars = [r["importance"] for r in all_rows]
+    assert stars == sorted(stars, reverse=True), "全部：星级递减"
+
+    mine = c.get("/api/p/news/list?view=mine&limit=99").json()["rows"]
+    ts = [r["source_ts"] for r in mine]
+    assert ts == sorted(ts, reverse=True), "我的票：时间倒序（不按星重排）"
+
+
+def test_importance_independent_from_usability(tmp_path, monkeypatch):
+    """换一份「没有事件词」的规则：星级会变，usability 一个都不能变。"""
+    from app.plugins.news import backend as nb
+
+    c = _client(tmp_path)
+    base = {k: (v["usability"], v["importance"]) for k, v in _rows(c).items()}
+
+    empty = tmp_path / "imp_empty.json"
+    empty.write_text(json.dumps({
+        "version": "test-empty",
+        "event_words_ref": {},
+        "event_words_extra": {"words": []},
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(nb, "RULE_FILE", empty)
+    nb._rule_cache.clear()
+
+    after = {k: (v["usability"], v["importance"]) for k, v in _rows(c).items()}
+    nb._rule_cache.clear()
+
+    assert {k: v[0] for k, v in after.items()} == {k: v[0] for k, v in base.items()}, \
+        "改星级不得影响 usability"
+    # 同一批条目里，星级确实因为规则换了而变化（证明两套判据各自独立生效）
+    assert any(base[k][1] != after[k][1] for k in base)

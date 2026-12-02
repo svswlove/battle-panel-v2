@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "id": "news",
+  "name": "消息",
+  "version": "0.4.2",
+  "min_core_version": "0.3.1",
+  "enabled": true,
+  "kind": "domain",
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 8000,
+    "permissions": [
+      "read:news"
+    ]
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": [
+      {
+        "id": "news.main",
+        "title": "消息",
+        "slot": "main",
+        "order": 16
+      }
+    ]
+  },
+  "data": {
+    "read": [
+      "news.db"
+    ],
+    "panel": [
+      "focus_levels"
+    ],
+    "json": [
+      "stock_names"
+    ],
+    "lib": [],
+    "quotes": false,
+    "write": []
+  },
+  "config": {},
+  "depends": []
+}
