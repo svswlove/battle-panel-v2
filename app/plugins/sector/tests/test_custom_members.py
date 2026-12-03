@@ -141,7 +141,7 @@ def test_amv_research_concept_custom_full() -> None:
 
 
 def backend_compat_research(level: str, code: str):
-    """走 compat 插件的 build_amv_research（研究卡的真实数据源）。"""
-    from app.plugins.compat import backend as compat_backend  # noqa: PLC0415
-    return compat_backend.build_amv_research(_RealCtx(), level=level, code=code,
-                                             days=12, live=0, scope="board")
+    """走 amv root_routes 的 build_amv_research（研究卡的真实数据源）。"""
+    from app.plugins.amv import root_routes as amv_root  # noqa: PLC0415
+    return amv_root.build_amv_research(_RealCtx(), level=level, code=code,
+                                       days=12, live=0, scope="board")
