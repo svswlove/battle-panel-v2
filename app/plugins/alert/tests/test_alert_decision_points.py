@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]          # projects/panel-v2
+ROOT = Path(__file__).resolve().parents[4]          # projects/panel-v2
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -32,7 +32,7 @@ from app.plugins.alert import decisions as DU
 from app.core import paths as core_paths
 from app.core.contract import PluginContext, load_manifest
 
-PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "alert"
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
 TODAY8 = "20261116"
 TODAY = "2026-11-16"
 

@@ -96,9 +96,9 @@
 
 ```powershell
 cd projects\panel-v2
-python -m pytest app/tests/test_alert_decision_points.py -q     # 22 项：分区装配/空态/开关/降级/受控写通道/写边界
+python -m pytest app/plugins/alert/tests/test_alert_decision_points.py -q   # 22 项：分区装配/空态/开关/降级/受控写通道/写边界
 python -m pytest app/tests/test_state_write.py -q                # 5 项：state_write 双白名单 + 备份 + 核心审计
-python -m pytest app/tests/test_contract.py app/tests/test_alert_page.py -q
+python -m pytest app/tests/test_contract.py app/plugins/alert/tests/test_alert_page.py -q
 python -m pytest app -q                                         # 全量
 ```
 
