@@ -336,3 +336,23 @@ def test_card_height_no_longer_overshoots_stage_padding():
     src = _read(FRONTEND)
     assert "stage.clientHeight - pt - pb" in src
     assert "(-pr) + 'px '" not in src, "禁止再用负 margin 抵右内边距"
+
+# ---------------------------------------------------------------- 版面重排（2026-12-03 二轮）
+# 主人：其余七项指标不必折叠；三条说明折叠条太吵；底下卡片排布乱。
+# 做法 = 注入 CSS + 一段幂等 DOM 手术（产物本身不动）。
+
+def test_layout_dom_surgery_is_idempotent_and_merges_folds():
+    src = _read(FRONTEND)
+    assert "function enhance(frameEl)" in src
+    assert "root.dataset.xPatched" in src, "DOM 手术必须幂等（切 tab / 切主题不重复跑）"
+    assert "kpi-drawer" in src and "kpis.appendChild" in src, "13 张指标要合并进主网格"
+    assert "x-meta-bundle" in src and "说明与口径" in src, "三条说明折叠要合成一条"
+    assert "x-row-tail" in src, "走廊与覆盖要配对收口"
+
+
+def test_layout_grid_and_row_alignment():
+    src = _read(FRONTEND)
+    assert "#tab-scan{display:grid" in src, "扫描页要改 12 栅格"
+    assert "align-items:stretch" in src, "行内卡片要等高，消除缺角"
+    assert "x-row-dist" in src, "分布行改 7:5"
+    assert "max-height:420px" in src, "主表限高内滚"

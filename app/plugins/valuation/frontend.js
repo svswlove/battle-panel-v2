@@ -132,6 +132,45 @@ tbody tr:hover{background:var(--card2)}
 .rank{border-radius:var(--radius-sm)}
 .muted{font-size:0.75rem}
 .disclaimer,.foot{font-size:0.72rem;color:var(--sub,var(--dim))}
+/* ── ⑪ 版面：扫描页改 12 栅格、行内等高、分组头压成眉条（顾问版面方案 th_mx78hicvps8ky）──
+   目的：13 个指标全展开、三条说明折成一条、底下卡片左右等高、通栏低密度图成对收口。 */
+#tab-scan{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px 12px;align-items:stretch}
+#tab-scan>*{grid-column:1/-1;min-width:0;margin:0}
+/* 指标：7 列双行，首卡跨 2 列 → 13 张无缺口 */
+#tab-scan .kpis{grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+#tab-scan .kpis>:first-child{grid-column:span 2}
+#tab-scan .kpis>.kpi{min-height:62px;padding:8px 10px;justify-content:space-between}
+#tab-scan .kpi .label{font-size:0.68rem;line-height:1.2}
+#tab-scan .kpi .value{font-size:1.125rem;font-weight:600;line-height:1.25;color:var(--text,var(--fg))}
+#tab-scan .kpi .hint{font-size:0.65rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tab-scan .kpi .kpi-tip{display:none}
+/* 说明与口径：三折叠合并成一条，展开后三栏并排 */
+#tab-scan .x-meta-bundle{background:var(--card2);border:1px solid var(--border,var(--line));border-radius:var(--radius-sm)}
+#tab-scan .x-meta-bundle>summary{height:32px;padding:0 12px;display:flex;align-items:center;font-size:0.75rem;color:var(--sub,var(--dim));cursor:pointer}
+#tab-scan .x-meta-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:12px;background:var(--card);border-top:1px solid var(--line-soft)}
+#tab-scan .x-meta-col{min-width:0;font-size:0.75rem;line-height:1.6;color:var(--text,var(--fg))}
+#tab-scan .x-meta-col+.x-meta-col{border-left:1px solid var(--line-soft);padding-left:12px}
+#tab-scan .x-meta-title{font-size:0.75rem;font-weight:600;color:var(--blue,var(--accent));margin-bottom:6px}
+/* 分组头：去贯穿横线、压成 11px 眉条 */
+#tab-scan .grp-head{min-height:18px;margin:4px 0 -4px;padding:0 2px;font-size:0.68rem;line-height:18px;color:var(--sub,var(--dim))}
+#tab-scan .grp-head b{font-size:0.7rem;color:var(--sub,var(--dim))}
+#tab-scan .grp-head .grp-rule{display:none}
+/* 行内等高：短卡拉伸到底，缺角消失；分布行按 7:5 分宽 */
+#tab-scan .charts-2{align-items:stretch;grid-template-columns:repeat(2,minmax(0,1fr))}
+#tab-scan .charts-2>.panel{height:100%}
+#tab-scan .charts-2.x-row-dist{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+#tab-scan .x-row-dist>.panel:last-child{justify-content:center}
+/* 走廊的图有 min-width:520px，收口行按 5:7 分（走廊 5 列 ~548px），窄屏直接堆叠 */
+#tab-scan .charts-2.x-row-tail{grid-template-columns:repeat(2,minmax(0,1fr))}
+#tab-scan .charts-2.x-row-tail svg{min-width:0!important}
+#tab-scan .x-row-tail div[style*="display:grid"]{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:12px!important}
+/* 两张主表限高内滚（表头已吸顶），滚动区维持原有横滚 */
+#tab-scan div:has(>#poolTable){max-height:420px!important}
+#tab-scan #riskTable{max-height:250px;overflow:auto}
+@media (max-width:1100px){#tab-scan .kpis{grid-template-columns:repeat(auto-fill,minmax(156px,1fr))}
+#tab-scan .kpis>:first-child{grid-column:auto}
+#tab-scan .x-meta-cols,#tab-scan .charts-2,#tab-scan .charts-2.x-row-dist{grid-template-columns:1fr}
+#tab-scan .x-meta-col+.x-meta-col{border-left:0;border-top:1px solid var(--line-soft);padding-left:0;padding-top:10px}}
 `;
 
 // 读面板当前主题的实测 token（不吃主题名，主题增删不用改这里）
@@ -155,11 +194,81 @@ function applySkin(frameEl) {
   for (const [k, v] of readPanelTokens()) root.style.setProperty(k, v);
   root.style.setProperty('--glow', '0');             // 关掉产物呼吸发光
   root.style.setProperty('--shadow-card', 'none');   // M3 扁平：卡片不投影
-  if (doc.getElementById(SKIN_ID)) return;
-  const s = doc.createElement('style');
-  s.id = SKIN_ID;
-  s.textContent = SKIN_CSS;
-  (doc.head || root).append(s);
+  if (!doc.getElementById(SKIN_ID)) {
+    const s = doc.createElement('style');
+    s.id = SKIN_ID;
+    s.textContent = SKIN_CSS;
+    (doc.head || root).append(s);
+  }
+  enhance(frameEl);
+}
+
+// 版面手术（2026-12-03，主人：十三条指标不必折叠、三条折叠条太吵、底下卡片排布乱）：
+// 只在面板嵌回时执行，产物本身不动；靠 #tab-scan[data-x-patched] 做幂等，切 tab / 切主题不会重复跑。
+// 三件事：① 抽屉里 7 张指标平铺进 .kpis（13 张一屏）② 三条说明折叠合并成一条 ③ 走廊/覆盖配对成行。
+function enhance(frameEl) {
+  let doc = null;
+  try { doc = frameEl.contentDocument; } catch (err) { return; }
+  const root = doc && doc.querySelector('#tab-scan');
+  if (!root || root.dataset.xPatched === '1') return;
+  root.dataset.xPatched = '1';
+
+  // ① 13 张指标：抽屉内容并入主网格，抽屉本身移除
+  const kpis = root.querySelector('.kpis');
+  const drawer = root.querySelector('.kpi-drawer');
+  if (kpis && drawer) {
+    const more = drawer.querySelector('.more-kpis') || drawer;
+    while (more.firstElementChild) kpis.appendChild(more.firstElementChild);
+    drawer.remove();
+    kpis.querySelectorAll('.hint').forEach(function (h) { if (!h.title) h.title = h.textContent.trim(); });
+  }
+
+  // ② 三条说明折叠 → 一条；原 summary 降级成小标题，正文照搬
+  const notes = [root.querySelector('details.notice-strip')]
+    .concat(Array.from(root.querySelectorAll('details.meta-note')))
+    .filter(Boolean);
+  if (notes.length > 1) {
+    const bundle = doc.createElement('details');
+    bundle.className = 'x-meta-bundle';
+    const sum = doc.createElement('summary');
+    sum.textContent = '说明与口径 · 读法声明 / 六维打分 / 本期诊断';
+    const cols = doc.createElement('div');
+    cols.className = 'x-meta-cols';
+    bundle.append(sum, cols);
+    notes[0].before(bundle);
+    notes.forEach(function (d) {
+      const col = doc.createElement('div');
+      col.className = 'x-meta-col';
+      const t = doc.createElement('div');
+      t.className = 'x-meta-title';
+      const s = d.querySelector('summary');
+      t.textContent = (s && s.textContent.trim()) || '说明';
+      col.append(t);
+      Array.from(d.children).forEach(function (c) { if (c.tagName !== 'SUMMARY') col.append(c); });
+      cols.append(col);
+      d.remove();
+    });
+  }
+
+  // ③ 走廊与覆盖配对收口（两个都是低密度通栏图，各占 6 列）
+  const panels = Array.from(root.children).filter(function (el) { return el.classList.contains('panel'); });
+  const byText = function (kw) { return panels.find(function (p) { return p.textContent.indexOf(kw) >= 0; }); };
+  const corridor = byText('行业估值走廊');
+  const coverage = byText('数据覆盖透视');
+  if (corridor && coverage && !corridor.closest('.x-row-tail')) {
+    const pair = doc.createElement('div');
+    pair.className = 'charts-2 x-row-tail';
+    coverage.before(pair);
+    pair.append(corridor, coverage);
+  }
+
+  // ④ 五行图表按出现顺序打高度分层类（分布行在 CSS 里改 7:5）
+  const rows = Array.from(root.children).filter(function (el) {
+    return el.classList.contains('charts-2') && !el.classList.contains('x-row-tail');
+  });
+  ['x-row-rank', 'x-row-dist', 'x-row-ind', 'x-row-cross', 'x-row-monitor'].forEach(function (cls, i) {
+    if (rows[i]) rows[i].classList.add(cls);
+  });
 }
 
 function injectStyle() {
