@@ -700,10 +700,18 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
             missing.append({"dim": d["key"], "dim_label": d["label"], "key": m["key"],
                             "label": m["label"], "why": m["why"]})
 
+    # 趋势图背景用：主力资金逐日序列（最近 60 日，与情绪侧窗口对齐）。
+    # 只给后端原值，前端按日期对齐，不重算、不插值、不补缺。
+    flow_tail = [
+        {"date": str(r.get("date")), "net_yi": _f(r.get("main_net_yi")), "zc_pct": _f(r.get("zc_pct"))}
+        for r in fs_rows[-60:]
+    ]
+
     return {
         "ok": True,
         "asof": asof,
         "sentiment_rows": n,
+        "flow_series": flow_tail,
         "sentiment_window": window,
         "target_window": TARGET_WINDOW,
         "position_asof": pos_asof,

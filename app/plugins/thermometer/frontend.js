@@ -124,13 +124,33 @@ const CSS = [
   '.thm-dim-it.miss i{color:var(--dim);font-weight:400}',
   '.thm-miss{color:var(--warn)}',
   // ⑤ 图
-  '.thm-chart-box{padding:4px 10px 6px}',
+  '.thm-chart-box{padding:4px 10px 6px;position:relative}',
   '.thm-chart{width:100%;display:block}',
   '.thm-legend{display:flex;flex-wrap:nowrap;overflow:hidden;gap:0 12px;padding:1px 10px 3px;font-size:0.62rem;color:var(--dim);white-space:nowrap}',
   '.thm-legend i{display:inline-block;width:14px;height:0;border-top-width:2px;border-top-style:solid;margin-right:4px;vertical-align:middle}',
   '.thm-legend .thm-lg-b{display:inline-block;width:8px;height:8px;border-radius:1px;margin-right:4px;vertical-align:middle}',
   '.thm-legend b{color:var(--fg);font-weight:600}',
   '.thm-cap{font-size:0.62rem;color:var(--dim);padding:0 10px 4px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+  // 主力资金背景柱：正流入红 / 负流出绿（与蓝、黄折线色相错开）；透明度按主题微调
+  '.thm-flow-in{fill:var(--flow-in, #ef4444);fill-opacity:0.19}',
+  '.thm-flow-out{fill:var(--flow-out, #22c55e);fill-opacity:0.17}',
+  '[data-theme="light"] .thm-flow-in{fill:var(--flow-in-light, #dc2626);fill-opacity:0.15}',
+  '[data-theme="light"] .thm-flow-out{fill:var(--flow-out-light, #16a34a);fill-opacity:0.14}',
+  '[data-theme="eyecare"] .thm-flow-in{fill:var(--flow-in-eyecare, #c84b31);fill-opacity:0.17}',
+  '[data-theme="eyecare"] .thm-flow-out{fill:var(--flow-out-eyecare, #2e7d5b);fill-opacity:0.15}',
+  '.thm-lg-flow{background:linear-gradient(90deg,var(--flow-in, #ef4444) 50%,var(--flow-out, #22c55e) 50%);opacity:0.75}',
+  // 悬停浮层（跟随吸附日，垂直固定在主图顶边）
+  '.thm-tip{position:absolute;width:196px;padding:6px 9px;border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-sm);background:var(--card2);box-shadow:0 6px 18px rgba(0,0,0,0.30);font-size:0.62rem;line-height:1.55;pointer-events:none;z-index:4}',
+  '.thm-tip-h{display:flex;justify-content:space-between;gap:8px;padding-bottom:3px;margin-bottom:3px;border-bottom:1px solid var(--line-soft)}',
+  '.thm-tip-h b{color:var(--fg-strong);font-variant-numeric:tabular-nums}',
+  '.thm-tip-h span{color:var(--dim)}',
+  '.thm-tip-r{display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}',
+  '.thm-tip-r i{font-style:normal;color:var(--dim)}',
+  '.thm-tip-r b{color:var(--fg);font-weight:600}',
+  '.thm-tip-score{color:var(--accent) !important}',
+  '.thm-tip-panic{color:var(--warn) !important}',
+  '.thm-tip-in{color:var(--up) !important}',
+  '.thm-tip-out{color:var(--down) !important}',
   // ⑥ 预警
   '.thm-alerts{display:flex;flex-direction:column;gap:0;padding:3px 10px 4px}',
   '.thm-a{display:flex;gap:5px;font-size:0.62rem;line-height:1.32;align-items:flex-start}',
@@ -891,7 +911,8 @@ export default {
         legend.append(
           (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--accent)'; s.append(i, el('b', null, '情绪指数')); s.title = '情绪指数 · 左轴 0–100，越高越热'; return s; })(),
           (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--warn)'; i.style.borderTopStyle = 'dashed'; s.append(i, el('b', null, '恐慌广度')); s.title = '恐慌广度 · 左轴 0–100，同向：越高越热、低值=恐慌'; return s; })(),
-          (() => { const s = el('span'); const i = el('span', 'thm-lg-b'); i.style.background = 'var(--dim)'; i.style.opacity = '0.5'; s.append(i, el('b', null, '上涨家数')); s.title = '上涨家数 · 下方柱，右轴 0–' + (upSeries.length ? Math.max.apply(null, upSeries.map((x) => num(x) || 0)) : 0) + ' 家'; return s; })()
+          (() => { const s = el('span'); const i = el('span', 'thm-lg-b'); i.style.background = 'var(--dim)'; i.style.opacity = '0.5'; s.append(i, el('b', null, '上涨家数')); s.title = '上涨家数 · 下方柱，右轴 0–' + (upSeries.length ? Math.max.apply(null, upSeries.map((x) => num(x) || 0)) : 0) + ' 家'; return s; })(),
+          (() => { const s = el('span'); const i = el('span', 'thm-lg-b thm-lg-flow'); s.append(i, el('b', null, '主力占成交')); s.title = '主力资金（880008 占成交 %）· 背景柱：正 = 净流入，负 = 净流出'; return s; })()
         );
         chartBox.append(legend);
         const chartHost = el('div', 'thm-chart-box');
@@ -987,13 +1008,14 @@ export default {
         calm();
         cleanup = drawChart(chartHost, {
           hist, pdates, breakDate, breakLabel,
+          flow: (dims && dims.flow_series) || [],
         });
       }
 
       // 图：情绪线（实线）+ 恐慌线（断点为界：历史虚线 / 今日实心点）+ 上涨家数柱（右轴）
       function drawChart(host, opt) {
         host.textContent = '';
-        const { hist, pdates, breakDate, breakLabel } = opt;
+        const { hist, pdates, breakDate, breakLabel, flow } = opt;
         if (!hist || !hist.length) return null;
 
         const width = Math.max(360, host.clientWidth || 640);
@@ -1002,10 +1024,11 @@ export default {
         const padL = 30;
         const padR = 46;
         const padT = 8;
-        const H_MAIN = 132;
-        const H_GAP = 14;
-        const H_BAR = 42;
-        const H_AXIS = 22;
+        // 主图 140 + 间隔 10 + 柱 40 + 轴 20 + 顶 8 = 218（加背景柱后总高不变，左卡仍与右列齐平）
+        const H_MAIN = 140;
+        const H_GAP = 10;
+        const H_BAR = 40;
+        const H_AXIS = 20;
         const barTop = padT + H_MAIN + H_GAP;
         const height = barTop + H_BAR + H_AXIS;
         const plotW = width - padL - padR;
@@ -1039,6 +1062,52 @@ export default {
           x1: padL, x2: padL + plotW, y1: barTop + H_BAR, y2: barTop + H_BAR,
           stroke: 'var(--line-soft)', 'stroke-width': 0.8,
         }));
+
+        // ---- 主力资金背景（880008 占成交 %）：零轴锁在主图中线（左轴 50 位置），
+        //      正 = 净流入（红）向上、负 = 净流出（绿）向下；振幅上限按 60 日 P95 封顶 ±5%，
+        //      不拿窗口原始极值：单日尖峰会把其余五十多天压成细丝。
+        const flowRows = Array.isArray(flow) ? flow : [];
+        const flowByDate = {};
+        for (const r of flowRows) if (r && r.date) flowByDate[String(r.date)] = r;
+        const flowAt = hist.map((r) => {
+          const f = flowByDate[String(r.date)];
+          return f ? num(f.zc_pct) : null;
+        });
+        const flowAbs = flowAt.filter((v) => v !== null).map(Math.abs).sort((a, b) => a - b);
+        const flowP95 = flowAbs.length ? flowAbs[Math.min(flowAbs.length - 1, Math.floor(flowAbs.length * 0.95))] : null;
+        const flowMax = flowP95 === null ? null : Math.min(5, Math.max(2, flowP95));
+        const zeroY = yAt(50);
+        const flowAmp = H_MAIN * 0.32;
+        const flowRects = [];
+        if (flowMax !== null) {
+          // 不单独画零轴线：柱从零位向上/向下生长，方向已说明正负；
+          // 再加一条横线会与 55 档网格线混在一起（两者只差几像素）。
+          const fw = Math.max(5, Math.min(14, Math.round((plotW / Math.max(1, n - 1)) * 0.56)));
+          flowAt.forEach((v, i) => {
+            if (v === null) return;
+            const h = Math.max(0.8, Math.min(flowAmp, (Math.abs(v) / flowMax) * flowAmp));
+            const pos = v >= 0;
+            const rect = svgEl('rect', {
+              x: xAt(i) - fw / 2, y: pos ? zeroY - h : zeroY, width: fw, height: h, rx: 1.5,
+              class: 'thm-flow ' + (pos ? 'thm-flow-in' : 'thm-flow-out'),
+            });
+            svg.append(rect);
+            flowRects[i] = rect;
+          });
+          // 右侧只给三个弱提示字（±上限与零轴），不画完整右轴
+          [
+            ['+' + flowMax.toFixed(1) + '%', zeroY - flowAmp],
+            ['0', zeroY],
+            ['-' + flowMax.toFixed(1) + '%', zeroY + flowAmp],
+          ].forEach(([txt, yy]) => {
+            const t = svgEl('text', {
+              x: padL + plotW + 6, y: yy + 3.5, 'text-anchor': 'start', 'font-size': 9.5,
+              fill: 'var(--dim)', opacity: 0.65,
+            });
+            t.textContent = txt;
+            svg.append(t);
+          });
+        }
 
         // 上涨家数柱（右轴刻度在外侧）
         const barW = Math.max(1.6, Math.min(7, plotW / Math.max(1, n) * 0.42));
@@ -1135,9 +1204,9 @@ export default {
 
         host.append(svg);
 
-        // 悬停读数
+        // 悬停：竖线 + X 轴日期胶囊 + 跟随浮层（原来只有图下方一行字，视线根本看不到）
         const readout = el('div', 'thm-cap');
-        const text = (i) => {
+        const dayText = (i) => {
           const r = hist[i];
           const pv = pdates[r.date] ? num(pdates[r.date].value) : null;
           return r.date.slice(0, 4) + '-' + md(r.date) + ' · 情绪 ' + fmt(r.score, 2) +
@@ -1146,18 +1215,125 @@ export default {
             ' · 涨停 ' + (num(r.zt_total) === null ? '缺' : Math.round(num(r.zt_total))) +
             ' · stage ' + (r.stage || '缺');
         };
-        readout.textContent = '悬停查看任意一日：' + text(n - 1);
+        readout.textContent = '悬停查看任意一日：' + dayText(n - 1);
         host.append(readout);
+
+        // 竖线：纵贯主图与副图，停在 X 轴顶边
+        const cross = svgEl('line', {
+          x1: 0, x2: 0, y1: padT, y2: barTop + H_BAR,
+          stroke: 'var(--fg)', 'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: 0.32,
+        });
+        cross.style.display = 'none';
+        svg.append(cross);
+
+        // X 轴日期胶囊
+        const pillG = svgEl('g', {});
+        const pillRect = svgEl('rect', { y: barTop + H_BAR + 4, height: 15, rx: 7, fill: 'var(--fg-strong)' });
+        const pillText = svgEl('text', { y: barTop + H_BAR + 14.5, 'font-size': 10.5, 'text-anchor': 'middle', fill: 'var(--bg)' });
+        pillG.append(pillRect, pillText);
+        pillG.style.display = 'none';
+        svg.append(pillG);
+
+        // 浮层卡：结构预建，移动时只改文字
+        const tip = el('div', 'thm-tip');
+        const tipHead = el('div', 'thm-tip-h');
+        const tipDate = el('b', null, '—');
+        const tipStage = el('span', null, '');
+        tipHead.append(tipDate, tipStage);
+        tip.append(tipHead);
+        const tipVal = {};
+        [['score', '情绪指数', 'thm-tip-score'], ['panic', '恐慌广度', 'thm-tip-panic'],
+          ['flow', '主力资金', ''], ['up', '上涨家数', ''], ['zt', '涨停', '']].forEach((row) => {
+          const line = el('div', 'thm-tip-r');
+          line.append(el('i', row[2] || null, row[1]));
+          const v = el('b', null, '缺');
+          line.append(v);
+          tip.append(line);
+          tipVal[row[0]] = v;
+        });
+        tip.style.display = 'none';
+        host.append(tip);
+
+        let lastIdx = -1;
+        function showAt(i) {
+          const r = hist[i];
+          const cx = xAt(i);
+          cross.setAttribute('x1', cx);
+          cross.setAttribute('x2', cx);
+          cross.style.display = '';
+          pillG.style.display = '';
+          const label = r.date.slice(0, 4) + '-' + md(r.date);
+          const pw = label.length * 6.6 + 14;
+          const px = Math.max(padL, Math.min(padL + plotW - pw, cx - pw / 2));
+          pillRect.setAttribute('x', px);
+          pillRect.setAttribute('width', pw);
+          pillText.setAttribute('x', px + pw / 2);
+          pillText.textContent = label;
+
+          tipDate.textContent = label;
+          tipStage.textContent = r.stage ? 'stage ' + r.stage : '';
+          const pv = pdates[r.date] ? num(pdates[r.date].value) : null;
+          tipVal.score.textContent = fmt(r.score, 2);
+          tipVal.panic.textContent = pv === null ? '缺' : pv.toFixed(1);
+          const f = flowByDate[String(r.date)];
+          const fv = f ? num(f.zc_pct) : null;
+          const fn = f ? num(f.net_yi) : null;
+          if (fv === null) {
+            tipVal.flow.textContent = '缺';
+            tipVal.flow.className = 'thm-miss';
+          } else {
+            tipVal.flow.textContent = (fn === null ? '' : (fn >= 0 ? '+' : '') + fn.toFixed(2) + ' 亿') +
+              ' (' + (fv >= 0 ? '+' : '') + fv.toFixed(2) + '%)';
+            tipVal.flow.className = fv >= 0 ? 'thm-tip-in' : 'thm-tip-out';
+          }
+          tipVal.up.textContent = num(r.up_cnt) === null ? '缺' : Math.round(num(r.up_cnt)) + ' 家';
+          tipVal.zt.textContent = num(r.zt_total) === null ? '缺' : Math.round(num(r.zt_total)) + ' 家';
+          tip.style.display = '';
+          // tip 相对 host 定位；svg 在 host 内有 padding，用 rect 差值算偏移（SVG 没有可靠 offsetLeft）
+          const sRect = svg.getBoundingClientRect();
+          const hRect = host.getBoundingClientRect();
+          const offX = sRect.left - hRect.left;
+          const offY = sRect.top - hRect.top;
+          const W = 196;
+          const plotRight = offX + padL + plotW;
+          let left = offX + cx + 16;
+          if (left + W > plotRight) left = Math.max(offX + 2, offX + cx - W - 16);
+          tip.style.left = Math.round(left) + 'px';
+          tip.style.top = Math.round(offY + padT) + 'px';
+
+          // 当日柱体提亮（其余保持主题默认透明度）
+          for (let k = 0; k < flowRects.length; k += 1) {
+            const rc = flowRects[k];
+            if (rc) rc.style.fillOpacity = k === i ? '0.5' : '';
+          }
+          readout.textContent = '悬停查看任意一日：' + dayText(i);
+          lastIdx = i;
+        }
+
+        function hideTip() {
+          cross.style.display = 'none';
+          pillG.style.display = 'none';
+          tip.style.display = 'none';
+          for (let k = 0; k < flowRects.length; k += 1) if (flowRects[k]) flowRects[k].style.fillOpacity = '';
+          readout.textContent = '悬停查看任意一日：' + dayText(n - 1);
+          lastIdx = -1;
+        }
 
         function onMove(ev) {
           const rect = svg.getBoundingClientRect();
           const x = ev.clientX - rect.left;
           const ratio = (x - padL) / Math.max(1, plotW);
           const i = Math.max(0, Math.min(n - 1, Math.round(ratio * (n - 1))));
-          readout.textContent = '悬停查看任意一日：' + text(i);
+          if (i === lastIdx) return;
+          showAt(i);
         }
+        function onLeave() { hideTip(); }
         svg.addEventListener('mousemove', onMove);
-        return function () { svg.removeEventListener('mousemove', onMove); };
+        svg.addEventListener('mouseleave', onLeave);
+        return function () {
+          svg.removeEventListener('mousemove', onMove);
+          svg.removeEventListener('mouseleave', onLeave);
+        };
       }
 
       btn.addEventListener('click', function () { load(); });
