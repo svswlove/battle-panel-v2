@@ -136,14 +136,19 @@ tbody tr:hover{background:var(--card2)}
    目的：13 个指标全展开、三条说明折成一条、底下卡片左右等高、通栏低密度图成对收口。 */
 #tab-scan{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px 12px;align-items:stretch}
 #tab-scan>*{grid-column:1/-1;min-width:0;margin:0}
-/* 指标：7 列双行，首卡跨 2 列 → 13 张无缺口 */
-#tab-scan .kpis{grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
-#tab-scan .kpis>:first-child{grid-column:span 2}
-#tab-scan .kpis>.kpi{min-height:62px;padding:8px 10px;justify-content:space-between}
-#tab-scan .kpi .label{font-size:0.68rem;line-height:1.2}
-#tab-scan .kpi .value{font-size:1.125rem;font-weight:600;line-height:1.25;color:var(--text,var(--fg))}
-#tab-scan .kpi .hint{font-size:0.65rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#tab-scan .kpi .kpi-tip{display:none}
+/* 指标：一排 6 张主卡 + 一排 7 张小卡（2026-12-03 三轮，主人贴图：这种“大卡 + 小卡”比 13 张同尺寸好认） */
+#tab-scan .kpis{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+#tab-scan .kpis>.kpi{padding:12px 14px 10px}
+#tab-scan .kpi .label{font-size:0.75rem;line-height:1.2;letter-spacing:0}
+#tab-scan .kpi .value{font-size:1.5rem;font-weight:700;line-height:1.2;color:var(--ac,var(--blue,var(--accent)))}
+#tab-scan .kpi .hint{font-size:0.7rem;color:var(--sub,var(--dim))}
+#tab-scan .kpi .kpi-tip{font-size:0.65rem;color:var(--sub,var(--dim))}
+/* 第二排：原来藏在抽屉里的 7 张，平铺常驻（抽屉按钮与外壳已由 enhancer 拆掉） */
+#tab-scan .x-kpis-more{display:grid!important;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+#tab-scan .x-kpis-more>.kpi{padding:10px 12px 8px}
+#tab-scan .x-kpis-more .value{font-size:1.125rem}
+#tab-scan .x-kpis-more .hint{font-size:0.65rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tab-scan .x-kpis-more .kpi-tip{display:none}
 /* 说明与口径：三折叠合并成一条，展开后三栏并排 */
 #tab-scan .x-meta-bundle{background:var(--card2);border:1px solid var(--border,var(--line));border-radius:var(--radius-sm)}
 #tab-scan .x-meta-bundle>summary{height:32px;padding:0 12px;display:flex;align-items:center;font-size:0.75rem;color:var(--sub,var(--dim));cursor:pointer}
@@ -167,8 +172,8 @@ tbody tr:hover{background:var(--card2)}
 /* 两张主表限高内滚（表头已吸顶），滚动区维持原有横滚 */
 #tab-scan div:has(>#poolTable){max-height:420px!important}
 #tab-scan #riskTable{max-height:250px;overflow:auto}
-@media (max-width:1100px){#tab-scan .kpis{grid-template-columns:repeat(auto-fill,minmax(156px,1fr))}
-#tab-scan .kpis>:first-child{grid-column:auto}
+@media (max-width:1100px){#tab-scan .kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+#tab-scan .x-kpis-more{grid-template-columns:repeat(auto-fill,minmax(156px,1fr))}
 #tab-scan .x-meta-cols,#tab-scan .charts-2,#tab-scan .charts-2.x-row-dist{grid-template-columns:1fr}
 #tab-scan .x-meta-col+.x-meta-col{border-left:0;border-top:1px solid var(--line-soft);padding-left:0;padding-top:10px}}
 `;
@@ -213,14 +218,15 @@ function enhance(frameEl) {
   if (!root || root.dataset.xPatched === '1') return;
   root.dataset.xPatched = '1';
 
-  // ① 13 张指标：抽屉内容并入主网格，抽屉本身移除
+  // ① 第二排指标常驻：抽屉里的 7 张平铺到主网格下面，抽屉壳与按钮拆掉
   const kpis = root.querySelector('.kpis');
   const drawer = root.querySelector('.kpi-drawer');
   if (kpis && drawer) {
     const more = drawer.querySelector('.more-kpis') || drawer;
-    while (more.firstElementChild) kpis.appendChild(more.firstElementChild);
+    more.classList.add('x-kpis-more');
+    kpis.after(more);
     drawer.remove();
-    kpis.querySelectorAll('.hint').forEach(function (h) { if (!h.title) h.title = h.textContent.trim(); });
+    more.querySelectorAll('.hint').forEach(function (h) { if (!h.title) h.title = h.textContent.trim(); });
   }
 
   // ② 三条说明折叠 → 一条；原 summary 降级成小标题，正文照搬

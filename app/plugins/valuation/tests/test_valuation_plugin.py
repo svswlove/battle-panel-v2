@@ -345,7 +345,8 @@ def test_layout_dom_surgery_is_idempotent_and_merges_folds():
     src = _read(FRONTEND)
     assert "function enhance(frameEl)" in src
     assert "root.dataset.xPatched" in src, "DOM 手术必须幂等（切 tab / 切主题不重复跑）"
-    assert "kpi-drawer" in src and "kpis.appendChild" in src, "13 张指标要合并进主网格"
+    assert 'kpis.after(more)' in src, "第二排指标要常驻紧跟主排，不再折叠"
+    assert "x-kpis-more" in src, "第二排小卡要独立类名（否则还是抽屉里的 display:none）"
     assert "x-meta-bundle" in src and "说明与口径" in src, "三条说明折叠要合成一条"
     assert "x-row-tail" in src, "走廊与覆盖要配对收口"
 
