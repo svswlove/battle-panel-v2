@@ -50,33 +50,31 @@ from pydantic import BaseModel
 # 三级导入，都是为了「插件按文件路径加载」这个现实（`contract.load_plugin` 用
 # `spec_from_file_location("_panel_v2_plugin_paper_backend", ...)`）：那种情况下本模块
 # 没有父包，相对导入不存在；项目根在 sys.path 时走绝对导入；都不行就按文件路径加载。
-try:                                        # 1) 正常包导入（测试/其他模块 import）
-    from . import views  # type: ignore
-except ImportError:                         # pragma: no cover - 取决于加载方式
-    try:                                    # 2) core 的插件加载方式（无父包）
-        from app.plugins.paper import views  # type: ignore
-    except ImportError:                     # 3) 最后兜底：按文件路径加载同一个文件
-        import importlib.util as _ilu
-        from pathlib import Path as _Path
+def _load_sibling(name: str, alias: str) -> Any:
+    """加载 paper 同级子模块（包导入优先，保留测试 monkeypatch 单例一致性）。"""
+    import importlib  # noqa: PLC0415
 
-        _spec = _ilu.spec_from_file_location(
-            "_panel_v2_plugin_paper_views", _Path(__file__).with_name("views.py"))
-        if _spec is None or _spec.loader is None:      # pragma: no cover - 环境异常
-            raise
-        views = _ilu.module_from_spec(_spec)  # type: ignore[assignment]
-        _spec.loader.exec_module(views)      # type: ignore[union-attr]
+    try:
+        return importlib.import_module("app.plugins.paper." + name)
+    except ImportError:
+        try:
+            return importlib.import_module("." + name, package=__package__ or "app.plugins.paper")
+        except ImportError:
+            import importlib.util as _ilu  # noqa: PLC0415
+            from pathlib import Path as _Path  # noqa: PLC0415
 
-# 契约里定义的业务拒绝异常（core 已 vendored，插件只负责转 HTTP 状态码）
-try:                                    # 正常路径
-    from app.core.paper.orders import PaperOrderError  # type: ignore
-except Exception:                       # noqa: BLE001 - 极端情况下退化成本地定义（保持插件可加载）
-    class PaperOrderError(Exception):   # type: ignore[no-redef]
-        """业务拒绝（兜底定义；正常路径用 core 的那一个）。"""
+            _spec = _ilu.spec_from_file_location(alias, _Path(__file__).with_name(f"{name}.py"))
+            if _spec is None or _spec.loader is None:
+                raise ImportError(f"无法加载 paper/{name}.py")
+            mod = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            return mod
 
-        def __init__(self, message: str, code: str = "invalid", status: int = 422):
-            super().__init__(message)
-            self.code = code
-            self.status = status
+
+views = _load_sibling("views", "_panel_v2_plugin_paper_views")
+_orders = _load_sibling("orders", "_panel_v2_plugin_paper_orders")
+_service = _load_sibling("service", "_panel_v2_plugin_paper_service")
+PaperOrderError = _orders.PaperOrderError
 
 
 # ---------------------------------------------------------------- 小工具
@@ -299,6 +297,20 @@ class ConditionCancelBody(BaseModel):
 
 def register(ctx: Any) -> APIRouter:
     """插件入口：返回 APIRouter（manifest `mount=root` ⇒ core 挂到 `/api`）。"""
+    q_facade: Any = None
+    f_facade: Any = None
+    try:
+        q_facade = getattr(ctx, "quotes", None)
+    except Exception:  # noqa: BLE001 - 单测简化 ctx 可能无 quotes 权限
+        q_facade = None
+    try:
+        f_facade = getattr(ctx, "feed", None)
+    except Exception:  # noqa: BLE001 - 单测简化 ctx 可能无 feed 权限
+        f_facade = None
+    _service.bind_runtime(quotes=q_facade, feed=f_facade)
+    reg_hook = getattr(ctx, "register_hook", None)
+    if callable(reg_hook):
+        reg_hook("paper.service", _service.get_service)
     _wire(ctx)
     router = APIRouter()
 
@@ -427,10 +439,8 @@ def register(ctx: Any) -> APIRouter:
         「有没有账本文件」用 `service_status()["files"]["account"]` 判断，
         避免插件自己去做文件 IO。
         """
-        from app.core.paper.service import service_status  # noqa: PLC0415 - 装配层查询
-
         svc = ctx.paper
-        if not service_status(svc)["files"]["account"]:
+        if not _service.service_status(svc)["files"]["account"]:
             raise HTTPException(status_code=404,
                                 detail="纸面账本未生成（尚无纸面成交）")
         acct = svc.account() or {}

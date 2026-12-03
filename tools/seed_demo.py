@@ -80,7 +80,7 @@ DT_TOTAL = 5                  # 跌停家数
 REPO = Path(__file__).resolve().parents[1]           # panel-v2
 PROD_WS = REPO.parents[1]                            # OH-WorkSpace（生产工作区，禁写）
 PROD_DATA = PROD_WS / "data"                         # 生产数据目录，禁写
-BUILDER = REPO / "tools" / "review_six_build.py"
+BUILDER = REPO / "tools" / "review" / "review_six_build.py"
 
 # 板块形态：决定份额漂移方向与涨跌幅，让六格各有命中行。
 # (形态, 基准权重, 日相对漂移, 抖动幅度, 当日涨跌幅%, 当日多空状态, 涨停家数)

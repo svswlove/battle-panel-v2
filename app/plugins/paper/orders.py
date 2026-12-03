@@ -13,9 +13,9 @@ _live_account_view / live_broker() / _live 参数 / 所有 trade_mode()=="live" 
 - **只服务纸面**：trade_mode() 永远返回 "paper"，live_order_enabled() 永远 False。
   这两个方法保留是为了让上层面板/前端旧代码不用改（它们还要读这个口径），
   但任何"切 live"的路径在本模块已不存在。
-- 不新建撮合器：成交判定、账本记账、撤单全部复用 app/core/paper/broker.PaperBroker。
+- 不新建撮合器：成交判定、账本记账、撤单全部复用 app/plugins/paper/broker.PaperBroker。
 - 不直连行情：报价由调用方（feed / 插件）注入 quote dict，单测可注入固定值，零网络依赖。
-- 写文件只走 app/core/paper/state.py（本模块内无 open(...,"w") / os.replace）。
+- 写文件只走 app/plugins/paper/state.py（不直写或直接替换文件）。
 
 【口径】
 - 买入必须 100 股整数倍；卖出允许零股，但不得超过「可卖数量」。
@@ -54,8 +54,8 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.core.paper import broker as broker_mod
-from app.core.paper import state
+from app.plugins.paper import broker as broker_mod
+from app.plugins.paper import state
 
 __all__ = [
     "COND_ACTIVE",

@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 WS = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else PROJECT.parents[1]
 DB_PATH = WS / "data" / "track_pool.db"
 _OUT_ROOT = (
@@ -49,7 +49,7 @@ _OUT_ROOT = (
 OUT_DIR = _OUT_ROOT / "daxiao"
 
 sys.path.insert(0, str(PROJECT))
-sys.path.insert(0, str(PROJECT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app.plugins.daxiao import calc  # noqa: E402
 import eltdx_data as ed  # noqa: E402
 import jzz_macro  # noqa: E402

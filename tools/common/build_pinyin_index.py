@@ -27,7 +27,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-WS = Path(__file__).resolve().parents[3]          # OH-WorkSpace
+WS = Path(__file__).resolve().parents[4]          # OH-WorkSpace
 STOCK_NAMES = WS / "data" / "stock_names.json"
 BOARD_DB = WS / "data" / "amv_board.db"
 OUT = WS / "engine" / "state" / "pinyin_index.json"

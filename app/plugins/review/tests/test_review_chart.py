@@ -842,3 +842,9 @@ class PositionsBooksTest(unittest.TestCase):
         self.assertEqual(k[2]["d"], "昨 86 / 0")
         # 缺段不编造：全空 → 空列表
         self.assertEqual(R._key_nums({}, {}, {}, {}, {}), [])
+
+
+def test_review_chart_paper_account_points_to_new_paper_dir():
+    """批 5：复盘页纸面账本默认指向新数据根下 PAPER_STATE_DIR，不再读 engine/state。"""
+    assert Path(R.PAPER_ACCOUNT_FILE) == core_paths.PAPER_STATE_DIR / "paper_account.json"
+    assert "engine/state" not in str(R.PAPER_ACCOUNT_FILE).replace("\\", "/").lower()

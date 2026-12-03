@@ -921,6 +921,24 @@ def f10_b1_flow(glb: str) -> dict[str, Any]:
     return out
 
 
+def money_flow_daily(code: str) -> list[dict[str, Any]]:
+    """取单只标的/指数最近 5 日资金流记录（eltdx `money_flow.daily`，经全进程单例 TdxClient）。"""
+    key = str(code or "").strip()
+    if not key:
+        return []
+    blk = call("money_flow.daily", key)
+    out: list[dict[str, Any]] = []
+    for r in getattr(blk, "records", ()) or ():
+        d = getattr(r, "date", None)
+        out.append({
+            "date": d.strftime("%Y%m%d") if hasattr(d, "strftime") else str(d),
+            "main_ratio": getattr(r, "main_ratio", None),
+            "main_net": getattr(r, "main_net", None),
+            "amount": getattr(r, "total_amount", None),
+        })
+    return out
+
+
 def _today_str() -> str:
     """缓存归属交易日（凌晨 8 点前算前一天，避免 0 点全体失效）。"""
     now = datetime.now()

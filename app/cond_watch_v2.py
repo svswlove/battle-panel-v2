@@ -62,9 +62,11 @@ if str(_ROOT) not in sys.path:
 from app.core import paths  # noqa: E402
 from app.core import quotes as quotes_mod  # noqa: E402
 from app.core.notify import enqueue  # noqa: E402 - 契约要求：命中推送走 enqueue（永不抛）
-from app.core.paper import service as paper_service  # noqa: E402
-from app.core.paper import state  # noqa: E402
-from app.core.paper.orders import COND_TYPES  # noqa: E402
+from app.plugins.paper import service as paper_service  # noqa: E402
+from app.plugins.paper import state  # noqa: E402
+from app.plugins.paper.orders import COND_TYPES  # noqa: E402
+
+paper_service.bind_runtime(quotes=quotes_mod)
 
 logger = logging.getLogger("panel_v2.cond_watch")
 
@@ -532,6 +534,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    paper_service.bind_runtime(quotes=quotes_mod)
 
     if args.once:
         st = evaluate_once()

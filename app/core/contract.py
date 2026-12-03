@@ -26,6 +26,16 @@ from urllib.parse import quote
 from fastapi import APIRouter
 
 from app.core import paths
+from app.core._file_io import (
+    FileLockTimeout,
+    append_jsonl_line,
+    atomic_write_json_file,
+    backup_file_to_dir,
+    copy_file_to_dir,
+    exclusive_lock,
+    lock_path_for,
+    prune_backups,
+)
 
 CORE_VERSION = "0.3.1"
 MANIFEST_VERSION = 1
@@ -761,26 +771,13 @@ class PluginContext:
 
     @property
     def paper(self) -> Any:
-        """纸面交易服务门面（`app/core/paper/service.py::get_service` 进程单例）。
-
-        返回的是 **PaperOrderService 实例本身**，不是包装层：下单 / 撤单 / 条件单 /
-        账户视图 / 账本字段都由 core 提供，插件只做 HTTP 参数校验与 JSON 装配。
-
-        为什么放在 core：账本写入需要跨请求串行、文件锁、原子替换、备份与审计
-        （`app/core/paper/state.py`），属基础设施而非插件业务；而且 `cutover_gate.py`
-        的「插件无写代码」门禁必须保持有效。
-
-        用法：
-            svc = ctx.paper
-            svc.place(code, "buy", 100, price=10.0, quote=svc.quote_for(code))
-            svc.account_view() / svc.list_orders() / svc.list_conditions()
-
-        **本门面绝不提供任何真实下单路径**：`trade_mode()` 恒 `"paper"`、
-        `live_order_enabled()` 恒 `False`（见 `app/core/paper/orders.py` 模块头）。
-        """
+        """纸面交易服务门面（`app/plugins/paper/service.py::get_service` 进程单例）。"""
         if not self.manifest.paper_read:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.paper 声明 true")
-        from app.core.paper.service import get_service  # noqa: PLC0415 - 避开循环导入
+        hook = get_hook("paper.service")
+        if callable(hook):
+            return hook()
+        from app.plugins.paper.service import get_service  # noqa: PLC0415 - 避开循环导入
 
         return get_service()
 
@@ -1448,8 +1445,29 @@ def check_depends_graph(manifests: dict[str, Manifest]) -> dict[str, str]:
     return errors
 
 
+def _enforce_plugin_arch_guard(plugin_dir: Path, manifest: Manifest) -> None:
+    """加载期运行前静态架构守门：发现任一 AST 违规直接拒绝加载。"""
+    declared = set(manifest.depends) | set(manifest.outputs_read)
+    parent = plugin_dir.parent
+    known_ids = (
+        {d.name for d in parent.iterdir() if d.is_dir() and (d / MANIFEST_FILENAME).is_file()}
+        if parent.is_dir()
+        else set()
+    ) | {manifest.id}
+    hits: set[tuple[str, str, str]] = set()
+    for py_file in sorted(plugin_dir.rglob("*.py")):
+        if "tests" in py_file.parts or "__pycache__" in py_file.parts:
+            continue
+        rel = f"app/plugins/{manifest.id}/{py_file.relative_to(plugin_dir).as_posix()}"
+        src = py_file.read_text(encoding="utf-8", errors="replace")
+        hits.update(scan_plugin_source(src, rel, manifest.id, declared, known_ids))
+    if hits:
+        detail = "; ".join(f"{r}:{s}@{f}" for f, r, s in sorted(hits)[:5])
+        raise ContractError(f"架构守门拒载 ({manifest.id}): {detail}")
+
+
 def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlugin:
-    """validate → import backend → register(ctx) → APIRouter 校验。
+    """validate → arch_guard → import backend → register(ctx) → APIRouter 校验。
 
     任一步失败抛 ContractError（import 期原始异常也会被包成 ContractError）。
     """
@@ -1460,6 +1478,8 @@ def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlu
     backend_path = plugin_dir / f"{manifest.backend.module}.py"
     if not backend_path.is_file():
         raise ContractError(f"缺少后端模块: {backend_path.name}")
+
+    _enforce_plugin_arch_guard(plugin_dir, manifest)
 
     module_name = f"_panel_v2_plugin_{manifest.id}_{manifest.backend.module}"
     spec = importlib.util.spec_from_file_location(module_name, backend_path)

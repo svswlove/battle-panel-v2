@@ -28,8 +28,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict
 
-# 2026-11-09 移位后：本文件在 tools/ 下 → 项目根 = 上溯 1 层；插件目录另指
-_ROOT = Path(__file__).resolve().parents[1]
+# 2026-12-03 移位后：本文件在 tools/emotion/ 下 → 项目根 = 上溯 2 层
+_ROOT = Path(__file__).resolve().parents[2]
 _PLUGIN_DIR = _ROOT / "app" / "plugins" / "emotion"
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))

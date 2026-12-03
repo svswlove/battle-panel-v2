@@ -24,8 +24,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths as paths_mod  # noqa: E402
-from app.core.paper import state  # noqa: E402
-from app.core.paper.broker import PaperBroker, calc_fee  # noqa: E402
+from app.plugins.paper import state  # noqa: E402
+from app.plugins.paper.broker import PaperBroker, calc_fee  # noqa: E402
 
 # 真实行情库 / 真实交易库 / 柜台客户端四类关键字（**分段拼接**：本文件自身也在
 # app/core/paper/ 下，必须能过"包内零关键字"那条全目录扫描，所以不能出现完整字面量）

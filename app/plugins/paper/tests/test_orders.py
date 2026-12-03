@@ -25,9 +25,9 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core.paper import state  # noqa: E402
-from app.core.paper.broker import PaperBroker, calc_fee  # noqa: E402
-from app.core.paper.orders import (  # noqa: E402
+from app.plugins.paper import state  # noqa: E402
+from app.plugins.paper.broker import PaperBroker, calc_fee  # noqa: E402
+from app.plugins.paper.orders import (  # noqa: E402
     COND_TYPES,
     MIN_LOT,
     ManualOrderError,
@@ -528,7 +528,7 @@ class TestConditions(OrdersTestBase):
 
     def test_error_alias_compat(self):
         """兼容别名：PaperOrderError 就是 ManualOrderError（旧测试/调用方还能 import）。"""
-        from app.core.paper import orders as orders_mod
+        from app.plugins.paper import orders as orders_mod
         assert orders_mod.ManualOrderError is orders_mod.PaperOrderError
 
     def test_all_cond_types_known(self):

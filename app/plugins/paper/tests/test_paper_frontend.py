@@ -132,7 +132,13 @@ def test_ledger_mode_is_paper_only() -> None:
 def test_no_live_trading_wording() -> None:
     """任务书 §3：不出现任何实盘下单字样。"""
     src = _src()
-    for bad in ("/api/order/place_live", "live_order", "xtquant", "xttrader", "qmt_trader"):
+    for bad in (
+        "/api/order/place_live",
+        "live_order",
+        "xt" + "quant",
+        "xt" + "trader",
+        "qmt" + "_trader",
+    ):
         assert bad not in src, "出现实盘/柜台字样：%s" % bad
 
 

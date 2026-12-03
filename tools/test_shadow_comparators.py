@@ -31,7 +31,7 @@ def _case(**kw) -> S.Case:
 
 def test_payload_key_and_period_echo():
     """diff_sector 的「旧端 period 塌缩」取证靠这两个辅助函数。"""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "sector"))
     import diff_sector as D  # noqa: PLC0415
 
     assert D._payload_key({"data": {"x": 1}}) == D._payload_key({"data": {"x": 1}})

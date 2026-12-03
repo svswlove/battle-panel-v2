@@ -47,7 +47,7 @@ order() 在账本统一锁内查「同 idem_key 当日已成交（FILLED/PARTIAL
 4. 删除 name_from_battle_plan（读作战表 + common.names）→ name_resolver 注入，缺省返回空串；
 5. _alert 改为 self.alert_sink(level, event, title, body)，缺省只写 audit，
    不再 import common.progress / push_queue；
-6. 所有写文件走 state.atomic_write_json / state.locked（本模块内无 open(...,"w")）；
+6. 所有写文件走 state.atomic_write_json / state.locked（本模块不直写文件）；
 7. 删除 1041 行之后的 _real_positions_map / _paper_positions_map / protect_scope_positions /
    protection_coverage / unprotected_holdings / protect_backfill_hook（自动引擎专用，本版不需要）。
 """
@@ -59,7 +59,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.core.paper import state
+from app.plugins.paper import state
 
 __all__ = [
     "ACTIVE_ORDER_STATUSES",

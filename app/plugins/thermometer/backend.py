@@ -78,35 +78,37 @@ INDEX_FLOW_CODE = "sh880008"
 INDEX_FLOW_TTL = 60.0
 #: 单次取数超时秒（请求路径上的硬上限，超时就把该项标缺，不让页面挂着）
 INDEX_FLOW_TIMEOUT = 5.0
-_INDEX_FLOW_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None}
+_INDEX_FLOW_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None, "ctx_id": 0}
+_DEFAULT_CTX: Any = None
 
 
-def _index_flow() -> Dict[str, Any]:
-    """【降级路径】取全A指数 880008 最近 5 日主力资金（**一次请求**，不做全市场循环、不落盘）。
+def _index_flow(ctx: Any = None) -> Dict[str, Any]:
+    """【降级路径】取全A指数 880008 最近 5 日主力资金（经 `ctx.quotes.money_flow_daily`，**一次请求**）。
 
     只在 L2 历史序列（panel 白名单 `FLOW_SERIES_NAME`）读不到时调用；正常路径不发这个请求。
     返回 `{"rows": [{date, main_ratio, main_net, amount}, ...], "reason": ""}`，行已按日期升序。
     eltdx 不可用 / 超时 / 空 → rows=[] + reason（页面把该项标「缺分位」，不编）。
-    前提：这里只发**一次** 880008 的请求（金融数据获取卡 §4 禁的是全市场循环，不是单指数）。
     """
+    active = ctx if ctx is not None else _DEFAULT_CTX
+    ctx_id = id(active) if active is not None else 0
     now = time.time()
     cached = _INDEX_FLOW_CACHE.get("doc")
-    if cached is not None and now - float(_INDEX_FLOW_CACHE.get("at") or 0) < INDEX_FLOW_TTL:
+    if (
+        cached is not None
+        and _INDEX_FLOW_CACHE.get("ctx_id") == ctx_id
+        and now - float(_INDEX_FLOW_CACHE.get("at") or 0) < INDEX_FLOW_TTL
+    ):
         return cached
 
+    qs = getattr(active, "quotes", None) if active is not None else None
+    fn = getattr(qs, "money_flow_daily", None) if qs is not None else None
+    if not callable(fn):
+        doc = {"rows": [], "reason": "ctx.quotes.money_flow_daily 不可用"}
+        _INDEX_FLOW_CACHE.update(at=now, doc=doc, ctx_id=ctx_id)
+        return doc
+
     def _fetch() -> list:
-        from eltdx import TdxClient  # noqa: PLC0415 - 只在取数时导入，插件其它路径不依赖
-        blk = TdxClient().money_flow.daily(INDEX_FLOW_CODE)
-        out = []
-        for r in getattr(blk, "records", ()) or ():
-            d = getattr(r, "date", None)
-            out.append({
-                "date": d.strftime("%Y%m%d") if hasattr(d, "strftime") else str(d),
-                "main_ratio": getattr(r, "main_ratio", None),
-                "main_net": getattr(r, "main_net", None),
-                "amount": getattr(r, "total_amount", None),
-            })
-        return out
+        return list(fn(INDEX_FLOW_CODE) or [])
 
     try:
         with ThreadPoolExecutor(max_workers=1) as ex:
@@ -114,7 +116,7 @@ def _index_flow() -> Dict[str, Any]:
         doc = {"rows": rows, "reason": "" if rows else "接口返回空"}
     except Exception as exc:  # noqa: BLE001 - 取不到就标缺，不让页面挂
         doc = {"rows": [], "reason": "eltdx money_flow.daily(%s) 失败：%s" % (INDEX_FLOW_CODE, type(exc).__name__)}
-    _INDEX_FLOW_CACHE.update(at=now, doc=doc)
+    _INDEX_FLOW_CACHE.update(at=now, doc=doc, ctx_id=ctx_id)
     return doc
 #: 断点的展示文案（图例与竖线标注共用）
 CALIBER_BREAK_LABEL = "此前三项口径 / 此后四项含量能"
@@ -211,6 +213,8 @@ def _degraded(reason: str) -> Dict[str, Any]:
 
 
 def register(ctx) -> APIRouter:
+    global _DEFAULT_CTX
+    _DEFAULT_CTX = ctx
     router = APIRouter()
 
     @router.get("/meta")
@@ -255,7 +259,7 @@ def register(ctx) -> APIRouter:
                 # 白名单未登记 / 文件缺失 / 顶层不是对象 → 降级，不抛到页面
                 flow_series = {"rows": [], "meta": {}, "latest": {},
                                "reason": "主力资金序列不可读（%s: %s）" % (type(exc).__name__, exc)}
-            index_flow = None if flow_series["rows"] else _index_flow()
+            index_flow = None if flow_series["rows"] else _index_flow(ctx)
             return _dims.build_dims(
                 rows, index,
                 promo_rate=promo_rate,

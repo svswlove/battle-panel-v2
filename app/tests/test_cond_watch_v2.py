@@ -28,8 +28,8 @@ for _p in (str(ROOT), str(APP)):
         sys.path.insert(0, _p)
 
 from app import cond_watch_v2 as cw  # noqa: E402
-from app.core.paper import service as paper_service  # noqa: E402
-from app.core.paper import state  # noqa: E402
+from app.plugins.paper import service as paper_service  # noqa: E402
+from app.plugins.paper import state  # noqa: E402
 
 CODE = "600519.SH"
 
