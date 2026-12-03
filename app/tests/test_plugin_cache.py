@@ -25,14 +25,14 @@ PLUGINS = ROOT / "app" / "plugins"
 @pytest.fixture
 def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
-    return load_plugin(PLUGINS / "compat_watchlist").ctx
+    return load_plugin(PLUGINS / "watchlist").ctx
 
 
 def test_write_then_read_roundtrip(ctx, tmp_path) -> None:
     payload = {"version": "abc", "items": {"a": 1, "b": [1, 2, 3]}}
     path = ctx.cache_write("demo", payload)
     assert path.is_file()
-    assert path.parent.name == "compat_watchlist"
+    assert path.parent.name == "watchlist"
     assert path.parent.parent.name == "_cache"
     assert ctx.cache_read("demo") == payload
 
@@ -60,8 +60,8 @@ def test_path_traversal_rejected(ctx) -> None:
 
 def test_cache_is_per_plugin(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
-    a = load_plugin(PLUGINS / "compat_watchlist").ctx
-    b = load_plugin(PLUGINS / "compat_kline").ctx
+    a = load_plugin(PLUGINS / "watchlist").ctx
+    b = load_plugin(PLUGINS / "kline").ctx
     a.cache_write("shared_name", {"who": "a"})
     with pytest.raises(FileNotFoundError):
         b.cache_read("shared_name")
@@ -84,7 +84,7 @@ def test_output_read_other_plugin(tmp_path, monkeypatch) -> None:
     """跨插件只读：已声明 depends 的插件可读对方产物，未声明抛 PermissionError。"""
     monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
     declared_ctx = load_plugin(PLUGINS / "intraday").ctx
-    undeclared_ctx = load_plugin(PLUGINS / "compat_watchlist").ctx
+    undeclared_ctx = load_plugin(PLUGINS / "watchlist").ctx
     out = paths.OUT_DIR / "thermometer"
     out.mkdir(parents=True, exist_ok=True)
     (out / "index_880008_series.json").write_text(

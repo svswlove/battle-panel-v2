@@ -28,8 +28,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core.contract import validate_manifest  # noqa: E402
-from app.plugins.compat_kline import backend  # noqa: E402
-from app.plugins.compat_kline.tests.test_compat_kline import (  # noqa: E402
+from app.plugins.kline import root_routes as backend  # noqa: E402
+from app.plugins.kline.tests.test_kline_compat import (  # noqa: E402
     OLD_KLINE_TOP,
     OLD_KLINE_TOP_PAGED,
     _client,
@@ -498,7 +498,8 @@ def test_manifest_declares_ths_index_and_version_bumped():
     m = validate_manifest(raw, PLUGIN_DIR)
     assert "ths_index.db" in m.data_read
     assert "read:ths_index" in m.backend.permissions
-    assert m.version == "0.2.0", m.version
+    assert m.backend.root_entry == "register_root"
+    assert m.version == "0.9.67", m.version
 
 
 def test_index_code_detection():

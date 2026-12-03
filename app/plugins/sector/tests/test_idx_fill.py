@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-BACKEND_PY = PLUGIN_DIR / "backend.py"
+BACKEND_PY = PLUGIN_DIR / "root_routes.py"
 PROJECT_ROOT = PLUGIN_DIR.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -32,6 +32,7 @@ def backend():
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    mod.register = mod.register_root
     return mod
 
 

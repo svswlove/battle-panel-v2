@@ -9,6 +9,7 @@
   "backend": {
     "module": "backend",
     "entry": "register",
+    "root_entry": "register_root",
     "timeout_ms": 10000,
     "permissions": [
       "read:amv_board",
@@ -34,6 +35,10 @@
       "buy_signal.db",
       "amv_minute.db"
     ],
+    "panel": [
+      "amv_live_sector_track",
+      "etf_sector_map"
+    ],
     "json": [
       "stock_names"
     ],
@@ -41,6 +46,7 @@
       "amv_contrib",
       "amv_regime",
       "amv_struct_tag",
+      "indicators",
       "panel_scores"
     ],
     "quotes": true,

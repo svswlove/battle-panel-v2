@@ -9,8 +9,9 @@
   "backend": {
     "module": "backend",
     "entry": "register",
-    "timeout_ms": 3000,
-    "permissions": []
+    "root_entry": "register_root",
+    "timeout_ms": 5000,
+    "permissions": ["read:panel"]
   },
   "frontend": {
     "module": "frontend.js",
@@ -24,10 +25,35 @@
     ]
   },
   "data": {
-    "read": [],
-    "panel": [],
-    "json": [],
+    "read": ["buy_signal.db", "amv_board.db", "ths_board.db"],
+    "panel": [
+      "battle_plan",
+      "amv_live",
+      "amv_regime_latest",
+      "position_cap_latest",
+      "alert_todo",
+      "alert_plan_persistent",
+      "positions",
+      "real_positions",
+      "dashboard",
+      "intraday",
+      "watchlist_quotes",
+      "watchlist",
+      "amv_breadth_latest",
+      "all_a_latest",
+      "focus_levels",
+      "amv_live_sector_track",
+      "etf_sector_map",
+      "selection_latest",
+      "selection_pool",
+      "selection_filter",
+      "ops"
+    ],
+    "json": ["stock_names", "pinyin_index"],
     "lib": [],
+    "quotes": true,
+    "paper": true,
+    "state": ["engine_state", "kill_switch"],
     "write": []
   },
   "config": {},

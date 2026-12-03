@@ -55,6 +55,20 @@ except ImportError:                             # pragma: no cover - core 按文
         sys.modules[_spec.name] = _dims
         _spec.loader.exec_module(_dims)
 
+try:
+    from . import root_routes as _root_routes  # type: ignore
+except ImportError:                             # pragma: no cover - core 按文件加载时走这里
+    try:
+        from app.plugins.thermometer import root_routes as _root_routes  # type: ignore
+    except ImportError:
+        _here = Path(__file__).resolve().parent
+        _spec = _ilu.spec_from_file_location("_panel_v2_thermometer_root_routes", _here / "root_routes.py")
+        if _spec is None or _spec.loader is None:
+            raise ImportError("无法加载 thermometer 的 root_routes 模块")
+        _root_routes = _ilu.module_from_spec(_spec)  # type: ignore
+        sys.modules[_spec.name] = _root_routes
+        _spec.loader.exec_module(_root_routes)
+
 #: 恐慌广度四项口径（含量能）首日。此处是唯一一处写死，`/meta` 与页面图例都取自它。
 CALIBER_BREAK = "20261029"
 #: 主力资金：**降级路径**——一次请求拿全A指数 880008 的 5 日「净额 / 占成交」（eltdx money_flow.daily）。
@@ -258,3 +272,8 @@ def register(ctx) -> APIRouter:
             conn.close()
 
     return router
+
+
+def register_root(ctx: Any) -> APIRouter:
+    """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
+    return _root_routes.register_root(ctx)

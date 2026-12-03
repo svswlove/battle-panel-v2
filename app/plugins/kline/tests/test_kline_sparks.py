@@ -24,9 +24,9 @@ for p in (str(ROOT), str(HERE)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from app.plugins.compat_kline import backend  # noqa: E402
+from app.plugins.kline import root_routes as backend  # noqa: E402
 
-from test_compat_kline import (  # noqa: E402
+from test_kline_compat import (  # noqa: E402
     _FakeQuotes,
     _client,
     _dbars_span,

@@ -835,7 +835,7 @@ def test_contrib_no_members_is_json_error(client: TestClient) -> None:
 
 def test_manifest_declares_contrib_lib() -> None:
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert data["data"].get("lib") == ["amv_contrib", "amv_regime", "amv_struct_tag", "panel_scores"]
+    assert data["data"].get("lib") == ["amv_contrib", "amv_regime", "amv_struct_tag", "indicators", "panel_scores"]
 
 
 # ---------------------------------------------------------------- 评分 / 板块内名次（panel_scores）

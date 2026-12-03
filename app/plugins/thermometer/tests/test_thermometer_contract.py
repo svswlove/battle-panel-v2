@@ -65,7 +65,7 @@ def test_manifest_reads_only_panic_store():
     assert tuple(m.data_read) == ("track_pool.db",)
     assert tuple(m.panel_read) == ("panic_breadth", "index_flow_series_880008")
     assert tuple(m.data_write) == ()
-    assert m.quotes_read is False
+    assert m.quotes_read is True
 
 
 def test_panel_names_are_in_core_whitelist():

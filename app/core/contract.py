@@ -121,6 +121,7 @@ class BackendSpec:
     # 挂载位置："plugin"（默认，/api/p/<id>）/ "root"（/api，兼容旧前端根路径）。
     # root 仅给兼容旧面板的插件用；路径冲突启动即报错（见 main.py）。
     mount: str = "plugin"
+    root_entry: str = ""
 
 
 @dataclass(frozen=True)
@@ -312,8 +313,18 @@ def _parse_backend(raw: Any) -> BackendSpec:
     mount = raw.get("mount", "plugin")
     if not isinstance(mount, str) or mount.lower() not in ("plugin", "root"):
         raise ContractError("backend.mount 只支持 'plugin' / 'root'，实际: %r" % (mount,))
+    mount_l = str(mount).lower()
+    root_entry_raw = raw.get("root_entry", "")
+    if not isinstance(root_entry_raw, str):
+        raise ContractError("backend.root_entry 必须是字符串")
+    root_entry = root_entry_raw.strip()
+    if root_entry:
+        if not MODULE_RE.match(root_entry):
+            raise ContractError(f"backend.root_entry 非法: {root_entry}")
+        if mount_l == "root":
+            raise ContractError("mount=root 插件已挂根路径，不得再声明 root_entry")
     return BackendSpec(module=module, entry=entry, timeout_ms=timeout_ms,
-                       permissions=tuple(perms), mount=str(mount).lower())
+                       permissions=tuple(perms), mount=mount_l, root_entry=root_entry)
 
 
 def _parse_frontend(raw: Any) -> FrontendSpec:
@@ -1375,6 +1386,7 @@ class LoadedPlugin:
     ctx: PluginContext
     router: APIRouter
     load_ms: float
+    root_router: APIRouter | None = None
 
 
 def resolve_plugin_order(
@@ -1479,11 +1491,31 @@ def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlu
             f"{manifest.backend.entry}(ctx) 必须返回 fastapi.APIRouter，实际 {type(router).__name__}"
         )
 
+    root_router: APIRouter | None = None
+    if manifest.backend.root_entry:
+        root_fn = getattr(module, manifest.backend.root_entry, None)
+        if not callable(root_fn):
+            sys.modules.pop(module_name, None)
+            raise ContractError(f"backend 缺少根挂载入口 {manifest.backend.root_entry}(ctx)")
+        try:
+            root_router = root_fn(ctx)
+        except Exception as exc:
+            sys.modules.pop(module_name, None)
+            raise ContractError(
+                f"{manifest.backend.root_entry}(ctx) 执行失败: {type(exc).__name__}: {exc}"
+            ) from exc
+        if not isinstance(root_router, APIRouter):
+            sys.modules.pop(module_name, None)
+            raise ContractError(
+                f"{manifest.backend.root_entry}(ctx) 必须返回 fastapi.APIRouter，实际 {type(root_router).__name__}"
+            )
+
     return LoadedPlugin(
         manifest=manifest,
         ctx=ctx,
         router=router,
         load_ms=round((time.perf_counter() - started) * 1000, 2),
+        root_router=root_router,
     )
 
 

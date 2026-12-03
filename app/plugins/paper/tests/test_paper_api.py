@@ -332,7 +332,7 @@ def test_trades_bad_code_400(client_svc) -> None:
 
 
 def test_no_route_conflict(client_svc) -> None:
-    """root 挂载不冲突：health ok、paper/compat_misc 都加载成功、5 条路径归 paper 所有。"""
+    """root 挂载不冲突：health ok、paper 加载成功、5 条路径归 paper 所有且无他家抢注。"""
     client, _svc = client_svc
     health = client.get("/api/health").json()
     assert health["ok"] is True
@@ -340,19 +340,19 @@ def test_no_route_conflict(client_svc) -> None:
     assert client.get("/_plugins/health").status_code == 200
 
     records = client.app.state.panel_v2["records"]
-    # 只断言与本任务相关的两个插件：其他插件的可加载性不是本任务的验收面
     assert records["paper"].ok is True, records["paper"].error
-    assert records["compat_misc"].ok is True, records["compat_misc"].error
-
-    compat_paths = {r.path for r in records["compat_misc"].router.routes}
-    for path in ("/order/list", "/trades/{ts_code}", "/condition/list",
-                 "/paper_account", "/ledger"):
-        assert path not in compat_paths, "compat_misc 不得再抢 %s" % path
 
     paper_paths = {r.path for r in records["paper"].router.routes}
     for path in ("/order/list", "/trades/{ts_code}", "/condition/list",
                  "/paper_account", "/ledger"):
         assert path in paper_paths, "paper 应接管 %s" % path
+    for pid, rec in records.items():
+        if pid == "paper" or not (rec.ok and rec.enabled):
+            continue
+        if (rec.manifest.backend.mount or "plugin").lower() == "root":
+            other_paths = {r.path for r in rec.router.routes}
+            assert not (other_paths & {"/order/list", "/trades/{ts_code}", "/condition/list",
+                                        "/paper_account", "/ledger"}), f"{pid} 抢占 paper 路径"
 
     # 这五条现在由 paper 插件提供（404 也是「我们返回的 404」，带中文 detail）
     res = client.get("/api/paper_account")

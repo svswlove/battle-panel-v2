@@ -57,7 +57,7 @@ def test_manifest_valid():
     m = validate_manifest(_manifest(), Path(__file__).resolve().parents[1])
     assert m.id == "amv"
     assert m.panel_read == ("amv_live", "amv_regime_latest", "position_cap_latest", "amv_breadth_latest", "all_a_latest")
-    assert m.data_read == ("amv_board.db",)
+    assert sorted(m.data_read) == ["amv_board.db", "ths_board.db"]
     assert m.frontend.cards[0].id == "amv.main"
     assert [c.id for c in m.frontend.cards] == ["amv.main", "amv.hcl"]
 
@@ -176,7 +176,7 @@ def test_all_a_passthrough():
 
 def test_manifest_declares_hcl_json():
     m = validate_manifest(_manifest(), Path(__file__).resolve().parents[1])
-    assert m.json_read == ("hcl_latest",)
+    assert sorted(m.json_read) == ["hcl_latest", "stock_names"]
 
 
 def test_summary_combines_panels():

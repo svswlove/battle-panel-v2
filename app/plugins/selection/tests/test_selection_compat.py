@@ -43,15 +43,16 @@ from app.core.contract import (  # noqa: E402
     find_forbidden_quote_usage,
     load_manifest,
 )
-from app.plugins.compat_misc import backend  # noqa: E402
+from app.plugins.amv import root_routes as amv_root  # noqa: E402
+from app.plugins.sector import root_routes as sector_root  # noqa: E402
+from app.plugins.selection import backend  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 BACKEND_PY = PLUGIN_DIR / "backend.py"
 
 EXPECTED_PATHS = {
     "/selection", "/selection_live", "/selection_board_options",
-    "/selection_pool", "/selection_prefs", "/stock_amv/{ts_code}",
-    "/sector_amv/{code}", "/sector_kline/{code}",
+    "/selection_pool", "/selection_prefs",
     "/selection_etf",       # 2026-11-11 选股页 ETF 模式（只读 etf_snapshot_latest）
     "/selection_quotes",    # 2026-11-12 标注 N89：选股表实时涨幅（core 的 eltdx 快照，不重算选股）
 }
@@ -169,6 +170,8 @@ class FakeCtx:
 def _client(ctx: FakeCtx) -> TestClient:
     app = FastAPI()
     app.include_router(backend.register(ctx), prefix="/api")
+    app.include_router(amv_root.register_root(ctx), prefix="/api")
+    app.include_router(sector_root.register_root(ctx), prefix="/api")
     return TestClient(app)
 
 
@@ -268,13 +271,14 @@ def _ctx(tmp_path: Path, **kwargs) -> FakeCtx:
 
 def test_manifest_root_mount_readonly() -> None:
     manifest = load_manifest(PLUGIN_DIR)
-    assert manifest.id == "compat_misc"
+    assert manifest.id == "selection"
     assert manifest.backend.mount == "root"
     assert manifest.backend.entry == "register"
     assert manifest.data_write == ("selection_filter", "selection_pool")  # 4.7 选股页写入口
     assert manifest.quotes_read is True
     assert "amv_board.db" in manifest.data_read
     assert "ths_board.db" in manifest.data_read
+    assert "buy_signal.db" in manifest.data_read
     for name in manifest.panel_read:
         assert name in core_paths.READABLE_PANEL, name
     for name in manifest.data_read:

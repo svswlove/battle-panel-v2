@@ -30,21 +30,31 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-try:
-    from . import f10 as _f10  # type: ignore
-except ImportError:
-    try:
-        from app.plugins.kline import f10 as _f10  # type: ignore
-    except ImportError:
-        import importlib.util as _ilu
-        import sys as _sys
+def _load_sibling_module(mod_name: str, alias: str) -> Any:
+    """按包相对、包绝对与同目录文件路径三级兜底加载 kline 同级模块。"""
+    import importlib  # noqa: PLC0415
 
-        _f10_spec = _ilu.spec_from_file_location("_panel_v2_kline_f10", Path(__file__).resolve().parent / "f10.py")
-        if _f10_spec is None or _f10_spec.loader is None:
-            raise ImportError("无法加载 kline/f10.py")
-        _f10 = _ilu.module_from_spec(_f10_spec)
-        _sys.modules[_f10_spec.name] = _f10
-        _f10_spec.loader.exec_module(_f10)
+    try:
+        return importlib.import_module("." + mod_name, package=__package__ or "app.plugins.kline")
+    except ImportError:
+        try:
+            return importlib.import_module("app.plugins.kline." + mod_name)
+        except ImportError:
+            import importlib.util as _ilu  # noqa: PLC0415
+            import sys as _sys  # noqa: PLC0415
+
+            path = Path(__file__).resolve().parent / f"{mod_name}.py"
+            spec = _ilu.spec_from_file_location(alias, path)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"无法加载 kline/{mod_name}.py")
+            mod = _ilu.module_from_spec(spec)
+            _sys.modules[alias] = mod
+            spec.loader.exec_module(mod)
+            return mod
+
+
+_f10 = _load_sibling_module("f10", "_panel_v2_kline_f10")
+_root_routes = _load_sibling_module("root_routes", "_panel_v2_kline_root_routes")
 
 AMV_DB = "amv_board.db"
 MAX_LIMIT = 500
@@ -917,3 +927,8 @@ def register(ctx: Any) -> APIRouter:
         return build_volume_ticks(ctx, ts_code)
 
     return router
+
+
+def register_root(ctx: Any) -> APIRouter:
+    """K 线域根路径端点（`/api/kline/*`, `/api/f10_brief/*`, `/api/kline_sparks` 等）。"""
+    return _root_routes.register_root(ctx)

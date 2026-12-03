@@ -9,6 +9,7 @@
   "backend": {
     "module": "backend",
     "entry": "register",
+    "root_entry": "register_root",
     "timeout_ms": 3000,
     "permissions": ["read:panel"]
   },
@@ -20,9 +21,12 @@
     ]
   },
   "data": {
-    "read": ["amv_board.db"],
+    "read": ["amv_board.db", "ths_board.db"],
     "panel": ["amv_live", "amv_regime_latest", "position_cap_latest", "amv_breadth_latest", "all_a_latest"],
-    "json": ["hcl_latest"],
+    "json": ["hcl_latest", "stock_names"],
+    "lib": ["amv_contrib", "amv_regime"],
+    "quotes": true,
+    "amv_live": true,
     "write": []
   },
   "config": {},

@@ -7,8 +7,12 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
+import importlib.util
 import os
+import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
 
 from fastapi import APIRouter, HTTPException, Query
@@ -1842,3 +1846,33 @@ def register(ctx: Any) -> APIRouter:
         return build_score_trail(ctx, code, _norm_period(period), d)
 
     return router
+
+
+def _load_sibling_module(name: str) -> Any:
+    """三层回退加载同目录兄弟模块，兼容直接按文件路径加载与包导入。"""
+    pkg = __package__ or ""
+    if pkg:
+        try:
+            return importlib.import_module(f".{name}", package=pkg)
+        except Exception:
+            pass
+    try:
+        return importlib.import_module(f"app.plugins.sector.{name}")
+    except Exception:
+        pass
+    mod_path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"_panel_v2_sector_{name}", mod_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load sibling module: {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_root_routes = _load_sibling_module("root_routes")
+
+
+def register_root(ctx: Any) -> APIRouter:
+    """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
+    return _root_routes.register_root(ctx)

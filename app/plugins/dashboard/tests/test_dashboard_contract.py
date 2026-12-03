@@ -45,7 +45,8 @@ def test_manifest_valid():
     assert m.id == "dashboard"
     assert m.kind == "domain"
     assert m.enabled is True
-    assert m.backend.mount == "plugin", "本插件不挂 root：数据全在前端 ctx.api 绝对路径"
+    assert m.backend.mount == "plugin", "本插件仍以 plugin 前缀挂载主健康检查，根路径由 root_entry 承接"
+    assert m.backend.root_entry == "register_root"
 
 
 def test_manifest_card():
@@ -56,12 +57,14 @@ def test_manifest_card():
 
 
 def test_manifest_reads_nothing():
-    """薄壳：不声明 panel/json/lib/db 读取，也没有写白名单。"""
+    """批 4：dashboard 承接原 compat 的看板/门/状态/搜索/通配端点并保持只读无写。"""
     m = validate_manifest(_manifest(), PLUGIN_DIR)
-    assert m.panel_read == ()
-    assert m.json_read == ()
+    assert "dashboard" in m.panel_read and "positions" in m.panel_read
+    assert sorted(m.json_read) == ["pinyin_index", "stock_names"]
     assert m.lib_read == ()
-    assert m.data_read == ()
+    assert sorted(m.data_read) == ["amv_board.db", "buy_signal.db", "ths_board.db"]
+    assert m.quotes_read is True
+    assert m.paper_read is True
     assert m.data_write == ()
     assert m.text_read == ()
 

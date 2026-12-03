@@ -15,15 +15,26 @@
   "backend": {
     "module": "backend",
     "entry": "register",
+    "root_entry": "register_root",
     "timeout_ms": 15000,
     "mount": "plugin",
     "permissions": []
   },
   "data": {
-    "panel": [],
+    "panel": [
+      "alert_todo",
+      "alert_plan_persistent",
+      "battle_plan",
+      "positions",
+      "real_positions",
+      "intraday",
+      "watchlist_quotes"
+    ],
+    "json": ["stock_names"],
     "lib": ["indicators"],
     "quotes": true,
-    "state": ["wake_switch"],
+    "paper": true,
+    "state": ["wake_switch", "engine_state"],
     "write": ["alert_plan"],
     "jsonl": ["alert_flow", "wake_switch_audit"]
   },
