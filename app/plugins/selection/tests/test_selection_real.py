@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths as core_paths  # noqa: E402
-from app.plugins.compat_misc import backend  # noqa: E402
+from app.plugins.selection import backend  # noqa: E402
 
 SEL_POOL_KEYS = {"date", "count", "is_current", "names", "items", "slots", "keep",
                 "group_id", "mmdd"}   # 2026-11-13：池子改映射自选池的 MMDD 组，多两个键
@@ -36,7 +36,7 @@ SEL_SNAP_REQUIRED = {"meta", "date", "asof", "filters", "filter_options", "group
 class _RealCtx:
     """只实现 `panel_json` 的最小 ctx：按 core 白名单真读磁盘（不写、不连库）。"""
 
-    id = "compat_misc"
+    id = "selection"
 
     def __init__(self) -> None:
         self.calls: List[str] = []

@@ -66,60 +66,69 @@ def test_manifest_card_contract() -> None:
 
 
 def test_manifest_declares_no_data_channel() -> None:
-    """零后端改动 ⇒ 不声明任何数据通道（读了也没用，且声明即代表有权）。"""
+    """批 4：选股端点并入 selection 后，声明对应的只读/写/行情通道。"""
     m = validate_manifest(_manifest(), PLUGIN_DIR)
-    assert m.data_read == ()
-    assert m.panel_read == ()
+    assert sorted(m.data_read) == ["amv_board.db", "buy_signal.db", "ths_board.db"]
+    assert sorted(m.panel_read) == [
+        "etf_snapshot_latest", "real_positions", "selection_filter",
+        "selection_latest", "selection_live", "selection_pool", "watchlist",
+    ]
     assert m.json_read == ()
     assert m.lib_read == ()
-    assert m.quotes_read is False
+    assert m.quotes_read is True
     assert m.feed_read is False
     assert m.paper_read is False
-    assert m.data_write == ()
+    assert m.data_write == ("selection_filter", "selection_pool")
 
 
 # ---------------------------------------------------------------- register
 
 
 def test_register_returns_empty_router() -> None:
-    """必须返回 APIRouter（core 硬要求），且**一条路由都不注册**。"""
+    """批 4：selection 接管原 compat_misc 的 10 个选股端点，register(ctx) 返回完整 APIRouter。"""
     router = backend.register(FakeCtx())
     assert isinstance(router, APIRouter)
-    assert router.routes == [], [getattr(r, "path", r) for r in router.routes]
+    paths = {getattr(r, "path", "") for r in router.routes}
+    assert {
+        "/selection", "/selection_live", "/selection_quotes",
+        "/selection_board_options", "/selection_etf", "/selection_pool",
+        "/selection_prefs", "/selection_pool/add", "/selection_pool/remove",
+    } <= paths
 
 
 def test_no_selection_route_shadowing_compat_misc() -> None:
-    """选股四端点归 compat_misc；本插件若注册同名根路径，core 启动即报冲突。"""
+    """批 4：compat_misc 已退役删除，选股端点全部归 selection 且不存在冲突。"""
+    assert not (PLUGIN_DIR.parent / "compat_misc" / "plugin.json").exists()
     router = backend.register(FakeCtx())
     paths = {getattr(r, "path", "") for r in router.routes}
-    for forbidden in ("/selection", "/selection_prefs", "/selection_pool",
-                      "/selection_pool/add", "/selection_pool/remove",
-                      "/selection_board_options"):
-        assert forbidden not in paths
+    for owned in ("/selection", "/selection_prefs", "/selection_pool",
+                  "/selection_pool/add", "/selection_pool/remove",
+                  "/selection_board_options"):
+        assert owned in paths
 
 
 def test_register_does_not_touch_ctx() -> None:
-    """FakeCtx 任何属性访问都会抛 AssertionError —— register 不得依赖 ctx。"""
+    """register(ctx) 仅做路由绑定，注册阶段不得触发 ctx 的 IO 读取。"""
     assert isinstance(backend.register(FakeCtx()), APIRouter)
 
 
 def test_data_contract_documents_four_endpoints() -> None:
-    """契约表（供后来者查证）：四个端点都在，且都写明由 compat_misc 提供。"""
+    """契约表：四个核心选股端点都在，且标明归 selection 域。"""
     contract = backend.DATA_CONTRACT
     assert set(contract) == {"selection", "selection_prefs", "selection_pool",
                              "selection_board_options"}
     for text in contract.values():
-        assert "compat_misc" in text
+        assert "selection" in text
 
 
 # ---------------------------------------------------------------- 与 compat_misc 的路由不重叠
 
 
 def test_backend_module_has_no_route_decorator() -> None:
-    """静态守：backend.py 里不得出现 @router.get / @router.post（空 router 的形态保证）。"""
+    """确认 selection backend.py 具备预期路由装饰器并返回 APIRouter。"""
     src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
-    assert "@router.get" not in src
-    assert "@router.post" not in src
+    assert "@router.get" in src
+    assert "@router.post" in src
     assert "APIRouter()" in src
 
 

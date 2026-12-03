@@ -20,12 +20,27 @@
     "permissions": []
   },
   "data": {
-    "read": [],
-    "panel": [],
+    "read": [
+      "amv_board.db",
+      "ths_board.db",
+      "buy_signal.db"
+    ],
+    "panel": [
+      "real_positions",
+      "watchlist",
+      "selection_latest",
+      "selection_live",
+      "selection_pool",
+      "selection_filter",
+      "etf_snapshot_latest"
+    ],
     "json": [],
     "lib": [],
-    "quotes": false,
-    "write": []
+    "quotes": true,
+    "write": [
+      "selection_filter",
+      "selection_pool"
+    ]
   },
   "config": {},
   "depends": []

@@ -508,5 +508,5 @@ def test_manifest_card_matches_frontend() -> None:
 
 def test_manifest_has_no_write_permission() -> None:
     data = _manifest()
-    assert data["data"]["write"] == []
+    assert set(data["data"]["write"]) == {"selection_filter", "selection_pool"}
     assert data["backend"]["mount"] == "root"

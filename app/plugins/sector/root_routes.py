@@ -659,6 +659,187 @@ def build_etf_sector_map(ctx: Any) -> Dict[str, Any]:
     return data
 
 
+
+MA_N = 10
+
+
+def _digits(raw: Any, n: int = 6) -> str:
+    s = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    return s[:n] if len(s) >= n else str(raw or "").strip()
+
+
+@contextlib.contextmanager
+def _conn(ctx: Any, name: str) -> Iterator[Any]:
+    conn = None
+    try:
+        conn = ctx.db_read(name)
+    except Exception:  # noqa: BLE001
+        conn = None
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
+def _sector_yw(ctx: Any, closes: List[float]):
+    fn = _yellow_white(ctx)
+    if fn is None:
+        return [], []
+    try:
+        y, w = fn(closes)
+        return list(y), list(w)
+    except Exception:  # noqa: BLE001
+        return [], []
+
+
+# ================================================================ 12. /sector_amv/{code}
+
+def _rolling_ma(vals: List[float], n: int = MA_N) -> List[Optional[float]]:
+    """旧端 `tdx_sector_api` 的副图均线（**扩张窗口**：前 9 个点用已有点数平均，不是 None）。
+
+    逐行照抄旧实现，别改成「不足 n 点给 None」——那会让老图前 9 点缺线。
+    """
+    out: List[Optional[float]] = []
+    for i in range(len(vals)):
+        lo = max(0, i - n + 1)
+        out.append(sum(vals[lo:i + 1]) / (i + 1 - lo))
+    return out
+
+
+def _safe_rows(conn: Any, sql: str, params: tuple = ()) -> List[Any]:
+    try:
+        return list(conn.execute(sql, params))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def build_sector_amv(ctx: Any, code: Any, days: Any) -> Dict[str, Any]:
+    """板块活跃市值序列 + MA10（旧 8800 `api_sector_amv`）。**真实实现**。
+
+    旧端路由（`tdx_sector_api.sector_amv`）：BK 前缀或 `sector_meta` 里能反查到层级
+    （L2/L3/CONCEPT/INDEX）→ `_board_amv`（带 `level` 键）；否则回落旧 L2 分支
+    （无 `level` 键、另带 `name`/`index_code`）。
+
+    ⚠ 已知差异（不编造，如实降级）：L2 回落分支的 `name`/`index_code` 来自
+    `tdx_industry.load_index_table()`（通达信表，不在任何白名单）→ 该分支下这两键为
+    **null**（字段在，值缺）。THS 码（`881xxx.TI` 等）走 board 分支，名称/层级都真。
+    """
+    raw = str(code or "").strip()
+    if not raw:
+        raise HTTPException(status_code=404, detail="无该板块")
+    try:
+        n = max(1, min(int(days or 120), 500))
+    except (TypeError, ValueError):
+        n = 120
+
+    with _conn(ctx, AMV_DB) as conn:
+        if conn is None:
+            raise HTTPException(status_code=503,
+                                detail="%s 不可读（未在白名单/文件缺失）" % AMV_DB)
+        meta = _safe_rows(conn, "SELECT level,name FROM sector_meta WHERE code=? LIMIT 1", (raw,))
+        if meta:
+            level, name = meta[0][0], meta[0][1]
+            rows = _safe_rows(conn,
+                         "SELECT date,amv,share,rank FROM sector_daily "
+                         "WHERE level=? AND code=? ORDER BY date DESC LIMIT ?",
+                         (level, raw, n))
+            rows = list(reversed(rows))
+            if not rows:
+                raise HTTPException(status_code=404, detail="无该板块数据")
+            amv = [r[1] for r in rows]
+            return {"code": raw, "name": name, "index_code": raw, "ma_n": MA_N,
+                    "level": level,
+                    "dates": [r[0] for r in rows], "amv": amv, "ma": _rolling_ma(amv),
+                    "share": [r[2] for r in rows], "rank": [r[3] for r in rows]}
+        # 旧 L2 回落分支（通达信 6 位行业码等）：无 level 键，name/index_code 不可得
+        rows = _safe_rows(conn,
+                     "SELECT date,amv,share,rank FROM sector_daily "
+                     "WHERE level='L2' AND code=? ORDER BY date DESC LIMIT ?", (raw, n))
+        rows = list(reversed(rows))
+    if not rows:
+        raise HTTPException(status_code=404, detail="无该行业数据")
+    amv = [r[1] for r in rows]
+    return {"code": raw, "name": None, "index_code": None, "ma_n": MA_N,
+            "dates": [r[0] for r in rows], "amv": amv, "ma": _rolling_ma(amv),
+            "share": [r[2] for r in rows], "rank": [r[3] for r in rows]}
+
+
+# ================================================================ 13. /sector_kline/{code}
+
+def _quotes_daily(ctx: Any, glb: str, count: int) -> List[Any]:
+    """经行情门面取日线（`ctx.quotes.daily_bars`）；不可用 → 空表（不抛）。"""
+    try:
+        facade = getattr(ctx, "quotes", None)
+    except Exception:  # noqa: BLE001 - 未声明/未注入行情门面 → 空表降级
+        return []
+    if facade is None:
+        return []
+    try:
+        return list(facade.daily_bars(glb, count=count) or [])
+    except Exception:  # noqa: BLE001 - 行情源不可用 → 空表
+        return []
+
+
+def build_sector_kline(ctx: Any, code: Any, limit: Any) -> Dict[str, Any]:
+    """板块指数日线 + 黄白线（旧 8800 `api_sector_kline` → `tdx_sector_api.sector_kline`）。
+
+    旧端源顺序：`.TI` 后缀 → `ths_index.db::index_daily`；BK/ALL → 自算板块指数
+    （`amv_board.db::board_flow`）；6 位数字 → 通达信 vipdoc `.day` 二进制。
+
+    本插件：**`ths_index.db` 与 vipdoc 都不在白名单**，且插件不得直接读取二进制 →
+    改走 `ctx.quotes.daily_bars()`（只读行情门面，同一条行情的日线）。因此：
+
+    - 返回键与旧端正常分支逐键一致（`code/index_code/bars/n/last/source/indicators`）；
+    - `bars[]` 每根仍是 `{t,o,h,l,c,v,amt,yellow,white}`；
+    - `source` 如实写 `eltdx:daily_bars`（**不是** `vipdoc:sh881xxx.day`），不冒充；
+    - 行情门面不可用 → `bars=[] / n=0 / last=null` 的骨架，**不 404**（旧端 404 只表示
+      「该指数缺失」，这里的语义是「取数通道不可用」，前端应显示占位而非「无此板块」）。
+    """
+    raw = str(code or "").strip()
+    if not raw:
+        raise HTTPException(status_code=404, detail="index_code 需 6 位数字（如 881319）"
+                                                    "或板块码（881121.TI / BKxxxx）")
+    try:
+        lim = max(1, min(int(limit or 240), 800))
+    except (TypeError, ValueError):
+        lim = 240
+    index_code = _digits(raw, 6) if raw.split(".")[0].isdigit() else raw.split(".")[0].upper()
+
+    out: Dict[str, Any] = {"code": index_code, "index_code": index_code, "bars": [],
+                           "n": 0, "last": None,
+                           "source": "eltdx:daily_bars", "indicators": ["yellow", "white"]}
+    # 板块指数统一按上交所板块指数取（881/884/885 段）；BK 段无对应行情码 → 返回骨架。
+    body = index_code
+    if not body.isdigit():
+        return out
+    bars = _quotes_daily(ctx, "sh" + body, lim + 114)   # 多取 114 根供黄线预热（旧端同）
+    if not bars:
+        return out
+    closes = [float(getattr(b, "close", 0) or 0) for b in bars]
+    yellow, white = _sector_yw(ctx, closes)
+    rows: List[Dict[str, Any]] = []
+    for i, b in enumerate(bars):
+        t = getattr(b, "time", None)
+        if not hasattr(t, "strftime"):
+            continue
+        lots = getattr(b, "volume_lots", None)
+        rows.append({"t": t.strftime("%Y%m%d"),
+                     "o": getattr(b, "open", None), "h": getattr(b, "high", None),
+                     "l": getattr(b, "low", None), "c": getattr(b, "close", None),
+                     # eltdx 成交量单位=手 → 股（旧端 .day 的 v 是股）
+                     "v": (float(lots) * 100.0) if _finite(lots) else None,
+                     "amt": getattr(b, "amount", None),
+                     "yellow": yellow[i] if i < len(yellow) else None,
+                     "white": white[i] if i < len(white) else None})
+    rows = rows[-lim:]
+    out["bars"] = rows
+    out["n"] = len(rows)
+    out["last"] = rows[-1]["t"] if rows else None
+    return out
+
+
 # ---------------------------------------------------------------- 根路径路由
 
 
@@ -695,5 +876,13 @@ def register_root(ctx: Any) -> APIRouter:
     @router.get("/etf_sector_map.json")
     def etf_sector_map() -> Dict[str, Any]:
         return build_etf_sector_map(ctx)
+
+    @router.get("/sector_amv/{code}")
+    def sector_amv(code: str, days: int = Query(default=120)) -> Dict[str, Any]:
+        return build_sector_amv(ctx, code, days)
+
+    @router.get("/sector_kline/{code}")
+    def sector_kline(code: str, limit: int = Query(default=240)) -> Dict[str, Any]:
+        return build_sector_kline(ctx, code, limit)
 
     return router

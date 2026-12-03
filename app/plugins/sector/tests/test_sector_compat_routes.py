@@ -31,6 +31,8 @@ EXPECTED_PATHS = {
     "/sector_track_backfill_status",
     "/sector/health",
     "/etf_sector_map.json",
+    "/sector_amv/{code}",
+    "/sector_kline/{code}",
 }
 
 
@@ -281,8 +283,9 @@ def test_routes_are_root_relative(backend, ctx: FakeCtx) -> None:
 
 def test_all_endpoints_200(client: TestClient) -> None:
     for path in sorted(EXPECTED_PATHS):
-        resp = client.get("/api" + path)
-        assert resp.status_code == 200, (path, resp.status_code, resp.text)
+        url = "/api" + path.replace("{code}", "881101.TI")
+        resp = client.get(url)
+        assert resp.status_code == 200, (url, resp.status_code, resp.text)
 
 # ---------------------------------------------------------------- sector_card
 
