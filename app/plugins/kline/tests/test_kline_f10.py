@@ -345,7 +345,7 @@ def test_quotes_core_no_longer_hosts_f10_domain_parsers() -> None:
 
 def test_kline_f10_passes_arch_guard_and_no_write_scan() -> None:
     src = (KLINE_DIR / "f10.py").read_text(encoding="utf-8")
-    hits = scan_plugin_source(src, "app/plugins/kline/f10.py", "kline", set(), {"kline", "compat_kline"})
+    hits = scan_plugin_source(src, "app/plugins/kline/f10.py", "kline", set(), {"kline"})
     assert hits == set(), f"kline/f10.py 存在架构违规: {hits}"
     rows = []
     _check_no_write_code(rows)

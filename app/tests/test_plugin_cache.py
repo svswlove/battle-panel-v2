@@ -61,7 +61,7 @@ def test_path_traversal_rejected(ctx) -> None:
 def test_cache_is_per_plugin(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(paths, "OUT_DIR", tmp_path / "out")
     a = load_plugin(PLUGINS / "watchlist").ctx
-    b = load_plugin(PLUGINS / "compat_kline").ctx
+    b = load_plugin(PLUGINS / "kline").ctx
     a.cache_write("shared_name", {"who": "a"})
     with pytest.raises(FileNotFoundError):
         b.cache_read("shared_name")

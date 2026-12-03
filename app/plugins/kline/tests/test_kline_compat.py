@@ -20,7 +20,7 @@ from app.core.contract import (  # noqa: E402
     find_forbidden_quote_usage,
     validate_manifest,
 )
-from app.plugins.compat_kline import backend  # noqa: E402
+from app.plugins.kline import root_routes as backend  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
@@ -347,8 +347,9 @@ def _mbars() -> List[_Bar]:
 def test_manifest_mounts_at_root():
     raw = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     m = validate_manifest(raw, PLUGIN_DIR)
-    assert m.id == "compat_kline"
-    assert m.backend.mount == "root", "旧前端请求 /api/<名>，必须挂到 /api"
+    assert m.id == "kline"
+    assert m.backend.mount == "plugin"
+    assert m.backend.root_entry == "register_root", "旧前端请求 /api/<名>，必须同时在 root_entry 挂到 /api"
     assert m.data_write == ()
     assert m.quotes_read is True
     assert sorted(m.data_read) == ["amv_board.db", "ths_board.db", "ths_index.db"]
@@ -374,13 +375,13 @@ def test_register_exposes_nine_root_paths():
 
 
 def test_plugin_has_no_http_no_forbidden_imports():
-    src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+    src = (PLUGIN_DIR / "root_routes.py").read_text(encoding="utf-8")
     assert not find_forbidden_db_usage(src), "禁止直连数据库"
     assert not find_forbidden_quote_usage(src), "禁止自己连行情源"
     for token in ("import requests", "import httpx", "requests.", "httpx.",
                   "urllib", "socket.", "subprocess"):
         assert token not in src, token
-    for other in ("app.plugins.kline", "app.plugins.sector", "app.plugins.amv"):
+    for other in ("app.plugins.sector", "app.plugins.amv"):
         assert other not in src, "禁止插件互相 import：%s" % other
 
 
@@ -1104,6 +1105,6 @@ def test_intraday_disk_cache_guards() -> None:
     这种结果如果按“今天”落盘，就是把昨天当今天。这条用例盯死落盘条件三件套：
     当日（fallback=False）、points 非空、resolved == today8。
     """
-    src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+    src = (PLUGIN_DIR / "root_routes.py").read_text(encoding="utf-8")
     assert "points and not fallback and resolved == today8" in src
     assert "_INTRADAY_DISK_VER" in src

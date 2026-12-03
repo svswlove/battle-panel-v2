@@ -9,9 +9,12 @@
   "backend": {
     "module": "backend",
     "entry": "register",
-    "timeout_ms": 8000,
+    "root_entry": "register_root",
+    "timeout_ms": 20000,
     "permissions": [
-      "read:amv_board"
+      "read:amv_board",
+      "read:ths_board",
+      "read:ths_index"
     ]
   },
   "frontend": {
@@ -27,11 +30,14 @@
   },
   "data": {
     "read": [
-      "amv_board.db"
+      "amv_board.db",
+      "ths_board.db",
+      "ths_index.db"
     ],
     "lib": [
       "amv_regime",
-      "indicators"
+      "indicators",
+      "l2_mf"
     ],
     "write": [],
     "quotes": true

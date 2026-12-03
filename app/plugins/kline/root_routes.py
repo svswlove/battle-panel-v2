@@ -55,15 +55,21 @@ from __future__ import annotations
 
 import copy
 import contextlib
-import sys
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.core import paths as _core_paths
 from app.core.contract import get_hook as _get_hook
+
+_DEFAULT_CTX: Any = None
+
+
+def bind_ctx(ctx: Any) -> None:
+    """绑定最近一次挂载的 PluginContext，供无显式 ctx 的日历辅助函数使用。"""
+    global _DEFAULT_CTX
+    _DEFAULT_CTX = ctx
 
 # ---------------------------------------------------------------- 常量（照旧端）
 
@@ -816,28 +822,21 @@ def _index_kline_name(ctx: Any, code: str) -> str:
     return ""
 
 
-def _is_trading_day(d: Any) -> bool:
-    """交易日判定：旧仓 `common.trading_calendar.is_trading_day`；不可用 → 工作日兜底。
-
-    与 core `panic_calc._is_trading_day` 同一做法（懒引入 + 用完还原 `sys.path`）。
-    插件不 `from common`（契约静态扫描禁），这里走**路径懒加载**，只在 stale 判定时
-    调一次；日历不可用就退化为工作日（宁可少报 stale，与旧端降级链一致）。
-    """
-    engine_dir = str(_core_paths.WS / "engine")
-    inserted = engine_dir not in sys.path
-    if inserted:
-        sys.path.append(engine_dir)
-    try:
-        from common.trading_calendar import is_trading_day  # noqa: PLC0415 - 懒引入
-        return bool(is_trading_day(d))
-    except Exception:  # noqa: BLE001 - 日历不可用 → 工作日兜底
-        return getattr(d, "weekday", lambda: 7)() < 5
-    finally:
-        if inserted:
-            sys.path[:] = [p for p in sys.path if p != engine_dir]
+def _is_trading_day(d: Any, ctx: Any = None) -> bool:
+    """交易日判定：走 `ctx.trade_clock.is_trading_day`；不可用 → 工作日兜底。"""
+    active_ctx = ctx if ctx is not None else _DEFAULT_CTX
+    tc = getattr(active_ctx, "trade_clock", None) if active_ctx is not None else None
+    fn = getattr(tc, "is_trading_day", None) if tc is not None else None
+    if callable(fn):
+        try:
+            return bool(fn(d))
+        except Exception:  # noqa: BLE001 - 日历不可用 → 工作日兜底
+            pass
+    return getattr(d, "weekday", lambda: 7)() < 5
 
 
-def _index_expected_latest_date8(today8: str, now: Optional[datetime] = None) -> str:
+def _index_expected_latest_date8(today8: str, now: Optional[datetime] = None,
+                                 ctx: Any = None) -> str:
     """板块指数日线「应该已经收到的最后一根」日期（YYYYMMDD）。
 
     源是收盘定格（`index_daily` 当日收盘后才落库）：
@@ -846,13 +845,13 @@ def _index_expected_latest_date8(today8: str, now: Optional[datetime] = None) ->
     """
     now = now or datetime.now()
     d = datetime.strptime(str(today8), "%Y%m%d").date()
-    if _is_trading_day(d) and now.strftime("%H%M") >= "1505":
+    if _is_trading_day(d, ctx=ctx) and now.strftime("%H%M") >= "1505":
         return d.strftime("%Y%m%d")
     from datetime import timedelta as _td  # noqa: PLC0415
 
     d = d - _td(days=1)
     for _ in range(10):          # 最多回退 10 天（长假足够）
-        if _is_trading_day(d):
+        if _is_trading_day(d, ctx=ctx):
             return d.strftime("%Y%m%d")
         d = d - _td(days=1)
     return str(today8)
@@ -1013,7 +1012,7 @@ def build_index_kline(ctx: Any, ts_code: str, period: str = "d",
         bars = bars[-lim:]
     # stale：库里最新一根是否覆盖到「应该已收到的最后一根」（收盘定格源：盘中不要求当日根）
     latest = bars[-1]["t"] if bars else None
-    expect8 = _index_expected_latest_date8(today8, now=now)
+    expect8 = _index_expected_latest_date8(today8, now=now, ctx=ctx)
     stale = (latest is None) or (latest < expect8)
     payload = _kline_payload(ctx, code, p, bars, stale, "ths_index.db",
                              boards=_EMPTY_BOARDS,
@@ -2271,8 +2270,9 @@ def build_f10_brief(ctx: Any, ts_code: str, force: bool = False) -> Dict[str, An
 # ---------------------------------------------------------------- 路由（root 挂载）
 
 
-def register(ctx: Any) -> APIRouter:
-    """注册 8 个根路径端点（manifest 里 `backend.mount = "root"` → 最终 `/api/<path>`）。"""
+def register_root(ctx: Any) -> APIRouter:
+    """注册 10 个 K 线域根路径端点（最终挂载到 `/api/<path>`）。"""
+    bind_ctx(ctx)
     router = APIRouter()
 
     @router.get("/kline/{ts_code}")
@@ -2376,3 +2376,6 @@ def register(ctx: Any) -> APIRouter:
         return out
 
     return router
+
+
+register = register_root
