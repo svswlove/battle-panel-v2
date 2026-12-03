@@ -1473,6 +1473,18 @@ def compare_openapi_routes(
     }
 
 
+# 顶层字段豁免表（path → 允许缺失的键正则）。
+# 存在的理由：基线里少数顶层键**只在「无数据」分支出现**，数据一到位就自然消失。
+#   典型 = /api/selection_live 的 error：没有当日盘中产物时给一句说明，有产物时根本不下发
+#   （前端只读 meta.generated_at，从不读 error，见 selection/frontend.js:1774）。
+# 不豁免的话，同一个提交在「空数据机器」与「满数据机器」上跑这道门会给出相反结论——
+# 批 5 验收实测：数据齐备（selection_live.json 已生成）时该端点必红。
+# 登记纪律：只许登记“分支互斥”的键，必须写清为什么；真正的漏字段（升级后丢了键）照旧判 fail。
+SHAPE_ALLOWED_MISSING: dict[str, tuple[str, ...]] = {
+    "/api/selection_live": (r"^error$",),
+}
+
+
 def compare_endpoint_shapes(
     base_shapes: dict[str, Any],
     fetch_raw_fn: Callable[[str], tuple[int, bytes]],
@@ -1525,10 +1537,15 @@ def compare_endpoint_shapes(
 
         cur_keys = set(obj.keys())
         base_keys = set(str(k) for k in top)
-        missing = sorted(base_keys - cur_keys)
+        raw_missing = sorted(base_keys - cur_keys)
+        allow = [re.compile(p) for p in SHAPE_ALLOWED_MISSING.get(path, ())]
+        missing = [k for k in raw_missing if not any(p.match(k) for p in allow)]
+        exempt = [k for k in raw_missing if k not in missing]
         extra = sorted(cur_keys - base_keys)
         if missing:
             failures.append({"path": path, "reason": "missing_top_keys", "missing": missing})
+        if exempt:
+            extras.append({"path": path, "exempt_missing": exempt})
         if extra:
             extras.append({"path": path, "extra": extra})
 

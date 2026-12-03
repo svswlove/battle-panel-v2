@@ -324,3 +324,28 @@ def test_cutover_gate_shadow_check_is_hard_gate(monkeypatch):
     assert not rows[0].get("warn_only"), "批 1 后结构基线回归不得再降级为 warn_only"
 
 
+
+
+def test_shape_gate_exempts_branch_only_key():
+    """分支互斥键（/api/selection_live 的 error）缺失不判红；同端点真漏字段照旧判红。
+
+    背景：该键只在「无当日盘中产物」分支下发，数据一到位就消失。批 5 验收实测：
+    数据齐备时这道门必红，等于把「今天有没有刷新过」当成接口回归。
+    """
+    import json as _json
+
+    base = {"endpoints": {"/api/selection_live": {"status": 200, "top": ["error", "meta"]}}}
+
+    def with_product(path):
+        return 200, _json.dumps({"meta": {"generated_at": "2026-12-03 13:16"}}).encode("utf-8")
+
+    ok = S.compare_endpoint_shapes(base, with_product)
+    assert ok["ok"] is True, ok["failures"]
+    assert {"path": "/api/selection_live", "exempt_missing": ["error"]} in ok["extras"]
+
+    def dropped_meta(path):
+        return 200, _json.dumps({"error": "x"}).encode("utf-8")
+
+    bad = S.compare_endpoint_shapes(base, dropped_meta)
+    assert bad["ok"] is False
+    assert any(f["reason"] == "missing_top_keys" and f["missing"] == ["meta"] for f in bad["failures"])
