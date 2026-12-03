@@ -100,7 +100,7 @@ const CSS = [
   '.thm-cmpgrid{display:none}',
   // 四维拆解（广度 / 接力 / 资金 / 位置）
   '.thm-dims{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:2px 10px 2px}',
-  '.thm-dim{border:var(--border-w) var(--border-style) var(--line-soft);border-radius:var(--radius-sm);padding:3px 8px 3px;background:var(--card2);min-width:0}',
+  '.thm-dim{border:var(--border-w) var(--border-style) var(--line-soft);border-radius:var(--radius-sm);padding:3px 8px 3px;background:var(--card2);min-width:0;display:flex;flex-direction:column;justify-content:center}',
   '.thm-dim-h{display:flex;align-items:baseline;gap:5px;font-size:0.64rem;color:var(--dim)}',
   '.thm-dim-h b{color:var(--fg-strong);font-weight:600;font-size:0.72rem}',
   '.thm-dim-h span{margin-left:auto;font-variant-numeric:tabular-nums}',
@@ -141,23 +141,32 @@ const CSS = [
   '.thm-a span{min-width:0;color:var(--fg)}',
   '.thm-a span b{color:var(--fg-strong);font-weight:600}',
   // ⑦ 决定
-  '.thm-do{display:flex;gap:10px;padding:7px 10px 4px;align-items:center;flex-wrap:wrap}',
+  '.thm-do{display:flex;flex-direction:column;gap:4px;padding:7px 10px 6px;align-items:flex-start;justify-content:center;flex:1}',
   '.thm-do-v{font-size:1.24rem;font-weight:800;letter-spacing:1px;padding:2px 11px;border-radius:var(--radius-sm);border:var(--border-w) var(--border-style) currentColor}',
   '.thm-do-v.hold{color:var(--danger)}',
   '.thm-do-v.struct{color:var(--accent)}',
   '.thm-do-v.wait{color:var(--warn)}',
-  '.thm-do-why{flex:1 1 200px;min-width:0;font-size:0.7rem;color:var(--dim);line-height:1.6}',
+  '.thm-do-why{flex:0 0 auto;min-width:0;font-size:0.68rem;color:var(--dim);line-height:1.5}',
   '.thm-do-why b{color:var(--fg-strong)}',
   '.thm-rules{font-size:0.6rem;color:var(--dim);padding:0 9px 5px;line-height:1.4}',
   // ⑧ 信号表
-  '.thm-sig{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}',
+  '.thm-sig{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;table-layout:fixed}',
+  '.thm-sig th:nth-child(1){width:46%}',
+  '.thm-sig th:nth-child(2){width:14%}',
+  '.thm-sig th:nth-child(3){width:40%}',
   '.thm-sig th{font-size:0.6rem;color:var(--dim);font-weight:400;padding:2px 6px;text-align:left;border-bottom:1px solid var(--line-soft);white-space:nowrap}',
   '.thm-sig td{font-size:0.64rem;line-height:1.35;padding:1px 6px;border-bottom:1px solid var(--line-soft);vertical-align:top}',
   '.thm-sig tr:last-child td{border-bottom:0}',
   '.thm-sig .thm-trig{color:var(--danger);font-weight:600}',
   '.thm-sig .thm-notrig{color:var(--dim)}',
   '.thm-sig .thm-nosample{color:var(--warn)}',
-  '.thm-two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:6px}',
+  '.thm-act{display:grid;grid-template-columns:minmax(0,1.56fr) minmax(0,1fr);gap:6px;align-items:stretch}',
+  '.thm-c-h{display:flex;align-items:baseline;gap:4px;min-width:0}',
+  '.thm-c-h .thm-c-p{margin-left:auto;font-size:0.58rem;opacity:0.9}',
+  '.thm-c-d{font-size:0.6rem;font-weight:600;font-variant-numeric:tabular-nums;margin-left:auto}',
+  '.thm-two{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:6px}',
+  '.thm-right{display:flex;flex-direction:column;gap:6px;min-width:0}',
+  '.thm-right>.thm-sec:last-child{flex:1 1 auto;display:flex;flex-direction:column}',
   '.thm-three{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,0.86fr) minmax(0,1.32fr);gap:6px;align-items:start}',
   '.thm-msg{padding:12px 14px;font-size:0.78rem;line-height:1.7;color:var(--fg);background:var(--danger-bg);border:var(--border-w) var(--border-style) var(--danger);border-radius:var(--radius-md);white-space:pre-wrap;word-break:break-word}',
   '.thm-msg code{font-family:var(--font-mono);font-size:0.72rem;color:var(--fg-strong)}',
@@ -168,6 +177,8 @@ const CSS = [
   '.thm-foot{font-size:0.6rem;color:var(--dim);line-height:1.5;padding:0 2px 2px}',
   '.thm-foot b{color:var(--fg-strong);font-weight:600}',
   '.thm-foot code{font-family:var(--font-mono);font-size:0.62rem}',
+  // 窄窗：双列布局压成单列，格子降为 4 列，不出现横向滚动
+  '@media (max-width:1200px){.thm-act{grid-template-columns:minmax(0,1fr)}.thm-two{grid-template-columns:minmax(0,1fr)}.thm-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}.thm-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.thm-dims{grid-template-columns:repeat(2,minmax(0,1fr))}}',
 ];
 
 // ---------------------------------------------------------------- 纯函数（导出供 node 单测）
@@ -336,6 +347,10 @@ export default {
     async mount(host, ctx) {
       injectStyle();
       const root = el('div', 'thm-root');
+      // 浏览器翻译扩展会把数字再塑一遍（页面上成对出现 3534 / 1866、0.90× 之类），
+      // 交易读数不能被「翻译」改写，整块标成不翻译。
+      root.setAttribute('translate', 'no');
+      root.classList.add('notranslate');
       host.append(root);
 
       // 顶栏
@@ -453,7 +468,7 @@ export default {
         stamp.textContent = '';
         const b1 = el('b', null, asof ? asof.slice(0, 4) + '-' + md(asof) : '—');
         stamp.append(b1, document.createTextNode(' 收盘 · ' + caliber + ' · ' + (today.band || '—') + ' · 规则 stage ' + (today.stage || '—')));
-        hint.textContent = '情绪 ← /api/p/emotion/payload · 恐慌 ← /api/panic';
+        hint.textContent = '';
 
         // ------------------------------------------------------------ ① KPI 四格
         const kpi = el('div', 'thm-kpi');
@@ -471,7 +486,8 @@ export default {
         function kpiCell(title, src, valueHtml, deltaHtml) {
           const box = el('div', 'thm-k');
           const t = el('div', 'thm-k-t');
-          t.append(el('span', null, title), el('span', 'thm-src', src));
+          t.append(el('span', null, title));
+          if (src) t.append(el('span', 'thm-src', src));
           const v = el('div', 'thm-k-v');
           v.append(valueHtml);
           const dd = el('div', 'thm-k-d');
@@ -492,7 +508,7 @@ export default {
           const s = el('b', cls, dScore);
           d1.append(document.createTextNode('前日 ' + fmt(prev.score, 2) + ' · '), s, document.createTextNode(' 对比'));
         }
-        kpi.append(kpiCell('情绪指数', 'emotion 六因子', (() => { const w = el('span'); w.append(v1, v1s); return w; })(), d1));
+        kpi.append(kpiCell('情绪指数', '', (() => { const w = el('span'); w.append(v1, v1s); return w; })(), d1));
 
         const v2 = el('b', null, fmt(panicVal, 1));
         const v2s = el('span', null, '/100 · ' + (panicFresh ? ((panic && panic.state) || '缺') : '缺'));
@@ -518,7 +534,7 @@ export default {
           const cls = panicVal >= panicPrev ? 'thm-up' : 'thm-down';
           d2.append(document.createTextNode('前日 ' + fmt(panicPrev, 1) + ' · '), el('b', cls, dd), document.createTextNode(' 对比'));
         }
-        kpi.append(kpiCell('恐慌广度', 'core /api/panic', (() => { const w = el('span'); w.append(v2, v2s); return w; })(), d2));
+        kpi.append(kpiCell('恐慌广度', '', (() => { const w = el('span'); w.append(v2, v2s); return w; })(), d2));
 
         const up = num(today.up_cnt);
         const down = num(today.down_cnt);
@@ -536,7 +552,7 @@ export default {
             document.createTextNode(' 家')
           );
         }
-        kpi.append(kpiCell('上涨 / 下跌家数', 'emotion ← sentiment', (() => { const w = el('span'); w.append(v3, v3s); return w; })(), d3));
+        kpi.append(kpiCell('上涨 / 下跌家数', '', (() => { const w = el('span'); w.append(v3, v3s); return w; })(), d3));
 
         const v4 = el('b', null, fmtAmt(amt));
         const v4s = el('span', null, panic && panic.volume && panic.volume.kind === 'actual' ? '收盘实际' : (panic && panic.volume && panic.volume.kind ? '盘中预估' : ''));
@@ -553,11 +569,14 @@ export default {
             document.createTextNode('（量能比 ' + fmt(panic.volume.ratio, 3) + '× · 分位 ' + fmt(panic.volume.percentile, 1) + '%）')
           );
         }
-        kpi.append(kpiCell('成交额', '/api/panic volume', (() => { const w = el('span'); w.append(v4, v4s); return w; })(), d4));
+        kpi.append(kpiCell('成交额', '', (() => { const w = el('span'); w.append(v4, v4s); return w; })(), d4));
         root.append(kpi);
 
-        // ------------------------------------------------------------ ② 温度计
-        const thermo = sec('情绪温度计', '0–100 · 刻度＝档位边界（数字即阀值）');
+        // ------------------------------------------------------------ ② 温度计（与「现在该做什么」同一行：横条右侧的留白正好放动作）
+        const thermo = sec('情绪温度计', '0–100');
+        thermo.title = '刻度＝档位边界（数字即阈值）：0 冰点 / 25 偏冷 / 40 中性 / 55 偏热 / 70 亢奋 / 100';
+        const actRow = el('div', 'thm-act');
+        actRow.append(thermo);
         const tbody = el('div', 'thm-thermo');
         const scaleWrap = el('div');
         scaleWrap.style.cssText = 'position:relative;padding-top:20px';
@@ -604,7 +623,7 @@ export default {
         foot.append(band, say);
         tbody.append(foot);
         thermo.append(tbody);
-        root.append(thermo);
+        root.append(actRow);
 
         // ------------------------------------------------------------ ③ 盘面格
         const ztSeries = hist.map((r) => r.zt_total);
@@ -622,7 +641,8 @@ export default {
           for (const it of ((panic && panic.items) || [])) panicItems[it.key] = it;
         }
 
-        const gridBox = sec('今日盘面指标', '情绪侧分位：' + histN + ' 日窗口含当日 · 恐慌侧分位：250 日窗口（各自 owner 口径，不混用）');
+        const gridBox = sec('今日盘面指标', '分位窗口各按口径');
+        gridBox.title = '情绪侧分位：' + histN + ' 日窗口含当日 · 恐慌侧分位：250 日窗口（各自 owner 口径，不混用）';
         const grid = el('div', 'thm-grid');
         const promoBase = num(today.promotion_base);
         const promoRate = num(today.promotion_2b);
@@ -639,14 +659,31 @@ export default {
           return v === null ? null : v / 100;
         }
 
+        // 与昨日比：变化值直接内联进小格（原来单开一张 8 行表，同一份数字印两遍）
+        function deltaOf(cur, prevV, digits, suffix, scale) {
+          const a = num(cur);
+          const b = num(prevV);
+          if (a === null || b === null) return null;
+          const k = scale === undefined ? 1 : scale;
+          const dg = digits === undefined ? 0 : digits;
+          const sfx = suffix || '';
+          const dv = (a - b) * k;
+          return {
+            text: (dv > 0 ? '+' : '') + dv.toFixed(dg) + sfx,
+            cls: dv > 0 ? 'thm-up' : (dv < 0 ? 'thm-down' : ''),
+            tip: '昨日 ' + (b * k).toFixed(dg) + sfx,
+          };
+        }
+
         const cells = [
-          { t: '情绪指数分位', v: fmt(score, 2), u: '分', p: pctRank(scoreSeries, score), note: '越高越热' },
-          { t: '涨停家数', v: fmt(today.zt_total, 0), u: '家', p: pctRank(ztSeries, today.zt_total) },
-          { t: '跌停家数', v: fmt(today.dt_total, 0), u: '家', p: pctRank(dtSeries, today.dt_total) },
-          { t: '炸板率', v: fmtPct(burstRate(today)), u: '', p: pctRank(burstSeries, burstRate(today)) },
-          { t: '最高板', v: fmt(today.height, 0), u: '板', p: pctRank(hSeries, today.height) },
-          { t: '连板数（2 板+）', v: fmt(today.lb2plus, 0), u: '家', p: pctRank(lbSeries, today.lb2plus) },
-          { t: '封板率 reseal_rate', v: fmt(today.reseal_rate, 1) + '%', u: '', p: pctRank(resealSeries, today.reseal_rate) },
+          // 这一格原来重印了情绪指数 85.54（KPI 已有），改成只给 60 日分位
+          { t: '情绪分位', v: pctRank(scoreSeries, score) === null ? '缺' : (pctRank(scoreSeries, score) * 100).toFixed(0) + '%', u: '', p: null, badge: histN + ' 日', note: '情绪指数 ' + fmt(score, 2) + ' 在本窗口的位置' },
+          { t: '涨停家数', v: fmt(today.zt_total, 0), u: '家', p: pctRank(ztSeries, today.zt_total), d: deltaOf(today.zt_total, prev ? prev.zt_total : null, 0, ' 家') },
+          { t: '跌停家数', v: fmt(today.dt_total, 0), u: '家', p: pctRank(dtSeries, today.dt_total), d: deltaOf(today.dt_total, prev ? prev.dt_total : null, 0, ' 家') },
+          { t: '炸板率', v: fmtPct(burstRate(today)), u: '', p: pctRank(burstSeries, burstRate(today)), d: deltaOf(burstRate(today), prev ? burstRate(prev) : null, 1, 'pp', 100) },
+          { t: '最高板', v: fmt(today.height, 0), u: '板', p: pctRank(hSeries, today.height), d: deltaOf(today.height, prev ? prev.height : null, 0, ' 板') },
+          { t: '连板数（2 板+）', v: fmt(today.lb2plus, 0), u: '家', p: pctRank(lbSeries, today.lb2plus), d: deltaOf(today.lb2plus, prev ? prev.lb2plus : null, 0, ' 家') },
+          { t: '封板率', v: fmt(today.reseal_rate, 1) + '%', u: '', p: pctRank(resealSeries, today.reseal_rate) },
           {
             t: '晋级率（2→3 板）',
             v: promoRate === null ? '缺' : fmtPct(promoRate),
@@ -663,21 +700,40 @@ export default {
         ];
         for (const c of cells) {
           const cell = el('div', 'thm-c');
-          cell.append(el('div', 'thm-c-t', c.t));
+          const head = el('div', 'thm-c-h');
+          head.append(el('div', 'thm-c-t', c.t));
+          // 分位长句收进 tooltip，主视图只留一个百分数角标
+          const pp = el('div', 'thm-c-p');
+          let pTip = '';
+          if (c.badge) {
+            pp.textContent = c.badge;
+            pTip = c.note || '';
+          } else if (c.p !== null && c.p !== undefined) {
+            pp.textContent = (c.p * 100).toFixed(0) + '%';
+            pTip = '分位 ' + (c.p * 100).toFixed(1) + '% · ' + (c.base || histN) + ' 日窗口' + (c.note ? ' · ' + c.note : '');
+          } else if (c.warn) {
+            pp.classList.add('thm-nodata');
+            pp.textContent = '样本不足';
+            pTip = c.note || '';
+          } else {
+            pp.classList.add('thm-nodata');
+            pp.textContent = '分位缺';
+            pTip = (c.note ? c.note + ' · ' : '') + '分位缺（样本 <' + PCT_MIN_SAMPLE + '）';
+          }
+          head.append(pp);
+          cell.append(head);
+          const row = el('div', 'thm-c-row');
           const vv = el('div', 'thm-c-v');
           vv.append(document.createTextNode(c.v));
           if (c.u) vv.append(el('small', null, c.u));
-          const pp = el('div', 'thm-c-p');
-          if (c.p !== null && c.p !== undefined) {
-            pp.append(document.createTextNode('分位 ' + (c.p * 100).toFixed(0) + '% · ' + (c.base || histN) + ' 日'), document.createTextNode(c.note ? ' · ' + c.note : ''));
-          } else if (c.warn) {
-            pp.append(el('span', 'thm-nodata', c.note));
-          } else {
-            pp.append(el('span', 'thm-nodata', c.note ? c.note + ' · 分位缺' : '分位缺（样本 <' + PCT_MIN_SAMPLE + '）'));
+          row.append(vv);
+          if (c.d) {
+            const dd = el('div', 'thm-c-d ' + c.d.cls, c.d.text);
+            dd.title = c.d.tip;
+            row.append(dd);
           }
-          const row = el('div', 'thm-c-row');
-          row.append(vv, pp);
           cell.append(row);
+          cell.title = [c.t, c.d ? '较昨日 ' + c.d.text + '（' + c.d.tip + '）' : '', pTip].filter(Boolean).join(' · ');
           grid.append(cell);
         }
         gridBox.append(grid);
@@ -715,7 +771,8 @@ export default {
           return fmt(raw, dg === undefined ? 2 : dg) + (it.unit || '');
         }
 
-        const dimsBox = sec('四维拆解', '各维独立 0–100、不加权合成；越高越热（分数不是百分比）');
+        const dimsBox = sec('四维拆解', '');
+        dimsBox.title = '各维独立 0–100、不加权合成；越高越热（分数不是百分比）';
         const dimsRow = el('div', 'thm-dims');
         if (!dims || !dims.dims || !dims.dims.length) {
           const msg = el('div', 'thm-dim');
@@ -751,25 +808,30 @@ export default {
             bar.append(fill);
             box.append(bar);
 
+            // 一句说明（「赚钱面铺开」这类）不占版面，收进悬停提示；资金维的 5 日对比是独有读数，留着
             const line = el('div', 'thm-dim-n');
             if (dim.score === null || dim.score === undefined) {
               const why = dim.note || (dim.missing && dim.missing[0] && dim.missing[0].why) || '无子项参与';
               line.textContent = /^缺/.test(why) ? why : '缺：' + why;
               line.title = (dim.missing && dim.missing[0] && dim.missing[0].why) || why;
+              box.append(line);
             } else {
               const say = (DIM_SAY[dim.key] || {})[dim.band] || '';
-              // 资金格：5 日对比直接顶掉「一句说明」（读数差距才是重点，不平白占高度）
-              const extra = dim.flow_compare ? dim.flow_compare
-                : ((DIM_HINT[dim.key] || '')
-                  + (dim.n_used < dim.n_total ? ' · ' + dim.missing.map((m) => m.label + '缺').join('/') : ''));
-              line.textContent = dim.flow_compare ? extra : (say + ' · ' + extra);
-              line.title = dim.note || '';
+              const extra = (DIM_HINT[dim.key] || '')
+                + (dim.n_used < dim.n_total ? ' · ' + dim.missing.map((m) => m.label + '缺').join('/') : '');
+              box.title = (say ? say + ' · ' : '') + extra;
+              if (dim.flow_compare) {
+                line.textContent = dim.flow_compare;
+                line.title = (say ? say + ' · ' : '') + extra;
+                box.append(line);
+              }
             }
-            box.append(line);
 
             // 子项条：每项原始值 + 分位（缺项也列出来标「缺」，不让它凭空消失）
             const its = Array.isArray(dim.items) ? dim.items : [];
-            if (its.length) {
+            // 广度 / 接力的子项与「今日盘面指标」逐项重复（同一批数字印两遍），不再列；
+            // 资金 / 位置的子项（主力资金 / 龙虎榜 / 北向 / MA 偏离 / 距 250 日高）是页面唯一读数，保留。
+            if (its.length && (dim.key === 'capital' || dim.key === 'position')) {
               const strip = el('div', 'thm-dim-items');
               its.forEach((it) => {
                 const one = el('div', 'thm-dim-it' + (it.used ? '' : ' miss'));
@@ -798,51 +860,11 @@ export default {
         dimsBox.append(dimsRow);
         root.append(dimsBox);
 
-        // ------------------------------------------------------------ ④ 今日 vs 昨日（单表，9 行：只放 KPI / 盘面格不重复的项）
-        const cmp = sec('今日 vs 昨日', prev ? '昨日 = ' + (prev.date.slice(0, 4) + '-' + md(prev.date)) + '（上涨/下跌家数、晋级率见 KPI 与盘面格）' : '无前一日');
-        const tb = el('table', 'thm-tb');
-        const thead = el('thead');
-        const htr = el('tr');
-        ['指标', '今日', '昨日', '变化'].forEach((t) => htr.append(el('th', null, t)));
-        thead.append(htr);
-        tb.append(thead);
-        const tbBody = el('tbody');
-        tb.append(tbBody);
-
-        function row(label, cur, prevV, digits, suffix) {
-          const a = num(cur);
-          const b = num(prevV);
-          const tr = el('tr');
-          tr.append(el('td', null, label));
-          tr.append(el('td', null, a === null ? '缺' : fmt(a, digits) + (suffix || '')));
-          tr.append(el('td', null, b === null ? '缺' : fmt(b, digits) + (suffix || '')));
-          const dd = fmtDelta(a, b, digits, suffix || '');
-          const td = el('td');
-          if (dd === null) {
-            td.append(el('span', 'thm-miss', '—'));
-          } else {
-            td.textContent = dd;
-            td.className = a >= b ? 'thm-up' : 'thm-down';
-          }
-          tr.append(td);
-          tbBody.append(tr);
-          return tr;
-        }
-
-        const panicPrevCell = prev && pdates[prev.date] ? num(pdates[prev.date].value) : null;
-        row('情绪指数', score, prev ? prev.score : null, 2);
-        row('恐慌广度', panicVal, panicPrevCell, 1);
-        row('涨停家数', num(today.zt_total), prev ? num(prev.zt_total) : null, 0, ' 家');
-        row('跌停家数', num(today.dt_total), prev ? num(prev.dt_total) : null, 0, ' 家');
-        row('炸板率', burstRate(today) === null ? null : burstRate(today) * 100,
-          prev && burstRate(prev) !== null ? burstRate(prev) * 100 : null, 2, '%');
-        row('最高板', num(today.height), prev ? num(prev.height) : null, 0, ' 板');
-        row('连板数（2 板+）', num(today.lb2plus), prev ? num(prev.lb2plus) : null, 0, ' 家');
-        row('成交额（万亿）', amt === null ? null : amt / 1e12, amtPrev === null ? null : amtPrev / 1e12, 4, ' 万亿');
-        cmp.append(tb);
+        // ④ 「今日 vs 昨日」整块表已删：它的今日/昨日两列与 KPI、盘面格完全重复，
+        //   唯一新增的「变化」列已内联进盘面格（见 cells 里的 d 字段），不再单开一行。
 
         const dec = decide(score, panicVal);
-        const doBox = sec('现在该做什么', '判定规则见下（展示用，未经回测）');
+        const doBox = sec('现在该做什么', '展示用 · 未回测');
         const doRow = el('div', 'thm-do');
         const doV = el('div', 'thm-do-v ' + dec.key, dec.label);
         const doWhy = el('div', 'thm-do-why');
@@ -855,27 +877,28 @@ export default {
         if (panicErr) doWhy.append(document.createTextNode('（恐慌广度接口失败，判定只用了情绪指数）'));
         doRow.append(doV, doWhy);
         doBox.append(doRow);
-        const rules = el('div', 'thm-rules');
-        rules.textContent = '判定（写死在页面）：① 情绪<25 且 恐慌<25 → 等信号；② 情绪<25 → 不加仓；'
+        // 5 条判定规则不再铺在页面上（三行长注把版面撑开），收进悬停提示
+        doBox.title = '判定（写死在页面）：① 情绪<25 且 恐慌<25 → 等信号；② 情绪<25 → 不加仓；'
           + '③ 恐慌≥70 → 不加仓；④ 25≤情绪<55 → 做结构；⑤ 情绪≥55 → 做结构（持股为主）。'
           + '只有三种动作：不加仓 / 做结构 / 等信号。';
-        doBox.append(rules);
+        actRow.append(doBox);
 
         // ------------------------------------------------------------ ⑤ 趋势图 + ⑥ 预警（并排）
         const two2 = el('div', 'thm-two');
-        const chartBox = sec('近 ' + histN + ' 个交易日', '情绪指数 / 恐慌广度 / 上涨家数（柱）');
-        const chartHost = el('div', 'thm-chart-box');
-        chartBox.append(chartHost);
+        const chartBox = sec('近 ' + histN + ' 个交易日', '情绪 / 恐慌 / 上涨家数');
+        // 图例挪到图上方，只留短标签；轴向说明收进悬停
         const legend = el('div', 'thm-legend');
         legend.append(
-          (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--accent)'; s.append(i, el('b', null, '情绪指数'), document.createTextNode(' 左轴 0–100 越高越热')); return s; })(),
-          (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--warn)'; i.style.borderTopStyle = 'dashed'; s.append(i, el('b', null, '恐慌广度'), document.createTextNode(' 左轴 0–100 同向：越高越热、低值=恐慌')); return s; })(),
-          (() => { const s = el('span'); const i = el('span', 'thm-lg-b'); i.style.background = 'var(--dim)'; i.style.opacity = '0.5'; s.append(i, el('b', null, '上涨家数'), document.createTextNode(' 右轴 0–' + (upSeries.length ? Math.max.apply(null, upSeries.map((x) => num(x) || 0)) : 0) + ' 家')); return s; })()
+          (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--accent)'; s.append(i, el('b', null, '情绪指数')); s.title = '情绪指数 · 左轴 0–100，越高越热'; return s; })(),
+          (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--warn)'; i.style.borderTopStyle = 'dashed'; s.append(i, el('b', null, '恐慌广度')); s.title = '恐慌广度 · 左轴 0–100，同向：越高越热、低值=恐慌'; return s; })(),
+          (() => { const s = el('span'); const i = el('span', 'thm-lg-b'); i.style.background = 'var(--dim)'; i.style.opacity = '0.5'; s.append(i, el('b', null, '上涨家数')); s.title = '上涨家数 · 下方柱，右轴 0–' + (upSeries.length ? Math.max.apply(null, upSeries.map((x) => num(x) || 0)) : 0) + ' 家'; return s; })()
         );
         chartBox.append(legend);
-        const cap = el('div', 'thm-cap');
-        chartBox.append(cap);
+        const chartHost = el('div', 'thm-chart-box');
+        chartBox.append(chartHost);
         two2.append(chartBox);
+        // 右列：预警区在上、信号→动作在下，两块堆成一列，不再各占一整行
+        const rightCol = el('div', 'thm-right');
 
         const alerts = sec('预警区', '按今日读数逐条判');
         const alertList = el('div', 'thm-alerts');
@@ -918,15 +941,15 @@ export default {
           (panicItems.up_ratio && num(panicItems.up_ratio.count) !== null ? Math.round(num(panicItems.up_ratio.count)) : '缺') +
           (up !== null && panicItems.up_ratio && num(panicItems.up_ratio.count) === up ? '（一致）' : (panicFresh ? '（不一致，需查源）' : '')));
         alerts.append(alertList);
-        two2.append(alerts);
-        root.append(two2);
+        rightCol.append(alerts);
+        two2.append(rightCol);
 
         // ------------------------------------------------------------ ⑧ 信号 → 动作
         const sigBox = sec('信号 → 动作', '胜率 / 次数写「样本不足（' + histN + ' 日）」，不编数字');
         const sig = el('table', 'thm-sig');
         const sHead = el('thead');
         const sHtr = el('tr');
-        ['触发条件', '今日', '该做什么', '历史胜率 / 次数（58 日）'].forEach((t) => sHtr.append(el('th', null, t)));
+        ['触发条件', '今日', '该做什么'].forEach((t) => sHtr.append(el('th', null, t)));
         sHead.append(sHtr);
         sig.append(sHead);
         const sBody = el('tbody');
@@ -943,79 +966,79 @@ export default {
           const tdHit = el('td', item.hit ? 'thm-trig' : 'thm-notrig', item.hit ? '触发' : '未触发');
           tr.append(tdHit);
           tr.append(el('td', null, item.a));
-          tr.append(el('td', 'thm-nosample', '样本不足（' + histN + ' 日）'));
+          // 「历史胜率 / 次数」全是「样本不足」，不再单独占一列，收进行悬停
+          tr.title = item.c + ' · 历史胜率 / 次数：样本不足（' + histN + ' 日），不编数字';
           sBody.append(tr);
         }
         sig.append(sBody);
         sigBox.append(sig);
 
-        // ④ / ⑦ / ⑧ 三列并排：对比表 | 该做什么 | 信号→动作（横向铺开，省纵向空间）
-        const three = el('div', 'thm-three');
-        three.append(cmp, doBox, sigBox);
-        root.append(three);
+        // 信号→动作接在预警区下方，同属右列（不再单独占一行）
+        rightCol.append(sigBox);
+        root.append(two2);
 
-        // ------------------------------------------------------------ 页脚：数字来源
-        const footBox = el('div', 'thm-foot');
-        footBox.append(
-          el('b', null, '数字来源：'),
-          el('code', null, 'emotion/payload'),
-          document.createTextNode(' 情绪+盘面 · '),
-          el('code', null, 'api/panic'),
-          document.createTextNode(' 恐慌/成交额/量能 · '),
-          el('code', null, 'thermometer/meta'),
-          document.createTextNode(' 断点与 ' + (meta && meta.ok ? meta.store.rows + ' 行' : '缺')),
-          document.createTextNode(' · '),
-          el('code', null, 'thermometer/dims'),
-          document.createTextNode(' 四维（sentiment + 880008 全A + L2 主力资金 250 日序列 + 龙虎榜，后端算）')
-        );
-        root.append(footBox);
+        // 数字来源不再单独占一行，收进顶栏日期的悬停提示
+        stamp.title = '数字来源：emotion/payload 情绪+盘面 · api/panic 恐慌/成交额/量能 · thermometer/meta 断点与 '
+          + (meta && meta.ok ? meta.store.rows + ' 行' : '缺')
+          + ' · thermometer/dims 四维（sentiment + 880008 全A + L2 主力资金 250 日序列 + 龙虎榜，后端算）';
 
         // ------------------------------------------------------------ 画图
         const calm = () => { if (cleanup) { cleanup(); cleanup = null; } };
         calm();
         cleanup = drawChart(chartHost, {
-          hist, pdates, breakDate, breakLabel, cap,
+          hist, pdates, breakDate, breakLabel,
         });
       }
 
       // 图：情绪线（实线）+ 恐慌线（断点为界：历史虚线 / 今日实心点）+ 上涨家数柱（右轴）
       function drawChart(host, opt) {
         host.textContent = '';
-        const { hist, pdates, breakDate, breakLabel, cap } = opt;
+        const { hist, pdates, breakDate, breakLabel } = opt;
         if (!hist || !hist.length) return null;
 
         const width = Math.max(360, host.clientWidth || 640);
-        const height = 50;
-        const padL = 26;
-        const padR = 30;
+        // 上下两层共用 X 轴：主图（情绪/恐慌，同量纲 0–100）+ 副图（上涨家数柱，右轴）
+        // 原来三条不同量纲的序列挤在 50px 高的画布上，图被压成一条带子
+        const padL = 30;
+        const padR = 46;
         const padT = 8;
-        const padB = 30;
+        const H_MAIN = 132;
+        const H_GAP = 14;
+        const H_BAR = 42;
+        const H_AXIS = 22;
+        const barTop = padT + H_MAIN + H_GAP;
+        const height = barTop + H_BAR + H_AXIS;
         const plotW = width - padL - padR;
-        const plotH = height - padT - padB;
+        const plotH = H_MAIN;
         const n = hist.length;
         const xAt = (i) => padL + (n <= 1 ? plotW / 2 : (plotW * i) / (n - 1));
         const yAt = (v) => padT + plotH * (1 - Math.max(0, Math.min(100, v)) / 100);
         const upMax = Math.max(1, Math.max.apply(null, hist.map((r) => num(r.up_cnt) || 0)));
-        const yUp = (v) => padT + plotH * (1 - Math.max(0, Math.min(upMax, v)) / upMax);
+        const yUp = (v) => barTop + H_BAR * (1 - Math.max(0, Math.min(upMax, v)) / upMax);
 
         const svg = svgEl('svg', { class: 'thm-chart', viewBox: '0 0 ' + width + ' ' + height, height: height, preserveAspectRatio: 'none' });
 
-        // 网格 0/25/40/55/70/100
+        // 网格 0/25/40/55/70/100（只刷主图区）
         [0, 25, 40, 55, 70, 100].forEach((v) => {
           svg.append(svgEl('line', {
             x1: padL, x2: padL + plotW, y1: yAt(v), y2: yAt(v),
             stroke: 'var(--line-soft)', 'stroke-width': v === 50 ? 1 : 0.6,
           }));
-          const t = svgEl('text', { x: padL - 5, y: yAt(v) + 3, 'text-anchor': 'end', 'font-size': 9, fill: 'var(--dim)' });
+          const t = svgEl('text', { x: padL - 6, y: yAt(v) + 3.5, 'text-anchor': 'end', 'font-size': 10, fill: 'var(--dim)' });
           t.textContent = String(v);
           svg.append(t);
         });
-        const tR = svgEl('text', { x: padL + plotW + 4, y: yAt(100) + 3, 'text-anchor': 'start', 'font-size': 9, fill: 'var(--dim)' });
-        tR.textContent = '情绪/恐慌';
+        const tR = svgEl('text', { x: padL + plotW + 6, y: barTop + 4, 'text-anchor': 'start', 'font-size': 10, fill: 'var(--dim)' });
+        tR.textContent = upMax + ' 家';
         svg.append(tR);
-        const tR2 = svgEl('text', { x: padL + plotW + 4, y: yAt(0) + 3, 'text-anchor': 'start', 'font-size': 9, fill: 'var(--dim)' });
+        const tR2 = svgEl('text', { x: padL + plotW + 6, y: barTop + H_BAR + 2, 'text-anchor': 'start', 'font-size': 10, fill: 'var(--dim)' });
         tR2.textContent = '0';
         svg.append(tR2);
+        // 副图基线
+        svg.append(svgEl('line', {
+          x1: padL, x2: padL + plotW, y1: barTop + H_BAR, y2: barTop + H_BAR,
+          stroke: 'var(--line-soft)', 'stroke-width': 0.8,
+        }));
 
         // 上涨家数柱（右轴刻度在外侧）
         const barW = Math.max(1.6, Math.min(7, plotW / Math.max(1, n) * 0.42));
@@ -1024,7 +1047,7 @@ export default {
           if (v === null) return;
           const y = yUp(v);
           svg.append(svgEl('rect', {
-            x: xAt(i) - barW / 2, y: y, width: barW, height: Math.max(0.6, padT + plotH - y),
+            x: xAt(i) - barW / 2, y: y, width: barW, height: Math.max(0.6, barTop + H_BAR - y),
             fill: 'var(--dim)', 'fill-opacity': 0.28,
           }));
         });
@@ -1083,21 +1106,28 @@ export default {
         const bi = hist.findIndex((r) => r.date === breakDate);
         const bx = bi >= 0 ? xAt(bi) : padL + plotW;
         svg.append(svgEl('line', {
-          x1: bx, x2: bx, y1: padT, y2: padT + plotH,
+          x1: bx, x2: bx, y1: padT, y2: barTop + H_BAR,
           stroke: 'var(--danger)', 'stroke-width': 1, 'stroke-dasharray': '4 3',
         }));
         const bt = svgEl('text', {
-          x: bx - 5, y: padT + 9, 'text-anchor': 'end', 'font-size': 9, fill: 'var(--danger)',
+          x: bx - 5, y: padT + 10, 'text-anchor': 'end', 'font-size': 10, fill: 'var(--danger)',
         });
         bt.textContent = '口径切换 ' + md(breakDate);
+        // 断点长注不铺在页面上，挂成悬停提示
+        const btTip = svgEl('title', {});
+        const lastPv = pdates[hist[n - 1].date] ? num(pdates[hist[n - 1].date].value) : null;
+        btTip.textContent = '断点 ' + breakDate.slice(0, 4) + '-' + md(breakDate) + '（' + breakLabel + '）：今日恐慌 '
+          + (lastPv === null ? '缺' : lastPv.toFixed(1))
+          + ' 为四项口径实心点，历史为三项虚线，两点不连线、不直接比较';
+        bt.append(btTip);
         svg.append(bt);
 
         // x 轴
         [0, Math.floor((n - 1) / 2), n - 1].forEach((i, k) => {
           if (i < 0 || !hist[i]) return;
           const t = svgEl('text', {
-            x: xAt(i), y: height - 16, 'text-anchor': k === 0 ? 'start' : (k === 2 ? 'end' : 'middle'),
-            'font-size': 9, fill: 'var(--dim)',
+            x: xAt(i), y: height - 6, 'text-anchor': k === 0 ? 'start' : (k === 2 ? 'end' : 'middle'),
+            'font-size': 10, fill: 'var(--dim)',
           });
           t.textContent = md(hist[i].date);
           svg.append(t);
@@ -1107,8 +1137,6 @@ export default {
 
         // 悬停读数
         const readout = el('div', 'thm-cap');
-        const lastP = hist[n - 1];
-        const lastPanic = pdates[lastP.date] ? num(pdates[lastP.date].value) : null;
         const text = (i) => {
           const r = hist[i];
           const pv = pdates[r.date] ? num(pdates[r.date].value) : null;
@@ -1120,8 +1148,6 @@ export default {
         };
         readout.textContent = '悬停查看任意一日：' + text(n - 1);
         host.append(readout);
-        if (cap) cap.textContent = '断点 ' + breakDate.slice(0, 4) + '-' + md(breakDate) + '（' + breakLabel + '）：今日恐慌 ' +
-          (lastPanic === null ? '缺' : lastPanic.toFixed(1)) + ' 为四项口径实心点，历史为三项虚线，两点不连线、不直接比较';
 
         function onMove(ev) {
           const rect = svg.getBoundingClientRect();
