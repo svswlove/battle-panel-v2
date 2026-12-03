@@ -234,3 +234,65 @@ def test_leaky_pattern_tables_removed_and_wrappers_use_ast() -> None:
     assert contract.find_forbidden_quote_usage("import requests\nrequests.get('http://x')") == ["requests", "requests.get"]
     assert contract.find_forbidden_quote_usage("from urllib.request import urlopen\nurlopen('http://x')") == ["urllib.request.urlopen"]
     assert contract.find_forbidden_quote_usage("ctx.quotes.spot('600519.SH')") == []
+
+
+# ---------------------------------------------------------------- 批 5：棘轮归零 + load_plugin() 运行期拒载
+
+
+def test_arch_guard_baseline_is_zero() -> None:
+    """批 5 收口：存量违规棘轮必须清零。"""
+    _, baseline = load_baseline()
+    assert baseline == set()
+
+
+def test_load_plugin_rejects_arch_violations_at_runtime(tmp_path: Path) -> None:
+    """load_plugin() 必须在执行模块代码前拦截架构违规。"""
+    import json
+    import pytest
+
+    cases = [
+        ("bad_sys_path", "import sys\nsys.path.append('/tmp')\n"),
+        ("bad_core_imp", "from app.core import quotes\n"),
+        ("bad_db", "import sqlite3\nsqlite3.connect('x.db')\n"),
+        ("bad_quote", "from eltdx import TdxClient\n"),
+    ]
+    for pid, prefix in cases:
+        pdir = tmp_path / pid
+        pdir.mkdir(parents=True, exist_ok=True)
+        marker = pdir / "executed.flag"
+        manifest = {
+            "manifest_version": 1,
+            "id": pid,
+            "name": pid,
+            "version": "0.1.0",
+            "min_core_version": "0.2.0",
+            "enabled": True,
+            "kind": "domain",
+            "frontend": {"module": "frontend.js", "cards": []},
+            "backend": {"module": "backend", "entry": "register", "timeout_ms": 5000, "permissions": []},
+            "data": {"read": [], "write": []},
+            "config": {},
+            "depends": [],
+        }
+        (pdir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (pdir / "frontend.js").write_text("export default {};\n", encoding="utf-8")
+        (pdir / "backend.py").write_text(
+            f"{prefix}"
+            f"from pathlib import Path\n"
+            f"Path({repr(str(marker))}).write_text('ran', encoding='utf-8')\n"
+            "from fastapi import APIRouter\n"
+            "def register(ctx):\n    return APIRouter()\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(contract.ContractError, match="架构守门拒载"):
+            contract.load_plugin(pdir)
+        assert not marker.exists(), f"{pid} 违规插件竟已执行模块体"
+
+
+def test_all_real_plugins_pass_runtime_load() -> None:
+    """运行期门禁接入后，全量 20 个现役插件全部通过加载。"""
+    from app.core import main as core_main
+
+    recs = core_main._load_all(ROOT / "app" / "plugins")
+    bad = [(r.id, r.error) for r in recs if not r.ok]
+    assert len(recs) == 20 and not bad, (len(recs), bad)
