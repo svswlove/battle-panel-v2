@@ -420,24 +420,17 @@ def create_app(
 
     @app.post("/api/shell/run-script")
     def shell_run_script(body: dict) -> JSONResponse:
-        """按需跑一个白名单脚本（2026-11-04：估值页顶部「刷新数据」）。
-
-        语义源在旧仓：`ops_status.MANUAL_SCRIPTS`（名字 → 脚本路径），本端点只按名字取路径，
-        不知道也不关心具体是哪个业务脚本。
-        为什么放 core：插件侧有 subprocess 静态禁令（tools/cutover_gate.py），
-        「跑一个脚本」与 `/api/shell/restart` 同属进程生命周期职责。
-
-        返回：`{ok:true, started:true}`；已在跑 → `{ok:false, reason:"busy"}`（仍 200，不是错误）。
-        未知名字 → 400；白名单/脚本缺失 → 503。
-        """
-        from app.core import ops_run  # noqa: PLC0415 - 懒引入，不扩大 core 启动面
+        """按需跑白名单脚本（控制面入口，实现由 ops 插件经核心钩子注册）。"""
+        fn = get_hook("ops.run_script")
+        if not callable(fn):
+            return JSONResponse({"ok": False, "detail": "ops.run_script 钩子未就绪"}, status_code=503)
 
         name = str((body or {}).get("name") or "").strip()
         try:
-            res = ops_run.run_script(name)
+            res = fn(name)
         except ValueError as exc:
             return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
-        except ops_run.OpsRunError as exc:
+        except RuntimeError as exc:
             return JSONResponse({"ok": False, "detail": str(exc)}, status_code=503)
         return JSONResponse(res)
 

@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import ops_run  # noqa: E402
+from tools import ops_runner as ops_run  # noqa: E402
 from app.core import paths as core_paths  # noqa: E402
 
 

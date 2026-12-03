@@ -13,11 +13,6 @@
       "sys.path.assign"
     ],
     [
-      "app/plugins/ops/backend.py",
-      "R1_CORE_IMPORT",
-      "app.core.panic_calc"
-    ],
-    [
       "app/plugins/paper/backend.py",
       "R1_CORE_IMPORT",
       "app.core.paper.orders"

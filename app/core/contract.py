@@ -968,10 +968,10 @@ class PluginContext:
         hook = get_hook("ops.run")
         if callable(hook):
             return hook(name, timeout_s=timeout_s)
-        from app.core import ops_run as _ops_run  # noqa: PLC0415 - 避开循环导入
+        from app.plugins.ops import ops_run as _ops_run  # noqa: PLC0415 - 避开循环导入
 
         try:
-            return _ops_run.run(name, timeout_s=timeout_s)
+            return _ops_run.run(name, timeout_s=timeout_s, ctx=self)
         except _ops_run.OpsRunError as exc:
             raise RuntimeError(str(exc)) from exc
 
@@ -985,9 +985,9 @@ class PluginContext:
         hook = get_hook("ops.action")
         if callable(hook):
             return hook(name)
-        from app.core import ops_run as _ops_run  # noqa: PLC0415 - 避开循环导入
+        from app.plugins.ops import ops_run as _ops_run  # noqa: PLC0415 - 避开循环导入
 
-        return _ops_run.run_action(name)
+        return _ops_run.run_action(name, ctx=self)
 
     def state_json(self, name: str) -> dict[str, Any]:
         """只读加载白名单**引擎状态文件**（engine_state / kill_switch / ui_notes，2026-10-24 新增）。

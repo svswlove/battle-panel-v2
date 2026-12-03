@@ -391,7 +391,7 @@ READABLE_LIB: dict[str, LibSpec] = {
     "panic_breadth": LibSpec(
         path=WS / "engine" / "collectors" / "panic_breadth.py",
         exports=(
-            "WINDOW", "MIN_SAMPLE", "raw_from_snapshot", "score_row", "state_of",
+            "WINDOW", "MIN_SAMPLE", "raw_from_snapshot", "score_row", "state_of", "panic_score",
             "prev_trading_day", "turnover_context", "amount_ratio_window", "amount_by_day",
         ),
     ),

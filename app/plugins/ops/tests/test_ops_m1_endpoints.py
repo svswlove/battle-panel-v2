@@ -33,11 +33,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import contract as core_contract  # noqa: E402
-from app.core import ops_run as core_ops_run  # noqa: E402
-from app.core import panic_calc  # noqa: E402
 from app.core import paths as core_paths  # noqa: E402
 from app.core.contract import PluginContext, validate_manifest  # noqa: E402
 from app.plugins.ops import backend  # noqa: E402
+from app.plugins.ops import ops_run as core_ops_run  # noqa: E402
+from app.plugins.ops import panic_calc  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
@@ -248,7 +248,7 @@ def test_panic_session_kind() -> None:
 
 def test_panic_calc_uses_legacy_module() -> None:
     """算法唯一源：panic_calc 必须动态加载旧仓模块，且不复制分位公式。"""
-    src = (ROOT / "app" / "core" / "panic_calc.py").read_text(encoding="utf-8")
+    src = (ROOT / "app" / "plugins" / "ops" / "panic_calc.py").read_text(encoding="utf-8")
     for sym in ("raw_from_snapshot", "score_row", "state_of", "load_store", "store_path",
                 "turnover_context", "amount_ratio_window"):
         assert sym in src, "必须经旧仓函数，而不是自己算：%s" % sym
@@ -273,7 +273,10 @@ def _turnover_env(env: Env, monkeypatch: pytest.MonkeyPatch, mt: Dict[str, Any],
     path.write_text(json.dumps({"market_turnover": mt}, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setenv("DSH_PANIC_INTRADAY", str(path))
     legacy = panic_calc._load_legacy()
+    mod = sys.modules.get("_panel_v2_lib_panic_breadth", legacy)
+    monkeypatch.setattr(mod, "amount_by_day", lambda: amounts)
     monkeypatch.setattr(legacy, "amount_by_day", lambda: amounts)
+    monkeypatch.setattr(mod, "amount_ratio_window", lambda cal, **kw: [1.0] * 40)
     monkeypatch.setattr(legacy, "amount_ratio_window", lambda cal, **kw: [1.0] * 40)
 
 
@@ -359,7 +362,7 @@ def _fake_action(monkeypatch: pytest.MonkeyPatch, result: Dict[str, Any]) -> Lis
     """把 core 的固定动作换成假实现（**绝不真跑** amv/backfill/restart）。"""
     calls: List[str] = []
 
-    def _run_action(name: str) -> Dict[str, Any]:
+    def _run_action(name: str, ctx: Any = None) -> Dict[str, Any]:
         calls.append(name)
         return copy.deepcopy(result)
 
