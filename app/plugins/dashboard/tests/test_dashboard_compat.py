@@ -21,20 +21,40 @@ from app.core.contract import (  # noqa: E402
     find_forbidden_quote_usage,
     validate_manifest,
 )
-from app.plugins.compat import backend  # noqa: E402
+from fastapi import APIRouter  # noqa: E402
+from app.plugins.alert import root_routes as alert_root  # noqa: E402
+from app.plugins.amv import root_routes as amv_root  # noqa: E402
+from app.plugins.dashboard import root_routes as dash_root  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
+PLUGINS_ROOT = PLUGIN_DIR.parent
 PREFIX = "/api"          # mount=root
+
+
+class _CompatFacade:
+    """兼容旧测试的统一访问代理，按域转发到 dashboard / alert / amv root_routes。"""
+
+    @staticmethod
+    def register(ctx):
+        r = APIRouter()
+        for rtr in (amv_root.register_root(ctx), alert_root.register_root(ctx), dash_root.register_root(ctx)):
+            r.routes.extend(rtr.routes)
+        return r
+
+    def __getattr__(self, name: str):
+        for mod in (dash_root, alert_root, amv_root):
+            if hasattr(mod, name):
+                return getattr(mod, name)
+        raise AttributeError(name)
+
+
+backend = _CompatFacade()
 
 
 @pytest.fixture(autouse=True)
 def _force_intraday(monkeypatch):
-    """2026-11-07：盘后落盘缓存按本地时钟切 live。
-
-    单测默认固定为「盘中」，否则周末/夜间跑会因 `_rs_is_postclose()` 把 live 归零而集体变红；
-    盘后行为由单独用例显式打桩验证。
-    """
-    monkeypatch.setattr(backend, "_rs_is_postclose", lambda *a, **k: False, raising=False)
+    """2026-11-07：盘后落盘缓存按本地时钟切 live。"""
+    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: False, raising=False)
 
 
 # ---------------------------------------------------------------- 固件
@@ -205,22 +225,33 @@ def _no_quotes(_codes):
 
 
 # ---------------------------------------------------------------- manifest / 静态扫描
+def _all_root_route_files():
+    return [
+        PLUGINS_ROOT / "dashboard" / "root_routes.py",
+        PLUGINS_ROOT / "alert" / "root_routes.py",
+        PLUGINS_ROOT / "amv" / "root_routes.py",
+    ]
+
+
 def test_manifest_valid_and_readonly():
-    m = validate_manifest(_manifest_raw(), PLUGIN_DIR)
-    assert m.id == "compat"
-    assert m.data_write == ()
-    assert m.backend.mount == "root", "旧前端直连 /api/... 根路径，必须挂 root"
-    # 任务书 §2.1 的 9 个端点数据源都要在 data.panel 里声明
+    m_dash = validate_manifest(json.loads((PLUGINS_ROOT / "dashboard" / "plugin.json").read_text("utf-8")), PLUGINS_ROOT / "dashboard")
+    m_amv = validate_manifest(json.loads((PLUGINS_ROOT / "amv" / "plugin.json").read_text("utf-8")), PLUGINS_ROOT / "amv")
+    m_alert = validate_manifest(json.loads((PLUGINS_ROOT / "alert" / "plugin.json").read_text("utf-8")), PLUGINS_ROOT / "alert")
+    assert m_dash.data_write == () and m_amv.data_write == ()
+    assert m_dash.backend.root_entry == "register_root"
+    assert m_amv.backend.root_entry == "register_root"
+    assert m_alert.backend.root_entry == "register_root"
+    combined_panels = set(m_dash.panel_read) | set(m_amv.panel_read) | set(m_alert.panel_read)
     for name in ("battle_plan", "amv_live", "amv_regime_latest", "position_cap_latest",
                  "alert_todo", "positions", "real_positions", "dashboard"):
-        assert name in m.panel_read, name
-    assert m.frontend.cards == ()
+        assert name in combined_panels, name
 
 
 def test_backend_has_no_forbidden_io():
-    source = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
-    assert find_forbidden_db_usage(source) == []
-    assert find_forbidden_quote_usage(source) == []
+    for path in _all_root_route_files():
+        source = path.read_text(encoding="utf-8")
+        assert find_forbidden_db_usage(source) == [], path
+        assert find_forbidden_quote_usage(source) == [], path
 
 
 @pytest.mark.parametrize("token", ["open(\"w", "open('w", ".write_text(", "json.dump(",
@@ -228,7 +259,8 @@ def test_backend_has_no_forbidden_io():
                                    "INSERT INTO", "UPDATE ", "DELETE FROM", ".to_sql("])
 def test_backend_clean_of_write_tokens(token):
     """cutover_gate 的「插件无写代码」静态扫描口径（提前在单测里卡住）。"""
-    assert token not in (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+    for path in _all_root_route_files():
+        assert token not in path.read_text(encoding="utf-8"), (path, token)
 
 
 # ---------------------------------------------------------------- §2.1 静态转发
@@ -769,7 +801,7 @@ def test_shell_search_empty_body_is_safe():
 
 def test_shell_search_never_opens_http_connection():
     """本插件不得代理 HTTP（静态扫描口径：urlopen/subprocess 都在 cutover_gate 禁令里）。"""
-    source = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+    source = (PLUGIN_DIR / "root_routes.py").read_text(encoding="utf-8")
     for token in ("urllib", "requests.", "httpx", "subprocess.", "Popen("):
         assert token not in source, token
 
@@ -1295,7 +1327,7 @@ def test_amv_research_postclose_hits_disk_after_restart(tmp_path, monkeypatch):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     ctx = _rs_ctx(tmp_path, **fx)
-    monkeypatch.setattr(backend, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
 
     first = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert "amv_research" in ctx.cache_docs, "盘后首次应落盘"
@@ -1303,7 +1335,7 @@ def test_amv_research_postclose_hits_disk_after_restart(tmp_path, monkeypatch):
 
     # 模拟进程重启：内存缓存全丢，磁盘还在
     _fresh_rs_cache()
-    monkeypatch.setattr(backend, "_rs_base",
+    monkeypatch.setattr(amv_root, "_rs_base",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("命中磁盘时不应重算")))
     second = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert second == first, "磁盘命中的结果必须与首次逐字段一致"
@@ -1314,7 +1346,7 @@ def test_amv_research_cache_asof_mismatch_is_miss(tmp_path, monkeypatch):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     ctx = _rs_ctx(tmp_path, **fx)
-    monkeypatch.setattr(backend, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
     first = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert first["ok"] is True and "amv_research" in ctx.cache_docs
 
@@ -1324,7 +1356,7 @@ def test_amv_research_cache_asof_mismatch_is_miss(tmp_path, monkeypatch):
         payload["asof"] = "1999-01-01"
 
     _fresh_rs_cache()
-    monkeypatch.setattr(backend, "_rs_base", lambda *a, **k: {"ok": False, "detail": "重算过了"})
+    monkeypatch.setattr(amv_root, "_rs_base", lambda *a, **k: {"ok": False, "detail": "重算过了"})
     out = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert out.get("ok") is False or out.get("stale") is True, "旧日期的缓存必须不当命中"
 
@@ -1333,7 +1365,7 @@ def test_amv_research_empty_boards_not_cached(tmp_path, monkeypatch):
     """铁律 1/2：取不到榜单（ok=false）时不得落盘，避免把“无数据”固定成“有数据”。"""
     _fresh_rs_cache()
     ctx = _rs_ctx(tmp_path, board=[], members=[])
-    monkeypatch.setattr(backend, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
     out = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert out.get("ok") is False
     assert "amv_research" not in ctx.cache_docs, "空结果不得写缓存"
@@ -1346,7 +1378,7 @@ def test_amv_research_postclose_cache_invalidated_when_db_changes(tmp_path, monk
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     ctx = _rs_ctx(tmp_path, **fx)
-    monkeypatch.setattr(backend, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
     first = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert first["ok"] is True
 
