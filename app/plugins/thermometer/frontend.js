@@ -885,7 +885,7 @@ export default {
 
         // ------------------------------------------------------------ ⑤ 趋势图 + ⑥ 预警（并排）
         const two2 = el('div', 'thm-two');
-        const chartBox = sec('近 ' + histN + ' 个交易日', '情绪 / 恐慌 / 上涨家数');
+        const chartBox = sec('近 ' + histN + ' 个交易日', '');
         // 图例挪到图上方，只留短标签；轴向说明收进悬停
         const legend = el('div', 'thm-legend');
         legend.append(
