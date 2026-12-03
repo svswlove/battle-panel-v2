@@ -14,6 +14,14 @@
 // 唯一本地逻辑：`/api/p/valuation/meta` 给出的 mtime/大小 → 顶栏一行「产物时间 · 大小」，
 // 并把它拼成 `?v=` 做 cache-busting（脚本重跑后不用重启 8810，重载即见新页）。
 //
+// 视觉接入（2026-12-03，主人：估值页照抄来的风格与面板主题格格不入；设计取自云端顾问
+// frontend_design 方案 th_mx76vybhhw4pd）：产物自带「星空 + 霓虹」美术，与面板 M3 三主题不是一套语言。
+// 产物 CSS 本身已全 token 化，所以这里**不改产物、不复制色板**，只做两件事：
+//   ① token 桥：把面板 themes.css 的**实测值**内联写进 iframe 根节点（内联优先级最高），
+//      三主题（dark / light / eyecare）自动跟随，色板唯一源仍是 themes.css；
+//   ② 皮肤层：一组只改观感与嵌入口径的覆盖规则（去星空、去发光、去限宽、密度对齐面板）。
+// 产物单独打开（不经面板）保持原样；覆盖规则的选择器由 tests/test_valuation_plugin.py 守门。
+//
 // 契约（docs/CONTRACT.md §5）：原生 ES module、零 import、零构建、只操作自己的 root。
 // ============================================================================
 
@@ -42,6 +50,118 @@ const CSS = [
   '.val-msg code{font-family:var(--font-mono);font-size:0.75rem;color:var(--fg-strong)}',
 ];
 
+// ---------------------------------------------------------------------------
+// 面板皮肤（注入 iframe 内文档，2026-12-03）
+// 铁律：本段**不写任何色值**，一律引用产物 token；那些 token 由 token 桥从面板 themes.css 灌进
+//       iframe 根节点（内联样式，优先级高于产物自己的 :root / [data-mode] 块）。
+//       写死色值＝第二套色板，tests 里有正则守门。
+// ---------------------------------------------------------------------------
+const SKIN_ID = 'valuation-panel-skin';
+const EMBED_CLASS = 'panel-embed';
+
+// 产物 token ← 面板 token（名字不同，语义对齐；红涨绿跌方向锁定）
+const TOKEN_MAP = [
+  ['--bg', '--bg'], ['--panel', '--card'], ['--panel2', '--card2'], ['--card', '--card'],
+  ['--card-soft', '--card2'], ['--border', '--line'], ['--line-soft', '--line-soft'],
+  ['--text', '--fg'], ['--sub', '--dim'], ['--na', '--dim'],
+  ['--red', '--up'], ['--green', '--down'], ['--amber', '--warn'], ['--blue', '--accent'],
+  ['--accent-bg', '--accent-bg'], ['--purple', '--purple-300'], ['--cyan', '--cyan-300'],
+  ['--th-bg', '--card2'], ['--row-line', '--line-soft'], ['--star', '--warn'],
+  ['--pin-stroke', '--bg'], ['--pin-text', '--fg'],
+  ['--radius-sm', '--radius-sm'], ['--radius-md', '--radius-md'], ['--radius-lg', '--radius-lg'],
+  ['--radius-pill', '--radius-pill'], ['--font-ui', '--font-ui'], ['--font-num', '--font-num'],
+];
+
+const SKIN_CSS = `
+/* ① 底色与背景：去掉星空 canvas 与三层径向渐变，换成面板实心底 */
+html,body{background:var(--bg)!important;background-image:none!important;color:var(--text,var(--fg))}
+body{font-family:var(--font-ui);font-size:0.8125rem;line-height:1.6}
+#starfield{display:none!important}
+/* ② 常驻动效与模糊全关（一页 20 个 SVG，合成开销红线） */
+*,*::before,*::after{animation:none!important;backdrop-filter:none!important}
+/* ③ 嵌入口径：取消产物 1320px 限宽与 20px 内边距，外边距交给面板 stage 管 */
+html.panel-embed .wrap{max-width:none;padding:0 0 56px}
+html.panel-embed header{margin:0}
+/* ④ 双页头：面板工具条已给产物时间/来源，产物自己的大标题与状态徽标在嵌回时收起；
+      市场背景行面板没有，保留 */
+html.panel-embed h1,html.panel-embed .h1-sep,html.panel-embed .badges{display:none!important}
+.market-line{margin:0 0 8px;font-size:0.75rem;line-height:1.4;color:var(--sub,var(--dim))}
+/* ⑤ KPI 卡：面板卡面 + 12px 圆角 + 20px 数字，去呼吸外发光与浮动 */
+.kpis{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:10px}
+.kpi{background:var(--card);border:1px solid var(--border,var(--line));border-radius:var(--radius-md);padding:10px 12px;box-shadow:none!important}
+.kpi::after,.kpi::before{display:none!important}
+.kpi:hover{transform:none;border-color:var(--blue,var(--accent))}
+.kpi .label{font-size:0.72rem;letter-spacing:0}
+.kpi .value{font-family:var(--font-num);font-size:1.25rem;font-weight:700;line-height:1.2}
+.kpi .hint,.kpi .kpi-tip{font-size:0.68rem}
+.pulse-dot{width:6px;height:6px}
+/* ⑥ 折叠条与板块卡：同一套卡面语言，标题去竖条 */
+.kpi-drawer{background:var(--card);border:1px solid var(--border,var(--line));border-radius:var(--radius-md);margin-bottom:10px}
+.kpi-drawer>button{font-size:0.75rem;padding:8px 12px}
+.kpi-drawer .more-kpis .kpi{background:var(--card2)}
+.panel{background:var(--card);border:1px solid var(--border,var(--line));border-radius:var(--radius-md);padding:12px 14px;box-shadow:none;margin-bottom:10px}
+.panel h2{font-size:0.875rem;font-weight:600;line-height:1.4;color:var(--text,var(--fg));margin:0 0 10px}
+.panel h2::before{display:none}
+.panel h2 span{font-size:0.72rem;font-weight:400}
+.grp-head{margin:12px 0 8px}
+.grp-head b{font-size:0.8rem}
+/* 预期修正的进度条原是彩色渐变（硬编码 rgba），按面板改成实心语义色 */
+.rv-up{background:var(--red,var(--up))}
+.rv-down{background:var(--green,var(--down))}
+.rv-bar-wrap{background:var(--card2)}
+.rv-mid{background:var(--border,var(--line))}
+/* ⑦ 主 Tab 改面板下划线态；图表内 chip 保持 pill */
+.tabs{gap:16px;border-bottom:1px solid var(--line-soft);margin-bottom:10px}
+.tab{height:32px;padding:0 2px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--sub,var(--dim));font-size:0.8rem;font-weight:500}
+.tab:hover{color:var(--text,var(--fg));background:transparent}
+.tab.on{color:var(--text,var(--fg));border-bottom-color:var(--blue,var(--accent));background:transparent;font-weight:600}
+.chip{height:26px;padding:0 10px;border-radius:var(--radius-pill);font-size:0.75rem;background:var(--card2);border:1px solid var(--border,var(--line));color:var(--text,var(--fg))}
+.chip.on{background:var(--accent-bg);border-color:var(--blue,var(--accent));color:var(--blue,var(--accent));font-weight:600}
+.toolbar input,.toolbar select{background:var(--card2);border:1px solid var(--border,var(--line));border-radius:var(--radius-sm);font-size:0.78rem;padding:5px 10px}
+/* ⑧ 提示条与说明块统一到面板小字节奏 */
+.notice-strip{background:color-mix(in srgb,var(--amber,var(--warn)) 10%,var(--card));border:1px solid color-mix(in srgb,var(--amber,var(--warn)) 35%,transparent);border-radius:var(--radius-sm);padding:8px 12px;font-size:0.75rem;line-height:1.5;color:var(--amber,var(--warn));margin-bottom:8px}
+.meta-note{border-radius:var(--radius-sm);padding:8px 12px;font-size:0.75rem;line-height:1.7}
+/* ⑨ 表格密度对齐选股页：0.8rem / 32px 行高 / 表头吸顶 */
+table{font-size:0.8rem}
+th{background:var(--th-bg,var(--card2));color:var(--sub,var(--dim));font-size:0.72rem;padding:6px 8px;border-bottom:1px solid var(--border,var(--line))}
+td{height:32px;padding:4px 8px;border-bottom:1px solid var(--line-soft)}
+tbody tr:hover{background:var(--card2)}
+/* ⑩ 徽标与说明文字 */
+.badge{font-size:0.72rem}
+.tag-ok,.tag-warn{border-radius:var(--radius-sm)}
+.rank{border-radius:var(--radius-sm)}
+.muted{font-size:0.75rem}
+.disclaimer,.foot{font-size:0.72rem;color:var(--sub,var(--dim))}
+`;
+
+// 读面板当前主题的实测 token（不吃主题名，主题增删不用改这里）
+function readPanelTokens() {
+  const cs = getComputedStyle(document.documentElement);
+  const out = [];
+  for (const pair of TOKEN_MAP) {
+    const v = cs.getPropertyValue(pair[1]).trim();
+    if (v) out.push([pair[0], v]);
+  }
+  return out;
+}
+
+// 把皮肤与 token 灌进产物文档：只碰自己这张 iframe（同源）；任何一步失败都静默降级，不阻断页面。
+function applySkin(frameEl) {
+  let doc = null;
+  try { doc = frameEl.contentDocument; } catch (err) { return; }
+  const root = doc && doc.documentElement;
+  if (!root) return;
+  root.classList.add(EMBED_CLASS);
+  for (const [k, v] of readPanelTokens()) root.style.setProperty(k, v);
+  root.style.setProperty('--glow', '0');             // 关掉产物呼吸发光
+  root.style.setProperty('--shadow-card', 'none');   // M3 扁平：卡片不投影
+  if (doc.getElementById(SKIN_ID)) return;
+  const s = doc.createElement('style');
+  s.id = SKIN_ID;
+  s.textContent = SKIN_CSS;
+  (doc.head || root).append(s);
+}
+
 function injectStyle() {
   if (document.getElementById(STYLE_ID_CSS)) return;
   const s = document.createElement('style');
@@ -63,18 +183,17 @@ function fmtAge(seconds) {
   return Math.round(s / 86400) + ' 天前';
 }
 
-// 铺满主区域：`#stage` 是 flex 子项（高度确定），但带 12/16/20 的内边距。
-// 用实测 clientHeight + 负 margin 抵消内边距，比 `height:100%` 稳（不依赖百分比能否解析），
-// 窗口缩放/侧栏折叠时由 ResizeObserver 重算。
+// 高度对齐主区域可用内容盒：`#stage` 带 12/16/20 内边距，`clientHeight` 把内边距也算在内。
+// 2026-12-03 修：旧写法用负 margin 抵内边距 + `height = clientHeight`，两个方向各多算 32px
+// （实测卡片比容器宽 32px，右边「只读托管」提示被切、顶栏贴屏）。现改为不抵边距、高度取内容盒；
+// 嵌入口径（去产物 1320px 限宽与 20px 内边距）交给注入的皮肤层。
 function fitToStage(root, stage) {
   if (!stage) return;
   const cs = getComputedStyle(stage);
   const pt = parseFloat(cs.paddingTop) || 0;
   const pb = parseFloat(cs.paddingBottom) || 0;
-  const pl = parseFloat(cs.paddingLeft) || 0;
-  const pr = parseFloat(cs.paddingRight) || 0;
-  root.style.margin = (-pt) + 'px ' + (-pr) + 'px ' + (-pb) + 'px ' + (-pl) + 'px';
-  root.style.height = Math.max(320, stage.clientHeight) + 'px';
+  root.style.margin = '0';
+  root.style.height = Math.max(320, stage.clientHeight - pt - pb) + 'px';
 }
 
 // 模块内清理句柄：shell 调 `unmount()` 时不传参（见 shell.js unmountActive），
@@ -300,6 +419,7 @@ export default {
         next.setAttribute('referrerpolicy', 'no-referrer');
         next.addEventListener('load', function () {
           hideVeil();
+          applySkin(next);          // 面板皮肤 + token 桥（在产物样式之后注入，优先级按内联/后置拿）
           injectNote(next);
           noteBtn.classList.remove('on');      // 换 iframe = 标注模式回到关（新文档里也不会自动开）
           noteBtn.textContent = '标注';
@@ -453,8 +573,10 @@ export default {
       if (typeof MutationObserver === 'function') {
         themeObs = new MutationObserver(function () {
           if (!frame || !current) return;
-          if (frame.dataset.mode === panelMode()) return;
-          mountFrame(current.url, current.mtime);
+          // 2026-12-03：先原地重灌 token（dark / light / eyecare 三档都能跟上，且不丢滚动位置），
+          // 只有明暗档变了才重挂 iframe（产物内 canvas 类绘制需要重画）。
+          applySkin(frame);
+          if (frame.dataset.mode !== panelMode()) mountFrame(current.url, current.mtime);
         });
         themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
       }

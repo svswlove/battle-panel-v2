@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -288,3 +289,50 @@ def test_refresh_waits_for_new_mtime_instead_of_self_report():
 def test_meta_exposes_refresh_script_key(fake_ws):
     meta = valuation.build_meta()
     assert meta["refresh_script"] == "valuation_refresh"
+
+# ---------------------------------------------------------------- 面板皮肤（2026-12-03）
+# 主人：估值页照抄来的风格与面板主题格格不入。产物 CSS 已全 token 化，所以走「token 桥 + 覆盖层」，
+# 不改产物、不复制色板。下面守三条：皮肤不许自带色值、桥必须读面板实测 token、嵌回时双页头要收。
+
+def test_skin_layer_carries_no_hardcoded_colors():
+    src = _read(FRONTEND)
+    assert "const SKIN_CSS = `" in src
+    skin = src.split("const SKIN_CSS = `", 1)[1].split("`;", 1)[0]
+    # 注释里允许出现色名说明，先剥注释再查
+    style = re.sub(r"/\*.*?\*/", "", skin, flags=re.S)
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", style), "皮肤层出现十六进制色值（第二套色板）"
+    assert not re.search(r"\b(?:rgb|hsl)a?\(", style), "皮肤层出现 rgb/hsl 色值"
+    assert "var(--card" in style and "var(--border" in style, "皮肤层必须走产物 token"
+
+
+def test_token_bridge_reads_panel_theme_not_own_palette():
+    src = _read(FRONTEND)
+    for mapping in ("['--bg', '--bg']", "['--card', '--card']", "['--red', '--up']", "['--green', '--down']"):
+        assert mapping in src, f"token 桥缺映射 {mapping}"
+    assert "getPropertyValue" in src, "token 桥必须读面板 themes.css 的实测值"
+    assert "root.style.setProperty(k, v)" in src, "token 要内联写进 iframe 根节点（优先级最高）"
+    # 红涨绿跌方向锁定：产物 --red 只许接面板 --up，--green 只许接 --down
+    assert "['--green', '--down']" in src and "['--green', '--up']" not in src
+
+
+def test_embed_skin_removes_duplicate_header_starfield_and_width_cap():
+    src = _read(FRONTEND)
+    assert "const EMBED_CLASS = 'panel-embed'" in src
+    assert "html.panel-embed h1" in src, "嵌回时产物自己的大标题要让位给面板工具条"
+    assert ".badges{display:none" in src, "状态徽标重复，嵌回时收起"
+    assert ".market-line{margin:0 0 8px" in src, "市场背景行面板没有，必须保留"
+    assert "#starfield{display:none" in src, "星空 canvas 与面板底色冲突且常驻渲染"
+    assert ".wrap{max-width:none" in src, "1320px 限宽在满铺卡里会留空带"
+
+
+def test_skin_is_applied_on_every_frame_load():
+    src = _read(FRONTEND)
+    assert "function applySkin(frameEl)" in src
+    assert "applySkin(next);" in src, "每次 iframe 载入（含切主题重挂）都要重新灌皮肤"
+
+
+def test_card_height_no_longer_overshoots_stage_padding():
+    """回归：旧写法用负 margin 抵内边距 + height=clientHeight，实测卡片比容器宽 32px。"""
+    src = _read(FRONTEND)
+    assert "stage.clientHeight - pt - pb" in src
+    assert "(-pr) + 'px '" not in src, "禁止再用负 margin 抵右内边距"
