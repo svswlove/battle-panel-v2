@@ -33,12 +33,12 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core.paper import service as paper_service  # noqa: E402
-from app.core.paper import state  # noqa: E402
-from app.core.paper.broker import PaperBroker  # noqa: E402
-from app.core.paper.orders import PaperOrderService  # noqa: E402
-from app.core.paper.signals import library  # noqa: E402
-from app.core.paper.signal_provider import make_signal_provider  # noqa: E402
+from app.plugins.paper import service as paper_service  # noqa: E402
+from app.plugins.paper import state  # noqa: E402
+from app.plugins.paper.broker import PaperBroker  # noqa: E402
+from app.plugins.paper.orders import PaperOrderService  # noqa: E402
+from app.plugins.paper.signals import library  # noqa: E402
+from app.plugins.paper.signal_provider import make_signal_provider  # noqa: E402
 
 CODE = "600519.SH"
 GLB = "sh600519"

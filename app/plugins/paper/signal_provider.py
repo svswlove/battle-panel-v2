@@ -34,7 +34,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.core.paper.signals import library
+from app.plugins.paper.signals import library
 
 __all__ = ["SIGNAL_CLASSES", "CACHE_TTL", "MIN_BARS", "BARS_COUNT", "make_signal_provider"]
 
@@ -114,12 +114,11 @@ def make_signal_provider(quotes_module: Any = None) -> Callable[[str, str], bool
     cache: Dict[Tuple[str, str], Tuple[float, bool]] = {}
 
     def _quotes() -> Any:
-        """取行情模块：注入优先，否则懒 import（import 期绝不连行情）。"""
-        if quotes_module is not None:
-            return quotes_module
-        from app.core import quotes as _q  # noqa: PLC0415 - 懒 import：避免 import 期连行情与循环依赖
-
-        return _q
+        """取行情门面（由插件 register / build_service 绑定注入）。"""
+        q = quotes_module() if callable(quotes_module) else quotes_module
+        if q is None:
+            raise RuntimeError("signal_provider 尚未绑定行情门面")
+        return q
 
     def provider(ts_code: str, signal: str) -> bool:
         """判定 `ts_code` 的 `signal`（BREAKOUT/PULLBACK/...）此刻是否触发。永不抛。"""

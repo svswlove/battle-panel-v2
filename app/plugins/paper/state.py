@@ -1,33 +1,18 @@
 # -*- coding: utf-8 -*-
-"""app/core/paper/state.py · 纸面账本的状态层（路径 / 锁 / 原子写 / 备份 / 审计）
+"""app/plugins/paper/state.py · 纸面账本的状态层（路径 / 锁 / 原子写 / 备份 / 审计）
 
-【职责】纸面交易**唯一允许写文件的地方**。broker.py / orders.py / service.py 一律
-调用本模块的 API，自己不得出现 `open(..., "w")` / `os.replace` / `os.remove` /
-`Path.write_text` —— 这是任务书 4.1.2 硬约束第 3 条，验收会静态扫。
+【职责】纸面交易状态通道：broker.py / orders.py / service.py 一律通过本模块读写账本，
+底层互斥锁、备份与原子替换原语经 `app.core.contract` 统一转口提供。
 
-【为什么单独一层】
-旧链（engine/core/paper_broker.py + manual_orders.py）把「读写 JSON + tmp 替换 +
-文件锁 + 备份」散在十几个方法里，多进程并发下单出过两类事故：
-  ① `os.replace` 在 Windows 上撞读方短窗口 PermissionError → 直接抛，单子丢失；
-  ② 账本没有备份，写坏一次就无从回退。
-本层把这两件事收成两句话：所有写都走 `atomic_write_json()`，所有读都走 `read_json()`。
-
-【路径隔离（硬约束第 4 条）】
-账本目录默认 `<panel-v2>/data/panel_v2/paper/`（见 paths.PAPER_STATE_DIR），
-**绝不碰** `engine/state/*`（旧 8800 的 cond-push 线程还在写）与 `data/panel/*`
-（生产 panel JSON 只读白名单）。`PANEL_V2_PAPER_DIR` 环境变量可覆盖，
+【路径隔离】
+账本目录默认 `<WS>/data/panel_v2/paper/`（见 paths.PAPER_STATE_DIR），
+**绝不碰** `engine/state/*` 与 `data/panel/*`。`PANEL_V2_PAPER_DIR` 环境变量可覆盖，
 且**每次 get_paths() 都重读**——测试在 import 之后再设 env 也生效，绝不写真实账本目录。
-
-【备份节流】
-`atomic_write_json()` 写前调 `backup_file()`，但**同一进程同一路径 60 秒内只备份一次**
-（旧实现若每笔成交都备份，一开盘几百单就把磁盘打爆）。真实回退需求由
-`backups/startup_*` 与 `reset_to_initial()` 的归档目录兜底。
 """
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import threading
 import time
 from contextlib import contextmanager
@@ -36,7 +21,14 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
 from app.core import paths as _paths
-from app.core.paper.filelock import FileLockTimeout, exclusive_lock  # noqa: F401 - 对外复用
+from app.core.contract import (
+    FileLockTimeout,
+    append_jsonl_line,
+    atomic_write_json_file,
+    backup_file_to_dir,
+    copy_file_to_dir,
+    exclusive_lock,
+)
 
 __all__ = [
     "FileLockTimeout",
@@ -147,10 +139,8 @@ def audit(event: str, detail: str = "", root: Optional[Any] = None) -> None:
         folder = Path(root) if root is not None else get_paths().root
         line = json.dumps({"ts": now_str(), "event": str(event or ""),
                            "detail": str(detail or "")}, ensure_ascii=False)
-        folder.mkdir(parents=True, exist_ok=True)
         with _AUDIT_LOCK:
-            with open(folder / AUDIT_NAME, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            append_jsonl_line(folder / AUDIT_NAME, line)
     except Exception:  # noqa: BLE001 - 审计失败一律吞掉（旁路不得影响账本写入）
         pass
 
@@ -160,28 +150,8 @@ _BACKUP_TS: Dict[str, float] = {}
 _BACKUP_LOCK = threading.Lock()
 
 
-def _prune_backups(folder: Path, prefix: str) -> None:
-    """保留最近 BACKUP_KEEP 份同前缀备份（从旧到新删）。失败静默。"""
-    try:
-        cand = sorted(folder.glob(prefix + "*"), key=lambda p: p.name)
-        if len(cand) > BACKUP_KEEP:
-            for old in cand[:-BACKUP_KEEP]:
-                try:
-                    os.remove(old)
-                except OSError:
-                    pass
-    except OSError:
-        pass
-
-
 def backup_file(path: Any, tag: str = "write", *, throttle: bool = True) -> Optional[Path]:
-    """把 path 复制一份到同目录 backups/，返回备份路径；源不存在 → None。
-
-    - 备份名：<原名>.<tag>.<YYYYMMDD-HHMMSS.微秒><后缀>，同秒多次写也不撞名。
-    - throttle=True（默认）：同一进程同一路径 60 秒内只备份一次；
-      reset_to_initial() 等关键动作传 throttle=False 强制备份。
-    - 失败静默返回 None：备份是保险，不是主链（旧口径：记账绝不因备份失败中断）。
-    """
+    """把 path 复制一份到同目录 backups/，返回备份路径；源不存在 → None。"""
     src = Path(path)
     try:
         if not src.is_file():
@@ -196,68 +166,20 @@ def backup_file(path: Any, tag: str = "write", *, throttle: bool = True) -> Opti
             if last is not None and (now - last) < BACKUP_THROTTLE_S:
                 return None
         _BACKUP_TS[key] = now
-    try:
-        folder = src.parent / BACKUPS_NAME
-        folder.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-        stamp += ".%06d" % (int(now * 1e6) % 1000000)
-        dst = folder / ("%s.%s.%s%s" % (src.stem, tag, stamp, src.suffix))
-        shutil.copy2(src, dst)
-        _prune_backups(folder, "%s.%s." % (src.stem, tag))
-        return dst
-    except OSError:
-        return None
+    folder = src.parent / BACKUPS_NAME
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    stamp += ".%06d" % (int(now * 1e6) % 1000000)
+    return backup_file_to_dir(src, folder, tag, stamp, keep=BACKUP_KEEP)
 
 
 # ------------------------------------------------------------------ 原子写
-def _replace_retry(src: Path, dst: Path, retries: int = 6, poll_s: float = 0.05) -> None:
-    """Windows 原子替换 + 短重试（旧 P2-3 口径，嗅嗅审查 2026-09-01 同款）。
-
-    os.replace 在 Windows 上与目标文件被其他进程短暂打开（读）时可能 PermissionError；
-    账本写路径即便在统一锁内仍偶发——重试数次兜底，仍失败才抛（**绝不静默吞错账**）。
-    """
-    last = None
-    for _ in range(max(1, retries)):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as e:  # noqa: BLE001 - PermissionError / 共享冲突短窗口
-            last = e
-            time.sleep(poll_s)
-    if last is not None:
-        raise last
-
-
 def atomic_write_json(path: Any, doc: Any, *, audit_event: str = "",
                       detail: str = "") -> None:
-    """原子写 JSON：tmp(pid+thread) → fsync → os.replace 重试 6 次；失败抛异常。
-
-    流程：
-      1. backup_file() 写前快照（60s 节流；源不存在则不备份，首写无历史可保）；
-      2. tmp 文件名带 pid + thread id，多进程/多线程并发写不会互相踩 tmp；
-      3. flush + os.fsync 落盘后再 replace，断电不会留下半个 JSON；
-      4. os.replace 6 次 × 50ms 重试（Windows 读方短窗口），仍失败 → 抛；
-      5. 写一条审计（event 缺省 "write"，detail 缺省 = 目标文件名 + 字节数）。
-
-    **失败必须抛**：账本不能静默丢（调用方按业务异常往上抛，不"假装成功"）。
-    """
+    """原子写 JSON：经 core 原子写原语落盘并记一条账本审计。"""
     p = Path(path)
     backup_file(p)
-    p.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(doc, ensure_ascii=False, indent=2)
-    tmp = p.parent / ("%s.%d.%d.tmp" % (p.name, os.getpid(), threading.get_ident()))
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        _replace_retry(tmp, p)
-    finally:
-        if tmp.exists():
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    atomic_write_json_file(p, payload)
     audit(audit_event or "write",
           detail or ("%s %dB" % (p.name, len(payload.encode("utf-8")))),
           root=p.parent)
@@ -302,18 +224,10 @@ def reset_to_initial(root: Optional[Any] = None,
     ts += ".%06d" % (int(time.time() * 1e6) % 1000000)
     dest = pp.backups / ("reset_%s" % ts)
     archived = []
-    try:
-        dest.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        dest = pp.backups
     for src in (pp.account, pp.trades, pp.conditions, pp.freeze,
                 pp.manual_lock, pp.kill_switch):
-        try:
-            if src.is_file():
-                shutil.copy2(src, dest / src.name)
-                archived.append(src.name)
-        except OSError:
-            continue
+        if copy_file_to_dir(src, dest):
+            archived.append(src.name)
 
     day = now_str()[:10]
     cash = float(initial_cash)

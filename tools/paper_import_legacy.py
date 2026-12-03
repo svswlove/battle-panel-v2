@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core.paper import state  # noqa: E402
+from app.plugins.paper import state  # noqa: E402
 
 WS = ROOT.parents[1] if len(ROOT.parents) >= 2 else ROOT.parent
 DEFAULT_SOURCE = WS / "engine" / "state"

@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 PLUGIN = Path(__file__).resolve().parents[1]
 MODEL = PLUGIN / "frontend" / "order_model.js"
 PANEL = PLUGIN / "frontend" / "order_panel.js"
-ORDERS_PY = ROOT / "app" / "core" / "paper" / "orders.py"
+ORDERS_PY = ROOT / "app" / "plugins" / "paper" / "orders.py"
 
 MA = "ma_pullback_buy"
 KK = "key_k_break"
@@ -35,7 +35,7 @@ def _branch(src: str, marker: str, end: str) -> str:
 
 def test_two_keys_exist_on_both_sides():
     """前端 COND_TYPES 与 core COND_TYPES 用同一组 key，且都是买入方向。"""
-    from app.core.paper.orders import COND_TYPES as BE
+    from app.plugins.paper.orders import COND_TYPES as BE
     model = _src(MODEL)
     for k, mode in ((MA, "ma_pullback"), (KK, "key_k")):
         assert "key: '%s'" % k in model, k

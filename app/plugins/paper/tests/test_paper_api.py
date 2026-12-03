@@ -41,8 +41,8 @@ from app.core.contract import (  # noqa: E402
     validate_manifest,
 )
 from app.core.main import create_app  # noqa: E402
-from app.core.paper import service as paper_service  # noqa: E402
-from app.core.paper.orders import PaperOrderService  # noqa: E402
+from app.plugins.paper import service as paper_service  # noqa: E402
+from app.plugins.paper.orders import PaperOrderService  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 BACKEND_PY = PLUGIN_DIR / "backend.py"
@@ -391,7 +391,7 @@ def test_place_rejects_bad_code(client_svc) -> None:
 
 
 def test_no_forbidden_quote_usage() -> None:
-    """插件源码禁止出现 xtquant / xtdata / TdxClient / from eltdx（契约 §4.1 静态扫描）。"""
+    """插件源码禁止出现受限交易/行情库与柜台入口（契约 §4.1 静态扫描）。"""
     for path in (BACKEND_PY, VIEWS_PY):
         src = path.read_text(encoding="utf-8")
         assert find_forbidden_quote_usage(src) == [], path.name

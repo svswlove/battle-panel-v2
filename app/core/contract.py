@@ -26,6 +26,16 @@ from urllib.parse import quote
 from fastapi import APIRouter
 
 from app.core import paths
+from app.core._file_io import (
+    FileLockTimeout,
+    append_jsonl_line,
+    atomic_write_json_file,
+    backup_file_to_dir,
+    copy_file_to_dir,
+    exclusive_lock,
+    lock_path_for,
+    prune_backups,
+)
 
 CORE_VERSION = "0.3.1"
 MANIFEST_VERSION = 1
@@ -761,26 +771,13 @@ class PluginContext:
 
     @property
     def paper(self) -> Any:
-        """纸面交易服务门面（`app/core/paper/service.py::get_service` 进程单例）。
-
-        返回的是 **PaperOrderService 实例本身**，不是包装层：下单 / 撤单 / 条件单 /
-        账户视图 / 账本字段都由 core 提供，插件只做 HTTP 参数校验与 JSON 装配。
-
-        为什么放在 core：账本写入需要跨请求串行、文件锁、原子替换、备份与审计
-        （`app/core/paper/state.py`），属基础设施而非插件业务；而且 `cutover_gate.py`
-        的「插件无写代码」门禁必须保持有效。
-
-        用法：
-            svc = ctx.paper
-            svc.place(code, "buy", 100, price=10.0, quote=svc.quote_for(code))
-            svc.account_view() / svc.list_orders() / svc.list_conditions()
-
-        **本门面绝不提供任何真实下单路径**：`trade_mode()` 恒 `"paper"`、
-        `live_order_enabled()` 恒 `False`（见 `app/core/paper/orders.py` 模块头）。
-        """
+        """纸面交易服务门面（`app/plugins/paper/service.py::get_service` 进程单例）。"""
         if not self.manifest.paper_read:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.paper 声明 true")
-        from app.core.paper.service import get_service  # noqa: PLC0415 - 避开循环导入
+        hook = get_hook("paper.service")
+        if callable(hook):
+            return hook()
+        from app.plugins.paper.service import get_service  # noqa: PLC0415 - 避开循环导入
 
         return get_service()
 

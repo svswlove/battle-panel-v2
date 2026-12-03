@@ -1,16 +1,5 @@
 {
   "version": 1,
   "description": "批 1 架构守门存量违规棘轮清单（三元组: [相对路径, 规则ID, 符号]，不含行号；只许删、禁增新项）",
-  "entries": [
-    [
-      "app/plugins/paper/backend.py",
-      "R1_CORE_IMPORT",
-      "app.core.paper.orders"
-    ],
-    [
-      "app/plugins/paper/backend.py",
-      "R1_CORE_IMPORT",
-      "app.core.paper.service"
-    ]
-  ]
+  "entries": []
 }

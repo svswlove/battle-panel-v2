@@ -35,14 +35,25 @@ import time
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.core import paths as _core_paths
-from app.core.paper import state
-from app.core.paper.broker import PaperBroker
-from app.core.paper.orders import PaperOrderService
+from app.plugins.paper import state
+from app.plugins.paper.broker import PaperBroker
+from app.plugins.paper.orders import PaperOrderService
 
-__all__ = ["build_service", "get_service", "reset_service", "service_status", "wanted_codes"]
+__all__ = ["bind_runtime", "build_service", "get_service", "reset_service", "service_status", "wanted_codes"]
 
 _singleton: Optional[PaperOrderService] = None
 _lock = threading.Lock()
+_BOUND_QUOTES: Any = None
+_BOUND_FEED: Any = None
+
+
+def bind_runtime(*, quotes: Any = None, feed: Any = None) -> None:
+    """注入行情/推送门面（由插件 register(ctx) 或 cond_watch_v2 在运行期绑定）。"""
+    global _BOUND_QUOTES, _BOUND_FEED
+    if quotes is not None:
+        _BOUND_QUOTES = quotes
+    if feed is not None:
+        _BOUND_FEED = feed
 
 
 def build_service(state_dir: Optional[Any] = None,
@@ -60,7 +71,7 @@ def build_service(state_dir: Optional[Any] = None,
     """
     # 4.4 信号提供器（函数内 import：本模块被 app.core.paper/__init__ 早期导入，
     # 放函数里可避免任何潜在的 import 顺序问题；signal_provider 自身 import 期零副作用）
-    from app.core.paper.signal_provider import make_signal_provider  # noqa: PLC0415
+    from app.plugins.paper.signal_provider import make_signal_provider  # noqa: PLC0415
 
     paths = state.get_paths(state_dir)
     broker = PaperBroker(state_dir=paths.root,
@@ -69,11 +80,7 @@ def build_service(state_dir: Optional[Any] = None,
                          name_resolver=name_resolver,
                          alert_sink=alert_sink)
     svc = PaperOrderService(broker=broker, state_dir=paths.root, session_ok=session_ok)
-    # 4.4：signal_buy 条件单接信号库（BREAKOUT/PULLBACK/VWAP_RECLAIM/HOOK_TURN/WEAK_TO_STRONG）。
-    # 装配在这里而非 orders.py（本包不改 orders.py）：orders 的 mode="signal" 分支按
-    # `self.signal_provider(code, signal)` 调用，provider 为 None 时该类条件单永不触发。
-    # provider 本身**不连行情**：真取分钟K发生在被调用时（内部懒 import app.core.quotes）。
-    svc.signal_provider = make_signal_provider()
+    svc.signal_provider = make_signal_provider(quotes_module=lambda: _BOUND_QUOTES)
     return svc
 
 
@@ -142,23 +149,24 @@ def _quote_for(self: PaperOrderService, ts_code: str) -> Dict[str, Any]:
     code = str(ts_code or "").strip()
     if not code:
         return {}
-    # 一级：feed（懒 import，避免 core 内部循环依赖与「没装 QMT 行情库就连带 paper 不可用」）
+    # 一级：经运行时绑定的 feed 门面
     try:
-        from app.core.feed import get_feed  # noqa: PLC0415 - 懒 import
-
-        q = get_feed().order_quote(code)
-        if isinstance(q, dict) and q:
-            return q
+        feed = _BOUND_FEED
+        if feed is not None:
+            q = feed.order_quote(code)
+            if isinstance(q, dict) and q:
+                return q
     except Exception:  # noqa: BLE001 - feed 不可用不影响下单行情降级
         pass
-    # 二级：eltdx 直取（与 feed 打底同源）
+    # 二级：经运行时绑定的 quotes 门面
     try:
-        from app.core import quotes as _quotes  # noqa: PLC0415 - 懒 import
-
-        q = _quotes.order_quote(code)
-        return q if isinstance(q, dict) else {}
+        quotes = _BOUND_QUOTES
+        if quotes is not None:
+            q = quotes.order_quote(code)
+            return q if isinstance(q, dict) else {}
     except Exception:  # noqa: BLE001 - 行情源故障 → 空字典（下单一侧按 no_quote 处理）
-        return {}
+        pass
+    return {}
 
 
 def _quote_map(self: PaperOrderService, codes: Iterable[str]) -> Dict[str, Dict[str, Any]]:

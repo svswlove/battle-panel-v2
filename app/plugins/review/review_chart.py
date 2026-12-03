@@ -91,12 +91,12 @@ TRACK_DB = os.path.join(DATA_DIR, "track_pool.db")
 # ---------------- 2026-11-08 图表视图修整：持仓两本账 + 温度退役 ----------------
 # 主人 2026-11-08 定：
 #   · 实盘唯一账本 = data/panel/real_account.json（is_ledger=true，positions/closed）
-#   · 纸面唯一账本 = engine/state/paper_account.json（cash/positions/realized_pnl）
+#   · 纸面唯一账本 = <WS>/data/panel_v2/paper/paper_account.json（重开一本，不再读 engine/state）
 #   · data/panel/real_positions.json 是 QMT 柜台缓存（is_ledger=false），**只作 degraded 连接提示，
 #     不进任何读数**；其中 888880.SH 新标准券是质押券，任何情况下不计入市值/总资产。
 #   · 两本账互不校验、互不比较（差额正常，不是超配）。
 REAL_ACCOUNT_FILE = os.path.join(PANEL_DIR, "real_account.json")
-PAPER_ACCOUNT_FILE = os.path.join(WORKSPACE, "engine", "state", "paper_account.json")
+PAPER_ACCOUNT_FILE = str(core_paths.PAPER_STATE_DIR / "paper_account.json")
 QMT_CACHE_FILE = os.path.join(PANEL_DIR, "real_positions.json")
 # J0 市场温度自 2026-11-06 整项退役（源 temperature_latest.json 已删除、方法论废弃）。
 # 退役后本模块不再做「源日 ≠ 复盘日」检查，也不显示温度读数；freshness 里只标「不适用」。
@@ -1068,7 +1068,7 @@ def _paper_book(doc):
     stats = doc.get("stats") or {}
     return {
         "book": "纸面",
-        "ledger": "engine/state/paper_account.json",
+        "ledger": "data/panel_v2/paper/paper_account.json",
         "positions_n": n_pos,
         "empty": n_pos == 0,
         "cash": cash,
@@ -1082,7 +1082,7 @@ def _paper_book(doc):
         "win_rate": stats.get("win_rate"),
         "closed_trades": stats.get("closed_trades"),
         "wins": stats.get("wins"),
-        "source": "engine/state/paper_account.json（纸面账本；与实盘互不校验、互不比较）",
+        "source": "data/panel_v2/paper/paper_account.json（纸面账本；与实盘互不校验、互不比较）",
     }
 
 
@@ -1707,7 +1707,7 @@ def assemble(md_text: str, date: str, md_rel: str) -> dict:
         "closed": (real_book or {}).get("closed") or [],
         "trade_today": M.get("trade_today"),
         "risk": M.get("risk") or "",
-        "source": "实盘 data/panel/real_account.json ｜ 纸面 engine/state/paper_account.json ｜ "
+        "source": "实盘 data/panel/real_account.json ｜ 纸面 data/panel_v2/paper/paper_account.json ｜ "
                   "QMT 缓存 data/panel/real_positions.json 仅作连接提示"
                   f" ｜ {md_rel} 四节（判断/风险原文）",
         "miss": None,
@@ -1722,7 +1722,7 @@ def assemble(md_text: str, date: str, md_rel: str) -> dict:
                          f"持仓 {paper_book.get('positions_n')} 只，现金 {_th(paper_book.get('cash'), 2)}）✅")
     else:
         positions["miss"] = ((positions["miss"] + "；") if positions["miss"] else "") + \
-            "纸面账本：engine/state/paper_account.json 缺失或不是对象"
+            "纸面账本：data/panel_v2/paper/paper_account.json 缺失或不是对象"
     if positions["miss"]:
         miss.append(positions["miss"])
     if degraded:
