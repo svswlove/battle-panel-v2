@@ -34,11 +34,11 @@ from app.core.contract import (  # noqa: E402
     validate_manifest,
 )
 from app.core import paths as core_paths  # noqa: E402
-from app.plugins.compat_watchlist import backend  # noqa: E402
+from app.plugins.watchlist import root_routes as backend  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MANIFEST = PLUGIN_DIR / "plugin.json"
-BACKEND_PY = PLUGIN_DIR / "backend.py"
+BACKEND_PY = PLUGIN_DIR / "root_routes.py"
 
 # 旧 8800 `/api/watchlist.json` 顶层键（`_watchlist_payload` 逐字）
 OLD_WL_TOP = {"meta", "updated_at", "quote_asof", "mode", "groups", "stats", "items"}
@@ -342,12 +342,13 @@ def _clear_cache():
 def test_manifest_mounts_at_root_and_declares_write() -> None:
     raw = json.loads(MANIFEST.read_text(encoding="utf-8"))
     m = validate_manifest(raw, PLUGIN_DIR)
-    assert m.id == "compat_watchlist"
-    assert m.backend.mount == "root", "旧前端请求 /api/watchlist*，必须挂到 /api"
+    assert m.id == "watchlist"
+    assert m.backend.mount == "plugin"
+    assert m.backend.root_entry == "register_root", "旧前端请求 /api/watchlist*，必须经 root_entry 挂到 /api"
     assert m.data_write == ("watchlist",), "写白名单必须正好是 watchlist"
     assert "watchlist" in core_paths.WRITABLE_PANEL
     assert sorted(m.data_read) == ["amv_board.db", "buy_signal.db", "ths_board.db"]
-    assert sorted(m.panel_read) == ["watchlist", "watchlist_quotes"]
+    assert sorted(m.panel_read) == ["focus_levels", "watchlist", "watchlist_quotes"]
     assert m.json_read == ("stock_names", "watchlist_enrich_cache")
     assert m.lib_read == ("amv_regime",)
     assert m.quotes_read is True
@@ -356,8 +357,8 @@ def test_manifest_mounts_at_root_and_declares_write() -> None:
 def test_manifest_json_data_block_shape() -> None:
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     blk = data["data"]
-    # 读白名单：watchlist（条目）+ watchlist_quotes（行情拼接）；写白名单只有 watchlist。
-    assert sorted(blk["panel"]) == ["watchlist", "watchlist_quotes"]
+    # 读白名单：watchlist（条目）+ watchlist_quotes（行情拼接）+ focus_levels；写白名单只有 watchlist。
+    assert sorted(blk["panel"]) == ["focus_levels", "watchlist", "watchlist_quotes"]
     assert blk["write"] == ["watchlist"]
     assert blk["read"] == ["amv_board.db", "ths_board.db", "buy_signal.db"]
     assert sorted(blk["json"]) == ["stock_names", "watchlist_enrich_cache"]
@@ -801,7 +802,7 @@ def test_reads_and_writes_only_through_ctx() -> None:
 
 def test_no_plugin_cross_import() -> None:
     src = BACKEND_PY.read_text(encoding="utf-8")
-    for other in ("app.plugins.watchlist", "app.plugins.compat", "app.plugins.sector",
+    for other in ("app.plugins.compat_watchlist", "app.plugins.compat", "app.plugins.sector",
                   "app.plugins.kline", "app.plugins.amv", "app.plugins.battle_plan"):
         assert other not in src, "禁止插件互相 import：%s" % other
 

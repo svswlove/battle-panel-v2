@@ -9,6 +9,7 @@
   "backend": {
     "module": "backend",
     "entry": "register",
+    "root_entry": "register_root",
     "timeout_ms": 3000,
     "permissions": [
       "read:panel"
@@ -26,13 +27,30 @@
     ]
   },
   "data": {
-    "read": [],
+    "read": [
+      "amv_board.db",
+      "ths_board.db",
+      "buy_signal.db"
+    ],
     "panel": [
       "watchlist",
       "watchlist_quotes",
       "focus_levels"
     ],
-    "write": []
+    "json": [
+      "stock_names",
+      "watchlist_enrich_cache"
+    ],
+    "lib": [
+      "amv_regime"
+    ],
+    "quotes": true,
+    "write": [
+      "watchlist"
+    ],
+    "misc": [
+      "watchlist_enrich_cache"
+    ]
   },
   "config": {},
   "depends": []

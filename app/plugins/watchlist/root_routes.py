@@ -1845,8 +1845,8 @@ def build_group_reorder(ctx: Any, body: Any) -> Dict[str, Any]:
 # ---------------------------------------------------------------- 路由（root 挂载）
 
 
-def register(ctx: Any) -> APIRouter:
-    """注册 12 条根路径路由（manifest 里 `backend.mount = "root"` → 最终 `/api/<path>`）。"""
+def register_root(ctx: Any) -> APIRouter:
+    """注册 12 条根路径路由（manifest 里 `backend.root_entry = "register_root"` → 最终 `/api/<path>`）。"""
     router = APIRouter()
 
     # ---- 读 ----
@@ -1908,3 +1908,6 @@ def register(ctx: Any) -> APIRouter:
         return build_group_reorder(ctx, body)
 
     return router
+
+
+register = register_root
