@@ -9,6 +9,7 @@
   "backend": {
     "module": "backend",
     "entry": "register",
+    "root_entry": "register_root",
     "timeout_ms": 8000,
     "permissions": []
   },
@@ -23,7 +24,7 @@
     "panel": ["panic_breadth", "index_flow_series_880008"],
     "json": [],
     "lib": [],
-    "quotes": false,
+    "quotes": true,
     "write": []
   },
   "config": {},

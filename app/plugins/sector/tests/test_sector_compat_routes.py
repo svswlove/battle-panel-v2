@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""compat_sector 插件契约测试。
-
-覆盖 docs/CONTRACT.md §9 验收 1~4 + 本项目对兼容插件的额外约束：
-  1. manifest 必填字段齐全、id 与目录名一致、`backend.mount == "root"`（旧前端要根路径）；
-  2. `register(ctx)` 返回 APIRouter，9 条路径都不带 `/api` 前缀，且不带 `/api/p/<id>`；
-  3. 插件代码无直连数据库、无自连行情源、无 HTTP、无子进程、`data.write` 为空；
-  4. 挂到真实 core 后落在 `/api/<名>`（不是 `/api/p/compat_sector/<名>`）。
-
-数据库全部用 tmp_path 下的临时 sqlite，不碰生产库、不写 data/panel。
-"""
+"""sector 根路径兼容路由测试（批 4 由 compat_sector 迁入）。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -24,17 +15,14 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-BACKEND_PY = PLUGIN_DIR / "backend.py"
+BACKEND_PY = PLUGIN_DIR / "root_routes.py"
 MANIFEST = PLUGIN_DIR / "plugin.json"
-PLUGIN_ID = "compat_sector"
+PLUGIN_ID = "sector"
 
-# pytest 无 __init__.py 时只把 tests/ 目录塞进 sys.path，这里补项目根
-# （与 app/tests/test_contract.py、sector 的测试同写法）
 PROJECT_ROOT = PLUGIN_DIR.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# 旧前端请求的 9 条根路径（去掉 /api 前缀后的 router 内路径）
 EXPECTED_PATHS = {
     "/sector_card.json",
     "/sector_intraday.json",
@@ -43,21 +31,17 @@ EXPECTED_PATHS = {
     "/sector_track_backfill_status",
     "/sector/health",
     "/etf_sector_map.json",
-    "/breadth_880.json",
-    "/temperature_latest.json",
 }
 
 
-# ---------------------------------------------------------------- 模块加载
-
 @pytest.fixture(scope="session")
 def backend():
-    spec = importlib.util.spec_from_file_location("compat_sector_backend_under_test", BACKEND_PY)
+    spec = importlib.util.spec_from_file_location("sector_root_routes_under_test", BACKEND_PY)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    mod.register = mod.register_root
     return mod
-
 
 class FakeCtx:
     """伪造 PluginContext：db_read 返回只读连接；lib 加载真实口径库；panel_json / json_read 走注入字典。
@@ -246,54 +230,19 @@ def track_client(backend, track_ctx: FakeCtx) -> TestClient:
     return TestClient(app)
 
 
-# ---------------------------------------------------------------- 1. manifest
-
-def test_manifest_id_matches_directory() -> None:
+def test_manifest_root_entry_and_compat_permissions() -> None:
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert data["id"] == PLUGIN_ID == PLUGIN_DIR.name
-    assert data["manifest_version"] == 1
-    for key in ("name", "version", "min_core_version", "enabled", "kind"):
-        assert key in data, "manifest 缺字段: %s" % key
-    assert data["backend"]["module"] == "backend"
-    assert data["backend"]["entry"] == "register"
-
-
-def test_manifest_mounts_at_root() -> None:
-    """旧前端请求 `/api/<名>`：没有 mount=root 就永远找不到（任务书第 2 条硬要求）。"""
-    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert data["backend"]["mount"] == "root"
-
-
-def test_manifest_data_write_empty_and_no_undeclared_panel() -> None:
-    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert data["data"]["write"] == [], "v1 插件 data.write 必须为空"
-    assert data["data"]["read"] == ["amv_board.db"]
-    # 2026-10-23：`amv_live_sector_track` / `etf_sector_map` 已由 01 补进
-    # `paths.READABLE_PANEL` 白名单（两者都是已有生产文件），所以这里可以声明。
+    assert data["backend"].get("mount", "plugin") == "plugin"
+    assert data["backend"]["root_entry"] == "register_root"
+    assert "amv_board.db" in data["data"]["read"]
     assert sorted(data["data"]["panel"]) == ["amv_live_sector_track", "etf_sector_map"]
-    # 声明的每个名字都必须真在全局白名单里（防“自己声明自己”绕过）
     from app.core import paths as core_paths
     for name in data["data"]["panel"]:
         assert name in core_paths.READABLE_PANEL, name
+    assert "amv_regime" in data["data"]["lib"] and "indicators" in data["data"]["lib"]
+    assert data["data"]["quotes"] is True
 
-
-def test_manifest_declares_temperature_json() -> None:
-    """批 2a：temperature_latest 已从白名单与 manifest 摘除（接口固定返同构骨架）。"""
-    from app.core import paths as core_paths
-
-    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert data["data"]["json"] == []
-    assert "temperature_latest" not in core_paths.READABLE_JSON
-    assert data["version"] == "0.2.1", "2026-10-27 idx_chg 读路径补值 → 0.2.0 → 0.2.1"
-
-
-def test_manifest_declares_libs_and_quotes() -> None:
-    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert sorted(data["data"]["lib"]) == ["amv_regime", "indicators"]
-    assert data["data"]["quotes"] is True, "breadth_880 需要行情源门面"
-
-
-# ---------------------------------------------------------------- 3. 静态扫描
 
 def test_no_direct_db_connect() -> None:
     src = BACKEND_PY.read_text(encoding="utf-8")
@@ -302,17 +251,14 @@ def test_no_direct_db_connect() -> None:
 
 
 def test_no_self_quote_connection() -> None:
-    """CONTRACT §4.1：行情源只能走 ctx.quotes，不得自己连 eltdx。"""
     src = BACKEND_PY.read_text(encoding="utf-8")
     for token in ("from eltdx", "import eltdx", "TdxClient", "xtquant", "xtdata"):
         assert token not in src, "出现自连行情源写法: %s" % token
 
 
 def test_no_http_and_no_subprocess() -> None:
-    """取数一律走 ctx；插件不许发 HTTP、起子进程、写文件。"""
     src = BACKEND_PY.read_text(encoding="utf-8")
-    for token in ("urllib", "requests.", "httpx", "socket.", "subprocess",
-                  "open(", "json.dump", "shutil"):
+    for token in ("urllib", "requests.", "httpx", "socket.", "subprocess", "open(", "json.dump", "shutil"):
         assert token not in src, "出现禁止的 IO 写法: %s" % token
 
 
@@ -322,63 +268,21 @@ def test_reads_only_through_ctx() -> None:
         assert token in src, "应只经 %s 取数" % token
 
 
-# ---------------------------------------------------------------- 2. 路由
-
 def test_register_returns_apirouter(backend, ctx: FakeCtx) -> None:
-    assert isinstance(backend.register(ctx), APIRouter)
+    assert isinstance(backend.register_root(ctx), APIRouter)
 
 
 def test_routes_are_root_relative(backend, ctx: FakeCtx) -> None:
-    """路径里不能再写 /api（core 会拼）；也不能带 /api/p/<id>（那时旧前端找不到）。"""
-    paths = {r.path for r in backend.register(ctx).routes}
+    paths = {r.path for r in backend.register_root(ctx).routes}
     assert paths == EXPECTED_PATHS
     for p in paths:
         assert not p.startswith("/api"), "router 路径不得自带 /api 前缀: %s" % p
 
 
 def test_all_endpoints_200(client: TestClient) -> None:
-    """9 条全部 200 —— 包括 temperature（缺数据时给同构骨架，不再 404）。"""
     for path in sorted(EXPECTED_PATHS):
         resp = client.get("/api" + path)
         assert resp.status_code == 200, (path, resp.status_code, resp.text)
-
-
-def test_temperature_fallback_is_old_shape(client: TestClient) -> None:
-    """拿不到数据 → 旧端同构骨架（非 404、非空对象）。
-
-    01 验收：原实现回 404 判未实现。改为骨架后，前端能正常渲染、结构比对能过。
-    """
-    body = client.get("/api/temperature_latest.json").json()
-    assert isinstance(body, dict) and body, "必须是同构骨架而非 404 / 空对象"
-    # 旧端 42 行样本的全部顶层键
-    for key in ("date", "computed_at", "regime", "valuation_source", "dims_valid",
-                "temperature_raw_sum", "dimensions", "temperature", "band",
-                "cap_raw", "cap_effective", "cap_label", "note",
-                "regime_note", "single_stock_cap"):
-        assert key in body, "缺顶层键: %s" % key
-    assert set(body["dimensions"]) == {"valuation", "volume", "trend", "sentiment"}
-    assert set(body["dimensions"]["valuation"]) == {"pe", "percentile", "score"}
-    assert set(body["dimensions"]["volume"]) == {"amount_now_yi", "amount_20d_yi",
-                                                 "ratio", "score"}
-    assert set(body["dimensions"]["trend"]) == {"close", "ma20", "ma20_prev",
-                                                "dist_pct", "score"}
-    assert set(body["dimensions"]["sentiment"]) == {"up", "down", "ratio", "score"}
-    # 值一律 None：不编造数字
-    assert body["temperature"] is None and body["band"] is None
-
-
-def test_temperature_passthrough_when_available(backend, tmp_path: Path) -> None:
-    """批 2a：temperature_latest 已摘除读分支，即使磁盘残留旧文件也固定返同构空骨架。"""
-    doc = {"date": "2026-10-23", "temperature": 65, "band": "高温",
-           "dimensions": {"valuation": {"pe": 16.15, "percentile": 44.63, "score": 12}},
-           "single_stock_cap": "15%"}
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")},
-                  jsons={"temperature_latest": doc})
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/temperature_latest.json").json()
-    assert body["temperature"] is None and body["band"] is None
-
 
 # ---------------------------------------------------------------- sector_card
 
@@ -615,345 +519,51 @@ def test_etf_map_passthrough(backend, tmp_path: Path) -> None:
     assert TestClient(app).get("/api/etf_sector_map.json").json() == doc
 
 
-# ---------------------------------------------------------------- breadth_880
-
-class _Snap:
-    def __init__(self, last, open_, high, amount):
-        self.last_price, self.open_price = last, open_
-        self.high_price, self.amount = high, amount
-
-
-class _SnapPage:
-    def __init__(self, *snaps):
-        self.snapshots = list(snaps)
-
-
-class _FakeQuotes:
-    """行情源门面替身：`call()` 打快照，`daily_bars()` 打日线（缺省 → 空表）。"""
-
-    def __init__(self, mapping, bars=None):
-        self._mapping = mapping
-        self._bars = bars or {}
-
-    def call(self, fn_name, *args, **kwargs):
-        assert fn_name == "quotes.get_snapshots"
-        code = args[0][0]
-        return self._mapping.get(code)
-
-    def daily_bars(self, glb, count=8, adjust=None):
-        return list(self._bars.get(glb, ()))
-
-
-class _Bar:
-    def __init__(self, date8, open_, high, close, amount):
-        self.time = dt.datetime.strptime(str(date8), "%Y%m%d")
-        self.open, self.high, self.close, self.amount = open_, high, close, amount
-
-
-def test_breadth_880_structure(client: TestClient) -> None:
-    """today 8 键 / prev 7 键（旧端 prev 没有 total），不可达一律 null。"""
-    body = client.get("/api/breadth_880.json").json()
-    assert set(body) == {"today", "prev"}
-    assert set(body["today"]) == {"date", "up", "down", "flat", "limit_up",
-                                  "limit_down", "total", "amount"}
-    assert set(body["prev"]) == {"date", "up", "down", "flat", "limit_up",
-                                 "limit_down", "amount"}
-    assert body["today"]["up"] is None and body["prev"]["up"] is None
-
-
-def test_breadth_880_computes_flat_from_total(backend, tmp_path: Path) -> None:
-    """平 = 总数 − 涨 − 跌；880006 给涨停/跌停。走 ctx.quotes，不自连。"""
-    q = _FakeQuotes({"sh880005": _SnapPage(_Snap(3000, 1800, 4900, 8.8e11)),
-                     "sh880006": _SnapPage(_Snap(45, 3, 50, 1.0))})
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/breadth_880.json").json()
-    assert body["today"]["up"] == 3000
-    assert body["today"]["down"] == 1800
-    assert body["today"]["total"] == 4900
-    assert body["today"]["flat"] == 100
-    assert body["today"]["limit_up"] == 45
-    assert body["today"]["limit_down"] == 3
-    assert body["today"]["amount"] == 8.8e11
-
-
-def test_breadth_880_degrades_when_quotes_missing(backend, tmp_path: Path) -> None:
-    """行情源返回 None / 无 quotes → 全 null，不抛。"""
-    q = _FakeQuotes({})
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/breadth_880.json").json()
-    assert body["today"]["up"] is None and body["today"]["limit_up"] is None
-    assert body["prev"] == {"date": None, "up": None, "down": None, "flat": None,
-                            "limit_up": None, "limit_down": None, "amount": None}
-
-
-def _bars(offsets):
-    """按「距今日 N 天」造 880005/880006 日线；家数值与旧端 .day 同语义（已 /100）。"""
-    today = dt.date.today()
-    out = {}
-    for name, rows in offsets.items():
-        out[name] = [_Bar((today - dt.timedelta(days=off)).strftime("%Y%m%d"), *vals)
-                     for off, vals in rows]
-    return out
-
-
-def test_breadth_880_prev_from_daily_bars(backend, tmp_path: Path) -> None:
-    """prev ← 880005/880006 昨日日线（旧端读 vipdoc .day，新版走 ctx.quotes.daily_bars）。
-
-    880005: up=close / down=open / total=high；880006: limit_up=close / limit_down=open；
-    平 = total − up − down；当日那根不能被当成「昨日」。
-    """
-    q = _FakeQuotes({}, bars=_bars({
-        "sh880005": [(0, (909.0, 5577.0, 4526.0, 1.97e12)),      # 当日（不算昨日）
-                     (1, (4999.0, 5577.0, 535.0, 1.5418e12))],  # 昨日
-        "sh880006": [(0, (7.0, 85.0, 84.0, 1.97e12)),
-                     (1, (55.0, 58.0, 33.0, 1.5418e12))],
-    }))
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    prev = TestClient(app).get("/api/breadth_880.json").json()["prev"]
-    yday = (dt.date.today() - dt.timedelta(days=1)).strftime("%Y%m%d")
-    assert prev["date"] == yday
-    assert prev["up"] == 535 and prev["down"] == 4999
-    assert prev["flat"] == 43              # 5577 − 535 − 4999
-    assert prev["limit_up"] == 33 and prev["limit_down"] == 55
-    assert prev["amount"] == 1.5418e12
-
-
-def test_breadth_880_prev_null_when_stale(backend, tmp_path: Path) -> None:
-    """末根距今 > 30 自然日（客户端停旧）→ 不冒充昨日，prev 全 null。"""
-    q = _FakeQuotes({}, bars=_bars({
-        "sh880005": [(200, (100.0, 5000.0, 3000.0, 1.0))],
-        "sh880006": [(200, (10.0, 60.0, 50.0, 1.0))],
-    }))
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    prev = TestClient(app).get("/api/breadth_880.json").json()["prev"]
-    assert prev["up"] is None and prev["limit_up"] is None and prev["date"] is None
-
-
-def test_breadth_880_prev_skips_snapshot_trade_day(backend, tmp_path: Path) -> None:
-    """非交易日窗口：末根 = 快照代表的交易日（周五），prev 必须给更早那根（周四）。
-
-    审计 R124 P1 场景：周末远端日线已含最近交易日 bar，快照同源返回该日收盘 →
-    旧实现用「自然日 today」当锚，末根 `< today` 成立被当成昨日，prev 与 today 全等。
-    锚改成日线末根日期后，末根被跳过，prev 落到真实上一交易日。
-    """
-    q = _FakeQuotes({}, bars=_bars({
-        "sh880005": [(1, (909.0, 5577.0, 4526.0, 1.97e12)),      # 周五（= 快照 today）
-                     (4, (4999.0, 5577.0, 535.0, 1.5418e12))],  # 周四（真昨日）
-        "sh880006": [(1, (7.0, 85.0, 84.0, 1.97e12)),
-                     (4, (55.0, 58.0, 33.0, 1.5418e12))],
-    }))
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/breadth_880.json").json()
-    prev = body["prev"]
-    thursday = (dt.date.today() - dt.timedelta(days=4)).strftime("%Y%m%d")
-    assert prev["date"] == thursday, "prev 必须是快照交易日的上一交易日：%s" % prev
-    assert prev["up"] == 535 and prev["down"] == 4999
-    assert prev["flat"] == 43
-    assert prev["limit_up"] == 33 and prev["limit_down"] == 55
-    # 关键回归：prev 不得与快照 today 同值（周末塌缩的直接症状）
-    assert prev["up"] != body["today"]["up"] or prev["limit_up"] != body["today"]["limit_up"]
-
-
-def test_breadth_880_prev_null_when_only_snapshot_bar(backend, tmp_path: Path) -> None:
-    """日线只有一根（= 快照交易日）→ 没有更早的交易日，prev 全 null（不拿 today 冒充）。"""
-    q = _FakeQuotes({}, bars=_bars({
-        "sh880005": [(1, (909.0, 5577.0, 4526.0, 1.97e12))],
-        "sh880006": [(1, (7.0, 85.0, 84.0, 1.97e12))],
-    }))
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    prev = TestClient(app).get("/api/breadth_880.json").json()["prev"]
-    assert prev == {"date": None, "up": None, "down": None, "flat": None,
-                    "limit_up": None, "limit_down": None, "amount": None}
-
-
-# ------------------------------------------------ breadth_880 盘后落盘（2026-11-07）
-#
-# 主人：收盘后的数据已经固定，重启面板不该把两块快照 + 两条日线重新拉一遍。
-# 铁律：空/降级不写｜失败不写｜数据日 ≠ 应有交易日当 miss。
-
-
-class _Clock:
-    """`ctx.trade_clock` 替身：盘后开关与应有数据日都由测试指定（不依赖真实钟点）。"""
-
-    def __init__(self, postclose: bool, expected8: str = ""):
-        self._pc, self._exp = postclose, expected8
-
-    def postclose(self) -> bool:
-        return self._pc
-
-    def expected_data_date8(self) -> str:
-        return self._exp
-
-
-def _today8() -> str:
-    return dt.date.today().strftime("%Y%m%d")
-
-
-def _breadth_ctx(backend, tmp_path: Path, clock: _Clock, quotes: Any) -> tuple:
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")},
-                  quotes=quotes, clock=clock)
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    return ctx, TestClient(app)
-
-
-def _valid_snaps() -> "_FakeQuotes":
-    return _FakeQuotes({"sh880005": _SnapPage(_Snap(3000, 1800, 4900, 8.8e11)),
-                        "sh880006": _SnapPage(_Snap(45, 3, 50, 1.0))})
-
-
-def test_breadth_880_postclose_writes_and_hits(backend, tmp_path: Path) -> None:
-    """盘后算完落盘；下次（哪怕行情源已不可达）直接返回缓存，不重拉。"""
-    today8 = _today8()
-    q = _valid_snaps()
-    ctx, client = _breadth_ctx(backend, tmp_path, _Clock(True, today8), q)
-    first = client.get("/api/breadth_880.json").json()
-    assert first["today"]["up"] == 3000
-
-    doc = ctx.cache_docs["breadth_880"]
-    assert doc["date"] == today8, "数据日必须写进 payload"
-    assert doc["today"]["up"] == 3000 and doc["prev"] == first["prev"]
-    assert ctx.cache_writes == ["breadth_880"]
-
-    def _boom(*a, **k):
-        raise AssertionError("命中落盘缓存时不应再拉快照")
-
-    q.call = _boom
-    assert client.get("/api/breadth_880.json").json() == first
-
-
-def test_breadth_880_no_write_without_counts(backend, tmp_path: Path) -> None:
-    """铁律 1/2：涨跌家数全 null（源不可达/降级）→ 不落盘。"""
-    ctx, client = _breadth_ctx(backend, tmp_path, _Clock(True, _today8()), _FakeQuotes({}))
-    body = client.get("/api/breadth_880.json").json()
-    assert body["today"]["up"] is None
-    assert ctx.cache_writes == [] and ctx.cache_docs == {}
-
-
-def test_breadth_880_no_hit_when_date_differs(backend, tmp_path: Path) -> None:
-    """铁律 3：缓存数据日 ≠ 应有交易日 → 当 miss（不得把昨天的家数当今天）。"""
-    today8 = _today8()
-    ctx, client = _breadth_ctx(backend, tmp_path, _Clock(True, today8), _valid_snaps())
-    ctx.cache_docs["breadth_880"] = {
-        "date": "20200101",
-        "today": {"date": "20200101", "up": 9999, "down": 1, "flat": 0,
-                  "limit_up": 1, "limit_down": 1, "total": 10000, "amount": 1.0},
-        "prev": {"date": "20191231", "up": 1, "down": 1, "flat": 0,
-                 "limit_up": 1, "limit_down": 1, "amount": 1.0},
-    }
-    body = client.get("/api/breadth_880.json").json()
-    assert body["today"]["up"] == 3000, "数据日不符时必须现算"
-    assert ctx.cache_docs["breadth_880"]["date"] == today8, "现算后应改写成本日"
-
-
-def test_breadth_880_no_hit_when_counts_missing(backend, tmp_path: Path) -> None:
-    """数据日对得上但关键字段空（半成品）→ 不命中，必须现算。"""
-    today8 = _today8()
-    ctx, client = _breadth_ctx(backend, tmp_path, _Clock(True, today8), _valid_snaps())
-    ctx.cache_docs["breadth_880"] = {
-        "date": today8,
-        "today": {"date": today8, "up": None, "down": None, "flat": None,
-                  "limit_up": None, "limit_down": None, "total": None, "amount": None},
-        "prev": {"date": None, "up": None, "down": None, "flat": None,
-                 "limit_up": None, "limit_down": None, "amount": None},
-    }
-    assert client.get("/api/breadth_880.json").json()["today"]["up"] == 3000
-
-
-def test_breadth_880_no_disk_io_intraday(backend, tmp_path: Path) -> None:
-    """非盘后：不读不写盘。"""
-    ctx, client = _breadth_ctx(backend, tmp_path, _Clock(False, _today8()), _valid_snaps())
-    assert client.get("/api/breadth_880.json").json()["today"]["up"] == 3000
-    assert ctx.cache_reads == [] and ctx.cache_writes == [] and ctx.cache_docs == {}
-
-
-# ---------------------------------------------------------------- 真实 core 挂载
 
 @pytest.fixture()
 def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """用真实 core（create_app）挂本插件，库指到临时 fixture。
-
-    **只把本插件复制进临时 plugins 目录**：并行任务正在改 compat/ 与 compat_kline/，
-    直接指向 app/plugins 会让本测试被别人的中间态带红（且 root 路径可能撞车）。
-    """
     import shutil
-
-    project_root = PLUGIN_DIR.parents[2]
-    if str(project_root) not in sys.path:
-        sys.path.insert(0, str(project_root))
     from app.core import paths as core_paths
     from app.core.main import create_app
 
     plugins = tmp_path / "plugins"
     (plugins / PLUGIN_ID).mkdir(parents=True)
-    for name in ("plugin.json", "backend.py"):
-        shutil.copy2(PLUGIN_DIR / name, plugins / PLUGIN_ID / name)
+    for p in list(PLUGIN_DIR.glob("*.py")) + [PLUGIN_DIR / "plugin.json"]:
+        shutil.copy2(p, plugins / PLUGIN_ID / p.name)
 
     data = tmp_path / "data"
     amv = _make_amv_db(data / "amv_board.db")
-    monkeypatch.setattr(core_paths, "READABLE_DB", {"amv_board.db": amv})
-    # 落盘缓存指到临时目录：盘后跑测试时不得读写真实 data/panel_v2/_cache
+    monkeypatch.setattr(core_paths, "READABLE_DB", {
+        "amv_board.db": amv,
+        "ths_board.db": data / "ths_board.db",
+        "track_pool.db": data / "track_pool.db",
+        "buy_signal.db": data / "buy_signal.db",
+        "amv_minute.db": data / "amv_minute.db",
+    })
     monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "panel_v2")
-    # temperature_latest 已摘白名单：无需再注入 READABLE_JSON
-    monkeypatch.setattr(core_paths, "READABLE_JSON", {})
+    monkeypatch.setattr(core_paths, "READABLE_JSON", {"stock_names": data / "stock_names.json"})
     web = tmp_path / "web"
     web.mkdir()
     (web / "shell.html").write_text("<!doctype html><title>t</title>", encoding="utf-8")
     return create_app(plugins_dir=plugins, web_dir=web)
 
 
-def test_real_core_mounts_at_api_root(core_app, monkeypatch: pytest.MonkeyPatch) -> None:
-    """端到端：core 发现本插件 → mount=root → 落在 /api/<名>，不是 /api/p/<id>/<名>。"""
-    # 行情源打桩：单元测试不连 eltdx（不可用一律 None 也是真实降级路径）
+def test_real_core_mounts_sector_root_routes_at_api(core_app, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core import quotes as core_quotes
     monkeypatch.setattr(core_quotes, "call", lambda *a, **k: None)
     with TestClient(core_app) as client:
         health = client.get("/_plugins/health").json()
         by_id = {p["id"]: p for p in health["plugins"]}
-        assert PLUGIN_ID in by_id, by_id
-        assert by_id[PLUGIN_ID]["ok"] is True, by_id[PLUGIN_ID]
+        assert PLUGIN_ID in by_id and by_id[PLUGIN_ID]["ok"] is True
 
-        card = client.get("/api/sector_card.json?codes=881101.TI&days=5")
-        spark = client.get("/api/sector_spark.json?codes=881101.TI&days=5")
-        status = client.get("/api/sector_track_backfill_status")
-        sector_health = client.get("/api/sector/health")
-        etf = client.get("/api/etf_sector_map.json")
-        breadth = client.get("/api/breadth_880.json")
-        track = client.get("/api/sector_track.json")
-        intraday = client.get("/api/sector_intraday.json?codes=881101.TI")
-        temp = client.get("/api/temperature_latest.json")
-        # 不应出现在插件前缀下
-        wrong = client.get("/api/p/%s/sector_card.json" % PLUGIN_ID)
-
-    assert card.status_code == 200 and "881101.TI" in card.json()
-    assert spark.status_code == 200
-    assert status.status_code == 200
-    assert sector_health.status_code == 200
-    assert etf.status_code == 200
-    assert breadth.status_code == 200
-    assert track.status_code == 200
-    assert intraday.status_code == 200
-    # temperature 走骨架，也是 200（01 验收要求不再 404）
-    assert temp.status_code == 200 and temp.json()["temperature"] is None
-    assert wrong.status_code == 404, "root 插件不应同时挂在 /api/p/<id>"
-
-
-def test_real_core_health_all_ok(core_app) -> None:
-    with TestClient(core_app) as client:
-        assert client.get("/api/health").json()["ok"] is True
-        assert client.get("/_plugins/health").json()["ok"] is True
+        assert "881101.TI" in client.get("/api/sector_card.json?codes=881101.TI&days=5").json()
+        assert client.get("/api/sector_spark.json?codes=881101.TI&days=5").status_code == 200
+        assert client.get("/api/sector_track_backfill_status").status_code == 200
+        assert client.get("/api/sector/health").status_code == 200
+        assert client.get("/api/etf_sector_map.json").status_code == 200
+        assert client.get("/api/sector_track.json").status_code == 200
+        assert client.get("/api/sector_intraday.json?codes=881101.TI").status_code == 200
+        assert client.get("/api/p/%s/sector_card.json" % PLUGIN_ID).status_code == 404
 
 
 # ---------------------------------------------------------------- 结构比对工具

@@ -33,7 +33,7 @@ class Ctx:
 
 
 spec = importlib.util.spec_from_file_location(
-    "cs_gen", PANEL / "app" / "plugins" / "compat_sector" / "backend.py")
+    "cs_gen", PANEL / "app" / "plugins" / "sector" / "root_routes.py")
 mod = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = mod
 spec.loader.exec_module(mod)
