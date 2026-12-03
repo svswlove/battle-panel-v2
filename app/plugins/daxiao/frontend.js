@@ -236,7 +236,7 @@ export default {
       if (!data || data.ok === false || !data.branch1) {
         const reason = (data && (data.reason || data.hint)) || (meta && meta.reason) || '接口无响应';
         host.innerHTML = '<div class="dx-empty"><b>大霄观测还没有产物</b><br>' + esc(reason)
-          + '<br>生成命令：<code>python tools/jzz_build.py</code></div>';
+          + '<br>生成命令：<code>python tools/daxiao/jzz_build.py</code></div>';
         return;
       }
       this._data = data;
@@ -1494,7 +1494,7 @@ export default {
       const macro = this._data.macro || {};
       const inds = macro.indicators || [];
       if (!inds.length) {
-        pane.innerHTML = '<div class="dx-card"><div class="dx-empty"><b>宏观经济指标暂未拉取</b><br>请运行 <code>python tools/jzz_build.py --index-only</code> 更新宏观序列</div></div>';
+        pane.innerHTML = '<div class="dx-card"><div class="dx-empty"><b>宏观经济指标暂未拉取</b><br>请运行 <code>python tools/daxiao/jzz_build.py --index-only</code> 更新宏观序列</div></div>';
         return;
       }
 

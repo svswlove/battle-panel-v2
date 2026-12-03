@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 #: 生成脚本写的产物名（同目录另有 hist/ 日期化留档与 cache/ 缓存）
 ARTIFACT = "daxiao_latest.json"
 #: 产物缺失时的提示（唯一更新方式）
-REFRESH_HINT = "收盘链 daxiao_obs 步骤（tools/jzz_build.py）生成；约 15–18 分钟，含 eltdx 全量取数；当天重跑走缓存约 1 分钟"
+REFRESH_HINT = "收盘链 daxiao_obs 步骤（tools/daxiao/jzz_build.py）生成；约 15–18 分钟，含 eltdx 全量取数；当天重跑走缓存约 1 分钟"
 
 #: 进程内缓存：产物 2MB 级，按 (mtime_ns, size) 失效
 _CACHE: Dict[str, Any] = {"key": None, "doc": None}

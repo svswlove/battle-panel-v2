@@ -39,7 +39,7 @@ import sys
 import time
 
 # 2026-11-15 公开化：由 core.paths 推导工作区根（支持 PANEL_V2_WS 覆盖），不写死本机路径。
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 

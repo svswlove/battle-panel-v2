@@ -36,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-PANEL_DIR = Path(__file__).resolve().parents[1]
+PANEL_DIR = Path(__file__).resolve().parents[2]
 WS = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else PANEL_DIR.parents[1]
 _OUT_ROOT = (
     Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve()

@@ -50,7 +50,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-ROOT = Path(__file__).resolve().parent.parent          # panel-v2
+ROOT = Path(__file__).resolve().parents[2]          # panel-v2
 WS = ROOT.parent.parent                                 # OH-WorkSpace
 PANEL_DIR = WS / "data" / "panel"
 DB_DIR = WS / "data"

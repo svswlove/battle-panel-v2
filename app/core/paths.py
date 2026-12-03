@@ -481,23 +481,23 @@ class SubprocessSpec:
 
 ALLOWED_SUBPROCESSES: dict[str, SubprocessSpec] = {
     "jzz_build": SubprocessSpec(
-        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "jzz_build.py")),
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "daxiao" / "jzz_build.py")),
         timeout_s=120.0,
     ),
     "review_six_build": SubprocessSpec(
-        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "review_six_build.py")),
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "review" / "review_six_build.py")),
         timeout_s=120.0,
     ),
     "diff_sector": SubprocessSpec(
-        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "diff_sector.py")),
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "sector" / "diff_sector.py")),
         timeout_s=120.0,
     ),
     "index_880008_daily": SubprocessSpec(
-        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "index_880008_daily.py")),
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "market_temp" / "index_880008_daily.py")),
         timeout_s=120.0,
     ),
     "build_stock_names": SubprocessSpec(
-        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "build_stock_names.py")),
+        cmd=(sys.executable, str(PANEL_V2_DIR / "tools" / "common" / "build_stock_names.py")),
         timeout_s=120.0,
     ),
     "check_panel_consistency": SubprocessSpec(

@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-TOOLS = ROOT / "tools"
+TOOLS = ROOT / "tools" / "review"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 

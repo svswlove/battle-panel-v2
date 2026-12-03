@@ -84,7 +84,7 @@ BOARDS_PY = ROOT / "tools" / "data_sources" / "build_boards.py"
 SECTORS_PY = ROOT / "tools" / "data_sources" / "build_sector_daily.py"
 BOARDS_THS_PY = ROOT / "tools" / "data_sources" / "build_boards_ths.py"
 SENTIMENT_PY = ROOT / "tools" / "data_sources" / "build_sentiment.py"
-SIX_PY = ROOT / "tools" / "review_six_build.py"
+SIX_PY = ROOT / "tools" / "review" / "review_six_build.py"
 
 STEPS: Tuple[str, ...] = ("boards", "sector", "sentiment", "six")
 STEP_TITLE = {
