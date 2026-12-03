@@ -283,3 +283,26 @@ def test_today_readings_match_page_numbers(client):
     amt_item = next(i for i in p["items"] if i["key"] == "amount")
     assert amt_item["amount"] == 1556524171264.0
     assert amt_item["prev_amount"] == 1628487560384.0
+
+
+def test_index_flow_uses_quotes_facade_without_eltdx_import():
+    """批 5：thermometer 降级资金流改走 ctx.quotes.money_flow_daily，不再直连 eltdx。"""
+    from app.core.contract import scan_plugin_source
+
+    calls = []
+
+    class _FakeQuotes:
+        def money_flow_daily(self, code):
+            calls.append(code)
+            return [{"date": "20261202", "main_ratio": 1.2, "main_net": 1e9, "amount": 1e12}]
+
+    class _Ctx:
+        quotes = _FakeQuotes()
+
+    mod = _backend()
+    out = mod._index_flow(_Ctx())
+    assert calls == [mod.INDEX_FLOW_CODE]
+    assert len(out["rows"]) == 1 and out["reason"] == ""
+    src = BACKEND.read_text(encoding="utf-8")
+    hits = scan_plugin_source(src, "app/plugins/thermometer/backend.py", "thermometer", set(), {"thermometer"})
+    assert hits == set(), hits

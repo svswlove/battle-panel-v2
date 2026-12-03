@@ -11,11 +11,6 @@
       "app/plugins/paper/backend.py",
       "R1_CORE_IMPORT",
       "app.core.paper.service"
-    ],
-    [
-      "app/plugins/thermometer/backend.py",
-      "R6_FORBIDDEN_QUOTE",
-      "eltdx.TdxClient"
     ]
   ]
 }
