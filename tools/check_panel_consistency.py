@@ -174,22 +174,34 @@ def check_cap_and_dates(
                                    "amv_regime_latest.date", reg_date,
                                    "state_date 与 trade_date 均未对齐 regime.date"))
 
-    # C2 cap.trade_date ↔ live.trade_date
+    # C2 cap.trade_date ↔ live.trade_date（盘中 live 已跳今日而 position_cap 仍为昨收时对齐 state_date）
     if cap is None or live is None:
         skip("C2", "position_cap.trade_date ↔ amv_live.trade_date",
              missing.get("position_cap_latest") or missing.get("amv_live", "amv_live 不可用"))
     else:
-        cap_td = cap.get("trade_date")
-        live_td = live.get("trade_date")
+        cap_td = str(cap.get("trade_date") or "")
+        live_td = str(live.get("trade_date") or "")
+        state_date = str(live.get("state_date") or "")
+        reg_date = str(regime.get("date") or "")
         if not cap_td or not live_td:
             items.append(make_item("C2", "position_cap.trade_date ↔ amv_live.trade_date", UNPARSED,
+                                   "position_cap_latest.trade_date", cap_td or None,
+                                   "amv_live.trade_date", live_td or None, "字段缺失"))
+        elif cap_td == live_td:
+            items.append(make_item("C2", "position_cap.trade_date ↔ amv_live.trade_date", PASS,
                                    "position_cap_latest.trade_date", cap_td,
-                                   "amv_live.trade_date", live_td, "字段缺失"))
+                                   "amv_live.trade_date", live_td,
+                                   "cap.trade_date 与 amv_live.trade_date 同日"))
+        elif state_date and reg_date and state_date == reg_date and cap_td == state_date:
+            items.append(make_item("C2", "position_cap.trade_date ↔ amv_live.trade_date", PASS,
+                                   "position_cap_latest.trade_date", cap_td,
+                                   "amv_live.state_date", state_date,
+                                   f"盘中：position_cap 仍为上一收盘日，与 live.state_date/regime.date 一致（live.trade_date={live_td} 待 16:10 盘后推进）"))
         else:
-            st = PASS if str(cap_td) == str(live_td) else FAIL
-            items.append(make_item("C2", "position_cap.trade_date ↔ amv_live.trade_date", st,
+            items.append(make_item("C2", "position_cap.trade_date ↔ amv_live.trade_date", FAIL,
                                    "position_cap_latest.trade_date", cap_td,
-                                   "amv_live.trade_date", live_td))
+                                   "amv_live.trade_date", live_td,
+                                   "cap.trade_date 既未对齐 live.trade_date，也未对齐盘中前收 state_date"))
 
     # C3 cap.trade_date ↔ regime.date
     if cap is None:

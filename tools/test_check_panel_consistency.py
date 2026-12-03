@@ -38,6 +38,27 @@ def test_intraday_pass_without_battle_plan(tmp_path: Path) -> None:
     assert not any(it["id"].startswith(("A", "D")) or it["id"] == "B2" for it in out["items"])
 
 
+def test_intraday_prev_close_cap_passes(tmp_path: Path) -> None:
+    """盘中：live.trade_date 已切今日，position_cap 与 regime 仍停在上一收盘日 → C1/C2/C3 全 PASS。"""
+    p = tmp_path / "panel"
+    _seed(p, regime_date="2026-12-02", regime_state="多",
+          cap_td="2026-12-02", cap_regime="多",
+          live_td="2026-12-03", live_state="2026-12-02")
+    out = C.run(p)
+    assert out["verdict"] == "PASS" and out["exit_code"] == 0, out
+
+
+def test_intraday_stale_cap_fails_c2(tmp_path: Path) -> None:
+    """盘中若 position_cap 落后于 state_date（前前日），C2 必须报 FAIL。"""
+    p = tmp_path / "panel"
+    _seed(p, regime_date="2026-12-02", regime_state="多",
+          cap_td="2026-11-30", cap_regime="多",
+          live_td="2026-12-03", live_state="2026-12-02")
+    out = C.run(p)
+    assert out["verdict"] == "FAIL" and out["exit_code"] == 1
+    assert any(it["id"] == "C2" and it["status"] == "FAIL" for it in out["items"])
+
+
 def test_postclose_pass(tmp_path: Path) -> None:
     """盘后：regime.date 已推进至 live.trade_date 且 state_date 为前收日 → C1/C2/C3 全 PASS。"""
     p = tmp_path / "panel"
