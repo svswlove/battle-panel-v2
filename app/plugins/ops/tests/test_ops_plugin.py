@@ -39,6 +39,8 @@ from app.core.contract import (  # noqa: E402
     load_manifest,
 )
 from app.plugins.ops import backend  # noqa: E402
+from app.plugins.ops import ops_run as plugin_ops_run  # noqa: E402
+from tools import ops_runner as core_ops_run  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 BACKEND_PY = PLUGIN_DIR / "backend.py"
@@ -120,6 +122,22 @@ class Env:
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
     return Env(tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _bridge_ops_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """将插件侧 _invoke_runner 在单测内直接路由到 tools.ops_runner.dispatch。"""
+    def _fake_invoke(args, timeout_s=30.0, ctx=None):
+        res = core_ops_run.dispatch(args)
+        if not res.get("ok"):
+            et = res.get("error_type")
+            detail = str(res.get("detail") or "ops_runner 执行失败")
+            if et == "ValueError":
+                raise ValueError(detail)
+            raise plugin_ops_run.OpsRunError(detail)
+        return {"ok": True, "result": res.get("result")}
+
+    monkeypatch.setattr(plugin_ops_run, "_invoke_runner", _fake_invoke)
 
 
 # ---------------------------------------------------------------- 1. manifest / 路由
@@ -331,8 +349,6 @@ def _fake_legacy(calls: list[str], result: dict | None = None):
 
 
 def test_ops_run_passes_name_through(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.core import ops_run as core_ops_run
-
     calls: list[str] = []
     monkeypatch.setattr(core_ops_run, "_load_legacy", lambda: _fake_legacy(calls))
     body = env.client.post("/api/ops/run", json={"key": "OH_AMV_Board_Update"}).json()
@@ -344,8 +360,6 @@ def test_ops_run_passes_name_through(env: Env, monkeypatch: pytest.MonkeyPatch) 
 
 def test_ops_run_accepts_task_alias(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """旧端 body 收 `key` 或 `task`（`key or task`），两个都认。"""
-    from app.core import ops_run as core_ops_run
-
     calls: list[str] = []
     monkeypatch.setattr(core_ops_run, "_load_legacy", lambda: _fake_legacy(calls))
     env.client.post("/api/ops/run", json={"task": "OH_Fupan"})
@@ -361,7 +375,6 @@ def test_ops_run_missing_name_400(env: Env) -> None:
 
 def test_ops_run_whitelist_gate(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """manifest 没声明 `data.ops_run: true` → PermissionError → 500（不落到底层）。"""
-    from app.core import ops_run as core_ops_run
     from app.core.contract import PluginContext, validate_manifest
 
     calls: list[str] = []
@@ -376,7 +389,6 @@ def test_ops_run_whitelist_gate(env: Env, monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_ops_run_gate_through_http(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """HTTP 层同一条闸：声明缺失 → 500 + detail 点出 data.ops_run。"""
-    from app.core import ops_run as core_ops_run
     from app.core.contract import PluginContext, validate_manifest
 
     calls: list[str] = []
@@ -394,8 +406,6 @@ def test_ops_run_gate_through_http(env: Env, monkeypatch: pytest.MonkeyPatch) ->
 
 def test_ops_run_legacy_missing_503(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """旧仓聚合器不存在 → 503 + 明确路径（不谎报已触发）。"""
-    from app.core import ops_run as core_ops_run
-
     monkeypatch.setattr(core_ops_run, "LEGACY_OPS_STATUS",
                         Path("Z:/nope/engine/ops/ops_status.py"))
     core_ops_run.reset_cache()
@@ -408,8 +418,6 @@ def test_ops_run_legacy_missing_503(env: Env, monkeypatch: pytest.MonkeyPatch) -
 def test_ops_run_legacy_import_error_503(env: Env, monkeypatch: pytest.MonkeyPatch,
                                         tmp_path: Path) -> None:
     """旧仓文件存在但导入失败（语法错）→ 503 且带异常类型。"""
-    from app.core import ops_run as core_ops_run
-
     bad = tmp_path / "ops_status.py"
     bad.write_text("def run_manual(\n", encoding="utf-8")
     monkeypatch.setattr(core_ops_run, "LEGACY_OPS_STATUS", bad)
@@ -421,8 +429,6 @@ def test_ops_run_legacy_import_error_503(env: Env, monkeypatch: pytest.MonkeyPat
 
 def test_ops_run_legacy_without_run_manual_503(env: Env, monkeypatch: pytest.MonkeyPatch,
                                               tmp_path: Path) -> None:
-    from app.core import ops_run as core_ops_run
-
     bad = tmp_path / "ops_status.py"
     bad.write_text("X = 1\n", encoding="utf-8")
     monkeypatch.setattr(core_ops_run, "LEGACY_OPS_STATUS", bad)
@@ -437,8 +443,6 @@ def test_ops_run_reports_refusal_verbatim(env: Env, monkeypatch: pytest.MonkeyPa
 
     白名单判定单源在旧仓（不复制）；这里锁住「不擅自改写为 4xx/5xx」这一层。
     """
-    from app.core import ops_run as core_ops_run
-
     denied = {"ok": False, "reason": "not_whitelisted",
               "message": "不可手动触发：QMT_AutoBuy_Morning（仅数据类白名单；交易链红线严禁）"}
     calls: list[str] = []
@@ -454,8 +458,6 @@ def test_ops_run_timeout_returns_dict(monkeypatch: pytest.MonkeyPatch) -> None:
     """超时 → `{ok:false, reason:'timeout'}`，且不杀已经在跑的那次调用。"""
     import time as _time
 
-    from app.core import ops_run as core_ops_run
-
     class _Slow:
         def run_manual(self, name: str) -> dict:
             _time.sleep(0.3)
@@ -469,33 +471,29 @@ def test_ops_run_timeout_returns_dict(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_ops_run_rejects_blank_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.core import ops_run as core_ops_run
-
     monkeypatch.setattr(core_ops_run, "_load_legacy", lambda: _fake_legacy([]))
     with pytest.raises(ValueError):
-        core_ops_run.run("   ")
+        plugin_ops_run.run("   ")
 
 
 def test_ops_run_module_never_shadows_subprocess() -> None:
-    """core 门面不得把「任意子进程」能力暴露给插件。
-
-    口径演变：M1 之前断言全文无 `subprocess`；2026-10-30 8002 下线回归严格口径；
-    2026-11-04 主人要「选股页刷新」按钮，新增 `run_script`（命令全由旧仓 `MANUAL_SCRIPTS`
-    白名单决定）→ 严格口径收窄为：
-      · 计划任务路径仍只能经旧仓 `run_manual`，不得自带白名单；
-      · `subprocess` 只允许在 `run_script` 内出现，不得出现在其它函数；
-      · 不得再出现 `run_daemons` / `amv_dashboard`（那一整套只为 8002 存在）。
-    """
+    """ops 插件侧零 subprocess，旧仓子进程执行器只在 run_script 内调用 subprocess。"""
     import ast
 
-    src = (ROOT / "app" / "core" / "ops_run.py").read_text(encoding="utf-8")
+    assert not (ROOT / "app" / "core" / "ops_run.py").exists()
+    plugin_src = (ROOT / "app" / "plugins" / "ops" / "ops_run.py").read_text(encoding="utf-8")
+    plugin_tree = ast.parse(plugin_src)
+    assert not [
+        n.lineno for n in ast.walk(plugin_tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "subprocess"
+    ], "app/plugins/ops/ops_run.py 不得直接调用 subprocess"
+
+    src = (ROOT / "tools" / "ops_runner.py").read_text(encoding="utf-8")
     assert "run_manual" in src
     assert "MANUAL_WHITELIST =" not in src and "_MANUAL_COOLDOWN_S =" not in src
     assert "run_daemons" not in src and "amv_dashboard" not in src, \
         "8002 拉起链路已删除，不应回潮"
     tree = ast.parse(src)
-    # 子进程调用只允许落在 `run_script` 的源码区间内（含它内部的线程体）；
-    # 文档/注释里提到 subprocess 不算（它们在解释「插件看不见它」）
     rs = next(n for n in ast.walk(tree)
               if isinstance(n, ast.FunctionDef) and n.name == "run_script")
     offenders = []

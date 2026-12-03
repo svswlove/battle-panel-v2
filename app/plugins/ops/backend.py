@@ -72,14 +72,44 @@
 """
 from __future__ import annotations
 
+import importlib
+import importlib.util
+import sys
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+
+
+def _load_sibling_module(name: str) -> Any:
+    """三层回退加载同目录辅助模块，兼容直接加载与包导入。"""
+    pkg = __package__ or ""
+    if pkg:
+        try:
+            return importlib.import_module(f".{name}", package=pkg)
+        except Exception:
+            pass
+    try:
+        return importlib.import_module(f"app.plugins.ops.{name}")
+    except Exception:
+        pass
+    mod_path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"app.plugins.ops.{name}", mod_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load sibling module: {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"app.plugins.ops.{name}"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_panic_calc = _load_sibling_module("panic_calc")
+_ops_run = _load_sibling_module("ops_run")
 
 # ---------------------------------------------------------------- 常量
 
@@ -354,11 +384,9 @@ def _panic_payload(ctx: Any) -> Any:
             status_code=500,
             detail="panic_breadth 未在 manifest.data.panel 声明（白名单双校验的第一半）",
         )
-    from app.core import panic_calc  # noqa: PLC0415 - 懒引入：插件加载期不拉旧仓模块
-
     try:
-        doc = panic_calc.load_store_doc()
-    except panic_calc.PanicError as exc:
+        doc = _panic_calc.load_store_doc()
+    except _panic_calc.PanicError as exc:
         raise HTTPException(status_code=503, detail="恐慌广度口径模块不可用：%s" % (exc,))
     if not (doc.get("series") or []):
         return JSONResponse(
@@ -367,8 +395,8 @@ def _panic_payload(ctx: Any) -> Any:
             status_code=503,
         )
     try:
-        payload = panic_calc.payload(ctx.quotes, store_doc=doc)
-    except panic_calc.PanicError as exc:
+        payload = _panic_calc.payload(ctx.quotes, store_doc=doc, ctx=ctx)
+    except _panic_calc.PanicError as exc:
         raise HTTPException(status_code=503, detail="恐慌广度口径模块不可用：%s" % (exc,))
     return JSONResponse(payload)
 
@@ -410,6 +438,11 @@ def _run_action(ctx: Any, name: str) -> Any:
 
 def register(ctx: Any) -> APIRouter:
     """插件入口：返回 APIRouter（manifest `mount=root` ⇒ core 挂到 `/api`）。"""
+    _panic_calc.bind_ctx(ctx)
+    _ops_run.bind_ctx(ctx)
+    ctx.register_hook("ops.run", lambda name, timeout_s=30.0: _ops_run.run(name, timeout_s=timeout_s))
+    ctx.register_hook("ops.action", lambda name: _ops_run.run_action(name))
+    ctx.register_hook("ops.run_script", lambda name: _ops_run.run_script(name))
     router = APIRouter()
 
     # ============================================================ 1. UI 备注四件套

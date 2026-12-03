@@ -39,13 +39,11 @@
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-import sqlite3
-import sys
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -55,6 +53,19 @@ from app.core import paths
 # 旧仓生产者（口径唯一源）
 LEGACY_PANIC = paths.WS / "engine" / "collectors" / "panic_breadth.py"
 _LEGACY_NAME = "_panel_v2_legacy_panic_breadth"
+
+_CTX_VAR: ContextVar[Any] = ContextVar("panic_calc_ctx", default=None)
+_DEFAULT_CTX: Any = None
+
+
+def bind_ctx(ctx: Any) -> None:
+    """绑定插件上下文（由 ops.backend.register(ctx) 在装载时注入）。"""
+    global _DEFAULT_CTX
+    _DEFAULT_CTX = ctx
+
+
+def _active_ctx(ctx: Any = None) -> Any:
+    return ctx or _CTX_VAR.get() or _DEFAULT_CTX
 
 # 旧端常量（`engine/server.py:1030-1031`）
 PANIC_SNAP_TTL_S = 2.8          # 面板 3s 一刷 → 同一拍内只取一次数
@@ -78,47 +89,26 @@ class PanicError(Exception):
 def reset_cache() -> None:
     """清掉已加载的旧仓模块与三处缓存（测试隔离用；生产不需要调）。"""
     _CACHE.pop("module", None)
-    sys.modules.pop(_LEGACY_NAME, None)
     _STORE.update({"mtime": None, "doc": None})
     _SNAP.update({"at": 0.0, "data": None})
     _STAGE.update({"at": 0.0, "data": None})
 
 
 def _load_legacy() -> Any:
-    """加载旧仓 `panic_breadth`（按进程缓存）。
-
-    单独一个函数是为了**可替换**：测试 monkeypatch 本函数可注入假模块，
-    完全避开真文件与网络。
-    """
+    """通过核心口径库通道 `ctx.lib('panic_breadth')` 加载旧仓 `panic_breadth`。"""
     cached = _CACHE.get("module")
     if cached is not None:
         return cached
-    path = LEGACY_PANIC
-    if not Path(path).is_file():
-        raise PanicError("旧仓口径模块不存在：%s（恐慌广度依赖它，未降级）" % path)
-    engine_dir = str(paths.WS / "engine")
-    inserted = engine_dir not in sys.path
-    if inserted:
-        sys.path.append(engine_dir)
+    active_ctx = _active_ctx()
+    if active_ctx is None or not callable(getattr(active_ctx, "lib", None)):
+        raise PanicError("ops 插件上下文未就绪（缺少 ctx.lib 通道）")
     try:
-        spec = importlib.util.spec_from_file_location(_LEGACY_NAME, path)
-        if spec is None or spec.loader is None:
-            raise PanicError("无法为 %s 建立 import spec" % path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[_LEGACY_NAME] = module
-        try:
-            spec.loader.exec_module(module)
-        except Exception as exc:  # noqa: BLE001 - 导入失败一律上报
-            sys.modules.pop(_LEGACY_NAME, None)
-            raise PanicError("旧仓口径模块导入失败：%s: %s" % (type(exc).__name__, exc)) from exc
-    finally:
-        if inserted:
-            # 旧仓模块 import 期自己往 sys.path 插一条，别让它永久留在最前面
-            sys.path[:] = [p for p in sys.path if p != engine_dir]
+        module = active_ctx.lib("panic_breadth")
+    except Exception as exc:  # noqa: BLE001 - 口径库缺失/越权统一转 PanicError
+        raise PanicError("旧仓口径模块不可用：%s: %s" % (type(exc).__name__, exc)) from exc
     for sym in ("raw_from_snapshot", "score_row", "state_of", "WINDOW"):
         if not hasattr(module, sym):
-            sys.modules.pop(_LEGACY_NAME, None)
-            raise PanicError("旧仓口径模块缺少 %s：%s" % (sym, path))
+            raise PanicError("旧仓口径模块缺少 %s" % (sym,))
     _CACHE["module"] = module
     return module
 
@@ -359,31 +349,29 @@ def vol_state(row: dict) -> str:
 
 
 def stage() -> dict[str, Any] | None:
-    """当前六阶段标签：只读 `trace_pool.db::sentiment`（60s 缓存），不可得 → None。
-
-    与旧端 `_panic_stage()` 逐条同口径：优先取 `ts='close'` 的最近一条，没有再取最近的任意一条。
-    旁注字段，取不到就不显示——**绝不阻断主读数**。
-    """
+    """当前六阶段标签：经 `ctx.db_read('track_pool.db')` 只读 `sentiment`（60s 缓存），不可得 → None。"""
     now = time.time()
     if now - _STAGE["at"] < PANIC_STAGE_TTL_S:
         return _STAGE["data"]
     data = None
-    db = paths.DATA_DIR / "track_pool.db"
-    try:
-        uri = "file:%s?mode=ro" % str(db).replace("\\", "/")
-        conn = sqlite3.connect(uri, uri=True, timeout=3)
+    active_ctx = _active_ctx()
+    db_read = getattr(active_ctx, "db_read", None) if active_ctx is not None else None
+    if callable(db_read):
+        conn = None
         try:
+            conn = db_read("track_pool.db")
             row = conn.execute("select trade_date, stage from sentiment where ts='close' "
                                "order by trade_date desc limit 1").fetchone()
             if row is None:
                 row = conn.execute("select trade_date, stage from sentiment "
                                    "order by trade_date desc limit 1").fetchone()
+            if row:
+                data = {"date": str(row[0]), "label": row[1]}
+        except Exception:  # noqa: BLE001 - 旁注字段取不到就不显示
+            data = None
         finally:
-            conn.close()
-        if row:
-            data = {"date": str(row[0]), "label": row[1]}
-    except Exception:  # noqa: BLE001 - 旁注字段取不到就不显示
-        data = None
+            if conn is not None:
+                conn.close()
     _STAGE.update({"at": now, "data": data})
     return data
 
@@ -461,22 +449,16 @@ def intraday_series(store_doc, day8, legacy=None):
 
 
 def _is_trading_day(d: Any) -> bool:
-    """交易日判定：旧仓 `common.trading_calendar.is_trading_day`；不可用 → 工作日兜底。
-
-    兜底只影响 `live` 标记，不影响数值来源（旧端注释同口径）。
-    """
-    engine_dir = str(paths.WS / "engine")
-    inserted = engine_dir not in sys.path
-    if inserted:
-        sys.path.append(engine_dir)
-    try:
-        from common.trading_calendar import is_trading_day  # noqa: PLC0415 - 懒引入
-        return bool(is_trading_day(d))
-    except Exception:  # noqa: BLE001 - 日历不可用 → 工作日兜底
-        return getattr(d, "weekday", lambda: 7)() < 5
-    finally:
-        if inserted:
-            sys.path[:] = [p for p in sys.path if p != engine_dir]
+    """交易日判定：走 `ctx.trade_clock.is_trading_day`；不可用 → 工作日兜底。"""
+    active_ctx = _active_ctx()
+    tc = getattr(active_ctx, "trade_clock", None) if active_ctx is not None else None
+    fn = getattr(tc, "is_trading_day", None) if tc is not None else None
+    if callable(fn):
+        try:
+            return bool(fn(d))
+        except Exception:  # noqa: BLE001
+            pass
+    return getattr(d, "weekday", lambda: 7)() < 5
 
 
 def session_kind(now_dt: datetime) -> tuple[str, str]:
@@ -613,15 +595,17 @@ def build_payload(store_doc: dict[str, Any], snap: dict[str, Any] | None,
 
 
 def payload(quotes: Any, store_doc: dict[str, Any] | None = None,
-            now_dt: datetime | None = None) -> dict[str, Any]:
-    """端点主路径：读库 → (需要时)取快照 → 装配。旧 `api_panic` 的处理顺序照搬。
-
-    快照只在「库末行不是今天 且 处于 live/close」时取（旧端同：省一次行情连接）。
-    """
-    doc = store_doc if isinstance(store_doc, dict) else load_store_doc()
-    now_dt = now_dt or datetime.now()
-    kind, day8 = session_kind(now_dt)
-    series = list(doc.get("series") or [])
-    need_snap = not (series and series[-1].get("date") == day8) and kind in ("live", "close")
-    snap = snapshot(quotes) if need_snap else {}
-    return build_payload(doc, snap, stage(), now_dt)
+            now_dt: datetime | None = None, ctx: Any = None) -> dict[str, Any]:
+    """端点主路径：读库 → (需要时)取快照 → 装配。"""
+    token = _CTX_VAR.set(ctx) if ctx is not None else None
+    try:
+        doc = store_doc if isinstance(store_doc, dict) else load_store_doc()
+        now_dt = now_dt or datetime.now()
+        kind, day8 = session_kind(now_dt)
+        series = list(doc.get("series") or [])
+        need_snap = not (series and series[-1].get("date") == day8) and kind in ("live", "close")
+        snap = snapshot(quotes) if need_snap else {}
+        return build_payload(doc, snap, stage(), now_dt)
+    finally:
+        if token is not None:
+            _CTX_VAR.reset(token)

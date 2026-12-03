@@ -19,19 +19,20 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import ops_run as core_ops_run  # noqa: E402
 from app.core.contract import (  # noqa: E402
     ContractError,
     PluginContext,
     validate_manifest,
 )
+from app.plugins.ops import ops_run as plugin_ops_run  # noqa: E402
+from tools import ops_runner as core_ops_run  # noqa: E402
 
 
-def _manifest(ops_run_flag: object = "absent") -> dict:
+def _manifest(ops_run_flag: object = "absent", include_subprocess: bool = True) -> dict:
     m = {
         "manifest_version": 1,
         "id": "opsprobe",
@@ -45,6 +46,8 @@ def _manifest(ops_run_flag: object = "absent") -> dict:
     }
     if ops_run_flag != "absent":
         m["data"]["ops_run"] = ops_run_flag
+    if include_subprocess:
+        m["data"]["subprocesses"] = ["ops_runner"]
     return m
 
 
@@ -53,6 +56,25 @@ def pdir(tmp_path: Path) -> Path:
     d = tmp_path / "opsprobe"
     d.mkdir()
     return d
+
+
+@pytest.fixture(autouse=True)
+def _bridge_runner(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """常规单测将 plugin_ops_run._invoke_runner 在进程内桥接到 tools.ops_runner.dispatch。"""
+    if request.node.name.startswith("test_plugin_ops_run_"):
+        return
+
+    def _fake_invoke(args, timeout_s=30.0, ctx=None):
+        res = core_ops_run.dispatch(args)
+        if not res.get("ok"):
+            et = res.get("error_type")
+            detail = str(res.get("detail") or "ops_runner 执行失败")
+            if et == "ValueError":
+                raise ValueError(detail)
+            raise plugin_ops_run.OpsRunError(detail)
+        return {"ok": True, "result": res.get("result")}
+
+    monkeypatch.setattr(plugin_ops_run, "_invoke_runner", _fake_invoke)
 
 
 # ---------------------------------------------------------------- manifest 解析
@@ -214,3 +236,88 @@ def test_engine_dir_not_left_on_sys_path(monkeypatch: pytest.MonkeyPatch) -> Non
     assert after == before, "sys.path 必须原样恢复"
     if engine_dir not in before:
         assert engine_dir not in after
+
+
+# ---------------------------------------------------------------- 插件侧 ops_run 子进程桥接契约
+
+
+def test_plugin_ops_run_dispatches_via_ctx_run_subprocess(pdir: Path) -> None:
+    seen: list[tuple[str, list[str], float]] = []
+    ctx = PluginContext(validate_manifest(_manifest(True), pdir))
+
+    def _fake_sub(name: str, args=None, *, timeout_s: float = 30.0):
+        seen.append((name, list(args or []), timeout_s))
+        payload = {"ok": True, "result": {"ok": True, "reason": "ok", "task": "OH_Fupan"}}
+        return {"ok": True, "returncode": 0, "stdout": plugin_ops_run.SENTINEL + json.dumps(payload), "stderr": "", "timed_out": False}
+
+    ctx.run_subprocess = _fake_sub  # type: ignore[method-assign]
+    out = plugin_ops_run.run("OH_Fupan", timeout_s=12.0, ctx=ctx)
+    assert out == {"ok": True, "reason": "ok", "task": "OH_Fupan"}
+    assert seen == [("ops_runner", ["manual", "OH_Fupan", "--timeout", "12.0"], 14.0)]
+
+
+def test_plugin_ops_run_timeout_from_subprocess(pdir: Path) -> None:
+    ctx = PluginContext(validate_manifest(_manifest(True), pdir))
+    ctx.run_subprocess = lambda *_a, **_kw: {"ok": False, "returncode": -1, "stdout": "", "stderr": "timeout", "timed_out": True}  # type: ignore[method-assign]
+    out = plugin_ops_run.run("OH_Fupan", timeout_s=5.0, ctx=ctx)
+    assert out["ok"] is False and out["reason"] == "timeout" and out["task"] == "OH_Fupan"
+
+
+def test_plugin_ops_run_propagates_ops_run_error(pdir: Path) -> None:
+    ctx = PluginContext(validate_manifest(_manifest(True), pdir))
+    err_env = {"ok": False, "error_type": "OpsRunError", "detail": "旧仓聚合器不存在：Z:/x"}
+    ctx.run_subprocess = lambda *_a, **_kw: {  # type: ignore[method-assign]
+        "ok": True, "returncode": 0,
+        "stdout": plugin_ops_run.SENTINEL + json.dumps(err_env, ensure_ascii=False),
+        "stderr": "", "timed_out": False,
+    }
+    with pytest.raises(plugin_ops_run.OpsRunError) as exc:
+        plugin_ops_run.run("OH_Fupan", ctx=ctx)
+    assert "旧仓聚合器不存在" in str(exc.value)
+
+
+def test_plugin_ops_run_script_async_and_busy(pdir: Path) -> None:
+    import threading
+
+    ctx = PluginContext(validate_manifest(_manifest(True), pdir))
+    started = threading.Event()
+    release = threading.Event()
+
+    def _fake_sub(name: str, args=None, *, timeout_s: float = 30.0):
+        argv = list(args or [])
+        if argv and argv[0] == "script-check":
+            env = {"ok": True, "result": {"ok": True, "name": argv[1]}}
+        else:
+            started.set()
+            release.wait(2.0)
+            env = {"ok": True, "result": {"ok": True, "name": argv[1], "returncode": 0}}
+        return {"ok": True, "returncode": 0, "stdout": plugin_ops_run.SENTINEL + json.dumps(env), "stderr": "", "timed_out": False}
+
+    ctx.run_subprocess = _fake_sub  # type: ignore[method-assign]
+    first = plugin_ops_run.run_script("probe_script", ctx=ctx)
+    assert first == {"ok": True, "name": "probe_script", "started": True}
+    assert started.wait(1.0)
+    second = plugin_ops_run.run_script("probe_script", ctx=ctx)
+    assert second["ok"] is False and second["reason"] == "busy"
+    release.set()
+    time.sleep(0.05)
+
+
+def test_plugin_ops_run_requires_subprocess_permission(pdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import contract as core_contract
+
+    monkeypatch.delitem(core_contract._HOOKS, "ops.run", raising=False)
+    ctx = PluginContext(validate_manifest(_manifest(True, include_subprocess=False), pdir))
+    with pytest.raises(PermissionError):
+        ctx.ops_run("OH_Fupan")
+
+
+def test_plugin_ops_run_source_is_clean() -> None:
+    import ast
+
+    src = (ROOT / "app" / "plugins" / "ops" / "ops_run.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    assert "subprocess" not in [
+        n.name for n in ast.walk(tree) if isinstance(n, ast.alias)
+    ]
+    assert "sys.path" not in src

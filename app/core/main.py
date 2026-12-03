@@ -26,6 +26,7 @@ from app.core.contract import (
     CORE_VERSION,
     ContractError,
     Manifest,
+    get_hook,
     load_manifest,
     load_plugin,
     resolve_plugin_order,
@@ -419,44 +420,29 @@ def create_app(
 
     @app.post("/api/shell/run-script")
     def shell_run_script(body: dict) -> JSONResponse:
-        """按需跑一个白名单脚本（2026-11-04：估值页顶部「刷新数据」）。
-
-        语义源在旧仓：`ops_status.MANUAL_SCRIPTS`（名字 → 脚本路径），本端点只按名字取路径，
-        不知道也不关心具体是哪个业务脚本。
-        为什么放 core：插件侧有 subprocess 静态禁令（tools/cutover_gate.py），
-        「跑一个脚本」与 `/api/shell/restart` 同属进程生命周期职责。
-
-        返回：`{ok:true, started:true}`；已在跑 → `{ok:false, reason:"busy"}`（仍 200，不是错误）。
-        未知名字 → 400；白名单/脚本缺失 → 503。
-        """
-        from app.core import ops_run  # noqa: PLC0415 - 懒引入，不扩大 core 启动面
+        """按需跑白名单脚本（控制面入口，实现由 ops 插件经核心钩子注册）。"""
+        fn = get_hook("ops.run_script")
+        if not callable(fn):
+            return JSONResponse({"ok": False, "detail": "ops.run_script 钩子未就绪"}, status_code=503)
 
         name = str((body or {}).get("name") or "").strip()
         try:
-            res = ops_run.run_script(name)
+            res = fn(name)
         except ValueError as exc:
             return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
-        except ops_run.OpsRunError as exc:
+        except RuntimeError as exc:
             return JSONResponse({"ok": False, "detail": str(exc)}, status_code=503)
         return JSONResponse(res)
 
     @app.post("/api/news/ingest")
     def news_ingest(body: dict | None = None) -> JSONResponse:
-        """快讯库立即抓取（2026-11-21「消息」页）。
-
-        语义与口径全在 `app/core/news_ingest.py`（模块 docstring 是正本）：
-        只调采集侧已有命令 `python -m news_events ingest`，不另写抓取；
-        60 秒冷却记在服务端；超时/失败如实返回，不谎报已触发。
-
-        `body.trigger`：`manual`（默认，顶部按钮）或 `page`（页面打开时的兜底补救）。
-        两个值都会记进 `data/panel_v2/logs/news_ingest.log`，便于算账。
-
-        为什么放 core：插件侧有 subprocess 静态禁令，与 `/api/shell/restart` 同一理由。
-        """
-        from app.core import news_ingest as _news_ingest  # noqa: PLC0415 - 懒引入
+        """快讯库立即抓取控制面入口（具体实现由 news 插件经 core 钩子注册）。"""
+        fn = get_hook("news.ingest")
+        if not callable(fn):
+            return JSONResponse({"ok": False, "reason": "unavailable", "detail": "news.ingest 钩子未就绪"}, status_code=503)
 
         trigger = str((body or {}).get("trigger") or "manual").strip().lower()
-        return JSONResponse(_news_ingest.run(trigger=trigger))
+        return JSONResponse(fn(trigger))
 
     @app.post("/api/shell/restart")
     def shell_restart() -> JSONResponse:
@@ -627,9 +613,8 @@ def create_app(
         # 没清单/没就绪就空转，不产生请求；daemon 线程随进程退出。
         from app.core import prewarm as _prewarm  # noqa: PLC0415
         _prewarm.start(app)
-        # 快讯采集定时器已撤（2026-11-21 夏天定）：消息面不做盘中用，只适合事后复盘现拉。
-        # `news_scheduler` 模块保留作排障备用，但面板不再自动启动它；
-        # 按需采集走 `python -m news_events ingest`（见 projects/news-events/README.md）。
+        # 快讯采集定时器已退役并归档至 docs/archive/retired_code/news_scheduler.py；
+        # 按需采集走 `python -m news_events ingest`。
         if os.environ.get("PANEL_V2_FEED", "0") != "1":
             return
         from app.core.feed import get_feed  # noqa: PLC0415 - 环境变量关着就不 import

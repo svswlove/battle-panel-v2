@@ -654,257 +654,47 @@ def reset() -> None:
     _aux_cache.clear()
     _order_metrics_cache.clear()
     _xdxr_cache.clear()
-    _f10_cache.clear()
-    _f10_state["fail_streak"] = 0
-    _f10_state["skip_until"] = 0.0
+    _f10_b1_cache.clear()
     with _LOCK:
         _drop_client()
     with _F10_LOCK:
         _F10_CLIENT["cli"] = None
+        _F10_ENDPOINT.clear()
 
 
 # ============================================================================
-# F10 HTTP 客户端（7615 TQLEX）—— B2 段（估值/市值/北向/盈利预测/增减持/融资融券/季度业绩）
-#
-# 旧 8800 `server.py::_eltdx_f10_brief()` 的 B2 半段，逐项移植（同一 eltdx `F10Client`、
-# 同一 Entry/参数/字段名）。为什么放在门面：B2 走的是 **HTTP** 而不是 7709 socket，
-# 但同样属于「行情源访问」——插件不得自己 `from eltdx import F10Client`（CONTRACT §4.1
-# 静态扫描会拦），所以与 depth/ticks 一样由 core 统一持有、统一缓存、统一降级。
-#
-# 口径约束（照搬旧端，禁改）：
-#   · PE/PB/市值唯一来源 = valuation 200191，数据在 `result_sets[1]`（`response.rows` 只有 table0）；
-#     字段名反直觉：AVGMVM=**流通**市值、ALIQMV=**总**市值；**禁止**用 EPS 现算冒充 TTM。
-#   · 任一项失败 → 该项 None/[]，不补 0、不编造（前端按 None 显示「—」）。
-#   · 每次调用失败重试 1 次（同旧端 `_f10_http_call`：总预算 ~5s，禁止第三次）。
-#   · TTL 60s：估值/股东/预测这类静态数据日内不变，60s 足够挡住一张卡反复刷新。
+# F10 HTTP 传输原语（7615 TQLEX）—— 仅保客户端选优、代理旁路与连接调用；
+# 9 段业务解析、预算/熔断与 B2 落盘缓存已下沉至 app/plugins/kline/f10.py（批 3b）。
 # ============================================================================
 
-# F10 单次 HTTP 超时（旧端 _F10_HTTP_TIMEOUT 同值）。
-# ⚠ 语义注意：eltdx 的 `_connect_ipv4_first` 会**遍历全部解析地址**，每个地址各消耗一次本超时，
-# 所以实际最坏耗时 = timeout × 地址数（域名解析出 IPv6+IPv4 时为 2 倍）。见本文件 F10_ENDPOINTS。
 F10_HTTP_TIMEOUT = 2.5
-
-# ---------------------------------------------------------------- F10 服务端选优（2026-10-27）
-#
-# 为什么需要：域名 `static.tdx.com.cn` 解析出 IPv6（本机不可达）+ IPv4，eltdx 会**逐个尝试**，
-# 每个地址吃满一次 timeout → 最坏 16s（实测 16047ms）。直连 IPv4 字面量后只解析出一条记录，
-# 该损耗消失。
-#
-# 为什么带 Host 头：直连 IP 会丢掉 vhost 路由，服务端按 Host 分流 TQLEX 入口。
-#
-# 候选清单（(base_url, host_header, 说明)）：
-#   · static.tdx 的 IPv4 —— 现用，9 段全通（实测合计 1704ms）
-#   · hot.icfqs 的 IPv4 —— 更快（718ms）但 9 段里 7 段 503，只服务涨停梯队，
-#     **不作为主用**，仅留档说明为什么不用它
 F10_ENDPOINTS = [
     ("http://49.232.135.168:7615/TQLEX", "static.tdx.com.cn", "static.tdx IPv4 直连"),
     ("http://static.tdx.com.cn:7615/TQLEX", "static.tdx.com.cn", "static.tdx 域名（兜底）"),
 ]
-
-# 为何不计入 hot.icfqs（实测记录，勿再重复试错）：
-#   它响应更快（8 段合计 718ms vs static 的 1704ms），但 9 段里 **7 段 503**
-#   （gdyj/zlcc/ybpj/ggzp/cwfx… 全缺），只服务涨停梯队那一个 Entry。
-#   按「能取到值」而非「能连上」判定时它会被自然排除；此处不单列为候选以免误选。
-# 探测间隔（秒）。F10 是日级数据，链路质量不会分秒级变化；15 分钟足够。
 F10_PROBE_TTL = 900.0
-# 探测结果落盘：进程重启后 TTL 内直接复用，否则每次重启都要重探（约 500ms 开销，
-# 会把冷查首屏从 250ms 抬到 890ms，直接冲破主人定的 500ms 目标）。
 F10_ENDPOINT_STATE = WS / "data" / "cache" / "f10_endpoint.json"
-# 单次探测超时（要比业务超时更短，探测本身不该拖慢任何请求）
 F10_PROBE_TIMEOUT = 2.0
-# 选优偏好阈值（ms）：
-#   实测 IP 直连与域名差距在 40–60ms（同一量级、方向不稳定），但 IP 直连消除了
-#   「IPv6 不可达时逐个地址等满 timeout」这个 16 秒级风险。所以 **差距不超过本阈值时
-#   优先 IP 直连**（确定性优先）；超过才真选更快的。
 F10_PROBE_PREFER_MS = 200.0
-# B2 整批总预算（秒）：9 个 Entry 串行，每项最多 2 次尝试。超预算后剩余项直接留 None，
-# 不把插件拖到超时（compat_kline 的 backend.timeout_ms = 20000）。
-F10_BUDGET = 12.0
-# B2 段内存 TTL。2026-10-26 起 B2 主要靠**落盘缓存 + 交易日失效**（见 F10_B2_CACHE_DIR），
-# 这个内存 TTL 只是同一请求内的二次挡板，给它一个远大于一天的值即可，不再承担跨天判断。
-F10_TTL = 86400.0
-# B1 段（资金流：main_net_today / main_ratio_today / main_net_5d）内存 TTL。
-# 资金流是**盘中会变**的，不能跟 B2 一样按天缓存；5 分钟粒度足够
-# （主人 2026-10-26：「5 分钟内 F10 根本不会变化」——对 B2 成立，对资金流按 5min 取保守值）。
 F10_B1_TTL = 300.0
-# B2 落盘缓存目录（按交易日失效；删目录 = 强制全量刷新）
-F10_B2_CACHE_DIR = None   # 由下方 _f10_b2_dir() 按 paths.WS 惰性解析，避免 import 期依赖
-# 熔断：连续整批失败达到此次数后，F10_SKIP_TTL 秒内不再尝试（避免每次刷新都白等超时）。
-F10_FAIL_STREAK = 2
-F10_SKIP_TTL = 120.0
 
-_f10_cache = _Cache(keep=64)        # B2 内存层（交易日级别的落盘缓存之上再加一层）
-_f10_b1_cache = _Cache(keep=256)    # B1 资金流（5min TTL，不落盘）
-_f10_state: dict[str, Any] = {"fail_streak": 0, "skip_until": 0.0}
-
-
-def _f10_b2_dir() -> Optional[str]:
-    """B2 落盘缓存目录。
-
-    `F10_B2_CACHE_DIR` 为 None → 按 paths 默认值解析（并缓存到模块变量）；
-    非 None → **直接用**（测试/排障可 monkeypatch 指向临时目录）；
-    空串 → 禁用落盘（调用方退回纯内存）。
-    """
-    global F10_B2_CACHE_DIR
-    if F10_B2_CACHE_DIR is not None:
-        return F10_B2_CACHE_DIR or None
-    try:
-        d = os.path.join(str(WS), "data", "cache", "f10_b2")
-        os.makedirs(d, exist_ok=True)
-        F10_B2_CACHE_DIR = d
-        return d
-    except Exception:  # noqa: BLE001 - 目录建不出来就别用落盘
-        F10_B2_CACHE_DIR = ""
-        return None
-
-
-def _today_str() -> str:
-    """缓存归属交易日。
-
-    ⚠ 不用 `now().strftime('%Y%m%d')`：那会让**每天 0 点整**所有 F10 同时失效——
-    而面板是常驻后台、凌晨也开着，突然全体重拉（实测踩到：23:57 写的缓存，
-    00:02 就被判过期）。
-
-    改为「**凌晨 8 点前算前一天**」：F10 是日级基本面数据，08:00 前不存在「今天的
-    数据已经更新」这回事；跨过 08:00 才真正换交易日。开盘（09:30）前仍有 1.5 小时余量。
-    """
-    now = datetime.now()
-    if now.hour < 8:
-        now = now - timedelta(days=1)
-    return now.strftime("%Y%m%d")
-
-
-def _f10_b2_clear(glb: str) -> None:
-    """删掉单个代码的 B2 落盘缓存（测试隔离 / 排障时强制重拉）。"""
-    d = _f10_b2_dir()
-    if not d:
-        return
-    try:
-        p = os.path.join(d, "%s.json" % glb)
-        if os.path.exists(p):
-            os.remove(p)
-    except Exception:  # noqa: BLE001 - 删不掉不影响主流程
-        pass
-
-
-def _f10_b2_load(glb: str) -> Optional[dict]:
-    """读 B2 落盘缓存；只有**同一交易日**才算命中。损坏/缺日 → None。"""
-    d = _f10_b2_dir()
-    if not d:
-        return None
-    p = os.path.join(d, "%s.json" % glb)
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            doc = json.load(f)
-    except Exception:  # noqa: BLE001 - 缺失/损坏都当没有
-        return None
-    if not isinstance(doc, dict):
-        return None
-    if str(doc.get("trade_date") or "") != _today_str():
-        return None                      # 跨交易日 → 失效，重新拉
-    payload = doc.get("payload")
-    if not isinstance(payload, dict):
-        return None
-    # 兼容：该字段是 2026-10-27 才加的，旧缓存文件里没有。
-    # 落盘时 `saved_at` 就是那次的取数时间，直接用它补——不把旧缓存当无效（否则升级即全量重拉）。
-    if not payload.get("fetched_at"):
-        payload = dict(payload)
-        payload["fetched_at"] = doc.get("saved_at")
-    return payload
-
-
-def _f10_b2_save(glb: str, payload: dict) -> None:
-    d = _f10_b2_dir()
-    if not d:
-        return
-    os.makedirs(d, exist_ok=True)
-    p = os.path.join(d, "%s.json" % glb)
-    tmp = p + ".tmp"
-    try:
-        doc = {"glb": glb, "trade_date": _today_str(),
-               "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-               "payload": payload}
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(doc, f, ensure_ascii=False)
-        os.replace(tmp, p)
-    except Exception:  # noqa: BLE001 - 落盘失败只影响下次冷查速度
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except Exception:  # noqa: BLE001
-            pass
-# ⚠ 必须是 RLock（可重入），不能是 Lock。
-#
-# 这把锁同时保护两件事：
-#   ① `_f10_no_proxy()` 的环境变量修改（需在**整个 F10 调用期间**持有，防并发还原）
-#   ② `_f10_client()` / `_f10_endpoint()` 的单例与 endpoint
-# 而调用链是嵌套的：`_f10_no_proxy()`（拿锁）→ `_f10_call()` → `_f10_client()`（再拿锁）。
-# 用普通 `threading.Lock` 就会自锁死——2026-10-27 踩过：所有 F10 调用 100% 超时，
-# 查了半天以为是网络间歇超时，实际是本文件自己死锁。
 _F10_LOCK = threading.RLock()
 _F10_CLIENT: dict[str, Any] = {"cli": None}
-
-# 需要绕开系统代理的 F10 网关主机（见 `_f10_no_proxy`）
 _F10_HOSTS = ("static.tdx.com.cn", "hot.icfqs.com")
+_f10_b1_cache = _Cache(keep=256)    # B1 资金流（5min TTL，socket 批）
 
 # ----------------------------------------------------------------------------
 # THS 指数原生周线源（S2 接缝）
-#
-# 旧 8800 `engine/server.py::_ths_index_bars_mcp` 同源同参数；插件侧禁一切出站调用
-# （`docs/CONTRACT.md` §8），所以上游 HTTP 落在这里，插件通过
-# `ctx.quotes.ths_index_weekly(code, start8, end8)` 拿已解析的 bars。
-# 凭据从用户配置读，**不落盘、不进日志、不进异常文案**。
 # ----------------------------------------------------------------------------
 THS_INDEX_MCP_URL = "https://fuyao.aicubes.cn/mcp/a-share-index"
 THS_INDEX_MCP_HOST = "fuyao.aicubes.cn"
 THS_CFG_FILE = WS / "夏天-activity" / "工具" / "hithink_config.json"
 
 
-def _f10_float(v: Any) -> float | None:
-    """F10 数值（字符串/数字）→ float；空/非法 → None（不补 0）。"""
-    if v is None or v == "":
-        return None
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return f if _finite(f) else None
-
-
-def _f10_date(v: Any) -> str | None:
-    """'20261019' / '2026-10-19' / date 对象 → 'YYYY-MM-DD'；空/非法 → None。"""
-    if v is None or v == "":
-        return None
-    s = str(v)[:10]
-    d = "".join(ch for ch in s if ch.isdigit())
-    if len(d) >= 8:
-        return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
-    return s or None
-
-
-def _f10_year(v: Any) -> int | None:
-    d = "".join(ch for ch in str(v or "") if ch.isdigit())
-    return int(d[:4]) if len(d) >= 4 else None
-
-
 @contextlib.contextmanager
 def _no_proxy_hosts(hosts: Any):
-    """调用期间让 `hosts` 里的主机**不走系统代理**（通用实现，F10 与 THS 共用）。
-
-    背景（2026-10-24 S1 实测，这就是「F10 经常不可用」的真因）：本机用户环境里有
-    `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:7897`（Clash 类代理）。8800 是计划任务/常驻
-    进程、环境里**没有**这两个变量，所以它调 F10 一直正常；8810 从带代理环境的会话拉起，
-    urllib 每次请求都先连 127.0.0.1:7897——代理一关就是 `WinError 10061 积极拒绝`，
-    B2 段全部 15 个字段变 null。THS 指数网关（fuyao.aicubes.cn）同一个坑。
-
-    做法：调用期间把这些主机追加进 `no_proxy/NO_PROXY`（`urllib.request.getproxies()` 每次
-    调用都重读环境变量，追加即生效），退出时还原。加锁保护，不改全局 socket、不改 opener。
-
-    ⚠ Windows 的 `os.environ` **大小写不敏感**（写 `no_proxy` 即写 `NO_PROXY`，两个名字
-    指向同一个值），所以这里不需要（也不应该）分别处理两个名字：读一个即可，写一个即可。
-    """
+    """调用期间让 `hosts` 里的主机**不走系统代理**（通用实现，F10 与 THS 共用）。"""
     with _F10_LOCK:
-        # 大小写敏感平台（Linux/macOS）两个名字可能不同，取并集；写回时两个都写。
         saved = {k: os.environ.get(k) for k in ("no_proxy", "NO_PROXY")}
         cur = (saved.get("no_proxy") or saved.get("NO_PROXY") or "")
         parts = [p.strip() for p in cur.split(",") if p.strip()]
@@ -925,13 +715,13 @@ def _no_proxy_hosts(hosts: Any):
 
 
 @contextlib.contextmanager
-def _f10_no_proxy():
-    """F10 调用期间让 7615 网关**不走系统代理**（= `_no_proxy_hosts(_F10_HOSTS)` 薄包装）。
-
-    行为与泛化前完全一致；语义说明见 `_no_proxy_hosts`。
-    """
+def f10_no_proxy():
+    """F10 调用期间让 7615 网关**不走系统代理**。"""
     with _no_proxy_hosts(_F10_HOSTS):
         yield
+
+
+_f10_no_proxy = f10_no_proxy
 
 
 # 当前选中的 endpoint（探测结果）：{"base_url":..., "host":..., "label":..., "probed_at":...}
@@ -947,7 +737,6 @@ def _f10_build_client(base_url: str, host: str) -> Any:
 
         kwargs: dict[str, Any] = {"timeout": F10_HTTP_TIMEOUT}
         if host:
-            # 直连 IP 时必须带 Host，否则服务端按 vhost 分流找不到 TQLEX
             kwargs["headers"] = {"Host": host}
         return F10Client(base_url=base_url, **kwargs)
     except Exception:  # noqa: BLE001 - 环境缺 eltdx：降级
@@ -955,17 +744,8 @@ def _f10_build_client(base_url: str, host: str) -> Any:
 
 
 def _f10_probe_endpoints() -> dict[str, Any]:
-    """逐个候选发一次轻量 valuation，按「能取到值」判可用，再按下列规则选一：
-
-    1. 清单**靠前**的候选只要能取到值，且不比最快者慢超过 `F10_PROBE_PREFER_MS`，就选它
-       ——清单顺序已按「确定性优先」排好（IP 直连在域名之前）；
-    2. 否则选最快的；
-    3. 全失败 → 用清单最后一条（域名兜底），行为回到改造前，不会更差。
-
-    判据是「能取到值」而不是「能连上」：hot.icfqs 那台连得上但 7/9 段 503，
-    单看连通性会误判成最优。
-    """
-    results: list[tuple[int, str, str, float, str]] = []   # (序号, url, host, ms, label)
+    """逐个候选发一次轻量 valuation，按「能取到值」选最优 endpoint。"""
+    results: list[tuple[int, str, str, float, str]] = []
     tried: list[str] = []
     for idx, (base_url, host, label) in enumerate(F10_ENDPOINTS):
         cli = _f10_build_client(base_url, host)
@@ -982,27 +762,29 @@ def _f10_probe_endpoints() -> dict[str, Any]:
                 continue
             tried.append("%s: %.0fms" % (label, ms))
             results.append((idx, base_url, host, ms, label))
-        except Exception as exc:  # noqa: BLE001 - 单点失败不影响其它候选
+        except Exception as exc:  # noqa: BLE001
             tried.append("%s: %s" % (label, type(exc).__name__))
             continue
 
     if not results:
         base_url, host, label = F10_ENDPOINTS[-1]
-        best: dict[str, Any] = {"base_url": base_url, "host": host, "label": label,
-                                "probe_ms": None, "probed_at": time.monotonic(),
-                                "tried": tried, "degraded": True}
+        best: dict[str, Any] = {
+            "base_url": base_url, "host": host, "label": label,
+            "probe_ms": None, "probed_at": time.monotonic(),
+            "tried": tried, "degraded": True,
+        }
     else:
         fastest = min(results, key=lambda r: r[3])
-        # 清单靠前者只要「不比最快慢太多」就用它（确定性优先）
         pick = fastest
         for row in results:
             if row[3] <= fastest[3] + F10_PROBE_PREFER_MS:
                 pick = row
                 break
-        best = {"base_url": pick[1], "host": pick[2], "label": pick[4],
-                "probe_ms": round(pick[3]), "probed_at": time.monotonic(),
-                "tried": tried,
-                "fastest": fastest[4], "fastest_ms": round(fastest[3])}
+        best = {
+            "base_url": pick[1], "host": pick[2], "label": pick[4],
+            "probe_ms": round(pick[3]), "probed_at": time.monotonic(),
+            "tried": tried, "fastest": fastest[4], "fastest_ms": round(fastest[3]),
+        }
     _F10_ENDPOINT.clear()
     _F10_ENDPOINT.update(best)
     _f10_endpoint_save(best)
@@ -1012,33 +794,28 @@ def _f10_probe_endpoints() -> dict[str, Any]:
 
 
 def _f10_endpoint_load() -> dict[str, Any] | None:
-    """从磁盘读上次的探测结果；TTL 内有效才返回。
-
-    为什么要落盘：探测一次约 500ms（2 个候选 × ~250ms）。不落盘的话每个进程重启
-    都要重探，首次打开弹窗就会从 250ms 抬到 890ms——直接冲破 500ms 目标。
-    """
+    """从磁盘读上次的探测结果；TTL 内有效才返回。"""
     try:
         raw = json.loads(F10_ENDPOINT_STATE.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - 文件不存在/格式坏都当作未缓存
+    except Exception:  # noqa: BLE001
         return None
     if not isinstance(raw, dict) or not raw.get("base_url"):
         return None
     age = time.time() - float(raw.get("probed_at_epoch") or 0)
     if age < 0 or age >= F10_PROBE_TTL:
         return None
-    raw["probed_at"] = time.monotonic() - age   # 转回本进程的 monotonic 基准
+    raw["probed_at"] = time.monotonic() - age
     return raw
 
 
 def _f10_endpoint_save(ep: dict[str, Any]) -> None:
-    """探测结果落盘（失败不影响功能，只是下次要重探）。"""
+    """探测结果落盘（失败不影响功能）。"""
     try:
         F10_ENDPOINT_STATE.parent.mkdir(parents=True, exist_ok=True)
         payload = {k: v for k, v in ep.items() if k != "probed_at"}
         payload["probed_at_epoch"] = time.time()
-        F10_ENDPOINT_STATE.write_text(json.dumps(payload, ensure_ascii=False),
-                                      encoding="utf-8")
-    except Exception:  # noqa: BLE001 - 落盘失败无妨
+        F10_ENDPOINT_STATE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001
         logger.debug("F10 endpoint 落盘失败", exc_info=True)
 
 
@@ -1060,21 +837,12 @@ def _f10_endpoint() -> dict[str, Any]:
 
 
 def _f10_client() -> Any:
-    """懒建单例 F10 HTTP 客户端（不可用 → None，调用方降级）。
-
-    2026-10-27：改为按探测选中的 endpoint 建（IPv4 直连 + Host 头），
-    避免 eltdx 逐个尝试地址、IPv6 不可达时白等一整轮 timeout。
-    endpoint 变了（重新探测换了服务器）就重建客户端。
-    """
+    """懒建单例 F10 HTTP 客户端（不可用 → None，调用方降级）。"""
     ep = _f10_endpoint()
     cli = _F10_CLIENT.get("cli")
     if cli is not None and _F10_CLIENT.get("base_url") == ep.get("base_url"):
         return cli
     with _F10_LOCK:
-        # ⚠ 此处**不得**再调 _f10_endpoint()：它内部也拿 _F10_LOCK，
-        # 而 _F10_LOCK 是 threading.Lock（不可重入）→ 直接死锁。
-        # 2026-10-27 踩过：quick 端点 100% 超时、_f10_after 卡死二分多钟都源于此。
-        # 已持锁时只做双检与重建；探测由 _f10_probe_endpoints() 完成（它不拿锁）。
         ep = _F10_ENDPOINT
         if not ep or (time.monotonic() - float(ep.get("probed_at") or 0)) >= F10_PROBE_TTL:
             ep = _f10_probe_endpoints()
@@ -1087,11 +855,8 @@ def _f10_client() -> Any:
         return cli
 
 
-def _f10_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
-    """调 F10 的一个方法/Entry，失败重试 1 次（同旧端 `_f10_http_call`）。仍失败抛异常。
-
-    `fn_name` 形如 `"valuation"` / `"call"`（点号取属性，与 `call()` 同约定）。
-    """
+def f10_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
+    """调 F10Client 方法/Entry，失败重试 1 次；仍失败抛异常。"""
     cli = _f10_client()
     if cli is None:
         raise RuntimeError("F10Client 不可用")
@@ -1102,387 +867,12 @@ def _f10_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
             for part in fn_name.split("."):
                 target = getattr(target, part)
             return target(*args, **kwargs)
-        except Exception as exc:  # noqa: BLE001 - ProtocolError/TransportError/ValueError 全兜
+        except Exception as exc:  # noqa: BLE001
             last = exc
     raise last if last is not None else RuntimeError("f10 call failed")
 
 
-def _f10_rows(resp: Any) -> list[dict[str, Any]]:
-    """F10Response → 首表行列表（无表/空表 → []）。"""
-    return list(getattr(resp, "rows", None) or ())
-
-
-def _f10_tables(resp: Any) -> list[Any]:
-    return list(getattr(resp, "result_sets", None) or ())
-
-
-# ---- 各 Entry 的解析（逐字移植旧 8800 server.py 同名函数）
-
-
-def _f10_parse_valuation(resp: Any) -> dict[str, Any]:
-    """估值 200191 → 6 字段；数据在 `result_sets[1]`。"""
-    out: dict[str, Any] = {"pe_ttm": None, "pe_pct": None, "pb_mrq": None,
-                           "pb_pct": None, "total_mcap": None, "float_mcap": None}
-    tables = _f10_tables(resp)
-    if len(tables) < 2 or not getattr(tables[1], "rows", None):
-        return out
-    row = tables[1].rows[0]
-    out["pe_ttm"] = _f10_float(row.get("PETTM"))
-    out["pe_pct"] = _f10_float(row.get("PEBFW"))
-    out["pb_mrq"] = _f10_float(row.get("PBMRQ"))
-    out["pb_pct"] = _f10_float(row.get("PBBFW"))
-    out["float_mcap"] = _f10_float(row.get("AVGMVM"))    # 反直觉：AVGMVM = 流通市值
-    out["total_mcap"] = _f10_float(row.get("ALIQMV"))    # 反直觉：ALIQMV = 总市值
-    return out
-
-
-def _f10_parse_plans(resp: Any, keep: int = 2) -> list[dict[str, Any]]:
-    """增减持计划（N001 公告日 / N002 方向 / N003 股东 / N004 身份 / N011 状态）；新→旧取 2 条。"""
-    out: list[dict[str, Any]] = []
-    for row in _f10_rows(resp):
-        d = _f10_date(row.get("N001"))
-        if not d:
-            continue
-        out.append({"date": d,
-                    "dir": str(row.get("N002") or "") or None,
-                    "who": str(row.get("N003") or "") or None,
-                    "role": str(row.get("N004") or "") or None,
-                    "status": str(row.get("N011") or "") or None})
-    out.sort(key=lambda x: x["date"], reverse=True)
-    return out[:keep]
-
-
-def _f10_parse_north(resp: Any) -> dict[str, Any] | None:
-    """北向季度持股（N001 日期 / N002 比例% / N005 较上期变化%）；0 行 → None。"""
-    rows = _f10_rows(resp)
-    if not rows:
-        return None
-    r0 = rows[0]
-    return {"date": _f10_date(r0.get("N001")),
-            "ratio": _f10_float(r0.get("N002")),
-            "chg_pct": _f10_float(r0.get("N005"))}
-
-
-def _f10_parse_forecast(resp: Any) -> dict[str, Any] | None:
-    """盈利预测：result_sets[1] 未来三年 EPS（T036/37/38，取第一个非空），result_sets[4] 机构数 t023。"""
-    tables = _f10_tables(resp)
-    eps = None
-    org = None
-    year = None
-    if len(tables) > 1 and tables[1].rows:
-        row = tables[1].rows[0]
-        for col in ("T036", "T037", "T038"):
-            v = _f10_float(row.get(col))
-            if v is not None:
-                eps = v
-                break
-    if len(tables) > 4 and tables[4].rows:
-        org = _f10_float(tables[4].rows[0].get("t023"))
-        year = _f10_year(tables[4].rows[0].get("rq"))
-    if eps is None and org is None:
-        return None
-    return {"year": year, "eps": eps,
-            "org_count": int(org) if org is not None else None}
-
-
-def _f10_parse_sector(resp: Any) -> str | None:
-    """行业：stock_score N012（无该列 → None，不硬编码）。"""
-    rows = _f10_rows(resp)
-    if rows and rows[0].get("N012"):
-        return str(rows[0]["N012"])
-    return None
-
-
-def _f10_parse_rzrq(resp: Any, keep: int = 8) -> list[dict[str, Any]]:
-    """融资融券（stock_score section="rzrq"，新→旧）：N001 日期 / N002 融资净买入 / N003 融资余额 /
-    N004 融资余量 / N005 融券余额。0 行（非两融标的）→ []。"""
-    out: list[dict[str, Any]] = []
-    for row in _f10_rows(resp)[:keep]:
-        d8 = "".join(ch for ch in str(row.get("N001") or "") if ch.isdigit())[:8]
-        if len(d8) != 8:
-            continue
-        out.append({"date": f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}",
-                    "rz_net_buy": _f10_float(row.get("N002")),
-                    "rz_balance": _f10_float(row.get("N003")),
-                    "rz_vol": _f10_float(row.get("N004")),
-                    "rq_balance": _f10_float(row.get("N005"))})
-    return out
-
-
-def _f10_parse_perf(resp: Any) -> dict[str, Any] | None:
-    """业绩历史（profit_forecast 5 表）：t2 历史实际 + t1 未来预测 + t0 起始年。
-
-    t2：T002 年份 / T012 营业收入（万元，缺则 T003 营业总收入）/ T018 归母净利润（万元）；
-    t1：T021/T022/T023 营收预测、T033/T034/T035 净利预测（行序 = t0.nyear 起 +0/+1/+2）。
-    输出单位：亿元（万元/1e4）。同比只对有前值的算（None 传染 → null）。
-    """
-    tables = _f10_tables(resp)
-    out: dict[str, list[Any]] = {"years": [], "revenue": [], "net": [],
-                                 "yoy_rev": [], "yoy_net": []}
-    hist: list[dict[str, Any]] = []
-    if len(tables) > 2:
-        for row in tables[2].rows:
-            y = _f10_year(row.get("T002"))
-            if y is None:
-                continue
-            rev = _f10_float(row.get("T012"))
-            if rev is None:
-                rev = _f10_float(row.get("T003"))
-            hist.append({"year": y, "revenue": rev, "net": _f10_float(row.get("T018"))})
-    hist.sort(key=lambda x: x["year"])
-    for h in hist:
-        out["years"].append(h["year"])
-        out["revenue"].append(round(h["revenue"] / 1e4, 4) if h["revenue"] is not None else None)
-        out["net"].append(round(h["net"] / 1e4, 4) if h["net"] is not None else None)
-    if len(tables) > 1 and tables[0].rows and tables[1].rows:
-        base_year = _f10_year(tables[0].rows[0].get("nyear"))
-        row = tables[1].rows[0]
-        if base_year is not None:
-            for off, (rev_k, net_k) in enumerate((("T021", "T033"), ("T022", "T034"),
-                                                 ("T023", "T035"))):
-                y = base_year + off
-                if y in out["years"]:
-                    continue      # 历史已有同年实际值：不覆盖（宁少显示不错位）
-                rev = _f10_float(row.get(rev_k))
-                net = _f10_float(row.get(net_k))
-                out["years"].append(y)
-                out["revenue"].append(round(rev / 1e4, 4) if rev is not None else None)
-                out["net"].append(round(net / 1e4, 4) if net is not None else None)
-    order = sorted(range(len(out["years"])), key=lambda i: out["years"][i])
-    for k in ("years", "revenue", "net"):
-        out[k] = [out[k][i] for i in order]
-    yoy_r: list[Any] = []
-    yoy_n: list[Any] = []
-    for i in range(len(out["years"])):
-        if i == 0 or out["revenue"][i - 1] in (None, 0) or out["revenue"][i] is None:
-            yoy_r.append(None)
-        else:
-            yoy_r.append(round((out["revenue"][i] / out["revenue"][i - 1] - 1) * 100, 2))
-        if i == 0 or out["net"][i - 1] in (None, 0) or out["net"][i] is None:
-            yoy_n.append(None)
-        else:
-            yoy_n.append(round((out["net"][i] / out["net"][i - 1] - 1) * 100, 2))
-    out["yoy_rev"], out["yoy_net"] = yoy_r, yoy_n
-    if not any(v is not None for v in out["net"] + out["revenue"]):
-        return None
-    return out
-
-
-def _f10_parse_perf_q(resp: Any, keep: int = 12, agg_keep: int = 24) -> dict[str, Any] | None:
-    """季度单季业绩（`CWServ.tdxf10_gg_cwfx` params=[code6,"zyzb",""] 的 t0 表，已是单季口径）：
-    T002 报告期 / jyr 单季净利（元→亿）/ jlrtbzzl 净利同季同比% / yysrtb 营收同季同比% /
-    mgsy 单季 EPS / xsmll 毛利率%。
-
-    `periods` 严格 12 季（前端契约）；`years` 用最近 24 季按年聚合 `{年: {sum, count}}`
-    （sum 单位亿元，只计有值季，缺值不补 0）。
-    """
-    tables = _f10_tables(resp)
-    if not tables or not getattr(tables[0], "rows", None):
-        return None
-    out: list[dict[str, Any]] = []
-    for row in tables[0].rows:
-        rq = _f10_date(row.get("T002"))
-        if not rq:
-            continue
-        d = "".join(ch for ch in rq if ch.isdigit())
-        if len(d) != 8:
-            continue
-        year, month = int(d[:4]), int(d[4:6])
-        net = _f10_float(row.get("jyr"))
-        out.append({"rq": rq, "year": year, "q": (month + 2) // 3,
-                    "net": round(net / 1e8, 4) if net is not None else None,
-                    "yoy_net": _f10_float(row.get("jlrtbzzl")),
-                    "rev_yoy": _f10_float(row.get("yysrtb")),
-                    "eps": _f10_float(row.get("mgsy")),
-                    "gross": _f10_float(row.get("xsmll"))})
-    if not out:
-        return None
-    out.sort(key=lambda x: x["rq"], reverse=True)      # 新→旧
-    years: dict[str, dict[str, Any]] = {}
-    for item in out[:agg_keep]:
-        if item["net"] is None:
-            continue
-        slot = years.get(str(item["year"]))
-        if slot is None:
-            years[str(item["year"])] = {"sum": round(float(item["net"]), 2), "count": 1}
-        else:
-            slot["sum"] = round(slot["sum"] + float(item["net"]), 2)
-            slot["count"] += 1
-    out = out[:keep]
-    if not any(x["net"] is not None for x in out):
-        return None
-    return {"periods": out, "count": len(out), "years": years}
-
-
-def _f10_parse_gdhs(resp: Any, keep: int = 12) -> dict[str, Any] | None:
-    """股东户数历史（`CWServ.tdxf10_gg_gdyj` params=[code6,"gdrs","","","1","1","40"]）：
-    T002 报告期 / T003 户数 / T004 户均持股 / T005 户数环比% / T006 户均环比% / T007 期末价。"""
-    out: list[dict[str, Any]] = []
-    for row in _f10_rows(resp):
-        rq = _f10_date(row.get("T002"))
-        if not rq or len("".join(ch for ch in rq if ch.isdigit())) != 8:
-            continue
-        holders = _f10_float(row.get("T003"))
-        if holders is None or holders <= 0:
-            continue
-        out.append({"rq": rq, "holders": int(round(holders)),
-                    "avg_hold": _f10_float(row.get("T004")),
-                    "chg_pct": _f10_float(row.get("T005")),
-                    "avg_chg_pct": _f10_float(row.get("T006")),
-                    "close": _f10_float(row.get("T007"))})
-    if not out:
-        return None
-    out.sort(key=lambda x: x["rq"], reverse=True)
-    out = out[:keep]
-    return {"periods": out, "count": len(out)}
-
-
-def f10_valuation_only(glb: str) -> dict[str, Any]:
-    """**轻量 F10**：只拉 valuation（PE/PB/市值），其余段不碰。
-
-    为什么单独开一个（主人 2026-10-27 「首屏 500ms 内」）：
-    完整 F10 是 9 个串行请求（合计 1.7–8s，随链路波动）；而 valuation 单项只需 ~200–280ms。
-    弹窗首屏只用这个把「关键估值」先显出来，其余 8 段再异步补。
-
-    缓存：与 B2 同一份磁盘缓存（命中则 1ms）；本函数不写缓存，只读。
-    """
-    key = str(glb or "")
-    if not key:
-        return {}
-    disk = _f10_b2_load(key)
-    if disk is not None:
-        return {"val": disk.get("val") or {}, "fetched_at": disk.get("fetched_at")}
-    val = _step_valuation(key)
-    return {"val": val or {}, "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-
-
-def _step_valuation(key: str) -> dict[str, Any]:
-    """只跑 valuation 一步（不写缓存、不动熔断计数）。"""
-    out: dict[str, Any] = {}
-    with _f10_no_proxy():
-        try:
-            val = _f10_parse_valuation(_f10_call("valuation", key, req_id="200191"))
-            if val and any(v is not None for v in val.values()):
-                out = val
-        except Exception:  # noqa: BLE001 - 轻量口失败就当无值，不抛
-            out = {}
-    return out
-
-
-def f10_brief(glb: str, force: bool = False) -> dict[str, Any]:
-    """F10 **B2 段**（HTTP 批）一次取全，逐项独立降级。
-
-    `force=True`：跳过磁盘/内存缓存强制重拉（前端右键菜单「刷新F10」用）。
-
-    返回：::
-
-        {"val": {pe_ttm,pe_pct,pb_mrq,pb_pct,total_mcap,float_mcap},
-         "plans": [...], "north": {...}|None, "forecast": {...}|None,
-         "sector": str|None, "perf": {...}|None, "rzrq": [...],
-         "perf_q": {...}|None, "gdhs": {...}|None,
-         "source": "eltdx:f10(200191)", "errors": ["valuation", ...]}
-
-    边界：
-      · 任一项失败 → 该项空值 + 记进 `errors`，**不抛**；
-      · 总预算 `F10_BUDGET` 秒，超预算的剩余项直接跳过（记 `budget_exhausted`）；
-      · 整批全空且连续失败达 `F10_FAIL_STREAK` 次 → 熔断 `F10_SKIP_TTL` 秒（防每次刷新白等超时）；
-      · 结果缓存 `F10_TTL` 秒（键 = glb）。
-    """
-    key = str(glb or "")
-    empty = {"val": {}, "plans": [], "north": None, "forecast": None, "sector": None,
-             "perf": None, "rzrq": [], "perf_q": None, "gdhs": None,
-             "source": "eltdx:f10(200191)", "errors": [], "fetched_at": None}
-    if not key:
-        empty["errors"] = ["bad_code"]
-        return empty
-
-    # ── 2026-10-26 落盘缓存（主人选型）──
-    # B2 是基本面数据，同一交易日内直接读盘（≈5ms），跨日自动失效。
-    # 为什么不在内存 TTL 上拉长：进程重启/晚上关面板都会清空内存，而冷查要 7–12s；
-    # 只有落盘才能做到「每个代码一天只冷一次」。
-    disk = None if force else _f10_b2_load(key)
-    if disk is not None:
-        out_d = dict(empty)
-        out_d.update(disk)
-        out_d["errors"] = list(disk.get("errors") or [])
-        # 数据真实产生时间（不是本次返回时间）：前端据此提示「N 分钟前」
-        out_d["fetched_at"] = disk.get("fetched_at")
-        _f10_cache.put(key, dict(out_d))     # 顺手回过内存层（同一进程后续更快）
-        return out_d
-
-    hit = None if force else _f10_cache.get(key, F10_TTL)
-    if hit is not None:
-        return dict(hit)
-    if time.monotonic() < float(_f10_state.get("skip_until") or 0.0):
-        out = dict(empty)
-        out["errors"] = ["circuit_open"]
-        return out
-
-    code6 = key[-6:] if key[:2] in ("sh", "sz", "bj") else key[:6]
-    out = dict(empty)
-    errors: list[str] = []
-    deadline = time.monotonic() + F10_BUDGET
-
-    def _step(name: str, fn: Any) -> Any:
-        """跑一项：超预算 → 记 budget 并返回 None；异常 → 记 name 并返回 None。"""
-        if time.monotonic() > deadline:
-            if "budget_exhausted" not in errors:
-                errors.append("budget_exhausted")
-            return None
-        try:
-            return fn()
-        except Exception:  # noqa: BLE001 - 单项失败不影响其它项
-            errors.append(name)
-            return None
-
-    with _f10_no_proxy():
-        val = _step("valuation", lambda: _f10_parse_valuation(
-            _f10_call("valuation", key, req_id="200191")))
-        # 全 None 的估值 = 没取到（回 {}，让下游按「无值」处理，而不是一堆 null 键）
-        if val and any(v is not None for v in val.values()):
-            out["val"] = val
-        plans = _step("plans", lambda: _f10_parse_plans(
-            _f10_call("shareholder_change_plans", key)))
-        if plans:
-            out["plans"] = plans
-        north = _step("north", lambda: _f10_parse_north(
-            _f10_call("northbound_holding", key, section="bszj")))
-        if north:
-            out["north"] = north
-        fc = _step("forecast", lambda: _f10_call("profit_forecast", key))
-        if fc is not None:
-            out["forecast"] = _f10_parse_forecast(fc)
-            # 业绩历史与 forecast 同入口（5 表）：旧端为「502 重试互不牵连」另调一次，照搬
-            out["perf"] = _step("perf", lambda: _f10_parse_perf(
-                _f10_call("profit_forecast", key)))
-        rzrq = _step("rzrq", lambda: _f10_parse_rzrq(
-            _f10_call("stock_score", key, section="rzrq")))
-        if rzrq:
-            out["rzrq"] = rzrq
-        out["perf_q"] = _step("perf_q", lambda: _f10_parse_perf_q(
-            _f10_call("call", "CWServ.tdxf10_gg_cwfx", params=[code6, "zyzb", ""])))
-        out["gdhs"] = _step("gdhs", lambda: _f10_parse_gdhs(
-            _f10_call("call", "CWServ.tdxf10_gg_gdyj",
-                      params=[code6, "gdrs", "", "", "1", "1", "40"])))
-        out["sector"] = _step("sector", lambda: _f10_parse_sector(
-            _f10_call("stock_score", key)))
-
-    out["errors"] = errors
-    out["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    # 熔断计数：整批一个值都没拿到 = 一次硬失败
-    got_any = bool(out["val"] or out["plans"] or out["north"] or out["forecast"]
-                   or out["sector"] or out["perf"] or out["rzrq"]
-                   or out["perf_q"] or out["gdhs"])
-    if got_any:
-        _f10_state["fail_streak"] = 0
-        _f10_cache.put(key, dict(out))
-        # 落盘（整个 B2 段都是日级数据；写不进去只影响下次冷查速度）
-        _f10_b2_save(key, dict(out))
-    else:
-        _f10_state["fail_streak"] = int(_f10_state.get("fail_streak") or 0) + 1
-        if _f10_state["fail_streak"] >= F10_FAIL_STREAK:
-            _f10_state["skip_until"] = time.monotonic() + F10_SKIP_TTL
-    return out
+_f10_call = f10_call
 
 
 # ----------------------------------------------------------------------------
@@ -1529,6 +919,14 @@ def f10_b1_flow(glb: str) -> dict[str, Any]:
     if out:
         _B1_FLOW_CACHE.put(key, dict(out))
     return out
+
+
+def _today_str() -> str:
+    """缓存归属交易日（凌晨 8 点前算前一天，避免 0 点全体失效）。"""
+    now = datetime.now()
+    if now.hour < 8:
+        now = now - timedelta(days=1)
+    return now.strftime("%Y%m%d")
 
 
 def f10_b1_finance(glb: str) -> dict[str, Any]:

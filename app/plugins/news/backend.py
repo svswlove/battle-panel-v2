@@ -40,6 +40,22 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.core import paths
 
+try:
+    from . import ingest as _ingest  # type: ignore
+except ImportError:
+    try:
+        from app.plugins.news import ingest as _ingest  # type: ignore
+    except ImportError:
+        import importlib.util as _ilu
+        import sys as _sys
+
+        _spec = _ilu.spec_from_file_location("_panel_v2_news_ingest", Path(__file__).resolve().parent / "ingest.py")
+        if _spec is None or _spec.loader is None:
+            raise ImportError("无法加载 news/ingest.py")
+        _ingest = _ilu.module_from_spec(_spec)
+        _sys.modules[_spec.name] = _ingest
+        _spec.loader.exec_module(_ingest)
+
 TZ = timezone(timedelta(hours=8))
 USABILITY_ORDER = ("U0", "U1", "U2", "U3", "U4", "U5")
 TRADEABLE = ("U1", "U2")
@@ -315,6 +331,10 @@ def _focus_codes(ctx) -> Tuple[Optional[set], str]:
 
 
 def register(ctx):  # noqa: ANN001 - 契约签名
+    _ingest.bind_ctx(ctx)
+    reg = getattr(ctx, "register_hook", None)
+    if callable(reg):
+        reg("news.ingest", lambda trigger="manual": _ingest.run(trigger=trigger, ctx=ctx))
     router = APIRouter()
 
     # ---------------------------------------------------------------- 数据读取
@@ -500,7 +520,6 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         focus, focus_reason = _focus_codes(ctx)
         rows = _load_day(date8, q, focus)
         health = _health()
-        from app.core import news_ingest  # noqa: PLC0415 - 冷却状态在 core
         return {
             "ok": True,
             "date": date8,
@@ -509,7 +528,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             "counts": _counts(rows),
             "health": health,
             "focus": {"ok": focus is not None, "count": len(focus or ()), "reason": focus_reason},
-            "cooldown": news_ingest.cooldown_left(),
+            "cooldown": _ingest.cooldown_left(),
         }
 
     @router.get("/list")
