@@ -350,3 +350,26 @@ def test_kline_f10_passes_arch_guard_and_no_write_scan() -> None:
     rows = []
     _check_no_write_code(rows)
     assert rows and rows[0]["ok"], rows
+
+
+def test_quotes_f10_b1_finance_uses_today_str(monkeypatch: pytest.MonkeyPatch) -> None:
+    """回归：f10_b1_finance 依赖 quotes._today_str() 且命中山内缓存后只拉一次底层。"""
+    import types
+
+    calls: list[tuple[str, object]] = []
+    rec = types.SimpleNamespace(
+        gu_dong_ren_shu_raw_float=123456.0,
+        updated_date="2026-09-30",
+        ipo_date="2001-08-27",
+    )
+    Q._B1_FIN_CACHE.clear()
+
+    def _fake_call(op: str, codes, **_kw):
+        calls.append((op, list(codes)))
+        return types.SimpleNamespace(records=[rec])
+
+    monkeypatch.setattr(Q, "call", _fake_call)
+    expected = {"holders": 123456, "holder_report": "2026-09-30", "ipo_date": "2001-08-27"}
+    assert Q.f10_b1_finance("sh600519") == expected
+    assert Q.f10_b1_finance("sh600519") == expected
+    assert calls == [("corporate.finance_batch", ["sh600519"])]

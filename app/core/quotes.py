@@ -921,6 +921,14 @@ def f10_b1_flow(glb: str) -> dict[str, Any]:
     return out
 
 
+def _today_str() -> str:
+    """缓存归属交易日（凌晨 8 点前算前一天，避免 0 点全体失效）。"""
+    now = datetime.now()
+    if now.hour < 8:
+        now = now - timedelta(days=1)
+    return now.strftime("%Y%m%d")
+
+
 def f10_b1_finance(glb: str) -> dict[str, Any]:
     """股东户数 / 户数报告期 / 上市日（交易日 TTL，进程内）。"""
     key = str(glb or "")
