@@ -145,3 +145,97 @@ def test_root_mount_same_plugin_multiple_methods_allowed(tmp_path: Path) -> None
     with TestClient(create_app(plugins_dir=tmp_path)) as client:
         assert client.get("/api/items").json()["method"] == "get"
         assert client.post("/api/items").json()["method"] == "post"
+
+
+def _write_dual_plugin(
+    base: Path,
+    plugin_id: str,
+    plugin_routes: list[tuple[str, str]],
+    root_routes: list[tuple[str, str]],
+) -> Path:
+    pdir = base / plugin_id
+    pdir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "manifest_version": 1,
+        "id": plugin_id,
+        "name": plugin_id,
+        "version": "0.1.0",
+        "min_core_version": "0.1.0",
+        "enabled": True,
+        "kind": "domain",
+        "backend": {
+            "module": "backend",
+            "entry": "register",
+            "mount": "plugin",
+            "root_entry": "register_root",
+        },
+        "data": {"read": [], "write": []},
+    }
+    (pdir / "plugin.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    lines = [
+        "from fastapi import APIRouter",
+        "def register(ctx):",
+        "    r = APIRouter()",
+    ]
+    for idx, (method, path) in enumerate(plugin_routes):
+        m = method.lower()
+        lines.extend([
+            f"    @r.{m}({path!r})",
+            f"    def _p_{idx}():",
+            f"        return {{'plugin': {plugin_id!r}, 'scope': 'plugin', 'path': {path!r}}}",
+        ])
+    lines.extend(["    return r", "def register_root(ctx):", "    r = APIRouter()"])
+    for idx, (method, path) in enumerate(root_routes):
+        m = method.lower()
+        lines.extend([
+            f"    @r.{m}({path!r})",
+            f"    def _r_{idx}():",
+            f"        return {{'plugin': {plugin_id!r}, 'scope': 'root', 'path': {path!r}}}",
+        ])
+    lines.append("    return r")
+    (pdir / "backend.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return pdir
+
+
+def test_root_entry_mounts_both_plugin_and_root(tmp_path: Path) -> None:
+    """mount='plugin' + root_entry='register_root' 同时挂载 /api/p/<id>/* 与 /api/* 且不串门。"""
+    _write_dual_plugin(tmp_path, "dual_probe", [("get", "/summary")], [("get", "/legacy_item.json")])
+
+    with TestClient(create_app(plugins_dir=tmp_path)) as client:
+        r1 = client.get("/api/p/dual_probe/summary")
+        assert r1.status_code == 200
+        assert r1.json() == {"plugin": "dual_probe", "scope": "plugin", "path": "/summary"}
+
+        r2 = client.get("/api/legacy_item.json")
+        assert r2.status_code == 200
+        assert r2.json() == {"plugin": "dual_probe", "scope": "root", "path": "/legacy_item.json"}
+
+        assert client.get("/api/summary").status_code == 404
+        assert client.get("/api/p/dual_probe/legacy_item.json").status_code == 404
+
+
+def test_root_entry_conflict_raises(tmp_path: Path) -> None:
+    """root_entry 与其它 root_entry 或 mount=root 抢同一路径均触发根路径冲突 RuntimeError。"""
+    sub_a = tmp_path / "case_a"
+    _write_dual_plugin(sub_a, "dual_a", [("get", "/ok")], [("get", "/shared.json")])
+    _write_plugin(sub_a, "compat_b", "root", [("get", "/shared.json")])
+    with pytest.raises(RuntimeError) as exc_a:
+        create_app(plugins_dir=sub_a)
+    assert "根路径冲突" in str(exc_a.value) and "/api/shared.json" in str(exc_a.value)
+
+    sub_b = tmp_path / "case_b"
+    _write_dual_plugin(sub_b, "dual_a", [("get", "/ok1")], [("get", "/dup.json")])
+    _write_dual_plugin(sub_b, "dual_b", [("get", "/ok2")], [("get", "/dup.json")])
+    with pytest.raises(RuntimeError) as exc_b:
+        create_app(plugins_dir=sub_b)
+    assert "根路径冲突" in str(exc_b.value) and "/api/dup.json" in str(exc_b.value)
+
+
+def test_root_entry_validation(tmp_path: Path) -> None:
+    """非法 root_entry 或 mount='root' 混用 root_entry 均抛 ContractError。"""
+    pdir = _dir(tmp_path)
+    for bad in (123, "bad-name", "a.b"):
+        with pytest.raises(ContractError):
+            validate_manifest(_manifest(root_entry=bad), pdir)
+    with pytest.raises(ContractError):
+        validate_manifest(_manifest(mount="root", root_entry="register_root"), pdir)

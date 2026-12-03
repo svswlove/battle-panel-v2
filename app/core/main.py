@@ -93,6 +93,7 @@ class PluginRecord:
     timeout_ms: int = 5000
     enabled: bool = True
     router: APIRouter | None = None
+    root_router: APIRouter | None = None
 
     def health(self) -> dict[str, Any]:
         return {
@@ -224,6 +225,7 @@ def _load_all(plugins_dir: Path) -> list[PluginRecord]:
                 manifest=loaded.manifest,
                 timeout_ms=loaded.manifest.backend.timeout_ms,
                 router=loaded.router,
+                root_router=loaded.root_router,
             )
         )
 
@@ -255,27 +257,32 @@ def create_app(
     # 所以需要让兼容插件能注册到根。
     # 冲突保护：同一路径被两个插件注册就直接报错（启动即暴露，不静默覆盖）。
     claimed: dict[str, str] = {}
+
+    def _mount_root_router(rtr: APIRouter, pid: str) -> None:
+        for route in rtr.routes:
+            path = getattr(route, "path", "")
+            if not path:
+                continue
+            full = "/api" + path
+            prev = claimed.get(full)
+            if prev and prev != pid:
+                raise RuntimeError(
+                    "根路径冲突：%s 已被插件 %s 注册（%s）" % (full, prev, pid))
+            claimed[full] = pid
+        app.include_router(rtr, prefix="/api")
+        logger.info("已挂载插件 %s -> /api（根路径，%d 个路由）", pid, len(rtr.routes))
+
     for record in records:
         if not (record.ok and record.enabled and record.router is not None):
             continue
         mount = (record.manifest.backend.mount or "plugin").lower()
         if mount == "root":
-            for route in record.router.routes:
-                path = getattr(route, "path", "")
-                if not path:
-                    continue
-                full = "/api" + path
-                prev = claimed.get(full)
-                if prev and prev != record.id:
-                    raise RuntimeError(
-                        "根路径冲突：%s 已被插件 %s 注册（%s）" % (full, prev, record.id))
-                claimed[full] = record.id
-            app.include_router(record.router, prefix="/api")
-            logger.info("已挂载插件 %s -> /api（根路径，%d 个路由）", record.id,
-                        len(record.router.routes))
+            _mount_root_router(record.router, record.id)
         else:
             app.include_router(record.router, prefix=f"/api/p/{record.id}")
             logger.info("已挂载插件 %s -> /api/p/%s", record.id, record.id)
+            if record.root_router is not None:
+                _mount_root_router(record.root_router, record.id)
 
     loaded_ids = [r.id for r in records if r.ok and r.enabled]
 
