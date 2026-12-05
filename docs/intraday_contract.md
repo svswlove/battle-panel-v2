@@ -1,4 +1,4 @@
-# intraday 插件数据契约（v0.1.0 · 2026-10-24）
+# intraday 插件数据契约（v0.1.8 · 2026-12-05）
 
 卡：`intraday.main`（标题「盘中」，slot=main，order=15，`refreshEvery: 20000`）。
 任务书：`docs/task_R1_intraday.md`。行为基准：旧端 `engine/web/index.html` 的「盘中」Tab。
@@ -12,6 +12,14 @@
 | 广度 880 | `GET /api/breadth_880.json` | `compat_sector`（mount=root） | today / prev（涨跌平/涨跌停/成交额/统计） |
 | 板块轨迹摘要 | `GET /api/p/intraday/summary` | **本插件** | 当日全A 序列 + 最新快照领先/落后各 top 板块 |
 | 盘中脉冲 | `GET /api/sector_intraday.json?codes=` | `compat_sector`（mount=root） | 每个码的 `points[{t, amv_pct, change_pct}]` |
+| 实时行情 KPI（紧凑卡） | `GET /api/intraday.json`（`market_quotes` 段） | 旧引擎落盘（root） | 10 个指数的点位/涨跌幅 + 本卡自取的 60 日背景线 |
+| **指数同屏对比（分时网格，v0.1.8）** | `GET /api/p/kline/intraday/{ts_code}` | `kline` 插件 | 241 槽位分时：`pre_close` + `points[{t, close, avg, volume, amount, cum_volume}]` |
+| 同屏对比 · 昨日同刻基准 | `GET /api/p/kline/intraday_multi/{ts_code}?days=2` | `kline` 插件 | 上一交易日的分时（只取 `points[].amount` 做累计额分母，一日一次） |
+
+**分时口径只有一个 owner（kline）**：本插件不合成 09:30 首根、不合并 13:00/13:01、
+不算均价，`buildSeries` 只做「close→涨跌幅、amount→柱高、累计额比」三件展示换算。
+另记一条实测事实：**eltdx 指数分钟线的 `amount` 与 `volume_lots` 恒为 1:10000 关系**，
+故 kline 的 `avg = 累计额/累计量` 对指数恒等于 100.0——同屏对比**不画均价线**（画出来是死平线）。
 
 ## 2. `/api/p/intraday/summary`
 
