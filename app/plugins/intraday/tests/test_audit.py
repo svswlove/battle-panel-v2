@@ -446,6 +446,8 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
     assert g["diffFilled"] == 10, "成交对比铺底：10 格都要画出面积（今日 1.0x vs 昨日 0.8x = 全区放量）"
     assert g["toolInHeader"] is True, "工具条在标题栏（主人 2026-12-05 标注）"
     assert g["toolInHost"] is False, "工具条不再占图格上面一整行"
+    assert g["areaPaths"] == 0, "零轴到价格线的填充已删（主人标注：那块绿底要去掉）"
+    assert g["draggable"] is True, "每格可拖拽排序"
     assert "较昨" in g["roFirst"], "行首读数带较昨同刻量比"
     assert g["compactHidden"] is True, "默认分时网格，紧凑卡收起（不是删掉）"
     assert (o["sessIdx"] < o["quotesIdx"] < o["turnoverIdx"] < o["sectorIdx"]

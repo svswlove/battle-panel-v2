@@ -7,8 +7,8 @@
  * 输出：最后一行 JSON（pytest 取最后一行）。
  */
 import {
-  SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, linePath, areaPath, volBars, ratioText,
-  diffSeries, maxAbsOf, diffAreaPaths,
+  SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, linePath, volBars, ratioText,
+  diffSeries, maxAbsOf, diffAreaPaths, applyOrder,
 } from '../frontend/indexgrid.js';
 
 const out = {};
@@ -90,9 +90,7 @@ out.line = {
 // 中线 = 昨收：0% 必须落在 h/2
 out.zeroAtMid = /M0\.0 56\.0/.test(linePath([0, 0], 2, 112));
 
-// ---- 面积：闭合到昨收线 ----
-const area = areaPath([0, 0.5, -0.5], 2, 112);
-out.area = { d: area, closed: /Z$/.test(area), hasMid: /56\.0/.test(area), empty: areaPath([null, null], 2, 112) };
+// ---- 面积层已停用（2026-12-05 主人：零轴到价格线的填充不要）——只验线路径 ----
 
 // ---- 分钟额柱：按上一分钟收盘分涨跌，宽度按 241 槽位算 ----
 const bars = volBars([0, 3e9, 1e9, 6e9], [0, 100, 101, 99], 6e9, 40);
@@ -134,6 +132,16 @@ out.diffPaths = {
   onlyDown: diffAreaPaths([-1, -2, -3], 3, 112).up === '',
   zeroMax: diffAreaPaths([1, 2], 0, 112),
   none: diffAreaPaths([null, null], 5, 112),
+};
+
+// ---- 拖拽排序：吃顺序表，排过的按表、没排过的接在后面（保持原相对序） ----
+const C = [{ ts: 'A' }, { ts: 'B' }, { ts: 'C' }, { ts: 'D' }];
+out.order = {
+  noop: applyOrder(C, []).map((x) => x.ts),
+  full: applyOrder(C, ['D', 'B', 'A', 'C']).map((x) => x.ts),
+  partial: applyOrder(C, ['C']).map((x) => x.ts),
+  stale: applyOrder(C, ['Z', 'B']).map((x) => x.ts),
+  bad: applyOrder(C, null).map((x) => x.ts),
 };
 
 console.log(JSON.stringify(out));

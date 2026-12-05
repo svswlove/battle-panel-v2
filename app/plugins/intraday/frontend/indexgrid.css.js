@@ -69,14 +69,12 @@ const CSS = `
 /* 昨收零轴（虚线，与中线重合） */
 .it-card .ig-zero { stroke:var(--line); stroke-width:1; stroke-dasharray:3 3;
   vector-effect:non-scaling-stroke; }
-/* 成交对比铺底（今日累计额 − 昨同刻累计额，中线为零轴；正=放量红、负=缩量绿，只到半透明） */
+/* 成交对比铺底（今日累计额 − 昨同刻累计额，中线为零轴；正=放量红、负=缩量绿，只到半透明）
+   2026-12-05 主人：零轴到价格线那块块面积（涨跌幅面积）不要了，只留成交对比铺底 */
 .it-card .ig-diff-up { fill:var(--up); opacity:0.13; stroke:none; }
 .it-card .ig-diff-down { fill:var(--down); opacity:0.13; stroke:none; }
-.it-card .ig-area { stroke:none; fill:var(--accent); opacity:0.12; }
 .it-card .ig-line { fill:none; stroke:var(--fg); stroke-width:1.4;
   vector-effect:non-scaling-stroke; stroke-linejoin:round; }
-.it-card .ig-cell.it-up .ig-area { fill:var(--up); }
-.it-card .ig-cell.it-down .ig-area { fill:var(--down); }
 .it-card .ig-cell.it-up .ig-line { stroke:var(--up); }
 .it-card .ig-cell.it-down .ig-line { stroke:var(--down); }
 .it-card .ig-vup { stroke:var(--up); stroke-width:2.2; opacity:0.7; }
@@ -90,6 +88,10 @@ const CSS = `
 /* 时间轴：与纵轴槽同宽左边距，五个刻度均匀摆开 */
 .it-card .ig-time { display:flex; justify-content:space-between; padding:2px 0 0 42px;
   font-size:0.62rem; line-height:1.2; color:var(--dim); }
+
+/* 拖拽排序（2026-12-05 主人：卡片要能拖动排序） */
+.it-card .ig-cell.ig-dragging { opacity:0.4; }
+.it-card .ig-cell.ig-drop { outline:1px dashed var(--accent); outline-offset:-2px; }
 
 /* 一列：把图拉高，宽高比不至于压成一条线 */
 .it-card .ig-grid[data-cols="1"] .ig-price { height:180px; }

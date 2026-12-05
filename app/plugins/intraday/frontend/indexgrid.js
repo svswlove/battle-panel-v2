@@ -48,6 +48,8 @@ export const CONCURRENCY = 4;
 export const COLS_DEFAULT = 3;
 export const COLS_KEY = 'it_ig_cols';
 export const MODE_KEY = 'it_ig_mode';
+/** 用户拖拽排序的码序（JSON 数组，存 localStorage） */
+export const ORDER_KEY = 'it_ig_order';
 
 // ============================================================================
 // 纯函数层（无 DOM，单测直接打）
@@ -169,29 +171,6 @@ export function linePath(vals, half, h, w) {
   return d.trim();
 }
 
-/** 线下面积：只在第一个到最后一个有效点之间闭合到昨收线（h/2），中间缺值跳过不断块 */
-export function areaPath(vals, half, h, w) {
-  const arr = vals || [];
-  const n = arr.length;
-  let first = -1;
-  let last = -1;
-  for (let i = 0; i < n; i += 1) {
-    if (arr[i] != null && isFinite(arr[i])) { if (first < 0) first = i; last = i; }
-  }
-  if (first < 0 || last <= first) return '';
-  const W = w == null ? VIEW_W : w;
-  const span = half > 0 ? half : MIN_HALF_PCT;
-  let d = 'M' + xOf(first, n, W).toFixed(1) + ' ' + yOf(arr[first], span, h).toFixed(1) + ' ';
-  for (let i = first + 1; i <= last; i += 1) {
-    const v = arr[i];
-    if (v == null || !isFinite(v)) continue;
-    d += 'L' + xOf(i, n, W).toFixed(1) + ' ' + yOf(v, span, h).toFixed(1) + ' ';
-  }
-  const base = (h / 2).toFixed(1);
-  d += 'L' + xOf(last, n, W).toFixed(1) + ' ' + base + ' L'
-    + xOf(first, n, W).toFixed(1) + ' ' + base + ' Z';
-  return d;
-}
 
 /** 该分钟量柱朝上（涨）还是朝下（跌）：与上一分钟收盘比；第一根与昨收比 */
 function barUp(closes, i) {
@@ -340,8 +319,8 @@ async function pool(items, limit, fn, signal) {
   return out;
 }
 
-/** 行情小卡给的 codes → [ts_code, name]（顺序照旧，全A 在最前） */
-function normalizeCodes(quotes) {
+/** 行情小卡给的 codes → [ts_code, name]（用户拖拽顺序优先，没排过的保持原序排最后） */
+function normalizeCodes(quotes, order) {
   const out = [];
   (quotes || []).forEach((q) => {
     const ts = q && q.code ? String(q.code).trim().toUpperCase() : '';
@@ -349,7 +328,24 @@ function normalizeCodes(quotes) {
     if (out.some((x) => x.ts === ts)) return;
     out.push({ ts: ts, name: q.name ? String(q.name) : ts });
   });
-  return out;
+  return applyOrder(out, order);
+}
+
+/**
+ * 拖拽排序（2026-12-05 主人：卡片要能拖动排序）。纯函数，单测直接打：
+ * 顺序表里有的按它的下标排，没排过的保持原相对顺序接在后面（新指数入场不会被挤到最前）。
+ */
+export function applyOrder(codes, order) {
+  const list = (codes || []).slice();
+  const ord = Array.isArray(order) ? order : [];
+  const rank = (ts) => {
+    const i = ord.indexOf(ts);
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return list
+    .map((c, i) => ({ c: c, i: i }))
+    .sort((a, b) => (rank(a.c.ts) - rank(b.c.ts)) || (a.i - b.i))
+    .map((x) => x.c);
 }
 
 // ============================================================================
@@ -367,6 +363,16 @@ const readStore = (key, fallback) => {
 const writeStore = (key, v) => {
   try { localStorage.setItem(key, String(v)); } catch (e) { /* 隐私模式：不存也能用 */ }
 };
+/** 读拖拽顺序（坏数据/无存储 → 空表 = 按行情原序） */
+const readOrder = () => {
+  try {
+    const raw = localStorage.getItem(ORDER_KEY);
+    const arr = raw ? JSON.parse(raw) : null;
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : [];
+  } catch (e) {
+    return [];
+  }
+};
 
 export function createState(host, opts) {
   const o = opts || {};
@@ -380,6 +386,7 @@ export function createState(host, opts) {
     toolHost: o.toolHost || null,   // 标题栏里的工具条宿主（主人 2026-12-05：工具条搬到标题行）
     cols: cols,
     mode: mode,
+    order: readOrder(),       // 拖拽排序后的码序（空 = 原序）
     codes: [],
     today: Object.create(null),   // ts → buildSeries 结果
     base: Object.create(null),    // ts → 昨日累计额[]
@@ -396,6 +403,13 @@ export function createState(host, opts) {
     _onClick: null,
     _onMove: null,
     _onLeave: null,
+    _onDragStart: null,
+    _onDragOver: null,
+    _onDrop: null,
+    _onDragEnd: null,
+    dragTs: null,
+    dropTs: null,
+    dropEl: null,
   };
 }
 
@@ -417,7 +431,7 @@ const TOOL_HTML = '<span class="ig-tool">'
 function cellHtml(c) {
   const ts = esc(c.ts);
   const nm = esc(c.name);
-  return '<div class="ig-cell" data-code="' + ts + '">'
+  return '<div class="ig-cell" data-code="' + ts + '" draggable="true" title="拖拽可换位置">'
     + '<div class="ig-hd"><span class="ig-name" data-open-kline="' + ts + '" data-open-name="' + nm
     + '" title="' + ts + ' · 点名字开 K 线">' + nm + '</span>'
     + '<span class="ig-ro"><b>—</b></span></div>'
@@ -427,7 +441,6 @@ function cellHtml(c) {
     + '<svg class="ig-price" viewBox="0 0 ' + VIEW_W + ' ' + PRICE_H + '" preserveAspectRatio="none" aria-hidden="true">'
     // 成交对比背景（2026-12-05 主人：参考站的成交对比铺底要做进来）——垫在最下面，分时线永远在最上层
     + '<path class="ig-diff-up" d=""></path><path class="ig-diff-down" d=""></path>'
-    + '<path class="ig-area" d=""></path>'
     + '<line class="ig-zero" x1="0" y1="' + (PRICE_H / 2) + '" x2="' + VIEW_W + '" y2="' + (PRICE_H / 2) + '"></line>'
     + '<path class="ig-line" d=""></path>'
     + '</svg>'
@@ -477,7 +490,7 @@ function ensureCells(st) {
     ro: el.querySelector('.ig-ro'),
     yax: Array.from(el.querySelectorAll('.ig-yax span')),
     line: el.querySelector('.ig-line'),
-    area: el.querySelector('.ig-area'),
+    // 格子 DOM 引用（不再有涨跌幅面积层：2026-12-05 主人要求去掉）
     dup: el.querySelector('.ig-diff-up'),
     ddown: el.querySelector('.ig-diff-down'),
     vup: el.querySelector('.ig-vup'),
@@ -546,7 +559,6 @@ export function paint(st) {
   st.cells.forEach((cell) => {
     const s = st.today[cell.ts];
     const half = halfSpanOf(s ? s.pct : []);
-    const areaP = s && s.ok ? areaPath(s.pct, half, PRICE_H) : '';
     const lineP = s && s.ok ? linePath(s.pct, half, PRICE_H) : '';
     const bars = s && s.ok
       ? volBars(s.amt, s.close, s.maxAmt, VOL_H)
@@ -561,7 +573,6 @@ export function paint(st) {
     if (sig !== cell.sig) {
       cell.sig = sig;
       cell.line.setAttribute('d', lineP);
-      cell.area.setAttribute('d', areaP);
       cell.dup.setAttribute('d', dp.up);
       cell.ddown.setAttribute('d', dp.down);
       cell.vup.setAttribute('d', bars.up);
@@ -645,7 +656,69 @@ export function bind(st) {
   st.dom.tool.addEventListener('click', st._onClick);
   st.dom.grid.addEventListener('pointermove', st._onMove);
   st.dom.grid.addEventListener('pointerleave', st._onLeave);
+  // ---- 拖拽排序（2026-12-05 主人：卡片要能拖动排序）
+  // 用原生 HTML5 DnD：拖拽期间浏览器不发 pointermove，不会跟游标抢事件；
+  // 落点决定插入位置（拖到目标格的位置上就插入那里），顺序写 localStorage。
+  st._onDragStart = (ev) => {
+    const cell = ev.target && ev.target.closest ? ev.target.closest('.ig-cell') : null;
+    if (!cell) { ev.preventDefault(); return; }
+    st.dragTs = cell.getAttribute('data-code');
+    cell.classList.add('ig-dragging');
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = 'move';
+      try { ev.dataTransfer.setData('text/plain', st.dragTs || ''); } catch (e) { /* 老 API */ }
+    }
+  };
+  st._onDragOver = (ev) => {
+    if (!st.dragTs) return;
+    const cell = ev.target && ev.target.closest ? ev.target.closest('.ig-cell') : null;
+    if (!cell) return;
+    ev.preventDefault();   // 不 preventDefault 就不允许落下
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    if (st.dropTs === cell.getAttribute('data-code')) return;
+    if (st.dropEl) st.dropEl.classList.remove('ig-drop');
+    st.dropTs = cell.getAttribute('data-code');
+    st.dropEl = cell;
+    if (st.dropTs !== st.dragTs) cell.classList.add('ig-drop');
+  };
+  st._onDrop = (ev) => {
+    if (!st.dragTs) return;
+    ev.preventDefault();
+    const cell = ev.target && ev.target.closest ? ev.target.closest('.ig-cell') : null;
+    const to = cell ? cell.getAttribute('data-code') : null;
+    if (to && to !== st.dragTs) {
+      const order = st.codes.map((c) => c.ts);
+      const from = order.indexOf(st.dragTs);
+      const at = order.indexOf(to);
+      if (from >= 0 && at >= 0) {
+        order.splice(from, 1);
+        order.splice(at, 0, st.dragTs);
+        st.order = order;
+        writeStore(ORDER_KEY, JSON.stringify(order));
+        st.codes = applyOrder(st.codes, st.order);
+        ensureCells(st);     // 顺序变了 → 重建骨架（格数不变，只是重排）
+        paint(st);
+      }
+    }
+    clearDrag(st);
+  };
+  st._onDragEnd = () => clearDrag(st);
+  st.dom.grid.addEventListener('dragstart', st._onDragStart);
+  st.dom.grid.addEventListener('dragover', st._onDragOver);
+  st.dom.grid.addEventListener('drop', st._onDrop);
+  st.dom.grid.addEventListener('dragend', st._onDragEnd);
   applyMode(st);
+}
+
+/** 清掉拖拽的临时态（拖完、取消、掉在外面都走这里） */
+function clearDrag(st) {
+  if (st.dropEl) st.dropEl.classList.remove('ig-drop');
+  st.dropEl = null;
+  st.dropTs = null;
+  if (!st.dragTs) return;
+  const el = st.dom.grid ? st.dom.grid.querySelector('.ig-cell.ig-dragging') : null;
+  if (el) el.classList.remove('ig-dragging');
+  st.dragTs = null;
 }
 
 /** 昨日同刻基准：一交易日只取一次（当日产物就位后不再重复）。失败静默 → 读数少一列 */
@@ -678,7 +751,7 @@ async function loadBase(st, list) {
  */
 export async function load(st, quotes) {
   if (!st || !st.alive || !st.api) return;
-  st.codes = normalizeCodes(quotes);
+  st.codes = normalizeCodes(quotes, st.order);
   ensureCells(st);
   if (!st.codes.length) {
     paint(st);
@@ -728,6 +801,16 @@ export function unbind(st) {
     st.dom.grid.removeEventListener('pointermove', st._onMove);
     st.dom.grid.removeEventListener('pointerleave', st._onLeave);
   }
+  if (st.dom.grid) {
+    if (st._onDragStart) st.dom.grid.removeEventListener('dragstart', st._onDragStart);
+    if (st._onDragOver) st.dom.grid.removeEventListener('dragover', st._onDragOver);
+    if (st._onDrop) st.dom.grid.removeEventListener('drop', st._onDrop);
+    if (st._onDragEnd) st.dom.grid.removeEventListener('dragend', st._onDragEnd);
+  }
+  st._onDragStart = null;
+  st._onDragOver = null;
+  st._onDrop = null;
+  st._onDragEnd = null;
   st._onClick = null;
   st._onMove = null;
   st._onLeave = null;

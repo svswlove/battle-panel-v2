@@ -134,15 +134,23 @@ def test_line_breaks_on_holes(pure: dict) -> None:
     assert pure["zeroAtMid"] is True, "0% 必须落在纵向中线"
 
 
-def test_area_and_bars(pure: dict) -> None:
-    a = pure["area"]
-    assert a["closed"] is True and a["hasMid"] is True and a["empty"] == ""
+def test_bars(pure: dict) -> None:
     b = pure["bars"]
     assert b["up"] == 2 and b["down"] == 1, "按上一分钟收盘分涨跌"
     assert b["zeroAmtSkipped"] is True, "零成交额不画柱"
     assert b["noMax"] == "", "没有最大值就不归一化（不除零）"
     assert b["full"] is True, "当日最大分钟额顶满高度"
     assert 2.0 <= b["bw"] <= 2.4, "柱宽按 241 槽位等分（600/241×0.88≈2.19 用户单位）"
+
+
+def test_apply_order(pure: dict) -> None:
+    """拖拽排序：排过的按表，没排过的保持原相对序接在后面。"""
+    o = pure["order"]
+    assert o["noop"] == ["A", "B", "C", "D"]
+    assert o["full"] == ["D", "B", "A", "C"]
+    assert o["partial"] == ["C", "A", "B", "D"]
+    assert o["stale"] == ["B", "A", "C", "D"], "顺序表里已不存在的码直接忽略"
+    assert o["bad"] == ["A", "B", "C", "D"], "无顺序表 = 原序"
 
 
 def test_ratio(pure: dict) -> None:
@@ -169,6 +177,16 @@ def test_css_has_diff_layer() -> None:
     css = GRID_CSS.read_text(encoding="utf-8")
     assert ".ig-diff-up" in css and ".ig-diff-down" in css, "成交对比铺底两条 path 要有样式"
     assert ".ig-toolhost" in css and "margin-left:auto" in css, "工具条靠右进标题栏"
+    assert ".ig-area" not in css, "涨跌幅面积已停用（主人 2026-12-05）"
+    assert ".ig-dragging" in css and ".ig-drop" in css, "拖拽态与落点高亮要有样式"
+
+
+def test_no_area_layer_and_draggable() -> None:
+    src = GRID.read_text(encoding="utf-8")
+    assert "<path class=\"ig-area\"" not in src, "渲染层不再画涨跌幅面积"
+    assert "areaPath" not in src, "面积路径函数已随需求删除（不留死代码）"
+    assert "draggable=\"true\"" in src, "格子可拖拽"
+    assert "ORDER_KEY" in src and "applyOrder" in src, "拖拽顺序要持久化并按表排序"
 
 
 def test_frontend_passes_tool_host() -> None:

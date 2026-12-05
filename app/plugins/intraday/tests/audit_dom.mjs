@@ -234,6 +234,9 @@ export async function run() {
           priceFilled: filled('.ig-line'),
           volFilled: filled('.ig-vup') + filled('.ig-vdown'),
           diffFilled: filled('.ig-diff-up') + filled('.ig-diff-down'),
+          areaPaths: host.querySelectorAll('.ig-area').length,   // 必须 0（2026-12-05 主人：填充去掉）
+          draggable: cells.length > 0
+            && cells.every((c) => c.getAttribute('draggable') === 'true'),
           toolInHeader: !!doc.querySelector('.it-sec-hd .ig-tool'),
           toolInHost: !!host.querySelector('.ig-tool'),
           yticks: ((cells[0] || { querySelectorAll: () => [] }).querySelectorAll('.ig-yax span').length),
