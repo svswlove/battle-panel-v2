@@ -1171,14 +1171,19 @@ export default {
       // 由 audit.paint() 自己管（记住展开态、内容没变则整体替换一次）。
       secQuotes.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>实时行情</b>'
-        + '<span class="it-sec-n">指数分时网格（昨收=0% 零轴对称 + 分钟成交额）｜ 紧凑卡保留旧页 4677-4685 KPI'
-        + '（分时 /api/p/kline/intraday · KPI /api/intraday.json）</span></div>');
+        + '<span class="it-sec-n">指数分时网格（昨收=0% 零轴对称 + 分钟成交额 + 成交对比背景）｜ 紧凑卡保留旧页 4677-4685 KPI'
+        + '（分时 /api/p/kline/intraday · KPI /api/intraday.json）</span>'
+        // 2026-12-05 主人标注：工具条要放到标题栏（不在图格下面占一整行）
+        + '<span class="ig-toolhost"></span></div>');
       secQuotes.append(quotesBody);
       // 分时网格宿主（2026-12-05）：紧凑卡仍在 quotesBody 里照原样渲染（不参与显隐切换时重建），
       // 两个视图共用一份码表（market_quotes），切换只改显隐，不重取数。
       const gridHost = div('ig-host');
       secQuotes.append(gridHost);
-      S.grid = indexgrid.createState(gridHost, { api: api, compactEl: quotesBody });
+      S.grid = indexgrid.createState(gridHost, {
+        api: api, compactEl: quotesBody,
+        toolHost: secQuotes.querySelector('.ig-toolhost'),
+      });
       indexgrid.bind(S.grid);
       secTurnover.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>两市成交额</b></div>');

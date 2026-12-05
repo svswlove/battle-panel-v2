@@ -8,6 +8,7 @@
  */
 import {
   SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, linePath, areaPath, volBars, ratioText,
+  diffSeries, maxAbsOf, diffAreaPaths,
 } from '../frontend/indexgrid.js';
 
 const out = {};
@@ -110,6 +111,29 @@ out.ratio = {
   noBase: ratioText(100, 0),
   missing: ratioText(100, null),
   half: ratioText(50, 100),
+};
+
+// ---- 成交对比（今日累计额 − 昨同刻累计额） ----
+const dS = diffSeries([10, 20, 30, 40], [10, 15, 30, 50]);
+out.diff = {
+  series: dS,
+  len: dS.length,
+  maxAbs: maxAbsOf(dS),
+  emptyMax: maxAbsOf([]),
+};
+// 缺失基准的槽位必须是 null（不拿 0 充数）
+out.diffGap = diffSeries([5, 6], [5]);
+const dp = diffAreaPaths([0, 5, -5, 8], 8, 112);
+out.diffPaths = {
+  up: dp.up.slice(0, 1),
+  down: dp.down.slice(0, 1),
+  upClosed: /Z$/.test(dp.up) && /Z$/.test(dp.down),
+  upHasMid: /56\.0/.test(dp.up),
+  // 全正 -> 只有上面一块；全负 -> 只有下面一块
+  onlyUp: diffAreaPaths([1, 2, 3], 3, 112).down === '',
+  onlyDown: diffAreaPaths([-1, -2, -3], 3, 112).up === '',
+  zeroMax: diffAreaPaths([1, 2], 0, 112),
+  none: diffAreaPaths([null, null], 5, 112),
 };
 
 console.log(JSON.stringify(out));

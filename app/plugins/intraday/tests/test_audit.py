@@ -443,6 +443,9 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
     assert g["yticks"] == 3 and g["yFirst"][1] == "0.00%", "零轴对称三刻度，中线 = 昨收"
     assert g["klineLinks"] == 10, "名字可跳 K 线"
     assert g["klineCalls"] == 10 and g["baseCalls"] == 10, "今日分时 10 路 + 昨日基准 10 路"
+    assert g["diffFilled"] == 10, "成交对比铺底：10 格都要画出面积（今日 1.0x vs 昨日 0.8x = 全区放量）"
+    assert g["toolInHeader"] is True, "工具条在标题栏（主人 2026-12-05 标注）"
+    assert g["toolInHost"] is False, "工具条不再占图格上面一整行"
     assert "较昨" in g["roFirst"], "行首读数带较昨同刻量比"
     assert g["compactHidden"] is True, "默认分时网格，紧凑卡收起（不是删掉）"
     assert (o["sessIdx"] < o["quotesIdx"] < o["turnoverIdx"] < o["sectorIdx"]

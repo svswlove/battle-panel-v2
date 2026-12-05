@@ -133,13 +133,14 @@ export async function run() {
       for (let m = 13 * 60 + 1; m <= 15 * 60; m += 1) push(Math.floor(m / 60), m % 60);
       return s;
     };
-    const mkIdxPoints = (pre, n) => {
+    const mkIdxPoints = (pre, n, scale) => {
       const slots = mkIdxSlots();
+      const k = scale == null ? 1 : scale;
       const out = [];
       for (let i = 0; i < n; i += 1) {
         const wob = (i % 7) - 3;
         out.push({ t: slots[i], close: Math.round((pre + wob) * 100) / 100, avg: pre,
-          volume: i ? 1e6 : 0, amount: i ? 1e8 * (1 + (i % 5)) : 0, cum_volume: i ? 1e6 : 0 });
+          volume: i ? 1e6 : 0, amount: i ? Math.round(1e8 * (1 + (i % 5)) * k) : 0, cum_volume: i ? 1e6 : 0 });
       }
       return out;
     };
@@ -166,7 +167,7 @@ export async function run() {
         // 指数分时网格（indexgrid.js）：今日分时 + 昨日基准（给「较昨同刻」读数）
         if (p.indexOf('/api/p/kline/intraday_multi/') === 0) {
           return { ok: true, days: [
-            { date: '20261022', prev_close: 3600, points: mkIdxPoints(3600, 241), count: 241 },
+            { date: '20261022', prev_close: 3600, points: mkIdxPoints(3600, 241, 0.8), count: 241 },
             { date: '20261023', prev_close: 3610, points: mkIdxPoints(3610, 241), count: 241 },
           ] };
         }
@@ -232,6 +233,9 @@ export async function run() {
           names: cells.map((c) => (c.querySelector('.ig-name') || {}).textContent),
           priceFilled: filled('.ig-line'),
           volFilled: filled('.ig-vup') + filled('.ig-vdown'),
+          diffFilled: filled('.ig-diff-up') + filled('.ig-diff-down'),
+          toolInHeader: !!doc.querySelector('.it-sec-hd .ig-tool'),
+          toolInHost: !!host.querySelector('.ig-tool'),
           yticks: ((cells[0] || { querySelectorAll: () => [] }).querySelectorAll('.ig-yax span').length),
           yFirst: cells.length
             ? [].map.call(cells[0].querySelectorAll('.ig-yax span'), (n) => n.textContent) : [],

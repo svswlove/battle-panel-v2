@@ -241,6 +241,75 @@ export function ratioText(todayCum, baseCum) {
   return '×' + (a / b).toFixed(2);
 }
 
+/**
+ * 成交对比：今日累计成交额 − 昨日同刻累计成交额（正 = 放量，负 = 缩量）。
+ * 参考站 onechartlab 的「成交对比」就是这个差值，它在主图里以中线为零轴铺底。
+ * 基准没有槽位 → 该槽 null（不拿 0 充数，否则图上会凭空少一块）。
+ */
+export function diffSeries(cum, base) {
+  const a = cum || [];
+  const b = base || [];
+  const out = new Array(a.length).fill(null);
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i += 1) {
+    const x = finite(a[i]);
+    const y = finite(b[i]);
+    out[i] = (x == null || y == null) ? null : x - y;
+  }
+  return out;
+}
+
+/** 绝对值最大（纵轴半幅用）；空/全 0 → 0 */
+export function maxAbsOf(vals) {
+  let m = 0;
+  (vals || []).forEach((v) => {
+    const n = finite(v);
+    if (n != null) m = Math.max(m, Math.abs(n));
+  });
+  return m;
+}
+
+/**
+ * 成交对比背景：正值一条（中线以上）、负值一条（中线以下），各自闭合到中线。
+ * 跨零不切分、直接钳到 0（max(0,v) / min(0,v)），视觉上是两块叠在一起的半透明面积，
+ * 比逐点切分便宜得多，且分时线始终压在最上层。
+ */
+export function diffAreaPaths(vals, maxAbs, h, w) {
+  const arr = vals || [];
+  const n = arr.length;
+  const W = w == null ? VIEW_W : w;
+  const span = finite(maxAbs);
+  if (!n || span == null || !(span > 0)) return { up: '', down: '' };
+  let first = -1;
+  let last = -1;
+  let hasUp = false;
+  let hasDown = false;
+  for (let i = 0; i < n; i += 1) {
+    const v = finite(arr[i]);
+    if (v == null) continue;
+    if (first < 0) first = i;
+    last = i;
+    if (v > 0) hasUp = true;
+    if (v < 0) hasDown = true;
+  }
+  if (first < 0 || last <= first) return { up: '', down: '' };
+  const base = (h / 2).toFixed(1);
+  const build = (clamp) => {
+    let d = 'M' + xOf(first, n, W).toFixed(1) + ' ' + yOf(clamp(arr[first]), span, h).toFixed(1) + ' ';
+    for (let i = first + 1; i <= last; i += 1) {
+      const v = finite(arr[i]);
+      if (v == null) continue;
+      d += 'L' + xOf(i, n, W).toFixed(1) + ' ' + yOf(clamp(v), span, h).toFixed(1) + ' ';
+    }
+    return (d + 'L' + xOf(last, n, W).toFixed(1) + ' ' + base + ' L'
+      + xOf(first, n, W).toFixed(1) + ' ' + base + ' Z').trim();
+  };
+  return {
+    up: hasUp ? build((v) => Math.max(0, v)) : '',
+    down: hasDown ? build((v) => Math.min(0, v)) : '',
+  };
+}
+
 /** 前一交易日的累计额序列（对齐槽位），给 ratioText 当分母 */
 export function cumBySlot(dayPayload) {
   return buildSeries(dayPayload).cum;
@@ -308,6 +377,7 @@ export function createState(host, opts) {
     host: host || null,
     api: o.api || null,
     compactEl: o.compactEl || null,
+    toolHost: o.toolHost || null,   // 标题栏里的工具条宿主（主人 2026-12-05：工具条搬到标题行）
     cols: cols,
     mode: mode,
     codes: [],
@@ -329,7 +399,7 @@ export function createState(host, opts) {
   };
 }
 
-const TOOL_HTML = '<div class="ig-tool">'
+const TOOL_HTML = '<span class="ig-tool">'
   + '<button type="button" class="ig-btn" data-ig-mode="grid">分时网格</button>'
   + '<button type="button" class="ig-btn" data-ig-mode="compact">紧凑卡</button>'
   + '<span class="ig-sep"></span>'
@@ -338,7 +408,7 @@ const TOOL_HTML = '<div class="ig-tool">'
   + '<button type="button" class="ig-btn" data-ig-cols="2">2</button>'
   + '<button type="button" class="ig-btn" data-ig-cols="3">3</button>'
   + '<button type="button" class="ig-btn" data-ig-cols="4">4</button>'
-  + '</div>';
+  + '</span>';
 
 /**
  * 一格：顶栏（名字可跳 K 线 + 读数）/ 分时区 / 分钟额区 / 时间轴。
@@ -355,6 +425,8 @@ function cellHtml(c) {
     + '<div class="ig-yax"><span></span><span></span><span></span></div>'
     + '<div class="ig-main">'
     + '<svg class="ig-price" viewBox="0 0 ' + VIEW_W + ' ' + PRICE_H + '" preserveAspectRatio="none" aria-hidden="true">'
+    // 成交对比背景（2026-12-05 主人：参考站的成交对比铺底要做进来）——垫在最下面，分时线永远在最上层
+    + '<path class="ig-diff-up" d=""></path><path class="ig-diff-down" d=""></path>'
     + '<path class="ig-area" d=""></path>'
     + '<line class="ig-zero" x1="0" y1="' + (PRICE_H / 2) + '" x2="' + VIEW_W + '" y2="' + (PRICE_H / 2) + '"></line>'
     + '<path class="ig-line" d=""></path>'
@@ -406,6 +478,8 @@ function ensureCells(st) {
     yax: Array.from(el.querySelectorAll('.ig-yax span')),
     line: el.querySelector('.ig-line'),
     area: el.querySelector('.ig-area'),
+    dup: el.querySelector('.ig-diff-up'),
+    ddown: el.querySelector('.ig-diff-down'),
     vup: el.querySelector('.ig-vup'),
     vdown: el.querySelector('.ig-vdown'),
     cur: el.querySelector('.ig-cur'),
@@ -478,12 +552,18 @@ export function paint(st) {
       ? volBars(s.amt, s.close, s.maxAmt, VOL_H)
       : { up: '', down: '', bw: 0 };
     const tone = s && s.ok ? (s.lastPct > 0 ? 'it-up' : (s.lastPct < 0 ? 'it-down' : '')) : '';
+    // 成交对比背景：需要昨日同刻基准；基准未到时留空（不拿 0 铺一片平底）
+    const base = st.base[cell.ts];
+    const diffs = (s && s.ok && base) ? diffSeries(s.cum, base) : [];
+    const dp = diffAreaPaths(diffs, maxAbsOf(diffs), PRICE_H);
     const sig = [s ? s.date : '', s ? s.filled : 0, half, lineP.length, bars.up.length,
-      bars.down.length, tone].join('|');
+      bars.down.length, dp.up.length, dp.down.length, tone].join('|');
     if (sig !== cell.sig) {
       cell.sig = sig;
       cell.line.setAttribute('d', lineP);
       cell.area.setAttribute('d', areaP);
+      cell.dup.setAttribute('d', dp.up);
+      cell.ddown.setAttribute('d', dp.down);
       cell.vup.setAttribute('d', bars.up);
       cell.vdown.setAttribute('d', bars.down);
       // 柱宽 = VIEW_W/SLOT_N × 0.88，是常量（样式表里定死），不在每拍重写属性
@@ -515,9 +595,13 @@ function slotFromEvent(st, ev) {
 export function bind(st) {
   if (!st || !st.host) return;
   injectIndexGridCss();
-  st.host.innerHTML = TOOL_HTML + '<div class="ig-grid" data-cols="' + st.cols + '"></div>'
+  // 工具条搬进标题栏（st.toolHost）；没有就退回宿主顶部
+  const extTool = !!(st.toolHost && st.toolHost.nodeType === 1);
+  if (extTool) st.toolHost.insertAdjacentHTML('beforeend', TOOL_HTML);
+  st.host.innerHTML = (extTool ? '' : TOOL_HTML)
+    + '<div class="ig-grid" data-cols="' + st.cols + '"></div>'
     + '<div class="ig-note ig-off"></div>';
-  st.dom.tool = st.host.querySelector('.ig-tool');
+  st.dom.tool = (extTool ? st.toolHost : st.host).querySelector('.ig-tool');
   st.dom.grid = st.host.querySelector('.ig-grid');
   st.dom.note = st.host.querySelector('.ig-note');
   st.note = '';
@@ -558,7 +642,7 @@ export function bind(st) {
     st.cursors = null;
     applyCursor(st);
   };
-  st.host.addEventListener('click', st._onClick);
+  st.dom.tool.addEventListener('click', st._onClick);
   st.dom.grid.addEventListener('pointermove', st._onMove);
   st.dom.grid.addEventListener('pointerleave', st._onLeave);
   applyMode(st);
@@ -639,7 +723,7 @@ export function unbind(st) {
     try { st.inflight.abort(); } catch (e) { /* 已结束 */ }
     st.inflight = null;
   }
-  if (st.host && st._onClick) st.host.removeEventListener('click', st._onClick);
+  if (st.dom.tool && st._onClick) st.dom.tool.removeEventListener('click', st._onClick);
   if (st.dom.grid && st._onMove) {
     st.dom.grid.removeEventListener('pointermove', st._onMove);
     st.dom.grid.removeEventListener('pointerleave', st._onLeave);

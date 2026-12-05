@@ -13,6 +13,10 @@
 
 const CSS = `
 .it-card .ig-host { margin-top:4px; }
+/* 标题栏右侧的工具条（主人 2026-12-05：从图格下面搬到标题行） */
+.it-card .ig-toolhost { margin-left:auto; }
+.it-card .ig-toolhost .ig-tool { margin-bottom:0; }
+.it-card .ig-toolhost .ig-btn { padding:0 7px; }
 .it-card .ig-tool { display:flex; align-items:center; gap:6px; flex-wrap:wrap;
   margin-bottom:6px; font-size:0.72rem; color:var(--dim); }
 .it-card .ig-tool > span { line-height:1.6; }
@@ -65,6 +69,9 @@ const CSS = `
 /* 昨收零轴（虚线，与中线重合） */
 .it-card .ig-zero { stroke:var(--line); stroke-width:1; stroke-dasharray:3 3;
   vector-effect:non-scaling-stroke; }
+/* 成交对比铺底（今日累计额 − 昨同刻累计额，中线为零轴；正=放量红、负=缩量绿，只到半透明） */
+.it-card .ig-diff-up { fill:var(--up); opacity:0.13; stroke:none; }
+.it-card .ig-diff-down { fill:var(--down); opacity:0.13; stroke:none; }
 .it-card .ig-area { stroke:none; fill:var(--accent); opacity:0.12; }
 .it-card .ig-line { fill:none; stroke:var(--fg); stroke-width:1.4;
   vector-effect:non-scaling-stroke; stroke-linejoin:round; }

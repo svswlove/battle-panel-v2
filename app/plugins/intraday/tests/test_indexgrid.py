@@ -150,3 +150,28 @@ def test_ratio(pure: dict) -> None:
     assert r["oneTwoFive"] == "×1.25"
     assert r["half"] == "×0.50"
     assert r["noBase"] == "—" and r["missing"] == "—", "基准缺失不编 1.00"
+
+
+def test_diff_series_and_paths(pure: dict) -> None:
+    """成交对比（今日累计额 − 昨同刻累计额）：序列差值 + 中线铺底两块面积。"""
+    d = pure["diff"]
+    assert d["series"] == [0, 5, 0, -10]
+    assert d["maxAbs"] == 10 and d["emptyMax"] == 0
+    assert pure["diffGap"] == [0, None], "基准缺槽位是 null，不拿 0 充数"
+    p = pure["diffPaths"]
+    assert p["up"] == "M" and p["down"] == "M"
+    assert p["upClosed"] is True and p["upHasMid"] is True, "两块面积都闭合到中线（昨收 0% / 额差零轴）"
+    assert p["onlyUp"] is True and p["onlyDown"] is True, "单边数据不画另一边"
+    assert p["zeroMax"]["up"] == "" and p["none"]["up"] == "", "无基准/无幅度不铺底"
+
+
+def test_css_has_diff_layer() -> None:
+    css = GRID_CSS.read_text(encoding="utf-8")
+    assert ".ig-diff-up" in css and ".ig-diff-down" in css, "成交对比铺底两条 path 要有样式"
+    assert ".ig-toolhost" in css and "margin-left:auto" in css, "工具条靠右进标题栏"
+
+
+def test_frontend_passes_tool_host() -> None:
+    src = FRONTEND.read_text(encoding="utf-8")
+    assert "ig-toolhost" in src, "标题栏要留一个工具条宿主"
+    assert "toolHost: secQuotes.querySelector('.ig-toolhost')" in src
