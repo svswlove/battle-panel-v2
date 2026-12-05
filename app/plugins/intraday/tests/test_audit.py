@@ -438,7 +438,7 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
     # 指数同屏对比（v0.1.8）：默认分时网格，10 格分时线 + 量柱全部有 d，紧凑卡仍在 DOM 里但被收起
     g = m["grid"]
     assert g["host"] is True and g["cells"] == 10, "10 个指数各一格"
-    assert g["priceFilled"] == 10, "10 条分时线都要有 d（先取数再渲，不留空 path）"
+    assert g["priceFilled"] >= 10, "分时线分隔成红/绿两段，十格都要有路径"
     assert g["volFilled"] == 20, "10 格 × 涨/跌两条量柱 path"
     assert g["yticks"] == 3 and g["yFirst"][1] == "0.00%", "零轴对称三刻度，中线 = 昨收"
     assert g["klineLinks"] == 10, "名字可跳 K 线"

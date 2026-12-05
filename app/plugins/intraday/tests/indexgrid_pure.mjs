@@ -7,7 +7,7 @@
  * 输出：最后一行 JSON（pytest 取最后一行）。
  */
 import {
-  SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, linePath, volBars, ratioText,
+  SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, lineTonePaths, volBars, ratioText,
   diffSeries, maxAbsOf, diffAreaPaths, applyOrder,
 } from '../frontend/indexgrid.js';
 
@@ -78,17 +78,26 @@ out.half = {
   plus: halfSpanOf([2.0]),
 };
 
-// ---- 分时线：缺值断开（M 数量 = 连续段数） ----
-const lineNulls = linePath([0, 0.5, null, 0.9, 1.0], 2, 112);
-out.line = {
-  solids: linePath([0, 0.5, 1.0], 2, 112),
-  withHole: lineNulls,
-  mCount: (lineNulls.match(/M/g) || []).length,
-  lCount: (lineNulls.match(/L/g) || []).length,
-  short: linePath([0], 2, 112),
+// ---- 分段颜色分时线（零轴上红 / 下绿）：跨零要在零轴上接住，不丢段、不留缝 ----
+const upOnly = lineTonePaths([0, 0.5, 1.0], 2, 112);
+const downOnly = lineTonePaths([-0.1, -0.5], 2, 112);
+const cross = lineTonePaths([0.4, -0.4], 2, 112);
+const broken = lineTonePaths([0.5, 0.6, null, -0.5, -0.6], 2, 112);
+const flatLine = lineTonePaths([0, 0], 2, 112);
+out.tones = {
+  upD: upOnly.up,
+  upDown: upOnly.down,
+  downUp: downOnly.up,
+  downD: downOnly.down,
+  crossUp: cross.up,
+  crossDown: cross.down,
+  crossBoth: cross.up.length > 0 && cross.down.length > 0,
+  crossMid: /56\.0/.test(cross.up) && /56\.0/.test(cross.down),
+  brokenM: (broken.up.match(/M/g) || []).length + '/' + (broken.down.match(/M/g) || []).length,
+  brokenStreak: (broken.up.match(/L/g) || []).length + '/' + (broken.down.match(/L/g) || []).length,
+  flatMid: /M0\.0 56\.0/.test(flatLine.up),
+  short: lineTonePaths([0.1], 2, 112).up,
 };
-// 中线 = 昨收：0% 必须落在 h/2
-out.zeroAtMid = /M0\.0 56\.0/.test(linePath([0, 0], 2, 112));
 
 // ---- 面积层已停用（2026-12-05 主人：零轴到价格线的填充不要）——只验线路径 ----
 

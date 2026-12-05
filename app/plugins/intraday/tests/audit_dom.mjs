@@ -231,7 +231,7 @@ export async function run() {
           host: true,
           cells: cells.length,
           names: cells.map((c) => (c.querySelector('.ig-name') || {}).textContent),
-          priceFilled: filled('.ig-line'),
+          priceFilled: filled('.ig-line-up') + filled('.ig-line-down'),
           volFilled: filled('.ig-vup') + filled('.ig-vdown'),
           diffFilled: filled('.ig-diff-up') + filled('.ig-diff-down'),
           areaPaths: host.querySelectorAll('.ig-area').length,   // 必须 0（2026-12-05 主人：填充去掉）

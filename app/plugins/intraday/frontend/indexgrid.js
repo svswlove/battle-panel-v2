@@ -151,24 +151,54 @@ const yOf = (v, half, h) => {
 };
 
 /**
- * 分时线：缺值处断开不连线（不插值、不拿 0 填——盘前的槽位本来就是空）。
- * 用 `vector-effect:non-scaling-stroke`，线宽恒定 1.4px，横向拉伸不变粗。
+ * 分段颜色分时线（2026-12-05 主人：零轴上方红、下方绿）：
+ * 给两条 path——中线以上的段进 up，以下的段进 down；**跨零按比例插出交点**，两条线在零轴上接住、不留缝。
+ * 一条线只用一个颜色会在零轴来回穿时看不出多空分界，拆两段才看得出「什么时候翻的红/绿」。
+ * 缺值处断开（不插值、不拿 0 填）。
  */
-export function linePath(vals, half, h, w) {
+export function lineTonePaths(vals, half, h, w) {
   const arr = vals || [];
   const n = arr.length;
-  if (n < 2) return '';
   const W = w == null ? VIEW_W : w;
   const span = half > 0 ? half : MIN_HALF_PCT;
-  let d = '';
-  let pen = false;
-  for (let i = 0; i < n; i += 1) {
-    const v = arr[i];
-    if (v == null || !isFinite(v)) { pen = false; continue; }
-    d += (pen ? 'L' : 'M') + xOf(i, n, W).toFixed(1) + ' ' + yOf(v, span, h).toFixed(1) + ' ';
-    pen = true;
+  const out = { up: '', down: '' };
+  if (n < 2) return out;
+  const X = (i) => xOf(i, n, W);
+  const Y = (v) => yOf(v, span, h);
+  const midY = h / 2;
+  const st = { up: { d: '', x: '', y: '' }, down: { d: '', x: '', y: '' } };
+  const emit = (key, x, y, forceMove) => {
+    const s = st[key];
+    const sx = x.toFixed(1);
+    const sy = y.toFixed(1);
+    const move = forceMove || s.x === '';
+    if (!move && sx === s.x && sy === s.y) return;   // 同一点不重复写（相邻段共用端点）
+    s.d += (move ? 'M' : 'L') + sx + ' ' + sy + ' ';
+    s.x = sx;
+    s.y = sy;
+  };
+  for (let i = 0; i < n - 1; i += 1) {
+    const a = finite(arr[i]);
+    const b = finite(arr[i + 1]);
+    if (a == null || b == null) { st.up.x = ''; st.up.y = ''; st.down.x = ''; st.down.y = ''; continue; }
+    const ax = X(i);
+    const bx = X(i + 1);
+    const ay = Y(a);
+    const by = Y(b);
+    const aUp = a >= 0;
+    const bUp = b >= 0;
+    if (aUp && bUp) { emit('up', ax, ay); emit('up', bx, by); continue; }
+    if (!aUp && !bUp) { emit('down', ax, ay); emit('down', bx, by); continue; }
+    const t = Math.abs(a) / (Math.abs(a) + Math.abs(b));
+    const cx = ax + (bx - ax) * t;
+    emit(aUp ? 'up' : 'down', ax, ay);
+    emit(aUp ? 'up' : 'down', cx, midY);
+    emit(aUp ? 'down' : 'up', cx, midY, true);
+    emit(aUp ? 'down' : 'up', bx, by);
   }
-  return d.trim();
+  out.up = st.up.d.trim();
+  out.down = st.down.d.trim();
+  return out;
 }
 
 
@@ -442,7 +472,7 @@ function cellHtml(c) {
     // 成交对比背景（2026-12-05 主人：参考站的成交对比铺底要做进来）——垫在最下面，分时线永远在最上层
     + '<path class="ig-diff-up" d=""></path><path class="ig-diff-down" d=""></path>'
     + '<line class="ig-zero" x1="0" y1="' + (PRICE_H / 2) + '" x2="' + VIEW_W + '" y2="' + (PRICE_H / 2) + '"></line>'
-    + '<path class="ig-line" d=""></path>'
+    + '<path class="ig-line-up" d=""></path><path class="ig-line-down" d=""></path>'
     + '</svg>'
     + '<svg class="ig-vol" viewBox="0 0 ' + VIEW_W + ' ' + VOL_H + '" preserveAspectRatio="none" aria-hidden="true">'
     + '<path class="ig-vup" d=""></path><path class="ig-vdown" d=""></path>'
@@ -489,7 +519,8 @@ function ensureCells(st) {
     el: el,
     ro: el.querySelector('.ig-ro'),
     yax: Array.from(el.querySelectorAll('.ig-yax span')),
-    line: el.querySelector('.ig-line'),
+    lup: el.querySelector('.ig-line-up'),
+    ldown: el.querySelector('.ig-line-down'),
     // 格子 DOM 引用（不再有涨跌幅面积层：2026-12-05 主人要求去掉）
     dup: el.querySelector('.ig-diff-up'),
     ddown: el.querySelector('.ig-diff-down'),
@@ -559,27 +590,26 @@ export function paint(st) {
   st.cells.forEach((cell) => {
     const s = st.today[cell.ts];
     const half = halfSpanOf(s ? s.pct : []);
-    const lineP = s && s.ok ? linePath(s.pct, half, PRICE_H) : '';
+    // 分段颜色：零轴上方红、下方绿（2026-12-05 主人）；跨零在零轴上接住
+    const lp = (s && s.ok) ? lineTonePaths(s.pct, half, PRICE_H) : { up: '', down: '' };
     const bars = s && s.ok
       ? volBars(s.amt, s.close, s.maxAmt, VOL_H)
       : { up: '', down: '', bw: 0 };
-    const tone = s && s.ok ? (s.lastPct > 0 ? 'it-up' : (s.lastPct < 0 ? 'it-down' : '')) : '';
     // 成交对比背景：需要昨日同刻基准；基准未到时留空（不拿 0 铺一片平底）
     const base = st.base[cell.ts];
     const diffs = (s && s.ok && base) ? diffSeries(s.cum, base) : [];
     const dp = diffAreaPaths(diffs, maxAbsOf(diffs), PRICE_H);
-    const sig = [s ? s.date : '', s ? s.filled : 0, half, lineP.length, bars.up.length,
-      bars.down.length, dp.up.length, dp.down.length, tone].join('|');
+    const sig = [s ? s.date : '', s ? s.filled : 0, half, lp.up.length, lp.down.length,
+      bars.up.length, bars.down.length, dp.up.length, dp.down.length].join('|');
     if (sig !== cell.sig) {
       cell.sig = sig;
-      cell.line.setAttribute('d', lineP);
+      cell.lup.setAttribute('d', lp.up);
+      cell.ldown.setAttribute('d', lp.down);
       cell.dup.setAttribute('d', dp.up);
       cell.ddown.setAttribute('d', dp.down);
       cell.vup.setAttribute('d', bars.up);
       cell.vdown.setAttribute('d', bars.down);
       // 柱宽 = VIEW_W/SLOT_N × 0.88，是常量（样式表里定死），不在每拍重写属性
-      cell.el.classList.toggle('it-up', tone === 'it-up');
-      cell.el.classList.toggle('it-down', tone === 'it-down');
       const sign = half.toFixed(2);
       cell.yax[0].textContent = '+' + sign + '%';
       cell.yax[1].textContent = '0.00%';

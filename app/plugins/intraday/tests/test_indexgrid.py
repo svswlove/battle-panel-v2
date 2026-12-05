@@ -126,12 +126,17 @@ def test_half_span(pure: dict) -> None:
     assert h["plus"] == 2.16
 
 
-def test_line_breaks_on_holes(pure: dict) -> None:
-    ln = pure["line"]
-    assert ln["mCount"] == 2 and ln["lCount"] == 2, "缺值处断开，不插值"
-    assert ln["solids"].startswith("M0.0 56.0")
-    assert ln["short"] == "", "不足 2 点不画"
-    assert pure["zeroAtMid"] is True, "0% 必须落在纵向中线"
+def test_line_split_by_zero_axis(pure: dict) -> None:
+    """零轴上方红、下方绿：两条 path 在零轴交点处接上，不丢段、不留缝。"""
+    t = pure["tones"]
+    assert t["upDown"] == ""
+    assert t["downUp"] == ""
+    assert t["upD"] == "M0.0 56.0 L300.0 42.0 L600.0 28.0"
+    assert t["downD"] == "M0.0 58.8 L600.0 70.0"
+    assert t["crossBoth"] is True and t["crossMid"] is True, "跨零两条线都在 y=56.0（昨收 0%）接上"
+    assert t["brokenM"] == "1/1" and t["brokenStreak"] == "1/1", "缺值断开：每段各起一笔，不插值"
+    assert t["flatMid"] is True, "0% 必须落在纵向中线"
+    assert t["short"] == "", "不足 2 点不画"
 
 
 def test_bars(pure: dict) -> None:
@@ -176,6 +181,8 @@ def test_diff_series_and_paths(pure: dict) -> None:
 def test_css_has_diff_layer() -> None:
     css = GRID_CSS.read_text(encoding="utf-8")
     assert ".ig-diff-up" in css and ".ig-diff-down" in css, "成交对比铺底两条 path 要有样式"
+    assert ".ig-line-up" in css and ".ig-line-down" in css, "分时线按零轴分两段颜色"
+    assert "stroke:var(--up)" in css and "stroke:var(--down)" in css
     assert ".ig-toolhost" in css and "margin-left:auto" in css, "工具条靠右进标题栏"
     assert ".ig-area" not in css, "涨跌幅面积已停用（主人 2026-12-05）"
     assert ".ig-dragging" in css and ".ig-drop" in css, "拖拽态与落点高亮要有样式"
@@ -187,6 +194,7 @@ def test_no_area_layer_and_draggable() -> None:
     assert "areaPath" not in src, "面积路径函数已随需求删除（不留死代码）"
     assert "draggable=\"true\"" in src, "格子可拖拽"
     assert "ORDER_KEY" in src and "applyOrder" in src, "拖拽顺序要持久化并按表排序"
+    assert "lineTonePaths" in src and "linePath(" not in src, "单色分时线已换成按零轴分段"
 
 
 def test_frontend_passes_tool_host() -> None:

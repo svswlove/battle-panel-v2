@@ -70,13 +70,14 @@ const CSS = `
 .it-card .ig-zero { stroke:var(--line); stroke-width:1; stroke-dasharray:3 3;
   vector-effect:non-scaling-stroke; }
 /* 成交对比铺底（今日累计额 − 昨同刻累计额，中线为零轴；正=放量红、负=缩量绿，只到半透明）
-   2026-12-05 主人：零轴到价格线那块块面积（涨跌幅面积）不要了，只留成交对比铺底 */
+   2026-12-05 主人：零轴到价格线的面积层不要了，只留成交对比铺底 */
 .it-card .ig-diff-up { fill:var(--up); opacity:0.13; stroke:none; }
 .it-card .ig-diff-down { fill:var(--down); opacity:0.13; stroke:none; }
-.it-card .ig-line { fill:none; stroke:var(--fg); stroke-width:1.4;
-  vector-effect:non-scaling-stroke; stroke-linejoin:round; }
-.it-card .ig-cell.it-up .ig-line { stroke:var(--up); }
-.it-card .ig-cell.it-down .ig-line { stroke:var(--down); }
+/* 分时线：零轴上方红、下方绿（2026-12-05 主人）——两条 path 在零轴交点处接上 */
+.it-card .ig-line-up, .it-card .ig-line-down { fill:none; stroke-width:1.4;
+  vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
+.it-card .ig-line-up { stroke:var(--up); }
+.it-card .ig-line-down { stroke:var(--down); }
 .it-card .ig-vup { stroke:var(--up); stroke-width:2.2; opacity:0.7; }
 .it-card .ig-vdown { stroke:var(--down); stroke-width:2.2; opacity:0.7; }
 
