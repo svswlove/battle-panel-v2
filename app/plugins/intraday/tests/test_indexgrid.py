@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""指数同屏对比（frontend/indexgrid.js + indexgrid.css.js）守门测试。
+
+守什么：
+  ① 口径边界：分时只用 kline 的产物，本模块不重算（无直连行情源、无 fetch、只用注入的 api）；
+  ② 纯函数层：涨跌幅折算 / 纵轴半幅地板 / 缺值断开 / 量柱归一 / 较昨同刻量比（indexgrid_pure.mjs）；
+  ③ 颜色与作用域：零裸 hex、选择器全部 .it-card 前缀；
+  ④ 真 DOM 挂载的行为断言（10 格、path 有 d、紧凑卡收起）挂在 test_audit.py 的 jsdom 里。
+
+为什么要单独测 halfSpan 的地板：早盘 09:31 只走了 0.03%，不设地板会把一根横线拉成锯齿山；
+参考站的做法也是同一个思路（它的价格轴按当日极值算，我们是零轴对称 + 0.5% 下限）。
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+PANEL = Path(__file__).resolve().parents[4]      # projects/panel-v2
+PLUGIN = PANEL / "app" / "plugins" / "intraday"
+FE = PLUGIN / "frontend"
+TESTS = PLUGIN / "tests"
+GRID = FE / "indexgrid.js"
+GRID_CSS = FE / "indexgrid.css.js"
+FRONTEND = PLUGIN / "frontend.js"
+PLUGIN_JSON = PLUGIN / "plugin.json"
+
+
+def _node(script_path: Path, timeout: int = 120) -> dict:
+    proc = subprocess.run(["node", str(script_path)], capture_output=True, text=True,
+                          timeout=timeout, cwd=str(PANEL))
+    if proc.returncode != 0:
+        pytest.fail("node 执行失败：\n%s\n%s" % (proc.stdout[-3000:], proc.stderr[-3000:]))
+    lines = [x for x in proc.stdout.strip().splitlines() if x.strip()]
+    return json.loads(lines[-1].lstrip("\ufeff"))
+
+
+# ---------------------------------------------------------------- 静态约束
+
+
+def test_static_rules() -> None:
+    """数据只经注入的 api；零直连行情源、零裸 hex、零 fixed 定位、零动态 import。"""
+    src = GRID.read_text(encoding="utf-8")
+    for banned in ("fetch(", "XMLHttpRequest", "sqlite", "position:fixed", "import("):
+        assert banned not in src, "indexgrid.js 出现 %s（分时口径归 kline，本模块只读）" % banned
+    assert "api.get(" in src, "取数必须走注入的 api"
+    assert "/api/p/kline/intraday/" in src, "今日分时走 kline 的 /intraday"
+    assert "/api/p/kline/intraday_multi/" in src, "昨日基准走 kline 的 /intraday_multi"
+    assert "quotes.minute_bars" not in src and "minute_bars(" not in src, \
+        "禁止在本模块重算分时（09:30 合成 / 13:00 合并 / avg 都归 kline）"
+    # 颜色：JS 里只允许 token 与类名，不许出现十六进制色值
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src.replace("#" + "ig", "")), "indexgrid.js 出现裸 hex"
+
+
+def test_css_scoped_and_token_only() -> None:
+    css = GRID_CSS.read_text(encoding="utf-8")
+    body = css.split("const CSS = `", 1)[1].rsplit("`;", 1)[0]
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", body), "样式里不许出现裸 hex"
+    assert "rgba(" not in body and "hsl(" not in body, "颜色只走 themes.css token"
+    for line in body.splitlines():
+        t = line.strip()
+        if not t or t.startswith("/*") or t.startswith("*"):
+            continue
+        if "{" not in t or t.startswith("@"):
+            continue
+        selector = t.split("{", 1)[0].strip()
+        for sel in selector.split(","):
+            s = sel.strip()
+            if s == "}":
+                continue
+            assert s.startswith(".it-card "), "选择器必须 .it-card 前缀：%s" % s
+    assert "intraday-indexgrid-css" in css, "注入 id 固定（jsdom 断言按它数样式表）"
+
+
+def test_frontend_wiring() -> None:
+    """frontend.js 只建宿主 / 给 api / 给码表；版本号升到 0.1.8。"""
+    src = FRONTEND.read_text(encoding="utf-8")
+    assert "import * as indexgrid from './frontend/indexgrid.js?v=0.1.8';" in src
+    assert "indexgrid.createState(gridHost" in src
+    assert "indexgrid.bind(S.grid);" in src
+    assert "indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes)" in src, \
+        "码表与 KPI 小卡同源（market_quotes），不另立一份指数清单"
+    assert "indexgrid.unbind(S.grid);" in src, "unmount 必须解绑（否则旧实例还在发请求）"
+    ver = json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))["version"]
+    assert ver == "0.1.8", "插件版本要跟着升，否则浏览器吃旧模块缓存"
+
+
+# ---------------------------------------------------------------- 纯函数
+
+
+@pytest.fixture(scope="module")
+def pure() -> dict:
+    return _node(TESTS / "indexgrid_pure.mjs")
+
+
+def test_series_and_formula(pure: dict) -> None:
+    s = pure["series"]
+    assert s["slots"] == 241 and s["n"] == 241, "时间轴固定 241 位"
+    assert s["pre"] == 3600
+    assert pure["pctFormula"] is True, "涨跌幅 = close/pre_close − 1，不是绝对价"
+    assert s["filled"] == 4, "只有 4 根有价（模拟盘中）"
+    assert pure["tailNull"] is True, "未到的槽位是 null，不拿 0 填"
+    assert pure["cumHold"] is True, "累计额逐槽累加且不再增长"
+    assert s["maxAmt"] == 5e9
+
+
+def test_no_pre_close_is_not_usable(pure: dict) -> None:
+    n = pure["noPre"]
+    assert n["allNull"] is True and n["lastPct"] is None
+    assert n["ok"] is False, "没有昨收就不画（不拿收盘价冒充昨收）"
+
+
+def test_default_slots(pure: dict) -> None:
+    d = pure["defaultSlots"]
+    assert d["n"] == 241 and d["first"] == "09:30" and d["last"] == "15:00"
+    assert d["midday"] == "13:01", "13:00 无根（与 kline /intraday 的 slots 同轴）"
+
+
+def test_half_span(pure: dict) -> None:
+    h = pure["half"]
+    assert h["empty"] == 0.5 and h["tiny"] == 0.5, "地板 0.5%"
+    assert h["oneFive"] == 1.62, "1.5% × 1.08 留白"
+    assert h["plus"] == 2.16
+
+
+def test_line_breaks_on_holes(pure: dict) -> None:
+    ln = pure["line"]
+    assert ln["mCount"] == 2 and ln["lCount"] == 2, "缺值处断开，不插值"
+    assert ln["solids"].startswith("M0.0 56.0")
+    assert ln["short"] == "", "不足 2 点不画"
+    assert pure["zeroAtMid"] is True, "0% 必须落在纵向中线"
+
+
+def test_area_and_bars(pure: dict) -> None:
+    a = pure["area"]
+    assert a["closed"] is True and a["hasMid"] is True and a["empty"] == ""
+    b = pure["bars"]
+    assert b["up"] == 2 and b["down"] == 1, "按上一分钟收盘分涨跌"
+    assert b["zeroAmtSkipped"] is True, "零成交额不画柱"
+    assert b["noMax"] == "", "没有最大值就不归一化（不除零）"
+    assert b["full"] is True, "当日最大分钟额顶满高度"
+    assert 2.0 <= b["bw"] <= 2.4, "柱宽按 241 槽位等分（600/241×0.88≈2.19 用户单位）"
+
+
+def test_ratio(pure: dict) -> None:
+    r = pure["ratio"]
+    assert r["oneTwoFive"] == "×1.25"
+    assert r["half"] == "×0.50"
+    assert r["noBase"] == "—" and r["missing"] == "—", "基准缺失不编 1.00"

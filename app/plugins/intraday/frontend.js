@@ -27,6 +27,9 @@ import * as evo from './frontend/evo.js?v=0.1.7';
 import * as research from './frontend/research.js';
 import * as audit from './frontend/audit.js?v=0.1.7';
 import { sessionText, turnoverHtml, turnoverChart } from './frontend/audit.js?v=0.1.7';
+// 指数同屏对比（2026-12-05，v0.1.8）：第 7 节由「只有点位」升级为「分时网格 / 紧凑卡」双视图。
+// 模块自管自己的 DOM 与取数（分时只读 kline 的口径），frontend.js 只负责建宿主、给 api、给码表。
+import * as indexgrid from './frontend/indexgrid.js?v=0.1.8';
 import { injectQuotesCss } from './frontend/quotes.css.js';
 import { mqHtml, sparkCodes, SPARK_TTL_MS } from './frontend/quotes.js';
 // AMV 预测实时源（2026-10-27）：旧设计就是按需刷新 —— `POST /api/amv_refresh` →
@@ -967,6 +970,7 @@ export default {
         allA: null,           // /index-series：全A 880008 日涨跌（冰点卡背景层，标注 58）
         spark: null,          // /api/sector_spark.json 原样（行情卡背景线；先取数再渲，见 quotes.js 文件头）
         sparkAt: 0,           // 上次取 spark 的时间（SPARK_TTL_MS 轻缓存）
+        grid: null,           // 指数分时网格（frontend/indexgrid.js 的 state；自管 DOM 与取数）
         pins: [],             // 用户钉住的板块码（点轨迹表一行）
         trackAt: 0,           // 板块轨迹上次拉取时间（60s 缓存，见 TRACK_TTL_MS）
         html: Object.create(null),
@@ -1167,9 +1171,15 @@ export default {
       // 由 audit.paint() 自己管（记住展开态、内容没变则整体替换一次）。
       secQuotes.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>实时行情</b>'
-        + '<span class="it-sec-n">指数 KPI + 近 60 日活跃市值背景线 · 旧页 4677-4685 同口径'
-        + '（/api/intraday.json + /api/sector_spark.json）</span></div>');
+        + '<span class="it-sec-n">指数分时网格（昨收=0% 零轴对称 + 分钟成交额）｜ 紧凑卡保留旧页 4677-4685 KPI'
+        + '（分时 /api/p/kline/intraday · KPI /api/intraday.json）</span></div>');
       secQuotes.append(quotesBody);
+      // 分时网格宿主（2026-12-05）：紧凑卡仍在 quotesBody 里照原样渲染（不参与显隐切换时重建），
+      // 两个视图共用一份码表（market_quotes），切换只改显隐，不重取数。
+      const gridHost = div('ig-host');
+      secQuotes.append(gridHost);
+      S.grid = indexgrid.createState(gridHost, { api: api, compactEl: quotesBody });
+      indexgrid.bind(S.grid);
       secTurnover.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>两市成交额</b></div>');
       secTurnover.append(turnoverBody);
@@ -1367,6 +1377,8 @@ export default {
           const [tr] = await Promise.all([
             api.get('/summary').catch((e) => ({ __error: errText(e) })),
             loadSpark(S.intraday && S.intraday.market_quotes),
+            // 分时网格：10 路限并发 4，模块内部自管失败与中断（单只失败只标自己那格）
+            indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes),
             /* 2026-10-26：【板块轨迹明细】卡已摘除（主人批「重复的」），逐码脉冲没宿主了 →
                /api/sector_intraday.json 不再按刷新节奏拉（函数与端点留着，恢复只需把 loadPulse() 加回来）。*/
             loadSector(force),
@@ -1458,6 +1470,8 @@ export default {
       S.research = null;
       if (S.audit) audit.unbind(S.audit);
       S.audit = null;
+      if (S.grid) indexgrid.unbind(S.grid);
+      S.grid = null;
       S.html = Object.create(null);
       this._it = null;
     },

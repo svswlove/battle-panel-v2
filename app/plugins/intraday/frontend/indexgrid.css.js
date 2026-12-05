@@ -1,0 +1,104 @@
+/**
+ * intraday 卡 · 指数同屏对比（分时网格）样式
+ *
+ * 策略同 quotes.css.js / audit.css.js：所有选择器加 `.it-card` 前缀，只作用于本卡，
+ * 颜色零裸 hex：涨跌 --up/--down、文字 --fg/--fg-strong/--dim、线 --line、
+ * 底 --card2、强调 --accent/--accent-bg/--accent-ink、提示 --warn。
+ *
+ * 几何约束（与 indexgrid.js 的常量必须一致，改一处要同时改两处）：
+ *   纵轴槽宽 40px  ←→ indexgrid.js::GUTTER_L
+ *   分时区 112px / 分钟额区 40px / 一列放宽到 180px+40px
+ *   时间轴左内边距 40px：与纵轴槽对齐，09:30 压在第一个槽位上
+ */
+
+const CSS = `
+.it-card .ig-host { margin-top:4px; }
+.it-card .ig-tool { display:flex; align-items:center; gap:6px; flex-wrap:wrap;
+  margin-bottom:6px; font-size:0.72rem; color:var(--dim); }
+.it-card .ig-tool > span { line-height:1.6; }
+.it-card .ig-sep { width:1px; height:14px; background:var(--line); margin:0 2px; }
+.it-card .ig-btn { background:transparent; border:1px solid var(--line); color:var(--dim);
+  border-radius:6px; padding:1px 8px; font:inherit; line-height:1.5; cursor:pointer; }
+.it-card .ig-btn:hover { color:var(--fg); border-color:var(--accent); }
+.it-card .ig-btn[aria-pressed="true"] { background:var(--accent-bg); border-color:var(--accent);
+  color:var(--accent-ink); }
+.it-card .ig-off { display:none !important; }
+
+/* ---- 网格：列数由 data-cols 定，窄屏 3/4 列降到 2 列 ---- */
+.it-card .ig-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.it-card .ig-grid[data-cols="1"] { grid-template-columns:minmax(0,1fr); }
+.it-card .ig-grid[data-cols="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.it-card .ig-grid[data-cols="3"] { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(4,minmax(0,1fr)); }
+@media (max-width:760px) {
+  .it-card .ig-grid[data-cols="3"], .it-card .ig-grid[data-cols="4"] {
+    grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+/* ---- 单格 ---- */
+.it-card .ig-cell { background:var(--card2); border:1px solid var(--line); border-radius:8px;
+  padding:6px 6px 2px; min-width:0; }
+.it-card .ig-hd { display:flex; align-items:baseline; justify-content:space-between; gap:8px;
+  min-width:0; font-size:0.72rem; margin-bottom:2px; }
+.it-card .ig-name { color:var(--fg); font-weight:600; white-space:nowrap; cursor:pointer; }
+.it-card .ig-name:hover { color:var(--accent-ink); }
+.it-card .ig-ro { display:flex; align-items:baseline; gap:6px; min-width:0; overflow:hidden;
+  white-space:nowrap; font-variant-numeric:tabular-nums; font-size:0.68rem; color:var(--dim); }
+.it-card .ig-ro b { color:var(--fg-strong); font-size:0.8rem; font-weight:600; }
+.it-card .ig-ro i { font-style:normal; }
+.it-card .ig-pct.it-up { color:var(--up); }
+.it-card .ig-pct.it-down { color:var(--down); }
+.it-card .ig-rat { color:var(--dim); }
+
+/* ---- 绘图区：左纵轴槽 + 主区（分时 112 + 分钟额 40） ---- */
+.it-card .ig-plot { display:flex; align-items:flex-start; gap:2px; }
+.it-card .ig-yax { position:relative; flex:0 0 40px; width:40px; height:112px;
+  font-size:0.62rem; line-height:1; color:var(--dim); font-variant-numeric:tabular-nums; }
+.it-card .ig-yax span { position:absolute; left:0; white-space:nowrap; }
+.it-card .ig-yax span:nth-child(1) { top:0; }
+.it-card .ig-yax span:nth-child(2) { top:50%; transform:translateY(-50%); }
+.it-card .ig-yax span:nth-child(3) { bottom:0; }
+.it-card .ig-main { position:relative; flex:1 1 auto; min-width:0; }
+.it-card .ig-price { display:block; width:100%; height:112px; }
+.it-card .ig-vol { display:block; width:100%; height:40px; }
+
+/* 昨收零轴（虚线，与中线重合） */
+.it-card .ig-zero { stroke:var(--line); stroke-width:1; stroke-dasharray:3 3;
+  vector-effect:non-scaling-stroke; }
+.it-card .ig-area { stroke:none; fill:var(--accent); opacity:0.12; }
+.it-card .ig-line { fill:none; stroke:var(--fg); stroke-width:1.4;
+  vector-effect:non-scaling-stroke; stroke-linejoin:round; }
+.it-card .ig-cell.it-up .ig-area { fill:var(--up); }
+.it-card .ig-cell.it-down .ig-area { fill:var(--down); }
+.it-card .ig-cell.it-up .ig-line { stroke:var(--up); }
+.it-card .ig-cell.it-down .ig-line { stroke:var(--down); }
+.it-card .ig-vup { stroke:var(--up); stroke-width:2.2; opacity:0.7; }
+.it-card .ig-vdown { stroke:var(--down); stroke-width:2.2; opacity:0.7; }
+
+/* 游标：10 格同一条竖线（left 百分比，随格子缩放），默认隐藏 */
+.it-card .ig-cur { position:absolute; top:0; bottom:0; left:0; width:1px;
+  background:var(--fg); opacity:0.45; pointer-events:none; display:none; }
+.it-card .ig-cell.ig-on .ig-cur { display:block; }
+
+/* 时间轴：与纵轴槽同宽左边距，五个刻度均匀摆开 */
+.it-card .ig-time { display:flex; justify-content:space-between; padding:2px 0 0 42px;
+  font-size:0.62rem; line-height:1.2; color:var(--dim); }
+
+/* 一列：把图拉高，宽高比不至于压成一条线 */
+.it-card .ig-grid[data-cols="1"] .ig-price { height:180px; }
+.it-card .ig-grid[data-cols="1"] .ig-yax { height:180px; }
+
+.it-card .ig-note { margin-top:4px; font-size:0.7rem; color:var(--warn); }
+`;
+
+export const INDEXGRID_CSS = CSS;
+
+export function injectIndexGridCss(doc) {
+  const ID = 'intraday-indexgrid-css';
+  const d = doc || (typeof document !== 'undefined' ? document : null);
+  if (!d || d.getElementById(ID)) return;
+  const s = d.createElement('style');
+  s.id = ID;
+  s.textContent = CSS;
+  d.head.appendChild(s);
+}

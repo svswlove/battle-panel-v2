@@ -1,0 +1,658 @@
+/**
+ * intraday 卡 · 指数同屏对比（分时网格）
+ * ----------------------------------------------------------------------------
+ * 起因（2026-12-05 主人指着 onechartlab.com 的「同屏对比」）：
+ *   「实时的指数只有点位，看不到具体的走势和成交量」——原第 7 节只有 10 张 mq-kpi 小卡。
+ *
+ * 本模块只做一件事：把**同一个 owner（kline 插件）已经算好的分时**画成 10 格小图，
+ * 每格一条分时线（昨收 = 0% 零轴对称）+ 一条分钟成交额柱。**不重算分时口径**：
+ *   · 数据全部走 `GET /api/p/kline/intraday/{ts_code}`（分时归 kline，本模块只读）；
+ *   · 基准（昨日同刻累计额）走 `GET /api/p/kline/intraday_multi/{ts_code}?days=2`；
+ *   · 这里只做三件展示层的换算：close→涨跌幅、amount→柱高、累计额比。
+ *
+ * 与参考站（onechartlab.com）的差异，都是「独立看盘页 → 卡里的一节」逼出来的：
+ *   ① 单格 196px 高（参考站 515px）：盘中页已有 10 节，再撑一张 515px 的图会把下面全推走。
+ *   ② 工具条只留两组：视图（分时网格 / 紧凑卡）+ 列数 1–4。模板、添加标的、
+ *      观察时刻滑块、黄线开关、价格轴开关一律不做（见各条注释）。
+ *   ③ 不画均价线：**eltdx 指数分钟线的 volume_lots 与 amount 是恒定的 1:10000 关系**
+ *      （实测 sh000001 240 根全部 amount = lots × 10000），`avg = 累计额/累计量` 恒等于 100.0，
+ *      画出来是一条死平线。参考站能画是因为它的指数成交额与量各自独立；我们不是。
+ *   ④ 不做 canvas：10 格 × 4 条 path，SVG 足够，且换主题不用回读 CSS 变量。
+ *
+ * 刷新：随卡片 20s 一拍（refresh → load）。10 个标的限并发 4，`Promise.allSettled` 式局部容错：
+ *   单只失败只在自己那格标「过期」，其余 9 格照常更新，不把整块抹白。
+ *
+ * 契约（与 quotes.js / audit.js 同款）：
+ *   1. 原生 ES module，零 import 外部库；import 期零 DOM、零副作用（单测直接 import）。
+ *   2. 不 fetch / 不 XHR：只经注入的 api（`opts.api.get`）。
+ *   3. 颜色零裸 hex：全部 themes.css token，样式由 indexgrid.css.js 注入一次。
+ *   4. 只在 bind 时建一次骨架，之后原地写 path 的 d 属性（签名未变则 0 次 DOM 写）。
+ */
+
+import { esc, num, pct, fmtAmount } from './format.js';
+import { injectIndexGridCss } from './indexgrid.css.js';
+
+/** 分时槽位数：09:30–11:30（121）+ 13:01–15:00（120），13:00 无根（与 kline /intraday 同轴） */
+export const SLOT_N = 241;
+/** 纵轴半幅地板：0.5%。早盘只走了 0.05% 时不被拉成锯齿山。 */
+export const MIN_HALF_PCT = 0.5;
+/** SVG 用户单位宽（横向拉伸到容器宽；stroke 用 non-scaling-stroke 保持像素宽） */
+export const VIEW_W = 600;
+const PRICE_H = 112;
+const VOL_H = 40;
+/** 左槽宽（纵轴刻度），与 CSS 里 .ig-yax 的 width 必须一致 */
+const GUTTER_L = 40;
+/** 限并发：同源 HTTP/1.1 只有 6 条连接，10 路并发会挤掉 /summary 与 spark */
+export const CONCURRENCY = 4;
+/** 列数默认 3：卡宽约 1310px 时每格 431px（参考站默认也是三列） */
+export const COLS_DEFAULT = 3;
+export const COLS_KEY = 'it_ig_cols';
+export const MODE_KEY = 'it_ig_mode';
+
+// ============================================================================
+// 纯函数层（无 DOM，单测直接打）
+// ============================================================================
+
+const finite = (v) => {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return isFinite(n) ? n : null;
+};
+
+const hhmm = (mins) => String(Math.floor(mins / 60)).padStart(2, '0') + ':'
+  + String(mins % 60).padStart(2, '0');
+
+/** 默认时间轴（payload 没带 session 时用；与 kline /intraday 的 slots 逐位相同） */
+function defaultSlots() {
+  const out = [];
+  for (let m = 9 * 60 + 30; m <= 11 * 60 + 30; m += 1) out.push(hhmm(m));
+  for (let m = 13 * 60 + 1; m <= 15 * 60; m += 1) out.push(hhmm(m));
+  return out;
+}
+
+/**
+ * kline /intraday 的 payload → 画图用的对齐序列。
+ * `pre_close` 缺失（0 / null）时涨跌幅整列为 null（不拿 0 冒充，图上就是空的）。
+ * 返回：`{ok,date,pre,slots,close[],pct[],amt[],cum[],lastClose,lastPct,lastCum,maxAmt,filled}`
+ */
+export function buildSeries(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const slots = (p.session && Array.isArray(p.session.slots) && p.session.slots.length)
+    ? p.session.slots.slice() : defaultSlots();
+  const pts = Array.isArray(p.points) ? p.points : [];
+  const byT = Object.create(null);
+  pts.forEach((pt) => { if (pt && pt.t) byT[pt.t] = pt; });
+  const pre = finite(p.pre_close);
+  const close = [];
+  const pcts = [];
+  const amt = [];
+  const cum = [];
+  let running = 0;
+  let maxAmt = 0;
+  let filled = 0;
+  let lastClose = null;
+  let lastPct = null;
+  let lastCum = null;
+  slots.forEach((t) => {
+    const pt = byT[t];
+    const c = pt ? finite(pt.close) : null;
+    const a = pt ? (finite(pt.amount) || 0) : 0;
+    close.push(c);
+    const v = (c != null && pre) ? (c / pre - 1) * 100 : null;
+    pcts.push(v);
+    amt.push(a);
+    running += a;
+    cum.push(running);
+    if (a > maxAmt) maxAmt = a;
+    if (c != null) {
+      filled += 1;
+      lastClose = c;
+      lastPct = v;
+      lastCum = running;
+    }
+  });
+  return {
+    // 没有 pre_close 就没法画零轴对称图（也就没有涨跌幅），当不可用处理：宁可空一格也不拿收盘价冒充昨收
+    ok: !!p.ok && filled > 0 && pre != null && pre > 0,
+    date: p.date == null ? '' : String(p.date),
+    pre: pre,
+    slots: slots,
+    close: close,
+    pct: pcts,
+    amt: amt,
+    cum: cum,
+    lastClose: lastClose,
+    lastPct: lastPct,
+    lastCum: lastCum,
+    maxAmt: maxAmt,
+    filled: filled,
+  };
+}
+
+/** 纵轴半幅（对称）：取最大绝对涨跌幅 ×1.08 留白，向上取到 0.01%，不低于地板 0.5% */
+export function halfSpanOf(pcts) {
+  let m = 0;
+  (pcts || []).forEach((v) => {
+    if (v != null && isFinite(v)) m = Math.max(m, Math.abs(Number(v)));
+  });
+  const span = Math.max(MIN_HALF_PCT, m * 1.08);
+  return Math.max(MIN_HALF_PCT, Math.ceil(span * 100) / 100);
+}
+
+/** 槽位 → 横坐标（用户单位）；最后一根落在 VIEW_W（与时间轴右端对齐） */
+const xOf = (i, n, w) => (n > 1 ? (i * w) / (n - 1) : 0);
+
+/** 涨跌幅 → 纵坐标；半幅上下对称，y 轴中线 = 昨收 */
+const yOf = (v, half, h) => {
+  const k = Math.max(-1, Math.min(1, Number(v) / half));
+  return (h / 2) * (1 - k);
+};
+
+/**
+ * 分时线：缺值处断开不连线（不插值、不拿 0 填——盘前的槽位本来就是空）。
+ * 用 `vector-effect:non-scaling-stroke`，线宽恒定 1.4px，横向拉伸不变粗。
+ */
+export function linePath(vals, half, h, w) {
+  const arr = vals || [];
+  const n = arr.length;
+  if (n < 2) return '';
+  const W = w == null ? VIEW_W : w;
+  const span = half > 0 ? half : MIN_HALF_PCT;
+  let d = '';
+  let pen = false;
+  for (let i = 0; i < n; i += 1) {
+    const v = arr[i];
+    if (v == null || !isFinite(v)) { pen = false; continue; }
+    d += (pen ? 'L' : 'M') + xOf(i, n, W).toFixed(1) + ' ' + yOf(v, span, h).toFixed(1) + ' ';
+    pen = true;
+  }
+  return d.trim();
+}
+
+/** 线下面积：只在第一个到最后一个有效点之间闭合到昨收线（h/2），中间缺值跳过不断块 */
+export function areaPath(vals, half, h, w) {
+  const arr = vals || [];
+  const n = arr.length;
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < n; i += 1) {
+    if (arr[i] != null && isFinite(arr[i])) { if (first < 0) first = i; last = i; }
+  }
+  if (first < 0 || last <= first) return '';
+  const W = w == null ? VIEW_W : w;
+  const span = half > 0 ? half : MIN_HALF_PCT;
+  let d = 'M' + xOf(first, n, W).toFixed(1) + ' ' + yOf(arr[first], span, h).toFixed(1) + ' ';
+  for (let i = first + 1; i <= last; i += 1) {
+    const v = arr[i];
+    if (v == null || !isFinite(v)) continue;
+    d += 'L' + xOf(i, n, W).toFixed(1) + ' ' + yOf(v, span, h).toFixed(1) + ' ';
+  }
+  const base = (h / 2).toFixed(1);
+  d += 'L' + xOf(last, n, W).toFixed(1) + ' ' + base + ' L'
+    + xOf(first, n, W).toFixed(1) + ' ' + base + ' Z';
+  return d;
+}
+
+/** 该分钟量柱朝上（涨）还是朝下（跌）：与上一分钟收盘比；第一根与昨收比 */
+function barUp(closes, i) {
+  const c = finite(closes[i]);
+  if (c == null) return true;
+  for (let j = i - 1; j >= 0; j -= 1) {
+    const p = finite(closes[j]);
+    if (p != null) return c >= p;
+  }
+  return true;
+}
+
+/**
+ * 分钟成交额柱 → 两条 path（涨 / 跌），柱高按当日最大分钟额归一。
+ * 用竖直线段 `M x,yBottom V yTop` + stroke-width（宽度随容器缩放，相邻柱不重叠）。
+ * 最小可见高 0.6 用户单位：尾盘几千元的量也要看得见一根细线，而不是彻底消失。
+ */
+export function volBars(amts, closes, maxAmt, h, w) {
+  const arr = amts || [];
+  const n = arr.length;
+  const out = { up: '', down: '', bw: 0 };
+  if (!n) return out;
+  const W = w == null ? VIEW_W : w;
+  out.bw = Math.round(((W / SLOT_N) * 0.88) * 100) / 100;
+  const top = finite(maxAmt);
+  if (!(top > 0)) return out;
+  const up = [];
+  const down = [];
+  for (let i = 0; i < n; i += 1) {
+    const a = finite(arr[i]);
+    if (a == null || a <= 0) continue;
+    const x = xOf(i, n, W).toFixed(1);
+    const barH = Math.max(0.6, (a / top) * h);
+    const cmd = 'M' + x + ' ' + h + 'V' + (h - barH).toFixed(1);
+    (barUp(closes || [], i) ? up : down).push(cmd);
+  }
+  out.up = up.join(' ');
+  out.down = down.join(' ');
+  return out;
+}
+
+/** 较昨同刻量比：今日累计额 ÷ 昨日同一槽位累计额。基准缺失/为 0 → '—'（不编 1.00） */
+export function ratioText(todayCum, baseCum) {
+  const a = finite(todayCum);
+  const b = finite(baseCum);
+  if (a == null || b == null || !(b > 0)) return '—';
+  return '×' + (a / b).toFixed(2);
+}
+
+/** 前一交易日的累计额序列（对齐槽位），给 ratioText 当分母 */
+export function cumBySlot(dayPayload) {
+  return buildSeries(dayPayload).cum;
+}
+
+// ============================================================================
+// 取数层
+// ============================================================================
+
+/** 限并发执行；signal 中断后未启动的立即放弃（已发的让它们跑完，结果按 signal 丢弃） */
+async function pool(items, limit, fn, signal) {
+  const out = new Array(items.length);
+  let next = 0;
+  const workers = new Array(Math.max(1, Math.min(limit, items.length))).fill(0).map(async () => {
+    for (;;) {
+      if (signal && signal.aborted) return;
+      const i = next;
+      next += 1;
+      if (i >= items.length) return;
+      try {
+        out[i] = await fn(items[i], i);
+      } catch (e) {
+        out[i] = null;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/** 行情小卡给的 codes → [ts_code, name]（顺序照旧，全A 在最前） */
+function normalizeCodes(quotes) {
+  const out = [];
+  (quotes || []).forEach((q) => {
+    const ts = q && q.code ? String(q.code).trim().toUpperCase() : '';
+    if (!ts) return;
+    if (out.some((x) => x.ts === ts)) return;
+    out.push({ ts: ts, name: q.name ? String(q.name) : ts });
+  });
+  return out;
+}
+
+// ============================================================================
+// DOM 层
+// ============================================================================
+
+const readStore = (key, fallback) => {
+  try {
+    const v = localStorage.getItem(key);
+    return v == null ? fallback : v;
+  } catch (e) {
+    return fallback;
+  }
+};
+const writeStore = (key, v) => {
+  try { localStorage.setItem(key, String(v)); } catch (e) { /* 隐私模式：不存也能用 */ }
+};
+
+export function createState(host, opts) {
+  const o = opts || {};
+  const colsRaw = Number(readStore(COLS_KEY, COLS_DEFAULT));
+  const cols = (colsRaw >= 1 && colsRaw <= 4) ? colsRaw : COLS_DEFAULT;
+  const mode = readStore(MODE_KEY, 'grid') === 'compact' ? 'compact' : 'grid';
+  return {
+    host: host || null,
+    api: o.api || null,
+    compactEl: o.compactEl || null,
+    cols: cols,
+    mode: mode,
+    codes: [],
+    today: Object.create(null),   // ts → buildSeries 结果
+    base: Object.create(null),    // ts → 昨日累计额[]
+    todayDate: '',
+    baseDate: '',
+    baseLoading: false,
+    cells: [],
+    cursors: null,                // 当前游标槽位（null = 常态读数）
+    inflight: null,
+    alive: true,
+    dom: {},
+    raf: 0,
+    note: '',
+    _onClick: null,
+    _onMove: null,
+    _onLeave: null,
+  };
+}
+
+const TOOL_HTML = '<div class="ig-tool">'
+  + '<button type="button" class="ig-btn" data-ig-mode="grid">分时网格</button>'
+  + '<button type="button" class="ig-btn" data-ig-mode="compact">紧凑卡</button>'
+  + '<span class="ig-sep"></span>'
+  + '<span>列</span>'
+  + '<button type="button" class="ig-btn" data-ig-cols="1">1</button>'
+  + '<button type="button" class="ig-btn" data-ig-cols="2">2</button>'
+  + '<button type="button" class="ig-btn" data-ig-cols="3">3</button>'
+  + '<button type="button" class="ig-btn" data-ig-cols="4">4</button>'
+  + '</div>';
+
+/**
+ * 一格：顶栏（名字可跳 K 线 + 读数）/ 分时区 / 分钟额区 / 时间轴。
+ * 名字用 data-open-kline（shell 的事件委托认这对属性，kCode 同款），点击热区只在名字上。
+ */
+function cellHtml(c) {
+  const ts = esc(c.ts);
+  const nm = esc(c.name);
+  return '<div class="ig-cell" data-code="' + ts + '">'
+    + '<div class="ig-hd"><span class="ig-name" data-open-kline="' + ts + '" data-open-name="' + nm
+    + '" title="' + ts + ' · 点名字开 K 线">' + nm + '</span>'
+    + '<span class="ig-ro"><b>—</b></span></div>'
+    + '<div class="ig-plot">'
+    + '<div class="ig-yax"><span></span><span></span><span></span></div>'
+    + '<div class="ig-main">'
+    + '<svg class="ig-price" viewBox="0 0 ' + VIEW_W + ' ' + PRICE_H + '" preserveAspectRatio="none" aria-hidden="true">'
+    + '<path class="ig-area" d=""></path>'
+    + '<line class="ig-zero" x1="0" y1="' + (PRICE_H / 2) + '" x2="' + VIEW_W + '" y2="' + (PRICE_H / 2) + '"></line>'
+    + '<path class="ig-line" d=""></path>'
+    + '</svg>'
+    + '<svg class="ig-vol" viewBox="0 0 ' + VIEW_W + ' ' + VOL_H + '" preserveAspectRatio="none" aria-hidden="true">'
+    + '<path class="ig-vup" d=""></path><path class="ig-vdown" d=""></path>'
+    + '</svg>'
+    + '<span class="ig-cur" aria-hidden="true"></span>'
+    + '</div></div>'
+    + '<div class="ig-time"><span>09:30</span><span>10:30</span><span>11:30·13:00</span>'
+    + '<span>14:00</span><span>15:00</span></div>'
+    + '</div>';
+}
+
+function applyMode(st) {
+  const grid = st.mode !== 'compact';
+  if (st.dom.grid) st.dom.grid.classList.toggle('ig-off', !grid);
+  if (st.compactEl) st.compactEl.classList.toggle('ig-off', grid);
+  if (st.dom.tool) {
+    Array.from(st.dom.tool.querySelectorAll('[data-ig-mode]')).forEach((b) => {
+      b.setAttribute('aria-pressed', b.getAttribute('data-ig-mode') === st.mode ? 'true' : 'false');
+    });
+    Array.from(st.dom.tool.querySelectorAll('[data-ig-cols]')).forEach((b) => {
+      b.setAttribute('aria-pressed', Number(b.getAttribute('data-ig-cols')) === st.cols ? 'true' : 'false');
+    });
+  }
+}
+
+function setNote(st, text) {
+  if (!st.dom.note) return;
+  const t = text || '';
+  if (st.note === t) return;      // 同一句不反复写 DOM
+  st.note = t;
+  st.dom.note.textContent = t;
+  st.dom.note.classList.toggle('ig-off', !t);
+}
+
+function ensureCells(st) {
+  if (!st.dom.grid) return;
+  const same = st.cells.length === st.codes.length
+    && st.cells.every((c, i) => c.ts === st.codes[i].ts);
+  if (same) return;
+  st.dom.grid.innerHTML = st.codes.map(cellHtml).join('');
+  st.cells = Array.from(st.dom.grid.querySelectorAll('.ig-cell')).map((el, i) => ({
+    ts: st.codes[i].ts,
+    name: st.codes[i].name,
+    el: el,
+    ro: el.querySelector('.ig-ro'),
+    yax: Array.from(el.querySelectorAll('.ig-yax span')),
+    line: el.querySelector('.ig-line'),
+    area: el.querySelector('.ig-area'),
+    vup: el.querySelector('.ig-vup'),
+    vdown: el.querySelector('.ig-vdown'),
+    cur: el.querySelector('.ig-cur'),
+    main: el.querySelector('.ig-main'),
+    sig: '',
+    roSig: '',
+  }));
+  st.cursors = null;
+}
+
+/** 常态读数：现价 / 涨跌幅 / 当日累计额 / 较昨同刻量比 */
+function liveReadout(st, cell) {
+  const s = st.today[cell.ts];
+  if (!s || !s.ok) return '<b>—</b>';
+  const tone = s.lastPct > 0 ? 'it-up' : (s.lastPct < 0 ? 'it-down' : '');
+  const base = st.base[cell.ts];
+  // 较昨同刻：今日累计额 ÷ 昨日**同一槽位**累计额（filled-1 = 最后一个有价的槽位）
+  const at = s.filled > 0 ? s.filled - 1 : 0;
+  return '<b>' + esc(num(s.lastClose, 2)) + '</b>'
+    + '<i class="ig-pct ' + tone + '">' + esc(pct(s.lastPct, 2)) + '</i>'
+    + '<span class="ig-amt">' + esc(fmtAmount(s.lastCum)) + '</span>'
+    + (base ? '<span class="ig-rat">较昨 ' + esc(ratioText(s.lastCum, base[at])) + '</span>' : '');
+}
+
+/** 游标读数：时刻 / 现价 / 涨跌幅（不加额，宽度不够） */
+function cursorReadout(st, cell, at) {
+  const s = st.today[cell.ts];
+  if (!s || !s.ok) return '<b>—</b>';
+  const c = s.close[at];
+  if (c == null) return '<b>' + esc(s.slots[at] || '') + '</b><i>—</i>';
+  const v = s.pct[at];
+  const tone = v > 0 ? 'it-up' : (v < 0 ? 'it-down' : '');
+  return '<b>' + esc(s.slots[at] || '') + '</b>'
+    + '<span>' + esc(num(c, 2)) + '</span>'
+    + '<i class="ig-pct ' + tone + '">' + esc(pct(v, 2)) + '</i>';
+}
+
+function setReadout(st, cell, at) {
+  const html = at == null ? liveReadout(st, cell) : cursorReadout(st, cell, at);
+  const sig = (at == null ? 'L' : 'C' + at) + '|' + html;
+  if (cell.roSig === sig) return;
+  cell.roSig = sig;
+  cell.ro.innerHTML = html;
+}
+
+/** 游标：10 格同一条竖线（`left` 百分比，不用测量宽度），读数切到该槽位 */
+function applyCursor(st) {
+  const at = st.cursors;
+  st.cells.forEach((cell) => {
+    const on = at != null && !!st.today[cell.ts] && st.today[cell.ts].ok;
+    cell.el.classList.toggle('ig-on', on);
+    if (on) {
+      const n = st.today[cell.ts].slots.length;
+      cell.cur.style.left = (n > 1 ? (at * 100) / (n - 1) : 0).toFixed(2) + '%';
+    }
+    setReadout(st, cell, on ? at : null);
+  });
+}
+
+/** 原地重画（签名未变的那格 0 次 DOM 写） */
+export function paint(st) {
+  if (!st || !st.alive || !st.dom.grid) return;
+  ensureCells(st);
+  st.cells.forEach((cell) => {
+    const s = st.today[cell.ts];
+    const half = halfSpanOf(s ? s.pct : []);
+    const areaP = s && s.ok ? areaPath(s.pct, half, PRICE_H) : '';
+    const lineP = s && s.ok ? linePath(s.pct, half, PRICE_H) : '';
+    const bars = s && s.ok
+      ? volBars(s.amt, s.close, s.maxAmt, VOL_H)
+      : { up: '', down: '', bw: 0 };
+    const tone = s && s.ok ? (s.lastPct > 0 ? 'it-up' : (s.lastPct < 0 ? 'it-down' : '')) : '';
+    const sig = [s ? s.date : '', s ? s.filled : 0, half, lineP.length, bars.up.length,
+      bars.down.length, tone].join('|');
+    if (sig !== cell.sig) {
+      cell.sig = sig;
+      cell.line.setAttribute('d', lineP);
+      cell.area.setAttribute('d', areaP);
+      cell.vup.setAttribute('d', bars.up);
+      cell.vdown.setAttribute('d', bars.down);
+      // 柱宽 = VIEW_W/SLOT_N × 0.88，是常量（样式表里定死），不在每拍重写属性
+      cell.el.classList.toggle('it-up', tone === 'it-up');
+      cell.el.classList.toggle('it-down', tone === 'it-down');
+      const sign = half.toFixed(2);
+      cell.yax[0].textContent = '+' + sign + '%';
+      cell.yax[1].textContent = '0.00%';
+      cell.yax[2].textContent = '-' + sign + '%';
+    }
+    setReadout(st, cell, st.cursors == null ? null : st.cursors);
+  });
+}
+
+function slotFromEvent(st, ev) {
+  const el = ev.target && ev.target.closest ? ev.target.closest('.ig-cell') : null;
+  if (!el) return null;
+  const main = el.querySelector('.ig-main');
+  const cell = st.cells.find((c) => c.el === el);
+  if (!main || !cell) return null;
+  const rect = main.getBoundingClientRect();
+  const w = rect.width;
+  if (!(w > 0)) return null;
+  const n = (st.today[cell.ts] && st.today[cell.ts].slots.length) || SLOT_N;
+  const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / w));
+  return Math.round(frac * (n - 1));
+}
+
+export function bind(st) {
+  if (!st || !st.host) return;
+  injectIndexGridCss();
+  st.host.innerHTML = TOOL_HTML + '<div class="ig-grid" data-cols="' + st.cols + '"></div>'
+    + '<div class="ig-note ig-off"></div>';
+  st.dom.tool = st.host.querySelector('.ig-tool');
+  st.dom.grid = st.host.querySelector('.ig-grid');
+  st.dom.note = st.host.querySelector('.ig-note');
+  st.note = '';
+
+  st._onClick = (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const mb = t.closest('[data-ig-mode]');
+    if (mb) {
+      st.mode = mb.getAttribute('data-ig-mode') === 'compact' ? 'compact' : 'grid';
+      writeStore(MODE_KEY, st.mode);
+      applyMode(st);
+      return;
+    }
+    const cb = t.closest('[data-ig-cols]');
+    if (cb) {
+      const n = Number(cb.getAttribute('data-ig-cols'));
+      if (n >= 1 && n <= 4) {
+        st.cols = n;
+        writeStore(COLS_KEY, n);
+        st.dom.grid.setAttribute('data-cols', String(n));
+        applyMode(st);
+      }
+    }
+  };
+  // 游标：pointermove 逐格换算槽位 → rAF 合批（同一帧多次移动只算一次）
+  st._onMove = (ev) => {
+    const at = slotFromEvent(st, ev);
+    if (at == null || at === st.cursors) return;
+    st.cursors = at;
+    if (st.raf) return;
+    const raf = (typeof requestAnimationFrame === 'function')
+      ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    st.raf = raf(() => { st.raf = 0; applyCursor(st); });
+  };
+  st._onLeave = () => {
+    if (st.cursors == null) return;
+    st.cursors = null;
+    applyCursor(st);
+  };
+  st.host.addEventListener('click', st._onClick);
+  st.dom.grid.addEventListener('pointermove', st._onMove);
+  st.dom.grid.addEventListener('pointerleave', st._onLeave);
+  applyMode(st);
+}
+
+/** 昨日同刻基准：一交易日只取一次（当日产物就位后不再重复）。失败静默 → 读数少一列 */
+async function loadBase(st, list) {
+  if (st.baseLoading || !st.api || !st.todayDate) return;
+  const missing = list.filter((c) => !st.base[c.ts]);
+  if (!missing.length && st.baseDate === st.todayDate) return;
+  st.baseLoading = true;
+  try {
+    const rows = await pool(missing, 2, (c) => st.api.get(
+      '/api/p/kline/intraday_multi/' + encodeURIComponent(c.ts) + '?days=2').catch(() => null));
+    if (!st.alive) return;
+    rows.forEach((r, i) => {
+      const ts = missing[i].ts;
+      const days = r && Array.isArray(r.days) ? r.days : [];
+      const prev = days.filter((d) => d && d.date && String(d.date) !== st.todayDate).pop();
+      if (prev && Array.isArray(prev.points) && prev.points.length) {
+        st.base[ts] = cumBySlot(prev);
+      }
+    });
+    st.baseDate = st.todayDate;
+  } finally {
+    st.baseLoading = false;
+  }
+}
+
+/**
+ * 一拍取数。`quotes` = `/api/intraday.json` 的 market_quotes（与 KPI 小卡同一份 10 个指数）。
+ * 失败/中断都安全返回；上一拍的数据留在 st.today 里，不清空、不冒充新值。
+ */
+export async function load(st, quotes) {
+  if (!st || !st.alive || !st.api) return;
+  st.codes = normalizeCodes(quotes);
+  ensureCells(st);
+  if (!st.codes.length) {
+    paint(st);
+    setNote(st, '行情未就绪（market_quotes 为空），暂无可对比的指数');
+    return;
+  }
+  if (typeof document !== 'undefined' && document.hidden) return;
+  const ac = new AbortController();
+  if (st.inflight) st.inflight.abort();     // 新的一拍到了，上一拍在途的作废
+  st.inflight = ac;
+  const list = st.codes.slice();
+  const rows = await pool(list, CONCURRENCY,
+    (c) => st.api.get('/api/p/kline/intraday/' + encodeURIComponent(c.ts)).catch(() => null));
+  if (!st.alive || ac.signal.aborted) return;   // 被下一拍打断：结果丢弃，不动 DOM
+  st.inflight = null;
+  let okCount = 0;
+  let errCount = 0;
+  rows.forEach((r, i) => {
+    const ts = list[i].ts;
+    const s = r ? buildSeries(r) : null;
+    if (s && s.ok) { st.today[ts] = s; okCount += 1; } else { errCount += 1; }
+  });
+  if (okCount) {
+    const first = list.find((c) => st.today[c.ts]);
+    st.todayDate = first ? st.today[first.ts].date : '';
+  }
+  paint(st);
+  setNote(st, errCount
+    ? (errCount + ' 个指数分时取数失败（保留上一拍，未编造）')
+    : '');
+  if (okCount) {
+    // 基准（昨日同刻）不拦首绘：先画图，回填完再刷读数。首拍会等它一次，当天不再重取。
+    await loadBase(st, list);
+    if (st.alive && !ac.signal.aborted) paint(st);
+  }
+}
+
+export function unbind(st) {
+  if (!st) return;
+  st.alive = false;
+  if (st.inflight) {
+    try { st.inflight.abort(); } catch (e) { /* 已结束 */ }
+    st.inflight = null;
+  }
+  if (st.host && st._onClick) st.host.removeEventListener('click', st._onClick);
+  if (st.dom.grid && st._onMove) {
+    st.dom.grid.removeEventListener('pointermove', st._onMove);
+    st.dom.grid.removeEventListener('pointerleave', st._onLeave);
+  }
+  st._onClick = null;
+  st._onMove = null;
+  st._onLeave = null;
+  st.cells = [];
+  st.cursors = null;
+  st.dom = {};
+}
+
+/** 切视图时外部（frontend.js 的 render）不需要额外动作；这里导出给需要显式刷新显隐的调用方 */
+export function syncMode(st) {
+  if (st && st.alive && st.dom.tool) applyMode(st);
+}

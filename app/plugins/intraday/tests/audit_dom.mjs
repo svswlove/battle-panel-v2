@@ -125,6 +125,24 @@ export async function run() {
     globalThis.AbortController = dom.window.AbortController || AbortController;
 
     const calls = [];
+    // 指数分时网格的假数据（indexgrid.js 只认 t/close/amount，其余字段对齐 kline /intraday）
+    const mkIdxSlots = () => {
+      const s = [];
+      const push = (h, m) => s.push(String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0'));
+      for (let m = 9 * 60 + 30; m <= 11 * 60 + 30; m += 1) push(Math.floor(m / 60), m % 60);
+      for (let m = 13 * 60 + 1; m <= 15 * 60; m += 1) push(Math.floor(m / 60), m % 60);
+      return s;
+    };
+    const mkIdxPoints = (pre, n) => {
+      const slots = mkIdxSlots();
+      const out = [];
+      for (let i = 0; i < n; i += 1) {
+        const wob = (i % 7) - 3;
+        out.push({ t: slots[i], close: Math.round((pre + wob) * 100) / 100, avg: pre,
+          volume: i ? 1e6 : 0, amount: i ? 1e8 * (1 + (i % 5)) : 0, cum_volume: i ? 1e6 : 0 });
+      }
+      return out;
+    };
     const api = {
       async get(p) {
         calls.push(p);
@@ -145,6 +163,18 @@ export async function run() {
           return out;
         }
         if (p.indexOf('/api/sector_intraday.json') === 0) return { codes: {} };
+        // 指数分时网格（indexgrid.js）：今日分时 + 昨日基准（给「较昨同刻」读数）
+        if (p.indexOf('/api/p/kline/intraday_multi/') === 0) {
+          return { ok: true, days: [
+            { date: '20261022', prev_close: 3600, points: mkIdxPoints(3600, 241), count: 241 },
+            { date: '20261023', prev_close: 3610, points: mkIdxPoints(3610, 241), count: 241 },
+          ] };
+        }
+        if (p.indexOf('/api/p/kline/intraday/') === 0) {
+          return { ok: true, code: 'x', date: '20261023', pre_close: 3610,
+            session: { start: '09:30', end: '15:00', slots: mkIdxSlots(), slot_count: 241 },
+            points: mkIdxPoints(3610, 241), count: 241, source: 'stub:1m' };
+        }
         return {};
       },
     };
@@ -189,7 +219,29 @@ export async function run() {
       auditTds: auditHost ? auditHost.querySelectorAll('td').length : 0,
       detailsOpen: det ? det.open : null,
       styles: ['intraday-card-css', 'intraday-legacy-css', 'intraday-research-css',
-        'intraday-audit-css', 'intraday-quotes-css'].filter((id) => !!doc.getElementById(id)),
+        'intraday-audit-css', 'intraday-quotes-css', 'intraday-indexgrid-css'].filter((id) => !!doc.getElementById(id)),
+      // 指数同屏对比：10 格骨架 + 分时线/量柱全部有 d（先取数再渲，不留空 path）
+      grid: (() => {
+        const host = wrap.querySelector('.ig-host');
+        if (!host) return { host: false };
+        const cells = Array.from(host.querySelectorAll('.ig-cell'));
+        const filled = (sel) => Array.from(host.querySelectorAll(sel)).filter((n) => n.getAttribute('d')).length;
+        return {
+          host: true,
+          cells: cells.length,
+          names: cells.map((c) => (c.querySelector('.ig-name') || {}).textContent),
+          priceFilled: filled('.ig-line'),
+          volFilled: filled('.ig-vup') + filled('.ig-vdown'),
+          yticks: ((cells[0] || { querySelectorAll: () => [] }).querySelectorAll('.ig-yax span').length),
+          yFirst: cells.length
+            ? [].map.call(cells[0].querySelectorAll('.ig-yax span'), (n) => n.textContent) : [],
+          roFirst: cells.length ? cells[0].querySelector('.ig-ro').textContent : '',
+          compactHidden: !!host.parentNode.querySelector('.it-quotes-host.ig-off'),
+          klineLinks: host.querySelectorAll('[data-open-kline]').length,
+          klineCalls: calls.filter((x) => x.indexOf('/api/p/kline/intraday/') === 0).length,
+          baseCalls: calls.filter((x) => x.indexOf('/api/p/kline/intraday_multi/') === 0).length,
+        };
+      })(),
       // 相对顺序照旧页 4704-4731：冰点(2) → 会话行(3) → …成交额 → …轮动 → …→ 审计明细（末尾，src 之前）
       order: {
         panicBeforeSess: (wrap.children[kids.indexOf('sess-line') - 1].textContent || '').indexOf('恐慌广度') >= 0,

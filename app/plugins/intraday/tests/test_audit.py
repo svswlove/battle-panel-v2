@@ -430,10 +430,21 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
     assert m["auditTds"] == 392
     assert m["detailsOpen"] is False
     assert m["styles"] == ["intraday-card-css", "intraday-legacy-css", "intraday-research-css",
-                          "intraday-audit-css", "intraday-quotes-css"], "五份 CSS 都注入"
+                          "intraday-audit-css", "intraday-quotes-css",
+                          "intraday-indexgrid-css"], "六份 CSS 都注入（v0.1.8 新增分时网格）"
     o = m["order"]
     assert o["panicBeforeSess"], "会话行紧跟冰点卡（旧页 4706 → 4707）"
     assert o["quotesKpi"] == 10 and o["quotesPaths"] == 20, "实时行情 10 卡 / 20 条背景线（详见 test_quotes.py）"
+    # 指数同屏对比（v0.1.8）：默认分时网格，10 格分时线 + 量柱全部有 d，紧凑卡仍在 DOM 里但被收起
+    g = m["grid"]
+    assert g["host"] is True and g["cells"] == 10, "10 个指数各一格"
+    assert g["priceFilled"] == 10, "10 条分时线都要有 d（先取数再渲，不留空 path）"
+    assert g["volFilled"] == 20, "10 格 × 涨/跌两条量柱 path"
+    assert g["yticks"] == 3 and g["yFirst"][1] == "0.00%", "零轴对称三刻度，中线 = 昨收"
+    assert g["klineLinks"] == 10, "名字可跳 K 线"
+    assert g["klineCalls"] == 10 and g["baseCalls"] == 10, "今日分时 10 路 + 昨日基准 10 路"
+    assert "较昨" in g["roFirst"], "行首读数带较昨同刻量比"
+    assert g["compactHidden"] is True, "默认分时网格，紧凑卡收起（不是删掉）"
     assert (o["sessIdx"] < o["quotesIdx"] < o["turnoverIdx"] < o["sectorIdx"]
             < o["researchIdx"] < o["auditIdx"] < o["srcIdx"]), (
         "块序必须照旧页 4704-4731：会话行 → 实时行情 → 成交额 → 轮动 → 研究 → 审计明细（末尾）"

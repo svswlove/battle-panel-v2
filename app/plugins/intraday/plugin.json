@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "intraday",
   "name": "盘中",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "min_core_version": "0.3.1",
   "enabled": true,
   "kind": "domain",
