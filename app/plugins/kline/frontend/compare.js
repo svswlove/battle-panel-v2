@@ -719,11 +719,13 @@ function cellHtml(item) {
     +     '</span>'
     +     '<span class="kcmp-quote"><span class="kcmp-px">—</span></span>'
     +   '</div>'
-    +   '<div class="kcmp-ro"></div>'
     + '</div>'
     + '<div class="kcmp-plot">'
     +   '<canvas class="kcmp-cv"></canvas>'
     +   '<span class="kcmp-cur" aria-hidden="true"></span>'
+    // 读数（日期 + 开/高/低）浮在图上，不再占标题下面一行（2026-12-06 主人）：
+    // 它本身仍是格子里最上面那层 → 文字压在蜡烛上方，但带半透明底色，不至于看不清。
+    +   '<div class="kcmp-ro kcmp-ro-float"></div>'
     +   '<div class="kcmp-msg">载入中…</div>'
     + '</div>'
     + '</div>';

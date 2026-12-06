@@ -345,6 +345,21 @@ const CSS = `
   font-style: normal;
 }
 
+/* 读数浮在图上（2026-12-06 主人）：不再占标题下面一行，K 线直接顶到格子上沿。
+   absolute + 半透明底：压到蜡烛上也能读；pointer-events:none，不挡游标的 pointermove。 */
+#klineCompare .kcmp-ro-float {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  right: 4px;
+  min-height: 0;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
 /* ---- 画布与游标叠加层 ---- */
 #klineCompare .kcmp-plot {
   position: relative;
