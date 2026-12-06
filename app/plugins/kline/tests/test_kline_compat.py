@@ -369,6 +369,8 @@ def test_register_exposes_nine_root_paths():
         "/f10_brief/{ts_code}/quick",
         # 2026-11-04 新增：多票 spark 批量（自选池主图/副图专用）
         "/kline_sparks",
+        # 2026-12-07 新增：因子健康（对账结果 + 本地/eltdx 模式，顶栏状态灯用）
+        "/health/factor",
     }, paths
     # 不写 /api 前缀（core 负责拼 /api + path）
     assert all(not p.startswith("/api") for p in paths)

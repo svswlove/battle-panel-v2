@@ -69,3 +69,29 @@ kline 插件定位是**历史已完成日线子集**，不是旧 8800 的等价�
 | 右键点格 | 全局右键菜单 | 格子带 `data-ctx`，不写 `data-open-kline`（否则拖动也会开窗） |
 
 分时视图固定三件套：价格线（按昨收分色）、均价线（黄）、成交量副图（底部分带，柱高按当日最大分钟量归一）。
+
+## 因子健康与本地日线门禁（2026-12-07）
+
+盘后对账（`夏天-activity/工具/track_factor_reconcile.py`）把每票「本地 vs eltdx 前复权价」
+的比对结果写进 `track_pool.db::factor_health`。面板据此做两件事：
+
+**① 取数门禁**（`_local_daily_bars` 前置判断，任一命中就走 eltdx）：
+
+| 条件 | 原因 |
+|---|---|
+| `factor_health.status ∈ {known_diff, mismatch}` | 对账判过本地价格不可信；即使盘后链漏检，看盘也不会看到错价 |
+| 指数码（SH 000/880/999、SZ 399） | 6 位数字与个股撞码；本地指数序列与 eltdx 有 0.6 点级差异 |
+| 场内基金（SH 5xxxxx、SZ 15/16/18） | vipdoc 不下载基金日线（实测 `sh510300.day` 只有 4 根、停在 2026-11-06） |
+| 本地落后 > 3 根 | 只补最后几根会拼出断档序列，比慢更糟 → 整段走 eltdx |
+
+**② 状态灯** `GET /api/health/factor`（根路径，挂到 `/api`）：
+
+```json
+{"ok":true,"mode":"LOCAL|ELTDX","lamp":"green|yellow|red|unknown",
+ "total":5573,"by_status":{"ok":5227,"auto_healed":346},
+ "healed":346,"unexplained_count":0,"unexplained":[],"checked_at":"20261206 23:37:49"}
+```
+
+- 绿：未解释差异 0（自愈是正常工作，只在文字里报数）；黄：1–5 只；红：>5 只或有 `mismatch`；
+- 库不可读 → `ok=false` + `lamp=unknown`（不编数据）；
+- 壳层顶栏「因子 LOCAL ✓ · 自愈 346」即此端点的渲染，5 秒随 `/api/health` 一起刷。

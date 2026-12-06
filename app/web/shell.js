@@ -145,6 +145,7 @@ const el = {
   stat: document.getElementById('stat'),
   statLab: document.getElementById('stat-lab'),
   statData: document.getElementById('stat-data'),
+  statFactor: document.getElementById('stat-factor'),
   statTs: document.getElementById('stat-ts'),
   statHint: document.getElementById('stat-hint'),
   btnRestart: document.getElementById('btn-restart'),
@@ -1097,13 +1098,16 @@ function toggleSettings() {
 async function refreshStatus() {
   let health = null;
   let statusData = null;
+  let factor = null;
   try {
-    const [rHealth, rStatus] = await Promise.all([
+    const [rHealth, rStatus, rFactor] = await Promise.all([
       fetch('/api/health', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       fetch('/api/shell/status', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      fetch('/api/health/factor', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
     ]);
     health = rHealth;
     statusData = rStatus;
+    factor = rFactor;
   } catch (err) { /* 不可达 → DOWN */ }
 
   const up = !!(health && health.ok === true);
@@ -1133,9 +1137,34 @@ async function refreshStatus() {
     }
   }
 
+  // 因子状态灯（2026-12-07）：对账结果 + 本地/eltdx 模式。点开抽屉就能看到是哪几只票。
+  if (el.statFactor) {
+    const f = factor || {};
+    const lamp = String(f.lamp || 'unknown');
+    const mode = String(f.mode || '');
+    const nBad = Number(f.unexplained_count || 0);
+    let text = '';
+    if (lamp === 'green') text = '因子 ' + mode + ' ✓' + (Number(f.healed || 0) > 0 ? (' · 自愈 ' + f.healed) : '');
+    else if (lamp === 'yellow') text = nBad > 0 ? ('因子 ' + nBad + ' 只待查') : ('因子 已自愈 ' + Number(f.healed || 0));
+    else if (lamp === 'red') text = '因子 ' + nBad + ' 只不一致';
+    el.statFactor.className = 'dd f-' + lamp;
+    el.statFactor.textContent = text;
+    const parts = [];
+    if (mode) parts.push('日线取数：' + (mode === 'LOCAL' ? '本地库优先' : 'eltdx（本地优先已关）'));
+    if (f.checked_at) parts.push('最近对账 ' + String(f.checked_at).slice(0, 4) + '-' + String(f.checked_at).slice(4, 6) + '-' + String(f.checked_at).slice(6, 8));
+    if (Number(f.total || 0) > 0) parts.push('覆盖 ' + f.total + ' 只');
+    if (Number(f.healed || 0) > 0) parts.push('当日自愈 ' + f.healed);
+    const list = Array.isArray(f.unexplained) ? f.unexplained : [];
+    if (list.length) {
+      parts.push('未解释差异：' + list.map(function (u) {
+        return u.ts_code + '（' + (Number(u.diff || 0)).toFixed(3) + ' 元）';
+      }).join('、'));
+    }
+    el.statFactor.title = parts.length ? parts.join('\n') : '因子对账未跑过';
+  }
+
   if (el.statHint) {
     if (!up) {
-      el.statHint.textContent = '本地服务未连接（8810），可点击下方「重启面板」尝试拉起。';
     } else {
       const clockText = typeof dc.postclose === 'boolean'
         ? (dc.postclose ? '盘后数据已固定' : '盘中 / 数据更新中')

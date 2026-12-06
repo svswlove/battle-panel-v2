@@ -166,3 +166,38 @@ def test_local_disabled_by_switch(tmp_path, monkeypatch):
 def test_local_missing_db_falls_back(tmp_path):
     ctx = _Ctx(tmp_path / "nope.db", "20261203", _Quotes())
     assert rr._local_daily_bars(ctx, "000001.SZ", 10) is None
+
+
+def test_fund_never_uses_local(tmp_path, local_on):
+    """ETF/场内基金不走本地：vipdoc 不下载基金日线（实测 sh510300.day 只有 4 根）。"""
+    rows = [(c, d, 3.0, 3.1, 2.9, 3.05, 1000.0, 1e6)
+            for c in ("510300.SH", "159915.SZ")
+            for d in ("20261201", "20261202", "20261203")]
+    db = _mk_db(tmp_path, rows)
+    ctx = _Ctx(db, "20261203", _Quotes())
+    assert rr._local_daily_bars(ctx, "510300.SH", 10) is None
+    assert rr._local_daily_bars(ctx, "159915.SZ", 10) is None
+    assert rr._local_eligible("600519.SH") and rr._local_eligible("000001.SZ")
+    assert not rr._local_eligible("000001.SH") and not rr._local_eligible("510300.SH")
+
+
+def test_big_lag_falls_back_to_full_eltdx(tmp_path, local_on):
+    """本地落后超过 3 根 → 整段走 eltdx（拼出来的序列会断档，比慢更糟）。"""
+    db = _mk_db(tmp_path, _rows(days=("20261118", "20261119", "20261120")))
+    q = _Quotes(daily=[_Bar("20261124", 10.0), _Bar("20261125", 10.2),
+                       _Bar("20261126", 10.3), _Bar("20261201", 10.6),
+                       _Bar("20261202", 10.8), _Bar("20261203", 11.0)])
+    ctx = _Ctx(db, "20261203", q)          # 本地停在 11-20，落后 6 根
+    assert rr._local_daily_with_topup(ctx, "000001.SZ", "000001", "day", 240, "qfq") is None
+
+
+def test_small_lag_still_merges(tmp_path, local_on):
+    """落后 3 根以内（正常盘中/盘后未入库）→ 继续用本地 + 补齐。"""
+    db = _mk_db(tmp_path, _rows(days=("20261124", "20261125", "20261126")))
+    q = _Quotes(daily=[_Bar("20261124", 10.0), _Bar("20261125", 10.2),
+                       _Bar("20261126", 10.3), _Bar("20261201", 10.6),
+                       _Bar("20261202", 10.8), _Bar("20261203", 11.0)])
+    ctx = _Ctx(db, "20261203", q)
+    got = rr._local_daily_with_topup(ctx, "000001.SZ", "000001", "day", 240, "qfq")
+    assert got is not None and got[1] == "local+eltdx"
+    assert got[0][-1]["t"] == "20261203"

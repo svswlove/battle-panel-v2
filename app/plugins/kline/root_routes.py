@@ -502,9 +502,15 @@ def _local_daily_bars(ctx: Any, code: str, want: int) -> Optional[List[Dict[str,
 
     · 价格 = 原始价 × qfq_scale + qfq_offset（因子表缺行按 1/0，即不复权）；
     · 成交量单位 = 股（与 eltdx 路径 `_bar_dict` 输出一致）；
-    · 库不可读/未授权/无该票 → None，调用方退回 eltdx，不报错。
+    · 库不可读/未授权/无该票 → None，调用方退回 eltdx，不报错；
+    · **对账判过不可信的票（factor_health）→ 直接 None**，走 eltdx（见下方因子健康段）；
+    · **指数/场内基金不走本地**（指数 6 位撞码；ETF 的 vipdoc 日线不更新）；
     """
     if not LOCAL_DAILY_ON:
+        return None
+    if not _local_eligible(code):
+        return None
+    if code in _factor_health_bad(ctx):
         return None
     sql = (
         "SELECT k.trade_date, k.open, k.high, k.low, k.close, k.vol, k.amount,"
@@ -543,6 +549,93 @@ def _local_daily_bars(ctx: Any, code: str, want: int) -> Optional[List[Dict[str,
     return out or None
 
 
+# ---------------------------------------------------------------- 因子健康（2026-12-07）
+#
+# 盘后对账 `夏天-activity/工具/track_factor_reconcile.py` 把每票「本地 vs eltdx 前复权价」
+# 的比对结果写进 `track_pool.db::factor_health`。这里做两件事：
+#   ① **门禁**：状态不是 ok/auto_healed 的票，本地日线一律不用（回退 eltdx）——
+#      即使盘后链完全漏检，看盘时也不会看到错价（方案里的第二道防线）；
+#   ② **状态灯**：`GET /api/health/factor` 给前端顶栏，绿=全对得上，黄=有自愈或少量未解释，
+#      红=补了事件仍不收敛 / 未解释 >5 只。
+#
+# 为什么不做缓存：按 status 索引只回几行，一次 SELECT 亚毫秒；缓存反而会引入
+# 「对账刚改完、面板还拿旧结论」的不一致（这正是要防的那类静默）。
+FACTOR_HEALTH_BAD_STATUS = ("known_diff", "mismatch")
+FACTOR_HEALTH_UNEXPLAINED_MAX = 5        # 超过这个数就红灯
+# 本地库只服务**个股**：指数（6 位撞码、无分红）与场内基金（vipdoc 不下载 ETF 日线，
+# 实测 sh510300.day 只有 4 根、停在 2026-11-06）都不拿本地当底，一律走 eltdx。
+_INDEX_PREFIXES = {"SH": ("000", "880", "999"), "SZ": ("399",)}
+_FUND_PREFIXES = {"SH": ("5",), "SZ": ("15", "16", "18")}
+LOCAL_MAX_LAG_BARS = 3                   # 本地落后超过这么多根 → 整段走 eltdx，不拼断档
+
+
+def _is_index_like(ts_code: str) -> bool:
+    body, _, sfx = str(ts_code or "").partition(".")
+    return body.startswith(_INDEX_PREFIXES.get(sfx.upper(), ()))
+
+
+def _is_fund_like(ts_code: str) -> bool:
+    body, _, sfx = str(ts_code or "").partition(".")
+    return body.startswith(_FUND_PREFIXES.get(sfx.upper(), ()))
+
+
+def _local_eligible(ts_code: str) -> bool:
+    return not (_is_index_like(ts_code) or _is_fund_like(ts_code))
+
+
+def _factor_health_bad(ctx: Any) -> set:
+    """对账判定本地价格不可信的票集合。表不存在/库不可读 → 空集（不阻断取数）。"""
+    try:
+        with _db_conn(ctx, LOCAL_DAILY_DB) as conn:
+            rows = _rows(conn, "SELECT ts_code FROM factor_health WHERE status IN (?,?)",
+                         FACTOR_HEALTH_BAD_STATUS)
+    except Exception:  # noqa: BLE001 - 未声明/无库/无表/对账未跑过 → 不拦
+        return set()
+    return {str(r[0]) for r in rows}
+
+
+def build_factor_health(ctx: Any) -> Dict[str, Any]:
+    """因子健康汇总（前端状态灯 + 点开看异常票）。"""
+    rows: List[Tuple[Any, ...]] = []
+    try:
+        with _db_conn(ctx, LOCAL_DAILY_DB) as conn:
+            rows = _rows(conn, "SELECT ts_code, status, anchor_date, local_close, remote_close, "
+                               "diff, checked_at, detail FROM factor_health")
+    except Exception as exc:  # noqa: BLE001 - 库不可读 → 明确报 unavailable，不编数据
+        return {"ok": False, "mode": "LOCAL" if LOCAL_DAILY_ON else "ELTDX",
+                "lamp": "unknown", "detail": f"factor_health 不可读: {exc}",
+                "total": 0, "by_status": {}, "unexplained": [], "unexplained_count": 0,
+                "healed": 0, "checked_at": ""}
+
+    by_status: Dict[str, int] = {}
+    unexplained: List[Dict[str, Any]] = []
+    healed = 0
+    checked = ""
+    for ts, st, anchor, lc, rc, diff, ck, detail in rows:
+        st = str(st or "")
+        by_status[st] = by_status.get(st, 0) + 1
+        checked = max(checked, str(ck or ""))
+        if st in FACTOR_HEALTH_BAD_STATUS:
+            unexplained.append({"ts_code": ts, "status": st, "anchor": anchor,
+                                "local": lc, "remote": rc, "diff": diff})
+        elif st == "auto_healed":
+            healed += 1
+    n_bad = len(unexplained)
+    # 灯只反映「有没有需要人看的东西」：自愈是正常工作，不染黄（否则天天黄灯=没灯）。
+    if not rows:
+        lamp = "unknown"
+    elif by_status.get("mismatch", 0) > 0 or n_bad > FACTOR_HEALTH_UNEXPLAINED_MAX:
+        lamp = "red"
+    elif n_bad > 0:
+        lamp = "yellow"
+    else:
+        lamp = "green"
+    return {"ok": True, "mode": "LOCAL" if LOCAL_DAILY_ON else "ELTDX",
+            "lamp": lamp, "total": len(rows), "by_status": by_status,
+            "healed": healed, "unexplained_count": n_bad,
+            "unexplained": unexplained[:30], "checked_at": checked}
+
+
 def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str,
                             want: int, adjust: Optional[str]) -> Optional[Tuple[List[Dict[str, Any]], str]]:
     """本地日线 + （必要时）eltdx 补最后一根。返回 (bars, source)；本地不可用 → None。"""
@@ -553,10 +646,15 @@ def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str,
     expected = _expected_data_date8(ctx)
     last8 = str(local[-1]["t"])[:8]
     if expected and last8 < expected:
-        # 盘中/盘后入库前：只向 eltdx 要最后 3 根，按日期去重补在新日期后面。
+        # 盘中/盘后入库前：向 eltdx 要最后几根，按日期去重补在新日期后面。
         # 同日期一律以本地为准（两边复权基准不同的风险只在除权当日，而那一日本地 factor 已更新）。
-        top = _latest_bars(ctx, glb, period_key, 3, adjust)
+        top = _latest_bars(ctx, glb, period_key, LOCAL_MAX_LAG_BARS + 3, adjust)
         if top:
+            top_dates = [str(b["t"])[:8] for b in top]
+            # 本地落后超过 N 根 → 整段走 eltdx：拼出来的序列会断档，比慢更糟。
+            if (len(top_dates) > LOCAL_MAX_LAG_BARS
+                    and last8 < top_dates[-(LOCAL_MAX_LAG_BARS + 1)]):
+                return None
             have = {str(b["t"])[:8] for b in local}
             extra = [b for b in top if str(b["t"])[:8] > last8 and str(b["t"])[:8] not in have]
             if extra:
@@ -2414,6 +2512,14 @@ def register_root(ctx: Any) -> APIRouter:
     @router.get("/kline_bg/{ts_code}")
     def kline_bg(ts_code: str, mode: str = Query(default="l2")) -> Dict[str, Any]:
         return build_kline_bg(ctx, ts_code, mode=mode)
+
+    @router.get("/health/factor")
+    def health_factor() -> Dict[str, Any]:
+        """因子健康汇总（2026-12-07）：模式 LOCAL/ELTDX、对账时间、自愈数、未解释差异清单。
+
+        前端顶栏状态灯用它；点开看具体是哪几只票。库不可读 → ok=False + lamp=unknown（不编数据）。
+        """
+        return build_factor_health(ctx)
 
     @router.get("/intraday/{ts_code}")
     def intraday(ts_code: str, date: Optional[str] = Query(default=None),

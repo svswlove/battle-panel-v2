@@ -326,6 +326,11 @@ body{font-size:0.875rem;line-height:var(--d-rowh,1.6)}
 .stat .lab{font-weight:600;color:var(--fg-strong)}
 /* 数据日（2026-11-07）：紧跟状态词，次要色；不参与右对齐（右对齐留给时间戳） */
 .stat .dd{font-size:0.7rem;color:var(--dim);white-space:nowrap}
+/* 因子状态灯（2026-12-07）：绿=对账全对得上，黄=有自愈/少量未解释，红=不收敛 */
+.stat .dd.f-ok{color:var(--dim)}
+.stat .dd.f-warn{color:var(--warn-ink)}
+.stat .dd.f-bad{color:var(--up)}
+.stat .dd.f-unknown{display:none}
 .stat .ts{margin-left:auto;font-size:0.7rem;color:var(--dim)}
 .stat.s-running .dot{background:var(--down)}
 .stat.s-running .lab{color:var(--down)}
