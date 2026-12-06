@@ -1,6 +1,7 @@
 # panel-v2 协作规则（给人类与子 Agent）
 
 本文件只写“不会变”的边界；具体任务、接口细节看 `docs/CONTRACT.md` 和对应插件 README/测试。
+团队通用协作规则、禁自建 `.bak` 副本及改动登记（`OH-Works/文件修改日志/{YYYY-MM-DD}.md`）见上层 `OH-WorkSpace/AGENTS.md`。
 
 ## 1. 目录所有权
 
@@ -35,10 +36,3 @@ python tools\cutover_gate.py
 - 改插件必须跑该插件测试；改 core 必须跑全套 + 契约测试。
 - 每个提交只包含一个域；提交信息用 `feat(panel-v2): ...` / `fix(panel-v2): ...`。
 - 不提交 `data/`、`__pycache__`、`.pytest_cache`、密钥。
-
-## 5. 当前边界（2026-10-22）
-
-- 8810 只读五插件：`sector` / `kline` / `amv` / `battle_plan` / `watchlist`；不接 QMT、不下单、不写 `data/panel`。
-- `kline` 是历史日线子集：`intraday=false`，不含当日 bar 与 yellow/white/AMV 指标。
-- `battle_plan` 永久只有 GET；签收/改单/急停仍在旧 8800。
-- 切流评审见 `docs/M4_CUTOVER.md`；每日操作见 `docs/daily_ops.md`。
