@@ -1,7 +1,10 @@
 # 面板 v2 插件总线契约（唯一权威）
 
-**版本**：2.0（2026-10-23，纸面交易迁移）｜ **core**：0.3.1
+**版本**：2.2（2026-12-05，产物契约派生白名单）｜ **core**：0.3.2
 **原则**：manifest 是纯数据；核心只做加载/路由/生命周期/健康；插件按域，不按小卡片拆。
+
+> 2.2 变更（2026-12-05）：读白名单不再手写，改由 `config/panel_artifacts.json` 派生（§4.11）；
+> manifest 字段未变，旧插件无需改。回退开关 `PANEL_ARTIFACTS_CONTRACT=0`。
 
 > 1.1 变更：新增 `data.json`（非 `data/panel` 的生产 JSON 只读白名单）与 `ctx.json_read(name)`；
 > `data.read` 白名单新增 `buy_signal.db`（买点徽标）、`amv_minute.db`。旧插件不用改：
@@ -82,8 +85,21 @@ discover → validate → import backend → register(ctx) → mount router → 
   - `sqlite3.connect("file:...?mode=ro", uri=True)`
   - `PRAGMA query_only=ON`
   - 白名单（`app/core/paths.py::READABLE_DB`）：`amv_board.db` / `ths_board.db` / `track_pool.db` / `buy_signal.db` / `amv_minute.db` / `news.db`（2026-11-21 消息页新增，只读）
-- 生产 JSON（`data/panel/*.json`）：只允许通过 `ctx.panel_json("amv_regime_latest")` 读取；名字必须同时出现在 `data.panel` 与核心白名单（`amv_live` / `amv_regime_latest` / `position_cap_latest` / `amv_breadth_latest` / `battle_plan` / `real_positions` / `alert_todo` / `watchlist` / `watchlist_quotes`）。
-- 其他生产 JSON（不在 `data/panel`）：只允许通过 `ctx.json_read("stock_names")` 读取；名字必须同时出现在 `data.json` 与 `READABLE_JSON`（`hcl_latest` / `stock_names`）。**只登记已有生产脚本在写的文件，不新造产物**。
+- 生产 JSON（`data/panel/*.json`）：只允许通过 `ctx.panel_json("amv_regime_latest")` 读取；名字必须同时出现在 `data.panel` 与核心白名单。
+  **2026-12-05（v2.2）起白名单不再手写**：`paths.READABLE_PANEL` 由 `config/panel_artifacts.json` 的 `whitelist_group=panel` 条目派生，见 §4.11；新增名字只需改契约一条。
+- 其他生产 JSON（不在 `data/panel`）：只允许通过 `ctx.json_read("stock_names")` 读取；名字必须同时出现在 `data.json` 与 `READABLE_JSON`。**只登记已有生产脚本在写的文件，不新造产物**；`READABLE_JSON` 同样由契约的 `whitelist_group=json` 派生。
+
+### 4.11 产物契约（v2.2 新增，2026-12-05）
+
+**背景**：`data/panel` 有 409 个 json、约 85 个写盘脚本，但后台监控的 freshness 只认 12 项，"谁产、谁消费、几点前必须就位"没有任何一处写清。链某一步返回 0 却写的是旧数据，面板要等人自己发现。
+
+**唯一真源**：`projects/panel-v2/config/panel_artifacts.json`（随仓库走版本），一份文件同时当三件事用：读白名单、体检清单、归属台账。
+
+1. 派生：core `paths.py` 在 import 期读契约，按 `whitelist_group` 分成 `READABLE_PANEL`（panel）/ `READABLE_JSON`（json）；`direct`（插件直读的 `data/panel_v2` 产物）与 `db`（体检用库）只进体检，不进这两份白名单。
+2. 消费者列表**不写进契约**，由扫 `app/plugins/*/plugin.json` 的 `data.panel` / `data.json` 反算。
+3. 体检：链尾 `postclose_chain`（`--health-only` 可单跑）按契约逐条对账，**只读、只告警，不写 `ops_status.json`**；freshness 段仍由 `engine/ops/ops_status.py` 唯一写。
+4. 口径铁律：`date_field` 取不到**不退回 mtime**，直接判陈旧；文件缺失/损坏/缺必填键一律陈旧（不落未知）；人工维护物只能 `exists_only`；状态锚定最近交易日而非自然日。
+5. 回退：`PANEL_ARTIFACTS_CONTRACT=0`（panel 侧需重启 8810），两侧同时退回原硬编码白名单与旧 12 项体检。默认模式**不静默降级**：契约缺失或不合格直接报错阻断。
 - v1 插件 `data.write` 必须为空；需要写的数据写 `ctx.data_dir`（`data/panel_v2/<id>/`）。
 - 插件代码中禁止出现 `sqlite3.connect` / `pymysql` / `psycopg` 等直连；契约测试静态扫描。
 - 公共指标（AMV/板块/指数）只读生产库；不复制计算。

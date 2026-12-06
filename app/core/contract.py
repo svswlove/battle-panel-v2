@@ -37,7 +37,7 @@ from app.core._file_io import (
     prune_backups,
 )
 
-CORE_VERSION = "0.3.1"
+CORE_VERSION = "0.3.2"
 MANIFEST_VERSION = 1
 
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -72,8 +73,10 @@ READABLE_DB: dict[str, Path] = {
 }
 
 # 只读 panel JSON 白名单：由生产脚本写入，插件只能读，不能写。
+# 2026-12-05 Batch 0：本字典降级为**旧硬编码回退副本**（`_LEGACY_...`），
+# 生产白名单改由 `config/panel_artifacts.json` 派生（见文件末尾「产物契约派生」）。
 PANEL_DIR: Path = DATA_DIR / "panel"
-READABLE_PANEL: dict[str, Path] = {
+_LEGACY_READABLE_PANEL: dict[str, Path] = {
     "amv_live": PANEL_DIR / "amv_live.json",
     "amv_regime_latest": PANEL_DIR / "amv_regime_latest.json",
     "position_cap_latest": PANEL_DIR / "position_cap_latest.json",
@@ -136,7 +139,8 @@ READABLE_PANEL: dict[str, Path] = {
 
 # 其他生产 JSON 白名单（不在 data/panel，但同样只读、同样需要 manifest.data.json 声明）。
 # 只登记“已有生产脚本在写”的文件，不新造产物。
-READABLE_JSON: dict[str, Path] = {
+# 2026-12-05 Batch 0：同 `_LEGACY_READABLE_PANEL`，降级为回退副本。
+_LEGACY_READABLE_JSON: dict[str, Path] = {
     # 代码→名称（eltdx 全量表，主链 stock_names 步日更；2026-10-31 从 _tmp 迁到 data/——
     # 原先放在临时区，被清理/误删就断供。板块详情 / 打分引擎 / 拼音索引共用的唯一源）。
     "stock_names": WS / "data" / "stock_names.json",
@@ -157,6 +161,97 @@ READABLE_JSON: dict[str, Path] = {
     # 失效口径：amv_board.db / ths_board.db / buy_signal.db 的 mtime+size 变化即整份作废。
     "watchlist_enrich_cache": SUMMER_TOOLS_DIR / "xiaoshi_cache" / "watchlist_enrich_cache.json",
 }
+
+
+# ---------------------------------------------------------------- 产物契约派生（2026-12-05 Batch 0）
+#
+# 背景：读白名单原来是一张手写字典。`data/panel` 里 409 个 json、约 85 个写盘脚本，
+# 而 ops_status 的体检只认 12 项——三处各说各话，谁产、谁用、几点前必须就位没有任何一处写清。
+#
+# 现在唯一真源 = `config/panel_artifacts.json`（随仓库走版本），同时当三件事用：
+#   读白名单（本文件派生 READABLE_PANEL / READABLE_JSON）
+#   体检清单（engine 侧链尾体检 + ops_status 的 freshness）
+#   归属台账（owner / producer / depends_on）
+# 插件的“消费者”不写进契约，由扇面扫 manifest 的 data.panel / data.json 反算。
+#
+# 回退只有一层开关，且必须人明确说一声：
+#   PANEL_ARTIFACTS_CONTRACT=0 → 用上面的 _LEGACY_* 字典（旧行为，一字不差）。
+# 默认模式（=1）**不静默降级**：契约缺失 / 语法错 / 字段缺失 / 路径越界 一律 RuntimeError 阻断启动。
+# 理由：白名单被悄悄换成旧副本，等于新登记的产物「声明了却读不到」，症状藏在插件健康页里；
+#   启动就报错远好于线上带病跑。回滚要人明确动手。
+#
+# 注意：`paths.READABLE_PANEL` / `READABLE_JSON` 必须是模块级 dict 且 import 期就绪
+# （`app/plugins/dashboard/root_routes.py` 在 import 期冻结 `frozenset(READABLE_PANEL)`；
+# 大量测试也 monkeypatch.setattr(paths, "READABLE_PANEL", ...)，改成函数就会全部失效）。
+
+ARTIFACTS_CONTRACT_PATH: Path = _env_path(
+    "PANEL_ARTIFACTS_PATH", PANEL_V2_DIR / "config" / "panel_artifacts.json")
+ARTIFACTS_CONTRACT_ON: bool = os.environ.get("PANEL_ARTIFACTS_CONTRACT", "1").strip() != "0"
+
+_WHITELIST_GROUPS = {"panel", "json", "direct", "db"}
+
+
+def _artifact_path(rel: str) -> Path:
+    """契约里的相对路径 -> 绝对路径。`data/` 前缀走 DATA_DIR（认 PANEL_V2_DATA_DIR 覆盖）。"""
+    if rel.startswith("data/"):
+        return DATA_DIR / rel[len("data/"):]
+    return WS / rel
+
+
+def load_artifacts_contract(path: Path | None = None) -> dict[str, dict]:
+    """读并校验产物契约，返回 `{key: entry}`；任何不合规都抛 RuntimeError（不静默）。"""
+    p = Path(path) if path is not None else ARTIFACTS_CONTRACT_PATH
+    if not p.is_file():
+        raise RuntimeError(f"产物契约缺失：{p}（回退旧白名单请设 PANEL_ARTIFACTS_CONTRACT=0）")
+    try:
+        with open(p, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"产物契约读不了：{p}：{type(e).__name__}: {e}") from e
+    arts = doc.get("artifacts") if isinstance(doc, dict) else None
+    if not isinstance(arts, dict) or not arts:
+        raise RuntimeError(f"产物契约结构不对（需要 {{'artifacts': {{...}}}}）：{p}")
+    seen_paths: dict[str, str] = {}
+    for key, ent in arts.items():
+        if not isinstance(ent, dict):
+            raise RuntimeError(f"契约条目不是对象：{key}")
+        if ent.get("key") != key:
+            raise RuntimeError(f"契约条目 key 不自洽：{key} != {ent.get('key')}")
+        rel = ent.get("path")
+        if (not isinstance(rel, str) or not rel or rel.startswith("/")
+                or "\\" in rel or ".." in rel.split("/")):
+            raise RuntimeError(f"契约路径非法：{key} -> {rel!r}（要工作区相对 posix 路径）")
+        grp = ent.get("whitelist_group")
+        if grp not in _WHITELIST_GROUPS:
+            raise RuntimeError(f"契约 whitelist_group 非法：{key} -> {grp!r}")
+        if grp == "panel" and not rel.startswith("data/panel/"):
+            raise RuntimeError(f"panel 组路径必须在 data/panel/ 下：{key} -> {rel}")
+        if grp == "json" and rel.startswith("data/panel/"):
+            raise RuntimeError(f"json 组不能指向 data/panel/：{key} -> {rel}")
+        if grp == "db" and not rel.endswith(".db"):
+            raise RuntimeError(f"db 组必须是 .db：{key} -> {rel}")
+        if grp in ("panel", "json"):
+            if rel in seen_paths:
+                raise RuntimeError(f"契约里同一文件登记了两次：{rel}（{seen_paths[rel]} / {key}）")
+            seen_paths[rel] = key
+        if not isinstance(ent.get("tier"), str) or not isinstance(ent.get("owner"), str):
+            raise RuntimeError(f"契约缺 tier/owner：{key}")
+    return arts
+
+
+def _derive_whitelists() -> tuple[dict[str, Path], dict[str, Path], str]:
+    """按契约派生 (READABLE_PANEL, READABLE_JSON, mode)。"""
+    if not ARTIFACTS_CONTRACT_ON:
+        return dict(_LEGACY_READABLE_PANEL), dict(_LEGACY_READABLE_JSON), "legacy:switch"
+    arts = load_artifacts_contract()
+    panel = {k: _artifact_path(v["path"]) for k, v in arts.items() if v["whitelist_group"] == "panel"}
+    js = {k: _artifact_path(v["path"]) for k, v in arts.items() if v["whitelist_group"] == "json"}
+    return panel, js, "contract"
+
+
+READABLE_PANEL: dict[str, Path]
+READABLE_JSON: dict[str, Path]
+READABLE_PANEL, READABLE_JSON, ARTIFACTS_MODE = _derive_whitelists()
 
 
 def db_path(name: str) -> Path | None:

@@ -1,0 +1,944 @@
+{
+  "_meta": {
+    "schema_version": 1,
+    "document_type": "panel_artifacts_contract",
+    "title": "panel-v2 产物契约（读白名单 / 体检清单 / 归属台账，三合一）",
+    "generated_by": "01（编程）2026-12-05 Batch 0",
+    "updated_at": "2026-12-05",
+    "why": "data/panel 里 409 个 json、约 85 个写盘脚本，但体检只认 12 项、没有任何一处写清谁产谁用几时就位。本文件是唯一真源：panel-v2 的读白名单从这里派生，盘后链尾体检按这里遍历，归属台账也在这里，不再另开第二本账。",
+    "path_base": "路径一律相对工作区根（OH-WorkSpace），posix 分隔符；读者各自拼绝对路径，不写盘符。",
+    "field_notes": {
+      "whitelist_group": "panel = data/panel/*.json，进 core READABLE_PANEL；json = 其他只读生产 JSON，进 READABLE_JSON；direct = 插件直读的 panel_v2 产物，只进体检；db = sqlite 库，只进体检（读权限仍归 paths.READABLE_DB）。",
+      "tier": "critical = 链/常驻产出且次日决策要用，缺失或过期当天必须告警；normal = 观察与人工维护物，只进体检列表不告警。",
+      "owner": "产物归属：engine（引擎/盘后链写）、插件 id（该插件写或负责）、manual（人手工维护）。",
+      "producer.chain_step": "postclose_chain.STEPS 的 id；不在链里为 null。engine 单测硬断言：所有非空 chain_step 必须存在于 postclose_chain.STEP_IDS（防手抄漂移）。",
+      "freshness_rule.mode": "field = 只读 date_field，取不到直接判陈旧（绝不退回 mtime）；mtime = 显式声明按文件时间（叠加非空校验）；sql = 按 source.sql 查库；exists_only = 只校验存在且可解析，人工维护物的唯一合法体检方式。",
+      "freshness_rule.date_field": "点号路径；支持 `x[-1].sub`（列表末项取子键）与字典键（取最大日期键）。",
+      "freshness_rule.deadline_hhmm": "交易日里，超过该钟点数据日仍早于上一交易日即判陈旧；之前判待更新。必须对齐该产物所属 chain_step 的实际调度窗口。",
+      "freshness_rule.check_by": "给人看的说明：这条由哪一段负责产出。",
+      "depends_on": "上游产物的 key（记录用；本批不做上游失败抑制告警）。"
+    },
+    "consumers": "不写进本文件。由 core 启动时扫 app/plugins/*/plugin.json 的 data.panel / data.json 反算。",
+    "unclaimed": {
+      "note": "data/panel 共 409 个 json；本契约认领在线消费的与链产出的。其余不进契约、不逐个认领（认领了也无人维护）。",
+      "total_json_in_panel_dir": 409,
+      "claimed_in_panel_dir": 25,
+      "policy": "新增读取口时先在插件 manifest 声明名字，再在本契约补一条；未登记即无法读（core 白名单拦）。",
+      "review_cmd": "python projects/panel-v2/tools/panel_artifacts_audit.py --unclaimed"
+    },
+    "exclusions": [
+      "按交易日期命名的文件族（etf_snapshot_<date>.json / review_six_cells_<date>.json / daxiao/hist/*）——单文件白名单表达不了，只有 _latest 进契约。",
+      "Markdown 知识库（夏天-activity/概念追踪、每日复盘、事件台账）——走 core 的只读文本目录白名单 READABLE_TEXT_DIR，不在本契约。",
+      "sqlite 库只有 5 条进本契约（用于体检），其余库读权限仍由 paths.READABLE_DB 管。",
+      "纯缓存/设置文件（kline_indicator_settings、watchlist_enrich_cache）登记归属但 mode=exists_only，不参与按交易日体检。"
+    ]
+  },
+  "artifacts": {
+    "alert_plan_persistent": {
+      "key": "alert_plan_persistent",
+      "label": "预警计划（持久层）",
+      "path": "data/panel/alert_plan_persistent.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "alert",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "面板 alert/ops 插件写（ctx.panel_write）"
+      },
+      "required_keys": [
+        "meta",
+        "plans"
+      ]
+    },
+    "alert_todo": {
+      "key": "alert_todo",
+      "label": "预警待办",
+      "path": "data/panel/alert_todo.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [
+        "amv_live",
+        "watchlist_quotes"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "alert_todo_builder 常驻",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "alerts"
+      ]
+    },
+    "all_a_latest": {
+      "key": "all_a_latest",
+      "label": "全 A 指数（880008）",
+      "path": "data/panel/all_a_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "fupan_all_a",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "链 panel 段",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "code",
+        "date",
+        "close"
+      ]
+    },
+    "amv_board": {
+      "key": "amv_board",
+      "label": "板块 AMV 库",
+      "path": "data/amv_board.db",
+      "whitelist_group": "db",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "board",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv",
+        "customidx"
+      ],
+      "source": {
+        "kind": "db",
+        "sql": "SELECT MAX(date) FROM board_flow"
+      },
+      "freshness_rule": {
+        "mode": "sql",
+        "check_by": "链组 B",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": []
+    },
+    "amv_breadth_latest": {
+      "key": "amv_breadth_latest",
+      "label": "AMV 多空家数",
+      "path": "data/panel/amv_breadth_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "amv_breadth",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv_board",
+        "real_positions"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "链 panel 段",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "market"
+      ]
+    },
+    "amv_live": {
+      "key": "amv_live",
+      "label": "AMV 实时快照",
+      "path": "data/panel/amv_live.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "tick_feed 盘中刷新",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "trade_date",
+        "all"
+      ]
+    },
+    "amv_live_sector_track": {
+      "key": "amv_live_sector_track",
+      "label": "板块 AMV 轨迹（盘中）",
+      "path": "data/panel/amv_live_sector_track.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "dates",
+        "check_by": "tick_feed 盘中写",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "dates"
+      ]
+    },
+    "amv_regime_latest": {
+      "key": "amv_regime_latest",
+      "label": "AMV 大盘双轨状态",
+      "path": "data/panel/amv_regime_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "amv_regime",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv_board"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "链 panel 段",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "state"
+      ]
+    },
+    "battle_plan": {
+      "key": "battle_plan",
+      "label": "作战表（手工维护）",
+      "path": "data/panel/battle_plan.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "manual",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "主人手工编辑"
+      },
+      "required_keys": [
+        "plan_date",
+        "operations"
+      ]
+    },
+    "dashboard": {
+      "key": "dashboard",
+      "label": "仪表盘",
+      "path": "data/panel/dashboard.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [
+        "real_positions"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "dashboard_builder 常驻",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "engine"
+      ]
+    },
+    "daxiao": {
+      "key": "daxiao",
+      "label": "大霄观测产物",
+      "path": "data/panel_v2/daxiao/daxiao_latest.json",
+      "whitelist_group": "direct",
+      "tier": "critical",
+      "owner": "daxiao",
+      "producer": {
+        "chain_step": "daxiao_obs",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "run_date",
+        "check_by": "链 Phase 1.9 + 晚间 daxiao_index 补刷",
+        "deadline_hhmm": "20:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "schema",
+        "branch1"
+      ]
+    },
+    "etf_sector_map": {
+      "key": "etf_sector_map",
+      "label": "ETF→板块映射",
+      "path": "data/panel/etf_sector_map.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "manual",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "手工维护，未接链"
+      },
+      "required_keys": [
+        "map"
+      ]
+    },
+    "etf_snapshot_latest": {
+      "key": "etf_snapshot_latest",
+      "label": "ETF 日度快照",
+      "path": "data/panel/etf_snapshot_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "selection",
+      "producer": {
+        "chain_step": "etf_snapshot",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "链 Phase 1.6",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "rows"
+      ]
+    },
+    "focus_levels": {
+      "key": "focus_levels",
+      "label": "关注池关键位",
+      "path": "data/panel/focus_levels.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [
+        "watchlist",
+        "real_positions"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "focus_levels_builder 常驻",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "items"
+      ]
+    },
+    "hcl_latest": {
+      "key": "hcl_latest",
+      "label": "HCL 高切低（行业口径）",
+      "path": "data/hcl_latest.json",
+      "whitelist_group": "json",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "on_demand"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "夏天-activity/工具/hcl_calc.py 触发",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date"
+      ]
+    },
+    "index_flow_series_880008": {
+      "key": "index_flow_series_880008",
+      "label": "全 A 主力资金序列",
+      "path": "data/panel/index_flow_series_880008.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "thermometer",
+      "producer": {
+        "chain_step": "index_flow",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.last",
+        "check_by": "链 Phase 1.8",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "series"
+      ]
+    },
+    "intraday": {
+      "key": "intraday",
+      "label": "盘中快照",
+      "path": "data/panel/intraday.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "intraday",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "intraday_collector（tick_feed 驱动）",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "session"
+      ]
+    },
+    "kline_indicator_settings": {
+      "key": "kline_indicator_settings",
+      "label": "K 线指标设置",
+      "path": "夏天-activity/工具/xiaoshi_cache/kline_indicator_settings.json",
+      "whitelist_group": "json",
+      "tier": "normal",
+      "owner": "ops",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "面板 ops 插件写（ctx.misc_write）"
+      },
+      "required_keys": []
+    },
+    "ops": {
+      "key": "ops",
+      "label": "后台监控快照",
+      "path": "data/panel/ops_status.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "opssnap",
+        "cadence": "daily+30s"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "链末步 + 面板 30 秒重建",
+        "deadline_hhmm": "20:30",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "freshness"
+      ]
+    },
+    "panic_breadth": {
+      "key": "panic_breadth",
+      "label": "恐慌广度",
+      "path": "data/panel/panic_breadth.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "ops",
+      "producer": {
+        "chain_step": "panic",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "track_pool"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.last",
+        "check_by": "链 Phase 3.5（evening 之后）",
+        "deadline_hhmm": "20:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "series",
+        "meta"
+      ]
+    },
+    "pinyin_index": {
+      "key": "pinyin_index",
+      "label": "拼音索引",
+      "path": "engine/state/pinyin_index.json",
+      "whitelist_group": "json",
+      "tier": "normal",
+      "owner": "manual",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "projects/panel-v2/tools/common/build_pinyin_index.py 手工跑"
+      },
+      "required_keys": []
+    },
+    "position_cap_latest": {
+      "key": "position_cap_latest",
+      "label": "当日仓位上限",
+      "path": "data/panel/position_cap_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "position_cap",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv_regime_latest",
+        "amv_breadth_latest"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "trade_date",
+        "check_by": "链 panel 段",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "trade_date",
+        "final_pct"
+      ]
+    },
+    "positions": {
+      "key": "positions",
+      "label": "持仓（引擎旧口径）",
+      "path": "data/panel/positions.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "trading_session"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "引擎账本汇总",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 5
+      },
+      "required_keys": [
+        "date",
+        "holdings"
+      ]
+    },
+    "real_positions": {
+      "key": "real_positions",
+      "label": "实盘持仓快照",
+      "path": "data/panel/real_positions.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "trading_session"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.trade_date",
+        "check_by": "QMT 登录后同步",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 5
+      },
+      "required_keys": [
+        "meta",
+        "positions"
+      ]
+    },
+    "score": {
+      "key": "score",
+      "label": "六维打分",
+      "path": "data/panel_v2/score/latest.json",
+      "whitelist_group": "direct",
+      "tier": "critical",
+      "owner": "score",
+      "producer": {
+        "chain_step": "stock_score",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "track_pool"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.asof",
+        "check_by": "链 Phase 2.7",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "rows"
+      ]
+    },
+    "selection_filter": {
+      "key": "selection_filter",
+      "label": "选股筛选偏好",
+      "path": "data/panel/selection_filter.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "selection",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "面板 selection 插件写（ctx.panel_write）"
+      },
+      "required_keys": [
+        "meta"
+      ]
+    },
+    "selection_latest": {
+      "key": "selection_latest",
+      "label": "选股快照（盘后唯一源）",
+      "path": "data/panel/selection_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "selection",
+      "producer": {
+        "chain_step": "selectionsnap",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "track_pool",
+        "sentiment"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "链 Phase 2.6（buysignal 之后）",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "stats"
+      ]
+    },
+    "selection_live": {
+      "key": "selection_live",
+      "label": "选股快照（盘中现算）",
+      "path": "data/panel/selection_live.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "selection",
+      "producer": {
+        "chain_step": null,
+        "cadence": "on_demand"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "面板「刷新」按钮手动触发",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "stats"
+      ]
+    },
+    "selection_pool": {
+      "key": "selection_pool",
+      "label": "选股池",
+      "path": "data/panel/selection_pool.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "selection",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "面板 selection 插件写（ctx.panel_write）"
+      },
+      "required_keys": [
+        "meta",
+        "pools"
+      ]
+    },
+    "sentiment": {
+      "key": "sentiment",
+      "label": "情绪快照",
+      "path": "data/track_pool.db",
+      "whitelist_group": "db",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "eod",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "source": {
+        "kind": "db",
+        "sql": "SELECT MAX(trade_date) FROM sentiment"
+      },
+      "freshness_rule": {
+        "mode": "sql",
+        "check_by": "链组 A",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": []
+    },
+    "stock_names": {
+      "key": "stock_names",
+      "label": "股票名称表",
+      "path": "data/stock_names.json",
+      "whitelist_group": "json",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "stock_names",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "date",
+        "check_by": "链组 C（当日缓存命中则沿用当日文件）",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "date",
+        "names"
+      ]
+    },
+    "thermometer_880008": {
+      "key": "thermometer_880008",
+      "label": "温度计 · 880008 点位序列",
+      "path": "data/panel_v2/thermometer/index_880008_series.json",
+      "whitelist_group": "direct",
+      "tier": "critical",
+      "owner": "thermometer",
+      "producer": {
+        "chain_step": "index_880008",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.merged_last",
+        "check_by": "链组 C",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "series"
+      ]
+    },
+    "ths_board": {
+      "key": "ths_board",
+      "label": "THS 板块池（周更）",
+      "path": "data/ths_board.db",
+      "whitelist_group": "db",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "weekly"
+      },
+      "depends_on": [],
+      "source": {
+        "kind": "db",
+        "sql": "SELECT value FROM meta WHERE key='built_at'"
+      },
+      "freshness_rule": {
+        "mode": "sql",
+        "check_by": "OH_BoardWeekly 周日 20:00",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 7
+      },
+      "required_keys": []
+    },
+    "ths_index": {
+      "key": "ths_index",
+      "label": "THS 指数库",
+      "path": "data/ths_index.db",
+      "whitelist_group": "db",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "customidx",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv"
+      ],
+      "source": {
+        "kind": "db",
+        "sql": "SELECT MAX(date) FROM index_daily"
+      },
+      "freshness_rule": {
+        "mode": "sql",
+        "check_by": "链组 B",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": []
+    },
+    "track_pool": {
+      "key": "track_pool",
+      "label": "K 线库",
+      "path": "data/track_pool.db",
+      "whitelist_group": "db",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "track",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "eod"
+      ],
+      "source": {
+        "kind": "db",
+        "sql": "SELECT MAX(trade_date) FROM kline"
+      },
+      "freshness_rule": {
+        "mode": "sql",
+        "check_by": "链 Phase 2",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": []
+    },
+    "watchlist": {
+      "key": "watchlist",
+      "label": "自选池",
+      "path": "data/panel/watchlist.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "watchlist",
+      "producer": {
+        "chain_step": null,
+        "cadence": "manual"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "面板 watchlist 插件写（ctx.panel_write）"
+      },
+      "required_keys": [
+        "meta",
+        "items"
+      ]
+    },
+    "watchlist_enrich_cache": {
+      "key": "watchlist_enrich_cache",
+      "label": "自选池富化缓存",
+      "path": "夏天-activity/工具/xiaoshi_cache/watchlist_enrich_cache.json",
+      "whitelist_group": "json",
+      "tier": "normal",
+      "owner": "watchlist",
+      "producer": {
+        "chain_step": null,
+        "cadence": "on_demand"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "exists_only",
+        "check_by": "面板 watchlist 插件写（ctx.misc_write）"
+      },
+      "required_keys": []
+    },
+    "watchlist_quotes": {
+      "key": "watchlist_quotes",
+      "label": "自选池行情",
+      "path": "data/panel/watchlist_quotes.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": null,
+        "cadence": "intraday"
+      },
+      "depends_on": [
+        "watchlist"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "asof",
+        "check_by": "tick_feed（60 秒落盘）",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "asof",
+        "quotes"
+      ]
+    }
+  }
+}
