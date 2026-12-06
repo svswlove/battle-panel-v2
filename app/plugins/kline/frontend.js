@@ -176,10 +176,17 @@ export function drawDaily(canvas, bars, states, opts) {
     });
   }
 
+  // 轴与日期标注（2026-12-06 01）：原来最低价写 (pad, h-6)、首日日期写 (pad, h-8)，两行只隔 2px，
+  // 窄图上直接叠成一团乱码（多股并列 3×2 格里很明显）。改成同一基线，日期从价格标签右侧起画。
   c.fillStyle = P.dim; c.font = "11px sans-serif";
-  c.fillText(max.toFixed(2), pad, 14); c.fillText(min.toFixed(2), pad, h - 6);
-  c.fillText(bars[0].date, pad, h - 8);
-  c.fillText(bars[bars.length - 1].date, w - 86, h - 8);
+  const minText = min.toFixed(2);
+  c.fillText(max.toFixed(2), pad, 14);
+  c.fillText(minText, pad, h - 6);
+  const firstDateX = pad + ((typeof c.measureText === 'function')
+    ? Math.ceil(c.measureText(minText).width)
+    : minText.length * 6) + 8;   // 桩 canvas（node 单测）没有 measureText，按字宽估算
+  c.fillText(bars[0].date, firstDateX, h - 6);
+  c.fillText(bars[bars.length - 1].date, w - 86, h - 6);
   // 图例
   c.fillStyle = P.warn; c.fillText("黄线", pad + 2, 26);
   c.fillStyle = P.fg; c.fillText("白线", pad + 34, 26);
@@ -633,3 +640,4 @@ export default {
 // 参数 { api, code, name, period }，api 由 shell 的 makeCtx 提供。
 export { openKline, closeKline };
 export const openKlineStandalone = openKline;
+export { openCompare, closeCompare, openCompareStandalone } from './frontend/compare.js?v=0.9.67';

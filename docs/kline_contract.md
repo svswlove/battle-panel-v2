@@ -38,3 +38,13 @@ kline 插件定位是**历史已完成日线子集**，不是旧 8800 的等价�
 - 不含分时/多周期、盘口五档、板块归属、K 线图交互工具。
 
 补齐当日 bar 需要独立实时行情源接入，属后续版本的事；在此之前，kline 用 `intraday=false` + `notice` 明确暴露边界，调用方据此决定是否切流。旧 8800 不改。
+
+## 壳层入口（前端，2026-12-06 新增）
+
+| 导出 | 壳层调用方 | 参数 | 说明 |
+|---|---|---|---|
+| `openKlineStandalone` | `shell.js::ctxOpenKline` | `{api, code, name, period, list}` | 单票 K 线弹窗（旧版原样挂载） |
+| `openCompareStandalone` | `shell.js::ctxOpenCompare` | `{api, codes:[{code,name}], period?, cols?}` | 多股并列浮窗（`#klineCompare`，叠放键 `compare`） |
+
+`ctxOpenCompare` 不自己造列表：右键那一批由壳的 `klineListOf(node)` 算（与左键开 K 线同一口径），
+从点击那只起往后取、不够回绕，最多传 9 只；插件默认展 6 格，「展开」按钮再用到 9。

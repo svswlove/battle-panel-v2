@@ -1417,6 +1417,8 @@ function overlayStack() {
     const elOf = function (id) {
       if (id === 'kline') return document.getElementById('klineModal');
       if (id === 'sector') return document.getElementById('sector-modal');
+      // 多股并列浮窗（2026-12-06）：kline 插件自建的 #klineCompare，与上面两层叠放同栈
+      if (id === 'compare') return document.getElementById('klineCompare');
       return null;
     };
     const syncZ = function () {
@@ -1678,6 +1680,7 @@ const ctxState = {
   etf: null,        // ETF→板块映射 map，按 CTX_MAP_TTL 失效
   etfAt: 0,
   node: null,       // 菜单节点（懒建，常驻 body）
+  list: null,       // 本次右键那一批的列表上下文（[{code,name}]，给「多股并列」用）
   seq: 0,           // 打开序号：异步拉数据回来时判是否已被后来的右键/关闭取代
 };
 
@@ -1783,6 +1786,7 @@ function ctxClose() {
   delete node.dataset.ctxKind;
   delete node.dataset.ctxCode;
   delete node.dataset.ctxName;
+  ctxState.list = null;
 }
 
 // 分组缓存 60s（旧页 _ctxGroupsAt 同口径）；只回本 kind 的组
@@ -1899,6 +1903,52 @@ function openKlineOverlay(meta, code, name, list) {
   });
 }
 
+// 多股并列（2026-12-06 主人：右键任意一只，同时看好几只，周期与游标同步）。
+//
+// 与 K 线弹窗同一套挂法：不切卡，找 kline 插件导出的 `openCompareStandalone` 直接调，
+// 弹窗自管生命周期（插件没导出就如实提示，不伪造入口）。
+//
+// 「这一批」的来源 = 左键开 K 线用的同一个 klineListOf(node)：从点击那只起往后数，
+// 不够就回绕到列表开头（不复制、不重排、不猜）。传上限 9 只（插件默认先展 6 格，
+// “展开至 9 只”按钮再用剩下的）；菜单文案只写默认可见的 6 只，不多拿两只。
+const CMP_MAX = 9;
+const CMP_SHOWN = 6;
+
+function compareCodes(code, list) {
+  const arr = Array.isArray(list) ? list.filter(function (x) { return x && x.code; }) : [];
+  const from = arr.findIndex(function (x) { return x.code === code; });
+  if (from < 0) return [{ code: code, name: '' }];
+  const out = [];
+  for (let i = 0; i < arr.length && out.length < CMP_MAX; i++) {
+    out.push(arr[(from + i) % arr.length]);
+  }
+  return out;
+}
+
+function ctxOpenCompare(code, list) {
+  const codes = compareCodes(normalizeStockCode(code), list);
+  if (codes.length < 2) { toast('这一批里只有 1 只，无法并列'); return false; }
+  const meta = findCardByPlugin('kline');
+  if (!meta) { toast('未装载 K 线卡：' + code); return false; }
+  loadModule(meta.plugin).then(function (mod) {
+    const fn = mod && (mod.openCompareStandalone || mod.openCompare);
+    if (typeof fn !== 'function') {
+      console.warn('[shell] kline 插件未导出 openCompareStandalone');
+      toast('多股并列不可用：kline 插件未导出入口');
+      return;
+    }
+    const api = makeCtx(meta.plugin, { id: meta.id, title: meta.title }).api;
+    return Promise.resolve(fn({ api: api, codes: codes })).catch(function (err) {
+      console.warn('[shell] 多股并列打开失败', code, err);
+      toast('多股并列打开失败：' + (err && err.message ? err.message : err));
+    });
+  }).catch(function (err) {
+    console.warn('[shell] kline 插件加载失败', code, err);
+    toast('K 线插件加载失败：' + (err && err.message ? err.message : err));
+  });
+  return true;
+}
+
 // 打开板块详情（2026-10-26 改优先级）：**卡内 v2 原生详情优先**，父页 AmvCard 降为兜底。
 //
 // 旧行为：只要嵌在旧页里就先 postMessage 给父页 → 父页 AmvCard.open → **iframe 嵌 8002**。
@@ -2010,7 +2060,7 @@ function ctxCopyFallback(text, done) {
   } catch (err) { toast('复制失败：' + err.message); }
 }
 
-function ctxItemsHtml(kind, code, name, groups, watched, etfSec) {
+function ctxItemsHtml(kind, code, name, groups, watched, etfSec, list) {
   const esc = escapeHtml;
   const g = (groups || []).map(function (x) {
     return '<div class="ctx-item" data-act="add" data-group="' + esc(x.id) + '">' + esc(x.name) + '</div>';
@@ -2029,10 +2079,16 @@ function ctxItemsHtml(kind, code, name, groups, watched, etfSec) {
       + '<div class="ctx-item" data-act="kline">打开 K 线（日线）</div>')
     : ('<div class="ctx-item" data-act="kline">' + (etfSec ? '打开 ETF 走势' : '打开 K 线') + '</div>'
       + etfItem);
+  // 多股并列（2026-12-06 主人）：只对个股开——板块/指数码在分钟档没有数据，并列意义不大。
+  // 文案里直接写能开多少只（取点击那只起往后数，不够回绕，上限 CMP_MAX）。
+  const cmpN = Math.min(CMP_SHOWN, (Array.isArray(list) ? list.length : 0));
+  const cmpItem = (kind === 'stock' && cmpN >= 2)
+    ? ('<div class="ctx-item" data-act="compare">多股并列（' + cmpN + ' 只）</div>')
+    : '';
   return '<div class="ctx-head">' + esc(name && name !== code ? (name + ' · ' + code) : code) + '</div>'
     + addMenu
     + (watched ? '<div class="ctx-item" data-act="remove">移出自选</div>' : '')
-    + '<div class="ctx-sep"></div>' + openItem
+    + '<div class="ctx-sep"></div>' + openItem + cmpItem
     + '<div class="ctx-item" data-act="copy">复制代码</div>';
 }
 
@@ -2072,7 +2128,11 @@ async function ctxOpen(ev, tgt) {
   node.dataset.ctxKind = tgt.kind;
   node.dataset.ctxCode = tgt.code;
   node.dataset.ctxName = tgt.name || '';
-  node.innerHTML = ctxItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watched, etfSec);
+  // 同一批列表上下文：右键时现算一次（与左键开 K 线的 klineListOf 同一口径），
+  // 菜单里的「多股并列」和点下去取哪些码都靠它。
+  const list = klineListOf(ev.target);
+  ctxState.list = list;
+  node.innerHTML = ctxItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watched, etfSec, list);
   node.hidden = false;
   ctxPosition(node, ev);
 }
@@ -2087,8 +2147,7 @@ function ctxRunAction(item) {
   if (act === 'add') {
     const group = item.getAttribute('data-group') || '';
     ctxClose();
-    ctxAddWatch(kind, code, name, group);
-  } else if (act === 'remove') {
+    ctxAddWatch(kind, code, name, group);  } else if (act === 'remove') {
     ctxClose();
     ctxRemoveWatch(code, name);
   } else if (act === 'newgroup') {
@@ -2111,6 +2170,11 @@ function ctxRunAction(item) {
   } else if (act === 'kline') {
     ctxClose();
     ctxOpenKline(code, name);
+  } else if (act === 'compare') {
+    // 先取出列表：ctxClose() 会把 ctxState.list 一并清掉
+    const list = ctxState.list;
+    ctxClose();
+    ctxOpenCompare(code, list);
   } else if (act === 'amv') {
     ctxClose();
     ctxOpenSector(code, name);

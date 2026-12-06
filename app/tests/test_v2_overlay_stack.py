@@ -100,6 +100,28 @@ def test_interactive_controls_not_hijacked() -> None:
     assert "button, a, input, select, textarea, label" in body, "未排除交互控件"
 
 
+def test_ctx_menu_offers_multi_compare() -> None:
+    """右键菜单的「多股并列」（2026-12-06 主人）：入口、取码、接线三处都得在。
+
+    入口只在个股上给（板块/指数码分钟档无数据，并列无意义）；取码用右键那一批的
+    klineListOf 上下文（与左键开 K 线同一口径），从点击那只起往后数、不够回绕。
+    """
+    src = _read(SHELL_JS)
+    items = _fn_body(src, "function ctxItemsHtml(")
+    assert 'data-act="compare"' in items, "右键菜单缺「多股并列」入口"
+    assert "kind === 'stock'" in items, "个股之外也给了多股并列入口"
+
+    pick = _fn_body(src, "function compareCodes(code, list)")
+    assert "CMP_MAX" in pick, "取码上限没有常量约束"
+    assert "% arr.length" in pick, "取码未回绕（点击位置靠后时凑不够格）"
+
+    run = _fn_body(src, "function ctxRunAction(item)")
+    assert "ctxOpenCompare" in run, "菜单动作未接到打开函数"
+
+    stack = _fn_body(src, "function overlayStack()")
+    assert "klineCompare" in stack, "浮层栈不认识 compare 层（叠放/z-index 会乱）"
+
+
 def test_control_carrying_code_is_not_blocked() -> None:
     """控件**自身**带 data-open-kline 时必须放行（大霄观测的「K 线」按钮）。
 

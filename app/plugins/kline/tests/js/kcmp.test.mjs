@@ -1,0 +1,260 @@
+// 多股并列对比（compare.js）纯函数单测：零 DOM、零网络。
+// 单独运行：node app/plugins/kline/tests/js/kcmp.test.mjs
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+
+const MOD_URL = new URL('../../frontend/compare.js', import.meta.url);
+const C = await import(MOD_URL.href);
+
+let passed = 0;
+function it(name, fn) {
+  fn();
+  passed += 1;
+  console.log('ok ' + passed + ' - ' + name);
+}
+async function itAsync(name, fn) {
+  await fn();
+  passed += 1;
+  console.log('ok ' + passed + ' - ' + name);
+}
+
+function fakeStore(seed) {
+  const m = Object.assign({}, seed || {});
+  return {
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null),
+    setItem: (k, v) => { m[k] = String(v); },
+    _dump: () => m,
+  };
+}
+
+// ---------------------------------------------------------------- 契约与导出
+
+it('契约常量与公开入口齐全（import 期零 DOM 副作用）', () => {
+  assert.equal(C.MODAL_ID, 'klineCompare');
+  assert.equal(C.COLS_KEY, 'kcmp_cols');
+  assert.equal(C.PERIOD_KEY, 'kcmp_period');
+  assert.equal(C.CONCURRENCY, 3);
+  assert.equal(C.DEFAULT_CODES, 6);
+  assert.equal(C.MAX_CODES, 9);
+  assert.equal(typeof C.openCompare, 'function');
+  assert.equal(typeof C.closeCompare, 'function');
+  assert.equal(C.openCompareStandalone, C.openCompare);
+});
+
+it('frontend.js 末尾已转出 openCompare / closeCompare / openCompareStandalone', () => {
+  const src = fs.readFileSync(new URL('../../frontend.js', import.meta.url), 'utf8');
+  assert.match(src, /export\s*\{\s*openCompare,\s*closeCompare,\s*openCompareStandalone\s*\}\s*from\s*['"]\.\/frontend\/compare\.js\?v=[^'"]+['"]/);
+});
+
+// ---------------------------------------------------------------- 自右端对齐 alignFromRight
+
+it('alignFromRight：等长序列逐位一致', () => {
+  assert.equal(C.alignFromRight(0, 240, 240), 0);
+  assert.equal(C.alignFromRight(120, 240, 240), 120);
+  assert.equal(C.alignFromRight(239, 240, 240), 239);
+});
+
+it('alignFromRight：它格更短（停牌/次新）时右端对齐，越界返回 null 不强行钳位', () => {
+  // 参考格 240 根，它格只有 180 根：最新一根 239 ↔ 179，倒数第 10 根 230 ↔ 170
+  assert.equal(C.alignFromRight(239, 240, 180), 179);
+  assert.equal(C.alignFromRight(230, 240, 180), 170);
+  assert.equal(C.alignFromRight(60, 240, 180), 0);     // 它格最旧一根
+  assert.equal(C.alignFromRight(59, 240, 180), null);  // 早于它格区间 → null
+  assert.equal(C.alignFromRight(0, 240, 180), null);
+});
+
+it('alignFromRight：它格更长时同样自右端对齐', () => {
+  assert.equal(C.alignFromRight(99, 100, 240), 239);
+  assert.equal(C.alignFromRight(0, 100, 240), 140);
+});
+
+it('alignFromRight：单根边界与非法入参一律安全返回', () => {
+  assert.equal(C.alignFromRight(0, 1, 1), 0);
+  assert.equal(C.alignFromRight(4, 5, 1), 0);
+  assert.equal(C.alignFromRight(3, 5, 1), null);
+  assert.equal(C.alignFromRight(-1, 10, 10), null);
+  assert.equal(C.alignFromRight(10, 10, 10), null);
+  assert.equal(C.alignFromRight(0, 0, 10), null);
+  assert.equal(C.alignFromRight(0, 10, 0), null);
+  assert.equal(C.alignFromRight(null, 10, 10), null);
+  assert.equal(C.alignFromRight(1.5, 10, 10), null);
+});
+
+// ---------------------------------------------------------------- 周期 → compat 映射
+
+it('周期清单包含全部 7 档，且 compat 映射准确', () => {
+  assert.deepEqual(
+    C.PERIODS.map((p) => p.key),
+    ['intraday', 'd', 'w', 'm5', 'm15', 'm30', 'm60'],
+  );
+  assert.equal(C.compatPeriod('intraday'), null, '分时走 /intraday，不进 /api/kline');
+  assert.equal(C.compatPeriod('d'), 'd');
+  assert.equal(C.compatPeriod('w'), 'w');
+  assert.equal(C.compatPeriod('m5'), 'm5');
+  assert.equal(C.compatPeriod('m15'), 'm15');
+  assert.equal(C.compatPeriod('m30'), 'm30');
+  assert.equal(C.compatPeriod('m60'), 'm60');
+});
+
+it('周期别名归一与未知档回落', () => {
+  assert.equal(C.normalizePeriod('t'), 'intraday');
+  assert.equal(C.normalizePeriod('daily'), 'd');
+  assert.equal(C.normalizePeriod('weekly'), 'w');
+  assert.equal(C.compatPeriod('daily'), 'd');
+  assert.equal(C.compatPeriod('t'), null);
+  assert.equal(C.compatPeriod('m1'), null);
+  assert.equal(C.compatPeriod('unknown'), null);
+  assert.equal(C.compatPeriod(null), null);
+  assert.equal(C.normalizePeriod('bad_period'), C.DEFAULT_PERIOD);
+  assert.equal(C.normalizePeriod('bad_period', null), null);
+});
+
+it('板块指数码 *.TI：日/周放行，分钟与分时给出可见原因', () => {
+  assert.equal(C.isTiCode('881121.TI'), true);
+  assert.equal(C.isTiCode('881121.ti'), true);
+  assert.equal(C.isTiCode('600519.SH'), false);
+  assert.equal(C.tiUnsupportedReason('881121.TI', 'd'), '');
+  assert.equal(C.tiUnsupportedReason('881121.TI', 'w'), '');
+  ['m5', 'm15', 'm30', 'm60'].forEach((p) => {
+    const r = C.tiUnsupportedReason('881121.TI', p);
+    assert.ok(r.includes('板块指数只有日线/周线') && r.includes('分钟'), p + ': ' + r);
+  });
+  const ri = C.tiUnsupportedReason('881121.TI', 'intraday');
+  assert.ok(ri.includes('板块指数只有日线/周线') && ri.includes('分时'), ri);
+  assert.equal(C.tiUnsupportedReason('600519.SH', 'm5'), '');
+  assert.equal(C.tiUnsupportedReason('600519.SH', 'intraday'), '');
+});
+
+// ---------------------------------------------------------------- codes 去重 / 截断
+
+it('codes 去重保序、大小写归一、缺失名称由重复项回填、过滤脏项', () => {
+  const raw = [
+    null,
+    { code: '  ', name: '空' },
+    { code: 'null', name: '脏值' },
+    { code: '600519.sh', name: '' },
+    { code: '000001.SZ', name: '平安银行' },
+    { code: '600519.SH', name: '贵州茅台' },
+    '300750.sz',
+    { code: '300750.SZ', name: '宁德时代' },
+  ];
+  assert.deepEqual(C.dedupCodes(raw), [
+    { code: '600519.SH', name: '贵州茅台' },
+    { code: '000001.SZ', name: '平安银行' },
+    { code: '300750.SZ', name: '宁德时代' },
+  ]);
+});
+
+it('codes 截断：默认取 6 只，显式上限夹在 1..9，空输入返回空表', () => {
+  const twelve = Array.from({ length: 12 }, (_, i) => ({
+    code: String(600000 + i) + '.SH',
+    name: '股' + i,
+  }));
+  assert.equal(C.normalizeCodes(twelve).length, 6, '默认截断到 6 只');
+  assert.equal(C.normalizeCodes(twelve)[5].code, '600005.SH');
+  assert.equal(C.normalizeCodes(twelve, 9).length, 9, '支持展开至上限 9 只');
+  assert.equal(C.normalizeCodes(twelve, 20).length, 9, '超过 9 只必须截断到硬上限 9');
+  assert.equal(C.normalizeCodes(twelve, 0).length, 1, '下限至少 1');
+  assert.deepEqual(C.normalizeCodes([]), []);
+  assert.deepEqual(C.normalizeCodes(null), []);
+});
+
+// ---------------------------------------------------------------- 数据归一 / 几何 / 持久化 / 并发
+
+it('toChartBars 与 candlePct：compat 字段归一并过滤无效收盘', () => {
+  const bars = C.toChartBars([
+    { t: '20261201', o: 10, h: 11, l: 9.5, c: 10.5, v: 1000, amount: 1e5, yellow: 10.1, white: 10.3, chg: null },
+    { t: '20261202', o: 10.5, h: 11.2, l: 10.2, c: 11.025, v: 1200, amount: 1.3e5, yellow: 10.2, white: 10.4 },
+    { t: '20261203', o: 11, h: 11, l: 10, c: 'bad' },
+    { t: '20261204', o: 11, h: 11, l: 10, c: null },
+  ]);
+  assert.equal(bars.length, 2);
+  assert.equal(bars[0].date, '20261201');
+  assert.equal(bars[0].open, 10);
+  assert.equal(bars[0].close, 10.5);
+  assert.equal(C.candlePct(bars, 0), null, '首根无前收不编造涨跌幅');
+  assert.ok(Math.abs(C.candlePct(bars, 1) - 5) < 1e-6);
+});
+
+it('alignBgStates：120 日背景带按日期对齐到 240 根日线', () => {
+  const bars = [
+    { date: '20261201', close: 10 },
+    { date: '20261202', close: 10.5 },
+    { date: '20261203', close: 11 },
+  ];
+  const bg = { dates: ['20261202', '20261203'], states: ['偏多', '多'] };
+  assert.deepEqual(C.alignBgStates(bars, bg), [null, '偏多', '多']);
+  assert.equal(C.alignBgStates(bars, null), null);
+});
+
+it('buildIntradayIndex 与坐标互逆：按时间槽落位，缺槽为 null', () => {
+  const d = {
+    ok: true,
+    pre_close: 10,
+    session: { slots: ['09:30', '09:31', '09:32', '13:01'] },
+    points: [
+      { t: '09:30', close: 10.1, avg: 10.1 },
+      { t: '09:31', close: 10.2, avg: 10.15 },
+    ],
+  };
+  const info = C.buildIntradayIndex(d);
+  assert.equal(info.n, 4);
+  assert.equal(info.bySlot[0].close, 10.1);
+  assert.equal(info.bySlot[1].close, 10.2);
+  assert.equal(info.bySlot[2], null);
+  assert.equal(info.bySlot[3], null);
+  assert.equal(info.lastPoint.t, '09:31');
+
+  const x1 = C.xForIndex(1, 4, 56, 392);
+  assert.equal(C.indexFromX(x1, 56, 392, 4), 1);
+  assert.equal(C.indexFromX(0, 56, 392, 4), 0);
+  assert.equal(C.indexFromX(999, 56, 392, 4), 3);
+});
+
+it('日期展示格式化与 localStorage 持久化（kcmp_cols / kcmp_period）', () => {
+  assert.equal(C.formatDateLabel('20261205'), '2026-12-05');
+  assert.equal(C.formatDateLabel('20261205 14:35'), '12-05 14:35');
+  const s = fakeStore();
+  assert.equal(C.readCols(s), 3);
+  assert.equal(C.readPeriod(s), 'd');
+  C.writeCols(4, s);
+  C.writePeriod('m15', s);
+  assert.equal(s._dump().kcmp_cols, '4');
+  assert.equal(s._dump().kcmp_period, 'm15');
+  assert.equal(C.readCols(s), 4);
+  assert.equal(C.readPeriod(s), 'm15');
+  const bad = fakeStore({ kcmp_cols: '99', kcmp_period: 'invalid' });
+  assert.equal(C.readCols(bad), 3);
+  assert.equal(C.readPeriod(bad), 'd');
+});
+
+await itAsync('pool 限并发 3 且单任务失败不拖垮其余项', async () => {
+  let inflight = 0;
+  let peak = 0;
+  const items = [0, 1, 2, 3, 4, 5, 6];
+  const res = await C.pool(items, 3, async (x) => {
+    inflight += 1;
+    if (inflight > peak) peak = inflight;
+    await new Promise((r) => setTimeout(r, 15));
+    inflight -= 1;
+    if (x === 2) throw new Error('boom');
+    return x * 10;
+  });
+  assert.ok(peak <= 3 && peak >= 2, '峰值并发应受限于 3，实际 ' + peak);
+  assert.equal(res[0], 0);
+  assert.equal(res[2], null);
+  assert.equal(res[6], 60);
+});
+
+it('latestGate 单调递增且后发令先发失效', () => {
+  const g = C.latestGate();
+  const a = g.begin();
+  assert.equal(g.isLatest(a), true);
+  const b = g.begin();
+  assert.equal(g.isLatest(a), false);
+  assert.equal(g.isLatest(b), true);
+  g.invalidate();
+  assert.equal(g.isLatest(b), false);
+});
+
+console.log('\nkcmp.test.mjs: ' + passed + ' 项全过');

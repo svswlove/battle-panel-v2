@@ -1,0 +1,438 @@
+/**
+ * K 线插件 · 多股并列对比浮窗样式
+ *
+ * 视觉语言对齐 intraday/frontend/indexgrid.css.js（紧凑工具条、1–4 列响应式网格、
+ * 淡色底卡片 + 等宽读数 + 绝对定位竖线游标）。
+ * 纪律：零裸色值、零函数色值；颜色、圆角、描边、字号全部走 themes.css 语义 token，
+ * 通过 id 去重一次性注入 <style>（import 期零 DOM 副作用）。
+ */
+
+export const COMPARE_CSS_ID = 'kline-compare-css';
+
+const CSS = `
+/* ---- 遮罩与弹窗外壳：基准 z-index 同 #klineModal，叠放序由壳层 __v2Overlay.syncZ 统一排 ---- */
+#klineCompare.kcmp-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  font-family: var(--font-ui);
+  font-size: var(--d-font);
+  color: var(--fg);
+}
+
+#klineCompare .kcmp-modal {
+  width: min(1480px, calc(100vw - 24px));
+  height: min(92vh, 960px);
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: var(--border-w) var(--border-style) var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* ---- 顶栏：标题 + 周期条 + 列数条 + 状态与关闭 ---- */
+#klineCompare .kcmp-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: var(--d-pad-sm);
+  border-bottom: var(--border-w) var(--border-style) var(--border-color);
+  background: var(--card);
+  flex: 0 0 auto;
+}
+
+#klineCompare .kcmp-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+#klineCompare .kcmp-count {
+  font-size: 0.72rem;
+  color: var(--dim);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--card2);
+  border: var(--border-w) var(--border-style) var(--line-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#klineCompare .kcmp-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+  color: var(--dim);
+}
+
+#klineCompare .kcmp-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin: 0 2px;
+  flex: 0 0 auto;
+}
+
+#klineCompare .kcmp-btn {
+  background: transparent;
+  border: var(--border-w) var(--border-style) var(--border-color);
+  color: var(--dim);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#klineCompare .kcmp-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+#klineCompare .kcmp-btn[aria-pressed="true"] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+#klineCompare .kcmp-status {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+
+#klineCompare .kcmp-status.is-warn {
+  color: var(--warn-ink);
+}
+
+#klineCompare .kcmp-x {
+  background: transparent;
+  border: var(--border-w) var(--border-style) transparent;
+  border-radius: var(--radius-sm);
+  color: var(--dim);
+  font-size: 1rem;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+#klineCompare .kcmp-x:hover {
+  background: var(--card2);
+  border-color: var(--border-color);
+  color: var(--fg-strong);
+}
+
+/* ---- 主体滚动区与网格 ---- */
+#klineCompare .kcmp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+#klineCompare .kcmp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#klineCompare .kcmp-grid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#klineCompare .kcmp-grid[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#klineCompare .kcmp-grid[data-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#klineCompare .kcmp-grid[data-cols="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  #klineCompare .kcmp-grid[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  #klineCompare .kcmp-grid[data-cols="3"],
+  #klineCompare .kcmp-grid[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  #klineCompare .kcmp-grid[data-cols="2"],
+  #klineCompare .kcmp-grid[data-cols="3"],
+  #klineCompare .kcmp-grid[data-cols="4"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- 单格卡片 ---- */
+#klineCompare .kcmp-cell {
+  background: var(--card2);
+  border: var(--border-w) var(--border-style) var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 6px 8px 7px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+}
+
+#klineCompare .kcmp-hd {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#klineCompare .kcmp-hd-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+#klineCompare .kcmp-id {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#klineCompare .kcmp-name {
+  color: var(--fg-strong);
+  font-weight: 600;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#klineCompare .kcmp-code {
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* 预留给后续单票 K 线跳转的空锚点，不占视觉高度 */
+#klineCompare .kcmp-open:empty {
+  display: inline-block;
+}
+
+#klineCompare .kcmp-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+}
+
+#klineCompare .kcmp-px {
+  color: var(--fg-strong);
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+
+#klineCompare .kcmp-pct {
+  color: var(--dim);
+}
+
+#klineCompare .kcmp-up {
+  color: var(--up-ink);
+}
+
+#klineCompare .kcmp-down {
+  color: var(--down-ink);
+}
+
+/* 格头第二行：固定高度防游标切换时高度跳动 */
+#klineCompare .kcmp-ro {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  min-height: 1.35em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.66rem;
+  line-height: 1.35;
+  color: var(--dim);
+}
+
+#klineCompare .kcmp-ro b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+#klineCompare .kcmp-ro i {
+  font-style: normal;
+}
+
+/* ---- 画布与游标叠加层 ---- */
+#klineCompare .kcmp-plot {
+  position: relative;
+  width: 100%;
+  height: 224px;
+  background: var(--bg);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+#klineCompare .kcmp-grid[data-cols="1"] .kcmp-plot {
+  height: 320px;
+}
+
+#klineCompare .kcmp-grid[data-cols="2"] .kcmp-plot {
+  height: 260px;
+}
+
+#klineCompare .kcmp-grid[data-cols="4"] .kcmp-plot {
+  height: 196px;
+}
+
+#klineCompare .kcmp-cv {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 游标竖线：绝对定位叠加在 canvas 上，pointermove 时只移动 left，绝不重画蜡烛 */
+#klineCompare .kcmp-cur {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--fg);
+  opacity: 0.5;
+  pointer-events: none;
+  display: none;
+}
+
+#klineCompare .kcmp-cell.is-cur .kcmp-cur {
+  display: block;
+}
+
+/* 单格遮罩文案（载入中 / 空数据 / 失败原因） */
+#klineCompare .kcmp-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  text-align: center;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--dim);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+#klineCompare .kcmp-msg[hidden] {
+  display: none;
+}
+
+#klineCompare .kcmp-msg.is-err {
+  color: var(--danger-ink);
+}
+
+#klineCompare .kcmp-msg.is-warn {
+  color: var(--warn-ink);
+}
+
+/* 整体空态（无有效代码时） */
+#klineCompare .kcmp-empty {
+  grid-column: 1 / -1;
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+#klineCompare .kcmp-note {
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: var(--warn-ink);
+}
+
+#klineCompare .kcmp-note[hidden] {
+  display: none;
+}
+
+/* ---- 2026-12-06 01 手改：格子吃满弹窗高度 ----
+   原来每格固定 224px（1/2/4 列还各有一套固定值），6 格排 3×2 只占半屏，
+   下半屏整块空黑——主人要的是「同时看好几只」，竖向空间不吃完就浪费了。
+   改成行高 1fr + 画布 flex 撑满；小屏仍用 minmax 地板保证不会压成一条缝。 */
+#klineCompare .kcmp-grid {
+  grid-auto-rows: minmax(180px, 1fr);
+  min-height: 100%;
+  box-sizing: border-box;
+}
+
+#klineCompare .kcmp-plot,
+#klineCompare .kcmp-grid[data-cols="1"] .kcmp-plot,
+#klineCompare .kcmp-grid[data-cols="2"] .kcmp-plot,
+#klineCompare .kcmp-grid[data-cols="4"] .kcmp-plot {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 168px;
+}
+`;
+
+export const COMPARE_CSS = CSS;
+
+/** 按 id 去重一次性注入样式；无 DOM 环境（Node 单测）直接跳过。 */
+export function injectCompareCss(doc) {
+  const d = doc || (typeof document !== 'undefined' ? document : null);
+  if (!d || !d.head || d.getElementById(COMPARE_CSS_ID)) return;
+  const s = d.createElement('style');
+  s.id = COMPARE_CSS_ID;
+  s.textContent = CSS;
+  d.head.appendChild(s);
+}

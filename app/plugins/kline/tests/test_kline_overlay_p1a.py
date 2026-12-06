@@ -123,8 +123,10 @@ def test_only_whitelisted_files_exist():
     # 2026-10-27 授权 legacy_modal.js（旧版完整弹窗原样挂载的装载器，见 docs/DONE_20261027_kline_legacy_mount.md）
     # 2026-11-04 授权 labels.js（K 线左下角标签，纯函数层；见 docs 回执）
     # 2026-11-07 授权 alert_panel.js（K 线右键「设置预警」：只写预警表，不含下单）
+    # 2026-12-06 授权 compare.js / compare.css.js（多股并列浮窗，主人当日需求）
     allowed = ("overlay.js", "marks.js", "indicators.js", "subcharts.js", "order_panel.js", "order_model.js",
-               "legacy_modal.js", "labels.js", "labels_layer.js", "alert_panel.js")
+               "legacy_modal.js", "labels.js", "labels_layer.js", "alert_panel.js",
+               "compare.js", "compare.css.js")
     extra = [p.name for p in FRONTEND.glob("*.js") if p.name not in allowed]
     assert extra == [], f"frontend 下多了未授权文件：{extra}"
     for p in PLUGIN.rglob("*.bak"):
@@ -194,8 +196,9 @@ def test_frontend_file_set_is_fixed():
     2026-11-04：多一个 `labels.js`（标签的存储/校验纯函数，主人当日定）。
     """
     helpers = sorted(p.name for p in FRONTEND.glob("*.js"))
-    assert helpers == ["alert_panel.js", "indicators.js", "labels.js", "labels_layer.js", "legacy_modal.js", "marks.js",
-                       "order_model.js", "order_panel.js", "overlay.js", "subcharts.js"], helpers
+    assert helpers == ["alert_panel.js", "compare.css.js", "compare.js", "indicators.js", "labels.js",
+                       "labels_layer.js", "legacy_modal.js", "marks.js", "order_model.js", "order_panel.js",
+                       "overlay.js", "subcharts.js"], helpers
 
 # ---------------------------------------------------------------- P1b 返修（第三轮）
 
