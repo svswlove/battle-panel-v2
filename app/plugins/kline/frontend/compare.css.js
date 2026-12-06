@@ -10,33 +10,34 @@
 export const COMPARE_CSS_ID = 'kline-compare-css';
 
 const CSS = `
-/* ---- 遮罩与弹窗外壳：基准 z-index 同 #klineModal，叠放序由壳层 __v2Overlay.syncZ 统一排 ---- */
+/* ---- 遮罩与外壳：全屏（2026-12-06 主人：不要弹出卡片形式，全屏能多放东西） ---- */
 #klineCompare.kcmp-scrim {
   position: fixed;
   inset: 0;
   z-index: 100;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
+  align-items: stretch;
+  justify-content: stretch;
+  padding: 0;
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  /* 全屏就是实底：不再透出下面的卡片，免得单格背景两种亮度叠在一起 */
+  background: var(--bg);
   font-family: var(--font-ui);
   font-size: var(--d-font);
   color: var(--fg);
 }
 
 #klineCompare .kcmp-modal {
-  width: min(1480px, calc(100vw - 24px));
-  height: min(92vh, 960px);
+  width: 100vw;
+  height: 100vh;
   max-width: 100%;
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--card);
-  border: var(--border-w) var(--border-style) var(--border-color);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-pop);
+  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
   box-sizing: border-box;
 }
