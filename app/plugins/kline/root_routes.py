@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import copy
 import contextlib
+import os
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -110,6 +111,21 @@ KLINE_BG_MAX_DAYS = 800
 AMV_DB = "amv_board.db"
 THS_DB = "ths_board.db"
 INDEX_DB = "ths_index.db"       # 板块/概念指数日线（2026-10-24 S2 迁入只读白名单）
+
+# ---------------------------------------------------------------- 本地日线优先（2026-12-06 主人拍板）
+#
+# 为什么：日线 240 根本来每次现向 eltdx 要（build_kline → _latest_bars → ctx.quotes），
+# 多股并列 16 格就是 16 次请求排队，盘中还要跟分时/盘口抢同一条连接。
+# 本地 track_pool.db::kline 是全市场日线（vipdoc 盘后入库，实测 5574 只/日），配 factor
+# 表可还原前复权；与 eltdx 同口径比对：10 只样本 240 根收盘最大差 0.004 元。
+# 所以日线先读本地，只有本地落后于「应到日期」时才向 eltdx 补最后几根（盘中/盘后未入库）。
+# 周线、分钟线本地没有对应库，仍走 eltdx。
+#
+# 2026-12-06 深夜：功能已实现并测过，但复核发现**个别票本地复权因子比 eltdx 少一次分红**
+# （000333.SZ 2025-12-09 起差 0.50 元，根因是本地 gbbq 权息表比 eltdx 旧）。
+# 口径优先于速度：默认先关，等因子对齐后再开（PANEL_KLINE_LOCAL=1 可立即试用）。
+LOCAL_DAILY_DB = "track_pool.db"
+LOCAL_DAILY_ON = os.environ.get("PANEL_KLINE_LOCAL", "0") == "1"
 # 板块指数 payload 的 boards 恒为空（旧端 `build_index_kline_payload` 传的就是空表）：
 # 板块指数没有「所属行业/概念」口径，不是取不到。
 _EMPTY_BOARDS: Dict[str, Any] = {"industry": [], "concepts": []}
@@ -464,6 +480,89 @@ def _latest_bars(ctx: Any, glb: str, period: str, want: int,
     bars = [b for b in (_bar_dict(it, minute) for it in items) if b is not None]
     bars.sort(key=lambda b: b["t"])
     return bars[-want:] if want and len(bars) > want else bars
+
+
+# ---------------------------------------------------------------- 本地日线（2026-12-06）
+
+def _expected_data_date8(ctx: Any) -> Optional[str]:
+    """「应该已经收到的最后一根日线」日期（YYYYMMDD）。取不到 → None（保守按落后处理）。"""
+    tc = getattr(ctx, "trade_clock", None)
+    fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+    if not callable(fn):
+        return None
+    try:
+        v = str(fn())
+    except Exception:  # noqa: BLE001 - 日历不可用不应让 K 线挂掉
+        return None
+    return v if len(v) == 8 and v.isdigit() else None
+
+
+def _local_daily_bars(ctx: Any, code: str, want: int) -> Optional[List[Dict[str, Any]]]:
+    """`track_pool.db::kline` 前复权日线（升序，最多 want 根）。
+
+    · 价格 = 原始价 × qfq_scale + qfq_offset（因子表缺行按 1/0，即不复权）；
+    · 成交量单位 = 股（与 eltdx 路径 `_bar_dict` 输出一致）；
+    · 库不可读/未授权/无该票 → None，调用方退回 eltdx，不报错。
+    """
+    if not LOCAL_DAILY_ON:
+        return None
+    sql = (
+        "SELECT k.trade_date, k.open, k.high, k.low, k.close, k.vol, k.amount,"
+        " f.qfq_scale, f.qfq_offset FROM kline k"
+        " LEFT JOIN factor f ON f.ts_code = k.ts_code AND f.trade_date = k.trade_date"
+        " WHERE k.ts_code = ? ORDER BY k.trade_date DESC LIMIT ?"
+    )
+    try:
+        with _db_conn(ctx, LOCAL_DAILY_DB) as conn:
+            rows = _rows(conn, sql, (code, max(1, int(want))))
+    except Exception:  # noqa: BLE001 - 未声明/无库/无表 → 退回 eltdx
+        return None
+    if not rows:
+        return None
+
+    def _adj(v: Any, scale: Any, off: Any) -> Optional[float]:
+        f = _f(v)
+        if f is None:
+            return None
+        s = _f(scale)
+        b = _f(off)
+        return round(f * (1.0 if s is None else s) + (0.0 if b is None else b), 3)
+
+    out: List[Dict[str, Any]] = []
+    for d, o, h, l, c, vol, amount, scale, off in reversed(rows):
+        o2, h2, l2, c2 = (_adj(o, scale, off), _adj(h, scale, off),
+                          _adj(l, scale, off), _adj(c, scale, off))
+        if None in (o2, h2, l2, c2):
+            continue
+        bar: Dict[str, Any] = {"t": str(d), "o": o2, "h": h2, "l": l2, "c": c2,
+                               "v": float(vol or 0.0)}
+        a = _f(amount)
+        if a is not None:
+            bar["amount"] = a
+        out.append(bar)
+    return out or None
+
+
+def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str,
+                            want: int, adjust: Optional[str]) -> Optional[Tuple[List[Dict[str, Any]], str]]:
+    """本地日线 + （必要时）eltdx 补最后一根。返回 (bars, source)；本地不可用 → None。"""
+    local = _local_daily_bars(ctx, code, want)
+    if not local:
+        return None
+    source = "local"
+    expected = _expected_data_date8(ctx)
+    last8 = str(local[-1]["t"])[:8]
+    if expected and last8 < expected:
+        # 盘中/盘后入库前：只向 eltdx 要最后 3 根，按日期去重补在新日期后面。
+        # 同日期一律以本地为准（两边复权基准不同的风险只在除权当日，而那一日本地 factor 已更新）。
+        top = _latest_bars(ctx, glb, period_key, 3, adjust)
+        if top:
+            have = {str(b["t"])[:8] for b in local}
+            extra = [b for b in top if str(b["t"])[:8] > last8 and str(b["t"])[:8] not in have]
+            if extra:
+                local = local + extra
+                source = "local+eltdx"
+    return local[-want:] if len(local) > want else local, source
 
 
 def _bars_before(ctx: Any, glb: str, period: str, adjust: Optional[str],
@@ -1100,6 +1199,20 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
     # 只拉 lim 根时，尾部只有 7 根有黄线（实测 limit=60/120 一样）——这就是
     # 「所有板块走势的黄线只显最后一小段」的真因。多拉 warm 根只用于计算，输出仍回 lim 根。
     warm = YELLOW_WARMUP if p in ("d", "w") else 0
+    # 日线优先本地库（2026-12-06 主人拍板）：本地有就基本不出网，落后才向 eltdx 补。
+    # 周线/分钟线本地无对应库 → 保持原路径（before 翻页也不走本地，口径与旧端一致）。
+    if p == "d":
+        local_hit = _local_daily_with_topup(ctx, code, glb, period_key, lim + warm, adjust)
+        if local_hit is not None:
+            lbars, lsource = local_hit
+            yw_local = None
+            if warm and len(lbars) > lim:
+                full = _yellow_white(ctx, [float(b["c"]) for b in lbars])
+                lbars = lbars[-lim:]
+                if full is not None:
+                    yw_local = (list(full[0][-lim:]), list(full[1][-lim:]))
+            return _kline_payload(ctx, code, p, lbars, False, lsource,
+                                  mf_lookback=mf_lookback, yw=yw_local)
     bars = _latest_bars(ctx, glb, period_key, lim + warm, adjust)
     if not bars:
         # 与旧端一致：取数失败**不报错**，回 200 + 空 bars + stale=True（不编造）；

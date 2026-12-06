@@ -24,8 +24,9 @@ def test_manifest_valid():
     m = validate_manifest(_manifest(), Path(__file__).resolve().parents[1])
     assert m.id == "kline"
     assert m.data_write == ()
-    # v0.6.0：K 线改走 eltdx（与旧端同源），不再依赖 track_pool.db；批 4 并入原 compat_kline 根路由
-    assert sorted(m.data_read) == ["amv_board.db", "ths_board.db", "ths_index.db"]
+    # v0.6.0：K 线改走 eltdx（与旧端同源）；2026-12-06 日线重新引入 track_pool.db 作底库
+    # （本地优先 + eltdx 补最后一根，回退开关 PANEL_KLINE_LOCAL=0）
+    assert sorted(m.data_read) == ["amv_board.db", "ths_board.db", "ths_index.db", "track_pool.db"]
     assert m.lib_read == ("amv_regime", "indicators", "l2_mf")
     assert m.backend.root_entry == "register_root"
     # v0.4.0：分时/五档/筹码走 ctx.quotes（core 行情门面）

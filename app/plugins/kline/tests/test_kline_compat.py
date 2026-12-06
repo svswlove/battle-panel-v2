@@ -352,7 +352,7 @@ def test_manifest_mounts_at_root():
     assert m.backend.root_entry == "register_root", "旧前端请求 /api/<名>，必须同时在 root_entry 挂到 /api"
     assert m.data_write == ()
     assert m.quotes_read is True
-    assert sorted(m.data_read) == ["amv_board.db", "ths_board.db", "ths_index.db"]
+    assert sorted(m.data_read) == ["amv_board.db", "ths_board.db", "ths_index.db", "track_pool.db"]
     assert m.lib_read == ("amv_regime", "indicators", "l2_mf")
 
 

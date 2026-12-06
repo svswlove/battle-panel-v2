@@ -14,7 +14,8 @@
     "permissions": [
       "read:amv_board",
       "read:ths_board",
-      "read:ths_index"
+      "read:ths_index",
+      "read:track_pool"
     ]
   },
   "frontend": {
@@ -32,7 +33,8 @@
     "read": [
       "amv_board.db",
       "ths_board.db",
-      "ths_index.db"
+      "ths_index.db",
+      "track_pool.db"
     ],
     "lib": [
       "amv_regime",
