@@ -100,6 +100,20 @@ def test_interactive_controls_not_hijacked() -> None:
     assert "button, a, input, select, textarea, label" in body, "未排除交互控件"
 
 
+def test_control_carrying_code_is_not_blocked() -> None:
+    """控件**自身**带 data-open-kline 时必须放行（大霄观测的「K 线」按钮）。
+
+    2026-12-06 主人报「大霄页面点 K 线无反应」：旧规则把所有 button 一律挡掉，
+    而大霄的 K 线入口正是 `button[data-open-kline]`（卡片墙 / 星图侧卡 / 九维评分弹窗）
+    ⇒ 点击既不开弹窗也不报错。两条约束必须同时在：控件自身带码 → 放行；
+    行容器带码而控件不带码 → 照旧挡（上一条测试）。
+    """
+    src = _read(SHELL_JS)
+    body = _fn_body(src, "function bindKlineBridge()")
+    assert "ctrl.contains(hit)" in body, "控件自身带码的按钮仍被挡：点上去无反应"
+    assert "hit.hasAttribute('data-open-kline')" in body, "命中节点的取码方式不对（应看属性是否存在）"
+
+
 def test_kline_list_keeps_names_when_row_container_hits_first() -> None:
     """自选卡的行容器带 data-code 无名称、名称节点在后面：先命中行时也要补上名称，
     否则 ↑↓ 翻页只显示代码（主人 2026-10-28 反馈）。"""

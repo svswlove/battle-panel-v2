@@ -1555,11 +1555,17 @@ function bindKlineBridge() {
     if (noteModeOn()) return;                      // 标注模式：左键归标注，不开卡
     const t = event.target;
     if (!t || !t.closest) return;
-    // 交互控件（按钮/输入/链接）不归 K 线跳转管：
+    const hit = t.closest('[data-open-kline]') || t.closest('[data-open-amv]');
+    // 交互控件（按钮/输入/链接）默认不归 K 线跳转管：
     // 表格行/卡片容器带上 data-open-kline 后，行内的「撤单/签收/删除」按钮仍得点得动。
-    if (t.closest('button, a, input, select, textarea, label, [role="button"], [contenteditable="true"]')) return;
-    const k = t.closest('[data-open-kline]');
-    const a = k ? null : t.closest('[data-open-amv]');
+    // 例外（2026-12-06）：控件**自身**就带着 data-open-kline / data-open-amv 时放行——
+    // 大霄观测的「K 线」按钮写的正是 `button[data-open-kline]`，旧规则整类按钮一并挡住，
+    // 点上去既不开弹窗也不报错（\"点击无反应\"）。判据是「命中的带码节点落在控件内部」，
+    // 不猜类名、不影响行容器里的操作按钮。
+    const ctrl = t.closest('button, a, input, select, textarea, label, [role="button"], [contenteditable="true"]');
+    if (ctrl && !(hit && ctrl.contains(hit))) return;
+    const k = (hit && hit.hasAttribute('data-open-kline')) ? hit : null;
+    const a = k ? null : hit;
     const node = k || a;
     if (!node) return;
     const code = (k ? node.getAttribute('data-open-kline') : node.getAttribute('data-open-amv')) || '';
