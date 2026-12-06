@@ -221,7 +221,7 @@ export function drawIntraday(canvas, d, overlay, opts) {
   const series = ((overlay && overlay.series) || []).filter(s => s && s.pct && s.pct.length).slice(0, 3);
   // 成交量副图：图上高度 24%（夹在 26–64px），价格区相应缩短
   const wantVol = !!(opts && opts.volume);
-  const volH = wantVol ? Math.max(26, Math.min(64, Math.round(h * 0.24))) : 0;
+  const volH = wantVol ? Math.max(26, Math.min(56, Math.round(h * 0.20))) : 0;
   const priceH = Math.max(40, h - (volH ? volH + 6 : 0));
   const AX = intradayAxis(d, w, priceH, overlayExtent(series));
   if (!AX) {
@@ -249,13 +249,19 @@ export function drawIntraday(canvas, d, overlay, opts) {
     c.strokeStyle = P.dim; c.globalAlpha = .5; c.setLineDash([4, 4]);
     c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
     c.setLineDash([]); c.globalAlpha = 1;
-    // 涨跌幅刻度（左轴）
+    // 涨跌幅刻度（左轴）：窄格只给三档（高位/0/低位），四档会在 16 格里挤成一堆
+    const tickStep = (w < 340) ? 2 : 1;
     c.font = "10px " + P.mono; c.textAlign = "right";
-    for (let i = 0; i <= 4; i++) {
+    for (let i = 0; i <= 4; i += tickStep) {
       const v = hi - (hi - lo) * i / 4;
       const pct = ((v - pre) / pre) * 100;
       c.fillStyle = pct > 0.001 ? P.up : (pct < -0.001 ? P.down : P.dim);
       c.fillText(`${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`, padL - 6, padT + plotH * i / 4 + 3);
+    }
+    if (tickStep > 1) {
+      const v = lo; const pct = ((v - pre) / pre) * 100;
+      c.fillStyle = pct < -0.001 ? P.down : P.dim;
+      c.fillText(`${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`, padL - 6, padT + plotH + 3);
     }
     c.textAlign = "left";
   }
@@ -268,14 +274,26 @@ export function drawIntraday(canvas, d, overlay, opts) {
     c.globalAlpha = 1;
   }
 
-  // 价格线：以昨收为基准分色（涨红跌绿）
+  // 网格（2026-12-06）：每小时一条淡竖线。分时图没网格时，一张平盘的图
+  // 看上去像“什么都没画”，加上竖线才有看盘的空间感。
+  c.strokeStyle = P.grid; c.lineWidth = 1; c.globalAlpha = .55;
+  ["09:30", "10:30", "11:30", "14:00", "15:00"].forEach((m) => {
+    const i = slots.indexOf(m);
+    if (i < 0) return;
+    const x = X(i);
+    c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + plotH); c.stroke();
+  });
+  c.globalAlpha = 1;
+
+  // 价格线：白色单色（2026-12-06）。之前按收盘涨跌整条着色，满屏红/绿
+  // 与量柱同色，分时图看起来像“一块红布”；涨跌颜色交给 % 刻度与量柱。
   const color = (v) => (Number.isFinite(pre) ? (v >= pre ? P.up : P.down) : P.accent);
-  c.lineWidth = 1.6; c.beginPath();
+  c.lineWidth = 1.6; c.strokeStyle = P.fg; c.beginPath();
   pts.forEach((p, k) => {
     const x = X(p.i != null ? p.i : k), y = Y(Number(p.close));
     k ? c.lineTo(x, y) : c.moveTo(x, y);
   });
-  c.strokeStyle = color(Number(pts[pts.length - 1].close)); c.stroke();
+  c.stroke();
 
   // 均价线（黄）：必须每个点都有有效均价才画
   // （原先 Number(null) === 0 会把缺均价的点当成 0 价，画出贴底的假线）
@@ -327,21 +345,34 @@ export function drawIntraday(canvas, d, overlay, opts) {
   // 最新价标签
   const last = pts[pts.length - 1];
   const y = Y(Number(last.close));
-  c.fillStyle = color(Number(last.close));
-  c.fillRect(padL, y - 1, w - padL - padR, 1);
-  c.textAlign = "left"; c.font = "11px " + P.mono;
-  c.fillText(String(last.close.toFixed(2)), w - padR - 44, Math.max(10, y - 4));
+  // 最新价横线：虚线（2026-12-06 主人）。“当前价在哪”是参考线，不是价格本身；
+  // 实线会与价格线争主次，虚线才不会看错
+  c.strokeStyle = P.dim; c.globalAlpha = 0.7; c.setLineDash([4, 3]);
+  c.lineWidth = 1;
+  c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
+  c.setLineDash([]); c.globalAlpha = 1;
+  // 最新价文字：多股并列里格头已有「价 + 涨跌幅」大字，图上再写一遍只是重复，
+  // 还会与右上角的悬浮读数挤在一起（opts.lastLabel === false 关掉；横线留着）
+  if (!(opts && opts.lastLabel === false)) {
+    c.textAlign = "left"; c.font = "11px " + P.mono;
+    c.fillText(String(last.close.toFixed(2)), w - padR - 44, Math.max(10, y - 4));
+  }
 
   // ---- 成交量副图（opts.volume）：底部分带，柱高按当日最大分钟量归一 ----
   if (volH > 0) {
     const bandTop = priceH + 6;
     const bandH = Math.max(8, h - bandTop - 3);
     const vols = pts.map(p => Number(p.volume) || 0);
-    const maxVol = Math.max.apply(null, vols.length ? vols : [0]) || 1;
+    const sorted = vols.slice().sort((a, b) => a - b);
+    const maxVol = sorted.length ? sorted[sorted.length - 1] : 0;
+    // 归一基准用 95 分位而不是最大值：开盘那一根常把最大量拉到很高，
+    // 其余分钟全被压成 1px（16 格里看上去就像“量柱全空、只有一两根竖线”）。
+    const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : 0;
+    const norm = Math.max(p95, maxVol * 0.25) || 1;
     const slotW = (w - padL - padR) / Math.max(nSlots, 1);
-    const bw = Math.max(1, slotW * 0.7);
-    // 分隔线
-    c.strokeStyle = P.line; c.lineWidth = 1; c.globalAlpha = .7;
+    const bw = Math.max(1, slotW * 0.6);
+    // 分隔线：价格区 / 成交量区之间一条实线，两个量纲不用猜
+    c.strokeStyle = P.line; c.lineWidth = 1; c.globalAlpha = .9;
     c.beginPath(); c.moveTo(padL, bandTop - 3); c.lineTo(w - padR, bandTop - 3); c.stroke();
     c.globalAlpha = 1;
     pts.forEach((p, k) => {
@@ -350,14 +381,18 @@ export function drawIntraday(canvas, d, overlay, opts) {
       const prevClose = k > 0 ? Number(pts[k - 1].close) : pre;
       const barUp = !Number.isFinite(prevClose) ? true : (Number(p.close) >= prevClose);
       c.fillStyle = barUp ? P.up : P.down;
-      const hgt = Math.max(1, bandH * (v / maxVol));
+      c.globalAlpha = 0.85;            // 别让满屏红绿柱压过价格线
+      const hgt = Math.max(1, bandH * Math.min(1, v / norm));
       const x = X(p.i != null ? p.i : k);
       c.fillRect(x - bw / 2, bandTop + bandH - hgt, bw, hgt);
+      c.globalAlpha = 1;
     });
-    // 最大量刻度（只给一个数，免得小格子里满屏文字）
-    c.fillStyle = P.dim; c.font = "9px " + P.mono; c.textAlign = "left";
-    c.fillText(fmtVol(maxVol) + (d.vol_unit ? String(d.vol_unit) : ''), padL, bandTop + 9);
-    c.textAlign = "left";
+    // 量级刻度：只在很宽的画布上给（1–2 列时才看得见；格子一密就只会在量柱上摆字）
+    if (w >= 900) {
+      c.fillStyle = P.dim; c.font = "9px " + P.mono; c.textAlign = "right";
+      c.fillText(fmtVol(maxVol) + (d.vol_unit ? String(d.vol_unit) : ''), w - padR, bandTop + 9);
+      c.textAlign = "left";
+    }
   }
 }
 

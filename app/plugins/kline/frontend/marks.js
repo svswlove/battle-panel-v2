@@ -252,6 +252,9 @@ function intradayAxis(d, w, h, extra) {
   if (!vals.length) return null;
   const rawLo = Math.min.apply(null, vals), rawHi = Math.max.apply(null, vals);
   let span = Math.max(Math.abs(rawHi - pre), Math.abs(pre - rawLo), pre * 0.002);
+  // 2026-12-06：留 6% 上下留白。不留白时价格线贴着上下边（涨 4.96% 就顶到框），
+  // 多股并列里看上去像「线被切掉」。轴仍以昨收对称，只是幅度放大一点。
+  span *= 1.06;
   const ex = extra || null;
   if (ex) {
     const ext = Math.max(Math.abs(_num(ex.lo) || 0), Math.abs(_num(ex.hi) || 0));

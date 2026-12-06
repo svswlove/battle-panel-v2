@@ -351,14 +351,16 @@ const CSS = `
 #klineCompare .kcmp-ro-float {
   position: absolute;
   top: 2px;
-  left: 4px;
+  left: auto;      /* 靠右上：左侧是涨跌幅刻度，靠左会盖住最高一档 */
   right: 4px;
+  max-width: calc(100% - 8px);
   min-height: 0;
   padding: 1px 5px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg) 72%, transparent);
   pointer-events: none;
   z-index: 2;
+  justify-content: flex-end;
 }
 
 /* ---- 画布与游标叠加层 ---- */

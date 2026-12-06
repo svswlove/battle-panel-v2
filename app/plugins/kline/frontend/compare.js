@@ -728,7 +728,7 @@ function paintCellCanvas(cell) {
     cell.viewBars = null;
     cell.n = cell.data.idx ? cell.data.idx.n : 0;
     // 2026-12-06 主人：分时要三样 —— 价格线 / 均价线 / 成交量副图（均价线由 drawIntraday 自己画）
-    drawIntraday(cell.canvas, cell.data.d, null, { volume: true });
+    drawIntraday(cell.canvas, cell.data.d, null, { volume: true, lastLabel: false });
   } else {
     // 2026-12-06 主人：K 线上方股价/下方日期与红绿色块都去掉，图占满整格；
     // 再加滚轮缩放 + 拖动平移——每格画的是同一段视窗，对比时才不会错位。
