@@ -248,7 +248,8 @@ it('日线轴只有一份：drawDaily 必须调 marks.dailyAxis，不许自备�
   assert.ok(!src.includes("['close', 'yellow', 'white']"), 'drawDaily 里还留着手写的取值表');
   assert.equal(M.GEOM.daily.pad, 28);
   // P1b：分时也收敛成唯一轴（drawIntraday 调 marks.intradayAxis），不再镜像两份常量
-  assert.ok(src.includes('intradayAxis(d, w, h, overlayExtent(series))'), 'drawIntraday 未用共享轴');
+  // 2026-12-06：高度参数改成 priceH（加上成交量副图时，价格区要相应缩短）
+  assert.ok(/intradayAxis\(d, w, (h|priceH), overlayExtent\(series\)\)/.test(src), 'drawIntraday 未用共享轴');
   assert.ok(!/const padL = 56, padR = 8/.test(src), 'drawIntraday 还留着自算的边距');
   assert.deepEqual(M.GEOM.intraday, { padL: 56, padR: 8, padT: 10, padB: 18 });
 });

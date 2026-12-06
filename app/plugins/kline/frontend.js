@@ -204,8 +204,12 @@ export function drawDaily(canvas, bars, states, opts) {
  * overlay: {series:[{label, color, pct:[...]}]} —— pct 已按时间槽对到主图 slots 上，null = 空点不画。
  * 键口径：主图刻度是「涨跌幅%」，0% = 昨收 = 竖向中点；叠加线也按各自昨收换算成 %，
  * 两条通路共用同一根轴 ⇒ 不会出现「线按 %、轴按价格」的错位。
+ *
+ * opts.volume（2026-12-06）：给分时加一根成交量副图（底部分带），价格区相应缩高。
+ * 口径：柱高 = 该分钟 volume / 当曰最大分钟 volume；颜色按「相对上一分钟收盘」涨红跌绿
+ * （首根用昨收），不重算成交量、不用 amount 冒充手数。
  */
-export function drawIntraday(canvas, d, overlay) {
+export function drawIntraday(canvas, d, overlay, opts) {
   const { c, w, h } = setup(canvas);
   const P = palette();
   const pts = d.points || [];
@@ -215,7 +219,11 @@ export function drawIntraday(canvas, d, overlay) {
     return;
   }
   const series = ((overlay && overlay.series) || []).filter(s => s && s.pct && s.pct.length).slice(0, 3);
-  const AX = intradayAxis(d, w, h, overlayExtent(series));
+  // 成交量副图：图上高度 24%（夹在 26–64px），价格区相应缩短
+  const wantVol = !!(opts && opts.volume);
+  const volH = wantVol ? Math.max(26, Math.min(64, Math.round(h * 0.24))) : 0;
+  const priceH = Math.max(40, h - (volH ? volH + 6 : 0));
+  const AX = intradayAxis(d, w, priceH, overlayExtent(series));
   if (!AX) {
     // 没有昨收就定不出 0% 中轴：明确说，不拿收盘当基准瞎画
     c.fillStyle = P.dim; c.font = "12px sans-serif";
@@ -281,12 +289,13 @@ export function drawIntraday(canvas, d, overlay) {
     c.stroke();
   }
 
-  // 时间刻度
+  // 时间刻度（有成交量副图时上移到价格区下沿，不喫进成交量柱里）
   c.fillStyle = P.dim; c.font = "10px sans-serif";
+  const timeY = volH > 0 ? priceH - 3 : h - 5;
   const marks = ["09:30", "10:30", "11:30", "14:00", "15:00"];
   marks.forEach((m) => {
     const i = slots.indexOf(m);
-    if (i >= 0) c.fillText(m, Math.min(X(i) - 12, w - padR - 30), h - 5);
+    if (i >= 0) c.fillText(m, Math.min(X(i) - 12, w - padR - 30), timeY);
   });
 
   // 叠加线（P1b）：各自按昨收换算成 %，落在同一根轴上；null 处断线（停牌/缺槽不补值）
@@ -322,6 +331,43 @@ export function drawIntraday(canvas, d, overlay) {
   c.fillRect(padL, y - 1, w - padL - padR, 1);
   c.textAlign = "left"; c.font = "11px " + P.mono;
   c.fillText(String(last.close.toFixed(2)), w - padR - 44, Math.max(10, y - 4));
+
+  // ---- 成交量副图（opts.volume）：底部分带，柱高按当日最大分钟量归一 ----
+  if (volH > 0) {
+    const bandTop = priceH + 6;
+    const bandH = Math.max(8, h - bandTop - 3);
+    const vols = pts.map(p => Number(p.volume) || 0);
+    const maxVol = Math.max.apply(null, vols.length ? vols : [0]) || 1;
+    const slotW = (w - padL - padR) / Math.max(nSlots, 1);
+    const bw = Math.max(1, slotW * 0.7);
+    // 分隔线
+    c.strokeStyle = P.line; c.lineWidth = 1; c.globalAlpha = .7;
+    c.beginPath(); c.moveTo(padL, bandTop - 3); c.lineTo(w - padR, bandTop - 3); c.stroke();
+    c.globalAlpha = 1;
+    pts.forEach((p, k) => {
+      const v = vols[k];
+      if (!(v > 0)) return;
+      const prevClose = k > 0 ? Number(pts[k - 1].close) : pre;
+      const barUp = !Number.isFinite(prevClose) ? true : (Number(p.close) >= prevClose);
+      c.fillStyle = barUp ? P.up : P.down;
+      const hgt = Math.max(1, bandH * (v / maxVol));
+      const x = X(p.i != null ? p.i : k);
+      c.fillRect(x - bw / 2, bandTop + bandH - hgt, bw, hgt);
+    });
+    // 最大量刻度（只给一个数，免得小格子里满屏文字）
+    c.fillStyle = P.dim; c.font = "9px " + P.mono; c.textAlign = "left";
+    c.fillText(fmtVol(maxVol) + (d.vol_unit ? String(d.vol_unit) : ''), padL, bandTop + 9);
+    c.textAlign = "left";
+  }
+}
+
+/** 成交量简写：万/亿（只用于副图刻度，不当数据源）。 */
+function fmtVol(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+  if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+  return String(Math.round(n));
 }
 
 // ---------------------------------------------------------------- 筹码峰（叠在分时右侧）

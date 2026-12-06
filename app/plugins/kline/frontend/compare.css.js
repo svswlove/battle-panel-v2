@@ -372,6 +372,11 @@ const CSS = `
   cursor: crosshair;
 }
 
+/* 拖动平移中：光标改成抓取状，告诉用户“正在拖动”而不是“马上要开窗” */
+#klineCompare .kcmp-plot.is-drag {
+  cursor: grabbing;
+}
+
 #klineCompare .kcmp-grid[data-cols="1"] .kcmp-plot {
   height: 320px;
 }

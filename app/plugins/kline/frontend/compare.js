@@ -42,6 +42,35 @@ export const SORTS = [
 export const CONCURRENCY = 3;
 /** 多股并列单格的内边距：不写轴文字时不需要 28px 白边，留 10px 够看清两端蜡烛 */
 export const CMP_PAD = 10;
+/** 游标轴缩放下限：再少就看不出形状了 */
+export const MIN_SPAN = 20;
+
+/**
+ * 缩放/平移的视窗计算（纯函数，单测直打）。
+ * 视窗定义：从右端往回看 span 根，再跳掉 offset 根（offset=0 即贴最新一根）。
+ * 滚轮锚点：光标下的那根 K 线在缩放前后保持同一个相对位置（f 为距右端比例）。
+ * 返回 {span, offset}，已夹到合法区间；非法入参原样返回旧值。
+ */
+export function zoomView(cur, ctx) {
+  const c = cur || {};
+  const n = Math.floor(Number(ctx && ctx.n));
+  const oldSpan = Math.max(1, Math.min(Math.floor(Number(c.span)) || n, n));
+  const oldOffset = Math.max(0, Math.floor(Number(c.offset)) || 0);
+  const factor = Number(ctx && ctx.factor);
+  if (!(n > 0) || !(factor > 0)) return { span: oldSpan, offset: oldOffset };
+  const nVis = Math.max(1, Math.min(Math.floor(Number(ctx.nVis)) || oldSpan, n));
+  const idx = Math.floor(Number(ctx.idx));
+  const hasIdx = Number.isFinite(idx) && idx >= 0 && idx < nVis;
+  // 光标那根的绝对位置（以最新一根为 0 往回数）
+  const distFromLatest = hasIdx ? (oldOffset + (nVis - 1 - idx)) : oldOffset;
+  const f = hasIdx ? (nVis <= 1 ? 1 : (nVis - 1 - idx) / (nVis - 1)) : 0;  // 0 = 最右
+  let span = Math.round(oldSpan * factor);
+  span = Math.max(MIN_SPAN, Math.min(n, span));
+  const newIdx = Math.round((span - 1) * (1 - f));
+  let offset = distFromLatest - (span - 1 - newIdx);
+  offset = Math.max(0, Math.min(n - span, offset));
+  return { span: span, offset: offset };
+}
 export const CANDLE_LIMIT = 240;
 export const BG_LIMIT = 120;
 
@@ -597,7 +626,7 @@ function renderQuoteAndReadout(cell, idx) {
   let roHtml = '';
 
   if (d.kind === 'daily') {
-    const bars = d.bars;
+    const bars = (cell.viewBars && cell.viewBars.length) ? cell.viewBars : d.bars;
     const isCursor = idx !== null;
     if (isCursor && (idx < 0 || idx >= bars.length)) {
       pxHtml = '<span class="kcmp-px">—</span><span class="kcmp-pct">超出区间</span>';
@@ -686,6 +715,7 @@ function clearCanvas(canvas) {
 function paintCellCanvas(cell) {
   if (!cell.ready || !cell.data) {
     clearCanvas(cell.canvas);
+    cell.viewBars = null;
     return;
   }
   const w = cell.canvas.clientWidth;
@@ -695,21 +725,45 @@ function paintCellCanvas(cell) {
   if (cell.data.kind === 'intraday') {
     cell.padL = GEOM.intraday.padL;
     cell.padR = GEOM.intraday.padR;
-    drawIntraday(cell.canvas, cell.data.d, null);
+    cell.viewBars = null;
+    cell.n = cell.data.idx ? cell.data.idx.n : 0;
+    // 2026-12-06 主人：分时要三样 —— 价格线 / 均价线 / 成交量副图（均价线由 drawIntraday 自己画）
+    drawIntraday(cell.canvas, cell.data.d, null, { volume: true });
   } else {
-    // 2026-12-06 主人：K 线上方股价/下方日期与红绿色块都去掉，图占满整格。
-    // 所以不画轴文字（labels:false）、不画四态背景带（states 传 null）、pad 收到 10px。
+    // 2026-12-06 主人：K 线上方股价/下方日期与红绿色块都去掉，图占满整格；
+    // 再加滚轮缩放 + 拖动平移——每格画的是同一段视窗，对比时才不会错位。
+    const vs = visibleSlice(cell);
+    cell.viewBars = vs.bars;
+    cell.n = vs.bars.length;
     cell.padL = CMP_PAD;
     cell.padR = CMP_PAD;
-    drawDaily(cell.canvas, cell.data.bars, null, { legend: false, labels: false, pad: CMP_PAD });
+    drawDaily(cell.canvas, vs.bars, null, { legend: false, labels: false, pad: CMP_PAD });
   }
+}
+
+/**
+ * 当前视窗下该格要画的 K 线（日线，自带缓存）：从右端往回 span 根、再跳 offset 根。
+ * 视窗是全局的（st.view），所以 16 格永远对齐同一段时间，游标才对得上。
+ */
+function visibleSlice(cell) {
+  const v = cell.view || { span: 0, offset: 0 };
+  const bars = (cell.data && cell.data.bars) || [];
+  const n = bars.length;
+  const span = v.span ? Math.max(1, Math.min(v.span, n)) : n;
+  const maxOff = Math.max(0, n - span);
+  const off = Math.max(0, Math.min(v.offset, maxOff));
+  const end = Math.max(1, n - off);
+  const start = Math.max(0, end - span);
+  return { bars: bars.slice(start, end), start: start, end: end };
 }
 
 function cellHtml(item) {
   const code = esc(item.code);
   const name = esc(item.name || item.code);
   const showCode = item.name && item.name.toUpperCase() !== item.code;
-  return '<div class="kcmp-cell" data-code="' + code + '">'
+  // 格子带 data-ctx（不是 data-open-kline）：右键菜单靠它定位到这只票，
+  // 而左键不吃壳的全局委托——如果写成 data-open-kline，拖动也会被当成点击开窗。
+  return '<div class="kcmp-cell" data-code="' + code + '" data-ctx="stock" data-name="' + name + '">'
     + '<div class="kcmp-hd">'
     +   '<div class="kcmp-hd-top">'
     +     '<span class="kcmp-id">'
@@ -827,6 +881,10 @@ export async function openCompare(o) {
     sort: sort,
     quoteMap: null,          // 排序用的批量行情（懒拉，一次）
     sortNote: '',            // 排序降级/缺行情的说明，写进指标注条
+    // 共享视窗：span = 从右端往回看多少根（0 = 全量），offset = 再跳掉多少根（0 = 贴最新）
+    view: { span: 0, offset: 0 },
+    drag: null,              // 拖动中：{x0, offset0, moved …}
+    suppressClick: false,    // 刚拖完的那一次 click 要吞掉（否则一拖就开单票 K 线）
     codes: shownCodes,
     period: period,
     cols: cols,
@@ -889,6 +947,15 @@ export async function openCompare(o) {
       msgs.push('共 ' + st.allCodes.length + ' 只，本屏按「' + spec.label + '」取前 ' + st.codes.length + ' 只');
     }
     if (st.sortNote) msgs.push(st.sortNote);
+    // 视窗提示（缩放/拖动后才有，双击还原）：说清楚现在看的是哪一段
+    if (st.period !== 'intraday') {
+      const nMax = st.cells.reduce((m, c) => Math.max(m, (c.data && c.data.bars) ? c.data.bars.length : 0), 0);
+      if (st.view.span && nMax && st.view.span < nMax) {
+        msgs.push('视窗：近 ' + st.view.span + ' 根'
+          + (st.view.offset ? ('（往前 ' + st.view.offset + ' 根）') : '')
+          + ' · 双击还原');
+      }
+    }
     const text = msgs.join('；');
     st.dom.note.textContent = text;
     st.dom.note.hidden = !text;
@@ -920,6 +987,7 @@ export async function openCompare(o) {
 
   function buildCells() {
     st.cursor = null;
+    st.view = { span: 0, offset: 0 };     // 换了一批票/换周期：回到「全量贴最新」
     if (st.dom.count) st.dom.count.textContent = st.codes.length + ' / ' + st.allCodes.length + ' 只';
     updateNote();
     if (!st.codes.length) {
@@ -948,6 +1016,8 @@ export async function openCompare(o) {
       padR: CMP_PAD,
       plotW: 0,
       qSig: '',
+      // 共享视窗对象引用：缩放/平移改的是 st.view 本身，每格直接读到最新值（不在绘制层接活状态）
+      view: st.view,
     }));
   }
 
@@ -1118,6 +1188,8 @@ export async function openCompare(o) {
       const nextP = normalizePeriod(pb.getAttribute('data-kcmp-period'), null);
       if (nextP && nextP !== st.period) {
         st.period = writePeriod(nextP);
+        st.view = { span: 0, offset: 0 };
+        st.cells.forEach((c) => { c.view = st.view; });
         syncToolbarState();
         loadAll();
       }
@@ -1199,6 +1271,106 @@ export async function openCompare(o) {
 
   st.dom.grid.addEventListener('pointerleave', () => {
     clearCursor();
+  });
+
+  // ---- 缩放 / 平移 / 双击还原 / 左键开单票 K 线 / 右键菜单（2026-12-06 主人） ----
+  // 视窗是全局的：16 格永远看同一段，游标才对得上。分时是「一天 241 个槽」，不参与缩放。
+  function repaintCells() {
+    for (let i = 0; i < st.cells.length; i += 1) {
+      if (st.cells[i].ready) paintCellCanvas(st.cells[i]);
+    }
+    if (st.cursor) applyCursor();
+    else st.cells.forEach((c) => renderQuoteAndReadout(c, null));
+    updateNote();
+  }
+
+  function applyView(next) {
+    st.view = next;
+    st.cells.forEach((c) => { c.view = st.view; });
+  }
+
+  st.dom.grid.addEventListener('wheel', (ev) => {
+    const plot = ev.target && ev.target.closest ? ev.target.closest('.kcmp-plot') : null;
+    if (!plot || st.period === 'intraday') return;   // 分时不缩放（就一天）
+    ev.preventDefault();
+    const cell = st.cells.find((c) => c.el === plot.closest('.kcmp-cell'));
+    if (!cell || !cell.ready || !cell.data || cell.data.kind !== 'daily') return;
+    const n = cell.data.bars.length;
+    const vs = visibleSlice(cell);
+    const rect = plot.getBoundingClientRect();
+    const idx = indexFromX(ev.clientX - rect.left, cell.padL, rect.width - cell.padR, vs.bars.length);
+    const next = zoomView({ span: st.view.span || n, offset: st.view.offset }, {
+      n: n, nVis: vs.bars.length, idx: idx, factor: ev.deltaY > 0 ? 1.2 : (1 / 1.2),
+    });
+    if (next.span === (st.view.span || n) && next.offset === st.view.offset) return;
+    clearCursor();
+    applyView(next);
+    repaintCells();
+  }, { passive: false });
+
+  st.dom.grid.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || st.period === 'intraday') return;
+    const plot = ev.target && ev.target.closest ? ev.target.closest('.kcmp-plot') : null;
+    if (!plot) return;
+    const cell = st.cells.find((c) => c.el === plot.closest('.kcmp-cell'));
+    if (!cell || !cell.ready || !cell.data || cell.data.kind !== 'daily') return;
+    const n = cell.data.bars.length;
+    const span = Math.max(1, Math.min(st.view.span || n, n));
+    st.drag = {
+      x0: ev.clientX, offset0: st.view.offset, span: span, n: n,
+      nVis: visibleSlice(cell).bars.length, cell: cell, moved: false,
+    };
+    try { plot.setPointerCapture(ev.pointerId); } catch (e) { /* 老浏览器没有 */ }
+    plot.classList.add('is-drag');
+  });
+
+  st.dom.grid.addEventListener('pointermove', (ev) => {
+    const dg = st.drag;
+    if (!dg) return;
+    const dx = ev.clientX - dg.x0;
+    if (!dg.moved && Math.abs(dx) > 3) dg.moved = true;   // 3px 死区：手抖不算拖
+    if (!dg.moved) return;
+    const inner = Math.max(1, (dg.cell.plotW || 1) - dg.cell.padL - dg.cell.padR);
+    const shift = Math.round(dx * (dg.nVis / inner));
+    const nextOffset = Math.max(0, Math.min(dg.n - dg.span, dg.offset0 + shift));
+    if (nextOffset === st.view.offset) return;
+    clearCursor();
+    applyView({ span: dg.span, offset: nextOffset });
+    repaintCells();
+  });
+
+  st.dom.grid.addEventListener('pointerup', (ev) => {
+    const dg = st.drag;
+    st.drag = null;
+    if (dg && dg.moved) {
+      // 拖完的那一次 click 不开窗；400ms 后自动失效，免得把之后真正的单击也吃掉
+      st.suppressClick = true;
+      setTimeout(() => { st.suppressClick = false; }, 400);
+    }
+    const plot = ev.target && ev.target.closest ? ev.target.closest('.kcmp-plot') : null;
+    if (plot) plot.classList.remove('is-drag');
+  });
+
+  st.dom.grid.addEventListener('dblclick', (ev) => {
+    if (st.period === 'intraday') return;
+    if (!(ev.target && ev.target.closest && ev.target.closest('.kcmp-plot'))) return;
+    applyView({ span: 0, offset: 0 });
+    repaintCells();
+  });
+
+  // 左键：开这只票的单票 K 线（走壳的 panel:open-kline，与自选卡同一通道，不另造入口）
+  // 右键：交给壳的全局右键菜单（格子带 data-ctx，ctxResolve 规则 1 认）
+  st.dom.grid.addEventListener('click', (ev) => {
+    if (st.suppressClick) { st.suppressClick = false; return; }
+    if (ev.detail > 1) return;                            // 双击还原不该顺带开窗
+    const cellEl = ev.target && ev.target.closest ? ev.target.closest('.kcmp-cell') : null;
+    if (!cellEl) return;
+    const cell = st.cells.find((c) => c.el === cellEl);
+    if (!cell) return;
+    document.dispatchEvent(new CustomEvent('panel:open-kline', {
+      detail: { code: cell.code, name: cell.name || '' },
+      cancelable: true,
+    }));
   });
 
   // ---- 遮罩点击关闭（按下与松开均落在遮罩自身才关，防拖出画布误退） ----

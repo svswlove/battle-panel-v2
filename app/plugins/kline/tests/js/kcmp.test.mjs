@@ -246,6 +246,27 @@ it('日期展示格式化与 localStorage 持久化（kcmp_cols / kcmp_period / 
   assert.equal(C.readSort(bad), 'list');
 });
 
+it('缩放视窗 zoomView：锚点不跳、夹到合法区间、非法入参不突变', () => {
+  // 全量 240 根，光标在最右端（idx=nVis-1）→ 缩放后仍贴右端（offset=0）
+  let r = C.zoomView({ span: 240, offset: 0 }, { n: 240, nVis: 240, idx: 239, factor: 0.5 });
+  assert.equal(r.span, 120);
+  assert.equal(r.offset, 0);
+  // 光标在正中 → 缩一半后那根仍落在中间：offset 应为 (240-120)/2 附近
+  r = C.zoomView({ span: 240, offset: 0 }, { n: 240, nVis: 240, idx: 120, factor: 0.5 });
+  assert.equal(r.span, 120);
+  assert.ok(Math.abs(r.offset - 60) <= 1, 'offset=' + r.offset);
+  // 缩放不能越过全量，也不能比下限还小
+  assert.equal(C.zoomView({ span: 30, offset: 0 }, { n: 240, nVis: 30, idx: 29, factor: 0.2 }).span, C.MIN_SPAN);
+  assert.equal(C.zoomView({ span: 200, offset: 0 }, { n: 240, nVis: 200, idx: 199, factor: 4 }).span, 240);
+  // 往前翻后继续缩放：offset 不允许为负（不能看到未来）
+  r = C.zoomView({ span: 60, offset: 200 }, { n: 240, nVis: 60, idx: 0, factor: 0.5 });
+  assert.ok(r.offset >= 0 && r.offset + r.span <= 240, 'offset=' + r.offset + ' span=' + r.span);
+  // 脏入参：不抛错、不产生越界值
+  r = C.zoomView(null, { n: 240, nVis: 240, idx: null, factor: 0 });
+  assert.equal(r.span, 240);
+  assert.equal(r.offset, 0);
+});
+
 it('格数 clampCap：1..16 夹逼，脏值回默认', () => {
   assert.equal(C.clampCap(6), 6);
   assert.equal(C.clampCap('12'), 12);
