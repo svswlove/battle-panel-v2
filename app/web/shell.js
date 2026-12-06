@@ -2215,6 +2215,35 @@ function bindCtxMenu() {
   window.addEventListener('blur', function () { ctxClose(); });
 }
 
+// 上下方向键切卡片（2026-12-06 主人：旧习惯）。
+// 只在「没有输入焦点、没有弹窗层、没有右键菜单、没开搜索」时生效——
+// 否则会跟输入框光标、弹窗内的操作、搜索结果的上下选打架。
+function bindNavKeys() {
+  document.addEventListener('keydown', function (event) {
+    if (event.defaultPrevented) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const t = event.target;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const ov = window.__v2Overlay;
+    if (ov && typeof ov.top === 'function' && ov.top()) return;   // K 线/并列/板块详情开着时归它们
+    const menu = document.getElementById('ctx-menu');
+    if (menu && !menu.hidden) return;
+    if (el.sPanel && !el.sPanel.hidden) return;                  // 搜索面板开着：上下键留给结果列表
+    const pool = state.allCards.length ? state.allCards : state.cards;
+    const items = navItems(pool);
+    if (items.length < 2) return;
+    const curKey = state.active ? state.active.key : '';
+    let idx = items.findIndex(function (x) { return x.key === curKey; });
+    if (idx < 0) idx = 0;
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    const next = items[(idx + step + items.length) % items.length];
+    if (!next || next.key === curKey) return;
+    event.preventDefault();
+    selectCard(next.key);
+  });
+}
+
 // ---------------------------------------------------------------- 启动
 function flattenCards(plugins) {
   const cards = [];
@@ -2343,6 +2372,7 @@ bindSearch();
 bindKlineBridge();
 bindCardJump();
 bindCtxMenu();
+bindNavKeys();
 bindThemeFromParent();
 // 标注模块异步就绪：失败也不阻断启动（await 只在本行，下面的 boot 不等它）
 bindNote().catch(function (err) { console.warn('[shell] 标注模块未就绪', err); });
