@@ -173,7 +173,7 @@ def test_drawdaily_shares_single_axis():
     i = src.index("export function drawDaily")
     j = src.index("// ---------------------------------------------------------------- 分时")
     body = src[i:j]
-    assert "dailyAxis(bars, w, h)" in body, "drawDaily 未调 dailyAxis"
+    assert "dailyAxis(bars, w, h" in body, "drawDaily 未调 dailyAxis"
     assert "closeVals" not in body, "drawDaily 还留着旧的 close 范围计算"
     assert "['close', 'yellow', 'white']" not in body, "drawDaily 还留着手写的取值表"
 

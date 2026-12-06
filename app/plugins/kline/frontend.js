@@ -88,7 +88,7 @@ export function drawDaily(canvas, bars, states, opts) {
   const P = palette();
   const n = bars.length;
   // 价格轴（唯一源 marks.js::dailyAxis）：范围覆盖 开/高/低/收 + 黄白线，蜡烛不出界。
-  const AX = dailyAxis(bars, w, h);
+  const AX = dailyAxis(bars, w, h, opts && opts.pad);
   if (!AX) return;
   const pad = AX.pad;
   const min = AX.lo, max = AX.hi;
@@ -176,17 +176,19 @@ export function drawDaily(canvas, bars, states, opts) {
     });
   }
 
-  // 轴与日期标注（2026-12-06 01）：原来最低价写 (pad, h-6)、首日日期写 (pad, h-8)，两行只隔 2px，
-  // 窄图上直接叠成一团乱码（多股并列 3×2 格里很明显）。改成同一基线，日期从价格标签右侧起画。
-  c.fillStyle = P.dim; c.font = "11px sans-serif";
-  const minText = min.toFixed(2);
-  c.fillText(max.toFixed(2), pad, 14);
-  c.fillText(minText, pad, h - 6);
-  const firstDateX = pad + ((typeof c.measureText === 'function')
-    ? Math.ceil(c.measureText(minText).width)
-    : minText.length * 6) + 8;   // 桩 canvas（node 单测）没有 measureText，按字宽估算
-  c.fillText(bars[0].date, firstDateX, h - 6);
-  c.fillText(bars[bars.length - 1].date, w - 86, h - 6);
+  // 轴文字（最高/最低价、首末日期）与图例都可关：多股并列一格里空间紧，
+  // 这些标签占的是“图以外的字”（2026-12-06 主人：K 线上方股价与下方日期占额外空间）。
+  if (!(opts && opts.labels === false)) {
+    c.fillStyle = P.dim; c.font = "11px sans-serif";
+    const minText = min.toFixed(2);
+    c.fillText(max.toFixed(2), pad, 14);
+    c.fillText(minText, pad, h - 6);
+    const firstDateX = pad + ((typeof c.measureText === 'function')
+      ? Math.ceil(c.measureText(minText).width)
+      : minText.length * 6) + 8;   // 桩 canvas（node 单测）没有 measureText，按字宽估算
+    c.fillText(bars[0].date, firstDateX, h - 6);
+    c.fillText(bars[bars.length - 1].date, w - 86, h - 6);
+  }
   // 图例（2026-12-06）：多股并列 16 格时每格都写「黄线白线」就是 16 份噪音，
   // 所以给调用方一个开关；缺省仍是画（K 线卡/弹窗的原行为不变）。
   if (!(opts && opts.legend === false)) {

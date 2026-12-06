@@ -183,11 +183,14 @@ function clearHlines(store, code) {
  * 最高/最低超出该区间时蜡烛就画出图外；标记层只镜像了同一个错轴 → 反算价与实际图价对不上。
  * 现口径：开/高/低/收 + 黄白线 全参与定范围。
  */
-function dailyAxis(bars, w, h) {
+function dailyAxis(bars, w, h, padOverride) {
   const arr = bars || [];
   const W = _num(w), H = _num(h);
   if (!arr.length || !(W > 0) || !(H > 0)) return null;
-  const pad = GEOM.daily.pad;
+  // 2026-12-06：pad 可覆盖。多股并列 16 格时画布上不写任何轴文字，
+  // 再留 28px 白边就只是浪费纵向面积；默认仍是 GEOM.daily.pad（卡/弹窗行为不变）。
+  const padOv = _num(padOverride);
+  const pad = (padOverride != null && padOv !== null && padOv >= 0) ? padOv : GEOM.daily.pad;
   const vals = [];
   arr.forEach(function (b) {
     ['open', 'high', 'low', 'close', 'yellow', 'white'].forEach(function (k) {

@@ -243,7 +243,7 @@ it('轴：没数据/没尺寸一律返回 null，不猜价位', () => {
 it('日线轴只有一份：drawDaily 必须调 marks.dailyAxis，不许自备范围', () => {
   const src = fsmod.readFileSync(new URL('../../frontend.js', import.meta.url), 'utf8');
   assert.ok(/from '\.\/frontend\/marks\.js(\?v=[^']+)?'/.test(src), 'drawDaily 未引用共享轴');
-  assert.ok(src.includes('dailyAxis(bars, w, h)'), 'drawDaily 未调 dailyAxis');
+  assert.ok(src.includes('dailyAxis(bars, w, h'), 'drawDaily 未调 dailyAxis');
   assert.ok(!src.includes('closeVals'), 'drawDaily 里还留着旧的 close 范围计算');
   assert.ok(!src.includes("['close', 'yellow', 'white']"), 'drawDaily 里还留着手写的取值表');
   assert.equal(M.GEOM.daily.pad, 28);

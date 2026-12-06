@@ -40,6 +40,8 @@ export const SORTS = [
   { key: 'code_asc', label: '代码↑' },
 ];
 export const CONCURRENCY = 3;
+/** 多股并列单格的内边距：不写轴文字时不需要 28px 白边，留 10px 够看清两端蜡烛 */
+export const CMP_PAD = 10;
 export const CANDLE_LIMIT = 240;
 export const BG_LIMIT = 120;
 
@@ -496,24 +498,13 @@ async function fetchCandle(code, period, signal) {
   if (!bars.length) {
     throw new Error((j && (j.unavailable_reason || j.notice || j.reason)) || '该周期无 K 线数据');
   }
-  // 日线四态背景带可选，板块指数无此接口；任何失败都不影响主图展示
-  let states = null;
-  if (period === 'd' && !isTiCode(code)) {
-    try {
-      const bgRes = await fetch('/api/p/kline/bg/' + encodeURIComponent(code) + '?limit=' + BG_LIMIT, reqInit);
-      if (bgRes.ok) {
-        const bj = await bgRes.json();
-        states = alignBgStates(bars, bj);
-      }
-    } catch (e) {
-      states = null;
-    }
-  }
+  // 日线四态背景带：2026-12-06 主人要求去掉（「背景上的红绿色块去掉」），
+  // 那就连请求也别发了——多股并列 16 格时这会是 16 次无用往返。
   return {
     kind: 'daily',
     period: period,
     bars: bars,
-    states: states,
+    states: null,
     n: bars.length,
   };
 }
@@ -618,12 +609,12 @@ function renderQuoteAndReadout(cell, idx) {
       const tone = toneClass(pct);
       pxHtml = '<span class="kcmp-px ' + tone + '">' + esc(fmtNum(b.close, 2)) + '</span>'
         + '<span class="kcmp-pct ' + tone + '">' + esc(fmtPct(pct)) + '</span>';
+      // 2026-12-06 主人：收盘价与涨跌幅已由格头大字显示，读数行不再重复一遍，
+      // 只留「日期 + 开/高/低」（鼠标悬停时这两处一起切到那一根）。
       roHtml = '<b>' + esc(formatDateLabel(b.date)) + '</b>'
         + '<span>开 ' + esc(fmtNum(b.open, 2)) + '</span>'
         + '<span>高 ' + esc(fmtNum(b.high, 2)) + '</span>'
-        + '<span>低 ' + esc(fmtNum(b.low, 2)) + '</span>'
-        + '<span>收 ' + esc(fmtNum(b.close, 2)) + '</span>'
-        + '<i class="' + tone + '">' + esc(fmtPct(pct)) + '</i>';
+        + '<span>低 ' + esc(fmtNum(b.low, 2)) + '</span>';
     }
   } else {
     const info = d.idx;
@@ -643,9 +634,7 @@ function renderQuoteAndReadout(cell, idx) {
           + '<span class="kcmp-pct ' + tone + '">' + esc(fmtPct(pct)) + '</span>';
         const avg = finite(pt.avg);
         roHtml = '<b>' + esc(label) + '</b>'
-          + '<span>价 ' + esc(fmtNum(c, 2)) + '</span>'
-          + (avg !== null && avg > 0 ? '<span>均 ' + esc(fmtNum(avg, 2)) + '</span>' : '')
-          + '<i class="' + tone + '">' + esc(fmtPct(pct)) + '</i>';
+          + (avg !== null && avg > 0 ? '<span>均 ' + esc(fmtNum(avg, 2)) + '</span>' : '');
       }
     } else {
       const pt = info.lastPoint;
@@ -660,9 +649,7 @@ function renderQuoteAndReadout(cell, idx) {
         pxHtml = '<span class="kcmp-px ' + tone + '">' + esc(fmtNum(c, 2)) + '</span>'
           + '<span class="kcmp-pct ' + tone + '">' + esc(fmtPct(pct)) + '</span>';
         roHtml = '<b>' + esc(pt.t || '最新') + '</b>'
-          + '<span>价 ' + esc(fmtNum(c, 2)) + '</span>'
-          + (avg !== null && avg > 0 ? '<span>均 ' + esc(fmtNum(avg, 2)) + '</span>' : '')
-          + '<i class="' + tone + '">' + esc(fmtPct(pct)) + '</i>';
+          + (avg !== null && avg > 0 ? '<span>均 ' + esc(fmtNum(avg, 2)) + '</span>' : '');
       }
     }
   }
@@ -710,9 +697,11 @@ function paintCellCanvas(cell) {
     cell.padR = GEOM.intraday.padR;
     drawIntraday(cell.canvas, cell.data.d, null);
   } else {
-    cell.padL = GEOM.daily.pad;
-    cell.padR = GEOM.daily.pad;
-    drawDaily(cell.canvas, cell.data.bars, cell.data.states, { legend: !cell.noLegend });
+    // 2026-12-06 主人：K 线上方股价/下方日期与红绿色块都去掉，图占满整格。
+    // 所以不画轴文字（labels:false）、不画四态背景带（states 传 null）、pad 收到 10px。
+    cell.padL = CMP_PAD;
+    cell.padR = CMP_PAD;
+    drawDaily(cell.canvas, cell.data.bars, null, { legend: false, labels: false, pad: CMP_PAD });
   }
 }
 
@@ -953,15 +942,11 @@ export async function openCompare(o) {
       ready: false,
       data: null,
       n: 0,
-      padL: GEOM.daily.pad,
-      padR: GEOM.daily.pad,
+      padL: CMP_PAD,
+      padR: CMP_PAD,
       plotW: 0,
       qSig: '',
-      noLegend: false,     // 格数 > 4 时由 buildCells 统一关掉每格图例（由调用方算好放上来，不在绘制层读活状态）
     }));
-    // 格子一多就不再每格画「黄线/白线」图例：16 份重复标签只是噪音
-    const many = st.cells.length > 4;
-    st.cells.forEach((c) => { c.noLegend = many; });
   }
 
   function applyCursor() {
