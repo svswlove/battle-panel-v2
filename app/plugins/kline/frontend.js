@@ -382,7 +382,9 @@ export function drawIntraday(canvas, d, overlay, opts) {
       const barUp = !Number.isFinite(prevClose) ? true : (Number(p.close) >= prevClose);
       c.fillStyle = barUp ? P.up : P.down;
       c.globalAlpha = 0.85;            // 别让满屏红绿柱压过价格线
-      const hgt = Math.max(1, bandH * Math.min(1, v / norm));
+      // 2026-12-06 主人：不夹高度。开盘那根巨量可以冲过副图上沿、盖到价格区上，
+      // 反而比“统一压成半高”更像真行情（画布自己会裁到格子外）。
+      const hgt = Math.max(1, bandH * (v / norm));
       const x = X(p.i != null ? p.i : k);
       c.fillRect(x - bw / 2, bandTop + bandH - hgt, bw, hgt);
       c.globalAlpha = 1;
