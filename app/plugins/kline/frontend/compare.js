@@ -20,11 +20,25 @@ export const MODAL_ID = 'klineCompare';
 export const OVERLAY_KEY = 'compare';
 export const COLS_KEY = 'kcmp_cols';
 export const PERIOD_KEY = 'kcmp_period';
+export const CAP_KEY = 'kcmp_cap';
+export const SORT_KEY = 'kcmp_sort';
 
 export const COLS_DEFAULT = 3;
 export const DEFAULT_PERIOD = 'd';
 export const DEFAULT_CODES = 6;
-export const MAX_CODES = 9;
+// 2026-12-06 主人：「放开 6 只的限制，如果股票太多，可以选择排序方式」。
+// 格数改由用户选（6/9/12/16），16 = 4 列 × 4 行的物理上限（再多每格就只剩一条缝）。
+// 排序不在这层做：它要看行情（涨幅/成交额），逻辑在 sortCodes + fetchSortQuotes。
+export const MAX_CODES = 16;
+export const CAP_STEPS = [6, 9, 12, 16];
+export const SORT_DEFAULT = 'list';
+export const SORTS = [
+  { key: 'list', label: '页面顺序' },
+  { key: 'pct_desc', label: '涨幅↓' },
+  { key: 'pct_asc', label: '涨幅↑' },
+  { key: 'amount_desc', label: '成交额↓' },
+  { key: 'code_asc', label: '代码↑' },
+];
 export const CONCURRENCY = 3;
 export const CANDLE_LIMIT = 240;
 export const BG_LIMIT = 120;
@@ -152,6 +166,36 @@ export function normalizeCodes(codes, max) {
     ? Math.max(1, Math.min(MAX_CODES, rawCap))
     : DEFAULT_CODES;
   return all.slice(0, cap);
+}
+
+/**
+ * 按排序键重排一批 {code,name}。
+ * 行情只用来排序：不参与画图、不当任何口径源（取不到就不排、不编造）。
+ * 无行情的标的一律排末尾——没行情≠平盘，不拿 0 冒充涨跌幅。
+ * 等值时保持原顺序（V8 的 sort 已稳定，这里不额外存下标）。
+ */
+export function sortCodes(list, sort, quoteMap) {
+  const arr = Array.isArray(list) ? list.slice() : [];
+  const q = quoteMap || {};
+  const num = (item, k) => {
+    const hit = item && q[item.code];
+    return hit ? finite(hit[k]) : null;
+  };
+  if (sort === 'code_asc') {
+    return arr.sort((a, b) => String(a && a.code).localeCompare(String(b && b.code)));
+  }
+  const key = (sort === 'pct_desc' || sort === 'pct_asc') ? 'pct'
+    : (sort === 'amount_desc' ? 'amount' : null);
+  if (!key) return arr;                       // 'list' 或未知值：原样返回
+  const dir = sort === 'pct_asc' ? 1 : -1;
+  return arr.sort((a, b) => {
+    const va = num(a, key);
+    const vb = num(b, key);
+    if (va === null && vb === null) return 0;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    return (va - vb) * dir;
+  });
 }
 
 /**
@@ -381,6 +425,48 @@ export function writePeriod(period, store) {
   return val;
 }
 
+/** 格数（同屏几只）：1..MAX_CODES，越界/脏值回默认 6；不是按档位白名单，以后调上限不用改这里。 */
+export function clampCap(v, fallback) {
+  const n = Math.floor(Number(v));
+  const def = Number.isFinite(Number(fallback)) ? Math.floor(Number(fallback)) : DEFAULT_CODES;
+  if (!Number.isFinite(n) || n <= 0) return Math.max(1, Math.min(MAX_CODES, def));
+  return Math.max(1, Math.min(MAX_CODES, n));
+}
+
+export function readCap(store) {
+  const s = getStore(store);
+  if (!s) return DEFAULT_CODES;
+  try { return clampCap(s.getItem(CAP_KEY), DEFAULT_CODES); } catch (e) { return DEFAULT_CODES; }
+}
+
+export function writeCap(cap, store) {
+  const s = getStore(store);
+  const val = clampCap(cap, DEFAULT_CODES);
+  if (!s) return val;
+  try { s.setItem(CAP_KEY, String(val)); } catch (e) { /* 隐私模式：不存也能用 */ }
+  return val;
+}
+
+export function normalizeSort(v, fallback) {
+  const key = String(v == null ? '' : v).trim();
+  if (SORTS.some((s) => s.key === key)) return key;
+  return fallback === undefined ? SORT_DEFAULT : normalizeSort(fallback);
+}
+
+export function readSort(store) {
+  const s = getStore(store);
+  if (!s) return SORT_DEFAULT;
+  try { return normalizeSort(s.getItem(SORT_KEY), SORT_DEFAULT); } catch (e) { return SORT_DEFAULT; }
+}
+
+export function writeSort(sort, store) {
+  const s = getStore(store);
+  const val = normalizeSort(sort, SORT_DEFAULT);
+  if (!s) return val;
+  try { s.setItem(SORT_KEY, val); } catch (e) { /* 隐私模式：不存也能用 */ }
+  return val;
+}
+
 // ============================================================================
 // 取数层（走既有接口，不新造路由）
 // ============================================================================
@@ -430,6 +516,29 @@ async function fetchCandle(code, period, signal) {
     states: states,
     n: bars.length,
   };
+}
+
+/**
+ * 排序用的批量行情：一次拿整批的 涨跌幅/成交额（/api/selection_quotes?codes=）。
+ * 只用来决定「先看哪几只」，不参与画图、不当任何口径源；取不到就返回 {}，
+ * 调用侧自动退化成页面顺序并在状态条写明——不编造 0%。
+ * 为何走 selection 插件：那是现成的「按码批量快照」口（每次 ≤ 1200 码，内部 80 一批），
+ * 自己按只打 /quote 会把 eltdx 连接打满（202 只 × 一条连接）。
+ */
+async function fetchSortQuotes(api, codes, signal) {
+  const want = (Array.isArray(codes) ? codes : []).filter(Boolean);
+  if (!want.length) return {};
+  // selection 插件 manifest 是 mount=root，路由挂在 /api 下（不是 /api/p/selection）。
+  const path = '/api/selection_quotes?codes=' + encodeURIComponent(want.join(','));
+  let j = null;
+  if (api && typeof api.get === 'function') {
+    j = await api.get(path, signal ? { signal: signal } : undefined);
+  } else {
+    const r = await fetch(path, signal ? { cache: 'no-store', signal: signal } : { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    j = await r.json();
+  }
+  return (j && j.quotes) || {};
 }
 
 async function fetchIntraday(api, code, signal) {
@@ -603,7 +712,7 @@ function paintCellCanvas(cell) {
   } else {
     cell.padL = GEOM.daily.pad;
     cell.padR = GEOM.daily.pad;
-    drawDaily(cell.canvas, cell.data.bars, cell.data.states, null);
+    drawDaily(cell.canvas, cell.data.bars, cell.data.states, { legend: !cell.noLegend });
   }
 }
 
@@ -631,7 +740,7 @@ function cellHtml(item) {
     + '</div>';
 }
 
-function toolbarHtml(period, cols, showCount, totalUnique, maxLimit) {
+function toolbarHtml(period, cols, showCount, totalUnique, cap, sort) {
   const perBtns = PERIODS.map((p) => (
     '<button type="button" class="kcmp-btn" data-kcmp-period="' + esc(p.key)
     + '" aria-pressed="' + (p.key === period ? 'true' : 'false') + '">' + esc(p.label) + '</button>'
@@ -640,16 +749,23 @@ function toolbarHtml(period, cols, showCount, totalUnique, maxLimit) {
     '<button type="button" class="kcmp-btn" data-kcmp-cols="' + c
     + '" aria-pressed="' + (c === cols ? 'true' : 'false') + '">' + c + '</button>'
   )).join('');
-  const expandCap = Math.min(MAX_CODES, totalUnique);
-  const expandBtn = (totalUnique > DEFAULT_CODES && maxLimit == null)
-    ? '<button type="button" class="kcmp-btn" data-kcmp-expand="1">'
-      + (showCount > DEFAULT_CODES ? ('收起至 ' + DEFAULT_CODES + ' 只') : ('展开至 ' + expandCap + ' 只'))
-      + '</button>'
-    : '';
+  // 格数（2026-12-06 主人：放开 6 只限制）：四档按钮比下拉快，且一眼看得到当前选了几只。
+  const capBtns = CAP_STEPS.map((n) => (
+    '<button type="button" class="kcmp-btn" data-kcmp-cap="' + n
+    + '" aria-pressed="' + (n === cap ? 'true' : 'false') + '"'
+    + (n > totalUnique ? ' title="这一批只有 ' + totalUnique + ' 只"' : '') + '>' + n + '</button>'
+  )).join('');
+  // 排序用下拉：五个选项排不成一排按钮（顶栏已经快满），且选完就不常改。
+  const sortOpts = SORTS.map((s) => (
+    '<option value="' + esc(s.key) + '"' + (s.key === sort ? ' selected' : '') + '>' + esc(s.label) + '</option>'
+  )).join('');
   return '<div class="kcmp-top">'
     + '<span class="kcmp-title">多股并列对比</span>'
-    + '<span class="kcmp-count">' + showCount + ' 只</span>'
-    + expandBtn
+    + '<span class="kcmp-count">' + showCount + ' / ' + totalUnique + ' 只</span>'
+    + '<span class="kcmp-sep"></span>'
+    + '<div class="kcmp-grp" role="group" aria-label="格数"><span>格数</span>' + capBtns + '</div>'
+    + '<label class="kcmp-sort" title="这一批太大时，按这个顺序取前 N 只">排序<select data-kcmp-sort="1">'
+      + sortOpts + '</select></label>'
     + '<span class="kcmp-sep"></span>'
     + '<div class="kcmp-grp" role="group" aria-label="周期">' + perBtns + '</div>'
     + '<span class="kcmp-sep"></span>'
@@ -676,7 +792,8 @@ function overlayPop() {
 
 /**
  * 打开多股并列对比浮窗（单例：再开会先关闭旧窗）。
- * @param {object} o { api, codes: [{code, name}], period?, cols?, max? }
+ * @param {object} o { api, codes: [{code, name}], period?, cols?, cap?, sort? }
+ *   codes 可以整批传（202 只也行）：显示几只由 cap 决定，批太大时用 sort 决定取前几只。
  */
 export async function openCompare(o) {
   const opt = o || {};
@@ -684,11 +801,10 @@ export async function openCompare(o) {
   closeCompare();
 
   const allCodes = dedupCodes(opt.codes);
-  const explicitCap = opt.max != null ? opt.max : (opt.limit != null ? opt.limit : null);
-  let activeCap = explicitCap != null
-    ? Math.max(1, Math.min(MAX_CODES, Math.floor(Number(explicitCap) || DEFAULT_CODES)))
-    : DEFAULT_CODES;
-  let shownCodes = normalizeCodes(allCodes, activeCap);
+  const capRaw = opt.cap != null ? opt.cap : (opt.max != null ? opt.max : (opt.limit != null ? opt.limit : null));
+  const cap = capRaw != null ? clampCap(capRaw, readCap()) : readCap();
+  const sort = opt.sort != null ? normalizeSort(opt.sort, readSort()) : readSort();
+  const shownCodes = allCodes.slice(0, cap);
 
   const period = opt.period != null
     ? normalizePeriod(opt.period, readPeriod())
@@ -704,7 +820,7 @@ export async function openCompare(o) {
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', '多股并列对比');
   root.innerHTML = '<div class="kcmp-modal">'
-    + toolbarHtml(period, cols, shownCodes.length, allCodes.length, explicitCap)
+    + toolbarHtml(period, cols, shownCodes.length, allCodes.length, cap, sort)
     + '<div class="kcmp-body">'
     +   '<div class="kcmp-grid" data-cols="' + cols + '"></div>'
     +   '<div class="kcmp-note" hidden></div>'
@@ -716,8 +832,10 @@ export async function openCompare(o) {
     root: root,
     api: opt.api || null,
     allCodes: allCodes,
-    explicitCap: explicitCap,
-    activeCap: activeCap,
+    cap: cap,
+    sort: sort,
+    quoteMap: null,          // 排序用的批量行情（懒拉，一次）
+    sortNote: '',            // 排序降级/缺行情的说明，写进指标注条
     codes: shownCodes,
     period: period,
     cols: cols,
@@ -743,16 +861,43 @@ export async function openCompare(o) {
   _active = st;
   overlayPush();
 
+  /**
+   * 算「本屏要展哪几只」：先按排序键重排整批，再取前 cap 只。
+   * 页面顺序（list）不做任何行情请求；选了涨幅/成交额才拉一次批量快照。
+   * 拉不到就退回页面顺序并在注条里写清原因（不静默、不编造 0%）。
+   */
+  async function computeShown() {
+    let ordered = st.allCodes;
+    st.sortNote = '';
+    if (st.sort !== 'list' && ordered.length > 1) {
+      if (!st.quoteMap) {
+        try {
+          st.quoteMap = await fetchSortQuotes(st.api, ordered.map((x) => x.code));
+        } catch (err) {
+          st.quoteMap = {};
+          st.sortNote = '排序行情拉取失败（' + ((err && err.message) || err) + '），已按页面顺序';
+          ordered = st.allCodes;
+        }
+      }
+      if (!(st.sortNote && st.quoteMap)) {
+        if (st.sort !== 'code_asc') {
+          const miss = ordered.filter((x) => !st.quoteMap[x.code]).length;
+          if (miss) st.sortNote = miss + ' 只无行情，已排在末尾';
+        }
+        ordered = sortCodes(ordered, st.sort, st.quoteMap);
+      }
+    }
+    st.codes = ordered.slice(0, st.cap);
+  }
+
   function updateNote() {
     if (!st.dom.note) return;
     const msgs = [];
-    if (st.allCodes.length > MAX_CODES) {
-      msgs.push('最多同屏对比 ' + MAX_CODES + ' 只（传入 ' + st.allCodes.length + ' 只，已截断其余 '
-        + (st.allCodes.length - MAX_CODES) + ' 只）');
-    } else if (st.allCodes.length > st.codes.length) {
-      msgs.push('当前展示前 ' + st.codes.length + ' 只（共 ' + st.allCodes.length + ' 只，点顶栏可展开至 '
-        + Math.min(MAX_CODES, st.allCodes.length) + ' 只）');
+    if (st.allCodes.length > st.codes.length) {
+      const spec = SORTS.find((s) => s.key === st.sort) || SORTS[0];
+      msgs.push('共 ' + st.allCodes.length + ' 只，本屏按「' + spec.label + '」取前 ' + st.codes.length + ' 只');
     }
+    if (st.sortNote) msgs.push(st.sortNote);
     const text = msgs.join('；');
     st.dom.note.textContent = text;
     st.dom.note.hidden = !text;
@@ -784,14 +929,7 @@ export async function openCompare(o) {
 
   function buildCells() {
     st.cursor = null;
-    if (st.dom.count) st.dom.count.textContent = st.codes.length + ' 只';
-    const expBtn = st.dom.top ? st.dom.top.querySelector('[data-kcmp-expand]') : null;
-    if (expBtn) {
-      const expandCap = Math.min(MAX_CODES, st.allCodes.length);
-      expBtn.textContent = st.codes.length > DEFAULT_CODES
-        ? ('收起至 ' + DEFAULT_CODES + ' 只')
-        : ('展开至 ' + expandCap + ' 只');
-    }
+    if (st.dom.count) st.dom.count.textContent = st.codes.length + ' / ' + st.allCodes.length + ' 只';
     updateNote();
     if (!st.codes.length) {
       st.cells = [];
@@ -819,7 +957,11 @@ export async function openCompare(o) {
       padR: GEOM.daily.pad,
       plotW: 0,
       qSig: '',
+      noLegend: false,     // 格数 > 4 时由 buildCells 统一关掉每格图例（由调用方算好放上来，不在绘制层读活状态）
     }));
+    // 格子一多就不再每格画「黄线/白线」图例：16 份重复标签只是噪音
+    const many = st.cells.length > 4;
+    st.cells.forEach((c) => { c.noLegend = many; });
   }
 
   function applyCursor() {
@@ -873,6 +1015,11 @@ export async function openCompare(o) {
     Array.from(st.dom.top.querySelectorAll('[data-kcmp-period]')).forEach((b) => {
       b.setAttribute('aria-pressed', b.getAttribute('data-kcmp-period') === st.period ? 'true' : 'false');
     });
+    Array.from(st.dom.top.querySelectorAll('[data-kcmp-cap]')).forEach((b) => {
+      b.setAttribute('aria-pressed', Number(b.getAttribute('data-kcmp-cap')) === st.cap ? 'true' : 'false');
+    });
+    const sel = st.dom.top.querySelector('[data-kcmp-sort]');
+    if (sel && sel.value !== st.sort) sel.value = st.sort;
     Array.from(st.dom.top.querySelectorAll('[data-kcmp-cols]')).forEach((b) => {
       b.setAttribute('aria-pressed', Number(b.getAttribute('data-kcmp-cols')) === st.cols ? 'true' : 'false');
     });
@@ -957,7 +1104,23 @@ export async function openCompare(o) {
     }
   }
 
-  // ---- 顶栏交互：周期 / 列数 / 展开 / 刷新 / 关闭 ----
+  // ---- 顶栏交互：周期 / 列数 / 格数 / 排序 / 刷新 / 关闭 ----
+  // 格数与排序都会改变「要展哪几只」→ 重算 st.codes → 重建格子 → 重拉数据；
+  // 选“页面顺序”且批本身不超格数时，重算不动 codes，只重排绘制。
+  function failStatus(text) {
+    if (st.dom.status) {
+      st.dom.status.textContent = text;
+      st.dom.status.className = 'kcmp-status is-warn';
+    }
+  }
+
+  async function reshuffle() {
+    await computeShown();
+    buildCells();
+    syncToolbarState();
+    await loadAll();
+  }
+
   st.dom.top.addEventListener('click', (ev) => {
     const t = ev.target;
     if (!t || !t.closest) return;
@@ -988,11 +1151,16 @@ export async function openCompare(o) {
       return;
     }
 
-    if (t.closest('[data-kcmp-expand]')) {
-      st.activeCap = st.codes.length > DEFAULT_CODES ? DEFAULT_CODES : Math.min(MAX_CODES, st.allCodes.length);
-      st.codes = normalizeCodes(st.allCodes, st.activeCap);
-      buildCells();
-      loadAll();
+    const capBtn = t.closest('[data-kcmp-cap]');
+    if (capBtn) {
+      const nextCap = clampCap(capBtn.getAttribute('data-kcmp-cap'), st.cap);
+      if (nextCap !== st.cap) {
+        st.cap = writeCap(nextCap);
+        reshuffle().catch((err) => {
+          console.warn('[kcmp] 换格数失败', err);
+          failStatus('换格数失败：' + (err && err.message ? err.message : err));
+        });
+      }
       return;
     }
 
@@ -1000,6 +1168,22 @@ export async function openCompare(o) {
       loadAll();
     }
   });
+
+  // 排序下拉：change 不在 click 委托里，单独挂
+  const sortSel = st.dom.top ? st.dom.top.querySelector('[data-kcmp-sort]') : null;
+  if (sortSel) {
+    sortSel.addEventListener('change', () => {
+      const nextSort = normalizeSort(sortSel.value, st.sort);
+      if (nextSort === st.sort) return;
+      st.sort = writeSort(nextSort);
+      // 换排序不复用上一份行情（避免两张快照混算）；下次 computeShown 现拉一次
+      st.quoteMap = null;
+      reshuffle().catch((err) => {
+        console.warn('[kcmp] 换排序失败', err);
+        failStatus('换排序失败：' + (err && err.message ? err.message : err));
+      });
+    });
+  }
 
   // ---- 跨格同步游标：pointermove 仅移动叠加竖线 + 刷格头读数，零重画 ----
   st.dom.grid.addEventListener('pointermove', (ev) => {
@@ -1078,6 +1262,7 @@ export async function openCompare(o) {
     st._ro.observe(st.dom.grid);
   }
 
+  await computeShown();      // 先按排序键 + 格数定“展哪几只”，再建格子拉数据
   buildCells();
   syncToolbarState();
   await loadAll();

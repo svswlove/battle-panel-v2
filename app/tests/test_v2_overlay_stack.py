@@ -112,7 +112,7 @@ def test_ctx_menu_offers_multi_compare() -> None:
     assert "kind === 'stock'" in items, "个股之外也给了多股并列入口"
 
     pick = _fn_body(src, "function compareCodes(code, list)")
-    assert "CMP_MAX" in pick, "取码上限没有常量约束"
+    assert "CMP_PASS_MAX" in pick, "取码上限没有常量约束"
     assert "% arr.length" in pick, "取码未回绕（点击位置靠后时凑不够格）"
 
     run = _fn_body(src, "function ctxRunAction(item)")

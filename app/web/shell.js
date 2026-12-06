@@ -1909,17 +1909,18 @@ function openKlineOverlay(meta, code, name, list) {
 // 弹窗自管生命周期（插件没导出就如实提示，不伪造入口）。
 //
 // 「这一批」的来源 = 左键开 K 线用的同一个 klineListOf(node)：从点击那只起往后数，
-// 不够就回绕到列表开头（不复制、不重排、不猜）。传上限 9 只（插件默认先展 6 格，
-// “展开至 9 只”按钮再用剩下的）；菜单文案只写默认可见的 6 只，不多拿两只。
-const CMP_MAX = 9;
-const CMP_SHOWN = 6;
+// 不够就回绕到列表开头（不复制、不重排、不猜）。
+// 2026-12-06 主人定：不再限 6 只——整批都交给浮窗（同屏格数由窗口里的「格数」决定，
+// 批太大时用窗口里的「排序」定先看哪几只）。这里只留一个防呆上限，避免把上千只
+// 往一次性批量行情里塞。
+const CMP_PASS_MAX = 300;
 
 function compareCodes(code, list) {
   const arr = Array.isArray(list) ? list.filter(function (x) { return x && x.code; }) : [];
   const from = arr.findIndex(function (x) { return x.code === code; });
   if (from < 0) return [{ code: code, name: '' }];
   const out = [];
-  for (let i = 0; i < arr.length && out.length < CMP_MAX; i++) {
+  for (let i = 0; i < arr.length && out.length < CMP_PASS_MAX; i++) {
     out.push(arr[(from + i) % arr.length]);
   }
   return out;
@@ -2080,10 +2081,10 @@ function ctxItemsHtml(kind, code, name, groups, watched, etfSec, list) {
     : ('<div class="ctx-item" data-act="kline">' + (etfSec ? '打开 ETF 走势' : '打开 K 线') + '</div>'
       + etfItem);
   // 多股并列（2026-12-06 主人）：只对个股开——板块/指数码在分钟档没有数据，并列意义不大。
-  // 文案里直接写能开多少只（取点击那只起往后数，不够回绕，上限 CMP_MAX）。
-  const cmpN = Math.min(CMP_SHOWN, (Array.isArray(list) ? list.length : 0));
+  // 同屏几只、按什么顺序取，都在浮窗顶栏里选，菜单这里不再写数字（免得两处口径对不上）。
+  const cmpN = Array.isArray(list) ? list.length : 0;
   const cmpItem = (kind === 'stock' && cmpN >= 2)
-    ? ('<div class="ctx-item" data-act="compare">多股并列（' + cmpN + ' 只）</div>')
+    ? '<div class="ctx-item" data-act="compare">多股并列</div>'
     : '';
   return '<div class="ctx-head">' + esc(name && name !== code ? (name + ' · ' + code) : code) + '</div>'
     + addMenu

@@ -35,7 +35,10 @@ it('契约常量与公开入口齐全（import 期零 DOM 副作用）', () => {
   assert.equal(C.PERIOD_KEY, 'kcmp_period');
   assert.equal(C.CONCURRENCY, 3);
   assert.equal(C.DEFAULT_CODES, 6);
-  assert.equal(C.MAX_CODES, 9);
+  // 2026-12-06 主人：放开 6 只限制，同屏上限抬到 16（4 列 × 4 行）
+  assert.equal(C.MAX_CODES, 16);
+  assert.deepEqual(C.CAP_STEPS, [6, 9, 12, 16]);
+  assert.equal(C.SORTS[0].key, 'list');
   assert.equal(typeof C.openCompare, 'function');
   assert.equal(typeof C.closeCompare, 'function');
   assert.equal(C.openCompareStandalone, C.openCompare);
@@ -145,15 +148,20 @@ it('codes 去重保序、大小写归一、缺失名称由重复项回填、过�
   ]);
 });
 
-it('codes 截断：默认取 6 只，显式上限夹在 1..9，空输入返回空表', () => {
+it('codes 截断：默认取 6 只，显式上限夹在 1..16，空输入返回空表', () => {
   const twelve = Array.from({ length: 12 }, (_, i) => ({
     code: String(600000 + i) + '.SH',
     name: '股' + i,
   }));
+  const twenty = Array.from({ length: 20 }, (_, i) => ({
+    code: String(601000 + i) + '.SH',
+    name: '股' + i,
+  }));
   assert.equal(C.normalizeCodes(twelve).length, 6, '默认截断到 6 只');
   assert.equal(C.normalizeCodes(twelve)[5].code, '600005.SH');
-  assert.equal(C.normalizeCodes(twelve, 9).length, 9, '支持展开至上限 9 只');
-  assert.equal(C.normalizeCodes(twelve, 20).length, 9, '超过 9 只必须截断到硬上限 9');
+  assert.equal(C.normalizeCodes(twelve, 9).length, 9, '格数 9 档');
+  assert.equal(C.normalizeCodes(twelve, 16).length, 12, '批不够 16 只就全展');
+  assert.equal(C.normalizeCodes(twenty, 16).length, 16, '超过 16 只必须截断到硬上限 16');
   assert.equal(C.normalizeCodes(twelve, 0).length, 1, '下限至少 1');
   assert.deepEqual(C.normalizeCodes([]), []);
   assert.deepEqual(C.normalizeCodes(null), []);
@@ -211,21 +219,68 @@ it('buildIntradayIndex 与坐标互逆：按时间槽落位，缺槽为 null', (
   assert.equal(C.indexFromX(999, 56, 392, 4), 3);
 });
 
-it('日期展示格式化与 localStorage 持久化（kcmp_cols / kcmp_period）', () => {
+it('日期展示格式化与 localStorage 持久化（kcmp_cols / kcmp_period / kcmp_cap / kcmp_sort）', () => {
   assert.equal(C.formatDateLabel('20261205'), '2026-12-05');
   assert.equal(C.formatDateLabel('20261205 14:35'), '12-05 14:35');
   const s = fakeStore();
   assert.equal(C.readCols(s), 3);
   assert.equal(C.readPeriod(s), 'd');
+  assert.equal(C.readCap(s), 6, '格数默认 6');
+  assert.equal(C.readSort(s), 'list', '排序默认页面顺序');
   C.writeCols(4, s);
   C.writePeriod('m15', s);
+  C.writeCap(12, s);
+  C.writeSort('pct_desc', s);
   assert.equal(s._dump().kcmp_cols, '4');
   assert.equal(s._dump().kcmp_period, 'm15');
+  assert.equal(s._dump().kcmp_cap, '12');
+  assert.equal(s._dump().kcmp_sort, 'pct_desc');
   assert.equal(C.readCols(s), 4);
   assert.equal(C.readPeriod(s), 'm15');
-  const bad = fakeStore({ kcmp_cols: '99', kcmp_period: 'invalid' });
+  assert.equal(C.readCap(s), 12);
+  assert.equal(C.readSort(s), 'pct_desc');
+  const bad = fakeStore({ kcmp_cols: '99', kcmp_period: 'invalid', kcmp_cap: '0', kcmp_sort: 'zzz' });
   assert.equal(C.readCols(bad), 3);
   assert.equal(C.readPeriod(bad), 'd');
+  assert.equal(C.readCap(bad), 6);
+  assert.equal(C.readSort(bad), 'list');
+});
+
+it('格数 clampCap：1..16 夹逼，脏值回默认', () => {
+  assert.equal(C.clampCap(6), 6);
+  assert.equal(C.clampCap('12'), 12);
+  assert.equal(C.clampCap(99), 16, '超过物理上限 16 夹到 16');
+  assert.equal(C.clampCap(0), 6, '0 视为脏值');
+  assert.equal(C.clampCap(-3), 6);
+  assert.equal(C.clampCap('abc'), 6);
+  assert.equal(C.clampCap(null, 9), 9);
+});
+
+it('排序 sortCodes：涨幅↑/↓、成交额↓、代码↑，无行情的排末尾且不编造 0%', () => {
+  const list = [
+    { code: '600000.SH', name: '浦发' },
+    { code: '000001.SZ', name: '平安' },
+    { code: '300750.SZ', name: '宁德' },
+    { code: '600519.SH', name: '茅台' },
+  ];
+  const q = {
+    '600000.SH': { pct: 1.5, amount: 3e8 },
+    '000001.SZ': { pct: -2.0, amount: 9e8 },
+    '300750.SZ': { pct: 5.0, amount: 1e8 },
+    // 600519 故意不给行情
+  };
+  assert.deepEqual(C.sortCodes(list, 'list', q).map((x) => x.code),
+    ['600000.SH', '000001.SZ', '300750.SZ', '600519.SH'], '页面顺序原样返回');
+  assert.deepEqual(C.sortCodes(list, 'pct_desc', q).map((x) => x.code),
+    ['300750.SZ', '600000.SH', '000001.SZ', '600519.SH'], '涨幅降序，无行情排末尾');
+  assert.deepEqual(C.sortCodes(list, 'pct_asc', q).map((x) => x.code),
+    ['000001.SZ', '600000.SH', '300750.SZ', '600519.SH'], '涨幅升序，无行情仍排末尾');
+  assert.deepEqual(C.sortCodes(list, 'amount_desc', q).map((x) => x.code),
+    ['000001.SZ', '600000.SH', '300750.SZ', '600519.SH'], '成交额降序');
+  assert.deepEqual(C.sortCodes(list, 'code_asc', q).map((x) => x.code),
+    ['000001.SZ', '300750.SZ', '600000.SH', '600519.SH'], '代码升序不需要行情');
+  assert.deepEqual(C.sortCodes(list, 'bogus', null).map((x) => x.code), list.map((x) => x.code),
+    '未知排序键不报错、不重排');
 });
 
 await itAsync('pool 限并发 3 且单任务失败不拖垮其余项', async () => {

@@ -187,9 +187,12 @@ export function drawDaily(canvas, bars, states, opts) {
     : minText.length * 6) + 8;   // 桩 canvas（node 单测）没有 measureText，按字宽估算
   c.fillText(bars[0].date, firstDateX, h - 6);
   c.fillText(bars[bars.length - 1].date, w - 86, h - 6);
-  // 图例
-  c.fillStyle = P.warn; c.fillText("黄线", pad + 2, 26);
-  c.fillStyle = P.fg; c.fillText("白线", pad + 34, 26);
+  // 图例（2026-12-06）：多股并列 16 格时每格都写「黄线白线」就是 16 份噪音，
+  // 所以给调用方一个开关；缺省仍是画（K 线卡/弹窗的原行为不变）。
+  if (!(opts && opts.legend === false)) {
+    c.fillStyle = P.warn; c.fillText("黄线", pad + 2, 26);
+    c.fillStyle = P.fg; c.fillText("白线", pad + 34, 26);
+  }
 }
 
 // ---------------------------------------------------------------- 分时

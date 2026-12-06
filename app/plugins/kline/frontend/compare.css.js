@@ -113,6 +113,37 @@ const CSS = `
   font-weight: 600;
 }
 
+/* 排序下拉（2026-12-06）：五个选项排不成按钮组，顶栏也快满了，所以用原生 select，
+   只把它拉回面板的 token 观感（底色/描边/字阶与 .kcmp-btn 一致）。 */
+#klineCompare .kcmp-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+#klineCompare .kcmp-sort select {
+  background: var(--card2);
+  border: var(--border-w) var(--border-style) var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 0.72rem;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+#klineCompare .kcmp-sort select:hover {
+  border-color: var(--accent);
+}
+
+#klineCompare .kcmp-sort select:focus-visible {
+  outline: var(--focus-ring-w, 2px) solid var(--accent);
+  outline-offset: 1px;
+}
+
 #klineCompare .kcmp-status {
   margin-left: auto;
   font-size: 0.72rem;
@@ -152,6 +183,10 @@ const CSS = `
   overflow: auto;
   padding: 10px;
   box-sizing: border-box;
+  /* 用 flex 把高度传给网格（不用 height:100%）：百分比算出来的高度与 padding
+     在四舍五入后差几像素，4 行时会多出一条 26px 的滚动条。 */
+  display: flex;
+  flex-direction: column;
 }
 
 #klineCompare .kcmp-grid {
@@ -411,8 +446,20 @@ const CSS = `
    改成行高 1fr + 画布 flex 撑满；小屏仍用 minmax 地板保证不会压成一条缝。 */
 #klineCompare .kcmp-grid {
   grid-auto-rows: minmax(180px, 1fr);
-  min-height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   box-sizing: border-box;
+}
+
+/* 画布从文档流里拿出来：canvas 的 width/height 属性是它的固有尺寸，留在流里会喂回
+grid 行高 → 行变高 → 画布变大 → 行再变高（越撑越高，第二行直接被切掉）。
+改绝对定位后它只占 plot 已经算好的高度，反馈回路断掉。 */
+#klineCompare .kcmp-cv {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
 }
 
 #klineCompare .kcmp-plot,
