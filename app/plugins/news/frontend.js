@@ -45,6 +45,10 @@ const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周�
 const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const safeUrl = (u) => {
+  const s = String(u == null ? '' : u).trim();
+  return /^https?:\/\//i.test(s) ? s : '#';
+};
 
 function dateLabel(d8) {
   const s = String(d8 || '');
@@ -406,7 +410,7 @@ export default {
           if (m && t && (m[1].includes(t.slice(0, 8)) || t.includes(m[1].slice(0, 8)))) {
             text = text.slice(m[0].length);
           }
-          const links = it.url ? '<div class="news-dw-links"><a href="' + esc(it.url) +
+          const links = it.url ? '<div class="news-dw-links"><a href="' + esc(safeUrl(it.url)) +
             '" target="_blank" rel="noopener">原文链接 ↗</a></div>' : '';
           // 同组所有来源列在标题下方（含当前条），各自带时间和链接
           const rel = members.length
@@ -414,7 +418,7 @@ export default {
               members.map((m2) => '<div class="r' + (m2.is_current ? ' cur' : '') + '">' +
                 '<span>' + esc(m2.time) + '</span>' +
                 (m2.source === 'cls' ? '财联社' : '东财') +
-                (m2.url ? ' · <a href="' + esc(m2.url) + '" target="_blank" rel="noopener">原文 ↗</a>' : '') +
+                (m2.url ? ' · <a href="' + esc(safeUrl(m2.url)) + '" target="_blank" rel="noopener">原文 ↗</a>' : '') +
                 (m2.is_current ? ' · <i>当前</i>' : '') +
                 '</div>').join('') +
               '</div>'

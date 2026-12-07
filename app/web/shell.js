@@ -966,15 +966,19 @@ function startRefreshTimer(card) {
   stopRefreshTimer();
   const every = Number(card && card.refreshEvery) || 0;
   if (every <= 0 || typeof card.refresh !== 'function') return;
+  let inFlight = false;
   refreshTimer = setInterval(async function () {
     if (document.visibilityState !== 'visible') return;
     if (!state.active || state.active.card !== card) return;
+    if (inFlight) return;
+    inFlight = true;
     bgRefreshDepth += 1;
     try {
       await card.refresh();
     } catch (err) {
       console.warn('[shell] refresh 失败', err);
     } finally {
+      inFlight = false;
       bgRefreshDepth = Math.max(0, bgRefreshDepth - 1);
     }
   }, every);
@@ -2415,7 +2419,18 @@ window.addEventListener('load', function () {
 });
 
 refreshStatus();
-state.statusTimer = setInterval(refreshStatus, 5000);
+if (state.statusTimer) clearInterval(state.statusTimer);
+state.statusTimer = setInterval(function () {
+  if (document.visibilityState !== 'visible') return;
+  refreshStatus();
+}, 5000);
+window.addEventListener('beforeunload', function () {
+  stopRefreshTimer();
+  if (state.statusTimer) {
+    clearInterval(state.statusTimer);
+    state.statusTimer = null;
+  }
+});
 
 // 口径提示条：启动拉一次（与故障 banner 互不干扰，见 loadCaliber 上方注释）。
 loadCaliber().catch(function (err) { console.warn('[shell] 口径状态读取失败', err); });

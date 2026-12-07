@@ -309,12 +309,15 @@ SELECTION_SKELETON: Dict[str, Any] = {
 }
 
 
-def _mmdd_groups(wl: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """自选池里的**日期分组**（name 是 4 位数字、kind=stock），按 name 降序（最新在前）。
+def _mmdd_chrono_key(nm: str, ref: datetime) -> tuple:
+    mo = int(nm[:2]) if len(nm) >= 2 and nm[:2].isdigit() else ref.month
+    diff = mo - ref.month
+    y = ref.year - 1 if diff > 6 else (ref.year + 1 if diff < -6 else ref.year)
+    return (y, nm)
 
-    2026-11-13 主人：选股页的「选股池」不再用独立的 selection_pool.json，
-    而是**映射到自选池里最多存在的那几个 MMDD 组**（如 1112）。
-    """
+
+def _mmdd_groups(wl: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """自选池里的**日期分组**（name 是 4 位数字、kind=stock），按真实时间降序（支持跨年）。"""
     out = []
     for g in (wl.get("groups") or []):
         if not isinstance(g, dict):
@@ -324,22 +327,22 @@ def _mmdd_groups(wl: Dict[str, Any]) -> List[Dict[str, Any]]:
         nm = str(g.get("name") or "").strip()
         if len(nm) == 4 and nm.isdigit():
             out.append(g)
-    return sorted(out, key=lambda g: str(g.get("name") or ""), reverse=True)
+    now = datetime.now()
+    return sorted(out, key=lambda g: _mmdd_chrono_key(str(g.get("name") or ""), now), reverse=True)
 
 
 def _mmdd_to_date(nm: str) -> str:
-    """'1112' → '2026-11-12'（MMDD 里没有年份：取当前年；月份大于当前月则算去年的）。"""
+    """'1112' → '2026-11-12'（MMDD 里没有年份：取当前年；按 +-6 个月窗口跨年归属）。"""
     s = str(nm or "").strip()
     if len(s) != 4 or not s.isdigit():
         return ""
     now = datetime.now()
-    y = now.year
     try:
         mo = int(s[:2])
     except (TypeError, ValueError):
         return ""
-    if mo > now.month:
-        y -= 1
+    diff = mo - now.month
+    y = now.year - 1 if diff > 6 else (now.year + 1 if diff < -6 else now.year)
     return "%d-%s-%s" % (y, s[:2], s[2:4])
 
 
@@ -843,12 +846,18 @@ def build_selection_pool_remove(ctx: Any, body: SelectionPoolRemoveBody) -> Dict
     raw = str(body.code or "").strip()
     if not raw:
         raise HTTPException(status_code=422, detail="code 不能为空")
-    c6 = raw.split(".")[0]
+    raw_u = raw.upper()
+    c6 = raw_u.split(".")[0]
+    has_sfx = "." in raw_u
     pools, cur = _sel_pools_doc(ctx)
     d = cur or _dash_date(_now()[:10]) or _now()[:10]
     items = list(pools.get(d, {}).get("items") or [])
-    kept = [x for x in items if x["code"] != raw and x["code"].upper() != raw.upper()
-            and x["code"].split(".")[0] != c6]
+    kept = []
+    for x in items:
+        xc = str(x.get("code") or "").upper()
+        match = (xc == raw_u or ("." not in xc and xc == c6)) if has_sfx else (xc == raw_u or xc.split(".")[0] == c6)
+        if not match:
+            kept.append(x)
     removed = len(items) - len(kept)
     pools[d] = {"items": kept, "saved_at": _now()}
     doc = _sel_pools_save(ctx, pools, d)

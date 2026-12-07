@@ -35,6 +35,7 @@ import argparse as _ap
 import importlib
 import importlib.util
 import json
+import math
 import os
 import threading
 from typing import Any, Dict, List, Optional
@@ -399,6 +400,8 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
             value = float(value)
         except (TypeError, ValueError):
             return {"ok": False, "error": "该类型必须给数值（右键价 / 阈值）"}
+        if not math.isfinite(value):
+            return {"ok": False, "error": "value 必须是有限数值"}
     if atype in ("PRICE_BELOW", "PRICE_ABOVE") and value <= 0:
         return {"ok": False, "error": "value 必须 > 0"}
 
