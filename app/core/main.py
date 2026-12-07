@@ -608,6 +608,9 @@ def create_app(
                 return resp
 
         app.mount("/static", _RevalidateStatic(directory=str(wdir)), name="static")
+        shared_dir = wdir / "shared"
+        if shared_dir.is_dir():
+            app.mount("/web/shared", _RevalidateStatic(directory=str(shared_dir)), name="web_shared")
 
         # 2026-12-03 批 2b：8810 不再挂载旧仓 `engine/web`（`/` 与 `/legacy`）。
         # K 线弹窗 8 个脚本与复盘图表 `review_chart.js` 已收编进对应插件目录，

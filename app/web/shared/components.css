@@ -1,0 +1,20 @@
+/* 共享 M3 语义组件样式（全部引用 themes.css token，零裸色） */
+.pv-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-md);padding:var(--d-pad)}
+.pv-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.pv-btn{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:4px 10px;cursor:pointer;font-family:var(--font-ui);font-size:0.8125rem}
+.pv-btn:hover{border-color:var(--accent);color:var(--accent-ink)}
+.pv-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--radius-pill);border:1px solid var(--line);background:var(--card2);color:var(--dim);font-size:0.75rem;white-space:nowrap}
+.pv-badge{display:inline-block;padding:1px 6px;border-radius:var(--radius-sm);font-size:0.75rem;border:1px solid var(--line);background:var(--card2);color:var(--fg)}
+.pv-tbl{width:100%;border-collapse:collapse;font-size:0.8125rem;font-variant-numeric:tabular-nums}
+.pv-tbl th,.pv-tbl td{padding:var(--d-cellpad);border-bottom:1px solid var(--line-soft);text-align:left}
+.pv-tbl th{color:var(--dim);font-weight:500;white-space:nowrap}
+.pv-num{text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.pv-mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.pv-up{color:var(--up)}
+.pv-dn{color:var(--down)}
+.pv-dim{color:var(--dim)}
+.pv-empty{color:var(--dim);font-size:0.8125rem;padding:10px 0}
+.pv-err{color:var(--danger-ink);background:var(--danger-bg);border:1px solid var(--danger);border-radius:var(--radius-sm);padding:8px 10px;font-size:0.8125rem}
+.pv-tabs{display:inline-flex;gap:4px;background:var(--card2);padding:2px;border-radius:var(--radius-sm);border:1px solid var(--line)}
+.pv-tab{background:transparent;color:var(--dim);border:0;border-radius:var(--radius-sm);padding:4px 10px;cursor:pointer;font-size:0.8125rem}
+.pv-tab.is-active{background:var(--accent-bg);color:var(--accent-ink)}
