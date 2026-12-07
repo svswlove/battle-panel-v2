@@ -1,6 +1,7 @@
 # panel-v2 协作规则（给人类与子 Agent）
 
 本文件只写“不会变”的边界；具体任务、接口细节看 `docs/CONTRACT.md` 和对应插件 README/测试。
+AI-Agent 快速定位与拆装导航：总览看 `docs/PROJECT_MAP.md`，全量插件表看 `docs/PLUGIN_INDEX.md`，插件启用/拆卸/新增清单看 `docs/DISASSEMBLY_GUIDE.md`。
 团队通用协作规则、禁自建 `.bak` 副本及改动登记（`OH-Works/文件修改日志/{YYYY-MM-DD}.md`）见上层 `OH-WorkSpace/AGENTS.md`。
 
 ## 1. 目录所有权
