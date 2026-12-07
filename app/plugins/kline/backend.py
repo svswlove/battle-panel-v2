@@ -179,6 +179,28 @@ def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any
     return _finish_bars(ctx, ts_code, bars, warnings, source=src, adjust=adjust)
 
 
+def _avg_price(cum_amt: float, cum_vol: float, cum_pv: float, close: Optional[float]) -> Optional[float]:
+    """分时均价（至当前分钟）。
+
+    默认口径 = 累计成交额 / 累计成交量（个股就是这个，不改）。
+    2026-12-07 实测：**指数的分钟 amount 是合成值（恒等于 volume×100）**，直接相除
+    得到 100.0 这种「不是价格的平均价」，会把分时图的涨跌幅轴撑到 ±100%，
+    上证50/沪深300/全A 的线被压成一条直线（主人截图）。指数没有真实成交额，
+    所以两者不在同一量级（偏离当前收盘 ±50%）时，改用 Σ(收盘×量)/Σ量。
+    """
+    if cum_vol is None or cum_vol <= 0:
+        return close
+    ratio = cum_amt / cum_vol
+    c = close
+    if c is None or c <= 0:
+        return ratio
+    if c * 0.5 <= ratio <= c * 2.0:
+        return ratio
+    if cum_pv > 0:
+        return cum_pv / cum_vol
+    return c
+
+
 def _r(v: Any, dec: int) -> Optional[float]:
     f = _f(v)
     return round(f, dec) if f is not None else None
@@ -263,7 +285,8 @@ def build_bg(ctx: Any, ts_code: str, limit: int) -> Dict[str, Any]:
 # 盘后（周末 / 16:10 后 / 09:15 前）把当日分时落盘，之后重启/重开直接读盘（<0.5s）。
 # 16:10 = `OH_PostCloseChain` 收盘取数主链启动时间（周一～五，登记册 A1 T36）。
 # 边界：盘中不落盘（数据在变）；只缓存 ok=true；文件名带 code+日期，次日自然失效。
-_INTRADAY_CACHE_VER = 1
+# 2026-12-07：分时均价改了口径（指数 amount 是合成值 → 退到量加权价），旧缓存里的 avg=100 不再可信
+_INTRADAY_CACHE_VER = 2
 
 
 def _is_postclose(ctx: Any) -> bool:
@@ -332,6 +355,7 @@ def build_intraday(ctx: Any, ts_code: str) -> Dict[str, Any]:
     points: List[Dict[str, Any]] = []
     cum_vol = 0.0
     cum_amt = 0.0
+    cum_pv = 0.0
     seen: set[int] = set()
     # 下午首根：先把「13:00 / 13:01」归一成一根，再进主循环。
     # 2026-10-23 实测（600519.SH）：eltdx 同时给 13:00（17900 手）与 13:01，
@@ -373,10 +397,11 @@ def build_intraday(ctx: Any, ts_code: str) -> Dict[str, Any]:
             continue
         cum_vol += vol
         cum_amt += amt
+        cum_pv += close * vol
         points.append({
             "t": slots[i],
             "close": round(close, 3),
-            "avg": round(cum_amt / cum_vol, 3) if cum_vol > 0 else round(close, 3),
+            "avg": round(_avg_price(cum_amt, cum_vol, cum_pv, close), 3),
             "volume": round(vol, 1),
             "amount": round(amt, 1),
             "cum_volume": round(cum_vol, 1),
@@ -817,6 +842,7 @@ def build_intraday_multi(ctx: Any, ts_code: str, days: int = 5) -> Dict[str, Any
         pts: List[Dict[str, Any]] = []
         cum_vol = 0.0
         cum_amt = 0.0
+        cum_pv = 0.0
         seen: set[int] = set()
         # 下午首根归一（同 build_intraday）：有 13:01 就丢 13:00，否则把它当 13:01。
         def _hhmm2(x: Any) -> str:
@@ -852,8 +878,9 @@ def build_intraday_multi(ctx: Any, ts_code: str, days: int = 5) -> Dict[str, Any
                 continue
             cum_vol += vol
             cum_amt += amt
+            cum_pv += close * vol
             pts.append({"t": slots[i], "close": round(close, 3),
-                        "avg": round(cum_amt / cum_vol, 3) if cum_vol > 0 else round(close, 3),
+                        "avg": round(_avg_price(cum_amt, cum_vol, cum_pv, close), 3),
                         "volume": round(vol, 1), "amount": round(amt, 1),
                         "cum_volume": round(cum_vol, 1)})
         if pts and pts[0]["t"] != slots[0]:

@@ -243,11 +243,19 @@ function intradayAxis(d, w, h, extra) {
   const pre = _num(d.pre_close);
   if (pre === null || pre <= 0) return null;
   const G = GEOM.intraday;
-  const vals = [];
+  const closes = [];
   pts.forEach(function (p) {
-    const c = _num(p && p.close), a = _num(p && p.avg);
-    if (c !== null) vals.push(c);
-    if (a !== null) vals.push(a);
+    const c = _num(p && p.close);
+    if (c !== null) closes.push(c);
+  });
+  if (!closes.length) return null;
+  const cLo = Math.min.apply(null, closes), cHi = Math.max.apply(null, closes);
+  const vals = closes.slice();
+  pts.forEach(function (p) {
+    const a = _num(p && p.avg);
+    // 2026-12-07 主人（上证50/沪深300/全A 全成一条直线）：均价必须“隆价格”才参与定轴。
+    // 指数的分钟 amount 是合成值，avg 恒为 100，塞进来会把轴撑到 ±100%，线被压平。
+    if (a !== null && a >= cLo * 0.8 && a <= cHi * 1.2) vals.push(a);
   });
   if (!vals.length) return null;
   const rawLo = Math.min.apply(null, vals), rawHi = Math.max.apply(null, vals);

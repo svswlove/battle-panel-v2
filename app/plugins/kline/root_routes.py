@@ -1811,6 +1811,26 @@ def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
 # ---------------------------------------------------------------- 分时（单日）
 
 
+def _avg_price(cum_amt: float, cum_vol: float, cum_pv: float, close: Any) -> Optional[float]:
+    """分时均价（至当前分钟）——口径与 `backend._avg_price` **必须一致**。
+
+    个股：累计成交额 / 累计成交量（原口径，不改）。
+    指数：eltdx 分钟 amount 是合成值（= volume×100），相除得 100.0 这种「不是价」的均值，
+    会把分时涨跌幅轴撑到 ±100%（2026-12-07 主人截图）。两者不在同一量级时改用量加权价。
+    """
+    c = _f(close)
+    if cum_vol is None or cum_vol <= 0:
+        return c
+    ratio = cum_amt / cum_vol
+    if c is None or c <= 0:
+        return ratio
+    if c * 0.5 <= ratio <= c * 2.0:
+        return ratio
+    if cum_pv > 0:
+        return cum_pv / cum_vol
+    return c
+
+
 def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
                      prev_close: Optional[float]) -> Tuple[Optional[float], List[Dict[str, Any]]]:
     """分钟 bars → (prev_close, points)：连续竞价段、逐点累计 VWAP、09:30 补开盘点。"""
@@ -1821,6 +1841,7 @@ def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
             by_hhmm[hhmm] = b
     cum_amt = 0.0
     cum_vol = 0.0
+    cum_pv = 0.0
     points: List[Dict[str, Any]] = []
     last_avg: Optional[float] = None
     for hhmm in slots:
@@ -1830,10 +1851,13 @@ def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
         amount = float(b.get("amount") or 0.0)
         volume = float(b.get("v") or 0.0)      # 已由取数层 ×100 → 股
         o = _f(b.get("o")); hi = _f(b.get("h")); lo = _f(b.get("l"))
+        c0 = _f(b.get("c"))
         cum_amt += amount
         cum_vol += volume
+        if c0 is not None:
+            cum_pv += c0 * volume
         if cum_vol > 0:
-            last_avg = cum_amt / cum_vol
+            last_avg = _avg_price(cum_amt, cum_vol, cum_pv, c0)
         points.append({
             "t": hhmm,
             "open": None if o is None else round(o, 3),

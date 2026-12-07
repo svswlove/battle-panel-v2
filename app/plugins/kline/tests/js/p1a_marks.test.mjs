@@ -424,6 +424,20 @@ it('P1b-3 分时轴：叠加范围必须并进同一画面（否则线出界）'
   assert.ok(y6 > wide.rect.t && y6 < (wide.rect.t + wide.rect.b) / 2, '+6% 应在上半区且不出界：' + y6);
 });
 
+it('P1b-4b 分时轴：坏均价（指数 avg=100）不参与定轴，线不被压平', () => {
+  // 2026-12-07 主人截图：上证50/沪深300/全A 全是直线。根因是指数分钟 amount 是合成值，
+  // avg 恒为 100；它被塞进定轴后轴变成 ±100%，价格线只剩一条缝。
+  const bad = M.intradayAxis(iday(IPTS.map((p, i) => ({ i, t: p.t, close: 2818 + Math.sin(i / 9), avg: 100 })), 2818), 500, 300);
+  assert.ok(bad, '分时轴算不出来');
+  assert.ok(bad.spanPct < 1, '轴被坏均价撑爆：spanPct=' + bad.spanPct);
+  assert.ok(bad.yOfPct(0) > bad.rect.t && bad.yOfPct(0) < bad.rect.b, '0% 必须还在图里');
+  const hiPct = (2819 / 2818 - 1) * 100;
+  assert.ok(bad.yOfPct(hiPct) >= bad.rect.t - 1, '真实最高价不能被顶出图外');
+  // 正常均价（像价格）仍要参与定轴：+20% 的均价必须被并进画面
+  const good = M.intradayAxis(iday(IPTS.map((p, i) => ({ i, t: p.t, close: 10, avg: i === 5 ? 12 : 10 })), 10), 500, 300);
+  assert.ok(good.spanPct > 2, '+20% 的均价没被并进轴：' + good.spanPct);
+});
+
 it('P1b-4 分时轴：无昨收 → 返回 null（不假设 0 轴瞎画）', () => {
   assert.equal(M.intradayAxis(iday(IPTS, null), 500, 300), null);
   assert.equal(M.intradayAxis(iday([], 10), 500, 300), null);

@@ -265,8 +265,11 @@ def test_intraday_slots_241_and_13_00_absent():
 
 
 def test_intraday_shape_and_avg_line():
-    fake = _FakeQuotes(bars=[_T("09:31", close=10.0, lots=100.0, amount=1e6),
-                             _T("09:32", close=11.0, lots=100.0, amount=1e6)])
+    # 2026-12-07：成交额改成与价格同量级（原来 1e6 元买 1 万股 10 元票，等于 100 元/股，
+    # 正是「指数合成额」的形状，会把均价算成 100）。这里用 10.05 元/股：
+    # 额/量 = 10.05，量加权价 = 10.50 — 两者不同，才能分辨「走的是哪条口径」。
+    fake = _FakeQuotes(bars=[_T("09:31", close=10.0, lots=100.0, amount=100500.0),
+                             _T("09:32", close=11.0, lots=100.0, amount=100500.0)])
     r = _client(fake).get("/intraday/600519.SH")
     assert r.status_code == 200
     d = r.json()
@@ -276,10 +279,10 @@ def test_intraday_shape_and_avg_line():
     pts = d["points"]
     assert pts[0]["t"] == "09:30", "首根必须是 09:30"
     assert pts[0]["volume"] == 0.0, "09:30 首根成交计 0（旧端同口径）"
-    # 第二根：均价 = 累计额 / 累计量（volume_lots × 100 = 股）
+    # 第二根：均价 = 累计额 / 累计量（volume_lots × 100 = 股），个股口径不动
     assert pts[1]["t"] == "09:31"
     assert pts[1]["volume"] == 10000.0
-    assert abs(pts[1]["avg"] - (1e6 / 10000.0)) < 1e-6
+    assert abs(pts[1]["avg"] - (100500.0 / 10000.0)) < 1e-6
     assert pts[1]["cum_volume"] == 10000.0
 
 

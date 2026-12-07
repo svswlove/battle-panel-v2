@@ -708,7 +708,7 @@ function renderQuoteAndReadout(cell, idx) {
         const tone = toneClass(pct);
         pxHtml = '<span class="kcmp-px ' + tone + '">' + esc(fmtNum(c, 2)) + '</span>'
           + '<span class="kcmp-pct ' + tone + '">' + esc(fmtPct(pct)) + '</span>';
-        const avg = finite(pt.avg);
+        const avg = avgForDisplay(c, pt.avg);
         roHtml = '<b>' + esc(label) + '</b>'
           + (avg !== null && avg > 0 ? '<span>均 ' + esc(fmtNum(avg, 2)) + '</span>' : '');
       }
@@ -721,7 +721,7 @@ function renderQuoteAndReadout(cell, idx) {
         const c = Number(pt.close);
         const pct = (pre && pre > 0) ? (c / pre - 1) * 100 : finite(d.d && d.d.pct);
         const tone = toneClass(pct);
-        const avg = finite(pt.avg);
+        const avg = avgForDisplay(c, pt.avg);
         pxHtml = '<span class="kcmp-px ' + tone + '">' + esc(fmtNum(c, 2)) + '</span>'
           + '<span class="kcmp-pct ' + tone + '">' + esc(fmtPct(pct)) + '</span>';
         roHtml = '<b>' + esc(pt.t || '最新') + '</b>'
@@ -735,6 +735,17 @@ function renderQuoteAndReadout(cell, idx) {
   cell.qSig = sig;
   cell.quoteEl.innerHTML = pxHtml;
   cell.roEl.innerHTML = roHtml;
+}
+
+/**
+ * 均价只在「像价格」时显示：指数源的 avg 是 100 这种坏值（amount 是合成值），
+ * 照着显示就是骗人。后端已改口，这里兼底旧缓存/旧 payload（2026-12-07）。
+ */
+function avgForDisplay(c, avg) {
+  const a = finite(avg);
+  if (a === null || !(a > 0)) return null;
+  if (!(c > 0) || a < c * 0.5 || a > c * 2) return null;
+  return a;
 }
 
 function setCellMsg(cell, text, kind) {
