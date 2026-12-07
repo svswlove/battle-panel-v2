@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-BACKEND_PY = PLUGIN_DIR / "root_routes.py"
+BACKEND_PY = PLUGIN_DIR / "backend.py"
 PROJECT_ROOT = PLUGIN_DIR.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -32,7 +32,6 @@ def backend():
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    mod.register = mod.register_root
     return mod
 
 
@@ -263,8 +262,8 @@ def test_endpoint_snapshots_carry_idx_chg(backend, monkeypatch) -> None:
     ctx = _Ctx({"amv_live_sector_track": doc}, _quotes_all_six())
     backend._IDX_CACHE.clear()
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/sector_track.json").json()
+    app.include_router(backend.register(ctx), prefix="/api/p/sector")
+    body = TestClient(app).get("/api/p/sector/track").json()
     assert body["date"] == "20261027"
     assert body["snapshots"][0]["idx_chg"]["000001.SH"] == pytest.approx(1.0, abs=1e-6)
     assert body["snapshots"][1]["idx_chg"]["000001.SH"] == pytest.approx(5.0, abs=1e-6)
@@ -280,6 +279,6 @@ def test_endpoint_without_quotes_still_serves(backend) -> None:
     doc = _doc(_snaps(["2026-10-27 09:35:02"]))
     backend._IDX_CACHE.clear()
     app = FastAPI()
-    app.include_router(backend.register(_Ctx({"amv_live_sector_track": doc}, None)), prefix="/api")
-    body = TestClient(app).get("/api/sector_track.json").json()
+    app.include_router(backend.register(_Ctx({"amv_live_sector_track": doc}, None)), prefix="/api/p/sector")
+    body = TestClient(app).get("/api/p/sector/track").json()
     assert body["snapshots"] and "idx_chg" not in body["snapshots"][0]

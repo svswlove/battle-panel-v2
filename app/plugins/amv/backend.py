@@ -12,15 +12,46 @@ AMV 校准；独立部署只能用替代口径（成交额份额等），数字�
 from __future__ import annotations
 
 import contextlib
+import sys
 from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from app.shared.plugin_kit import load_sibling_module
+from app.shared.values import is_postclose as _shared_is_postclose
 
 
-_root_routes = load_sibling_module(__file__, __package__ or "", "amv", "root_routes")
+_rc = load_sibling_module(__file__, __package__ or "", "amv", "research_cache")
+_research = load_sibling_module(__file__, __package__ or "", "amv", "research")
+
+RS_TTL = _rc.RS_TTL
+RS_TTL_LIVE = _rc.RS_TTL_LIVE
+RS_MEMBER_CAP = _rc.RS_MEMBER_CAP
+RS_ALL_CAP = _rc.RS_ALL_CAP
+RS_DAYS_MIN, RS_DAYS_MAX = _rc.RS_DAYS_MIN, _rc.RS_DAYS_MAX
+RS_DAYS_DEFAULT = _rc.RS_DAYS_DEFAULT
+RS_PREHEAT = _rc.RS_PREHEAT
+RS_SPARK_W, RS_SPARK_H, RS_SPARK_PAD = _rc.RS_SPARK_W, _rc.RS_SPARK_H, _rc.RS_SPARK_PAD
+RS_LEVELS = _rc.RS_LEVELS
+RS_LEVEL_LABEL = _rc.RS_LEVEL_LABEL
+RS_BJ_PREFIXES = _rc.RS_BJ_PREFIXES
+_RS_CACHE = _rc._RS_CACHE
+_RS_CACHE_LOCK = _rc._RS_CACHE_LOCK
+_RS_CACHE_MAX = _rc._RS_CACHE_MAX
+
+
+def _owner() -> Any:
+    return sys.modules[__name__]
+
+
+def _rs_is_postclose(ctx: Any) -> bool:
+    """收盘后（数据固定）时段；保留可 monkeypatch 出口。"""
+    return _shared_is_postclose(ctx)
+
+
+def _rs_base(ctx: Any, level: str, days: int) -> Dict[str, Any]:
+    return _research._rs_base(ctx, level, days, owner=_owner())
 
 DB = "amv_board.db"
 PANEL_LIVE = "amv_live"
@@ -276,6 +307,14 @@ def build_all_a(ctx: Any) -> Dict[str, Any]:
     return _load(ctx, PANEL_ALL_A)
 
 
+def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 30,
+                       live: Any = 0, scope: Any = "board") -> Dict[str, Any]:
+    """AMV 板块与个股研究接口（委托 research.py）。"""
+    return _research.build_amv_research(
+        ctx, level=level, code=code, days=days, live=live, scope=scope, owner=_owner(),
+    )
+
+
 def register(ctx: Any) -> APIRouter:
     router = APIRouter()
 
@@ -336,9 +375,12 @@ def register(ctx: Any) -> APIRouter:
     def all_a() -> Dict[str, Any]:
         return build_all_a(ctx)
 
+    @router.get("/research")
+    def research(level: str = Query(default="L2"), code: str = Query(default=""),
+                 days: int = Query(default=30), live: int = Query(default=0),
+                 scope: str = Query(default="board")) -> Dict[str, Any]:
+        return build_amv_research(
+            ctx, level=level, code=code, days=days, live=live, scope=scope,
+        )
+
     return router
-
-
-def register_root(ctx: Any) -> APIRouter:
-    """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
-    return _root_routes.register_root(ctx)

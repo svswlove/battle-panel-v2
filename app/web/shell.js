@@ -897,7 +897,7 @@ function ctxRunAction(item) {
     const label = kind === 'sector' ? '板块' : '个股';
     const nm = String(window.prompt('新建' + label + '分组名称：') || '').trim();
     if (!nm) return;
-    fetch('/api/watchlist/group/add', {
+    fetch('/api/p/watchlist/group/add', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: nm, kind: kind }),
     }).then(function (res) { return res.json(); }).then(function (data) {

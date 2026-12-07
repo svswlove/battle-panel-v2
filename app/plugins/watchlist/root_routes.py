@@ -115,21 +115,12 @@ def build_group_reorder(ctx: Any, body: Any) -> Dict[str, Any]:
 
 
 def register_root(ctx: Any) -> APIRouter:
-    """注册 12 条根路径路由（manifest 里 `backend.root_entry = "register_root"` → 最终 `/api/<path>`）。"""
+    """保留 K 线弹窗旧版 legacy/*.js 仍在使用的 5 条自选根路径兼容路由。"""
     router = APIRouter()
 
     @router.get("/watchlist.json")
     def watchlist_json(mode: str = Query(default="")) -> Dict[str, Any]:
         return build_watchlist(ctx, mode=mode)
-
-    @router.get("/watchlist/groups")
-    def watchlist_groups() -> Dict[str, Any]:
-        return build_groups(ctx)
-
-    @router.get("/watchlist/state")
-    def watchlist_state(kind: str = Query(default="stock"),
-                        code: str = Query(default="")) -> Dict[str, Any]:
-        return build_state(ctx, kind=kind, code=code)
 
     @router.get("/watchlist/search")
     def watchlist_search_get(q: str = Query(default=""),
@@ -148,30 +139,6 @@ def register_root(ctx: Any) -> APIRouter:
     @router.post("/watchlist/remove")
     def watchlist_remove(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         return build_remove(ctx, body)
-
-    @router.post("/watchlist/move")
-    def watchlist_move(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return build_move(ctx, body)
-
-    @router.post("/watchlist/reorder")
-    def watchlist_reorder(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return build_reorder(ctx, body)
-
-    @router.post("/watchlist/group/add")
-    def watchlist_group_add(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return build_group_add(ctx, body)
-
-    @router.post("/watchlist/group/rename")
-    def watchlist_group_rename(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return build_group_rename(ctx, body)
-
-    @router.post("/watchlist/group/remove")
-    def watchlist_group_remove(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return build_group_remove(ctx, body)
-
-    @router.post("/watchlist/group/reorder")
-    def watchlist_group_reorder(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return build_group_reorder(ctx, body)
 
     return router
 

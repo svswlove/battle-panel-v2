@@ -110,7 +110,7 @@ export function createCtxController({
   async function ctxGroups(kind) {
     if (!ctxState.groups || Date.now() - ctxState.groupsAt > CTX_GROUP_TTL) {
       try {
-        const res = await fetch('/api/watchlist/groups', { cache: 'no-store' });
+        const res = await fetch('/api/p/watchlist/groups', { cache: 'no-store' });
         const data = await res.json();
         ctxState.groups = (data && data.groups) || [];
         ctxState.groupsAt = Date.now();
@@ -123,7 +123,7 @@ export function createCtxController({
 
   async function ctxWatched(kind, code) {
     try {
-      const res = await fetch('/api/watchlist/state?kind=' + encodeURIComponent(kind)
+      const res = await fetch('/api/p/watchlist/state?kind=' + encodeURIComponent(kind)
         + '&code=' + encodeURIComponent(code), { cache: 'no-store' });
       const data = await res.json();
       return !!(data && data.watched);
@@ -149,7 +149,7 @@ export function createCtxController({
 
   async function ctxAddWatch(kind, code, name, group) {
     try {
-      const res = await fetch('/api/watchlist/add', {
+      const res = await fetch('/api/p/watchlist/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: code, name: name, kind: kind, group: group || '' }),
@@ -162,7 +162,7 @@ export function createCtxController({
 
   async function ctxRemoveWatch(code, name) {
     try {
-      const res = await fetch('/api/watchlist/remove', {
+      const res = await fetch('/api/p/watchlist/remove', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: code }),

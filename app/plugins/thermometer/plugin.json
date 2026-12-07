@@ -9,7 +9,6 @@
   "backend": {
     "module": "backend",
     "entry": "register",
-    "root_entry": "register_root",
     "timeout_ms": 8000,
     "permissions": []
   },

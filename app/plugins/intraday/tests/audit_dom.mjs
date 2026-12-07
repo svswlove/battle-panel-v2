@@ -151,13 +151,13 @@ export async function run() {
       async get(p) {
         calls.push(p);
         if (p.indexOf('/api/intraday.json') === 0) return JSON.parse(JSON.stringify(payload));
-        if (p.indexOf('/api/breadth_880.json') === 0) return { today: { amount: 1972854849536, date: '2026-10-23' }, prev: {} };
-        if (p.indexOf('/api/amv_live.json') === 0) return { all: { amv: 1, amv_pct: 1 }, indices: [], sectors: {}, holdings: [] };
+        if (p.indexOf('/api/p/thermometer/breadth_880') === 0) return { today: { amount: 1972854849536, date: '2026-10-23' }, prev: {} };
+        if (p.indexOf('/api/p/amv/live') === 0) return { all: { amv: 1, amv_pct: 1 }, indices: [], sectors: {}, holdings: [] };
         if (p.indexOf('/api/panic') === 0) return { ok: false, error: 'stub' };
         if (p === '/summary') return { ok: false, reason: 'stub' };
-        if (p.indexOf('/api/amv_research.json') === 0) return { ok: false, detail: 'stub' };
-        if (p.indexOf('/api/sector_track.json') === 0) return { snapshots: [] };
-        if (p.indexOf('/api/sector_spark.json') === 0) {
+        if (p.indexOf('/api/p/amv/research') === 0) return { ok: false, detail: 'stub' };
+        if (p.indexOf('/api/p/sector/track') === 0) return { snapshots: [] };
+        if (p.indexOf('/api/p/sector/spark') === 0) {
           // 10 个指数码各给一条可辨识的 path（验「先取数再渲」：DOM 里必须有 d，不许空）
           const out = {};
           const raw = String(p.split('codes=')[1] || '');
@@ -166,7 +166,7 @@ export async function run() {
           });
           return out;
         }
-        if (p.indexOf('/api/sector_intraday.json') === 0) return { codes: {} };
+        if (p.indexOf('/api/p/sector/intraday') === 0) return { codes: {} };
         // 指数分时网格（indexgrid.js）：今日分时 + 昨日基准（给「较昨同刻」读数）
         if (p.indexOf('/api/p/kline/intraday_multi/') === 0) {
           return { ok: true, days: [
@@ -205,7 +205,7 @@ export async function run() {
     // 全文档 querySelector 会先命中它们。
     const srcEl = Array.from(wrap.children).find((n) => n.classList && n.classList.contains('it-src'));
 
-    const sparkCalls = calls.filter((x) => x.indexOf('/api/sector_spark.json') === 0);
+    const sparkCalls = calls.filter((x) => x.indexOf('/api/p/sector/spark') === 0);
     const paths = Array.from(wrap.querySelectorAll('.mq-spark path')).map((n) => n.getAttribute('d') || '');
 
     out.mount = {

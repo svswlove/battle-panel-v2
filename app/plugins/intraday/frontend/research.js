@@ -27,7 +27,7 @@
  *    上一处委托，data-act 值见 ACT_* 常量。表头原有的 data-k（列键）必须保留——旧页 CSS
  *    .rs-tbl thead th[data-k]{cursor:pointer} 靠它，故动作参数另开 data-v。
  *
- * 数据层零写 DOM：本模块只读 /api/amv_research.json 原样字段，不取数以外的事、不写盘。
+ * 数据层零写 DOM：本模块只读 /api/p/amv/research 原样字段，不取数以外的事、不写盘。
  * 纯渲染函数（rsFmt/rsSp/rsSort/rsHead/rsRows/rsPartsHtml/html/asofText/kName）不碰 DOM，
  * 可在 Node 里直接导入做逐值对照（tests/test_research.py 就是这么测的）。
  *
@@ -303,7 +303,7 @@ export function html(st, now) {
   if (!rs) {
     return '<p class="muted">' + (st.err
       ? ('板块与个股研究数据不可用：' + esc(st.err))
-      : '数据加载中…（/api/amv_research.json）') + '</p>';
+      : '数据加载中…（/api/p/amv/research）') + '</p>';
   }
   const asofTxt = asofText(rs, now);
   // 2026-10-27（标注 N20261027-101349-33）：实时取不到、回退收盘时，失败原因必须可见——
@@ -476,7 +476,7 @@ export async function load(st, force, noFallback, liveOv) {
       + (useLive ? '&live=1' : '');
     ctrl = new AbortController();
     timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* 已结束 */ } }, REQ_TIMEOUT_MS);
-    const r = await st.api.get('/api/amv_research.json' + q, { signal: ctrl.signal });
+    const r = await st.api.get('/api/p/amv/research' + q, { signal: ctrl.signal });
     if (r && r.ok) {
       st.rs = r; st.at = Date.now(); st.sel = r.sel || '';
       // 2026-10-27：实时口径的失败原因跟数据走。live=1 成功但后端取不到快照 → 服务端自报

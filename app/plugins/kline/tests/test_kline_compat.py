@@ -367,8 +367,6 @@ def test_register_exposes_nine_root_paths():
         "/volume_ticks/{ts_code}", "/f10_brief/{ts_code}",
         # 2026-10-27 新增：轻量 F10（只取 valuation），供弹窗首屏 500ms 内出值
         "/f10_brief/{ts_code}/quick",
-        # 2026-11-04 新增：多票 spark 批量（自选池主图/副图专用）
-        "/kline_sparks",
         # 2026-12-07 新增：因子健康（对账结果 + 本地/eltdx 模式，顶栏状态灯用）
         "/health/factor",
     }, paths

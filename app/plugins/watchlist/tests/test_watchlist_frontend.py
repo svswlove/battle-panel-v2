@@ -83,10 +83,10 @@ def test_only_allowed_endpoints() -> None:
     src = _src()
     assert "fetch(" not in src, "应统一走 ctx.api.get/post，不直接 fetch"
     assert "api.get(" in src and "api.post(" in src
-    for path in ("/api/watchlist/add", "/api/watchlist/remove", "/api/watchlist/move",
-                 "/api/watchlist/reorder", "/api/watchlist/group/add",
-                 "/api/watchlist/group/rename", "/api/watchlist/group/remove",
-                 "/api/watchlist/search", "/api/watchlist.json"):
+    for path in ("/api/p/watchlist/add", "/api/p/watchlist/remove", "/api/p/watchlist/move",
+                 "/api/p/watchlist/reorder", "/api/p/watchlist/group/add",
+                 "/api/p/watchlist/group/rename", "/api/p/watchlist/group/remove",
+                 "/api/p/watchlist/search", "/api/p/watchlist/enriched"):
         assert "'" + path in src or '"' + path in src, "缺少端点 %s" % path
 
 
@@ -230,7 +230,7 @@ def test_open_uses_batch_sparks() -> None:
     副图一个都不用），合计 4.2 s 串行、1.5 MB 载荷；批量后 64 KB、冷取 ~0.9 s、20 s 内热取 ~5 ms。
     """
     src = _src()
-    assert "/api/kline_sparks" in src, "关键：盘后档未走批量 spark 端点"
+    assert "/api/p/kline/sparks" in src, "关键：盘后档未走批量 spark 端点"
     assert "loadStockSparks" in src and "buildEodRec" in src
     assert "tail=45" in src and "limit=160" in src, "批量端点窗口应与单票口径一致"
     # 批量端点挂了不能整卡空图：必须保留逐票兜底

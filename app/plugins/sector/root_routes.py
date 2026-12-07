@@ -74,42 +74,8 @@ def register_root(ctx: Any) -> APIRouter:
     """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
     router = APIRouter()
 
-    @router.get("/sector_card.json")
-    def sector_card(codes: str = Query(default=""), level: str = Query(default="L2"),
-                    days: str = Query(default="60"), win: str = Query(default="5")) -> Dict[str, Any]:
-        return build_sector_card(ctx, codes, level, days, win)
-
-    @router.get("/sector_spark.json")
-    def sector_spark(codes: str = Query(default=""), days: str = Query(default="60"),
-                     level: str = Query(default="L2")) -> Dict[str, Any]:
-        return build_sector_spark(ctx, codes, days, level)
-
-    @router.get("/sector_intraday.json")
-    def sector_intraday(codes: str = Query(default="")) -> Dict[str, Any]:
-        return build_sector_intraday(ctx, codes)
-
-    @router.get("/sector_track.json")
-    def sector_track(date: str = Query(default="")) -> Dict[str, Any]:
-        return build_sector_track(ctx, date)
-
-    @router.get("/sector_track_backfill_status")
-    def sector_track_backfill_status() -> Dict[str, Any]:
-        return build_backfill_status(ctx)
-
-    @router.get("/sector/health")
-    def sector_health() -> Dict[str, Any]:
-        return build_health(ctx)
-
     @router.get("/etf_sector_map.json")
     def etf_sector_map() -> Dict[str, Any]:
         return build_etf_sector_map(ctx)
-
-    @router.get("/sector_amv/{code}")
-    def sector_amv(code: str, days: int = Query(default=120)) -> Dict[str, Any]:
-        return build_sector_amv(ctx, code, days)
-
-    @router.get("/sector_kline/{code}")
-    def sector_kline(code: str, limit: int = Query(default=240)) -> Dict[str, Any]:
-        return build_sector_kline(ctx, code, limit)
 
     return router

@@ -97,7 +97,7 @@ export default {
       const src = div('sel-src',
         '数据源：GET /api/selection（8.2MB 盘后快照，只读透传；固定行高 32px 窗口化渲染）'
         + ' · GET|POST /api/selection_prefs（筛选偏好）· GET /api/selection_pool（选股池）'
-        + ' · POST /api/watchlist/add|remove · GET /api/selection_board_options。'
+        + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
         + '口径：信号=selectionsnap · 价=EOD 收盘 · 距防线=价下方最近未破线 · 多空与净额=amv_board.db · 归属=ths_board.db。');
 
       wrap.append(top, status, note, tabs, fbar, panels, stat, tableWrap, legend, toast, src);
@@ -381,10 +381,10 @@ export default {
         if (btnEl) btnEl.disabled = true;
         try {
           if (inPool) {
-            await api.post('/api/watchlist/remove', { code: code });
+            await api.post('/api/p/watchlist/remove', { code: code });
           } else {
             const gid = (S.pool && S.pool.group_id) || '';
-            await api.post('/api/watchlist/add', {
+            await api.post('/api/p/watchlist/add', {
               kind: 'stock', code: code,
               name: row ? row.name : '', group: gid,
             });

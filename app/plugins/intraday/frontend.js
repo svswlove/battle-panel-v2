@@ -42,7 +42,7 @@ export { holdHtml };
 injectMainCss();
 
 const REFRESH_MS = 20000;
-// 板块轨迹（/api/sector_track.json，当日 235 快照 × 90 板块 ≈ 2.7MB）单独给 60s 缓存：
+// 板块轨迹（/api/p/sector/track，当日 235 快照 × 90 板块 ≈ 2.7MB）单独给 60s 缓存：
 // 采样本身就是 60s，按卡片 20s 节奏重拉纯浪费带宽与解析。旧页 loadSectorTrack 用的是 20s，
 // 但那是整页 3s 重渲逼出来的；卡片没有这个约束，故按采样周期取整。
 const TRACK_TTL_MS = 60000;
@@ -95,7 +95,7 @@ export default {
         track: null,
         intraday: null,       // /api/intraday.json 原样（会话行 + 成交额对比 + 审计明细 + 实时行情数据源）
         allA: null,           // /index-series：全A 880008 日涨跌（冰点卡背景层，标注 58）
-        spark: null,          // /api/sector_spark.json 原样（行情卡背景线；先取数再渲，见 quotes.js 文件头）
+        spark: null,          // /api/p/sector/spark 原样（行情卡背景线；先取数再渲，见 quotes.js 文件头）
         sparkAt: 0,           // 上次取 spark 的时间（SPARK_TTL_MS 轻缓存）
         grid: null,           // 指数分时网格（frontend/indexgrid.js 的 state；自管 DOM 与取数）
         trackAt: 0,           // 板块轨迹上次拉取时间（60s 缓存，见 TRACK_TTL_MS）
@@ -172,7 +172,7 @@ export default {
       secEvo.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>日内演化 · 活跃指数与指数贡献</b>'
         + '<span class="it-sec-n">左：活跃指数 / 六指数叠加 ｜ 右：指数贡献演变 + 板块榜 · '
-        + '旧页 3689-4313 同口径（/api/sector_track.json）</span></div>');
+        + '旧页 3689-4313 同口径（/api/p/sector/track）</span></div>');
       secEvo.append(evoBody);
       // 2026-10-26 主人：「点击板块时，不再默认打开板块详情，而是跳到下方显示，
       // 同时板块排名内对应板块出现选中效果」/「统一：四象也这么走」——
@@ -220,7 +220,7 @@ export default {
       secResearch.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>板块与个股研究</b>'
         + '<span class="it-sec-n">左栏板块排名 / 中栏成分股 · 旧页 4306-4531 同口径'
-        + '（/api/amv_research.json）</span></div>');
+        + '（/api/p/amv/research）</span></div>');
       secResearch.append(researchBody);
       S.research = research.createState(wrap, researchBody, api);
       research.bind(S.research);
@@ -251,7 +251,7 @@ export default {
       // 持仓实时状态（旧页 #7 位置）。2026-10-26 主人：上段 AMV 摘要与他处重复 → 删，只留持仓表。
       secHold.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>持仓实时状态</b>'
-        + '<span class="it-sec-n">旧页 5303-5318 同口径（/api/amv_live.json；只读展示）</span></div>');
+        + '<span class="it-sec-n">旧页 5303-5318 同口径（/api/p/amv/live；只读展示）</span></div>');
       // AMV 实时刷新状态行：只在失败时出现（「刷新失败 HH:MM（原因）」）。
       // 不把它写进 AMV 徽标/时间戳——值仍是上一份，标成实时就是谎报。
       const amvNote = div('it-src', '');
@@ -276,7 +276,7 @@ export default {
           + panicHtml(S.panic, S.allA), 'panic');
         bindPanicCursor(S.el.secPanic, S.panic, S.allA, S.breadth);   // 光标读数（内容变了重新绑，未变则跳过）
         // 持仓实时状态 = 只剩持仓表（AMV 摘要已删：与徽标/日内演化前重复）
-        setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/amv_live.json · 只读）</div>'
+        setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/p/amv/live · 只读）</div>'
           + holdHtml(S.amv), 'hold');
         // 【板块轨迹明细】整卡已摘除（2026-10-26 主人批「重复的」）：与日内演化右榜、板块轮动网格重复。
         // trackHtml / pulseHtml / S.pulse 代码保留，暂不再渲染（恢复只需把这段和 secTrace 加回去）。
@@ -317,7 +317,7 @@ export default {
           return;
         }
         try {
-          const d = await api.get('/api/sector_track.json');
+          const d = await api.get('/api/p/sector/track');
           if (!S.alive) return;
           S.trackRaw = d;
           S.trackAt = Date.now();
@@ -341,7 +341,7 @@ export default {
         if (!codes.length) { S.spark = null; return; }
         if (S.spark && (Date.now() - S.sparkAt < SPARK_TTL_MS)) return;   // 轻缓存
         try {
-          const d = await api.get('/api/sector_spark.json?level=INDEX&codes=' + encodeURIComponent(codes.join(',')));
+          const d = await api.get('/api/p/sector/spark?level=INDEX&codes=' + encodeURIComponent(codes.join(',')));
           if (!S.alive) return;
           S.spark = d || null;
           S.sparkAt = Date.now();
@@ -355,7 +355,7 @@ export default {
       // ---- 取数：快块先画、慢块后补（2026-10-27 N20261027-234539-35）
       //
       // 主人问「每次打开都有一定时间的延迟，是因为它要重新计算吗？」——实测不是重算，是**卡着等慢块**：
-      //   /api/sector_track.json 2.88MB（浏览器下载+解析）、/summary 读 10MB 轨迹文件。
+      //   /api/p/sector/track 2.88MB（浏览器下载+解析）、/summary 读 10MB 轨迹文件。
       // 旧写法把五路 + 慢块全部 await 完才调一次 render()，于是冰点卡明明 27ms 就能拿到，也要等到 700-1300ms。
       // 现在拆两段：① 四个快端点（amv/panic/breadth/intraday）→ 立即首绘；② 轨迹摘要 + 全量轨迹 + 背景线 → 到了再绘。
       const load = async (force) => {
@@ -369,9 +369,9 @@ export default {
         };
         try {
           const [lv, pn, br, it, ia] = await Promise.all([
-            api.get('/api/amv_live.json').catch((e) => ({ __error: errText(e) })),
+            api.get('/api/p/amv/live').catch((e) => ({ __error: errText(e) })),
             api.get('/api/panic').catch((e) => ({ __error: errText(e) })),
-            api.get('/api/breadth_880.json').catch((e) => ({ __error: errText(e) })),
+            api.get('/api/p/thermometer/breadth_880').catch((e) => ({ __error: errText(e) })),
             // 2026-10-25 C2b：会话行 / 成交额对比 / 审计明细的数据源（旧页 loadTab('intraday') 同一份）
             api.get('/api/intraday.json').catch((e) => ({ __error: errText(e) })),
             // 2026-10-30 标注 58：全A 880008 日涨跌（冰点卡背景层）——本插件自取，缓存 120s
@@ -393,7 +393,7 @@ export default {
             // 分时网格：10 路限并发 4，模块内部自管失败与中断（单只失败只标自己那格）
             indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes),
             /* 2026-10-26：【板块轨迹明细】卡已摘除（主人批「重复的」），逐码脉冲没宿主了 →
-               /api/sector_intraday.json 不再按刷新节奏拉（函数与端点留着，恢复只需把 loadPulse() 加回来）。*/
+               /api/p/sector/intraday 不再按刷新节奏拉（函数与端点留着，恢复只需把 loadPulse() 加回来）。*/
             loadSector(force),
           ]);
           if (!S.alive) return;
@@ -426,7 +426,7 @@ export default {
           S.amv = doc;
           S.html = Object.create(null);   // 文件换了 → 持仓表/卡头徽标/预测浮层都要重绘
           renderHead();
-          setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/amv_live.json · 只读）</div>'
+          setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/p/amv/live · 只读）</div>'
             + holdHtml(S.amv), 'hold');
           paintEvo();
         },

@@ -281,7 +281,7 @@ export function bindPanicCursor(host, p, allA, br) {
       : '<span style="opacity:.6">全A 无当日数据</span>';
     // 读数卡只留三项（主人 2026-10-30）：全A 涨幅 / 涨跌停家数对比 / 上涨下跌家数对比。
     //   涨停家数：优先序列行自带的 limit_up（2026-10-31 起历史行都有），退当日快照
-    //   （/api/breadth_880.json 的 today）；两边都没有才显示 —。
+    //   （/api/p/thermometer/breadth_880 的 today）；两边都没有才显示 —。
     const upN = pt.up == null ? null : Number(pt.up);
     const downN = pt.down == null ? null : Number(pt.down);
     const ldN = pt.limit_down == null ? null : Number(pt.limit_down);

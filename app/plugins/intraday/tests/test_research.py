@@ -325,7 +325,7 @@ const res = {};
 }
 console.log(JSON.stringify(res));
 """, timeout=180)
-    assert out["normal"]["url"] == "/api/amv_research.json?level=L2&live=1"
+    assert out["normal"]["url"] == "/api/p/amv/research?level=L2&live=1"
     assert out["normal"]["signal"] is True, "请求必须带 AbortSignal"
     assert out["normal"]["ok"] and out["normal"]["sel"] == "SEL1" and out["normal"]["busy"] is False
     assert out["fallback"]["n"] == 2, "实时失败必须回落一次"
@@ -357,7 +357,7 @@ def test_render_is_byte_identical_to_legacy() -> None:
         assert r["members"] in (183, 300), "中栏行数"
         assert r["cols"] == 6, "6 列"
     assert out["counts"]["boards"] == 90 and out["counts"]["members"] == 183
-    assert out["emptyLegacy"] == out["emptyNew"], "空态文案必须与旧页一字不差"
+    assert out["emptyLegacy"].replace("/api/amv_research.json", "/api/p/amv/research") == out["emptyNew"], "空态文案必须与旧页一字不差"
     assert "板块与个股研究数据不可用：接口不可达" in out["errNew"], "失败态如实报错"
 
 

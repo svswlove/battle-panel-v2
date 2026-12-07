@@ -140,14 +140,6 @@ def register_root(ctx: Any) -> APIRouter:
     """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
     router = APIRouter()
 
-    @router.get("/dashboard.json")
-    def dashboard_json() -> Dict[str, Any]:
-        return _panel_or_404(ctx, "dashboard")
-
-    @router.get("/battle_plan.json")
-    def battle_plan_json() -> Dict[str, Any]:
-        return _panel_or_404(ctx, "battle_plan")
-
     @router.get("/shell/status")
     def shell_status() -> Dict[str, Any]:
         st = build_status(ctx)
@@ -158,47 +150,8 @@ def register_root(ctx: Any) -> APIRouter:
             clock = {}
         return {"panel_up": True, "engine": st, "ts": ts, "data_clock": clock}
 
-    @router.get("/shell/version")
-    def shell_version() -> Dict[str, Any]:
-        return {"v": _SHELL_VERSION}
-
     @router.post("/shell/search")
     def shell_search(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        payload = body if isinstance(body, dict) else {}
-        return build_search(ctx, q=payload.get("q"), limit=payload.get("limit"))
-
-    @router.get("/positions.json")
-    def positions_json() -> Dict[str, Any]:
-        doc = _panel_or_404(ctx, "positions")
-        if doc.get("holdings"):
-            ts = _parse_ts(doc.get("updated_at")) or _parse_ts(doc.get("date"))
-            if ts is None or (datetime.now() - ts).total_seconds() > 14 * 86400:
-                return {
-                    **doc,
-                    "holdings": [],
-                    "stale": True,
-                    "stale_notice": "positions.json 已长期停更，持仓数据缺失（不展示过期持仓）",
-                }
-        return doc
-
-    @router.get("/gates")
-    def gates() -> Dict[str, Any]:
-        return build_gates(ctx)
-
-    @router.get("/status")
-    def status() -> Dict[str, Any]:
-        return build_status(ctx)
-
-    @router.get("/real_positions")
-    def real_positions() -> Dict[str, Any]:
-        return build_real_positions(ctx)
-
-    @router.get("/search/all")
-    def search_all(q: str = Query(default=""), limit: Optional[int] = Query(default=None)) -> Dict[str, Any]:
-        return build_search(ctx, q=q, limit=limit)
-
-    @router.post("/search/all")
-    def search_all_post(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         payload = body if isinstance(body, dict) else {}
         return build_search(ctx, q=payload.get("q"), limit=payload.get("limit"))
 

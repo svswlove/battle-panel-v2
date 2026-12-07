@@ -1,7 +1,7 @@
 /**
  * 盘中 · AMV 实时刷新闸（2026-10-27，标注「预测实时源」）
  * ----------------------------------------------------------------------------
- * 背景：`/api/amv_live.json` 由 `engine/executor/amv_live.run_once(publish=True)` 生产，
+ * 背景：`/api/p/amv/live` 由 `engine/executor/amv_live.run_once(publish=True)` 生产，
  * 旧设计就是**按需刷新**（`POST /api/amv_refresh` → core ops_run → run_once），不新增常驻。
  * 卡片此前只 GET 静态文件，文件停在上一份 → 预测浮层永远标「历史预测」。
  * 这里补上「何时该 POST 一次」的判定，一律纯函数（`now` 可注入，便于单测），
@@ -123,7 +123,7 @@ export function createRefresher(o) {
       if (res && res.ok) {
         let doc = null;
         try {
-          doc = await api.get('/api/amv_live.json');
+          doc = await api.get('/api/p/amv/live');
         } catch (e) {
           doc = null;
         }

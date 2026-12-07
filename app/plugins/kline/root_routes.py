@@ -175,12 +175,6 @@ def register_root(ctx: Any) -> APIRouter:
               mf_lookback: Optional[int] = Query(default=None)) -> Dict[str, Any]:
         return build_kline(ctx, ts_code, period=period, limit=limit, before=before, mf_lookback=mf_lookback)
 
-    @router.get("/kline_sparks")
-    def kline_sparks(codes: str = Query(default=""), tail: int = Query(default=45),
-                     limit: int = Query(default=160)) -> Dict[str, Any]:
-        raw = [c for c in str(codes or "").replace(" ", "").split(",") if c]
-        return build_kline_sparks(ctx, raw, tail=tail, limit=limit)
-
     @router.get("/kline_bg/{ts_code}")
     def kline_bg(ts_code: str, mode: str = Query(default="l2")) -> Dict[str, Any]:
         return build_kline_bg(ctx, ts_code, mode=mode)

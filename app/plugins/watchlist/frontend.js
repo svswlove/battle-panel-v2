@@ -312,7 +312,7 @@ export default {
         let d = null;
         try {
           const r = await Promise.all([
-            api.get('/api/watchlist.json' + (S.mode === 'live' ? '?mode=live' : '')),
+            api.get('/api/p/watchlist/enriched' + (S.mode === 'live' ? '?mode=live' : '')),
             levelsSoftP,
           ]);
           d = r[0];

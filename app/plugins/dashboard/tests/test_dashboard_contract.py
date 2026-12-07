@@ -83,7 +83,7 @@ def test_backend_no_forbidden_io():
 def test_register_returns_router():
     router = backend.register(None)
     assert isinstance(router, APIRouter)
-    assert [r.path for r in router.routes] == ["/health"]
+    assert {r.path for r in router.routes} == {"/health", "/dashboard", "/gates"}
 
 
 def test_health_shape():
@@ -98,10 +98,10 @@ def test_health_shape():
 
 
 def test_health_has_no_data_endpoints():
-    """薄壳不该自建账本/仪表盘端点（那是 paper / compat 的 owner）。"""
+    """插件路由不含写端点与已退役旧根路由（账本仍归 paper）。"""
     paths = [r.path for r in backend.register(None).routes]
-    for banned in ("/ledger", "/dashboard.json", "/gates", "/status"):
-        assert banned not in paths, "薄壳不应注册 %s" % banned
+    for banned in ("/ledger", "/dashboard.json", "/status"):
+        assert banned not in paths, "插件不应注册 %s" % banned
 
 
 def test_no_write_route():

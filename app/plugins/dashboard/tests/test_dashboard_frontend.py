@@ -91,7 +91,7 @@ def test_only_ctx_api_no_bare_fetch() -> None:
 def test_consumes_root_endpoints() -> None:
     """数据端点全部是 root 挂载的绝对 /api/ 路径（已去 V1 /api/status 轮询）。"""
     src = _src()
-    for path in ("/api/ledger?mode=paper", "/api/dashboard.json", "/api/gates"):
+    for path in ("/api/ledger?mode=paper", "/api/p/dashboard/dashboard", "/api/p/dashboard/gates"):
         assert "'" + path in src or '"' + path in src, "缺少端点 %s" % path
     assert "/api/status" not in src, "已净空 V1 引擎状态接口依赖"
     calls = re.findall(r"""api\.get\(\s*['"]([^'"]+)['"]""", src)

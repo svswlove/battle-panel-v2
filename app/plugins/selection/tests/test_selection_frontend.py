@@ -45,10 +45,10 @@ READ_ENDPOINTS = [
 ]
 WRITE_ENDPOINTS = [
     "/api/selection_prefs",
-    # 2026-11-13：选股池 = 自选池的 MMDD 组 → 写口改走 compat_watchlist
+    # 2026-11-13：选股池 = 自选池的 MMDD 组 → 写口走 watchlist 插件（2026-12-07 迁至 /api/p/watchlist/...）
     #   （watchlist.json 的唯一写入者；本插件不写，避免双写锁）
-    "/api/watchlist/add",
-    "/api/watchlist/remove",
+    "/api/p/watchlist/add",
+    "/api/p/watchlist/remove",
     # 2026-11-04 盘中刷新：触发全市场重算（core 侧的脚本白名单，插件不碰 subprocess）。
     # 本插件只发一个名字，不会把自己变成执行器；服务端白名单里没有的名字一律 400。
     "/api/shell/run-script",
@@ -124,10 +124,11 @@ def test_no_cross_plugin_dependency() -> None:
     """
     src = _src()
     for bad in ("KLineApp", "watchBadges", "watchRegimeBadge", "kNameRaw", "kNameClick",
-                "/api/p/kline", "/api/p/watchlist"):
+                "/api/p/kline", "/api/p/watchlist/enriched", "/api/p/watchlist/state"):
         assert bad not in src, "出现跨插件依赖：%s" % bad
-    others = [p for p in re.findall(r"/api/p/[\w.\-]+/?[\w.\-]*", src) if p != "/api/p/score/map"]
-    assert not others, "除打分投影外不得依赖其它插件：%s" % others
+    allowed = {"/api/p/score/map", "/api/p/watchlist/add", "/api/p/watchlist/remove"}
+    others = [p for p in re.findall(r"/api/p/[\w.\-]+/?[\w.\-]*", src) if p not in allowed]
+    assert not others, "除打分只读投影与 watchlist MMDD 池写入外不得依赖其它插件：%s" % others
 
 
 # ---------------------------------------------------------------- 端点
@@ -405,8 +406,8 @@ def test_pool_write_uses_server_receipt_not_optimistic_update() -> None:
     m = re.search(r"const poolToggle = async \(code, btnEl\) => \{([\s\S]*?)\n      \};", src)
     assert m, "找不到 poolToggle"
     body = m.group(1)
-    assert "await api.post('/api/watchlist/remove'" in body
-    assert "await api.post('/api/watchlist/add'" in body
+    assert "await api.post('/api/p/watchlist/remove'" in body
+    assert "await api.post('/api/p/watchlist/add'" in body
     assert "await loadPool();" in body
     assert "S.poolSet = new Set(" not in body, "不得乐观更新（集合由 loadPool 重建）"
 

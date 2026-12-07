@@ -1,4 +1,5 @@
-"""thermometer 插件根路径兼容路由（/breadth_880.json 与 /temperature_latest.json，批 4 由 compat_sector 并入）。
+# -*- coding: utf-8 -*-
+"""同源 880005/880006 涨跌家数（`/api/p/thermometer/breadth_880`）。
 
 数据只经 `ctx.quotes` / `ctx.trade_clock` / `ctx.cache_read` / `ctx.cache_write` 取得；
 本文件不直连数据库、不发 HTTP、不写生产文件。
@@ -8,17 +9,12 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
-import math
 from typing import Any, Dict, List, Optional
-
-from fastapi import APIRouter
 
 from app.shared.values import is_finite as _finite, is_postclose as _is_postclose
 
 # 880005/880006 日线「末根距今 ≤ N 自然日」才算新鲜（旧 server.py:107 BREADTH_880_STALE_DAYS）
 BREADTH_880_STALE_DAYS = 30
-
-# ---------------------------------------------------------------- /breadth_880.json
 
 # 盘后落盘（2026-11-07）：涨跌家数每次现取两块快照 + 两条日线，重启后首屏要重拉。
 # 收盘后数据固定 → 落盘；失效 = 数据日 ≠ 当前应有交易日（`trade_clock.expected_data_date8`）。
@@ -67,7 +63,7 @@ def _breadth_disk_put(ctx: Any, date8: str, body: Dict[str, Any]) -> None:
         return
     try:
         ctx.cache_write(BREADTH_DISK_NAME, {"date": date8,
-                                           "today": body["today"], "prev": body["prev"]})
+                                            "today": body["today"], "prev": body["prev"]})
     except Exception:  # noqa: BLE001 - 写失败只是下次多拉一次，不影响响应
         pass
 
@@ -136,18 +132,7 @@ def _day_880(ctx: Any, code: str, count: int = 6) -> List[tuple]:
 
 
 def _prev_880(ctx: Any, today8: str) -> Dict[str, Any]:
-    """昨日条（旧 8800 `_breadth_880_prev`，`engine/server.py:935-977` 逐条照搬语义）。
-
-    旧端：880005 的 `.day` 里 up=close、down=open、total=high（×100）；880006 里
-    limit_up=close、limit_down=open；末根距今 > `BREADTH_880_STALE_DAYS` 视为客户端停旧 → 不取。
-    改源后数值不再 //100（见 `_day_880`）。结构与旧端逐键一致：**prev 无 `total` 键**。
-
-    **锚 = 快照交易日，不是自然日（2026-10-24 修 R124 P1）**：非交易日（周末/节假日）里
-    880005/880006 快照返回的是最近一个交易日的收盘值，远端日线末根也正是那一根。旧实现拿
-    「自然日 today」当锚 → 末根（= 快照当日）满足 `< today`，被当成昨日，prev 与 today 全等。
-    改法：锚取「日线末根日期」（= 快照所代表的交易日，且不超过自然日），再取严格早于它的一根；
-    只有一根（或没有更早的）→ prev 全 null，宁可缺也不冒充。
-    """
+    """昨日条（旧 8800 `_breadth_880_prev`，`engine/server.py:935-977` 逐条照搬语义）。"""
     prev: Dict[str, Any] = {"date": None, "up": None, "down": None, "flat": None,
                             "limit_up": None, "limit_down": None, "amount": None}
     try:
@@ -211,8 +196,6 @@ def build_breadth_880(ctx: Any) -> Dict[str, Any]:
         hit = _breadth_disk_get(ctx, expected8)
         if hit is not None:
             return hit
-    # 数据日 = 快照所代表的交易日（880005 日线末根），**不是自然日**。
-    # 周末/节假日读到的就是最近交易日收盘；标成自然日就是「昨天冒充今天」（主人 2026-11-07 提醒）。
     snap8 = ""
     try:
         rows5_all = _day_880(ctx, "880005")
@@ -236,59 +219,7 @@ def build_breadth_880(ctx: Any) -> Dict[str, Any]:
         today["limit_up"], today["limit_down"] = s6[0], s6[1]
     body = {"today": today, "prev": _prev_880(ctx, today8)}
     if postclose:
-        # 数据日 = today.date（已经是快照代表的交易日），与应有交易日一致才落盘
         data8 = str(today.get("date") or expected8)
         if data8 == expected8:
             _breadth_disk_put(ctx, data8, body)
     return body
-
-
-# ---------------------------------------------------------------- /temperature_latest.json
-
-# 旧端 `temperature_latest.json` 的**全量顶层键**（实读样本 2026-10-23，42 行）。
-# 降级骨架逐键同构（`dimensions` 四维各带自己的子键），值一律 None —— 不编造数字。
-TEMPERATURE_SKELETON = {
-    "date": None,
-    "computed_at": None,
-    "regime": None,
-    "valuation_source": None,
-    "dims_valid": None,
-    "temperature_raw_sum": None,
-    "dimensions": {
-        "valuation": {"pe": None, "percentile": None, "score": None},
-        "volume": {"amount_now_yi": None, "amount_20d_yi": None, "ratio": None, "score": None},
-        "trend": {"close": None, "ma20": None, "ma20_prev": None, "dist_pct": None, "score": None},
-        "sentiment": {"up": None, "down": None, "ratio": None, "score": None},
-    },
-    "temperature": None,
-    "band": None,
-    "cap_raw": None,
-    "cap_effective": None,
-    "cap_label": None,
-    "note": None,
-    "regime_note": None,
-    "single_stock_cap": None,
-}
-
-
-def build_temperature(ctx: Any) -> Any:
-    """市场温度（源已退役废弃，批 2a 摘除读取分支）：固定返回同构空骨架。"""
-    return copy.deepcopy(TEMPERATURE_SKELETON)
-
-
-# ---------------------------------------------------------------- 根路径路由
-
-
-def register_root(ctx: Any) -> APIRouter:
-    """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
-    router = APIRouter()
-
-    @router.get("/breadth_880.json")
-    def breadth_880() -> Dict[str, Any]:
-        return build_breadth_880(ctx)
-
-    @router.get("/temperature_latest.json")
-    def temperature_latest() -> Any:
-        return build_temperature(ctx)
-
-    return router

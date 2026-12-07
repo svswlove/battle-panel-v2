@@ -34,13 +34,14 @@ from app.core.contract import (  # noqa: E402
     validate_manifest,
 )
 from app.core import paths as core_paths  # noqa: E402
-from app.plugins.watchlist import root_routes as backend  # noqa: E402
+from app.plugins.watchlist import backend  # noqa: E402
+from app.plugins.watchlist import root_routes  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MANIFEST = PLUGIN_DIR / "plugin.json"
-BACKEND_PY = PLUGIN_DIR / "root_routes.py"
+BACKEND_PY = PLUGIN_DIR / "backend.py"
 
-# 旧 8800 `/api/watchlist.json` 顶层键（`_watchlist_payload` 逐字）
+# 旧 8800 `/api/p/watchlist/enriched` 顶层键（`_watchlist_payload` 逐字）
 OLD_WL_TOP = {"meta", "updated_at", "quote_asof", "mode", "groups", "stats", "items"}
 OLD_WL_META = {"schema_version", "document_type", "generated_at", "source"}
 OLD_WL_GROUP = {"id", "name", "kind", "order", "count"}
@@ -51,10 +52,12 @@ OLD_WL_SECTOR = {"kind", "code", "name", "added_at", "order", "group",
 OLD_WL_STATS = {"total", "stocks", "sectors", "bull"}
 
 EXPECTED_PATHS = {
-    "/watchlist.json", "/watchlist/groups", "/watchlist/state", "/watchlist/search",
-    "/watchlist/add", "/watchlist/remove", "/watchlist/move", "/watchlist/reorder",
-    "/watchlist/group/add", "/watchlist/group/remove",
-    "/watchlist/group/rename", "/watchlist/group/reorder",
+    "/summary", "/items", "/groups", "/quotes", "/levels",
+    "/enriched", "/state", "/search", "/add", "/remove", "/move", "/reorder",
+    "/group/add", "/group/remove", "/group/rename", "/group/reorder",
+}
+EXPECTED_ROOT_LEGACY_PATHS = {
+    "/watchlist.json", "/watchlist/search", "/watchlist/add", "/watchlist/remove",
 }
 
 
@@ -231,7 +234,8 @@ class FakeCtx:
 
 def _client(ctx: FakeCtx) -> TestClient:
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
+    app.include_router(backend.register(ctx), prefix="/api/p/watchlist")
+    app.include_router(root_routes.register_root(ctx), prefix="/api")
     return TestClient(app)
 
 
@@ -368,25 +372,26 @@ def test_manifest_json_data_block_shape() -> None:
 # ---------------------------------------------------------------- 2. 路由
 
 
-def test_register_exposes_twelve_root_paths(tmp_path) -> None:
-    router = backend.register(_ctx(tmp_path))
+def test_register_exposes_plugin_and_legacy_root_paths(tmp_path) -> None:
+    ctx = _ctx(tmp_path)
+    router = backend.register(ctx)
     assert isinstance(router, APIRouter)
     assert {r.path for r in router.routes} == EXPECTED_PATHS
     for route in router.routes:
         assert not route.path.startswith("/api"), "router 路径不得自带 /api 前缀"
+    root_router = root_routes.register_root(ctx)
+    assert {r.path for r in root_router.routes} == EXPECTED_ROOT_LEGACY_PATHS
 
 
 def test_write_routes_are_post_only(tmp_path) -> None:
     router = backend.register(_ctx(tmp_path))
     methods = {(r.path, m) for r in router.routes for m in getattr(r, "methods", set())}
-    for path in ("/watchlist/add", "/watchlist/remove", "/watchlist/move",
-                 "/watchlist/reorder", "/watchlist/group/add", "/watchlist/group/remove",
-                 "/watchlist/group/rename", "/watchlist/group/reorder"):
+    for path in ("/add", "/remove", "/move", "/reorder",
+                 "/group/add", "/group/remove", "/group/rename", "/group/reorder"):
         assert (path, "POST") in methods, path
         assert (path, "GET") not in methods, "写端点不得暴露 GET：%s" % path
-    # search 两个方法都接（旧前端 POST，任务书表里写 GET）
-    assert ("/watchlist/search", "GET") in methods
-    assert ("/watchlist/search", "POST") in methods
+    assert ("/search", "GET") in methods
+    assert ("/search", "POST") in methods
 
 
 # ---------------------------------------------------------------- 3. 读端点形状
@@ -394,7 +399,7 @@ def test_write_routes_are_post_only(tmp_path) -> None:
 
 def test_watchlist_json_shape_matches_old_8800(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    body = _client(ctx).get("/api/watchlist.json").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert set(body) == OLD_WL_TOP, set(body) ^ OLD_WL_TOP
     assert set(body["meta"]) >= OLD_WL_META
     assert set(body["stats"]) == OLD_WL_STATS
@@ -427,7 +432,7 @@ def test_watchlist_json_live_mode_marks_source(tmp_path) -> None:
     quotes_doc = {"asof": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                   "quotes": {"603629.SH": {"price": 12.5, "change_pct": 2.1}}}
     ctx = _ctx(tmp_path, doc=_base_doc(), quotes_doc=quotes_doc)
-    body = _client(ctx).get("/api/watchlist.json?mode=live").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched?mode=live").json()
     assert body["mode"] == "live"
     hit = next(x for x in body["items"] if x.get("code") == "603629.SH")
     assert hit["quote_source"] == "live"
@@ -438,7 +443,7 @@ def test_watchlist_json_live_mode_marks_source(tmp_path) -> None:
 def test_watchlist_json_missing_file_degrades_to_empty(tmp_path) -> None:
     """旧端 `_read_json` 容错：文件缺失 → 空池 200，不 500。"""
     ctx = _ctx(tmp_path)                             # 不写 watchlist.json
-    body = _client(ctx).get("/api/watchlist.json").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert body["items"] == []
     assert [g["id"] for g in body["groups"]] == ["stock_default", "sector_default"]
     assert body["stats"]["total"] == 0
@@ -446,14 +451,13 @@ def test_watchlist_json_missing_file_degrades_to_empty(tmp_path) -> None:
 
 def test_watchlist_json_corrupt_file_degrades_to_empty(tmp_path) -> None:
     ctx = _ctx(tmp_path, corrupt=True)
-    body = _client(ctx).get("/api/watchlist.json").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert body["items"] == []
 
 
 def test_groups_shape(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    body = _client(ctx).get("/api/watchlist/groups").json()
-    assert body["ok"] is True
+    body = _client(ctx).get("/api/p/watchlist/groups").json()
     assert [g["id"] for g in body["groups"]] == ["stock_default", "3169210f", "sector_default"]
     assert OLD_WL_GROUP - {"count"} <= set(body["groups"][0])
 
@@ -462,32 +466,32 @@ def test_state_normalizes_code_like_add(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
     # 6 位码 → ts_code 命中
-    body = client.get("/api/watchlist/state?kind=stock&code=603629").json()
+    body = client.get("/api/p/watchlist/state?kind=stock&code=603629").json()
     assert body["watched"] is True
     assert body["code"] == "603629.SH"
     assert set(body) == {"ok", "kind", "code", "watched", "ts"}
     # 未命中 → false（不编造）
-    assert client.get("/api/watchlist/state?kind=stock&code=600000").json()["watched"] is False
+    assert client.get("/api/p/watchlist/state?kind=stock&code=600000").json()["watched"] is False
     # 板块：大写原样
-    sec = client.get("/api/watchlist/state?kind=sector&code=881166.ti").json()
+    sec = client.get("/api/p/watchlist/state?kind=sector&code=881166.ti").json()
     assert sec["watched"] is True and sec["code"] == "881166.TI"
     # 空码 → false
-    assert client.get("/api/watchlist/state?code=").json()["watched"] is False
+    assert client.get("/api/p/watchlist/state?code=").json()["watched"] is False
 
 
 def test_search_get_and_post_same_shape(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    for body in (client.get("/api/watchlist/search?q=603629").json(),
-                 client.post("/api/watchlist/search", json={"q": "603629"}).json()):
+    for body in (client.get("/api/p/watchlist/search?q=603629").json(),
+                 client.post("/api/p/watchlist/search", json={"q": "603629"}).json()):
         assert set(body) == {"q", "stocks", "sectors"}
         assert body["q"] == "603629"
         assert body["stocks"] and body["stocks"][0]["code"] == "603629.SH"
         assert set(body["stocks"][0]) == {"code", "name", "type"}
         assert body["stocks"][0]["type"] == "stock"
-    hit = client.post("/api/watchlist/search", json={"q": "军工"}).json()
+    hit = client.post("/api/p/watchlist/search", json={"q": "军工"}).json()
     assert hit["sectors"] == [{"code": "881166.TI", "name": "军工装备", "level": "L2"}]
-    empty = client.post("/api/watchlist/search", json={"q": ""}).json()
+    empty = client.post("/api/p/watchlist/search", json={"q": ""}).json()
     assert empty == {"q": "", "stocks": [], "sectors": []}
 
 
@@ -498,7 +502,7 @@ def test_search_excludes_etf_and_index_segments(tmp_path) -> None:
     """
     ctx = _ctx(tmp_path, doc=_base_doc())
     ctx._names = {"510300": "沪深300ETF", "000001": "平安银行", "603629": "利通电子"}
-    body = _client(ctx).get("/api/watchlist/search?q=0").json()
+    body = _client(ctx).get("/api/p/watchlist/search?q=0").json()
     codes = [x["code"] for x in body["stocks"]]
     assert "510300.SH" not in codes, "ETF 不得从个股名单里冒充个股"
     assert "000001.SZ" in codes
@@ -511,17 +515,17 @@ def test_search_includes_etf_from_etf_segment(tmp_path) -> None:
                  "511010": "国债ETF国泰", "500001": "老封闭基金（非 ETF）",
                  "519999": "场内开放基金（非 ETF）", "160123": "LOF（非 ETF）"}
     client = _client(ctx)
-    by_name = client.post("/api/watchlist/search", json={"q": "沪深300"}).json()
+    by_name = client.post("/api/p/watchlist/search", json={"q": "沪深300"}).json()
     etf_hits = [x for x in by_name["stocks"] if x["code"] == "510300.SH"]
     assert etf_hits and etf_hits[0]["type"] == "etf"
-    by_code = client.post("/api/watchlist/search", json={"q": "159915"}).json()
+    by_code = client.post("/api/p/watchlist/search", json={"q": "159915"}).json()
     assert [x["code"] for x in by_code["stocks"]] == ["159915.SZ"]
     assert by_code["stocks"][0]["type"] == "etf"
     # 511（货币/国债 ETF 段）算 ETF
-    assert [x["code"] for x in client.post("/api/watchlist/search", json={"q": "511010"}).json()["stocks"]] == ["511010.SH"]
+    assert [x["code"] for x in client.post("/api/p/watchlist/search", json={"q": "511010"}).json()["stocks"]] == ["511010.SH"]
     # 500（老封闭基金）/519（场内开放基金）/16x（LOF）不在 ETF 白名单
     for bad in ("500001", "519999", "160123"):
-        got = [x["code"] for x in client.post("/api/watchlist/search", json={"q": bad}).json()["stocks"]]
+        got = [x["code"] for x in client.post("/api/p/watchlist/search", json={"q": bad}).json()["stocks"]]
         assert bad + "." not in " ".join(got), "%s 不该被当 ETF 搜出" % bad
 
 
@@ -531,13 +535,13 @@ def test_add_accepts_sh_and_sz_etf(tmp_path) -> None:
     client = _client(ctx)
     for raw, want in (("510300", "510300.SH"), ("159915", "159915.SZ"),
                       ("159915.SZ", "159915.SZ"), ("588000", "588000.SH")):
-        body = client.post("/api/watchlist/add", json={"kind": "stock", "code": raw,
+        body = client.post("/api/p/watchlist/add", json={"kind": "stock", "code": raw,
                                                          "name": "ETF"}).json()
         assert body["ok"] is True
         codes = [x["code"] for x in ctx.doc()["items"]]
         assert want in codes, "%s 应归一为 %s，实际 %s" % (raw, want, codes)
     # 归类仍走 stock 分组（kind=stock）：ETF 不是 sector，不新造 kind
-    st = client.get("/api/watchlist/state?code=159915").json()
+    st = client.get("/api/p/watchlist/state?code=159915").json()
     assert st == {"ok": True, "kind": "stock", "code": "159915.SZ", "watched": True, "ts": st["ts"]}
 
 
@@ -559,7 +563,7 @@ def _assert_unknown_kept(ctx: FakeCtx) -> None:
 
 def test_add_writes_full_doc_backup_and_audit(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "600000", "name": "浦发银行", "kind": "stock"}).json()
     assert body == {"ok": True, "action": "added", "kind": "stock",
                     "code": "600000.SH", "group": "stock_default", "total": 4,
@@ -581,9 +585,9 @@ def test_add_writes_full_doc_backup_and_audit(tmp_path) -> None:
 def test_add_is_idempotent_upsert(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    first = client.post("/api/watchlist/add", json={"code": "603629.SH", "name": "利通电子"}).json()
+    first = client.post("/api/p/watchlist/add", json={"code": "603629.SH", "name": "利通电子"}).json()
     assert first["action"] == "exists" and first["total"] == 3
-    after = client.post("/api/watchlist/add",
+    after = client.post("/api/p/watchlist/add",
                         json={"code": "603629", "name": "利通电子2"}).json()
     assert after["action"] == "exists"
     doc = ctx.doc()
@@ -595,10 +599,10 @@ def test_add_rejects_bad_code_and_unknown_group_without_writing(tmp_path) -> Non
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
     before = ctx.wl_path.read_text(encoding="utf-8")
-    assert client.post("/api/watchlist/add", json={"code": "abc"}).status_code == 422
-    assert client.post("/api/watchlist/add",
+    assert client.post("/api/p/watchlist/add", json={"code": "abc"}).status_code == 422
+    assert client.post("/api/p/watchlist/add",
                        json={"code": "600000", "group": "nope"}).status_code == 422
-    assert client.post("/api/watchlist/add",
+    assert client.post("/api/p/watchlist/add",
                        json={"code": "881166.TI", "kind": "sector",
                              "group": "stock_default"}).status_code == 422
     assert ctx.panel_write_calls == [], "校验不过不许写"
@@ -607,7 +611,7 @@ def test_add_rejects_bad_code_and_unknown_group_without_writing(tmp_path) -> Non
 
 def test_add_sector_keeps_code_uppercased(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "881101.ti", "kind": "sector"}).json()
     assert body["code"] == "881101.TI" and body["group"] == "sector_default"
     assert body["kind"] == "sector"
@@ -616,9 +620,9 @@ def test_add_sector_keeps_code_uppercased(tmp_path) -> None:
 def test_remove_is_idempotent(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    body = client.post("/api/watchlist/remove", json={"code": "300750"}).json()
+    body = client.post("/api/p/watchlist/remove", json={"code": "300750"}).json()
     assert body == {"ok": True, "removed": 1, "total": 2}
-    again = client.post("/api/watchlist/remove", json={"code": "300750"}).json()
+    again = client.post("/api/p/watchlist/remove", json={"code": "300750"}).json()
     assert again == {"ok": True, "removed": 0, "total": 2}
     assert ctx.backups() and ctx.audit_lines()
     _assert_unknown_kept(ctx)
@@ -627,18 +631,18 @@ def test_remove_is_idempotent(tmp_path) -> None:
 def test_move_requires_matching_kind_and_group(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    ok = client.post("/api/watchlist/move",
+    ok = client.post("/api/p/watchlist/move",
                      json={"code": "603629.SH", "group": "3169210f"}).json()
     assert ok == {"ok": True, "code": "603629.SH", "from": "stock_default", "group": "3169210f"}
     hit = next(x for x in ctx.doc()["items"] if x["code"] == "603629.SH")
     assert hit["group"] == "3169210f"
     # 跨类型 422、未知组 422、不存在 404，且都不写
     calls = len(ctx.panel_write_calls)
-    assert client.post("/api/watchlist/move",
+    assert client.post("/api/p/watchlist/move",
                        json={"code": "603629.SH", "group": "sector_default"}).status_code == 422
-    assert client.post("/api/watchlist/move",
+    assert client.post("/api/p/watchlist/move",
                        json={"code": "603629.SH", "group": "nope"}).status_code == 422
-    assert client.post("/api/watchlist/move",
+    assert client.post("/api/p/watchlist/move",
                        json={"code": "600000.SH", "group": "3169210f"}).status_code == 404
     assert len(ctx.panel_write_calls) == calls
     _assert_unknown_kept(ctx)
@@ -647,7 +651,7 @@ def test_move_requires_matching_kind_and_group(tmp_path) -> None:
 def test_reorder_global_and_scoped(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    body = client.post("/api/watchlist/reorder",
+    body = client.post("/api/p/watchlist/reorder",
                        json={"codes": ["603629.SH", "300750.SZ"], "group": "stock_default"}).json()
     assert body == {"ok": True, "total": 3}
     doc = ctx.doc()
@@ -659,7 +663,7 @@ def test_reorder_global_and_scoped(tmp_path) -> None:
     first_unlisted = min((i for i, c in enumerate(codes_now) if c not in seq_codes), default=len(codes_now))
     assert all(codes_now.index(c) < first_unlisted for c in seq_codes), "列出的条目应排在未列出的之前"
     # 未列出的条目保持相对位置排在已列出的之后
-    client.post("/api/watchlist/reorder", json={"codes": []})
+    client.post("/api/p/watchlist/reorder", json={"codes": []})
     doc = ctx.doc()
     assert [x["order"] for x in doc["items"]] == list(range(3))
     _assert_unknown_kept(ctx)
@@ -668,27 +672,27 @@ def test_reorder_global_and_scoped(tmp_path) -> None:
 def test_group_add_rename_remove(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    added = client.post("/api/watchlist/group/add",
+    added = client.post("/api/p/watchlist/group/add",
                         json={"name": "观察", "kind": "stock"}).json()
     assert added["ok"] is True and added["action"] == "added"
     gid = added["group"]["id"]
     assert len(gid) == 8 and added["group"]["kind"] == "stock"
     # 幂等：同类型同名 → exists
-    again = client.post("/api/watchlist/group/add",
+    again = client.post("/api/p/watchlist/group/add",
                         json={"name": "观察", "kind": "stock"}).json()
     assert again["action"] == "exists" and again["group"]["id"] == gid
     # 改名
-    ren = client.post("/api/watchlist/group/rename",
+    ren = client.post("/api/p/watchlist/group/rename",
                       json={"id": gid, "name": "观察2"}).json()
     assert ren["group"]["name"] == "观察2" and ren["group"]["id"] == gid
     # 默认组拒绝改名/删除
-    assert client.post("/api/watchlist/group/rename",
+    assert client.post("/api/p/watchlist/group/rename",
                        json={"id": "stock_default", "name": "x"}).status_code == 422
-    assert client.post("/api/watchlist/group/remove",
+    assert client.post("/api/p/watchlist/group/remove",
                        json={"id": "sector_default"}).status_code == 422
     # 删自定义组：组内条目移入同类型默认组
-    client.post("/api/watchlist/move", json={"code": "300750.SZ", "group": gid})
-    removed = client.post("/api/watchlist/group/remove", json={"id": gid}).json()
+    client.post("/api/p/watchlist/move", json={"code": "300750.SZ", "group": gid})
+    removed = client.post("/api/p/watchlist/group/remove", json={"id": gid}).json()
     assert removed == {"ok": True, "moved": 1, "target": "stock_default"}
     doc = ctx.doc()
     assert gid not in [g["id"] for g in doc["groups"]]
@@ -700,15 +704,15 @@ def test_group_add_rename_remove(tmp_path) -> None:
 def test_group_add_requires_kind_and_name(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    assert client.post("/api/watchlist/group/add", json={"name": "x"}).status_code == 422
-    assert client.post("/api/watchlist/group/add",
+    assert client.post("/api/p/watchlist/group/add", json={"name": "x"}).status_code == 422
+    assert client.post("/api/p/watchlist/group/add",
                        json={"kind": "stock"}).status_code == 422
     assert ctx.panel_write_calls == []
 
 
 def test_group_reorder_writes_order(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    body = _client(ctx).post("/api/watchlist/group/reorder",
+    body = _client(ctx).post("/api/p/watchlist/group/reorder",
                              json={"ids": ["sector_default", "stock_default", "3169210f"]}).json()
     assert body["ok"] is True
     order = {g["id"]: g["order"] for g in body["groups"]}
@@ -721,7 +725,7 @@ def test_write_refused_when_manifest_lacks_write(tmp_path) -> None:
     """core 的 PermissionError 必须转成 500，且**文件不被改**。"""
     ctx = _ctx(tmp_path, doc=_base_doc(), allow_write=False)
     before = ctx.wl_path.read_text(encoding="utf-8")
-    resp = _client(ctx).post("/api/watchlist/add", json={"code": "600000"})
+    resp = _client(ctx).post("/api/p/watchlist/add", json={"code": "600000"})
     assert resp.status_code == 500
     assert "data.write" in resp.json()["detail"]
     assert ctx.wl_path.read_text(encoding="utf-8") == before
@@ -730,7 +734,7 @@ def test_write_refused_when_manifest_lacks_write(tmp_path) -> None:
 def test_write_refused_when_doc_unreadable(tmp_path) -> None:
     """读失败就不写（防拿空文档覆盖生产文件）。"""
     ctx = _ctx(tmp_path, corrupt=True)
-    resp = _client(ctx).post("/api/watchlist/add", json={"code": "600000"})
+    resp = _client(ctx).post("/api/p/watchlist/add", json={"code": "600000"})
     assert resp.status_code == 503
     assert "拒绝写入" in resp.json()["detail"]
     assert ctx.panel_write_calls == []
@@ -738,7 +742,7 @@ def test_write_refused_when_doc_unreadable(tmp_path) -> None:
 
 def test_atomic_write_leaves_no_tmp_file(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    _client(ctx).post("/api/watchlist/add", json={"code": "600000"})
+    _client(ctx).post("/api/p/watchlist/add", json={"code": "600000"})
     assert not (ctx.panel_dir / "watchlist.json.tmp").exists()
 
 
@@ -793,7 +797,7 @@ def test_no_http_subprocess_or_own_file_io() -> None:
 
 
 def test_reads_and_writes_only_through_ctx() -> None:
-    src = BACKEND_PY.read_text(encoding="utf-8")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in sorted(PLUGIN_DIR.glob("*.py")))
     # `ctx.lib` 可能被封在 `_lib()` 辅助里（本插件就是这么写的），所以两种形态都算。
     for token in ("ctx.panel_json", "ctx.panel_write", "ctx.db_read", "ctx.quotes"):
         assert token in src, "应只经 %s 取数/落盘" % token
@@ -834,7 +838,7 @@ def test_badges_come_from_db_and_refresh_after_ttl(tmp_path) -> None:
     """徽标值只来自 buy_signal.db；缓存失效后必须重查库（不得返回旧值）。"""
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    first = _badges_of(client.get("/api/watchlist.json").json(), "603629.SH")
+    first = _badges_of(client.get("/api/p/watchlist/enriched").json(), "603629.SH")
     assert first and first[0]["label"] == "B1"
 
     # 库变了：清空该票信号
@@ -844,11 +848,11 @@ def test_badges_come_from_db_and_refresh_after_ttl(tmp_path) -> None:
     conn.close()
 
     # 未到 TTL：仍返回旧徽标（TTL 语义；这段滞后窗口是已知差异，不是 bug）
-    assert _badges_of(client.get("/api/watchlist.json").json(), "603629.SH") == first
+    assert _badges_of(client.get("/api/p/watchlist/enriched").json(), "603629.SH") == first
 
     # 到 TTL（等价于 _cached 里 monotonic 过期后重算）：必须重新查库 → 徽标消失
     backend._reset_cache()
-    assert _badges_of(client.get("/api/watchlist.json").json(), "603629.SH") == []
+    assert _badges_of(client.get("/api/p/watchlist/enriched").json(), "603629.SH") == []
 
 
 def test_badges_key_is_per_stock(tmp_path) -> None:
@@ -867,7 +871,7 @@ def test_badges_fall_back_to_etf_signal(tmp_path) -> None:
                          "added_at": "2026-11-11 10:00:00", "order": 99,
                          "group": "stock_default"})
     ctx = _ctx(tmp_path, doc=doc)
-    body = _client(ctx).get("/api/watchlist.json").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
     etf = _badges_of(body, "510300.SH")
     assert [b["label"] for b in etf] == ["砖", "B1"]
     # 个股路径不变：603629 仍从 stock_signal 拿到 B1 + 周
@@ -883,7 +887,7 @@ def test_badges_fall_back_to_etf_signal(tmp_path) -> None:
 
 def test_enrich_cache_is_written_after_first_build(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc())
-    _client(ctx).get("/api/watchlist.json").json()
+    _client(ctx).get("/api/p/watchlist/enriched").json()
     assert ctx.enrich_cache_path.is_file(), "首次构建后应落盘日更富化缓存"
     doc = json.loads(ctx.enrich_cache_path.read_text(encoding="utf-8"))
     assert doc["version"] == backend._DISK_VERSION
@@ -896,7 +900,7 @@ def test_enrich_cache_is_written_after_first_build(tmp_path) -> None:
 def test_enrich_cache_survives_process_restart(tmp_path, monkeypatch) -> None:
     """模拟重启：内存全丢、磁盘文件还在 → 不得重跑口径库。"""
     ctx = _ctx(tmp_path, doc=_base_doc())
-    first = _client(ctx).get("/api/watchlist.json").json()
+    first = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert ctx.enrich_cache_path.is_file()
 
     backend._reset_cache()
@@ -906,7 +910,7 @@ def test_enrich_cache_survives_process_restart(tmp_path, monkeypatch) -> None:
         raise AssertionError("命中磁盘缓存时不应重新加载 amv_regime")
 
     monkeypatch.setattr(backend, "_amv_lib", boom)
-    second = _client(ctx).get("/api/watchlist.json").json()
+    second = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert second["items"] == first["items"]
 
 
@@ -916,7 +920,7 @@ def test_enrich_cache_invalidates_when_source_db_changes(tmp_path) -> None:
 
     ctx = _ctx(tmp_path, doc=_base_doc())
     client = _client(ctx)
-    first = _badges_of(client.get("/api/watchlist.json").json(), "603629.SH")
+    first = _badges_of(client.get("/api/p/watchlist/enriched").json(), "603629.SH")
     assert first and first[0]["label"] == "B1"
 
     conn = sqlite3.connect(str(ctx._dbs["buy_signal.db"]))
@@ -927,7 +931,7 @@ def test_enrich_cache_invalidates_when_source_db_changes(tmp_path) -> None:
 
     backend._reset_cache()
     backend._reset_disk_state()
-    assert _badges_of(client.get("/api/watchlist.json").json(), "603629.SH") == []
+    assert _badges_of(client.get("/api/p/watchlist/enriched").json(), "603629.SH") == []
 
 
 def test_corrupt_enrich_cache_falls_back_and_rewrites(tmp_path) -> None:
@@ -935,7 +939,7 @@ def test_corrupt_enrich_cache_falls_back_and_rewrites(tmp_path) -> None:
     ctx.enrich_cache_path.parent.mkdir(parents=True, exist_ok=True)
     ctx.enrich_cache_path.write_text("{not json", encoding="utf-8")
 
-    body = _client(ctx).get("/api/watchlist.json").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert body["items"], "缓存损坏不得影响响应"
     doc = json.loads(ctx.enrich_cache_path.read_text(encoding="utf-8"))
     assert doc["version"] == backend._DISK_VERSION, "损坏后应重写为合法缓存"
@@ -976,7 +980,7 @@ def test_add_auto_mmdd_after_10_creates_today_group(tmp_path, monkeypatch) -> No
     ctx = _ctx(tmp_path, doc=_mmdd_doc(["1111", "1110"]))
     _set_now(monkeypatch, datetime(2026, 11, 12, 14, 30))
     _set_trading(ctx, True)
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_1112"
@@ -991,7 +995,7 @@ def test_add_auto_mmdd_prunes_oldest_over_three(tmp_path, monkeypatch) -> None:
     ctx = _ctx(tmp_path, doc=_mmdd_doc(["1111", "1110", "1109"]))
     _set_now(monkeypatch, datetime(2026, 11, 12, 14, 30))
     _set_trading(ctx, True)
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_1112"
@@ -1006,7 +1010,7 @@ def test_add_auto_mmdd_before_10_goes_to_latest(tmp_path, monkeypatch) -> None:
     ctx = _ctx(tmp_path, doc=_mmdd_doc(["1111", "1110"]))
     _set_now(monkeypatch, datetime(2026, 11, 12, 9, 30))
     _set_trading(ctx, True)
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_1111"
@@ -1019,7 +1023,7 @@ def test_add_auto_mmdd_holiday_goes_to_latest(tmp_path, monkeypatch) -> None:
     ctx = _ctx(tmp_path, doc=_mmdd_doc(["1111", "1110"]))
     _set_now(monkeypatch, datetime(2026, 11, 14, 14, 0))
     _set_trading(ctx, False)
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_1111"
@@ -1031,7 +1035,7 @@ def test_add_auto_mmdd_no_group_at_all_creates_today(tmp_path, monkeypatch) -> N
     ctx = _ctx(tmp_path, doc=_base_doc())
     _set_now(monkeypatch, datetime(2026, 11, 12, 9, 30))
     _set_trading(ctx, True)
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_1112"
@@ -1046,7 +1050,7 @@ def test_add_auto_mmdd_no_group_at_all_creates_today(tmp_path, monkeypatch) -> N
 
 def test_add_heals_placeholder_name_from_name_table(tmp_path) -> None:
     ctx = _ctx(tmp_path, doc=_base_doc(), names={"601985": "中国核电"})
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"kind": "stock", "code": "601985", "name": "????"}).json()
     assert body["ok"] is True and body["code"] == "601985.SH"
     saved = json.loads(ctx.wl_path.read_text(encoding="utf-8"))
@@ -1057,7 +1061,7 @@ def test_add_heals_placeholder_name_from_name_table(tmp_path) -> None:
 def test_add_keeps_real_name_untouched(tmp_path) -> None:
     """真名一律不覆盖（名表只兜底占位符）。"""
     ctx = _ctx(tmp_path, doc=_base_doc(), names={"601985": "名表里的名字"})
-    _client(ctx).post("/api/watchlist/add",
+    _client(ctx).post("/api/p/watchlist/add",
                       json={"kind": "stock", "code": "601985", "name": "中国核电"}).json()
     saved = json.loads(ctx.wl_path.read_text(encoding="utf-8"))
     hit = next(x for x in saved["items"] if x["code"] == "601985.SH")
@@ -1069,7 +1073,7 @@ def test_watchlist_json_heals_legacy_placeholder_without_rewrite(tmp_path) -> No
     doc["items"].append({"kind": "stock", "code": "601985.SH", "name": "????",
                          "added_at": "2026-11-11 10:44:54", "order": 3, "group": "stock_default"})
     ctx = _ctx(tmp_path, doc=doc, names={"601985": "中国核电"})
-    body = _client(ctx).get("/api/watchlist.json").json()
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
     hit = next(x for x in body["items"] if x.get("code") == "601985.SH")
     assert hit["name"] == "中国核电"
     saved = json.loads(ctx.wl_path.read_text(encoding="utf-8"))
@@ -1088,7 +1092,7 @@ def test_mmdd_year_rollover_keeps_january_newest(tmp_path, monkeypatch) -> None:
     ctx = _ctx(tmp_path, doc=doc)
     _set_now(monkeypatch, datetime(2027, 1, 4, 14, 0))
     _set_trading(ctx, True)
-    body = _client(ctx).post("/api/watchlist/add",
+    body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_0104"
@@ -1104,7 +1108,7 @@ def test_remove_respects_exchange_suffix_when_given(tmp_path) -> None:
                          "added_at": "2026-11-11 10:00:00", "order": 1, "group": "stock_default"})
     ctx = _ctx(tmp_path, doc=doc)
     # 传入错误交易所后缀不得误删 SH 标的
-    res_sz = _client(ctx).post("/api/watchlist/remove", json={"code": "600519.SZ"}).json()
+    res_sz = _client(ctx).post("/api/p/watchlist/remove", json={"code": "600519.SZ"}).json()
     assert res_sz["removed"] == 0
-    res_sh = _client(ctx).post("/api/watchlist/remove", json={"code": "600519.SH"}).json()
+    res_sh = _client(ctx).post("/api/p/watchlist/remove", json={"code": "600519.SH"}).json()
     assert res_sh["removed"] == 1

@@ -1,4 +1,4 @@
-// 自选池写操作（/api/watchlist/*）、搜索下拉、分组内联改名、拖拽排序
+// 自选池写操作（/api/p/watchlist/*）、搜索下拉、分组内联改名、拖拽排序
 import { esc, errText, LONGPRESS_MS } from './css.js';
 
 export function bindWatchlistActions({
@@ -11,7 +11,7 @@ export function bindWatchlistActions({
     closeDrop();
     S.el.input.value = '';
     try {
-      await api.post('/api/watchlist/add', {
+      await api.post('/api/p/watchlist/add', {
         kind: kind === 'sector' ? 'sector' : 'stock', code: code, name: name || '',
       });
       const cur = findGroup(S.group);
@@ -27,7 +27,7 @@ export function bindWatchlistActions({
   const removeItem = async (code) => {
     if (!confirm('从自选池移出 ' + code + '？')) return;
     try {
-      await api.post('/api/watchlist/remove', { code: code });
+      await api.post('/api/p/watchlist/remove', { code: code });
       S.eod.delete(code);
       S.live.delete(code);
       await loadAll();
@@ -37,7 +37,7 @@ export function bindWatchlistActions({
 
   const moveCard = async (code, gid) => {
     try {
-      await api.post('/api/watchlist/move', { code: code, group: gid });
+      await api.post('/api/p/watchlist/move', { code: code, group: gid });
       S.group = gid;
       await loadAll();
     } catch (e) {
@@ -48,7 +48,7 @@ export function bindWatchlistActions({
 
   const reorderGroup = async (codes, gid) => {
     if (!codes.length) return;
-    try { await api.post('/api/watchlist/reorder', { codes: codes, group: gid }); }
+    try { await api.post('/api/p/watchlist/reorder', { codes: codes, group: gid }); }
     catch (e) { showMsg('排序失败：' + errText(e), true); }
     await loadAll();
   };
@@ -59,7 +59,7 @@ export function bindWatchlistActions({
     const name = String(raw).trim();
     if (!name) return;
     try {
-      const j = await api.post('/api/watchlist/group/add', { name: name, kind: 'stock' });
+      const j = await api.post('/api/p/watchlist/group/add', { name: name, kind: 'stock' });
       const gid = j && j.group && j.group.id;
       if (gid) S.group = gid;
       await loadAll();
@@ -73,7 +73,7 @@ export function bindWatchlistActions({
     if (!window.confirm('删除分组「' + g.name + '」？组内 ' + (Number(g.count) || 0)
       + ' 张卡片将移入同类型默认分组。')) return;
     try {
-      await api.post('/api/watchlist/group/remove', { id: gid });
+      await api.post('/api/p/watchlist/group/remove', { id: gid });
       if (S.group === gid) S.group = (g.kind === 'sector' ? 'sector_default' : 'stock_default');
       await loadAll();
       showMsg('已删除分组：' + g.name, false);
@@ -84,7 +84,7 @@ export function bindWatchlistActions({
     const g = findGroup(gid);
     if (!g || !name || name === g.name) return;
     try {
-      await api.post('/api/watchlist/group/rename', { id: gid, name: name });
+      await api.post('/api/p/watchlist/group/rename', { id: gid, name: name });
       await loadAll();
       showMsg('已改名为：' + name, false);
     } catch (e) { showMsg('改名失败：' + errText(e), true); }
@@ -141,7 +141,7 @@ export function bindWatchlistActions({
   const runSearch = async (q) => {
     const seq = ++S.searchSeq;
     try {
-      const d = await api.post('/api/watchlist/search', { q: q });
+      const d = await api.post('/api/p/watchlist/search', { q: q });
       if (!S.alive || seq !== S.searchSeq) return;
       renderDrop(d);
     } catch (e) {
@@ -233,7 +233,7 @@ export function bindWatchlistActions({
       if (gid && ids.indexOf(gid) < 0) ids.push(gid);
     }
     if (!ids.length) return;
-    try { await api.post('/api/watchlist/group/reorder', { ids }); showMsg('分组顺序已保存'); }
+    try { await api.post('/api/p/watchlist/group/reorder', { ids }); showMsg('分组顺序已保存'); }
     catch (e) { showMsg('分组顺序保存失败：' + errText(e), true); }
     S.data = null;
     await loadAll();

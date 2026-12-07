@@ -23,7 +23,7 @@
  *    滚动时容器与光标相对位置变化，所以补了一个 capture 阶段 scroll 监听按上次光标坐标重算
  *    （旧页 fixed 不存在这个问题）。
  *
- * 数据层零写 DOM：本模块只读 `st.track`（/api/sector_track.json 原样），不取数、不改数据。
+ * 数据层零写 DOM：本模块只读 `st.track`（/api/p/sector/track 原样），不取数、不改数据。
  */
 
 import { esc, num, clsUp } from './format.js';
@@ -88,7 +88,7 @@ export function paint(st) {
 /** 旧页 4795 _sectorTrackHtml：骨架 + 工具条 */
 function html(st) {
   const track = st.track;
-  if (!track) return '<p class="muted">板块轮动加载中…（/api/sector_track.json）</p>';
+  if (!track) return '<p class="muted">板块轮动加载中…（/api/p/sector/track）</p>';
   const snaps = snapsOf(track);
   if (!snaps.length) return '<p class="muted">当天暂无板块快照（盘中 60s 采样后出现；交易日外显示最近收盘）</p>';
   const calName = st.cal === 'rel' ? '超额强度（板块−沪深全A amv_pct）'

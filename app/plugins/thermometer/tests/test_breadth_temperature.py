@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""thermometer 根路径兼容路由（/breadth_880.json 与 /temperature_latest.json）测试（批 4 由 compat_sector 迁入）。"""
+"""thermometer 涨跌家数接口（/api/p/thermometer/breadth_880）测试（根兼容路由已收口至插件内挂载）。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -15,7 +15,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-BACKEND_PY = PLUGIN_DIR / "root_routes.py"
+BACKEND_PY = PLUGIN_DIR / "backend.py"
 MANIFEST = PLUGIN_DIR / "plugin.json"
 PLUGIN_ID = "thermometer"
 
@@ -23,16 +23,15 @@ PROJECT_ROOT = PLUGIN_DIR.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-EXPECTED_PATHS = {"/breadth_880.json", "/temperature_latest.json"}
+EXPECTED_PATHS = {"/meta", "/dims", "/breadth_880"}
 
 
 @pytest.fixture(scope="session")
 def backend():
-    spec = importlib.util.spec_from_file_location("thermometer_root_routes_under_test", BACKEND_PY)
+    spec = importlib.util.spec_from_file_location("thermometer_backend_under_test", BACKEND_PY)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    mod.register = mod.register_root
     return mod
 
 class FakeCtx:
@@ -146,7 +145,7 @@ def ctx() -> FakeCtx:
 @pytest.fixture()
 def client(backend, ctx: FakeCtx) -> TestClient:
     app = FastAPI()
-    app.include_router(backend.register_root(ctx), prefix="/api")
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
     return TestClient(app)
 
 
@@ -156,58 +155,20 @@ def test_manifest_temperature_and_quotes() -> None:
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert data["id"] == PLUGIN_ID == PLUGIN_DIR.name
     assert data["backend"].get("mount", "plugin") == "plugin"
-    assert data["backend"]["root_entry"] == "register_root"
+    assert "root_entry" not in data["backend"]
     assert data["data"]["json"] == []
     assert "temperature_latest" not in core_paths.READABLE_JSON
     assert data["data"]["quotes"] is True
 
 
-def test_routes_are_root_relative(backend, ctx: FakeCtx) -> None:
-    paths = {r.path for r in backend.register_root(ctx).routes}
-    assert paths == EXPECTED_PATHS
+def test_routes_are_plugin_relative(backend, ctx: FakeCtx) -> None:
+    paths = {r.path for r in backend.register(ctx).routes}
+    assert EXPECTED_PATHS <= paths
 
 
-def test_all_breadth_and_temp_endpoints_200(client: TestClient) -> None:
-    for path in sorted(EXPECTED_PATHS):
-        resp = client.get("/api" + path)
-        assert resp.status_code == 200, (path, resp.status_code, resp.text)
-
-
-def test_temperature_fallback_is_old_shape(client: TestClient) -> None:
-    """拿不到数据 → 旧端同构骨架（非 404、非空对象）。
-
-    01 验收：原实现回 404 判未实现。改为骨架后，前端能正常渲染、结构比对能过。
-    """
-    body = client.get("/api/temperature_latest.json").json()
-    assert isinstance(body, dict) and body, "必须是同构骨架而非 404 / 空对象"
-    # 旧端 42 行样本的全部顶层键
-    for key in ("date", "computed_at", "regime", "valuation_source", "dims_valid",
-                "temperature_raw_sum", "dimensions", "temperature", "band",
-                "cap_raw", "cap_effective", "cap_label", "note",
-                "regime_note", "single_stock_cap"):
-        assert key in body, "缺顶层键: %s" % key
-    assert set(body["dimensions"]) == {"valuation", "volume", "trend", "sentiment"}
-    assert set(body["dimensions"]["valuation"]) == {"pe", "percentile", "score"}
-    assert set(body["dimensions"]["volume"]) == {"amount_now_yi", "amount_20d_yi",
-                                                 "ratio", "score"}
-    assert set(body["dimensions"]["trend"]) == {"close", "ma20", "ma20_prev",
-                                                "dist_pct", "score"}
-    assert set(body["dimensions"]["sentiment"]) == {"up", "down", "ratio", "score"}
-    # 值一律 None：不编造数字
-    assert body["temperature"] is None and body["band"] is None
-
-
-def test_temperature_passthrough_when_available(backend, tmp_path: Path) -> None:
-    """批 2a：temperature_latest 已摘除读分支，即使磁盘残留旧文件也固定返同构空骨架。"""
-    doc = {"date": "2026-10-23", "temperature": 65, "band": "高温",
-           "dimensions": {"valuation": {"pe": 16.15, "percentile": 44.63, "score": 12}},
-           "single_stock_cap": "15%"}
-    ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")},
-                  jsons={"temperature_latest": doc})
-    app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/temperature_latest.json").json()
-    assert body["temperature"] is None and body["band"] is None
+def test_breadth_endpoint_200(client: TestClient) -> None:
+    resp = client.get("/api/p/thermometer/breadth_880")
+    assert resp.status_code == 200, (resp.status_code, resp.text)
 
 
 # ---------------------------------------------------------------- breadth_880
@@ -247,7 +208,7 @@ class _Bar:
 
 def test_breadth_880_structure(client: TestClient) -> None:
     """today 8 键 / prev 7 键（旧端 prev 没有 total），不可达一律 null。"""
-    body = client.get("/api/breadth_880.json").json()
+    body = client.get("/api/p/thermometer/breadth_880").json()
     assert set(body) == {"today", "prev"}
     assert set(body["today"]) == {"date", "up", "down", "flat", "limit_up",
                                   "limit_down", "total", "amount"}
@@ -262,8 +223,8 @@ def test_breadth_880_computes_flat_from_total(backend, tmp_path: Path) -> None:
                      "sh880006": _SnapPage(_Snap(45, 3, 50, 1.0))})
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/breadth_880.json").json()
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
+    body = TestClient(app).get("/api/p/thermometer/breadth_880").json()
     assert body["today"]["up"] == 3000
     assert body["today"]["down"] == 1800
     assert body["today"]["total"] == 4900
@@ -278,8 +239,8 @@ def test_breadth_880_degrades_when_quotes_missing(backend, tmp_path: Path) -> No
     q = _FakeQuotes({})
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/breadth_880.json").json()
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
+    body = TestClient(app).get("/api/p/thermometer/breadth_880").json()
     assert body["today"]["up"] is None and body["today"]["limit_up"] is None
     assert body["prev"] == {"date": None, "up": None, "down": None, "flat": None,
                             "limit_up": None, "limit_down": None, "amount": None}
@@ -309,8 +270,8 @@ def test_breadth_880_prev_from_daily_bars(backend, tmp_path: Path) -> None:
     }))
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    prev = TestClient(app).get("/api/breadth_880.json").json()["prev"]
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
+    prev = TestClient(app).get("/api/p/thermometer/breadth_880").json()["prev"]
     yday = (dt.date.today() - dt.timedelta(days=1)).strftime("%Y%m%d")
     assert prev["date"] == yday
     assert prev["up"] == 535 and prev["down"] == 4999
@@ -327,8 +288,8 @@ def test_breadth_880_prev_null_when_stale(backend, tmp_path: Path) -> None:
     }))
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    prev = TestClient(app).get("/api/breadth_880.json").json()["prev"]
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
+    prev = TestClient(app).get("/api/p/thermometer/breadth_880").json()["prev"]
     assert prev["up"] is None and prev["limit_up"] is None and prev["date"] is None
 
 
@@ -347,8 +308,8 @@ def test_breadth_880_prev_skips_snapshot_trade_day(backend, tmp_path: Path) -> N
     }))
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    body = TestClient(app).get("/api/breadth_880.json").json()
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
+    body = TestClient(app).get("/api/p/thermometer/breadth_880").json()
     prev = body["prev"]
     thursday = (dt.date.today() - dt.timedelta(days=4)).strftime("%Y%m%d")
     assert prev["date"] == thursday, "prev 必须是快照交易日的上一交易日：%s" % prev
@@ -367,8 +328,8 @@ def test_breadth_880_prev_null_when_only_snapshot_bar(backend, tmp_path: Path) -
     }))
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")}, quotes=q)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
-    prev = TestClient(app).get("/api/breadth_880.json").json()["prev"]
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
+    prev = TestClient(app).get("/api/p/thermometer/breadth_880").json()["prev"]
     assert prev == {"date": None, "up": None, "down": None, "flat": None,
                     "limit_up": None, "limit_down": None, "amount": None}
 
@@ -400,7 +361,7 @@ def _breadth_ctx(backend, tmp_path: Path, clock: _Clock, quotes: Any) -> tuple:
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")},
                   quotes=quotes, clock=clock)
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
+    app.include_router(backend.register(ctx), prefix="/api/p/thermometer")
     return ctx, TestClient(app)
 
 
@@ -414,7 +375,7 @@ def test_breadth_880_postclose_writes_and_hits(backend, tmp_path: Path) -> None:
     today8 = _today8()
     q = _valid_snaps()
     ctx, client = _breadth_ctx(backend, tmp_path, _Clock(True, today8), q)
-    first = client.get("/api/breadth_880.json").json()
+    first = client.get("/api/p/thermometer/breadth_880").json()
     assert first["today"]["up"] == 3000
 
     doc = ctx.cache_docs["breadth_880"]
@@ -426,13 +387,13 @@ def test_breadth_880_postclose_writes_and_hits(backend, tmp_path: Path) -> None:
         raise AssertionError("命中落盘缓存时不应再拉快照")
 
     q.call = _boom
-    assert client.get("/api/breadth_880.json").json() == first
+    assert client.get("/api/p/thermometer/breadth_880").json() == first
 
 
 def test_breadth_880_no_write_without_counts(backend, tmp_path: Path) -> None:
     """铁律 1/2：涨跌家数全 null（源不可达/降级）→ 不落盘。"""
     ctx, client = _breadth_ctx(backend, tmp_path, _Clock(True, _today8()), _FakeQuotes({}))
-    body = client.get("/api/breadth_880.json").json()
+    body = client.get("/api/p/thermometer/breadth_880").json()
     assert body["today"]["up"] is None
     assert ctx.cache_writes == [] and ctx.cache_docs == {}
 
@@ -448,7 +409,7 @@ def test_breadth_880_no_hit_when_date_differs(backend, tmp_path: Path) -> None:
         "prev": {"date": "20191231", "up": 1, "down": 1, "flat": 0,
                  "limit_up": 1, "limit_down": 1, "amount": 1.0},
     }
-    body = client.get("/api/breadth_880.json").json()
+    body = client.get("/api/p/thermometer/breadth_880").json()
     assert body["today"]["up"] == 3000, "数据日不符时必须现算"
     assert ctx.cache_docs["breadth_880"]["date"] == today8, "现算后应改写成本日"
 
@@ -464,18 +425,18 @@ def test_breadth_880_no_hit_when_counts_missing(backend, tmp_path: Path) -> None
         "prev": {"date": None, "up": None, "down": None, "flat": None,
                  "limit_up": None, "limit_down": None, "amount": None},
     }
-    assert client.get("/api/breadth_880.json").json()["today"]["up"] == 3000
+    assert client.get("/api/p/thermometer/breadth_880").json()["today"]["up"] == 3000
 
 
 def test_breadth_880_no_disk_io_intraday(backend, tmp_path: Path) -> None:
     """非盘后：不读不写盘。"""
     ctx, client = _breadth_ctx(backend, tmp_path, _Clock(False, _today8()), _valid_snaps())
-    assert client.get("/api/breadth_880.json").json()["today"]["up"] == 3000
+    assert client.get("/api/p/thermometer/breadth_880").json()["today"]["up"] == 3000
     assert ctx.cache_reads == [] and ctx.cache_writes == [] and ctx.cache_docs == {}
 
 
 
-def test_real_core_mounts_thermometer_root_routes_at_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_real_core_mounts_thermometer_at_plugin_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import shutil
     from app.core import paths as core_paths
     from app.core import quotes as core_quotes
@@ -498,8 +459,7 @@ def test_real_core_mounts_thermometer_root_routes_at_api(tmp_path: Path, monkeyp
     with TestClient(create_app(plugins_dir=plugins, web_dir=web)) as client:
         assert client.get("/api/health").json()["ok"] is True
         assert client.get("/_plugins/health").json()["ok"] is True
-        assert client.get("/api/breadth_880.json").status_code == 200
-        temp = client.get("/api/temperature_latest.json")
-        assert temp.status_code == 200 and temp.json()["temperature"] is None
-        assert client.get("/api/p/%s/breadth_880.json" % PLUGIN_ID).status_code == 404
+        assert client.get("/api/p/%s/breadth_880" % PLUGIN_ID).status_code == 200
+        assert client.get("/api/breadth_880.json").status_code == 404
+        assert client.get("/api/temperature_latest.json").status_code == 404
 

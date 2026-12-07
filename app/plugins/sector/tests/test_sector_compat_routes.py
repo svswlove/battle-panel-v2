@@ -15,7 +15,8 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-BACKEND_PY = PLUGIN_DIR / "root_routes.py"
+BACKEND_PY = PLUGIN_DIR / "backend.py"
+ROOT_ROUTES_PY = PLUGIN_DIR / "root_routes.py"
 MANIFEST = PLUGIN_DIR / "plugin.json"
 PLUGIN_ID = "sector"
 
@@ -23,26 +24,22 @@ PROJECT_ROOT = PLUGIN_DIR.parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-EXPECTED_PATHS = {
-    "/sector_card.json",
-    "/sector_intraday.json",
-    "/sector_spark.json",
-    "/sector_track.json",
-    "/sector_track_backfill_status",
-    "/sector/health",
-    "/etf_sector_map.json",
-    "/sector_amv/{code}",
-    "/sector_kline/{code}",
+EXPECTED_PLUGIN_SUBSET = {
+    "/card",
+    "/intraday",
+    "/spark",
+    "/track",
+    "/track_backfill_status",
 }
+EXPECTED_ROOT_PATHS = {"/etf_sector_map.json"}
 
 
 @pytest.fixture(scope="session")
 def backend():
-    spec = importlib.util.spec_from_file_location("sector_root_routes_under_test", BACKEND_PY)
+    spec = importlib.util.spec_from_file_location("sector_backend_under_test", BACKEND_PY)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    mod.register = mod.register_root
     return mod
 
 class FakeCtx:
@@ -192,7 +189,8 @@ def ctx(tmp_path: Path) -> FakeCtx:
 @pytest.fixture()
 def client(backend, ctx: FakeCtx) -> TestClient:
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
+    app.include_router(backend.register(ctx), prefix="/api/p/sector")
+    app.include_router(backend.register_root(ctx), prefix="/api")
     return TestClient(app)
 
 
@@ -228,7 +226,8 @@ def track_ctx(tmp_path: Path) -> FakeCtx:
 @pytest.fixture()
 def track_client(backend, track_ctx: FakeCtx) -> TestClient:
     app = FastAPI()
-    app.include_router(backend.register(track_ctx), prefix="/api")
+    app.include_router(backend.register(track_ctx), prefix="/api/p/sector")
+    app.include_router(backend.register_root(track_ctx), prefix="/api")
     return TestClient(app)
 
 
@@ -265,36 +264,40 @@ def test_no_http_and_no_subprocess() -> None:
 
 
 def test_reads_only_through_ctx() -> None:
-    src = BACKEND_PY.read_text(encoding="utf-8")
+    sources = "\n".join(p.read_text(encoding="utf-8") for p in sorted(PLUGIN_DIR.glob("*.py")))
     for token in ("ctx.db_read", "ctx.panel_json", "ctx.lib", "ctx.quotes"):
-        assert token in src, "应只经 %s 取数" % token
+        assert token in sources, "应只经 %s 取数" % token
 
 
 def test_register_returns_apirouter(backend, ctx: FakeCtx) -> None:
+    assert isinstance(backend.register(ctx), APIRouter)
     assert isinstance(backend.register_root(ctx), APIRouter)
 
 
-def test_routes_are_root_relative(backend, ctx: FakeCtx) -> None:
-    paths = {r.path for r in backend.register_root(ctx).routes}
-    assert paths == EXPECTED_PATHS
-    for p in paths:
+def test_routes_are_consolidated(backend, ctx: FakeCtx) -> None:
+    plugin_paths = {r.path for r in backend.register(ctx).routes}
+    assert EXPECTED_PLUGIN_SUBSET <= plugin_paths
+    root_paths = {r.path for r in backend.register_root(ctx).routes}
+    assert root_paths == EXPECTED_ROOT_PATHS
+    for p in plugin_paths | root_paths:
         assert not p.startswith("/api"), "router 路径不得自带 /api 前缀: %s" % p
 
 
 def test_all_endpoints_200(client: TestClient) -> None:
-    for path in sorted(EXPECTED_PATHS):
-        url = "/api" + path.replace("{code}", "881101.TI")
+    for path in sorted(EXPECTED_PLUGIN_SUBSET):
+        url = "/api/p/sector" + path
         resp = client.get(url)
         assert resp.status_code == 200, (url, resp.status_code, resp.text)
+    assert client.get("/api/etf_sector_map.json").status_code == 200
 
 # ---------------------------------------------------------------- sector_card
 
 def test_sector_card_empty_codes_returns_empty_dict(client: TestClient) -> None:
-    assert client.get("/api/sector_card.json?codes=").json() == {}
+    assert client.get("/api/p/sector/card?codes=").json() == {}
 
 
 def test_sector_card_shape_and_values(client: TestClient) -> None:
-    body = client.get("/api/sector_card.json?codes=881101.TI&level=L2&days=5&win=5").json()
+    body = client.get("/api/p/sector/card?codes=881101.TI&level=L2&days=5&win=5").json()
     assert set(body) == {"881101.TI"}, "881102 只有 3 日 <5，必须跳过（旧端同）"
     item = body["881101.TI"]
     assert set(item) == {"close", "amv", "main_net", "w_delta", "amv_pct", "real_pct", "win"}
@@ -316,33 +319,33 @@ def test_sector_card_shape_and_values(client: TestClient) -> None:
 
 def test_sector_card_path_uses_index_for_x(client: TestClient) -> None:
     """旧端 x 用**下标**（None 处留空档），不能按有效点序号重排。"""
-    body = client.get("/api/sector_card.json?codes=881101.TI&days=5").json()
+    body = client.get("/api/p/sector/card?codes=881101.TI&days=5").json()
     path = body["881101.TI"]["amv"]["a"]
     xs = [float(pair.split(",")[0]) for pair in path[2:].split(" L ")]
     assert xs == [0.0, 25.0, 50.0, 75.0, 100.0]
 
 
 def test_sector_card_unknown_code_is_skipped(client: TestClient) -> None:
-    assert client.get("/api/sector_card.json?codes=999999.TI").json() == {}
+    assert client.get("/api/p/sector/card?codes=999999.TI").json() == {}
 
 
 def test_sector_card_level_invalid_falls_back_to_l2(client: TestClient) -> None:
-    ok = client.get("/api/sector_card.json?codes=881101.TI&level=NOPE&days=5").json()
-    l2 = client.get("/api/sector_card.json?codes=881101.TI&level=L2&days=5").json()
+    ok = client.get("/api/p/sector/card?codes=881101.TI&level=NOPE&days=5").json()
+    l2 = client.get("/api/p/sector/card?codes=881101.TI&level=L2&days=5").json()
     assert ok == l2
 
 
 def test_sector_card_days_clamped(client: TestClient) -> None:
     """days 夹 [20,120]（旧端 max(20, min(days,120))）→ 库里只有 5 日，仍全给。"""
-    body = client.get("/api/sector_card.json?codes=881101.TI&days=1").json()
+    body = client.get("/api/p/sector/card?codes=881101.TI&days=1").json()
     assert body["881101.TI"]["amv_pct"] == 40.0
 
 
 def test_sector_card_survives_missing_db(backend, tmp_path: Path) -> None:
     """库缺失 → 空对象（旧端 `if not exists: return {}`），不 500。"""
     app = FastAPI()
-    app.include_router(backend.register(FakeCtx({})), prefix="/api")
-    resp = TestClient(app).get("/api/sector_card.json?codes=881101.TI")
+    app.include_router(backend.register(FakeCtx({})), prefix="/api/p/sector")
+    resp = TestClient(app).get("/api/p/sector/card?codes=881101.TI")
     assert resp.status_code == 200
     assert resp.json() == {}
 
@@ -350,7 +353,7 @@ def test_sector_card_survives_missing_db(backend, tmp_path: Path) -> None:
 # ---------------------------------------------------------------- sector_spark
 
 def test_sector_spark_shape(client: TestClient) -> None:
-    body = client.get("/api/sector_spark.json?codes=881101.TI&days=5").json()
+    body = client.get("/api/p/sector/spark?codes=881101.TI&days=5").json()
     assert set(body) == {"881101.TI"}
     assert set(body["881101.TI"]) == {"amv", "ma10"}
     assert body["881101.TI"]["amv"].startswith("M ")
@@ -358,18 +361,18 @@ def test_sector_spark_shape(client: TestClient) -> None:
 
 def test_sector_spark_skips_short_or_gappy_series(client: TestClient) -> None:
     """旧端：len<5 或含 None → 跳过（881102 只有 3 日）。"""
-    body = client.get("/api/sector_spark.json?codes=881101.TI,881102.TI&days=5").json()
+    body = client.get("/api/p/sector/spark?codes=881101.TI,881102.TI&days=5").json()
     assert "881102.TI" not in body
 
 
 def test_sector_spark_empty_codes(client: TestClient) -> None:
-    assert client.get("/api/sector_spark.json").json() == {}
+    assert client.get("/api/p/sector/spark").json() == {}
 
 
 # ---------------------------------------------------------------- sector_intraday
 
 def test_sector_intraday_points_and_meta(track_client: TestClient) -> None:
-    body = track_client.get("/api/sector_intraday.json?codes=881101.TI").json()
+    body = track_client.get("/api/p/sector/intraday?codes=881101.TI").json()
     assert body["source"] == "amv_live_sector_track"
     # 最新日按去横杠比较 → 2026-10-23 胜出（旧端 10-08 修过的排序坑）
     assert body["date"] == "2026-10-23"
@@ -382,7 +385,7 @@ def test_sector_intraday_points_and_meta(track_client: TestClient) -> None:
 
 
 def test_sector_intraday_only_requested_codes(track_client: TestClient) -> None:
-    body = track_client.get("/api/sector_intraday.json?codes=881101.TI,884001.TI").json()
+    body = track_client.get("/api/p/sector/intraday?codes=881101.TI,884001.TI").json()
     assert set(body["codes"]) == {"881101.TI", "884001.TI"}
     # 无轨迹的码：ok=false + count=0（不编造）
     assert body["codes"]["884001.TI"] == {"name": "884001.TI", "points": [], "count": 0, "ok": False}
@@ -390,21 +393,21 @@ def test_sector_intraday_only_requested_codes(track_client: TestClient) -> None:
 
 def test_sector_intraday_without_panel_degrades(client: TestClient) -> None:
     """生产文件不在白名单（或缺失）→ 旧端「无数据」形状，不 500。"""
-    body = client.get("/api/sector_intraday.json?codes=881101.TI").json()
+    body = client.get("/api/p/sector/intraday?codes=881101.TI").json()
     assert body == {"asof": "", "date": None, "source": "none",
                     "codes": {"881101.TI": {"name": "881101.TI", "points": [],
                                             "count": 0, "ok": False}}}
 
 
 def test_sector_intraday_empty_codes(client: TestClient) -> None:
-    assert client.get("/api/sector_intraday.json").json() == {
+    assert client.get("/api/p/sector/intraday").json() == {
         "asof": "", "date": None, "source": "none", "codes": {}}
 
 
 # ---------------------------------------------------------------- sector_track
 
 def test_sector_track_shape(track_client: TestClient) -> None:
-    body = track_client.get("/api/sector_track.json").json()
+    body = track_client.get("/api/p/sector/track").json()
     assert body["date"] == "2026-10-23"
     assert len(body["snapshots"]) == 1
     assert body["boards"]["881101.TI"]["name"] == "种植业与林业"
@@ -416,22 +419,22 @@ def test_sector_track_shape(track_client: TestClient) -> None:
 
 def test_sector_track_weights_from_prev_trading_day(track_client: TestClient) -> None:
     """权重基线 = track 日**之前**最近一交易日的 L2 share（%），BK9999 不下发。"""
-    body = track_client.get("/api/sector_track.json").json()
+    body = track_client.get("/api/p/sector/track").json()
     assert body["weights_date"] == "2026-10-05"     # 临时库最新日 < 2026-10-23
     # share 0.005 → 0.5% / 0.003 → 0.3%；BK9999 必须剔除
     assert body["weights"] == {"881101.TI": 0.5, "881102.TI": 0.3}
 
 
 def test_sector_track_pick_by_date(track_client: TestClient) -> None:
-    body = track_client.get("/api/sector_track.json?date=20261022").json()
+    body = track_client.get("/api/p/sector/track?date=20261022").json()
     assert body["date"] == "20261022"
     assert len(body["snapshots"]) == 2
     # 另一种键写法也能命中（去横杠比较）
-    assert track_client.get("/api/sector_track.json?date=2026-10-22").json()["date"] == "20261022"
+    assert track_client.get("/api/p/sector/track?date=2026-10-22").json()["date"] == "20261022"
 
 
 def test_sector_track_unknown_date_falls_back_to_latest(track_client: TestClient) -> None:
-    assert track_client.get("/api/sector_track.json?date=19990101").json()["date"] == "2026-10-23"
+    assert track_client.get("/api/p/sector/track?date=19990101").json()["date"] == "2026-10-23"
 
 
 def test_sector_track_without_panel_degrades(client: TestClient) -> None:
@@ -439,7 +442,7 @@ def test_sector_track_without_panel_degrades(client: TestClient) -> None:
 
     01 验收：原实现多一个 `source` 键（旧端正常分支没有它），且 boards 为空。
     """
-    body = client.get("/api/sector_track.json").json()
+    body = client.get("/api/p/sector/track").json()
     assert set(body) == {"date", "snapshots", "boards", "weights", "weights_date",
                          "stale", "stale_reason", "last_ts", "meta"}
     assert "source" not in body, "旧端正常分支没有 source 键"
@@ -448,7 +451,7 @@ def test_sector_track_without_panel_degrades(client: TestClient) -> None:
 
 def test_sector_track_shape_matches_old_contract(track_client: TestClient) -> None:
     """有数据时键集合也必须与旧端一致（不许出现 source）。"""
-    body = track_client.get("/api/sector_track.json").json()
+    body = track_client.get("/api/p/sector/track").json()
     assert set(body) == {"date", "snapshots", "boards", "weights", "weights_date",
                          "stale", "stale_reason", "last_ts", "meta"}
     # boards 下每个板块的字段名（旧端样本 amv_live_sector_track.json 实读：6 个）
@@ -474,26 +477,13 @@ def test_track_stale_only_during_auction(backend) -> None:
     assert ok is True and reason
 
 
-# ---------------------------------------------------------------- backfill_status / health
+# ---------------------------------------------------------------- backfill_status
+
 
 def test_backfill_status_shape(client: TestClient) -> None:
     """只读端点：结构照旧，但**不读 engine/state**（红线），恒无任务在跑。"""
-    body = client.get("/api/sector_track_backfill_status").json()
+    body = client.get("/api/p/sector/track_backfill_status").json()
     assert body == {"ok": True, "running": False, "status_file": {}}
-
-
-def test_sector_health_shape(client: TestClient) -> None:
-    body = client.get("/api/sector/health").json()
-    assert set(body) == {"alive", "port"}
-    assert body["port"] == 8002
-    assert body["alive"] is True            # 临时库有 sector_daily
-
-
-def test_sector_health_false_without_db(backend) -> None:
-    app = FastAPI()
-    app.include_router(backend.register(FakeCtx({})), prefix="/api")
-    body = TestClient(app).get("/api/sector/health").json()
-    assert body["alive"] is False and body["port"] == 8002
 
 
 # ---------------------------------------------------------------- etf map
@@ -518,7 +508,7 @@ def test_etf_map_passthrough(backend, tmp_path: Path) -> None:
     ctx = FakeCtx({"amv_board.db": _make_amv_db(tmp_path / "amv" / "amv_board.db")},
                   panels={"etf_sector_map": doc})
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix="/api")
+    app.include_router(backend.register_root(ctx), prefix="/api")
     assert TestClient(app).get("/api/etf_sector_map.json").json() == doc
 
 
@@ -559,14 +549,14 @@ def test_real_core_mounts_sector_root_routes_at_api(core_app, monkeypatch: pytes
         by_id = {p["id"]: p for p in health["plugins"]}
         assert PLUGIN_ID in by_id and by_id[PLUGIN_ID]["ok"] is True
 
-        assert "881101.TI" in client.get("/api/sector_card.json?codes=881101.TI&days=5").json()
-        assert client.get("/api/sector_spark.json?codes=881101.TI&days=5").status_code == 200
-        assert client.get("/api/sector_track_backfill_status").status_code == 200
-        assert client.get("/api/sector/health").status_code == 200
+        assert "881101.TI" in client.get("/api/p/sector/card?codes=881101.TI&days=5").json()
+        assert client.get("/api/p/sector/spark?codes=881101.TI&days=5").status_code == 200
+        assert client.get("/api/p/sector/track_backfill_status").status_code == 200
         assert client.get("/api/etf_sector_map.json").status_code == 200
-        assert client.get("/api/sector_track.json").status_code == 200
-        assert client.get("/api/sector_intraday.json?codes=881101.TI").status_code == 200
-        assert client.get("/api/p/%s/sector_card.json" % PLUGIN_ID).status_code == 404
+        assert client.get("/api/p/sector/track").status_code == 200
+        assert client.get("/api/p/sector/intraday?codes=881101.TI").status_code == 200
+        assert client.get("/api/sector_track_backfill_status").status_code == 404
+        assert client.get("/api/sector/health").status_code == 404
 
 
 # ---------------------------------------------------------------- 结构比对工具
@@ -603,7 +593,7 @@ def test_sector_card_matches_contract_skeleton(client: TestClient) -> None:
     期望值用**真实 Python 值**写，靠 `_shape` 归一成 "str"/"number" 再比；
     不能直接写 "str"/"number" 字面量（那本身就是 str，比不出类型差异）。
     """
-    body = client.get("/api/sector_card.json?codes=881101.TI&days=5").json()
+    body = client.get("/api/p/sector/card?codes=881101.TI&days=5").json()
     assert _shape(body) == _shape({
         "881101.TI": {
             "close": {"c": "", "yl": "", "wh": ""},

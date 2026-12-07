@@ -22,16 +22,19 @@ from typing import Any, Dict
 
 from fastapi import APIRouter
 
+from app.shared.panel_io import read_panel_or_404 as _panel_or_404
 from app.shared.plugin_kit import load_sibling_module
 
 
+_gates = load_sibling_module(__file__, __package__ or "", "dashboard", "gates")
 _root_routes = load_sibling_module(__file__, __package__ or "", "dashboard", "root_routes")
+build_gates = _gates.build_gates
 
 # 卡的数据源清单（前端 frontend.js 的 DATA_SOURCES 与此逐条对应，测试锁一致性）
 DATA_SOURCES = (
     "/api/ledger?mode=paper",
-    "/api/dashboard.json",
-    "/api/gates",
+    "/api/p/dashboard/dashboard",
+    "/api/p/dashboard/gates",
 )
 
 CARD_ID = "dashboard.main"
@@ -59,6 +62,14 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/health")
     def health() -> Dict[str, Any]:
         return build_health()
+
+    @router.get("/dashboard")
+    def dashboard() -> Dict[str, Any]:
+        return _panel_or_404(ctx, "dashboard")
+
+    @router.get("/gates")
+    def gates() -> Dict[str, Any]:
+        return build_gates(ctx)
 
     return router
 

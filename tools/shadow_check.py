@@ -50,6 +50,73 @@ DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.
 # 不放进基线快照本体：那份文件是「改造前只读快照」，就地改会让后续批次失去对照点。
 DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/health/factor": "因子健康汇总（kline 插件 root 路由，2026-12-07：对账模式/自愈数/未解释清单/状态灯）",
+    # 第三阶段 root_routes 收口 + 退役：原散落 root 兼容端点迁入各插件 /api/p/<id>/...
+    "/api/p/amv/research": "AMV 板块与个股研究（原 /api/amv_research{.json} 迁入 amv 插件）",
+    "/api/p/thermometer/breadth_880": "880005/880006 涨跌家数（原 /api/breadth_880.json 迁入 thermometer 插件）",
+    "/api/p/dashboard/dashboard": "仪表盘状态快照（原 /api/dashboard.json 迁入 dashboard 插件）",
+    "/api/p/dashboard/gates": "三道门风控汇总（原 /api/gates 迁入 dashboard 插件）",
+    "/api/p/sector/card": "板块迷你卡数据（原 /api/sector_card.json 迁入 sector 插件）",
+    "/api/p/sector/spark": "板块/指数迷你线（原 /api/sector_spark.json 迁入 sector 插件）",
+    "/api/p/sector/intraday": "板块分时轨迹（原 /api/sector_intraday.json 迁入 sector 插件）",
+    "/api/p/sector/track": "板块轮动全量轨迹（原 /api/sector_track.json 迁入 sector 插件）",
+    "/api/p/sector/track_backfill_status": "板块轨迹回填状态（原 /api/sector_track_backfill_status 迁入 sector 插件）",
+    "/api/p/kline/sparks": "自选池批量 K 线迷你线（原 /api/kline_sparks 迁入 kline 插件）",
+    "/api/p/watchlist/enriched": "自选池富列表（原 /api/watchlist.json 内部面板主读口迁入 watchlist 插件）",
+    "/api/p/watchlist/state": "自选池收藏态查询（原 /api/watchlist/state 迁入 watchlist 插件）",
+    "/api/p/watchlist/search": "自选池代码/拼音搜索（原 /api/watchlist/search 内部主读口迁入 watchlist 插件）",
+    "/api/p/watchlist/add": "自选池加入（原 /api/watchlist/add 内部写口迁入 watchlist 插件）",
+    "/api/p/watchlist/remove": "自选池移除（原 /api/watchlist/remove 内部写口迁入 watchlist 插件）",
+    "/api/p/watchlist/move": "自选池分组移动（原 /api/watchlist/move 迁入 watchlist 插件）",
+    "/api/p/watchlist/reorder": "自选池组内排序（原 /api/watchlist/reorder 迁入 watchlist 插件）",
+    "/api/p/watchlist/group/add": "自选池新建分组（原 /api/watchlist/group/add 迁入 watchlist 插件）",
+    "/api/p/watchlist/group/rename": "自选池重命名分组（原 /api/watchlist/group/rename 迁入 watchlist 插件）",
+    "/api/p/watchlist/group/remove": "自选池删除分组（原 /api/watchlist/group/remove 迁入 watchlist 插件）",
+    "/api/p/watchlist/group/reorder": "自选池分组排序（原 /api/watchlist/group/reorder 迁入 watchlist 插件）",
+}
+
+# 基线之后**有意退役**的端点（不改只读 1202 快照本体，在这里逐条登记原因；未登记的缺失照旧判 fail）。
+DECLARED_RETIRED_ROUTES: dict[str, str] = {
+    "/api/review_chart.json": "第三阶段清理：旧复盘交互图表链已整链退役（保留六格/文档/纸面）",
+    "/api/p/state_tree/days": "第三阶段清理：已撤出导航的 state_tree 插件整插件退役",
+    "/api/p/state_tree/intraday": "第三阶段清理：已撤出导航的 state_tree 插件整插件退役",
+    "/api/p/state_tree/tree": "第三阶段清理：已撤出导航的 state_tree 插件整插件退役",
+    "/api/alert_todo.json": "第三阶段清理：零调用兼容端点退役（改走 /api/{name}.json 通配或插件自有路由）",
+    "/api/alert_plan.json": "第三阶段清理：零调用旧预警兼容性端点退役（新预警页走 /api/p/alert/alert/*）",
+    "/api/push_types.json": "第三阶段清理：零调用推送能力兼容性端点退役",
+    "/api/alerts": "第三阶段清理：零调用旧三源告警聚合端点退役（新预警页走 /api/p/alert/alert/*）",
+    "/api/stock_amv/{ts_code}": "第三阶段清理：零调用个股 AMV root_routes 兼容端点退役",
+    "/api/amv_live.json": "第三阶段清理：内部改调 /api/p/amv/live，移除冗余显式 root_routes",
+    "/api/amv_regime_latest.json": "第三阶段清理：零调用显式 root_routes 兼容端点退役",
+    "/api/position_cap_latest.json": "第三阶段清理：零调用显式 root_routes 兼容端点退役",
+    "/api/amv_research.json": "第三阶段清理：迁入 /api/p/amv/research",
+    "/api/amv_research": "第三阶段清理：迁入 /api/p/amv/research",
+    "/api/breadth_880.json": "第三阶段清理：迁入 /api/p/thermometer/breadth_880",
+    "/api/temperature_latest.json": "第三阶段清理：退役旧空骨架兼容性端点",
+    "/api/dashboard.json": "第三阶段清理：迁入 /api/p/dashboard/dashboard",
+    "/api/battle_plan.json": "第三阶段清理：移除冗余显式 root_routes（零前端直连调用）",
+    "/api/shell/version": "第三阶段清理：零调用旧外壳版本兼容端点退役",
+    "/api/positions.json": "第三阶段清理：移除冗余显式 root_routes（零前端直连调用）",
+    "/api/gates": "第三阶段清理：迁入 /api/p/dashboard/gates",
+    "/api/status": "第三阶段清理：零调用旧状态兼容端点退役（外壳使用 /api/shell/status）",
+    "/api/real_positions": "第三阶段清理：零调用旧持仓兼容端点退役",
+    "/api/search/all": "第三阶段清理：零调用旧检索兼容端点退役（外壳使用 POST /api/shell/search）",
+    "/api/sector_card.json": "第三阶段清理：迁入 /api/p/sector/card",
+    "/api/sector_spark.json": "第三阶段清理：迁入 /api/p/sector/spark",
+    "/api/sector_intraday.json": "第三阶段清理：迁入 /api/p/sector/intraday",
+    "/api/sector_track.json": "第三阶段清理：迁入 /api/p/sector/track",
+    "/api/sector_track_backfill_status": "第三阶段清理：迁入 /api/p/sector/track_backfill_status",
+    "/api/sector/health": "第三阶段清理：零调用旧板块健康兼容端点退役",
+    "/api/sector_amv/{code}": "第三阶段清理：零调用旧板块 AMV 兼容端点退役",
+    "/api/sector_kline/{code}": "第三阶段清理：零调用旧板块 K 线兼容端点退役",
+    "/api/watchlist/groups": "第三阶段清理：内部改调 /api/p/watchlist/groups",
+    "/api/watchlist/state": "第三阶段清理：迁入 /api/p/watchlist/state",
+    "/api/watchlist/move": "第三阶段清理：迁入 /api/p/watchlist/move",
+    "/api/watchlist/reorder": "第三阶段清理：迁入 /api/p/watchlist/reorder",
+    "/api/watchlist/group/add": "第三阶段清理：迁入 /api/p/watchlist/group/add",
+    "/api/watchlist/group/rename": "第三阶段清理：迁入 /api/p/watchlist/group/rename",
+    "/api/watchlist/group/remove": "第三阶段清理：迁入 /api/p/watchlist/group/remove",
+    "/api/watchlist/group/reorder": "第三阶段清理：迁入 /api/p/watchlist/group/reorder",
+    "/api/kline_sparks": "第三阶段清理：迁入 /api/p/kline/sparks",
 }
 DEFAULT_SHAPES_BASELINE = ROOT / "docs" / "baseline" / "shapes_20261202.json"
 
@@ -1461,7 +1528,10 @@ def compare_openapi_routes(
     """
     base_paths = set((base_openapi.get("paths") or {}).keys())
     cur_paths = set((cur_openapi.get("paths") or {}).keys())
-    missing_paths = sorted(base_paths - cur_paths)
+    raw_missing = sorted(base_paths - cur_paths)
+    missing_paths = [p for p in raw_missing if p not in DECLARED_RETIRED_ROUTES]
+    declared_retired = [{"path": p, "reason": DECLARED_RETIRED_ROUTES[p]}
+                        for p in raw_missing if p in DECLARED_RETIRED_ROUTES]
     raw_extra = sorted(cur_paths - base_paths)
     extra_paths = [p for p in raw_extra if p not in DECLARED_NEW_ROUTES]
     declared_new = [{"path": p, "reason": DECLARED_NEW_ROUTES[p]}
@@ -1469,7 +1539,8 @@ def compare_openapi_routes(
 
     base_methods = _extract_openapi_methods(base_openapi)
     cur_methods = _extract_openapi_methods(cur_openapi)
-    missing_methods = [list(x) for x in sorted(base_methods - cur_methods)]
+    missing_methods = [list(x) for x in sorted(base_methods - cur_methods)
+                       if x[0] not in DECLARED_RETIRED_ROUTES]
     extra_methods = [list(x) for x in sorted(cur_methods - base_methods)
                      if x[0] not in DECLARED_NEW_ROUTES]
 
@@ -1481,6 +1552,7 @@ def compare_openapi_routes(
         "missing_paths": missing_paths,
         "extra_paths": extra_paths,
         "declared_new": declared_new,
+        "declared_retired": declared_retired,
         "base_methods_count": len(base_methods),
         "cur_methods_count": len(cur_methods),
         "missing_methods": missing_methods,
@@ -1516,10 +1588,14 @@ def compare_endpoint_shapes(
     checked_json = 0
     checked_nonjson = 0
     skipped_non200 = 0
+    skipped_retired = 0
     failures: list[dict[str, Any]] = []
     extras: list[dict[str, Any]] = []
 
     for path, spec in sorted(endpoints.items()):
+        if path in DECLARED_RETIRED_ROUTES:
+            skipped_retired += 1
+            continue
         if spec.get("status") != 200:
             skipped_non200 += 1
             continue
@@ -1570,6 +1646,7 @@ def compare_endpoint_shapes(
         "checked_json": checked_json,
         "checked_nonjson": checked_nonjson,
         "skipped_non200": skipped_non200,
+        "skipped_retired": skipped_retired,
         "failures": failures,
         "extras": extras,
     }
@@ -1670,18 +1747,22 @@ def main(argv: list[str] | None = None) -> int:
 
     r = report["routes"]
     s = report["shapes"]
+    for d in (r.get("declared_new") or []):
+        print(f"  declared_new {d['path']} — {d['reason']}")
+    for d in (r.get("declared_retired") or []):
+        print(f"  declared_retired {d['path']} — {d['reason']}")
     summary = (
         f"{'PASS' if ok else 'FAIL'}  "
         f"routes={r['cur_paths_count']}/{r['base_paths_count']} "
         f"methods={r['cur_methods_count']}/{r['base_methods_count']} "
         f"shapes_ok={s['checked_json']}+{s['checked_nonjson']} "
-        f"skipped={s['skipped_non200']} fails={len(s['failures'])} extras={len(s['extras'])} "
+        f"skipped={s['skipped_non200']} retired_skipped={s.get('skipped_retired', 0)} "
+        f"fails={len(s['failures'])} extras={len(s['extras'])} "
         f"declared_new={len(r.get('declared_new') or [])} "
+        f"declared_retired={len(r.get('declared_retired') or [])} "
         f"({report['elapsed_ms']}ms)"
     )
     print(summary)
-    for d in (r.get("declared_new") or []):
-        print(f"  declared_new {d['path']} — {d['reason']}")
     if not ok:
         if r["missing_paths"] or r["extra_paths"]:
             print(f"  route_diff missing={r['missing_paths']} extra={r['extra_paths']}")

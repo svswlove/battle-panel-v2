@@ -5,11 +5,11 @@ import { esc, num, pct, clsIt as cls, code6, fmtAmount } from './format.js';
 export const SESS_LOADING = '盘中会话 加载中…（/api/intraday.json）';
 
 export function srcNoteText(refreshMs) {
-  return '数据源：/api/panic（冰点·恐慌广度）· /api/amv_live.json（实时活跃市值）'
-    + ' · /api/breadth_880.json（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要，服务端已裁剪）'
-    + ' · /api/sector_intraday.json?codes=（板块当日轨迹）'
+  return '数据源：/api/panic（冰点·恐慌广度）· /api/p/amv/live（实时活跃市值）'
+    + ' · /api/p/thermometer/breadth_880（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要，服务端已裁剪）'
+    + ' · /api/p/sector/intraday?codes=（板块当日轨迹）'
     + ' · /api/intraday.json（实时行情 KPI / 会话行 / 成交额对比 / 审计明细：信号流水·判强判弱·环境系数'
-    + '·盘中事件·通道B）· /api/sector_spark.json?level=INDEX（行情卡背景迷你线，与行情同一拍取）。'
+    + '·盘中事件·通道B）· /api/p/sector/spark?level=INDEX（行情卡背景迷你线，与行情同一拍取）。'
     + ' 全卡只读：不写生产文件、不下单。'
     + ' 刷新 ' + (refreshMs / 1000) + 's（页面不可见时暂停）。';
 }
@@ -62,7 +62,7 @@ export function holdHtml(lv) {
 
 // ---------------------------------------------------------------- 广度 880（旧端 5162 _br880CardHtml）
 export function breadthHtml(b) {
-  if (!b) return '<p class="it-muted">涨跌家数加载中…（/api/breadth_880.json）</p>';
+  if (!b) return '<p class="it-muted">涨跌家数加载中…（/api/p/thermometer/breadth_880）</p>';
   const t = b.today || {};
   const p = b.prev || {};
   const cell = (x, c) => '<span class="' + (c || '') + '">' + (x == null ? '—' : esc(x)) + '</span>';

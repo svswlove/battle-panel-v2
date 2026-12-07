@@ -99,7 +99,7 @@ def test_frontend_js_wires_quotes_section() -> None:
     assert "injectQuotesCss(document)" in src
     assert "mqHtml(S.intraday && S.intraday.market_quotes, S.spark)" in src
     assert "const loadSpark = async (quotes) => {" in src
-    assert src.count("'/api/sector_spark.json?level=INDEX&codes='") == 1, "spark 只允许一处取数"
+    assert src.count("'/api/p/sector/spark?level=INDEX&codes='") == 1, "spark 只允许一处取数"
     # 先取数再渲：loadSpark 必须在 render() 之前 await 完（同一拍）
     # 2026-10-28（-35 首屏提速）：spark 与轨道文件同一拍 Promise.all，不再单独打头
     spark_at = src.index("loadSpark(S.intraday")

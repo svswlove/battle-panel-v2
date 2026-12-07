@@ -167,6 +167,7 @@ def test_no_new_backend_routes():
         "/volume_profile/{ts_code}",
         "/volume_ticks/{ts_code}",
         "/intraday_multi/{ts_code}",
+        "/sparks",
     }, paths
     be = _src(PLUGIN / "backend.py")
     for bad in ("@router.post", "@router.put", "@router.delete"):

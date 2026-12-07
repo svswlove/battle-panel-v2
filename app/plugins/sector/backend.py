@@ -19,7 +19,18 @@ _members = load_sibling_module(__file__, __package__ or "", "sector", "members")
 _flow = load_sibling_module(__file__, __package__ or "", "sector", "flow")
 _ranks = load_sibling_module(__file__, __package__ or "", "sector", "ranks")
 _minute = load_sibling_module(__file__, __package__ or "", "sector", "minute")
+_cards = load_sibling_module(__file__, __package__ or "", "sector", "cards")
+_track = load_sibling_module(__file__, __package__ or "", "sector", "track")
 _root_routes = load_sibling_module(__file__, __package__ or "", "sector", "root_routes")
+
+IDX_CODES = _track.IDX_CODES
+IDX_CACHE_TTL = _track.IDX_CACHE_TTL
+_IDX_LOCK = _track._IDX_LOCK
+_IDX_CACHE = _track._IDX_CACHE
+build_sector_card = _cards.build_sector_card
+build_sector_spark = _cards.build_sector_spark
+build_sector_intraday = _track.build_sector_intraday
+build_backfill_status = _track.build_backfill_status
 
 AMV_DB = _store.AMV_DB
 POOL_DB = _store.POOL_DB
@@ -370,6 +381,23 @@ def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
     return out
 
 
+def _track_stale(last_ts: Any, now: Optional[Any] = None) -> tuple:
+    return _track._track_stale(last_ts, now=now)
+
+
+def idx_series_map(ctx: Any, date8: str) -> Dict[str, List[tuple]]:
+    return _track.idx_series_map(ctx, date8, owner=_owner())
+
+
+def fill_idx_chg(ctx: Any, snaps: Any, date8: str,
+                 today8: Optional[str] = None) -> List[Dict[str, Any]]:
+    return _track.fill_idx_chg(ctx, snaps, date8, today8=today8, owner=_owner())
+
+
+def build_sector_track(ctx: Any, date: Any) -> Dict[str, Any]:
+    return _track.build_sector_track(ctx, date, owner=_owner())
+
+
 def register(ctx: Any) -> APIRouter:
     """插件入口：返回挂到 /api/p/sector 的 APIRouter（核心负责前缀）。"""
     router = APIRouter()
@@ -466,6 +494,28 @@ def register(ctx: Any) -> APIRouter:
                     days: int = Query(default=SCORE_TRAIL_DAYS)) -> Dict[str, Any]:
         return build_score_trail(ctx, code, _store._norm_period(period),
                                  max(1, min(60, int(days or SCORE_TRAIL_DAYS))))
+
+    @router.get("/card")
+    def card(codes: str = Query(default=""), level: str = Query(default="L2"),
+             days: str = Query(default="60"), win: str = Query(default="5")) -> Dict[str, Any]:
+        return build_sector_card(ctx, codes, level, days, win)
+
+    @router.get("/spark")
+    def spark(codes: str = Query(default=""), days: str = Query(default="60"),
+              level: str = Query(default="L2")) -> Dict[str, Any]:
+        return build_sector_spark(ctx, codes, days, level)
+
+    @router.get("/intraday")
+    def intraday(codes: str = Query(default="")) -> Dict[str, Any]:
+        return build_sector_intraday(ctx, codes)
+
+    @router.get("/track")
+    def track(date: str = Query(default="")) -> Dict[str, Any]:
+        return _track.build_sector_track(ctx, date, owner=_owner())
+
+    @router.get("/track_backfill_status")
+    def track_backfill_status() -> Dict[str, Any]:
+        return build_backfill_status(ctx)
 
     return router
 

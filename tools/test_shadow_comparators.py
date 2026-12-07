@@ -349,3 +349,41 @@ def test_shape_gate_exempts_branch_only_key():
     bad = S.compare_endpoint_shapes(base, dropped_meta)
     assert bad["ok"] is False
     assert any(f["reason"] == "missing_top_keys" and f["missing"] == ["meta"] for f in bad["failures"])
+
+
+def test_compare_openapi_routes_respects_declared_retired(monkeypatch):
+    monkeypatch.setitem(S.DECLARED_RETIRED_ROUTES, "/api/legacy_only", "retired in phase 3")
+    base = {
+        "paths": {
+            "/api/a": {"get": {}},
+            "/api/legacy_only": {"get": {}, "post": {}},
+        }
+    }
+    cur = {"paths": {"/api/a": {"get": {}}}}
+    res = S.compare_openapi_routes(base, cur)
+    assert res["ok"] is True
+    assert res["missing_paths"] == []
+    assert res["missing_methods"] == []
+    assert res["declared_retired"] == [{"path": "/api/legacy_only", "reason": "retired in phase 3"}]
+
+
+def test_compare_endpoint_shapes_skips_declared_retired(monkeypatch):
+    import json as _json
+
+    monkeypatch.setitem(S.DECLARED_RETIRED_ROUTES, "/api/retired_ep", "retired in phase 3")
+    base = {
+        "endpoints": {
+            "/api/ok": {"status": 200, "top": ["a"]},
+            "/api/retired_ep": {"status": 200, "top": ["ghost"]},
+        }
+    }
+    called: list[str] = []
+
+    def fetch(path):
+        called.append(path)
+        return 200, _json.dumps({"a": 1}).encode("utf-8")
+
+    res = S.compare_endpoint_shapes(base, fetch)
+    assert res["ok"] is True
+    assert called == ["/api/ok"]
+    assert res["skipped_retired"] == 1

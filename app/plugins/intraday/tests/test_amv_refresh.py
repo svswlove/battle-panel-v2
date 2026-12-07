@@ -43,7 +43,7 @@ def out() -> dict:
 def test_post_at_most_once_per_60s(out: dict) -> None:
     c = out["throttle"]
     assert c["postPath"] == "/api/amv_refresh", "POST 必须打已有的 /api/amv_refresh：%r" % c["postPath"]
-    assert c["getPath"] == "/api/amv_live.json", "刷新后必须重取 amv_live.json"
+    assert c["getPath"] == "/api/p/amv/live", "刷新后必须重取 /api/p/amv/live"
     assert c["posts"] == 2, "5 个 20s tick（共 80s）应只发 2 次 POST，实测 %d" % c["posts"]
     assert c["actedFlags"] == [True, False, False, True, False], c["actedFlags"]
     assert c["whys"][1] == "throttled", "第二拍应因 60s 节流被跳过：%r" % c["whys"]

@@ -22,27 +22,24 @@ from app.core.contract import (  # noqa: E402
     validate_manifest,
 )
 from fastapi import APIRouter  # noqa: E402
-from app.plugins.alert import root_routes as alert_root  # noqa: E402
-from app.plugins.amv import root_routes as amv_root  # noqa: E402
+from app.plugins.amv import backend as amv_backend  # noqa: E402
+from app.plugins.dashboard import backend as dash_backend  # noqa: E402
 from app.plugins.dashboard import root_routes as dash_root  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 PLUGINS_ROOT = PLUGIN_DIR.parent
-PREFIX = "/api"          # mount=root
+PREFIX = "/api"          # root_entry
 
 
 class _CompatFacade:
-    """兼容旧测试的统一访问代理，按域转发到 dashboard / alert / amv root_routes。"""
+    """兼容旧测试的统一访问代理，按域转发到 dashboard / amv。"""
 
     @staticmethod
     def register(ctx):
-        r = APIRouter()
-        for rtr in (amv_root.register_root(ctx), alert_root.register_root(ctx), dash_root.register_root(ctx)):
-            r.routes.extend(rtr.routes)
-        return r
+        return dash_root.register_root(ctx)
 
     def __getattr__(self, name: str):
-        for mod in (dash_root, alert_root, amv_root):
+        for mod in (dash_root, dash_backend, amv_backend):
             if hasattr(mod, name):
                 return getattr(mod, name)
         raise AttributeError(name)
@@ -54,7 +51,7 @@ backend = _CompatFacade()
 @pytest.fixture(autouse=True)
 def _force_intraday(monkeypatch):
     """2026-11-07：盘后落盘缓存按本地时钟切 live。"""
-    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: False, raising=False)
+    monkeypatch.setattr(amv_backend, "_rs_is_postclose", lambda *a, **k: False, raising=False)
 
 
 # ---------------------------------------------------------------- 固件
@@ -209,13 +206,11 @@ def _full_ctx(**overrides):
 
 
 def _client(ctx):
-    """按 manifest 的 `backend.mount="root"` 挂载（core 统一前缀 `/api`）。
-
-    为什么不是 `/api/p/compat`：旧前端直接请求 `/api/dashboard.json` 这类根路径，
-    迁移目标是「旧前端只改 ENGINE 常量、其余一行不动」，所以必须挂到 `/api`。
-    """
+    """挂载 dashboard/amv 插件路由与保留的 dashboard 根路由。"""
     app = FastAPI()
-    app.include_router(backend.register(ctx), prefix=PREFIX)
+    app.include_router(amv_backend.register(ctx), prefix="/api/p/amv")
+    app.include_router(dash_backend.register(ctx), prefix="/api/p/dashboard")
+    app.include_router(dash_root.register_root(ctx), prefix=PREFIX)
     return TestClient(app)
 
 
@@ -228,22 +223,20 @@ def _no_quotes(_codes):
 def _all_root_route_files():
     return [
         PLUGINS_ROOT / "dashboard" / "root_routes.py",
-        PLUGINS_ROOT / "alert" / "root_routes.py",
-        PLUGINS_ROOT / "amv" / "root_routes.py",
+        PLUGINS_ROOT / "dashboard" / "backend.py",
+        PLUGINS_ROOT / "amv" / "backend.py",
     ]
 
 
 def test_manifest_valid_and_readonly():
     m_dash = validate_manifest(json.loads((PLUGINS_ROOT / "dashboard" / "plugin.json").read_text("utf-8")), PLUGINS_ROOT / "dashboard")
     m_amv = validate_manifest(json.loads((PLUGINS_ROOT / "amv" / "plugin.json").read_text("utf-8")), PLUGINS_ROOT / "amv")
-    m_alert = validate_manifest(json.loads((PLUGINS_ROOT / "alert" / "plugin.json").read_text("utf-8")), PLUGINS_ROOT / "alert")
     assert m_dash.data_write == () and m_amv.data_write == ()
     assert m_dash.backend.root_entry == "register_root"
-    assert m_amv.backend.root_entry == "register_root"
-    assert m_alert.backend.root_entry == "register_root"
-    combined_panels = set(m_dash.panel_read) | set(m_amv.panel_read) | set(m_alert.panel_read)
+    assert "root_entry" not in json.loads((PLUGINS_ROOT / "amv" / "plugin.json").read_text("utf-8"))["backend"]
+    combined_panels = set(m_dash.panel_read) | set(m_amv.panel_read)
     for name in ("battle_plan", "amv_live", "amv_regime_latest", "position_cap_latest",
-                 "alert_todo", "positions", "real_positions", "dashboard"):
+                 "positions", "real_positions", "dashboard"):
         assert name in combined_panels, name
 
 
@@ -264,59 +257,17 @@ def test_backend_clean_of_write_tokens(token):
 
 
 # ---------------------------------------------------------------- §2.1 静态转发
-@pytest.mark.parametrize("path,panel", [
-    ("/api/battle_plan.json", "battle_plan"),
-    ("/api/amv_live.json", "amv_live"),
-    ("/api/amv_regime_latest.json", "amv_regime_latest"),
-    ("/api/position_cap_latest.json", "position_cap_latest"),
-    ("/api/alert_todo.json", "alert_todo"),
-    ("/api/positions.json", "positions"),
-    ("/api/dashboard.json", "dashboard"),
-])
-def test_static_passthrough_is_byte_identical(path, panel):
-    """透传类端点必须**逐字段原样**（不重排、不补字段、不删字段）。"""
+def test_dashboard_plugin_passthrough_is_byte_identical():
+    """插件端 `/api/p/dashboard/dashboard` 必须与 panel_json 原样一致。"""
     ctx = _full_ctx()
-    assert _client(ctx).get(path).json() == ctx.panels[panel]
+    assert _client(ctx).get("/api/p/dashboard/dashboard").json() == ctx.panels["dashboard"]
 
 
-@pytest.mark.parametrize("name", ["battle_plan", "amv_live", "amv_regime_latest",
-                                  "position_cap_latest", "alert_todo", "positions", "dashboard"])
-def test_static_missing_file_returns_404_with_detail(name):
-    ctx = _full_ctx(drop=(name,))
-    res = _client(ctx).get("/api/%s.json" % name)
+def test_dashboard_missing_file_returns_404_with_detail():
+    ctx = _full_ctx(drop=("dashboard",))
+    res = _client(ctx).get("/api/p/dashboard/dashboard")
     assert res.status_code == 404
     assert "detail" in res.json()
-
-
-def test_alert_plan_missing_returns_empty_skeleton_not_404():
-    """旧端口径：长期预警缺失 → 200 + 空 plans（§4.6），不是 404。"""
-    ctx = _full_ctx(drop=("alert_plan_persistent",))
-    res = _client(ctx).get("/api/alert_plan.json")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["plans"] == []
-    assert body["meta"] == {"persistent": True, "generated_at": "", "source": "server"}
-
-
-def test_positions_json_clears_stale_holdings():
-    """批 2a：positions.json 停更超过 14 天且残留旧 holdings 时，清空 holdings 并明示缺失。"""
-    stale_doc = json.loads(json.dumps(POSITIONS))
-    stale_doc["holdings"] = [{"ts_code": "600000.SH", "name": "浦发银行"}]
-    res = _client(_full_ctx(panels={"positions": stale_doc})).get("/api/positions.json")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["holdings"] == []
-    assert body["stale"] is True
-    assert "停更" in body["stale_notice"]
-
-
-def test_push_types_shape():
-    body = _client(_full_ctx()).get("/api/push_types.json").json()
-    assert set(body) == {"types", "labels", "all_whitelist", "channel"}
-    assert len(body["types"]) == 9
-    assert body["labels"]["ORDER_FILLED"] == "买入成交"
-    assert body["all_whitelist"] == sorted(body["all_whitelist"])
-    assert set(body["channel"]) == {"mode", "transport", "queue_file", "note", "levels"}
 
 
 def test_concept_moved_to_dedicated_plugin():
@@ -329,11 +280,11 @@ def test_concept_moved_to_dedicated_plugin():
     assert "/concept.json" not in {r.path for r in router.routes}
 
 
-# ---------------------------------------------------------------- /status
+# ---------------------------------------------------------------- 内部 status 口径（供 /api/shell/status 组装）
 def test_status_shape_and_values():
     """0.3.0：`trade_mode` 从 `engine_state.json` 经 `ctx.state_json` 读出（不再恒 null）。"""
     ctx = _full_ctx()
-    body = _client(ctx).get("/api/status").json()
+    body = backend.build_status(ctx)
     assert set(body) == {"code", "label", "state", "mode",
                          "kill_switch_active", "kill_reason", "trade_mode", "updated_at"}
     assert body["code"] == "RUNNING" and body["label"] == "运行中"
@@ -345,17 +296,15 @@ def test_status_shape_and_values():
 
 def test_status_trade_mode_live_and_dirty_value_passthrough():
     """8800 是 `st.get("trade_mode", "live")`：脏值原样带出，**不做合法性校验**。"""
-    body = _client(_full_ctx(states={"engine_state": {"trade_mode": "live"}})).get(
-        "/api/status").json()
+    body = backend.build_status(_full_ctx(states={"engine_state": {"trade_mode": "live"}}))
     assert body["trade_mode"] == "live"
-    body = _client(_full_ctx(states={"engine_state": {"trade_mode": "xxx"}})).get(
-        "/api/status").json()
+    body = backend.build_status(_full_ctx(states={"engine_state": {"trade_mode": "xxx"}}))
     assert body["trade_mode"] == "xxx"
 
 
 def test_status_trade_mode_defaults_live_without_engine_state():
     """engine_state 缺失 → `live`（旧端 `_load_engine_state` 缺省同口径），不是 null。"""
-    body = _client(_full_ctx(drop_states=("engine_state",))).get("/api/status").json()
+    body = backend.build_status(_full_ctx(drop_states=("engine_state",)))
     assert body["trade_mode"] == "live"
 
 
@@ -366,7 +315,7 @@ def test_status_without_state_channel_still_200():
 
     ctx = _NoStateCtx(panels=dict(_full_ctx().panels),
                       json_files={"stock_names": STOCK_NAMES})
-    body = _client(ctx).get("/api/status").json()
+    body = backend.build_status(ctx)
     assert body["trade_mode"] == "live"
     assert body["code"] == "RUNNING"
 
@@ -374,7 +323,7 @@ def test_status_without_state_channel_still_200():
 def test_status_ignores_battle_plan_sign_after_removal():
     """2026-11-07：签收链删除后，状态不再看 battle_plan.sign（缺表也不影响图标）。"""
     ctx = _full_ctx(drop=("battle_plan",))
-    body = _client(ctx).get("/api/status").json()
+    body = backend.build_status(ctx)
     assert body["code"] == "RUNNING" and body["state"] == "ARMED"
     assert "battle_plan_signed" not in body
 
@@ -385,7 +334,7 @@ def test_status_frozen_when_kill_switch_active():
     dash["engine"]["kill_switch"] = {"active": True, "reason": "主人急停"}
     kill = dict(KILL_SWITCH, active=True, reason="主人急停")
     ctx = _full_ctx(panels={"dashboard": dash}, states={"kill_switch": kill})
-    body = _client(ctx).get("/api/status").json()
+    body = backend.build_status(ctx)
     assert body["code"] == "FROZEN" and body["label"] == "已急停"
     assert body["state"] == "FROZEN"
     assert body["kill_reason"] == "主人急停"
@@ -396,7 +345,7 @@ def test_status_kill_falls_back_to_dashboard_snapshot():
     dash = json.loads(json.dumps(DASHBOARD))
     dash["engine"]["kill_switch"] = {"active": True, "reason": "快照急停"}
     ctx = _full_ctx(panels={"dashboard": dash}, drop_states=("kill_switch",))
-    body = _client(ctx).get("/api/status").json()
+    body = backend.build_status(ctx)
     assert body["code"] == "FROZEN" and body["kill_reason"] == "快照急停"
 
 
@@ -405,8 +354,8 @@ def test_status_kill_switch_file_wins_over_dashboard_snapshot():
     dash = json.loads(json.dumps(DASHBOARD))
     dash["engine"]["kill_switch"] = {"active": True, "reason": "旧快照"}
     kill = dict(KILL_SWITCH, active=False, reason="解除急停")
-    body = _client(_full_ctx(panels={"dashboard": dash},
-                             states={"kill_switch": kill})).get("/api/status").json()
+    body = backend.build_status(_full_ctx(panels={"dashboard": dash},
+                                          states={"kill_switch": kill}))
     assert body["kill_switch_active"] is False
     assert body["kill_reason"] == "解除急停"
     assert body["code"] == "RUNNING"
@@ -524,65 +473,13 @@ def test_trade_mode_falls_back_to_live_on_bad_value():
     assert backend._trade_mode(_full_ctx(drop_states=("engine_state",))) == "live"
 
 
-# ---------------------------------------------------------------- /alerts
-def test_alerts_shape():
-    body = backend.build_alerts(
-        _full_ctx(states={"engine_state": dict(ENGINE_STATE, trade_mode="live")}),
-        quotes_fn=_no_quotes)
-    assert set(body) == {"version", "updated_at", "alerts", "worst", "near_triggers",
-                         "pnl", "source_health", "holdings"}
-    assert body["version"] == "v1-20260912"
-    assert set(body["near_triggers"]) >= {"state", "items"}
-    assert set(body["pnl"]) == {"state", "items"}
-    assert set(body["source_health"]) == {"state", "subs"}
-    assert set(body["holdings"]) == {"trade_mode", "source", "source_missing",
-                                     "labels_available", "label_stale"}
-    for sub in body["source_health"]["subs"]:
-        assert set(sub) == {"source", "state", "reason"}
-
-
-def test_alerts_holding_line_alert_has_legacy_keys():
-    positions = json.loads(json.dumps(POSITIONS))
-    positions["holdings"] = [{"ts_code": "512480.SH", "name": "半导体ETF",
-                              "exit_watch": {"active": True, "trigger_levels": [
-                                  {"level_type": "STOP_LOSS", "price": 0.90, "armed": True}]}}]
-    body = backend.build_alerts(
-        _full_ctx(panels={"positions": positions},
-                  states={"engine_state": dict(ENGINE_STATE, trade_mode="live")}),
-        quotes_fn=lambda _c: {"512480.SH": {"price": 0.70, "source": "watchlist_quotes"}})
-    hit = [a for a in body["alerts"] if a["source"] == "holding_line"]
-    assert hit, "现价破武装止损线必须进告警"
-    assert set(hit[0]) == {"level", "source", "tab", "ts_code", "name", "message"}
-    assert hit[0]["level"] == "RED" and hit[0]["tab"] == "battle_plan"
-    assert body["worst"] == "RED"
-
-
-def test_alerts_near_triggers_shape():
-    body = backend.build_alerts(
-        _full_ctx(), quotes_fn=lambda _c: {"512480.SH": {"price": 1.005, "source": "s"}})
-    items = body["near_triggers"]["items"]
-    assert items, "有 stop_loss 的预案必须参与比对"
-    assert set(items[0]) == {"ts_code", "name", "plan", "action_type", "trigger_price", "price",
-                             "price_source", "distance_pct", "state", "triggered",
-                             "inferred_status"}
-    assert items[0]["state"] == "YELLOW", "距线 0.5% < 1% → YELLOW"
-
-
-def test_alerts_source_degrade_when_intraday_missing():
-    body = backend.build_alerts(_full_ctx(drop=("intraday",)), quotes_fn=_no_quotes)
-    degrade = [a for a in body["alerts"] if a["source"] == "source_degrade"]
-    assert degrade and degrade[0]["level"] == "RED"
-    assert "intraday.json 缺失" in degrade[0]["message"]
-
-
-# ---------------------------------------------------------------- /real_positions
+# ---------------------------------------------------------------- build_real_positions (供内部组装)
 def test_real_positions_shape_and_positions_list():
     body = backend.build_real_positions(
         _full_ctx(), quotes_fn=lambda _c: {"512480.SH": {"price": 0.836,
                                                          "prev_close": 0.83,
                                                          "source": "watchlist_quotes",
                                                          "asof": "2026-10-23 15:29:45"}})
-    # 原字段全保留
     for key in ("meta", "status", "updated_at", "positions", "account"):
         assert key in body
     assert "positions_list" in body and "market_value_total" in body
@@ -598,7 +495,6 @@ def test_real_positions_shape_and_positions_list():
 
 
 def test_real_positions_empty_has_no_market_value_total():
-    """旧端口径：positions 为空时**不多给** market_value_total 这个键。"""
     rp = json.loads(json.dumps(REAL_POSITIONS))
     rp["positions"] = []
     body = backend.build_real_positions(_full_ctx(panels={"real_positions": rp}),
@@ -608,7 +504,6 @@ def test_real_positions_empty_has_no_market_value_total():
 
 
 def test_real_positions_price_falls_back_to_cost():
-    """缺实时价 → 回退成本价并标 cost_fallback（不编造行情）。"""
     body = backend.build_real_positions(_full_ctx(), quotes_fn=_no_quotes)
     row = body["positions_list"][0]
     assert row["price_source"] == "cost_fallback"
@@ -616,21 +511,14 @@ def test_real_positions_price_falls_back_to_cost():
     assert row["day_pnl_amount"] is None
 
 
-def test_real_positions_missing_file_404():
-    res = _client(_full_ctx(drop=("real_positions",))).get("/api/real_positions")
-    assert res.status_code == 404
-    assert "detail" in res.json()
-
-
-# ---------------------------------------------------------------- /search/all
+# ---------------------------------------------------------------- build_search (供 /api/shell/search 组装)
 def test_search_empty_query():
-    body = _client(_full_ctx()).get("/api/search/all?q=").json()
+    body = backend.build_search(_full_ctx(), q="")
     assert body == {"q": "", "stocks": [], "sectors": []}
 
 
 def test_search_by_code_and_shape():
-    # 2026-10-28 口径变更：纯数字 ≥3 位按**后 3 位**匹配（主人定），故用 000 而非 6000
-    body = _client(_full_ctx()).get("/api/search/all?q=000").json()
+    body = backend.build_search(_full_ctx(), q="000")
     assert set(body) == {"q", "stocks", "sectors"}
     codes = [s["code"] for s in body["stocks"]]
     assert "600000.SH" in codes
@@ -639,51 +527,39 @@ def test_search_by_code_and_shape():
 
 
 def test_search_kind_classification():
-    body = _client(_full_ctx()).get("/api/search/all?q=480").json()
+    body = backend.build_search(_full_ctx(), q="480")
     kinds = {s["code"]: s["kind"] for s in body["stocks"]}
     assert kinds.get("512480.SH") == "ETF"
 
 
 def test_search_bj_suffix_priority():
-    """920 段必须判 BJ，不能被 9→SH 规则吃掉。"""
-    body = _client(_full_ctx()).get("/api/search/all?q=920992").json()
+    body = backend.build_search(_full_ctx(), q="920992")
     assert [s["code"] for s in body["stocks"]] == ["920992.BJ"]
 
 
 def test_search_by_name():
-    body = _client(_full_ctx()).get("/api/search/all?q=宁德").json()
+    body = backend.build_search(_full_ctx(), q="宁德")
     assert [s["code"] for s in body["stocks"]] == ["300750.SZ"]
 
 
-def test_search_post_body_also_supported():
-    """旧前端用 POST + JSON body（中文走 query 会乱码），兼容层两个方法都接。"""
-    res = _client(_full_ctx()).post("/api/search/all", json={"q": "宁德", "limit": 5})
-    assert res.status_code == 200
-    assert res.json()["q"] == "宁德"
-    assert [s["code"] for s in res.json()["stocks"]] == ["300750.SZ"]
-
-
 def test_search_respects_limit():
-    body = _client(_full_ctx()).get("/api/search/all?q=5&limit=1").json()
+    body = backend.build_search(_full_ctx(), q="5", limit=1)
     assert len(body["stocks"]) <= 1
 
 
 def test_search_without_name_table_returns_empty_not_error():
     ctx = _full_ctx()
     ctx.json_files = {}
-    body = _client(ctx).get("/api/search/all?q=600000").json()
+    body = backend.build_search(ctx, q="600000")
     assert body["stocks"] == []
 
 
 # ---------------------------------------------------------------- 只读边界
 @pytest.mark.parametrize("path", [
-    "/api/dashboard.json", "/api/battle_plan.json",
-    "/api/positions.json", "/api/gates", "/api/status",
-    "/api/real_positions", "/api/alerts",
-    "/api/alert_plan.json", "/api/push_types.json",
+    "/api/p/dashboard/dashboard", "/api/p/dashboard/gates", "/api/shell/status",
 ])
 def test_no_write_routes(path):
-    """compat 只有 GET：写方法一律 405（除 search/all 的 POST 是只读检索）。"""
+    """compat 只有 GET：写方法一律 405（除 /shell/search 的 POST 是只读检索）。"""
     assert _client(_full_ctx()).post(path, json={}).status_code == 405
 
 
@@ -700,20 +576,15 @@ def test_all_endpoints_are_get_only_handlers():
         methods |= set(getattr(route, "methods", set()) or set())
     assert methods <= {"GET", "POST", "HEAD"}
     posts = sorted(r.path for r in router.routes if "POST" in (getattr(r, "methods", set()) or set()))
-    assert posts == ["/search/all", "/shell/search"]
+    assert posts == ["/shell/search"]
 
 
 def test_all_task_endpoints_registered():
-    """任务书 15 个端点里，14 个在本插件（`/concept.json` 已移交 concept 插件）。"""
-    router = backend.register(_full_ctx())
-    paths = {r.path for r in router.routes}
-    expected = {
-        "/dashboard.json", "/battle_plan.json", "/amv_live.json", "/amv_regime_latest.json",
-        "/position_cap_latest.json", "/alert_todo.json", "/alert_plan.json",
-        "/push_types.json", "/positions.json", "/gates", "/status",
-        "/real_positions", "/alerts", "/search/all",
-    }
-    assert expected <= paths, "缺端点：%s" % (expected - paths)
+    """收口后保留的 root 端点与插件自有端点集合固定。"""
+    root_paths = {r.path for r in dash_root.register_root(_full_ctx()).routes}
+    assert root_paths == {"/shell/status", "/shell/search", "/{name}.json"}
+    plugin_paths = {r.path for r in dash_backend.register(_full_ctx()).routes}
+    assert plugin_paths == {"/health", "/dashboard", "/gates"}
 
 
 # ---------------------------------------------------------------- 外壳缺失端点（批次 0）
@@ -1009,7 +880,7 @@ def test_amv_research_shape_and_defaults(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json").json()
+    body = c.get("/api/p/amv/research").json()
     assert body["ok"] is True
     assert set(body) == {
         "ok", "asof", "prev", "live_mode", "live_date", "live_err", "level", "level_label",
@@ -1033,7 +904,7 @@ def test_amv_research_all_scope_has_all_parts(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json?scope=all&code=881102.TI").json()
+    body = c.get("/api/p/amv/research?scope=all&code=881102.TI").json()
     assert body["ok"] is True and body["scope"] == "all"
     ap = body.get("all_parts")
     assert ap is not None, "scope=all 必须带 all_parts（全A 视图分项块的数据源）"
@@ -1048,19 +919,8 @@ def test_amv_research_all_scope_has_all_parts(tmp_path):
 
     # board 模式键集必须与旧端逐字一致（不许多 all_parts）
     _fresh_rs_cache()
-    b2 = c.get("/api/amv_research.json").json()
+    b2 = c.get("/api/p/amv/research").json()
     assert "all_parts" not in b2
-
-
-def test_amv_research_both_paths_identical(tmp_path):
-    """双路径 `/api/amv_research` 与 `/api/amv_research.json` 响应一致。"""
-    _fresh_rs_cache()
-    fx = _rs_fixture(tmp_path)
-    c = _client(_rs_ctx(tmp_path, **fx))
-    a = c.get("/api/amv_research.json?level=L2&days=20").json()
-    b = c.get("/api/amv_research?level=L2&days=20").json()
-    assert a == b
-    assert a["ok"] is True
 
 
 def test_amv_research_param_clamping(tmp_path):
@@ -1072,13 +932,13 @@ def test_amv_research_param_clamping(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json?level=XX&days=999&scope=zzz").json()
+    body = c.get("/api/p/amv/research?level=XX&days=999&scope=zzz").json()
     assert body["level"] == "L2"
     assert body["scope"] == "board"
     assert body["live_err"] is None, "未传 live 时不该出现回退说明"
     assert body["ok"] is True
-    assert c.get("/api/amv_research.json?days=1").json()["ok"] is True
-    assert c.get("/api/amv_research.json?live=abc").status_code == 422, "与旧端同口径"
+    assert c.get("/api/p/amv/research?days=1").json()["ok"] is True
+    assert c.get("/api/p/amv/research?live=abc").status_code == 422, "与旧端同口径"
 
 
 def test_amv_research_live_degrades_with_note(tmp_path):
@@ -1086,7 +946,7 @@ def test_amv_research_live_degrades_with_note(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))          # 默认 ctx.amv_live = _UnavailableAmvLive
-    body = c.get("/api/amv_research.json?live=1").json()
+    body = c.get("/api/p/amv/research?live=1").json()
     assert body["live_mode"] is False
     assert body["live_date"] is None
     assert body["live_err"] and "empty" in body["live_err"]
@@ -1097,8 +957,8 @@ def test_amv_research_live_official_equals_close_when_unavailable(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))
-    close = c.get("/api/amv_research.json").json()
-    live = c.get("/api/amv_research.json?live=1").json()
+    close = c.get("/api/p/amv/research").json()
+    live = c.get("/api/p/amv/research?live=1").json()
     for k in ("ok", "asof", "prev", "level", "level_label", "n", "total_pct",
               "boards", "sel", "sel_name", "sel_contrib", "n_members",
               "sel_parts", "members", "scope", "note"):
@@ -1118,7 +978,7 @@ def test_amv_research_live_uses_snapshot_when_same_day_gt_d1(tmp_path):
             "stocks": {"600000": [120.0, 10.0, 20.0, 1.0, 1.0],
                         "000001": [30.0, 10.0, 20.0, 1.0, 1.0]}}
     c = _client(_rs_ctx(tmp_path, **fx, amv_live=_FakeAmvLive(snap)))
-    body = c.get("/api/amv_research.json?live=1").json()
+    body = c.get("/api/p/amv/research?live=1").json()
     assert body["live_mode"] is True
     assert body["live_date"] == "2026-10-06"
     assert body["asof"] == "14:30:00"
@@ -1137,10 +997,10 @@ def test_amv_research_live_falls_back_when_snapshot_older_than_d1(tmp_path):
     snap = {"date": "2026-10-01", "asof": "14:30:00", "all_amv": 999.0,
             "stocks": {"600000": [1.0, 1.0, 1.0, 1.0, 1.0]}}
     c = _client(_rs_ctx(tmp_path, **fx, amv_live=_FakeAmvLive(snap)))
-    body = c.get("/api/amv_research.json?live=1").json()
+    body = c.get("/api/p/amv/research?live=1").json()
     assert body["live_mode"] is False           # 旧快照不充实时
     assert body["live_date"] is None
-    close = c.get("/api/amv_research.json").json()
+    close = c.get("/api/p/amv/research").json()
     assert body["boards"] == close["boards"]
 
 
@@ -1151,8 +1011,8 @@ def test_amv_research_live_cache_key_separated(tmp_path):
     fake = _FakeAmvLive({"date": "2026-10-06", "asof": "14:30:00", "all_amv": 1500.0,
                          "stocks": {"600000": [120.0, 10.0, 20.0, 1.0, 1.0]}})
     c = _client(_rs_ctx(tmp_path, **fx, amv_live=fake))
-    close = c.get("/api/amv_research.json").json()
-    live = c.get("/api/amv_research.json?live=1").json()
+    close = c.get("/api/p/amv/research").json()
+    live = c.get("/api/p/amv/research?live=1").json()
     assert close["live_mode"] is False and live["live_mode"] is True
     assert backend.RS_TTL_LIVE == 20.0           # 实时 20s（旧端同值）
     assert backend.RS_TTL > backend.RS_TTL_LIVE
@@ -1171,7 +1031,7 @@ def test_amv_research_live_same_date_as_d1_uses_d0_base(tmp_path):
             "stocks": {"600000": [150.0, 10.0, 20.0, 1.0, 1.0],
                         "000001": [150.0, 10.0, 20.0, 1.0, 1.0]}}
     c = _client(_rs_ctx(tmp_path, **fx, amv_live=_FakeAmvLive(snap)))
-    body = c.get("/api/amv_research.json?live=1").json()
+    body = c.get("/api/p/amv/research?live=1").json()
     assert body["live_mode"] is True
     assert body["live_date"] == "2026-10-05"
     assert body["prev"] == "2026-10-04", "快照日 <= d1 ⇒ 基期 d0"
@@ -1191,7 +1051,7 @@ def test_amv_research_live_missing_stock_counts_as_zero(tmp_path):
     snap = {"date": "2026-10-06", "asof": "14:30:00", "all_amv": 1500.0,
             "stocks": {"600000": [120.0, 10.0, 20.0, 1.0, 1.0]}}
     c = _client(_rs_ctx(tmp_path, **fx, amv_live=_FakeAmvLive(snap)))
-    body = c.get("/api/amv_research.json?live=1&code=881101.TI").json()
+    body = c.get("/api/p/amv/research?live=1&code=881101.TI").json()
     assert body["live_mode"] is True
     mem = {m["c"]: m for m in body["members"]}
     assert "000001" in mem, "缺快照的票仍应出现在成分股表（x0>0）"
@@ -1211,12 +1071,12 @@ def test_amv_research_core_without_amv_live_degrades(tmp_path):
     ctx = _rs_ctx(tmp_path, **fx)
     del ctx.amv_live                                  # 模拟 core 未提供这个门面
     c = _client(ctx)
-    r = c.get("/api/amv_research.json?live=1")
+    r = c.get("/api/p/amv/research?live=1")
     assert r.status_code == 200
     body = r.json()
     assert body["live_mode"] is False and body["live_date"] is None
     assert body["live_err"] and "ctx.amv_live" in body["live_err"]
-    close = c.get("/api/amv_research.json").json()
+    close = c.get("/api/p/amv/research").json()
     assert body["boards"] == close["boards"]
 
 
@@ -1233,7 +1093,7 @@ def test_amv_research_live_snapshot_raises_degrades(tmp_path):
             raise AssertionError("不该再问 last_error")
 
     c = _client(_rs_ctx(tmp_path, **fx, amv_live=_Boom()))
-    r = c.get("/api/amv_research.json?live=1")
+    r = c.get("/api/p/amv/research?live=1")
     assert r.status_code == 200
     body = r.json()
     assert body["live_mode"] is False
@@ -1247,7 +1107,7 @@ def test_amv_research_concept_note(tmp_path):
     fx["concept"] = [("885431.TI", "新能源汽车")]
     fx["concept_members"] = [("885431.TI", "600000")]
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json?level=CONCEPT").json()
+    body = c.get("/api/p/amv/research?level=CONCEPT").json()
     assert body["level"] == "CONCEPT" and body["level_label"] == "自建"
     assert "不可相加" in body["note"]
 
@@ -1261,7 +1121,7 @@ def test_amv_research_bj_members_excluded(tmp_path):
         if _s == "600000":
             fx["amv"].append((d, "920087", 50.0))
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json?code=881101.TI").json()
+    body = c.get("/api/p/amv/research?code=881101.TI").json()
     member_codes = {m["c"] for m in body["members"]}
     assert "920087" not in member_codes, "北交票必须从成分股表剔除"
     assert "600000" in member_codes
@@ -1272,7 +1132,7 @@ def test_amv_research_selection_falls_back_to_top(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json?code=999999.XX").json()
+    body = c.get("/api/p/amv/research?code=999999.XX").json()
     assert body["sel"] == body["boards"][0]["c"]
 
 
@@ -1281,7 +1141,7 @@ def test_amv_research_scope_all_caps_members(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json?scope=all").json()
+    body = c.get("/api/p/amv/research?scope=all").json()
     assert body["scope"] == "all"
     assert len(body["members"]) <= backend.RS_ALL_CAP
     assert body["n_members"] == 2
@@ -1292,7 +1152,7 @@ def test_amv_research_sel_parts_identity(tmp_path):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path)
     c = _client(_rs_ctx(tmp_path, **fx))
-    body = c.get("/api/amv_research.json").json()
+    body = c.get("/api/p/amv/research").json()
     sp = body["sel_parts"]
     assert sp is not None
     parts_sum = sp["px"] + sp["sh"] + sp["act"] + sp["new"] + sp["susp"] + sp["den"]
@@ -1304,7 +1164,7 @@ def test_amv_research_empty_base_returns_ok_false(tmp_path):
     """库空（无 stock_amv）→ ok=false + detail，不抛 500、不编数据。"""
     _fresh_rs_cache()
     c = _client(_rs_ctx(tmp_path, board=[], members=[]))
-    body = c.get("/api/amv_research.json").json()
+    body = c.get("/api/p/amv/research").json()
     assert body["ok"] is False and body["detail"]
     assert body["boards"] == [] and body["members"] == []
 
@@ -1327,7 +1187,7 @@ def test_amv_research_postclose_hits_disk_after_restart(tmp_path, monkeypatch):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     ctx = _rs_ctx(tmp_path, **fx)
-    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_backend, "_rs_is_postclose", lambda *a, **k: True)
 
     first = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert "amv_research" in ctx.cache_docs, "盘后首次应落盘"
@@ -1335,7 +1195,7 @@ def test_amv_research_postclose_hits_disk_after_restart(tmp_path, monkeypatch):
 
     # 模拟进程重启：内存缓存全丢，磁盘还在
     _fresh_rs_cache()
-    monkeypatch.setattr(amv_root, "_rs_base",
+    monkeypatch.setattr(amv_backend, "_rs_base",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("命中磁盘时不应重算")))
     second = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert second == first, "磁盘命中的结果必须与首次逐字段一致"
@@ -1346,7 +1206,7 @@ def test_amv_research_cache_asof_mismatch_is_miss(tmp_path, monkeypatch):
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     ctx = _rs_ctx(tmp_path, **fx)
-    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_backend, "_rs_is_postclose", lambda *a, **k: True)
     first = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert first["ok"] is True and "amv_research" in ctx.cache_docs
 
@@ -1356,7 +1216,7 @@ def test_amv_research_cache_asof_mismatch_is_miss(tmp_path, monkeypatch):
         payload["asof"] = "1999-01-01"
 
     _fresh_rs_cache()
-    monkeypatch.setattr(amv_root, "_rs_base", lambda *a, **k: {"ok": False, "detail": "重算过了"})
+    monkeypatch.setattr(amv_backend, "_rs_base", lambda *a, **k: {"ok": False, "detail": "重算过了"})
     out = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert out.get("ok") is False or out.get("stale") is True, "旧日期的缓存必须不当命中"
 
@@ -1365,7 +1225,7 @@ def test_amv_research_empty_boards_not_cached(tmp_path, monkeypatch):
     """铁律 1/2：取不到榜单（ok=false）时不得落盘，避免把“无数据”固定成“有数据”。"""
     _fresh_rs_cache()
     ctx = _rs_ctx(tmp_path, board=[], members=[])
-    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_backend, "_rs_is_postclose", lambda *a, **k: True)
     out = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert out.get("ok") is False
     assert "amv_research" not in ctx.cache_docs, "空结果不得写缓存"
@@ -1378,7 +1238,7 @@ def test_amv_research_postclose_cache_invalidated_when_db_changes(tmp_path, monk
     _fresh_rs_cache()
     fx = _rs_fixture(tmp_path, days=5)
     ctx = _rs_ctx(tmp_path, **fx)
-    monkeypatch.setattr(amv_root, "_rs_is_postclose", lambda *a, **k: True)
+    monkeypatch.setattr(amv_backend, "_rs_is_postclose", lambda *a, **k: True)
     first = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert first["ok"] is True
 

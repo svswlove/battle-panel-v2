@@ -497,7 +497,7 @@ function schedulePrefetch() {
 }
 
 // 列表右侧涨跌幅（2026-11-05 标注 80：主人要求「不显示代码，代码列改显示涨跌幅」）。
-//   数据源就用自选池卡那份 `/api/watchlist.json`（items[].quote.change_pct），不新建接口；
+//   数据源就用自选池卡那份 `/api/p/watchlist/enriched`（items[].quote.change_pct），不新建接口；
 //   弹窗开时异步拉一次后重绘，取不到的票留空、不拿 0 冒充。
 let klpPct = null;
 let klpPctAt = 0;
@@ -506,7 +506,7 @@ function ensureKlpPct() {
   if (klpPct && (Date.now() - klpPctAt) < KLP_TTL) return Promise.resolve(klpPct);
   klpPct = {};
   klpPctAt = Date.now();
-  return fetch('/api/watchlist.json', { cache: 'no-store' })
+  return fetch('/api/p/watchlist/enriched', { cache: 'no-store' })
     .then(function (r) { return r.json(); })
     .then(function (d) {
       (d && d.items || []).forEach(function (it) {

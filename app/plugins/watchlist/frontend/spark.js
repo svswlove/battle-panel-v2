@@ -182,7 +182,7 @@ export function createSparkHydrator({ S, api, groupItems }) {
     const uniq = [...new Set(codes.filter(Boolean))];
     if (!uniq.length) return new Map();
     try {
-      const r = await api.get('/api/kline_sparks?tail=45&limit=160&codes=' + encodeURIComponent(uniq.join(',')));
+      const r = await api.get('/api/p/kline/sparks?tail=45&limit=160&codes=' + encodeURIComponent(uniq.join(',')));
       const items = (r && r.items) || null;
       if (!items) return null;
       const out = new Map();
@@ -207,7 +207,7 @@ export function createSparkHydrator({ S, api, groupItems }) {
     const key = 'L:' + level + ':' + codes.slice().sort().join(',');
     let map = {};
     try {
-      map = (await api.get('/api/sector_card.json?level=' + encodeURIComponent(level)
+      map = (await api.get('/api/p/sector/card?level=' + encodeURIComponent(level)
         + '&days=60&win=5&codes=' + encodeURIComponent(codes.join(',')))) || {};
     } catch (e) { map = {}; }
     S.secEod.set(key, { at: Date.now(), map });
@@ -218,7 +218,7 @@ export function createSparkHydrator({ S, api, groupItems }) {
     const key = 'S:' + codes.slice().sort().join(',');
     let map = {};
     try {
-      const d = await api.get('/api/sector_intraday.json?codes=' + encodeURIComponent(codes.join(',')));
+      const d = await api.get('/api/p/sector/intraday?codes=' + encodeURIComponent(codes.join(',')));
       map = (d && d.codes) || {};
     } catch (e) { map = {}; }
     for (const code of codes) {

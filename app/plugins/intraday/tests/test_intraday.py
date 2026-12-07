@@ -393,7 +393,7 @@ def test_frontend_declares_refresh_and_sources() -> None:
     src = _js()
     assert "refreshEvery: REFRESH_MS" in src
     assert "const REFRESH_MS = 20000;" in src
-    for ep in ("/api/amv_live.json", "/api/panic", "/api/breadth_880.json", "'/summary'"):
+    for ep in ("/api/p/amv/live", "/api/panic", "/api/p/thermometer/breadth_880", "'/summary'"):
         assert ep in src, "缺少数据端点 %s" % ep
     # 只走 ctx.api，不裸 fetch
     assert "fetch(" not in src, "卡片只允许 ctx.api.get，禁止裸 fetch"
@@ -432,7 +432,7 @@ def test_frontend_does_not_pull_full_track() -> None:
     src = _js()
     assert "const TRACK_TTL_MS = " in src, "全量轨迹必须有 TTL 常量"
     assert re.search(r"const TRACK_TTL_MS = \d+;", src), "TTL 必须是字面数字"
-    assert src.count("'/api/sector_track.json'") == 1, "全量轨迹只允许一处取数"
+    assert src.count("'/api/p/sector/track'") == 1, "全量轨迹只允许一处取数"
     # TTL 必须真的被用上（读了常量却没判断 = 白写）
     assert "Date.now() - S.trackAt < TRACK_TTL_MS" in src, "TTL 必须参与缓存判断"
 

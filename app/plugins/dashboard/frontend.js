@@ -15,7 +15,7 @@ const REFRESH_MS = 3000;
 const TOAST_MS = 2600;
 
 // 卡的数据源（与 backend.py::DATA_SOURCES 逐条对应，测试锁一致性）
-const DATA_SOURCES = ['/api/ledger?mode=paper', '/api/dashboard.json', '/api/gates'];
+const DATA_SOURCES = ['/api/ledger?mode=paper', '/api/p/dashboard/dashboard', '/api/p/dashboard/gates'];
 
 const M_WD = { OK: '正常', WARN: '告警', ERROR: '异常' };
 const M_GATE = { GREEN: '绿·开', YELLOW: '黄·警', RED: '红·关', UNKNOWN: '—·无数据' };
@@ -309,7 +309,7 @@ function gatesHtml(g) {
   const gates = g ? [g.gate1, g.gate2, g.gate3].filter(Boolean) : [];
   if (!gates.length) {
     return '<div class="gate-lamp g-UNKNOWN"><div class="gl-head"><span class="gl-name">三道门状态灯</span>'
-      + '<span class="gl-state">不可用</span></div><div class="gl-reason">/api/gates 拉取失败</div></div>';
+      + '<span class="gl-state">不可用</span></div><div class="gl-reason">/api/p/dashboard/gates 拉取失败</div></div>';
   }
   return gates.map((x) => {
     const state = x.state || 'UNKNOWN';
@@ -425,8 +425,8 @@ export default {
       const toast = div('db-toast', '');
       toast.hidden = true;
 
-      const src = div('db-src', '数据源：/api/ledger?mode=paper（模拟盘账本）· /api/gates（三道门风控）'
-        + ' · /api/dashboard.json（看门狗状态）。点击个股可打开 K 线与模拟委托面板。');
+      const src = div('db-src', '数据源：/api/ledger?mode=paper（模拟盘账本）· /api/p/dashboard/gates（三道门风控）'
+        + ' · /api/p/dashboard/dashboard（看门狗状态）。点击个股可打开 K 线与模拟委托面板。');
 
       wrap.append(gates, top, meta, status, grid, toast, src);
       root.append(wrap);
@@ -495,8 +495,8 @@ export default {
         try {
           const [lg, dash, gatesData] = await Promise.all([
             api.get('/api/ledger?mode=paper').catch((e) => ({ __error: errText(e) })),
-            api.get('/api/dashboard.json').catch(() => null),
-            api.get('/api/gates').catch(() => null),
+            api.get('/api/p/dashboard/dashboard').catch(() => null),
+            api.get('/api/p/dashboard/gates').catch(() => null),
           ]);
           if (!S.alive) return;
           S.ledger = lg;

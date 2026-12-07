@@ -33,7 +33,7 @@
  *      这里**同样登记为例外**（`app/tests/test_fe_shell_bridge.py` 的 `HEX_ALLOWED_BY_FILE`），
  *      理由与旧页一致：多色折线必须用固定色互相区分，派生自主题色无法保证 10 条线可分。
  *   b. 回填按钮走 `ctx.api.post` / `ctx.api.get`（卡片统一取数通道），旧页是裸 fetch。
- *      端点与语义不变：POST /api/sector_track_backfill、GET /api/sector_track_backfill_status。
+ *      端点与语义不变：POST /api/sector_track_backfill、GET /api/p/sector/track_backfill_status。
  *   c. `_evoBfReload` 旧页调 `_stAt = 0; loadSectorTrack()` 强刷轨迹缓存；卡片里轨迹缓存是
  *      frontend.js 的 `S.trackRaw / S.trackAt`（**不在 sector.js**），故改为调 hooks.reloadTrack()，
  *      由 frontend.js 清缓存并重取，再回灌 `st.hooks.track()`。sector.js 一行未动。
@@ -874,7 +874,7 @@ function bfPoll(st) {
   if (st.bfTimer) clearInterval(st.bfTimer);
   st.bfTimer = setInterval(async () => {
     let s = null;
-    try { s = await st.hooks.api.get('/api/sector_track_backfill_status'); } catch (e) { return; }
+    try { s = await st.hooks.api.get('/api/p/sector/track_backfill_status'); } catch (e) { return; }
     const sf = (s && s.status_file) || {};
     if (sf.status === 'done') {
       clearInterval(st.bfTimer); st.bfTimer = null;

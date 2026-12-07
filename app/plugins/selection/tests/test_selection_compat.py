@@ -43,8 +43,6 @@ from app.core.contract import (  # noqa: E402
     find_forbidden_quote_usage,
     load_manifest,
 )
-from app.plugins.amv import root_routes as amv_root  # noqa: E402
-from app.plugins.sector import root_routes as sector_root  # noqa: E402
 from app.plugins.selection import backend  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -170,8 +168,6 @@ class FakeCtx:
 def _client(ctx: FakeCtx) -> TestClient:
     app = FastAPI()
     app.include_router(backend.register(ctx), prefix="/api")
-    app.include_router(amv_root.register_root(ctx), prefix="/api")
-    app.include_router(sector_root.register_root(ctx), prefix="/api")
     return TestClient(app)
 
 
@@ -394,67 +390,6 @@ def test_selection_board_options_degrades_without_dbs(tmp_path: Path) -> None:
     body = _client(ctx).get("/api/selection_board_options").json()
     assert body == {"favorites": [], "catalog": [],
                     "counts": {"favorites": 0, "catalog": 0}}
-
-
-def test_stock_amv_ths_code(tmp_path: Path) -> None:
-    body = _client(_ctx(tmp_path)).get("/api/stock_amv/603629.SH?days=3").json()
-    assert set(body) == {"code", "ts_code", "dates", "alive", "sh", "note"}
-    assert body["code"] == "603629"
-    assert body["ts_code"] == "603629.SH"
-    assert len(body["dates"]) == 3                 # 升序末 3 日
-    assert body["dates"] == sorted(body["dates"])
-    assert len(body["alive"]) == len(body["sh"]) == 3
-
-
-def test_stock_amv_unknown_404(tmp_path: Path) -> None:
-    r = _client(_ctx(tmp_path)).get("/api/stock_amv/000000.SZ")
-    assert r.status_code == 404
-    assert "state" in r.json()["detail"]
-
-
-def test_sector_amv_board_branch(tmp_path: Path) -> None:
-    body = _client(_ctx(tmp_path)).get("/api/sector_amv/881166.TI?days=5").json()
-    assert set(body) == {"code", "name", "index_code", "ma_n", "level", "dates",
-                         "amv", "ma", "share", "rank"}
-    assert body["level"] == "L2" and body["name"] == "军工装备"
-    assert body["ma_n"] == 10
-    assert len(body["dates"]) == 5
-    # 均线是**扩张窗口**（前 9 点也出值，旧端同）——不是 None
-    assert all(v is not None for v in body["ma"])
-
-
-def test_sector_amv_l2_fallback_branch(tmp_path: Path) -> None:
-    """库外码走旧 L2 回落分支：无 `level` 键，name/index_code 不可得 → null。"""
-    body = _client(_ctx(tmp_path)).get("/api/sector_amv/X4001?days=5").json()
-    assert "level" not in body
-    assert body["name"] is None and body["index_code"] is None
-    assert set(body) == {"code", "name", "index_code", "ma_n", "dates",
-                         "amv", "ma", "share", "rank"}
-
-
-def test_sector_amv_unknown_404(tmp_path: Path) -> None:
-    assert _client(_ctx(tmp_path)).get("/api/sector_amv/NOPE").status_code == 404
-
-
-def test_sector_kline_shape(tmp_path: Path) -> None:
-    body = _client(_ctx(tmp_path)).get("/api/sector_kline/881166.TI?limit=10").json()
-    assert set(body) == {"code", "index_code", "bars", "n", "last",
-                         "source", "indicators"}
-    assert body["source"] == "eltdx:daily_bars"     # 如实标源，不冒充 vipdoc
-    assert body["indicators"] == ["yellow", "white"]
-    assert 0 < body["n"] <= 10
-    bar = body["bars"][-1]
-    assert set(bar) == {"t", "o", "h", "l", "c", "v", "amt", "yellow", "white"}
-    assert len(bar["t"]) == 8 and bar["t"].isdigit()
-    assert body["last"] == bar["t"]
-
-
-def test_sector_kline_quotes_down_returns_skeleton(tmp_path: Path) -> None:
-    ctx = _ctx(tmp_path, quotes=_FakeQuotes(boom=True))
-    body = _client(ctx).get("/api/sector_kline/881166.TI").json()
-    assert body["bars"] == [] and body["n"] == 0 and body["last"] is None
-    assert set(body) == {"code", "index_code", "bars", "n", "last",
-                         "source", "indicators"}
 
 
 # ---------------------------------------------------------------- 3. /trades / order / condition / paper_account / ledger
@@ -912,7 +847,7 @@ def test_only_get_endpoints_via_http(tmp_path: Path) -> None:
     `ops.json` / `ui_notes/list` 已移交 `ops` 插件（这里只测本插件自留的只读路径）。
     """
     client = _client(_ctx(tmp_path))
-    for path in ("/api/stock_amv/600519.SH", "/api/selection", "/api/sector_amv/881166.TI"):
+    for path in ("/api/selection", "/api/selection_pool", "/api/selection_live"):
         for method in ("post", "put", "delete"):
             assert getattr(client, method)(path).status_code == 405, (method, path)
 

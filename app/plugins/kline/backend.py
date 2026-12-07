@@ -2,7 +2,8 @@
 """kline 插件入口：`/api/p/kline/*` 端点与根路径 compat 转接。"""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import sys
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, Query
 
@@ -10,10 +11,13 @@ from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
 _D = load_sibling_module(__file__, __package__ or "", "kline", "daily")
+_SP = load_sibling_module(__file__, __package__ or "", "kline", "sparks")
 _I = load_sibling_module(__file__, __package__ or "", "kline", "intraday")
 _Q = load_sibling_module(__file__, __package__ or "", "kline", "quote5")
 _f10 = load_sibling_module(__file__, __package__ or "", "kline", "f10")
 _root_routes = load_sibling_module(__file__, __package__ or "", "kline", "root_routes")
+
+_sparks_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 AMV_DB = _C.AMV_DB
 MAX_LIMIT = _D.MAX_PLUGIN_LIMIT
@@ -50,6 +54,10 @@ def build_volume_profile(ctx: Any, ts_code: str, until: Optional[str] = None) ->
 
 def build_volume_ticks(ctx: Any, ts_code: str) -> Dict[str, Any]:
     return _Q.build_volume_ticks(ctx, ts_code, plugin_mode=True)
+
+
+def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160) -> Dict[str, Any]:
+    return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, owner=sys.modules[__name__])
 
 
 def register(ctx: Any) -> APIRouter:
@@ -94,6 +102,12 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/volume_ticks/{ts_code}")
     def volume_ticks(ts_code: str) -> Dict[str, Any]:
         return build_volume_ticks(ctx, ts_code)
+
+    @router.get("/sparks")
+    def sparks(codes: str = Query(default=""), tail: int = Query(default=45),
+               limit: int = Query(default=160)) -> Dict[str, Any]:
+        raw = [c for c in str(codes or "").replace(" ", "").split(",") if c]
+        return build_kline_sparks(ctx, raw, tail=tail, limit=limit)
 
     return router
 

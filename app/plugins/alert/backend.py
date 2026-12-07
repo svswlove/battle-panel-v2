@@ -66,7 +66,6 @@ AA = _load_sibling("builder")
 STORE = _load_sibling("store")
 WAKE_SW = _load_sibling("wake_switch")
 DU = _load_sibling("decisions")
-ROOT_ROUTES = _load_sibling("root_routes")
 
 PANEL_DIR = str(_paths.PANEL_DIR)
 _DEFAULT_PERSISTENT = os.path.join(PANEL_DIR, "alert_plan_persistent.json")
@@ -475,8 +474,3 @@ def register(ctx: Any) -> APIRouter:
                 "notify": _notify_health(ctx)}
 
     return router
-
-
-def register_root(ctx: Any) -> APIRouter:
-    """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
-    return ROOT_ROUTES.register_root(ctx)
