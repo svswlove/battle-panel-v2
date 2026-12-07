@@ -314,22 +314,39 @@ def _js() -> str:
     return FRONTEND_JS.read_text(encoding="utf-8")
 
 
-def _js_code() -> str:
-    """去掉注释后的 frontend.js（守门要看代码；注释里会出现「已删 XXX」这类字样）。"""
-    src = _js()
+def _js_all() -> str:
+    """盘中主卡 + 拆出的前端子模块（css / panic / sections）。"""
+    parts = [_js()]
+    for name in ("css.js", "panic.js", "sections.js"):
+        p = PLUGIN_DIR / "frontend" / name
+        if p.is_file():
+            parts.append(p.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def _strip_js_comments(src: str) -> str:
     src = re.sub(r"/\*[\s\S]*?\*/", "", src)
     return re.sub(r"(?m)^\s*//.*$", "", src)
 
 
+def _js_code() -> str:
+    """去掉注释后的 frontend.js（守门要看代码；注释里会出现「已删 XXX」这类字样）。"""
+    return _strip_js_comments(_js())
+
+
+def _js_all_code() -> str:
+    return _strip_js_comments(_js_all())
+
+
 def test_frontend_no_write_tokens() -> None:
-    src = _js()
+    src = _js_all()
     hits = [t for t in BANNED_JS if t in src]
     assert not hits, "frontend.js 命中门禁禁令：%s" % hits
     assert not OPEN_WRITE_RE.search(src)
 
 
 def test_frontend_no_raw_hex() -> None:
-    found = re.findall(r"#[0-9a-fA-F]{3,8}\b", _js())
+    found = re.findall(r"#[0-9a-fA-F]{3,8}\b", _js_all())
     assert not found, "frontend.js 出现裸 hex 色值：%s" % found[:8]
 
 
@@ -354,18 +371,19 @@ def test_frontend_no_third_party_imports() -> None:
 
 def test_frontend_submodules_exist() -> None:
     """拆分后的子模块必须真实存在（防「import 写了、文件没落」的静默 404）。"""
-    for name in ("format.js", "caliber.js", "sector.js", "card.css.js"):
+    for name in ("format.js", "caliber.js", "sector.js", "card.css.js",
+                 "css.js", "panic.js", "sections.js"):
         p = PLUGIN_DIR / "frontend" / name
         assert p.is_file(), "缺子模块 %s" % name
         assert p.stat().st_size > 200, "子模块 %s 内容为空壳" % name
 
 
 def test_frontend_no_global_writes() -> None:
-    assert not re.search(r"(^|\s)(?:window|globalThis)\.[A-Za-z_$]+\s*=", _js())
+    assert not re.search(r"(^|\s)(?:window|globalThis)\.[A-Za-z_$]+\s*=", _js_all())
 
 
 def test_frontend_uses_theme_tokens() -> None:
-    src = _js()
+    src = _js_all()
     for token in ("var(--up)", "var(--down)", "var(--warn)", "var(--danger)", "var(--dim)",
                   "var(--accent)", "var(--card2)", "var(--line-soft)"):
         assert token in src, "缺少主题 token %s" % token
@@ -422,7 +440,7 @@ def test_frontend_does_not_pull_full_track() -> None:
 
 def test_frontend_panic_chart_contract() -> None:
     """旧端 4601 口径禁改项：单轴 0–100、跌停分位反向、冰点阈值 10。"""
-    src = _js()
+    src = _js_all()
     assert "const ICE_THRESHOLD = 10;" in src
     assert "100 - x.q_limit_down_count" in src
     assert "禁加均线" in src or "禁加" in src
@@ -435,17 +453,18 @@ def test_trace_card_and_amv_summary_removed() -> None:
     ② 【持仓实时状态】上段的 AMV 摘要 —— 与卡头 AMV 徒标、日内演化前重。
     要求：代码可留（trackHtml / pulseHtml / amvHtml 函数还在），但**不得再进编排**。
     """
+    src_all = _js_all_code()
     src = _js_code()
-    assert "secTrace" not in src, "板块轨迹明细还在编排里"
-    assert "it-trace-host" not in src, "轨迹卡宿主容器还在"
-    assert "板块轨迹明细" not in src, "轨迹卡区头还在"
-    assert "S.el.traceBody" not in src, "render 里还在写轨迹卡"
+    assert "secTrace" not in src_all, "板块轨迹明细还在编排里"
+    assert "it-trace-host" not in src_all, "轨迹卡宿主容器还在"
+    assert "板块轨迹明细" not in src_all, "轨迹卡区头还在"
+    assert "S.el.traceBody" not in src_all, "render 里还在写轨迹卡"
     # 持仓卡不再拼 AMV 摘要
-    assert "amvHtml(S.amv)" not in src, "持仓卡还在渲染 AMV 摘要段"
-    assert "上段 AMV 摘要为 v2 增量" not in src, "持仓卡区头还挂着 AMV 摘要的说明"
+    assert "amvHtml(S.amv)" not in src_all, "持仓卡还在渲染 AMV 摘要段"
+    assert "上段 AMV 摘要为 v2 增量" not in src_all, "持仓卡区头还挂着 AMV 摘要的说明"
     # 函数本体保留（可回退）
     for fn in ("function trackHtml(", "function pulseHtml(", "function amvHtml("):
-        assert fn in src, "函数 %s 不应删（可保留可回退）" % fn
+        assert fn in src_all, "函数 %s 不应删（可保留可回退）" % fn
     # 块序：日内演化之后直接接研究
     assert "secEvo, secResearch, secHold, secAudit, src" in src, "块序应变成 evo → 研究 → 持仓 → 审计"
 

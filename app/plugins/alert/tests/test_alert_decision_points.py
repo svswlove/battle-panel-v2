@@ -141,7 +141,11 @@ def test_decisions_module_has_no_write_code():
 
 
 def test_frontend_has_decision_block_markers():
-    src = (PLUGIN_DIR / "frontend.js").read_text(encoding="utf-8")
+    parts = [(PLUGIN_DIR / "frontend.js").read_text(encoding="utf-8")]
+    fe_dir = PLUGIN_DIR / "frontend"
+    if fe_dir.is_dir():
+        parts.extend(p.read_text(encoding="utf-8") for p in sorted(fe_dir.glob("*.js")))
+    src = "\n".join(parts)
     assert "/alert/decision_points" in src
     assert "/alert/wake_switch" in src
     assert "唤醒总开关已关闭" in src, "关闭态必须有醒目横幅文案"

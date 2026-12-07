@@ -49,7 +49,12 @@ READ_ENDPOINTS = ["/api/paper_account", "/api/order/list",
 
 
 def _src() -> str:
-    return FRONTEND_JS.read_text(encoding="utf-8")
+    parts = [FRONTEND_JS.read_text(encoding="utf-8")]
+    fe_dir = PLUGIN_DIR / "frontend"
+    if fe_dir.is_dir():
+        for p in sorted(fe_dir.glob("*.js")):
+            parts.append(p.read_text(encoding="utf-8"))
+    return "\n".join(parts)
 
 
 def _manifest() -> dict:
@@ -86,8 +91,11 @@ def test_no_write_or_subprocess_tokens() -> None:
     assert not OPEN_WRITE_RE.search(src), "frontend.js 出现 open(...,'w') 写模式"
 
 
-def test_zero_imports() -> None:
-    assert not re.search(r"^\s*import\s", _src(), re.M), "frontend.js 不应有任何 import"
+def test_only_local_or_shared_imports() -> None:
+    specs = re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", _src(), re.M)
+    for spec in specs:
+        assert spec.startswith(("./frontend/", "./sections.js", "/web/shared/")), f"禁止外部 import: {spec}"
+    assert "require(" not in _src()
 
 
 def test_no_global_writes() -> None:

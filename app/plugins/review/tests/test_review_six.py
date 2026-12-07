@@ -33,7 +33,10 @@ from app.core.main import app  # noqa: E402
 import review_six_build as builder  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]     # app/plugins/review
-FRONTEND = (PLUGIN_DIR / "frontend.js").read_text(encoding="utf-8")
+FRONTEND = "\n".join(
+    [(PLUGIN_DIR / "frontend.js").read_text(encoding="utf-8")]
+    + [p.read_text(encoding="utf-8") for p in sorted((PLUGIN_DIR / "frontend").glob("*.js"))]
+)
 
 
 def _doc(date: str = "2026-11-02", **over) -> Dict[str, Any]:

@@ -91,10 +91,22 @@ def test_shell_nav_has_one_line_and_is_removable():
 
 # ---------------------------------------------------------------- 2. 不产数
 
+def _fe_src() -> str:
+    parts = [FRONTEND.read_text(encoding="utf-8")]
+    fe_dir = PLUGIN_DIR / "frontend"
+    if fe_dir.is_dir():
+        parts.extend(p.read_text(encoding="utf-8") for p in sorted(fe_dir.glob("*.js")))
+    return "\n".join(parts)
+
+
 def test_frontend_is_zero_import_and_consumes_only_existing_endpoints():
-    text = FRONTEND.read_text(encoding="utf-8")
-    assert not re.search(r"^\s*import\s", text, re.MULTILINE), "前端必须零 import（CONTRACT §5）"
+    text = _fe_src()
+    specs = re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", text, re.MULTILINE)
+    for spec in specs:
+        assert spec.startswith(("./frontend/", "./")), f"只允许本地相对 import，实测：{spec}"
     assert "require(" not in text
+    non_svg = text.replace("http://www.w3.org/2000/svg", "")
+    assert "http://" not in non_svg and "https://" not in non_svg
     # 三个数据来源：两上游 + 本插件元信息与四维
     assert "/api/p/emotion/payload" in text
     assert "'/api/panic'" in text
@@ -107,7 +119,7 @@ def test_frontend_is_zero_import_and_consumes_only_existing_endpoints():
 
 def test_frontend_marks_missing_instead_of_zero():
     """缺数据必须显示「缺」：不填 0、不编值。"""
-    text = FRONTEND.read_text(encoding="utf-8")
+    text = _fe_src()
     assert "'缺'" in text
     assert "样本不足" in text
     assert "不补值" in text
@@ -116,14 +128,14 @@ def test_frontend_marks_missing_instead_of_zero():
 def test_frontend_rejects_stale_panic_payload():
     """`/api/panic` 在非交易时段会回落库内旧行（mode=closed）——页面必须比对数据日，
     不相等就把恐慌侧标缺，不拿旧行充今日。"""
-    text = FRONTEND.read_text(encoding="utf-8")
+    text = _fe_src()
     assert "panicFresh" in text and "panicStale" in text
     assert "回落到库内" in text
     assert "panic.trade_date" in text
 
 
 def test_frontend_marks_panic_caliber_break():
-    text = FRONTEND.read_text(encoding="utf-8")
+    text = _fe_src()
     assert "此前三项口径" in text
     assert "四项含量能" in text
     assert "不连线" in text

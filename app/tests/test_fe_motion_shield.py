@@ -166,6 +166,7 @@ def test_sector_and_slow_domain_cards_loading_states() -> None:
     daxiao_js = _read(PLUGINS / "daxiao" / "frontend.js")
     daxiao_css_js = _read(PLUGINS / "daxiao" / "frontend" / "css.js")
     thm_js = _read(PLUGINS / "thermometer" / "frontend.js")
+    thm_css_js = _read(PLUGINS / "thermometer" / "frontend" / "css.js")
     val_js = _read(PLUGINS / "valuation" / "frontend.js")
 
     assert "detailSkeletonHtml" in detail_js
@@ -177,7 +178,7 @@ def test_sector_and_slow_domain_cards_loading_states() -> None:
 
     assert "sec-stage" in sector_js and "is-loading" in sector_js and "is-enter" in sector_js
     assert "Promise.all" in daxiao_js and "dx-loading" in daxiao_js and ".dx-loading" in daxiao_css_js
-    assert "Promise.all" in thm_js and ".thm-loading" in thm_js
+    assert "Promise.all" in thm_js and "thm-loading" in thm_js and ".thm-loading" in thm_css_js
     assert ".val-frame-box" in val_js and ".val-loading" in val_js
 
 

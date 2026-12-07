@@ -38,7 +38,12 @@ CUR_VIEWS = [["paper", "纸面"], ["doc", "文档"], ["six", "六格"]]
 
 
 def _src() -> str:
-    return FRONTEND_JS.read_text(encoding="utf-8")
+    parts = [FRONTEND_JS.read_text(encoding="utf-8")]
+    fe_dir = PLUGIN_DIR / "frontend"
+    if fe_dir.is_dir():
+        for p in sorted(fe_dir.glob("*.js")):
+            parts.append(p.read_text(encoding="utf-8"))
+    return "\n".join(parts)
 
 
 def _manifest() -> dict:
@@ -47,16 +52,20 @@ def _manifest() -> dict:
 
 def _css_lines() -> list:
     """取 CSS 数组里的字符串行（供样式口径断言）。"""
-    src = _src()
-    start = src.index("const CSS = [")
-    end = src.index("].join('\\n');", start)
     out = []
-    for line in src[start:end].split("\n"):
-        s = line.strip()
-        if s.startswith('"') and s.endswith('",'):
-            out.append(json.loads(s[:-1]))
-        elif s.startswith("'") and s.endswith("',"):
-            out.append(s[1:-2])
+    for p, start_tok, end_tok in (
+        (PLUGIN_DIR / "frontend" / "css.js", "export const CSS_BASE = [", "\n];"),
+        (FRONTEND_JS, "const CSS_INLINE_COLOR = [", "\n];"),
+    ):
+        txt = p.read_text(encoding="utf-8")
+        start = txt.index(start_tok)
+        end = txt.index(end_tok, start)
+        for line in txt[start:end].split("\n"):
+            s = line.strip()
+            if s.startswith('"') and s.endswith('",'):
+                out.append(json.loads(s[:-1]))
+            elif s.startswith("'") and s.endswith("',"):
+                out.append(s[1:-2])
     return out
 
 
@@ -99,8 +108,11 @@ def _scoped(selector: str) -> bool:
 # ---------------------------------------------------------------- 依赖 / 写盘
 
 
-def test_zero_imports() -> None:
-    assert not re.search(r"^\s*import\s", _src(), re.M), "frontend.js 不应有任何 import"
+def test_only_local_or_shared_imports() -> None:
+    specs = re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", _src(), re.M)
+    for spec in specs:
+        assert spec.startswith(("./frontend/", "/web/shared/")), f"禁止外部 import: {spec}"
+    assert "require(" not in _src()
 
 
 def test_no_write_or_subprocess_tokens() -> None:
