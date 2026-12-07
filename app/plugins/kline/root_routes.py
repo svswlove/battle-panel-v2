@@ -56,6 +56,7 @@ from __future__ import annotations
 import copy
 import contextlib
 import os
+import threading
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -136,7 +137,8 @@ _UNSET: Any = object()
 # 取数经 core 行情门面的接缝 `ctx.quotes.ths_index_weekly()`——凭据读取、代理旁路、
 # SSE/JSON 解析全部在 core（插件不读凭据、不发网络，见模块头）。
 # 60s 记忆：同码同窗口不重复打上游（盘中刷新频繁，避免把上游打挂）。
-_THS_WEEK_MEMO: Dict[str, Tuple[float, Optional[List[Dict[str, Any]]]]] = {}
+_THS_WEEK_MEMO: Dict[Any, Tuple[float, Optional[List[Dict[str, Any]]]]] = {}
+_THS_WEEK_MEMO_LOCK = threading.Lock()
 _THS_WEEK_MEMO_TTL_S = 60.0
 _THS_WEEK_UNAVAILABLE = "同花顺指数周线源不可用（1w 返回 5003/空）"
 
@@ -780,10 +782,10 @@ def _amv_map(ctx: Any, ts_code: str, dates8: List[str]) -> Dict[str, float]:
     lo, hi = _d(min(dates8)), _d(max(dates8))
     try:
         with _db_conn(ctx, AMV_DB) as conn:
-            # ① 指数：全码查 sector_daily（INDEX 层，AMV 唯一源）
+            # ① 指数：全码查 sector_daily（INDEX 层，AMV 唯一源；显式带 level='INDEX' 走索引）
             if "." in full:
                 rows = _rows(conn, "SELECT date, amv FROM sector_daily "
-                                   "WHERE code=? AND date>=? AND date<=?", (full, lo, hi))
+                                   "WHERE level='INDEX' AND code=? AND date>=? AND date<=?", (full, lo, hi))
                 m = {str(r[0]).replace("-", ""): float(r[1]) for r in rows if r[1] is not None}
                 if m:
                     return m
@@ -997,7 +999,7 @@ def _index_amv_map(ctx: Any, code: str, dates8: List[str]) -> Dict[str, float]:
     try:
         with _db_conn(ctx, AMV_DB) as conn:
             rows = _rows(conn, "SELECT date, amv FROM sector_daily "
-                               "WHERE code=? AND date>=? AND date<=?",
+                               "WHERE level IN ('INDEX','L2','L3','CONCEPT') AND code=? AND date>=? AND date<=?",
                          (str(code).strip().upper(), _d(min(dates8)), _d(max(dates8))))
     except Exception:  # noqa: BLE001 - 取不到 = 副图不画（不编造）
         return {}
@@ -1065,8 +1067,10 @@ def _ths_week_bars(ctx: Any, code: str, limit: int,
     代理旁路归 core（见 HANDOFF §4）。门面没有该接缝 / 抛异常 / 返回空 → 一律 None。
     """
     ck = str(code).strip().upper()
+    memo_key = ck if not before8 else f"{ck}|{before8}"
     now = time.time()
-    hit = _THS_WEEK_MEMO.get(ck)
+    with _THS_WEEK_MEMO_LOCK:
+        hit = _THS_WEEK_MEMO.get(memo_key)
     if hit and (now - hit[0]) < _THS_WEEK_MEMO_TTL_S:
         return hit[1]
     # 窗口：周线 limit 根 ≈ limit*7 自然日，留 1.6 倍余量（旧端同式）
@@ -1101,7 +1105,10 @@ def _ths_week_bars(ctx: Any, code: str, limit: int,
     if bars is not None and before8:
         bars = [b for b in bars if b["t"] < str(before8)]
         bars = bars or None
-    _THS_WEEK_MEMO[ck] = (now, bars)
+    with _THS_WEEK_MEMO_LOCK:
+        if len(_THS_WEEK_MEMO) >= 256:
+            _THS_WEEK_MEMO.clear()
+        _THS_WEEK_MEMO[memo_key] = (now, bars)
     return bars
 
 
@@ -1535,7 +1542,7 @@ def _amv_maps_bulk(ctx: Any, codes: Sequence[str],
             if full_codes:
                 marks = ",".join("?" * len(full_codes))
                 rows = _rows(conn, "SELECT code, date, amv FROM sector_daily "
-                                   "WHERE code IN (%s) AND date>=? AND date<=?" % marks,
+                                   "WHERE level='INDEX' AND code IN (%s) AND date>=? AND date<=?" % marks,
                              tuple(full_codes) + (lo, hi))
                 for code, d, amv in rows:
                     if amv is None:
@@ -1649,7 +1656,7 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
         bs = w["bars"]
         dates.append(str(bs[0]["t"])[:8])
         dates.append(str(bs[-1]["t"])[:8])
-    amv_all = _amv_maps_bulk(ctx, [c.split(".")[0] for c in windows], dates)
+    amv_all = _amv_maps_bulk(ctx, list(windows), dates)
 
     # ④ 拼装（只取末 tail 根；数值精度与 _kline_payload 一致）
     items: Dict[str, Any] = {}
@@ -1730,6 +1737,8 @@ def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
                 row = []
             if not row:
                 reason = "未知板块代码"
+            elif row[0][1] is None:
+                reason = "该板块无层级标记"
             elif int(row[0][1]) != want:
                 reason = "该板块为 %s 级，与所选 %d 级不符" % (row[0][1], want)
             else:
@@ -1778,12 +1787,26 @@ def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
         if _is_broad_index(ctx, raw):
             rs: List[Any] = []
         else:
+            # 名称优先读核心缓存的 stock_names JSON（O(1)），避免扫描 700 万行 stock_top
+            jgetter = getattr(ctx, "json_read", None)
+            if callable(jgetter):
+                try:
+                    sn_doc = jgetter("stock_names")
+                    if isinstance(sn_doc, dict):
+                        sn_map = sn_doc.get("names") if isinstance(sn_doc.get("names"), dict) else sn_doc
+                        etf_map = sn_doc.get("etfs") if isinstance(sn_doc.get("etfs"), dict) else {}
+                        found_nm = sn_map.get(stk) or sn_map.get(raw.upper()) or etf_map.get(stk) or etf_map.get(raw.upper())
+                        if found_nm:
+                            name = str(found_nm)
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 with _db_conn(ctx, AMV_DB) as conn:
                     rs = _rows(conn, "SELECT date,amv FROM stock_amv WHERE stock=? ORDER BY date",
                                (stk,))
-                    nm = _rows(conn, "SELECT stock_name FROM stock_top WHERE stock_code=? "
-                                     "ORDER BY date DESC LIMIT 1", (stk,))
+                    if not name:
+                        nm = _rows(conn, "SELECT stock_name FROM stock_top WHERE stock_code=? "
+                                         "ORDER BY date DESC LIMIT 1", (stk,))
             except Exception:  # noqa: BLE001
                 rs = []
         dates = [str(r[0]) for r in rs]
@@ -1966,7 +1989,7 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None) -> Dict[s
     today8 = datetime.now().strftime("%Y%m%d")
     cache_name = ""
     if postclose and not str(date or "").strip():
-        cache_name = "intraday_%s_%s" % (glb, today8)
+        cache_name = "intraday_root_%s_%s" % (glb, today8)
         try:
             hit = ctx.cache_read(cache_name)
         except Exception:  # noqa: BLE001 - 首次/未声明/损坏 → 现拉
@@ -1977,21 +2000,37 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None) -> Dict[s
                     and cached.get("date") == today8 and not cached.get("date_fallback")):
                 return cached
     slots = _slots()
-    days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
 
     want = "".join(ch for ch in str(date or "") if ch.isdigit())[:8]
     if str(date or "").strip() and len(want) != 8:
         raise HTTPException(status_code=400, detail="非法 date：%r（需 YYYYMMDD）" % (date,))
-    if want:
-        resolved, fallback = want, False
-    elif days:
-        resolved = max(days)
-        fallback = (resolved != today8)
-    else:
-        resolved, fallback = today8, False
 
-    raw_bars = days.get(resolved) or []
-    bars = [b for b in (_bar_dict(it, True) for it in raw_bars) if b is not None]
+    days: Dict[str, List[Any]] = {}
+    bars: List[Dict[str, Any]] = []
+    if not want:
+        try:
+            raw_m = _qs(ctx).minute_bars(glb, 241) or []
+        except Exception:  # noqa: BLE001
+            raw_m = []
+        bars_m = [b for b in (_bar_dict(it, True) for it in raw_m) if b is not None]
+        if bars_m:
+            resolved = max(str(b["t"])[:8] for b in bars_m)
+            bars = [b for b in bars_m if str(b["t"])[:8] == resolved]
+            fallback = (resolved != today8)
+        else:
+            days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+            if days:
+                resolved = max(days)
+                fallback = (resolved != today8)
+            else:
+                resolved, fallback = today8, False
+            raw_bars = days.get(resolved) or []
+            bars = [b for b in (_bar_dict(it, True) for it in raw_bars) if b is not None]
+    else:
+        days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+        resolved, fallback = want, False
+        raw_bars = days.get(resolved) or []
+        bars = [b for b in (_bar_dict(it, True) for it in raw_bars) if b is not None]
     # 2026-11-02（主人报「几个月前的分时图打不开」）：`_minute_days` 只盖最近 10 日窗口，
     #   更早的日期直接空 → 落 core 的 `minute_bars_history`（eltdx minutes.history，深到 2017）。
     if not bars and want:

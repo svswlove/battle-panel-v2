@@ -56,14 +56,16 @@ class _Cache:
 
 
 _f10_cache = _Cache(keep=64)
+_F10_STATE_LOCK = threading.Lock()
 _f10_state: dict[str, Any] = {"fail_streak": 0, "skip_until": 0.0}
 
 
 def reset() -> None:
     """清 B2 内存缓存与熔断计数（测试隔离用）。"""
     _f10_cache.clear()
-    _f10_state["fail_streak"] = 0
-    _f10_state["skip_until"] = 0.0
+    with _F10_STATE_LOCK:
+        _f10_state["fail_streak"] = 0
+        _f10_state["skip_until"] = 0.0
 
 
 def _today_str() -> str:
@@ -299,14 +301,18 @@ def _f10_parse_perf(resp: Any) -> dict[str, Any] | None:
     yoy_r: list[Any] = []
     yoy_n: list[Any] = []
     for i in range(len(out["years"])):
-        if i == 0 or out["revenue"][i - 1] in (None, 0) or out["revenue"][i] is None:
+        prev_r = out["revenue"][i - 1] if i > 0 else None
+        cur_r = out["revenue"][i]
+        if i == 0 or prev_r in (None, 0) or cur_r is None:
             yoy_r.append(None)
         else:
-            yoy_r.append(round((out["revenue"][i] / out["revenue"][i - 1] - 1) * 100, 2))
-        if i == 0 or out["net"][i - 1] in (None, 0) or out["net"][i] is None:
+            yoy_r.append(round((cur_r - prev_r) / abs(prev_r) * 100, 2))
+        prev_n = out["net"][i - 1] if i > 0 else None
+        cur_n = out["net"][i]
+        if i == 0 or prev_n in (None, 0) or cur_n is None:
             yoy_n.append(None)
         else:
-            yoy_n.append(round((out["net"][i] / out["net"][i - 1] - 1) * 100, 2))
+            yoy_n.append(round((cur_n - prev_n) / abs(prev_n) * 100, 2))
     out["yoy_rev"], out["yoy_net"] = yoy_r, yoy_n
     if not any(v is not None for v in out["net"] + out["revenue"]):
         return None
@@ -428,6 +434,10 @@ def f10_brief(ctx: Any, glb: str, force: bool = False) -> dict[str, Any]:
         empty["errors"] = ["bad_code"]
         return empty
 
+    hit = None if force else _f10_cache.get(key, F10_TTL)
+    if hit is not None:
+        return dict(hit)
+
     disk = None if force else _f10_b2_load(ctx, key)
     if disk is not None:
         out_d = dict(empty)
@@ -437,10 +447,9 @@ def f10_brief(ctx: Any, glb: str, force: bool = False) -> dict[str, Any]:
         _f10_cache.put(key, dict(out_d))
         return out_d
 
-    hit = None if force else _f10_cache.get(key, F10_TTL)
-    if hit is not None:
-        return dict(hit)
-    if time.monotonic() < float(_f10_state.get("skip_until") or 0.0):
+    with _F10_STATE_LOCK:
+        skip_until = float(_f10_state.get("skip_until") or 0.0)
+    if time.monotonic() < skip_until:
         out = dict(empty)
         out["errors"] = ["circuit_open"]
         return out
@@ -482,7 +491,7 @@ def f10_brief(ctx: Any, glb: str, force: bool = False) -> dict[str, Any]:
         fc = _step("forecast", lambda: call_fn("profit_forecast", key))
         if fc is not None:
             out["forecast"] = _f10_parse_forecast(fc)
-            out["perf"] = _step("perf", lambda: _f10_parse_perf(call_fn("profit_forecast", key)))
+            out["perf"] = _step("perf", lambda: _f10_parse_perf(fc))
         rzrq = _step("rzrq", lambda: _f10_parse_rzrq(call_fn("stock_score", key, section="rzrq")))
         if rzrq:
             out["rzrq"] = rzrq
@@ -501,11 +510,13 @@ def f10_brief(ctx: Any, glb: str, force: bool = False) -> dict[str, Any]:
         or out["sector"] or out["perf"] or out["rzrq"] or out["perf_q"] or out["gdhs"]
     )
     if got_any:
-        _f10_state["fail_streak"] = 0
+        with _F10_STATE_LOCK:
+            _f10_state["fail_streak"] = 0
         _f10_cache.put(key, dict(out))
         _f10_b2_save(ctx, key, dict(out))
     else:
-        _f10_state["fail_streak"] = int(_f10_state.get("fail_streak") or 0) + 1
-        if _f10_state["fail_streak"] >= F10_FAIL_STREAK:
-            _f10_state["skip_until"] = time.monotonic() + F10_SKIP_TTL
+        with _F10_STATE_LOCK:
+            _f10_state["fail_streak"] = int(_f10_state.get("fail_streak") or 0) + 1
+            if _f10_state["fail_streak"] >= F10_FAIL_STREAK:
+                _f10_state["skip_until"] = time.monotonic() + F10_SKIP_TTL
     return out

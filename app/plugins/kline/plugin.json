@@ -41,6 +41,9 @@
       "indicators",
       "l2_mf"
     ],
+    "json": [
+      "stock_names"
+    ],
     "write": [],
     "quotes": true
   },
