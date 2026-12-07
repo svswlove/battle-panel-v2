@@ -121,7 +121,7 @@ const sixDetail = (cell) => {
     + sixTbl(matched) + '</details>';
 };
 
-const sixCard = (cell, i) => {
+export const sixCard = (cell, i) => {
   const rows = cell.rows || [];
   const key = CHIP_KEY[cell.key] || 'd5';
   const chips = (cell.chips && cell.chips.length) ? cell.chips
@@ -153,7 +153,7 @@ const sixCard = (cell, i) => {
     + '</article>';
 };
 
-const fallbackHeadline = (d) => {
+export const fallbackHeadline = (d) => {
   const t = d.temperature || {};
   const gate = t.gate || {};
   const br = t.breadth || {};
@@ -179,7 +179,7 @@ const fallbackHeadline = (d) => {
 };
 
 // 温度区（A：显式给 AMV / MA10 / 差额 / state / 闸门 / 多头 / 涨停；state=多 但低于 MA10 → 单轨未确认）
-const sixTempBar = (d) => {
+export const sixTempBar = (d) => {
   const t = d.temperature || {};
   const ex = t.excess || {};
   const vs = t.amv_vs_ma10 || {};
