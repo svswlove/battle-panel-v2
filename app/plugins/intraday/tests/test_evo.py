@@ -32,6 +32,9 @@ PLUGIN = PANEL / "app" / "plugins" / "intraday"
 FE = PLUGIN / "frontend"
 TESTS = PLUGIN / "tests"
 EVO = FE / "evo.js"
+EVO_CALC = FE / "evo_calc.js"
+EVO_RENDER = FE / "evo_render.js"
+EVO_FILES = (EVO, EVO_CALC, EVO_RENDER)
 FRONTEND = PLUGIN / "frontend.js"
 # PANEL=projects/panel-v2 → parents[0]=projects → parents[1]=OH-WorkSpace（仓库根）
 LEGACY = PANEL.parents[1] / "engine" / "web" / "index.html"
@@ -62,14 +65,15 @@ def _expr(body: str, timeout: int = 120) -> dict:
 
 
 def test_evo_exists_and_is_not_a_stub() -> None:
-    assert EVO.is_file(), "缺 frontend/evo.js"
-    src = EVO.read_text(encoding="utf-8")
-    assert len(src) > 20000, "evo.js 像空壳（%d 字节）" % len(src)
+    for p in EVO_FILES:
+        assert p.is_file(), f"缺 {p.name}"
+    src = "\n".join(p.read_text(encoding="utf-8") for p in EVO_FILES)
+    assert len(src) > 20000, "evo 模块像空壳（%d 字节）" % len(src)
     # 三张图 + 四段结构都要有真实现，不能只留函数名
     for token in ("data-evo=\"amv\"", "data-evo=\"quote\"", "data-evo=\"contrib\"",
                   "evo-split", "evo-pane", "evo-cw", "evo-rank", "evo-lg",
                   "evo-card", "evo-bf"):
-        assert token in src, "evo.js 缺 %s" % token
+        assert token in src, "evo 模块缺 %s" % token
 
 
 def _code_only(path: Path) -> str:
@@ -86,19 +90,21 @@ def _code_only(path: Path) -> str:
 
 def test_evo_has_no_dom_id_shortcuts() -> None:
     """约束②：零 getElementById / 零 document.querySelector（旧页 5 个 id 全部换容器内查询）。"""
-    src = _code_only(EVO)
-    for banned in ("getElementById", "document.querySelector", "document.querySelectorAll",
-                   "document.body", "position:fixed", "position: fixed"):
-        assert banned not in src, "evo.js 出现 %s（应改为容器内查询）" % banned
+    parts = [_code_only(p) for p in EVO_FILES]
+    for p, src in zip(EVO_FILES, parts):
+        for banned in ("getElementById", "document.querySelector", "document.querySelectorAll",
+                       "document.body", "position:fixed", "position: fixed"):
+            assert banned not in src, "%s 出现 %s（应改为容器内查询）" % (p.name, banned)
     # 正例：确实在自己的 body 里查
-    assert "st.body.querySelector" in src or "st.body.querySelectorAll" in src
+    all_src = "\n".join(parts)
+    assert "st.body.querySelector" in all_src or "st.body.querySelectorAll" in all_src
 
 
 def test_evo_state_is_per_instance() -> None:
     """约束①：17 个旧页模块级变量不得以模块级 let 形式存在；每实例自带 AbortController。"""
-    src = EVO.read_text(encoding="utf-8")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in EVO_FILES)
     bad = re.findall(r"^let\s+_?[A-Za-z_$]", src, re.M)
-    assert not bad, "evo.js 出现模块级 let（会跨实例串味）：%s" % bad
+    assert not bad, "evo 模块出现模块级 let（会跨实例串味）：%s" % bad
     assert "new AbortController()" in src, "每实例必须自带 AbortController"
     # 关键状态位必须挂在 state 上（createState 返回对象里出现）
     for field in ("dir:", "mode:", "srt:", "sel:", "hover:", "cursor:", "idxOn:",
@@ -108,12 +114,12 @@ def test_evo_state_is_per_instance() -> None:
 
 def test_evo_has_no_inline_onclick() -> None:
     """约束④：内联 onclick 一律改 data-act 委托（旧页 6 类内联调用）。"""
-    src = _code_only(EVO)
-    assert " onclick=" not in src, "evo.js 里还有内联 onclick"
+    all_src = "\n".join(_code_only(p) for p in EVO_FILES)
+    assert " onclick=" not in all_src, "evo 模块里还有内联 onclick"
     # data-act 属性由 seg() 拼出（act 是变量），所以查「动作名」与「分发分支」两处
     for act in ("evo-mode", "evo-dir", "evo-srt", "evo-idx", "evo-bf", "evo-clear", "evo-goto"):
-        assert "'" + act + "'" in src, "缺动作 %s" % act
-        assert "a === '" + act + "'" in src, "bind 里没分派 %s（按钮会点了没反应）" % act
+        assert "'" + act + "'" in all_src, "缺动作 %s" % act
+        assert "a === '" + act + "'" in all_src, "bind 里没分派 %s（按钮会点了没反应）" % act
 
 
 def test_evo_keeps_fith_empty_function() -> None:
@@ -231,7 +237,7 @@ console.log(JSON.stringify({ h: h, svg: (h.match(/<svg/g) || []).length }));
 
 def test_evo_gapbreak_inherited_from_caliber() -> None:
     """断线口径只许一份实现：evo 必须复用 caliber.lineD（不许自己再写一份断点判断）。"""
-    src = EVO.read_text(encoding="utf-8")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in EVO_FILES)
     assert "from './caliber.js'" in src
     assert "lineD" in src
     assert "3 * 60 * 1000" not in src and "3*60*1000" not in src, \
@@ -333,7 +339,7 @@ def test_evo_rank_click_goes_to_research_not_detail() -> None:
       · frontend.js 的 pickBoard = rsSet(sel) + 滚到研究区头；
       · research.js 的 rsSet('sel') 会把该板块行打上 `tr.pk.sel`（选中效果）并滚进可视区。
     """
-    src = _code_only(EVO)
+    src = "\n".join(_code_only(p) for p in EVO_FILES)
     assert 'data-act="evo-goto"' in src
     assert 'data-open-amv' not in src, "右榜还带着 data-open-amv（会弹板块详情）"
     assert "export function gotoBoard" in src

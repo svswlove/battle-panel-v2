@@ -24,6 +24,7 @@ PLUGIN = PANEL / "app" / "plugins" / "intraday"
 FE = PLUGIN / "frontend"
 TESTS = PLUGIN / "tests"
 GRID = FE / "indexgrid.js"
+GRID_CALC = FE / "indexgrid_calc.js"
 GRID_CSS = FE / "indexgrid.css.js"
 FRONTEND = PLUGIN / "frontend.js"
 PLUGIN_JSON = PLUGIN / "plugin.json"
@@ -43,16 +44,18 @@ def _node(script_path: Path, timeout: int = 120) -> dict:
 
 def test_static_rules() -> None:
     """数据只经注入的 api；零直连行情源、零裸 hex、零 fixed 定位、零动态 import。"""
-    src = GRID.read_text(encoding="utf-8")
-    for banned in ("fetch(", "XMLHttpRequest", "sqlite", "position:fixed", "import("):
-        assert banned not in src, "indexgrid.js 出现 %s（分时口径归 kline，本模块只读）" % banned
+    parts = [GRID.read_text(encoding="utf-8"), GRID_CALC.read_text(encoding="utf-8")]
+    for p, part in zip((GRID, GRID_CALC), parts):
+        for banned in ("fetch(", "XMLHttpRequest", "sqlite", "position:fixed", "import("):
+            assert banned not in part, "%s 出现 %s（分时口径归 kline，本模块只读）" % (p.name, banned)
+        assert "quotes.minute_bars" not in part and "minute_bars(" not in part, \
+            "禁止在 %s 重算分时（09:30 合成 / 13:00 合并 / avg 都归 kline）" % p.name
+        # 颜色：JS 里只允许 token 与类名，不许出现十六进制色值
+        assert not re.search(r"#[0-9a-fA-F]{3,8}\b", part.replace("#" + "ig", "")), "%s 出现裸 hex" % p.name
+    src = "\n".join(parts)
     assert "api.get(" in src, "取数必须走注入的 api"
     assert "/api/p/kline/intraday/" in src, "今日分时走 kline 的 /intraday"
     assert "/api/p/kline/intraday_multi/" in src, "昨日基准走 kline 的 /intraday_multi"
-    assert "quotes.minute_bars" not in src and "minute_bars(" not in src, \
-        "禁止在本模块重算分时（09:30 合成 / 13:00 合并 / avg 都归 kline）"
-    # 颜色：JS 里只允许 token 与类名，不许出现十六进制色值
-    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src.replace("#" + "ig", "")), "indexgrid.js 出现裸 hex"
 
 
 def test_css_scoped_and_token_only() -> None:

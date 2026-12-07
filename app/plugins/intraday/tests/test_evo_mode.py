@@ -22,6 +22,7 @@ import pytest
 PANEL = Path(__file__).resolve().parents[4]      # projects/panel-v2
 PLUGIN = PANEL / "app" / "plugins" / "intraday"
 EVO = PLUGIN / "frontend" / "evo.js"
+EVO_RENDER = PLUGIN / "frontend" / "evo_render.js"
 RUNNER = PLUGIN / "tests" / "evo_mode.mjs"
 
 
@@ -122,7 +123,7 @@ def test_partial_idx_draws_only_present(out: dict) -> None:
 # ---------------------------------------------------------------- ③ 静态：隔离点写死在源码里
 
 def test_mode_isolation_is_in_source() -> None:
-    src = EVO.read_text(encoding="utf-8")
+    src = EVO.read_text(encoding="utf-8") + "\n" + EVO_RENDER.read_text(encoding="utf-8")
     assert "amv-fc-ov" not in src, "预测浮层已于 2026-11-05（标注 73）删除，不该再出现"
     assert "isAmv ? '\\n        ' + allInfoHtml(st) : ''" in src, "allInfoHtml 没有按模式隔离"
     assert "MODE_TITLE" in src
