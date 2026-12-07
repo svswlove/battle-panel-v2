@@ -46,6 +46,12 @@ _OUT_ROOT = (
 )
 OUT_DIR = _OUT_ROOT / "shadow"
 DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.json"
+
+# 基线之后**有意新增**的根路径端点（基线 README 口径：多一条要说明 → 就在这里说明）。
+# 不放进基线快照本体：那份文件是「改造前只读快照」，就地改会让后续批次失去对照点。
+DECLARED_NEW_ROUTES: dict[str, str] = {
+    "/api/health/factor": "因子健康汇总（kline 插件 root 路由，2026-12-07：对账模式/自愈数/未解释清单/状态灯）",
+}
 DEFAULT_SHAPES_BASELINE = ROOT / "docs" / "baseline" / "shapes_20261202.json"
 
 OLD_8800 = os.environ.get("PANEL_SHADOW_OLD_8800", "http://127.0.0.1:8800")
@@ -1448,16 +1454,25 @@ def compare_openapi_routes(
     base_openapi: dict[str, Any],
     cur_openapi: dict[str, Any],
 ) -> dict[str, Any]:
-    """比对 /openapi.json 的路由路径集合与 (path, method) 集合。"""
+    """比对 /openapi.json 的路由路径集合与 (path, method) 集合。
+
+    基线口径（docs/baseline/README.md）是「少一条即红；**多一条要说明**」。说明就写在这里：
+    下面这张表里的路由视为**已声明的新增**（不判 fail，单独列在 declared_new 里可见）；
+    表外的任何多出路由照旧判 fail——不能因为有一张表就把漂移一并放行。
+    """
     base_paths = set((base_openapi.get("paths") or {}).keys())
     cur_paths = set((cur_openapi.get("paths") or {}).keys())
     missing_paths = sorted(base_paths - cur_paths)
-    extra_paths = sorted(cur_paths - base_paths)
+    raw_extra = sorted(cur_paths - base_paths)
+    extra_paths = [p for p in raw_extra if p not in DECLARED_NEW_ROUTES]
+    declared_new = [{"path": p, "reason": DECLARED_NEW_ROUTES[p]}
+                    for p in raw_extra if p in DECLARED_NEW_ROUTES]
 
     base_methods = _extract_openapi_methods(base_openapi)
     cur_methods = _extract_openapi_methods(cur_openapi)
     missing_methods = [list(x) for x in sorted(base_methods - cur_methods)]
-    extra_methods = [list(x) for x in sorted(cur_methods - base_methods)]
+    extra_methods = [list(x) for x in sorted(cur_methods - base_methods)
+                     if x[0] not in DECLARED_NEW_ROUTES]
 
     ok = not (missing_paths or extra_paths or missing_methods or extra_methods)
     return {
@@ -1466,6 +1481,7 @@ def compare_openapi_routes(
         "cur_paths_count": len(cur_paths),
         "missing_paths": missing_paths,
         "extra_paths": extra_paths,
+        "declared_new": declared_new,
         "base_methods_count": len(base_methods),
         "cur_methods_count": len(cur_methods),
         "missing_methods": missing_methods,
@@ -1661,9 +1677,12 @@ def main(argv: list[str] | None = None) -> int:
         f"methods={r['cur_methods_count']}/{r['base_methods_count']} "
         f"shapes_ok={s['checked_json']}+{s['checked_nonjson']} "
         f"skipped={s['skipped_non200']} fails={len(s['failures'])} extras={len(s['extras'])} "
+        f"declared_new={len(r.get('declared_new') or [])} "
         f"({report['elapsed_ms']}ms)"
     )
     print(summary)
+    for d in (r.get("declared_new") or []):
+        print(f"  declared_new {d['path']} — {d['reason']}")
     if not ok:
         if r["missing_paths"] or r["extra_paths"]:
             print(f"  route_diff missing={r['missing_paths']} extra={r['extra_paths']}")
