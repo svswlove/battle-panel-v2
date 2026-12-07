@@ -657,7 +657,15 @@ def _inline_svg_paper(html, md_dir, max_bytes=2_000_000):
 
     def _repl(m):
         src = m.group(1)
-        p = src if os.path.isabs(src) else os.path.join(md_dir, src)
+        if not md_dir or os.path.isabs(src):
+            return m.group(0)
+        base = os.path.realpath(md_dir)
+        p = os.path.realpath(os.path.join(base, src))
+        try:
+            if os.path.commonpath([base, p]) != base:
+                return m.group(0)
+        except ValueError:
+            return m.group(0)
         try:
             if not os.path.exists(p) or os.path.getsize(p) > max_bytes:
                 return m.group(0)
@@ -690,7 +698,10 @@ def _paper_pipeline(md_text, md_dir):
     if not mh or not doc:
         raise RuntimeError("纸面管线未产出 masthead/doc")
     body = _inline_svg_paper(doc.group(1).strip(), md_dir)
-    body = re.sub(r'<script.*?</script>', '', body, flags=re.S)  # 防注入兑底
+    body = re.sub(r'<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>', '', body, flags=re.I)
+    body = re.sub(r'<\s*(?:script|iframe)\b[^>]*>', '', body, flags=re.I)
+    body = re.sub(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', '', body, flags=re.I)
+    body = re.sub(r'(href|src)\s*=\s*(["\']?)\s*(?:javascript|vbscript):[^"\'\s>]*', r'\1=\2#', body, flags=re.I)
     return title, mh.group(0), body, (foot.group(0) if foot else "")
 
 

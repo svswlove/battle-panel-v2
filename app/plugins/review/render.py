@@ -116,6 +116,28 @@ def _md2html():
     return _MD2HTML
 
 
+def _safe_svg_path(md_dir: str, src: str) -> Optional[str]:
+    if not md_dir or not src or os.path.isabs(src):
+        return None
+    base = os.path.realpath(md_dir)
+    resolved = os.path.realpath(os.path.join(base, src))
+    try:
+        if os.path.commonpath([base, resolved]) != base:
+            return None
+    except ValueError:
+        return None
+    return resolved if resolved.lower().endswith(".svg") else None
+
+
+def _sanitize_html(html: str) -> str:
+    html = re.sub(r'<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>', '', html, flags=re.I)
+    html = re.sub(r'<\s*iframe\b[^>]*>[\s\S]*?<\s*/\s*iframe\s*>', '', html, flags=re.I)
+    html = re.sub(r'<\s*(?:script|iframe)\b[^>]*>', '', html, flags=re.I)
+    html = re.sub(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', '', html, flags=re.I)
+    html = re.sub(r'(href|src)\s*=\s*(["\']?)\s*(?:javascript|vbscript):[^"\'\s>]*', r'\1=\2#', html, flags=re.I)
+    return html
+
+
 def _inline_svg(body_html, md_dir, max_bytes=2_000_000):
     """把 `<img src="charts/xxx.svg">` 替换为内联 `<svg>`（旧端 server.py:1274 逐字移植）。
 
@@ -137,7 +159,9 @@ def _inline_svg(body_html, md_dir, max_bytes=2_000_000):
 
     def _repl(m):
         src = m.group(1)
-        p = src if os.path.isabs(src) else os.path.join(md_dir, src)
+        p = _safe_svg_path(md_dir, src)
+        if p is None:
+            return m.group(0)
         try:
             if not os.path.exists(p) or os.path.getsize(p) > max_bytes:
                 return m.group(0)
@@ -148,6 +172,7 @@ def _inline_svg(body_html, md_dir, max_bytes=2_000_000):
         if "<svg" not in svg:  # 非 SVG 内容（防误内联）→ 原样保留
             return m.group(0)
         count["n"] += 1
+        svg = _sanitize_html(svg)
         # 2026-09-13：把整幅白底 rect（历史 MD 自带的旧静态图）改透明 —— 深色主题下不再刺眼。
         # 只改「整宽整高 + fill=#FFFFFF」的背景 rect（正则限首部，低风险，不误伤内容元素）。
         svg = re.sub(r'<rect\s+width="(\d+(?:\.\d+)?)"\s+height="(\d+(?:\.\d+)?)"\s+fill="#FFFFFF"\s*/>',
@@ -184,7 +209,7 @@ def md_to_body_html(md_text, md_dir=None):
             body_html, _ = _inline_svg(body_html, md_dir)
             # 2026-09-13 工单 20260913-0800：此处**不做**任何审计流写入。
             # 本函数是 GET 只读渲染路径（前端复盘 Tab 每 60s 轮询），只读端点不应有写副作用。
-        body_html = re.sub(r'<script.*?</script>', '', body_html, flags=re.S)  # 防注入兑底
+        body_html = _sanitize_html(body_html)  # 防注入兜底
         return title, date_str or custom_meta or "", body_html
     except Exception as exc:  # noqa: BLE001 - 统一抛 RuntimeError，由 render_cached 降级
         raise RuntimeError("复盘 MD 渲染失败: %s: %s" % (type(exc).__name__, exc)) from exc

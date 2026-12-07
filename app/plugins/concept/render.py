@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import html as _html
 import re
 from typing import Callable, Optional
 
@@ -55,8 +56,10 @@ def _linkify_seg(text: str, name_to_code: NameResolver) -> str:
                 hit = (cand, code)
                 break
         if hit:
+            e_code = _html.escape(str(hit[1]), quote=True)
+            e_name = _html.escape(str(hit[0]), quote=True)
             out.append('<span class="k-name" data-open-kline="%s" data-open-name="%s" title="%s · 点击看 K 线">%s</span>'
-                       % (hit[1], hit[0], hit[1], hit[0]))
+                       % (e_code, e_name, e_code, e_name))
             i += len(hit[0])
         else:
             out.append(text[i])
@@ -96,6 +99,9 @@ def md_to_html(md_text: str, name_to_code: Optional[NameResolver] = None) -> str
         output_format="html5")
     html = re.sub(r"(<table>)", r'<div class="md-table-wrap">\1', html)
     html = re.sub(r"(</table>)", r"\1</div>", html)
-    html = re.sub(r"<script.*?</script>", "", html, flags=re.S)   # 防注入兑底
+    html = re.sub(r'<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>', '', html, flags=re.I)
+    html = re.sub(r'<\s*(?:script|iframe)\b[^>]*>', '', html, flags=re.I)
+    html = re.sub(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', '', html, flags=re.I)
+    html = re.sub(r'(href|src)\s*=\s*(["\']?)\s*(?:javascript|vbscript):[^"\'\s>]*', r'\1=\2#', html, flags=re.I)
     html = linkify_stock_names(html, name_to_code)               # 个股名 → 可点（点开 K 线）
     return html
