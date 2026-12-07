@@ -16,12 +16,18 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import quote
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover - stdlib 兜底
+    _orjson = None  # type: ignore[assignment]
 
 from fastapi import APIRouter
 
@@ -36,6 +42,55 @@ from app.core._file_io import (
     lock_path_for,
     prune_backups,
 )
+
+_LIB_IMPORT_LOCK = threading.Lock()
+_JSON_CACHE_LOCK = threading.RLock()
+_JSON_READ_CACHE: dict[Path, tuple[int, int, Any]] = {}
+
+
+def _loads_json_bytes(raw: bytes) -> Any:
+    if _orjson is not None:
+        return _orjson.loads(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def invalidate_json_cache(path: Path | None = None) -> None:
+    """清除核心只读 JSON 文件缓存（全清或按路径清）。"""
+    with _JSON_CACHE_LOCK:
+        if path is None:
+            _JSON_READ_CACHE.clear()
+        else:
+            _JSON_READ_CACHE.pop(path.resolve(), None)
+
+
+def _read_json_file(path: Path, *, use_cache: bool = True) -> Any:
+    """读 UTF-8 JSON 文件；启用缓存时按 `(mtime_ns, size)` 命中并做顶层浅拷贝。"""
+    if not use_cache:
+        if not path.is_file():
+            raise FileNotFoundError(f"文件不存在: {path}")
+        return _loads_json_bytes(path.read_bytes())
+
+    key = path.resolve()
+    try:
+        st = key.stat()
+    except OSError as exc:
+        raise FileNotFoundError(f"文件不存在: {path}") from exc
+    if not path.is_file():
+        raise FileNotFoundError(f"文件不存在: {path}")
+    sig = (int(st.st_mtime_ns), int(st.st_size))
+    with _JSON_CACHE_LOCK:
+        hit = _JSON_READ_CACHE.get(key)
+        if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+            val = hit[2]
+            return copy.copy(val) if isinstance(val, (dict, list)) else val
+
+    data = _loads_json_bytes(key.read_bytes())
+    with _JSON_CACHE_LOCK:
+        if len(_JSON_READ_CACHE) >= 256:
+            _JSON_READ_CACHE.clear()
+        _JSON_READ_CACHE[key] = (sig[0], sig[1], data)
+    return copy.copy(data) if isinstance(data, (dict, list)) else data
+
 
 CORE_VERSION = "0.3.2"
 MANIFEST_VERSION = 1
@@ -647,8 +702,7 @@ class PluginContext:
             raise PermissionError(f"{name} 不在核心只读 panel 白名单内")
         if not path.is_file():
             raise FileNotFoundError(f"panel JSON 不存在: {path}")
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json_file(path, use_cache=(name not in paths.WRITABLE_PANEL))
         if not isinstance(data, dict):
             raise ValueError(f"panel JSON 顶层必须是对象: {path}")
         return data
@@ -666,8 +720,7 @@ class PluginContext:
             raise PermissionError(f"{name} 不在核心只读 JSON 白名单内")
         if not path.is_file():
             raise FileNotFoundError(f"JSON 不存在: {path}")
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        return _read_json_file(path, use_cache=True)
 
     def text_dir(self, name: str) -> Path:
         """只读**文本目录**白名单（4.2 新增）：名字必须同时出现在 manifest.data.text 与全局白名单。
@@ -703,6 +756,9 @@ class PluginContext:
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA cache_size=-65536")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA mmap_size=268435456")
         return conn
 
     # ------------------------------------------------------------ 交易日时钟（2026-11-07）
@@ -804,20 +860,50 @@ class PluginContext:
 
         return _al
 
+    def _write_whitelisted_json(
+        self,
+        kind: str,
+        name: str,
+        path: Path,
+        payload: dict[str, Any],
+        *,
+        indent: int | None,
+    ) -> Path:
+        """白名单 JSON 原子写公共实现：备份（保留 200 份）+ 原子替换 + 审计 + 清缓存。"""
+        from datetime import datetime as _dt
+
+        backup_dir = paths.OUT_DIR / "backups" / name
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = _dt.now().strftime("%Y%m%d_%H%M%S_%f")
+
+        if path.is_file():
+            try:
+                (backup_dir / f"{stamp}.json").write_bytes(path.read_bytes())
+                cand = sorted(backup_dir.glob("*.json"), key=lambda p: p.name)
+                if len(cand) > 200:
+                    for old in cand[:-200]:
+                        try:
+                            old.unlink()
+                        except OSError:
+                            pass
+            except Exception:  # noqa: BLE001 - 备份失败不阻断写入
+                pass
+
+        atomic_write_json_file(path, payload, indent=indent)
+        invalidate_json_cache(path)
+
+        size = 0
+        try:
+            size = path.stat().st_size
+            with open(backup_dir / "audit.log", "a", encoding="utf-8") as f:
+                f.write(f"{stamp}\tplugin={self.id}\tfile={name}\tbytes={size}\n")
+        except Exception:  # noqa: BLE001
+            pass
+        self._logger.info("%s %s by %s (%d bytes)", kind, name, self.id, size)
+        return path
+
     def panel_write(self, name: str, payload: dict[str, Any]) -> Path:
-        """原子写一个**可写白名单**里的生产 JSON（CONTRACT §4.2）。
-
-        与 `panel_json` 对称，但只对 `paths.WRITABLE_PANEL` 里的名字开放，
-        且插件必须在 `manifest.data.write` 里声明。
-
-        安全措施（改生产文件必须可回溯）：
-        1. 名字双白名单校验（manifest + 全局）
-        2. 写前把当前文件备份到 `data/panel_v2/backups/<name>/<时间戳>.json`
-        3. 先写同目录 `.tmp` 再 `os.replace` → 不会产生半个文件
-        4. 每次写追加一行审计日志（`backups/<name>/audit.log`）
-
-        返回写入后的文件路径。
-        """
+        """原子写一个**可写白名单**里的生产 JSON（CONTRACT §4.2）。"""
         if name not in self.manifest.panel_write:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.write 声明 {name}")
         path = paths.panel_writable(name)
@@ -825,39 +911,7 @@ class PluginContext:
             raise PermissionError(f"{name} 不在可写白名单（WRITABLE_PANEL）内")
         if not isinstance(payload, dict):
             raise ValueError("panel_write 的 payload 必须是 dict")
-
-        import os as _os
-        from datetime import datetime as _dt
-
-        path.parent.mkdir(parents=True, exist_ok=True)
-        backup_dir = paths.OUT_DIR / "backups" / name
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = _dt.now().strftime("%Y%m%d_%H%M%S_%f")
-
-        # 1) 备份当前文件（存在才备）
-        if path.is_file():
-            try:
-                (backup_dir / f"{stamp}.json").write_bytes(path.read_bytes())
-            except Exception:  # noqa: BLE001 - 备份失败不阻断写入，但下面会记审计
-                pass
-
-        # 2) 原子写
-        tmp = path.with_name(path.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-            f.flush()
-            _os.fsync(f.fileno())
-        _os.replace(tmp, path)
-
-        # 3) 审计
-        try:
-            size = path.stat().st_size
-            with open(backup_dir / "audit.log", "a", encoding="utf-8") as f:
-                f.write(f"{stamp}\tplugin={self.id}\tfile={name}\tbytes={size}\n")
-        except Exception:  # noqa: BLE001
-            pass
-        self._logger.info("panel_write %s by %s (%d bytes)", name, self.id, size)
-        return path
+        return self._write_whitelisted_json("panel_write", name, path, payload, indent=2)
 
     @contextlib.contextmanager
     def panel_lock(self, name: str, timeout_s: float = 15.0):
@@ -867,67 +921,11 @@ class PluginContext:
         path = paths.panel_writable(name)
         if path is None:
             raise PermissionError(f"{name} 不在可写白名单（WRITABLE_PANEL）内")
-
-        import os as _os
-
-        lock_path = str(path) + ".lock"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = _os.open(lock_path, _os.O_RDWR | _os.O_CREAT, 0o644)
-        locked = False
         try:
-            if _os.name == "nt":
-                import msvcrt  # noqa: PLC0415 - 仅 Windows 需要
-
-                _os.lseek(fd, 0, _os.SEEK_SET)
-                if _os.fstat(fd).st_size == 0:
-                    _os.write(fd, b"0")
-                    _os.lseek(fd, 0, _os.SEEK_SET)
-                deadline = time.time() + max(0.5, float(timeout_s))
-                while True:
-                    try:
-                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                        locked = True
-                        break
-                    except OSError:
-                        if time.time() >= deadline:
-                            raise LockTimeoutError(
-                                f"文件锁超时（{float(timeout_s):.0f}s）：{name}"
-                            ) from None
-                        time.sleep(0.05)
-            else:
-                try:
-                    import fcntl  # noqa: PLC0415 - POSIX 跨进程锁
-                except ImportError:
-                    fcntl = None
-                if fcntl is not None:
-                    deadline = time.time() + max(0.5, float(timeout_s))
-                    while True:
-                        try:
-                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            locked = True
-                            break
-                        except OSError:
-                            if time.time() >= deadline:
-                                raise LockTimeoutError(
-                                    f"文件锁超时（{float(timeout_s):.0f}s）：{name}"
-                                ) from None
-                            time.sleep(0.05)
-            yield lock_path
-        finally:
-            if locked:
-                try:
-                    if _os.name == "nt":
-                        import msvcrt  # noqa: PLC0415
-
-                        _os.lseek(fd, 0, _os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                    else:
-                        import fcntl  # noqa: PLC0415
-
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-            _os.close(fd)
+            with exclusive_lock(path, timeout_s=timeout_s) as sentinel:
+                yield str(sentinel)
+        except FileLockTimeout:
+            raise LockTimeoutError(f"文件锁超时（{float(timeout_s):.0f}s）：{name}") from None
 
     def jsonl_append(
         self,
@@ -937,7 +935,7 @@ class PluginContext:
         truncate_at: int = 0,
         keep_lines: int = 0,
     ) -> Path:
-        """向白名单内追加型 JSONL 流水/审计文件写一行（可选截断）。"""
+        """向白名单内追加型 JSONL 流水/审计文件写一行（可选截断，带文件锁）。"""
         if name not in self.manifest.jsonl_write:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.jsonl 声明 {name}")
         path = paths.jsonl_writable(name)
@@ -948,20 +946,21 @@ class PluginContext:
 
         import os as _os
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        if truncate_at > 0 and keep_lines > 0:
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    lines = f.readlines()
-                if len(lines) > truncate_at:
-                    tmp = path.with_name(f"{path.name}.{_os.getpid()}.tmp")
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        f.writelines(lines[-keep_lines:])
-                    _os.replace(tmp, path)
-            except OSError:
-                pass
+        with exclusive_lock(path, timeout_s=10.0):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            if truncate_at > 0 and keep_lines > 0:
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        lines = f.readlines()
+                    if len(lines) > truncate_at:
+                        tmp = path.with_name(f"{path.name}.{_os.getpid()}.{threading.get_ident()}.tmp")
+                        with open(tmp, "w", encoding="utf-8") as f:
+                            f.writelines(lines[-keep_lines:])
+                        _os.replace(tmp, path)
+                except OSError:
+                    pass
         return path
 
     # ------------------------------------------------------------ 手动触发计划任务（N2 追补）
@@ -1014,20 +1013,13 @@ class PluginContext:
             raise PermissionError(f"{name} 不在状态白名单（READABLE_STATE / WRITABLE_STATE）内")
         if not path.is_file():
             raise FileNotFoundError(f"状态文件不存在: {path}")
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _loads_json_bytes(path.read_bytes())
         if not isinstance(data, dict):
             raise ValueError(f"状态文件顶层必须是对象: {path}")
         return data
 
     def state_write(self, name: str, payload: dict[str, Any]) -> Path:
-        """原子写一个**引擎状态文件**（engine_state / kill_switch / ui_notes，2026-10-24 新增）。
-
-        与 `panel_write` 同一套安全措施（双白名单 + 备份 + 原子替换 + 审计），
-        目标是 `engine/state/` 下的旧系统状态文件：旧执行器与旧壳都直接读这些文件，
-        插件原生写它们 = 旧执行链照常生效，不需要旧 server.py 参与写。
-        manifest 声明字段为 `data.state`（与 data.write 分开，避免读 manifest 时混淆两类写目标）。
-        """
+        """原子写一个**引擎状态文件**（engine_state / kill_switch / ui_notes，2026-10-24 新增）。"""
         if name not in self.manifest.state_write:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.state 声明 {name}")
         path = paths.state_writable(name)
@@ -1035,51 +1027,10 @@ class PluginContext:
             raise PermissionError(f"{name} 不在可写状态白名单（WRITABLE_STATE）内")
         if not isinstance(payload, dict):
             raise ValueError("state_write 的 payload 必须是 dict")
-
-        import os as _os
-        from datetime import datetime as _dt
-
-        path.parent.mkdir(parents=True, exist_ok=True)
-        backup_dir = paths.OUT_DIR / "backups" / name
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = _dt.now().strftime("%Y%m%d_%H%M%S_%f")
-
-        if path.is_file():
-            try:
-                (backup_dir / f"{stamp}.json").write_bytes(path.read_bytes())
-            except Exception:  # noqa: BLE001
-                pass
-
-        tmp = path.with_name(path.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-            f.flush()
-            _os.fsync(f.fileno())
-        _os.replace(tmp, path)
-
-        try:
-            size = path.stat().st_size
-            with open(backup_dir / "audit.log", "a", encoding="utf-8") as f:
-                f.write(f"{stamp}\tplugin={self.id}\tfile={name}\tbytes={size}\n")
-        except Exception:  # noqa: BLE001
-            pass
-        self._logger.info("state_write %s by %s (%d bytes)", name, self.id, size)
-        return path
+        return self._write_whitelisted_json("state_write", name, path, payload, indent=2)
 
     def misc_write(self, name: str, payload: dict[str, Any]) -> Path:
-        """原子写一个**缓存类小文件**（2026-10-24 M1 新增，`data.misc` 白名单）。
-
-        与 `panel_write` / `state_write` 同一套安全措施（双白名单 + 备份 + 原子替换 + 审计），
-        目标是 `夏天-activity/工具/xiaoshi_cache/` 这类**工具缓存/界面设置**：
-        • 不是 data/panel 生产 JSON（那走 panel_write）；
-        • 不是 engine/state 引擎状态（那走 state_write）；
-        • 引擎与执行器都不读，消费方是前端（跨会话保留设置）⇒ 写坏了不影响交易链。
-
-        先例：旧 8800 `PUT /api/kline-indicator-settings`（`engine/server.py:732`，tmp+replace 硬编码）
-        直接写 `xiaoshi_cache/kline_indicator_settings.json`。v2 不把硬编码搬进插件，统一收在这里。
-
-        manifest 声明字段为 `data.misc`（三张写白名单互相独立，读 manifest 时一眼能分清写目标）。
-        """
+        """原子写一个**缓存类小文件**（2026-10-24 M1 新增，`data.misc` 白名单）。"""
         if name not in self.manifest.misc_write:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.misc 声明 {name}")
         path = paths.misc_writable(name)
@@ -1087,57 +1038,12 @@ class PluginContext:
             raise PermissionError(f"{name} 不在可写缓存白名单（WRITABLE_MISC）内")
         if not isinstance(payload, dict):
             raise ValueError("misc_write 的 payload 必须是 dict")
-
-        import os as _os
-        from datetime import datetime as _dt
-
-        path.parent.mkdir(parents=True, exist_ok=True)
-        backup_dir = paths.OUT_DIR / "backups" / name
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = _dt.now().strftime("%Y%m%d_%H%M%S_%f")
-
-        if path.is_file():
-            try:
-                (backup_dir / f"{stamp}.json").write_bytes(path.read_bytes())
-            except Exception:  # noqa: BLE001
-                pass
-
-        tmp = path.with_name(path.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            # 旧端 `json.dump(body, f, ensure_ascii=False)` 无缩进；这里与旧端**逐字节对齐**
-            # （这个文件是前端 setttings 快照，缩进会放大体积且旧端消费方按原样读）。
-            json.dump(payload, f, ensure_ascii=False)
-            f.flush()
-            _os.fsync(f.fileno())
-        _os.replace(tmp, path)
-
-        try:
-            size = path.stat().st_size
-            with open(backup_dir / "audit.log", "a", encoding="utf-8") as f:
-                f.write(f"{stamp}\tplugin={self.id}\tfile={name}\tbytes={size}\n")
-        except Exception:  # noqa: BLE001
-            pass
-        self._logger.info("misc_write %s by %s (%d bytes)", name, self.id, size)
-        return path
+        return self._write_whitelisted_json("misc_write", name, path, payload, indent=None)
 
     def cache_read(self, name: str) -> dict[str, Any]:
-        """读本插件自己的落盘缓存（`data/panel_v2/_cache/<id>/<name>.json`）。
-
-        2026-11-07 新增：盘后结果落盘，重启/机器重开后不用重算（主人：
-        「收盘后的数据就已经固定下来了，没必要每次都重拉重算」）。
-        边界：只给插件自己的目录；版本校验由调用方做（把数据戳放进 payload）。
-        文件不存在 → `FileNotFoundError`（调用方重算）；损坏/非对象 → `ValueError`。
-
-        **三条铁律（主人 2026-11-07 提醒，调用方必须自己守）**：
-        1. 空数据不写：结果为空（榜单/序列 0 条）不得写入，否则会把“无数据”固定成“有数据”。
-        2. 失败不写：取数失败/超时/降级回上一交易日的结果不得写入。
-        3. 日期对齐：读时必须校验 payload 里的数据日 == 当前应有的交易日；
-           不相等就当作 miss，绝不把昨天的缓存当今天返回。
-        core 只提供存储，不做业务判断。
-        """
+        """读本插件自己的落盘缓存（`data/panel_v2/_cache/<id>/<name>.json`）。"""
         path = paths.plugin_cache_path(self.id, name)
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _loads_json_bytes(path.read_bytes())
         if not isinstance(data, dict):
             raise ValueError("缓存顶层必须是对象: %s" % path)
         return data
@@ -1148,12 +1054,13 @@ class PluginContext:
         import os as _os
 
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{_os.getpid()}.tmp")
+        tmp = path.with_name(f"{path.name}.{_os.getpid()}.{threading.get_ident()}.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             _os.fsync(f.fileno())
         _os.replace(tmp, path)
+        invalidate_json_cache(path)
         return path
 
     def cache_write(self, name: str, payload: dict[str, Any]) -> Path:
@@ -1338,32 +1245,27 @@ class PluginContext:
         if banned:
             raise ContractError(f"口径库 {name} 含 import 期副作用（禁止）：{banned}")
         module_name = f"_panel_v2_lib_{name}"
-        module = sys.modules.get(module_name)
-        if module is None:
-            spec = importlib.util.spec_from_file_location(module_name, path)
-            if spec is None or spec.loader is None:
-                raise ContractError(f"无法为口径库 {name} 建立 import spec")
-            module = importlib.util.module_from_spec(spec)
-            # 口径库自身可能 import 同目录兄弟模块（如 amv_contrib -> bj_scope）。
-            # **关键**：口径库自己往往在 import 期执行 `sys.path.insert(0, 它的目录)`，
-            # 而它不会清理。如果不恢复，那个目录就永久留在 sys.path[0]，
-            # 任何插件都能直接 `import amv_regime` 拿到完整模块（含 `_load_total` 那类
-            # 自己连库的函数）—— facade 就成了摆设。
-            # 因此：导入前快照 sys.path，导入后**整体恢复**，丢掉它插的条目。
-            path_before = list(sys.path)
-            parent = str(path.parent)
-            inserted = parent not in sys.path
-            if inserted:
-                sys.path.append(parent)
-            try:
-                sys.modules[module_name] = module
-                spec.loader.exec_module(module)
-            except Exception as exc:  # noqa: BLE001
-                sys.modules.pop(module_name, None)
-                raise ContractError(f"口径库 {name} 导入失败: {type(exc).__name__}: {exc}") from exc
-            finally:
-                # 无条件恢复：属于该库目录的条目一并清掉，不依赖它有没有乱插
-                sys.path[:] = [p for p in path_before if p != parent]
+        with _LIB_IMPORT_LOCK:
+            module = sys.modules.get(module_name)
+            if module is None:
+                spec = importlib.util.spec_from_file_location(module_name, path)
+                if spec is None or spec.loader is None:
+                    raise ContractError(f"无法为口径库 {name} 建立 import spec")
+                module = importlib.util.module_from_spec(spec)
+                # 口径库自身可能 import 同目录兄弟模块（如 amv_contrib -> bj_scope）。
+                # 导入前快照 sys.path，导入后整体恢复，丢掉它插的条目。
+                path_before = list(sys.path)
+                parent = str(path.parent)
+                if parent not in sys.path:
+                    sys.path.append(parent)
+                try:
+                    sys.modules[module_name] = module
+                    spec.loader.exec_module(module)
+                except Exception as exc:  # noqa: BLE001
+                    sys.modules.pop(module_name, None)
+                    raise ContractError(f"口径库 {name} 导入失败: {type(exc).__name__}: {exc}") from exc
+                finally:
+                    sys.path[:] = [p for p in path_before if p != parent]
         missing = [sym for sym in spec_info.exports if not hasattr(module, sym)]
         if missing:
             raise ContractError(f"口径库 {name} 缺少声明导出的符号: {missing}")
@@ -1673,6 +1575,7 @@ def scan_plugin_source(
 
     str_consts = _collect_str_constants(tree)
     core_root_aliases: set[str] = set()
+    bare_app_core = False
     paths_aliases: set[str] = {"paths", "core_paths", "_paths", "_core_paths"}
     paths_func_aliases: dict[str, str] = {}
     sys_aliases: set[str] = set()
@@ -1705,8 +1608,11 @@ def scan_plugin_source(
             for alias in node.names:
                 name = alias.name
                 asname = alias.asname or name.split(".")[0]
-                if name == "app.core" and alias.asname:
-                    core_root_aliases.add(alias.asname)
+                if name == "app.core":
+                    if alias.asname:
+                        core_root_aliases.add(alias.asname)
+                    else:
+                        bare_app_core = True
                 elif name == "app.core.paths":
                     paths_aliases.add(alias.asname or "paths")
                 else:
@@ -1819,11 +1725,14 @@ def scan_plugin_source(
         return (_dotted_name(expr) in sys_path_dotted) or (isinstance(expr, ast.Name) and expr.id in sys_path_aliases)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            if node.value.id in core_root_aliases and node.attr not in ALLOWED_CORE_MODULES:
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name):
+                if node.value.id in core_root_aliases and node.attr not in ALLOWED_CORE_MODULES:
+                    add("R1_CORE_IMPORT", f"app.core.{node.attr}")
+                if node.value.id in pandas_aliases and node.attr in _PANDAS_SQL_FUNCS:
+                    add("R5_FORBIDDEN_DB", f"pandas.{node.attr}")
+            elif bare_app_core and _dotted_name(node.value) == "app.core" and node.attr not in ALLOWED_CORE_MODULES:
                 add("R1_CORE_IMPORT", f"app.core.{node.attr}")
-            if node.value.id in pandas_aliases and node.attr in _PANDAS_SQL_FUNCS:
-                add("R5_FORBIDDEN_DB", f"pandas.{node.attr}")
 
         if isinstance(node, ast.AugAssign) and is_sys_path(node.target):
             add("R2_SYS_PATH", "sys.path.+=")
@@ -1876,11 +1785,14 @@ def scan_plugin_source(
                     if top in _QUOTE_ROOT_MODULES or _match_prefix(mod_arg, _QUOTE_DOTTED_MODULES):
                         add("R6_FORBIDDEN_QUOTE", mod_arg)
 
+            or_arg = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "plugin_id"), None
+            )
             if (
                 (isinstance(node.func, ast.Attribute) and node.func.attr == "output_read")
                 or (isinstance(node.func, ast.Name) and node.func.id in output_read_aliases)
-            ) and node.args and not _is_own_plugin_id_expr(node.args[0]):
-                target = _resolve_str_expr(node.args[0], str_consts) or "<dynamic>"
+            ) and or_arg is not None and not _is_own_plugin_id_expr(or_arg):
+                target = _resolve_str_expr(or_arg, str_consts) or "<dynamic>"
                 if target != plugin_id and target not in declared:
                     add("R3_CROSS_PLUGIN_OUTPUT", f"output_read:{target}")
 
@@ -1891,8 +1803,11 @@ def scan_plugin_source(
                 "plugin_out_dir", "plugin_output_file", "plugin_cache_path",
             } and isinstance(node.func.value, ast.Name) and node.func.value.id in paths_aliases:
                 paths_fn = node.func.attr
-            if paths_fn and node.args and not _is_own_plugin_id_expr(node.args[0]):
-                target = _resolve_str_expr(node.args[0], str_consts) or "<dynamic>"
+            pf_arg = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "plugin_id"), None
+            )
+            if paths_fn and pf_arg is not None and not _is_own_plugin_id_expr(pf_arg):
+                target = _resolve_str_expr(pf_arg, str_consts) or "<dynamic>"
                 if target != plugin_id and target not in declared:
                     add("R3_CROSS_PLUGIN_OUTPUT", f"{paths_fn}:{target}")
 

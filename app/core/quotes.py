@@ -83,12 +83,14 @@ def normalize(code: str) -> str | None:
         return "sz" + body
     if sfx == "BJ":
         return "bj" + body
+    if body.startswith("920"):
+        return "bj" + body
     head = body[0]
-    if head in "65 9".replace(" ", ""):
+    if head in "659":
         return "sh" + body
     if head in "013":
         return "sz" + body
-    if head in "48" or body.startswith("920"):
+    if head in "48":
         return "bj" + body
     return None
 
@@ -358,7 +360,7 @@ def stock_aux(glb: str) -> dict[str, Any]:
         if len(vols) >= 5:
             out["avg5"] = sum(vols[-5:]) / 5.0
     except Exception:  # noqa: BLE001
-        pass
+        today = None
     try:
         prof = call("helpers.stock_profile_table", [glb])
         rows = getattr(prof, "rows", None) or ()
@@ -367,11 +369,12 @@ def stock_aux(glb: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     try:
-        day = None
-        rows = daily_bars(glb, 2)
-        if rows:
-            t = getattr(rows[-1], "time", None)
-            day = t.strftime("%Y%m%d") if hasattr(t, "strftime") else None
+        day = today
+        if not day:
+            rows = daily_bars(glb, 2)
+            if rows:
+                t = getattr(rows[-1], "time", None)
+                day = t.strftime("%Y%m%d") if hasattr(t, "strftime") else None
         lim = call("helpers.daily_price_limits", [glb], trade_date=day) if day else None
         rows2 = getattr(lim, "rows", None) or ()
         if rows2:
@@ -654,7 +657,8 @@ def reset() -> None:
     _aux_cache.clear()
     _order_metrics_cache.clear()
     _xdxr_cache.clear()
-    _f10_b1_cache.clear()
+    _B1_FLOW_CACHE.clear()
+    _B1_FIN_CACHE.clear()
     with _LOCK:
         _drop_client()
     with _F10_LOCK:
@@ -681,7 +685,6 @@ F10_B1_TTL = 300.0
 _F10_LOCK = threading.RLock()
 _F10_CLIENT: dict[str, Any] = {"cli": None}
 _F10_HOSTS = ("static.tdx.com.cn", "hot.icfqs.com")
-_f10_b1_cache = _Cache(keep=256)    # B1 资金流（5min TTL，socket 批）
 
 # ----------------------------------------------------------------------------
 # THS 指数原生周线源（S2 接缝）
@@ -1273,7 +1276,8 @@ def order_quote(ts_code: str) -> dict[str, Any]:
         return {}
     rec = depth(glb)
     aux = stock_aux(glb)
-    ticks = today_ticks(glb)          # 可为空：先按空跑通交易链路
+    # 逐笔成交（tdx.transaction_today）暂不开放逐笔全量扫描：保留空列表兼容旧前端契约。
+    ticks = []
     q = build_quote5_payload(ts_code, rec, ticks=ticks, aux=aux)
     q["fresh"] = _fresh_from_time(q.get("quote_time"))
     q.update(order_metrics(glb))      # atr14 / ma5（保本止损·破五日线）

@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -27,6 +28,7 @@ from app.core import paths
 # 盘后保守兜底钟点：链在 16:10 启动、16:21 才写完主库（11-06 实测），16:40 是链的 READY_DEADLINE。
 POSTCLOSE_HHMM = (16, 40)
 
+_CAL_LOCK = threading.Lock()
 _CAL: dict[str, Any] = {"tried": False, "mod": None, "error": None}
 _DEGRADED: dict[str, Any] = {"active": False, "reason": None}
 
@@ -35,28 +37,40 @@ _DEGRADED: dict[str, Any] = {"active": False, "reason": None}
 def _engine_on_path():
     """临时把 `<WS>/engine` 放进 sys.path，退出时只删本次新增的条目（同 amvlive 手法）。"""
     engine = str(Path(paths.WS) / "engine")
-    inserted = engine not in sys.path
-    if inserted:
-        sys.path.append(engine)
-    try:
-        yield
-    finally:
+    with _CAL_LOCK:
+        inserted = engine not in sys.path
         if inserted:
-            with contextlib.suppress(ValueError):
-                sys.path.remove(engine)
+            sys.path.append(engine)
+        try:
+            yield
+        finally:
+            if inserted:
+                with contextlib.suppress(ValueError):
+                    sys.path.remove(engine)
 
 
 def _calendar_module():
     """懒加载交易日历模块；失败返回 None（不抛，调用方兜底）。"""
     if _CAL["tried"]:
         return _CAL["mod"]
-    _CAL["tried"] = True
-    try:
-        with _engine_on_path():
-            import common.trading_calendar as tc  # noqa: PLC0415 - 懒引入，避免启动期依赖
-        _CAL["mod"] = tc
-    except Exception as exc:  # noqa: BLE001 - 日历缺失不拖垮面板
-        _CAL["error"] = "%s: %s" % (type(exc).__name__, exc)
+    with _CAL_LOCK:
+        if _CAL["tried"]:
+            return _CAL["mod"]
+        _CAL["tried"] = True
+        try:
+            engine = str(Path(paths.WS) / "engine")
+            inserted = engine not in sys.path
+            if inserted:
+                sys.path.append(engine)
+            try:
+                import common.trading_calendar as tc  # noqa: PLC0415 - 懒引入，避免启动期依赖
+                _CAL["mod"] = tc
+            finally:
+                if inserted:
+                    with contextlib.suppress(ValueError):
+                        sys.path.remove(engine)
+        except Exception as exc:  # noqa: BLE001 - 日历缺失不拖垮面板
+            _CAL["error"] = "%s: %s" % (type(exc).__name__, exc)
     return _CAL["mod"]
 
 

@@ -213,6 +213,7 @@ class QuoteFeed:
         self._threads: list[threading.Thread] = []
         # 2026-10-26：行情轮询线程（替代原 QMT 推送订阅），只用启一次
         self._poll_started = False
+        self._poll_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------ 生命周期
 
@@ -259,8 +260,14 @@ class QuoteFeed:
             self._subscribed = set()
             self._seq = 0
             self._seqs = []
-        # 等两个线程退出：supervisor 卡在 1s wait 上，会被 stop event 立刻唤醒
-        for th in self._threads:
+            self._poll_started = False
+            poll_th = self._poll_thread
+            self._poll_thread = None
+        # 等线程退出（含 poll 线程）
+        threads_to_join = list(self._threads)
+        if poll_th is not None:
+            threads_to_join.append(poll_th)
+        for th in threads_to_join:
             if th is threading.current_thread():
                 continue
             try:
@@ -370,10 +377,17 @@ class QuoteFeed:
                     break
         if tick is None:
             return None
-        age = time.time() - float(tick.get("ts") or 0.0)
+        mono = tick.get("mono")
+        ts_val = float(tick.get("ts") or 0.0)
+        ts_init = tick.get("_ts_init")
+        if mono is not None and (ts_init is None or ts_val == float(ts_init)):
+            age = max(0.0, time.monotonic() - float(mono))
+        else:
+            age = time.time() - ts_val
         if age > TICK_MAX_AGE_S:
             return None
         out = dict(tick)
+        out.pop("_ts_init", None)
         out["bids"] = [dict(x) for x in tick.get("bids") or []]
         out["asks"] = [dict(x) for x in tick.get("asks") or []]
         out["age_s"] = round(age, 3)
@@ -409,7 +423,7 @@ class QuoteFeed:
         if not isinstance(base, dict) or not base:
             return {}          # 代码无法归一 / eltdx 全空：沿用 quotes 的 {} 语义
         qm = self.quote(ts_code)
-        if qm is not None and (time.time() - float(qm.get("ts") or 0.0)) <= OVERLAY_WINDOW_S:
+        if qm is not None and float(qm.get("age_s") if qm.get("age_s") is not None else 999.0) <= OVERLAY_WINDOW_S:
             if qm.get("last") is not None:
                 base["last"] = qm["last"]
             if qm.get("bids"):
@@ -420,7 +434,7 @@ class QuoteFeed:
                 base["quote_time"] = qm["quote_time"]
             base["fresh"] = _fresh_from_time(qm.get("quote_time"))
             base["src"] = "qmt"
-            base["qmt_age_s"] = round(time.time() - float(qm.get("ts") or 0.0), 3)
+            base["qmt_age_s"] = round(float(qm.get("age_s") or 0.0), 3)
         else:
             base["src"] = "eltdx"
         return base
@@ -529,6 +543,8 @@ class QuoteFeed:
             "asks": _levels(row.get("askPrice"), row.get("askVol")),
             "quote_time": quote_time,
             "ts": now,
+            "_ts_init": now,
+            "mono": time.monotonic(),
             "fresh": _fresh_from_time(quote_time),
         }
 
@@ -555,21 +571,24 @@ class QuoteFeed:
     def _consume_loop(self, evt: threading.Event) -> None:
         while not evt.is_set():
             try:
-                self._drain_once()
+                first = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self._drain_once(first=first)
             except Exception:  # noqa: BLE001 - 消费者不许死
                 logger.exception("QuoteFeed 派发异常")
-            evt.wait(self._dispatch_interval_s)
+            if self._dispatch_interval_s > 0:
+                evt.wait(self._dispatch_interval_s)
 
-    def _drain_once(self) -> int:
-        """drain 一次队列并派发（**同步方法，测试用**）；返回派发的标的数。
-
-        同 code 只留**最后一条**：盘口一秒变几十次，插件只关心最终状态，
-        逐条派发会让 listener 被无意义地打爆。
-        """
+    def _drain_once(self, first: dict[str, Any] | None = None) -> int:
+        """drain 一次队列并派发（**同步方法，测试用**）；返回派发的标的数。"""
         evt = self._stop_evt
         if evt is not None and evt.is_set():
             return 0                     # stop() 后不得再回调 listener
         batch: dict[str, dict[str, Any]] = {}
+        if isinstance(first, dict):
+            batch[str(first.get("code") or "")] = first
         while True:
             try:
                 tick = self._queue.get_nowait()
@@ -715,11 +734,19 @@ class QuoteFeed:
             self._ever_connected = True
             need_start = not self._poll_started
             self._poll_started = True
+            stop_evt = self._stop_evt
         logger.info("QuoteFeed 行情源就绪（eltdx）")
         self._subscribe_all()
         if need_start:
-            threading.Thread(target=self._poll_loop, daemon=True,
-                             name="quote-feed-poll").start()
+            poll_th = threading.Thread(
+                target=self._poll_loop,
+                args=(stop_evt,),
+                daemon=True,
+                name="quote-feed-poll",
+            )
+            with self._lock:
+                self._poll_thread = poll_th
+            poll_th.start()
         return True
 
     def _subscribe_all(self) -> bool:
@@ -765,22 +792,22 @@ class QuoteFeed:
         self._on_quote(datas)
         return True
 
-    def _poll_loop(self) -> None:
+    def _poll_loop(self, evt: threading.Event | None = None) -> None:
         """行情轮询线程（MIGRATED 2026-10-26）：1s 一轮，代替推送订阅。"""
         while True:
-            evt = self._stop_evt
-            if evt is not None and evt.is_set():
+            cur_evt = evt or self._stop_evt
+            if cur_evt is not None and cur_evt.is_set():
                 break
             try:
                 self._poll_once()
             except Exception as exc:  # noqa: BLE001 - 单轮失败不杀线程
                 self._set_error(f"行情轮询: {type(exc).__name__}: {exc}")
-            if evt is not None:
-                evt.wait(1.0)
+            if cur_evt is not None:
+                cur_evt.wait(1.0)
+                if cur_evt.is_set():
+                    break
             else:
                 time.sleep(1.0)
-            if evt is not None and evt.is_set():
-                break
 
     def _unsubscribe_quiet(self) -> None:
         """停机清理（MIGRATED 2026-10-26）：轮询无订阅句柄，只需清空登记。"""

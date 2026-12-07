@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import paths
+from app.core._file_io import atomic_write_json_file
 
 logger = logging.getLogger("panel_v2.notify")
 
@@ -79,9 +80,25 @@ _dedup: dict[str, float] = {}
 _dedup_lock = threading.Lock()
 _token = {"token": None, "expires": 0.0}
 _stats = {"sent": 0, "failed": 0, "dropped": 0}
+_state_lock = threading.Lock()
+_cfg_lock = threading.Lock()
+_cfg_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
 #: 投递回执：dedup_key → {status, msg_id, msg_ts, sent_at, error}
 _receipts: dict[str, dict[str, Any]] = {}
 _receipt_lock = threading.Lock()
+
+
+def _file_sig(p: Path) -> tuple[str, int, int] | None:
+    try:
+        st = p.stat()
+        return (str(p), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (str(p), -1, -1)
+
+
+def _stats_inc(key: str, delta: int = 1) -> None:
+    with _state_lock:
+        _stats[key] = int(_stats.get(key) or 0) + delta
 
 
 # ---------------------------------------------------------------- 配置
@@ -115,10 +132,13 @@ def _read_yaml_qq(path: Path) -> dict[str, Any]:
 
 
 def load_config() -> dict[str, Any]:
-    """读面板私有 notify.json；缺失/不完整时回退 Hana 宿主 bridge.qq。
+    """读面板私有 notify.json；缺失/不完整时回退 Hana 宿主 bridge.qq（按 stat 缓存）。"""
+    global _cfg_cache
+    sig = (_file_sig(CONFIG_FILE), _file_sig(HANA_CONFIG), _file_sig(HANA_CONFIG_FALLBACK))
+    with _cfg_lock:
+        if _cfg_cache is not None and _cfg_cache[0] == sig:
+            return dict(_cfg_cache[1])
 
-    返回 {enabled, app_id, client_secret, openid, source}；凭据字段只在进程内使用。
-    """
     cfg: dict[str, Any] = {"enabled": False, "app_id": "", "client_secret": "", "openid": "", "source": "none"}
     try:
         raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -141,6 +161,8 @@ def load_config() -> dict[str, Any]:
                 cfg["source"] = "hana:" + path.parent.name
                 cfg["enabled"] = True
                 break
+    with _cfg_lock:
+        _cfg_cache = (sig, dict(cfg))
     return cfg
 
 
@@ -167,9 +189,10 @@ def _http_json(url: str, payload: dict[str, Any] | None, headers: dict[str, str]
 
 
 def _access_token(cfg: dict[str, Any]) -> str:
-    now = time.time()
-    if _token["token"] and now < _token["expires"] - TOKEN_EARLY:
-        return _token["token"]
+    with _state_lock:
+        now = time.time()
+        if _token["token"] and now < _token["expires"] - TOKEN_EARLY:
+            return _token["token"]
     status, body = _http_json(TOKEN_URL,
                               {"appId": cfg["app_id"], "clientSecret": cfg["client_secret"]},
                               {"Content-Type": "application/json"})
@@ -179,8 +202,9 @@ def _access_token(cfg: dict[str, Any]) -> str:
     token = data.get("access_token")
     if not token:
         raise RuntimeError("QQ token 响应缺 access_token")
-    _token["token"] = token
-    _token["expires"] = now + int(data.get("expires_in") or TOKEN_TTL)
+    with _state_lock:
+        _token["token"] = token
+        _token["expires"] = time.time() + int(data.get("expires_in") or TOKEN_TTL)
     return token
 
 
@@ -219,34 +243,32 @@ def send_qq(title: str, body: str) -> dict[str, Any]:
 def _record_health(ok: bool, err: Any = None, info: dict[str, Any] | None = None) -> None:
     """写健康快照。`origin` 标明写者（panel=生产进程 / test=测试隔离目录）。"""
     try:
-        try:
-            h = json.loads(HEALTH_FILE.read_text(encoding="utf-8"))
-            if not isinstance(h, dict):
+        with _state_lock:
+            try:
+                h = json.loads(HEALTH_FILE.read_text(encoding="utf-8"))
+                if not isinstance(h, dict):
+                    h = {}
+            except (OSError, ValueError):
                 h = {}
-        except (OSError, ValueError):
-            h = {}
-        now = time.strftime("%Y-%m-%d %H:%M:%S")
-        h["updated_at"] = now
-        h["origin"] = ORIGIN
-        if ok:
-            h["last_ok_ts"] = now
-            h["consecutive_fails"] = 0
-            h["last_error"] = None
-            if info and info.get("msg_id"):
-                h["last_msg_id"] = info["msg_id"]
-                h["last_msg_ts"] = info.get("msg_ts") or now
-        else:
-            h["last_fail_ts"] = now
-            h["consecutive_fails"] = int(h.get("consecutive_fails") or 0) + 1
-            h["last_error"] = str(err)[:200]
-        health = dict(h)
-        health["sent"] = _stats["sent"]
-        health["failed"] = _stats["failed"]
-        health["dropped"] = _stats["dropped"]
-        HEALTH_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = HEALTH_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(health, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, HEALTH_FILE)
+            now = time.strftime("%Y-%m-%d %H:%M:%S")
+            h["updated_at"] = now
+            h["origin"] = ORIGIN
+            if ok:
+                h["last_ok_ts"] = now
+                h["consecutive_fails"] = 0
+                h["last_error"] = None
+                if info and info.get("msg_id"):
+                    h["last_msg_id"] = info["msg_id"]
+                    h["last_msg_ts"] = info.get("msg_ts") or now
+            else:
+                h["last_fail_ts"] = now
+                h["consecutive_fails"] = int(h.get("consecutive_fails") or 0) + 1
+                h["last_error"] = str(err)[:200]
+            health = dict(h)
+            health["sent"] = _stats["sent"]
+            health["failed"] = _stats["failed"]
+            health["dropped"] = _stats["dropped"]
+            atomic_write_json_file(HEALTH_FILE, health, indent=None)
     except Exception:  # noqa: BLE001 - 健康落盘失败不得影响主流程
         pass
 
@@ -255,38 +277,37 @@ def _append_log(item: dict[str, Any], error: str | None = None,
                 result: dict[str, Any] | None = None) -> None:
     """写一条推送日志。真实推送必须带 `status` + `msg_id`（有 id 才算落地）。"""
     try:
-        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if LOG_FILE.stat().st_size > LOG_MAX_BYTES:
-                LOG_FILE.write_text("", encoding="utf-8")
-        except OSError:
-            pass
-        rec = dict(item)
-        rec["origin"] = ORIGIN
-        if error:
-            rec["status"] = "failed"
-            rec["error"] = error[:200]
-        else:
-            res = result or {}
-            msg_id = str(res.get("msg_id") or "")
-            rec["status"] = "confirmed" if msg_id else "sent"
-            rec["msg_id"] = msg_id or None
-            rec["msg_ts"] = res.get("msg_ts") or None
-        with LOG_FILE.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        with _state_lock:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if LOG_FILE.is_file() and LOG_FILE.stat().st_size > LOG_MAX_BYTES:
+                    tail = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]
+                    LOG_FILE.write_text("\n".join(tail) + ("\n" if tail else ""), encoding="utf-8")
+            except OSError:
+                pass
+            rec = dict(item)
+            rec["origin"] = ORIGIN
+            if error:
+                rec["status"] = "failed"
+                rec["error"] = error[:200]
+            else:
+                res = result or {}
+                msg_id = str(res.get("msg_id") or "")
+                rec["status"] = "confirmed" if msg_id else "sent"
+                rec["msg_id"] = msg_id or None
+                rec["msg_ts"] = res.get("msg_ts") or None
+            with LOG_FILE.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
 
 def _save_receipts() -> None:
     try:
-        RECEIPT_FILE.parent.mkdir(parents=True, exist_ok=True)
         with _receipt_lock:
             items = list(_receipts.items())[-RECEIPT_KEEP:]
             doc = dict(items)
-        tmp = RECEIPT_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, RECEIPT_FILE)
+        atomic_write_json_file(RECEIPT_FILE, doc, indent=None)
     except OSError:
         pass
 
@@ -332,6 +353,10 @@ def read_health() -> dict[str, Any] | None:
 def status() -> dict[str, Any]:
     cfg = load_config()
     h = read_health() or {}
+    with _state_lock:
+        sent = _stats["sent"]
+        failed = _stats["failed"]
+        dropped = _stats["dropped"]
     return {
         "ok": True,
         "channel": "qq",
@@ -339,9 +364,9 @@ def status() -> dict[str, Any]:
         "configured": _configured(cfg),
         "source": cfg.get("source"),
         "queued": _q.qsize(),
-        "sent": _stats["sent"],
-        "failed": _stats["failed"],
-        "dropped": _stats["dropped"],
+        "sent": sent,
+        "failed": failed,
+        "dropped": dropped,
         "last_ok_ts": h.get("last_ok_ts"),
         "last_fail_ts": h.get("last_fail_ts"),
         "consecutive_fails": h.get("consecutive_fails", 0),
@@ -391,7 +416,7 @@ def enqueue(event: str, title: str, body: str = "", *, dedup_key: str | None = N
             _q.get_nowait()
         except queue.Empty:
             pass
-        _stats["dropped"] += 1
+        _stats_inc("dropped")
         try:
             _q.put_nowait(item)
         except queue.Full:
@@ -406,7 +431,7 @@ def _worker() -> None:
         try:
             res = send_qq(item["title"], item["body"]) or {}
             msg_id = str(res.get("msg_id") or "")
-            _stats["sent"] += 1
+            _stats_inc("sent")
             _record_health(True, info=res)
             _record_receipt(item.get("key"), {
                 "status": "confirmed" if msg_id else "sent",
@@ -417,7 +442,7 @@ def _worker() -> None:
             })
             _append_log(item, result=res)
         except Exception as exc:  # noqa: BLE001 - 单条失败不影响后续
-            _stats["failed"] += 1
+            _stats_inc("failed")
             _record_health(False, exc)
             _record_receipt(item.get("key"), {
                 "status": "failed", "msg_id": None, "msg_ts": None,
@@ -448,10 +473,10 @@ def test_send() -> dict[str, Any]:
     try:
         res = send_qq(title, body) or {}
     except Exception as exc:  # noqa: BLE001 - API 层统一包装
-        _stats["failed"] += 1
+        _stats_inc("failed")
         _record_health(False, exc)
         return {"ok": False, "detail": str(exc)[:300]}
-    _stats["sent"] += 1
+    _stats_inc("sent")
     _record_health(True, info=res)
     _append_log({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "level": "info",
                  "event": "NOTIFY_TEST", "title": title, "body": body, "key": "test"},

@@ -13,7 +13,9 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+import contextlib
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
@@ -245,7 +247,67 @@ def create_app(
     pdir = Path(plugins_dir) if plugins_dir is not None else paths.PLUGINS_DIR
     wdir = Path(web_dir) if web_dir is not None else paths.WEB_DIR
 
-    app = FastAPI(title="作战面板 v2", version=CORE_VERSION, docs_url="/api/docs", redoc_url=None)
+    @contextlib.asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        from app.core import notify as _notify  # noqa: PLC0415
+        from app.core import prewarm as _prewarm  # noqa: PLC0415
+
+        _notify.start()
+        _prewarm.start(_app)
+        if os.environ.get("PANEL_V2_FEED", "0") == "1":
+            from app.core.feed import get_feed  # noqa: PLC0415
+
+            get_feed().start()
+            logger.info("PANEL_V2_FEED=1，QMT feed 已启动")
+        try:
+            yield
+        finally:
+            try:
+                _prewarm.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            if os.environ.get("PANEL_V2_FEED", "0") == "1" or "app.core.feed" in sys.modules:
+                try:
+                    mod = sys.modules.get("app.core.feed")
+                    if mod is not None:
+                        mod.get_feed().stop()
+                    elif os.environ.get("PANEL_V2_FEED", "0") == "1":
+                        from app.core.feed import get_feed  # noqa: PLC0415
+
+                        get_feed().stop()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    app = FastAPI(
+        title="作战面板 v2",
+        version=CORE_VERSION,
+        docs_url="/api/docs",
+        redoc_url=None,
+        lifespan=_lifespan,
+    )
+
+    @app.middleware("http")
+    async def _csrf_origin_guard(request: Request, call_next):
+        if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
+            allowed_hosts = {"localhost", "127.0.0.1", "::1", "testserver"}
+            origin = request.headers.get("origin")
+            if origin is not None:
+                host = urlparse(origin).hostname
+                if host not in allowed_hosts:
+                    return JSONResponse(
+                        {"error": "csrf_origin_rejected", "origin": origin[:120]},
+                        status_code=403,
+                    )
+            else:
+                referer = request.headers.get("referer")
+                if referer is not None:
+                    host = urlparse(referer).hostname
+                    if host is not None and host not in allowed_hosts:
+                        return JSONResponse(
+                            {"error": "csrf_referer_rejected", "referer": referer[:120]},
+                            status_code=403,
+                        )
+        return await call_next(request)
 
     records = _load_all(pdir)
     by_id: dict[str, PluginRecord] = {r.id: r for r in records}
@@ -605,41 +667,6 @@ def create_app(
         "web_dir": str(wdir),
         "records": {r.id: r for r in records},
     }
-
-    # ------------------------------------------------------------ QMT feed 生命周期（4.1.3a-2）
-    #
-    # 默认**不启动**：测试环境没有 QMT，一旦 import 就连接会让跑测变慢变脏。
-    # 打开方式只有 `PANEL_V2_FEED=1`（`run.ps1` 已设），即生产 8810 常驻。
-    # start() 幂等（见 feed.QuoteFeed.start），所以 create_app() 被测试多次调用也不会多起线程。
-    @app.on_event("startup")
-    def _start_feed() -> None:
-        # 预警推送 sender 线程（幂等；没消息时阻塞在 queue.get，无 IO）
-        from app.core import notify as _notify  # noqa: PLC0415
-        _notify.start()
-        # 盘后预热线程（2026-11-07）：读后台看板判断数据就绪，空闲时把首屏结果先算一遍。
-        # 没清单/没就绪就空转，不产生请求；daemon 线程随进程退出。
-        from app.core import prewarm as _prewarm  # noqa: PLC0415
-        _prewarm.start(app)
-        # 快讯采集定时器已退役并归档至 docs/archive/retired_code/news_scheduler.py；
-        # 按需采集走 `python -m news_events ingest`。
-        if os.environ.get("PANEL_V2_FEED", "0") != "1":
-            return
-        from app.core.feed import get_feed  # noqa: PLC0415 - 环境变量关着就不 import
-
-        feed = get_feed()
-        # 把已声明的订阅标的登记进去：目前没有插件声明，先留接口；
-        # 前端/后端后续调 ctx.feed.ensure() 增量补。
-        feed.start()
-        logger.info("PANEL_V2_FEED=1，QMT feed 已启动")
-
-    @app.on_event("shutdown")
-    def _stop_feed() -> None:
-        # 停机只 stop，不 reset：进程要退了，保留单例让状态可读（幂等 + 不抛）。
-        from app.core import prewarm as _prewarm  # noqa: PLC0415
-        _prewarm.stop()
-        from app.core.feed import get_feed  # noqa: PLC0415
-
-        get_feed().stop()
 
     return app
 

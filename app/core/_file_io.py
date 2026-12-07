@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 try:
     import msvcrt  # noqa: F401 - Windows 生产路径
@@ -136,17 +137,23 @@ def _replace_retry(src: Path, dst: Path, retries: int = 6, poll_s: float = 0.05)
 
 def atomic_write_json_file(
     path: Path,
-    payload: str,
+    payload: str | dict[str, Any] | list[Any],
     *,
+    indent: Optional[int] = None,
     retries: int = 6,
     poll_s: float = 0.05,
 ) -> None:
-    """原子写文本：tmp(pid+thread) → fsync → os.replace 重试；失败抛异常。"""
+    """原子写文本或 JSON 对象：tmp(pid+thread) → fsync → os.replace 重试；失败抛异常。"""
+    text = (
+        payload
+        if isinstance(payload, str)
+        else json.dumps(payload, ensure_ascii=False, indent=indent)
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(payload)
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         _replace_retry(tmp, path, retries=retries, poll_s=poll_s)
