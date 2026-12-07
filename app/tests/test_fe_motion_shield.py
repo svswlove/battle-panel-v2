@@ -57,6 +57,8 @@ MODIFIED_JS_FILES = [
     PLUGINS / "kline" / "frontend" / "legacy_panels.js",
     PLUGINS / "review" / "frontend.js",
     PLUGINS / "sector" / "frontend" / "detail.js",
+    PLUGINS / "sector" / "frontend" / "detail_render.js",
+    PLUGINS / "sector" / "frontend" / "board_ui.js",
     PLUGINS / "sector" / "frontend" / "legacy.css.js",
     PLUGINS / "sector" / "frontend.js",
     PLUGINS / "daxiao" / "frontend.js",
@@ -64,6 +66,7 @@ MODIFIED_JS_FILES = [
     PLUGINS / "daxiao" / "frontend" / "sphere.js",
     PLUGINS / "thermometer" / "frontend.js",
     PLUGINS / "valuation" / "frontend.js",
+    PLUGINS / "valuation" / "frontend" / "skin.js",
 ]
 
 
@@ -177,9 +180,9 @@ def test_kline_modal_shield_and_entry() -> None:
 
 def test_sector_and_slow_domain_cards_loading_states() -> None:
     """板块详情及大霄/温度计/估值卡片需具备防塌陷或就地等待态。"""
-    detail_js = _read(PLUGINS / "sector" / "frontend" / "detail.js")
+    detail_js = _read(PLUGINS / "sector" / "frontend" / "detail.js") + _read(PLUGINS / "sector" / "frontend" / "detail_render.js")
     legacy_css_js = _read(PLUGINS / "sector" / "frontend" / "legacy.css.js")
-    sector_js = _read(PLUGINS / "sector" / "frontend.js")
+    sector_js = _read(PLUGINS / "sector" / "frontend.js") + _read(PLUGINS / "sector" / "frontend" / "board_ui.js")
     daxiao_js = _read(PLUGINS / "daxiao" / "frontend.js")
     daxiao_css_js = _read(PLUGINS / "daxiao" / "frontend" / "css.js")
     thm_js = _read(PLUGINS / "thermometer" / "frontend.js")

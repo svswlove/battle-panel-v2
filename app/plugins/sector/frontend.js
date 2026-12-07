@@ -19,11 +19,14 @@
  *      卸载时移除监听与浮层，不留定时器。
  */
 
-import { createCompute, LEVEL_NAME } from './frontend/compute.js';
-import { el, seg, buildPanel, nextSort, renderDirectory, esc, HM_CSS } from './frontend/board.js';
-import { vizRows, renderGrid, renderQuad } from './frontend/views.js';
-import { openDetail, mountDetail } from './frontend/detail.js';
+import { createCompute } from './frontend/compute.js';
+import { el, nextSort, HM_CSS } from './frontend/board.js';
+import { openDetail } from './frontend/detail.js';
 import { injectCardCss } from './frontend/legacy.css.js';
+import {
+  buildCardDom, paintControls, paintStFilter, syncSliders, renderDir,
+  onSearch, renderMain, renderIdx, tipEnsure, tipShow, tipHide,
+} from './frontend/board_ui.js';
 
 // 壳层直调入口（2026-10-26）：嵌入旧页时 v2 是**单卡模式**，切卡会把用户正在看的卡换掉、
 // 而父页 Tab 还停在原处，两边就会不同步。壳需要一份能脱离卡生命周期单独开弹窗的能力。
@@ -199,145 +202,12 @@ const card = {
   // ------------------------------------------------------------ 骨架
 
   _build() {
-    const root = el('div', { class: 'sector-card' });
-    this.root = root;
-
-    // 工具栏：结构与类名照 8002（.controls > .ctrl-row），样式表从那边原样搬来。
-    this.controls = el('div', { class: 'controls' });
-    const row1 = el('div', { class: 'ctrl-row' });
-    this.levelSeg = el('span');
-    this.searchBox = el('div', { class: 'searchbox' });
-    this.searchInput = el('input', {
-      type: 'search',
-      placeholder: '搜索板块 / 概念…',
-      'aria-label': '搜索板块或概念',
-      autocomplete: 'off',
-    });
-    this.searchDrop = el('div', { class: 'search-drop', hidden: '' });
-    this.searchInput.addEventListener('input', () => this._onSearch());
-    this.searchInput.addEventListener('focus', () => this._onSearch());
-    this.searchInput.addEventListener('blur', () => {
-      // 延迟关闭：让下拉项的 click 先触发
-      setTimeout(() => { if (this.searchDrop) this.searchDrop.hidden = true; }, 140);
-    });
-    this.searchBox.append(this.searchInput, this.searchDrop);
-
-    this.periodSeg = el('span');
-    this.btnPrev = el('button', { type: 'button', class: 'step', 'aria-label': '前一交易日', title: '前一交易日' }, '◀');
-    this.dateAEl = el('span', { class: 'rr-date' }, '—');
-    this.dateArrow = el('span', { class: 'rr-arrow' }, '→');
-    this.dateBEl = el('span', { class: 'rr-date cur' }, '—');
-    this.btnNext = el('button', { type: 'button', class: 'step', 'aria-label': '后一交易日', title: '后一交易日' }, '▶');
-    this.btnPrev.addEventListener('click', () => this._stepDay(-1));
-    this.btnNext.addEventListener('click', () => this._stepDay(1));
-    this.viewSeg = el('span');
-
-    /* 结构标签筛选（2026-10-27 主人要）——照需求：「根据徽标筛选显示的板块」。
-     * 单选取一（不做多选组合：多选后「量价齐升+结构偏弱」这种互斥组合会让人误以为有含义）。
-     * 选中后只影响**显示**，不改排序、不改榜单口径、不重算任何指标。
-     * 标签需 stock_state（近 31 日），超出覆盖时整排禁用并标出原因。 */
-    this.stFilter = 'all';
-    this.stSeg = el('span', { class: 'st-seg' });
-    row1.append(this.levelSeg, this.searchBox, this.periodSeg,
-      this.btnPrev, this.dateAEl, this.dateArrow, this.dateBEl, this.btnNext,
-      this.viewSeg, this.stSeg);
-
-    // 区间微调（双滑块，折叠，8002 .advbox）
-    this.adv = el('details', { class: 'advbox' });
-    this.adv.append(el('summary', null, '区间微调（双滑块）'));
-    const advRow = el('div', { class: 'adv-body' });
-    this.btnFirst = el('button', { type: 'button', class: 'step', title: '最早交易日' }, '⏮');
-    this.btnLast = el('button', { type: 'button', class: 'step', title: '最新交易日' }, '⏭');
-    this.btnFirst.addEventListener('click', () => this._jumpEdge(false));
-    this.btnLast.addEventListener('click', () => this._jumpEdge(true));
-    const dual = el('div', { class: 'dual' });
-    this.dualTrack = el('div', { class: 'track' });
-    this.dualFill = el('div', { class: 'fill' });
-    this.dualGrab = el('div', { class: 'grab', role: 'slider', tabindex: '0' });
-    this.rangeA = el('input', { type: 'range', 'aria-label': '基准日（区间起点）' });
-    this.rangeB = el('input', { type: 'range', 'aria-label': '当前日（区间终点）' });
-    this.rangeA.addEventListener('input', () => this._onRange('A'));
-    this.rangeB.addEventListener('input', () => this._onRange('B'));
-    dual.append(this.dualTrack, this.dualFill, this.dualGrab, this.rangeA, this.rangeB);
-    advRow.append(this.btnFirst, dual, this.btnLast);
-    this.adv.append(advRow);
-    this.controls.append(row1, this.adv);
-
-    // 分类目录（常显，不折叠，无标题/面包屑；2026-11-15 主人定：
-    // 分类是主要筛选手段，chip 行本身已表达「有哪些组、当前选哪个」，标题与面包屑均为冗余）
-    this.l1Box = el('div', { class: 'l1box' });
-    this.l1Dir = el('div', { class: 'dir' });
-    const l1Body = el('div', { class: 'l1-body' });
-    l1Body.append(this.l1Dir);
-    this.l1Box.append(l1Body);
-
-    this.status = el('div', { class: 'meta' }, '加载中…');
-    this.body = el('div', { class: 'sec-stage' });
-    this.note = el('div', { class: 'foot' });
-    this.note.innerHTML = '<b>口径</b>：板块 = 同花顺 THS 行业（二级 / 三级）+ 概念；'
-      + '活跃市值涨跌幅 = 0AMV 引擎（<b>不复权</b>）环比；真实涨跌幅 = THS 板块指数环比'
-      + '（<b>沪深全A 例外</b>：走通达信 <b>880008 全A等权</b>日线，与实时卡/同花顺一致）。'
-      + '<b>权重</b> = 板块活跃市值 ÷ 大盘活跃市值；<b>权重变化</b> 单位 <b>pp</b>（百分点，非 %）；'
-      + '<b>活跃涨跌</b> = 活跃市值区间涨跌幅（%）。'
-      + '<br><b>读法</b>：<b>权重变化</b> = 板块在活跃市值总量里的<b>份额迁移</b>'
-      + '（<b>相对</b>量：正 = 比大盘强，<b>不等于上涨</b>，也不等于钱流入）；'
-      + '<b>活跃涨跌</b> 答「该板块自己涨跌多少」（<b>绝对</b>）。'
-      + '<b>方向由同一个数决定</b>：权重变化为正 ⇔ 活跃涨跌 > 大盘活跃涨跌，'
-      + '所以「权重涨 + 活跃跌」只在<b>大盘活跃市值下跌</b>时出现，不是独立结构信号。'
-      + '　<b>在榜</b> = 近 30 交易日进过同侧榜（前 / 后 10%）的天数。'
-      + '<br><b>驱动徽标</b>：<b>文字=驱动类型，颜色=价格方向</b>（红涨 / 绿跌）。'
-      + '只比两个百分比——<b>AMV 涨幅</b>与<b>价格涨幅</b>（同窗口、同单位）：'
-      + '<b>齐升</b>（AMV↑价↑）/ <b>虚涨</b>（AMV↑价↓，换手抬起来的）/ '
-      + '<b>独涨</b>（AMV↓价↑，换手在退）/ <b>齐跌</b>（AMV↓价↓）。'
-      + '<b>虚涨</b>用橙色强调——活跃市值在涨但价格在跌，<b>即使站上多头区间也不可信</b>。'
-      + '悬停可看两个百分比和差额（差额 = 换手贡献，pp）。结构观察，不是买卖信号。';
-
-    this.noteFold = el('details', { class: 'sec-foot-fold' });
-    this.noteFold.append(el('summary', null, '口径与驱动徽标说明'), this.note);
-
-    root.append(this.controls, this.l1Box, this.status, this.body, this.noteFold);
-    this.host.append(root);
-
-    this._paintControls();
+    buildCardDom(this);
   },
 
-  /** 重画工具条（层级/周期/视图高亮）。任何改 state 的路径都必须紧跟一次，
-   *  否则按钮高亮会停在旧值 —— 点了生效、但按钮不动，比不生效更难判断。 */
+  /** 重画工具条（层级/周期/视图高亮）。 */
   _paintControls() {
-    // 层级
-    this.levelSeg.textContent = '';
-    this.levelSeg.append(seg(
-      LEVEL_IDS.map((id) => ({ v: id, t: LEVEL_SHORT[id] })),
-      this.level,
-      (v) => { this.level = v; this.drillL1 = null; this._paintControls(); this._loadAll(); },
-    ));
-    // 周期
-    this.periodSeg.textContent = '';
-    this.periodSeg.append(seg(
-      PERIODS.map((n) => ({ v: n, t: n + '天' })),
-      this.winN,
-      (v) => this._setWindow(v),
-    ));
-    // 视图
-    this.viewSeg.textContent = '';
-    this.viewSeg.append(seg(VIEWS, this.view, (v) => {
-      this.view = v;
-      this._paintControls();
-      this._render();
-      if (this.body) {
-        this.body.classList.remove('is-enter');
-        void this.body.offsetWidth;
-        this.body.classList.add('is-enter');
-      }
-    }));
-
-    /* 结构标签筛选（单选取一）。
-     * 覆盖不足（超出 stock_state 的 31 日）时整排禁用并解释原因，
-     * 而不是留一排点了没反应的按钮。 */
-    this._paintStFilter();
-
-    // 一级目录显隐：行业层（申万一级）与概念层（四组）都有归属
-    this.l1Box.hidden = !this._hasL1();
+    paintControls(this, { LEVEL_IDS, LEVEL_SHORT, PERIODS, VIEWS });
   },
 
   /** 当前层的目录键：L2→l2 / L3→l3 / CONCEPT→concept；INDEX 无一级归属。 */
@@ -352,49 +222,8 @@ const card = {
     return this.level === 'CONCEPT';
   },
 
-  /** 结构标签筛选栏（2026-10-27）。
-   *  只在「表格」视图且非指数层可用（网格/四象不筛，避免与它们的 Top-N 截断叠成两层）。
-   *  当天没算出任何标签（超出 31 日覆盖）→ 禁用 + 提示。 */
   _paintStFilter() {
-    if (!this.stSeg) return;
-    this.stSeg.textContent = '';
-    const idxMode = this.level === 'INDEX' || this.view !== 'table';
-    /* 可用性判据：不是「有没有算过分项」，而是「今天有没有可标的异常」。
-     * 全都正常的一天（无巨量档）筛选栏就没意义，直接禁用并说明原因。 */
-    let nTagged = 0;
-    let nHit = 0;
-    for (const k of Object.keys(this.flowMap || {})) {
-      const st = (this.flowMap[k] || {}).st;
-      if (st) {
-        nTagged++;
-        if (st.label) nHit++;
-      }
-    }
-    const noData = nTagged === 0;
-    const disabled = idxMode || noData;
-
-    /* 四类短名：齐升 / 虚涨 / 独涨 / 齐跌。
-     * 2026-10-27 主人定：只比 AMV 涨幅与价格涨幅两个百分比，不分项。
-     * 因此不再依赖 stock_state（股本快照），**历史日期也能算**。 */
-    const items = [{ v: 'all', t: '全部' }].concat(
-      ['虚涨', '齐升', '齐跌', '独涨'].map((t) => ({ v: t, t })),
-    );
-    const box = seg(items, disabled ? 'all' : this.stFilter, (v) => {
-      if (disabled) return;
-      this.stFilter = v;
-      this._paintControls();
-      this._render();
-    });
-    if (disabled) {
-      box.classList.add('is-off');
-      box.title = idxMode
-        ? '驱动徽标只在「表格」视图的板块层可用'
-        : '该日缺 AMV 或价格数据';
-    } else {
-      box.title = '按 AMV 驱动筛选：虚涨（AMV涨但价格跌）/ 齐升 / 齐跌 / 独涨'
-        + '。徽标颜色表示价格方向：红涨 / 绿跌。';
-    }
-    this.stSeg.append(box);
+    paintStFilter(this);
   },
 
   // ------------------------------------------------------------ 取数
@@ -527,51 +356,11 @@ const card = {
   },
 
   _syncSliders() {
-    const rr = this.rankRecent;
-    if (!rr) return;
-    const lo = 0, hi = rr.dates.length - 1;
-    this.rangeA.min = String(lo); this.rangeA.max = String(hi);
-    this.rangeB.min = String(lo); this.rangeB.max = String(hi);
-    this.rangeA.value = String(this.dayA);
-    this.rangeB.value = String(this.dayB);
-    this.dateAEl.textContent = rr.dates[this.dayA] || '—';
-    this.dateBEl.textContent = rr.dates[this.dayB] || '—';
-    const pct = (v) => ((v - lo) / (hi - lo)) * 100;
-    const l = pct(this.dayA), r = pct(this.dayB);
-    this.dualFill.style.left = l + '%';
-    this.dualFill.style.width = Math.max(0, r - l) + '%';
-    if (r - l < 1.2) { this.dualGrab.style.left = 'calc(' + l + '% - 6px)'; this.dualGrab.style.width = '12px'; }
-    else { this.dualGrab.style.left = l + '%'; this.dualGrab.style.width = (r - l) + '%'; }
-    this.dualGrab.setAttribute('aria-valuemin', String(lo));
-    this.dualGrab.setAttribute('aria-valuemax', String(hi));
-    this.dualGrab.setAttribute('aria-valuenow', String(this.dayA));
-    this.btnPrev.disabled = this.dayB <= lo;
-    this.btnNext.disabled = this.dayB >= hi;
-    this.btnFirst.disabled = this.dayB === lo && this.dayA === lo;
-    this.btnLast.disabled = this.dayB === hi;
+    syncSliders(this);
   },
 
-  /** 分类目录（chip 行），仅概念层有。概念层的 l1 = 四组（题材/风格/政策区域/自建），按固定组序排。
-   *  当前位置由 chip 的 .on 高亮表达，不渲染标题/面包屑（2026-11-15 主人定）。 */
   _renderDir() {
-    if (!this._hasL1()) { this.l1Box.hidden = true; return; }
-    this.l1Box.hidden = false;
-    const isConcept = this.level === 'CONCEPT';
-    const GROUP_ORDER = ['题材', '风格', '政策区域', '自建'];
-    const l1s = Array.from(new Set(
-      ((this.catalog && this.catalog[this._catKey()]) || [])
-        .filter((m) => m && m.l1 && !m.exclude)
-        .map((m) => m.l1),
-    )).sort((a, b) => (isConcept
-      ? (GROUP_ORDER.indexOf(a) + 1 || 99) - (GROUP_ORDER.indexOf(b) + 1 || 99)
-      : a.localeCompare(b, 'zh')));
-    const pick = (val) => {
-      this.drillL1 = val;
-      this._renderDir();
-      this._setStatus();
-      this._render();
-    };
-    renderDirectory(this.l1Dir, l1s, this.drillL1, pick);
+    renderDir(this);
   },
 
   // ------------------------------------------------------------ 交互
@@ -613,36 +402,8 @@ const card = {
     this._recompute({ reloadFlow: true });
   },
 
-  /** 搜索下拉（8002 `doSearch` 的 .sd-item 结构逐字：.sd-lv 层级胶囊 + .sd-nm 名称 + .sd-extra 归属）。 */
   _onSearch() {
-    const kw = (this.searchInput.value || '').trim();
-    if (!kw) { this.searchDrop.hidden = true; this.searchDrop.innerHTML = ''; return; }
-    const cat = this.catalog || {};
-    const all = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || [], cat.index || []);
-    const LV_TAG = { L1: '一级', L2: '二级', L3: '三级', CONCEPT: '概念', INDEX: '指数' };
-    const hit = all.filter((m) => m && (String(m.name || '').indexOf(kw) >= 0 || String(m.code || '').indexOf(kw) >= 0)).slice(0, 12);
-    if (!hit.length) {
-      this.searchDrop.innerHTML = '<div class="sd-empty">无匹配板块</div>';
-    } else {
-      this.searchDrop.innerHTML = hit.map((x) => (
-        '<button class="sd-item" data-lv="' + esc(x.level) + '" data-code="' + esc(x.code)
-        + '" data-name="' + esc(x.name) + '">'
-        + '<span class="sd-lv lv-' + esc(String(x.level).toLowerCase()) + '">'
-        + (LV_TAG[x.level] || x.level) + '</span>'
-        + '<span class="sd-nm">' + esc(x.name) + '</span>'
-        + '<span class="sd-extra">' + (x.l1 ? esc(x.l1) : '')
-        + (x.n_members != null ? ' · ' + x.n_members + '只' : '') + '</span>'
-        + '</button>')).join('');
-      this.searchDrop.querySelectorAll('.sd-item').forEach((b) => {
-        b.addEventListener('mousedown', (ev) => ev.preventDefault());
-        b.addEventListener('click', () => {
-          this.searchDrop.hidden = true;
-          this.searchInput.value = b.dataset.name;
-          this._openDetail(b.dataset.code, b.dataset.name, b.dataset.lv);
-        });
-      });
-    }
-    this.searchDrop.hidden = false;
+    onSearch(this);
   },
 
   /** 表头排序：点同键翻转，换键回默认降序。 */
@@ -685,182 +446,25 @@ const card = {
   },
 
   _render() {
-    if (this.destroyed || !this.rankRecent) return;
-    const C = this._buildCompute();
-    this.body.textContent = '';
-    const name = LEVEL_NAME[this.level] || this.level;
-    const idxMode = this.level === 'INDEX';
-    const lists = C.computeBoardLists(this.dayB);
-
-    if (this.view === 'table') {
-      // 指数层（照 8002 setIdxPanels/renderIdxDetail）：左栏全列指数 + 右栏内联走势与数据
-      if (idxMode) {
-        this._renderIdx();
-        return;
-      }
-      const wrap = el('div', { class: 'panels' });
-      const st = { dayB: this.dayB, winN: this._effectiveWin(), drillL1: this.drillL1, sortKey: this.sortKey, sortDir: this.sortDir };
-      const common = {
-        C, state: st, flowMap: this.flowMap, idxMode,
-        onSort: (k) => this._onSort(k),
-        onOpen: (code, nm) => this._openDetail(code, nm, this.level),
-        tipShow: (t, ev, moveOnly, hit) => this._tipShow(t, ev, moveOnly, hit),
-        tipHide: () => this._tipHide(),
-        stFilter: this.stFilter,
-      };
-      wrap.append(
-        buildPanel(Object.assign({}, common, { side: 'in', title: name + ' · 活跃市值变化 前10%' })),
-        buildPanel(Object.assign({}, common, { side: 'out', title: name + ' · 活跃市值变化 后10%' })),
-      );
-      this.body.append(wrap);
-      return;
-    }
-
-    if (lists.warmup) {
-      this.body.append(el('div', { class: 'rb-empty' }, '该日历史不足 ' + this._effectiveWin() + ' 天（窗口未填满），请往后选日期'));
-      return;
-    }
-    // 指数层：工作台本来就是「全列指数」（不切 10%）⇒ 单栅全列（网格/四象同样全量）
-    const idxRows = idxMode ? C.computeAllRows(this.dayB).rows.map((r) => Object.assign({}, r, { side: 'in' })) : null;
-    // 四象按 Top N 档位截断（8002 sliceTop：N 是每侧条数，退出行不显示）
-    let scope = lists;
-    if (!idxMode && this.view === 'quad') {
-      const k = (this.vizTopQ === 'all') ? Infinity : Math.max(1, Number(this.vizTopQ) || 10);
-      scope = { topIn: lists.topIn.slice(0, k), exitsIn: [],
-        topOut: lists.topOut.slice(0, k), exitsOut: [], warmup: lists.warmup };
-    }
-    const rows = vizRows(idxMode ? null : scope, this.flowMap, null, idxRows);
-    const hostBox = el('div');
-    this.body.append(hostBox);
-    const common = {
-      rows, C, levelName: name, idxMode, flowMap: this.flowMap,
-      vizTopQ: this.vizTopQ,
-      dayA: this.dayA,
-      onTopQ: (n) => { this.vizTopQ = n; this._render(); },
-      onRerender: () => this._render(),
-      width: Math.max(560, this.body.clientWidth || this.host.clientWidth || 720),
-      onOpen: (code, nm) => this._openDetail(code, nm, this.level),
-      tipShow: (t, ev, moveOnly) => this._tipShow(t, ev, moveOnly),
-      tipHide: () => this._tipHide(),
-    };
-    // 图视图（8002 结构：.vizbox > .viz-cap 说明行 + #vizStage 绘图区）。
-    // 必须先挂容器再画：四象要按容器实宽算 viewBox，未挂载时 clientWidth=0，
-    // 退回 fallback 后 SVG 被等比放大（实测字大 2.3 倍、气泡溢出）。
-    const vizbox = el('div', { class: 'vizbox' });
-    const scopeTxt = idxMode
-      ? '全部指数（' + rows.length + ' 个，工作台本就是全列）'
-      : (this.view === 'grid'
-        ? '前10% / 后10%（含退出）'
-        : (this.vizTopQ === 'all' ? '全部榜单' : '前' + this.vizTopQ + ' / 后' + this.vizTopQ) + '（不含退出）')
-        + '（' + rows.filter((r) => r.side === 'in').length + ' + ' + rows.filter((r) => r.side === 'out').length + ' 个）';
-    vizbox.append(el('div', { class: 'viz-cap' }, name + ' · 区间 ' + this._effectiveWin() + ' 交易日 · ' + scopeTxt
-      + ' · 红涨绿跌 · ' + (this.view === 'grid' ? '点格子开详情卡' : '点气泡钉住对比（可多钉）· 点右侧板块名开详情')));
-    const stage = el('div', { id: 'vizStage' });
-    vizbox.append(stage);
-    hostBox.append(vizbox);
-    stage.append(this.view === 'grid' ? renderGrid(common) : renderQuad(common));
+    renderMain(this);
   },
 
-  // ------------------------------------------------------------ 指数层（照 8002 setIdxPanels / renderIdxDetail）
-
-  /**
-   * 指数层：左栏全量指数（12 个）+ 右栏选中指数的走势与数据（内联）。
-   *
-   * 数据来源：compute.computeAllRows（不切 10%）→ buildPanel(rowsAll)。
-   * 右栏复用 detail.js 的 mountDetail（同一个 paintCard/bindCard，禁第二套渲染）。
-   * 交互（2026-11-05 主人标注 81 修正 11-03 的误解）：
-   *   · 点行 = 换右栏（快速预览，右栏右上角 ↻ 重算本卡）；
-   *   · 点名称 / 右键菜单 = 弹详情卡（与板块同一套 openDetail）。
-   */
   _renderIdx() {
-    const C = this.C || this._buildCompute();
-    const all = C.computeAllRows(this.dayB);
-    // 每次重画都要先清 body：点行换选中是直调本函数（不经 _render），不清就会叠出第二份 12 行
-    this.body.textContent = '';
-    if (this._detailInst) { this._detailInst.destroy(); this._detailInst = null; }
-    if (all.warmup) {
-      this.body.append(el('div', { class: 'rb-empty' }, '该日历史不足 ' + this._effectiveWin() + ' 天（窗口未填满），请往后选日期'));
-      return;
-    }
-    const rows = all.rows;
-    if (rows.length && !rows.some((r) => r.code === this.idxSel)) this.idxSel = rows[0].code;
-
-    /* 指数层：列表全量（只有 12 个，不切 10%）+ 右栏内联走势与数据。
-       2026-11-03（标注 65）曾把右栏整块删掉换成纯弹卡，2026-11-05（标注 81）判断为误解：
-       右栏（含右上角 ↻ 重算）恢复，点行仍只换右栏，弹卡走名称 / 右键菜单。 */
-    const wrap = el('div', { class: 'panels idx' });
-    wrap.append(buildPanel({
-      side: 'in', title: '各大指数 · 全部（' + rows.length + '）', C,
-      state: { dayB: this.dayB, winN: this._effectiveWin(), drillL1: this.drillL1, sortKey: this.sortKey, sortDir: this.sortDir },
-      flowMap: this.flowMap, idxMode: true,
-      rowsAll: rows, selCode: this.idxSel,
-      onSort: (k) => this._onSort(k),
-      onSelect: (code, nm) => { this.idxSel = code; this._renderIdx(); },
-      onOpen: (code, nm) => this._openDetail(code, nm, 'INDEX'),
-      tipShow: (t, ev, moveOnly, hit) => this._tipShow(t, ev, moveOnly, hit),
-      tipHide: () => this._tipHide(),
-    }));
-    this.body.append(wrap);
-
-    // 右栏：详情卡挂在左栏之外的独立容器（8002 是 .panel-out 的 #listOut）
-    const panelOut = el('div', { class: 'panel panel-out idx-right' });
-    const hd = el('div', { class: 'panel-hd' });
-    hd.append(el('span', { class: 'sw sw-in' }), el('span', null, '走势与数据'));
-    panelOut.append(hd);
-    const list = el('ol', { class: 'list', 'data-side': 'out' });
-    const li = el('li', { class: 'idx-detail' });
-    list.append(li);
-    panelOut.append(list);
-    wrap.append(panelOut);
-
-    const sel = rows.find((r) => r.code === this.idxSel) || rows[0];
-    if (!sel) return;
-    this._detailInst = mountDetail(li, {
-      api: this.ctx.api,
-      code: sel.code,
-      name: sel.name,
-      level: 'INDEX',
-      winN: this._effectiveWin(),
-      date: this.rankRecent ? this.rankRecent.dates[this.dayB] : null,
-      onPeriod: (n) => { this._setWindow(n); },
-      onRemount: () => this._renderIdx(),
-      tipShow: (t, ev, moveOnly, hit) => this._tipShow(t, ev, moveOnly, hit),
-      tipHide: () => this._tipHide(),
-    });
+    renderIdx(this);
   },
 
   // ------------------------------------------------------------ 浮层与详情
 
   _tip(fresh) {
-    if (!this._tipEl) {
-      this._tipEl = el('div', { class: 'sector-card-tip', hidden: '' });
-      document.body.append(this._tipEl);
-    }
-    return this._tipEl;
+    return tipEnsure(this, fresh);
   },
 
   _tipShow(payload, ev, moveOnly, hitTip) {
-    const t = this._tip();
-    if (!moveOnly && payload) {
-      t.classList.toggle('hit-tip', !!hitTip);   // 色格图浮层要放宽 max-width（8002 #vizTip.hit-tip）
-      t.textContent = '';
-      if (payload instanceof Node) t.append(payload);
-      else t.innerHTML = String(payload);
-      t.hidden = false;
-    }
-    if (t.hidden) return;
-    const pad = 12;
-    const r = t.getBoundingClientRect();
-    let x = ev.clientX + pad;
-    let y = ev.clientY + pad;
-    if (x + r.width > window.innerWidth - 8) x = ev.clientX - r.width - pad;
-    if (y + r.height > window.innerHeight - 8) y = ev.clientY - r.height - pad;
-    t.style.left = x + 'px';
-    t.style.top = y + 'px';
+    tipShow(this, payload, ev, moveOnly, hitTip);
   },
 
   _tipHide() {
-    if (this._tipEl) this._tipEl.hidden = true;
+    tipHide(this);
   },
 
   _openDetail(code, name, level) {

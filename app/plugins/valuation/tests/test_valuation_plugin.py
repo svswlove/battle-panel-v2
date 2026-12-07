@@ -32,6 +32,7 @@ from app.plugins.valuation import backend as valuation  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND = PLUGIN_DIR / "frontend.js"
+SKIN = PLUGIN_DIR / "frontend" / "skin.js"
 CORE_DIR = ROOT / "app" / "core"
 
 TITLE = "<title>PEG 估值选股仪表盘 · 低估成长股雷达</title>"
@@ -295,7 +296,7 @@ def test_meta_exposes_refresh_script_key(fake_ws):
 # 不改产物、不复制色板。下面守三条：皮肤不许自带色值、桥必须读面板实测 token、嵌回时双页头要收。
 
 def test_skin_layer_carries_no_hardcoded_colors():
-    src = _read(FRONTEND)
+    src = _read(SKIN)
     assert "const SKIN_CSS = `" in src
     skin = src.split("const SKIN_CSS = `", 1)[1].split("`;", 1)[0]
     # 注释里允许出现色名说明，先剥注释再查
@@ -306,7 +307,7 @@ def test_skin_layer_carries_no_hardcoded_colors():
 
 
 def test_token_bridge_reads_panel_theme_not_own_palette():
-    src = _read(FRONTEND)
+    src = _read(SKIN)
     for mapping in ("['--bg', '--bg']", "['--card', '--card']", "['--red', '--up']", "['--green', '--down']"):
         assert mapping in src, f"token 桥缺映射 {mapping}"
     assert "getPropertyValue" in src, "token 桥必须读面板 themes.css 的实测值"
@@ -316,7 +317,7 @@ def test_token_bridge_reads_panel_theme_not_own_palette():
 
 
 def test_embed_skin_removes_duplicate_header_starfield_and_width_cap():
-    src = _read(FRONTEND)
+    src = _read(SKIN)
     assert "const EMBED_CLASS = 'panel-embed'" in src
     assert "html.panel-embed h1" in src, "嵌回时产物自己的大标题要让位给面板工具条"
     assert ".badges{display:none" in src, "状态徽标重复，嵌回时收起"
@@ -326,9 +327,8 @@ def test_embed_skin_removes_duplicate_header_starfield_and_width_cap():
 
 
 def test_skin_is_applied_on_every_frame_load():
-    src = _read(FRONTEND)
-    assert "function applySkin(frameEl)" in src
-    assert "applySkin(next);" in src, "每次 iframe 载入（含切主题重挂）都要重新灌皮肤"
+    assert "function applySkin(frameEl)" in _read(SKIN)
+    assert "applySkin(next);" in _read(FRONTEND), "每次 iframe 载入（含切主题重挂）都要重新灌皮肤"
 
 
 def test_card_height_no_longer_overshoots_stage_padding():
@@ -342,7 +342,7 @@ def test_card_height_no_longer_overshoots_stage_padding():
 # 做法 = 注入 CSS + 一段幂等 DOM 手术（产物本身不动）。
 
 def test_layout_dom_surgery_is_idempotent_and_merges_folds():
-    src = _read(FRONTEND)
+    src = _read(SKIN)
     assert "function enhance(frameEl)" in src
     assert "root.dataset.xPatched" in src, "DOM 手术必须幂等（切 tab / 切主题不重复跑）"
     assert 'kpis.after(more)' in src, "第二排指标要常驻紧跟主排，不再折叠"
@@ -352,7 +352,7 @@ def test_layout_dom_surgery_is_idempotent_and_merges_folds():
 
 
 def test_layout_grid_and_row_alignment():
-    src = _read(FRONTEND)
+    src = _read(SKIN)
     assert "#tab-scan{display:grid" in src, "扫描页要改 12 栅格"
     assert "align-items:stretch" in src, "行内卡片要等高，消除缺角"
     assert "x-row-dist" in src, "分布行改 7:5"
