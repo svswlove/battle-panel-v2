@@ -97,27 +97,38 @@ def quantile(sorted_values: Sequence[float], q: float) -> Optional[float]:
 
 
 def rank_desc(values: Sequence[Number]) -> List[Optional[int]]:
-    """降序名次（method='min'：并列取最小名次；缺失 → None）。"""
+    """降序名次（O(N log N)，method='min'：并列取最小名次；缺失 → None）。"""
     valid = [(i, float(v)) for i, v in enumerate(values) if is_num(v)]
     out: List[Optional[int]] = [None] * len(values)
-    for i, v in valid:
-        better = sum(1 for _, w in valid if w > v)
-        out[i] = better + 1
+    if not valid:
+        return out
+    valid.sort(key=lambda x: -x[1])
+    last_val: Optional[float] = None
+    last_rank = 1
+    for pos, (i, v) in enumerate(valid, 1):
+        if last_val is None or v != last_val:
+            last_rank = pos
+            last_val = v
+        out[i] = last_rank
     return out
 
 
 def rank_desc_by_group(keys: Sequence[str], values: Sequence[Number]) -> List[Optional[int]]:
-    """组内降序名次（板块内分用）。组键相同才互相比较；缺失 → None。"""
+    """组内降序名次（O(N log N)，板块内分用）。组键相同才互相比较；缺失 → None。"""
     out: List[Optional[int]] = [None] * len(values)
-    groups: Dict[str, List[int]] = {}
+    groups: Dict[str, List[tuple[int, float]]] = {}
     for i, (k, v) in enumerate(zip(keys, values)):
         if is_num(v):
-            groups.setdefault(k, []).append(i)
-    for idxs in groups.values():
-        for i in idxs:
-            v = float(values[i])  # type: ignore[arg-type]
-            better = sum(1 for j in idxs if float(values[j]) > v)  # type: ignore[arg-type]
-            out[i] = better + 1
+            groups.setdefault(k, []).append((i, float(v)))  # type: ignore[arg-type]
+    for pairs in groups.values():
+        pairs.sort(key=lambda x: -x[1])
+        last_val: Optional[float] = None
+        last_rank = 1
+        for pos, (i, v) in enumerate(pairs, 1):
+            if last_val is None or v != last_val:
+                last_rank = pos
+                last_val = v
+            out[i] = last_rank
     return out
 
 

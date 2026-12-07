@@ -157,7 +157,9 @@ def check_blob(path: str, key: bytes) -> int:
     print("  版本 f32(0x76)  = %.2f" % struct.unpack_from("<f", p, 0x76)[0])
     print("  f32(0x7A)       = %.2f" % struct.unpack_from("<f", p, 0x7A)[0])
     tok = bytes(p[0xB1:0xB1 + TOKEN_LEN]).rstrip(b"\x00")
-    print("  token(0xB1)     = %s（%d 字节）" % (tok.decode("ascii", "replace"), len(tok)))
+    raw_tok = tok.decode("ascii", "replace")
+    masked_tok = (raw_tok[:2] + "*" * (len(raw_tok) - 4) + raw_tok[-2:]) if len(raw_tok) >= 6 else "***"
+    print("  token(0xB1)     = %s（%d 字节）" % (masked_tok, len(tok)))
     print("  sso(0xBE)       = %s" % bytes(p[0xBE:0xC2]))
     print("  counter(0x114)  = %d (0x%08X)"
           % (struct.unpack_from("<I", p, 0x114)[0], struct.unpack_from("<I", p, 0x114)[0]))

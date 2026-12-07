@@ -392,18 +392,22 @@ def run_script(name: str, *, synchronous: bool = False) -> dict[str, Any]:
                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
                 creationflags=0x08000000,
             )
-            deadline = time.time() + timeout_s
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                tail.append(line.rstrip())
-                if len(tail) > 200:
-                    del tail[0]
-                if time.time() > deadline:
-                    proc.kill()
-                    code = "timeout"
-                    break
-            if code != "timeout":
-                code = proc.wait(timeout=30)
+
+            def _drain() -> None:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    tail.append(line.rstrip())
+                    if len(tail) > 200:
+                        del tail[0]
+
+            reader = threading.Thread(target=_drain, daemon=True, name=f"ops-drain-{key}")
+            reader.start()
+            try:
+                code = proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                code = "timeout"
+            reader.join(timeout=2.0)
         except Exception as exc:  # noqa: BLE001
             code = "EXC %r" % (exc,)
         finally:

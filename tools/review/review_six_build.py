@@ -269,10 +269,15 @@ def load_turnover(date: str) -> Dict[str, Any]:
             return {"miss": f"ths_index.db {code} {d8} 成交额为空"}
     total = float(per_code["000001.SH"][0]["turnover"]) + float(per_code["399001.SZ"][0]["turnover"])
     prev = None
-    if per_code["000001.SH"][1]["date"] == per_code["399001.SZ"][1]["date"]:
-        prev = float(per_code["000001.SH"][1]["turnover"]) + float(per_code["399001.SZ"][1]["turnover"])
-    return {"total": total, "prev": prev, "prev_date": (per_code["000001.SH"][1]["date"]
-                                                       if len(per_code["000001.SH"]) > 1 else None)}
+    prev_date = None
+    sh_lst = per_code["000001.SH"]
+    sz_lst = per_code["399001.SZ"]
+    if (len(sh_lst) > 1 and len(sz_lst) > 1
+            and sh_lst[1]["date"] == sz_lst[1]["date"]
+            and sh_lst[1]["turnover"] is not None and sz_lst[1]["turnover"] is not None):
+        prev = float(sh_lst[1]["turnover"]) + float(sz_lst[1]["turnover"])
+        prev_date = sh_lst[1]["date"]
+    return {"total": total, "prev": prev, "prev_date": prev_date}
 
 
 def load_l2_map() -> Dict[str, str]:
@@ -503,27 +508,38 @@ def _basis(cell: Dict[str, Any], key: str, streak: Optional[Dict[str, int]]) -> 
 
 
 def build_streak_map(date: str, dates: List[str], sd_map: Dict[str, Dict[str, Any]]) -> Dict[str, int]:
-    """每个 L2 截至当日、d1>0 且 d5>0 的连续交易日数（最多回溯 30 天）。"""
-    out: Dict[str, int] = {}
+    """每个 L2 截至当日、d1>0 且 d5>0 的连续交易日数（单次批量 SQL，最多回溯 30 天）。"""
+    out: Dict[str, int] = {code: 0 for code in sd_map}
+    if not sd_map:
+        return out
     idx = dates.index(date)
     window = dates[max(0, idx - 29): idx + 1]
+    if not window:
+        return out
     con = _ro_connect(AMV_DB)
     try:
-        for code in sd_map:
-            n = 0
-            for d in reversed(window):
-                row = con.execute(
-                    "select d1,d5 from sector_daily where date=? and level='L2' and code=?",
-                    (d, code)).fetchone()
-                if row is None or row["d1"] is None or row["d5"] is None:
-                    break
-                if row["d1"] > 0 and row["d5"] > 0:
-                    n += 1
-                else:
-                    break
-            out[code] = n
+        rows = con.execute(
+            "select code,date,d1,d5 from sector_daily "
+            "where level='L2' and date>=? and date<=?",
+            (window[0], window[-1]),
+        ).fetchall()
     finally:
         con.close()
+    by_code: Dict[str, Dict[str, tuple]] = {}
+    for r in rows:
+        by_code.setdefault(r["code"], {})[r["date"]] = (r["d1"], r["d5"])
+    for code in sd_map:
+        cmap = by_code.get(code) or {}
+        n = 0
+        for d in reversed(window):
+            pair = cmap.get(d)
+            if pair is None or pair[0] is None or pair[1] is None:
+                break
+            if pair[0] > 0 and pair[1] > 0:
+                n += 1
+            else:
+                break
+        out[code] = n
     return out
 
 

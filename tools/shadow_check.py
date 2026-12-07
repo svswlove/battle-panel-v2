@@ -6,8 +6,7 @@
 （`docs/baseline/routes_openapi_20261202.json` 与 `shapes_20261202.json`），
 对运行中的 8810 做「路由集合 + HTTP 方法集合 + 顶层字段结构」硬校验（只发 GET，不写生产数据）。
 
-保留原有 `Case` / `CASES` / `compare_*` 比较器函数，供 `tools/test_shadow_comparators.py`
-与 `tools/capture_baseline.py` 复用。
+保留原有 `Case` / `CASES` / `compare_*` 比较器函数，供 `tools/test_shadow_comparators.py` 复用。
 
 用法：
     python tools/shadow_check.py
