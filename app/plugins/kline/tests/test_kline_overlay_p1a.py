@@ -63,11 +63,16 @@ def test_marks_persist_under_legacy_key():
 def test_only_whitelisted_files_exist():
     """frontend/ 下只保留已授权文件；不留 .bak 或 node_modules。"""
     allowed = (
+        "canvas.js",
         "compare.css.js",
         "compare.js",
+        "compare_bind.js",
+        "compare_model.js",
+        "compare_render.js",
         "labels.js",
         "labels_layer.js",
         "legacy_modal.js",
+        "legacy_panels.js",
         "marks.js",
     )
     extra = [p.name for p in FRONTEND.glob("*.js") if p.name not in allowed]
@@ -104,8 +109,8 @@ def test_menu_model_matches_old_marks_semantics():
 
 def test_drawdaily_shares_single_axis():
     """drawDaily 必须用 marks.js 的共享轴，不许自备一份范围。"""
-    src = _src(PLUGIN / "frontend.js")
-    assert re.search(r"from '\./frontend/marks\.js(\?v=[^']+)?'", src), "frontend.js 未引用共享轴"
+    src = _src(FRONTEND / "canvas.js")
+    assert re.search(r"from '\./marks\.js(\?v=[^']+)?'", src), "canvas.js 未引用共享轴"
     i = src.index("export function drawDaily")
     j = src.index("// ---------------------------------------------------------------- 分时")
     body = src[i:j]
@@ -125,14 +130,19 @@ def test_axis_covers_ohlc_not_just_close():
 
 
 def test_frontend_file_set_is_fixed():
-    """前端文件面固定：第三阶段已退役 overlay.js 及其 5 个专属子模块。"""
+    """前端文件面固定：第三阶段已退役 overlay.js 及其 5 个专属子模块，并完成大文件拆分。"""
     helpers = sorted(p.name for p in FRONTEND.glob("*.js"))
     assert helpers == [
+        "canvas.js",
         "compare.css.js",
         "compare.js",
+        "compare_bind.js",
+        "compare_model.js",
+        "compare_render.js",
         "labels.js",
         "labels_layer.js",
         "legacy_modal.js",
+        "legacy_panels.js",
         "marks.js",
     ], helpers
 

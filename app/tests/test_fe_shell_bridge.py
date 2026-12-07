@@ -194,7 +194,7 @@ HEX_ALLOWED_BY_FILE = {
 # rgba 例外（2026-11-09）：K 线「动能 K」信号柱染色 = 通达信 COLOR3D3DFF 原值，
 # canvas 读不到 CSS 变量；且不能跟阳线同色（否则失去标记意义）——固定色是设计，不是硬编码遗漏。
 RGBA_ALLOWED_BY_FILE = {
-    "kline/frontend.js": {"rgb(255,61,61)"},
+    "kline/frontend/canvas.js": {"rgb(255,61,61)"},
 }
 ATTR_SELECTOR_HEX = re.compile(r'style\*=\\?"#[0-9a-fA-F]{3,8}')
 # 2026-11-09：`var(--token, #hex)` 是「token 优先、缺省兜底」，与 `test_undefined_tokens_not_used`
@@ -262,7 +262,7 @@ def test_canvas_colors_come_from_tokens() -> None:
     所以 sector 不再需要 palette：这里只对仍在用 canvas 的卡断言。
     """
     for name in ("kline",):
-        src = _read(PLUGINS / name / "frontend.js")
+        src = _read(PLUGINS / name / "frontend" / "canvas.js")
         assert "getContext('2d')" in src or 'getContext("2d")' in src, "%s 卡已不用 canvas" % name
         assert "function palette(" in src, "%s 卡缺 palette()" % name
         # getComputedStyle 现取 token

@@ -29,6 +29,7 @@ def _shell_src() -> str:
     return _read(SHELL_JS) + "\n" + _read(SHELL_OVERLAYS_JS)
 SHELL_CSS = WEB / "shell.css"
 KLINE_LEGACY = APP / "plugins" / "kline" / "frontend" / "legacy_modal.js"
+KLINE_PANELS = APP / "plugins" / "kline" / "frontend" / "legacy_panels.js"
 SECTOR_DETAIL = APP / "plugins" / "sector" / "frontend" / "detail.js"
 PAPER = APP / "plugins" / "paper" / "frontend.js"
 
@@ -181,7 +182,7 @@ def test_kline_list_panel_and_f10_toggle() -> None:
     html = _read(legacy_dir / "modal.html")
     assert 'id="kListPanel"' in html and 'class="k-list-panel"' in html, "缺左侧列表卡容器"
     assert 'id="btnListToggle"' in html and 'id="btnF10Toggle"' in html, "缺列表/F10 开关"
-    js = _read(KLINE_LEGACY)
+    js = _read(KLINE_LEGACY) + "\n" + _read(KLINE_PANELS)
     for fn in ("function renderKList()", "function applyListState()", "function applyF10State()"):
         assert fn in js, "缺 %s" % fn
     assert "v2.kline.listOpen" in js and "v2.kline.f10Open" in js, "显隐状态未持久化"

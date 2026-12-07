@@ -17,6 +17,13 @@
 // 标签层（2026-11-04 · 01）：自注册副作用模块——本文件只加这一行，逻辑全在 labels_layer.js
 // （不改旧四模块；标签按代码存 localStorage，读写都走 labels.js）
 import './labels_layer.js?v=0.9.68';
+import {
+  initPanelsConfig,
+  setPanelList,
+  ensureKlpPct,
+  renderKList,
+  bindPanels,
+} from './legacy_panels.js?v=0.9.68';
 
 const V = '0.9.68';
 const ASSET = `/plugins/kline/frontend/legacy`;
@@ -51,6 +58,7 @@ const MODULES = [
 const PERIOD_KEYS = ['d', 't', 'w', 'm1', 'm5', 'm15', 'm30', 'm60'];
 
 let _initPromise = null;
+let curList = null;
 
 // ---------------------------------------------------------------- 可见错误
 
@@ -367,241 +375,8 @@ function bindStack() {
   }, true);
 }
 
-// ---------------------------------------------------------------- 列表卡 / F10 卡（2026-10-28）
-//
-// 主人要求：左边一个列表卡片（当前列表上下文全部标的，可收起/展开），右边 F10 卡也能收起/展开。
-// 约束：不改旧四模块——列表数据来自 openKline 的 list 参数（与旧 open(code,name,list) 同一份），
-//   切票高亮靠观察 #klineTitle 文本（旧 navList 会重写它），F10 显隐仍由 kline_f10.js 控 display，
-//   本层只加宽度 class，不与它抢状态。
-
-const LIST_KEY = 'v2.kline.listOpen';
-const F10_KEY = 'v2.kline.f10Open';
-let curList = null;
-
-function lsBool(key, dflt) {
-  try {
-    const v = localStorage.getItem(key);
-    return v == null ? dflt : v === '1';
-  } catch (e) { return dflt; }
-}
-
-function lsSet(key, on) {
-  try { localStorage.setItem(key, on ? '1' : '0'); } catch (e) { /* 隐私模式不致命 */ }
-}
-
-const NARROW_BP = 980;
-function isNarrowViewport() {
-  return typeof window !== 'undefined' && window.innerWidth <= NARROW_BP;
-}
-function listWanted() {
-  if (isNarrowViewport()) {
-    try { if (localStorage.getItem(LIST_KEY) == null) return false; } catch (e) { return false; }
-  }
-  return lsBool(LIST_KEY, true);
-}
-function f10Wanted() {
-  if (isNarrowViewport()) {
-    try { if (localStorage.getItem(F10_KEY) == null) return false; } catch (e) { return false; }
-  }
-  return lsBool(F10_KEY, true);
-}
-
-function applyListState() {
-  const m = document.getElementById('klineModal');
-  const p = document.getElementById('kListPanel');
-  const btn = document.getElementById('btnListToggle');
-  if (!m || !p || !btn) return;
-  const has = !!(curList && curList.length > 1);
-  // 窄窗口下与 F10 互斥：F10 展开时收起列表抽屉，避免两枚抽屉同时覆盖图区两侧
-  const open = has && listWanted() && !(isNarrowViewport() && f10Wanted());
-  p.classList.toggle('open', open);
-  m.classList.toggle('with-list', open);
-  p.setAttribute('aria-hidden', open ? 'false' : 'true');
-  btn.classList.toggle('on', open);
-  btn.disabled = !has;
-  btn.title = has ? '列表卡片：开/关（共 ' + curList.length + ' 只，可上下键切票）' : '当前没有列表上下文';
-}
-
-function applyF10State() {
-  const m = document.getElementById('klineModal');
-  const p = document.getElementById('kF10Panel');
-  const btn = document.getElementById('btnF10Toggle');
-  if (!m || !p || !btn) return;
-  const open = f10Wanted();
-  p.classList.toggle('kfp-collapsed', !open);
-  m.classList.toggle('no-f10', !open);
-  btn.classList.toggle('on', open);
-}
-
-function curCodeFromTitle() {
-  const t = document.getElementById('klineTitle');
-  const m = t && /([0-9]{6}\.(?:SH|SZ|BJ|TI))/i.exec(t.textContent || '');
-  return m ? m[1].toUpperCase() : '';
-}
-
-function syncKListActive(scroll) {
-  const body = document.querySelector('#kListPanel .klp-body');
-  if (!body) return;
-  const code = curCodeFromTitle();
-  const items = body.querySelectorAll('.klp-item');
-  let idx = -1;
-  for (let i = 0; i < items.length; i++) {
-    const on = items[i].getAttribute('data-code') === code;
-    items[i].classList.toggle('on', on);
-    if (on) idx = i;
-    if (on && scroll) { try { items[i].scrollIntoView({ block: 'nearest' }); } catch (e) { /* 忽略 */ } }
-  }
-  const cnt = document.querySelector('#kListPanel .klp-count');
-  if (cnt) cnt.textContent = items.length ? (idx >= 0 ? (idx + 1) : '-') + '/' + items.length : '';
-  schedulePrefetch();
-}
-
-// ---------------------------------------------------------------- 相邻票预取（2026-10-28）
-// 列表很长时切票要等 /api/kline 冷取数（实测沪市冷票 0.4–0.9s）。
-// 空闲时预取当前项后 2 只、前 1 只的日线与除权，把服务端 60s 缓存热起来；
-// 不预取 F10/盘口/筹码——它们各自有缓存且更重，预取会跟当前票抢 eltdx 连接。
-const PREFETCH_TTL = 45000;
-const _prefetched = {};
-let _pfTimer = 0;
-
-function prefetchAround() {
-  if (!curList || curList.length < 3) return;
-  const cur = curCodeFromTitle();
-  let idx = -1;
-  for (let i = 0; i < curList.length; i++) {
-    if (curList[i] && curList[i].code === cur) { idx = i; break; }
-  }
-  if (idx < 0) return;
-  // 主人 2026-10-28 定：只预取下一只（多预取收益小，还会跟当前票抢连接）。
-  const next = curList[idx + 1];
-  const picks = (next && next.code) ? [next.code] : [];
-  picks.forEach(function (code, k) {
-    if (Date.now() - (_prefetched[code] || 0) < PREFETCH_TTL) return;
-    _prefetched[code] = Date.now();
-    setTimeout(function () {
-      const m = document.getElementById('klineModal');
-      if (!m || m.style.display !== 'flex') return;
-      try {
-        fetch('/api/kline/' + encodeURIComponent(code) + '?period=d&limit=240&mf_lookback=20', { cache: 'no-store' })
-          .catch(function () { /* 预取失败不影响主流程 */ });
-        fetch('/api/kline/' + encodeURIComponent(code) + '/xdxr', { cache: 'no-store' })
-          .catch(function () { /* 同上 */ });
-      } catch (e) { /* 同上 */ }
-    }, 300 + k * 150);
-  });
-}
-
-function schedulePrefetch() {
-  if (_pfTimer) clearTimeout(_pfTimer);
-  _pfTimer = setTimeout(function () { _pfTimer = 0; prefetchAround(); }, 250);
-}
-
-// 列表右侧涨跌幅（2026-11-05 标注 80：主人要求「不显示代码，代码列改显示涨跌幅」）。
-//   数据源就用自选池卡那份 `/api/p/watchlist/enriched`（items[].quote.change_pct），不新建接口；
-//   弹窗开时异步拉一次后重绘，取不到的票留空、不拿 0 冒充。
-let klpPct = null;
-let klpPctAt = 0;
-const KLP_TTL = 60000;   // 涨跌幅 60s 过期：同一弹窗反复开关不重复拉，盘中也不至于拿旧值
-function ensureKlpPct() {
-  if (klpPct && (Date.now() - klpPctAt) < KLP_TTL) return Promise.resolve(klpPct);
-  klpPct = {};
-  klpPctAt = Date.now();
-  return fetch('/api/p/watchlist/enriched', { cache: 'no-store' })
-    .then(function (r) { return r.json(); })
-    .then(function (d) {
-      (d && d.items || []).forEach(function (it) {
-        const q = (it && it.quote) || {};
-        if (it && it.code && q.change_pct != null && isFinite(Number(q.change_pct))) {
-          klpPct[it.code] = Number(q.change_pct);
-        }
-      });
-      return klpPct;
-    })
-    .catch(function () { return klpPct; });
-}
-
-function renderKList() {
-  const body = document.querySelector('#kListPanel .klp-body');
-  const cnt = document.querySelector('#kListPanel .klp-count');
-  if (!body) return;
-  body.textContent = '';
-  if (cnt) cnt.textContent = (curList && curList.length > 1) ? curList.length + ' 只' : '';  if (curList && curList.length > 1) {
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < curList.length; i++) {
-      const it = curList[i] || {};
-      const b = document.createElement('button');
-      b.className = 'klp-item';
-      b.setAttribute('data-code', it.code);
-      b.title = (it.name || '') + ' ' + (it.code || '');
-      const nm = document.createElement('span');
-      nm.className = 'klp-nm';
-      nm.textContent = it.name || it.code || '';
-      const cd = document.createElement('span');
-      // 代码不在此列展示，只留涨跌幅（代码在 title 与 data-code 里）
-      const v = (klpPct && it.code in klpPct) ? klpPct[it.code] : null;
-      cd.textContent = (v == null) ? '' : ((v > 0 ? '+' : '') + v.toFixed(2) + '%');
-      cd.className = 'klp-cd' + (v == null ? '' : (v > 0 ? ' up' : (v < 0 ? ' down' : ' flat')));
-      b.appendChild(nm);
-      b.appendChild(cd);
-      b.addEventListener('click', function () {
-        const app = window.KLineApp;
-        if (!app || typeof app.open !== 'function') return;
-        showChartShield((it.name ? it.name + ' ' : '') + (it.code || ''), 0);
-        app.open(it.code, it.name || '', curList);
-      });
-      frag.appendChild(b);
-    }
-    body.appendChild(frag);
-  }
-  syncKListActive(true);
-  applyListState();
-}
-
-function bindPanels() {
-  const m = document.getElementById('klineModal');
-  if (!m || m.getAttribute(MOUNT_ATTR) !== '1') return;
-  if (m.dataset.panels === '1') return;
-  m.dataset.panels = '1';
-  const lb = document.getElementById('btnListToggle');
-  const fb = document.getElementById('btnF10Toggle');
-  if (lb) lb.addEventListener('click', function () {
-    if (!curList || curList.length < 2) return;
-    const nextOpen = !listWanted();
-    lsSet(LIST_KEY, nextOpen);
-    if (nextOpen && isNarrowViewport() && f10Wanted()) {
-      lsSet(F10_KEY, false);
-      applyF10State();
-    }
-    applyListState();
-  });
-  if (fb) fb.addEventListener('click', function () {
-    const nextOpen = !f10Wanted();
-    lsSet(F10_KEY, nextOpen);
-    if (nextOpen && isNarrowViewport() && listWanted()) {
-      lsSet(LIST_KEY, false);
-      applyListState();
-    }
-    applyF10State();
-  });
-  const title = document.getElementById('klineTitle');
-  if (title) {
-    new MutationObserver(function () { syncKListActive(true); }).observe(title, {
-      childList: true, characterData: true, subtree: true,
-    });
-  }
-  applyListState();
-  applyF10State();
-  if (typeof window !== 'undefined' && !window.__klineNarrowResizeBound) {
-    window.__klineNarrowResizeBound = true;
-    window.addEventListener('resize', function () {
-      const modal = document.getElementById('klineModal');
-      if (modal && modal.style.display === 'flex') {
-        applyListState();
-        applyF10State();
-      }
-    });
-  }
-}
+// ---------------------------------------------------------------- 列表卡 / F10 卡（已拆入 legacy_panels.js）
+initPanelsConfig({ mountAttr: MOUNT_ATTR, showChartShield });
 
 // ---------------------------------------------------------------- 脚本
 
@@ -691,6 +466,7 @@ export async function openKline(o) {
   // 旧弹窗的 ↑↓ 切票因此可用；没有上下文时传 null（旧代码对空 list 已判空）。
   // 同一份 list 也喂给左侧列表卡（renderKList），两处永远一致。
   curList = Array.isArray(opt.list) && opt.list.length > 1 ? opt.list : null;
+  setPanelList(curList);
   showChartShield((opt.name ? opt.name + ' ' : '') + code, 0);
   app.open(code, opt.name || '', curList);
   // 2026-10-30（标注 60）：弹窗刚显示时 chart 宽度还是 0，视口设置被 LC 丢掉 →
