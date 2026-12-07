@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import json
 import threading
-from contextvars import ContextVar
 from typing import Any, Sequence
 
 from app.core import paths
+from app.shared.plugin_kit import CtxBinder
 
 OPS_ACTIONS: dict[str, str] = {
     "amv_refresh": "按需刷新实时活跃市值",
@@ -22,8 +22,8 @@ OPS_ACTIONS: dict[str, str] = {
 AMV_REFRESH_TIMEOUT_S = 20.0
 SENTINEL = "__OPS_RUNNER_JSON__:"
 
-_CTX_VAR: ContextVar[Any] = ContextVar("ops_run_ctx", default=None)
-_DEFAULT_CTX: Any = None
+_BINDER = CtxBinder("ops_run_ctx")
+_CTX_VAR = _BINDER._var
 
 _ACTION_LOCKS: dict[str, threading.Lock] = {
     "amv_refresh": threading.Lock(),
@@ -40,12 +40,11 @@ class OpsRunError(RuntimeError):
 
 def bind_ctx(ctx: Any) -> None:
     """绑定插件上下文（由 ops.backend.register(ctx) 注入）。"""
-    global _DEFAULT_CTX
-    _DEFAULT_CTX = ctx
+    _BINDER.bind(ctx)
 
 
 def _active_ctx(ctx: Any = None) -> Any:
-    return ctx or _CTX_VAR.get() or _DEFAULT_CTX
+    return _BINDER.active(ctx)
 
 
 def reset_cache() -> None:

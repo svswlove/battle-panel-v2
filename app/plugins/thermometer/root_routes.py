@@ -13,16 +13,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter
 
+from app.shared.values import is_finite as _finite, is_postclose as _is_postclose
+
 # 880005/880006 日线「末根距今 ≤ N 自然日」才算新鲜（旧 server.py:107 BREADTH_880_STALE_DAYS）
 BREADTH_880_STALE_DAYS = 30
-
-def _finite(value: Any) -> bool:
-    """旧 server.py `_finite` 同口径：None / nan / inf 一律 False。"""
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(f)
 
 # ---------------------------------------------------------------- /breadth_880.json
 
@@ -30,17 +24,6 @@ def _finite(value: Any) -> bool:
 # 收盘后数据固定 → 落盘；失效 = 数据日 ≠ 当前应有交易日（`trade_clock.expected_data_date8`）。
 # 三道铁律：空/降级不写｜失败不写｜数据日不符当 miss。路径归 core，本文件不碰文件系统。
 BREADTH_DISK_NAME = "breadth_880"
-
-
-def _is_postclose(ctx: Any) -> bool:
-    """收盘后（数据固定）时段。唯一口径 = core `trade_clock.postclose()`。
-
-    门面缺失/抛错 → False：宁可现拉，不拿旧值当固定值。
-    """
-    try:
-        return bool(ctx.trade_clock.postclose())
-    except Exception:  # noqa: BLE001 - 未注入/日历故障一律按“未就绪”
-        return False
 
 
 def _expected_date8(ctx: Any) -> str:

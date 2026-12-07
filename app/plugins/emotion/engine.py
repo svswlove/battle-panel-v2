@@ -56,6 +56,8 @@ from __future__ import annotations
 import statistics
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from app.shared.values import as_float as _f, pct_rank_half_tie as _pct_rank_half_tie
+
 #: 基准分
 BASE_SCORE = 50.0
 #: 滚动窗口长度（交易日）
@@ -108,19 +110,6 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def _f(value: Any) -> Optional[float]:
-    """数值化：None/空串/NaN → None（sentiment 表大量字段是 NULL，不当 0 用）。"""
-    if value is None or value == "":
-        return None
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return None
-    if out != out or out in (float("inf"), float("-inf")):  # NaN / inf
-        return None
-    return out
-
-
 def rolling_median(values: Sequence[Optional[float]], window: int = WINDOW) -> List[Optional[float]]:
     """逐点滚动中位数（窗口含当日，样本不足 window 用现有全部）。
 
@@ -135,14 +124,7 @@ def rolling_median(values: Sequence[Optional[float]], window: int = WINDOW) -> L
 
 def pct_rank(window_values: Iterable[Optional[float]], value: Optional[float]) -> Optional[float]:
     """value 在窗口内的分位（0–1，并列按半分）。样本 <5 或 value 缺失 → None。"""
-    if value is None:
-        return None
-    sample = [v for v in window_values if v is not None]
-    if len(sample) < 5:
-        return None
-    below = sum(1 for v in sample if v < value)
-    equal = sum(1 for v in sample if v == value)
-    return (below + 0.5 * equal) / len(sample)
+    return _pct_rank_half_tie(window_values, value, min_sample=5)
 
 
 def rolling_percentile(values: Sequence[Optional[float]], window: int = WINDOW) -> List[Optional[float]]:

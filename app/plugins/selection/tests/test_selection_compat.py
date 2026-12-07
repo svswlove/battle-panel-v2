@@ -895,8 +895,15 @@ def test_no_http_or_file_write() -> None:
             imported.add(node.module.split(".")[0])
     assert not (imported & {"sqlite3", "requests", "httpx", "urllib", "subprocess",
                             "socket", "json", "os", "eltdx", "xtquant"}), imported
-    assert imported <= {"__future__", "contextlib", "copy", "datetime", "typing",
+    assert imported <= {"__future__", "app", "contextlib", "copy", "datetime", "typing",
                         "fastapi", "pydantic"}, imported
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app."):
+            assert node.module.startswith("app.shared."), node.module
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "app" or a.name.startswith("app."):
+                    assert a.name.startswith("app.shared."), a.name
 
 
 def test_only_get_endpoints_via_http(tmp_path: Path) -> None:

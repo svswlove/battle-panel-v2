@@ -14,6 +14,10 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from app.shared.codes import digits6 as _digits
+from app.shared.panel_io import db_conn_opt as _conn, db_rows_safe as _rows, read_panel as _panel
+from app.shared.values import is_finite as _finite, now_str as _now
+
 AMV_DB = "amv_board.db"
 THS_DB = "ths_board.db"
 SEL_POOL_KEEP = 5
@@ -25,19 +29,6 @@ DATA_CONTRACT: dict[str, str] = {
     "selection_pool": "GET /api/selection_pool?date= ／ POST /api/selection_pool/add|remove —— 选股池（selection 域）",
     "selection_board_options": "GET /api/selection_board_options —— 板块筛选候选（selection 域）",
 }
-
-def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _finite(value: Any) -> bool:
-    """旧端 `_finite` 同口径：可转 float 且非 NaN/Inf。"""
-    try:
-        f = float(value)
-        return f == f and abs(f) != float("inf")
-    except (TypeError, ValueError):
-        return False
-
 
 # ---------------------------------------------------------------- 盘中量比（2026-11-13）
 # 选股页「量比」列的盘后口径 = 当日成交量 / 前 20 个交易日（不含当日）均量
@@ -103,53 +94,7 @@ def _live_vol_ratio(total_hand: Any, avg20_lots: Any, em: Any) -> Optional[float
     return round((total / float(minutes)) / (base / 240.0), 2)
 
 
-def _digits(raw: Any, n: int = 6) -> str:
-    """取前 n 位纯数字（'881166.TI' → '881166'）；不足 → 原串 strip。"""
-    s = "".join(ch for ch in str(raw or "") if ch.isdigit())
-    return s[:n] if len(s) >= n else str(raw or "").strip()
-
-
 # ---------------------------------------------------------------- 只读取数
-
-
-def _panel(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
-    """读白名单 panel JSON；未声明/不在白名单/文件缺失 → None（降级，不抛）。"""
-    getter = getattr(ctx, "panel_json", None)
-    if not callable(getter):
-        return None
-    try:
-        data = getter(name)
-    except Exception:  # noqa: BLE001 - PermissionError / FileNotFoundError 统一降级
-        return None
-    return data if isinstance(data, dict) else None
-
-
-@contextlib.contextmanager
-def _conn(ctx: Any, name: str) -> Iterator[Any]:
-    """取只读连接；库不可用 → 交出 None（调用方返回骨架/404，不抛穿）。"""
-    conn = None
-    try:
-        conn = ctx.db_read(name)
-    except FileNotFoundError:
-        conn = None
-    except PermissionError:
-        conn = None
-    except Exception:  # noqa: BLE001 - 其余不可用按降级处理（不伪装成 500）
-        conn = None
-    try:
-        yield conn
-    finally:
-        if conn is not None:
-            with contextlib.suppress(Exception):
-                conn.close()
-
-
-def _rows(conn: Any, sql: str, params: Tuple[Any, ...] = ()) -> List[Any]:
-    """执行查询；SQL/表缺失 → 空表（不同 SQLite 版本列差异不该炸端点）。"""
-    try:
-        return list(conn.execute(sql, params))
-    except Exception:  # noqa: BLE001
-        return []
 
 
 _CUSTOM_CODE_FN: List[Any] = []   # 2026-10-25：自建板块码判据缓存（唯一源 ths_board_pool.is_custom_code）

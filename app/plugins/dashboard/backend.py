@@ -18,38 +18,14 @@
 """
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
-from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter
 
-
-def _load_sibling_module(name: str) -> Any:
-    """三层回退加载同目录兄弟模块，兼容直接按文件路径加载与包导入。"""
-    pkg = __package__ or ""
-    if pkg:
-        try:
-            return importlib.import_module(f".{name}", package=pkg)
-        except Exception:
-            pass
-    try:
-        return importlib.import_module(f"app.plugins.dashboard.{name}")
-    except Exception:
-        pass
-    mod_path = Path(__file__).resolve().parent / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_panel_v2_dashboard_{name}", mod_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load sibling module: {mod_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+from app.shared.plugin_kit import load_sibling_module
 
 
-_root_routes = _load_sibling_module("root_routes")
+_root_routes = load_sibling_module(__file__, __package__ or "", "dashboard", "root_routes")
 
 # 卡的数据源清单（前端 frontend.js 的 DATA_SOURCES 与此逐条对应，测试锁一致性）
 DATA_SOURCES = (

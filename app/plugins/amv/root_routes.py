@@ -12,41 +12,17 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core import paths as core_paths
+from app.shared.codes import digits6 as _digits, suffix_of as _suffix_of
+from app.shared.panel_io import (
+    db_conn_opt as _conn,
+    db_rows_safe as _rows,
+    name_index as _name_index,
+    read_panel as _panel,
+    read_panel_or_404 as _panel_or_404,
+)
+from app.shared.values import is_postclose as _shared_is_postclose
 
 AMV_DB = "amv_board.db"
-
-def _digits(raw: Any, n: int = 6) -> str:
-    """取前 n 位纯数字（'881166.TI' → '881166'）；不足 → 原串 strip。"""
-    s = "".join(ch for ch in str(raw or "") if ch.isdigit())
-    return s[:n] if len(s) >= n else str(raw or "").strip()
-
-
-@contextlib.contextmanager
-def _conn(ctx: Any, name: str) -> Iterator[Any]:
-    """取只读连接；库不可用 → 交出 None（调用方返回骨架/404，不抛穿）。"""
-    conn = None
-    try:
-        conn = ctx.db_read(name)
-    except FileNotFoundError:
-        conn = None
-    except PermissionError:
-        conn = None
-    except Exception:  # noqa: BLE001 - 其余不可用按降级处理（不伪装成 500）
-        conn = None
-    try:
-        yield conn
-    finally:
-        if conn is not None:
-            with contextlib.suppress(Exception):
-                conn.close()
-
-
-def _rows(conn: Any, sql: str, params: Tuple[Any, ...] = ()) -> List[Any]:
-    """执行查询；SQL/表缺失 → 空表（不同 SQLite 版本列差异不该炸端点）。"""
-    try:
-        return list(conn.execute(sql, params))
-    except Exception:  # noqa: BLE001
-        return []
 
 
 # ================================================================ 11. /stock_amv/{ts_code}
@@ -82,75 +58,6 @@ def build_stock_amv(ctx: Any, ts_code: Any, days: Any) -> Dict[str, Any]:
             "alive": [r[1] for r in rows],
             "sh": [r[2] for r in rows],
             "note": "活跃市值 = alive × 前复权收盘 × 流通股本；alive 为 0~1 无量纲活跃度"}
-
-
-
-def _panel(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
-    """读 panel JSON；缺失/不可读 → None（调用方决定 404 还是降级，不抛穿）。"""
-    getter = getattr(ctx, "panel_json", None)
-    if not callable(getter):
-        return None
-    try:
-        data = getter(name)
-    except Exception:  # noqa: BLE001 - 缺文件/越权一律按「不可得」处理
-        return None
-    return data if isinstance(data, dict) else None
-
-def _panel_or_404(ctx: Any, name: str) -> Dict[str, Any]:
-    """透传类端点：文件缺失 → 404 + detail（任务书 §2.1 口径）。"""
-    getter = getattr(ctx, "panel_json", None)
-    if not callable(getter):
-        raise HTTPException(status_code=500, detail="ctx.panel_json 不可用")
-    try:
-        return getter(name)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="%s.json 不存在：%s" % (name, exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=500, detail="%s 未在插件清单声明：%s" % (name, exc))
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail="%s 读取失败：%s" % (name, exc))
-
-
-def _name_index(ctx: Any) -> Dict[str, str]:
-    """代码→名称（`ctx.json_read("stock_names")` 的 `names` 段：6 位码→名称）。"""
-    reader = getattr(ctx, "json_read", None)
-    if not callable(reader):
-        return {}
-    try:
-        data = reader("stock_names")
-    except Exception:  # noqa: BLE001 - 名表不可用不阻断持仓展示
-        return {}
-    names = data.get("names") if isinstance(data, dict) else None
-    return names if isinstance(names, dict) else {}
-
-
-def _suffix_of(code6: str) -> Optional[str]:
-    """6 位码 → 交易所后缀；无法判定 → None（不猜、不下发）。
-
-    ⚠ 与旧端的**唯一实质差异**：旧端 `common.names.name_map()` 的键是**完整 ts_code**
-    （`688012.SH`，后缀来自 TDX 官方名表），这里 `ctx.json_read("stock_names")` 只有 6 位码，
-    后缀必须**从号段推断**。判定顺序（先窄后宽，避免 9 开头被一律判成 SH）：
-      920xxx               → BJ（北交所新号段）
-      880/881/884/885      → SH（同花顺板块指数）
-      4xxxxx / 8xxxxx      → BJ
-      5xxxxx / 6xxxxx / 9x → SH
-      0xxxxx / 1xxxxx / 3x → SZ
-    推断不出 → None（结果里不出现，宁可少召回也不下发错后缀）。
-    """
-    if len(code6) != 6 or not code6.isdigit():
-        return None
-    if code6.startswith("920"):
-        return "BJ"
-    if code6[:3] in ("880", "881", "884", "885"):
-        return "SH"
-    head = code6[0]
-    if head in "48":
-        return "BJ"
-    if head in "569":
-        return "SH"
-    if head in "013":
-        return "SZ"
-    return None
 
 RS_TTL = 120.0                 # 收盘口径缓存 TTL（旧端 `_RS_TTL`）
 # 实时口径缓存 TTL（旧端 `api_amv_research` 里的 `20.0` 字面值）。
@@ -244,15 +151,8 @@ _RS_DISK_DBS = ("amv_board.db", "ths_board.db")
 
 
 def _rs_is_postclose(ctx: Any) -> bool:
-    """收盘后（数据固定）时段。唯一口径 = core `trade_clock.postclose()`
-    （非交易日，或交易日 >= 16:40；16:40 = 链 READY_DEADLINE，16:21 才写完主库）。
-
-    日历不可用/门面缺失 → 返回 False（宁可现算，不拿旧值当固定值）。
-    """
-    try:
-        return bool(ctx.trade_clock.postclose())
-    except Exception:  # noqa: BLE001 - 不可用就按“未就绪”处理
-        return False
+    """收盘后（数据固定）时段；保留可 monkeypatch 出口。"""
+    return _shared_is_postclose(ctx)
 
 
 def _rs_disk_version(ctx: Any) -> str:

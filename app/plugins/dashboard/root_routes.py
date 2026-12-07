@@ -15,6 +15,26 @@ from fastapi.routing import APIRoute
 from starlette.routing import Match
 
 from app.core import paths as core_paths
+from app.shared.codes import suffix_of as _suffix_of
+from app.shared.holdings import (
+    label_stale as _label_stale,
+    paper_holdings_view as _paper_holdings_view,
+    prev_close as _prev_close,
+    quote_of as _quote_of,
+    quotes_for as _quotes_for,
+    resolve_holdings as _resolve_holdings,
+    stop_distance_state as _stop_distance_state,
+    trade_mode as _trade_mode,
+    worst_severity as _worst,
+)
+from app.shared.panel_io import (
+    name_index as _name_index,
+    name_of as _name_of,
+    read_panel as _panel,
+    read_panel_or_404 as _panel_or_404,
+    read_state as _state,
+)
+from app.shared.values import fmt_num as _num, is_finite as _finite, now_str as _now, parse_ts as _parse_ts
 
 _SHELL_VERSION = datetime.now().strftime("%Y%m%d%H%M%S")
 GATES_VERSION = "v1-20260914"
@@ -55,102 +75,6 @@ _SIG_SOURCE_CN = {"POOL_OVERLAP": "池内买点", "FIVE_DAY": "五日线", "RESO
 # 白名单 = **core 的 READABLE_PANEL**（唯一源，本插件不自建第二份名单）；不在其中 → 404。
 # 防任意文件读：名字只能以白名单键命中，插件不做任何路径拼接。
 _PANEL_JSON_NAMES = frozenset(core_paths.READABLE_PANEL)
-
-def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _finite(value: Any) -> bool:
-    """旧端 `_finite` 同口径：可转 float 且非 NaN/Inf。"""
-    try:
-        f = float(value)
-        return f == f and abs(f) != float("inf")
-    except (TypeError, ValueError):
-        return False
-
-
-def _parse_ts(raw: Any) -> Optional[datetime]:
-    """面板 JSON 时间戳（'YYYY-MM-DD HH:MM:SS'）→ datetime；不可解析 → None（不猜新鲜）。"""
-    if not raw or not isinstance(raw, str):
-        return None
-    try:
-        return datetime.strptime(raw.strip(), "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        try:
-            return datetime.fromisoformat(raw.strip())
-        except ValueError:
-            return None
-
-
-def _worst(states: Sequence[str]) -> str:
-    """多档聚合取最差（RED>YELLOW>GREEN>UNKNOWN；UNKNOWN 不遮蔽告警）。"""
-    if not states:
-        return "UNKNOWN"
-    return max(states, key=lambda s: STATE_ORDER.get(s, 0))
-
-
-def _num(value: Any, digits: int = 2) -> str:
-    """告警文案数字格式化（None/非法 → '—'；与旧端 num() 同式）。"""
-    if not _finite(value):
-        return "—"
-    return f"{float(value):.{digits}f}"
-
-
-# ---------------------------------------------------------------- 只读取数
-def _panel(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
-    """读 panel JSON；缺失/不可读 → None（调用方决定 404 还是降级，不抛穿）。"""
-    getter = getattr(ctx, "panel_json", None)
-    if not callable(getter):
-        return None
-    try:
-        data = getter(name)
-    except Exception:  # noqa: BLE001 - 缺文件/越权一律按「不可得」处理
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _state(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
-    """读一个引擎状态文件；缺通道/缺文件/坏文件 → None（调用方决定降级口径）。
-
-    只走 `ctx.state_json`（core 正式通道，白名单在 core，本插件不碰路径）。
-    老 core 没有该方法时返回 None，**不**退到直读文件——插件读路径一律经 ctx。
-    """
-    getter = getattr(ctx, "state_json", None)
-    if not callable(getter):
-        return None
-    try:
-        data = getter(name)
-    except Exception:  # noqa: BLE001 - 缺文件/越权/坏 JSON 一律按「不可得」处理
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _panel_or_404(ctx: Any, name: str) -> Dict[str, Any]:
-    """透传类端点：文件缺失 → 404 + detail（任务书 §2.1 口径）。"""
-    getter = getattr(ctx, "panel_json", None)
-    if not callable(getter):
-        raise HTTPException(status_code=500, detail="ctx.panel_json 不可用")
-    try:
-        return getter(name)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="%s.json 不存在：%s" % (name, exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=500, detail="%s 未在插件清单声明：%s" % (name, exc))
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail="%s 读取失败：%s" % (name, exc))
-
-
-def _name_index(ctx: Any) -> Dict[str, str]:
-    """代码→名称（`ctx.json_read("stock_names")` 的 `names` 段：6 位码→名称）。"""
-    reader = getattr(ctx, "json_read", None)
-    if not callable(reader):
-        return {}
-    try:
-        data = reader("stock_names")
-    except Exception:  # noqa: BLE001 - 名表不可用不阻断持仓展示
-        return {}
-    names = data.get("names") if isinstance(data, dict) else None
-    return names if isinstance(names, dict) else {}
 
 
 def _etf_index(ctx: Any) -> Dict[str, str]:
@@ -223,255 +147,7 @@ def _pinyin_map(ctx: Any) -> Dict[str, Dict[str, str]]:
     return items if isinstance(items, dict) else {}
 
 
-def _name_of(raw_name: Any, code: Any, name_index: Dict[str, str]) -> str:
-    """名称统一出口：显式名 → 名表 → 代码（**真查不到才回退代码**，与旧端同序）。"""
-    if raw_name:
-        return str(raw_name)
-    key = str(code or "")
-    hit = name_index.get(key) or name_index.get(key.split(".")[0])
-    if hit:
-        return str(hit)
-    return key
-
-
-def _prev_close(quote: Dict[str, Any]) -> Optional[float]:
-    """由 现价 + 涨跌幅 反推昨收；缺一不可 → None（与旧端 `_prev_close` 同式）。"""
-    price, chg = quote.get("price"), quote.get("change_pct")
-    if not _finite(price) or not _finite(chg) or (1 + float(chg) / 100.0) == 0:
-        return None
-    return round(float(price) / (1 + float(chg) / 100.0), 4)
-
-
-def _quotes_for(ctx: Any, codes: Sequence[Any]) -> Dict[str, Dict[str, Any]]:
-    """批量实时价（只读）：→ {ts_code | code6: {price, change_pct, open, prev_close, asof, source}}。
-
-    档位与旧端 `_live_quotes_for` 一致：
-      ① `watchlist_quotes.json`（tick_feed 每轮全市场快照，零新连接）；
-      ② `ctx.quotes`（eltdx 只读行情门面）补未命中票——不可用即静默降级，不编造。
-    双键索引（带后缀 + 6 位码），调用方任一形态都能命中。
-    """
-    out: Dict[str, Dict[str, Any]] = {}
-    want = {str(c) for c in (codes or []) if c}
-    if not want:
-        return out
-    want |= {c.split(".")[0] for c in want}
-
-    wq = _panel(ctx, "watchlist_quotes") or {}
-    asof = wq.get("asof")
-    for code, rec in (wq.get("quotes") or {}).items():
-        if not isinstance(rec, dict):
-            continue
-        if str(code) not in want and str(code).split(".")[0] not in want:
-            continue
-        if not _finite(rec.get("price")):
-            continue
-        item = {"price": float(rec["price"]), "change_pct": rec.get("change_pct"),
-                "open": rec.get("open"), "prev_close": _prev_close(rec),
-                "asof": asof, "source": "watchlist_quotes"}
-        out[str(code)] = item
-        out[str(code).split(".")[0]] = item
-
-    misses = [c for c in (codes or []) if c and str(c) not in out
-              and str(c).split(".")[0] not in out]
-    try:
-        quotes_facade = getattr(ctx, "quotes", None)
-    except Exception:  # noqa: BLE001 - 未声明 quotes 权限/门面不可用 → 只走 watchlist_quotes
-        quotes_facade = None
-    if misses and quotes_facade is not None:
-        for code in misses:
-            try:
-                glb = quotes_facade.normalize(str(code))
-                rec = quotes_facade.depth(glb) if glb else None
-            except Exception:  # noqa: BLE001 - 行情源不可达 → 保持降级
-                rec = None
-            if rec is None:
-                continue
-            try:
-                price = float(getattr(rec, "last_price", 0) or 0)
-                pre = float(getattr(rec, "last_close_price", 0) or 0)
-                open_px = float(getattr(rec, "open_price", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            if not _finite(price) or price <= 0:
-                continue
-            item = {"price": round(price, 3),
-                    "change_pct": round((price - pre) / pre * 100, 4) if (_finite(pre) and pre) else None,
-                    "open": open_px if _finite(open_px) else None,
-                    "prev_close": round(pre, 3) if (_finite(pre) and pre) else None,
-                    "asof": _now(), "source": "eltdx:snapshot"}
-            out[str(code)] = item
-            out[str(code).split(".")[0]] = item
-    return out
-
-
-def _quote_of(quotes: Dict[str, Dict[str, Any]], code: Any) -> Dict[str, Any]:
-    """按 ts_code 或 6 位码取值；都无 → 空 dict（调用方按缺价处理）。"""
-    key = str(code or "")
-    return quotes.get(key) or quotes.get(key.split(".")[0]) or {}
-
-
 # ---------------------------------------------------------------- 持仓口径统一
-def _label_stale(positions: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """positions.json（标签源）时效标注——交易日粒度。
-
-    空 holdings **不算陈旧**（旧端 2026-10-22 同口径：无标签可陈旧 → state=empty，
-    避免「陈旧 24 天」这种永远不会转绿的假警报）。
-    """
-    if not positions:
-        return {"state": "missing", "age_seconds": None, "updated_at": None}
-    ts = _parse_ts(positions.get("updated_at")) or _parse_ts(
-        (positions.get("meta") or {}).get("generated_at"))
-    if ts is None:
-        return {"state": "unknown", "age_seconds": None, "updated_at": None}
-    age_s = (datetime.now() - ts).total_seconds()
-    age_days = age_s / 86400.0
-    if not (positions.get("holdings") or []):
-        return {"state": "empty", "age_seconds": int(age_s), "age_days": round(age_days, 2),
-                "updated_at": ts.strftime("%Y-%m-%d %H:%M:%S"),
-                "note": "标签源无持仓（holdings 为空）→ 无预案标签可陈旧"}
-    state = "stale" if age_days >= LABEL_STALE_TRADING_DAYS else "fresh"
-    return {"state": state, "age_seconds": int(age_s),
-            "age_days": round(age_days, 2), "updated_at": ts.strftime("%Y-%m-%d %H:%M:%S")}
-
-
-def _trade_mode(ctx: Any) -> str:
-    """当前交易模式（`engine_state.json::trade_mode`，旧端同语义）。
-
-    合法值只有 `live` / `paper`；文件缺失、读不到、值非法 → `live`（旧端
-    `mode = trade_mode if trade_mode in ("live", "paper") else "live"` 同款保守默认）。
-    只读：走 `ctx.state_json`（契约 §4.5），本函数不写任何文件。
-    """
-    doc = _state(ctx, STATE_ENGINE) or {}
-    mode = str(doc.get("trade_mode") or "")
-    return mode if mode in ("live", "paper") else "live"
-
-
-def _paper_holdings_view(ctx: Any, positions: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """纸面模式的持仓权威源（旧端 `resolve_holdings` 的 paper 分支）。
-
-    旧端读 `engine/state/paper_account.json`；8810 的纸面账本已经搬到 `app/core/paper/`
-    （4.1.3b），对外由 `paper` 插件的 `/api/paper_account` 暴露，所以这里**复用同一个
-    口子**（`ctx.paper`）而不另建一条读文件的路径 —— 两个端点对同一份账本各说一套
-    才是真正的口径分裂。注意：纸面账本是**新账本**（`data/panel_v2/paper/`），
-    与旧 8800 的 `engine/state/paper_account.json` 不是同一份数据。
-
-    `source_updated_at` 给 `updated_at`（供 data_asof），`source_trade_date` 给
-    `trade_date`（旧端用它判 stale：账本只在成交时写，`updated_at` 不是新鲜度信号）。
-    取不到账本 → 空 items + `source_missing=True`（不编造、不回落实盘）。
-    """
-    name_index = _name_index(ctx)
-    doc: Dict[str, Any] = {}
-    trade_date: Optional[str] = None
-    missing = True
-    try:
-        svc = ctx.paper                       # 未声明 data.paper → PermissionError
-        acct = svc.account_view()
-        if isinstance(acct, dict):
-            doc = acct
-            missing = False
-        # trade_date 只在账本本体里（`account()`），`account_view()` 是精简视图不带它。
-        # 旧端 paper_account.json 把 trade_date 写在顶层，持仓门的 stale 判据就靠它 ——
-        # 这里补取一次，否则 data_basis 永远退到 updated_at，与 8800 不一致。
-        raw_acct = svc.account()
-        if isinstance(raw_acct, dict):
-            trade_date = raw_acct.get("trade_date")
-            doc.setdefault("updated_at", raw_acct.get("updated_at"))
-    except Exception:  # noqa: BLE001 - 账本不可读 → 按缺失处理，不阻断持仓门
-        doc = {}
-    raw = doc.get("positions") or {}
-    items: List[Dict[str, Any]] = []
-    if isinstance(raw, dict):
-        pairs = raw.items()
-    elif isinstance(raw, list):
-        pairs = ((p.get("ts_code") or p.get("code"), p) for p in raw if isinstance(p, dict))
-    else:
-        pairs = ()
-    for code, payload in pairs:
-        if not code or not isinstance(payload, dict):
-            continue
-        qty = payload.get("qty")
-        if not _finite(qty) or float(qty or 0) <= 0:
-            continue
-        items.append({"ts_code": str(code), "name": payload.get("name"),
-                      "qty": int(qty), "cost_price": float(payload.get("cost_price") or 0),
-                      "plan": None, "exit_watch": None})
-    labels: Dict[str, Dict[str, Any]] = {}
-    for holding in ((positions or {}).get("holdings") or []):
-        code = holding.get("ts_code")
-        if code:
-            labels[str(code)] = {"plan": holding.get("plan"),
-                                 "exit_watch": holding.get("exit_watch"),
-                                 "name": holding.get("name")}
-    for item in items:
-        label = labels.get(item["ts_code"])
-        if label:
-            item["plan"] = label.get("plan")
-            item["exit_watch"] = label.get("exit_watch")
-            item["name"] = item.get("name") or label.get("name")
-        item["name"] = _name_of(item.get("name"), item["ts_code"], name_index)
-    return {"trade_mode": "paper", "source": "paper_account.json",
-            "source_file": "paper_account",
-            "source_updated_at": doc.get("updated_at"),
-            "source_trade_date": trade_date,
-            "source_missing": missing, "items": items,
-            "labels_available": bool(labels), "stale": _label_stale(positions)}
-
-
-def _resolve_holdings(ctx: Any, positions: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """持仓标的 + positions.json 标签关联（旧端 `resolve_holdings` 只读复刻）。
-
-    **trade_mode**（2026-10-24 01 修）：旧端读 `engine/state/engine_state.json` 的 `trade_mode`，
-    合法值 `live`/`paper`，非法或缺失 → `live`（旧端同款保守默认）。
-    原先这里写死 `mode = "live"`，理由是「engine_state.json 不在只读白名单」——
-    那个前提已经过时：N2 批次落地了 `ctx.state_json()`（契约 §4.5），本插件 manifest
-    已声明 `data.state: ["engine_state", "kill_switch"]`，`build_status` 一直在用。
-    写死的后果：`trade_mode=paper` 时持仓门仍读 `real_positions.json`（实盘），
-    与旧 8800 的持仓来源、data_basis、data_stale 三处判据全部不一致。
-    """
-    name_index = _name_index(ctx)
-    mode = _trade_mode(ctx)
-    if mode == "paper":
-        # 纸面模式：权威源换成纸面账本（旧端 `STATE_PAPER_ACCOUNT`）
-        return _paper_holdings_view(ctx, positions)
-    rp = _panel(ctx, "real_positions")   # None = 文件缺失（与 {} 区分，旧端同口径）
-    src_doc = rp or {}
-    items: List[Dict[str, Any]] = []
-    for row in (src_doc.get("positions") or []):
-        if not isinstance(row, dict):
-            continue
-        if not _finite(row.get("qty")) or float(row.get("qty") or 0) <= 0:
-            continue
-        code = str(row.get("code") or "")
-        if not code:
-            continue
-        items.append({"ts_code": code, "name": row.get("name"),
-                      "qty": int(row.get("qty") or 0),
-                      "cost_price": float(row.get("cost_price") or 0),
-                      "plan": None, "exit_watch": None})
-    source, source_file = "real_positions.json", "real_positions"
-    source_missing = rp is None
-
-    labels: Dict[str, Dict[str, Any]] = {}
-    for holding in ((positions or {}).get("holdings") or []):
-        code = holding.get("ts_code")
-        if code:
-            labels[str(code)] = {"plan": holding.get("plan"),
-                                 "exit_watch": holding.get("exit_watch"),
-                                 "name": holding.get("name")}
-    for item in items:
-        label = labels.get(item["ts_code"])
-        if label:
-            item["plan"] = label.get("plan")
-            item["exit_watch"] = label.get("exit_watch")
-            item["name"] = item.get("name") or label.get("name")
-        item["name"] = _name_of(item.get("name"), item["ts_code"], name_index)
-    return {"trade_mode": mode, "source": source, "source_file": source_file,
-            "source_updated_at": src_doc.get("updated_at"),
-            "source_trade_date": src_doc.get("trade_date"),
-            "source_missing": source_missing, "items": items,
-            "labels_available": bool(labels), "stale": _label_stale(positions)}
-
-
 def _holdings_view_rows(pairs: Sequence[Any], quotes: Dict[str, Dict[str, Any]],
                         name_index: Dict[str, str]) -> tuple:
     """统一持仓明细（旧端 `_build_holdings_view` 同列同序）。
@@ -731,35 +407,6 @@ def build_real_positions(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------- 全局搜索
-def _suffix_of(code6: str) -> Optional[str]:
-    """6 位码 → 交易所后缀；无法判定 → None（不猜、不下发）。
-
-    ⚠ 与旧端的**唯一实质差异**：旧端 `common.names.name_map()` 的键是**完整 ts_code**
-    （`688012.SH`，后缀来自 TDX 官方名表），这里 `ctx.json_read("stock_names")` 只有 6 位码，
-    后缀必须**从号段推断**。判定顺序（先窄后宽，避免 9 开头被一律判成 SH）：
-      920xxx               → BJ（北交所新号段）
-      880/881/884/885      → SH（同花顺板块指数）
-      4xxxxx / 8xxxxx      → BJ
-      5xxxxx / 6xxxxx / 9x → SH
-      0xxxxx / 1xxxxx / 3x → SZ
-    推断不出 → None（结果里不出现，宁可少召回也不下发错后缀）。
-    """
-    if len(code6) != 6 or not code6.isdigit():
-        return None
-    if code6.startswith("920"):
-        return "BJ"
-    if code6[:3] in ("880", "881", "884", "885"):
-        return "SH"
-    head = code6[0]
-    if head in "48":
-        return "BJ"
-    if head in "569":
-        return "SH"
-    if head in "013":
-        return "SZ"
-    return None
-
-
 def _is_etf(code6: str, suffix: str) -> bool:
     return (suffix == "SH" and code6[:1] == "5") or (suffix == "SZ" and code6[:1] == "1")
 

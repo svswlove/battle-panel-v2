@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import threading
 import time
-from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 
 from app.core import paths
+from app.shared.plugin_kit import CtxBinder
 
 COOLDOWN_S = 60.0
 TIMEOUT_S = 90.0
@@ -22,18 +22,17 @@ TRIGGERS = ("manual", "page", "schedule")
 
 _lock = threading.Lock()
 _last = {"started_at": 0.0}
-_CTX_VAR: ContextVar[Any] = ContextVar("news_ingest_ctx", default=None)
-_DEFAULT_CTX: Any = None
+_BINDER = CtxBinder("news_ingest_ctx")
+_CTX_VAR = _BINDER._var
 
 
 def bind_ctx(ctx: Any) -> None:
     """绑定插件上下文（由 news.backend.register(ctx) 在装载时注入）。"""
-    global _DEFAULT_CTX
-    _DEFAULT_CTX = ctx
+    _BINDER.bind(ctx)
 
 
 def _active_ctx(ctx: Any = None) -> Any:
-    return ctx or _CTX_VAR.get() or _DEFAULT_CTX
+    return _BINDER.active(ctx)
 
 
 def cooldown_left() -> int:

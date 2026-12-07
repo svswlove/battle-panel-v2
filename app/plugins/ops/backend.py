@@ -72,40 +72,20 @@
 """
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
 import threading
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.shared.plugin_kit import load_sibling_module
+
 
 def _load_sibling_module(name: str) -> Any:
-    """三层回退加载同目录辅助模块，兼容直接加载与包导入。"""
-    pkg = __package__ or ""
-    if pkg:
-        try:
-            return importlib.import_module(f".{name}", package=pkg)
-        except Exception:
-            pass
-    try:
-        return importlib.import_module(f"app.plugins.ops.{name}")
-    except Exception:
-        pass
-    mod_path = Path(__file__).resolve().parent / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"app.plugins.ops.{name}", mod_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load sibling module: {mod_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[f"app.plugins.ops.{name}"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return load_sibling_module(__file__, __package__ or "", "ops", name)
 
 
 _panic_calc = _load_sibling_module("panic_calc")

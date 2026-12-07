@@ -43,29 +43,28 @@ import json
 import os
 import threading
 import time
-from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from app.core import paths
+from app.shared.plugin_kit import CtxBinder
 
 # 旧仓生产者（口径唯一源）
 LEGACY_PANIC = paths.WS / "engine" / "collectors" / "panic_breadth.py"
 _LEGACY_NAME = "_panel_v2_legacy_panic_breadth"
 
-_CTX_VAR: ContextVar[Any] = ContextVar("panic_calc_ctx", default=None)
-_DEFAULT_CTX: Any = None
+_BINDER = CtxBinder("panic_calc_ctx")
+_CTX_VAR = _BINDER._var
 
 
 def bind_ctx(ctx: Any) -> None:
     """绑定插件上下文（由 ops.backend.register(ctx) 在装载时注入）。"""
-    global _DEFAULT_CTX
-    _DEFAULT_CTX = ctx
+    _BINDER.bind(ctx)
 
 
 def _active_ctx(ctx: Any = None) -> Any:
-    return ctx or _CTX_VAR.get() or _DEFAULT_CTX
+    return _BINDER.active(ctx)
 
 # 旧端常量（`engine/server.py:1030-1031`）
 PANIC_SNAP_TTL_S = 2.8          # 面板 3s 一刷 → 同一拍内只取一次数
