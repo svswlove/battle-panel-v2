@@ -41,7 +41,6 @@ import {
   toplineHtml as topline, injectPaperCss, sixCard, fallbackHeadline, sixTempBar,
 } from './frontend/views.js';
 
-const STYLE_ID = 'review-card-css';
 const PAPER_CSS_ID = 'review-paper-css';
 const LS_MODE = 'panel_rv_mode';        // 与旧页同键：简报 / 完整
 const RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js';
