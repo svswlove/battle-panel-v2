@@ -235,7 +235,8 @@ def _suffix_of(code6: str) -> Optional[str]:
 
 
 def _cache_get(key: str, ttl: float = CACHE_TTL_S) -> Tuple[bool, Any]:
-    hit = _CACHE.get(key)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
     if hit is None:
         return False, None
     return ((time.monotonic() - hit[0]) < ttl), hit[1]
@@ -248,13 +249,18 @@ def _cache_put(key: str, value: Any) -> None:
             _CACHE.clear()
 
 
+def _disk_get(key: str) -> Any:
+    with _DISK_LOCK:
+        return _DISK["items"].get(key, _MISS)
+
+
 def _is_cached(key: str, ttl: float = DB_TTL_S, persist: bool = True) -> bool:
     """检查内存（及可选磁盘）是否已有未过期条目，命中磁盘时顺便回填内存。"""
     ok, _ = _cache_get(key, ttl)
     if ok:
         return True
     if persist:
-        hit = _DISK["items"].get(key, _MISS)
+        hit = _disk_get(key)
         if hit is not _MISS:
             _cache_put(key, hit)
             return True
@@ -283,7 +289,7 @@ def _cached(key: str, build: Callable[[], Any], ttl: float = CACHE_TTL_S,
     if ok:
         return val
     if persist:
-        hit = _DISK["items"].get(key, _MISS)
+        hit = _disk_get(key)
         if hit is not _MISS:
             _cache_put(key, hit)
             return hit
@@ -403,8 +409,7 @@ def _disk_flush(ctx: Any) -> None:
             _DISK["dirty"] = True
         return
     try:
-        ctx.logger.info("enrich cache flush: %d items, %d bytes",
-                        len(payload["items"]), len(str(payload)))
+        ctx.logger.info("enrich cache flush: %d items", len(payload["items"]))
     except Exception:  # noqa: BLE001
         pass
 
@@ -948,17 +953,38 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
             sec_levels.add(("L3", sec_info["l3"]["code"]))
 
     need_meta = [c for c in sec_codes_direct if not _is_cached("sec_meta:" + c)]
+    need_meta_set = set(need_meta)
+    for c in sec_codes_direct:
+        if c not in need_meta_set:
+            m = _sector_meta(ctx, c)
+            if m and m.get("level"):
+                sec_levels.add((str(m["level"]), c))
     need_sq = [c for c in sec_codes_direct if not _is_cached("sec_quote:" + c)]
     need_reg = [c6 for c6 in stock_c6 if not _is_cached("regime:" + c6)]
     need_flow = [c6 for c6 in stock_c6 if not _is_cached("flow:" + c6)]
     need_div = [c6 for c6 in stock_c6 if not _is_cached("div:%s:%d" % (c6, 5))]
-    has_pending_sreg = any(not _is_cached("sec_regime:%s:%s" % (lv, c)) for lv, c in sec_levels)
-    if not (need_meta or need_sq or sec_codes_direct or has_pending_sreg or need_reg or need_flow or need_div):
+    has_pending_sreg = bool(need_meta) or any(
+        not _is_cached("sec_regime:%s:%s" % (lv, c)) for lv, c in sec_levels
+    )
+    if not (need_meta or need_sq or has_pending_sreg or need_reg or need_flow or need_div):
         return
 
     with _db(ctx, "amv_board.db") as conn:
         if conn is None:
             return
+        # 一次性取交易日窗口边界（daily_total 主键极快）：避免 sector_daily / stock_amv / board_flow 全史扫描
+        cutoff_30: Optional[str] = None
+        cutoff_60: Optional[str] = None
+        cutoff_500: Optional[str] = None
+        try:
+            dt_rows = _rows(conn, "SELECT date FROM daily_total ORDER BY date DESC LIMIT 500")
+            if dt_rows:
+                cutoff_500 = str(dt_rows[-1][0])
+                cutoff_60 = str(dt_rows[min(59, len(dt_rows) - 1)][0])
+                cutoff_30 = str(dt_rows[min(29, len(dt_rows) - 1)][0])
+        except Exception:  # noqa: BLE001
+            cutoff_30 = cutoff_60 = cutoff_500 = None
+
         meta_by: Dict[str, Optional[Dict[str, Any]]] = {}
         if need_meta:
             try:
@@ -972,23 +998,25 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
                     _store_cached("sec_meta:" + code, meta_by.get(code), persist=True)
             except Exception:  # noqa: BLE001
                 pass
-
-        for c in sec_codes_direct:
-            m = _sector_meta(ctx, c)
-            if m and m.get("level"):
-                sec_levels.add((str(m["level"]), c))
+            for c in need_meta:
+                m = _sector_meta(ctx, c)
+                if m and m.get("level"):
+                    sec_levels.add((str(m["level"]), c))
 
         if need_sq:
             try:
                 sq_map: Dict[str, Dict[str, Any]] = {}
                 for ch in _chunks(need_sq):
                     ph = ",".join("?" for _ in ch)
-                    for bcode, dt, pct in _rows(
-                        conn,
-                        f"SELECT board_code,date,pct FROM board_flow WHERE board_code IN ({ph}) "
-                        "AND pct IS NOT NULL ORDER BY date DESC",
-                        tuple(ch),
-                    ):
+                    if cutoff_60:
+                        sql = (f"SELECT board_code,date,pct FROM board_flow WHERE board_code IN ({ph}) "
+                               "AND date>=? AND pct IS NOT NULL ORDER BY date DESC")
+                        params_sq: tuple = (*ch, cutoff_60)
+                    else:
+                        sql = (f"SELECT board_code,date,pct FROM board_flow WHERE board_code IN ({ph}) "
+                               "AND pct IS NOT NULL ORDER BY date DESC")
+                        params_sq = tuple(ch)
+                    for bcode, dt, pct in _rows(conn, sql, params_sq):
                         if bcode not in sq_map:
                             sq_map[bcode] = {"date": dt, "pct": pct}
                 for c in need_sq:
@@ -1001,18 +1029,25 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
         lib = _amv_lib(ctx) if (need_sreg or need_reg) else None
         if need_sreg and lib is not None:
             try:
-                s_codes = sorted({c for _, c in need_sreg})
+                by_lvl: Dict[str, List[str]] = {}
+                for lv, c in need_sreg:
+                    by_lvl.setdefault(str(lv), []).append(str(c))
                 sd_grp: Dict[Tuple[str, str], Tuple[List[str], List[Optional[float]]]] = {}
-                for ch in _chunks(s_codes):
-                    ph = ",".join("?" for _ in ch)
-                    for lv, code, dt, amv in _rows(
-                        conn,
-                        f"SELECT level,code,date,amv FROM sector_daily WHERE code IN ({ph}) ORDER BY date",
-                        tuple(ch),
-                    ):
-                        pair = sd_grp.setdefault((str(lv), str(code)), ([], []))
-                        pair[0].append(dt)
-                        pair[1].append(float(amv) if amv is not None else None)
+                for lv, codes_lvl in by_lvl.items():
+                    for ch in _chunks(sorted(set(codes_lvl))):
+                        ph = ",".join("?" for _ in ch)
+                        if cutoff_500:
+                            sql = (f"SELECT code,date,amv FROM sector_daily WHERE level=? AND code IN ({ph}) "
+                                   "AND date>=? ORDER BY date")
+                            params_sd: tuple = (lv, *ch, cutoff_500)
+                        else:
+                            sql = (f"SELECT code,date,amv FROM sector_daily WHERE level=? AND code IN ({ph}) "
+                                   "ORDER BY date")
+                            params_sd = (lv, *ch)
+                        for code, dt, amv in _rows(conn, sql, params_sd):
+                            pair = sd_grp.setdefault((lv, str(code)), ([], []))
+                            pair[0].append(dt)
+                            pair[1].append(float(amv) if amv is not None else None)
                 for lv, code in need_sreg:
                     dates, vals = sd_grp.get((lv, code), ([], []))
                     st = None
@@ -1031,11 +1066,13 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
                 reg_grp: Dict[str, List[Optional[float]]] = {}
                 for ch in _chunks(need_reg):
                     ph = ",".join("?" for _ in ch)
-                    for st_code, amv in _rows(
-                        conn,
-                        f"SELECT stock,amv FROM stock_amv WHERE stock IN ({ph}) ORDER BY date",
-                        tuple(ch),
-                    ):
+                    if cutoff_500:
+                        sql = f"SELECT stock,amv FROM stock_amv WHERE stock IN ({ph}) AND date>=? ORDER BY date"
+                        params_reg: tuple = (*ch, cutoff_500)
+                    else:
+                        sql = f"SELECT stock,amv FROM stock_amv WHERE stock IN ({ph}) ORDER BY date"
+                        params_reg = tuple(ch)
+                    for st_code, amv in _rows(conn, sql, params_reg):
                         reg_grp.setdefault(st_code, []).append(float(amv) if amv is not None else None)
                 for c6 in need_reg:
                     vals = reg_grp.get(c6)
@@ -1049,15 +1086,6 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
                     _store_cached("regime:" + c6, st, persist=True)
             except Exception:  # noqa: BLE001
                 pass
-
-        # 近 30 个交易日截断点（若 daily_total 存在）：把 stock_state / stock_flow 从全表扫缩到近月索引范围
-        cutoff_30: Optional[str] = None
-        try:
-            dt_rows = _rows(conn, "SELECT date FROM daily_total ORDER BY date DESC LIMIT 30")
-            if dt_rows:
-                cutoff_30 = str(dt_rows[-1][0])
-        except Exception:  # noqa: BLE001
-            cutoff_30 = None
 
         if need_flow:
             try:
@@ -1421,12 +1449,11 @@ def build_state(ctx: Any, kind: str = "stock", code: str = "") -> Dict[str, Any]
         norm = _to_ts_code(raw) or raw
     watched = False
     if norm:
-        gids = [g["id"] for g in _groups_of(_read_doc_lenient(ctx))]
-        for item in _items_of(_read_doc_lenient(ctx)):
+        doc = _read_doc_lenient(ctx)
+        for item in _items_of(doc):
             if item["kind"] == k and item["code"] == norm:
                 watched = True
                 break
-        _ = gids  # 仅为可读性保留（_items_of 内部已按分组规则兜底）
     return {"ok": True, "kind": k, "code": norm, "watched": watched, "ts": _now()}
 
 
@@ -1540,13 +1567,25 @@ def _body_dict(body: Any) -> Dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
+def _code_matches(item_code: str, raw_code: str) -> bool:
+    """代码匹配：带后缀时精准匹配交易所（兼容池内裸 6 位旧条目）；裸码时匹配 6 位。"""
+    ic = str(item_code or "").strip().upper()
+    rc = str(raw_code or "").strip().upper()
+    if not ic or not rc:
+        return False
+    if "." in rc:
+        return ic == rc or ("." not in ic and ic == rc.split(".", 1)[0])
+    return ic == rc or ic.split(".", 1)[0] == rc
+
+
 def _find_item(items: Sequence[Dict[str, Any]], raw_code: str) -> Optional[Dict[str, Any]]:
-    """按旧端匹配规则找条目：全等 / 忽略大小写 / 6 位码相同。"""
-    c6 = raw_code.split(".")[0]
+    """按匹配规则找条目：精确匹配优先，裸码时回落 6 位码。"""
+    rc = str(raw_code or "").strip().upper()
     for item in items:
-        code = str(item.get("code") or "")
-        if (code == raw_code or code.upper() == raw_code.upper()
-                or code.split(".")[0] == c6):
+        if str(item.get("code") or "").strip().upper() == rc:
+            return item
+    for item in items:
+        if _code_matches(str(item.get("code") or ""), rc):
             return item
     return None
 
@@ -1571,10 +1610,18 @@ def _is_mmdd(g: Dict[str, Any]) -> bool:
     return g.get("kind") == "stock" and len(nm) == 4 and nm.isdigit()
 
 
-def _mmdd_sorted(groups: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """日期分组按 name 降序（新的在前）。"""
+def _mmdd_chrono_key(name: str, ref: datetime) -> Tuple[int, str]:
+    mm = int(name[:2]) if len(name) >= 2 and name[:2].isdigit() else ref.month
+    diff = mm - ref.month
+    year = ref.year - 1 if diff > 6 else (ref.year + 1 if diff < -6 else ref.year)
+    return (year, name)
+
+
+def _mmdd_sorted(groups: Sequence[Dict[str, Any]], ref: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """日期分组按真实时间降序（新的在前，正确处理 12 月→1 月跨年）。"""
+    cur = ref or _now_dt()
     return sorted([g for g in groups if _is_mmdd(g)],
-                  key=lambda g: str(g.get("name") or ""), reverse=True)
+                  key=lambda g: _mmdd_chrono_key(str(g.get("name") or ""), cur), reverse=True)
 
 
 def _mmdd_target(ctx: Any, groups: Sequence[Dict[str, Any]],
@@ -1592,7 +1639,7 @@ def _mmdd_target(ctx: Any, groups: Sequence[Dict[str, Any]],
         is_td = bool(ctx.trade_clock.is_trading_day(now.date()))
     except Exception:  # noqa: BLE001 - 日历不可用就按交易日走
         is_td = True
-    existing = _mmdd_sorted(groups)
+    existing = _mmdd_sorted(groups, ref=now)
     if is_td and now.hour >= MMDD_CUTOFF_HOUR:
         hit = next((g for g in existing if str(g.get("name")) == mmdd), None)
         return (str(hit["id"]), False) if hit else ("sel_" + mmdd, True)
@@ -1601,9 +1648,10 @@ def _mmdd_target(ctx: Any, groups: Sequence[Dict[str, Any]],
     return "sel_" + mmdd, True
 
 
-def _prune_mmdd(groups: List[Dict[str, Any]], items: List[Dict[str, Any]]) -> List[str]:
+def _prune_mmdd(groups: List[Dict[str, Any]], items: List[Dict[str, Any]],
+                ref: Optional[datetime] = None) -> List[str]:
     """日期分组超过 MMDD_KEEP 个 → 删最旧的（组内条目一并删），返回被删的组名。"""
-    drop = _mmdd_sorted(groups)[MMDD_KEEP:]
+    drop = _mmdd_sorted(groups, ref=ref)[MMDD_KEEP:]
     if not drop:
         return []
     drop_ids = {str(g.get("id")) for g in drop}
@@ -1687,13 +1735,10 @@ def build_remove(ctx: Any, body: Any) -> Dict[str, Any]:
     raw_code = str(_body_dict(body).get("code") or "").strip()
     if not raw_code:
         raise HTTPException(status_code=422, detail="code 不能为空")
-    c6 = raw_code.split(".")[0]
     with _WATCH_LOCK:
         doc = _read_doc_for_write(ctx)
         items = _items_of(doc)
-        kept = [x for x in items
-                if not (x["code"] == raw_code or x["code"].upper() == raw_code.upper()
-                        or x["code"].split(".")[0] == c6)]
+        kept = [x for x in items if not _code_matches(x["code"], raw_code)]
         removed = len(items) - len(kept)
         _save(ctx, doc, kept, _groups_of(doc))
         total = len(kept)

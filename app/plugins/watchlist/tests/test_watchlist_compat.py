@@ -1075,3 +1075,36 @@ def test_watchlist_json_heals_legacy_placeholder_without_rewrite(tmp_path) -> No
     saved = json.loads(ctx.wl_path.read_text(encoding="utf-8"))
     raw = next(x for x in saved["items"] if x["code"] == "601985.SH")
     assert raw["name"] == "????"
+
+
+def test_mmdd_year_rollover_keeps_january_newest(tmp_path, monkeypatch) -> None:
+    """跨年 12/31 -> 01/02 时 0102 必须排在最前且不被裁剪误删。"""
+    doc = _base_doc()
+    doc["groups"].extend([
+        {"id": "sel_1229", "name": "1229", "kind": "stock", "order": 1},
+        {"id": "sel_1230", "name": "1230", "kind": "stock", "order": 2},
+        {"id": "sel_1231", "name": "1231", "kind": "stock", "order": 3},
+    ])
+    ctx = _ctx(tmp_path, doc=doc)
+    _set_now(monkeypatch, datetime(2027, 1, 4, 14, 0))
+    _set_trading(ctx, True)
+    body = _client(ctx).post("/api/watchlist/add",
+                             json={"code": "603279", "name": "景津装备",
+                                   "kind": "stock", "autoMmdd": True}).json()
+    assert body["group"] == "sel_0104"
+    assert body["pruned"] == ["1229"]
+    saved = json.loads(ctx.wl_path.read_text(encoding="utf-8"))
+    gnames = [g["name"] for g in saved["groups"] if g["name"].isdigit()]
+    assert "0104" in gnames and "1229" not in gnames
+
+
+def test_remove_respects_exchange_suffix_when_given(tmp_path) -> None:
+    doc = _base_doc()
+    doc["items"].append({"kind": "stock", "code": "600519.SH", "name": "贵州茅台",
+                         "added_at": "2026-11-11 10:00:00", "order": 1, "group": "stock_default"})
+    ctx = _ctx(tmp_path, doc=doc)
+    # 传入错误交易所后缀不得误删 SH 标的
+    res_sz = _client(ctx).post("/api/watchlist/remove", json={"code": "600519.SZ"}).json()
+    assert res_sz["removed"] == 0
+    res_sh = _client(ctx).post("/api/watchlist/remove", json={"code": "600519.SH"}).json()
+    assert res_sh["removed"] == 1
