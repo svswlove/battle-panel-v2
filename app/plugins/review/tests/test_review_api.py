@@ -55,7 +55,6 @@ BACKEND_PY = PLUGIN_DIR / "backend.py"
 RENDER_PY = PLUGIN_DIR / "render.py"
 SOURCE_PY = PLUGIN_DIR / "source.py"
 PAPER_PY = PLUGIN_DIR / "paper.py"
-REVIEW_CHART_PY = PLUGIN_DIR / "review_chart.py"
 REVIEW_SIX_PY = PLUGIN_DIR / "review_six.py"
 
 # 旧端 `api_review_md` 返回键（docs/misc_samples/keys_expected.json 的 /api/review.md）
@@ -121,7 +120,7 @@ class _FakeCtx:
 def test_routes_only_get_review_md(tmp_path: Path) -> None:
     router = backend.register(_FakeCtx(tmp_path))
     paths_ = [r.path for r in router.routes]
-    assert set(paths_) == {"/review.md", "/review_chart.json", "/review_six.json"}
+    assert set(paths_) == {"/review.md", "/review_six.json"}
     assert all(not p.startswith("/api") for p in paths_), "前缀由 core 拼（mount=root → /api）"
     for route in router.routes:
         assert getattr(route, "methods", set()) <= {"GET", "HEAD"}, "本插件只读"
@@ -354,8 +353,8 @@ def _top_level_imports(path: Path) -> set:
     return mods
 
 
-@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_CHART_PY, REVIEW_SIX_PY],
-                         ids=["backend", "render", "source", "paper", "review_chart", "review_six"])
+@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_SIX_PY],
+                         ids=["backend", "render", "source", "paper", "review_six"])
 def test_no_forbidden_imports(path: Path) -> None:
     """AST 取真实 import：禁 sqlite3 / pymysql / common / core / xtquant / eltdx。"""
     mods = _top_level_imports(path)
@@ -380,8 +379,8 @@ def _code_calls(path: Path) -> str:
     return "\n".join(dotted(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call))
 
 
-@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_CHART_PY, REVIEW_SIX_PY],
-                         ids=["backend", "render", "source", "paper", "review_chart", "review_six"])
+@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_SIX_PY],
+                         ids=["backend", "render", "source", "paper", "review_six"])
 def test_no_direct_db_or_quote_usage(path: Path) -> None:
     calls = _code_calls(path)
     assert find_forbidden_db_usage(calls) == []
@@ -395,8 +394,8 @@ _WRITE_TOKENS = (".write_text(", ".write_bytes(", ".mkdir(", ".touch(", ".unlink
                  "subprocess.", "os.system(", "Popen(")
 
 
-@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_CHART_PY, REVIEW_SIX_PY],
-                         ids=["backend", "render", "source", "paper", "review_chart", "review_six"])
+@pytest.mark.parametrize("path", [BACKEND_PY, RENDER_PY, SOURCE_PY, PAPER_PY, REVIEW_SIX_PY],
+                         ids=["backend", "render", "source", "paper", "review_six"])
 def test_backend_source_has_no_write_code(path: Path) -> None:
     """插件代码零写盘（`md2html.py` 例外，见下条用例的说明）。"""
     text = path.read_text(encoding="utf-8")
@@ -419,29 +418,10 @@ def test_md2html_frozen_interfaces_no_cli() -> None:
         assert "main()" not in path.read_text(encoding="utf-8"), path.name
 
 
-# ---------------------------------------------------------------- 10. 复盘图表档（4.6）
-# 2026-11-05 契约扩展（任务书：图表视图首屏要有「今日三问 / 假设台账 / 六格摘要」）：
-#   新增 questions / ledger / six 三个顶层键；gaps_note = 无缺口时的显式说明（gaps 仍为数组）。
-REVIEW_CHART_KEYS = {
-    "ok", "meta", "head", "levels", "index", "amv", "breadth", "temp",
-    "turnover", "sector", "ladder", "anomaly", "sentiment", "news",
-    "positions", "gate", "tomorrow", "scenarios", "gaps", "gaps_note", "md_quotes",
-    "questions", "ledger", "six",
-    "file", "mtime_ns", "cache",
-}
-
-
-def test_review_chart_real() -> None:
-    """真实 `/api/review_chart.json` → 200，键集合与旧端一致，ok=True。"""
-    body = TestClient(app).get("/api/review_chart.json").json()
-    assert set(body) == REVIEW_CHART_KEYS
-    assert body.get("ok") is True
-    assert body.get("meta", {}).get("trade_date")
-    assert body.get("ladder") is not None
-
-
-def test_review_chart_date_404() -> None:
-    assert TestClient(app).get("/api/review_chart.json?date=1900-01-01").status_code == 404
+# ---------------------------------------------------------------- 10. 复盘旧图表档已退役
+# `/api/review_chart.json` 已于第三阶段整链退役，不再注册路由。
+def test_review_chart_route_retired() -> None:
+    assert TestClient(app).get("/api/review_chart.json").status_code == 404
 
 
 # ---------------------------------------------------------------- 11. 纸面单测（4.8）

@@ -18,7 +18,7 @@
 //      —— 全量渲染是旧端盘中 Tab 最重的一笔负载，本卡刻意不继承。
 // ============================================================================
 
-import { esc, num, pct, pp, clsIt as cls, code6, errText, fmtAmount, dShort } from './frontend/format.js';
+import { esc, errText } from './frontend/format.js';
 import { injectCardCss } from './frontend/card.css.js';
 import { injectResearchCss } from './frontend/research.css.js';
 import { injectAuditCss } from './frontend/audit.css.js';
@@ -46,9 +46,6 @@ const REFRESH_MS = 20000;
 // 采样本身就是 60s，按卡片 20s 节奏重拉纯浪费带宽与解析。旧页 loadSectorTrack 用的是 20s，
 // 但那是整页 3s 重渲逼出来的；卡片没有这个约束，故按采样周期取整。
 const TRACK_TTL_MS = 60000;
-
-const PULSE_TOP = 3;          // 盘中脉冲默认取领先 3 + 落后 3
-const PULSE_MAX = 8;          // 钉住上限（防一次拉太多码）
 
 // 自动取数窗口（2026-10-28 N20261027-234539-35）：
 //   09:30 前（盘前）/ 16:10 后（收盘自动取数已完成）/ 周末，一律不自动取数——
@@ -96,13 +93,11 @@ export default {
         panic: null,
         breadth: null,
         track: null,
-        pulse: null,          // { codes: [], map: {} }
         intraday: null,       // /api/intraday.json 原样（会话行 + 成交额对比 + 审计明细 + 实时行情数据源）
         allA: null,           // /index-series：全A 880008 日涨跌（冰点卡背景层，标注 58）
         spark: null,          // /api/sector_spark.json 原样（行情卡背景线；先取数再渲，见 quotes.js 文件头）
         sparkAt: 0,           // 上次取 spark 的时间（SPARK_TTL_MS 轻缓存）
         grid: null,           // 指数分时网格（frontend/indexgrid.js 的 state；自管 DOM 与取数）
-        pins: [],             // 用户钉住的板块码（点轨迹表一行）
         trackAt: 0,           // 板块轨迹上次拉取时间（60s 缓存，见 TRACK_TTL_MS）
         html: Object.create(null),
         el: {},
@@ -311,33 +306,6 @@ export default {
         renderHead();
       };
 
-      // ---- 盘中脉冲码表：默认领先/落后各 3，叠加用户钉住的码
-      const pulseCodes = () => {
-        const s = S.track;
-        const out = [];
-        const push = (c) => { if (c && out.indexOf(c) < 0) out.push(c); };
-        if (s && s.ok) {
-          (s.leaders || []).slice(0, PULSE_TOP).forEach((r) => push(r.code));
-          (s.laggards || []).slice(0, PULSE_TOP).forEach((r) => push(r.code));
-        }
-        (S.pins || []).forEach((c) => { if (out.length < PULSE_TOP * 2 + PULSE_MAX) push(c); });
-        return out;
-      };
-
-      const loadPulse = async () => {
-        const codes = pulseCodes();
-        if (!codes.length) { S.pulse = { codes: [], map: {} }; return; }
-        try {
-          const d = await api.get('/api/sector_intraday.json?codes=' + encodeURIComponent(codes.join(',')));
-          if (!S.alive) return;
-          S.pulse = { codes: codes, map: (d && d.codes) || {} };
-        } catch (e) {
-          if (!S.alive) return;
-          S.pulse = { codes: codes, map: {} };
-          setStatus('板块脉冲读取失败：' + errText(e));
-        }
-      };
-
       // ---- 板块轮动·当天：本轮任务新增，照旧页搬（旧页 loadSectorTrack 4905 + _stPaint 4766）
       // 独立于主 load：全量轨迹 2.7MB，失败不影响其它块；60s 缓存见 TRACK_TTL_MS。
       const loadSector = async (force) => {
@@ -477,24 +445,6 @@ export default {
       S.amvTimer = setInterval(() => { amvRefresh.tick(); }, REFRESH_MS);
       // node/jsdom 跑器（tests/*.mjs）里不要因为这个 timer 挂住进程；浏览器无 unref，不影响。
       if (S.amvTimer && typeof S.amvTimer.unref === 'function') S.amvTimer.unref();
-
-      // 事件委托：点轨迹表的板块行 → 钉住/取消（钉住后在盘中脉冲看该板块当日轨迹）
-      wrap.addEventListener('click', (ev) => {
-        const t = ev.target;
-        if (!t || !t.closest) return;
-        const row = t.closest('tr.it-row');
-        if (!row) return;
-        const code = row.getAttribute('data-code');
-        if (!code) return;
-        const i = S.pins.indexOf(code);
-        if (i >= 0) S.pins.splice(i, 1);
-        else {
-          if (S.pins.length >= PULSE_MAX) S.pins.shift();
-          S.pins.push(code);
-        }
-        S.html = Object.create(null);
-        loadPulse().then(() => { if (S.alive) render(); });
-      });
 
       await load(false);
       // 首轮：文件停在上一交易日（如 10-23）也要刷一次，不等下一个 20s 拍。

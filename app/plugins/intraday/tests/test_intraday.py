@@ -393,8 +393,7 @@ def test_frontend_declares_refresh_and_sources() -> None:
     src = _js()
     assert "refreshEvery: REFRESH_MS" in src
     assert "const REFRESH_MS = 20000;" in src
-    for ep in ("/api/amv_live.json", "/api/panic", "/api/breadth_880.json",
-               "/api/sector_intraday.json?codes=", "'/summary'"):
+    for ep in ("/api/amv_live.json", "/api/panic", "/api/breadth_880.json", "'/summary'"):
         assert ep in src, "缺少数据端点 %s" % ep
     # 只走 ctx.api，不裸 fetch
     assert "fetch(" not in src, "卡片只允许 ctx.api.get，禁止裸 fetch"
@@ -462,9 +461,9 @@ def test_trace_card_and_amv_summary_removed() -> None:
     # 持仓卡不再拼 AMV 摘要
     assert "amvHtml(S.amv)" not in src_all, "持仓卡还在渲染 AMV 摘要段"
     assert "上段 AMV 摘要为 v2 增量" not in src_all, "持仓卡区头还挂着 AMV 摘要的说明"
-    # 函数本体保留（可回退）
+    # 第三阶段已清理无宿主残留函数
     for fn in ("function trackHtml(", "function pulseHtml(", "function amvHtml("):
-        assert fn in src_all, "函数 %s 不应删（可保留可回退）" % fn
+        assert fn not in src_all, "残留函数 %s 应已清理" % fn
     # 块序：日内演化之后直接接研究
     assert "secEvo, secResearch, secHold, secAudit, src" in src, "块序应变成 evo → 研究 → 持仓 → 审计"
 

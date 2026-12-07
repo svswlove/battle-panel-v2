@@ -2,7 +2,6 @@
 
 import { esc } from '/web/shared/format.js';
 
-const LS_MODE = 'panel_rv_mode';
 const PAPER_CSS_ID = 'review-paper-css';
 
 const GUIDE_LABELS = ['原因', '缺文件', '缺产物', '放这里', '怎么生成', '怎么产', '兜底'];
@@ -28,14 +27,6 @@ export function fmtMtime(ns) {
   const p = (x) => String(x).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
     + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-}
-
-export function lsGetMode() {
-  try { return localStorage.getItem(LS_MODE) === 'full' ? 'full' : 'brief'; } catch (e) { return 'brief'; }
-}
-
-export function lsSetMode(m) {
-  try { localStorage.setItem(LS_MODE, m); } catch (e) { /* 存储不可用不阻断 */ }
 }
 
 export function curTheme() {

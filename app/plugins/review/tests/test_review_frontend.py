@@ -152,14 +152,14 @@ def test_views_match_task() -> None:
 
 
 def test_degrade_chain_matches_old() -> None:
-    """旧端降级链：图表 → 纸面 → v6；文档视图只走 v6。"""
+    """降级链：纸面 → v6；文档视图只走 v6；六格走 six。"""
     src = _src()
     m = re.search(r"const CHAIN = \{([\s\S]*?)\};", src)
     assert m, "找不到降级链定义"
     body = m.group(1)
-    assert re.search(r"chart:\s*\['chart', 'paper', 'doc'\]", body), "图表视图降级链不完整"
     assert re.search(r"paper:\s*\['paper', 'doc'\]", body), "纸面视图降级链不完整"
     assert re.search(r"doc:\s*\['doc'\]", body), "文档视图只走 v6"
+    assert re.search(r"six:\s*\['six'\]", body), "六格视图只走 six"
 
 
 def test_degrade_is_visible_not_silent() -> None:
@@ -168,46 +168,12 @@ def test_degrade_is_visible_not_silent() -> None:
     assert "复盘渲染失败" in src, "全链失败需显式错误行"
 
 
-def test_chart_requires_ok_head_meta() -> None:
-    """旧 7822：成功 = ok:true + head + meta，任一不满足即回退。"""
+def test_chart_view_retired() -> None:
+    """复盘旧图表视图与 RVC 组件库已于第三阶段退役。"""
     src = _src()
-    assert "j.ok === true && j.head && j.meta" in src
-
-
-def test_chart_lib_is_legacy_static() -> None:
-    src = _src()
-    assert "RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js'" in src, (
-        "组件库必须已收编至 review 插件内（frontend/vendor/review_chart.js）"
-    )
-    assert "'/legacy/" not in src, "不得再引用 /legacy/ 挂载路径"
-    assert "document.createElement('script')" in src
-    assert "window.RVC" in src
-    assert "rvc.render(d, mount, S.mode)" in src, "渲染入口必须是 RVC.render(D, mount, mode)"
-
-
-def test_chart_lib_vendored_file_exists_and_served() -> None:
-    """批 2b：review_chart.js 必须落在插件内且可通过 /plugins/review/frontend/vendor/ 提供 200。"""
-    from fastapi.testclient import TestClient
-    from app.core.main import create_app
-
-    vfile = PLUGIN_DIR / "frontend" / "vendor" / "review_chart.js"
-    assert vfile.is_file(), "缺少插件内 review_chart.js"
-    assert "RVC" in vfile.read_text(encoding="utf-8"), "review_chart.js 缺少 RVC 定义"
-    app = create_app()
-    resp = TestClient(app).get("/plugins/review/frontend/vendor/review_chart.js")
-    assert resp.status_code == 200 and "RVC" in resp.text
-
-
-def test_chart_lib_load_has_timeout() -> None:
-    """R3 实测：脚本既不 load 也不 error 时（挂起/被拦），必须超时降级，否则卡片永久空白。"""
-    src = _src()
-    assert "RVC_TIMEOUT_MS" in src
-    assert "setTimeout(done, RVC_TIMEOUT_MS)" in src
-    m = re.search(r"function loadRvc\(\) \{([\s\S]*?)\n\}", src)
-    assert m
-    body = m.group(1)
-    assert "settled" in body, "需幂等闩锁，防 load/error/超时三重 settle"
-    assert "clearTimeout(timer)" in body
+    assert "review_chart" not in src
+    assert "loadRvc" not in src
+    assert not (PLUGIN_DIR / "frontend" / "vendor").exists()
 
 
 def test_paper_requires_paper_true_and_not_degraded() -> None:
@@ -289,25 +255,6 @@ def test_fmt_mtime_matches_old() -> None:
     assert "t / 1e6" in body, "ns → ms 换算"
     assert "padStart(2, '0')" in body
     assert "return null" in body, "非法/缺值必须返回 null（调用方显示不可用）"
-
-
-# ---------------------------------------------------------------- 档位
-
-
-def test_mode_uses_old_localstorage_key() -> None:
-    src = _src()
-    assert "LS_MODE = 'panel_rv_mode'" in src, "档位键与旧页同名，用户偏好无损"
-    assert "data-rvmode=" in src
-    assert "简报" in src and "完整" in src
-    assert "全窗明细" in src, "档位说明文案照旧"
-
-
-def test_mode_bar_only_in_chart_view() -> None:
-    src = _src()
-    m = re.search(r"const renderHead = \(\) => \{([\s\S]*?)\n      \};", src)
-    assert m, "找不到 renderHead"
-    body = m.group(1)
-    assert "S.view !== 'chart'" in body, "档位切换只对图表视图显示"
 
 
 # ---------------------------------------------------------------- 样式口径

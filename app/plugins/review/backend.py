@@ -49,10 +49,10 @@ from app.core import paths as core_paths
 # 那种情况下本模块**没有父包**，相对导入不存在；测试里走 `app.plugins.review.backend` 包导入。
 # 因此三级兜底：相对导入 → 包绝对导入 → 按文件路径加载兄弟模块。
 try:                                        # 1) 正常包导入（pytest / 其他模块 import）
-    from . import paper, render, review_chart as review_chart_mod, review_six as review_six_mod, source  # type: ignore
+    from . import paper, render, review_six as review_six_mod, source  # type: ignore
 except ImportError:                         # pragma: no cover - 由 core 按文件加载时走这里
     try:                                    # 2) 项目根在 sys.path 时的绝对导入
-        from app.plugins.review import paper, render, review_chart as review_chart_mod, review_six as review_six_mod, source  # type: ignore
+        from app.plugins.review import paper, render, review_six as review_six_mod, source  # type: ignore
     except ImportError:                     # 3) 兜底：按路径加载同目录兄弟模块
         import importlib.util as _ilu
 
@@ -73,7 +73,6 @@ except ImportError:                         # pragma: no cover - 由 core 按文
         render = _sibling("render")   # type: ignore
         paper = _sibling("paper")     # type: ignore（paper 依赖 render，已先加载）
         review_six_mod = _sibling("review_six")     # type: ignore
-        review_chart_mod = _sibling("review_chart") # type: ignore（依赖 review_six）
 
 PLUGIN_ID = "review"
 
@@ -227,8 +226,7 @@ def build_review_md_paper(ctx: Any, date: Optional[str] = None) -> Dict[str, Any
 
 # ---------------------------------------------------------------- 路由
 def register(ctx: Any) -> APIRouter:
-    """root 挂载：注册 `/review.md` 等复盘路由，完整路径 = `/api/...`（与旧端同名）。"""
-    review_chart_mod.bind_ctx(ctx)
+    """root 挂载：注册 `/review.md` 与 `/review_six.json` 路由，完整路径 = `/api/...`（与旧端同名）。"""
     router = APIRouter()
 
     @router.get("/review.md")
@@ -251,27 +249,6 @@ def register(ctx: Any) -> APIRouter:
             raise
         except Exception as e:  # noqa: BLE001 - 兜底：不 500 拖垮面板其他模块
             raise HTTPException(status_code=500, detail=f"复盘渲染失败：{e}") from e
-
-    @router.get("/review_chart.json")
-    def review_chart_json(date: Optional[str] = Query(default=None)) -> Dict[str, Any]:
-        """复盘图表模板数据源（旧 8800 `/api/review_chart.json` 同构）。
-
-        装配器在 core（`app/core/review_chart.py`，直读 `ths_index.db` / `track_pool.db`
-        与多份生产 panel JSON；插件契约禁止直连，所以放 core）。
-        无 MD / 指定日期不存在 → 404；装配失败 → 502（旧前端回退 paper → v6）。
-        """
-        review_dir = _review_dir(ctx, date)
-        pick = source.pick_latest(date, review_dir)
-        if pick is None:
-            raise HTTPException(
-                status_code=404,
-                detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
-        try:
-            return review_chart_mod.build_cached(pick, ctx=ctx)
-        except review_chart_mod.ReviewChartError as e:
-            raise HTTPException(status_code=502, detail=f"复盘图表装配失败：{e}") from e
-        except Exception as e:  # noqa: BLE001 - 不 500 拖垮面板
-            raise HTTPException(status_code=502, detail=f"复盘图表装配异常：{e}") from e
 
     @router.get("/review_six.json")
     def review_six_json(date: Optional[str] = Query(default=None)) -> Dict[str, Any]:

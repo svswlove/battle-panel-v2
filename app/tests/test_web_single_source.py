@@ -1,16 +1,11 @@
 # -*- coding: utf-8 -*-
-"""前端与静态资源单一来源守卫（批 2b · 2026-12-03 改写）。
+"""前端与静态资源单一来源守卫（批 2b · 2026-12-03 改写；第三阶段移除退役复盘图表组件库）。
 
-改前本文件断言 `/legacy` 与根静态挂载 `engine/web/` 且 `app/web/legacy/shell.html` 逐字对齐；
-批 2b 已将 K 线 8 个运行时静态脚本与复盘 `review_chart.js` 收编进对应插件目录，
-并从 8810 摘除 `/legacy` 与 `engine/web` 静态挂载。
-
-本测试守五件事（全部真实运行，非永真）：
+本测试守四件事（全部真实运行，非永真）：
 1. `create_app()` 不再挂载 `/legacy` / `legacy_root`，且不指向项目外部目录；
 2. `app/web/legacy` 已清理，静态壳内无 `kline_*.js` / `review_chart.js` 重复副本；
 3. K 线 8 个运行时脚本 + `VENDOR.md` 均落在 `app/plugins/kline/frontend/` 且通过路由返回 200；
-4. 复盘 `review_chart.js` 落在 `app/plugins/review/frontend/vendor/` 且通过路由返回 200；
-5. `app/lib/VENDOR.json` 的 `libs` 段哈希与磁盘文件严格一致（无 `web` 残留）。
+4. `app/lib/VENDOR.json` 的 `libs` 段哈希与磁盘文件严格一致（无 `web` 残留）。
 """
 from __future__ import annotations
 
@@ -101,18 +96,14 @@ def test_kline_vendored_assets_single_source_and_served() -> None:
             assert len(resp.content) > 1000, f"{url} 内容异常过短"
 
 
-def test_review_chart_single_source_and_served() -> None:
-    """复盘图表组件 review_chart.js 落在 review 插件内，路径对齐且 HTTP 200。"""
-    vfile = REVIEW_FE / "vendor" / "review_chart.js"
-    assert vfile.is_file(), "缺少 review/frontend/vendor/review_chart.js"
+def test_review_chart_retired() -> None:
+    """复盘旧图表组件 review_chart.js 已于第三阶段退役，不再托管或返回 200。"""
+    assert not (REVIEW_FE / "vendor").exists(), "review/frontend/vendor 应已清理"
     src = (REVIEW_FE.parent / "frontend.js").read_text(encoding="utf-8")
-    assert "const RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js';" in src
-    assert "'/legacy/" not in src
-
+    assert "review_chart" not in src
     app = create_app(web_dir=paths.WEB_DIR)
     with TestClient(app) as client:
-        resp = client.get("/plugins/review/frontend/vendor/review_chart.js")
-        assert resp.status_code == 200 and "RVC" in resp.text
+        assert client.get("/plugins/review/frontend/vendor/review_chart.js").status_code == 404
 
 
 def test_vendor_libs_manifest_matches_disk() -> None:

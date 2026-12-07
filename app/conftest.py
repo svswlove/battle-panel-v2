@@ -100,7 +100,6 @@ _NEEDS_DATA_CASES = frozenset({
     "app/plugins/review/tests/test_review_api.py::test_review_md_paper_missing_css_is_failure",
     "app/plugins/review/tests/test_review_api.py::test_review_md_paper_render_error_not_500",
     "app/plugins/review/tests/test_review_api.py::test_build_review_md_paper_date_404",
-    "app/plugins/review/tests/test_review_api.py::test_review_chart_real",
     "app/plugins/review/tests/test_review_frontend.py::test_scoped_css_rule_headers_match_legacy",
     "app/plugins/review/tests/test_paper_semantic_blocks.py::test_paper_css_cache_key_covers_shim",
     # 2026-11-15：心跳类用例在云端时序不稳——写心跳（原子替换）后立即读，偶发读到替换窗口，

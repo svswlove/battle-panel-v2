@@ -1,28 +1,24 @@
 // ============================================================================
-// 复盘卡片 · 前端（docs/task_R3_concept_review.md，0.1.0 → 0.2.0）
+// 复盘卡片 · 前端（docs/task_R3_concept_review.md，0.1.0 → 0.3.4）
 // ----------------------------------------------------------------------------
-// 行为基准 = 旧复盘 Tab（engine/web/index.html 8014 行 renderReviewMd 起）：
-//   旧端降级链「图表模板 → 纸面 → v6 深色」是**自动**回退；本卡把它做成**显式三视图**
-//   （图表 / 纸面 / 文档），每条视图仍保留同一条自动降级链，任一级取数失败即往下走一级：
-//     · 图表：GET /api/review_chart.json → window.RVC.render(D, mount, mode)
-//       （组件库 = 已收编至插件内 /plugins/review/frontend/vendor/review_chart.js，懒加载一次）
-//       ok!==true / 缺 head+meta / 组件库不可用 / 渲染抛错 → 回退纸面
+// 视图（纸面 / 文档 / 六格），自动降级链（纸面 → 文档 v6）：
 //     · 纸面：GET /api/review.md?paper=1 → paper:true 且未降级且有正文才算成功
 //       （服务端派生 CSS 只作用于 `#panel-review .rv-paper`，故本卡把 root.id 设为
 //        panel-review，与旧页容器同名；CSS 由本卡注入，卸载时移除）
 //       → 失败回退 v6
 //     · 文档 v6：GET /api/review.md?theme=<当前主题> → 正文 HTML + 图表插槽
 //       （旧 7897 的 blockquote 成对转换逐字搬入：⚠→warning，💡/📊→highlight）
-//   档位（简报 / 完整）沿用旧键 localStorage panel_rv_mode；缺省 brief。
+//     · 六格：GET /api/review_six.json → 六格卡片
+//   （旧「图表模板」视图及 vendor 组件库已于第三阶段整链退役。）
 //
-// 主题：v6 与图表模板跟 document.documentElement 的 data-theme 走（themes.css 语义 token），
+// 主题：v6 跟 document.documentElement 的 data-theme 走（themes.css 语义 token），
 //   主题变化时清签名重取一次（旧端 MutationObserver 同口径）；纸面配色按旧端设计**固定**
 //   （report-builder 暖白纸，不随主题变），故主题切换不动纸面视图。
 //
 // 端点（review 插件 mount=root，路径与旧端同名，故用绝对 /api/ 前缀）：
 //   GET /api/review.md?theme=&date=     → v6 10 键
 //   GET /api/review.md?paper=1          → 14 键（含 paper/masthead/css/footer）
-//   GET /api/review_chart.json          → 图表模板 RV_DATA
+//   GET /api/review_six.json            → 六格卡片
 //
 // 契约（docs/CONTRACT.md §5）：
 //   1. 原生 ES module，零 import、零构建；只操作自己的 root。
@@ -37,15 +33,12 @@
 import { esc, errText } from '/web/shared/format.js';
 import { STYLE_ID, ensureReviewCss } from './frontend/css.js';
 import {
-  guideHtml, lsGetMode, lsSetMode, curTheme, chartsHtml,
+  guideHtml, curTheme, chartsHtml,
   toplineHtml as topline, injectPaperCss, sixCard, fallbackHeadline, sixTempBar,
 } from './frontend/views.js';
 
 const PAPER_CSS_ID = 'review-paper-css';
-const LS_MODE = 'panel_rv_mode';        // 与旧页同键：简报 / 完整
-const RVC_SRC = '/plugins/review/frontend/vendor/review_chart.js';
-// 2026-11-15（标注 N93 主人）：删「图表」视图——有效信息太少。默认落在「纸面」。
-//   chart 的渲染函数与组件库懒加载代码保留（无入口不执行），仅从视图表与默认值里拿掉。
+// 2026-11-15（标注 N93 主人）：删「图表」视图；第三阶段整链退役旧图表模板，仅留纸面 / 文档 / 六格。
 const VIEWS = [['paper', '纸面'], ['doc', '文档'], ['six', '六格']];
 
 // ---------------------------------------------------------------- 表格个股名后处理
@@ -137,38 +130,6 @@ function convertBlockquotes(html) {
     });
 }
 
-const RVC_TIMEOUT_MS = 3000;
-let rvcPromise = null;
-function loadRvc() {
-  if (typeof window !== 'undefined' && window.RVC) return Promise.resolve(window.RVC);
-  if (rvcPromise) return rvcPromise;
-  rvcPromise = new Promise((resolve) => {
-    if (typeof document === 'undefined') { resolve(null); return; }
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve((typeof window !== 'undefined' && window.RVC) ? window.RVC : null);
-    };
-    const timer = setTimeout(done, RVC_TIMEOUT_MS);
-    const finish = () => { clearTimeout(timer); done(); };
-    const exist = document.getElementById('review-chart-lib');
-    if (exist) {
-      exist.addEventListener('load', finish);
-      exist.addEventListener('error', finish);
-      return;
-    }
-    const s = document.createElement('script');
-    s.id = 'review-chart-lib';
-    s.src = RVC_SRC;
-    s.async = true;
-    s.addEventListener('load', finish);
-    s.addEventListener('error', finish);
-    document.head.appendChild(s);
-  });
-  return rvcPromise;
-}
-
 // ---------------------------------------------------------------- 卡片
 export default {
   cards: [{
@@ -191,13 +152,11 @@ export default {
       const S = {
         alive: true,
         loading: false,
-        view: initView,           // chart | paper | doc | six
+        view: initView,           // paper | doc | six
         sixFocus: argCell,       // 跳转定位（板块页点哪格，就在六格视图里描边哪张卡）
         sixDate: argDate,        // 六格取数日期覆盖（空 = 跟复盘卡当前归属日）
-        mode: lsGetMode(),       // brief | full（仅图表视图）
         data: null,
         html: Object.create(null),
-        rvc: null,
         el: {},
         themeObs: null,
       };
@@ -216,14 +175,13 @@ export default {
       wrap.id = 'panel-review';
       const head = div('rv-card-hd');
       const vtabs = div('rv-vtabs');
-      const modeBar = div('rv-vtabs');
       const gap = div('rv-sp-gap');
       const btnReload = document.createElement('button');
       btnReload.type = 'button';
       btnReload.className = 'rv-btn';
       btnReload.textContent = '刷新';
       btnReload.addEventListener('click', () => { load(true); });
-      head.append(vtabs, modeBar, gap, btnReload);
+      head.append(vtabs, gap, btnReload);
 
       const status = div('rv-err');
       status.hidden = true;
@@ -236,7 +194,7 @@ export default {
 
       wrap.append(head, status, note, body, foot);
       root.append(wrap);
-      S.el = { head, vtabs, modeBar, status, note, body };
+      S.el = { head, vtabs, status, note, body };
 
       const setHtml = (el, html, key) => {
         if (!el) return;
@@ -267,56 +225,9 @@ export default {
           '<button type="button" class="rv-vpill' + (S.view === k ? ' active' : '') + '" data-rvview="' + k
           + '" role="tab" aria-selected="' + (S.view === k ? 'true' : 'false') + '">' + label + '</button>').join(''),
         'vtabs');
-        // 档位切换只对图表视图有意义（旧 rvModeBar 同口径）
-        if (S.view !== 'chart') {
-          setHtml(S.el.modeBar, '', 'modebar');
-          S.el.modeBar.style.display = 'none';
-          return;
-        }
-        S.el.modeBar.style.display = '';
-        setHtml(S.el.modeBar, '<span class="src">视图</span>'
-          + '<button type="button" class="rv-mode-btn' + (S.mode === 'brief' ? ' on' : '')
-          + '" data-rvmode="brief">简报</button>'
-          + '<button type="button" class="rv-mode-btn' + (S.mode === 'full' ? ' on' : '')
-          + '" data-rvmode="full">完整</button>'
-          + '<span class="src">简报=默认 6 块，其余收进「全窗明细」折叠；完整=全展开</span>', 'modebar');
       };
 
-
-      // ---- 视图 1：图表模板 ----
-      const renderChart = async () => {
-        let d = null;
-        try {
-          const j = await api.get('/api/review_chart.json');
-          if (j && j.ok === true && j.head && j.meta) d = j;
-        } catch (e) { /* 装配失败 → 下走纸面 */ }
-        if (!d) return { ok: false, why: '图表数据不可用' };
-        const rvc = await loadRvc();
-        if (!rvc) return { ok: false, why: '图表组件库未加载' };
-        S.rvc = rvc;
-        S.data = d;
-        const key = [d.file || '', d.mtime_ns || '', (d.meta && d.meta.trade_date) || '',
-          (d.meta && (d.meta.miss || []).length) || 0, S.mode].join('|');
-        if (S.html['chart-key'] === key && body.querySelector('.rv-root')) return { ok: true };
-        S.html['chart-key'] = key;
-        const miss = (d.meta && d.meta.miss) || [];
-        const missTip = miss.length
-          ? '<span class="warn" title="' + esc(miss.join('；')) + '">⚠ ' + miss.length
-            + ' 段数据源未对齐（悬停看明细）</span>'
-          : '';
-        setHtml(S.el.body, topline(d, '图表模板') + missTip + '<div id="rvChartMount"></div>', 'chart');
-        const mount = body.querySelector('#rvChartMount');
-        if (!mount) return { ok: false, why: '图表挂载点缺失' };
-        try {
-          rvc.render(d, mount, S.mode);
-        } catch (e) {
-          return { ok: false, why: '图表渲染失败：' + errText(e) };
-        }
-        setNote('');
-        return { ok: true };
-      };
-
-      // ---- 视图 2：纸面（report-builder 暖白纸，配色固定不随主题） ----
+      // ---- 视图 1：纸面（report-builder 暖白纸，配色固定不随主题） ----
 
 
       const renderPaper = async () => {
@@ -440,8 +351,8 @@ export default {
         return { ok: true };
       };
 
-      const RENDER = { chart: renderChart, paper: renderPaper, doc: renderDoc, six: renderSix };
-      const CHAIN = { chart: ['chart', 'paper', 'doc'], paper: ['paper', 'doc'], doc: ['doc'], six: ['six'] };
+      const RENDER = { paper: renderPaper, doc: renderDoc, six: renderSix };
+      const CHAIN = { paper: ['paper', 'doc'], doc: ['doc'], six: ['six'] };
 
       const load = async (force) => {
         if (!S.alive) return;
@@ -480,7 +391,7 @@ export default {
       };
       S.load = load;
 
-      // 事件委托：视图切换 / 档位切换（按钮随数据重绘，监听挂稳定的 wrap 上）
+      // 事件委托：视图切换（按钮随数据重绘，监听挂稳定的 wrap 上）
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
@@ -491,16 +402,6 @@ export default {
           S.view = next;
           S.html = Object.create(null);
           body.textContent = '';
-          load(true);
-          return;
-        }
-        const m = t.closest('[data-rvmode]');
-        if (m) {
-          const next = m.getAttribute('data-rvmode') === 'full' ? 'full' : 'brief';
-          if (next === S.mode) return;
-          S.mode = next;
-          lsSetMode(next);
-          S.html = Object.create(null);
           load(true);
         }
       });
