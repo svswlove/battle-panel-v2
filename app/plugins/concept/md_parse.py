@@ -22,13 +22,11 @@ def _clean(s) -> str:
     """去 markdown 粗体标记 + 首尾空白。"""
     return re.sub(r"\*\*", "", s or "").strip()
 
-
 def _stage_short(stage) -> str:
     """阶段串截到首个中文括号（去掉「（9/19 阶段下修：…）」这类注记），保留 · 分段。"""
     s = _clean(stage)
     s = re.sub(r"[（(].*$", "", s).strip()
     return s or _clean(stage)
-
 
 def _heat(stage) -> str:
     """阶段 → 温度带：hot（主升/催化中）/ warm（分歧/兑现）/ cool（降温/蓄势）。
@@ -50,14 +48,12 @@ def _heat(stage) -> str:
         return "warm"
     return "warm"
 
-
 def _split_targets(cell) -> List[str]:
     """核心标的串 → 列表（支持 / 和 、 分隔）。"""
     s = _clean(cell)
     if not s or s == "—":
         return []
     return [t.strip() for t in re.split(r"[/、]", s) if t.strip()]
-
 
 def _resolve_code(name: str, name_to_code: Optional[NameResolver]) -> str:
     """名称 → 代码（经注入的解析器）；解析器缺失/抛错/返回 None → 空串（**不猜**）。"""
@@ -67,7 +63,6 @@ def _resolve_code(name: str, name_to_code: Optional[NameResolver]) -> str:
         return str(name_to_code(name) or "")
     except Exception:  # noqa: BLE001 - 解析失败不影响概念解析主流程
         return ""
-
 
 def _targets_detail(cell, name_to_code: Optional[NameResolver] = None) -> List[dict]:
     """核心标的串 → [{"name", "code"}]（2026-10-02：名→码解析，供前端点开 K 线）。
@@ -81,7 +76,6 @@ def _targets_detail(cell, name_to_code: Optional[NameResolver] = None) -> List[d
     for nm in _split_targets(cell):
         out.append({"name": nm, "code": _resolve_code(nm, name_to_code)})
     return out
-
 
 def _name_slug(cell):
     """概念列 → (显示名, slug)。
@@ -100,7 +94,6 @@ def _name_slug(cell):
     slug = slug if _safe_slug(slug) else None
     return _clean(name), slug
 
-
 def _safe_slug(slug) -> Optional[str]:
     """slug 合法性：单层目录名，禁分隔符/上跳/空。返回规范化 slug 或 None。"""
     if not slug:
@@ -111,7 +104,6 @@ def _safe_slug(slug) -> Optional[str]:
     if any(ch in s for ch in ("/", "\\", ":", "*", "?", '"', "<", ">", "|")):
         return None
     return s
-
 
 def _sections(md: str) -> List[dict]:
     """按二级/三级标题切分 → [{"title": str, "lines": [str]}]（仅保留有标题的段）。"""
@@ -127,7 +119,6 @@ def _sections(md: str) -> List[dict]:
     secs.append(cur)
     return [s for s in secs if s["title"]]
 
-
 def _table(lines):
     """取段内首个 markdown 表 → (header, rows)；无表 → ([], [])。"""
     raw = []
@@ -141,7 +132,6 @@ def _table(lines):
         return [], []
     return raw[0], raw[1:]
 
-
 def _table_dicts(lines) -> List[dict]:
     """段内首个表 → [{表头: 单元格}]（按表头取值，抗换列）。"""
     header, rows = _table(lines)
@@ -154,7 +144,6 @@ def _table_dicts(lines) -> List[dict]:
         out.append({header[i]: r[i] for i in range(len(header))})
     return out
 
-
 def _field(d, *keys) -> str:
     """按表头关键字（子串）取字段值；命中首个即返回，全不中 → ''。"""
     for k in keys:
@@ -163,43 +152,15 @@ def _field(d, *keys) -> str:
                 return v
     return ""
 
-
 def _pick_section(secs, *keywords):
     for s in secs:
         if any(k in s["title"] for k in keywords):
             return s
     return None
 
-
 def _extract_updated(md) -> str:
     m = re.search(r"最后更新[：:]\s*(\d{4}-\d{2}-\d{2})", md or "")
     return m.group(1) if m else ""
-
-
-def _parse_active(sec, name_to_code: Optional[NameResolver] = None) -> List[dict]:
-    out = []
-    for d in _table_dicts(sec["lines"]) if sec else []:
-        raw_name = _field(d, "概念")
-        if not raw_name:
-            continue
-        name, slug = _name_slug(raw_name)
-        stage = _field(d, "当前阶段")
-        out.append({
-            "name": name,
-            "slug": slug,
-            "stage": _clean(stage),
-            "stage_short": _stage_short(stage),
-            "heat": _heat(stage),
-            "logic": _clean(_field(d, "逻辑")),
-            "duration": _clean(_field(d, "持续性")),
-            "updated": _clean(_field(d, "最近更新", "更新")),
-            "next_node": _clean(_field(d, "验证节点", "下一个验证")),
-            "targets": _split_targets(_field(d, "核心标的", "标的")),
-            # 2026-10-02：结构化标的（名+码），供前端 chips 点开 K 线；旧 targets 保留（只加不改名）
-            "targets_detail": _targets_detail(_field(d, "核心标的", "标的"), name_to_code),
-        })
-    return out
-
 
 def _watch_kind(amv) -> str:
     """AMV 多空串 → 'bull'(多) / 'bear'(空) / 'na'。"""
@@ -210,10 +171,8 @@ def _watch_kind(amv) -> str:
         return "bear"
     return "na"
 
-
 # 权重变化数值（含 U+2212 负号与前后空白；如「−0.00103」「+0.00058」）
 _NUM_RE = re.compile(r"[+\-\u2212]\s*\d+(?:\.\d+)?")
-
 
 def _watch_sectors(sectors) -> List[dict]:
     """参照板块串 → [{"name", "code"}]（拆板块名与 THS 代码，供前端分片渲染）。
@@ -230,7 +189,6 @@ def _watch_sectors(sectors) -> List[dict]:
         out.append({"name": name or part, "code": codes[0] if codes else ""})
     return out
 
-
 def _watch_deltas(amv) -> List[float]:
     """AMV 多空串 → 权重变化浮点序列（「空（−0.00103 / +0.00058）」→ [-0.00103, 0.00058]）。
 
@@ -242,30 +200,6 @@ def _watch_deltas(amv) -> List[float]:
         except ValueError:
             continue
     return out
-
-
-def _parse_watch(sec) -> List[dict]:
-    out = []
-    for d in _table_dicts(sec["lines"]) if sec else []:
-        name = _clean(_field(d, "方向", "概念"))
-        if not name:
-            continue
-        sectors = _clean(_field(d, "参照板块", "板块"))
-        # 注意：先按「多空」取值——表头「AMV 参照板块（THS）」也含 AMV，用 AMV 会撞车取成板块列
-        amv = _clean(_field(d, "多空", "AMV"))
-        out.append({
-            "name": name,
-            "sectors": sectors,
-            "codes": _THS_CODE_RE.findall(sectors),
-            "amv": amv,
-            "kind": _watch_kind(amv),
-            # 结构化字段（2026-10-02）：供前端卡片渲染，避免整行文本堆叠
-            "sectors_list": _watch_sectors(sectors),
-            "deltas": _watch_deltas(amv),
-            "question": _clean(_field(d, "待验证", "问题")),
-        })
-    return out
-
 
 # ------------------------------------------------ 链位单元 → 有序 items（2026-11-14）
 # 背景：链位三格原文是 `类别A/类别B（标的1/标的2）`，旧实现只按 `[/、]` 盲切，
@@ -291,13 +225,11 @@ _CHAIN_INNER_SEP = "/、，；;"
 _CHAIN_LABEL_MARK_RE = re.compile(r"[：=]")
 _ASCII_WORD_RE = re.compile(r"[0-9A-Za-z]")
 
-
 def _chain_is_latin_slash(text: str, i: int) -> bool:
     """下标 i 的 `/` 是否夹在英文字母/数字之间（英文复合词，不拆）。"""
     return (0 < i < len(text) - 1
             and bool(_ASCII_WORD_RE.match(text[i - 1]))
             and bool(_ASCII_WORD_RE.match(text[i + 1])))
-
 
 def _chain_split(text: str, seps: str) -> List[str]:
     """按 seps 切段（`/` 命中英文复合词时跳过），去空段。"""
@@ -314,7 +246,6 @@ def _chain_split(text: str, seps: str) -> List[str]:
     if tok:
         out.append(tok)
     return out
-
 
 def _chain_segments(text: str) -> List[Tuple[str, bool]]:
     """原文 → [(片段, in_group)]；括号本身丢弃，括号内容单独成段。"""
@@ -347,7 +278,6 @@ def _chain_segments(text: str) -> List[Tuple[str, bool]]:
         segs.append((tok, False))
     return segs
 
-
 def _chain_resolve(tok: str, name_to_code: Optional[NameResolver],
                    allow_trim: bool = False) -> str:
     """token → 代码：整词优先；allow_trim 时再试最长可解析前缀；都不中 → 空串。"""
@@ -360,7 +290,6 @@ def _chain_resolve(tok: str, name_to_code: Optional[NameResolver],
             return code
     return ""
 
-
 def _chain_item(tok: str, in_group: bool, name_to_code: Optional[NameResolver],
                 as_label: bool = False, allow_trim: bool = False) -> dict:
     """单个 token → {name, code, kind, in_group}（kind 只由代码有无决定）。"""
@@ -371,7 +300,6 @@ def _chain_item(tok: str, in_group: bool, name_to_code: Optional[NameResolver],
         "kind": "stock" if code else "label",
         "in_group": bool(in_group),
     }
-
 
 def _chain_detail(cell, name_to_code: Optional[NameResolver] = None) -> List[dict]:
     """链位单元格原文 → 有序 items（括号分组，名称原序）。
@@ -398,40 +326,6 @@ def _chain_detail(cell, name_to_code: Optional[NameResolver] = None) -> List[dic
                        for t in _chain_split(seg, seps))
     return out
 
-
-def _parse_chain(sec, name_to_code: Optional[NameResolver] = None) -> List[dict]:
-    out = []
-    for d in _table_dicts(sec["lines"]) if sec else []:
-        name = _clean(_field(d, "概念"))
-        if not name:
-            continue
-        up = _clean(_field(d, "上游"))
-        mid = _clean(_field(d, "本环节", "中游"))
-        down = _clean(_field(d, "下游"))
-        out.append({
-            "name": name,
-            "up": up,                    # 原文，不改名不改义
-            "mid": mid,
-            "down": down,
-            # 2026-11-14：拆好的有序 items [{name, code, kind, in_group}]
-            "up_detail": _chain_detail(up, name_to_code),
-            "mid_detail": _chain_detail(mid, name_to_code),
-            "down_detail": _chain_detail(down, name_to_code),
-        })
-    return out
-
-
-def _parse_archived(sec) -> List[dict]:
-    out = []
-    for d in _table_dicts(sec["lines"]) if sec else []:
-        raw_name = _field(d, "概念", "名称")
-        if not raw_name:
-            continue
-        name, slug = _name_slug(raw_name)
-        out.append({"name": name, "slug": slug, "note": _clean(_field(d, "说明", "备注"))})
-    return out
-
-
 # ------------------------------------------------ 活跃概念 → THS 板块（2026-10-02）
 # 主人报「活跃池跳不了板块详情」：活跃概念表**没有板块列**（观察池才有「AMV 参照板块」），
 # 所以只能反查。规则三级、**纯名字、不含研判**，数据源 = 调用方传入的 sector_names
@@ -446,7 +340,6 @@ def _parse_archived(sec) -> List[dict]:
 # 2026-10-23 迁移：旧 `_ths_sector_names()`（自连 sqlite3）已删除——插件禁止 sqlite3.connect，
 #   板块名表改为 `sector_names` 参数注入，本模块**不再有任何数据库代码**。
 
-
 def _sector_resolve(tok, names: Mapping[str, str]):
     """单 token → (代码, 依据, 板块真名)；未命中 → (None, "", "")。"""
     if not tok:
@@ -460,7 +353,6 @@ def _sector_resolve(tok, names: Mapping[str, str]):
         return names[hits[0]], "唯一包含", hits[0]
     return None, "", ""
 
-
 def _active_sectors(name, names: Mapping[str, str]) -> List[dict]:
     """活跃概念名 → [{"name","code","src"}]（长词优先；命中不了返回 []）。"""
     toks = sorted({t.strip() for t in re.split(r"[/、·]", name or "") if t.strip()},
@@ -470,7 +362,6 @@ def _active_sectors(name, names: Mapping[str, str]) -> List[dict]:
         if code:
             return [{"name": real, "code": code, "src": src}]
     return []
-
 
 def _build_sector_map(active, watch) -> dict:
     """板块 → 概念 反查表（0AMV 异动深链用）。
@@ -490,5 +381,4 @@ def _build_sector_map(active, watch) -> dict:
             if tok and tok not in names:
                 names.append(tok)
     return {"codes": codes, "names": names}
-
 

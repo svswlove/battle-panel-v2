@@ -153,7 +153,8 @@ def test_selector_generated_in_this_document() -> None:
 
 def _ops_note_body_fields() -> list:
     """从 ops 插件源码里取 UiNoteBody 的字段名（唯一权威）。"""
-    src = _read(OPS_BACKEND)
+    notes_py = OPS_BACKEND.parent / "notes.py"
+    src = _read(notes_py if notes_py.is_file() else OPS_BACKEND)
     start = src.index("class UiNoteBody(BaseModel):")
     end = src.index("class ", start + 10)
     block = src[start:end]

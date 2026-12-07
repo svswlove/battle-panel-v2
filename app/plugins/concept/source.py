@@ -120,16 +120,12 @@ _table_dicts = _mp._table_dicts
 _field = _mp._field
 _pick_section = _mp._pick_section
 _extract_updated = _mp._extract_updated
-_parse_active = _mp._parse_active
 _watch_kind = _mp._watch_kind
 _NUM_RE = _mp._NUM_RE
 _watch_sectors = _mp._watch_sectors
 _watch_deltas = _mp._watch_deltas
-_parse_watch = _mp._parse_watch
 _chain_segments = _mp._chain_segments
 _chain_detail = _mp._chain_detail
-_parse_chain = _mp._parse_chain
-_parse_archived = _mp._parse_archived
 _sector_resolve = _mp._sector_resolve
 _active_sectors = _mp._active_sectors
 _build_sector_map = _mp._build_sector_map
@@ -158,6 +154,87 @@ def _read(path) -> Optional[str]:
     except (OSError, UnicodeError):
         return None
 
+
+
+def _parse_active(sec, name_to_code: Optional[NameResolver] = None) -> List[dict]:
+    out = []
+    for d in _table_dicts(sec["lines"]) if sec else []:
+        raw_name = _field(d, "概念")
+        if not raw_name:
+            continue
+        name, slug = _name_slug(raw_name)
+        stage = _field(d, "当前阶段")
+        out.append({
+            "name": name,
+            "slug": slug,
+            "stage": _clean(stage),
+            "stage_short": _stage_short(stage),
+            "heat": _heat(stage),
+            "logic": _clean(_field(d, "逻辑")),
+            "duration": _clean(_field(d, "持续性")),
+            "updated": _clean(_field(d, "最近更新", "更新")),
+            "next_node": _clean(_field(d, "验证节点", "下一个验证")),
+            "targets": _split_targets(_field(d, "核心标的", "标的")),
+            # 2026-10-02：结构化标的（名+码），供前端 chips 点开 K 线；旧 targets 保留（只加不改名）
+            "targets_detail": _targets_detail(_field(d, "核心标的", "标的"), name_to_code),
+        })
+    return out
+
+
+def _parse_watch(sec) -> List[dict]:
+    out = []
+    for d in _table_dicts(sec["lines"]) if sec else []:
+        name = _clean(_field(d, "方向", "概念"))
+        if not name:
+            continue
+        sectors = _clean(_field(d, "参照板块", "板块"))
+        # 注意：先按「多空」取值——表头「AMV 参照板块（THS）」也含 AMV，用 AMV 会撞车取成板块列
+        amv = _clean(_field(d, "多空", "AMV"))
+        out.append({
+            "name": name,
+            "sectors": sectors,
+            "codes": _THS_CODE_RE.findall(sectors),
+            "amv": amv,
+            "kind": _watch_kind(amv),
+            # 结构化字段（2026-10-02）：供前端卡片渲染，避免整行文本堆叠
+            "sectors_list": _watch_sectors(sectors),
+            "deltas": _watch_deltas(amv),
+            "question": _clean(_field(d, "待验证", "问题")),
+        })
+    return out
+
+
+def _parse_chain(sec, name_to_code: Optional[NameResolver] = None) -> List[dict]:
+    out = []
+    for d in _table_dicts(sec["lines"]) if sec else []:
+        name = _clean(_field(d, "概念"))
+        if not name:
+            continue
+        up = _clean(_field(d, "上游"))
+        mid = _clean(_field(d, "本环节", "中游"))
+        down = _clean(_field(d, "下游"))
+        out.append({
+            "name": name,
+            "up": up,                    # 原文，不改名不改义
+            "mid": mid,
+            "down": down,
+            # 2026-11-14：拆好的有序 items [{name, code, kind, in_group}]
+            "up_detail": _chain_detail(up, name_to_code),
+            "mid_detail": _chain_detail(mid, name_to_code),
+            "down_detail": _chain_detail(down, name_to_code),
+        })
+    return out
+
+
+def _parse_archived(sec) -> List[dict]:
+    out = []
+    for d in _table_dicts(sec["lines"]) if sec else []:
+        raw_name = _field(d, "概念", "名称")
+        if not raw_name:
+            continue
+        name, slug = _name_slug(raw_name)
+        out.append({"name": name, "slug": slug, "note": _clean(_field(d, "说明", "备注"))})
+    return out
 
 
 def _master_sig(path) -> Optional[tuple]:
