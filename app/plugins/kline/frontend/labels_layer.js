@@ -20,7 +20,7 @@ import {
   MAX_PER_CODE as LAB_MAX, TEXT_MAX as LAB_TEXT_MAX,
   readCode as readLabels, readOn as readLabelsOn, writeOn as writeLabelsOn,
   addLabel, updateLabel, removeLabel, clearCode as clearLabels,
-} from './labels.js?v=0.9.67';
+} from './labels.js?v=0.9.68';
 
 const CSS_ID = 'klab-css';
 const STYLE_ID = 'klabStyle';

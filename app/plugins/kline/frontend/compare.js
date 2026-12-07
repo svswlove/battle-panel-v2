@@ -12,9 +12,9 @@
  *   4. import 期零 DOM 副作用（样式在 openCompare 时按 id 去重注入），纯函数直接给 node 单测调用。
  */
 
-import { drawDaily, drawIntraday } from '../frontend.js?v=0.9.67';
-import { GEOM } from './marks.js?v=0.9.67';
-import { injectCompareCss } from './compare.css.js?v=0.9.67';
+import { drawDaily, drawIntraday } from '../frontend.js?v=0.9.68';
+import { GEOM } from './marks.js?v=0.9.68';
+import { injectCompareCss } from './compare.css.js?v=0.9.68';
 
 export const MODAL_ID = 'klineCompare';
 export const OVERLAY_KEY = 'compare';
@@ -26,11 +26,13 @@ export const SORT_KEY = 'kcmp_sort';
 export const COLS_DEFAULT = 3;
 export const DEFAULT_PERIOD = 'd';
 export const DEFAULT_CODES = 6;
-// 2026-12-06 主人：「放开 6 只的限制，如果股票太多，可以选择排序方式」。
-// 格数改由用户选（6/9/12/16），16 = 4 列 × 4 行的物理上限（再多每格就只剩一条缝）。
+// 2026-12-07 主人（附通达信「组合」下拉截图）：「多股同列里面关于组合，可以使用这种方式选择」。
+// 格数与列数不再各占一排按钮：合并成一块「组合」——按住拖 4×4 矩阵选 行×列，一次定形状与只数。
+// 4×4 = 16 是物理上限（再多每格就只剩一条缝），与 MAX_CODES 对齐。
 // 排序不在这层做：它要看行情（涨幅/成交额），逻辑在 sortCodes + fetchSortQuotes。
-export const MAX_CODES = 16;
-export const CAP_STEPS = [6, 9, 12, 16];
+export const GRID_MAX_ROWS = 4;
+export const GRID_MAX_COLS = 4;
+export const MAX_CODES = GRID_MAX_ROWS * GRID_MAX_COLS;
 export const SORT_DEFAULT = 'list';
 export const SORTS = [
   { key: 'list', label: '页面顺序' },
@@ -464,6 +466,51 @@ export function clampCap(v, fallback) {
   return Math.max(1, Math.min(MAX_CODES, n));
 }
 
+/**
+ * 行×列组合：两个方向各夹到 1..GRID_MAX_*，只数 = rows × cols。
+ * 这是「组合」的唯一口径——cols 与 cap 从此不再各写各的。
+ */
+export function normalizeCombo(rows, cols) {
+  const r = Math.max(1, Math.min(GRID_MAX_ROWS, Math.floor(Number(rows)) || 1));
+  const c = Math.max(1, Math.min(GRID_MAX_COLS, Math.floor(Number(cols)) || 1));
+  return { rows: r, cols: c, n: r * c };
+}
+
+/**
+ * 从已存的 cols / cap 反推合法组合（读旧状态、或外部传了 cols/cap 时用）。
+ * 旧状态里 cols=3 & cap=16 会推出 6 行，矩阵放不下 → 收敛成 4 行 3 列 = 12 只。
+ */
+export function comboOf(cols, cap) {
+  const c = Math.max(1, Math.min(GRID_MAX_COLS, Math.floor(Number(cols)) || COLS_DEFAULT));
+  const n = clampCap(cap, DEFAULT_CODES);
+  const r = Math.max(1, Math.min(GRID_MAX_ROWS, Math.ceil(n / c)));
+  return { rows: r, cols: c, n: r * c };
+}
+
+/** 顶栏按钮上的字：2行×3列。 */
+export function comboLabel(rows, cols) {
+  const k = normalizeCombo(rows, cols);
+  return k.rows + '行×' + k.cols + '列';
+}
+
+/** 拖选：从 (r0,c0) 拖到 (r1,c1) 覆盖几行几列（算数量，不是坐标）；带 n 方便直接当组合用。 */
+export function comboRect(r0, c0, r1, c1) {
+  const a = normalizeCombo(r0, c0);
+  const b = normalizeCombo(r1, c1);
+  return normalizeCombo(Math.abs(a.rows - b.rows) + 1, Math.abs(a.cols - b.cols) + 1);
+}
+
+/** 指针坐标 → 矩阵格子（1-based）。出界夹到边上：拖出矩阵也能选到 4 行 4 列。 */
+export function comboCellAt(x, y, rect) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return { r: 1, c: 1 };
+  const fx = (Number(x) - Number(rect.left)) / rect.width;
+  const fy = (Number(y) - Number(rect.top)) / rect.height;
+  const pick = (f, max) => (Number.isFinite(f)
+    ? Math.max(1, Math.min(max, Math.floor(f * max) + 1))
+    : 1);
+  return { r: pick(fy, GRID_MAX_ROWS), c: pick(fx, GRID_MAX_COLS) };
+}
+
 export function readCap(store) {
   const s = getStore(store);
   if (!s) return DEFAULT_CODES;
@@ -785,21 +832,40 @@ function cellHtml(item) {
     + '</div>';
 }
 
+function comboHtml(cols, cap, totalUnique) {
+  const k = comboOf(cols, cap);
+  let cells = '';
+  for (let r = 1; r <= GRID_MAX_ROWS; r += 1) {
+    for (let c = 1; c <= GRID_MAX_COLS; c += 1) {
+      cells += '<span class="kcmp-mcell" data-r="' + r + '" data-c="' + c + '"></span>';
+    }
+  }
+  const short = totalUnique > 0 && totalUnique < k.n;
+  return '<div class="kcmp-combo" data-kcmp-combo-wrap="">'
+    + '<button type="button" class="kcmp-btn kcmp-combo-btn" data-kcmp-combo="1"'
+    + ' aria-haspopup="true" aria-expanded="false"'
+    + ' title="同屏 ' + comboLabel(k.rows, k.cols) + ' · 点开拖格子改行列">'
+    + '组合 <b data-kcmp-combo-label="">' + esc(comboLabel(k.rows, k.cols)) + '</b></button>'
+    + '<div class="kcmp-pop" data-kcmp-pop="" hidden>'
+    +   '<div class="kcmp-mat" data-kcmp-mat="" tabindex="0" aria-label="拖动选择行数与列数">'
+    +     cells
+    +   '</div>'
+    +   '<div class="kcmp-pop-ro" data-kcmp-pop-ro="" aria-live="polite"></div>'
+    +   '<div class="kcmp-pop-hint">'
+    +     '拖动格子选行列 · 方向键微调 · 回车确定'
+    +     (short ? '<br>这一批只有 ' + totalUnique + ' 只' : '')
+    +   '</div>'
+    + '</div>'
+    + '</div>';
+}
+
 function toolbarHtml(period, cols, showCount, totalUnique, cap, sort) {
   const perBtns = PERIODS.map((p) => (
     '<button type="button" class="kcmp-btn" data-kcmp-period="' + esc(p.key)
     + '" aria-pressed="' + (p.key === period ? 'true' : 'false') + '">' + esc(p.label) + '</button>'
   )).join('');
-  const colBtns = [1, 2, 3, 4].map((c) => (
-    '<button type="button" class="kcmp-btn" data-kcmp-cols="' + c
-    + '" aria-pressed="' + (c === cols ? 'true' : 'false') + '">' + c + '</button>'
-  )).join('');
-  // 格数（2026-12-06 主人：放开 6 只限制）：四档按钮比下拉快，且一眼看得到当前选了几只。
-  const capBtns = CAP_STEPS.map((n) => (
-    '<button type="button" class="kcmp-btn" data-kcmp-cap="' + n
-    + '" aria-pressed="' + (n === cap ? 'true' : 'false') + '"'
-    + (n > totalUnique ? ' title="这一批只有 ' + totalUnique + ' 只"' : '') + '>' + n + '</button>'
-  )).join('');
+  // 组合（2026-12-07 主人：照通达信那种拖格选行列）：形状与只数一次定完，不再分两排按钮。
+  const combo = comboHtml(cols, cap, totalUnique);
   // 排序用下拉：五个选项排不成一排按钮（顶栏已经快满），且选完就不常改。
   const sortOpts = SORTS.map((s) => (
     '<option value="' + esc(s.key) + '"' + (s.key === sort ? ' selected' : '') + '>' + esc(s.label) + '</option>'
@@ -808,13 +874,11 @@ function toolbarHtml(period, cols, showCount, totalUnique, cap, sort) {
     + '<span class="kcmp-title">多股并列对比</span>'
     + '<span class="kcmp-count">' + showCount + ' / ' + totalUnique + ' 只</span>'
     + '<span class="kcmp-sep"></span>'
-    + '<div class="kcmp-grp" role="group" aria-label="格数"><span>格数</span>' + capBtns + '</div>'
+    + combo
     + '<label class="kcmp-sort" title="这一批太大时，按这个顺序取前 N 只">排序<select data-kcmp-sort="1">'
       + sortOpts + '</select></label>'
     + '<span class="kcmp-sep"></span>'
     + '<div class="kcmp-grp" role="group" aria-label="周期">' + perBtns + '</div>'
-    + '<span class="kcmp-sep"></span>'
-    + '<div class="kcmp-grp" role="group" aria-label="列数"><span>列</span>' + colBtns + '</div>'
     + '<span class="kcmp-status"></span>'
     + '<button type="button" class="kcmp-btn" data-kcmp-refresh="1">刷新</button>'
     + '<button type="button" class="kcmp-x" aria-label="关闭">✕</button>'
@@ -847,16 +911,21 @@ export async function openCompare(o) {
 
   const allCodes = dedupCodes(opt.codes);
   const capRaw = opt.cap != null ? opt.cap : (opt.max != null ? opt.max : (opt.limit != null ? opt.limit : null));
-  const cap = capRaw != null ? clampCap(capRaw, readCap()) : readCap();
+  const capRead = capRaw != null ? clampCap(capRaw, readCap()) : readCap();
   const sort = opt.sort != null ? normalizeSort(opt.sort, readSort()) : readSort();
-  const shownCodes = allCodes.slice(0, cap);
 
   const period = opt.period != null
     ? normalizePeriod(opt.period, readPeriod())
     : readPeriod();
-  const cols = opt.cols != null
+  const colsRead = opt.cols != null
     ? clampCols(opt.cols, readCols())
     : readCols();
+  // 2026-12-07：只数与列数收敛成一个「行×列」组合（拖格子定形状）。
+  // 旧状态里 16 格 × 3 列 = 5.33 行，矩阵放不下 → 收敛成 4 行 12 只。
+  const combo = comboOf(colsRead, capRead);
+  const cap = combo.n;
+  const cols = combo.cols;
+  const shownCodes = allCodes.slice(0, cap);
 
   const root = document.createElement('div');
   root.id = MODAL_ID;
@@ -901,7 +970,14 @@ export async function openCompare(o) {
       status: root.querySelector('.kcmp-status'),
       grid: root.querySelector('.kcmp-grid'),
       note: root.querySelector('.kcmp-note'),
+      btn: root.querySelector('[data-kcmp-combo]'),
+      btnLabel: root.querySelector('[data-kcmp-combo-label]'),
+      pop: root.querySelector('[data-kcmp-pop]'),
+      mat: root.querySelector('[data-kcmp-mat]'),
+      popRo: root.querySelector('[data-kcmp-pop-ro]'),
     },
+    // 组合拖选弹层的临时状态：open 开着没、anchor 按下那格、cur 当前拖到那格（1-based）
+    pop: { open: false, anchor: { r: 1, c: 1 }, cur: { r: 1, c: 1 }, drag: false },
     _onKey: null,
     _onResize: null,
     _mo: null,
@@ -909,6 +985,132 @@ export async function openCompare(o) {
   };
   _active = st;
   overlayPush();
+
+  // ---- 组合（行×列）：按钮开一块 4×4 矩阵，按住拖动选行列（2026-12-07 主人） ----
+  // 矩阵只管「形状」，不碰数据；提交时一次写 cols + cap，再按变化决定重拉还是只重排。
+  function paintCombo() {
+    if (!st.dom.mat || !st.dom.popRo) return;
+    const a = st.pop.anchor;
+    const b = st.pop.cur;
+    const r1 = Math.min(a.r, b.r);
+    const r2 = Math.max(a.r, b.r);
+    const c1 = Math.min(a.c, b.c);
+    const c2 = Math.max(a.c, b.c);
+    Array.prototype.forEach.call(st.dom.mat.children, (cell) => {
+      const r = Number(cell.getAttribute('data-r'));
+      const c = Number(cell.getAttribute('data-c'));
+      cell.classList.toggle('is-on', r >= r1 && r <= r2 && c >= c1 && c <= c2);
+    });
+    const k = comboRect(a.r, a.c, b.r, b.c);
+    st.dom.popRo.textContent = '显示' + k.rows + '行×' + k.cols + '列 · 共 ' + k.n + ' 只';
+  }
+
+  function openPop() {
+    if (!st.dom.pop) return;
+    const k = comboOf(st.cols, st.cap);
+    st.pop.open = true;
+    st.pop.drag = false;
+    st.pop.anchor = { r: 1, c: 1 };
+    st.pop.cur = { r: k.rows, c: k.cols };
+    st.dom.pop.hidden = false;
+    if (st.dom.btn) st.dom.btn.setAttribute('aria-expanded', 'true');
+    paintCombo();
+    if (st.dom.mat && typeof st.dom.mat.focus === 'function') {
+      try { st.dom.mat.focus({ preventScroll: true }); } catch (e) { /* 旧浏览器：不给选项 */ }
+    }
+  }
+
+  function closePop() {
+    if (!st.dom.pop || !st.pop.open) return;
+    st.pop.open = false;
+    st.pop.drag = false;
+    st.dom.pop.hidden = true;
+    if (st.dom.btn) st.dom.btn.setAttribute('aria-expanded', 'false');
+  }
+
+  /** 提交组合：行×列 → cols + cap 一起写；只数未变就只重排，变了才重拉。 */
+  function applyCombo(rows, colsN) {
+    const k = normalizeCombo(rows, colsN);
+    const prevCols = st.cols;
+    const prevCap = st.cap;
+    st.cols = writeCols(k.cols);
+    st.cap = writeCap(k.n);
+    st.dom.grid.setAttribute('data-cols', String(st.cols));
+    syncToolbarState();
+    if (st.cap !== prevCap) {
+      reshuffle().catch((err) => {
+        console.warn('[kcmp] 换组合失败', err);
+        failStatus('换组合失败：' + (err && err.message ? err.message : err));
+      });
+      return;
+    }
+    if (st.cols !== prevCols) {
+      const raf = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+      raf(redrawAllFromCache);
+    }
+  }
+
+  if (st.dom.mat) {
+    const cellAt = (ev) => comboCellAt(ev.clientX, ev.clientY, st.dom.mat.getBoundingClientRect());
+    st.dom.mat.addEventListener('pointerdown', (ev) => {
+      if (ev.button != null && ev.button !== 0) return;
+      ev.preventDefault();          // 拖动时不要顺手选中文字/触发顶栏的点击委托
+      const at = cellAt(ev);
+      st.pop.anchor = { r: at.r, c: at.c };
+      st.pop.cur = { r: at.r, c: at.c };
+      st.pop.drag = true;
+      try { st.dom.mat.setPointerCapture(ev.pointerId); } catch (e) { /* 拿不到就用普通 pointermove */ }
+      paintCombo();
+    });
+    st.dom.mat.addEventListener('pointermove', (ev) => {
+      if (!st.pop.drag) return;
+      const at = cellAt(ev);
+      if (at.r === st.pop.cur.r && at.c === st.pop.cur.c) return;
+      st.pop.cur = { r: at.r, c: at.c };
+      paintCombo();
+    });
+    const commitPop = (ev) => {
+      if (!st.pop.drag) return;
+      st.pop.drag = false;
+      try { st.dom.mat.releasePointerCapture(ev.pointerId); } catch (e) { /* 没捕获过就算了 */ }
+      const k = comboRect(st.pop.anchor.r, st.pop.anchor.c, st.pop.cur.r, st.pop.cur.c);
+      closePop();
+      applyCombo(k.rows, k.cols);
+    };
+    st.dom.mat.addEventListener('pointerup', commitPop);
+    st.dom.mat.addEventListener('pointercancel', () => { st.pop.drag = false; paintCombo(); });
+    // 键盘：方向键改「几行几列」（锚点固定左上角，和「2行×3列」的读法一致），回车确定
+    st.dom.mat.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        const k = comboRect(st.pop.anchor.r, st.pop.anchor.c, st.pop.cur.r, st.pop.cur.c);
+        closePop();
+        applyCombo(k.rows, k.cols);
+        return;
+      }
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePop(); return; }
+      const step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[ev.key];
+      if (step == null) return;
+      ev.preventDefault();
+      const vert = ev.key === 'ArrowDown' || ev.key === 'ArrowUp';
+      st.pop.anchor = { r: 1, c: 1 };
+      const next = normalizeCombo(
+        vert ? st.pop.cur.r + step : st.pop.cur.r,
+        vert ? st.pop.cur.c : st.pop.cur.c + step,
+      );
+      st.pop.cur = { r: next.rows, c: next.cols };
+      paintCombo();
+    });
+  }
+
+  // 点弹层外面就收起来（含按钮本身：按钮自己 toggle）
+  root.addEventListener('pointerdown', (ev) => {
+    if (!st.pop.open) return;
+    const t = ev.target;
+    if (t && t.closest && t.closest('[data-kcmp-combo-wrap]')) return;
+    closePop();
+  }, true);
 
   /**
    * 算「本屏要展哪几只」：先按排序键重排整批，再取前 cap 只。
@@ -1072,14 +1274,15 @@ export async function openCompare(o) {
     Array.from(st.dom.top.querySelectorAll('[data-kcmp-period]')).forEach((b) => {
       b.setAttribute('aria-pressed', b.getAttribute('data-kcmp-period') === st.period ? 'true' : 'false');
     });
-    Array.from(st.dom.top.querySelectorAll('[data-kcmp-cap]')).forEach((b) => {
-      b.setAttribute('aria-pressed', Number(b.getAttribute('data-kcmp-cap')) === st.cap ? 'true' : 'false');
-    });
     const sel = st.dom.top.querySelector('[data-kcmp-sort]');
     if (sel && sel.value !== st.sort) sel.value = st.sort;
-    Array.from(st.dom.top.querySelectorAll('[data-kcmp-cols]')).forEach((b) => {
-      b.setAttribute('aria-pressed', Number(b.getAttribute('data-kcmp-cols')) === st.cols ? 'true' : 'false');
-    });
+    // 组合按钮的读数与 tooltip 跟着 st.cols/st.cap 走（别处改了这两个也要同步）
+    const k = comboOf(st.cols, st.cap);
+    if (st.dom.btnLabel) st.dom.btnLabel.textContent = comboLabel(k.rows, k.cols);
+    if (st.dom.btn) {
+      st.dom.btn.setAttribute('title',
+        '同屏 ' + comboLabel(k.rows, k.cols) + '（' + k.n + ' 只） · 点开拖格子改行列');
+    }
   }
 
   /** 拉取当前周期的全部格子（限并发 3；单格失败互不拖垮）。 */
@@ -1182,6 +1385,8 @@ export async function openCompare(o) {
     const t = ev.target;
     if (!t || !t.closest) return;
     if (t.closest('.kcmp-x')) { closeCompare(); return; }
+    // 弹层里的点击不参与顶栏动作（否则拖完松手那一下会被当成点周期之类）
+    if (t.closest('[data-kcmp-pop]')) return;
 
     const pb = t.closest('[data-kcmp-period]');
     if (pb) {
@@ -1196,30 +1401,9 @@ export async function openCompare(o) {
       return;
     }
 
-    const cb = t.closest('[data-kcmp-cols]');
-    if (cb) {
-      const nextC = clampCols(cb.getAttribute('data-kcmp-cols'), st.cols);
-      if (nextC !== st.cols) {
-        st.cols = writeCols(nextC);
-        st.dom.grid.setAttribute('data-cols', String(st.cols));
-        syncToolbarState();
-        const raf = typeof requestAnimationFrame === 'function'
-          ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
-        raf(redrawAllFromCache);
-      }
-      return;
-    }
-
-    const capBtn = t.closest('[data-kcmp-cap]');
-    if (capBtn) {
-      const nextCap = clampCap(capBtn.getAttribute('data-kcmp-cap'), st.cap);
-      if (nextCap !== st.cap) {
-        st.cap = writeCap(nextCap);
-        reshuffle().catch((err) => {
-          console.warn('[kcmp] 换格数失败', err);
-          failStatus('换格数失败：' + (err && err.message ? err.message : err));
-        });
-      }
+    const cbtn = t.closest('[data-kcmp-combo]');
+    if (cbtn) {
+      if (st.pop.open) closePop(); else openPop();
       return;
     }
 
@@ -1389,6 +1573,13 @@ export async function openCompare(o) {
   // ---- Esc 关窗：只在浮窗为 __v2Overlay 顶层时截获并 stopImmediatePropagation ----
   st._onKey = (ev) => {
     if (ev.key !== 'Escape') return;
+    // 组合弹层开着时，Esc 只收弹层，不把整个浮窗关掉
+    if (st.pop.open) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      closePop();
+      return;
+    }
     const ov = (typeof window !== 'undefined' && window.__v2Overlay) || null;
     if (ov && typeof ov.top === 'function' && ov.top() !== OVERLAY_KEY) return;
     ev.preventDefault();

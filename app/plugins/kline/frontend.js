@@ -80,7 +80,7 @@ function setup(canvas) {
 //   原先轴只取 close+yellow+white，而 Y 又拿去定位 开/高/低 —— 最高/最低超出该区间时蜡烛就画出图外；
 //   且弹窗的标记线与右键反算用的是另一份轴（marks.js::scaleFor），两边对不上。
 //   现改为两边共用 marks.js::dailyAxis（唯一源），本文件不再自备一份。
-import { dailyAxis, intradayAxis, overlayExtent } from './frontend/marks.js?v=0.9.67';
+import { dailyAxis, intradayAxis, overlayExtent } from './frontend/marks.js?v=0.9.68';
 
 export function drawDaily(canvas, bars, states, opts) {
   const { c, w, h } = setup(canvas);
@@ -567,7 +567,7 @@ export function renderQuote5(box, q) {
 // 2026-10-27 主人定：弹窗入口改回**旧版完整弹窗原样挂载**（legacy_modal.js 装旧 DOM/CSS/四个旧模块）。
 // 上一版自绘的简化弹窗（frontend/overlay.js 及其 marks/indicators/subcharts/order_panel）**保留不动**，
 // 作回退用：回退 = 把下一行换回 `./frontend/overlay.js?v=0.8.5`。
-import { openKline, closeKline } from "./frontend/legacy_modal.js?v=0.9.67";
+import { openKline, closeKline } from "./frontend/legacy_modal.js?v=0.9.68";
 
 export default {
   cards: [{
@@ -728,4 +728,4 @@ export default {
 // 参数 { api, code, name, period }，api 由 shell 的 makeCtx 提供。
 export { openKline, closeKline };
 export const openKlineStandalone = openKline;
-export { openCompare, closeCompare, openCompareStandalone } from './frontend/compare.js?v=0.9.67';
+export { openCompare, closeCompare, openCompareStandalone } from './frontend/compare.js?v=0.9.68';

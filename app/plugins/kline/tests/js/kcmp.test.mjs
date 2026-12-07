@@ -37,7 +37,11 @@ it('契约常量与公开入口齐全（import 期零 DOM 副作用）', () => {
   assert.equal(C.DEFAULT_CODES, 6);
   // 2026-12-06 主人：放开 6 只限制，同屏上限抬到 16（4 列 × 4 行）
   assert.equal(C.MAX_CODES, 16);
-  assert.deepEqual(C.CAP_STEPS, [6, 9, 12, 16]);
+  // 2026-12-07 主人：格数与列数合并成一块「组合」（拖 4×4 矩阵选行列）
+  assert.equal(C.GRID_MAX_ROWS, 4);
+  assert.equal(C.GRID_MAX_COLS, 4);
+  assert.equal(C.MAX_CODES, C.GRID_MAX_ROWS * C.GRID_MAX_COLS);
+  assert.equal(C.CAP_STEPS, undefined, '四档按钮已退役，换成拖格选行列');
   assert.equal(C.SORTS[0].key, 'list');
   assert.equal(typeof C.openCompare, 'function');
   assert.equal(typeof C.closeCompare, 'function');
@@ -275,6 +279,49 @@ it('格数 clampCap：1..16 夹逼，脏值回默认', () => {
   assert.equal(C.clampCap(-3), 6);
   assert.equal(C.clampCap('abc'), 6);
   assert.equal(C.clampCap(null, 9), 9);
+});
+
+it('组合 normalizeCombo：行列各夹到 1..4，只数 = 行列积', () => {
+  assert.deepEqual(C.normalizeCombo(2, 3), { rows: 2, cols: 3, n: 6 });
+  assert.deepEqual(C.normalizeCombo(0, 9), { rows: 1, cols: 4, n: 4 });
+  assert.deepEqual(C.normalizeCombo(-5, -5), { rows: 1, cols: 1, n: 1 });
+  assert.deepEqual(C.normalizeCombo('4', '4'), { rows: 4, cols: 4, n: 16 });
+  assert.deepEqual(C.normalizeCombo(null, 'abc'), { rows: 1, cols: 1, n: 1 });
+});
+
+it('组合 comboOf：从旧 cols/cap 反推（含 16×3 列 = 6 行放不下的收敛）', () => {
+  // 默认 3 列 × 6 只 = 2 行 3 列（就是主人截图里那行字）
+  assert.deepEqual(C.comboOf(3, 6), { rows: 2, cols: 3, n: 6 });
+  assert.deepEqual(C.comboOf(4, 16), { rows: 4, cols: 4, n: 16 });
+  assert.deepEqual(C.comboOf(2, 9), { rows: 4, cols: 2, n: 8 }, '四行半屏不下就收敛');
+  // 旧状态 16 只 × 3 列 = 5.33 行，4×4 矩阵放不进 → 4 行 3 列 = 12 只
+  assert.deepEqual(C.comboOf(3, 16), { rows: 4, cols: 3, n: 12 });
+  assert.deepEqual(C.comboOf(0, 0), { rows: 2, cols: 3, n: 6 }, '脏值回默认 2 行 3 列');
+  assert.deepEqual(C.comboOf(9, 'x'), { rows: 2, cols: 4, n: 8 }, '两个入参都脏：列夹到 4、只数回 6');
+});
+
+it('组合标签与拖选矩形：算数量不算坐标', () => {
+  assert.equal(C.comboLabel(2, 3), '2行×3列');
+  assert.equal(C.comboLabel(9, 9), '4行×4列');
+  assert.equal(C.comboLabel(0, 0), '1行×1列');
+  // 从 (1,1) 拖到 (2,3) = 2 行 3 列；反着拖一样；从中间起拖也算数量
+  assert.deepEqual(C.comboRect(1, 1, 2, 3), { rows: 2, cols: 3, n: 6 });
+  assert.deepEqual(C.comboRect(2, 3, 1, 1), { rows: 2, cols: 3, n: 6 });
+  assert.deepEqual(C.comboRect(3, 4, 1, 2), { rows: 3, cols: 3, n: 9 });
+  assert.deepEqual(C.comboRect(2, 2, 2, 2), { rows: 1, cols: 1, n: 1 });
+  assert.deepEqual(C.comboRect(1, 1, 9, 9), { rows: 4, cols: 4, n: 16 }, '拖出矩阵夹到 4×4');
+});
+
+it('组合指针定位 comboCellAt：四等分、出界夹边、脏入参不抛错', () => {
+  const rect = { left: 100, top: 50, width: 115, height: 115 };
+  assert.deepEqual(C.comboCellAt(102, 52, rect), { r: 1, c: 1 });
+  assert.deepEqual(C.comboCellAt(212, 162, rect), { r: 4, c: 4 });
+  assert.equal(C.comboCellAt(171, 52, rect).c, 3, '第三列中点落第三列');
+  assert.deepEqual(C.comboCellAt(999, 999, rect), { r: 4, c: 4 }, '拖出矩阵夹到最后一格');
+  assert.deepEqual(C.comboCellAt(-50, -50, rect), { r: 1, c: 1 });
+  assert.deepEqual(C.comboCellAt(NaN, NaN, rect), { r: 1, c: 1 });
+  assert.deepEqual(C.comboCellAt(0, 0, null), { r: 1, c: 1 });
+  assert.deepEqual(C.comboCellAt(0, 0, { left: 0, top: 0, width: 0, height: 0 }), { r: 1, c: 1 });
 });
 
 it('排序 sortCodes：涨幅↑/↓、成交额↓、代码↑，无行情的排末尾且不编造 0%', () => {

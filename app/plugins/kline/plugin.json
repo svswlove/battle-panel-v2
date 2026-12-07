@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "kline",
   "name": "K线",
-  "version": "0.9.67",
+  "version": "0.9.68",
   "min_core_version": "0.2.0",
   "enabled": true,
   "kind": "domain",

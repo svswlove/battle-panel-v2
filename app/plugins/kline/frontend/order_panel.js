@@ -13,7 +13,7 @@
 //   POST /api/order/place · /api/order/cancel · /api/condition/add · /api/condition/cancel
 // 两次点击确认 + busy 锁；失败原样显示，不自动重试。
 
-import * as M from './order_model.js?v=0.9.67';
+import * as M from './order_model.js?v=0.9.68';
 
 const PANEL_ID = 'klo-panel';
 const TABS = [

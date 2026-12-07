@@ -114,6 +114,86 @@ const CSS = `
   font-weight: 600;
 }
 
+/* ---- 组合（行×列）：一个按钮开一块 4×4 拖选矩阵（2026-12-07 主人照通达信「组合」） ----
+   矩阵只负责「形状」：按住拖选几行几列，松手才写 cols + cap，拖动过程不发任何请求。 */
+#klineCompare .kcmp-combo {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+#klineCompare .kcmp-combo-btn b {
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  margin-left: 2px;
+}
+
+#klineCompare .kcmp-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: max-content;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  border: var(--border-w) var(--border-style) var(--border-color);
+  background: var(--card);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--bg) 60%, transparent);
+}
+
+#klineCompare .kcmp-pop[hidden] {
+  display: none;
+}
+
+#klineCompare .kcmp-mat {
+  display: grid;
+  grid-template-columns: repeat(4, 30px);
+  grid-auto-rows: 30px;
+  gap: 1px;
+  /* 只占自己 4 列那么宽并居中：不给两侧留一块假的“可拖”空白 */
+  align-self: center;
+  cursor: crosshair;
+  outline: none;
+  /* 手机上拖格子不要顺带滚页面 */
+  touch-action: none;
+  user-select: none;
+}
+
+#klineCompare .kcmp-mat:focus-visible {
+  outline: var(--focus-ring-w, 2px) solid var(--accent);
+  outline-offset: 2px;
+}
+
+#klineCompare .kcmp-mcell {
+  box-sizing: border-box;
+  border-radius: 2px;
+  background: var(--card2);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+
+#klineCompare .kcmp-mcell.is-on {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+#klineCompare .kcmp-pop-ro {
+  font-size: 0.72rem;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+#klineCompare .kcmp-pop-hint {
+  font-size: 0.66rem;
+  line-height: 1.4;
+  color: var(--dim);
+  text-align: center;
+}
+
 /* 排序下拉（2026-12-06）：五个选项排不成按钮组，顶栏也快满了，所以用原生 select，
    只把它拉回面板的 token 观感（底色/描边/字阶与 .kcmp-btn 一致）。 */
 #klineCompare .kcmp-sort {

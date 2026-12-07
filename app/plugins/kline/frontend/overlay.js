@@ -27,23 +27,23 @@
 //
 // 注意：本文件在 `frontend/` 子目录，而 `frontend.js` 在插件根目录（资源白名单只放行
 // `frontend/` 与 `assets/`，所以弹窗只能放在子目录）——引用得用 `../`。
-import { drawDaily, drawIntraday, drawChips } from '../frontend.js?v=0.9.67';
+import { drawDaily, drawIntraday, drawChips } from '../frontend.js?v=0.9.68';
 import {
   readMarks, saveMarks, readSize, saveSize, clampSize,
   readHlines, addHline, clearHlines,
   scaleFor, lineModels, buildMenuModel,
   alignPctToSlots, overlayExtent, paperMarkData, mapOverlayCode,
-} from './marks.js?v=0.9.67';
-import * as IND from './indicators.js?v=0.9.67';
-import { drawSub, SUB_DEFS } from './subcharts.js?v=0.9.67';
-import { createOrderPanel } from './order_panel.js?v=0.9.67';
-import { openAlertPanel } from './alert_panel.js?v=0.9.67';
+} from './marks.js?v=0.9.68';
+import * as IND from './indicators.js?v=0.9.68';
+import { drawSub, SUB_DEFS } from './subcharts.js?v=0.9.68';
+import { createOrderPanel } from './order_panel.js?v=0.9.68';
+import { openAlertPanel } from './alert_panel.js?v=0.9.68';
 import {
   COLORS as LABEL_COLORS, SHAPES as LABEL_SHAPES, SHAPE_LABEL, DEFAULT_COLOR as LABEL_DEFAULT_COLOR,
   MAX_PER_CODE as LABEL_MAX, TEXT_MAX as LABEL_TEXT_MAX,
   readCode as readLabels, readOn as readLabelsOn, writeOn as writeLabelsOn,
   addLabel, updateLabel, removeLabel, clearCode as clearLabels, menuItems as labelMenuItems,
-} from './labels.js?v=0.9.67';
+} from './labels.js?v=0.9.68';
 
 const CSS = `
 .klm-scrim{position:fixed;inset:0;background:rgba(5,8,15,.78);z-index:9000;display:flex;
