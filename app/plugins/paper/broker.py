@@ -349,7 +349,7 @@ class PaperBroker:
         if ratio is None:
             ratio = self.partial_ratio_override
         if ratio is not None and 0 < ratio < 1:
-            fill_qty = max(100, int(qty * ratio))
+            fill_qty = qty if qty < 100 else min(qty, max(100, int(qty * ratio)))
             partial = fill_qty < qty
         else:
             liquidity = float(bar.get("volume") or 0.0) * 100.0  # 分钟量（手→股近似）
@@ -365,33 +365,30 @@ class PaperBroker:
     # ---------------- 撤单（§3：失败→市价重试1次；retry_market 由状态机驱动） ----------------
     def cancel(self, order_id: str, order: Optional[Dict[str, Any]] = None,
                retry_market: bool = False, bar: Optional[Dict[str, Any]] = None) -> bool:
-        """撤单模拟。retry_market=True 时模拟市价单成交（对手方最优，§14.4）。
+        """撤单模拟（持账本排他锁）。retry_market=True 时模拟市价单成交（对手方最优，§14.4）。
         返回 True=撤单成功；False=失败（触发状态机市价重试/告警路径）。"""
-        rec = self.get_trade(order_id)
-        if rec is None:
-            return False
-        if rec.get("status") == "FILLED":
-            # Q1 2026-09-12 防御层：已成交单不可撤（撤单把 FILLED 覆写成 CANCELLED 属错账
-            # ——超时状态机/OCO 互锁与查成交推进并发时序下防双写）。返回 False=撤单失败口径，
-            # 调用方（order_manager._cancel_leg 等）按失败走市价重试/告警路径。
-            return False
-        if retry_market:
-            # 市价重试：以当分钟开盘价成交剩余量（纸面），模拟成功
-            if bar is not None:
-                rec["filled_qty"] = rec["qty"]
-                rec["filled_price"] = round(float(bar["open"]), 3)
-                rec["simulation"] = {"fill": True, "partial": False, "fill_qty": rec["qty"],
-                                     "fill_price": rec["filled_price"], "rule": "market_retry",
-                                     "fake_fill": False}
-            rec["status"] = "CANCELLED"  # 市价重试后按已了结处理（纸面口径：撤单成功）
+        with self._ledger_lock(self.paper_account_path):
+            rec = self.get_trade(order_id)
+            if rec is None:
+                return False
+            if rec.get("status") == "FILLED":
+                return False
+            if retry_market:
+                if bar is not None:
+                    rec["filled_qty"] = rec["qty"]
+                    rec["filled_price"] = round(float(bar["open"]), 3)
+                    rec["simulation"] = {"fill": True, "partial": False, "fill_qty": rec["qty"],
+                                         "fill_price": rec["filled_price"], "rule": "market_retry",
+                                         "fake_fill": False}
+                rec["status"] = "CANCELLED"  # 市价重试后按已了结处理（纸面口径：撤单成功）
+                rec["closed_at"] = self._now_str()
+                self._upsert_trade_locked(rec)
+                self._bookkeeping_locked(rec, bar)
+                return True
+            rec["status"] = "CANCELLED"
             rec["closed_at"] = self._now_str()
-            self._upsert_trade(rec)
-            self._bookkeeping(rec, bar)  # 第5件：市价重试成交同样记账
+            self._upsert_trade_locked(rec)
             return True
-        rec["status"] = "CANCELLED"
-        rec["closed_at"] = self._now_str()
-        self._upsert_trade(rec)
-        return True
 
     # ---------------- 超时对齐（§4：以柜台查询结果为准） ----------------
     def query_align(self, order_id: str) -> Dict[str, Any]:
@@ -412,12 +409,16 @@ class PaperBroker:
         now = time.localtime(self.clock())
         stamp = time.strftime("%Y%m%d", now)
         prefix = KIND_ORDER_PREFIX.get(kind, DEFAULT_ORDER_PREFIX)
-        if prefix not in self._seq_seeded:
-            self._seqs[prefix] = max(self._max_seq_on_disk(prefix),
-                                     self._seq if prefix == DEFAULT_ORDER_PREFIX else 0)
-            self._seq_seeded[prefix] = True
-        self._seqs[prefix] += 1
-        self._seq = self._seqs[prefix] if prefix == DEFAULT_ORDER_PREFIX else self._seq
+        disk_max = self._max_seq_on_disk(prefix)
+        base = max(
+            self._seqs.get(prefix, 0),
+            disk_max,
+            self._seq if prefix == DEFAULT_ORDER_PREFIX else 0,
+        )
+        self._seqs[prefix] = base + 1
+        self._seq_seeded[prefix] = True
+        if prefix == DEFAULT_ORDER_PREFIX:
+            self._seq = self._seqs[prefix]
         return f"{prefix}{stamp}-{self._seqs[prefix]:04d}"
 
     def _max_seq_on_disk(self, prefix: str) -> int:
@@ -704,7 +705,13 @@ class PaperBroker:
             meta["mtm_note"] = "收盘价缺失持仓按成本价口径估值（停牌/数据缺失）"
         return round(cash + mv, 2), meta
 
-    def _bookkeeping_locked(self, record: Dict[str, Any], bar: Optional[Dict[str, Any]] = None) -> None:
+    def _bookkeeping_locked(
+        self,
+        record: Dict[str, Any],
+        bar: Optional[Dict[str, Any]] = None,
+        *,
+        persist_trade: bool = True,
+    ) -> None:
         """（锁内实现，P2-3 拆出）"""
         if record.get("status") not in ("FILLED", "PARTIAL"):
             return
@@ -719,6 +726,8 @@ class PaperBroker:
             amt = round(qty * price, 2)
             fee = calc_fee(amt, "BUY")
             record["fee"] = fee
+            if persist_trade and record.get("paper_order_id"):
+                self._upsert_trade_locked(record)
             acct["cash"] = round(float(acct.get("cash", self.initial_cash)) - amt - fee, 2)
             pos = acct["positions"].setdefault(code, {"qty": 0, "cost_price": 0.0})
             new_qty = int(pos.get("qty", 0)) + qty
@@ -748,6 +757,7 @@ class PaperBroker:
                     acct["positions"].pop(code, None)
                 if record.get("pnl") is None:
                     record["pnl"] = pnl  # 回写成交记录（胜率统计源）
+                if persist_trade and record.get("paper_order_id"):
                     self._upsert_trade_locked(record)  # P2-3：已在统一锁内，走无锁内部实现防嵌套锁
         total, meta = self._marked_equity(
             acct, self._now_str()[:10], prev_marks=self._same_day_marks(acct, self._now_str()[:10]))
@@ -761,49 +771,47 @@ class PaperBroker:
                        filled_price: Optional[float] = None,
                        matched_bar_ts: Optional[str] = None,
                        note: str = "") -> Dict[str, Any]:
-        """对账补记/盘中执行：REPORTED（或 PARTIAL 补尾）挂单经确认实际可成交后转 FILLED 并入账。
-        走 _bookkeeping 同一原子写路径（现金/持仓/权益曲线/胜率统计全套），不裸改 JSON。
-        幂等：终态（FILLED/CANCELLED/REJECTED）拒绝重复补；PARTIAL 默认补剩余量，
-        显式 filled_qty 超剩余量时钳到剩余量（不超卖）。返回 {changed, ...}。
-        调用方：对账链路（历史分钟 bar 校验）+ 盘中保护单强制成交（2026-09-01 工单 P0-A）。"""
-        rec = self.get_trade(order_id)
-        if rec is None:
-            raise ValueError(f"纸面单不存在：{order_id}")
-        if rec.get("status") not in ("REPORTED", "PARTIAL"):
-            return {"changed": False, "status": rec.get("status"), "reason": "终态，不重复补账"}
-        remaining = int(rec.get("qty") or 0) - int(rec.get("filled_qty") or 0)
-        qty = int(remaining) if filled_qty is None else min(int(filled_qty), remaining)
-        # P2-2（嗅嗅审查 2026-09-01）：SELL 补账不超卖——可卖量受账本持仓钳制
-        # （裸调用/对账链路只钳订单剩余量，不钳持仓 → 记录与实际成交失真）。
-        # 防御层：_bookkeeping_locked SELL 同样 min(qty, pos_qty)。
-        # 边界：仅 held>0 时钳制（真实持仓超卖拦截）；held=0（回放样本历史事件序
-        # sell 先于 buy 到达，账本暂无持仓属正常态）放行入账，防误拒后续同价重挂单。
-        if rec.get("side") == "SELL":
-            held = int((self._load_account().get("positions") or {}).get(rec["ts_code"], {}).get("qty") or 0)
-            if held > 0:
-                qty = min(qty, held)
-        price = float(filled_price or rec.get("limit_price") or 0)
-        if qty <= 0 or price <= 0:
-            raise ValueError(f"非法补账参数：qty={qty} price={price}")
-        # 伪 bar 仅用于 _bookkeeping 曲线日期口径（成交价/量以参数为准，不入撮合判定链）
-        pseudo_bar = {"ts": matched_bar_ts, "open": price, "high": price,
-                      "low": price, "close": price, "volume": 1.0}
-        # P2-2（嗅嗅审查 2026-09-01）：filled_qty 改累加——PARTIAL 补尾 50+150=200，
-        # 不再覆盖写（原值 150≠实际累计 200，污染 win_stats 溯源）
-        rec["filled_qty"] = int(rec.get("filled_qty") or 0) + qty
-        rec["filled_price"] = round(price, 3)
-        rec["matched_bar"] = matched_bar_ts
-        rec["simulation"] = {"fill": True, "partial": False, "fill_qty": qty,
-                             "fill_price": round(price, 3), "rule": "reconcile_fill",
-                             "fake_fill": False, "note": note[:200]}
-        rec["status"] = "FILLED"
-        self._upsert_trade(rec)
-        # 动账用本次增量 qty（不是累加 filled_qty，防 PARTIAL 补尾重复动账）
-        book_rec = dict(rec)
-        book_rec["filled_qty"] = qty
-        self._bookkeeping(book_rec, pseudo_bar)   # 第5件：现金扣减+持仓+曲线（与正常成交同一路径）
-        return {"changed": True, "order_id": order_id, "status": "FILLED",
-                "filled_qty": rec["filled_qty"], "filled_price": round(price, 3)}
+        """对账补记/盘中执行（持账本排他锁）：REPORTED/PARTIAL 转 FILLED 并按 VWAP/手续费入账。"""
+        with self._ledger_lock(self.paper_account_path):
+            rec = self.get_trade(order_id)
+            if rec is None:
+                raise ValueError(f"纸面单不存在：{order_id}")
+            if rec.get("status") not in ("REPORTED", "PARTIAL"):
+                return {"changed": False, "status": rec.get("status"), "reason": "终态，不重复补账"}
+            prev_qty = int(rec.get("filled_qty") or 0)
+            prev_px = float(rec.get("filled_price") or 0.0)
+            remaining = int(rec.get("qty") or 0) - prev_qty
+            qty = int(remaining) if filled_qty is None else min(int(filled_qty), remaining)
+            if rec.get("side") == "SELL":
+                held = int((self._load_account().get("positions") or {}).get(rec["ts_code"], {}).get("qty") or 0)
+                if held > 0:
+                    qty = min(qty, held)
+            price = float(filled_price or rec.get("limit_price") or 0)
+            if qty <= 0 or price <= 0:
+                raise ValueError(f"非法补账参数：qty={qty} price={price}")
+            pseudo_bar = {"ts": matched_bar_ts, "open": price, "high": price,
+                          "low": price, "close": price, "volume": 1.0}
+            new_total = prev_qty + qty
+            vwap = round((prev_qty * prev_px + qty * price) / new_total, 4) if (prev_qty > 0 and prev_px > 0) else round(price, 3)
+            rec["filled_qty"] = new_total
+            rec["filled_price"] = vwap
+            rec["matched_bar"] = matched_bar_ts
+            rec["simulation"] = {"fill": True, "partial": False, "fill_qty": qty,
+                                 "fill_price": round(price, 3), "rule": "reconcile_fill",
+                                 "fake_fill": False, "note": note[:200]}
+            rec["status"] = "FILLED"
+            # 动账用本次增量 qty（与增量价 price），然后累加 fee / pnl 回写唯一成交流水
+            book_rec = dict(rec)
+            book_rec["filled_qty"] = qty
+            book_rec["filled_price"] = round(price, 3)
+            book_rec["pnl"] = None
+            self._bookkeeping_locked(book_rec, pseudo_bar, persist_trade=False)
+            rec["fee"] = round(float(rec.get("fee") or 0.0) + float(book_rec.get("fee") or 0.0), 4)
+            if book_rec.get("pnl") is not None:
+                rec["pnl"] = round(float(rec.get("pnl") or 0.0) + float(book_rec["pnl"]), 2)
+            self._upsert_trade_locked(rec)
+            return {"changed": True, "order_id": order_id, "status": "FILLED",
+                    "filled_qty": rec["filled_qty"], "filled_price": rec["filled_price"]}
 
     @staticmethod
     def _append_curve(curve: List[Dict[str, Any]], date: str, total: float,

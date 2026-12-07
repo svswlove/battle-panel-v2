@@ -50,6 +50,7 @@ _live_account_view / live_broker() / _live 参数 / 所有 trade_mode()=="live" 
 """
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -99,7 +100,7 @@ def to_ts_code(code) -> Optional[str]:
             return c + ".BJ"
         if c[0] in ("6", "5", "9"):
             return c + ".SH"
-        if c[0] in ("0", "2", "3"):
+        if c[0] in ("0", "1", "2", "3"):
             return c + ".SZ"
         if c[0] in ("4", "8"):
             return c + ".BJ"
@@ -252,6 +253,7 @@ class PaperOrderService:
         self._session_ok = session_ok or _default_session_ok
         # 信号买入判定由装配方注入（4.1.3 feed）；未注入 → 信号类条件单永不触发
         self.signal_provider = None
+        self._place_lock = threading.Lock()
 
     # ------------------------------------------------------------------ 通用读取
     def trade_mode(self) -> str:
@@ -466,86 +468,74 @@ class PaperOrderService:
         else:
             px = _round_tick(last, ts_code)
         if otype == "limit" and q.get("fresh") is not False:
-            self._check_price_cage(side_u, px, q)
+            self._check_price_cage(side_u, px, q, code=ts_code)
 
         warnings: List[str] = []
         amount = round(qty_i * px, 2)
-        if side_u == "BUY":
-            need = round(amount + broker_mod.calc_fee(amount, "BUY"), 2)
-            cash = self.available_cash()          # 已扣除其他挂单冻结（3.2.10）
-            if need > cash + 1e-6:
-                raise PaperOrderError(
-                    f"可用资金不足：需 ¥{need:,.2f}（含费用），可用 ¥{cash:,.2f}（含挂单冻结）", "no_cash")
-        else:
-            avail = self.available_qty(ts_code)
-            if qty_i > avail:
-                raise PaperOrderError(
-                    f"可卖数量不足：可卖 {avail} 股（持仓 {int(self.position(ts_code).get('qty') or 0)} 股，"
-                    f"当日买入不可卖），本次 {qty_i} 股", "no_position")
+        with self._place_lock:
+            if side_u == "BUY":
+                need = round(amount + broker_mod.calc_fee(amount, "BUY"), 2)
+                cash = self.available_cash()          # 已扣除其他挂单冻结（3.2.10）
+                if need > cash + 1e-6:
+                    raise PaperOrderError(
+                        f"可用资金不足：需 ¥{need:,.2f}（含费用），可用 ¥{cash:,.2f}（含挂单冻结）", "no_cash")
+            else:
+                avail = self.available_qty(ts_code)
+                if qty_i > avail:
+                    raise PaperOrderError(
+                        f"可卖数量不足：可卖 {avail} 股（持仓 {int(self.position(ts_code).get('qty') or 0)} 股，"
+                        f"当日买入不可卖），本次 {qty_i} 股", "no_position")
 
-        total_asset = self._total_asset()
-        if total_asset > 0 and amount > total_asset * SINGLE_ORDER_CAP_RATIO + 1e-6:
-            warnings.append(
-                f"单笔 ¥{amount:,.0f} 超过纸面总资产 {int(SINGLE_ORDER_CAP_RATIO * 100)}%"
-                f"（¥{total_asset * SINGLE_ORDER_CAP_RATIO:,.0f}），手工单已放行")
+            total_asset = self._total_asset()
+            if total_asset > 0 and amount > total_asset * SINGLE_ORDER_CAP_RATIO + 1e-6:
+                warnings.append(
+                    f"单笔 ¥{amount:,.0f} 超过纸面总资产 {int(SINGLE_ORDER_CAP_RATIO * 100)}%"
+                    f"（¥{total_asset * SINGLE_ORDER_CAP_RATIO:,.0f}），手工单已放行")
 
-        # 纸面撮合口径（2026-10-21 主人纠正）：
-        #   限价单只有在**真的出现对手盘**时才成交：买→卖一价 ≤ 限价；卖→买一价 ≥ 限价。
-        #   非交易时段 / 行情不新鲜（停牌、夜间）→ 一律不成交，只挂单（可随时撤）。
-        #   旧实现用 last 合成 bar 立即成交，曾导致"夜里买 100 股直接成功"，已废止。
-        fill_px = self._resolve_fill(side_u, px, q, market=(otype == "market"), allow_stale=allow_off_hours)
-        bar = None
-        if fill_px is not None:
-            # 对手档量决定能否全成（rqalpha CounterPartyOfferMatcher 同思路）：
-            # 卖一挂 2 手（200 股）就只能吃 200 股，剩余继续挂着。
-            vol_hand = 0
-            try:
-                levels = (q.get("asks") if side_u == "BUY" else q.get("bids")) or []
-                vol_hand = int((levels[0] or {}).get("vol") or 0) if levels else 0
-            except (TypeError, ValueError, IndexError):
+            fill_px = self._resolve_fill(side_u, px, q, market=(otype == "market"), allow_stale=allow_off_hours)
+            bar = None
+            if fill_px is not None:
                 vol_hand = 0
-            bar = {"ts": now_str(), "open": fill_px, "high": fill_px, "low": fill_px,
-                   "close": fill_px, "volume": float(vol_hand)}
-        info = dict(meta or {})
-        info.setdefault("name", name)
-        info.setdefault("note", note)
-        rec = self.broker.order(
-            ts_code, qty_i, px, side=side_u.lower(), order_type=otype, bar=bar,
-            kind="BUY" if side_u == "BUY" else "SELL",
-            source=source, **info)
-        # PaperBroker.order() 的返回键叫 order_id（同形接口口径）；对外统一暴露 paper_order_id，
-        # 与账本记录字段对齐（前端只认这一个）。
-        rec.setdefault("paper_order_id", rec.get("order_id"))
-        if rec.get("status") == "REJECTED":
-            reason = rec.get("reject_reason") or (rec.get("record") or {}).get("reject_reason") or "未知原因"
-            raise PaperOrderError(f"委托被拒：{reason}", "rejected", 409)
-        # 2026-10-21 主人：手工优先 —— 每笔手工单落锁，自动引擎同一票当日不再下单
-        try:
-            mark_manual_lock(ts_code, rec.get("paper_order_id") or "", path=self.manual_lock_path)
-        except Exception:  # noqa: BLE001 - 锁写失败不阻断下单
-            pass
-        # 冻结计算要用完整账本记录（order() 的返回壳只带 status/filled_*，没有 qty/price/side）
-        self._sync_freeze(rec.get("record") or rec)
+                try:
+                    levels = (q.get("asks") if side_u == "BUY" else q.get("bids")) or []
+                    vol_hand = int((levels[0] or {}).get("vol") or 0) if levels else 0
+                except (TypeError, ValueError, IndexError):
+                    vol_hand = 0
+                bar = {"ts": now_str(), "open": fill_px, "high": fill_px, "low": fill_px,
+                       "close": fill_px, "volume": float(vol_hand)}
+            info = dict(meta or {})
+            info.setdefault("name", name)
+            info.setdefault("note", note)
+            rec = self.broker.order(
+                ts_code, qty_i, px, side=side_u.lower(), order_type=otype, bar=bar,
+                kind="BUY" if side_u == "BUY" else "SELL",
+                source=source, **info)
+            rec.setdefault("paper_order_id", rec.get("order_id"))
+            if rec.get("status") == "REJECTED":
+                reason = rec.get("reject_reason") or (rec.get("record") or {}).get("reject_reason") or "未知原因"
+                raise PaperOrderError(f"委托被拒：{reason}", "rejected", 409)
+            try:
+                mark_manual_lock(ts_code, rec.get("paper_order_id") or "", path=self.manual_lock_path)
+            except Exception:  # noqa: BLE001 - 锁写失败不阻断下单
+                pass
+            self._sync_freeze(rec.get("record") or rec)
 
-        if str(rec.get("status") or "") == "FILLED":
-            sim = rec.get("simulation") or {}
-            if sim.get("partial"):
-                warnings.append(f"部分成交 {rec.get('filled_qty')} 股（当分钟流动性不足，纸面模拟）")
-        else:
-            warnings.append(f"已挂单：买一/卖一真正打到 {px:.2f} 才成交，期间可随时撤单")
-        return {"order": rec, "warnings": warnings, "account": self._account_view()}
+            if str(rec.get("status") or "") == "FILLED":
+                sim = rec.get("simulation") or {}
+                if sim.get("partial"):
+                    warnings.append(f"部分成交 {rec.get('filled_qty')} 股（当分钟流动性不足，纸面模拟）")
+            else:
+                warnings.append(f"已挂单：买一/卖一真正打到 {px:.2f} 才成交，期间可随时撤单")
+            return {"order": rec, "warnings": warnings, "account": self._account_view()}
 
-    def _check_price_cage(self, side_u: str, px: float, quote: Dict[str, Any]) -> None:
-        """有效申报价格范围（上交所 3.3.14）：买≤基准×102% 与 基准+10 个跳动 孰高；卖对称。
-
-        基准价：即时揭示的最低卖价（买）/最高买价（卖），无则最新价。只在行情新鲜时检查——
-        隔夜挂单的基准次日才成立，用旧价当基准会误拒。
-        """
+    def _check_price_cage(self, side_u: str, px: float, quote: Dict[str, Any],
+                          code: str = "") -> None:
+        """有效申报价格范围（上交所 3.3.14）：买≤基准×102% 与 基准+10 个跳动 孰高；卖对称。"""
         q = quote or {}
         asks = q.get("asks") or []
         bids = q.get("bids") or []
         last = _f(q.get("last"))
-        tick = 0.01
+        tick = _price_tick(code) if code else 0.01
         if side_u == "BUY":
             base = _f((asks[0] or {}).get("price")) if asks else None
             base = base or (_f((bids[0] or {}).get("price")) if bids else None) or last
@@ -581,6 +571,11 @@ class PaperOrderService:
             return None
         last = _f(q.get("last"))
         if not last or last <= 0:
+            return None
+        # 封板检测：显式给出了盘口两档且买一空/卖一空时视为涨跌停封死，禁止成交
+        if side_u == "BUY" and "asks" in q and (q.get("asks") or []) == [] and q.get("bids"):
+            return None
+        if side_u == "SELL" and "bids" in q and (q.get("bids") or []) == [] and q.get("asks"):
             return None
         if market:
             return last
@@ -619,6 +614,7 @@ class PaperOrderService:
         """
         if not self._session_ok():
             return []
+        self._maybe_expire_stale()
         filled = []
         for r in self._trades():
             if not isinstance(r, dict):
@@ -818,7 +814,7 @@ class PaperOrderService:
             "trigger": trig,
             "order_type": otype,
             "limit_price": _round_tick(lp, ts_code) if lp else None,
-            "valid_until": str(valid_until or _today8()),
+            "valid_until": ("".join(ch for ch in str(valid_until or "") if ch.isdigit())[:8] or _today8()),
             "group": group or None,
             "status": COND_ACTIVE,
             "t1_locked": bool(side_u == "SELL" and qty_i > avail),   # 当日买入不可卖：挂着，隔日解锁后才会触发
@@ -948,7 +944,10 @@ class PaperOrderService:
                 hit = False
                 if spec["mode"] == "time":
                     hit = now_hm >= str(trigger.get("at") or "99:99")
-                elif last and last > 0:
+                elif not (last and last > 0):
+                    # 缺价（无行情）：跳过本轮但不清零已有 confirm_count 计数
+                    continue
+                else:
                     t_price = _f(trigger.get("price"))
                     _atr = _f(q.get("atr14"))
                     _buf = (_f(c.get("buffer_atr")) or 0.0) * (_atr or 0.0)
@@ -1006,8 +1005,8 @@ class PaperOrderService:
                         _prov = getattr(self, "signal_provider", None)
                         hit = bool(_prov) and bool(_prov(str(c.get("code")), str(c.get("signal") or "")))
                     elif spec["mode"] == "trail":
-                        peak = _f(c.get("peak")) or last
-                        if last > peak:
+                        peak = _f(c.get("peak"))
+                        if peak is None or last > peak:
                             peak = last
                             c["peak"] = peak
                             changed = True
@@ -1018,8 +1017,8 @@ class PaperOrderService:
                         elif amt and amt > 0:
                             hit = last <= peak - amt
                     elif spec["mode"] == "rebound":
-                        trough = _f(c.get("trough")) or last
-                        if last < trough:
+                        trough = _f(c.get("trough"))
+                        if trough is None or last < trough:
                             trough = last
                             c["trough"] = trough
                             changed = True
@@ -1085,23 +1084,23 @@ class PaperOrderService:
                         c["fill_price"] = _ord.get("filled_price")
                         c["slippage"] = round(float(_ord["filled_price"]) - float(last), 4)
                     trig_out.append(c)
+                    # OCO：仅在下单成功转为 TRIGGERED 时撤销同组其他 ACTIVE 腿
+                    grp = c.get("group")
+                    if grp:
+                        for sib in orders:
+                            if sib is c or not isinstance(sib, dict):
+                                continue
+                            if sib.get("group") == grp and str(sib.get("status")) == COND_ACTIVE:
+                                sib["status"] = "CANCELLED"
+                                sib["reason"] = "oco_sibling"
+                                sib["closed_at"] = now_str()
+                                cancelled_out.append(sib)
                 except PaperOrderError as e:
                     c["status"] = "FAILED"
                     c["reason"] = f"{e.code}: {e}"
                     c["closed_at"] = now_str()
                     trig_out.append(c)
                 changed = True
-                # OCO：同组成员互斥
-                grp = c.get("group")
-                if grp:
-                    for sib in orders:
-                        if sib is c or not isinstance(sib, dict):
-                            continue
-                        if sib.get("group") == grp and str(sib.get("status")) == COND_ACTIVE:
-                            sib["status"] = "CANCELLED"
-                            sib["reason"] = "oco_sibling"
-                            sib["closed_at"] = now_str()
-                            cancelled_out.append(sib)
             if changed:
                 self._save_cond(doc)
         return {"triggered": trig_out, "cancelled": cancelled_out, "expired": expired_out}

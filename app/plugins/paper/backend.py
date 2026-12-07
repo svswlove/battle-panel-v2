@@ -191,22 +191,28 @@ def _make_session_ok(ctx: Any):
         hm = now.hour * 60 + now.minute
         if not ((570 <= hm < 690) or (780 <= hm < 900)):
             return False                      # 非连续竞价时段
-        try:
-            facade = facade_holder.get("q")
-            if facade is None:
-                facade = ctx.quotes         # 只读行情门面（日历查询走同一条连接）
-                facade_holder["q"] = facade
-            res = facade.call("workdays.is_workday", now.date())
-        except Exception:                     # noqa: BLE001 - 日历故障：fail-open（旧口径）
-            return True
-        if res is None:                       # 日历不可用（未连上/无此接口）
-            return now.weekday() < 5
-        if isinstance(res, bool):
-            return res
-        try:
-            return bool(res)
-        except Exception:                     # noqa: BLE001 - 怪异返回值一律按不可用处理
-            return now.weekday() < 5
+        today_d = now.date()
+        cached_wd = facade_holder.get("wd")
+        if cached_wd is not None and cached_wd[0] == today_d:
+            res = cached_wd[1]
+        else:
+            try:
+                facade = facade_holder.get("q")
+                if facade is None:
+                    facade = ctx.quotes         # 只读行情门面（日历查询走同一条连接）
+                    facade_holder["q"] = facade
+                res = facade.call("workdays.is_workday", today_d)
+            except Exception:                     # noqa: BLE001 - 日历故障：fail-open（旧口径）
+                return True
+            if res is None:
+                res = today_d.weekday() < 5
+            else:
+                try:
+                    res = bool(res)
+                except Exception:                 # noqa: BLE001
+                    res = today_d.weekday() < 5
+            facade_holder["wd"] = (today_d, res)
+        return res
 
     return _session_ok
 

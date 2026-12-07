@@ -323,29 +323,49 @@ def _daily_rows(code: str, count: int = 200):
     return out
 
 
+_DAILY_LEVELS_LOCK = threading.Lock()
+_DAILY_LEVELS_CACHE: Dict[tuple, Dict[str, float]] = {}
+
+
 def enrich_levels(code: str, q: Dict[str, Any]) -> Dict[str, Any]:
-    """给行情快照补 yellow/white/ek_open/ek_close（失败保持原样，不抛）。"""
+    """给行情快照补 yellow/white/ek_open/ek_close（按自然日缓存日线算出的关键位，失败保持原样）。"""
     if not isinstance(q, dict) or not q:
         return q
     if all(k in q for k in ("yellow", "white", "ek_open", "ek_close")):
         return q
+    today8 = time.strftime("%Y%m%d")
+    ck = (today8, str(code or "").strip().upper())
+    with _DAILY_LEVELS_LOCK:
+        cached = _DAILY_LEVELS_CACHE.get(ck)
+    if cached is not None:
+        for k, v in cached.items():
+            q.setdefault(k, v)
+        return q
+    computed: Dict[str, float] = {}
     try:
         rows = _daily_rows(code)
         if len(rows) >= 15:
             fns = _buy_fns()
             wy = fns["zg_ma_lines"]([r["close"] for r in rows]) or {}
             if wy.get("yellow") is not None:
-                q["yellow"] = float(wy["yellow"])
+                computed["yellow"] = float(wy["yellow"])
             if wy.get("white") is not None:
-                q["white"] = float(wy["white"])
+                computed["white"] = float(wy["white"])
             for mk in (fns["calc_momentum_ks"](rows, 20, 3) or []):
                 if mk.get("broke_lower"):
                     continue
-                q["ek_open"] = float(mk["open"])
-                q["ek_close"] = float(mk["close"])
+                computed["ek_open"] = float(mk["open"])
+                computed["ek_close"] = float(mk["close"])
                 break
     except Exception:  # noqa: BLE001 - 指标缺失不阻断评估
         pass
+    if computed:
+        with _DAILY_LEVELS_LOCK:
+            if any(k[0] != today8 for k in list(_DAILY_LEVELS_CACHE)[:8]) or len(_DAILY_LEVELS_CACHE) > 512:
+                _DAILY_LEVELS_CACHE.clear()
+            _DAILY_LEVELS_CACHE[ck] = computed
+        for k, v in computed.items():
+            q.setdefault(k, v)
     return q
 
 

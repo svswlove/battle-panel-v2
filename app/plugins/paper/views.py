@@ -401,10 +401,11 @@ def build_ledger(
         q = qmap.get(code) or qmap.get(str(code).split(".")[0]) or {}
         price = num(q.get("price")) or cost
         prev = num(q.get("prev_close"))
-        # T+1：可卖 = 持仓 − 当日买入；账本 today_bought 只作上限交叉校验
+        # T+1：可卖 = 持仓 − 当日买入 − 挂单冻结；账本 today_bought 只作上限交叉校验
         avail = max(0, qty - int(bought.get(code, 0)))
         if p.get("today_bought") is not None:
             avail = min(avail, max(0, qty - int(p.get("today_bought") or 0)))
+        avail = max(0, avail - int(frozen_map.get(code, 0)))
         mv = round(qty * price, 2)
         pnl = round((price - cost) * qty, 2)
         day = round((price - prev) * qty, 2) if prev > 0 else None
