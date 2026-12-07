@@ -32,7 +32,8 @@ OPEN_WRITE_RE = re.compile(r"""open\s*\([^)]{0,240}?,\s*["'](?:w|a|wb|ab|x|xb)["
 
 
 def _src() -> str:
-    return FRONTEND_JS.read_text(encoding="utf-8")
+    files = [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js"))
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
 
 
 # ---------------------------------------------------------------- 主题 / 颜色
@@ -60,9 +61,13 @@ def test_no_write_or_subprocess_tokens() -> None:
     assert not OPEN_WRITE_RE.search(src), "frontend.js 出现 open(...,'w') 写模式"
 
 
-def test_zero_imports() -> None:
-    """无框架无构建：不引依赖、不跨插件 import（任务书 §契约 5）。"""
-    assert not re.search(r"^\s*import\s", _src(), re.M), "frontend.js 不应有任何 import"
+def test_only_local_or_shared_imports() -> None:
+    """无框架无构建：只允许本插件 ./frontend/*.js 或 /web/shared/*.js 导入。"""
+    for path in [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        for spec in re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", src, re.M):
+            assert spec.startswith("./") or spec.startswith("/web/shared/"), f"{path.name}: 非法导入 {spec}"
+            assert "http://" not in spec and "https://" not in spec
 
 
 def test_no_global_writes() -> None:

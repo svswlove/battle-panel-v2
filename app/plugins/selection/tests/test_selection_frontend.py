@@ -61,7 +61,8 @@ OLD_POOLS = [
 
 
 def _src() -> str:
-    return FRONTEND_JS.read_text(encoding="utf-8")
+    files = [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js"))
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
 
 
 def _manifest() -> dict:
@@ -98,8 +99,12 @@ def test_no_write_or_subprocess_tokens() -> None:
     assert not OPEN_WRITE_RE.search(src), "frontend.js 出现 open(...,'w') 写模式"
 
 
-def test_zero_imports() -> None:
-    assert not re.search(r"^\s*import\s", _src(), re.M), "frontend.js 不应有任何 import"
+def test_only_local_or_shared_imports() -> None:
+    for path in [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        for spec in re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", src, re.M):
+            assert spec.startswith("./") or spec.startswith("/web/shared/"), f"{path.name}: 非法导入 {spec}"
+            assert "http://" not in spec and "https://" not in spec
 
 
 def test_no_global_writes() -> None:

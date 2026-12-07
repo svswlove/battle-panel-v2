@@ -44,25 +44,26 @@ def test_plugin_source_has_no_data_bypass():
 def test_daxiao_redesign_ui_contracts():
     """重做后的大霄前端需覆盖四大模块、3D 星图、手动测算、深市主板过滤与九维详情弹窗。"""
     fe = (HERE / "frontend.js").read_text(encoding="utf-8")
+    fe_all = "\n".join(p.read_text(encoding="utf-8") for p in [HERE / "frontend.js"] + sorted((HERE / "frontend").glob("*.js")))
     css = (HERE / "frontend" / "css.js").read_text(encoding="utf-8")
     sphere = (HERE / "frontend" / "sphere.js").read_text(encoding="utf-8")
 
+    assert "export { tempOf, zoneOf }" in fe, "frontend.js 必须保留纯函数导出给 Node 单测"
     for marker in (
         "createSphere",
         "data-sim-box",
         "data-b2-sum",
         "data-b3-sum",
         "data-score-detail",
-        "_showScoreModal",
+        "showScoreModal",
         "深市主板",
         "data-open-kline",
         "指数相对位置",
         "宏观经济",
         "data-macro-body",
         "data-act=\"b2-sandbox\"",
-        "export { tempOf, zoneOf }",
     ):
-        assert marker in fe, "frontend.js 缺少重做契约: %s" % marker
+        assert marker in fe_all, "daxiao 前端缺少重做契约: %s" % marker
 
     for css_marker in (".dx-banner", ".dx-tabs-bar", ".dx-thermo-track", ".dx-sphere-stage", ".dx-score-grid", ".dx-modal-card", ".dx-macro-grid", ".dx-macro-card"):
         assert css_marker in css, "css.js 缺少样式: %s" % css_marker

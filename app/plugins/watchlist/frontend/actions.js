@@ -1,0 +1,307 @@
+// 自选池写操作（/api/watchlist/*）、搜索下拉、分组内联改名、拖拽排序
+import { esc, errText, LONGPRESS_MS } from './css.js';
+
+export function bindWatchlistActions({
+  S, api, wrap, input, drop, search, groups, body,
+  findGroup, loadAll, showMsg, render, renderGroupsOnly, emit,
+}) {
+  const closeDrop = () => { S.el.drop.hidden = true; S.el.drop.textContent = ''; };
+
+  const addItem = async (kind, code, name) => {
+    closeDrop();
+    S.el.input.value = '';
+    try {
+      await api.post('/api/watchlist/add', {
+        kind: kind === 'sector' ? 'sector' : 'stock', code: code, name: name || '',
+      });
+      const cur = findGroup(S.group);
+      const wantSector = kind === 'sector';
+      if (cur && (cur.kind === 'sector') !== wantSector) {
+        S.group = wantSector ? 'sector_default' : 'stock_default';
+      }
+      await loadAll();
+      showMsg('已加入自选池：' + (name || code), false);
+    } catch (e) { showMsg('加入失败：' + errText(e), true); }
+  };
+
+  const removeItem = async (code) => {
+    if (!confirm('从自选池移出 ' + code + '？')) return;
+    try {
+      await api.post('/api/watchlist/remove', { code: code });
+      S.eod.delete(code);
+      S.live.delete(code);
+      await loadAll();
+      showMsg('已移出自选池：' + code, false);
+    } catch (e) { showMsg('移除失败：' + errText(e), true); }
+  };
+
+  const moveCard = async (code, gid) => {
+    try {
+      await api.post('/api/watchlist/move', { code: code, group: gid });
+      S.group = gid;
+      await loadAll();
+    } catch (e) {
+      showMsg('移动失败：' + errText(e), true);
+      await loadAll();
+    }
+  };
+
+  const reorderGroup = async (codes, gid) => {
+    if (!codes.length) return;
+    try { await api.post('/api/watchlist/reorder', { codes: codes, group: gid }); }
+    catch (e) { showMsg('排序失败：' + errText(e), true); }
+    await loadAll();
+  };
+
+  const addGroup = async () => {
+    let raw = '';
+    try { raw = window.prompt('新建个股分组名称：', '') || ''; } catch (e) { raw = ''; }
+    const name = String(raw).trim();
+    if (!name) return;
+    try {
+      const j = await api.post('/api/watchlist/group/add', { name: name, kind: 'stock' });
+      const gid = j && j.group && j.group.id;
+      if (gid) S.group = gid;
+      await loadAll();
+      showMsg('已新建分组：' + name, false);
+    } catch (e) { showMsg('新建分组失败：' + errText(e), true); }
+  };
+
+  const deleteGroup = async (gid) => {
+    const g = findGroup(gid);
+    if (!g || gid === 'stock_default' || gid === 'sector_default') return;
+    if (!window.confirm('删除分组「' + g.name + '」？组内 ' + (Number(g.count) || 0)
+      + ' 张卡片将移入同类型默认分组。')) return;
+    try {
+      await api.post('/api/watchlist/group/remove', { id: gid });
+      if (S.group === gid) S.group = (g.kind === 'sector' ? 'sector_default' : 'stock_default');
+      await loadAll();
+      showMsg('已删除分组：' + g.name, false);
+    } catch (e) { showMsg('删除分组失败：' + errText(e), true); }
+  };
+
+  const renameGroup = async (gid, name) => {
+    const g = findGroup(gid);
+    if (!g || !name || name === g.name) return;
+    try {
+      await api.post('/api/watchlist/group/rename', { id: gid, name: name });
+      await loadAll();
+      showMsg('已改名为：' + name, false);
+    } catch (e) { showMsg('改名失败：' + errText(e), true); }
+  };
+
+  const startRename = (pill) => {
+    if (S.editing) return;
+    const gid = pill.dataset.gid, oldName = pill.dataset.gname || '';
+    S.editing = true;
+    pill.textContent = '';
+    const box = document.createElement('input');
+    box.className = 'wl-ginput'; box.type = 'text'; box.value = oldName;
+    box.setAttribute('aria-label', '分组新名称');
+    pill.append(box);
+    box.focus(); box.select();
+    let done = false;
+    const finish = (commit) => {
+      if (done) return;
+      done = true; S.editing = false;
+      const next = String(box.value || '').trim();
+      renderGroupsOnly();
+      if (commit && next && next !== oldName) renameGroup(gid, next);
+    };
+    box.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+    });
+    box.addEventListener('blur', () => finish(true));
+    box.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    box.addEventListener('click', (ev) => ev.stopPropagation());
+    box.addEventListener('dblclick', (ev) => ev.stopPropagation());
+  };
+
+  const renderDrop = (payload) => {
+    const stocks = (payload && payload.stocks) || [];
+    const sectors = (payload && payload.sectors) || [];
+    const rows = [];
+    for (const x of stocks) {
+      const isEtf = x.type === 'etf';
+      rows.push('<div class="wl-sr" data-kind="stock" data-code="' + esc(x.code) + '" data-name="'
+        + esc(x.name) + '"><span class="wl-sr-nm">' + esc(x.name) + '</span><span class="wl-sr-cd">'
+        + esc(x.code) + '</span><span class="wl-sr-tag' + (isEtf ? ' is-etf' : '') + '">'
+        + (isEtf ? 'ETF' : '股') + '</span></div>');
+    }
+    for (const x of sectors) {
+      rows.push('<div class="wl-sr" data-kind="sector" data-code="' + esc(x.code) + '" data-name="'
+        + esc(x.name) + '"><span class="wl-sr-nm">' + esc(x.name) + '</span><span class="wl-sr-cd">'
+        + esc(x.code) + '</span><span class="wl-sr-tag is-sec">板块</span></div>');
+    }
+    S.el.drop.innerHTML = rows.length ? rows.join('') : '<div class="wl-sr-empty">无匹配</div>';
+    S.el.drop.hidden = false;
+  };
+
+  const runSearch = async (q) => {
+    const seq = ++S.searchSeq;
+    try {
+      const d = await api.post('/api/watchlist/search', { q: q });
+      if (!S.alive || seq !== S.searchSeq) return;
+      renderDrop(d);
+    } catch (e) {
+      if (!S.alive || seq !== S.searchSeq) return;
+      S.el.drop.innerHTML = '<div class="wl-sr-empty">搜索失败：' + esc(errText(e)) + '</div>';
+      S.el.drop.hidden = false;
+    }
+  };
+
+  input.addEventListener('input', () => {
+    const q = String(input.value || '').trim();
+    clearTimeout(S.searchTimer);
+    if (!q) { closeDrop(); return; }
+    S.searchTimer = setTimeout(() => { runSearch(q); }, 200);
+  });
+  input.addEventListener('focus', () => { const q = String(input.value || '').trim(); if (q) runSearch(q); });
+  drop.addEventListener('click', (ev) => {
+    const row = ev.target && ev.target.closest ? ev.target.closest('.wl-sr') : null;
+    if (row) addItem(row.dataset.kind, row.dataset.code, row.dataset.name);
+  });
+  const onDocDown = (ev) => {
+    if (!S.el.drop || S.el.drop.hidden || search.contains(ev.target)) return;
+    closeDrop();
+  };
+  S.onDocDown = onDocDown;
+  document.addEventListener('mousedown', onDocDown, true);
+
+  let pressTimer = null;
+  const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+  groups.addEventListener('pointerdown', (ev) => {
+    const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+    if (!pill || pill.dataset.gdefault === '1' || S.editing) return;
+    cancelPress();
+    pressTimer = setTimeout(() => { pressTimer = null; deleteGroup(pill.dataset.gid); }, LONGPRESS_MS);
+  });
+  groups.addEventListener('pointerup', cancelPress);
+  groups.addEventListener('pointerleave', cancelPress);
+  groups.addEventListener('pointercancel', cancelPress);
+  groups.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest('[data-act="gadd"]')) { ev.stopPropagation(); addGroup(); return; }
+    const del = t.closest('[data-act="gdel"]');
+    if (del) { ev.stopPropagation(); const pill = del.closest('.wl-group'); if (pill) deleteGroup(pill.dataset.gid); return; }
+    const pill = t.closest('.wl-group');
+    if (!pill || S.editing || pill.dataset.gid === S.group) return;
+    S.group = pill.dataset.gid;
+    render();
+  });
+  groups.addEventListener('dblclick', (ev) => {
+    const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+    if (!pill || pill.dataset.gdefault === '1') return;
+    ev.preventDefault(); cancelPress(); startRename(pill);
+  });
+  groups.addEventListener('contextmenu', (ev) => {
+    const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+    if (!pill || pill.dataset.gdefault === '1') return;
+    ev.preventDefault(); cancelPress(); deleteGroup(pill.dataset.gid);
+  });
+
+  body.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const th = t.closest('th[data-sort]');
+    if (th) {
+      const sk = th.dataset.sort;
+      if (S.sort && S.sort.key === sk) S.sort = (S.sort.dir === 'desc') ? { key: sk, dir: 'asc' } : { key: 'order', dir: 'asc' };
+      else S.sort = { key: sk, dir: sk === 'order' ? 'asc' : 'desc' };
+      render();
+      return;
+    }
+    const rm = t.closest('[data-role="remove"]');
+    if (rm) { ev.stopPropagation(); removeItem(rm.dataset.code); return; }
+    const kl = t.closest('[data-role="kline"]');
+    if (kl) { ev.stopPropagation(); emit('panel:open-kline', { code: kl.dataset.code, name: kl.dataset.name || '' }); return; }
+    const sc = t.closest('[data-role="sector"]');
+    if (sc) { ev.stopPropagation(); emit('panel:open-sector', { code: sc.dataset.code, name: sc.dataset.name || '' }); }
+  });
+
+  const clearDropMarks = () => {
+    for (const pill of S.el.groups.querySelectorAll('.wl-group.is-drop')) pill.classList.remove('is-drop');
+  };
+  const saveGroupOrder = async () => {
+    const box = S.el.groups;
+    if (!box) return;
+    const ids = [];
+    for (const el of box.querySelectorAll('.wl-group')) {
+      const gid = el.getAttribute('data-gid');
+      if (gid && ids.indexOf(gid) < 0) ids.push(gid);
+    }
+    if (!ids.length) return;
+    try { await api.post('/api/watchlist/group/reorder', { ids }); showMsg('分组顺序已保存'); }
+    catch (e) { showMsg('分组顺序保存失败：' + errText(e), true); }
+    S.data = null;
+    await loadAll();
+  };
+
+  wrap.addEventListener('dragstart', (ev) => {
+    const grpEl = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+    if (grpEl && grpEl.getAttribute('data-gid')) {
+      S.gdrag = { id: grpEl.getAttribute('data-gid'), kind: grpEl.getAttribute('data-gkind'), el: grpEl };
+      grpEl.classList.add('is-drag');
+      try { ev.dataTransfer.setData('text/plain', grpEl.getAttribute('data-gid')); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+      return;
+    }
+    const cardEl = ev.target && ev.target.closest ? ev.target.closest('.wl-wc,.wl-tr') : null;
+    if (!cardEl) return;
+    S.drag = { code: cardEl.dataset.code, kind: cardEl.dataset.kind, moved: false };
+    cardEl.classList.add('is-drag');
+    try { ev.dataTransfer.setData('text/plain', cardEl.dataset.code); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+  });
+  wrap.addEventListener('dragover', (ev) => {
+    if (S.gdrag) {
+      const pill0 = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+      if (!pill0 || pill0 === S.gdrag.el || pill0.getAttribute('data-gkind') !== S.gdrag.kind) return;
+      ev.preventDefault();
+      const r0 = pill0.getBoundingClientRect();
+      pill0.parentNode.insertBefore(S.gdrag.el, (ev.clientX - r0.left) > r0.width / 2 ? pill0.nextSibling : pill0);
+      return;
+    }
+    if (!S.drag || !ev.target || !ev.target.closest) return;
+    const pill = ev.target.closest('.wl-group');
+    if (pill) { if (pill.dataset.gkind === S.drag.kind) { ev.preventDefault(); pill.classList.add('is-drop'); } return; }
+    const cardEl = ev.target.closest('.wl-wc,.wl-tr');
+    if (!cardEl || cardEl.dataset.code === S.drag.code || cardEl.dataset.group !== S.group) return;
+    ev.preventDefault();
+    const src = S.els.get(S.drag.code);
+    if (!src || !cardEl.parentNode) return;
+    const r = cardEl.getBoundingClientRect();
+    const after = cardEl.tagName === 'TR' ? (ev.clientY - r.top) > r.height / 2 : (ev.clientX - r.left) > r.width / 2;
+    cardEl.parentNode.insertBefore(src, after ? cardEl.nextSibling : cardEl);
+    S.drag.moved = true;
+  });
+  wrap.addEventListener('dragleave', (ev) => {
+    const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+    if (pill) pill.classList.remove('is-drop');
+  });
+  wrap.addEventListener('drop', (ev) => {
+    if (!S.drag) return;
+    const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
+    if (pill && pill.dataset.gkind === S.drag.kind) {
+      ev.preventDefault();
+      const code = S.drag.code, gid = pill.dataset.gid;
+      S.drag = null; clearDropMarks(); moveCard(code, gid); return;
+    }
+    ev.preventDefault();
+  });
+  wrap.addEventListener('dragend', (ev) => {
+    if (S.gdrag) {
+      const g = S.gdrag; S.gdrag = null;
+      if (g.el) g.el.classList.remove('is-drag');
+      saveGroupOrder(); return;
+    }
+    const cardEl = ev.target && ev.target.closest ? ev.target.closest('.wl-wc,.wl-tr') : null;
+    if (cardEl) cardEl.classList.remove('is-drag');
+    clearDropMarks();
+    const drag = S.drag; S.drag = null;
+    if (!drag || !drag.moved) return;
+    const codes = [];
+    for (const card of S.el.body.querySelectorAll('.wl-wc,.wl-tr')) codes.push(card.dataset.code);
+    reorderGroup(codes, S.group);
+  });
+}
