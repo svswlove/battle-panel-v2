@@ -11,6 +11,7 @@ import importlib
 import importlib.util
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
@@ -29,6 +30,7 @@ SCORE_TRAIL_DAYS = 30         # 旧 8002 score_trail 默认 30 日，前端色�
 # 评分相关进程内缓存（性能红线：3876 成分 full=1 < 3s）。
 # 键含 (成员指纹, ds, period) ⇒ 板块/周期/任一新交易日（ds 前进）都自动换键 = 天然失效；
 # 成分调整同理改变成员指纹（_members_key）。库上限 32/40 条防膨胀（旧端同值）。
+_CACHE_LOCK = threading.Lock()
 _SCORES_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
 _SEC_RANK_CACHE: Dict[tuple, Dict[str, Dict[str, Any]]] = {}
 # 板块层快照缓存（2026-10-25 主人报「8810 切层级比 8002 卡」）。
@@ -53,8 +55,9 @@ _STAMP: Dict[str, Any] = {"t": 0.0, "v": ""}
 
 def _db_stamp(conn: Any) -> str:
     now = time.monotonic()
-    if now - float(_STAMP["t"]) < 1.0:
-        return str(_STAMP["v"])
+    with _CACHE_LOCK:
+        if now - float(_STAMP["t"]) < 1.0:
+            return str(_STAMP["v"])
     v = ""
     try:
         rows = conn.execute("PRAGMA database_list").fetchall()
@@ -64,7 +67,8 @@ def _db_stamp(conn: Any) -> str:
             v = "%d:%d" % (st.st_mtime_ns, st.st_size)
     except Exception:  # noqa: BLE001 - 拿不到就不带版本（退回旧行为）
         v = ""
-    _STAMP.update(t=now, v=v)
+    with _CACHE_LOCK:
+        _STAMP.update(t=now, v=v)
     return v
 DUAL_WIN = 500  # 旧 8002 `DUAL_WIN`：双轨状态机取数窗口（交易日）
 STOCK_STATE_WIN = 45  # 旧 8002 `_alive_window(days=45)`：个股四态取数窗口
@@ -352,18 +356,21 @@ def _struct_tags(ctx: Any, ds: str, level: Optional[str], codes: Iterable[str],
     with _db_conn(ctx, AMV_DB) as conn:
         # 键带库戳：16:10–16:21 链重写库时，半成品不得被整晚复用（2026-11-07）
         ck = ("struct", ds, level, period, len(codes), _db_stamp(conn))
-        hit = _STRUCT_CACHE.get(ck)
+        with _CACHE_LOCK:
+            hit = _STRUCT_CACHE.get(ck)
         if hit is not None:
             return hit
         # 基准日：ds 及其前 period 个交易日（与 amv_pct / real_pct 同口径）
         dates = _window_dates(conn, ds, period + 1)   # 降序
         if not dates or len(dates) < 2:
-            _STRUCT_CACHE[ck] = {}
+            with _CACHE_LOCK:
+                _STRUCT_CACHE[ck] = {}
             return {}
         d1 = dates[0]
         d0 = dates[-1]
         if d1 != ds:
-            _STRUCT_CACHE[ck] = {}
+            with _CACHE_LOCK:
+                _STRUCT_CACHE[ck] = {}
             return {}
         # AMV：板块自己的活跃市值两端值
         amv0 = {r["code"]: r["amv"] for r in _fetch(
@@ -390,7 +397,10 @@ def _struct_tags(ctx: Any, ds: str, level: Optional[str], codes: Iterable[str],
             out[code] = lib.compute_row(amv_pct, px_pct)
         except Exception:  # noqa: BLE001
             continue
-    _STRUCT_CACHE[ck] = out
+    with _CACHE_LOCK:
+        if len(_STRUCT_CACHE) >= _CACHE_MAX:
+            _STRUCT_CACHE.clear()
+        _STRUCT_CACHE[ck] = out
     return out
 
 
@@ -787,10 +797,12 @@ def _stock_score_map(ctx: Any, conn: Any, ds: str) -> Dict[str, Dict[str, float]
     if not days:
         return {}
     need = [days[0]] + [days[n] for n, _w in lib.SCORE_W if n < len(days)]
-    amv_by_date = {d: {r["stock"]: r["amv"] for r in _fetch(
-        conn, "SELECT stock, amv FROM stock_amv WHERE date=?", (d,))} for d in need}
+    ph_need = ",".join("?" * len(need))
+    amv_by_date: Dict[str, Dict[str, Any]] = {d: {} for d in need}
+    for r in _fetch(conn, "SELECT date, stock, amv FROM stock_amv WHERE date IN (%s)" % ph_need, need):
+        amv_by_date.setdefault(r["date"], {})[r["stock"]] = r["amv"]
     totals = {r["date"]: r["total"] for r in _fetch(
-        conn, "SELECT date, total FROM daily_total WHERE date IN (%s)" % ",".join("?" * len(need)), need)}
+        conn, "SELECT date, total FROM daily_total WHERE date IN (%s)" % ph_need, need)}
     return lib.score_map(days, amv_by_date, totals)
 
 
@@ -800,13 +812,16 @@ def _sec_rank_trail(ctx: Any, conn: Any, ds: str, codes: List[str], period: int)
     if lib is None:
         return {}
     ck = (_members_key(codes), ds, period)
-    if ck in _SEC_RANK_CACHE:
-        return _SEC_RANK_CACHE[ck]
+    with _CACHE_LOCK:
+        hit = _SEC_RANK_CACHE.get(ck)
+    if hit is not None:
+        return hit
     need_days = SCORE_TRAIL_DAYS + period
     dates = [r["date"] for r in _fetch(
         conn, "SELECT date FROM daily_total WHERE date<=? ORDER BY date DESC LIMIT ?", (ds, need_days))]
     if len(dates) < period + 1:
-        _SEC_RANK_CACHE[ck] = {}
+        with _CACHE_LOCK:
+            _SEC_RANK_CACHE[ck] = {}
         return {}
     ph = ",".join("?" * len(dates))
     # v is None 时记 0.0：与旧端 `v or 0.0` 同口径（缺值不剔除，避免名次集合漂移）
@@ -816,9 +831,10 @@ def _sec_rank_trail(ctx: Any, conn: Any, ds: str, codes: List[str], period: int)
     totals = {r["date"]: r["total"] for r in _fetch(
         conn, "SELECT date, total FROM daily_total WHERE date IN (%s)" % ph, dates)}
     out = lib.rank_trail(dates, amv, totals, list(codes), period, SCORE_TRAIL_DAYS)
-    if len(_SEC_RANK_CACHE) > 32:
-        _SEC_RANK_CACHE.clear()
-    _SEC_RANK_CACHE[ck] = out
+    with _CACHE_LOCK:
+        if len(_SEC_RANK_CACHE) > 32:
+            _SEC_RANK_CACHE.clear()
+        _SEC_RANK_CACHE[ck] = out
     return out
 
 
@@ -844,11 +860,15 @@ def build_score_trail(ctx: Any, code: str, period: int, days: int) -> Dict[str, 
         score_maps: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for d in dates_desc:
             ck = (d,)
-            if ck not in _SCORES_CACHE:
-                if len(_SCORES_CACHE) > 40:
-                    _SCORES_CACHE.clear()
-                _SCORES_CACHE[ck] = _stock_score_map(ctx, conn, d)
-            score_maps[d] = _SCORES_CACHE[ck]
+            with _CACHE_LOCK:
+                sm = _SCORES_CACHE.get(ck)
+            if sm is None:
+                sm = _stock_score_map(ctx, conn, d)
+                with _CACHE_LOCK:
+                    if len(_SCORES_CACHE) > 40:
+                        _SCORES_CACHE.clear()
+                    _SCORES_CACHE[ck] = sm
+            score_maps[d] = sm
     codes = _member_codes(ctx, lv, code)
     if not codes:
         return {"ok": False, "reason": "无成分股", "code": code, "period": period}
@@ -1088,7 +1108,8 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str]) -> D
     with _db_conn(ctx, AMV_DB) as conn:
         stamp = _db_stamp(conn)
         bck = ("bull", ds, level or "", stamp)
-        cached = _BULL_MEM.get(bck)
+        with _CACHE_LOCK:
+            cached = _BULL_MEM.get(bck)
         if cached is not None:
             return {c: cached[c] for c in codes if c in cached}
         dts = _window_dates(conn, ds, DUAL_WIN)
@@ -1123,9 +1144,10 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str]) -> D
             full_out[code] = bool(values[-1] >= sum(values[-k:]) / k)
         else:
             full_out[code] = (st == "多")
-    if len(_BULL_MEM) >= _CACHE_MAX:
-        _BULL_MEM.clear()
-    _BULL_MEM[bck] = full_out
+    with _CACHE_LOCK:
+        if len(_BULL_MEM) >= _CACHE_MAX:
+            _BULL_MEM.clear()
+        _BULL_MEM[bck] = full_out
     return {c: full_out[c] for c in codes if c in full_out}
 
 
@@ -1245,16 +1267,18 @@ def build_board_flow(ctx: Any, date: Optional[str], period: int,
             return {"error": "no data"}
         stamp = _db_stamp(conn)
         ck = ("bf", ds, period, level, stamp)
-        hit = _FLOW_CACHE.get(ck)
+        with _CACHE_LOCK:
+            hit = _FLOW_CACHE.get(ck)
         if hit is not None:
             return hit
         dk = _flow_disk_key(period, level)
         if postclose:
             stored = _flow_disk_get(ctx, dk, ds, stamp)
             if stored is not None:
-                if len(_FLOW_CACHE) >= _CACHE_MAX:      # 回填内存：同进程后续请求不再读盘
-                    _FLOW_CACHE.clear()
-                _FLOW_CACHE[ck] = stored
+                with _CACHE_LOCK:
+                    if len(_FLOW_CACHE) >= _CACHE_MAX:      # 回填内存：同进程后续请求不再读盘
+                        _FLOW_CACHE.clear()
+                    _FLOW_CACHE[ck] = stored
                 return stored
         fl = _board_flow(conn, ds, period, level, None)
         _apply_all_real_pct(ctx, conn, fl, ds, period)     # 全A 换 880008 等权（见函数注释）
@@ -1291,9 +1315,10 @@ def build_board_flow(ctx: Any, date: Optional[str], period: int,
         for key in ("flow_calc", "flow_main", "main_days", "amv_pct", "real_pct",
                     "diverge", "bull", "st"):
             out[key] = {k: v for k, v in out[key].items() if k in allowed}
-    if len(_FLOW_CACHE) >= _CACHE_MAX:
-        _FLOW_CACHE.clear()
-    _FLOW_CACHE[ck] = out
+    with _CACHE_LOCK:
+        if len(_FLOW_CACHE) >= _CACHE_MAX:
+            _FLOW_CACHE.clear()
+        _FLOW_CACHE[ck] = out
     if postclose:                       # 只有非空结果才落盘（_flow_disk_put 内再校验）
         _flow_disk_put(ctx, dk, ds, stamp, out)
     return out
@@ -1464,12 +1489,14 @@ def build_contrib(ctx: Any, code: str, date: Optional[str], period: int) -> Dict
         #   amv_pct = 板块 AMV 涨幅；px_pct = 板块指数涨幅（与表内「真实涨跌」同源）
         #   gap     = amv_pct − px_pct，即换手贡献（pp）
         # tags = 四类徽标（齐升/虚涨/独涨/齐跌）
-        bf = _fetch(conn, "SELECT close FROM board_flow WHERE board_code=? AND date=?", (code, d0))
-        bf1 = _fetch(conn, "SELECT close FROM board_flow WHERE board_code=? AND date=?", (code, d1))
+        bf_map = {r["date"]: r["close"] for r in _fetch(
+            conn, "SELECT date, close FROM board_flow WHERE board_code=? AND date IN (?,?)", (code, d0, d1))}
         amv_pct = ((r["amv1"] / r["amv0"] - 1) * 100) if (r.get("amv0") and r["amv1"]) else None
         px_pct = None
-        if bf and bf1 and bf[0]["close"] and bf1[0]["close"]:
-            px_pct = (bf1[0]["close"] / bf[0]["close"] - 1) * 100
+        c0 = bf_map.get(d0)
+        c1 = bf_map.get(d1)
+        if c0 and c1:
+            px_pct = (c1 / c0 - 1) * 100
         try:
             cmp_tag = ctx.lib(STRUCT_LIB).compute_row(amv_pct, px_pct)
         except Exception:  # noqa: BLE001
@@ -1498,16 +1525,18 @@ def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
             return {"dates": [], "total": [], "level": level, "codes": [], "weight": []}
         stamp = _db_stamp(conn)
         ck = ("rr", ds, level, days, stamp)
-        hit = _RECENT_CACHE.get(ck)
+        with _CACHE_LOCK:
+            hit = _RECENT_CACHE.get(ck)
         if hit is not None:
             return hit
         dk = _recent_disk_key(level, days)
         if postclose:
             stored = _disk_cache_get(ctx, _RECENT_DISK_NAME, dk, ds, stamp)
             if stored is not None:
-                if len(_RECENT_CACHE) >= _CACHE_MAX:
-                    _RECENT_CACHE.clear()
-                _RECENT_CACHE[ck] = stored
+                with _CACHE_LOCK:
+                    if len(_RECENT_CACHE) >= _CACHE_MAX:
+                        _RECENT_CACHE.clear()
+                    _RECENT_CACHE[ck] = stored
                 return stored
         dates = list(reversed(_window_dates(conn, ds, days)))
         if not dates:
@@ -1523,9 +1552,10 @@ def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
     out = {"dates": dates, "total": total, "level": level,
            "codes": [m["code"] for m in meta], "names": [m["name"] for m in meta],
            "weight": weight}
-    if len(_RECENT_CACHE) >= _CACHE_MAX:
-        _RECENT_CACHE.clear()
-    _RECENT_CACHE[ck] = out
+    with _CACHE_LOCK:
+        if len(_RECENT_CACHE) >= _CACHE_MAX:
+            _RECENT_CACHE.clear()
+        _RECENT_CACHE[ck] = out
     if postclose:
         _disk_cache_put(ctx, _RECENT_DISK_NAME, dk, ds, stamp, out, _recent_has_data)
     return out

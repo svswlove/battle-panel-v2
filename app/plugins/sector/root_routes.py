@@ -154,21 +154,32 @@ def build_sector_card(ctx: Any, codes: Any, level: Any, days: Any, win: Any) -> 
         try:
             dates = sorted(r[0] for r in _rows(
                 conn,
-                "SELECT DISTINCT date FROM sector_daily WHERE level=? ORDER BY date DESC LIMIT ?",
-                (lvl, days + 160)))
+                "SELECT date FROM daily_total ORDER BY date DESC LIMIT ?",
+                (days + 160,)))
+            if not dates:
+                dates = sorted(r[0] for r in _rows(
+                    conn,
+                    "SELECT DISTINCT date FROM sector_daily WHERE level=? ORDER BY date DESC LIMIT ?",
+                    (lvl, days + 160)))
             if not dates:
                 return {}
             d0 = dates[0]
             amv: Dict[str, Dict[str, Any]] = {c: {} for c in want}
             bf: Dict[str, Dict[str, Any]] = {c: {} for c in want}
-            for d, c, v in _rows(conn,
-                                 "SELECT date,code,amv FROM sector_daily WHERE level=? AND date>=?",
-                                 (lvl, d0)):
-                if c in amv:
+            for i in range(0, len(want), 400):
+                ch = want[i:i + 400]
+                ph = ",".join("?" for _ in ch)
+                for d, c, v in _rows(
+                    conn,
+                    f"SELECT date,code,amv FROM sector_daily WHERE level=? AND code IN ({ph}) AND date>=?",
+                    (lvl, *ch, d0),
+                ):
                     amv[c][d] = v
-            for d, board, cl, fl in _rows(
-                    conn, "SELECT date,board_code,close,flow_main FROM board_flow WHERE date>=?", (d0,)):
-                if board in bf:
+                for d, board, cl, fl in _rows(
+                    conn,
+                    f"SELECT date,board_code,close,flow_main FROM board_flow WHERE board_code IN ({ph}) AND date>=?",
+                    (*ch, d0),
+                ):
                     bf[board][d] = (cl, fl)
             tot = {d: v for d, v in _rows(
                 conn, "SELECT date,total FROM daily_total WHERE date>=?", (d0,))}
@@ -264,14 +275,23 @@ def build_sector_spark(ctx: Any, codes: Any, days: Any, level: Any) -> Dict[str,
         try:
             dates = sorted(r[0] for r in _rows(
                 conn,
-                "SELECT DISTINCT date FROM sector_daily WHERE level=? ORDER BY date DESC LIMIT ?",
-                (lvl, days)))
+                "SELECT date FROM daily_total ORDER BY date DESC LIMIT ?",
+                (days,)))
+            if not dates:
+                dates = sorted(r[0] for r in _rows(
+                    conn,
+                    "SELECT DISTINCT date FROM sector_daily WHERE level=? ORDER BY date DESC LIMIT ?",
+                    (lvl, days)))
             data: Dict[str, Dict[str, Any]] = {c: {} for c in want}
             if dates:
-                for d, c, amv in _rows(
-                        conn, "SELECT date,code,amv FROM sector_daily WHERE level=? AND date>=?",
-                        (lvl, dates[0])):
-                    if c in data:
+                for i in range(0, len(want), 400):
+                    ch = want[i:i + 400]
+                    ph = ",".join("?" for _ in ch)
+                    for d, c, amv in _rows(
+                        conn,
+                        f"SELECT date,code,amv FROM sector_daily WHERE level=? AND code IN ({ph}) AND date>=?",
+                        (lvl, *ch, dates[0]),
+                    ):
                         data[c][d] = amv
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"板块背景线失败：{type(exc).__name__}: {exc}")
