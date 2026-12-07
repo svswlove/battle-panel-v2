@@ -22,6 +22,11 @@ HERE = Path(__file__).resolve().parent
 APP = HERE.parent
 WEB = APP / "web"
 SHELL_JS = WEB / "shell.js"
+SHELL_OVERLAYS_JS = WEB / "shell_overlays.js"
+
+
+def _shell_src() -> str:
+    return _read(SHELL_JS) + "\n" + _read(SHELL_OVERLAYS_JS)
 SHELL_CSS = WEB / "shell.css"
 KLINE_LEGACY = APP / "plugins" / "kline" / "frontend" / "legacy_modal.js"
 SECTOR_DETAIL = APP / "plugins" / "sector" / "frontend" / "detail.js"
@@ -40,7 +45,7 @@ def _fn_body(src: str, head: str) -> str:
 
 
 def test_shell_exposes_overlay_stack() -> None:
-    src = _read(SHELL_JS)
+    src = _shell_src()
     assert "window.__v2Overlay" in src, "壳未暴露浮层栈"
     body = _fn_body(src, "function overlayStack()")
     for token in ("push:", "pop:", "top:"):
@@ -50,7 +55,7 @@ def test_shell_exposes_overlay_stack() -> None:
 
 def test_kline_does_not_close_sector_modal_when_standalone() -> None:
     """独立打开 K 线时保留板块详情；嵌入旧页仍收（父页弹窗在 iframe 外）。"""
-    src = _read(SHELL_JS)
+    src = _shell_src()
     i = src.index("if (k) {")
     j = src.index("return;", i)
     body = src[i:j]
@@ -61,7 +66,7 @@ def test_kline_does_not_close_sector_modal_when_standalone() -> None:
 
 
 def test_kline_list_context_collects_stocks_only() -> None:
-    src = _read(SHELL_JS)
+    src = _shell_src()
     body = _fn_body(src, "function klineListOf(node)")
     assert "ctxIsIndexCode" in body, "列表未排除板块/指数码（.TI）"
     assert "querySelectorAll('[data-open-kline], [data-code]')" in body, "列表收集口径不对"
@@ -95,7 +100,7 @@ def test_paper_stock_cells_are_clickable() -> None:
 
 def test_interactive_controls_not_hijacked() -> None:
     """行/卡片带 data-open-kline 后，行内按钮（撤单/签收/删除）仍得点得动。"""
-    src = _read(SHELL_JS)
+    src = _shell_src()
     body = _fn_body(src, "function bindKlineBridge()")
     assert "button, a, input, select, textarea, label" in body, "未排除交互控件"
 
@@ -106,7 +111,7 @@ def test_ctx_menu_offers_multi_compare() -> None:
     入口只在个股上给（板块/指数码分钟档无数据，并列无意义）；取码用右键那一批的
     klineListOf 上下文（与左键开 K 线同一口径），从点击那只起往后数、不够回绕。
     """
-    src = _read(SHELL_JS)
+    src = _shell_src()
     items = _fn_body(src, "function ctxItemsHtml(")
     assert 'data-act="compare"' in items, "右键菜单缺「多股并列」入口"
     assert "kind === 'stock'" in items, "个股之外也给了多股并列入口"
@@ -130,7 +135,7 @@ def test_control_carrying_code_is_not_blocked() -> None:
     ⇒ 点击既不开弹窗也不报错。两条约束必须同时在：控件自身带码 → 放行；
     行容器带码而控件不带码 → 照旧挡（上一条测试）。
     """
-    src = _read(SHELL_JS)
+    src = _shell_src()
     body = _fn_body(src, "function bindKlineBridge()")
     assert "ctrl.contains(hit)" in body, "控件自身带码的按钮仍被挡：点上去无反应"
     assert "hit.hasAttribute('data-open-kline')" in body, "命中节点的取码方式不对（应看属性是否存在）"
@@ -139,7 +144,7 @@ def test_control_carrying_code_is_not_blocked() -> None:
 def test_kline_list_keeps_names_when_row_container_hits_first() -> None:
     """自选卡的行容器带 data-code 无名称、名称节点在后面：先命中行时也要补上名称，
     否则 ↑↓ 翻页只显示代码（主人 2026-10-28 反馈）。"""
-    src = _read(SHELL_JS)
+    src = _shell_src()
     body = _fn_body(src, "function klineListOf(node)")
     assert "if (!seen[c].name && nm) seen[c].name = nm;" in body, "重复 code 时未补名称"
     assert "globalNames" in body, "缺全页名称字典兜底"
@@ -149,7 +154,7 @@ def test_kline_list_keeps_names_when_row_container_hits_first() -> None:
 def test_stock_code_normalized_before_open() -> None:
     """6 位代码要补交易所后缀：旧 F10 面板只认 ts_code（300432.SZ），
     否则「图能画、F10 卡片不弹」（主人 2026-10-28 在板块详情里发现）。"""
-    src = _read(SHELL_JS)
+    src = _shell_src()
     body = _fn_body(src, "function normalizeStockCode(code)")
     for suffix in ("'.SH'", "'.SZ'", "'.BJ'"):
         assert suffix in body, "代码规范化缺 %s" % suffix
@@ -161,7 +166,7 @@ def test_stock_code_normalized_before_open() -> None:
 
 def test_overlay_stack_orders_z_index() -> None:
     """后开的层必须盖住先开的层（主人标注 43：自选池先开 K 线再开板块详情，详情被挡）。"""
-    body = _fn_body(_read(SHELL_JS), "function overlayStack()")
+    body = _fn_body(_shell_src(), "function overlayStack()")
     assert "syncZ" in body and "Z_BASE" in body and "Z_STEP" in body, "浮层栈未按栈序重排 z-index"
     assert "el.style.zIndex" in body, "未写入元素 z-index"
 

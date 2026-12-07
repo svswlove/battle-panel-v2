@@ -26,6 +26,20 @@
 
 'use strict';
 
+import {
+  buildDrawerDom,
+  renderStatsView,
+  renderChipsView,
+  renderListView,
+  renderFootView,
+  findTarget,
+  flash,
+  sleep,
+  confirmDelete,
+  createPanelEventHandlers,
+  createPanelVisibility,
+} from './v2_notes_panel_view.js';
+
 const API_LIST = '/api/ui_notes/list';
 const API_STAGE = '/api/ui_notes/stage';
 // 2026-11-06（P6）：删除。单条 delete 带 expected；批量 purge 只许 closed 阶段 + 条数校验。
@@ -285,230 +299,30 @@ const st = {
   opts: {},
 };
 
-function mk(tag, cls) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  node.setAttribute(OWN_ATTR, '1');
-  return node;
-}
-
-function esc(text) {
-  return String(text == null ? '' : text).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
-}
-
-function toast(text) {
-  const fn = st.opts.toast;
-  if (typeof fn === 'function') { try { fn(text); return; } catch (err) { /* 落到 console */ } }
-  console.log('[notes-panel] ' + text);
-}
-
-function cardTitle(key) {
-  const fn = st.opts.cardTitle;
-  if (typeof fn !== 'function') return '';
-  try { return String(fn(key) || ''); } catch (err) { return ''; }
-}
-
-function titleOf(key) { return cardTitle(key); }
-
-// ---------------------------------------------------------------- 骨架
-
-function build() {
-  if (st.drawer && st.drawer.isConnected) return;
-  st.scrim = document.getElementById('scrim');
-
-  const drawer = mk('aside', 'np-drawer');
-  drawer.setAttribute('aria-label', '标注清单');
-  drawer.innerHTML =
-    '<div class="np-hd">'
-    + '<span class="np-t">标注</span>'
-    + '<span class="np-total" data-np-total></span>'
-    + '<button type="button" class="np-x" data-np-act="close" aria-label="关闭">✕</button>'
-    + '</div>'
-    + '<div class="np-stats" data-np-stats></div>'
-    + '<div class="np-tools">'
-    + '<div class="np-chips" data-np-chips></div>'
-    + '<input type="text" class="np-q" data-np-q placeholder="搜索 文本 / 元素 / id / 页面" '
-    + 'autocomplete="off" spellcheck="false" />'
-    + '</div>'
-    + '<div class="np-body" data-np-list></div>'
-    + '<div class="np-ft"><span>阶段 POST /ui_notes/stage · 删除 POST /ui_notes/delete</span>'
-    + '<button type="button" class="np-act is-danger" data-np-act="purge">清理已完成</button></div>';
-  document.body.append(drawer);
-  st.drawer = drawer;
-  st.listEl = drawer.querySelector('[data-np-list]');
-  st.statsEl = drawer.querySelector('[data-np-stats]');
-  st.chipsEl = drawer.querySelector('[data-np-chips]');
-  st.inputEl = drawer.querySelector('[data-np-q]');
-
-  drawer.addEventListener('click', onPanelClick);
-  if (st.inputEl) {
-    st.inputEl.addEventListener('input', function () {
-      st.filter.query = st.inputEl.value;
-      renderList();
-    });
-  }
-  // 遮罩与设置抽屉共用（一个 #scrim）：设置侧只摘 .on，故面板必须自己收。
-  // 用 capture：设置抽屉的 closeSettings 挂在冒泡上，谁先谁后都不影响「点遮罩就收起」。
-  if (st.scrim) st.scrim.addEventListener('click', function () {
-    if (isOpen()) close();
-  });
-  document.addEventListener('keydown', function (event) {
-    if (event.key !== 'Escape') return;
-    if (!isOpen()) return;
-    close();
-  });
-}
-
-// ---------------------------------------------------------------- 渲染
-
-// 头部统计：五个阶段 + 总数。顺序与 chips/进度条同（open→doing→fixed→verified→rejected），
-// 数值只认后端 stats（applyNote 后仍用响应里的 stats），断网时才按本地 notes 现算。
 function renderStats() {
-  if (!st.statsEl) return;
-  const s = st.stats || countStats(st.notes);
-  st.statsEl.innerHTML = STAGES.map((key) => (
-    '<span class="np-stat is-' + key + '"><b>' + s.by_stage[key] + '</b>' + esc(LABELS[key]) + '</span>'
-  )).join('') + '<span class="np-stat is-total"><b>' + s.total + '</b>总数</span>';
-  const total = st.drawer.querySelector('[data-np-total]');
-  if (total) total.textContent = s.open ? ('未完成 ' + s.open + ' 条') : '全部完成';
+  renderStatsView(st, { countStats, STAGES, LABELS });
 }
 
 function renderChips() {
-  if (!st.chipsEl) return;
-  const s = st.stats || countStats(st.notes);
-  const items = [['all', '全部', s.total]].concat(
-    STAGES.map((key) => [key, LABELS[key], s.by_stage[key]]),
-  );
-  st.chipsEl.innerHTML = items.map((it) => (
-    '<button type="button" class="np-chip' + (st.filter.stage === it[0] ? ' is-on' : '')
-    + '" data-np-act="chip" data-stage="' + it[0] + '">' + esc(it[1])
-    + '<i>' + it[2] + '</i></button>'
-  )).join('');
+  renderChipsView(st, { countStats, STAGES, LABELS });
 }
 
 function noteId(note) {
   return String((note && note.id) || '');
 }
 
-function renderNote(note) {
-  const id = noteId(note);
-  const stage = stageOf(note);
-  const expanded = st.expanded.has(id);
-  const busy = st.pending.has(id);
-  const err = st.errs[id] || '';
-  const draft = st.drafts[id] || { note: '', ref: '' };
-
-  const head = '<div class="np-note-hd" data-np-act="toggle" data-id="' + esc(id) + '">'
-    + '<span class="np-badge is-' + stage + '">' + esc(stageLabel(stage)) + '</span>'
-    + '<span class="np-text">' + esc(note.text || '(空)') + '</span>'
-    + '<span class="np-meta">'
-    + '<span class="np-elem">' + esc(note.elem || '') + '</span>'
-    + '<span class="np-time">' + esc(fmtTime(note.created_at)) + '</span>'
-    + (note.owner ? '<span class="np-owner">' + esc(note.owner) + '</span>' : '')
-    + '</span></div>';
-
-  if (!expanded) {
-    return '<div class="np-note" data-id="' + esc(id) + '">' + head + '</div>';
-  }
-
-  const seg = progressOf(stage).map((p) => (
-    '<span class="np-seg is-' + p.state + '"><i></i>' + esc(p.label) + '</span>'
-  )).join('');
-
-  const his = fmtHistory(note.history);
-  const hisHtml = his.length
-    ? his.map((h) => (
-      '<div class="np-his-row">'
-      + '<span class="np-his-at">' + esc(h.at) + '</span>'
-      + '<span class="np-his-by">' + esc(h.by) + '</span>'
-      + '<span class="np-his-flow">' + esc(h.from) + '→' + esc(h.to) + '</span>'
-      + (h.note ? '<span class="np-his-note">' + esc(h.note) + '</span>' : '')
-      + (h.ref && h.refKind
-        ? '<button type="button" class="np-ref is-' + h.refKind + '" data-np-act="ref" data-kind="'
-          + h.refKind + '" data-ref="' + esc(h.ref) + '">'
-          + (h.refKind === 'url' ? '打开 ' : '复制 ') + esc(h.ref) + '</button>'
-        : (h.ref ? '<span class="np-his-note">' + esc(h.ref) + '</span>' : ''))
-      + '</div>'
-    )).join('')
-    : '<div class="np-his-empty">还没有流转记录</div>';
-
-  const acts = actionsFor(stage).map((a) => (
-    '<button type="button" class="np-act is-' + a.kind + '" data-np-act="stage" data-id="' + esc(id)
-    + '" data-to="' + esc(a.to) + '"' + (busy ? ' disabled' : '') + '>' + esc(a.label) + '</button>'
-  )).join('');
-
-  const info = pageInfo(note.page, titleOf);
-  const locateBtn = info.locate
-    ? '<button type="button" class="np-act is-plain" data-np-act="locate" data-id="' + esc(id) + '">定位</button>'
-    : '<span class="np-nolocate" title="' + esc(note.page || '') + '">旧页已退役 · 不可定位</span>';
-
-  return '<div class="np-note is-open" data-id="' + esc(id) + '">'
-    + head
-    + '<div class="np-note-body">'
-    + '<div class="np-kv"><span class="np-k">selector</span><code class="np-sel">'
-    + esc(note.selector || '(无)') + '</code></div>'
-    + '<div class="np-prog">' + seg + '</div>'
-    + '<div class="np-his">' + hisHtml + '</div>'
-    + '<div class="np-doc">'
-    + '<input type="text" class="np-in" data-np-note="' + esc(id) + '" placeholder="说明（可空）" value="'
-    + esc(draft.note) + '" />'
-    + '<input type="text" class="np-in" data-np-ref="' + esc(id) + '" placeholder="文档路径 / URL（可空）" value="'
-    + esc(draft.ref) + '" />'
-    + '</div>'
-    + '<div class="np-acts">' + acts + locateBtn
-    + '<button type="button" class="np-act is-danger" data-np-act="del" data-id="' + esc(id) + '"'
-    + (busy ? ' disabled' : '') + '>删除</button>'
-    + '</div>'
-    + (err ? '<div class="np-err">' + esc(err) + '</div>' : '')
-    + '</div></div>';
-}
-
 function renderList() {
-  if (!st.listEl) return;
-  const rows = visibleNotes(st.notes, { stage: st.filter.stage, query: st.filter.query, titleOf: titleOf });
-
-  if (!st.notes.length) {
-    st.listEl.innerHTML = st.loadErr
-      ? '<div class="np-empty is-err">读取失败：' + esc(st.loadErr) + '<br />可点右上角刷新重试。</div>'
-      : (st.loading ? '<div class="np-empty">读取中…</div>' : '<div class="np-empty">还没有标注。点侧栏「标注」后点页面元素写第一条。</div>');
-    return;
-  }
-  if (!rows.length) {
-    const why = st.filter.query ? '没有匹配「' + esc(st.filter.query) + '」的标注' : '这个阶段还没有标注';
-    st.listEl.innerHTML = '<div class="np-empty">' + why + '</div>';
-    return;
-  }
-
-  const groups = groupNotes(rows, titleOf);
-  st.listEl.innerHTML = groups.map((g) => {
-    const retired = g.kind === 'retired';
-    const tag = retired ? '<span class="np-tag">旧页已退役</span>' : '';
-    return '<section class="np-group' + (retired ? ' is-retired' : '') + '">'
-      + '<div class="np-group-hd"><span class="np-group-t">' + esc(g.label) + '</span>' + tag
-      + '<span class="np-group-n">' + g.notes.length + '</span></div>'
-      + (retired ? '<div class="np-group-sub">' + esc(g.page) + ' · 只读归档，不支持定位与跳转</div>' : '')
-      + g.notes.map(renderNote).join('')
-      + '</section>';
-  }).join('');
+  renderListView(st, {
+    visibleNotes, titleOf, groupNotes,
+    stageOf, stageLabel, fmtTime, progressOf, fmtHistory, actionsFor, pageInfo,
+  });
 }
 
 function render() {
   renderStats();
   renderChips();
   renderList();
-  renderFoot();
-}
-
-// 页脚「清理已完成 N」：数字只认后端 stats（与头部同源），为 0 时禁用。
-function renderFoot() {
-  const btn = st.drawer && st.drawer.querySelector('[data-np-act="purge"]');
-  if (!btn) return;
-  const by = (st.stats && st.stats.by_stage) || {};
-  const n = (by.verified || 0) + (by.rejected || 0);
-  btn.textContent = n ? '清理已完成 ' + n : '清理已完成';
-  btn.disabled = !n;
+  renderFootView(st);
 }
 
 // ---------------------------------------------------------------- 数据
@@ -596,17 +410,6 @@ async function submitStage(noteId_, to) {
   }
 }
 
-// ---------------------------------------------------------------- 删除（2026-11-06 P6）
-
-// 删除不可逆：全模块唯一用系统确认框的地方（toast 一闪就过，不适合当“确定要删”的关口）。
-function confirmDelete(title, detail) {
-  try {
-    return window.confirm('确定' + title + '？'
-      + (detail ? '\n\n' + detail : '')
-      + '\n\n删掉后不可撤销（只能从文件历史里找回）。');
-  } catch (err) { return false; }
-}
-
 async function submitDelete(noteId_) {
   const note = st.notes.find((n) => noteId(n) === noteId_);
   if (!note) { toast('标注已不在列表里，已刷新'); fetchList(); return; }
@@ -681,36 +484,6 @@ async function submitPurge() {
 
 // ---------------------------------------------------------------- 定位
 
-function hostSel(key) {
-  return '.card-host[data-card-key="' + String(key).replace(/["\\]/g, '\\$&') + '"]';
-}
-
-function findTarget(key, selector) {
-  let root = null;
-  if (key) {
-    try { root = document.querySelector(hostSel(key)); } catch (err) { root = null; }
-    if (!root) return null;
-  }
-  const scope = root || document;
-  if (!selector) return null;
-  let hit = null;
-  try { hit = scope.querySelector(selector); } catch (err) { hit = null; }   // 非法 selector 当失效
-  if (!hit && scope !== document) {
-    try { hit = document.querySelector(selector); } catch (err) { hit = null; }
-  }
-  return hit;
-}
-
-function flash(el) {
-  if (!el || !el.classList) return;
-  el.classList.remove('np-hit');
-  void el.offsetWidth;                                // 强制回流：连点两次也能重播动画
-  el.classList.add('np-hit');
-  setTimeout(function () { el.classList.remove('np-hit'); }, 1200);
-}
-
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-
 // 跨卡定位：先切卡，再**轮询卡片 host + selector**（最多 3s）。
 // 为什么必须轮询而不是切完直接查：selectCard 是异步挂载（import 插件 + mount），
 // 卡片 DOM 在几十到几百毫秒后才出现；查早了只会得到「元素已不存在」这个假结论。
@@ -745,141 +518,28 @@ async function locate(note) {
   if (isOpen()) close();                              // 抽屉盖住右侧 440px，定位后收起才不会挡住目标
 }
 
-// ---------------------------------------------------------------- 事件
-
-function onPanelClick(event) {
-  const t = event.target;
-  const btn = t && t.closest ? t.closest('[data-np-act]') : null;
-  if (!btn) return;
-  const act = btn.getAttribute('data-np-act');
-  if (act === 'close') { event.preventDefault(); close(); return; }
-  if (act === 'chip') {
-    event.preventDefault();
-    st.filter.stage = btn.getAttribute('data-stage') || 'all';
-    render();
-    return;
-  }
-  if (act === 'toggle') {
-    const id = btn.getAttribute('data-id') || '';
-    if (!id) return;
-    if (st.expanded.has(id)) st.expanded.delete(id); else st.expanded.add(id);
-    renderList();
-    return;
-  }
-  if (act === 'stage') {
-    event.preventDefault();
-    submitStage(btn.getAttribute('data-id') || '', btn.getAttribute('data-to') || '');
-    return;
-  }
-  if (act === 'del') {
-    event.preventDefault();
-    submitDelete(btn.getAttribute('data-id') || '');
-    return;
-  }
-  if (act === 'purge') {
-    event.preventDefault();
-    submitPurge();
-    return;
-  }
-  if (act === 'locate') {
-    event.preventDefault();
-    const id = btn.getAttribute('data-id') || '';
-    const note = st.notes.find((n) => noteId(n) === id);
-    if (!note) { toast('标注已不在列表里，已刷新'); fetchList(); return; }
-    locate(note);
-    return;
-  }
-  if (act === 'ref') {
-    event.preventDefault();
-    const ref = btn.getAttribute('data-ref') || '';
-    const kind = btn.getAttribute('data-kind') || '';
-    if (kind === 'url') {
-      try { window.open(ref, '_blank', 'noopener'); } catch (err) { toast('打开失败：' + ref); }
-    } else {
-      copyText(ref);
-    }
-  }
+function toast(text) {
+  const fn = st.opts.toast;
+  if (typeof fn === 'function') { try { fn(text); return; } catch (err) { /* 落到 console */ } }
+  console.log('[notes-panel] ' + text);
 }
 
-// 输入框改的是草稿，不是行内 state：重渲染（筛选/刷新/推进）后值仍在。
-function onPanelInput(event) {
-  const t = event.target;
-  if (!t) return;
-  const idNote = t.getAttribute && t.getAttribute('data-np-note');
-  const idRef = t.getAttribute && t.getAttribute('data-np-ref');
-  const id = idNote || idRef;
-  if (!id) return;
-  const draft = st.drafts[id] || { note: '', ref: '' };
-  if (idNote) draft.note = t.value; else draft.ref = t.value;
-  st.drafts[id] = draft;
+function titleOf(key) {
+  const fn = st.opts.cardTitle;
+  if (typeof fn !== 'function') return '';
+  try { return String(fn(key) || ''); } catch (err) { return ''; }
 }
 
-// 回车提交当前最可能的动作（主决策项）：列表里连点三下就能推进一条，不用先摸鼠标。
-function onPanelKey(event) {
-  if (event.key !== 'Enter') return;
-  const t = event.target;
-  const id = t && t.getAttribute ? (t.getAttribute('data-np-note') || t.getAttribute('data-np-ref')) : '';
-  if (!id) return;
-  event.preventDefault();
-  const note = st.notes.find((n) => noteId(n) === id);
-  if (!note) return;
-  const first = actionsFor(stageOf(note))[0];
-  if (first) submitStage(id, first.to);
-}
-
-function copyText(text) {
-  const done = () => toast('已复制：' + text);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(done, () => copyFallback(text, done));
-    return;
-  }
-  copyFallback(text, done);
-}
-
-function copyFallback(text, done) {
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.append(ta);
-    ta.select();
-    const ok = document.execCommand && document.execCommand('copy');
-    ta.remove();
-    if (ok) done(); else toast('复制失败：' + text);
-  } catch (err) { toast('复制失败：' + text); }
+function build() {
+  buildDrawerDom(st, { onPanelClick, renderList, isOpen, close });
 }
 
 // ---------------------------------------------------------------- 开关
 
-function isOpen() {
-  return !!(st.drawer && st.drawer.classList.contains('on'));
-}
-
-function open() {
-  build();
-  // 与设置抽屉/搜索面板互斥：三者共用一块遮罩与同一片右侧空间，同时开就是互相盖。
-  const hook = st.opts.onOpen;
-  if (typeof hook === 'function') { try { hook(); } catch (err) { /* 接线失败不阻断面板 */ } }
-  st.drawer.classList.add('on');
-  if (st.scrim) st.scrim.classList.add('on');
-  if (st.btn) { st.btn.classList.add('is-on'); st.btn.setAttribute('aria-pressed', 'true'); }
-  render();
-  fetchList();                                        // 每次打开都拉一次（标注是别人也会写的数据）
-}
-
-function close() {
-  if (st.drawer) st.drawer.classList.remove('on');
-  if (st.scrim) st.scrim.classList.remove('on');
-  if (st.btn) { st.btn.classList.remove('is-on'); st.btn.setAttribute('aria-pressed', 'false'); }
-}
-
-function toggle() {
-  if (isOpen()) close(); else open();
-}
-
-// ---------------------------------------------------------------- 对外
+const { isOpen, open, close, toggle } = createPanelVisibility(st, { build, render, fetchList });
+const { onPanelClick, onPanelInput, onPanelKey } = createPanelEventHandlers(st, {
+  close, render, renderList, submitStage, submitDelete, submitPurge, locate, fetchList, toast, actionsFor, stageOf,
+});
 
 function init(options) {
   const opts = options || {};

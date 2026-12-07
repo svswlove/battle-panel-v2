@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 from app.core import main as core_main  # noqa: E402
 from app.core.contract import CORE_VERSION  # noqa: E402
 
-SHELL_JS = ROOT / "app" / "web" / "shell.js"
+SHELL_JS = ROOT / "app" / "web" / "shell_nav.js"
 NODE_BIN = shutil.which("node")
 
 

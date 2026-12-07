@@ -35,6 +35,12 @@ PLUGINS = ROOT / "app" / "plugins"
 
 MODIFIED_JS_FILES = [
     WEB / "shell.js",
+    WEB / "shell_nav.js",
+    WEB / "shell_overlays.js",
+    WEB / "v2_note.js",
+    WEB / "v2_note_dom.js",
+    WEB / "v2_notes_panel.js",
+    WEB / "v2_notes_panel_view.js",
     PLUGINS / "dashboard" / "frontend.js",
     PLUGINS / "kline" / "frontend" / "legacy_modal.js",
     PLUGINS / "review" / "frontend.js",
@@ -120,7 +126,7 @@ def test_shell_css_motion_tiers_and_static_wireframe() -> None:
 
 def test_shell_js_concurrency_and_l0_poll_isolation() -> None:
     """shell.js 必须具备切页并发保护、旧主题迁移、舞台遮蔽防闪烁以及后台轮询隔离，且无急停残留。"""
-    js = _read(WEB / "shell.js")
+    js = _read(WEB / "shell.js") + "\n" + _read(WEB / "shell_nav.js") + "\n" + _read(WEB / "shell_overlays.js")
     for symbol in (
         "LS_FXS",
         "normalizeTheme",

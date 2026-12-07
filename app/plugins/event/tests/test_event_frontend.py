@@ -17,7 +17,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND_JS = PLUGIN_DIR / "frontend.js"
 MANIFEST = PLUGIN_DIR / "plugin.json"
 PROJECT = PLUGIN_DIR.parents[2]           # projects/panel-v2
-SHELL = PROJECT / "app" / "web" / "shell.js"
+SHELL = PROJECT / "app" / "web" / "shell_nav.js"
 NEWS_FE = PROJECT / "app" / "plugins" / "news" / "frontend.js"
 
 BANNED = (

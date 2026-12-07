@@ -41,7 +41,13 @@ def _read(path: Path) -> str:
 
 
 def _shell() -> str:
-    return _read(WEB / "shell.js")
+    return (
+        _read(WEB / "shell.js")
+        + "\n"
+        + _read(WEB / "shell_nav.js")
+        + "\n"
+        + _read(WEB / "shell_overlays.js")
+    )
 
 
 # ---------------------------------------------------------------- 卡间入参 / 跳转

@@ -85,7 +85,7 @@ def test_core_does_not_know_thermometer():
 
 
 def test_shell_nav_has_one_line_and_is_removable():
-    shell = (ROOT / "app" / "web" / "shell.js").read_text(encoding="utf-8")
+    shell = (ROOT / "app" / "web" / "shell_nav.js").read_text(encoding="utf-8")
     assert shell.count("thermometer::thermometer.main") == 1
 
 

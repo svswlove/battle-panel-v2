@@ -28,6 +28,7 @@ PLUGINS = PANEL / "app" / "plugins"
 CARD_FILES = sorted(list(PLUGINS.glob("*/frontend.js")) + list(PLUGINS.glob("*/frontend/*.js")))
 
 SHELL = WEB / "shell.js"
+SHELL_OVERLAYS = WEB / "shell_overlays.js"
 
 # 这些事件是「壳发给卡」的方向，不该在卡侧被 emit，也不归本检查管
 _NOT_EMITTED_BY_CARDS = {"open-card-ack"}
@@ -59,7 +60,7 @@ def _emitted_by_cards() -> dict:
 
 
 def _listened_by_shell() -> set:
-    src = _read(SHELL)
+    src = _read(SHELL) + "\n" + _read(SHELL_OVERLAYS)
     return set(re.findall(r"""addEventListener\s*\(\s*['"](panel:[\w-]+)['"]""", src))
 
 
@@ -104,7 +105,7 @@ def test_open_sector_prefers_in_card_detail_over_parent_amvcard():
     一嵌旧页就直接 postMessage 给父页，父页再 iframe 8002 —— 板块 Tab 早就是 v2 卡了，
     详情却仍被 8002 绑住。
     """
-    body = _fn_body(_read(SHELL), "ctxOpenSector")
+    body = _fn_body(_read(SHELL) + "\n" + _read(SHELL_OVERLAYS), "ctxOpenSector")
     i_detail = body.find("_openDetail")
     i_parent = body.find("window.parent")
     assert i_detail != -1, "ctxOpenSector 里没有卡内 _openDetail 调用"
@@ -123,7 +124,7 @@ def test_open_sector_does_not_switch_card():
     ⇒ Tab 写着「自选」、iframe 里是「板块」，两边不同步；旧页的行为是就地弹遮罩、不换页。
     正确做法是壳层直调 sector 的 detail.js（openDetailStandalone），不碰卡生命周期。
     """
-    body = _fn_body(_read(SHELL), "ctxOpenSector")
+    body = _fn_body(_read(SHELL) + "\n" + _read(SHELL_OVERLAYS), "ctxOpenSector")
     assert "selectCard(" not in body, (
         "ctxOpenSector 里又出现了切卡。嵌入单卡模式下它会换掉用户正在看的卡，"
         "而父页 Tab 不会跟着变——两边不同步（2026-10-26 实测复现）"
@@ -147,7 +148,7 @@ def test_kline_bridge_has_one_delegation():
     （2026-10-26 板块详情就是这么“改了没反应”的）。现在合并为一套，
     两条分支只差「K 线转不转父页」这个判断。
     """
-    body = _fn_body(_read(SHELL), "bindKlineBridge")
+    body = _fn_body(_read(SHELL) + "\n" + _read(SHELL_OVERLAYS), "bindKlineBridge")
     assert body.count("addEventListener('click'") == 1, (
         "bindKlineBridge 里装了 %d 个 click 委托，应该只有 1 个"
         % body.count("addEventListener('click'")

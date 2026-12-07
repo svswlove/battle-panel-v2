@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 PANEL = Path(__file__).resolve().parents[2]
-SHELL_JS = PANEL / "app" / "web" / "shell.js"
+SHELL_JS = PANEL / "app" / "web" / "shell_overlays.js"
 NODE = shutil.which("node")
 
 # 6 位代码 → 期望后缀（后缀表口径，与旧端 to_ts_code 一致）

@@ -17,6 +17,7 @@ from pathlib import Path
 PANEL = Path(__file__).resolve().parents[2]
 WEB = PANEL / "app" / "web"
 NOTE = WEB / "v2_note.js"
+NOTE_DOM = WEB / "v2_note_dom.js"
 SHELL_JS = WEB / "shell.js"
 SHELL_CSS = WEB / "shell.css"
 SHELL_HTML = WEB / "shell.html"
@@ -28,7 +29,7 @@ def _read(path: Path) -> str:
 
 
 def _note() -> str:
-    return _read(NOTE)
+    return _read(NOTE) + "\n" + _read(NOTE_DOM)
 
 
 # ---------------------------------------------------------------- 1. 文件与入口

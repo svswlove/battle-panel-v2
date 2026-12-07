@@ -22,7 +22,11 @@ PANEL = Path(__file__).resolve().parents[2]
 WEB = PANEL / "app" / "web"
 TESTS = PANEL / "app" / "tests"
 PANEL_JS = WEB / "v2_notes_panel.js"
+PANEL_VIEW_JS = WEB / "v2_notes_panel_view.js"
 SHELL_JS = WEB / "shell.js"
+SHELL_NAV_JS = WEB / "shell_nav.js"
+SHELL_OVERLAYS_JS = WEB / "shell_overlays.js"
+NOTE_DOM_JS = WEB / "v2_note_dom.js"
 SHELL_CSS = WEB / "shell.css"
 SHELL_HTML = WEB / "shell.html"
 UNIT = TESTS / "js" / "v2_notes_panel.test.mjs"
@@ -34,7 +38,7 @@ def _read(path: Path) -> str:
 
 
 def _js() -> str:
-    return _read(PANEL_JS)
+    return _read(PANEL_JS) + "\n" + _read(PANEL_VIEW_JS)
 
 
 def _css_segment() -> str:
@@ -50,7 +54,8 @@ def _css_segment() -> str:
 
 def test_panel_module_exists() -> None:
     assert PANEL_JS.is_file(), "缺 app/web/v2_notes_panel.js"
-    src = _js()
+    assert PANEL_VIEW_JS.is_file(), "缺 app/web/v2_notes_panel_view.js"
+    src = _read(PANEL_JS)
     assert "export default api;" in src, "缺默认导出"
     assert "window.__v2NotesPanel" in src, "缺 window.__v2NotesPanel 出口（时序兜底）"
 
@@ -182,7 +187,7 @@ def test_locate_waits_for_card_host() -> None:
     """跨卡定位必须「切卡 + 轮询最多 3s」，否则切完立刻查必然报「元素不存在」。"""
     src = _js()
     seg = src[src.index("async function locate("):]
-    seg = seg[: seg.index("\n}\n\n// ---------------------------------------------------------------- 事件")]
+    seg = seg[: seg.index("\n}\n\n// ---------------------------------------------------------------- 开关")]
     assert "selectCard" in seg, "跨卡定位未走壳的 selectCard"
     assert "3000" in seg, "缺 3s 上限"
     assert "await sleep(" in seg, "未轮询等待卡片挂载"
@@ -276,7 +281,7 @@ def _node_check(path: Path) -> None:
 
 
 def test_js_syntax_ok() -> None:
-    for path in (PANEL_JS, SHELL_JS, UNIT, CDP):
+    for path in (PANEL_JS, PANEL_VIEW_JS, SHELL_JS, SHELL_NAV_JS, SHELL_OVERLAYS_JS, NOTE_DOM_JS, UNIT, CDP):
         assert path.is_file(), "缺文件 %s" % path
         _node_check(path)
 
