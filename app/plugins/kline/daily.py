@@ -1,0 +1,447 @@
+# -*- coding: utf-8 -*-
+"""kline 日线/周线/分钟线、AMV/MF 派生与 plugin `/bars`/`/bg` 组装模块。"""
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+
+from app.shared.plugin_kit import load_sibling_module
+
+_C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_IX = load_sibling_module(__file__, __package__ or "", "kline", "index_bars")
+_LD = load_sibling_module(__file__, __package__ or "", "kline", "local_daily")
+_f = _C._f
+_r = _C._r
+_qs = _C._qs
+_glb = _C._glb
+_to_ts = _C._to_ts
+_db_conn = _C._db_conn
+_rows = _C._rows
+_fetch_dicts = _C._fetch_dicts
+_decimals = _C._decimals
+_yellow_white = _C._yellow_white
+_is_broad_index = _C._is_broad_index
+_bar_dict = _C._bar_dict
+AMV_DB = _C.AMV_DB
+THS_DB = _C.THS_DB
+REGIME_LIB = _C.REGIME_LIB
+KLINE_VERSION = _C.KLINE_VERSION
+KLINE_PERIODS = _C.KLINE_PERIODS
+KLINE_LIMIT_DEFAULT = _C.KLINE_LIMIT_DEFAULT
+KLINE_LIMIT_MIN = _C.KLINE_LIMIT_MIN
+KLINE_LIMIT_MAX = _C.KLINE_LIMIT_MAX
+BARS_PAGE = _C.BARS_PAGE
+YELLOW_WARMUP = _C.YELLOW_WARMUP
+BEFORE_MAX_PAGES_DAILY = _C.BEFORE_MAX_PAGES_DAILY
+BEFORE_MAX_PAGES_MINUTE = _C.BEFORE_MAX_PAGES_MINUTE
+KLINE_MINUTE_BARS_PER_DAY = _C.KLINE_MINUTE_BARS_PER_DAY
+
+MAX_PLUGIN_LIMIT = 500
+PLUGIN_NOTICE = "仅历史已完成日线；不含当日未收盘 bar 与 yellow/white/AMV 指标"
+
+_UNSET: Any = object()
+_MF_SKELETON = {
+    "lookback": None, "主力资金": [], "主买": [],
+    "占成交": [], "占流通": [], "q": [], "source": None,
+}
+MF_LOOKBACK_DEFAULT = 20
+MF_LOOKBACK_MIN = 1
+MF_LOOKBACK_MAX = 120
+MF_RECORDS_DEFAULT = 700
+MF_RECORDS_PAGED = 1400
+
+
+def _mf_skeleton(lookback: int = MF_LOOKBACK_DEFAULT, source: str = "unavailable") -> Dict[str, Any]:
+    out = copy.deepcopy(_MF_SKELETON)
+    out["lookback"] = lookback
+    out["source"] = source
+    return out
+
+
+def _mf_lookback(raw: Any) -> int:
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return MF_LOOKBACK_DEFAULT
+    return max(MF_LOOKBACK_MIN, min(MF_LOOKBACK_MAX, v))
+
+
+def build_mf(ctx: Any, code: str, bars: List[Dict[str, Any]],
+             lookback: Any = None, records: int = MF_RECORDS_DEFAULT) -> Dict[str, Any]:
+    """日线 bars → 主力动向 5 列（口径库 `l2_mf.build_mf`）。"""
+    lb = _mf_lookback(lookback)
+    if not bars:
+        return _mf_skeleton(lb, "unavailable(无日线)")
+    dates8 = [str(b["t"])[:8] for b in bars]
+    try:
+        lib = ctx.lib("l2_mf")
+    except Exception as exc:  # noqa: BLE001
+        return _mf_skeleton(lb, "unavailable(口径库不可用: %s)" % type(exc).__name__)
+    try:
+        out = lib.build_mf(code, dates8, None, lookback=lb, records=records)
+    except Exception as exc:  # noqa: BLE001
+        return _mf_skeleton(lb, "unavailable(取数失败: %s)" % type(exc).__name__)
+    if not isinstance(out, dict):
+        return _mf_skeleton(lb, "unavailable(口径库返回非法)")
+    res = _mf_skeleton(lb)
+    res["lookback"] = _mf_lookback(out.get("lookback", lb))
+    for k in ("主力资金", "主买", "占成交", "占流通", "q"):
+        col = out.get(k)
+        res[k] = list(col)[:len(dates8)] if isinstance(col, (list, tuple)) else []
+    src = str(out.get("source") or "none")
+    res["source"] = "unavailable(l2无覆盖)" if src == "none" else src
+    return res
+
+
+def _bars_before(ctx: Any, glb: str, period: str, adjust: Optional[str],
+                 start8: str, end8_excl: str, max_pages: int) -> Tuple[List[Dict[str, Any]], bool]:
+    minute = period not in ("day", "week")
+    got: List[Dict[str, Any]] = []
+    ok = False
+    off = 0
+    for _ in range(max_pages):
+        items = _LD._fetch_page(ctx, glb, period, off, BARS_PAGE, adjust)
+        if items is None:
+            return (got, True) if got else ([], False)
+        ok = True
+        if not items:
+            break
+        page = [b for b in (_bar_dict(it, minute) for it in items) if b is not None]
+        got.extend(page)
+        if any(b["t"][:8] < start8 for b in page):
+            break
+        off += len(items)
+    bars = sorted([b for b in got if start8 <= b["t"][:8] < end8_excl], key=lambda b: b["t"])
+    uniq: Dict[str, Dict[str, Any]] = {}
+    for b in bars:
+        uniq.setdefault(b["t"], b)
+    return [uniq[t] for t in sorted(uniq)], ok
+
+
+def _amv_map(ctx: Any, ts_code: str, dates8: List[str]) -> Dict[str, float]:
+    if not dates8:
+        return {}
+    full = str(ts_code)
+    code6 = full.split(".")[0]
+
+    def _d(x: str) -> str:
+        s = str(x)
+        return "%s-%s-%s" % (s[:4], s[4:6], s[6:8]) if len(s) == 8 else s
+
+    lo, hi = _d(min(dates8)), _d(max(dates8))
+    try:
+        with _db_conn(ctx, AMV_DB) as conn:
+            if "." in full:
+                rows = _rows(conn, "SELECT date, amv FROM sector_daily "
+                                   "WHERE level='INDEX' AND code=? AND date>=? AND date<=?", (full, lo, hi))
+                m = {str(r[0]).replace("-", ""): float(r[1]) for r in rows if r[1] is not None}
+                if m:
+                    return m
+            rows = _rows(conn, "SELECT date, amv FROM stock_amv "
+                               "WHERE stock=? AND date>=? AND date<=?", (code6, lo, hi))
+    except Exception:  # noqa: BLE001
+        return {}
+    return {str(r[0]).replace("-", ""): float(r[1]) for r in rows if r[1] is not None}
+
+
+def _amv_series_out(ctx: Any, bars: List[Dict[str, Any]],
+                    amv_map: Dict[str, float]) -> List[Optional[Tuple[Any, Any, Any]]]:
+    if not amv_map:
+        return [None] * len(bars)
+    ser: List[Optional[float]] = [
+        (v / 1e8) if (v := amv_map.get(str(b["t"])[:8])) is not None else None for b in bars
+    ]
+    ma: List[Optional[float]] = [None] * len(ser)
+    for i in range(len(ser)):
+        win = [x for x in ser[max(0, i - 9):i + 1] if x is not None]
+        if len(win) == 10:
+            ma[i] = round(sum(win) / 10.0, 2)
+    idx = [i for i, x in enumerate(ser) if x is not None]
+    white: List[Optional[float]] = [None] * len(ser)
+    if idx:
+        yw = _yellow_white(ctx, [ser[i] for i in idx])  # type: ignore[list-item]
+        if yw is not None:
+            _, w = yw
+            for k, i in enumerate(idx):
+                white[i] = None if w[k] is None else round(float(w[k]), 2)
+    return [(None if ser[i] is None else round(ser[i], 2), ma[i], white[i]) for i in range(len(ser))]
+
+
+def _boards(ctx: Any, ts_code: str) -> Dict[str, Any]:
+    empty = {"industry": [], "concepts": [], "industry_detail": [], "concept_detail": [],
+             "industry3": [], "industry3_detail": []}
+    full = str(ts_code).strip().upper()
+    code6 = full.split(".")[0]
+    if _is_broad_index(ctx, full):
+        return empty
+    try:
+        with _db_conn(ctx, THS_DB) as conn:
+            ind = _rows(conn, "SELECT b.name, b.code FROM board_member m "
+                              "JOIN board b ON b.code=m.board_code "
+                              "WHERE m.stock=? AND b.sw_level=2 ORDER BY b.name", (code6,))
+            ind3 = _rows(conn, "SELECT b.name, b.code FROM board_member m "
+                               "JOIN board b ON b.code=m.board_code "
+                               "WHERE m.stock=? AND b.sw_level=3 ORDER BY b.name", (code6,))
+            cc = _rows(conn, "SELECT c.name, c.code FROM concept_member m "
+                             "JOIN concept c ON c.code=m.concept_code "
+                             "WHERE m.stock=? ORDER BY c.name", (code6,))
+    except Exception:  # noqa: BLE001
+        return empty
+    return {"industry": [r[0] for r in ind], "concepts": [r[0] for r in cc],
+            "industry_detail": [{"name": r[0], "code": r[1]} for r in ind if r[1]],
+            "industry3": [r[0] for r in ind3],
+            "industry3_detail": [{"name": r[0], "code": r[1]} for r in ind3 if r[1]],
+            "concept_detail": [{"name": r[0], "code": r[1]} for r in cc if r[1]]}
+
+
+def _float_shares(ctx: Any, ts_code: str) -> Optional[float]:
+    code6 = str(ts_code).split(".")[0]
+    try:
+        with _db_conn(ctx, AMV_DB) as conn:
+            rows = _rows(conn, "SELECT sh FROM stock_state WHERE stock=? ORDER BY date DESC LIMIT 1", (code6,))
+    except Exception:  # noqa: BLE001
+        return None
+    return _f(rows[0][0]) if (rows and rows[0][0]) else None
+
+
+def _kline_validate(ctx: Any, ts_code: str, period: str, limit: Any, *, owner: Any = None) -> Tuple[str, str, int]:
+    code = _to_ts(ctx, ts_code)
+    if not code:
+        raise HTTPException(status_code=400, detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))
+    p = str(period or "d").lower()
+    if p not in KLINE_PERIODS:
+        raise HTTPException(status_code=400, detail="非法 period：%r（需 d|w|m1|m5|m15|m30|m60）" % (period,))
+    lim_min = int(getattr(owner, "KLINE_LIMIT_MIN", KLINE_LIMIT_MIN))
+    lim_max = int(getattr(owner, "KLINE_LIMIT_MAX", KLINE_LIMIT_MAX))
+    try:
+        lim = int(limit)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="非法 limit：%r（需整数）" % (limit,))
+    return code, p, max(lim_min, min(lim_max, lim))
+
+
+def _kline_payload(ctx: Any, code: str, period: str, bars: List[Dict[str, Any]],
+                   stale: bool, source: str, *, has_more: bool = False,
+                   next_before: Optional[str] = None, include_paging: bool = False,
+                   mf_lookback: Any = None, yw: Any = None,
+                   mf_records: Optional[int] = None,
+                   boards: Any = _UNSET, amv_map: Any = _UNSET,
+                   float_sh: Any = _UNSET, mf: Any = _UNSET,
+                   owner: Any = None) -> Dict[str, Any]:
+    mf_rec = mf_records if mf_records is not None else int(getattr(owner, "MF_RECORDS_DEFAULT", MF_RECORDS_DEFAULT))
+    closes = [float(b["c"]) for b in bars]
+    if yw is not None:
+        yellow, white = list(yw[0]), list(yw[1])
+    else:
+        w = _yellow_white(ctx, closes)
+        yellow, white = w if w is not None else ([None] * len(bars), [None] * len(bars))
+    dates8 = [str(b["t"])[:8] for b in bars]
+    if amv_map is _UNSET:
+        amv_fn = getattr(owner, "_amv_map", _amv_map)
+        amv_map = amv_fn(ctx, code, dates8)
+    amv_ser_fn = getattr(owner, "_amv_series_out", _amv_series_out)
+    amv3 = amv_ser_fn(ctx, bars, amv_map or {}) if period == "d" else [None] * len(bars)
+    fsh = _float_shares(ctx, code) if float_sh is _UNSET else float_sh
+    out_bars: List[Dict[str, Any]] = []
+    for i, b in enumerate(bars):
+        pc = closes[i - 1] if i >= 1 else None
+        c1, h1, l1 = float(b["c"]), float(b["h"]), float(b["l"])
+        v1 = float(b.get("v") or 0)
+        a = amv3[i] if i < len(amv3) else None
+        out_bars.append({
+            "t": b["t"],
+            "o": round(float(b["o"]), 3), "h": round(h1, 3),
+            "l": round(l1, 3), "c": round(c1, 3), "v": round(v1, 2),
+            "yellow": None if yellow[i] is None else round(float(yellow[i]), 3),
+            "white": None if white[i] is None else round(float(white[i]), 3),
+            "amv": a[0] if a else None, "amvMa": a[1] if a else None, "amvWhite": a[2] if a else None,
+            "chg": None if not pc else round((c1 / pc - 1) * 100, 2),
+            "amp": None if not pc else round((h1 - l1) / pc * 100, 2),
+            "turnover": round(v1 / fsh * 100, 2) if (fsh and v1) else None,
+            "amount": _r(b.get("amount"), 2),
+        })
+    prev_close = closes[-2] if len(closes) >= 2 else None
+    mf_out = (build_mf(ctx, code, bars, mf_lookback, records=mf_rec) if (period == "d" and bars) else None) if mf is _UNSET else mf
+    out: Dict[str, Any] = {
+        "version": "kline-" + KLINE_VERSION, "code": code, "period": period,
+        "adj": "front", "asof": str(bars[-1]["t"])[:8] if bars else None,
+        "stale": bool(stale), "source": source, "vol_unit": "股",
+        "prev_close": None if prev_close is None else round(prev_close, 3),
+        "boards": _boards(ctx, code) if boards is _UNSET else copy.deepcopy(boards),
+        "bars": out_bars, "count": len(out_bars), "mf": mf_out,
+        "indicators": {
+            "yellow": [None if v is None else round(float(v), 3) for v in yellow],
+            "white": [None if v is None else round(float(v), 3) for v in white],
+        },
+    }
+    if include_paging:
+        out["has_more"] = bool(has_more)
+        out["next_before"] = next_before
+    return out
+
+
+def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LIMIT_DEFAULT,
+                before: Optional[str] = None, mf_lookback: Any = None,
+                *, owner: Any = None) -> Dict[str, Any]:
+    is_idx = getattr(owner, "is_index_kline_code", _IX.is_index_kline_code)
+    if is_idx(ts_code):
+        idx_fn = getattr(owner, "build_index_kline", None)
+        if callable(idx_fn):
+            return idx_fn(ctx, ts_code, period=period, limit=limit, before=before)
+        return _IX.build_index_kline(ctx, ts_code, period=period, limit=limit, before=before,
+                                     owner=owner, payload_fn=_kline_payload)
+    code, p, lim = _kline_validate(ctx, ts_code, period, limit, owner=owner)
+    glb = _glb(ctx, code)
+    period_key = KLINE_PERIODS[p]
+    minute = p not in ("d", "w")
+    adjust = None if minute else "qfq"
+
+    before8 = str(before or "").strip()
+    if before8:
+        b8 = "".join(ch for ch in before8 if ch.isdigit())[:8]
+        if len(b8) != 8:
+            raise HTTPException(status_code=400, detail="非法 before：%r（需 YYYYMMDD）" % (before,))
+        try:
+            end_dt = datetime.strptime(b8, "%Y%m%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="非法 before：%r（需 YYYYMMDD）" % (before,))
+        need = lim + 1
+        if minute:
+            span = int((need / max(1, KLINE_MINUTE_BARS_PER_DAY.get(p, 48))) * 1.6) + 10
+            max_pages = BEFORE_MAX_PAGES_MINUTE
+        else:
+            span = int(need * (7.5 if p == "w" else 1.6)) + 30
+            max_pages = BEFORE_MAX_PAGES_DAILY
+        start8 = (end_dt - timedelta(days=span)).strftime("%Y%m%d")
+        bars, _ok = _bars_before(ctx, glb, period_key, adjust, start8, b8, max_pages)
+        has_more = len(bars) > lim
+        if has_more:
+            bars = bars[-lim:]
+        next_before = bars[0]["t"][:8] if bars else None
+        mf_paged = int(getattr(owner, "MF_RECORDS_PAGED", MF_RECORDS_PAGED))
+        return _kline_payload(ctx, code, p, bars, False, "eltdx",
+                              has_more=has_more, next_before=next_before,
+                              include_paging=True, mf_lookback=mf_lookback,
+                              mf_records=mf_paged, owner=owner)
+
+    warm = YELLOW_WARMUP if p in ("d", "w") else 0
+    if p == "d":
+        topup_fn = getattr(owner, "_local_daily_with_topup", None)
+        local_hit = (topup_fn(ctx, code, glb, period_key, lim + warm, adjust)
+                     if callable(topup_fn)
+                     else _LD._local_daily_with_topup(ctx, code, glb, period_key, lim + warm, adjust, owner=owner))
+        if local_hit is not None:
+            lbars, lsource = local_hit
+            yw_local = None
+            if warm and len(lbars) > lim:
+                full = _yellow_white(ctx, [float(b["c"]) for b in lbars])
+                lbars = lbars[-lim:]
+                if full is not None:
+                    yw_local = (list(full[0][-lim:]), list(full[1][-lim:]))
+            return _kline_payload(ctx, code, p, lbars, False, lsource,
+                                  mf_lookback=mf_lookback, yw=yw_local, owner=owner)
+
+    bars = _LD._latest_bars(ctx, glb, period_key, lim + warm, adjust)
+    if not bars:
+        return _kline_payload(ctx, code, p, [], True, "none", owner=owner)
+    yw = None
+    if warm and len(bars) > lim:
+        full = _yellow_white(ctx, [float(b["c"]) for b in bars])
+        bars = bars[-lim:]
+        if full is not None:
+            yw = (list(full[0][-lim:]), list(full[1][-lim:]))
+    return _kline_payload(ctx, code, p, bars, False, "eltdx",
+                          mf_lookback=mf_lookback, yw=yw, owner=owner)
+
+
+def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any]:
+    """`/api/p/kline/bars/{ts_code}`：仅已完成日线 + 黄白线。"""
+    if adjust not in ("qfq", "raw"):
+        raise HTTPException(status_code=400, detail="adjust 只支持 qfq/raw")
+    limit = max(1, min(MAX_PLUGIN_LIMIT, int(limit)))
+    q = getattr(ctx, "quotes", None)
+    bars: List[Dict[str, Any]] = []
+    if q is not None:
+        glb = q.normalize(ts_code)
+        if glb:
+            rows = q.daily_bars(glb, limit, adjust=None if adjust == "raw" else "qfq")
+            dec = _decimals(ts_code)
+            for b in rows:
+                t = getattr(b, "time", None)
+                bars.append({
+                    "date": t.strftime("%Y%m%d") if hasattr(t, "strftime") else "",
+                    "open": _r(getattr(b, "open", None), dec),
+                    "high": _r(getattr(b, "high", None), dec),
+                    "low": _r(getattr(b, "low", None), dec),
+                    "close": _r(getattr(b, "close", None), dec),
+                    "volume": _f(getattr(b, "volume_lots", None)) * 100.0
+                              if getattr(b, "volume_lots", None) is not None else None,
+                    "amount": _f(getattr(b, "amount", None)),
+                })
+    if not bars:
+        raise HTTPException(status_code=503, detail="行情源不可用，无法取 K 线: %s" % ts_code)
+    if len(bars) > limit:
+        bars = bars[-limit:]
+    yw = _yellow_white(ctx, [b["close"] for b in bars])
+    for i, b in enumerate(bars):
+        if yw is not None:
+            b["yellow"] = None if yw[0][i] is None else round(float(yw[0][i]), 3)
+            b["white"] = round(float(yw[1][i]), 3)
+        else:
+            b["yellow"] = None
+            b["white"] = None
+    return {"code": ts_code, "period": "d", "adjust": adjust,
+            "stale": False, "warnings": [], "bars": bars,
+            "intraday": False, "source": "eltdx",
+            "last_bar_date": bars[-1]["date"] if bars else None, "notice": PLUGIN_NOTICE}
+
+
+def build_bg(ctx: Any, ts_code: str, limit: int) -> Dict[str, Any]:
+    """`/api/p/kline/bg/{ts_code}`：个股四态背景带（预热 60 根）。"""
+    lib = ctx.lib(REGIME_LIB)
+    limit = max(12, min(MAX_PLUGIN_LIMIT, int(limit)))
+    fetch_n = limit + 60
+    q = _qs(ctx)
+    glb = q.normalize(ts_code)
+    if not glb:
+        raise HTTPException(status_code=400, detail="非法 ts_code: %r" % (ts_code,))
+    rows = []
+    for b in q.daily_bars(glb, fetch_n, adjust=None):
+        t, c = getattr(b, "time", None), _f(getattr(b, "close", None))
+        if hasattr(t, "strftime") and c is not None:
+            rows.append({"trade_date": t.strftime("%Y%m%d"), "close": c})
+    if not rows:
+        raise HTTPException(status_code=404, detail="no kline for %s" % ts_code)
+    rows = rows[-fetch_n:]
+    dates_all = [r["trade_date"] for r in rows]
+    amv: Dict[str, float] = {}
+    try:
+        with _db_conn(ctx, AMV_DB) as conn:
+            d0, d1 = dates_all[0], dates_all[-1]
+            amv = {
+                r["date"].replace("-", ""): r["amv"]
+                for r in _fetch_dicts(
+                    conn, "SELECT date, amv FROM stock_amv WHERE stock=? AND date>=? AND date<=?",
+                    (str(ts_code).split(".")[0],
+                     "%s-%s-%s" % (d0[:4], d0[4:6], d0[6:]),
+                     "%s-%s-%s" % (d1[:4], d1[4:6], d1[6:])),
+                )
+            }
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        amv = {}
+    vals_all = [amv.get(d) for d in dates_all]
+    idx = [i for i, v in enumerate(vals_all) if v is not None]
+    states_all: List[Optional[str]] = [None] * len(dates_all)
+    if idx:
+        series = lib.stock_state_series([float(vals_all[i]) for i in idx])
+        for pos, i in enumerate(idx):
+            states_all[i] = series[pos]
+    dates, states = dates_all[-limit:], states_all[-limit:]
+    return {"code": ts_code, "n": len(dates), "dates": dates, "states": states,
+            "covered": sum(1 for s in states if s is not None),
+            "notice": "四态由 AMV 双线制判定（amv_regime.stock_state_series）；已多取 12 根预热"}

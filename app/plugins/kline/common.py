@@ -1,0 +1,183 @@
+# -*- coding: utf-8 -*-
+"""kline 插件共用基础工具与只读边界助手。"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from fastapi import HTTPException
+
+from app.shared.panel_io import db_conn_503
+from app.shared.values import as_float, is_postclose, now_str
+
+AMV_DB = "amv_board.db"
+THS_DB = "ths_board.db"
+INDEX_DB = "ths_index.db"
+LOCAL_DAILY_DB = "track_pool.db"
+
+KLINE_VERSION = "v1-20260912"
+INTRADAY_VERSION = "v1-20260917"
+
+KLINE_PERIODS: Dict[str, str] = {
+    "d": "day", "w": "week",
+    "m1": "1m", "m5": "5m", "m15": "15m", "m30": "30m", "m60": "60m",
+}
+KLINE_LIMIT_DEFAULT = 240
+KLINE_LIMIT_MIN = 120
+KLINE_LIMIT_MAX = 800
+BARS_PAGE = 800
+YELLOW_WARMUP = 113
+BEFORE_MAX_PAGES_DAILY = 8
+BEFORE_MAX_PAGES_MINUTE = 5
+KLINE_MINUTE_BARS_PER_DAY = {"m1": 241, "m5": 48, "m15": 16, "m30": 8, "m60": 4}
+
+SESSION_START = "09:30"
+SESSION_END = "15:00"
+AUCTION_START = "09:15"
+AUCTION_END = "09:25"
+INTRADAY_MULTI_DEFAULT_DAYS = 5
+INTRADAY_MULTI_MAX_DAYS = 10
+
+QUOTE5_MAX_LEVELS = 5
+QUOTE5_TICKS = 30
+KLINE_BG_MAX_DAYS = 800
+REGIME_LIB = "amv_regime"
+
+_SUFFIX = {"sh": "SH", "sz": "SZ", "bj": "BJ"}
+
+_f = as_float
+_now_str = now_str
+_is_postclose = is_postclose
+_db_conn = db_conn_503
+
+
+def _r(v: Any, dec: int = 3) -> Optional[float]:
+    f = _f(v)
+    return round(f, dec) if f is not None else None
+
+
+def _qs(ctx: Any) -> Any:
+    q = getattr(ctx, "quotes", None)
+    if q is None:
+        raise HTTPException(status_code=503, detail="ctx.quotes 不可用")
+    return q
+
+
+def _glb(ctx: Any, ts_code: str) -> str:
+    glb = _qs(ctx).normalize(ts_code)
+    if not glb:
+        raise HTTPException(status_code=400,
+                            detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))
+    return glb
+
+
+def _to_ts(ctx: Any, code: str) -> Optional[str]:
+    """任意写法 → `600519.SH`（含 ALL→880008.SH、.CSI→沪深映射）。"""
+    raw = str(code or "").strip().upper()
+    if raw == "ALL":
+        code = "880008.SH"
+        raw = code
+    if raw.endswith(".CSI"):
+        body = raw[:-4]
+        if len(body) == 6 and body.isdigit():
+            code = body + (".SZ" if body.startswith("399") else ".SH")
+    glb = _qs(ctx).normalize(code)
+    if not glb:
+        return None
+    return glb[2:] + "." + _SUFFIX[glb[:2]]
+
+
+def _glb_to_ts(glb: str) -> str:
+    return glb[2:] + "." + _SUFFIX.get(glb[:2], "SZ")
+
+
+def _rows(conn: Any, sql: str, params: Sequence[Any] = ()) -> List[Tuple[Any, ...]]:
+    cur = conn.execute(sql, tuple(params))
+    return [] if cur.description is None else [tuple(r) for r in cur.fetchall()]
+
+
+def _fetch_dicts(conn: Any, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
+    cur = conn.execute(sql, params)
+    if cur.description is None:
+        return []
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, row)) for row in cur.fetchall()]
+
+
+def _decimals(code: str) -> int:
+    s = str(code)
+    if s.startswith("399"):
+        return 3
+    return 3 if s[:3] in ("510", "511", "512", "513", "515", "516", "518", "159", "501", "502") else 2
+
+
+def _yellow_white(ctx: Any, values: List[float]) -> Optional[Tuple[List[Any], List[Any]]]:
+    """黄白线（口径唯一源 `indicators`，经 ctx.lib）。"""
+    getter = getattr(ctx, "lib", None)
+    if not callable(getter):
+        return None
+    try:
+        y, w = getter("indicators").yellow_white_lines(values)
+        return list(y), list(w)
+    except Exception:  # noqa: BLE001 - 口径库不可用不拖垮主图
+        return None
+
+
+def _is_broad_index(ctx: Any, ts_code: str) -> bool:
+    """宽基指数判定：`ths_board.db::broad_index` 有全码记录 → True。"""
+    full = str(ts_code or "").strip().upper()
+    if "." not in full:
+        return False
+    try:
+        with _db_conn(ctx, THS_DB) as conn:
+            return bool(_rows(conn, "SELECT 1 FROM broad_index WHERE code=? LIMIT 1", (full,)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _slots() -> List[str]:
+    """固定分钟轴：09:30–11:30 + 13:01–15:00，共 241 位（13:00 无根）。"""
+    out: List[str] = []
+    for h in (9, 10, 11):
+        for m in range(60):
+            hhmm = "%02d:%02d" % (h, m)
+            if hhmm < SESSION_START or hhmm > "11:30":
+                continue
+            out.append(hhmm)
+    out.append("13:01")
+    for h in (13, 14):
+        for m in range(60):
+            hhmm = "%02d:%02d" % (h, m)
+            if hhmm <= "13:01":
+                continue
+            out.append(hhmm)
+    out.append("15:00")
+    return out
+
+
+def _hhmm_t(t: Any) -> str:
+    d = "".join(ch for ch in str(t or "") if ch.isdigit())
+    return "%s:%s" % (d[8:10], d[10:12]) if len(d) >= 12 else ""
+
+
+def _bar_dict(it: Any, minute: bool) -> Optional[Dict[str, Any]]:
+    """eltdx bar 对象 → `{t, o, h, l, c, v[, amount]}`（v 单位=股）。"""
+    t = getattr(it, "time", None)
+    if not hasattr(t, "strftime"):
+        return None
+    d8 = t.strftime("%Y%m%d")
+    label = "%s %s" % (d8, t.strftime("%H:%M")) if minute else d8
+    try:
+        out: Dict[str, Any] = {
+            "t": label,
+            "o": float(it.open), "h": float(it.high),
+            "l": float(it.low), "c": float(it.close),
+            "v": float(getattr(it, "volume_lots", 0.0) or 0.0) * 100.0,
+        }
+    except (TypeError, ValueError):
+        return None
+    amt = getattr(it, "amount", None)
+    if amt is not None:
+        f = _f(amt)
+        if f is not None:
+            out["amount"] = f
+    return out

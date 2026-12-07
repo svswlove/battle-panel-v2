@@ -1,0 +1,461 @@
+# -*- coding: utf-8 -*-
+"""kline 分时模块：单日/多日分时、分时均价与集合竞价（plugin 与 root 路径共用同一实现）。"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+
+from app.shared.plugin_kit import load_sibling_module
+
+_C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_f = _C._f
+_qs = _C._qs
+_glb = _C._glb
+_to_ts = _C._to_ts
+_slots = _C._slots
+_hhmm_t = _C._hhmm_t
+_bar_dict = _C._bar_dict
+SESSION_START = _C.SESSION_START
+SESSION_END = _C.SESSION_END
+AUCTION_START = _C.AUCTION_START
+AUCTION_END = _C.AUCTION_END
+INTRADAY_VERSION = _C.INTRADAY_VERSION
+INTRADAY_MULTI_DEFAULT_DAYS = _C.INTRADAY_MULTI_DEFAULT_DAYS
+INTRADAY_MULTI_MAX_DAYS = _C.INTRADAY_MULTI_MAX_DAYS
+
+
+def _avg_price(cum_amt: float, cum_vol: float, cum_pv: float, close: Any) -> Optional[float]:
+    """分时均价：个股取 额/量；指数 amount 为合成值时退回到 Σ(收盘×量)/Σ量。"""
+    c = _f(close)
+    if cum_vol is None or cum_vol <= 0:
+        return c
+    ratio = cum_amt / cum_vol
+    if c is None or c <= 0:
+        return ratio
+    if c * 0.5 <= ratio <= c * 2.0:
+        return ratio
+    if cum_pv > 0:
+        return cum_pv / cum_vol
+    return c
+
+
+def _bar_day(bar: Any) -> Optional[str]:
+    t = getattr(bar, "time", None)
+    return t.strftime("%Y%m%d") if hasattr(t, "strftime") else None
+
+
+def _obj_hhmm(bar: Any) -> str:
+    t = getattr(bar, "time", None)
+    return t.strftime("%H:%M") if hasattr(t, "strftime") else ""
+
+
+def _intraday_prev_close(ctx: Any, glb: str) -> Optional[float]:
+    """今日之前最后一根不复权日线收盘；盘前全是同一天时取末根。"""
+    q = getattr(ctx, "quotes", None)
+    if q is None:
+        return None
+    try:
+        rows = q.daily_bars(glb, 8)
+    except Exception:  # noqa: BLE001
+        return None
+    if not rows:
+        return None
+    last_t = getattr(rows[-1], "time", None)
+    last_day = last_t.strftime("%Y%m%d") if hasattr(last_t, "strftime") else None
+    for b in reversed(rows):
+        t = getattr(b, "time", None)
+        d = t.strftime("%Y%m%d") if hasattr(t, "strftime") else ""
+        if last_day and d and d < last_day:
+            c = getattr(b, "close", None)
+            return round(float(c), 3) if c is not None else None
+    c = getattr(rows[-1], "close", None)
+    return round(float(c), 3) if c is not None else None
+
+
+def _daily_closes(ctx: Any, glb: str, count: int = 30) -> List[Tuple[str, float]]:
+    q = _qs(ctx)
+    try:
+        rows = q.daily_bars(glb, max(2, int(count)), None)
+    except Exception:  # noqa: BLE001
+        return []
+    out: List[Tuple[str, float]] = []
+    for it in rows or []:
+        t = getattr(it, "time", None)
+        c = _f(getattr(it, "close", None))
+        if hasattr(t, "strftime") and c is not None:
+            out.append((t.strftime("%Y%m%d"), c))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _prev_close_before(ctx: Any, glb: str, day8: str) -> Optional[float]:
+    """严格早于 day8 的最后一根不复权日线收盘（先 30 根，未命中扩到 800 根）。"""
+    for n in (30, 800):
+        try:
+            rows = _daily_closes(ctx, glb, n)
+        except Exception:  # noqa: BLE001
+            continue
+        for d, c in reversed(rows):
+            if d < day8:
+                return round(c, 3)
+        if rows and min(r[0] for r in rows) < day8:
+            break
+    return None
+
+
+def _minute_days(ctx: Any, glb: str, days: int) -> Dict[str, List[Any]]:
+    try:
+        return _qs(ctx).minute_bars_days(glb, max(1, min(INTRADAY_MULTI_MAX_DAYS, int(days))))
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _raw_bars_to_points(bars: Any, slots: List[str]) -> List[Dict[str, Any]]:
+    """eltdx 原始分钟 bar 序列 → plugin 契约分时点（含 13:00/13:01 归一）。"""
+    idx = {hhmm: i for i, hhmm in enumerate(slots)}
+    idx.setdefault("13:00", idx.get("13:01", 121))
+    bars_seq = list(bars or ())
+    has_1301 = any(_obj_hhmm(b) == "13:01" for b in bars_seq)
+    norm = [b for b in bars_seq if _obj_hhmm(b) != "13:00" or not has_1301]
+
+    points: List[Dict[str, Any]] = []
+    cum_vol = cum_amt = cum_pv = 0.0
+    seen: set[int] = set()
+    for b in norm:
+        hhmm = _obj_hhmm(b)
+        i = idx.get(hhmm) or (idx.get("13:01") if hhmm == "13:00" else None)
+        if i is None or i in seen:
+            continue
+        close = _f(getattr(b, "close", None))
+        if close is None:
+            continue
+        seen.add(i)
+        vol_lots = _f(getattr(b, "volume_lots", None))
+        vol = (vol_lots * 100.0) if vol_lots is not None else 0.0
+        amt = _f(getattr(b, "amount", None)) or 0.0
+        if i == 0:
+            o = _f(getattr(b, "open", None))
+            val = o if o is not None else close
+            points.append({"t": slots[0], "close": val, "avg": val,
+                           "volume": 0.0, "amount": 0.0, "cum_volume": 0.0})
+            continue
+        cum_vol += vol
+        cum_amt += amt
+        cum_pv += close * vol
+        points.append({
+            "t": slots[i],
+            "close": round(close, 3),
+            "avg": round(_avg_price(cum_amt, cum_vol, cum_pv, close), 3),
+            "volume": round(vol, 1),
+            "amount": round(amt, 1),
+            "cum_volume": round(cum_vol, 1),
+        })
+
+    if points and points[0]["t"] != slots[0]:
+        first_bar = bars_seq[0] if bars_seq else None
+        o = _f(getattr(first_bar, "open", None)) if first_bar is not None else None
+        if o is not None:
+            points.insert(0, {"t": slots[0], "close": o, "avg": o,
+                              "volume": 0.0, "amount": 0.0, "cum_volume": 0.0})
+    return points
+
+
+def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
+                     prev_close: Optional[float]) -> Tuple[Optional[float], List[Dict[str, Any]]]:
+    """bar dict 列表 → root 契约 `(prev_close, points)`（含 OHLC 与 09:30 补点）。"""
+    by_hhmm: Dict[str, Dict[str, Any]] = {}
+    for b in bars or []:
+        hhmm = _hhmm_t(b.get("t"))
+        if SESSION_START <= hhmm <= SESSION_END:
+            by_hhmm[hhmm] = b
+    cum_amt = cum_vol = cum_pv = 0.0
+    points: List[Dict[str, Any]] = []
+    last_avg: Optional[float] = None
+    for hhmm in slots:
+        b = by_hhmm.get(hhmm)
+        if b is None:
+            continue
+        amount = float(b.get("amount") or 0.0)
+        volume = float(b.get("v") or 0.0)
+        o, hi, lo, c0 = _f(b.get("o")), _f(b.get("h")), _f(b.get("l")), _f(b.get("c"))
+        cum_amt += amount
+        cum_vol += volume
+        if c0 is not None:
+            cum_pv += c0 * volume
+        if cum_vol > 0:
+            last_avg = _avg_price(cum_amt, cum_vol, cum_pv, c0)
+        points.append({
+            "t": hhmm,
+            "open": None if o is None else round(o, 3),
+            "high": None if hi is None else round(hi, 3),
+            "low": None if lo is None else round(lo, 3),
+            "close": round(float(b["c"]), 3),
+            "avg": None if last_avg is None else round(last_avg, 3),
+            "volume": round(volume, 2),
+            "amount": round(amount, 2),
+            "cum_volume": round(cum_vol, 2),
+        })
+    if points and points[0]["t"] == "09:31":
+        b0 = by_hhmm.get("09:31")
+        o = _f(b0.get("o")) if b0 else None
+        if o is not None and o > 0:
+            r0 = round(o, 3)
+            points.insert(0, {"t": SESSION_START, "open": r0, "high": r0,
+                              "low": r0, "close": r0, "avg": r0,
+                              "volume": 0.0, "amount": 0.0, "cum_volume": 0.0})
+    return prev_close, points
+
+
+def _auction(ctx: Any, glb: str, date8: str) -> List[Dict[str, Any]]:
+    if len(date8) != 8:
+        return []
+    date_iso = "%s-%s-%s" % (date8[:4], date8[4:6], date8[6:8])
+    res = _qs(ctx).call("auctions.series", glb, date_iso)
+    pts = getattr(res, "points", None) or ()
+    out: List[Dict[str, Any]] = []
+    for pt in pts:
+        tl = str(getattr(pt, "time_label", "") or "")
+        hhmm = tl[:5] if len(tl) >= 5 else ""
+        if not (AUCTION_START <= hhmm <= AUCTION_END):
+            continue
+        price = float(getattr(pt, "price", 0) or 0)
+        if price <= 0:
+            continue
+        matched = float(getattr(pt, "matched_volume", 0) or 0)
+        um = _f(getattr(pt, "unmatched_volume", None))
+        ud_raw = getattr(pt, "unmatched_direction_raw", None)
+        try:
+            ud = None if ud_raw is None else int(ud_raw)
+        except (TypeError, ValueError):
+            ud = None
+        out.append({
+            "t": ("%s %s" % (date8, tl)) if len(tl) >= 8 else hhmm,
+            "price": round(price, 3),
+            "volume": round(matched, 2),
+            "matched": round(matched, 2),
+            "amount": round(price * matched, 2),
+            "unmatched": None if um is None else round(um, 2),
+            "un_dir": ud,
+        })
+    return out
+
+
+def _days_window(available: List[str], days: int, end: Optional[str],
+                 before: Optional[str], after: Optional[str]) -> List[str]:
+    ds = sorted(available)
+    if before:
+        return [d for d in ds if d < before][-days:]
+    if after:
+        return [d for d in ds if d > after][:days]
+    if end:
+        return [d for d in ds if d <= end][-days:]
+    return ds[-days:]
+
+
+def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[str, Any]:
+    raw_code = str(ts_code or "").strip().lower()
+    slots = _slots()
+    session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
+    if raw_code in ("", "null", "undefined", "none"):
+        return {"code": None, "ok": False, "reason": "empty_code", "session": session,
+                "points": [], "count": 0, "source": "none"}
+    q = _qs(ctx)
+    glb = q.normalize(ts_code)
+    if not glb:
+        raise HTTPException(status_code=400, detail="非法 ts_code: %r" % (ts_code,))
+
+    postclose = _C._is_postclose(ctx)
+    today8 = datetime.now().strftime("%Y%m%d")
+    cache_name = "intraday_%s_%s" % (glb, today8) if postclose else ""
+    if cache_name:
+        try:
+            hit = ctx.cache_read(cache_name)
+        except Exception:  # noqa: BLE001
+            hit = None
+        if isinstance(hit, dict) and hit.get("v") == cache_ver and hit.get("date8") == today8:
+            cached = hit.get("payload")
+            if isinstance(cached, dict) and cached.get("ok") and cached.get("date") == today8:
+                return cached
+
+    bars = q.minute_bars(glb, 241)
+    if not bars:
+        return {"code": ts_code, "ok": False, "reason": "eltdx 分钟线不可用",
+                "session": session, "points": [], "count": 0, "source": "eltdx:1m"}
+    points = _raw_bars_to_points(bars, slots)
+    pre_close = _intraday_prev_close(ctx, glb)
+    last = points[-1]["close"] if points else None
+    payload = {
+        "code": ts_code, "ok": True, "date": _bar_day(bars[-1]), "adj": "raw",
+        "vol_unit": "股", "session": session, "points": points, "count": len(points),
+        "pre_close": pre_close, "last": last,
+        "pct": round((last / pre_close - 1) * 100, 4) if (last is not None and pre_close) else None,
+        "source": "eltdx:1m",
+        "notice": "分时价未复权；时间轴固定 241 位（13:00 无根）；09:30 首根为开盘价、成交计 0",
+    }
+    if postclose and cache_name and points and payload.get("date") == datetime.now().strftime("%Y%m%d"):
+        try:
+            ctx.cache_write(cache_name, {"v": cache_ver, "date8": today8, "payload": payload})
+        except Exception:  # noqa: BLE001
+            pass
+    return payload
+
+
+def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
+                             today8: str) -> Tuple[Dict[str, Any], str, bool, List[Dict[str, Any]]]:
+    """计算 root `/api/intraday` 载荷及落盘判定元信息（由 root_routes 完成磁盘缓存读写）。"""
+    code = _to_ts(ctx, ts_code)
+    if not code:
+        raise HTTPException(status_code=400,
+                            detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))
+    glb = _glb(ctx, code)
+    slots = _slots()
+    want = "".join(ch for ch in str(date or "") if ch.isdigit())[:8]
+    if str(date or "").strip() and len(want) != 8:
+        raise HTTPException(status_code=400, detail="非法 date：%r（需 YYYYMMDD）" % (date,))
+
+    days: Dict[str, List[Any]] = {}
+    bars: List[Dict[str, Any]] = []
+    if not want:
+        try:
+            raw_m = _qs(ctx).minute_bars(glb, 241) or []
+        except Exception:  # noqa: BLE001
+            raw_m = []
+        bars_m = [b for b in (_bar_dict(it, True) for it in raw_m) if b is not None]
+        if bars_m:
+            resolved = max(str(b["t"])[:8] for b in bars_m)
+            bars = [b for b in bars_m if str(b["t"])[:8] == resolved]
+            fallback = (resolved != today8)
+        else:
+            days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+            if days:
+                resolved = max(days)
+                fallback = (resolved != today8)
+            else:
+                resolved, fallback = today8, False
+            bars = [b for b in (_bar_dict(it, True) for it in (days.get(resolved) or [])) if b is not None]
+    else:
+        days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+        resolved, fallback = want, False
+        bars = [b for b in (_bar_dict(it, True) for it in (days.get(resolved) or [])) if b is not None]
+    if not bars and want:
+        try:
+            bars = list(_qs(ctx).minute_bars_history(glb, resolved) or [])
+        except Exception:  # noqa: BLE001
+            bars = []
+    prev_close = _prev_close_before(ctx, glb, resolved)
+    _, points = _intraday_points(bars, slots, prev_close)
+    payload = {
+        "version": "intraday-" + INTRADAY_VERSION, "code": code, "date": resolved,
+        "adj": "front", "stale": not bars and not days,
+        "vol_unit": "股", "source": "eltdx" if bars else "none",
+        "prev_close": None if prev_close is None else round(prev_close, 3),
+        "session": {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)},
+        "auction": _auction(ctx, glb, resolved),
+        "points": points, "count": len(points), "date_fallback": bool(fallback),
+    }
+    return payload, resolved, bool(fallback), points
+
+
+def build_intraday_multi_plugin(ctx: Any, ts_code: str, days: int = 5) -> Dict[str, Any]:
+    q = _qs(ctx)
+    glb = q.normalize(ts_code)
+    if not glb:
+        raise HTTPException(status_code=400, detail="非法 ts_code: %r" % (ts_code,))
+    days = max(1, min(INTRADAY_MULTI_MAX_DAYS, int(days)))
+    slots = _slots()
+    session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
+    grouped = q.minute_bars_days(glb, days)
+    if not grouped:
+        return {"code": ts_code, "ok": False, "reason": "eltdx 分钟线不可用", "session": session,
+                "days": [], "count": 0, "vol_unit": "股", "adj": "front", "source": "eltdx:1m"}
+
+    closes: Dict[str, float] = {}
+    for b in q.daily_bars(glb, days + 12):
+        t, c = getattr(b, "time", None), _f(getattr(b, "close", None))
+        if hasattr(t, "strftime") and c is not None:
+            closes[t.strftime("%Y%m%d")] = c
+    ordered_days = sorted(closes)
+
+    out_days: List[Dict[str, Any]] = []
+    total = 0
+    for day in sorted(grouped):
+        bars = grouped[day]
+        pts = _raw_bars_to_points(bars, slots)
+        total += len(pts)
+        pc = _f(getattr(bars[0], "prev_close", None)) if bars else None
+        if pc is None:
+            prev = [d for d in ordered_days if d < day]
+            pc = closes[prev[-1]] if prev else None
+        out_days.append({"date": day, "prev_close": round(pc, 3) if pc else None,
+                         "points": pts, "count": len(pts)})
+    return {
+        "code": ts_code, "ok": True,
+        "start": out_days[0]["date"] if out_days else None,
+        "end": out_days[-1]["date"] if out_days else None,
+        "days": out_days, "count": total, "session": session,
+        "vol_unit": "股", "adj": "front", "source": "eltdx:1m",
+        "notice": "多日分时统一用不复权原始价；每日时间轴固定 241 位",
+    }
+
+
+def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
+                              end: Optional[str] = None, before: Optional[str] = None,
+                              after: Optional[str] = None) -> Dict[str, Any]:
+    code = _to_ts(ctx, ts_code)
+    if not code:
+        raise HTTPException(status_code=400,
+                            detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))
+    glb = _glb(ctx, code)
+    try:
+        n = INTRADAY_MULTI_DEFAULT_DAYS if days in (None, "") else int(days)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="非法 days：%r（需整数）" % (days,))
+    n = max(1, min(INTRADAY_MULTI_MAX_DAYS, n))
+    slots = _slots()
+    today8 = datetime.now().strftime("%Y%m%d")
+
+    def _d8(v: Optional[str], name: str) -> Optional[str]:
+        if not v:
+            return None
+        s = "".join(ch for ch in str(v) if ch.isdigit())[:8]
+        if len(s) != 8:
+            raise HTTPException(status_code=400, detail="非法 %s：%r（需 YYYYMMDD）" % (name, v))
+        return s
+
+    end8, before8, after8 = _d8(end, "end"), _d8(before, "before"), _d8(after, "after")
+    session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
+    grouped = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+    if not grouped:
+        return {"version": "intraday-multi-" + INTRADAY_VERSION, "code": code,
+                "end": end8 or today8, "start": end8 or today8,
+                "before": before8, "after": after8, "adj": "front",
+                "stale": True, "vol_unit": "股", "date_fallback": False,
+                "source": "none", "more": False, "session": session, "days": [], "count": 0}
+
+    window = _days_window(list(grouped), n, end8, before8, after8)
+    blocks: List[Dict[str, Any]] = []
+    prev_close = _prev_close_before(ctx, glb, window[0]) if window else None
+    for d8 in window:
+        bars = [b for b in (_bar_dict(it, True) for it in (grouped.get(d8) or [])) if b is not None]
+        pc, points = _intraday_points(bars, slots, prev_close)
+        if not points:
+            continue
+        blocks.append({"date": d8, "source": None,
+                       "prev_close": None if pc is None else round(pc, 3),
+                       "points": points, "count": len(points)})
+        prev_close = points[-1]["close"]
+    return {
+        "version": "intraday-multi-" + INTRADAY_VERSION, "code": code,
+        "end": blocks[-1]["date"] if blocks else (end8 or today8),
+        "start": blocks[0]["date"] if blocks else (end8 or today8),
+        "before": before8, "after": after8, "adj": "front",
+        "stale": not blocks, "vol_unit": "股",
+        "date_fallback": bool(not end8 and blocks and blocks[-1]["date"] != today8),
+        "source": "eltdx" if blocks else "none",
+        "more": len(window) >= n, "session": session,
+        "days": blocks, "count": sum(b["count"] for b in blocks),
+    }
