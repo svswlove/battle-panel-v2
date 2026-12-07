@@ -5,38 +5,13 @@
 """
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
-from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.shared.plugin_kit import load_sibling_module
 
-def _load_sibling_module(name: str) -> Any:
-    """三层回退加载同目录兄弟模块，兼容直接按文件路径加载与包导入。"""
-    pkg = __package__ or ""
-    if pkg:
-        try:
-            return importlib.import_module(f".{name}", package=pkg)
-        except Exception:
-            pass
-    try:
-        return importlib.import_module(f"app.plugins.watchlist.{name}")
-    except Exception:
-        pass
-    mod_path = Path(__file__).resolve().parent / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_panel_v2_watchlist_{name}", mod_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load sibling module: {mod_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_root_routes = _load_sibling_module("root_routes")
+_root_routes = load_sibling_module(__file__, __package__ or "", "watchlist", "root_routes")
 
 PANEL = "watchlist"
 PANEL_QUOTES = "watchlist_quotes"
@@ -104,15 +79,7 @@ def build_items(ctx: Any, kind: str | None, group: str | None, limit: int) -> Di
 
 
 def _load_quotes(ctx: Any) -> Dict[str, Any]:
-    getter = getattr(ctx, "panel_json", None)
-    if not callable(getter):
-        raise HTTPException(status_code=500, detail="ctx.panel_json 不可用")
-    try:
-        return getter(PANEL_QUOTES)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=503, detail="watchlist_quotes 不存在: %s" % exc)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=503, detail="watchlist_quotes 读取失败: %s" % exc)
+    return _load_named(ctx, PANEL_QUOTES)
 
 
 def build_quotes(ctx: Any) -> Dict[str, Any]:
