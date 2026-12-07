@@ -27,7 +27,6 @@ from app.core.main import create_app  # noqa: E402
 from app.plugins.emotion import engine, source  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-FRONTEND = PLUGIN_DIR / "frontend.js"
 CORE_DIR = ROOT / "app" / "core"
 
 DB_PRESENT = (paths.db_path("track_pool.db") or Path("")).is_file()
@@ -36,13 +35,11 @@ needs_db = pytest.mark.skipif(not DB_PRESENT, reason="track_pool.db 不在本机
 
 # ---------------------------------------------------------------- 插件形态
 
-def test_manifest_loads_and_declares_single_card():
+def test_manifest_loads_as_backend_only():
     m = load_manifest(PLUGIN_DIR)
     assert m.id == "emotion"
     assert m.enabled is True
-    assert [c.id for c in m.frontend.cards] == ["emotion.main"]
-    assert m.frontend.cards[0].slot == "main"
-    assert m.frontend.cards[0].title == "情绪打分"
+    assert list(m.frontend.cards) == []
 
 
 def test_manifest_is_read_only_on_track_pool():
@@ -58,21 +55,9 @@ def test_core_does_not_know_emotion():
         assert "emotion" not in text.lower(), name
 
 
-def test_frontend_is_zero_import_module():
-    text = FRONTEND.read_text(encoding="utf-8")
-    assert not re.search(r"^\s*import\s", text, re.MULTILINE), "前端必须零 import（CONTRACT §5）"
-    assert "require(" not in text
-    # 只打自己的插件端点
-    assert "/payload" in text
-    assert "stage" in text and "stage_note" in text
-
-
-def test_frontend_shows_stage_and_score_side_by_side():
-    """两套口径并列：页面必须同时渲染 stage 与分数，且不把 stage 当档位用。"""
-    text = FRONTEND.read_text(encoding="utf-8")
-    assert "规则硬判" in text
-    assert "连续打分" in text
-    assert "不合并" in text
+def test_standalone_frontend_card_retired():
+    """第三阶段：emotion 剥离独立隐藏前端卡，保留纯后端 API 供 thermometer 消费。"""
+    assert not (PLUGIN_DIR / "frontend.js").exists()
 
 
 # ---------------------------------------------------------------- 晋级率复算（合成数据）

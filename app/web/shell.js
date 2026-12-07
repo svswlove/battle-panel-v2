@@ -43,7 +43,7 @@ const PM_AMV = 'v2:openAmv';
 const ASSET_B = '&b=20261125f';
 const CMP_PASS_MAX = 300;
 
-// 侧栏导航兜底表（manifest.nav 优先）；amv / kline / paper / score / emotion / news 不占导航位。
+// 侧栏导航兜底表（manifest.nav 优先）；amv / kline / paper / news 不占导航位；score / emotion 为纯后端插件。
 const NAV = [
   { key: 'dashboard::dashboard.main',       label: '仪表盘',
     icon: '<path d="M4 19a8 8 0 0 1 16 0"/><path d="M12 19l4.5-5"/>' },
@@ -63,7 +63,7 @@ const NAV = [
     icon: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>' },
   { key: 'selection::selection.main',       label: '选股',
     icon: '<path d="M4 5h16"/><path d="M6 10h12"/><path d="M8 15h8"/><path d="M10 20h4"/>' },
-  // 已撤入口：score::score.main / emotion::emotion.main（仍可由 ?card= 直接打开）
+  // score / emotion 已转为纯后端数据插件（独立隐藏前端卡已于第三阶段剥离）
   { key: 'thermometer::thermometer.main',   label: '情绪温度计',
     icon: '<path d="M9.2 3.6a2.8 2.8 0 0 1 5.6 0v8.5a3.9 3.9 0 1 1-5.6 0z"/><path d="M12 8.6v6.6"/><path d="M15.2 6.4h3M15.2 9.2h2.2M15.2 12h3"/>' },
   { key: 'valuation::valuation.main',       label: '估值',

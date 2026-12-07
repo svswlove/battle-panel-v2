@@ -14,9 +14,7 @@
   },
   "frontend": {
     "module": "frontend.js",
-    "cards": [
-      {"id": "score.main", "title": "个股打分", "slot": "main", "order": 72}
-    ]
+    "cards": []
   },
   "data": {
     "read": [],

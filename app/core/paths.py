@@ -464,24 +464,6 @@ READABLE_LIB: dict[str, LibSpec] = {
         path=WS / "Hubagent" / "01" / "_tools" / "l2_mf.py",
         exports=("build_mf", "DEFAULT_LOOKBACK", "LOOKBACK_MIN", "LOOKBACK_MAX"),
     ),
-    # AMV 多空判定状态树（2026-10-30 由 8002 迁入 8810）：口径唯一源 =
-    # `夏天-activity/工具/amv_state_tree.py`。旧 8002 `/api/state_tree` 与本插件同源同码。
-    #
-    # **只导出纯函数与常量，不导出 `build_payload` / `load_daily` / `load_bars`**：
-    # 那三个是「自带 sqlite 连接 + 自带 eltdx 客户端」的取数装配入口，交出去等于给插件
-    # 一条绕过 READABLE_DB / ctx.quotes 的后门（CONTRACT §8.1 同一条理由）。
-    # 取数一律由插件走 `ctx.db_read` / `ctx.quotes` / `ctx.amv_live`，本库只做判定。
-    # import 期零副作用：顶层只有常量、`import amv_regime`、和一次 sys.path 守卫（AST 扫描通过）。
-    "amv_state_tree": LibSpec(
-        path=_TOOLS / "amv_state_tree.py",
-        exports=(
-            "evaluate", "pattern_verdict", "trigger_flags", "macd_dead_cross",
-            "clean_minute_points",
-            "S_MISS", "S_LIVE", "S_CLOSE", "S_VETO", "S_VOID", "S_NA", "S_HOLD",
-            "R_IDLE", "R_PENDING", "R_NO_LIGHT", "R_LIT", "R_VOID",
-            "DEADLINE_T", "SESSION_MINUTES",
-        ),
-    ),
     # 恐慌广度口径库（批 3b 下沉 ops）：唯一源 = engine/collectors/panic_breadth.py
     "panic_breadth": LibSpec(
         path=WS / "engine" / "collectors" / "panic_breadth.py",

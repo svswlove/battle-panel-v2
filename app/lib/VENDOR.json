@@ -12,12 +12,6 @@
       "bytes": 17388,
       "local_sha256": "751c3ca4d7bb1e36507da696c3e411fe1947f58132747de6e9ae42f786378d39"
     },
-    "amv_state_tree": {
-      "source": "夏天-activity/工具/amv_state_tree.py",
-      "source_sha256": "9dd78ac5294647df38aa40f179415660ddeab850420580c8a2c90b16b9cdde89",
-      "bytes": 25112,
-      "local_sha256": "9dd78ac5294647df38aa40f179415660ddeab850420580c8a2c90b16b9cdde89"
-    },
     "amv_struct_tag": {
       "source": "夏天-activity/工具/amv_struct_tag.py",
       "source_sha256": "1ac88bfd0526996aa5907b05f1db565e916c61cb1898006bb3dd2ced3bccaeab",

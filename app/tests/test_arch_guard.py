@@ -290,9 +290,9 @@ def test_load_plugin_rejects_arch_violations_at_runtime(tmp_path: Path) -> None:
 
 
 def test_all_real_plugins_pass_runtime_load() -> None:
-    """运行期门禁接入后，全量 20 个现役插件全部通过加载。"""
+    """运行期门禁接入后，全量 19 个现役插件全部通过加载（state_tree 已于第三阶段退役）。"""
     from app.core import main as core_main
 
     recs = core_main._load_all(ROOT / "app" / "plugins")
     bad = [(r.id, r.error) for r in recs if not r.ok]
-    assert len(recs) == 20 and not bad, (len(recs), bad)
+    assert len(recs) == 19 and not bad, (len(recs), bad)

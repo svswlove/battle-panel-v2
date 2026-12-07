@@ -14,9 +14,7 @@
   },
   "frontend": {
     "module": "frontend.js",
-    "cards": [
-      {"id": "emotion.main", "title": "情绪打分", "slot": "main", "order": 73}
-    ]
+    "cards": []
   },
   "data": {
     "read": ["track_pool.db"],

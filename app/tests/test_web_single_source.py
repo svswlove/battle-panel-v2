@@ -111,7 +111,7 @@ def test_vendor_libs_manifest_matches_disk() -> None:
     mf = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert "web" not in mf, "VENDOR.json 不应再保留 web 段"
     libs = mf.get("libs") or {}
-    assert len(libs) == 6
+    assert len(libs) == 5
     for name, rec in libs.items():
         disk_file = LIB_DIR / f"{name}.py"
         assert disk_file.is_file(), f"缺少随包口径库: {disk_file}"

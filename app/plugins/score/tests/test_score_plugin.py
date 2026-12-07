@@ -30,9 +30,7 @@ from app.core.main import create_app  # noqa: E402
 from app.plugins.score import backend as score  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-FRONTEND = PLUGIN_DIR / "frontend.js"
 BACKEND = PLUGIN_DIR / "backend.py"
-SHELL = ROOT / "app" / "web" / "shell.js"
 
 
 def _read(p: Path) -> str:
@@ -83,11 +81,11 @@ def fake_out(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- manifest / 路由
 
 
-def test_manifest_loads_and_declares_card():
+def test_manifest_loads_as_backend_only():
     m = load_manifest(PLUGIN_DIR)
     assert m.id == "score"
     assert m.enabled is True
-    assert [c["id"] for c in json.loads(_read(PLUGIN_DIR / "plugin.json"))["frontend"]["cards"]] == ["score.main"]
+    assert json.loads(_read(PLUGIN_DIR / "plugin.json"))["frontend"]["cards"] == []
     # 插件不写任何生产文件、不读任何白名单库（只读自己的产物）
     raw = json.loads(_read(PLUGIN_DIR / "plugin.json"))
     assert raw["data"]["write"] == []
@@ -101,19 +99,9 @@ def test_plugin_does_not_touch_database():
         assert bad not in src, "插件不得直连数据库（发现 %s）" % bad
 
 
-def test_frontend_contract():
-    src = _read(FRONTEND)
-    assert "export default" in src
-    assert "score.main" in src
-    assert not src.lstrip().startswith("import "), "前端必须是零 import 的原生 ES module"
-    # 点代码开 K 线：靠 shell 的 data-open-kline 委托，卡内不复刻打开逻辑
-    assert "data-open-kline" in src
-
-
-def test_shell_nav_has_one_line_for_score():
-    src = _read(SHELL)
-    assert "score::score.main" in src
-    assert src.count("score::score.main") == 1, "NAV 只应有一行，拆卸时删这一行即可"
+def test_standalone_frontend_card_retired():
+    """第三阶段：score 剥离独立隐藏前端卡，保留纯后端 API 供 selection/sector 消费。"""
+    assert not (PLUGIN_DIR / "frontend.js").exists()
 
 
 # ---------------------------------------------------------------- 端点
