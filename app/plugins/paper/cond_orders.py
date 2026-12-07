@@ -252,16 +252,9 @@ class _CondOrdersMixin:
             if sig0 not in SIGNAL_NAMES:
                 raise PaperOrderError(f"未知信号：{signal!r}（可选 {'/'.join(sorted(SIGNAL_NAMES))}）", "invalid")
         elif spec["mode"] in ("ma_pullback", "key_k"):
-            t = str(target or "auto").strip().lower()
-            allowed = (("auto", "yellow", "white") if spec["mode"] == "ma_pullback"
-                       else ("auto", "upper", "lower"))
-            if t not in allowed:
-                raise PaperOrderError("目标位可选 %s" % "/".join(allowed), "invalid")
+            t, tl = self._validate_target_tol(spec["mode"], target, tol)
             trig["target"] = t
-            tl = _f(tol if tol is not None else 0.005)
-            if tl is None or tl <= 0 or tl > 0.05:
-                raise PaperOrderError("容差需在 0–5% 之间（默认 0.5%）", "invalid")
-            trig["tol"] = round(tl, 4)
+            trig["tol"] = tl
         elif spec["mode"] in ("le", "ge"):
             p = _f(trigger_price)
             if not p or p <= 0:

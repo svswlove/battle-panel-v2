@@ -1,52 +1,8 @@
 # -*- coding: utf-8 -*-
-"""app/core/paper/orders.py · 手工下单与条件单（paper-only，4.1.2 vendoring）
+"""app/plugins/paper/orders.py · 纸面手工下单与条件单服务（paper-only）。
 
-【来源】旧 engine/core/manual_orders.py 的 ManualOrderService 移植（2026-10-23 任务书 4.1.2），
-改名 PaperOrderService。**整类删除实盘通道**（LiveManualBroker / _place_live /
-_live_account_view / live_broker() / _live 参数 / 所有 trade_mode()=="live" 分支）：
-纸面通道绝不允许存在真实下单路径（硬约束第 1 条）。
-
-【职责】把「人点一下按钮」这件事做对：校验 → 走 PaperBroker 撮合 → 回报；条件单另存一份
-计划文件，由 4.1.3 的 feed 撮合循环按最新价评估触发，触发后仍回到同一条下单主链。
-
-【边界】
-- **只服务纸面**：trade_mode() 永远返回 "paper"，live_order_enabled() 永远 False。
-  这两个方法保留是为了让上层面板/前端旧代码不用改（它们还要读这个口径），
-  但任何"切 live"的路径在本模块已不存在。
-- 不新建撮合器：成交判定、账本记账、撤单全部复用 app/plugins/paper/broker.PaperBroker。
-- 不直连行情：报价由调用方（feed / 插件）注入 quote dict，单测可注入固定值，零网络依赖。
-- 写文件只走 app/plugins/paper/state.py（不直写或直接替换文件）。
-
-【口径】
-- 买入必须 100 股整数倍；卖出允许零股，但不得超过「可卖数量」。
-- 可卖数量 = 纸面持仓 qty − 当日买入成交量（T+1 近似；纸面账本本身不记买入日期）。
-- 限价单：能立即成交就成交（对手价优先），否则留 REPORTED 由 match_pending() 按后续价格补成交。
-- 市价单：按注入的最新价成交（纸面口径，无滑点模型）。
-- 单笔金额超过纸面总资产 10% 只给 warning，不阻断——手工单由人决定，闸门留给自动链。
-- 非交易时段：市价单拒绝（没有对手盘）；限价单可挂但不成交（行情 fresh=False 时 _resolve_fill 返回 None）。
-
-【落盘】（全部在 paths.PAPER_STATE_DIR 下，见 state.PaperPaths）
-- 委托/成交：paper_trades.json（PaperBroker 既有）
-- 账户：paper_account.json（PaperBroker 既有）
-- 条件单：conditional_orders.json（本模块）
-- 挂单冻结：manual_orders_state.json（本模块，按上交所 3.2.10）
-- 手工优先锁：manual_lock.json（本模块）
-- 急停：kill_switch.json（只读判定，active=True 时一律拒单；文件缺失 = 未急停）
-
-【条件单状态机】
-  ACTIVE ──触发且下单成功──► TRIGGERED
-     ├────用户撤单──────────► CANCELLED
-     ├────过期（valid_until）► EXPIRED
-     └────触发但下单失败────► FAILED（附 reason，可在面板看见）
-  OCO：同 group 的两条，任一触发后其余 ACTIVE 腿自动 CANCELLED（reason=oco_sibling）。
-
-【本版改造点（相对旧 manual_orders.py）】
-1. 删除 LiveManualBroker 整类、_place_live、_live_account_view、live_broker()、_live 参数；
-2. trade_mode() 恒 "paper"、live_order_enabled() 恒 False（不再读 engine_state 的 live 开关）；
-3. 所有 _read_json / _write_json_atomic 改为 state.read_json / state.atomic_write_json；
-4. 路径缺省全部来自 state.get_paths(state_dir)，删掉对旧 common.paths.STATE_DIR 的依赖；
-5. now_str / to_ts_code 就地实现（原 common.tsutil 依赖切断，口径逐字照抄：
-   920xxx→北交所、6/5/9→沪、0/2/3→深、4/8→北交所，非法返回 None）。
+职责：下单校验 → PaperBroker 撮合 → 冻结/挂单补成交；条件单逻辑位于 cond_orders.py。
+边界：trade_mode() 恒 "paper"、live_order_enabled() 恒 False；写文件仅通过 state.py；报价由外部注入。
 """
 from __future__ import annotations
 
@@ -76,19 +32,10 @@ _today8 = _cond_mod._today8
 _CondOrdersMixin = _cond_mod._CondOrdersMixin
 
 __all__ = [
-    "COND_ACTIVE",
-    "COND_TERMINAL",
-    "COND_TYPES",
-    "MIN_LOT",
-    "ManualOrderError",
-    "PaperOrderError",
-    "PaperOrderService",
-    "SIGNAL_NAMES",
-    "SINGLE_ORDER_CAP_RATIO",
-    "manual_locked",
-    "mark_manual_lock",
-    "now_str",
-    "to_ts_code",
+    "COND_ACTIVE", "COND_TERMINAL", "COND_TYPES", "MIN_LOT",
+    "ManualOrderError", "PaperOrderError", "PaperOrderService",
+    "SIGNAL_NAMES", "SINGLE_ORDER_CAP_RATIO", "manual_locked",
+    "mark_manual_lock", "now_str", "to_ts_code",
 ]
 
 # 手工优先锁文件（模块级常量：保持旧调用方/测试可 monkeypatch；None = 用 state 的缺省路径）
@@ -131,13 +78,7 @@ def _default_session_ok() -> bool:
 
 
 class PaperOrderService(_CondOrdersMixin):
-    """手工委托 + 条件单（paper-only）。broker 可注入（单测用临时账本）。
-
-    与旧 ManualOrderService 的差别（逐条见模块头「本版改造点」）：
-    - 无实盘分支：trade_mode() 恒 "paper"，live_order_enabled() 恒 False；
-    - 所有读写走 app/core/paper/state.py（paths.PaperPaths）；
-    - 行情/信号/时段全部注入（session_ok / signal_provider / quotes），零外部依赖。
-    """
+    """手工委托 + 条件单（paper-only）。broker / 行情 / 信号 / 时段全部可注入，零外部依赖。"""
 
     def __init__(self, broker=None, state_dir: Optional[Any] = None,
                  cond_path: Optional[Any] = None,
@@ -169,11 +110,7 @@ class PaperOrderService(_CondOrdersMixin):
 
     # ------------------------------------------------------------------ 通用读取
     def trade_mode(self) -> str:
-        """交易模式：恒为 "paper"（旧版读 engine_state 并可能返回 live —— 本版永久删除）。
-
-        engine_state.json 仍**只读**保留（trade_mode 缺省 paper）；不存在也返回 paper，
-        绝不回退 live（纸面模块不得因为文件缺失而切到真实通道）。
-        """
+        """交易模式恒为 "paper"（即使 engine_state 缺失或非 paper 亦然）。"""
         st = state.read_json(self.engine_state_path, {}) or {}
         mode = str(st.get("trade_mode") or "paper") if isinstance(st, dict) else "paper"
         return mode if mode == "paper" else "paper"
@@ -218,10 +155,7 @@ class PaperOrderService(_CondOrdersMixin):
         return total
 
     def available_qty(self, code: str) -> int:
-        """可卖量 = 持仓 − 当日买入（T+1）− 挂单冻结。
-
-        以当日成交推算为唯一口径（账本字段 available_qty 可能滞后或缺失；
-        新买入当天无论字段如何都不可卖）。"""
+        """可卖量 = 持仓 − 当日买入（T+1）− 挂单冻结（统一以当日成交推算）。"""
         pos = self.position(code)
         qty = int((pos or {}).get("qty") or 0)
         return max(0, qty - self.bought_today(code) - self.frozen_qty(code))
@@ -328,12 +262,7 @@ class PaperOrderService(_CondOrdersMixin):
               source: str = "manual", name: str = "", note: str = "",
               meta: Optional[Dict[str, Any]] = None,
               allow_off_hours: bool = False) -> Dict[str, Any]:
-        """下手工单。返回 {order, warnings, account}。业务拒绝抛 PaperOrderError。
-
-        **只有纸面撮合一条路**（旧版 trade_mode=live 分支已删除）。
-        非交易时段：纸面同样拒——夜里下的单不可能成交，以前那样"立即成交"是假的。
-        allow_off_hours 仅供条件单手动演练（force）使用。
-        """
+        """下手工单。返回 {order, warnings, account}。业务拒绝抛 PaperOrderError。"""
         ts_code = to_ts_code(code)
         if not ts_code:
             raise PaperOrderError(f"非法证券代码：{code!r}", "invalid")
@@ -519,11 +448,7 @@ class PaperOrderService(_CondOrdersMixin):
 
     def match_pending(self, quotes: Dict[str, Dict[str, Any]],
                       only_sources: Tuple[str, ...] = ("manual", "conditional")) -> List[Dict[str, Any]]:
-        """挂单补成交：按最新价判断限价单是否轮到成交，成交走 reconcile_fill（与对账同路径）。
-
-        2026-10-21 修（主人报 002099 夜里成交）：非交易时段一律不撮合——收盘后的"最新价"
-        不是对手盘，拿它成交等于凭空成交。交易时段内仍看 quote.fresh。
-        """
+        """挂单补成交：非交易时段不撮合；交易时段内按 quote.fresh 与最新价走 reconcile_fill。"""
         if not self._session_ok():
             return []
         self._maybe_expire_stale()
@@ -561,6 +486,21 @@ class PaperOrderService(_CondOrdersMixin):
         return filled
 
     # ------------------------------------------------------------------ 内部
+    def _validate_target_tol(self, mode: str, target: Any, tol: Any) -> Tuple[str, float]:
+        """校验回踩均线 / 关键 K 条件单的目标位枚举与容差。"""
+        t = str(target or "auto").strip().lower()
+        allowed = (
+            ("auto", "yellow", "white")
+            if mode == "ma_pullback"
+            else ("auto", "upper", "lower")
+        )
+        if t not in allowed:
+            raise PaperOrderError("目标位可选 %s" % "/".join(allowed), "invalid")
+        tl = _f(tol if tol is not None else 0.005)
+        if tl is None or tl <= 0 or tl > 0.05:
+            raise PaperOrderError("容差需在 0–5% 之间（默认 0.5%）", "invalid")
+        return t, round(tl, 4)
+
     def _total_asset(self) -> float:
         cash = self.cash()
         mv = 0.0
@@ -572,9 +512,7 @@ class PaperOrderService(_CondOrdersMixin):
         return round(cash + mv, 2)
 
     def _account_view(self) -> Dict[str, Any]:
-        """账户摘要（纸面口径；旧版 live 分支已删除）。
-
-        持仓附上可卖量（T+1 近似）——前端快捷比例按这个算，不在 UI 侧重算一套口径。"""
+        """账户摘要（纸面口径），持仓附上可卖量 available_qty。"""
         acct = self.account()
         total = self._total_asset()
         pos = {}
