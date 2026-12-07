@@ -83,6 +83,7 @@ from pydantic import BaseModel
 
 from app.shared.plugin_kit import load_sibling_module
 
+from pydantic import BaseModel  # noqa: F401 - compat re-export
 
 def _load_sibling_module(name: str) -> Any:
     return load_sibling_module(__file__, __package__ or "", "ops", name)
@@ -103,107 +104,40 @@ WRITE_ALERT = "alert_plan"
 JSON_KLINE_SETTINGS = "kline_indicator_settings"
 MISC_KLINE_SETTINGS = "kline_indicator_settings"
 
-# 旧端 `_ui_notes_save` 对 html / style 的截断长度（逐字照搬）
-HTML_MAX = 800
-STYLE_MAX = 400
+_notes = _load_sibling_module("notes")
+_status_view = _load_sibling_module("status_view")
 
-# 标注生命周期（2026-10-27）。旧口径只有 status=open/resolved，新口径加 stage + history，
-# **status 由 stage 派生**，旧读法/旧前端不用改：
-#   stage ∈ {verified, rejected} → status=resolved
-#   其余                         → status=open
-# 老数据没有 stage：resolved→verified、open→open；只在读时补（_norm_note），不写回。
-STAGES = ("open", "doing", "fixed", "verified", "rejected")
-CLOSED_STAGES = ("verified", "rejected")
+HTML_MAX = _notes.HTML_MAX
+STYLE_MAX = _notes.STYLE_MAX
+STAGES = _notes.STAGES
+CLOSED_STAGES = _notes.CLOSED_STAGES
+_now = _notes._now
+UiNoteBody = _notes.UiNoteBody
+UiNoteResolve = _notes.UiNoteResolve
+UiNoteUpdate = _notes.UiNoteUpdate
+UiNoteStage = _notes.UiNoteStage
+UiNoteDelete = _notes.UiNoteDelete
+UiNotePurge = _notes.UiNotePurge
+OpsRunBody = _notes.OpsRunBody
+AlertPlanToggleBody = _notes.AlertPlanToggleBody
+AlertPlanDeleteBody = _notes.AlertPlanDeleteBody
+TradeModeBody = _notes.TradeModeBody
+_open_count = _notes._open_count
+_stage_of = _notes._stage_of
+_history_of = _notes._history_of
+_norm_note = _notes._norm_note
+_apply_stage = _notes._apply_stage
+_stats = _notes._stats
+_run_action = _status_view._run_action
 
-# 同一文件的读-改-写串行化（三份文件互不相关，各一把锁，不互相阻塞）
+def _panic_payload(ctx: Any) -> Any:
+    return _status_view._panic_payload(ctx, _panic_calc, PANEL_PANIC)
+
 _LOCK_NOTES = threading.Lock()
 _LOCK_ENGINE = threading.Lock()
 _LOCK_ALERT = threading.Lock()
 
 
-def _now() -> str:
-    """旧端 `time.strftime("%Y-%m-%d %H:%M:%S")` 同格式（本地时间，不带毫秒）。"""
-    return time.strftime("%Y-%m-%d %H:%M:%S")
-
-
-# ---------------------------------------------------------------- 请求体模型
-#
-# 字段与默认值逐字对齐旧端 `engine/server.py` 的 UiNoteBody / UiNoteUpdate /
-# UiNoteResolve / AlertPlanToggleBody / AlertPlanDeleteBody / TradeModeBody；
-# OpsRunBody 对应旧端 `api_ops_run(body: dict)` 的 `key`/`task` 二选一口径。
-
-
-class UiNoteBody(BaseModel):
-    selector: str = ""
-    text: str = ""
-    page: str = ""
-    elem: str = ""
-    html: str = ""
-    style: str = ""
-    x: float = 0
-    y: float = 0
-
-
-class UiNoteResolve(BaseModel):
-    id: str = ""
-    note: str = ""
-    by: str = "01"
-
-
-class UiNoteUpdate(BaseModel):
-    id: str = ""
-    text: str = ""
-
-
-class UiNoteStage(BaseModel):
-    """阶段流转（新增）。`by` 写 history；`expected` 非空时做乐观并发校验。"""
-
-    id: str = ""
-    to: str = ""
-    note: str = ""
-    ref: str = ""
-    by: str = "01"
-    expected: str = ""
-
-
-class UiNoteDelete(BaseModel):
-    """删一条标注（2026-11-06）。`expected` 非空时同样做乐观并发校验。"""
-
-    id: str = ""
-    expected: str = ""
-
-
-class UiNotePurge(BaseModel):
-    """按阶段批量清理（2026-11-06）。只允许 closed 阶段；`expect_count`>=0 时核条数。"""
-
-    stage: str = ""
-    expect_count: int = -1
-
-
-class OpsRunBody(BaseModel):
-    """手动触发 body（旧端 `api_ops_run(body: dict)`）：`key` 或 `task`，二选一。"""
-
-    key: str = ""
-    task: str = ""
-
-
-class AlertPlanToggleBody(BaseModel):
-    dp_id: str
-    enabled: bool = True
-    signer: str = "主人"
-
-
-class AlertPlanDeleteBody(BaseModel):
-    dp_id: str
-    signer: str = "主人"
-
-
-class TradeModeBody(BaseModel):
-    trade_mode: str = "live"
-    signer: str = "主人"
-
-
-# ---------------------------------------------------------------- 读通道
 
 
 def _notes_doc(ctx: Any) -> Dict[str, Any]:
@@ -249,69 +183,6 @@ def _engine_state(ctx: Any) -> Dict[str, Any]:
     return doc
 
 
-def _open_count(notes: List[Dict[str, Any]]) -> int:
-    return sum(1 for n in notes if isinstance(n, dict) and n.get("status") == "open")
-
-
-def _stage_of(n: Dict[str, Any]) -> str:
-    """当前阶段；老数据按 status 推导（resolved→verified），不认非法值。"""
-    st = str(n.get("stage") or "").strip()
-    if st in STAGES:
-        return st
-    return "verified" if n.get("status") == "resolved" else "open"
-
-
-def _history_of(n: Dict[str, Any]) -> List[Dict[str, Any]]:
-    h = n.get("history")
-    return [x for x in h if isinstance(x, dict)] if isinstance(h, list) else []
-
-
-def _norm_note(n: Dict[str, Any]) -> Dict[str, Any]:
-    """读时视图：补齐 stage/history/owner/stage_at，**不改盘**（不借一次 list 重写历史数据）。"""
-    out = dict(n)
-    out["stage"] = _stage_of(n)
-    out["history"] = _history_of(n)
-    out["owner"] = str(n.get("owner") or "")
-    out["stage_at"] = str(n.get("stage_at") or n.get("resolved_at") or n.get("created_at") or "")
-    return out
-
-
-def _apply_stage(n: Dict[str, Any], to: str, note: str, ref: str, by: str, at: str) -> Dict[str, Any]:
-    """改一条标注的阶段并追加 history（调用方持 _LOCK_NOTES）。"""
-    frm = _stage_of(n)
-    n["stage"] = to
-    n["stage_at"] = at
-    if by:
-        n["owner"] = by
-    h = _history_of(n)
-    h.append({"at": at, "by": by or "", "from": frm, "to": to,
-              "note": note or "", "ref": ref or ""})
-    n["history"] = h
-    closed = to in CLOSED_STAGES
-    n["status"] = "resolved" if closed else "open"
-    if closed:
-        n["resolved_at"] = at
-        n["resolve_note"] = note or ""
-    else:  # 重开/退回：旧结论清掉，但 history 里仍留着（可追溯，不是删除）
-        n["resolved_at"] = ""
-        n["resolve_note"] = ""
-    return n
-
-
-def _stats(notes: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """全量统计（不受 list 过滤影响）：各阶段条数 + 各页面条数。"""
-    by_stage = {s: 0 for s in STAGES}
-    by_page: Dict[str, int] = {}
-    valid = [n for n in notes if isinstance(n, dict)]
-    for n in valid:
-        by_stage[_stage_of(n)] += 1
-        p = str(n.get("page") or "(未标页)")
-        by_page[p] = by_page.get(p, 0) + 1
-    return {"total": len(valid),
-            "open": sum(by_stage[s] for s in STAGES if s not in CLOSED_STAGES),
-            "by_stage": by_stage, "by_page": by_page}
-
-
 def _save_notes(ctx: Any, doc: Dict[str, Any]) -> None:
     try:
         ctx.state_write(STATE_UI_NOTES, doc)
@@ -348,72 +219,7 @@ def _save_alert(ctx: Any, doc: Dict[str, Any]) -> None:
                             % (type(exc).__name__, exc))
 
 
-# ---------------------------------------------------------------- 恐慌广度（M1 A1）
 
-def _panic_payload(ctx: Any) -> Any:
-    """旧 `api_panic`（`engine/server.py:1268`）的装配。
-
-    分档与旧端逐条一致：无序列库 → 503 `{ok:false, error:"no_store", hint}`；
-    有库但算不出行 → 200 `{ok:false, error:"no_data"}`（旧端 `build_panic_payload` 的返回）。
-
-    与旧端的差异：**不跑后台追加自愈**（旧端收盘后会起单飞线程 `append_day` 写生产库）。
-    v2 渲染路径纯只读；补齐由盘后链 `panic_breadth.py --append` 负责（见 HANDOFF §A1）。
-    """
-    if PANEL_PANIC not in getattr(ctx.manifest, "panel_read", ()):
-        raise HTTPException(
-            status_code=500,
-            detail="panic_breadth 未在 manifest.data.panel 声明（白名单双校验的第一半）",
-        )
-    try:
-        doc = _panic_calc.load_store_doc()
-    except _panic_calc.PanicError as exc:
-        raise HTTPException(status_code=503, detail="恐慌广度口径模块不可用：%s" % (exc,))
-    if not (doc.get("series") or []):
-        return JSONResponse(
-            {"ok": False, "error": "no_store",
-             "hint": "先跑 python collectors/panic_breadth.py --backfill"},
-            status_code=503,
-        )
-    try:
-        payload = _panic_calc.payload(ctx.quotes, store_doc=doc, ctx=ctx)
-    except _panic_calc.PanicError as exc:
-        raise HTTPException(status_code=503, detail="恐慌广度口径模块不可用：%s" % (exc,))
-    return JSONResponse(payload)
-
-
-# ---------------------------------------------------------------- 固定动作（M1 A2~A4）
-
-def _run_action(ctx: Any, name: str) -> Any:
-    """调 `ctx.ops_action`，把旧端形状译成 HTTP；错误分档与旧端逐条对应。
-
-    · `http=429`（旧端 `HTTPException(429)`）→ 429
-    · `http=504`（旧端超时）→ 504
-    · `http=503`（旧仓模块缺失/导入失败）→ 503
-    · `http=500`（旧端 `detail=f"刷新失败：…"`）→ 500
-    · 其余（含 `status=ok/started/busy` 的正常体）→ 200，体原样透传（去掉内部 `http` 键）
-
-    429/504/503/500 的体统一成 `{ok, detail, status}`：旧端这些分支都是 `HTTPException(detail=...)`，
-    前端读 `detail` 显示；而正常体（`ok:false` + `reason`）旧端是 **200**，这里不动。
-    """
-    try:
-        out = ctx.ops_action(name)
-    except PermissionError as exc:
-        raise HTTPException(status_code=500,
-                            detail="ops_run 未在 manifest.data.ops_run 声明：%s" % (exc,))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="动作名非法：%s" % (exc,))
-    if not isinstance(out, dict):
-        raise HTTPException(status_code=503, detail="后台动作返回了非对象：%s" % type(out).__name__)
-    body = {k: v for k, v in out.items() if k != "http"}
-    code = out.get("http")
-    if isinstance(code, int) and code >= 400:
-        detail = body.get("detail") or body.get("reason") or "后台动作失败"
-        return JSONResponse({"ok": False, "detail": detail, "status": body.get("status")},
-                            status_code=code)
-    return JSONResponse(body)
-
-
-# ---------------------------------------------------------------- register
 
 
 def register(ctx: Any) -> APIRouter:
@@ -589,64 +395,6 @@ def register(ctx: Any) -> APIRouter:
 
     # ============================================================ 2. 运维快照（只读）+ 手动触发（未实现）
 
-    @router.get("/ops.json")
-    def ops_json(refresh: int = Query(default=0)) -> Dict[str, Any]:
-        """后台任务监控快照（读落盘产物；`refresh=1` 先重算再读）。
-
-        2026-10-26 旧端口下线：改前 `refresh` 只是兼容旧前端的空参数（v2 不跑 schtasks/WMI），
-        重算靠 8800 的 GET 现场 build。 8800 退役后没有现场重算口，快照会停在上一夜，
-        所以把 `refresh=1` 接成**真重算**（`ctx.ops_action("ops_snapshot")` → core
-        调 `ops_status.build(force=True, write=True)`，耗时 ~5s，只给刷新按钮按需用）。
-
-        重算失败**不丢旧快照**：回退读已有文件，并在 `_refresh` 字段如实告知失败原因。
-        """
-        refresh_error = None
-        if refresh:
-            try:
-                out = ctx.ops_action("ops_snapshot")
-                if not (isinstance(out, dict) and out.get("ok")):
-                    refresh_error = (out or {}).get("detail") or "重算未成功"
-            except Exception as exc:  # noqa: BLE001 - 重算失败不顶掉可读的旧快照
-                refresh_error = "%s: %s" % (type(exc).__name__, exc)
-        try:
-            doc = ctx.panel_json(PANEL_OPS)
-        except FileNotFoundError:
-            raise HTTPException(
-                status_code=404,
-                detail="ops_status.json 缺失（聚合器尚未落盘；现由 postclose_chain 的 opssnap 步产出）",
-            )
-        except PermissionError as exc:
-            raise HTTPException(status_code=500, detail="ops 未在插件清单声明：%s" % (exc,))
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=503, detail="后台状态聚合快照读取失败：%s: %s"
-                                % (type(exc).__name__, exc))
-        if refresh_error:
-            doc = dict(doc)
-            doc["_refresh"] = {"ok": False, "detail": refresh_error}
-        return doc
-
-    @router.post("/ops/run")
-    def ops_run(body: OpsRunBody) -> Dict[str, Any]:
-        """手动触发数据类计划任务（旧端 `api_ops_run` → `ops_status.run_manual`）。
-
-        语义单源在旧仓（白名单/任务状态/冷却/跨进程锁全在那里），本层只做：
-        取名字 → `ctx.ops_run`（core 门面）→ 原样透传返回体。
-        闸口失败（旧仓缺失）→ 503，不谎报「已触发」。
-        """
-        name = (body.key or body.task or "").strip()
-        if not name:
-            raise HTTPException(status_code=400, detail="缺少 key（计划任务名）")
-        try:
-            return ctx.ops_run(name)
-        except PermissionError as exc:
-            raise HTTPException(status_code=500,
-                                detail="ops_run 未在 manifest.data.ops_run 声明：%s" % (exc,))
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail="手动更新不可用：%s" % (exc,))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="任务名非法：%s" % (exc,))
-
-    # ============================================================ 3. 交易模式
 
     @router.get("/trade_mode")
     def get_trade_mode() -> Dict[str, Any]:
@@ -725,101 +473,8 @@ def register(ctx: Any) -> APIRouter:
 
     # ============================================================ 5. 恐慌广度（M1 A1）
 
-    @router.get("/panic")
-    def panic():
-        """冰点监控·恐慌广度（旧 `api_panic`，`engine/server.py:1268`）。
-
-        当前值 + 状态标签 + 三项拆解（值/250 日分位）+ 近 120 日序列。
-        装配在 core `panic_calc`（算法动态加载旧仓，快照走 `ctx.quotes`）。
-        """
-        return _panic_payload(ctx)
-
-    # ============================================================ 6. 旧端固定动作（M1 A2~A4）
-
-    @router.post("/amv_refresh")
-    def amv_refresh():
-        """按需刷新实时活跃市值（旧 `api_amv_refresh`，`engine/server.py:2235`）。
-
-        前端：`index.html:5277` 「刷新活跃市值」按钮。`ok:false` + `reason` 仍是 **200**（旧端同）。
-        """
-        return _run_action(ctx, "amv_refresh")
-
-    @router.post("/sector_track_backfill")
-    def sector_track_backfill():
-        """板块轨迹缺口补齐（旧 `api_sector_track_backfill`，`engine/server.py:2292`）。
-
-        前端：`index.html:4050`。返回 `status=ok|started|busy|error`；状态查询仍走
-        `compat_sector` 的 `/api/sector_track_backfill_status`（本插件不接管）。
-        """
-        return _run_action(ctx, "sector_backfill")
-
-    # 2026-10-30：`POST /sector/restart` 随 8002 下线一并摘除（主人 2026-10-30 拍板）。
-    # 旧口径（2026-10-26）是留一个返回 retired/410 的桩给旧调用方看；此桩已无调用方，
-    # 留着只会把 8002 的指针留在代码里，故整条删除。板块数据由 sector 插件直接提供。
-
-    # ============================================================ 7. M1 B 组（K 线周边两个根路径端点）
-    #
-    # 为什么挂在 ops 而不是 kline：旧前端请求的是**根路径**
-    # `/api/kline-indicator-settings` 与 `/api/kline/{code}/xdxr`，而 kline 插件是
-    # `mount=plugin`（/api/p/kline/*）。core 目前是「一插件一路由表、挂一个前缀」，
-    # 不支持同一插件挂两前缀；`app/core/main.py` 不在本单白名单内。
-    # 所以 HTTP 壳放在本插件（已是 mount=root，先例：ui_notes/trade_mode 也是根路径杂项），
-    # **语义全部在 core**：除权除息取数 = `app/core/quotes.py::xdxr()`（M1 新增通道），
-    # 设置读写 = `ctx.json_read` / `ctx.misc_write`（白名单 + 备份 + 原子 + 审计）。
-    # 本插件不持有任何 K 线业务逻辑，迁到 kline 只需搬路由（见 HANDOFF §B 遗留）。
-
-    @router.get("/kline-indicator-settings")
-    def get_kline_indicator_settings() -> Any:
-        """读指标设置（旧 `engine/server.py:719`）：无文件/坏文件 → `{}`（旧端同，不 404）。"""
-        try:
-            doc = ctx.json_read(JSON_KLINE_SETTINGS)
-        except FileNotFoundError:
-            return JSONResponse({})
-        except PermissionError as exc:
-            raise HTTPException(status_code=500,
-                                detail="kline_indicator_settings 未在插件清单声明：%s" % (exc,))
-        except (ValueError, OSError):
-            # 旧端：解析失败也回 {}（前端 mergeSettings 会当无设置，不报错）
-            return JSONResponse({})
-        return JSONResponse(doc if isinstance(doc, dict) else {})
-
-    @router.put("/kline-indicator-settings")
-    def put_kline_indicator_settings(body: Optional[Dict[str, Any]] = Body(default=None)) -> Any:
-        """存指标设置（旧 `engine/server.py:732`）：整分 dict 覆盖写，tmp+replace 原子。
-
-        前端（`kline_lc.js:3453-3457`）是「GET 整分 → 只改 kline_lc 键 → PUT 整分」，
-        所以本端点**必须保留未知顶层键**（如 tckx 预览页的 main/sub）。
-        空 body / 非对象 → 落 `{}`（旧端 `body or {}` 同口径）。
-        """
-        try:
-            ctx.misc_write(MISC_KLINE_SETTINGS, body if isinstance(body, dict) else {})
-        except PermissionError as exc:
-            raise HTTPException(status_code=500,
-                                detail="kline_indicator_settings 未在 data.misc 声明：%s" % (exc,))
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=500, detail="设置写入失败: %s: %s"
-                                % (type(exc).__name__, exc))
-        return JSONResponse({"ok": True})
-
-    @router.get("/kline/{ts_code}/xdxr")
-    def kline_xdxr(ts_code: str) -> Any:
-        """除权除息事件（旧 `engine/server.py:672`）：`{code, date, events[]}`。
-
-        形状逐键对齐旧端：`date` 是**查询日**（YYYYMMDD，不是事件日），`events[]` 每项
-        `{date, category, type, fenhong, songzhuangu, peigu, peigujia}`；只有 category=1
-        （除权除息）带四个数字，其余为 null。取数走 `ctx.quotes.xdxr()`（core 新通道）。
-
-        **非法代码不报 4xx**：旧端 `api_kline_xdxr` 对任何字符串都回 `200 {code, date, events:[]}`
-        （`_tdx_market` 认不出 → `_fetch_xdxr` 空表）；实测 8800 对 `notacode` 就是 200。
-        为同参对齐逐条一致，这里也回 200 + 空表（前端 `kline_lc.js:3131` 只需 `.ok`）。
-        """
-        code = str(ts_code or "").split(".")[0]
-        events: List[Dict[str, Any]] = []
-        try:
-            events = ctx.quotes.xdxr(ts_code)
-        except Exception:  # noqa: BLE001 - 行情源不可用 → 空表（旧端同降级，前端 .catch 兑 null）
-            events = []
-        return JSONResponse({"code": code, "date": datetime.now().strftime("%Y%m%d"),
-                             "events": events})
-
+    _status_view.register_status_routes(
+        router, ctx, panic_calc_mod=_panic_calc, panel_ops=PANEL_OPS, panel_panic=PANEL_PANIC,
+        json_kline_settings=JSON_KLINE_SETTINGS, misc_kline_settings=MISC_KLINE_SETTINGS,
+    )
     return router

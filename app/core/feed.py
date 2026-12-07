@@ -34,121 +34,33 @@ from app.core import quotes
 
 logger = logging.getLogger("panel_v2.core.feed")
 
-# ---------------------------------------------------------------- 常量（口径）
-
-# 回调队列上限：QMT 整推一秒可能上百条，消费者慢一拍也不该丢行情；
-# 但**必须**有上限——否则行情端抖动 + 消费者卡死会把内存吃光。
-QUEUE_MAXSIZE = 20000
-# 队列满时丢弃计数上限（仅用于 status 观测，不做限流）
-TICK_MAX_AGE_S = 300.0        # `quote()` 超过 5 分钟视为不可用（返回 None）
-OVERLAY_WINDOW_S = 5.0        # `order_quote()` 只吃 5 秒内的 QMT tick
-FRESH_WINDOW_S = 120          # fresh 口径与旧 8800 一致：0 <= now_sec - quote_sec <= 120
-# supervisor 巡检间隔：保证 `ensure()` 的新代码 ≤1s 内补订阅
-SUPERVISOR_INTERVAL_S = 1.0
-# 「订阅清单」重读间隔（4.1.3b）：`set_interest_provider(fn)` 注入的 fn 每 15 秒取一次，
-# 持仓/条件单/挂单一变就能在 15s 内被 `ensure()` 增量补订阅。
-INTEREST_INTERVAL_S = 15.0
-# 五档档数（与 quotes.QUOTE5_MAX_LEVELS 同口径，QMT 也只推 5 档）
-MAX_LEVELS = 5
-
-
-# ---------------------------------------------------------------- 交易时段
-
-
-def _in_session(now: datetime | None = None) -> bool:
-    """是否在连续竞价时段（工作日 09:30–11:30 / 13:00–15:00）。
-
-    刻意不引入交易历模块：这里只用来**判断要不要做断流自愈**，
-    节假日多判几次重连无害（重连本身有 `reconnect_throttle_s` 节流）；
-    反过来漏判就会在盘中把断流当正常，那才是真问题。
-    """
-    n = now or datetime.now()
-    if n.weekday() >= 5:          # 5=周六 6=周日
-        return False
-    t = n.time()
-    return (_dtime(9, 30) <= t <= _dtime(11, 30)) or (_dtime(13, 0) <= t <= _dtime(15, 0))
-
-
-# ---------------------------------------------------------------- 小工具
-
-
-def _num(v: Any) -> float | None:
-    """转 float；非有限数（NaN/inf）或不可转 → None（不补零、不编造）。"""
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    if f != f or abs(f) == float("inf"):   # NaN / inf
-        return None
-    return f
-
-
-def _int(v: Any) -> int | None:
-    try:
-        return int(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def _fmt_tick_time(v: Any) -> str | None:
-    """QMT `time`（**毫秒**时间戳）→ `HH:MM:SS`；非法 → None。
-
-    兼容两种上游：毫秒（>1e11，QMT 原生）与秒（旧端个别接口）。
-    """
-    ts = _num(v)
-    if ts is None or ts <= 0:
-        return None
-    if ts > 1e11:                 # 毫秒
-        ts /= 1000.0
-    try:
-        return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
-def _fresh_from_time(quote_time: Any, window_s: int = FRESH_WINDOW_S) -> bool:
-    """`quote_time`（HH:MM:SS）是否在当前时刻前 window_s 秒内。
-
-    优先复用 `quotes._fresh_from_time`（旧 8800 逐字移植，跨零点判 False 的口径一致）；
-    拿不到（被改名/缺失）时走本文件的等价实现，**不因缺函数而判 True**。
-    """
-    fn = getattr(quotes, "_fresh_from_time", None)
-    if callable(fn):
-        try:
-            return bool(fn(quote_time))
-        except Exception:  # noqa: BLE001 - 兜底走下面的等价实现
-            pass
-    try:
-        s = str(quote_time or "")
-        if len(s) < 5:
-            return False
-        h, m = int(s[0:2]), int(s[3:5])
-        sec = int(s[6:8]) if len(s) >= 8 else 0
-        qsec = h * 3600 + m * 60 + sec
-        n = datetime.now()
-        nsec = n.hour * 3600 + n.minute * 60 + n.second
-        return 0 <= nsec - qsec <= window_s
-    except (TypeError, ValueError):
-        return False
-
-
-def _levels(prices: Any, vols: Any) -> list[dict[str, Any]]:
-    """`bidPrice`/`bidVol`（或 ask 同理）→ `[{price, vol}]`，只留 price>0 的前 5 档。
-
-    `vol` 保持 QMT 原样（单位：手），`price` round(3)；
-    价格非正 / 字段缺失一律跳过该档——**留空比填 0 安全**（0 会被当成有效档位）。
-    """
-    out: list[dict[str, Any]] = []
-    plist = list(prices) if isinstance(prices, (list, tuple)) else []
-    vlist = list(vols) if isinstance(vols, (list, tuple)) else []
-    for i, raw in enumerate(plist[:MAX_LEVELS]):
-        price = _num(raw)
-        if price is None or price <= 0:
-            continue
-        vol = _int(vlist[i]) if i < len(vlist) else None
-        out.append({"price": round(price, 3), "vol": vol})
-    return out
-
+from app.core.feed_helpers import (  # noqa: F401 - re-export
+    FRESH_WINDOW_S,
+    INTEREST_INTERVAL_S,
+    MAX_LEVELS,
+    OVERLAY_WINDOW_S,
+    QUEUE_MAXSIZE,
+    SUPERVISOR_INTERVAL_S,
+    TICK_MAX_AGE_S,
+    _fmt_tick_time,
+    _fresh_from_time,
+    _in_session,
+    _int,
+    _levels,
+    _num,
+    apply_order_overlay,
+    build_quote_view,
+    code_keys,
+    collect_new_codes,
+    compute_new_subscriptions,
+    dispatch_listeners,
+    drain_batch,
+    enqueue_latest,
+    format_status,
+    join_threads,
+    parse_tick,
+    probe_xt_ready,
+)
 
 # ---------------------------------------------------------------- QuoteFeed
 
@@ -267,13 +179,7 @@ class QuoteFeed:
         threads_to_join = list(self._threads)
         if poll_th is not None:
             threads_to_join.append(poll_th)
-        for th in threads_to_join:
-            if th is threading.current_thread():
-                continue
-            try:
-                th.join(timeout=2.0)
-            except Exception:  # noqa: BLE001
-                pass
+        join_threads(threads_to_join, threading.current_thread())
         self._threads = []
         with self._lock:
             self._state = "STOPPED"
@@ -287,18 +193,8 @@ class QuoteFeed:
         入参统一成 QMT 口径 `600519.SH`（`sh600519` 也能接受，这里归一）；
         无法归一的原样登记——订阅失败会在 status.error 里暴露，**不静默丢**。
         """
-        if isinstance(codes, str):
-            codes = [codes]
-        add: list[str] = []
         with self._lock:
-            for raw in codes or ():
-                key = str(raw or "").strip()
-                if not key:
-                    continue
-                ts = quotes.to_ts_code(key) or key
-                if ts not in self._codes:
-                    self._codes.add(ts)
-                    add.append(ts)
+            add = collect_new_codes(codes, self._codes, quotes.to_ts_code)
         if add:
             logger.debug("QuoteFeed 登记待订阅: %s", sorted(add))
 
@@ -351,17 +247,7 @@ class QuoteFeed:
     # ------------------------------------------------------------ 读快照
 
     def _keys(self, code: str) -> list[str]:
-        """一条代码的可能键：原样 + `600519.SH` + 小写前缀形式（订阅/查询混用都能命中）。"""
-        raw = str(code or "").strip()
-        if not raw:
-            return []
-        out = [raw]
-        ts = quotes.to_ts_code(raw)
-        for cand in (ts, raw.upper(), raw.lower()):
-            if cand and cand not in out:
-                out.append(cand)
-        return out
-
+        return code_keys(code, quotes.to_ts_code)
     def quote(self, code: str) -> dict | None:
         """最近一条 QMT tick（**副本**）+ 现算 `fresh` / `age_s`；无或太旧 → None。
 
@@ -377,22 +263,7 @@ class QuoteFeed:
                     break
         if tick is None:
             return None
-        mono = tick.get("mono")
-        ts_val = float(tick.get("ts") or 0.0)
-        ts_init = tick.get("_ts_init")
-        if mono is not None and (ts_init is None or ts_val == float(ts_init)):
-            age = max(0.0, time.monotonic() - float(mono))
-        else:
-            age = time.time() - ts_val
-        if age > TICK_MAX_AGE_S:
-            return None
-        out = dict(tick)
-        out.pop("_ts_init", None)
-        out["bids"] = [dict(x) for x in tick.get("bids") or []]
-        out["asks"] = [dict(x) for x in tick.get("asks") or []]
-        out["age_s"] = round(age, 3)
-        out["fresh"] = _fresh_from_time(out.get("quote_time"))
-        return out
+        return build_quote_view(tick, time.monotonic(), time.time())
 
     def snapshot(self, codes: Iterable[str]) -> dict[str, dict]:
         """批量快照：{输入代码: quote}；取不到的代码**不出现**（不补空壳）。"""
@@ -423,62 +294,27 @@ class QuoteFeed:
         if not isinstance(base, dict) or not base:
             return {}          # 代码无法归一 / eltdx 全空：沿用 quotes 的 {} 语义
         qm = self.quote(ts_code)
-        if qm is not None and float(qm.get("age_s") if qm.get("age_s") is not None else 999.0) <= OVERLAY_WINDOW_S:
-            if qm.get("last") is not None:
-                base["last"] = qm["last"]
-            if qm.get("bids"):
-                base["bids"] = [dict(x) for x in qm["bids"]]
-            if qm.get("asks"):
-                base["asks"] = [dict(x) for x in qm["asks"]]
-            if qm.get("quote_time"):
-                base["quote_time"] = qm["quote_time"]
-            base["fresh"] = _fresh_from_time(qm.get("quote_time"))
-            base["src"] = "qmt"
-            base["qmt_age_s"] = round(float(qm.get("age_s") or 0.0), 3)
-        else:
-            base["src"] = "eltdx"
-        return base
+        return apply_order_overlay(base, self.quote(ts_code))
 
     # ------------------------------------------------------------ 状态
 
     def status(self) -> dict[str, Any]:
         """对外状态（健康检查 / `/_health` 用）；键与任务书 §2.2-7 对齐。"""
-        now = time.monotonic()
         with self._lock:
-            state = self._state
-            connected = bool(self._connected)
-            subs = sorted(self._subscribed)
-            codes = sorted(self._codes)
-            tick_count = self._tick_count
-            last_mono = self._last_tick_mono
-            last_str = self._last_tick_at
-            recon = self._reconnects
-            err = self._error
-            listener_errors = self._listener_errors
-            dropped = self._dropped
-            interest_errors = self._interest_errors
-        age = None if last_mono is None else round(max(0.0, now - last_mono), 1)
-        return {
-            "state": state,
-            "connected": connected,
-            "subscribed": subs,
-            "subscribed_count": len(subs),
-            "codes": codes,
-            "codes_count": len(codes),
-            "tick_count": tick_count,
-            "last_tick_at": last_str,
-            "last_tick_age_s": age,
-            "reconnect_count": recon,
-            "error": err,
-            "queue_len": self._queue.qsize(),
-            "dropped": dropped,
-            "listener_errors": listener_errors,
-            # 4.1.3b：订阅清单提供方是否接上 / 故障计数（不接 = 只依赖 ensure() 显式登记）
-            "interest_provider": self._interest_fn is not None,
-            "interest_errors": interest_errors,
-            "host": f"{self._host}:{self._port}",
-            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
+            snap = dict(
+                state=self._state, connected=bool(self._connected),
+                subs=sorted(self._subscribed), codes=sorted(self._codes),
+                tick_count=self._tick_count, last_mono=self._last_tick_mono,
+                last_str=self._last_tick_at, recon=self._reconnects,
+                err=self._error, dropped=self._dropped,
+                listener_errors=self._listener_errors,
+                interest_errors=self._interest_errors,
+                has_interest=self._interest_fn is not None,
+            )
+        return format_status(
+            **snap, queue_len=self._queue.qsize(), host=self._host, port=self._port,
+            now_mono=time.monotonic(),
+        )
 
     # ------------------------------------------------------------ QMT 回调
 
@@ -516,55 +352,13 @@ class QuoteFeed:
         QMT 的 `datas` 形如 `{code: [tick, ...]}`（一批多帧），也兼容单帧 dict
         （测试/老版本接口）。
         """
-        row: Any = payload
-        if isinstance(payload, (list, tuple)):
-            if not payload:
-                return None
-            row = payload[-1]            # 末帧最新
-        if row is None:
-            return None
-        if not isinstance(row, dict):
-            # 上游换成对象：按已知字段做一次浅转换，取不到的留 None
-            row = {k: getattr(row, k, None) for k in
-                   ("lastPrice", "lastClose", "bidPrice", "bidVol",
-                    "askPrice", "askVol", "time")}
-        quote_time = _fmt_tick_time(row.get("time"))
-        last = _num(row.get("lastPrice"))
-        pre_close = _num(row.get("lastClose"))
-        # 旧 8800 cond-push 同口径：last/pre_close 缺一或 <=0 的 tick 直接丢弃，
-        # 否则 order_quote 会把 eltdx 的好价覆盖成 0。
-        if not last or last <= 0 or not pre_close or pre_close <= 0:
-            return None
-        return {
-            "code": code,
-            "last": last,
-            "pre_close": pre_close,
-            "bids": _levels(row.get("bidPrice"), row.get("bidVol")),
-            "asks": _levels(row.get("askPrice"), row.get("askVol")),
-            "quote_time": quote_time,
-            "ts": now,
-            "_ts_init": now,
-            "mono": time.monotonic(),
-            "fresh": _fresh_from_time(quote_time),
-        }
+        return parse_tick(code, payload, now, time.monotonic())
 
     def _push(self, tick: dict[str, Any]) -> None:
-        """入队；**满了丢最旧**（get 一条再 put），绝不阻塞 QMT 回调。"""
-        try:
-            self._queue.put_nowait(tick)
-            return
-        except queue.Full:
-            pass
-        try:
-            self._queue.get_nowait()
-        except queue.Empty:
-            pass
-        with self._lock:
-            self._dropped += 1
-        try:
-            self._queue.put_nowait(tick)
-        except queue.Full:
-            pass
+        """入队；满了丢最旧（绝不阻塞回调）。"""
+        if enqueue_latest(self._queue, tick):
+            with self._lock:
+                self._dropped += 1
 
     # ------------------------------------------------------------ 消费者
 
@@ -586,29 +380,16 @@ class QuoteFeed:
         evt = self._stop_evt
         if evt is not None and evt.is_set():
             return 0                     # stop() 后不得再回调 listener
-        batch: dict[str, dict[str, Any]] = {}
-        if isinstance(first, dict):
-            batch[str(first.get("code") or "")] = first
-        while True:
-            try:
-                tick = self._queue.get_nowait()
-            except queue.Empty:
-                break
-            batch[str(tick.get("code") or "")] = tick
-        batch.pop("", None)
+        batch = drain_batch(self._queue, first)
         if not batch:
             return 0
         with self._listener_lock:
             listeners = list(self._listeners)
-        for fn in listeners:
-            if evt is not None and evt.is_set():
-                break
-            try:
-                fn(batch)
-            except Exception:  # noqa: BLE001 - 单个 listener 故障不影响其他
-                with self._lock:
-                    self._listener_errors += 1
-                logger.warning("QuoteFeed listener 异常（已计数，不中断）", exc_info=True)
+        def _on_err() -> None:
+            with self._lock:
+                self._listener_errors += 1
+            logger.warning("QuoteFeed listener 异常（已计数，不中断）", exc_info=True)
+        dispatch_listeners(listeners, evt, batch, _on_err)
         return len(batch)
 
     # ------------------------------------------------------------ supervisor
@@ -715,13 +496,7 @@ class QuoteFeed:
         if xt is None:
             return False                       # `_xt()` 已写 ERROR
         try:
-            probe = getattr(xt, "qmt_port_open", None)
-            if callable(probe):
-                ok = probe()
-            else:
-                ok = xt.connect()              # 旧形状（只有 connect）
-            if not ok:
-                raise RuntimeError("行情源不可达")
+            probe_xt_ready(xt)
         except Exception as exc:  # noqa: BLE001 - 行情源没起是常态，记错误继续等
             self._set_error(f"探活失败: {type(exc).__name__}: {exc}")
             return False
@@ -760,9 +535,7 @@ class QuoteFeed:
         轮询下同样成立（重复派发会重复评估），所以 `codes - subscribed` 保留。
         """
         with self._lock:
-            codes = sorted(self._codes)
-            already = set(self._subscribed)
-        new_codes = [c for c in codes if c not in already]
+            new_codes = compute_new_subscriptions(self._codes, self._subscribed)
         if not new_codes:
             return True                 # 无新增不订阅（任务书 §2.2-2）
         with self._lock:
