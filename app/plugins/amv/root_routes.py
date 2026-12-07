@@ -189,7 +189,9 @@ def _is_custom_board(code: Any) -> bool:
     都必须过本判据；纯名字反查/个股概念标签不过滤（主人定的分界线）。
     读不到工具目录（插件不应直接依赖业务工具）→ 保守返回 True（不过滤、不丢板块）。
     """
-    if not _CUSTOM_CODE_FN:
+    with _RS_CACHE_LOCK:
+        cached_fn = _CUSTOM_CODE_FN[0] if _CUSTOM_CODE_FN else ...
+    if cached_fn is ...:
         import importlib.util  # noqa: PLC0415
         p = str(core_paths.SUMMER_TOOLS_DIR / "ths_board_pool.py")
         fn = None
@@ -198,9 +200,11 @@ def _is_custom_board(code: Any) -> bool:
             m = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(m)
             fn = m.is_custom_code
-        _CUSTOM_CODE_FN.append(fn)
-    fn = _CUSTOM_CODE_FN[0]
-    return True if fn is None else fn(code)
+        with _RS_CACHE_LOCK:
+            if not _CUSTOM_CODE_FN:
+                _CUSTOM_CODE_FN.append(fn)
+            cached_fn = _CUSTOM_CODE_FN[0]
+    return True if cached_fn is None else cached_fn(code)
 
 
 def _rs_cache_get(key: tuple, ttl: float) -> Optional[Any]:
@@ -458,12 +462,20 @@ def _rs_base(ctx: Any, level: str, days: int) -> Dict[str, Any]:
         d1 = row[0] if row else None
         if not d1:
             return {"ok": False, "detail": "stock_amv 无数据"}
-        tot = {d: v for d, v in conn.execute(
-            "SELECT date,total FROM daily_total WHERE date<=?", (d1,))}
-        dates = [r[0] for r in conn.execute(
-            "SELECT DISTINCT date FROM stock_amv WHERE date<=? ORDER BY date DESC LIMIT ?",
-            (d1, days + RS_PREHEAT))]
-        dates = sorted(d for d in dates if tot.get(d))
+        tot_rows = conn.execute(
+            "SELECT date,total FROM daily_total WHERE date<=? AND total IS NOT NULL ORDER BY date DESC LIMIT ?",
+            (d1, days + RS_PREHEAT),
+        ).fetchall()
+        if tot_rows:
+            tot = {d: v for d, v in tot_rows}
+            dates = sorted(tot)
+        else:
+            tot = {d: v for d, v in conn.execute(
+                "SELECT date,total FROM daily_total WHERE date<=?", (d1,))}
+            dates = [r[0] for r in conn.execute(
+                "SELECT DISTINCT date FROM stock_amv WHERE date<=? ORDER BY date DESC LIMIT ?",
+                (d1, days + RS_PREHEAT))]
+            dates = sorted(d for d in dates if tot.get(d))
         if len(dates) < 3:
             return {"ok": False, "detail": "交易日不足"}
         d0, d1 = dates[-2], dates[-1]
@@ -473,10 +485,13 @@ def _rs_base(ctx: Any, level: str, days: int) -> Dict[str, Any]:
         ser: Dict[str, List[Optional[float]]] = {}
         for d, s, a in conn.execute(
                 "SELECT date,stock,amv FROM stock_amv WHERE date>=? AND date<=?", (dates[0], d1)):
+            idx_d = pos.get(d)
+            if idx_d is None:
+                continue
             r = ser.get(str(s))
             if r is None:
                 r = ser[str(s)] = [None] * nD
-            r[pos[d]] = (float(a) if a is not None else 0.0)
+            r[idx_d] = (float(a) if a is not None else 0.0)
         st: Dict[str, Dict[str, Tuple[Optional[float], Optional[float]]]] = {}
         for d in (d0, d1):
             box: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
@@ -570,15 +585,20 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
     sel_code = str(code or "").strip()
     scope = "all" if str(scope or "").lower() == "all" else "board"
 
-    # 2026-11-07 盘后落盘：收盘后数据固定，先查磁盘（库 mtime 未变即命中）。
-    # 必须在 `_rs_base` 之前——那是冷启动 6.8s 的大头。
+    # 2026-11-07 盘后落盘：先查内存缓存，再查磁盘（命中回填内存），最后才调 `_rs_base`。
     if _rs_is_postclose(ctx):
         want_live = False           # 收盘后快照已停：统一走收盘口径
+    key = (lvl, sel_code, days_n, 1 if want_live else 0, scope)
+    hit = _rs_cache_get(key, RS_TTL_LIVE if want_live else RS_TTL)
+    if hit is not None:
+        return hit
+
     disk_ver = _rs_disk_version(ctx)
-    disk_key = (lvl, sel_code, days_n, 1 if want_live else 0, scope)
+    disk_key = key
     if not want_live:
         disk_hit = _rs_disk_get(ctx, disk_key, disk_ver)
         if disk_hit is not None:
+            _rs_cache_put(key, disk_hit)
             return disk_hit
 
     try:
@@ -598,13 +618,6 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
             p["stale"] = True
             return p
         return {"ok": False, "detail": base.get("detail"), "boards": [], "members": []}
-
-    # 缓存分两档（旧端 `_RS_CACHE` 同口径）：实时口径 20s，收盘口径 RS_TTL。
-    # key 必须含 want_live 位；否则 live=1 会在 20s 内把收盘口径回写到 live 请求上。
-    key = (lvl, sel_code, days_n, 1 if want_live else 0, scope)
-    hit = _rs_cache_get(key, RS_TTL_LIVE if want_live else RS_TTL)
-    if hit is not None:
-        return hit
 
     names_s, label = base["names"], base["label"]
     d0, d1, T0, T1, nD = base["d0"], base["d1"], base["T0"], base["T1"], base["nD"]
@@ -764,20 +777,22 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
                 if m:
                     members.append(m)
         else:
+            # 先算贡献排序并截断至 RS_MEMBER_CAP，再算 SVG 缩略线（同 scope==all 策略）
+            cand_m: List[Tuple[str, float]] = []
             for s in pools.get(sel, []):
                 x0, x1 = _rs_v(ser, s, i_base), _x1(s)
                 if x0 <= 0 and x1 <= 0:
                     continue
+                cand_m.append((s, x1 / T1v - x0 / T_base))
+            cand_m.sort(key=lambda t: -t[1])
+            n_members = len(cand_m)
+            for s, _ in cand_m[:RS_MEMBER_CAP]:
                 m = _mk(s)
                 if m:
                     members.append(m)
         members.sort(key=lambda x: -x["contrib"])
         for i, r in enumerate(members):
             r["rk"] = i + 1
-        if scope != "all":
-            n_members = len(members)
-            if n_members > RS_MEMBER_CAP:          # 2026-10-26 主人定：按当前排序只下发前 100 只
-                members = members[:RS_MEMBER_CAP]
 
     # 贡献分项：只要选中了板块就算（与中栏看全A还是看成分股无关——右栏详情始终对着选中板块）
     if sel and sel in pools:
