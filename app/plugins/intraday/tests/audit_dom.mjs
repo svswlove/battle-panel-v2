@@ -139,7 +139,10 @@ export async function run() {
       const out = [];
       for (let i = 0; i < n; i += 1) {
         const wob = (i % 7) - 3;
-        out.push({ t: slots[i], close: Math.round((pre + wob) * 100) / 100, avg: pre,
+        out.push({ t: slots[i], close: Math.round((pre + wob) * 100) / 100,
+          // 2026-12-07：均价线用「与收盘不同但不离谱」的值（原来恒等于 pre，画出来是死平线，
+          // 测不出“线真的画了”）；实际源里指数均价是量加权价，也在收盘附近波动
+          avg: Math.round((pre + wob * 0.6) * 100) / 100,
           volume: i ? 1e6 : 0, amount: i ? Math.round(1e8 * (1 + (i % 5)) * k) : 0, cum_volume: i ? 1e6 : 0 });
       }
       return out;
@@ -232,6 +235,10 @@ export async function run() {
           cells: cells.length,
           names: cells.map((c) => (c.querySelector('.ig-name') || {}).textContent),
           priceFilled: filled('.ig-line-up') + filled('.ig-line-down'),
+          // 均价线（2026-12-07 主人）：10 格都要有 d，而且必须有线段（只起笔不连线 = 没画）
+          avgFilled: filled('.ig-avg'),
+          avgSegments: Array.from(host.querySelectorAll('.ig-avg'))
+            .filter((n) => /L/.test(n.getAttribute('d') || '')).length,
           volFilled: filled('.ig-vup') + filled('.ig-vdown'),
           diffFilled: filled('.ig-diff-up') + filled('.ig-diff-down'),
           areaPaths: host.querySelectorAll('.ig-area').length,   // 必须 0（2026-12-05 主人：填充去掉）

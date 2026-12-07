@@ -8,7 +8,7 @@
  */
 import {
   SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, lineTonePaths, volBars, ratioText,
-  diffSeries, maxAbsOf, diffAreaPaths, applyOrder, maskByClose,
+  diffSeries, maxAbsOf, diffAreaPaths, applyOrder, maskByClose, avgLinePath,
 } from '../frontend/indexgrid.js';
 
 const out = {};
@@ -160,6 +160,33 @@ out.order = {
   partial: applyOrder(C, ['C']).map((x) => x.ts),
   stale: applyOrder(C, ['Z', 'B']).map((x) => x.ts),
   bad: applyOrder(C, null).map((x) => x.ts),
+};
+
+// ---- 均价线（2026-12-07 主人：分时网格也加均价线） ----
+// 1) 正常均价（与收盘同量级）→ 有涨幅列，与 pct 同轴
+const avgOkPts = [];
+for (let i = 0; i < 6; i += 1) {
+  avgOkPts.push({ t: P.session.slots[i], close: 3600 + i, avg: 3600.5 + i * 0.8, amount: 1e9, volume: 1e6 });
+}
+const SAvg = buildSeries({ ok: true, pre_close: 3600, session: P.session, points: avgOkPts });
+// 2) 指数坏均价（avg 恒为 100）→ 一律当没有，不画歪线
+const avgBadPts = avgOkPts.map((p, i) => ({ t: p.t, close: 3600 + i, avg: 100, amount: 1e9, volume: 1e6 }));
+const SBad = buildSeries({ ok: true, pre_close: 3600, session: P.session, points: avgBadPts });
+const pa = avgLinePath(SAvg.avg, 1, 112);
+const xs = (pa.match(/[ML]\s*(-?[\d.]+)/g) || []).map((m) => Number(m.replace(/[ML]\s*/, '')));
+let mono = true;
+for (let i = 1; i < xs.length; i += 1) if (!(xs[i] >= xs[i - 1])) mono = false;
+out.avg = {
+  okNonNull: SAvg.avg.slice(0, 6).every((v) => v !== null),
+  okPct: Math.abs(SAvg.avg[3] - ((3600.5 + 3 * 0.8) / 3600 - 1) * 100) < 1e-9,
+  badAllNull: SBad.avg.every((v) => v === null),
+  tailNull: SAvg.avg.slice(6).every((v) => v === null),
+  pathStarts: pa.slice(0, 1),
+  pathMono: mono,
+  pathShorter: avgLinePath([null, 1, null], 1, 112),
+  pathEmpty: avgLinePath([], 1, 112) === '' && avgLinePath([1], 1, 112) === '',
+  halfWithAvg: halfSpanOf([0.1, null].concat(new Array(6).fill(null))) < 1
+    && halfSpanOf([0.1, 0.4]) >= 0.43,
 };
 
 console.log(JSON.stringify(out));

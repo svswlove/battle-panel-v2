@@ -78,6 +78,9 @@ const CSS = `
   vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
 .it-card .ig-line-up { stroke:var(--up); }
 .it-card .ig-line-down { stroke:var(--down); }
+/* 均价线（2026-12-07 主人：分时网格也要均价线）：单色黄线，垫在分时线下面 */
+.it-card .ig-avg { fill:none; stroke:var(--warn); stroke-width:1.1; opacity:0.9;
+  vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round; }
 .it-card .ig-vup { stroke:var(--up); stroke-width:2.2; opacity:0.7; }
 .it-card .ig-vdown { stroke:var(--down); stroke-width:2.2; opacity:0.7; }
 

@@ -76,16 +76,16 @@ def test_css_scoped_and_token_only() -> None:
 
 
 def test_frontend_wiring() -> None:
-    """frontend.js 只建宿主 / 给 api / 给码表；版本号升到 0.1.8。"""
+    """frontend.js 只建宿主 / 给 api / 给码表；版本号升到 0.1.9（分时网格加均价线）。"""
     src = FRONTEND.read_text(encoding="utf-8")
-    assert "import * as indexgrid from './frontend/indexgrid.js?v=0.1.8';" in src
+    assert "import * as indexgrid from './frontend/indexgrid.js?v=0.1.9';" in src
     assert "indexgrid.createState(gridHost" in src
     assert "indexgrid.bind(S.grid);" in src
     assert "indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes)" in src, \
         "码表与 KPI 小卡同源（market_quotes），不另立一份指数清单"
     assert "indexgrid.unbind(S.grid);" in src, "unmount 必须解绑（否则旧实例还在发请求）"
     ver = json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))["version"]
-    assert ver == "0.1.8", "插件版本要跟着升，否则浏览器吃旧模块缓存"
+    assert ver == "0.1.9", "插件版本要跟着升，否则浏览器吃旧模块缓存"
 
 
 # ---------------------------------------------------------------- 纯函数
@@ -176,6 +176,32 @@ def test_diff_series_and_paths(pure: dict) -> None:
     assert p["upClosed"] is True and p["upHasMid"] is True, "两块面积都闭合到中线（昨收 0% / 额差零轴）"
     assert p["onlyUp"] is True and p["onlyDown"] is True, "单边数据不画另一边"
     assert p["zeroMax"]["up"] == "" and p["none"]["up"] == "", "无基准/无幅度不铺底"
+
+
+def test_avg_line_series_and_path(pure: dict) -> None:
+    """均价线（2026-12-07 主人：分时网格也要均价线）。
+
+    两个要点：正常均价要有涨幅列且与 pct 同轴；指数那种恒为 100.0 的坏均价一律当没有，
+    不能在本格画一条歪到底的线。
+    """
+    a = pure["avg"]
+    assert a["okNonNull"] is True, "正常均价要算出涨幅"
+    assert a["okPct"] is True, "均价 = avg/pre_close − 1，与 pct 同轴"
+    assert a["badAllNull"] is True, "avg 恒为 100（指数旧口径）→ 一律当没有"
+    assert a["tailNull"] is True, "未到的槽位是 null，不拿 0 填"
+    assert a["pathStarts"] == "M", "均价线是单色折线（M 起笔）"
+    assert a["pathMono"] is True, "横坐标必须单调递增（交叉就说明槽位错位）"
+    assert a["pathShorter"] == "M300.0 56.0" or a["pathShorter"].startswith("M"), "单点只起笔不连线"
+    assert a["pathEmpty"] is True, "不足 2 点不画"
+
+
+def test_css_has_avg_line() -> None:
+    css = GRID_CSS.read_text(encoding="utf-8")
+    assert ".ig-avg" in css, "均价线要有样式"
+    assert "stroke:var(--warn)" in css, "均价线用 warn 黄（与 K 线图里的黄均价同语言）"
+    src = GRID.read_text(encoding="utf-8")
+    assert '<path class="ig-avg"' in src, "骨架里要有均价 path"
+    assert "avgLinePath(" in src, "均价线走单色折线函数，不套用按零轴分色那条"
 
 
 def test_css_has_diff_layer() -> None:

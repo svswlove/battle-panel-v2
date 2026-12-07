@@ -29,7 +29,7 @@ import * as audit from './frontend/audit.js?v=0.1.7';
 import { sessionText, turnoverHtml, turnoverChart } from './frontend/audit.js?v=0.1.7';
 // 指数同屏对比（2026-12-05，v0.1.8）：第 7 节由「只有点位」升级为「分时网格 / 紧凑卡」双视图。
 // 模块自管自己的 DOM 与取数（分时只读 kline 的口径），frontend.js 只负责建宿主、给 api、给码表。
-import * as indexgrid from './frontend/indexgrid.js?v=0.1.8';
+import * as indexgrid from './frontend/indexgrid.js?v=0.1.9';
 import { injectQuotesCss } from './frontend/quotes.css.js';
 import { mqHtml, sparkCodes, SPARK_TTL_MS } from './frontend/quotes.js';
 // AMV 预测实时源（2026-10-27）：旧设计就是按需刷新 —— `POST /api/amv_refresh` →

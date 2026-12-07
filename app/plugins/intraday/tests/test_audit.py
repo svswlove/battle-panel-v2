@@ -444,6 +444,8 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
     assert g["klineLinks"] == 10, "名字可跳 K 线"
     assert g["klineCalls"] == 10 and g["baseCalls"] == 10, "今日分时 10 路 + 昨日基准 10 路"
     assert g["diffFilled"] == 10, "成交对比铺底：10 格都要画出面积（今日 1.0x vs 昨日 0.8x = 全区放量）"
+    assert g["avgFilled"] == 10, "均价线（2026-12-07）：10 格都要有路径"
+    assert g["avgSegments"] == 10, "均价线必须有线段（只起笔不连线等于没画）"
     assert g["toolInHeader"] is True, "工具条在标题栏（主人 2026-12-05 标注）"
     assert g["toolInHost"] is False, "工具条不再占图格上面一整行"
     assert g["areaPaths"] == 0, "零轴到价格线的填充已删（主人标注：那块绿底要去掉）"

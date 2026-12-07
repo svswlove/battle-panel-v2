@@ -14,9 +14,9 @@
  *   ① 单格 196px 高（参考站 515px）：盘中页已有 10 节，再撑一张 515px 的图会把下面全推走。
  *   ② 工具条只留两组：视图（分时网格 / 紧凑卡）+ 列数 1–4。模板、添加标的、
  *      观察时刻滑块、黄线开关、价格轴开关一律不做（见各条注释）。
- *   ③ 不画均价线：**eltdx 指数分钟线的 volume_lots 与 amount 是恒定的 1:10000 关系**
- *      （实测 sh000001 240 根全部 amount = lots × 10000），`avg = 累计额/累计量` 恒等于 100.0，
- *      画出来是一条死平线。参考站能画是因为它的指数成交额与量各自独立；我们不是。
+ *   ③ 2026-12-07 起画均价线：后端把指数分时均价从「恒等于 100.0 的假值」改成了
+ *      `Σ(收盘×量)/Σ量`（成交额是合成值时自动改道），所以均价线有意义了（主人要求补上）。
+ *      前端另加一道守门：均价与当日收盘区间差出 20% 就当没有，不把它画成一条歪线。
  *   ④ 不做 canvas：10 格 × 4 条 path，SVG 足够，且换主题不用回读 CSS 变量。
  *
  * 刷新：随卡片 20s 一拍（refresh → load）。10 个标的限并发 4，`Promise.allSettled` 式局部容错：
@@ -75,7 +75,8 @@ function defaultSlots() {
 /**
  * kline /intraday 的 payload → 画图用的对齐序列。
  * `pre_close` 缺失（0 / null）时涨跌幅整列为 null（不拿 0 冒充，图上就是空的）。
- * 返回：`{ok,date,pre,slots,close[],pct[],amt[],cum[],lastClose,lastPct,lastCum,maxAmt,filled}`
+ * 返回：`{ok,date,pre,slots,close[],pct[],avg[],amt[],cum[],lastClose,lastPct,lastCum,maxAmt,filled}`
+ *   `avg[]` 是均价线的涨幅列（与 pct 同轴）；算不出/不像价格的位置是 null。
  */
 export function buildSeries(payload) {
   const p = payload && typeof payload === 'object' ? payload : {};
@@ -87,6 +88,7 @@ export function buildSeries(payload) {
   const pre = finite(p.pre_close);
   const close = [];
   const pcts = [];
+  const avgRaw = [];
   const amt = [];
   const cum = [];
   let running = 0;
@@ -100,6 +102,7 @@ export function buildSeries(payload) {
     const c = pt ? finite(pt.close) : null;
     const a = pt ? (finite(pt.amount) || 0) : 0;
     close.push(c);
+    avgRaw.push(pt ? finite(pt.avg) : null);
     const v = (c != null && pre) ? (c / pre - 1) * 100 : null;
     pcts.push(v);
     amt.push(a);
@@ -113,6 +116,19 @@ export function buildSeries(payload) {
       lastCum = running;
     }
   });
+  // 均价线：只在「像价格」时才画（2026-12-07）。指数的分钟成交额是合成值（后端已改道算量加权价），
+  // 但旧缓存/别的源仍可能给 100.0 这种值 —— 与当日收盘区间差出 20% 就一律当没有，不画歪线。
+  let cLo = null;
+  let cHi = null;
+  close.forEach((v) => {
+    if (v == null) return;
+    if (cLo == null || v < cLo) cLo = v;
+    if (cHi == null || v > cHi) cHi = v;
+  });
+  const avg = avgRaw.map((a) => {
+    if (a == null || cLo == null || a < cLo * 0.8 || a > cHi * 1.2) return null;
+    return pre ? (a / pre - 1) * 100 : null;
+  });
   return {
     // 没有 pre_close 就没法画零轴对称图（也就没有涨跌幅），当不可用处理：宁可空一格也不拿收盘价冒充昨收
     ok: !!p.ok && filled > 0 && pre != null && pre > 0,
@@ -121,6 +137,7 @@ export function buildSeries(payload) {
     slots: slots,
     close: close,
     pct: pcts,
+    avg: avg,
     amt: amt,
     cum: cum,
     lastClose: lastClose,
@@ -199,6 +216,27 @@ export function lineTonePaths(vals, half, h, w) {
   out.up = st.up.d.trim();
   out.down = st.down.d.trim();
   return out;
+}
+
+/**
+ * 均价线（单色折线，2026-12-07 主人：分时网格也要均价线）：
+ * 不按多空分色（均价线只一条），缺值断开、不插值、不拿 0 填。
+ */
+export function avgLinePath(vals, half, h, w) {
+  const arr = vals || [];
+  const n = arr.length;
+  if (n < 2) return '';
+  const W = w == null ? VIEW_W : w;
+  const span = half > 0 ? half : MIN_HALF_PCT;
+  let d = '';
+  let pen = false;
+  for (let i = 0; i < n; i += 1) {
+    const v = finite(arr[i]);
+    if (v == null) { pen = false; continue; }
+    d += (pen ? 'L' : 'M') + xOf(i, n, W).toFixed(1) + ' ' + yOf(v, span, h).toFixed(1) + ' ';
+    pen = true;
+  }
+  return d.trim();
 }
 
 
@@ -490,6 +528,8 @@ function cellHtml(c) {
     // 成交对比背景（2026-12-05 主人：参考站的成交对比铺底要做进来）——垫在最下面，分时线永远在最上层
     + '<path class="ig-diff-up" d=""></path><path class="ig-diff-down" d=""></path>'
     + '<line class="ig-zero" x1="0" y1="' + (PRICE_H / 2) + '" x2="' + VIEW_W + '" y2="' + (PRICE_H / 2) + '"></line>'
+    // 均价线垫在分时线下面（2026-12-07 主人）：先画均价，再画红/绿分时，价格线永远在最上层
+    + '<path class="ig-avg" d=""></path>'
     + '<path class="ig-line-up" d=""></path><path class="ig-line-down" d=""></path>'
     + '</svg>'
     + '<svg class="ig-vol" viewBox="0 0 ' + VIEW_W + ' ' + VOL_H + '" preserveAspectRatio="none" aria-hidden="true">'
@@ -539,6 +579,7 @@ function ensureCells(st) {
     yax: Array.from(el.querySelectorAll('.ig-yax span')),
     lup: el.querySelector('.ig-line-up'),
     ldown: el.querySelector('.ig-line-down'),
+    lavg: el.querySelector('.ig-avg'),
     // 格子 DOM 引用（不再有涨跌幅面积层：2026-12-05 主人要求去掉）
     dup: el.querySelector('.ig-diff-up'),
     ddown: el.querySelector('.ig-diff-down'),
@@ -607,9 +648,13 @@ export function paint(st) {
   ensureCells(st);
   st.cells.forEach((cell) => {
     const s = st.today[cell.ts];
-    const half = halfSpanOf(s ? s.pct : []);
+    // 轴半幅要把均价也算进去：均价与收盘差得多时不并进来，线会跑到框外
+    const spanSrc = s ? s.pct.concat(s.avg) : [];
+    const half = halfSpanOf(spanSrc);
     // 分段颜色：零轴上方红、下方绿（2026-12-05 主人）；跨零在零轴上接住
     const lp = (s && s.ok) ? lineTonePaths(s.pct, half, PRICE_H) : { up: '', down: '' };
+    // 均价线（2026-12-07 主人）：单色黄线，与分时线同轴
+    const ap = (s && s.ok) ? avgLinePath(s.avg, half, PRICE_H) : '';
     const bars = s && s.ok
       ? volBars(s.amt, s.close, s.maxAmt, VOL_H)
       : { up: '', down: '', bw: 0 };
@@ -621,11 +666,12 @@ export function paint(st) {
       : [];
     const dp = diffAreaPaths(diffs, maxAbsOf(diffs), PRICE_H);
     const sig = [s ? s.date : '', s ? s.filled : 0, half, lp.up.length, lp.down.length,
-      bars.up.length, bars.down.length, dp.up.length, dp.down.length].join('|');
+      ap.length, bars.up.length, bars.down.length, dp.up.length, dp.down.length].join('|');
     if (sig !== cell.sig) {
       cell.sig = sig;
       cell.lup.setAttribute('d', lp.up);
       cell.ldown.setAttribute('d', lp.down);
+      if (cell.lavg) cell.lavg.setAttribute('d', ap);
       cell.dup.setAttribute('d', dp.up);
       cell.ddown.setAttribute('d', dp.down);
       cell.vup.setAttribute('d', bars.up);
