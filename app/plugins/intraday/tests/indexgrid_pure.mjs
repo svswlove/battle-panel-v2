@@ -8,7 +8,7 @@
  */
 import {
   SLOT_N, MIN_HALF_PCT, VIEW_W, buildSeries, halfSpanOf, lineTonePaths, volBars, ratioText,
-  diffSeries, maxAbsOf, diffAreaPaths, applyOrder,
+  diffSeries, maxAbsOf, diffAreaPaths, applyOrder, maskByClose,
 } from '../frontend/indexgrid.js';
 
 const out = {};
@@ -130,6 +130,15 @@ out.diff = {
 };
 // 缺失基准的槽位必须是 null（不拿 0 充数）
 out.diffGap = diffSeries([5, 6], [5]);
+// 2026-12-07：成交对比背景只画到「当前有成交」的分钟——未到的槽位必须被剔掉
+// （否则 cum 沿用到收盘，差值会斜到 15:00，图上就是一大块三角盖满半张图）
+const dMasked = maskByClose(diffSeries(S.cum, S.cum.map((v) => v / 2)), S.close);
+out.mask = {
+  firstNullAfterFilled: dMasked.slice(S.filled).every((v) => v === null),
+  filledNonNull: dMasked.slice(0, S.filled).every((v) => v !== null),
+  keepsRatioCum: S.cum[240] === S.cum[3],
+  emptyClose: maskByClose([1, 2], []).every((v) => v === null),
+};
 const dp = diffAreaPaths([0, 5, -5, 8], 8, 112);
 out.diffPaths = {
   up: dp.up.slice(0, 1),

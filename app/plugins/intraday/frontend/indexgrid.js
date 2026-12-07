@@ -268,6 +268,24 @@ export function diffSeries(cum, base) {
   return out;
 }
 
+/**
+ * 只保留「真的有成交」的槽位（close 非空）。
+ *
+ * 2026-12-07 修：`cum` 是逐槽累加、无数据的槽位**继续沿用当前累计值**（ratioText 的「较昨」
+ * 靠它取分位，不能改）。但成交对比背景不能拿它当全天：那样等于假设「从现在到收盘一笔都不成交」，
+ * 差值会一路斜到 15:00，在图上就是一大块盖住半张图的三角（实测 09:35 就已经铺满）。
+ * 所以画图前按 close 把未到的槽位剔掉。
+ */
+export function maskByClose(vals, close) {
+  const a = vals || [];
+  const c = close || [];
+  const out = new Array(a.length).fill(null);
+  for (let i = 0; i < a.length; i += 1) {
+    if (finite(c[i]) != null && finite(a[i]) != null) out[i] = a[i];
+  }
+  return out;
+}
+
 /** 绝对值最大（纵轴半幅用）；空/全 0 → 0 */
 export function maxAbsOf(vals) {
   let m = 0;
@@ -595,9 +613,12 @@ export function paint(st) {
     const bars = s && s.ok
       ? volBars(s.amt, s.close, s.maxAmt, VOL_H)
       : { up: '', down: '', bw: 0 };
-    // 成交对比背景：需要昨日同刻基准；基准未到时留空（不拿 0 铺一片平底）
+    // 成交对比背景：需要昨日同刻基准；基准未到时留空（不拿 0 铺一片平底）。
+    // 只画到「当前有成交」的那一分钟 —— 未到的槽位不参与（否则会斜到 15:00 盖满图）。
     const base = st.base[cell.ts];
-    const diffs = (s && s.ok && base) ? diffSeries(s.cum, base) : [];
+    const diffs = (s && s.ok && base)
+      ? maskByClose(diffSeries(s.cum, base), s.close)
+      : [];
     const dp = diffAreaPaths(diffs, maxAbsOf(diffs), PRICE_H);
     const sig = [s ? s.date : '', s ? s.filled : 0, half, lp.up.length, lp.down.length,
       bars.up.length, bars.down.length, dp.up.length, dp.down.length].join('|');
