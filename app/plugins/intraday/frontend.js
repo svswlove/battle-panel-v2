@@ -37,7 +37,7 @@ import { mqHtml, sparkCodes, SPARK_TTL_MS } from './frontend/quotes.js';
 import * as amvrefresh from './frontend/amvrefresh.js';
 import { injectMainCss } from './frontend/css.js';
 import { PANIC_CLS, panicHtml, bindPanicCursor } from './frontend/panic.js';
-import { holdHtml, breadthHtml, buildShell, paintHeadState } from './frontend/sections.js';
+import { SESS_LOADING, holdHtml, breadthHtml, buildShell, paintHeadState } from './frontend/sections.js';
 export { holdHtml };
 injectMainCss();
 
