@@ -91,7 +91,7 @@ export function renderForm(S, { st, div, btn, render }) {
   return f;
 }
 
-export function createCardInteractions({ st, post, render, load, div }) {
+export function createCardInteractions({ st, post, render, load, div, wrap }) {
   // ---- 卡片右键菜单（2026-11-07 主人提：卡片要能联动 K 线）
   let menuEl = null, menuOff = null;
   function closeCardMenu() {
@@ -134,7 +134,7 @@ export function createCardInteractions({ st, post, render, load, div }) {
         st.formOpen = true;
         st.msg = '';
         render();
-        const f = wrap.querySelector('.al-form');
+        const f = wrap && wrap.querySelector('.al-form');
         if (f && f.scrollIntoView) f.scrollIntoView({ block: 'center' });
       });
     }

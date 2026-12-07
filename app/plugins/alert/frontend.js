@@ -96,7 +96,7 @@ export default {
 
       const fmt = (v) => (v == null || !isFinite(Number(v)) ? '—' : Number(v).toFixed(2));
 
-      const { closeCardMenu, openCardMenu, startPress } = createCardInteractions({ st, post, render, load, div });
+      const { closeCardMenu, openCardMenu, startPress } = createCardInteractions({ st, post, render, load, div, wrap });
 
       function card(g) {
         const frozen = !!g.frozen;

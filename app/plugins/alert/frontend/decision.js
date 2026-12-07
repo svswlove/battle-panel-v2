@@ -17,7 +17,7 @@ function ageText(sec) {
   return (n / 3600).toFixed(1) + ' 小时前';
 }
 
-function dpEvalPill(ev) {
+function dpEvalPill(ev, div) {
   let cls = 'unknown';
   let txt = '评估器 状态未知';
   if (ev && ev.state === 'RUNNING' && !ev.stale) { cls = 'run'; txt = '评估器 在跑'; }
@@ -48,7 +48,7 @@ export function renderDp({ st, div, btn }) {
   const bar = div('al-dp-bar');
   bar.append(div('al-dp-ttl', '决策点'));
   bar.append(div('', '数据日 ' + (dp.date || '—') + (dp.is_today === false ? '（非今日）' : '')));
-  bar.append(dpEvalPill(ev));
+  bar.append(dpEvalPill(ev, div));
   bar.append(div('', ev.last_heartbeat
     ? '最后心跳 ' + t8(ev.last_heartbeat) + '（' + ageText(ev.heartbeat_age_s) + '）'
     : '无心跳记录'));
