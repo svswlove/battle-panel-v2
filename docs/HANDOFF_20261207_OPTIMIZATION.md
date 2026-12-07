@@ -97,3 +97,50 @@ python -m pytest app tools -q
 # 若改了后端/manifest/route，重启 :8810 后跑：
 python tools\cutover_gate.py
 ```
+
+---
+
+## 7. 独立复核注记（2026-12-08 00:0x，01）
+
+本章由接入方 01 在接手时独立复跑，不是执行方自报。结论：**交接单正文数据属实，全量验收可在本机复现**。
+
+### 7.1 复跑结果（逐项对齐第 4 节）
+
+| 项 | 命令 | 实测 |
+|---|---|---|
+| pytest 全套 | `python -m pytest app tools -q` | **2187 passed, 6 skipped**（225.5s） |
+| 全量门禁 | `python tools\cutover_gate.py` | **PASS** 227.0s，7 项全 OK |
+| Node 单测 | `node --test app/tests/js/*.test.mjs` | 2 文件全过（shared_utils / v2_notes_panel 19/19） |
+| K 线对照单测 | `node app/plugins/kline/tests/js/kcmp.test.mjs` | 24 项全过 |
+| 页面巡检 | 浏览器逐点 13 个页签 | 0 控制台错误、0 失败请求；复盘 3 视图均渲染出内容 |
+| 前端接口连通 | 静态扫 61 条 `/api/...` 字面量逐个 GET | 全部有主（200 或 405），无 404 断链 |
+| 代码规模 | `app/` 排除 tests | Python 最大 677L、JS 最大 661L（102 个），0 个 >700L |
+| 架构守门 | `tools/arch_guard_baseline.json` | `"entries": []` |
+
+耗时差异（227.0s vs 215.7s）与 2187 条一致，差异来自机器负载，不影响结论。
+
+### 7.2 口径澄清：`DECLARED_RETIRED_ROUTES` 不等于地址失效
+
+`DECLARED_RETIRED_ROUTES`（`tools/shadow_check.py`）登记的是**显式路由表注销**，不是"该 URL 访问不到"。`/api/{name}.json` 通配路由（白名单 = `core.paths.READABLE_PANEL`）仍会为同名文件提供服务：
+
+- **仍返回 200**（通配兜底）：`dashboard.json`、`alert_todo.json`、`battle_plan.json`、`positions.json`、`real_positions.json`、`watchlist.json`、`watchlist_quotes.json`、`amv_live.json`、`all_a_latest.json`
+- **实测 404**（不在白名单或已整链退役）：`alert_plan.json`、`amv_research.json`、`breadth_880.json`、`sector_track.json`、`kline_sparks`、`review_chart.json`
+
+对 200 的那一批，是"不再由显式路由注册、改由通配统一提供"，向后兼容仍在；不要按"已下线"理解并据此删改通配白名单。
+
+### 7.3 外部消费者断链核验（无活体依赖断裂）
+
+`panel-v2` 之外、实际会调 8810 的活体消费者逐条核对，均未被本次退役打断：
+
+- `engine/executor/watchdog.py` → `/api/health`（未退役）
+- `engine/executor/alert_exits.py` → `/api/notify/enqueue`（未退役）
+- `engine/executor/alert_kernel.py` → `/api/p/alert/alert/write`（未退役）
+- `engine/tools/export_concept_page.py` → `/api/concept.json`（实测 200）
+
+`OH-Works/01-activity/` 下若干历史证据脚本仍写旧根路径（如 `/api/amv_research.json`），属一次性历史件，重跑会 404，不影响生产。
+
+### 7.4 需要知会主人的行为变化
+
+`25ebdd0` **不是纯搬移**，含 6 处纸盘行为修复（附 `app/plugins/paper/tests/test_paper_hardening.py` 111 行测试）：小额单部分成交不再超量、买入手续费写入成交流水、补尾成交成本价改为 VWAP、跨实例单号不再撞车、涨跌停封死不假成交、OCO 只在下单成功时撤同组腿。
+
+影响范围：**新成交**的手续费与成本价口径；历史成交不重算。胜率/盈亏统计源由此可能与旧数据在口径上存在差异。
