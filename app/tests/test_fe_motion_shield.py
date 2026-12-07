@@ -37,7 +37,6 @@ MODIFIED_JS_FILES = [
     WEB / "shell.js",
     PLUGINS / "dashboard" / "frontend.js",
     PLUGINS / "kline" / "frontend" / "legacy_modal.js",
-    PLUGINS / "kline" / "frontend" / "overlay.js",
     PLUGINS / "review" / "frontend.js",
     PLUGINS / "sector" / "frontend" / "detail.js",
     PLUGINS / "sector" / "frontend" / "legacy.css.js",

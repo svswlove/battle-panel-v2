@@ -564,9 +564,8 @@ export function renderQuote5(box, q) {
   }
 }
 
-// 2026-10-27 主人定：弹窗入口改回**旧版完整弹窗原样挂载**（legacy_modal.js 装旧 DOM/CSS/四个旧模块）。
-// 上一版自绘的简化弹窗（frontend/overlay.js 及其 marks/indicators/subcharts/order_panel）**保留不动**，
-// 作回退用：回退 = 把下一行换回 `./frontend/overlay.js?v=0.8.5`。
+// 2026-10-27 主人定：弹窗入口走旧版完整弹窗原样挂载（legacy_modal.js 装旧 DOM/CSS/四个旧模块）。
+// 早期简化自绘回退版（overlay.js 及其专属子模块）已于第三阶段退役。
 import { openKline, closeKline } from "./frontend/legacy_modal.js?v=0.9.68";
 
 export default {

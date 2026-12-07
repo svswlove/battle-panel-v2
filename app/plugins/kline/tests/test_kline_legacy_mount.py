@@ -182,7 +182,6 @@ def test_loader_fails_loudly_not_silently():
     src = _read(LEGACY_JS)
     assert "function showError(" in src, "缺可见错误出口"
     assert "console.error" in src, "失败必须打 console.error"
-    assert "overlay.js" not in src, "装载器不得回落到简化版（主人明确不要静默切换）"
 
 
 def test_loader_exports_public_entry():
