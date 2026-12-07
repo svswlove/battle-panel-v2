@@ -7,9 +7,8 @@ import {
 } from './helpers.js';
 import { drawChart } from './charts.js';
 
-export function renderThermometer({ root, bar, stamp, d, calm }) {
+export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
   const { emotion, panic, meta, today, hist, prev, pdates, panicErr, dims, dimsErr } = d;
-  hasPainted = true;
   root.textContent = '';
   root.append(bar);
 
@@ -21,7 +20,7 @@ export function renderThermometer({ root, bar, stamp, d, calm }) {
   stamp.textContent = '';
   const b1 = el('b', null, asof ? asof.slice(0, 4) + '-' + md(asof) : '—');
   stamp.append(b1, document.createTextNode(' 收盘 · ' + caliber + ' · ' + (today.band || '—') + ' · 规则 stage ' + (today.stage || '—')));
-  hint.textContent = '';
+  if (hint) hint.textContent = '';
 
   // ------------------------------------------------------------ ① KPI 四格
   const kpi = el('div', 'thm-kpi');

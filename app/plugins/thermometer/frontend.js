@@ -148,7 +148,7 @@ export default {
         const prev = hist.length > 1 ? hist[hist.length - 2] : null;
         hasPainted = true;
         cleanup = renderThermometer({
-          root, bar, stamp,
+          root, bar, stamp, hint,
           d: { emotion, panic, meta, today, hist, prev, pdates, panicErr, dims, dimsErr },
           calm: () => { if (cleanup) { cleanup(); cleanup = null; } },
         });
