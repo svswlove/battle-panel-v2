@@ -1,0 +1,321 @@
+// 壳层全局右键菜单与弹窗叠加桥：DOM 解析、自选分组查询/增删、弹窗调起、剪贴板复制
+import { esc } from './shared/format.js';
+
+const CTX_GROUP_TTL = 60000;
+const CTX_MAP_TTL = 60000;
+
+export function createCtxController({
+  toast, makeCtx, loadModule, selectCard, klineListOf, ctxIsIndexCode,
+  parentOrigin, pmKline, pmAmv, buildItemsHtml, onRunAction,
+}) {
+  const ctxState = {
+    groups: null,
+    groupsAt: 0,
+    etf: null,
+    etfAt: 0,
+    node: null,
+    list: null,
+    seq: 0,
+  };
+
+  function ctxResolve(t) {
+    if (!t || typeof t.closest !== 'function') return null;
+    const tr = t.closest('[data-ctx]');
+    if (tr) {
+      const k = tr.getAttribute('data-ctx');
+      const c = tr.getAttribute('data-code') || '';
+      if (c) return { kind: k === 'sector' ? 'sector' : 'stock', code: c, name: tr.getAttribute('data-name') || '' };
+    }
+    const sk = t.closest('[data-open-kline]');
+    if (sk) {
+      const c = sk.getAttribute('data-open-kline') || '';
+      if (c) return { kind: ctxIsIndexCode(c) ? 'sector' : 'stock', code: c, name: sk.getAttribute('data-open-name') || '' };
+    }
+    const sc = t.closest('[data-open-amv]');
+    if (sc) {
+      const c = sc.getAttribute('data-open-amv') || '';
+      if (c) return { kind: 'sector', code: c, name: sc.getAttribute('data-open-name') || '' };
+    }
+    const kn = t.closest('[data-kname]');
+    if (kn) {
+      const c = kn.getAttribute('data-kname') || '';
+      if (c) return { kind: ctxIsIndexCode(c) ? 'sector' : 'stock', code: c, name: (kn.textContent || '').trim() };
+    }
+    const ws1 = t.closest('[onclick*="watchSectorOpen"]');
+    if (ws1) {
+      const m = /watchSectorOpen\('([^']+)'\s*,\s*'([^']*)'/.exec(ws1.getAttribute('onclick') || '');
+      if (m && m[1]) return { kind: 'sector', code: m[1], name: m[2] || '' };
+    }
+    const wc = t.closest('#panel-watchlist .wc[data-code], .wl-wc[data-code]');
+    if (wc) {
+      const c = wc.getAttribute('data-code') || '';
+      if (c) {
+        const dk = wc.getAttribute('data-kind') || '';
+        const nmEl = wc.querySelector('.wl-nm, .wc-nm');
+        const nm = nmEl ? String(nmEl.textContent || '').trim() : '';
+        const kind = dk === 'sector' || dk === 'stock' ? dk : (ctxIsIndexCode(c) ? 'sector' : 'stock');
+        return { kind: kind, code: c, name: nm };
+      }
+    }
+    const secRow = t.closest('.card-host[data-card-key^="sector::"] [data-code]');
+    if (secRow) {
+      const c = secRow.getAttribute('data-code') || '';
+      if (c) {
+        const nmEl = secRow.querySelector('.nm-t');
+        const nm = nmEl ? String(nmEl.textContent || '').trim() : '';
+        return { kind: 'sector', code: c, name: nm };
+      }
+    }
+    return null;
+  }
+
+  function ctxEnsureNode() {
+    if (ctxState.node && ctxState.node.isConnected) return ctxState.node;
+    const node = document.createElement('div');
+    node.id = 'ctx-menu';
+    node.className = 'ctx-menu';
+    node.hidden = true;
+    document.body.append(node);
+    node.addEventListener('mouseover', function (event) {
+      const sub = event.target && event.target.closest ? event.target.closest('.ctx-sub') : null;
+      if (!sub) return;
+      const sm = sub.querySelector('.ctx-submenu');
+      if (!sm) return;
+      sub.classList.remove('is-left');
+      const r = sm.getBoundingClientRect();
+      if (r.right > window.innerWidth - 8) sub.classList.add('is-left');
+      const box = node.getBoundingClientRect();
+      if (r.bottom > window.innerHeight - 8) {
+        sm.style.top = Math.max(8 - box.top, (window.innerHeight - 8) - r.height - box.top) + 'px';
+      } else {
+        sm.style.top = '';
+      }
+    });
+    ctxState.node = node;
+    return node;
+  }
+
+  function ctxClose() {
+    const node = ctxState.node;
+    ctxState.seq += 1;
+    if (!node) return;
+    node.hidden = true;
+    node.textContent = '';
+    delete node.dataset.ctxKind;
+    delete node.dataset.ctxCode;
+    delete node.dataset.ctxName;
+    ctxState.list = null;
+  }
+
+  async function ctxGroups(kind) {
+    if (!ctxState.groups || Date.now() - ctxState.groupsAt > CTX_GROUP_TTL) {
+      try {
+        const res = await fetch('/api/watchlist/groups', { cache: 'no-store' });
+        const data = await res.json();
+        ctxState.groups = (data && data.groups) || [];
+        ctxState.groupsAt = Date.now();
+      } catch (err) {
+        ctxState.groups = ctxState.groups || [];
+      }
+    }
+    return (ctxState.groups || []).filter(function (g) { return g && g.kind === kind; });
+  }
+
+  async function ctxWatched(kind, code) {
+    try {
+      const res = await fetch('/api/watchlist/state?kind=' + encodeURIComponent(kind)
+        + '&code=' + encodeURIComponent(code), { cache: 'no-store' });
+      const data = await res.json();
+      return !!(data && data.watched);
+    } catch (err) { return false; }
+  }
+
+  async function ctxEtfSectorOf(code) {
+    const key = String(code || '').trim().toUpperCase();
+    if (!key) return null;
+    if (!ctxState.etf || Date.now() - ctxState.etfAt > CTX_MAP_TTL) {
+      try {
+        const res = await fetch('/api/etf_sector_map.json', { cache: 'no-store' });
+        const data = await res.json();
+        ctxState.etf = (data && data.map) || {};
+        ctxState.etfAt = Date.now();
+      } catch (err) {
+        ctxState.etf = ctxState.etf || {};
+      }
+    }
+    const hit = (ctxState.etf || {})[key];
+    return hit && hit.sector_code ? hit : null;
+  }
+
+  async function ctxAddWatch(kind, code, name, group) {
+    try {
+      const res = await fetch('/api/watchlist/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code, name: name, kind: kind, group: group || '' }),
+      });
+      const data = await res.json();
+      if (data && data.ok !== false) toast('已加入自选：' + (name || code));
+      else toast('加入失败：' + ((data && data.detail) || '未知错误'));
+    } catch (err) { toast('加入失败：' + err.message); }
+  }
+
+  async function ctxRemoveWatch(code, name) {
+    try {
+      const res = await fetch('/api/watchlist/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code }),
+      });
+      const data = await res.json();
+      toast(data && data.ok !== false ? ('已移出自选：' + (name || code)) : '移出失败');
+    } catch (err) { toast('移出失败：' + err.message); }
+  }
+
+  function openKlineOverlay(meta, code, name, list) {
+    loadModule(meta.plugin).then(function (mod) {
+      const fn = mod && (mod.openKlineStandalone || mod.openKline);
+      if (typeof fn !== 'function') {
+        console.warn('[shell] kline 插件未导出 openKlineStandalone，退回切卡');
+        selectCard(meta.key, { code: code, name: name || '' });
+        return;
+      }
+      const api = makeCtx(meta.plugin, { id: meta.id, title: meta.title }).api;
+      Promise.resolve(fn({ api: api, code: code, name: name || '', period: null, list: list || null }))
+        .catch(function (err) {
+          console.warn('[shell] K 线弹窗打开失败', code, err);
+          toast('K 线弹窗打开失败：' + (err && err.message ? err.message : err));
+        });
+    }).catch(function (err) {
+      console.warn('[shell] kline 插件加载失败', code, err);
+      toast('K 线插件加载失败：' + (err && err.message ? err.message : err));
+    });
+  }
+
+  function openSectorOverlay(meta, code, name, winN) {
+    loadModule(meta.plugin).then(function (mod) {
+      const fn = mod && (mod.openDetailStandalone || mod.openDetail);
+      if (typeof fn !== 'function') {
+        if (window.parent !== window) {
+          try {
+            window.parent.postMessage({ type: pmAmv, code: code, name: name || '' }, parentOrigin());
+          } catch (err) { /* 忽略 */ }
+        } else {
+          toast('板块详情不可用：' + (name || code));
+        }
+        return;
+      }
+      const api = makeCtx(meta.plugin, { id: meta.id, title: meta.title }).api;
+      const open = function (wn) {
+        fn({
+          api: api, code: code, name: name, winN: wn || 1, date: null,
+          onPeriod: function (n) { open(n); },
+        });
+      };
+      open(winN || 1);
+    }).catch(function (err) {
+      console.warn('[shell] 板块详情加载失败', code, err);
+      toast('板块详情加载失败：' + (name || code));
+    });
+  }
+
+  function ctxCopy(text) {
+    const s = String(text || '');
+    if (!s) return;
+    const done = function () { toast('已复制：' + s); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(s).then(done, function () { ctxCopyFallback(s, done); });
+      return;
+    }
+    ctxCopyFallback(s, done);
+  }
+
+  function ctxCopyFallback(text, done) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      if (ok) done(); else toast('复制失败');
+    } catch (err) { toast('复制失败：' + err.message); }
+  }
+
+  function ctxPosition(node, ev) {
+    node.style.left = '0px';
+    node.style.top = '0px';
+    const r = node.getBoundingClientRect();
+    let left = ev.clientX;
+    let top = ev.clientY;
+    if (left + r.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - r.width - 8);
+    if (top + r.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - r.height - 8);
+    node.style.left = left + 'px';
+    node.style.top = top + 'px';
+  }
+
+  async function ctxOpen(ev, tgt) {
+    const node = ctxEnsureNode();
+    if (!node || !tgt || !tgt.code) return;
+    const seq = ++ctxState.seq;
+    const headText = tgt.name && tgt.name !== tgt.code ? (tgt.name + ' · ' + tgt.code) : tgt.code;
+    const loadTimer = setTimeout(function () {
+      if (seq !== ctxState.seq) return;
+      node.innerHTML = '<div class="ctx-head">' + esc(headText) + '</div>'
+        + '<div class="ctx-loading"><i></i><span>正在读取菜单…</span></div>';
+      node.hidden = false;
+      ctxPosition(node, ev);
+    }, 120);
+    const [groups, watched, etfSec] = await Promise.all([
+      ctxGroups(tgt.kind),
+      ctxWatched(tgt.kind, tgt.code),
+      tgt.kind === 'stock' ? ctxEtfSectorOf(tgt.code) : Promise.resolve(null),
+    ]);
+    clearTimeout(loadTimer);
+    if (seq !== ctxState.seq) return;
+    node.dataset.ctxKind = tgt.kind;
+    node.dataset.ctxCode = tgt.code;
+    node.dataset.ctxName = tgt.name || '';
+    const list = klineListOf(ev.target);
+    ctxState.list = list;
+    node.innerHTML = buildItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watched, etfSec, list);
+    node.hidden = false;
+    ctxPosition(node, ev);
+  }
+
+  function bindCtxMenu() {
+    ctxEnsureNode();
+    document.addEventListener('contextmenu', function (event) {
+      const tgt = ctxResolve(event.target);
+      if (!tgt || !tgt.code) return;
+      event.preventDefault();
+      ctxOpen(event, tgt);
+    });
+    document.addEventListener('click', function (event) {
+      const node = ctxState.node;
+      if (!node || node.hidden) return;
+      const t = event.target;
+      const item = t && t.closest ? t.closest('.ctx-item[data-act]') : null;
+      if (!item) {
+        if (!(t && t.closest && t.closest('#ctx-menu'))) ctxClose();
+        return;
+      }
+      onRunAction(item);
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') ctxClose();
+    });
+    window.addEventListener('scroll', function () { ctxClose(); }, true);
+    window.addEventListener('resize', function () { ctxClose(); });
+    window.addEventListener('blur', function () { ctxClose(); });
+  }
+
+  return {
+    state: ctxState,
+    ctxClose, ctxAddWatch, ctxRemoveWatch, openKlineOverlay, openSectorOverlay,
+    ctxCopy, bindCtxMenu,
+  };
+}
