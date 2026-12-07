@@ -22,9 +22,21 @@
 """
 from __future__ import annotations
 
-import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from app.shared.plugin_kit import load_sibling_module
+from app.shared.values import is_finite as finite, now_str as _now_str
+
+_tv = load_sibling_module(__file__, __package__ or "", "paper", "trades_view")
+
+TRADES_DAYS_MIN, TRADES_DAYS_MAX = _tv.TRADES_DAYS_MIN, _tv.TRADES_DAYS_MAX
+TRADES_VERSION = _tv.TRADES_VERSION
+trade_hhmm = _tv.trade_hhmm
+trade_date8 = _tv.trade_date8
+paper_date8 = _tv.paper_date8
+valid_cost = _tv.valid_cost
+build_trades_payload = _tv.build_trades_payload
 
 # ---------------------------------------------------------------- 常量（照旧端）
 
@@ -46,33 +58,17 @@ SINGLE_ORDER_CAP_RATIO = 0.10
 # 临期条件单阈值（旧端 `_conds_expiring`：剩 ≤3 天上仪表盘）
 EXPIRING_DAYS = 3
 
-# 买卖点 days 夹取区间（旧端 `build_trades_payload`：max(1, min(365, days))）
-TRADES_DAYS_MIN, TRADES_DAYS_MAX = 1, 365
-TRADES_VERSION = "v1-20260917"
-
 
 # ---------------------------------------------------------------- 基础工具
 
 
 def num(value: Any, default: Optional[float] = 0.0) -> Optional[float]:
-    """宽容转 float；非有限数（NaN/inf）或不可转 → default（不补零、不编造）。
-
-    `default=None` 时用于「必须区分『没有值』和『值为 0』」的场合（如价格）。
-    """
+    """宽容转 float；非有限数或不可转 → default。"""
     try:
         f = float(value)
     except (TypeError, ValueError):
         return default
-    return f if f == f and abs(f) != float("inf") else default
-
-
-def finite(value: Any) -> bool:
-    """旧端 `_finite` 同口径：可转 float 且非 NaN/Inf。"""
-    try:
-        f = float(value)
-        return f == f and abs(f) != float("inf")
-    except (TypeError, ValueError):
-        return False
+    return f if finite(f) else default
 
 
 def name_or_code(raw_name: Any, code: Any) -> str:
@@ -466,129 +462,3 @@ def build_ledger(
         "conds_expiring": conds_expiring(conditions, names),
         "book": book_extras(orders, conditions, names, today8),
     }
-
-
-# ---------------------------------------------------------------- 4. 买卖点（/api/trades）
-
-
-def trade_hhmm(raw: Any) -> Optional[str]:
-    """成交时间 → 'HH:MM'（旧端 `_trade_hhmm` 纯函数）。
-
-    兼容三种实测格式：`HHMM`（纸面旧格式）、`YYYY-MM-DD HH:MM:SS`、
-    `HH:MM:SS`（无日期）。非法/空 → None（**不猜时间**）。
-    """
-    if raw is None:
-        return None
-    s = str(raw).strip()
-    if not s:
-        return None
-    m = re.search(r"(\d{1,2}):(\d{2})", s)
-    if m:
-        h, mi = int(m.group(1)), int(m.group(2))
-        return "%02d:%02d" % (h, mi) if 0 <= h <= 23 and 0 <= mi <= 59 else None
-    d = re.sub(r"\D", "", s)
-    if len(d) == 4:
-        h, mi = int(d[:2]), int(d[2:])
-        return "%02d:%02d" % (h, mi) if 0 <= h <= 23 and 0 <= mi <= 59 else None
-    return None
-
-
-def trade_date8(raw: Any, fallback: Optional[str] = None) -> Optional[str]:
-    """成交记录 → 交易日 'YYYYMMDD'（旧端 `_trade_date8`）。
-
-    支持 `YYYY-MM-DD HH:MM:SS` / `YYYYMMDD` / `YYYYMMDDHHMMSS`；取不到返回 fallback。
-    """
-    s = str(raw or "")
-    m = re.search(r"(\d{4})-?(\d{2})-?(\d{2})", s)
-    if m:
-        return "%s%s%s" % (m.group(1), m.group(2), m.group(3))
-    d = re.sub(r"\D", "", s)
-    if len(d) >= 8:
-        return d[:8]
-    return fallback
-
-
-def paper_date8(trade: Dict[str, Any], today8: str) -> str:
-    """纸面成交日（旧端 `_paper_date8`）：matched_bar（**含日期才用**）→ closed_at → created_at。
-
-    2026-10-23 修（主人报「K 线出现虚空 B 点」）：`matched_bar` 有两种格式，
-    `'09:30:00'` / `'0932'` **只有时刻没有日期**（手工撮合那条路写的），
-    旧实现把它摆第一位 → 拿不到日期就回落今天，历史买入点被画到今天的 K 线上。
-    口径：matched_bar 不带日期就不参与定日期，改看 closed_at / created_at。
-    全无日期才回落 today8（宁可用当日也不丢点）。
-    """
-    for key in ("matched_bar", "closed_at", "created_at"):
-        d = trade_date8(trade.get(key))
-        if d:
-            return d
-    return today8
-
-
-def valid_cost(value: Any) -> Optional[float]:
-    """成本价有效性（旧端 `_valid_cost`）：必须 > 0，否则 None（前端不画 y=0 的假成本线）。"""
-    if value is None:
-        return None
-    f = num(value, None)  # type: ignore[arg-type]
-    if f is None or float(f) <= 0:
-        return None
-    return value
-
-
-def build_trades_payload(
-    code: str,
-    days: int,
-    paper_trades: Sequence[Dict[str, Any]],
-    today8: str,
-    cost_paper: Optional[float] = None,
-    cost_live: Optional[float] = None,
-) -> Dict[str, Any]:
-    """买卖点 payload（旧端 `build_trades_payload` 的**纸面部分**）。
-
-    只取 `status=FILLED`（已完成）的纸面成交；points 每项
-    `{mode, side, date, t, price, qty, amount, name, id}`。
-    `cost` 是可选成本线数据源（前端开关控制画不画），`paper` 取纸面持仓成本、
-    `live` 取实盘持仓成本（`ctx.panel_json("real_positions")`），无效即 None。
-    """
-    days = max(TRADES_DAYS_MIN, min(TRADES_DAYS_MAX, int(days)))
-    points: List[Dict[str, Any]] = []
-    for tr in paper_trades or []:
-        if not isinstance(tr, dict):
-            continue
-        if str(tr.get("ts_code") or "").upper() != str(code or "").upper():
-            continue
-        if str(tr.get("status") or "").upper() != "FILLED":
-            continue
-        side = str(tr.get("side") or "").upper()
-        if side not in ("BUY", "SELL"):
-            continue
-        points.append({
-            "mode": "paper", "side": side,
-            "date": paper_date8(tr, today8),
-            "t": trade_hhmm(tr.get("matched_bar")),
-            "price": round(num(tr.get("filled_price"), 0.0) or 0.0, 3),
-            "qty": int(tr.get("filled_qty") or tr.get("qty") or 0),
-            "amount": (round(num(tr.get("filled_amount"), 0.0) or 0.0, 2)
-                       if tr.get("filled_amount") is not None else None),
-            "name": str(tr.get("name") or ""),
-            "id": tr.get("paper_order_id"),
-        })
-    lo = (datetime.strptime(today8, "%Y%m%d") - timedelta(days=days)).strftime("%Y%m%d")
-    points = [p for p in points if (p.get("date") or "") >= lo]
-    points.sort(key=lambda p: ((p.get("date") or ""), (p.get("t") or "")))
-    return {
-        "version": "trades-%s" % TRADES_VERSION,
-        "code": code, "days": days,
-        "points": points, "count": len(points),
-        "cost": {
-            "paper": (None if cost_paper is None else round(num(cost_paper), 3)),
-            "live": (None if cost_live is None else round(num(cost_live), 3)),
-        },
-    }
-
-
-# ---------------------------------------------------------------- 内部
-
-
-def _now_str() -> str:
-    """统一时间口径（YYYY-MM-DD HH:MM:SS）。"""
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")

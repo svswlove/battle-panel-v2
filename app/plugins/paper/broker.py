@@ -59,7 +59,18 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.plugins.paper import broker_acct as _acct_mod
 from app.plugins.paper import state
+
+calc_fee = _acct_mod.calc_fee
+is_non_equity_collateral = _acct_mod.is_non_equity_collateral
+COMMISSION_RATE = _acct_mod.COMMISSION_RATE
+MIN_COMMISSION = _acct_mod.MIN_COMMISSION
+STAMP_RATE = _acct_mod.STAMP_RATE
+TRANSFER_RATE = _acct_mod.TRANSFER_RATE
+NON_EQUITY_COLLATERAL_CODES = _acct_mod.NON_EQUITY_COLLATERAL_CODES
+NON_EQUITY_COLLATERAL_PREFIXES = _acct_mod.NON_EQUITY_COLLATERAL_PREFIXES
+_BrokerAcctMixin = _acct_mod._BrokerAcctMixin
 
 __all__ = [
     "ACTIVE_ORDER_STATUSES",
@@ -91,55 +102,13 @@ TRANSFER_RATE = 0.00001
 # 账本锁等待预算（秒）：超时 fail-open + 告警留痕，绝不死等死锁
 LEDGER_LOCK_TIMEOUT_S = 10.0
 
-
-def calc_fee(amount: float, side: str) -> float:
-    """单笔交易费用（元，四舍五入到分）。amount=成交金额；side=BUY/SELL（大小写均可）。"""
-    try:
-        amt = float(amount or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    if amt <= 0:
-        return 0.0
-    fee = amt * COMMISSION_RATE + amt * TRANSFER_RATE
-    if str(side).upper() == "SELL":
-        fee += amt * STAMP_RATE
-    if fee < MIN_COMMISSION:
-        fee = MIN_COMMISSION
-    return round(fee, 2)
-
-
-# ---- P4 撮合层加固（2026-08-28 工单 v2-P4）----
-ACTIVE_ORDER_STATUSES = ("REPORTED", "PARTIAL")       # 活跃单（未终态）：重复单检测口径
-KIND_ORDER_PREFIX = {"STOP": "PS", "TAKE_PROFIT": "PT"}  # 单号分命名空间（①）：其余 kind → PP
+ACTIVE_ORDER_STATUSES = ("REPORTED", "PARTIAL")
+KIND_ORDER_PREFIX = {"STOP": "PS", "TAKE_PROFIT": "PT"}
 DEFAULT_ORDER_PREFIX = "PP"
-_PROTECTED_SOURCES = ("manual_protect", "auto_backfill")  # 保护单来源标记（②）
-# 存心无锚（主人裁定不管的票，非缺陷）：保护覆盖巡检单列，防后续班次误报为缺口。
-# 主人 2026-09-02 裁定：通信ETF 159583 静态持有，破 1.583 仅记录不催。
-# 本版没有保护覆盖巡检（随 protect_* 系列一并删除），此处保留裁定原文备查，
-# 将来做持仓守护（4.1.5+）时直接沿用，不许重新发明口径。
+_PROTECTED_SOURCES = ("manual_protect", "auto_backfill")
 INTENTIONAL_NO_ANCHOR: Dict[str, str] = {
     "159583.SZ": "主人 2026-09-02 裁定：静默持有，不管；破 1.583 仅记录不催（存心无锚，非缺口）",
 }
-# 非权益抵押位（债券通用质押式回购的标准券抵押位等）：**无价格风险、本不该要求止损锚**，
-# 属**工具属性分类**（不是「存心不管」的裁定，也不是缺口）。工单 20260922-1815 实证：
-# 2026-09-22 15:06 逆回购 204001.SH SELL 1580@1.43 成交后，柜台侧生成 888880.SH「新标准券」
-# 抵押位（cost_price=100 面值、非权益）——被保护覆盖误计 missing_anchor；trade_mode 切 live 后
-# 会让 watchdog protection_cover 开盘即 STALE 刷伪告警。分类时单列排除类，防误报缺口。
-# 代码口径：上交所新标准券 888880.SH、深交所债券回购标准券 131990.SZ（原国债/企业债标准券合并）；
-# 另防御 沪市 204xxx / 深市 1318xx 通用质押式回购品种代码族（持仓表中通常不出现，出现同样无锚需求）。
-NON_EQUITY_COLLATERAL_CODES = ("888880.SH", "131990.SZ")
-NON_EQUITY_COLLATERAL_PREFIXES = ("204", "1318")
-
-
-def is_non_equity_collateral(code: str) -> bool:
-    """非权益抵押位判据（唯一源）：逆回购/标准券类工具，无价格风险、不需止损锚。
-    保护覆盖分类、缺锚闸、补账钩子共用本函数，禁止各消费端自建名单（口径唯一源原则）。"""
-    c = str(code or "").upper()
-    if not c:
-        return False
-    if c in NON_EQUITY_COLLATERAL_CODES:
-        return True
-    return c.split(".", 1)[0].startswith(NON_EQUITY_COLLATERAL_PREFIXES)
 
 
 @contextmanager
@@ -148,7 +117,7 @@ def _noop_context():
     yield
 
 
-class PaperBroker:
+class PaperBroker(_BrokerAcctMixin):
     """纸面券商。路径/时钟可注入（测试用临时文件与假时钟）。
 
     独立账本（第5件，2026-08-24 主人需求）：每笔成交（FILLED/PARTIAL）后原子更新
@@ -566,323 +535,3 @@ class PaperBroker:
                                 detail="%s %s %s" % (record["paper_order_id"], record.get("status"),
                                                      record.get("ts_code")))
         return True
-
-    # ---------------- 独立账本（第5件：paper_account.json，每笔成交原子更新） ----------------
-    def _roll_day(self, acct: Dict[str, Any]) -> bool:
-        """T+1 日切：跨日后昨日买入转为可卖（available_qty=qty）。返回是否发生日切。
-
-        账本字段：positions[code] = {qty, cost_price, today_bought, available_qty}，
-        trade_date = 最近一次结算日（YYYY-MM-DD）。旧账本无这些字段→ today_bought=0，全部可卖。
-        """
-        today = self._now_str()[:10]
-        if acct.get("trade_date") == today:
-            return False
-        for p in (acct.get("positions") or {}).values():
-            if not isinstance(p, dict):
-                continue
-            p["today_bought"] = 0
-            p["available_qty"] = int(p.get("qty") or 0)
-        acct["trade_date"] = today
-        return True
-
-    def roll_day(self, date: Optional[str] = None) -> None:
-        """手动把「当日买入」结算为可卖（日终/测试用；date 参数保留兼容，忽略）。"""
-        with self._ledger_lock(self.paper_account_path):
-            acct = self._load_account()
-            for p in (acct.get("positions") or {}).values():
-                if isinstance(p, dict):
-                    p["today_bought"] = 0
-                    p["available_qty"] = int(p.get("qty") or 0)
-            acct["trade_date"] = self._now_str()[:10]
-            self._save_account(acct)
-
-    def _load_account(self) -> Dict[str, Any]:
-        doc = state.read_json(self.paper_account_path, None)
-        acct = doc if isinstance(doc, dict) and "cash" in doc else None
-        if acct is None:
-            # 账本缺失/损坏：自动初始化（绝不报错/拒单，主人需求：首单不因账本缺失失败）
-            acct = {"initial_cash": self.initial_cash, "cash": self.initial_cash,
-                    "positions": {}, "realized_pnl": 0.0, "equity_curve": [
-                        {"date": self._now_str()[:10], "total": self.initial_cash}],
-                    "stats": {"win_rate": 0.0, "closed_trades": 0, "wins": 0},
-                    "updated_at": self._now_str()}
-        self._roll_day(acct)      # T+1：跨日自动解锁昨日买入
-        return acct
-
-    def _save_account(self, acct: Dict[str, Any]) -> None:
-        acct["stats"] = self._win_stats()  # 胜率/平仓数（从纸面成交记录统计）
-        state.atomic_write_json(self.paper_account_path, acct,
-                                audit_event="account.save",
-                                detail="cash=%.2f positions=%d"
-                                       % (float(acct.get("cash") or 0),
-                                          len(acct.get("positions") or {})))
-
-    def _bookkeeping(self, record: Dict[str, Any], bar: Optional[Dict[str, Any]] = None) -> None:
-        """成交记账：FILLED/PARTIAL 才动账（现金/持仓/已实现盈亏/权益曲线）。
-        买入=现金扣减+持仓（移动加权成本）；卖出=现金增加+按成本结算 realized_pnl。
-        equity_curve 按日记录 total = cash + Σ(qty>0 × 当日收盘价)（2026-10-22 主人定口径，
-        见 _marked_equity）；收盘价缺失的票按成本价并在条目 missing 标注。
-        P2-3：整段 RMW（_load_account→改→_save_account）加跨进程锁，防多写方并发丢更新。"""
-        with self._ledger_lock(self.paper_account_path):
-            return self._bookkeeping_locked(record, bar)
-
-    @staticmethod
-    def _same_day_marks(acct: Dict[str, Any], day: str) -> Optional[Dict[str, float]]:
-        """当日已有 close 口径条目带出的已确认价（供同日后续写入复用）；无/非 close → None。"""
-        for c in reversed(acct.get("equity_curve") or []):
-            if not isinstance(c, dict) or c.get("date") != day:
-                continue
-            marks = c.get("marks")
-            if c.get("mtm_source") == "close" and isinstance(marks, dict) and marks:
-                return marks
-            return None
-        return None
-
-    def _marked_equity(self, acct: Dict[str, Any], day: str,
-                       closes: Optional[Dict[str, float]] = None,
-                       prev_marks: Optional[Dict[str, float]] = None) -> Tuple[float, Dict[str, Any]]:
-        """账本权益 = cash + Σ(qty>0 × 当日收盘价) —— **口径唯一实现**（成交记账与日终重估共用）。
-
-        2026-10-22 修（主人定）：旧口径用持仓**成本价**当市值，数学上恒等于
-        initial_cash + realized_pnl ⇒ 持仓期净值成直线、与真实总资产偏差 = 浮亏合计
-        （10-21 实证：474,361.40 vs 真实 474,015.61，虚高 345.79）。
-
-        - closes=None：自动取价（close_price_provider；本版缺省 = 空字典价源，即全量成本降级）
-        - closes={}  ：显式"无任何收盘价"（全部按成本价降级，供日终重估显式注入口）
-        - prev_marks：当日已有 close 口径条目带出的已确认价（成交记账传入）——
-          盘后成交时当日 kline 可能还未入库，若整批降级成本价，会把 15:05 已重估好的
-          当日条目打回假线（10-21 旧记录缺 mtm 三字段即此形态）。故先用当日已确认价补缺口。
-        - 仍缺价的票按成本价，并标 mtm_source=cost_fallback + missing 列票码
-          （字段约定沿用 2026-08-27 起的 equity_curve 条目）
-        - 条目附带 marks（本次实际采用的价），供同日后续写入复用
-        - 空仓：total = cash，不取价（不发无意义的库查）
-
-        返回 (total, meta)；meta 同时用作 equity_curve 条目附加字段。
-        """
-        cash = float(acct.get("cash") or 0)
-        held = {str(c): p for c, p in (acct.get("positions") or {}).items()
-                if isinstance(p, dict) and int(p.get("qty") or 0) > 0}
-        if not held:
-            return round(cash, 2), {"mtm": True, "mtm_source": "close",
-                                    "missing": [], "marks": {}}
-        if closes is None:
-            provider = self.close_price_provider or (lambda codes, day_: {})
-            try:
-                raw = provider(list(held.keys()), day) or {}
-                raw = dict(raw) if hasattr(raw, "items") else {}
-            except Exception:  # noqa: BLE001 - 取价失败降级成本口径（记账绝不断）
-                raw = {}
-            closes = {}
-            for k, v in raw.items():
-                try:
-                    if float(v) > 0:
-                        closes[str(k)] = float(v)
-                except (TypeError, ValueError):
-                    continue
-        missing: List[str] = []
-        marks: Dict[str, float] = {}
-        mv = 0.0
-        for code, pos in held.items():
-            px = closes.get(code)
-            if px is None and prev_marks:
-                try:
-                    cand = float(prev_marks.get(code) or 0)
-                except (TypeError, ValueError):
-                    cand = 0.0
-                if cand > 0:
-                    px = cand  # 当日已确认价补齐（盘后成交不再打回假线）
-            if px is None:
-                px = float(pos.get("cost_price") or 0)  # 停牌/数据缺失 → 成本口径
-                missing.append(code)
-            else:
-                marks[code] = float(px)
-            mv += int(pos.get("qty") or 0) * float(px)
-        missing.sort()
-        meta: Dict[str, Any] = {"mtm": True,
-                                "mtm_source": "close" if not missing else "cost_fallback",
-                                "missing": missing, "marks": marks}
-        if missing:
-            meta["mtm_note"] = "收盘价缺失持仓按成本价口径估值（停牌/数据缺失）"
-        return round(cash + mv, 2), meta
-
-    def _bookkeeping_locked(
-        self,
-        record: Dict[str, Any],
-        bar: Optional[Dict[str, Any]] = None,
-        *,
-        persist_trade: bool = True,
-    ) -> None:
-        """（锁内实现，P2-3 拆出）"""
-        if record.get("status") not in ("FILLED", "PARTIAL"):
-            return
-        qty = int(record.get("filled_qty") or 0)
-        price = float(record.get("filled_price") or 0)
-        if qty <= 0 or price <= 0:
-            return
-        acct = self._load_account()
-        acct.setdefault("positions", {})
-        code = record["ts_code"]
-        if record["side"] == "BUY":
-            amt = round(qty * price, 2)
-            fee = calc_fee(amt, "BUY")
-            record["fee"] = fee
-            if persist_trade and record.get("paper_order_id"):
-                self._upsert_trade_locked(record)
-            acct["cash"] = round(float(acct.get("cash", self.initial_cash)) - amt - fee, 2)
-            pos = acct["positions"].setdefault(code, {"qty": 0, "cost_price": 0.0})
-            new_qty = int(pos.get("qty", 0)) + qty
-            if new_qty:
-                # 成本价含买入费用（真实持仓成本口径）
-                pos["cost_price"] = round(
-                    (float(pos.get("cost_price", 0)) * int(pos.get("qty", 0)) + amt + fee) / new_qty, 4)
-            pos["qty"] = new_qty
-            pos["today_bought"] = int(pos.get("today_bought") or 0) + qty   # T+1
-            pos["available_qty"] = max(0, new_qty - int(pos["today_bought"]))
-        else:  # SELL（含止损卖单/做T减仓）
-            pos = acct["positions"].get(code)
-            pos_qty = int(pos.get("qty", 0)) if pos else 0
-            _today_bought = int((pos or {}).get("today_bought") or 0)
-            sell_qty = min(qty, pos_qty)  # P2-2：不超卖——无持仓/持仓不足时钳到持仓量，禁扣负
-            # 注：T+1 不在撮合层拦（见 order() 注释），记 today_bought 供手工模块/面板判断
-            if sell_qty > 0:
-                amt = round(sell_qty * price, 2)
-                fee = calc_fee(amt, "SELL")
-                record["fee"] = fee
-                acct["cash"] = round(float(acct.get("cash", self.initial_cash)) + amt - fee, 2)
-                pnl = round((price - float(pos.get("cost_price", 0))) * sell_qty - fee, 2)
-                acct["realized_pnl"] = round(float(acct.get("realized_pnl", 0.0)) + pnl, 2)
-                pos["qty"] = pos_qty - sell_qty
-                pos["available_qty"] = max(0, pos["qty"] - _today_bought)
-                if pos["qty"] <= 0:
-                    acct["positions"].pop(code, None)
-                if record.get("pnl") is None:
-                    record["pnl"] = pnl  # 回写成交记录（胜率统计源）
-                if persist_trade and record.get("paper_order_id"):
-                    self._upsert_trade_locked(record)  # P2-3：已在统一锁内，走无锁内部实现防嵌套锁
-        total, meta = self._marked_equity(
-            acct, self._now_str()[:10], prev_marks=self._same_day_marks(acct, self._now_str()[:10]))
-        acct["equity_curve"] = self._append_curve(
-            acct.get("equity_curve") or [], self._now_str()[:10], total, meta=meta)
-        acct["updated_at"] = self._now_str()
-        self._save_account(acct)
-
-    # ---------------- 对账补记（P9，2026-08-27 工单） ----------------
-    def reconcile_fill(self, order_id: str, filled_qty: Optional[int] = None,
-                       filled_price: Optional[float] = None,
-                       matched_bar_ts: Optional[str] = None,
-                       note: str = "") -> Dict[str, Any]:
-        """对账补记/盘中执行（持账本排他锁）：REPORTED/PARTIAL 转 FILLED 并按 VWAP/手续费入账。"""
-        with self._ledger_lock(self.paper_account_path):
-            rec = self.get_trade(order_id)
-            if rec is None:
-                raise ValueError(f"纸面单不存在：{order_id}")
-            if rec.get("status") not in ("REPORTED", "PARTIAL"):
-                return {"changed": False, "status": rec.get("status"), "reason": "终态，不重复补账"}
-            prev_qty = int(rec.get("filled_qty") or 0)
-            prev_px = float(rec.get("filled_price") or 0.0)
-            remaining = int(rec.get("qty") or 0) - prev_qty
-            qty = int(remaining) if filled_qty is None else min(int(filled_qty), remaining)
-            if rec.get("side") == "SELL":
-                held = int((self._load_account().get("positions") or {}).get(rec["ts_code"], {}).get("qty") or 0)
-                if held > 0:
-                    qty = min(qty, held)
-            price = float(filled_price or rec.get("limit_price") or 0)
-            if qty <= 0 or price <= 0:
-                raise ValueError(f"非法补账参数：qty={qty} price={price}")
-            pseudo_bar = {"ts": matched_bar_ts, "open": price, "high": price,
-                          "low": price, "close": price, "volume": 1.0}
-            new_total = prev_qty + qty
-            vwap = round((prev_qty * prev_px + qty * price) / new_total, 4) if (prev_qty > 0 and prev_px > 0) else round(price, 3)
-            rec["filled_qty"] = new_total
-            rec["filled_price"] = vwap
-            rec["matched_bar"] = matched_bar_ts
-            rec["simulation"] = {"fill": True, "partial": False, "fill_qty": qty,
-                                 "fill_price": round(price, 3), "rule": "reconcile_fill",
-                                 "fake_fill": False, "note": note[:200]}
-            rec["status"] = "FILLED"
-            # 动账用本次增量 qty（与增量价 price），然后累加 fee / pnl 回写唯一成交流水
-            book_rec = dict(rec)
-            book_rec["filled_qty"] = qty
-            book_rec["filled_price"] = round(price, 3)
-            book_rec["pnl"] = None
-            self._bookkeeping_locked(book_rec, pseudo_bar, persist_trade=False)
-            rec["fee"] = round(float(rec.get("fee") or 0.0) + float(book_rec.get("fee") or 0.0), 4)
-            if book_rec.get("pnl") is not None:
-                rec["pnl"] = round(float(rec.get("pnl") or 0.0) + float(book_rec["pnl"]), 2)
-            self._upsert_trade_locked(rec)
-            return {"changed": True, "order_id": order_id, "status": "FILLED",
-                    "filled_qty": rec["filled_qty"], "filled_price": rec["filled_price"]}
-
-    @staticmethod
-    def _append_curve(curve: List[Dict[str, Any]], date: str, total: float,
-                      meta: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        """按日权益曲线：同日追加覆盖（取最新），跨日追加。meta 可选标注（如 mtm 来源）。"""
-        out = [c for c in curve if c.get("date") != date]
-        entry = {"date": date, "total": total}
-        if meta:
-            entry.update(meta)
-        out.append(entry)
-        return sorted(out, key=lambda c: c["date"])[-120:]  # 保留最近 120 日
-
-    def _win_stats(self) -> Dict[str, Any]:
-        """胜率统计（已平仓卖单 pnl>0 计胜）：供面板纸面视图。"""
-        sells = [t for t in self.load_trades()
-                 if t.get("side") == "SELL" and t.get("pnl") is not None]
-        wins = sum(1 for t in sells if float(t.get("pnl") or 0) > 0)
-        return {"win_rate": round(wins / len(sells) * 100, 1) if sells else 0.0,
-                "closed_trades": len(sells), "wins": wins}
-
-    def load_account(self) -> Dict[str, Any]:
-        """对外读账本（前端 /api/paper_account 数据源）。"""
-        return self._load_account()
-
-    # ---------------- 日终 mark-to-market（T2，2026-08-27 工单） ----------------
-    def mark_to_market(self, close_prices: Optional[Dict[str, float]] = None,
-                       date: Optional[str] = None) -> Dict[str, Any]:
-        """日终重估：按当日收盘价重估持仓市值，覆盖更新 equity_curve 当日值。
-
-        2026-10-22 起：本方法与成交记账共用 _marked_equity（同一口径实现）——此前成交记账
-        用成本价另算一份，同日覆盖会把盘后重估条目打回成本口径（10-21 记录缺 mtm 字段即此形态）。
-
-        - total = cash + Σ(qty × 收盘价)；收盘价缺失的持仓（停牌/数据缺失）
-          保留成本价口径估值并在条目标注 missing
-        - 幂等：total 全量重算（非增量叠加）+ _append_curve 同日覆盖，
-          重复执行结果一致，绝不重复加
-        - close_prices: {ts_code: 当日收盘价}；None → 走 close_price_provider 自动取价；
-          传 {} → 显式全量降级成本口径（单测/降级路径用）
-
-        返回重估摘要 {date, total, mtm_source, missing}。"""
-        with self._ledger_lock(self.paper_account_path):
-            return self._mark_to_market_locked(close_prices, date)
-
-    def _mark_to_market_locked(self, close_prices, date):
-        """（锁内实现，P2-3 拆出）口径与成交记账共用 _marked_equity（杜绝两条路径分叉）。"""
-        acct = self._load_account()
-        day = date or self._now_str()[:10]
-        if close_prices is None:
-            total, meta = self._marked_equity(acct, day, prev_marks=self._same_day_marks(acct, day))
-        else:
-            total, meta = self._marked_equity(acct, day, closes=close_prices)
-        acct["equity_curve"] = self._append_curve(
-            acct.get("equity_curve") or [], day, total, meta=meta)
-        acct["updated_at"] = self._now_str()
-        self._save_account(acct)
-        return {"date": day, "total": total,
-                "mtm_source": meta["mtm_source"], "missing": meta["missing"]}
-
-    # ---------------- 便捷：保护单（§3 止损单统一挂买一价；P4② 扩止盈/保护语义） ----------------
-    def stop_sell_order(self, code: str, volume: int, buy1_price: float,
-                        **meta) -> Dict[str, Any]:
-        """止损单：卖出方向，价格 = 买一价（§3）。仍走纸面路由。
-        P4②：缺省打保护单标记（kind=STOP / is_stop=True），单号 PS 前缀，不可被 upsert 改写。"""
-        meta.setdefault("kind", "STOP")
-        meta.setdefault("is_stop", True)
-        return self.order(code, volume, buy1_price, side="sell", order_type="limit", **meta)
-
-    def take_profit_sell_order(self, code: str, volume: int, tp_price: float,
-                               **meta) -> Dict[str, Any]:
-        """止盈单（P4① 新增便捷）：卖出方向限价单，kind=TAKE_PROFIT，单号 PT 前缀。
-        与止损同属保护单（is_stop=True）：不可被 upsert 改写，重复同价同向挂起。"""
-        meta.setdefault("kind", "TAKE_PROFIT")
-        meta.setdefault("is_stop", True)
-        return self.order(code, volume, tp_price, side="sell", order_type="limit", **meta)

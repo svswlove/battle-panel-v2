@@ -41,6 +41,11 @@ A2-5  动能背景：15 分钟 MACD 死叉且水下 → 当日该票不做（信
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+try:
+    from .indicators import ema as _ema, macd_lines
+except ImportError:  # pragma: no cover
+    from signals.indicators import ema as _ema, macd_lines  # type: ignore[no-redef]
+
 # ---- MACD 参数（ZG 知识库红线：12/26/9 绝不改，主人 2026-09-05 拍板重申） ----
 MACD_FAST = 12
 MACD_SLOW = 26
@@ -59,26 +64,9 @@ DIV_WINDOW = 60
 DIV_PRICE_TOL = 0.002
 
 
-def _ema(series: List[float], n: int) -> List[float]:
-    """指数移动平均（标准 α=2/(n+1)，与 library.ema 同口径）。"""
-    out: List[float] = []
-    k = 2.0 / (n + 1)
-    prev = None
-    for v in series:
-        prev = v if prev is None else v * k + prev * (1 - k)
-        out.append(prev)
-    return out
-
-
 def macd_from_closes(closes: List[float]) -> Tuple[List[float], List[float], List[float]]:
-    """收盘价序列 → (DIF, DEA, 柱)。DIF=EMA12−EMA26；DEA=EMA(DIF,9)；柱=DIF−DEA。
-    参数锁定 (12,26,9)（ZG 知识库红线），本函数不提供可配入口。"""
-    ef = _ema(closes, MACD_FAST)
-    es = _ema(closes, MACD_SLOW)
-    dif = [a - b for a, b in zip(ef, es)]
-    dea = _ema(dif, MACD_SIGNAL)
-    hist = [a - b for a, b in zip(dif, dea)]
-    return dif, dea, hist
+    """收盘价序列 → (DIF, DEA, 柱)。参数锁定 (12,26,9)。"""
+    return macd_lines(closes, MACD_FAST, MACD_SLOW, MACD_SIGNAL)
 
 
 def macd_from_bars(bars: Sequence[Any]) -> Dict[str, List[float]]:
