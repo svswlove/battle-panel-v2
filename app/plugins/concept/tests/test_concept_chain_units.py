@@ -297,11 +297,15 @@ def test_top_level_contract_unchanged(chain_dir: Path) -> None:
 
 
 def test_frontend_consumes_kind_and_in_group() -> None:
-    """frontend.js 必须用上 kind / in_group（否则服务端白拆）。"""
-    src = (PLUGIN_DIR / "frontend.js").read_text(encoding="utf-8")
+    """frontend.js 及子模块必须用上 kind / in_group（否则服务端白拆）。"""
+    fe_files = [PLUGIN_DIR / "frontend.js"]
+    sub = PLUGIN_DIR / "frontend"
+    if sub.exists():
+        fe_files.extend(sorted(sub.glob("*.js")))
+    src = "\n".join(p.read_text(encoding="utf-8") for p in fe_files)
     assert "it.in_group === true" in src, "detailItems 需透出 in_group"
     assert "it.kind ||" in src, "detailItems 需透出 kind（缺省按 code 有无推断）"
     assert "chainChipsHtml(" in src, "链位段需用分组渲染"
     assert "cp-chip-grp" in src, "括号内标的需有视觉分组容器"
-    assert "chipHtml(o.name, o.code, o.kind)" in src, "chip 需按 kind 区分类别/标的"
+    assert "chipHtml(o.name, o.code, o.kind" in src, "chip 需按 kind 区分类别/标的"
     assert "cp-chip-off" in src, "无码仍必须显式不可点"
