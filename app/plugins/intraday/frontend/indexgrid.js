@@ -43,6 +43,7 @@ import {
   SLOT_N,
   VIEW_W,
   VOL_H,
+  HERO_PROMOTED,
   applyOrder,
   avgLinePath,
   buildSeries,
@@ -61,7 +62,7 @@ import {
 
 export {
   SLOT_N, MIN_HALF_PCT, VIEW_W, CONCURRENCY, COLS_DEFAULT, COLS_KEY, MODE_KEY, ORDER_KEY,
-  buildSeries, halfSpanOf, lineTonePaths, avgLinePath, volBars, ratioText,
+  HERO_PROMOTED, buildSeries, halfSpanOf, lineTonePaths, avgLinePath, volBars, ratioText,
   diffSeries, maskByClose, maxAbsOf, diffAreaPaths, cumBySlot, applyOrder,
 };
 
@@ -148,7 +149,7 @@ const TOOL_HTML = '<span class="ig-tool">'
 function cellHtml(c) {
   const ts = esc(c.ts);
   const nm = esc(c.name);
-  return '<div class="ig-cell" data-code="' + ts + '" draggable="true" title="拖拽可换位置">'
+  return '<div class="ig-cell pv-card" data-code="' + ts + '" draggable="true" title="拖拽可换位置">'
     + '<div class="ig-hd"><span class="ig-name" data-open-kline="' + ts + '" data-open-name="' + nm
     + '" title="' + ts + ' · 点名字开 K 线">' + nm + '</span>'
     + '<span class="ig-ro"><b>—</b></span></div>'
@@ -238,7 +239,7 @@ function liveReadout(st, cell) {
     + (base ? '<span class="ig-rat">较昨 ' + esc(ratioText(s.lastCum, base[at])) + '</span>' : '');
 }
 
-/** 游标读数：时刻 / 现价 / 涨跌幅（不加额，宽度不够） */
+/** 游标读数：时刻 / 现价 / 涨跌幅 / 较昨同刻量比 */
 function cursorReadout(st, cell, at) {
   const s = st.today[cell.ts];
   if (!s || !s.ok) return '<b>—</b>';
@@ -246,9 +247,12 @@ function cursorReadout(st, cell, at) {
   if (c == null) return '<b>' + esc(s.slots[at] || '') + '</b><i>—</i>';
   const v = s.pct[at];
   const tone = v > 0 ? 'it-up' : (v < 0 ? 'it-down' : '');
+  const base = st.base[cell.ts];
+  const cumAt = s.cum ? s.cum[at] : null;
   return '<b>' + esc(s.slots[at] || '') + '</b>'
     + '<span>' + esc(num(c, 2)) + '</span>'
-    + '<i class="ig-pct ' + tone + '">' + esc(pct(v, 2)) + '</i>';
+    + '<i class="ig-pct ' + tone + '">' + esc(pct(v, 2)) + '</i>'
+    + (base ? '<span class="ig-rat">' + esc(ratioText(cumAt, base[at])) + '</span>' : '');
 }
 
 function setReadout(st, cell, at) {

@@ -1,0 +1,794 @@
+# -*- coding: utf-8 -*-
+"""美日韩外盘分时代理：国内直连主源（eltdx 7727 + 腾讯美股分时 + 新浪 0 秒实时）+ Yahoo 官方日韩分时补全 + 30s TTL 缓存。
+
+契约与约束：
+- 严禁自导网络库（遵守 app/core/arch_guard.py R6_FORBIDDEN_QUOTE）；
+  HTTP 传输一律通过依赖注入的 ``http_get``（默认 ``ctx.quotes.http_get_text``），
+  eltdx 7727 独立扩展通道一律通过依赖注入的 ``ex_fetch``（默认 ``ctx.quotes.global_ex_ticks``）。
+- ``ThreadPoolExecutor`` 并发拉取；单标超时/异常只标记该标 ``stale``/``error``，绝不拖垮整接口。
+- 输出两套对齐好的百分比序列：
+  1) ``asian_beijing``：北京时间 ``08:00–15:00``（标注 ``09:30–15:00`` A 股交易段），
+     含 ``^N225``（日经225）、``^KS11``（韩国KOSPI）、``NQ=F``（纳指期货）；
+  2) ``overnight_norm``：归一化到 ``0%–100%`` 交易日进度（241 格，与 A 股一一映射），
+     含 ``^IXIC``（纳斯达克）、``^GSPC``（标普500）、``^DJI``（道琼斯）、``^N225``、``^KS11``。
+"""
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from app.shared.plugin_kit import load_sibling_module
+
+_GS = load_sibling_module(__file__, __package__ or "", "intraday", "global_sources")
+
+TZ_BJT = timezone(timedelta(hours=8))
+CACHE_TTL_S = 30.0
+HTTP_TIMEOUT_S = 5.0
+OVERNIGHT_SLOTS = 241
+
+YAHOO_URL_TPL = "https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=1m&range={rng}"
+SINA_URL = "https://hq.sinajs.cn/list=gb_ixic,gb_inx,gb_dji,b_NKY,b_KOSPI,znb_KOSPI,hf_NQ"
+SINA_HEADERS = {"Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"}
+YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+
+SYMBOLS: Tuple[Dict[str, Any], ...] = (
+    {"code": "^N225", "name": "日经225", "encoded": "%5EN225", "range": "1d",
+     "sina_key": "b_NKY", "sina_aliases": ("b_NKY", "int_nikkei"), "group": "asian", "lunch_gap_min": 60},
+    {"code": "^KS11", "name": "韩国KOSPI", "encoded": "%5EKS11", "range": "1d",
+     "sina_key": "b_KOSPI", "sina_aliases": ("b_KOSPI", "znb_KOSPI"), "group": "asian", "lunch_gap_min": 0},
+    {"code": "NQ=F", "name": "纳指期货", "encoded": "NQ%3DF", "range": "5d",
+     "sina_key": "hf_NQ", "sina_aliases": ("hf_NQ",), "group": "asian", "lunch_gap_min": 0},
+    {"code": "^IXIC", "name": "纳斯达克", "encoded": "%5EIXIC", "range": "1d",
+     "sina_key": "gb_ixic", "sina_aliases": ("gb_ixic",), "group": "us", "lunch_gap_min": 0},
+    {"code": "^GSPC", "name": "标普500", "encoded": "%5EGSPC", "range": "1d",
+     "sina_key": "gb_inx", "sina_aliases": ("gb_inx",), "group": "us", "lunch_gap_min": 0},
+    {"code": "^DJI", "name": "道琼斯", "encoded": "%5EDJI", "range": "1d",
+     "sina_key": "gb_dji", "sina_aliases": ("gb_dji",), "group": "us", "lunch_gap_min": 0},
+)
+SYMBOL_BY_CODE: Dict[str, Dict[str, Any]] = {s["code"]: s for s in SYMBOLS}
+ASIAN_CODES: Tuple[str, ...] = ("^N225", "^KS11", "NQ=F")
+OVERNIGHT_CODES: Tuple[str, ...] = ("^IXIC", "^GSPC", "^DJI", "^N225", "^KS11")
+
+_CACHE_LOCK = threading.Lock()
+_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None}
+
+
+def clear_cache() -> None:
+    """清空进程内外盘 TTL 缓存与盘中实时滚动缓存（供单测隔离使用）。"""
+    with _CACHE_LOCK:
+        _CACHE["at"] = 0.0
+        _CACHE["doc"] = None
+    _GS.clear_rolling()
+
+
+def _num(v: Any) -> Optional[float]:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return f
+
+
+def _pos_num(v: Any) -> Optional[float]:
+    f = _num(v)
+    return f if (f is not None and f > 0.0) else None
+
+
+def _pct(px: Optional[float], pre: Optional[float]) -> Optional[float]:
+    if px is None or pre is None or pre <= 0.0:
+        return None
+    return round((px - pre) / pre * 100.0, 3)
+
+
+def _bjt_dt(ts_sec: float) -> datetime:
+    return datetime.fromtimestamp(float(ts_sec), tz=TZ_BJT)
+
+
+def _asian_slots() -> List[str]:
+    """北京时间 08:00–15:00 全量 421 个分钟槽位。"""
+    out: List[str] = []
+    for m in range(8 * 60, 15 * 60 + 1):
+        out.append("%02d:%02d" % (m // 60, m % 60))
+    return out
+
+
+def _extract_trading_period(meta: Dict[str, Any], bars: List[Tuple[int, float]]) -> Tuple[Optional[int], Optional[int]]:
+    """从 Yahoo meta 提取与 bars 匹配的常规交易时段 (start_ts, end_ts)。"""
+    if not bars:
+        return None, None
+    b0, b1 = bars[0][0], bars[-1][0]
+    candidates: List[Tuple[int, int]] = []
+    tp = meta.get("tradingPeriods")
+    if isinstance(tp, list):
+        for group in tp:
+            items = group if isinstance(group, list) else [group]
+            for it in items:
+                if isinstance(it, dict) and it.get("start") and it.get("end"):
+                    candidates.append((int(it["start"]), int(it["end"])))
+    cur_reg = ((meta.get("currentTradingPeriod") or {}).get("regular"))
+    if isinstance(cur_reg, dict) and cur_reg.get("start") and cur_reg.get("end"):
+        candidates.append((int(cur_reg["start"]), int(cur_reg["end"])))
+    for s, e in candidates:
+        if e > s and b0 >= s - 3600 and b1 <= e + 3600:
+            return s, e
+    return None, None
+
+
+def parse_yahoo_chart(sym: str, raw_text: str, spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """解析 Yahoo Finance v8 chart JSON → 标准化分时结构。"""
+    spec = spec or SYMBOL_BY_CODE.get(sym, {"code": sym, "name": sym, "range": "1d"})
+    try:
+        doc = json.loads(raw_text)
+    except (TypeError, ValueError) as exc:
+        return {"ok": False, "code": sym, "error": f"json_error:{exc}"}
+
+    chart = doc.get("chart") if isinstance(doc, dict) else None
+    if not isinstance(chart, dict):
+        return {"ok": False, "code": sym, "error": "invalid_chart_payload"}
+    if chart.get("error"):
+        err = chart["error"]
+        msg = err.get("description") or err.get("code") or str(err) if isinstance(err, dict) else str(err)
+        return {"ok": False, "code": sym, "error": f"yahoo_error:{msg}"}
+
+    results = chart.get("result") or []
+    if not results or not isinstance(results[0], dict):
+        return {"ok": False, "code": sym, "error": "empty_result"}
+
+    res = results[0]
+    meta = res.get("meta") if isinstance(res.get("meta"), dict) else {}
+    ts_list = res.get("timestamp") or []
+    quote_list = ((res.get("indicators") or {}).get("quote") or [{}])
+    closes = (quote_list[0].get("close") if quote_list and isinstance(quote_list[0], dict) else None) or []
+
+    bars: List[Tuple[int, float]] = []
+    for ts_val, c_val in zip(ts_list, closes):
+        t = _num(ts_val)
+        c = _pos_num(c_val)
+        if t is not None and c is not None:
+            bars.append((int(t), c))
+    bars.sort(key=lambda x: x[0])
+
+    if not bars:
+        return {"ok": False, "code": sym, "error": "no_bars"}
+
+    pre_close = _pos_num(meta.get("previousClose"))
+    if pre_close is None:
+        pre_close = _pos_num(meta.get("regularMarketPreviousClose"))
+    if pre_close is None and spec.get("range", "1d") == "1d":
+        pre_close = _pos_num(meta.get("chartPreviousClose"))
+    if pre_close is None:
+        pre_close = _pos_num(meta.get("chartPreviousClose"))
+
+    last_price = _pos_num(meta.get("regularMarketPrice")) or bars[-1][1]
+    sess_start, sess_end = _extract_trading_period(meta, bars)
+
+    return {
+        "ok": True,
+        "code": sym,
+        "name": spec.get("name") or sym,
+        "source": "yahoo",
+        "pre_close": pre_close,
+        "last_price": last_price,
+        "last_ts": bars[-1][0],
+        "bars": bars,
+        "sess_start": sess_start,
+        "sess_end": sess_end,
+        "lunch_gap_min": int(spec.get("lunch_gap_min") or 0),
+    }
+
+
+def parse_sina_snapshots(raw_text: str) -> Dict[str, Dict[str, Any]]:
+    """解析 Sina Finance 行情快照文本（gb_*/b_NKY/b_KOSPI/int_nikkei/znb_KOSPI/hf_NQ）。"""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not raw_text:
+        return out
+    key_to_code: Dict[str, str] = {}
+    for s in SYMBOLS:
+        for ak in s.get("sina_aliases") or (s["sina_key"],):
+            key_to_code[ak] = s["code"]
+    for line in str(raw_text).splitlines():
+        line = line.strip()
+        if not line.startswith("var hq_str_") or "=" not in line:
+            continue
+        lhs, rhs = line.split("=", 1)
+        sina_key = lhs[len("var hq_str_"):].strip()
+        code = key_to_code.get(sina_key)
+        if not code:
+            continue
+        body = rhs.strip().rstrip(";").strip()
+        if len(body) >= 2 and body[0] == '"' and body[-1] == '"':
+            body = body[1:-1]
+        if not body:
+            continue
+        parts = body.split(",")
+        price: Optional[float] = None
+        pre_close: Optional[float] = None
+        pct_val: Optional[float] = None
+        date_str = ""
+        asof_str = ""
+
+        if sina_key.startswith("gb_") and len(parts) >= 5:
+            price = _pos_num(parts[1])
+            pct_val = _num(parts[2])
+            ts_txt = parts[3].strip()
+            if len(ts_txt) >= 16:
+                date_str = ts_txt[:10]
+                asof_str = ts_txt[11:16]
+            pre_close = _pos_num(parts[26]) if len(parts) > 26 else None
+            if pre_close is None and price is not None and _num(parts[4]) is not None:
+                cand = price - float(parts[4])
+                pre_close = cand if cand > 0 else None
+        elif sina_key in ("b_NKY", "b_KOSPI", "znb_KOSPI") and len(parts) >= 10:
+            price = _pos_num(parts[1])
+            pct_val = _num(parts[3])
+            date_str = parts[6].strip()[:10]
+            asof_str = parts[7].strip()[:5]
+            pre_close = _pos_num(parts[9])
+        elif sina_key == "int_nikkei" and len(parts) >= 4:
+            # 仅兼容旧单测样本；若已有更新鲜的 b_NKY 则不覆盖
+            if code in out:
+                continue
+            price = _pos_num(parts[1])
+            chg = _num(parts[2])
+            pct_val = _num(parts[3])
+            if price is not None and chg is not None and price - chg > 0:
+                pre_close = round(price - chg, 4)
+        elif sina_key == "hf_NQ" and len(parts) >= 8:
+            price = _pos_num(parts[0])
+            pre_close = _pos_num(parts[7])
+            asof_str = parts[6].strip()[:5]
+            date_str = parts[12].strip()[:10] if len(parts) > 12 else ""
+
+        if price is not None and pre_close is not None:
+            pct_val = _pct(price, pre_close)
+        if price is None and pct_val is None:
+            continue
+        # b_KOSPI 优先于 znb_KOSPI，若已由 b_KOSPI 填入则不覆写
+        if code in out and sina_key == "znb_KOSPI":
+            continue
+        out[code] = {
+            "ok": True,
+            "code": code,
+            "name": SYMBOL_BY_CODE[code]["name"],
+            "source": "sina",
+            "price": price,
+            "pre_close": pre_close,
+            "pct": pct_val,
+            "date": date_str,
+            "asof": asof_str,
+        }
+    return out
+
+
+def _pick_asian_target_date(parsed: Dict[str, Dict[str, Any]], now_dt: datetime) -> str:
+    """确定亚盘同轴目标北京时间日期（优先取 ^N225 / ^KS11 最新交易日）。"""
+    dates: List[str] = []
+    for code in ("^N225", "^KS11"):
+        rec = parsed.get(code)
+        if rec and rec.get("ok") and rec.get("bars"):
+            dates.append(_bjt_dt(rec["bars"][-1][0]).strftime("%Y-%m-%d"))
+    if dates:
+        return max(dates)
+    nq = parsed.get("NQ=F")
+    if nq and nq.get("ok") and nq.get("bars"):
+        for ts, _ in reversed(nq["bars"]):
+            dt = _bjt_dt(ts)
+            if "08:00" <= dt.strftime("%H:%M") <= "15:00":
+                return dt.strftime("%Y-%m-%d")
+    return now_dt.astimezone(TZ_BJT).strftime("%Y-%m-%d")
+
+
+def _nq_pre_close_for_date(rec: Dict[str, Any], target_date: str, now_dt: datetime) -> Optional[float]:
+    """NQ=F 昨收基线：交易日内直接用 meta.previousClose；回看历史日取当日 05:00–05:59 BJT 尾盘价兜底。"""
+    bars: List[Tuple[int, float]] = rec.get("bars") or []
+    last_bar_date = _bjt_dt(bars[-1][0]).strftime("%Y-%m-%d") if bars else ""
+    now_bjt = now_dt.astimezone(TZ_BJT)
+    now_hm = now_bjt.strftime("%H:%M")
+    if target_date == last_bar_date or (
+        now_bjt.strftime("%Y-%m-%d") == target_date or (now_hm < "06:00" and last_bar_date == target_date)
+    ):
+        if rec.get("pre_close"):
+            return rec["pre_close"]
+    # 若已跨入次日且查看前一交易日 08:00-15:00，找该日 04:50-05:59 BJT 最后一根 bar
+    candidates = [
+        c for ts, c in bars
+        if _bjt_dt(ts).strftime("%Y-%m-%d") == target_date
+        and "04:50" <= _bjt_dt(ts).strftime("%H:%M") <= "05:59"
+    ]
+    if candidates:
+        return candidates[-1]
+    return rec.get("pre_close")
+
+
+def build_asian_beijing(
+    parsed_yahoo: Dict[str, Dict[str, Any]],
+    sina_map: Dict[str, Dict[str, Any]],
+    now_dt: datetime,
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """构建北京时间 08:00–15:00 亚盘同轴序列与对应标的元数据。"""
+    target_date = _pick_asian_target_date(parsed_yahoo, now_dt)
+    slots = _asian_slots()
+    series: Dict[str, Dict[str, Any]] = {}
+    meta_out: Dict[str, Dict[str, Any]] = {}
+
+    for code in ASIAN_CODES:
+        spec = SYMBOL_BY_CODE[code]
+        y = parsed_yahoo.get(code)
+        s = sina_map.get(code)
+        if y and y.get("ok") and y.get("bars"):
+            bars: List[Tuple[int, float]] = y["bars"]
+            pre = _nq_pre_close_for_date(y, target_date, now_dt) if code == "NQ=F" else y.get("pre_close")
+            by_hhmm: Dict[str, float] = {}
+            sym_date = _bjt_dt(bars[-1][0]).strftime("%Y-%m-%d")
+            last_px = y.get("last_price")
+            last_hm = _bjt_dt(bars[-1][0]).strftime("%H:%M")
+            for ts, close in bars:
+                dt = _bjt_dt(ts)
+                if dt.strftime("%Y-%m-%d") != target_date:
+                    continue
+                hm = dt.strftime("%H:%M")
+                if "08:00" <= hm <= "15:00":
+                    by_hhmm[hm] = close
+            points: List[Dict[str, Any]] = []
+            for hm in sorted(by_hhmm):
+                p_val = _pct(by_hhmm[hm], pre)
+                if p_val is not None:
+                    points.append({"t": hm, "pct": p_val})
+            if not points and s:
+                last_pct = s.get("pct")
+                last_px = s.get("price") or last_px
+                pre = s.get("pre_close") or pre
+                status = "stale"
+                source = "sina"
+                snap_only = True
+                stale_reason = f"非目标日({sym_date})，展示快照"
+            elif sym_date != target_date:
+                last_pct = _pct(last_px, pre)
+                status = "stale"
+                source = str(y.get("source") or "yahoo")
+                snap_only = False
+                stale_reason = f"休市/非当日({sym_date})"
+            else:
+                last_px = by_hhmm[sorted(by_hhmm)[-1]] if by_hhmm else last_px
+                last_pct = _pct(last_px, pre)
+                status = "ok"
+                source = str(y.get("source") or "yahoo")
+                snap_only = False
+                stale_reason = ""
+                if by_hhmm:
+                    last_hm = sorted(by_hhmm)[-1]
+            entry = {
+                "code": code,
+                "name": spec["name"],
+                "status": status,
+                "source": source,
+                "snapshot_only": snap_only,
+                "date": sym_date,
+                "asof": last_hm,
+                "pre_close": round(pre, 4) if pre else None,
+                "last_price": round(last_px, 4) if last_px else None,
+                "last_pct": last_pct,
+                "stale_reason": stale_reason,
+                "error": "",
+                "points": points,
+            }
+            series[code] = entry
+            meta_out[code] = {k: v for k, v in entry.items() if k != "points"}
+        elif s and s.get("ok"):
+            entry = {
+                "code": code,
+                "name": spec["name"],
+                "status": "stale",
+                "source": "sina",
+                "snapshot_only": True,
+                "date": s.get("date") or target_date,
+                "asof": s.get("asof") or "",
+                "pre_close": s.get("pre_close"),
+                "last_price": s.get("price"),
+                "last_pct": s.get("pct"),
+                "stale_reason": "Yahoo不可用，回退新浪快照",
+                "error": (y or {}).get("error") or "yahoo_unavailable",
+                "points": [],
+            }
+            series[code] = entry
+            meta_out[code] = {k: v for k, v in entry.items() if k != "points"}
+        else:
+            err = (y or {}).get("error") or "fetch_failed"
+            entry = {
+                "code": code,
+                "name": spec["name"],
+                "status": "error",
+                "source": "none",
+                "snapshot_only": False,
+                "date": "",
+                "asof": "",
+                "pre_close": None,
+                "last_price": None,
+                "last_pct": None,
+                "stale_reason": "",
+                "error": err,
+                "points": [],
+            }
+            series[code] = entry
+            meta_out[code] = {k: v for k, v in entry.items() if k != "points"}
+
+    return {
+        "start": "08:00",
+        "end": "15:00",
+        "a_share_start": "09:30",
+        "a_share_end": "15:00",
+        "lunch_start": "11:30",
+        "lunch_end": "13:00",
+        "date": target_date,
+        "slots": slots,
+        "series": series,
+    }, meta_out
+
+
+def _resample_session_to_241(
+    bars: Sequence[Tuple[int, float]],
+    pre_close: Optional[float],
+    sess_start: Optional[int],
+    sess_end: Optional[int],
+    lunch_gap_min: int = 0,
+) -> List[Optional[float]]:
+    """把单交易日分钟序列按真实交易进度归一化到 241 格（0%–100%）。
+
+    盘中未收盘时不把半日走势拉满 100%，而是按 ``实际已运行活跃分钟 / 预期全天活跃分钟``
+    填到当前进度格，后续格保留 None；午休长间隔（如日经 1h 午休）自动折叠。
+    """
+    if not bars or not pre_close or pre_close <= 0.0:
+        return [None] * OVERNIGHT_SLOTS
+
+    # 压平盘中 >15min 的午休断档，只按真实交易耗时推进
+    active_times: List[float] = [0.0]
+    gap_total = 0.0
+    for i in range(1, len(bars)):
+        dt_s = float(bars[i][0] - bars[i - 1][0])
+        if dt_s > 900.0:
+            gap_total += (dt_s - 60.0)
+            dt_s = 60.0
+        active_times.append(active_times[-1] + max(0.0, dt_s))
+
+    actual_span = active_times[-1]
+    if actual_span <= 0.0:
+        v0 = _pct(bars[0][1], pre_close)
+        return [v0] + [None] * (OVERNIGHT_SLOTS - 1)
+
+    expected_span = actual_span
+    if sess_start is not None and sess_end is not None and sess_end > sess_start:
+        sched_active = float(sess_end - sess_start) - float(max(0, lunch_gap_min) * 60)
+        # 若最后一根 bar 距离收盘仍差 > 5 分钟，说明还在盘中，按计划全长分母映射
+        if bars[-1][0] < sess_end - 300 and sched_active > actual_span:
+            expected_span = sched_active
+
+    fracs = [min(1.0, max(0.0, at / expected_span)) for at in active_times]
+    pcts_raw = [_pct(c, pre_close) for _, c in bars]
+    max_frac = fracs[-1]
+
+    out: List[Optional[float]] = [None] * OVERNIGHT_SLOTS
+    j = 0
+    for i in range(OVERNIGHT_SLOTS):
+        target_f = i / float(OVERNIGHT_SLOTS - 1)
+        if target_f > max_frac + 1e-6:
+            break
+        while j + 1 < len(fracs) and fracs[j + 1] < target_f:
+            j += 1
+        if j + 1 >= len(fracs) or fracs[j + 1] <= fracs[j]:
+            out[i] = pcts_raw[j]
+        else:
+            f0, f1 = fracs[j], fracs[j + 1]
+            v0, v1 = pcts_raw[j], pcts_raw[j + 1]
+            if v0 is not None and v1 is not None:
+                w = max(0.0, min(1.0, (target_f - f0) / (f1 - f0)))
+                out[i] = round(v0 + (v1 - v0) * w, 3)
+            else:
+                out[i] = v0 if v0 is not None else v1
+    return out
+
+
+def build_overnight_norm(
+    parsed_yahoo: Dict[str, Dict[str, Any]],
+    sina_map: Dict[str, Dict[str, Any]],
+    existing_meta: Dict[str, Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """构建 0%–100% 交易日进度归一化序列（241 格，与 A 股一一映射）。"""
+    progress_pct = [round(i * 100.0 / float(OVERNIGHT_SLOTS - 1), 2) for i in range(OVERNIGHT_SLOTS)]
+    series: Dict[str, Dict[str, Any]] = {}
+    meta_out: Dict[str, Dict[str, Any]] = dict(existing_meta)
+
+    for code in OVERNIGHT_CODES:
+        spec = SYMBOL_BY_CODE[code]
+        y = parsed_yahoo.get(code)
+        s = sina_map.get(code)
+        if y and y.get("ok") and y.get("bars"):
+            bars: List[Tuple[int, float]] = y["bars"]
+            pre = y.get("pre_close")
+            last_px = y.get("last_price") or bars[-1][1]
+            last_pct = _pct(last_px, pre)
+            sym_date = _bjt_dt(bars[-1][0]).strftime("%Y-%m-%d")
+            asof_hm = _bjt_dt(bars[-1][0]).strftime("%H:%M")
+            pcts = _resample_session_to_241(
+                bars,
+                pre,
+                y.get("sess_start"),
+                y.get("sess_end"),
+                int(y.get("lunch_gap_min") or 0),
+            )
+            entry = {
+                "code": code,
+                "name": spec["name"],
+                "status": "ok",
+                "source": str(y.get("source") or "yahoo"),
+                "snapshot_only": False,
+                "date": sym_date,
+                "asof": asof_hm,
+                "pre_close": round(pre, 4) if pre else None,
+                "last_price": round(last_px, 4) if last_px else None,
+                "last_pct": last_pct,
+                "stale_reason": "",
+                "error": "",
+                "pcts": pcts,
+            }
+            series[code] = entry
+            if code not in meta_out:
+                meta_out[code] = {k: v for k, v in entry.items() if k != "pcts"}
+        elif s and s.get("ok"):
+            entry = {
+                "code": code,
+                "name": spec["name"],
+                "status": "stale",
+                "source": "sina",
+                "snapshot_only": True,
+                "date": s.get("date") or "",
+                "asof": s.get("asof") or "",
+                "pre_close": s.get("pre_close"),
+                "last_price": s.get("price"),
+                "last_pct": s.get("pct"),
+                "stale_reason": "Yahoo不可用，回退新浪快照",
+                "error": (y or {}).get("error") or "yahoo_unavailable",
+                "pcts": [None] * OVERNIGHT_SLOTS,
+            }
+            series[code] = entry
+            if code not in meta_out:
+                meta_out[code] = {k: v for k, v in entry.items() if k != "pcts"}
+        else:
+            err = (y or {}).get("error") or "fetch_failed"
+            entry = {
+                "code": code,
+                "name": spec["name"],
+                "status": "error",
+                "source": "none",
+                "snapshot_only": False,
+                "date": "",
+                "asof": "",
+                "pre_close": None,
+                "last_price": None,
+                "last_pct": None,
+                "stale_reason": "",
+                "error": err,
+                "pcts": [None] * OVERNIGHT_SLOTS,
+            }
+            series[code] = entry
+            if code not in meta_out:
+                meta_out[code] = {k: v for k, v in entry.items() if k != "pcts"}
+
+    return {
+        "slot_count": OVERNIGHT_SLOTS,
+        "progress_pct": progress_pct,
+        "series": series,
+    }, meta_out
+
+
+def _fetch_one_yahoo(
+    spec: Dict[str, Any],
+    http_get: Callable[..., Tuple[int, str]],
+) -> Tuple[str, Dict[str, Any]]:
+    code = spec["code"]
+    url = YAHOO_URL_TPL.format(encoded=spec["encoded"], rng=spec["range"])
+    try:
+        status, body = http_get(
+            url, headers=YAHOO_HEADERS, timeout=HTTP_TIMEOUT_S, use_proxy=True, encoding="utf-8",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return code, {"ok": False, "code": code, "error": f"{type(exc).__name__}: {exc}"}
+    if int(status or 0) != 200:
+        return code, {"ok": False, "code": code, "error": f"http_{status}"}
+    return code, parse_yahoo_chart(code, body, spec)
+
+
+def _fetch_one_tencent_us(
+    spec: Dict[str, Any],
+    http_get: Callable[..., Tuple[int, str]],
+) -> Tuple[str, Dict[str, Any]]:
+    code = spec["code"]
+    qcode = _GS.TENCENT_US_CODES.get(code)
+    if not qcode:
+        return code, {"ok": False, "code": code, "error": "tencent_unsupported"}
+    url = _GS.TENCENT_US_URL_TPL.format(qcode=qcode)
+    try:
+        status, body = http_get(
+            url, headers={"User-Agent": "Mozilla/5.0"}, timeout=HTTP_TIMEOUT_S, use_proxy=False, encoding="utf-8",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return code, {"ok": False, "code": code, "error": f"tencent_{type(exc).__name__}: {exc}"}
+    if int(status or 0) != 200:
+        return code, {"ok": False, "code": code, "error": f"tencent_http_{status}"}
+    return code, _GS.parse_tencent_us_minute(code, body, spec)
+
+
+def _fetch_sina_all(http_get: Callable[..., Tuple[int, str]]) -> Dict[str, Dict[str, Any]]:
+    try:
+        status, body = http_get(
+            SINA_URL, headers=SINA_HEADERS, timeout=HTTP_TIMEOUT_S, use_proxy=False, encoding="gb18030",
+        )
+    except Exception:  # noqa: BLE001
+        return {}
+    if int(status or 0) != 200:
+        return {}
+    return parse_sina_snapshots(body)
+
+
+def fetch_global_indices(
+    ctx: Any = None,
+    *,
+    http_get: Optional[Callable[..., Tuple[int, str]]] = None,
+    ex_fetch: Optional[Callable[..., Dict[str, Dict[str, Any]]]] = None,
+    prefer_domestic: Optional[bool] = None,
+    force: bool = False,
+    now: Optional[datetime] = None,
+    monotonic_now: Optional[Callable[[], float]] = None,
+) -> Dict[str, Any]:
+    """并发拉取美日韩 6 只核心外盘指数并输出双序列（含 30s 内存 TTL 缓存与局部容错）。
+
+    生产模式（``prefer_domestic=True``，当传入 ``ctx`` 或 ``ex_fetch`` 时默认开启）：
+    - 美股现货三指数优先走国内直连主源：**eltdx 7727 独立扩展通道 → 腾讯国内直连分时** → Yahoo 兜底；
+    - 纳指期货 ``NQ=F`` 始终并行拉取 **新浪国内直连 0 秒实时 ``hf_NQ``** 缝合尾端，消除 CME 10 分钟延迟；
+    - 日韩现货由 Yahoo 补齐官方日内曲线并缝合新浪 ``b_NKY``/``b_KOSPI``，断代理时自动降级到 **eltdx 7727**。
+    """
+    mono = monotonic_now or time.monotonic
+    t_mono = float(mono())
+    if not force:
+        with _CACHE_LOCK:
+            cached = _CACHE.get("doc")
+            if cached is not None and (t_mono - float(_CACHE.get("at") or 0.0)) < CACHE_TTL_S:
+                return {**cached, "cached": True}
+
+    quotes = getattr(ctx, "quotes", None) if ctx is not None else None
+    getter = http_get if http_get is not None else (getattr(quotes, "http_get_text", None) if quotes is not None else None)
+    ex_getter = ex_fetch if ex_fetch is not None else (getattr(quotes, "global_ex_ticks", None) if quotes is not None else None)
+
+    domestic_mode = bool(prefer_domestic) if prefer_domestic is not None else (ctx is not None or ex_fetch is not None)
+    now_dt = now if isinstance(now, datetime) else datetime.now(TZ_BJT)
+
+    parsed_curves: Dict[str, Dict[str, Any]] = {}
+    sina_map: Dict[str, Dict[str, Any]] = {}
+    ex_raw: Dict[str, Dict[str, Any]] = {}
+
+    if domestic_mode:
+        # 1) 并行启动：eltdx 7727（0.04s 国内直连）、新浪 0 秒实时、Yahoo 亚盘 3 只官方曲线
+        asian_specs = [s for s in SYMBOLS if s["code"] in ASIAN_CODES]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            f_ex = pool.submit(ex_getter, _GS.ELTDX_FETCH_CODES) if callable(ex_getter) else None
+            f_sina = pool.submit(_fetch_sina_all, getter) if callable(getter) else None
+            f_asian_y = (
+                [pool.submit(_fetch_one_yahoo, spec, getter) for spec in asian_specs]
+                if callable(getter) else []
+            )
+
+            if f_ex is not None:
+                try:
+                    ex_raw = f_ex.result(timeout=HTTP_TIMEOUT_S) or {}
+                except Exception:  # noqa: BLE001
+                    ex_raw = {}
+            if f_sina is not None:
+                try:
+                    sina_map = f_sina.result(timeout=HTTP_TIMEOUT_S + 1.0) or {}
+                except Exception:  # noqa: BLE001
+                    sina_map = {}
+            for fut in f_asian_y:
+                try:
+                    code, res = fut.result(timeout=HTTP_TIMEOUT_S + 1.5)
+                    parsed_curves[code] = res
+                except Exception:  # noqa: BLE001
+                    pass
+
+        # 2) 美股现货三指数：优先 eltdx 7727 -> 缺失时走腾讯国内直连 -> 再回退 Yahoo
+        us_specs = [s for s in SYMBOLS if s["code"] in _GS.ELTDX_US_CODES]
+        missing_us: List[Dict[str, Any]] = []
+        for spec in us_specs:
+            code = spec["code"]
+            ex_cd = _GS.ELTDX_US_CODES[code]
+            rec = _GS.parse_eltdx_us_record(code, ex_raw.get(ex_cd), spec, now_dt)
+            if rec.get("ok"):
+                parsed_curves[code] = rec
+            else:
+                missing_us.append(spec)
+
+        if missing_us and callable(getter):
+            still_missing_us: List[Dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=len(missing_us)) as pool:
+                futs = [pool.submit(_fetch_one_tencent_us, spec, getter) for spec in missing_us]
+                for fut in futs:
+                    try:
+                        code, res = fut.result(timeout=HTTP_TIMEOUT_S + 1.0)
+                        if res.get("ok"):
+                            parsed_curves[code] = res
+                        else:
+                            still_missing_us.append(SYMBOL_BY_CODE[code])
+                    except Exception:  # noqa: BLE001
+                        pass
+            for spec in missing_us:
+                if spec["code"] not in parsed_curves and spec not in still_missing_us:
+                    still_missing_us.append(spec)
+            if still_missing_us:
+                with ThreadPoolExecutor(max_workers=len(still_missing_us)) as pool:
+                    futs = [pool.submit(_fetch_one_yahoo, spec, getter) for spec in still_missing_us]
+                    for fut in futs:
+                        try:
+                            code, res = fut.result(timeout=HTTP_TIMEOUT_S + 1.5)
+                            parsed_curves[code] = res
+                        except Exception:  # noqa: BLE001
+                            pass
+
+        # 3) 日韩断代理兜底：若 Yahoo 失败，自动切到 eltdx 7727（NK0Y / C_NQJP / D_NQKR）
+        for code in ("^N225", "^KS11"):
+            if not (parsed_curves.get(code) or {}).get("ok") and ex_raw:
+                fb = _GS.parse_eltdx_asian_fallback(code, ex_raw, SYMBOL_BY_CODE[code], now_dt)
+                if fb.get("ok"):
+                    parsed_curves[code] = fb
+
+        for spec in SYMBOLS:
+            if spec["code"] not in parsed_curves:
+                parsed_curves[spec["code"]] = {
+                    "ok": False,
+                    "code": spec["code"],
+                    "error": "http_get_unavailable" if not callable(getter) else "timeout",
+                }
+    elif callable(getter):
+        with ThreadPoolExecutor(max_workers=len(SYMBOLS)) as pool:
+            futs = [pool.submit(_fetch_one_yahoo, spec, getter) for spec in SYMBOLS]
+            for fut in futs:
+                try:
+                    code, res = fut.result(timeout=HTTP_TIMEOUT_S + 1.5)
+                    parsed_curves[code] = res
+                except Exception:  # noqa: BLE001
+                    pass
+        for spec in SYMBOLS:
+            if spec["code"] not in parsed_curves:
+                parsed_curves[spec["code"]] = {"ok": False, "code": spec["code"], "error": "timeout"}
+
+        need_sina = any(not (parsed_curves.get(s["code"]) or {}).get("ok") for s in SYMBOLS)
+        if need_sina:
+            sina_map = _fetch_sina_all(getter)
+    else:
+        for spec in SYMBOLS:
+            parsed_curves[spec["code"]] = {"ok": False, "code": spec["code"], "error": "http_get_unavailable"}
+
+    asian_beijing, meta_map = build_asian_beijing(parsed_curves, sina_map, now_dt)
+    if domestic_mode and sina_map:
+        _GS.stitch_sina_realtime(asian_beijing, meta_map, sina_map, now_dt)
+    overnight_norm, meta_map = build_overnight_norm(parsed_curves, sina_map, meta_map)
+
+    any_ok = any(m.get("status") in ("ok", "stale") for m in meta_map.values())
+    doc: Dict[str, Any] = {
+        "ok": any_ok,
+        "asof": now_dt.astimezone(TZ_BJT).strftime("%Y-%m-%d %H:%M:%S"),
+        "cache_ttl_s": int(CACHE_TTL_S),
+        "cached": False,
+        "symbols": meta_map,
+        "asian_beijing": asian_beijing,
+        "overnight_norm": overnight_norm,
+    }
+    if any_ok:
+        with _CACHE_LOCK:
+            _CACHE["at"] = float(mono())
+            _CACHE["doc"] = doc
+    return doc

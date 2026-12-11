@@ -329,15 +329,21 @@ export async function pool(items, limit, fn, signal) {
   return out;
 }
 
-/** 行情小卡给的 codes → [ts_code, name] */
+export const HERO_PROMOTED = ['880008.SH', '399303.SZ'];
+export const MATRIX_EXTRA = { ts: '399106.SZ', name: '深证综指' };
+
+/** 行情小卡给的 codes → [ts_code, name]（剔除已升格左大窗的 全A / 国证2000，补齐 3×3 核心指数矩阵） */
 export function normalizeCodes(quotes, order) {
   const out = [];
   (quotes || []).forEach((q) => {
     const ts = q && q.code ? String(q.code).trim().toUpperCase() : '';
-    if (!ts) return;
+    if (!ts || HERO_PROMOTED.indexOf(ts) >= 0) return;
     if (out.some((x) => x.ts === ts)) return;
     out.push({ ts: ts, name: q.name ? String(q.name) : ts });
   });
+  if (out.length > 0 && out.length < 9 && !out.some((x) => x.ts === MATRIX_EXTRA.ts)) {
+    out.push({ ts: MATRIX_EXTRA.ts, name: MATRIX_EXTRA.name });
+  }
   return applyOrder(out, order);
 }
 

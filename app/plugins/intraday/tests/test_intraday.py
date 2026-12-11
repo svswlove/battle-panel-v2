@@ -153,7 +153,7 @@ TRACK_DOC = {
 def test_manifest_valid() -> None:
     m = validate_manifest(_manifest(), PLUGIN_DIR)
     assert m.id == "intraday"
-    assert m.version == "0.1.9"   # 0.1.2 盘中模式隔离+六指数叠加（-29/-30/-31/-32）；0.1.3 AMV 预测实时源（盘中按需刷新）；0.1.4 成交额预估分母/行情全A 基准线/正负对比分组/打开首屏与收盘定格（-34/-35/-39/-40）；0.1.5 恐慌图叠全A 880008 涨跌背景层 + 光标读数卡（-58）；0.1.7 板块行右键菜单（-74）+ 成交额区去说明（-76/-77）+ 删除 AMV 预测浮层（-73）；0.1.8 指数同屏分时网格；0.1.9 分时网格加均价线（2026-12-07）
+    assert m.version == "0.2.0"   # 0.2.0 Hero Dual-Stage（左全A+国证2000 / 右美日韩外盘联动 + 双向游标）+ 3×3 核心指数矩阵 + 标签化盘中工作台
     assert m.kind == "domain"
     assert m.enabled is True
     assert m.backend.mount == "plugin", "本插件不挂 root：根路径由 compat / compat_sector 持有"
@@ -192,7 +192,7 @@ def test_manifest_read_only() -> None:
 def test_register_returns_router() -> None:
     router = backend.register(FakeCtx())
     assert isinstance(router, APIRouter)
-    assert sorted(r.path for r in router.routes) == ["/health", "/index-series", "/summary"]
+    assert sorted(r.path for r in router.routes) == ["/global-indices", "/health", "/index-series", "/summary"]
 
 
 def test_health_shape() -> None:
@@ -315,9 +315,11 @@ def _js() -> str:
 
 
 def _js_all() -> str:
-    """盘中主卡 + 拆出的前端子模块（css / panic / sections）。"""
+    """盘中主卡 + 拆出的前端子模块（含 hero / workbench / indexgrid 等）。"""
     parts = [_js()]
-    for name in ("css.js", "panic.js", "sections.js"):
+    for name in ("css.js", "panic.js", "sections.js",
+                 "hero_calc.js", "hero.css.js", "hero.js",
+                 "workbench.css.js", "workbench.js"):
         p = PLUGIN_DIR / "frontend" / name
         if p.is_file():
             parts.append(p.read_text(encoding="utf-8"))
@@ -372,7 +374,10 @@ def test_frontend_no_third_party_imports() -> None:
 def test_frontend_submodules_exist() -> None:
     """拆分后的子模块必须真实存在（防「import 写了、文件没落」的静默 404）。"""
     for name in ("format.js", "caliber.js", "sector.js", "card.css.js",
-                 "css.js", "panic.js", "sections.js"):
+                 "css.js", "panic.js", "sections.js",
+                 "hero_calc.js", "hero.css.js", "hero.js",
+                 "workbench.css.js", "workbench.js",
+                 "indexgrid_calc.js", "indexgrid.css.js", "indexgrid.js"):
         p = PLUGIN_DIR / "frontend" / name
         assert p.is_file(), "缺子模块 %s" % name
         assert p.stat().st_size > 200, "子模块 %s 内容为空壳" % name
@@ -464,8 +469,8 @@ def test_trace_card_and_amv_summary_removed() -> None:
     # 第三阶段已清理无宿主残留函数
     for fn in ("function trackHtml(", "function pulseHtml(", "function amvHtml("):
         assert fn not in src_all, "残留函数 %s 应已清理" % fn
-    # 块序：日内演化之后直接接研究
-    assert "secEvo, secResearch, secHold, secAudit, src" in src, "块序应变成 evo → 研究 → 持仓 → 审计"
+    # 三段式重构：顶部 Hero Dual-Stage → 中段 核心指数 3×3 矩阵 → 底段 标签化盘中工作台 → 来源行
+    assert "secHero, secQuotes, workbenchHost, src" in src, "块序应为 Hero → 3×3 矩阵 → 工作台 → 来源"
 
 
 def test_sector_click_goes_to_research() -> None:

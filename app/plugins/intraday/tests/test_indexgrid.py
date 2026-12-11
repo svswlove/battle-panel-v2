@@ -79,16 +79,16 @@ def test_css_scoped_and_token_only() -> None:
 
 
 def test_frontend_wiring() -> None:
-    """frontend.js 只建宿主 / 给 api / 给码表；版本号升到 0.1.9（分时网格加均价线）。"""
+    """frontend.js 只建宿主 / 给 api / 给码表；版本号升到 0.2.0（Hero + 3×3 核心矩阵 + 工作台）。"""
     src = FRONTEND.read_text(encoding="utf-8")
-    assert "import * as indexgrid from './frontend/indexgrid.js?v=0.1.9';" in src
+    assert "import * as indexgrid from './frontend/indexgrid.js?v=0.2.0';" in src
     assert "indexgrid.createState(gridHost" in src
     assert "indexgrid.bind(S.grid);" in src
     assert "indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes)" in src, \
         "码表与 KPI 小卡同源（market_quotes），不另立一份指数清单"
     assert "indexgrid.unbind(S.grid);" in src, "unmount 必须解绑（否则旧实例还在发请求）"
     ver = json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))["version"]
-    assert ver == "0.1.9", "插件版本要跟着升，否则浏览器吃旧模块缓存"
+    assert ver == "0.2.0", "插件版本要跟着升，否则浏览器吃旧模块缓存"
 
 
 # ---------------------------------------------------------------- 纯函数

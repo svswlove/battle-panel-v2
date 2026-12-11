@@ -49,6 +49,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.shared.plugin_kit import load_sibling_module
+
+_GI = load_sibling_module(__file__, __package__ or "", "intraday", "global_indices")
+
 TRACK_PANEL = "amv_live_sector_track"   # paths.READABLE_PANEL 已登记（compat_sector 同源）
 CARD_ID = "intraday.main"
 REFRESH_EVERY_MS = 20000
@@ -62,6 +66,7 @@ DATA_SOURCES = (
     "/api/breadth_880.json",
     "/api/sector_intraday.json?codes=",
     "/api/p/intraday/summary",
+    "/api/p/intraday/global-indices",
 )
 
 #: 全A 指数（沪深全A 等权 880008，glob 码 sh880008）——冰点卡的背景层数据口。
@@ -368,12 +373,17 @@ def build_health() -> Dict[str, Any]:
 
 
 def register(ctx: Any) -> APIRouter:
-    """入口：`/health` + `/summary`（板块轨迹摘要）+ `/index-series`（全A 日涨跌）。"""
+    """入口：`/health` + `/summary` + `/index-series` + `/global-indices`。"""
     router = APIRouter()
 
     @router.get("/health")
     def health() -> Dict[str, Any]:
         return build_health()
+
+    @router.get("/global-indices")
+    def global_indices(force: bool = Query(default=False)) -> Dict[str, Any]:
+        """美日韩外盘分时代理（Yahoo v8 主源 + Sina 快照兜底，30s 内存 TTL 缓存）。"""
+        return _GI.fetch_global_indices(ctx, force=bool(force))
 
     @router.get("/index-series")
     def index_series(n: int = Query(default=160, ge=20, le=400)) -> Dict[str, Any]:

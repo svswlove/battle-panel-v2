@@ -424,6 +424,8 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
 
     m = out["mount"]
     assert m["fetchedIntraday"] == 1, "intraday.json 只取一次"
+    assert m["auditBeforeTabOpen"] == 0, "盘口审计 Tab 未打开前必须惰性不渲染"
+    assert m["researchCallsBeforeOpen"] == 0, "个股研究 Tab 未打开前不得发起 /api/p/amv/research 请求"
     assert m["sessText"] == ("盘中会话 2026-10-23 · 已收盘 · MONITORING"
                              " ｜ 信号 49 · 触发 49 · 执行 22 · 拦截 0")
     assert m["turnoverKV"] == 2 and m["turnoverCurAmt"] == "1.97 万亿"
@@ -431,31 +433,32 @@ def test_details_collapse_and_repaint_in_real_dom() -> None:
     assert m["detailsOpen"] is False
     assert m["styles"] == ["intraday-card-css", "intraday-legacy-css", "intraday-research-css",
                           "intraday-audit-css", "intraday-quotes-css",
-                          "intraday-indexgrid-css"], "六份 CSS 都注入（v0.1.8 新增分时网格）"
+                          "intraday-indexgrid-css"], "六份既有 CSS 都注入"
+    assert m["heroCssInjected"] is True and m["workbenchCssInjected"] is True
+    assert m["heroGlobalCalled"] is True
     o = m["order"]
-    assert o["panicBeforeSess"], "会话行紧跟冰点卡（旧页 4706 → 4707）"
-    assert o["quotesKpi"] == 10 and o["quotesPaths"] == 20, "实时行情 10 卡 / 20 条背景线（详见 test_quotes.py）"
-    # 指数同屏对比（v0.1.8）：默认分时网格，10 格分时线 + 量柱全部有 d，紧凑卡仍在 DOM 里但被收起
+    assert o["heroBeforeQuotes"] and o["quotesBeforeWb"]
+    assert o["quotesKpi"] == 10 and o["quotesPaths"] == 20, "紧凑视图 10 卡 / 20 条背景线保留（详见 test_quotes.py）"
+    # 核心指数 3×3 矩阵：全A 与 国证2000 提拔至 Hero 左大窗，余下 9 只呈 3×3 对称网格
     g = m["grid"]
-    assert g["host"] is True and g["cells"] == 10, "10 个指数各一格"
-    assert g["priceFilled"] >= 10, "分时线分隔成红/绿两段，十格都要有路径"
-    assert g["volFilled"] == 20, "10 格 × 涨/跌两条量柱 path"
+    assert g["host"] is True and g["cells"] == 9, "核心指数 3×3 矩阵固定 9 格"
+    assert g["priceFilled"] >= 9, "分时线分隔成红/绿两段，9 格都要有路径"
+    assert g["volFilled"] == 18, "9 格 × 涨/跌两条量柱 path"
     assert g["yticks"] == 3 and g["yFirst"][1] == "0.00%", "零轴对称三刻度，中线 = 昨收"
-    assert g["klineLinks"] == 10, "名字可跳 K 线"
-    assert g["klineCalls"] == 10 and g["baseCalls"] == 10, "今日分时 10 路 + 昨日基准 10 路"
-    assert g["diffFilled"] == 10, "成交对比铺底：10 格都要画出面积（今日 1.0x vs 昨日 0.8x = 全区放量）"
-    assert g["avgFilled"] == 10, "均价线（2026-12-07）：10 格都要有路径"
-    assert g["avgSegments"] == 10, "均价线必须有线段（只起笔不连线等于没画）"
-    assert g["toolInHeader"] is True, "工具条在标题栏（主人 2026-12-05 标注）"
+    assert g["klineLinks"] == 9, "名字可跳 K 线"
+    assert g["klineCalls"] == 11 and g["baseCalls"] == 10, "网格 9 路 + Hero 2 路 = 11 今日；9+1 = 10 昨日基准"
+    assert g["diffFilled"] == 9, "成交对比铺底：9 格都要画出面积"
+    assert g["avgFilled"] == 9, "均价线：9 格都要有路径"
+    assert g["avgSegments"] == 9, "均价线必须有线段（只起笔不连线等于没画）"
+    assert g["toolInHeader"] is True, "工具条在标题栏"
     assert g["toolInHost"] is False, "工具条不再占图格上面一整行"
-    assert g["areaPaths"] == 0, "零轴到价格线的填充已删（主人标注：那块绿底要去掉）"
+    assert g["areaPaths"] == 0, "零轴到价格线的填充已删"
     assert g["draggable"] is True, "每格可拖拽排序"
     assert "较昨" in g["roFirst"], "行首读数带较昨同刻量比"
-    assert g["compactHidden"] is True, "默认分时网格，紧凑卡收起（不是删掉）"
-    assert (o["sessIdx"] < o["quotesIdx"] < o["turnoverIdx"] < o["sectorIdx"]
-            < o["researchIdx"] < o["auditIdx"] < o["srcIdx"]), (
-        "块序必须照旧页 4704-4731：会话行 → 实时行情 → 成交额 → 轮动 → 研究 → 审计明细（末尾）"
-        " → 来源行；实测 %s" % o)
+    assert g["compactHidden"] is True, "默认分时网格，紧凑卡收起"
+    assert (o["heroIdx"] < o["quotesIdx"] < o["wbIdx"] < o["srcIdx"]), (
+        "三段式块序必须为：Hero → 核心指数 3×3 矩阵 → 标签化工作台 → 来源行；实测 %s" % o)
+    assert o["turnoverIdx"] < o["sectorIdx"] < o["sessIdx"] < o["auditIdx"], "工作台内块序"
 
     r = out["refresh"]
     assert r["details"] is True and r["tds"] == 392, "refresh 后审计明细仍在"

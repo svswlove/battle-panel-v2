@@ -5,7 +5,8 @@ import { esc, num, pct, clsIt as cls, code6, fmtAmount } from './format.js';
 export const SESS_LOADING = '盘中会话 加载中…（/api/intraday.json）';
 
 export function srcNoteText(refreshMs) {
-  return '数据源：/api/panic（冰点·恐慌广度）· /api/p/amv/live（实时活跃市值）'
+  return '数据源：/api/p/kline/intraday/*（A股核心指数分时，零重算）· /api/p/intraday/global-indices（美日韩外盘联动）'
+    + ' · /api/panic（冰点·恐慌广度）· /api/p/amv/live（实时活跃市值）'
     + ' · /api/p/thermometer/breadth_880（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要，服务端已裁剪）'
     + ' · /api/p/sector/intraday?codes=（板块当日轨迹）'
     + ' · /api/intraday.json（实时行情 KPI / 会话行 / 成交额对比 / 审计明细：信号流水·判强判弱·环境系数'
@@ -104,10 +105,13 @@ export function buildShell(refreshMs, onReload) {
   top.append(title, badgePanic, badgeAmv, sub, btnReload);
   const status = div('it-err');
   status.hidden = true;
+  const secHero = div('it-sec it-sec-hero');
+  const heroHost = div('it-hero-host');
+  secHero.appendChild(heroHost);
   const secPanic = div('it-sec');
   const secSector = div('it-sec');
   const secResearch = div('it-sec');
-  const secQuotes = div('it-sec');
+  const secQuotes = div('it-sec it-sec-matrix');
   const quotesBody = div('it-quotes-host');
   const secTurnover = div('it-sec');
   const turnoverBody = div('it-turnover-host');
@@ -119,10 +123,11 @@ export function buildShell(refreshMs, onReload) {
   const split = div('it-split');
   const sectorBody = div('st-body');
   const sessLine = div('sess-line', SESS_LOADING);
+  const workbenchHost = div('it-wb-host');
   const src = div('it-src', srcNoteText(refreshMs));
   return {
-    div, wrap, top, badgePanic, badgeAmv, sub, status, secPanic, secSector,
+    div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secPanic, secSector,
     secResearch, secQuotes, quotesBody, secTurnover, turnoverBody,
-    secAudit, secHold, holdBody, secEvo, evoBody, split, sectorBody, sessLine, src,
+    secAudit, secHold, holdBody, secEvo, evoBody, split, sectorBody, sessLine, workbenchHost, src,
   };
 }

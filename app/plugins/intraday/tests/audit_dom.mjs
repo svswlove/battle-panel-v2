@@ -194,15 +194,16 @@ export async function run() {
     const turnover = wrap.querySelector('.it-turnover-host');
     const auditHost = wrap.querySelector('.it-audit-host');
     const det = wrap.querySelector('details.fold');
+    const auditBeforeTabOpen = auditHost ? auditHost.querySelectorAll('td').length : 0;
+    const researchCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/amv/research') === 0).length;
+    // 切换至「盘口审计」Tab，激活惰性渲染的会话行与审计明细表
+    const auditTabBtn = wrap.querySelector('[data-wb-tab="audit"]');
+    if (auditTabBtn) auditTabBtn.click();
+
     // 块序：按「节点里有没有这个子节点」定位，不用硬编码下标（下标会随块数变化说谎）
-    // 2026-10-25：顶部改成旧页 `.top-split` 两栏后，成交额与板块轮动成了同一个直系子节点的孩子，
-    //   「直系下标」不再能区分它们 → 改成**文档序扁平下标**（先序遍历整个 wrap，深块白然排在后）。
-    //   这样 `turnoverIdx < sectorIdx` 这类断言仍然成立，且不再受嵌套层数影响。
     const flat = [];
     (function walk(n) { Array.from(n.children).forEach((c) => { flat.push(c); walk(c); }); })(wrap);
     const idxOf = (sel) => { const el = wrap.querySelector(sel); return el ? flat.indexOf(el) : -1; };
-    // 尾部来源行必须取直系子节点：块内部也有 .it-src（轨迹摘要/脉冲的副说明行），
-    // 全文档 querySelector 会先命中它们。
     const srcEl = Array.from(wrap.children).find((n) => n.classList && n.classList.contains('it-src'));
 
     const sparkCalls = calls.filter((x) => x.indexOf('/api/p/sector/spark') === 0);
@@ -210,6 +211,8 @@ export async function run() {
 
     out.mount = {
       fetchedIntraday: calls.filter((x) => x.indexOf('/api/intraday.json') === 0).length,
+      auditBeforeTabOpen,
+      researchCallsBeforeOpen,
       sparkCalls: sparkCalls.length,
       sparkCodes: String((sparkCalls[0] || '').split('codes=')[1] || ''),
       quoteCards: wrap.querySelectorAll('.mq-kpi').length,
@@ -224,7 +227,10 @@ export async function run() {
       detailsOpen: det ? det.open : null,
       styles: ['intraday-card-css', 'intraday-legacy-css', 'intraday-research-css',
         'intraday-audit-css', 'intraday-quotes-css', 'intraday-indexgrid-css'].filter((id) => !!doc.getElementById(id)),
-      // 指数同屏对比：10 格骨架 + 分时线/量柱全部有 d（先取数再渲，不留空 path）
+      heroCssInjected: !!doc.getElementById('intraday-hero-css'),
+      workbenchCssInjected: !!doc.querySelector('style[data-it-workbench-css]'),
+      heroGlobalCalled: calls.some((x) => x.indexOf('/global-indices') === 0),
+      // 指数同屏对比：3×3 = 9 格（全A 与 国证2000 提拔至 Hero 左大窗，深证综指补入凑满 9 只）
       grid: (() => {
         const host = wrap.querySelector('.ig-host');
         if (!host) return { host: false };
@@ -235,13 +241,12 @@ export async function run() {
           cells: cells.length,
           names: cells.map((c) => (c.querySelector('.ig-name') || {}).textContent),
           priceFilled: filled('.ig-line-up') + filled('.ig-line-down'),
-          // 均价线（2026-12-07 主人）：10 格都要有 d，而且必须有线段（只起笔不连线 = 没画）
           avgFilled: filled('.ig-avg'),
           avgSegments: Array.from(host.querySelectorAll('.ig-avg'))
             .filter((n) => /L/.test(n.getAttribute('d') || '')).length,
           volFilled: filled('.ig-vup') + filled('.ig-vdown'),
           diffFilled: filled('.ig-diff-up') + filled('.ig-diff-down'),
-          areaPaths: host.querySelectorAll('.ig-area').length,   // 必须 0（2026-12-05 主人：填充去掉）
+          areaPaths: host.querySelectorAll('.ig-area').length,
           draggable: cells.length > 0
             && cells.every((c) => c.getAttribute('draggable') === 'true'),
           toolInHeader: !!doc.querySelector('.it-sec-hd .ig-tool'),
@@ -256,17 +261,18 @@ export async function run() {
           baseCalls: calls.filter((x) => x.indexOf('/api/p/kline/intraday_multi/') === 0).length,
         };
       })(),
-      // 相对顺序照旧页 4704-4731：冰点(2) → 会话行(3) → …成交额 → …轮动 → …→ 审计明细（末尾，src 之前）
+      // 三段式重构：顶部 Hero → 中段 核心指数 3×3 矩阵 → 底段 标签化工作台 → 来源
       order: {
-        panicBeforeSess: (wrap.children[kids.indexOf('sess-line') - 1].textContent || '').indexOf('恐慌广度') >= 0,
+        heroBeforeQuotes: idxOf('.it-hero-host') < idxOf('.ig-host'),
+        quotesBeforeWb: idxOf('.ig-host') < idxOf('.it-wb-host'),
         quotesKpi: wrap.querySelectorAll('.it-card .mq-kpi').length,
         quotesPaths: Array.from(wrap.querySelectorAll('.mq-spark path')).filter((n) => n.getAttribute('d')).length,
-        sessIdx: idxOf('.sess-line'),
-        quotesIdx: idxOf('.it-quotes-host'),
+        heroIdx: idxOf('.it-hero-host'),
+        quotesIdx: idxOf('.ig-host'),
+        wbIdx: idxOf('.it-wb-host'),
         turnoverIdx: idxOf('.it-turnover-host'),
         sectorIdx: idxOf('.st-body'),
-        researchIdx: idxOf('.rs-wrap-host'),
-        holdIdx: idxOf('.it-hold-host'),
+        sessIdx: idxOf('.sess-line'),
         auditIdx: idxOf('.it-audit-host'),
         srcIdx: srcEl ? flat.indexOf(srcEl) : -1,
       },
