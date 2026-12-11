@@ -357,3 +357,78 @@ def test_layout_grid_and_row_alignment():
     assert "align-items:stretch" in src, "行内卡片要等高，消除缺角"
     assert "x-row-dist" in src, "分布行改 7:5"
     assert "max-height:420px" in src, "主表限高内滚"
+
+
+# ---------------------------------------------------------------- Wave 3 视觉重塑与主题桥接
+
+
+def test_valuation_frontend_zero_raw_colors_and_line_budget():
+    """valuation 全量前端源码不得包含任何裸 hex/rgb/rgba/hsl，且单文件 <= 600 行。"""
+    files = [FRONTEND, SKIN, PLUGIN_DIR / "frontend" / "helpers.js"]
+    for p in files:
+        src = _read(p)
+        lines = src.splitlines()
+        assert len(lines) <= 600, f"{p.name} 超过 600 行: {len(lines)}"
+        assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src), f"{p.name} 含裸 hex"
+        assert not re.search(r"\b(?:rgb|hsl)a?\(", src, flags=re.I), f"{p.name} 含裸 rgb/hsl"
+
+
+def test_skin_bridges_full_theme_tokens_glass_table_and_scrollbars():
+    """skin.js 同步全部语义/字体/圆角/阴影参数，表头吸顶玻璃、行柔光 hover、细窄滚动条与 SVG 主题联动。"""
+    src = _read(SKIN)
+    for token_pair in (
+        "['--font-ui', '--font-ui']",
+        "['--font-num', '--font-num']",
+        "['--font-mono', '--font-mono']",
+        "['--radius-md', '--radius-md']",
+        "['--radius-lg', '--radius-lg']",
+        "['--shadow-card', '--shadow-card']",
+        "['--card-hairline', '--card-hairline']",
+        "['--pop-blur', '--pop-blur']",
+        "['--row-hover', '--row-hover']",
+    ):
+        assert token_pair in src, f"TOKEN_MAP 缺 {token_pair}"
+
+    for attr in ("data-theme", "data-theme-base", "data-fs", "data-userfx"):
+        assert attr in src, f"skin.js 缺根节点属性同步: {attr}"
+
+    skin = src.split("const SKIN_CSS = `", 1)[1].split("`;", 1)[0]
+    for marker in (
+        "backdrop-filter:var(--pop-blur)",
+        "background:var(--row-hover)",
+        "scrollbar-width:thin",
+        "::-webkit-scrollbar-thumb",
+        ".panel svg text:not([fill^=\"var(\"])",
+        "font-variant-numeric:tabular-nums",
+    ):
+        assert marker in skin, f"SKIN_CSS 缺样式规则: {marker}"
+
+
+def test_outer_toolbar_upgrade_card_fx_and_theme_sync():
+    """外层工具条升级：新鲜度/偏旧警示胶囊、.card/.pv-card 兼容 shell_fx.js、data-theme-base 联动与 K 线列表透传。"""
+    src = _read(FRONTEND)
+    for marker in (
+        "val-bar card pv-card",
+        "val-frame-box card pv-card",
+        "val-fresh-pill",
+        "describeArtifactStatus",
+        "collectFrameStockList",
+        "data-theme-base",
+        "panel:theme-change",
+        "data-fs",
+    ):
+        assert marker in src, f"frontend.js 缺 {marker}"
+
+
+def test_valuation_node_unit_tests_pass():
+    """若环境装有 Node.js，执行 valuation 前端离线 .mjs 单测。"""
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js 未安装，跳过 .mjs 单测")
+    mjs = PLUGIN_DIR / "tests" / "js" / "valuation_frontend.test.mjs"
+    res = subprocess.run([node_bin, "--test", str(mjs)], capture_output=True, text=True)
+    assert res.returncode == 0, f"valuation .mjs 单测失败:\n{res.stdout}\n{res.stderr}"
+
