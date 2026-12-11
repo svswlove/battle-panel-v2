@@ -1,21 +1,20 @@
 // ============================================================================
-// 选股卡 · 前端入口（子模块见 ./frontend/{css,cells,prefs,toolbar,panels,etf,live}.js）
+// 选股卡 · 前端入口（子模块见 ./frontend/{css,cards_css,cards,cells,prefs,toolbar,panels,etf,live}.js）
 // ============================================================================
 import {
-  ROW_H, BUFFER, TOAST_MS, ARM_MS, SAVE_DEBOUNCE_MS, LS_MCAP, COLS_ETF, ensureStyle,
+  ROW_H, BUFFER, TOAST_MS, ARM_MS, SAVE_DEBOUNCE_MS, LS_MCAP, LS_VIEW, COLS_ETF, ensureStyle,
 } from './frontend/css.js';
 import {
   esc, isNum, errText, now, hhmmss,
-  readLiveScope, readMode, dsTip, dsCell, readScore, readHints, attachScoreRows, stratKeyOfGroup,
+  readLiveScope, readMode, readViewMode, dsTip, dsCell, readScore, readHints, attachScoreRows, stratKeyOfGroup,
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, numCell, sparkSvg,
 } from './frontend/cells.js';
+import { paintCardGrid, syncKlinePools, buildKlinePool, stockCardHtml, etfCardHtml } from './frontend/cards.js';
 import { createPrefsAndFilter } from './frontend/prefs.js';
 import { buildCardShell, createToolbarRenderer } from './frontend/toolbar.js';
 import { createPanelRenderer, createPanelActions } from './frontend/panels.js';
 import { createEtfController } from './frontend/etf.js';
 import { LIVE_QUOTE_MS, isTradingNow, syncLiveMeta, createLiveController } from './frontend/live.js';
-
-ensureStyle();
 
 export default {
   cards: [{
@@ -25,16 +24,17 @@ export default {
     order: 55,
 
     async mount(root, ctx) {
+      ensureStyle();
       root.textContent = '';
       const t0 = now();
       const api = ctx.api;
       const S = {
         ctx, root, api,
-        alive: true, loading: false, mode: readMode(),
+        alive: true, loading: false, mode: readMode(), viewMode: readViewMode(),
         liveScope: readLiveScope(), liveMenu: null, liveOutside: null,
         etf: null, etfLoading: false, etfCat: '全部', etfMin: 0.5, etfSigOnly: '', etfQuery: '',
         saving: false, submitting: false,
-        data: null, prefs: null, pool: null, opts: null, group: null, query: '',
+        data: null, prefs: null, pool: null, opts: null, group: null, query: '', gradeFilter: '',
         view: [], livePct: Object.create(null), liveAt: '',
         livePhase: '', liveFrozen: false, liveApplied: false,
         poolSet: new Set(), sort: { key: null, dir: 1 },
@@ -144,6 +144,14 @@ export default {
       const paintRows = () => {
         const vpEl = S.el.vp;
         if (!vpEl) return;
+        if (S.viewMode === 'card') {
+          paintCardGrid(S, vpEl, isEtf() ? etfCardHtml : stockCardHtml, isEtf(), isTradingNow);
+          return;
+        }
+        if (S.el.rows) {
+          S.el.rows.style.paddingTop = '';
+          S.el.rows.style.paddingBottom = '';
+        }
         const total = S.view.length;
         const totalH = (total * ROW_H) + 'px';
         if (S.html.rowsH !== totalH) {
@@ -162,12 +170,14 @@ export default {
           parts.push(rowHtml(S.view[i], i * ROW_H));
         }
         S.el.rows.innerHTML = parts.join('');
+        syncKlinePools(S);
       };
 
       const paintEmptyIfNeeded = () => {
         if (S.view.length) return;
         const html = tb.emptyHtml();
         if (S.html.empty !== html) { S.html.empty = html; S.el.rows.innerHTML = html; }
+        if (S.el.rows) { S.el.rows.style.paddingTop = ''; S.el.rows.style.paddingBottom = ''; }
         S.html.rowsH = 'auto';
         S.el.rows.style.height = 'auto';
       };
@@ -190,8 +200,8 @@ export default {
         if (isEtf()) { etfCtl.renderAllEtf(); return; }
         ensureStratScore(S.group);
         tb.paintTop(); tb.paintTabs(); tb.paintFilterBar(); pr.paintPanels();
-        tb.paintRegimeBanner(); tb.paintSnapshot(); tb.paintHead();
-        computeView(); tb.paintStat(); paintRows(); paintEmptyIfNeeded();
+        tb.paintRegimeBanner(); tb.paintSnapshot(); computeView();
+        tb.paintSortBar(); tb.paintHead(); tb.paintStat(); paintRows(); paintEmptyIfNeeded();
         if (S.kickLive) S.kickLive();
       };
 
@@ -200,13 +210,13 @@ export default {
         ensureStratScore(S.group);
         tb.paintFilterBar(); tb.paintTabs();
         if (!keepPanel) { S.html.panels = null; pr.paintPanels(); }
-        tb.paintRegimeBanner(); computeView(); tb.paintStat();
+        tb.paintRegimeBanner(); computeView(); tb.paintSortBar(); tb.paintStat();
         S.html.range = null; paintRows(); paintEmptyIfNeeded();
         if (S.kickLive) S.kickLive();
       };
 
       const repaintSearchOnly = () => {
-        tb.syncSearchClear(); computeView(); tb.paintStat();
+        tb.syncSearchClear(); computeView(); tb.paintSortBar(); tb.paintStat();
         S.html.range = null; paintRows(); paintEmptyIfNeeded();
         if (S.kickLive) S.kickLive();
       };
@@ -376,7 +386,7 @@ export default {
       };
 
       etfCtl = createEtfController({
-        S, api, setStatus, paintTop: tb.paintTop, paintHead: tb.paintHead,
+        S, api, setStatus, paintTop: tb.paintTop, paintHead: tb.paintHead, paintSortBar: tb.paintSortBar,
         paintRows, isTradingNow, renderAll, load,
       });
       const liveCtl = createLiveController({
@@ -407,14 +417,33 @@ export default {
         if (!t || !t.closest) return;
         const md = t.closest('[data-mode]');
         if (md) { ev.stopPropagation(); etfCtl.switchMode(md.getAttribute('data-mode')); return; }
+        const vm = t.closest('[data-viewmode]');
+        if (vm) {
+          ev.stopPropagation();
+          const next = vm.getAttribute('data-viewmode') === 'list' ? 'list' : 'card';
+          if (next !== S.viewMode) {
+            S.viewMode = next;
+            try { localStorage.setItem(LS_VIEW, next); } catch (e) { /* 忽略 */ }
+            S.el.vp.scrollTop = 0;
+            S.html.range = null;
+            S.html.rowsH = null;
+            S.html.head = null;
+            S.html.sortBar = null;
+            S.html.stat = null;
+            if (isEtf()) etfCtl.renderAllEtf();
+            else renderAll();
+          }
+          return;
+        }
         if (isEtf() && etfCtl.handleEtfClick && etfCtl.handleEtfClick(t)) return;
         const sh = t.closest('[data-sort]');
         if (sh) {
-          const key = sh.getAttribute('data-sort');
-          S.sort = (S.sort.key === key) ? { key, dir: -S.sort.dir } : { key, dir: 1 };
+          const key = sh.getAttribute('data-sort') || '';
+          if (!key) S.sort = { key: null, dir: 1 };
+          else S.sort = (S.sort.key === key) ? { key, dir: -S.sort.dir } : { key, dir: 1 };
           S.el.vp.scrollTop = 0;
-          if (isEtf()) { tb.paintHead(COLS_ETF); etfCtl.repaintEtf(); }
-          else { tb.paintHead(); repaint(true); }
+          if (isEtf()) { tb.paintSortBar(COLS_ETF); tb.paintHead(COLS_ETF); etfCtl.repaintEtf(); }
+          else { tb.paintSortBar(); tb.paintHead(); repaint(true); }
           return;
         }
         const gt = t.closest('[data-g]');
@@ -441,6 +470,17 @@ export default {
           if (a === 'refresh') { if (isEtf()) etfCtl.loadEtf(true); else load(); return; }
           if (a === 'live') { liveCtl.liveRefresh(); return; }
           if (a === 'live-menu') { liveCtl.openLiveMenu(act); return; }
+          if (a === 'open-kline-pool') {
+            const list = buildKlinePool(S);
+            if (list.length && typeof CustomEvent === 'function') {
+              document.dispatchEvent(new CustomEvent('panel:open-kline', {
+                detail: { code: list[0].code, name: list[0].name, list: list.length >= 2 ? list : null },
+                bubbles: true,
+                cancelable: true,
+              }));
+            }
+            return;
+          }
         }
         const slot = t.closest('[data-slot]');
         if (slot) {
@@ -477,7 +517,7 @@ export default {
         if (!isEtf()) pa.handleFilterKeydown(ev);
       });
 
-      S.onResize = () => { if (S.alive) paintRows(); };
+      S.onResize = () => { if (S.alive) { S.html.range = null; paintRows(); } };
       S.onKeydown = (ev) => {
         if (!S.alive || ev.key !== 'Escape') return;
         if (S.liveMenu) liveCtl.closeLiveMenu();

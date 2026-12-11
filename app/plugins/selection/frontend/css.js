@@ -1,4 +1,6 @@
 // 选股卡样式与常量表（Material 3 三主题原生：dark / light / eyecare，零裸 hex / rgba）
+import { CARDS_CSS } from './cards_css.js';
+
 export const STYLE_ID = 'selection-card-css';
 export const ROW_H = 42;
 export const BUFFER = 6;
@@ -7,6 +9,7 @@ export const ARM_MS = 4000;
 export const SAVE_DEBOUNCE_MS = 300;
 export const LS_MCAP = 'sel_mcap_v2';
 export const LS_MODE = 'sel_mode_v1';
+export const LS_VIEW = 'sel_view_v1';
 export const LS_LIVE = 'sel_live_scope_v1';
 export const LIVE_POLL_MS = 5000;
 export const LIVE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -343,6 +346,7 @@ export const CSS = [
   'html[data-userfx="off"] .sel-modebtn,html[data-userfx="off"] .sel-btn,html[data-userfx="off"] .sel-tab,html[data-userfx="off"] .sel-pill-tog,html[data-userfx="off"] .sel-pill-drop,html[data-userfx="off"] .sel-chip,html[data-userfx="off"] .sel-seg-btn,html[data-userfx="off"] .sel-split,html[data-userfx="off"] .sel-split-l,html[data-userfx="off"] .sel-split-r,html[data-userfx="off"] .sel-caret,html[data-userfx="off"] .sel-search-wrap,html[data-userfx="off"] .sel-preset,html[data-userfx="off"] .sel-mini,html[data-userfx="off"] .sel-bsug-item,html[data-userfx="off"] .sel-menu-i{transition:none}',
   '@media (prefers-reduced-motion: reduce){.sel-btn.is-live,.sel-panel,.sel-menu{animation:none}.sel-modebtn,.sel-btn,.sel-tab,.sel-pill-tog,.sel-pill-drop,.sel-chip,.sel-seg-btn,.sel-split,.sel-split-l,.sel-split-r,.sel-caret,.sel-search-wrap,.sel-preset,.sel-mini,.sel-bsug-item,.sel-menu-i{transition:none}}',
   '@media (max-width:720px){.sel-vp{max-height:48vh}.sel-fgrp-end{margin-left:0}}',
+  CARDS_CSS,
 ].join('\n');
 
 export function ensureStyle() {

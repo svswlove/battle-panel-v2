@@ -13,7 +13,7 @@ const matchEtfQuery = (r, q) => [r.code, r.code6, r.name, r.cat, r.sub]
   .some((v) => v && String(v).toLowerCase().indexOf(q) >= 0);
 
 export function createEtfController({
-  S, api, setStatus, paintTop, paintHead, paintRows, isTradingNow, renderAll, load,
+  S, api, setStatus, paintTop, paintHead, paintSortBar, paintRows, isTradingNow, renderAll, load,
 }) {
   const isEtf = () => S.mode === 'etf';
   const etfRowsAll = () => ((S.etf && S.etf.rows) || []);
@@ -155,6 +155,9 @@ export function createEtfController({
     const lb = liveBadgeHtml(S);
     if (lb) meta.push(lb);
     if (d.generated_at) meta.push('生成 ' + esc(d.generated_at));
+    if (S.viewMode === 'list' && shown >= 2) {
+      meta.push('<button type="button" class="sel-mini" data-act="open-kline-pool" title="打开 K 线并透传当前筛选列表">并列 K线 (' + shown + ')</button>');
+    }
     if (meta.length) s += '<span class="sel-stat-meta">' + meta.join(' · ') + '</span>';
     if (S.html.stat !== s) { S.html.stat = s; S.el.stat.innerHTML = s; }
   };
@@ -192,16 +195,24 @@ export function createEtfController({
     if (!S.view.length) {
       const html = emptyEtfHtml();
       if (S.html.empty !== html) { S.html.empty = html; S.el.rows.innerHTML = html; }
+      S.el.rows.style.paddingTop = '';
+      S.el.rows.style.paddingBottom = '';
       S.html.rowsH = 'auto'; S.el.rows.style.height = 'auto';
     }
     if (S.kickLive) S.kickLive();
   };
 
-  const repaintEtf = () => { paintEtfTabs(); computeEtfView(); paintEtfFilterBar(); paintEtfStat(); paintEtfRows(); };
+  const repaintEtf = () => {
+    paintEtfTabs(); computeEtfView(); paintEtfFilterBar();
+    if (paintSortBar) paintSortBar(COLS_ETF);
+    paintEtfStat(); paintEtfRows();
+  };
   const renderAllEtf = () => {
     if (S.el.regime) { S.el.regime.hidden = true; S.el.regime.textContent = ''; S.html.regime = ''; }
     paintTop(); paintEtfTabs(); computeEtfView(); paintEtfFilterBar();
-    paintEtfSnapshot(); paintHead(COLS_ETF); paintEtfStat(); paintEtfRows();
+    paintEtfSnapshot();
+    if (paintSortBar) paintSortBar(COLS_ETF);
+    paintHead(COLS_ETF); paintEtfStat(); paintEtfRows();
   };
 
   const loadEtf = async (force) => {

@@ -150,15 +150,21 @@ try {
   await card.mount(root, { api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
   out.ms.mount = Math.round(performance.now() - t0);
 
-  // ---- 首屏 ----
+  // ---- 首屏（默认卡片网格） ----
   const paintAttr = root.getAttribute('data-paint-ms');
   out.ms.paint = paintAttr ? Number(paintAttr) : null;
+  const cardEls = () => root.querySelectorAll('.sel-bcard');
   const rowEls = () => root.querySelectorAll('.sel-r');
   const statText = root.querySelector('.sel-stat')?.textContent || '';
   const groupCount = Number((statText.match(/原始\s*(\d+)\s*行/) || [])[1] || 0);
-  out.rows = { dom: rowEls().length, groupRaw: groupCount, viewAttr: Number(root.getAttribute('data-rows')) };
+  out.rows = { cardDom: cardEls().length, groupRaw: groupCount, viewAttr: Number(root.getAttribute('data-rows')) };
   check('首屏记录了 paint 耗时', paintAttr != null, paintAttr);
-  check('首屏 DOM 行数受控（<=60）', rowEls().length > 0 && rowEls().length <= 60, String(rowEls().length));
+  check('首屏默认卡片网格 DOM 受控（<=60）', cardEls().length > 0 && cardEls().length <= 60, String(cardEls().length));
+  // 切紧凑列表继续校验 ROW_H=42 虚拟滚动
+  const listBtn = root.querySelector('[data-viewmode="list"]');
+  if (listBtn) listBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  out.rows.dom = rowEls().length;
+  check('紧凑列表 DOM 行数受控（<=60）', rowEls().length > 0 && rowEls().length <= 60, String(rowEls().length));
   check('当前分组原始行数 >= DOM 行数', groupCount >= rowEls().length,
     'raw=' + groupCount + ' dom=' + rowEls().length);
   check('所有读端点都打到绝对 /api/ 路径', calls.get.every((p) => p.startsWith('/api/')), JSON.stringify(calls.get));

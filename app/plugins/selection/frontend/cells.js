@@ -1,6 +1,6 @@
 // 选股卡单元格格式化、口径判定与迷你走势 SVG（复用 /web/shared/format.js）
 import { esc, num as _toNum, fmtNum, pct as _fmtPct, errText } from '/web/shared/format.js';
-import { LS_LIVE, LS_MODE, LIVE_GROUPS } from './css.js';
+import { LS_LIVE, LS_MODE, LS_VIEW, LIVE_GROUPS } from './css.js';
 
 export { esc, errText };
 
@@ -30,6 +30,46 @@ export function readLiveScope() {
 export function readMode() {
   try { return localStorage.getItem(LS_MODE) === 'etf' ? 'etf' : 'stock'; }
   catch (e) { return 'stock'; }
+}
+
+export function readViewMode() {
+  try { return localStorage.getItem(LS_VIEW) === 'list' ? 'list' : 'card'; }
+  catch (e) { return 'card'; }
+}
+
+export function lastSparkVal(r, key) {
+  const arr = r && r.spark && r.spark[key];
+  if (!Array.isArray(arr)) return null;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const v = _toNum(arr[i]);
+    if (v !== null) return v;
+  }
+  return null;
+}
+
+export function priceOf(r, S) {
+  const lq = S && S.livePct && S.livePct[r.code];
+  if (lq && isNum(lq.last)) return Number(lq.last);
+  if (r && isNum(r.price)) return Number(r.price);
+  if (r && isNum(r.close)) return Number(r.close);
+  return lastSparkVal(r, 'close');
+}
+
+export function turnoverOf(r) {
+  if (!r) return null;
+  if (isNum(r.turnover)) return Number(r.turnover);
+  if (isNum(r.turnover_rate)) return Number(r.turnover_rate);
+  if (isNum(r.turn)) return Number(r.turn);
+  return null;
+}
+
+export function valuationOf(r) {
+  if (!r) return null;
+  if (isNum(r.pe_ttm)) return { label: 'PE', text: Number(r.pe_ttm).toFixed(1) };
+  if (isNum(r.pe)) return { label: 'PE', text: Number(r.pe).toFixed(1) };
+  if (isNum(r.pb)) return { label: 'PB', text: Number(r.pb).toFixed(2) };
+  if (isNum(r.mcap_yi)) return { label: '市值', text: Number(r.mcap_yi).toFixed(1) + '亿' };
+  return null;
 }
 
 export function boardOf(code6) {
@@ -126,14 +166,20 @@ export function dsTip(S, code6) {
   return parts.join(' · ');
 }
 
-export function dsCell(r, S) {
+export function scoreInfo(r, S) {
   const eff = effectiveDscore(r, S);
-  if (eff == null) return '—';
+  if (eff == null) return { score: null, grade: null };
   const code6 = r.code6 || String(r.code || '').split('.')[0];
   const cc = (!(S && S.zgClean === false)) ? cleanCapOf(S, code6) : null;
-  const g = (cc && cc[1]) ? cc[1] : r._dg;
-  return '<b>' + Number(eff).toFixed(1) + '</b>'
-    + (g ? '<i class="sel-dsg g-' + esc(g) + '">' + esc(g) + '</i>' : '');
+  const grade = (cc && cc[1]) ? String(cc[1]) : (r._dg || null);
+  return { score: Number(eff), grade };
+}
+
+export function dsCell(r, S) {
+  const { score, grade } = scoreInfo(r, S);
+  if (score == null) return '—';
+  return '<b>' + score.toFixed(1) + '</b>'
+    + (grade ? '<i class="sel-dsg g-' + esc(grade) + '">' + esc(grade) + '</i>' : '');
 }
 
 export function readHints(j) {

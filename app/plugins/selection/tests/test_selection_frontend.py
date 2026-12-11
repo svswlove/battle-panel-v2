@@ -703,6 +703,36 @@ def test_v7_pin_presets_and_rs_u40_ui_contract() -> None:
     assert "#" not in rs_line and "rgba(" not in rs_line
 
 
+def test_import_has_zero_dom_side_effects() -> None:
+    """模块化红线：import frontend.js 期间不得调用 ensureStyle() 或操作 DOM。"""
+    frontend_src = FRONTEND_JS.read_text(encoding="utf-8")
+    head_before_export = frontend_src.split("export default", 1)[0]
+    assert "ensureStyle(" not in head_before_export, "ensureStyle() 不得在模块顶层调用，应移入 mount()"
+    assert "ensureStyle();" in frontend_src.split("async mount(root, ctx)", 1)[1]
+    assert (PLUGIN_DIR / "frontend" / "cards.js").is_file()
+    assert (PLUGIN_DIR / "frontend" / "cards_css.js").is_file()
+
+
+def test_card_first_default_and_kline_pool_contract() -> None:
+    """2026-12-11 卡片化重构契约：默认卡片网格、卡片↔列表 localStorage 持久化、K 线股池全量透传、零裸色。"""
+    src = _src()
+    cards_src = (PLUGIN_DIR / "frontend" / "cards.js").read_text(encoding="utf-8")
+    cards_css = (PLUGIN_DIR / "frontend" / "cards_css.js").read_text(encoding="utf-8")
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+
+    assert "LS_VIEW = 'sel_view_v1'" in src
+    assert "localStorage.getItem(LS_VIEW) === 'list' ? 'list' : 'card'" in src
+    assert "'data-viewmode': 'card'" in toolbar_src and "'data-viewmode': 'list'" in toolbar_src
+    assert "sel-bcard pv-card" in cards_src
+    assert ".sel-bcard.pv-card" in cards_css and ".sel-cgrid" in cards_css
+    assert "html[data-userfx=\"off\"]" in cards_css
+    assert "@media (prefers-reduced-motion: reduce)" in cards_css
+    assert "buildKlinePool" in cards_src and "syncKlinePools(S)" in cards_src
+    assert "syncKlinePools(S);" in FRONTEND_JS.read_text(encoding="utf-8")
+    assert "_klineList" in cards_src and "panel:open-kline" in src
+    assert 'data-grade="' in toolbar_src and "sel-score-fill" in cards_src and "sel-grade-pill" in cards_src
+
+
 def _find_jsdom_dir() -> Path | None:
     for env_dir in os.environ.get("NODE_PATH", "").split(os.pathsep):
         if env_dir and (Path(env_dir) / "jsdom").exists():
@@ -736,4 +766,4 @@ def test_selection_ui_offline_jsdom_suite() -> None:
         timeout=30,
     )
     assert proc.returncode == 0, f"test_selection_ui.mjs failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    assert "PASS 18/18" in proc.stdout
+    assert "PASS 22/22" in proc.stdout

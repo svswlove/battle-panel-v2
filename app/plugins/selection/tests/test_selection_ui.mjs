@@ -90,7 +90,10 @@ let confirmCalls = 0;
 window.confirm = () => { confirmCalls += 1; throw new Error('禁止触发 window.confirm()'); };
 globalThis.confirm = window.confirm;
 
+const styleCountBeforeMount = document.getElementById('selection-card-css');
 const mod = await import(FRONTEND_URL);
+const styleAfterImport = document.getElementById('selection-card-css');
+const importDomClean = styleCountBeforeMount === null && styleAfterImport === null;
 const card = mod.default.cards.find((c) => c.id === 'selection.main');
 assert.ok(card, '找不到 selection.main 卡片导出');
 
@@ -405,7 +408,7 @@ const typeInput = (el, val, fireChange = false) => {
   el.dispatchEvent(new window.Event('input', { bubbles: true }));
   if (fireChange) el.dispatchEvent(new window.Event('change', { bubbles: true }));
 };
-const visibleCodes = (root) => Array.from(root.querySelectorAll('.sel-r[data-code]'))
+const visibleCodes = (root) => Array.from(root.querySelectorAll('.sel-rows [data-code]'))
   .map((el) => el.getAttribute('data-code'));
 
 let passed = 0;
@@ -685,18 +688,13 @@ try {
     assert.equal(cfgBtn.disabled, true, '现算中 ▾ 按钮禁用');
   });
 
-  await test('12. ETF 模式：信号分段、成交额预设/自定义、焦点保活搜索、活跃标签清除与切回个股', async () => {
+  await test('12. ETF 模式：默认卡片化网格、信号分段、成交额预设/自定义、搜索、切紧凑列表对齐与切回个股', async () => {
     click(root.querySelector('[data-mode="etf"]'));
     await sleep(30);
     assert.equal(root.querySelector('[data-panel="poolview"]').hidden, true, 'ETF 模式隐藏选股池');
     assert.equal(root.querySelector('.sel-split-btn').hidden, true, 'ETF 模式隐藏盘中现算');
-    const etfHeaders = Array.from(root.querySelectorAll('.sel-head .h'));
-    assert.equal(etfHeaders.length, 11, 'ETF 表头 11 列（含 5分涨速）');
-    assert.ok(etfHeaders[2].textContent.includes('涨幅'), 'ETF 索引 2 为涨幅');
-    assert.ok(etfHeaders[3].textContent.includes('5分涨速'), 'ETF 索引 3 为 5分涨速');
-    const firstEtfRow = root.querySelector('.sel-r.is-etf');
-    assert.ok(firstEtfRow, 'ETF 存在数据行');
-    assert.equal(firstEtfRow.querySelectorAll('.c').length, 11, 'ETF 行单元格数与 11 列对齐');
+    assert.ok(root.querySelector('.sel-bcard.pv-card.is-etf'), 'ETF 默认使用玻璃 Bento 卡片网格');
+    assert.equal(root.querySelector('.sel-head').hidden, true, '卡片视图隐藏列表表头');
     // 默认 etfMin=0.5 → 剔除 515050(0.3亿)，剩 3 只
     assert.deepEqual(visibleCodes(root), ['510300.SH', '512480.SH', '159915.SZ']);
     // 信号分段：含买点 / 仅B1低位
@@ -728,7 +726,16 @@ try {
     assert.ok(root.querySelector('[data-clear-etf="query"]'));
     click(root.querySelector('[data-clear-etf="query"]'));
     assert.equal(visibleCodes(root).length, 4);
-    // 切回个股模式
+    // 切至紧凑列表验证 ETF 11 列契约，再切个股验证 12 列契约，最后切回卡片视图
+    click(root.querySelector('[data-viewmode="list"]'));
+    const etfHeaders = Array.from(root.querySelectorAll('.sel-head .h'));
+    assert.equal(etfHeaders.length, 11, 'ETF 表头 11 列（含 5分涨速）');
+    assert.ok(etfHeaders[2].textContent.includes('涨幅'), 'ETF 索引 2 为涨幅');
+    assert.ok(etfHeaders[3].textContent.includes('5分涨速'), 'ETF 索引 3 为 5分涨速');
+    const firstEtfRow = root.querySelector('.sel-r.is-etf');
+    assert.ok(firstEtfRow, 'ETF 存在数据行');
+    assert.equal(firstEtfRow.querySelectorAll('.c').length, 11, 'ETF 行单元格数与 11 列对齐');
+    // 切回个股模式（保持紧凑列表检查 12 列）
     click(root.querySelector('[data-mode="stock"]'));
     const stockHeaders = Array.from(root.querySelectorAll('.sel-head .h'));
     assert.equal(stockHeaders.length, 12, '切回个股恢复 12 列（含 5分涨速）');
@@ -739,10 +746,13 @@ try {
     assert.ok(firstStockRow, '切回个股后存在数据行');
     assert.equal(firstStockRow.querySelectorAll('.c').length, 12, '个股行单元格数与 12 列对齐');
     assert.equal(root.querySelector('[data-panel="poolview"]').hidden, false);
+    // 切回默认卡片视图
+    click(root.querySelector('[data-viewmode="card"]'));
+    assert.ok(root.querySelector('.sel-bcard.pv-card'));
   });
 
   await test('13. 选股池 ★ 二次点击入池/移出（服务端回执重载）+ 历史快照只读', async () => {
-    const starBtn = root.querySelector('.sel-r[data-code="600001.SH"] [data-pool="600001.SH"]');
+    const starBtn = root.querySelector('[data-code="600001.SH"] [data-pool="600001.SH"]');
     const addBefore = env.calls.post.filter((x) => x.path === '/api/p/watchlist/add').length;
     click(starBtn);
     assert.equal(starBtn.getAttribute('data-arm'), '1');
@@ -752,7 +762,7 @@ try {
     await sleep(30);
     assert.equal(env.calls.post.filter((x) => x.path === '/api/p/watchlist/add').length, addBefore + 1);
     assert.equal(root.querySelector('.sel-pool-btn .sel-cnt').textContent, '1');
-    assert.ok(root.querySelector('.sel-r[data-code="600001.SH"] [data-pool="600001.SH"]').classList.contains('on'));
+    assert.ok(root.querySelector('[data-code="600001.SH"] [data-pool="600001.SH"]').classList.contains('on'));
 
     // 打开选股池快照面板，切历史日 2026-12-09 验证只读无移除按钮
     click(root.querySelector('[data-panel="poolview"]'));
@@ -820,9 +830,9 @@ try {
     });
     await card.mount(root, { api: env16.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
     // 缺值行 300003.SZ 渲染为 —，绝不是 0.00
-    const nullCell = root.querySelector('.sel-r[data-code="300003.SZ"] [data-k="pct_5m"]');
+    const nullCell = root.querySelector('[data-code="300003.SZ"] [data-k="pct_5m"]');
     assert.equal(nullCell.textContent.trim(), '—', '个股 pct_5m=null 必须渲染为 —');
-    const posCell = root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct_5m"]');
+    const posCell = root.querySelector('[data-code="600001.SH"] [data-k="pct_5m"]');
     assert.equal(posCell.textContent.trim(), '+0.85');
     // 点击 5分涨速 降序：688004(1.5) > 600001(0.85) > 600005(0.0) > 600002(-0.4) > 300003(null 沉底)
     click(root.querySelector('[data-sort="pct_5m"]'));
@@ -835,7 +845,7 @@ try {
     click(root.querySelector('[data-mode="etf"]'));
     await sleep(30);
     click(root.querySelector('[data-etfmin-preset="0"]'));
-    assert.equal(root.querySelector('.sel-r[data-code="159915.SZ"] [data-k="pct_5m"]').textContent.trim(), '—',
+    assert.equal(root.querySelector('[data-code="159915.SZ"] [data-k="pct_5m"]').textContent.trim(), '—',
       'ETF pct_5m=null 必须渲染为 —');
     click(root.querySelector('[data-sort="pct_5m"]'));
     assert.deepEqual(visibleCodes(root), ['515050.SH', '510300.SH', '512480.SH', '159915.SZ']);
@@ -859,10 +869,11 @@ try {
     await card.mount(root, { api: envLive.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
     await sleep(30);
     assert.ok(root.querySelector('.sel-stat').textContent.includes('盘中实时 10:36'), '盘中应显示 盘中实时 HH:MM');
-    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '+6.00');
-    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct_5m"]').textContent.trim(), '+1.42');
-    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="vr"]').textContent.trim(), '2.35');
-    assert.equal(root.querySelector('.sel-r[data-code="300003.SZ"] [data-k="pct_5m"]').textContent.trim(), '—');
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '+6.00');
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="pct_5m"]').textContent.trim(), '+1.42');
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="vr"]').textContent.trim(), '2.35');
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="price"]').textContent.trim(), '10.60');
+    assert.equal(root.querySelector('[data-code="300003.SZ"] [data-k="pct_5m"]').textContent.trim(), '—');
     await card.unmount();
 
     // B. 15:30 盘后过渡态（即使 >50% 标的 last===pre，也不得误丢整批退回 T-1）
@@ -882,9 +893,9 @@ try {
     await sleep(30);
     assert.ok(root.querySelector('.sel-stat').textContent.includes('收盘实时(待固化)'),
       '盘后过渡态应显示 收盘实时(待固化)');
-    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '0.00',
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '0.00',
       '已移除 >50% last===pre 误丢启发式，0.00% 平盘收盘不被退回旧值 +2.50');
-    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct_5m"]').textContent.trim(), '+0.15');
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="pct_5m"]').textContent.trim(), '+0.15');
     await card.unmount();
 
     // C. 盘后固化态：显示 盘后固化，即使强制 liveQuotes 也不覆写固化 pct
@@ -901,12 +912,13 @@ try {
     await card.mount(root, { api: envSolid.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
     assert.ok(root.querySelector('.sel-stat').textContent.includes('盘后固化'), '盘后固化态应显示 盘后固化');
     await card._sel.liveQuotes(true);
-    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '+2.50',
+    assert.equal(root.querySelector('[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '+2.50',
       '盘后固化态不得覆盖固化 pct');
     await card.unmount();
   });
 
   await test('18. v7 单针预设 80/30 与 F6_RS_U40 跑赢/跑输标签及悬停渲染', async () => {
+    window.localStorage.clear();
     const envV7 = createMockEnv();
     const origGet = envV7.api.get;
     envV7.api.get = async (url) => {
@@ -923,8 +935,8 @@ try {
       return res;
     };
     await card.mount(root, { api: envV7.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
-    const df1 = root.querySelector('.sel-r[data-code="600001.SH"] .c-df');
-    const df2 = root.querySelector('.sel-r[data-code="600002.SH"] .c-df');
+    const df1 = root.querySelector('[data-code="600001.SH"] .c-df');
+    const df2 = root.querySelector('[data-code="600002.SH"] .c-df');
     assert.ok(df1 && df1.textContent.includes('跑赢 +6.4%'), '达标票应渲染 跑赢 +6.4% 标签');
     assert.ok(df1.getAttribute('title').includes('20日相对U40均值 +6.4%'), '达标票悬停应含 20日相对U40均值');
     assert.ok(df2 && df2.textContent.includes('跑输 -3.2%'), '跑输票应渲染 跑输 -3.2% 标签');
@@ -938,6 +950,128 @@ try {
     click(btn8030);
     assert.ok(root.querySelector('[data-toggle="pin"]').textContent.includes('≥80/≤30'));
     await card.unmount();
+  });
+
+  await test('19. 默认卡片网格（Card-First）、单股信息层级与「卡片 / 紧凑列表」localStorage 持久化', async () => {
+    window.localStorage.clear();
+    const env19 = createMockEnv();
+    await card.mount(root, { api: env19.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    assert.ok(root.querySelector('[data-viewmode="card"]').classList.contains('on'), '默认激活卡片视图');
+    assert.ok(root.querySelector('.sel-cgrid'), '默认渲染响应式卡片网格容器');
+    const cards = root.querySelectorAll('.sel-bcard.pv-card');
+    assert.equal(cards.length, 5, '默认卡片视图渲染全部可见标的卡片');
+    const first = root.querySelector('.sel-bcard.pv-card[data-code="600001.SH"]');
+    assert.ok(first.querySelector('.sel-bc-name').textContent.includes('龙头科技'), '顶栏含股名');
+    assert.ok(first.querySelector('.sel-bc-code').textContent.includes('600001'), '顶栏含代码');
+    assert.ok(first.querySelector('.sel-grade-pill.g-S').textContent.includes('S'), '顶栏含评分等级胶囊 S');
+    assert.ok(first.querySelector('[data-k="pct"]'), '顶栏含实时涨跌幅');
+    assert.ok(first.querySelector('[data-pool="600001.SH"]'), '顶栏含自选星标');
+    assert.ok(first.querySelector('.sel-bc-sec').textContent.includes('银行'), '中段含所属板块/主线');
+    assert.ok(first.querySelector('.sel-score-fill.g-S'), '中段含评分进度微条');
+    assert.ok(first.querySelector('.sel-bcard-reasons'), '中段含入选触发理由区');
+    assert.equal(first.querySelector('[data-k="price"]').textContent.trim(), '10.50', '底栏含现价');
+    assert.ok(first.querySelector('[data-k="vr"]'), '底栏含换手/量比指标');
+    assert.ok(first.querySelector('.sel-bc-foot').textContent.includes('120.0亿'), '底栏含市值/估值关键值');
+    assert.equal(first.getAttribute('data-open-kline'), '600001.SH', '点击卡片直达 K 线占位属性');
+
+    // 1-click 切紧凑列表并持久化
+    click(root.querySelector('[data-viewmode="list"]'));
+    assert.equal(window.localStorage.getItem('sel_view_v1'), 'list', '列表切换写入 localStorage');
+    assert.ok(root.querySelector('[data-viewmode="list"]').classList.contains('on'));
+    assert.equal(root.querySelector('.sel-cgrid'), null);
+    assert.equal(root.querySelectorAll('.sel-r').length, 5);
+    await card.unmount();
+
+    // 重新挂载应直接恢复紧凑列表，1-click 切回卡片并持久化
+    await card.mount(root, { api: env19.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    assert.ok(root.querySelector('[data-viewmode="list"]').classList.contains('on'), '重挂载读取 localStorage 保持紧凑列表');
+    assert.equal(root.querySelectorAll('.sel-r').length, 5);
+    click(root.querySelector('[data-viewmode="card"]'));
+    assert.equal(window.localStorage.getItem('sel_view_v1'), 'card', '切回卡片写入 localStorage');
+    assert.ok(root.querySelector('.sel-cgrid'));
+    await card.unmount();
+  });
+
+  await test('20. K 线多股并列全量筛选池透传（卡片视图 & 紧凑列表 & ETF 视图均完整透传）', async () => {
+    window.localStorage.clear();
+    const env20 = createMockEnv();
+    const origGet = env20.api.get;
+    // 构造 40 只股票验证即使窗口化只渲染部分 DOM，_klineList 与 panel:open-kline 仍透传全部 40 只
+    const manyRows = [];
+    for (let i = 1; i <= 40; i++) {
+      const c6 = String(600100 + i);
+      manyRows.push({
+        code: c6 + '.SH', code6: c6, name: '标的第' + i, group: 'B1', sig: 'B1_W',
+        badge: { label: '白', cls: 'w', desc: '白线B1' }, zg_clean: true,
+        sector: { code: '881155.TI', name: '银行', regime: '多' },
+        mainline: i <= 25 ? { g: 'S', lb: 'S主升', k: 'accel' } : { g: 'C', lb: '走坏', k: 'broken', c: true },
+        pct: (i % 5) - 1.2, vol_ratio: 1.1, j: 8, mcap_yi: 90, flow_yi: 0.3,
+        spark: makeSpark(10 + i * 0.1, 10, 9.8),
+      });
+    }
+    env20.api.get = async (url) => {
+      const res = await origGet(url);
+      if (url === '/api/selection' && res && Array.isArray(res.groups)) {
+        const b1 = res.groups.find((g) => g.key === 'B1');
+        if (b1) { b1.count = 40; b1.clean_count = 40; b1.rows = manyRows; }
+      }
+      return res;
+    };
+    await card.mount(root, { api: env20.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    // 筛选 S/A 主线 → 应剩 25 只（超过默认首屏 15 张卡片的窗口边界）
+    click(root.querySelector('.sel-fbar [data-mlopt="sa"]'));
+    const domCards = root.querySelectorAll('.sel-bcard[data-open-kline]');
+    assert.ok(domCards.length < 25, '卡片网格仍走窗口化切片渲染');
+    assert.equal(domCards[0]._klineList.length, 25, '卡片视图节点 _klineList 完整透传筛选后全部 25 只');
+    assert.equal(domCards[0]._klineList[24].code, '600125.SH');
+
+    // 验证显式「多股并列 K线」按钮发出 panel:open-kline 携带完整 25 只列表
+    let capturedDetail = null;
+    const onOpenKline = (ev) => { capturedDetail = ev.detail; };
+    document.addEventListener('panel:open-kline', onOpenKline);
+    click(root.querySelector('[data-act="open-kline-pool"]'));
+    document.removeEventListener('panel:open-kline', onOpenKline);
+    assert.ok(capturedDetail && Array.isArray(capturedDetail.list) && capturedDetail.list.length === 25,
+      'panel:open-kline 必须透传完整筛选池 25 只');
+
+    // 切至紧凑列表视图同样完整透传 25 只
+    click(root.querySelector('[data-viewmode="list"]'));
+    const domLinks = root.querySelectorAll('.sel-rows [data-open-kline]');
+    assert.ok(domLinks.length > 0 && domLinks.length < 25);
+    assert.equal(domLinks[0]._klineList.length, 25, '紧凑列表视图 _klineList 同样完整透传全部 25 只');
+
+    // 切 ETF 模式验证卡片视图与列表视图透传筛选后 ETF 池
+    click(root.querySelector('[data-viewmode="card"]'));
+    click(root.querySelector('[data-mode="etf"]'));
+    await sleep(30);
+    const etfCards = root.querySelectorAll('.sel-bcard.is-etf[data-open-kline]');
+    assert.equal(etfCards.length, 3);
+    assert.equal(etfCards[0]._klineList.length, 3, 'ETF 卡片视图完整透传筛选后 3 只 ETF');
+    await card.unmount();
+  });
+
+  await test('21. 评分等级筛选芯片（S/A/B）与卡片视图排序条（降序/升序/默认重置）', async () => {
+    window.localStorage.clear();
+    const env21 = createMockEnv();
+    await card.mount(root, { api: env21.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    // 等级 S 筛选 → 仅 600001.SH
+    click(root.querySelector('.sel-fbar [data-grade="S"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    assert.ok(root.querySelector('[data-clear-filter="grade"]'), '活跃标签显示等级筛选清除按钮');
+    // 点 × 清除恢复
+    click(root.querySelector('[data-clear-filter="grade"]'));
+    assert.equal(visibleCodes(root).length, 5);
+    // 卡片排序条按打分降序：600001(88.5) > 600002(78.0) > 300003(55.0) > 缺值沉底
+    click(root.querySelector('.sel-sortbar [data-sort="dscore"]'));
+    assert.deepEqual(visibleCodes(root).slice(0, 3), ['600001.SH', '600002.SH', '300003.SZ']);
+    // 点默认重置排序
+    click(root.querySelector('.sel-sortbar [data-sort=""]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
+    await card.unmount();
+  });
+
+  await test('22. import 期零 DOM 副作用（未 mount 前不注入 style 节点）', async () => {
+    assert.equal(importDomClean, true, 'import frontend.js 期间不得触碰 document.head 注入样式');
   });
 } finally {
   if (card._sel) await card.unmount();

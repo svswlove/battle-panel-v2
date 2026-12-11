@@ -1,6 +1,6 @@
 // 选股卡偏好状态、过滤与视图排序计算（热门板块已正式退役，保留 hot:{on:false} 仅作后端 schema 兼容）
 import { POOLS, LIVE_GROUPS } from './css.js';
-import { isNum, boardOf, isST, sortVal } from './cells.js';
+import { isNum, boardOf, isST, sortVal, scoreInfo } from './cells.js';
 
 export const MA_DEFAULTS = { kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 };
 export const ZG_CLEAN_GROUPS = new Set(['B1', 'B2', 'B3', '单针', '砖形图']);
@@ -154,6 +154,10 @@ export function createPrefsAndFilter(S) {
       const rk = r.role && (r.role.k || r.role.key);
       if (rk !== 'leader' && rk !== 'core') return false;
     }
+    if (S.gradeFilter) {
+      const sc = scoreInfo(r, S);
+      if (sc.grade !== S.gradeFilter) return false;
+    }
     if (g === '单针' && P.pin.on) {
       const p = r.pin;
       if (!p || p.long == null || p.short == null) return false;
@@ -213,6 +217,9 @@ export function createPrefsAndFilter(S) {
     if (P.mainline && P.mainline !== 'off') {
       const mo = ML_FILTER_OPTS.find((x) => x.key === P.mainline);
       out.push({ key: 'mainline', label: '主线: ' + (mo ? mo.label : P.mainline) });
+    }
+    if (S.gradeFilter) {
+      out.push({ key: 'grade', label: '等级: ' + S.gradeFilter });
     }
     const onBoards = (P.boards || []).filter((x) => x.on !== false);
     if (P.boardOn && onBoards.length) {

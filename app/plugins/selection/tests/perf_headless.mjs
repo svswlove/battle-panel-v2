@@ -121,7 +121,7 @@ try {
         if (!host) return null;
         const v = host.getAttribute('data-paint-ms');
         return v ? { paint: Number(v), rows: Number(host.getAttribute('data-rows')),
-                      domRows: host.querySelectorAll('.sel-r').length,
+                      domRows: host.querySelectorAll('.sel-bcard, .sel-r').length,
                       err: !!document.querySelector('.card.is-error') } : null;
       })()`,
       returnByValue: true,
@@ -160,7 +160,7 @@ try {
       const host = document.querySelector('.card-host');
       return { vpH: vp ? vp.clientHeight : 0,
                vpScrollH: vp ? vp.scrollHeight : 0,
-               domRows: host ? host.querySelectorAll('.sel-r').length : 0,
+               domRows: host ? host.querySelectorAll('.sel-bcard, .sel-r').length : 0,
                stat: (document.querySelector('.sel-stat') || {}).textContent || '',
                heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null };
     })()`,
@@ -179,7 +179,7 @@ try {
       t.click();
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       const host = document.querySelector('.card-host');
-      return { ms: Math.round(performance.now() - s), domRows: host.querySelectorAll('.sel-r').length,
+      return { ms: Math.round(performance.now() - s), domRows: host.querySelectorAll('.sel-bcard, .sel-r').length,
                stat: (document.querySelector('.sel-stat') || {}).textContent || '' };
     })()`,
     awaitPromise: true,
@@ -196,17 +196,19 @@ try {
       const vp = document.querySelector('.sel-vp');
       if (!vp) return null;
       const host = document.querySelector('.card-host');
-      const before = host.querySelectorAll('.sel-r').length;
+      const before = host.querySelectorAll('.sel-bcard, .sel-r').length;
       const s = performance.now();
       for (let i = 1; i <= 20; i++) {
         vp.scrollTop = i * 40;
         await new Promise(r => requestAnimationFrame(r));
       }
       await new Promise(r => requestAnimationFrame(r));
+      const rowsEl = host.querySelector('.sel-rows');
       const tops = Array.from(host.querySelectorAll('.sel-r')).map(e => parseInt(e.style.top, 10));
+      const padTop = rowsEl ? (parseInt(rowsEl.style.paddingTop || '0', 10) || 0) : 0;
       return { ms: Math.round(performance.now() - s), domRowsBefore: before,
-               domRows: host.querySelectorAll('.sel-r').length,
-               minTop: tops.length ? Math.min.apply(null, tops) : null,
+               domRows: host.querySelectorAll('.sel-bcard, .sel-r').length,
+               minTop: tops.length ? Math.min.apply(null, tops) : padTop,
                scrollTop: vp.scrollTop, scrollHeight: vp.scrollHeight, clientHeight: vp.clientHeight,
                stat: (document.querySelector('.sel-stat') || {}).textContent || '' };
     })()`,

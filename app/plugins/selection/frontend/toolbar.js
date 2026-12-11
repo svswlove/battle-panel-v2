@@ -1,5 +1,5 @@
 // 选股卡顶栏、策略分组标签、统一筛选 Dock、大盘防御横幅与活跃条件统计条
-import { POOLS, COLS } from './css.js';
+import { POOLS, COLS, COLS_ETF } from './css.js';
 import { esc } from './cells.js';
 import { ZG_CLEAN_GROUPS, ML_FILTER_OPTS, mcapLabel } from './prefs.js';
 import { liveBadgeHtml } from './live.js';
@@ -18,6 +18,12 @@ export function buildCardShell(root, S, div, btn) {
   const sub = div('sel-sub', '');
   const grow = div('sel-grow');
   const topActs = div('sel-top-acts');
+  const viewWrap = div('sel-viewwrap');
+  viewWrap.setAttribute('role', 'group');
+  viewWrap.setAttribute('aria-label', '视图切换');
+  const btnViewCard = btn('sel-modebtn', '卡片', { 'data-viewmode': 'card', title: '玻璃 Bento 卡片网格视图' });
+  const btnViewList = btn('sel-modebtn', '紧凑列表', { 'data-viewmode': 'list', title: '高密度虚拟滚动紧凑列表' });
+  viewWrap.append(btnViewCard, btnViewList);
   const btnPool = btn('sel-btn sel-pool-btn', '★ 选股池', { 'data-panel': 'poolview' });
   const poolCount = document.createElement('b');
   poolCount.className = 'sel-cnt';
@@ -31,7 +37,7 @@ export function buildCardShell(root, S, div, btn) {
   });
   liveSplit.append(btnLive, btnLiveCfg);
   const btnRefresh = btn('sel-btn', '刷新', { 'data-act': 'refresh' });
-  topActs.append(btnPool, liveSplit, btnRefresh);
+  topActs.append(viewWrap, btnPool, liveSplit, btnRefresh);
   top.append(title, modeWrap, badgeDate, badgeFresh, badgeSrc, sub, grow, topActs);
 
   const status = div('sel-err'); status.hidden = true;
@@ -42,6 +48,7 @@ export function buildCardShell(root, S, div, btn) {
   const panels = div('sel-panels'); panels.hidden = true;
   const regime = div('sel-regime-bar'); regime.hidden = true;
   const stat = div('sel-stat', '');
+  const sortBar = div('sel-sortbar'); sortBar.hidden = true;
   const head = div('sel-grid sel-head');
   const rows = div('sel-rows');
   const vp = div('sel-vp'); vp.append(rows);
@@ -56,12 +63,12 @@ export function buildCardShell(root, S, div, btn) {
     + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
     + '口径：信号=selectionsnap · 价=EOD 收盘 · 要点提示=v5大白话排雷与波段亮点(/api/p/score/hints_map) · 多空与净额=amv_board.db · 归属=ths_board.db。');
 
-  wrap.append(top, status, note, tabs, fbar, panels, regime, stat, tableWrap, legend, toast, src);
+  wrap.append(top, status, note, tabs, fbar, panels, regime, stat, sortBar, tableWrap, legend, toast, src);
   root.append(wrap);
   S.el = {
     top, title, modeWrap, btnModeStock, btnModeEtf, badgeDate, badgeFresh, badgeSrc,
-    sub, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg, status, note, toast,
-    tabs, fbar, panels, regime, stat, head, rows, vp, tableWrap, legend, src,
+    sub, viewWrap, btnViewCard, btnViewList, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg,
+    status, note, toast, tabs, fbar, panels, regime, stat, sortBar, head, rows, vp, tableWrap, legend, src,
   };
   const stockTxt = src.textContent;
   const etfTxt = '数据源：GET /api/selection_etf（etf_snapshot_latest.json）· 只做筛选排序，不重算指标'
@@ -81,6 +88,15 @@ export function createToolbarRenderer({
   };
 
   const paintHead = (cols) => {
+    if (S.viewMode === 'card') {
+      S.el.head.hidden = true;
+      if (S.html.head !== '') {
+        S.html.head = '';
+        S.el.head.innerHTML = '';
+      }
+      return;
+    }
+    S.el.head.hidden = false;
     const html = (cols || COLS).map((c) => {
       if (!c.key) return '<div class="h ' + (c.cls || '') + '">' + esc(c.label) + '</div>';
       const act = S.sort.key === c.key;
@@ -99,7 +115,53 @@ export function createToolbarRenderer({
     }
   };
 
+  const paintSortBar = (cols) => {
+    const isCard = S.viewMode === 'card';
+    if (S.el.tableWrap) S.el.tableWrap.classList.toggle('is-card-view', isCard);
+    if (!S.el.sortBar) return;
+    if (!isCard) {
+      S.el.sortBar.hidden = true;
+      if (S.html.sortBar !== '') {
+        S.html.sortBar = '';
+        S.el.sortBar.innerHTML = '';
+      }
+      return;
+    }
+    S.el.sortBar.hidden = false;
+    const baseCols = (cols || (isEtf() ? COLS_ETF : COLS)).filter((c) => !!c.key);
+    const chips = ['<button type="button" class="sel-sort-chip' + (!S.sort.key ? ' on' : '')
+      + '" data-sort="" title="按默认快照顺序展示">默认</button>'];
+    for (let i = 0; i < baseCols.length; i++) {
+      const c = baseCols[i];
+      const act = S.sort.key === c.key;
+      const arrow = act ? (S.sort.dir === 1 ? ' ▼' : ' ▲') : '';
+      chips.push('<button type="button" class="sel-sort-chip' + (act ? ' on' : '')
+        + '" data-sort="' + esc(c.key) + '" title="' + esc(c.tip || '点击排序') + '">'
+        + esc(c.label) + arrow + '</button>');
+    }
+    const cnt = (S.view || []).length;
+    const poolBtn = '<button type="button" class="sel-kline-pool" data-act="open-kline-pool"'
+      + (cnt ? '' : ' disabled')
+      + ' title="直达 K 线工作台并透传当前筛选后的全部标的（支持连续切换与多股并列）">'
+      + (cnt >= 2 ? ('多股并列 K线 (' + cnt + ')') : ('打开 K线 (' + cnt + ')')) + '</button>';
+    const html = '<span class="sel-sort-lbl">排序</span><div class="sel-sort-list">'
+      + chips.join('') + '</div>' + poolBtn;
+    if (S.html.sortBar !== html) {
+      S.html.sortBar = html;
+      S.el.sortBar.innerHTML = html;
+    }
+  };
+
   const paintTop = () => {
+    const isCard = S.viewMode === 'card';
+    if (S.el.btnViewCard) {
+      S.el.btnViewCard.className = 'sel-modebtn' + (isCard ? ' on' : '');
+      S.el.btnViewCard.setAttribute('aria-pressed', isCard ? 'true' : 'false');
+    }
+    if (S.el.btnViewList) {
+      S.el.btnViewList.className = 'sel-modebtn' + (isCard ? '' : ' on');
+      S.el.btnViewList.setAttribute('aria-pressed', isCard ? 'false' : 'true');
+    }
     if (S.el.btnModeStock) S.el.btnModeStock.className = 'sel-modebtn' + (isEtf() ? '' : ' on');
     if (S.el.btnModeEtf) S.el.btnModeEtf.className = 'sel-modebtn' + (isEtf() ? ' on' : '');
     if (isEtf()) {
@@ -129,8 +191,8 @@ export function createToolbarRenderer({
     S.el.btnPool.style.display = '';
     if (S.el.liveSplit) { S.el.liveSplit.style.display = ''; S.el.liveSplit.hidden = false; }
     if (S.el.btnLive) S.el.btnLive.style.display = '';
-    S.el.legend.style.display = '';
-    S.el.legend.hidden = false;
+    S.el.legend.style.display = isCard ? 'none' : '';
+    S.el.legend.hidden = isCard;
     setSrc('stock');
     const d = S.data || {};
     const fr = d.freshness || {};
@@ -190,6 +252,7 @@ export function createToolbarRenderer({
     const sigPart = Array.isArray(sigSel) && sigs.length > 1 && sigSel.length < sigs.length;
     const gf = ((d.group_filters || {})[S.group]) || [];
     const mlKey = P.mainline || 'off';
+    const gfVal = S.gradeFilter || '';
     const mNow = maOf(S.group);
     const actCnt = activeFilterItems().length;
 
@@ -206,6 +269,11 @@ export function createToolbarRenderer({
       + ML_FILTER_OPTS.map((o) => '<button type="button" class="sel-seg-btn'
         + (mlKey === o.key ? ' on' : '') + '" data-mlopt="' + o.key + '" title="'
         + esc(o.tip) + '">' + esc(o.label) + '</button>').join('') + '</div>');
+    g1.push('<div class="sel-seg" role="group" aria-label="评分等级筛选"><span class="sel-seg-lbl">等级</span>'
+      + ['', 'S', 'A', 'B'].map((gk) => '<button type="button" class="sel-seg-btn'
+        + (gfVal === gk ? ' on' : '') + '" data-grade="' + gk + '" title="'
+        + (gk ? ('只看 ' + gk + ' 级打分标的') : '显示全部等级') + '">'
+        + (gk || '全') + '</button>').join('') + '</div>');
     const bCnt = boardsAll ? (boardsOn !== boardsAll ? (boardsOn + '/' + boardsAll) : String(boardsOn)) : '';
     g1.push('<div class="sel-split' + (boardActive ? ' on' : '') + (S.panel === 'board' ? ' open' : '') + '">'
       + '<button type="button" class="sel-split-l" data-toggle="board" title="'
@@ -414,6 +482,9 @@ export function createToolbarRenderer({
     else if (sc.state === 'none') meta.push('<b class="sel-off" title="' + esc(sc.reason || '') + '">无打分数据</b>');
     const lb = liveBadgeHtml(S);
     if (lb) meta.push(lb);
+    if (S.viewMode === 'list' && shown >= 2) {
+      meta.push('<button type="button" class="sel-mini" data-act="open-kline-pool" title="打开 K 线并透传当前筛选列表">并列 K线 (' + shown + ')</button>');
+    }
     const html = head + tags + (meta.length ? '<span class="sel-stat-meta">' + meta.join(' · ') + '</span>' : '');
     if (S.html.stat !== html) { S.html.stat = html; S.el.stat.innerHTML = html; }
   };
@@ -442,7 +513,7 @@ export function createToolbarRenderer({
   };
 
   return {
-    paintTop, paintHead, paintTabs, paintFilterBar, syncSearchClear,
+    paintTop, paintHead, paintSortBar, paintTabs, paintFilterBar, syncSearchClear,
     paintRegimeBanner, paintSnapshot, paintStat, emptyHtml,
   };
 }

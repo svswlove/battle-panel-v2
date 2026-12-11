@@ -276,7 +276,7 @@ export function createLiveController({
     const slow = isSlowPoll();
     if (slow && !force && Date.now() - quoteAt < LIVE_IDLE_MS) return;
     quoteAt = Date.now();
-    const nodes = S.el.rows.querySelectorAll('.sel-r[data-code]');
+    const nodes = S.el.rows.querySelectorAll('[data-code]');
     if (!nodes.length) return;
     const codes = [];
     for (let i = 0; i < nodes.length; i++) codes.push(nodes[i].getAttribute('data-code'));
@@ -312,9 +312,13 @@ export function createLiveController({
         S.livePct[code] = { pct, pct_5m: pct5m, last, pre, vr, vol, asof };
         const cell = nodes[i].querySelector('[data-k="pct"]');
         if (cell) {
-          cell.innerHTML = numCell(pct, 2, true) + gapWarnBadge(rowObj, pct);
+          cell.innerHTML = numCell(pct, 2, true) + (S.viewMode === 'card' ? '' : gapWarnBadge(rowObj, pct));
           cell.title = (trading ? '实时 ' : '收盘 ') + last.toFixed(2)
             + '（昨收 ' + pre.toFixed(2) + '）· ' + asof;
+        }
+        const pxEl = nodes[i].querySelector('[data-k="price"]');
+        if (pxEl && isFinite(last) && last > 0) {
+          pxEl.innerHTML = numCell(last, S.mode === 'etf' && last < 10 ? 3 : 2, false);
         }
         const vc = nodes[i].querySelector('[data-k="vr"]');
         if (vc && vr != null) {

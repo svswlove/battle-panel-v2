@@ -380,6 +380,7 @@ export function createPanelActions({
     if (key === 'pool') P.pools = POOLS.map((p) => p.key);
     else if (key === 'mcap') { applyMcap('', ''); return; }
     else if (key === 'mainline') P.mainline = 'off';
+    else if (key === 'grade') { S.gradeFilter = ''; S.el.vp.scrollTop = 0; repaint(); return; }
     else if (key === 'board') P.boardOn = false;
     else if (key === 'sig') delete P.sigs[S.group];
     else if (key === 'kdj') { writeMa({ kdjOn: false }); S.el.vp.scrollTop = 0; repaint(); return; }
@@ -399,7 +400,7 @@ export function createPanelActions({
     const mCur = Object.assign({}, maOf(S.group), { kdjOn: false, maOn: false });
     P.maBy = P.maBy || {}; P.maBy[S.group] = mCur;
     if (S.group === 'B1') P.ma = Object.assign({}, P.ma || {}, mCur);
-    S.query = ''; savePrefs(); S.el.vp.scrollTop = 0; repaint();
+    S.query = ''; S.gradeFilter = ''; savePrefs(); S.el.vp.scrollTop = 0; repaint();
     showToast('已重置当前筛选条件');
   };
 
@@ -408,6 +409,13 @@ export function createPanelActions({
     if (mlBtn) {
       const v = mlBtn.getAttribute('data-mlopt');
       if (v && v !== P.mainline) { P.mainline = v; savePrefs(); S.el.vp.scrollTop = 0; repaint(); }
+      return true;
+    }
+    const grBtn = t.closest('[data-grade]');
+    if (grBtn) {
+      const gv = grBtn.getAttribute('data-grade') || '';
+      const next = (gv && S.gradeFilter === gv) ? '' : gv;
+      if (next !== S.gradeFilter) { S.gradeFilter = next; S.el.vp.scrollTop = 0; repaint(); }
       return true;
     }
     const tog = t.closest('[data-toggle]');
