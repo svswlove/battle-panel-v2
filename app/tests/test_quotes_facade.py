@@ -223,5 +223,10 @@ def test_quotes_exports_backward_compat_and_live_hub() -> None:
         "live_snapshot", "live_quotes_map", "live_quote",
         "live_indices", "live_status", "live_reset",
     )
-    for sym in legacy_symbols + live_symbols:
+    for sym in legacy_symbols + live_symbols + ("http_get_text",):
         assert hasattr(Q, sym), f"app.core.quotes 缺少导出符号: {sym}"
+
+
+def test_http_get_text_rejects_non_http_scheme() -> None:
+    with pytest.raises(ValueError):
+        Q.http_get_text("file:///C:/Windows/win.ini")

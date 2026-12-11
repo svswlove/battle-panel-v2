@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable
 
 from .paths import WS
+from .quotes_ex import DEFAULT_INTL_CODES, global_ex_ticks
 from .quotes_f10 import (
     F10_B1_TTL,
     F10_ENDPOINTS,
@@ -41,6 +42,7 @@ from .quotes_f10 import (
     f10_b1_flow,
     f10_call,
     f10_no_proxy,
+    http_get_text,
     money_flow_daily,
     ths_index_weekly,
 )

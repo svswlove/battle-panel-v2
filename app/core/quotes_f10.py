@@ -427,3 +427,38 @@ def ths_index_weekly(code: str, start8: Any, end8: Any = None) -> list[dict[str,
         return out or None
     except Exception:  # noqa: BLE001
         return None
+
+
+def http_get_text(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 6.0,
+    use_proxy: bool = True,
+    encoding: str = "utf-8",
+) -> tuple[int, str]:
+    """受控只读 HTTP GET 文本原语（供已声明 quotes:true 的插件经 ctx.quotes 使用）。"""
+    import urllib.error  # noqa: PLC0415
+    import urllib.parse  # noqa: PLC0415
+    import urllib.request  # noqa: PLC0415
+
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"仅支持 http/https URL: {url!r}")
+    req_headers = {"User-Agent": "Mozilla/5.0"}
+    if headers:
+        req_headers.update({str(k): str(v) for k, v in headers.items()})
+    req = urllib.request.Request(str(url), headers=req_headers, method="GET")
+    opener = (
+        urllib.request.build_opener()
+        if use_proxy
+        else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    )
+    try:
+        with opener.open(req, timeout=float(timeout)) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            raw = resp.read()
+            return status, raw.decode(encoding, "replace")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        return int(exc.code), raw.decode(encoding, "replace")
