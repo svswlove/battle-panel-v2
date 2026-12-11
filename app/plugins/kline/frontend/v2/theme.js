@@ -55,7 +55,10 @@ export function readThemeMode(doc) {
       || (el.dataset && el.dataset.theme) || '';
   } catch (e) { raw = ''; }
   const m = String(raw).trim().toLowerCase();
-  return (m === 'light' || m === 'eyecare' || m === 'dark') ? m : 'dark';
+  if (m === 'light' || m === 'eyecare' || m === 'dark') return m;
+  let base = '';
+  try { base = (typeof el.getAttribute === 'function' ? el.getAttribute('data-theme-base') : '') || (el.dataset && el.dataset.themeBase) || ''; } catch (e) { base = ''; }
+  return String(base).trim().toLowerCase() === 'light' ? 'light' : 'dark';
 }
 
 export function isDarkTheme(doc) { return readThemeMode(doc) === 'dark'; }

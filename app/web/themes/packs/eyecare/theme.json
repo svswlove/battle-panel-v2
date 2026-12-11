@@ -1,0 +1,15 @@
+{
+  "id": "eyecare",
+  "name": "松烟暖纸",
+  "shortName": "松烟暖纸",
+  "base": "light",
+  "builtin": true,
+  "author": "panel-v2",
+  "version": "1.0.0",
+  "badge": "低蓝光护眼",
+  "fxLabel": "静谧微墨晕",
+  "description": "长时间复盘专用：温润宣纸米黄底色、琥珀松烟强调，极克制水墨轻圈不扰眼。",
+  "swatches": ["#f2ece0", "#faf6ed", "#9a6324", "#c23b32", "#2d7d52"],
+  "fx": "./fx.js",
+  "klinePreset": { "canvasBg": "none" }
+}

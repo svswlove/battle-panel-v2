@@ -1,0 +1,29 @@
+/* 复制 _template 后，把 my-theme 改成与目录名 / theme.json.id 一致的 slug。
+ * 未覆盖的 token 会自动继承 base（dark 或 light）基座，严禁互换 A 股红涨（--up）绿跌（--down）！
+ */
+[data-theme="my-theme"]{
+  --bg:#0e1116;
+  --card:#161b22;
+  --card2:#1f2630;
+  --card3:#293240;
+  --line:rgba(255,255,255,.11);
+  --line-soft:rgba(255,255,255,.06);
+  --page-glow:radial-gradient(ellipse 76% 42% at 50% -6%,rgba(88,166,255,.12),transparent 72%);
+  --row-hover:linear-gradient(90deg,rgba(88,166,255,.11),rgba(88,166,255,.02) 48%,transparent);
+
+  --fg:#e6edf3;
+  --fg-strong:#ffffff;
+  --dim:#8b949e;
+
+  --accent:#58a6ff;
+  --accent-solid:#58a6ff;
+  --accent-on:#06234a;
+  --accent-bg:rgba(88,166,255,.14);
+  --accent-ink:#79c0ff;
+
+  /* 严守 A 股红涨绿跌与 >= 4.5:1 可读对比度 */
+  --up:#ff6b66;
+  --up-solid:#ee534f;
+  --down:#46c97e;
+  --down-solid:#34a853;
+}

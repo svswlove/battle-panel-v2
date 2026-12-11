@@ -1,41 +1,42 @@
 /* ============================================================
- * panel-v2/app/web/themes.css · Google Material 3 三主题唯一真相源
+ * panel-v2/app/web/themes.css · 作战面板 v2 三大旗舰主题唯一基础色表
  * ------------------------------------------------------------
- * 职责：独立维护作战面板 v2 的三套主题（与旧仓 engine/web/themes.css 解耦）：
- *   1) dark    黑夜模式（默认，M3 Dark Tonal Slate）
- *   2) light   白天模式（Google M3 Clean Light）
- *   3) eyecare 护眼模式（Google Play Books 暖纸低蓝光）
+ * 职责：独立维护作战面板 v2 的三套内置主题（可与 app/web/themes/packs/* 开源主题包协同）：
+ *   1) dark    琉璃暗夜（Obsidian Glass · 深黑曜石与冷蓝微光）
+ *   2) light   晴雪丝绸（Daylight Silk · 清透瓷白与水波涟漪）
+ *   3) eyecare 松烟暖纸（Warm Paper · 低蓝光宣纸与静谧墨韵）
  *
  * 硬约束：
- *   - 取消毛玻璃透字与漫画网点，三套主题均使用实心表面与轻量 1px 边界。
  *   - 严守 A 股红涨绿跌语义（--up 红 / --down 绿 / --warn 黄 / --danger 红），永不互换。
- *   - 保留完整语义与业务派生 token 名（供 shell 与 26 个插件卡片复用，防换肤破相）。
- *   - themes.css 本身不定义动画与关键帧（动效节拍由 shell.css 统一调度）。
+ *   - 保留完整语义与业务派生 token 名（供 shell 与全站插件卡片复用，防换肤破相）。
+ *   - 卡片主体保持实心高效（--card-blur:none）确保高密度表格 60fps；浮层/抽屉使用 --pop-blur。
  *   - 主题清单唯一源 = --theme-manifest，与下方 [data-theme="..."] 严格一一对应。
  * ============================================================ */
 
-/* ---------- ① 默认基线 = dark（黑夜模式 · M3 Dark Tonal Slate） ---------- */
+/* ---------- ① 默认基线 = dark（琉璃暗夜 · Obsidian Glass） ---------- */
 :root,
 [data-theme="dark"]{
-  /* 表面与层级（Tonal 阶梯，实心不透字） */
-  --bg:#131519;
-  --card:#1b1e24;
-  --card2:#232730;
-  --card3:#2c313c;
-  --line:#363c49;
-  --line-soft:rgba(255,255,255,.08);
+  /* 表面与层级（曜石阶梯） */
+  --bg:#0f1218;
+  --card:#161a23;
+  --card2:#1f2430;
+  --card3:#282e3d;
+  --line:rgba(255,255,255,.10);
+  --line-soft:rgba(255,255,255,.055);
+  --page-glow:radial-gradient(ellipse 76% 42% at 50% -6%,rgba(138,180,248,.11),transparent 72%);
+  --row-hover:linear-gradient(90deg,rgba(138,180,248,.11),rgba(138,180,248,.02) 48%,transparent);
 
   /* 文字 */
-  --fg:#e3e5ea;
+  --fg:#e4e8f0;
   --fg-strong:#ffffff;
-  --dim:#9aa0a6;
+  --dim:#8f98a8;
 
-  /* 品牌强调色（Google Blue） */
+  /* 品牌强调色（冷蓝微光） */
   --accent:#8ab4f8;
   --accent-solid:#8ab4f8;
   --accent-on:#062e6f;
   --accent-bg:rgba(138,180,248,.14);
-  --accent-ink:#a8c7fa;
+  --accent-ink:#b4d0ff;
 
   /* A 股语义色：红涨 / 绿跌 / 黄警 / 红危 */
   --up:#ff6b66;
@@ -85,26 +86,25 @@
   --signal-none:#5e6090;
   --purple-300:#c4a7ff;
   --cyan-300:#4fd8c8;
-  /* 兼容历史组件直接引用（如 sector 结构徽标） */
   --p-cyan-300:#4fd8c8;
   --p-purple-300:#b48eff;
   --p-purple-500:#8b6fe6;
 
-  /* Material 3 圆角、阴影与无毛玻璃材质 */
+  /* 琉璃材质与阴影 */
   --r-base-sm:6px;
   --r-base-md:12px;
   --r-base-lg:16px;
   --r-base-pill:999px;
   --shape-clip:none;
-  --shadow-card:0 1px 2px rgba(0,0,0,.32),0 1px 3px 1px rgba(0,0,0,.18);
-  --shadow-pop:0 4px 12px rgba(0,0,0,.42),0 12px 28px rgba(0,0,0,.32);
+  --shadow-card:0 4px 18px rgba(0,0,0,.34),0 1px 2px rgba(0,0,0,.26);
+  --shadow-pop:0 12px 34px rgba(0,0,0,.52),0 2px 8px rgba(0,0,0,.32);
   --card-blur:none;
-  --pop-blur:none;
+  --pop-blur:blur(10px);
   --card-noise:none;
   --card-noise-size:auto;
   --page-noise:none;
   --page-noise-size:auto;
-  --card-hairline:0 0 0 0 rgba(0,0,0,0);
+  --card-hairline:inset 0 1px 0 rgba(255,255,255,.09);
 
   /* 字体与描边 */
   --font-ui:"Google Sans","Roboto","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
@@ -115,51 +115,53 @@
   --border-color:var(--line);
 
   /* 主题清单唯一源（format: code|中文名|层级|描述） */
-  --theme-manifest:"dark|黑夜模式|M3|Google Material 3 深色表面;light|白天模式|M3|Google Material 3 纯净浅色;eyecare|护眼模式|M3|Google Material 3 暖纸低蓝光";
+  --theme-manifest:"dark|琉璃暗夜|琉璃|深黑曜石底与冷蓝微光;light|晴雪丝绸|丝绸|清透瓷白与水波涟漪;eyecare|松烟暖纸|暖纸|低蓝光宣纸与静谧墨韵";
 }
 
-/* ---------- ② 白天模式（light · Google M3 Clean Light） ---------- */
+/* ---------- ② 晴雪丝绸（light · Daylight Silk） ---------- */
 [data-theme="light"]{
-  --bg:#f8fafd;
+  --bg:#f4f7fb;
   --card:#ffffff;
-  --card2:#f1f4f9;
-  --card3:#e7ecf4;
-  --line:#dadce0;
-  --line-soft:rgba(60,64,67,.08);
+  --card2:#eff3fa;
+  --card3:#e4ebf5;
+  --line:rgba(15,23,42,.10);
+  --line-soft:rgba(15,23,42,.055);
+  --page-glow:radial-gradient(ellipse 80% 48% at 50% -8%,rgba(37,99,235,.085),transparent 70%);
+  --row-hover:linear-gradient(90deg,rgba(37,99,235,.08),rgba(37,99,235,.015) 48%,transparent);
 
-  --fg:#1f1f1f;
-  --fg-strong:#111111;
-  --dim:#5f6368;
+  --fg:#243042;
+  --fg-strong:#0f172a;
+  --dim:#5e6c82;
 
-  --accent:#0b57d0;
-  --accent-solid:#0b57d0;
+  --accent:#2563eb;
+  --accent-solid:#2563eb;
   --accent-on:#ffffff;
-  --accent-bg:rgba(11,87,208,.10);
-  --accent-ink:#0b57d0;
+  --accent-bg:rgba(37,99,235,.10);
+  --accent-ink:#1d4ed8;
 
-  --up:#d93025;
-  --up-solid:#d93025;
-  --up-bg:rgba(217,48,37,.10);
+  --up:#dc2626;
+  --up-solid:#dc2626;
+  --up-bg:rgba(220,38,38,.09);
   --up-on:#ffffff;
-  --up-ink:#b3261e;
+  --up-ink:#b91c1c;
 
-  --down:#188038;
-  --down-solid:#188038;
-  --down-bg:rgba(24,128,56,.10);
+  --down:#16a34a;
+  --down-solid:#16a34a;
+  --down-bg:rgba(22,163,74,.10);
   --down-on:#ffffff;
-  --down-ink:#137333;
+  --down-ink:#15803d;
 
-  --warn:#b06000;
-  --warn-solid:#f9ab00;
-  --warn-bg:rgba(249,171,0,.15);
+  --warn:#b45309;
+  --warn-solid:#f59e0b;
+  --warn-bg:rgba(245,158,11,.14);
   --warn-on:#2a1800;
-  --warn-ink:#8f4e00;
+  --warn-ink:#92400e;
 
   --danger:#c5221f;
-  --danger-solid:#d93025;
-  --danger-bg:rgba(217,48,37,.10);
+  --danger-solid:#dc2626;
+  --danger-bg:rgba(220,38,38,.10);
   --danger-on:#ffffff;
-  --danger-ink:#b3261e;
+  --danger-ink:#b91c1c;
 
   --mf-orange:#e37400;
   --mf-yellow:#d99a00;
@@ -167,38 +169,38 @@
   --bg-layer-l3:#6b45c0;
   --bg-layer-l2:#1a65c7;
 
-  --temp-cool:#188038;
+  --temp-cool:#16a34a;
   --temp-mid:#4d9a44;
-  --temp-warm:#d98200;
-  --temp-hot:#e85d2a;
-  --temp-very-hot:#d93025;
+  --temp-warm:#d97706;
+  --temp-hot:#ea580c;
+  --temp-very-hot:#dc2626;
 
   --signal-main:#c8647c;
   --signal-repair:#ad5874;
   --signal-weak:#666a88;
   --signal-down:#2c528c;
-  --signal-anom:#00897b;
+  --signal-anom:#0891b2;
   --signal-none:#707594;
-  --purple-300:#7b1fa2;
-  --cyan-300:#00796b;
-  --p-cyan-300:#00796b;
-  --p-purple-300:#6a1b9a;
-  --p-purple-500:#6750a4;
+  --purple-300:#7c3aed;
+  --cyan-300:#0891b2;
+  --p-cyan-300:#0891b2;
+  --p-purple-300:#7c3aed;
+  --p-purple-500:#6d28d9;
 
-  --r-base-sm:6px;
-  --r-base-md:12px;
-  --r-base-lg:16px;
+  --r-base-sm:7px;
+  --r-base-md:13px;
+  --r-base-lg:18px;
   --r-base-pill:999px;
   --shape-clip:none;
-  --shadow-card:0 1px 2px rgba(60,64,67,.10),0 1px 3px 1px rgba(60,64,67,.06);
-  --shadow-pop:0 2px 6px rgba(60,64,67,.14),0 8px 24px rgba(60,64,67,.16);
+  --shadow-card:0 4px 16px rgba(15,23,42,.06),0 1px 2px rgba(15,23,42,.04);
+  --shadow-pop:0 14px 32px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.06);
   --card-blur:none;
-  --pop-blur:none;
+  --pop-blur:blur(10px);
   --card-noise:none;
   --card-noise-size:auto;
   --page-noise:none;
   --page-noise-size:auto;
-  --card-hairline:0 0 0 0 rgba(0,0,0,0);
+  --card-hairline:inset 0 1px 0 rgba(255,255,255,.95);
 
   --font-ui:"Google Sans","Roboto","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   --font-num:"Roboto","Google Sans","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
@@ -207,87 +209,89 @@
   --border-color:var(--line);
 }
 
-/* ---------- ③ 护眼模式（eyecare · 暖纸低蓝光长读） ---------- */
+/* ---------- ③ 松烟暖纸（eyecare · Warm Paper） ---------- */
 [data-theme="eyecare"]{
-  --bg:#f3ede2;
-  --card:#faf6ee;
-  --card2:#ece4d5;
-  --card3:#e2d8c5;
-  --line:#d3c8b4;
-  --line-soft:rgba(45,40,32,.08);
+  --bg:#f2ece0;
+  --card:#faf6ed;
+  --card2:#ece4d4;
+  --card3:#e1d7c3;
+  --line:rgba(87,69,46,.15);
+  --line-soft:rgba(87,69,46,.08);
+  --page-glow:radial-gradient(ellipse 84% 52% at 50% 0%,rgba(180,130,66,.08),transparent 72%);
+  --row-hover:linear-gradient(90deg,rgba(154,99,36,.10),rgba(154,99,36,.02) 48%,transparent);
 
-  --fg:#2b2620;
-  --fg-strong:#1b1713;
-  --dim:#665d52;
+  --fg:#3b3124;
+  --fg-strong:#211a12;
+  --dim:#746552;
 
-  --accent:#1b61b8;
-  --accent-solid:#1b61b8;
-  --accent-on:#faf6ee;
-  --accent-bg:rgba(27,97,184,.11);
-  --accent-ink:#17529e;
+  --accent:#9a6324;
+  --accent-solid:#9a6324;
+  --accent-on:#faf6ed;
+  --accent-bg:rgba(154,99,36,.12);
+  --accent-ink:#7c4d18;
 
-  --up:#b83227;
-  --up-solid:#b83227;
-  --up-bg:rgba(184,50,39,.11);
-  --up-on:#faf6ee;
-  --up-ink:#a3291f;
+  --up:#c23b32;
+  --up-solid:#c23b32;
+  --up-bg:rgba(194,59,50,.11);
+  --up-on:#faf6ed;
+  --up-ink:#a32c24;
 
-  --down:#256f3a;
-  --down-solid:#256f3a;
-  --down-bg:rgba(37,111,58,.12);
-  --down-on:#faf6ee;
-  --down-ink:#1e6131;
+  --down:#2d7d52;
+  --down-solid:#2d7d52;
+  --down-bg:rgba(45,125,82,.11);
+  --down-on:#faf6ed;
+  --down-ink:#21633f;
 
-  --warn:#8a5800;
+  --warn:#94600c;
   --warn-solid:#c78500;
-  --warn-bg:rgba(199,133,0,.15);
+  --warn-bg:rgba(199,133,0,.14);
   --warn-on:#261700;
   --warn-ink:#7a4e00;
 
   --danger:#ad2b21;
-  --danger-solid:#b83227;
-  --danger-bg:rgba(184,50,39,.11);
-  --danger-on:#faf6ee;
+  --danger-solid:#c23b32;
+  --danger-bg:rgba(194,59,50,.11);
+  --danger-on:#faf6ed;
   --danger-ink:#9e251c;
 
   --mf-orange:#d96800;
   --mf-yellow:#b88600;
   --bg-layer-stock:#8f5a10;
-  --bg-layer-l3:#5c3ba8;
-  --bg-layer-l2:#255f9e;
+  --bg-layer-l3:#6d5196;
+  --bg-layer-l2:#2d7378;
 
-  --temp-cool:#256f3a;
+  --temp-cool:#2d7d52;
   --temp-mid:#548c3e;
-  --temp-warm:#b87600;
+  --temp-warm:#b47614;
   --temp-hot:#c95626;
-  --temp-very-hot:#b83227;
+  --temp-very-hot:#c23b32;
 
   --signal-main:#b85b70;
   --signal-repair:#9f4f68;
   --signal-weak:#5f6178;
   --signal-down:#2c4d7a;
-  --signal-anom:#0c7569;
+  --signal-anom:#2d7378;
   --signal-none:#6b687d;
-  --purple-300:#6a359c;
-  --cyan-300:#0c6e62;
-  --p-cyan-300:#0c6e62;
-  --p-purple-300:#6a359c;
+  --purple-300:#6d5196;
+  --cyan-300:#2d7378;
+  --p-cyan-300:#2d7378;
+  --p-purple-300:#6d5196;
   --p-purple-500:#5c3b96;
 
-  --r-base-sm:6px;
-  --r-base-md:12px;
-  --r-base-lg:16px;
+  --r-base-sm:5px;
+  --r-base-md:10px;
+  --r-base-lg:14px;
   --r-base-pill:999px;
   --shape-clip:none;
-  --shadow-card:0 1px 2px rgba(72,58,38,.09),0 1px 3px 1px rgba(72,58,38,.05);
-  --shadow-pop:0 2px 6px rgba(72,58,38,.12),0 8px 22px rgba(72,58,38,.14);
+  --shadow-card:0 2px 10px rgba(68,51,28,.07),0 1px 2px rgba(68,51,28,.05);
+  --shadow-pop:0 10px 26px rgba(68,51,28,.14),0 2px 6px rgba(68,51,28,.06);
   --card-blur:none;
   --pop-blur:none;
   --card-noise:none;
   --card-noise-size:auto;
   --page-noise:none;
   --page-noise-size:auto;
-  --card-hairline:0 0 0 0 rgba(0,0,0,0);
+  --card-hairline:inset 0 1px 0 rgba(255,252,245,.86);
 
   --font-ui:"Google Sans","Roboto","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   --font-num:"Roboto","Google Sans","Segoe UI","Microsoft YaHei",system-ui,sans-serif;

@@ -7,6 +7,7 @@ import { bindSearchController, searchKindOf } from './shell_search.js';
 import { createNavController, navItems, flattenCards } from './shell_nav.js';
 import { initOverlayBridge } from './shell_overlays.js';
 import { createShellFx, normalizeFx } from './shell_fx.js';
+import { createThemeEngine } from './themes/engine.js';
 import { initStockHoverCard } from './shell_hover_card.js';
 
 // 两套 localStorage 键并存（panel_* 旧入口优先，写入两套同步）。
@@ -28,7 +29,8 @@ const THEME_ALIASES = {
 };
 function normalizeTheme(raw) {
   const k = String(raw || '').trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(THEME_ALIASES, k) ? THEME_ALIASES[k] : DEFAULT_THEME;
+  if (Object.prototype.hasOwnProperty.call(THEME_ALIASES, k)) return THEME_ALIASES[k];
+  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : DEFAULT_THEME;
 }
 
 const DEFAULT_FS = 'md';
@@ -114,6 +116,7 @@ function lsSetAll(keys, value) {
 
 const { showBanner, loadCaliber, toast, setMsg, makeErrorCard } = createCaliberController(el);
 const shellFx = createShellFx({ el, state });
+const themeEngine = createThemeEngine({ shellFx });
 const segPills = [];
 const syncSegPills = function () { segPills.forEach(function (p) { p.update({ immediate: true }); }); };
 const { openSettings, closeSettings, toggleSettings, refreshStatus, doRestart } = createStatusController({ el, state, setMsg, onOpenSettings: syncSegPills });
@@ -193,17 +196,11 @@ function makeCtx(plugin, card) {
 // ---------------------------------------------------------------- 主题 / 字号 / 动效
 function buildThemeSel() {
   _buildThemeSel({
-    seg: el.themeSeg,
-    state,
-    normalizeTheme,
+    seg: el.themeSeg, state, packs: themeEngine.getPacks(), normalizeTheme,
     onPillSync: function () { if (segPills[0]) segPills[0].update(); },
     onSelect: function (code, mark) {
-      state.theme = code;
-      lsSetAll(LS_THEMES, state.theme);
-      mark();
-      _applyTheme(state, DEFAULT_FX);
-      shellFx.syncTheme();
-      _pushThemeToFrames(state, THEME_MSG);
+      state.theme = code; lsSetAll(LS_THEMES, state.theme); mark();
+      _applyTheme(state, DEFAULT_FX); themeEngine.activate(state.theme); shellFx.syncTheme(); _pushThemeToFrames(state, THEME_MSG);
     },
   });
 }
@@ -558,6 +555,8 @@ function bindChrome() {
 }
 
 _applyTheme(state, DEFAULT_FX);
+themeEngine.activate(state.theme);
+themeEngine.loadCatalog().then(function () { buildThemeSel(); themeEngine.activate(state.theme); });
 buildThemeSel();
 buildFsSeg();
 buildFxSeg();

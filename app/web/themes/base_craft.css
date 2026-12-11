@@ -1,0 +1,150 @@
+/* ============================================================
+ * panel-v2/app/web/themes/base_craft.css · 全站公共质感底座
+ * 零裸色值：所有视觉均引用 themes.css 或社区主题包的语义 token。
+ * ============================================================ */
+
+/* 主舞台顶部氛围柔光 */
+.main{
+  background-color:var(--bg);
+  background-image:var(--page-glow);
+  background-repeat:no-repeat;
+  background-attachment:local;
+}
+
+/* 前景点击涟漪画布升级为全视口置顶，确保点击左侧栏、设置抽屉、表格行与卡片都能完整显示涟漪 */
+.fx-canvas.fx-burst{
+  position:fixed;
+  inset:0;
+  width:100vw;
+  height:100vh;
+  z-index:9998;
+  pointer-events:none;
+}
+
+/* 左侧导航栏与卡片顶高光、柔和阴影 */
+.rail{
+  box-shadow:var(--card-hairline);
+}
+.pv-card,.dash-card,.kpi,.gate-lamp{
+  box-shadow:var(--shadow-card),var(--card-hairline);
+  transition:border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard);
+}
+.pv-card:hover,.card:not(.is-error):hover,.dash-card:hover,.kpi:hover,.gate-lamp:hover,
+.dash-card.is-hover-fx,.kpi.is-hover-fx,.gate-lamp.is-hover-fx{
+  border-color:color-mix(in srgb,var(--accent) 44%,var(--line));
+}
+
+/* 全站表格悬停丝滑高光 */
+.pv-tbl tbody tr td,table tbody tr td{
+  transition:background var(--fx-fast) var(--ease-standard);
+}
+.pv-tbl tbody tr:hover td,table tbody tr:hover td{
+  background:var(--row-hover);
+}
+
+/* 抽屉与浮层毛玻璃质感 */
+.drawer,.s-panel,.ctx-menu,.hc-card,.toast{
+  backdrop-filter:var(--pop-blur);
+  -webkit-backdrop-filter:var(--pop-blur);
+  box-shadow:var(--shadow-pop),var(--card-hairline);
+}
+
+/* 设置抽屉 · 主题工坊卡片列表（自动适配内置 3 套 + 任意社区扩展主题包） */
+#theme-seg.is-theme-studio{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:0;
+  border:0;
+  background:transparent;
+  width:100%;
+}
+#theme-seg.is-theme-studio > .seg-pill{
+  display:none !important;
+}
+#theme-seg.is-theme-studio > button{
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:5px;
+  flex:0 0 auto;
+  height:auto;
+  width:100%;
+  min-width:0;
+  overflow:hidden;
+  white-space:normal;
+  text-align:left;
+  padding:9px 11px;
+  border-radius:var(--radius-md);
+  background:var(--card2);
+  border:1px solid var(--line);
+  box-shadow:var(--card-hairline);
+  color:var(--fg);
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press),box-shadow var(--fx-fast) var(--ease-standard);
+}
+#theme-seg.is-theme-studio > button:hover{
+  border-color:color-mix(in srgb,var(--accent) 55%,var(--line));
+  background:color-mix(in srgb,var(--accent-bg) 42%,var(--card2));
+}
+#theme-seg.is-theme-studio > button:active{
+  transform:scale(.985);
+}
+#theme-seg.is-theme-studio > button.active{
+  border-color:var(--accent);
+  background:color-mix(in srgb,var(--accent-bg) 78%,var(--card2));
+  box-shadow:var(--card-hairline),0 0 0 1px color-mix(in srgb,var(--accent) 52%,transparent);
+}
+.ts-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.ts-name{
+  font-size:0.82rem;
+  font-weight:700;
+  color:var(--fg-strong);
+}
+.ts-badge{
+  font-size:0.65rem;
+  padding:1px 7px;
+  border-radius:var(--radius-pill);
+  background:var(--accent-bg);
+  color:var(--accent-ink);
+  font-weight:600;
+}
+.ts-desc{
+  font-size:0.69rem;
+  color:var(--dim);
+  line-height:1.35;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.ts-meta{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  margin-top:2px;
+}
+.ts-sw{
+  width:11px;
+  height:11px;
+  border-radius:50%;
+  border:1px solid var(--line);
+  flex:0 0 auto;
+}
+.ts-fx{
+  margin-left:auto;
+  font-size:0.64rem;
+  color:var(--dim);
+  font-family:var(--font-mono);
+}
+
+/* 降级：动效关闭或系统减少动态 */
+html[data-userfx="off"] .main{background-image:none}
+html[data-userfx="off"] .pv-card,
+html[data-userfx="off"] .pv-tbl tbody tr td,
+html[data-userfx="off"] #theme-seg.is-theme-studio > button{transition:none !important}
+@media (prefers-reduced-motion:reduce){
+  .pv-card,.pv-tbl tbody tr td,#theme-seg.is-theme-studio > button{transition:none !important}
+}

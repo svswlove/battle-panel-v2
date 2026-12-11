@@ -1,0 +1,14 @@
+{
+  "id": "my-theme",
+  "name": "我的自定义主题",
+  "shortName": "自定义",
+  "base": "dark",
+  "author": "your-github-id",
+  "version": "1.0.0",
+  "badge": "社区主题",
+  "fxLabel": "极简波纹",
+  "description": "复制 _template 目录并重命名为你的主题 slug（小写字母/数字/连字符），刷新面板即可自动发现。",
+  "swatches": ["#0f1218", "#161a23", "#8ab4f8", "#ff6b66", "#46c97e"],
+  "fx": "./fx.js",
+  "klinePreset": { "canvasBg": "dot" }
+}

@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import time
@@ -239,6 +241,51 @@ def _load_all(plugins_dir: Path) -> list[PluginRecord]:
 #   存在（告诉旧页哪些 Tab 已由 v2 接管，免得 boot 阶段去拉 8002）。首页改成 v2 壳后
 #   不再有「旧页 boot」这一步，注入与守卫都失去对象；旧页在 /legacy/ 下自行完整渲染。
 
+_THEME_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_BUILTIN_THEME_ORDER = {"dark": 0, "light": 1, "eyecare": 2}
+
+
+def _discover_theme_packs(wdir: Path) -> list[dict[str, Any]]:
+    """扫描 app/web/themes/packs/*/theme.json（忽略 _ 开头模板目录）。"""
+    packs_dir = wdir / "themes" / "packs"
+    if not packs_dir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for pdir in sorted(packs_dir.iterdir(), key=lambda p: p.name):
+        if not pdir.is_dir() or pdir.name.startswith(("_", ".")):
+            continue
+        meta_path = pdir / "theme.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        pid = str(raw.get("id") or "").strip().lower()
+        if not pid or pid != pdir.name or not _THEME_SLUG_RE.match(pid):
+            continue
+        item: dict[str, Any] = {
+            "id": pid,
+            "name": str(raw.get("name") or pid),
+            "shortName": str(raw.get("shortName") or raw.get("name") or pid),
+            "base": "light" if str(raw.get("base") or "").lower() == "light" else "dark",
+            "builtin": bool(raw.get("builtin", pid in _BUILTIN_THEME_ORDER)),
+            "author": str(raw.get("author") or "community"),
+            "version": str(raw.get("version") or "1.0.0"),
+            "badge": str(raw.get("badge") or ("社区主题" if pid not in _BUILTIN_THEME_ORDER else "")),
+            "fxLabel": str(raw.get("fxLabel") or ""),
+            "description": str(raw.get("description") or ""),
+            "swatches": raw.get("swatches") if isinstance(raw.get("swatches"), list) else [],
+        }
+        if (pdir / "tokens.css").is_file():
+            item["tokensUrl"] = f"/static/themes/packs/{pid}/tokens.css"
+        if (pdir / "fx.js").is_file() and raw.get("fx") is not None:
+            item["fxUrl"] = f"/static/themes/packs/{pid}/fx.js"
+        out.append(item)
+    out.sort(key=lambda x: (_BUILTIN_THEME_ORDER.get(x["id"], 99), x["id"]))
+    return out
+
+
 def create_app(
     plugins_dir: Path | str | None = None,
     web_dir: Path | str | None = None,
@@ -382,6 +429,11 @@ def create_app(
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {"ok": True, "version": CORE_VERSION, "plugins": loaded_ids}
+
+    @app.get("/api/themes")
+    def list_themes() -> dict[str, Any]:
+        """自动发现内置与社区 Drop-in 主题包（app/web/themes/packs/*/theme.json）。"""
+        return {"ok": True, "themes": _discover_theme_packs(wdir)}
 
     @app.get("/api/prewarm/status")
     def prewarm_status() -> dict[str, Any]:

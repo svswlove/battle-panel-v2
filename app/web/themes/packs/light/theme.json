@@ -1,0 +1,15 @@
+{
+  "id": "light",
+  "name": "晴雪丝绸",
+  "shortName": "晴雪丝绸",
+  "base": "light",
+  "builtin": true,
+  "author": "panel-v2",
+  "version": "1.0.0",
+  "badge": "通透浅色",
+  "fxLabel": "柔光呼吸 · 水波涟漪",
+  "description": "高定浅色交易台：清透瓷白表面、极细银灰边界、双层水波涟漪与清朗红绿对比。",
+  "swatches": ["#f4f7fb", "#ffffff", "#2563eb", "#dc2626", "#16a34a"],
+  "fx": "./fx.js",
+  "klinePreset": { "canvasBg": "dot" }
+}

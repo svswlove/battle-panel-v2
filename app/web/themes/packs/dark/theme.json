@@ -1,0 +1,15 @@
+{
+  "id": "dark",
+  "name": "琉璃暗夜",
+  "shortName": "琉璃暗夜",
+  "base": "dark",
+  "builtin": true,
+  "author": "panel-v2",
+  "version": "1.0.0",
+  "badge": "主力深色",
+  "fxLabel": "星尘 · 冰蓝波纹",
+  "description": "与 K 线同源：深黑曜石底、顶部冷蓝氛围光、1px 顶高光线与柔和微光追随。",
+  "swatches": ["#0f1218", "#161a23", "#8ab4f8", "#ff6b66", "#46c97e"],
+  "fx": "./fx.js",
+  "klinePreset": { "canvasBg": "dot" }
+}

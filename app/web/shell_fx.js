@@ -1,7 +1,7 @@
 // 壳层 Google Pixel 点阵与 Antigravity 磁力粒子动效引擎（纯 token，零硬编码色值）
 const FX_LEVELS = new Set(['off', 'light', 'mid', 'vivid']);
-const CLICK_BURST_SEL = '.rail-btn, .seg button, .btn, .pv-btn, .ctx-item, .sp-i, .np-act, .np-chip, button[data-act], button.primary';
-const HOVER_CARD_SEL = '.card, .pv-card';
+const CLICK_BURST_SEL = 'button, a, tr, [role="button"], [role="tab"], [role="radio"], .card, .pv-card, .dash-card, .kpi, .gate-lamp, .rail-btn, .seg button, .btn, .pv-btn, .pv-tab, .ctx-item, .sp-i, .np-act, .np-chip, [data-act], [data-code], [data-open-card]';
+const HOVER_CARD_SEL = '.card, .pv-card, .dash-card, .kpi, .gate-lamp, [class*="-card"], [class*="_card"]';
 const ENTER_BLOCK_SEL = '.card, .pv-card, [class*="-card"], section';
 
 export function normalizeFx(raw) {
@@ -32,10 +32,10 @@ export function createShellFx({ el, state }) {
   const stageEl = (el && el.stage) || document.getElementById('stage');
 
   let fx = normalizeFx(state && state.fx);
-  let width = 0, height = 0, dpr = 1, rafId = 0, destroyed = false;
+  let width = 0, height = 0, bw = 0, bh = 0, dpr = 1, rafId = 0, destroyed = false;
   let lastFrameMs = 0, lastSparkMs = 0, pulseTimer = 0, hoveredCard = null;
   const pointer = { inside: false, x: -9999, y: -9999, sx: -9999, sy: -9999, lastMs: 0 };
-  let motes = [], sparks = [], bursts = [], waves = [], palette = null;
+  let motes = [], sparks = [], bursts = [], waves = [], palette = null, packDriver = null;
 
   const bgCanvas = mainEl ? makeLayer('canvas', 'fx-bg', 'fx-canvas fx-bg') : null;
   const bgCtx = bgCanvas ? bgCanvas.getContext('2d', { alpha: true }) : null;
@@ -51,7 +51,9 @@ export function createShellFx({ el, state }) {
   function readPalette() {
     const root = document.documentElement;
     const cs = getComputedStyle(root);
-    const isLight = String(root.getAttribute('data-theme') || 'dark').toLowerCase() !== 'dark';
+    const themeAttr = String(root.getAttribute('data-theme') || 'dark').toLowerCase();
+    const baseAttr = String(root.getAttribute('data-theme-base') || '').toLowerCase();
+    const isLight = baseAttr ? (baseAttr === 'light') : (themeAttr !== 'dark');
     const accent = readToken(cs, '--accent', 'currentColor');
     const cyan = readToken(cs, '--cyan-300', accent);
     const warn = readToken(cs, '--warn-solid', accent);
@@ -83,10 +85,14 @@ export function createShellFx({ el, state }) {
     const r = mainEl.getBoundingClientRect();
     width = Math.max(0, Math.round(r.width));
     height = Math.max(0, Math.round(r.height));
+    bw = Math.max(width, Math.round(window.innerWidth || width));
+    bh = Math.max(height, Math.round(window.innerHeight || height));
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     const pw = Math.max(1, Math.round(width * dpr)), ph = Math.max(1, Math.round(height * dpr));
+    const bpw = Math.max(1, Math.round(bw * dpr)), bph = Math.max(1, Math.round(bh * dpr));
     if (bgCanvas.width !== pw || bgCanvas.height !== ph) { bgCanvas.width = pw; bgCanvas.height = ph; }
-    if (burstCanvas.width !== pw || burstCanvas.height !== ph) { burstCanvas.width = pw; burstCanvas.height = ph; }
+    if (burstCanvas.width !== bpw || burstCanvas.height !== bph) { burstCanvas.width = bpw; burstCanvas.height = bph; }
+    if (packDriver && typeof packDriver.resize === 'function') packDriver.resize(width, height, dpr);
     if (particlesActive()) seedMotes();
   }
 
@@ -245,8 +251,12 @@ export function createShellFx({ el, state }) {
     }
 
     const isVivid = effectiveFx() === 'vivid', t = nowMs * 0.001;
-    drawBgLattice(t, isVivid);
-    drawBurstLayer(dt, t, isVivid);
+    if (packDriver && typeof packDriver.render === 'function') {
+      packDriver.render({ bgCtx, burstCtx, width, height, bw, bh, dpr, dt, t, isVivid, pointer, palette });
+    } else {
+      drawBgLattice(t, isVivid);
+      drawBurstLayer(dt, t, isVivid);
+    }
     rafId = requestAnimationFrame(stepFrame);
   }
 
@@ -266,6 +276,11 @@ export function createShellFx({ el, state }) {
   function burstAt(clientX, clientY) {
     if (!mainEl || !particlesActive() || document.visibilityState !== 'visible') return;
     if (!palette) readPalette();
+    if (packDriver && typeof packDriver.onClick === 'function') {
+      packDriver.onClick({ x: clientX, y: clientY, isVivid: effectiveFx() === 'vivid', palette });
+      startLoop();
+      return;
+    }
     const r = mainEl.getBoundingClientRect();
     const lx = clientX - r.left, ly = clientY - r.top;
     if (lx < -32 || ly < -32 || lx > r.width + 32 || ly > r.height + 32) return;
@@ -325,15 +340,17 @@ export function createShellFx({ el, state }) {
     if (!card.classList.contains('is-error')) {
       const r = card.getBoundingClientRect();
       const mx = Math.round(e.clientX - r.left), my = Math.round(e.clientY - r.top);
-      const pct = effectiveFx() === 'vivid' ? 12 : 8;
-      card.style.backgroundImage = 'radial-gradient(240px circle at ' + mx + 'px ' + my + 'px, color-mix(in srgb, var(--accent) ' + pct + '%, transparent), transparent 72%)';
+      const pct = effectiveFx() === 'vivid' ? 16 : 12;
+      card.style.backgroundImage = 'radial-gradient(240px circle at ' + mx + 'px ' + my + 'px, color-mix(in srgb, var(--accent) ' + pct + '%, transparent), transparent 70%)';
     }
     card.classList.add('is-hover-fx');
   }
 
   function onDocumentClick(e) {
     if (!particlesActive()) return;
-    const t = e.target, hit = t && t.closest ? t.closest(CLICK_BURST_SEL) : null;
+    const t = e.target;
+    if (t && t.tagName === 'CANVAS') return;
+    const hit = t && t.closest ? t.closest(CLICK_BURST_SEL) : null;
     if (!hit) return;
     if (e.clientX === 0 && e.clientY === 0) burstEl(hit);
     else burstAt(e.clientX, e.clientY);
@@ -353,12 +370,26 @@ export function createShellFx({ el, state }) {
   if (stageEl) { stageEl.addEventListener('pointermove', onStagePointerMove); stageEl.addEventListener('pointerleave', clearHoverCard); }
   document.addEventListener('click', onDocumentClick, true);
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('resize', resizeCanvases);
 
   readPalette();
   resizeCanvases();
   if (particlesActive()) startLoop();
 
   function syncTheme() { readPalette(); }
+
+  function setPackDriver(factory) {
+    if (packDriver && typeof packDriver.destroy === 'function') {
+      try { packDriver.destroy(); } catch (err) { /* ignore */ }
+    }
+    packDriver = null;
+    readPalette();
+    if (typeof factory === 'function') {
+      try { packDriver = factory({ width, height, dpr, palette }); } catch (err) { packDriver = null; }
+    }
+    clearCanvases();
+    if (particlesActive()) startLoop();
+  }
 
   function setFx(mode) {
     fx = normalizeFx(mode);
@@ -448,6 +479,10 @@ export function createShellFx({ el, state }) {
   function destroy() {
     destroyed = true;
     stopLoop();
+    if (packDriver && typeof packDriver.destroy === 'function') {
+      try { packDriver.destroy(); } catch (err) { /* ignore */ }
+      packDriver = null;
+    }
     if (pulseTimer) { clearTimeout(pulseTimer); pulseTimer = 0; }
     if (ro) ro.disconnect();
     if (mo) mo.disconnect();
@@ -455,11 +490,12 @@ export function createShellFx({ el, state }) {
     if (stageEl) { stageEl.removeEventListener('pointermove', onStagePointerMove); stageEl.removeEventListener('pointerleave', clearHoverCard); }
     document.removeEventListener('click', onDocumentClick, true);
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('resize', resizeCanvases);
     clearHoverCard();
     if (bgCanvas && bgCanvas.parentNode) bgCanvas.remove();
     if (burstCanvas && burstCanvas.parentNode) burstCanvas.remove();
     if (pulseEl && pulseEl.parentNode) pulseEl.remove();
   }
 
-  return { syncTheme, setFx, pulseTopBar, burstAt, burstEl, animateStageEntrance, attachSegPill, destroy };
+  return { syncTheme, setPackDriver, setFx, pulseTopBar, burstAt, burstEl, animateStageEntrance, attachSegPill, destroy };
 }
