@@ -43,7 +43,7 @@ kline 插件定位是**历史已完成日线子集**，不是旧 8800 的等价�
 
 | 导出 | 壳层调用方 | 参数 | 说明 |
 |---|---|---|---|
-| `openKlineStandalone` | `shell.js::ctxOpenKline` | `{api, code, name, period, list}` | 单票 K 线弹窗（旧版原样挂载） |
+| `openKlineStandalone` | `shell.js::ctxOpenKline` | `{api, code, name, period, list}` | 单票 K 线弹窗（v2 全视口工作台） |
 | `openCompareStandalone` | `shell.js::ctxOpenCompare` | `{api, codes:[{code,name}], period?, cols?}` | 多股并列浮窗（`#klineCompare`，叠放键 `compare`） |
 
 `ctxOpenCompare` 不自己造列表：右键那一批由壳的 `klineListOf(node)` 算（与左键开 K 线同一口径），
@@ -101,7 +101,7 @@ kline 插件定位是**历史已完成日线子集**，不是旧 8800 的等价�
 
 ## v2 全视口工作台（2026-12-10）
 
-- **引擎路由**：`frontend.js::openKline` 默认启用 `frontend/v2/`（LightweightCharts v5 + 自研零依赖 2D Canvas 分时引擎，移除运行期 HQChart/jQuery 依赖）；保留 `?kline_engine=legacy` 与图层面板内一键回滚通道（`legacy_modal.js`）。
+- **引擎路由**：`frontend.js::openKline` 直连 `frontend/v2/`（LightweightCharts v5 + 自研零依赖 2D Canvas 分时引擎，零 HQChart/jQuery 依赖）；旧版弹窗（`legacy_modal.js`、`frontend/legacy/*`、`hqchart`/`jquery`）已于 2026-12-11 彻底退役并物理清理，`v2/index.js` 打开时自动清理浏览器遗留的 `v2.kline.engine` / `kline_engine` 键。
 - **三视图与零跳动**：单图（`Space` 在 K 线↔分时瞬切）、分屏（左 K 线 + 右上「概览/盘口/体检/F10/下单」+ 右下分时，单击左 K 联动历史分时并支持锁日期）、多股并列（4×4 矩阵 + `↑/↓` 翻页 + 显式行轨防末页拉伸）。
 - **指标体系独立**：K 线指标（双模板 `①/②` + 纯净、黄白线固定随主题色、副图拖拽排序、每副图左上角实时彩色图例 `sub_legend.js`）与分时指标（`分时指标 ▾`：成交量/MACD/KDJ 副图 + 同刻量比背景 + 分时筹码峰）完全拆离。
 - **契约守卫**：`tests/test_kline_v2_contract.py` + `tests/js/v2_{core,intraday}.test.mjs` 强制单文件行数上限（≤600L / 核心模块 ≤550L）、零裸 hex/rgba、全量相对 import 携带 `?v=<manifest.version>` 与三主题（dark/light/eyecare）token 覆盖。

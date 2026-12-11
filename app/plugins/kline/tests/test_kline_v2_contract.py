@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""K线 v2 工作台全量静态与 Node 运行时契约守卫（2026-12-10）。
+"""K线 v2 工作台全量静态与 Node 运行时契约守卫（2026-12-10；2026-12-11 旧版引擎彻底退役）。
 
 守卫范围：`app/plugins/kline/frontend/v2/*.js` + `app/plugins/kline/frontend.js` 接线：
-  1. 单文件行数 <= 600L，全量 17 模块齐全；
+  1. 单文件行数 <= 600L，全量核心模块齐全；
   2. 零裸 #hex、零裸 rgb()/rgba()；
   3. 全部内部相对 import 携带 ?v=<manifest.version>；
   4. 全部 var(--token) 均定义于 app/web/themes.css（或本文件内局部声明）；
   5. 零 cutover_gate.py 禁写子串；
-  6. v2/index.js 绝不加载 hqchart 或 jquery，仅加载 LC v5 与画线扩展两份 vendor；
-  7. 确认偏好与核心交互不漂移（左列表默认收起、右抽屉状态持久化、Space 瞬切、分时成交对比默认开、并列模式接入、默认引擎 v2）。
+  6. v2/index.js 绝不加载 hqchart 或 jquery，仅加载 LC v5 与画线扩展两份 vendor（并校验画线库本地 vpBars 补丁及旧版资产已物理清理）；
+  7. 确认偏好与核心交互不漂移（左列表默认收起、右抽屉状态持久化、Space 瞬切、分时成交对比默认开、并列模式接入、唯一引擎 v2）。
 """
 from __future__ import annotations
 
@@ -161,16 +161,36 @@ def test_v2_index_never_loads_hqchart_or_jquery() -> None:
     assert "lightweight-charts.standalone.production.js" in src, "v2/index.js 缺 LC v5 脚本"
     assert "lightweight-charts-drawing.umd.js" in src, "v2/index.js 缺画线扩展脚本"
     assert f"const VER = '{ver}';" in src, f"v2/index.js 版本常量与 manifest {ver} 不一致"
+    # 旧版资产应已彻底物理清理
+    fe = PLUGIN / "frontend"
+    for dead in (
+        fe / "legacy",
+        fe / "legacy_modal.js",
+        fe / "legacy_panels.js",
+        fe / "labels_layer.js",
+        fe / "score_strip.js",
+        fe / "vendor" / "hqchart.umychart.min.js",
+        fe / "vendor" / "jquery.min.js",
+    ):
+        assert not dead.exists(), f"已退役旧版资产仍残留在磁盘: {dead}"
+    # 守住画线扩展本地补丁（原 test_kline_legacy_mount.py 迁入）
+    vendor = _read(fe / "vendor" / "lightweight-charts-drawing.umd.js")
+    assert "this.coords.vpBars=" in vendor, "绘图库未挂 volumeProfileBars 覆盖口"
+    assert "n.vpBars?n.vpBars():n.bars()" in vendor, "区间筹码算量未走覆盖口"
 
 
-def test_v2_frontend_entry_wires_v2_and_preserves_legacy_and_compare() -> None:
+def test_v2_frontend_entry_wires_v2_and_retires_legacy() -> None:
     ver = _manifest_version()
     src = _read(ENTRY)
     assert f'./frontend/v2/index.js?v={ver}' in src, "frontend.js 未引入 v2/index.js"
-    assert f'./frontend/legacy_modal.js?v={ver}' in src, "frontend.js 必须保留 legacy_modal.js 回滚通道"
-    assert "isV2EngineEnabled()" in src and "openKlineV2" in src and "teardownV2Dom()" in src
+    assert "legacy_modal" not in src, "frontend.js 应已移除 legacy_modal.js 回滚通道"
+    assert "openKlineV2" in src and "closeKlineV2" in src
     assert "openKlineStandalone = openKline" in src
     assert f"export {{ openCompare, closeCompare, openCompareStandalone }} from './frontend/compare.js?v={ver}';" in src
+    ind_src = _read(V2_DIR / "ind_panel.js")
+    assert "渲染引擎" not in ind_src and "切回旧版" not in ind_src, "图层面板应已移除旧版渲染引擎切换开关"
+    idx_src = _read(V2_DIR / "index.js")
+    assert "'v2.kline.engine'" in idx_src and "'kline_engine'" in idx_src, "v2/index.js 应清理遗留引擎键"
 
 
 def test_v2_preferences_and_core_ux_contracts() -> None:
@@ -207,14 +227,19 @@ import { createKlineStore } from './app/plugins/kline/frontend/v2/store.js?v=0.9
 import { sharedCache } from './app/plugins/kline/frontend/v2/data_cache.js?v=0.9.68';
 import { createHostChrome, deriveBackLabel, fmtDate8, fmtHudAmt, fmtSignedAmt } from './app/plugins/kline/frontend/v2/host_chrome.js?v=0.9.68';
 import { createKlineHost } from './app/plugins/kline/frontend/v2/host.js?v=0.9.68';
-import { isV2EngineEnabled, setV2Engine, VENDOR_SCRIPTS, openKlineV2, closeKlineV2, teardownV2Dom } from './app/plugins/kline/frontend/v2/index.js?v=0.9.68';
+import { VENDOR_SCRIPTS, openKlineV2, closeKlineV2, mountEmbeddedV2, cleanupLegacyEngineStorage } from './app/plugins/kline/frontend/v2/index.js?v=0.9.68';
 
-// 1. Default engine is v2; vendor scripts exclude hqchart/jquery
-assert.equal(isV2EngineEnabled(), true);
+// 1. V2 is the sole engine; vendor scripts exclude hqchart/jquery; stale engine keys are cleaned up
 assert.equal(VENDOR_SCRIPTS.length, 2);
 assert.ok(VENDOR_SCRIPTS.every((s) => /lightweight-charts/.test(s.src)));
-assert.equal(setV2Engine('legacy'), 'legacy');
-assert.equal(setV2Engine('v2'), 'v2');
+const stale = { 'v2.kline.engine': 'legacy', kline_engine: 'legacy', keep_me: '1' };
+cleanupLegacyEngineStorage({
+  getItem: (k) => (k in stale ? stale[k] : null),
+  removeItem: (k) => { delete stale[k]; },
+});
+assert.equal('v2.kline.engine' in stale, false);
+assert.equal('kline_engine' in stale, false);
+assert.equal(stale.keep_me, '1');
 
 // 2. Store preferences defaults
 const mem = {};
@@ -250,7 +275,7 @@ const noopHost = createKlineHost(st, sharedCache);
 assert.equal(typeof noopHost.open, 'function');
 assert.equal(typeof openKlineV2, 'function');
 assert.equal(typeof closeKlineV2, 'function');
-teardownV2Dom();
+assert.equal(typeof mountEmbeddedV2, 'function');
 console.log('V2_HOST_RUNTIME_SMOKE_OK');
 """.strip()
     proc = subprocess.run(

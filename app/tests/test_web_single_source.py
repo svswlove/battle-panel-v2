@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""前端与静态资源单一来源守卫（批 2b · 2026-12-03 改写；第三阶段移除退役复盘图表组件库）。
+"""前端与静态资源单一来源守卫（批 2b · 2026-12-03 改写；2026-12-11 退役旧版 K 线弹窗资产）。
 
 本测试守四件事（全部真实运行，非永真）：
 1. `create_app()` 不再挂载 `/legacy` / `legacy_root`，且不指向项目外部目录；
 2. `app/web/legacy` 已清理，静态壳内无 `kline_*.js` / `review_chart.js` 重复副本；
-3. K 线 8 个运行时脚本 + `VENDOR.md` 均落在 `app/plugins/kline/frontend/` 且通过路由返回 200；
+3. K 线 2 个现役 LightweightCharts 运行时库 + `VENDOR.md` 均落在 `app/plugins/kline/frontend/vendor/` 且通过路由返回 200，已退役旧版资产返回 404；
 4. `app/lib/VENDOR.json` 的 `libs` 段哈希与磁盘文件严格一致（无 `web` 残留）。
 """
 from __future__ import annotations
@@ -67,26 +67,20 @@ def test_no_legacy_copies_under_app_web() -> None:
 
 
 def test_kline_vendored_assets_single_source_and_served() -> None:
-    """K 线 8 个运行时脚本全部在插件目录内单源托管，且 HTTP 200 可取。"""
+    """K 线 2 个现役 LC 运行时库全部在插件目录内单源托管，且 HTTP 200 可取。"""
     expected_urls = [
         "/plugins/kline/frontend/vendor/lightweight-charts.standalone.production.js",
         "/plugins/kline/frontend/vendor/lightweight-charts-drawing.umd.js",
-        "/plugins/kline/frontend/vendor/jquery.min.js",
-        "/plugins/kline/frontend/vendor/hqchart.umychart.min.js",
-        "/plugins/kline/frontend/legacy/kline_lc.js",
-        "/plugins/kline/frontend/legacy/kline_quote5.js",
-        "/plugins/kline/frontend/legacy/kline_f10.js",
-        "/plugins/kline/frontend/legacy/kline_order.js",
     ]
     assert (KLINE_FE / "vendor" / "VENDOR.md").is_file(), "缺少 VENDOR.md"
-    loader_src = (KLINE_FE / "legacy_modal.js").read_text(encoding="utf-8")
+    loader_src = (KLINE_FE / "v2" / "index.js").read_text(encoding="utf-8")
     assert "'/kline_lc.js" not in loader_src and "'/vendor/" not in loader_src, (
-        "legacy_modal.js 仍引用根静态路径"
+        "v2/index.js 仍引用根静态路径"
     )
     for url in expected_urls:
         rel = url.split("/plugins/kline/frontend/", 1)[1]
         assert (KLINE_FE / rel).is_file(), f"缺少插件静态文件: {rel}"
-        assert url in loader_src, f"legacy_modal.js 未引用: {url}"
+        assert url in loader_src, f"v2/index.js 未引用: {url}"
 
     app = create_app(web_dir=paths.WEB_DIR)
     with TestClient(app) as client:
@@ -94,6 +88,29 @@ def test_kline_vendored_assets_single_source_and_served() -> None:
             resp = client.get(url)
             assert resp.status_code == 200, f"{url} 返回 {resp.status_code}"
             assert len(resp.content) > 1000, f"{url} 内容异常过短"
+
+
+def test_kline_legacy_engine_retired() -> None:
+    """旧版 K 线引擎（HQChart / jQuery / legacy/* / legacy_modal）已于 2026-12-11 退役，不再托管。"""
+    for dead in (
+        KLINE_FE / "legacy",
+        KLINE_FE / "legacy_modal.js",
+        KLINE_FE / "legacy_panels.js",
+        KLINE_FE / "labels_layer.js",
+        KLINE_FE / "score_strip.js",
+        KLINE_FE / "vendor" / "jquery.min.js",
+        KLINE_FE / "vendor" / "hqchart.umychart.min.js",
+    ):
+        assert not dead.exists(), f"已退役旧版资产应已删除: {dead}"
+    app = create_app(web_dir=paths.WEB_DIR)
+    with TestClient(app) as client:
+        for dead_url in (
+            "/plugins/kline/frontend/vendor/jquery.min.js",
+            "/plugins/kline/frontend/vendor/hqchart.umychart.min.js",
+            "/plugins/kline/frontend/legacy/kline_lc.js",
+            "/plugins/kline/frontend/legacy_modal.js",
+        ):
+            assert client.get(dead_url).status_code == 404, f"{dead_url} 应已下线（返回 404）"
 
 
 def test_review_chart_retired() -> None:

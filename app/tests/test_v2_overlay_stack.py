@@ -28,8 +28,11 @@ SHELL_OVERLAYS_JS = WEB / "shell_overlays.js"
 def _shell_src() -> str:
     return _read(SHELL_JS) + "\n" + _read(SHELL_OVERLAYS_JS)
 SHELL_CSS = WEB / "shell.css"
-KLINE_LEGACY = APP / "plugins" / "kline" / "frontend" / "legacy_modal.js"
-KLINE_PANELS = APP / "plugins" / "kline" / "frontend" / "legacy_panels.js"
+KLINE_V2 = APP / "plugins" / "kline" / "frontend" / "v2"
+KLINE_V2_HOST = KLINE_V2 / "host.js"
+KLINE_V2_STORE = KLINE_V2 / "store.js"
+KLINE_V2_CHROME = KLINE_V2 / "host_chrome.js"
+KLINE_V2_STYLES = KLINE_V2 / "styles.js"
 SECTOR_DETAIL = APP / "plugins" / "sector" / "frontend" / "detail.js"
 PAPER = APP / "plugins" / "paper" / "frontend.js"
 
@@ -76,12 +79,12 @@ def test_kline_list_context_collects_stocks_only() -> None:
 
 
 def test_kline_esc_only_when_top_of_stack() -> None:
-    src = _read(KLINE_LEGACY)
-    body = _fn_body(src, "function bindStack()")
-    assert "MutationObserver" in body, "弹窗显隐未同步进栈（谁关的都要同步）"
-    assert "ov.top() !== 'kline'" in body, "Esc 未判栈顶"
-    assert "stopImmediatePropagation" in body, "Esc 未拦住下层的 document 监听"
-    assert "app.open(code, opt.name || '', curList)" in src, "旧 open 第三参（列表）未传"
+    src = _read(KLINE_V2_HOST)
+    assert "__v2Overlay?.push?.('kline')" in src, "K 线 v2 打开未入浮层栈"
+    assert "__v2Overlay?.pop?.('kline')" in src, "K 线 v2 关闭未出浮层栈"
+    assert "ov.top() !== 'kline'" in src, "Esc 未判栈顶"
+    assert "stopImmediatePropagation()" in src, "Esc 未拦住下层的 document 监听"
+    assert "store.openStock({ code, name: o.name || '', list: nextList" in src, "打开时未透传列表上下文"
 
 
 def test_sector_detail_pushes_and_pops_stack() -> None:
@@ -173,29 +176,14 @@ def test_overlay_stack_orders_z_index() -> None:
 
 
 def test_kline_list_panel_and_f10_toggle() -> None:
-    """左侧列表卡（可收起/展开）+ F10 卡开关（主人 2026-10-28）。
-
-    列表卡数据只来自 openKline 的 list 参数；切票高亮靠观察 #klineTitle，
-    F10 显隐仍由 kline_f10.js 控 display，本层只加宽度 class。
-    """
-    legacy_dir = APP / "plugins" / "kline" / "frontend" / "legacy"
-    html = _read(legacy_dir / "modal.html")
-    assert 'id="kListPanel"' in html and 'class="k-list-panel"' in html, "缺左侧列表卡容器"
-    assert 'id="btnListToggle"' in html and 'id="btnF10Toggle"' in html, "缺列表/F10 开关"
-    js = _read(KLINE_LEGACY) + "\n" + _read(KLINE_PANELS)
-    for fn in ("function renderKList()", "function applyListState()", "function applyF10State()"):
-        assert fn in js, "缺 %s" % fn
-    assert "v2.kline.listOpen" in js and "v2.kline.f10Open" in js, "显隐状态未持久化"
-    assert "MutationObserver" in _fn_body(js, "function bindPanels()"), "切票未同步高亮"
-    assert "curList = Array.isArray(opt.list)" in js, "openKline 未保存列表上下文"
-    assert "function prefetchAround()" in js and "PREFETCH_TTL" in js, "缺相邻票预取"
-    assert "schedulePrefetch()" in _fn_body(js, "function syncKListActive(scroll)"), \
-        "切票后未触发相邻票预取"
-    css = _read(legacy_dir / "modal.css")
-    assert ".k-list-panel {" in css and ".k-list-panel.open" in css, "列表卡样式缺失"
-    assert ".kfp-collapsed" in css, "F10 收起样式缺失"
-    assert "#klineModal.with-list .kbox" in css and "#klineModal.no-f10 .kbox" in css, \
-        "卡片开关未联动 K 线宽度"
+    """左侧列表抽屉 + 右侧信息抽屉持久化 + 相邻票预取（K 线 v2 工作台）。"""
+    store_src = _read(KLINE_V2_STORE)
+    chrome_src = _read(KLINE_V2_CHROME)
+    host_src = _read(KLINE_V2_HOST)
+    assert "'v2.kline.listOpen'" in store_src and "'v2.kline.rightOpen'" in store_src, "抽屉显隐状态未持久化"
+    for sym in ("listBtn", "rightBtn", "listDrawer", "rightDrawer"):
+        assert sym in chrome_src, f"v2 chrome 缺 {sym}"
+    assert "schedulePrefetch" in host_src and "dataCache.prefetchNeighbors" in host_src, "缺相邻票预取"
 
 
 def test_note_layer_above_legacy_kline_modal() -> None:

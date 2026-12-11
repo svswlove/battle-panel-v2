@@ -235,7 +235,6 @@ export function createKlineHost(store, dataCache, opts) {
 
   // 3. Sub-controllers (IndPanel, Overlays, Charts, Drawings, Compare, 4 Right Drawers)
   const indPanel = createIndPanel(store, dataCache, {
-    onSwitchEngine: (mode) => cfg.onSwitchEngine?.(mode, { code: stNow().code, name: stNow().name, period: stNow().period, list: stNow().list }),
     onResetTugPos: () => { candleChart.resetTugPos?.(); chrome.showToast('已重置多空拔河微条位置', 'ok'); },
   });
   const overlays = createOverlayController(store, dataCache, {

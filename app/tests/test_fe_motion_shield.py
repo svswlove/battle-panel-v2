@@ -53,8 +53,9 @@ MODIFIED_JS_FILES = [
     PLUGINS / "kline" / "frontend" / "compare_model.js",
     PLUGINS / "kline" / "frontend" / "compare_render.js",
     PLUGINS / "kline" / "frontend" / "compare_bind.js",
-    PLUGINS / "kline" / "frontend" / "legacy_modal.js",
-    PLUGINS / "kline" / "frontend" / "legacy_panels.js",
+    PLUGINS / "kline" / "frontend" / "v2" / "index.js",
+    PLUGINS / "kline" / "frontend" / "v2" / "host.js",
+    PLUGINS / "kline" / "frontend" / "v2" / "ind_panel.js",
     PLUGINS / "review" / "frontend.js",
     PLUGINS / "sector" / "frontend" / "detail.js",
     PLUGINS / "sector" / "frontend" / "detail_render.js",
@@ -167,15 +168,18 @@ def test_shell_js_concurrency_and_l0_poll_isolation() -> None:
 
 
 def test_kline_modal_shield_and_entry() -> None:
-    """K 线弹窗必须具备启动延迟提示、图表遮蔽层及静态 K 线骨架。"""
-    css = _read(PLUGINS / "kline" / "frontend" / "legacy" / "modal.css")
-    js = _read(PLUGINS / "kline" / "frontend" / "legacy_modal.js")
+    """K 线 v2 弹窗必须具备顶部加载进度条与直连入口（旧版 legacy_modal 已退役）。"""
+    styles = _read(PLUGINS / "kline" / "frontend" / "v2" / "styles.js")
+    chrome = _read(PLUGINS / "kline" / "frontend" / "v2" / "host_chrome.js")
+    entry = _read(PLUGINS / "kline" / "frontend.js")
 
-    for selector in ("kModalBoxIn", ".k-chart-shield", ".kcs-bars", ".kcs-pill", ".kcs-spin"):
-        assert selector in css, f"kline/modal.css 缺少样式: {selector}"
+    for selector in (".klv2-prog", ".klv2-prog.is-busy", "klv2Scan"):
+        assert selector in styles, f"kline/v2/styles.js 缺少样式: {selector}"
 
-    for symbol in ("BOOT_TIP_ID", "kChartShield", "showChartShield", "hideChartShield", "bindShield"):
-        assert symbol in js, f"kline/legacy_modal.js 缺少符号: {symbol}"
+    for symbol in ("klv2-prog", "setBusy"):
+        assert symbol in chrome, f"kline/v2/host_chrome.js 缺少符号: {symbol}"
+
+    assert "openKlineV2" in entry and "legacy_modal" not in entry
 
 
 def test_sector_and_slow_domain_cards_loading_states() -> None:

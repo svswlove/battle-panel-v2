@@ -8,7 +8,6 @@ import { INTRA_SUB_KEYS, MAIN_KEYS, SUB_KEYS } from './store.js?v=0.9.68';
 
 const POP_ID = 'klv2-popover';
 const KBD_LS_KEY = 'v2.kline.kbdWizard';
-const ENGINE_LS_KEY = 'kline_engine';
 const MA_TOKENS = ['var(--accent)', 'var(--signal-main)', 'var(--mf-orange)', 'var(--purple-300)', 'var(--down)', 'var(--cyan-300)'];
 
 const MAIN_META = {
@@ -233,7 +232,6 @@ export function createIndPanel(store, dataCache, callbacks) {
     const vb = Number(s.visibleBars) || 60;
     const tpslOp = Number(t.tpslOp || 0.35); const alertsOn = t.alerts !== false;
     const kbdOn = lsGet(KBD_LS_KEY) === '1';
-    const eng = lsGet(ENGINE_LS_KEY) === 'legacy' ? 'legacy' : 'v2';
     const ck = (act, label, on, extra) => '<label class="klv2-pop-row"><span>' + esc(label) + '</span><input type="checkbox" data-act="' + act + '"' + (extra || '') + (on ? ' checked' : '') + '></label>';
     const seg = (act, items, curV) => '<div class="klv2-seg">' + items.map(([v, lb]) => '<button type="button" class="klv2-seg-btn' + (String(v) === String(curV) ? ' is-on' : '') + '" data-act="' + act + '" data-v="' + esc(v) + '">' + esc(lb) + '</button>').join('') + '</div>';
     pop.innerHTML = '<div class="klv2-pop-hd"><span>图层与视图</span><button type="button" class="klv2-mini-btn" data-act="close">✕</button></div>'
@@ -261,8 +259,7 @@ export function createIndPanel(store, dataCache, callbacks) {
       + '<div class="klv2-pop-row"><span>信息密度</span>' + seg('density', [['minimal', '极简'], ['standard', '标准'], ['rich', '丰富']], t.infoDensity || 'standard') + '</div>'
       + '<div class="klv2-pop-row"><span>默认显示根数</span>' + seg('vb', [[60, '60'], [120, '120'], [240, '240']], vb)
       + '<input class="klv2-input" style="width:52px;flex:0 0 52px;height:22px;padding:0 4px" type="number" min="5" max="2000" data-act="vb_in" value="' + vb + '"></div>'
-      + ck('kbd', '纯键盘精灵模式（任意字母搜股）', kbdOn)
-      + '<div class="klv2-pop-row"><span>渲染引擎</span>' + seg('engine', [['v2', '新版 v2'], ['legacy', '切回旧版 legacy']], eng) + '</div>';
+      + ck('kbd', '纯键盘精灵模式（任意字母搜股）', kbdOn);
   }
   function onPopClick(e) {
     const pop = document.getElementById(POP_ID);
@@ -294,14 +291,6 @@ export function createIndPanel(store, dataCache, callbacks) {
     if (act === 'chipdecay') { store?.applySettings?.({ tools: { chipDecay: Number(btn.dataset.v) || 1 } }); return render(); }
     if (act === 'chipdist') { store?.applySettings?.({ tools: { chipDist: btn.dataset.v === 'triangle' ? 'triangle' : 'hybrid' } }); return render(); }
     if (act === 'vb') { store?.setVisibleBars?.(Number(btn.dataset.v)); return render(); }
-    if (act === 'engine') {
-      const mode = btn.dataset.v === 'legacy' ? 'legacy' : 'v2';
-      lsSet(ENGINE_LS_KEY, mode);
-      try { if (typeof window !== 'undefined' && typeof window.__KLINE_SET_ENGINE === 'function') window.__KLINE_SET_ENGINE(mode); } catch (er) {}
-      cb.onSwitchEngine?.(mode);
-      store?.emit?.('engine:switch', mode);
-      close();
-    }
   }
   function onPopChange(e) {
     const pop = document.getElementById(POP_ID);

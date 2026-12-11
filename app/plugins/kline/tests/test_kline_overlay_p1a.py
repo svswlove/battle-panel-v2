@@ -2,8 +2,9 @@
 """K 线前端纯函数层、共享轴与资源版本一致性契约测试。
 
 注：早期自绘简化弹窗（overlay.js + indicators/subcharts/order_panel/order_model/alert_panel）
-已于第三阶段退役；本文件保留对仍在役的 marks.js / frontend.js / compare* / labels* /
-legacy_modal.js 以及插件内部 ?v= 版本一致性的全部契约校验。
+已于第三阶段退役；旧版弹窗装载层（legacy_modal.js / legacy_panels.js / labels_layer.js /
+score_strip.js）已于 2026-12-11 退役并由 frontend/v2/ 全面接管；本文件保留对仍在役的
+marks.js / frontend.js / compare* / labels.js / canvas.js 以及插件内部 ?v= 版本一致性的全部契约校验。
 """
 import json
 import re
@@ -70,11 +71,7 @@ def test_only_whitelisted_files_exist():
         "compare_model.js",
         "compare_render.js",
         "labels.js",
-        "labels_layer.js",
-        "legacy_modal.js",
-        "legacy_panels.js",
         "marks.js",
-        "score_strip.js",
     )
     extra = [p.name for p in FRONTEND.glob("*.js") if p.name not in allowed]
     assert extra == [], f"frontend 下多了未授权文件：{extra}"
@@ -131,7 +128,7 @@ def test_axis_covers_ohlc_not_just_close():
 
 
 def test_frontend_file_set_is_fixed():
-    """前端文件面固定：第三阶段已退役 overlay.js 及其 5 个专属子模块，并完成大文件拆分。"""
+    """前端文件面固定：旧版弹窗包装模块已于 2026-12-11 退役，顶层仅保留现役共享与卡片模块。"""
     helpers = sorted(p.name for p in FRONTEND.glob("*.js"))
     assert helpers == [
         "canvas.js",
@@ -141,11 +138,7 @@ def test_frontend_file_set_is_fixed():
         "compare_model.js",
         "compare_render.js",
         "labels.js",
-        "labels_layer.js",
-        "legacy_modal.js",
-        "legacy_panels.js",
         "marks.js",
-        "score_strip.js",
     ], helpers
 
 
@@ -225,19 +218,3 @@ def test_no_new_revision_constant_to_drift():
     """不引入第二个版本常量：静态 import 无法消费运行时常量，多一份只会多一处漂移。"""
     for f, src in _kline_frontend_sources():
         assert "KLINE_FRONTEND_REVISION" not in src, f"{f.name} 出现了第二份版本常量"
-
-
-def test_score_strip_module_contract():
-    """2026-12-09：K 线弹窗 v5 打分与要点提示条自注册契约（零裸 hex/rgba、404 降级、非个股过滤）。"""
-    strip = FRONTEND / "score_strip.js"
-    assert strip.is_file(), "缺少 frontend/score_strip.js"
-    src = _src(strip)
-    legacy = _src(FRONTEND / "legacy_modal.js")
-    ver = _manifest_version()
-    assert f"import './score_strip.js?v={ver}';" in legacy, "legacy_modal.js 未按 manifest 版本引入 score_strip.js"
-    assert "const HAS_DOM =" in src, "score_strip.js 缺少 Node 安全闸 HAS_DOM"
-    assert "/api/p/score/hints_map?codes=" in src, "score_strip.js 未按单票拉取 /api/p/score/hints_map?codes="
-    assert "res.status === 404" in src and "_disabled = true" in src, "缺少 score 插件缺失(404)静默降级"
-    assert "export function isStockSymbol(" in src, "缺少非个股过滤纯函数 isStockSymbol"
-    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", src), "score_strip.js 出现裸 hex 色值"
-    assert not re.findall(r"rgba?\([^)]*\)", src), "score_strip.js 出现裸 rgb/rgba 色值"

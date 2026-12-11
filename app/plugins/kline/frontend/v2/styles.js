@@ -3,7 +3,7 @@
 // ----------------------------------------------------------------------------
 // 1. Scoped strictly under `#klineModal.klv2` + dedicated portal containers
 //    (`#klv2-popover`, `#klv2-ctxmenu`, `#klv2-toast`, `#klv2-search`,
-//     `#klv2-dialog`) so legacy `#klineModal` CSS never collides.
+//     `#klv2-dialog`) to stay isolated from host shell styles.
 // 2. 100% solid Material 3 surfaces & semantic tokens from `app/web/themes.css`
 //    across dark / light / eyecare themes. Zero raw color literals.
 // 3. Zero-Jump Fixed Frame: 100vw x 100vh, fixed 40px header, fixed 36px left
@@ -26,7 +26,7 @@ html[data-theme="light"] #klv2-dialog,html[data-theme="eyecare"] #klv2-dialog,ht
 #klineModal.klv2 *,#klineModal.klv2 *::before,#klineModal.klv2 *::after,
 #klv2-popover *,.klv2-pop *,#klv2-ctxmenu *,.klv2-ctxmenu *,#klv2-search *,.klv2-search *,#klv2-dialog *,.klv2-dialog *{box-sizing:border-box}
 #klineModal.klv2 [hidden],#klv2-popover[hidden],.klv2-pop[hidden],#klv2-ctxmenu[hidden],.klv2-ctxmenu[hidden],#klv2-toast[hidden],.klv2-toast[hidden],#klv2-search[hidden],.klv2-search[hidden],#klv2-dialog[hidden],.klv2-dialog[hidden]{display:none !important}
-/* Cleanly beat legacy #klineModal button:hover (1,1,1) at (1,1,2) while yielding to all .klv2-* rules (1,2,0+) */
+/* Keep base button reset specific enough against shell rules while yielding to .klv2-* rules */
 body #klineModal.klv2 button,#klv2-popover button,.klv2-pop button,#klv2-dialog button,.klv2-dialog button{background:transparent;color:inherit;border:0;border-radius:var(--radius-sm);padding:0;font-family:inherit;font-size:inherit;line-height:1.2;cursor:pointer}
 #klineModal.klv2 button:focus-visible,#klv2-popover button:focus-visible,.klv2-pop button:focus-visible,#klv2-dialog button:focus-visible,.klv2-dialog button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #klineModal.klv2 button:disabled,#klv2-popover button:disabled,.klv2-pop button:disabled,#klv2-dialog button:disabled,.klv2-dialog button:disabled{opacity:.38;cursor:not-allowed}
