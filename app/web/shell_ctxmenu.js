@@ -4,6 +4,19 @@ import { esc } from './shared/format.js';
 const CTX_GROUP_TTL = 60000;
 const CTX_MAP_TTL = 60000;
 
+function crossSign(p1, p2, p3) {
+  return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+}
+
+function inTriangle(p, a, b, c) {
+  const d1 = crossSign(p, a, b);
+  const d2 = crossSign(p, b, c);
+  const d3 = crossSign(p, c, a);
+  const hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0);
+  const hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0);
+  return !(hasNeg && hasPos);
+}
+
 export function createCtxController({
   toast, makeCtx, loadModule, selectCard, klineListOf, ctxIsIndexCode,
   parentOrigin, pmKline, pmAmv, buildItemsHtml, onRunAction,
@@ -76,12 +89,28 @@ export function createCtxController({
     node.className = 'ctx-menu';
     node.hidden = true;
     document.body.append(node);
-    node.addEventListener('mouseover', function (event) {
-      const sub = event.target && event.target.closest ? event.target.closest('.ctx-sub') : null;
-      if (!sub) return;
-      const sm = sub.querySelector('.ctx-submenu');
+
+    let openSub = null;
+    let anchorPt = null;
+    let closeTimer = 0;
+
+    const clearSubTimer = function () {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+    };
+    const closeAllSub = function () {
+      clearSubTimer();
+      if (openSub) {
+        openSub.classList.remove('is-open');
+        openSub = null;
+      }
+      anchorPt = null;
+    };
+    const positionSub = function (sub) {
+      const sm = sub ? sub.querySelector('.ctx-submenu') : null;
       if (!sm) return;
+      if (openSub && openSub !== sub) openSub.classList.remove('is-open');
       sub.classList.remove('is-left');
+      sub.classList.add('is-open');
       const r = sm.getBoundingClientRect();
       if (r.right > window.innerWidth - 8) sub.classList.add('is-left');
       const box = node.getBoundingClientRect();
@@ -90,7 +119,54 @@ export function createCtxController({
       } else {
         sm.style.top = '';
       }
+      openSub = sub;
+    };
+
+    node.addEventListener('mousemove', function (event) {
+      const t = event.target;
+      const inSm = !!(t && t.closest && t.closest('.ctx-submenu'));
+      const sub = t && t.closest ? t.closest('.ctx-sub') : null;
+      const curPt = { x: event.clientX, y: event.clientY };
+
+      if (inSm || (sub && sub === openSub)) {
+        clearSubTimer();
+        anchorPt = curPt;
+        return;
+      }
+
+      if (openSub) {
+        const sm = openSub.querySelector('.ctx-submenu');
+        if (sm && anchorPt) {
+          const sr = sm.getBoundingClientRect();
+          const edgeX = openSub.classList.contains('is-left') ? sr.right : sr.left;
+          const topCorner = { x: edgeX, y: sr.top - 12 };
+          const botCorner = { x: edgeX, y: sr.bottom + 12 };
+          if (inTriangle(curPt, anchorPt, topCorner, botCorner)) {
+            clearSubTimer();
+            closeTimer = setTimeout(function () {
+              closeAllSub();
+              if (sub) {
+                positionSub(sub);
+                anchorPt = curPt;
+              }
+            }, 260);
+            return;
+          }
+        }
+        closeAllSub();
+      }
+
+      if (sub) {
+        positionSub(sub);
+        anchorPt = curPt;
+      }
     });
+    node.addEventListener('mouseleave', function () {
+      clearSubTimer();
+      closeTimer = setTimeout(closeAllSub, 160);
+    });
+
+    ctxState.closeSub = closeAllSub;
     ctxState.node = node;
     return node;
   }
@@ -98,6 +174,7 @@ export function createCtxController({
   function ctxClose() {
     const node = ctxState.node;
     ctxState.seq += 1;
+    if (typeof ctxState.closeSub === 'function') ctxState.closeSub();
     if (!node) return;
     node.hidden = true;
     node.textContent = '';
@@ -251,8 +328,17 @@ export function createCtxController({
     const r = node.getBoundingClientRect();
     let left = ev.clientX;
     let top = ev.clientY;
-    if (left + r.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - r.width - 8);
-    if (top + r.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - r.height - 8);
+    let flipX = false;
+    let flipY = false;
+    if (left + r.width > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - r.width - 8);
+      flipX = true;
+    }
+    if (top + r.height > window.innerHeight - 8) {
+      top = Math.max(8, window.innerHeight - r.height - 8);
+      flipY = true;
+    }
+    node.style.transformOrigin = (flipY ? 'bottom' : 'top') + ' ' + (flipX ? 'right' : 'left');
     node.style.left = left + 'px';
     node.style.top = top + 'px';
   }

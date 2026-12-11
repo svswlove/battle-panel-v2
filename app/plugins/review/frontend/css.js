@@ -471,6 +471,9 @@ export const CSS_BASE = [
   '.rv-six-down{color:var(--down-ink)}',
   '.rv-six-plain{color:var(--fg)}',
   '@media (max-width:720px){.rv-six-grid{grid-template-columns:1fr}}',
+  '.rv-paper-toc{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:4px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:5px 10px;margin:8px auto 0;max-width:calc(56rem + 52px);background:var(--card);border:var(--border-w) var(--border-style) var(--line-soft);border-radius:var(--radius-md);box-shadow:var(--shadow-card)}',
+  '.rv-paper-toc-btn{flex:0 0 auto;padding:2px 8px;border-radius:var(--radius-pill);border:1px solid transparent;background:transparent;color:var(--dim);font-size:0.72rem;font-family:inherit;cursor:pointer;white-space:nowrap}',
+  '.rv-paper-toc-btn:hover{color:var(--fg);background:var(--card2);border-color:var(--line-soft)}',
 ];
 
 export function ensureReviewCss(extraLines) {

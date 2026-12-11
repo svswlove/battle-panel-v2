@@ -97,8 +97,8 @@ BENCHMARK_CODES = ("300750", "600000", "600036", "600519", "601318",
 DEFAULT_INTERVAL = 0.5
 #: F10 重的部分（分红+三报表）最多拉多少只：主人定的「粗筛到 100 只以内」留余量
 MAX_SCORE_POOL = 80
-#: eltdx 取数软预算（秒）：到点停手，剩余用缓存，页面标数据日期；timeout 仍设 1200
-ELT_BUDGET_S = 1020
+#: eltdx 取数软预算（秒，从进程启动 t0 起算）：留 240s 余量给 Step 7 汇总落盘；timeout 仍设 1200
+ELT_BUDGET_S = 960
 DISABLE_HTTP_CACHE = False
 
 
@@ -106,7 +106,7 @@ def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def http_get(url: str, headers: Dict[str, str], timeout: float = 30.0, retries: int = 2) -> bytes:
+def http_get(url: str, headers: Dict[str, str], timeout: float = 30.0, retries: int = 3) -> bytes:
     last: Optional[Exception] = None
     ctx = ssl._create_unverified_context()
     for attempt in range(retries + 1):
@@ -117,7 +117,9 @@ def http_get(url: str, headers: Dict[str, str], timeout: float = 30.0, retries: 
         except Exception as exc:  # noqa: BLE001
             last = exc
             if attempt < retries:
-                time.sleep(0.8 * (attempt + 1))
+                code = getattr(exc, "code", None)
+                wait_s = 1.5 * (attempt + 1) + (2.0 if code in (429, 502, 503, 504) else 0.0)
+                time.sleep(wait_s)
     raise RuntimeError("%s 失败：%s: %s" % (url.split("?")[0], type(last).__name__, last))
 
 
@@ -1383,6 +1385,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     run_date8 = args.date or datetime.now().strftime("%Y%m%d")
     t0 = time.perf_counter()
+    t0_mono = time.monotonic()
 
     log("1/7 东财沪深300日线")
     bars = fetch_hs300()
@@ -1391,12 +1394,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     log("2/7 指数 PE/点位（%d 只：中证 + 深市/蛋卷）" % len(INDEX_DEFS))
     target_iso = "%s-%s-%s" % (run_date8[:4], run_date8[4:6], run_date8[6:8])
     target_trade = target_iso in bars["dates"]
-    attempts = 3 if target_trade else 1
+    attempts = (2 if args.index_only else 1) if target_trade else 1
     csi: Dict[str, Dict[str, Any]] = {}
     for attempt in range(1, attempts + 1):
         if attempt > 1:
-            log("     中证当日未发布，300s 后重试（%d/%d）" % (attempt, attempts))
-            time.sleep(300)
+            log("     中证当日未发布，60s 后重试（%d/%d）" % (attempt, attempts))
+            time.sleep(60)
         csi = {}
         for code, name, cat, src, dj_code in INDEX_DEFS:
             try:
@@ -1472,8 +1475,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         log("6/7 eltdx 取数（分支三股息率 → PE/PB 5Y、分红、三大报表、银行专项）")
         budget = 3600.0 if args.full else ELT_BUDGET_S
-        start = time.monotonic()
-        deadline = start + budget
+        deadline = t0_mono + budget
         div_deadline = deadline
         if args.skip_eltdx or args.retry_failed:
             div_fetch = {"ok": 0, "fail": 0, "stopped": False, "total": len(base)}

@@ -612,3 +612,64 @@ def test_index_series_ignores_product_intraday() -> None:
     assert body["rows"][-1]["close"] == 202.0
     assert ctx.output_calls == [], "盘中不该去读盘后产物"
     assert len(ctx.quotes.calls) == 1
+
+
+def test_index_series_postclose_lag_guard_never_reverts_to_t_minus_1() -> None:
+    """16:40 盘后链滞后守卫：产物末日 < expected_data_date8 时绝不倒退到 T-1，叠加 live_indices 当日 880008。"""
+    class _LagClock:
+        def postclose(self, now: Any = None) -> bool:
+            return True
+
+        def expected_data_date8(self, now: Any = None) -> str:
+            return "20261210"
+
+    class _HubFakeQuotes(FakeQuotes):
+        def live_indices(self, *, wait_s: float = 0.0, **_kw) -> Dict[str, Any]:
+            return {
+                "880008.SH": {
+                    "code": "880008.SH", "price": 5100.0, "last": 5100.0,
+                    "pre_close": 5000.0, "pct": 2.0, "change_pct": 2.0,
+                    "asof": "2026-12-10 15:00:02",
+                },
+            }
+
+    # 1) 产物停在 T-1 (20261209)，盘后时钟要求 20261210 → 拒收陈旧产物，回退 daily_bars + 叠加 live 880008
+    _reset_all_a_cache()
+    stale_thermo = {
+        "meta": {"merged_last": "20261209", "rows": 2},
+        "series": [
+            {"date": "20261208", "close": 4950.0},
+            {"date": "20261209", "close": 5000.0},
+        ],
+    }
+    daily_t1 = [
+        SimpleNamespace(time=datetime(2026, 12, 8), close_price=4950.0),
+        SimpleNamespace(time=datetime(2026, 12, 9), close_price=5000.0),
+    ]
+    ctx = FakeCtx(outputs={THERMO_KEY: stale_thermo}, quotes=_HubFakeQuotes(daily_t1), postclose=True)
+    ctx.trade_clock = _LagClock()
+    body = _client(ctx).get("/api/p/intraday/index-series?n=20").json()
+    assert body["ok"] is True
+    assert body["source"] == "eltdx:sh880008"
+    assert body["rows"][-1]["date"] == "20261210"
+    assert body["rows"][-1]["close"] == 5100.0
+    assert body["rows"][-1]["pct"] == pytest.approx(2.0)
+
+    # 2) 一旦 thermometer 产物追上 20261210 → 切回 thermometer 产物（零 quotes 调用）
+    _reset_all_a_cache()
+    fresh_thermo = {
+        "meta": {"merged_last": "20261210", "rows": 3},
+        "series": [
+            {"date": "20261208", "close": 4950.0},
+            {"date": "20261209", "close": 5000.0},
+            {"date": "20261210", "close": 5100.0},
+        ],
+    }
+    q2 = _HubFakeQuotes(daily_t1)
+    ctx2 = FakeCtx(outputs={THERMO_KEY: fresh_thermo}, quotes=q2, postclose=True)
+    ctx2.trade_clock = _LagClock()
+    body2 = _client(ctx2).get("/api/p/intraday/index-series?n=20").json()
+    assert body2["ok"] is True
+    assert body2["source"] == "thermometer:index_880008"
+    assert body2["rows"][-1]["date"] == "20261210"
+    assert q2.calls == []

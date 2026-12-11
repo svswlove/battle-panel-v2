@@ -235,6 +235,91 @@
         "state"
       ]
     },
+    "amv_mainline_latest": {
+      "key": "amv_mainline_latest",
+      "label": "0AMV 主线池状态机与龙头/中军分层",
+      "path": "data/panel/amv_mainline_latest.json",
+      "whitelist_group": "panel",
+      "tier": "critical",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "amv_mainline",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv_board",
+        "track_pool"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.asof",
+        "check_by": "盘后链 track 之后",
+        "deadline_hhmm": "18:30",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "sectors",
+        "by_code",
+        "stock_summary"
+      ]
+    },
+    "amv_mainline_v3_latest": {
+      "key": "amv_mainline_v3_latest",
+      "label": "0AMV 主线雷达 v3（主题赛道/五段生命周期/拥挤灯/纯化龙头中军）",
+      "path": "data/panel/amv_mainline_v3_latest.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "amv_mainline_v3",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv_board",
+        "track_pool"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.asof",
+        "check_by": "盘后链 amv_mainline 之后（v3 物理隔离产物）",
+        "deadline_hhmm": "18:45",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "macro_themes",
+        "sectors",
+        "by_code",
+        "stock_summary"
+      ]
+    },
+    "risk_badges_latest": {
+      "key": "risk_badges_latest",
+      "label": "个股持仓风控徽章（孪生5d回撤带 + 5m暗中派发）",
+      "path": "data/panel/risk_badges_latest.json",
+      "whitelist_group": "panel",
+      "tier": "normal",
+      "owner": "engine",
+      "producer": {
+        "chain_step": "risk_badges",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "amv_mainline_latest"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.m5_asof",
+        "check_by": "盘后链 amv_mainline 之后",
+        "deadline_hhmm": "19:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "by_code"
+      ]
+    },
     "battle_plan": {
       "key": "battle_plan",
       "label": "作战表（手工维护）",
@@ -574,9 +659,9 @@
       },
       "depends_on": [],
       "freshness_rule": {
-        "mode": "field",
+        "mode": "exists_only",
         "date_field": "date",
-        "check_by": "引擎账本汇总",
+        "check_by": "旧 QMT 持仓口径（QMT 退链后停更，仅保留存在性校验；实盘权威源为 real_account.json）",
         "deadline_hhmm": "17:00",
         "max_lag_trading_days": 5
       },
@@ -598,9 +683,9 @@
       },
       "depends_on": [],
       "freshness_rule": {
-        "mode": "field",
+        "mode": "exists_only",
         "date_field": "meta.trade_date",
-        "check_by": "QMT 登录后同步",
+        "check_by": "QMT 实盘缓存（2026-11-09 随 QMT 退链停更，仅保留存在性校验；实盘权威源为 real_account.json）",
         "deadline_hhmm": "17:00",
         "max_lag_trading_days": 5
       },
@@ -695,9 +780,9 @@
       },
       "depends_on": [],
       "freshness_rule": {
-        "mode": "field",
+        "mode": "exists_only",
         "date_field": "date",
-        "check_by": "面板「刷新」按钮手动触发",
+        "check_by": "盘中手动刷新按需产物（on_demand，仅校验存在性，不按日更判陈旧）",
         "deadline_hhmm": "17:00",
         "max_lag_trading_days": 0
       },

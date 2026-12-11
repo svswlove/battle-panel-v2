@@ -111,11 +111,12 @@ def _series_rows(bars: List[Any], n: int) -> List[Dict[str, Any]]:
     return rows[-n:]
 
 
-def _thermometer_bars(ctx: Any, want: int) -> Optional[List[Any]]:
-    """读 thermometer 现成产物 → `[(date, close)]` 升序（末 want 根）；不可用返回 None。
+def _thermometer_bars(ctx: Any, want: int, min_date8: str = "") -> Optional[List[Any]]:
+    """读 thermometer 现成产物 → `[(date, close)]` 升序（末 want 根）；不可用或滞后返回 None。
 
     只读、跨插件：`ctx.output_read` 不存在（旧 core）/ 文件不在 / 损坏 / 结构不符
-    （没有 `series` 或 `bars` 列表、字段读不出）/ 全行无效 → 一律 None，由调用方回退 eltdx。
+    （没有 `series` 或 `bars` 列表、字段读不出）/ 全行无效 / 末根早于 `min_date8`
+    → 一律 None，由调用方回退 eltdx（防止 16:40 盘后链未跑完时倒退到 T-1）。
     """
     read = getattr(ctx, "output_read", None)
     if not callable(read):
@@ -143,18 +144,60 @@ def _thermometer_bars(ctx: Any, want: int) -> Optional[List[Any]]:
     if not bars:
         return None
     bars.sort(key=lambda r: r[0])
+    if min_date8:
+        meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+        merged_last = _date_key(meta.get("merged_last"))
+        last_bar_date = bars[-1][0]
+        if last_bar_date < min_date8 or (len(merged_last) == 8 and merged_last < min_date8):
+            return None
     return bars[-want:]
+
+
+def _live_880008_point(ctx: Any) -> Optional[tuple]:
+    """从统一 LiveQuoteHub.live_indices 取当日 880008.SH 实时/收盘定格点 → (YYYYMMDD, close)。"""
+    quotes = getattr(ctx, "quotes", None)
+    fn = getattr(quotes, "live_indices", None) if quotes is not None else None
+    if not callable(fn):
+        return None
+    try:
+        idx_map = fn(wait_s=0.5) or {}
+    except TypeError:
+        try:
+            idx_map = fn() or {}
+        except Exception:  # noqa: BLE001
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(idx_map, dict):
+        return None
+    rec = idx_map.get("880008.SH") or idx_map.get("sh880008")
+    if not isinstance(rec, dict):
+        return None
+    close = _num(rec.get("price") if rec.get("price") is not None else rec.get("last"))
+    if close is None or close <= 0.0:
+        return None
+    d8 = _date_key(rec.get("asof") or rec.get("trade_date"))
+    if len(d8) != 8 or not d8.isdigit():
+        tc = getattr(ctx, "trade_clock", None)
+        exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+        if callable(exp_fn):
+            try:
+                d8 = _date_key(exp_fn())
+            except Exception:  # noqa: BLE001
+                d8 = ""
+    if len(d8) != 8 or not d8.isdigit():
+        return None
+    return (d8, close)
 
 
 def _all_a_series(ctx: Any, n: int) -> Dict[str, Any]:
     """全A 880008 最近 n 个交易日 → `{ok, code, rows:[{date, close, pct}], source, reason}`。
 
     数据源优先级（2026-11-07）：**盘后**优先读 thermometer 的现成产物
-    （`index_880008_series`，同一指标一个 owner）；读不到/结构不符/空，或**盘中**，回退
-    `ctx.quotes.daily_bars`（回退路径行为不变）。
+    （`index_880008_series`，同一指标一个 owner），但必须校验末日 `>= expected_data_date8`
+    （防止 16:40 盘后链尚未跑完时回退到 T-1）；滞后/读不到/空，或**盘中**，回退
+    `ctx.quotes.daily_bars` 并用 `live_indices()["880008.SH"]` 叠加当日实时/收盘定格点。
 
-    为什么盘中不用产物：产物是收盘链 16:10 后写的，盘中最后一根是昨收；
-    盘中读它会把「当日涨跌」滞后一天。宁可变慢，不能拿昨天当今天。
     两路都算同口径：`pct` = 当日收盘相对前一交易日收盘的涨跌幅（%）；首行无前收，pct 为 None。
     取数失败 / 空 → ok=false + reason，不静默造数。
     """
@@ -164,11 +207,22 @@ def _all_a_series(ctx: Any, n: int) -> Dict[str, Any]:
             and len(cached.get("rows") or []) >= n):
         return {**cached, "rows": (cached.get("rows") or [])[-n:]}
     # 末 n 根要算涨跌幅，多取一根当前收；产物/行情源都不额外重算
+    tc = getattr(ctx, "trade_clock", None)
     try:
-        postclose = bool(ctx.trade_clock.postclose())
+        postclose = bool(tc.postclose()) if tc is not None else False
     except Exception:  # noqa: BLE001 - 旧 core / 门面异常 → 按盘中处理（更保守）
         postclose = False
-    pairs = _thermometer_bars(ctx, n + 1) if postclose else None
+    expected8 = ""
+    exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+    if callable(exp_fn):
+        try:
+            cand = _date_key(exp_fn())
+            if len(cand) == 8 and cand.isdigit():
+                expected8 = cand
+        except Exception:  # noqa: BLE001
+            expected8 = ""
+
+    pairs = _thermometer_bars(ctx, n + 1, min_date8=expected8) if postclose else None
     source = THERMO_SOURCE if pairs else ""
     err = ""
     if not pairs:
@@ -183,6 +237,16 @@ def _all_a_series(ctx: Any, n: int) -> Dict[str, Any]:
             if not date or close is None:
                 continue
             pairs.append((date, float(close)))
+        pairs.sort(key=lambda r: r[0])
+        live_pt = _live_880008_point(ctx)
+        if live_pt is not None:
+            live_d8, live_close = live_pt
+            if pairs and live_d8 > pairs[-1][0]:
+                pairs.append((live_d8, live_close))
+            elif pairs and live_d8 == pairs[-1][0]:
+                pairs[-1] = (live_d8, live_close)
+            elif not pairs:
+                pairs.append((live_d8, live_close))
         if pairs:
             source = ELTDX_SOURCE
     rows = _series_rows(pairs, n) if pairs else []

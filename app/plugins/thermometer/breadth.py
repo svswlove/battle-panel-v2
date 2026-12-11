@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
 from app.shared.values import is_finite as _finite, is_postclose as _is_postclose
@@ -20,6 +22,48 @@ BREADTH_880_STALE_DAYS = 30
 # 收盘后数据固定 → 落盘；失效 = 数据日 ≠ 当前应有交易日（`trade_clock.expected_data_date8`）。
 # 三道铁律：空/降级不写｜失败不写｜数据日不符当 miss。路径归 core，本文件不碰文件系统。
 BREADTH_DISK_NAME = "breadth_880"
+
+# 盘中进程内短 TTL 缓存（15s）与 15:01+ 收盘内存定格（零盘中写盘、消除每 20s 重复打 eltdx）
+BREADTH_MEM_TTL_S = 15.0
+_BREADTH_MEM_LOCK = threading.Lock()
+_BREADTH_MEM_CACHE: Dict[tuple, Dict[str, Any]] = {}
+
+
+def _now_dt() -> _dt.datetime:
+    return _dt.datetime.now()
+
+
+def _now_mono() -> float:
+    return time.monotonic()
+
+
+def reset_breadth_cache() -> None:
+    """测试隔离用：清空进程内 breadth_880 内存缓存。"""
+    with _BREADTH_MEM_LOCK:
+        _BREADTH_MEM_CACHE.clear()
+
+
+def _is_close_frozen(ctx: Any, now_dt: _dt.datetime) -> bool:
+    """判定当前是否已过当日收盘定格点（>=15:01 且不在连续竞价窗）。"""
+    tc = getattr(ctx, "trade_clock", None)
+    fn = getattr(tc, "in_continuous_session", None) if tc is not None else None
+    in_sess = False
+    if callable(fn):
+        try:
+            in_sess = bool(fn(now_dt))
+        except TypeError:
+            try:
+                in_sess = bool(fn())
+            except Exception:  # noqa: BLE001
+                in_sess = False
+        except Exception:  # noqa: BLE001
+            in_sess = False
+    else:
+        hm = (now_dt.hour, now_dt.minute)
+        in_sess = (now_dt.weekday() < 5) and (((9, 25) <= hm <= (11, 32)) or ((12, 58) <= hm <= (15, 2)))
+    if in_sess:
+        return False
+    return (now_dt.hour, now_dt.minute) >= (15, 1)
 
 
 def _expected_date8(ctx: Any) -> str:
@@ -66,6 +110,50 @@ def _breadth_disk_put(ctx: Any, date8: str, body: Dict[str, Any]) -> None:
                                             "today": body["today"], "prev": body["prev"]})
     except Exception:  # noqa: BLE001 - 写失败只是下次多拉一次，不影响响应
         pass
+
+
+def _safe_quotes(ctx: Any) -> Any:
+    try:
+        return getattr(ctx, "quotes", None)
+    except Exception:  # noqa: BLE001 - 未声明或单测未注入 quotes 时安全降级
+        return None
+
+
+def _snapshots_from_live_indices(ctx: Any) -> Dict[str, tuple]:
+    """优先从统一 LiveQuoteHub.live_indices() 取 880005/880006 广度快照（与 ops/panic_calc 共享缓存）。"""
+    quotes = _safe_quotes(ctx)
+    fn = getattr(quotes, "live_indices", None) if quotes is not None else None
+    if not callable(fn):
+        return {}
+    try:
+        idx_map = fn(wait_s=0.5) or {}
+    except TypeError:
+        try:
+            idx_map = fn() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(idx_map, dict) or not idx_map:
+        return {}
+    out: Dict[str, tuple] = {}
+    for code in ("880005", "880006"):
+        rec = idx_map.get(f"{code}.SH") or idx_map.get(f"sh{code}") or idx_map.get(code)
+        if not isinstance(rec, dict):
+            continue
+        last = rec.get("price") if rec.get("price") is not None else rec.get("last")
+        open_ = rec.get("open")
+        high = rec.get("high")
+        amount = rec.get("amount")
+        if not _finite(last) or not _finite(open_):
+            continue
+        out[code] = (
+            int(round(float(last))),
+            int(round(float(open_))),
+            int(round(float(high))) if _finite(high) else None,
+            float(amount) if _finite(amount) else None,
+        )
+    return out
 
 
 def _snapshot_880(ctx: Any, code: str) -> Optional[tuple]:
@@ -131,7 +219,7 @@ def _day_880(ctx: Any, code: str, count: int = 6) -> List[tuple]:
     return out
 
 
-def _prev_880(ctx: Any, today8: str) -> Dict[str, Any]:
+def _prev_880(ctx: Any, today8: str, rows5: Optional[List[tuple]] = None) -> Dict[str, Any]:
     """昨日条（旧 8800 `_breadth_880_prev`，`engine/server.py:935-977` 逐条照搬语义）。"""
     prev: Dict[str, Any] = {"date": None, "up": None, "down": None, "flat": None,
                             "limit_up": None, "limit_down": None, "amount": None}
@@ -141,7 +229,7 @@ def _prev_880(ctx: Any, today8: str) -> Dict[str, Any]:
     except (TypeError, ValueError):
         return prev
 
-    rows5 = _day_880(ctx, "880005")
+    rows5 = _day_880(ctx, "880005") if rows5 is None else rows5
     rows6 = _day_880(ctx, "880006")
     anchor = 0
     for rows in (rows5, rows6):
@@ -183,12 +271,13 @@ def _prev_880(ctx: Any, today8: str) -> Dict[str, Any]:
 def build_breadth_880(ctx: Any) -> Dict[str, Any]:
     """同源 880005/880006 涨跌家数（旧 8800 `api_breadth_880`，`engine/server.py:979-987`）。
 
-    today ← 行情源快照（涨/跌/涨停/跌停/总数/成交额，平＝总数−涨−跌）；
-    prev  ← 880005/880006 昨日日线（旧端读 vipdoc `.day`，新版走 `ctx.quotes.daily_bars`，
-            同一份数据源、不同通道）。两源都不可达 → 对应字段 null（不编造）。
+    today ← 优先统一 LiveQuoteHub.live_indices()（缺失再回退 `quotes.get_snapshots`）；
+    prev  ← 880005/880006 昨日日线（复用了首轮 `sh880005` 日线，去重双查）。
 
-    盘后（`postclose`）先查落盘缓存，命中直接返回（重启后首屏不再拉两块快照 + 两条日线）；
-    算完只在「涨跌家数有效 + 数据日 == 应有交易日」时落盘（铁律：空/降级不写）。
+    缓存分层：
+    - 盘后（`postclose`）优先读落盘缓存（重启后首屏零 RPC）；
+    - 盘中 / 收盘过渡期走进程内 `_BREADTH_MEM_CACHE`（连续竞价 15s TTL，>=15:01 当日内存定格，
+      零盘中磁盘 IO，彻底消除 20s 轮询 × 5 RPC 拥堵）。
     """
     postclose = _is_postclose(ctx)
     expected8 = _expected_date8(ctx) if postclose else ""
@@ -196,28 +285,65 @@ def build_breadth_880(ctx: Any) -> Dict[str, Any]:
         hit = _breadth_disk_get(ctx, expected8)
         if hit is not None:
             return hit
+
+    now_dt = _now_dt()
+    now_mono = _now_mono()
+    wall_day8 = now_dt.strftime("%Y%m%d")
+    ctx_key = (id(ctx), id(_safe_quotes(ctx)))
+    frozen_now = _is_close_frozen(ctx, now_dt)
+
+    if not postclose:
+        with _BREADTH_MEM_LOCK:
+            entry = _BREADTH_MEM_CACHE.get(ctx_key)
+            if isinstance(entry, dict):
+                same_day = str(entry.get("wall_day8") or "") == wall_day8
+                if same_day and entry.get("frozen") and frozen_now:
+                    return copy.deepcopy(entry["body"])
+                if same_day and (now_mono - float(entry.get("at") or 0.0)) < BREADTH_MEM_TTL_S:
+                    return copy.deepcopy(entry["body"])
+
     snap8 = ""
+    rows5_all: List[tuple] = []
     try:
         rows5_all = _day_880(ctx, "880005")
         if rows5_all:
             snap8 = str(rows5_all[-1][0])
     except Exception:  # noqa: BLE001 - 取不到日线 → 退回自然日（与旧行为一致）
         snap8 = ""
-    today8 = snap8 or _dt.datetime.now().strftime("%Y%m%d")
+        rows5_all = []
+    today8 = snap8 or wall_day8
     today: Dict[str, Any] = {"date": today8, "up": None, "down": None, "flat": None,
                              "limit_up": None, "limit_down": None, "total": None,
                              "amount": None}
-    s5 = _snapshot_880(ctx, "880005")
+
+    hub_snaps = _snapshots_from_live_indices(ctx)
+    s5 = hub_snaps.get("880005")
+    if s5 is None:
+        s5 = _snapshot_880(ctx, "880005")
     if s5 is not None:
         up, down, total, amount = s5
         today["up"], today["down"], today["amount"] = up, down, amount
         if total is not None and total >= up + down:
             today["total"] = total
             today["flat"] = total - up - down
-    s6 = _snapshot_880(ctx, "880006")
+    s6 = hub_snaps.get("880006")
+    if s6 is None:
+        s6 = _snapshot_880(ctx, "880006")
     if s6 is not None:
         today["limit_up"], today["limit_down"] = s6[0], s6[1]
-    body = {"today": today, "prev": _prev_880(ctx, today8)}
+    body = {"today": today, "prev": _prev_880(ctx, today8, rows5=rows5_all)}
+
+    if _breadth_ready(today) and not postclose:
+        with _BREADTH_MEM_LOCK:
+            if len(_BREADTH_MEM_CACHE) > 32:
+                _BREADTH_MEM_CACHE.clear()
+            _BREADTH_MEM_CACHE[ctx_key] = {
+                "at": now_mono,
+                "wall_day8": wall_day8,
+                "frozen": frozen_now,
+                "body": copy.deepcopy(body),
+            }
+
     if postclose:
         data8 = str(today.get("date") or expected8)
         if data8 == expected8:

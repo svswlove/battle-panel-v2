@@ -32,7 +32,9 @@
       "selection_live",
       "selection_pool",
       "selection_filter",
-      "etf_snapshot_latest"
+      "etf_snapshot_latest",
+      "amv_mainline_latest",
+      "risk_badges_latest"
     ],
     "json": [],
     "lib": [],

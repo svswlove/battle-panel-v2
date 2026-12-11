@@ -396,3 +396,77 @@ def test_no_forbidden_quote_usage() -> None:
         src = path.read_text(encoding="utf-8")
         assert find_forbidden_quote_usage(src) == [], path.name
         assert "sqlite3.connect" not in src, path.name
+
+
+def test_valuation_quote_map_decoupled_from_order_quote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """估值端点 (/api/ledger & /api/paper_account) 走轻量 valuation_quote_map，不触发重型 order_quote 风暴。"""
+    paper_dir = tmp_path / "paper_val"
+    monkeypatch.setenv("PANEL_V2_PAPER_DIR", str(paper_dir))
+    paper_service.reset_service()
+    svc = paper_service.build_service(state_dir=paper_dir, session_ok=lambda: True)
+
+    order_quote_calls = []
+
+    class _HubQuotes:
+        def __init__(self):
+            self.hub_calls = []
+
+        def live_quotes_map(self, codes=None, *, include_etf=False, wait_s=0.0, **_kw):
+            self.hub_calls.append((list(codes or []), include_etf, wait_s))
+            return {
+                "600519.SH": {
+                    "code": "600519.SH", "price": 1520.0, "pre_close": 1500.0,
+                    "pct": 1.33, "change_pct": 1.3333,
+                    "quote_time": "14:55:00", "asof": "2026-12-10 14:55:00",
+                    "source": "eltdx:ashares",
+                },
+                "510300.SH": {
+                    "code": "510300.SH", "price": 4.10, "pre_close": 4.00,
+                    "pct": 2.50, "change_pct": 2.50,
+                    "quote_time": "14:55:00", "asof": "2026-12-10 14:55:00",
+                    "source": "eltdx:etfs",
+                },
+            }
+
+        def order_quote(self, code: str):
+            order_quote_calls.append(("quotes", code))
+            if code == "000001.SZ":
+                return {"last": 12.3, "pre_close": 12.0, "quote_time": "14:55:01", "fresh": True, "src": "eltdx"}
+            raise AssertionError(f"已由 live_quotes_map 覆盖的标的不应调用 quotes.order_quote: {code}")
+
+    class _FastFeed:
+        def snapshot(self, codes):
+            # 600519.SH 有 <=5s 新鲜 QMT tick 覆盖；510300.SH 过期 (>5s) 不应覆盖
+            return {
+                "600519.SH": {"last": 1525.0, "age_s": 1.2, "quote_time": "14:55:03", "fresh": True, "src": "qmt"},
+                "510300.SH": {"last": 3.99, "age_s": 12.0, "quote_time": "14:54:50", "fresh": True, "src": "qmt"},
+            }
+
+        def order_quote(self, code: str):
+            order_quote_calls.append(("feed", code))
+            if code == "000001.SZ":
+                return {}
+            raise AssertionError(f"已由 live_quotes_map 覆盖的标的不应调用 feed.order_quote: {code}")
+
+    orig_q, orig_f, orig_tc = paper_service._BOUND_QUOTES, paper_service._BOUND_FEED, paper_service._BOUND_TRADE_CLOCK
+    try:
+        hub = _HubQuotes()
+        paper_service.bind_runtime(quotes=hub, feed=_FastFeed())
+        qmap = svc.valuation_quote_map(["600519.SH", "510300.SH", "000001.SZ"])
+        assert hub.hub_calls == [(["600519.SH", "510300.SH", "000001.SZ"], True, 0.5)]
+        # 600519.SH 被 <=5s QMT snapshot 覆盖 last/src，并继承 pre_close 计算 change_pct
+        assert qmap["600519.SH"]["last"] == 1525.0
+        assert qmap["600519.SH"]["pre_close"] == 1500.0
+        assert qmap["600519.SH"]["src"] == "qmt"
+        assert qmap["600519.SH"]["quote_time"] == "14:55:03"
+        # 510300.SH 保持 LiveQuoteHub 值（不采纳 >5s 的旧 feed tick）
+        assert qmap["510300.SH"]["last"] == 4.10
+        assert qmap["510300.SH"]["src"] == "eltdx:etfs"
+        # 未覆盖的 000001.SZ 才回退 order_quote
+        assert qmap["000001.SZ"]["last"] == 12.3
+        assert [c for _, c in order_quote_calls] == ["000001.SZ", "000001.SZ"]
+    finally:
+        paper_service._BOUND_QUOTES = orig_q
+        paper_service._BOUND_FEED = orig_f
+        paper_service._BOUND_TRADE_CLOCK = orig_tc
+        paper_service.reset_service()

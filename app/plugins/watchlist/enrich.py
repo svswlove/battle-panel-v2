@@ -12,18 +12,13 @@ _store = load_sibling_module(__file__, __package__ or "", "watchlist", "store")
 _WATCH_SIG_META: Dict[str, Tuple[str, str, str]] = {
     "B1_W": ("B1", "b1", "B1·低位整理（ENV_OK + J<16，尚未出现阳线转强确认）"),
     "B1_Y": ("B1", "y", "B1·阳线转强（J<16 + RSI6 上行 + 收阳）"),
-    "B1_Q": ("B1", "q", "B1·缩量蓄势（窄幅基底、无阴量派发，ACCUM_BASE）"),
     "TOP_RES": ("B1", "r", "B1·砖首转强（砖型图首根走强 + J 低位）"),
     "B2": ("B2", "b2", "B2 放量突破"),
     "B3": ("B3", "b3", "B3 回踩缩量（B2 次日缩量下探企稳）"),
-    "B4": ("B4", "b4", "B4 回踩平量（B2 次日温和缩量整理）"),
-    "B5": ("B5", "b3", "B5 二次回踩（B3/B4 次日再缩量踩稳）"),
     "A_GOLD": ("针", "y", "黄金针（仅日线）"),
     "B_WHITE": ("针", "w", "白金针"),
     "MOM": ("动", "mo", "动能选股"),
     "ZHU_P": ("砖", "zhu-p", "砖形图·终极起爆（个股｜均线多头 + 3~12 天动态横盘 + 反转确立）"),
-    "ZHU_O": ("砖", "zhu-o", "砖形图·单日反包起爆（个股｜洗盘 1 天后放量反包）"),
-    "ZHU_W": ("砖", "zhu-w", "砖形图·反转确立（个股｜砖体由绿转红且力度达标）"),
     "周": ("周", "wk", "周线B1（每周五更新）"),
     "WEEK_B1": ("周", "wk", "周线B1（每周五更新）"),
     "SD_ENTRY": ("首进", "sd-e", "五日线·首进（站上MA5+连续3日放量+7日内巨量1-2次，且真业绩）"),
@@ -162,6 +157,74 @@ def _sector_quote(ctx: Any, code: str, owner: Any = None) -> Optional[Dict[str, 
         return {"date": rows[0][0], "pct": rows[0][1]} if rows else None
 
     return _store._cached("sec_quote:" + code, build, _db_ttl(owner), persist=True)
+
+
+def _sector_members_map(ctx: Any, board_codes: List[str], owner: Any = None) -> Dict[str, List[str]]:
+    """批量查板块成分股列表（ths_board.db：board_member / concept_member / broad_index_member，内存 TTL 缓存）。"""
+    uniq = sorted({str(c).strip() for c in (board_codes or []) if str(c or "").strip()})
+    if not uniq:
+        return {}
+    ttl = _db_ttl(owner)
+    out: Dict[str, List[str]] = {}
+    missing: List[str] = []
+    for bc in uniq:
+        ok, val = _store._cache_get("sec_members:" + bc, ttl)
+        if ok:
+            out[bc] = list(val)
+        else:
+            missing.append(bc)
+    if not missing:
+        return out
+    fetched: Dict[str, List[str]] = {bc: [] for bc in missing}
+    with _store._db(ctx, "ths_board.db") as conn:
+        if conn is not None:
+            for tbl, col in (
+                ("board_member", "board_code"),
+                ("concept_member", "concept_code"),
+                ("broad_index_member", "index_code"),
+            ):
+                unresolved = [bc for bc in missing if not fetched[bc]]
+                if not unresolved:
+                    break
+                try:
+                    for ch in _store._chunks(unresolved):
+                        ph = ",".join("?" for _ in ch)
+                        for bcode, stock in _store._rows(
+                            conn,
+                            f"SELECT {col},stock FROM {tbl} WHERE {col} IN ({ph})",
+                            tuple(ch),
+                        ):
+                            bc = str(bcode or "").strip()
+                            st = str(stock or "").strip()
+                            if bc in fetched and st:
+                                fetched[bc].append(st)
+                except Exception:  # noqa: BLE001 - 单测极简 ths_board.db 可能缺 concept/index 表
+                    continue
+    for bc, mems in fetched.items():
+        _store._cache_put("sec_members:" + bc, mems)
+        out[bc] = mems
+    return out
+
+
+def _amv_latest_date(ctx: Any) -> Optional[str]:
+    """查询 amv_board.db 最新固化日期（仅用于判定当日 EOD 是否已固化，不落盘）。"""
+    def build() -> Optional[str]:
+        with _store._db(ctx, "amv_board.db") as conn:
+            if conn is None:
+                return None
+            for sql in (
+                "SELECT MAX(date) FROM daily_total",
+                "SELECT MAX(date) FROM board_flow",
+            ):
+                try:
+                    rows = _store._rows(conn, sql)
+                    if rows and rows[0][0]:
+                        return str(rows[0][0])
+                except Exception:  # noqa: BLE001
+                    continue
+        return None
+
+    return _store._cached("amv_latest_date", build, _store.CACHE_TTL_S, persist=False)
 
 
 def _stock_div(ctx: Any, code6: str, win: int = 5, owner: Any = None) -> Optional[float]:

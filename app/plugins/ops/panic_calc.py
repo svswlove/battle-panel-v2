@@ -201,17 +201,54 @@ def snapshot(quotes: Any) -> dict[str, Any]:
         _SNAP_LOCK.release()
 
 
+def _fetch_from_live_indices(quotes: Any) -> dict[str, Any]:
+    """优先从统一 LiveQuoteHub.live_indices() 取 880005/880006/880009 广度快照（与 thermometer 共享缓存）。"""
+    fn = getattr(quotes, "live_indices", None)
+    if not callable(fn):
+        return {}
+    try:
+        idx_map = fn(wait_s=0.5) or {}
+    except TypeError:
+        try:
+            idx_map = fn() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(idx_map, dict) or not idx_map:
+        return {}
+    out: dict[str, Any] = {}
+    for code in SNAP_CODES:
+        rec = idx_map.get(f"{code}.SH") or idx_map.get(f"sh{code}") or idx_map.get(code)
+        if not isinstance(rec, dict):
+            continue
+        last = rec.get("price") if rec.get("price") is not None else rec.get("last")
+        if last is None:
+            continue
+        out[code] = {
+            "last": last,
+            "open": rec.get("open"),
+            "high": rec.get("high"),
+            "pre_close": rec.get("pre_close"),
+        }
+    return out
+
+
 def _fetch_snapshot(quotes: Any) -> dict[str, Any]:
     """一次取三只快照 → `{code: {last, open, high, pre_close}}`；失败 `{}`（不重试）。
 
-    字段来源与旧端同：`last_price` / `open_price` / `high_price` / `pre_close_price`。
+    优先复用 `quotes.live_indices()` 统一广度缓存（15s 盘中 TTL / 收盘定格 0 重复 RPC）；
+    若门面无 `live_indices`（旧测试替身）或返回缺码，再回退 `quotes.call("quotes.get_snapshots", ...)`。
     """
-    out: dict[str, Any] = {}
+    out = _fetch_from_live_indices(quotes)
+    missing = [c for c in SNAP_CODES if c not in out]
+    if not missing:
+        return out
     try:
-        codes = ["sh" + c for c in SNAP_CODES]
+        codes = ["sh" + c for c in missing]
         res = quotes.call("quotes.get_snapshots", codes)
     except Exception:  # noqa: BLE001 - 门面不可用 → 降级（端点读库）
-        return {}
+        return out
     if isinstance(res, (list, tuple)):
         recs = list(res)
     else:

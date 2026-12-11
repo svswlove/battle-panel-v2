@@ -246,6 +246,8 @@ def build_volume_ticks(ctx: Any, ts_code: str, *, plugin_mode: bool = False) -> 
     }
     slots = _slots()
     idx = {hhmm: i for i, hhmm in enumerate(slots)}
+    for _pre in ("09:25", "09:26", "09:27", "09:28", "09:29"):
+        idx.setdefault(_pre, 0)
     idx.setdefault("13:00", idx.get("13:01", 121))
     rows: Dict[Tuple[int, int], int] = {}
     for tk in _ticks(ctx, glb):

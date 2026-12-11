@@ -49,7 +49,15 @@ DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.
 # 基线之后**有意新增**的根路径端点（基线 README 口径：多一条要说明 → 就在这里说明）。
 # 不放进基线快照本体：那份文件是「改造前只读快照」，就地改会让后续批次失去对照点。
 DECLARED_NEW_ROUTES: dict[str, str] = {
+    "/api/live_quotes/status": "统一实时行情中枢只读诊断状态（core 路由，2026-12-10）",
     "/api/health/factor": "因子健康汇总（kline 插件 root 路由，2026-12-07：对账模式/自愈数/未解释清单/状态灯）",
+    "/api/ops/topology": "后台动态运维拓扑聚合与因果故障传播（ops 插件 root 路由，2026-12-10）",
+    "/api/ops/pulse": "后台 5 秒轻量真实心跳脉动（ops 插件 root 路由，2026-12-10）",
+    "/api/ops/log": "后台白名单脱敏只读日志读取（ops 插件 root 路由，2026-12-10）",
+    "/api/p/score/hints_map": "六维打分个股提示映射（score 插件，2026-12-08）",
+    "/api/p/score/left_div": "六维打分左侧背离清单（score 插件，2026-12-08）",
+    "/api/p/score/sector_map": "六维打分板块映射（score 插件，2026-12-08）",
+    "/api/p/score/strategy_map": "六维打分策略映射（score 插件，2026-12-08）",
     # 第三阶段 root_routes 收口 + 退役：原散落 root 兼容端点迁入各插件 /api/p/<id>/...
     "/api/p/amv/research": "AMV 板块与个股研究（原 /api/amv_research{.json} 迁入 amv 插件）",
     "/api/p/thermometer/breadth_880": "880005/880006 涨跌家数（原 /api/breadth_880.json 迁入 thermometer 插件）",
@@ -60,6 +68,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/sector/intraday": "板块分时轨迹（原 /api/sector_intraday.json 迁入 sector 插件）",
     "/api/p/sector/track": "板块轮动全量轨迹（原 /api/sector_track.json 迁入 sector 插件）",
     "/api/p/sector/track_backfill_status": "板块轨迹回填状态（原 /api/sector_track_backfill_status 迁入 sector 插件）",
+    "/api/p/sector/mainline": "0AMV 主线池状态机 S/A/B/C 分级清单与个股角色读口（2026-12-08）",
     "/api/p/kline/sparks": "自选池批量 K 线迷你线（原 /api/kline_sparks 迁入 kline 插件）",
     "/api/p/watchlist/enriched": "自选池富列表（原 /api/watchlist.json 内部面板主读口迁入 watchlist 插件）",
     "/api/p/watchlist/state": "自选池收藏态查询（原 /api/watchlist/state 迁入 watchlist 插件）",

@@ -3,8 +3,8 @@
 **结论：PASS**（PASS 4 / FAIL 0 / UNPARSED 0）
 
 - 运行时间：2026-12-03 13:16:27
-- 数据目录（只读）：`C:\Users\65442\Desktop\OH-WorkSpace\data\panel`
-- 原始结果：`C:\Users\65442\Desktop\OH-WorkSpace\data\panel_v2\consistency_result.json`
+- 数据目录（只读）：`OH-WorkSpace\data\panel`
+- 原始结果：`OH-WorkSpace\data\panel_v2\consistency_result.json`
 - 退出码：0
 
 ## 逐项结果

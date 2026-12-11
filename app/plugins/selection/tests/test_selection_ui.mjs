@@ -1,0 +1,947 @@
+// selection 卡 · 离线交互行为单测（Node + JSDOM，全 mock API，零网络 / 零写盘）
+//
+// 覆盖 v0.3 统一交互语法与退役回归：
+//   1. 热门板块退役：服务端遗留 hot:{on:true} 不再过滤标的、UI 无「热门板块」按钮、提交恒发 hot:{on:false}
+//   2. 0AMV 主线内联分段控件（off/sa/noc/lc）一键直滤
+//   3. KDJ / 均线分裂胶囊（左键一键开关不弹面板、右侧 ⚙ 改阈值联动、按策略组独立记忆 B1 vs 砖形图）
+//   4. 单针「长短期」分裂胶囊与阈值编辑
+//   5. 流通市值下拉托盘、≥40亿 快捷切换、自定义区间与缺值滤除
+//   6. 自选板块分裂胶囊（空清单左键自动开托盘）、目录实时自动补全、勾选、二次点击删除、同步收藏
+//   7. 「全部筛选」统一面板编辑与「重置全部」
+//   8. 个股 & ETF 关键词搜索（保持焦点不丢失、不写服务端偏好）
+//   9. 活跃筛选条件标签 × 单项清除
+//  10. Escape 一键关闭展开托盘与盘中现算范围浮层
+//  11. 盘中现算分裂按钮：▾ 锚定范围浮层、快捷预设、保存更新徽章、无 window.confirm() 的行内二次确认
+//  12. ETF 模式：信号分段控件、成交额预设+自定义、搜索、活跃标签与切回个股复原
+//  13. 选股池 ★ 行内二次确认（data-arm）+ 服务端回执重载 + 历史快照只读
+//  14. 筛选偏好 300ms 防抖保存 + 回读一致/不一致/失败回执原样渲染
+//  15. unmount() 释放全部定时器、浮层与监听，并置空 card._sel
+//
+// 跑法（自动向上解析 OH-WorkSpace/node_modules/jsdom，无需手设 NODE_PATH）：
+//   node app/plugins/selection/tests/test_selection_ui.mjs
+
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { createRequire, registerHooks } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PANEL_ROOT = resolve(HERE, '..', '..', '..', '..');
+const APP_DIR = resolve(PANEL_ROOT, 'app');
+const FRONTEND_URL = pathToFileURL(resolve(HERE, '..', 'frontend.js')).href;
+
+// 注册同步 ESM 解析钩子，使 cells.js 中的 `/web/shared/format.js` 在 Node 离线单测中直接指向本地文件
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const clean = specifier.split('?', 1)[0];
+    if (clean.startsWith('/web/')) {
+      return { url: pathToFileURL(join(APP_DIR, clean.slice(1))).href, shortCircuit: true };
+    }
+    if (clean.startsWith('/static/')) {
+      return { url: pathToFileURL(join(APP_DIR, 'web', clean.slice('/static/'.length))).href, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function loadJsdom() {
+  const req = createRequire(import.meta.url);
+  try { return req('jsdom'); } catch { /* 继续查找 */ }
+  const extraRoots = [];
+  if (process.env.NODE_PATH) {
+    for (const p of process.env.NODE_PATH.split(/[;:]/)) if (p.trim()) extraRoots.push(p.trim());
+  }
+  let cur = HERE;
+  while (true) {
+    extraRoots.push(join(cur, 'node_modules'));
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const dir of extraRoots) {
+    const cand = join(dir, 'jsdom');
+    if (existsSync(cand)) return req(cand);
+  }
+  throw new Error('找不到 jsdom 模块（已检查 NODE_PATH 及父级 node_modules）');
+}
+
+const { JSDOM } = loadJsdom();
+
+// ---- 安装 JSDOM 浏览器全局环境 ----
+const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+  url: 'http://127.0.0.1:8810/v2/',
+  pretendToBeVisual: true,
+});
+const { window } = dom;
+globalThis.window = window;
+globalThis.document = window.document;
+globalThis.HTMLElement = window.HTMLElement;
+globalThis.Node = window.Node;
+globalThis.localStorage = window.localStorage;
+globalThis.Event = window.Event;
+globalThis.MouseEvent = window.MouseEvent;
+globalThis.KeyboardEvent = window.KeyboardEvent;
+globalThis.CustomEvent = window.CustomEvent;
+globalThis.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 0);
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+
+let confirmCalls = 0;
+window.confirm = () => { confirmCalls += 1; throw new Error('禁止触发 window.confirm()'); };
+globalThis.confirm = window.confirm;
+
+const mod = await import(FRONTEND_URL);
+const card = mod.default.cards.find((c) => c.id === 'selection.main');
+assert.ok(card, '找不到 selection.main 卡片导出');
+
+// ---- 构造确定性离线 Fixture ----
+const makeSpark = (c, w, y) => ({
+  close: [c * 0.98, c * 0.99, c],
+  white: [w * 0.98, w * 0.99, w],
+  yellow: [y * 0.98, y * 0.99, y],
+});
+
+function createMockEnv(opts = {}) {
+  const selectionData = {
+    date: '2026-12-10',
+    asof: { signal_date: '2026-12-10', quote: ['2026-12-10 15:00'] },
+    meta: Object.assign({ source: 'selectionsnap', generated_at: '2026-12-10 18:05:00', producer: 'mock' }, opts.meta || {}),
+    freshness: { state: 'fresh', snapshot_date: '2026-12-10', expected_date: '2026-12-10', produce_by: '18:00' },
+    stats: { hits: 9, groups: 3, scored: 9 },
+    filters: { mcap_min: null, mcap_max: null },
+    amv_regime: { state: '多', asof: '2026-12-10' },
+    hot_concepts: { asof: '2026-12-10', stocks: ['600001'] }, // 故意只有 1 只，验证退役后绝不会过滤其它票
+    group_sigs: {
+      B1: [
+        { code: 'B1_W', label: '白', desc: '白线B1' },
+        { code: 'B1_Y', label: '黄', desc: '黄线B1' },
+      ],
+      '砖形图': [{ code: 'ZHU_W', label: '砖白', desc: '砖首转强' }],
+      '单针': [{ code: 'A_GOLD', label: '金针', desc: '单针探底' }],
+    },
+    group_filters: { '单针': [{ type: 'pin_rsv' }] },
+    board_map: {
+      '600001': { ind: ['银行'], ind3: ['国有银行'], con: ['人工智能'], ind_codes: ['881155.TI'], ind3_codes: [], con_codes: ['885728.TI'] },
+      '600002': { ind: ['半导体'], ind3: ['芯片设计'], con: ['人形机器人'], ind_codes: ['881121.TI'], ind3_codes: [], con_codes: ['886069.TI'] },
+      '300003': { ind: ['计算机设备'], ind3: [], con: ['算力租赁'], ind_codes: ['881130.TI'], ind3_codes: [], con_codes: ['886055.TI'] },
+      '688004': { ind: ['软件开发'], ind3: [], con: ['人形机器人'], ind_codes: ['881163.TI'], ind3_codes: [], con_codes: ['886069.TI'] },
+      '600005': { ind: ['煤炭'], ind3: [], con: [], ind_codes: ['881105.TI'], ind3_codes: [], con_codes: [] },
+      '600006': { ind: ['电力'], ind3: [], con: [], ind_codes: ['881145.TI'], ind3_codes: [], con_codes: [] },
+    },
+    groups: [
+      {
+        key: 'B1', name: 'B1', count: 6, clean_count: 5,
+        rows: [
+          {
+            code: '600001.SH', code6: '600001', name: '龙头科技', group: 'B1', sig: 'B1_W',
+            badge: { label: '白', cls: 'w', desc: '白线B1' }, zg_clean: true,
+            sector: { code: '881155.TI', name: '银行', regime: '多' },
+            mainline: { g: 'S', lb: 'S主升', k: 'accel' }, role: { k: 'leader', rs: '板块龙头' },
+            pct: 2.5, pct_5m: 0.85, vol_ratio: 1.4, mav_pct: 1.2, j: 8.5, mcap_yi: 120, flow_yi: 1.2,
+            defense: { ntype_broken: false, distance_pct: 3.1, label: '低点' },
+            spark: makeSpark(10.5, 10.2, 10.0), // w/y=1.02, c/y=1.05
+          },
+          {
+            code: '600002.SH', code6: '600002', name: '中军芯片', group: 'B1', sig: 'B1_Y',
+            badge: { label: '黄', cls: 'y', desc: '黄线B1' }, zg_clean: true,
+            sector: { code: '881121.TI', name: '半导体', regime: '偏多' },
+            mainline: { g: 'A', lb: 'A回踩', k: 'pullback' }, role: { k: 'core', rs: '中军' },
+            pct: 1.1, pct_5m: -0.4, vol_ratio: 1.1, mav_pct: 0.8, j: 32.0, mcap_yi: 80, flow_yi: 0.6,
+            defense: { ntype_broken: false, distance_pct: 2.0, label: '低点' },
+            spark: makeSpark(9.96, 9.96, 10.0), // w/y=0.996, c/y=0.996 (pass 0.995, fail 1.000)
+          },
+          {
+            code: '300003.SZ', code6: '300003', name: '走坏算力', group: 'B1', sig: 'B1_W',
+            badge: { label: '白', cls: 'w', desc: '白线B1' }, zg_clean: true,
+            sector: { code: '881130.TI', name: '计算机设备', regime: '空' },
+            mainline: { g: 'C', c: true, lb: '走坏', k: 'broken' }, role: null,
+            pct: -1.5, pct_5m: null, vol_ratio: 0.8, mav_pct: -0.4, j: 55.0, mcap_yi: 30, flow_yi: -0.3,
+            defense: { ntype_broken: true, distance_pct: -1.2, label: '低点' },
+            spark: makeSpark(9.5, 9.6, 10.0), // w/y=0.96, c/y=0.95 (fail MA)
+          },
+          {
+            code: '688004.SH', code6: '688004', name: '缺市值科创', group: 'B1', sig: 'B1_Y',
+            badge: { label: '黄', cls: 'y', desc: '黄线B1' }, zg_clean: true,
+            sector: { code: '881163.TI', name: '软件开发', regime: '偏多' },
+            mainline: { g: 'B', lb: '观察', k: 'watch' }, role: null,
+            pct: 0.5, pct_5m: 1.5, vol_ratio: 1.0, mav_pct: 0.3, j: null, mcap_yi: null, flow_yi: 0.1,
+            defense: { ntype_broken: false },
+            spark: null,
+          },
+          {
+            code: '600005.SH', code6: '600005', name: '超大盘煤炭', group: 'B1', sig: 'B1_W',
+            badge: { label: '白', cls: 'w', desc: '白线B1' }, zg_clean: true,
+            sector: { code: '881105.TI', name: '煤炭', regime: '多' },
+            mainline: null, role: null,
+            pct: 0.2, pct_5m: 0.0, vol_ratio: 0.9, mav_pct: 0.1, j: 18.0, mcap_yi: 450, flow_yi: 0.4,
+            defense: { ntype_broken: false },
+            spark: makeSpark(10.1, 10.1, 10.0),
+          },
+          {
+            code: '600006.SH', code6: '600006', name: '非精纯样本', group: 'B1', sig: 'B1_W',
+            badge: { label: '白', cls: 'w', desc: '白线B1' }, zg_clean: false,
+            sector: { code: '881145.TI', name: '电力', regime: '偏空' },
+            mainline: null, role: null,
+            pct: -0.4, vol_ratio: 0.7, mav_pct: -0.2, j: 5.0, mcap_yi: 60, flow_yi: -0.1,
+            defense: { ntype_broken: false },
+            spark: makeSpark(10.2, 10.1, 10.0),
+          },
+        ],
+      },
+      {
+        key: '砖形图', name: '砖形图', count: 2, clean_count: 2,
+        rows: [
+          {
+            code: '600001.SH', code6: '600001', name: '龙头科技', group: '砖形图', sig: 'ZHU_W',
+            badge: { label: '砖白', cls: 'w', desc: '砖首转强' }, zg_clean: true,
+            sector: { code: '881155.TI', name: '银行', regime: '多' },
+            pct: 2.5, vol_ratio: 1.4, mav_pct: 1.2, j: 10.0, mcap_yi: 120, flow_yi: 1.2,
+            spark: makeSpark(10.5, 10.2, 10.0),
+          },
+          {
+            code: '600002.SH', code6: '600002', name: '中军芯片', group: '砖形图', sig: 'ZHU_W',
+            badge: { label: '砖白', cls: 'w', desc: '砖首转强' }, zg_clean: true,
+            sector: { code: '881121.TI', name: '半导体', regime: '偏多' },
+            pct: 1.1, vol_ratio: 1.1, mav_pct: 0.8, j: 20.0, mcap_yi: 80, flow_yi: 0.6,
+            spark: makeSpark(9.5, 9.6, 10.0),
+          },
+        ],
+      },
+      {
+        key: '单针', name: '单针', count: 3, clean_count: 3,
+        rows: [
+          {
+            code: '600001.SH', code6: '600001', name: '单针极强', group: '单针', sig: 'A_GOLD',
+            badge: { label: '金针', cls: 'y', desc: '单针' }, zg_clean: true,
+            sector: { code: '881155.TI', name: '银行', regime: '多' },
+            pct: 1.8, vol_ratio: 1.2, mav_pct: 0.9, j: 10.0, mcap_yi: 120, flow_yi: 0.8,
+            pin: { long: 85, short: 20 }, spark: makeSpark(10.3, 10.1, 10.0),
+          },
+          {
+            code: '600002.SH', code6: '600002', name: '单针普通', group: '单针', sig: 'A_GOLD',
+            badge: { label: '金针', cls: 'y', desc: '单针' }, zg_clean: true,
+            sector: { code: '881121.TI', name: '半导体', regime: '多' },
+            pct: 0.8, vol_ratio: 1.0, mav_pct: 0.4, j: 22.0, mcap_yi: 80, flow_yi: 0.2,
+            pin: { long: 72, short: 33 }, spark: makeSpark(10.1, 10.0, 10.0),
+          },
+          {
+            code: '600005.SH', code6: '600005', name: '单针缺值', group: '单针', sig: 'A_GOLD',
+            badge: { label: '金针', cls: 'y', desc: '单针' }, zg_clean: true,
+            sector: { code: '881105.TI', name: '煤炭', regime: '多' },
+            pct: 0.1, vol_ratio: 0.9, mav_pct: 0.1, j: 15.0, mcap_yi: 450, flow_yi: 0.1,
+            pin: null, spark: makeSpark(10.1, 10.0, 10.0),
+          },
+        ],
+      },
+    ],
+  };
+
+  const etfData = {
+    ok: true,
+    date: '2026-12-10',
+    generated_at: '2026-12-10 16:55:00',
+    cats: [{ key: '宽基', n: 2 }, { key: '行业主题', n: 2 }],
+    stats: { rows: 4 },
+    rows: [
+      {
+        code: '510300.SH', code6: '510300', name: '沪深300ETF', cat: '宽基', sub: '大盘宽基',
+        pct: 0.8, pct_5m: 0.45, pct5: 1.5, pct20: 3.2, above_ma20: 1.4, amount_yi: 8.5, ratio: 1.2, tail30: 18.0,
+        badges: [{ label: 'B1白', cls: 'w', desc: '白线B1' }],
+      },
+      {
+        code: '512480.SH', code6: '512480', name: '半导体ETF', cat: '行业主题', sub: '科技芯片',
+        pct: 2.3, pct_5m: -0.6, pct5: 4.1, pct20: 8.0, above_ma20: 3.1, amount_yi: 3.2, ratio: 1.6, tail30: 27.5,
+        badges: [{ label: 'B2', cls: 'q', desc: '右侧加速' }],
+      },
+      {
+        code: '159915.SZ', code6: '159915', name: '创业板ETF', cat: '宽基', sub: '成长宽基',
+        pct: -0.4, pct_5m: null, pct5: 0.2, pct20: -1.1, above_ma20: -0.5, amount_yi: 1.1, ratio: 0.9, tail30: 15.0,
+        badges: [],
+      },
+      {
+        code: '515050.SH', code6: '515050', name: '5G通信ETF', cat: '行业主题', sub: '通信设备',
+        pct: 0.3, pct_5m: 1.1, pct5: -0.5, pct20: 0.9, above_ma20: 0.2, amount_yi: 0.3, ratio: 0.8, tail30: 12.0,
+        badges: [{ label: '砖白', cls: 'w', desc: '砖首转强' }],
+      },
+    ],
+  };
+
+  let serverPrefs = Object.assign({
+    pools: ['mainboard', 'chinext', 'star', 'bse', 'st'],
+    ma: { on: false, kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 },
+    maBy: {},
+    ntype: { on: false },
+    pin: { on: false, longMin: 80, shortMax: 30 },
+    boards: [],
+    boardOn: false,
+    sigs: {},
+    inds: [],
+    cons: [],
+    hot: { on: true }, // 模拟历史脏偏好：必须被完全忽略！
+    mcap: null,
+    mainline: 'off',
+    zgClean: true,
+    liveGroups: ['B1', 'B2', 'B3', '单针', '动能', '砖形图', '周B1'],
+  }, opts.prefs || {});
+
+  const poolItems = [];
+  const boardOpts = {
+    favorites: [
+      { code: '881121.TI', name: '半导体', level: 'L2' },
+      { code: '885728.TI', name: '人工智能', level: 'CONCEPT' },
+    ],
+    catalog: [
+      { code: '881121.TI', name: '半导体', level: 'L2' },
+      { code: '886069.TI', name: '人形机器人', level: 'CONCEPT' },
+      { code: '881130.TI', name: '计算机设备', level: 'L2' },
+      { code: '885728.TI', name: '人工智能', level: 'CONCEPT' },
+      { code: '881155.TI', name: '银行', level: 'L2' },
+    ],
+  };
+
+  const calls = { get: [], post: [] };
+  let prefsPostFail = null;
+  let prefsReadbackTamper = null;
+  let quotesHandler = opts.quotesHandler || (() => ({
+    ok: true, asof: '15:00', trade_date: '20261210', phase: 'post_close', frozen_close: true, quotes: {},
+  }));
+
+  const api = {
+    base: '/api/p/selection',
+    async get(path) {
+      calls.get.push(path);
+      if (path === '/api/selection') return JSON.parse(JSON.stringify(selectionData));
+      if (path === '/api/selection_prefs') {
+        const doc = JSON.parse(JSON.stringify(serverPrefs));
+        return prefsReadbackTamper ? prefsReadbackTamper(doc) : doc;
+      }
+      if (path === '/api/selection_pool') {
+        return {
+          date: '2026-12-10', is_current: true, group_id: 'sel_1210', keep: 5,
+          count: poolItems.length, items: poolItems.slice(),
+          slots: [
+            { date: '2026-12-10', count: poolItems.length },
+            { date: '2026-12-09', count: 1 },
+          ],
+        };
+      }
+      if (path.startsWith('/api/selection_pool?date=')) {
+        const dt = decodeURIComponent(path.split('date=')[1] || '');
+        if (dt === '2026-12-09') {
+          return {
+            date: '2026-12-09', is_current: false, keep: 5, count: 1,
+            items: [{ code: '600001.SH', name: '龙头科技', group: 'B1', added_at: '2026-12-09 18:10' }],
+            slots: [{ date: '2026-12-10', count: poolItems.length }, { date: '2026-12-09', count: 1 }],
+          };
+        }
+        return { date: dt, is_current: true, count: poolItems.length, items: poolItems.slice(), slots: [] };
+      }
+      if (path === '/api/selection_board_options') return JSON.parse(JSON.stringify(boardOpts));
+      if (path === '/api/selection_etf') return JSON.parse(JSON.stringify(etfData));
+      if (path === '/api/selection_live') return { meta: { generated_at: '2026-12-10 18:05:00' } };
+      if (path.startsWith('/api/selection_quotes?codes=')) return JSON.parse(JSON.stringify(quotesHandler(path)));
+      if (path === '/api/p/score/map') {
+        return {
+          available: true, asof: '2026-12-10',
+          map: { '600001': [88.5, 'S'], '600002': [78.0, 'A'], '300003': [55.0, 'C'] },
+        };
+      }
+      if (path === '/api/p/score/hints_map') {
+        return { available: true, asof: '2026-12-10', map: { '600001': [4, 2, [], ['板块核心'], '结构良好', '', '', 86, 1] } };
+      }
+      if (path.startsWith('/api/p/score/strategy_map?strat=')) {
+        return { available: true, map: { '600001': [91.0, 2, ['主升']] } };
+      }
+      throw new Error('Unexpected GET ' + path);
+    },
+    async post(path, body) {
+      calls.post.push({ path, body: JSON.parse(JSON.stringify(body == null ? {} : body)) });
+      if (path === '/api/selection_prefs') {
+        if (prefsPostFail) throw new Error(prefsPostFail);
+        serverPrefs = Object.assign({}, serverPrefs, body);
+        return { ok: true };
+      }
+      if (path === '/api/p/watchlist/add') {
+        if (!poolItems.some((x) => x.code === body.code)) {
+          poolItems.push({ code: body.code, name: body.name || body.code, group: 'B1', added_at: '2026-12-10 12:00' });
+        }
+        return { ok: true };
+      }
+      if (path === '/api/p/watchlist/remove') {
+        const idx = poolItems.findIndex((x) => x.code === body.code);
+        if (idx >= 0) poolItems.splice(idx, 1);
+        return { ok: true };
+      }
+      if (path === '/api/shell/run-script') {
+        return { ok: true, reason: 'started' };
+      }
+      throw new Error('Unexpected POST ' + path);
+    },
+  };
+
+  return {
+    api, calls,
+    setPrefsPostFail: (msg) => { prefsPostFail = msg; },
+    setPrefsReadbackTamper: (fn) => { prefsReadbackTamper = fn; },
+    setQuotesHandler: (fn) => { quotesHandler = fn; },
+    getServerPrefs: () => serverPrefs,
+  };
+}
+
+// ---- 辅助工具 ----
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const click = (el) => {
+  assert.ok(el, '试图点击不存在的元素');
+  el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+};
+const setChecked = (el, val) => {
+  assert.ok(el, '试图切换不存在的复选框');
+  el.checked = val;
+  el.dispatchEvent(new window.Event('change', { bubbles: true }));
+};
+const typeInput = (el, val, fireChange = false) => {
+  assert.ok(el, '试图输入不存在的文本框');
+  el.value = String(val);
+  el.dispatchEvent(new window.Event('input', { bubbles: true }));
+  if (fireChange) el.dispatchEvent(new window.Event('change', { bubbles: true }));
+};
+const visibleCodes = (root) => Array.from(root.querySelectorAll('.sel-r[data-code]'))
+  .map((el) => el.getAttribute('data-code'));
+
+let passed = 0;
+const test = async (name, fn) => {
+  await fn();
+  passed += 1;
+  console.log('ok ' + passed + ' - ' + name);
+};
+
+// ---- 正式测试执行 ----
+const root = document.getElementById('host');
+window.localStorage.clear();
+const env = createMockEnv();
+
+try {
+  await card.mount(root, { api: env.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+
+  await test('1. 热门板块已退役：服务端遗留 hot:{on:true} 不再滤除标的且 UI 无热门板块按钮', async () => {
+    assert.ok(!root.querySelector('.sel-fbar').textContent.includes('热门板块'), 'UI 不得再出现热门板块按钮');
+    assert.equal(root.querySelector('[data-chip="hot"]'), null);
+    // B1 组共 6 只，精纯默认开排除 600006.SH → 应显示 5 只（不会只剩 hot_concepts 的 600001.SH）
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
+  });
+
+  await test('2. 0AMV 主线内联分段控件（off/sa/noc/lc）一键直滤且无需弹窗', async () => {
+    const mlBtns = root.querySelectorAll('.sel-fbar [data-mlopt]');
+    assert.equal(mlBtns.length, 4);
+    assert.equal(root.querySelector('.sel-panels').hidden, true);
+    click(root.querySelector('.sel-fbar [data-mlopt="sa"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+    assert.equal(root.querySelector('.sel-panels').hidden, true);
+    click(root.querySelector('.sel-fbar [data-mlopt="noc"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '688004.SH', '600005.SH']);
+    click(root.querySelector('.sel-fbar [data-mlopt="lc"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+    click(root.querySelector('.sel-fbar [data-mlopt="off"]'));
+    assert.equal(visibleCodes(root).length, 5);
+  });
+
+  await test('3. KDJ & 均线分裂胶囊：左键一键开关不弹面板、右侧 ⚙ 改阈值、按组独立记忆（B1 vs 砖形图）', async () => {
+    // KDJ 左键直开（默认 J<13 → 仅 600001.SH j=8.5 通过，缺 j 的 688004 被排除）
+    click(root.querySelector('[data-toggle="kdj"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, true, '左键开关 KDJ 不应弹出托盘');
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    // 点右侧 ⚙ 打开 KDJ 托盘并修改阈值为 35 → 600001(8.5), 600002(32), 600005(18) 通过
+    click(root.querySelector('[data-panel="kdj"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    typeInput(root.querySelector('[data-kdj="jMax"]'), '35', true);
+    assert.ok(root.querySelector('[data-toggle="kdj"]').textContent.includes('J<35'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
+    click(root.querySelector('[data-act="panel-close"]'));
+
+    // 均线左键直开（默认 0.995 → 600001/600002/600005 通过，688004 无 spark 被排除，300003 0.96/0.95 被排除）
+    click(root.querySelector('[data-toggle="kdj"]')); // 先关 KDJ 测均线
+    assert.equal(visibleCodes(root).length, 5);
+    click(root.querySelector('[data-toggle="ma"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, true, '左键开关均线不应弹出托盘');
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
+    // 打开均线 ⚙ 切「严格 1.000」→ 600002(0.996) 也被排除
+    click(root.querySelector('[data-panel="ma"]'));
+    click(root.querySelector('[data-ma-preset="1.000"]'));
+    assert.ok(root.querySelector('[data-toggle="ma"]').textContent.includes('1'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600005.SH']);
+    click(root.querySelector('[data-act="panel-close"]'));
+
+    // 验证按组独立记忆：B1 设为 KDJ开(J<35)+均线关，切砖形图再切回
+    click(root.querySelector('[data-toggle="ma"]')); // B1 关均线
+    click(root.querySelector('[data-toggle="kdj"]')); // B1 开 KDJ(35)
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
+    click(root.querySelector('[data-g="砖形图"]'));
+    assert.ok(!root.querySelector('[data-toggle="kdj"]').closest('.sel-split').classList.contains('on'), '砖形图 KDJ 应独立为关');
+    assert.ok(root.querySelector('[data-toggle="kdj"]').textContent.includes('J<13'), '砖形图默认 J<13');
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+    click(root.querySelector('[data-toggle="ma"]')); // 砖形图开均线 → 仅 600001 通过
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    click(root.querySelector('[data-g="B1"]'));
+    assert.ok(root.querySelector('[data-toggle="kdj"]').closest('.sel-split').classList.contains('on'), '切回 B1 仍记着 KDJ 开');
+    assert.ok(root.querySelector('[data-toggle="kdj"]').textContent.includes('J<35'));
+    assert.ok(!root.querySelector('[data-toggle="ma"]').closest('.sel-split').classList.contains('on'), 'B1 均线仍为关');
+    click(root.querySelector('[data-toggle="kdj"]')); // 复位 KDJ
+  });
+
+  await test('4. 单针「长短期」分裂胶囊：非单针隐藏、单针可一键开关与 ⚙ 改阈值', async () => {
+    assert.equal(root.querySelector('[data-toggle="pin"]'), null, 'B1 组不显示长短期控件');
+    click(root.querySelector('[data-g="单针"]'));
+    assert.ok(root.querySelector('[data-toggle="pin"]'), '单针组显示长短期开关');
+    assert.equal(visibleCodes(root).length, 3);
+    click(root.querySelector('[data-toggle="pin"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, true);
+    // v7 默认 long>=80, short<=30 → 600001(85/20) 通过，600002(72/33) 与 600005(null) 排除
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    click(root.querySelector('[data-panel="pin"]'));
+    typeInput(root.querySelector('[data-pin="longMin"]'), '80', true);
+    typeInput(root.querySelector('[data-pin="shortMax"]'), '25', true);
+    assert.ok(root.querySelector('[data-toggle="pin"]').textContent.includes('≥80/≤25'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    click(root.querySelector('[data-toggle="pin"]')); // 关掉
+    click(root.querySelector('[data-g="B1"]'));
+  });
+
+  await test('5. 流通市值下拉托盘：≥40亿 快捷切换、自定义上下限与缺值排除', async () => {
+    click(root.querySelector('[data-panel="mcap"]'));
+    click(root.querySelector('[data-act="mcap-ge40"]'));
+    assert.ok(root.querySelector('[data-panel="mcap"]').textContent.includes('≥40亿'));
+    // 300003(30亿) 与 688004(null 缺市值) 均须被滤除
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
+    // 再次点击 ≥40亿 切换回不限
+    click(root.querySelector('[data-act="mcap-ge40"]'));
+    assert.ok(root.querySelector('[data-panel="mcap"]').textContent.includes('不限'));
+    assert.equal(visibleCodes(root).length, 5);
+    // 自定义 50–300 亿
+    typeInput(root.querySelector('[data-mcap="min"]'), '50');
+    typeInput(root.querySelector('[data-mcap="max"]'), '300');
+    click(root.querySelector('[data-act="mcap-apply"]'));
+    assert.ok(root.querySelector('[data-panel="mcap"]').textContent.includes('50–300亿'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+    // 恢复不限
+    click(root.querySelector('[data-mcap-preset="none"]'));
+    click(root.querySelector('[data-act="panel-close"]'));
+  });
+
+  await test('6. 自选板块分裂胶囊：空清单左键自动开托盘、目录自动补全、勾选、同步收藏与二次点击删除', async () => {
+    // 此时 P.boards 为空 → 左键应直接打开 board 托盘（零死点）
+    click(root.querySelector('[data-toggle="board"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    const inp = root.querySelector('[data-boardadd-inp]');
+    assert.ok(inp, '打开了自选板块托盘');
+    // 实时目录自动补全
+    typeInput(inp, '机器人');
+    const sug = root.querySelector('[data-board-pick-code="886069.TI"]');
+    assert.ok(sug, '实时目录自动补全应命中 人形机器人(886069.TI)');
+    click(sug);
+    // 命中 600002 与 688004（con_codes 含 886069.TI）
+    assert.deepEqual(visibleCodes(root), ['600002.SH', '688004.SH']);
+    // 关闭该项复选框 → 清单无启用项，不筛
+    setChecked(root.querySelector('[data-boardon="0"]'), false);
+    assert.equal(visibleCodes(root).length, 5);
+    setChecked(root.querySelector('[data-boardon="0"]'), true);
+    assert.deepEqual(visibleCodes(root), ['600002.SH', '688004.SH']);
+    // 同步收藏板块（新增 半导体 + 人工智能 → 命中 600001/600002/688004）
+    click(root.querySelector('[data-act="board-sync"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '688004.SH']);
+    // 二次点击删除第一项（886069.TI 人形机器人）
+    const delBtn = root.querySelector('[data-boarddel="0"]');
+    click(delBtn);
+    assert.equal(delBtn.getAttribute('data-arm'), '1', '第一次点击删除应进入二次确认态');
+    assert.ok(delBtn.textContent.includes('确认删'));
+    assert.equal(root.querySelectorAll('[data-boarddel]').length, 3, '第一次点击不得删除');
+    click(delBtn);
+    assert.equal(root.querySelectorAll('[data-boarddel]').length, 2, '第二次点击后删除');
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+    // 此时清单非空：先关面板，再点左键应一键关闭 boardOn 而不弹窗
+    click(root.querySelector('[data-act="panel-close"]'));
+    click(root.querySelector('[data-toggle="board"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, true);
+    assert.equal(visibleCodes(root).length, 5);
+  });
+
+  await test('7. 股票池 / 类型下拉托盘 + 全部筛选统一面板：一站式编辑与重置全部', async () => {
+    // 股票池下拉托盘：取消创业板与科创板 → 滤除 300003.SZ、688004.SH
+    click(root.querySelector('[data-panel="pool"]'));
+    setChecked(root.querySelector('[data-poolopt="chinext"]'), false);
+    setChecked(root.querySelector('[data-poolopt="star"]'), false);
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
+    click(root.querySelector('[data-pool-preset="all"]'));
+    assert.equal(visibleCodes(root).length, 5);
+
+    // 类型下拉托盘：取消 B1_Y → 仅留 B1_W；清空 → 如实空；全选恢复
+    click(root.querySelector('[data-panel="sig"]'));
+    setChecked(root.querySelector('[data-sigopt="B1_Y"]'), false);
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '300003.SZ', '600005.SH']);
+    click(root.querySelector('[data-act="sig-none"]'));
+    assert.deepEqual(visibleCodes(root), []);
+    assert.ok(root.querySelector('.sel-empty-box [data-act="reset-all"]'), '空态应提供重置筛选按钮');
+    click(root.querySelector('[data-act="sig-all"]'));
+    assert.equal(visibleCodes(root).length, 5);
+
+    // 全部筛选统一面板
+    click(root.querySelector('[data-panel="all"]'));
+    assert.ok(root.querySelector('.sel-all-grid'), '全部筛选网格渲染');
+    assert.equal(root.querySelectorAll('.sel-all-sec').length, 6);
+    // 切仅主板 + N型剔破 + 关精纯公式
+    click(root.querySelector('[data-pool-preset="main"]'));
+    setChecked(root.querySelector('[data-ntype-chk="1"]'), true);
+    setChecked(root.querySelector('[data-zgclean-chk="1"]'), false);
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH', '600006.SH']);
+    // 点「重置全部」恢复（含精纯公式重开）
+    click(root.querySelector('[data-act="reset-all"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
+    click(root.querySelector('[data-act="panel-close"]'));
+  });
+
+  await test('8. 个股关键词搜索：实时过滤、保持焦点不丢失、绝不触发服务端偏好 POST', async () => {
+    await sleep(400); // 等前面防抖 POST 落定
+    const postsBefore = env.calls.post.filter((x) => x.path === '/api/selection_prefs').length;
+    const searchInp = root.querySelector('[data-search]');
+    searchInp.focus();
+    typeInput(searchInp, '半导体');
+    assert.equal(document.activeElement, searchInp, '搜索输入不得丢失焦点');
+    assert.deepEqual(visibleCodes(root), ['600002.SH']);
+    assert.equal(root.querySelector('[data-act="search-clear"]').hidden, false);
+    await sleep(400);
+    const postsAfter = env.calls.post.filter((x) => x.path === '/api/selection_prefs').length;
+    assert.equal(postsAfter, postsBefore, '纯前端关键词搜索不得 POST /api/selection_prefs');
+    click(root.querySelector('[data-act="search-clear"]'));
+    assert.equal(visibleCodes(root).length, 5);
+  });
+
+  await test('9. 活跃筛选标签 × 单项清除互不干扰', async () => {
+    click(root.querySelector('.sel-fbar [data-mlopt="noc"]'));
+    click(root.querySelector('[data-toggle="ntype"]'));
+    typeInput(root.querySelector('[data-search]'), '龙头');
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    assert.ok(root.querySelector('[data-clear-filter="mainline"]'));
+    assert.ok(root.querySelector('[data-clear-filter="ntype"]'));
+    assert.ok(root.querySelector('[data-clear-filter="search"]'));
+    // 只清 search，主线与 N型剔破 仍保持
+    click(root.querySelector('[data-clear-filter="search"]'));
+    assert.equal(root.querySelector('[data-clear-filter="search"]'), null);
+    assert.ok(root.querySelector('[data-clear-filter="mainline"]'));
+    assert.ok(root.querySelector('[data-clear-filter="ntype"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '688004.SH', '600005.SH']);
+    click(root.querySelector('[data-clear-filter="mainline"]'));
+    click(root.querySelector('[data-clear-filter="ntype"]'));
+    assert.equal(visibleCodes(root).length, 5);
+  });
+
+  await test('10. Escape 一键关闭已展开托盘与盘中现算范围浮层（草稿不落盘）', async () => {
+    click(root.querySelector('[data-panel="kdj"]'));
+    click(root.querySelector('[data-act="live-menu"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    const menu = document.querySelector('.sel-menu');
+    assert.ok(menu, '盘中现算浮层已打开');
+    // 改动草稿勾选后按 Escape，应丢弃草稿不改 liveScope
+    setChecked(menu.querySelector('[data-live-g="周B1"]'), false);
+    document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(document.querySelector('.sel-menu'), null, 'Escape 关闭现算浮层');
+    assert.equal(root.querySelector('.sel-panels').hidden, true, 'Escape 关闭展开托盘');
+    assert.equal(root.querySelector('[data-act="live"]').textContent, '盘中现算', 'Escape 应丢弃未保存的现算范围草稿');
+  });
+
+  await test('11. 盘中现算分裂按钮：▾ 浮层预设/保存更新范围徽章 + 无 window.confirm 的二次确认触发', async () => {
+    const cfgBtn = root.querySelector('[data-act="live-menu"]');
+    const liveBtn = root.querySelector('[data-act="live"]');
+    assert.equal(liveBtn.textContent, '盘中现算');
+    // 连续点击 ▾ 应支持开/关切换
+    click(cfgBtn);
+    assert.ok(document.querySelector('.sel-menu'));
+    click(cfgBtn);
+    assert.equal(document.querySelector('.sel-menu'), null, '再次点击 ▾ 应收起浮层');
+    click(cfgBtn);
+    const menu = document.querySelector('.sel-menu');
+    assert.ok(menu, '点击 ▾ 打开锚定浮层');
+    assert.ok(cfgBtn.classList.contains('open'));
+    click(menu.querySelector('[data-mquick="core"]'));
+    assert.ok(menu.querySelector('[data-live-cnt]').textContent.includes('4 / 7'));
+    click(menu.querySelector('[data-mact="save"]'));
+    assert.equal(document.querySelector('.sel-menu'), null, '保存后自动收起浮层');
+    assert.equal(liveBtn.textContent, '盘中现算 (4/7)', '按钮范围徽章同步更新');
+    assert.deepEqual(env.getServerPrefs().liveGroups, ['B1', 'B2', 'B3', '砖形图']);
+
+    // 左键一次只进入确认态，零 window.confirm，不发 run-script
+    const runBefore = env.calls.post.filter((x) => x.path === '/api/shell/run-script').length;
+    click(liveBtn);
+    assert.equal(confirmCalls, 0, '严禁调用 window.confirm()');
+    assert.equal(liveBtn.getAttribute('data-arm'), '1');
+    assert.ok(liveBtn.textContent.includes('确认现算(4组)'));
+    assert.equal(env.calls.post.filter((x) => x.path === '/api/shell/run-script').length, runBefore);
+
+    // 第二次点击才真正 POST /api/shell/run-script
+    click(liveBtn);
+    await sleep(30);
+    const runs = env.calls.post.filter((x) => x.path === '/api/shell/run-script');
+    assert.equal(runs.length, runBefore + 1);
+    assert.equal(runs[runs.length - 1].body.name, 'selection_live_refresh');
+    assert.equal(liveBtn.disabled, true, '现算中按钮禁用');
+    assert.equal(cfgBtn.disabled, true, '现算中 ▾ 按钮禁用');
+  });
+
+  await test('12. ETF 模式：信号分段、成交额预设/自定义、焦点保活搜索、活跃标签清除与切回个股', async () => {
+    click(root.querySelector('[data-mode="etf"]'));
+    await sleep(30);
+    assert.equal(root.querySelector('[data-panel="poolview"]').hidden, true, 'ETF 模式隐藏选股池');
+    assert.equal(root.querySelector('.sel-split-btn').hidden, true, 'ETF 模式隐藏盘中现算');
+    const etfHeaders = Array.from(root.querySelectorAll('.sel-head .h'));
+    assert.equal(etfHeaders.length, 11, 'ETF 表头 11 列（含 5分涨速）');
+    assert.ok(etfHeaders[2].textContent.includes('涨幅'), 'ETF 索引 2 为涨幅');
+    assert.ok(etfHeaders[3].textContent.includes('5分涨速'), 'ETF 索引 3 为 5分涨速');
+    const firstEtfRow = root.querySelector('.sel-r.is-etf');
+    assert.ok(firstEtfRow, 'ETF 存在数据行');
+    assert.equal(firstEtfRow.querySelectorAll('.c').length, 11, 'ETF 行单元格数与 11 列对齐');
+    // 默认 etfMin=0.5 → 剔除 515050(0.3亿)，剩 3 只
+    assert.deepEqual(visibleCodes(root), ['510300.SH', '512480.SH', '159915.SZ']);
+    // 信号分段：含买点 / 仅B1低位
+    click(root.querySelector('[data-etfsig="all"]'));
+    assert.deepEqual(visibleCodes(root), ['510300.SH', '512480.SH']);
+    click(root.querySelector('[data-etfsig="b1"]'));
+    assert.deepEqual(visibleCodes(root), ['510300.SH']);
+    click(root.querySelector('[data-etfsig=""]'));
+    // 成交额预设：不限(0) 恢复 4 只；≥2亿 剩 2 只
+    click(root.querySelector('[data-etfmin-preset="0"]'));
+    assert.equal(visibleCodes(root).length, 4);
+    click(root.querySelector('[data-etfmin-preset="2"]'));
+    assert.deepEqual(visibleCodes(root), ['510300.SH', '512480.SH']);
+    // 自定义成交额输入保持焦点
+    const minInp = root.querySelector('[data-etfmin]');
+    minInp.focus();
+    typeInput(minInp, '5');
+    assert.equal(document.activeElement, minInp, 'ETF 自定义成交额输入不丢焦点');
+    assert.deepEqual(visibleCodes(root), ['510300.SH']);
+    click(root.querySelector('[data-clear-etf="min"]'));
+    assert.equal(visibleCodes(root).length, 4);
+    // ETF 关键词搜索保持节点与焦点
+    const etfSearch = root.querySelector('[data-etf-search]');
+    etfSearch.focus();
+    typeInput(etfSearch, '芯片');
+    assert.equal(document.activeElement, etfSearch, 'ETF 搜索输入不丢焦点');
+    assert.equal(root.querySelector('[data-etf-search]'), etfSearch, 'ETF 搜索 DOM 节点未被整块重建');
+    assert.deepEqual(visibleCodes(root), ['512480.SH']);
+    assert.ok(root.querySelector('[data-clear-etf="query"]'));
+    click(root.querySelector('[data-clear-etf="query"]'));
+    assert.equal(visibleCodes(root).length, 4);
+    // 切回个股模式
+    click(root.querySelector('[data-mode="stock"]'));
+    const stockHeaders = Array.from(root.querySelectorAll('.sel-head .h'));
+    assert.equal(stockHeaders.length, 12, '切回个股恢复 12 列（含 5分涨速）');
+    assert.ok(stockHeaders[2].textContent.includes('涨幅'), '个股索引 2 保持涨幅（兼容 virtualscroll .c[2]）');
+    assert.ok(stockHeaders[3].textContent.includes('5分涨速'), '个股索引 3 为 5分涨速');
+    assert.ok(!stockHeaders.some((h) => h.textContent.includes('MAV涨跌')), '表头已移除 MAV涨跌');
+    const firstStockRow = root.querySelector('.sel-r');
+    assert.ok(firstStockRow, '切回个股后存在数据行');
+    assert.equal(firstStockRow.querySelectorAll('.c').length, 12, '个股行单元格数与 12 列对齐');
+    assert.equal(root.querySelector('[data-panel="poolview"]').hidden, false);
+  });
+
+  await test('13. 选股池 ★ 二次点击入池/移出（服务端回执重载）+ 历史快照只读', async () => {
+    const starBtn = root.querySelector('.sel-r[data-code="600001.SH"] [data-pool="600001.SH"]');
+    const addBefore = env.calls.post.filter((x) => x.path === '/api/p/watchlist/add').length;
+    click(starBtn);
+    assert.equal(starBtn.getAttribute('data-arm'), '1');
+    assert.equal(starBtn.textContent, '确认入池？');
+    assert.equal(env.calls.post.filter((x) => x.path === '/api/p/watchlist/add').length, addBefore);
+    click(starBtn);
+    await sleep(30);
+    assert.equal(env.calls.post.filter((x) => x.path === '/api/p/watchlist/add').length, addBefore + 1);
+    assert.equal(root.querySelector('.sel-pool-btn .sel-cnt').textContent, '1');
+    assert.ok(root.querySelector('.sel-r[data-code="600001.SH"] [data-pool="600001.SH"]').classList.contains('on'));
+
+    // 打开选股池快照面板，切历史日 2026-12-09 验证只读无移除按钮
+    click(root.querySelector('[data-panel="poolview"]'));
+    click(root.querySelector('[data-slot="2026-12-09"]'));
+    await sleep(30);
+    assert.equal(root.querySelector('.sel-plist [data-pool]'), null, '历史快照不得出现移除按钮');
+    assert.ok(root.querySelector('.sel-panel').textContent.includes('只读不可移出'));
+    // 切回当日并二次点击移出
+    click(root.querySelector('[data-slot="2026-12-10"]'));
+    await sleep(30);
+    const remBtn = root.querySelector('.sel-plist [data-pool="600001.SH"]');
+    assert.ok(remBtn, '当日快照显示移除按钮');
+    click(remBtn);
+    assert.equal(remBtn.getAttribute('data-arm'), '1');
+    assert.equal(remBtn.textContent, '确认移出？');
+    click(remBtn);
+    await sleep(30);
+    assert.equal(root.querySelector('.sel-pool-btn .sel-cnt').textContent, '0');
+    click(root.querySelector('[data-act="panel-close"]'));
+  });
+
+  await test('14. 偏好保存 300ms 防抖 + hot:{on:false} 兼容字段 + 回读一致/不一致/失败回执', async () => {
+    await sleep(400);
+    const startPosts = env.calls.post.filter((x) => x.path === '/api/selection_prefs').length;
+    // 连续触发 2 次修改，应合并为 1 次防抖 POST
+    click(root.querySelector('[data-toggle="ntype"]'));
+    click(root.querySelector('.sel-fbar [data-mlopt="sa"]'));
+    assert.equal(env.calls.post.filter((x) => x.path === '/api/selection_prefs').length, startPosts, '300ms 内不得立即 POST');
+    await sleep(420);
+    const prefPosts = env.calls.post.filter((x) => x.path === '/api/selection_prefs');
+    assert.equal(prefPosts.length, startPosts + 1, '300ms 防抖应合并为 1 次 POST');
+    assert.deepEqual(prefPosts[prefPosts.length - 1].body.hot, { on: false }, '提交载荷恒带 hot:{on:false}');
+    assert.ok(root.querySelector('.sel-okbar').textContent.includes('回读一致'));
+
+    // 回读不一致告警
+    env.setPrefsReadbackTamper((doc) => Object.assign({}, doc, { mainline: 'off' }));
+    click(root.querySelector('.sel-fbar [data-mlopt="noc"]'));
+    await sleep(420);
+    assert.ok(root.querySelector('.sel-err').textContent.includes('回读与提交不一致'));
+    env.setPrefsReadbackTamper(null);
+
+    // 写入失败原样回执
+    env.setPrefsPostFail('HTTP 500: disk full');
+    click(root.querySelector('.sel-fbar [data-mlopt="off"]'));
+    await sleep(420);
+    assert.ok(root.querySelector('.sel-err').textContent.includes('保存筛选偏好失败：HTTP 500: disk full'));
+    env.setPrefsPostFail(null);
+  });
+
+  await test('15. unmount() 释放所有定时器、浮层、事件监听并置空 card._sel', async () => {
+    await card.unmount();
+    assert.equal(card._sel, null, 'unmount 后 _sel 必须为 null');
+    assert.equal(document.querySelector('.sel-menu'), null);
+    assert.equal(confirmCalls, 0, '全程零 window.confirm() 调用');
+  });
+
+  await test('16. 5分涨速列渲染、空值显—（绝不伪造 0.00%）与个股/ETF 全表排序（缺值沉底）', async () => {
+    window.localStorage.clear();
+    const env16 = createMockEnv({
+      meta: { live_phase: 'intraday', live_asof: '2026-12-10 10:35:00', live_pct_applied: true, frozen_close: false },
+      quotesHandler: () => ({
+        ok: true, asof: '2026-12-10 10:35:10', trade_date: '20261210',
+        phase: 'intraday', frozen_close: false, quotes: {},
+      }),
+    });
+    await card.mount(root, { api: env16.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    // 缺值行 300003.SZ 渲染为 —，绝不是 0.00
+    const nullCell = root.querySelector('.sel-r[data-code="300003.SZ"] [data-k="pct_5m"]');
+    assert.equal(nullCell.textContent.trim(), '—', '个股 pct_5m=null 必须渲染为 —');
+    const posCell = root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct_5m"]');
+    assert.equal(posCell.textContent.trim(), '+0.85');
+    // 点击 5分涨速 降序：688004(1.5) > 600001(0.85) > 600005(0.0) > 600002(-0.4) > 300003(null 沉底)
+    click(root.querySelector('[data-sort="pct_5m"]'));
+    assert.deepEqual(visibleCodes(root), ['688004.SH', '600001.SH', '600005.SH', '600002.SH', '300003.SZ']);
+    // 再次点击升序：300003(null) 仍沉底
+    click(root.querySelector('[data-sort="pct_5m"]'));
+    assert.deepEqual(visibleCodes(root), ['600002.SH', '600005.SH', '600001.SH', '688004.SH', '300003.SZ']);
+
+    // 切 ETF 模式验证 5分涨速 渲染与排序
+    click(root.querySelector('[data-mode="etf"]'));
+    await sleep(30);
+    click(root.querySelector('[data-etfmin-preset="0"]'));
+    assert.equal(root.querySelector('.sel-r[data-code="159915.SZ"] [data-k="pct_5m"]').textContent.trim(), '—',
+      'ETF pct_5m=null 必须渲染为 —');
+    click(root.querySelector('[data-sort="pct_5m"]'));
+    assert.deepEqual(visibleCodes(root), ['515050.SH', '510300.SH', '512480.SH', '159915.SZ']);
+    await card.unmount();
+  });
+
+  await test('17. 双阶段实时轮询与状态标：盘中更新 pct+pct_5m / 15:30 过渡态不丢全平批次 / 盘后固化不覆写 pct', async () => {
+    // A. 盘中实时：同时 patch [data-k="pct"] 与 [data-k="pct_5m"] + 显示 盘中实时 HH:MM
+    window.localStorage.clear();
+    const envLive = createMockEnv({
+      meta: { live_phase: 'intraday', live_asof: '2026-12-10 10:30:00', live_pct_applied: true, frozen_close: false },
+      quotesHandler: () => ({
+        ok: true, asof: '2026-12-10 10:36:12', trade_date: '20261210',
+        phase: 'intraday', frozen_close: false,
+        quotes: {
+          '600001.SH': { last: 10.6, pre: 10.0, pct: 6.0, pct_5m: 1.42, amount: 1e8, vol: 5000, vr: 2.35 },
+          '300003.SZ': { last: 9.8, pre: 10.0, pct: -2.0, pct_5m: null, amount: 5e7, vol: 2000, vr: null },
+        },
+      }),
+    });
+    await card.mount(root, { api: envLive.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    await sleep(30);
+    assert.ok(root.querySelector('.sel-stat').textContent.includes('盘中实时 10:36'), '盘中应显示 盘中实时 HH:MM');
+    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '+6.00');
+    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct_5m"]').textContent.trim(), '+1.42');
+    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="vr"]').textContent.trim(), '2.35');
+    assert.equal(root.querySelector('.sel-r[data-code="300003.SZ"] [data-k="pct_5m"]').textContent.trim(), '—');
+    await card.unmount();
+
+    // B. 15:30 盘后过渡态（即使 >50% 标的 last===pre，也不得误丢整批退回 T-1）
+    const envTrans = createMockEnv({
+      meta: { live_phase: 'post_close_transition', live_asof: '2026-12-10 15:00:35', live_pct_applied: true, frozen_close: false },
+      quotesHandler: () => ({
+        ok: true, asof: '2026-12-10 15:00:35', trade_date: '20261210',
+        phase: 'post_close', frozen_close: true,
+        quotes: {
+          '600001.SH': { last: 10.0, pre: 10.0, pct: 0.0, pct_5m: 0.15, amount: 1e8, vol: 5000, vr: 1.1 },
+          '600002.SH': { last: 20.0, pre: 20.0, pct: 0.0, pct_5m: -0.05, amount: 8e7, vol: 3000, vr: 0.9 },
+          '300003.SZ': { last: 15.0, pre: 15.0, pct: 0.0, pct_5m: null, amount: 4e7, vol: 2000, vr: 0.8 },
+        },
+      }),
+    });
+    await card.mount(root, { api: envTrans.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    await sleep(30);
+    assert.ok(root.querySelector('.sel-stat').textContent.includes('收盘实时(待固化)'),
+      '盘后过渡态应显示 收盘实时(待固化)');
+    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '0.00',
+      '已移除 >50% last===pre 误丢启发式，0.00% 平盘收盘不被退回旧值 +2.50');
+    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct_5m"]').textContent.trim(), '+0.15');
+    await card.unmount();
+
+    // C. 盘后固化态：显示 盘后固化，即使强制 liveQuotes 也不覆写固化 pct
+    const envSolid = createMockEnv({
+      meta: { live_phase: 'post_close_solidified', live_asof: '2026-12-10 15:00:35', live_pct_applied: false, frozen_close: true },
+      quotesHandler: () => ({
+        ok: true, asof: '2026-12-10 15:00:35', trade_date: '20261210',
+        phase: 'post_close', frozen_close: true,
+        quotes: {
+          '600001.SH': { last: 10.9, pre: 10.0, pct: 9.0, pct_5m: 0.77, amount: 1e8, vol: 5000, vr: 3.0 },
+        },
+      }),
+    });
+    await card.mount(root, { api: envSolid.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    assert.ok(root.querySelector('.sel-stat').textContent.includes('盘后固化'), '盘后固化态应显示 盘后固化');
+    await card._sel.liveQuotes(true);
+    assert.equal(root.querySelector('.sel-r[data-code="600001.SH"] [data-k="pct"]').textContent.trim(), '+2.50',
+      '盘后固化态不得覆盖固化 pct');
+    await card.unmount();
+  });
+
+  await test('18. v7 单针预设 80/30 与 F6_RS_U40 跑赢/跑输标签及悬停渲染', async () => {
+    const envV7 = createMockEnv();
+    const origGet = envV7.api.get;
+    envV7.api.get = async (url) => {
+      const res = await origGet(url);
+      if (url === '/api/selection' && res && Array.isArray(res.groups)) {
+        const b1 = res.groups.find((g) => g.key === 'B1');
+        if (b1 && Array.isArray(b1.rows)) {
+          const r1 = b1.rows.find((x) => x.code === '600001.SH');
+          const r2 = b1.rows.find((x) => x.code === '600002.SH');
+          if (r1) { r1.rs_u40_20d = 6.4; r1.rs_u40_ok = true; }
+          if (r2) { r2.rs_u40_20d = -3.2; r2.rs_u40_ok = false; }
+        }
+      }
+      return res;
+    };
+    await card.mount(root, { api: envV7.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    const df1 = root.querySelector('.sel-r[data-code="600001.SH"] .c-df');
+    const df2 = root.querySelector('.sel-r[data-code="600002.SH"] .c-df');
+    assert.ok(df1 && df1.textContent.includes('跑赢 +6.4%'), '达标票应渲染 跑赢 +6.4% 标签');
+    assert.ok(df1.getAttribute('title').includes('20日相对U40均值 +6.4%'), '达标票悬停应含 20日相对U40均值');
+    assert.ok(df2 && df2.textContent.includes('跑输 -3.2%'), '跑输票应渲染 跑输 -3.2% 标签');
+    assert.ok(df2.getAttribute('title').includes('20日相对U40均值 -3.2%'), '跑输票悬停应含 20日相对U40均值');
+    // 切换单针组并打开 ⚙ 托盘，验证 80,30 快捷预设按钮存在且点击生效
+    click(root.querySelector('[data-g="单针"]'));
+    click(root.querySelector('[data-panel="pin"]'));
+    const btn8030 = root.querySelector('[data-pin-preset="80,30"]');
+    assert.ok(btn8030, '单针托盘应包含默认 80,30 预设按钮');
+    assert.equal(root.querySelector('[data-pin-preset="70,35"]'), null, '旧 70,35 预设按钮应已移除');
+    click(btn8030);
+    assert.ok(root.querySelector('[data-toggle="pin"]').textContent.includes('≥80/≤30'));
+    await card.unmount();
+  });
+} finally {
+  if (card._sel) await card.unmount();
+  dom.window.close();
+}
+
+console.log('\nPASS ' + passed + '/' + passed + ' selection UI offline JSDOM tests');

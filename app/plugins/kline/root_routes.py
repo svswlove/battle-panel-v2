@@ -98,16 +98,21 @@ def build_index_kline(ctx: Any, ts_code: str, period: str = "d",
 
 
 def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LIMIT_DEFAULT,
-                before: Optional[str] = None, mf_lookback: Any = None) -> Dict[str, Any]:
+                before: Optional[str] = None, mf_lookback: Any = None,
+                refresh: bool = False, include_mf: bool = True,
+                include_chips_meta: bool = False) -> Dict[str, Any]:
     return _D.build_kline(ctx, ts_code, period=period, limit=limit, before=before,
-                          mf_lookback=mf_lookback, owner=_self())
+                          mf_lookback=mf_lookback, refresh=refresh,
+                          include_mf=include_mf, include_chips_meta=include_chips_meta,
+                          owner=_self())
 
 
 def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160) -> Dict[str, Any]:
     return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, owner=_self())
 
 
-def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None) -> Dict[str, Any]:
+def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None,
+                   refresh: bool = False) -> Dict[str, Any]:
     """当日分时（旧端 `/api/intraday/{ts_code}` 形状 + 盘后当日落盘守门）。"""
     raw_code = str(ts_code or "").strip().lower()
     if raw_code in ("", "null", "undefined", "none"):
@@ -126,16 +131,17 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None) -> Dict[s
     cache_name = ""
     if code and postclose and not str(date or "").strip():
         cache_name = "intraday_root_%s_%s" % (glb, today8)
-        try:
-            hit = ctx.cache_read(cache_name)
-        except Exception:  # noqa: BLE001
-            hit = None
-        if isinstance(hit, dict) and hit.get("v") == _INTRADAY_DISK_VER and hit.get("date8") == today8:
-            cached = hit.get("payload")
-            if (isinstance(cached, dict) and cached.get("count")
-                    and cached.get("date") == today8 and not cached.get("date_fallback")):
-                return cached
-    payload, resolved, fallback, points = _I.build_intraday_root_core(ctx, ts_code, date, today8)
+        if not refresh:
+            try:
+                hit = ctx.cache_read(cache_name)
+            except Exception:  # noqa: BLE001
+                hit = None
+            if isinstance(hit, dict) and hit.get("v") == _INTRADAY_DISK_VER and hit.get("date8") == today8:
+                cached = hit.get("payload")
+                if (isinstance(cached, dict) and cached.get("count")
+                        and cached.get("date") == today8 and not cached.get("date_fallback")):
+                    return cached
+    payload, resolved, fallback, points = _I.build_intraday_root_core(ctx, ts_code, date, today8, refresh=refresh)
     if postclose and cache_name and points and not fallback and resolved == today8:
         try:
             ctx.cache_write(cache_name, {"v": _INTRADAY_DISK_VER, "date8": today8, "payload": payload})
@@ -172,8 +178,13 @@ def register_root(ctx: Any) -> APIRouter:
               limit: int = Query(default=KLINE_LIMIT_DEFAULT),
               before: Optional[str] = Query(default=None),
               refresh: int = Query(default=0),
-              mf_lookback: Optional[int] = Query(default=None)) -> Dict[str, Any]:
-        return build_kline(ctx, ts_code, period=period, limit=limit, before=before, mf_lookback=mf_lookback)
+              mf_lookback: Optional[int] = Query(default=None),
+              include_mf: int = Query(default=1),
+              include_chips_meta: int = Query(default=0)) -> Dict[str, Any]:
+        return build_kline(ctx, ts_code, period=period, limit=limit, before=before,
+                           mf_lookback=mf_lookback, refresh=bool(refresh),
+                           include_mf=bool(include_mf),
+                           include_chips_meta=bool(include_chips_meta))
 
     @router.get("/kline_bg/{ts_code}")
     def kline_bg(ts_code: str, mode: str = Query(default="l2")) -> Dict[str, Any]:
@@ -186,7 +197,7 @@ def register_root(ctx: Any) -> APIRouter:
     @router.get("/intraday/{ts_code}")
     def intraday(ts_code: str, date: Optional[str] = Query(default=None),
                  refresh: int = Query(default=0)) -> Dict[str, Any]:
-        return build_intraday(ctx, ts_code, date=date)
+        return build_intraday(ctx, ts_code, date=date, refresh=bool(refresh))
 
     @router.get("/intraday_multi/{ts_code}")
     def intraday_multi(ts_code: str, days: Optional[int] = Query(default=None),

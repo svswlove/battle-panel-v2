@@ -52,7 +52,7 @@ EXPECTED_PATHS = {
     "/ui_notes/stage",
     # 2026-11-06 标注可删：单条 delete + 按阶段批量 purge（契约见 test_ops_ui_notes_delete.py）
     "/ui_notes/delete", "/ui_notes/purge",
-    "/ops.json", "/ops/run",
+    "/ops.json", "/ops/topology", "/ops/pulse", "/ops/log", "/ops/run",
     "/trade_mode",
     "/alert_plan/toggle", "/alert_plan/delete",
     # 2026-10-24 M1 补缺（A1~A4 + B1/B2 的 HTTP 壳）；A4 `/sector/restart` 2026-10-30 随 8002 下线摘除

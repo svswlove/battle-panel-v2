@@ -13,6 +13,7 @@
  */
 
 import { el, esc } from './board.js';
+import { mlBadgeHtml } from './mainline_view.js';
 
 const VIZ_SPARK_DAYS = 60;
 
@@ -108,11 +109,12 @@ function badgeOf(r) {
 }
 
 /** 悬停浮标内容（8002 `vizTipHtml` app.js:2242 逐字）。 */
-function tipHtml(r) {
+function tipHtml(r, ml) {
   const where = r.side === 'in' ? '前10%榜' : (r.side === 'out' ? '后10%榜' : '');
   const st = (where && r.streak != null && Math.abs(r.streak) >= 2)
     ? '　连续在' + where + ' ' + Math.abs(r.streak) + ' 日' : '';
-  return '<b>' + esc(r.name) + '</b>' + (r.l1 && r.l1 !== r.name ? ' <span style="color:var(--dim)">' + esc(r.l1) + '</span>' : '') + '<br>'
+  const mlTxt = ml && ml.label ? '　主线：<b>' + esc(ml.label) + '</b>' : '';
+  return '<b>' + esc(r.name) + '</b>' + (r.l1 && r.l1 !== r.name ? ' <span style="color:var(--dim)">' + esc(r.l1) + '</span>' : '') + mlTxt + '<br>'
     + '权重 <b>' + r.weight.toFixed(2) + '%</b>　权重变化 <span class="' + vizCls(r.dw) + '">' + vizFmt(r.dw) + ' pp</span><br>'
     + '活跃涨跌 <span class="' + vizCls(r.pct) + '">' + vizFmt(r.pct) + '%</span><br>'
     + '主力净流入 <span class="' + vizCls(r.flow) + '">' + vizFmt(r.flow, 1) + ' 亿</span>' + st
@@ -122,16 +124,17 @@ function tipHtml(r) {
 /** 8002 `vizBind` app.js:2252：悬停浮标 + 点击开卡（data-nocard 只给读数）。 */
 function vizBind(host, rows, o) {
   const byKey = new Map(rows.map((r) => [r.side + '|' + r.code, r]));
+  const mlOf = (r) => (o.idxMode ? null : (o.mainlineMap || {})[r.code]);
   const open = (r) => { if (o.tipHide) o.tipHide(); o.onOpen(r.code, r.name); };
   host.querySelectorAll('[data-vkey]').forEach((n) => {
     const r = byKey.get(n.dataset.vkey);
     if (!r) return;
-    n.addEventListener('mouseenter', (e) => o.tipShow(tipHtml(r), e));
+    n.addEventListener('mouseenter', (e) => o.tipShow(tipHtml(r, mlOf(r)), e));
     n.addEventListener('mousemove', (e) => o.tipShow(null, e, true));
     n.addEventListener('mouseleave', () => o.tipHide && o.tipHide());
     n.addEventListener('focus', () => {
       const b = n.getBoundingClientRect();
-      o.tipShow(tipHtml(r), { clientX: b.left + b.width, clientY: b.top });
+      o.tipShow(tipHtml(r, mlOf(r)), { clientX: b.left + b.width, clientY: b.top });
     });
     n.addEventListener('blur', () => o.tipHide && o.tipHide());
     if (n.hasAttribute('data-nocard')) return;
@@ -152,6 +155,7 @@ function vizBind(host, rows, o) {
  */
 export function renderGrid(o) {
   const { rows, C, levelName, idxMode } = o;
+  const mlMap = o.mainlineMap || {};
   const host = el('div');
   if (!rows.length) {
     host.append(el('div', { class: 'viz-cap' }, '该层暂无可视化数据'));
@@ -160,7 +164,7 @@ export function renderGrid(o) {
   const cell = (r) =>
     '<div class="viz-cell" tabindex="0" role="button" data-vkey="' + r.side + '|' + r.code + '" aria-label="'
     + esc(r.name) + '，权重变化 ' + vizFmt(r.dw) + ' 个百分点">'
-    + '<div class="n">' + esc(r.name) + badgeOf(r) + '</div>' + sparkSvg(C, r.j)
+    + '<div class="n">' + esc(r.name) + (!idxMode ? mlBadgeHtml(mlMap[r.code]) : '') + badgeOf(r) + '</div>' + sparkSvg(C, r.j)
     + '<div class="f"><span class="' + vizCls(r.dw) + '">' + vizFmt(r.dw) + 'pp</span>'
     + '<span class="' + vizCls(r.pct) + '">' + vizFmt(r.pct) + '%</span></div></div>';
   // 排序与表格保持一致：前10% 按区间 Δ 降序；后10% 按区间 Δ 升序；两栏都把退出行垫底。

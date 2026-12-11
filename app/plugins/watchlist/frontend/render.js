@@ -1,7 +1,144 @@
-// 自选池列表/卡片 HTML 构造与分组栏渲染
-import { esc, code6, num, pct, signCls, DOT_CLS, LV_CN } from './css.js';
+// ============================================================================
+// 职责：自选池分组体检摘要条、6 列高信号列表、关键防线与 v6 体检胶囊渲染
+// 设计初心：先做减法去噪（移除主力净额/5日背离/旧四态），再立主次分层，
+//           与选股页同源消费 /api/p/score/hints_map 10 字段，不重算打分。
+// 数据源与口径：focus_levels（经 buildLevelIndex + LV_CN 中文映射）、
+//               /api/p/score/hints_map（MOD.hints.map[code6]）、/api/p/watchlist/enriched。
+// 上下游调用：由 ../frontend.js 导入；依赖 ./css.js 的格式化与缓存常量。
+// ============================================================================
+import { esc, code6, num, pct, signCls, DOT_CLS, LV_CN, MOD } from './css.js';
 
 const REGIME_ORD = { '多': 4, '偏多': 3, '偏空': 2, '空': 1 };
+
+const WAVE_PILL = {
+  1: { cls: 'good', txt: '1波建仓' },
+  2: { cls: 'core', txt: '2波鱼身' },
+  3: { cls: 'warn', txt: '3波鱼尾' },
+};
+const CORE_HIGHLIGHTS = new Set(['流畅中军', '板块核心']);
+
+export const FILTER_LABELS = {
+  bad: '红灯',
+  buy: '买点',
+  near: '近防线',
+  core: 'S/A核心',
+};
+
+export function hintOf(code) {
+  const c6 = code6(code);
+  if (!c6 || !MOD.hints || !MOD.hints.map) return null;
+  return MOD.hints.map[c6] || null;
+}
+
+export function isRiskHit(hit) {
+  if (!hit || !Array.isArray(hit[2])) return false;
+  return hit[2].some((a) => a && a[0] === 'bad');
+}
+
+export function isStealthDist(it) {
+  return !!(it && it.risk_badge && it.risk_badge.stealth_dist);
+}
+
+export function stealthTip(it) {
+  if (!isStealthDist(it)) return '';
+  const rb = it.risk_badge;
+  const sp = rb.sm_q_pct != null && isFinite(Number(rb.sm_q_pct)) ? Math.round(Number(rb.sm_q_pct) * 100) + '%' : '—';
+  const vp = rb.vwap_pct != null && isFinite(Number(rb.vwap_pct)) ? Math.round(Number(rb.vwap_pct) * 100) + '%' : '—';
+  return '5m暗中派发（近5日Smart-Money Q分位 ' + sp + '，均价上方占比分位 ' + vp + '）';
+}
+
+export function isCoreHit(hit) {
+  if (!hit) return false;
+  const g = hit[6];
+  const pinch = hit[9];
+  return g === 'S' || g === 'A' || pinch === 'core';
+}
+
+export function isNearLevel(S, code) {
+  const lv = S.levels[code] || S.levels[code6(code)];
+  if (!lv || lv.distance_pct == null || !isFinite(Number(lv.distance_pct))) return false;
+  return lv.effective === false || Math.abs(Number(lv.distance_pct)) <= 2;
+}
+
+export function buildHintChips(hit, maxCount) {
+  if (!hit) return { hasData: false, hasBad: false, chips: [] };
+  const limit = maxCount || 4;
+  const alerts = Array.isArray(hit[2]) ? hit[2] : [];
+  const wave = Number(hit[1] || 0);
+  const highs = Array.isArray(hit[3]) ? hit[3] : [];
+  const hasBad = alerts.some((a) => a && a[0] === 'bad');
+  const chips = [];
+  for (const a of alerts) {
+    if (chips.length >= limit) break;
+    if (a && a[0] === 'bad' && a[1]) chips.push({ cls: 'bad', txt: a[1] });
+  }
+  for (const a of alerts) {
+    if (chips.length >= limit) break;
+    if (a && a[0] !== 'bad' && a[1]) chips.push({ cls: 'warn', txt: a[1] });
+  }
+  if (wave && WAVE_PILL[wave] && chips.length < limit) {
+    chips.push(WAVE_PILL[wave]);
+  }
+  if (!hasBad) {
+    for (const hl of highs) {
+      if (chips.length >= limit) break;
+      if (hl) chips.push({ cls: CORE_HIGHLIGHTS.has(hl) ? 'core' : 'good', txt: hl });
+    }
+  }
+  return { hasData: true, hasBad, chips };
+}
+
+export function hintTip(hit) {
+  if (!hit) return '暂无 v6 体检数据';
+  const parts = [];
+  if (hit[4]) parts.push(hit[4]);
+  if (hit[7] != null && isFinite(Number(hit[7]))) {
+    parts.push('板块核心分 ' + Number(hit[7]).toFixed(1) + (hit[8] ? '（板块第' + hit[8] + '名）' : ''));
+  }
+  return parts.join('｜') || '平稳观察';
+}
+
+export function filterGroupItems(S, items, isSec) {
+  if (isSec || !S.filter) return items;
+  const f = S.filter;
+  return items.filter((it) => {
+    const hit = hintOf(it.code);
+    if (f === 'bad') return isRiskHit(hit) || isStealthDist(it);
+    if (f === 'buy') return (it.badges || []).length > 0;
+    if (f === 'near') return isNearLevel(S, it.code);
+    if (f === 'core') return isCoreHit(hit);
+    return true;
+  });
+}
+
+export function summaryBarHtml(S, items, isSec) {
+  if (isSec || !items.length) return '';
+  let nBad = 0, nBuy = 0, nNear = 0, nCore = 0;
+  for (const it of items) {
+    const hit = hintOf(it.code);
+    if (isRiskHit(hit) || isStealthDist(it)) nBad += 1;
+    if ((it.badges || []).length > 0) nBuy += 1;
+    if (isNearLevel(S, it.code)) nNear += 1;
+    if (isCoreHit(hit)) nCore += 1;
+  }
+  const pill = (key, cls, label, count) => {
+    const on = key ? (S.filter === key) : !S.filter;
+    const zero = key && count === 0 ? ' is-zero' : '';
+    return '<button type="button" class="wl-sum-pill ' + cls + (on ? ' is-on' : '') + zero
+      + '" data-filter="' + key + '" aria-pressed="' + String(on) + '">'
+      + label + ' <b>' + count + '</b></button>';
+  };
+  const asof = MOD.hints && MOD.hints.asof
+    ? '<span class="wl-sum-asof" title="v6 打分与体检收盘口径">v6口径 ' + esc(MOD.hints.asof) + '</span>'
+    : '';
+  return pill('', '', '本组', items.length)
+    + '<span class="wl-sum-sep" aria-hidden="true">｜</span>'
+    + pill('bad', 'is-bad', '🔴 红灯', nBad)
+    + pill('buy', 'is-buy', '⚡ 买点', nBuy)
+    + pill('near', 'is-near', '🛡 近防线', nNear)
+    + pill('core', 'is-core', '⭐ S/A核心', nCore)
+    + asof;
+}
 
 export function buildLevelIndex(payload) {
   const out = {};
@@ -23,12 +160,14 @@ export function buildLevelIndex(payload) {
 
 export function levelHtml(S, code) {
   const lv = S.levels[code] || S.levels[code6(code)];
-  if (!lv) return '<div class="wl-lvrow" title="最近关键位（focus_levels，只读）">关键位 <b>—</b></div>';
+  if (!lv) return '<div class="wl-lvrow" title="最近关键防线（focus_levels，只读）">防线 <b>—</b></div>';
   const d = Number(lv.distance_pct);
-  const mark = lv.effective === false ? '（已破）' : '';
-  const c = Math.abs(d) <= 1 ? 'is-near' : (d > 0 ? 'up' : 'down');
-  return '<div class="wl-lvrow" title="最近关键位（focus_levels，只读；已破档也显示）">关键位 <b class="'
-    + c + '">' + esc(LV_CN[lv.level_type] || lv.level_type || '—') + ' ' + num(lv.price, 3) + mark + '</b> '
+  const broken = lv.effective === false;
+  const near = !broken && Math.abs(d) <= 2;
+  const cls = broken ? ' is-broken' : (near ? ' is-near' : '');
+  const mark = broken ? '·已破' : '';
+  return '<div class="wl-lvrow' + cls + '" title="最近关键防线（focus_levels，只读；已破或 ≤2% 高亮）">防线 <b>'
+    + esc(LV_CN[lv.level_type] || lv.level_type || '—') + ' ' + num(lv.price, 2) + mark + '</b> '
     + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</div>';
 }
 
@@ -38,14 +177,23 @@ export function sortedGroupItems(S, items, isSec) {
   const mul = S.sort.dir === 'asc' ? 1 : -1;
   const valOf = (it) => {
     const q = it.quote || {};
-    if (k === 'price') return q.price;
     if (k === 'chg') return isSec ? it.pct : q.change_pct;
     if (k === 'regime') return REGIME_ORD[it.regime] || 0;
-    if (k === 'flow') return it.flow;
-    if (k === 'div') return it.div;
+    if (k === 'score') {
+      const hit = hintOf(it.code);
+      return (hit && hit[5] != null) ? Number(hit[5]) : null;
+    }
+    if (k === 'hint_tier') {
+      const hit = hintOf(it.code);
+      if (!hit || hit[0] == null) return null;
+      const sc = hit[5] != null ? Number(hit[5]) : 0;
+      return Number(hit[0]) * 1000 + sc;
+    }
     if (k === 'lv') {
       const lv = S.levels[it.code] || S.levels[code6(it.code)];
-      return lv && lv.distance_pct != null ? Math.abs(Number(lv.distance_pct)) : null;
+      if (!lv || lv.distance_pct == null) return null;
+      const absD = Math.abs(Number(lv.distance_pct));
+      return lv.effective === false ? (-1000 + absD) : absD;
     }
     return it.order;
   };
@@ -63,52 +211,89 @@ export function sortedGroupItems(S, items, isSec) {
 function listStockRowHtml(S, it, idx) {
   const q = it.quote || {};
   const l2 = (it.sector || {}).l2 || {};
-  const rg = it.regime || '';
-  const rcls = (rg === '多' || rg === '偏多') ? ' is-bull' : ((rg === '空' || rg === '偏空') ? ' is-bear' : '');
-  const dot = DOT_CLS[rg] || 'dot-flat';
+  const hit = hintOf(it.code);
+  const { hasData, hasBad, chips } = buildHintChips(hit, 4);
   const badges = (it.badges || []).slice(0, 2).map((b) => (
     '<span class="wl-bd" title="' + esc((b && b.desc) || '') + '">' + esc(b && b.label) + '</span>'
   )).join('');
-  const l2rg = l2.regime || '';
-  const sdot = DOT_CLS[l2rg] || 'dot-flat';
-  const scls = (l2rg === '多' || l2rg === '偏多') ? ' is-bull' : ((l2rg === '空' || l2rg === '偏空') ? ' is-bear' : '');
-  const secHtml = l2.name ? (
-    '<span class="wl-chip is-link' + scls + '" data-role="sector" data-open-amv="' + esc(l2.code)
-    + '" data-open-name="' + esc(l2.name) + '" data-code="' + esc(l2.code)
-    + '" data-name="' + esc(l2.name) + '"><span class="wl-cnm">' + esc(l2.name)
-    + '</span><i class="wl-dot ' + sdot + '"></i></span>'
-  ) : '<span class="wl-list-lv">—</span>';
-  const fl = (it.flow == null || !isFinite(Number(it.flow))) ? null : Number(it.flow);
-  const dv = (it.div == null || !isFinite(Number(it.div))) ? null : Number(it.div);
-  const lv = S.levels[it.code] || S.levels[code6(it.code)];
-  let lvCell = '<span class="wl-list-lv">—</span>';
-  if (lv) {
-    const d = Number(lv.distance_pct);
-    const c = Math.abs(d) <= 1 ? 'is-near' : (d > 0 ? 'up' : 'down');
-    const mark = lv.effective === false ? '·破' : '';
-    lvCell = '<span class="wl-list-lv"><b class="' + c + '">'
-      + esc(LV_CN[lv.level_type] || lv.level_type || '—') + mark + '</b> '
-      + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</span>';
+
+  // 列 3：v6 打分 & 板块位
+  const scVal = (hit && hit[5] != null && isFinite(Number(hit[5]))) ? Number(hit[5]).toFixed(1) : '';
+  const scGrade = (hit && hit[6]) ? String(hit[6]) : '';
+  const scTop = scVal
+    ? '<div class="wl-sc-top"><span class="wl-sc-val">' + esc(scVal) + '</span>'
+      + (scGrade ? '<i class="wl-dsg g-' + esc(scGrade) + '">' + esc(scGrade) + '</i>' : '') + '</div>'
+    : '<div class="wl-sc-top"><span class="wl-hint-calm">—</span></div>';
+  const secRank = (hit && hit[8] != null && Number(hit[8]) > 0)
+    ? '<span class="wl-sec-rk" title="板块核心排名第 ' + esc(String(hit[8])) + ' 名">' + '#' + esc(String(hit[8])) + '</span>'
+    : '';
+  const tc = (it.sector || {}).true_cluster || null;
+  const tcLink = (tc && tc.name && tc.name !== l2.name)
+    ? ' <span class="wl-sec-link" data-role="sector" data-open-amv="' + esc(tc.code || '')
+      + '" data-open-name="' + esc(tc.name) + '" data-code="' + esc(tc.code || '')
+      + '" data-name="' + esc(tc.name) + '" title="'
+      + esc((tc.is_implicit ? '隐性认领主线' : '市场定价实跟主线') + '：' + tc.name
+        + '（20日相关 ' + (tc.ew20 != null ? tc.ew20 : '—') + (tc.driver_name ? ' · 联动 ' + tc.driver_name : '') + '）')
+      + '">' + esc((tc.is_implicit ? '隐性·' : '实跟·') + tc.name) + '</span>'
+    : '';
+  const secLink = (l2.name
+    ? '<span class="wl-sec-link" data-role="sector" data-open-amv="' + esc(l2.code)
+      + '" data-open-name="' + esc(l2.name) + '" data-code="' + esc(l2.code)
+      + '" data-name="' + esc(l2.name) + '" title="点开板块详情：' + esc(l2.name) + '">'
+      + esc(l2.name) + '</span>'
+    : '<span class="wl-hint-calm">—</span>') + tcLink;
+  const scoreCol = '<div class="wl-sc-cell">' + scTop + '<div class="wl-sc-sec">' + secLink + secRank + '</div></div>';
+
+  // 列 4：体检与要点提示（宽列 C 位）
+  const stealth = isStealthDist(it);
+  const rowHasBad = hasBad || stealth;
+  const allChips = stealth ? [{ cls: 'bad', txt: '5m暗中派发' }].concat(chips.slice(0, 3)) : chips;
+  const tipStr = [stealth ? stealthTip(it) : '', hasData ? hintTip(hit) : ''].filter(Boolean).join('｜');
+  let hintsCol = '<span class="wl-hint-calm">—</span>';
+  if (hasData || stealth) {
+    hintsCol = allChips.length
+      ? '<div class="wl-hints" title="' + esc(tipStr) + '">'
+        + allChips.map((c) => '<span class="wl-htag ' + c.cls + '">' + esc(c.txt) + '</span>').join('')
+        + '</div>'
+      : '<span class="wl-hint-calm" title="' + esc(tipStr) + '">平稳观察</span>';
   }
-  return '<tr class="wl-tr" draggable="true" data-code="' + esc(it.code) + '" data-kind="stock"'
-    + ' data-group="' + esc(it.group || '') + '">'
-    + '<td class="wl-ord">' + (idx + 1) + '</td>'
-    + '<td><span class="wl-cd is-link" data-role="kline" data-open-kline="' + esc(it.code)
+
+  // 列 5：关键防线（仅已破或 ≤2% 高对比强调）
+  const lv = S.levels[it.code] || S.levels[code6(it.code)];
+  let lvCell = '<span class="wl-list-lv is-calm">—</span>';
+  if (lv && lv.distance_pct != null && isFinite(Number(lv.distance_pct))) {
+    const d = Number(lv.distance_pct);
+    const broken = lv.effective === false;
+    const near = !broken && Math.abs(d) <= 2;
+    const lvCls = broken ? 'is-broken' : (near ? 'is-near' : 'is-calm');
+    const mark = broken ? '·已破' : '';
+    const lvTip = (LV_CN[lv.level_type] || lv.level_type || '关键位') + ' ' + num(lv.price, 2) + mark;
+    lvCell = '<span class="wl-list-lv ' + lvCls + '" title="' + esc(lvTip) + '">'
+      + '<span>' + esc(LV_CN[lv.level_type] || lv.level_type || '—') + mark + '</span>'
+      + '<span>' + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</span></span>';
+  }
+
+  const qsrc = (S.mode === 'live' && it.quote_source === 'live') ? '实时（tick_feed）' : '收盘';
+  return '<tr class="wl-tr' + (rowHasBad ? ' is-risk' : '') + '" draggable="true" data-code="' + esc(it.code)
+    + '" data-kind="stock" data-group="' + esc(it.group || '') + '">'
+    + '<td><div class="wl-stk-cell">'
+    + '<div class="wl-stk-top"><span class="wl-nm is-link" data-role="kline" data-open-kline="' + esc(it.code)
     + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
-    + '" data-name="' + esc(it.name) + '">' + esc(code6(it.code)) + '</span></td>'
-    + '<td><div class="wl-list-name"><span class="wl-nm is-link" data-role="kline" data-open-kline="'
-    + esc(it.code) + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
-    + '" data-name="' + esc(it.name) + '">' + esc(it.name || code6(it.code)) + '</span>' + badges + '</div></td>'
-    + '<td><span class="wl-chip' + rcls + '"><i class="wl-dot ' + dot + '"></i>' + esc(rg || '—') + '</span></td>'
-    + '<td class="n">' + num(q.price, 2) + '</td>'
-    + '<td class="n"><span class="' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></td>'
-    + '<td class="n"><span class="' + (fl == null ? '' : signCls(fl)) + '">'
-    + (fl == null ? '—' : ((fl > 0 ? '+' : '') + fl.toFixed(1) + '亿')) + '</span></td>'
-    + '<td class="n"><span class="' + (dv == null ? '' : signCls(dv)) + '">'
-    + (dv == null ? '—' : ((dv > 0 ? '+' : '') + dv.toFixed(1) + 'pp')) + '</span></td>'
-    + '<td>' + secHtml + '</td><td class="n">' + lvCell + '</td>'
-    + '<td class="wl-list-act"><button type="button" class="wl-x" data-role="remove" data-code="'
-    + esc(it.code) + '" title="移出自选池">✕</button></td></tr>';
+    + '" data-name="' + esc(it.name) + '">' + esc(it.name || code6(it.code)) + '</span>' + badges + '</div>'
+    + '<div class="wl-stk-sub"><span class="wl-cd is-link" data-role="kline" data-open-kline="' + esc(it.code)
+    + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
+    + '" data-name="' + esc(it.name) + '">' + esc(code6(it.code)) + '</span></div>'
+    + '</div></td>'
+    + '<td class="n"><div class="wl-px-cell" title="' + qsrc + '">'
+    + '<span class="wl-px-main">' + num(q.price, 2) + '</span>'
+    + '<span class="wl-px-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span>'
+    + '</div></td>'
+    + '<td>' + scoreCol + '</td>'
+    + '<td class="wl-col-hints">' + hintsCol + '</td>'
+    + '<td class="n">' + lvCell + '</td>'
+    + '<td class="wl-list-act"><div class="wl-act-box"><span class="wl-ord" title="拖拽可改序或拖到分组标签换组">'
+    + (idx + 1) + '</span><button type="button" class="wl-x" data-role="remove" data-code="'
+    + esc(it.code) + '" title="移出自选池">✕</button></div></td></tr>';
 }
 
 function listSectorRowHtml(it, idx) {
@@ -130,11 +315,12 @@ function listSectorRowHtml(it, idx) {
 }
 
 export function listTableHtml(S, items, isSec) {
-  const th = (label, key, cls) => {
+  const th = (label, key, cls, tip) => {
     const on = S.sort && S.sort.key === key;
     const arr = on ? (S.sort.dir === 'asc' ? ' ↑' : ' ↓') : '';
     return '<th class="' + (cls || '') + (key ? ' is-sort' : '') + (on ? ' is-on' : '')
-      + '"' + (key ? ' data-sort="' + key + '"' : '') + '>' + label + arr + '</th>';
+      + '"' + (key ? ' data-sort="' + key + '"' : '')
+      + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + label + arr + '</th>';
   };
   const ordered = sortedGroupItems(S, items, isSec);
   if (isSec) {
@@ -144,10 +330,12 @@ export function listTableHtml(S, items, isSec) {
       + '</tr></thead><tbody>' + ordered.map(listSectorRowHtml).join('') + '</tbody></table></div>';
   }
   return '<div class="wl-list-wrap"><table class="wl-list-tbl"><thead><tr>'
-    + th('#', 'order') + th('代码') + th('名称 / 买点') + th('多空', 'regime')
-    + th('现价', 'price', 'n') + th('涨跌%', 'chg', 'n')
-    + th('主力', 'flow', 'n') + th('5日背离', 'div', 'n')
-    + th('所属板块') + th('关键位', 'lv', 'n') + '<th></th>'
+    + th('标的', '', '', '名称为主 + 今日买点短标 + 6位代码')
+    + th('现价 / 涨跌%', 'chg', 'n', '点击按涨跌幅排序')
+    + th('v6打分 & 板块位', 'score', '', '点击按 v6 通用打分排序；次行点击板块名开板块详情')
+    + th('体检与要点提示', 'hint_tier', 'wl-col-hints', '点击按清爽度/风险等级排序（与选股页同源）')
+    + th('关键防线', 'lv', 'n', '首次点击升序：已破与 ≤2% 临近防线置顶')
+    + th('#', 'order', 'n', '点击恢复手动拖拽序')
     + '</tr></thead><tbody>' + ordered.map((it, idx) => listStockRowHtml(S, it, idx)).join('') + '</tbody></table></div>';
 }
 

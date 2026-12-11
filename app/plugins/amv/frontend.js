@@ -46,6 +46,8 @@ export default {
     slot: "main",
     order: 30,
     async mount(root, ctx) {
+      this._root = root;
+      this._ctx = ctx;
       root.textContent = "";
       const card = div("amv-card");
       root.append(card);
@@ -84,13 +86,15 @@ export default {
       );
       card.append(grid2);
 
-      // 全A 指数快照（all_a_latest.json，只读）
+      // 全A 指数快照（all_a_latest.json，盘中/收盘过渡期自动叠加 880008.SH 实时）
       try {
         const aa = await ctx.api.get("/all_a");
+        const isLive = aa.live_phase === "intraday" || aa.live_phase === "post_close_transition";
+        const tag = aa.live_phase === "post_close_transition" ? "（收盘实时）" : (isLive ? "（实时）" : "");
         const g3 = div("amv-grid");
         g3.append(
-          box("全A 收盘", aa.close == null ? "—" : Number(aa.close).toFixed(2)),
-          box("全A 涨跌", aa.pct == null ? "—" : fmtPct(aa.pct)),
+          box("全A 收盘" + tag, aa.close == null ? "—" : Number(aa.close).toFixed(2)),
+          box("全A 涨跌" + tag, aa.pct == null ? "—" : fmtPct(aa.pct)),
           box("距 MA5", aa.dist5_pct == null ? "—" : fmtPct(aa.dist5_pct)),
           box("涨 / 跌家数", `${aa.up_count ?? "—"} / ${aa.down_count ?? "—"}`),
         );
@@ -116,14 +120,16 @@ export default {
         table.append(thead, tbody); card.append(table);
       } catch (e) { card.append(div("amv-sub", `指数表加载失败：${e.message || e}`)); }
     },
-    async unmount() {},
-    async refresh() {}
+    async unmount() { this._root = null; this._ctx = null; },
+    async refresh() { if (this._root && this._ctx) await this.mount(this._root, this._ctx); }
   }, {
     id: "amv.hcl",
     title: "HCL 离散度",
     slot: "main",
     order: 35,
     async mount(root, ctx) {
+      this._root = root;
+      this._ctx = ctx;
       root.textContent = "";
       const card = div("amv-card");
       root.append(card);
@@ -162,7 +168,7 @@ export default {
       card.append(grid);
       card.append(div("amv-sub", "口径：同花顺申万2021 二级行业（90 个，与板块页面同源）90 日累计收益横截面标准差×4（hcl_calc_ths.py 落盘，本卡只读不重算）；区间 30–70 正常、>70 分化；历史仅约 4 年，分位/峰值为窗口内值"));
     },
-    async unmount() {},
-    async refresh() {}
+    async unmount() { this._root = null; this._ctx = null; },
+    async refresh() { if (this._root && this._ctx) await this.mount(this._root, this._ctx); }
   }]
 };

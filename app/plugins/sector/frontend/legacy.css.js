@@ -72,7 +72,7 @@ html{
 
 .sector-card .seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--paper-deep)}
 .sector-card .seg-btn{font-family:var(--ui);font-size:11.5px;padding:3px 9px;border:0;background:transparent;color:var(--ink-2);cursor:pointer;white-space:nowrap;line-height:1.6;transition:background .12s ease,color .12s ease}
-.sector-card .seg-btn + .seg-btn{border-left:1px solid var(--line-soft)}
+.sector-card .seg-btn + .seg-btn{border-left:0}
 .sector-card .seg-btn:hover{background:var(--accent-light)}
 .sector-card .seg-btn.active{background:var(--accent);color:var(--accent-on);font-weight:600}
 
@@ -485,6 +485,11 @@ html{
 .sector-modal .card-tbl .ds-g.g-B{color:var(--fg)}
 .sector-modal .card-tbl .ds-g.g-C{color:var(--dim)}
 .sector-modal .card-tbl .ds-g.g-D{color:var(--down)}
+.sector-modal .card-tbl .ds-ptag{display:inline-block;margin-left:3px;padding:0 3px;border-radius:2px;font-family:var(--font-ui);font-size:9.5px;line-height:1.45;vertical-align:middle}
+.sector-modal .card-tbl .ds-ptag.p-core{background:var(--accent-light);color:var(--accent)}
+.sector-modal .card-tbl .ds-ptag.p-head{background:var(--warn-bg);color:var(--warn-ink,var(--warn))}
+.sector-modal .card-tbl .ds-ptag.p-tail{background:var(--card2);color:var(--dim)}
+.sector-modal .card-tbl .ds-ptag.p-red{background:var(--danger-bg);color:var(--danger-ink,var(--danger))}
 .sector-modal .card-sub-score{margin-left:8px;font-size:10px;font-weight:400;color:var(--dim)}
 .sector-modal .card-sub-score.is-stale{color:var(--warn-ink)}
 .sector-modal .card-sub-score.is-off{color:var(--dim);opacity:.8}

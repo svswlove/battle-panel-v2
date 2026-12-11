@@ -259,6 +259,15 @@ def create_app(
 
             get_feed().start()
             logger.info("PANEL_V2_FEED=1，QMT feed 已启动")
+        _lq_env = os.environ.get("PANEL_V2_LIVE_QUOTES")
+        _start_lq = (_lq_env == "1") or (
+            _lq_env != "0" and os.environ.get("PANEL_V2_FEED", "0") == "1"
+        )
+        if _start_lq:
+            from app.core import live_quotes as _live_quotes  # noqa: PLC0415
+
+            _live_quotes.start_hub()
+            logger.info("LiveQuoteHub 后台行情中枢已启动")
         try:
             yield
         finally:
@@ -266,6 +275,13 @@ def create_app(
                 _prewarm.stop()
             except Exception:  # noqa: BLE001
                 pass
+            if _start_lq or "app.core.live_quotes" in sys.modules:
+                try:
+                    mod_lq = sys.modules.get("app.core.live_quotes")
+                    if mod_lq is not None:
+                        mod_lq.stop_hub()
+                except Exception:  # noqa: BLE001
+                    pass
             if os.environ.get("PANEL_V2_FEED", "0") == "1" or "app.core.feed" in sys.modules:
                 try:
                     mod = sys.modules.get("app.core.feed")
@@ -376,6 +392,13 @@ def create_app(
         from app.core import prewarm as _prewarm  # noqa: PLC0415
 
         return {"ok": True, **_prewarm.status_snapshot()}
+
+    @app.get("/api/live_quotes/status")
+    def live_quotes_status() -> dict[str, Any]:
+        """统一实时行情中枢状态（只读）：采集轮次、收盘定格、环形缓存深度、最近错误。"""
+        from app.core import live_quotes as _live_quotes  # noqa: PLC0415
+
+        return {"ok": True, **_live_quotes.live_status()}
 
     @app.get("/_plugins")
     def list_plugins() -> dict[str, Any]:

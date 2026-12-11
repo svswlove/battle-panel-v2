@@ -106,7 +106,8 @@ function fakeData() {
 
 // ---------------------------------------------------------------- 3/4 源码契约
 {
-  const frontend = fs.readFileSync(path.join(PLUGIN, 'frontend.js'), 'utf8');
+  const frontend = fs.readFileSync(path.join(PLUGIN, 'frontend.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(PLUGIN, 'frontend/board_ui.js'), 'utf8');
   const css = fs.readFileSync(path.join(PLUGIN, 'frontend/legacy.css.js'), 'utf8');
   const detail = fs.readFileSync(path.join(PLUGIN, 'frontend/detail.js'), 'utf8');
 
@@ -116,9 +117,9 @@ function fakeData() {
   assert.ok(frontend.includes('li.idx-detail') || frontend.includes("class: 'idx-detail'"),
     '指数右栏内联详情必须存在（li.idx-detail）');
   assert.ok(frontend.includes('mountDetail'), '右栏走 mountDetail 复用同一套卡片渲染');
-  assert.ok(/onSelect:\s*\(code, nm\)\s*=>\s*\{\s*this\.idxSel = code;\s*this\._renderIdx\(\);\s*\}/.test(frontend),
+  assert.ok(/onSelect:\s*\(code(?:,\s*nm)?\)\s*=>\s*\{\s*(?:this|c)\.idxSel = code;\s*(?:this|c)\._renderIdx\(\);\s*\}/.test(frontend),
     '指数行点击 = 只切右栏（不再顺带弹卡）');
-  assert.ok(/onOpen:\s*\(code, nm\)\s*=>\s*this\._openDetail\(code, nm, 'INDEX'\)/.test(frontend),
+  assert.ok(/onOpen:\s*\(code, nm\)\s*=>\s*(?:this|c)\._openDetail\(code, nm, 'INDEX'\)/.test(frontend),
     '指数行仍保留弹详情卡入口（名称/右键）');
   assert.ok(!frontend.includes('lists.topIn.length + lists.exitsIn.length'),
     '标题不能再用 10% 切片计数（6 个）冒充全量');

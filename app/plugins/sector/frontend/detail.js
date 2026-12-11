@@ -17,9 +17,10 @@
 import { el, esc, heatGrid } from './board.js';
 import {
   LV_TAG, SCALE_A, CARD_COLS, clsNum, fmtPctNum,
-  ensureScore, attachScore, scoreNoteHtml, sparkInner, pxZoneInner,
-  secRankTip, stgBadge, buildThead, buildTbody, detailSkeletonHtml,
+  ensureScore, attachScore, scoreNoteHtml, liveBadgeHtml, sparkInner, pxZoneInner,
+  secRankTip, buildThead, buildTbody, detailSkeletonHtml,
 } from './detail_render.js';
+import { mlBadgeHtml } from './mainline_view.js';
 
 /* ---------------------------------------------------------------- 详情卡 */
 
@@ -113,7 +114,7 @@ export function openDetail(o) {
       if (closed || !mask.isConnected || mySeq !== st.reqSeq) return;
       delete box.dataset.bound;      // paintCard 重建整块 DOM → 允许重绑事件
       attachScore((mem2 && mem2.rows) || []);
-      paintCard(box, oi, sr2, mem2, ct2, kl2, { sortKey: 'd_contrib', dir: 1 }, close);
+      paintCard(box, oi, sr2, mem2, ct2, kl2, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all' }, close);
     });
   };
   oi.onPeriodIn = reloadIn;
@@ -122,7 +123,7 @@ export function openDetail(o) {
   fetchDetail(o.api, oi).then(([sr, mem, ct, kl]) => {
     if (closed || !mask.isConnected || initSeq !== st.reqSeq) return;
     attachScore((mem && mem.rows) || []);
-    paintCard(box, oi, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1 }, close);
+    paintCard(box, oi, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all' }, close);
   });
 
   return { close };
@@ -182,7 +183,7 @@ export function mountDetail(host, o) {
   fetchDetail(o.api, o).then(([sr, mem, ct, kl]) => {
     if (dead || !box.isConnected) return;
     attachScore((mem && mem.rows) || []);
-    paintCard(box, o, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1 }, noop);
+    paintCard(box, o, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all' }, noop);
     // 内联场景「↻ 重算」= 原地重挂（弹卡版是关掉再开一张）；✕ 由 CSS 隐藏。
     const rf = box.querySelector('.card-refresh');
     if (rf && o.onRemount) {
@@ -257,10 +258,11 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
       + '<div class="ctb-sum">合计 <b class="' + clsNum(p.total) + '">' + F_CT(p.total) + '</b>'
       + '<span class="ctb-sub">' + esc(String(ct.d0 || '').slice(5)) + '→' + esc(String(ct.d1 || '').slice(5))
       + ' · ' + ct.n + ' 只' + (ct.n_bj ? '（剔北交 ' + ct.n_bj + '）' : '') + '</span></div>'
-      + '<div class="ctb-note">AMV 涨幅 <b>' + fr2(ct.amv_pct) + '</b>　价格涨幅 <b>'
+      + '<div class="ctb-note">AMV 涨幅 <b>' + fr2(ct.amv_pct) + '</b>　价格涨幅'
+      + liveBadgeHtml(ct.px_pct_live, ct.live_phase, ct.px_pct_date, null) + ' <b>'
       + fr2(ct.px_pct) + '</b>　差额 <b>' + (ct.cmp && ct.cmp.gap != null
         ? ((ct.cmp.gap > 0 ? '+' : '') + Number(ct.cmp.gap).toFixed(2) + 'pp') : '—')
-      + '</b>' + (ct.cmp ? stgBadge(ct.cmp) : '') + '</div>'
+      + '</b></div>'
       + '</div>'
       + structBlock(ct)
       + topBlock(ct);
@@ -288,24 +290,19 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
       + '</div>';
   }
 
-  /* Top 贡献股（2026-10-27 补）：谁在拉这个板块，以及每只是哪类驱动。
-   * driver 是逐股近似口径（AMV涨幅 vs 价格涨幅的差），不是板块四档徽标。 */
+  /* Top 贡献股：谁在拉这个板块。 */
   function topBlock(ct) {
     const t = (ct && Array.isArray(ct.top)) ? ct.top : [];
     if (!t.length) return '';
     const fp = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(3));
     const fr = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%');
-    const rows = t.map((r) => {
-      /* Top 贡献股也用同一套徽标（标签文字 + 方向色 + 形状强弱） */
-      const stLike = r.driver ? { tag: r.driver, label: r.driver, dir: r.dir || 'flat' } : null;
-      return '<div class="tp-row">'
-        + '<span class="tp-nm" title="' + esc(r.code) + '">' + esc(r.name) + '</span>'
-        + '<span class="tp-d ' + clsNum(r.delta_pp) + '">' + fp(r.delta_pp) + '<i>pp</i></span>'
-        + '<span class="tp-p ' + clsNum(r.px_pct) + '">' + fr(r.px_pct) + '</span>'
-        + stgBadge(stLike) + '</div>';
-    }).join('');
+    const rows = t.map((r) => '<div class="tp-row">'
+      + '<span class="tp-nm" title="' + esc(r.code) + '">' + esc(r.name) + '</span>'
+      + '<span class="tp-d ' + clsNum(r.delta_pp) + '">' + fp(r.delta_pp) + '<i>pp</i></span>'
+      + '<span class="tp-p ' + clsNum(r.px_pct) + '">' + fr(r.px_pct) + '</span>'
+      + '</div>').join('');
     return '<div class="top-contrib"><div class="tc-hd">Top 贡献股'
-      + '<span class="tc-sub">Δpp · 区间价格 · 驱动</span></div>' + rows + '</div>';
+      + '<span class="tc-sub">Δpp · 区间价格</span></div>' + rows + '</div>';
   }
 
   // 成分股
@@ -313,10 +310,51 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
   const memTotal = (mem && mem.n_total != null) ? mem.n_total : rows0.length;
   const memErr = (mem && mem.__err) || null;
 
+  const secMl = (mem && !mem.__err && mem.sector_mainline) || null;
+  const mlDaysTxt = secMl
+    ? (secMl.badge_key === 'broken'
+      ? (secMl.cooldown_left ? ('冷却剩 ' + secMl.cooldown_left + ' 日') : '今日走坏出池')
+      : ('在池 ' + (secMl.days_in_pool || 0) + ' 日'))
+    : '';
+  const mlV3Tags = [];
+  if (secMl && secMl.macro_theme_name) mlV3Tags.push('赛道：' + secMl.macro_theme_name);
+  if (secMl && secMl.crowd_score != null) {
+    mlV3Tags.push((secMl.crowd_warn ? '拥挤预警 ' : '拥挤分 ') + Number(secMl.crowd_score).toFixed(0));
+  }
+  if (secMl && secMl.ex_topK_breadth != null) {
+    mlV3Tags.push('去头广度 ' + (Number(secMl.ex_topK_breadth) * 100).toFixed(0) + '%');
+  }
+  if (secMl && secMl.echelon_label && secMl.echelon_label !== '无梯队') mlV3Tags.push(secMl.echelon_label);
+  const mlNoteHtml = (secMl && secMl.reason)
+    ? '<div class="card-ml-note"><b>' + esc((secMl.grade || 'D') + '级 · ' + (secMl.label || ''))
+      + '</b> · ' + esc(mlDaysTxt)
+      + (mlV3Tags.length ? (' · ' + esc(mlV3Tags.join(' · '))) : '')
+      + ' ｜ ' + esc(secMl.reason) + '</div>'
+    : '';
+  let nLead = 0, nCore = 0;
+  for (const r of rows0) {
+    const k = r.role && r.role.key;
+    if (k === 'leader') nLead++;
+    else if (k === 'core') nCore++;
+  }
+  const rfCur = state.roleFilter || 'all';
+  const roleFilterBar = (nLead + nCore > 0)
+    ? '<div class="sec-role-filter" role="group" aria-label="龙头中军筛选">'
+      + [
+        { k: 'all', t: '全部 (' + rows0.length + ')' },
+        { k: 'lc', t: '龙头/中军 (' + (nLead + nCore) + ')' },
+        { k: 'leader', t: '仅龙头 (' + nLead + ')' },
+        { k: 'core', t: '仅中军 (' + nCore + ')' },
+      ].map((f) => '<button type="button" class="sec-rf-btn' + (rfCur === f.k ? ' on' : '')
+        + '" data-rf="' + f.k + '">' + f.t + '</button>').join('')
+      + '</div>'
+    : '';
+
   const lvCls = 'lv-' + String(level || '').toLowerCase();
   box.innerHTML = '<div class="card-hd">'
     + '<span class="card-nm">' + esc(name || code) + '</span>'
     + '<span class="pin-lv ' + esc(lvCls) + '">' + (LV_TAG[level] || level || '') + '</span>'
+    + mlBadgeHtml(secMl)
     + '<span class="card-sub">' + (date ? '<b>' + esc(date) + '</b> · ' : '')
     + esc(code) + (srok && sr.n_members != null ? ' · ' + sr.n_members + '只' : '') + '</span>'
     + '<span class="card-periods" role="group" aria-label="周期（与板块页周期选择一致）">'
@@ -327,6 +365,7 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
     + '<span class="card-hd-right">'
     + '<button class="card-refresh" title="重算本卡：重新拉一次数据（数据出现整列「—」时点它）">↻</button>'
     + '<button class="card-x" aria-label="关闭">✕</button></span></div>'
+    + mlNoteHtml
     + '<div class="card-body">'
     + '<div class="card-left">'
     + '<div class="card-block">'
@@ -346,7 +385,8 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
     + '<div class="pin-cells">'
     + cell('活跃市值(均)', lastAmv)
     + cell('区间涨跌(活跃)', srok && sr.amv_pct != null ? fmtPctNum(sr.amv_pct) : '—', clsNum(srok ? sr.amv_pct : null))
-    + cell('真实涨跌', srok && sr.real_pct != null ? fmtPctNum(sr.real_pct) : '—', clsNum(srok ? sr.real_pct : null))
+    + cell('真实涨跌' + liveBadgeHtml(srok && sr.real_pct_live, sr && sr.live_phase, sr && sr.real_pct_date, sr && sr.real_pct_asof),
+      srok && sr.real_pct != null ? fmtPctNum(sr.real_pct) : '—', clsNum(srok ? sr.real_pct : null))
     + cell('主力净流入', srok && sr.flow_main != null ? (sr.flow_main > 0 ? '+' : '') + (sr.flow_main / 10000).toFixed(2) + '亿' : '—',
       clsNum(srok ? sr.flow_main : null))
     + '</div></div>'
@@ -354,7 +394,10 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
     + '<h4>活跃市值贡献分项（' + winN + ' 日 · ‰）</h4>' + ctInner
     + '</div></div>'
     + '<div class="card-right card-block">'
-    + '<h4>成分股（全 ' + memTotal + ' 只 · 按活跃市值排名，点列头排序）' + scoreNoteHtml() + '</h4>'
+    + '<h4>成分股（全 ' + memTotal + ' 只 · 按活跃市值排名，点列头排序）'
+    + liveBadgeHtml(mem && !mem.__err && mem.real_pct_live, mem && mem.live_phase, mem && mem.real_pct_date, mem && mem.real_pct_asof, '涨跌')
+    + scoreNoteHtml() + '</h4>'
+    + roleFilterBar
     + '<table class="rb-tbl card-tbl"><thead><tr>' + buildThead(state) + '</tr></thead><tbody>'
     + buildTbody(rows0, state, winN, memErr) + '</tbody></table>'
     + '</div></div>';
@@ -415,6 +458,16 @@ function bindCard(box, o, rows, state, close, api, memErr) {
         if (o.onPeriodIn) { o.onPeriodIn(n); return; }
         close();
         if (onPeriod) onPeriod(n);
+      });
+    });
+
+    box.querySelectorAll('.sec-rf-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.roleFilter = b.dataset.rf || 'all';
+        box.querySelectorAll('.sec-rf-btn').forEach((x) => {
+          x.classList.toggle('on', x === b);
+        });
+        repaint(box, o, rows, state, close, api, memErr);
       });
     });
   }

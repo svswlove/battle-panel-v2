@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "sector",
   "name": "板块",
-  "version": "0.6.10",
+  "version": "0.7.0",
   "min_core_version": "0.2.0",
   "enabled": true,
   "kind": "domain",
@@ -37,7 +37,9 @@
     ],
     "panel": [
       "amv_live_sector_track",
-      "etf_sector_map"
+      "etf_sector_map",
+      "amv_mainline_latest",
+      "amv_mainline_v3_latest"
     ],
     "json": [
       "stock_names"

@@ -305,6 +305,7 @@ def register(ctx: Any) -> APIRouter:
     """插件入口：返回 APIRouter（manifest `mount=root` ⇒ core 挂到 `/api`）。"""
     q_facade: Any = None
     f_facade: Any = None
+    tc_facade: Any = None
     try:
         q_facade = getattr(ctx, "quotes", None)
     except Exception:  # noqa: BLE001 - 单测简化 ctx 可能无 quotes 权限
@@ -313,7 +314,11 @@ def register(ctx: Any) -> APIRouter:
         f_facade = getattr(ctx, "feed", None)
     except Exception:  # noqa: BLE001 - 单测简化 ctx 可能无 feed 权限
         f_facade = None
-    _service.bind_runtime(quotes=q_facade, feed=f_facade)
+    try:
+        tc_facade = getattr(ctx, "trade_clock", None)
+    except Exception:  # noqa: BLE001
+        tc_facade = None
+    _service.bind_runtime(quotes=q_facade, feed=f_facade, trade_clock=tc_facade)
     reg_hook = getattr(ctx, "register_hook", None)
     if callable(reg_hook):
         reg_hook("paper.service", _service.get_service)
@@ -452,7 +457,7 @@ def register(ctx: Any) -> APIRouter:
         acct = svc.account() or {}
         positions = acct.get("positions") or {}
         names = _names(ctx)
-        quotes = views.quote_records(svc.quote_map(list(positions.keys())))
+        quotes = views.quote_records(svc.valuation_quote_map(list(positions.keys())))
         # 可卖量以 core 口径为准（T+1 近似 + 挂单冻结），账本字段只作兜底
         rows_in = []
         for code, p in positions.items():
@@ -487,7 +492,7 @@ def register(ctx: Any) -> APIRouter:
         orders = svc.list_orders()
         positions = acct.get("positions") or {}
         names = _names(ctx)
-        quotes = views.quote_records(svc.quote_map(list(positions.keys())))
+        quotes = views.quote_records(svc.valuation_quote_map(list(positions.keys())))
         return views.build_ledger(acct, trades_all, conditions, orders, quotes, names,
                                   frozen_cash=svc.frozen_cash(),
                                   frozen_by_code=_frozen_by_code(svc, list(positions.keys())),

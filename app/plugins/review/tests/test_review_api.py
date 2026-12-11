@@ -906,3 +906,45 @@ def test_prose_wall_transforms_q3_fund_and_news() -> None:
     )
     vp_out = review_paper._enhance_semantic_tables(ver_pre)
     assert "rvp-pill-gold" in vp_out and "贴线撤" in vp_out
+
+
+def test_paper_v2_editorial_layout_real_1210() -> None:
+    """2026-12-10 纸面版视觉重构全链回归：首屏英雄区提升、三问台账卡片、做/不做/验剥离、消息面卡片、缺口分组、附录 A 零孤儿。"""
+    md_path = core_paths.WS / "夏天-activity" / "每日复盘" / "日复盘 2026-12-10.md"
+    if not md_path.exists() or not REPORT_CSS.exists():
+        pytest.skip("2026-12-10 复盘 MD 或 report.css 不可用")
+    st = md_path.stat()
+    pick = review_source.ReviewPick(path=str(md_path), date="2026-12-10",
+                                    mtime_ns=st.st_mtime_ns, size=st.st_size)
+    out = review_paper.render_paper(pick)
+    h = out["html"]
+    # 1. 首屏英雄结论区提升至首个 <section 之前，三件事拆为编号列表，div 严格配平
+    assert 'class="rvp-hero"' in h
+    assert h.index('class="rvp-hero"') < h.index("<section")
+    assert 'class="rvp-tri-list"' in h and h.count('class="rvp-tri-no"') == 3
+    assert h.count("<div") == h.count("</div>")
+    # 2. 三问台账（新挂3 + 核销3 + 学到的3）不再降级为灰字 meta，全部卡片化
+    assert 'class="rvp-ledger"' in h
+    assert h.count('class="rvp-hang-card"') == 3
+    assert h.count('class="rvp-ver-card is-hit"') == 3
+    assert h.count('class="rvp-learn-card"') == 3
+    # 3. 章节重/轻节奏恢复（三问/AMV/主线预警/情景为重节，缺口为 tone-check）
+    assert "sec--major tone-q3" in h
+    assert "sec--major tone-temp" in h
+    assert "sec--major tone-sector" in h
+    assert "sec--minor tone-check" in h
+    # 4. 关键数 Bento data-n="5" + 不折行分组
+    assert 'class="rv-kpi-bar" data-n="5"' in h
+    assert 'data-tone="bear"' in h
+    # 5. 资金主体三层剥离「做/不做/验」成独立三列操作纪律带，且行内读法独立成行
+    assert 'class="rvp-act-strip"' in h and h.count('class="rvp-act-card ') == 3
+    assert 'class="rvp-fund-row is-read"' in h
+    # 6. 消息面驱动卡片化 + 份额验证着色 + 盘后增量双列网格
+    assert h.count('class="rvp-news-card"') >= 5
+    assert "份额验证" in h and 'class="rvp-post-grid"' in h and h.count('class="rvp-post-card"') >= 3
+    # 7. 七、缺口与存疑分组卡片化
+    assert 'class="rvp-check-grp-hd' in h and h.count('class="rvp-check-card') >= 5
+    # 8. 附录 A 吞并 0 命中孤儿标题，且第 6 格显示 HHI 0.0406
+    assert "<p><strong>冷门背离（0）</strong></p>" not in h
+    assert "<p><strong>共振流出（0）</strong></p>" not in h
+    assert "HHI 0.0406" in h

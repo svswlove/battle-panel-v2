@@ -165,6 +165,20 @@ def test_map_projects_flat_fields(fake_out):
     assert body["map"]["000001"] == [10.0, "D", 2]
     # 不带分项、不带板块信息（省体积；要分项走 /rows）
     assert all(len(v) == 3 for v in body["map"].values())
+    assert body["tags"] == {}
+
+
+def test_map_sparse_action_tags_stay_compact(fake_out):
+    """v3 稀疏可行动角标 tags 透传：不改变 map 三字段契约，仅附带非空 action_tag。"""
+    payload = _fake_payload()
+    payload["rows"][0]["action_tag"] = "P"
+    payload["rows"][1]["action_tag"] = ""
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    body = TestClient(create_app()).get("/api/p/score/map").json()
+    assert body["fields"] == ["score", "grade", "rank"]
+    assert all(len(v) == 3 for v in body["map"].values())
+    assert body["tags"] == {"600519": "P"}
 
 
 def test_map_rounds_score_to_one_decimal(fake_out):
@@ -222,3 +236,277 @@ def test_plugin_health_ok():
     health = client.get("/_plugins/health").json()
     rec = [p for p in health["plugins"] if p["id"] == "score"]
     assert rec and rec[0]["ok"] is True
+
+
+def test_map_v4_rows_keep_3_fields_and_allowed_sparse_tags(fake_out):
+    """v4 扩展字段（zg_flags/is_dead_fish等）仅存于 /rows，/map 严守 3 字段 + 合法单字符稀疏 tags < 200KB。"""
+    payload = _fake_payload()
+    payload["meta"]["version"] = 4
+    payload["meta"]["profile"] = "strict"
+    payload["rows"][0].update({"action_tag": "X", "zg_flags": ["蜈"], "is_dead_fish": False, "is_centipede": True})
+    payload["rows"][1].update({"action_tag": "", "zg_flags": ["慢"], "is_dead_fish": True, "is_centipede": False})
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    body = TestClient(create_app()).get("/api/p/score/map").json()
+    assert body["fields"] == ["score", "grade", "rank"]
+    assert all(len(v) == 3 for v in body["map"].values())
+    assert set(body["tags"].values()).issubset({"O", "X", "B", "P", "R", "S"})
+    assert body["tags"] == {"600519": "X"}
+
+
+# ---------------------------------------------------------------- v5 只读投影端点
+
+
+def test_v5_strategy_sector_and_left_div_endpoints(fake_out):
+    """v5 新增 /strategy_map、/sector_map、/left_div 只读投影且不破坏 /map 3 字段契约。"""
+    payload = _fake_payload()
+    payload["meta"]["version"] = 5
+    payload["meta"]["v5"] = {"enabled": True, "new5_clean_use_base_only": True}
+    payload["rows"][0].update({
+        "wave_stage": 2,
+        "mcap_yi": 689.0,
+        "score_in_sector_v5": 92.4,
+        "rank_in_sector_v5": 1,
+        "sector_pinch": "core",
+        "sector_tags": ["流畅拉升中军"],
+        "strat_scores": {"B1": 91.2, "B2": 93.5, "BRICK": 89.0, "B3": 94.1, "NEEDLE": 85.0, "F14_LEFT": 79.5},
+        "strat_tags": {"B1": ["拉升鱼身回调", "上方阻力薄"], "BRICK": ["拉升波鱼身"], "F14_LEFT": ["地量空头衰竭"]},
+        "f14_left_signal": True,
+    })
+    payload["rows"][1].update({
+        "wave_stage": 0,
+        "mcap_yi": 25.0,
+        "score_in_sector_v5": 39.9,
+        "rank_in_sector_v5": 2,
+        "sector_pinch": "tail",
+        "sector_tags": ["后排杂毛/死鱼"],
+        "strat_scores": {"B1": 45.0, "B2": 42.0, "BRICK": 44.0, "B3": 41.0, "NEEDLE": 40.0, "F14_LEFT": 61.0},
+        "strat_tags": {},
+        "f14_left_signal": True,
+    })
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+    client = TestClient(create_app())
+
+    # /map 严守 3 字段
+    mp = client.get("/api/p/score/map").json()
+    assert mp["fields"] == ["score", "grade", "rank"]
+    assert all(len(v) == 3 for v in mp["map"].values())
+
+    # /strategy_map 支持中文别名与 codes 过滤
+    sm_cn = client.get("/api/p/score/strategy_map?strat=砖形图").json()
+    assert sm_cn["available"] is True and sm_cn["strat"] == "BRICK"
+    assert sm_cn["new5_clean_use_base_only"] is True
+    assert sm_cn["map"]["600519"] == [89.0, 2, ["拉升波鱼身"]]
+
+    sm_f = client.get("/api/p/score/strategy_map?strat=B1&codes=600519").json()
+    assert sm_f["n"] == 1 and list(sm_f["map"].keys()) == ["600519"]
+
+    # /sector_map 支持 sector 过滤
+    sec_m = client.get("/api/p/score/sector_map?sector=881273.TI").json()
+    assert sec_m["available"] is True and sec_m["n"] == 1
+    assert sec_m["map"]["600519"] == [92.4, 1, "core", ["流畅拉升中军"], 90.0, "S"]
+
+    # /left_div 默认过滤 >=40亿 并降序
+    ld = client.get("/api/p/score/left_div").json()
+    assert ld["available"] is True and ld["n"] == 1
+    assert ld["rows"][0]["code6"] == "600519" and ld["rows"][0]["score_left"] == 79.5
+
+    ld_all = client.get("/api/p/score/left_div?min_mcap_yi=0").json()
+    assert ld_all["n"] == 2 and [r["code6"] for r in ld_all["rows"]] == ["600519", "000001"]
+
+
+def test_v5_endpoints_graceful_fallback_on_v4_product(fake_out):
+    """旧版 v4 产物无 v5 字段时返回 200 + available=False，不报错。"""
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8"
+    )
+    client = TestClient(create_app())
+    assert client.get("/api/p/score/strategy_map?strat=B1").json()["available"] is False
+    assert client.get("/api/p/score/sector_map").json()["available"] is False
+    assert client.get("/api/p/score/left_div").json()["n"] == 0
+
+
+def test_v5_hints_map_endpoint_and_codes_cards(fake_out):
+    """v5 /hints_map：大白话风险排雷、档位排序、codes=单票cards与缺失降级。"""
+    client = TestClient(create_app())
+    # 缺失产物 → 200 available=False
+    miss = client.get("/api/p/score/hints_map").json()
+    assert miss["ok"] is True and miss["available"] is False and miss["map"] == {}
+
+    payload = _fake_payload()
+    payload["meta"]["version"] = 5
+    # 1) 核心 2波鱼身 → tier=4
+    payload["rows"][0].update({
+        "wave_stage": 2,
+        "mcap_yi": 689.0,
+        "score_in_sector_v5": 92.4,
+        "rank_in_sector_v5": 1,
+        "sector_pinch": "core",
+        "sector_tags": ["流畅拉升中军", "上方阻力薄"],
+        "strat_scores": {"B1": 91.2, "B2": 93.5},
+        "strat_tags": {"B1": ["红肥绿瘦呼吸顺"]},
+        "risk_flags": [],
+    })
+    # 2) 硬排雷红灯（假突破阴 + 低波死鱼）→ tier=0 且不给正向亮点
+    payload["rows"][1].update({
+        "wave_stage": 0,
+        "mcap_yi": 55.0,
+        "f17_yin34_locked_3d": True,
+        "is_dead_fish": True,
+        "risk_flags": ["突破口3/4阴量假突破", "低波死鱼"],
+        "sector_pinch": "red",
+        "sector_tags": ["硬排雷红灯"],
+        "strat_tags": {"B1": ["上方阻力薄"]},
+    })
+    # 3) 第3波冲刺警示 → tier=1
+    payload["rows"].append({
+        "code6": "300770",
+        "name": "新媒股份",
+        "score": 94.5,
+        "grade": "S",
+        "rank": 1,
+        "wave_stage": 3,
+        "mcap_yi": 87.3,
+        "sector_code": "881164.TI",
+        "sector_name": "文化传媒",
+        "score_in_sector_v5": 44.9,
+        "rank_in_sector_v5": 66,
+        "sector_pinch": "head",
+        "sector_tags": ["妖股/冲刺防A杀"],
+        "strat_scores": {"B1": 69.9},
+        "strat_tags": {"B1": ["中小盘冲刺防A杀", "上方阻力薄"]},
+        "risk_flags": [],
+    })
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+
+    # 全量拉取：不含 cards，含完整 fields
+    full = client.get("/api/p/score/hints_map").json()
+    assert full["ok"] is True and full["available"] is True
+    assert full["n"] == 3
+    assert "cards" not in full
+    assert full["fields"] == [
+        "tier", "wave_stage", "alerts", "highlights", "detail",
+        "score", "grade", "sector_score_v5", "sector_rank_v5", "sector_pinch",
+    ]
+    h_core = full["map"]["600519"]
+    assert h_core[0] == 4 and h_core[1] == 2 and h_core[2] == []
+    assert "流畅中军" in h_core[3] and "阻力较薄" in h_core[3]
+
+    h_bad = full["map"]["000001"]
+    assert h_bad[0] == 0 and h_bad[3] == []
+    assert ["bad", "假突破阴"] in h_bad[2] and ["bad", "低波死鱼"] in h_bad[2]
+
+    h_warn = full["map"]["300770"]
+    assert h_warn[0] == 1 and h_warn[1] == 3
+    assert ["warn", "冲刺防A杀"] in h_warn[2]
+    assert "阻力较薄" in h_warn[3]
+
+    # 单票过滤：附带 cards 详情供 K 线弹窗使用
+    one = client.get("/api/p/score/hints_map?codes=600519.SH").json()
+    assert one["n"] == 1 and list(one["map"].keys()) == ["600519"]
+    assert "cards" in one and one["cards"]["600519"]["sector_name"] == "白酒"
+    assert one["cards"]["600519"]["strat_scores"]["B2"] == 93.5
+    assert one["cards"]["600519"]["rank"] == 1
+
+    # /map 严守 3 字段契约不受影响
+    mp = client.get("/api/p/score/map").json()
+    assert mp["fields"] == ["score", "grade", "rank"]
+    assert all(len(v) == 3 for v in mp["map"].values())
+
+
+def test_v6_hints_map_badges_and_clean_caps_preserve_contracts(fake_out):
+    """v6 /hints_map：P02 出货红灯、6 项图形徽章、精纯池稀疏 clean_caps，同时严守 /map 3 字段与 10 字段契约。"""
+    payload = _fake_payload()
+    payload["meta"]["version"] = 6
+    payload["meta"]["v6"] = {"enabled": True, "new5_p02_soft_cap_enabled": True, "new5_p02_soft_cap": 64.9}
+    # 1) 干净完美图形票：无 bad，触发多项 v6 正向徽章，不进 clean_caps
+    payload["rows"][0].update({
+        "wave_stage": 2,
+        "score": 86.0,
+        "grade": "S",
+        "score_clean_v6": 86.0,
+        "grade_clean_v6": "S",
+        "p05_b1_peak_shrink_doji": 82.0,
+        "p13_brick_pattern_type": 1,
+        "p14_brick_health": 82.0,
+        "p15_needle_slope_wash": 70.0,
+        "p03_pit_rim_hold": True,
+        "p04_smoothness": 74.5,
+        "p02_s5_top_green_fat": True,
+        "p03_has_down_keyk_20d": True,
+    })
+    # 2) P02 S1 冷却锁 + 双头巨量阴：红灯置顶、抑制正向亮点、进 clean_caps（且 /map 原分不动、不进 X）
+    payload["rows"][1].update({
+        "wave_stage": 2,
+        "score": 84.5,
+        "grade": "S",
+        "score_clean_v6": 64.9,
+        "grade_clean_v6": "B",
+        "action_tag": "",
+        "p02_s1_cool_20d": True,
+        "p02_days_since_s1": 7,
+        "p02_s1_cool_rem": 13,
+        "p02_s1_trigger_date": "2026-12-01",
+        "p02_s4_double_top_yin": True,
+        "p05_b1_peak_shrink_doji": 90.0,
+        "p04_smoothness": 80.0,
+    })
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+    client = TestClient(create_app())
+
+    full = client.get("/api/p/score/hints_map").json()
+    assert full["fields"] == [
+        "tier", "wave_stage", "alerts", "highlights", "detail",
+        "score", "grade", "sector_score_v5", "sector_rank_v5", "sector_pinch",
+    ]
+    h0 = full["map"]["600519"]
+    assert ["warn", "顶部绿肥红瘦"] in h0[2]
+    assert ["warn", "向下关键K"] in h0[2]
+    assert "B1极致地量" in h0[3]
+    assert "砖形N型起跳" in h0[3]
+    assert "健康砖形图" in h0[3]
+
+    h1 = full["map"]["000001"]
+    assert h1[0] == 0
+    assert h1[2][0] == ["bad", "出货冷却期"]
+    assert h1[2][1] == ["bad", "双头巨量阴"]
+    assert h1[3] == []  # 有 bad 红灯时不展示正向亮点
+    assert "2026-12-01" in h1[4] and "剩13日" in h1[4]
+
+    # clean_caps 仅含被软封顶的 000001
+    assert full["clean_caps"] == {"000001": [64.9, "B"]}
+
+    # 单票过滤携带 cards.v6 与对应 clean_caps
+    one = client.get("/api/p/score/hints_map?codes=000001.SZ").json()
+    assert one["clean_caps"] == {"000001": [64.9, "B"]}
+    assert one["cards"]["000001"]["v6"]["score_clean_v6"] == 64.9
+    assert one["cards"]["000001"]["v6"]["p02_s1_cool_rem"] == 13
+
+    # v7 P14 徽章阈值升档契约：78.0 不触发「健康砖形图」，80.0 精确触发
+    payload_78 = json.loads(json.dumps(payload))
+    payload_78["rows"][0]["p14_brick_health"] = 78.0
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload_78, ensure_ascii=False), encoding="utf-8"
+    )
+    h0_78 = client.get("/api/p/score/hints_map?codes=600519.SH").json()["map"]["600519"]
+    assert "健康砖形图" not in h0_78[3]
+
+    payload_80 = json.loads(json.dumps(payload))
+    payload_80["rows"][0]["p14_brick_health"] = 80.0
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload_80, ensure_ascii=False), encoding="utf-8"
+    )
+    h0_80 = client.get("/api/p/score/hints_map?codes=600519.SH").json()["map"]["600519"]
+    assert "健康砖形图" in h0_80[3]
+
+    # /map 严守 3 字段契约、原分 84.5 不变、无 P02 注入 X
+    mp = client.get("/api/p/score/map").json()
+    assert mp["fields"] == ["score", "grade", "rank"]
+    assert mp["map"]["000001"][0] == 84.5 and mp["map"]["000001"][1] == "S"
+    assert "000001" not in mp["tags"]

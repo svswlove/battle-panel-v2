@@ -4,24 +4,24 @@
  */
 
 import { el, esc, heatGrid } from './board.js';
+import { roleBadgeHtml } from './mainline_view.js';
 
 /* 8002 `SIG_META`（app.js:1262）逐字；配色在 legacy.css.js 的 .sg-* 里（走 token）。 */
 const SIG_META = {
   B1_W: { t: 'B1', c: 'b1', d: 'B1·低位整理（ENV_OK + J<16，尚未出现阳线转强确认）' },
   B1_Y: { t: 'B1', c: 'y', d: 'B1·阳线转强（J<16 + RSI6 上行 + 收阳）' },
-  B1_Q: { t: 'B1', c: 'q', d: 'B1·缩量蓄势（窄幅基底、无阴量派发，ACCUM_BASE）' },
   TOP_RES: { t: 'B1', c: 'r', d: 'B1·砖首转强（砖型图首根走强 + J 低位）' },
   B2: { t: 'B2', c: 'b2', d: 'B2 放量突破' },
   B3: { t: 'B3', c: 'b3', d: 'B3' },
-  B4: { t: 'B4', c: 'b4', d: 'B4' },
   A_GOLD: { t: '针', c: 'y', d: '黄金针（仅日线）' },
   B_WHITE: { t: '针', c: 'w', d: '白金针' },
   MOM: { t: '动', c: 'mo', d: '动能选股' },
   WEEK_B1: { t: '周', c: 'wk', d: '周线B1（每周五更新）' },
   '周': { t: '周', c: 'wk', d: '周线B1（每周五更新）' },
   ZHU_P: { t: '砖', c: 'zhu-p', d: '砖形图·终极起爆（个股）' },
-  ZHU_O: { t: '砖', c: 'zhu-o', d: '砖形图·单日反包起爆（个股）' },
-  ZHU_W: { t: '砖', c: 'zhu-w', d: '砖形图·反转确立（个股）' },
+  LP_EMO: { t: '龙', c: 'lp', d: '龙头回调·情绪龙头缩量回踩（S/A主线 + 龙头角色 + 大盘多头）' },
+  LP_TREND: { t: '强', c: 'lp', d: '龙头回调·趋势强龙缩量回踩（非走坏C + 大盘多头）' },
+  DB_TECH: { t: '底', c: 'db', d: '深跌二次探底（120日回撤≥20% + 日线MACD金叉底背离 + 周线结构未破）' },
 };
 
 export const LV_TAG = { L1: '一级', L2: '二级', L3: '三级', CONCEPT: '概念', INDEX: '指数' };
@@ -40,9 +40,9 @@ export const clsNum = (v) => (v == null ? 'flat' : (v > 0 ? 'pos' : (v < 0 ? 'ne
  * 默认仍按 d_contrib 降序。 */
 export const CARD_COLS = [
   { k: 'name', t: '股票', sortable: true, dir: 1, tip: '点此排序：有买入信号的个股排前面（再按活跃市值名次）' },
-  // 2026-10-29：接个股打分（口径唯一源 = score 插件的 /api/p/score/map，本卡不重算）
+  // 2026-10-29：接个股打分；2026-12-09：升级 v6 板块内掐头去尾核心分（含 P02 出货冷却排雷；口径唯一源 = score 插件 /sector_map + /map）
   { k: 'dscore', t: '打分', sortable: true, dir: 1,
-    tip: '个股打分（六维加权 0-100）+ 评级 S/A/B/C/D；日频收盘口径，盘中不更新' },
+    tip: 'v6 板块内掐头去尾核心分（一头压连板妖股/冲刺鱼尾/P02出货冷却<=44.9，一头压后排杂毛/死鱼<=49.9，把流畅中军排最前）；降级时回落通用底座分；日频收盘口径' },
   { k: 'amt_avg', t: '活跃市值(均)', sortable: true, dir: 1,
     tip: '区间内每日「活跃流通股本 × 收盘」的均值，避免单日噪声误判规模',
     fmt: (v) => (v == null ? '—' : fmtAmt(v) + '亿') },
@@ -60,15 +60,30 @@ export const CARD_COLS = [
  * score 插件被删掉 → 该端点 404 → 这里降级成「无打分数据」：表格照常渲染、单元格「—」，
  * 不抛错、不弹窗（拆卸演练要求）。
  */
-const SCORE = { state: 'idle', map: {}, asof: null, stale: false, reason: '', promise: null };
+const SCORE = { state: 'idle', map: {}, secMap: {}, secOk: false, asof: null, stale: false, reason: '', promise: null };
 
 export function ensureScore(api) {
   if (SCORE.promise) return SCORE.promise;
-  SCORE.promise = api.get('/api/p/score/map').then((j) => {
-    if (!j || !j.available || !j.map) {
+  SCORE.promise = Promise.all([
+    api.get('/api/p/score/map').catch((err) => ({ __err: err })),
+    api.get('/api/p/score/sector_map').catch(() => null),
+  ]).then(([j, sm]) => {
+    if (sm && sm.available && sm.map) {
+      SCORE.secOk = true;
+      SCORE.secMap = sm.map;
+    } else {
+      SCORE.secOk = false;
+      SCORE.secMap = {};
+    }
+    if (!j || j.__err || !j.available || !j.map) {
+      const err = j && j.__err;
       SCORE.state = 'none';
       SCORE.map = {};
-      SCORE.reason = (j && j.reason) || '打分数据不可用';
+      SCORE.reason = err
+        ? ((err && err.status === 404)
+          ? '未装载 score 插件（/api/p/score/map 404）'
+          : '打分读取失败：' + ((err && err.message) || err))
+        : ((j && j.reason) || '打分数据不可用');
       return SCORE;
     }
     SCORE.state = 'ok';
@@ -76,25 +91,24 @@ export function ensureScore(api) {
     SCORE.asof = j.asof || null;
     SCORE.stale = !!j.stale;
     return SCORE;
-  }).catch((err) => {
-    SCORE.state = 'none';
-    SCORE.map = {};
-    SCORE.reason = (err && err.status === 404)
-      ? '未装载 score 插件（/api/p/score/map 404）'
-      : '打分读取失败：' + ((err && err.message) || err);
-    return SCORE;
   });
   return SCORE.promise;
 }
 
 const code6Of = (code) => String(code == null ? '' : code).split('.')[0];
 
-/** 把打分挂到成分股行上（`_ds` 分数 / `_dg` 评级），供表格与排序共用一份值。 */
+/** 把打分挂到成分股行上（优先 v5 板块核心分 `_ds`，附底座分 `_ds_base`、掐头去尾档位 `_dpinch` 与短标签 `_dtags`）。 */
 export function attachScore(rows) {
   for (const r of (rows || [])) {
-    const hit = SCORE.map[code6Of(r.stock_code)];
-    r._ds = (hit && hit[0] != null) ? hit[0] : null;      // 不在打分池 → null → 显示「—」，不写 0
-    r._dg = (hit && hit[1]) || null;
+    const c6 = code6Of(r.stock_code);
+    const hit = SCORE.map[c6];
+    const sm = SCORE.secOk ? SCORE.secMap[c6] : null;
+    const baseScore = (hit && hit[0] != null) ? hit[0] : (sm && sm[4] != null ? sm[4] : null);
+    r._ds_base = baseScore;
+    r._ds = (sm && sm[0] != null) ? sm[0] : baseScore;
+    r._dg = (hit && hit[1]) || (sm && sm[5]) || null;
+    r._dpinch = (sm && sm[2]) || '';
+    r._dtags = (sm && Array.isArray(sm[3])) ? sm[3] : [];
   }
 }
 
@@ -114,6 +128,17 @@ export function scoreNoteHtml() {
     return '<span class="card-sub-score is-off" title="' + esc(scoreCaliberTip()) + '">无打分数据</span>';
   }
   return '';
+}
+
+export function liveBadgeHtml(live, phase, date, asof, prefix) {
+  if (!live) return '';
+  const isClose = phase === 'post_close_transition';
+  const lbl = (prefix || '') + (isClose ? '收盘实时' : '实时');
+  const tip = '当日' + (isClose ? '收盘定格实时涨跌' : '盘中实时涨跌')
+    + (date ? '（' + date + (asof ? ' ' + String(asof).slice(11, 16) : '') + '）' : '')
+    + '；AMV 口径不受影响';
+  return '<span class="sec-live-badge' + (isClose ? ' is-close' : '') + '" title="' + esc(tip) + '">'
+    + esc(lbl) + '</span>';
 }
 
 /* ---------------------------------------------------------------- 走势图内层（8002 逐字） */
@@ -292,28 +317,6 @@ function boardTag(code) {
   return '';
 }
 
-/** 结构徽标（2026-10-27 统一）：**与板块列表同一套**，不再单独实现。
- * 数据源：后端的 `st` 字段（逐股跑 amv_contrib.parts → 同一个 classify）。
- * 样式来自 board.js 的 STG_CSS（.sector-modal .stg），此处只管拼 DOM。
- */
-export function stgBadge(st) {
-  if (!st || !st.label) return '';
-  return '<span class="stg dir-' + (st.dir || 'flat') + ' t-' + (st.tag || '') + '" title="'
-    + esc(stgTipText(st)) + '">' + esc(st.label) + '</span>';
-}
-
-function stgTipText(st) {
-  const f = (v) => (v == null ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(2));
-  const HINT = {
-    '齐升': 'AMV 与价格同向上涨',
-    '虚涨': 'AMV 在涨但价格在跌——换手抬起来的',
-    '独涨': '价格在涨但 AMV 在缩——换手在退',
-    '齐跌': 'AMV 与价格同向下跌',
-  };
-  return (st.label || '') + (HINT[st.tag] ? '：' + HINT[st.tag] : '')
-    + '（AMV ' + f(st.amv_pct) + '%　价格 ' + f(st.px_pct) + '%　差额 ' + f(st.gap) + 'pp）';
-}
-
 function sigBadges(sigs) {
   if (!sigs || !sigs.length) return '';
   return sigs.map((s) => {
@@ -349,15 +352,31 @@ function cardSortRows(rows, sortKey, dir) {
   });
 }
 
-/** 打分单元格：分数 1 位小数 + 评级色字；不在打分池 → 「—」。 */
+const PINCH_BADGE = {
+  core: { txt: '核心', cls: 'p-core' },
+  head: { txt: '防A杀', cls: 'p-head' },
+  tail: { txt: '杂毛', cls: 'p-tail' },
+  red: { txt: '排雷', cls: 'p-red' },
+};
+
+/** 打分单元格：v5 板块核心分 1 位小数 + 评级色字 + 掐头去尾短标；不在打分池 → 「—」。 */
 function dsCell(r) {
   if (r._ds == null) {
     return '<td class="num ds-score" title="不在打分池（score 产物里没有这只票）">—</td>';
   }
   const g = r._dg;
-  const tip = '个股打分 ' + Number(r._ds).toFixed(1) + (g ? ' · 评级 ' + g : '') + ' · ' + scoreCaliberTip();
-  return '<td class="num ds-score" title="' + esc(tip) + '"><b>' + Number(r._ds).toFixed(1) + '</b>'
-    + (g ? '<i class="ds-g g-' + esc(g) + '">' + esc(g) + '</i>' : '') + '</td>';
+  const pb = r._dpinch && PINCH_BADGE[r._dpinch];
+  const tagText = (r._dtags && r._dtags.length) ? r._dtags.join(' / ') : '';
+  const tipParts = [
+    (SCORE.secOk ? 'v6板块核心分 ' : '个股打分 ') + Number(r._ds).toFixed(1),
+    (SCORE.secOk && r._ds_base != null) ? ('通用底座 ' + Number(r._ds_base).toFixed(1)) : '',
+    g ? ('评级 ' + g) : '',
+    tagText,
+    scoreCaliberTip(),
+  ].filter(Boolean);
+  return '<td class="num ds-score" title="' + esc(tipParts.join(' · ')) + '"><b>' + Number(r._ds).toFixed(1) + '</b>'
+    + (g ? '<i class="ds-g g-' + esc(g) + '">' + esc(g) + '</i>' : '')
+    + (pb ? '<span class="ds-ptag ' + pb.cls + '">' + pb.txt + '</span>' : '') + '</td>';
 }
 
 /* ---------------------------------------------------------------- 表格渲染（cardHtml 右侧那一半） */
@@ -374,10 +393,17 @@ export function buildThead(state) {
 }
 
 export function buildTbody(rows, state, winN, memErr) {
-  const sorted = cardSortRows(rows, state.sortKey, state.dir);
+  const rf = state.roleFilter || 'all';
+  const filtered = rf === 'all' ? rows : (rows || []).filter((r) => {
+    const k = (r.role && r.role.key) || '';
+    if (rf === 'lc') return k === 'leader' || k === 'core';
+    return k === rf;
+  });
+  const sorted = cardSortRows(filtered, state.sortKey, state.dir);
   if (!sorted.length) {
-    return '<tr><td colspan="' + CARD_COLS.length + '" class="rb-empty">'
-      + (memErr ? '成分股加载失败：' + esc(memErr) : '无成分股明细') + '</td></tr>';
+    const msg = memErr ? ('成分股加载失败：' + esc(memErr))
+      : ((rows && rows.length && rf !== 'all') ? '当前筛选下无匹配成分股' : '无成分股明细');
+    return '<tr><td colspan="' + CARD_COLS.length + '" class="rb-empty">' + msg + '</td></tr>';
   }
   return sorted.map((r, ri) => '<tr>' + CARD_COLS.map((c) => {
     if (c.k === 'seq') return '<td class="seq">' + (ri + 1) + '</td>';
@@ -391,7 +417,7 @@ export function buildTbody(rows, state, winN, memErr) {
               : '<span class="dk dk-empty"></span>';   /* 空槽也占位 ⇒ 各行列名对齐 */
       const nm = '<span class="stk-click" data-open-kline="' + esc(r.stock_code)
         + '" data-open-name="' + esc(r.stock_name || '') + '">' + esc(r.stock_name || r.stock_code) + '</span>';
-      return '<td title="' + esc(r.stock_code) + '">' + dk + nm + stgBadge(r.st) + boardTag(r.stock_code) + sigBadges(r.sigs) + '</td>';
+      return '<td title="' + esc(r.stock_code) + '">' + dk + nm + roleBadgeHtml(r.role) + boardTag(r.stock_code) + sigBadges(r.sigs) + '</td>';
     }
     const v = r[c.k];
     if (c.k === 'dscore') return dsCell(r);

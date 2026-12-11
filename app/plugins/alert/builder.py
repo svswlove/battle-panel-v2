@@ -38,7 +38,7 @@ LOGICS = {"AND", "OR"}
 REQUIRED_PLAN_KEYS = ("dp_id", "theme", "severity", "condition", "confirm_points", "window")
 ALERT_TYPES = (
     "PRICE_BELOW", "PRICE_ABOVE", "MA_BELOW", "MA_ABOVE", "LINE_BELOW",
-    "CHANGE_PCT", "LINE_TOUCH_HOLD", "PRICE_TOUCH_HOLD",
+    "CHANGE_PCT", "REVERSE_T_DEVIATION", "LINE_TOUCH_HOLD", "PRICE_TOUCH_HOLD",
     "PULLBACK_MA", "PULLBACK_KEYK",
     "INDEX_PCT_BELOW", "INDEX_PRICE_BELOW", "AMV_LEVEL_BELOW",
     "AMV_MA_GAP_BELOW", "BREADTH_UP_BELOW",
@@ -60,6 +60,7 @@ TYPE_CN = {
     "PRICE_BELOW": "跌破价", "PRICE_ABOVE": "突破价",
     "MA_BELOW": "跌破均线", "MA_ABOVE": "站上均线",
     "LINE_BELOW": "跌破黄白线", "CHANGE_PCT": "涨跌幅",
+    "REVERSE_T_DEVIATION": "反T偏离",
     "LINE_TOUCH_HOLD": "回踩线不破", "PRICE_TOUCH_HOLD": "回踩价不破",
     "PULLBACK_MA": "回踩均线不破", "PULLBACK_KEYK": "回踩关键K不破",
     "INDEX_PCT_BELOW": "指数跌幅", "INDEX_PRICE_BELOW": "指数破位",
@@ -407,6 +408,21 @@ def build_entry(alert_type: str, code: str, name: str, value: Any, args: Any, *,
             "confirm_points": max(1, int(args.confirm)),
             "window": args.window if args.window != DEFAULT_WINDOW else TOUCH_WINDOW,
             "level_tag": "回踩价",
+        }
+    if alert_type == "REVERSE_T_DEVIATION":
+        thr = 5.0 if value is None else float(value)
+        win = args.window if args.window != DEFAULT_WINDOW else "09:40-14:40"
+        return {
+            "dp_id": f"AL-REVERSE_T_DEVIATION-{code}-{thr:g}",
+            "kind": alert_type,
+            "theme": f"{name} 非牛市极端偏离反T提醒（>=+{thr:g}%，回落均价或14:50回补，防涨停T飞）",
+            "severity": "notify",
+            "condition": {"logic": "AND", "terms": [
+                {"metric": "reverse_t_excess_pct", "code": code, "op": ">=", "value": thr},
+            ]},
+            "confirm_points": max(2, int(args.confirm)),
+            "window": win,
+            "level_tag": "反T偏离",
         }
     if alert_type == "LINE_TOUCH_HOLD":
         line = args.line

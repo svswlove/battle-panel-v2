@@ -90,7 +90,7 @@
 
 修改代码后提交前必跑：
 ```powershell
-cd c:\Users\65442\Desktop\OH-WorkSpace\projects\panel-v2
+cd OH-WorkSpace\projects\panel-v2
 node --test app/tests/js/*.test.mjs
 node app/plugins/kline/tests/js/kcmp.test.mjs
 python -m pytest app tools -q

@@ -45,10 +45,60 @@ export function isST(name) {
   return /^\*?ST/i.test(String(name || '').replace(/\s+/g, ''));
 }
 
+export const STRAT_GROUP_MAP = {
+  B1: 'B1',
+  B2: 'B2',
+  B3: 'B3',
+  '砖形图': 'BRICK',
+  '单针': 'NEEDLE',
+};
+
+const WAVE_SHORT = { 1: '1波', 2: '2波', 3: '3波' };
+
+export function stratKeyOfGroup(groupKey) {
+  return STRAT_GROUP_MAP[groupKey] || '';
+}
+
+export function stratHitOf(S, code6) {
+  const sk = S && stratKeyOfGroup(S.group);
+  if (!sk || !S.stratScores) return null;
+  const bag = S.stratScores[sk];
+  if (!bag || !bag.available || !bag.map) return null;
+  return bag.map[code6] || null;
+}
+
+export function cleanCapOf(S, code6) {
+  if (!S || !S.hints || S.hints.state !== 'ok' || !S.hints.cleanCaps) return null;
+  return S.hints.cleanCaps[code6] || null;
+}
+
+export function effectiveDscore(r, S) {
+  const code6 = r.code6 || String(r.code || '').split('.')[0];
+  const sh = stratHitOf(S, code6);
+  const useBaseOnly = !(S && S.zgClean === false);
+  if (sh && sh[0] != null && !useBaseOnly) return Number(sh[0]);
+  if (useBaseOnly) {
+    const cc = cleanCapOf(S, code6);
+    if (cc && cc[0] != null) return Number(cc[0]);
+  }
+  return r._ds;
+}
+
 export function sortVal(r, key, S) {
-  if (key === 'defense_pct') return r.defense ? r.defense.distance_pct : null;
-  if (key === 'dscore') return r._ds;
-  if (key === 'pct' && S && S.livePct && S.livePct[r.code]) return S.livePct[r.code].pct;
+  if (key === 'hint_tier') {
+    const code6 = r.code6 || String(r.code || '').split('.')[0];
+    const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6] : null;
+    if (!h) return null;
+    const base = r._ds != null ? Number(r._ds) : 0;
+    return Number(h[0]) * 1000 + base;
+  }
+  if (key === 'dscore') return effectiveDscore(r, S);
+  if (key === 'pct' && S && S.livePct && S.livePct[r.code]
+      && S.livePct[r.code].pct != null) return S.livePct[r.code].pct;
+  if (key === 'pct_5m') {
+    const lq = S && S.livePct && S.livePct[r.code];
+    return (lq && lq.pct_5m != null) ? lq.pct_5m : r.pct_5m;
+  }
   if (key === 'vol_ratio' && S && S.livePct && S.livePct[r.code]
       && S.livePct[r.code].vr != null) return S.livePct[r.code].vr;
   return r[key];
@@ -60,35 +110,71 @@ export function dsTip(S, code6) {
   const hit = (sc.map || {})[code6];
   const head = '打分 ' + (sc.asof || '—') + ' 收盘口径（日频，盘中不更新）';
   if (!hit) return '不在打分池 · ' + head;
-  return '个股打分 ' + Number(hit[0]).toFixed(1) + (hit[1] ? ' · 评级 ' + hit[1] : '') + ' · ' + head;
+  const sh = stratHitOf(S, code6);
+  const sk = stratKeyOfGroup(S && S.group);
+  const parts = ['通用底座 ' + Number(hit[0]).toFixed(1) + (hit[1] ? ' (' + hit[1] + ')' : '')];
+  const cc = (S && S.zgClean !== false) ? cleanCapOf(S, code6) : null;
+  if (cc && cc[0] != null) {
+    parts.push('精纯池P02出货软封顶 ' + Number(cc[0]).toFixed(1) + '（不进硬拦）');
+  }
+  if (sh && sh[0] != null) {
+    parts.push(sk + '专属分 ' + Number(sh[0]).toFixed(1) + (S && S.zgClean !== false ? '（精纯池默认按底座排）' : '（当前排序分）'));
+    if (sh[1] && WAVE_SHORT[sh[1]]) parts.push('波段 ' + WAVE_SHORT[sh[1]]);
+    if (Array.isArray(sh[2]) && sh[2].length) parts.push('速览：' + sh[2].join(' / '));
+  }
+  parts.push(head);
+  return parts.join(' · ');
 }
 
-export function dsCell(r) {
-  if (r._ds == null) return '—';
-  return '<b>' + Number(r._ds).toFixed(1) + '</b>'
-    + (r._dg ? '<i class="sel-dsg g-' + esc(r._dg) + '">' + esc(r._dg) + '</i>' : '');
+export function dsCell(r, S) {
+  const eff = effectiveDscore(r, S);
+  if (eff == null) return '—';
+  const code6 = r.code6 || String(r.code || '').split('.')[0];
+  const cc = (!(S && S.zgClean === false)) ? cleanCapOf(S, code6) : null;
+  const g = (cc && cc[1]) ? cc[1] : r._dg;
+  return '<b>' + Number(eff).toFixed(1) + '</b>'
+    + (g ? '<i class="sel-dsg g-' + esc(g) + '">' + esc(g) + '</i>' : '');
+}
+
+export function readHints(j) {
+  if (j && !j.__error && j.available && j.map) {
+    const cleanCaps = (j.clean_caps && typeof j.clean_caps === 'object') ? j.clean_caps : {};
+    return { state: 'ok', map: j.map, cleanCaps, asof: j.asof || null, stale: !!j.stale, reason: '' };
+  }
+  return { state: 'none', map: {}, cleanCaps: {}, asof: null, stale: false, reason: (j && (j.__error || j.reason)) || '' };
 }
 
 export function readScore(j) {
   if (j && !j.__error && j.available && j.map) {
-    return { state: 'ok', map: j.map, asof: j.asof || null, stale: !!j.stale, reason: '' };
+    return {
+      state: 'ok',
+      map: j.map,
+      tags: j.tags || {},
+      caliber: j.caliber || '',
+      asof: j.asof || null,
+      stale: !!j.stale,
+      reason: '',
+    };
   }
   const err = j && j.__error;
   const reason = err
     ? (j.__status === 404 ? '未装载 score 插件（/api/p/score/map 404）' : String(err))
     : ((j && j.reason) || '打分数据不可用');
-  return { state: 'none', map: {}, asof: null, stale: false, reason };
+  return { state: 'none', map: {}, tags: {}, caliber: '', asof: null, stale: false, reason };
 }
 
 export function attachScoreRows(d, sc) {
-  for (const g of ((d && d.groups) || [])) {
-    for (const r of (g.rows || [])) {
+  const fill = (rows) => {
+    for (const r of (rows || [])) {
       const code6 = r.code6 || String(r.code || '').split('.')[0];
       const hit = (sc && sc.state === 'ok') ? sc.map[code6] : null;
       r._ds = (hit && hit[0] != null) ? hit[0] : null;
       r._dg = (hit && hit[1]) || null;
+      r._dp = (sc && sc.state === 'ok' && sc.tags) ? (sc.tags[code6] || '') : '';
     }
-  }
+  };
+  for (const g of ((d && d.groups) || [])) fill(g.rows);
+  fill(((d && d.leader_pullback_watch) || {}).rows);
 }
 
 export function hitBadges(r) {
@@ -104,35 +190,210 @@ export function hitBadges(r) {
     + '">' + esc(b.label) + '</span>').join('');
 }
 
-export function sectorCell(sec) {
-  if (!sec || !sec.name) return '<span class="mut">—</span>';
-  const c = REGIME_CLS[sec.regime] || 'cool';
-  return '<span title="' + esc(sec.code || '') + '">' + esc(sec.name) + '</span>'
-    + (sec.regime ? ' <span class="sel-dk ' + c + '" title="板块多空（0AMV 工作台双轨口径）">'
-      + esc(sec.regime) + '</span>' : '');
+export function roleBadge(r) {
+  const role = r && r.role;
+  if (!role) return '';
+  const k = role.k || role.key;
+  if (k !== 'leader' && k !== 'core') return '';
+  const txt = k === 'leader' ? '龙' : '军';
+  const sec = role.sn || role.sector_name || '';
+  const rs = role.rs || role.reason || role.label || role.lb || '';
+  const tip = (sec ? sec + ' · ' : '') + rs;
+  return '<span class="sel-role ' + esc(k) + '" title="' + esc(tip) + '">' + txt + '</span>';
 }
 
-export function defenseCell(r) {
-  const d = r.defense;
-  if (!d) return '<span class="mut">—</span>';
-  const t = d.distance_pct;
-  const lb = d.label || d.kind || '—';
-  const be = d.broken_event || {};
-  const evTags = (be.yellow ? '<span class="sel-dk down">黄线新破</span>' : '')
-    + (be.ntype ? '<span class="sel-dk down">N型破位</span>' : '')
-    + (!be.yellow && be.white ? '<span class="sel-dk down">白线新破</span>' : '');
-  const nb = d.ntype_broken ? '<span class="sel-dk down" title="收盘 < 最近已确认缠论笔低点（N 型结构已破，趋势大概率走坏）">N型已破</span>' : '';
-  const marks = (d.rr_pass === false ? '<span class="sel-dk down" title="盈亏比低于门槛（B1 2.0 / B2 1.5，待主人确认），只作下限筛标记不剔除">rr未达</span>' : '')
-    + (d.stop_invalid ? '<span class="sel-dk down" title="止损距入场过近（<1%，待主人确认），rr 无意义">止损过近</span>' : '')
-    + (d.target_missing ? '<span class="mut" title="无前 N 型高点（止盈不可算）">无止盈</span>' : '');
-  if (d.status === 'broken_all' || (t != null && Number(t) < 0)) {
-    return '<span class="down" title="价在所有候选线下方，数字=距最近一条线的负距离">全破 '
-      + pct(t) + '</span>' + nb + evTags;
+export function zgTags(r) {
+  if (!r) return '';
+  let out = '';
+  if (r.zg_tier === 1) {
+    out += '<span class="sel-zg t1" title="第一档精纯池：通过 v7 精纯公式 + 3道体检门 + F6跑赢U40均值">精纯</span>';
+  } else if (r.zg_tier === 2) {
+    out += '<span class="sel-zg t2" title="第二档防空池补位：已剔除死鱼/大银行/蜈蚣图/60日翻倍/下跌废砖（含未达精纯或跑输U40均值降级）">补位</span>';
   }
-  const lines = (d.lines || []).map((x) => x.label + ' ' + pct(x.distance_pct)).join(' / ');
-  return '<span class="sel-line">' + esc(lb) + '</span> <span class="up" title="'
-    + esc(d.rule || '') + '（防线决策表 2026-11-01）'
-    + (lines ? '；全部线：' + esc(lines) : '') + '">' + pct(t) + '</span>' + nb + evTags + marks;
+  if (r.zg && r.zg.wb) {
+    out += '<span class="sel-zg wb" title="周线多头参考标签（仅展示，不作硬门槛）">周多</span>';
+  }
+  return out;
+}
+
+export function gapWarnBadge(r, pctVal) {
+  if (!r || pctVal == null || pctVal === '' || !isFinite(Number(pctVal))) return '';
+  const g = r.group || '';
+  const prim = Array.isArray(r.zg_strats) && r.zg_strats.length ? r.zg_strats[0] : '';
+  const isRightSide = (g === 'B2' || g === 'B3' || g === '砖形图' || g === '单针')
+    || (g === '精选Top30' && prim && prim !== 'B1');
+  if (!isRightSide) return '';
+  if (Math.abs(Number(pctVal)) > 4.0) {
+    return '<span class="sel-zg gap" title="开盘/实时涨跌超±4%：历史实测平均亏-7%~-9%，按纪律放弃不追">超4%弃</span>';
+  }
+  return '';
+}
+
+const CON_SRC_TEXT = {
+  ml: '主线同源概念',
+  role: '龙头/中军所属概念',
+  hot: '近期活跃概念（已过滤泛标签）',
+};
+
+export function conceptTip(con) {
+  if (!con || !con.n) return '';
+  const srcLabel = CON_SRC_TEXT[con.src] || '所属概念';
+  const meta = [];
+  if (con.g) meta.push(con.g + '级');
+  if (con.m != null) meta.push(con.m + '只');
+  if (con.d5 != null && isFinite(Number(con.d5))) {
+    const d5 = Number(con.d5);
+    meta.push('5日' + (d5 >= 0 ? '+' : '') + d5.toFixed(2) + 'pp');
+  }
+  let tip = srcLabel + '：' + con.n + (meta.length ? '（' + meta.join(' · ') + '）' : '');
+  if (Array.isArray(con.more) && con.more.length) tip += '｜其余热门：' + con.more.join('、');
+  return tip;
+}
+
+export function sectorCell(sec, ml, con, tc) {
+  const hasSec = !!(sec && sec.name);
+  const hasTc = !!(tc && tc.name && tc.name !== (sec && sec.name));
+  const hasCon = !!(con && con.n);
+  if (!hasSec && !hasCon && !hasTc) return '<span class="mut">—</span>';
+  const c = hasSec ? (REGIME_CLS[sec.regime] || 'cool') : 'cool';
+  let mlTag = '';
+  if (ml) {
+    const lb = ml.lb || ml.label || (ml.c ? '走坏' : '');
+    const bk = ml.k || ml.badge_key || (ml.c ? 'broken' : '');
+    const gr = ml.g || ml.grade || '';
+    const sn = ml.sn || '';
+    if (lb && bk) {
+      const tip = (gr ? gr + '级主线·' : '') + (sn ? sn + '·' : '') + lb
+        + (ml.c && Array.isArray(ml.cn) && ml.cn.length ? '（涉及走坏：' + ml.cn.join('、') + '）' : '');
+      mlTag = '<span class="sel-ml ' + esc(bk) + '" title="' + esc(tip) + '">' + esc(lb) + '</span>';
+    }
+  }
+  const mlOnCon = !hasTc && hasCon && con.src === 'ml' && !!mlTag;
+  const topHtml = '<div class="sel-sec-top">'
+    + '<span class="sel-sec-nm" title="' + esc((sec && sec.code) || '') + '">'
+    + esc(hasSec ? sec.name : '—') + '</span>'
+    + (mlOnCon ? '' : mlTag)
+    + (hasSec && sec.regime ? '<span class="sel-dk ' + c + '" title="板块多空（0AMV 工作台双轨口径）">'
+      + esc(sec.regime) + '</span>' : '')
+    + '</div>';
+  if (hasTc) {
+    const pre = tc.is_implicit ? '隐性·' : '实跟·';
+    const drv = tc.driver_name ? (' · 联动龙头 ' + tc.driver_name + '(' + (tc.driver_r != null ? tc.driver_r : '—') + ')') : '';
+    const tcTip = (tc.is_implicit ? '跨行业隐性认领主线' : '市场定价真实主线簇') + '：' + tc.name
+      + '（20日相关 ' + (tc.ew20 != null ? tc.ew20 : '—') + ' · 60日 ' + (tc.c60 != null ? tc.c60 : '—') + drv + '）';
+    return topHtml + '<div class="sel-sec-con is-ml" title="' + esc(tcTip) + '">'
+      + '<span class="sel-con-nm">' + esc(pre + tc.name) + '</span></div>';
+  }
+  if (!hasCon) return topHtml;
+  const conCls = 'sel-sec-con' + ((con.src === 'ml' || con.src === 'role') ? ' is-ml' : '');
+  const conHtml = '<div class="' + conCls + '" title="' + esc(conceptTip(con)) + '">'
+    + '<span class="sel-con-nm">' + esc(con.n) + '</span>'
+    + (mlOnCon ? mlTag : '')
+    + '</div>';
+  return topHtml + conHtml;
+}
+
+const WAVE_PILL = {
+  1: { cls: 'good', txt: '1波建仓' },
+  2: { cls: 'core', txt: '2波鱼身' },
+  3: { cls: 'warn', txt: '3波鱼尾' },
+};
+const CORE_HIGHLIGHTS = new Set(['流畅中军', '板块核心']);
+const RIGHT_SIDE_GROUPS = new Set(['B2', 'B3', '砖形图', '单针', '动能']);
+
+export function hintCell(r, S) {
+  const code6 = r.code6 || String(r.code || '').split('.')[0];
+  const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6] : null;
+  const ntypeBroken = !!(r.defense && r.defense.ntype_broken && RIGHT_SIDE_GROUPS.has(S && S.group));
+  const stealth = !!(r && r.risk_badge && r.risk_badge.stealth_dist);
+  const hasRs = !!(r && isNum(r.rs_u40_20d));
+  const rsNum = hasRs ? Number(r.rs_u40_20d) : null;
+  const rsWeak = hasRs && (r.rs_u40_ok === false || rsNum < 0);
+  const rsChip = hasRs
+    ? { cls: rsWeak ? 'warn' : 'rs', txt: (rsWeak ? '跑输 ' : '跑赢 ') + (rsNum >= 0 ? '+' : '') + rsNum.toFixed(1) + '%' }
+    : null;
+  if (!h) {
+    const mini = [];
+    if (stealth) mini.push({ cls: 'bad', txt: '5m暗中派发' });
+    if (ntypeBroken) mini.push({ cls: 'warn', txt: '结构已破' });
+    if (rsChip) mini.push(rsChip);
+    if (mini.length) {
+      return '<div class="sel-hints">'
+        + mini.map((c) => '<span class="sel-htag ' + c.cls + '">' + esc(c.txt) + '</span>').join('')
+        + '</div>';
+    }
+    return '<span class="mut">—</span>';
+  }
+  const alerts = Array.isArray(h[2]) ? h[2] : [];
+  const wave = Number(h[1] || 0);
+  const highs = Array.isArray(h[3]) ? h[3] : [];
+  const hasBad = stealth || alerts.some((a) => a && a[0] === 'bad');
+  const chips = [];
+  if (stealth) chips.push({ cls: 'bad', txt: '5m暗中派发' });
+  for (let i = 0; i < alerts.length && chips.length < 2; i++) {
+    const a = alerts[i];
+    if (a && a[1]) chips.push({ cls: a[0] === 'bad' ? 'bad' : 'warn', txt: a[1] });
+  }
+  if (ntypeBroken && chips.length < 2) {
+    chips.push({ cls: 'warn', txt: '结构已破' });
+  }
+  if (rsWeak && chips.length < 3) {
+    chips.push(rsChip);
+  }
+  if (wave && WAVE_PILL[wave] && chips.length < 3) {
+    chips.push(WAVE_PILL[wave]);
+  }
+  if (!hasBad) {
+    for (let i = 0; i < highs.length && chips.length < 3; i++) {
+      const hl = highs[i];
+      if (hl) chips.push({ cls: CORE_HIGHLIGHTS.has(hl) ? 'core' : 'good', txt: hl });
+    }
+  }
+  if (rsChip && !rsWeak) {
+    chips.push(rsChip);
+  }
+  if (!chips.length) return '<span class="mut">平稳观察</span>';
+  return '<div class="sel-hints">'
+    + chips.map((c) => '<span class="sel-htag ' + c.cls + '">' + esc(c.txt) + '</span>').join('')
+    + '</div>';
+}
+
+export function hintTip(r, S) {
+  const code6 = r.code6 || String(r.code || '').split('.')[0];
+  const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6] : null;
+  const parts = [];
+  const rb = r && r.risk_badge;
+  if (rb && rb.stealth_dist) {
+    const sp = rb.sm_q_pct != null ? Math.round(Number(rb.sm_q_pct) * 100) + '%' : '—';
+    const vp = rb.vwap_pct != null ? Math.round(Number(rb.vwap_pct) * 100) + '%' : '—';
+    parts.push('5m暗中派发（近5日Smart-Money Q分位 ' + sp + '，均价上方占比分位 ' + vp + '）');
+  }
+  if (h) {
+    if (h[4]) parts.push(h[4]);
+    if (h[7] != null) {
+      parts.push('板块核心分 ' + Number(h[7]).toFixed(1) + (h[8] ? '（板块第' + h[8] + '名）' : ''));
+    }
+  }
+  if (r && isNum(r.rs_u40_20d)) {
+    const rsNum = Number(r.rs_u40_20d);
+    const rsWeak = r.rs_u40_ok === false || rsNum < 0;
+    if (rsWeak) {
+      parts.push('20日相对U40均值 ' + rsNum.toFixed(1) + '%（跑输均值，不入精纯Tier-1）');
+    } else {
+      parts.push('20日相对U40均值 +' + rsNum.toFixed(1) + '%（跑赢均值≥0%，F6达标）');
+    }
+  }
+  const d = r.defense;
+  if (d) {
+    const t = d.distance_pct;
+    const lb = d.label || d.kind || '防线';
+    if (d.status === 'broken_all' || (t != null && Number(t) < 0)) {
+      parts.push('止损参考：全破 ' + pct(t));
+    } else if (t != null) {
+      parts.push('止损参考：' + lb + ' ' + pct(t));
+    }
+  }
+  return parts.join('｜') || '暂无要点提示';
 }
 
 export function numCell(v, nd, colored) {
@@ -195,14 +456,4 @@ export function sparkSvg(r) {
     + '<title>' + esc(spkTitle) + '</title>'
     + poly(ws, 'spw') + poly(ys, 'spy') + segHtml
     + '<circle class="' + lastCls + '" cx="' + X(last[0]).toFixed(1) + '" cy="' + Y(last[1]).toFixed(1) + '" r="1.8"/></svg>';
-}
-
-export function hotTitle(d) {
-  const h = (d && d.hot_concepts) || {};
-  const rule = h.rule || {};
-  const n = (h.boards || []).length;
-  return '热门板块：二级行业（L2），近 ' + (h.window_days || 30) + ' 个交易日按「活跃市值 3 日涨幅」排名，'
-    + '满足任一即算热门 —— ① 评分 ≥ ' + (rule.score_min != null ? rule.score_min : 66)
-    + ' 分（每日分位得分均值，0-100）② 在榜 ≥ ' + (rule.days_min != null ? rule.days_min : 10)
-    + ' 天（当日进前 ' + (rule.top_pct || 20) + '%）｜截至 ' + (h.asof || '—') + '，共 ' + n + ' 个板块';
 }

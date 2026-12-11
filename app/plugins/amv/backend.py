@@ -12,14 +12,17 @@ AMV 校准；独立部署只能用替代口径（成交额份额等），数字�
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
+import re
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from app.shared.live_overlay import lookup_quote, should_overlay
 from app.shared.plugin_kit import load_sibling_module
-from app.shared.values import is_postclose as _shared_is_postclose
+from app.shared.values import as_float, is_postclose as _shared_is_postclose
 
 
 _rc = load_sibling_module(__file__, __package__ or "", "amv", "research_cache")
@@ -298,13 +301,119 @@ def build_breadth(ctx: Any) -> Dict[str, Any]:
     return _load(ctx, PANEL_BREADTH)
 
 
+_DATE8_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:\b|T|\s|$)")
+
+
+def _norm_date8(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (_dt.datetime, _dt.date)):
+        return value.strftime("%Y%m%d")
+    m = _DATE8_RE.match(str(value).strip())
+    if not m:
+        return None
+    d8 = "".join(m.groups())
+    try:
+        _dt.datetime.strptime(d8, "%Y%m%d")
+    except ValueError:
+        return None
+    return d8
+
+
+def _live_indices_opt(ctx: Any) -> Dict[str, Dict[str, Any]]:
+    try:
+        q = getattr(ctx, "quotes", None)
+    except Exception:  # noqa: BLE001
+        q = None
+    fn = getattr(q, "live_indices", None) if q is not None else None
+    if not callable(fn):
+        return {}
+    try:
+        res = fn(allow_fetch=True, wait_s=1.0)
+    except TypeError:
+        try:
+            res = fn()
+        except Exception:  # noqa: BLE001
+            return {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return res if isinstance(res, dict) else {}
+
+
 def build_all_a(ctx: Any) -> Dict[str, Any]:
-    """GET /all_a ← 全 A 指数快照（`all_a_latest.json`，生产链落盘）。
+    """GET /all_a ← 全 A 指数快照（`all_a_latest.json`，盘中/盘后过渡期叠加 880008.SH 实时行情）。
 
     字段：close/prev_close/pct/high/low/up_count/down_count/spark/ma5/ma10/dist5_pct。
-    amv 卡用它做头部读数；只读不重算。
+    当已固化或 `ctx.quotes.live_indices` 不可用/无当日读数时，原样透传落盘快照。
     """
-    return _load(ctx, PANEL_ALL_A)
+    doc = _load(ctx, PANEL_ALL_A)
+    if not isinstance(doc, dict):
+        return doc
+    doc_date = doc.get("date")
+    use_live, phase = should_overlay(ctx, doc_date)
+    if not use_live:
+        return doc
+    idx_map = _live_indices_opt(ctx)
+    if not idx_map:
+        return doc
+    q = lookup_quote(idx_map, "880008.SH")
+    if not isinstance(q, dict):
+        return doc
+
+    price = as_float(q.get("price"))
+    if price is None:
+        price = as_float(q.get("last"))
+    if price is None or price <= 0:
+        return doc
+
+    snap_d8 = _norm_date8(q.get("trade_date")) or _norm_date8(q.get("asof"))
+    doc_d8 = _norm_date8(doc_date)
+    if not snap_d8:
+        return doc
+    if doc_d8 and snap_d8 <= doc_d8:
+        return doc
+    tc = getattr(ctx, "trade_clock", None)
+    status_fn = getattr(tc, "status", None) if tc is not None else None
+    if callable(status_fn):
+        try:
+            tc_today = _norm_date8((status_fn() or {}).get("today"))
+            if tc_today and snap_d8 != tc_today:
+                return doc
+        except Exception:  # noqa: BLE001
+            pass
+
+    out = dict(doc)
+    out["close"] = round(price, 2)
+    pct = as_float(q.get("pct"))
+    if pct is None:
+        pct = as_float(q.get("change_pct"))
+    if pct is not None:
+        out["pct"] = round(pct, 2)
+    for dst_k, src_k in (("prev_close", "pre_close"), ("open", "open"), ("high", "high"), ("low", "low")):
+        v = as_float(q.get(src_k))
+        if v is not None and v > 0:
+            out[dst_k] = round(v, 2)
+    out["date"] = snap_d8
+    out["live_phase"] = phase
+    if q.get("asof"):
+        out["live_asof"] = q.get("asof")
+
+    for ma_k, dist_k in (("ma5", "dist5_pct"), ("ma10", "dist10_pct"), ("ma20", "dist20_pct")):
+        ma_v = as_float(out.get(ma_k))
+        if ma_v is not None and ma_v > 0:
+            out[dist_k] = round((price / ma_v - 1.0) * 100.0, 2)
+
+    b8805 = lookup_quote(idx_map, "880005.SH")
+    if isinstance(b8805, dict):
+        up_v = as_float(b8805.get("last"))
+        if up_v is None:
+            up_v = as_float(b8805.get("price"))
+        dn_v = as_float(b8805.get("open"))
+        if up_v is not None and up_v >= 0:
+            out["up_count"] = int(round(up_v))
+        if dn_v is not None and dn_v >= 0:
+            out["down_count"] = int(round(dn_v))
+    return out
 
 
 def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 30,

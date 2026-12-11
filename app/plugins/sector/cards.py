@@ -12,6 +12,7 @@ from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import is_finite
 
 _store = load_sibling_module(__file__, __package__ or "", "sector", "store")
+_live_pct = load_sibling_module(__file__, __package__ or "", "sector", "live_pct")
 
 CARD_TOP_W, CARD_TOP_H = 100.0, 40.0
 CARD_BOT_W, CARD_BOT_H = 100.0, 20.0
@@ -241,6 +242,14 @@ def build_sector_card(ctx: Any, codes: Any, level: Any, days: Any, win: Any) -> 
             "real_pct": round(rp, 2) if rp is not None else None,
             "win": win,
         }
+    if out and shown and win == 1:
+        board_pct, _phase, _meta = _live_pct.get_board_live_pct(
+            ctx, shown[-1], extra_codes=list(out.keys()),
+        )
+        if board_pct:
+            for c, item in out.items():
+                if c in board_pct:
+                    item["real_pct"] = board_pct[c]
     return out
 
 

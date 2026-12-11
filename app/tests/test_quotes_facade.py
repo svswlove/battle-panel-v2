@@ -206,3 +206,22 @@ def test_today_ticks_paginates_until_short_page(monkeypatch) -> None:
     ticks = Q.today_ticks("sh600519", pages=6, page_size=1800)
     assert len(ticks) == 1800 + 1800 + 100
     assert calls == [0, 1800, 3600]
+
+
+def test_quotes_exports_backward_compat_and_live_hub() -> None:
+    """确认全部旧导出/单测接缝与新统一 LiveQuoteHub 门面均完整存在。"""
+    legacy_symbols = (
+        "normalize", "to_ts_code", "call", "depth", "today_ticks",
+        "minute_bars", "daily_bars", "index_daily_bars", "stock_aux",
+        "minute_bars_history", "minute_bars_days", "xdxr", "free_float", "reset",
+        "_client", "_drop_client", "_LOCK", "_Cache", "DEFAULT_TTL", "TICKS_TTL",
+        "ELTDX_DIR", "_depth_cache", "_bars_cache",
+        "order_quote", "order_metrics", "build_quote5_payload",
+        "f10_call", "f10_b1_flow", "f10_b1_finance", "money_flow_daily", "ths_index_weekly",
+    )
+    live_symbols = (
+        "live_snapshot", "live_quotes_map", "live_quote",
+        "live_indices", "live_status", "live_reset",
+    )
+    for sym in legacy_symbols + live_symbols:
+        assert hasattr(Q, sym), f"app.core.quotes 缺少导出符号: {sym}"

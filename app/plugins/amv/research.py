@@ -3,16 +3,72 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
 from app.shared.codes import suffix_of as _suffix_of
+from app.shared.live_overlay import should_overlay
 from app.shared.panel_io import name_index as _name_index
 from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import is_postclose as _shared_is_postclose
 
 _rc = load_sibling_module(__file__, __package__ or "", "amv", "research_cache")
+_DATE8_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:\b|T|\s|$)")
+
+
+def _norm_date8(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (_dt.datetime, _dt.date)):
+        return value.strftime("%Y%m%d")
+    m = _DATE8_RE.match(str(value).strip())
+    if not m:
+        return None
+    d8 = "".join(m.groups())
+    try:
+        _dt.datetime.strptime(d8, "%Y%m%d")
+    except ValueError:
+        return None
+    return d8
+
+
+def _should_keep_live(ctx: Any, db_d1: str, owner: Any = None) -> bool:
+    """判定是否继续保持 live 模式：仅当 DB 已落盘当日或非交易/盘前时段才关闭 live。
+
+    修复 16:40 链路滞后时 unconditional `postclose()` 导致回退 T-1 的缺陷：
+    在 `post_close_transition`（含 >16:40 但 `amv_board.db` 最新日仍 < 今日）继续保持 `want_live=True`。
+    """
+    tc = getattr(ctx, "trade_clock", None)
+    if tc is not None and callable(getattr(tc, "should_overlay_live", None)):
+        if db_d1:
+            use_live, _phase = should_overlay(ctx, db_d1)
+            return use_live
+        phase_fn = getattr(tc, "market_phase", None)
+        if callable(phase_fn):
+            try:
+                return str(phase_fn()) in ("intraday", "post_close")
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    post_fn = getattr(owner, "_rs_is_postclose", None) if owner is not None else None
+    is_post = bool(post_fn(ctx)) if callable(post_fn) else bool(_shared_is_postclose(ctx))
+    if not is_post:
+        return True
+    if db_d1 and tc is not None:
+        exp_fn = getattr(tc, "expected_data_date8", None)
+        if callable(exp_fn):
+            try:
+                exp8 = _norm_date8(exp_fn())
+                d1_8 = _norm_date8(db_d1)
+                if exp8 and d1_8 and d1_8 < exp8:
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+    return False
 
 
 def _owner_ttl(owner: Any, name: str, default: float) -> float:
@@ -245,10 +301,9 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
     sel_code = str(code or "").strip()
     scope = "all" if str(scope or "").lower() == "all" else "board"
 
-    post_fn = getattr(owner, "_rs_is_postclose", None) if owner is not None else None
-    is_post = bool(post_fn(ctx)) if callable(post_fn) else bool(_shared_is_postclose(ctx))
-    if is_post:
-        want_live = False
+    if want_live:
+        db_d1 = _rc._rs_db_latest(ctx)
+        want_live = _should_keep_live(ctx, db_d1, owner=owner)
     key = (lvl, sel_code, days_n, 1 if want_live else 0, scope)
     ttl = _owner_ttl(owner, "RS_TTL_LIVE", _rc.RS_TTL_LIVE) if want_live else _owner_ttl(owner, "RS_TTL", _rc.RS_TTL)
     hit = _rc._rs_cache_get(key, ttl, owner=owner)
@@ -280,6 +335,9 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
 
     names_s, label = base["names"], base["label"]
     d0, d1, t0, t1, nd = base["d0"], base["d1"], base["T0"], base["T1"], base["nD"]
+    if want_live and d1 and not _should_keep_live(ctx, str(d1), owner=owner):
+        want_live = False
+        key = (lvl, sel_code, days_n, 0, scope)
     ser, st, pools, bser = base["ser"], base["st"], base["pools"], base["bser"]
     snap, live_err = _rs_load_snap(ctx, d1, t1, want_live)
     use_d1 = snap is not None and bool(snap.get("date")) and str(snap["date"]) > str(d1)

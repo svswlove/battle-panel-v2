@@ -55,6 +55,7 @@ _transform_q3_ledger = _CRD._transform_q3_ledger
 _news_verdict_pill = _CRD._news_verdict_pill
 _transform_news_section = _CRD._transform_news_section
 _transform_watch_and_check = _CRD._transform_watch_and_check
+_hoist_conclusion_hero = _CRD._hoist_conclusion_hero
 
 
 def _render_module():
@@ -102,7 +103,7 @@ def render_paper(pick) -> dict:
         "_merge_sector_front_back", "_transform_key_metrics", "_transform_index_seesaw",
         "_transform_appendix_six", "_transform_evidence_lists", "_transform_kv_tables",
         "_enhance_semantic_tables", "_transform_q3_ledger", "_transform_fund_layers",
-        "_transform_news_section", "_transform_watch_and_check",
+        "_transform_news_section", "_transform_watch_and_check", "_hoist_conclusion_hero",
     ):
         html = globals()[fn_name](html)
     return {

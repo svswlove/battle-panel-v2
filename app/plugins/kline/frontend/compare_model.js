@@ -267,12 +267,15 @@ export function buildIntradayIndex(d) {
     }
     if (at !== null && at >= 0 && at < n) bySlot[at] = pt;
   }
+  const preVal = finite(payload.pre_close);
+  const auc = Array.isArray(payload.auction) ? payload.auction.filter((a) => a && finite(a.price) > 0) : [];
   return {
     slots: slots,
     n: n,
     bySlot: bySlot,
     lastPoint: pts.length ? pts[pts.length - 1] : null,
-    pre: finite(payload.pre_close),
+    lastAuction: auc.length ? auc[auc.length - 1] : null,
+    pre: preVal !== null ? preVal : finite(payload.prev_close),
   };
 }
 

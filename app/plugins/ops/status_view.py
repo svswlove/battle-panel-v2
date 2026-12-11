@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.shared.plugin_kit import load_sibling_module
 
 _notes = load_sibling_module(__file__, __package__ or "", "ops", "notes")
+_topology = load_sibling_module(__file__, __package__ or "", "ops", "topology")
+_ops_extra = load_sibling_module(__file__, __package__ or "", "ops", "ops_extra")
 OpsRunBody = _notes.OpsRunBody
 
 def _panic_payload(ctx: Any, panic_calc_mod: Any = None, panel_panic: str = 'panic_breadth') -> Any:
@@ -114,6 +116,52 @@ def register_status_routes(router: APIRouter, ctx: Any, *, panic_calc_mod: Any, 
             doc = dict(doc)
             doc["_refresh"] = {"ok": False, "detail": refresh_error}
         return doc
+
+    @router.get("/ops/topology")
+    def ops_topology(request: Request, refresh: int = Query(default=0)) -> Dict[str, Any]:
+        """后台动态运维拓扑聚合快照（纯只读；`refresh=1` 先重算 ops 快照再聚合）。"""
+        refresh_info: Optional[Dict[str, Any]] = None
+        if refresh:
+            try:
+                out = ctx.ops_action("ops_snapshot")
+                if not (isinstance(out, dict) and out.get("ok")):
+                    refresh_info = {"ok": False, "detail": (out or {}).get("detail") or "重算未成功"}
+            except Exception as exc:  # noqa: BLE001 - 重算失败不丢旧快照
+                refresh_info = {"ok": False, "detail": "%s: %s" % (type(exc).__name__, exc)}
+        try:
+            ops_doc = ctx.panel_json(panel_ops)
+        except FileNotFoundError:
+            raise HTTPException(
+                status_code=404,
+                detail="ops_status.json 缺失（聚合器尚未落盘；现由 postclose_chain 的 opssnap 步产出）",
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=500, detail="ops 未在插件清单声明：%s" % (exc,))
+        except (ValueError, OSError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="后台状态聚合快照读取失败：%s: %s" % (type(exc).__name__, exc),
+            )
+        return _topology.build_topology(ops_doc, ctx, request, refresh_info=refresh_info)
+
+    @router.get("/ops/pulse")
+    def ops_pulse() -> Dict[str, Any]:
+        """5 秒轻量真实心跳脉动（纯 stat + 小 JSON 只读，严禁子进程/WMI/DB）。"""
+        return _ops_extra.build_pulse(ctx)
+
+    @router.get("/ops/log")
+    def ops_log(
+        node_id: str = Query(..., description="拓扑节点 ID，如 task:OH_PostCloseChain / hana:studio_job_44"),
+        lines: int = Query(default=40, description="返回尾部行数，自动钳制到 [10, 120]"),
+        file: Optional[str] = Query(default=None, description="可选纯 basename，须命中该节点候选列表"),
+    ) -> Dict[str, Any]:
+        """白名单脱敏只读日志（绝不接受任意文件路径）。"""
+        try:
+            return _ops_extra.read_node_log(node_id, lines=lines, file=file)
+        except _ops_extra.LogAccessDenied as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except _ops_extra.LogNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     @router.post("/ops/run")
     def ops_run(body: OpsRunBody) -> Dict[str, Any]:

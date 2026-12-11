@@ -2,6 +2,9 @@
 """kline 分时模块：单日/多日分时、分时均价与集合竞价（plugin 与 root 路径共用同一实现）。"""
 from __future__ import annotations
 
+import threading
+import time
+import weakref
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,6 +27,25 @@ AUCTION_END = _C.AUCTION_END
 INTRADAY_VERSION = _C.INTRADAY_VERSION
 INTRADAY_MULTI_DEFAULT_DAYS = _C.INTRADAY_MULTI_DEFAULT_DAYS
 INTRADAY_MULTI_MAX_DAYS = _C.INTRADAY_MULTI_MAX_DAYS
+
+_AUCTION_MEMO: Dict[Tuple[int, str, str], Tuple[float, float, Any, List[Dict[str, Any]]]] = {}
+_AUCTION_MEMO_LOCK = threading.Lock()
+_AUCTION_MEMO_MAX = 256
+_AUCTION_TTL_LIVE_S = 3.0
+_AUCTION_TTL_IMMUTABLE_S = 43200.0
+
+
+def _weak(obj: Any) -> Any:
+    if obj is None:
+        return None
+    try:
+        return weakref.ref(obj)
+    except TypeError:
+        return None
+
+
+def _same_obj(ref: Any, obj: Any) -> bool:
+    return ref is None or ref() is obj
 
 
 def _avg_price(cum_amt: float, cum_vol: float, cum_pv: float, close: Any) -> Optional[float]:
@@ -210,11 +232,21 @@ def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
     return prev_close, points
 
 
-def _auction(ctx: Any, glb: str, date8: str) -> List[Dict[str, Any]]:
+def _auction(ctx: Any, glb: str, date8: str, *, refresh: bool = False) -> List[Dict[str, Any]]:
     if len(date8) != 8:
         return []
+    q = _qs(ctx)
+    key = (id(q), glb, date8)
+    now_mono = time.monotonic()
+    if not refresh:
+        with _AUCTION_MEMO_LOCK:
+            hit = _AUCTION_MEMO.get(key)
+            if hit is not None:
+                if now_mono < hit[0] and _same_obj(hit[2], q):
+                    return [dict(x) for x in hit[3]]
+                _AUCTION_MEMO.pop(key, None)
     date_iso = "%s-%s-%s" % (date8[:4], date8[4:6], date8[6:8])
-    res = _qs(ctx).call("auctions.series", glb, date_iso)
+    res = q.call("auctions.series", glb, date_iso)
     pts = getattr(res, "points", None) or ()
     out: List[Dict[str, Any]] = []
     for pt in pts:
@@ -241,6 +273,24 @@ def _auction(ctx: Any, glb: str, date8: str) -> List[Dict[str, Any]]:
             "unmatched": None if um is None else round(um, 2),
             "un_dir": ud,
         })
+    now_dt = datetime.now()
+    today8 = now_dt.strftime("%Y%m%d")
+    is_live = (date8 == today8 and (now_dt.hour * 100 + now_dt.minute) < 927)
+    if not (is_live and not out):
+        ttl = _AUCTION_TTL_LIVE_S if is_live else _AUCTION_TTL_IMMUTABLE_S
+        ts_now = time.monotonic()
+        with _AUCTION_MEMO_LOCK:
+            if key not in _AUCTION_MEMO and len(_AUCTION_MEMO) >= _AUCTION_MEMO_MAX:
+                expired = [
+                    k for k, v in _AUCTION_MEMO.items()
+                    if ts_now >= v[0] or (v[2] is not None and v[2]() is None)
+                ]
+                for k in expired:
+                    _AUCTION_MEMO.pop(k, None)
+                if len(_AUCTION_MEMO) >= _AUCTION_MEMO_MAX:
+                    oldest = min(_AUCTION_MEMO, key=lambda k: _AUCTION_MEMO[k][1])
+                    _AUCTION_MEMO.pop(oldest, None)
+            _AUCTION_MEMO[key] = (ts_now + ttl, ts_now, _weak(q), [dict(x) for x in out])
     return out
 
 
@@ -305,7 +355,7 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
 
 
 def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
-                             today8: str) -> Tuple[Dict[str, Any], str, bool, List[Dict[str, Any]]]:
+                             today8: str, *, refresh: bool = False) -> Tuple[Dict[str, Any], str, bool, List[Dict[str, Any]]]:
     """计算 root `/api/intraday` 载荷及落盘判定元信息（由 root_routes 完成磁盘缓存读写）。"""
     code = _to_ts(ctx, ts_code)
     if not code:
@@ -338,25 +388,49 @@ def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
                 resolved, fallback = today8, False
             bars = [b for b in (_bar_dict(it, True) for it in (days.get(resolved) or [])) if b is not None]
     else:
-        days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
         resolved, fallback = want, False
-        bars = [b for b in (_bar_dict(it, True) for it in (days.get(resolved) or [])) if b is not None]
-    if not bars and want:
+        recent_want = True
+        try:
+            recent_want = (datetime.strptime(today8, "%Y%m%d") - datetime.strptime(want, "%Y%m%d")).days <= 30
+        except ValueError:
+            recent_want = True
+        if recent_want:
+            days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+            bars = [b for b in (_bar_dict(it, True) for it in (days.get(resolved) or [])) if b is not None]
+        else:
+            hist_fn = getattr(_qs(ctx), "minute_bars_history", None)
+            if callable(hist_fn):
+                try:
+                    bars = list(hist_fn(glb, resolved) or [])
+                except Exception:  # noqa: BLE001
+                    bars = []
+            else:
+                days = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+                bars = [b for b in (_bar_dict(it, True) for it in (days.get(resolved) or [])) if b is not None]
+    if not bars and want and recent_want:
         try:
             bars = list(_qs(ctx).minute_bars_history(glb, resolved) or [])
         except Exception:  # noqa: BLE001
             bars = []
-    prev_close = _prev_close_before(ctx, glb, resolved)
+    bar_pc = next((pc for b in bars if (pc := _f(b.get("pc"))) is not None and pc > 0), None)
+    prev_close = round(bar_pc, 3) if bar_pc is not None else _prev_close_before(ctx, glb, resolved)
     _, points = _intraday_points(bars, slots, prev_close)
-    payload = {
+    auction = [] if (want and resolved < today8 and not bars) else _auction(ctx, glb, resolved, refresh=refresh)
+    payload: Dict[str, Any] = {
         "version": "intraday-" + INTRADAY_VERSION, "code": code, "date": resolved,
-        "adj": "front", "stale": not bars and not days,
+        "adj": "front", "stale": (not bars) if want else (not bars and not days),
         "vol_unit": "股", "source": "eltdx" if bars else "none",
         "prev_close": None if prev_close is None else round(prev_close, 3),
         "session": {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)},
-        "auction": _auction(ctx, glb, resolved),
+        "auction": auction,
         "points": points, "count": len(points), "date_fallback": bool(fallback),
     }
+    if not points and not auction:
+        if want and resolved < today8:
+            iso = "%s-%s-%s" % (resolved[:4], resolved[4:6], resolved[6:8])
+            payload["reason"] = "%s 暂无历史分时数据（eltdx 服务器未收录该日分钟数据，或当日停牌/非交易日）" % iso
+        else:
+            payload["reason"] = "行情源暂无分时数据（可能休市、停牌或连接超时）"
     return payload, resolved, bool(fallback), points
 
 
@@ -428,7 +502,8 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
 
     end8, before8, after8 = _d8(end, "end"), _d8(before, "before"), _d8(after, "after")
     session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
-    grouped = _minute_days(ctx, glb, INTRADAY_MULTI_MAX_DAYS)
+    fetch_days = INTRADAY_MULTI_MAX_DAYS if (end8 or before8 or after8) else n
+    grouped = _minute_days(ctx, glb, fetch_days)
     if not grouped:
         return {"version": "intraday-multi-" + INTRADAY_VERSION, "code": code,
                 "end": end8 or today8, "start": end8 or today8,

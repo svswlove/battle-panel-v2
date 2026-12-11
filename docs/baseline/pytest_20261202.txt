@@ -44,7 +44,7 @@ app/tests/test_contract.py: 10 warnings
 app/tests/test_fe_shell_bridge.py: 2 warnings
 app/tests/test_notify.py: 3 warnings
 app/tests/test_web_single_source.py: 1 warning
-  C:\Users\65442\Desktop\OH-WorkSpace\projects\panel-v2\app\core\main.py:632: DeprecationWarning: 
+  OH-WorkSpace\projects\panel-v2\app\core\main.py:632: DeprecationWarning: 
           on_event is deprecated, use lifespan event handlers instead.
   
           Read more about it in the
@@ -66,7 +66,7 @@ app/tests/test_contract.py: 20 warnings
 app/tests/test_fe_shell_bridge.py: 4 warnings
 app/tests/test_notify.py: 6 warnings
 app/tests/test_web_single_source.py: 2 warnings
-  C:\Users\65442\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\fastapi\applications.py:4681: DeprecationWarning: 
+  <HOME>\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\fastapi\applications.py:4681: DeprecationWarning: 
           on_event is deprecated, use lifespan event handlers instead.
   
           Read more about it in the
@@ -88,7 +88,7 @@ app/tests/test_contract.py: 10 warnings
 app/tests/test_fe_shell_bridge.py: 2 warnings
 app/tests/test_notify.py: 3 warnings
 app/tests/test_web_single_source.py: 1 warning
-  C:\Users\65442\Desktop\OH-WorkSpace\projects\panel-v2\app\core\main.py:654: DeprecationWarning: 
+  OH-WorkSpace\projects\panel-v2\app\core\main.py:654: DeprecationWarning: 
           on_event is deprecated, use lifespan event handlers instead.
   
           Read more about it in the

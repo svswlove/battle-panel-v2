@@ -97,3 +97,11 @@ kline 插件定位是**历史已完成日线子集**，不是旧 8800 的等价�
 - 绿：未解释差异 0（自愈是正常工作，只在文字里报数）；黄：1–5 只；红：>5 只或有 `mismatch`；
 - 库不可读 → `ok=false` + `lamp=unknown`（不编数据）；
 - 壳层顶栏「因子 LOCAL ✓ · 自愈 346」即此端点的渲染，5 秒随 `/api/health` 一起刷。
+
+
+## v2 全视口工作台（2026-12-10）
+
+- **引擎路由**：`frontend.js::openKline` 默认启用 `frontend/v2/`（LightweightCharts v5 + 自研零依赖 2D Canvas 分时引擎，移除运行期 HQChart/jQuery 依赖）；保留 `?kline_engine=legacy` 与图层面板内一键回滚通道（`legacy_modal.js`）。
+- **三视图与零跳动**：单图（`Space` 在 K 线↔分时瞬切）、分屏（左 K 线 + 右上「概览/盘口/体检/F10/下单」+ 右下分时，单击左 K 联动历史分时并支持锁日期）、多股并列（4×4 矩阵 + `↑/↓` 翻页 + 显式行轨防末页拉伸）。
+- **指标体系独立**：K 线指标（双模板 `①/②` + 纯净、黄白线固定随主题色、副图拖拽排序、每副图左上角实时彩色图例 `sub_legend.js`）与分时指标（`分时指标 ▾`：成交量/MACD/KDJ 副图 + 同刻量比背景 + 分时筹码峰）完全拆离。
+- **契约守卫**：`tests/test_kline_v2_contract.py` + `tests/js/v2_{core,intraday}.test.mjs` 强制单文件行数上限（≤600L / 核心模块 ≤550L）、零裸 hex/rgba、全量相对 import 携带 `?v=<manifest.version>` 与三主题（dark/light/eyecare）token 覆盖。

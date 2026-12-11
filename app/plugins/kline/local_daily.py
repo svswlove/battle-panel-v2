@@ -2,6 +2,9 @@
 """kline 本地日线（track_pool.db）读取与因子健康门禁模块。"""
 from __future__ import annotations
 
+import threading
+import time
+import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.shared.plugin_kit import load_sibling_module
@@ -20,6 +23,24 @@ FACTOR_HEALTH_UNEXPLAINED_MAX = 5
 _INDEX_PREFIXES = {"SH": ("000", "880", "999"), "SZ": ("399",)}
 _FUND_PREFIXES = {"SH": ("5",), "SZ": ("15", "16", "18")}
 LOCAL_MAX_LAG_BARS = 3
+
+_FACTOR_BAD_MEMO: Dict[Tuple[int, str], Tuple[float, Any, frozenset]] = {}
+_FACTOR_BAD_MEMO_LOCK = threading.Lock()
+_FACTOR_BAD_MEMO_MAX = 16
+_FACTOR_BAD_MEMO_TTL_S = 60.0
+
+
+def _weak(obj: Any) -> Any:
+    if obj is None:
+        return None
+    try:
+        return weakref.ref(obj)
+    except TypeError:
+        return None
+
+
+def _same_obj(ref: Any, obj: Any) -> bool:
+    return ref is None or ref() is obj
 
 
 def _fetch_page(ctx: Any, glb: str, period: str, start: int, count: int,
@@ -74,14 +95,36 @@ def _local_eligible(ts_code: str, *, owner: Any = None) -> bool:
 
 
 def _factor_health_bad(ctx: Any, *, owner: Any = None) -> set:
-    db_name = getattr(owner, "LOCAL_DAILY_DB", LOCAL_DAILY_DB)
+    db_name = str(getattr(owner, "LOCAL_DAILY_DB", LOCAL_DAILY_DB))
+    key = (id(ctx), db_name)
+    now_mono = time.monotonic()
+    with _FACTOR_BAD_MEMO_LOCK:
+        hit = _FACTOR_BAD_MEMO.get(key)
+        if hit is not None:
+            if (now_mono - hit[0]) < _FACTOR_BAD_MEMO_TTL_S and _same_obj(hit[1], ctx):
+                return set(hit[2])
+            _FACTOR_BAD_MEMO.pop(key, None)
     try:
         with _db_conn(ctx, db_name) as conn:
             rows = _rows(conn, "SELECT ts_code FROM factor_health WHERE status IN (?,?)",
                          FACTOR_HEALTH_BAD_STATUS)
     except Exception:  # noqa: BLE001
         return set()
-    return {str(r[0]) for r in rows}
+    bad = frozenset(str(r[0]) for r in rows)
+    ts_now = time.monotonic()
+    with _FACTOR_BAD_MEMO_LOCK:
+        if key not in _FACTOR_BAD_MEMO and len(_FACTOR_BAD_MEMO) >= _FACTOR_BAD_MEMO_MAX:
+            expired = [
+                k for k, v in _FACTOR_BAD_MEMO.items()
+                if (ts_now - v[0]) >= _FACTOR_BAD_MEMO_TTL_S or (v[1] is not None and v[1]() is None)
+            ]
+            for k in expired:
+                _FACTOR_BAD_MEMO.pop(k, None)
+            if len(_FACTOR_BAD_MEMO) >= _FACTOR_BAD_MEMO_MAX:
+                oldest = min(_FACTOR_BAD_MEMO, key=lambda k: _FACTOR_BAD_MEMO[k][0])
+                _FACTOR_BAD_MEMO.pop(oldest, None)
+        _FACTOR_BAD_MEMO[key] = (ts_now, _weak(ctx), bad)
+    return set(bad)
 
 
 def _local_daily_bars(ctx: Any, code: str, want: int, *, owner: Any = None) -> Optional[List[Dict[str, Any]]]:

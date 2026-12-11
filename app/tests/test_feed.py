@@ -632,3 +632,62 @@ def test_no_files_written(monkeypatch) -> None:
     assert not re.search(r"(?<![\w.])open\s*\(", src), "feed.py 不应出现真正的文件 open()"
     for banned in ("sqlite3", "write_text", "os.replace"):
         assert banned not in src, f"feed.py 不应出现 {banned}"
+
+
+def test_empty_subscribed_does_not_reconnect_storm(monkeypatch) -> None:
+    """无订阅标的时，即使处于交易时段且长时间无 tick，也绝不触发 _hard_reconnect() 风暴。"""
+    monkeypatch.setattr(F, "_in_session", lambda now=None: True)
+    xt = FakeXt()
+    feed = make_threadless_feed(xt, stale_s=1.0, reconnect_throttle_s=0.0)
+    feed._last_tick_mono = None
+    feed._last_connect_mono = time.monotonic() - 120.0
+    feed._last_stale_mono = 0.0
+
+    assert feed._pump_once() is True
+    assert xt.disconnect_calls == 0
+    assert xt.connect_calls == 0
+    assert feed.status()["reconnect_count"] == 0
+
+
+def test_order_quote_calls_self_quote_once(monkeypatch) -> None:
+    """order_quote 只读一次 self.quote()（修复重复调用）。"""
+    fixed = {"code": "600519.SH", "last": 1600.0, "bids": [], "asks": [],
+             "quote_time": "14:59:59", "fresh": False}
+    monkeypatch.setattr(Q, "order_quote", lambda ts_code: dict(fixed))
+    feed = make_threadless_feed(FakeXt())
+    calls = {"n": 0}
+    orig = feed.quote
+
+    def counted_quote(code: str):
+        calls["n"] += 1
+        return orig(code)
+
+    monkeypatch.setattr(feed, "quote", counted_quote)
+    res = feed.order_quote("600519.SH")
+    assert res["src"] == "eltdx"
+    assert calls["n"] == 1
+
+
+def test_poll_loop_sleeps_5s_when_idle(monkeypatch) -> None:
+    """非交易时段或空订阅时 _poll_loop 不调 _poll_once 且走 5.0s 休眠。"""
+    monkeypatch.setattr(F, "_in_session", lambda now=None: False)
+    xt = FakeXt()
+    feed = make_threadless_feed(xt)
+    feed._subscribed = {"600519.SH"}
+    waits: list[float] = []
+
+    class _OnceEvt:
+        def __init__(self) -> None:
+            self._set = False
+
+        def is_set(self) -> bool:
+            return self._set
+
+        def wait(self, timeout: float = 0.0) -> bool:
+            waits.append(timeout)
+            self._set = True
+            return True
+
+    feed._poll_loop(_OnceEvt())  # type: ignore[arg-type]
+    assert waits == [5.0]
+    assert xt.polls == 0

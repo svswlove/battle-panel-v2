@@ -111,6 +111,34 @@ function makeKName(name, code) {
   return span;
 }
 
+function buildPaperToc(scope) {
+  const nav = scope && scope.querySelector('.rv-paper-toc');
+  const doc = scope && scope.querySelector('.rv-paper .doc');
+  if (!nav || !doc) return;
+  const items = [];
+  const hero = doc.querySelector('.rvp-hero');
+  if (hero) {
+    hero.setAttribute('data-rvsec', '0');
+    items.push('核心结论');
+  }
+  doc.querySelectorAll('section.sec').forEach((sec) => {
+    const h = sec.querySelector('h2.sec-h');
+    if (!h) return;
+    const num = ((h.querySelector('.s-num') || {}).textContent || '').trim();
+    const ttl = ((h.querySelector('.s-t') || {}).textContent || '').trim();
+    if (!ttl) return;
+    const clean = ttl.replace(/[（(][\s\S]*$/, '').replace(/[·\-—].*$/, '').trim();
+    const short = clean.length > 4 ? clean.slice(0, 4) : clean;
+    sec.setAttribute('data-rvsec', String(items.length));
+    items.push(num ? (num + ' ' + short) : short);
+  });
+  if (items.length < 3) { nav.hidden = true; return; }
+  nav.hidden = false;
+  nav.innerHTML = items.map((lb, i) =>
+    '<button type="button" class="rv-paper-toc-btn" data-rvjump="' + i + '">' + esc(lb) + '</button>'
+  ).join('');
+}
+
 
 const CSS_INLINE_COLOR = [
   "#panel-review .rv-md span[style*=\"#c0392b\"] { color:#FF6B6B !important; }",
@@ -243,8 +271,10 @@ export default {
         if (S.html['paper-key'] === key && body.querySelector('.rv-paper')) return { ok: true };
         S.html['paper-key'] = key;
         setHtml(S.el.body, topline(p, '纸面')
+          + '<nav class="rv-paper-toc" aria-label="章节快速跳转" hidden></nav>'
           + '<div class="rv-paper"><div class="sheet">' + (p.masthead || '')
           + '<main class="doc">' + (p.html || '') + '</main>' + (p.footer || '') + '</div></div>', 'paper');
+        buildPaperToc(S.el.body);
         setNote('');
         return { ok: true };
       };
@@ -403,6 +433,18 @@ export default {
           S.html = Object.create(null);
           body.textContent = '';
           load(true);
+          return;
+        }
+        const j = t.closest('[data-rvjump]');
+        if (j) {
+          const idx = Number(j.getAttribute('data-rvjump'));
+          const targets = body.querySelectorAll('.rv-paper .doc [data-rvsec]');
+          const el = targets[idx];
+          if (el && el.scrollIntoView) {
+            const reduced = typeof matchMedia === 'function'
+              && matchMedia('(prefers-reduced-motion: reduce)').matches;
+            el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+          }
         }
       });
 

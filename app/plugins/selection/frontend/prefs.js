@@ -1,14 +1,31 @@
-// 选股卡偏好状态、过滤与视图排序计算
-import { POOLS } from './css.js';
+// 选股卡偏好状态、过滤与视图排序计算（热门板块已正式退役，保留 hot:{on:false} 仅作后端 schema 兼容）
+import { POOLS, LIVE_GROUPS } from './css.js';
 import { isNum, boardOf, isST, sortVal } from './cells.js';
 
-const MA_DEFAULTS = { kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 };
-const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot',
-  'maBy', 'ntype', 'liveGroups', 'mcap'];
+export const MA_DEFAULTS = { kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 };
+export const ZG_CLEAN_GROUPS = new Set(['B1', 'B2', 'B3', '单针', '砖形图']);
+export const ML_FILTER_OPTS = [
+  { key: 'off', label: '全部', tip: '不过滤主线或个股角色' },
+  { key: 'sa', label: 'S/A主线', tip: '只看所属最强活跃主线为 S 或 A 级的标的' },
+  { key: 'noc', label: '剔C走坏', tip: '剔除归属走坏出池（C级）主线的标的' },
+  { key: 'lc', label: '龙/军', tip: '只看具有「龙」或「军」角色的个股' },
+];
 
-const maDefaultJ = (g) => (g === '周B1' ? 0 : 13);
+const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot',
+  'maBy', 'ntype', 'liveGroups', 'mcap', 'mainline', 'zgClean'];
+
+export const maDefaultJ = (g) => (g === '周B1' ? 0 : 13);
 const maUpgradeJ = (v, g) => (g === '周B1' && Math.abs(Number(v) - 13) < 1e-9 ? 0 : Number(v));
 const maUpgrade = (v, oldDefault) => (Math.abs(Number(v) - oldDefault) < 1e-9 ? 0.995 : Number(v));
+
+export function mcapLabel(mcap) {
+  const lo = mcap && mcap.min !== '' && mcap.min != null ? String(mcap.min) : '';
+  const hi = mcap && mcap.max !== '' && mcap.max != null ? String(mcap.max) : '';
+  if (lo && hi) return lo + '–' + hi + '亿';
+  if (lo) return '≥' + lo + '亿';
+  if (hi) return '≤' + hi + '亿';
+  return '不限';
+}
 
 function maNorm(m, legacyMerge, g) {
   const out = Object.assign({}, MA_DEFAULTS, { jMax: maDefaultJ(g) });
@@ -28,14 +45,17 @@ export function createPrefsAndFilter(S) {
     ma: { on: false, kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 },
     maBy: {},
     ntype: { on: false },
-    pin: { on: false, longMin: 70, shortMax: 35 },
+    pin: { on: false, longMin: 80, shortMax: 30 },
     boards: [], boardOn: false, sigs: {}, inds: [], cons: [], hot: { on: false },
     mcap: null,
+    mainline: 'off',
+    zgClean: true,
   };
 
   const maOf = (g) => maNorm((P.maBy || {})[g] || (g === 'B1' ? P.ma : null), true, g);
 
   const applyPrefs = (s) => {
+    P.hot = { on: false };
     if (!s || typeof s !== 'object') return;
     if (Array.isArray(s.pools)) P.pools = s.pools.filter((k) => POOLS.some((p) => p.key === k));
     if (s.ma && typeof s.ma === 'object') {
@@ -60,11 +80,10 @@ export function createPrefsAndFilter(S) {
     if (s.pin && typeof s.pin === 'object') {
       P.pin = {
         on: !!s.pin.on,
-        longMin: isNum(s.pin.longMin) ? Number(s.pin.longMin) : 70,
-        shortMax: isNum(s.pin.shortMax) ? Number(s.pin.shortMax) : 35,
+        longMin: isNum(s.pin.longMin) ? Number(s.pin.longMin) : 80,
+        shortMax: isNum(s.pin.shortMax) ? Number(s.pin.shortMax) : 30,
       };
     }
-    if (s.hot && typeof s.hot === 'object') P.hot = { on: !!s.hot.on };
     if (s.mcap && typeof s.mcap === 'object') {
       const n = (v) => (v === '' || v == null || !isNum(v) ? '' : Number(v));
       P.mcap = { min: n(s.mcap.min), max: n(s.mcap.max) };
@@ -75,6 +94,10 @@ export function createPrefsAndFilter(S) {
       }));
     }
     if (s.boardOn !== undefined) P.boardOn = !!s.boardOn;
+    if (s.mainline === 'off' || s.mainline === 'sa' || s.mainline === 'noc' || s.mainline === 'lc') {
+      P.mainline = s.mainline;
+    }
+    if (typeof s.zgClean === 'boolean') P.zgClean = s.zgClean;
     if (s.sigs && typeof s.sigs === 'object' && !Array.isArray(s.sigs)) {
       const out = {};
       Object.keys(s.sigs).forEach((k) => {
@@ -82,6 +105,10 @@ export function createPrefsAndFilter(S) {
         if (Array.isArray(v)) out[k] = v.filter((x) => typeof x === 'string');
       });
       P.sigs = out;
+    }
+    if (Array.isArray(s.liveGroups)) {
+      const keep = s.liveGroups.filter((x) => LIVE_GROUPS.indexOf(x) >= 0);
+      if (keep.length) S.liveScope = keep;
     }
   };
 
@@ -96,19 +123,13 @@ export function createPrefsAndFilter(S) {
     return !Array.isArray(arr) || arr.indexOf(sig) >= 0;
   };
 
-  const hotSet = () => {
-    if (S.hotSet) return S.hotSet;
-    const list = ((S.data && S.data.hot_concepts) || {}).stocks || [];
-    S.hotSet = new Set(list);
-    return S.hotSet;
-  };
-
   const passFilter = (r) => {
     const pools = new Set(P.pools);
     const bd = boardOf(r.code6);
     if (!bd || !pools.has(bd)) return false;
     if (!pools.has('st') && isST(r.name)) return false;
     const g = S.group || '';
+    if (ZG_CLEAN_GROUPS.has(g) && P.zgClean !== false && r.zg_clean === false) return false;
     if (g) {
       const m = maOf(g);
       if (m.kdjOn || m.maOn) {
@@ -123,6 +144,16 @@ export function createPrefsAndFilter(S) {
       }
     }
     if (P.ntype && P.ntype.on && r.defense && r.defense.ntype_broken) return false;
+    if (P.mainline === 'sa') {
+      const mg = r.mainline && (r.mainline.g || r.mainline.grade);
+      if (mg !== 'S' && mg !== 'A') return false;
+    } else if (P.mainline === 'noc') {
+      const ml = r.mainline;
+      if (ml && (ml.c || (ml.g || ml.grade) === 'C')) return false;
+    } else if (P.mainline === 'lc') {
+      const rk = r.role && (r.role.k || r.role.key);
+      if (rk !== 'leader' && rk !== 'core') return false;
+    }
     if (g === '单针' && P.pin.on) {
       const p = r.pin;
       if (!p || p.long == null || p.short == null) return false;
@@ -132,15 +163,10 @@ export function createPrefsAndFilter(S) {
     const bm = ((S.data || {}).board_map || {})[r.code6] || {};
     const selBoards = (P.boards || []).filter((x) => x && x.on !== false && (x.code || x.name));
     const boardOn = P.boardOn && selBoards.length > 0;
-    const hotOn = !!(P.hot && P.hot.on);
-    if (boardOn || hotOn) {
-      let hit = false;
-      if (boardOn) {
-        const codes = new Set([].concat(bm.ind_codes || [], bm.ind3_codes || [], bm.con_codes || []));
-        const names = new Set([].concat(bm.ind || [], bm.ind3 || [], bm.con || []));
-        hit = selBoards.some((x) => (x.code ? codes.has(x.code) : names.has(x.name)));
-      }
-      if (!hit && hotOn) hit = hotSet().has(r.code6);
+    if (boardOn) {
+      const codes = new Set([].concat(bm.ind_codes || [], bm.ind3_codes || [], bm.con_codes || []));
+      const names = new Set([].concat(bm.ind || [], bm.ind3 || [], bm.con || []));
+      const hit = selBoards.some((x) => (x.code ? codes.has(x.code) : names.has(x.name)));
       if (!hit) return false;
     }
     return true;
@@ -155,14 +181,74 @@ export function createPrefsAndFilter(S) {
     return (lo === null || Number(v) >= lo) && (hi === null || Number(v) <= hi);
   };
 
+  const queryOk = (r) => {
+    const q = String(S.query || '').trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      r.code, r.code6, r.name,
+      r.sector && r.sector.name,
+      r.concept && r.concept.n,
+    ];
+    const bm = ((S.data || {}).board_map || {})[r.code6];
+    if (bm) hay.push.apply(hay, [].concat(bm.ind || [], bm.ind3 || [], bm.con || []));
+    return hay.some((x) => x && String(x).toLowerCase().indexOf(q) >= 0);
+  };
+
   const groupOf = (key) => {
     const gs = (S.data && S.data.groups) || [];
     return gs.find((x) => x.key === key) || null;
   };
 
+  const activeFilterItems = () => {
+    const out = [];
+    if ((P.pools || []).length !== POOLS.length) {
+      const txt = P.pools.length
+        ? P.pools.map((k) => (POOLS.find((p) => p.key === k) || {}).short || k).join('')
+        : '无';
+      out.push({ key: 'pool', label: '股票池: ' + txt });
+    }
+    if (S.mcap.min !== '' || S.mcap.max !== '') {
+      out.push({ key: 'mcap', label: '市值: ' + mcapLabel(S.mcap) });
+    }
+    if (P.mainline && P.mainline !== 'off') {
+      const mo = ML_FILTER_OPTS.find((x) => x.key === P.mainline);
+      out.push({ key: 'mainline', label: '主线: ' + (mo ? mo.label : P.mainline) });
+    }
+    const onBoards = (P.boards || []).filter((x) => x.on !== false);
+    if (P.boardOn && onBoards.length) {
+      out.push({ key: 'board', label: '自选板块: ' + onBoards.length + '项' });
+    }
+    const g = S.group || '';
+    if (ZG_CLEAN_GROUPS.has(g) && P.zgClean !== false) {
+      out.push({ key: 'zgclean', label: '精纯公式' });
+    }
+    const selArr = P.sigs && P.sigs[g];
+    const allSigs = ((S.data || {}).group_sigs || {})[g] || [];
+    if (Array.isArray(selArr) && allSigs.length > 1 && selArr.length < allSigs.length) {
+      out.push({ key: 'sig', label: '类型: ' + selArr.length + '/' + allSigs.length });
+    }
+    if (P.ntype && P.ntype.on) out.push({ key: 'ntype', label: 'N型剔破' });
+    const mAct = maOf(g);
+    if (mAct.kdjOn) out.push({ key: 'kdj', label: 'KDJ J<' + mAct.jMax });
+    if (mAct.maOn) {
+      const rStr = mAct.shortOverLong === mAct.closeOverLong
+        ? ('≥' + mAct.shortOverLong) : (mAct.shortOverLong + '/' + mAct.closeOverLong);
+      out.push({ key: 'ma', label: '均线 ' + rStr });
+    }
+    if (g === '单针' && P.pin.on) {
+      out.push({ key: 'pin', label: '长短期 ≥' + P.pin.longMin + '/≤' + P.pin.shortMax });
+    }
+    if (String(S.query || '').trim()) {
+      out.push({ key: 'search', label: '搜索: ' + String(S.query).trim() });
+    }
+    return out;
+  };
+
   const computeView = () => {
     const g = groupOf(S.group) || { key: S.group, rows: [] };
-    let out = (g.rows || []).filter((r) => sigOn(g.key, r.sig) && passFilter(r) && mcapOk(r));
+    const watchOn = S.group === '龙头回调' && S.showLpWatch;
+    const rawRows = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []) : (g.rows || []);
+    let out = rawRows.filter((r) => (watchOn || sigOn(g.key, r.sig)) && passFilter(r) && mcapOk(r) && queryOk(r));
     const k = S.sort.key;
     if (k) {
       const dir = S.sort.dir;
@@ -179,5 +265,5 @@ export function createPrefsAndFilter(S) {
     S.view = out;
   };
 
-  return { P, maOf, applyPrefs, pickPrefs, groupOf, computeView };
+  return { P, maOf, applyPrefs, pickPrefs, groupOf, activeFilterItems, computeView };
 }

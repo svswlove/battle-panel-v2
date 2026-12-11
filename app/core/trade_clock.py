@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import re
 import sys
 import threading
 from pathlib import Path
@@ -173,6 +174,100 @@ def postclose(now: Optional[_dt.datetime] = None) -> bool:
     return (cur.hour, cur.minute) >= POSTCLOSE_HHMM
 
 
+_DATE8_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:\b|T|\s|$)")
+
+
+def normalize_date8(value: Any) -> Optional[str]:
+    """提取合法 8 位日期 `YYYYMMDD`（支持 date / datetime / '2026-12-10' / '20261210'），非法返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, _dt.datetime):
+        return value.strftime("%Y%m%d")
+    if isinstance(value, _dt.date):
+        return value.strftime("%Y%m%d")
+    raw = str(value).strip()
+    if not raw:
+        return None
+    m = _DATE8_RE.match(raw)
+    if not m:
+        return None
+    d8 = "".join(m.groups())
+    try:
+        _dt.datetime.strptime(d8, "%Y%m%d")
+    except ValueError:
+        return None
+    return d8
+
+
+def market_phase(now: Optional[_dt.datetime] = None) -> str:
+    """市场时段：`non_trading` / `pre_open` (<09:25) / `intraday` (09:25–14:59) / `post_close` (>=15:00)。"""
+    cur = now or _dt.datetime.now()
+    if not is_trading_day(cur.date()):
+        return "non_trading"
+    hm = (cur.hour, cur.minute)
+    if hm < (9, 25):
+        return "pre_open"
+    if hm < (15, 0):
+        return "intraday"
+    return "post_close"
+
+
+def in_continuous_session(now: Optional[_dt.datetime] = None) -> bool:
+    """是否处于连续行情采集窗（交易日 09:25–11:32 或 12:58–15:02）。"""
+    cur = now or _dt.datetime.now()
+    if not is_trading_day(cur.date()):
+        return False
+    hm = (cur.hour, cur.minute)
+    return ((9, 25) <= hm <= (11, 32)) or ((12, 58) <= hm <= (15, 2))
+
+
+def should_overlay_live(
+    solidified_date: Any,
+    now: Optional[_dt.datetime] = None,
+) -> tuple[bool, str]:
+    """判定某固化产物的日期在当前时刻是否应叠加实时/收盘定格行情。
+
+    返回 `(use_live, phase_label)`：
+      · `non_trading`           -> `(False, "non_trading")`
+      · `pre_open`              -> `(False, "pre_open")`
+      · 固化日 >= 今日          -> `(False, "post_close_solidified")`
+      · `intraday` 且未固化     -> `(True, "intraday")`
+      · `post_close` 且未固化   -> `(True, "post_close_transition")`
+    """
+    cur = now or _dt.datetime.now()
+    phase = market_phase(cur)
+    if phase == "non_trading":
+        return False, "non_trading"
+    if phase == "pre_open":
+        return False, "pre_open"
+    today8 = cur.strftime("%Y%m%d")
+    sol8 = normalize_date8(solidified_date)
+    if sol8 is not None and sol8 >= today8:
+        return False, "post_close_solidified"
+    if phase == "intraday":
+        return True, "intraday"
+    return True, "post_close_transition"
+
+
+def session_elapsed_seconds(now: Optional[_dt.datetime] = None) -> float:
+    """距 09:30 开盘的连续交易秒数（午休 11:30–13:00 折叠为 7200.0；<09:30 归 0.0；>=15:00 封顶 14400.0）。"""
+    cur = now or _dt.datetime.now()
+    sec = cur.hour * 3600.0 + cur.minute * 60.0 + cur.second + cur.microsecond / 1_000_000.0
+    t_open = 9 * 3600.0 + 30 * 60.0
+    t_noon_start = 11 * 3600.0 + 30 * 60.0
+    t_noon_end = 13 * 3600.0
+    t_close = 15 * 3600.0
+    if sec <= t_open:
+        return 0.0
+    if sec <= t_noon_start:
+        return sec - t_open
+    if sec <= t_noon_end:
+        return 7200.0
+    if sec < t_close:
+        return 7200.0 + (sec - t_noon_end)
+    return 14400.0
+
+
 def status(now: Optional[_dt.datetime] = None) -> dict[str, Any]:
     """一处汇总：给 /health、页面标注、预热器共用。"""
     cur = now or _dt.datetime.now()
@@ -180,6 +275,7 @@ def status(now: Optional[_dt.datetime] = None) -> dict[str, Any]:
         "now": cur.strftime("%Y-%m-%d %H:%M:%S"),
         "today": cur.strftime("%Y%m%d"),
         "is_trading_day": is_trading_day(cur.date()),
+        "market_phase": market_phase(cur),
         "expected_data_date": expected_data_date8(cur),
         "postclose": postclose(cur),
         "postclose_hhmm": "%02d:%02d" % POSTCLOSE_HHMM,

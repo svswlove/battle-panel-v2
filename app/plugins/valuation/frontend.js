@@ -162,6 +162,31 @@ export default {
       const MSG_CONTEXT = 'peg:context-menu';
       const SELF_ORIGIN = window.location.origin;
 
+      function collectFrameStockList(targetCode) {
+        const doc = frame && frame.contentDocument;
+        if (!doc) return null;
+        const poolTbl = doc.getElementById('poolTable');
+        let tbl = null;
+        if (targetCode) {
+          const hit = (poolTbl && poolTbl.querySelector('tbody tr[data-code="' + targetCode + '"]'))
+            || doc.querySelector('table tbody tr[data-code="' + targetCode + '"]');
+          tbl = hit && hit.closest ? hit.closest('table') : null;
+        }
+        if (!tbl) tbl = poolTbl;
+        if (!tbl) return null;
+        const rows = tbl.querySelectorAll('tbody tr[data-code]');
+        const out = [], seen = Object.create(null);
+        for (let i = 0; i < rows.length; i++) {
+          const tr = rows[i];
+          if (tr.hidden || tr.style.display === 'none') continue;
+          const c = String(tr.dataset.code || '').trim();
+          if (!/^\d{6}$/.test(c) || seen[c]) continue;
+          seen[c] = 1;
+          out.push({ code: c, name: String(tr.dataset.name || '').trim().slice(0, 24) });
+        }
+        return out.length >= 2 ? out : null;
+      }
+
       // 右键：产物只报「点了谁 + 坐标」，这里合成到面板**现有的** ctx 菜单上
       // （shell.js 的 document contextmenu 委托 → ctxResolve → ctxOpen），不另写一套菜单。
       // 临时节点只用来承载 data-* 属性，派发完立即移除；ctxOpen 是异步取菜单项，
@@ -176,6 +201,8 @@ export default {
         proxy.setAttribute('data-ctx', 'stock');
         proxy.setAttribute('data-code', code);
         proxy.setAttribute('data-name', name);
+        const list = collectFrameStockList(code);
+        if (list) proxy._klineList = list;
         proxy.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
         document.body.append(proxy);
         proxy.dispatchEvent(new MouseEvent('contextmenu', {
@@ -230,8 +257,10 @@ export default {
           const code = String(p.code == null ? '' : p.code).trim();
           if (!/^\d{6}$/.test(code)) return;          // 产物只发 6 位裸码，其余一律丢
           const name = String(p.name == null ? '' : p.name).trim().slice(0, 24);
+          const list = collectFrameStockList(code);
           document.dispatchEvent(new CustomEvent('panel:open-kline', {
-            detail: { code: code, name: name }, bubbles: true, cancelable: true,
+            detail: list ? { code: code, name: name, list: list } : { code: code, name: name },
+            bubbles: true, cancelable: true,
           }));
           return;
         }

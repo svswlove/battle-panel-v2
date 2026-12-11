@@ -78,6 +78,17 @@ function normalizeStockCode(code) {
 }
 
 function klineListOf(node) {
+  if (node && Array.isArray(node._klineList) && node._klineList.length >= 2) {
+    const out = [], seen = {};
+    for (let i = 0; i < node._klineList.length; i++) {
+      const x = node._klineList[i];
+      const c = normalizeStockCode(x && x.code);
+      if (!c || ctxIsIndexCode(c) || seen[c]) continue;
+      seen[c] = 1;
+      out.push({ code: c, name: (x && x.name) || '' });
+    }
+    if (out.length >= 2) return out;
+  }
   const isStock = function (c) { return !!c && !ctxIsIndexCode(c); };
   const globalNames = {};
   (function () {
@@ -177,7 +188,8 @@ function bindCardJump() {
     const d = (event && event.detail) || {};
     if (!d.code) return;
     if (event.preventDefault) event.preventDefault();
-    ctxOpenKline(d.code, d.name || '', Array.isArray(d.list) ? d.list : null);
+    const list = (Array.isArray(d.list) && d.list.length) ? d.list : klineListOf(event.target);
+    ctxOpenKline(d.code, d.name || '', list);
   });
   document.addEventListener('panel:open-sector', function (event) {
     const d = (event && event.detail) || {};
@@ -202,7 +214,19 @@ function ctxOpenKline(code, name, list) {
   }
   const meta = D.findCardByPlugin('kline');
   if (!meta) { D.toast('未装载 K 线卡：' + code); return false; }
-  ctxCtl.openKlineOverlay(meta, code, name, list);
+  let normList = null;
+  if (Array.isArray(list) && list.length) {
+    const out = [], seen = {};
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      const c = normalizeStockCode(x && (typeof x === 'string' ? x : x.code));
+      if (!c || seen[c]) continue;
+      seen[c] = 1;
+      out.push({ code: c, name: (x && x.name) || '' });
+    }
+    if (out.length) normList = out;
+  }
+  ctxCtl.openKlineOverlay(meta, code, name, normList);
   return true;
 }
 
@@ -311,8 +335,9 @@ function ctxRunAction(item) {
       else D.toast('建组失败：' + ((data && data.detail) || '未知错误'));
     }).catch(function (err) { D.toast('建组失败：' + err.message); });
   } else if (act === 'kline') {
+    const list = ctxState.list;
     ctxCtl.ctxClose();
-    ctxOpenKline(code, name);
+    ctxOpenKline(code, name, list);
   } else if (act === 'compare') {
     const list = ctxState.list;
     ctxCtl.ctxClose();

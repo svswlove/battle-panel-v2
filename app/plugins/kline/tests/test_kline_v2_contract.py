@@ -1,0 +1,266 @@
+# -*- coding: utf-8 -*-
+"""K线 v2 工作台全量静态与 Node 运行时契约守卫（2026-12-10）。
+
+守卫范围：`app/plugins/kline/frontend/v2/*.js` + `app/plugins/kline/frontend.js` 接线：
+  1. 单文件行数 <= 600L，全量 17 模块齐全；
+  2. 零裸 #hex、零裸 rgb()/rgba()；
+  3. 全部内部相对 import 携带 ?v=<manifest.version>；
+  4. 全部 var(--token) 均定义于 app/web/themes.css（或本文件内局部声明）；
+  5. 零 cutover_gate.py 禁写子串；
+  6. v2/index.js 绝不加载 hqchart 或 jquery，仅加载 LC v5 与画线扩展两份 vendor；
+  7. 确认偏好与核心交互不漂移（左列表默认收起、右抽屉状态持久化、Space 瞬切、分时成交对比默认开、并列模式接入、默认引擎 v2）。
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+PLUGIN = HERE.parent
+ROOT = PLUGIN.parents[2]
+V2_DIR = PLUGIN / "frontend" / "v2"
+ENTRY = PLUGIN / "frontend.js"
+THEMES_CSS = ROOT / "app" / "web" / "themes.css"
+
+EXPECTED_V2_FILES = {
+    "chanlun_calc.js",
+    "chart_candle.js",
+    "chart_intraday.js",
+    "compare_view.js",
+    "data_cache.js",
+    "drawer_f10.js",
+    "drawer_order.js",
+    "drawer_quote.js",
+    "drawer_score.js",
+    "drawings.js",
+    "host.js",
+    "host_chrome.js",
+    "ind_panel.js",
+    "index.js",
+    "indicators_calc.js",
+    "overlays.js",
+    "primitives.js",
+    "split_info.js",
+    "store.js",
+    "styles.js",
+    "sub_legend.js",
+    "theme.js",
+}
+
+CUTOVER_BANNED = (
+    ".write_text(", ".write_bytes(", ".mkdir(", ".touch(", ".unlink(",
+    ".rmdir(", ".symlink_to(",
+    "os.remove(", "os.unlink(", "os.rename(", "os.replace(",
+    "os.makedirs(", "shutil.rmtree(", "shutil.move(", "shutil.copy",
+    "json.dump(", ".to_sql(", ".to_csv(", ".to_parquet(",
+    "INSERT INTO", "INSERT OR", "UPDATE ", "DELETE FROM", "DROP TABLE", "CREATE TABLE",
+    "requests.post", "requests.put", "requests.delete", "requests.patch",
+    "urllib.request.urlopen", "httpx.post", "httpx.put",
+    "subprocess.", "os.system(", "os.popen(", "Popen(",
+)
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig")
+
+
+def _manifest_version() -> str:
+    return str(json.loads(_read(PLUGIN / "plugin.json"))["version"])
+
+
+def _v2_files() -> list[Path]:
+    return sorted(V2_DIR.glob("*.js"))
+
+
+def _node_bin() -> str | None:
+    exe = shutil.which("node")
+    if exe:
+        return exe
+    for cand in (r"C:\Program Files\nodejs\node.exe", "/usr/local/bin/node", "/usr/bin/node"):
+        if Path(cand).exists():
+            return cand
+    return None
+
+
+def test_v2_module_inventory_and_line_budget() -> None:
+    files = _v2_files()
+    names = {f.name for f in files}
+    missing = sorted(EXPECTED_V2_FILES - names)
+    assert not missing, f"frontend/v2 缺少模块: {missing}"
+    over = {f.name: len(_read(f).splitlines()) for f in files if len(_read(f).splitlines()) > 600}
+    assert not over, f"以下 v2 模块超过 600 行红线: {over}"
+
+
+def test_v2_zero_raw_hex_and_rgba() -> None:
+    bad_hex: dict[str, list[str]] = {}
+    bad_rgb: dict[str, list[str]] = {}
+    for f in _v2_files():
+        src = _read(f)
+        h = re.findall(r"#[0-9a-fA-F]{3,8}\b", src)
+        if h:
+            bad_hex[f.name] = h[:6]
+        r = re.findall(r"rgba?\([^)]*\)", src)
+        if r:
+            bad_rgb[f.name] = r[:6]
+    assert not bad_hex, f"v2 模块出现裸 hex 色值: {bad_hex}"
+    assert not bad_rgb, f"v2 模块出现裸 rgb/rgba 色值: {bad_rgb}"
+
+
+def test_v2_every_relative_import_carries_manifest_version() -> None:
+    ver = _manifest_version()
+    edge_re = re.compile(r"""from\s+['"](\.{1,2}/[^'"]+\.js)(\?v=([^'"]*))?['"]""")
+    bad: list[str] = []
+    edges = 0
+    for f in _v2_files() + [ENTRY]:
+        src = _read(f)
+        for m in edge_re.finditer(src):
+            edges += 1
+            spec, q, v = m.group(1), m.group(2), m.group(3)
+            if not q:
+                bad.append(f"{f.name}: import {spec} 缺 ?v=")
+            elif v != ver:
+                bad.append(f"{f.name}: import {spec} 版本 {v} != manifest {ver}")
+    assert edges >= 30, f"v2 内部 import 边数异常偏少: {edges}"
+    assert not bad, f"v2 相对 import 版本不一致: {bad}"
+
+
+def test_v2_every_css_token_exists_in_themes_css() -> None:
+    tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(THEMES_CSS)))
+    bad: dict[str, list[str]] = {}
+    for f in _v2_files():
+        src = _read(f)
+        used = set(t for t, fb in re.findall(r"var\(\s*(--[a-z0-9-]+)(\s*,)?", src) if not fb)
+        declared = set(re.findall(r"(--[a-z0-9-]+)\s*:", src))
+        missing = sorted(t for t in used if t not in tokens and t not in declared)
+        if missing:
+            bad[f.name] = missing
+    assert not bad, f"v2 模块引用了 themes.css 未定义 token: {bad}"
+
+
+def test_v2_zero_cutover_banned_write_substrings() -> None:
+    hits: dict[str, list[str]] = {}
+    for f in _v2_files():
+        src = _read(f)
+        found = [sub for sub in CUTOVER_BANNED if sub in src]
+        if found:
+            hits[f.name] = found
+    assert not hits, f"v2 模块命中 cutover_gate 禁写子串: {hits}"
+
+
+def test_v2_index_never_loads_hqchart_or_jquery() -> None:
+    ver = _manifest_version()
+    src = _read(V2_DIR / "index.js")
+    low = src.lower()
+    assert "hqchart" not in low, "v2/index.js 不得加载或引用 hqchart"
+    assert "jquery" not in low, "v2/index.js 不得加载或引用 jquery"
+    assert "lightweight-charts.standalone.production.js" in src, "v2/index.js 缺 LC v5 脚本"
+    assert "lightweight-charts-drawing.umd.js" in src, "v2/index.js 缺画线扩展脚本"
+    assert f"const VER = '{ver}';" in src, f"v2/index.js 版本常量与 manifest {ver} 不一致"
+
+
+def test_v2_frontend_entry_wires_v2_and_preserves_legacy_and_compare() -> None:
+    ver = _manifest_version()
+    src = _read(ENTRY)
+    assert f'./frontend/v2/index.js?v={ver}' in src, "frontend.js 未引入 v2/index.js"
+    assert f'./frontend/legacy_modal.js?v={ver}' in src, "frontend.js 必须保留 legacy_modal.js 回滚通道"
+    assert "isV2EngineEnabled()" in src and "openKlineV2" in src and "teardownV2Dom()" in src
+    assert "openKlineStandalone = openKline" in src
+    assert f"export {{ openCompare, closeCompare, openCompareStandalone }} from './frontend/compare.js?v={ver}';" in src
+
+
+def test_v2_preferences_and_core_ux_contracts() -> None:
+    store_src = _read(V2_DIR / "store.js")
+    host_src = _read(V2_DIR / "host.js")
+    chrome_src = _read(V2_DIR / "host_chrome.js")
+
+    # 1. 左列表默认收起，右抽屉持久化记忆
+    assert "leftListOpen: lsGet(storage, LS_KEYS.listOpen) === '1'" in store_src
+    assert "rightDrawerOpen: lsGet(storage, LS_KEYS.rightOpen) === '1'" in store_src
+    # 2. 分时成交量对比默认开启
+    assert "volDiffOn: lsGet(storage, LS_KEYS.volDiff) !== '0'" in store_src
+    assert "volDiffBase: lsGet(storage, LS_KEYS.volDiffBase) === 'ma5' ? 'ma5' : 'prev'" in store_src
+    # 3. Space 瞬切（单图 K↔分时、并列全网切、分屏切焦点）
+    assert "toggleIntradayCandle" in store_src and "toggleIntradayCandle()" in host_src
+    assert "if (k === ' ')" in host_src and "compareView.toggleIntraday()" in host_src
+    # 4. 多股并列模式接入工作台 + 7层 Esc + overlay 栈同步
+    assert "createCompareView(" in host_src
+    assert "__v2Overlay?.push?.('kline')" in host_src and "__v2Overlay?.pop?.('kline')" in host_src
+    assert "stopImmediatePropagation()" in host_src
+    # 5. 内联 volDiff 交互胶囊 + 历史分时回今日 + 键盘精灵搜股 + 内部 Toast
+    assert "klv2-voldiff-pill" in chrome_src
+    assert "klv2-hist-pill" in chrome_src
+    assert "klv2-search" in chrome_src and "klv2-toast" in chrome_src
+
+
+def test_v2_host_and_index_node_runtime_smoke() -> None:
+    node = _node_bin()
+    if not node:
+        pytest.skip("未找到 node，跳过 v2 宿主运行时冒烟")
+    script = """
+import assert from 'node:assert/strict';
+import { createKlineStore } from './app/plugins/kline/frontend/v2/store.js?v=0.9.68';
+import { sharedCache } from './app/plugins/kline/frontend/v2/data_cache.js?v=0.9.68';
+import { createHostChrome, deriveBackLabel, fmtDate8, fmtHudAmt, fmtSignedAmt } from './app/plugins/kline/frontend/v2/host_chrome.js?v=0.9.68';
+import { createKlineHost } from './app/plugins/kline/frontend/v2/host.js?v=0.9.68';
+import { isV2EngineEnabled, setV2Engine, VENDOR_SCRIPTS, openKlineV2, closeKlineV2, teardownV2Dom } from './app/plugins/kline/frontend/v2/index.js?v=0.9.68';
+
+// 1. Default engine is v2; vendor scripts exclude hqchart/jquery
+assert.equal(isV2EngineEnabled(), true);
+assert.equal(VENDOR_SCRIPTS.length, 2);
+assert.ok(VENDOR_SCRIPTS.every((s) => /lightweight-charts/.test(s.src)));
+assert.equal(setV2Engine('legacy'), 'legacy');
+assert.equal(setV2Engine('v2'), 'v2');
+
+// 2. Store preferences defaults
+const mem = {};
+const ls = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+const st = createKlineStore({ storage: ls });
+assert.equal(st.get().leftListOpen, false, 'leftListOpen must default false');
+assert.equal(st.get().rightDrawerOpen, false, 'rightDrawerOpen defaults false until persisted');
+assert.equal(st.get().volDiffOn, true, 'volDiffOn must default true');
+assert.equal(st.get().volDiffBase, 'prev', 'volDiffBase must default prev');
+st.toggleRightDrawer('f10');
+assert.equal(mem['v2.kline.rightOpen'], '1', 'rightDrawerOpen must persist');
+const st2 = createKlineStore({ storage: ls });
+assert.equal(st2.get().rightDrawerOpen, true, 'rightDrawerOpen must restore from localStorage');
+st2.openStock({ code: '300750.SZ', name: '宁德时代', period: 'd' });
+st2.toggleIntradayCandle();
+assert.equal(st2.get().period, 't');
+assert.equal(st2.get().rightDrawerOpen, true, 'period switch must never toggle rightDrawerOpen');
+assert.equal(st2.get().rightDrawerTab, 'quote', 'intraday auto-switches tab to quote');
+st2.toggleIntradayCandle();
+assert.equal(st2.get().period, 'd');
+assert.equal(st2.get().rightDrawerTab, 'f10', 'candle restores rightKlineTab');
+
+// 3. Pure chrome helpers & Node-safe guards
+assert.equal(deriveBackLabel(null, { __v2Overlay: { stack: ['sector', 'kline'] } }), '← 返回板块详情');
+assert.equal(deriveBackLabel(null, { __v2Overlay: { stack: ['compare', 'kline'] } }), '← 返回多股并列');
+assert.equal(deriveBackLabel({ getElementById: (id) => (id === 'main-title' ? { textContent: '自选池' } : null) }, {}), '← 返回自选池');
+assert.equal(fmtDate8('20261209'), '2026-12-09');
+assert.equal(fmtHudAmt(150000000), '1.50亿');
+assert.equal(fmtSignedAmt(-25000000, 'amount'), '-2500.0万');
+const noopChrome = createHostChrome(st, sharedCache, {});
+assert.equal(noopChrome.isSearchOpen(), false);
+const noopHost = createKlineHost(st, sharedCache);
+assert.equal(typeof noopHost.open, 'function');
+assert.equal(typeof openKlineV2, 'function');
+assert.equal(typeof closeKlineV2, 'function');
+teardownV2Dom();
+console.log('V2_HOST_RUNTIME_SMOKE_OK');
+""".strip()
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
+    assert "V2_HOST_RUNTIME_SMOKE_OK" in (proc.stdout or "")

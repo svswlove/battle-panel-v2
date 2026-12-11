@@ -84,7 +84,61 @@ def test_prev_trading_date_skips_weekend(fake_cal):
 
 def test_status_payload_shape(fake_cal):
     s = tc.status(dt.datetime(2026, 11, 6, 17, 0))
-    assert set(s) >= {"now", "today", "is_trading_day", "expected_data_date", "postclose", "degraded"}
+    assert set(s) >= {"now", "today", "is_trading_day", "market_phase", "expected_data_date", "postclose", "degraded"}
     assert s["today"] == "20261106"
+    assert s["market_phase"] == "post_close"
     assert s["expected_data_date"] == "20261106"
     assert s["postclose"] is True
+
+
+def test_market_phase_and_continuous_session(fake_cal):
+    assert tc.market_phase(dt.datetime(2026, 11, 7, 10, 0)) == "non_trading"
+    assert tc.market_phase(dt.datetime(2026, 11, 6, 9, 24)) == "pre_open"
+    assert tc.market_phase(dt.datetime(2026, 11, 6, 9, 25)) == "intraday"
+    assert tc.market_phase(dt.datetime(2026, 11, 6, 14, 59)) == "intraday"
+    assert tc.market_phase(dt.datetime(2026, 11, 6, 15, 0)) == "post_close"
+
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 9, 24)) is False
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 9, 25)) is True
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 11, 32)) is True
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 11, 33)) is False
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 12, 57)) is False
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 12, 58)) is True
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 15, 2)) is True
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 6, 15, 3)) is False
+    assert tc.in_continuous_session(dt.datetime(2026, 11, 7, 10, 0)) is False
+
+
+def test_normalize_date8():
+    assert tc.normalize_date8(dt.date(2026, 12, 10)) == "20261210"
+    assert tc.normalize_date8(dt.datetime(2026, 12, 10, 15, 1, 5)) == "20261210"
+    assert tc.normalize_date8("2026-12-10") == "20261210"
+    assert tc.normalize_date8("2026-12-10 15:01:05") == "20261210"
+    assert tc.normalize_date8("20261210") == "20261210"
+    assert tc.normalize_date8(20261210) == "20261210"
+    assert tc.normalize_date8("20261399") is None
+    assert tc.normalize_date8("") is None
+    assert tc.normalize_date8(None) is None
+    assert tc.normalize_date8(True) is None
+
+
+def test_should_overlay_live_five_phases(fake_cal):
+    assert tc.should_overlay_live("20261105", dt.datetime(2026, 11, 7, 10, 0)) == (False, "non_trading")
+    assert tc.should_overlay_live("20261105", dt.datetime(2026, 11, 6, 9, 10)) == (False, "pre_open")
+    assert tc.should_overlay_live("20261105", dt.datetime(2026, 11, 6, 10, 30)) == (True, "intraday")
+    assert tc.should_overlay_live("20261106", dt.datetime(2026, 11, 6, 14, 30)) == (False, "post_close_solidified")
+    assert tc.should_overlay_live("2026-11-05", dt.datetime(2026, 11, 6, 15, 40)) == (True, "post_close_transition")
+    assert tc.should_overlay_live("2026-11-06", dt.datetime(2026, 11, 6, 16, 30)) == (False, "post_close_solidified")
+    assert tc.should_overlay_live(None, dt.datetime(2026, 11, 6, 15, 40)) == (True, "post_close_transition")
+
+
+def test_session_elapsed_seconds():
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 9, 25, 0)) == 0.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 9, 30, 0)) == 0.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 10, 0, 0)) == 1800.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 11, 30, 0)) == 7200.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 12, 15, 0)) == 7200.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 13, 0, 0)) == 7200.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 13, 1, 0)) == 7260.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 15, 0, 0)) == 14400.0
+    assert tc.session_elapsed_seconds(dt.datetime(2026, 11, 6, 16, 30, 0)) == 14400.0

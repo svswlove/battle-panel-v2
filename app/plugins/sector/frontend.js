@@ -23,6 +23,7 @@ import { createCompute } from './frontend/compute.js';
 import { el, nextSort, HM_CSS } from './frontend/board.js';
 import { openDetail } from './frontend/detail.js';
 import { injectCardCss } from './frontend/legacy.css.js';
+import { ensureMlCss } from './frontend/mainline_view.js';
 import {
   buildCardDom, paintControls, paintStFilter, syncSliders, renderDir,
   onSearch, renderMain, renderIdx, tipEnsure, tipShow, tipHide,
@@ -36,6 +37,7 @@ import {
 // 而卡内打开是 display:flex、980px）。injectCardCss 自己幂等，重复调无副作用。
 export function openDetailStandalone(o) {
   injectCardCss(document);
+  ensureMlCss(document);
   return openDetail(o);
 }
 
@@ -49,9 +51,12 @@ const PERIODS = [1, 3, 5, 10, 20];
 // 原来取 250 日，L3 层返回 287KB、比 8002 的 92KB 大 3 倍，切层级时白花 0.6s。
 // 80 日足够覆盖双滑块 + 20 天周期 + 在榜 30 日窗口。
 const RECENT_DAYS = 80;
+const FLOW_CACHE_TTL_MS = 60000;
+const RR_CACHE_TTL_MS = 300000;
 
 const VIEWS = [
-  { v: 'table', t: '表格' },
+  { v: 'mainline', t: '主线作战' },
+  { v: 'table', t: '资金异动' },
   { v: 'grid', t: '网格' },
   { v: 'quad', t: '四象' },
 ];
@@ -81,7 +86,7 @@ const card = {
     this.ctx = ctx;
     this.destroyed = false;
     this.level = 'L2';
-    this.view = 'table';
+    this.view = 'mainline';
     this.sortKey = 'd';
     this.sortDir = -1;
     this.winN = 3;
@@ -92,11 +97,20 @@ const card = {
     this.search = '';
     this.idxSel = 'ALL';    // 指数层右栏选中项（默认全A，照 8002 state.idxSel）
     this.flowMap = {};
+    this.flowMeta = null;
+    this.mainline = null;
+    this._mlAt = 0;
+    this.mlFilter = 'active';
+    this.mlScope = 'ALL';
+    this.mlSort = 'score';
+    this.mlQuery = '';
+    this.advOpen = false;
     this.catalog = null;
     this.rankRecent = null;
     this.C = null;
     this._seq = 0;
     injectCardCss(document);
+    ensureMlCss(document);
     // 色格图的 6 档色阶是 board.js 声明的局部 token（HM_CSS），必须随卡注入，
     // 否则浮层里的 --hm-b1..b6 全部失效（空格子）。
     if (!document.getElementById('sector-hm-css')) {
@@ -126,11 +140,19 @@ const card = {
     this.catalog = null;
     this.rankRecent = null;
     this.flowMap = {};
+    this.flowMeta = null;
+    this.mainline = null;
+    this._mlAt = 0;
     this._rrCache = null;
     this._flowCache = null;
   },
 
   async refresh() {
+    this.mainline = null;
+    this._mlAt = 0;
+    this.flowMeta = null;
+    if (this._flowCache) this._flowCache.clear();
+    if (this._rrCache) this._rrCache.clear();
     await this._loadAll();
   },
 
@@ -159,7 +181,9 @@ const card = {
     // L2/L3 板块带一级行业归属：把它也作为筛选条件，定位命中率明显高于只看榜单
     const nextDrill = (hit.level === 'L2' || hit.level === 'L3') ? (hit.l1 || null) : null;
     const needDrill = nextDrill !== this.drillL1;
-    if (needLevel || needDrill) {
+    const needView = this.view !== 'table';
+    if (needView) this.view = 'table';
+    if (needLevel || needDrill || needView) {
       if (needLevel) this.level = lv;
       this.drillL1 = nextDrill;
       this._paintControls();
@@ -234,28 +258,36 @@ const card = {
 
   async _loadAll() {
     const seq = ++this._seq;
+    this.status.hidden = false;
     this.status.textContent = '加载中…';
     this.status.style.color = '';
     const loadTimer = setTimeout(() => {
       if (!this.destroyed && seq === this._seq && this.body) this.body.classList.add('is-loading');
     }, 150);
     try {
+      const mlStale = !this.mainline || (Date.now() - (this._mlAt || 0)) >= FLOW_CACHE_TTL_MS;
+      const mlPromise = mlStale
+        ? this._api('/mainline').then((d) => { this.mainline = d; this._mlAt = Date.now(); }).catch(() => { if (!this.mainline) this.mainline = null; })
+        : Promise.resolve();
       if (!this.catalog) this.catalog = await this._api('/catalog');
-      // 层级数据缓存在卡内：来回切层级时不重复拉（8002 就是这样才快）。
+      await mlPromise;
+      // 层级数据缓存在卡内：来回切层级时不重复拉（8002 就是这样才快），并带 TTL 避免跨日/盘中永不更新。
       // 后端也有一层缓存（键带最新交易日），两层各管一段：
       //   卡内缓存管「本次会话内来回切」；后端缓存管「别的卡/刷新也命中」。
       if (!this._rrCache) this._rrCache = new Map();
-      let rr = this._rrCache.get(this.level);
+      const rrHit = this._rrCache.get(this.level);
+      let rr = (rrHit && (Date.now() - rrHit.ts) < RR_CACHE_TTL_MS) ? rrHit.data : null;
       if (!rr) {
         rr = await this._api('/rank_recent?level=' + encodeURIComponent(this.level) + '&days=' + RECENT_DAYS);
         if (!rr || !Array.isArray(rr.dates) || !rr.dates.length) {
           if (!this.destroyed && seq === this._seq) {
+            this.status.hidden = false;
             this.status.textContent = '该层级暂无排行数据';
             this.body.textContent = '';
           }
           return;
         }
-        this._rrCache.set(this.level, rr);
+        this._rrCache.set(this.level, { data: rr, ts: Date.now() });
       }
       if (this.destroyed || seq !== this._seq) return;
       this.rankRecent = rr;
@@ -272,6 +304,7 @@ const card = {
       this._render();
     } catch (err) {
       if (this.destroyed) return;
+      this.status.hidden = false;
       this.status.textContent = '加载失败：' + (err && err.message ? err.message : err);
       this.status.style.color = 'var(--danger-ink)';
     } finally {
@@ -286,8 +319,9 @@ const card = {
     const key = this.level + '|' + period + '|' + (date || '');
     if (!this._flowCache) this._flowCache = new Map();
     const hit = this._flowCache.get(key);
-    if (hit) {
-      this.flowMap = hit;
+    if (hit && (Date.now() - hit.ts) < FLOW_CACHE_TTL_MS) {
+      this.flowMap = hit.map;
+      this.flowMeta = hit.meta;
       return;
     }
     const q = '/board_flow?period=' + period + '&level=' + encodeURIComponent(this.level)
@@ -311,11 +345,15 @@ const card = {
         };
       }
     }
+    const flowMeta = (d && !d.error && d.real_pct_live)
+      ? { live: true, date: d.real_pct_date || '', phase: d.live_phase || '', asof: d.real_pct_asof || '' }
+      : null;
     this.flowMap = map;
+    this.flowMeta = flowMeta;
     if (map && Object.keys(map).length) {
       // 空结果不入缓存（后端刚重启或当日无数据时，不要把空结果固定下来）
       if (this._flowCache.size > 80) this._flowCache.clear();
-      this._flowCache.set(key, map);
+      this._flowCache.set(key, { map, meta: flowMeta, ts: Date.now() });
     }
   },
 
@@ -336,7 +374,17 @@ const card = {
       nCodes + unit,
     ];
     if (this.drillL1) bits.push('已筛 ' + this.drillL1);
-    this.status.textContent = bits.join(' · ');
+    if (this.flowMeta && this.flowMeta.live) {
+      const tag = this.flowMeta.phase === 'post_close_transition' ? '收盘实时' : '实时';
+      bits.push('涨跌' + tag + (this.flowMeta.date ? ' ' + this.flowMeta.date : ''));
+    }
+    const msg = bits.join(' · ');
+    this.status.textContent = msg;
+    this.status.hidden = true;
+    if (this.metaInline) {
+      this.metaInline.textContent = msg;
+      this.metaInline.hidden = this.view === 'mainline';
+    }
   },
 
   /** 当前候选池的板块数（与 compute 的候选池同口径）。 */

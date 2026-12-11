@@ -1077,3 +1077,332 @@ def test_vol_avg20_excludes_today_bar(tmp_path) -> None:
     backend._VOL20_CACHE["map"] = {}
     ctx2 = FakeCtx(tmp_path, quotes=_FakeQuotes(daily={"sh600000": bars[:-2]}))
     assert "sh600000" not in backend._vol_avg20(ctx2, ["sh600000"])
+
+
+# ---------------------------------------------------------------- 统一实时叠加与 5 分钟涨速（2026-12-10）
+
+
+class _StubTradeClock:
+    """可控交易日时钟桩：精确验证盘中 / 盘后过渡 / 盘后固化三态。"""
+
+    def __init__(self, *, trading_day: bool = True, elapsed_s: float = 7200.0):
+        self._trading_day = trading_day
+        self._elapsed_s = elapsed_s
+
+    def is_trading_day(self, d=None) -> bool:
+        return self._trading_day
+
+    def session_elapsed_seconds(self, now=None) -> float:
+        return self._elapsed_s
+
+    def should_overlay_live(self, solidified_date, now=None):
+        cur = now or datetime.now()
+        if not self._trading_day:
+            return False, "non_trading"
+        hm = (cur.hour, cur.minute)
+        if hm < (9, 25):
+            return False, "pre_open"
+        today8 = cur.strftime("%Y%m%d")
+        sol8 = "".join(ch for ch in str(solidified_date or "") if ch.isdigit())[:8]
+        if len(sol8) == 8 and sol8 >= today8:
+            return False, "post_close_solidified"
+        if hm < (15, 0):
+            return True, "intraday"
+        return True, "post_close_transition"
+
+
+class _HubQuotes:
+    """带 live_snapshot 的行情中枢桩；调用 raw call/daily_bars 直接断言失败（防风暴回归）。"""
+
+    def __init__(self, snapshot: Dict[str, Any]):
+        self._snapshot = snapshot
+        self.live_calls: List[Dict[str, Any]] = []
+        self.raw_calls: int = 0
+        self.daily_bars_calls: int = 0
+
+    def normalize(self, code: str) -> Optional[str]:
+        s = str(code or "").strip().upper()
+        if "." in s:
+            body, _, sfx = s.partition(".")
+            return sfx.lower() + body
+        if len(s) == 6 and s.isdigit():
+            return ("sh" if s[0] in "659" else "sz") + s
+        return s.lower() or None
+
+    def call(self, fn_name: str, *args, **kwargs):
+        self.raw_calls += 1
+        raise AssertionError(f"live_snapshot 路径严禁再调原始 {fn_name}")
+
+    def daily_bars(self, glb: str, count: int = 21, adjust=None):
+        self.daily_bars_calls += 1
+        raise AssertionError("live_snapshot 路径严禁触发串行 daily_bars 风暴")
+
+    def live_snapshot(self, codes=None, *, include_etf=False, allow_fetch=True,
+                      wait_s=0.0, now=None, for_date=None) -> Dict[str, Any]:
+        self.live_calls.append({
+            "codes": list(codes) if codes is not None else None,
+            "include_etf": include_etf,
+            "allow_fetch": allow_fetch,
+            "wait_s": wait_s,
+            "for_date": for_date,
+        })
+        return self._snapshot
+
+
+class _LiveCtx(FakeCtx):
+    def __init__(self, tmp_path: Path, *, panels: Dict[str, Any], quotes: Any, trade_clock: Any):
+        super().__init__(tmp_path, panels=panels, quotes=quotes)
+        self.trade_clock = trade_clock
+
+
+def _multi_group_stock_snap(date: str = "2026-12-09") -> Dict[str, Any]:
+    return {
+        "meta": {"schema_version": "1.0.0", "document_type": "selection",
+                 "generated_at": f"{date} 16:58:00", "source": "postclose_chain:selectionsnap",
+                 "trade_date": date, "signal_date": date},
+        "date": date,
+        "asof": {"signal_date": date, "quote": [date]},
+        "filters": {}, "filter_options": {}, "group_sigs": {}, "group_filters": {},
+        "board_map": {}, "hot_concepts": {},
+        "stats": {"hits": 3, "groups": 2, "scored": 3},
+        "warnings": [], "score_warn": [],
+        "groups": [
+            {"key": "B1", "name": "B1", "count": 2, "rows": [
+                {"code": "600519.SH", "code6": "600519", "name": "贵州茅台",
+                 "pct": -1.2, "vol_ratio": 0.9, "price": 1500.0},
+                {"code": "000001.SZ", "code6": "000001", "name": "平安银行",
+                 "pct": -0.5, "vol_ratio": 1.0},
+            ]},
+            {"key": "砖形图", "name": "砖形图", "count": 1, "rows": [
+                {"code": "300750.SZ", "code6": "300750", "name": "宁德时代",
+                 "pct": 0.3, "vol_ratio": 1.1},
+            ]},
+        ],
+    }
+
+
+def test_selection_intraday_overlay_all_groups_and_cached_vr(tmp_path: Path, monkeypatch) -> None:
+    """盘中：全分组全量覆盖 pct / pct_5m（缺值留 None 不伪造 0.0）/ 仅用缓存算 vol_ratio（零 daily_bars）。"""
+    now_dt = datetime(2026, 12, 10, 10, 30, 0)
+    monkeypatch.setattr(backend, "_now_dt", lambda: now_dt)
+    backend._VOL20_CACHE["day"] = "20261210"
+    backend._VOL20_CACHE["map"] = {"sh600519": 40000.0}
+
+    snap = _multi_group_stock_snap("2026-12-09")
+    snap_orig = json.loads(json.dumps(snap))
+    hub = _HubQuotes({
+        "trade_date": "20261210",
+        "asof": "2026-12-10 10:30:05",
+        "phase": "intraday",
+        "frozen_close": False,
+        "source": "live_quotes:memory",
+        "quotes": {
+            "600519.SH": {"code": "600519.SH", "price": 1560.0, "pre_close": 1500.0,
+                          "pct": 4.0, "pct_5m": 0.85, "volume": 20000.0, "amount": 3.12e9},
+            "000001.SZ": {"code": "000001.SZ", "price": 10.2, "pre_close": 10.0,
+                          "pct": 2.0, "pct_5m": None, "volume": 50000.0, "amount": 5.1e8},
+            "300750.SZ": {"code": "300750.SZ", "price": 210.0, "pre_close": 200.0,
+                          "pct": 5.0, "pct_5m": -0.45, "volume": 30000.0, "amount": 6.3e9},
+        },
+    })
+    ctx = _LiveCtx(tmp_path, panels={"selection_latest": snap},
+                   quotes=hub, trade_clock=_StubTradeClock(elapsed_s=3600.0))
+    body = backend.build_selection(ctx)
+
+    # 绝不修改原始共享快照对象
+    assert snap == snap_orig
+    assert hub.raw_calls == 0 and hub.daily_bars_calls == 0
+    assert body["meta"]["live_phase"] == "intraday"
+    assert body["meta"]["live_asof"] == "2026-12-10 10:30:05"
+    assert body["meta"]["live_trade_date"] == "20261210"
+    assert body["meta"]["live_pct_applied"] is True
+    assert body["meta"]["frozen_close"] is False
+
+    g_b1 = body["groups"][0]["rows"]
+    g_zhu = body["groups"][1]["rows"]
+    assert g_b1[0]["pct"] == 4.0 and g_b1[0]["pct_5m"] == 0.85 and g_b1[0]["price"] == 1560.0
+    # 600519 在缓存内：60 分钟 20000 手 vs 前 20 日均 40000 手 -> (20000/60)/(40000/240) = 2.0
+    assert g_b1[0]["vol_ratio"] == 2.0
+    # 000001 无 pct_5m -> None（绝不伪造 0.0）；无缓存均量 -> 保持原 vol_ratio 不调 daily_bars
+    assert g_b1[1]["pct"] == 2.0 and g_b1[1]["pct_5m"] is None and g_b1[1]["vol_ratio"] == 1.0
+    # 第二个分组同样被服务端全量覆写
+    assert g_zhu[0]["pct"] == 5.0 and g_zhu[0]["pct_5m"] == -0.45
+
+
+def test_selection_post_close_transition_1530_never_reverts_to_t1(tmp_path: Path, monkeypatch) -> None:
+    """15:30 盘后过渡态（快照仍为 T-1）：保持当日收盘定格 pct & pct_5m，绝不退回 T-1。"""
+    now_dt = datetime(2026, 12, 10, 15, 30, 0)
+    monkeypatch.setattr(backend, "_now_dt", lambda: now_dt)
+    hub = _HubQuotes({
+        "trade_date": "20261210",
+        "asof": "2026-12-10 15:00:35",
+        "phase": "post_close",
+        "frozen_close": True,
+        "source": "live_quotes:frozen",
+        "quotes": {
+            "600519.SH": {"code": "600519.SH", "price": 1545.0, "pre_close": 1500.0,
+                          "pct": 3.0, "pct_5m": 0.32, "volume": 60000.0, "amount": 9.2e9},
+            "000001.SZ": {"code": "000001.SZ", "price": 10.0, "pre_close": 10.0,
+                          "pct": 0.0, "pct_5m": None, "volume": 80000.0, "amount": 8.0e8},
+            "300750.SZ": {"code": "300750.SZ", "price": 204.0, "pre_close": 200.0,
+                          "pct": 2.0, "pct_5m": -0.18, "volume": 50000.0, "amount": 1.0e10},
+        },
+    })
+    ctx = _LiveCtx(tmp_path, panels={"selection_latest": _multi_group_stock_snap("2026-12-09")},
+                   quotes=hub, trade_clock=_StubTradeClock(elapsed_s=14400.0))
+    body = backend.build_selection(ctx)
+    assert body["meta"]["live_phase"] == "post_close_transition"
+    assert body["meta"]["live_pct_applied"] is True
+    assert body["meta"]["frozen_close"] is True
+    rows_b1 = body["groups"][0]["rows"]
+    assert rows_b1[0]["pct"] == 3.0 and rows_b1[0]["pct_5m"] == 0.32
+    assert rows_b1[1]["pct"] == 0.0 and rows_b1[1]["pct_5m"] is None
+
+
+def test_selection_post_close_solidified_keeps_pct_and_attaches_frozen_pct5m(tmp_path: Path, monkeypatch) -> None:
+    """盘后固化态（快照日 == 今日）：保留固化 pct 不动，同时从磁盘缓存附带尾盘 pct_5m。"""
+    now_dt = datetime(2026, 12, 10, 17, 15, 0)
+    monkeypatch.setattr(backend, "_now_dt", lambda: now_dt)
+    hub = _HubQuotes({
+        "trade_date": "20261210",
+        "asof": "2026-12-10 15:00:35",
+        "phase": "post_close",
+        "frozen_close": True,
+        "source": "live_quotes:disk",
+        "quotes": {
+            "600519.SH": {"code": "600519.SH", "price": 1599.0, "pre_close": 1500.0,
+                          "pct": 6.6, "pct_5m": 0.42},
+            "000001.SZ": {"code": "000001.SZ", "price": 10.5, "pre_close": 10.0,
+                          "pct": 5.0, "pct_5m": None},
+        },
+    })
+    ctx = _LiveCtx(tmp_path, panels={"selection_latest": _multi_group_stock_snap("2026-12-10")},
+                   quotes=hub, trade_clock=_StubTradeClock(elapsed_s=14400.0))
+    body = backend.build_selection(ctx)
+    assert body["meta"]["live_phase"] == "post_close_solidified"
+    assert body["meta"]["live_pct_applied"] is False
+    assert body["meta"]["frozen_close"] is True
+    # 必须走磁盘只读 allow_fetch=False, for_date=doc_date8
+    assert len(hub.live_calls) == 1
+    assert hub.live_calls[0]["allow_fetch"] is False
+    assert hub.live_calls[0]["for_date"] == "20261210"
+    # 固化 pct 原封不动，pct_5m 正确附带（缺失行仍是 None）
+    rows_b1 = body["groups"][0]["rows"]
+    assert rows_b1[0]["pct"] == -1.2 and rows_b1[0]["pct_5m"] == 0.42
+    assert rows_b1[1]["pct"] == -0.5 and rows_b1[1]["pct_5m"] is None
+
+
+def test_selection_etf_dual_phase_overlay_amount_ratio_and_pct5m(tmp_path: Path, monkeypatch) -> None:
+    """ETF 模式：盘中叠加 pct/pct_5m/close/amount_yi/ratio（零额外 RPC）；固化态保留 pct 并附尾盘 pct_5m。"""
+    etf_rows = [
+        {"code": "sh513310", "name": "中韩半导体ETF华", "cat": "跨境", "sub": "跨境",
+         "close": 3.50, "pct": -1.0, "amount": 5e9, "avg20_amount": 10e9, "ratio": 0.5,
+         "pct5": -2.0, "pct20": -5.0, "above_ma20": -1.0, "dist_hi60": -10.0,
+         "split_suspect": False, "tail30_ratio": 0.13},
+        {"code": "sz159915", "name": "创业板ETF易方达", "cat": "宽基", "sub": "宽基",
+         "close": 2.50, "pct": 0.5, "amount": 8e9, "avg20_amount": 8e9, "ratio": 1.0,
+         "pct5": 1.0, "pct20": 2.0, "above_ma20": 0.8, "dist_hi60": -5.0,
+         "split_suspect": False, "tail30_ratio": 0.12},
+    ]
+
+    # 1) 盘中 10:30（em=60 分钟）：513310 今日成交 60 亿 / 20日均额 100 亿 -> (60/60)/(100/240) = 2.4
+    now_intra = datetime(2026, 12, 10, 10, 30, 0)
+    monkeypatch.setattr(backend, "_now_dt", lambda: now_intra)
+    hub_intra = _HubQuotes({
+        "trade_date": "20261210",
+        "asof": "2026-12-10 10:30:10",
+        "phase": "intraday",
+        "frozen_close": False,
+        "source": "live_quotes:memory",
+        "quotes": {
+            "513310.SH": {"code": "513310.SH", "price": 3.71, "pre_close": 3.50,
+                          "pct": 6.0, "pct_5m": 1.15, "amount": 6e9},
+            "159915.SZ": {"code": "159915.SZ", "price": 2.55, "pre_close": 2.50,
+                          "pct": 2.0, "pct_5m": None, "amount": 3e9},
+        },
+    })
+    ctx_intra = _LiveCtx(
+        tmp_path,
+        panels={"etf_snapshot_latest": _etf_snap(rows=etf_rows, date="20261209")},
+        quotes=hub_intra,
+        trade_clock=_StubTradeClock(elapsed_s=3600.0),
+    )
+    body_intra = backend.build_selection_etf(ctx_intra)
+    assert body_intra["ok"] is True
+    assert hub_intra.live_calls[0]["include_etf"] is True
+    assert body_intra["meta"]["live_phase"] == "intraday"
+    assert body_intra["meta"]["live_pct_applied"] is True
+    by_code = {r["code"]: r for r in body_intra["rows"]}
+    # 成交额更新后按最新 amount_yi 降序：513310 (60亿) 排在 159915 (30亿) 之前
+    assert [r["code"] for r in body_intra["rows"]] == ["513310.SH", "159915.SZ"]
+    assert by_code["513310.SH"]["pct"] == 6.0
+    assert by_code["513310.SH"]["pct_5m"] == 1.15
+    assert by_code["513310.SH"]["close"] == 3.71
+    assert by_code["513310.SH"]["amount_yi"] == 60.0
+    assert by_code["513310.SH"]["ratio"] == 2.4
+    assert by_code["159915.SZ"]["pct"] == 2.0 and by_code["159915.SZ"]["pct_5m"] is None
+
+    # 2) 盘后固化：保留固化 pct，附带磁盘尾盘 pct_5m
+    now_sol = datetime(2026, 12, 10, 17, 20, 0)
+    monkeypatch.setattr(backend, "_now_dt", lambda: now_sol)
+    hub_sol = _HubQuotes({
+        "trade_date": "20261210",
+        "asof": "2026-12-10 15:00:35",
+        "phase": "post_close",
+        "frozen_close": True,
+        "source": "live_quotes:disk",
+        "quotes": {
+            "513310.SH": {"code": "513310.SH", "price": 3.99, "pre_close": 3.50,
+                          "pct": 14.0, "pct_5m": -0.25},
+        },
+    })
+    ctx_sol = _LiveCtx(
+        tmp_path,
+        panels={"etf_snapshot_latest": _etf_snap(rows=etf_rows, date="20261210")},
+        quotes=hub_sol,
+        trade_clock=_StubTradeClock(elapsed_s=14400.0),
+    )
+    body_sol = backend.build_selection_etf(ctx_sol)
+    assert body_sol["meta"]["live_phase"] == "post_close_solidified"
+    assert body_sol["meta"]["live_pct_applied"] is False
+    assert body_sol["meta"]["frozen_close"] is True
+    assert hub_sol.live_calls[0]["allow_fetch"] is False
+    assert hub_sol.live_calls[0]["for_date"] == "20261210"
+    by_sol = {r["code"]: r for r in body_sol["rows"]}
+    assert by_sol["513310.SH"]["pct"] == -1.0 and by_sol["513310.SH"]["pct_5m"] == -0.25
+    assert by_sol["159915.SZ"]["pct"] == 0.5 and by_sol["159915.SZ"]["pct_5m"] is None
+
+
+def test_selection_quotes_uses_live_snapshot_zero_storm(tmp_path: Path, monkeypatch) -> None:
+    """`/api/selection_quotes` 走 live_snapshot 主路径：零 quotes.get_snapshots、零串行 daily_bars 风暴。"""
+    now_dt = datetime(2026, 12, 10, 15, 25, 0)
+    monkeypatch.setattr(backend, "_now_dt", lambda: now_dt)
+    backend._VOL20_CACHE["day"] = "20261210"
+    backend._VOL20_CACHE["map"] = {"sh600519": 50000.0}
+
+    hub = _HubQuotes({
+        "trade_date": "20261210",
+        "asof": "2026-12-10 15:00:35",
+        "phase": "post_close",
+        "frozen_close": True,
+        "source": "live_quotes:frozen",
+        "quotes": {
+            "600519.SH": {"code": "600519.SH", "price": 1530.0, "pre_close": 1500.0,
+                          "pct": 2.0, "pct_5m": 0.45, "volume": 100000.0, "amount": 1.53e10},
+            "510300.SH": {"code": "510300.SH", "price": 4.10, "pre_close": 4.00,
+                          "pct": 2.5, "pct_5m": None, "volume": 200000.0, "amount": 8.2e8},
+        },
+    })
+    ctx = _LiveCtx(tmp_path, panels={}, quotes=hub, trade_clock=_StubTradeClock(elapsed_s=14400.0))
+    body = _client(ctx).get("/api/selection_quotes?codes=600519.SH,510300.SH").json()
+    assert hub.raw_calls == 0 and hub.daily_bars_calls == 0
+    assert len(hub.live_calls) == 1 and hub.live_calls[0]["include_etf"] is True
+    assert body["ok"] is True
+    assert body["trade_date"] == "20261210"
+    assert body["phase"] == "post_close"
+    assert body["frozen_close"] is True
+    q1 = body["quotes"]["600519.SH"]
+    assert q1["last"] == 1530.0 and q1["pre"] == 1500.0 and q1["pct"] == 2.0
+    assert q1["pct_5m"] == 0.45 and q1["vr"] == 2.0
+    q2 = body["quotes"]["510300.SH"]
+    assert q2["pct"] == 2.5 and q2["pct_5m"] is None and q2["vr"] is None

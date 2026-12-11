@@ -17,6 +17,8 @@
 // 标签层（2026-11-04 · 01）：自注册副作用模块——本文件只加这一行，逻辑全在 labels_layer.js
 // （不改旧四模块；标签按代码存 localStorage，读写都走 labels.js）
 import './labels_layer.js?v=0.9.68';
+// 打分与要点提示条（2026-12-09）：自注册副作用模块——逻辑全在 score_strip.js
+import './score_strip.js?v=0.9.68';
 import {
   initPanelsConfig,
   setPanelList,

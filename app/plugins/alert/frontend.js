@@ -40,6 +40,7 @@ export default {
 
       const st = {
         data: null, formOpen: false, lastFlowTs: null, booted: false,
+        loading: false,
         soundOn: false, msg: '', msgErr: false, open: {},
         dp: null, dpErr: '', dpOpen: {},
         form: { type: 'PRICE_BELOW', code: '', name: '', value: '', line: 'white', ma: 'ma5',
@@ -273,6 +274,8 @@ export default {
       }
 
       async function load(force) {
+        if (st.loading && !force) return;
+        st.loading = true;
         try {
           const [d, dp] = await Promise.all([
             ctx.api.get('/alert/list'),
@@ -295,6 +298,8 @@ export default {
         } catch (e) {
           wrap.textContent = '';
           wrap.append(div('al-msg err', '加载失败：' + (e && e.message ? e.message : e)));
+        } finally {
+          st.loading = false;
         }
       }
 
@@ -412,7 +417,7 @@ export default {
 
       await load(false);
       return {
-        refresh: () => load(true),
+        refresh: () => load(false),
         unmount: () => { wrap.textContent = ''; },
       };
     },

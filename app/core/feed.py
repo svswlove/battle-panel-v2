@@ -294,7 +294,7 @@ class QuoteFeed:
         if not isinstance(base, dict) or not base:
             return {}          # 代码无法归一 / eltdx 全空：沿用 quotes 的 {} 语义
         qm = self.quote(ts_code)
-        return apply_order_overlay(base, self.quote(ts_code))
+        return apply_order_overlay(base, qm)
 
     # ------------------------------------------------------------ 状态
 
@@ -433,8 +433,8 @@ class QuoteFeed:
         # 2. 增量补订阅
         if codes and codes != subscribed:
             self._subscribe_all()
-        # 3. 断流自愈（只看交易时段；非交易时段没有 tick 是正常的）
-        if _in_session():
+        # 3. 断流自愈（只看交易时段且已订阅标的；空订阅或非交易时段没有 tick 是正常的）
+        if subscribed and _in_session():
             ref = last_tick if last_tick is not None else self._last_connect_mono
             if ref and (now - ref) > self._stale_s and (now - self._last_stale_mono) >= self._reconnect_throttle_s:
                 self._last_stale_mono = now
@@ -566,21 +566,28 @@ class QuoteFeed:
         return True
 
     def _poll_loop(self, evt: threading.Event | None = None) -> None:
-        """行情轮询线程（MIGRATED 2026-10-26）：1s 一轮，代替推送订阅。"""
+        """行情轮询线程（MIGRATED 2026-10-26）：交易时段且有订阅时 1s 一轮，其余 5s 休眠。"""
         while True:
             cur_evt = evt or self._stop_evt
             if cur_evt is not None and cur_evt.is_set():
                 break
-            try:
-                self._poll_once()
-            except Exception as exc:  # noqa: BLE001 - 单轮失败不杀线程
-                self._set_error(f"行情轮询: {type(exc).__name__}: {exc}")
+            with self._lock:
+                has_subs = bool(self._subscribed)
+            active = has_subs and _in_session()
+            if active:
+                try:
+                    self._poll_once()
+                except Exception as exc:  # noqa: BLE001 - 单轮失败不杀线程
+                    self._set_error(f"行情轮询: {type(exc).__name__}: {exc}")
+                wait_s = 1.0
+            else:
+                wait_s = 5.0
             if cur_evt is not None:
-                cur_evt.wait(1.0)
+                cur_evt.wait(wait_s)
                 if cur_evt.is_set():
                     break
             else:
-                time.sleep(1.0)
+                time.sleep(wait_s)
 
     def _unsubscribe_quiet(self) -> None:
         """停机清理（MIGRATED 2026-10-26）：轮询无订阅句柄，只需清空登记。"""

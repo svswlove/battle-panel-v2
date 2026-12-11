@@ -155,9 +155,22 @@ export function renderQuote5(box, q) {
   }
 }
 
-// 2026-10-27 主人定：弹窗入口走旧版完整弹窗原样挂载（legacy_modal.js 装旧 DOM/CSS/四个旧模块）。
-// 早期简化自绘回退版（overlay.js 及其专属子模块）已于第三阶段退役。
-import { openKline, closeKline } from "./frontend/legacy_modal.js?v=0.9.68";
+// 2026-12-10：默认走 v2 全视口工作台（?kline_engine=legacy 或图层面板可一键回滚旧版原样挂载）。
+import { openKline as openKlineLegacy, closeKline as closeKlineLegacy } from "./frontend/legacy_modal.js?v=0.9.68";
+import { openKlineV2, closeKlineV2, isV2EngineEnabled, teardownV2Dom, registerLegacyFallback } from "./frontend/v2/index.js?v=0.9.68";
+
+registerLegacyFallback(openKlineLegacy);
+
+export async function openKline(o) {
+  if (isV2EngineEnabled()) return openKlineV2(o);
+  teardownV2Dom();
+  return openKlineLegacy(o);
+}
+
+export function closeKline() {
+  closeKlineV2();
+  closeKlineLegacy();
+}
 
 export default {
   cards: [{
@@ -304,6 +317,6 @@ export default {
   }]
 };
 
-export { drawDaily, drawIntraday, drawChips, openKline, closeKline };
+export { drawDaily, drawIntraday, drawChips };
 export const openKlineStandalone = openKline;
 export { openCompare, closeCompare, openCompareStandalone } from './frontend/compare.js?v=0.9.68';

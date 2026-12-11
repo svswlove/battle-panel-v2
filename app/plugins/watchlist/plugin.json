@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "watchlist",
   "name": "自选池",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "min_core_version": "0.1.1",
   "enabled": true,
   "kind": "domain",
@@ -35,7 +35,9 @@
     "panel": [
       "watchlist",
       "watchlist_quotes",
-      "focus_levels"
+      "focus_levels",
+      "amv_mainline_latest",
+      "risk_badges_latest"
     ],
     "json": [
       "stock_names",

@@ -44,6 +44,10 @@
     "json": [
       "stock_names"
     ],
+    "panel": [
+      "amv_mainline_latest",
+      "risk_badges_latest"
+    ],
     "write": [],
     "quotes": true
   },

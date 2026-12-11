@@ -6,7 +6,7 @@ import logging
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .paths import WS
 from .quotes_f10 import (
@@ -171,6 +171,14 @@ class _Cache:
         self._d: dict[str, tuple[float, Any]] = {}
         self._keep = keep
         self._lock = threading.Lock()
+        self._inflight: dict[str, threading.Event] = {}
+        self._flight_res: dict[threading.Event, list[Any]] = {}
+
+    def _put_locked(self, key: str, value: Any) -> None:
+        self._d[key] = (time.monotonic(), value)
+        if len(self._d) > self._keep:
+            oldest = min(self._d, key=lambda k: self._d[k][0])
+            self._d.pop(oldest, None)
 
     def get(self, key: str, ttl: float) -> Any:
         with self._lock:
@@ -181,10 +189,56 @@ class _Cache:
 
     def put(self, key: str, value: Any) -> None:
         with self._lock:
-            self._d[key] = (time.monotonic(), value)
-            if len(self._d) > self._keep:
-                oldest = min(self._d, key=lambda k: self._d[k][0])
-                self._d.pop(oldest, None)
+            self._put_locked(key, value)
+
+    def get_or_load(
+        self,
+        key: str,
+        ttl: float,
+        loader: Callable[[], Any],
+        *,
+        cache_none: bool = False,
+    ) -> Any:
+        """TTL 命中直返；未命中按 key 单飞（singleflight），并发请求共享一次 loader。"""
+        while True:
+            with self._lock:
+                hit = self._d.get(key)
+                if hit is not None and (time.monotonic() - hit[0]) < ttl:
+                    if hit[1] is not None or cache_none:
+                        return hit[1]
+                ev = self._inflight.get(key)
+                if ev is None:
+                    ev = threading.Event()
+                    res_box: list[Any] = []
+                    self._inflight[key] = ev
+                    self._flight_res[ev] = res_box
+                    is_leader = True
+                else:
+                    res_box = self._flight_res[ev]
+                    is_leader = False
+            if not is_leader:
+                ev.wait()
+                if res_box:
+                    return res_box[0]
+                continue
+            try:
+                val = loader()
+            except BaseException:
+                with self._lock:
+                    if self._inflight.get(key) is ev:
+                        self._inflight.pop(key, None)
+                    self._flight_res.pop(ev, None)
+                    ev.set()
+                raise
+            with self._lock:
+                if val is not None or cache_none:
+                    self._put_locked(key, val)
+                res_box.append(val)
+                if self._inflight.get(key) is ev:
+                    self._inflight.pop(key, None)
+                self._flight_res.pop(ev, None)
+                ev.set()
+            return val
 
     def clear(self) -> None:
         with self._lock:
@@ -199,86 +253,83 @@ _xdxr_cache = _Cache(keep=64)
 _B1_FLOW_CACHE = _Cache(keep=256)
 _B1_FIN_CACHE = _Cache(keep=256)
 _order_metrics_cache = _Cache(keep=512)
+_ff_cache = _Cache(keep=1024)
+_FF_TTL_S = 12 * 3600.0
+_FF_FAIL_COOLDOWN_S = 600.0
+_FF_FAIL_UNTIL = 0.0
 
 
 def depth(glb: str) -> Any:
     """五档快照记录（eltdx `quotes.get_depth` 的 records[0]）；不可用返回 None。"""
-    hit = _depth_cache.get(glb, DEFAULT_TTL)
-    if hit is not None:
-        return hit
-    res = call("quotes.get_depth", [glb])
-    recs = getattr(res, "records", None) or ()
-    rec = recs[0] if recs else None
-    if rec is not None:
-        _depth_cache.put(glb, rec)
-    return rec
+    def _load() -> Any:
+        res = call("quotes.get_depth", [glb])
+        recs = getattr(res, "records", None) or ()
+        return recs[0] if recs else None
+
+    return _depth_cache.get_or_load(glb, DEFAULT_TTL, _load)
 
 
 def today_ticks(glb: str, pages: int = 6, page_size: int = 1800) -> list[Any]:
     """当日逐笔（按时间升序，最后一条是最新成交）。缓存 TICKS_TTL 秒。"""
-    hit = _ticks_cache.get(glb, TICKS_TTL)
-    if hit is not None:
-        return hit
-    pages_data: list[list[Any]] = []
-    for page in range(pages):
-        try:
-            part = call("trades.today", glb, start=page * page_size, count=page_size)
-        except Exception:  # noqa: BLE001
-            break
-        if part is None:
-            break
-        chunk = list(getattr(part, "ticks", ()) or ())
-        n = int(getattr(part, "count", 0) or 0)
-        if chunk:
-            pages_data.append(chunk)
-        if n < page_size:
-            break
-    out: list[Any] = []
-    for chunk in reversed(pages_data):
-        out.extend(chunk)
-    if out:
-        _ticks_cache.put(glb, out)
-    return out
+    def _load() -> list[Any] | None:
+        pages_data: list[list[Any]] = []
+        for page in range(pages):
+            try:
+                part = call("trades.today", glb, start=page * page_size, count=page_size)
+            except Exception:  # noqa: BLE001
+                break
+            if part is None:
+                break
+            chunk = list(getattr(part, "ticks", ()) or ())
+            n = int(getattr(part, "count", 0) or 0)
+            if chunk:
+                pages_data.append(chunk)
+            if n < page_size:
+                break
+        out: list[Any] = []
+        for chunk in reversed(pages_data):
+            out.extend(chunk)
+        return out or None
+
+    return _ticks_cache.get_or_load(glb, TICKS_TTL, _load) or []
 
 
 def minute_bars(glb: str, count: int = 241) -> list[Any]:
     """最近一个交易日的 1 分钟线（已按末根日期过滤，升序）。"""
     key = f"{glb}:{count}"
-    hit = _bars_cache.get(key, DEFAULT_TTL)
-    if hit is not None:
-        return hit
-    res = call("bars.get", glb, period="1m", count=max(count, 241) * 2)
-    rows = list(getattr(res, "bars", ()) or ()) if res is not None else []
-    if not rows:
-        return []
-    last_t = getattr(rows[-1], "time", None)
-    last_day = last_t.strftime("%Y%m%d") if hasattr(last_t, "strftime") else ""
-    if last_day:
-        rows = [
-            b for b in rows
-            if hasattr(getattr(b, "time", None), "strftime")
-            and getattr(b, "time").strftime("%Y%m%d") == last_day
-        ]
-    rows.sort(key=lambda b: getattr(b, "time", None))
-    if rows:
-        _bars_cache.put(key, rows)
-    return rows
+
+    def _load() -> list[Any] | None:
+        res = call("bars.get", glb, period="1m", count=max(count, 241) * 2)
+        rows = list(getattr(res, "bars", ()) or ()) if res is not None else []
+        if not rows:
+            return None
+        last_t = getattr(rows[-1], "time", None)
+        last_day = last_t.strftime("%Y%m%d") if hasattr(last_t, "strftime") else ""
+        if last_day:
+            rows = [
+                b for b in rows
+                if hasattr(getattr(b, "time", None), "strftime")
+                and getattr(b, "time").strftime("%Y%m%d") == last_day
+            ]
+        rows.sort(key=lambda b: getattr(b, "time", None))
+        return rows or None
+
+    return _bars_cache.get_or_load(key, DEFAULT_TTL, _load) or []
 
 
 def daily_bars(glb: str, count: int = 8, adjust: str | None = None) -> list[Any]:
     """最近 N 根日线（升序）。`adjust="qfq"` 直接要前复权。"""
     key = f"{glb}:d:{count}:{adjust or 'raw'}"
-    hit = _bars_cache.get(key, 60.0)
-    if hit is not None:
-        return hit
-    kwargs: dict[str, Any] = {"period": "day", "count": count}
-    if adjust:
-        kwargs["adjust"] = adjust
-    res = call("bars.get", glb, **kwargs)
-    rows = list(getattr(res, "bars", ()) or ()) if res is not None else []
-    if rows:
-        _bars_cache.put(key, rows)
-    return rows
+
+    def _load() -> list[Any] | None:
+        kwargs: dict[str, Any] = {"period": "day", "count": count}
+        if adjust:
+            kwargs["adjust"] = adjust
+        res = call("bars.get", glb, **kwargs)
+        rows = list(getattr(res, "bars", ()) or ()) if res is not None else []
+        return rows or None
+
+    return _bars_cache.get_or_load(key, 60.0, _load) or []
 
 
 def index_daily_bars(ts_code: str, count: int = 40) -> list[dict[str, Any]]:
@@ -314,52 +365,52 @@ def index_daily_bars(ts_code: str, count: int = 40) -> list[dict[str, Any]]:
 def stock_aux(glb: str) -> dict[str, Any]:
     """盘口辅助数据：avg5（手）/ circ（股）/ 涨跌停价。"""
     key = f"{glb}:aux"
-    hit = _aux_cache.get(key, 60.0)
-    if hit is not None:
-        return hit
-    out: dict[str, Any] = {"avg5": None, "circ": None, "limit_up": None, "limit_down": None}
-    today = None
-    try:
-        rows = daily_bars(glb, 8)
-        for b in reversed(rows):
-            t = getattr(b, "time", None)
-            if hasattr(t, "strftime"):
-                today = t.strftime("%Y%m%d")
-                break
-        vols = []
-        for b in rows:
-            t = getattr(b, "time", None)
-            d = t.strftime("%Y%m%d") if hasattr(t, "strftime") else ""
-            v = getattr(b, "volume_lots", None)
-            if v and today and d < today:
-                vols.append(float(v))
-        if len(vols) >= 5:
-            out["avg5"] = sum(vols[-5:]) / 5.0
-    except Exception:  # noqa: BLE001
+
+    def _load() -> dict[str, Any]:
+        out: dict[str, Any] = {"avg5": None, "circ": None, "limit_up": None, "limit_down": None}
         today = None
-    try:
-        prof = call("helpers.stock_profile_table", [glb])
-        rows = getattr(prof, "rows", None) or ()
-        if rows:
-            out["circ"] = getattr(rows[0], "circulating_shares", None)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        day = today
-        if not day:
-            rows = daily_bars(glb, 2)
+        try:
+            rows = daily_bars(glb, 8)
+            for b in reversed(rows):
+                t = getattr(b, "time", None)
+                if hasattr(t, "strftime"):
+                    today = t.strftime("%Y%m%d")
+                    break
+            vols = []
+            for b in rows:
+                t = getattr(b, "time", None)
+                d = t.strftime("%Y%m%d") if hasattr(t, "strftime") else ""
+                v = getattr(b, "volume_lots", None)
+                if v and today and d < today:
+                    vols.append(float(v))
+            if len(vols) >= 5:
+                out["avg5"] = sum(vols[-5:]) / 5.0
+        except Exception:  # noqa: BLE001
+            today = None
+        try:
+            prof = call("helpers.stock_profile_table", [glb])
+            rows = getattr(prof, "rows", None) or ()
             if rows:
-                t = getattr(rows[-1], "time", None)
-                day = t.strftime("%Y%m%d") if hasattr(t, "strftime") else None
-        lim = call("helpers.daily_price_limits", [glb], trade_date=day) if day else None
-        rows2 = getattr(lim, "rows", None) or ()
-        if rows2:
-            out["limit_up"] = getattr(rows2[0], "limit_up_price", None)
-            out["limit_down"] = getattr(rows2[0], "limit_down_price", None)
-    except Exception:  # noqa: BLE001
-        pass
-    _aux_cache.put(key, out)
-    return out
+                out["circ"] = getattr(rows[0], "circulating_shares", None)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            day = today
+            if not day:
+                rows = daily_bars(glb, 2)
+                if rows:
+                    t = getattr(rows[-1], "time", None)
+                    day = t.strftime("%Y%m%d") if hasattr(t, "strftime") else None
+            lim = call("helpers.daily_price_limits", [glb], trade_date=day) if day else None
+            rows2 = getattr(lim, "rows", None) or ()
+            if rows2:
+                out["limit_up"] = getattr(rows2[0], "limit_up_price", None)
+                out["limit_down"] = getattr(rows2[0], "limit_down_price", None)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    return _aux_cache.get_or_load(key, 60.0, _load)
 
 
 def minute_bars_history(glb: str, date8: str) -> list[dict[str, Any]]:
@@ -429,23 +480,22 @@ def minute_bars_days(glb: str, days: int = 5) -> dict[str, list[Any]]:
     """最近 N 个交易日的分时，按 `YYYYMMDD` 分组（组内升序）。"""
     days = max(1, min(10, int(days)))
     key = f"{glb}:md:{days}"
-    hit = _bars_cache.get(key, 60.0)
-    if hit is not None:
-        return hit
-    rows = _bars_page(glb, "1m", int(days * 241 * 1.2))
-    out: dict[str, list[Any]] = {}
-    for b in rows:
-        t = getattr(b, "time", None)
-        if not hasattr(t, "strftime"):
-            continue
-        out.setdefault(t.strftime("%Y%m%d"), []).append(b)
-    for d in out:
-        out[d].sort(key=lambda b: getattr(b, "time", None))
-    keep = sorted(out)[-days:]
-    out = {d: out[d] for d in keep}
-    if out:
-        _bars_cache.put(key, out)
-    return out
+
+    def _load() -> dict[str, list[Any]] | None:
+        rows = _bars_page(glb, "1m", int(days * 241 * 1.2))
+        out: dict[str, list[Any]] = {}
+        for b in rows:
+            t = getattr(b, "time", None)
+            if not hasattr(t, "strftime"):
+                continue
+            out.setdefault(t.strftime("%Y%m%d"), []).append(b)
+        for d in out:
+            out[d].sort(key=lambda b: getattr(b, "time", None))
+        keep = sorted(out)[-days:]
+        out = {d: out[d] for d in keep}
+        return out or None
+
+    return _bars_cache.get_or_load(key, 60.0, _load) or {}
 
 
 XDXR_CATEGORY = {
@@ -546,16 +596,88 @@ def xdxr(ts_code: str) -> list[dict[str, Any]]:
     return out
 
 
+def free_float(glb: str) -> float | None:
+    """自由流通股本（tdx_stats `daily_share_capital.free_float_shares`）；异常熔断避免重复阻塞。"""
+    global _FF_FAIL_UNTIL
+    g = normalize(glb)
+    if not g:
+        return None
+    hit = _ff_cache.get(g, _FF_TTL_S)
+    if hit is not None:
+        return float(hit)
+    if time.monotonic() < _FF_FAIL_UNTIL:
+        return None
+
+    def _load() -> float | None:
+        global _FF_FAIL_UNTIL
+        with _LOCK:
+            if time.monotonic() < _FF_FAIL_UNTIL:
+                return None
+            for attempt in (0, 1):
+                cli = _client()
+                if cli is None:
+                    return None
+                try:
+                    res = cli.helpers.daily_share_capital([g])
+                except Exception as exc:  # noqa: BLE001
+                    if type(exc).__name__ == "ResourceFormatError":
+                        _FF_FAIL_UNTIL = time.monotonic() + _FF_FAIL_COOLDOWN_S
+                        logger.warning(
+                            "quotes.free_float circuit-broken %ds on %s: %s",
+                            int(_FF_FAIL_COOLDOWN_S),
+                            type(exc).__name__,
+                            exc,
+                        )
+                        return None
+                    if attempt == 1:
+                        return None
+                    _drop_client()
+                    continue
+                rows = list(getattr(res, "rows", None) or ()) if res is not None else []
+                matched: float | None = None
+                for row in rows:
+                    fc = getattr(row, "full_code", None)
+                    ff_raw = getattr(row, "free_float_shares", None)
+                    try:
+                        ff = float(ff_raw) if ff_raw else 0.0
+                    except (TypeError, ValueError):
+                        ff = 0.0
+                    if ff > 0:
+                        fc_norm = str(fc).lower() if fc else ""
+                        if fc_norm:
+                            _ff_cache.put(fc_norm, ff)
+                        if fc_norm == g or (len(rows) == 1 and matched is None):
+                            matched = ff
+                return matched
+            return None
+
+    return _ff_cache.get_or_load(g, _FF_TTL_S, _load)
+
+
+from .live_quotes import (
+    live_indices,
+    live_quote,
+    live_quotes_map,
+    live_reset,
+    live_snapshot,
+    live_status,
+)
+
+
 def reset() -> None:
     """测试用：清缓存并丢弃连接。"""
+    global _FF_FAIL_UNTIL
     _depth_cache.clear()
     _ticks_cache.clear()
     _bars_cache.clear()
     _aux_cache.clear()
     _order_metrics_cache.clear()
     _xdxr_cache.clear()
+    _ff_cache.clear()
+    _FF_FAIL_UNTIL = 0.0
     _B1_FLOW_CACHE.clear()
     _B1_FIN_CACHE.clear()
+    live_reset()
     with _LOCK:
         _drop_client()
     with _F10_LOCK:

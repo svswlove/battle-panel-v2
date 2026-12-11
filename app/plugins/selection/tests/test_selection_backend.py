@@ -70,8 +70,8 @@ def test_manifest_declares_no_data_channel() -> None:
     m = validate_manifest(_manifest(), PLUGIN_DIR)
     assert sorted(m.data_read) == ["amv_board.db", "buy_signal.db", "ths_board.db"]
     assert sorted(m.panel_read) == [
-        "etf_snapshot_latest", "real_positions", "selection_filter",
-        "selection_latest", "selection_live", "selection_pool", "watchlist",
+        "amv_mainline_latest", "etf_snapshot_latest", "real_positions", "risk_badges_latest",
+        "selection_filter", "selection_latest", "selection_live", "selection_pool", "watchlist",
     ]
     assert m.json_read == ()
     assert m.lib_read == ()

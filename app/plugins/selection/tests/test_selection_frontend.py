@@ -4,15 +4,20 @@
 守的是 docs/selection_contract.md §3 与 docs/CONTRACT.md §5 的「卡片交互契约」：
   · 零 import / 零裸 fetch / 零裸 hex / 不写全局 / 不写盘 / 不引子进程
   · 读走 ctx.api.get、写一律 ctx.api.post；四个端点都是根路径 /api/selection*（compat_misc mount=root）
-  · 8.2MB 大载荷纪律：固定行高 32px + 滚动窗口，DOM 只留可视区 ± 缓冲；窗口不变不重建 DOM
+  · 8.2MB 大载荷纪律：固定行高 42px + 滚动窗口，DOM 只留可视区 ± 缓冲；窗口不变不重建 DOM
   · 写纪律：偏好 300ms 防抖 + 回读核对；池增删行内二次点击（data-arm）；失败回执原样
   · 不声明 refreshEvery；unmount 释放定时器/监听
 """
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND_JS = PLUGIN_DIR / "frontend.js"
@@ -42,6 +47,8 @@ READ_ENDPOINTS = [
     "/api/selection_etf",        # 2026-11-11 ETF 模式：etf_snapshot 只读端点（compat_misc）
     "/api/selection_quotes?codes=",  # 2026-11-12 标注 N89：盘中「涨幅」实时覆盖（eltdx 快照）
     "/api/p/score/map",
+    "/api/p/score/strategy_map?strat=",  # 2026-12-09 v5：只读按战法拉取分策略分与波段速览标
+    "/api/p/score/hints_map",            # 2026-12-09 v5：只读大白话要点提示投影
 ]
 WRITE_ENDPOINTS = [
     "/api/selection_prefs",
@@ -75,6 +82,43 @@ def _manifest() -> dict:
 def test_no_raw_hex_colors() -> None:
     found = re.findall(r"#[0-9a-fA-F]{3,8}\b", _src())
     assert not found, "frontend.js 出现裸 hex 色值：%s" % found[:8]
+
+
+def test_no_raw_rgba_colors() -> None:
+    """v0.3 三主题原生纪律：selection 前端所有 JS/CSS 零裸 rgb()/rgba()。"""
+    bad = {}
+    for path in [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js")):
+        hits = re.findall(r"rgba?\([^)]*\)", path.read_text(encoding="utf-8"))
+        if hits:
+            bad[path.name] = hits[:6]
+    assert not bad, "selection 前端出现裸 rgb/rgba 色值：%s" % bad
+
+
+def test_selection_js_files_within_line_budget() -> None:
+    """模块化上限：selection 前端每个 JS 文件不得超过 600 行。"""
+    over = {}
+    for path in [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js")):
+        n = len(path.read_text(encoding="utf-8").splitlines())
+        if n > 600:
+            over[path.name] = n
+    assert not over, "selection 前端存在超 600 行文件：%s" % over
+
+
+def test_no_hidden_contextmenu_or_blocking_confirm() -> None:
+    """v0.3 零隐藏右键设置、零阻塞式 window.confirm()。"""
+    src = _src()
+    assert "contextmenu" not in src, "不得再用隐藏右键 contextmenu 承载筛选或盘中现算设置"
+    assert not re.search(r"(?:window\.)?\bconfirm\s*\(", src), "不得使用阻塞式 window.confirm()，应走行内二次确认"
+    assert "'data-act': 'live-menu'" in src or 'data-act="live-menu"' in src, "盘中现算范围须有显式分裂下拉触发器"
+    assert "a === 'live-menu'" in src, "缺少 live-menu 点击分发"
+    assert "armAction(" in (PLUGIN_DIR / "frontend" / "live.js").read_text(encoding="utf-8")
+
+
+def test_reduced_motion_and_userfx_guards() -> None:
+    """动效降级纪律：同时尊重 html[data-userfx=\"off\"] 与 prefers-reduced-motion。"""
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    assert 'html[data-userfx="off"]' in css_src
+    assert "@media (prefers-reduced-motion: reduce)" in css_src
 
 
 def test_uses_theme_tokens() -> None:
@@ -126,7 +170,13 @@ def test_no_cross_plugin_dependency() -> None:
     for bad in ("KLineApp", "watchBadges", "watchRegimeBadge", "kNameRaw", "kNameClick",
                 "/api/p/kline", "/api/p/watchlist/enriched", "/api/p/watchlist/state"):
         assert bad not in src, "出现跨插件依赖：%s" % bad
-    allowed = {"/api/p/score/map", "/api/p/watchlist/add", "/api/p/watchlist/remove"}
+    allowed = {
+        "/api/p/score/map",
+        "/api/p/score/strategy_map",
+        "/api/p/score/hints_map",
+        "/api/p/watchlist/add",
+        "/api/p/watchlist/remove",
+    }
     others = [p for p in re.findall(r"/api/p/[\w.\-]+/?[\w.\-]*", src) if p not in allowed]
     assert not others, "除打分只读投影与 watchlist MMDD 池写入外不得依赖其它插件：%s" % others
 
@@ -162,7 +212,8 @@ def test_pool_date_param_is_encoded() -> None:
 
 def test_virtual_scroll_constants() -> None:
     src = _src()
-    assert re.search(r"const ROW_H = 32;", src), "固定行高常量缺失"
+    assert re.search(r"const ROW_H = 42;", src), "固定行高常量缺失"
+    assert "height:42px" in src, "行样式 height 必须与 ROW_H 一致"
     assert re.search(r"const BUFFER = 6;", src), "可视区缓冲常量缺失"
 
 
@@ -269,19 +320,43 @@ def test_kdj_ma_filter_all_groups_split_switches() -> None:
 
 
 def test_kdj_ma_switches_render_for_every_group() -> None:
-    """两个 chip（data-chip=kdj / ma）不依赖后端 group_filters，每组都出；面板各自独立。"""
+    """v0.3 分裂胶囊契约：参数化筛选（KDJ/均线/长短期/自选板块）左半一键开关、右半 ⚙ 打开托盘。"""
     src = _src()
-    assert 'data-chip="kdj"' in src and 'data-chip="ma"' in src
-    assert "data-kdj-on" in src and "data-ma-on" in src
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+    for kind in ("board", "kdj", "ma", "pin"):
+        assert f'data-toggle="{kind}"' in toolbar_src, f"缺少分裂胶囊左开关 data-toggle={kind}"
+        assert f'data-panel="{kind}"' in toolbar_src, f"缺少分裂胶囊右设置入口 data-panel={kind}"
+    assert toolbar_src.count(">⚙</button>") >= 4, "四个参数化分裂胶囊均须有可见 ⚙ 配置触发器"
+    assert "data-kdj-on" in src and "data-ma-on" in src and "data-pin-on" in src
     assert "const writeMa = (patch) => {" in src
-    assert "if (kind === 'kdj') {" in src
+    assert "if (kind === 'kdj') {" in src and "if (kind === 'ma') {" in src
 
 
-def test_board_and_hot_are_union_not_intersection() -> None:
-    """旧 6240-6257：板块与热门板块取并集；板块清单为空 = 不筛。"""
+def test_hot_sector_retired_and_board_filter_standalone() -> None:
+    """v0.3 热门板块退役契约：UI 彻底移除热门板块、passFilter 忽略遗留 hot.on、提交仍发 hot:{on:false} 兼容后端。"""
     src = _src()
-    assert "const boardOn = P.boardOn && selBoards.length > 0;" in src
-    assert "if (!hit && hotOn) hit = hotSet().has(r.code6);" in src
+    prefs_src = (PLUGIN_DIR / "frontend" / "prefs.js").read_text(encoding="utf-8")
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+    cells_src = (PLUGIN_DIR / "frontend" / "cells.js").read_text(encoding="utf-8")
+    frontend_src = FRONTEND_JS.read_text(encoding="utf-8")
+
+    # UI 与工具函数不得再渲染热门板块按钮/提示
+    assert 'data-chip="hot"' not in src
+    assert "热门板块" not in toolbar_src
+    assert "function hotTitle" not in cells_src
+    assert "hotSet(" not in prefs_src
+
+    # applyPrefs 强制归零，passFilter 不再按 P.hot.on 静默滤股；自选板块独立按三层并集匹配
+    assert "P.hot = { on: false };" in prefs_src
+    m = re.search(r"const passFilter = \(r\) => \{([\s\S]*?)\n  \};", prefs_src)
+    assert m, "找不到 passFilter"
+    pf_body = m.group(1)
+    assert "P.hot" not in pf_body and "hotOn" not in pf_body, "passFilter 不得再按遗留 hot.on 过滤标的"
+    assert "const boardOn = P.boardOn && selBoards.length > 0;" in pf_body
+    assert "bm.ind_codes" in pf_body and "bm.ind3_codes" in pf_body and "bm.con_codes" in pf_body
+
+    # prefsPayload 仍显式回传 hot: { on: false } 保持后端 SelectionPrefsBody 向后兼容
+    assert "hot: { on: false }" in frontend_src
 
 
 def test_mcap_missing_is_filtered_out() -> None:
@@ -289,26 +364,39 @@ def test_mcap_missing_is_filtered_out() -> None:
     assert "if (v == null || isNaN(v)) return false;" in _src()
 
 
-def test_hot_title_matches_old() -> None:
-    src = _src()
-    assert "热门板块：二级行业（L2），近 " in src
-    assert "满足任一即算热门 —— ① 评分 ≥ " in src
+def test_unified_escape_and_active_filter_clear_hooks() -> None:
+    """v0.3 交互细节：Escape 关闭面板/浮层、活跃筛选标签支持 × 单清、个股/ETF 搜索与板块自动补全齐备。"""
+    frontend_src = FRONTEND_JS.read_text(encoding="utf-8")
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    etf_src = (PLUGIN_DIR / "frontend" / "etf.js").read_text(encoding="utf-8")
+
+    assert "ev.key !== 'Escape'" in frontend_src
+    assert "removeEventListener('keydown'" in frontend_src
+    assert "data-clear-filter=" in toolbar_src
+    assert "data-search" in toolbar_src and 'data-act="search-clear"' in toolbar_src
+    assert "data-board-sugs" in panels_src and "data-board-pick-code=" in panels_src
+    assert 'data-panel="all"' in toolbar_src and "sel-all-grid" in panels_src
+    assert "data-etf-search" in etf_src and "data-clear-etf=" in etf_src
 
 
 # ---------------------------------------------------------------- 结果表列集
 
 
 def test_columns_match_old_nine_columns() -> None:
-    """旧 6990-6996 的列集 + 2026-10-29 新增的「打分」列。
-
-    前 11 项是旧端口径的逐字对照（不得改）；最后一项是 score 插件的只读投影列，
-    插在 J 后（同步改了 .sel-grid 的轨数与 min-width）。
-    """
-    m = re.search(r"const COLS = \[([\s\S]*?)\n\];", _src())
+    """2026-12-10：在涨幅列后新增「5分涨速」(pct_5m)，个股 12 列、ETF 11 列。"""
+    src = _src()
+    m = re.search(r"const COLS = \[([\s\S]*?)\n\];", src)
     assert m, "找不到 COLS"
     labels = re.findall(r"label: '([^']*)'", m.group(1))
-    assert labels == ["标的", "板块", "涨幅", "量比", "MAV涨跌", "J", "打分", "流通市值",
-                      "主力净额", "走势", "距防线", ""], labels
+    assert labels == ["标的", "板块", "涨幅", "5分涨速", "量比", "J", "打分", "流通市值",
+                      "主力净额", "走势", "要点提示", ""], labels
+    assert "mav_pct" not in src
+    me = re.search(r"const COLS_ETF = \[([\s\S]*?)\n\];", src)
+    assert me, "找不到 COLS_ETF"
+    etf_labels = re.findall(r"label: '([^']*)'", me.group(1))
+    assert etf_labels == ["标的", "分类", "涨幅", "5分涨速", "5日", "20日", "距MA20",
+                          "成交额(亿)", "量比", "尾盘占比", ""], etf_labels
 
 
 def test_grid_tracks_match_cols() -> None:
@@ -319,7 +407,14 @@ def test_grid_tracks_match_cols() -> None:
     tracks = m.group(1).split()
     mcols = re.search(r"const COLS = \[([\s\S]*?)\n\];", src)
     n_cols = len(re.findall(r"label: '[^']*'", mcols.group(1)))
-    assert len(tracks) == n_cols, "轨数 %d ≠ 列数 %d" % (len(tracks), n_cols)
+    assert len(tracks) == n_cols, "个股轨数 %d ≠ 列数 %d" % (len(tracks), n_cols)
+
+    me = re.search(r"\.sel-grid\.is-etf\{grid-template-columns:([^;]+);", src)
+    assert me, "找不到 .sel-grid.is-etf 轨定义"
+    etf_tracks = me.group(1).split()
+    me_cols = re.search(r"const COLS_ETF = \[([\s\S]*?)\n\];", src)
+    n_etf = len(re.findall(r"label: '[^']*'", me_cols.group(1)))
+    assert len(etf_tracks) == n_etf, "ETF 轨数 %d ≠ 列数 %d" % (len(etf_tracks), n_etf)
 
 
 def test_score_column_is_readonly_projection() -> None:
@@ -334,11 +429,18 @@ def test_score_column_is_readonly_projection() -> None:
         assert dim not in src, "选股卡出现了 %s —— 不得在本插件重算打分" % dim
 
 
-def test_defense_cell_rules_match_old() -> None:
-    """旧 6696-6715：全破显示负距离；否则显示线种 + 正距离；新破挂小标。"""
+def test_hint_cell_replaces_defense_column() -> None:
+    """2026-12-09：要点提示列替代旧距防线列，止损距离静默保留在悬停提示中，零裸 hex/rgba。"""
     src = _src()
-    assert "d.status === 'broken_all'" in src
-    assert "黄线新破" in src and "白线新破" in src and "N型破位" in src
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    assert "export function readHints(" in src
+    assert "export function hintCell(" in src
+    assert "export function hintTip(" in src
+    assert "hintCell(r, S)" in src and "hintTip(r, S)" in src
+    assert ".sel-hints" in css_src and ".sel-htag" in css_src
+    assert "止损参考：" in src
+    htag_css = "\n".join(line for line in css_src.splitlines() if ".sel-htag" in line or ".sel-hints" in line)
+    assert htag_css and "#" not in htag_css and "rgba(" not in htag_css
 
 
 def test_sparkline_three_lines_shared_scale() -> None:
@@ -443,17 +545,21 @@ def test_pool_snapshot_switch_is_read_only() -> None:
 
 
 def test_live_quote_overlay_covers_after_close() -> None:
-    """收盘后仍用最新行情覆盖涨幅列（主人 2026-11-16 问「收盘后怎么变成昨天的涨幅」）。
+    """统一实时行情 + 双阶段盘后过渡 + 5分钟涨速（2026-12-10）。
 
-    旧实现把 `isTradingNow()` 当成取数闸门：15:05 一过就停手，页面一刷新就退回
-    快照里的上一交易日涨幅。现在闸门分两层——`quoteWindow()` 决定能不能取数
-    （盘中 + 收盘后当天），`isTradingNow()` 只决定轮询频率与文案口径。
+    彻底移除 09:15 `quoteWindow()` 闸门与 `last===pre` >50% 整批丢弃启发式，
+    统一依据后端 `live_phase` / `frozen_close` / `live_pct_applied` 控制轮询频率与状态标，
+    并同步覆写 `pct` 与 `pct_5m`。
     """
     src = _src()
-    assert "const quoteWindow = () => {" in src
-    assert "if (!S.alive || !S.el.rows || !quoteWindow()) return;" in src
-    assert "LIVE_IDLE_MS" in src, "非盘中必须限频，否则每次滚动重绘都打一遍 eltdx"
-    assert "涨幅取最新行情" in src, "非盘中要写清时点，不能拿旧值冒充实时"
+    live_src = (PLUGIN_DIR / "frontend" / "live.js").read_text(encoding="utf-8")
+    assert "quoteWindow" not in src, "不得再保留 09:15 quoteWindow() 锁定"
+    assert "if (l === pc) flat += 1" not in live_src, "不得再保留 fragile last===pre >50% 丢弃启发式"
+    assert "LIVE_IDLE_MS" in live_src, "定格/盘后固化态必须限频至 LIVE_IDLE_MS"
+    assert "frozen_close" in live_src and "post_close_solidified" in live_src and "post_close_transition" in live_src
+    for badge in ("盘中实时", "收盘实时(待固化)", "盘后固化"):
+        assert badge in live_src, "缺少实时阶段状态标：%s" % badge
+    assert 'data-k="pct_5m"' in src and '[data-k="pct_5m"]' in live_src
 
 
 # ---------------------------------------------------------------- 刷新 / 生命周期
@@ -494,7 +600,7 @@ def test_load_guarded_against_reentry() -> None:
     assert m, "找不到 load"
     body = m.group(1)
     assert "if (!S.alive || S.loading) return;" in body
-    assert body.count("api.get(") == 5, "load() 应拉 5 个读端点（4 个自有 + score 打分投影）"
+    assert body.count("api.get(") == 6, "load() 应拉 6 个读端点（4 个自有 + score 打分与要点提示投影）"
     assert "api.post" not in body, "刷新路径里不得出现写请求"
 
 
@@ -516,3 +622,118 @@ def test_manifest_has_no_write_permission() -> None:
     data = _manifest()
     assert set(data["data"]["write"]) == {"selection_filter", "selection_pool"}
     assert data["backend"]["mount"] == "root"
+
+
+def test_mainline_and_regime_controls_present() -> None:
+    """0AMV 主线内联四档分段控件（off|sa|noc|lc）+ 龙头回调空头防御横幅契约。"""
+    src = _src()
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+    cells_src = (PLUGIN_DIR / "frontend" / "cells.js").read_text(encoding="utf-8")
+    prefs_src = (PLUGIN_DIR / "frontend" / "prefs.js").read_text(encoding="utf-8")
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    backend_src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+
+    assert "mainline: Optional[str] = None" in backend_src
+    assert "'mainline'" in prefs_src and "P.mainline === 'sa'" in prefs_src and "S.showLpWatch" in prefs_src
+    for ml_key in ("'off'", "'sa'", "'noc'", "'lc'"):
+        assert ml_key in prefs_src, f"ML_FILTER_OPTS 缺少档位 {ml_key}"
+    assert "export function roleBadge(" in cells_src and "leader_pullback_watch" in cells_src
+    assert "export function conceptTip(" in cells_src and "con.src === 'ml'" in cells_src
+    assert 'class="sel-seg"' in toolbar_src and 'data-mlopt="' in toolbar_src
+    assert 'data-act="toggle-lp-watch"' in toolbar_src and "大盘空头防御中" in toolbar_src
+    assert "roleBadge(r)" in src and "sectorCell(r.sector, r.mainline, r.concept, r.true_cluster)" in src
+    assert "mainline: P.mainline || 'off'" in src
+    assert ".sel-ml." in css_src and ".sel-role." in css_src and ".sel-regime-bar" in css_src
+    assert ".sel-sec-top" in css_src and ".sel-sec-con" in css_src
+    added_css = "\n".join(line for line in css_src.splitlines()
+                          if any(tok in line for tok in (".sel-ml", ".sel-role", ".sel-regime-bar", ".lp-emo", ".lp-trd", ".lp-w", ".sel-sg.db", ".sel-sec-top", ".sel-sec-con", ".c-sec")))
+    assert added_css and "#" not in added_css and "rgba(" not in added_css
+
+
+def test_ge40_mcap_shortcut_and_2pct_defense_hint() -> None:
+    """2026-12-09：选股页 ≥40亿 一键快捷开关与悬停止损参考提示契约。"""
+    src = _src()
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    cells_src = (PLUGIN_DIR / "frontend" / "cells.js").read_text(encoding="utf-8")
+    assert 'data-act="mcap-ge40"' in panels_src and "≥40亿" in panels_src
+    assert "a === 'mcap-ge40'" in src
+    assert "止损参考：" in cells_src
+
+
+def test_zg_clean_top30_and_gap4_controls() -> None:
+    """2026-12-09：Z 哥精纯公式开关、精选Top30 两档观察池与次日超±4%警示契约。"""
+    src = _src()
+    toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    cells_src = (PLUGIN_DIR / "frontend" / "cells.js").read_text(encoding="utf-8")
+    prefs_src = (PLUGIN_DIR / "frontend" / "prefs.js").read_text(encoding="utf-8")
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    backend_src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
+
+    assert "zgClean: Optional[bool] = None" in backend_src
+    assert "'zgClean'" in prefs_src and "zgClean: true" in prefs_src
+    assert 'data-toggle="zgclean"' in toolbar_src and "精选Top30" in toolbar_src
+    assert 'data-zgclean-chk="1"' in panels_src
+    assert "export function zgTags(" in cells_src and "export function gapWarnBadge(" in cells_src
+    assert "超4%弃" in cells_src and "周多" in cells_src
+    assert "zgTags(r)" in src and "gapWarnBadge(" in src
+    zg_css = "\n".join(line for line in css_src.splitlines() if ".sel-zg" in line)
+    assert zg_css and "#" not in zg_css and "rgba(" not in zg_css
+
+
+def test_v5_strategy_score_and_zgclean_guard() -> None:
+    """2026-12-09 v5 选股页接入契约：映射5战法、精纯池默认走底座分不强行偏移、展示要点提示标。"""
+    src = _src()
+    assert "STRAT_GROUP_MAP" in src
+    assert "'砖形图': 'BRICK'" in src and "'单针': 'NEEDLE'" in src
+    assert "effectiveDscore" in src
+    assert "S.zgClean === false" in src
+    assert "sel-htag" in src and "hintCell" in src
+
+
+def test_v7_pin_presets_and_rs_u40_ui_contract() -> None:
+    """2026-12-11 v7 前端契约：单针快捷预设对齐 80/30，要点提示展示 F6_RS_U40（零裸 hex/rgba）。"""
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    cells_src = (PLUGIN_DIR / "frontend" / "cells.js").read_text(encoding="utf-8")
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    assert "'80,30'" in panels_src and "'70,35'" not in panels_src
+    assert "rs_u40_20d" in cells_src and "rs_u40_ok" in cells_src
+    assert ".sel-htag.rs" in css_src
+    rs_line = next(line for line in css_src.splitlines() if ".sel-htag.rs" in line)
+    assert "#" not in rs_line and "rgba(" not in rs_line
+
+
+def _find_jsdom_dir() -> Path | None:
+    for env_dir in os.environ.get("NODE_PATH", "").split(os.pathsep):
+        if env_dir and (Path(env_dir) / "jsdom").exists():
+            return Path(env_dir)
+    cur = Path(__file__).resolve().parent
+    while True:
+        cand = cur / "node_modules" / "jsdom"
+        if cand.exists():
+            return cur / "node_modules"
+        if cur.parent == cur:
+            return None
+        cur = cur.parent
+
+
+def test_selection_ui_offline_jsdom_suite() -> None:
+    """离线 Node + JSDOM 全交互回归（无网络、不碰真库/真偏好；缺 node 或 jsdom 时自动跳过）。"""
+    node_bin = shutil.which("node")
+    jsdom_root = _find_jsdom_dir()
+    if not node_bin or jsdom_root is None:
+        pytest.skip("node or jsdom unavailable")
+    script = Path(__file__).resolve().parent / "test_selection_ui.mjs"
+    assert script.is_file(), f"缺少离线行为测试脚本：{script}"
+    env = dict(os.environ)
+    env["NODE_PATH"] = str(jsdom_root)
+    proc = subprocess.run(
+        [node_bin, str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"test_selection_ui.mjs failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "PASS 18/18" in proc.stdout

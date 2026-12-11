@@ -237,7 +237,12 @@ def test_manifest_root_entry_and_compat_permissions() -> None:
     assert data["backend"].get("mount", "plugin") == "plugin"
     assert data["backend"]["root_entry"] == "register_root"
     assert "amv_board.db" in data["data"]["read"]
-    assert sorted(data["data"]["panel"]) == ["amv_live_sector_track", "etf_sector_map"]
+    assert sorted(data["data"]["panel"]) == [
+        "amv_live_sector_track",
+        "amv_mainline_latest",
+        "amv_mainline_v3_latest",
+        "etf_sector_map",
+    ]
     from app.core import paths as core_paths
     for name in data["data"]["panel"]:
         assert name in core_paths.READABLE_PANEL, name

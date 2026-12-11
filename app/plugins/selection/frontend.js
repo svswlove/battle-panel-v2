@@ -1,19 +1,19 @@
 // ============================================================================
-// 选股卡 · 前端入口（子模块见 ./frontend/{css,cells,prefs,panels,etf,live}.js）
+// 选股卡 · 前端入口（子模块见 ./frontend/{css,cells,prefs,toolbar,panels,etf,live}.js）
 // ============================================================================
 import {
-  ROW_H, BUFFER, TOAST_MS, ARM_MS, SAVE_DEBOUNCE_MS, LS_MCAP,
-  COLS, COLS_ETF, ensureStyle,
+  ROW_H, BUFFER, TOAST_MS, ARM_MS, SAVE_DEBOUNCE_MS, LS_MCAP, COLS_ETF, ensureStyle,
 } from './frontend/css.js';
 import {
-  esc, isNum, pct, errText, now, hhmmss,
-  readLiveScope, readMode, dsTip, dsCell, readScore, attachScoreRows,
-  hitBadges, sectorCell, defenseCell, numCell, sparkSvg,
+  esc, isNum, errText, now, hhmmss,
+  readLiveScope, readMode, dsTip, dsCell, readScore, readHints, attachScoreRows, stratKeyOfGroup,
+  hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, numCell, sparkSvg,
 } from './frontend/cells.js';
 import { createPrefsAndFilter } from './frontend/prefs.js';
-import { createPanelRenderer } from './frontend/panels.js';
+import { buildCardShell, createToolbarRenderer } from './frontend/toolbar.js';
+import { createPanelRenderer, createPanelActions } from './frontend/panels.js';
 import { createEtfController } from './frontend/etf.js';
-import { LIVE_QUOTE_MS, isTradingNow, createLiveController } from './frontend/live.js';
+import { LIVE_QUOTE_MS, isTradingNow, syncLiveMeta, createLiveController } from './frontend/live.js';
 
 ensureStyle();
 
@@ -32,14 +32,17 @@ export default {
         ctx, root, api,
         alive: true, loading: false, mode: readMode(),
         liveScope: readLiveScope(), liveMenu: null, liveOutside: null,
-        etf: null, etfLoading: false, etfCat: '全部', etfMin: 0.5, etfSigOnly: '',
+        etf: null, etfLoading: false, etfCat: '全部', etfMin: 0.5, etfSigOnly: '', etfQuery: '',
         saving: false, submitting: false,
-        data: null, prefs: null, pool: null, opts: null, group: null,
+        data: null, prefs: null, pool: null, opts: null, group: null, query: '',
         view: [], livePct: Object.create(null), liveAt: '',
-        poolSet: new Set(), hotSet: null, sort: { key: null, dir: 1 },
+        livePhase: '', liveFrozen: false, liveApplied: false,
+        poolSet: new Set(), sort: { key: null, dir: 1 },
         score: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
-        mcap: { min: '', max: '' }, panel: '', scrollTop: 0,
-        html: Object.create(null), toastTimer: null, armTimer: null, saveTimer: null, raf: 0, el: {},
+        hints: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
+        stratScores: Object.create(null), zgClean: true,
+        mcap: { min: '', max: '' }, panel: '', scrollTop: 0, showLpWatch: false,
+        html: Object.create(null), toastTimer: null, armTimer: null, armReset: null, saveTimer: null, raf: 0, el: {},
       };
       this._sel = S;
 
@@ -57,60 +60,7 @@ export default {
         if (attrs) Object.keys(attrs).forEach((k) => b.setAttribute(k, attrs[k]));
         return b;
       };
-
-      const wrap = div('sel-card');
-      const top = div('sel-top');
-      const title = div('sel-title', '选股');
-      const modeWrap = div('sel-modewrap');
-      const btnModeStock = btn('sel-modebtn', '个股', { 'data-mode': 'stock' });
-      const btnModeEtf = btn('sel-modebtn', 'ETF', { 'data-mode': 'etf' });
-      modeWrap.append(btnModeStock, btnModeEtf);
-      const badgeDate = div('sel-badge', '—');
-      const badgeFresh = div('sel-badge', '快照 —');
-      const badgeSrc = div('sel-badge', '—');
-      const sub = div('sel-sub', '');
-      const grow = div('sel-grow');
-      const btnRefresh = btn('sel-btn', '刷新', { 'data-act': 'refresh' });
-      const btnLive = btn('sel-btn', '盘中现算', { 'data-act': 'live' });
-      btnLive.title = '按当前行情重算全市场选股（含今日实时 bar），约 2~3 分钟；产物不覆盖盘后快照，收盘后页面自动切回盘后定稿';
-      const btnPool = btn('sel-chip', '★ 选股池', { 'data-chip': 'poolview' });
-      const poolCount = document.createElement('b');
-      poolCount.textContent = '0';
-      btnPool.append(poolCount);
-      top.append(title, modeWrap, badgeDate, badgeFresh, badgeSrc, grow, sub, btnPool, btnLive, btnRefresh);
-
-      const status = div('sel-err'); status.hidden = true;
-      const note = div('sel-warn'); note.hidden = true;
-      const toast = div('sel-toast', ''); toast.hidden = true;
-      const tabs = div('sel-tabs');
-      const fbar = div('sel-fbar');
-      const panels = div('sel-panels');
-      const stat = div('sel-stat', '');
-      const head = div('sel-grid sel-head');
-      const rows = div('sel-rows');
-      const vp = div('sel-vp'); vp.append(rows);
-      const tableWrap = div('sel-tablewrap'); tableWrap.append(head, vp);
-      const legend = div('sel-lg');
-      legend.innerHTML = '<span><i class="l1"></i>收盘</span><span><i class="l2"></i>黄线</span>'
-        + '<span><i class="l3"></i>白线</span>'
-        + '<span style="margin-left:auto">近 30 交易日 · 三条线共用同一量纲 · 缺值留空不插值</span>';
-      const src = div('sel-src',
-        '数据源：GET /api/selection（8.2MB 盘后快照，只读透传；固定行高 32px 窗口化渲染）'
-        + ' · GET|POST /api/selection_prefs（筛选偏好）· GET /api/selection_pool（选股池）'
-        + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
-        + '口径：信号=selectionsnap · 价=EOD 收盘 · 距防线=价下方最近未破线 · 多空与净额=amv_board.db · 归属=ths_board.db。');
-
-      wrap.append(top, status, note, tabs, fbar, panels, stat, tableWrap, legend, toast, src);
-      root.append(wrap);
-      S.el = {
-        top, title, modeWrap, btnModeStock, btnModeEtf, badgeDate, badgeFresh, badgeSrc,
-        sub, btnPool, poolCount, btnLive, status, note, toast, tabs, fbar, panels, stat,
-        head, rows, vp, tableWrap, legend, src,
-      };
-      const SRC_STOCK_TEXT = src.textContent;
-      const SRC_ETF_TEXT = '数据源：GET /api/selection_etf（etf_snapshot_latest.json）· 只做筛选排序，不重算指标'
-        + ' · 分类=engine/tools/etf_taxonomy.py · 量比=成交额/20日均额。';
-      const setSrc = (mode) => { src.textContent = (mode === 'etf') ? SRC_ETF_TEXT : SRC_STOCK_TEXT; };
+      const { wrap, vp, setSrc } = buildCardShell(root, S, div, btn);
 
       const showToast = (text) => {
         const el = S.el.toast;
@@ -129,18 +79,21 @@ export default {
         el.textContent = text;
       };
 
-      const { P, maOf, applyPrefs, pickPrefs, groupOf, computeView } = createPrefsAndFilter(S);
+      const { P, maOf, applyPrefs, pickPrefs, groupOf, activeFilterItems, computeView } = createPrefsAndFilter(S);
       const prefsPayload = () => ({
         pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: !!P.boardOn,
-        sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: P.hot,
+        sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false },
         maBy: P.maBy || {}, ntype: P.ntype || { on: false },
         mcap: P.mcap || null,
+        mainline: P.mainline || 'off',
+        zgClean: P.zgClean !== false,
         liveGroups: (S.liveScope || []).slice(),
       });
 
       let etfCtl = null;
       const isEtf = () => S.mode === 'etf';
-      const pr = createPanelRenderer({ S, P, maOf, groupOf, setStatus, setSrc, isEtf, isTradingNow });
+      const tb = createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow });
+      const pr = createPanelRenderer({ S, P, maOf, groupOf });
 
       const rowHtmlStock = (r, top) => {
         const inPool = S.poolSet.has(r.code);
@@ -148,29 +101,36 @@ export default {
         const vetoList = ((r.score || {}).veto_reason || []).filter((x) => /^(V1|V2)/.test(String(x)));
         const vetoed = vetoList.length > 0;
         const vetoTip = vetoed ? ('一票否决：' + vetoList.join('；')) : '';
+        const pctVal = (lq && lq.pct != null) ? lq.pct : r.pct;
+        const p5Val = (lq && lq.pct_5m != null) ? lq.pct_5m : r.pct_5m;
+        const isLivePhase = S.livePhase === 'intraday' || (!S.livePhase && isTradingNow());
+        const pctTip = (lq && lq.last != null)
+          ? ((isLivePhase ? '实时 ' : '收盘 ') + Number(lq.last).toFixed(2) + '（昨收 '
+            + Number(lq.pre).toFixed(2) + '）· ' + (lq.asof || ''))
+          : (S.liveApplied && S.liveAt ? ((isLivePhase ? '盘中实时 ' : '收盘实时 ') + S.liveAt) : '');
         return '<div style="top:' + top + 'px" class="sel-grid sel-r' + (vetoed ? ' veto' : '')
           + '" data-code="' + esc(r.code) + '"' + (vetoTip ? ' title="' + esc(vetoTip) + '"' : '') + '>'
-          + '<div class="c c-nm" title="' + esc([r.code, vetoTip].filter(Boolean).join(' · ')) + '"><span class="sel-nm is-link" data-open-kline="'
+          + '<div class="c c-nm" title="' + esc([r.code, r.zg_buy_hint, vetoTip].filter(Boolean).join(' · ')) + '"><span class="sel-nm is-link" data-open-kline="'
           + esc(r.code) + '" data-open-name="' + esc(r.name || r.code) + '">' + esc(r.name || r.code)
-          + '</span>' + hitBadges(r) + '</div>'
-          + '<div class="c c-sec">' + sectorCell(r.sector) + '</div>'
-          + '<div class="c num" data-k="pct"'
-          + (lq ? ' title="' + (isTradingNow() ? '实时 ' : '收盘 ') + esc(Number(lq.last).toFixed(2) + '（昨收 '
-            + Number(lq.pre).toFixed(2) + '）· ' + (lq.asof || '')) + '"' : '')
-          + '>' + numCell(lq ? lq.pct : r.pct, 2, true) + '</div>'
+          + '</span>' + roleBadge(r) + hitBadges(r) + zgTags(r) + '</div>'
+          + '<div class="c c-sec">' + sectorCell(r.sector, r.mainline, r.concept, r.true_cluster) + '</div>'
+          + '<div class="c num" data-k="pct"' + (pctTip ? ' title="' + esc(pctTip) + '"' : '')
+          + '>' + numCell(pctVal, 2, true) + gapWarnBadge(r, pctVal) + '</div>'
+          + '<div class="c num" data-k="pct_5m"'
+          + (p5Val != null ? ' title="近5分钟涨速' + (S.liveAt ? (' · ' + esc(S.liveAt)) : '') + '"' : '')
+          + '>' + numCell(p5Val, 2, true) + '</div>'
           + '<div class="c num" data-k="vr"'
-          + (lq && lq.vr != null ? ' title="' + (isTradingNow() ? '盘中实时量比' : '全日量比') + '（累计 '
+          + (lq && lq.vr != null ? ' title="' + (isLivePhase ? '盘中实时量比' : '全日量比') + '（累计 '
             + esc(Number(lq.vol || 0).toFixed(0)) + ' 手 / 前20日均量）· ' + esc(lq.asof || '') + '"' : '')
           + '>' + numCell(lq && lq.vr != null ? lq.vr : r.vol_ratio, 2, false) + '</div>'
-          + '<div class="c num">' + numCell(r.mav_pct, 2, true) + '</div>'
           + '<div class="c num">' + numCell(r.j, 1, false) + '</div>'
           + '<div class="c num c-ds" title="' + esc(dsTip(S, r.code6 || String(r.code || '').split('.')[0]))
-          + '">' + dsCell(r) + '</div>'
+          + '">' + dsCell(r, S) + '</div>'
           + '<div class="c num" title="' + (r.mcap_src === 'snapshot' ? '快照口径（非 PIT）' : '')
           + '">' + numCell(r.mcap_yi, 1, false) + '</div>'
           + '<div class="c num">' + numCell(r.flow_yi, 2, true) + '</div>'
           + '<div class="c c-sp">' + sparkSvg(r) + '</div>'
-          + '<div class="c c-df">' + defenseCell(r) + '</div>'
+          + '<div class="c c-df" title="' + esc(hintTip(r, S)) + '">' + hintCell(r, S) + '</div>'
           + '<div class="c star"><button type="button" class="sel-star' + (inPool ? ' on' : '')
           + '" data-pool="' + esc(r.code) + '" title="' + (inPool ? '移出选股池' : '加入选股池')
           + '">' + (inPool ? '★' : '☆') + '</button></div></div>';
@@ -204,40 +164,51 @@ export default {
         S.el.rows.innerHTML = parts.join('');
       };
 
+      const paintEmptyIfNeeded = () => {
+        if (S.view.length) return;
+        const html = tb.emptyHtml();
+        if (S.html.empty !== html) { S.html.empty = html; S.el.rows.innerHTML = html; }
+        S.html.rowsH = 'auto';
+        S.el.rows.style.height = 'auto';
+      };
+
+      const ensureStratScore = (groupKey) => {
+        const sk = stratKeyOfGroup(groupKey);
+        if (!sk || S.stratScores[sk]) return;
+        S.stratScores[sk] = { loading: true, available: false, map: {} };
+        api.get('/api/p/score/strategy_map?strat=' + encodeURIComponent(sk))
+          .then((j) => {
+            if (!S.alive) return;
+            S.stratScores[sk] = (j && j.available && j.map) ? j : { available: false, map: {} };
+            if (stratKeyOfGroup(S.group) === sk) { S.html.range = null; repaint(); }
+          })
+          .catch(() => { if (S.alive) S.stratScores[sk] = { available: false, map: {} }; });
+      };
+
       const renderAll = () => {
+        S.zgClean = P.zgClean !== false;
         if (isEtf()) { etfCtl.renderAllEtf(); return; }
-        pr.paintTop();
-        pr.paintTabs();
-        pr.paintFilterBar();
-        pr.paintPanels();
-        pr.paintSnapshot();
-        pr.paintHead();
-        computeView();
-        pr.paintStat();
-        paintRows();
-        if (!S.view.length) {
-          const html = pr.emptyHtml();
-          if (S.html.empty !== html) { S.html.empty = html; S.el.rows.innerHTML = html; }
-          S.html.rowsH = 'auto';
-          S.el.rows.style.height = 'auto';
-        }
+        ensureStratScore(S.group);
+        tb.paintTop(); tb.paintTabs(); tb.paintFilterBar(); pr.paintPanels();
+        tb.paintRegimeBanner(); tb.paintSnapshot(); tb.paintHead();
+        computeView(); tb.paintStat(); paintRows(); paintEmptyIfNeeded();
         if (S.kickLive) S.kickLive();
       };
 
-      const repaint = () => {
-        pr.paintFilterBar();
-        pr.paintTabs();
-        computeView();
-        pr.paintStat();
-        S.html.range = null;
-        paintRows();
+      const repaint = (keepPanel) => {
+        S.zgClean = P.zgClean !== false;
+        ensureStratScore(S.group);
+        tb.paintFilterBar(); tb.paintTabs();
+        if (!keepPanel) { S.html.panels = null; pr.paintPanels(); }
+        tb.paintRegimeBanner(); computeView(); tb.paintStat();
+        S.html.range = null; paintRows(); paintEmptyIfNeeded();
         if (S.kickLive) S.kickLive();
-        if (!S.view.length) {
-          const html = pr.emptyHtml();
-          if (S.html.empty !== html) { S.html.empty = html; S.el.rows.innerHTML = html; }
-          S.html.rowsH = 'auto';
-          S.el.rows.style.height = 'auto';
-        }
+      };
+
+      const repaintSearchOnly = () => {
+        tb.syncSearchClear(); computeView(); tb.paintStat();
+        S.html.range = null; paintRows(); paintEmptyIfNeeded();
+        if (S.kickLive) S.kickLive();
       };
 
       const loadPool = async () => {
@@ -253,23 +224,26 @@ export default {
         if (!S.alive || S.loading) return;
         S.loading = true;
         try {
-          const [sel, prefs, pool, opts, sc] = await Promise.all([
+          const [sel, prefs, pool, opts, sc, hm] = await Promise.all([
             api.get('/api/selection').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_prefs').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_pool').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_board_options').catch((e) => ({ __error: errText(e) })),
             api.get('/api/p/score/map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
+            api.get('/api/p/score/hints_map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
           ]);
           if (!S.alive) return;
           S.score = readScore(sc);
+          S.hints = readHints(hm);
           S.data = sel && !sel.__error ? sel : { __error: (sel || {}).__error || '空响应', groups: [] };
+          S.livePct = Object.create(null);
+          if (!isEtf()) syncLiveMeta(S, S.data);
           attachScoreRows(S.data, S.score);
           S.prefs = prefs && !prefs.__error ? prefs : null;
           applyPrefs(S.prefs);
           S.pool = pool && !pool.__error ? pool : { items: [], count: 0 };
           S.poolSet = new Set(((S.pool.items || []).map((x) => x.code)));
           S.opts = opts && !opts.__error ? opts : { favorites: [], catalog: [] };
-          S.hotSet = null;
           S.html = Object.create(null);
           const gs = (S.data.groups || []);
           if (!gs.some((g) => g.key === S.group)) S.group = (gs[0] || {}).key || 'B1';
@@ -278,12 +252,14 @@ export default {
             min: f.mcap_min == null ? '' : f.mcap_min,
             max: f.mcap_max == null ? '' : f.mcap_max,
           };
-          if (P.mcap && (isNum(P.mcap.min) || isNum(P.mcap.max))) {
+          if (P.mcap && typeof P.mcap === 'object') {
             S.mcap = { min: isNum(P.mcap.min) ? Number(P.mcap.min) : '', max: isNum(P.mcap.max) ? Number(P.mcap.max) : '' };
           } else {
             try {
               const saved = JSON.parse(localStorage.getItem(LS_MCAP) || 'null');
-              if (saved && isNum(saved.min) && isNum(saved.max)) S.mcap = { min: Number(saved.min), max: Number(saved.max) };
+              if (saved && (isNum(saved.min) || isNum(saved.max))) {
+                S.mcap = { min: isNum(saved.min) ? Number(saved.min) : '', max: isNum(saved.max) ? Number(saved.max) : '' };
+              }
             } catch (e) { /* 忽略 */ }
           }
           S.el.vp.scrollTop = 0;
@@ -300,32 +276,32 @@ export default {
       };
       S.load = load;
 
-      etfCtl = createEtfController({
-        S, api, setStatus, paintTop: pr.paintTop, paintHead: pr.paintHead,
-        paintRows, isTradingNow, renderAll, load,
-      });
-      const liveCtl = createLiveController({
-        S, api, div, showToast, setStatus, prefsPayload, load, paintStat: pr.paintStat,
-      });
-      S.openLiveMenu = liveCtl.openLiveMenu;
-      S.liveRefresh = liveCtl.liveRefresh;
-      S.liveQuotes = liveCtl.liveQuotes;
-      S.kickLive = liveCtl.kickLive;
-
-      const onScroll = () => {
-        if (S.alive && S.kickLive) S.kickLive();
-        if (S.raf) return;
-        const raf = (typeof requestAnimationFrame === 'function')
-          ? requestAnimationFrame : ((fn) => setTimeout(fn, 16));
-        S.raf = raf(() => { S.raf = 0; paintRows(); });
+      const armAction = (btnEl, idle, armText, idleCls, run) => {
+        if (btnEl.getAttribute('data-arm') === '1') {
+          btnEl.setAttribute('data-arm', '0');
+          btnEl.className = idleCls;
+          btnEl.textContent = idle;
+          if (S.armTimer) { clearTimeout(S.armTimer); S.armTimer = null; }
+          S.armReset = null;
+          run();
+          return;
+        }
+        if (S.armReset) S.armReset();
+        btnEl.setAttribute('data-arm', '1');
+        btnEl.className = idleCls + ' armed';
+        btnEl.textContent = armText;
+        const reset = () => {
+          if (btnEl.isConnected) {
+            btnEl.setAttribute('data-arm', '0');
+            btnEl.className = idleCls;
+            btnEl.textContent = idle;
+          }
+          S.armReset = null;
+        };
+        S.armReset = reset;
+        if (S.armTimer) clearTimeout(S.armTimer);
+        S.armTimer = setTimeout(() => { reset(); }, ARM_MS);
       };
-      vp.addEventListener('scroll', onScroll, { passive: true });
-      if (S.el.btnLive) {
-        S.el.btnLive.addEventListener('contextmenu', (ev) => {
-          ev.preventDefault();
-          if (!S.liveBusy) liveCtl.openLiveMenu(ev.clientX, ev.clientY);
-        });
-      }
 
       const savePrefs = () => {
         if (S.saveTimer) clearTimeout(S.saveTimer);
@@ -350,24 +326,18 @@ export default {
         }, SAVE_DEBOUNCE_MS);
       };
 
-      const armAction = (btnEl, idle, armText, idleCls, run) => {
-        if (btnEl.getAttribute('data-arm') === '1') {
-          btnEl.setAttribute('data-arm', '0');
-          btnEl.className = idleCls;
-          btnEl.textContent = idle;
-          run();
-          return;
-        }
-        btnEl.setAttribute('data-arm', '1');
-        btnEl.className = 'sel-star armed';
-        btnEl.textContent = armText;
-        if (S.armTimer) clearTimeout(S.armTimer);
-        S.armTimer = setTimeout(() => {
-          if (!btnEl.isConnected) return;
-          btnEl.setAttribute('data-arm', '0');
-          btnEl.className = idleCls;
-          btnEl.textContent = idle;
-        }, ARM_MS);
+      const writeMa = (patch) => {
+        const cur = Object.assign({}, maOf(S.group), patch);
+        P.maBy = P.maBy || {};
+        P.maBy[S.group] = cur;
+        if (S.group === 'B1') P.ma = Object.assign({}, P.ma || {}, cur);
+        savePrefs();
+      };
+
+      const setPanel = (kind) => {
+        S.panel = (S.panel === kind) ? '' : kind;
+        S.html.panels = null;
+        pr.paintPanels(); tb.paintFilterBar(); tb.paintTop();
       };
 
       const poolToggle = async (code, btnEl) => {
@@ -391,9 +361,7 @@ export default {
           }
           await loadPool();
           S.html = Object.create(null);
-          pr.paintTop();
-          pr.paintPanels();
-          repaint();
+          tb.paintTop(); pr.paintPanels(); repaint();
           setStatus((inPool ? '已移出选股池 ' : '已加入选股池 ') + code + '（当前 '
             + (S.pool.count || 0) + ' 只）', 'ok');
           showToast((inPool ? '已移出 ' : '已加入 ') + code);
@@ -407,62 +375,53 @@ export default {
         }
       };
 
-      const applyMcap = () => {
-        const lo = S.el.fbar.querySelector('[data-mcap="min"]');
-        const hi = S.el.fbar.querySelector('[data-mcap="max"]');
-        const loV = lo ? parseFloat(lo.value) : NaN;
-        const hiV = hi ? parseFloat(hi.value) : NaN;
-        S.mcap = { min: isFinite(loV) ? loV : '', max: isFinite(hiV) ? hiV : '' };
-        try { localStorage.setItem(LS_MCAP, JSON.stringify(S.mcap)); } catch (e) { /* 忽略 */ }
-        P.mcap = { min: S.mcap.min, max: S.mcap.max };
-        savePrefs();
-        S.el.vp.scrollTop = 0;
-        pr.paintFilterBar();
-        repaint();
-      };
-      S.applyMcap = applyMcap;
+      etfCtl = createEtfController({
+        S, api, setStatus, paintTop: tb.paintTop, paintHead: tb.paintHead,
+        paintRows, isTradingNow, renderAll, load,
+      });
+      const liveCtl = createLiveController({
+        S, api, div, showToast, setStatus, prefsPayload, load, paintStat: tb.paintStat, armAction,
+      });
+      S.openLiveMenu = liveCtl.openLiveMenu;
+      S.closeLiveMenu = liveCtl.closeLiveMenu;
+      S.liveRefresh = liveCtl.liveRefresh;
+      S.liveQuotes = liveCtl.liveQuotes;
+      S.kickLive = liveCtl.kickLive;
+      S.syncLiveBtn = liveCtl.syncLiveBtn;
 
-      const writeMa = (patch) => {
-        const cur = Object.assign({}, maOf(S.group), patch);
-        P.maBy = P.maBy || {};
-        P.maBy[S.group] = cur;
-        if (S.group === 'B1') P.ma = Object.assign({}, P.ma || {}, cur);
-        savePrefs();
+      const pa = createPanelActions({
+        S, P, maOf, pr, tb, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel,
+      });
+
+      const onScroll = () => {
+        if (S.alive && S.kickLive) S.kickLive();
+        if (S.raf) return;
+        const raf = (typeof requestAnimationFrame === 'function')
+          ? requestAnimationFrame : ((fn) => setTimeout(fn, 16));
+        S.raf = raf(() => { S.raf = 0; paintRows(); });
       };
+      vp.addEventListener('scroll', onScroll, { passive: true });
 
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
         const md = t.closest('[data-mode]');
         if (md) { ev.stopPropagation(); etfCtl.switchMode(md.getAttribute('data-mode')); return; }
-        const ec = t.closest('[data-etfcat]');
-        if (ec) {
-          const k = ec.getAttribute('data-etfcat');
-          if (k && k !== S.etfCat) { S.etfCat = k; S.el.vp.scrollTop = 0; etfCtl.repaintEtf(); }
-          return;
-        }
-        const sg = t.closest('[data-etfsig]');
-        if (sg) {
-          const k = sg.getAttribute('data-etfsig') || 'all';
-          S.etfSigOnly = (S.etfSigOnly === k) ? '' : k;
-          S.el.vp.scrollTop = 0;
-          etfCtl.repaintEtf();
-          return;
-        }
+        if (isEtf() && etfCtl.handleEtfClick && etfCtl.handleEtfClick(t)) return;
         const sh = t.closest('[data-sort]');
         if (sh) {
           const key = sh.getAttribute('data-sort');
           S.sort = (S.sort.key === key) ? { key, dir: -S.sort.dir } : { key, dir: 1 };
           S.el.vp.scrollTop = 0;
-          if (isEtf()) { pr.paintHead(COLS_ETF); etfCtl.repaintEtf(); }
-          else { pr.paintHead(); repaint(); }
+          if (isEtf()) { tb.paintHead(COLS_ETF); etfCtl.repaintEtf(); }
+          else { tb.paintHead(); repaint(true); }
           return;
         }
         const gt = t.closest('[data-g]');
         if (gt) {
           const key = gt.getAttribute('data-g');
           if (key && key !== S.group) {
-            S.group = key; S.panel = ''; S.el.vp.scrollTop = 0; S.html = Object.create(null); renderAll();
+            S.group = key; S.panel = ''; S.showLpWatch = false; S.el.vp.scrollTop = 0; S.html = Object.create(null); renderAll();
           }
           return;
         }
@@ -475,56 +434,13 @@ export default {
           armAction(pb, idle, inPool ? '确认移出？' : '确认入池？', 'sel-star' + (inPool ? ' on' : ''), () => { poolToggle(code, pb); });
           return;
         }
-        const chip = t.closest('[data-chip]');
-        if (chip) {
-          const kind = chip.getAttribute('data-chip');
-          if (kind === 'hot') { P.hot = { on: !(P.hot && P.hot.on) }; savePrefs(); pr.paintFilterBar(); repaint(); return; }
-          if (kind === 'ntype') { P.ntype = { on: !(P.ntype && P.ntype.on) }; savePrefs(); pr.paintFilterBar(); repaint(); return; }
-          if (kind === 'kdj' || kind === 'ma') {
-            writeMa({ [kind === 'kdj' ? 'kdjOn' : 'maOn']: !maOf(S.group)[kind === 'kdj' ? 'kdjOn' : 'maOn'] });
-            S.el.vp.scrollTop = 0; pr.paintFilterBar(); repaint(); return;
-          }
-          S.panel = (S.panel === kind) ? '' : kind;
-          S.html.panels = null; pr.paintPanels(); pr.paintTop(); return;
-        }
+        if (pa.handleFilterClick(t)) return;
         const act = t.closest('[data-act]');
         if (act) {
           const a = act.getAttribute('data-act');
-          if (a === 'refresh') { load(); return; }
+          if (a === 'refresh') { if (isEtf()) etfCtl.loadEtf(true); else load(); return; }
           if (a === 'live') { liveCtl.liveRefresh(); return; }
-          if (a === 'panel-close') { S.panel = ''; pr.paintPanels(); pr.paintTop(); return; }
-          if (a === 'mcap-apply') { applyMcap(); return; }
-          if (a === 'board-sync') {
-            const favs = ((S.opts && S.opts.favorites) || []);
-            if (!favs.length) { showToast('自选池里还没有收藏板块（自选池 → 板块组）'); return; }
-            const have = new Set((P.boards || []).map((x) => x.code).filter(Boolean));
-            let added = 0;
-            favs.forEach((f) => {
-              if (f.code && !have.has(f.code)) { P.boards.push({ code: f.code, name: f.name || f.code, on: true }); have.add(f.code); added++; }
-            });
-            if (added) P.boardOn = true;
-            savePrefs(); S.html = Object.create(null); pr.paintFilterBar(); pr.paintPanels(); repaint();
-            showToast(added ? ('已同步 ' + added + ' 个板块') : '清单已是最新');
-            return;
-          }
-          if (a === 'board-add') {
-            const inp = S.el.panels.querySelector('[data-boardadd-inp]');
-            const raw = ((inp && inp.value) || '').trim();
-            if (!raw) return;
-            const hit = pr.boardMatches(raw);
-            const item = hit ? { code: hit.code, name: hit.name, on: true } : { code: '', name: raw, on: true };
-            if (!(P.boards || []).some((x) => (item.code && x.code === item.code) || (!item.code && x.name === item.name))) P.boards.push(item);
-            if (inp) inp.value = '';
-            savePrefs(); S.html = Object.create(null); pr.paintFilterBar(); pr.paintPanels(); repaint();
-            if (!hit) showToast('「' + raw + '」不在二级行业/概念目录里，已按名称加入');
-            return;
-          }
-          if (a === 'sig-all' || a === 'sig-none') {
-            if (a === 'sig-all') delete P.sigs[S.group];
-            else P.sigs[S.group] = [];
-            savePrefs(); S.html = Object.create(null); pr.paintFilterBar(); pr.paintTabs(); pr.paintPanels(); repaint();
-            return;
-          }
+          if (a === 'live-menu') { liveCtl.openLiveMenu(act); return; }
         }
         const slot = t.closest('[data-slot]');
         if (slot) {
@@ -532,94 +448,62 @@ export default {
           api.get('/api/selection_pool?date=' + encodeURIComponent(date)).then((j) => {
             if (!S.alive || !j) return;
             S.pool = j; S.poolSet = new Set(((j.items || []).map((x) => x.code)));
-            S.html = Object.create(null); pr.paintTop(); pr.paintPanels(); repaint();
+            S.html = Object.create(null); tb.paintTop(); pr.paintPanels(); repaint(true);
           }).catch((e) => setStatus('该日快照加载失败：' + errText(e), 'err'));
         }
       });
 
-      S.el.panels.addEventListener('change', (ev) => {
+      wrap.addEventListener('input', (ev) => {
         const t = ev.target;
         if (!t || !t.getAttribute) return;
-        const poolOpt = t.getAttribute('data-poolopt');
-        if (poolOpt) {
-          const set = new Set(P.pools || []);
-          if (t.checked) set.add(poolOpt); else set.delete(poolOpt);
-          P.pools = ['mainboard', 'chinext', 'star', 'bse', 'st'].filter((k) => set.has(k));
-          savePrefs(); S.el.vp.scrollTop = 0; pr.paintFilterBar(); repaint(); return;
+        if (isEtf()) { if (etfCtl.handleEtfInput) etfCtl.handleEtfInput(t); return; }
+        if (t.hasAttribute('data-search')) {
+          S.query = t.value;
+          S.el.vp.scrollTop = 0;
+          repaintSearchOnly();
+          return;
         }
-        if (t.getAttribute('data-boardenable')) { P.boardOn = !!t.checked; savePrefs(); S.el.vp.scrollTop = 0; pr.paintFilterBar(); repaint(); return; }
-        const bOn = t.getAttribute('data-boardon');
-        if (bOn != null) { const i = Number(bOn); if (P.boards[i]) P.boards[i].on = !!t.checked; savePrefs(); pr.paintFilterBar(); repaint(); return; }
-        const sigOpt = t.getAttribute('data-sigopt');
-        if (sigOpt) {
-          const sigs = (((S.data || {}).group_sigs || {})[S.group]) || [];
-          const cur = Array.isArray(P.sigs[S.group]) ? P.sigs[S.group].slice() : sigs.map((x) => x.code);
-          const idx = cur.indexOf(sigOpt);
-          if (t.checked && idx < 0) cur.push(sigOpt);
-          if (!t.checked && idx >= 0) cur.splice(idx, 1);
-          if (cur.length === sigs.length) delete P.sigs[S.group];
-          else P.sigs[S.group] = sigs.map((x) => x.code).filter((c) => cur.indexOf(c) >= 0);
-          savePrefs(); S.el.vp.scrollTop = 0; pr.paintFilterBar(); pr.paintTabs(); repaint(); return;
-        }
-        if (t.getAttribute('data-kdj-on')) { writeMa({ kdjOn: !!t.checked }); S.el.vp.scrollTop = 0; pr.paintFilterBar(); repaint(); return; }
-        if (t.getAttribute('data-ma-on')) { writeMa({ maOn: !!t.checked }); S.el.vp.scrollTop = 0; pr.paintFilterBar(); repaint(); return; }
-        const kdjKey = t.getAttribute('data-kdj');
-        if (kdjKey) { const v = parseFloat(t.value); if (isFinite(v)) writeMa({ [kdjKey]: v }); repaint(); return; }
-        const maKey = t.getAttribute('data-ma');
-        if (maKey) { const v = parseFloat(t.value); if (isFinite(v)) writeMa({ [maKey]: v }); repaint(); return; }
-        if (t.getAttribute('data-pin-on')) { P.pin.on = !!t.checked; savePrefs(); S.el.vp.scrollTop = 0; pr.paintFilterBar(); repaint(); return; }
-        const pinKey = t.getAttribute('data-pin');
-        if (pinKey) { const v = parseFloat(t.value); P.pin[pinKey] = isFinite(v) ? v : P.pin[pinKey]; savePrefs(); repaint(); }
+        if (t.hasAttribute('data-boardadd-inp')) pr.paintBoardSuggestions(t.value);
       });
 
       wrap.addEventListener('change', (ev) => {
-        const inp = ev.target;
-        if (inp && inp.getAttribute && inp.getAttribute('data-etfmin') != null) {
-          const v = parseFloat(inp.value);
-          S.etfMin = (isFinite(v) && v >= 0) ? v : 0;
-          S.el.vp.scrollTop = 0;
-          etfCtl.repaintEtf();
-        }
+        const t = ev.target;
+        if (!t || !t.getAttribute) return;
+        if (isEtf()) { if (etfCtl.handleEtfInput) etfCtl.handleEtfInput(t); return; }
+        pa.handleFilterChange(t);
       });
-      wrap.addEventListener('contextmenu', (ev) => {
-        const chip = ev.target && ev.target.closest ? ev.target.closest('[data-chip]') : null;
-        if (!chip) return;
-        const kind = chip.getAttribute('data-chip');
-        if (kind !== 'kdj' && kind !== 'ma') return;
-        ev.preventDefault();
-        S.panel = kind; S.html.panels = null; pr.paintPanels(); pr.paintTop();
-      });
-      S.el.panels.addEventListener('click', (ev) => {
-        const del = ev.target && ev.target.closest ? ev.target.closest('[data-boarddel]') : null;
-        if (!del) return;
-        armAction(del, '×', '确认删？', 'x', () => {
-          const i = Number(del.getAttribute('data-boarddel'));
-          if (!isNaN(i)) P.boards.splice(i, 1);
-          savePrefs(); S.html = Object.create(null); pr.paintFilterBar(); pr.paintPanels(); repaint();
-        });
-      });
-      S.el.fbar.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' && ev.target && ev.target.getAttribute && ev.target.getAttribute('data-mcap')) {
-          ev.preventDefault(); applyMcap();
-        }
-      });
-      S.el.fbar.addEventListener('change', (ev) => {
-        if (ev.target && ev.target.getAttribute && ev.target.getAttribute('data-mcap')) applyMcap();
+
+      wrap.addEventListener('keydown', (ev) => {
+        if (!isEtf()) pa.handleFilterKeydown(ev);
       });
 
       S.onResize = () => { if (S.alive) paintRows(); };
-      if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', S.onResize);
+      S.onKeydown = (ev) => {
+        if (!S.alive || ev.key !== 'Escape') return;
+        if (S.liveMenu) liveCtl.closeLiveMenu();
+        if (S.panel) {
+          S.panel = ''; S.html.panels = null;
+          pr.paintPanels(); tb.paintFilterBar(); tb.paintTop();
+        }
+      };
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('resize', S.onResize);
+        window.addEventListener('keydown', S.onKeydown);
+      }
 
       await load();
       if (S.liveTimer) clearInterval(S.liveTimer);
       S.liveTimer = setInterval(() => { if (S.alive) liveCtl.liveQuotes(); }, LIVE_QUOTE_MS);
-      if (S.alive) liveCtl.liveQuotes(true);
+      if (S.alive && S.livePhase !== 'post_close_solidified' && !(S.liveApplied && S.liveFrozen)) {
+        liveCtl.liveQuotes(true);
+      }
     },
 
     async unmount() {
       const S = this._sel;
       if (!S) return;
       S.alive = false;
+      if (S.closeLiveMenu) S.closeLiveMenu();
       if (S.liveTimer) { clearInterval(S.liveTimer); S.liveTimer = null; }
       if (S.toastTimer) clearTimeout(S.toastTimer);
       if (S.armTimer) clearTimeout(S.armTimer);
@@ -629,8 +513,9 @@ export default {
         cancel(S.raf);
         S.raf = 0;
       }
-      if (S.onResize && typeof window !== 'undefined' && window.removeEventListener) {
-        window.removeEventListener('resize', S.onResize);
+      if (typeof window !== 'undefined' && window.removeEventListener) {
+        if (S.onResize) window.removeEventListener('resize', S.onResize);
+        if (S.onKeydown) window.removeEventListener('keydown', S.onKeydown);
       }
       S.html = Object.create(null);
       S.view = [];

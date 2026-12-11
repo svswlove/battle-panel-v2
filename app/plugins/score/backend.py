@@ -50,7 +50,7 @@ LATEST_FILE = "latest.json"
 STALE_AFTER_S = 20 * 3600
 
 #: 产物缺失时的提示（唯一更新方式）
-REFRESH_HINT = "先跑 夏天-activity\\工具\\stock_score_engine.py（约 10 秒，会联网拉估值快照）"
+REFRESH_HINT = "先跑 夏天-activity\\工具\\stock_score_engine.py（约 15 秒，纯本地前复权+AMV口径）"
 
 
 def product_dir() -> Path:
@@ -121,14 +121,572 @@ def build_meta() -> Dict[str, Any]:
         "weights": meta.get("weights"),
         "sources": meta.get("sources"),
         "caliber": meta.get("caliber"),
+        "v6": meta.get("v6"),
     }
 
 
 #: `/map` 字段顺序（响应里显式回传，前端不靠位置猜）
 MAP_FIELDS = ("score", "grade", "rank")
+STRAT_MAP_FIELDS = ("score", "wave_stage", "tags")
+SECTOR_MAP_FIELDS = ("score_v5", "rank_v5", "pinch", "tags", "base_score", "grade")
+HINTS_MAP_FIELDS = (
+    "tier", "wave_stage", "alerts", "highlights", "detail",
+    "score", "grade", "sector_score_v5", "sector_rank_v5", "sector_pinch",
+)
+
+STRAT_ALIASES: Dict[str, str] = {
+    "B1": "B1",
+    "B2": "B2",
+    "B3": "B3",
+    "BRICK": "BRICK",
+    "砖形图": "BRICK",
+    "砖型图": "BRICK",
+    "NEEDLE": "NEEDLE",
+    "单针": "NEEDLE",
+    "F14_LEFT": "F14_LEFT",
+    "左侧底背离": "F14_LEFT",
+}
 
 #: 扁平映射的进程内缓存：键 = (路径, mtime_ns, size)。产物一天一换，重复请求不再解析 3.6MB。
 _MAP_CACHE: Dict[str, Any] = {"key": None, "payload": None}
+_PAYLOAD_CACHE: Dict[str, Any] = {"key": None, "doc": None}
+_HINTS_CACHE: Dict[str, Any] = {"key": None, "map": None, "cards": None, "clean_caps": None, "meta": None}
+
+V6_BRICK_TYPE_BADGES: Dict[int, str] = {
+    1: "砖形N型起跳",
+    2: "砖形横盘起跳",
+    3: "砖形波段反包",
+}
+
+
+def _fnum(v: Any) -> Optional[float]:
+    if v is None:
+        return None
+    try:
+        fv = float(v)
+        return fv if fv == fv and abs(fv) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_latest_cached() -> Optional[Dict[str, Any]]:
+    path = latest_path()
+    if not path.is_file():
+        return None
+    key = _map_cache_key(path)
+    if _PAYLOAD_CACHE["key"] == key and _PAYLOAD_CACHE["doc"] is not None:
+        return _PAYLOAD_CACHE["doc"]
+    doc = _read_latest()
+    if doc is not None:
+        _PAYLOAD_CACHE["key"] = key
+        _PAYLOAD_CACHE["doc"] = doc
+    return doc
+
+
+def _parse_codes_filter(codes: str) -> Optional[set]:
+    if not codes:
+        return None
+    items = {c.strip().split(".")[0] for c in str(codes).split(",") if c.strip()}
+    return items or None
+
+
+def build_strategy_map(strat: str = "B1", codes: str = "") -> Dict[str, Any]:
+    """v5 分策略专属分投影 `{code6: [strat_score, wave_stage, tags]}`（只读不重算）。"""
+    raw_k = str(strat or "B1").strip()
+    canon = STRAT_ALIASES.get(raw_k) or STRAT_ALIASES.get(raw_k.upper()) or "B1"
+    path = latest_path()
+    if not path.is_file():
+        return {
+            "ok": True, "available": False, "strat": canon, "fields": list(STRAT_MAP_FIELDS),
+            "n": 0, "map": {}, "reason": REFRESH_HINT,
+        }
+    doc = _read_latest_cached()
+    if doc is None:
+        return {
+            "ok": True, "available": False, "strat": canon, "fields": list(STRAT_MAP_FIELDS),
+            "n": 0, "map": {}, "reason": "产物存在但解析失败，重跑 stock_score_engine.py",
+        }
+    code_set = _parse_codes_filter(codes)
+    out_map: Dict[str, list] = {}
+    has_v5 = False
+    for row in doc.get("rows") or []:
+        c6 = row.get("code6")
+        if not c6:
+            continue
+        c6_s = str(c6)
+        if code_set is not None and c6_s not in code_set:
+            continue
+        ss = row.get("strat_scores")
+        if not isinstance(ss, dict) or canon not in ss:
+            continue
+        has_v5 = True
+        sc = ss.get(canon)
+        if sc is None:
+            continue
+        stags = row.get("strat_tags") if isinstance(row.get("strat_tags"), dict) else {}
+        tags_list = stags.get(canon) if isinstance(stags.get(canon), list) else []
+        out_map[c6_s] = [
+            round(float(sc), 1),
+            int(row.get("wave_stage") or 0),
+            tags_list[:2],
+        ]
+    st = path.stat()
+    age = max(0.0, datetime.now().timestamp() - st.st_mtime)
+    meta = doc.get("meta") or {}
+    v5_meta = meta.get("v5") or {}
+    if not has_v5:
+        return {
+            "ok": True, "available": False, "strat": canon, "fields": list(STRAT_MAP_FIELDS),
+            "asof": meta.get("asof"), "n": 0, "map": {}, "reason": "当前产物为旧版（无 v5 分策略字段），请重跑 stock_score_engine.py",
+        }
+    return {
+        "ok": True,
+        "available": True,
+        "strat": canon,
+        "fields": list(STRAT_MAP_FIELDS),
+        "asof": meta.get("asof"),
+        "generated_at": meta.get("generated_at"),
+        "stale": age > STALE_AFTER_S,
+        "new5_clean_use_base_only": bool(v5_meta.get("new5_clean_use_base_only", True)),
+        "n": len(out_map),
+        "map": out_map,
+    }
+
+
+def build_sector_map(sector: str = "", codes: str = "") -> Dict[str, Any]:
+    """v5 板块内掐头去尾核心分投影 `{code6: [score_v5, rank_v5, pinch, tags, base_score, grade]}`（只读不重算）。"""
+    path = latest_path()
+    if not path.is_file():
+        return {
+            "ok": True, "available": False, "fields": list(SECTOR_MAP_FIELDS),
+            "n": 0, "map": {}, "reason": REFRESH_HINT,
+        }
+    doc = _read_latest_cached()
+    if doc is None:
+        return {
+            "ok": True, "available": False, "fields": list(SECTOR_MAP_FIELDS),
+            "n": 0, "map": {}, "reason": "产物存在但解析失败，重跑 stock_score_engine.py",
+        }
+    sec_f = str(sector or "").strip()
+    code_set = _parse_codes_filter(codes)
+    out_map: Dict[str, list] = {}
+    has_v5 = False
+    for row in doc.get("rows") or []:
+        c6 = row.get("code6")
+        if not c6:
+            continue
+        c6_s = str(c6)
+        if code_set is not None and c6_s not in code_set:
+            continue
+        if sec_f and str(row.get("sector_code") or "") != sec_f and str(row.get("best_ml_code") or "") != sec_f:
+            continue
+        sv5 = row.get("score_in_sector_v5")
+        if sv5 is None:
+            continue
+        has_v5 = True
+        base_sc = row.get("score")
+        stags = row.get("sector_tags") if isinstance(row.get("sector_tags"), list) else []
+        out_map[c6_s] = [
+            round(float(sv5), 1),
+            row.get("rank_in_sector_v5"),
+            str(row.get("sector_pinch") or ""),
+            stags[:2],
+            None if base_sc is None else round(float(base_sc), 1),
+            row.get("grade"),
+        ]
+    st = path.stat()
+    age = max(0.0, datetime.now().timestamp() - st.st_mtime)
+    meta = doc.get("meta") or {}
+    if not has_v5 and not sec_f and code_set is None:
+        return {
+            "ok": True, "available": False, "fields": list(SECTOR_MAP_FIELDS),
+            "asof": meta.get("asof"), "n": 0, "map": {}, "reason": "当前产物为旧版（无 v5 板块核心分），请重跑 stock_score_engine.py",
+        }
+    return {
+        "ok": True,
+        "available": True,
+        "sector": sec_f or None,
+        "fields": list(SECTOR_MAP_FIELDS),
+        "asof": meta.get("asof"),
+        "generated_at": meta.get("generated_at"),
+        "stale": age > STALE_AFTER_S,
+        "n": len(out_map),
+        "map": out_map,
+    }
+
+
+def build_left_div(min_mcap_yi: float = 40.0, limit: int = 50) -> Dict[str, Any]:
+    """Step 3 独立左侧底背离灰度池（只读投影，严格独立于右侧主仓位池）。"""
+    path = latest_path()
+    if not path.is_file():
+        return {"ok": True, "available": False, "n": 0, "rows": [], "reason": REFRESH_HINT}
+    doc = _read_latest_cached()
+    if doc is None:
+        return {"ok": True, "available": False, "n": 0, "rows": [], "reason": "产物存在但解析失败"}
+    lim = max(1, min(int(limit or 50), 200))
+    m_min = float(min_mcap_yi or 0.0)
+    picked = []
+    for row in doc.get("rows") or []:
+        if not row.get("f14_left_signal"):
+            continue
+        mc = row.get("mcap_yi")
+        if m_min > 0.0 and (mc is None or float(mc) < m_min):
+            continue
+        ss = row.get("strat_scores") if isinstance(row.get("strat_scores"), dict) else {}
+        sc_left = ss.get("F14_LEFT")
+        if sc_left is None:
+            continue
+        stags = row.get("strat_tags") if isinstance(row.get("strat_tags"), dict) else {}
+        picked.append({
+            "code6": str(row.get("code6") or ""),
+            "name": str(row.get("name") or ""),
+            "sector_code": str(row.get("sector_code") or ""),
+            "sector_name": str(row.get("sector_name") or ""),
+            "mcap_yi": None if mc is None else round(float(mc), 1),
+            "score_left": round(float(sc_left), 1),
+            "base_score": None if row.get("score") is None else round(float(row["score"]), 1),
+            "grade": row.get("grade"),
+            "wave_stage": int(row.get("wave_stage") or 0),
+            "tags": (stags.get("F14_LEFT") or [])[:2],
+        })
+    picked.sort(key=lambda r: (-r["score_left"], -(r["base_score"] or 0.0), r["code6"]))
+    st = path.stat()
+    age = max(0.0, datetime.now().timestamp() - st.st_mtime)
+    meta = doc.get("meta") or {}
+    return {
+        "ok": True,
+        "available": True,
+        "asof": meta.get("asof"),
+        "generated_at": meta.get("generated_at"),
+        "stale": age > STALE_AFTER_S,
+        "min_mcap_yi": m_min,
+        "total": len(picked),
+        "n": min(len(picked), lim),
+        "rows": picked[:lim],
+    }
+
+
+def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
+    """将单只股票的 v5 产物字段投影为大白话要点提示（只读不重算）。"""
+    risk_flags = list(row.get("risk_flags") or [])
+    sec_tags = list(row.get("sector_tags") or [])
+    strat_tags_map = row.get("strat_tags") if isinstance(row.get("strat_tags"), dict) else {}
+    all_strat_tags = {
+        t for arr in strat_tags_map.values() if isinstance(arr, list) for t in arr
+    }
+    atag = str(row.get("action_tag") or "")
+    ptag = str(row.get("pos_tag") or "")
+    pinch = str(row.get("sector_pinch") or "")
+    wave = int(row.get("wave_stage") or 0)
+    grade_reason = str(row.get("grade_reason") or "")
+    bias_w = row.get("bias_w")
+    turn_10d = row.get("turn_10d")
+
+    alerts: list[list[str]] = []
+    alert_seen: set[str] = set()
+    alert_details: list[str] = []
+    has_bad = False
+    has_warn = False
+
+    def _add_alert(kind: str, label: str, det: str) -> None:
+        nonlocal has_bad, has_warn
+        if label in alert_seen:
+            return
+        alert_seen.add(label)
+        alerts.append([kind, label])
+        if det:
+            alert_details.append(det)
+        if kind == "bad":
+            has_bad = True
+        else:
+            has_warn = True
+
+    # 1) 硬排雷红灯（v6 P02 出货红灯置顶防截断；绝不改动 /map 3 字段与 is_ox）
+    if row.get("p02_s1_cool_20d"):
+        rem_raw = row.get("p02_s1_cool_rem")
+        rem_val: Optional[int] = None
+        if rem_raw is not None:
+            try:
+                rem_val = max(0, int(rem_raw))
+            except (TypeError, ValueError):
+                rem_val = None
+        if rem_val is None:
+            ds1 = _fnum(row.get("p02_days_since_s1"))
+            if ds1 is not None and ds1 >= 0:
+                rem_val = max(0, 20 - int(ds1))
+        dt_s1 = str(row.get("p02_s1_trigger_date") or "").strip()
+        if dt_s1 and rem_val is not None:
+            s1_det = f"高位天量大阴出货({dt_s1}触发，20日冷却期剩{rem_val}日)"
+        elif rem_val is not None:
+            s1_det = f"高位天量大阴出货冷却期(剩{rem_val}日)"
+        else:
+            s1_det = "高位天量大阴出货20日冷却期"
+        _add_alert("bad", "出货冷却期", s1_det)
+    if row.get("p02_s4_double_top_yin"):
+        _add_alert("bad", "双头巨量阴", "近40日高位双头双巨量长阴出货")
+    if row.get("is_st") or "ST股" in risk_flags:
+        _add_alert("bad", "ST股", "ST股风控封顶")
+    if row.get("f17_yin34_locked_3d") or "突破口3/4阴量假突破" in risk_flags:
+        _add_alert("bad", "假突破阴", "突破口3/4阴量假突破(硬封顶64.9)")
+    if row.get("is_centipede") or "蜈蚣图" in risk_flags:
+        _add_alert("bad", "蜈蚣图", "上影频繁/蜈蚣图(硬封顶64.9)")
+    if row.get("is_dead_fish") or "低波死鱼" in risk_flags:
+        _add_alert("bad", "低波死鱼", "长期低波动死鱼(资金不活跃)")
+    if "高位放量长阴" in risk_flags:
+        _add_alert("bad", "高位长阴", "高位放量长阴出货风险")
+    if "60日翻倍高位" in risk_flags:
+        _add_alert("bad", "60日翻倍", "近60日低点已翻倍，高位慎追")
+    if "V1巨阴未复" in risk_flags:
+        _add_alert("bad", "巨阴未复", "前期放量巨阴尚未收复")
+    if atag == "O" or ptag == "O":
+        _add_alert("bad", "过热封顶", "乖离过热/高位红线(硬封顶64.9)")
+    if atag == "X" and not ({"假突破阴", "蜈蚣图", "高位长阴"} & alert_seen):
+        _add_alert("bad", "出货风控", "高位出货/弱板孤拉风控(硬封顶64.9)")
+
+    # 2) 橙色警示
+    if row.get("p02_s5_top_green_fat"):
+        _add_alert("warn", "顶部绿肥红瘦", "高位顶部阴量大于阳量(绿肥红瘦警惕)")
+    if row.get("p03_has_down_keyk_20d"):
+        _add_alert("warn", "向下关键K", "近20日存在未收复放量向下关键K压制")
+    if pinch == "head" or "妖股/冲刺防A杀" in sec_tags or "中小盘冲刺防A杀" in all_strat_tags:
+        _add_alert("warn", "冲刺防A杀", "第3波冲刺/中小盘高位防A杀")
+    if "连板妖股防A杀" in all_strat_tags and "冲刺防A杀" not in alert_seen:
+        _add_alert("warn", "连板防A杀", "短期连板妖股，谨防A杀")
+    if "右肩顶背离警惕" in all_strat_tags:
+        _add_alert("warn", "顶背离警惕", "右肩放量顶背离，防见顶回落")
+    if "换手发散>=38%" in risk_flags:
+        t_det = (
+            f"10日换手{float(turn_10d):.0f}%偏躁(禁入S级)"
+            if turn_10d is not None
+            else "换手偏躁(禁入S级)"
+        )
+        _add_alert("warn", "换手偏躁", t_det)
+    if atag == "B" or ptag == "B":
+        _add_alert("warn", "突破慎追", "突破次日追高胜率偏低，等回踩")
+    if bias_w is not None and float(bias_w) >= 12.0 and "过热封顶" not in alert_seen:
+        _add_alert("warn", "偏离白线", f"距白线偏离+{float(bias_w):.1f}%，注意追高回撤")
+    if "所属板块走坏" in grade_reason:
+        _add_alert("warn", "板块走坏", "所属板块走坏(C级)，逆风降权")
+    if pinch == "tail" and not has_bad and "板块走坏" not in alert_seen:
+        _add_alert("warn", "板块后排", "板块内靠后跟风/弱势股")
+
+    # 3) 正向亮点（仅在无硬排雷红灯时展示）
+    highlights: list[str] = []
+    hl_seen: set[str] = set()
+
+    def _add_hl(label: str) -> None:
+        if label not in hl_seen:
+            hl_seen.add(label)
+            highlights.append(label)
+
+    sec_rank = row.get("rank_in_sector_v5")
+    sv5_val = row.get("score_in_sector_v5")
+    if not has_bad:
+        if pinch == "core" and "流畅拉升中军" in sec_tags:
+            _add_hl("流畅中军")
+        elif pinch == "core":
+            _add_hl("板块核心")
+        if "板块挨打抗跌" in sec_tags:
+            _add_hl("板块抗跌")
+        if "上方阻力薄" in sec_tags or "上方阻力薄" in all_strat_tags:
+            _add_hl("阻力较薄")
+        if bool(row.get("f14_left_signal")) and wave == 0:
+            _add_hl("左侧底背离")
+        # v6 6 项人眼完美图形徽章（仅在无硬排雷红灯时展示）
+        p05_v = _fnum(row.get("p05_b1_peak_shrink_doji"))
+        if p05_v is not None and p05_v >= 70.0:
+            _add_hl("B1极致地量")
+        p13_t = int(row.get("p13_brick_pattern_type") or 0)
+        if p13_t in V6_BRICK_TYPE_BADGES:
+            _add_hl(V6_BRICK_TYPE_BADGES[p13_t])
+        p14_v = _fnum(row.get("p14_brick_health"))
+        if p14_v is not None and p14_v >= 80.0:
+            _add_hl("健康砖形图")
+        p15_v = _fnum(row.get("p15_needle_slope_wash"))
+        if p15_v is not None and p15_v >= 65.0:
+            _add_hl("主升单针洗")
+        if bool(row.get("p03_pit_rim_hold")):
+            _add_hl("守住关键K")
+        p04_v = _fnum(row.get("p04_smoothness"))
+        if p04_v is not None and p04_v >= 65.0:
+            _add_hl("走势流畅")
+        if "红肥绿瘦呼吸顺" in all_strat_tags or "红肥绿瘦" in all_strat_tags:
+            _add_hl("红肥绿瘦")
+        if "守住点火大阳" in all_strat_tags:
+            _add_hl("守住点火阳")
+        if "下影暗接强" in all_strat_tags:
+            _add_hl("下影承接强")
+        if "蓄势过前高" in all_strat_tags:
+            _add_hl("蓄势过前高")
+        if atag == "P" or ptag == "P":
+            _add_hl("缩量回踩")
+        if atag == "S" or ptag == "S":
+            _add_hl("贴白线支撑")
+        if (
+            isinstance(sec_rank, int)
+            and 1 <= sec_rank <= 5
+            and sv5_val is not None
+            and float(sv5_val) >= 65.0
+            and not ({"流畅中军", "板块核心"} & hl_seen)
+        ):
+            _add_hl("板块前排")
+        if len(highlights) < 2 and "止损防线舒服" in all_strat_tags:
+            _add_hl("防线舒服")
+        if len(highlights) < 2 and "距前高空间足" in all_strat_tags:
+            _add_hl("前高空间足")
+
+    # 4) 排序档位（越高越清爽/优质）
+    if has_bad:
+        tier = 0
+    elif has_warn:
+        tier = 1
+    elif pinch == "core" or wave == 2 or row.get("grade") == "S":
+        tier = 4
+    elif highlights or wave == 1:
+        tier = 3
+    else:
+        tier = 2
+
+    # 5) 大白话摘要（供悬停提示）
+    wave_desc = {1: "第1波建仓", 2: "第2波拉升鱼身", 3: "第3波冲刺鱼尾"}.get(wave, "")
+    det_parts: list[str] = []
+    if alert_details:
+        det_parts.extend(alert_details[:2])
+        if highlights and len(det_parts) < 3:
+            det_parts.append("亮点：" + "、".join(highlights[:2]))
+    else:
+        if wave_desc:
+            det_parts.append(wave_desc)
+        if highlights:
+            det_parts.append("亮点：" + "、".join(highlights[:3]))
+        if grade_reason and len(det_parts) < 3:
+            det_parts.append(grade_reason)
+    detail = "；".join(det_parts[:3])
+
+    sc_val = row.get("score")
+    entry = [
+        tier,
+        wave,
+        alerts[:3],
+        highlights[:3],
+        detail,
+        None if sc_val is None else round(float(sc_val), 1),
+        row.get("grade"),
+        None if sv5_val is None else round(float(sv5_val), 1),
+        sec_rank,
+        pinch,
+    ]
+    ss = row.get("strat_scores") if isinstance(row.get("strat_scores"), dict) else {}
+    card = {
+        "name": str(row.get("name") or ""),
+        "sector_name": str(row.get("sector_name") or ""),
+        "mcap_yi": None if row.get("mcap_yi") is None else round(float(row["mcap_yi"]), 1),
+        "rank": int(row["rank"]) if row.get("rank") is not None else None,
+        "mainline_grade": str(row.get("mainline_grade") or ""),
+        "grade_reason": grade_reason,
+        "strat_scores": {k: round(float(v), 1) for k, v in ss.items() if v is not None},
+    }
+    v6_card: Dict[str, Any] = {}
+    for k_src, k_dst, nd in (
+        ("score_clean_v6", "score_clean_v6", 1),
+        ("p04_smoothness", "p04_smoothness", 1),
+        ("p05_b1_peak_shrink_doji", "p05_b1_peak_shrink_doji", 1),
+        ("p14_brick_health", "p14_brick_health", 1),
+    ):
+        fv = _fnum(row.get(k_src))
+        if fv is not None:
+            v6_card[k_dst] = round(fv, nd)
+    if row.get("grade_clean_v6"):
+        v6_card["grade_clean_v6"] = row.get("grade_clean_v6")
+    if row.get("p02_s1_cool_20d"):
+        v6_card["p02_s1_cool_rem"] = int(row.get("p02_s1_cool_rem") or 0)
+        if row.get("p02_s1_trigger_date"):
+            v6_card["p02_s1_trigger_date"] = str(row["p02_s1_trigger_date"])
+    if v6_card:
+        card["v6"] = v6_card
+    return entry, card
+
+
+def build_hints_map(codes: str = "") -> Dict[str, Any]:
+    """v5 大白话要点提示只读投影（全量供选股页；带 codes= 时附单票 cards 供 K 线弹窗）。"""
+    path = latest_path()
+    if not path.is_file():
+        return {
+            "ok": True, "available": False, "fields": list(HINTS_MAP_FIELDS),
+            "n": 0, "map": {}, "reason": REFRESH_HINT,
+        }
+    key = _map_cache_key(path)
+    if _HINTS_CACHE["key"] == key and _HINTS_CACHE["map"] is not None:
+        full_map = _HINTS_CACHE["map"]
+        full_cards = _HINTS_CACHE["cards"]
+        full_clean_caps = _HINTS_CACHE["clean_caps"] or {}
+        meta_info = _HINTS_CACHE["meta"]
+    else:
+        doc = _read_latest_cached()
+        if doc is None:
+            return {
+                "ok": True, "available": False, "fields": list(HINTS_MAP_FIELDS),
+                "n": 0, "map": {}, "reason": "产物存在但解析失败，重跑 stock_score_engine.py",
+            }
+        full_map = {}
+        full_cards = {}
+        full_clean_caps = {}
+        for row in doc.get("rows") or []:
+            c6 = row.get("code6")
+            if not c6:
+                continue
+            c6_s = str(c6)
+            entry, card = _row_to_hint(row)
+            full_map[c6_s] = entry
+            full_cards[c6_s] = card
+            sc_base = _fnum(row.get("score"))
+            sc_cln = _fnum(row.get("score_clean_v6"))
+            if sc_base is not None and sc_cln is not None and round(sc_cln, 1) < round(sc_base, 1):
+                full_clean_caps[c6_s] = [
+                    round(sc_cln, 1),
+                    row.get("grade_clean_v6") or row.get("grade"),
+                ]
+        meta = doc.get("meta") or {}
+        meta_info = {
+            "asof": meta.get("asof"),
+            "generated_at": meta.get("generated_at"),
+        }
+        _HINTS_CACHE["key"] = key
+        _HINTS_CACHE["map"] = full_map
+        _HINTS_CACHE["cards"] = full_cards
+        _HINTS_CACHE["clean_caps"] = full_clean_caps
+        _HINTS_CACHE["meta"] = meta_info
+
+    st = path.stat()
+    age = max(0.0, datetime.now().timestamp() - st.st_mtime)
+    code_set = _parse_codes_filter(codes)
+    if code_set is not None:
+        sub_map = {c: full_map[c] for c in code_set if c in full_map}
+        sub_cards = {c: full_cards[c] for c in sub_map}
+        sub_clean_caps = {c: full_clean_caps[c] for c in sub_map if c in full_clean_caps}
+        return {
+            "ok": True,
+            "available": True,
+            "fields": list(HINTS_MAP_FIELDS),
+            "asof": meta_info.get("asof"),
+            "generated_at": meta_info.get("generated_at"),
+            "stale": age > STALE_AFTER_S,
+            "n": len(sub_map),
+            "map": sub_map,
+            "cards": sub_cards,
+            "clean_caps": sub_clean_caps,
+        }
+    return {
+        "ok": True,
+        "available": True,
+        "fields": list(HINTS_MAP_FIELDS),
+        "asof": meta_info.get("asof"),
+        "generated_at": meta_info.get("generated_at"),
+        "stale": age > STALE_AFTER_S,
+        "n": len(full_map),
+        "map": full_map,
+        "clean_caps": full_clean_caps,
+    }
 
 
 def _map_cache_key(path: Path) -> tuple:
@@ -157,16 +715,21 @@ def build_map() -> Dict[str, Any]:
                 "map": {}, "n": 0, "reason": "产物存在但解析失败，重跑 stock_score_engine.py"}
 
     flat: Dict[str, list] = {}
+    tags: Dict[str, str] = {}
     for row in payload.get("rows") or []:
         code = row.get("code6")
         if not code:
             continue
+        code_s = str(code)
         score = row.get("score")
-        flat[str(code)] = [
+        flat[code_s] = [
             None if score is None else round(float(score), 1),
             row.get("grade"),
             row.get("rank"),
         ]
+        atag = row.get("action_tag")
+        if isinstance(atag, str) and atag:
+            tags[code_s] = atag
 
     st = path.stat()
     age = max(0.0, datetime.now().timestamp() - st.st_mtime)
@@ -177,10 +740,12 @@ def build_map() -> Dict[str, Any]:
         "fields": list(MAP_FIELDS),
         "asof": meta.get("asof"),
         "generated_at": meta.get("generated_at"),
+        "caliber": meta.get("caliber"),
         "mtime": int(st.st_mtime),
         "stale": age > STALE_AFTER_S,
         "n": len(flat),
         "map": flat,
+        "tags": tags,
     }
     _MAP_CACHE["key"] = key
     _MAP_CACHE["payload"] = out
@@ -217,5 +782,25 @@ def register(ctx) -> APIRouter:
         体积目标 < 200KB（5577 只实测约 138KB）；缺产物 → 200 + `available=false`。
         """
         return build_map()
+
+    @router.get("/strategy_map")
+    def strategy_map(strat: str = "B1", codes: str = ""):
+        """v5 分策略专属分只读投影（B1/B2/BRICK/B3/NEEDLE/F14_LEFT，支持中文别名）。"""
+        return build_strategy_map(strat=strat, codes=codes)
+
+    @router.get("/sector_map")
+    def sector_map(sector: str = "", codes: str = ""):
+        """v5 板块内掐头去尾核心分只读投影（可选按板块或代码过滤）。"""
+        return build_sector_map(sector=sector, codes=codes)
+
+    @router.get("/left_div")
+    def left_div(min_mcap_yi: float = 40.0, limit: int = 50):
+        """v5 Step 3 独立左侧底背离灰度池（只读投影，不混入右侧主仓位池）。"""
+        return build_left_div(min_mcap_yi=min_mcap_yi, limit=limit)
+
+    @router.get("/hints_map")
+    def hints_map(codes: str = ""):
+        """v5 大白话要点提示只读投影（供选股页要点提示列与K线弹窗体检条消费）。"""
+        return build_hints_map(codes=codes)
 
     return router

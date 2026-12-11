@@ -104,6 +104,9 @@ function flattenCards(plugins) {
 }
 
 export function createNavController({ el, state, selectCard }) {
+  let lastInkTop = null;
+  let inkStretchAnim = null;
+
   function syncNavActive(loadingKey) {
     const activeKey = state.active ? state.active.key : null;
     if (!el.railTabs) return;
@@ -118,8 +121,20 @@ export function createNavController({ el, state, selectCard }) {
     }
     if (el.railInk) {
       if (activeBtn) {
-        el.railInk.style.transform = 'translateY(' + activeBtn.offsetTop + 'px)';
+        const nextTop = activeBtn.offsetTop;
+        el.railInk.style.transform = 'translateY(' + nextTop + 'px)';
         el.railInk.classList.add('on');
+        const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        if (lastInkTop !== null && Math.abs(nextTop - lastInkTop) >= 44 && state.fx !== 'off' && !reduced && typeof el.railInk.animate === 'function') {
+          if (inkStretchAnim) inkStretchAnim.cancel();
+          const midY = (lastInkTop + nextTop) * 0.5;
+          inkStretchAnim = el.railInk.animate([
+            { transform: 'translateY(' + lastInkTop + 'px) scaleX(1) scaleY(1)' },
+            { transform: 'translateY(' + midY + 'px) scaleX(0.92) scaleY(1.14)', offset: 0.45 },
+            { transform: 'translateY(' + nextTop + 'px) scaleX(1) scaleY(1)' },
+          ], { duration: 180, easing: 'cubic-bezier(.22,1,.36,1)' });
+        }
+        lastInkTop = nextTop;
       } else {
         el.railInk.classList.remove('on');
       }
@@ -127,6 +142,7 @@ export function createNavController({ el, state, selectCard }) {
   }
 
   function renderNav() {
+    lastInkTop = null;
     const wrap = el.railTabs;
     if (!wrap) return;
     wrap.textContent = '';

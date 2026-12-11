@@ -32,6 +32,7 @@ export function renderForm(S, { st, div, btn, render }) {
   const isMa = t === 'MA_BELOW' || t === 'MA_ABOVE';
   const isPull = t === 'PULLBACK_MA' || t === 'PULLBACK_KEYK';
   const isPct = t === 'CHANGE_PCT';
+  const isRevT = t === 'REVERSE_T_DEVIATION';
   const isL1 = (t || '').indexOf('INDEX_') === 0 || (t || '').indexOf('AMV_') === 0 || t === 'BREADTH_UP_BELOW';
   const needValue = !isPull && !isLine && !isMa;
   const f = div('al-form');
@@ -44,7 +45,14 @@ export function renderForm(S, { st, div, btn, render }) {
     if (x.code === t) o.selected = true;
     sel.append(o);
   });
-  sel.onchange = () => { st.form.type = sel.value; render(); };
+  sel.onchange = () => {
+    st.form.type = sel.value;
+    if (sel.value === 'REVERSE_T_DEVIATION') {
+      if (!st.form.value) st.form.value = '5';
+      if (!st.form.window || st.form.window === '09:35-14:55') st.form.window = '09:40-14:40';
+    }
+    render();
+  };
   const fType = div('al-f'); fType.append(document.createTextNode('类型'), sel);
   f.append(fType);
 
@@ -73,7 +81,7 @@ export function renderForm(S, { st, div, btn, render }) {
 
   f.append(mk('代码', 'code', { placeholder: isL1 ? '留空=880008.SH' : '600000.SH' }));
   f.append(mk('名称', 'name', { placeholder: '可留空' }));
-  if (needValue) f.append(mk(isPct ? '跌幅%（正数）' : '阈值', 'value', { placeholder: isPct ? '5' : '', type: 'number', step: '0.001' }));
+  if (needValue) f.append(mk(isRevT ? '偏离%（非牛市反T，默认5）' : (isPct ? '跌幅%（正数）' : '阈值'), 'value', { placeholder: (isPct || isRevT) ? '5' : '', type: 'number', step: '0.001' }));
   if (isLine) f.append(mkSel('线', 'line', [['white', '白线'], ['yellow', '黄线']]));
   if (isMa) f.append(mkSel('均线', 'ma', [['ma5', '5日线'], ['ma10', '10日线'], ['ma20', '20日线'], ['ma60', '60日线']]));
   if (isPct) f.append(mkSel('方向', 'dir', [['down', '跌'], ['up', '涨']]));

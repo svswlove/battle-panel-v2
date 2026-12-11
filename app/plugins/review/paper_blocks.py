@@ -59,40 +59,42 @@ def _transform_key_metrics(html):
                 sub_html = _colorize_signed_span(" · ".join(sub_parts))
             else:
                 val_html, sub_html = _colorize_signed_span(buckets["amv"][0]), _colorize_signed_span(" · ".join(buckets["amv"][1:]))
-            cards.append(("AMV 活跃市值", val_html, sub_html))
+            cards.append(("AMV 活跃市值", val_html, sub_html, ""))
 
         if buckets["struct"]:
             st_join = " · ".join(buckets["struct"])
             mst = re.search(r"(?:结构|state)\s*[=＝]?\s*(多|空)\s*[（(]([^）)]+)[）)]", st_join)
+            st_tone = ""
             if mst:
                 st_cls = "rvp-up" if mst.group(1) == "多" else "rvp-dn"
+                st_tone = "bull" if mst.group(1) == "多" else "bear"
                 val_html = '<span class="%s">%s</span> <span class="rv-kpi-tag" style="color:var(--ink-3)">%s</span>' % (
                     st_cls, _html_mod.escape(mst.group(1)), _html_mod.escape(mst.group(2).strip()))
                 sub_html = _colorize_signed_span(" · ".join(x for x in buckets["struct"] if not re.match(r"^(?:结构|state)\b", x)))
             else:
                 val_html, sub_html = _colorize_signed_span(buckets["struct"][0]), _colorize_signed_span(" · ".join(buckets["struct"][1:]))
-            cards.append(("AMV 结构 · 广度", val_html, sub_html))
+            cards.append(("AMV 结构 · 广度", val_html, sub_html, st_tone))
 
         if buckets["mood"]:
             md_s = " ／ ".join(buckets["mood"])
             m_dual = re.search(r"涨停\s*(\d+)\s*[（(]([^）)]+)[）)]\s*[／/]\s*(\d+)\s*[（(]([^）)]+)[）)]", md_s)
             m_zt, m_dt = re.search(r"涨停\s*(\d+)", md_s), re.search(r"跌停\s*(\d+)", md_s)
             if m_dual:
-                val_html = '涨停 <span class="rvp-up">%s</span><span class="rv-kpi-tag" style="color:var(--ink-3)">/ 池 <span class="rvp-up">%s</span></span>' % (m_dual.group(1), m_dual.group(3))
+                val_html = '<span class="rv-kpi-grp">涨停 <span class="rvp-up">%s</span><span class="rv-kpi-tag" style="color:var(--ink-3)">/ 池 <span class="rvp-up">%s</span></span></span>' % (m_dual.group(1), m_dual.group(3))
                 if m_dt:
-                    val_html += ' <span class="rv-kpi-tag" style="color:var(--ink-3)">· 跌停 <span class="rvp-dn">%s</span></span>' % m_dt.group(1)
+                    val_html += ' <span class="rv-kpi-grp"><span class="rv-kpi-tag" style="color:var(--ink-3)">· 跌停 <span class="rvp-dn">%s</span></span></span>' % m_dt.group(1)
                 rest_after = re.sub(r"^跌停\s*\d+\s*[／/·]*", "", md_s[m_dual.end():].strip(" ／/·")).strip(" ／/·")
                 sub_parts = ["%s / %s" % (m_dual.group(2).strip(), m_dual.group(4).strip())] + ([rest_after] if rest_after else [])
                 sub_html = _colorize_signed_span(" · ".join(sub_parts))
             elif m_zt:
-                val_html = '涨停 <span class="rvp-up">%s</span>' % m_zt.group(1)
+                val_html = '<span class="rv-kpi-grp">涨停 <span class="rvp-up">%s</span></span>' % m_zt.group(1)
                 if m_dt:
-                    val_html += ' <span class="rv-kpi-tag" style="color:var(--ink-3)">· 跌停 <span class="rvp-dn">%s</span></span>' % m_dt.group(1)
+                    val_html += ' <span class="rv-kpi-grp"><span class="rv-kpi-tag" style="color:var(--ink-3)">· 跌停 <span class="rvp-dn">%s</span></span></span>' % m_dt.group(1)
                 rest_after = re.sub(r"^跌停\s*\d+\s*[／/·]*", "", re.sub(r"^涨停\s*\d+\s*[／/·]*", "", md_s)).strip(" ／/·")
                 sub_html = _colorize_signed_span(rest_after) if rest_after else ""
             else:
                 val_html, sub_html = _colorize_signed_span(buckets["mood"][0]), _colorize_signed_span(" · ".join(buckets["mood"][1:]))
-            cards.append(("涨停 · 情绪", val_html, sub_html))
+            cards.append(("涨停 · 情绪", val_html, sub_html, ""))
 
         if buckets["mkt"]:
             mkt_s = " · ".join(buckets["mkt"])
@@ -105,7 +107,7 @@ def _transform_key_metrics(html):
                 sub_html = _colorize_signed_span(" · ".join([inner] + [x for x in buckets["mkt"] if not x.startswith("两市")]))
             else:
                 val_html, sub_html = _colorize_signed_span(buckets["mkt"][0]), _colorize_signed_span(" · ".join(buckets["mkt"][1:]))
-            cards.append(("两市成交 · 涨跌", val_html, sub_html))
+            cards.append(("两市成交 · 涨跌", val_html, sub_html, ""))
 
         if buckets["gate"]:
             g_s = " · ".join(buckets["gate"])
@@ -116,7 +118,7 @@ def _transform_key_metrics(html):
                 sub_html = _colorize_signed_span(tail) if tail else "—"
             else:
                 val_html, sub_html = _colorize_signed_span(g_s), ""
-            cards.append(("仓位闸门 · 实盘", val_html, sub_html))
+            cards.append(("仓位闸门 · 实盘", val_html, sub_html, ""))
 
         if buckets["other"]:
             first_o, rest_o = buckets["other"][0], list(buckets["other"][1:])
@@ -125,16 +127,17 @@ def _transform_key_metrics(html):
                 head_o, rest_o = parts_o[0], parts_o[1:] + rest_o
             else:
                 head_o = first_o
-            cards.append(("指数 · 补充", _colorize_signed_span(head_o), _colorize_signed_span(" · ".join(rest_o))))
+            cards.append(("指数 · 补充", _colorize_signed_span(head_o), _colorize_signed_span(" · ".join(rest_o)), ""))
 
         if len(cards) < 3:
             return m.group(0)
         items_html = "".join(
-            '<div class="rv-kpi-item"><div class="rv-kpi-k">%s</div><div class="rv-kpi-v">%s</div>%s</div>'
-            % (_html_mod.escape(k), v, ('<div class="rv-kpi-s">%s</div>' % sub if sub else ""))
-            for k, v, sub in cards
+            '<div class="rv-kpi-item"%s><div class="rv-kpi-k">%s</div><div class="rv-kpi-v">%s</div>%s</div>'
+            % ((' data-tone="%s"' % tone) if tone else "", _html_mod.escape(k), v,
+               ('<div class="rv-kpi-s">%s</div>' % sub if sub else ""))
+            for k, v, sub, tone in cards
         )
-        return '<div class="rv-kpi-bar" aria-label="关键数总览">%s</div>' % items_html
+        return '<div class="rv-kpi-bar" data-n="%d" aria-label="关键数总览">%s</div>' % (len(cards), items_html)
 
     return pat.sub(_repl, html, count=1)
 
@@ -278,9 +281,14 @@ def _transform_fund_layers(html):
         if len(raw_lis) < 3:
             return m.group(0)
         lis = [re.sub(r"^\s*<p>([\s\S]*)</p>\s*$", r"\1", x.strip()) for x in raw_lis]
-        layers = []
+        layers, actions = [], []
+        act_re = re.compile(r"^\s*(?:<strong>)?(做|不做|验)(?:</strong>)?\s*[：:]\s*([\s\S]*)$")
         for li in lis:
             pt = _plain_text(li)
+            m_act = act_re.match(li)
+            if m_act:
+                actions.append((m_act.group(1), m_act.group(2).strip()))
+                continue
             hit = next(((no, tc) for no, tc, kws in anchors if any(pt.startswith(k) for k in kws)), None)
             if hit:
                 mh = re.match(r"^\s*<strong>((?:(?!</strong>).)*?)</strong>\s*[：:]\s*([\s\S]*)$", li)
@@ -296,7 +304,15 @@ def _transform_fund_layers(html):
 
         cards = []
         for lay in layers:
-            lp = _plain_text(lay["lead"])
+            lead_html = lay["lead"]
+            subs = list(lay["subs"])
+            # 若 lead 内嵌「。读法：...」，自动切分为独立蓝色读法行
+            if not any("读法" in _plain_text(s)[:6] for s in subs):
+                m_inread = re.search(r"([。；;])\s*(?:<strong>)?读法(?:</strong>)?\s*[：:]\s*([\s\S]+)$", lead_html)
+                if m_inread:
+                    subs.append("<strong>读法</strong>：" + m_inread.group(2).strip())
+                    lead_html = lead_html[:m_inread.start() + 1].strip()
+            lp = _plain_text(lead_html)
             sum_html = ""
             if lay["cls"] == "t-etf":
                 ms = re.search(r"(净申购|净赎回|净申赎)?\s*([+＋\-−－–]?\d[\d,]*(?:\.\d+)?\s*亿份)", lp)
@@ -318,8 +334,8 @@ def _transform_fund_layers(html):
                 sum_html = " · ".join(bits)
 
             tiers_html = _extract_four_tiers_bar(lp) if lay["cls"] == "t-flow" else ""
-            rows_html = ['<div class="rvp-fund-row"><span class="rvp-fund-lb">概况</span><div class="rvp-fund-v">%s</div></div>' % lay["lead"]]
-            for sub in lay["subs"]:
+            rows_html = ['<div class="rvp-fund-row"><span class="rvp-fund-lb">概况</span><div class="rvp-fund-v">%s</div></div>' % lead_html]
+            for sub in subs:
                 mlb = re.match(r"^\s*(?:<strong>)?([^<：:]{2,14})(?:</strong>)?\s*[：:]\s*([\s\S]*)$", sub)
                 if mlb:
                     lb = _plain_text(mlb.group(1))
@@ -336,6 +352,15 @@ def _transform_fund_layers(html):
                    ('<span class="rvp-fund-sum">%s</span>' % sum_html) if sum_html else "",
                    tiers_html, "".join(rows_html))
             )
-        return h3 + '<div class="rvp-fund-wrap">%s</div>' % "".join(cards)
+        act_html = ""
+        if actions:
+            cls_map = {"做": "t-do", "不做": "t-no", "验": "t-check"}
+            act_cards = "".join(
+                '<div class="rvp-act-card %s"><div class="rvp-act-hd"><span>%s</span></div><div class="rvp-act-bd">%s</div></div>'
+                % (cls_map.get(lb, "t-do"), _html_mod.escape(lb), bd)
+                for lb, bd in actions
+            )
+            act_html = '<div class="rvp-act-strip" aria-label="操作纪律">%s</div>' % act_cards
+        return h3 + '<div class="rvp-fund-wrap">%s</div>%s' % ("".join(cards), act_html)
 
     return sec_re.sub(_repl, html)

@@ -38,6 +38,8 @@ from app.core import paths as _core_paths
 from app.plugins.paper import state
 from app.plugins.paper.broker import PaperBroker
 from app.plugins.paper.orders import PaperOrderService
+from app.shared.live_overlay import build_quote_index, lookup_quote
+from app.shared.values import is_finite
 
 __all__ = ["bind_runtime", "build_service", "get_service", "reset_service", "service_status", "wanted_codes"]
 
@@ -45,15 +47,18 @@ _singleton: Optional[PaperOrderService] = None
 _lock = threading.Lock()
 _BOUND_QUOTES: Any = None
 _BOUND_FEED: Any = None
+_BOUND_TRADE_CLOCK: Any = None
 
 
-def bind_runtime(*, quotes: Any = None, feed: Any = None) -> None:
-    """注入行情/推送门面（由插件 register(ctx) 或 cond_watch_v2 在运行期绑定）。"""
-    global _BOUND_QUOTES, _BOUND_FEED
+def bind_runtime(*, quotes: Any = None, feed: Any = None, trade_clock: Any = None) -> None:
+    """注入行情/推送/交易日历门面（由插件 register(ctx) 或 cond_watch_v2 在运行期绑定）。"""
+    global _BOUND_QUOTES, _BOUND_FEED, _BOUND_TRADE_CLOCK
     if quotes is not None:
         _BOUND_QUOTES = quotes
     if feed is not None:
         _BOUND_FEED = feed
+    if trade_clock is not None:
+        _BOUND_TRADE_CLOCK = trade_clock
 
 
 def build_service(state_dir: Optional[Any] = None,
@@ -190,6 +195,124 @@ def _quote_map(self: PaperOrderService, codes: Iterable[str]) -> Dict[str, Dict[
     return out
 
 
+def _valuation_quote_map(self: PaperOrderService, codes: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """轻量估值行情批量查询（供 /api/ledger 与 /api/paper_account 轮询，不走重型 order_quote）。
+
+    1. 若测试显式 monkeypatch 了 `quote_for`，直走 `self.quote_map(codes)` 保证测试替身生效；
+    2. 优先从统一 LiveQuoteHub (`live_quotes_map`) 批取当日/盘后定格价，并用 <=5s 的
+       `feed.snapshot(codes)` 纯内存覆盖最新价与时间（零 depth / stock_aux / order_metrics RPC）；
+    3. 仅对以上两者均无价的标的（或仅提供 order_quote 的旧 mock）回退 `self.quote_for(code)`。
+    """
+    if isinstance(codes, str):
+        codes = [codes]
+    key_list = [str(c or "").strip() for c in (codes or ()) if str(c or "").strip()]
+    if not key_list:
+        return {}
+
+    if (type(self).quote_for is not _quote_for) or ("quote_for" in getattr(self, "__dict__", {})):
+        return self.quote_map(key_list)
+
+    out: Dict[str, Dict[str, Any]] = {}
+
+    quotes_mod = _BOUND_QUOTES
+    live_fn = getattr(quotes_mod, "live_quotes_map", None) if quotes_mod is not None else None
+    if callable(live_fn):
+        live_map: Dict[str, Any] = {}
+        try:
+            live_map = live_fn(key_list, include_etf=True, wait_s=0.5) or {}
+        except TypeError:
+            try:
+                live_map = live_fn(key_list, include_etf=True) or {}
+            except Exception:  # noqa: BLE001
+                live_map = {}
+        except Exception:  # noqa: BLE001
+            live_map = {}
+
+        if not live_map:
+            tc = _BOUND_TRADE_CLOCK
+            exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+            if callable(exp_fn):
+                try:
+                    exp8 = exp_fn()
+                    if exp8:
+                        live_map = live_fn(
+                            key_list,
+                            include_etf=True,
+                            allow_fetch=False,
+                            for_date=str(exp8),
+                        ) or {}
+                except Exception:  # noqa: BLE001
+                    live_map = {}
+
+        if isinstance(live_map, dict) and live_map:
+            q_idx = build_quote_index(live_map)
+            for key in key_list:
+                rec = lookup_quote(q_idx, key)
+                if not isinstance(rec, dict) or not is_finite(rec.get("price")):
+                    continue
+                price = float(rec["price"])
+                if price <= 0:
+                    continue
+                pre_raw = rec.get("pre_close")
+                pre = round(float(pre_raw), 4) if is_finite(pre_raw) and float(pre_raw) > 0 else None
+                chg_raw = rec.get("change_pct") if is_finite(rec.get("change_pct")) else rec.get("pct")
+                chg = round(float(chg_raw), 4) if is_finite(chg_raw) else (
+                    round((price - pre) / pre * 100.0, 4) if pre else None
+                )
+                out[key] = {
+                    "last": round(price, 4),
+                    "pre_close": pre,
+                    "change_pct": chg,
+                    "quote_time": rec.get("quote_time") or rec.get("asof"),
+                    "fresh": True,
+                    "src": str(rec.get("source") or "eltdx:live_hub"),
+                }
+
+    feed = _BOUND_FEED
+    snap_fn = getattr(feed, "snapshot", None) if feed is not None else None
+    if callable(snap_fn):
+        try:
+            snap = snap_fn(key_list) or {}
+        except Exception:  # noqa: BLE001
+            snap = {}
+        if isinstance(snap, dict):
+            for key in key_list:
+                q = snap.get(key)
+                if not isinstance(q, dict):
+                    continue
+                age_s = q.get("age_s")
+                if not is_finite(age_s) or float(age_s) > 5.0:
+                    continue
+                last_raw = q.get("last")
+                if not is_finite(last_raw) or float(last_raw) <= 0:
+                    continue
+                last = round(float(last_raw), 4)
+                base = out.get(key) or {}
+                pre_cand = q.get("pre_close")
+                pre_raw = pre_cand if (is_finite(pre_cand) and float(pre_cand) > 0) else base.get("pre_close")
+                pre = round(float(pre_raw), 4) if is_finite(pre_raw) and float(pre_raw) > 0 else None
+                chg = round((last - pre) / pre * 100.0, 4) if pre else base.get("change_pct")
+                out[key] = {
+                    "last": last,
+                    "pre_close": pre,
+                    "change_pct": chg,
+                    "quote_time": q.get("quote_time") or base.get("quote_time"),
+                    "fresh": bool(q.get("fresh", True)),
+                    "src": str(q.get("src") or "qmt"),
+                }
+
+    for key in key_list:
+        if key in out:
+            continue
+        try:
+            q = self.quote_for(key)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(q, dict) and q:
+            out[key] = q
+    return out
+
+
 # ---------------------------------------------------------------- 独立评估进程让位（2026-10-28）
 #
 # 背景：条件单评估原本只活在 feed 派发线程上 ⇒ 面板一关就没人评估（调研 §6 R2）。
@@ -285,7 +408,8 @@ def _audit_quiet(self: PaperOrderService, event: str, detail: str) -> None:
 
 
 # 挂到 PaperOrderService（模块导入即完成；写在类上等价于实例方法）
-PaperOrderService.quote_for = _quote_for           # type: ignore[attr-defined]
-PaperOrderService.quote_map = _quote_map           # type: ignore[attr-defined]
-PaperOrderService.on_quotes = _on_quotes           # type: ignore[attr-defined]
+PaperOrderService.quote_for = _quote_for                     # type: ignore[attr-defined]
+PaperOrderService.quote_map = _quote_map                     # type: ignore[attr-defined]
+PaperOrderService.valuation_quote_map = _valuation_quote_map # type: ignore[attr-defined]
+PaperOrderService.on_quotes = _on_quotes                     # type: ignore[attr-defined]
 

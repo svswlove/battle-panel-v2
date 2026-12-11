@@ -9,20 +9,21 @@ def strip_tags(s):
 
 # =====================================================================
 _TONES = (
+    ("三问", "q3"),
     ("情景", "scenario"), ("应对", "scenario"),
-    ("温度", "temp"),
+    ("温度", "temp"), ("AMV", "temp"), ("基准与操作", "temp"),
     ("消息", "news"),
-    ("板块", "sector"), ("复板块", "sector"),
+    ("主线预警", "sector"), ("板块", "sector"), ("复板块", "sector"),
     ("情绪", "mood"),
     ("选股", "pick"),
-    ("池内", "pool"), ("买点", "pool"),
+    ("冷门潜伏", "pool"), ("池内", "pool"), ("买点", "pool"),
     ("持仓", "hold"), ("纪律", "hold"),
     ("五日线", "signal"), ("信号", "signal"),
     ("盯盘", "watch"), ("明日", "watch"),
-    ("自查", "check"), ("收尾", "check"),
+    ("自查", "check"), ("收尾", "check"), ("缺口", "check"), ("存疑", "check"),
 )
 # 重节（数据/决策）：白底 + 双线 + 实心序号
-_MAJOR_TONES = ("temp", "sector", "mood", "hold", "scenario")
+_MAJOR_TONES = ("q3", "temp", "sector", "mood", "hold", "scenario")
 _SEC_NUM = re.compile(r'^\s*([〇零一二三四五六七八九十\d]{1,3})\s*[、\.．]\s*(.+)$')
 _SEC_NOTE = re.compile(r'[（(]([^）)]*)[）)]\s*$')
 
@@ -52,7 +53,9 @@ def decorate_sections(html):
         if mnote:
             note = mnote.group(1).strip()
             title = title[:mnote.start()].strip()
-        tone = _tone_of(raw)
+        tone = _tone_of(title)
+        if tone == "note":
+            tone = _tone_of(raw)
         cls = "sec sec--%s tone-%s" % ("major" if tone in _MAJOR_TONES else "minor", tone)
         head = (
             '<h2 class="sec-h">'
@@ -269,10 +272,14 @@ def _quote_to_blocks(inner):
     if not parts:
         return ""
     first_conc = next((i for i, p in enumerate(parts) if p[0] in _CONCLUSION_CLASSES), None)
+    _ledger_anchors = ("今日新挂", "昨日核销", "今天真正学到的")
+    has_ledger_before = first_conc is not None and any(
+        any(k in strip_tags(p[1]) for k in _ledger_anchors) for p in parts[:first_conc]
+    )
     groups = []                      # [class, [html 片段]]
     for i, (cls, html) in enumerate(parts):
-        if first_conc is not None and i < first_conc:
-            cls = "meta"             # 结论带之前 = 元信息，降到第三层
+        if first_conc is not None and i < first_conc and not has_ledger_before:
+            cls = "meta"             # 结论带之前 = 元信息，降到第三层（三问台账除外）
         if cls is None:
             if groups:
                 groups[-1][1].append(html)

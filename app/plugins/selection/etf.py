@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import copy
+import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.shared.live_overlay import (
+    build_quote_index,
+    get_live_snapshot,
+    lookup_quote,
+    should_overlay,
+)
 from app.shared.panel_io import db_conn_opt as _conn, db_rows_safe as _rows, read_panel as _panel
 from app.shared.plugin_kit import load_sibling_module
-from app.shared.values import is_finite as _finite, now_str as _now
+from app.shared.values import as_float as _as_float, is_finite as _finite, now_str as _now
 
 _pool = load_sibling_module(__file__, __package__ or "", "selection", "pool")
 
+_DATE8_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:\b|T|\s|$)")
 SELECTION_PRODUCE_BY = "18:00"
 ETF_SNAP = "etf_snapshot_latest"
 ETF_ROW_FIELDS = ("name", "cat", "sub", "pct", "pct5", "pct20", "above_ma20",
@@ -106,14 +114,238 @@ def _freshness(snap: Dict[str, Any], now: Any = None) -> Dict[str, Any]:
     return out
 
 
-def _live_doc(ctx: Any) -> Optional[Dict[str, Any]]:
+def _norm_date8(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y%m%d")
+    if hasattr(value, "strftime"):
+        try:
+            return str(value.strftime("%Y%m%d"))
+        except Exception:  # noqa: BLE001
+            return ""
+    m = _DATE8_RE.match(str(value).strip())
+    if not m:
+        return ""
+    d8 = "".join(m.groups())
+    try:
+        datetime.strptime(d8, "%Y%m%d")
+    except ValueError:
+        return ""
+    return d8
+
+
+def _cached_vol_avg20(ctx: Any, code: Any, today8: str) -> Optional[float]:
+    """仅查当日内存 `_VOL20_CACHE`，绝不触发串行 `daily_bars` RPC。"""
+    if not today8 or _VOL20_CACHE.get("day") != today8:
+        return None
+    book = _VOL20_CACHE.get("map")
+    if not isinstance(book, dict) or not book:
+        return None
+    raw = str(code or "").strip()
+    if raw and raw in book:
+        return _as_float(book.get(raw))
+    q_facade = getattr(ctx, "quotes", None)
+    norm_fn = getattr(q_facade, "normalize", None) if q_facade is not None else None
+    if callable(norm_fn) and raw:
+        try:
+            g = norm_fn(raw)
+        except Exception:  # noqa: BLE001
+            g = None
+        if g and g in book:
+            return _as_float(book.get(g))
+    return None
+
+
+def _elapsed_minutes(
+    ctx: Any,
+    now_dt: datetime,
+    asof: Any = None,
+    *,
+    frozen_close: bool = False,
+) -> Optional[int]:
+    if frozen_close:
+        return 240
+    tc = getattr(ctx, "trade_clock", None)
+    sec_fn = getattr(tc, "session_elapsed_seconds", None) if tc is not None else None
+    if callable(sec_fn):
+        try:
+            sec = float(sec_fn(now_dt))
+            return max(1, min(240, int(round(sec / 60.0)))) if sec > 0 else 0
+        except Exception:  # noqa: BLE001
+            pass
+    q_facade = getattr(ctx, "quotes", None)
+    em_fn = getattr(q_facade, "elapsed_minutes", None) if q_facade is not None else None
+    if callable(em_fn):
+        s = str(asof or "").strip()
+        if len(s) >= 16 and s[10] in (" ", "T"):
+            hhmm = s[11:16]
+        elif len(s) >= 5 and s[2] == ":":
+            hhmm = s[:5]
+        else:
+            hhmm = now_dt.strftime("%H:%M")
+        try:
+            return int(em_fn(hhmm))
+        except Exception:  # noqa: BLE001
+            pass
+    hm = now_dt.hour * 60 + now_dt.minute
+    if hm < 9 * 60 + 30:
+        return 0
+    if hm <= 11 * 60 + 30:
+        return max(1, hm - (9 * 60 + 30))
+    if hm < 13 * 60:
+        return 120
+    if hm < 15 * 60:
+        return min(240, 120 + (hm - 13 * 60))
+    return 240
+
+
+def _quote_pct(q: Dict[str, Any]) -> Optional[float]:
+    val = _as_float(q.get("pct"))
+    if val is not None:
+        return val
+    val = _as_float(q.get("change_pct"))
+    if val is not None:
+        return val
+    last = _as_float(q.get("price"))
+    pre = _as_float(q.get("pre_close"))
+    if last is not None and last > 0 and pre is not None and pre > 0:
+        return (last - pre) / pre * 100.0
+    return None
+
+
+def _overlay_stock_rows(
+    ctx: Any,
+    out: Dict[str, Any],
+    *,
+    doc_date: Any,
+    cur_now: datetime,
+) -> Dict[str, Any]:
+    """统一双阶段叠加：盘中/盘后过渡全量覆盖 pct + pct_5m；固化/休市保留固化 pct 并附尾盘 pct_5m。"""
+    doc_date8 = _norm_date8(doc_date)
+    today8 = cur_now.strftime("%Y%m%d")
+    use_live, phase = should_overlay(ctx, doc_date, now=cur_now)
+    meta = dict(out.get("meta") or {})
+
+    if use_live:
+        lsnap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=1.5, now=cur_now)
+        q_idx = build_quote_index(lsnap.get("quotes") or {})
+        snap_d8 = _norm_date8(lsnap.get("trade_date"))
+        valid_live = bool(q_idx) and bool(snap_d8) and (
+            snap_d8 == today8 or (doc_date8 and snap_d8 > doc_date8)
+        )
+        if valid_live:
+            frozen = bool(lsnap.get("frozen_close"))
+            em = _elapsed_minutes(ctx, cur_now, lsnap.get("asof"), frozen_close=frozen)
+            vol_day = snap_d8 or today8
+
+            def _map_live(rows: List[Any]) -> List[Any]:
+                mapped: List[Any] = []
+                for r in rows:
+                    if not isinstance(r, dict):
+                        mapped.append(r)
+                        continue
+                    nr = dict(r)
+                    code = nr.get("code") or nr.get("ts_code") or nr.get("code6")
+                    q = lookup_quote(q_idx, code)
+                    if q is not None:
+                        q_pct = _quote_pct(q)
+                        if q_pct is not None:
+                            nr["pct"] = round(q_pct, 2)
+                        q_p5 = _as_float(q.get("pct_5m"))
+                        nr["pct_5m"] = round(q_p5, 2) if q_p5 is not None else None
+                        q_px = _as_float(q.get("price"))
+                        if q_px is not None and q_px > 0:
+                            if "price" in nr:
+                                nr["price"] = round(q_px, 4)
+                            if "close" in nr:
+                                nr["close"] = round(q_px, 4)
+                        q_vol = _as_float(q.get("volume"))
+                        avg20 = _as_float(q.get("vol_avg20")) or _cached_vol_avg20(ctx, code, vol_day)
+                        if q_vol is not None and avg20 is not None and em:
+                            vr = _live_vol_ratio(q_vol, avg20, em)
+                            if vr is not None:
+                                nr["vol_ratio"] = vr
+                    else:
+                        q_p5_old = _as_float(nr.get("pct_5m"))
+                        nr["pct_5m"] = round(q_p5_old, 2) if q_p5_old is not None else None
+                    mapped.append(nr)
+                return mapped
+
+            if isinstance(out.get("groups"), list):
+                out["groups"] = [
+                    dict(g, rows=_map_live(g.get("rows") or [])) if isinstance(g, dict) else g
+                    for g in out["groups"]
+                ]
+            lpw = out.get("leader_pullback_watch")
+            if isinstance(lpw, dict) and isinstance(lpw.get("rows"), list):
+                out["leader_pullback_watch"] = dict(lpw, rows=_map_live(lpw["rows"]))
+
+            meta["live_phase"] = phase
+            meta["live_asof"] = lsnap.get("asof")
+            meta["live_trade_date"] = lsnap.get("trade_date")
+            meta["live_pct_applied"] = True
+            meta["frozen_close"] = frozen
+        else:
+            meta["live_phase"] = phase
+            meta["live_asof"] = None
+            meta["live_trade_date"] = None
+            meta["live_pct_applied"] = False
+            meta["frozen_close"] = False
+    else:
+        lsnap = get_live_snapshot(
+            ctx,
+            include_etf=False,
+            allow_fetch=False,
+            for_date=(doc_date8 or None),
+            now=cur_now,
+        )
+        snap_d8 = _norm_date8(lsnap.get("trade_date"))
+        q_idx = build_quote_index(lsnap.get("quotes") or {})
+        matched_disk = bool(doc_date8 and snap_d8 == doc_date8)
+        if matched_disk and q_idx:
+            def _map_p5(rows: List[Any]) -> List[Any]:
+                mapped: List[Any] = []
+                for r in rows:
+                    if not isinstance(r, dict):
+                        mapped.append(r)
+                        continue
+                    nr = dict(r)
+                    code = nr.get("code") or nr.get("ts_code") or nr.get("code6")
+                    q = lookup_quote(q_idx, code)
+                    q_p5 = _as_float(q.get("pct_5m")) if q is not None else None
+                    nr["pct_5m"] = round(q_p5, 2) if q_p5 is not None else None
+                    mapped.append(nr)
+                return mapped
+
+            if isinstance(out.get("groups"), list):
+                out["groups"] = [
+                    dict(g, rows=_map_p5(g.get("rows") or [])) if isinstance(g, dict) else g
+                    for g in out["groups"]
+                ]
+            lpw = out.get("leader_pullback_watch")
+            if isinstance(lpw, dict) and isinstance(lpw.get("rows"), list):
+                out["leader_pullback_watch"] = dict(lpw, rows=_map_p5(lpw["rows"]))
+
+        meta["live_phase"] = phase
+        meta["live_asof"] = lsnap.get("asof") if matched_disk else None
+        meta["live_trade_date"] = lsnap.get("trade_date") if matched_disk else None
+        meta["live_pct_applied"] = False
+        meta["frozen_close"] = bool(lsnap.get("frozen_close")) if matched_disk else False
+
+    out["meta"] = meta
+    return out
+
+
+def _live_doc(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Optional[Dict[str, Any]]:
     doc = _panel(ctx, "selection_live")
     if not isinstance(doc, dict) or not doc.get("groups"):
         return None
     meta = doc.get("meta") or {}
     if str(meta.get("mode") or "") != "intraday":
         return None
-    today = datetime.now().strftime("%Y-%m-%d")
+    cur_now = now_fn() if callable(now_fn) else datetime.now()
+    today = cur_now.strftime("%Y-%m-%d")
     trade = str(meta.get("trade_date") or doc.get("date") or "")
     return doc if trade == today else None
 
@@ -126,11 +358,46 @@ def _live_freshness(doc: Dict[str, Any]) -> Dict[str, Any]:
             "mode": "intraday", "generated_at": str(meta.get("generated_at") or "")}
 
 
+def _attach_true_clusters(ctx: Any, out: Dict[str, Any]) -> Dict[str, Any]:
+    """只读附着 amv_mainline_latest.true_cluster 与 risk_badges_latest.by_code（无则静默跳过）。"""
+    ml = _panel(ctx, "amv_mainline_latest")
+    ss = ml.get("stock_summary") if isinstance(ml, dict) else None
+    rb = _panel(ctx, "risk_badges_latest")
+    rb_map = rb.get("by_code") if isinstance(rb, dict) else None
+    if not (isinstance(ss, dict) and ss) and not (isinstance(rb_map, dict) and rb_map):
+        return out
+
+    def _fill(rows: Any) -> None:
+        if not isinstance(rows, list):
+            return
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            c6 = str(r.get("code6") or str(r.get("code") or "").split(".")[0])
+            if isinstance(ss, dict):
+                st = ss.get(c6)
+                if isinstance(st, dict) and isinstance(st.get("true_cluster"), dict):
+                    r["true_cluster"] = st["true_cluster"]
+            if isinstance(rb_map, dict):
+                rb_it = rb_map.get(c6)
+                if isinstance(rb_it, dict):
+                    r["risk_badge"] = rb_it
+
+    for g in (out.get("groups") or ()):
+        if isinstance(g, dict):
+            _fill(g.get("rows"))
+    lpw = out.get("leader_pullback_watch")
+    if isinstance(lpw, dict):
+        _fill(lpw.get("rows"))
+    return out
+
+
 def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
+    cur_now = now_fn() if callable(now_fn) else datetime.now()
     snap = _panel(ctx, "selection_latest")
-    live = _live_doc(ctx)
-    snap_date0 = _pool._dash_date(str((snap or {}).get("date") or "")) if isinstance(snap, dict) else ""
-    today0 = datetime.now().strftime("%Y-%m-%d")
+    live = _live_doc(ctx, now_fn=now_fn)
+    snap_date0 = _pool._dash_date(str((snap or {}).get("date") or ""), now_fn=now_fn) if isinstance(snap, dict) else ""
+    today0 = cur_now.strftime("%Y-%m-%d")
     if live is not None and snap_date0 < today0:
         out = dict(live)
         sig = str((live.get("meta") or {}).get("signal_date")
@@ -138,7 +405,7 @@ def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -
         out["pool"] = _pool.build_selection_pool(ctx, "", today=sig, now_fn=now_fn)
         out["freshness"] = _live_freshness(live)
         out["mode"] = "intraday"
-        return out
+        return _attach_true_clusters(ctx, _overlay_stock_rows(ctx, out, doc_date=snap_date0, cur_now=cur_now))
     if not isinstance(snap, dict) or not snap.get("groups"):
         out = copy.deepcopy(SELECTION_SKELETON)
         out["meta"]["generated_at"] = _now()
@@ -149,14 +416,15 @@ def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -
         out["warnings"] = ["snapshot_missing"]
         out["score_warn"] = ["snapshot_missing"]
         out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=now_fn)
-        out["freshness"] = _freshness(snap if isinstance(snap, dict) else {})
+        out["freshness"] = _freshness(snap if isinstance(snap, dict) else {}, now=cur_now)
         return out
     out = dict(snap)
     snap_signal = (snap.get("meta") or {}).get("signal_date") or snap.get("date") or ""
     out["pool"] = _pool.build_selection_pool(ctx, "", today=snap_signal, now_fn=now_fn)
-    out["freshness"] = _freshness(snap)
+    out["freshness"] = _freshness(snap, now=cur_now)
     out["mode"] = "postclose"
-    return out
+    doc_date = snap.get("date") or (snap.get("meta") or {}).get("trade_date") or ""
+    return _attach_true_clusters(ctx, _overlay_stock_rows(ctx, out, doc_date=doc_date, cur_now=cur_now))
 
 
 def _etf_daily_sigs(ctx: Any) -> Dict[str, List[str]]:
@@ -209,7 +477,7 @@ def _etf_code(code: Any) -> Tuple[str, str]:
     return body, body + (".SH" if ex == "sh" else ".SZ")
 
 
-def build_selection_etf(ctx: Any) -> Dict[str, Any]:
+def build_selection_etf(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
     snap = _panel(ctx, ETF_SNAP)
     if not isinstance(snap, dict) or not isinstance(snap.get("rows"), list) or not snap["rows"]:
         return {"ok": False, "date": "", "rows": [], "cats": [], "meta": {},
@@ -217,6 +485,44 @@ def build_selection_etf(ctx: Any) -> Dict[str, Any]:
                 "error": "ETF 快照未生成：etf_snapshot_latest.json 不可读（文件缺失/损坏/rows 为空）。"
                          "盘后链 etf_snapshot 步会自动产（engine/collectors/etf_snapshot.py）",
                 "source": "panel:etf_snapshot:missing"}
+    cur_now = now_fn() if callable(now_fn) else datetime.now()
+    doc_date = snap.get("date") or (snap.get("meta") or {}).get("date") or ""
+    doc_date8 = _norm_date8(doc_date)
+    today8 = cur_now.strftime("%Y%m%d")
+    use_live, phase = should_overlay(ctx, doc_date, now=cur_now)
+
+    apply_live = False
+    attach_p5_only = False
+    matched_disk = False
+    frozen = False
+    em: Optional[int] = None
+    lsnap: Dict[str, Any] = {}
+    q_idx: Dict[str, Dict[str, Any]] = {}
+
+    if use_live:
+        lsnap = get_live_snapshot(ctx, include_etf=True, allow_fetch=True, wait_s=1.5, now=cur_now)
+        q_idx = build_quote_index(lsnap.get("quotes") or {})
+        snap_d8 = _norm_date8(lsnap.get("trade_date"))
+        apply_live = bool(q_idx) and bool(snap_d8) and (
+            snap_d8 == today8 or (doc_date8 and snap_d8 > doc_date8)
+        )
+        if apply_live:
+            frozen = bool(lsnap.get("frozen_close"))
+            em = _elapsed_minutes(ctx, cur_now, lsnap.get("asof"), frozen_close=frozen)
+    else:
+        lsnap = get_live_snapshot(
+            ctx,
+            include_etf=True,
+            allow_fetch=False,
+            for_date=(doc_date8 or None),
+            now=cur_now,
+        )
+        q_idx = build_quote_index(lsnap.get("quotes") or {})
+        snap_d8 = _norm_date8(lsnap.get("trade_date"))
+        matched_disk = bool(doc_date8 and snap_d8 == doc_date8)
+        attach_p5_only = matched_disk and bool(q_idx)
+        frozen = bool(lsnap.get("frozen_close")) if matched_disk else False
+
     out_rows: List[Dict[str, Any]] = []
     by_cat: Dict[str, int] = {}
     sigs_map = _etf_daily_sigs(ctx)
@@ -230,10 +536,38 @@ def build_selection_etf(ctx: Any) -> Dict[str, Any]:
         row: Dict[str, Any] = {"code": ts, "code6": code6}
         for k in ETF_ROW_FIELDS:
             row[k] = r.get(k)
+        if "close" in r:
+            row["close"] = r.get("close")
+        row["pct_5m"] = None
         amt = r.get("amount")
         row["amount_yi"] = round(float(amt) / 1e8, 2) if _finite(amt) else None
         t30 = r.get("tail30_ratio")
         row["tail30"] = round(float(t30) * 100, 1) if _finite(t30) else None
+
+        if apply_live or attach_p5_only:
+            q = lookup_quote(q_idx, ts)
+            if apply_live and q is not None:
+                q_pct = _quote_pct(q)
+                if q_pct is not None:
+                    row["pct"] = round(q_pct, 2)
+                q_p5 = _as_float(q.get("pct_5m"))
+                row["pct_5m"] = round(q_p5, 2) if q_p5 is not None else None
+                q_px = _as_float(q.get("price"))
+                if q_px is not None and q_px > 0:
+                    row["close"] = round(q_px, 4)
+                q_amt = _as_float(q.get("amount"))
+                if q_amt is not None and q_amt > 0:
+                    row["amount"] = q_amt
+                    row["amount_yi"] = round(q_amt / 1e8, 2)
+                    avg20_amt = _as_float(r.get("avg20_amount"))
+                    if avg20_amt is not None and avg20_amt > 0 and em and em > 0:
+                        ratio = _live_vol_ratio(q_amt, avg20_amt, em)
+                        if ratio is not None:
+                            row["ratio"] = ratio
+            elif attach_p5_only and q is not None:
+                q_p5 = _as_float(q.get("pct_5m"))
+                row["pct_5m"] = round(q_p5, 2) if q_p5 is not None else None
+
         _sigs = sigs_map.get(ts) or sigs_map.get(code6) or []
         if _sigs:
             _bd = []
@@ -247,16 +581,22 @@ def build_selection_etf(ctx: Any) -> Dict[str, Any]:
         by_cat[cat] = by_cat.get(cat, 0) + 1
     out_rows.sort(key=lambda x: (-(x.get("amount_yi") or -1.0), x["code6"]))
     cats = [{"key": k, "n": v} for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])]
+    meta = dict(snap.get("meta") or {})
+    meta["live_phase"] = phase
+    meta["live_asof"] = lsnap.get("asof") if (apply_live or matched_disk) else None
+    meta["live_trade_date"] = lsnap.get("trade_date") if (apply_live or matched_disk) else None
+    meta["live_pct_applied"] = bool(apply_live)
+    meta["frozen_close"] = frozen
     return {"ok": True, "date": str(snap.get("date") or ""),
             "generated_at": str(snap.get("generated_at") or ""),
-            "source": "panel:etf_snapshot", "meta": snap.get("meta") or {},
+            "source": "panel:etf_snapshot", "meta": meta,
             "cats": cats, "stats": {"rows": len(out_rows), "by_cat": by_cat},
             "warnings": list((snap.get("meta") or {}).get("warnings") or []),
             "sig_meta": sig_meta, "sig_n": len(sigs_map), "rows": out_rows}
 
 
 def build_selection_live(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
-    doc = _live_doc(ctx)
+    doc = _live_doc(ctx, now_fn=now_fn)
     if doc is None:
         out = copy.deepcopy(SELECTION_SKELETON)
         out["meta"]["generated_at"] = _now()
@@ -292,31 +632,109 @@ def build_selection_prefs_save(ctx: Any, body: Any) -> Dict[str, Any]:
     return {"ok": True, "updated_at": doc["meta"]["updated_at"]}
 
 
-def build_selection_quotes(ctx: Any, codes: str) -> Dict[str, Any]:
+def build_selection_quotes(
+    ctx: Any,
+    codes: str,
+    now_fn: Optional[Callable[[], datetime]] = None,
+) -> Dict[str, Any]:
     raw = [c.strip() for c in str(codes or "").split(",") if c.strip()][:1200]
-    asof = _now()[:16]
-    if not raw:
-        return {"ok": True, "asof": asof, "source": "eltdx:snapshot", "quotes": {}}
+    cur_now = now_fn() if callable(now_fn) else datetime.now()
+    asof_fallback = _now()[:16]
+    q_facade = getattr(ctx, "quotes", None)
+    has_hub = callable(getattr(q_facade, "live_snapshot", None))
+
+    if has_hub:
+        if not raw:
+            snap = get_live_snapshot(
+                ctx, codes=[], include_etf=True, allow_fetch=False, wait_s=0.0, now=cur_now,
+            )
+            return {
+                "ok": True,
+                "asof": str(snap.get("asof") or asof_fallback),
+                "trade_date": snap.get("trade_date"),
+                "phase": str(snap.get("phase") or "unknown"),
+                "frozen_close": bool(snap.get("frozen_close")),
+                "source": str(snap.get("source") or "live_quotes"),
+                "quotes": {},
+            }
+        snap = get_live_snapshot(
+            ctx, codes=raw, include_etf=True, allow_fetch=True, wait_s=1.0, now=cur_now,
+        )
+        q_idx = build_quote_index(snap.get("quotes") or {})
+        asof = str(snap.get("asof") or asof_fallback)
+        trade_date = snap.get("trade_date")
+        phase = str(snap.get("phase") or "unknown")
+        frozen_close = bool(snap.get("frozen_close"))
+        vol_day = _norm_date8(trade_date) or cur_now.strftime("%Y%m%d")
+        em = _elapsed_minutes(ctx, cur_now, asof, frozen_close=frozen_close)
+
+        out: Dict[str, Any] = {}
+        for c in raw:
+            q = lookup_quote(q_idx, c)
+            if q is None:
+                continue
+            last = _as_float(q.get("price"))
+            pre = _as_float(q.get("pre_close"))
+            if last is None or last <= 0 or pre is None or pre <= 0:
+                continue
+            pct = _quote_pct(q)
+            if pct is None:
+                continue
+            pct_5m = _as_float(q.get("pct_5m"))
+            amt = _as_float(q.get("amount")) or 0.0
+            vol = _as_float(q.get("volume"))
+            avg20 = _as_float(q.get("vol_avg20")) or _cached_vol_avg20(ctx, c, vol_day)
+            vr = _live_vol_ratio(vol, avg20, em) if (vol is not None and avg20 is not None and em) else None
+            out[c] = {
+                "last": round(last, 3),
+                "pre": round(pre, 3),
+                "pct": round(pct, 4),
+                "pct_5m": round(pct_5m, 2) if pct_5m is not None else None,
+                "amount": amt,
+                "vol": (vol if vol and vol > 0 else None),
+                "vr": vr,
+            }
+        return {
+            "ok": True,
+            "asof": asof,
+            "trade_date": trade_date,
+            "phase": phase,
+            "frozen_close": frozen_close,
+            "source": str(snap.get("source") or "live_quotes"),
+            "quotes": out,
+        }
+
+    # Legacy fallback（仅用于旧 mock ctx.quotes 缺 live_snapshot 的兼容路径）
+    if not raw or q_facade is None or not callable(getattr(q_facade, "call", None)):
+        return {
+            "ok": True, "asof": asof_fallback, "trade_date": None,
+            "phase": "unknown", "frozen_close": False,
+            "source": "eltdx:snapshot", "quotes": {},
+        }
     pairs = []
     for c in raw:
         try:
-            g = ctx.quotes.normalize(c)
+            g = q_facade.normalize(c)
         except Exception:  # noqa: BLE001
             g = None
         if g:
             pairs.append((g, c))
     if not pairs:
-        return {"ok": True, "asof": asof, "source": "eltdx:snapshot", "quotes": {}}
+        return {
+            "ok": True, "asof": asof_fallback, "trade_date": None,
+            "phase": "unknown", "frozen_close": False,
+            "source": "eltdx:snapshot", "quotes": {},
+        }
     snaps: list = []
     glbs = [g for g, _ in pairs]
     for i in range(0, len(glbs), 80):
-        part = ctx.quotes.call("quotes.get_snapshots", glbs[i:i + 80])
+        part = q_facade.call("quotes.get_snapshots", glbs[i:i + 80])
         if part:
             snaps.extend(part)
     by_glb = {str(getattr(s, "full_code", "") or ""): s for s in snaps}
     vol_base = _vol_avg20(ctx, glbs)
-    em = ctx.quotes.elapsed_minutes(_now()[11:16])
-    out: Dict[str, Any] = {}
+    em = _elapsed_minutes(ctx, cur_now, asof_fallback, frozen_close=False)
+    out = {}
     for g, c in pairs:
         s = by_glb.get(g)
         if s is None:
@@ -332,9 +750,16 @@ def build_selection_quotes(ctx: Any, codes: str) -> Dict[str, Any]:
             total_hand = float(getattr(s, "total_hand", 0) or 0)
         except (TypeError, ValueError):
             total_hand = 0.0
-        out[c] = {"last": round(last, 3), "pre": round(pre, 3),
-                  "pct": round((last - pre) / pre * 100, 4),
-                  "amount": float(getattr(s, "amount", 0) or 0),
-                  "vol": total_hand or None,
-                  "vr": _live_vol_ratio(total_hand, vol_base.get(g), em)}
-    return {"ok": True, "asof": asof, "source": "eltdx:snapshot", "quotes": out}
+        out[c] = {
+            "last": round(last, 3), "pre": round(pre, 3),
+            "pct": round((last - pre) / pre * 100, 4),
+            "pct_5m": None,
+            "amount": float(getattr(s, "amount", 0) or 0),
+            "vol": total_hand or None,
+            "vr": _live_vol_ratio(total_hand, vol_base.get(g), em),
+        }
+    return {
+        "ok": True, "asof": asof_fallback, "trade_date": None,
+        "phase": "unknown", "frozen_close": False,
+        "source": "eltdx:snapshot", "quotes": out,
+    }

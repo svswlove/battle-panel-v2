@@ -74,6 +74,7 @@ def test_only_whitelisted_files_exist():
         "legacy_modal.js",
         "legacy_panels.js",
         "marks.js",
+        "score_strip.js",
     )
     extra = [p.name for p in FRONTEND.glob("*.js") if p.name not in allowed]
     assert extra == [], f"frontend 下多了未授权文件：{extra}"
@@ -144,6 +145,7 @@ def test_frontend_file_set_is_fixed():
         "legacy_modal.js",
         "legacy_panels.js",
         "marks.js",
+        "score_strip.js",
     ], helpers
 
 
@@ -223,3 +225,19 @@ def test_no_new_revision_constant_to_drift():
     """不引入第二个版本常量：静态 import 无法消费运行时常量，多一份只会多一处漂移。"""
     for f, src in _kline_frontend_sources():
         assert "KLINE_FRONTEND_REVISION" not in src, f"{f.name} 出现了第二份版本常量"
+
+
+def test_score_strip_module_contract():
+    """2026-12-09：K 线弹窗 v5 打分与要点提示条自注册契约（零裸 hex/rgba、404 降级、非个股过滤）。"""
+    strip = FRONTEND / "score_strip.js"
+    assert strip.is_file(), "缺少 frontend/score_strip.js"
+    src = _src(strip)
+    legacy = _src(FRONTEND / "legacy_modal.js")
+    ver = _manifest_version()
+    assert f"import './score_strip.js?v={ver}';" in legacy, "legacy_modal.js 未按 manifest 版本引入 score_strip.js"
+    assert "const HAS_DOM =" in src, "score_strip.js 缺少 Node 安全闸 HAS_DOM"
+    assert "/api/p/score/hints_map?codes=" in src, "score_strip.js 未按单票拉取 /api/p/score/hints_map?codes="
+    assert "res.status === 404" in src and "_disabled = true" in src, "缺少 score 插件缺失(404)静默降级"
+    assert "export function isStockSymbol(" in src, "缺少非个股过滤纯函数 isStockSymbol"
+    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", src), "score_strip.js 出现裸 hex 色值"
+    assert not re.findall(r"rgba?\([^)]*\)", src), "score_strip.js 出现裸 rgb/rgba 色值"

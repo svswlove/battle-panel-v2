@@ -20,66 +20,9 @@
  */
 
 import { LEVEL_NAME } from './compute.js';
+import { mlBadgeEl } from './mainline_view.js';
 
 const HIT_WIN = 30;
-
-/* 结构徽标 —— **板块与个股共用这一套**，规格对齐已有徽标（.dk / .streak / .sg）
- *
- * 2026-10-27 主人反馈「颜色太鲜艳、抢占视觉重点」。对照已有徽标实测规格，
- * 本组此前每一条都更重：圆角 6px→2px、字号 11→10、字重 700/800→常规、
- * 还加了 box-shadow 与 outline。现在全部拉回到既有语言，只留必要区分：
- *
- *   · 颜色 = 涨跌方向：淡底（*--bg，8~16%）+ 柔和字色（*--ink）
- *   · 量驱 = 虚线边框（沿用 .dk.half / .sg-b1 的既有做法）
- *   · 混合 / 平 = 无底色、灰字
- *
- * 全部走主题变量，不写死十六进制，深浅主题自动跟随。
- */
-const STG_CSS = `
-/* 基础块：板块列表与成分股表通用（高度/边杠对齐已有 .sg：15px / 1px / 圆角 2px） */
-.sector-card .stg, .sector-modal .stg{
-  display:inline-flex;align-items:center;justify-content:center;flex:none;white-space:nowrap;
-  min-width:15px;height:15px;padding:0 4px;border-radius:2px;
-  font-family:var(--mono,var(--font-mono));font-size:10px;line-height:1;
-  font-weight:400;background:transparent;border:1px solid transparent;
-  vertical-align:middle;opacity:.92}
-/* 成分股表里再收一号，避免把名称列挤窄 */
-.sector-modal .card-tbl .stg{font-size:9.5px;height:14px;min-width:14px;padding:0 3px;margin-left:3px}
-
-/* —— 方向层：以**价格方向**上色（跟上表里「真实涨跌」一致）——
- * 2026-10-27 主人：内部填充与文字同色系，影响阅读。
- * 现把底压到约一半透明度（--up-bg 本已 12%，再 color-mix 到 50% ≈ 6%），
- * 方向提示改由**边框颜色**承担（32% 不透明度，一像素，够认出方向但不脏底）。
- * 另外字色用 --up-ink / --down-ink（比 --up/--down 更沉），保证小字号下的对比度。 */
-.sector-card .stg.dir-up, .sector-modal .stg.dir-up{
-  background:color-mix(in srgb,var(--up-bg) 50%,transparent);color:var(--up-ink);
-  border-color:color-mix(in srgb,var(--up-solid) 32%,transparent)}
-.sector-card .stg.dir-dn, .sector-modal .stg.dir-dn{
-  background:color-mix(in srgb,var(--down-bg) 50%,transparent);color:var(--down-ink);
-  border-color:color-mix(in srgb,var(--down-solid) 32%,transparent)}
-
-/* —— 四类微调 —— */
-/* 虚涨：AMV 在涨但价格在跌 → 主人要筛的「不可信」。用 warn 系橙，一服能从满屏里挑出 */
-.sector-card .stg.t-虚涨, .sector-modal .stg.t-虚涨{
-  background:color-mix(in srgb,var(--warn-bg) 60%,transparent);color:var(--warn-ink);
-  border-color:color-mix(in srgb,var(--warn-solid) 38%,transparent);border-style:solid}
-/* 独涨：价格在涨但 AMV 在缩 → 换手在退，虚底不实。红但虚线，弱一档 */
-.sector-card .stg.t-独涨, .sector-modal .stg.t-独涨{
-  border-style:dashed}
-/* 无数据：— ，最弱 */
-.sector-card .stg.t-na, .sector-modal .stg.t-na{
-  background:transparent;color:var(--dim);
-  border-color:transparent;opacity:.5}
-
-.sector-card .st-seg .seg.is-off{opacity:.45;pointer-events:none}
-`;
-
-if (typeof document !== 'undefined' && !document.getElementById('sector-stg-css')) {
-  const s = document.createElement('style');
-  s.id = 'sector-stg-css';
-  s.textContent = STG_CSS;
-  document.head.appendChild(s);
-}
 
 /** 表头列。**严格照 8002 index.html 的 col-hd**：10 个元素对 11 条 grid 轨道——
  *  没有独立的序号表头（`.ch-nm` 用 `grid-column:2/4` 跨掉序号列），
@@ -195,33 +138,6 @@ export function hitMapHtml(h, sortKey, winN) {
   '格子=当日排名（左→右、上→下由早到晚）· 红=靠前 · 描边=在该侧榜内');
 }
 
-/** 结构标签悬停提示（2026-10-27）。
- *  口径来自 amv_struct_tag.compute_row：px=涨跌贡献、act=活跃度贡献（单位‰），
- *  den=大盘基准（不参与「量价」判定，单独列出供核对）。
- *  **文案禁止暗示收益**——这套是结构观察，不是买卖信号。 */
-export function stgTip(st) {
-  const f = (v) => (v == null ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(2));
-  const HINT = {
-    '齐升': 'AMV 与价格同向上涨',
-    '虚涨': 'AMV 在涨但价格在跌——换手抬起来的',
-    '独涨': '价格在涨但 AMV 在缩——换手在退',
-    '齐跌': 'AMV 与价格同向下跌',
-  };
-  const DIR_TXT = { up: '价格向上', dn: '价格向下', flat: '价格持平' };
-  const lines = [
-    '<b>' + esc(st.label || st.tag || '—') + '</b>'
-      + '　<i>' + (DIR_TXT[st.dir] || '') + '</i>'
-      + (HINT[st.tag] ? '　<i>' + HINT[st.tag] + '</i>' : ''),
-    'AMV 涨幅 <b>' + f(st.amv_pct) + '</b>%　价格涨幅 <b>' + f(st.px_pct) + '</b>%',
-    '差额（换手贡献）<b>' + f(st.gap) + '</b> pp',
-  ];
-  if (st.tag === '虚涨') {
-    lines.push('<i>⚠ AMV 上涨但价格下跌，多头区间也不可信</i>');
-  }
-  lines.push('<i>只看两个百分比，不做分项拆解。结构观察，非买卖信号。</i>');
-  return lines.join('<br>');
-}
-
 /** 评分轨迹色格图（8002 `scoreTip` app.js:1532 逐字）。
  *  分母固定 100 ⇒ p = 1 − 分/100（高分=红），与其他两张图同读法。 */
 export function scoreTip(rows) {
@@ -313,9 +229,11 @@ export function collectHitDays(C, side, dayB, winN, drillL1) {
  */
 export function buildPanel(o) {
   const { side, title, C, state, flowMap, idxMode, onSort, onOpen, tipShow, tipHide } = o;
+  const flowMeta = o.flowMeta || null;
+  const mainlineMap = o.mainlineMap || {};
   const rowsAll = Array.isArray(o.rowsAll) ? o.rowsAll : null;
   const selCode = o.selCode || null;
-  const stFilter = o.stFilter || 'all';
+  const mlTableFilter = o.mlTableFilter || 'all';
   const inSide = side === 'in';
   const panel = el('div', {
     class: 'panel ' + (inSide ? 'panel-in' : 'panel-out') + ' side-' + (idxMode ? 'idx' : side),
@@ -323,6 +241,14 @@ export function buildPanel(o) {
 
   const hd = el('div', { class: 'panel-hd' });
   hd.append(el('span', { class: 'sw ' + (inSide ? 'sw-in' : 'sw-out') }), el('span', null, title));
+  if (flowMeta && flowMeta.live) {
+    const isClose = flowMeta.phase === 'post_close_transition';
+    const lbl = isClose ? '涨跌收盘实时' : '涨跌实时';
+    const tip = '真实涨跌已叠加当日' + (isClose ? '收盘定格行情' : '盘中实时行情')
+      + (flowMeta.date ? '（' + flowMeta.date + (flowMeta.asof ? ' ' + String(flowMeta.asof).slice(11, 16) : '') + '）' : '')
+      + '；活跃涨跌仍为 AMV 口径';
+    hd.append(el('span', { class: 'sec-live-badge' + (isClose ? ' is-close' : ''), title: tip }, lbl));
+  }
   panel.append(hd);
 
   // 表头：当前排序键高亮 + 方向（8002 index.html 的 col-hd：可排序列是 button，其余是 span）
@@ -334,11 +260,14 @@ export function buildPanel(o) {
       continue;
     }
     const on = state.sortKey === c.k;
+    const colTip = (c.k === 'real_pct' && flowMeta && flowMeta.live)
+      ? (c.tip + '（当前展示当日' + (flowMeta.phase === 'post_close_transition' ? '收盘实时' : '实时') + '涨跌）')
+      : c.tip;
     const b = el('button', {
       type: 'button',
       class: 'th ' + c.cls + (on ? ' on' : ''),
       'data-k': c.k,
-      title: c.tip || null,
+      title: colTip || null,
     });
     b.append(document.createTextNode(c.t));
     if (on) b.append(el('i', { class: 'arr' }));
@@ -350,26 +279,29 @@ export function buildPanel(o) {
   const list = el('ol', { class: 'list', 'data-side': side });
   const lists = C.computeBoardLists(state.dayB);
   let rows = rowsAll || (inSide ? lists.topIn : lists.topOut);
-  const exits = rowsAll ? [] : (inSide ? lists.exitsIn : lists.exitsOut);
+  let exits = rowsAll ? [] : (inSide ? lists.exitsIn : lists.exitsOut);
 
-  /* 结构标签筛选（2026-10-27）。**只过滤显示，不改榜单口径、不重算指标**：
-   * 榜单（前/后 10%）仍按原口径选出，筛选只是在这个结果上再做一层。
-   * 筛选值 = 徽标文案（换手驱动 / 股本驱动），比对的是 st.label；
-   * 价格驱动没有 label，不会入选项。
-   * 筛选后为空 → 明确告知，不拿全量顶上。 */
+  /* 表格主线筛选（2026-12-08）：只过滤显示，不改榜单口径。 */
   const nBefore = rows.length;
-  if (stFilter && stFilter !== 'all' && !idxMode) {
-    rows = rows.filter((r) => {
-      const st = (flowMap[r.code] || {}).st;
-      return !!st && st.label === stFilter;
-    });
+  const hasFilter = !idxMode && mlTableFilter !== 'all';
+  if (hasFilter) {
+    const passFilters = (r) => {
+      const ml = mainlineMap[r.code];
+      const bk = ml && ml.badge_key;
+      if (mlTableFilter === 'active') return bk === 'accel' || bk === 'pullback' || bk === 'watch';
+      if (mlTableFilter === 'no_broken') return bk !== 'broken';
+      return true;
+    };
+    rows = rows.filter(passFilters);
+    exits = exits.filter(passFilters);
   }
 
-  if (!rows.length) {
+  if (!rows.length && !exits.length) {
     const win = state.winN + '天';
+    const label = mlTableFilter === 'active' ? '仅主线' : (mlTableFilter === 'no_broken' ? '剔走坏' : '');
     list.append(el('li', { class: 'rb-empty' },
-      (stFilter && stFilter !== 'all')
-        ? '该榜单无「' + stFilter + '」结构板块（筛选前 ' + nBefore + ' 个）'
+      label
+        ? '当前筛选（' + label + '）下无板块（筛选前 ' + nBefore + ' 个）'
         : (lists.warmup ? '该日历史不足 ' + win + '（窗口未填满）' : '该窗口无有效板块')));
     panel.append(list);
     return panel;
@@ -406,6 +338,10 @@ export function buildPanel(o) {
       }, bl0 ? '多' : '空'));
     }
     nm.append(el('span', { class: 'nm-t', title: r.code }, r.name || r.code));
+    if (!idxMode) {
+      const mlEl = mlBadgeEl(mainlineMap[r.code]);
+      if (mlEl) nm.append(mlEl);
+    }
     /* 指数层（2026-11-05 标注 81）：点行只换右栏，**点名称**弹详情卡——
        两种打开方式互不覆盖，名字额外给个提示。 */
     if (idxMode) {
@@ -413,20 +349,6 @@ export function buildPanel(o) {
       nmT.style.cursor = 'pointer';
       nmT.title = r.code + ' · 点击开详情卡';
       nmT.addEventListener('click', (ev) => { ev.stopPropagation(); onOpen(r.code, r.name); });
-    }
-
-    /* 结构标签徽标（2026-10-27）。
-     * 语义 = **AMV 由什么驱动**（价格 / 换手 / 股本），不是二维分类。
-     * 表格里已有「真实涨跌」（价格轴）与「权重变化」（份额轴），
-     * 被折叠的只有**换手**与**股本**两项分项 ⇒ 只标这两项。
-     * 价格驱动不标（真实涨跌列已有）；换手驱动不强的不标（日均百余个，成了背景）。
-     */
-    const stg = (fm0.st && fm0.st.label) ? fm0.st : null;
-    if (stg) {
-      nm.append(el('span', {
-        class: 'stg dir-' + (stg.dir || 'flat') + ' t-' + (stg.tag || ''),
-        title: stgTip(stg),
-      }, stg.label));
     }
 
     /* 徽标三态取一（8002 app.js:1075-1095 逐字）：

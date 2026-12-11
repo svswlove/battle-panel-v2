@@ -463,3 +463,97 @@ def test_real_core_mounts_thermometer_at_plugin_prefix(tmp_path: Path, monkeypat
         assert client.get("/api/breadth_880.json").status_code == 404
         assert client.get("/api/temperature_latest.json").status_code == 404
 
+
+def test_breadth_880_uses_live_indices_dedups_daily_bars_and_mem_caches(
+    backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """统一 live_indices 优先 + 去重 sh880005 双查 + 盘中 15s 内存 TTL + 15:01+ 内存定格（零盘中写盘）。"""
+    from app.plugins.thermometer import breadth as breadth_mod
+
+    breadth_mod.reset_breadth_cache()
+
+    class _HubClock(_Clock):
+        def __init__(self, in_sess: bool):
+            super().__init__(postclose=False, expected8="20261210")
+            self._in_sess = in_sess
+
+        def in_continuous_session(self, _now=None) -> bool:
+            return self._in_sess
+
+    class _CountingHubQuotes:
+        def __init__(self):
+            self.live_idx_calls = 0
+            self.raw_snap_calls = 0
+            self.daily_calls = []
+
+        def live_indices(self, *, wait_s: float = 0.0, **_kw):
+            self.live_idx_calls += 1
+            return {
+                "880005.SH": {"code": "880005.SH", "price": 3200.0, "last": 3200.0,
+                              "open": 1700.0, "high": 5000.0, "amount": 1.25e12},
+                "880006.SH": {"code": "880006.SH", "price": 68.0, "last": 68.0,
+                              "open": 5.0, "high": 70.0, "amount": 0.0},
+            }
+
+        def call(self, *_a, **_k):
+            self.raw_snap_calls += 1
+            raise AssertionError("live_indices 命中时不应再直调 quotes.get_snapshots")
+
+        def daily_bars(self, glb: str, count: int = 6):
+            self.daily_calls.append(glb)
+            return list(_bars({
+                "sh880005": [(0, (1700.0, 5000.0, 3200.0, 1.25e12)),
+                             (1, (2600.0, 5000.0, 2300.0, 1.10e12))],
+                "sh880006": [(0, (5.0, 70.0, 68.0, 0.0)),
+                             (1, (12.0, 50.0, 40.0, 0.0))],
+            }).get(glb, ()))
+
+    # 1) 盘中 10:30：首次拉取 live_indices 1 次、sh880005 日线 1 次（去重双查）、零 raw get_snapshots
+    fake_mono = [1000.0]
+    fake_now = [dt.datetime(2026, 12, 10, 10, 30, 0)]
+    monkeypatch.setattr(breadth_mod, "_now_mono", lambda: fake_mono[0])
+    monkeypatch.setattr(breadth_mod, "_now_dt", lambda: fake_now[0])
+
+    q = _CountingHubQuotes()
+    clk = _HubClock(in_sess=True)
+    ctx, client = _breadth_ctx(backend, tmp_path, clk, q)
+
+    b1 = client.get("/api/p/thermometer/breadth_880").json()
+    assert set(b1) == {"today", "prev"}
+    assert set(b1["today"]) == {"date", "up", "down", "flat", "limit_up", "limit_down", "total", "amount"}
+    assert set(b1["prev"]) == {"date", "up", "down", "flat", "limit_up", "limit_down", "amount"}
+    assert b1["today"]["up"] == 3200 and b1["today"]["flat"] == 100 and b1["today"]["limit_up"] == 68
+    assert q.live_idx_calls == 1
+    assert q.raw_snap_calls == 0
+    assert q.daily_calls.count("sh880005") == 1, f"sh880005 日线应去重只查一次，实际: {q.daily_calls}"
+    assert ctx.cache_reads == [] and ctx.cache_writes == [], "盘中零磁盘 IO"
+
+    # 5 秒后在 15s TTL 内：命中内存缓存，0 新增 RPC
+    fake_mono[0] = 1005.0
+    b2 = client.get("/api/p/thermometer/breadth_880").json()
+    assert b2 == b1
+    assert q.live_idx_calls == 1
+    assert q.daily_calls.count("sh880005") == 1
+
+    # 20 秒后超 15s TTL：刷新 1 次
+    fake_mono[0] = 1020.0
+    b3 = client.get("/api/p/thermometer/breadth_880").json()
+    assert b3 == b1
+    assert q.live_idx_calls == 2
+    assert q.daily_calls.count("sh880005") == 2
+
+    # 2) 收盘 15:05（postclose 仍为 False，15:01+ 内存定格）：拉 1 次后即使过 30 分钟仍 0 RPC 且 0 盘中磁盘 IO
+    clk._in_sess = False
+    fake_now[0] = dt.datetime(2026, 12, 10, 15, 5, 0)
+    fake_mono[0] = 2000.0
+    client.get("/api/p/thermometer/breadth_880").json()
+    calls_at_close = q.live_idx_calls
+
+    fake_now[0] = dt.datetime(2026, 12, 10, 15, 35, 0)
+    fake_mono[0] = 3800.0
+    b_later = client.get("/api/p/thermometer/breadth_880").json()
+    assert b_later["today"]["up"] == 3200
+    assert q.live_idx_calls == calls_at_close, "15:01+ 内存定格后当日不应重复打 eltdx"
+    assert ctx.cache_reads == [] and ctx.cache_writes == []
+    breadth_mod.reset_breadth_cache()
+

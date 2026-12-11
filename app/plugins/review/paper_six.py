@@ -305,6 +305,14 @@ def _transform_appendix_six(html):
                     consumed_spans.append((m_p.start(), m_p.end()))
 
         consumed_spans.sort()
+        # 吞并 0 命中或无表的孤儿格标题行（如 <p><strong>冷门背离（0）</strong></p>）
+        for m_p in re.finditer(r"<p>\s*<strong>([^<]+)</strong>([\s\S]*?)</p>", rest):
+            if any(a <= m_p.start() and m_p.end() <= b for a, b in consumed_spans):
+                continue
+            cap_p = _plain_text(m_p.group(1))
+            if any(cap_p.startswith(nm) for nm in cell_by_name):
+                consumed_spans.append((m_p.start(), m_p.end()))
+        consumed_spans.sort()
         tail_parts, cur = [], 0
         for a, b in consumed_spans:
             if a > cur:
@@ -323,7 +331,7 @@ def _transform_appendix_six(html):
 def _render_six_card(c, zt_text, hhi_text):
     nm, raw_hit = c["name"], c["hit"].strip()
     if nm == "涨停集中":
-        m_h = re.match(r"(\d+\.\d+)", raw_hit)
+        m_h = re.match(r"(\d+\.\d+)", raw_hit) or re.search(r"HHI\s*(\d+\.\d+)", zt_text or "")
         hit_disp = ("HHI " + m_h.group(1)) if m_h else raw_hit
         fb = _build_six_chips(nm, c["ths"], c["rows_plain"]) if c["rows_plain"] else ""
         mid = _build_limitup_visual(zt_text, hhi_text, c["hit"], fallback_chips=fb) or (

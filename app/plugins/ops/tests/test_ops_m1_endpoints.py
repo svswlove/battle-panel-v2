@@ -202,7 +202,8 @@ def test_panic_snapshot_only_when_needed(env: Env, monkeypatch: pytest.MonkeyPat
 
 def test_panic_stage_attached(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """六阶段标签是旁注：取得到就带，取不到就是 null（不阻断主读数）。"""
-    env.put_panel("panic_breadth", _panic_doc())
+    env.put_panel("panic_breadth", _panic_doc(last=_today8()))
+    monkeypatch.setattr(panic_calc, "snapshot", lambda _q: {})
     monkeypatch.setattr(panic_calc, "stage", lambda: {"date": "20261023", "label": "高潮"})
     body = env.client.get("/api/panic").json()
     assert body["stage"] == {"date": "20261023", "label": "高潮"}
@@ -590,3 +591,43 @@ def test_misc_write_is_atomic_and_audited(env: Env) -> None:
     audit = (core_paths.OUT_DIR / "backups" / "kline_indicator_settings" / "audit.log")
     assert audit.is_file() and "plugin=ops" in audit.read_text(encoding="utf-8")
     assert not (path.with_name(path.name + ".tmp")).exists(), "不留 .tmp 残骸"
+
+
+def test_panic_snapshot_prefers_unified_live_indices_hub(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """panic_calc.snapshot 优先复用统一 LiveQuoteHub.live_indices()（零重复 quotes.get_snapshots）。"""
+    calls: List[str] = []
+
+    class _HubQ:
+        def live_indices(self, *, wait_s: float = 0.0, **_kw) -> Dict[str, Any]:
+            calls.append("live_indices")
+            return {
+                "880005.SH": {"code": "880005.SH", "price": 764.0, "last": 764.0,
+                              "open": 4466.0, "high": 5577.0, "pre_close": 2789.0},
+                "880006.SH": {"code": "880006.SH", "price": 39.0, "last": 39.0,
+                              "open": 42.0, "high": 48.0, "pre_close": 73.0},
+                "880009.SH": {"code": "880009.SH", "price": 765.89, "last": 765.89,
+                              "open": 783.18, "high": 783.95, "pre_close": 786.31},
+            }
+
+        def call(self, *_a: Any, **_k: Any) -> Any:
+            raise AssertionError("live_indices 已覆盖 880005/880006/880009，不应再直调 quotes.get_snapshots")
+
+    monkeypatch.setattr(panic_calc, "_SNAP", {"at": 0.0, "data": None})
+    snap = panic_calc.snapshot(_HubQ())
+    assert calls == ["live_indices"]
+    assert snap["880005"] == {"last": 764.0, "open": 4466.0, "high": 5577.0, "pre_close": 2789.0}
+    assert snap["880006"] == {"last": 39.0, "open": 42.0, "high": 48.0, "pre_close": 73.0}
+    assert snap["880009"] == {"last": 765.89, "open": 783.18, "high": 783.95, "pre_close": 786.31}
+
+    # 端到端 payload 保持精确 15 键契约
+    body = panic_calc.payload(
+        _HubQ(),
+        store_doc=_panic_doc(last="20261022"),
+        now_dt=datetime(2026, 10, 23, 15, 20, 0),
+        ctx=env.ctx,
+    )
+    assert body["ok"] is True
+    assert set(body) == {"ok", "asof", "trade_date", "mode", "live", "source", "window",
+                         "value", "state", "items", "series", "stage", "note",
+                         "volume", "intraday_series"}
+    assert body["source"] == "eltdx:880005+880006+880009"

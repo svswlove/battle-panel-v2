@@ -9,7 +9,7 @@
   "backend": {
     "module": "backend",
     "entry": "register",
-    "timeout_ms": 3000,
+    "timeout_ms": 8000,
     "permissions": ["read:panel"]
   },
   "frontend": {

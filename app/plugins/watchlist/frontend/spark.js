@@ -232,12 +232,17 @@ export function createSparkHydrator({ S, api, groupItems }) {
 
   const hydrateLiveStocks = (stocks) => {
     const seq = ++S.liveSeq;
-    const codes = stocks.map((x) => x.code);
+    for (const it of stocks) {
+      if (fresh(S.live.get(it.code), LIVE_TTL)) paintStockLive(it.code);
+    }
+    const codes = stocks.filter((x) => !fresh(S.live.get(x.code), LIVE_TTL)).map((x) => x.code);
+    if (!codes.length) return;
     let i = 0, running = 0;
     const next = () => {
       if (!S.alive || seq !== S.liveSeq || (i >= codes.length && running === 0)) return;
       while (running < 8 && i < codes.length) {
         const code = codes[i++];
+        if (fresh(S.live.get(code), LIVE_TTL)) continue;
         running += 1;
         loadStockLive(code).then(() => {
           running -= 1;
@@ -297,10 +302,15 @@ export function createSparkHydrator({ S, api, groupItems }) {
       if (stocks.length) hydrateLiveStocks(stocks);
       if (sectors.length) {
         const codes = sectors.map((x) => x.code);
-        loadSectorLive(codes).then(() => {
-          if (!S.alive) return;
+        const key = 'S:' + codes.slice().sort().join(',');
+        if (fresh(S.secLive.get(key), LIVE_TTL)) {
           for (const code of codes) paintSectorLive(code);
-        }).catch(() => {});
+        } else {
+          loadSectorLive(codes).then(() => {
+            if (!S.alive) return;
+            for (const code of codes) paintSectorLive(code);
+          }).catch(() => {});
+        }
       }
       return;
     }

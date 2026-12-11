@@ -7,15 +7,21 @@ import { el, seg, buildPanel, renderDirectory, esc } from './board.js';
 import { LEVEL_NAME } from './compute.js';
 import { vizRows, renderGrid, renderQuad } from './views.js';
 import { mountDetail } from './detail.js';
+import { renderMainlineView } from './mainline_view.js';
 
 export function buildCardDom(c) {
   const root = el('div', { class: 'sector-card' });
   c.root = root;
 
-  // 工具栏：结构与类名照 8002（.controls > .ctrl-row），样式表从那边原样搬来。
+  // 工具栏：主行按当前视图自适应（主线作战极简顶栏；资金异动/网格/四象展露周期/搜索/微调）
   c.controls = el('div', { class: 'controls' });
-  const row1 = el('div', { class: 'ctrl-row' });
+  const row1 = el('div', { class: 'ctrl-row sec-topbar' });
+  const topL = el('div', { class: 'sec-top-l' });
+  c.viewSeg = el('span');
   c.levelSeg = el('span');
+  topL.append(c.viewSeg, c.levelSeg);
+
+  c.boardCtrls = el('div', { class: 'sec-board-ctrls' });
   c.searchBox = el('div', { class: 'searchbox' });
   c.searchInput = el('input', {
     type: 'search',
@@ -27,7 +33,6 @@ export function buildCardDom(c) {
   c.searchInput.addEventListener('input', () => c._onSearch());
   c.searchInput.addEventListener('focus', () => c._onSearch());
   c.searchInput.addEventListener('blur', () => {
-    // 延迟关闭：让下拉项的 click 先触发
     setTimeout(() => { if (c.searchDrop) c.searchDrop.hidden = true; }, 140);
   });
   c.searchBox.append(c.searchInput, c.searchDrop);
@@ -40,21 +45,37 @@ export function buildCardDom(c) {
   c.btnNext = el('button', { type: 'button', class: 'step', 'aria-label': '后一交易日', title: '后一交易日' }, '▶');
   c.btnPrev.addEventListener('click', () => c._stepDay(-1));
   c.btnNext.addEventListener('click', () => c._stepDay(1));
-  c.viewSeg = el('span');
+  c.advOpen = false;
+  c.btnAdv = el('button', {
+    type: 'button',
+    class: 'sec-qbtn',
+    title: '展开或收起双滑块日期区间微调',
+  }, '微调');
+  c.btnAdv.addEventListener('click', () => {
+    c.advOpen = !c.advOpen;
+    if (c.adv) c.adv.hidden = !c.advOpen;
+    c.btnAdv.classList.toggle('on', c.advOpen);
+  });
+  c.boardCtrls.append(c.searchBox, c.periodSeg, c.btnPrev, c.dateAEl, c.dateArrow, c.dateBEl, c.btnNext, c.btnAdv);
 
-  /* 结构标签筛选（2026-10-27 主人要）——照需求：「根据徽标筛选显示的板块」。
-   * 单选取一（不做多选组合：多选后「量价齐升+结构偏弱」这种互斥组合会让人误以为有含义）。
-   * 选中后只影响**显示**，不改排序、不改榜单口径、不重算任何指标。
-   * 标签需 stock_state（近 31 日），超出覆盖时整排禁用并标出原因。 */
-  c.stFilter = 'all';
-  c.stSeg = el('span', { class: 'st-seg' });
-  row1.append(c.levelSeg, c.searchBox, c.periodSeg,
-    c.btnPrev, c.dateAEl, c.dateArrow, c.dateBEl, c.btnNext,
-    c.viewSeg, c.stSeg);
+  const topR = el('div', { class: 'sec-top-r' });
+  c.metaInline = el('span', { class: 'sec-meta-inline', hidden: '' }, '');
+  c.topRegimeBtn = el('button', {
+    type: 'button',
+    class: 'sec-regime-pill',
+    hidden: '',
+    title: '点击进入 0AMV 主线作战台查看主升/回调与龙头中军',
+  });
+  c.topRegimeBtn.addEventListener('click', () => {
+    c.view = 'mainline';
+    c._paintControls();
+    c._render();
+  });
+  topR.append(c.metaInline, c.topRegimeBtn);
+  row1.append(topL, c.boardCtrls, topR);
 
-  // 区间微调（双滑块，折叠，8002 .advbox）
-  c.adv = el('details', { class: 'advbox' });
-  c.adv.append(el('summary', null, '区间微调（双滑块）'));
+  // 区间微调（双滑块，仅点「微调」时展开，平时零占位）
+  c.adv = el('div', { class: 'advbox', hidden: '' });
   const advRow = el('div', { class: 'adv-body' });
   c.btnFirst = el('button', { type: 'button', class: 'step', title: '最早交易日' }, '⏮');
   c.btnLast = el('button', { type: 'button', class: 'step', title: '最新交易日' }, '⏭');
@@ -73,13 +94,16 @@ export function buildCardDom(c) {
   c.adv.append(advRow);
   c.controls.append(row1, c.adv);
 
-  // 分类目录（常显，不折叠，无标题/面包屑；2026-11-15 主人定：
-  // 分类是主要筛选手段，chip 行本身已表达「有哪些组、当前选哪个」，标题与面包屑均为冗余）
+  // 表格次级筛选条（仅主线/剔走坏 + 概念组目录，无内容时自动整条隐藏）
+  c.mlTableFilter = 'all';
+  c.stSeg = el('span', { class: 'st-seg' });
   c.l1Box = el('div', { class: 'l1box' });
   c.l1Dir = el('div', { class: 'dir' });
   const l1Body = el('div', { class: 'l1-body' });
   l1Body.append(c.l1Dir);
   c.l1Box.append(l1Body);
+  c.subBar = el('div', { class: 'sec-subbar', hidden: '' });
+  c.subBar.append(c.stSeg, c.l1Box);
 
   c.status = el('div', { class: 'meta' }, '加载中…');
   c.body = el('div', { class: 'sec-stage' });
@@ -95,20 +119,45 @@ export function buildCardDom(c) {
     + '<b>方向由同一个数决定</b>：权重变化为正 ⇔ 活跃涨跌 > 大盘活跃涨跌，'
     + '所以「权重涨 + 活跃跌」只在<b>大盘活跃市值下跌</b>时出现，不是独立结构信号。'
     + '　<b>在榜</b> = 近 30 交易日进过同侧榜（前 / 后 10%）的天数。'
-    + '<br><b>驱动徽标</b>：<b>文字=驱动类型，颜色=价格方向</b>（红涨 / 绿跌）。'
-    + '只比两个百分比——<b>AMV 涨幅</b>与<b>价格涨幅</b>（同窗口、同单位）：'
-    + '<b>齐升</b>（AMV↑价↑）/ <b>虚涨</b>（AMV↑价↓，换手抬起来的）/ '
-    + '<b>独涨</b>（AMV↓价↑，换手在退）/ <b>齐跌</b>（AMV↓价↓）。'
-    + '<b>虚涨</b>用橙色强调——活跃市值在涨但价格在跌，<b>即使站上多头区间也不可信</b>。'
-    + '悬停可看两个百分比和差额（差额 = 换手贡献，pp）。结构观察，不是买卖信号。';
+    + '<br><b>主线徽标</b>：基于 0AMV 主线状态机（<b>主升</b> / <b>回调</b> / <b>观察</b> / <b>走坏</b>；非主线不标），'
+    + '悬停可看分级、在池天数与入出池依据；点顶部「主线池」可看全市场主线与龙头/中军明细。';
 
   c.noteFold = el('details', { class: 'sec-foot-fold' });
-  c.noteFold.append(el('summary', null, '口径与驱动徽标说明'), c.note);
+  c.noteFold.append(el('summary', null, '口径与主线徽标说明'), c.note);
 
-  root.append(c.controls, c.l1Box, c.status, c.body, c.noteFold);
+  root.append(c.controls, c.subBar, c.status, c.body, c.noteFold);
   c.host.append(root);
 
   c._paintControls();
+}
+
+function syncTopAux(c) {
+  const isMl = c.view === 'mainline';
+  if (c.levelSeg) c.levelSeg.hidden = isMl;
+  if (c.boardCtrls) c.boardCtrls.hidden = isMl;
+  if (c.adv) c.adv.hidden = isMl || !c.advOpen;
+  if (c.metaInline) c.metaInline.hidden = isMl || !c.metaInline.textContent;
+  if (c.l1Box) c.l1Box.hidden = isMl || !c._hasL1();
+  if (c.topRegimeBtn) {
+    const ml = c.mainline;
+    if (isMl || !ml || !ml.available) {
+      c.topRegimeBtn.hidden = true;
+    } else {
+      const reg = ml.amv_regime || {};
+      const mkt3 = ml.mkt_state3 || '';
+      const bull = mkt3 ? (mkt3 === '多') : (reg.state === '多');
+      const trans = mkt3 === '转换';
+      const hasThemes = ml.version === 'v3' || (Array.isArray(ml.macro_themes) && (ml.macro_themes.length > 0 || !!mkt3));
+      const nAcc = (ml.sectors || []).filter((s) => s.badge_key === 'accel').length;
+      const tail = hasThemes ? ('主线' + (ml.macro_themes || []).length + '条') : ('主升' + nAcc);
+      c.topRegimeBtn.hidden = false;
+      c.topRegimeBtn.className = 'sec-regime-pill ' + (bull ? 'bull' : (trans ? 'trans' : 'bear'));
+      c.topRegimeBtn.innerHTML = '<i></i>' + (bull ? '大盘多头' : (trans ? '大盘转换' : '大盘空头')) + ' · ' + tail;
+    }
+  }
+  if (c.subBar) {
+    c.subBar.hidden = isMl || ((c.stSeg ? c.stSeg.hidden : true) && (c.l1Box ? c.l1Box.hidden : true));
+  }
 }
 
 /** 重画工具条（层级/周期/视图高亮）。任何改 state 的路径都必须紧跟一次，
@@ -119,7 +168,13 @@ export function paintControls(c, opts) {
   c.levelSeg.append(seg(
     LEVEL_IDS.map((id) => ({ v: id, t: LEVEL_SHORT[id] })),
     c.level,
-    (v) => { c.level = v; c.drillL1 = null; c._paintControls(); c._loadAll(); },
+    (v) => {
+      c.level = v;
+      c.drillL1 = null;
+      if (v === 'INDEX' && c.view === 'mainline') c.view = 'table';
+      c._paintControls();
+      c._loadAll();
+    },
   ));
   c.periodSeg.textContent = '';
   c.periodSeg.append(seg(
@@ -139,52 +194,69 @@ export function paintControls(c, opts) {
     }
   }));
 
-  /* 结构标签筛选（单选取一）。
-   * 覆盖不足（超出 stock_state 的 31 日）时整排禁用并解释原因，
-   * 而不是留一排点了没反应的按钮。 */
   c._paintStFilter();
-
-  // 一级目录显隐：行业层（申万一级）与概念层（四组）都有归属
-  c.l1Box.hidden = !c._hasL1();
+  syncTopAux(c);
 }
 
 /** 结构标签筛选栏（2026-10-27）。
  *  只在「表格」视图且非指数层可用（网格/四象不筛，避免与它们的 Top-N 截断叠成两层）。
  *  当天没算出任何标签（超出 31 日覆盖）→ 禁用 + 提示。 */
-export function paintStFilter(c) {
+export function paintStFilter(c, lists) {
   if (!c.stSeg) return;
+  const mlMap = (c.mainline && c.mainline.by_code) || {};
+  const hasMl = !!(c.mainline && c.mainline.available);
+  const hidden = c.level === 'INDEX' || c.view !== 'table' || !hasMl;
+  c.stSeg.hidden = hidden;
   c.stSeg.textContent = '';
-  const idxMode = c.level === 'INDEX' || c.view !== 'table';
-  let nTagged = 0;
-  for (const k of Object.keys(c.flowMap || {})) {
-    const st = (c.flowMap[k] || {}).st;
-    if (st) nTagged++;
-  }
-  const noData = nTagged === 0;
-  const disabled = idxMode || noData;
+  if (hidden) return;
 
-  /* 四类短名：齐升 / 虚涨 / 独涨 / 齐跌。
-   * 2026-10-27 主人定：只比 AMV 涨幅与价格涨幅两个百分比，不分项。
-   * 因此不再依赖 stock_state（股本快照），**历史日期也能算**。 */
-  const items = [{ v: 'all', t: '全部' }].concat(
-    ['虚涨', '齐升', '齐跌', '独涨'].map((t) => ({ v: t, t })),
-  );
-  const box = seg(items, disabled ? 'all' : c.stFilter, (v) => {
-    if (disabled) return;
-    c.stFilter = v;
-    c._paintControls();
-    c._render();
-  });
-  if (disabled) {
-    box.classList.add('is-off');
-    box.title = idxMode
-      ? '驱动徽标只在「表格」视图的板块层可用'
-      : '该日缺 AMV 或价格数据';
-  } else {
-    box.title = '按 AMV 驱动筛选：虚涨（AMV涨但价格跌）/ 齐升 / 齐跌 / 独涨'
-      + '。徽标颜色表示价格方向：红涨 / 绿跌。';
+  const pool = lists ? [].concat(lists.topIn || [], lists.topOut || []) : [];
+  let nActive = 0, nBroken = 0;
+  for (const r of pool) {
+    const ml = mlMap[r.code];
+    const bk = ml && ml.badge_key;
+    if (bk === 'accel' || bk === 'pullback' || bk === 'watch') nActive++;
+    else if (bk === 'broken') nBroken++;
   }
-  c.stSeg.append(box);
+
+  const mkBtn = (label, cntTxt, active, onCls, tip, onClick) => {
+    const b = el('button', {
+      type: 'button',
+      class: 'sec-qbtn' + (active ? (' ' + onCls) : ''),
+      'aria-pressed': active ? 'true' : 'false',
+      title: tip,
+    });
+    b.append(document.createTextNode(label));
+    if (cntTxt !== '') b.append(el('span', { class: 'qn' }, cntTxt));
+    b.addEventListener('click', onClick);
+    return b;
+  };
+
+  c.stSeg.append(mkBtn(
+    '仅主线',
+    lists ? String(nActive) : '',
+    c.mlTableFilter === 'active',
+    'on-ml',
+    '只看 S/A/B 活跃主线板块（主升/回调/观察），隐藏非主线与走坏',
+    () => { c.mlTableFilter = (c.mlTableFilter === 'active') ? 'all' : 'active'; c._render(); },
+  ));
+  c.stSeg.append(mkBtn(
+    '剔走坏',
+    lists && nBroken ? ('-' + nBroken) : '',
+    c.mlTableFilter === 'no_broken',
+    'on-warn',
+    '剔除 C 级走坏出池板块，保留活跃主线与新轮动方向',
+    () => { c.mlTableFilter = (c.mlTableFilter === 'no_broken') ? 'all' : 'no_broken'; c._render(); },
+  ));
+  if (c.mlTableFilter !== 'all') {
+    const rb = el('button', {
+      type: 'button',
+      class: 'sec-qbtn is-reset',
+      title: '清空当前表格筛选，恢复全榜单',
+    }, '× 重置');
+    rb.addEventListener('click', () => { c.mlTableFilter = 'all'; c._render(); });
+    c.stSeg.append(rb);
+  }
 }
 
 export function syncSliders(c) {
@@ -269,8 +341,14 @@ export function onSearch(c) {
 
 export function renderMain(c) {
   if (c.destroyed || !c.rankRecent) return;
-  const C = c._buildCompute();
   c.body.textContent = '';
+  if (c.view === 'mainline') {
+    paintStFilter(c, null);
+    syncTopAux(c);
+    c.body.append(renderMainlineView(c));
+    return;
+  }
+  const C = c._buildCompute();
   const name = LEVEL_NAME[c.level] || c.level;
   const idxMode = c.level === 'INDEX';
   const lists = C.computeBoardLists(c.dayB);
@@ -278,18 +356,23 @@ export function renderMain(c) {
   if (c.view === 'table') {
     // 指数层（照 8002 setIdxPanels/renderIdxDetail）：左栏全列指数 + 右栏内联走势与数据
     if (idxMode) {
+      paintStFilter(c, null);
+      syncTopAux(c);
       c._renderIdx();
       return;
     }
+    paintStFilter(c, lists);
+    syncTopAux(c);
     const wrap = el('div', { class: 'panels' });
     const st = { dayB: c.dayB, winN: c._effectiveWin(), drillL1: c.drillL1, sortKey: c.sortKey, sortDir: c.sortDir };
     const common = {
-      C, state: st, flowMap: c.flowMap, idxMode,
+      C, state: st, flowMap: c.flowMap, flowMeta: c.flowMeta, idxMode,
+      mainlineMap: (c.mainline && c.mainline.by_code) || {},
       onSort: (k) => c._onSort(k),
       onOpen: (code, nm) => c._openDetail(code, nm, c.level),
       tipShow: (t, ev, moveOnly, hit) => c._tipShow(t, ev, moveOnly, hit),
       tipHide: () => c._tipHide(),
-      stFilter: c.stFilter,
+      mlTableFilter: c.mlTableFilter,
     };
     wrap.append(
       buildPanel(Object.assign({}, common, { side: 'in', title: name + ' · 活跃市值变化 前10%' })),
@@ -312,11 +395,14 @@ export function renderMain(c) {
     scope = { topIn: lists.topIn.slice(0, k), exitsIn: [],
       topOut: lists.topOut.slice(0, k), exitsOut: [], warmup: lists.warmup };
   }
+  paintStFilter(c, null);
+  syncTopAux(c);
   const rows = vizRows(idxMode ? null : scope, c.flowMap, null, idxRows);
   const hostBox = el('div');
   c.body.append(hostBox);
   const common = {
     rows, C, levelName: name, idxMode, flowMap: c.flowMap,
+    mainlineMap: (c.mainline && c.mainline.by_code) || {},
     vizTopQ: c.vizTopQ,
     dayA: c.dayA,
     onTopQ: (n) => { c.vizTopQ = n; c._render(); },
@@ -370,7 +456,7 @@ export function renderIdx(c) {
   wrap.append(buildPanel({
     side: 'in', title: '各大指数 · 全部（' + rows.length + '）', C,
     state: { dayB: c.dayB, winN: c._effectiveWin(), drillL1: c.drillL1, sortKey: c.sortKey, sortDir: c.sortDir },
-    flowMap: c.flowMap, idxMode: true,
+    flowMap: c.flowMap, flowMeta: c.flowMeta, idxMode: true,
     rowsAll: rows, selCode: c.idxSel,
     onSort: (k) => c._onSort(k),
     onSelect: (code) => { c.idxSel = code; c._renderIdx(); },

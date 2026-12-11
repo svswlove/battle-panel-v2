@@ -6,9 +6,12 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from app.shared.live_overlay import lookup_quote
 from app.shared.plugin_kit import load_sibling_module
+from app.shared.values import as_float
 
 _store = load_sibling_module(__file__, __package__ or "", "sector", "store")
+_live_pct = load_sibling_module(__file__, __package__ or "", "sector", "live_pct")
 
 _SCORES_CACHE: Dict[tuple, Dict[str, Dict[str, Any]]] = {}
 _SEC_RANK_CACHE: Dict[tuple, Dict[str, Dict[str, Any]]] = {}
@@ -264,6 +267,8 @@ def _build_members_full(ctx: Any, code: str, date: Optional[str], period: int,
         ds = _store._resolve_date(conn, date, owner=owner)
         if not ds:
             raise HTTPException(status_code=404, detail="no data")
+        latest_ds = ds if date is None else _store._resolve_date(conn, None, owner=owner)
+        is_latest = (date is None) or (ds == latest_ds)
         meta = _store._fetch(conn, "SELECT name FROM sector_meta WHERE level=? AND code=?",
                              (lv, code), owner=owner)
         sector_name = meta[0]["name"] if meta else None
@@ -367,9 +372,37 @@ def _build_members_full(ctx: Any, code: str, date: Optional[str], period: int,
         row["sec_rank"] = st.get("sec_rank")
         row["trail"] = st.get("trail") or []
         row["sec_total"] = len(codes)
+    ml_mod = getattr(owner, "_mainline", None)
+    sec_ml = ml_mod.enrich_members(ctx, code, shown) if ml_mod is not None else None
     out = {"code": code, "level": lv, "date": ds, "base_date": base, "period": period,
            "sector_name": sector_name, "n": len(shown), "n_total": n_total,
            "source": "full", "full": True, "rows": shown}
+    if is_latest and period == 1 and shown:
+        q_idx, phase, live_meta = _live_pct.get_stock_live_quotes(ctx, ds)
+        if q_idx and live_meta:
+            overlaid = False
+            for row in shown:
+                qrec = lookup_quote(q_idx, row.get("stock_code"))
+                spct = _live_pct.quote_pct(qrec)
+                if spct is not None:
+                    rp = round(spct, 2)
+                    row["real_pct"] = rp
+                    amv_p = row.get("amv_pct")
+                    row["diverge"] = round(amv_p - rp, 2) if amv_p is not None else None
+                    if "px_pct" in row:
+                        row["px_pct"] = rp
+                    if "close" in row and isinstance(qrec, dict):
+                        px_v = as_float(qrec.get("price"))
+                        if px_v is not None and px_v > 0:
+                            row["close"] = round(px_v, 2)
+                    overlaid = True
+            if overlaid:
+                out["real_pct_live"] = True
+                out["real_pct_date"] = live_meta["date"]
+                out["real_pct_asof"] = live_meta["asof"]
+                out["live_phase"] = phase
+    if sec_ml is not None:
+        out["sector_mainline"] = sec_ml
     if notice:
         out["notice"] = notice
     return out

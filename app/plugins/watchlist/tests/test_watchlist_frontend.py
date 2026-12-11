@@ -249,3 +249,67 @@ def test_dual_view_list_and_card_toggle() -> None:
     assert "wl-list-tbl" in src and "wl-view-btn" in src
     assert "if (S.view === 'card') hydrate();" in src
     assert "await loadAll();" not in src or "loadAll();\n    }," in src
+
+
+# ---------------------------------------------------------------- 0.4.0 重构回归
+
+
+def test_no_raw_rgba_colors() -> None:
+    """深色/浅色/护眼三主题一律走 semantic token 或 color-mix，禁止裸 rgb()/rgba()。"""
+    found = re.findall(r"rgba?\([^)]*\)", _src())
+    assert not found, "watchlist 前端出现裸 rgb/rgba 色值：%s" % found[:8]
+
+
+def test_summary_bar_and_focus_filters() -> None:
+    """分组体检摘要条 + 四类一键聚焦筛选 + 空筛选重置。"""
+    src = _src()
+    for token in ("wl-summary", "summaryBarHtml", "filterGroupItems",
+                  "data-filter", "reset-filter", "查看全组",
+                  "红灯", "买点", "近防线", "S/A核心"):
+        assert token in src, "缺分组摘要/筛选要素：%s" % token
+    # 筛选或非手动序时禁止覆盖全组顺序
+    assert "canReorder" in src, "拖拽改序缺筛选/排序状态守卫"
+
+
+def test_six_column_high_signal_stock_table() -> None:
+    """列表视图精简为 6 列高信号排布，去噪移除主力净额/5日背离/个股旧四态。"""
+    render_src = (PLUGIN_DIR / "frontend" / "render.js").read_text(encoding="utf-8")
+    for col in ("标的", "现价 / 涨跌%", "v6打分 & 板块位", "体检与要点提示", "关键防线"):
+        assert col in render_src, "6 列列表缺表头：%s" % col
+    for sort_key in ("data-sort=\"chg\"" , "data-sort=\"score\"", "data-sort=\"hint_tier\"", "data-sort=\"lv\""):
+        # 表头由 th() 动态拼接，校验 sort key 字面量在 listTableHtml 存在
+        key = sort_key.split('"')[1]
+        assert f"'{key}'" in render_src, "缺少排序键：%s" % key
+    # 去噪验证：个股表头不再包含主力/5日背离
+    m = re.search(r"export function listTableHtml\b(.+?)\n\}", render_src, re.S)
+    assert m, "找不到 listTableHtml"
+    tbl_body = m.group(1)
+    assert "5日背离" not in tbl_body and "'flow'" not in tbl_body and "'div'" not in tbl_body
+
+
+def test_v6_hints_single_source_integration() -> None:
+    """只读消费 /api/p/score/hints_map（5 分钟 TTL + 404 静默降级 + 选股同源胶囊）。"""
+    src = _src()
+    assert "/api/p/score/hints_map?codes=" in src, "未对接 /api/p/score/hints_map"
+    assert "HINTS_CACHE_MS" in src and "MOD.hints" in src, "缺 v6 hints 模块缓存与 TTL"
+    assert "e.status === 404" in src and "disabled = true" in src, "缺 404 静默降级"
+    for pill in ("1波建仓", "2波鱼身", "3波鱼尾", "平稳观察", "is-risk"):
+        assert pill in src, "缺同源体检胶囊或风险行高亮：%s" % pill
+
+
+def test_three_layer_card_view() -> None:
+    """卡片视图重构为清晰 3 层结构（顶栏/中区/底栏）+ 红灯/核心细边框。"""
+    fe_src = FRONTEND_JS.read_text(encoding="utf-8")
+    for cls in ("wl-wc-hd", "wl-wc-mid", "wl-wc-ft", "wl-card-sc", "wl-wc-hints", "is-risk", "is-core"):
+        assert cls in fe_src, "3 层卡片视图缺样式类：%s" % cls
+    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    assert data["version"] == "0.4.0", "plugin.json 版本号应升至 0.4.0"
+
+
+def test_hydrate_live_stocks_has_freshness_guard() -> None:
+    """live 卡片模式每 5s 刷新不得绕过 LIVE_TTL 重复拉取 /api/intraday/<code>。"""
+    spark_src = (PLUGIN_DIR / "frontend" / "spark.js").read_text(encoding="utf-8")
+    m = re.search(r"const hydrateLiveStocks = \(stocks\) => \{(.+?)\n  \};", spark_src, re.S)
+    assert m, "找不到 hydrateLiveStocks 实现"
+    body = m.group(1)
+    assert "fresh(S.live.get(" in body and "LIVE_TTL" in body, "hydrateLiveStocks 缺 LIVE_TTL 新鲜度守卫"

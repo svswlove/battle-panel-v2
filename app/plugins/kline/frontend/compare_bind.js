@@ -1,5 +1,5 @@
 /**
- * K 线插件 · 多股并列对比 · 交互绑定（组合拖选 / 游标 / 缩放平移 / Esc 与遮罩关闭）。
+ * K 线插件 · 多股并列对比 · 交互绑定（组合拖选 / 快捷胶囊 / 翻页 / DnD 排序 / 游标 / 缩放平移 / Esc 关闭）。
  */
 
 import {
@@ -18,6 +18,7 @@ import {
   zoomView,
 } from './compare_model.js?v=0.9.68';
 import {
+  DEFAULT_VIEW_SPAN,
   paintCellCanvas,
   renderQuoteAndReadout,
   visibleSlice,
@@ -35,6 +36,10 @@ export function bindCompareEvents(st, actions) {
     syncToolbarState,
     updateNote,
     failStatus,
+    pageBy,
+    reorderCells,
+    toggleVolDiff,
+    scheduleLiveTimer,
   } = actions;
 
   function paintCombo() {
@@ -65,7 +70,7 @@ export function bindCompareEvents(st, actions) {
     if (st.dom.btn) st.dom.btn.setAttribute('aria-expanded', 'true');
     paintCombo();
     if (st.dom.mat && typeof st.dom.mat.focus === 'function') {
-      try { st.dom.mat.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+      try { st.dom.mat.focus({ preventScroll: true }); } catch (e) {}
     }
   }
 
@@ -77,15 +82,30 @@ export function bindCompareEvents(st, actions) {
     if (st.dom.btn) st.dom.btn.setAttribute('aria-expanded', 'false');
   }
 
+  function switchPeriod(nextP) {
+    const np = normalizePeriod(nextP, null);
+    if (!np || np === st.period) return;
+    st.period = writePeriod(np);
+    if (np !== 'intraday') st.lastCandle = np;
+    st.view = { span: DEFAULT_VIEW_SPAN, offset: 0 };
+    st.cells.forEach((c) => { c.view = st.view; });
+    syncToolbarState();
+    if (typeof scheduleLiveTimer === 'function') scheduleLiveTimer();
+    loadAll();
+  }
+
   function applyCombo(rows, colsN) {
     const k = normalizeCombo(rows, colsN);
     const prevCols = st.cols;
     const prevCap = st.cap;
     st.cols = writeCols(k.cols);
     st.cap = writeCap(k.n);
+    st.rows = k.rows;
     st.dom.grid.setAttribute('data-cols', String(st.cols));
+    st.dom.grid.setAttribute('data-rows', String(st.rows));
     syncToolbarState();
     if (st.cap !== prevCap) {
+      st.page = 0;
       reshuffle().catch((err) => {
         console.warn('[kcmp] 换组合失败', err);
         failStatus('换组合失败：' + (err && err.message ? err.message : err));
@@ -93,10 +113,20 @@ export function bindCompareEvents(st, actions) {
       return;
     }
     if (st.cols !== prevCols) {
-      const raf = typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+      const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
       raf(redrawAllFromCache);
     }
+  }
+
+  if (st.dom.pop) {
+    st.dom.pop.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('[data-kcmp-preset]') : null;
+      if (!btn) return;
+      const parts = String(btn.getAttribute('data-kcmp-preset') || '').split('x');
+      if (parts.length !== 2) return;
+      closePop();
+      applyCombo(Number(parts[0]), Number(parts[1]));
+    });
   }
 
   if (st.dom.mat) {
@@ -108,7 +138,7 @@ export function bindCompareEvents(st, actions) {
       st.pop.anchor = { r: at.r, c: at.c };
       st.pop.cur = { r: at.r, c: at.c };
       st.pop.drag = true;
-      try { st.dom.mat.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      try { st.dom.mat.setPointerCapture(ev.pointerId); } catch (e) {}
       paintCombo();
     });
     st.dom.mat.addEventListener('pointermove', (ev) => {
@@ -121,7 +151,7 @@ export function bindCompareEvents(st, actions) {
     const commitPop = (ev) => {
       if (!st.pop.drag) return;
       st.pop.drag = false;
-      try { st.dom.mat.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      try { st.dom.mat.releasePointerCapture(ev.pointerId); } catch (e) {}
       const k = comboRect(st.pop.anchor.r, st.pop.anchor.c, st.pop.cur.r, st.pop.cur.c);
       closePop();
       applyCombo(k.rows, k.cols);
@@ -165,26 +195,19 @@ export function bindCompareEvents(st, actions) {
     if (t.closest('[data-kcmp-pop]')) return;
 
     const pb = t.closest('[data-kcmp-period]');
-    if (pb) {
-      const nextP = normalizePeriod(pb.getAttribute('data-kcmp-period'), null);
-      if (nextP && nextP !== st.period) {
-        st.period = writePeriod(nextP);
-        st.view = { span: 0, offset: 0 };
-        st.cells.forEach((c) => { c.view = st.view; });
-        syncToolbarState();
-        loadAll();
-      }
-      return;
-    }
+    if (pb) { switchPeriod(pb.getAttribute('data-kcmp-period')); return; }
 
     const cbtn = t.closest('[data-kcmp-combo]');
-    if (cbtn) {
-      if (st.pop.open) closePop(); else openPop();
-      return;
-    }
+    if (cbtn) { if (st.pop.open) closePop(); else openPop(); return; }
+
+    const pg = t.closest('[data-kcmp-pg]');
+    if (pg && typeof pageBy === 'function') { pageBy(Number(pg.getAttribute('data-kcmp-pg'))); return; }
+
+    if (t.closest('[data-kcmp-voldiff]') && typeof toggleVolDiff === 'function') { toggleVolDiff(); return; }
 
     if (t.closest('[data-kcmp-refresh]')) {
-      loadAll();
+      st.quoteMap = null;
+      loadAll({ force: true });
     }
   });
 
@@ -195,6 +218,7 @@ export function bindCompareEvents(st, actions) {
       if (nextSort === st.sort) return;
       st.sort = writeSort(nextSort);
       st.quoteMap = null;
+      st.page = 0;
       reshuffle().catch((err) => {
         console.warn('[kcmp] 换排序失败', err);
         failStatus('换排序失败：' + (err && err.message ? err.message : err));
@@ -203,6 +227,20 @@ export function bindCompareEvents(st, actions) {
   }
 
   st.dom.grid.addEventListener('pointermove', (ev) => {
+    const dg = st.drag;
+    if (dg) {
+      const dx = ev.clientX - dg.x0;
+      if (!dg.moved && Math.abs(dx) > 3) dg.moved = true;
+      if (!dg.moved) return;
+      const inner = Math.max(1, (dg.cell.plotW || 1) - dg.cell.padL - dg.cell.padR);
+      const shift = Math.round(dx * (dg.nVis / inner));
+      const nextOffset = Math.max(0, Math.min(dg.n - dg.span, dg.offset0 + shift));
+      if (nextOffset === st.view.offset) return;
+      clearCursor();
+      applyView({ span: dg.span, offset: nextOffset });
+      repaintCells();
+      return;
+    }
     const plot = ev.target && ev.target.closest ? ev.target.closest('.kcmp-plot') : null;
     if (!plot) { clearCursor(); return; }
     const cellEl = plot.closest('.kcmp-cell');
@@ -213,22 +251,14 @@ export function bindCompareEvents(st, actions) {
     const localX = ev.clientX - rect.left;
     const idx = indexFromX(localX, cell.padL, rect.width - cell.padR, cell.n);
     if (idx === null) { clearCursor(); return; }
-    if (st.cursor && st.cursor.refCode === cell.code && st.cursor.refIdx === idx && st.cursor.refN === cell.n) {
-      return;
-    }
+    if (st.cursor && st.cursor.refCode === cell.code && st.cursor.refIdx === idx && st.cursor.refN === cell.n) return;
     st.cursor = { refCode: cell.code, refIdx: idx, refN: cell.n };
     if (st.raf) return;
-    const raf = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
-    st.raf = raf(() => {
-      st.raf = 0;
-      if (!st.closed) applyCursor();
-    });
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    st.raf = raf(() => { st.raf = 0; if (!st.closed) applyCursor(); });
   });
 
-  st.dom.grid.addEventListener('pointerleave', () => {
-    clearCursor();
-  });
+  st.dom.grid.addEventListener('pointerleave', () => clearCursor());
 
   function repaintCells() {
     for (let i = 0; i < st.cells.length; i += 1) {
@@ -255,7 +285,7 @@ export function bindCompareEvents(st, actions) {
     const rect = plot.getBoundingClientRect();
     const idx = indexFromX(ev.clientX - rect.left, cell.padL, rect.width - cell.padR, vs.bars.length);
     const next = zoomView({ span: st.view.span || n, offset: st.view.offset }, {
-      n: n, nVis: vs.bars.length, idx: idx, factor: ev.deltaY > 0 ? 1.2 : (1 / 1.2),
+      n, nVis: vs.bars.length, idx, factor: ev.deltaY > 0 ? 1.2 : (1 / 1.2),
     });
     if (next.span === (st.view.span || n) && next.offset === st.view.offset) return;
     clearCursor();
@@ -266,32 +296,17 @@ export function bindCompareEvents(st, actions) {
   st.dom.grid.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0 || st.period === 'intraday') return;
     const plot = ev.target && ev.target.closest ? ev.target.closest('.kcmp-plot') : null;
-    if (!plot) return;
+    if (!plot || (ev.target && ev.target.closest && ev.target.closest('button'))) return;
     const cell = st.cells.find((c) => c.el === plot.closest('.kcmp-cell'));
     if (!cell || !cell.ready || !cell.data || cell.data.kind !== 'daily') return;
     const n = cell.data.bars.length;
     const span = Math.max(1, Math.min(st.view.span || n, n));
     st.drag = {
-      x0: ev.clientX, offset0: st.view.offset, span: span, n: n,
-      nVis: visibleSlice(cell).bars.length, cell: cell, moved: false,
+      x0: ev.clientX, offset0: st.view.offset, span, n,
+      nVis: visibleSlice(cell).bars.length, cell, moved: false,
     };
-    try { plot.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+    try { plot.setPointerCapture(ev.pointerId); } catch (e) {}
     plot.classList.add('is-drag');
-  });
-
-  st.dom.grid.addEventListener('pointermove', (ev) => {
-    const dg = st.drag;
-    if (!dg) return;
-    const dx = ev.clientX - dg.x0;
-    if (!dg.moved && Math.abs(dx) > 3) dg.moved = true;
-    if (!dg.moved) return;
-    const inner = Math.max(1, (dg.cell.plotW || 1) - dg.cell.padL - dg.cell.padR);
-    const shift = Math.round(dx * (dg.nVis / inner));
-    const nextOffset = Math.max(0, Math.min(dg.n - dg.span, dg.offset0 + shift));
-    if (nextOffset === st.view.offset) return;
-    clearCursor();
-    applyView({ span: dg.span, offset: nextOffset });
-    repaintCells();
   });
 
   st.dom.grid.addEventListener('pointerup', (ev) => {
@@ -308,22 +323,66 @@ export function bindCompareEvents(st, actions) {
   st.dom.grid.addEventListener('dblclick', (ev) => {
     if (st.period === 'intraday') return;
     if (!(ev.target && ev.target.closest && ev.target.closest('.kcmp-plot'))) return;
-    applyView({ span: 0, offset: 0 });
+    applyView({ span: DEFAULT_VIEW_SPAN, offset: 0 });
     repaintCells();
   });
 
   st.dom.grid.addEventListener('click', (ev) => {
     if (st.suppressClick) { st.suppressClick = false; return; }
+    const t = ev.target && ev.target.closest ? ev.target : null;
+    if (!t) return;
+    if (t.closest('[data-kcmp-to-daily]')) { ev.stopPropagation(); switchPeriod('d'); return; }
     if (ev.detail > 1) return;
-    const cellEl = ev.target && ev.target.closest ? ev.target.closest('.kcmp-cell') : null;
+    const cellEl = t.closest('.kcmp-cell');
     if (!cellEl) return;
     const cell = st.cells.find((c) => c.el === cellEl);
     if (!cell) return;
+    const fullList = (st.orderedCodes && st.orderedCodes.length) ? st.orderedCodes.slice() : st.allCodes.slice();
     document.dispatchEvent(new CustomEvent('panel:open-kline', {
-      detail: { code: cell.code, name: cell.name || '' },
+      detail: { code: cell.code, name: cell.name || '', list: fullList },
       cancelable: true,
     }));
   });
+
+  // HTML5 卡头拖拽换位
+  let dragCode = null;
+  let dropEl = null;
+  const clearDnd = () => {
+    if (dropEl) { dropEl.classList.remove('is-drop'); dropEl = null; }
+    const dr = st.dom.grid && st.dom.grid.querySelector('.kcmp-cell.is-dragging');
+    if (dr) dr.classList.remove('is-dragging');
+    dragCode = null;
+  };
+  st.dom.grid.addEventListener('dragstart', (ev) => {
+    const hd = ev.target && ev.target.closest ? ev.target.closest('.kcmp-hd') : null;
+    const cellEl = hd && hd.closest('.kcmp-cell');
+    if (!cellEl) { ev.preventDefault(); return; }
+    dragCode = cellEl.getAttribute('data-code') || '';
+    cellEl.classList.add('is-dragging');
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = 'move';
+      try { ev.dataTransfer.setData('text/plain', dragCode); } catch (e) {}
+    }
+  });
+  st.dom.grid.addEventListener('dragover', (ev) => {
+    if (!dragCode) return;
+    const cellEl = ev.target && ev.target.closest ? ev.target.closest('.kcmp-cell') : null;
+    if (!cellEl) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    if (dropEl && dropEl !== cellEl) dropEl.classList.remove('is-drop');
+    dropEl = cellEl;
+    if (cellEl.getAttribute('data-code') !== dragCode) cellEl.classList.add('is-drop');
+  });
+  st.dom.grid.addEventListener('drop', (ev) => {
+    if (!dragCode) return;
+    ev.preventDefault();
+    const cellEl = ev.target && ev.target.closest ? ev.target.closest('.kcmp-cell') : null;
+    const toCode = cellEl ? cellEl.getAttribute('data-code') : null;
+    if (toCode && toCode !== dragCode && typeof reorderCells === 'function') reorderCells(dragCode, toCode);
+    clearDnd();
+  });
+  st.dom.grid.addEventListener('dragend', clearDnd);
 
   let downOnScrim = false;
   let upOnScrim = false;
@@ -332,24 +391,28 @@ export function bindCompareEvents(st, actions) {
   root.addEventListener('click', (ev) => {
     if (ev.target !== root) return;
     const both = downOnScrim && upOnScrim;
-    downOnScrim = false;
-    upOnScrim = false;
+    downOnScrim = false; upOnScrim = false;
     if (both) closeCompare();
   });
 
   st._onKey = (ev) => {
-    if (ev.key !== 'Escape') return;
-    if (st.pop.open) {
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
-      closePop();
+    const ov = (typeof window !== 'undefined' && window.__v2Overlay) || null;
+    const isTop = !ov || typeof ov.top !== 'function' || ov.top() === OVERLAY_KEY;
+    if (ev.key === 'Escape') {
+      if (st.pop.open) { ev.preventDefault(); ev.stopImmediatePropagation(); closePop(); return; }
+      if (!isTop) return;
+      ev.preventDefault(); ev.stopImmediatePropagation(); closeCompare();
       return;
     }
-    const ov = (typeof window !== 'undefined' && window.__v2Overlay) || null;
-    if (ov && typeof ov.top === 'function' && ov.top() !== OVERLAY_KEY) return;
-    ev.preventDefault();
-    ev.stopImmediatePropagation();
-    closeCompare();
+    if (!isTop || st.pop.open) return;
+    const tg = ev.target && ev.target.tagName;
+    if (tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT') return;
+    if (ev.key === 'PageDown' && typeof pageBy === 'function') { ev.preventDefault(); pageBy(1); }
+    else if (ev.key === 'PageUp' && typeof pageBy === 'function') { ev.preventDefault(); pageBy(-1); }
+    else if (ev.key === ' ' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      switchPeriod(st.period === 'intraday' ? (st.lastCandle || 'd') : 'intraday');
+    }
   };
   document.addEventListener('keydown', st._onKey, true);
 
@@ -361,12 +424,9 @@ export function bindCompareEvents(st, actions) {
   window.addEventListener('resize', st._onResize);
 
   if (typeof MutationObserver === 'function' && document.documentElement) {
-    st._mo = new MutationObserver(() => {
-      if (!st.closed) redrawAllFromCache();
-    });
+    st._mo = new MutationObserver(() => { if (!st.closed) redrawAllFromCache(); });
     st._mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-fs'] });
   }
-
   if (typeof ResizeObserver === 'function' && st.dom.grid) {
     st._ro = new ResizeObserver(() => {
       if (st.closed) return;

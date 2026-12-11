@@ -1,17 +1,13 @@
 // 面板 v2 壳：拉取 /_plugins，动态 import 插件 frontend.js，挂载卡片与全局导航/浮层桥。
 import { createCaliberController } from './shell_caliber.js';
 import { createStageShield, createReqTracker } from './shell_feedback.js';
-import {
-  buildThemeSel as _buildThemeSel,
-  buildFsSeg as _buildFsSeg,
-  buildFxSeg as _buildFxSeg,
-  applyTheme as _applyTheme,
-  pushThemeToFrames as _pushThemeToFrames,
-} from './shell_theme.js';
+import { buildThemeSel as _buildThemeSel, buildFsSeg as _buildFsSeg, buildFxSeg as _buildFxSeg, applyTheme as _applyTheme, pushThemeToFrames as _pushThemeToFrames } from './shell_theme.js';
 import { createStatusController } from './shell_status.js';
 import { bindSearchController, searchKindOf } from './shell_search.js';
 import { createNavController, navItems, flattenCards } from './shell_nav.js';
 import { initOverlayBridge } from './shell_overlays.js';
+import { createShellFx, normalizeFx } from './shell_fx.js';
+import { initStockHoverCard } from './shell_hover_card.js';
 
 // 两套 localStorage 键并存（panel_* 旧入口优先，写入两套同步）。
 const LS_THEMES = ['panel_theme', 'shell_theme'];
@@ -49,7 +45,7 @@ const state = {
   selectSeq: 0,
   theme: normalizeTheme(lsGetAny(LS_THEMES, DEFAULT_THEME)),
   fs: lsGetAny(LS_FSS, DEFAULT_FS),
-  fx: lsGetAny(LS_FXS, DEFAULT_FX),
+  fx: normalizeFx(lsGetAny(LS_FXS, DEFAULT_FX)),
   engineCode: null,
   statusTimer: null,
   note: null,
@@ -78,6 +74,7 @@ const el = {
   btnRestart: document.getElementById('btn-restart'),
   btnReload: document.getElementById('btn-reload'),
   svcMsg: document.getElementById('svc-msg'),
+  main: document.getElementById('main'),
   stage: document.getElementById('stage'),
   stageShield: document.getElementById('stage-shield'),
   shTitle: document.getElementById('sh-title'),
@@ -116,7 +113,10 @@ function lsSetAll(keys, value) {
 }
 
 const { showBanner, loadCaliber, toast, setMsg, makeErrorCard } = createCaliberController(el);
-const { openSettings, closeSettings, toggleSettings, refreshStatus, doRestart } = createStatusController({ el, state, setMsg });
+const shellFx = createShellFx({ el, state });
+const segPills = [];
+const syncSegPills = function () { segPills.forEach(function (p) { p.update({ immediate: true }); }); };
+const { openSettings, closeSettings, toggleSettings, refreshStatus, doRestart } = createStatusController({ el, state, setMsg, onOpenSettings: syncSegPills });
 
 function pluginBase(id) { return '/plugins/' + encodeURIComponent(id) + '/'; }
 function clearStage() {
@@ -143,7 +143,11 @@ const reqTracker = {
     if (bgRefreshDepth > 0) return false;
     return _reqTrackerInner.enter(kind);
   },
-  leave(ok) { return _reqTrackerInner.leave(ok); },
+  leave(ok) {
+    const r = _reqTrackerInner.leave(ok);
+    if (ok && !stageShield.visible) shellFx.pulseTopBar('flash');
+    return r;
+  },
 };
 
 function makeCtx(plugin, card) {
@@ -192,11 +196,13 @@ function buildThemeSel() {
     seg: el.themeSeg,
     state,
     normalizeTheme,
+    onPillSync: function () { if (segPills[0]) segPills[0].update(); },
     onSelect: function (code, mark) {
       state.theme = code;
       lsSetAll(LS_THEMES, state.theme);
       mark();
       _applyTheme(state, DEFAULT_FX);
+      shellFx.syncTheme();
       _pushThemeToFrames(state, THEME_MSG);
     },
   });
@@ -205,6 +211,7 @@ function buildFsSeg() {
   _buildFsSeg({
     seg: el.fsSeg,
     state,
+    onPillSync: function () { if (segPills[1]) segPills[1].update(); },
     onSelect: function (fs, mark) {
       state.fs = fs;
       lsSetAll(LS_FSS, state.fs);
@@ -219,11 +226,13 @@ function buildFxSeg() {
     seg: el.fxSeg,
     state,
     defaultFx: DEFAULT_FX,
+    onPillSync: function () { if (segPills[2]) segPills[2].update(); },
     onSelect: function (fx, mark) {
-      state.fx = fx;
+      state.fx = normalizeFx(fx);
       lsSetAll(LS_FXS, state.fx);
       mark();
       _applyTheme(state, DEFAULT_FX);
+      shellFx.setFx(state.fx);
     },
   });
 }
@@ -235,12 +244,14 @@ function bindThemeFromParent() {
     if (typeof d.theme === 'string' && d.theme) state.theme = normalizeTheme(d.theme);
     if (typeof d.fs === 'string' && d.fs) state.fs = d.fs;
     _applyTheme(state, DEFAULT_FX);
+    shellFx.syncTheme();
     if (el.themeSeg) {
       for (const btn of el.themeSeg.querySelectorAll('button')) {
         const on = btn.dataset.theme === state.theme;
         btn.classList.toggle('active', on);
         btn.setAttribute('aria-checked', on ? 'true' : 'false');
       }
+      if (segPills[0]) segPills[0].update({ immediate: true });
     }
   });
 }
@@ -359,6 +370,7 @@ async function selectCard(key, args) {
   const seq = ++state.selectSeq;
   pendingArgs = args || null;
   const shieldSeq = stageShield.begin('正在加载「' + meta.title + '」…', '正在等待服务器返回数据');
+  shellFx.pulseTopBar('busy');
   syncNavActive(meta.key);
 
   await unmountActive();
@@ -394,6 +406,7 @@ async function selectCard(key, args) {
   } catch (err) {
     if (seq !== state.selectSeq) { host.remove(); return; }
     stageShield.end(shieldSeq);
+    shellFx.pulseTopBar('idle');
     syncNavActive(null);
     console.error('[shell] 加载卡片失败', meta.key, err);
     el.stage.append(makeErrorCard('卡片 ' + meta.title + ' 加载失败', err));
@@ -413,6 +426,8 @@ async function selectCard(key, args) {
     stageShield.end(shieldSeq);
     syncNavActive(null);
     playCardEnter(host);
+    shellFx.pulseTopBar('flash');
+    shellFx.animateStageEntrance(host);
     startRefreshTimer(impl);
     if (state.note && typeof state.note.refresh === 'function') {
       try { state.note.refresh(); } catch (noteErr) { /* 忽略 */ }
@@ -420,6 +435,7 @@ async function selectCard(key, args) {
   } catch (err) {
     if (seq !== state.selectSeq) { host.remove(); return; }
     stageShield.end(shieldSeq);
+    shellFx.pulseTopBar('idle');
     syncNavActive(null);
     console.error('[shell] mount 失败', meta.key, err);
     host.textContent = '';
@@ -545,10 +561,12 @@ _applyTheme(state, DEFAULT_FX);
 buildThemeSel();
 buildFsSeg();
 buildFxSeg();
+segPills.push(shellFx.attachSegPill(el.themeSeg), shellFx.attachSegPill(el.fsSeg), shellFx.attachSegPill(el.fxSeg));
 bindChrome();
 bindKlineBridge();
 bindCardJump();
 bindCtxMenu();
+const hoverCardCtl = initStockHoverCard({ noteModeOn, segPills, attachSegPill: shellFx.attachSegPill });
 bindNavKeys();
 bindThemeFromParent();
 bindNote().catch(function (err) { console.warn('[shell] 标注模块未就绪', err); });
@@ -568,6 +586,8 @@ state.statusTimer = setInterval(function () {
 }, 5000);
 window.addEventListener('beforeunload', function () {
   stopRefreshTimer();
+  shellFx.destroy();
+  hoverCardCtl.destroy();
   if (state.statusTimer) { clearInterval(state.statusTimer); state.statusTimer = null; }
 });
 

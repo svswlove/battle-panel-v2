@@ -22,9 +22,12 @@ _minute = load_sibling_module(__file__, __package__ or "", "sector", "minute")
 _cards = load_sibling_module(__file__, __package__ or "", "sector", "cards")
 _track = load_sibling_module(__file__, __package__ or "", "sector", "track")
 _root_routes = load_sibling_module(__file__, __package__ or "", "sector", "root_routes")
+_mainline = load_sibling_module(__file__, __package__ or "", "sector", "mainline")
+_live_pct = load_sibling_module(__file__, __package__ or "", "sector", "live_pct")
 
 IDX_CODES = _track.IDX_CODES
 IDX_CACHE_TTL = _track.IDX_CACHE_TTL
+IDX_POSTCLOSE_TTL = _track.IDX_POSTCLOSE_TTL
 _IDX_LOCK = _track._IDX_LOCK
 _IDX_CACHE = _track._IDX_CACHE
 build_sector_card = _cards.build_sector_card
@@ -123,7 +126,8 @@ def _flow_disk_key(period: int, level: Optional[str]) -> str:
     return _store._flow_disk_key(period, level)
 
 
-def _apply_all_real_pct(ctx: Any, conn: Any, fl: Dict[str, Any], ds: str, period: int) -> None:
+def _apply_all_real_pct(ctx: Any, conn: Any, fl: Dict[str, Any], ds: str, period: int,
+                        allow_live: bool = True) -> None:
     """把 `fl['real_pct']['ALL']`（沪深全A）覆写为通达信 880008（全A等权）区间涨跌；取不到保留原值。"""
     if "ALL" not in (fl.get("real_pct") or {}):
         return
@@ -134,16 +138,19 @@ def _apply_all_real_pct(ctx: Any, conn: Any, fl: Dict[str, Any], ds: str, period
     if len(dates) < 2:
         return
     d_s, d_lo = str(ds).replace("-", ""), str(dates[-1]).replace("-", "")
-    try:
-        bars = q.daily_bars(ALL_A_GLB, 500)
-    except Exception:  # noqa: BLE001
-        return
-    closes: Dict[str, float] = {}
-    for b in bars or []:
-        t, c = getattr(b, "time", None), getattr(b, "close", None)
-        if t is not None and c is not None:
-            closes[t.strftime("%Y%m%d")] = float(c)
-    v = _store._pct(closes.get(d_s), closes.get(d_lo))
+    latest_ds = _store._resolve_date(conn, None, owner=_owner())
+    v = _live_pct.live_all_a_pct(ctx, ds) if (allow_live and latest_ds == ds and period == 1) else None
+    if v is None:
+        try:
+            bars = _live_pct.daily_bars_cached(ctx, q, ALL_A_GLB, 500)
+        except Exception:  # noqa: BLE001
+            return
+        closes: Dict[str, float] = {}
+        for b in bars or []:
+            t, c = getattr(b, "time", None), getattr(b, "close", None)
+            if t is not None and c is not None:
+                closes[t.strftime("%Y%m%d")] = float(c)
+        v = _store._pct(closes.get(d_s), closes.get(d_lo))
     if v is None:
         return
     fl["real_pct"]["ALL"] = v
@@ -176,6 +183,8 @@ def build_rank(ctx: Any, date: Optional[str], level: str, period: int) -> Dict[s
         ds = _store._resolve_date(conn, date, owner=owner)
         if not ds:
             return {"error": "no data"}
+        latest_ds = ds if date is None else _store._resolve_date(conn, None, owner=owner)
+        is_latest = (date is None) or (ds == latest_ds)
         rows = _fetch(conn,
                       "SELECT code, name, amv, share, rank FROM sector_daily "
                       "WHERE date=? AND level=? ORDER BY code", (ds, level))
@@ -195,7 +204,24 @@ def build_rank(ctx: Any, date: Optional[str], level: str, period: int) -> Dict[s
                     "amv_pct": fl["amv_pct"].get(r["code"]),
                     "real_pct": fl["real_pct"].get(r["code"]),
                     "diverge": fl["diverge"].get(r["code"])})
-    return {"date": ds, "level": level, "period": period, "n": len(out), "rows": out}
+    resp: Dict[str, Any] = {"date": ds, "level": level, "period": period, "n": len(out), "rows": out}
+    if is_latest and period == 1 and out:
+        board_pct, phase, live_meta = _live_pct.get_board_live_pct(
+            ctx, ds, extra_codes=[r["code"] for r in out], owner=owner,
+        )
+        if board_pct and live_meta:
+            applied = False
+            for row in out:
+                if row["code"] in board_pct:
+                    row["real_pct"] = board_pct[row["code"]]
+                    amv_p = row.get("amv_pct")
+                    row["diverge"] = round(amv_p - row["real_pct"], 2) if amv_p is not None else None
+                    applied = True
+            if applied:
+                resp["real_pct_live"] = True
+                resp["real_pct_date"] = live_meta["date"]
+                resp["live_phase"] = phase
+    return resp
 
 
 def build_rank_top(ctx: Any, date: Optional[str], level: str, n: int) -> Dict[str, Any]:
@@ -238,20 +264,40 @@ def build_series(ctx: Any, code: str, level: Optional[str], days: int, period: i
         if code == "ALL":
             _apply_all_real_pct(ctx, conn, fl, ds, period)
     members = _store._pool_members(ctx, owner=owner)
-    return {"code": code, "level": lv, "name": rows[-1]["name"] or meta.get("name"),
-            "l1": meta.get("l1"), "ma_n": MA_N, "n_members": members.get(code),
-            "dates": [r["date"] for r in rows],
-            "amv": [_store._amv_int(v * 1e8) for v in amv],
-            "ma": [_store._amv_int(v * 1e8) for v in ma],
-            "weight": [_store._weight_int(r["share"]) for r in rows],
-            "rank": [r["rank"] for r in rows],
-            "real_pct": fl["real_pct"].get(code),
-            "amv_pct": fl["amv_pct"].get(code),
-            "diverge": fl["diverge"].get(code),
-            "flow_calc": fl["flow_calc"].get(code),
-            "flow_main": fl["flow_main"].get(code),
-            "period": period,
-            "unit": "flow_calc=亿元（涨跌成交额差·自算）｜flow_main=万元（主力动向·eltdx）"}
+    real_pct = fl["real_pct"].get(code)
+    amv_pct = fl["amv_pct"].get(code)
+    diverge = fl["diverge"].get(code)
+    live_applied = False
+    live_meta = None
+    phase = ""
+    if period == 1:
+        board_pct, phase, live_meta = _live_pct.get_board_live_pct(
+            ctx, ds, extra_codes=[code], owner=owner,
+        )
+        if board_pct and live_meta and code in board_pct:
+            real_pct = board_pct[code]
+            diverge = round(amv_pct - real_pct, 2) if amv_pct is not None else None
+            live_applied = True
+    out = {"code": code, "level": lv, "name": rows[-1]["name"] or meta.get("name"),
+           "l1": meta.get("l1"), "ma_n": MA_N, "n_members": members.get(code),
+           "dates": [r["date"] for r in rows],
+           "amv": [_store._amv_int(v * 1e8) for v in amv],
+           "ma": [_store._amv_int(v * 1e8) for v in ma],
+           "weight": [_store._weight_int(r["share"]) for r in rows],
+           "rank": [r["rank"] for r in rows],
+           "real_pct": real_pct,
+           "amv_pct": amv_pct,
+           "diverge": diverge,
+           "flow_calc": fl["flow_calc"].get(code),
+           "flow_main": fl["flow_main"].get(code),
+           "period": period,
+           "unit": "flow_calc=亿元（涨跌成交额差·自算）｜flow_main=万元（主力动向·eltdx）"}
+    if live_applied and live_meta:
+        out["real_pct_live"] = True
+        out["real_pct_date"] = live_meta["date"]
+        out["real_pct_asof"] = live_meta["asof"]
+        out["live_phase"] = phase
+    return out
 
 
 def build_contrib(ctx: Any, code: str, date: Optional[str], period: int) -> Dict[str, Any]:
@@ -283,12 +329,15 @@ def build_board_flow(ctx: Any, date: Optional[str], period: int,
         ds = _store._resolve_date(conn, date, owner=owner)
         if not ds:
             return {"error": "no data"}
+        latest_ds = ds if date is None else _store._resolve_date(conn, None, owner=owner)
+        is_latest = (date is None) or (ds == latest_ds)
         stamp = _db_stamp(conn)
         ck = ("bf", ds, period, level, stamp)
         with _CACHE_LOCK:
             hit = _FLOW_CACHE.get(ck)
         if hit is not None:
-            return hit
+            res, _ = _live_pct.overlay_board_flow(ctx, hit, ds, is_latest=is_latest, owner=owner)
+            return res
         dk = _flow_disk_key(period, level)
         if postclose:
             stored = _store._flow_disk_get(ctx, dk, ds, stamp)
@@ -297,9 +346,10 @@ def build_board_flow(ctx: Any, date: Optional[str], period: int,
                     if len(_FLOW_CACHE) >= _CACHE_MAX:
                         _FLOW_CACHE.clear()
                     _FLOW_CACHE[ck] = stored
-                return stored
+                res, _ = _live_pct.overlay_board_flow(ctx, stored, ds, is_latest=is_latest, owner=owner)
+                return res
         fl = _board_flow(conn, ds, period, level, None)
-        _apply_all_real_pct(ctx, conn, fl, ds, period)
+        _apply_all_real_pct(ctx, conn, fl, ds, period, allow_live=False)
         allowed = None
         if level:
             allowed = {m["code"] for m in _fetch(conn, "SELECT code FROM sector_meta WHERE level=?", (level,))}
@@ -330,9 +380,10 @@ def build_board_flow(ctx: Any, date: Optional[str], period: int,
         if len(_FLOW_CACHE) >= _CACHE_MAX:
             _FLOW_CACHE.clear()
         _FLOW_CACHE[ck] = out
-    if postclose:
+    res, live_applied = _live_pct.overlay_board_flow(ctx, out, ds, is_latest=is_latest, owner=owner)
+    if postclose and not live_applied:
         _store._flow_disk_put(ctx, dk, ds, stamp, out)
-    return out
+    return res
 
 
 def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
@@ -385,8 +436,8 @@ def _track_stale(last_ts: Any, now: Optional[Any] = None) -> tuple:
     return _track._track_stale(last_ts, now=now)
 
 
-def idx_series_map(ctx: Any, date8: str) -> Dict[str, List[tuple]]:
-    return _track.idx_series_map(ctx, date8, owner=_owner())
+def idx_series_map(ctx: Any, date8: str, now_dt: Optional[Any] = None) -> Dict[str, List[tuple]]:
+    return _track.idx_series_map(ctx, date8, owner=_owner(), now_dt=now_dt)
 
 
 def fill_idx_chg(ctx: Any, snaps: Any, date8: str,
@@ -516,6 +567,17 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/track_backfill_status")
     def track_backfill_status() -> Dict[str, Any]:
         return build_backfill_status(ctx)
+
+    @router.get("/mainline")
+    def mainline(
+        level: Optional[str] = Query(default=None),
+        ver: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        return _mainline.build_mainline(ctx, level=level, ver=ver)
+
+    @router.get("/mainline_v3")
+    def mainline_v3(level: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+        return _mainline.build_mainline(ctx, level=level, ver="v3")
 
     return router
 

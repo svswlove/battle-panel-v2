@@ -3,10 +3,11 @@
 const STATUS_CLASS = { RUNNING: 's-running', DOWN: 's-down' };
 const STATUS_LABEL = { RUNNING: '运行中', DOWN: '服务未连接' };
 
-export function createStatusController({ el, state, setMsg }) {
+export function createStatusController({ el, state, setMsg, onOpenSettings }) {
   function openSettings() {
     if (el.drawer) el.drawer.classList.add('on');
     if (el.scrim) el.scrim.classList.add('on');
+    if (typeof onOpenSettings === 'function') onOpenSettings();
     refreshStatus();
   }
 

@@ -21,6 +21,14 @@ from app.shared.holdings import (
     trade_mode,
     worst_severity,
 )
+from app.shared.live_overlay import (
+    aggregate_board_pct,
+    build_quote_index,
+    get_live_snapshot,
+    load_l2_track_live_pct,
+    lookup_quote,
+    should_overlay,
+)
 from app.shared.panel_io import (
     db_conn_503,
     db_conn_opt,
@@ -157,3 +165,125 @@ def test_panel_io_and_holdings() -> None:
             pass
     assert db_rows_safe(object(), "SELECT 1") == []
     assert paper_holdings_view(ctx, None)["source_missing"] is True
+
+
+def test_live_overlay_helpers_and_collision_guard() -> None:
+    # 1. build_quote_index & lookup_quote（含 000001.SH vs 000001.SZ 防串台）
+    qmap = {
+        "000001.SH": {"code": "000001.SH", "price": 3650.0, "pct": 0.5},
+        "000001.SZ": {"code": "000001.SZ", "price": 12.1, "pct": 1.2},
+        "600519.SH": {"code": "600519.SH", "price": 1500.0, "pct": 2.0},
+    }
+    idx = build_quote_index(qmap)
+    assert lookup_quote(idx, "000001.SH")["price"] == 3650.0
+    assert lookup_quote(idx, "sh000001")["price"] == 3650.0
+    assert lookup_quote(idx, "000001.SZ")["price"] == 12.1
+    assert lookup_quote(idx, "sz000001")["price"] == 12.1
+    assert lookup_quote(idx, "000001")["price"] == 12.1  # 裸 6 位归属平安银行（SZ），绝不串到上证指数
+    assert lookup_quote(idx, "sh600519")["price"] == 1500.0
+    assert lookup_quote(idx, "600519")["price"] == 1500.0
+    # 显式后缀不跨市误命中
+    assert lookup_quote({"000001.SZ": qmap["000001.SZ"], "000001": qmap["000001.SZ"]}, "000001.SH") is None
+
+    # 2. should_overlay & get_live_snapshot（安全委派 + 极简 mock 兜底）
+    class _MockCtx:
+        class trade_clock:
+            @staticmethod
+            def should_overlay_live(d, now=None):
+                return True, "post_close_transition"
+
+        class quotes:
+            @staticmethod
+            def live_snapshot(codes=None, **kwargs):
+                return {"trade_date": "20261210", "count": 1, "quotes": {"600519.SH": qmap["600519.SH"]}}
+
+        @staticmethod
+        def panel_json(name: str):
+            if name == "amv_live_sector_track":
+                return {
+                    "dates": {
+                        "20261210": [
+                            {"ts": "2026-12-10 14:55:00", "boards": {"881101.TI": {"amv_pct": 9.9, "chg_w": 1.1}}},
+                            {
+                                "ts": "2026-12-10 15:00:02",
+                                "boards": {
+                                    "881101.TI": {"amv_pct": 8.8, "chg_w": 2.34, "change_pct": 2.0, "chg_e": 1.9},
+                                    "881102.TI": {"amv_pct": 7.7, "change_pct": 1.56, "chg_e": 1.2},
+                                    "881103.TI": {"amv_pct": 6.6, "chg_e": -0.45},
+                                    "881104.TI": {"amv_pct": 5.5},  # 只有 amv_pct：必须跳过！
+                                },
+                            },
+                        ]
+                    }
+                }
+            raise FileNotFoundError(name)
+
+    mctx = _MockCtx()
+    assert should_overlay(mctx, "20261209") == (True, "post_close_transition")
+    assert should_overlay(object(), "20261210", now=datetime(2026, 12, 10, 15, 30)) == (False, "post_close_solidified")
+    snap = get_live_snapshot(mctx)
+    assert snap["count"] == 1
+    assert get_live_snapshot(object())["quotes"] == {}
+
+    # 3. load_l2_track_live_pct（严禁使用 amv_pct）
+    l2 = load_l2_track_live_pct(mctx, "2026-12-10")
+    assert l2 == {"881101.TI": 2.34, "881102.TI": 1.56, "881103.TI": -0.45}
+    assert "881104.TI" not in l2
+
+    # 4. aggregate_board_pct（ALL / INDEX / L2 / L3-CONCEPT / 空成员不伪造 0）
+    index_quotes = {
+        "880008.SH": {"code": "880008.SH", "pct": 1.5},
+        "000001.SH": {"code": "000001.SH", "pct": 0.49},
+    }
+    agg = aggregate_board_pct(
+        {
+            "ALL": [],
+            "000001.SH": [],
+            "881101.TI": ["600519.SH"],
+            "885001.TI": ["000001.SZ", "600519.SH", "missing.SH"],
+            "885999.TI": ["missing.SH"],
+        },
+        idx,
+        l2_track_pct=l2,
+        index_quotes=index_quotes,
+    )
+    assert agg["ALL"] == 1.5
+    assert agg["000001.SH"] == 0.49
+    assert agg["881101.TI"] == 2.34          # L2 优先走轨道
+    assert agg["885001.TI"] == 1.6           # (1.2 + 2.0) / 2
+    assert "885999.TI" not in agg            # 无有效成分不伪造 0.0
+
+
+def test_holdings_quotes_for_prefers_live_hub_over_depth() -> None:
+    depth_calls = {"n": 0}
+
+    class _HubQuotes:
+        def live_quotes_map(self, codes=None, **kwargs):
+            return {
+                "600519.SH": {
+                    "code": "600519.SH",
+                    "price": 1525.0,
+                    "pre_close": 1500.0,
+                    "pct": 1.67,
+                    "change_pct": 1.6667,
+                    "open": 1505.0,
+                    "asof": "2026-12-10 14:30:00",
+                    "source": "eltdx:live_hub",
+                }
+            }
+
+        def depth(self, glb):
+            depth_calls["n"] += 1
+            return None
+
+    class _Ctx:
+        quotes = _HubQuotes()
+
+        def panel_json(self, name: str):
+            raise FileNotFoundError(name)
+
+    res = quotes_for(_Ctx(), ["600519.SH", "510300.SH"])
+    assert res["600519.SH"]["price"] == 1525.0
+    assert res["600519.SH"]["source"] == "eltdx:live_hub"
+    assert res["600519"]["prev_close"] == 1500.0
+    assert depth_calls["n"] == 0, "有 live_quotes_map 时绝不回退逐只 depth()"

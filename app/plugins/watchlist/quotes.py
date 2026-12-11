@@ -2,10 +2,19 @@
 """watchlist 兼容层行情、整包装配与搜索构建器。"""
 from __future__ import annotations
 
+import time
+
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.shared.codes import suffix_of
+from app.shared.live_overlay import (
+    aggregate_board_pct,
+    build_quote_index,
+    get_live_snapshot,
+    lookup_quote,
+    should_overlay,
+)
 from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import is_finite, now_str
 
@@ -142,21 +151,189 @@ def _eod_quotes_for(ctx: Any, codes: Sequence[Any]) -> Dict[str, Dict[str, Any]]
     return out
 
 
-def _live_quotes(ctx: Any) -> Tuple[Dict[str, Any], str]:
+def _now_dt(owner: Any = None) -> datetime:
+    fn = getattr(owner, "_now_dt", None) if owner is not None else None
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            pass
+    return datetime.now()
+
+
+def _date8_from_str(value: Any) -> Optional[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    digits = "".join(ch for ch in raw[:10] if ch.isdigit())
+    if len(digits) != 8:
+        return None
+    try:
+        datetime.strptime(digits, "%Y%m%d")
+    except ValueError:
+        return None
+    return digits
+
+
+def _live_quotes(ctx: Any, owner: Any = None) -> Tuple[Dict[str, Any], str]:
+    """读取 watchlist_quotes.json 兜底快照：仅按交易日匹配校验（移除 300s 墙钟截断，保留 15:05+ 收盘价）。"""
     doc = _store._read_panel_opt(ctx, _store.PANEL_QUOTES)
     if not isinstance(doc, dict) or not isinstance(doc.get("quotes"), dict):
         return {}, ""
     asof = str(doc.get("asof") or "")
     if asof:
-        try:
-            ts = datetime.strptime(asof[:19], "%Y-%m-%d %H:%M:%S")
-        except ValueError:
+        asof8 = _date8_from_str(asof)
+        if not asof8:
             return {}, asof
-        if ts.strftime("%Y%m%d") != datetime.now().strftime("%Y%m%d"):
-            return {}, asof
-        if (datetime.now() - ts).total_seconds() > LIVE_QUOTE_MAX_AGE_S:
+        today8 = _now_dt(owner).strftime("%Y%m%d")
+        if asof8 != today8:
             return {}, asof
     return doc["quotes"], asof
+
+
+def _expected_date8(ctx: Any, cur_now: datetime) -> str:
+    """取当前期望数据日（YYYYMMDD）；优先 ctx.trade_clock.expected_data_date8，兜底 today8。"""
+    tc = getattr(ctx, "trade_clock", None)
+    fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+    if callable(fn):
+        try:
+            d8 = _date8_from_str(fn(cur_now))
+            if d8:
+                return d8
+        except TypeError:
+            try:
+                d8 = _date8_from_str(fn())
+                if d8:
+                    return d8
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+    return cur_now.strftime("%Y%m%d")
+
+
+def _hub_quotes_for(ctx: Any, codes: Sequence[Any]) -> Dict[str, Dict[str, Any]]:
+    """通过统一 LiveQuoteHub 批量取当日个股/ETF 实时或收盘定格行情。"""
+    facade = getattr(ctx, "quotes", None)
+    fn = getattr(facade, "live_quotes_map", None) if facade is not None else None
+    if not callable(fn) or not codes:
+        return {}
+    try:
+        raw = fn(list(codes), include_etf=True, wait_s=1.0) or {}
+    except TypeError:
+        try:
+            raw = fn(list(codes), include_etf=True) or {}
+        except Exception:  # noqa: BLE001
+            raw = {}
+    except Exception:  # noqa: BLE001
+        raw = {}
+    return build_quote_index(raw) if isinstance(raw, dict) and raw else {}
+
+
+def _hub_frozen_quotes_for(
+    ctx: Any,
+    codes: Sequence[Any],
+    for_date: str,
+) -> Dict[str, Dict[str, Any]]:
+    """非叠加时段（盘后已固化 / 盘前 / 休市）只读 LiveQuoteHub 收盘定格缓存（allow_fetch=False，0 RPC）。"""
+    facade = getattr(ctx, "quotes", None)
+    fn = getattr(facade, "live_quotes_map", None) if facade is not None else None
+    if not callable(fn) or not codes:
+        return {}
+    try:
+        raw = fn(list(codes), include_etf=True, allow_fetch=False, for_date=for_date) or {}
+    except Exception:  # noqa: BLE001
+        raw = {}
+    return build_quote_index(raw) if isinstance(raw, dict) and raw else {}
+
+
+def _format_hub_quote(rec: Dict[str, Any]) -> Dict[str, Any]:
+    chg = rec.get("change_pct") if is_finite(rec.get("change_pct")) else rec.get("pct")
+    quote: Dict[str, Any] = {
+        "price": round(float(rec["price"]), 3),
+        "change_pct": round(float(chg), 4) if is_finite(chg) else None,
+        "source": str(rec.get("source") or "eltdx:live_hub"),
+        "asof": str(rec.get("asof") or ""),
+    }
+    pre = rec.get("pre_close")
+    if is_finite(pre) and float(pre) > 0:
+        quote["pre_close"] = round(float(pre), 3)
+    return quote
+
+
+def _live_sector_pct_for(
+    ctx: Any,
+    sector_codes: Sequence[str],
+    owner: Any = None,
+) -> Tuple[Dict[str, float], str]:
+    """用 ths_board.db 成分股 + LiveQuoteHub 聚合自选板块当日真实涨幅（绝不使用 amv_pct）。"""
+    facade = getattr(ctx, "quotes", None)
+    if facade is None or not sector_codes:
+        return {}, ""
+    has_snap = callable(getattr(facade, "live_snapshot", None))
+    has_map = callable(getattr(facade, "live_quotes_map", None))
+    has_idx = callable(getattr(facade, "live_indices", None))
+    if not (has_snap or has_map or has_idx):
+        return {}, ""
+
+    members_by_board = _enrich._sector_members_map(ctx, list(sector_codes), owner=owner)
+    for bc in sector_codes:
+        members_by_board.setdefault(bc, [])
+
+    q_map: Dict[str, Dict[str, Any]] = {}
+    live_date8: Optional[str] = None
+    if has_snap:
+        snap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=1.0)
+        if isinstance(snap.get("quotes"), dict) and snap["quotes"]:
+            q_map = snap["quotes"]
+            live_date8 = _date8_from_str(snap.get("trade_date"))
+    if not q_map and has_map:
+        all_members = sorted({str(m) for mems in members_by_board.values() for m in mems if m})
+        if all_members:
+            try:
+                raw = facade.live_quotes_map(all_members, include_etf=False, wait_s=1.0) or {}
+            except TypeError:
+                try:
+                    raw = facade.live_quotes_map(all_members) or {}
+                except Exception:  # noqa: BLE001
+                    raw = {}
+            except Exception:  # noqa: BLE001
+                raw = {}
+            if isinstance(raw, dict):
+                q_map = raw
+
+    idx_quotes: Dict[str, Dict[str, Any]] = {}
+    if has_idx:
+        try:
+            raw_idx = facade.live_indices(wait_s=1.0) or {}
+        except TypeError:
+            try:
+                raw_idx = facade.live_indices() or {}
+            except Exception:  # noqa: BLE001
+                raw_idx = {}
+        except Exception:  # noqa: BLE001
+            raw_idx = {}
+        if isinstance(raw_idx, dict):
+            idx_quotes = raw_idx
+
+    if not q_map and not idx_quotes:
+        return {}, ""
+
+    pct_map = aggregate_board_pct(
+        members_by_board,
+        build_quote_index(q_map),
+        index_quotes=idx_quotes,
+    )
+    if not pct_map:
+        return {}, ""
+    if not live_date8:
+        for rec in list(q_map.values())[:1] + list(idx_quotes.values())[:1]:
+            if isinstance(rec, dict):
+                live_date8 = _date8_from_str(rec.get("asof"))
+                if live_date8:
+                    break
+    d8 = live_date8 or _now_dt(owner).strftime("%Y%m%d")
+    return pct_map, "%s-%s-%s" % (d8[:4], d8[4:6], d8[6:8])
 
 
 def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, Any]:
@@ -174,12 +351,62 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
     sectors = [it for it in items if it.get("kind") == "sector"]
     _enrich._warm_enrich_batch(ctx, stocks, sectors, owner=owner)
     codes = [it["code"] for it in stocks]
-    quotes = _eod_quotes_for(ctx, codes) if codes else {}
 
+    facade = getattr(ctx, "quotes", None)
+    has_live_hub = facade is not None and callable(getattr(facade, "live_quotes_map", None))
+    cur_now = _now_dt(owner)
+    today8 = cur_now.strftime("%Y%m%d")
+
+    use_live_overlay = False
+    if has_live_hub and codes:
+        solidified_date = _enrich._amv_latest_date(ctx)
+        sig = "|".join(sorted(str(c or "") for c in codes if str(c or "")))
+        if sig and _eod_disk_get(ctx, sig, today8) is not None:
+            solidified_date = today8
+        use_live_overlay, _ = should_overlay(ctx, solidified_date, now=cur_now)
+
+    want_live_stocks = (mode == "live") or use_live_overlay
+    hub_q: Dict[str, Dict[str, Any]] = {}
+    frozen_hub_q: Dict[str, Dict[str, Any]] = {}
     live_q: Dict[str, Any] = {}
     live_asof = ""
-    if mode == "live":
-        live_q, live_asof = _live_quotes(ctx)
+    if codes and want_live_stocks:
+        if has_live_hub:
+            hub_q = _hub_quotes_for(ctx, codes)
+        miss_hub = [
+            ts for ts in codes
+            if not (isinstance(lookup_quote(hub_q, ts), dict)
+                    and is_finite(lookup_quote(hub_q, ts).get("price"))
+                    and float(lookup_quote(hub_q, ts)["price"]) > 0)
+        ]
+        if miss_hub:
+            live_q, live_asof = _live_quotes(ctx, owner=owner)
+
+    eod_need: List[str] = []
+    if codes:
+        if not want_live_stocks:
+            eod_need = list(codes)
+        else:
+            for ts in codes:
+                c6 = ts.split(".")[0]
+                hq = lookup_quote(hub_q, ts)
+                if isinstance(hq, dict) and is_finite(hq.get("price")) and float(hq["price"]) > 0:
+                    continue
+                lq = live_q.get(ts) or live_q.get(c6)
+                if isinstance(lq, dict) and is_finite(lq.get("price")) and float(lq["price"]) > 0:
+                    continue
+                eod_need.append(ts)
+    if eod_need and has_live_hub:
+        expected8 = _expected_date8(ctx, cur_now)
+        frozen_hub_q = _hub_frozen_quotes_for(ctx, eod_need, expected8)
+        if frozen_hub_q:
+            eod_need = [
+                ts for ts in eod_need
+                if not (isinstance(lookup_quote(frozen_hub_q, ts), dict)
+                        and is_finite(lookup_quote(frozen_hub_q, ts).get("price"))
+                        and float(lookup_quote(frozen_hub_q, ts)["price"]) > 0)
+            ]
+    quotes = _eod_quotes_for(ctx, eod_need) if eod_need else {}
 
     out: List[Dict[str, Any]] = []
     bull_n = 0
@@ -198,16 +425,28 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
         code6 = ts.split(".")[0]
         quote: Optional[Dict[str, Any]] = None
         qsrc = "eod"
-        lq = live_q.get(ts) or live_q.get(code6)
-        if isinstance(lq, dict) and is_finite(lq.get("price")):
-            quote = {"price": lq.get("price"), "change_pct": lq.get("change_pct"),
-                     "source": "tick_feed", "asof": live_asof}
+        hq = lookup_quote(hub_q, ts)
+        if isinstance(hq, dict) and is_finite(hq.get("price")) and float(hq["price"]) > 0:
+            quote = _format_hub_quote(hq)
             qsrc = "live"
         else:
-            q = quotes.get(ts) or quotes.get(code6)
-            if isinstance(q, dict) and is_finite(q.get("price")):
-                quote = {"price": q.get("price"), "change_pct": q.get("change_pct"),
-                         "source": q.get("source") or "", "asof": q.get("asof") or ""}
+            lq = live_q.get(ts) or live_q.get(code6)
+            if isinstance(lq, dict) and is_finite(lq.get("price")):
+                quote = {"price": lq.get("price"), "change_pct": lq.get("change_pct"),
+                         "source": "tick_feed", "asof": live_asof}
+                pre = lq.get("pre_close")
+                if is_finite(pre) and float(pre) > 0:
+                    quote["pre_close"] = round(float(pre), 3)
+                qsrc = "live"
+            else:
+                fq = lookup_quote(frozen_hub_q, ts)
+                if isinstance(fq, dict) and is_finite(fq.get("price")) and float(fq["price"]) > 0:
+                    quote = _format_hub_quote(fq)
+                else:
+                    q = quotes.get(ts) or quotes.get(code6)
+                    if isinstance(q, dict) and is_finite(q.get("price")):
+                        quote = {"price": q.get("price"), "change_pct": q.get("change_pct"),
+                                 "source": q.get("source") or "", "asof": q.get("asof") or ""}
         if quote and quote.get("asof"):
             asofs.append(str(quote["asof"]))
         regime = _enrich._stock_regime(ctx, code6, owner=owner)
@@ -217,20 +456,71 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
             sector["l2"] = dict(sec["l2"], regime=_enrich._sector_regime(ctx, "L2", sec["l2"]["code"], owner=owner))
         if sec.get("l3"):
             sector["l3"] = dict(sec["l3"], regime=_enrich._sector_regime(ctx, "L3", sec["l3"]["code"], owner=owner))
+        _now_m = time.monotonic()
+        _ml_hit = getattr(ctx, "_wl_ml_ss_cache", None)
+        if not (_ml_hit and (_now_m - _ml_hit[0]) < 60.0):
+            try:
+                _ml_doc = ctx.panel_json("amv_mainline_latest") if callable(getattr(ctx, "panel_json", None)) else {}
+                _ml_ss = (_ml_doc.get("stock_summary") or {}) if isinstance(_ml_doc, dict) else {}
+            except Exception:  # noqa: BLE001
+                _ml_ss = {}
+            ctx._wl_ml_ss_cache = (_now_m, _ml_ss)
+        else:
+            _ml_ss = _ml_hit[1]
+        _st_ml = _ml_ss.get(code6)
+        if isinstance(_st_ml, dict) and isinstance(_st_ml.get("true_cluster"), dict):
+            sector["true_cluster"] = _st_ml["true_cluster"]
+        _rb_hit = getattr(ctx, "_wl_rb_cache", None)
+        if not (_rb_hit and (_now_m - _rb_hit[0]) < 60.0):
+            try:
+                _rb_doc = ctx.panel_json("risk_badges_latest") if callable(getattr(ctx, "panel_json", None)) else {}
+                _rb_map = (_rb_doc.get("by_code") or {}) if isinstance(_rb_doc, dict) else {}
+            except Exception:  # noqa: BLE001
+                _rb_map = {}
+            ctx._wl_rb_cache = (_now_m, _rb_map)
+        else:
+            _rb_map = _rb_hit[1]
+        _st_rb = _rb_map.get(code6) if isinstance(_rb_map, dict) else None
         if regime in ("多", "偏多"):
             bull_n += 1
-        out.append({"kind": "stock", "code": ts, "name": _nm(ts, it["name"]),
-                    "added_at": it["added_at"], "order": it["order"], "group": it["group"],
-                    "quote": quote, "quote_source": qsrc,
-                    "regime": regime, "sector": sector,
-                    "div": _enrich._stock_div(ctx, code6, owner=owner),
-                    "flow": _enrich._stock_flow(ctx, code6, owner=owner),
-                    "badges": _enrich._stock_badges(ctx, ts, code6, owner=owner)})
+        _row_item: Dict[str, Any] = {
+            "kind": "stock", "code": ts, "name": _nm(ts, it["name"]),
+            "added_at": it["added_at"], "order": it["order"], "group": it["group"],
+            "quote": quote, "quote_source": qsrc,
+            "regime": regime, "sector": sector,
+            "div": _enrich._stock_div(ctx, code6, owner=owner),
+            "flow": _enrich._stock_flow(ctx, code6, owner=owner),
+            "badges": _enrich._stock_badges(ctx, ts, code6, owner=owner),
+        }
+        if isinstance(_st_rb, dict):
+            _row_item["risk_badge"] = _st_rb
+        out.append(_row_item)
+
+    sec_quotes: Dict[str, Optional[Dict[str, Any]]] = {
+        it["code"]: _enrich._sector_quote(ctx, it["code"], owner=owner) for it in sectors
+    }
+    sec_live_pct: Dict[str, float] = {}
+    sec_live_date = ""
+    if sectors and (has_live_hub or (facade is not None and callable(getattr(facade, "live_snapshot", None)))):
+        sec_overlay_codes: List[str] = []
+        for it in sectors:
+            c = it["code"]
+            need_ov, _ = should_overlay(ctx, (sec_quotes.get(c) or {}).get("date"), now=cur_now)
+            if need_ov:
+                sec_overlay_codes.append(c)
+        if sec_overlay_codes:
+            sec_live_pct, sec_live_date = _live_sector_pct_for(ctx, sec_overlay_codes, owner=owner)
+
     for it in sectors:
         code = it["code"]
         meta = _enrich._sector_meta(ctx, code, owner=owner)
         level = (meta or {}).get("level")
-        sq = _enrich._sector_quote(ctx, code, owner=owner)
+        sq = sec_quotes.get(code)
+        pct_val = (sq or {}).get("pct")
+        qdate = (sq or {}).get("date")
+        if code in sec_live_pct:
+            pct_val = sec_live_pct[code]
+            qdate = sec_live_date or qdate
         regime = _enrich._sector_regime(ctx, level, code, owner=owner) if level else None
         if regime == "多":
             bull_n += 1
@@ -238,7 +528,7 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
                     "name": _nm(code, it["name"] or (meta or {}).get("name")),
                     "added_at": it["added_at"], "order": it["order"], "group": it["group"],
                     "level": level, "regime": regime,
-                    "pct": (sq or {}).get("pct"), "quote_date": (sq or {}).get("date")})
+                    "pct": pct_val, "quote_date": qdate})
     ts_now = now_str()
     payload = {
         "meta": {"schema_version": "1.0.0", "document_type": "watchlist",

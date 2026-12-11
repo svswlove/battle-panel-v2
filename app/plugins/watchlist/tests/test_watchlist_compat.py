@@ -312,7 +312,7 @@ def _mk_sig_db(tmp_path: Path) -> Path:
     conn.execute("INSERT INTO stock_signal VALUES('603629.SH','B1_W','周')")
     # 2026-11-11 ETF 买点（run_etf.py 产）：与个股分表存，徽标查不到个股时回落这张
     conn.execute("CREATE TABLE etf_signal(etf TEXT, daily_date TEXT, daily_sigs TEXT)")
-    conn.execute("INSERT INTO etf_signal VALUES('510300.SH','20261111','ZHU_W,B1_Y')")
+    conn.execute("INSERT INTO etf_signal VALUES('510300.SH','20261111','ZHU_P,B1_Y')")
     conn.commit()
     conn.close()
     return db
@@ -352,7 +352,7 @@ def test_manifest_mounts_at_root_and_declares_write() -> None:
     assert m.data_write == ("watchlist",), "写白名单必须正好是 watchlist"
     assert "watchlist" in core_paths.WRITABLE_PANEL
     assert sorted(m.data_read) == ["amv_board.db", "buy_signal.db", "ths_board.db"]
-    assert sorted(m.panel_read) == ["focus_levels", "watchlist", "watchlist_quotes"]
+    assert sorted(m.panel_read) == ["amv_mainline_latest", "focus_levels", "risk_badges_latest", "watchlist", "watchlist_quotes"]
     assert m.json_read == ("stock_names", "watchlist_enrich_cache")
     assert m.lib_read == ("amv_regime",)
     assert m.quotes_read is True
@@ -362,7 +362,7 @@ def test_manifest_json_data_block_shape() -> None:
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     blk = data["data"]
     # 读白名单：watchlist（条目）+ watchlist_quotes（行情拼接）+ focus_levels；写白名单只有 watchlist。
-    assert sorted(blk["panel"]) == ["focus_levels", "watchlist", "watchlist_quotes"]
+    assert sorted(blk["panel"]) == ["amv_mainline_latest", "focus_levels", "risk_badges_latest", "watchlist", "watchlist_quotes"]
     assert blk["write"] == ["watchlist"]
     assert blk["read"] == ["amv_board.db", "ths_board.db", "buy_signal.db"]
     assert sorted(blk["json"]) == ["stock_names", "watchlist_enrich_cache"]
@@ -1112,3 +1112,354 @@ def test_remove_respects_exchange_suffix_when_given(tmp_path) -> None:
     assert res_sz["removed"] == 0
     res_sh = _client(ctx).post("/api/p/watchlist/remove", json={"code": "600519.SH"}).json()
     assert res_sh["removed"] == 1
+
+
+# ---------------------------------------------------------------- 9. 统一实时行情中枢与板块叠加
+
+
+class _LiveHubQuotes(_FakeQuotes):
+    """带统一 LiveQuoteHub 接口的假行情门面（记录 daily_bars 调用次数）。"""
+
+    def __init__(self, live_map: Dict[str, Dict[str, Any]], *,
+                 trade_date: str = "20261210",
+                 indices: Optional[Dict[str, Dict[str, Any]]] = None,
+                 daily: Optional[Dict[str, List[_Bar]]] = None) -> None:
+        super().__init__(daily=daily)
+        self._live_map = dict(live_map)
+        self._trade_date = trade_date
+        self._indices = dict(indices or {})
+        self.daily_calls: List[str] = []
+        self.hub_calls: List[Any] = []
+        self.hub_kwargs: List[Dict[str, Any]] = []
+
+    def daily_bars(self, glb: str, count: int = 8, adjust: Optional[str] = None):
+        self.daily_calls.append(glb)
+        return super().daily_bars(glb, count=count, adjust=adjust)
+
+    def live_quotes_map(self, codes=None, *, include_etf: bool = False, wait_s: float = 0.0, **kw):
+        self.hub_calls.append((list(codes) if codes is not None else None, include_etf))
+        self.hub_kwargs.append({"include_etf": include_etf, "wait_s": wait_s, **kw})
+        if codes is None:
+            return dict(self._live_map)
+        want = {str(c) for c in codes}
+        return {k: dict(v) for k, v in self._live_map.items() if k in want or k.split(".")[0] in want}
+
+    def live_snapshot(self, codes=None, *, include_etf: bool = False, allow_fetch: bool = True,
+                      wait_s: float = 0.0, **_kw):
+        q = self.live_quotes_map(codes, include_etf=include_etf, wait_s=wait_s)
+        return {
+            "trade_date": self._trade_date,
+            "asof": f"{self._trade_date[:4]}-{self._trade_date[4:6]}-{self._trade_date[6:8]} 15:00:02",
+            "phase": "post_close",
+            "frozen_close": True,
+            "source": "live_quotes:test",
+            "count": len(q),
+            "quotes": q,
+        }
+
+    def live_indices(self, *, allow_fetch: bool = True, wait_s: float = 0.0, **_kw):
+        return dict(self._indices)
+
+
+def test_live_hub_overlays_stocks_etf_and_sectors_in_intraday_and_postclose(tmp_path, monkeypatch) -> None:
+    """盘中 10:30 与盘后过渡 15:30，默认 eod 与 live 模式均返回当日实价/涨幅且零 daily_bars 风暴。"""
+    doc = _base_doc()
+    doc["items"].append({"kind": "stock", "code": "510300.SH", "name": "沪深300ETF",
+                         "added_at": "2026-12-10 10:00:00", "order": 3, "group": "stock_default"})
+    hub = _LiveHubQuotes(
+        {
+            "603629.SH": {"code": "603629.SH", "price": 88.88, "pre_close": 85.0,
+                          "pct": 4.56, "change_pct": 4.5647, "asof": "2026-12-10 15:00:02",
+                          "source": "eltdx:ashares"},
+            "300750.SZ": {"code": "300750.SZ", "price": 210.5, "pre_close": 200.0,
+                          "pct": 5.25, "change_pct": 5.25, "asof": "2026-12-10 15:00:02",
+                          "source": "eltdx:ashares"},
+            "510300.SH": {"code": "510300.SH", "price": 4.12, "pre_close": 4.00,
+                          "pct": 3.00, "change_pct": 3.00, "asof": "2026-12-10 15:00:02",
+                          "source": "eltdx:etfs"},
+        },
+        trade_date="20261210",
+    )
+    ctx = _ctx(tmp_path, doc=doc, quotes=hub)
+    _set_trading(ctx, True)
+
+    for dt, mode in (
+        (datetime(2026, 12, 10, 10, 30, 0), ""),
+        (datetime(2026, 12, 10, 15, 30, 0), ""),
+        (datetime(2026, 12, 10, 15, 30, 0), "live"),
+    ):
+        backend._reset_cache()
+        hub.daily_calls.clear()
+        _set_now(monkeypatch, dt)
+        url = "/api/p/watchlist/enriched" + (f"?mode={mode}" if mode else "")
+        body = _client(ctx).get(url).json()
+
+        stocks = {x["code"]: x for x in body["items"] if x["kind"] == "stock"}
+        sectors = {x["code"]: x for x in body["items"] if x["kind"] == "sector"}
+        for row in stocks.values():
+            assert set(row) == OLD_WL_STOCK
+        for row in sectors.values():
+            assert set(row) == OLD_WL_SECTOR
+
+        assert stocks["603629.SH"]["quote"]["price"] == 88.88
+        assert stocks["603629.SH"]["quote"]["pre_close"] == 85.0
+        assert stocks["603629.SH"]["quote"]["change_pct"] == 4.5647
+        assert stocks["300750.SZ"]["quote"]["price"] == 210.5
+        assert stocks["510300.SH"]["quote"]["price"] == 4.12
+        # 全量被 live hub 覆盖 → 零逐只 daily_bars RPC 风暴
+        assert hub.daily_calls == [], f"不应触发逐只 daily_bars，实际: {hub.daily_calls}"
+        # 自选板块 881166.TI 经 ths_board 成分股 603629 实时聚合得到当日真实涨幅（非 T-1 board_flow）
+        assert sectors["881166.TI"]["pct"] == 4.56
+        assert sectors["881166.TI"]["quote_date"] == "2026-12-10"
+
+
+def test_watchlist_quotes_json_survives_post_close_past_300s_and_rejects_stale_day(tmp_path, monkeypatch) -> None:
+    """移除 300s 墙钟截断：15:35 仍保留当日 15:00 收盘快照，但拒绝昨日陈旧快照；命中项不查 daily_bars。"""
+    calls: List[str] = []
+
+    class _CountingFakeQuotes(_FakeQuotes):
+        def daily_bars(self, glb: str, count: int = 8, adjust: Optional[str] = None):
+            calls.append(glb)
+            return super().daily_bars(glb, count=count, adjust=adjust)
+
+    today_doc = {
+        "asof": "2026-12-10 15:00:02",
+        "quotes": {"603629.SH": {"price": 12.5, "change_pct": 2.1}},
+    }
+    ctx = _ctx(
+        tmp_path,
+        doc=_base_doc(),
+        quotes=_CountingFakeQuotes({"sh603629": [_Bar("20261209", 10.0), _Bar("20261210", 11.0)]}),
+        quotes_doc=today_doc,
+    )
+    _set_now(monkeypatch, datetime(2026, 12, 10, 15, 35, 0))
+    body = _client(ctx).get("/api/p/watchlist/enriched?mode=live").json()
+    hit = next(x for x in body["items"] if x.get("code") == "603629.SH")
+    assert hit["quote_source"] == "live"
+    assert hit["quote"]["price"] == 12.5
+    assert "sh603629" not in calls, "已由当日实时行情覆盖的票不应再调用 daily_bars"
+
+    # 昨日快照必须被拒绝（回落到 EOD）
+    backend._reset_cache()
+    calls.clear()
+    stale_doc = {
+        "asof": "2026-12-09 15:00:02",
+        "quotes": {"603629.SH": {"price": 9.99, "change_pct": -5.0}},
+    }
+    (ctx.panel_dir / "watchlist_quotes.json").write_text(json.dumps(stale_doc), encoding="utf-8")
+    body2 = _client(ctx).get("/api/p/watchlist/enriched?mode=live").json()
+    hit2 = next(x for x in body2["items"] if x.get("code") == "603629.SH")
+    assert hit2["quote_source"] == "eod"
+    assert hit2["quote"]["price"] == 11.0
+
+
+def test_live_hub_overlays_watched_concept_and_broad_index_sectors(tmp_path, monkeypatch) -> None:
+    """自选 CONCEPT（concept_member）与宽基 INDEX（broad_index_member）盘中/盘后过渡同样叠加当日真实涨幅。"""
+    doc = _base_doc()
+    doc["items"].extend([
+        {"kind": "sector", "code": "885999.TI", "name": "算力概念",
+         "added_at": "2026-12-10 10:00:00", "order": 3, "group": "sector_default"},
+        {"kind": "sector", "code": "999001.TI", "name": "自定义概念",
+         "added_at": "2026-12-10 10:00:00", "order": 4, "group": "sector_default"},
+        {"kind": "sector", "code": "000905.SH", "name": "中证500",
+         "added_at": "2026-12-10 10:00:00", "order": 5, "group": "sector_default"},
+    ])
+    hub = _LiveHubQuotes(
+        {
+            "603629.SH": {"code": "603629.SH", "price": 88.88, "pre_close": 85.0,
+                          "pct": 4.00, "change_pct": 4.00, "asof": "2026-12-10 15:00:02"},
+            "300750.SZ": {"code": "300750.SZ", "price": 210.5, "pre_close": 200.0,
+                          "pct": 6.00, "change_pct": 6.00, "asof": "2026-12-10 15:00:02"},
+            "000001.SZ": {"code": "000001.SZ", "price": 12.24, "pre_close": 12.0,
+                          "pct": 2.00, "change_pct": 2.00, "asof": "2026-12-10 15:00:02"},
+        },
+        trade_date="20261210",
+    )
+    ctx = _ctx(tmp_path, doc=doc, quotes=hub)
+    # 往临时 ths_board.db 与 amv_board.db 补充 concept_member / broad_index_member / sector_meta / board_flow
+    ths_conn = sqlite3.connect(str(ctx._dbs["ths_board.db"]))
+    ths_conn.execute("CREATE TABLE concept_member(concept_code TEXT, stock TEXT)")
+    ths_conn.execute("CREATE TABLE broad_index_member(index_code TEXT, stock TEXT)")
+    ths_conn.executemany(
+        "INSERT INTO concept_member VALUES(?,?)",
+        [("885999.TI", "603629"), ("885999.TI", "300750"), ("999001.TI", "300750")],
+    )
+    ths_conn.execute("INSERT INTO broad_index_member VALUES('000905.SH','000001')")
+    ths_conn.commit()
+    ths_conn.close()
+
+    amv_conn = sqlite3.connect(str(ctx._dbs["amv_board.db"]))
+    amv_conn.executemany(
+        "INSERT INTO sector_meta VALUES(?,?,?,?)",
+        [
+            ("CONCEPT", "885999.TI", "算力概念", 2),
+            ("CONCEPT", "999001.TI", "自定义概念", 3),
+            ("INDEX", "000905.SH", "中证500", 4),
+        ],
+    )
+    amv_conn.executemany(
+        "INSERT INTO board_flow VALUES(?,?,?)",
+        [
+            ("2026-12-09", "885999.TI", -1.5),
+            ("2026-12-09", "999001.TI", -2.0),
+            ("2026-12-09", "000905.SH", -0.8),
+        ],
+    )
+    amv_conn.commit()
+    amv_conn.close()
+
+    _set_trading(ctx, True)
+    _set_now(monkeypatch, datetime(2026, 12, 10, 15, 25, 0))
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
+    sectors = {x["code"]: x for x in body["items"] if x["kind"] == "sector"}
+
+    # 885999.TI = mean(4.00, 6.00) = 5.00; 999001.TI = 6.00; 000905.SH = 2.00
+    assert sectors["885999.TI"]["pct"] == 5.0
+    assert sectors["885999.TI"]["quote_date"] == "2026-12-10"
+    assert sectors["999001.TI"]["pct"] == 6.0
+    assert sectors["999001.TI"]["quote_date"] == "2026-12-10"
+    assert sectors["000905.SH"]["pct"] == 2.0
+    assert sectors["000905.SH"]["quote_date"] == "2026-12-10"
+    assert hub.daily_calls == []
+
+
+def test_post_close_solidified_uses_frozen_hub_quotes_zero_daily_bars(tmp_path, monkeypatch) -> None:
+    """盘后已固化（amv_board.db == today8 且 eod_quotes 磁盘缓存为空）走 hub 定格盘后缓存：0 daily_bars 且 quote_source=eod。"""
+    import types
+
+    doc = _base_doc()
+    doc["items"].append({"kind": "stock", "code": "510300.SH", "name": "沪深300ETF",
+                         "added_at": "2026-12-10 10:00:00", "order": 3, "group": "stock_default"})
+    hub = _LiveHubQuotes(
+        {
+            "603629.SH": {"code": "603629.SH", "price": 88.88, "pre_close": 85.0,
+                          "pct": 4.56, "change_pct": 4.5647, "asof": "2026-12-10 15:00:35",
+                          "source": "live_quotes:disk"},
+            "300750.SZ": {"code": "300750.SZ", "price": 210.5, "pre_close": 200.0,
+                          "pct": 5.25, "change_pct": 5.25, "asof": "2026-12-10 15:00:35",
+                          "source": "live_quotes:disk"},
+            "510300.SH": {"code": "510300.SH", "price": 4.12, "pre_close": 4.00,
+                          "pct": 3.00, "change_pct": 3.00, "asof": "2026-12-10 15:00:35",
+                          "source": "live_quotes:disk"},
+        },
+        trade_date="20261210",
+    )
+    ctx = _ctx(tmp_path, doc=doc, quotes=hub)
+    # amv_board.db 固化到今日 2026-12-10 → should_overlay 返回 (False, "post_close_solidified")
+    amv_conn = sqlite3.connect(str(ctx._dbs["amv_board.db"]))
+    amv_conn.execute("CREATE TABLE daily_total(date TEXT)")
+    amv_conn.execute("INSERT INTO daily_total VALUES('2026-12-10')")
+    amv_conn.execute("INSERT INTO board_flow VALUES('2026-12-10','881166.TI',1.88)")
+    amv_conn.commit()
+    amv_conn.close()
+
+    ctx.trade_clock = types.SimpleNamespace(
+        is_trading_day=lambda d=None: True,
+        expected_data_date8=lambda now=None: "20261210",
+        postclose=lambda now=None: True,
+    )
+    _set_now(monkeypatch, datetime(2026, 12, 10, 16, 51, 0))
+
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
+    assert body["mode"] == "eod"
+    stocks = {x["code"]: x for x in body["items"] if x["kind"] == "stock"}
+    for code, expected_px in (("603629.SH", 88.88), ("300750.SZ", 210.5), ("510300.SH", 4.12)):
+        row = stocks[code]
+        assert set(row) == OLD_WL_STOCK
+        assert row["quote_source"] == "eod", f"{code} 在 post_close_solidified 下应保持 quote_source=eod"
+        assert row["quote"]["price"] == expected_px
+        assert row["quote"]["source"] == "live_quotes:disk"
+        assert row["quote"]["asof"] == "2026-12-10 15:00:35"
+
+    assert hub.daily_calls == [], f"命中 hub 定格收盘缓存不应触发 daily_bars，实际: {hub.daily_calls}"
+    assert any(
+        kw.get("include_etf") is True
+        and kw.get("allow_fetch") is False
+        and kw.get("for_date") == "20261210"
+        for kw in hub.hub_kwargs
+    ), f"必须调用 live_quotes_map(..., include_etf=True, allow_fetch=False, for_date='20261210')，实际: {hub.hub_kwargs}"
+
+
+def test_post_close_solidified_falls_back_to_eod_when_frozen_hub_empty_or_partial(tmp_path, monkeypatch) -> None:
+    """盘后已固化 / 休市：hub 磁盘缓存为空或部分缺失时，仅对缺失标的回落 daily_bars 且保持 quote_source=eod。"""
+    import types
+
+    # 1) 冷启动空 hub 缓存 → 全量干净回落 daily_bars
+    cold_hub = _LiveHubQuotes(
+        {},
+        trade_date="20261210",
+        daily={
+            "sh603629": [_Bar("20261209", 10.0), _Bar("20261210", 11.0)],
+            "sz300750": [_Bar("20261209", 200.0), _Bar("20261210", 204.0)],
+        },
+    )
+    ctx = _ctx(tmp_path, doc=_base_doc(), quotes=cold_hub)
+    amv_conn = sqlite3.connect(str(ctx._dbs["amv_board.db"]))
+    amv_conn.execute("CREATE TABLE daily_total(date TEXT)")
+    amv_conn.execute("INSERT INTO daily_total VALUES('2026-12-10')")
+    amv_conn.commit()
+    amv_conn.close()
+    ctx.trade_clock = types.SimpleNamespace(
+        is_trading_day=lambda d=None: True,
+        expected_data_date8=lambda now=None: "20261210",
+        postclose=lambda now=None: True,
+    )
+    _set_now(monkeypatch, datetime(2026, 12, 10, 16, 55, 0))
+
+    body = _client(ctx).get("/api/p/watchlist/enriched").json()
+    stocks = {x["code"]: x for x in body["items"] if x["kind"] == "stock"}
+    assert stocks["603629.SH"]["quote_source"] == "eod"
+    assert stocks["603629.SH"]["quote"]["price"] == 11.0
+    assert stocks["300750.SZ"]["quote_source"] == "eod"
+    assert stocks["300750.SZ"]["quote"]["price"] == 204.0
+    assert set(cold_hub.daily_calls) == {"sh603629", "sz300750"}
+
+    # 2) 部分命中 hub（603629 命中、300750 缺失）→ 仅对缺失票 sz300750 调 daily_bars
+    backend._reset_cache()
+    partial_hub = _LiveHubQuotes(
+        {
+            "603629.SH": {"code": "603629.SH", "price": 88.88, "pre_close": 85.0,
+                          "pct": 4.56, "change_pct": 4.5647, "asof": "2026-12-10 15:00:35",
+                          "source": "live_quotes:disk"},
+        },
+        trade_date="20261210",
+        daily={"sz300750": [_Bar("20261209", 200.0), _Bar("20261210", 206.0)]},
+    )
+    ctx._quotes = partial_hub
+    body2 = _client(ctx).get("/api/p/watchlist/enriched").json()
+    stocks2 = {x["code"]: x for x in body2["items"] if x["kind"] == "stock"}
+    assert stocks2["603629.SH"]["quote"]["price"] == 88.88
+    assert stocks2["603629.SH"]["quote_source"] == "eod"
+    assert stocks2["300750.SZ"]["quote"]["price"] == 206.0
+    assert stocks2["300750.SZ"]["quote_source"] == "eod"
+    assert partial_hub.daily_calls == ["sz300750"]
+
+    # 3) 休市日（non_trading）→ 按 expected_data_date8 读取上一交易日定格缓存，0 daily_bars
+    backend._reset_cache()
+    weekend_hub = _LiveHubQuotes(
+        {
+            "603629.SH": {"code": "603629.SH", "price": 88.88, "pre_close": 85.0,
+                          "pct": 4.56, "change_pct": 4.5647, "asof": "2026-12-10 15:00:35",
+                          "source": "live_quotes:disk"},
+            "300750.SZ": {"code": "300750.SZ", "price": 210.5, "pre_close": 200.0,
+                          "pct": 5.25, "change_pct": 5.25, "asof": "2026-12-10 15:00:35",
+                          "source": "live_quotes:disk"},
+        },
+        trade_date="20261210",
+    )
+    ctx._quotes = weekend_hub
+    ctx.trade_clock = types.SimpleNamespace(
+        is_trading_day=lambda d=None: False,
+        expected_data_date8=lambda now=None: "20261210",
+        postclose=lambda now=None: True,
+    )
+    _set_now(monkeypatch, datetime(2026, 12, 12, 11, 0, 0))
+    body3 = _client(ctx).get("/api/p/watchlist/enriched").json()
+    stocks3 = {x["code"]: x for x in body3["items"] if x["kind"] == "stock"}
+    assert stocks3["603629.SH"]["quote_source"] == "eod"
+    assert stocks3["300750.SZ"]["quote_source"] == "eod"
+    assert weekend_hub.daily_calls == []
+    assert any(
+        kw.get("allow_fetch") is False and kw.get("for_date") == "20261210"
+        for kw in weekend_hub.hub_kwargs
+    )

@@ -1,7 +1,7 @@
-"""预警推送通道（2026-10-28，主人标注 48 / 调研 RESEARCH_20261028_cond_push.md 方案 B）。
+"""预警推送通道（全系统唯一 QQ 推送通道，仅用于盘中预警提醒）。
 
-只做一件事：把「要推的消息」异步、去重、可观测地发到 QQ 官方机器人。
-- 通道：QQ 官方 bot C2C（移植 engine/common/qq_push.py 的发送体，stdlib-only）。
+只做一件事：把「要推的预警消息」异步、去重、可观测地发到 QQ 官方机器人。
+- 通道：QQ 官方 bot C2C（stdlib-only；旧引擎 engine/common/qq_push.py 已于 2026-12-10 退役清理）。
 - 异步：feed 派发线程 / 条件单评估**绝不能**同步发 HTTP（10s 超时 = 全市场行情停摆）；
   这里入队，独立 sender 线程发，队列满丢最旧并计数。
 - 去重：dedup_key（默认 event:title）300s 窗口，防 feed 50ms 重放 / OCO 双触发刷屏。
@@ -65,13 +65,11 @@ LOG_MAX_BYTES = 2 * 1024 * 1024
 # 放在函数定义之后调用（见文件末尾 _load_receipts()）。
 
 # Hana 宿主凭证（只在面板私有配置缺失时读）。
-# 2026-10-28 修正：旧引擎 qq_push 读的是 agent-mt9jqvxf 的凭证，该应用已被 QQ 停用
-# （token 接口 100016 invalid appid or secret）；当前活跃通道是 zero-one 那套。
-# 默认读 PANEL_V2_QQ_AGENT（默认 zero-one），失败再回退 agent-mt9jqvxf（兼容旧部署）。
+# 默认读 PANEL_V2_QQ_AGENT（默认 zero-one），缺失时回退现役主助手 hanako（夏天）。
 HANA_HOME: Path = Path(os.environ.get("HANA_HOME", Path.home() / ".hanako"))
 HANA_AGENT: str = os.environ.get("PANEL_V2_QQ_AGENT", "zero-one")
 HANA_CONFIG: Path = HANA_HOME / "agents" / HANA_AGENT / "config.yaml"
-HANA_CONFIG_FALLBACK: Path = HANA_HOME / "agents" / "agent-mt9jqvxf" / "config.yaml"
+HANA_CONFIG_FALLBACK: Path = HANA_HOME / "agents" / "hanako" / "config.yaml"
 
 _q: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=QUEUE_MAX)
 _sender: threading.Thread | None = None

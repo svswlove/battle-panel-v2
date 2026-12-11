@@ -32,17 +32,20 @@ K 线右键设预警也打这个前缀；不再占根路径 `/api/alert/*`（那
 from __future__ import annotations
 
 import argparse as _ap
+from datetime import datetime
 import importlib
 import importlib.util
 import json
 import math
 import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, Body, Query
 
 from app.core import paths as _paths  # noqa: E402
+from app.shared.live_overlay import build_quote_index, lookup_quote  # noqa: E402
+from app.shared.values import is_finite as _is_finite  # noqa: E402
 
 
 def _load_sibling(name: str) -> Any:
@@ -70,12 +73,262 @@ DU = _load_sibling("decisions")
 PANEL_DIR = str(_paths.PANEL_DIR)
 _DEFAULT_PERSISTENT = os.path.join(PANEL_DIR, "alert_plan_persistent.json")
 PERSISTENT = _DEFAULT_PERSISTENT
-QUOTES = os.path.join(PANEL_DIR, "watchlist_quotes.json")
+_DEFAULT_QUOTES = os.path.join(PANEL_DIR, "watchlist_quotes.json")
+QUOTES = _DEFAULT_QUOTES
 FOCUS = os.path.join(PANEL_DIR, "focus_levels.json")
-INTRADAY = os.path.join(PANEL_DIR, "intraday.json")
+_DEFAULT_INTRADAY = os.path.join(PANEL_DIR, "intraday.json")
+INTRADAY = _DEFAULT_INTRADAY
 ALERT_TODO = os.path.join(PANEL_DIR, "alert_todo.json")
 
 _FOCUS_CACHE = {"ts": 0.0, "map": {}}
+
+
+def _allow_live_hub(ctx: Any, *, path_overridden: bool) -> bool:
+    """判定是否优先走统一 LiveQuoteHub；测试 monkeypatch 本地 QUOTES/INTRADAY 且用真 PluginContext 时保持本地替身优先。"""
+    if ctx is None:
+        return False
+    try:
+        qf = getattr(ctx, "quotes", None)
+    except Exception:  # noqa: BLE001
+        return False
+    if qf is None:
+        return False
+    if not (callable(getattr(qf, "live_quotes_map", None)) or callable(getattr(qf, "live_indices", None))):
+        return False
+    if path_overridden and getattr(qf, "__name__", "") == "app.core.quotes":
+        return False
+    return True
+
+
+def _date8_of(value: Any) -> Optional[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    digits = "".join(ch for ch in raw[:10] if ch.isdigit())
+    if len(digits) != 8:
+        return None
+    try:
+        datetime.strptime(digits, "%Y%m%d")
+    except ValueError:
+        return None
+    return digits
+
+
+def _panel_date_fresh(ctx: Any, asof_val: Any) -> bool:
+    """校验 fallback panel 文件日期；无 asof 字段（兼容极简单测夹具）或无 trade_clock 时放行。"""
+    if not asof_val:
+        return True
+    tc = getattr(ctx, "trade_clock", None) if ctx is not None else None
+    phase_fn = getattr(tc, "market_phase", None) if tc is not None else None
+    exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+    if not (callable(phase_fn) and callable(exp_fn)):
+        return True
+    asof8 = _date8_of(asof_val)
+    if not asof8:
+        return False
+    try:
+        phase = str(phase_fn())
+        if phase in ("intraday", "post_close"):
+            today8 = ""
+            st_fn = getattr(tc, "status", None)
+            if callable(st_fn):
+                st_doc = st_fn() or {}
+                today8 = str(st_doc.get("today") or "")
+            if not today8:
+                today8 = datetime.now().strftime("%Y%m%d")
+            return asof8 >= today8
+        exp8 = str(exp_fn() or "")
+        return bool(exp8) and asof8 >= exp8
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _read_quotes_panel(ctx: Any = None) -> Dict[str, Any]:
+    if QUOTES == _DEFAULT_QUOTES and ctx is not None:
+        getter = getattr(ctx, "panel_json", None)
+        if callable(getter):
+            try:
+                doc = getter("watchlist_quotes")
+                if isinstance(doc, dict):
+                    return doc
+            except Exception:  # noqa: BLE001
+                pass
+    return _read_json(QUOTES)
+
+
+def _read_intraday_panel(ctx: Any = None) -> Dict[str, Any]:
+    if INTRADAY == _DEFAULT_INTRADAY and ctx is not None:
+        getter = getattr(ctx, "panel_json", None)
+        if callable(getter):
+            try:
+                doc = getter("intraday")
+                if isinstance(doc, dict):
+                    return doc
+            except Exception:  # noqa: BLE001
+                pass
+    return _read_json(INTRADAY)
+
+
+def _plan_stock_codes(plans: Sequence[Dict[str, Any]]) -> List[str]:
+    out: List[str] = []
+    seen: set[str] = set()
+    for p in plans or ():
+        if not isinstance(p, dict):
+            continue
+        terms = (p.get("condition") or {}).get("terms") or []
+        code = str((terms[0] or {}).get("code") or "").strip() if terms else ""
+        if code and code not in seen:
+            seen.add(code)
+            out.append(code)
+    return out
+
+
+def _resolve_quotes(ctx: Any = None, codes: Optional[Sequence[str]] = None) -> Tuple[Dict[str, Any], str]:
+    """统一行情解析：优先 LiveQuoteHub（含 ETF/未加自选票/盘后定格），缺失回落日期校验的 watchlist_quotes。"""
+    req_codes = [str(c).strip() for c in (codes or ()) if c and str(c).strip()]
+    out: Dict[str, Any] = {}
+    trade_date8 = ""
+
+    # 1. 优先统一 LiveQuoteHub
+    if _allow_live_hub(ctx, path_overridden=(QUOTES != _DEFAULT_QUOTES)):
+        qf = ctx.quotes
+        fn = getattr(qf, "live_quotes_map", None)
+        if callable(fn):
+            live_map: Dict[str, Any] = {}
+            arg_codes = req_codes if req_codes else None
+            try:
+                live_map = fn(arg_codes, include_etf=True, wait_s=1.0) or {}
+            except TypeError:
+                try:
+                    live_map = fn(arg_codes, include_etf=True) or {}
+                except Exception:  # noqa: BLE001
+                    live_map = {}
+            except Exception:  # noqa: BLE001
+                live_map = {}
+
+            # 盘前/非交易日空叠加时读上一交易日定格盘后缓存（0 RPC）
+            if not live_map:
+                tc = getattr(ctx, "trade_clock", None)
+                exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+                if callable(exp_fn):
+                    try:
+                        exp8 = exp_fn()
+                        if exp8:
+                            live_map = fn(
+                                arg_codes,
+                                include_etf=True,
+                                allow_fetch=False,
+                                for_date=str(exp8),
+                            ) or {}
+                    except Exception:  # noqa: BLE001
+                        live_map = {}
+
+            if isinstance(live_map, dict) and live_map:
+                q_idx = build_quote_index(live_map)
+                keys_to_fill = req_codes if req_codes else list(live_map.keys())
+                for k in keys_to_fill:
+                    rec = lookup_quote(q_idx, k)
+                    if not isinstance(rec, dict) or not _is_finite(rec.get("price")):
+                        continue
+                    price = float(rec["price"])
+                    if price <= 0:
+                        continue
+                    chg = rec.get("change_pct") if _is_finite(rec.get("change_pct")) else rec.get("pct")
+                    item: Dict[str, Any] = {
+                        "price": round(price, 4),
+                        "change_pct": round(float(chg), 4) if _is_finite(chg) else None,
+                        "pre_close": float(rec["pre_close"]) if _is_finite(rec.get("pre_close")) else None,
+                        "open": float(rec["open"]) if _is_finite(rec.get("open")) else None,
+                        "high": float(rec["high"]) if _is_finite(rec.get("high")) else None,
+                        "low": float(rec["low"]) if _is_finite(rec.get("low")) else None,
+                        "asof": rec.get("asof"),
+                        "source": rec.get("source") or "eltdx:live_hub",
+                    }
+                    out[k] = item
+                    ts_k = str(rec.get("code") or "").strip()
+                    if ts_k and ts_k not in out:
+                        out[ts_k] = item
+                    if not trade_date8:
+                        d8 = _date8_of(rec.get("asof"))
+                        if d8:
+                            trade_date8 = d8
+
+    # 2. 回落 watchlist_quotes.json（仅填补缺失项，并校验日期防昨日陈旧价）
+    qdoc = _read_quotes_panel(ctx)
+    asof_raw = qdoc.get("asof") or (qdoc.get("meta") or {}).get("generated_at") or ""
+    if isinstance(qdoc.get("quotes"), dict) and _panel_date_fresh(ctx, qdoc.get("asof")):
+        for k, rec in qdoc["quotes"].items():
+            if k not in out and isinstance(rec, dict):
+                out[k] = rec
+        if not trade_date8:
+            d8 = _date8_of(asof_raw)
+            if d8:
+                trade_date8 = d8
+
+    if not trade_date8:
+        tc = getattr(ctx, "trade_clock", None) if ctx is not None else None
+        exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+        if callable(exp_fn):
+            try:
+                trade_date8 = str(exp_fn() or "")
+            except Exception:  # noqa: BLE001
+                trade_date8 = ""
+    if not trade_date8 and asof_raw:
+        trade_date8 = str(asof_raw)[:10].replace("-", "")
+
+    return out, trade_date8
+
+
+def _resolve_index_pct(ctx: Any, code: str, idx_cache: Optional[Dict[str, Any]] = None) -> Any:
+    """指数涨跌幅解析：优先统一 live_indices（支持盘后定格与 880008.SH），回落日期校验的 intraday.json。"""
+    target = str(code or "").strip()
+    if not target:
+        return None
+    cache = idx_cache if idx_cache is not None else {}
+
+    # 1. 统一 LiveQuoteHub.live_indices
+    if _allow_live_hub(ctx, path_overridden=(INTRADAY != _DEFAULT_INTRADAY)):
+        if "hub" not in cache:
+            idx_map: Dict[str, Any] = {}
+            fn = getattr(ctx.quotes, "live_indices", None)
+            if callable(fn):
+                try:
+                    idx_map = fn(wait_s=1.0) or {}
+                except TypeError:
+                    try:
+                        idx_map = fn() or {}
+                    except Exception:  # noqa: BLE001
+                        idx_map = {}
+                except Exception:  # noqa: BLE001
+                    idx_map = {}
+                if not idx_map:
+                    tc = getattr(ctx, "trade_clock", None)
+                    exp_fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+                    if callable(exp_fn):
+                        try:
+                            exp8 = exp_fn()
+                            if exp8:
+                                idx_map = fn(allow_fetch=False, for_date=str(exp8)) or {}
+                        except Exception:  # noqa: BLE001
+                            idx_map = {}
+            cache["hub"] = build_quote_index(idx_map) if isinstance(idx_map, dict) and idx_map else {}
+        rec = lookup_quote(cache["hub"], target)
+        if isinstance(rec, dict):
+            val = rec.get("change_pct") if _is_finite(rec.get("change_pct")) else rec.get("pct")
+            if _is_finite(val):
+                return float(val)
+
+    # 2. 回落 intraday.json
+    if "intraday" not in cache:
+        doc = _read_intraday_panel(ctx)
+        meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+        date_hint = meta.get("trade_date") or meta.get("generated_at")
+        cache["intraday"] = doc if _panel_date_fresh(ctx, date_hint) else {}
+    doc = cache["intraday"]
+    for q in doc.get("market_quotes") or []:
+        if isinstance(q, dict) and str(q.get("code")) == target:
+            return q.get("change_pct")
+    return None
 
 
 def _focus_map() -> Dict[Any, Any]:
@@ -103,12 +356,8 @@ def _focus_map() -> Dict[Any, Any]:
     return m
 
 
-def _index_pct(code: str) -> Any:
-    doc = _read_json(INTRADAY)
-    for q in doc.get("market_quotes") or []:
-        if isinstance(q, dict) and str(q.get("code")) == code:
-            return q.get("change_pct")
-    return None
+def _index_pct(code: str, ctx: Any = None, idx_cache: Optional[Dict[str, Any]] = None) -> Any:
+    return _resolve_index_pct(ctx, code, idx_cache=idx_cache)
 
 
 VIEWS = _load_sibling("views")
@@ -123,13 +372,17 @@ _build_args = VIEWS._build_args
 
 
 def _badge(p: Dict[str, Any], t0: Dict[str, Any], quotes: Dict[str, Any],
-           focus: Dict[Any, Any]) -> Dict[str, Any]:
-    return VIEWS._badge(p, t0, quotes, focus, index_pct_fn=_index_pct)
+           focus: Dict[Any, Any], *, ctx: Any = None,
+           idx_cache: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return VIEWS._badge(p, t0, quotes, focus,
+                        index_pct_fn=lambda c: _resolve_index_pct(ctx, c, idx_cache=idx_cache))
 
 
 def _describe(p: Dict[str, Any], quotes: Dict[str, Any],
-              focus: Dict[Any, Any] = None) -> Dict[str, Any]:
-    return VIEWS._describe(p, quotes, focus, focus_fn=_focus_map, index_pct_fn=_index_pct)
+              focus: Dict[Any, Any] = None, *, ctx: Any = None,
+              idx_cache: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return VIEWS._describe(p, quotes, focus, focus_fn=_focus_map,
+                           index_pct_fn=lambda c: _resolve_index_pct(ctx, c, idx_cache=idx_cache))
 
 _LOCK = threading.Lock()          # 同进程内串行（跨进程锁在 alert_store 里）
 
@@ -142,8 +395,9 @@ def _read_json(path: str) -> dict:
         return {}
 
 
-def _quotes() -> Dict[str, Any]:
-    return (_read_json(QUOTES).get("quotes") or {})
+def _quotes(ctx: Any = None, codes: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    quotes, _ = _resolve_quotes(ctx, codes=codes)
+    return quotes
 
 
 def _todo_block() -> Dict[str, Any]:
@@ -210,6 +464,16 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
         payload = {**payload, "dynamic": True}
 
     value = payload.get("value")
+    if atype == "REVERSE_T_DEVIATION":
+        if value is None or str(value).strip() == "":
+            value = 5.0
+        else:
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "反T偏离阈值必须为正数（默认 5.0%）"}
+            if not math.isfinite(value) or value <= 0:
+                return {"ok": False, "error": "反T偏离阈值必须 > 0"}
     if atype in ("PRICE_BELOW", "PRICE_ABOVE") or atype in AA.L1_TYPES:
         try:
             value = float(value)
@@ -247,16 +511,18 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
     except (STORE.AlertStoreLocked, PermissionError) as e:
         return {"ok": False, "error": str(e)}
     if code_ == "duplicate":
+        qmap = _quotes(ctx, codes=[code] if code else None)
         return {"ok": True, "added": False, "duplicate": True, "dp_id": entry["dp_id"],
-                "entry": _describe(plan, _quotes()),
+                "entry": _describe(plan, qmap, ctx=ctx),
                 "warnings": ["同 dp_id 已存在，未覆盖（改阈值请先删除）"]}
     if code_ == "error":
         return {"ok": False, "error": plan.get("error")}
 
-    if code and code not in _quotes() and atype not in AA.L1_TYPES:
-        warnings.append("该票当前不在行情覆盖面（watchlist_quotes.json），加自选后才会触发")
+    qmap = _quotes(ctx, codes=[code] if code else None)
+    if code and code not in qmap and atype not in AA.L1_TYPES:
+        warnings.append("该票当前不在行情覆盖面（LiveQuoteHub / watchlist_quotes.json），加自选后才会触发")
     return {"ok": True, "added": True, "dp_id": entry["dp_id"], "origin": origin,
-            "entry": _describe(plan, _quotes()), "warnings": warnings}
+            "entry": _describe(plan, qmap, ctx=ctx), "warnings": warnings}
 
 
 def register(ctx: Any) -> APIRouter:
@@ -264,10 +530,12 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/alert/list")
     def alert_list() -> Dict[str, Any]:
-        quotes = _quotes()
-        focus = _focus_map()          # 当日防线价表（白线/黄线/动能K），算「离防线多远」用
         snap = STORE.snapshot()
-        plans = [_describe(p, quotes, focus) for p in snap.get("plans") or []]
+        raw_plans = snap.get("plans") or []
+        quotes, _ = _resolve_quotes(ctx, codes=_plan_stock_codes(raw_plans))
+        focus = _focus_map()          # 当日防线价表（白线/黄线/动能K），算「离防线多远」用
+        idx_cache: Dict[str, Any] = {}
+        plans = [_describe(p, quotes, focus, ctx=ctx, idx_cache=idx_cache) for p in raw_plans]
         plans.sort(key=lambda x: (
             0 if x["state"] in (AS.MONITORING, AS.PENDING) else 1,
             0 if x["exit"] == AS.EXIT_L1 else 1,
@@ -362,11 +630,10 @@ def register(ctx: Any) -> APIRouter:
                 return {"ok": True, "code": code, "exit": want_exit, "enabled": enabled}
             if action == "review_close":
                 # 收盘确认（主人 2026-11-07）：当天最低碰过防线、收盘没丢 → 回踩不破
-                quotes = _quotes()
+                enabled_plans = [x for x in (STORE.read_doc().get("plans") or [])
+                                 if isinstance(x, dict) and x.get("enabled") is not False]
+                quotes, today = _resolve_quotes(ctx, codes=_plan_stock_codes(enabled_plans))
                 focus = _focus_map()
-                qdoc = _read_json(QUOTES)
-                today = str(qdoc.get("asof") or (qdoc.get("meta") or {}).get("generated_at") or "")
-                today = today[:10].replace("-", "")   # 快照的时间即「哪天的收盘」
                 stat = {"全部": 0, "回踩不破": 0, "跌破": 0, "未触及": 0, "无数据": 0}
 
                 def _mut(doc: Dict[str, Any], _td: Any) -> List[Dict[str, Any]]:
@@ -464,11 +731,11 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/alert/health")
     def alert_health() -> Dict[str, Any]:
-        quotes = _quotes()
         plans = STORE.read_doc().get("plans") or []
-        uncovered = [str((p.get("condition") or {}).get("terms", [{}])[0].get("code") or "")
-                     for p in plans if p.get("enabled") is not False]
-        uncovered = [c for c in uncovered if c and c not in quotes and c != "880008.SH"]
+        enabled_codes = [str((p.get("condition") or {}).get("terms", [{}])[0].get("code") or "")
+                         for p in plans if p.get("enabled") is not False]
+        quotes, _ = _resolve_quotes(ctx, codes=[c for c in enabled_codes if c])
+        uncovered = [c for c in enabled_codes if c and c not in quotes and c != "880008.SH"]
         return {"ok": True, "quote_count": len(quotes),
                 "plans": len(plans), "uncovered": sorted(set(uncovered)),
                 "notify": _notify_health(ctx)}

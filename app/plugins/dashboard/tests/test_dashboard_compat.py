@@ -1253,3 +1253,74 @@ def test_amv_research_postclose_cache_invalidated_when_db_changes(tmp_path, monk
     _fresh_rs_cache()
     out = backend.build_amv_research(ctx, level="L2", days=5, live=1, scope="all")
     assert out["asof"] == "2026-10-06", "库变了必须重算，不得返回旧缓存"
+
+
+def test_gate2_and_real_positions_use_unified_live_hub_without_depth_storm():
+    """Gate2 与实盘持仓在盘中/盘后过渡走统一 LiveQuoteHub（不落入逐只 depth() 且不吃昨日陈旧价）。"""
+    import types
+
+    class _HubQuotes:
+        def __init__(self, quotes_map):
+            self._map = quotes_map
+            self.calls = []
+
+        def live_quotes_map(self, codes=None, *, include_etf=False, wait_s=0.0, **_kw):
+            self.calls.append((list(codes or []), include_etf))
+            return {k: dict(v) for k, v in self._map.items()}
+
+        def depth(self, _glb):
+            raise AssertionError("统一 live hub 存在时不得逐只调用 depth()")
+
+    class _HubCtx(FakeCtx):
+        def __init__(self, base, quotes_facade, phase):
+            super().__init__(panels=base.panels, json_files=base.json_files, state_files=base.state_files)
+            self._q = quotes_facade
+            self.trade_clock = types.SimpleNamespace(
+                market_phase=lambda _now=None: phase,
+                expected_data_date8=lambda _now=None: "20261210",
+                normalize_date8=lambda v: "".join(c for c in str(v or "")[:10] if c.isdigit())[:8] or None,
+            )
+
+        @property
+        def quotes(self):
+            return self._q
+
+    positions = json.loads(json.dumps(POSITIONS))
+    positions["holdings"] = [{
+        "ts_code": "512480.SH", "name": "半导体ETF",
+        "exit_watch": {"active": True, "trigger_levels": [
+            {"level_type": "STOP_LOSS", "price": 0.90, "armed": True, "note": "止损"},
+        ]},
+    }]
+    stale_wq = {
+        "asof": "2026-12-09 15:00:00",
+        "quotes": {"512480.SH": {"price": 1.20, "pre_close": 1.18, "change_pct": 1.69}},
+    }
+
+    for phase, live_px, expect_state in (("intraday", 0.88, "RED"), ("post_close", 0.95, "GREEN")):
+        hub = _HubQuotes({
+            "512480.SH": {
+                "code": "512480.SH", "price": live_px, "pre_close": 0.92,
+                "pct": round((live_px / 0.92 - 1) * 100, 2),
+                "change_pct": round((live_px / 0.92 - 1) * 100, 4),
+                "asof": "2026-12-10 15:00:02", "source": "eltdx:etfs",
+            }
+        })
+        base = _full_ctx(
+            panels={"positions": positions, "watchlist_quotes": stale_wq},
+            states={"engine_state": dict(ENGINE_STATE, trade_mode="live")},
+        )
+        ctx = _HubCtx(base, hub, phase)
+        body = backend.build_gates(ctx)
+        g2 = body["gate2"]
+        assert g2["state"] == expect_state
+        assert len(g2["items"]) == 1
+        assert g2["items"][0]["price"] == live_px
+        assert g2["items"][0]["price_source"] == "eltdx:etfs"
+        assert hub.calls and hub.calls[0][1] is True
+
+        rp = backend.build_real_positions(ctx)
+        row = rp["positions_list"][0]
+        assert row["last_price"] == live_px
+        assert row["price_source"] == "eltdx:etfs"
+        assert row["day_pnl_amount"] == round((live_px - 0.92) * 100, 2)

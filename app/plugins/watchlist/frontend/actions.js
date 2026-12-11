@@ -1,8 +1,14 @@
-// 自选池写操作（/api/p/watchlist/*）、搜索下拉、分组内联改名、拖拽排序
+// ============================================================================
+// 职责：自选池写操作（/api/p/watchlist/*）、搜索下拉、分组管理、聚焦筛选、排序与拖拽
+// 设计初心：写端点统一走 /api/p/watchlist/* 绝对路径；筛选或非手动序时仅允许跨组拖入标签，
+//           禁止以子集 DOM 覆盖全组顺序；关键防线列首击升序使已破/临近防线置顶。
+// 数据源与口径：只通过 ctx.api.post 写自选池，零全局写操作。
+// 上下游调用：由 ../frontend.js 挂载调用；依赖 ./css.js。
+// ============================================================================
 import { esc, errText, LONGPRESS_MS } from './css.js';
 
 export function bindWatchlistActions({
-  S, api, wrap, input, drop, search, groups, body,
+  S, api, wrap, input, drop, search, groups, summary, body,
   findGroup, loadAll, showMsg, render, renderGroupsOnly, emit,
 }) {
   const closeDrop = () => { S.el.drop.hidden = true; S.el.drop.textContent = ''; };
@@ -18,6 +24,7 @@ export function bindWatchlistActions({
       const wantSector = kind === 'sector';
       if (cur && (cur.kind === 'sector') !== wantSector) {
         S.group = wantSector ? 'sector_default' : 'stock_default';
+        S.filter = '';
       }
       await loadAll();
       showMsg('已加入自选池：' + (name || code), false);
@@ -39,6 +46,7 @@ export function bindWatchlistActions({
     try {
       await api.post('/api/p/watchlist/move', { code: code, group: gid });
       S.group = gid;
+      S.filter = '';
       await loadAll();
     } catch (e) {
       showMsg('移动失败：' + errText(e), true);
@@ -61,7 +69,7 @@ export function bindWatchlistActions({
     try {
       const j = await api.post('/api/p/watchlist/group/add', { name: name, kind: 'stock' });
       const gid = j && j.group && j.group.id;
-      if (gid) S.group = gid;
+      if (gid) { S.group = gid; S.filter = ''; }
       await loadAll();
       showMsg('已新建分组：' + name, false);
     } catch (e) { showMsg('新建分组失败：' + errText(e), true); }
@@ -74,7 +82,10 @@ export function bindWatchlistActions({
       + ' 张卡片将移入同类型默认分组。')) return;
     try {
       await api.post('/api/p/watchlist/group/remove', { id: gid });
-      if (S.group === gid) S.group = (g.kind === 'sector' ? 'sector_default' : 'stock_default');
+      if (S.group === gid) {
+        S.group = (g.kind === 'sector' ? 'sector_default' : 'stock_default');
+        S.filter = '';
+      }
       await loadAll();
       showMsg('已删除分组：' + g.name, false);
     } catch (e) { showMsg('删除分组失败：' + errText(e), true); }
@@ -189,6 +200,7 @@ export function bindWatchlistActions({
     const pill = t.closest('.wl-group');
     if (!pill || S.editing || pill.dataset.gid === S.group) return;
     S.group = pill.dataset.gid;
+    S.filter = '';
     render();
   });
   groups.addEventListener('dblclick', (ev) => {
@@ -202,21 +214,58 @@ export function bindWatchlistActions({
     ev.preventDefault(); cancelPress(); deleteGroup(pill.dataset.gid);
   });
 
+  if (summary) {
+    summary.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('[data-filter]') : null;
+      if (!btn) return;
+      const f = btn.dataset.filter || '';
+      S.filter = (!f || S.filter === f) ? '' : f;
+      render();
+    });
+  }
+
   body.addEventListener('click', (ev) => {
     const t = ev.target;
     if (!t || !t.closest) return;
+    if (t.closest('[data-act="reset-filter"]')) {
+      S.filter = '';
+      render();
+      return;
+    }
     const th = t.closest('th[data-sort]');
     if (th) {
       const sk = th.dataset.sort;
-      if (S.sort && S.sort.key === sk) S.sort = (S.sort.dir === 'desc') ? { key: sk, dir: 'asc' } : { key: 'order', dir: 'asc' };
-      else S.sort = { key: sk, dir: sk === 'order' ? 'asc' : 'desc' };
+      if (sk === 'order') {
+        S.sort = { key: 'order', dir: 'asc' };
+      } else if (sk === 'lv') {
+        if (S.sort && S.sort.key === 'lv') {
+          S.sort = (S.sort.dir === 'asc') ? { key: 'lv', dir: 'desc' } : { key: 'order', dir: 'asc' };
+        } else {
+          S.sort = { key: 'lv', dir: 'asc' };
+        }
+      } else if (S.sort && S.sort.key === sk) {
+        S.sort = (S.sort.dir === 'desc') ? { key: sk, dir: 'asc' } : { key: 'order', dir: 'asc' };
+      } else {
+        S.sort = { key: sk, dir: 'desc' };
+      }
       render();
       return;
     }
     const rm = t.closest('[data-role="remove"]');
     if (rm) { ev.stopPropagation(); removeItem(rm.dataset.code); return; }
     const kl = t.closest('[data-role="kline"]');
-    if (kl) { ev.stopPropagation(); emit('panel:open-kline', { code: kl.dataset.code, name: kl.dataset.name || '' }); return; }
+    if (kl) {
+      ev.stopPropagation();
+      const list = [], seen = Object.create(null);
+      for (const el of body.querySelectorAll('[data-role="kline"][data-code]')) {
+        const c = String(el.dataset.code || '').trim();
+        if (!c || seen[c]) continue;
+        seen[c] = 1;
+        list.push({ code: c, name: el.dataset.name || '' });
+      }
+      emit('panel:open-kline', { code: kl.dataset.code, name: kl.dataset.name || '', list: list.length >= 2 ? list : null });
+      return;
+    }
     const sc = t.closest('[data-role="sector"]');
     if (sc) { ev.stopPropagation(); emit('panel:open-sector', { code: sc.dataset.code, name: sc.dataset.name || '' }); }
   });
@@ -238,6 +287,8 @@ export function bindWatchlistActions({
     S.data = null;
     await loadAll();
   };
+
+  const canReorder = () => !S.filter && (!S.sort || S.sort.key === 'order');
 
   wrap.addEventListener('dragstart', (ev) => {
     const grpEl = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
@@ -266,7 +317,7 @@ export function bindWatchlistActions({
     const pill = ev.target.closest('.wl-group');
     if (pill) { if (pill.dataset.gkind === S.drag.kind) { ev.preventDefault(); pill.classList.add('is-drop'); } return; }
     const cardEl = ev.target.closest('.wl-wc,.wl-tr');
-    if (!cardEl || cardEl.dataset.code === S.drag.code || cardEl.dataset.group !== S.group) return;
+    if (!canReorder() || !cardEl || cardEl.dataset.code === S.drag.code || cardEl.dataset.group !== S.group) return;
     ev.preventDefault();
     const src = S.els.get(S.drag.code);
     if (!src || !cardEl.parentNode) return;
@@ -299,7 +350,7 @@ export function bindWatchlistActions({
     if (cardEl) cardEl.classList.remove('is-drag');
     clearDropMarks();
     const drag = S.drag; S.drag = null;
-    if (!drag || !drag.moved) return;
+    if (!drag || !drag.moved || !canReorder()) return;
     const codes = [];
     for (const card of S.el.body.querySelectorAll('.wl-wc,.wl-tr')) codes.push(card.dataset.code);
     reorderGroup(codes, S.group);

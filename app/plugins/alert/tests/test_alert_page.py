@@ -293,3 +293,126 @@ def test_write_refused_without_ctx(env):
                                              "code": "600271.SH", "value": 7.0})
     assert r["ok"] is False
     assert not env["store"].exists()
+
+
+def test_unified_live_hub_covers_uncovered_stock_index_and_review_close(env):
+    """统一 LiveQuoteHub 覆盖未进 watchlist_quotes 的预警票、INDEX_PCT_BELOW 与收盘确认 review_close。"""
+    import types
+
+    real_ctx = PluginContext(load_manifest(PLUGIN_DIR))
+
+    class _HubQuotes:
+        def __init__(self):
+            self.map_calls = []
+            self.idx_calls = 0
+
+        def live_quotes_map(self, codes=None, *, include_etf=False, wait_s=0.0, **_kw):
+            self.map_calls.append((list(codes or []), include_etf))
+            return {
+                "300750.SZ": {
+                    "code": "300750.SZ",
+                    "price": 205.0,
+                    "pre_close": 200.0,
+                    "pct": 2.50,
+                    "change_pct": 2.50,
+                    "low": 199.5,
+                    "high": 206.0,
+                    "open": 201.0,
+                    "asof": "2026-12-10 15:00:02",
+                    "source": "eltdx:ashares",
+                },
+            }
+
+        def live_indices(self, *, wait_s=0.0, **_kw):
+            self.idx_calls += 1
+            return {
+                "880008.SH": {
+                    "code": "880008.SH",
+                    "price": 5100.0,
+                    "pre_close": 5200.0,
+                    "pct": -1.92,
+                    "change_pct": -1.9231,
+                    "asof": "2026-12-10 15:00:02",
+                    "source": "eltdx:indices",
+                },
+            }
+
+    class _FakeHubCtx:
+        def __init__(self):
+            self.quotes = _HubQuotes()
+            self.trade_clock = types.SimpleNamespace(
+                market_phase=lambda: "post_close",
+                expected_data_date8=lambda: "20261210",
+                status=lambda: {"today": "20261210"},
+            )
+
+        def __getattr__(self, name):
+            return getattr(real_ctx, name)
+
+    ctx = _FakeHubCtx()
+    # 写一份昨日陈旧 watchlist_quotes.json，验证不会误覆盖/误给未命中票用陈旧价
+    (env["dir"] / "watchlist_quotes.json").write_text(json.dumps({
+        "asof": "2026-12-09 15:00:00",
+        "quotes": {"600271.SH": {"price": 7.27, "low": 7.0}},
+    }), encoding="utf-8")
+
+    w = _endpoint("/alert/write", ctx=ctx)
+    # 1) 300750.SZ 不在 watchlist_quotes.json，但被 LiveQuoteHub 覆盖
+    r1 = w({"action": "add", "type": "PRICE_BELOW", "code": "300750.SZ", "name": "宁德时代", "value": 200.0})
+    assert r1["ok"] and r1["added"] is True
+    assert r1["warnings"] == [], f"已被统一中枢覆盖不应报无行情警告：{r1['warnings']}"
+    assert r1["entry"]["quote_covered"] is True
+
+    # 2) INDEX_PCT_BELOW 通过 live_indices 取到全A涨跌幅
+    r2 = w({"action": "add", "type": "INDEX_PCT_BELOW", "value": 2.5})
+    assert r2["ok"]
+
+    # 3) 600271.SH 仅在昨日陈旧 watchlist_quotes.json 中 → 应拒收陈旧价
+    r3 = w({"action": "add", "type": "PRICE_BELOW", "code": "600271.SH", "value": 7.0})
+    assert r3["ok"] and r3["entry"]["quote_covered"] is False
+
+    lst = _endpoint("/alert/list", "GET", ctx=ctx)()
+    by_kind = {(p["code"], p["kind"]): p for p in lst["plans"]}
+    p_stk = by_kind[("300750.SZ", "PRICE_BELOW")]
+    assert p_stk["dist_pct"] == 2.5
+    assert "+2.5%" in p_stk["badge"]
+
+    p_idx = by_kind[("880008.SH", "INDEX_PCT_BELOW")]
+    assert p_idx["dist_pct"] == pytest.approx(-1.9231)
+    assert "-1.9%" in p_idx["badge"]
+    assert ctx.quotes.idx_calls >= 1
+
+    # 4) review_close 用统一中枢的 low=199.5 / close=205.0 vs level=200.0 → 回踩不破
+    rev = w({"action": "review_close"})
+    assert rev["ok"] is True
+    assert rev["trade_date"] == "20261210"
+    assert rev["stats"]["回踩不破"] == 1
+
+    # 5) alert/health 覆盖率包含 300750.SZ，仅 600271.SH 未覆盖
+    hl = _endpoint("/alert/health", "GET", ctx=ctx)()
+    assert "300750.SZ" not in hl["uncovered"]
+    assert "600271.SH" in hl["uncovered"]
+
+
+def test_alert_frontend_has_inflight_refresh_guard():
+    src = (PLUGIN_DIR / "frontend.js").read_text(encoding="utf-8")
+    assert "st.loading" in src
+    assert "if (st.loading && !force) return;" in src
+    assert "refresh: () => load(false)" in src
+
+
+def test_reverse_t_deviation_alert_add_and_list(env):
+    r = _endpoint("/alert/write")({
+        "action": "add", "type": "REVERSE_T_DEVIATION",
+        "code": "600271.SH", "name": "航天信息",
+    })
+    assert r["ok"] and r["added"] is True
+    e = _doc(env)["plans"][0]
+    assert e["exit"] == "L2"
+    assert e["kind"] == "REVERSE_T_DEVIATION"
+    assert e["window"] == "09:40-14:40"
+    assert e["confirm_points"] >= 2
+    assert e["condition"]["terms"][0]["metric"] == "reverse_t_excess_pct"
+    assert e["condition"]["terms"][0]["value"] == 5.0
+    d = _endpoint("/alert/list", "GET")()
+    assert any(x["code"] == "REVERSE_T_DEVIATION" and x["name"] == "反T偏离" for x in d["enums"]["types"])

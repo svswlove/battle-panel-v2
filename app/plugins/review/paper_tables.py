@@ -183,6 +183,8 @@ def _enhance_semantic_tables(html):
             return block
         verdict_i = next((i for i, h in enumerate(ths) if h == "裁决"), None)
         ledger_i = next((i for i, h in enumerate(ths) if h == "台账"), None)
+        evid_i = next((i for i, h in enumerate(ths) if "证据" in h), None)
+        is_q3 = ledger_i is not None and any("问题" in h for h in ths)
         is_scenario = ths[0] == "情景"
         if verdict_i is None and ledger_i is None and not is_scenario:
             return block
@@ -215,6 +217,33 @@ def _enhance_semantic_tables(html):
                     cell = re.sub(r"<strong>\s*未命中", '<strong><span class="rvp-pill rvp-pill-red">未命中</span>', cell)
                     cell = re.sub(r"<strong>\s*命中\s*</strong>", '<span class="rvp-pill rvp-pill-green">命中</span>', cell)
                     cell = re.sub(r"<strong>\s*解除\s*</strong>", '<span class="rvp-pill rvp-pill-gray">解除</span>', cell)
+                    cell = re.sub(
+                        r"(H\d{6,8}-\d+\s*→\s*<span class=\"rvp-pill[^\"]*\">[^<]+</span>)",
+                        r'<span class="rvp-q3-ref">\1</span>',
+                        cell,
+                    )
+                elif is_q3 and i == evid_i:
+                    parts = re.split(r"(<[^>]+>)", cell)
+                    out_p, skip_depth = [], 0
+                    for pt in parts:
+                        if pt.startswith("<"):
+                            if re.match(r"<span[^>]*\b(?:pct|rvp-up|rvp-dn)\b", pt):
+                                skip_depth += 1
+                            elif pt.startswith("</span") and skip_depth > 0:
+                                skip_depth -= 1
+                            out_p.append(pt)
+                        elif skip_depth == 0:
+                            out_p.append(re.sub(
+                                r"(?<![\d.,%％])([+＋]|[-−－–])(\d[\d,]*(?:\.\d+)?(?:\s*(?:[%％]|pp|亿))?)",
+                                lambda sm: ('<span class="%s">%s%s</span>' % (
+                                    "rvp-up" if sm.group(1) in ("+", "\uff0b") else "rvp-dn",
+                                    sm.group(1), sm.group(2),
+                                )) if (sm.group(2)[-1] in "%％p亿" or "." in sm.group(2)) else sm.group(0),
+                                pt,
+                            ))
+                        else:
+                            out_p.append(pt)
+                    cell = "".join(out_p)
                 return cell
 
             new_tr = re.sub(r"<td(?=[\s>])[\s\S]*?</td>", _td_sub, tr)
@@ -223,6 +252,9 @@ def _enhance_semantic_tables(html):
             return new_tr
 
         new_body = re.sub(r"<tr(?=[\s>])[\s\S]*?</tr>", _row_sub, bm.group(1))
-        return block[:bm.start(1)] + new_body + block[bm.end(1):]
+        out_blk = block[:bm.start(1)] + new_body + block[bm.end(1):]
+        if is_q3:
+            out_blk = out_blk.replace("<table>", '<table class="rvp-q3-tbl">', 1)
+        return out_blk
 
     return _TABLE_BLOCK_RE.sub(_repl, html)

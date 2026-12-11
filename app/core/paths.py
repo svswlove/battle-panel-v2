@@ -79,6 +79,9 @@ PANEL_DIR: Path = DATA_DIR / "panel"
 _LEGACY_READABLE_PANEL: dict[str, Path] = {
     "amv_live": PANEL_DIR / "amv_live.json",
     "amv_regime_latest": PANEL_DIR / "amv_regime_latest.json",
+    "amv_mainline_latest": PANEL_DIR / "amv_mainline_latest.json",
+    "amv_mainline_v3_latest": PANEL_DIR / "amv_mainline_v3_latest.json",
+    "risk_badges_latest": PANEL_DIR / "risk_badges_latest.json",
     "position_cap_latest": PANEL_DIR / "position_cap_latest.json",
     "amv_breadth_latest": PANEL_DIR / "amv_breadth_latest.json",
     "battle_plan": PANEL_DIR / "battle_plan.json",

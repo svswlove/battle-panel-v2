@@ -13,7 +13,8 @@ AA = load_sibling_module(__file__, __package__ or "", "alert", "builder")
 #: 均线类必须走动态线（阈值随交易日漂移的老坑，2026-11-04 已裁定）
 DYNAMIC_REQUIRED = ("LINE_BELOW", "MA_BELOW", "MA_ABOVE")
 #: 页面「新增」表单里给的类型顺序（按使用频率，不是枚举顺序）
-FORM_TYPE_ORDER = ("PRICE_BELOW", "PRICE_ABOVE", "CHANGE_PCT", "LINE_BELOW", "MA_BELOW",
+FORM_TYPE_ORDER = ("PRICE_BELOW", "PRICE_ABOVE", "CHANGE_PCT", "REVERSE_T_DEVIATION",
+                   "LINE_BELOW", "MA_BELOW",
                    "MA_ABOVE", "PULLBACK_MA", "PULLBACK_KEYK", "PRICE_TOUCH_HOLD",
                    "LINE_TOUCH_HOLD", "INDEX_PCT_BELOW", "INDEX_PRICE_BELOW",
                    "AMV_LEVEL_BELOW", "AMV_MA_GAP_BELOW", "BREADTH_UP_BELOW")
@@ -76,6 +77,10 @@ def _badge(p: Dict[str, Any], t0: Dict[str, Any], quotes: Dict[str, Any],
         v = q.get("change_pct")
         return {"text": f"{tag} {float(v):+.1f}%" if isinstance(v, (int, float)) else tag,
                 "dist_pct": v if isinstance(v, (int, float)) else None}
+    if kind == "REVERSE_T_DEVIATION":
+        v = (p.get("last_eval") or {}).get("price")
+        return {"text": f"{tag} {float(v):+.1f}%" if isinstance(v, (int, float)) else tag,
+                "dist_pct": round(float(v), 2) if isinstance(v, (int, float)) else None}
     if kind == "INDEX_PCT_BELOW":
         v = index_pct_fn(code) if callable(index_pct_fn) else None
         return {"text": f"{tag} {float(v):+.1f}%" if isinstance(v, (int, float)) else tag,

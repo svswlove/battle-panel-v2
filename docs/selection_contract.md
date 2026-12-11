@@ -128,3 +128,73 @@ ETF 波动小、形态平滑，公式口径不变；B1 才稀缺（全市场只�
 
 **实测（2026-11-11 16:4x，8810 在跑，headless Chrome）**：切到 ETF → 10 列 / 首行“中韩半导体ETF华 107.05 亿”；
 分类“宽基”→ 116 只；按涨幅降序生效；成交额下限 20 亿 → 12 只；切回个股 12 列/图例/池按钮全部恢复，无报错。
+
+## 7. v0.3 统一交互语法与热门板块退役（2026-12-10）
+
+> 变更边界：**零后端改动**（`backend.py`、`etf.py`、`pool.py`、`plugin.json`、`app/core/*`、`app/web/*` 一行不动），11 个读端点与 4 个写端点契约不变。
+
+### 7.1 热门板块正式退役（向后兼容后端 Schema）
+
+| 项 | 现行口径（v0.3） |
+|---|---|
+| UI 控件 | 彻底移除「热门板块」按钮与 `hotTitle` 悬停提示，统一由 0AMV 「主线筛选」（`mainline`）承接主线方向过滤 |
+| 过滤行为 | `applyPrefs` 强制置 `P.hot = { on: false }`；`passFilter` 彻底忽略 `P.hot.on`，即使服务端历史 `selection_filter.json` 残余 `hot: { on: true }` 也不会静默滤股 |
+| 写回兼容 | `prefsPayload()` 仍显式回传 `hot: { on: false }`，与后端 `SelectionPrefsBody` 保持 100% schema 兼容 |
+| 自选板块 | `P.boardOn && selBoards.length > 0` 独立按「二级行业 ∪ 三级行业 ∪ 概念」（`ind_codes / ind3_codes / con_codes` 与名称）并集匹配，不再与热门板块隐式取并集 |
+
+### 7.2 统一交互语法（零隐藏右键、零阻塞弹窗）
+
+彻底移除筛选器与「盘中现算」上的右键 `contextmenu` 隐藏菜单及阻塞式 `window.confirm()`，全页收敛为两套清晰交互模式：
+
+1. **直接切换 / 内联分段（点击即滤，不弹托盘）**
+   - 开关胶囊（`.sel-pill-tog`）：`精纯公式`（`data-toggle="zgclean"`，仅 B1/B2/B3/单针/砖形图）、`N型剔破`（`data-toggle="ntype"`）。
+   - 内联分段（`.sel-seg`）：个股 `0AMV 主线` 四档 `全部(off) | S/A主线(sa) | 剔C走坏(noc) | 龙/军(lc)`（`data-mlopt`）；ETF `信号` 三档 `全部ETF("") | 含买点("all") | 仅B1低位("b1")`（`data-etfsig`）。
+2. **分裂胶囊 / 下拉托盘（显式配置入口，零隐藏手势）**
+   - 参数化分裂胶囊（`.sel-split`）：`自选板块`（`board`）、`KDJ`（`kdj`）、`均线`（`ma`）、单针 `长短期`（`pin`）。左半 `[data-toggle]` 一键直切开关（自选板块清单为空时左键自动展开托盘，避免死点）；右半 `⚙` `[data-panel]` 展开对应参数托盘。`KDJ` / `均线` 对所有策略组生效且按策略组独立记忆（`maBy`）。
+   - 下拉托盘（`.sel-pill-drop`）：`股票池`（`pool`）、`流通市值`（`mcap`，含 `≥40亿` 快捷切换与自定义区间，缺值一律滤除）、`类型`（`sig`，多形态组显示）、`全部筛选`（`all`，6 区网格一站式编辑与 `重置全部`）。`自选板块` 托盘支持 `S.opts.catalog` 实时关键词自动补全点击加入、逐项勾选、同步自选池收藏与二次点击删除（`data-boarddel`）。
+   - 顶栏「盘中现算」分裂按钮（`.sel-split-btn`）：左主按钮 `[data-act="live"]` 采用行内 4s 二次确认（`data-arm`，如 `确认现算(4组)？`），右 `▾` `[data-act="live-menu"]` 切换锚定范围浮层 `.sel-menu`（含 `全选` / `核心(B1/B2/B3/砖)` 预设、`仅保存范围`、`开始现算`；未保存草稿在 `Escape` 或点外部时丢弃）。
+3. **搜索、活跃条件标签与快捷键**
+   - 个股 `[data-search]` / ETF `[data-etf-search]` 纯客户端实时过滤，绝不触发 `/api/selection_prefs` 写入，输入期间保持 DOM 焦点不丢失。
+   - 统计条 `.sel-stat` 展示当前生效筛选胶囊 `.sel-atags`，支持单项 `×` 清除（个股 `[data-clear-filter]` / ETF `[data-clear-etf]`）。
+   - 全局 `Escape` 关闭当前展开托盘与盘中现算范围浮层；`unmount()` 清理全部定时器、浮层与 `resize`/`keydown` 监听并置空 `this._sel = null`。
+
+### 7.3 前端模块拆分、三主题与大载荷纪律
+
+- 模块拆分（单文件 ≤ 600 行）：`frontend.js`（入口/生命周期/虚滚动/写纪律）、`frontend/css.js`（三主题原生样式与常量，零裸 `#hex` / `rgb()` / `rgba()`，尊重 `html[data-userfx="off"]` 与 `prefers-reduced-motion: reduce`）、`frontend/prefs.js`（偏好与过滤）、`frontend/cells.js`（11 列格式化与走势 SVG；2026-12-10 移除易与「涨幅」混淆的 `MAV涨跌` 列，预留后续 5 分钟涨速列位）、`frontend/toolbar.js`（顶栏/Tab/筛选 Dock/防御横幅/统计条）、`frontend/panels.js`（内联托盘与动作处理器）、`frontend/etf.js`（ETF 筛选坞与行渲染）、`frontend/live.js`（盘中现算与实时行情覆盖）。
+- 虚拟滚动恒定口径：`ROW_H = 42`、`BUFFER = 6`，行绝对定位（`i * ROW_H`），窗口未变（`S.html.range === range`）不重建 DOM，`sparkSvg` 仅在 `rowHtmlStock` 内为可见行生成。
+
+### 7.4 验收命令
+
+```powershell
+python -m pytest app/plugins/selection/tests app/tests/test_fe_esm_syntax.py -q
+node app/plugins/selection/tests/test_selection_ui.mjs
+node app/plugins/selection/tests/harness_virtualscroll.mjs   # 需 8810 实服在跑；跑完自动复原生产偏好与选股池
+```
+
+## 8. 统一实时行情叠加、双阶段盘后过渡与「5分涨速」列（2026-12-10）
+
+### 8.1 后端统一行情源与双阶段叠加契约
+
+三个行情相关端点（`GET /api/selection`、`GET /api/selection_etf`、`GET /api/selection_quotes`）统一接入 `app.shared.live_overlay`（`should_overlay` / `get_live_snapshot` / `build_quote_index` / `lookup_quote`），底层消费 `ctx.quotes.live_snapshot(...)`（零原始 `quotes.get_snapshots` 分批风暴、零冷缓存串行 `daily_bars` 风暴）：
+
+| 时段（`meta.live_phase`） | `should_overlay` | `pct` / `vol_ratio` / ETF `amount_yi, ratio` | `pct_5m`（5分钟涨速） | `meta.live_pct_applied` |
+|---|---|---|---|---|
+| `intraday`（交易日 09:25–14:59 且快照未固化今日） | `True` | **全分组全量行**服务端覆盖当日实时值；`vol_ratio` 仅用已缓存 `vol_avg20`（零 `daily_bars` RPC）；ETF 同步覆盖 `close`、`amount_yi` 及基于 `avg20_amount` + 交易分钟的 `ratio` | 覆盖实时 `pct_5m`（`float \| None`，绝不伪造 `0.0`） | `True` |
+| `post_close_transition`（交易日 ≥15:00 且快照仍为 T-1） | `True` | 保持当日收盘定格行情（`frozen_close=True`），绝不退回 T-1 | 保留尾盘定格 `pct_5m`（缺则 `None`） | `True` |
+| `post_close_solidified`（快照日 ≥ 今日） | `False` | 保留固化 `pct` 原值不动 | 仅读磁盘同日缓存（`allow_fetch=False, for_date=doc_date8`）附带尾盘 `pct_5m`（缺则 `None`） | `False` |
+| `pre_open` / `non_trading` | `False` | 保留固化 `pct` 原值不动 | 仅读磁盘同日缓存（`snap.trade_date == doc_date8`）附带尾盘 `pct_5m`（缺则 `None`） | `False` |
+
+- **`meta` 新增只读态字段**（不破坏任何既有顶层响应键）：`live_phase`、`live_asof`、`live_trade_date`、`live_pct_applied`、`frozen_close`。
+- **`GET /api/selection_quotes?codes=...`**：主路径直读 `ctx.quotes.live_snapshot(codes, include_etf=True, allow_fetch=True, wait_s=1.0)`，返回 `{ok, asof, trade_date, phase, frozen_close, source, quotes: {code: {last, pre, pct, pct_5m, amount, vol, vr}}}`；仅在旧 mock `ctx.quotes` 缺失 `live_snapshot` 时退回兼容路径。
+
+### 8.2 「5分涨速」列与前端实时轮询契约
+
+1. **列定义与网格轨道**：
+   - **个股模式（12 列）**：`标的 / 板块 / 涨幅 / 5分涨速 / 量比 / J / 打分 / 流通市值 / 主力净额 / 走势 / 要点提示 / ★`；保持 `涨幅` 在索引 2（兼容 `harness_virtualscroll.mjs` `.c[2]`），`5分涨速`（`key: 'pct_5m'`、`data-k="pct_5m"`）紧随其后位于索引 3（轨宽 `72px`，`.sel-grid` `min-width: 1132px`）。
+   - **ETF 模式（11 列）**：`标的 / 分类 / 涨幅 / 5分涨速 / 5日 / 20日 / 距MA20 / 成交额(亿) / 量比 / 尾盘占比 / 占位`；`5分涨速` 位于索引 3（轨宽 `72px`，`.sel-grid.is-etf` `min-width: 932px`）。
+   - **空值与排序**：`pct_5m` 为 `null`/`undefined` 时统一渲染为 `—`（绝不伪造 `0.00`）；排序支持 `pct` 与 `pct_5m`（缺值沉底），因服务端已全分组全量覆写，整表排序在未滚到的行上也 100% 一致。
+2. **轮询与状态文案（`frontend/live.js`）**：
+   - 彻底移除 09:15 `quoteWindow()` 闸门与脆弱的 `last === pre` >50% 整批丢弃启发式（根治 15:05+ 收盘后退回昨日涨幅）。
+   - 依据后端 `live_phase` / `frozen_close` / `live_pct_applied` 展示统一状态标：`盘中实时 HH:MM`、`收盘实时(待固化)`、`盘后固化`。
+   - 当后端上报 `frozen_close === true` 或 `live_phase === 'post_close_solidified'`（以及 `pre_open` / `non_trading`）时自动降频至 `LIVE_IDLE_MS`（120s），且滚动不触发 `kickLive`，避免对已定格数据每 10s 轮询。
+   - `liveQuotes` 同步更新 `[data-k="pct"]`、`[data-k="pct_5m"]`、`[data-k="vr"]`；在 `post_close_solidified` 阶段绝不覆盖固化 `pct`。

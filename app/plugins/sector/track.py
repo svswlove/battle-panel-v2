@@ -23,7 +23,8 @@ AUCTION = ((_dt.time(9, 30), _dt.time(11, 30)), (_dt.time(13, 0), _dt.time(15, 0
 STALE_SECONDS = 180
 
 IDX_CODES = ("000001.SH", "399006.SZ", "000688.SH", "000300.SH", "000852.SH", "399303.SZ")
-IDX_CACHE_TTL = 20.0
+IDX_CACHE_TTL = 60.0
+IDX_POSTCLOSE_TTL = 12 * 3600.0
 _IDX_LOCK = threading.Lock()
 _IDX_CACHE: Dict[str, Any] = {}
 
@@ -150,24 +151,50 @@ def _idx_series_one(ctx: Any, code: str, date8: str) -> List[tuple]:
     return out
 
 
-def idx_series_map(ctx: Any, date8: str, owner: Any = None) -> Dict[str, List[tuple]]:
+def _is_idx_freeze_window(ctx: Any, date8: str, now_dt: Optional[_dt.datetime] = None) -> bool:
+    """交易日当日 15:01 后分钟线已定格，命中一次即可全晚冻结，避免每分钟重复打 12 次 eltdx。"""
+    cur = now_dt or _dt.datetime.now()
+    if str(date8) != cur.strftime("%Y%m%d"):
+        return False
+    if (cur.hour, cur.minute) < (15, 1):
+        return False
+    tc = getattr(ctx, "trade_clock", None)
+    phase_fn = getattr(tc, "market_phase", None) if tc is not None else None
+    if callable(phase_fn):
+        try:
+            return phase_fn(cur) == "post_close"
+        except Exception:  # noqa: BLE001
+            pass
+    return cur.weekday() < 5
+
+
+def idx_series_map(ctx: Any, date8: str, owner: Any = None,
+                   now_dt: Optional[_dt.datetime] = None) -> Dict[str, List[tuple]]:
     lock = getattr(owner, "_IDX_LOCK", _IDX_LOCK) if owner is not None else _IDX_LOCK
     cache = getattr(owner, "_IDX_CACHE", _IDX_CACHE) if owner is not None else _IDX_CACHE
     ttl = float(getattr(owner, "IDX_CACHE_TTL", IDX_CACHE_TTL) if owner is not None else IDX_CACHE_TTL)
+    post_ttl = float(
+        getattr(owner, "IDX_POSTCLOSE_TTL", IDX_POSTCLOSE_TTL) if owner is not None else IDX_POSTCLOSE_TTL
+    )
     codes = getattr(owner, "IDX_CODES", IDX_CODES) if owner is not None else IDX_CODES
     now = time.time()
     with lock:
         hit = cache.get(date8)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
+        if hit:
+            hit_ts, hit_out = hit[0], hit[1]
+            hit_frozen = bool(hit[2]) if len(hit) >= 3 else False
+            eff_ttl = post_ttl if (hit_frozen and hit_out) else ttl
+            if now - hit_ts < eff_ttl:
+                return hit_out
     out: Dict[str, List[tuple]] = {}
     for code in codes:
         s = _idx_series_one(ctx, code, date8)
         if s:
             out[code] = s
+    frozen = bool(out) and _is_idx_freeze_window(ctx, date8, now_dt=now_dt)
     with lock:
         cache.clear()
-        cache[date8] = (now, out)
+        cache[date8] = (now, out, frozen)
     return out
 
 

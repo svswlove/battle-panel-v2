@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional
 
+from app.shared.live_overlay import lookup_quote
 from app.shared.plugin_kit import load_sibling_module
 
 _store = load_sibling_module(__file__, __package__ or "", "sector", "store")
 _members = load_sibling_module(__file__, __package__ or "", "sector", "members")
+_live_pct = load_sibling_module(__file__, __package__ or "", "sector", "live_pct")
 
 _STRUCT_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _BULL_MEM: Dict[tuple, Dict[str, bool]] = {}
@@ -251,6 +253,8 @@ def build_contrib(ctx: Any, code: str, date: Optional[str], period: int,
         ds = _store._resolve_date(conn, date, owner=owner)
         if not ds:
             return {"ok": False, "reason": "no data"}
+        latest_ds = ds if date is None else _store._resolve_date(conn, None, owner=owner)
+        is_latest = (date is None) or (ds == latest_ds)
         dates = _store._window_dates(conn, ds, period + 1, owner=owner)
         if len(dates) < 2:
             return {"ok": False, "reason": "交易日不足"}
@@ -281,11 +285,42 @@ def build_contrib(ctx: Any, code: str, date: Optional[str], period: int,
             cmp_tag = ctx.lib(_store.STRUCT_LIB).compute_row(amv_pct, px_pct)
         except Exception:  # noqa: BLE001
             cmp_tag = None
-    return {"ok": True, "code": code, "level": lv, "d0": d0, "d1": d1, "period": period,
-            "name": name, "n": r["n"], "n_bj": r["n_bj"],
-            "amv0": r["amv0"], "amv1": r["amv1"], "all_pct": r["all_pct"],
-            "amv_pct": round(amv_pct, 2) if amv_pct is not None else None,
-            "px_pct": round(px_pct, 2) if px_pct is not None else None,
-            "cmp": cmp_tag, "struct": struct, "top": top,
-            "parts": {k: round(r[k], 4) for k in
-                      ("px", "sh", "act", "new", "susp", "den", "total", "cover")}}
+    px_live_meta: Optional[Dict[str, Any]] = None
+    px_live_phase: Optional[str] = None
+    if is_latest and period == 1:
+        board_pct, phase, live_meta = _live_pct.get_board_live_pct(
+            ctx, d1, extra_codes=[code], owner=owner,
+        )
+        if live_meta:
+            q_idx = live_meta.get("quote_index") or {}
+            any_live = False
+            if code in board_pct:
+                px_pct = board_pct[code]
+                try:
+                    cmp_tag = ctx.lib(_store.STRUCT_LIB).compute_row(amv_pct, px_pct)
+                except Exception:  # noqa: BLE001
+                    pass
+                any_live = True
+            for item in top:
+                spct = _live_pct.quote_pct(lookup_quote(q_idx, item.get("code")))
+                if spct is not None:
+                    item["px_pct"] = round(spct, 2)
+                    any_live = True
+            if any_live:
+                px_live_meta = live_meta
+                px_live_phase = phase
+    res: Dict[str, Any] = {
+        "ok": True, "code": code, "level": lv, "d0": d0, "d1": d1, "period": period,
+        "name": name, "n": r["n"], "n_bj": r["n_bj"],
+        "amv0": r["amv0"], "amv1": r["amv1"], "all_pct": r["all_pct"],
+        "amv_pct": round(amv_pct, 2) if amv_pct is not None else None,
+        "px_pct": round(px_pct, 2) if px_pct is not None else None,
+        "cmp": cmp_tag, "struct": struct, "top": top,
+        "parts": {k: round(r[k], 4) for k in
+                  ("px", "sh", "act", "new", "susp", "den", "total", "cover")},
+    }
+    if px_live_meta is not None:
+        res["px_pct_live"] = True
+        res["px_pct_date"] = px_live_meta["date"]
+        res["live_phase"] = px_live_phase
+    return res

@@ -559,6 +559,22 @@ def test_kline_before_pagination():
     assert body["next_before"] == "20261001"
 
 
+def test_kline_before_pagination_warms_up_yellow_white():
+    """翻页 before= 返回日线时须带足 120 根预热，首根 yellow 不可为 None。"""
+    from datetime import timedelta
+    base = datetime(2025, 1, 2)
+    bars = []
+    for i in range(300):
+        d = (base + timedelta(days=i)).strftime("%Y%m%d")
+        bars.append(_Bar(d + "1500", 10.0 + i * 0.05, 10.5 + i * 0.05, 9.8 + i * 0.05, 10.2 + i * 0.05))
+    ctx = _mk_ctx(quotes=_FakeQuotes(daily=bars))
+    cursor = bars[-1].time.strftime("%Y%m%d")
+    body = _client(ctx).get(f"/api/kline/600519.SH?period=d&limit=120&before={cursor}").json()
+    assert body["count"] == 120 and body["has_more"] is True
+    assert body["bars"][0]["yellow"] is not None, "paged chunk first bar must have warmed-up yellow"
+    assert body["bars"][0]["white"] is not None, "paged chunk first bar must have warmed-up white"
+
+
 def test_mf_records_deeper_on_paging(tmp_path):
     """标注 N87：首页 .cah 取 700，翻页（before）取 1400——否则主力资金到 700 根就断。"""
     stub = _StubMf()
@@ -628,6 +644,37 @@ def test_intraday_degrades_without_source():
     body = _client(ctx).get("/api/intraday/600519.SH").json()
     assert body["points"] == [] and body["count"] == 0
     assert body["source"] == "none" and body["stale"] is True
+
+
+def test_intraday_historical_uses_history_bar_prev_close():
+    """历史分时（>800 交易日前，daily_bars 取不到）须优先取 minute_bars_history 返回的 pc 作昨收。"""
+    class _HistQ(_FakeQuotes):
+        def minute_bars_history(self, glb, date8):
+            return [
+                {"t": f"{date8} 09:31", "o": 84.34, "h": 84.50, "l": 84.20, "c": 84.40,
+                 "v": 10000.0, "amount": 844000.0, "pc": 83.8600006},
+                {"t": f"{date8} 15:00", "o": 85.52, "h": 85.52, "l": 85.52, "c": 85.52,
+                 "v": 128000.0, "amount": 10946560.0, "pc": 83.8600006},
+            ]
+    ctx = _mk_ctx(quotes=_HistQ(days={}, daily=[]))
+    body = _client(ctx).get("/api/intraday/600570.SH?date=20200608").json()
+    assert set(body) == OLD_INTRADAY_TOP, set(body) ^ OLD_INTRADAY_TOP
+    assert body["prev_close"] == 83.86
+    assert body["source"] == "eltdx" and body["stale"] is False
+    assert body["count"] == 3 and body["points"][0]["t"] == "09:30"
+    assert body["points"][-1]["close"] == 85.52
+
+
+def test_intraday_historical_empty_returns_reason_and_stale():
+    """历史日期 eltdx 无分钟数据时须返回 stale=True 与可读中文 reason，避免前端一片空白。"""
+    class _EmptyHistQ(_FakeQuotes):
+        def minute_bars_history(self, glb, date8):
+            return []
+    ctx = _mk_ctx(quotes=_EmptyHistQ(days={"20261210": _mbars()}, daily=[]))
+    body = _client(ctx).get("/api/intraday/600570.SH?date=20030609").json()
+    assert body["points"] == [] and body["count"] == 0
+    assert body["source"] == "none" and body["stale"] is True
+    assert "2003-06-09" in body.get("reason", "") and "历史分时" in body.get("reason", "")
 
 
 def test_intraday_multi_shape():

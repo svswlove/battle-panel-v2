@@ -13,7 +13,7 @@ export function readManifest() {
   } catch (err) { return []; }
 }
 
-export function buildThemeSel({ seg, state, normalizeTheme, onSelect }) {
+export function buildThemeSel({ seg, state, normalizeTheme, onSelect, onPillSync }) {
   if (!seg) return;
   const manifest = readManifest();
   const themes = manifest.length ? manifest : [
@@ -24,13 +24,16 @@ export function buildThemeSel({ seg, state, normalizeTheme, onSelect }) {
   state.theme = normalizeTheme(state.theme);
   if (!themes.some(function (t) { return t.code === state.theme; })) state.theme = themes[0].code;
 
+  const existingPill = seg.querySelector(':scope > .seg-pill');
   seg.textContent = '';
+  if (existingPill) seg.append(existingPill);
   const mark = function () {
     for (const btn of seg.querySelectorAll('button')) {
       const on = btn.dataset.theme === state.theme;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-checked', on ? 'true' : 'false');
     }
+    if (typeof onPillSync === 'function') onPillSync();
   };
   for (const t of themes) {
     const btn = document.createElement('button');
@@ -45,11 +48,12 @@ export function buildThemeSel({ seg, state, normalizeTheme, onSelect }) {
   mark();
 }
 
-export function buildFsSeg({ seg, state, onSelect }) {
+export function buildFsSeg({ seg, state, onSelect, onPillSync }) {
   if (!seg) return;
   const buttons = Array.from(seg.querySelectorAll('button'));
   const mark = function () {
     for (const b of buttons) b.classList.toggle('active', b.dataset.fs === state.fs);
+    if (typeof onPillSync === 'function') onPillSync();
   };
   for (const b of buttons) {
     b.onclick = function () { onSelect(b.dataset.fs, mark); };
@@ -57,11 +61,20 @@ export function buildFsSeg({ seg, state, onSelect }) {
   mark();
 }
 
-export function buildFxSeg({ seg, state, defaultFx, onSelect }) {
+export function buildFxSeg({ seg, state, defaultFx, onSelect, onPillSync }) {
   if (!seg) return;
+  if (!seg.querySelector('button[data-fx="vivid"]')) {
+    const vb = document.createElement('button');
+    vb.type = 'button';
+    vb.dataset.fx = 'vivid';
+    vb.textContent = '粒子+';
+    seg.append(vb);
+  }
   const buttons = Array.from(seg.querySelectorAll('button'));
   const mark = function () {
-    for (const b of buttons) b.classList.toggle('active', b.dataset.fx === state.fx);
+    const cur = buttons.some(function (b) { return b.dataset.fx === state.fx; }) ? state.fx : defaultFx;
+    for (const b of buttons) b.classList.toggle('active', b.dataset.fx === cur);
+    if (typeof onPillSync === 'function') onPillSync();
   };
   for (const b of buttons) {
     b.onclick = function () { onSelect(b.dataset.fx || defaultFx, mark); };

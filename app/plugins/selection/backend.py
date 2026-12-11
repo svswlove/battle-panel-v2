@@ -48,6 +48,8 @@ class SelectionPrefsBody(BaseModel):
     ntype: Optional[Dict[str, Any]] = None
     mcap: Optional[Dict[str, Any]] = None
     liveGroups: Optional[List[str]] = None
+    mainline: Optional[str] = None
+    zgClean: Optional[bool] = None
 
 
 class SelectionPoolAddBody(BaseModel):
@@ -68,7 +70,6 @@ _dash_date = _pool._dash_date
 _code_norm = _pool._code_norm
 _freshness = _etf._freshness
 _etf_code = _etf._etf_code
-build_selection_etf = _etf.build_selection_etf
 build_selection_prefs = _etf.build_selection_prefs
 build_selection_prefs_save = _etf.build_selection_prefs_save
 build_selection_pool_add = _pool.build_selection_pool_add
@@ -96,8 +97,16 @@ def build_selection(ctx: Any) -> Dict[str, Any]:
     return _etf.build_selection(ctx, now_fn=_now_dt)
 
 
+def build_selection_etf(ctx: Any) -> Dict[str, Any]:
+    return _etf.build_selection_etf(ctx, now_fn=_now_dt)
+
+
 def build_selection_live(ctx: Any) -> Dict[str, Any]:
     return _etf.build_selection_live(ctx, now_fn=_now_dt)
+
+
+def build_selection_quotes(ctx: Any, codes: str) -> Dict[str, Any]:
+    return _etf.build_selection_quotes(ctx, codes, now_fn=_now_dt)
 
 
 def register(ctx: Any) -> APIRouter:
@@ -114,7 +123,7 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/selection_quotes")
     def selection_quotes(codes: str = Query(default="")) -> Dict[str, Any]:
-        return _etf.build_selection_quotes(ctx, codes)
+        return build_selection_quotes(ctx, codes)
 
     @router.get("/selection_board_options")
     def selection_board_options() -> Dict[str, Any]:
