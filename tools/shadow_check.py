@@ -69,6 +69,8 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/sector/track": "板块轮动全量轨迹（原 /api/sector_track.json 迁入 sector 插件）",
     "/api/p/sector/track_backfill_status": "板块轨迹回填状态（原 /api/sector_track_backfill_status 迁入 sector 插件）",
     "/api/p/sector/mainline": "0AMV 主线池状态机 S/A/B/C 分级清单与个股角色读口（2026-12-08）",
+    "/api/p/sector/mainline_v3": "0AMV 主线雷达 v3 只读接口（sector 插件，2026-12-11）",
+    "/api/themes": "开源主题包自动发现只读接口（core 路由，2026-12-11）",
     "/api/p/kline/sparks": "自选池批量 K 线迷你线（原 /api/kline_sparks 迁入 kline 插件）",
     "/api/p/watchlist/enriched": "自选池富列表（原 /api/watchlist.json 内部面板主读口迁入 watchlist 插件）",
     "/api/p/watchlist/state": "自选池收藏态查询（原 /api/watchlist/state 迁入 watchlist 插件）",
@@ -81,6 +83,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/watchlist/group/rename": "自选池重命名分组（原 /api/watchlist/group/rename 迁入 watchlist 插件）",
     "/api/p/watchlist/group/remove": "自选池删除分组（原 /api/watchlist/group/remove 迁入 watchlist 插件）",
     "/api/p/watchlist/group/reorder": "自选池分组排序（原 /api/watchlist/group/reorder 迁入 watchlist 插件）",
+    "/api/p/intraday/global-indices": "美日韩外盘分时与隔夜归一对比只读代理（intraday 插件，2026-12-11）",
 }
 
 # 基线之后**有意退役**的端点（不改只读 1202 快照本体，在这里逐条登记原因；未登记的缺失照旧判 fail）。

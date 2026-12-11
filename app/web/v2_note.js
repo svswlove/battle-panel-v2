@@ -192,7 +192,7 @@ async function submit() {
   if (!st.box || !st.cur) return;
   const ta = st.box.querySelector('textarea');
   const text = String(ta ? ta.value : '').trim();
-  if (!text) { boxErr('先写点什么再保存'); return; }
+  if (!text) { boxErr(st, '先写点什么再保存'); if (ta) ta.focus(); return; }
   boxErr(st, '');
   setBusy(st, true);
   const editing = st.editing;
@@ -467,5 +467,5 @@ const api = {
   path: path,
 };
 
-window.__v2Note = api;
+if (typeof window !== 'undefined') window.__v2Note = api;
 export default api;

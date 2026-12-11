@@ -5,7 +5,53 @@ const SHELL_UI = '[data-un], .rail, .drawer, .scrim, .s-panel, .ctx-menu, .toast
 const FAB_POS_KEY = 'v2_note_fab_pos_v1';
 const OVERLAY_RATIO = 0.25;
 const INK_TTL = 800;
+const STYLE_ID = 'v2-note-craft-css';
 const inkCache = new WeakMap();
+
+const CRAFT_CSS = `
+@keyframes unPopIn{from{opacity:.65;transform:translateY(4px) scale(.985)}to{opacity:1;transform:none}}
+.un-hi{border:1.5px solid color-mix(in srgb,var(--accent) 88%,transparent);border-radius:var(--radius-sm);background:color-mix(in srgb,var(--accent-bg) 72%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 18%,transparent);transition:opacity var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+.un-tip{padding:3px 8px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--card2) 86%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);box-shadow:var(--shadow-pop),var(--card-hairline);color:var(--fg-strong);font-size:0.68rem}
+.un-hud{padding:6px 12px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--card) 84%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border:1px solid color-mix(in srgb,var(--accent) 46%,var(--line));box-shadow:var(--shadow-pop),var(--card-hairline);color:var(--fg);font-size:0.72rem;animation:unPopIn var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+.un-box{width:21rem;max-width:calc(100vw - 16px);padding:10px 11px;background:color-mix(in srgb,var(--card) 90%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:var(--radius-md);box-shadow:var(--shadow-pop),var(--card-hairline);color:var(--fg);animation:unPopIn var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+.un-box .un-edit{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;margin-bottom:6px;border-radius:var(--radius-pill);background:var(--accent-bg);color:var(--accent-ink);font-size:0.68rem;font-weight:600}
+.un-box .un-sel{padding:4px 7px;margin-bottom:7px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--card2) 72%,var(--bg));border:1px solid var(--line-soft);color:var(--dim);font-size:0.68rem;line-height:1.45;max-height:3.1em}
+.un-box .un-nav{gap:6px;margin-bottom:7px}
+.un-box textarea{height:4.4rem;min-height:3.4rem;padding:7px 9px;background:color-mix(in srgb,var(--bg) 52%,var(--card2));border:1px solid var(--line);border-radius:var(--radius-sm);color:var(--fg);font-size:0.78rem;line-height:1.5;transition:border-color var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),box-shadow var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),background var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+.un-box textarea:focus{border-color:var(--accent);background:color-mix(in srgb,var(--bg) 72%,var(--card));box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
+.un-box textarea::placeholder{color:var(--dim);opacity:.78}
+.un-box .un-act{gap:6px;margin-top:8px}
+.un-box button{height:25px;padding:0 10px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--card2) 82%,transparent);border:1px solid var(--line);color:var(--fg);font-size:0.72rem;transition:background var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),border-color var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),color var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),transform var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+.un-box button:hover:not(:disabled){background:var(--card2);border-color:color-mix(in srgb,var(--accent) 44%,var(--line));color:var(--fg-strong)}
+.un-box button:active:not(:disabled){transform:scale(.97)}
+.un-box button.un-pri{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--accent-on);font-weight:600}
+.un-box button.un-pri:hover:not(:disabled){background:var(--accent);border-color:var(--accent);color:var(--accent-on);box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 28%,transparent)}
+.un-box .un-err{margin-top:6px;padding:4px 7px;border-radius:var(--radius-sm);background:var(--danger-bg);border:1px solid color-mix(in srgb,var(--danger) 42%,transparent);color:var(--danger-ink);font-size:0.7rem;line-height:1.45}
+.un-pin{background:color-mix(in srgb,var(--accent-solid) 92%,transparent);border:1px solid color-mix(in srgb,var(--card) 75%,transparent);box-shadow:var(--shadow-card),var(--card-hairline);font-family:var(--font-num);font-weight:700;font-size:0.62rem;transition:transform var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),background var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),box-shadow var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+.un-pin:hover{transform:scale(1.14);background:var(--accent);box-shadow:var(--shadow-pop),0 0 0 3px var(--accent-bg)}
+button.un-fab{right:10px;bottom:8px;height:24px;gap:4px;padding:0 8px;background:color-mix(in srgb,var(--card) 72%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);color:var(--dim);border:1px solid color-mix(in srgb,var(--line) 72%,transparent);border-radius:var(--radius-pill);box-shadow:var(--shadow-card),var(--card-hairline);font-size:0.68rem;font-weight:500;letter-spacing:.01em;opacity:.52;transition:opacity var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),background var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),border-color var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),color var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),box-shadow var(--fx-base,170ms) var(--ease-out,cubic-bezier(.16,1,.3,1)),transform var(--fx-fast,120ms) var(--ease-out,cubic-bezier(.16,1,.3,1))}
+button.un-fab svg{width:12px;height:12px;flex:0 0 auto;opacity:.88}
+button.un-fab:has(.un-fab-n:not([hidden])){opacity:.84}
+button.un-fab:hover,button.un-fab:focus-visible{opacity:1;background:color-mix(in srgb,var(--card) 92%,var(--card2));border-color:color-mix(in srgb,var(--accent) 48%,var(--line));color:var(--fg-strong);box-shadow:var(--shadow-pop),var(--card-hairline);transform:translateY(-1px);outline:none}
+button.un-fab.is-drag{cursor:grabbing;opacity:1;transform:scale(1.02);transition:none !important;background:color-mix(in srgb,var(--card) 94%,var(--card2));border-color:var(--accent);color:var(--fg-strong);box-shadow:var(--shadow-pop),var(--card-hairline)}
+button.un-fab.is-on{opacity:1;background:color-mix(in srgb,var(--accent-bg) 82%,var(--card));border-color:var(--accent);color:var(--accent-ink);font-weight:600;box-shadow:var(--shadow-pop),var(--card-hairline),0 0 0 1px color-mix(in srgb,var(--accent) 34%,transparent)}
+button.un-fab.is-on:hover{background:color-mix(in srgb,var(--accent-bg) 94%,var(--card2));color:var(--fg-strong)}
+.un-fab-n{top:-4px;right:-4px;min-width:13px;height:13px;padding:0 3px;font-size:0.56rem;line-height:13px;box-shadow:0 0 0 1.5px var(--bg)}
+body:has(.drawer.on) button.un-fab,body:has(.np-drawer.on) button.un-fab{opacity:0;pointer-events:none}
+html[data-userfx="off"] .un-hi,html[data-userfx="off"] .un-hud,html[data-userfx="off"] .un-box,html[data-userfx="off"] .un-box textarea,html[data-userfx="off"] .un-box button,html[data-userfx="off"] .un-pin,html[data-userfx="off"] button.un-fab{animation:none !important;transition:none !important}
+@media (prefers-reduced-motion:reduce){.un-hi,.un-hud,.un-box,.un-box textarea,.un-box button,.un-pin,button.un-fab{animation:none !important;transition:none !important}}
+`;
+
+function ensureNoteStyle() {
+  if (typeof document === 'undefined') return;
+  const host = document.head || document.documentElement;
+  if (!host || document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.setAttribute(OWN_ATTR, '1');
+  style.textContent = CRAFT_CSS;
+  host.appendChild(style);
+}
 
 function mk(tag, cls) {
   const node = document.createElement(tag);
@@ -200,6 +246,7 @@ function pickAt(x, y, force) {
 }
 
 function ensureDom(st) {
+  ensureNoteStyle();
   if (st.hi && st.hi.isConnected) return;
   st.hi = mk('div', 'un-hi');
   st.tip = mk('div', 'un-tip');
@@ -239,7 +286,7 @@ function paintButton(st) {
   if (!st.btn) return;
   st.btn.classList.toggle('is-on', st.on);
   st.btn.setAttribute('aria-pressed', st.on ? 'true' : 'false');
-  st.btn.title = st.on ? '退出标注模式（ESC）' : '标注模式：点任意元素写意见';
+  st.btn.title = st.on ? '退出标注模式（ESC / 右键）' : '标注模式：点任意元素写意见（可拖动）';
 }
 
 function placeBox(box, x, y) {
@@ -399,8 +446,8 @@ function applyFabPos(btn) {
   if (!btn) return;
   const p = fabPosGet();
   if (!p) return;
-  const w = btn.offsetWidth || 64;
-  const h = btn.offsetHeight || 32;
+  const w = btn.offsetWidth || 54;
+  const h = btn.offsetHeight || 24;
   const x = Math.min(Math.max(4, p.x), Math.max(4, window.innerWidth - w - 4));
   const y = Math.min(Math.max(4, p.y), Math.max(4, window.innerHeight - h - 4));
   btn.style.left = x + 'px';
@@ -414,6 +461,7 @@ function embedded() {
 }
 
 function ensureButton(st) {
+  ensureNoteStyle();
   if (embedded()) {
     if (st.fabBtn) st.fabBtn.hidden = true;
     st.fab = false;
@@ -461,8 +509,8 @@ function bindFabDrag(st, btn, onToggle) {
     if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
     moved = true;
     btn.classList.add('is-drag');
-    const w = btn.offsetWidth || 64;
-    const h = btn.offsetHeight || 32;
+    const w = btn.offsetWidth || 54;
+    const h = btn.offsetHeight || 24;
     const x = Math.min(Math.max(4, down.left + dx), Math.max(4, window.innerWidth - w - 4));
     const y = Math.min(Math.max(4, down.top + dy), Math.max(4, window.innerHeight - h - 4));
     btn.style.left = x + 'px';

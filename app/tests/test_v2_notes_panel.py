@@ -303,3 +303,62 @@ def test_cdp_script_stubs_api_and_never_writes_production() -> None:
     assert "POST" in src or "method" in src, "stub 未区分方法"
     assert "expected" in src, "未校验请求体里的 expected"
     assert "_vis" in src or "notes_panel" in src, "缺截图目录"
+
+
+# ---------------------------------------------------------------- 6. Wave 4 轻量视觉收口与零副作用守门
+
+
+def test_panel_js_no_raw_colors_and_line_budget() -> None:
+    """v2_notes_panel*.js 严禁裸 #hex / rgb() / rgba()，且单文件 <= 600 行。"""
+    for path in (PANEL_JS, PANEL_VIEW_JS):
+        src = _read(path)
+        assert len(src.splitlines()) <= 600, f"{path.name} 行数超 600: {len(src.splitlines())}"
+        assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", src), f"{path.name} 出现裸 hex"
+        assert not re.findall(r"rgba?\([^)]*\)", src), f"{path.name} 出现裸 rgb/rgba"
+
+
+def test_panel_craft_css_tokens_and_motion_degrade() -> None:
+    """抽屉与卡片玻璃样式必须走 themes.css / shell.css 语义 token 且支持减动效降级。"""
+    src = _read(PANEL_VIEW_JS)
+    for marker in (
+        "v2-notes-panel-craft-css",
+        "ensurePanelStyle()",
+        "aside.np-drawer",
+        "width:440px;max-width:92vw;z-index:var(--z-drawer)",
+        "backdrop-filter:var(--pop-blur)",
+        "var(--shadow-pop)",
+        "var(--card-hairline)",
+        "var(--ease-out",
+        'html[data-userfx="off"]',
+        "prefers-reduced-motion",
+    ):
+        assert marker in src, f"v2_notes_panel_view.js 缺收口契约: {marker}"
+
+    themes = _read(WEB / "themes.css")
+    shell_css = _read(SHELL_CSS)
+    defined = set(re.findall(r"(--[a-z0-9-]+)\s*:", themes + "\n" + shell_css))
+    css_block = src[src.index("const PANEL_CRAFT_CSS = `"): src.index("`;\n\nfunction ensurePanelStyle")]
+    used = set(t for t, fb in re.findall(r"var\((--[a-z0-9-]+)(\s*,)?", css_block) if not fb)
+    missing = sorted(t for t in used if t not in defined)
+    assert not missing, f"PANEL_CRAFT_CSS 引用未定义 token: {missing}"
+
+
+def test_panel_modules_safe_import_in_node() -> None:
+    """v2_notes_panel.js 与 v2_notes_panel_view.js 在无 DOM 的 Node ESM 下可安全 import。"""
+    import shutil
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    proc = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            "Promise.all([import('./app/web/v2_notes_panel.js'), import('./app/web/v2_notes_panel_view.js')])"
+            ".then(([p, v]) => { if (!p.default || typeof v.buildDrawerDom !== 'function') process.exit(2); })",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(PANEL),
+    )
+    assert proc.returncode == 0, f"Node import 失败: {proc.stderr}"

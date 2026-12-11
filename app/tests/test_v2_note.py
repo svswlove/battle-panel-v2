@@ -301,3 +301,69 @@ def test_card_switch_refreshes_notes() -> None:
     sel = shell[shell.index("async function selectCard("):]
     sel = sel[: sel.index("\n}\n")]
     assert "state.note.refresh()" in sel, "selectCard 未通知标注层"
+
+
+# ---------------------------------------------------------------- 7. Wave 4 轻量视觉收口与零副作用守门
+
+
+def test_note_js_no_raw_colors_and_line_budget() -> None:
+    """v2_note*.js 严禁裸 #hex / rgb() / rgba()，且单文件 <= 600 行。"""
+    for path in (NOTE, NOTE_DOM):
+        src = _read(path)
+        assert len(src.splitlines()) <= 600, f"{path.name} 行数超 600: {len(src.splitlines())}"
+        assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", src), f"{path.name} 出现裸 hex"
+        assert not re.findall(r"rgba?\([^)]*\)", src), f"{path.name} 出现裸 rgb/rgba"
+
+
+def test_note_craft_css_tokens_and_motion_degrade() -> None:
+    """注入式玻璃微胶囊样式必须走 themes.css / shell.css 语义 token 且支持减动效降级。"""
+    src = _read(NOTE_DOM)
+    for marker in (
+        "v2-note-craft-css",
+        "ensureNoteStyle()",
+        "button.un-fab",
+        "backdrop-filter:var(--pop-blur)",
+        "var(--shadow-pop)",
+        "var(--card-hairline)",
+        "var(--ease-out",
+        "body:has(.np-drawer.on) button.un-fab",
+        'html[data-userfx="off"]',
+        "prefers-reduced-motion",
+    ):
+        assert marker in src, f"v2_note_dom.js 缺收口契约: {marker}"
+
+    themes = _read(WEB / "themes.css")
+    shell_css = _read(WEB / "shell.css")
+    defined = set(re.findall(r"(--[a-z0-9-]+)\s*:", themes + "\n" + shell_css))
+    css_block = src[src.index("const CRAFT_CSS = `"): src.index("`;\n\nfunction ensureNoteStyle")]
+    used = set(t for t, fb in re.findall(r"var\((--[a-z0-9-]+)(\s*,)?", css_block) if not fb)
+    missing = sorted(t for t in used if t not in defined)
+    assert not missing, f"CRAFT_CSS 引用未定义 token: {missing}"
+
+
+def test_note_empty_submit_passes_state_to_box_err() -> None:
+    """空文本提交必须把 st 传给 boxErr(st, ...)，避免报错静默吞掉。"""
+    src = _read(NOTE)
+    assert "boxErr(st, '先写点什么再保存')" in src
+
+
+def test_note_modules_safe_import_in_node() -> None:
+    """v2_note.js 与 v2_note_dom.js 在无 DOM 的 Node ESM 下可安全 import。"""
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    proc = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            "Promise.all([import('./app/web/v2_note.js'), import('./app/web/v2_note_dom.js')])"
+            ".then(([n, d]) => { if (!n.default || typeof d.pickAt !== 'function') process.exit(2); })",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(PANEL),
+    )
+    assert proc.returncode == 0, f"Node import 失败: {proc.stderr}"
