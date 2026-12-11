@@ -1,8 +1,17 @@
-// 情绪温度计 · 口径常量、纯函数与 DOM/SVG 工具（从 frontend.js 拆出）
+// 情绪温度计 · 口径常量、纯函数、仪表几何模型与 DOM/SVG 工具（import 期零 DOM 副作用）
 
-// 五档（与 emotion/engine.BANDS 同值，仅用于刻度条分段与配色，不参与打分）
+// 五档（与 emotion/engine.BANDS 同值，仅用于刻度分段与配色，不参与打分）
 export const BANDS = [[70, '亢奋', 'hot'], [55, '偏热', 'warm'], [40, '中性', 'mid'], [25, '偏冷', 'cold'], [0, '冰点', 'ice']];
 export const BAND_TEXT = { 亢奋: '亢奋', 偏热: '偏热', 中性: '中性', 偏冷: '偏冷', 冰点: '冰点' };
+
+// Hero 温度计五档视觉映射（0–100，语义色全部绑定 themes.css 温度变量）
+export const HERO_ZONES = [
+  { min: 0, max: 25, key: 'ice', label: '冰点', rawLabel: '冰点', colorVar: '--temp-cool', desc: '恐慌出清期' },
+  { min: 25, max: 40, key: 'cold', label: '偏冷', rawLabel: '偏冷', colorVar: '--temp-mid', desc: '偏弱试错期' },
+  { min: 40, max: 55, key: 'mid', label: '中性', rawLabel: '中性', colorVar: '--temp-warm', desc: '均衡轮动期' },
+  { min: 55, max: 70, key: 'warm', label: '偏热', rawLabel: '偏热', colorVar: '--temp-hot', desc: '主线加速期' },
+  { min: 70, max: 100, key: 'hot', label: '过热', rawLabel: '亢奋', colorVar: '--temp-very-hot', desc: '高位亢奋期' },
+];
 
 // 分母：情绪侧 60 日滚动 / 恐慌侧 250 日滚动（各自 owner 的既有口径，页面不改）
 export const EMOTION_WINDOW = 60;
@@ -100,6 +109,177 @@ export function bandOf(score) {
   return { label: last[1], cls: last[2], lower: last[0] };
 }
 
+export function heroZoneOf(score) {
+  const s = num(score);
+  if (s === null) return null;
+  for (let i = HERO_ZONES.length - 1; i >= 0; i -= 1) {
+    const z = HERO_ZONES[i];
+    if (s >= z.min) {
+      const next = i < HERO_ZONES.length - 1 ? HERO_ZONES[i + 1].min : null;
+      return {
+        key: z.key,
+        label: z.label,
+        rawLabel: z.rawLabel,
+        colorVar: z.colorVar,
+        lower: z.min,
+        upper: z.max,
+        nextEdge: next,
+        gapToNext: next === null ? null : Math.max(0, next - s),
+        desc: z.desc,
+      };
+    }
+  }
+  const first = HERO_ZONES[0];
+  return {
+    key: first.key, label: first.label, rawLabel: first.rawLabel,
+    colorVar: first.colorVar, lower: first.min, upper: first.max,
+    nextEdge: 25, gapToNext: 25 - s, desc: first.desc,
+  };
+}
+
+export function tempTokenForRatio(ratio01) {
+  const r = num(ratio01);
+  if (r === null) return { cls: 'miss', colorVar: '--dim' };
+  const s = r * 100;
+  if (s >= 70) return { cls: 'hot', colorVar: '--temp-very-hot' };
+  if (s >= 55) return { cls: 'warm', colorVar: '--temp-hot' };
+  if (s >= 40) return { cls: 'mid', colorVar: '--temp-warm' };
+  if (s >= 25) return { cls: 'cool', colorVar: '--temp-mid' };
+  return { cls: 'cold', colorVar: '--temp-cool' };
+}
+
+/** Hero 半圆弧温度计 SVG 几何计算（viewBox 320×176，0 在左、100 在右）。 */
+export function buildGaugeGeometry(score) {
+  const cx = 160;
+  const cy = 148;
+  const r = 116;
+  const startX = cx - r;
+  const endX = cx + r;
+  const trackPath = 'M ' + startX + ' ' + cy + ' A ' + r + ' ' + r + ' 0 0 1 ' + endX + ' ' + cy;
+  const totalLen = Math.PI * r;
+  const s = num(score);
+  const clamped = s === null ? null : Math.max(0, Math.min(100, s));
+  const frac = clamped === null ? 0 : clamped / 100;
+  const theta = Math.PI * (1 - frac); // pi (left, 0) -> 0 (right, 100)
+  const ptX = cx + r * Math.cos(theta);
+  const ptY = cy - r * Math.sin(theta);
+  const needleIn = { x: cx + (r - 22) * Math.cos(theta), y: cy - (r - 22) * Math.sin(theta) };
+  const needleOut = { x: cx + (r + 10) * Math.cos(theta), y: cy - (r + 10) * Math.sin(theta) };
+  const filledLen = clamped === null ? 0 : totalLen * frac;
+
+  const tickVals = [0, 25, 40, 55, 70, 100];
+  const ticks = tickVals.map((v) => {
+    const t = Math.PI * (1 - v / 100);
+    const cos = Math.cos(t);
+    const sin = Math.sin(t);
+    return {
+      val: v,
+      x1: +(cx + (r - 12) * cos).toFixed(2),
+      y1: +(cy - (r - 12) * sin).toFixed(2),
+      x2: +(cx + (r + 8) * cos).toFixed(2),
+      y2: +(cy - (r + 8) * sin).toFixed(2),
+      lx: +(cx + (r + 21) * cos).toFixed(2),
+      ly: +(cy - (r + 21) * sin).toFixed(2),
+    };
+  });
+
+  return {
+    viewBox: '0 0 320 178',
+    cx, cy, r,
+    trackPath,
+    totalLen: +totalLen.toFixed(2),
+    filledLen: +filledLen.toFixed(2),
+    clamped,
+    point: clamped === null ? null : { x: +ptX.toFixed(2), y: +ptY.toFixed(2) },
+    needle: clamped === null ? null : { x1: +needleIn.x.toFixed(2), y1: +needleIn.y.toFixed(2), x2: +needleOut.x.toFixed(2), y2: +needleOut.y.toFixed(2) },
+    ticks,
+  };
+}
+
+const DIM_ITEM_SHORT = {
+  up_ratio: '上涨占比', zt_total: '涨停家数', dt_total: '跌停家数', median_pct: '全A中位',
+  height: '最高板', lb2plus: '连板数', promotion: '晋级率', burst: '炸板率',
+  amount: '量能比', main_ratio: '主力资金', dragon: '龙虎榜', northbound: '北向资金',
+  dev20: 'MA20偏离', dev60: 'MA60偏离', gap250: '距250日高',
+};
+const DIM_ITEM_DIGITS = { zt_total: 0, dt_total: 0, height: 0, lb2plus: 0 };
+
+export function itemRawText(it, extraBurstRatio) {
+  if (!it) return '缺';
+  if (it.key === 'burst' && (it.raw === null || it.raw === undefined) && extraBurstRatio !== null && extraBurstRatio !== undefined) {
+    return fmtPct(extraBurstRatio);
+  }
+  const raw = num(it.raw);
+  if (raw === null) return '缺';
+  const dg = DIM_ITEM_DIGITS[it.key];
+  return fmt(raw, dg === undefined ? 2 : dg) + (it.unit || '');
+}
+
+/** 将后端维度转为统一水平 250 日分位标尺卡片模型。 */
+export function buildDimRulerModel(dim, opts) {
+  const o = opts || {};
+  const today = o.today || null;
+  const prev = o.prev || null;
+  const todayBurst = today ? burstRate(today) : null;
+  const prevBurst = prev ? burstRate(prev) : null;
+  const deltaLookup = {
+    zt_total: today && prev ? deltaInfo(today.zt_total, prev.zt_total, 0, ' 家') : null,
+    dt_total: today && prev ? deltaInfo(today.dt_total, prev.dt_total, 0, ' 家') : null,
+    height: today && prev ? deltaInfo(today.height, prev.height, 0, ' 板') : null,
+    lb2plus: today && prev ? deltaInfo(today.lb2plus, prev.lb2plus, 0, ' 家') : null,
+    burst: todayBurst !== null && prevBurst !== null ? deltaInfo(todayBurst, prevBurst, 1, 'pp', 100) : null,
+  };
+
+  const items = Array.isArray(dim && dim.items) ? dim.items : [];
+  const rulerItems = items.map((it) => {
+    const pct01 = num(it.percentile);
+    const heat01 = num(it.oriented) !== null ? num(it.oriented)
+      : (pct01 === null ? null : (it.direction === 'low_hot' ? 1 - pct01 : pct01));
+    const tone = tempTokenForRatio(heat01);
+    const d = deltaLookup[it.key] || null;
+    const rawText = itemRawText(it, it.key === 'burst' ? todayBurst : null);
+    const baseText = it.base ? it.base + '日' : '';
+    const pctText = pct01 === null ? '无分位' : Math.round(pct01 * 100) + '%' + (it.stale ? '·参考' : '');
+    return {
+      key: it.key,
+      label: DIM_ITEM_SHORT[it.key] || it.label || it.key,
+      fullLabel: it.label || it.key,
+      rawText,
+      pct01,
+      heat01,
+      heatPct: heat01 === null ? null : Math.round(heat01 * 1000) / 10,
+      pctText,
+      baseText,
+      isLowHot: it.direction === 'low_hot',
+      isStale: Boolean(it.stale),
+      used: Boolean(it.used),
+      why: it.why || '',
+      colorVar: tone.colorVar,
+      toneCls: tone.cls,
+      delta: d,
+      source: it.source || '',
+      asof: it.asof || '',
+      mainNetYi: it.main_net_yi,
+    };
+  });
+
+  const score = num(dim && dim.score);
+  const dimTone = tempTokenForRatio(score === null ? null : score / 100);
+  return {
+    key: (dim && dim.key) || '',
+    label: (dim && dim.label) || '',
+    score,
+    band: (dim && dim.band) || (score === null ? '缺' : ''),
+    nUsed: (dim && dim.n_used) || 0,
+    nTotal: (dim && dim.n_total) || rulerItems.length,
+    note: (dim && dim.note) || '',
+    flowCompare: (dim && dim.flow_compare) || '',
+    colorVar: dimTone.colorVar,
+    toneCls: dimTone.cls,
+    items: rulerItems,
+  };
+}
+
 // ---------------------------------------------------------------- 展示格式化
 export function fmt(v, digits) {
   const n = num(v);
@@ -130,6 +310,21 @@ export function fmtDelta(cur, prev, digits, suffix) {
   return sign + d.toFixed(digits === undefined ? 2 : digits) + (suffix || '');
 }
 
+export function deltaInfo(cur, prevV, digits, suffix, scale) {
+  const a = num(cur);
+  const b = num(prevV);
+  if (a === null || b === null) return null;
+  const k = scale === undefined ? 1 : scale;
+  const dg = digits === undefined ? 0 : digits;
+  const sfx = suffix || '';
+  const dv = (a - b) * k;
+  return {
+    text: (dv > 0 ? '+' : '') + dv.toFixed(dg) + sfx,
+    cls: dv > 0 ? 'thm-up' : (dv < 0 ? 'thm-down' : ''),
+    tip: '昨日 ' + (b * k).toFixed(dg) + sfx,
+  };
+}
+
 export function md(date8) {
   const s = String(date8 || '');
   return s.length === 8 ? s.slice(4, 6) + '-' + s.slice(6, 8) : s;
@@ -142,8 +337,8 @@ export function el(tag, cls, text) {
   return node;
 }
 
-export function sec(title, hint) {
-  const box = el('div', 'thm-sec');
+export function sec(title, hint, cls) {
+  const box = el('div', 'thm-sec card pv-card' + (cls ? ' ' + cls : ''));
   const head = el('div', 'thm-sec-h');
   head.append(el('b', null, title));
   if (hint) head.append(el('span', 'thm-hint', hint));
@@ -155,7 +350,10 @@ const NS = 'http://www.w3.org/2000/svg';
 export function svgEl(tag, attrs) {
   const node = document.createElementNS(NS, tag);
   for (const k in attrs) {
-    if (Object.prototype.hasOwnProperty.call(attrs, k)) node.setAttribute(k, String(attrs[k]));
+    if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+      if (k === 'style') node.setAttribute('style', String(attrs[k]));
+      else node.setAttribute(k, String(attrs[k]));
+    }
   }
   return node;
 }

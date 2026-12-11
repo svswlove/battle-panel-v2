@@ -1,0 +1,360 @@
+// 情绪温度计 · 前端重构离线单测（node:test + jsdom，覆盖零副作用、弧形仪表、250日分位标尺、60日趋势交互与零裸色）
+// 跑法：node --test app/plugins/thermometer/tests/js/thermometer_frontend.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_DIR = join(HERE, '..', '..');
+
+// 1. 纯 Node 环境下（尚无 window/document）直接 import 全部 5 个前端模块：验证 import 期零 DOM 副作用
+assert.equal(typeof globalThis.document, 'undefined', 'import 前不应存在全局 document');
+
+import { injectStyle, STYLE_ID } from '../../frontend/css.js';
+import {
+  HERO_ZONES, buildGaugeGeometry, buildDimRulerModel, heroZoneOf, bandOf,
+} from '../../frontend/helpers.js';
+import { buildChartModel, drawChart } from '../../frontend/charts.js';
+import { renderHeroGaugeSvg, renderDimBentoCard, renderThermometer } from '../../frontend/sections.js';
+import thmMod from '../../frontend.js';
+
+function loadJsdom() {
+  const req = createRequire(import.meta.url);
+  try { return req('jsdom'); } catch { /* 向上目录找 node_modules */ }
+  let cur = HERE;
+  while (true) {
+    const cand = join(cur, 'node_modules', 'jsdom');
+    if (existsSync(cand)) return req(cand);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  throw new Error('找不到 jsdom 模块');
+}
+
+function makeSamplePayloads(opts = {}) {
+  const stalePanic = Boolean(opts.stalePanic);
+  const scoreToday = opts.score === undefined ? 77.59 : opts.score;
+  const hist = [];
+  for (let i = 0; i < 60; i += 1) {
+    const date = i < 40
+      ? ('202609' + String(i + 1).padStart(2, '0'))
+      : (i === 40 ? '20261029' : ('202611' + String(i - 40).padStart(2, '0')));
+    hist.push({
+      date,
+      score: i === 59 ? scoreToday : +(22 + (i % 50)).toFixed(2),
+      up_cnt: 2000 + i * 20,
+      down_cnt: 3200 - i * 15,
+      zt_total: 40 + (i % 35),
+      zt_ever: 58 + (i % 40),
+      dt_total: 8 + (i % 10),
+      height: 4 + (i % 4),
+      lb2plus: 10 + (i % 10),
+      reseal_rate: 62.5,
+      stage: i === 59 ? '分歧' : '发酵',
+    });
+  }
+  const today = {
+    ...hist[59],
+    band: scoreToday >= 70 ? '亢奋' : (scoreToday < 25 ? '冰点' : '中性'),
+    promotion_2b: 0.375,
+    promotion_base: 8,
+    stage_note: '涨停 61 但炸板率 20% 走弱',
+  };
+  const emotion = {
+    asof: today.date,
+    caliber_version: 'v1.1',
+    caliber_revised: '2026-10-29',
+    min_promotion_sample: 10,
+    today,
+    history: hist,
+  };
+  const panicSeries = hist.slice(0, 59).map((r, idx) => ({
+    date: r.date,
+    value: +(30 + (idx % 45)).toFixed(1),
+  }));
+  const panic = {
+    ok: true,
+    trade_date: stalePanic ? '20261028' : today.date,
+    mode: stalePanic ? 'closed' : 'close',
+    value: stalePanic ? 42.1 : 61.8,
+    state: stalePanic ? '正常' : '偏热',
+    volume: { kind: 'actual', amount: 1.68e12, prev_day_amount: 1.54e12, ratio: 1.091, percentile: 64.5 },
+    items: [
+      { key: 'limit_down', label: '跌停占比', unit: '%', value: 0.35, count: 12, percentile: 22.4 },
+      { key: 'up_ratio', label: '上涨占比', unit: '%', value: 54.12, count: today.up_cnt, percentile: 58.1 },
+      { key: 'median', label: '全A中位涨跌', unit: '%', value: 0.48, count: null, percentile: 61.0 },
+      { key: 'amount', label: '量能（成交额/昨日）', unit: '×', value: 1.091, count: null, percentile: 64.5 },
+    ],
+    series: panicSeries,
+  };
+  const meta = {
+    ok: true,
+    break_from: '20261029',
+    break_label: '此前三项口径 / 此后四项含量能',
+    store: { rows: 1299, last: today.date },
+  };
+  const dims = {
+    ok: true,
+    asof: today.date,
+    flow_series: hist.map((r, idx) => ({
+      date: r.date,
+      zc_pct: +(((idx % 9) - 4) * 0.55).toFixed(2),
+      net_yi: +(((idx % 9) - 4) * 42.5).toFixed(2),
+    })),
+    dims: [
+      {
+        key: 'breadth', label: '广度', score: 54.8, band: '中性', n_used: 4, n_total: 4, note: '60日+250日基',
+        items: [
+          { key: 'up_ratio', label: '上涨占比', raw: 54.12, unit: '%', direction: 'high_hot', percentile: 0.581, oriented: 0.581, base: 60, used: true, why: '' },
+          { key: 'zt_total', label: '涨停家数', raw: 61, unit: '家', direction: 'high_hot', percentile: 0.517, oriented: 0.517, base: 60, used: true, why: '' },
+          { key: 'dt_total', label: '跌停家数', raw: 12, unit: '家', direction: 'low_hot', percentile: 0.618, oriented: 0.382, base: 60, used: true, why: '' },
+          { key: 'median_pct', label: '全A中位', raw: 0.48, unit: '%', direction: 'high_hot', percentile: 0.61, oriented: 0.61, base: 250, used: true, why: '' },
+        ],
+      },
+      {
+        key: 'relay', label: '接力', score: 65.2, band: '偏热', n_used: 3, n_total: 4, note: '晋级率分母 <10 只不参与',
+        items: [
+          { key: 'height', label: '最高板', raw: 5, unit: '板', direction: 'high_hot', percentile: 0.55, oriented: 0.55, base: 60, used: true, why: '' },
+          { key: 'lb2plus', label: '连板数', raw: 15, unit: '家', direction: 'high_hot', percentile: 0.719, oriented: 0.719, base: 60, used: true, why: '' },
+          { key: 'promotion', label: '晋级率', raw: 37.5, unit: '%', direction: 'high_hot', percentile: null, oriented: null, base: 4, used: false, why: '样本不足：昨日 2 板仅 8 只（<10）' },
+          { key: 'burst', label: '炸板率', raw: null, unit: '', direction: 'low_hot', percentile: 0.314, oriented: 0.686, base: 60, used: true, why: '' },
+        ],
+      },
+      {
+        key: 'capital', label: '资金', score: 57.0, band: '偏热', n_used: 3, n_total: 4, flow_compare: '5日占成交 +0.55/-0.20%（新→旧）',
+        items: [
+          { key: 'amount', label: '量能', raw: 1.091, unit: '×', direction: 'high_hot', percentile: 0.645, oriented: 0.645, base: 250, used: true, why: '' },
+          { key: 'main_ratio', label: '主力资金', raw: -0.7, unit: '%', direction: 'high_hot', percentile: 0.466, oriented: 0.466, base: 250, used: true, why: '' },
+          { key: 'dragon', label: '龙虎榜', raw: 14.88, unit: '亿', direction: 'high_hot', percentile: 0.599, oriented: 0.599, base: 66, used: true, why: '' },
+          { key: 'northbound', label: '北向资金', raw: null, unit: '亿', direction: 'high_hot', percentile: null, oriented: null, base: null, used: false, why: '官方停披露' },
+        ],
+      },
+      {
+        key: 'position', label: '位置', score: 37.7, band: '偏冷', n_used: 3, n_total: 3, note: '880008 全A 250日分位',
+        items: [
+          { key: 'dev20', label: 'MA20偏离', raw: 2.54, unit: '%', direction: 'high_hot', percentile: 0.83, oriented: 0.83, base: 250, used: true, why: '' },
+          { key: 'dev60', label: 'MA60偏离', raw: -5.21, unit: '%', direction: 'high_hot', percentile: 0.242, oriented: 0.242, base: 250, used: true, why: '' },
+          { key: 'gap250', label: '距250日高', raw: -23.81, unit: '%', direction: 'high_hot', percentile: 0.058, oriented: 0.058, base: 250, used: true, why: '' },
+        ],
+      },
+    ],
+  };
+  return { emotion, panic, meta, dims };
+}
+
+function withDom(fn) {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+  };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    return fn(dom.window.document);
+  } finally {
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    dom.window.close();
+  }
+}
+
+test('纯函数：Hero 五档色温与弧形几何坐标精确', () => {
+  assert.deepEqual(HERO_ZONES.map((z) => z.label), ['冰点', '偏冷', '中性', '偏热', '过热']);
+  assert.equal(heroZoneOf(8.26).label, '冰点');
+  assert.equal(heroZoneOf(30).label, '偏冷');
+  assert.equal(heroZoneOf(48).label, '中性');
+  assert.equal(heroZoneOf(62).label, '偏热');
+  assert.equal(heroZoneOf(77.59).label, '过热');
+  assert.equal(bandOf(77.59).label, '亢奋');
+  assert.equal(heroZoneOf(null), null);
+
+  const g0 = buildGaugeGeometry(0);
+  const g50 = buildGaugeGeometry(50);
+  const g100 = buildGaugeGeometry(100);
+  const gNull = buildGaugeGeometry(null);
+  assert.equal(g0.filledLen, 0);
+  assert.ok(Math.abs(g50.point.x - g50.cx) < 0.05);
+  assert.ok(Math.abs(g50.point.y - (g50.cy - g50.r)) < 0.05);
+  assert.ok(Math.abs(g100.filledLen - g100.totalLen) < 0.1);
+  assert.equal(gNull.point, null);
+  assert.equal(gNull.ticks.length, 6);
+});
+
+test('纯函数：维度 250 日分位标尺模型处理反向项与缺项', () => {
+  const { dims, emotion } = makeSamplePayloads();
+  const relayModel = buildDimRulerModel(dims.dims[1], { today: emotion.today, prev: emotion.history[58] });
+  assert.equal(relayModel.key, 'relay');
+  const promo = relayModel.items.find((x) => x.key === 'promotion');
+  const burst = relayModel.items.find((x) => x.key === 'burst');
+  assert.equal(promo.pct01, null);
+  assert.equal(promo.heatPct, null);
+  assert.equal(burst.isLowHot, true);
+  assert.ok(Math.abs(burst.heatPct - 68.6) < 0.2);
+  assert.ok(burst.rawText.endsWith('%'));
+});
+
+test('纯函数：60 日趋势模型生成冰点/过热参考带、面积路径且跨断点不连线', () => {
+  const { emotion, panic, dims } = makeSamplePayloads();
+  const pdates = Object.fromEntries(panic.series.map((r) => [r.date, r]));
+  const m = buildChartModel({
+    hist: emotion.history,
+    pdates,
+    breakDate: '20261029',
+    flow: dims.flow_series,
+    width: 800,
+  });
+  assert.ok(m.hotBand.height > 0 && m.iceBand.height > 0);
+  assert.ok(m.scoreSegs.length === 1 && m.scoreSegs[0].areaD.startsWith('M '));
+  // 20261029 在 hist[40]，恐慌曲线必须在断点处切成两段（此前虚线、此后实线）
+  assert.equal(m.panicSegs.length, 2);
+  assert.equal(m.panicSegs[0].dashed, true);
+  assert.equal(m.panicSegs[1].dashed, false);
+  const idx0 = m.indexFromSvgX(m.padL);
+  const idxLast = m.indexFromSvgX(m.padL + m.plotW);
+  assert.equal(idx0, 0);
+  assert.equal(idxLast, 59);
+  assert.equal(m.dayDetailAt(59).scoreText, '77.59');
+});
+
+test('JSDOM 挂载：Hero 弧形仪表 + 250 日分位标尺 + 60 日趋势 SVG 与悬浮十字交互', async () => {
+  const payload = makeSamplePayloads();
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const doc = dom.window.document;
+    const host = doc.getElementById('host');
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) return payload.emotion;
+          if (url === '/api/panic') return payload.panic;
+          if (url === '/meta') return payload.meta;
+          if (url.startsWith('/dims')) return payload.dims;
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+    await thmMod.cards[0].mount(host, ctx);
+
+    assert.ok(doc.getElementById(STYLE_ID), '样式应按需注入');
+    // Hero 弧形仪表 + 5档状态 + 较昨日 + 姿态卡 + shell_fx 类
+    assert.ok(host.querySelector('.thm-hero.card.pv-card'), 'Hero 卡片应接入 .card.pv-card');
+    assert.ok(host.querySelector('svg.thm-gauge-svg linearGradient stop'), 'Hero SVG 应包含渐变频谱');
+    assert.equal(host.querySelector('.thm-gauge-val').textContent, '77.59');
+    assert.equal(host.querySelector('.thm-band').textContent, '过热');
+    assert.deepEqual(
+      Array.from(host.querySelectorAll('.thm-zone-chip b')).map((n) => n.textContent),
+      ['冰点', '偏冷', '中性', '偏热', '过热']
+    );
+    assert.ok(host.querySelector('.thm-posture.card.pv-card .thm-do-v'));
+
+    // 维度拆解 Bento 网格 + 水平 250 日分位标尺
+    const dimCards = host.querySelectorAll('.thm-dim-card.card.pv-card');
+    assert.equal(dimCards.length, 4);
+    const rulers = host.querySelectorAll('.thm-ruler-row');
+    assert.equal(rulers.length, 15, '4 维共 15 个子项全部展示为水平分位标尺');
+    assert.ok(host.querySelector('.thm-ruler-row[data-item-key="promotion"] .thm-ruler-track.is-empty'));
+
+    // 60 日趋势 SVG 图 + 玻璃渐变 + 冰点/过热参考带 + 悬浮十字光标
+    const chartSvg = host.querySelector('svg.thm-chart');
+    assert.ok(chartSvg.querySelector('path.thm-score-area'), '应有玻璃渐变面积填充路径');
+    assert.ok(chartSvg.querySelector('rect.thm-zone-ice'), '应有冰点参考区间带');
+    assert.ok(chartSvg.querySelector('rect.thm-zone-hot'), '应有过热参考区间带');
+
+    const tip = host.querySelector('.thm-tip');
+    const crossV = chartSvg.querySelector('.thm-cross-v');
+    assert.equal(tip.style.display, 'none');
+    assert.equal(crossV.style.display, 'none');
+
+    // 模拟鼠标移动触发悬浮十字光标与日期详情卡
+    chartSvg.dispatchEvent(new dom.window.MouseEvent('mousemove', { clientX: 280, bubbles: true }));
+    assert.equal(tip.style.display, '');
+    assert.equal(crossV.style.display, '');
+    assert.match(tip.querySelector('.thm-tip-h b').textContent, /^\d{4}-\d{2}-\d{2}$/);
+
+    // 模拟鼠标移出隐藏
+    chartSvg.dispatchEvent(new dom.window.MouseEvent('mouseleave', { bubbles: true }));
+    assert.equal(tip.style.display, 'none');
+    assert.equal(crossV.style.display, 'none');
+
+    await thmMod.cards[0].unmount();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
+test('JSDOM：/api/panic 旧行回落时恐慌与成交额标缺不补 0', async () => {
+  const payload = makeSamplePayloads({ stalePanic: true, score: 8.26 });
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const host = dom.window.document.getElementById('host');
+    let dimsQuery = '';
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) return payload.emotion;
+          if (url === '/api/panic') return payload.panic;
+          if (url === '/meta') return payload.meta;
+          if (url.startsWith('/dims')) { dimsQuery = url; return payload.dims; }
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+    await thmMod.cards[0].mount(host, ctx);
+    assert.equal(host.querySelector('.thm-band').textContent, '冰点');
+    assert.ok(!dimsQuery.includes('panic_median'), '旧行恐慌不应透传给 /dims');
+    const kpiVals = Array.from(host.querySelectorAll('.thm-k .thm-k-v b')).map((n) => n.textContent);
+    assert.deepEqual(kpiVals.slice(0, 1), ['缺'], '旧行回落时恐慌广度必须标缺');
+    assert.equal(kpiVals[2], '缺', '旧行回落时成交额必须标缺');
+    await thmMod.cards[0].unmount();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
+test('静态源码红线：零裸 hex / rgb / rgba，五文件均 <= 600 行', () => {
+  const files = [
+    join(PLUGIN_DIR, 'frontend.js'),
+    join(PLUGIN_DIR, 'frontend', 'css.js'),
+    join(PLUGIN_DIR, 'frontend', 'helpers.js'),
+    join(PLUGIN_DIR, 'frontend', 'charts.js'),
+    join(PLUGIN_DIR, 'frontend', 'sections.js'),
+  ];
+  for (const fp of files) {
+    const src = readFileSync(fp, 'utf8');
+    assert.ok(src.split(/\r?\n/).length <= 600, `${fp} 行数超 600`);
+    assert.deepEqual(src.match(/#[0-9a-fA-F]{3,8}\b/g) || [], [], `${fp} 存在裸 hex`);
+    assert.deepEqual(src.match(/rgba?\([^)]*\)/gi) || [], [], `${fp} 存在裸 rgb/rgba`);
+  }
+  // 校验 injectStyle 函数在 JSDOM 下可正常执行且幂等
+  withDom((doc) => {
+    injectStyle();
+    injectStyle();
+    assert.equal(doc.querySelectorAll('#' + STYLE_ID).length, 1);
+  });
+});

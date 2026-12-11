@@ -1,11 +1,368 @@
-// 情绪温度计 · 主渲染视图（从 frontend.js 拆出）
+// 情绪温度计 · 主渲染视图（Hero 弧形玻璃温度计 + 250日分位标尺 Bento + 60日趋势 + 预警与动作）
 
 import {
-  BANDS, PANIC_WINDOW, PCT_MIN_SAMPLE, BREAK_FALLBACK,
-  num, pctRank, burstRate, decide, bandOf,
-  fmt, fmtPct, fmtAmt, fmtDelta, md, el, sec,
+  HERO_ZONES, PANIC_WINDOW, PCT_MIN_SAMPLE, BREAK_FALLBACK,
+  num, pctRank, burstRate, decide, bandOf, heroZoneOf, buildGaugeGeometry,
+  buildDimRulerModel, fmt, fmtPct, fmtAmt, fmtDelta, md, el, sec, svgEl,
 } from './helpers.js';
 import { drawChart } from './charts.js';
+
+let gaugeUidSeq = 0;
+
+/** 渲染 Hero 半圆弧玻璃温度计 SVG（全 token 渐变，零裸色）。 */
+export function renderHeroGaugeSvg(score) {
+  const uid = ++gaugeUidSeq;
+  const gradId = 'thm-hero-arc-grad-' + uid;
+  const g = buildGaugeGeometry(score);
+  const zone = heroZoneOf(score);
+  const svg = svgEl('svg', {
+    class: 'thm-gauge-svg',
+    viewBox: g.viewBox,
+    role: 'img',
+    'aria-label': '情绪温度计仪表 ' + (score === null ? '缺' : fmt(score, 2)),
+  });
+
+  const defs = svgEl('defs', {});
+  const grad = svgEl('linearGradient', { id: gradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+  grad.append(
+    svgEl('stop', { offset: '0%', style: 'stop-color:var(--temp-cool)' }),
+    svgEl('stop', { offset: '26%', style: 'stop-color:var(--temp-mid)' }),
+    svgEl('stop', { offset: '50%', style: 'stop-color:var(--temp-warm)' }),
+    svgEl('stop', { offset: '72%', style: 'stop-color:var(--temp-hot)' }),
+    svgEl('stop', { offset: '100%', style: 'stop-color:var(--temp-very-hot)' })
+  );
+  defs.append(grad);
+  svg.append(defs);
+
+  // 玻璃底座轨道 + 柔和色温底轨
+  svg.append(svgEl('path', {
+    d: g.trackPath, fill: 'none', stroke: 'var(--card3)',
+    'stroke-width': 18, 'stroke-linecap': 'round',
+  }));
+  svg.append(svgEl('path', {
+    d: g.trackPath, fill: 'none', stroke: 'url(#' + gradId + ')',
+    'stroke-width': 14, 'stroke-linecap': 'round', opacity: 0.24,
+  }));
+
+  // 激活弧段（0 → 当前温度值）
+  if (g.clamped !== null && g.filledLen > 0) {
+    svg.append(svgEl('path', {
+      class: 'thm-gauge-active',
+      d: g.trackPath, fill: 'none', stroke: 'url(#' + gradId + ')',
+      'stroke-width': 14, 'stroke-linecap': 'round',
+      'stroke-dasharray': g.filledLen + ' ' + g.totalLen,
+    }));
+  }
+
+  // 分档刻度线与数字（0 / 25 / 40 / 55 / 70 / 100）
+  for (const tk of g.ticks) {
+    svg.append(svgEl('line', {
+      x1: tk.x1, y1: tk.y1, x2: tk.x2, y2: tk.y2,
+      stroke: 'var(--bg)', 'stroke-width': 1.6, opacity: 0.72,
+    }));
+    const lbl = svgEl('text', {
+      x: tk.lx, y: tk.ly + 3.5, 'text-anchor': 'middle',
+      'font-size': 9.5, fill: 'var(--dim)',
+    });
+    lbl.textContent = String(tk.val);
+    svg.append(lbl);
+  }
+
+  // 指针与高光圆点
+  if (g.point && g.needle && zone) {
+    svg.append(svgEl('line', {
+      class: 'thm-gauge-needle',
+      x1: g.needle.x1, y1: g.needle.y1, x2: g.needle.x2, y2: g.needle.y2,
+      stroke: 'var(--fg-strong)', 'stroke-width': 2.5, 'stroke-linecap': 'round',
+    }));
+    svg.append(svgEl('circle', {
+      cx: g.point.x, cy: g.point.y, r: 8.5,
+      fill: 'var(' + zone.colorVar + ')', 'fill-opacity': 0.28,
+    }));
+    svg.append(svgEl('circle', {
+      class: 'thm-gauge-orb',
+      cx: g.point.x, cy: g.point.y, r: 5,
+      fill: 'var(' + zone.colorVar + ')', stroke: 'var(--card)', 'stroke-width': 2,
+    }));
+  }
+
+  return svg;
+}
+
+/** 渲染单个维度拆解 Bento 卡片（内含统一水平 250 日分位标尺）。 */
+export function renderDimBentoCard(dim, opts) {
+  const m = buildDimRulerModel(dim, opts);
+  const card = el('div', 'thm-dim-card card pv-card');
+  card.setAttribute('data-dim-key', m.key);
+
+  const top = el('div', 'thm-dim-top');
+  const titleBox = el('div', 'thm-dim-title');
+  titleBox.append(el('b', null, m.label), el('span', 'thm-dim-cnt', m.nUsed + '/' + m.nTotal + ' 项'));
+
+  const scoreBox = el('div', 'thm-dim-score-box');
+  scoreBox.append(el('span', 'thm-dim-score', m.score === null ? '缺' : m.score.toFixed(1)));
+  const bandCls = m.score === null ? 'miss' : m.toneCls;
+  scoreBox.append(el('span', 'thm-dim-band ' + bandCls, m.score === null ? '无读数' : m.band));
+  top.append(titleBox, scoreBox);
+  card.append(top);
+
+  const sbar = el('div', 'thm-dim-summary-bar');
+  const sfill = el('div', 'thm-dim-summary-fill');
+  const wPct = m.score === null ? 0 : Math.max(0, Math.min(100, m.score));
+  sfill.style.width = wPct + '%';
+  sfill.style.background = m.score === null ? 'transparent' : 'var(' + m.colorVar + ')';
+  sbar.append(sfill);
+  card.append(sbar);
+
+  const noteText = m.flowCompare || m.note || '独立 0–100 分位合成';
+  const noteEl = el('div', 'thm-dim-note', noteText);
+  noteEl.title = m.note ? m.note : noteText;
+  card.append(noteEl);
+
+  const list = el('div', 'thm-ruler-list');
+  for (const it of m.items) {
+    const row = el('div', 'thm-ruler-row' + (it.pct01 === null ? ' is-miss' : ''));
+    row.setAttribute('data-item-key', it.key);
+
+    const lbl = el('div', 'thm-ruler-lbl');
+    lbl.append(el('span', null, it.label));
+    if (it.baseText) lbl.append(el('em', 'thm-ruler-tag', it.baseText));
+    if (it.isLowHot) lbl.append(el('em', 'thm-ruler-tag is-inv', '反向'));
+    if (it.isStale) lbl.append(el('em', 'thm-ruler-tag is-stale', '参考'));
+
+    const track = el('div', 'thm-ruler-track' + (it.heatPct === null ? ' is-empty' : ''));
+    if (it.heatPct !== null) {
+      track.append(el('div', 'thm-ruler-zone-cold'), el('div', 'thm-ruler-zone-hot'));
+      [25, 50, 75].forEach((p) => {
+        const tk = el('div', 'thm-ruler-tick');
+        tk.style.left = p + '%';
+        track.append(tk);
+      });
+      const fill = el('div', 'thm-ruler-fill');
+      fill.style.width = Math.max(0, Math.min(100, it.heatPct)) + '%';
+      fill.style.background = 'var(' + it.colorVar + ')';
+      const dot = el('div', 'thm-ruler-dot');
+      dot.style.left = Math.max(0, Math.min(100, it.heatPct)) + '%';
+      dot.style.background = 'var(' + it.colorVar + ')';
+      track.append(fill, dot);
+    }
+
+    const valBox = el('div', 'thm-ruler-val');
+    valBox.append(el('b', null, it.rawText));
+    const sub = el('div', 'thm-ruler-sub');
+    if (it.pct01 === null) {
+      let shortWhy = '缺分位';
+      if (/样本不足/.test(it.why)) shortWhy = '样本不足 (<10只)';
+      else if (/停披露/.test(it.why)) shortWhy = '官方停披露';
+      else if (/未提供/.test(it.why)) shortWhy = '缺 250日分位';
+      else if (/陈旧/.test(it.why)) shortWhy = '序列陈旧';
+      sub.append(el('span', 'thm-miss', shortWhy));
+    } else {
+      sub.append(el('span', null, '分位 ' + it.pctText));
+      if (it.delta) {
+        const dEl = el('span', it.delta.cls, it.delta.text);
+        dEl.title = it.delta.tip;
+        sub.append(dEl);
+      }
+    }
+    valBox.append(sub);
+
+    row.title = [
+      it.fullLabel,
+      '原始读数 ' + it.rawText,
+      it.pct01 !== null ? '分位 ' + (it.pct01 * 100).toFixed(1) + '%' + (it.baseText ? '（' + it.baseText + '）' : '') : '',
+      it.isLowHot ? '方向：低值偏热（标尺已反向为热度）' : '',
+      it.mainNetYi !== null && it.mainNetYi !== undefined ? '净额 ' + fmt(it.mainNetYi, 2) + ' 亿' : '',
+      it.asof ? '数据日 ' + it.asof : '',
+      it.why || '',
+    ].filter(Boolean).join(' · ');
+
+    row.append(lbl, track, valBox);
+    list.append(row);
+  }
+  card.append(list);
+  return card;
+}
+
+function buildHeroStage({ today, prev, hist, emotion, panic, pdates, panicFresh, panicStale, panicErr, score, scorePct, panicVal, amt, amtPrev }) {
+  const stage = el('div', 'thm-hero-stage');
+
+  // ---------------- 左：Hero 弧形玻璃温度计仪表
+  const hero = el('div', 'thm-hero card pv-card');
+  const heroTop = el('div', 'thm-hero-top');
+  heroTop.append(el('span', 'thm-hero-title', '情绪温度计 · 市场温度'));
+  const heroSub = el('span', 'thm-hero-sub',
+    '口径 v' + String(emotion.caliber_version || '?').replace(/^v/, '')
+    + ' · 60日分位 ' + (scorePct === null ? '缺' : (scorePct * 100).toFixed(0) + '%'));
+  heroTop.append(heroSub);
+  hero.append(heroTop);
+
+  const gaugeWrap = el('div', 'thm-gauge-wrap');
+  gaugeWrap.append(renderHeroGaugeSvg(score));
+  const zone = heroZoneOf(score);
+  const bandInfo = bandOf(score);
+  const center = el('div', 'thm-gauge-center');
+  const valRow = el('div', 'thm-gauge-val-row');
+  valRow.append(el('span', 'thm-gauge-val', fmt(score, 2)), el('span', 'thm-gauge-max', '/ 100'));
+  const bandPill = el('div', 'thm-band ' + (zone ? zone.key : 'mid'), zone ? zone.label : '缺');
+  center.append(valRow, bandPill);
+  gaugeWrap.append(center);
+  hero.append(gaugeWrap);
+
+  // 五档色温条（冰点 / 偏冷 / 中性 / 偏热 / 过热）
+  const zonesRow = el('div', 'thm-zones');
+  for (const z of HERO_ZONES) {
+    const chip = el('div', 'thm-zone-chip' + (zone && zone.key === z.key ? ' is-active' : ''));
+    const dot = el('span', 'thm-zone-dot');
+    dot.style.background = 'var(' + z.colorVar + ')';
+    chip.append(dot, el('b', null, z.label), el('span', null, z.min + '–' + z.max));
+    zonesRow.append(chip);
+  }
+  hero.append(zonesRow);
+
+  // 较昨日变化 + 规则 stage + emotion 口径说明
+  const foot = el('div', 'thm-hero-foot');
+  const dScore = fmtDelta(score, prev && prev.score, 2);
+  const say = el('div', 'thm-say');
+  if (score === null) {
+    say.append(el('b', null, '缺'), document.createTextNode('：情绪指数不可用'));
+  } else {
+    const cls = prev && num(score) >= num(prev.score) ? 'thm-up' : 'thm-down';
+    say.append(
+      document.createTextNode('较昨日 '),
+      dScore === null ? el('b', 'thm-miss', '缺') : el('b', cls, dScore),
+      document.createTextNode(prev && num(prev.score) !== null ? '（前日 ' + fmt(prev.score, 2) + '）' : ''),
+      document.createTextNode(' · '),
+      document.createTextNode(zone && zone.nextEdge !== null
+        ? '距' + HERO_ZONES[HERO_ZONES.findIndex((x) => x.key === zone.key) + 1].label + '（' + zone.nextEdge + '）差 ' + zone.gapToNext.toFixed(2) + ' 分'
+        : '已处最高温区（emotion 亢奋档）')
+    );
+  }
+  const stageBadge = el('span', 'thm-pill', 'stage ' + (today.stage || '缺') + (bandInfo ? ' · ' + bandInfo.label : ''));
+  if (today.stage_note) stageBadge.title = String(today.stage_note);
+  foot.append(say, stageBadge);
+  hero.append(foot);
+  stage.append(hero);
+
+  // ---------------- 右：2×2 操作姿态 + 伴随 KPI Bento
+  const bento = el('div', 'thm-hero-bento');
+
+  // 1) 操作姿态卡（现在该做什么）
+  const dec = decide(score, panicVal);
+  const posture = el('div', 'thm-posture card pv-card');
+  const pHead = el('div', 'thm-k-t');
+  pHead.append(el('span', null, '操作姿态 · 现在该做什么'), el('span', 'thm-src', '展示规则 · 未回测'));
+  const doTop = el('div', 'thm-do-top');
+  doTop.append(el('div', 'thm-do-v ' + dec.key, dec.label));
+  if (score !== null && panicVal !== null) {
+    const sameSide = (score < 25 && panicVal < 25) || (score >= 55 && panicVal >= 55);
+    doTop.append(el('span', 'thm-pill' + (sameSide ? ' is-accent' : ' is-warn'), sameSide ? '双口径共振' : '双口径分歧'));
+  }
+  const doWhy = el('div', 'thm-do-why');
+  doWhy.append(el('b', null, '依据：'), document.createTextNode(dec.why + '。'));
+  if (panicErr) doWhy.append(document.createTextNode('（恐慌广度接口失败，仅用情绪指数）'));
+  posture.title = '判定规则：① 情绪<25 且 恐慌<25 → 等信号；② 情绪<25 → 不加仓；③ 恐慌≥70 → 不加仓；④ 25≤情绪<55 → 做结构；⑤ 情绪≥55 → 做结构（持股为主）。';
+  posture.append(pHead, doTop, doWhy);
+  bento.append(posture);
+
+  // 2) 恐慌广度
+  const kPanic = el('div', 'thm-k card pv-card');
+  const kpHead = el('div', 'thm-k-t');
+  kpHead.append(el('span', null, '恐慌广度'), el('span', 'thm-src', '250日 · 同向低=恐慌'));
+  const kpVal = el('div', 'thm-k-v');
+  kpVal.append(el('b', null, fmt(panicVal, 1)), el('span', null, '/ 100 · ' + (panicFresh ? ((panic && panic.state) || '缺') : '缺')));
+  const kpTrack = el('div', 'thm-mini-track');
+  const kpFill = el('div', 'thm-mini-fill');
+  kpFill.style.width = panicVal === null ? '0%' : Math.max(0, Math.min(100, panicVal)) + '%';
+  kpFill.style.background = panicVal === null ? 'transparent' : 'var(' + (heroZoneOf(panicVal) || { colorVar: '--accent' }).colorVar + ')';
+  kpTrack.append(kpFill);
+  const kpDelta = el('div', 'thm-k-d');
+  const panicPrev = (prev && pdates[prev.date] ? num(pdates[prev.date].value) : null);
+  if (panicErr) {
+    kpDelta.textContent = '接口失败：' + String(panicErr.message || panicErr).slice(0, 36);
+  } else if (panicStale) {
+    kpDelta.append(
+      document.createTextNode('回落到库内 '),
+      el('b', 'thm-miss', md(panic.trade_date)),
+      document.createTextNode('（' + (panic.mode || 'closed') + ' · ' + fmt(num(panic.value), 1) + '），非今日 → '),
+      el('b', 'thm-miss', '缺')
+    );
+  } else if (panicPrev === null) {
+    kpDelta.append(document.createTextNode('前日：'), el('b', 'thm-miss', '缺'));
+  } else {
+    const dd = fmtDelta(panicVal, panicPrev, 1);
+    kpDelta.append(document.createTextNode('前日 ' + fmt(panicPrev, 1) + ' · '),
+      el('b', panicVal >= panicPrev ? 'thm-up' : 'thm-down', dd));
+  }
+  kPanic.append(kpHead, kpVal, kpTrack, kpDelta);
+  bento.append(kPanic);
+
+  // 3) 上涨 / 下跌家数
+  const kBreadth = el('div', 'thm-k card pv-card');
+  const kbHead = el('div', 'thm-k-t');
+  kbHead.append(el('span', null, '上涨 / 下跌家数'), el('span', 'thm-src', 'sentiment'));
+  const up = num(today.up_cnt);
+  const down = num(today.down_cnt);
+  const kbVal = el('div', 'thm-k-v');
+  kbVal.append(el('b', null, up === null ? '缺' : String(Math.round(up))),
+    el('span', null, '/ ' + (down === null ? '缺' : String(Math.round(down)))));
+  const splitBar = el('div', 'thm-breadth-split');
+  const totalCnt = (up !== null && down !== null) ? (up + down) : 0;
+  const upPct = totalCnt > 0 ? Math.max(0, Math.min(100, (up / totalCnt) * 100)) : 0;
+  const downPct = totalCnt > 0 ? (100 - upPct) : 0;
+  const barUp = el('div', 'thm-breadth-up');
+  barUp.style.width = upPct.toFixed(1) + '%';
+  const barDn = el('div', 'thm-breadth-down');
+  barDn.style.width = downPct.toFixed(1) + '%';
+  splitBar.append(barUp, barDn);
+  const kbDelta = el('div', 'thm-k-d');
+  const prevUp = prev ? num(prev.up_cnt) : null;
+  const prevDown = prev ? num(prev.down_cnt) : null;
+  if (prevUp === null || prevDown === null) {
+    kbDelta.textContent = '前日：缺';
+  } else {
+    const du = up !== null ? Math.round(up - prevUp) : null;
+    kbDelta.append(
+      document.createTextNode('前日 ' + Math.round(prevUp) + ' / ' + Math.round(prevDown) + ' · 上涨 '),
+      el('b', du !== null && du < 0 ? 'thm-down' : 'thm-up', du === null ? '缺' : (du >= 0 ? '+' : '') + du + ' 家')
+    );
+  }
+  kBreadth.append(kbHead, kbVal, splitBar, kbDelta);
+  bento.append(kBreadth);
+
+  // 4) 市场成交额
+  const kAmt = el('div', 'thm-k card pv-card');
+  const kaHead = el('div', 'thm-k-t');
+  kaHead.append(el('span', null, '两市成交额'),
+    el('span', 'thm-src', panic && panic.volume && panic.volume.kind === 'actual' ? '收盘实际' : (panic && panic.volume && panic.volume.kind ? '盘中预估' : 'panic')));
+  const kaVal = el('div', 'thm-k-v');
+  kaVal.append(el('b', null, fmtAmt(amt)),
+    el('span', null, panicFresh && panic.volume ? ('量能 ' + fmt(panic.volume.ratio, 2) + '×') : ''));
+  const volTrack = el('div', 'thm-mini-track');
+  const volFill = el('div', 'thm-mini-fill');
+  const volQ = panicFresh && panic.volume ? num(panic.volume.percentile) : null;
+  volFill.style.width = volQ === null ? '0%' : Math.max(0, Math.min(100, volQ)) + '%';
+  volFill.style.background = volQ === null ? 'transparent' : 'var(--accent)';
+  volTrack.append(volFill);
+  const kaDelta = el('div', 'thm-k-d');
+  if (panicStale) {
+    kaDelta.append(document.createTextNode('旧行回落，成交额标 '), el('b', 'thm-miss', '缺'));
+  } else if (amt === null || amtPrev === null) {
+    kaDelta.textContent = '前日成交额：缺';
+  } else {
+    const r = amt / amtPrev - 1;
+    kaDelta.append(
+      document.createTextNode('前日 ' + fmtAmt(amtPrev) + ' · '),
+      el('b', r >= 0 ? 'thm-up' : 'thm-down', (r >= 0 ? '+' : '') + (r * 100).toFixed(1) + '%'),
+      document.createTextNode(' · 250日分位 ' + (volQ === null ? '缺' : fmt(volQ, 1) + '%'))
+    );
+  }
+  kAmt.append(kaHead, kaVal, volTrack, kaDelta);
+  bento.append(kAmt);
+
+  stage.append(bento);
+  return stage;
+}
 
 export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
   const { emotion, panic, meta, today, hist, prev, pdates, panicErr, dims, dimsErr } = d;
@@ -18,452 +375,101 @@ export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
   const caliber = '口径 v' + String(emotion.caliber_version || '?').replace(/^v/, '') + ' · ' + (emotion.caliber_revised || '');
 
   stamp.textContent = '';
-  const b1 = el('b', null, asof ? asof.slice(0, 4) + '-' + md(asof) : '—');
-  stamp.append(b1, document.createTextNode(' 收盘 · ' + caliber + ' · ' + (today.band || '—') + ' · 规则 stage ' + (today.stage || '—')));
-  if (hint) hint.textContent = '';
+  stamp.append(
+    el('b', null, asof ? asof.slice(0, 4) + '-' + md(asof) + ' 收盘' : '—'),
+    el('span', 'thm-pill is-accent', caliber),
+    el('span', 'thm-pill', '规则 stage ' + (today.stage || '缺'))
+  );
 
-  // ------------------------------------------------------------ ① KPI 四格
-  const kpi = el('div', 'thm-kpi');
   const score = num(today.score);
-  // 恐慌侧新鲜度：`/api/panic` 的 trade_date 必须等于情绪侧数据日。不相等 = 该接口
-  // 在非交易时段按设计「回落到库内最后一行」（mode=closed/source=store），不能用它当今日读数。
   const asofDate = String(today.date || '');
   const panicFresh = !!(panic && asofDate && String(panic.trade_date || '') === asofDate);
   const panicStale = !!(panic && !panicFresh);
   const panicVal = panicFresh ? num(panic.value) : null;
-  const panicPrev = (prev && pdates[prev.date] ? num(pdates[prev.date].value) : null);
   const amt = panicFresh && panic.volume ? num(panic.volume.amount) : null;
   const amtPrev = panicFresh && panic.volume ? num(panic.volume.prev_day_amount) : null;
 
-  function kpiCell(title, src, valueHtml, deltaHtml) {
-    const box = el('div', 'thm-k');
-    const t = el('div', 'thm-k-t');
-    t.append(el('span', null, title));
-    if (src) t.append(el('span', 'thm-src', src));
-    const v = el('div', 'thm-k-v');
-    v.append(valueHtml);
-    const dd = el('div', 'thm-k-d');
-    if (deltaHtml) dd.append(deltaHtml);
-    box.append(t, v, dd);
-    return box;
+  if (hint) {
+    hint.textContent = '';
+    if (panicStale) hint.append(el('span', 'thm-pill is-warn', '恐慌接口旧行回落 · 已标缺'));
+    else hint.textContent = '只读各 owner 接口 · 不重算 · 不补值';
   }
 
-  const bandInfo = bandOf(score);
-  const v1 = el('b', null, fmt(score, 2));
-  const v1s = el('span', null, '/100' + (bandInfo ? ' · ' + bandInfo.label : ''));
-  const d1 = el('span');
-  const dScore = fmtDelta(score, prev && prev.score, 2);
-  if (dScore === null) {
-    d1.append(document.createTextNode('前日：缺'));
-  } else {
-    const cls = num(score) >= num(prev.score) ? 'thm-up' : 'thm-down';
-    const s = el('b', cls, dScore);
-    d1.append(document.createTextNode('前日 ' + fmt(prev.score, 2) + ' · '), s, document.createTextNode(' 对比'));
-  }
-  kpi.append(kpiCell('情绪指数', '', (() => { const w = el('span'); w.append(v1, v1s); return w; })(), d1));
-
-  const v2 = el('b', null, fmt(panicVal, 1));
-  const v2s = el('span', null, '/100 · ' + (panicFresh ? ((panic && panic.state) || '缺') : '缺'));
-  const d2 = el('span');
-  if (panicErr) {
-    d2.append(document.createTextNode('接口失败：' + String(panicErr.message || panicErr).slice(0, 40)));
-  } else if (panicStale) {
-    d2.append(
-      document.createTextNode('接口回落到库内 '),
-      el('b', 'thm-miss', md(panic.trade_date) + ' 行'),
-      document.createTextNode('（' + (panic.mode || 'closed') + ' · ' + fmt(num(panic.value), 1) + '），非 ' + md(asofDate) + ' 读数 → 显示'),
-      el('b', 'thm-miss', '缺')
-    );
-  } else if (panicPrev === null) {
-    const lastDate = Object.keys(pdates).filter((k) => k < prev.date).sort().pop();
-    d2.append(
-      document.createTextNode('前日：'),
-      el('span', 'thm-miss', '缺'),
-      document.createTextNode('（' + md(prev.date) + ' 未落库' + (lastDate ? '，最近 ' + md(lastDate) + ' = ' + fmt(pdates[lastDate].value, 1) : '') + '）')
-    );
-  } else {
-    const dd = fmtDelta(panicVal, panicPrev, 1);
-    const cls = panicVal >= panicPrev ? 'thm-up' : 'thm-down';
-    d2.append(document.createTextNode('前日 ' + fmt(panicPrev, 1) + ' · '), el('b', cls, dd), document.createTextNode(' 对比'));
-  }
-  kpi.append(kpiCell('恐慌广度', '', (() => { const w = el('span'); w.append(v2, v2s); return w; })(), d2));
-
-  const up = num(today.up_cnt);
-  const down = num(today.down_cnt);
-  const v3 = el('b', null, up === null ? '缺' : String(Math.round(up)));
-  const v3s = el('span', null, ' / ' + (down === null ? '缺' : String(Math.round(down))));
-  const d3 = el('span');
-  const prevUp = prev ? num(prev.up_cnt) : null;
-  const prevDown = prev ? num(prev.down_cnt) : null;
-  if (prevUp === null || prevDown === null) {
-    d3.append(document.createTextNode('前日：缺'));
-  } else {
-    d3.append(
-      document.createTextNode('前日 ' + Math.round(prevUp) + ' / ' + Math.round(prevDown) + ' · 上涨 '),
-      el('b', prevUp !== null && up !== null && up < prevUp ? 'thm-down' : 'thm-up', (up !== null ? (up - prevUp >= 0 ? '+' : '') + Math.round(up - prevUp) : '缺')),
-      document.createTextNode(' 家')
-    );
-  }
-  kpi.append(kpiCell('上涨 / 下跌家数', '', (() => { const w = el('span'); w.append(v3, v3s); return w; })(), d3));
-
-  const v4 = el('b', null, fmtAmt(amt));
-  const v4s = el('span', null, panic && panic.volume && panic.volume.kind === 'actual' ? '收盘实际' : (panic && panic.volume && panic.volume.kind ? '盘中预估' : ''));
-  const d4 = el('span');
-  if (panicStale) {
-    d4.append(document.createTextNode('接口回落到库内旧行，成交额显示'), el('b', 'thm-miss', '缺'));
-  } else if (amt === null || amtPrev === null) {
-    d4.append(document.createTextNode('前日成交额：缺'));
-  } else {
-    const r = amt / amtPrev - 1;
-    d4.append(
-      document.createTextNode('前日 ' + fmtAmt(amtPrev) + ' · '),
-      el('b', r >= 0 ? 'thm-up' : 'thm-down', (r >= 0 ? '+' : '') + (r * 100).toFixed(1) + '%'),
-      document.createTextNode('（量能比 ' + fmt(panic.volume.ratio, 3) + '× · 分位 ' + fmt(panic.volume.percentile, 1) + '%）')
-    );
-  }
-  kpi.append(kpiCell('成交额', '', (() => { const w = el('span'); w.append(v4, v4s); return w; })(), d4));
-  root.append(kpi);
-
-  // ------------------------------------------------------------ ② 温度计（与「现在该做什么」同一行：横条右侧的留白正好放动作）
-  const thermo = sec('情绪温度计', '0–100');
-  thermo.title = '刻度＝档位边界（数字即阈值）：0 冰点 / 25 偏冷 / 40 中性 / 55 偏热 / 70 亢奋 / 100';
-  const actRow = el('div', 'thm-act');
-  actRow.append(thermo);
-  const tbody = el('div', 'thm-thermo');
-  const scaleWrap = el('div');
-  scaleWrap.style.cssText = 'position:relative;padding-top:20px';
-  const scale = el('div', 'thm-scale');
-  BANDS.forEach((edge) => {
-    if (edge[0] <= 0) return;
-    const tick = el('div', 'thm-tick');
-    tick.style.left = edge[0] + '%';
-    scale.append(tick);
-  });
-  if (score !== null) {
-    const ptr = el('div', 'thm-ptr');
-    ptr.style.left = 'calc(' + Math.max(0, Math.min(100, score)) + '% - 1px)';
-    const pv = el('div', 'thm-ptr-v');
-    pv.textContent = fmt(score, 2);
-    pv.style.left = Math.max(0, Math.min(100, score)) + '%';
-    ptr.append(pv);
-    scale.append(ptr);
-  }
-  scaleWrap.append(scale);
-  const lab = el('div', 'thm-lab');
-  lab.append(el('span', null, '0 冰点'), el('span', null, '25 偏冷'), el('span', null, '40 中性'), el('span', null, '55 偏热'), el('span', null, '70 亢奋'), el('span', null, '100'));
-  scaleWrap.append(lab);
-  tbody.append(scaleWrap);
-
-  const foot = el('div', 'thm-thermo-foot');
-  const band = el('div', 'thm-band ' + (bandInfo ? bandInfo.cls : 'mid'), bandInfo ? bandInfo.label : '缺');
-  const nextEdge = bandInfo ? BANDS.filter((x) => x[0] > score).map((x) => x[0]).sort((a, b) => a - b)[0] : null;
-  const say = el('div', 'thm-say');
-  if (score === null) {
-    say.append(el('b', null, '缺'), document.createTextNode('：情绪指数不可用'));
-  } else {
-    const gap = nextEdge === undefined || nextEdge === null ? null : nextEdge - score;
-    say.append(
-      el('b', null, fmt(score, 2)),
-      document.createTextNode(' / 100 落'),
-      el('b', null, bandInfo.label),
-      document.createTextNode('档'),
-      document.createTextNode(gap === null ? '（已在最高档）' : '，距上一档（' + nextEdge + '）差 ' + gap.toFixed(2) + ' 分'),
-      document.createTextNode('；同日规则 stage = ' + (today.stage || '缺') +
-        (today.stage_note ? '（' + String(today.stage_note).slice(0, 48) + (String(today.stage_note).length > 48 ? '…' : '') + '）' : ''))
-    );
-  }
-  foot.append(band, say);
-  tbody.append(foot);
-  thermo.append(tbody);
-  root.append(actRow);
-
-  // ------------------------------------------------------------ ③ 盘面格
-  const ztSeries = hist.map((r) => r.zt_total);
-  const dtSeries = hist.map((r) => r.dt_total);
-  const burstSeries = hist.map((r) => burstRate(r));
-  const hSeries = hist.map((r) => r.height);
-  const lbSeries = hist.map((r) => r.lb2plus);
-  const resealSeries = hist.map((r) => r.reseal_rate);
-  const upSeries = hist.map((r) => r.up_cnt);
   const scoreSeries = hist.map((r) => r.score);
+  const scorePct = pctRank(scoreSeries, score);
+
+  // ① Hero 弧形温度计 + 操作姿态 + 伴随 KPI Bento
+  root.append(buildHeroStage({
+    today, prev, hist, emotion, panic, pdates, panicFresh, panicStale, panicErr, score, scorePct, panicVal, amt, amtPrev,
+  }));
+
+  // ② 维度拆解 Bento 网格（统一水平 250 日分位标尺卡片）
   const histN = hist.length;
-
+  const resealSeries = hist.map((r) => r.reseal_rate);
+  const resealPct = pctRank(resealSeries, today.reseal_rate);
+  const upSeries = hist.map((r) => r.up_cnt);
   const panicItems = {};
-  if (panicFresh) {
-    for (const it of ((panic && panic.items) || [])) panicItems[it.key] = it;
-  }
+  if (panicFresh) for (const it of ((panic && panic.items) || [])) panicItems[it.key] = it;
 
-  const gridBox = sec('今日盘面指标', '分位窗口各按口径');
-  gridBox.title = '情绪侧分位：' + histN + ' 日窗口含当日 · 恐慌侧分位：250 日窗口（各自 owner 口径，不混用）';
-  const grid = el('div', 'thm-grid');
-  const promoBase = num(today.promotion_base);
-  const promoRate = num(today.promotion_2b);
-  const promoMin = num(emotion.min_promotion_sample) || 10;
+  const dimsWrap = el('div', 'thm-dims-wrap');
+  const dimsHead = el('div', 'thm-dims-head');
+  const dl = el('div', 'thm-dims-head-l');
+  dl.append(el('b', null, '维度拆解 · 250日分位标尺'),
+    el('span', 'thm-pill', '各维独立 0–100 · 越高越热 · 缺项不补 0'));
+  const dr = el('div', 'thm-dims-head-r');
+  dr.append(
+    el('span', 'thm-pill', '封板率 ' + fmt(today.reseal_rate, 1) + '%' + (resealPct === null ? '' : ' (' + (resealPct * 100).toFixed(0) + '%)')),
+    el('span', 'thm-pill', '昨日2板分母 ' + (num(today.promotion_base) === null ? '缺' : Math.round(num(today.promotion_base)) + ' 只'))
+  );
+  dimsHead.append(dl, dr);
+  dimsWrap.append(dimsHead);
 
-  function numText(v, digits, suffix) {
-    const n = num(v);
-    return n === null ? '缺' : n.toFixed(digits) + (suffix || '');
-  }
-
-  function panicPct(key) {
-    const it = panicItems[key];
-    const v = it ? num(it.percentile) : null;
-    return v === null ? null : v / 100;
-  }
-
-  // 与昨日比：变化值直接内联进小格（原来单开一张 8 行表，同一份数字印两遍）
-  function deltaOf(cur, prevV, digits, suffix, scale) {
-    const a = num(cur);
-    const b = num(prevV);
-    if (a === null || b === null) return null;
-    const k = scale === undefined ? 1 : scale;
-    const dg = digits === undefined ? 0 : digits;
-    const sfx = suffix || '';
-    const dv = (a - b) * k;
-    return {
-      text: (dv > 0 ? '+' : '') + dv.toFixed(dg) + sfx,
-      cls: dv > 0 ? 'thm-up' : (dv < 0 ? 'thm-down' : ''),
-      tip: '昨日 ' + (b * k).toFixed(dg) + sfx,
-    };
-  }
-
-  const cells = [
-    // 这一格原来重印了情绪指数 85.54（KPI 已有），改成只给 60 日分位
-    { t: '情绪分位', v: pctRank(scoreSeries, score) === null ? '缺' : (pctRank(scoreSeries, score) * 100).toFixed(0) + '%', u: '', p: null, badge: histN + ' 日', note: '情绪指数 ' + fmt(score, 2) + ' 在本窗口的位置' },
-    { t: '涨停家数', v: fmt(today.zt_total, 0), u: '家', p: pctRank(ztSeries, today.zt_total), d: deltaOf(today.zt_total, prev ? prev.zt_total : null, 0, ' 家') },
-    { t: '跌停家数', v: fmt(today.dt_total, 0), u: '家', p: pctRank(dtSeries, today.dt_total), d: deltaOf(today.dt_total, prev ? prev.dt_total : null, 0, ' 家') },
-    { t: '炸板率', v: fmtPct(burstRate(today)), u: '', p: pctRank(burstSeries, burstRate(today)), d: deltaOf(burstRate(today), prev ? burstRate(prev) : null, 1, 'pp', 100) },
-    { t: '最高板', v: fmt(today.height, 0), u: '板', p: pctRank(hSeries, today.height), d: deltaOf(today.height, prev ? prev.height : null, 0, ' 板') },
-    { t: '连板数（2 板+）', v: fmt(today.lb2plus, 0), u: '家', p: pctRank(lbSeries, today.lb2plus), d: deltaOf(today.lb2plus, prev ? prev.lb2plus : null, 0, ' 家') },
-    { t: '封板率', v: fmt(today.reseal_rate, 1) + '%', u: '', p: pctRank(resealSeries, today.reseal_rate) },
-    {
-      t: '晋级率（2→3 板）',
-      v: promoRate === null ? '缺' : fmtPct(promoRate),
-      u: '',
-      p: null,
-      note: promoBase === null ? '无分母样本' : (promoBase < promoMin ? '样本不足：分母 ' + promoBase + ' 只 < ' + promoMin : '分母 ' + promoBase + ' 只'),
-      warn: promoBase !== null && promoBase < promoMin,
-    },
-    // 恐慌侧分位由 /api/panic 直接给出（百分数单位，如 85.2）；这里统一折成 0–1 再展示
-    { t: '跌停占比', v: numText(panicItems.limit_down ? panicItems.limit_down.value : null, 2, '%'), u: '', p: panicPct('limit_down'), base: PANIC_WINDOW },
-    { t: '上涨占比', v: numText(panicItems.up_ratio ? panicItems.up_ratio.value : null, 2, '%'), u: '', p: panicPct('up_ratio'), base: PANIC_WINDOW },
-    { t: '全A中位涨跌', v: numText(panicItems.median ? panicItems.median.value : null, 2, '%'), u: '', p: panicPct('median'), base: PANIC_WINDOW },
-    { t: '量能（成交额/昨日）', v: numText(panicItems.amount ? panicItems.amount.value : null, 3, '×'), u: '', p: panicPct('amount'), base: PANIC_WINDOW },
-  ];
-  for (const c of cells) {
-    const cell = el('div', 'thm-c');
-    const head = el('div', 'thm-c-h');
-    head.append(el('div', 'thm-c-t', c.t));
-    // 分位长句收进 tooltip，主视图只留一个百分数角标
-    const pp = el('div', 'thm-c-p');
-    let pTip = '';
-    if (c.badge) {
-      pp.textContent = c.badge;
-      pTip = c.note || '';
-    } else if (c.p !== null && c.p !== undefined) {
-      pp.textContent = (c.p * 100).toFixed(0) + '%';
-      pTip = '分位 ' + (c.p * 100).toFixed(1) + '% · ' + (c.base || histN) + ' 日窗口' + (c.note ? ' · ' + c.note : '');
-    } else if (c.warn) {
-      pp.classList.add('thm-nodata');
-      pp.textContent = '样本不足';
-      pTip = c.note || '';
-    } else {
-      pp.classList.add('thm-nodata');
-      pp.textContent = '分位缺';
-      pTip = (c.note ? c.note + ' · ' : '') + '分位缺（样本 <' + PCT_MIN_SAMPLE + '）';
-    }
-    head.append(pp);
-    cell.append(head);
-    const row = el('div', 'thm-c-row');
-    const vv = el('div', 'thm-c-v');
-    vv.append(document.createTextNode(c.v));
-    if (c.u) vv.append(el('small', null, c.u));
-    row.append(vv);
-    if (c.d) {
-      const dd = el('div', 'thm-c-d ' + c.d.cls, c.d.text);
-      dd.title = c.d.tip;
-      row.append(dd);
-    }
-    cell.append(row);
-    cell.title = [c.t, c.d ? '较昨日 ' + c.d.text + '（' + c.d.tip + '）' : '', pTip].filter(Boolean).join(' · ');
-    grid.append(cell);
-  }
-  gridBox.append(grid);
-  root.append(gridBox);
-
-  // ------------------------------------------------------------ ③b 四维拆解（广度 / 接力 / 资金 / 位置）
-  // 分数只在后端算（dims.py）：子项分位 → 方向统一为越高越热 → 维内等权、缺失跳过。
-  // 四维之间不加权合成；情绪总分（上方 KPI）仍由 emotion 提供、本段不碰。
-  const DIM_BAND_CLS = { 极冷: 'cold', 偏冷: 'cool', 中性: 'mid', 偏热: 'warm', 过热: 'hot' };
-  const DIM_BAND_FILL = { cold: 'var(--accent)', cool: 'var(--dim)', mid: 'var(--fg)', warm: 'var(--warn)', hot: 'var(--up)' };
-  const DIM_SAY = {
-    breadth: { 极冷: '上涨面几乎消失', 偏冷: '赚钱面偏窄', 中性: '涨跌基本对半', 偏热: '赚钱面铺开', 过热: '普涨' },
-    relay: { 极冷: '接力断了，没人愿意接', 偏冷: '连板生态偏弱', 中性: '接力一般', 偏热: '接力顺畅', 过热: '高度扩张' },
-    capital: { 极冷: '主力资金净流出、缩量', 偏冷: '资金偏弱', 中性: '资金中性', 偏热: '资金有增量', 过热: '资金涌入' },
-    position: { 极冷: '位置很低', 偏冷: '位置偏低', 中性: '中位', 偏热: '位置偏高', 过热: '高位' },
-  };
-  const DIM_HINT = {
-    breadth: '上涨家数占比 / 涨停 / 跌停 / 全A中位',
-    relay: '最高板 / 连板数 / 晋级率 / 炸板率',
-    capital: '量能 / 主力资金(880008) / 龙虎榜 / 北向',
-    position: '距 MA20 / MA60 / 250 日高（880008 全A）',
-  };
-  // 子项条用的短标签 + 小数位（原始值在后端已换算成展示单位）
-  const DIM_ITEM_SHORT = {
-    up_ratio: '上涨占比', zt_total: '涨停', dt_total: '跌停', median_pct: '全A中位',
-    height: '最高板', lb2plus: '连板', promotion: '晋级率', burst: '炸板率',
-    amount: '量能', main_ratio: '主力资金', dragon: '龙虎榜', northbound: '北向',
-    dev20: 'MA20偏离', dev60: 'MA60偏离', gap250: '距250日高',
-  };
-  const DIM_ITEM_DIGITS = { zt_total: 0, dt_total: 0, height: 0, lb2plus: 0 };
-  function itemValueText(it) {
-    const raw = it.raw;
-    if (raw === null || raw === undefined) return '缺';
-    const dg = DIM_ITEM_DIGITS[it.key];
-    return fmt(raw, dg === undefined ? 2 : dg) + (it.unit || '');
-  }
-
-  const dimsBox = sec('四维拆解', '');
-  dimsBox.title = '各维独立 0–100、不加权合成；越高越热（分数不是百分比）';
-  const dimsRow = el('div', 'thm-dims');
+  const dimsBento = el('div', 'thm-dims-bento');
   if (!dims || !dims.dims || !dims.dims.length) {
-    const msg = el('div', 'thm-dim');
-    msg.style.gridColumn = '1 / -1';
-    msg.append(el('div', 'thm-dim-h', '四维拆解取不到'));
-    msg.append(el('div', 'thm-dim-n', dimsErr ? String(dimsErr.message || dimsErr).slice(0, 120)
-      : ((dims && dims.reason) || '后端 /dims 无数据')));
-    dimsRow.append(msg);
+    const empty = el('div', 'thm-dim-card card pv-card');
+    empty.style.gridColumn = '1 / -1';
+    empty.append(el('b', null, '四维拆解取不到'),
+      el('div', 'thm-dim-note', dimsErr ? String(dimsErr.message || dimsErr).slice(0, 120) : ((dims && dims.reason) || '后端 /dims 无数据')));
+    dimsBento.append(empty);
   } else {
-    for (const dim of dims.dims) {
-      const box = el('div', 'thm-dim');
-      const head = el('div', 'thm-dim-h');
-      head.append(el('b', null, dim.label), el('span', null, dim.n_used + '/' + dim.n_total + ' 项'));
-      box.append(head);
-
-      const vrow = el('div', 'thm-dim-v');
-      if (dim.score === null || dim.score === undefined) {
-        vrow.append(el('b', null, '缺'));
-        const chip = el('div', 'thm-dim-band mid', '无读数');
-        vrow.append(chip);
-      } else {
-        vrow.append(el('b', null, dim.score.toFixed(1)));
-        const cls = DIM_BAND_CLS[dim.band] || 'mid';
-        vrow.append(el('div', 'thm-dim-band ' + cls, dim.band));
-      }
-      box.append(vrow);
-
-      const bar = el('div', 'thm-dim-bar');
-      const fill = el('div', 'thm-dim-fill');
-      const pctFill = dim.score === null || dim.score === undefined ? 0 : Math.max(0, Math.min(100, dim.score));
-      fill.style.width = pctFill + '%';
-      fill.style.background = dim.score === null ? 'transparent' : (DIM_BAND_FILL[DIM_BAND_CLS[dim.band]] || 'var(--fg)');
-      bar.append(fill);
-      box.append(bar);
-
-      // 一句说明（「赚钱面铺开」这类）不占版面，收进悬停提示；资金维的 5 日对比是独有读数，留着
-      const line = el('div', 'thm-dim-n');
-      if (dim.score === null || dim.score === undefined) {
-        const why = dim.note || (dim.missing && dim.missing[0] && dim.missing[0].why) || '无子项参与';
-        line.textContent = /^缺/.test(why) ? why : '缺：' + why;
-        line.title = (dim.missing && dim.missing[0] && dim.missing[0].why) || why;
-        box.append(line);
-      } else {
-        const say = (DIM_SAY[dim.key] || {})[dim.band] || '';
-        const extra = (DIM_HINT[dim.key] || '')
-          + (dim.n_used < dim.n_total ? ' · ' + dim.missing.map((m) => m.label + '缺').join('/') : '');
-        box.title = (say ? say + ' · ' : '') + extra;
-        if (dim.flow_compare) {
-          line.textContent = dim.flow_compare;
-          line.title = (say ? say + ' · ' : '') + extra;
-          box.append(line);
-        }
-      }
-
-      // 子项条：每项原始值 + 分位（缺项也列出来标「缺」，不让它凭空消失）
-      const its = Array.isArray(dim.items) ? dim.items : [];
-      // 广度 / 接力的子项与「今日盘面指标」逐项重复（同一批数字印两遍），不再列；
-      // 资金 / 位置的子项（主力资金 / 龙虎榜 / 北向 / MA 偏离 / 距 250 日高）是页面唯一读数，保留。
-      if (its.length && (dim.key === 'capital' || dim.key === 'position')) {
-        const strip = el('div', 'thm-dim-items');
-        its.forEach((it) => {
-          const one = el('div', 'thm-dim-it' + (it.used ? '' : ' miss'));
-          one.append(el('s', null, DIM_ITEM_SHORT[it.key] || it.label));
-          one.append(el('i', null, itemValueText(it)));
-          // 分位槽：四维共用一个样式——有分位就显示百分数，没有就标「无分位」
-          //（资金维度的 250 日历史分位从后端 percentile 来，2026-11-06 起不再只有单点读数）
-          if (it.percentile !== null && it.percentile !== undefined) {
-            // 序列陈旧时后端给 stale=true：分位照常显示，但标「参考」且不计入该维分数
-            one.append(el('em', null, Math.round(it.percentile * 100) + '%' + (it.stale ? '·参考' : '')));
-          } else {
-            one.append(el('em', null, '无分位'));
-          }
-          one.title = [it.label, itemValueText(it),
-            it.main_net_yi !== null && it.main_net_yi !== undefined ? ('净额 ' + fmt(it.main_net_yi, 2) + ' 亿') : '',
-            it.percentile === null || it.percentile === undefined ? '' : ('分位 ' + (it.percentile * 100).toFixed(1) + '%'),
-            it.base ? (it.base + ' 日基') : '', it.asof ? ('数据日 ' + it.asof) : '',
-            it.t_plus_1 ? 'T+1' : '', it.why || ''].filter(Boolean).join(' · ');
-          strip.append(one);
-        });
-        box.append(strip);
-      }
-      dimsRow.append(box);
-    }
+    for (const dim of dims.dims) dimsBento.append(renderDimBentoCard(dim, { today, prev }));
   }
-  dimsBox.append(dimsRow);
-  root.append(dimsBox);
+  dimsWrap.append(dimsBento);
+  root.append(dimsWrap);
 
-  // ④ 「今日 vs 昨日」整块表已删：它的今日/昨日两列与 KPI、盘面格完全重复，
-  //   唯一新增的「变化」列已内联进盘面格（见 cells 里的 d 字段），不再单开一行。
-
-  const dec = decide(score, panicVal);
-  const doBox = sec('现在该做什么', '展示用 · 未回测');
-  const doRow = el('div', 'thm-do');
-  const doV = el('div', 'thm-do-v ' + dec.key, dec.label);
-  const doWhy = el('div', 'thm-do-why');
-  doWhy.append(el('b', null, '依据：'), document.createTextNode(dec.why + '。'));
-  if (score !== null && panicVal !== null) {
-    const both = (score < 25 && panicVal < 25) ? '两个口径同日都落冰点区，方向一致（不是一冷一热的分歧）。'
-      : (score >= 55 && panicVal >= 55 ? '两个口径同日都偏热，方向一致。' : '两个口径不同档，属分歧日，按较弱的那一侧执行。');
-    doWhy.append(document.createTextNode(' ' + both));
-  }
-  if (panicErr) doWhy.append(document.createTextNode('（恐慌广度接口失败，判定只用了情绪指数）'));
-  doRow.append(doV, doWhy);
-  doBox.append(doRow);
-  // 5 条判定规则不再铺在页面上（三行长注把版面撑开），收进悬停提示
-  doBox.title = '判定（写死在页面）：① 情绪<25 且 恐慌<25 → 等信号；② 情绪<25 → 不加仓；'
-    + '③ 恐慌≥70 → 不加仓；④ 25≤情绪<55 → 做结构；⑤ 情绪≥55 → 做结构（持股为主）。'
-    + '只有三种动作：不加仓 / 做结构 / 等信号。';
-  actRow.append(doBox);
-
-  // ------------------------------------------------------------ ⑤ 趋势图 + ⑥ 预警（并排）
-  const two2 = el('div', 'thm-two');
-  const chartBox = sec('近 ' + histN + ' 个交易日', '');
-  // 图例挪到图上方，只留短标签；轴向说明收进悬停
+  // ③ 近 60 日趋势 SVG 图
+  const chartBox = sec('近 ' + histN + ' 个交易日趋势图', '玻璃面积填充 · 冰点(<25) / 过热(≥70) 参考带 · 悬浮十字详情');
   const legend = el('div', 'thm-legend');
   legend.append(
-    (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--accent)'; s.append(i, el('b', null, '情绪指数')); s.title = '情绪指数 · 左轴 0–100，越高越热'; return s; })(),
-    (() => { const s = el('span'); const i = el('i'); i.style.borderTopColor = 'var(--warn)'; i.style.borderTopStyle = 'dashed'; s.append(i, el('b', null, '恐慌广度')); s.title = '恐慌广度 · 左轴 0–100，同向：越高越热、低值=恐慌'; return s; })(),
-    (() => { const s = el('span'); const i = el('span', 'thm-lg-b'); i.style.background = 'var(--dim)'; i.style.opacity = '0.5'; s.append(i, el('b', null, '上涨家数')); s.title = '上涨家数 · 下方柱，右轴 0–' + (upSeries.length ? Math.max.apply(null, upSeries.map((x) => num(x) || 0)) : 0) + ' 家'; return s; })(),
-    (() => { const s = el('span'); const i = el('span', 'thm-lg-b thm-lg-flow'); s.append(i, el('b', null, '主力占成交')); s.title = '主力资金（880008 占成交 %）· 背景柱：正 = 净流入，负 = 净流出'; return s; })()
+    (() => { const s = el('span', 'thm-legend-item'); const i = el('i'); i.style.borderTopColor = 'var(--accent)'; s.append(i, el('b', null, '情绪指数')); s.title = '左轴 0–100，越高越热'; return s; })(),
+    (() => { const s = el('span', 'thm-legend-item'); const i = el('i'); i.style.borderTopColor = 'var(--warn)'; i.style.borderTopStyle = 'dashed'; s.append(i, el('b', null, '恐慌广度')); s.title = 'panic_score 同向：越高越热、低值=恐慌'; return s; })(),
+    (() => { const s = el('span', 'thm-legend-item'); const i = el('span', 'thm-lg-b thm-lg-flow'); s.append(i, el('b', null, '主力占成交')); s.title = '880008 净额/成交额 %'; return s; })(),
+    (() => { const s = el('span', 'thm-legend-item'); const i = el('span', 'thm-lg-b'); i.style.background = 'var(--accent)'; i.style.opacity = '0.35'; s.append(i, el('b', null, '上涨家数')); s.title = '右轴 0–' + (upSeries.length ? Math.max.apply(null, upSeries.map((x) => num(x) || 0)) : 0) + ' 家'; return s; })(),
+    (() => { const s = el('span', 'thm-legend-item'); const i = el('span', 'thm-lg-band'); i.style.background = 'var(--temp-cool)'; i.style.opacity = '0.32'; s.append(i, document.createTextNode('冰点 <25')); return s; })(),
+    (() => { const s = el('span', 'thm-legend-item'); const i = el('span', 'thm-lg-band'); i.style.background = 'var(--temp-very-hot)'; i.style.opacity = '0.32'; s.append(i, document.createTextNode('过热 ≥70')); return s; })()
   );
   chartBox.append(legend);
   const chartHost = el('div', 'thm-chart-box');
   chartBox.append(chartHost);
-  two2.append(chartBox);
-  // 右列：预警区在上、信号→动作在下，两块堆成一列，不再各占一整行
-  const rightCol = el('div', 'thm-right');
+  root.append(chartBox);
 
-  const alerts = sec('预警区', '按今日读数逐条判');
+  // ④ 预警诊断 + 信号→动作双栏
+  const advisoryRow = el('div', 'thm-advisory-row');
+  const alertsSec = sec('预警区', '按今日读数逐条判');
   const alertList = el('div', 'thm-alerts');
-  function alert(kind, tag, text) {
+  function pushAlert(kind, tag, text) {
     const row = el('div', 'thm-a ' + kind);
     row.append(el('em', null, tag), el('span', null, text));
     alertList.append(row);
   }
+  const promoBase = num(today.promotion_base);
+  const promoRate = num(today.promotion_2b);
+  const promoMin = num(emotion.min_promotion_sample) || 10;
+  const zoneNow = heroZoneOf(score);
   if (score !== null && score < 25) {
-    alert('alert', '档位', '情绪 ' + fmt(score, 2) + ' 冰点档：58 日分位 ' +
-      (pctRank(scoreSeries, score) === null ? '缺' : (pctRank(scoreSeries, score) * 100).toFixed(0) + '%') +
-      '，距上一档差 ' + (nextEdge === null || nextEdge === undefined ? '—' : (nextEdge - score).toFixed(2)) + ' 分');
+    pushAlert('alert', '档位', '情绪 ' + fmt(score, 2) + ' 冰点档：60 日分位 '
+      + (scorePct === null ? '缺' : (scorePct * 100).toFixed(0) + '%')
+      + '，距偏冷差 ' + (zoneNow && zoneNow.gapToNext !== null ? zoneNow.gapToNext.toFixed(2) : '—') + ' 分');
   }
   const dtv = num(today.dt_total);
   const ztv = num(today.zt_total);
@@ -472,33 +478,27 @@ export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
     const parts = [];
     if (dtv !== null && ztv !== null && dtv > ztv) parts.push('跌停 ' + dtv + ' > 涨停 ' + ztv + '（因子4 −10）');
     if (br !== null && br > 0.2) parts.push('炸板率 ' + (br * 100).toFixed(2) + '%（>20%，因子3 ' + (20 - br * 100).toFixed(2) + '）');
-    alert('warn', '因子', parts.join('；'));
+    pushAlert('warn', '因子', parts.join('；'));
   }
   if (promoBase !== null && promoBase < promoMin) {
-    alert('info', '样本', '晋级率 ' + (promoRate === null ? '缺' : fmtPct(promoRate)) + ' 分母仅 ' + promoBase + ' 只（<' + promoMin + '）→ 不给分');
+    pushAlert('info', '样本', '晋级率 ' + (promoRate === null ? '缺' : fmtPct(promoRate)) + ' 分母仅 ' + promoBase + ' 只（<' + promoMin + '）→ 不给分');
   }
-  alert('alert', '口径', '恐慌 ' + md(breakDate) + ' 起四项（含量能），左段三项值与今日不可直接比');
+  pushAlert('alert', '口径', '恐慌 ' + md(breakDate) + ' 起四项（含量能），左段三项值与今日不可直接比，断点处不连线');
   if (meta && meta.store && meta.store.last && prev && meta.store.last < prev.date) {
     const gapDays = hist.filter((r) => r.date > meta.store.last && r.date <= prev.date).length;
-    alert('alert', '数据', '恐慌序列库最新 ' + md(meta.store.last) + '，' + gapDays + ' 个交易日未落库 → 昨日恐慌标缺（不补值）');
+    pushAlert('alert', '数据', '恐慌序列库最新 ' + md(meta.store.last) + '，' + gapDays + ' 个交易日未落库 → 昨日恐慌标缺（不补值）');
   }
   if (panicStale) {
-    alert('alert', '数据', '/api/panic 现回落到库内 ' + md(panic.trade_date) + ' 旧行（' + (panic.mode || 'closed') +
-      '）→ 恐慌/成交额/四项格/四维里的量能均标缺，不拿旧行充今日');
+    pushAlert('alert', '数据', '/api/panic 现回落到库内 ' + md(panic.trade_date) + ' 旧行（' + (panic.mode || 'closed') + '）→ 恐慌/成交额均标缺，不拿旧行充今日');
   }
-  // 两融已移出资金维度（2026-10-30：逐票数据、无市场级接口，300 只聚合 2.6 分钟不抵成本）
-  if (meta && !meta.ok) {
-    alert('warn', '数据', '口径元信息不可读：断点用常量 ' + breakDate + '，行数标缺');
-  }
-  alert('info', '核对', '上涨家数两处：emotion ' + (up === null ? '缺' : Math.round(up)) + ' / panic ' +
-    (panicItems.up_ratio && num(panicItems.up_ratio.count) !== null ? Math.round(num(panicItems.up_ratio.count)) : '缺') +
-    (up !== null && panicItems.up_ratio && num(panicItems.up_ratio.count) === up ? '（一致）' : (panicFresh ? '（不一致，需查源）' : '')));
-  alerts.append(alertList);
-  rightCol.append(alerts);
-  two2.append(rightCol);
+  if (meta && !meta.ok) pushAlert('warn', '数据', '口径元信息不可读：断点用常量 ' + breakDate + '，行数标缺');
+  pushAlert('info', '核对', '上涨家数两处：emotion ' + (num(today.up_cnt) === null ? '缺' : Math.round(num(today.up_cnt)))
+    + ' / panic ' + (panicItems.up_ratio && num(panicItems.up_ratio.count) !== null ? Math.round(num(panicItems.up_ratio.count)) : '缺')
+    + (num(today.up_cnt) !== null && panicItems.up_ratio && num(panicItems.up_ratio.count) === num(today.up_cnt) ? '（一致）' : (panicFresh ? '（不一致，需查源）' : '')));
+  alertsSec.append(alertList);
+  advisoryRow.append(alertsSec);
 
-  // ------------------------------------------------------------ ⑧ 信号 → 动作
-  const sigBox = sec('信号 → 动作', '胜率 / 次数写「样本不足（' + histN + ' 日）」，不编数字');
+  const sigBox = sec('信号 → 动作', '历史胜率 / 次数：样本不足（' + histN + ' 日）');
   const sig = el('table', 'thm-sig');
   const sHead = el('thead');
   const sHtr = el('tr');
@@ -515,27 +515,21 @@ export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
   ];
   for (const item of conds) {
     const tr = el('tr');
-    tr.append(el('td', null, item.c));
-    const tdHit = el('td', item.hit ? 'thm-trig' : 'thm-notrig', item.hit ? '触发' : '未触发');
-    tr.append(tdHit);
-    tr.append(el('td', null, item.a));
-    // 「历史胜率 / 次数」全是「样本不足」，不再单独占一列，收进行悬停
+    tr.append(el('td', null, item.c), el('td', item.hit ? 'thm-trig' : 'thm-notrig', item.hit ? '触发' : '未触发'), el('td', null, item.a));
     tr.title = item.c + ' · 历史胜率 / 次数：样本不足（' + histN + ' 日），不编数字';
     sBody.append(tr);
   }
   sig.append(sBody);
   sigBox.append(sig);
+  advisoryRow.append(sigBox);
+  root.append(advisoryRow);
 
-  // 信号→动作接在预警区下方，同属右列（不再单独占一行）
-  rightCol.append(sigBox);
-  root.append(two2);
+  // ⑤ 页脚口径来源（保留 panic_score 口径名，不补值）
+  const foot = el('div', 'thm-foot');
+  foot.textContent = '只读来源：/api/p/emotion/payload（情绪指数） · /api/panic（恐慌广度 panic_score，低值=恐慌、与情绪同向，250日分位） · '
+    + '/api/p/thermometer/meta（断点与 ' + (meta && meta.ok ? meta.store.rows + ' 行' : '缺') + '） · /api/p/thermometer/dims（四维拆解，缺项不补值，最小样本 <' + PCT_MIN_SAMPLE + ' 标缺，分位窗口 ' + PANIC_WINDOW + ' 日目标）。';
+  root.append(foot);
 
-  // 数字来源不再单独占一行，收进顶栏日期的悬停提示
-  stamp.title = '数字来源：emotion/payload 情绪+盘面 · api/panic 恐慌/成交额/量能 · thermometer/meta 断点与 '
-    + (meta && meta.ok ? meta.store.rows + ' 行' : '缺')
-    + ' · thermometer/dims 四维（sentiment + 880008 全A + L2 主力资金 250 日序列 + 龙虎榜，后端算）';
-
-  // ------------------------------------------------------------ 画图
   if (calm) calm();
   return drawChart(chartHost, {
     hist, pdates, breakDate, breakLabel,
