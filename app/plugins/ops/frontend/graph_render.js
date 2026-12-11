@@ -124,7 +124,7 @@ function renderNodeSvg(node, idx, isSelected) {
 export function createGraphRenderer(hostEl, callbacks) {
   const cb = callbacks || {};
   const shell = document.createElement('div');
-  shell.className = 'ops-graph-shell';
+  shell.className = 'ops-graph-shell pv-card';
 
   const bar = document.createElement('div');
   bar.className = 'ops-graph-bar';

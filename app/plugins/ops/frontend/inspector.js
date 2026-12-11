@@ -1,7 +1,7 @@
 // 后台动态关系图 · 故障波及条 + 节点排障详情面板（流式展开，零内部滚动条，红线绝不出触发按钮）。
 import { normalizeHealth } from './graph_layout.js';
 import { renderHanaJobsPanel, renderHeatmap7d, renderLogDrawer } from './log_drawer.js';
-import { formatAge } from './pulse.js';
+import { KNOWN_LOG_TASK_NAMES, formatAge, getPostCloseFailedSteps } from './pulse.js';
 
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => (
@@ -38,20 +38,26 @@ export function renderCommandBar(cmdEl, state) {
   const S = (topo && topo.summary) || {};
   const opsS = (topo && topo.ops && topo.ops.summary) || {};
 
-  const incCnt = S.incidents_count != null
-    ? S.incidents_count
-    : ((S.tasks_fail || opsS.tasks_fail || 0) + (S.daemons_down || opsS.daemons_down || 0) + (S.artifacts_stale || opsS.fresh_stale || 0));
-  const statusCls = incCnt > 0 ? 'bad' : ((S.plugins_degraded || 0) > 0 ? 'warn' : 'ok');
-  const statusTxt = incCnt > 0 ? `${incCnt} 项异常需处理` : ((S.plugins_degraded || 0) > 0 ? `${S.plugins_degraded} 个页面降级` : '全部正常');
+  const tFail = S.tasks_fail ?? opsS.tasks_fail ?? 0;
+  const tRun = S.tasks_running ?? opsS.tasks_running ?? 0;
+  const dDown = S.daemons_down ?? opsS.daemons_down ?? 0;
+  const dIdle = S.daemons_idle ?? 0;
+  const aStale = S.artifacts_stale ?? opsS.fresh_stale ?? 0;
+  const incCnt = S.incidents_count ?? (tFail + dDown + aStale);
+  const pErr = S.plugins_error ?? 0;
+  const pDeg = S.plugins_degraded ?? 0;
+
+  const statusCls = incCnt > 0 ? 'bad' : (pDeg > 0 ? 'warn' : 'ok');
+  const statusTxt = incCnt > 0 ? `${incCnt} 项异常需处理` : (pDeg > 0 ? `${pDeg} 个页面降级` : '全部正常');
 
   const pTot = S.plugins_total ?? 0;
   const pOk = S.plugins_ok ?? pTot;
   const dTot = S.daemons_total ?? opsS.daemons_total ?? 0;
-  const dOk = S.daemons_ok ?? Math.max(0, dTot - (S.daemons_down || opsS.daemons_down || 0));
+  const dOk = S.daemons_ok ?? Math.max(0, dTot - dDown - dIdle);
   const tTot = S.tasks_total ?? opsS.tasks_total ?? 0;
-  const tOk = S.tasks_ok ?? Math.max(0, tTot - (S.tasks_fail || opsS.tasks_fail || 0));
+  const tOk = S.tasks_ok ?? Math.max(0, tTot - tFail);
   const aTot = S.artifacts_total ?? opsS.fresh_total ?? 0;
-  const aOk = S.artifacts_fresh ?? Math.max(0, aTot - (S.artifacts_stale || opsS.fresh_stale || 0));
+  const aOk = S.artifacts_fresh ?? Math.max(0, aTot - aStale);
   const retiredCnt = (S.tasks_retired ?? opsS.tasks_retired ?? 0) + (S.daemons_retired ?? opsS.daemons_retired ?? 0);
 
   const phase = m.is_trading_day ? (m.in_session ? '（交易时段）' : '（交易日·非时段）') : '（非交易日）';
@@ -59,10 +65,10 @@ export function renderCommandBar(cmdEl, state) {
   const srcCls = m.registry_format === 'json' ? 'ops-tag ssot' : 'ops-tag';
 
   const kpiHtml =
-    `<span class="ops-kpi${(S.plugins_error || 0) ? ' is-bad' : ((S.plugins_degraded || 0) ? ' is-warn' : '')}"><b>插件</b><span class="num">${esc(pOk)}/${esc(pTot)}</span></span>`
-    + `<span class="ops-kpi${(S.daemons_down || opsS.daemons_down || 0) ? ' is-bad' : ''}"><b>常驻</b><span class="num">${esc(dOk)}/${esc(dTot)}</span></span>`
-    + `<span class="ops-kpi${(S.tasks_fail || opsS.tasks_fail || 0) ? ' is-bad' : ''}"><b>任务</b><span class="num">${esc(tOk)}/${esc(tTot)}</span>${(S.tasks_running || opsS.tasks_running) ? `<span>· 跑 ${esc(S.tasks_running || opsS.tasks_running)}</span>` : ''}</span>`
-    + `<span class="ops-kpi${(S.artifacts_stale || opsS.fresh_stale || 0) ? ' is-bad' : ''}"><b>数据源</b><span class="num">${esc(aOk)}/${esc(aTot)}</span></span>`;
+    `<span class="ops-kpi kpi${pErr ? ' is-bad' : (pDeg ? ' is-warn' : ' is-ok')}"><b>插件</b><span class="num">${esc(pOk)}/${esc(pTot)}</span></span>`
+    + `<span class="ops-kpi kpi${dDown ? ' is-bad' : ' is-ok'}"><b>常驻</b><span class="num">${esc(dOk)}/${esc(dTot)}</span>${dIdle ? `<span class="ops-kpi-sub">· 待机 ${esc(dIdle)}</span>` : ''}</span>`
+    + `<span class="ops-kpi kpi${tFail ? ' is-bad' : ' is-ok'}"><b>任务</b><span class="num">${esc(tOk)}/${esc(tTot)}</span>${tRun ? `<span class="ops-kpi-sub">· 跑 ${esc(tRun)}</span>` : ''}</span>`
+    + `<span class="ops-kpi kpi${aStale ? ' is-bad' : ' is-ok'}"><b>数据源</b><span class="num">${esc(aOk)}/${esc(aTot)}</span></span>`;
 
   cmdEl.innerHTML =
     `<div class="ops-cmd-top">`
@@ -111,7 +117,7 @@ export function copyPlainText(text) {
 /**
  * 渲染故障波及条（Incident Strip）。无故障时自动隐藏。
  */
-export function renderIncidentStrip(container, incidents, activeIncidentId) {
+export function renderIncidentStrip(container, incidents, activeIncidentId, opts = {}) {
   if (!container) return;
   const list = Array.isArray(incidents) ? incidents : [];
   if (!list.length) {
@@ -119,19 +125,60 @@ export function renderIncidentStrip(container, incidents, activeIncidentId) {
     container.innerHTML = '';
     return;
   }
+  const nodeMap = new Map();
+  for (const n of opts.nodes || []) {
+    if (n && n.id) nodeMap.set(n.id, n);
+  }
+  const runningKeys = opts.runningKeys || null;
+  const activeLogNodeId = opts.activeLogNodeId || '';
+
   container.hidden = false;
-  container.className = 'ops-incidents';
-  const pills = list.map((inc) => {
+  container.className = 'ops-incidents pv-card';
+  const itemsHtml = list.map((inc) => {
     const isWarn = String(inc.severity || '').toLowerCase() === 'warn';
     const isAct = inc.id && inc.id === activeIncidentId;
     const cnt = Array.isArray(inc.affected_node_ids) ? inc.affected_node_ids.length : 1;
-    return `<button type="button" class="ops-inc-pill${isWarn ? ' warn' : ''}${isAct ? ' active' : ''}" `
+    const rootNode = inc.root_node_id ? nodeMap.get(inc.root_node_id) : null;
+    const redline = Boolean((rootNode && rootNode.redline) || inc.redline);
+    const canRun = Boolean(!redline && ((rootNode && rootNode.can_run) || inc.can_run));
+    const runKey = (rootNode && (rootNode.run_key || rootNode.name)) || inc.run_key || '';
+    const isPostClose = inc.root_node_id === 'task:OH_PostCloseChain' || runKey === 'OH_PostCloseChain';
+    const failedSteps = (Array.isArray(inc.failed_steps) && inc.failed_steps.length)
+      ? inc.failed_steps
+      : (isPostClose ? getPostCloseFailedSteps(opts.meta) : []);
+    const stepsHtml = failedSteps.length
+      ? `<span class="ops-inc-steps" title="${esc(failedSteps.join('、'))}">失败步骤：${esc(failedSteps.slice(0, 3).join('、'))}${failedSteps.length > 3 ? ` 等 ${failedSteps.length} 步` : ''}</span>`
+      : '';
+
+    let runBtnHtml = '';
+    if (canRun && runKey) {
+      const isRunning = (rootNode && normalizeHealth(rootNode.health) === 'running')
+        || Boolean(runningKeys && runningKeys.has(runKey));
+      runBtnHtml = isRunning
+        ? `<button type="button" class="ops-btn is-rerun" disabled title="重跑中">重跑中…</button>`
+        : `<button type="button" class="ops-btn is-rerun" data-run="${esc(runKey)}" title="一键重跑该失败任务（幂等）">一键重跑</button>`;
+    }
+    const hasLog = Boolean((rootNode && rootNode.metrics && rootNode.metrics.has_log === true)
+      || inc.has_log
+      || (runKey && KNOWN_LOG_TASK_NAMES.has(runKey)));
+    const logBtnHtml = hasLog && inc.root_node_id
+      ? `<button type="button" class="ops-btn subtle${activeLogNodeId === inc.root_node_id ? ' active' : ''}" data-open-log="${esc(inc.root_node_id)}" data-log-title="${esc((rootNode && rootNode.title) || inc.title || inc.root_node_id)}">查看日志</button>`
+      : '';
+    const redHtml = redline ? '<span class="ops-pill ops-red" title="交易链红线：只显示状态，严禁手动触发">红线</span>' : '';
+
+    return `<div class="ops-inc-item${isWarn ? ' warn' : ''}">`
+      + `<button type="button" class="ops-inc-pill${isWarn ? ' warn' : ''}${isAct ? ' active' : ''}" `
       + `data-incident-id="${esc(inc.id)}" title="${esc(inc.detail || inc.title || '')}">`
       + `<span>${esc(inc.title || inc.root_node_id || '异常')}</span>`
       + `<span class="ops-inc-badge">波及 ${esc(cnt)}</span>`
-      + `</button>`;
+      + `</button>`
+      + stepsHtml
+      + redHtml
+      + runBtnHtml
+      + logBtnHtml
+      + `</div>`;
   }).join('');
-  container.innerHTML = `<span class="ops-incidents-hd">故障波及（${list.length}）</span>${pills}`;
+  container.innerHTML = `<span class="ops-incidents-hd">故障波及（${list.length}）</span><div class="ops-inc-list">${itemsHtml}</div>`;
 }
 
 export function getNeighbors(nodeId, allNodes, allEdges) {
@@ -266,28 +313,39 @@ function renderNeighborRow(label, items) {
  */
 export function renderInspector(container, node, allNodes, allEdges, meta, extra = {}) {
   if (!container) return;
+  const logState = extra && extra.logState ? extra.logState : null;
   if (!node) {
-    container.className = 'ops-inspector is-empty';
+    if (logState && logState.open) {
+      container.className = 'ops-inspector pv-card';
+      container.innerHTML = renderLogDrawer(logState);
+      return;
+    }
+    container.className = 'ops-inspector pv-card is-empty';
     container.innerHTML = '点击上方关系图中的任意节点（或下方明细表任意行），即可展开中文排障指引、上下游因果链与快捷操作。';
     return;
   }
 
-  container.className = 'ops-inspector';
+  container.className = 'ops-inspector pv-card';
   const h = normalizeHealth(node.health);
   const pcls = HEALTH_PILL_CLS[h] || 'ops-idle';
   const m = node.metrics || {};
   const neighbors = getNeighbors(node.id, allNodes, allEdges);
-  const logState = extra && extra.logState ? extra.logState : null;
   const beats = extra && extra.beats ? extra.beats : null;
   const beat = beats && beats[node.id] ? beats[node.id] : null;
   const activeLogNodeId = logState && logState.open ? logState.nodeId : '';
+  const runningKeys = extra && extra.runningKeys ? extra.runningKeys : null;
 
-  // 红线节点永不出触发按钮；仅 can_run && !redline 才出手动更新
+  // 红线节点永不出触发按钮；仅 can_run && !redline 才出重跑 / 手动更新
   let runBtnHtml = '';
   if (node.can_run && !node.redline) {
     const runKey = node.run_key || node.name || node.id;
-    if (h === 'running') {
+    const isRerunning = Boolean(runningKeys && runningKeys.has(runKey));
+    if (isRerunning) {
+      runBtnHtml = '<button type="button" class="ops-btn is-rerun" disabled title="重跑请求已提交，正在执行">重跑中…</button>';
+    } else if (h === 'running') {
       runBtnHtml = '<button type="button" class="ops-btn" disabled title="任务运行中，按钮不可用">运行中…</button>';
+    } else if (h === 'error' || h === 'warn') {
+      runBtnHtml = `<button type="button" class="ops-btn is-rerun" data-run="${esc(runKey)}" title="一键重跑该失败任务（幂等）">一键重跑</button>`;
     } else {
       runBtnHtml = `<button type="button" class="ops-btn" data-run="${esc(runKey)}" title="手动触发该数据类任务（幂等）">手动更新</button>`;
     }

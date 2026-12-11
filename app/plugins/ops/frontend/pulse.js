@@ -1,4 +1,69 @@
-// 后台卡片 · 盘中 5 秒真实心跳脉动模块（纯函数 diffBeats / formatAge 零 DOM 依赖，支持 Node 单测）。
+// 后台卡片 · 盘中 5 秒真实心跳脉动与状态归一化纯函数模块（零 DOM 依赖，支持 Node 单测）。
+
+export const SAFE_MAINTENANCE_TASKS = Object.freeze({
+  OH_WsLint_Daily: '每日工作区结构守门（幂等巡检）',
+  OH_LogRotate_Daily: '每日定时日志轮转（自动跳过活跃日志）',
+  OH_GitSnapshot_Daily: '每日工作区 Git 本地快照（仅本地 commit）',
+  'OH-TempCleanup-Weekly': '每周临时区与 %TEMP% 清理（活引用保护）',
+  HanaTrack_Daily18_Resume: '睡眠唤醒自动补库（内置时段与当日幂等闸）',
+});
+
+export const SESSION_BOUND_DAEMONS = new Set([
+  'tick_feed', 'exit_executor', 'wake_eval', 'alert_eval',
+]);
+
+export const KNOWN_LOG_TASK_NAMES = new Set([
+  'OH_PostCloseChain', 'OH_BoardWeekly', 'HanaTrack_Daily18_Resume',
+  'OH_GitSnapshot_Daily', 'OH_LogRotate_Daily', 'OH_WsLint_Daily',
+  'OH-TempCleanup-Weekly', 'PanelV2_DailyCheck', 'PanelV2_KeepAlive',
+  'wb2api-watchdog',
+]);
+
+const REDLINE_NAME_RE = /(?:^qmt[_-]|autobuy|auto_buy|exit_executor|cond_?watch|kill_?switch|order_?exec|trade_?(?:bot|exec|auto)|manual_?buy|manual_?sell)/i;
+
+/**
+ * 判断任务是否属红线/交易禁触范围。
+ */
+export function isRedlineTask(taskOrName) {
+  if (!taskOrName) return false;
+  if (typeof taskOrName === 'object') {
+    if (taskOrName.redline) return true;
+    return REDLINE_NAME_RE.test(String(taskOrName.name || '').trim());
+  }
+  return REDLINE_NAME_RE.test(String(taskOrName).trim());
+}
+
+/**
+ * 判别常驻进程是否属于休市/非交易时段正常待机（不应误报红色故障）。
+ */
+export function isDaemonIdleAfterHours(daemon, meta) {
+  if (!daemon) return false;
+  const st = String(daemon.status || '').trim();
+  if (st === '窗口外' || st === '休市待机' || st === '休眠' || st === '盘外休眠' || st === 'IDLE') {
+    return true;
+  }
+  if (st === '停' || st === '已停' || st === 'DOWN') {
+    const wd = String(daemon.watchdog || '').trim().toUpperCase();
+    const inSession = meta && typeof meta.in_session === 'boolean' ? meta.in_session : null;
+    const isIntraday = Boolean(daemon.session_bound) || SESSION_BOUND_DAEMONS.has(String(daemon.name || '').trim());
+    return wd === 'IDLE' || (inSession === false && isIntraday);
+  }
+  return false;
+}
+
+/**
+ * 从 meta.postclose_steps 抽取失败步骤名称列表。
+ */
+export function getPostCloseFailedSteps(metaOrPostclose) {
+  const pc = metaOrPostclose && metaOrPostclose.postclose_steps
+    ? metaOrPostclose.postclose_steps
+    : metaOrPostclose;
+  if (!pc || !Array.isArray(pc.steps)) return [];
+  return pc.steps
+    .filter((s) => s && ['failed', 'fail', 'error'].includes(String(s.status || '').toLowerCase()))
+    .map((s) => String(s.name || s.id || '').trim())
+    .filter(Boolean);
+}
 
 /**
  * 将心跳距今秒数格式化为可读中文时长。

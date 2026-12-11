@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -18,12 +19,29 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths  # noqa: E402
+from app.core._file_io import FileLockTimeout, atomic_write_json_file, exclusive_lock  # noqa: E402
 
 SENTINEL = "__OPS_RUNNER_JSON__:"
 
 LEGACY_OPS_STATUS = paths.WS / "engine" / "ops" / "ops_status.py"
 LEGACY_AMV_LIVE = paths.WS / "engine" / "executor" / "amv_live.py"
 LEGACY_SECTOR_BACKFILL = paths.WS / "engine" / "tools" / "backfill_sector_track.py"
+REGISTRY_PATH = paths.WS / "OH-Works" / "自动化治理" / "登记册" / "automation_registry.json"
+
+SAFE_MAINTENANCE_TASKS: dict[str, str] = {
+    "OH_WsLint_Daily": "每日工作区结构守门（ws_lint.py --baseline --json，幂等巡检）",
+    "OH_LogRotate_Daily": "每日定时日志轮转（log_rotate.ps1，自动跳过活跃日志）",
+    "OH_GitSnapshot_Daily": "每日工作区 Git 本地快照（仅本地 commit，不 push）",
+    "OH-TempCleanup-Weekly": "每周临时区与 %TEMP% 清理（活引用保护，幂等）",
+    "HanaTrack_Daily18_Resume": "睡眠唤醒自动补库（track_daily_18.py，内置时段与当日幂等闸）",
+}
+FALLBACK_COOLDOWN_S = 20.0
+FALLBACK_LOCK_TIMEOUT_S = 0.5
+_TASK_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_REDLINE_NAME_RE = re.compile(
+    r"(?:^qmt[_-]|autobuy|auto_buy|exit_executor|cond_?watch|kill_?switch|order_?exec|trade_?(?:bot|exec|auto)|manual_?buy|manual_?sell)",
+    re.IGNORECASE,
+)
 
 OPS_ACTIONS: dict[str, str] = {
     "amv_refresh": "按需刷新实时活跃市值（amv_live.run_once(publish=True)，锁+20s 超时）",
@@ -79,12 +97,140 @@ def _load_legacy() -> Any:
     return module
 
 
+def _is_redline_or_trade_task(name: str) -> bool:
+    """红线安全守卫：命中交易/下单/退出模式或登记册 redline=True 时一律拦截。"""
+    clean = str(name or "").strip()
+    if not clean or not _TASK_NAME_RE.fullmatch(clean):
+        return True
+    if _REDLINE_NAME_RE.search(clean):
+        return True
+    try:
+        if REGISTRY_PATH.is_file():
+            doc = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+            for ent in doc.get("entries", []):
+                if isinstance(ent, dict) and str(ent.get("name") or "").strip() == clean:
+                    if bool(ent.get("redline")):
+                        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _run_whitelisted_schtask(name: str) -> dict[str, Any]:
+    """非红线幂等维护任务白名单兜底：任务状态探测 + 进程/文件锁 + 冷却保护 + schtasks /run。"""
+    if _is_redline_or_trade_task(name) or name not in SAFE_MAINTENANCE_TASKS:
+        return {
+            "ok": False,
+            "reason": "redline_forbidden",
+            "task": name,
+            "message": "不可手动触发：%s（不在安全维护白名单或属红线任务）" % name,
+        }
+
+    tlock = _action_lock("manual_task:%s" % name)
+    if not tlock.acquire(blocking=False):
+        return {"ok": False, "reason": "locked", "task": name, "message": "另一手动更新正在进行，请稍候"}
+
+    ops_out = paths.OUT_DIR / "ops"
+    state_file = ops_out / "ops_manual_fallback_state.json"
+    lock_target = ops_out / ("ops_manual_%s" % name)
+    log_file = paths.OUT_DIR / "logs" / "ops_manual_fallback.log"
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    try:
+        try:
+            with exclusive_lock(lock_target, timeout_s=FALLBACK_LOCK_TIMEOUT_S):
+                now_epoch = time.time()
+                st: dict[str, Any] = {}
+                try:
+                    if state_file.is_file():
+                        loaded = json.loads(state_file.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            st = loaded
+                except (OSError, ValueError):
+                    st = {}
+
+                last = st.get(name)
+                if last is not None:
+                    try:
+                        age = now_epoch - float(last)
+                    except (TypeError, ValueError):
+                        age = 1e9
+                    if age < FALLBACK_COOLDOWN_S:
+                        return {
+                            "ok": False,
+                            "reason": "cooldown",
+                            "task": name,
+                            "message": "刚触发过 %s（%ds 前），请等 %ds 再试（防连点）"
+                                       % (name, int(age), int(FALLBACK_COOLDOWN_S - age) + 1),
+                        }
+
+                q = subprocess.run(
+                    ["schtasks", "/query", "/tn", name, "/fo", "LIST"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=15, shell=False, creationflags=cflags,
+                )
+                if q.returncode == 0:
+                    for ln in (q.stdout or "").splitlines():
+                        m = re.match(r"^\s*(?:Status|状态)\s*:\s*(.+)$", ln, re.IGNORECASE)
+                        if m:
+                            st_val = m.group(1).strip().lower()
+                            if st_val in ("running", "正在运行"):
+                                return {"ok": False, "reason": "running", "task": name,
+                                        "message": "%s 正在运行，请稍候" % name}
+                            if st_val in ("disabled", "禁用", "已禁用"):
+                                return {"ok": False, "reason": "disabled", "task": name,
+                                        "message": "%s 已停用，无法手动触发" % name}
+                            break
+
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                r = subprocess.run(
+                    ["schtasks", "/run", "/tn", name],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=25, shell=False, creationflags=cflags,
+                )
+                ok = r.returncode == 0
+                message = (
+                    "已触发 %s（白名单维护任务已提交，稍后刷新看状态）" % name
+                    if ok
+                    else (r.stdout or r.stderr or "schtasks 失败").strip()[:200]
+                )
+                if ok:
+                    st[name] = now_epoch
+                    atomic_write_json_file(state_file, st, indent=2)
+                try:
+                    log_file.parent.mkdir(parents=True, exist_ok=True)
+                    with open(log_file, "a", encoding="utf-8") as f:
+                        f.write("[%s] fallback-run %s rc=%s %s\n" % (ts, name, r.returncode, message[:160]))
+                except OSError:
+                    pass
+                return {"ok": ok, "reason": "ok" if ok else "rc", "task": name, "ts": ts, "message": message}
+        except FileLockTimeout:
+            return {"ok": False, "reason": "locked", "task": name, "message": "另一手动更新正在进行，请稍候"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": "error", "task": name, "message": "%s: %s" % (type(exc).__name__, exc)}
+    finally:
+        tlock.release()
+
+
 def run(name: str, timeout_s: float = 30.0) -> dict[str, Any]:
-    """手动触发一个数据类计划任务。"""
+    """手动触发一个数据/维护类计划任务（红线任务严格拦截；旧仓未收录且在安全白名单内时兜底触发）。"""
     if not isinstance(name, str) or not name.strip():
         raise ValueError("ops_run 的任务名必须是非空字符串")
     name = name.strip()
-    module = _load_legacy()
+    if _is_redline_or_trade_task(name):
+        return {
+            "ok": False,
+            "reason": "redline_forbidden",
+            "task": name,
+            "message": "红线安全拦截：禁止手动触发交易/下单/退出或红线任务（%s）" % name,
+        }
+
+    try:
+        module = _load_legacy()
+    except OpsRunError:
+        if name in SAFE_MAINTENANCE_TASKS:
+            return _run_whitelisted_schtask(name)
+        raise
 
     engine_dir = str(paths.WS / "engine")
     inserted = engine_dir not in sys.path
@@ -131,6 +277,8 @@ def run(name: str, timeout_s: float = 30.0) -> dict[str, Any]:
             "task": name,
             "message": "旧仓 run_manual 返回了 %s（预期 dict）" % type(result).__name__,
         }
+    if result.get("ok") is False and result.get("reason") == "not_whitelisted" and name in SAFE_MAINTENANCE_TASKS:
+        return _run_whitelisted_schtask(name)
     return result
 
 

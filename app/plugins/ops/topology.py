@@ -199,9 +199,27 @@ INTRADAY_NAMES: Set[str] = {
     "tick_feed", "exit_executor", "dashboard_builder", "alert_todo_builder",
     "wake_eval", "alert_eval",
 }
+# 仅交易时段运行（休市允许正常停机）的常驻进程集合（与 run_daemons.SESSION_BOUND_DAEMONS 同源）
+SESSION_BOUND_DAEMONS: Set[str] = {
+    "tick_feed", "exit_executor", "wake_eval", "alert_eval",
+}
 POSTCLOSE_NAMES: Set[str] = {
     "OH_PostCloseChain", "OH_BoardWeekly", "HanaTrack_Daily18_Resume",
 }
+
+# 非红线、幂等的数据/维护类计划任务安全兜底白名单（旧仓 manual.enabled 未收录时补全 can_run）
+SAFE_MAINTENANCE_TASKS: Dict[str, str] = {
+    "OH_WsLint_Daily": "每日工作区结构守门（幂等巡检）",
+    "OH_LogRotate_Daily": "每日定时日志轮转（自动跳过活跃日志）",
+    "OH_GitSnapshot_Daily": "每日工作区 Git 本地快照（仅本地 commit）",
+    "OH-TempCleanup-Weekly": "每周临时区与 %TEMP% 清理（活引用保护，幂等）",
+    "HanaTrack_Daily18_Resume": "睡眠唤醒自动补库（内置时段与当日幂等闸）",
+}
+
+_REDLINE_TASK_RE = re.compile(
+    r"(?:^qmt[_-]|autobuy|auto_buy|exit_executor|cond_?watch|kill_?switch|order_?exec|trade_?(?:bot|exec|auto)|manual_?buy|manual_?sell)",
+    re.IGNORECASE,
+)
 
 # 缺失 automation_registry.json 时的基础拓扑边（兜底，不编造不存在的节点）
 FALLBACK_STATIC_EDGES: Tuple[Tuple[str, str, str, str, Tuple[str, ...]], ...] = (
@@ -461,20 +479,35 @@ def _task_health(task: Dict[str, Any]) -> Tuple[str, str]:
     return "warn", status or "未知"
 
 
-def _daemon_health(daemon: Dict[str, Any]) -> Tuple[str, str]:
+def _daemon_health(
+    daemon: Dict[str, Any],
+    *,
+    in_session: Optional[bool] = None,
+    is_intraday: bool = False,
+) -> Tuple[str, str]:
     status = str(daemon.get("status") or "").strip()
     if not daemon.get("active", True) or status == "已退役":
         return "retired", "已退役"
-    if status in ("停", "已停", "DOWN", "挂", "失败"):
-        return "error", "已停"
-    if status in ("休眠", "IDLE", "盘外休眠"):
-        return "idle", status
     wd = str(daemon.get("watchdog") or "").strip().upper()
+    if status in ("停", "已停", "DOWN", "挂", "失败"):
+        if status in ("停", "已停", "DOWN") and (wd == "IDLE" or (in_session is False and is_intraday)):
+            return "idle", "休市待机"
+        return "error", "已停"
+    if status in ("窗口外", "休市待机", "IDLE"):
+        return "idle", "休市待机"
+    if status in ("休眠", "盘外休眠"):
+        return "idle", status
     if status in ("活", "UP", "运行中"):
         if wd in ("STALE", "FAIL", "ERROR", "WARN"):
             return "warn", f"看门狗 {wd}"
         return "ok", "运行中"
     return "warn", status or "未知"
+
+
+def _is_redline_task_name(name: str, reg: Optional[Dict[str, Any]] = None) -> bool:
+    if reg and bool(reg.get("redline")):
+        return True
+    return bool(_REDLINE_TASK_RE.search(str(name or "").strip()))
 
 
 def _hub_for_artifact(key: str) -> str:
@@ -533,7 +566,22 @@ def build_topology(
 
     # 2. postclose_steps（优先 ops_doc.meta，缺失时只读解析 log）
     postclose_steps = ops_meta.get("postclose_steps")
-    if not isinstance(postclose_steps, dict):
+    if isinstance(postclose_steps, list):
+        norm_steps = []
+        for item in postclose_steps:
+            if not isinstance(item, dict):
+                continue
+            st = str(item.get("status") or "").lower()
+            if not st:
+                st = "ok" if item.get("ok") is not False else "failed"
+            norm_steps.append({
+                "name": str(item.get("name") or item.get("id") or ""),
+                "status": st,
+            })
+        ok_n = sum(1 for s in norm_steps if s["status"] not in ("failed", "fail", "error"))
+        fail_n = len(norm_steps) - ok_n
+        postclose_steps = {"total": len(norm_steps), "ok": ok_n, "failed": fail_n, "steps": norm_steps}
+    elif not isinstance(postclose_steps, dict):
         postclose_steps = parse_postclose_steps(postclose_log_path)
 
     # 3. 读取核心子系统状态
@@ -744,6 +792,15 @@ def build_topology(
     })
 
     # ---- 4.2 计划任务节点（只放现役）
+    effective_manual_map: Dict[str, str] = {
+        k: str(v) for k, v in SAFE_MAINTENANCE_TASKS.items()
+        if not _is_redline_task_name(k, reg_by_name.get(k))
+    }
+    for k, v in manual_enabled_map.items():
+        ks = str(k or "").strip()
+        if ks and not _is_redline_task_name(ks, reg_by_name.get(ks)):
+            effective_manual_map[ks] = str(v or "")
+
     tasks_total = 0
     tasks_ok = 0
     tasks_running = 0
@@ -772,9 +829,11 @@ def build_topology(
             tasks_warn += 1
 
         reg = reg_by_name.get(tname) or reg_by_id.get(str(t.get("id") or "")) or {}
-        redline = bool(t.get("redline") or reg.get("redline"))
+        redline = bool(t.get("redline") or reg.get("redline")) or _is_redline_task_name(tname, reg)
+        if redline:
+            effective_manual_map.pop(tname, None)
         # 红线安全铁律：redline=True 时 can_run 永为 False
-        can_run = (not redline) and (tname in manual_enabled_map)
+        can_run = (not redline) and (tname in effective_manual_map)
         tgroup = str(t.get("group") or reg.get("group") or "计划任务")
         lane = "entry" if (tname in ENTRY_TASKS or tgroup == "服务watchdog") else "runtime"
 
@@ -811,10 +870,11 @@ def build_topology(
             "status_text": status_text,
             "redline": redline,
             "can_run": can_run,
+            "run_key": tname if can_run else None,
             "summary": str(t.get("desc") or reg.get("summary") or ""),
             "impact_if_down": str(t.get("impact_if_down") or reg.get("impact_if_down") or ""),
             "recovery_hint": str(t.get("recovery_hint") or reg.get("recovery_hint") or (
-                "可在节点面板点击「手动更新」重跑" if can_run else "请检查任务计划程序与对应日志"
+                "可在节点面板点击「一键重跑」或「手动更新」触发" if can_run else "请检查任务计划程序与对应日志"
             )),
             "metrics": metrics,
             "tags": tags,
@@ -828,6 +888,9 @@ def build_topology(
     daemons_idle = 0
     daemons_retired = 0
     daemon_health_map: Dict[str, str] = {}
+    in_session_opt: Optional[bool] = (
+        ops_meta.get("in_session") if isinstance(ops_meta.get("in_session"), bool) else None
+    )
 
     for d in daemons_raw:
         if not isinstance(d, dict):
@@ -835,7 +898,9 @@ def build_topology(
         dname = str(d.get("name") or "").strip()
         if not dname:
             continue
-        health, status_text = _daemon_health(d)
+        reg = reg_by_name.get(dname) or reg_by_id.get(str(d.get("id") or "")) or {}
+        is_intraday = bool(d.get("session_bound") or reg.get("session_bound")) or (dname in SESSION_BOUND_DAEMONS)
+        health, status_text = _daemon_health(d, in_session=in_session_opt, is_intraday=is_intraday)
         if health == "retired":
             daemons_retired += 1
             continue
@@ -850,7 +915,6 @@ def build_topology(
         elif health == "idle":
             daemons_idle += 1
 
-        reg = reg_by_name.get(dname) or reg_by_id.get(str(d.get("id") or "")) or {}
         redline = bool(d.get("redline") or reg.get("redline"))
         lane = "entry" if dname in ENTRY_DAEMONS else "runtime"
 
@@ -1456,7 +1520,14 @@ def build_topology(
                 detail += f"，退出码={node['metrics']['last_result']}"
             if node["metrics"].get("last_run"):
                 detail += f"，上次运行={node['metrics']['last_run']}"
-            raw_incidents.append({
+            failed_steps: List[str] = []
+            if node.get("name") == "OH_PostCloseChain" and isinstance(postclose_steps, dict):
+                failed_steps = [
+                    str(s.get("name") or s.get("id") or "")
+                    for s in (postclose_steps.get("steps") or [])
+                    if isinstance(s, dict) and str(s.get("status") or "").lower() in ("failed", "fail", "error")
+                ]
+            inc_item: Dict[str, Any] = {
                 "id": f"inc:{nid}",
                 "severity": sev,
                 "title": f"计划任务「{node['title']}」{node['status_text']}",
@@ -1464,7 +1535,14 @@ def build_topology(
                 "root_node_id": nid,
                 "affected_node_ids": affected,
                 "recovery_hint": node["recovery_hint"],
-            })
+                "can_run": bool(node.get("can_run") and not node.get("redline")),
+                "redline": bool(node.get("redline")),
+                "run_key": node.get("name") if (node.get("can_run") and not node.get("redline")) else None,
+                "has_log": bool(node["metrics"].get("has_log")),
+            }
+            if failed_steps:
+                inc_item["failed_steps"] = failed_steps
+            raw_incidents.append(inc_item)
         elif kind == "daemon" and health in ("error", "warn"):
             root_fault_ids.add(nid)
             sev = "error" if health == "error" else "warn"
@@ -1480,6 +1558,9 @@ def build_topology(
                 "root_node_id": nid,
                 "affected_node_ids": affected,
                 "recovery_hint": node["recovery_hint"],
+                "can_run": False,
+                "redline": bool(node.get("redline")),
+                "has_log": bool(node["metrics"].get("has_log")),
             })
         elif kind == "plugin" and health == "error":
             root_fault_ids.add(nid)
@@ -1561,6 +1642,7 @@ def build_topology(
         "postclose_steps": postclose_steps,
         "history_dates": history_dates,
         "hana_summary": hana_summary,
+        "manual_enabled": effective_manual_map,
     }
     if refresh_info is not None:
         meta_out["_refresh"] = refresh_info

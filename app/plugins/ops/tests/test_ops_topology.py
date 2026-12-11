@@ -473,3 +473,141 @@ def test_topology_passes_arch_guard_and_no_write_code() -> None:
         ):
             assert token not in src, f"{py_path.name} 命中禁写/进程 token: {token}"
         assert not re.search(r"open\s*\([^)]{0,240}?,\s*[\"'](?:w|a|wb|ab|x|xb)[\"']", src)
+
+
+# ---------------------------------------------------------------- 10. 盘后待机归因 & 非红线运维白名单
+
+
+def test_daemon_health_after_hours_idle_vs_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert topology._daemon_health({"status": "停", "watchdog": "IDLE"}, in_session=False, is_intraday=True) == ("idle", "休市待机")
+    assert topology._daemon_health({"status": "已停", "watchdog": None}, in_session=False, is_intraday=True) == ("idle", "休市待机")
+    assert topology._daemon_health({"status": "停", "watchdog": "OK"}, in_session=True, is_intraday=True) == ("error", "已停")
+    assert topology._daemon_health({"status": "停", "watchdog": None}, in_session=False, is_intraday=False) == ("error", "已停")
+
+    ops_doc = _sample_ops_doc()
+    ops_doc["meta"]["in_session"] = False
+    ops_doc["daemons"] = [
+        {"id": "D19", "name": "daemon_guard", "group": "引擎常驻", "redline": False, "desc": "守护", "status": "活", "pid": 1001, "watchdog": "OK", "active": True},
+        {"id": "D03", "name": "watchdog", "group": "引擎常驻", "redline": False, "desc": "看门狗", "status": "活", "pid": 1002, "watchdog": "OK", "active": True},
+        {"id": "D04", "name": "dashboard_builder", "group": "引擎常驻", "redline": False, "desc": "仪表盘", "status": "活", "pid": 1004, "watchdog": "OK", "active": True},
+        {"id": "D20", "name": "panel-8810", "group": "引擎常驻", "redline": False, "desc": "面板", "status": "活", "pid": 1005, "watchdog": "OK", "active": True},
+        {"id": "D01", "name": "tick_feed", "group": "盘中交易", "redline": True, "desc": "行情", "status": "停", "watchdog": "IDLE", "active": True},
+        {"id": "D05", "name": "exit_executor", "group": "盘中交易", "redline": True, "desc": "止盈止损", "status": "停", "watchdog": "IDLE", "active": True},
+        {"id": "D07", "name": "wake_eval", "group": "盘中评估", "redline": False, "desc": "唤醒评估", "status": "停", "watchdog": "IDLE", "active": True},
+        {"id": "D08", "name": "alert_eval", "group": "盘中评估", "redline": False, "desc": "预警评估", "status": "停", "watchdog": None, "active": True},
+    ]
+    _, client, _ = _mount_ops_app(tmp_path, monkeypatch, ops_doc)
+    body = client.get("/api/ops/topology").json()
+
+    assert body["summary"]["daemons_down"] == 0
+    assert body["summary"]["daemons_idle"] == 4
+    nodes = {n["id"]: n for n in body["nodes"]}
+    for name in ("tick_feed", "exit_executor", "wake_eval", "alert_eval"):
+        nd = nodes[f"daemon:{name}"]
+        assert nd["health"] == "idle"
+        assert nd["status_text"] == "休市待机"
+        assert "intraday" in nd["tags"]
+    assert not any(inc["root_node_id"].startswith("daemon:") for inc in body["incidents"])
+
+
+def test_daemon_down_intraday_and_persistent_after_hours_still_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A. 盘中（in_session=True, watchdog!=IDLE）停机仍报 error
+    ops_in = _sample_ops_doc()
+    ops_in["meta"]["in_session"] = True
+    for d in ops_in["daemons"]:
+        if d["name"] == "tick_feed":
+            d["status"] = "停"
+            d["watchdog"] = "DOWN"
+        elif d["name"] == "dashboard_builder":
+            d["watchdog"] = "OK"
+    in_dir = tmp_path / "in_sess"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    _, client_in, _ = _mount_ops_app(in_dir, monkeypatch, ops_in)
+    body_in = client_in.get("/api/ops/topology").json()
+    nodes_in = {n["id"]: n for n in body_in["nodes"]}
+    assert body_in["summary"]["daemons_down"] == 1
+    assert body_in["summary"]["daemons_idle"] == 0
+    assert nodes_in["daemon:tick_feed"]["health"] == "error"
+    assert any(inc["root_node_id"] == "daemon:tick_feed" for inc in body_in["incidents"])
+
+    # B. 非盘中常驻（dashboard_builder）即使在盘后停机也必须报 error，同时盘中进程保持 idle
+    ops_out = _sample_ops_doc()
+    ops_out["meta"]["in_session"] = False
+    for d in ops_out["daemons"]:
+        if d["name"] == "tick_feed":
+            d["status"] = "停"
+            d["watchdog"] = "IDLE"
+        elif d["name"] == "dashboard_builder":
+            d["status"] = "停"
+            d["watchdog"] = None
+    out_dir = tmp_path / "out_sess"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _, client_out, _ = _mount_ops_app(out_dir, monkeypatch, ops_out)
+    body_out = client_out.get("/api/ops/topology").json()
+    nodes_out = {n["id"]: n for n in body_out["nodes"]}
+    assert body_out["summary"]["daemons_down"] == 1
+    assert body_out["summary"]["daemons_idle"] == 1
+    assert nodes_out["daemon:tick_feed"]["health"] == "idle"
+    assert nodes_out["daemon:dashboard_builder"]["health"] == "error"
+    daemon_incs = [inc["root_node_id"] for inc in body_out["incidents"] if inc["root_node_id"].startswith("daemon:")]
+    assert daemon_incs == ["daemon:dashboard_builder"]
+
+
+def test_maintenance_whitelist_can_run_and_postclose_failed_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ops_doc = _sample_ops_doc(postclose_status="失败")
+    ops_doc["meta"]["postclose_steps"] = [
+        {"name": "大霄观测产物", "ok": False},
+        {"name": "日线对齐", "ok": True},
+        {"name": "大霄指数补刷", "ok": False},
+    ]
+    ops_doc["tasks"].extend([
+        {
+            "id": "T46",
+            "name": "OH_WsLint_Daily",
+            "group": "OH维护",
+            "redline": False,
+            "desc": "每日 WS 语法规范检查",
+            "status": "失败",
+            "state": "Ready",
+            "last_run": "2026-12-10 18:20:00",
+            "last_result": 1,
+            "next_run": "2026-12-11 18:20:00",
+            "active": True,
+        },
+        {
+            "id": "T47",
+            "name": "OH_LogRotate_Daily",
+            "group": "OH维护",
+            "redline": False,
+            "desc": "每日日志归档压缩",
+            "status": "成功",
+            "state": "Ready",
+            "last_run": "2026-12-10 00:10:00",
+            "last_result": 0,
+            "next_run": "2026-12-11 00:10:00",
+            "active": True,
+        },
+    ])
+    _, client, _ = _mount_ops_app(tmp_path, monkeypatch, ops_doc)
+    body = client.get("/api/ops/topology").json()
+
+    manual_enabled = body["meta"]["manual_enabled"]
+    for safe_name in ("OH_PostCloseChain", "OH_WsLint_Daily", "OH_LogRotate_Daily", "OH_GitSnapshot_Daily", "OH-TempCleanup-Weekly"):
+        assert safe_name in manual_enabled
+    assert "QMT_Redline_Task" not in manual_enabled
+
+    nodes = {n["id"]: n for n in body["nodes"]}
+    assert nodes["task:OH_WsLint_Daily"]["can_run"] is True
+    assert nodes["task:OH_WsLint_Daily"]["redline"] is False
+    assert nodes["task:OH_LogRotate_Daily"]["can_run"] is True
+    assert nodes["task:PanelV2_KeepAlive"]["can_run"] is False
+    assert nodes["task:QMT_Redline_Task"]["can_run"] is False
+    assert nodes["task:QMT_Redline_Task"]["redline"] is True
+
+    incs = {inc["root_node_id"]: inc for inc in body["incidents"]}
+    assert incs["task:OH_PostCloseChain"]["can_run"] is True
+    assert incs["task:OH_PostCloseChain"]["redline"] is False
+    assert incs["task:OH_PostCloseChain"]["run_key"] == "OH_PostCloseChain"
+    assert incs["task:OH_PostCloseChain"]["failed_steps"] == ["大霄观测产物", "大霄指数补刷"]
+    assert incs["task:OH_WsLint_Daily"]["can_run"] is True
+    assert incs["task:OH_WsLint_Daily"]["run_key"] == "OH_WsLint_Daily"

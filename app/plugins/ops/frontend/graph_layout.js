@@ -1,4 +1,5 @@
 // 后台动态关系图 · 纯函数布局与双向 BFS 因果遍历（零 DOM 依赖，支持 Node 直接单测）。
+import { SAFE_MAINTENANCE_TASKS, isDaemonIdleAfterHours, isRedlineTask } from './pulse.js';
 
 export const DEFAULT_LANES = [
   { id: 'entry', title: '启动与守护', subtitle: '开机拉起 · 看门狗 · 定时班次' },
@@ -474,17 +475,25 @@ export function computeSwimlaneLayout(rawNodes, rawEdges, rawLanes, opts = {}) {
  */
 export function synthesizeTopologyFromOps(opsDoc) {
   const d = opsDoc || {};
+  const meta = d.meta || {};
   const tasks = (d.tasks || []).filter((x) => x.active !== false);
   const daemons = (d.daemons || []).filter((x) => x.active !== false);
   const fresh = d.freshness || [];
-  const manual = (d.meta && d.meta.manual && d.meta.manual.enabled) || {};
+  const manual = Object.assign({}, SAFE_MAINTENANCE_TASKS, (meta.manual && meta.manual.enabled) || {});
 
   const nodes = [];
   const edges = [];
+  let daemonsOk = 0;
+  let daemonsDown = 0;
+  let daemonsIdle = 0;
 
   for (const x of daemons) {
     const isGuard = /guard|watch|keepalive/i.test(String(x.name || '') + ' ' + String(x.group || ''));
-    const health = x.status === '活' ? 'ok' : (x.status === '停' ? 'error' : 'idle');
+    const isIdle = isDaemonIdleAfterHours(x, meta);
+    const health = x.status === '活' ? 'ok' : (isIdle ? 'idle' : ((x.status === '停' || x.status === '已停' || x.status === 'DOWN') ? 'error' : 'idle'));
+    if (health === 'ok') daemonsOk += 1;
+    else if (health === 'error') daemonsDown += 1;
+    else if (health === 'idle') daemonsIdle += 1;
     nodes.push({
       id: x.id || `daemon:${x.name}`,
       lane: isGuard ? 'entry' : 'runtime',
@@ -494,7 +503,7 @@ export function synthesizeTopologyFromOps(opsDoc) {
       name: x.name,
       subtitle: x.pid != null ? `PID ${x.pid}` : (x.signal || ''),
       health,
-      status_text: x.status || '未知',
+      status_text: isIdle ? '休市待机' : (x.status || '未知'),
       redline: Boolean(x.redline),
       can_run: false,
       tags: isGuard ? ['guard'] : ['intraday'],
@@ -508,7 +517,8 @@ export function synthesizeTopologyFromOps(opsDoc) {
     const isGuard = /guard|watch|keepalive/i.test(String(x.name || ''));
     const health = x.status === '成功' ? 'ok'
       : (x.status === '运行中' ? 'running' : (x.status === '失败' ? 'error' : (x.status === '未跑' ? 'warn' : 'idle')));
-    const canRun = !x.redline && Object.prototype.hasOwnProperty.call(manual, x.name);
+    const red = isRedlineTask(x);
+    const canRun = !red && Object.prototype.hasOwnProperty.call(manual, x.name);
     nodes.push({
       id: x.id || `task:${x.name}`,
       lane: isGuard ? 'entry' : 'runtime',
@@ -519,9 +529,9 @@ export function synthesizeTopologyFromOps(opsDoc) {
       subtitle: x.last_run || '',
       health,
       status_text: x.status || '未知',
-      redline: Boolean(x.redline),
+      redline: red,
       can_run: canRun,
-      run_key: x.name,
+      run_key: canRun ? x.name : null,
       tags: isGuard ? ['guard'] : ['postclose'],
       impact_if_down: x.impact_if_down || '',
       recovery_hint: x.recovery_hint || '',
@@ -551,7 +561,7 @@ export function synthesizeTopologyFromOps(opsDoc) {
   return {
     ok: true,
     _fallback: true,
-    meta: d.meta || {},
+    meta: Object.assign({}, meta, { manual_enabled: manual }),
     summary: {
       plugins_total: 0, plugins_ok: 0, plugins_degraded: 0, plugins_error: 0, plugins_disabled: 0,
       tasks_total: s.tasks_total ?? tasks.length,
@@ -560,13 +570,14 @@ export function synthesizeTopologyFromOps(opsDoc) {
       tasks_fail: s.tasks_fail || 0,
       tasks_retired: s.tasks_retired || 0,
       daemons_total: s.daemons_total ?? daemons.length,
-      daemons_ok: Math.max(0, (s.daemons_total ?? daemons.length) - (s.daemons_down || 0)),
-      daemons_down: s.daemons_down || 0,
+      daemons_ok: daemonsOk,
+      daemons_down: daemonsDown,
+      daemons_idle: daemonsIdle,
       daemons_retired: s.daemons_retired || 0,
       artifacts_total: s.fresh_total ?? fresh.length,
       artifacts_fresh: Math.max(0, (s.fresh_total ?? fresh.length) - (s.fresh_stale || 0)),
       artifacts_stale: s.fresh_stale || 0,
-      incidents_count: (s.tasks_fail || 0) + (s.daemons_down || 0) + (s.fresh_stale || 0),
+      incidents_count: (s.tasks_fail || 0) + daemonsDown + (s.fresh_stale || 0),
     },
     lanes: DEFAULT_LANES,
     nodes,

@@ -321,3 +321,116 @@ def test_plugin_ops_run_source_is_clean() -> None:
         n.name for n in ast.walk(tree) if isinstance(n, ast.alias)
     ]
     assert "sys.path" not in src
+
+
+def test_safe_maintenance_fallback_and_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    from app.core import paths as core_paths
+
+    monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(core_ops_run, "REGISTRY_PATH", tmp_path / "automation_registry.json")
+
+    class _LegacyDenied:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def run_manual(self, name: str) -> dict:
+            self.calls.append(name)
+            return {"ok": False, "reason": "not_whitelisted", "message": "not in legacy"}
+
+    legacy = _LegacyDenied()
+    monkeypatch.setattr(core_ops_run, "_load_legacy", lambda: legacy)
+
+    sub_calls: list[list[str]] = []
+
+    def fake_sub_run(cmd, **kwargs):
+        sub_calls.append(list(cmd))
+        if "/query" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="TaskName: OH_WsLint_Daily\nStatus: Ready\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="SUCCESS: Attempted to run.\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_sub_run)
+
+    res = core_ops_run.run("OH_WsLint_Daily")
+    assert res["ok"] is True
+    assert res["reason"] == "ok"
+    assert res["task"] == "OH_WsLint_Daily"
+    assert legacy.calls == ["OH_WsLint_Daily"]
+    assert sub_calls == [
+        ["schtasks", "/query", "/tn", "OH_WsLint_Daily", "/fo", "LIST"],
+        ["schtasks", "/run", "/tn", "OH_WsLint_Daily"],
+    ]
+
+    # 冷却拦截：紧接着再触发同一个任务不得再次调用 schtasks /run
+    again = core_ops_run.run("OH_WsLint_Daily")
+    assert again["ok"] is False
+    assert again["reason"] == "cooldown"
+    assert len(sub_calls) == 2
+
+
+def test_safe_maintenance_fallback_rejects_running_and_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from app.core import paths as core_paths
+
+    monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(core_ops_run, "REGISTRY_PATH", tmp_path / "automation_registry.json")
+    monkeypatch.setattr(
+        core_ops_run, "_load_legacy",
+        lambda: types.SimpleNamespace(run_manual=lambda _n: {"ok": False, "reason": "not_whitelisted"}),
+    )
+
+    seen_run: list[list[str]] = []
+
+    def fake_sub_run(cmd, **kwargs):
+        if "/run" in cmd:
+            seen_run.append(list(cmd))
+        if "OH-TempCleanup-Weekly" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="Status: Running\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="状态: 已禁用\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_sub_run)
+
+    r1 = core_ops_run.run("OH-TempCleanup-Weekly")
+    assert r1["ok"] is False and r1["reason"] == "running"
+    r2 = core_ops_run.run("OH_LogRotate_Daily")
+    assert r2["ok"] is False and r2["reason"] == "disabled"
+    assert seen_run == []
+
+
+def test_redline_and_trade_tasks_always_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from app.core import paths as core_paths
+
+    monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "out")
+    reg = tmp_path / "automation_registry.json"
+    reg.write_text(
+        json.dumps({"entries": [{"name": "OH_Custom_Redline", "redline": True}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(core_ops_run, "REGISTRY_PATH", reg)
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("红线/交易任务绝不应触达旧仓或子进程")
+
+    monkeypatch.setattr(core_ops_run, "_load_legacy", _boom)
+    monkeypatch.setattr(subprocess, "run", _boom)
+
+    for bad_name in (
+        "QMT_AutoBuy_Morning",
+        "QMT_Redline_Task",
+        "exit_executor",
+        "auto_buy",
+        "OH_Custom_Redline",
+        "OH_Bad;whoami",
+    ):
+        res = core_ops_run.run(bad_name)
+        assert res["ok"] is False
+        assert res["reason"] == "redline_forbidden"
+
+    non_safe = core_ops_run._run_whitelisted_schtask("PanelV2_KeepAlive")
+    assert non_safe["ok"] is False
+    assert non_safe["reason"] == "redline_forbidden"

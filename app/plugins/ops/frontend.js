@@ -8,41 +8,21 @@
 //   POST /api/ops/run {key}             手动触发数据类任务（红线任务严禁触发）
 import { ensureOpsCss } from './frontend/css.js';
 import {
-  collectIncidentChain,
-  computeSwimlaneLayout,
-  expandHubArtifacts,
-  filterGraph,
-  isAbnormalNode,
-  synthesizeTopologyFromOps,
+  collectIncidentChain, computeSwimlaneLayout, expandHubArtifacts,
+  filterGraph, isAbnormalNode, synthesizeTopologyFromOps,
 } from './frontend/graph_layout.js';
 import { createGraphRenderer } from './frontend/graph_render.js';
 import {
-  buildAgentContextMarkdown,
-  copyPlainText,
-  getNeighbors,
-  renderCommandBar,
-  renderIncidentStrip,
-  renderInspector,
+  buildAgentContextMarkdown, copyPlainText, getNeighbors,
+  renderCommandBar, renderIncidentStrip, renderInspector,
 } from './frontend/inspector.js';
 import { buildLogPlainText, createLogDrawerController } from './frontend/log_drawer.js';
 import { createPulseController, formatAge } from './frontend/pulse.js';
 import { renderAlerts, renderClassicTables } from './frontend/tables.js';
 
-function esc(v) {
-  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-  ));
-}
-
-function dash(v) {
-  return v === null || v === undefined || v === '' ? '—' : String(v);
-}
-
-function mkDiv(cls) {
-  const el = document.createElement('div');
-  if (cls) el.className = cls;
-  return el;
-}
+function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function dash(v) { return v === null || v === undefined || v === '' ? '—' : String(v); }
+function mkDiv(cls) { const el = document.createElement('div'); if (cls) el.className = cls; return el; }
 
 export default {
   cards: [{
@@ -56,7 +36,7 @@ export default {
       root.textContent = '';
 
       const card = mkDiv('ops-card');
-      const cmd = mkDiv('ops-cmd');
+      const cmd = mkDiv('ops-cmd pv-card');
       const body = mkDiv('ops-card');
       const incStrip = mkDiv();
       incStrip.hidden = true;
@@ -74,7 +54,7 @@ export default {
       this._ctx = ctx;
       this._dead = false;
       this._liveTimer = null;
-      this._runTimer = null;
+      this._runTimers = new Set();
       this._topo = null;
       this._lastExpanded = null;
       this._st = {
@@ -83,6 +63,7 @@ export default {
         granularity: 'hubs',
         selectedId: null,
         activeIncidentId: null,
+        runningKeys: new Set(),
         liveOn: false,
         pulseOn: false,
         pulseTip: '5 秒轻量心跳脉动',
@@ -169,19 +150,9 @@ export default {
         if (selBtn) { const id = selBtn.getAttribute('data-select-node'); if (id) this._focusNode(id); return; }
         if (t.closest('[data-copy-ctx]')) { this._copySelectedContext(); return; }
         const openLogBtn = t.closest('[data-open-log]');
-        if (openLogBtn && this._log) {
-          this._log.load({
-            nodeId: openLogBtn.getAttribute('data-open-log'),
-            title: openLogBtn.getAttribute('data-log-title') || '',
-            lines: Number(openLogBtn.getAttribute('data-log-lines') || 40),
-          }).catch(() => {});
-          return;
-        }
+        if (openLogBtn && this._log) { this._openLogFromBtn(openLogBtn); return; }
         const logFileBtn = t.closest('[data-log-file]');
-        if (logFileBtn && this._log) {
-          this._log.load({ file: logFileBtn.getAttribute('data-log-file') || '' }).catch(() => {});
-          return;
-        }
+        if (logFileBtn && this._log) { this._log.load({ file: logFileBtn.getAttribute('data-log-file') || '' }).catch(() => {}); return; }
         const logLinesBtn = t.closest('[data-log-lines]');
         if (logLinesBtn && !logLinesBtn.hasAttribute('data-open-log') && this._log) {
           this._log.load({ lines: Number(logLinesBtn.getAttribute('data-log-lines') || 40) }).catch(() => {});
@@ -196,10 +167,7 @@ export default {
           return;
         }
         const jumpBtn = t.closest('[data-jump-card]');
-        if (jumpBtn) {
-          this._jumpToCard(jumpBtn.getAttribute('data-jump-card'), jumpBtn.getAttribute('data-plugin-id'));
-          return;
-        }
+        if (jumpBtn) { this._jumpToCard(jumpBtn.getAttribute('data-jump-card'), jumpBtn.getAttribute('data-plugin-id')); return; }
         const row = t.closest('tr[data-focus-node]');
         if (row) { const id = row.getAttribute('data-focus-node'); if (id) this._focusNode(id); }
       });
@@ -213,7 +181,10 @@ export default {
     async unmount() {
       this._dead = true;
       if (this._liveTimer) { clearInterval(this._liveTimer); this._liveTimer = null; }
-      if (this._runTimer) { clearTimeout(this._runTimer); this._runTimer = null; }
+      if (this._runTimers) {
+        for (const tid of this._runTimers) clearTimeout(tid);
+        this._runTimers.clear();
+      }
       if (this._pulse) { this._pulse.destroy(); this._pulse = null; }
       if (this._log) { this._log.reset(); this._log = null; }
       if (this._graph) { this._graph.destroy(); this._graph = null; }
@@ -228,7 +199,7 @@ export default {
       await this._load(true);
     },
 
-    async _load(force, silent = false) {
+    async _load(force, silent = false, opts = {}) {
       if (this._dead || !this._ctx) return;
       if (!silent) {
         this._st.loading = true;
@@ -244,12 +215,7 @@ export default {
         try {
           const opsDoc = await this._ctx.api.get('/api/ops.json' + (force ? '?refresh=1' : ''));
           if (this._dead) return;
-          if (!opsDoc || opsDoc.error) {
-            this._st.loading = false;
-            this._setMsg('', '');
-            this._renderUnavailable(opsDoc);
-            return;
-          }
+          if (!opsDoc || opsDoc.error) { this._st.loading = false; this._setMsg('', ''); this._renderUnavailable(opsDoc); return; }
           topo = synthesizeTopologyFromOps(opsDoc);
         } catch (e2) {
           if (this._dead) return;
@@ -259,24 +225,17 @@ export default {
           return;
         }
       }
-
       if (this._dead) return;
       this._st.loading = false;
-      if (!topo || topo.error) {
-        this._setMsg('', '');
-        this._renderUnavailable(topo);
-        return;
-      }
+      if (!topo || topo.error) { this._setMsg('', ''); this._renderUnavailable(topo); return; }
 
       this._topo = topo;
       const meta = topo.meta || {};
       const rf = meta._refresh || (topo.ops && topo.ops._refresh);
       if (rf && rf.ok === false) {
         this._setMsg('重算失败，显示旧快照（' + dash(meta.updated_at) + '）：' + (rf.detail || '未知原因'), 'err');
-      } else if (topo._fallback) {
-        this._setMsg('拓扑降级模式 · 更新 ' + dash(meta.updated_at), '');
-      } else {
-        this._setMsg('更新 ' + dash(meta.updated_at), 'ok');
+      } else if (!opts.preserveMsg) {
+        this._setMsg(topo._fallback ? '拓扑降级模式 · 更新 ' + dash(meta.updated_at) : '更新 ' + dash(meta.updated_at), topo._fallback ? '' : 'ok');
       }
       this._renderAll();
     },
@@ -343,6 +302,16 @@ export default {
       return expandHubArtifacts(topo.nodes || [], topo.edges || [], this._st.granularity);
     },
 
+    _stripOpts() {
+      const logState = this._log ? this._log.getState() : null;
+      return {
+        nodes: (this._topo && this._topo.nodes) || [],
+        meta: (this._topo && this._topo.meta) || {},
+        runningKeys: this._st.runningKeys,
+        activeLogNodeId: logState && logState.open ? logState.nodeId : '',
+      };
+    },
+
     _renderGraphAndInspector() {
       if (!this._topo || !this._graph || !this._el) return;
       const expanded = this._currentExpandedGraph();
@@ -352,7 +321,7 @@ export default {
       this._lastExpanded = expanded;
 
       const incidents = this._topo.incidents || [];
-      renderIncidentStrip(this._el.incStrip, incidents, this._st.activeIncidentId);
+      renderIncidentStrip(this._el.incStrip, incidents, this._st.activeIncidentId, this._stripOpts());
       const activeInc = incidents.find((x) => x.id === this._st.activeIncidentId) || null;
       const incHighlight = activeInc ? collectIncidentChain(activeInc, filtered.nodes, filtered.edges) : null;
 
@@ -375,6 +344,7 @@ export default {
       renderInspector(this._el.inspectorEl, selNode, expanded.nodes, expanded.edges, this._topo.meta || {}, {
         logState: this._log ? this._log.getState() : null,
         beats: this._pulse ? this._pulse.getState().beats : null,
+        runningKeys: this._st.runningKeys,
       });
     },
 
@@ -382,7 +352,7 @@ export default {
       if (!this._topo || !this._graph || !this._el) return;
       const expanded = this._lastExpanded || this._currentExpandedGraph();
       const incidents = this._topo.incidents || [];
-      renderIncidentStrip(this._el.incStrip, incidents, this._st.activeIncidentId);
+      renderIncidentStrip(this._el.incStrip, incidents, this._st.activeIncidentId, this._stripOpts());
       const activeInc = incidents.find((x) => x.id === this._st.activeIncidentId) || null;
       const incHighlight = activeInc ? collectIncidentChain(activeInc, expanded.nodes, expanded.edges) : null;
       this._graph.setSelection(this._st.selectedId, incHighlight);
@@ -392,9 +362,10 @@ export default {
     _renderTables() {
       if (!this._el || !this._topo) return;
       const opsDoc = this._topo.ops || {};
+      const opts = this._stripOpts();
       const frag = document.createDocumentFragment();
-      frag.append(renderAlerts(opsDoc));
-      frag.append(renderClassicTables(opsDoc, this._topo.nodes || []));
+      frag.append(renderAlerts(opsDoc, opts));
+      frag.append(renderClassicTables(opsDoc, this._topo.nodes || [], opts));
       this._el.tablesSection.textContent = '';
       this._el.tablesSection.append(frag);
     },
@@ -456,41 +427,72 @@ export default {
 
     _jumpToCard(cardKey, pluginIdAttr) {
       if (!cardKey && !pluginIdAttr) return;
-      let pluginId = pluginIdAttr || '';
-      let cardId = '';
-      if (cardKey && cardKey.indexOf('::') >= 0) {
-        const parts = cardKey.split('::');
-        pluginId = pluginId || parts[0];
-        cardId = parts[1] || '';
-      } else {
-        cardId = cardKey || '';
-      }
+      const parts = cardKey && cardKey.indexOf('::') >= 0 ? cardKey.split('::') : null;
+      const pluginId = pluginIdAttr || (parts ? parts[0] : '');
+      const cardId = parts ? (parts[1] || '') : (cardKey || '');
       document.dispatchEvent(new CustomEvent('panel:open-card', {
-        detail: { cardId: cardId || null, pluginId: pluginId || null },
-        cancelable: true,
-        bubbles: true,
+        detail: { cardId: cardId || null, pluginId: pluginId || null }, cancelable: true, bubbles: true,
       }));
+    },
+
+    _openLogFromBtn(btn) {
+      if (!this._log) return;
+      const targetNid = btn.getAttribute('data-open-log') || '';
+      const expanded = this._lastExpanded || this._currentExpandedGraph();
+      const hasNode = targetNid && expanded.nodes.some((n) => n.id === targetNid);
+      const focusNid = hasNode ? targetNid : (targetNid.startsWith('hana:') ? 'entry:hana_jobs' : '');
+      if (focusNid && this._st.selectedId !== focusNid) {
+        this._st.selectedId = focusNid;
+        if (this._st.viewMode === 'tables') { this._st.viewMode = 'all'; this._applyViewMode(); this._renderCmd(); }
+        this._syncSelection();
+        if (this._graph) this._graph.focusNode(focusNid);
+      }
+      this._log.load({ nodeId: targetNid, title: btn.getAttribute('data-log-title') || '', lines: Number(btn.getAttribute('data-log-lines') || 40) }).catch(() => {});
+      if (this._el && this._el.inspectorEl && this._el.inspectorEl.scrollIntoView) {
+        this._el.inspectorEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+
+    _scheduleRunPoll(name, delayMs, finalPoll) {
+      const tid = setTimeout(() => {
+        this._runTimers.delete(tid);
+        if (this._dead) return;
+        if (finalPoll) this._st.runningKeys.delete(name);
+        this._load(true, true, { preserveMsg: !finalPoll }).catch(() => {});
+      }, delayMs);
+      this._runTimers.add(tid);
     },
 
     async _runTask(name, btn) {
       if (this._dead || !this._ctx || !name) return;
-      if (!confirm('确认手动更新「' + name + '」？将立即触发该数据任务（幂等，可重入）。')) return;
-      const old = btn ? btn.textContent : '';
-      if (btn) { btn.disabled = true; btn.textContent = '触发中…'; }
-      this._setMsg('触发中…', '');
+      if (this._st.runningKeys.has(name)) return;
+      if (!confirm('确认重跑 / 手动更新「' + name + '」？将立即触发该非红线数据维护任务（幂等，可重入）。')) return;
+      this._st.runningKeys.add(name);
+      if (btn) { btn.disabled = true; btn.textContent = '重跑中…'; }
+      this._setMsg('正在触发重跑 ' + name + '…', '');
+      this._renderAll();
       let x = null;
       try {
         x = await this._ctx.api.post('/api/ops/run', { key: name });
       } catch (e) {
-        this._setMsg('触发失败：' + (e && e.message ? e.message : e), 'err');
+        if (!this._dead) {
+          this._st.runningKeys.delete(name);
+          this._setMsg('触发失败：' + (e && e.message ? e.message : e), 'err');
+          this._renderAll();
+        }
+        return;
       }
       if (this._dead) return;
-      if (x) this._setMsg((x.ok ? '✅ ' : '⚠ ') + (x.message || JSON.stringify(x)), x.ok ? 'ok' : 'err');
-      if (btn) { btn.disabled = false; btn.textContent = old; }
-      this._runTimer = setTimeout(() => {
-        if (this._dead) return;
-        this._load(true).catch(() => {});
-      }, 4000);
+      if (x && x.ok) {
+        this._setMsg('✅ ' + (x.message || ('已触发 ' + name + '，自动轮询刷新中…')), 'ok');
+        this._scheduleRunPoll(name, 2500, false);
+        this._scheduleRunPoll(name, 7000, true);
+      } else {
+        this._st.runningKeys.delete(name);
+        this._setMsg('⚠ ' + ((x && (x.message || x.detail)) || JSON.stringify(x)), 'err');
+        this._renderAll();
+        this._scheduleRunPoll(name, 3000, true);
+      }
     },
   }],
 };

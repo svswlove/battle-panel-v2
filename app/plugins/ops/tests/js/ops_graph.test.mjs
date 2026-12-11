@@ -13,9 +13,21 @@ import {
   normalizeHealth,
   synthesizeTopologyFromOps,
 } from '../../frontend/graph_layout.js';
-import { buildAgentContextMarkdown, getNeighbors } from '../../frontend/inspector.js';
+import {
+  buildAgentContextMarkdown,
+  getNeighbors,
+  renderCommandBar,
+  renderIncidentStrip,
+} from '../../frontend/inspector.js';
 import { formatBytes, formatDuration, summarizeHeatmap7d } from '../../frontend/log_drawer.js';
-import { diffBeats, formatAge } from '../../frontend/pulse.js';
+import {
+  diffBeats,
+  formatAge,
+  getPostCloseFailedSteps,
+  isDaemonIdleAfterHours,
+  isRedlineTask,
+} from '../../frontend/pulse.js';
+import { renderAlerts, renderClassicTables } from '../../frontend/tables.js';
 
 function sampleGraph() {
   const nodes = [
@@ -272,4 +284,218 @@ test('summarizeHeatmap7d computes counts, streak, alert flag, and empty state', 
   assert.equal(formatDuration(648), '10m 48s');
   assert.equal(formatDuration(45), '45s');
   assert.equal(formatBytes(2048), '2.0 KB');
+});
+
+function withMockDocument(fn) {
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => {
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: '',
+      hidden: false,
+      children: [],
+      attrs: {},
+      _innerHTML: '',
+      _textContent: '',
+      set innerHTML(v) { this._innerHTML = String(v || ''); },
+      get innerHTML() {
+        if (this._innerHTML) return this._innerHTML;
+        return this.children.map((c) => c.outerHTML || c.innerHTML || c.textContent || '').join('');
+      },
+      set textContent(v) { this._textContent = String(v == null ? '' : v); },
+      get textContent() {
+        if (this._textContent) return this._textContent;
+        return this.children.map((c) => c.textContent || '').join('');
+      },
+      get outerHTML() {
+        return `<${this.tagName.toLowerCase()} class="${this.className}">${this.innerHTML || this._textContent}</${this.tagName.toLowerCase()}>`;
+      },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      append(...nodes) { this.children.push(...nodes); },
+    };
+    return el;
+  };
+  globalThis.document = {
+    createElement: (tag) => makeEl(tag),
+    createDocumentFragment: () => makeEl('fragment'),
+  };
+  try {
+    return fn(makeEl);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+}
+
+test('pulse helpers: after-hours idle daemons, redline check, postclose failed steps, and fallback synth', () => {
+  const afterHoursMeta = {
+    in_session: false,
+    postclose_steps: {
+      steps: [
+        { name: '大霄观测产物', status: 'failed' },
+        { name: '日线对齐', status: 'ok' },
+        { name: '大霄指数补刷', status: 'error' },
+      ],
+    },
+  };
+  assert.equal(isDaemonIdleAfterHours({ name: 'tick_feed', status: '停', watchdog: 'IDLE' }, afterHoursMeta), true);
+  assert.equal(isDaemonIdleAfterHours({ name: 'alert_eval', status: '停', watchdog: '' }, afterHoursMeta), true);
+  assert.equal(isDaemonIdleAfterHours({ name: 'tick_feed', status: '停', watchdog: 'DOWN' }, { in_session: true }), false);
+  assert.equal(isDaemonIdleAfterHours({ name: 'panel-8810', status: '停', watchdog: '' }, afterHoursMeta), false);
+
+  assert.equal(isRedlineTask({ name: 'OH_WsLint_Daily', redline: false }), false);
+  assert.equal(isRedlineTask({ name: 'CustomTask', redline: true }), true);
+  assert.equal(isRedlineTask('QMT_AutoBuy_Morning'), true);
+  assert.equal(isRedlineTask('exit_executor'), true);
+
+  assert.deepEqual(getPostCloseFailedSteps(afterHoursMeta), ['大霄观测产物', '大霄指数补刷']);
+
+  const synth = synthesizeTopologyFromOps({
+    meta: {
+      updated_at: '2026-12-10 19:00:00',
+      today: '2026-12-10',
+      trade_date: '2026-12-10',
+      is_trading_day: true,
+      in_session: false,
+      manual: { enabled: { OH_PostCloseChain: '收盘后主链', QMT_AutoBuy_Morning: '红线' } },
+    },
+    summary: { tasks_total: 3, tasks_fail: 1, daemons_total: 3, daemons_down: 1 },
+    tasks: [
+      { name: 'OH_PostCloseChain', status: '成功', active: true, redline: false },
+      { name: 'OH_WsLint_Daily', status: '失败', active: true, redline: false },
+      { name: 'QMT_AutoBuy_Morning', status: '成功', active: true, redline: true },
+    ],
+    daemons: [
+      { name: 'tick_feed', status: '停', watchdog: 'IDLE', active: true, redline: true },
+      { name: 'panel-8810', status: '活', watchdog: 'OK', active: true, redline: false },
+    ],
+    freshness: [],
+  });
+  assert.equal(synth.summary.daemons_down, 0);
+  assert.equal(synth.summary.daemons_idle, 1);
+  const byId = new Map(synth.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get('daemon:tick_feed').health, 'idle');
+  assert.equal(byId.get('daemon:tick_feed').status_text, '休市待机');
+  assert.equal(byId.get('task:OH_WsLint_Daily').can_run, true);
+  assert.equal(byId.get('task:QMT_AutoBuy_Morning').can_run, false);
+});
+
+test('renderCommandBar preserves zero daemons_down via nullish coalescing and shows idle KPI', () => {
+  const cmdEl = { innerHTML: '' };
+  renderCommandBar(cmdEl, {
+    topo: {
+      meta: { trade_date: '2026-12-10', today: '2026-12-10', is_trading_day: true, in_session: false },
+      summary: {
+        plugins_total: 19, plugins_ok: 19, plugins_degraded: 0, plugins_error: 0,
+        daemons_total: 10, daemons_ok: 6, daemons_down: 0, daemons_idle: 4,
+        tasks_total: 10, tasks_ok: 10, tasks_fail: 0, tasks_running: 0,
+        artifacts_total: 41, artifacts_fresh: 41, artifacts_stale: 0,
+        incidents_count: 0,
+      },
+      ops: { summary: { daemons_down: 4 } },
+    },
+    viewMode: 'all',
+    pulseOn: false,
+    liveOn: false,
+    loading: false,
+  });
+  assert.ok(cmdEl.innerHTML.includes('全部正常'));
+  assert.ok(cmdEl.innerHTML.includes('· 待机 4'));
+  assert.ok(cmdEl.innerHTML.includes('class="ops-kpi kpi is-ok"'));
+  assert.equal(cmdEl.innerHTML.includes('4 项异常'), false);
+});
+
+test('renderIncidentStrip displays failed postclose steps, rerun button, running lock, log button, and redline lock', () => {
+  const el = { hidden: true, className: '', innerHTML: '' };
+  renderIncidentStrip(el, [
+    {
+      id: 'inc-pc',
+      severity: 'error',
+      title: '盘后主链失败',
+      root_node_id: 'task:OH_PostCloseChain',
+      affected_node_ids: ['task:OH_PostCloseChain', 'hub:sentiment'],
+      can_run: true,
+      redline: false,
+      run_key: 'OH_PostCloseChain',
+      has_log: true,
+      failed_steps: ['大霄观测产物', '大霄指数补刷'],
+    },
+    {
+      id: 'inc-red',
+      severity: 'error',
+      title: '红线任务异常',
+      root_node_id: 'task:QMT_Redline',
+      affected_node_ids: ['task:QMT_Redline'],
+      can_run: true,
+      redline: true,
+      run_key: 'QMT_Redline',
+    },
+  ], 'inc-pc', {
+    nodes: [
+      { id: 'task:OH_PostCloseChain', name: 'OH_PostCloseChain', title: '盘后主链', health: 'error', can_run: true, redline: false, metrics: { has_log: true } },
+      { id: 'task:QMT_Redline', name: 'QMT_Redline', title: '红线', health: 'error', can_run: false, redline: true },
+    ],
+    runningKeys: new Set(),
+  });
+  assert.equal(el.hidden, false);
+  assert.ok(el.innerHTML.includes('失败步骤：大霄观测产物、大霄指数补刷'));
+  assert.ok(el.innerHTML.includes('data-run="OH_PostCloseChain"'));
+  assert.ok(el.innerHTML.includes('一键重跑'));
+  assert.ok(el.innerHTML.includes('data-open-log="task:OH_PostCloseChain"'));
+  assert.ok(el.innerHTML.includes('查看日志'));
+  assert.ok(el.innerHTML.includes('红线'));
+  assert.equal(el.innerHTML.includes('data-run="QMT_Redline"'), false);
+
+  // runningKeys 中包含任务名时按钮切换到禁用态「重跑中…」
+  renderIncidentStrip(el, [
+    { id: 'inc-pc', severity: 'error', title: '盘后主链失败', root_node_id: 'task:OH_PostCloseChain', can_run: true, run_key: 'OH_PostCloseChain' },
+  ], null, {
+    nodes: [{ id: 'task:OH_PostCloseChain', name: 'OH_PostCloseChain', health: 'error', can_run: true, redline: false }],
+    runningKeys: new Set(['OH_PostCloseChain']),
+  });
+  assert.ok(el.innerHTML.includes('重跑中…'));
+  assert.equal(el.innerHTML.includes('data-run="OH_PostCloseChain"'), false);
+});
+
+test('renderAlerts & renderClassicTables filter idle daemons, label 休市待机, and offer rerun/log buttons', () => {
+  withMockDocument(() => {
+    const opsDoc = {
+      meta: {
+        in_session: false,
+        registry_ok: true,
+        coverage: {},
+        postclose_steps: { steps: [{ name: '大霄观测产物', status: 'failed' }] },
+        manual: { enabled: { OH_PostCloseChain: '收盘后主链' } },
+      },
+      tasks: [
+        { id: 'T36', name: 'OH_PostCloseChain', status: '失败', active: true, redline: false, desc: '盘后主链' },
+        { id: 'T46', name: 'OH_WsLint_Daily', status: '失败', active: true, redline: false, desc: 'WS 规范检查' },
+        { id: 'T47', name: 'OH_LogRotate_Daily', status: '成功', active: true, redline: false, desc: '日志轮转' },
+        { id: 'T99', name: 'QMT_Redline_Task', status: '失败', active: true, redline: true, desc: '红线任务' },
+      ],
+      daemons: [
+        { id: 'D01', name: 'tick_feed', status: '停', watchdog: 'IDLE', active: true, redline: true, desc: '盘中行情' },
+        { id: 'D04', name: 'dashboard_builder', status: '停', watchdog: null, active: true, redline: false, desc: '仪表盘常驻' },
+      ],
+      freshness: [],
+    };
+    const alertsFrag = renderAlerts(opsDoc, { nodes: [], meta: opsDoc.meta });
+    const alertsHtml = alertsFrag.innerHTML;
+    // 休市待机的 tick_feed 不出现在告警中；dashboard_builder 停机仍保留
+    assert.equal(alertsHtml.includes('tick_feed'), false);
+    assert.ok(alertsHtml.includes('dashboard_builder'));
+    assert.ok(alertsHtml.includes('失败步：大霄观测产物'));
+    assert.ok(alertsHtml.includes('data-run="OH_WsLint_Daily"'));
+    assert.ok(alertsHtml.includes('data-open-log="task:OH_WsLint_Daily"'));
+    assert.equal(alertsHtml.includes('data-run="QMT_Redline_Task"'), false);
+
+    const tablesFrag = renderClassicTables(opsDoc, [], { meta: opsDoc.meta });
+    const tablesHtml = tablesFrag.innerHTML;
+    assert.ok(tablesHtml.includes('>重跑</button>'));
+    assert.ok(tablesHtml.includes('>手动更新</button>'));
+    assert.ok(tablesHtml.includes('data-open-log="task:OH_LogRotate_Daily"'));
+    assert.ok(tablesHtml.includes('ops-idle">休市待机</span>'));
+    assert.ok(tablesHtml.includes('ops-bad">停</span>'));
+  });
 });

@@ -286,27 +286,25 @@ def test_restart_action_is_gone() -> None:
 
 
 def test_restart_touches_no_process() -> None:
-    """子进程只能出现在按需脚本白名单通道；不得恢复「杀旧 + 拉起 8002」的旧链路。
-
-    2026-11-04 主人要「选股页刷新」按钮 → core 新增 `run_script`（命令全由旧仓
-    `MANUAL_SCRIPTS` 白名单决定），必须 `subprocess.Popen` 跑 python。旧断言
-    「全文无 subprocess」已随能力变更过期，收窄为：带子进程的函数只能是 run_script。
-    """
+    """子进程只能出现在 run_script 与非红线白名单维护兜底 _run_whitelisted_schtask 内；不得恢复「杀旧 + 拉起 8002」。"""
     import ast
     import inspect
 
     src = Path(inspect.getsourcefile(ops_run)).read_text(encoding="utf-8")
     tree = ast.parse(src)
-    rs = next(n for n in ast.walk(tree)
-              if isinstance(n, ast.FunctionDef) and n.name == "run_script")
+    allowed = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name in {"run_script", "_run_whitelisted_schtask"}
+    ]
+    assert {n.name for n in allowed} == {"run_script", "_run_whitelisted_schtask"}
     offenders = []
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"):
-            if not (rs.lineno <= node.lineno <= (rs.end_lineno or rs.lineno)):
+            if not any(fn.lineno <= node.lineno <= (fn.end_lineno or fn.lineno) for fn in allowed):
                 offenders.append(node.lineno)
     assert not offenders, \
-        "subprocess 只允许出现在 run_script 内（含其内部线程体），越界行：%s" % offenders
+        "subprocess 只允许出现在 run_script / _run_whitelisted_schtask 内，越界行：%s" % offenders
 
 
 def test_restart_dead_helpers_stay_deleted() -> None:

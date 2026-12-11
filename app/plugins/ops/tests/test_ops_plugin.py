@@ -439,19 +439,22 @@ def test_ops_run_legacy_without_run_manual_503(env: Env, monkeypatch: pytest.Mon
 
 
 def test_ops_run_reports_refusal_verbatim(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    """旧仓拒绝（白名单外/冷却/运行中）→ 原样透传 ok:false + reason，HTTP 仍 200。
-
-    白名单判定单源在旧仓（不复制）；这里锁住「不擅自改写为 4xx/5xx」这一层。
-    """
+    """旧仓拒绝（白名单外/冷却/运行中）→ 原样透传 ok:false + reason，HTTP 仍 200；红线任务直接拦截。"""
     denied = {"ok": False, "reason": "not_whitelisted",
-              "message": "不可手动触发：QMT_AutoBuy_Morning（仅数据类白名单；交易链红线严禁）"}
+              "message": "不可手动触发：OH_Unknown_NonRedline（不在可重跑白名单内）"}
     calls: list[str] = []
     monkeypatch.setattr(core_ops_run, "_load_legacy",
                         lambda: _fake_legacy(calls, result=denied))
-    res = env.client.post("/api/ops/run", json={"key": "QMT_AutoBuy_Morning"})
+    res = env.client.post("/api/ops/run", json={"key": "OH_Unknown_NonRedline"})
     assert res.status_code == 200
     assert res.json() == denied
-    assert calls == ["QMT_AutoBuy_Morning"], "拒绝判定由旧仓做，新端不预筛"
+    assert calls == ["OH_Unknown_NonRedline"]
+
+    red_res = env.client.post("/api/ops/run", json={"key": "QMT_AutoBuy_Morning"})
+    assert red_res.status_code == 200
+    red_body = red_res.json()
+    assert red_body["ok"] is False and red_body["reason"] == "redline_forbidden"
+    assert calls == ["OH_Unknown_NonRedline"], "红线/交易任务必须在触发前被拦截"
 
 
 def test_ops_run_timeout_returns_dict(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -477,7 +480,7 @@ def test_ops_run_rejects_blank_name(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_ops_run_module_never_shadows_subprocess() -> None:
-    """ops 插件侧零 subprocess，旧仓子进程执行器只在 run_script 内调用 subprocess。"""
+    """ops 插件侧零 subprocess，执行器只在 run_script / _run_whitelisted_schtask 内调用 subprocess。"""
     import ast
 
     assert not (ROOT / "app" / "core" / "ops_run.py").exists()
@@ -490,20 +493,24 @@ def test_ops_run_module_never_shadows_subprocess() -> None:
 
     src = (ROOT / "tools" / "ops_runner.py").read_text(encoding="utf-8")
     assert "run_manual" in src
+    assert "SAFE_MAINTENANCE_TASKS" in src and "_is_redline_or_trade_task" in src
     assert "MANUAL_WHITELIST =" not in src and "_MANUAL_COOLDOWN_S =" not in src
     assert "run_daemons" not in src and "amv_dashboard" not in src, \
         "8002 拉起链路已删除，不应回潮"
     tree = ast.parse(src)
-    rs = next(n for n in ast.walk(tree)
-              if isinstance(n, ast.FunctionDef) and n.name == "run_script")
+    allowed = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name in {"run_script", "_run_whitelisted_schtask"}
+    ]
+    assert {n.name for n in allowed} == {"run_script", "_run_whitelisted_schtask"}
     offenders = []
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"):
-            if not (rs.lineno <= node.lineno <= (rs.end_lineno or rs.lineno)):
+            if not any(fn.lineno <= node.lineno <= (fn.end_lineno or fn.lineno) for fn in allowed):
                 offenders.append(node.lineno)
     assert not offenders, \
-        "subprocess 只允许出现在 run_script 内（含其内部线程体），越界行：%s" % offenders
+        "subprocess 只允许出现在 run_script / _run_whitelisted_schtask 内，越界行：%s" % offenders
 
 
 # ---------------------------------------------------------------- 5. trade_mode
