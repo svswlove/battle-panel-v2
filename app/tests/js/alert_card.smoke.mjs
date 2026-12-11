@@ -20,10 +20,32 @@ class El {
     this.onclick = null;
     this.value = '';
     this.type = '';
+    this.classList = {
+      add: (...cs) => {
+        const cur = new Set(this.className.split(/\s+/).filter(Boolean));
+        cs.forEach((c) => cur.add(c));
+        this.className = [...cur].join(' ');
+      },
+      remove: (...cs) => {
+        const rm = new Set(cs);
+        this.className = this.className.split(/\s+/).filter((c) => c && !rm.has(c)).join(' ');
+      },
+      toggle: (c, force) => {
+        const has = this.className.split(/\s+/).includes(c);
+        const on = force === undefined ? !has : Boolean(force);
+        if (on) this.classList.add(c); else this.classList.remove(c);
+        return on;
+      },
+      contains: (c) => this.className.split(/\s+/).includes(c),
+    };
   }
   append(...nodes) {
     for (const n of nodes) {
       if (n == null) continue;
+      if (typeof n === 'object' && n.tagName === '#FRAGMENT') {
+        this.append(...(n.children || []));
+        continue;
+      }
       const el = (typeof n === 'object') ? n : document.createTextNode(String(n));
       el.parentNode = this;
       this.children.push(el);
@@ -58,8 +80,11 @@ globalThis.document = {
   head: new El('head'),
   body: new El('body'),
   createElement: (tag) => new El(tag),
+  createDocumentFragment: () => new El('#FRAGMENT'),
   createTextNode: (t) => new TextNode(t),
   getElementById: () => null,
+  addEventListener: () => {},
+  removeEventListener: () => {},
 };
 globalThis.window = { confirm: () => true, AudioContext: undefined, webkitAudioContext: undefined };
 globalThis.location = { search: '' };
@@ -140,7 +165,7 @@ const dump = (node) => {
   return s;
 };
 const text = dump(root);
-for (const kw of ['预警', '监控中', '今日流水', '今日异动', '新增预警', '唤醒夏天', '航天信息', '大盘 / 全A']) {
+for (const kw of ['预警', '监控中', '今日状态流水', '今日异动', '新建预警', '唤醒夏天', '航天信息', '大盘 / 全A']) {
   if (!text.includes(kw)) throw new Error('页面缺文案：' + kw);
 }
 if (!text.includes('2 道') && !text.includes('1 道')) throw new Error('卡片未显示防线计数');

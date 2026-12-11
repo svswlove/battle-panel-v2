@@ -1,102 +1,123 @@
-// 预警卡片 · 决策点分区渲染（从 frontend.js 拆出）
+// 预警卡片 · 可折叠决策点分区、唤醒总开关横幅与流水/异动记录区（import 期零 DOM 副作用）。
 
-import { esc } from '/web/shared/format.js';
+import { ageText, btn, div, el, esc, fmtNum, t8 } from './utils.js';
 
-// ---- 决策点分区（2026-11-16 主人 20:47：并进预警卡，不新开页；只展示不判定）
 const SEV_CN = { alert: '告警', action: '行动' };
-const t8 = (v) => {
-  const s = String(v == null ? '' : v);
-  const m = s.match(/(\d{2}:\d{2}:\d{2})/);
-  return m ? m[1] : (s || '—');
-};
-function ageText(sec) {
-  if (sec == null || !isFinite(Number(sec)) || Number(sec) < 0) return '—';
-  const n = Number(sec);
-  if (n < 60) return n + ' 秒前';
-  if (n < 3600) return Math.floor(n / 60) + ' 分钟前';
-  return (n / 3600).toFixed(1) + ' 小时前';
-}
 
-function dpEvalPill(ev, div) {
+function dpEvalPill(ev) {
   let cls = 'unknown';
   let txt = '评估器 状态未知';
-  if (ev && ev.state === 'RUNNING' && !ev.stale) { cls = 'run'; txt = '评估器 在跑'; }
-  else if (ev && ev.state === 'RUNNING') { cls = 'stale'; txt = '评估器 在跑·心跳陈旧'; }
-  else if (ev && ev.state === 'EXITED') { cls = 'exit'; txt = '评估器 已退出'; }
-  const p = div('al-dp-pill ' + cls);
-  const dot = document.createElement('span'); dot.className = 'dot';
+  if (ev && ev.state === 'RUNNING' && !ev.stale) {
+    cls = 'run';
+    txt = '评估器 在跑';
+  } else if (ev && ev.state === 'RUNNING') {
+    cls = 'stale';
+    txt = '评估器 在跑·心跳陈旧';
+  } else if (ev && ev.state === 'EXITED') {
+    cls = 'exit';
+    txt = '评估器 已退出';
+  }
+  const p = el('span', 'al-dp-pill ' + cls);
+  const dot = el('span', 'dot');
   p.append(dot, document.createTextNode(txt));
   return p;
 }
 
-export function renderDp({ st, div, btn }) {
-  const box = div('al-dp');
+export function renderWakeBanner(dp) {
+  if (!dp || dp.ok === false) return null;
+  const sw = dp.switch || {};
+  if (sw.enabled && sw.ok !== false) return null;
+  const sane = sw.ok !== false;
+  const banner = div('al-dpw' + (sane ? '' : ' warn'));
+  const strong = el('b', '', sane
+    ? '唤醒总开关已关闭 —— 现在不会叫醒夏天'
+    : '唤醒总开关状态异常，按「开」处理');
+  const desc = div('al-dpw-desc', sane
+    ? '评估照常跑、命中照常落 wake_events.jsonl、面板命中照常显示；只停了「新建会话叫醒」这一步，alert 的 QQ 推送不受影响。关闭于 '
+      + (sw.updated_at || '—') + '，操作者 ' + (sw.by || '—') + '。'
+    : '开关文件读不出或字段非法（' + (sw.reason || '—')
+      + '），程序按「开」执行：误唤醒比漏唤醒安全，但你不能以为已经关了。');
+  banner.append(strong, desc, btn(sane ? '恢复叫醒' : '重置为开', 'pri', 'wake-switch', { en: '1' }));
+  return banner;
+}
+
+export function renderDp({ st, onToggleFold }) {
+  const open = !st.folds || st.folds.dp !== false;
+  const box = div('al-dp al-fold card pv-card' + (open ? ' is-open' : ''));
   const dp = st.dp || {};
+
   if (st.dpErr || dp.ok === false) {
-    const bar = div('al-dp-bar');
-    bar.append(div('al-dp-ttl', '决策点'));
-    box.append(bar);
-    box.append(div('al-msg err', '决策点读取失败：' +
-      (st.dpErr || (dp && (dp.detail || dp.error)) || '接口异常')));
+    const hd = div('al-fold-hd');
+    const left = div('al-fold-title');
+    left.append(el('span', 'al-dp-ttl', '决策点与唤醒总开关'));
+    hd.append(left);
+    box.append(hd);
+    box.append(div('al-msg err', '决策点读取失败：'
+      + (st.dpErr || (dp && (dp.detail || dp.error)) || '接口异常')));
     return box;
   }
+
   const ev = dp.evaluator || {};
   const sw = dp.switch || {};
   const plan = dp.plan || {};
   const hits = dp.hits || {};
+  const tl = hits.timeline || [];
 
-  const bar = div('al-dp-bar');
-  bar.append(div('al-dp-ttl', '决策点'));
-  bar.append(div('', '数据日 ' + (dp.date || '—') + (dp.is_today === false ? '（非今日）' : '')));
-  bar.append(dpEvalPill(ev, div));
-  bar.append(div('', ev.last_heartbeat
+  const hd = div('al-fold-hd');
+  const left = div('al-fold-title');
+  left.append(el('span', 'al-dp-ttl', '决策点与唤醒总开关'));
+  left.append(el('span', 'al-fold-meta', '数据日 ' + (dp.date || '—') + (dp.is_today === false ? '（非今日）' : '')));
+  left.append(dpEvalPill(ev));
+  left.append(el('span', 'al-fold-meta', ev.last_heartbeat
     ? '最后心跳 ' + t8(ev.last_heartbeat) + '（' + ageText(ev.heartbeat_age_s) + '）'
     : '无心跳记录'));
-  box.append(bar);
+  hd.append(left);
 
-  // 唤醒总开关：关 / 异常 → 通栏醒目横幅（主人：一眼能看出“现在不会叫醒夏天”）；开 → 一行小字
-  if (!sw.enabled || sw.ok === false) {
-    const sane = sw.ok !== false;
-    const banner = div('al-dpw' + (sane ? '' : ' warn'));
-    const strong = document.createElement('b');
-    strong.textContent = sane
-      ? '唤醒总开关已关闭 —— 现在不会叫醒夏天'
-      : '唤醒总开关状态异常，按「开」处理';
-    banner.append(strong);
-    banner.append(div('', sane
-      ? '评估照常跑、命中照常落 wake_events.jsonl、面板命中照常显示；只停了「新建会话叫醒」这一步，alert 的 QQ 推送不受影响。关闭于 '
-        + (sw.updated_at || '—') + '，操作者 ' + (sw.by || '—') + '。'
-      : '开关文件读不出或字段非法（' + (sw.reason || '—') +
-        '），程序按「开」执行：误唤醒比漏唤醒安全，但你不能以为已经关了。'));
-    banner.append(btn(sane ? '恢复叫醒' : '重置为开', '', 'wake-switch', { en: '1' }));
-    box.append(banner);
+  const right = div('al-fold-right');
+  right.append(el('span', 'al-fold-pill' + ((hits.count || 0) > 0 ? ' is-hit' : ''),
+    '计划 ' + (plan.present ? (plan.count || 0) : '—') + ' · 命中 ' + (hits.count || 0)));
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'al-fold-btn';
+  toggleBtn.textContent = open ? '收起 ▴' : '展开 ▾';
+  toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  toggleBtn.addEventListener('click', () => {
+    if (typeof onToggleFold === 'function') onToggleFold('dp');
+  });
+  right.append(toggleBtn);
+  hd.append(right);
+  box.append(hd);
+
+  if (!open) return box;
+
+  const body = div('al-fold-body');
+  const swBanner = renderWakeBanner(dp);
+  if (swBanner) {
+    body.append(swBanner);
   } else {
     const onRow = div('al-dp-on');
-    onRow.append(div('', '唤醒总开关：开（触发时会新建会话叫醒夏天）'));
-    onRow.append(btn('关闭唤醒', '', 'wake-switch', { en: '0' }));
-    box.append(onRow);
+    onRow.append(el('span', '', '唤醒总开关：开（触发时会新建会话叫醒夏天）'));
+    onRow.append(btn('关闭唤醒', 'al-btn-xs', 'wake-switch', { en: '0' }));
+    body.append(onRow);
   }
 
-  // KPI：数字全取流水原值（计数用「数字在前」与预警卡既有 KPI 一致；时间用「标签在前」更好读）
-  const tl = hits.timeline || [];
   const kp = div('al-dp-kpis');
   const addNum = (name, val, zero) => {
-    const b = div('');
-    b.innerHTML = '<b' + (zero ? ' class="zero"' : '') + '>' + esc(val) + '</b>' + esc(name);
+    const b = div('al-dp-kpi');
+    b.innerHTML = '<b' + (zero ? ' class="zero"' : '') + '>' + esc(val) + '</b><span>' + esc(name) + '</span>';
     kp.append(b);
   };
   const addText = (name, val) => {
-    const b = div('');
-    b.append(document.createTextNode(name + ' ' + (val == null || val === '' ? '—' : String(val))));
+    const b = div('al-dp-kpi');
+    b.append(el('span', 'k', name), el('span', 'v', val == null || val === '' ? '—' : String(val)));
     kp.append(b);
   };
   addNum('今日命中', hits.count || 0, !hits.count);
   addNum('计划条目', plan.present ? (plan.count || 0) : '—', !plan.present);
   addText('首触发', tl.length ? t8(tl[0].ts) : '—');
   addText('末触发', tl.length ? t8(tl[tl.length - 1].ts) : '—');
-  box.append(kp);
+  body.append(kp);
 
-  // 今日计划（原样展示；不打「已满足/未满足」）
   if (!plan.present) {
     const reason = {
       not_generated: '今日计划未生成',
@@ -114,13 +135,15 @@ export function renderDp({ st, div, btn }) {
     tail += plan.latest_plan_date
       ? '最近一份可用计划：' + plan.latest_plan_date + '（仅提示，不是今天的数据）。'
       : '回溯 10 天也没有可用计划。';
-    box.append(div('al-empty', reason + tail));
+    body.append(div('al-empty', reason + tail));
   } else {
-    (plan.items || []).forEach(it => {
+    (plan.items || []).forEach((it) => {
       const det = document.createElement('details');
       det.className = 'al-dpi';
-      if (st.dpOpen[it.dp_id]) det.open = true;
-      det.addEventListener('toggle', () => { st.dpOpen[it.dp_id] = det.open; });
+      if (st.dpOpen && st.dpOpen[it.dp_id]) det.open = true;
+      det.addEventListener('toggle', () => {
+        if (st.dpOpen) st.dpOpen[it.dp_id] = det.open;
+      });
       const sum = document.createElement('summary');
       sum.className = 'al-dpr';
       sum.append(div('i', it.dp_id || '—'));
@@ -135,9 +158,9 @@ export function renderDp({ st, div, btn }) {
         : '命中 0 次'));
       det.append(sum);
 
-      const body = div('al-dpd');
+      const dBody = div('al-dpd');
       const rb = it.runbook || {};
-      const line = (k, v) => { if (v) body.append(div('', k + '：' + v)); };
+      const line = (k, v) => { if (v) dBody.append(div('', k + '：' + v)); };
       line('为什么', rb.why);
       line('待判断', (rb.questions || []).join('；'));
       line('要查', (rb.data_to_check || []).join('、'));
@@ -145,40 +168,141 @@ export function renderDp({ st, div, btn }) {
       line('滞回复位', it.hysteresis_text);
       if (it.require_cross_down) line('跨线', '首点须由上方下穿阈值才计数（防开盘已在下方时假触发）');
       if (it.last_trigger_text) line('最后触发值', it.last_trigger_text);
-      body.append(div('raw', '条件原文（计划原样，未做任何判定）：' +
-        JSON.stringify(it.condition || {}) +
-        (it.hysteresis_exit ? ' · 复位：' + JSON.stringify(it.hysteresis_exit) : '')));
-      det.append(body);
-      box.append(det);
+      dBody.append(div('raw', '条件原文（计划原样，未做任何判定）：'
+        + JSON.stringify(it.condition || {})
+        + (it.hysteresis_exit ? ' · 复位：' + JSON.stringify(it.hysteresis_exit) : '')));
+      det.append(dBody);
+      body.append(det);
     });
   }
 
-  // 今日命中时间线（原值直出）
   if (tl.length) {
     const fl = div('al-flow');
-    tl.forEach(r => {
+    tl.forEach((r) => {
       const row = div('al-fr');
       row.append(div('t', t8(r.ts)));
       row.append(div('s', (r.dp_id || '') + '　' + (r.theme || '')));
       row.append(div('d', r.trigger_text || '（无 trigger_values）'));
       fl.append(row);
     });
-    box.append(fl);
+    body.append(fl);
   } else if (plan.present) {
-    box.append(div('al-empty',
+    body.append(div('al-empty',
       '今日无命中：评估器在窗口内跑满 60s 一轮也没触发条件，这是正常态（不是数据缺失）。'));
   }
 
   const un = hits.unplanned || [];
   if (un.length) {
-    box.append(div('al-dp-note', '另有命中的 dp 不在今日计划里：' +
-      un.map(u => u.dp_id + ' × ' + u.count + '（最后 ' + t8(u.last_ts) + '）').join('、') +
-      '。计划白天重渲或长期预警额外跑过，原样列出不改口径。'));
+    body.append(div('al-dp-note', '另有命中的 dp 不在今日计划里：'
+      + un.map((u) => u.dp_id + ' × ' + u.count + '（最后 ' + t8(u.last_ts) + '）').join('、')
+      + '。计划白天重渲或长期预警额外跑过，原样列出不改口径。'));
   }
   const cal = dp.caliber || {};
   const src = cal.sources || {};
-  box.append(div('al-dp-note',
-    '只读：命中次数/触发值全部取 wake_events.jsonl 原值，面板不重算条件；计划条目原样展示，不标已满足/未满足。' +
-    '数据源：' + [src.plan, src.events, src.status, src.switch].filter(Boolean).join(' / ')));
+  body.append(div('al-dp-note',
+    '只读：命中次数/触发值全部取 wake_events.jsonl 原值，面板不重算条件；计划条目原样展示，不标已满足/未满足。'
+    + '数据源：' + [src.plan, src.events, src.status, src.switch].filter(Boolean).join(' / ')));
+
+  box.append(body);
   return box;
+}
+
+function makeFoldSection(key, title, pillText, open, onToggleFold, buildBodyFn) {
+  const sec = div('al-fold card pv-card' + (open ? ' is-open' : ''));
+  const hd = div('al-fold-hd');
+  const left = div('al-fold-title');
+  left.append(el('span', 'al-dp-ttl', title));
+  if (pillText) left.append(el('span', 'al-fold-pill', pillText));
+  hd.append(left);
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'al-fold-btn';
+  toggleBtn.textContent = open ? '收起 ▴' : '展开 ▾';
+  toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  toggleBtn.addEventListener('click', () => {
+    if (typeof onToggleFold === 'function') onToggleFold(key);
+  });
+  hd.append(toggleBtn);
+  sec.append(hd);
+
+  if (open) {
+    const body = div('al-fold-body');
+    buildBodyFn(body);
+    sec.append(body);
+  }
+  return sec;
+}
+
+export function renderRecordsArea(data, { st, onToggleFold }) {
+  const d = data || {};
+  const frag = document.createDocumentFragment();
+  const folds = st.folds || {};
+
+  // 1) 决策点与唤醒总开关
+  frag.append(renderDp({ st, onToggleFold }));
+
+  // 2) 今日状态流水（可折叠）
+  const flow = d.flow || [];
+  frag.append(makeFoldSection('flow', '今日状态流水', String(flow.length) + ' 条', folds.flow !== false, onToggleFold, (body) => {
+    const fl = div('al-flow');
+    if (!flow.length) {
+      fl.append(div('al-empty', '今日还没有状态跃迁。监控中的条件进入窗口后会在这里留痕。'));
+      body.append(fl);
+      return;
+    }
+    const cn = {};
+    ((d.enums && d.enums.states) || []).forEach((x) => { cn[x.code] = x.name; });
+    flow.slice(0, 30).forEach((r) => {
+      const row = div('al-fr');
+      row.append(div('t', String(r.ts || '').slice(11)));
+      row.append(div('s', (r.theme || r.dp_id || '') + '　'
+        + (cn[r.from] || r.from || '—') + ' → ' + (cn[r.to] || r.to || '—')
+        + (r.reason ? '　' + r.reason : '')));
+      const dsc = [];
+      (r.trigger_values || []).forEach((t) => dsc.push(t.metric + '=' + fmtNum(t.value, 3)));
+      const dv = r.delivery || {};
+      if (dv.qq) {
+        const qs = { queued: '已入队', sent: '已发出', confirmed: '已确认', failed: '未送达' }[dv.qq.status]
+          || (dv.qq.msg_id ? '已确认' : (dv.qq.ok ? '未确认' : '未送达'));
+        dsc.push('QQ·' + qs + (dv.qq.msg_id ? ' ' + dv.qq.msg_id : ''));
+      }
+      if (dv.wake) dsc.push('唤醒' + (dv.wake.ok ? '✓' : '✗'));
+      row.append(div('d', dsc.join(' · ')));
+      fl.append(row);
+    });
+    body.append(fl);
+  }));
+
+  // 3) 今日异动（只读，可折叠）
+  const todo = d.todo || {};
+  const todoAlerts = todo.alerts || [];
+  const todoItems = todo.todos || [];
+  const todoTotal = todoAlerts.length + todoItems.length;
+  frag.append(makeFoldSection('todo', '今日异动（只读 · alert_todo）', String(todoTotal) + ' 条', Boolean(folds.todo), onToggleFold, (body) => {
+    const td = div('al-todo');
+    todoAlerts.slice(0, 8).forEach((a) => {
+      td.append(div('al-td ' + (a.level === 'danger' ? 'danger' : ''),
+        '· ' + (a.message || '') + (a.ts ? '（' + String(a.ts).slice(11, 16) + '）' : '')));
+    });
+    todoItems.slice(0, 5).forEach((t) => {
+      td.append(div('al-td', '· ' + (t.text || '')));
+    });
+    if (!todoAlerts.length && !todoItems.length) {
+      td.append(div('al-empty', '今日无异动（非盘中快照时这里可能是上一交易日的）。'));
+    }
+    body.append(td);
+  }));
+
+  // 4) 通道诊断与图例说明
+  const nh = d.notify || {};
+  frag.append(div('al-note',
+    '存储：' + ((d.paths && d.paths.store) || '—') + '\n'
+    + 'QQ 通道：' + (nh.configured ? '已配置' : '未配置')
+    + (nh.last_ok_ts ? '，最近成功 ' + nh.last_ok_ts : '')
+    + (nh.consecutive_fails ? '，连续失败 ' + nh.consecutive_fails : '') + '\n'
+    + '徽标：亮 = 防线还在盯着；划掉 = 已触发/已失效；带 ✓ = 收盘确认「回踩不破」；点线边 = 自选池静默派生（只落盘不推送）。'
+    + '按住卡片空白区 0.3s 可拖动调序；默认按离防线最近排序，已触发预警自动置顶高亮。声音开关需手动点击一次以解锁浏览器音频。'));
+
+  return frag;
 }
