@@ -1,143 +1,198 @@
-# 作战面板 v2 · A 股复盘与交易纪律工作台
+# 作战面板 v2（Battle Panel v2）
+
+**A 股板块轮动、主线雷达、K 线复盘与交易纪律一体化本地工作台**
 
 [![tests](https://github.com/svswlove/battle-panel-v2/actions/workflows/tests.yml/badge.svg)](https://github.com/svswlove/battle-panel-v2/actions/workflows/tests.yml)
+![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?logo=fastapi&logoColor=white)
+![Frontend Zero-Build ESM](https://img.shields.io/badge/Frontend-Native%20ESM%20%7C%20Zero%20Build-F7DF1E?logo=javascript&logoColor=black)
+![License MIT](https://img.shields.io/badge/License-MIT-blue)
 
-> A 股板块轮动、选股、K 线、复盘、预警的一体化面板。**薄核 + 插件**架构，**20 个业务插件**各管一块，口径只有一份实现。
+> **薄核 + 19 个业务插件**架构，原生 ES 模块零前端构建，**2300+ 项自动化测试**与双重 AST 架构守门。
 >
-> 定位：给个人交易者用的「看板 + 纪律工具」，不是通用行情终端，也不下真实实盘单。
+> 定位：面向个人交易者的「盘后复盘 + 盘中看板 + 交易纪律」本地工作台——**不是通用券商行情终端，也不下真实实盘单**。内置纯标准库 `--demo` 演示数据工具，零外部依赖即可一键点亮全部界面。
 
-## 这是什么
+---
 
-一个跑在浏览器里的本地工作台（`127.0.0.1:8810`），把盘后到盘中的判断串成一条线：
+## 界面一览
 
-| 域 | 看什么 | 插件（共 20 个） |
-|---|---|---|
-| 板块 | 板块树/排名/贡献分解/结构标签/分钟轨迹（含根兼容路由） | `sector` |
-| 选股 | 盘后快照 + 盘中刷新、筛选偏好、买点信号 | `selection` |
-| 个股 | 日线/分钟/周线 K 线、F10、筹码（L2）、多空状态树、估值 | `kline` `state_tree` `valuation` |
-| 复盘 | 每日复盘 MD 渲染、图表组件、六格摘要、模拟交易账本与撮合引擎 | `review` `paper` `dashboard` |
-| 纪律 | 预警条件单（不下单）、盘中监控、事件台账、运维健康 | `alert` `intraday` `event` `ops` |
-| 自选 | 自选池/分组/富化徽标/关键位（含根读写路由） | `watchlist` |
-| 消息 | 只读按需快讯视图（我的票/可交易/全部/未分类） | `news` |
-| 其他 | 市场温度计、情绪打分、AMV 活跃市值、个股六维打分、概念知识库、大霄观测 | `thermometer` `emotion` `amv` `score` `concept` `daxiao` |
+> 以下 4 张截图均由本仓库内置 `tools/mainline_engine.py --demo` 与 `tools/seed_demo.py` 生成的 **100% 合成演示数据** 渲染，不含任何实盘持仓或真实行情结论。
 
-> 注：原 `compat`、`compat_kline`、`compat_sector`、`compat_watchlist`、`compat_misc` 五个兼容插件已按域吸收进对应业务插件（经 `backend.root_entry` 暴露 `/api/*` 根路由）；`battle_plan_rw` 与急停写入口已退役。
+### 1. 0AMV 主线雷达 v3（主题赛道 · 五段生命周期 · 个股角色分层）
 
-数据口径原则：
+自动归并主题赛道卡片，提供**起势萌芽 / 主升发酵 / 良性回调 / 高位拥挤预警 / 精准避坑 C** 五段周期筛选、拥挤度预警灯、**U40 主龙 / `<40亿微盘` / 容量中军** 三档角色徽章，以及可展开的 L2/L3/核心概念与寄生概念折叠抽屉。
 
-- **一个指标一个 owner**：产物归生产插件，消费方经 core 读，不重算、不跨目录直连；
-- **缺数据就标缺**：宁可 503/空态「数据不可用」，也不编造或用近似值迁就；
-- **插件只经 `ctx` 摸数据**：禁止自连数据库、自连行情源、修改 `sys.path` 或跨插件 `import`（`load_plugin()` 加载期 AST 硬守门）。
+![0AMV 主线雷达 v3 演示界面](docs/images/01_mainline_v3.png)
 
-## 架构
+### 2. K 线 v2 深度复盘工作台（区间筹码 · 划线工具箱 · 多副图）
+
+基于 Lightweight Charts v5 构建的零构建原生 ESM 图表引擎（28 个模块化文件，硬守门单文件 ≤ 600 行、零裸色值）：支持日线/周线/分时多周期、多均线与 KDJ/砖形图/MACD 副图、**右键拖选区间筹码分布（70% 价值区 + POC 高亮，锚定数据坐标随图平移）** 以及左侧完整划线工具箱。
+
+![K 线 v2 与右键区间筹码演示界面](docs/images/02_kline_v2.png)
+
+### 3. 盘后复盘纸面与六格雷达（温度区 · 仓位闸门 · 价量资金共振）
+
+将盘后温度、仓位闸门、多头家数占比与六格分类（持续吸金 / 冷门流入 / 强共振 / 共振流出 / 杠杆背离 / 涨停梯队）收束进纸面阅读视图与结构化表格。
+
+![盘后复盘纸面与六格演示界面](docs/images/03_review_six.png)
+
+### 4. 全链路四泳道动态运维拓扑（19 插件 × 7 数据域 × 41 契约产物）
+
+实时聚合启动守护、后台任务与常驻进程、7 大数据域（41 份契约产物）与 19 个业务插件的健康状态，支持一键追踪故障因果波及链路。
+
+![四泳道动态运维拓扑演示界面](docs/images/04_ops_topology.png)
+
+---
+
+## 核心特性
+
+- **0AMV 主线雷达 v3 & 公开仓脱敏工具链**：私有实盘精调引擎与公开仓完全解耦；仓库内置纯标准库 [`tools/mainline_engine.py`](tools/mainline_engine.py)，支持 `--demo`（常态混合日 & `--scenario bear` 空头防御日）与 `--data-dir`（仅用基础 AMV 份额 + 普通 OHLCV 的开源降级基线），并内置写盘安全护栏防误覆写生产目录。
+- **K 线 v2 复盘引擎**：全量原生 ES 模块 + M3 语义 CSS 变量，零打包即改即刷；内置右键区间筹码、划线持久化、分屏/并列对比、个股评分条与右侧信息抽屉。
+- **统一盘中实时叠加中枢**：[`app/core/live_quotes.py`](app/core/live_quotes.py)（`LiveQuoteHub` 单连接中枢）+ 五态交易时钟 + [`app/shared/live_overlay.py`](app/shared/live_overlay.py) 跨插件叠加，消除盘中及 15:00–16:40 盘后固化过渡期的 T-1 回退问题。
+- **数据口径唯一性与优雅降级**：
+  - **一个指标一个 owner**：产物归生产方，消费插件统一经 `PluginContext` 读取，不跨目录直连、不静默重算；
+  - **缺数据就标缺**：无外部数据时 19 个插件仍可健康挂载，缺失端点如实返回 503/空态，零 500 崩溃；
+  - **双重 AST 架构守门**：加载期 + pytest 拦截插件越权导入 `app.core.*`、篡改 `sys.path`、直连数据库/行情源或追踪运行数据目录。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    UI["浏览器原生 ESM 壳 (app/web/)\n暗黑/白天/护眼 · 悬停预览 · 动效"] <-->|"REST / JSON"| CORE["FastAPI 薄核 (app/core/)\nPluginContext · LiveQuoteHub · TradeClock · Prewarm"]
+    CORE --> PLUGINS["19 个隔离业务插件 (app/plugins/*)\nplugin.json + backend.py + frontend.js + tests/"]
+    PLUGINS -->|"白名单只读 ctx.panel_json / ctx.db_read / ctx.lib"| DATA["只读数据层 (<WS>/data/)\nSQLite 基础库 + 41 份契约 JSON"]
+    DEMO["公开仓纯标准库工具 (tools/)\nmainline_engine.py · seed_demo.py · score_engine.py"] -.->|"--demo / --data-dir 隔离落盘"| DATA
+```
+
+### 目录结构
 
 ```text
 app/
-  core/        薄核总线与只读门面（main / paths / contract / _file_io / quotes / feed / prewarm / trade_clock / amvlive / notify）
-  plugins/     20 个业务插件，每目录一套 plugin.json + backend.py(+root_routes.py) + frontend.js + tests/（paper 引擎已完全归位）
-  web/         独立静态壳 shell.html / shell.js / shell.css / themes.css / legacy/shell.html
-  lib/         随包口径纯函数库（amv_regime / indicators / l2_mf / amv_state_tree / panic_breadth + VENDOR.json）
-docs/          有效契约与运维文档（历史交接件归档在 docs/archive/，基线冻结在 docs/baseline/）
-tools/         域生产脚本（daxiao/ review/ sector/ market_temp/ emotion/ common/ data_sources/ score/ schedule/）与门禁工具
+  core/          薄核总线与只读门面（main / paths / contract / live_quotes / quotes / feed / prewarm / trade_clock / notify）
+  plugins/       19 个业务插件，每目录四件套：plugin.json + backend.py(+root_routes.py) + frontend.js + tests/
+  shared/        跨插件纯只读辅助（live_overlay / holdings / plugin_kit）
+  web/           零构建静态壳（shell.html / shell.js / shell_nav.js / shell_hover_card.js / shell_fx.js / themes.css）
+  lib/           随包口径纯函数库（amv_regime / indicators / l2_mf / amv_state_tree / panic_breadth）
+config/          panel_artifacts.json（41 份数据产物契约清单）
+docs/            契约文档、架构图与 DEMO 截图（docs/images/）
+tools/           公开仓工具链（mainline_engine.py / seed_demo.py / score_engine.py / sanitize_paths.py / shadow_check.py）
 ```
 
-插件通过 `PluginContext` 拿数据，读写与子进程全部走白名单（`app/core/paths.py`）：
+### 19 个业务插件一览
 
-```python
-ctx.panel_json("watchlist")          # 只读生产 JSON（白名单内）
-ctx.db_read("amv_board.db")          # 只读 SQLite（白名单内，query_only=ON）
-ctx.lib("amv_regime").sma            # 口径纯函数库
-ctx.run_subprocess("review_six_build") # 受控白名单子进程
-```
+| 域 | 核心能力 | 插件（共 19 个） |
+|---|---|---|
+| **板块与主线** | 0AMV 主线雷达 v3、资金异动、网格/四象限、成员贡献与分钟轨迹 | `sector` `amv` |
+| **K 线与估值** | K 线 v2（区间筹码/划线/多周期/并列对比）、F10、个股估值 | `kline` `valuation` |
+| **选股与打分** | 盘后/盘中选股与 ETF 筛选、六维打分（纯后端数据插件） | `selection` `score` |
+| **复盘与模拟盘** | 每日复盘纸面/MD 渲染、盘后六格、模拟交易账本与撮合、仪表盘 | `review` `paper` `dashboard` |
+| **纪律与运维** | 条件预警（不下单）、盘中监控、事件台账、四泳道动态运维拓扑 | `alert` `intraday` `event` `ops` |
+| **自选与资讯** | 自选池分组/关键位/实时徽标、概念知识库、只读按需快讯 | `watchlist` `concept` `news` |
+| **市场情绪** | 市场温度计（880008）、情绪打分（纯后端）、大霄观测 | `thermometer` `emotion` `daxiao` |
 
-单插件加载失败不影响整站：core 记录错误并跳过，其余插件照常挂载。
+---
 
 ## 快速开始
 
-需要 Python 3.12+（本地运行环境为 3.14.6）。
+需要 **Python 3.12+**（本地已验证 Python 3.14）。
 
 ```bash
 pip install -r requirements.txt
-python -m uvicorn app.core.main:app --host 127.0.0.1 --port 8810
-# 打开 http://127.0.0.1:8810/v2/
 ```
 
-Windows 也可以直接 `.\run.ps1`。
+### 方式 A：零数据一键体验完整 DEMO（推荐首次尝试）
 
-环境变量：
+无需任何外部数据库或行情客户端，直接生成隔离的合成演示工作区并在独立端口预览全部核心界面：
 
-| 变量 | 含义 | 默认 |
-|---|---|---|
-| `PANEL_V2_WS` | 工作区根（`data/`、`engine/`、`夏天-activity/` 所在） | 项目上溯两级 |
-| `PANEL_V2_DATA_DIR` | 只读生产数据目录 | `<WS>/data` |
-| `PANEL_V2_OUT_DIR` | 面板运行产物/缓存/心跳根目录 | `<WS>/data/panel_v2` |
-| `PANEL_V2_PAPER_DIR` | 模拟交易唯一账本目录 | `<WS>/data/panel_v2/paper` |
-| `PANEL_V2_PLUGINS` | 插件目录 | `app/plugins` |
+```powershell
+# 1. 生成复盘六格与基础板块 DEMO 演示目录（默认隔离在系统临时目录，绝不碰生产数据）
+$demo = Join-Path $env:TEMP "panel_v2_demo"
+python tools/seed_demo.py --out $demo
 
-## 数据层：需要自备（重要）
+# 2. 生成 0AMV 主线雷达 v3 完整 DEMO 快照（常态混合日；可加 --scenario bear 看空头防御日）
+python tools/mainline_engine.py --demo --out (Join-Path $demo "data\panel\amv_mainline_v3_latest.json")
 
-**本仓库只含代码，项目树内零运行数据与产物。** 完整数据需工作区外部 `<WS>/data/` 配合：
+# 3. 指向演示目录启动面板并打开浏览器
+$env:PANEL_V2_WS = $demo
+$env:PANEL_V2_DATA_DIR = Join-Path $demo "data"
+$env:PANEL_V2_OUT_DIR = Join-Path $demo "data\panel_v2"
+$env:PANEL_V2_PAPER_DIR = Join-Path $demo "data\panel_v2\paper"
+python -m uvicorn app.core.main:app --host 127.0.0.1 --port 8811
+# 浏览器打开 http://127.0.0.1:8811/v2/
+```
 
-| 数据 | 位置 | 说明 |
-|---|---|---|
-| 生产快照 JSON | `<WS>/data/panel/*.json` | 自选池、选股快照、预警、AMV 实时快照等 |
-| 板块/行情库 | `<WS>/data/*.db` | `amv_board.db`、`ths_board.db`、`ths_index.db`、`track_pool.db`、`buy_signal.db` |
-| 知识库 | `<WS>/夏天-activity/概念追踪/`、`每日复盘/` | Markdown 目录，复盘页按需渲染 |
-| 面板自产与模拟盘 | `<WS>/data/panel_v2/` | 大霄、温度计、F10 缓存、消息抓取日志、`paper/` 新账本 |
-| 行情客户端 | `eltdx`（可选依赖） | 盘中快照/分钟线/F10；不可用则留空或降级 |
-
-**空目录起壳也能跑**：无上述外部数据时，20 个插件仍可全部健康加载，界面与导航可正常打开，缺数据端点如实返回 503/空态，零 500 崩溃。
-
-### 让面板有数据
-
-| 想干什么 | 怎么做 |
-|---|---|
-| 先看演示数据 | `python tools/seed_demo.py` |
-| 跑六格复盘摘要 | `python tools/review/review_six_build.py --date YYYY-MM-DD` |
-| 每日更新 | 跑 `tools/data_sources/` 下的取数脚本后再跑六格/大霄/温度计脚本 |
-
-### 侧边栏入口
-
-打开 `http://127.0.0.1:8810/v2/` 后，左侧竖排工具按钮为：
-
-- **搜索**：股票 / ETF / 板块模糊检索
-- **标注清单**：页面批注（由 `ops` 持久化到 `<WS>/data/panel_v2/backups/ui_notes/` 及对应后端存储）
-- **设置**：引擎状态灯 / 主题（dark/light/eyecare）/ 字号 / 服务重启与只读急停状态
-
-### 文档地图
-
-| 文档 | 讲什么 |
-|---|---|
-| `docs/PROJECT_MAP.md` | 项目全景图与 20 插件维护清单 |
-| `docs/CONTRACT.md` | 插件总线契约 |
-| `docs/DATA_CONTRACT.md` | 六格数据形状与约束 |
-| `docs/DATA_SOURCES.md` | 数据来源与补齐方式 |
-| `docs/CONTENT_SPEC.md` | 复盘 MD 与概念知识库格式规范 |
-| `docs/review_six_contract.md` | 六格口径定义与阈值 |
-
-## 消息页（`news` 插件）
-
-- 数据源：只读 `data/news/news.db`（由独立仓库 `projects/news-events` 采集）与 `data/panel/focus_levels.json`。
-- 触发方式：原常驻线程 `app/core/news_scheduler.py` 已退役归档至 `docs/archive/retired_code/news_scheduler.py`；当前由 `app/plugins/news/ingest.py` 通过 `ctx.run_subprocess("news_ingest")` 承接页面兜底（落后 75 分钟触发一次）与手动「立即抓取」（60 秒冷却），日志落 `<WS>/data/panel_v2/logs/news_ingest.log`。
-
-## 测试与架构守门
+### 方式 B：空壳启动或接入自有基础数据
 
 ```bash
-python -m pytest app tools -q
+# 空数据目录起壳（19 个插件均可加载，缺数据端点返回 503/空态，零崩溃）
+python -m uvicorn app.core.main:app --host 127.0.0.1 --port 8810
+# Windows 也可直接运行 .\run.ps1
 ```
 
-- 全量测试覆盖 `app/tests`、`app/core/tests`、`app/plugins/*/tests`、`app/lib` 与 `tools/`，CI 与本地统一入口。
-- `app/tests/test_arch_guard.py` + `app/core/contract.py::load_plugin()` 构成运行期 + pytest 双重 AST 架构守门，拦截插件越权 `import app.core.*`、`sys.path` 篡改、跨插件目录读取、直连库/行情源以及仓库追踪 `data/` / `_vis/`；棘轮基线已清零（`tools/arch_guard_baseline.json` 为空）。
-- `tools/shadow_check.py` 与 `tools/cutover_gate.py` 按 `docs/baseline/` 冻结基线硬拦截路由与顶层字段回退及插件写代码。
+若已具备符合 [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) 结构的本地 SQLite 基础库，可运行开源降级版主线引擎：
 
-## 目录与约定
+```bash
+python tools/mainline_engine.py --data-dir /path/to/your_data --out /path/to/output_dir
+```
 
-- 插件四件套：`plugin.json` + `backend.py`（`register(ctx)`，可选 `root_entry` 挂 `/api/*`）+ `frontend.js` + `tests/`。
-- 前端零构建：原生 ES 模块 + M3 语义 CSS 变量，改完刷新即生效；K 线与复盘图表静态资源已随包收敛在 `app/plugins/kline/frontend/` 与 `app/plugins/review/frontend/vendor/`。
-- 桌面外壳 `shell/` 是 .NET + WebView2，可选，不影响网页端使用。
+### 环境变量
 
-## 许可
+| 变量 | 含义 | 默认值 |
+|---|---|---|
+| `PANEL_V2_WS` | 工作区根目录（外部 `data/` 所在） | 项目上溯两级 |
+| `PANEL_V2_DATA_DIR` | 只读数据目录 | `<WS>/data` |
+| `PANEL_V2_OUT_DIR` | 面板运行产物/缓存/心跳根目录 | `<WS>/data/panel_v2` |
+| `PANEL_V2_PAPER_DIR` | 模拟交易账本目录 | `<WS>/data/panel_v2/paper` |
+| `PANEL_V2_PLUGINS` | 插件目录 | `app/plugins` |
+| `PANEL_KLINE_LOCAL` | `1` 时日线优先读本地 `track_pool.db` | `0` |
+| `PANEL_V2_LIVE_QUOTES` | `1` 时启用盘中 `LiveQuoteHub`（需可选 `eltdx`） | 按需启用 |
 
-MIT，见 `LICENSE`。
+---
 
-**不构成投资建议。** 本项目是行情展示与纪律工具，收益与风险都由使用者自己承担。
+## 数据层与开源边界
+
+**本公开仓库仅包含代码与演示工具，项目树内零运行数据、零私有策略参数与零实盘账本。**
+
+| 数据类 | 位置 | 说明 |
+|---|---|---|
+| 契约快照 JSON | `<WS>/data/panel/*.json` | 主线雷达 v3、复盘六格、自选池、选股快照、预警待办、运维状态等（共 41 份契约定义于 `config/panel_artifacts.json`） |
+| 基础 SQLite 库 | `<WS>/data/*.db` | `amv_board.db`、`ths_board.db`、`ths_index.db`、`track_pool.db`、`buy_signal.db` |
+| 知识库 Markdown | `<WS>/夏天-activity/`（可自定义） | 每日复盘与概念追踪目录，复盘/概念页按需只读渲染 |
+| 面板自产与模拟盘 | `<WS>/data/panel_v2/` | 温度计、大霄、F10/实时缓存、`paper/` 模拟账本 |
+
+---
+
+## 测试、架构守门与脱敏检查
+
+```bash
+# 全仓 Python 测试（与 GitHub Actions CI 一致）
+python -m pytest app tools -q
+
+# 公开仓路径脱敏扫描（统计模式，加 --apply 执行清理）
+python tools/sanitize_paths.py
+```
+
+- **AST 架构守门**：`app/tests/test_arch_guard.py` 与 `app/core/contract.py::load_plugin()` 双重拦截插件越权导入、修改 `sys.path`、直连库/行情源及 git 追踪运行数据目录，棘轮基线已清零。
+- **前端 ESM 与契约守门**：`app/tests/test_fe_esm_syntax.py`、`app/plugins/kline/tests/test_kline_v2_contract.py`、`tools/test_mainline_engine.py`、`tools/shadow_check.py`。
+
+---
+
+## 文档导航
+
+| 文档 | 说明 |
+|---|---|
+| [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md) | 项目全景图与插件维护清单 |
+| [`docs/CONTRACT.md`](docs/CONTRACT.md) | 插件总线与 `PluginContext` 契约 |
+| [`docs/UNIFIED_LIVE_QUOTES_ARCH.md`](docs/UNIFIED_LIVE_QUOTES_ARCH.md) | 统一盘中实时行情中枢架构设计 |
+| [`docs/DATA_CONTRACT.md`](docs/DATA_CONTRACT.md) | 复盘六格数据形状与约束 |
+| [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | 数据来源与自备库补齐方式 |
+| [`docs/CONTENT_SPEC.md`](docs/CONTENT_SPEC.md) | 复盘 MD 与概念知识库格式规范 |
+
+---
+
+## 许可与免责声明
+
+- 开源协议：[MIT License](LICENSE)。
+- **不构成任何投资建议**：本项目仅作为个人行情展示、复盘整理与交易纪律辅助工具，所有投资决策、收益与风险均由使用者自行承担。
