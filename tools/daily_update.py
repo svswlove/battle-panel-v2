@@ -87,12 +87,13 @@ KLINE_PY = ROOT / "tools" / "data_sources" / "build_kline.py"
 AMV_PY = ROOT / "tools" / "amv_engine.py"
 SENTIMENT_PY = ROOT / "tools" / "data_sources" / "build_sentiment.py"
 PANIC_PY = ROOT / "tools" / "data_sources" / "build_panic_breadth.py"
+HCL_PY = ROOT / "tools" / "data_sources" / "build_hcl.py"
 INDEX_880008_PY = ROOT / "tools" / "market_temp" / "index_880008_daily.py"
 SIX_PY = ROOT / "tools" / "review" / "review_six_build.py"
 DAXIAO_PY = ROOT / "tools" / "daxiao" / "jzz_build.py"
 MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
 
-STEPS: Tuple[str, ...] = ("boards", "kline", "amv", "sentiment", "panic", "index880008", "six")
+STEPS: Tuple[str, ...] = ("boards", "kline", "amv", "sentiment", "panic", "hcl", "index880008", "six")
 OPTIONAL_STEPS: Tuple[str, ...] = ("daxiao", "mainline")
 STEP_TITLE = {
     "boards": "板块骨架（清单 / 成分 / 初始份额）",
@@ -101,6 +102,7 @@ STEP_TITLE = {
     "amv": "AMV v9 活跃市值引擎 + 三件套（amv_board.db / regime / breadth / cap / all_a）",
     "sentiment": "涨停池 + 情绪 + 两市成交额",
     "panic": "恐慌广度（panic_breadth.json）",
+    "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
     "index880008": "全 A 880008 日线序列（index_880008_series.json）",
     "six": "六格生成器",
     "daxiao": "大小盘剪刀差（可选 --with-daxiao）",
@@ -113,6 +115,7 @@ SKIP_ALIAS = {
     "amv": "amv", "amv_engine": "amv",
     "sentiment": "sentiment", "senti": "sentiment", "s": "sentiment",
     "panic": "panic", "panic_breadth": "panic",
+    "hcl": "hcl", "hcl_latest": "hcl",
     "index880008": "index880008", "880008": "index880008", "all_a": "index880008",
     "six": "six", "review": "six", "review_six": "six", "review_six_build": "six",
     "daxiao": "daxiao", "jzz": "daxiao",
@@ -128,6 +131,7 @@ REQUIRED = {
     "amv": False,
     "sentiment": False,
     "panic": False,
+    "hcl": False,
     "index880008": False,
     "six": True,
     "daxiao": False,
@@ -422,6 +426,8 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
         return [py, str(SENTIMENT_PY)] + (["--date", date] if date else []) + common
     if step == "panic":
         return [py, str(PANIC_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--append"]
+    if step == "hcl":
+        return [py, str(HCL_PY), "--data-dir", str(data_dir)] + (["--date", date] if date else [])
     if step == "index880008":
         return [py, str(INDEX_880008_PY), "--out", str(panel_dir / "index_880008_series.json")]
     if step == "daxiao":
@@ -458,6 +464,8 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
                 data_dir / "track_pool.db", data_dir / "ths_index.db"]
     if step == "panic":
         return [panel_dir / "panic_breadth.json"]
+    if step == "hcl":
+        return [data_dir / "hcl_latest.json"]
     if step == "index880008":
         return [panel_dir / "index_880008_series.json"]
     if step == "daxiao":
@@ -747,7 +755,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     step.status = DEGRADED
                     step.note = (step.note or f"退出码 {step.exit_code}") + " · 沿用已有份额口径继续"
-            elif name in ("kline", "sentiment", "panic", "index880008", "daxiao", "mainline"):
+            elif name in ("kline", "sentiment", "panic", "hcl", "index880008", "daxiao", "mainline"):
                 if step.exit_code == 0:
                     step.status = OK
                 else:
