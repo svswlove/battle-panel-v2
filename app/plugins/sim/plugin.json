@@ -1,0 +1,74 @@
+{
+  "manifest_version": 1,
+  "id": "sim",
+  "name": "模拟道场",
+  "version": "1.0.0",
+  "min_core_version": "0.4.0",
+  "enabled": true,
+  "kind": "domain",
+  "nav": {
+    "label": "模拟道场",
+    "icon": "<path d='M4 17V7m0 5h3m13 5V7m0 5h-3M9 5v14m0-10h6v6H9z'/>",
+    "order": 42
+  },
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 15000,
+    "permissions": []
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": [
+      {
+        "id": "sim.main",
+        "title": "模拟道场",
+        "slot": "main",
+        "order": 42
+      }
+    ]
+  },
+  "data": {
+    "read": [
+      "track_pool.db",
+      "amv_board.db",
+      "ths_board.db",
+      "ths_index.db",
+      "news.db"
+    ],
+    "parquet": [
+      "tdx_5m",
+      "tdx_1m"
+    ],
+    "panel": [
+      "amv_regime_latest",
+      "position_cap_latest",
+      "amv_live_sector_track",
+      "panic_breadth",
+      "index_flow_series_880008",
+      "watchlist",
+      "watchlist_quotes",
+      "battle_plan",
+      "focus_levels",
+      "alert_plan_persistent"
+    ],
+    "json": [
+      "stock_names"
+    ],
+    "text": [
+      "daily_review"
+    ],
+    "lib": [
+      "amv_regime",
+      "indicators"
+    ],
+    "quotes": true,
+    "feed": false,
+    "paper": false,
+    "outputs": [
+      "thermometer"
+    ]
+  },
+  "config": {},
+  "depends": []
+}

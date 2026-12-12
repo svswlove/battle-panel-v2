@@ -1,6 +1,6 @@
 # panel-v2 Plugin Index (`PLUGIN_INDEX`)
 
-All 19 enabled domain plugins under `app/plugins/`, verified against each `plugin.json` and directory layout.
+All 20 enabled domain plugins under `app/plugins/`, verified against each `plugin.json` and directory layout.
 
 > Phase 3 status notes:
 > - `state_tree` retired (along with `kline/overlay.js` unused fallback and `review` old chart chain `review_chart.py` / `chart_*.py`).
@@ -31,6 +31,7 @@ All 19 enabled domain plugins under `app/plugins/`, verified against each `plugi
 | `score` | 0.2.0 | `None` | No | — (backend-only) | — | `backend.py` | — | `read-only` | `app/plugins/score/tests` |
 | `sector` | 0.6.10 | `None` | Yes (`root_routes.py`) | `sector.board` `[main:10]` | Yes | `backend.py`, `cards.py`, `flow.py`, `members.py`, `minute.py`, `ranks.py`, `root_routes.py`, `store.py`, `track.py` | `frontend.js`, `frontend/{board,board_ui,compute,detail,detail_render,legacy.css,views}.js` | `read-only` (`read:[5 DBs]`, `quotes:true`) | `app/plugins/sector/tests` |
 | `selection` | 0.2.0 | `None` | No | `selection.main` `[main:55]` | Yes | `backend.py`, `etf.py`, `pool.py` | `frontend.js`, `frontend/{cells,css,etf,live,panels,prefs}.js` | `write:[selection_filter,selection_pool]`, `quotes:true` | `app/plugins/selection/tests` |
+| `sim` | 1.0.0 | `None` | No | `sim.main` `[main:42]` | Yes | `backend.py`, `store.py`, `matching.py`, `analytics.py`, `market_data.py`, `dojo.py`, `replay.py`, `paper_bridge.py` | `frontend.js`, `frontend/*.js` | `read-only` (`read:[5 DBs]`, `parquet:[tdx_5m,tdx_1m]`, `text:[daily_review]`, `quotes:true`, hooks:`sim.*`+`paper.service`) | `app/plugins/sim/tests` |
 | `thermometer` | 0.1.0 | `None` | No | `thermometer.main` `[main:74]` | Yes | `backend.py`, `breadth.py`, `dims.py`, `dims_flow.py` | `frontend.js`, `frontend/{charts,css,helpers,sections}.js` | `read-only` (`read:[track_pool.db]`, `panel:[panic_breadth,index_flow_series_880008]`, `quotes:true`) | `app/plugins/thermometer/tests` |
 | `valuation` | 0.2.6 | `None` | No | `valuation.main` `[main:75]` | Yes | `backend.py` | `frontend.js`, `frontend/skin.js` | `read-only` | `app/plugins/valuation/tests` |
 | `watchlist` | 0.3.2 | `None` | Yes (`root_routes.py`) | `watchlist.main` `[main:50]` | Yes | `backend.py`, `enrich.py`, `mutations.py`, `quotes.py`, `root_routes.py`, `store.py` | `frontend.js`, `frontend/{actions,css,render,spark}.js` | `write:[watchlist]`, `misc:[watchlist_enrich_cache]`, `quotes:true` | `app/plugins/watchlist/tests` |

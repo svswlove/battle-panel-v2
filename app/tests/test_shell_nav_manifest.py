@@ -125,9 +125,26 @@ def test_shell_nav_registers_tab_from_manifest_without_editing_shell_js(tmp_path
     assert "<circle" in by_key["alert::alert.main"]["svg"]
 
 
+ORIGINAL_13_NAV_KEYS = [
+    "dashboard::dashboard.main",
+    "alert::alert.main",
+    "intraday::intraday.main",
+    "event::event.main",
+    "sector::sector.board",
+    "concept::concept.main",
+    "review::review.main",
+    "watchlist::watchlist.main",
+    "selection::selection.main",
+    "thermometer::thermometer.main",
+    "valuation::valuation.main",
+    "daxiao::daxiao.main",
+    "ops::ops.main",
+]
+
+
 @pytest.mark.skipif(not NODE_BIN, reason="node unavailable")
-def test_live_plugins_keep_exact_13_nav_tabs_in_order() -> None:
-    """现网 25 插件通过 /_plugins 传给 shell.js navItems，保持既有 13 个页签顺序不变。"""
+def test_live_plugins_keep_exact_14_nav_tabs_in_order() -> None:
+    """现网 20 插件通过 /_plugins 传给 shell_nav.js navItems，含 sim(order=42) 精确 14 页签顺序。"""
     plugins = TestClient(core_main.create_app()).get("/_plugins").json()["plugins"]
     items = _run_node_nav(plugins)
     assert [it["key"] for it in items] == [
@@ -135,6 +152,7 @@ def test_live_plugins_keep_exact_13_nav_tabs_in_order() -> None:
         "alert::alert.main",
         "intraday::intraday.main",
         "event::event.main",
+        "sim::sim.main",
         "sector::sector.board",
         "concept::concept.main",
         "review::review.main",
@@ -145,3 +163,18 @@ def test_live_plugins_keep_exact_13_nav_tabs_in_order() -> None:
         "daxiao::daxiao.main",
         "ops::ops.main",
     ]
+    by_key = {it["key"]: it for it in items}
+    assert by_key["sim::sim.main"]["label"] == "模拟道场"
+
+
+@pytest.mark.skipif(not NODE_BIN, reason="node unavailable")
+def test_unplugging_sim_restores_exact_13_nav_tabs_in_order() -> None:
+    """拔出或禁用 sim 插件后，shell_nav.js 侧栏精确恢复原有 13 个页签顺序。"""
+    plugins = TestClient(core_main.create_app()).get("/_plugins").json()["plugins"]
+    without_sim = [p for p in plugins if p.get("id") != "sim"]
+    disabled_sim = [
+        (dict(p, enabled=False) if p.get("id") == "sim" else p)
+        for p in plugins
+    ]
+    assert [it["key"] for it in _run_node_nav(without_sim)] == ORIGINAL_13_NAV_KEYS
+    assert [it["key"] for it in _run_node_nav(disabled_sim)] == ORIGINAL_13_NAV_KEYS
