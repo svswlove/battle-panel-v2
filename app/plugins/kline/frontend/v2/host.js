@@ -19,6 +19,7 @@ import { mountF10Drawer } from './drawer_f10.js?v=0.9.68';
 import { mountOrderDrawer } from './drawer_order.js?v=0.9.68';
 import { dispatchOpenSector, mountOverviewPanel, renderBoardStrip } from './split_info.js?v=0.9.68';
 import { createHostChrome, describeIntradayEmpty, fmtDate8 } from './host_chrome.js?v=0.9.68';
+import { createHostAddons, fetchCandleProgressive } from './host_addons.js?v=0.9.68';
 
 const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']);
 const ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' });
@@ -30,7 +31,7 @@ const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.i
 const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch (e) { return null; } };
 const lsSet = (k, v) => { try { if (typeof localStorage !== 'undefined') localStorage.setItem(k, String(v)); } catch (e) {} };
 const isEditable = (el) => !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '')));
-const candleSig = (p) => { const a = p?.bars || [], l = a[a.length - 1]; return [a.length, l?.t || l?.date, l?.c, l?.v, p?.mf?.main?.length || 0].join('|'); };
+const candleSig = (p) => { const a = p?.bars || [], l = a[a.length - 1]; return [a.length, l?.t || l?.date, l?.c, l?.v, p?.mf?.['主力资金']?.length || p?.mf?.main?.length || 0].join('|'); };
 const intradaySig = (p) => {
   if (!p) return '';
   if (Array.isArray(p.days)) return 'm|' + p.days.length + '|' + p.days.map((d) => (d.date || '') + ':' + (d.points?.length || 0)).join(',');
@@ -91,7 +92,7 @@ export function createKlineHost(store, dataCache, opts) {
         .forEach((c) => lines.push({ price: Number(c.trigger.price), color: 'var(--purple-300)', label: '条件 ' + Number(c.trigger.price).toFixed(2), kind: 'cond' }));
     }
     if (t.alerts !== false && lastAlerts.length) lastAlerts.filter((a) => a.kind === 'price' && num(a.price) > 0 && a.enabled)
-      .forEach((a) => lines.push({ price: Number(a.price), color: 'var(--mf-orange)', label: (a.op === '>' ? '突破 ' : '跌破 ') + Number(a.price).toFixed(2), kind: 'alert', dp_id: a.dp_id }));
+      .forEach((a) => lines.push({ price: Number(a.price), color: 'var(--mf-orange)', label: (a.op === '>' ? '突破 ' : '跌破 ') + Number(a.price).toFixed(2), kind: 'alert', dp_id: a.dp_id, visible: addons ? addons.isAlertVisible(a.dp_id) : true }));
     candleChart.setExtraLines(lines); intradayChart.setExtraLines(lines);
   }
   function updatePaneFocusUi() {
@@ -188,8 +189,8 @@ export function createKlineHost(store, dataCache, opts) {
       if (chrome.isSearchOpen()) return chrome.closeSearch();
       if (dlg && !dlg.hidden) return overlays.closeMenus();
       if (drawings.getActiveTool()) return drawings.setActiveTool(null);
-      if (overlays.isMenuOpen() || indPanel.isOpen() || chrome.isMinutePopOpen() || compareView.isPopoverOpen() || closeDrawingPop()) {
-        overlays.closeMenus(); indPanel.close(); chrome.closePopovers(); compareView.closePopovers(); return;
+      if (overlays.isMenuOpen() || indPanel.isOpen() || chrome.isMinutePopOpen() || compareView.isPopoverOpen() || addons.isPopoverOpen() || closeDrawingPop()) {
+        overlays.closeMenus(); indPanel.close(); chrome.closePopovers(); compareView.closePopovers(); addons.closePopovers(); return;
       }
       if (drawings.hasActiveMode()) { drawings.clearRange(); try { win?.__KLINE_DRAW?.clearSelection?.(); } catch (e) {} return; }
       if (st.focusMode) return store.toggleFocus(false);
@@ -239,7 +240,7 @@ export function createKlineHost(store, dataCache, opts) {
   });
   const overlays = createOverlayController(store, dataCache, {
     onToast: (m, k) => chrome.showToast(m, k), onWatchChange: (on) => chrome.setWatchActive(on),
-    onAlertsChange: (list) => { lastAlerts = Array.isArray(list) ? list : []; syncExtraLines(); },
+    onAlertsChange: (list) => { lastAlerts = Array.isArray(list) ? list : []; addons?.setAlerts?.(lastAlerts); syncExtraLines(); },
     onOrder: handlePickOrder, onCompare: () => store.setViewMode('compare'), onResetView: () => candleChart.resetView(), onRefresh: (f) => refresh(!!f),
   });
   overlays.mount(chrome.els.stage);
@@ -257,7 +258,7 @@ export function createKlineHost(store, dataCache, opts) {
     onCrosshair: (info) => {
       const st = stNow();
       if (st.viewMode === 'compare' || (st.viewMode === 'single' && isIntradayPeriod(st.period))) return;
-      if (!info) { if (lastDefaultCandle) chrome.renderCandleHud(lastDefaultCandle.bar, lastDefaultCandle.prev, lastDefaultCandle.ind, st.settings); return; }
+      addons?.onCrosshair?.(info); if (!info) { if (lastDefaultCandle) chrome.renderCandleHud(lastDefaultCandle.bar, lastDefaultCandle.prev, lastDefaultCandle.ind, st.settings); return; }
       chrome.renderCandleHud(info.bar, info.prevBar, info.indicators, st.settings);
     },
     isDrawingActive: () => !!drawings.getActiveTool(),
@@ -294,6 +295,7 @@ export function createKlineHost(store, dataCache, opts) {
     onContextMenu: (ev, info) => overlays.openContextMenu(ev, Object.assign({}, info, { period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd') })),
   });
   drawings.attach(candleChart.getLcHandle(), chrome.els.candlePane);
+  const addons = createHostAddons({ store, chrome, candleChart, overlays, onSyncExtraLines: syncExtraLines });
 
   const compareView = createCompareView(chrome.els.comparePane, store, dataCache, {
     onSelectStock: (code, name, sortedList) => { store.setViewMode('single'); store.switchStock(code, name, { list: sortedList }); },
@@ -368,7 +370,7 @@ export function createKlineHost(store, dataCache, opts) {
       if (st.viewMode === 'single') chrome.updateQuote(last.close, pct);
       overviewDrawer.setLiveQuote(code, { last: last.close, change_pct: pct, pre_close: prev ? prev.close : null, turnover: last.turnover });
       lastDefaultCandle = { bar: last, prev, ind: candleChart.getIndicatorsAt(kd.length - 1) || { yellow: last.yellow, white: last.white } };
-      chrome.renderCandleHud(last, prev, lastDefaultCandle.ind, st.settings); updateCandleFootNote(data.notice);
+      addons.onCandleData(kd, lastDefaultCandle.ind); chrome.renderCandleHud(last, prev, lastDefaultCandle.ind, st.settings); updateCandleFootNote(data.notice);
     }
   }
   function loadCandleOverlays(code, period, seq) {
@@ -458,20 +460,18 @@ export function createKlineHost(store, dataCache, opts) {
 
     if (showCandle) {
       const chipsOn = !!(st.settings?.tools?.chips) && !st.isTi && !st.isMarketIndex;
-      const cKey = code + '|' + cPeriod + '|' + (incMf ? 1 : 0) + '|' + (chipsOn ? 1 : 0); lastCandleHasMf = incMf; lastCandleHasChips = chipsOn;
-      tasks.push(dataCache.getCandle(code, cPeriod, {
-        limit: (cPeriod === 'd' && chipsOn) ? 480 : 240, includeMf: incMf, includeChipsMeta: chipsOn, mfLookback: st.settings?.sub?.mfLookback, scope: 'main', force: !!o.force, softLive: !!o.softLive,
-        onRevalidate: (fresh) => {
-          if (destroyed || seq !== loadSeq || stNow().code !== code) return;
-          const sig = candleSig(fresh); if (sig === lastCandleSig && cKey === lastCandleKey) return;
-          lastCandleSig = sig; lastCandleKey = cKey; paintCandlePayload(code, cPeriod, fresh, { soft: true, preserveRange: true });
+      lastCandleHasMf = incMf; lastCandleHasChips = chipsOn;
+      const paintSoft = (d, k) => { if (destroyed || seq !== loadSeq || stNow().code !== code) return; const sig = candleSig(d); if (sig === lastCandleSig && k === lastCandleKey) return; lastCandleSig = sig; lastCandleKey = k; paintCandlePayload(code, cPeriod, d, { soft: true, preserveRange: true }); };
+      tasks.push(fetchCandleProgressive(dataCache, code, cPeriod, { limit: (cPeriod === 'd' && chipsOn) ? 480 : 240, includeMf: incMf, includeChipsMeta: chipsOn, mfLookback: st.settings?.sub?.mfLookback, isTi: st.isTi, soft: !!o.soft, force: !!o.force, softLive: !!o.softLive }, {
+        onRevalidate: paintSoft,
+        onMf: paintSoft,
+        onMain: (data, key) => {
+          if (destroyed || seq !== loadSeq) return false;
+          const sig = candleSig(data); if (o.soft && sig === lastCandleSig && key === lastCandleKey) return true;
+          lastCandleSig = sig; lastCandleKey = key; paintCandlePayload(code, cPeriod, data, { soft: !!o.soft, preserveRange: !!o.soft }); loadCandleOverlays(code, cPeriod, seq);
+          if (cPeriod === 'w' && chipsOn && !st.isEtf) dataCache.getCandle(code, 'd', { limit: 480, includeMf: false, includeChipsMeta: true, scope: 'main_aux' }).then((dRes) => { if (!destroyed && seq === loadSeq && stNow().code === code) candleChart.setChipDailyData?.(code, dRes); }).catch(() => {});
+          return true;
         },
-      }).then((data) => {
-        if (destroyed || seq !== loadSeq) return;
-        const sig = candleSig(data); if (o.soft && sig === lastCandleSig && cKey === lastCandleKey) return;
-        lastCandleSig = sig; lastCandleKey = cKey; paintCandlePayload(code, cPeriod, data, { soft: !!o.soft, preserveRange: !!o.soft });
-        loadCandleOverlays(code, cPeriod, seq);
-        if (cPeriod === 'w' && chipsOn && !st.isEtf) dataCache.getCandle(code, 'd', { limit: 480, includeMf: false, includeChipsMeta: true, scope: 'main_aux' }).then((dRes) => { if (!destroyed && seq === loadSeq && stNow().code === code) candleChart.setChipDailyData?.(code, dRes); }).catch(() => {});
       }).catch((err) => { if (err?.name !== 'AbortError' && !destroyed && seq === loadSeq && st.viewMode === 'single') chrome.setNotice('K 线加载失败', err.message || String(err), '重试', () => refresh(true)); }));
     }
     if (showIntra) {
@@ -552,29 +552,27 @@ export function createKlineHost(store, dataCache, opts) {
     }),
     store.on('reload', (o) => refresh(!!(o && o.force))),
     store.on('notice', (msg) => chrome.showToast(msg, 'warn')),
-    watchTheme(() => { candleChart.applyTheme(); intradayChart.applyTheme(); }, doc),
+    watchTheme(() => { candleChart.applyTheme(); intradayChart.applyTheme(); addons.applyTheme(); }, doc),
   );
 
   // 7. Public Lifecycle API
   function open(opt) {
-    const o = opt || {}, cur = stNow(), code = String(o.code || cur.code || '').trim();
+    const o = opt || {}, ov = addons.resolveOpen(o), cur = stNow(), code = String(o.code || cur.code || '').trim();
     if (!code) return false;
     const nextList = Array.isArray(o.list) && o.list.length ? o.list : (cur.open && cur.list.length ? cur.list : []);
-    const nextMode = o.viewMode || (cur.open && cur.viewMode === 'compare' ? 'single' : (cur.viewMode || 'single'));
+    const nextMode = ov.viewMode || (cur.open && cur.viewMode === 'compare' ? 'single' : (cur.viewMode || 'single'));
     if (!embedded) { chrome.root.style.display = 'flex'; win?.__v2Overlay?.push?.('kline'); }
     opening = true;
-    try { store.openStock({ code, name: o.name || '', list: nextList, period: o.period, intradayDate: o.intradayDate, viewMode: nextMode }); }
-    finally { opening = false; }
+    try { store.openStock({ code, name: o.name || '', list: nextList, period: ov.period, intradayDate: o.intradayDate, viewMode: nextMode }); } finally { opening = false; }
     if (!remoteLoaded) { remoteLoaded = true; store.loadRemoteSettings?.(); }
     chrome.syncAll(); if (stNow().leftListOpen) chrome.renderList(false);
-    startLive(); loadCurrent({ force: false });
-    return true;
+    startLive(); loadCurrent({ force: false }); return true;
   }
   function close() {
     if (repeatTimer) { clearTimeout(repeatTimer); repeatTimer = 0; }
     if (prefetchTimer) { clearTimeout(prefetchTimer); prefetchTimer = 0; }
     repeatCoalescing = false; stopLive(); ['main', 'main_base', 'main_aux', 'vol_profile', 'more'].forEach((s) => dataCache.abortScope(s));
-    chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); drawings.setActiveTool(null); drawings.clearRange();
+    chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
     if (cmpMounted) { cmpMounted = false; lastCmpListKey = ''; compareView.unmount(); }
     store.close(); if (!embedded) { chrome.root.style.display = 'none'; win?.__v2Overlay?.pop?.('kline'); }
   }
@@ -589,10 +587,9 @@ export function createKlineHost(store, dataCache, opts) {
   }
   function destroy() {
     if (destroyed) return;
-    destroyed = true; close();
-    cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
+    destroyed = true; close(); cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
     [overviewDrawer, quoteDrawer, scoreDrawer, f10Drawer, orderDrawer, compareView].forEach((d) => d.unmount());
-    [drawings, overlays, indPanel, candleChart, intradayChart, chrome].forEach((d) => d.destroy());
+    [drawings, overlays, indPanel, candleChart, intradayChart, chrome, addons].forEach((d) => d.destroy());
   }
   function mountEmbedded(el, opt) { const sub = createKlineHost(store, dataCache, Object.assign({}, cfg, { embedded: true, container: el })); if (opt && opt.code) sub.open(opt); return sub; }
   return { open, close, refresh, mountEmbedded, destroy, getStore: () => store, getChrome: () => chrome };

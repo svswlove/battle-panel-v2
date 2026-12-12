@@ -2,6 +2,10 @@
 """kline 五档盘口、筹码峰与逐笔压缩模块（plugin 与 root 路径共用）。"""
 from __future__ import annotations
 
+import copy
+import threading
+import time
+import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -19,6 +23,54 @@ _now_str = _C._now_str
 _slots = _C._slots
 QUOTE5_MAX_LEVELS = _C.QUOTE5_MAX_LEVELS
 QUOTE5_TICKS = _C.QUOTE5_TICKS
+
+_Q5_MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, Dict[str, Any]]] = {}
+_Q5_MEMO_LOCK = threading.Lock()
+_Q5_MEMO_MAX = 128
+_Q5_POSTCLOSE_TTL_S = 1800.0
+
+
+def _weak(obj: Any) -> Any:
+    if obj is None:
+        return None
+    try:
+        return weakref.ref(obj)
+    except TypeError:
+        return None
+
+
+def _same_obj(ref: Any, obj: Any) -> bool:
+    return ref is None or ref() is obj
+
+
+def _q5_memo_get(key: Tuple[Any, ...], ctx: Any, q: Any) -> Optional[Dict[str, Any]]:
+    now_mono = time.monotonic()
+    with _Q5_MEMO_LOCK:
+        hit = _Q5_MEMO.get(key)
+        if hit is not None:
+            if now_mono < hit[0] and _same_obj(hit[2], ctx) and _same_obj(hit[3], q):
+                return copy.deepcopy(hit[4])
+            _Q5_MEMO.pop(key, None)
+    return None
+
+
+def _q5_memo_put(key: Tuple[Any, ...], ctx: Any, q: Any, payload: Dict[str, Any]) -> None:
+    ts_now = time.monotonic()
+    snap = copy.deepcopy(payload)
+    with _Q5_MEMO_LOCK:
+        if key not in _Q5_MEMO and len(_Q5_MEMO) >= _Q5_MEMO_MAX:
+            expired = [
+                k for k, v in _Q5_MEMO.items()
+                if ts_now >= v[0]
+                or (v[2] is not None and v[2]() is None)
+                or (v[3] is not None and v[3]() is None)
+            ]
+            for k in expired:
+                _Q5_MEMO.pop(k, None)
+            if len(_Q5_MEMO) >= _Q5_MEMO_MAX:
+                oldest = min(_Q5_MEMO, key=lambda k: _Q5_MEMO[k][1])
+                _Q5_MEMO.pop(oldest, None)
+        _Q5_MEMO[key] = (ts_now + _Q5_POSTCLOSE_TTL_S, ts_now, _weak(ctx), _weak(q), snap)
 
 
 def _fmt_hhmmss(raw: Any) -> Optional[str]:
@@ -109,6 +161,25 @@ def build_quote5(ctx: Any, ts_code: str, *, include_ok: bool = False) -> Dict[st
     """五档盘口（plugin 版含 `ok` 字段，root 版不含 `ok` 字段）。"""
     code, glb = _resolve_code_and_glb(ctx, ts_code, plugin_mode=include_ok)
     q = _qs(ctx)
+    postclose = _C._is_postclose(ctx)
+    cache_d8 = _C._cache_date8(ctx)
+    mode_tag = "p" if include_ok else "r"
+    memo_key = (id(ctx), id(q), mode_tag, glb, cache_d8)
+    cache_name = "quote5_%s_%s_%s" % (mode_tag, glb, cache_d8) if postclose else ""
+    if postclose:
+        hit_mem = _q5_memo_get(memo_key, ctx, q)
+        if hit_mem is not None:
+            return hit_mem
+        try:
+            hit_disk = ctx.cache_read(cache_name)
+        except Exception:  # noqa: BLE001
+            hit_disk = None
+        if isinstance(hit_disk, dict) and hit_disk.get("v") == 1 and hit_disk.get("date8") == cache_d8:
+            cached = hit_disk.get("payload")
+            if (isinstance(cached, dict) and cached.get("last") is not None
+                    and bool(cached.get("asks") or cached.get("bids"))):
+                _q5_memo_put(memo_key, ctx, q, cached)
+                return copy.deepcopy(cached)
     aux = q.stock_aux(glb) or {}
     rec = q.depth(glb)
     out: Dict[str, Any] = {
@@ -171,6 +242,12 @@ def build_quote5(ctx: Any, ts_code: str, *, include_ok: bool = False) -> Dict[st
 
     raw_ticks = q.today_ticks(glb) if include_ok else _ticks(ctx, glb)
     out["ticks"] = _recent_ticks(list(raw_ticks), QUOTE5_TICKS)
+    if postclose and cache_name and out["last"] is not None and (out["asks"] or out["bids"]):
+        _q5_memo_put(memo_key, ctx, q, out)
+        try:
+            ctx.cache_write(cache_name, {"v": 1, "date8": cache_d8, "payload": out})
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 

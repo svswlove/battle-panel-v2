@@ -60,7 +60,6 @@ _WARN_RE = re.compile(
 # source_key 用于从 _pulse_source_paths() 定位文件
 _PULSE_FILE_SPECS: Tuple[Tuple[str, str, int, int], ...] = (
     ("daemon:tick_feed", "tick_feed_status", 15, 60),
-    ("daemon:exit_executor", "exit_executor_status", 15, 60),
     ("daemon:wake_eval", "wake_eval_status", 30, 90),
     ("daemon:alert_eval", "alert_eval_status", 30, 90),
     ("daemon:watchdog", "watchdog_state", 60, 180),
@@ -124,7 +123,6 @@ def _pulse_source_paths() -> Dict[str, Path]:
     ops_path = paths.READABLE_PANEL.get("ops") or (paths.PANEL_DIR / "ops_status.json")
     return {
         "tick_feed_status": paths.STATE_DIR / "tick_feed_status.json",
-        "exit_executor_status": paths.STATE_DIR / "exit_executor_status.json",
         "wake_eval_status": paths.STATE_DIR / "wake_eval_status.json",
         "alert_eval_status": paths.STATE_DIR / "alert_eval_status.json",
         "watchdog_state": paths.STATE_DIR / "watchdog_state.json",

@@ -492,7 +492,7 @@ def test_daemon_health_after_hours_idle_vs_error(tmp_path: Path, monkeypatch: py
         {"id": "D04", "name": "dashboard_builder", "group": "引擎常驻", "redline": False, "desc": "仪表盘", "status": "活", "pid": 1004, "watchdog": "OK", "active": True},
         {"id": "D20", "name": "panel-8810", "group": "引擎常驻", "redline": False, "desc": "面板", "status": "活", "pid": 1005, "watchdog": "OK", "active": True},
         {"id": "D01", "name": "tick_feed", "group": "盘中交易", "redline": True, "desc": "行情", "status": "停", "watchdog": "IDLE", "active": True},
-        {"id": "D05", "name": "exit_executor", "group": "盘中交易", "redline": True, "desc": "止盈止损", "status": "停", "watchdog": "IDLE", "active": True},
+        {"id": "D05", "name": "alert_todo_builder", "group": "盘中交易", "redline": False, "desc": "告警待办", "status": "停", "watchdog": "IDLE", "active": True},
         {"id": "D07", "name": "wake_eval", "group": "盘中评估", "redline": False, "desc": "唤醒评估", "status": "停", "watchdog": "IDLE", "active": True},
         {"id": "D08", "name": "alert_eval", "group": "盘中评估", "redline": False, "desc": "预警评估", "status": "停", "watchdog": None, "active": True},
     ]
@@ -502,7 +502,7 @@ def test_daemon_health_after_hours_idle_vs_error(tmp_path: Path, monkeypatch: py
     assert body["summary"]["daemons_down"] == 0
     assert body["summary"]["daemons_idle"] == 4
     nodes = {n["id"]: n for n in body["nodes"]}
-    for name in ("tick_feed", "exit_executor", "wake_eval", "alert_eval"):
+    for name in ("tick_feed", "alert_todo_builder", "wake_eval", "alert_eval"):
         nd = nodes[f"daemon:{name}"]
         assert nd["health"] == "idle"
         assert nd["status_text"] == "休市待机"

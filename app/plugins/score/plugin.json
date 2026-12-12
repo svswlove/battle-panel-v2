@@ -18,7 +18,10 @@
   },
   "data": {
     "read": [],
-    "panel": [],
+    "panel": [
+      "amv_mainline_v3_latest",
+      "amv_mainline_latest"
+    ],
     "json": [],
     "lib": [],
     "quotes": false,

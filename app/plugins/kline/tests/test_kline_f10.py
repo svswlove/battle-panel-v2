@@ -373,3 +373,19 @@ def test_quotes_f10_b1_finance_uses_today_str(monkeypatch: pytest.MonkeyPatch) -
     assert Q.f10_b1_finance("sh600519") == expected
     assert Q.f10_b1_finance("sh600519") == expected
     assert calls == [("corporate.finance_batch", ["sh600519"])]
+
+
+def test_f10_b2_uses_expected_data_date8_on_weekend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """周末/节假日按 trade_clock.expected_data_date8() 对齐周五落盘缓存，不再重复拉 8 路 F10。"""
+    fake = _FakeF10()
+    ctx = _make_ctx(tmp_path, monkeypatch, fake)
+    ctx.trade_clock = SimpleNamespace(expected_data_date8=lambda: "20261211")
+    K_F10.f10_brief(ctx, "sh600519")
+    n = len(fake.calls)
+    doc = ctx.cache_read(K_F10._b2_cache_name("sh600519"))
+    assert doc["trade_date"] == "20261211"
+
+    K_F10._f10_cache.clear()
+    again = K_F10.f10_brief(ctx, "sh600519")
+    assert len(fake.calls) == n
+    assert again["val"]["pe_ttm"] == 20.49

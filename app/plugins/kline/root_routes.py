@@ -107,8 +107,9 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
                           owner=_self())
 
 
-def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160) -> Dict[str, Any]:
-    return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, owner=_self())
+def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160,
+                       ohlcv: Any = False) -> Dict[str, Any]:
+    return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, ohlcv=ohlcv, owner=_self())
 
 
 def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None,
@@ -127,7 +128,7 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None,
     code = _C._to_ts(ctx, ts_code)
     glb = _C._glb(ctx, code) if code else ""
     postclose = _C._is_postclose(ctx)
-    today8 = datetime.now().strftime("%Y%m%d")
+    today8 = _C._cache_date8(ctx) if postclose else datetime.now().strftime("%Y%m%d")
     cache_name = ""
     if code and postclose and not str(date or "").strip():
         cache_name = "intraday_root_%s_%s" % (glb, today8)
@@ -152,8 +153,10 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None,
 
 def build_intraday_multi(ctx: Any, ts_code: str, days: Any = None,
                          end: Optional[str] = None, before: Optional[str] = None,
-                         after: Optional[str] = None) -> Dict[str, Any]:
-    return _I.build_intraday_multi_root(ctx, ts_code, days=days, end=end, before=before, after=after)
+                         after: Optional[str] = None,
+                         refresh: bool = False) -> Dict[str, Any]:
+    return _I.build_intraday_multi_root(ctx, ts_code, days=days, end=end, before=before,
+                                        after=after, refresh=refresh)
 
 
 def build_quote5(ctx: Any, ts_code: str) -> Dict[str, Any]:
@@ -203,7 +206,8 @@ def register_root(ctx: Any) -> APIRouter:
     def intraday_multi(ts_code: str, days: Optional[int] = Query(default=None),
                        end: Optional[str] = Query(default=None), before: Optional[str] = Query(default=None),
                        after: Optional[str] = Query(default=None), refresh: int = Query(default=0)) -> Dict[str, Any]:
-        return build_intraday_multi(ctx, ts_code, days=days, end=end, before=before, after=after)
+        return build_intraday_multi(ctx, ts_code, days=days, end=end, before=before,
+                                    after=after, refresh=bool(refresh))
 
     @router.get("/quote5/{ts_code}")
     def quote5(ts_code: str) -> Dict[str, Any]:

@@ -20,6 +20,10 @@ OVERLAY_WINDOW_S = 5.0        # `order_quote()` 只吃 5 秒内的 QMT tick
 FRESH_WINDOW_S = 120          # fresh 口径与旧 8800 一致：0 <= now_sec - quote_sec <= 120
 # supervisor 巡检间隔：保证 `ensure()` 的新代码 ≤1s 内补订阅
 SUPERVISOR_INTERVAL_S = 1.0
+# 非交易窗口（盘后/周末/节假日）休眠间隔，避免 1s/0.5s/5s 高频空转
+OFFSESSION_SUPERVISOR_S = 30.0
+OFFSESSION_POLL_S = 60.0
+CONSUME_IDLE_TIMEOUT_S = 5.0
 # 「订阅清单」重读间隔（4.1.3b）：`set_interest_provider(fn)` 注入的 fn 每 15 秒取一次，
 # 持仓/条件单/挂单一变就能在 15s 内被 `ensure()` 增量补订阅。
 INTEREST_INTERVAL_S = 15.0
@@ -30,18 +34,30 @@ MAX_LEVELS = 5
 # ---------------------------------------------------------------- 交易时段
 
 
-def _in_session(now: datetime | None = None) -> bool:
-    """是否在连续竞价时段（工作日 09:30–11:30 / 13:00–15:00）。
+def _is_trading_day_safe(n: datetime) -> bool:
+    try:
+        from app.core import trade_clock  # noqa: PLC0415
+        return bool(trade_clock.is_trading_day(n.date()))
+    except Exception:  # noqa: BLE001
+        return n.weekday() < 5
 
-    刻意不引入交易历模块：这里只用来**判断要不要做断流自愈**，
-    节假日多判几次重连无害（重连本身有 `reconnect_throttle_s` 节流）；
-    反过来漏判就会在盘中把断流当正常，那才是真问题。
-    """
+
+def _in_session(now: datetime | None = None) -> bool:
+    """是否在连续竞价时段（交易日 09:30–11:30 / 13:00–15:00；日历不可用按工作日兜底）。"""
     n = now or datetime.now()
-    if n.weekday() >= 5:          # 5=周六 6=周日
+    if not _is_trading_day_safe(n):
         return False
     t = n.time()
     return (_dtime(9, 30) <= t <= _dtime(11, 30)) or (_dtime(13, 0) <= t <= _dtime(15, 0))
+
+
+def _in_active_window(now: datetime | None = None) -> bool:
+    """QuoteFeed 活跃窗口（交易日 09:15–15:05，含盘前预连与收盘尾盘；窗口外休眠 IDLE）。"""
+    n = now or datetime.now()
+    if not _is_trading_day_safe(n):
+        return False
+    t = n.time()
+    return _dtime(9, 15) <= t <= _dtime(15, 5)
 
 
 # ---------------------------------------------------------------- 小工具

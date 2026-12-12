@@ -4,6 +4,7 @@
  */
 
 import { isTiIndex } from './store.js?v=0.9.68';
+import { isTradingHours } from './data_cache.js?v=0.9.68';
 
 const POLL_MS = 4000;
 const SCOPE = 'drawer_order';
@@ -360,7 +361,15 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
   }
 
   const stopPoll = () => { if (st.timer) { clearInterval(st.timer); st.timer = null; } };
-  const startPoll = () => { if (!st.timer && !st.unmounted) st.timer = setInterval(() => { if (!st.unmounted && !doc.hidden && isActive()) loadContext(false); }, POLL_MS); };
+  const startPoll = () => {
+    if (!isTradingHours()) { stopPoll(); return; }
+    if (!st.timer && !st.unmounted) {
+      st.timer = setInterval(() => {
+        if (st.unmounted || !isTradingHours()) { stopPoll(); return; }
+        if (!doc.hidden && isActive()) loadContext(false);
+      }, POLL_MS);
+    }
+  };
   const setSegBtn = (btn) => { if (btn.parentElement) Array.from(btn.parentElement.querySelectorAll('.klv2-seg-btn')).forEach((b) => { b.classList.toggle('is-on', b === btn); b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'); }); };
   const renderChipState = () => { const box = qEl('chips'); if (box) Array.from(box.querySelectorAll('[data-f]')).forEach((b) => b.classList.toggle('is-on', b.getAttribute('data-f') === st.pricePick)); };
 

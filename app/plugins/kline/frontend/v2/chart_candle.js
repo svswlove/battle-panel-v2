@@ -401,7 +401,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     const dashed = LC.LineStyle ? LC.LineStyle.Dashed : 2;
     extraLinesData.forEach((it) => {
       const isAlert = it.kind === 'alert' && it.dp_id;
-      const ln = safe(() => sCandle.createPriceLine({ price: Number(it.price), color: resolveColor(it.color || (isAlert ? pal.mfOrange : pal.dim), pal, doc), lineWidth: 1, lineStyle: dashed, axisLabelVisible: true, lineVisible: isAlert ? !!alertOpenMap[String(it.dp_id)] : true, title: it.label || Number(it.price).toFixed(2) }));
+      const ln = safe(() => sCandle.createPriceLine({ price: Number(it.price), color: resolveColor(it.color || (isAlert ? pal.mfOrange : pal.dim), pal, doc), lineWidth: 1, lineStyle: dashed, axisLabelVisible: true, lineVisible: isAlert ? (it.visible !== undefined ? !!it.visible : alertOpenMap[String(it.dp_id)] !== false) : true, title: it.label || Number(it.price).toFixed(2) }));
       if (ln) extraLineHandles.push(ln);
     });
   }
@@ -528,7 +528,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     setTrades(trades) { rawTrades = Array.isArray(trades) ? trades : ((trades && Array.isArray(trades.points)) ? trades.points : []); refreshTradesPrim(); },
     setXdxr(events) { rawXdxr = Array.isArray(events) ? events : ((events && Array.isArray(events.events)) ? events.events : []); refreshXdxrPrim(); },
     setAnchorDate(d8) { anchorDate8 = d8 ? String(d8).replace(/\D/g, '').slice(0, 8) : null; positionAnchor(); },
-    toggleAlertLine(dpId) { if (!dpId) return; alertOpenMap[String(dpId)] = !alertOpenMap[String(dpId)]; setExtraLines(extraLinesData); },
+    toggleAlertLine(dpId, force) { if (!dpId) return; const k = String(dpId); alertOpenMap[k] = typeof force === 'boolean' ? force : (alertOpenMap[k] === false); setExtraLines(extraLinesData); },
     resetView() { fitDefaultBars(); }, getIndicatorsAt: (idx) => buildCandleHudIndicators(lastInd, idx), priceAtY: (y) => (sCandle ? sCandle.coordinateToPrice(y) : null),
     yOfPrice: (p) => (sCandle ? sCandle.priceToCoordinate(p) : null), timeAtX: (x) => (chart ? chart.timeScale().coordinateToTime(x) : null),
     getLcHandle: () => ({ chart, candleSeries: sCandle, bars: kd, containerEl }),

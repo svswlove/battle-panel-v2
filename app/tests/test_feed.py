@@ -691,3 +691,61 @@ def test_poll_loop_sleeps_5s_when_idle(monkeypatch) -> None:
     feed._poll_loop(_OnceEvt())  # type: ignore[arg-type]
     assert waits == [5.0]
     assert xt.polls == 0
+
+
+def test_session_gate_idle_off_hours(monkeypatch) -> None:
+    """生产模式（session_gate=True）在盘外进入 IDLE，不连接、不读 interest、轮询休眠 60s。"""
+    monkeypatch.setattr(F, "_in_active_window", lambda now=None: False)
+    monkeypatch.setattr(F, "_in_session", lambda now=None: False)
+    xt = FakeXt()
+    feed = F.QuoteFeed(xtdata_module=xt, retry=1, retry_interval_s=0.01, session_gate=True)
+    interest_calls = {"n": 0}
+    feed.set_interest_provider(lambda: (interest_calls.__setitem__("n", interest_calls["n"] + 1) or ["600519.SH"]))
+    evt = threading.Event()
+    assert feed._connect_with_retry(evt) is False
+    st = feed.status()
+    assert st["state"] == "IDLE"
+    assert st["connected"] is False
+    assert st["error"] is None
+    assert xt.connect_calls == 0
+    assert interest_calls["n"] == 0
+
+    waits: list[float] = []
+
+    class _OnceEvt:
+        def __init__(self) -> None:
+            self._set = False
+
+        def is_set(self) -> bool:
+            return self._set
+
+        def wait(self, timeout: float = 0.0) -> bool:
+            waits.append(timeout)
+            self._set = True
+            return True
+
+    feed._poll_loop(_OnceEvt())  # type: ignore[arg-type]
+    assert waits == [F.OFFSESSION_POLL_S]
+
+
+def test_live_quotes_next_loop_wait_off_hours(monkeypatch) -> None:
+    """LiveQuoteHub 在非交易日、早盘 09:23 前、盘后三组全定格时降频至 60s；盘中保持 5s。"""
+    from app.core import live_quotes as LQ
+    from app.core import trade_clock as TC
+
+    hub = LQ.LiveQuoteHub()
+    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "non_trading")
+    assert hub._next_loop_wait_s(datetime(2026, 12, 12, 2, 0)) == LQ.OFFSESSION_TICK_S
+
+    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "pre_open")
+    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 8, 30)) == LQ.OFFSESSION_TICK_S
+    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 9, 24)) == LQ.LOOP_TICK_S
+
+    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "intraday")
+    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 10, 0)) == LQ.LOOP_TICK_S
+
+    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "post_close")
+    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 15, 1)) == LQ.LOOP_TICK_S
+    for g in ("ashares", "etfs", "indices"):
+        hub._groups[g].frozen_close = True
+    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 15, 2)) == LQ.OFFSESSION_TICK_S

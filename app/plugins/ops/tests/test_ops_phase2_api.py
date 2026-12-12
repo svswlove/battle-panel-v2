@@ -146,6 +146,7 @@ def test_ops_pulse_fast_and_complete(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert beats["daemon:tick_feed"]["status_hint"] == "RUNNING"
 
     assert "daemon:cond_watch_v2" not in beats
+    assert "daemon:exit_executor" not in beats
     assert beats["hub:sector_amv"]["status_hint"] == "trading"
     assert beats["core:notify"]["fresh"] is True
     assert beats["core:notify"]["status_hint"] == "ready"

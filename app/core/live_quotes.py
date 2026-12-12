@@ -112,6 +112,7 @@ MORNING_CLOSE_HM = (11, 30)
 
 MAX_WAIT_S = 2.0
 LOOP_TICK_S = 5.0
+OFFSESSION_TICK_S = 60.0
 DISK_SCHEMA_VERSION = 1
 
 _ETF_SH_PREFIXES = ("50", "51", "52", "53", "56", "58")
@@ -535,13 +536,28 @@ class LiveQuoteHub:
                 pass
         logger.info("LiveQuoteHub 后台采集循环已停止")
 
+    def _next_loop_wait_s(self, now: _dt.datetime | None = None) -> float:
+        """动态休眠：非交易日、早盘 09:23 前、盘后三组全定格后降频至 60s，其余保持 5s。"""
+        cur = now or _dt.datetime.now()
+        phase = trade_clock.market_phase(cur)
+        if phase == "non_trading":
+            return OFFSESSION_TICK_S
+        if phase == "pre_open":
+            return OFFSESSION_TICK_S if (cur.hour, cur.minute) < (9, 23) else LOOP_TICK_S
+        if phase == "post_close":
+            with self._lock:
+                all_frozen = all(self._groups[k].frozen_close for k in ("ashares", "etfs", "indices"))
+            if all_frozen:
+                return OFFSESSION_TICK_S
+        return LOOP_TICK_S
+
     def _bg_loop(self, evt: threading.Event) -> None:
         while not evt.is_set():
             try:
                 self._bg_tick()
             except Exception:  # noqa: BLE001 - 后台线程不许死
                 logger.exception("LiveQuoteHub 后台巡检异常")
-            evt.wait(LOOP_TICK_S)
+            evt.wait(self._next_loop_wait_s())
 
     def _bg_tick(self, now: _dt.datetime | None = None) -> None:
         cur = now or _dt.datetime.now()

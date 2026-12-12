@@ -196,12 +196,12 @@ ENTRY_TASKS: Set[str] = {"PanelV2_KeepAlive", "PanelV2_CondWatch", "wb2api-watch
 
 # 盘中实时链路成员（用于标签筛选）
 INTRADAY_NAMES: Set[str] = {
-    "tick_feed", "exit_executor", "dashboard_builder", "alert_todo_builder",
+    "tick_feed", "dashboard_builder", "alert_todo_builder",
     "wake_eval", "alert_eval",
 }
 # 仅交易时段运行（休市允许正常停机）的常驻进程集合（与 run_daemons.SESSION_BOUND_DAEMONS 同源）
 SESSION_BOUND_DAEMONS: Set[str] = {
-    "tick_feed", "exit_executor", "wake_eval", "alert_eval",
+    "tick_feed", "wake_eval", "alert_eval", "alert_todo_builder",
 }
 POSTCLOSE_NAMES: Set[str] = {
     "OH_PostCloseChain", "OH_BoardWeekly", "HanaTrack_Daily18_Resume",
@@ -230,7 +230,6 @@ FALLBACK_STATIC_EDGES: Tuple[Tuple[str, str, str, str, Tuple[str, ...]], ...] = 
     ("daemon:daemon_guard", "daemon:dashboard_builder", "guards", "守护仪表盘聚合", ("guard",)),
     ("daemon:daemon_guard", "daemon:alert_todo_builder", "guards", "守护预警待办", ("guard",)),
     ("daemon:watchdog", "daemon:tick_feed", "guards", "盘中看门狗", ("guard", "intraday")),
-    ("daemon:watchdog", "daemon:exit_executor", "guards", "交易守护", ("guard", "intraday")),
     ("daemon:watchdog", "daemon:wake_eval", "guards", "唤醒守护", ("guard", "intraday")),
     ("daemon:watchdog", "daemon:alert_eval", "guards", "预警守护", ("guard", "intraday")),
     ("daemon:watchdog", "daemon:dashboard_builder", "guards", "心跳巡检", ("guard",)),

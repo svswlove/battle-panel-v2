@@ -33,6 +33,8 @@ import {
 } from '../../frontend/v2/chanlun_calc.js?v=0.9.68';
 import * as IG from '../../../intraday/frontend/indexgrid_calc.js';
 import { buildIntradayIndex } from '../../frontend/compare_model.js';
+import { buildScoreModel } from '../../frontend/v2/drawer_score.js?v=0.9.68';
+import { renderBoardStrip } from '../../frontend/v2/split_info.js?v=0.9.68';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V2_DIR = path.resolve(HERE, '../../frontend/v2');
@@ -760,4 +762,68 @@ test('static guards: line budgets, zero raw hex/rgb, ?v=0.9.68 imports, no write
       assert.ok(!src.includes(tok), `${file} contains banned substring "${tok}"`);
     }
   }
+});
+
+// ================================================================ 7. Mainline Primary vs Associated Display
+
+test('drawer_score & split_info: primary sector mainline vs stronger associated mainline', () => {
+  const hitBase = [0, 3, [['bad', '出货冷却期']], [], '高位出货', 28.7, 'D', 0.0, 108, 'red'];
+
+  // 1) 常山北明同构：主属 IT服务=B，关联 数据安全=B（同级不重复渲染关联主线，且不误显 S主线）
+  const m1 = buildScoreModel('000158.SZ', {
+    hit: hitBase,
+    asof: '2026-12-11',
+    card: {
+      sector_code: '881271.TI', sector_name: 'IT服务',
+      mainline_grade: 'B', sector_mainline_grade: 'B', sector_mainline_label: '观察',
+      best_mainline_code: '885942.TI', best_mainline_name: '数据安全', best_mainline_grade: 'B',
+      mainline_ver: 'v3',
+    },
+  });
+  assert.equal(m1.mainlineBadge, 'B主线');
+  assert.equal(m1.assocMainline, null);
+  const el1 = { hidden: true, innerHTML: '', dataset: {} };
+  renderBoardStrip(el1, { industry_detail: [{ name: 'IT服务', code: '881271.TI' }] }, m1, 'standard');
+  assert.ok(el1.innerHTML.includes('B主线 #108'));
+  assert.ok(!el1.innerHTML.includes('S主线'));
+
+  // 2) 泸州老窖同构：主属 白酒=D（非主线不显 D主线），关联 啤酒概念=S（严格更强，独立可点胶囊）
+  const m2 = buildScoreModel('000568.SZ', {
+    hit: [3, 1, [], ['走势流畅'], '', 72.0, 'A', 80.5, 12, 'core'],
+    asof: '2026-12-11',
+    card: {
+      sector_code: '881273.TI', sector_name: '白酒',
+      mainline_grade: 'D', sector_mainline_grade: 'D',
+      best_mainline_code: '885001.TI', best_mainline_name: '啤酒概念', best_mainline_grade: 'S', best_mainline_label: '拥挤',
+      mainline_ver: 'v3',
+    },
+  });
+  assert.equal(m2.mainlineBadge, '');
+  assert.equal(m2.assocMainline?.chipText, '啤酒概念·S主线');
+  const el2 = { hidden: true, innerHTML: '', dataset: {} };
+  renderBoardStrip(el2, { industry_detail: [{ name: '白酒', code: '881273.TI' }] }, m2, 'standard');
+  assert.ok(!el2.innerHTML.includes('D主线'));
+  assert.ok(el2.innerHTML.includes('#12'));
+  assert.ok(el2.innerHTML.includes('data-bcode="885001.TI"'));
+  assert.ok(el2.innerHTML.includes('啤酒概念·S主线'));
+
+  // 3) 万科A同构：主属 房地产=C（显示 C走坏），关联 装配式建筑=B（严格更强）
+  const m3 = buildScoreModel('000002.SZ', {
+    hit: [1, 0, [], [], '', 40.0, 'C', 30.0, 20, 'tail'],
+    card: {
+      sector_code: '881153.TI', sector_name: '房地产',
+      sector_mainline_grade: 'C',
+      best_mainline_code: '885760.TI', best_mainline_name: '装配式建筑', best_mainline_grade: 'B',
+    },
+  });
+  assert.equal(m3.mainlineBadge, 'C走坏');
+  assert.equal(m3.assocMainline?.chipText, '装配式建筑·B主线');
+
+  // 4) 旧字段兼容（无 sector_mainline_grade 时回退 mainline_grade）
+  const m4 = buildScoreModel('300750.SZ', {
+    hit: [4, 2, [], [], '', 86.0, 'S', 82.0, 1, 'core'],
+    card: { sector_name: '电池', mainline_grade: 'S' },
+  });
+  assert.equal(m4.mainlineBadge, 'S主线');
+  assert.equal(m4.assocMainline, null);
 });

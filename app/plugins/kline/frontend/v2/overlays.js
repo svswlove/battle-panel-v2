@@ -14,7 +14,12 @@ import { isIntradayPeriod } from './store.js?v=0.9.68';
 const CTX_ID = 'klv2-ctxmenu';
 const POP_ID = 'klv2-popover';
 const DLG_ID = 'klv2-dialog';
-const ALERT_KINDS = { PRICE_BELOW: 1, PRICE_ABOVE: 1, LINE_BELOW: 1, MA_BELOW: 1 };
+const ALERT_KINDS = {
+  PRICE_BELOW: 1, PRICE_ABOVE: 1, LINE_BELOW: 1, MA_BELOW: 1,
+  MA_ABOVE: 1, PRICE_TOUCH_HOLD: 1, LINE_TOUCH_HOLD: 1,
+  PULLBACK_MA: 1, PULLBACK_KEYK: 1,
+};
+const LINE_ALERT_KINDS = { LINE_BELOW: 1, MA_BELOW: 1, MA_ABOVE: 1, LINE_TOUCH_HOLD: 1, PULLBACK_MA: 1 };
 const COND_TYPES = [
   ['stop_loss', '止损卖出', '跌到触发价卖'], ['take_profit', '止盈卖出', '涨到触发价卖'], ['trailing_sell', '回落卖出', '高点回落卖'],
   ['rebound_buy', '反弹买入', '低点反弹买'], ['breakout_buy', '突破买入', '涨到触发价买'], ['time_order', '定时委托', '到点委托'],
@@ -89,8 +94,30 @@ export function createOverlayController(store, dataCache, callbacks) {
     try {
       const j = await jsonFetch('/api/p/alert/alert/list');
       alerts = ((j && j.plans) || []).filter((p) => p && p.code === c && ALERT_KINDS[p.kind]).map((p) => {
-        const isLine = p.kind === 'LINE_BELOW' || p.kind === 'MA_BELOW';
-        return { dp_id: p.dp_id, kind: isLine ? 'line' : 'price', line: p.line || (p.kind === 'MA_BELOW' ? 'ma5' : 'white'), tag: p.level_tag || '', op: p.op || '<', price: isLine ? null : Number(p.value), enabled: p.enabled !== false };
+        const isLine = !!LINE_ALERT_KINDS[p.kind];
+        const maKey = p.ma || ((p.kind === 'MA_BELOW' || p.kind === 'MA_ABOVE') ? (p.line || 'ma5') : '');
+        const lineKey = p.line || maKey || (isLine ? 'white' : '');
+        const numVal = p.value != null && Number.isFinite(Number(p.value)) && Number(p.value) > 0 ? Number(p.value) : null;
+        const distVal = p.dist_pct != null && Number.isFinite(Number(p.dist_pct)) ? Number(p.dist_pct) : null;
+        return {
+          dp_id: p.dp_id,
+          kind: isLine ? 'line' : 'price',
+          raw_kind: p.kind,
+          kind_cn: p.kind_cn || '',
+          line: lineKey,
+          ma: maKey,
+          tag: p.level_tag || '',
+          op: p.op || '<',
+          price: isLine ? null : numVal,
+          value: numVal,
+          trigger_desc: p.trigger_desc || p.badge || p.condition_text || p.theme || '',
+          dist_pct: distVal,
+          days_remaining: p.days_remaining != null ? p.days_remaining : null,
+          enabled: p.enabled !== false,
+          lit: p.lit !== false,
+          state: p.state || '',
+          theme: p.theme || '',
+        };
       });
       cb.onAlertsChange?.(alerts);
       if (ctxEl && !ctxEl.hidden && viewStack.length && /^alert/.test(viewStack[viewStack.length - 1].kind)) renderMenu();
@@ -497,5 +524,5 @@ export function createOverlayController(store, dataCache, callbacks) {
     if (adjEl) { adjEl.remove(); adjEl = null; }
     stageEl = null;
   }
-  return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, destroy };
+  return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, delAlert, destroy };
 }

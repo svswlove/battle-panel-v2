@@ -139,9 +139,10 @@ def _sparks_ratio(v: Any, dec: int) -> Optional[float]:
 
 
 def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
-                       limit: Any = 160, *, owner: Any = None) -> Dict[str, Any]:
+                       limit: Any = 160, *, ohlcv: Any = False, owner: Any = None) -> Dict[str, Any]:
     lim = max(8, min(1000, int(limit or 160)))
     tl = max(2, min(lim, int(tail or 45)))
+    want_ohlcv = bool(int(ohlcv)) if isinstance(ohlcv, str) and ohlcv.strip().isdigit() else bool(ohlcv)
     want: List[str] = []
     seen: set = set()
     for raw in codes:
@@ -154,7 +155,7 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
     if not want:
         raise HTTPException(status_code=400, detail="codes 不能为空")
 
-    key = "|".join([f"{tl}", f"{lim}"] + sorted(want))
+    key = "|".join([f"{tl}", f"{lim}", "1" if want_ohlcv else "0"] + sorted(want))
     cached = _sparks_cache_get(key, owner=owner)
     if cached is not None:
         return copy.deepcopy(cached)
@@ -212,13 +213,19 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
             if i < n and a:
                 a_s[i], m_s[i], aw_s[i] = a[0], a[1], a[2]
         t_last = str(bars[-1]["t"])[:8] if bars else None
-        items[code] = {
+        item: Dict[str, Any] = {
             "t": t_last,
             "c": [_sparks_ratio(b["c"], 3) for b in bars],
             "y": [None if v is None else round(float(v), 3) for v in w["yellow"][-tl:]],
             "w": [None if v is None else round(float(v), 3) for v in w["white"][-tl:]],
             "a": a_s, "m": m_s, "aw": aw_s,
         }
+        if want_ohlcv:
+            item["o"] = [_sparks_ratio(b.get("o"), 3) for b in bars]
+            item["h"] = [_sparks_ratio(b.get("h"), 3) for b in bars]
+            item["l"] = [_sparks_ratio(b.get("l"), 3) for b in bars]
+            item["v"] = [_sparks_ratio(b.get("v"), 3) for b in bars]
+        items[code] = item
         if t_last and (last_t is None or t_last > last_t):
             last_t = t_last
 

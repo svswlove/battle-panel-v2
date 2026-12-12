@@ -40,6 +40,7 @@ $ErrorActionPreference = 'Stop'
 # 8810 是常驻行情端：保活任务拉起时必须把 feed 开关传下去。
 # run.ps1 自己也会设；这里双保险，防止计划任务环境里变量丢失导致 feed 永久 DISABLED。
 $env:PANEL_V2_FEED = '1'
+if (-not $env:PANEL_KLINE_LOCAL) { $env:PANEL_KLINE_LOCAL = '1' }
 
 $script:Port = 8810
 $script:HealthUrl = "http://127.0.0.1:$($script:Port)/api/health"

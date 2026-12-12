@@ -440,3 +440,157 @@ def test_importance_independent_from_usability(tmp_path, monkeypatch):
         "改星级不得影响 usability"
     # 同一批条目里，星级确实因为规则换了而变化（证明两套判据各自独立生效）
     assert any(base[k][1] != after[k][1] for k in base)
+
+
+# ---------------------------------------------------------------- 1-to-1 股名解析 / 跨日 code 检索 / 健康兜底
+
+def test_names_1to1_etf_space_em_and_stocks_json(tmp_path):
+    """覆盖 ETF 合并、A股优先、含空格股名不切碎、噪码过滤后不错位、em 无名行与 stocks_json 兜底。"""
+    db = tmp_path / "news_names.db"
+    _mk_db(db)
+    conn = sqlite3.connect(db)
+    # 1) 前有噪码 999999，后有含空格股名 000002（万 科Ａ）与 ETF 512880（证券ETF），且 em 源 stock_names 为空
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names,stocks_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("em:201", "em", "201", T0 + 60, "20261121", "", "2026-11-21T12:01:00+08:00",
+         "万 科Ａ与证券ETF午后走强", "万 科Ａ与证券ETF午后走强，资金关注地产与券商",
+         "https://example.test/em201", "999999 000002 512880", "", "[]"),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('em:201','U2','u2.1')")
+    # 2) 退市股不在 stock_names.json 中，靠行级 stocks_json 兜底；同时测试未知码 888888 仍保留代码
+    stocks_json = json.dumps([{"StockID": "sh600999", "name": "退市样本"}], ensure_ascii=False)
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names,stocks_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cls:202", "cls", "202", T0 + 120, "20261121", "", "2026-11-21T12:02:00+08:00",
+         "退市样本公告涉及888888事项", "退市样本公告涉及888888事项",
+         "https://example.test/cls202", "600999 888888", "", stocks_json),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('cls:202','U2','u2.1')")
+    conn.commit()
+    conn.close()
+
+    merged_doc = {
+        "names": {
+            "300308": "中际旭创",
+            "000002": "万 科Ａ",
+            "512880": "A股优先名",
+        },
+        "etfs": {
+            "512880": "证券ETF",
+            "510300": "沪深300ETF",
+        },
+    }
+    # 单独测 ETF 未冲突时能命中，冲突时 A 股 names 优先
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names,stocks_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("em:203", "em", "203", T0 + 180, "20261121", "", "2026-11-21T12:03:00+08:00",
+         "沪深300ETF放量成交", "沪深300ETF放量成交，A股优先名同步异动",
+         "https://example.test/em203", "510300 512880", "", "[]"),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('em:203','U2','u2.1')")
+    conn.commit()
+    conn.close()
+
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, FOCUS, merged_doc)), prefix="/api/p/news")
+    c = TestClient(app)
+
+    rows = {r["uid"]: r for r in c.get("/api/p/news/list?view=all&limit=99").json()["rows"]}
+    # em:201 噪码 999999 被过滤；000002 保持完整含空格股名；len(names) == len(codes)
+    r201 = rows["em:201"]
+    assert r201["codes"] == ["000002"]
+    assert r201["names"] == ["万 科Ａ"]
+    assert len(r201["names"]) == len(r201["codes"])
+    assert r201["trade_date"] == "20261121"
+
+    # em:203 ETF 合并 + A 股优先
+    r203 = rows["em:203"]
+    assert r203["codes"] == ["510300", "512880"]
+    assert r203["names"] == ["沪深300ETF", "A股优先名"]
+    assert len(r203["names"]) == len(r203["codes"])
+
+    # cls:202 stocks_json 兜底 + 未知码保留代码本身
+    r202 = rows["cls:202"]
+    assert r202["codes"] == ["600999", "888888"]
+    assert r202["names"] == ["退市样本", "888888"]
+
+    # /item 同样保持 1-to-1 对齐
+    item_doc = c.get("/api/p/news/item?uid=cls:202").json()["item"]
+    assert item_doc["codes"] == ["600999", "888888"]
+    assert item_doc["names"] == ["退市样本", "888888"]
+
+
+def test_list_cross_day_by_code_and_trade_date(tmp_path):
+    """按 code 跨日查询：支持 300308.SZ/300308、近 days 天窗口、_code_in_text 精校、时间倒序、返回 trade_date。"""
+    db = tmp_path / "news_cross.db"
+    _mk_db(db)
+    conn = sqlite3.connect(db)
+    # 近 30 天内（20261119）仅正文提到「中际旭创」未挂 stock_codes
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cls:d19", "cls", "d19", T0 - 86400 * 2, "20261119", "", "2026-11-19T12:00:00+08:00",
+         "光模块龙头出货创新高", "机构调研显示中际旭创800G出货持续增长",
+         "https://example.test/d19", "", ""),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('cls:d19','U2','u2.1')")
+    # 超过 30 天窗口（20260901）不应命中
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cls:old", "cls", "old", T0 - 86400 * 80, "20260901", "", "2026-09-01T12:00:00+08:00",
+         "中际旭创半年报发布", "中际旭创半年报业绩超预期",
+         "https://example.test/old", "300308", "中际旭创"),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('cls:old','U1','u2.1')")
+    conn.commit()
+    conn.close()
+
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, FOCUS, STOCK_NAMES)), prefix="/api/p/news")
+    c = TestClient(app)
+
+    d = c.get("/api/p/news/list?code=300308.SZ&days=30").json()
+    assert d["ok"] is True
+    assert d["code"] == "300308"
+    assert d["days"] == 30
+    uids = [r["uid"] for r in d["rows"]]
+    # em:7 是噪码（正文无中际旭创/300308）必须被 _code_in_text 踢掉；cls:old 超窗口不出现
+    assert uids == ["cls:1", "cls:d19"]
+    assert [r["trade_date"] for r in d["rows"]] == ["20261121", "20261119"]
+    assert d["rows"][0]["source_ts"] > d["rows"][1]["source_ts"]
+
+
+def test_health_backfill_run_log_fallback(tmp_path):
+    """source_state 过期但 run_log(status='ok') 或 fetched_at 很新时，不应误报采集掉队。"""
+    from datetime import datetime, timedelta
+
+    db = tmp_path / "news_health.db"
+    _mk_db(db)
+    now = datetime.now(backend.TZ)
+    recent_iso = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+    stale_str = (now - timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S")
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE run_log (run_id TEXT, source TEXT, started_at TEXT, finished_at TEXT, "
+        "mode TEXT, status TEXT)"
+    )
+    conn.execute("UPDATE source_state SET last_success_at = ?", (stale_str,))
+    conn.execute("UPDATE news_raw SET fetched_at = ?", (stale_str,))
+    conn.execute(
+        "INSERT INTO run_log(run_id,source,started_at,finished_at,mode,status) VALUES(?,?,?,?,?,?)",
+        ("bf-1", "cls", recent_iso, recent_iso, "backfill", "ok"),
+    )
+    conn.commit()
+    conn.close()
+
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, FOCUS, STOCK_NAMES)), prefix="/api/p/news")
+    h = TestClient(app).get("/api/p/news/meta").json()["health"]
+    assert h["schedule_mode"] == "on_demand"
+    assert h["lag_collect_min"] is not None and h["lag_collect_min"] <= 10
+    assert "采集掉队" not in h["warn"]

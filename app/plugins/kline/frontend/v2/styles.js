@@ -281,8 +281,12 @@ body #klineModal.klv2 button,#klv2-popover button,.klv2-pop button,#klv2-dialog 
 #klineModal.klv2 .klv2-rsec-hd{display:flex;align-items:center;justify-content:space-between;font-size:0.7rem;font-weight:600;color:var(--dim)}
 #klineModal.klv2 .klv2-rkvs{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px}
 #klineModal.klv2 .klv2-rkv{display:flex;justify-content:space-between;align-items:baseline;gap:4px;min-width:0}
+#klineModal.klv2 .klv2-rkv.is-wide{grid-column:1 / -1}
 #klineModal.klv2 .klv2-rk{color:var(--dim);font-size:0.68rem;flex:0 0 auto}
 #klineModal.klv2 .klv2-rv{font-family:var(--font-num);font-weight:600;color:var(--fg-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#klineModal.klv2 .klv2-rv-btn{font-family:inherit;font-size:inherit;font-weight:600;color:var(--fg-strong);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+#klineModal.klv2 .klv2-rv-btn:hover{color:var(--accent-ink);text-decoration:underline}
+#klineModal.klv2 .klv2-bchip.is-assoc{border-color:color-mix(in srgb,var(--p-purple-500) 48%,transparent);background:color-mix(in srgb,var(--p-purple-500) 14%,transparent);color:var(--p-purple-300);font-weight:600}
 /* Quote5 book & ticks */
 #klineModal.klv2 .klv2-q-row{display:grid;grid-template-columns:24px 52px minmax(0,1fr) 50px;align-items:center;gap:5px;height:20px;padding:0 4px;border-radius:var(--radius-sm);cursor:pointer;font-family:var(--font-num);font-size:0.71rem}
 #klineModal.klv2 .klv2-q-row:hover{background:var(--accent-bg)}

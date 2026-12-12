@@ -4,6 +4,7 @@
  */
 
 import { isTiIndex } from './store.js?v=0.9.68';
+import { isTradingHours } from './data_cache.js?v=0.9.68';
 
 const POLL_MS = 3000;
 const MAX_TICKS = 30;
@@ -121,7 +122,7 @@ export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
   const startPoll = () => {
     if (timer || unmounted) return;
     timer = setInterval(() => {
-      if (unmounted || doc.hidden || !isActive()) return;
+      if (unmounted || doc.hidden || !isActive() || !isTradingHours()) return;
       const code = currentCode();
       if (!code || isTiIndex(code)) { stopPoll(); return; }
       load(false);
@@ -208,7 +209,7 @@ export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
     const r = ev.target && ev.target.closest ? ev.target.closest('.klv2-q-row[data-qprice]') : null;
     if (r && containerEl.contains(r)) { ev.preventDefault(); triggerPick(r); }
   };
-  const onVis = () => { if (!unmounted && !doc.hidden && isActive()) load(false); };
+  const onVis = () => { if (!unmounted && !doc.hidden && isActive() && isTradingHours()) load(false); };
 
   containerEl.addEventListener('click', onClick);
   containerEl.addEventListener('keydown', onKeyDown);

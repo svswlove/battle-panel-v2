@@ -76,7 +76,25 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
   ind3.forEach((it) => chips.push(chipHtml(it, 'is-ind3', '')));
   if (scoreModel && (scoreModel.mainlineBadge || scoreModel.secRank != null)) {
     const ml = [scoreModel.mainlineBadge, scoreModel.secRank != null ? ('#' + scoreModel.secRank) : ''].filter(Boolean).join(' ');
-    if (ml) chips.push(`<span class="klv2-tag ${scoreModel.hasBad ? 'bad' : 'core'}">${esc(ml)}</span>`);
+    const tagCls = scoreModel.hasBad ? 'bad' : (scoreModel.mainlineBadge ? (scoreModel.mainlineTone || 'core') : 'mut');
+    const tipParts = [
+      scoreModel.sectorName
+        ? ('主属行业：' + scoreModel.sectorName + (scoreModel.mainlineBadge ? ' · ' + scoreModel.mainlineBadge : '（非主线）')
+          + (scoreModel.sectorMainlineLabel ? '（' + scoreModel.sectorMainlineLabel + '）' : ''))
+        : '',
+      scoreModel.secRank != null ? ('行业内核心分排名 #' + scoreModel.secRank) : '',
+      scoreModel.bestHint ? ('关联最强：' + scoreModel.bestHint) : '',
+    ].filter(Boolean);
+    if (ml) chips.push(`<span class="klv2-tag ${esc(tagCls)}"${tipParts.length ? ` title="${esc(tipParts.join(' · '))}"` : ''}>${esc(ml)}</span>`);
+  }
+  if (scoreModel && scoreModel.assocMainline) {
+    const am = scoreModel.assocMainline;
+    const amTip = `关联主线：${am.name} · ${am.badge}${am.label ? '（' + am.label + '）' : ''} · 点击查看板块详情`;
+    if (am.code) {
+      chips.push(`<button type="button" class="klv2-bchip is-assoc" data-bcode="${esc(am.code)}" data-bname="${esc(am.name)}" title="${esc(amTip)}">${esc(am.chipText)}</button>`);
+    } else {
+      chips.push(`<span class="klv2-tag ${esc(am.cls || 'core')}" title="${esc(amTip)}">${esc(am.chipText)}</span>`);
+    }
   }
   conc.slice(0, maxConc).forEach((it) => chips.push(chipHtml(it, '', '')));
   if (conc.length > maxConc) {
@@ -155,7 +173,8 @@ export function mountOverviewPanel(containerEl, store, dataCache, callbacks) {
         + `<div style="display:flex;align-items:baseline;gap:8px"><span class="klv2-sc-val" style="font-size:1.1rem">${esc(m.score)}</span>`
         + (m.grade ? `<span class="klv2-grade ${esc(gCls)}">${esc(m.grade)}</span>` : '')
         + (m.rank != null ? `<span class="klv2-rk">全市场 #${m.rank}</span>` : '')
-        + (m.mainlineBadge ? `<span class="klv2-tag core">${esc(m.mainlineBadge)}</span>` : '') + '</div>'
+        + (m.mainlineBadge ? `<span class="klv2-tag ${esc(m.mainlineTone || 'core')}" title="${esc((m.sectorName || '主属行业') + ' · ' + m.mainlineBadge)}">${esc(m.mainlineBadge)}</span>` : '')
+        + (m.assocMainline ? `<span class="klv2-tag ${esc(m.assocMainline.cls || 'core')}" title="${esc('关联主线：' + m.assocMainline.text)}">${esc(m.assocMainline.chipText)}</span>` : '') + '</div>'
         + (tHtml ? `<div class="klv2-sc-tags">${tHtml}</div>` : '') + '</div>';
     } else if (isStockCode(code)) {
       scoreSec = '<div class="klv2-rsec"><div class="klv2-rsec-hd"><span>v6 体检</span><button type="button" class="klv2-mini-btn" data-ov-tab="score">详情 ›</button></div>'

@@ -56,8 +56,9 @@ def build_volume_ticks(ctx: Any, ts_code: str) -> Dict[str, Any]:
     return _Q.build_volume_ticks(ctx, ts_code, plugin_mode=True)
 
 
-def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160) -> Dict[str, Any]:
-    return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, owner=sys.modules[__name__])
+def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160,
+                       ohlcv: Any = False) -> Dict[str, Any]:
+    return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, ohlcv=ohlcv, owner=sys.modules[__name__])
 
 
 def register(ctx: Any) -> APIRouter:
@@ -105,9 +106,9 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/sparks")
     def sparks(codes: str = Query(default=""), tail: int = Query(default=45),
-               limit: int = Query(default=160)) -> Dict[str, Any]:
+               limit: int = Query(default=160), ohlcv: int = Query(default=0)) -> Dict[str, Any]:
         raw = [c for c in str(codes or "").replace(" ", "").split(",") if c]
-        return build_kline_sparks(ctx, raw, tail=tail, limit=limit)
+        return build_kline_sparks(ctx, raw, tail=tail, limit=limit, ohlcv=bool(ohlcv))
 
     return router
 

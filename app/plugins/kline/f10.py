@@ -68,8 +68,17 @@ def reset() -> None:
         _f10_state["skip_until"] = 0.0
 
 
-def _today_str() -> str:
-    """缓存归属交易日（凌晨 8 点前算前一天，避免 0 点整体重拉）。"""
+def _today_str(ctx: Any = None) -> str:
+    """缓存归属交易日：优先 trade_clock.expected_data_date8()，缺省退回自然日（凌晨 8 点前算前一天）。"""
+    tc = getattr(ctx, "trade_clock", None) if ctx is not None else None
+    fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+    if callable(fn):
+        try:
+            v = str(fn() or "").replace("-", "")[:8]
+            if len(v) == 8 and v.isdigit():
+                return v
+        except Exception:  # noqa: BLE001
+            pass
     now = datetime.now()
     if now.hour < 8:
         now = now - timedelta(days=1)
@@ -101,7 +110,7 @@ def _f10_b2_load(ctx: Any, glb: str) -> Optional[dict]:
         doc = reader(_b2_cache_name(glb))
     except Exception:  # noqa: BLE001
         return None
-    if not isinstance(doc, dict) or str(doc.get("trade_date") or "") != _today_str():
+    if not isinstance(doc, dict) or str(doc.get("trade_date") or "") != _today_str(ctx):
         return None
     payload = doc.get("payload")
     if not isinstance(payload, dict):
@@ -119,7 +128,7 @@ def _f10_b2_save(ctx: Any, glb: str, payload: dict) -> None:
     try:
         doc = {
             "glb": glb,
-            "trade_date": _today_str(),
+            "trade_date": _today_str(ctx),
             "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "payload": payload,
         }

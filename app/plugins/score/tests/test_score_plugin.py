@@ -86,11 +86,11 @@ def test_manifest_loads_as_backend_only():
     assert m.id == "score"
     assert m.enabled is True
     assert json.loads(_read(PLUGIN_DIR / "plugin.json"))["frontend"]["cards"] == []
-    # 插件不写任何生产文件、不读任何白名单库（只读自己的产物）
+    # 插件不写任何生产文件、不读任何白名单库；只读主线快照供 /hints_map 展示对齐
     raw = json.loads(_read(PLUGIN_DIR / "plugin.json"))
     assert raw["data"]["write"] == []
     assert raw["data"]["read"] == []
-    assert raw["data"]["panel"] == []
+    assert raw["data"]["panel"] == ["amv_mainline_v3_latest", "amv_mainline_latest"]
 
 
 def test_plugin_does_not_touch_database():
@@ -510,3 +510,112 @@ def test_v6_hints_map_badges_and_clean_caps_preserve_contracts(fake_out):
     assert mp["fields"] == ["score", "grade", "rank"]
     assert mp["map"]["000001"][0] == 84.5 and mp["map"]["000001"][1] == "S"
     assert "000001" not in mp["tags"]
+
+
+def test_hints_map_mainline_v3_primary_vs_best_and_v2_fallback(fake_out, tmp_path, monkeypatch):
+    """单票 /hints_map?codes= 优先读 v3 主线快照，严格区分主属行业与最强关联主线，并支持 v2/缺失降级。"""
+    payload = _fake_payload()
+    payload["rows"] = [
+        {
+            "code6": "000158", "name": "常山北明", "score": 28.7, "grade": "D", "rank": 5111,
+            "sector_code": "881271.TI", "sector_name": "IT服务",
+            "mainline_grade": "S", "best_ml_code": "885942.TI",
+            "score_in_sector_v5": 0.0, "rank_in_sector_v5": 108, "sector_pinch": "red",
+        },
+        {
+            "code6": "000568", "name": "泸州老窖", "score": 72.0, "grade": "A", "rank": 120,
+            "sector_code": "881273.TI", "sector_name": "白酒",
+            "mainline_grade": "S", "best_ml_code": "885001.TI",
+            "score_in_sector_v5": 80.5, "rank_in_sector_v5": 2, "sector_pinch": "core",
+        },
+    ]
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8",
+    )
+
+    v3_doc = {
+        "meta": {"asof": "2026-12-11", "v3_engine_version": "ml_v3_prod_1.0"},
+        "by_code": {
+            "881271.TI": {"code": "881271.TI", "name": "IT服务", "level": "L2", "grade": "B", "label": "观察"},
+            "885942.TI": {"code": "885942.TI", "name": "数据安全", "level": "CONCEPT", "grade": "B", "label": "观察"},
+            "881273.TI": {"code": "881273.TI", "name": "白酒", "level": "L2", "grade": "D", "label": ""},
+            "885001.TI": {"code": "885001.TI", "name": "啤酒概念", "level": "CONCEPT", "grade": "S", "label": "拥挤"},
+        },
+        "stock_summary": {
+            "000158": {
+                "primary_sector_code": "881271.TI", "primary_sector_name": "IT服务",
+                "primary_grade": "B", "primary_label": "观察",
+                "best_ml_code": "885942.TI", "best_ml_name": "数据安全",
+                "best_ml_level": "CONCEPT", "best_ml_grade": "B", "best_ml_label": "观察",
+            },
+            "000568": {
+                "primary_sector_code": "881273.TI", "primary_sector_name": "白酒",
+                "primary_grade": "D", "primary_label": "",
+                "best_ml_code": "885001.TI", "best_ml_name": "啤酒概念",
+                "best_ml_level": "CONCEPT", "best_ml_grade": "S", "best_ml_label": "拥挤",
+            },
+        },
+    }
+    v2_doc = {
+        "meta": {"asof": "2026-12-11"},
+        "by_code": {
+            "881271.TI": {"code": "881271.TI", "name": "IT服务", "level": "L2", "grade": "A", "label": "回调"},
+            "885942.TI": {"code": "885942.TI", "name": "数据安全", "level": "CONCEPT", "grade": "S", "label": "主升"},
+        },
+        "stock_summary": {
+            "000158": {
+                "primary_sector_code": "881271.TI", "primary_sector_name": "IT服务",
+                "primary_grade": "A", "primary_label": "回调",
+                "best_ml_code": "885942.TI", "best_ml_name": "数据安全",
+                "best_ml_level": "CONCEPT", "best_ml_grade": "S", "best_ml_label": "主升",
+            },
+        },
+    }
+
+    p_v3 = tmp_path / "amv_mainline_v3_latest.json"
+    p_v2 = tmp_path / "amv_mainline_latest.json"
+    p_v3.write_text(json.dumps(v3_doc, ensure_ascii=False), encoding="utf-8")
+    p_v2.write_text(json.dumps(v2_doc, ensure_ascii=False), encoding="utf-8")
+
+    panel_map = dict(paths.READABLE_PANEL)
+    panel_map["amv_mainline_v3_latest"] = p_v3
+    panel_map["amv_mainline_latest"] = p_v2
+    monkeypatch.setattr(paths, "READABLE_PANEL", panel_map)
+
+    client = TestClient(create_app())
+
+    # 1) v3 优先：常山北明主属 IT服务=B、数据安全=B；泸州老窖主属 白酒=D、啤酒概念=S
+    res = client.get("/api/p/score/hints_map?codes=000158.SZ,000568.SZ").json()
+    c158 = res["cards"]["000158"]
+    assert c158["sector_name"] == "IT服务"
+    assert c158["mainline_grade"] == "B"
+    assert c158["sector_mainline_grade"] == "B"
+    assert c158["best_mainline_name"] == "数据安全"
+    assert c158["best_mainline_grade"] == "B"
+    assert c158["mainline_ver"] == "v3"
+
+    c568 = res["cards"]["000568"]
+    assert c568["sector_name"] == "白酒"
+    assert c568["mainline_grade"] == "D"
+    assert c568["sector_mainline_grade"] == "D"
+    assert c568["best_mainline_name"] == "啤酒概念"
+    assert c568["best_mainline_grade"] == "S"
+    assert c568["mainline_ver"] == "v3"
+
+    # 2) v3 缺失 → 回退 v2（IT服务=A、数据安全=S）
+    p_v3.unlink()
+    res_v2 = client.get("/api/p/score/hints_map?codes=000158.SZ").json()
+    c158_v2 = res_v2["cards"]["000158"]
+    assert c158_v2["mainline_ver"] == "v2"
+    assert c158_v2["sector_mainline_grade"] == "A"
+    assert c158_v2["mainline_grade"] == "A"
+    assert c158_v2["best_mainline_grade"] == "S"
+
+    # 3) v3/v2 均缺失 → 安全降级回 latest.json 原字段，且 /map 与 hints_map["map"] 契约不变
+    p_v2.unlink()
+    res_fb = client.get("/api/p/score/hints_map?codes=000158.SZ").json()
+    assert res_fb["cards"]["000158"]["mainline_grade"] == "S"
+    assert len(res_fb["map"]["000158"]) == 10
+    mp = client.get("/api/p/score/map").json()
+    assert mp["fields"] == ["score", "grade", "rank"]
+    assert mp["map"]["000158"] == [28.7, "D", 5111]

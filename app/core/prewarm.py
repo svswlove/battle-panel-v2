@@ -32,7 +32,9 @@ from app.core import paths, trade_clock
 
 PLAN_NAME = "prewarm_plan.json"
 STATE_NAME = "prewarm_state.json"
+INITIAL_DELAY_S = 5.0      # 启动后首轮预热等待秒数
 POLL_S = 60.0              # 看板探测周期
+IDLE_POLL_S = 300.0        # 当日全部预热完成后的休眠周期
 MAX_RETRY = 3
 RETRY_BACKOFF_S = 300.0
 CONCURRENCY = 2
@@ -304,9 +306,13 @@ def tick(app: Any, now: Optional[datetime] = None) -> dict[str, Any]:
 
 
 def _loop(app: Any) -> None:
-    while not _STOP.wait(POLL_S):
+    delay = INITIAL_DELAY_S
+    while not _STOP.wait(delay):
+        delay = POLL_S
         try:
-            tick(app)
+            res = tick(app)
+            if isinstance(res, dict) and res.get("why") == "已全部预热":
+                delay = IDLE_POLL_S
         except Exception as exc:  # noqa: BLE001 - 后台线程绝不把异常抛出去
             _log.warning("prewarm tick failed: %s: %s", type(exc).__name__, exc)
 
@@ -328,7 +334,7 @@ def start(app: Any) -> None:
         _STOP.clear()
         _THREAD = threading.Thread(target=_loop, args=(app,), name="panel-v2-prewarm", daemon=True)
         _THREAD.start()
-        _log.info("prewarm thread started (poll %.0fs)", POLL_S)
+        _log.info("prewarm thread started (initial %.0fs, poll %.0fs)", INITIAL_DELAY_S, POLL_S)
 
 
 def stop() -> None:

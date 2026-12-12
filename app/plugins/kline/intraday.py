@@ -319,16 +319,16 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
         raise HTTPException(status_code=400, detail="非法 ts_code: %r" % (ts_code,))
 
     postclose = _C._is_postclose(ctx)
-    today8 = datetime.now().strftime("%Y%m%d")
-    cache_name = "intraday_%s_%s" % (glb, today8) if postclose else ""
+    cache_d8 = _C._cache_date8(ctx)
+    cache_name = "intraday_%s_%s" % (glb, cache_d8) if postclose else ""
     if cache_name:
         try:
             hit = ctx.cache_read(cache_name)
         except Exception:  # noqa: BLE001
             hit = None
-        if isinstance(hit, dict) and hit.get("v") == cache_ver and hit.get("date8") == today8:
+        if isinstance(hit, dict) and hit.get("v") == cache_ver and hit.get("date8") == cache_d8:
             cached = hit.get("payload")
-            if isinstance(cached, dict) and cached.get("ok") and cached.get("date") == today8:
+            if isinstance(cached, dict) and cached.get("ok") and cached.get("date") == cache_d8:
                 return cached
 
     bars = q.minute_bars(glb, 241)
@@ -346,9 +346,9 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
         "source": "eltdx:1m",
         "notice": "分时价未复权；时间轴固定 241 位（13:00 无根）；09:30 首根为开盘价、成交计 0",
     }
-    if postclose and cache_name and points and payload.get("date") == datetime.now().strftime("%Y%m%d"):
+    if postclose and cache_name and points and payload.get("date") == cache_d8:
         try:
-            ctx.cache_write(cache_name, {"v": cache_ver, "date8": today8, "payload": payload})
+            ctx.cache_write(cache_name, {"v": cache_ver, "date8": cache_d8, "payload": payload})
         except Exception:  # noqa: BLE001
             pass
     return payload
@@ -440,6 +440,19 @@ def build_intraday_multi_plugin(ctx: Any, ts_code: str, days: int = 5) -> Dict[s
     if not glb:
         raise HTTPException(status_code=400, detail="非法 ts_code: %r" % (ts_code,))
     days = max(1, min(INTRADAY_MULTI_MAX_DAYS, int(days)))
+    postclose = _C._is_postclose(ctx)
+    cache_d8 = _C._cache_date8(ctx)
+    cache_name = "intraday_multi_%s_%d_%s" % (glb, days, cache_d8) if postclose else ""
+    if cache_name:
+        try:
+            hit = ctx.cache_read(cache_name)
+        except Exception:  # noqa: BLE001
+            hit = None
+        if isinstance(hit, dict) and hit.get("v") == 1 and hit.get("date8") == cache_d8:
+            cached = hit.get("payload")
+            if (isinstance(cached, dict) and cached.get("ok")
+                    and cached.get("days") and cached.get("end") == cache_d8):
+                return cached
     slots = _slots()
     session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
     grouped = q.minute_bars_days(glb, days)
@@ -466,7 +479,7 @@ def build_intraday_multi_plugin(ctx: Any, ts_code: str, days: int = 5) -> Dict[s
             pc = closes[prev[-1]] if prev else None
         out_days.append({"date": day, "prev_close": round(pc, 3) if pc else None,
                          "points": pts, "count": len(pts)})
-    return {
+    payload = {
         "code": ts_code, "ok": True,
         "start": out_days[0]["date"] if out_days else None,
         "end": out_days[-1]["date"] if out_days else None,
@@ -474,11 +487,18 @@ def build_intraday_multi_plugin(ctx: Any, ts_code: str, days: int = 5) -> Dict[s
         "vol_unit": "股", "adj": "front", "source": "eltdx:1m",
         "notice": "多日分时统一用不复权原始价；每日时间轴固定 241 位",
     }
+    if postclose and cache_name and out_days and payload.get("end") == cache_d8:
+        try:
+            ctx.cache_write(cache_name, {"v": 1, "date8": cache_d8, "payload": payload})
+        except Exception:  # noqa: BLE001
+            pass
+    return payload
 
 
 def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
                               end: Optional[str] = None, before: Optional[str] = None,
-                              after: Optional[str] = None) -> Dict[str, Any]:
+                              after: Optional[str] = None,
+                              *, refresh: bool = False) -> Dict[str, Any]:
     code = _to_ts(ctx, ts_code)
     if not code:
         raise HTTPException(status_code=400,
@@ -490,7 +510,10 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
         raise HTTPException(status_code=400, detail="非法 days：%r（需整数）" % (days,))
     n = max(1, min(INTRADAY_MULTI_MAX_DAYS, n))
     slots = _slots()
+    postclose = _C._is_postclose(ctx)
     today8 = datetime.now().strftime("%Y%m%d")
+    cache_d8 = _C._cache_date8(ctx)
+    ref_d8 = cache_d8 if postclose else today8
 
     def _d8(v: Optional[str], name: str) -> Optional[str]:
         if not v:
@@ -501,12 +524,26 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
         return s
 
     end8, before8, after8 = _d8(end, "end"), _d8(before, "before"), _d8(after, "after")
+    cache_name = ""
+    if postclose and not (end8 or before8 or after8):
+        cache_name = "intraday_multi_root_%s_%d_%s" % (glb, n, cache_d8)
+        if not refresh:
+            try:
+                hit = ctx.cache_read(cache_name)
+            except Exception:  # noqa: BLE001
+                hit = None
+            if isinstance(hit, dict) and hit.get("v") == 1 and hit.get("date8") == cache_d8:
+                cached = hit.get("payload")
+                if (isinstance(cached, dict) and cached.get("days")
+                        and not cached.get("stale") and not cached.get("date_fallback")
+                        and cached.get("end") == cache_d8):
+                    return cached
     session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
     fetch_days = INTRADAY_MULTI_MAX_DAYS if (end8 or before8 or after8) else n
     grouped = _minute_days(ctx, glb, fetch_days)
     if not grouped:
         return {"version": "intraday-multi-" + INTRADAY_VERSION, "code": code,
-                "end": end8 or today8, "start": end8 or today8,
+                "end": end8 or ref_d8, "start": end8 or ref_d8,
                 "before": before8, "after": after8, "adj": "front",
                 "stale": True, "vol_unit": "股", "date_fallback": False,
                 "source": "none", "more": False, "session": session, "days": [], "count": 0}
@@ -523,14 +560,21 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
                        "prev_close": None if pc is None else round(pc, 3),
                        "points": points, "count": len(points)})
         prev_close = points[-1]["close"]
-    return {
+    payload = {
         "version": "intraday-multi-" + INTRADAY_VERSION, "code": code,
-        "end": blocks[-1]["date"] if blocks else (end8 or today8),
-        "start": blocks[0]["date"] if blocks else (end8 or today8),
+        "end": blocks[-1]["date"] if blocks else (end8 or ref_d8),
+        "start": blocks[0]["date"] if blocks else (end8 or ref_d8),
         "before": before8, "after": after8, "adj": "front",
         "stale": not blocks, "vol_unit": "股",
-        "date_fallback": bool(not end8 and blocks and blocks[-1]["date"] != today8),
+        "date_fallback": bool(not end8 and blocks and blocks[-1]["date"] != ref_d8),
         "source": "eltdx" if blocks else "none",
         "more": len(window) >= n, "session": session,
         "days": blocks, "count": sum(b["count"] for b in blocks),
     }
+    if (postclose and cache_name and blocks and not payload["stale"]
+            and not payload["date_fallback"] and payload["end"] == cache_d8):
+        try:
+            ctx.cache_write(cache_name, {"v": 1, "date8": cache_d8, "payload": payload})
+        except Exception:  # noqa: BLE001
+            pass
+    return payload

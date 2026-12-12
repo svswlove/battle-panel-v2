@@ -9,7 +9,7 @@ export const SAFE_MAINTENANCE_TASKS = Object.freeze({
 });
 
 export const SESSION_BOUND_DAEMONS = new Set([
-  'tick_feed', 'exit_executor', 'wake_eval', 'alert_eval',
+  'tick_feed', 'wake_eval', 'alert_eval', 'alert_todo_builder',
 ]);
 
 export const KNOWN_LOG_TASK_NAMES = new Set([

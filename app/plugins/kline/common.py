@@ -2,6 +2,7 @@
 """kline 插件共用基础工具与只读边界助手。"""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
@@ -48,6 +49,20 @@ _f = as_float
 _now_str = now_str
 _is_postclose = is_postclose
 _db_conn = db_conn_503
+
+
+def _cache_date8(ctx: Any) -> str:
+    """盘后落盘缓存归属交易日：优先 trade_clock.expected_data_date8()，缺省退回今日自然日。"""
+    tc = getattr(ctx, "trade_clock", None)
+    fn = getattr(tc, "expected_data_date8", None) if tc is not None else None
+    if callable(fn):
+        try:
+            v = str(fn() or "").replace("-", "")[:8]
+            if len(v) == 8 and v.isdigit():
+                return v
+        except Exception:  # noqa: BLE001
+            pass
+    return datetime.now().strftime("%Y%m%d")
 
 
 def _r(v: Any, dec: int = 3) -> Optional[float]:

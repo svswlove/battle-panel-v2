@@ -280,18 +280,21 @@ export function createDataCache(fetchFn, cfg) {
     return startFetch(key, codeTag, ttl, staleTtl, loader, o);
   }
 
-  function getCandle(code, period, opts) {
-    const c = normCodeKey(code); const p = String(period || 'd').toLowerCase(); const o = opts || {};
-    const limit = Math.max(1, Number(o.limit) || 240); const incMf = o.includeMf !== false; const incCm = !!o.includeChipsMeta;
+  function candleSpec(code, period, opts) {
+    const c = normCodeKey(code), p = String(period || 'd').toLowerCase(), o = opts || {};
+    const limit = Math.max(1, Number(o.limit) || 240), incMf = o.includeMf !== false, incCm = !!o.includeChipsMeta;
     const before = o.before ? String(o.before).replace(/\D/g, '').slice(0, 8) : '';
     const mfLb = incMf && o.mfLookback != null && Number.isFinite(Number(o.mfLookback)) ? Number(o.mfLookback) : null;
+    return { c, p, o, limit, incMf, incCm, before, mfLb, key: ['candle', c, p, limit, before, incMf ? 1 : 0, incCm ? 1 : 0, mfLb || ''].join('|') };
+  }
+  function hasCandle(code, period, opts) { const hit = lru.get(candleSpec(code, period, opts).key); return !!(hit && (nowFn() - hit.at) <= hit.stale); }
+  function getCandle(code, period, opts) {
+    const { c, p, o, limit, incMf, incCm, before, mfLb, key } = candleSpec(code, period, opts);
     const qs = ['period=' + enc(p), 'limit=' + limit];
     if (before) qs.push('before=' + enc(before)); if (!incMf) qs.push('include_mf=0');
     if (incCm) qs.push('include_chips_meta=1'); if (mfLb != null) qs.push('mf_lookback=' + mfLb);
     if (o.force && !o.softLive) qs.push('refresh=1');
-    const url = '/api/kline/' + enc(c) + '?' + qs.join('&');
-    const key = ['candle', c, p, limit, before, incMf ? 1 : 0, incCm ? 1 : 0, mfLb || ''].join('|');
-    return runCached(key, c, 'candle', (sig) => fetchJson(url, sig), Object.assign({}, o, { immutable: !!before }));
+    return runCached(key, c, 'candle', (sig) => fetchJson('/api/kline/' + enc(c) + '?' + qs.join('&'), sig), Object.assign({}, o, { immutable: !!before }));
   }
   function getCandleMore(code, period, before, opts) { return getCandle(code, period, Object.assign({}, opts, { before })); }
   function getIntraday(code, opts) {
@@ -405,12 +408,7 @@ export function createDataCache(fetchFn, cfg) {
     });
   }
   function stats() { return { size: lru.size, maxEntries, inflight: inflight.size, hits, misses }; }
-  return {
-    getCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline,
-    getQuote5, getVolumeProfile, getVolumeTicks, getF10,
-    getScore, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades,
-    prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, clearCode: invalidate, abortScope, stats,
-  };
+  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, clearCode: invalidate, abortScope, stats };
 }
 
 export const sharedCache = createDataCache();

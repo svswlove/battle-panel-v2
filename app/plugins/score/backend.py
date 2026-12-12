@@ -45,6 +45,8 @@ from app.core import paths
 #: 产物目录名（`stock_score_engine.py --out` 的默认值，相对 paths.OUT_DIR）
 PRODUCT_DIRNAME = "score"
 LATEST_FILE = "latest.json"
+MAINLINE_PANEL_V3 = "amv_mainline_v3_latest"
+MAINLINE_PANEL_V2 = "amv_mainline_latest"
 
 #: 打分是日频（收盘后一次），一天一跑足够；留 20 小时，允许当日 22 点生成、次日下午再看仍算新鲜
 STALE_AFTER_S = 20 * 3600
@@ -579,6 +581,7 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
     ss = row.get("strat_scores") if isinstance(row.get("strat_scores"), dict) else {}
     card = {
         "name": str(row.get("name") or ""),
+        "sector_code": str(row.get("sector_code") or ""),
         "sector_name": str(row.get("sector_name") or ""),
         "mcap_yi": None if row.get("mcap_yi") is None else round(float(row["mcap_yi"]), 1),
         "rank": int(row["rank"]) if row.get("rank") is not None else None,
@@ -607,7 +610,67 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
     return entry, card
 
 
-def build_hints_map(codes: str = "") -> Dict[str, Any]:
+def _load_mainline_doc(ctx: Any) -> tuple[Dict[str, Any], str]:
+    """只读加载与 sector 主线雷达同源的主线快照（v3 优先，v2 回退）；缺失时安全返回空。"""
+    fn = getattr(ctx, "panel_json", None)
+    if not callable(fn):
+        return {}, ""
+    for key, ver in ((MAINLINE_PANEL_V3, "v3"), (MAINLINE_PANEL_V2, "v2")):
+        try:
+            doc = fn(key)
+        except Exception:  # noqa: BLE001 - 产物缺失/未声明时静默回退
+            continue
+        if isinstance(doc, dict) and (
+            isinstance(doc.get("stock_summary"), dict) or isinstance(doc.get("by_code"), dict)
+        ):
+            return doc, ver
+    return {}, ""
+
+
+def _enrich_card_mainline(
+    card: Dict[str, Any], code6: str, ml_doc: Dict[str, Any], ml_ver: str
+) -> Dict[str, Any]:
+    """用主线快照只读富化单票展示 card（不修改缓存对象，也不改动打分数值）。"""
+    out = dict(card)
+    ss_raw = (ml_doc.get("stock_summary") or {}).get(code6)
+    ss = ss_raw if isinstance(ss_raw, dict) else None
+    by_code = ml_doc.get("by_code") if isinstance(ml_doc.get("by_code"), dict) else {}
+
+    p_code = str((ss.get("primary_sector_code") if ss else "") or out.get("sector_code") or "").strip()
+    p_info_raw = by_code.get(p_code) if p_code else None
+    p_info = p_info_raw if isinstance(p_info_raw, dict) else {}
+    if ss is None and not p_info:
+        return out
+
+    p_name = str((ss.get("primary_sector_name") if ss else "") or p_info.get("name") or out.get("sector_name") or "").strip()
+    p_grade = str((ss.get("primary_grade") if ss else "") or p_info.get("grade") or "").strip().upper()
+    p_label = str((ss.get("primary_label") if ss else "") or p_info.get("label") or "").strip()
+
+    b_code = str((ss.get("best_ml_code") if ss else "") or p_code or "").strip()
+    b_info_raw = by_code.get(b_code) if b_code else None
+    b_info = b_info_raw if isinstance(b_info_raw, dict) else {}
+    b_name = str((ss.get("best_ml_name") if ss else "") or b_info.get("name") or p_name or "").strip()
+    b_level = str((ss.get("best_ml_level") if ss else "") or b_info.get("level") or "").strip().upper()
+    b_grade = str((ss.get("best_ml_grade") if ss else "") or b_info.get("grade") or p_grade or "").strip().upper()
+    b_label = str((ss.get("best_ml_label") if ss else "") or b_info.get("label") or "").strip()
+
+    if p_code and not out.get("sector_code"):
+        out["sector_code"] = p_code
+    if p_name and not out.get("sector_name"):
+        out["sector_name"] = p_name
+    out["mainline_grade"] = p_grade
+    out["sector_mainline_grade"] = p_grade
+    out["sector_mainline_label"] = p_label
+    out["best_mainline_code"] = b_code
+    out["best_mainline_name"] = b_name
+    out["best_mainline_level"] = b_level
+    out["best_mainline_grade"] = b_grade
+    out["best_mainline_label"] = b_label
+    out["mainline_ver"] = ml_ver
+    return out
+
+
+def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
     """v5 大白话要点提示只读投影（全量供选股页；带 codes= 时附单票 cards 供 K 线弹窗）。"""
     path = latest_path()
     if not path.is_file():
@@ -662,7 +725,11 @@ def build_hints_map(codes: str = "") -> Dict[str, Any]:
     code_set = _parse_codes_filter(codes)
     if code_set is not None:
         sub_map = {c: full_map[c] for c in code_set if c in full_map}
-        sub_cards = {c: full_cards[c] for c in sub_map}
+        ml_doc, ml_ver = _load_mainline_doc(ctx)
+        if ml_doc:
+            sub_cards = {c: _enrich_card_mainline(full_cards[c], c, ml_doc, ml_ver) for c in sub_map}
+        else:
+            sub_cards = {c: full_cards[c] for c in sub_map}
         sub_clean_caps = {c: full_clean_caps[c] for c in sub_map if c in full_clean_caps}
         return {
             "ok": True,
@@ -801,6 +868,6 @@ def register(ctx) -> APIRouter:
     @router.get("/hints_map")
     def hints_map(codes: str = ""):
         """v5 大白话要点提示只读投影（供选股页要点提示列与K线弹窗体检条消费）。"""
-        return build_hints_map(codes=codes)
+        return build_hints_map(codes=codes, ctx=ctx)
 
     return router

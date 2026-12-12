@@ -157,3 +157,16 @@ def test_expand_codes_missing_panel_skips_task(out_dir, monkeypatch):
     task = {"path": "/api/x?codes={codes}", "codes_from": {"panel": "watchlist"}}
     assert prewarm._expand_codes(task) == []
     assert prewarm._prepare([task]) == []
+
+
+def test_initial_delay_and_real_plan_valid():
+    assert 0 < prewarm.INITIAL_DELAY_S < prewarm.POLL_S < prewarm.IDLE_POLL_S
+    plan = prewarm.load_plan()
+    paths_list = [t["path"] for t in plan.get("tasks") or []]
+    assert "/api/p/intraday/summary" in paths_list
+    assert "/api/p/intraday/global-indices" in paths_list
+    assert "/api/p/sector/track" in paths_list
+    assert "/api/p/kline/intraday/880008.SH" in paths_list
+    assert "/api/p/kline/intraday_multi/880008.SH?days=2" in paths_list
+    assert "/api/p/kline/bars/000001.SH?limit=180" in paths_list
+    assert all(p.startswith("/api/") for p in paths_list)

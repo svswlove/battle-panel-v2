@@ -20,12 +20,41 @@ const PINCH_META = Object.freeze({
 });
 const CORE_HIGHLIGHTS = new Set(['流畅中军', '板块核心']);
 const STRAT_LABELS = Object.freeze([['B1', 'B1'], ['B2', 'B2'], ['BRICK', '砖形'], ['B3', 'B3'], ['NEEDLE', '单针'], ['F14_LEFT', '底背离']]);
+const ML_RANK = Object.freeze({ S: 4, A: 3, B: 2, C: 1, D: 0 });
+const ML_ACTIVE = new Set(['S', 'A', 'B']);
 
 let disabledBy404 = false;
 const hudSeqMap = typeof WeakMap === 'function' ? new WeakMap() : null;
 
 const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const fmt1 = (v) => (isNum(v) ? Number(v).toFixed(1) : '');
+function normMlGrade(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return '';
+  const ch = s.charAt(0);
+  return Object.prototype.hasOwnProperty.call(ML_RANK, ch) ? ch : s;
+}
+function fmtMlBadge(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.endsWith('主线') || s.endsWith('走坏')) return s;
+  const g = s.toUpperCase();
+  if (ML_ACTIVE.has(g)) return g + '主线';
+  if (g === 'C') return 'C走坏';
+  if (g === 'D') return '';
+  return s + '主线';
+}
+function mlToneCls(grade) {
+  if (grade === 'S' || grade === 'A') return 'core';
+  if (grade === 'B') return 'good';
+  if (grade === 'C') return 'warn';
+  return 'mut';
+}
+function dispatchSectorOpen(doc, code, name) {
+  const c = String(code || '').trim();
+  if (!doc || !c || typeof CustomEvent !== 'function') return;
+  doc.dispatchEvent(new CustomEvent('panel:open-sector', { detail: { code: c, name: String(name || c) }, cancelable: true }));
+}
 function addEl(doc, parent, tag, cls, text) {
   const el = doc.createElement(tag);
   if (cls) el.className = cls;
@@ -53,9 +82,33 @@ export function buildScoreModel(code, res) {
   const score = fmt1(hit[5]) || '—';
   const grade = hit[6] ? String(hit[6]).trim().toUpperCase() : '';
   const rank = isNum(card.rank) ? Number(card.rank) : null;
+  const sectorCode = String(card.sector_code || '').trim();
   const sectorName = String(card.sector_name || '').trim();
-  const mgRaw = String(card.mainline_grade || '').trim();
-  const mainlineBadge = mgRaw ? (mgRaw.endsWith('主线') ? mgRaw : (mgRaw + '主线')) : '';
+  const rawSecGrade = card.sector_mainline_grade !== undefined ? card.sector_mainline_grade : card.mainline_grade;
+  const sectorMainlineGrade = normMlGrade(rawSecGrade);
+  const sectorMainlineLabel = String(card.sector_mainline_label || '').trim();
+  const mainlineBadge = fmtMlBadge(rawSecGrade);
+  const mainlineTone = mlToneCls(sectorMainlineGrade);
+  const bestCode = String(card.best_mainline_code || '').trim();
+  const bestName = String(card.best_mainline_name || '').trim();
+  const bestGrade = normMlGrade(card.best_mainline_grade);
+  const bestLabel = String(card.best_mainline_label || '').trim();
+  const bestBadge = fmtMlBadge(bestGrade);
+  const isDiffSector = (bestCode && sectorCode) ? (bestCode !== sectorCode) : Boolean(bestName && bestName !== sectorName);
+  const assocMainline = (isDiffSector && bestName && ML_ACTIVE.has(bestGrade) && (ML_RANK[bestGrade] ?? 0) > (ML_RANK[sectorMainlineGrade] ?? 0))
+    ? {
+        code: bestCode,
+        name: bestName,
+        grade: bestGrade,
+        label: bestLabel,
+        badge: bestBadge,
+        text: bestName + ' · ' + bestBadge,
+        chipText: bestName + '·' + bestBadge,
+        cls: mlToneCls(bestGrade),
+      }
+    : null;
+  const bestHint = (isDiffSector && bestName && bestBadge) ? (bestName + '·' + bestBadge) : '';
+  const mainlineVer = String(card.mainline_ver || '').trim();
   const secScore = fmt1(hit[7]);
   const secRank = isNum(hit[8]) ? Number(hit[8]) : null;
   const pinchKey = hit[9] ? String(hit[9]).trim() : '';
@@ -90,7 +143,9 @@ export function buildScoreModel(code, res) {
   const asofRaw = String(res.asof || '').trim();
   return {
     code: String(code || '').trim().toUpperCase(),
-    score, grade, rank, sectorName, mainlineBadge, secScore, secRank, pinch, wave,
+    score, grade, rank, sectorCode, sectorName, sectorMainlineGrade, sectorMainlineLabel,
+    mainlineBadge, mainlineTone, assocMainline, bestHint, mainlineVer,
+    secScore, secRank, pinch, wave,
     hasBad, badAlerts, tags, strats,
     cleanCap: resolveCleanCap(hit, card, res),
     coolRem: card.v6 && isNum(card.v6.p02_s1_cool_rem) ? Number(card.v6.p02_s1_cool_rem) : 0,
@@ -162,14 +217,30 @@ function renderScoreBody(doc, containerEl, m) {
     addEl(doc, capWrap, 'span', 'klv2-tag warn', '精纯软封顶 ' + m.cleanCap.score + (m.cleanCap.grade ? (' ' + m.cleanCap.grade) : ''));
   }
 
-  if (m.sectorName || m.secScore || m.secRank != null || m.pinch) {
+  if (m.sectorName || m.assocMainline || m.secScore || m.secRank != null || m.pinch) {
     const sec = addEl(doc, containerEl, 'div', 'klv2-rsec');
     const hd = addEl(doc, sec, 'div', 'klv2-rsec-hd');
     addEl(doc, hd, 'span', '', '板块定位');
     if (m.pinch) addEl(doc, hd, 'span', 'klv2-tag ' + m.pinch.cls, m.pinch.txt);
     const kvs = addEl(doc, sec, 'div', 'klv2-rkvs');
+    const secVal = m.sectorName ? (m.sectorName + (m.mainlineBadge ? ' · ' + m.mainlineBadge : '')) : '—';
+    const secTip = [
+      m.sectorName ? (m.sectorName + (m.mainlineBadge ? ' · ' + m.mainlineBadge : '（非主线）') + (m.sectorMainlineLabel ? '（' + m.sectorMainlineLabel + '）' : '')) : '',
+      m.mainlineVer ? (m.mainlineVer + '主线口径') : '',
+      m.sectorCode ? '点击查看板块详情' : '',
+    ].filter(Boolean).join(' · ');
+    const secRow = addEl(doc, kvs, 'div', 'klv2-rkv');
+    addEl(doc, secRow, 'span', 'klv2-rk', '板块');
+    if (m.sectorName && m.sectorCode) {
+      const btn = addEl(doc, secRow, 'button', 'klv2-rv-btn', secVal);
+      btn.type = 'button';
+      if (secTip) btn.title = secTip;
+      btn.onclick = (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); dispatchSectorOpen(doc, m.sectorCode, m.sectorName); };
+    } else {
+      const rv = addEl(doc, secRow, 'span', 'klv2-rv', secVal);
+      if (secTip) rv.title = secTip;
+    }
     [
-      ['板块', m.sectorName ? (m.sectorName + (m.mainlineBadge ? ' · ' + m.mainlineBadge : '')) : '—'],
       ['排名', m.secRank != null ? ('#' + m.secRank) : '—'],
       ['核心分', m.secScore || '—'],
       ['波段', m.wave ? m.wave.desc : '—'],
@@ -177,6 +248,25 @@ function renderScoreBody(doc, containerEl, m) {
       const row = addEl(doc, kvs, 'div', 'klv2-rkv');
       addEl(doc, row, 'span', 'klv2-rk', k); addEl(doc, row, 'span', 'klv2-rv', v);
     });
+    if (m.assocMainline) {
+      const am = m.assocMainline;
+      const aRow = addEl(doc, kvs, 'div', 'klv2-rkv is-wide');
+      addEl(doc, aRow, 'span', 'klv2-rk', '关联主线');
+      const aTip = [
+        '最强关联主线：' + am.text + (am.label ? '（' + am.label + '）' : ''),
+        m.mainlineVer ? (m.mainlineVer + '主线口径') : '',
+        am.code ? '点击查看板块详情' : '',
+      ].filter(Boolean).join(' · ');
+      if (am.code) {
+        const abtn = addEl(doc, aRow, 'button', 'klv2-rv-btn', am.text);
+        abtn.type = 'button';
+        abtn.title = aTip;
+        abtn.onclick = (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); dispatchSectorOpen(doc, am.code, am.name); };
+      } else {
+        const arv = addEl(doc, aRow, 'span', 'klv2-rv', am.text);
+        arv.title = aTip;
+      }
+    }
   }
 
   const tagSec = addEl(doc, containerEl, 'div', 'klv2-rsec');

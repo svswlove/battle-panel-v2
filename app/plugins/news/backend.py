@@ -113,6 +113,59 @@ def _codes(raw: str) -> List[str]:
     return [c for c in (raw or "").split(" ") if c]
 
 
+def _normalize_code6(raw: str) -> str:
+    """把 300308.SZ / sz300308 / 300308 归一化为 6 位数字代码；非法返回空串。"""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"(?<!\d)(\d{6})(?!\d)", s)
+    return m.group(1) if m else ""
+
+
+def _parse_stocks_json(raw: Optional[str]) -> Dict[str, str]:
+    """解析行级 stocks_json（cls/em 字典列表），提取 {6位码: 中文名} 兜底退市股等。"""
+    s = (raw or "").strip()
+    if not s or s == "[]":
+        return {}
+    try:
+        items = json.loads(s)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(items, list):
+        return {}
+    out: Dict[str, str] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        code_raw = (
+            it.get("StockID") or it.get("stock_id") or it.get("code")
+            or it.get("Code") or it.get("secu_code") or ""
+        )
+        name_raw = (
+            it.get("name") or it.get("Name")
+            or it.get("stock_name") or it.get("short_name") or ""
+        )
+        c6 = _normalize_code6(str(code_raw))
+        nm = str(name_raw).strip()
+        if c6 and nm and c6 not in out:
+            out[c6] = nm
+    return out
+
+
+def _resolve_code_names(
+    codes: List[str],
+    merged_names: Dict[str, str],
+    row_stocks: Dict[str, str],
+    focus_names: Dict[str, str],
+) -> List[str]:
+    """按校验后代码 1-to-1 查名：merged_names -> stocks_json -> focus_levels -> 代码本身。"""
+    out: List[str] = []
+    for c in codes:
+        nm = (merged_names.get(c) or row_stocks.get(c) or focus_names.get(c) or "").strip()
+        out.append(nm or c)
+    return out
+
+
 _rule_cache: Dict[str, Any] = {}
 
 
@@ -243,7 +296,12 @@ def _importance(row: Dict[str, Any], words: List[str]) -> Tuple[int, str]:
     return 1, ""
 
 
-def _code_in_text(code: str, text: str, names: Optional[dict]) -> bool:
+def _code_in_text(
+    code: str,
+    text: str,
+    names: Optional[dict],
+    extra_names: Optional[dict] = None,
+) -> bool:
     """代码标签必须能自证：代码本身或「代码→名称」出现在标题/正文里。
 
     为什么必须校验：财联社/东财的 stockList 里大半是 ETF 代码与跳市场同码（2026-11-21 实测
@@ -255,7 +313,7 @@ def _code_in_text(code: str, text: str, names: Optional[dict]) -> bool:
         return False
     if re.search(r"(?<!\d)" + re.escape(code) + r"(?!\d)", text):
         return True
-    name = (names or {}).get(code)
+    name = (names or {}).get(code) or (extra_names or {}).get(code)
     return bool(name) and name in text
 
 
@@ -310,24 +368,36 @@ def _focus_codes(ctx) -> Tuple[Optional[set], str]:
     None = 文件不可用：页面据此把「我的票」chip 置灰并显示「关注池不可用」，
     **不退化成空集合**（空集合会被读成「今天没有我的票」，那是假信息）。
     """
+    codes, _names_map, reason = _focus_info(ctx)
+    return codes, reason
+
+
+def _focus_info(ctx) -> Tuple[Optional[set], Dict[str, str], str]:
+    """读取关注池：返回 (codes_set|None, {code6: name}, 不可用原因)。"""
     try:
         doc = ctx.panel_json("focus_levels")
     except FileNotFoundError:
-        return None, "focus_levels.json 不存在"
+        return None, {}, "focus_levels.json 不存在"
     except Exception as exc:  # noqa: BLE001 - 读失败如实报，不吞
-        return None, "%s: %s" % (type(exc).__name__, exc)
+        return None, {}, "%s: %s" % (type(exc).__name__, exc)
     items = (doc or {}).get("items") if isinstance(doc, dict) else None
     if not isinstance(items, list):
-        return None, "focus_levels.json 缺少 items 数组"
+        return None, {}, "focus_levels.json 缺少 items 数组"
     out = set()
+    fnames: Dict[str, str] = {}
     for it in items:
-        code = str((it or {}).get("code") or "").strip()
+        if not isinstance(it, dict):
+            continue
+        code = str(it.get("code") or "").strip()
         if not code:
             continue
         six = code.split(".")[0]
         if len(six) == 6 and six.isdigit():
             out.add(six)
-    return out, ""
+            nm = str(it.get("name") or "").strip()
+            if nm and six not in fnames:
+                fnames[six] = nm
+    return out, fnames, ""
 
 
 def register(ctx):  # noqa: ANN001 - 契约签名
@@ -354,7 +424,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
     _names_cache: Dict[str, Any] = {}
 
     def _load_names() -> Dict[str, str]:
-        """代码→名称（`data/stock_names.json` 的 `names` 字段），首次读后缓存。
+        """代码→名称（合并 `data/stock_names.json` 的 `etfs` 与 `names`，A 股优先），首次读后缓存。
 
         读不到不能把标签全关了：降级为「只认代码字面出现」，宁严不漏噪。
         """
@@ -363,9 +433,17 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         names: Dict[str, str] = {}
         try:
             doc = ctx.json_read("stock_names")
-            raw = doc.get("names") if isinstance(doc, dict) else None
-            if isinstance(raw, dict):
-                names = {str(k): str(v) for k, v in raw.items() if v}
+            if isinstance(doc, dict):
+                etfs = doc.get("etfs")
+                if isinstance(etfs, dict):
+                    for k, v in etfs.items():
+                        if v:
+                            names[str(k)] = str(v)
+                raw = doc.get("names")
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if v:
+                            names[str(k)] = str(v)
         except Exception:  # noqa: BLE001 - 名称表缺失/读失败：降级为字面匹配，不阻断页面
             names = {}
         _names_cache["v"] = names
@@ -392,7 +470,57 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             conn.close()
         return (row["trade_date"] if row else "") or ""
 
-    def _load_day(date8: str, keyword: str = "", focus: Optional[set] = None) -> List[Dict[str, Any]]:
+    def _enrich_rows(
+        rows: List[Dict[str, Any]],
+        focus: Optional[set],
+        focus_names: Dict[str, str],
+        kw: str = "",
+        target_code6: str = "",
+        target_name: str = "",
+    ) -> List[Dict[str, Any]]:
+        names = _load_names()
+        words = _load_importance_rules().get("_event_words") or []
+        major_rules = _load_major_rules()
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            row["title_show"] = (row["title"] or "").strip() or _first_sentence(row["content"])
+            text = ((row["title"] or "") + " " + (row["content"] or ""))
+            row_stocks = _parse_stocks_json(row.get("stocks_json"))
+            raw_codes = _codes(row["stock_codes"])
+            codes_all = [c for c in raw_codes if _code_in_text(c, text, names, row_stocks)]
+            if target_code6:
+                target_extra = dict(row_stocks)
+                if target_name and target_code6 not in target_extra:
+                    target_extra[target_code6] = target_name
+                if not _code_in_text(target_code6, text, names, target_extra):
+                    continue
+                if target_code6 not in codes_all:
+                    codes_all = [target_code6] + codes_all
+            names_all = _resolve_code_names(codes_all, names, row_stocks, focus_names)
+            # 关键词像代码时，只认「正文提到」或「校验后的代码」：源站 stockList 里的噪码不应搜得出来
+            if kw and kw not in text and kw not in codes_all and kw not in " ".join(names_all):
+                continue
+            row["codes"] = codes_all[:2]
+            row["codes_more"] = max(0, len(codes_all) - 2)
+            row["codes_dropped"] = max(0, len(raw_codes) - len([c for c in raw_codes if c in codes_all]))
+            row["names"] = names_all[:2]
+            row["time"] = _hm(row["source_ts"])
+            row["usability"] = row["usability"] or "U0"
+            row["mine"] = bool(focus is not None and set(codes_all) & focus)
+            row["importance"], row["importance_why"] = _importance(row, words)
+            row["major"], row["major_why"], row["major_subject"] = _major(row, major_rules)
+            row.pop("stock_codes", None)
+            row.pop("stock_names", None)
+            row.pop("stocks_json", None)
+            out.append(row)
+        return out
+
+    def _load_day(
+        date8: str,
+        keyword: str = "",
+        focus: Optional[set] = None,
+        focus_names: Optional[Dict[str, str]] = None,
+    ) -> List[Dict[str, Any]]:
         """当日（或指定日）全部条目，连带可用性、去重组与**校验后的**代码。
 
         两个口径在这里生效：
@@ -402,8 +530,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
           ② 去重组折叠不在这里做（见 `_fold`）：先按视图筛，再折叠，免得代表条被过滤掉。
         """
         sql = (
-            "SELECT r.uid, r.source, r.source_ts, r.title, r.content, r.url, "
-            "       r.stock_codes, r.stock_names, r.source_level, r.parse_warn, "
+            "SELECT r.uid, r.source, r.source_ts, r.trade_date, r.title, r.content, r.url, "
+            "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, r.parse_warn, "
             "       t.usability, m.group_id, COALESCE(g.member_count, 1) AS group_n, "
             "       COALESCE((SELECT COUNT(DISTINCT r2.source) FROM news_group_member m2 "
             "                 JOIN news_raw r2 ON r2.uid = m2.uid "
@@ -426,32 +554,63 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
         finally:
             conn.close()
+        return _enrich_rows(rows, focus, focus_names or {}, kw=kw)
 
+    def _load_by_code(
+        code6: str,
+        end_date8: str,
+        span_days: int,
+        keyword: str = "",
+        focus: Optional[set] = None,
+        focus_names: Optional[Dict[str, str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """按 6 位股票代码跨日检索近 span_days 天快讯，经 _code_in_text 精校并按时间倒序折叠。"""
+        fnames = focus_names or {}
         names = _load_names()
-        words = _load_importance_rules().get("_event_words") or []
-        major_rules = _load_major_rules()
-        out: List[Dict[str, Any]] = []
-        for row in rows:
-            row["title_show"] = (row["title"] or "").strip() or _first_sentence(row["content"])
-            text = ((row["title"] or "") + " " + (row["content"] or ""))
-            names_raw = _names(row["stock_names"])
-            codes_all = [c for c in _codes(row["stock_codes"]) if _code_in_text(c, text, names)]
-            # 关键词像代码时，只认「正文提到」或「校验后的代码」：源站 stockList 里的噪码不应搜得出来
-            if kw and kw not in text and kw not in codes_all and kw not in " ".join(names_raw):
-                continue
-            row["codes"] = codes_all[:2]
-            row["codes_more"] = max(0, len(codes_all) - 2)
-            row["codes_dropped"] = max(0, len(_codes(row["stock_codes"])) - len(codes_all))
-            row["names"] = names_raw[:2]
-            row["time"] = _hm(row["source_ts"])
-            row["usability"] = row["usability"] or "U0"
-            row["mine"] = bool(focus is not None and set(codes_all) & focus)
-            row["importance"], row["importance_why"] = _importance(row, words)
-            row["major"], row["major_why"], row["major_subject"] = _major(row, major_rules)
-            row.pop("stock_codes", None)
-            row.pop("stock_names", None)
-            out.append(row)
-        return out
+        stock_name = (names.get(code6) or fnames.get(code6) or "").strip()
+        try:
+            end_dt = datetime.strptime(end_date8, "%Y%m%d")
+            start_date8 = (end_dt - timedelta(days=max(1, span_days) - 1)).strftime("%Y%m%d")
+        except ValueError:
+            start_date8 = end_date8
+
+        sql = (
+            "SELECT r.uid, r.source, r.source_ts, r.trade_date, r.title, r.content, r.url, "
+            "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, r.parse_warn, "
+            "       t.usability, m.group_id, COALESCE(g.member_count, 1) AS group_n, "
+            "       COALESCE((SELECT COUNT(DISTINCT r2.source) FROM news_group_member m2 "
+            "                 JOIN news_raw r2 ON r2.uid = m2.uid "
+            "                 WHERE m2.group_id = g.group_id), 1) AS group_sources "
+            "FROM news_raw r "
+            "LEFT JOIN news_tag t          ON t.uid = r.uid "
+            "LEFT JOIN news_group_member m ON m.uid = r.uid "
+            "LEFT JOIN news_group g        ON g.group_id = m.group_id "
+            "WHERE r.trade_date >= ? AND r.trade_date <= ? ")
+        args: List[Any] = [start_date8, end_date8]
+        like_code = "%" + code6 + "%"
+        if stock_name:
+            like_name = "%" + stock_name + "%"
+            sql += "AND (r.stock_codes LIKE ? OR r.title LIKE ? OR r.content LIKE ?)"
+            args.extend([like_code, like_name, like_name])
+        else:
+            sql += "AND (r.stock_codes LIKE ? OR r.title LIKE ? OR r.content LIKE ?)"
+            args.extend([like_code, like_code, like_code])
+        kw = (keyword or "").strip()
+        if kw:
+            like_kw = "%" + kw + "%"
+            sql += " AND (r.title LIKE ? OR r.content LIKE ? OR r.stock_codes LIKE ? OR r.stock_names LIKE ?)"
+            args.extend([like_kw, like_kw, like_kw, like_kw])
+        sql += " ORDER BY r.source_ts DESC, r.uid"
+        conn = _conn_or_503()
+        try:
+            rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
+        finally:
+            conn.close()
+        enriched = _enrich_rows(
+            rows, focus, fnames, kw=kw,
+            target_code6=code6, target_name=stock_name,
+        )
+        return _fold_groups(enriched, by_star=False)
 
     def _view_rows(rows: List[Dict[str, Any]], view: str) -> List[Dict[str, Any]]:
         """视图筛选 → 去重组折叠。只有「全部」按星级排序，其余按时间倒序。"""
@@ -477,18 +636,30 @@ def register(ctx):  # noqa: ANN001 - 契约签名
 
     def _health() -> Dict[str, Any]:
         conn = _conn_or_503()
+        run_log_ok_at: Optional[str] = None
+        fetched_max_at: Optional[str] = None
         try:
-            as_of = conn.execute("SELECT MAX(source_ts) AS ts FROM news_raw").fetchone()
+            as_of = conn.execute("SELECT MAX(source_ts) AS ts, MAX(fetched_at) AS ft FROM news_raw").fetchone()
+            fetched_max_at = (as_of["ft"] if as_of else None) or None
             states = [dict(r) for r in conn.execute(
                 "SELECT source, status, status_reason, last_success_at, last_nonempty_at, "
                 "       last_error FROM source_state ORDER BY source").fetchall()]
+            try:
+                rl = conn.execute(
+                    "SELECT MAX(finished_at) AS fin FROM run_log WHERE status = 'ok'"
+                ).fetchone()
+                run_log_ok_at = (rl["fin"] if rl else None) or None
+            except Exception:  # noqa: BLE001 - 旧测试库可能不含 run_log 表
+                run_log_ok_at = None
         finally:
             conn.close()
         as_of_ts = (as_of["ts"] if as_of else None) or None
         now = datetime.now(TZ)
+        candidates: List[Optional[str]] = [s.get("last_success_at") for s in states]
+        candidates.extend([run_log_ok_at, fetched_max_at])
         newest_success = None
-        for s in states:
-            dt = _parse_dt(s.get("last_success_at"))
+        for raw_ts in candidates:
+            dt = _parse_dt(raw_ts)
             if dt and (newest_success is None or dt > newest_success):
                 newest_success = dt
         lag_collect = int((now - newest_success).total_seconds() // 60) if newest_success else None
@@ -506,6 +677,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             "lag_collect_min": lag_collect,
             "lag_data_min": lag_data,
             "warn": warn,
+            "schedule_mode": "on_demand",
             "sources": states,
         }
 
@@ -517,8 +689,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         date8 = (date or "").strip() or _latest_date()
         if not date8:
             raise HTTPException(503, "快讯库还没有数据（先跑一次采集）")
-        focus, focus_reason = _focus_codes(ctx)
-        rows = _load_day(date8, q, focus)
+        focus, focus_names, focus_reason = _focus_info(ctx)
+        rows = _load_day(date8, q, focus, focus_names)
         health = _health()
         return {
             "ok": True,
@@ -536,6 +708,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         view: str = Query("major"),
         date: str = Query(""),
         q: str = Query(""),
+        code: str = Query("", description="可选：股票代码（如 300308.SZ / 300308），启用跨日个股检索"),
+        days: int = Query(0, ge=0, le=365, description="跨日检索天数（配合 code 使用，默认 30）"),
         limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
         offset: int = Query(0, ge=0),
     ) -> Dict[str, Any]:
@@ -544,8 +718,22 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         date8 = (date or "").strip() or _latest_date()
         if not date8:
             raise HTTPException(503, "快讯库还没有数据（先跑一次采集）")
-        focus, focus_reason = _focus_codes(ctx)
-        rows = _view_rows(_load_day(date8, q, focus), view)
+        focus, focus_names, focus_reason = _focus_info(ctx)
+        code_raw = (code or "").strip()
+        if code_raw:
+            code6 = _normalize_code6(code_raw)
+            span = days if days > 0 else 30
+            rows = _load_by_code(code6, date8, span, q, focus, focus_names) if code6 else []
+            page = rows[offset: offset + limit]
+            return {
+                "ok": True, "view": view, "date": date8,
+                "code": code6, "days": span,
+                "total": len(rows), "offset": offset, "limit": limit,
+                "rows": page,
+                "focus_ok": focus is not None,
+                "focus_reason": focus_reason,
+            }
+        rows = _view_rows(_load_day(date8, q, focus, focus_names), view)
         page = rows[offset: offset + limit]
         return {
             "ok": True, "view": view, "date": date8,
@@ -566,8 +754,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         date8 = (date or "").strip() or _latest_date()
         if not date8:
             raise HTTPException(503, "快讯库还没有数据（先跑一次采集）")
-        focus, focus_reason = _focus_codes(ctx)
-        rows = _load_day(date8, q, focus)
+        focus, focus_names, focus_reason = _focus_info(ctx)
+        rows = _load_day(date8, q, focus, focus_names)
         major_rows = _view_rows(rows, "major")
         mine_rows = _view_rows(rows, "mine")
         sections = [
@@ -587,7 +775,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         try:
             row = conn.execute(
                 "SELECT r.uid, r.source, r.source_ts, r.trade_date, r.title, r.content, r.url, "
-                "       r.stock_codes, r.stock_names, r.source_level, t.usability, m.group_id, "
+                "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, t.usability, m.group_id, "
                 "       COALESCE((SELECT COUNT(DISTINCT r2.source) FROM news_group_member m2 "
                 "                 JOIN news_raw r2 ON r2.uid = m2.uid "
                 "                 WHERE m2.group_id = m.group_id), 1) AS group_sources "
@@ -609,12 +797,14 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             conn.close()
 
         doc["title_show"] = (doc["title"] or "").strip() or _first_sentence(doc["content"], 80)
-        focus, _reason = _focus_codes(ctx)
+        focus, focus_names, _reason = _focus_info(ctx)
         raw_codes = _codes(doc["stock_codes"])
         text = (doc.get("title") or "") + " " + (doc.get("content") or "")
-        valid = [c for c in raw_codes if _code_in_text(c, text, _load_names())]
+        names_map = _load_names()
+        row_stocks = _parse_stocks_json(doc.get("stocks_json"))
+        valid = [c for c in raw_codes if _code_in_text(c, text, names_map, row_stocks)]
         doc["codes"] = valid
-        doc["names"] = _names(doc["stock_names"])
+        doc["names"] = _resolve_code_names(valid, names_map, row_stocks, focus_names)
         doc["mine"] = bool(focus is not None and set(valid) & focus)
         doc["importance"], doc["importance_why"] = _importance(
             doc, _load_importance_rules().get("_event_words") or [])
@@ -623,6 +813,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         doc["usability"] = doc["usability"] or "U0"
         doc.pop("stock_codes", None)
         doc.pop("stock_names", None)
+        doc.pop("stocks_json", None)
         for m in members:
             m["time"] = _iso_min(m["source_ts"])
             m["title_show"] = (m["title"] or "").strip() or _first_sentence(m["content"], 40)

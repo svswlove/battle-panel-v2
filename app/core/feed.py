@@ -25,25 +25,30 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
 import time
 from datetime import datetime, time as _dtime
 from typing import Any, Callable, Iterable
 
-from app.core import quotes
+from app.core import paths, quotes
 
 logger = logging.getLogger("panel_v2.core.feed")
 
 from app.core.feed_helpers import (  # noqa: F401 - re-export
+    CONSUME_IDLE_TIMEOUT_S,
     FRESH_WINDOW_S,
     INTEREST_INTERVAL_S,
     MAX_LEVELS,
+    OFFSESSION_POLL_S,
+    OFFSESSION_SUPERVISOR_S,
     OVERLAY_WINDOW_S,
     QUEUE_MAXSIZE,
     SUPERVISOR_INTERVAL_S,
     TICK_MAX_AGE_S,
     _fmt_tick_time,
     _fresh_from_time,
+    _in_active_window,
     _in_session,
     _int,
     _levels,
@@ -78,11 +83,14 @@ class QuoteFeed:
         stale_s: float = 60.0,
         reconnect_throttle_s: float = 60.0,
         dispatch_interval_s: float = 0.05,
+        session_gate: bool | None = None,
     ) -> None:
         self._host = host
         self._port = int(port)
         # 测试注入的假模块；None 时生产路径延迟 import xtquant.xtdata
         self._xt_module = xtdata_module
+        # 生产路径（未注入假模块）默认开启盘外休眠闸；单测注入假模块默认关闭以保持确定性
+        self._session_gate = (xtdata_module is None) if session_gate is None else bool(session_gate)
         self._retry = max(1, int(retry))       # 启动阶段最多尝试次数（0 也至少试 1 次）
         self._retry_interval_s = float(retry_interval_s)
         self._stale_s = float(stale_s)
@@ -165,6 +173,10 @@ class QuoteFeed:
             evt = self._stop_evt
         if evt is not None:
             evt.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
         self._unsubscribe_quiet()
         self._disconnect_quiet()
         with self._lock:
@@ -365,8 +377,12 @@ class QuoteFeed:
     def _consume_loop(self, evt: threading.Event) -> None:
         while not evt.is_set():
             try:
-                first = self._queue.get(timeout=0.5)
+                first = self._queue.get(timeout=CONSUME_IDLE_TIMEOUT_S)
             except queue.Empty:
+                continue
+            if first is None:
+                if evt.is_set():
+                    break
                 continue
             try:
                 self._drain_once(first=first)
@@ -394,10 +410,27 @@ class QuoteFeed:
 
     # ------------------------------------------------------------ supervisor
 
+    def _enter_idle_off_session(self) -> None:
+        """盘外进入 IDLE：若曾连着则静默断开，清空错误态，不再空转重连或读订阅清单。"""
+        with self._lock:
+            was_connected = self._connected
+        if was_connected:
+            self._unsubscribe_quiet()
+            self._disconnect_quiet()
+        with self._lock:
+            self._connected = False
+            self._subscribed = set()
+            self._state = "IDLE"
+            self._error = None
+
     def _supervise_loop(self, evt: threading.Event) -> None:
-        """连接（带启动退避）→ 每 `_patrol_s` 巡检一次：补订阅 / 重连 / 断流自愈。"""
+        """连接（带启动退避）→ 每 `_patrol_s` 巡检一次：补订阅 / 重连 / 断流自愈；盘外 IDLE 休眠。"""
         self._connect_with_retry(evt)
         while not evt.is_set():
+            if self._session_gate and not _in_active_window():
+                self._enter_idle_off_session()
+                evt.wait(OFFSESSION_SUPERVISOR_S)
+                continue
             try:
                 self._pump_once()
             except Exception:  # noqa: BLE001 - supervisor 不许死
@@ -455,6 +488,22 @@ class QuoteFeed:
             return self._xt_module
         try:
             import eltdx_adapter as _adapter  # noqa: PLC0415 - 生产路径延迟引入
+        except ModuleNotFoundError:
+            added: list[str] = []
+            for p in (paths.WS / "engine" / "collectors", paths.WS / "engine"):
+                s = str(p)
+                if p.is_dir() and s not in sys.path:
+                    sys.path.append(s)
+                    added.append(s)
+            try:
+                import eltdx_adapter as _adapter  # noqa: PLC0415
+            except Exception as exc:  # noqa: BLE001 - 环境缺依赖：记错误、不抛
+                self._set_error(f"行情 adapter 不可用: {type(exc).__name__}: {exc}")
+                return None
+            finally:
+                for s in added:
+                    if s in sys.path:
+                        sys.path.remove(s)
         except Exception as exc:  # noqa: BLE001 - 环境缺依赖：记错误、不抛
             self._set_error(f"行情 adapter 不可用: {type(exc).__name__}: {exc}")
             return None
@@ -467,11 +516,14 @@ class QuoteFeed:
             self._state = "ERROR"
 
     def _connect_with_retry(self, evt: threading.Event) -> bool:
-        """启动阶段：最多 `retry` 次、间隔 `retry_interval_s` 的退避连接。
+        """启动阶段：最多 `retry` 次、间隔 `retry_interval_s` 的退避连接；盘外直接 IDLE。
 
         全部失败**不退出进程**，state=ERROR，交给 supervisor 继续每 60s 重试。
         启动中收到 stop → 立刻返回。
         """
+        if self._session_gate and not _in_active_window():
+            self._enter_idle_off_session()
+            return False
         for attempt in range(1, self._retry + 1):
             if evt.is_set():
                 return False
@@ -581,7 +633,7 @@ class QuoteFeed:
                     self._set_error(f"行情轮询: {type(exc).__name__}: {exc}")
                 wait_s = 1.0
             else:
-                wait_s = 5.0
+                wait_s = OFFSESSION_POLL_S if self._session_gate else 5.0
             if cur_evt is not None:
                 cur_evt.wait(wait_s)
                 if cur_evt.is_set():

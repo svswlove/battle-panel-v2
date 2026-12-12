@@ -166,3 +166,25 @@ def test_sparks_amv_missing_no_fabrication(tmp_path):
     s = sp["items"]["600519"]
     assert len(s["c"]) == 45
     assert all(v is None for v in s["a"]), "AMV 缺失时副图应全 null，不编造"
+
+
+def test_sparks_ohlcv_opt_in_and_cache_isolation(tmp_path):
+    """ohlcv=0 维持精确 7 键；ohlcv=1 输出 o/h/l/v 且缓存键与 ohlcv=0 隔离。"""
+    _reset()
+    n = 140
+    quotes = _FakeQuotes(daily=_dbars_span(n))
+    ctx = _mk_ctx(tmp_path, quotes=quotes, amv_rows=_amv_rows(n))
+    cli = _sparks_client(ctx)
+    sp0 = cli.get("/api/p/kline/sparks?codes=600519&tail=45&limit=160").json()
+    assert set(sp0["items"]["600519"]) == {"t", "c", "y", "w", "a", "m", "aw"}
+
+    sp1 = cli.get("/api/p/kline/sparks?codes=600519&tail=45&limit=160&ohlcv=1").json()
+    s1 = sp1["items"]["600519"]
+    assert set(s1) == {"t", "c", "y", "w", "a", "m", "aw", "o", "h", "l", "v"}
+    for k in ("o", "h", "l", "v"):
+        assert len(s1[k]) == 45
+        assert all(v is not None for v in s1[k])
+
+    # 再次请求 ohlcv=0 仍返回精确 7 键，不串缓存
+    sp0_again = cli.get("/api/p/kline/sparks?codes=600519&tail=45&limit=160&ohlcv=0").json()
+    assert set(sp0_again["items"]["600519"]) == {"t", "c", "y", "w", "a", "m", "aw"}

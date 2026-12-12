@@ -567,3 +567,129 @@ def test_build_intraday_multi_root_fetches_exact_days_without_pagination() -> No
 
     I.build_intraday_multi_root(ctx, "600519.SH", days=2, end="20261209")
     assert asked == [2, I.INTRADAY_MULTI_MAX_DAYS]
+
+
+def test_weekend_expected_date_postclose_caches_and_base_kline_reuse() -> None:
+    """周末 expected_data_date8 命中周五盘后落盘缓存（intraday/multi/bars/quote5）+ build_kline 复用 inc_mf=0。"""
+    from app.plugins.kline import quote5 as Q5  # noqa: PLC0415
+
+    D._KLINE_MEMO.clear()
+    D._MF_MEMO.clear()
+    D._BARS_MEMO.clear()
+    Q5._Q5_MEMO.clear()
+    disk: Dict[str, Any] = {}
+    fri = "20261211"
+
+    class _FullQ:
+        def __init__(self) -> None:
+            self.m_calls = 0
+            self.md_calls = 0
+            self.d_calls = 0
+            self.q5_calls = 0
+            self.bar_calls = 0
+
+        def normalize(self, code: str):
+            return Q.normalize(code)
+
+        def minute_bars(self, glb: str, count: int = 241):
+            self.m_calls += 1
+            return [SimpleNamespace(
+                time=datetime.strptime(fri + "0931", "%Y%m%d%H%M"),
+                open=10.0, high=10.2, low=9.9, close=10.1, volume_lots=50.0, amount=50500.0,
+            )]
+
+        def minute_bars_days(self, glb: str, days: int = 5):
+            self.md_calls += 1
+            return {
+                "20261210": [SimpleNamespace(
+                    time=datetime.strptime("202612100931", "%Y%m%d%H%M"),
+                    open=9.9, high=10.0, low=9.8, close=10.0, volume_lots=40.0, amount=40000.0,
+                )],
+                fri: [SimpleNamespace(
+                    time=datetime.strptime(fri + "0931", "%Y%m%d%H%M"),
+                    open=10.0, high=10.2, low=9.9, close=10.1, volume_lots=50.0, amount=50500.0,
+                )],
+            }
+
+        def daily_bars(self, glb: str, count: int = 8, adjust=None):
+            self.d_calls += 1
+            return [_BarObj("20261210", 10.0), _BarObj(fri, 10.1)]
+
+        def stock_aux(self, glb: str):
+            return {"limit_up": 11.0, "limit_down": 9.0, "circ": 1e8, "avg5": 1000.0}
+
+        def depth(self, glb: str):
+            self.q5_calls += 1
+            return SimpleNamespace(
+                last_price=10.1, last_close_price=10.0, high_price=10.2, low_price=9.9,
+                update_time_raw=150000,
+                buy_levels=[SimpleNamespace(price=10.09, volume=10)],
+                sell_levels=[SimpleNamespace(price=10.11, volume=12)],
+                total_hand=500, current_hand=5, outer_disc=300, inside_dish=200,
+            )
+
+        def today_ticks(self, glb: str):
+            return []
+
+        def call(self, fn_name: str, *args, **kwargs):
+            if fn_name == "bars.get":
+                self.bar_calls += 1
+                return SimpleNamespace(bars=[_BarObj("20261210", 10.0), _BarObj(fri, 10.1)])
+            return None
+
+    mf_seen_exp: List[Any] = []
+
+    class _MfCap:
+        def build_mf(self, ts_code: str, dates: List[str], closes: Any = None,
+                     lookback: int = 20, records: int = 700, expected8: Any = None) -> Dict[str, Any]:
+            mf_seen_exp.append(expected8)
+            n = len(dates)
+            return {
+                "lookback": lookback, "主力资金": [1.0] * n, "主买": [1.0] * n,
+                "占成交": [0.1] * n, "占流通": [0.2] * n, "q": [1.0] * n, "source": "cache",
+            }
+
+    fq = _FullQ()
+    ctx = SimpleNamespace(
+        quotes=fq,
+        trade_clock=SimpleNamespace(postclose=lambda: True, expected_data_date8=lambda: fri),
+        cache_read=lambda name: disk[name],
+        cache_write=lambda name, doc: disk.__setitem__(name, doc),
+        db_read=lambda name: (_ for _ in ()).throw(FileNotFoundError(name)),
+        lib=lambda name: _MfCap() if name == "l2_mf" else (_ for _ in ()).throw(FileNotFoundError(name)),
+    )
+
+    # 1) intraday_multi_plugin & root 盘后落盘命中 + refresh=True 穿透
+    I.build_intraday_multi_plugin(ctx, "000001.SH", days=2)
+    assert fq.md_calls == 1
+    I.build_intraday_multi_plugin(ctx, "000001.SH", days=2)
+    assert fq.md_calls == 1
+
+    I.build_intraday_multi_root(ctx, "600519.SH", days=2)
+    assert fq.md_calls == 2
+    I.build_intraday_multi_root(ctx, "600519.SH", days=2)
+    assert fq.md_calls == 2
+    I.build_intraday_multi_root(ctx, "600519.SH", days=2, refresh=True)
+    assert fq.md_calls == 3
+
+    # 2) build_bars 盘后落盘命中（清内存仍命中磁盘）
+    D.build_bars(ctx, "000001.SH", 180, "qfq")
+    d_after_first = fq.d_calls
+    D._BARS_MEMO.clear()
+    D.build_bars(ctx, "000001.SH", 180, "qfq")
+    assert fq.d_calls == d_after_first
+
+    # 3) build_quote5 盘后落盘命中（清内存仍命中磁盘）
+    Q5.build_quote5(ctx, "600519.SH", include_ok=False)
+    assert fq.q5_calls == 1
+    Q5._Q5_MEMO.clear()
+    Q5.build_quote5(ctx, "600519.SH", include_ok=False)
+    assert fq.q5_calls == 1
+
+    # 4) build_kline 先 include_mf=0 后 include_mf=1 复用基础缓存（bar_calls 不增），并透传 expected8
+    r_fast = rr.build_kline(ctx, "600519.SH", period="d", limit=120, include_mf=False)
+    assert r_fast["mf"] is None and fq.bar_calls == 1
+    r_full = rr.build_kline(ctx, "600519.SH", period="d", limit=120, include_mf=True)
+    assert r_full["mf"] is not None and r_full["mf"]["source"] == "cache"
+    assert fq.bar_calls == 1, "include_mf=1 应复用 include_mf=0 的基础 K 线缓存"
+    assert mf_seen_exp == [fri], "盘后 build_mf 应透传 expected8"

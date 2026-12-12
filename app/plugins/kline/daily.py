@@ -60,14 +60,19 @@ MF_RECORDS_PAGED = 1400
 
 _KLINE_MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, Dict[str, Any]]] = {}
 _KLINE_MEMO_LOCK = threading.Lock()
-_KLINE_MEMO_MAX = 64
+_KLINE_MEMO_MAX = 256
 _KLINE_TTL_INTRADAY_S = 5.0
-_KLINE_TTL_POSTCLOSE_S = 120.0
+_KLINE_TTL_POSTCLOSE_S = 1800.0
 
 _MF_MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, Dict[str, Any]]] = {}
 _MF_MEMO_LOCK = threading.Lock()
-_MF_MEMO_MAX = 64
+_MF_MEMO_MAX = 256
 _MF_TTL_S = 300.0
+_MF_TTL_POSTCLOSE_S = 1800.0
+
+_BARS_MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, Dict[str, Any]]] = {}
+_BARS_MEMO_LOCK = threading.Lock()
+_BARS_MEMO_MAX = 128
 
 
 def _weak(obj: Any) -> Any:
@@ -130,6 +135,7 @@ def _mf_memo_get(key: Tuple[Any, ...], ctx: Any, q: Any) -> Optional[Dict[str, A
 def _mf_memo_put(key: Tuple[Any, ...], ctx: Any, q: Any, res: Dict[str, Any]) -> None:
     if str(res.get("source") or "").startswith("unavailable"):
         return
+    ttl = _MF_TTL_POSTCLOSE_S if _C._is_postclose(ctx) else _MF_TTL_S
     ts_now = time.monotonic()
     snap = copy.deepcopy(res)
     with _MF_MEMO_LOCK:
@@ -145,7 +151,7 @@ def _mf_memo_put(key: Tuple[Any, ...], ctx: Any, q: Any, res: Dict[str, Any]) ->
             if len(_MF_MEMO) >= _MF_MEMO_MAX:
                 oldest = min(_MF_MEMO, key=lambda k: _MF_MEMO[k][1])
                 _MF_MEMO.pop(oldest, None)
-        _MF_MEMO[key] = (ts_now + _MF_TTL_S, ts_now, _weak(ctx), _weak(q), snap)
+        _MF_MEMO[key] = (ts_now + ttl, ts_now, _weak(ctx), _weak(q), snap)
 
 
 def _mf_skeleton(lookback: int = MF_LOOKBACK_DEFAULT, source: str = "unavailable") -> Dict[str, Any]:
@@ -182,22 +188,23 @@ def build_mf(ctx: Any, code: str, bars: List[Dict[str, Any]],
     except Exception as exc:  # noqa: BLE001
         return _mf_skeleton(lb, "unavailable(口径库不可用: %s)" % type(exc).__name__)
     kwargs: Dict[str, Any] = {"lookback": lb, "records": records}
+    try:
+        sig = inspect.signature(lib.build_mf)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        sig_params = sig.parameters
+    except (TypeError, ValueError):
+        has_varkw = False
+        sig_params = {}
     ff_fn = getattr(q, "free_float", None)
-    if callable(ff_fn):
-        try:
-            sig = inspect.signature(lib.build_mf)
-            accepts_sf = ("shares_fn" in sig.parameters) or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-        except (TypeError, ValueError):
-            accepts_sf = False
-        if accepts_sf:
-            def _shares(ts: str) -> Optional[float]:
-                norm_fn = getattr(q, "normalize", None)
-                glb_s = norm_fn(ts) if callable(norm_fn) else ts
-                return ff_fn(glb_s) if glb_s else None
+    if callable(ff_fn) and (("shares_fn" in sig_params) or has_varkw):
+        def _shares(ts: str) -> Optional[float]:
+            norm_fn = getattr(q, "normalize", None)
+            glb_s = norm_fn(ts) if callable(norm_fn) else ts
+            return ff_fn(glb_s) if glb_s else None
 
-            kwargs["shares_fn"] = _shares
+        kwargs["shares_fn"] = _shares
+    if _C._is_postclose(ctx) and (("expected8" in sig_params) or has_varkw):
+        kwargs["expected8"] = _C._cache_date8(ctx)
     try:
         out = lib.build_mf(code, dates8, None, **kwargs)
     except Exception as exc:  # noqa: BLE001
@@ -506,11 +513,21 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
     q = getattr(ctx, "quotes", None)
     mf_lb = _mf_lookback(mf_lookback)
     local_on = bool(getattr(owner, "LOCAL_DAILY_ON", False))
-    memo_key = (id(ctx), id(q), code, p, lim, mf_lb, inc_mf, inc_cm, local_on)
+    day_tag = _C._cache_date8(ctx) if _C._is_postclose(ctx) else ""
+    memo_key = (id(ctx), id(q), code, p, lim, mf_lb, inc_mf, inc_cm, local_on, day_tag)
     if not refresh:
         hit = _kline_memo_get(memo_key, ctx, q)
         if hit is not None:
             return hit
+        if inc_mf and p == "d":
+            base_key = (id(ctx), id(q), code, p, lim, MF_LOOKBACK_DEFAULT, False, inc_cm, local_on, day_tag)
+            base_hit = _kline_memo_get(base_key, ctx, q)
+            if base_hit is not None and base_hit.get("bars"):
+                mf_rec = int(getattr(owner, "MF_RECORDS_DEFAULT", MF_RECORDS_DEFAULT))
+                base_hit["mf"] = build_mf(ctx, code, base_hit["bars"], mf_lookback,
+                                          records=mf_rec, refresh=False)
+                _kline_memo_put(memo_key, ctx, q, base_hit)
+                return base_hit
 
     warm = YELLOW_WARMUP if p in ("d", "w") else 0
     if p == "d":
@@ -551,30 +568,80 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
     return payload
 
 
+def _bars_memo_get(key: Tuple[Any, ...], ctx: Any, q: Any) -> Optional[Dict[str, Any]]:
+    now_mono = time.monotonic()
+    with _BARS_MEMO_LOCK:
+        hit = _BARS_MEMO.get(key)
+        if hit is not None:
+            if now_mono < hit[0] and _same_obj(hit[2], ctx) and _same_obj(hit[3], q):
+                return copy.deepcopy(hit[4])
+            _BARS_MEMO.pop(key, None)
+    return None
+
+
+def _bars_memo_put(key: Tuple[Any, ...], ctx: Any, q: Any, payload: Dict[str, Any]) -> None:
+    if not payload.get("bars"):
+        return
+    ttl = _KLINE_TTL_POSTCLOSE_S if _C._is_postclose(ctx) else _KLINE_TTL_INTRADAY_S
+    ts_now = time.monotonic()
+    snap = copy.deepcopy(payload)
+    with _BARS_MEMO_LOCK:
+        if key not in _BARS_MEMO and len(_BARS_MEMO) >= _BARS_MEMO_MAX:
+            expired = [
+                k for k, v in _BARS_MEMO.items()
+                if ts_now >= v[0]
+                or (v[2] is not None and v[2]() is None)
+                or (v[3] is not None and v[3]() is None)
+            ]
+            for k in expired:
+                _BARS_MEMO.pop(k, None)
+            if len(_BARS_MEMO) >= _BARS_MEMO_MAX:
+                oldest = min(_BARS_MEMO, key=lambda k: _BARS_MEMO[k][1])
+                _BARS_MEMO.pop(oldest, None)
+        _BARS_MEMO[key] = (ts_now + ttl, ts_now, _weak(ctx), _weak(q), snap)
+
+
 def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any]:
     """`/api/p/kline/bars/{ts_code}`：仅已完成日线 + 黄白线。"""
     if adjust not in ("qfq", "raw"):
         raise HTTPException(status_code=400, detail="adjust 只支持 qfq/raw")
     limit = max(1, min(MAX_PLUGIN_LIMIT, int(limit)))
     q = getattr(ctx, "quotes", None)
+    glb = q.normalize(ts_code) if q is not None else None
+    postclose = _C._is_postclose(ctx)
+    cache_d8 = _C._cache_date8(ctx)
+    memo_key = (id(ctx), id(q), glb or ts_code, adjust, limit, postclose, cache_d8 if postclose else "")
+    hit_mem = _bars_memo_get(memo_key, ctx, q)
+    if hit_mem is not None:
+        return hit_mem
+    cache_name = "bars_%s_%s_%d_%s" % (glb, adjust, limit, cache_d8) if (postclose and glb) else ""
+    if cache_name:
+        try:
+            hit_disk = ctx.cache_read(cache_name)
+        except Exception:  # noqa: BLE001
+            hit_disk = None
+        if isinstance(hit_disk, dict) and hit_disk.get("v") == 1 and hit_disk.get("date8") == cache_d8:
+            cached = hit_disk.get("payload")
+            if (isinstance(cached, dict) and cached.get("bars")
+                    and cached.get("last_bar_date") == cache_d8):
+                _bars_memo_put(memo_key, ctx, q, cached)
+                return copy.deepcopy(cached)
     bars: List[Dict[str, Any]] = []
-    if q is not None:
-        glb = q.normalize(ts_code)
-        if glb:
-            rows = q.daily_bars(glb, limit, adjust=None if adjust == "raw" else "qfq")
-            dec = _decimals(ts_code)
-            for b in rows:
-                t = getattr(b, "time", None)
-                bars.append({
-                    "date": t.strftime("%Y%m%d") if hasattr(t, "strftime") else "",
-                    "open": _r(getattr(b, "open", None), dec),
-                    "high": _r(getattr(b, "high", None), dec),
-                    "low": _r(getattr(b, "low", None), dec),
-                    "close": _r(getattr(b, "close", None), dec),
-                    "volume": _f(getattr(b, "volume_lots", None)) * 100.0
-                              if getattr(b, "volume_lots", None) is not None else None,
-                    "amount": _f(getattr(b, "amount", None)),
-                })
+    if q is not None and glb:
+        rows = q.daily_bars(glb, limit, adjust=None if adjust == "raw" else "qfq")
+        dec = _decimals(ts_code)
+        for b in rows:
+            t = getattr(b, "time", None)
+            bars.append({
+                "date": t.strftime("%Y%m%d") if hasattr(t, "strftime") else "",
+                "open": _r(getattr(b, "open", None), dec),
+                "high": _r(getattr(b, "high", None), dec),
+                "low": _r(getattr(b, "low", None), dec),
+                "close": _r(getattr(b, "close", None), dec),
+                "volume": _f(getattr(b, "volume_lots", None)) * 100.0
+                          if getattr(b, "volume_lots", None) is not None else None,
+                "amount": _f(getattr(b, "amount", None)),
+            })
     if not bars:
         raise HTTPException(status_code=503, detail="行情源不可用，无法取 K 线: %s" % ts_code)
     if len(bars) > limit:
@@ -587,10 +654,17 @@ def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any
         else:
             b["yellow"] = None
             b["white"] = None
-    return {"code": ts_code, "period": "d", "adjust": adjust,
-            "stale": False, "warnings": [], "bars": bars,
-            "intraday": False, "source": "eltdx",
-            "last_bar_date": bars[-1]["date"] if bars else None, "notice": PLUGIN_NOTICE}
+    payload = {"code": ts_code, "period": "d", "adjust": adjust,
+               "stale": False, "warnings": [], "bars": bars,
+               "intraday": False, "source": "eltdx",
+               "last_bar_date": bars[-1]["date"] if bars else None, "notice": PLUGIN_NOTICE}
+    _bars_memo_put(memo_key, ctx, q, payload)
+    if postclose and cache_name and bars and payload["last_bar_date"] == cache_d8:
+        try:
+            ctx.cache_write(cache_name, {"v": 1, "date8": cache_d8, "payload": payload})
+        except Exception:  # noqa: BLE001
+            pass
+    return payload
 
 
 def build_bg(ctx: Any, ts_code: str, limit: int) -> Dict[str, Any]:
