@@ -29,6 +29,12 @@
       "source_sha256": "dc42e495a471bbc31763f97e9200a0020abddf64731b56529c565769795aa50e",
       "bytes": 3560,
       "local_sha256": "dc42e495a471bbc31763f97e9200a0020abddf64731b56529c565769795aa50e"
+    },
+    "panic_breadth": {
+      "source": "engine/collectors/panic_breadth.py",
+      "source_sha256": "bd3ed562121fd9ca7d463bd5b15aeb51ba8e64a7a2d280e0014aa8a3f008c1ae",
+      "bytes": 47286,
+      "local_sha256": "112adbe3cc2f697c3d63eed99ee17e215fb0730109330667b4fb91d29eb3dde1"
     }
   }
 }

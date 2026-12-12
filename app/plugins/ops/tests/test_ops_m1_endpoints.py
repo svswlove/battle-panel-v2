@@ -292,7 +292,7 @@ def test_panic_volume_item_forecast_on_down_day(env: Env, monkeypatch: pytest.Mo
                                      "prev_same_time_amount": 1.45e12}, {"20261028": 1.70e12})
     monkeypatch.setattr(panic_calc, "snapshot", lambda _q: _SNAP_DOWN)
     from datetime import datetime
-    body = panic_calc.payload(_FakeQuotes(), store_doc=_panic_doc(last="20260101"),
+    body = panic_calc.payload(_FakeQuotes(), store_doc=_panic_doc(last="20261028"),
                               now_dt=datetime(2026, 10, 29, 14, 0))
     vol = body["items"][3]
     assert vol["key"] == "amount" and vol["active"] is False
@@ -316,7 +316,7 @@ def test_panic_volume_skipped_on_up_day(env: Env, monkeypatch: pytest.MonkeyPatc
                                      "prev_same_time_amount": 1.45e12}, {"20261028": 1.70e12})
     monkeypatch.setattr(panic_calc, "snapshot", lambda _q: _SNAP_UP)
     from datetime import datetime
-    body = panic_calc.payload(_FakeQuotes(), store_doc=_panic_doc(last="20260101"),
+    body = panic_calc.payload(_FakeQuotes(), store_doc=_panic_doc(last="20261028"),
                               now_dt=datetime(2026, 10, 29, 14, 0))
     vol = body["items"][3]
     assert vol["active"] is False and vol["state"] == "up_day"

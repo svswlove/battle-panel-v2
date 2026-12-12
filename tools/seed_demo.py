@@ -18,6 +18,7 @@ DEMO 数据，非真实行情，仅用于演示面板效果。
     <out>/data/panel/amv_regime_latest.json             O1  AMV 温度 / 切换点
     <out>/data/panel/position_cap_latest.json           O2  仓位闸门
     <out>/data/panel/amv_breadth_latest.json            O3  多头家数占比
+    <out>/data/panel/panic_breadth.json                 O5  恐慌广度 95 日演示序列（含极冰点）
     <out>/data/ths_index.db::index_daily                O4  沪深两市成交额
     <out>/夏天-activity/每日复盘/日复盘 {date}.md        复盘 MD 骨架（示例性质，无行情结论）
     <out>/夏天-activity/概念追踪/概念与催化总表.md       概念总表占位行
@@ -49,6 +50,7 @@ DEMO 数据，非真实行情，仅用于演示面板效果。
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import random
@@ -460,6 +462,93 @@ def write_panel_jsons(panel_dir: Path, date: str, dates: List[str],
     })
 
 
+def _load_panic_lib() -> Any:
+    """加载随包唯一口径库 `app/lib/panic_breadth.py`（纯标准库，零公式复制）。"""
+    lib_path = REPO / "app" / "lib" / "panic_breadth.py"
+    spec = importlib.util.spec_from_file_location("_seed_demo_panic_breadth", lib_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载恐慌广度口径库：{lib_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def write_panic_demo(panel_dir: Path, date: str, rng: random.Random) -> Path:
+    """O5 恐慌广度：95 个交易日（30 日热身 + 65 日有效分位，含 3 个极冰点），经唯一口径库打分。"""
+    pb = _load_panic_lib()
+    cal = _trade_calendar(date, 95)
+    ice_indices = {58, 72, 83}
+    series: List[Dict[str, Any]] = []
+    prev_amt: float | None = None
+    for i, d_iso in enumerate(cal):
+        d8 = _date8(d_iso)
+        prev8 = _date8(cal[i - 1]) if i > 0 else None
+        total = 5000
+        if i in ice_indices:
+            up = rng.randint(280, 460)
+            down = total - up
+            limit_down = rng.randint(120, 190)
+            limit_up = rng.randint(6, 14)
+            median_pct = round(rng.uniform(-4.8, -3.5), 4)
+            amt = round(1.85e12 + rng.uniform(0.0, 2.5e11), 2)
+        elif i == len(cal) - 1:
+            up = 2820
+            down = total - up
+            limit_down = DT_TOTAL
+            limit_up = 48
+            median_pct = 0.42
+            amt = round(1.48e12, 2)
+        else:
+            up = rng.randint(1550, 3450)
+            down = total - up
+            limit_down = rng.randint(2, 24)
+            limit_up = rng.randint(28, 95)
+            median_pct = round((up / total - 0.5) * 6.0 + rng.uniform(-0.4, 0.4), 4)
+            amt = round(1.25e12 + rng.uniform(-1.5e11, 3.0e11), 2)
+        denom = up + down
+        row: Dict[str, Any] = {
+            "date": d8,
+            "prev_cal": prev8,
+            "up": up,
+            "down": down,
+            "total": total,
+            "limit_down": limit_down,
+            "limit_up": limit_up,
+            "up_pct": round(up / denom * 100.0, 4),
+            "limit_down_pct": round(limit_down / denom * 100.0, 4),
+            "median_pct": median_pct,
+            "n": total,
+            "breadth_src": "demo",
+            "amount": amt,
+            "amount_kind": "actual",
+            "amount_prev": prev_amt,
+            "amount_ratio": pb.volume_ratio(amt, prev_amt),
+            "amount_source": "demo:seed_demo",
+        }
+        row.update(pb.score_row(series, row))
+        series.append(row)
+        prev_amt = amt
+
+    out_path = panel_dir / "panic_breadth.json"
+    _jwrite(out_path, {
+        "_comment": DEMO_TAG,
+        "meta": {
+            "demo": True,
+            "demo_note": DEMO_TAG,
+            "schema_version": "1.0.0",
+            "document_type": "panic_breadth",
+            "window": pb.WINDOW,
+            "min_sample": pb.MIN_SAMPLE,
+            "count": len(series),
+            "last": _date8(date),
+            "source": "demo:seed_demo",
+        },
+        "series": series,
+    })
+    return out_path
+
+
 def write_pool(pool_dir: Path, date: str, items: List[Dict[str, Any]]) -> Path:
     """M4 涨停池：文件名严格 hithink_YYYYMMDD_limitup.json，日期无横线。"""
     path = pool_dir / f"hithink_{_date8(date)}_limitup.json"
@@ -660,6 +749,7 @@ def generate(out: Path, date: str, seed: int) -> int:
     write_track_pool(data_dir / "track_pool.db", date, items)
     write_index_daily(data_dir / "ths_index.db", dates, rng)
     write_panel_jsons(panel_dir, date, dates, recs, shares, items, top_boards)
+    panic_path = write_panic_demo(panel_dir, date, rng)
     pool_path = write_pool(pool_dir, date, items)
     md_review = write_review_md(out, date, items, recs)
     md_concept = write_concept_md(out, date)
@@ -681,7 +771,7 @@ def generate(out: Path, date: str, seed: int) -> int:
     print("\n[seed_demo] 产物：")
     for p in (panel_dir / f"review_six_cells_{_date8(date)}.json",
               panel_dir / "review_six_cells_latest.json",
-              pool_path, md_review, md_concept):
+              panic_path, pool_path, md_review, md_concept):
         print(f"  {'✓' if p.is_file() else '✗'} {p}")
     return 0 if rc == 0 and doc else 1
 

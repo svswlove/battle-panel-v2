@@ -36,7 +36,7 @@ def _panic_payload(ctx: Any, panic_calc_mod: Any = None, panel_panic: str = 'pan
     if not (doc.get("series") or []):
         return JSONResponse(
             {"ok": False, "error": "no_store",
-             "hint": "先跑 python collectors/panic_breadth.py --backfill"},
+             "hint": "先跑 python tools/data_sources/build_panic_breadth.py --backfill"},
             status_code=503,
         )
     try:

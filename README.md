@@ -84,7 +84,7 @@ app/
   plugins/       19 个业务插件，每目录四件套：plugin.json + backend.py(+root_routes.py) + frontend.js + tests/
   shared/        跨插件纯只读辅助（live_overlay / holdings / plugin_kit）
   web/           零构建静态壳（shell.html / shell.js / shell_nav.js / shell_hover_card.js / shell_fx.js / themes.css）
-  lib/           随包口径纯函数库（amv_regime / indicators / l2_mf / amv_state_tree / panic_breadth）
+  lib/           随包口径纯函数库（amv_contrib / amv_regime / amv_struct_tag / panel_scores / indicators / panic_breadth）
 config/          panel_artifacts.json（41 份数据产物契约清单）
 docs/            契约文档、架构图与 DEMO 截图（docs/images/）
 tools/           公开仓工具链（mainline_engine.py / seed_demo.py / score_engine.py / sanitize_paths.py / shadow_check.py）

@@ -29,6 +29,7 @@
 | 个股日线 / 快照 | 引擎内存 + `data/panel/*.json` | K 线、选股、自选富化 | ✅ 通达信行情（`eltdx`），抓法见 `engine/collectors/eltdx_adapter.py` |
 | 涨停池 + 连板高度 | `hithink_{date}_limitup.json`、`sector_ladder_{date}.json` | 六格第 6 格、情绪 | ✅ 自带脚本（`tools/data_sources/build_sentiment.py`） |
 | 情绪读数（涨停/跌停家数） | `data/track_pool.db::sentiment` | 情绪档、复盘首屏 | ✅ 自带脚本（同上） |
+| 恐慌广度（冰点监控） | `data/panel/panic_breadth.json` | 实时页冰点监控、情绪温度计 | ✅ 自带脚本（`tools/data_sources/build_panic_breadth.py`，支持纯 eltdx 零 vipdoc 冷启动） |
 | 两市成交额 | `data/ths_index.db::index_daily` | 复盘温度区、缩量判断 | ✅ 自带脚本（同上） |
 | 个股名称表 | `data/stock_names.json` | 名称反查、搜索 | ✅ 通达信全量清单，`tools/build_stock_names.py` |
 | 两融余额 | `sentiment.rz_bal` 等 | 资金主体三层 | 🔧 交易所公开数据，自接 |

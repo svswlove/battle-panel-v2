@@ -40,6 +40,7 @@ LIBS = {
     "amv_struct_tag": WS / "夏天-activity" / "工具" / "amv_struct_tag.py",
     "panel_scores": WS / "夏天-activity" / "工具" / "panel_scores.py",
     "indicators": WS / "engine" / "common" / "indicators.py",
+    "panic_breadth": WS / "engine" / "collectors" / "panic_breadth.py",
 }
 
 # 口径库的本地补丁（同 SHELL_PATCHES）：源文件写死本机绝对路径，副本要能独立跑。
@@ -65,6 +66,26 @@ LIB_PATCHES: dict[str, tuple[tuple[str, str], ...]] = {
         "    W = os.environ.get(\"PANEL_V2_WS\") or os.path.dirname(\n"
         "        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))",
     ),),
+    "panic_breadth": (
+        (
+            "sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n\n"
+            "from common.paths import DB_PATH, PANEL_DIR, QMT312_DIR  # noqa: E402",
+            "# 2026-12-12 公开化：随包副本不依赖 engine/common/paths，亦不修改 sys.path；\n"
+            "# 路径按 PANEL_V2_DATA_DIR / PANEL_V2_WS 推导（生产环境仍优先加载 engine/collectors/panic_breadth.py 正本）。\n"
+            "_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+            "_WS = os.environ.get(\"PANEL_V2_WS\") or _REPO_ROOT\n"
+            "_DATA_DIR = os.environ.get(\"PANEL_V2_DATA_DIR\") or os.path.join(_WS, \"data\")\n"
+            "DB_PATH = os.path.join(_DATA_DIR, \"track_pool.db\")\n"
+            "PANEL_DIR = os.path.join(_DATA_DIR, \"panel\")\n"
+            "QMT312_DIR = os.path.join(_WS, \"envs\", \"qmt312\")",
+        ),
+        (
+            'TDX_SH_LDAY = r"C:\\new_tdx_zyb\\zd_zyb\\vipdoc\\sh\\lday"',
+            "# 2026-12-12 公开化：不写死本机通达信安装路径；未配置 DSH_TDX_SH_LDAY / TDX_HOME 时自动走 eltdx 远程补齐。\n"
+            "_TDX_HOME = os.environ.get(\"TDX_HOME\", \"\")\n"
+            "TDX_SH_LDAY = os.path.join(_TDX_HOME, \"zd_zyb\", \"vipdoc\", \"sh\", \"lday\") if _TDX_HOME else \"\"",
+        ),
+    ),
 }
 
 # 2026-12-03 批 2b：8810 已摘除 /legacy 与根静态挂载，`app/web/legacy/shell.html` 已清理，
