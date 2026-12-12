@@ -4,8 +4,8 @@
  * 经典模式（style === 'classic'）100% 保留原有通达信实心柱与统计方框。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { aggregateIntradayChips } from './chips_calc.js?v=0.9.68';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { aggregateIntradayChips } from './chips_calc.js?v=0.9.72';
 
 const okNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const fmtP = (v) => (!okNum(v) ? '—' : v.toFixed(v < 5 ? 3 : 2));

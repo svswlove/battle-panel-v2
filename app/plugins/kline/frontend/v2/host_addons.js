@@ -3,9 +3,10 @@
  * 统一挂载 temp_override、alerts_bar 与 news_bulb，保持 host.js 精简。
  */
 
-import { createTempOverride } from './temp_override.js?v=0.9.68';
-import { createAlertsBar } from './alerts_bar.js?v=0.9.68';
-import { createNewsBulb } from './news_bulb.js?v=0.9.68';
+import { createTempOverride } from './temp_override.js?v=0.9.72';
+import { createAlertsBar } from './alerts_bar.js?v=0.9.72';
+import { createNewsBulb } from './news_bulb.js?v=0.9.72';
+import { createDnaOverlay } from './dna_overlay.js?v=0.9.72';
 
 export function fetchCandleProgressive(dataCache, code, period, opts, handlers) {
   const o = opts || {}, h = handlers || {};
@@ -31,18 +32,22 @@ export function fetchCandleProgressive(dataCache, code, period, opts, handlers) 
 }
 
 export function createHostAddons(deps) {
-  const { store, chrome, candleChart, overlays, onSyncExtraLines } = deps || {};
+  const { store, chrome, candleChart, overlays, dataCache, onSyncExtraLines } = deps || {};
   const tempOv = createTempOverride(store);
   const alertsBar = createAlertsBar(store, chrome, candleChart, {
     onVisibilityChange: () => onSyncExtraLines?.(),
     onDeleteAlert: (dpId) => overlays?.delAlert?.(dpId),
   });
   const newsBulb = createNewsBulb(store, chrome, candleChart);
+  const dnaOverlay = createDnaOverlay(store, chrome, candleChart, dataCache);
   const cleanups = [];
 
   if (store && typeof store.on === 'function') {
     cleanups.push(store.on('stock:change', (info) => {
-      if (info && info.code) newsBulb.onStockChange(info.code);
+      if (info && info.code) {
+        newsBulb.onStockChange(info.code);
+        dnaOverlay.onStockChange(info.code);
+      }
     }));
   }
 
@@ -52,6 +57,7 @@ export function createHostAddons(deps) {
       const onChartClick = (param) => {
         if (!param || !param.point) return;
         newsBulb.onChartClick(param.point.x, param.point.y);
+        dnaOverlay.onChartClick(param.point.x, param.point.y);
       };
       chart.subscribeClick(onChartClick);
       cleanups.push(() => { try { chart.unsubscribeClick(onChartClick); } catch (e) {} });
@@ -65,31 +71,41 @@ export function createHostAddons(deps) {
     onCandleData(bars, ind) {
       alertsBar.setCandleContext(bars, ind);
       newsBulb.onCandleData(bars);
+      dnaOverlay.onCandleData(bars);
     },
     onCrosshair(info) {
-      if (!info) newsBulb.onCrosshairMove(null, null);
-      else newsBulb.onCrosshairMove(info.x, info.y);
+      if (!info) {
+        newsBulb.onCrosshairMove(null, null);
+        dnaOverlay.onCrosshairMove(null, null);
+      } else {
+        newsBulb.onCrosshairMove(info.x, info.y);
+        dnaOverlay.onCrosshairMove(info.x, info.y);
+      }
     },
-    isPopoverOpen: () => alertsBar.isOpen() || newsBulb.isOpen(),
+    isPopoverOpen: () => alertsBar.isOpen() || newsBulb.isOpen() || dnaOverlay.isOpen(),
     closePopovers() {
-      const was = alertsBar.isOpen() || newsBulb.isOpen();
+      const was = alertsBar.isOpen() || newsBulb.isOpen() || dnaOverlay.isOpen();
       alertsBar.close();
       newsBulb.close();
+      dnaOverlay.close();
       return was;
     },
     applyTheme() {
       alertsBar.applyTheme();
       newsBulb.applyTheme();
+      dnaOverlay.applyTheme();
     },
     onClose() {
       alertsBar.close();
       newsBulb.close();
+      dnaOverlay.close();
       tempOv.onClose();
     },
     destroy() {
       cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
       alertsBar.destroy();
       newsBulb.destroy();
+      dnaOverlay.destroy();
     },
   };
 }

@@ -132,7 +132,7 @@ export default {
           status: '全部',
           q: '',
           data: null,
-          selId: null,
+          selId: args.eventId ? String(args.eventId).trim() : null,
           openNodeIdx: null,
           quietExpanded: false,
           loading: false,
@@ -311,6 +311,7 @@ export default {
           S.tl.data = data || {};
           const events = Array.isArray(S.tl.data.events) ? S.tl.data.events : [];
           if (!S.tl.selId && events.length) S.tl.selId = events[0].id;
+          else if (S.tl.selId && events.some((e) => e.id === S.tl.selId && e.quiet)) S.tl.quietExpanded = true;
           S.tl.error = null;
         } catch (err) {
           if (!S.alive || seq !== S.tl.reqSeq) return;
@@ -433,6 +434,17 @@ export default {
       };
 
       const handleTimelineClick = (t) => {
+        const cpBtn = t.closest('[data-open-concept]');
+        if (cpBtn) {
+          const slug = cpBtn.getAttribute('data-open-concept') || '';
+          if (slug && typeof CustomEvent === 'function') {
+            el.dispatchEvent(new CustomEvent('panel:open-card', {
+              detail: { cardId: 'concept.main', args: { slug } },
+              bubbles: true, cancelable: true,
+            }));
+          }
+          return true;
+        }
         const stBtn = t.closest('[data-tl-status]');
         if (stBtn) {
           S.tl.status = stBtn.getAttribute('data-tl-status') || '全部';

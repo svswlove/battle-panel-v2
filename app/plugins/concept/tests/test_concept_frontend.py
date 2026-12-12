@@ -244,7 +244,8 @@ def test_manifest_and_card_match() -> None:
     assert cards[0]["title"] == "概念追踪"
     assert data["backend"]["mount"] == "root"
     assert data["backend"]["entry"] == "register"
-    assert data["data"]["text"] == ["concept_tracking"]
+    assert data["data"]["text"] == ["concept_tracking", "event_ledger"]
+    assert data["data"]["panel"] == ["amv_mainline_v3_latest", "amv_mainline_latest"]
     assert data["data"]["json"] == ["stock_names"]
     assert data["data"]["read"] == ["ths_board.db"]
     assert data["data"]["write"] == []

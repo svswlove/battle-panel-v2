@@ -56,6 +56,29 @@ export function sectorChipHtml(sec) {
     + esc(sec.name) + '</span>';
 }
 
+export function mainlineBadgeHtml(ml) {
+  if (!ml || !ml.code) return '';
+  const g = String(ml.grade || '').toUpperCase();
+  const gCls = (g === 'S' || g === 'A' || g === 'B' || g === 'C' || g === 'D') ? (' is-' + g.toLowerCase()) : '';
+  const sc = (ml.score != null && isFinite(Number(ml.score))) ? Number(ml.score).toFixed(1) : '—';
+  const st = ml.amv_state ? (' · ' + ml.amv_state) : '';
+  const tip = '0AMV主线雷达(' + (ml.asof || '—') + ')：' + (ml.name || ml.code) + ' '
+    + (g || '—') + '级 ' + sc + '分' + (ml.lifecycle ? ' · ' + ml.lifecycle : '')
+    + (ml.crowd_warn ? ' · 高位拥挤预警' : '') + '（点击打开板块详情）';
+  return '<span class="cp-ml-pill' + gCls + '" data-open-amv="' + esc(ml.code) + '"'
+    + ' data-open-name="' + esc(ml.name || ml.code) + '" title="' + esc(tip) + '">'
+    + esc((g || '—') + ' ' + sc + st) + '</span>';
+}
+
+export function eventBadgeHtml(ev) {
+  if (!ev || !ev.id) return '';
+  const st = ev.status ? (' · ' + ev.status) : '';
+  const tip = '事件时间轴：' + (ev.name || ev.id) + '（最近 ' + (ev.last || '—')
+    + ' · ' + (ev.node_count || 0) + '节点）· 点击查看时间轴';
+  return '<button type="button" class="cp-ev-link" data-open-event="' + esc(ev.id)
+    + '" title="' + esc(tip) + '">时间轴' + esc(st) + '</button>';
+}
+
 export function segHtml(n, color, label) {
   if (!(n > 0)) return '';
   return '<div class="cp-seg" style="flex:' + n + ';background:var(--' + color + '-solid);color:var(--'
@@ -178,7 +201,8 @@ function activeMasterCardHtml(a, idx, data, selectedKey) {
     + hi.cls + '" style="width:' + hi.pct + '%"></div></div>'
     + '<span class="cp-cnt-pill" title="共关联 ' + cnt.playable + ' 只可看盘成分股">'
     + cnt.total + ' 成分股</span>'
-    + (firstSec ? '<span class="cp-cnt-pill">▤ ' + esc(firstSec.name) + '</span>' : '')
+    + (a.mainline ? mainlineBadgeHtml(a.mainline) : (firstSec ? '<span class="cp-cnt-pill">▤ ' + esc(firstSec.name) + '</span>' : ''))
+    + (a.event ? eventBadgeHtml(a.event) : '')
     + '</div>'
     + '<div class="cp-mcard-summary">' + summaryTxt + '</div>'
     + '<div class="cp-mcard-foot">'
@@ -271,6 +295,8 @@ function archivedMasterCardHtml(x, idx, data, selectedKey) {
     + '<div class="cp-heat-track"><div class="cp-heat-fill is-cool" style="width:24%"></div></div>'
     + '<span class="cp-cnt-pill">' + pool.length + ' 成分股</span>'
     + (hasChain ? '<span class="cp-cnt-pill">产业链</span>' : '')
+    + (x.mainline ? mainlineBadgeHtml(x.mainline) : '')
+    + (x.event ? eventBadgeHtml(x.event) : '')
     + '</div>'
     + '<div class="cp-mcard-summary">' + esc(x.note || '暂无归档说明') + '</div>'
     + '<div class="cp-mcard-foot"><span>' + (x.slug ? '含历史概况文档' : '仅总表记录') + '</span>'

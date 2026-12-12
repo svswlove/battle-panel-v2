@@ -4,11 +4,11 @@
  * 仅按需装载 LightweightCharts v5 与本地画线扩展两份静态库，零额外重依赖，零裸色值。
  */
 
-import { createKlineStore } from './store.js?v=0.9.68';
-import { sharedCache } from './data_cache.js?v=0.9.68';
-import { createKlineHost } from './host.js?v=0.9.68';
+import { createKlineStore } from './store.js?v=0.9.72';
+import { sharedCache } from './data_cache.js?v=0.9.72';
+import { createKlineHost } from './host.js?v=0.9.72';
 
-const VER = '0.9.68';
+const VER = '0.9.72';
 const RETIRED_ENGINE_KEYS = Object.freeze(['v2.kline.engine', 'kline_engine']);
 
 export const VENDOR_SCRIPTS = Object.freeze([

@@ -179,6 +179,7 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
         "id": _text(doc.get("id")) or path.stem,
         "name": _text(doc.get("名称")) or path.stem,
         "topic": _text(doc.get("主题")),
+        "concept_slug": _text(doc.get("concept_slug")),
         "status": status,
         "start": start_raw,
         "start_precision": start_p,

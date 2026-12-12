@@ -3,8 +3,8 @@
  * 依 LC v5 各 pane 实测高度定位每条副图图例，随十字线/缩放/拖分隔条/双击独享同步刷新。
  */
 
-import { calcYellowWhite, isNeedleSignal } from './indicators_calc.js?v=0.9.68';
-import { calcChipProfitSeries } from './chips_calc.js?v=0.9.68';
+import { calcYellowWhite, isNeedleSignal } from './indicators_calc.js?v=0.9.72';
+import { calcChipProfitSeries } from './chips_calc.js?v=0.9.72';
 
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESC_MAP[c]);

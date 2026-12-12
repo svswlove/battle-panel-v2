@@ -1,6 +1,6 @@
 // K 线插件 · 画布绘制层（日线 / 分时 / 筹码峰，主题 token 现取）。
 
-import { dailyAxis, intradayAxis, overlayExtent } from './marks.js?v=0.9.68';
+import { dailyAxis, intradayAxis, overlayExtent } from './marks.js?v=0.9.72';
 
 function tok(name, fallback) {
   try {

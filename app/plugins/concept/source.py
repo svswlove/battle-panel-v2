@@ -129,6 +129,7 @@ _chain_detail = _mp._chain_detail
 _sector_resolve = _mp._sector_resolve
 _active_sectors = _mp._active_sectors
 _build_sector_map = _mp._build_sector_map
+_SLUG_SECTOR_MAP = _mp._SLUG_SECTOR_MAP
 
 NameResolver = Callable[[str], Optional[str]]
 
@@ -279,7 +280,7 @@ def load_index(concept_dir: Union[str, Path, None] = None,
         _secnames = dict(sector_names or {})
         _sector_unresolved = []
         for _a in active:
-            _a["sectors_list"] = _active_sectors(_a["name"], _secnames) if _secnames else []
+            _a["sectors_list"] = _active_sectors(_a["name"], _secnames, slug=_a.get("slug")) if _secnames else []
             if not _a["sectors_list"]:
                 _sector_unresolved.append(_a["name"])
         chain = _parse_chain(_pick_section(secs, "产业链链位映射", "链位映射"), name_to_code)

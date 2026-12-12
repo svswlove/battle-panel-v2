@@ -3,11 +3,11 @@
  * 通过 window.LightweightChartsDrawing 桥接本地补丁版 DrawingManager。
  */
 
-import { readPalette, watchTheme } from './theme.js?v=0.9.68';
-import { lcTime, toTs } from './indicators_calc.js?v=0.9.68';
-import { vpReadStat } from './chanlun_calc.js?v=0.9.68';
-import { DRAW_ACT_SVGS, DRAW_TOOL_SVGS, buildFibLevels, buildRangeInfoHtml, calcVpProfile, openDrawingPopover, paintRangeVpGlass, vpStyleConfig } from './drawings_ui.js?v=0.9.68';
-import { enhanceDrawingScenes } from './drawings_craft.js?v=0.9.68';
+import { readPalette, watchTheme } from './theme.js?v=0.9.72';
+import { lcTime, toTs } from './indicators_calc.js?v=0.9.72';
+import { vpReadStat } from './chanlun_calc.js?v=0.9.72';
+import { DRAW_ACT_SVGS, DRAW_TOOL_SVGS, buildFibLevels, buildRangeInfoHtml, calcVpProfile, openDrawingPopover, paintRangeVpGlass, vpStyleConfig } from './drawings_ui.js?v=0.9.72';
+import { enhanceDrawingScenes } from './drawings_craft.js?v=0.9.72';
 
 const PREFS_KEY = 'kline.dd.prefs.v1';
 const POP_ID = 'klv2-popover';

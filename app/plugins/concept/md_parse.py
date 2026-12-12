@@ -7,11 +7,53 @@ from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 NameResolver = Callable[[str], str]
 
-_COOL_KEYS = ("降温", "回撤", "蓄势", "退潮", "防守", "冷却", "待归档", "归档")
-_HOT_HEAD_KEYS = ("主升", "量产元年")
-_HOT_KEYS = ("催化", "放量", "启动", "量产")
-_WARM_KEYS = ("兑现", "验证", "回落", "高位", "分歧")
-_TAIL_DOWN_KEYS = ("分歧", "回调", "回落", "分化")
+_COOL_KEYS = (
+    "降温", "回撤", "蓄势", "退潮", "防守", "冷却", "待归档", "归档",
+    "破位", "破线", "全破", "同跌", "跟跌", "失守", "证伪", "夭折",
+    "结束", "随市回落", "份额转出", "底部磨", "涨价未验",
+)
+_HOT_HEAD_KEYS = ("主升", "量产元年", "独立主线", "分化上行", "农化续强", "万科收复", "防御回补")
+_HOT_KEYS = ("催化", "放量", "启动", "量产", "点火", "收复", "站线", "续强", "钱进场", "钱回补")
+_WARM_KEYS = ("兑现", "验证", "回落", "高位", "分歧", "止跌", "吐回", "回补")
+_TAIL_DOWN_KEYS = (
+    "分歧", "回调", "回落", "分化", "未进", "未起", "未验", "未续", "未认",
+    "试水", "待开工", "等新车", "仍无公告", "无新催化", "钱撤", "钱续撤", "钱先撤", "回吐",
+)
+_NEG_TAIL_KEYS = ("结束", "证伪", "夭折", "失守", "破位", "全破", "破线扩", "仍无公告", "无新催化", "钱续撤", "钱撤")
+
+# 方案 B（2026-12-12 主人定）概念 slug → 主参照板块码（白名单 3 个 999 + 其余 THS 窄板块）
+# 仅在目标码真实存在于注入的 sector_names 时生效，否则自动回落三级名字规则（零破坏合成单测）。
+_SLUG_SECTOR_MAP: Dict[str, str] = {
+    "物理AI": "999001.TI",
+    "AI应用数据要素": "999002.TI",
+    "极端天气厄尔尼诺链": "999018.TI",
+    "兵装重组": "886101.TI",
+    "AI短剧出版传媒": "886060.TI",
+    "房地产现房销售": "881153.TI",
+    "汽车华为智行链": "885834.TI",
+    "稀土永磁": "885343.TI",
+    "磷化铟InP": "881129.TI",
+    "PCB覆铜板": "884092.TI",
+    "MLCC": "886112.TI",
+    "薄膜铌酸锂TFLN": "886033.TI",
+    "光通信CPO": "886033.TI",
+    "玻璃基板": "886111.TI",
+    "CRO创新药": "885927.TI",
+    "风电海上风电": "881280.TI",
+    "光伏反内卷": "881279.TI",
+    "数字货币稳定币": "885866.TI",
+    "中药": "881141.TI",
+    "铜工业金属": "884054.TI",
+    "量子安全": "885730.TI",
+    "大消费扩内需": "881160.TI",
+    # 已归档 6 条
+    "国产DUV光刻机量产": "886054.TI",
+    "电子特气": "881172.TI",
+    "光刻胶": "885864.TI",
+    "先进存储DRAM": "886042.TI",
+    "固态电池": "886032.TI",
+    "商业航天": "886078.TI",
+}
 
 # THS 板块代码：6 位数字 + .TI（同花顺指数）。观察池「AMV 参照板块」列即携带。
 _THS_CODE_RE = re.compile(r"\b(\d{6}\.(?:TI|SH|SZ|BJ))\b")
@@ -29,20 +71,26 @@ def _stage_short(stage) -> str:
     return s or _clean(stage)
 
 def _heat(stage) -> str:
-    """阶段 → 温度带：hot（主升/催化中）/ warm（分歧/兑现）/ cool（降温/蓄势）。
+    """阶段 → 温度带：hot（主升/催化中）/ warm（分歧/兑现）/ cool（降温/蓄势/破位/证伪）。
 
-    判定：先看首段主阶段，再看副段状态是否把 hot 降一档（如「催化进行中·高位放量分歧」→ warm）；
-    「主升浪 / 量产元年」为最高档，副段分歧不降级。
+    判定（2026-12-12 P6 增强）：
+      1. 否定/结束/破位护栏优先（如「二次启动结束」「催化进行中·价格证伪」→ cool；「破位回补」→ warm）；
+      2. 「主升浪 / 量产元年 / 独立主线」等强主段不因副段分歧降级；
+      3. 其余正向主段遇副段转弱词降为 warm；未命中默认 warm。
     """
     s = _stage_short(stage)
     parts = re.split(r"[·・]", s)
     head = parts[0].strip() if parts else ""
     tail = "·".join(parts[1:])
     if any(k in head for k in _COOL_KEYS):
+        if "破位回补" in head:
+            return "warm"
+        return "cool"
+    if any(k in tail for k in _NEG_TAIL_KEYS):
         return "cool"
     if any(k in head for k in _HOT_HEAD_KEYS):
         return "hot"
-    if any(k in head for k in _HOT_KEYS):
+    if any(k in head for k in _HOT_KEYS) or any(k in tail for k in ("钱进场", "钱回补")):
         return "warm" if any(k in tail for k in _TAIL_DOWN_KEYS) else "hot"
     if any(k in head for k in _WARM_KEYS):
         return "warm"
@@ -353,8 +401,13 @@ def _sector_resolve(tok, names: Mapping[str, str]):
         return names[hits[0]], "唯一包含", hits[0]
     return None, "", ""
 
-def _active_sectors(name, names: Mapping[str, str]) -> List[dict]:
-    """活跃概念名 → [{"name","code","src"}]（长词优先；命中不了返回 []）。"""
+def _active_sectors(name, names: Mapping[str, str], slug: Optional[str] = None) -> List[dict]:
+    """活跃概念名 → [{"name","code","src"}]（方案B主参照优先，回落长词三级规则；命中不了返回 []）。"""
+    if slug and slug in _SLUG_SECTOR_MAP and names:
+        target_code = _SLUG_SECTOR_MAP[slug]
+        for real_nm, code in names.items():
+            if code == target_code:
+                return [{"name": real_nm, "code": code, "src": "主参照"}]
     toks = sorted({t.strip() for t in re.split(r"[/、·]", name or "") if t.strip()},
                   key=lambda t: (-len(t), t))   # 长词优先；同长按字典序 → 结果可复现
     for t in toks:
@@ -366,7 +419,8 @@ def _active_sectors(name, names: Mapping[str, str]) -> List[dict]:
 def _build_sector_map(active, watch) -> dict:
     """板块 → 概念 反查表（0AMV 异动深链用）。
 
-    来源两路：① 观察池「AMV 参照板块」的 THS 代码（显式，权威）；② 活跃概念名按 / 拆词（弱匹配）。
+    来源两路：① 观察池「AMV 参照板块」的 THS 代码（显式，权威）；
+              ② 活跃概念解析到的主参照板块码 + 活跃概念名按 / 拆词。
     返回 {"codes": {代码: 概念名}, "names": [概念名...]}。
     """
     codes = {}
@@ -375,6 +429,10 @@ def _build_sector_map(active, watch) -> dict:
             codes.setdefault(c, w["name"])
     names = []
     for a in active:
+        for s in a.get("sectors_list") or []:
+            c = s.get("code") if isinstance(s, dict) else None
+            if c:
+                codes.setdefault(c, a["name"])
         names.append(a["name"])
         for tok in re.split(r"[/、]", a["name"]):
             tok = tok.strip()

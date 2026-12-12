@@ -3,8 +3,8 @@
  * 切股时前端只读调用 GET /api/p/news/list?code=<ts_code>&days=30&view=all&limit=40，不增 kline 后端路由。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { isTiIndex } from './store.js?v=0.9.68';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { isTiIndex } from './store.js?v=0.9.72';
 
 const STYLE_ID = 'klv2-news-css';
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

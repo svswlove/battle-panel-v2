@@ -12,29 +12,29 @@ import { fileURLToPath } from 'node:url';
 import {
   COLOR_TOKENS, VOL_DIFF_ALPHAS, readThemeMode, isDarkTheme, volDiffAlphas,
   readCssToken, readPalette, paletteSignature, withCanvasAlpha, cssColorMix, watchTheme,
-} from '../../frontend/v2/theme.js?v=0.9.68';
+} from '../../frontend/v2/theme.js?v=0.9.72';
 import {
   LS_KEYS, createKlineStore, isTiIndex, isMarketIndex, isEtfCode, isStockCode,
   amtLimitPct, normalizePeriod, mergeSettingsInto, createDefaultSettings,
-} from '../../frontend/v2/store.js?v=0.9.68';
+} from '../../frontend/v2/store.js?v=0.9.72';
 import {
   SLOT_N, defaultSlots, isTradingHours, ratioText,
   buildIntradayVolSeries, avgBaseCum, computeVolDiff, createDataCache,
-} from '../../frontend/v2/data_cache.js?v=0.9.68';
+} from '../../frontend/v2/data_cache.js?v=0.9.72';
 import {
   toTs, toTsMinute, lcTime, toKLineData, calcYellowWhite, calcMA, calcBOLL,
   calcSupertrend, calcKDJ, calcMACD, calcRSI, calcBrick, calcAmvPct, amvStateRatio,
   calcDongnengK, classifyAmountBar, calcVirtualVolume, uShapeProgress, tradedMinutesOf,
   calcDailyChips,
-} from '../../frontend/v2/indicators_calc.js?v=0.9.68';
+} from '../../frontend/v2/indicators_calc.js?v=0.9.72';
 import {
   vpReadStat, chanMergeBars, chanFindFractals, chanBuildPens, chanBuildSegments,
   chanBuildPivots, chanClassifyTrend, chanFindBSP, calcChanlun,
-} from '../../frontend/v2/chanlun_calc.js?v=0.9.68';
+} from '../../frontend/v2/chanlun_calc.js?v=0.9.72';
 import * as IG from '../../../intraday/frontend/indexgrid_calc.js';
 import { buildIntradayIndex } from '../../frontend/compare_model.js';
-import { buildScoreModel } from '../../frontend/v2/drawer_score.js?v=0.9.68';
-import { renderBoardStrip } from '../../frontend/v2/split_info.js?v=0.9.68';
+import { buildScoreModel } from '../../frontend/v2/drawer_score.js?v=0.9.72';
+import { renderBoardStrip } from '../../frontend/v2/split_info.js?v=0.9.72';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V2_DIR = path.resolve(HERE, '../../frontend/v2');
@@ -738,7 +738,7 @@ test('chanlun: K-merge, fractals, pens, segs (0-3), pivots, pen value zones & BS
 
 // ================================================================ 6. Static Guards
 
-test('static guards: line budgets, zero raw hex/rgb, ?v=0.9.68 imports, no write substrings', () => {
+test('static guards: line budgets, zero raw hex/rgb, ?v=0.9.72 imports, no write substrings', () => {
   const limits = {
     'theme.js': 220, 'store.js': 320, 'data_cache.js': 420,
     'indicators_calc.js': 520, 'chanlun_calc.js': 520,
@@ -756,7 +756,7 @@ test('static guards: line budgets, zero raw hex/rgb, ?v=0.9.68 imports, no write
     assert.deepEqual(src.match(/rgba?\([^)]*\)/g) || [], [], `${file} must have zero raw rgb/rgba`);
     const imps = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
     for (const spec of imps) {
-      assert.ok(spec.endsWith('?v=0.9.68'), `${file} import ${spec} missing ?v=0.9.68`);
+      assert.ok(spec.endsWith('?v=0.9.72'), `${file} import ${spec} missing ?v=0.9.72`);
     }
     for (const tok of banned) {
       assert.ok(!src.includes(tok), `${file} contains banned substring "${tok}"`);

@@ -3,23 +3,23 @@
  * 编排 Chrome、LC v5 蜡烛图、Canvas 分时图、多股并列、画线/右键/指标浮层、4 右抽屉与全量快捷键。
  */
 
-import { injectV2Css } from './styles.js?v=0.9.68';
-import { watchTheme } from './theme.js?v=0.9.68';
-import { isCandlePeriod, isIntradayPeriod, isTiIndex, MINUTE_PERIODS } from './store.js?v=0.9.68';
-import { buildIntradayVolSeries, computeVolDiff, isTradingHours } from './data_cache.js?v=0.9.68';
-import { createCandleChart } from './chart_candle.js?v=0.9.68';
-import { createIntradayChart } from './chart_intraday.js?v=0.9.68';
-import { createCompareView } from './compare_view.js?v=0.9.68';
-import { createDrawingController } from './drawings.js?v=0.9.68';
-import { createOverlayController } from './overlays.js?v=0.9.68';
-import { createIndPanel } from './ind_panel.js?v=0.9.68';
-import { mountQuoteDrawer } from './drawer_quote.js?v=0.9.68';
-import { buildScoreModel, mountScoreDrawer, renderHudScoreChip } from './drawer_score.js?v=0.9.68';
-import { mountF10Drawer } from './drawer_f10.js?v=0.9.68';
-import { mountOrderDrawer } from './drawer_order.js?v=0.9.68';
-import { dispatchOpenSector, mountOverviewPanel, renderBoardStrip } from './split_info.js?v=0.9.68';
-import { createHostChrome, describeIntradayEmpty, fmtDate8 } from './host_chrome.js?v=0.9.68';
-import { createHostAddons, fetchCandleProgressive } from './host_addons.js?v=0.9.68';
+import { injectV2Css } from './styles.js?v=0.9.72';
+import { watchTheme } from './theme.js?v=0.9.72';
+import { isCandlePeriod, isIntradayPeriod, isTiIndex, MINUTE_PERIODS } from './store.js?v=0.9.72';
+import { buildIntradayVolSeries, computeVolDiff, isTradingHours } from './data_cache.js?v=0.9.72';
+import { createCandleChart } from './chart_candle.js?v=0.9.72';
+import { createIntradayChart } from './chart_intraday.js?v=0.9.72';
+import { createCompareView } from './compare_view.js?v=0.9.72';
+import { createDrawingController } from './drawings.js?v=0.9.72';
+import { createOverlayController } from './overlays.js?v=0.9.72';
+import { createIndPanel } from './ind_panel.js?v=0.9.72';
+import { mountQuoteDrawer } from './drawer_quote.js?v=0.9.72';
+import { buildScoreModel, mountScoreDrawer, renderHudScoreChip } from './drawer_score.js?v=0.9.72';
+import { mountF10Drawer } from './drawer_f10.js?v=0.9.72';
+import { mountOrderDrawer } from './drawer_order.js?v=0.9.72';
+import { dispatchOpenSector, mountOverviewPanel, renderBoardStrip } from './split_info.js?v=0.9.72';
+import { createHostChrome, describeIntradayEmpty, fmtDate8 } from './host_chrome.js?v=0.9.72';
+import { createHostAddons, fetchCandleProgressive } from './host_addons.js?v=0.9.72';
 
 const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']);
 const ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' });
@@ -295,7 +295,7 @@ export function createKlineHost(store, dataCache, opts) {
     onContextMenu: (ev, info) => overlays.openContextMenu(ev, Object.assign({}, info, { period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd') })),
   });
   drawings.attach(candleChart.getLcHandle(), chrome.els.candlePane);
-  const addons = createHostAddons({ store, chrome, candleChart, overlays, onSyncExtraLines: syncExtraLines });
+  const addons = createHostAddons({ store, chrome, candleChart, overlays, dataCache, onSyncExtraLines: syncExtraLines });
 
   const compareView = createCompareView(chrome.els.comparePane, store, dataCache, {
     onSelectStock: (code, name, sortedList) => { store.setViewMode('single'); store.switchStock(code, name, { list: sortedList }); },

@@ -651,3 +651,43 @@ test('JSDOM 自动按需抓取：lag_collect_min > 75 时本会话仅温和触�
     delete globalThis.CustomEvent;
   }
 });
+
+test('event 时间轴支持 args.eventId 预选与 data-open-concept 跳回概念追踪', async () => {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', { url: 'http://localhost/' });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+  try {
+    const tl = sampleTimelineFixture();
+    tl.events[0].concept_slug = '物理AI';
+    const opened = [];
+    document.addEventListener('panel:open-card', (e) => opened.push(e.detail));
+    const card = eventMod.cards[0];
+    const host = document.getElementById('host');
+    await card.mount(host, {
+      card: { id: 'event.main', args: { tab: 'timeline', eventId: tl.events[0].id } },
+      api: {
+        get(path) {
+          if (path === '/data') return Promise.resolve(tl);
+          if (path.startsWith('/api/p/news/meta')) return Promise.resolve({ ok: true, counts: { all: 0 }, dates: [], health: {} });
+          if (path.startsWith('/api/p/news/list')) return Promise.resolve({ ok: true, rows: [], total: 0 });
+          return Promise.reject(new Error('unexpected ' + path));
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const btn = host.querySelector('[data-open-concept="物理AI"]');
+    assert.ok(btn, '应渲染概念概况跳转按钮');
+    btn.click();
+    assert.equal(opened.length, 1);
+    assert.deepEqual(opened[0], { cardId: 'concept.main', args: { slug: '物理AI' } });
+    await card.unmount();
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.localStorage;
+    delete globalThis.CustomEvent;
+  }
+});

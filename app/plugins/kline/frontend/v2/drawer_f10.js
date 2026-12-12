@@ -3,8 +3,8 @@
  * 纯 ESM，Node 可导入；零裸色值，Canvas 经 theme.js readPalette + withCanvasAlpha 绘制并响应主题切换。
  */
 
-import { isStockCode } from './store.js?v=0.9.68';
-import { readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.68';
+import { isStockCode } from './store.js?v=0.9.72';
+import { readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.72';
 
 const SCOPE = 'drawer_f10';
 const FONT_SM = '9px "Microsoft YaHei UI", system-ui, sans-serif';

@@ -3,7 +3,7 @@
  * 口径与 legacy/kline_lc.js 逐项对齐。
  */
 
-import { amtLimitPct } from './store.js?v=0.9.68';
+import { amtLimitPct } from './store.js?v=0.9.72';
 
 const EPS = 1e-4;
 const U_SEG = [[30, 0.18], [90, 0.27], [90, 0.28], [30, 0.27]];
@@ -478,4 +478,4 @@ export function calcVirtualVolume(bars, opts) {
   return { idx: bars.length - 1, progress: prog, estimatedAmount: amt != null ? amt / prog : null, source };
 }
 
-export { calcDailyChips } from './chips_calc.js?v=0.9.68';
+export { calcDailyChips } from './chips_calc.js?v=0.9.72';

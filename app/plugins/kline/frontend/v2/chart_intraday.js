@@ -3,11 +3,11 @@
  * 单图分时（t / t5）、分屏分时、多股并列对比格共用同一套纯几何与绘制函数。
  */
 
-import { readPalette, volDiffAlphas, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_cache.js?v=0.9.68';
-import { calcIntradayKDJ, calcMACD } from './indicators_calc.js?v=0.9.68';
-import { resolveColor } from './primitives.js?v=0.9.68';
-import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.68';
+import { readPalette, volDiffAlphas, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_cache.js?v=0.9.72';
+import { calcIntradayKDJ, calcMACD } from './indicators_calc.js?v=0.9.72';
+import { resolveColor } from './primitives.js?v=0.9.72';
+import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.72';
 
 const MIN_HALF_PCT = 0.5;
 const finite = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));

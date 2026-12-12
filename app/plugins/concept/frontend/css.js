@@ -164,6 +164,17 @@ export const CONCEPT_CSS = [
   '.cp-chip-cat{background:transparent;color:var(--dim);border-style:dotted}',
   '.cp-chip-sec{border-color:color-mix(in srgb,var(--accent) 44%,var(--line));color:var(--accent-ink);background:var(--accent-bg)}',
   '.cp-chip-sec:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 22%,var(--card))}',
+  '.cp-ml-pill{display:inline-flex;align-items:center;gap:4px;font-size:0.66rem;font-weight:600;padding:1px 7px;'
+    + 'border-radius:var(--radius-pill);border:1px solid var(--line);background:var(--card2);color:var(--dim);'
+    + 'font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap}',
+  '.cp-ml-pill.is-s,.cp-ml-pill.is-a{color:var(--up-ink);border-color:color-mix(in srgb,var(--up) 48%,transparent);background:var(--up-bg)}',
+  '.cp-ml-pill.is-b{color:var(--warn-ink);border-color:color-mix(in srgb,var(--warn) 44%,transparent);background:var(--warn-bg)}',
+  '.cp-ml-pill.is-c{color:var(--down-ink);border-color:color-mix(in srgb,var(--down) 40%,transparent);background:var(--down-bg)}',
+  '.cp-ml-pill.is-d{color:var(--dim);border-color:var(--line-soft);background:var(--card2)}',
+  '.cp-ev-link{display:inline-flex;align-items:center;gap:4px;font-size:0.66rem;font-weight:600;padding:1px 8px;'
+    + 'border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--accent) 44%,var(--line));'
+    + 'background:var(--accent-bg);color:var(--accent-ink);cursor:pointer;white-space:nowrap;font-family:inherit}',
+  '.cp-ev-link:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 22%,var(--card))}',
   '.cp-chip-grp{display:inline-flex;flex-wrap:wrap;gap:4px;padding:2px 5px;border-radius:var(--radius-sm);'
     + 'background:var(--bg);border:1px dashed var(--line)}',
 

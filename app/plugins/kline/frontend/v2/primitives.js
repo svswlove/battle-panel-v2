@@ -3,10 +3,10 @@
  * 所有透明叠层均经 theme.js::withCanvasAlpha 控制，绝不手拼透明色字符串。
  */
 
-import { COLOR_TOKENS, readCssToken, readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { amvStateRatio, classifyAmountSeries } from './indicators_calc.js?v=0.9.68';
-import { capBarPath, drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.68';
-import { createBollCraftPrimitive, drawChanlunBackdrop, drawChanlunCraft, drawSupertrendCraft, drawSupertrendMoat } from './main_ind_render.js?v=0.9.68';
+import { COLOR_TOKENS, readCssToken, readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { amvStateRatio, classifyAmountSeries } from './indicators_calc.js?v=0.9.72';
+import { capBarPath, drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.72';
+import { createBollCraftPrimitive, drawChanlunBackdrop, drawChanlunCraft, drawSupertrendCraft, drawSupertrendMoat } from './main_ind_render.js?v=0.9.72';
 
 const SUB_BAR_ALPHA = 0.70;
 const TOKEN_TO_KEY = Object.create(null);
@@ -530,7 +530,7 @@ export function createBsFramePrimitive(opts) {
 }
 
 // ---- 8. 右侧日/周筹码叠加画布与高质感主/副图图元转口 ----
-export { createDailyChipsCanvas, drawDailyChips } from './chips_render.js?v=0.9.68';
-export { createStyledCandlesPrimitive, createTrendLinesPrimitive } from './candle_trend_render.js?v=0.9.68';
-export { createBrickCraftPrimitive, createKdjCraftPrimitive, createSmoothLinesPrimitive } from './sub_render.js?v=0.9.68';
+export { createDailyChipsCanvas, drawDailyChips } from './chips_render.js?v=0.9.72';
+export { createStyledCandlesPrimitive, createTrendLinesPrimitive } from './candle_trend_render.js?v=0.9.72';
+export { createBrickCraftPrimitive, createKdjCraftPrimitive, createSmoothLinesPrimitive } from './sub_render.js?v=0.9.72';
 export { createBollCraftPrimitive };

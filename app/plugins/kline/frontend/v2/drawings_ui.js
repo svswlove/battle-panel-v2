@@ -2,8 +2,8 @@
  * K线 v2 划线矢量图标、高质感样式配方、右键测距玻璃成交量与毛玻璃属性面板（纯 ESM，零裸色值）。
  */
 
-import { withCanvasAlpha } from './theme.js?v=0.9.68';
-import { vpReadStat } from './chanlun_calc.js?v=0.9.68';
+import { withCanvasAlpha } from './theme.js?v=0.9.72';
+import { vpReadStat } from './chanlun_calc.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover';
 const SW_DRAW = ['accent', 'warn', 'up', 'down', 'purple', 'cyan', 'mfOrange', 'fg'];

@@ -4,7 +4,7 @@
  * { viewMode, period, lastCandlePeriod }，并在 close() 或下次无 force* 正常打开时自动恢复。
  */
 
-import { VIEW_MODES, normalizePeriod } from './store.js?v=0.9.68';
+import { VIEW_MODES, normalizePeriod } from './store.js?v=0.9.72';
 
 export function createTempOverride(store) {
   let tempRestore = null;

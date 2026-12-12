@@ -506,3 +506,43 @@ test('JSDOM：总表缺失降级引导卡 + <2 结构化成分股时回退吸收
     delete globalThis.getComputedStyle;
   }
 });
+
+test('concept 卡片支持 ctx.card.args.slug 预选与 data-open-event 跳事件时间轴', async () => {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>');
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+  globalThis.getComputedStyle = dom.window.getComputedStyle;
+  try {
+    const idx = sampleConceptIndex();
+    idx.active[1].event = { id: 'wuli_ai', name: '物理AI', status: '发酵中', last: '2026-12-11', days_ago: 1, node_count: 13 };
+    idx.active[1].mainline = { code: '999002.TI', name: 'AI应用数据要素', grade: 'D', score: 24.2, amv_state: '空', asof: '2026-12-11' };
+    const host = document.getElementById('host');
+    const card = conceptMod.cards[0];
+    const opened = [];
+    document.addEventListener('panel:open-card', (e) => opened.push(e.detail));
+    await card.mount(host, {
+      card: { id: 'concept.main', args: { slug: 'AI应用数据要素' } },
+      api: {
+        async get(path) {
+          if (path === '/api/concept.json') return idx;
+          return { ok: true, slug: 'AI应用数据要素', html: '<p>正文</p>' };
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(host.querySelector('.cp-det-title').textContent.includes('AI应用'), '应自动预选 args.slug 对应概念');
+    const evBtn = host.querySelector('[data-open-event="wuli_ai"]');
+    assert.ok(evBtn, '应渲染事件时间轴跳转按钮');
+    evBtn.click();
+    assert.equal(opened.length, 1);
+    assert.deepEqual(opened[0], { cardId: 'event.main', args: { tab: 'timeline', eventId: 'wuli_ai' } });
+    await card.unmount();
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.CustomEvent;
+    delete globalThis.getComputedStyle;
+  }
+});

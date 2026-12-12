@@ -27,6 +27,10 @@ def test_concept_index_real() -> None:
     assert body["ok"] is True
     assert body["counts"]["active"] >= 1
     assert isinstance(body["active"], list)
+    assert body["sector_unresolved"] == []
+    assert body["counts"]["hot"] > 0 and body["counts"]["warm"] > 0 and body["counts"]["cool"] > 0
+    assert any(a.get("mainline") for a in body["active"])
+    assert any(a.get("event") for a in body["active"])
 
 
 def test_chain_detail_outer_tokens_are_never_stock() -> None:

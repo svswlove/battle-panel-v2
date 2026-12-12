@@ -3,8 +3,8 @@
  * 纯 ESM，Node 可导入；零裸色值，样式复用 styles.js (.klv2-*) 与 themes.css token。
  */
 
-import { isTiIndex } from './store.js?v=0.9.68';
-import { isTradingHours } from './data_cache.js?v=0.9.68';
+import { isTiIndex } from './store.js?v=0.9.72';
+import { isTradingHours } from './data_cache.js?v=0.9.72';
 
 const POLL_MS = 3000;
 const MAX_TICKS = 30;

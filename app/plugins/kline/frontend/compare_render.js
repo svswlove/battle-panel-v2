@@ -20,10 +20,10 @@ import {
   formatDateLabel,
   tiUnsupportedReason,
   toChartBars,
-} from './compare_model.js?v=0.9.68';
-import { ratioText, sharedCache } from './v2/data_cache.js?v=0.9.68';
-import { paintIntradayCanvas } from './v2/chart_intraday.js?v=0.9.68';
-import { paintMiniCandleCanvas } from './v2/compare_view.js?v=0.9.68';
+} from './compare_model.js?v=0.9.72';
+import { ratioText, sharedCache } from './v2/data_cache.js?v=0.9.72';
+import { paintIntradayCanvas } from './v2/chart_intraday.js?v=0.9.72';
+import { paintMiniCandleCanvas } from './v2/compare_view.js?v=0.9.72';
 
 export const DEFAULT_VIEW_SPAN = 60;
 const COMBO_PRESETS = [[2, 2], [2, 3], [3, 3], [3, 4], [4, 4]];

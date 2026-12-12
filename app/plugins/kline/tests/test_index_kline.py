@@ -499,7 +499,7 @@ def test_manifest_declares_ths_index_and_version_bumped():
     assert "ths_index.db" in m.data_read
     assert "read:ths_index" in m.backend.permissions
     assert m.backend.root_entry == "register_root"
-    assert m.version == "0.9.68", m.version
+    assert m.version == "0.9.72", m.version
 
 
 def test_index_code_detection():

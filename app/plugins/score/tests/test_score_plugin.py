@@ -619,3 +619,157 @@ def test_hints_map_mainline_v3_primary_vs_best_and_v2_fallback(fake_out, tmp_pat
     mp = client.get("/api/p/score/map").json()
     assert mp["fields"] == ["score", "grade", "rank"]
     assert mp["map"]["000158"] == [28.7, "D", 5111]
+
+
+# ---------------------------------------------------------------- Stock-DNA R3 只读透传
+
+
+def test_dna_meta_and_hints_map_passthrough_and_map_invariance(fake_out):
+    """Stock-DNA R3：/meta 透传 dna 摘要，/hints_map 追加独立恶庄/恶庄警惕与 card.dna，绝不把高波板块标 bad，严守 /map 3 字段。"""
+    payload = _fake_payload()
+    payload["meta"]["dna"] = {
+        "ver": "r3_v1",
+        "n_valid": 3,
+        "high_risk_ge90": 1,
+        "warn_80_90": 1,
+        "high_vol_sec_ge80": 1,
+        "drift_alarm_count": 1,
+        "events_stocks": 2,
+    }
+    # 1) 高波板块但低恶庄毒性：绝不标 bad/warn，保留正向亮点与 card.dna.sec_vol_badge
+    payload["rows"][0].update({
+        "wave_stage": 2,
+        "sector_pinch": "core",
+        "sector_tags": ["流畅拉升中军"],
+        "dna_r3_tox": 0.3215,
+        "dna_r1_pct": 0.31,
+        "dna_r2_pct": 0.333,
+        "dna_r3_score": 67.8,
+        "dna_badge": "",
+        "sec_vol_pct": 0.9123,
+        "sec_vol_badge": "高波板块",
+        "dna_idio_akill_120": 0,
+        "dna_victim_akill_120": 2,
+        "dna_idio_fbrk_250": 0,
+        "dna_drift_alarm": False,
+        "dna_ver": "r3_v1",
+    })
+    # 2) P02 S1 + 独立恶庄 >=0.90：独立恶庄排在 P02 之后，tier=0，抑制正向亮点，附 card.dna
+    payload["rows"][1].update({
+        "score": 82.0,
+        "grade": "A",
+        "rank": 2,
+        "p02_s1_cool_20d": True,
+        "p02_s1_cool_rem": 10,
+        "p02_s1_trigger_date": "2026-12-02",
+        "dna_r3_tox": 0.9345,
+        "dna_r1_pct": 0.95,
+        "dna_r2_pct": 0.919,
+        "dna_r3_score": 6.6,
+        "dna_badge": "独立恶庄高危",
+        "sec_vol_pct": 0.45,
+        "sec_vol_badge": "",
+        "dna_idio_akill_120": 3,
+        "dna_victim_akill_120": 1,
+        "dna_idio_fbrk_250": 4,
+        "dna_drift_alarm": True,
+        "dna_ver": "r3_v1",
+    })
+    # 3) 恶庄警惕 [0.80, 0.90)：warn 档位，tier=1
+    payload["rows"].append({
+        "code6": "300750",
+        "name": "宁德时代",
+        "score": 76.5,
+        "grade": "A",
+        "rank": 3,
+        "sector_code": "881281.TI",
+        "sector_name": "电池",
+        "dna_r3_tox": 0.842,
+        "dna_r1_pct": 0.83,
+        "dna_r2_pct": 0.854,
+        "dna_r3_score": 15.8,
+        "dna_badge": "恶庄警惕",
+        "sec_vol_pct": 0.62,
+        "sec_vol_badge": "",
+        "dna_idio_akill_120": 1,
+        "dna_victim_akill_120": 0,
+        "dna_idio_fbrk_250": 2,
+        "dna_drift_alarm": False,
+        "dna_ver": "r3_v1",
+    })
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8",
+    )
+    client = TestClient(create_app())
+
+    # /meta 透传 dna 摘要
+    meta = client.get("/api/p/score/meta").json()
+    assert meta["dna"] == payload["meta"]["dna"]
+
+    # /map 严守 3 字段不变性
+    mp = client.get("/api/p/score/map").json()
+    assert mp["fields"] == ["score", "grade", "rank"]
+    assert all(len(v) == 3 for v in mp["map"].values())
+    assert mp["map"]["600519"] == [90.0, "S", 1]
+    assert mp["map"]["000001"] == [82.0, "A", 2]
+
+    # /hints_map 严守 10 字段契约
+    hm = client.get("/api/p/score/hints_map?codes=600519,000001,300750").json()
+    assert hm["fields"] == [
+        "tier", "wave_stage", "alerts", "highlights", "detail",
+        "score", "grade", "sector_score_v5", "sector_rank_v5", "sector_pinch",
+    ]
+    # 600519: 高波板块绝不标 bad/warn
+    h_hi_vol = hm["map"]["600519"]
+    assert h_hi_vol[0] == 4
+    assert h_hi_vol[2] == []
+    assert "流畅中军" in h_hi_vol[3]
+    c_hi_vol = hm["cards"]["600519"]["dna"]
+    assert c_hi_vol["sec_vol_badge"] == "高波板块"
+    assert c_hi_vol["r3_tox"] == 0.3215 and c_hi_vol["r3_score"] == 67.8
+
+    # 000001: P02 在前、独立恶庄在后
+    h_bad = hm["map"]["000001"]
+    assert h_bad[0] == 0
+    assert h_bad[2][0] == ["bad", "出货冷却期"]
+    assert h_bad[2][1] == ["bad", "独立恶庄"]
+    assert h_bad[3] == []
+    c_bad = hm["cards"]["000001"]["dna"]
+    assert c_bad == {
+        "r3_tox": 0.9345,
+        "r3_score": 6.6,
+        "r1_pct": 0.95,
+        "r2_pct": 0.919,
+        "badge": "独立恶庄高危",
+        "sec_vol_pct": 0.45,
+        "sec_vol_badge": "",
+        "idio_akill_120": 3,
+        "victim_akill_120": 1,
+        "idio_fbrk_250": 4,
+        "drift_alarm": True,
+        "ver": "r3_v1",
+    }
+
+    # 300750: 恶庄警惕 warn
+    h_warn = hm["map"]["300750"]
+    assert h_warn[0] == 1
+    assert ["warn", "恶庄警惕"] in h_warn[2]
+    assert hm["cards"]["300750"]["dna"]["badge"] == "恶庄警惕"
+
+
+def test_dna_missing_backward_compat(fake_out):
+    """旧版产物不含任何 DNA 字段时，/meta 返回 dna=None，/hints_map 与 /map 正常降级无异常。"""
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8",
+    )
+    client = TestClient(create_app())
+
+    meta = client.get("/api/p/score/meta").json()
+    assert meta["available"] is True
+    assert meta["dna"] is None
+
+    hm = client.get("/api/p/score/hints_map?codes=600519").json()
+    assert hm["available"] is True
+    assert "dna" not in hm["cards"]["600519"]
+    assert hm["map"]["600519"][2] == []
+

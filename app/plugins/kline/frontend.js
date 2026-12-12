@@ -38,7 +38,7 @@ if (typeof document !== "undefined" && !document.getElementById("kline-card-css"
   const s = document.createElement("style"); s.id = "kline-card-css"; s.textContent = CSS; document.head.appendChild(s);
 }
 
-import { palette, setup, drawDaily, drawIntraday, drawChips } from "./frontend/canvas.js?v=0.9.68";
+import { palette, setup, drawDaily, drawIntraday, drawChips } from "./frontend/canvas.js?v=0.9.72";
 
 // ---------------------------------------------------------------- 盘口
 
@@ -156,7 +156,7 @@ export function renderQuote5(box, q) {
 }
 
 // 2026-12-11：旧版弹窗已彻底退役，单票弹窗统一走 v2 全视口工作台。
-import { openKlineV2, closeKlineV2 } from "./frontend/v2/index.js?v=0.9.68";
+import { openKlineV2, closeKlineV2 } from "./frontend/v2/index.js?v=0.9.72";
 
 export async function openKline(o) {
   return openKlineV2(o);
@@ -313,4 +313,4 @@ export default {
 
 export { drawDaily, drawIntraday, drawChips };
 export const openKlineStandalone = openKline;
-export { openCompare, closeCompare, openCompareStandalone } from './frontend/compare.js?v=0.9.68';
+export { openCompare, closeCompare, openCompareStandalone } from './frontend/compare.js?v=0.9.72';

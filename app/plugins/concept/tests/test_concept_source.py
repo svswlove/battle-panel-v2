@@ -434,3 +434,25 @@ def test_source_has_no_db_or_common_import() -> None:
                 mods.add(node.module.split(".")[0])
     for banned in ("sqlite3", "common", "xtquant", "xtdata", "eltdx", "core"):
         assert banned not in mods, "source.py 不得 import %s（实际: %s）" % (banned, sorted(mods))
+
+
+def test_heat_p6_negation_and_vocab_guards() -> None:
+    """2026-12-12 P6 回归：否定/结束词不误判 hot，活跃短语合理分三档。"""
+    assert cs._heat("二次启动结束") == "cool"
+    assert cs._heat("催化进行中·价格证伪") == "cool"
+    assert cs._heat("整链同跌·上游失守") == "cool"
+    assert cs._heat("独立主线·份额第一") == "hot"
+    assert cs._heat("扩内需点火·钱进场") == "hot"
+    assert cs._heat("传闻点火·本体未进") == "warm"
+    assert cs._heat("破位回补·钱试水") == "warm"
+
+
+def test_plan_b_slug_sector_map_resolution() -> None:
+    """2026-12-12 方案 B：slug 主参照码在 sector_names 中存在时优先命中。"""
+    names = {"量子科技": "885730.TI", "旅游及酒店": "881160.TI"}
+    hit = cs._active_sectors("量子安全/后量子密码", names, slug="量子安全")
+    assert hit == [{"name": "量子科技", "code": "885730.TI", "src": "主参照"}]
+    hit2 = cs._active_sectors("大消费/扩内需", names, slug="大消费扩内需")
+    assert hit2 == [{"name": "旅游及酒店", "code": "881160.TI", "src": "主参照"}]
+    # 目标码不在注入名表时不编造
+    assert cs._active_sectors("量子安全/后量子密码", {"无关板块": "880999.TI"}, slug="量子安全") == []

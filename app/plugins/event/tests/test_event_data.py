@@ -202,8 +202,9 @@ def test_real_ledgers_all_listed():
     d = backend.load_events(root)
     ids = [e["id"] for e in d["events"]]
     assert set(ids) >= {"guangmokuai_fcc", "xitu_export_control", "cunchu_dram_supercycle",
-                        "wuli_ai", "boli_jiban"}
+                        "wuli_ai", "boli_jiban", "liangzi_anquan", "daxiaofei_kuoneixu"}
     assert d["warnings"] == []
+    assert all(e.get("concept_slug") for e in d["events"])
 
 
 def test_real_guangmokuai_nodes_match_report():

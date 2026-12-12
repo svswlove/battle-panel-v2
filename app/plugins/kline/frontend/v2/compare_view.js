@@ -8,11 +8,11 @@ import {
   indexFromX, latestGate, normalizeCombo, normalizePeriod, pool, readCap, readCols, readPeriod,
   readSort, sortCodes, tiUnsupportedReason, toChartBars, writeCap, writeCols, writePeriod, writeSort,
   xForIndex, zoomView,
-} from '../compare_model.js?v=0.9.68';
-import { readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { buildIntradayVolSeries, computeVolDiff, isTradingHours, ratioText, sharedCache } from './data_cache.js?v=0.9.68';
-import { paintIntradayCanvas } from './chart_intraday.js?v=0.9.68';
-import { isStockCode } from './store.js?v=0.9.68';
+} from '../compare_model.js?v=0.9.72';
+import { readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { buildIntradayVolSeries, computeVolDiff, isTradingHours, ratioText, sharedCache } from './data_cache.js?v=0.9.72';
+import { paintIntradayCanvas } from './chart_intraday.js?v=0.9.72';
+import { isStockCode } from './store.js?v=0.9.72';
 
 const DEFAULT_SPAN = 60, CANDLE_LIMIT = 240, LIVE_MS = 30000;
 const MIN_PERIODS = [['m60', '60分'], ['m30', '30分'], ['m15', '15分'], ['m5', '5分']];

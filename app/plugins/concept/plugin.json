@@ -21,10 +21,10 @@
   },
   "data": {
     "read": ["ths_board.db"],
-    "panel": [],
+    "panel": ["amv_mainline_v3_latest", "amv_mainline_latest"],
     "json": ["stock_names"],
     "lib": [],
-    "text": ["concept_tracking"],
+    "text": ["concept_tracking", "event_ledger"],
     "quotes": false,
     "write": []
   },

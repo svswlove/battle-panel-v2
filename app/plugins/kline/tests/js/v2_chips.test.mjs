@@ -12,10 +12,10 @@ import { fileURLToPath } from 'node:url';
 import {
   calcDailyChips, calcVisibleVpvr, calcChipProfitSeries,
   resolveChipTargetIdx, resolveChipsSnapshot, aggregateIntradayChips,
-} from '../../frontend/v2/chips_calc.js?v=0.9.68';
-import { createDailyChipsCanvas, drawDailyChips, drawIntradayChipsOverlay } from '../../frontend/v2/chips_render.js?v=0.9.68';
-import { createIndPanel } from '../../frontend/v2/ind_panel.js?v=0.9.68';
-import { createKlineStore } from '../../frontend/v2/store.js?v=0.9.68';
+} from '../../frontend/v2/chips_calc.js?v=0.9.72';
+import { createDailyChipsCanvas, drawDailyChips, drawIntradayChipsOverlay } from '../../frontend/v2/chips_render.js?v=0.9.72';
+import { createIndPanel } from '../../frontend/v2/ind_panel.js?v=0.9.72';
+import { createKlineStore } from '../../frontend/v2/store.js?v=0.9.72';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V2_DIR = path.resolve(HERE, '../../frontend/v2');
@@ -299,6 +299,6 @@ test('static guards: chips_calc.js & chips_render.js obey all v2 contracts', () 
     assert.deepEqual(src.match(/#[0-9a-fA-F]{3,8}\b/g) || [], [], `${name} has raw hex`);
     assert.deepEqual(src.match(/rgba?\([^)]*\)/g) || [], [], `${name} has raw rgb/rgba`);
     const imps = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
-    imps.forEach((sp) => assert.ok(sp.endsWith('?v=0.9.68'), `${name} import missing ?v=0.9.68: ${sp}`));
+    imps.forEach((sp) => assert.ok(sp.endsWith('?v=0.9.72'), `${name} import missing ?v=0.9.72: ${sp}`));
   }
 });

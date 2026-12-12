@@ -2,21 +2,21 @@
  * K 线插件 · 多股并列对比浮窗（原生 ES module，零外部依赖）
  * 入口协调模块：汇总导出纯函数模型、管理浮窗生命周期（openCompare / closeCompare）。
  */
-import { injectCompareCss } from './compare.css.js?v=0.9.68';
+import { injectCompareCss } from './compare.css.js?v=0.9.72';
 import {
   CMP_PAD, CONCURRENCY, MODAL_ID, SORTS, alignFromRight, clampCap, clampCols, comboLabel,
   comboOf, dedupCodes, esc, finite, isTiCode, latestGate, normalizePeriod, normalizeSort,
   periodSpec, pool, readCap, readCols, readPeriod, readSort, sortCodes, writeSort, xForIndex,
-} from './compare_model.js?v=0.9.68';
+} from './compare_model.js?v=0.9.72';
 import {
   DEFAULT_VIEW_SPAN, cellHtml, clearCanvas, fetchCandle, fetchIntraday, fetchSortQuotes,
   overlayPop, overlayPush, paintCellCanvas, renderQuoteAndReadout, setCellMsg, toolbarHtml,
-} from './compare_render.js?v=0.9.68';
-import { bindCompareEvents } from './compare_bind.js?v=0.9.68';
-import { buildIntradayVolSeries, computeVolDiff, isTradingHours, sharedCache } from './v2/data_cache.js?v=0.9.68';
-import { isStockCode } from './v2/store.js?v=0.9.68';
+} from './compare_render.js?v=0.9.72';
+import { bindCompareEvents } from './compare_bind.js?v=0.9.72';
+import { buildIntradayVolSeries, computeVolDiff, isTradingHours, sharedCache } from './v2/data_cache.js?v=0.9.72';
+import { isStockCode } from './v2/store.js?v=0.9.72';
 
-export * from './compare_model.js?v=0.9.68';
+export * from './compare_model.js?v=0.9.72';
 
 const VOL_DIFF_LS_KEY = 'v2.kline.volDiff';
 const LIVE_REFRESH_MS = 30000;

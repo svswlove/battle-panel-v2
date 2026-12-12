@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createKlineStore } from '../../frontend/v2/store.js?v=0.9.68';
-import { createHostAddons, fetchCandleProgressive } from '../../frontend/v2/host_addons.js?v=0.9.68';
-import { createDataCache } from '../../frontend/v2/data_cache.js?v=0.9.68';
-import { createTempOverride } from '../../frontend/v2/temp_override.js?v=0.9.68';
+import { createKlineStore } from '../../frontend/v2/store.js?v=0.9.72';
+import { createHostAddons, fetchCandleProgressive } from '../../frontend/v2/host_addons.js?v=0.9.72';
+import { createDataCache } from '../../frontend/v2/data_cache.js?v=0.9.72';
+import { createTempOverride } from '../../frontend/v2/temp_override.js?v=0.9.72';
 import {
   computeMaAlertPoints, createMaAlertPrimitive, createAlertsBar,
-} from '../../frontend/v2/alerts_bar.js?v=0.9.68';
+} from '../../frontend/v2/alerts_bar.js?v=0.9.72';
 import {
   isImportantNews, extractNewsDate8, groupImportantNewsByDate,
   buildNewsMarkerPoints, createNewsMarkersPrimitive, createNewsBulb,
-} from '../../frontend/v2/news_bulb.js?v=0.9.68';
+} from '../../frontend/v2/news_bulb.js?v=0.9.72';
 
 test('temp_override: preserves user mode/period in memory and restores on close or normal open', () => {
   const mem = {};

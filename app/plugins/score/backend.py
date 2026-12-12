@@ -124,6 +124,7 @@ def build_meta() -> Dict[str, Any]:
         "sources": meta.get("sources"),
         "caliber": meta.get("caliber"),
         "v6": meta.get("v6"),
+        "dna": meta.get("dna"),
     }
 
 
@@ -426,6 +427,16 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
         _add_alert("bad", "出货冷却期", s1_det)
     if row.get("p02_s4_double_top_yin"):
         _add_alert("bad", "双头巨量阴", "近40日高位双头双巨量长阴出货")
+    dna_tox = _fnum(row.get("dna_r3_tox"))
+    if dna_tox is not None and dna_tox >= 0.90:
+        dna_sc_tmp = _fnum(row.get("dna_r3_score"))
+        dna_ak_tmp = int(row.get("dna_idio_akill_120") or 0)
+        dna_det = (
+            f"近250日独立恶庄毒性{dna_tox * 100:.0f}%(健康分{dna_sc_tmp:.0f},近120日独立A杀{dna_ak_tmp}次)"
+            if dna_sc_tmp is not None
+            else f"近250日独立恶庄毒性{dna_tox * 100:.0f}%"
+        )
+        _add_alert("bad", "独立恶庄", dna_det)
     if row.get("is_st") or "ST股" in risk_flags:
         _add_alert("bad", "ST股", "ST股风控封顶")
     if row.get("f17_yin34_locked_3d") or "突破口3/4阴量假突破" in risk_flags:
@@ -448,6 +459,14 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
     # 2) 橙色警示
     if row.get("p02_s5_top_green_fat"):
         _add_alert("warn", "顶部绿肥红瘦", "高位顶部阴量大于阳量(绿肥红瘦警惕)")
+    if dna_tox is not None and 0.80 <= dna_tox < 0.90:
+        dna_sc_tmp = _fnum(row.get("dna_r3_score"))
+        dna_det = (
+            f"近250日独立恶庄毒性{dna_tox * 100:.0f}%(健康分{dna_sc_tmp:.0f},偏高警惕)"
+            if dna_sc_tmp is not None
+            else f"近250日独立恶庄毒性{dna_tox * 100:.0f}%(警惕)"
+        )
+        _add_alert("warn", "恶庄警惕", dna_det)
     if row.get("p03_has_down_keyk_20d"):
         _add_alert("warn", "向下关键K", "近20日存在未收复放量向下关键K压制")
     if pinch == "head" or "妖股/冲刺防A杀" in sec_tags or "中小盘冲刺防A杀" in all_strat_tags:
@@ -607,6 +626,25 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
             v6_card["p02_s1_trigger_date"] = str(row["p02_s1_trigger_date"])
     if v6_card:
         card["v6"] = v6_card
+    if dna_tox is not None:
+        dna_r1 = _fnum(row.get("dna_r1_pct"))
+        dna_r2 = _fnum(row.get("dna_r2_pct"))
+        dna_sc = _fnum(row.get("dna_r3_score"))
+        sv_pct = _fnum(row.get("sec_vol_pct"))
+        card["dna"] = {
+            "r3_tox": round(dna_tox, 4),
+            "r3_score": round(dna_sc, 1) if dna_sc is not None else round((1.0 - dna_tox) * 100.0, 1),
+            "r1_pct": round(dna_r1, 4) if dna_r1 is not None else None,
+            "r2_pct": round(dna_r2, 4) if dna_r2 is not None else None,
+            "badge": str(row.get("dna_badge") or ""),
+            "sec_vol_pct": round(sv_pct, 4) if sv_pct is not None else None,
+            "sec_vol_badge": str(row.get("sec_vol_badge") or ""),
+            "idio_akill_120": int(row.get("dna_idio_akill_120") or 0),
+            "victim_akill_120": int(row.get("dna_victim_akill_120") or 0),
+            "idio_fbrk_250": int(row.get("dna_idio_fbrk_250") or 0),
+            "drift_alarm": bool(row.get("dna_drift_alarm")),
+            "ver": str(row.get("dna_ver") or "r3_v1"),
+        }
     return entry, card
 
 

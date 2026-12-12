@@ -62,6 +62,7 @@ export default {
       ensureConceptCss();
       root.textContent = '';
       const api = ctx.api;
+      const initArgs = (ctx && ctx.card && ctx.card.args) || {};
       const S = {
         alive: true,
         loading: false,
@@ -71,6 +72,7 @@ export default {
         q: '',
         data: null,
         selectedKey: '',
+        pendingSlug: initArgs.slug ? String(initArgs.slug).trim() : '',
         detailCache: new Map(),
         detailSeq: 0,
         detailPool: [],
@@ -319,6 +321,20 @@ export default {
           S.data = data;
           setStatus('');
           $upd.innerHTML = '总表更新 <b>' + esc(data.updated || '—') + '</b>';
+          if (S.pendingSlug) {
+            const want = S.pendingSlug;
+            S.pendingSlug = '';
+            for (const vKey of ['active', 'archived']) {
+              const arr = Array.isArray(data[vKey]) ? data[vKey] : [];
+              const hitIdx = arr.findIndex((x) => x && (x.slug === want || x.name === want));
+              if (hitIdx >= 0) {
+                S.view = vKey;
+                S.filter = 'all';
+                S.selectedKey = conceptKeyOf(vKey, arr[hitIdx], hitIdx);
+                break;
+              }
+            }
+          }
           S.html = Object.create(null);
           render();
         } catch (e) {
@@ -373,6 +389,20 @@ export default {
         if (!t || !t.closest) return;
         // 占位芯片归壳层 K 线/板块桥接（[data-open-kline] / [data-open-amv]），卡内不得抢为选中/详情触发
         if (t.closest('[data-open-kline],[data-open-amv]')) return;
+
+        const evBtn = t.closest('[data-open-event]');
+        if (evBtn) {
+          ev.stopPropagation();
+          const eventId = evBtn.getAttribute('data-open-event') || '';
+          if (eventId && typeof CustomEvent === 'function') {
+            root.dispatchEvent(new CustomEvent('panel:open-card', {
+              detail: { cardId: 'event.main', args: { tab: 'timeline', eventId } },
+              bubbles: true,
+              cancelable: true,
+            }));
+          }
+          return;
+        }
 
         const actEl = t.closest('[data-cpact]');
         if (actEl) {

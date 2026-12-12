@@ -3,7 +3,8 @@
  * 纯 ESM，Node 可导入；零裸色值，404 静默自禁用，非 A 股个股优雅隐藏/空态。
  */
 
-import { isStockCode } from './store.js?v=0.9.68';
+import { isStockCode } from './store.js?v=0.9.72';
+import { mountDnaSection } from './dna_section.js?v=0.9.72';
 
 const SCOPE_DRAWER = 'drawer_score';
 const SCOPE_HUD = 'hud_score';
@@ -299,18 +300,25 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
     return { refresh: () => Promise.resolve(null), unmount: () => {} };
   }
   const doc = containerEl.ownerDocument || document;
+  containerEl.textContent = '';
+  const scoreSlot = addEl(doc, containerEl, 'div', 'klv2-sc-slot');
+  const dnaSlot = addEl(doc, containerEl, 'div', 'klv2-dna-slot');
+  const dnaSec = mountDnaSection(dnaSlot, store, dataCache);
+
   let seq = 0; let lastKey = ''; let unmounted = false;
   const isActive = () => { const s = store && store.get ? store.get() : null; return !!(s && s.open && (s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'score'); };
   const currentCode = () => { const s = store && store.get ? store.get() : null; return s && s.code ? String(s.code).trim().toUpperCase() : ''; };
-  const showMsg = (txt) => { containerEl.textContent = ''; addEl(doc, containerEl, 'div', 'klv2-empty', txt); };
+  const showMsg = (txt) => { scoreSlot.textContent = ''; addEl(doc, scoreSlot, 'div', 'klv2-empty', txt); };
 
   function load(force) {
     if (unmounted || !isActive()) return Promise.resolve(null);
     const code = currentCode();
-    if (!code) { lastKey = ''; showMsg('未选择标的'); return Promise.resolve(null); }
-    if (!isStockCode(code)) { lastKey = code; showMsg('非 A 股个股（ETF / 指数 / 板块）暂无 v6 体检'); return Promise.resolve(null); }
+    if (!code) { lastKey = ''; dnaSec.clear(); dnaSlot.hidden = true; showMsg('未选择标的'); return Promise.resolve(null); }
+    if (!isStockCode(code)) { lastKey = code; dnaSec.clear(); dnaSlot.hidden = true; showMsg('非 A 股个股（ETF / 指数 / 板块）暂无 v6 体检'); return Promise.resolve(null); }
+    dnaSlot.hidden = false;
+    dnaSec.load(code, { force: !!force });
     if (disabledBy404) { showMsg('v6 体检服务未启用'); return Promise.resolve(null); }
-    if (!force && lastKey === code && containerEl.querySelector('.klv2-sc-hero')) return Promise.resolve(null);
+    if (!force && lastKey === code && scoreSlot.querySelector('.klv2-sc-hero')) return Promise.resolve(null);
     if (lastKey !== code) showMsg('加载 v6 体检…');
     const my = ++seq;
     return fetchScoreSafe(code, dataCache, { force: !!force, scope: SCOPE_DRAWER }).then((res) => {
@@ -319,7 +327,7 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
       const m = buildScoreModel(code, res);
       if (!m) { lastKey = ''; showMsg('暂无该票 v6 体检数据'); return null; }
       lastKey = code;
-      renderScoreBody(doc, containerEl, m);
+      renderScoreBody(doc, scoreSlot, m);
       return m;
     });
   }
@@ -335,6 +343,7 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
     unmount() {
       if (unmounted) return;
       unmounted = true; seq += 1; unsub();
+      dnaSec.unmount();
       if (dataCache && dataCache.abortScope) dataCache.abortScope(SCOPE_DRAWER);
     },
   };

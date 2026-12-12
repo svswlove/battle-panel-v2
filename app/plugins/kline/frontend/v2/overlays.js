@@ -8,8 +8,8 @@ import {
   MAX_PER_CODE as LAB_MAX, TEXT_MAX as LAB_TEXT_MAX,
   readAll as readAllLabels, readCode as readLabels, readOn as readLabelsOn, writeOn as writeLabelsOn,
   addLabel, updateLabel, removeLabel, clearCode as clearCodeLabels,
-} from '../labels.js?v=0.9.68';
-import { isIntradayPeriod } from './store.js?v=0.9.68';
+} from '../labels.js?v=0.9.72';
+import { isIntradayPeriod } from './store.js?v=0.9.72';
 
 const CTX_ID = 'klv2-ctxmenu';
 const POP_ID = 'klv2-popover';
@@ -25,7 +25,7 @@ const COND_TYPES = [
   ['rebound_buy', '反弹买入', '低点反弹买'], ['breakout_buy', '突破买入', '涨到触发价买'], ['time_order', '定时委托', '到点委托'],
   ['breakeven_stop', '保本止损', '浮盈回撤保本'], ['ma5_break', '破五日线卖出', '破MA5卖'], ['signal_buy', '信号买入', '分钟信号买'],
 ];
-const MAIN_TOGGLES = [['chips', '日线筹码'], ['adjust', '复权事件'], ['bs', '买卖点'], ['cost', '持仓成本线'], ['tpsl', '止盈止损线'], ['dn', '动能K染色']];
+const MAIN_TOGGLES = [['chips', '日线筹码'], ['adjust', '复权事件'], ['bs', '买卖点'], ['cost', '持仓成本线'], ['tpsl', '止盈止损线'], ['dn', '动能K染色'], ['dna', '恶庄案发现场']];
 const MARK_TOGGLES = [['bs', '买卖点'], ['cost', '持仓成本线'], ['order', '委托线'], ['cond', '条件单线']];
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

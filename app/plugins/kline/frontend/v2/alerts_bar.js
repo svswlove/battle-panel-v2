@@ -3,8 +3,8 @@
  * 不新增后端路由；直接消费 overlays.js 拉取的预警列表并在 K 线图上实时呈现与控制。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { calcMA } from './indicators_calc.js?v=0.9.68';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { calcMA } from './indicators_calc.js?v=0.9.72';
 
 const STYLE_ID = 'klv2-alerts-css';
 const POP_CLS = 'klv2-alert-pop';

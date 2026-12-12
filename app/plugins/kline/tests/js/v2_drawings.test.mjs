@@ -9,11 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DRAW_TOOLS, createDrawingController } from '../../frontend/v2/drawings.js?v=0.9.68';
+import { DRAW_TOOLS, createDrawingController } from '../../frontend/v2/drawings.js?v=0.9.72';
 import {
   DRAW_ACT_SVGS, DRAW_TOOL_SVGS, buildFibLevels, buildRangeInfoHtml, calcVpProfile, paintRangeVpGlass, vpStyleConfig,
-} from '../../frontend/v2/drawings_ui.js?v=0.9.68';
-import { enhanceDrawingScenes } from '../../frontend/v2/drawings_craft.js?v=0.9.68';
+} from '../../frontend/v2/drawings_ui.js?v=0.9.72';
+import { enhanceDrawingScenes } from '../../frontend/v2/drawings_craft.js?v=0.9.72';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V2_DIR = path.resolve(HERE, '../../frontend/v2');
@@ -406,6 +406,6 @@ test('static guards: drawings.js, drawings_ui.js & drawings_craft.js obey all v2
     assert.deepEqual(src.match(/rgba?\([^)]*\)/g) || [], [], `${name} contains raw rgb/rgba`);
     assert.equal(src.includes('createRadialGradient'), false, `${name} must not call createRadialGradient`);
     const imps = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
-    imps.forEach((sp) => assert.ok(sp.endsWith('?v=0.9.68'), `${name} import missing ?v=0.9.68: ${sp}`));
+    imps.forEach((sp) => assert.ok(sp.endsWith('?v=0.9.72'), `${name} import missing ?v=0.9.72: ${sp}`));
   }
 });

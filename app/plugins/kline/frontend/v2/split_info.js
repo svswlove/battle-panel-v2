@@ -3,8 +3,8 @@
  * 复用 /api/kline 返回的 boards + /api/p/score/hints_map + /api/quote5 + /api/f10_brief。
  */
 
-import { amtLimitPct, isStockCode, isTiIndex } from './store.js?v=0.9.68';
-import { buildScoreModel } from './drawer_score.js?v=0.9.68';
+import { amtLimitPct, isStockCode, isTiIndex } from './store.js?v=0.9.72';
+import { buildScoreModel } from './drawer_score.js?v=0.9.72';
 
 const SCOPE = 'drawer_overview';
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

@@ -300,6 +300,10 @@ export const EVENT_CSS = [
   '.ev-detail .v{color:var(--fg);word-break:break-word}',
   '.ev-detail .v.tgt{display:flex;flex-wrap:wrap;gap:6px}',
   '.ev-foot{padding-top:10px;border-top:1px solid var(--line-soft);color:var(--dim);font-size:0.68rem;line-height:1.7}',
+  '.ev-cp-link{display:inline-flex;align-items:center;gap:4px;margin-left:auto;padding:2px 9px;border-radius:var(--radius-pill);'
+    + 'border:1px solid color-mix(in srgb,var(--accent) 44%,var(--line));background:var(--accent-bg);color:var(--accent-ink);'
+    + 'font-size:0.7rem;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap}',
+  '.ev-cp-link:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 22%,var(--card))}',
   '.ev-empty{padding:24px 10px;color:var(--dim);font-size:0.78rem;line-height:1.75;word-break:break-word}',
   '.ev-empty.is-compact{padding:10px 4px}',
 

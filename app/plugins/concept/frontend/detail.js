@@ -12,7 +12,7 @@ import {
   splitWatchTitle,
   watchBiasInfo,
 } from './helpers.js';
-import { chainChipsHtml, sectorChipHtml } from './list.js';
+import { chainChipsHtml, eventBadgeHtml, mainlineBadgeHtml, sectorChipHtml } from './list.js';
 
 export function resolveSelectedSlug(view, item, data) {
   if (!item) return null;
@@ -133,11 +133,26 @@ function headerSectionHtml(view, item, data) {
   if (view === 'active') {
     const hi = heatInfo(item);
     const secs = (Array.isArray(item.sectors_list) ? item.sectors_list : []).map(sectorChipHtml).join('');
+    const ml = item.mainline || null;
+    const ev = item.event || null;
+    const mlText = ml
+      ? ((ml.grade || '—') + ' 级 · ' + (ml.score != null ? Number(ml.score).toFixed(1) : '—') + ' 分'
+        + (ml.amv_state ? (' · AMV ' + ml.amv_state) : '')
+        + (ml.lifecycle ? (' · ' + ml.lifecycle) : '')
+        + (ml.crowd_warn ? ' · 高位拥挤' : ''))
+      : '';
+    const evText = ev
+      ? ((ev.status || '—') + ' · 最近 ' + (ev.last || '—')
+        + (ev.days_ago != null ? ('（' + ev.days_ago + '天前）') : '')
+        + ' · ' + (ev.node_count || 0) + ' 节点')
+      : '';
     return '<header class="cp-det-head">'
       + '<div class="cp-det-top">'
       + '<h2 class="cp-det-title">' + esc(item.name) + '</h2>'
       + '<div class="cp-det-badges">'
       + '<span class="cp-badge ' + hi.cls + '">' + esc(item.stage_short || item.stage || '—') + '</span>'
+      + (ml ? mainlineBadgeHtml(ml) : '')
+      + (ev ? eventBadgeHtml(ev) : '')
       + '<span class="cp-cnt-pill">更新 ' + esc(item.updated || '—') + '</span>'
       + '</div></div>'
       + '<div class="cp-heat-row">'
@@ -149,6 +164,9 @@ function headerSectionHtml(view, item, data) {
       + '<div class="cp-det-kv"><span>逻辑类型</span><b>' + esc(item.logic || '—') + '</b></div>'
       + '<div class="cp-det-kv"><span>持续性</span><b>' + esc(item.duration || '—') + '</b></div>'
       + '<div class="cp-det-kv is-warn"><span>下一验证节点</span><b>' + esc(item.next_node || '—') + '</b></div>'
+      + (ml ? ('<div class="cp-det-kv"><span>0AMV 主线雷达（' + esc(ml.name || ml.code) + '）</span><b>' + esc(mlText) + '</b></div>') : '')
+      + (ev ? ('<div class="cp-det-kv"><span>关联事件时间轴</span><b>' + esc(evText)
+        + ' <button type="button" class="cp-ev-link" data-open-event="' + esc(ev.id) + '">查看时间轴 →</button></b></div>') : '')
       + '</div></header>';
   }
 
@@ -192,7 +210,10 @@ function headerSectionHtml(view, item, data) {
   return '<header class="cp-det-head">'
     + '<div class="cp-det-top">'
     + '<h2 class="cp-det-title">' + esc(item.name) + '</h2>'
-    + '<div class="cp-det-badges"><span class="cp-badge cool">已归档</span></div>'
+    + '<div class="cp-det-badges"><span class="cp-badge cool">已归档</span>'
+    + (item.mainline ? mainlineBadgeHtml(item.mainline) : '')
+    + (item.event ? eventBadgeHtml(item.event) : '')
+    + '</div>'
     + '</div>'
     + '<div class="cp-det-kv"><span>归档与复检记录</span><b>' + esc(item.note || '—') + '</b></div>'
     + '</header>';

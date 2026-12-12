@@ -3,9 +3,9 @@
  * 覆盖：胶囊渐变柱、平滑曲线、KDJ（标准K/D/J + 单针差值背景板）、砖型图柔光砖、RSI/成交额平滑线。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { drawOrb } from './candle_trend_render.js?v=0.9.68';
-import { isNeedleSignal } from './indicators_calc.js?v=0.9.68';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { drawOrb } from './candle_trend_render.js?v=0.9.72';
+import { isNeedleSignal } from './indicators_calc.js?v=0.9.72';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const getPal = (S) => (S && S.palette) || readPalette(S && S.doc);

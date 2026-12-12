@@ -307,20 +307,154 @@ def _concept_guide(why: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
+def _load_mainline_by_code(ctx: Any) -> Dict[str, Dict[str, Any]]:
+    """只读读取 0AMV 主线雷达 v3（回退 v2）→ {sector_code: 紧凑评分卡}。缺失/失败返回 {}。"""
+    doc = None
+    for key in ("amv_mainline_v3_latest", "amv_mainline_latest"):
+        try:
+            doc = ctx.panel_json(key)
+        except Exception:  # noqa: BLE001
+            doc = None
+        if isinstance(doc, dict) and (doc.get("by_code") or doc.get("sectors")):
+            break
+    if not isinstance(doc, dict):
+        return {}
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    asof = str(meta.get("asof") or doc.get("date") or doc.get("asof") or "").strip()
+    raw_map: Dict[str, Any] = {}
+    bc = doc.get("by_code")
+    if isinstance(bc, dict) and bc:
+        raw_map = bc
+    else:
+        for row in doc.get("sectors") or []:
+            if isinstance(row, dict) and row.get("code"):
+                raw_map[str(row["code"])] = row
+    out: Dict[str, Dict[str, Any]] = {}
+    for code, r in raw_map.items():
+        if not isinstance(r, dict):
+            continue
+        out[str(code)] = {
+            "code": str(r.get("code") or code),
+            "name": str(r.get("name") or ""),
+            "grade": str(r.get("grade") or ""),
+            "score": r.get("mainline_score") if r.get("mainline_score") is not None else r.get("score"),
+            "amv_state": str(r.get("amv_state") or ""),
+            "lifecycle": str(r.get("lifecycle_cn") or r.get("label") or r.get("state") or ""),
+            "crowd": r.get("crowd_score"),
+            "crowd_warn": bool(r.get("crowd_warn")),
+            "is_parasite": bool(r.get("is_parasite")),
+            "d5_pp": r.get("d5_pp"),
+            "pct": r.get("pct"),
+            "asof": asof,
+        }
+    return out
+
+
+def _load_event_by_slug(ctx: Any) -> Dict[str, Dict[str, Any]]:
+    """只读扫描 event_ledger 目录 → {concept_slug: 紧凑事件摘要}。缺失/失败返回 {}。"""
+    import json as _json
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+    try:
+        root = ctx.text_dir("event_ledger")
+    except Exception:  # noqa: BLE001
+        return {}
+    if root is None or not root.is_dir():
+        return {}
+    today = _dt.now(_tz(_td(hours=8))).date()
+    out: Dict[str, Dict[str, Any]] = {}
+    for path in sorted(root.glob("*.json")):
+        if path.name.startswith("_"):
+            continue
+        try:
+            doc = _json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(doc, dict):
+            continue
+        slug = str(doc.get("concept_slug") or doc.get("主题") or "").strip()
+        if not slug:
+            continue
+        last_raw = str(doc.get("最近进展日") or "").strip()
+        days_ago: Optional[int] = None
+        if len(last_raw) == 10:
+            try:
+                days_ago = (today - _dt.strptime(last_raw, "%Y-%m-%d").date()).days
+            except ValueError:
+                days_ago = None
+        quiet = bool(days_ago is not None and days_ago > 90)
+        nodes = doc.get("节点") if isinstance(doc.get("节点"), list) else []
+        rec = {
+            "id": str(doc.get("id") or path.stem),
+            "name": str(doc.get("名称") or path.stem),
+            "status": str(doc.get("状态") or ""),
+            "last": last_raw,
+            "days_ago": days_ago,
+            "quiet": quiet,
+            "node_count": len(nodes),
+        }
+        prev = out.get(slug)
+        if prev is None:
+            out[slug] = rec
+        else:
+            # 同一概念有多份台账时，优先非安静，其次最近进展日更新者
+            prev_key = (1 if prev["quiet"] else 0, prev["days_ago"] if prev["days_ago"] is not None else 99999)
+            cur_key = (1 if rec["quiet"] else 0, rec["days_ago"] if rec["days_ago"] is not None else 99999)
+            if cur_key < prev_key:
+                out[slug] = rec
+    return out
+
+
 def build_concept_index(ctx: Any) -> Dict[str, Any]:
     """无 slug → 总表索引（旧端 `JSONResponse(_backfill_chain_codes(load_index()))` 同口径）。
 
     注意：总表缺失时 `load_index` 返回 `{"ok": False, "error": ...}`，
     **旧端仍返回 200**（不检查 ok，由前端渲染缺失态）；这里保持同一行为，不擅自改 404。
+    2026-12-12 P9/P10：在浅拷贝副本上为条目追加只读 mainline（0AMV 主线雷达 v3）与
+    event（事件时间轴摘要）字段，绝不修改顶层键集、绝不污染 source._cache。
     """
     concept_dir = ctx.text_dir(TEXT_DIR_NAME)
     table = _name_table(ctx)
     # 链位/核心标的是**离散 token**（已按分隔符切开）→ 可安全享用临时名表面兜底
     resolve = _make_name_to_code(table["names"], table["surface"])
-    data = source.load_index(concept_dir, _sector_names(ctx), resolve)
-    if data.get("ok") is False:
+    raw = source.load_index(concept_dir, _sector_names(ctx), resolve)
+    if raw.get("ok") is False:
         # 2026-11-20：缺总表不再只给一行 error；补一份三步引导（前端渲染成引导卡，error 保持短句）
-        data = dict(data, guide=_concept_guide(str(data.get("error") or "")))
+        return dict(raw, guide=_concept_guide(str(raw.get("error") or "")))
+    data = dict(raw)
+    ml_map = _load_mainline_by_code(ctx)
+    ev_map = _load_event_by_slug(ctx)
+    slug_sec = getattr(source, "_SLUG_SECTOR_MAP", {})
+
+    active_out = []
+    for a in raw.get("active") or []:
+        row = dict(a)
+        secs = row.get("sectors_list") or []
+        pcode = (secs[0].get("code") if secs and isinstance(secs[0], dict) else "") or slug_sec.get(row.get("slug") or "", "")
+        row["mainline"] = ml_map.get(pcode) if pcode else None
+        row["event"] = ev_map.get(row.get("slug") or "") or ev_map.get(row.get("name") or "")
+        active_out.append(row)
+    data["active"] = active_out
+
+    watch_out = []
+    for w in raw.get("watch") or []:
+        row = dict(w)
+        codes = row.get("codes") or []
+        row["mainline"] = ml_map.get(codes[0]) if codes else None
+        watch_out.append(row)
+    data["watch"] = watch_out
+
+    arch_out = []
+    for x in raw.get("archived") or []:
+        row = dict(x)
+        sl = row.get("slug") or ""
+        pcode = slug_sec.get(sl, "")
+        row["mainline"] = ml_map.get(pcode) if pcode else None
+        row["event"] = ev_map.get(sl) or ev_map.get(row.get("name") or "")
+        arch_out.append(row)
+    data["archived"] = arch_out
+
+    data["chain"] = [dict(c) for c in (raw.get("chain") or [])]
     return _backfill_chain_codes(data, resolve)
 
 

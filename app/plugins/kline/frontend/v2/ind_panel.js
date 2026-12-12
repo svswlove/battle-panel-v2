@@ -3,8 +3,8 @@
  * 共享 #klv2-popover 传送门，单开互斥、视口钳制、Esc/点外关闭。
  */
 
-import { readCssToken, readPalette } from './theme.js?v=0.9.68';
-import { INTRA_SUB_KEYS, MAIN_KEYS, SUB_KEYS } from './store.js?v=0.9.68';
+import { readCssToken, readPalette } from './theme.js?v=0.9.72';
+import { INTRA_SUB_KEYS, MAIN_KEYS, SUB_KEYS } from './store.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover';
 const KBD_LS_KEY = 'v2.kline.kbdWizard';
@@ -248,7 +248,8 @@ export function createIndPanel(store, dataCache, callbacks) {
       + ck('tool', '买卖点', t.bs !== false, ' data-tk="bs"')
       + ck('tool', '持仓成本线', !!t.cost, ' data-tk="cost"')
       + ck('tool', '预警线', alertsOn, ' data-tk="alerts"')
-      + ck('tool', '动能K染色', !!t.dn, ' data-tk="dn"') + '</div>'
+      + ck('tool', '动能K染色', !!t.dn, ' data-tk="dn"')
+      + ck('tool', '恶庄案发现场', !!t.dna, ' data-tk="dna"') + '</div>'
       + (t.chips ? '<div class="klv2-pop-row"><span>筹码口径</span>' + seg('chipbasis', [['free', '自由流通'], ['total', '总流通']], t.chipBasis || 'free') + '</div>'
         + '<div class="klv2-pop-row"><span>衰减 / 分布</span>' + seg('chipdecay', [[0.8, '慢'], [1, '标'], [1.2, '快']], Number(t.chipDecay) || 1)
         + seg('chipdist', [['hybrid', '混合'], ['triangle', '三角']], t.chipDist || 'hybrid') + '</div>' : '')
@@ -398,7 +399,7 @@ export function createIndPanel(store, dataCache, callbacks) {
   }
   function hasActiveLayers() {
     const st = stNow().settings || {}; const t = st.tools || {}; const bg = st.bg || {};
-    return !!(t.intradayChips || t.cost || t.tpsl || t.dn || bg.on);
+    return !!(t.intradayChips || t.cost || t.tpsl || t.dn || t.dna || bg.on);
   }
   function destroy() {
     close();

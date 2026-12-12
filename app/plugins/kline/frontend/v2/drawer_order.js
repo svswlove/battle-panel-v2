@@ -3,8 +3,8 @@
  * 纯 ESM，Node 可导入；零裸色值，保留 ko_lock/ko_qty_mode/ko_amount_last/ko_qty_last 持久化键。
  */
 
-import { isTiIndex } from './store.js?v=0.9.68';
-import { isTradingHours } from './data_cache.js?v=0.9.68';
+import { isTiIndex } from './store.js?v=0.9.72';
+import { isTradingHours } from './data_cache.js?v=0.9.72';
 
 const POLL_MS = 4000;
 const SCOPE = 'drawer_order';

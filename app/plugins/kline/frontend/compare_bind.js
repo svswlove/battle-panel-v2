@@ -16,13 +16,13 @@ import {
   writePeriod,
   writeSort,
   zoomView,
-} from './compare_model.js?v=0.9.68';
+} from './compare_model.js?v=0.9.72';
 import {
   DEFAULT_VIEW_SPAN,
   paintCellCanvas,
   renderQuoteAndReadout,
   visibleSlice,
-} from './compare_render.js?v=0.9.68';
+} from './compare_render.js?v=0.9.72';
 
 export function bindCompareEvents(st, actions) {
   const { root } = st;

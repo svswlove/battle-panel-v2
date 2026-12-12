@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "kline",
   "name": "K线",
-  "version": "0.9.68",
+  "version": "0.9.72",
   "min_core_version": "0.2.0",
   "enabled": true,
   "kind": "domain",
@@ -47,6 +47,9 @@
     "panel": [
       "amv_mainline_latest",
       "risk_badges_latest"
+    ],
+    "outputs": [
+      "score"
     ],
     "write": [],
     "quotes": true

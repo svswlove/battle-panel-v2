@@ -3,9 +3,9 @@
  * 纯 ESM，零裸色值，零 createRadialGradient，Node 可导入。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-import { drawOrb } from './candle_trend_render.js?v=0.9.68';
-import { drawSmoothLineRuns } from './sub_render.js?v=0.9.68';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { drawOrb } from './candle_trend_render.js?v=0.9.72';
+import { drawSmoothLineRuns } from './sub_render.js?v=0.9.72';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const getPal = (S) => (S && S.palette) || readPalette(S && S.doc);

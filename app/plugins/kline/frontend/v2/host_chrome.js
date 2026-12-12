@@ -3,10 +3,10 @@
  * 纯 ESM，Node 可导入；100% 复用 styles.js (.klv2-*) 与 themes.css 语义 token，零裸色值。
  */
 
-import { DRAW_TOOLS } from './drawings.js?v=0.9.68';
-import { DRAW_ACT_SVGS } from './drawings_ui.js?v=0.9.68';
-import { isIntradayPeriod, isStockCode, MINUTE_PERIODS } from './store.js?v=0.9.68';
-import { ratioText } from './data_cache.js?v=0.9.68';
+import { DRAW_TOOLS } from './drawings.js?v=0.9.72';
+import { DRAW_ACT_SVGS } from './drawings_ui.js?v=0.9.72';
+import { isIntradayPeriod, isStockCode, MINUTE_PERIODS } from './store.js?v=0.9.72';
+import { ratioText } from './data_cache.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover', SEARCH_ID = 'klv2-search', TOAST_ID = 'klv2-toast', LS_RECENT = 'shell_recent_v1';
 const MIN_LABELS = Object.freeze({ m60: '60分', m30: '30分', m15: '15分', m5: '5分', m1: '1分' });

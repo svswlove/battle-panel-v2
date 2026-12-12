@@ -84,7 +84,7 @@ export function createDefaultSettings() {
   const saved = [{ main: createDefaultMain(), sub: createDefaultSub() }, { main: createDefaultMain(), sub: createDefaultSub() }];
   return {
     ts: 0, tpl: { active: 0, saved }, main: saved[0].main, sub: saved[0].sub,
-    tools: { chips: false, intradayChips: false, chipDecay: 1, chipBasis: 'free', chipDist: 'hybrid', adjust: true, paneRatios: { d: [], w: [], t: [], m: [] }, bs: true, cost: false, tpsl: false, tpslOp: 0.35, dn: false, infoDensity: 'standard', canvasBg: 'horz', chartStyle: 'glass', intradaySub: ['vol'], intradaySubOrder: ['vol', 'macd', 'kdj'], splitDateLock: false },
+    tools: { chips: false, intradayChips: false, chipDecay: 1, chipBasis: 'free', chipDist: 'hybrid', adjust: true, paneRatios: { d: [], w: [], t: [], m: [] }, bs: true, cost: false, tpsl: false, tpslOp: 0.35, dn: false, dna: false, infoDensity: 'standard', canvasBg: 'horz', chartStyle: 'glass', intradaySub: ['vol'], intradaySubOrder: ['vol', 'macd', 'kdj'], splitDateLock: false },
     bg: { on: false, anchors: true, tug: true, levels: { l2: true, l3: false, stock: false } },
   };
 }

@@ -3,7 +3,7 @@
  * 有界 LRU + 在途 Promise 去重 + SWR + AbortController 作用域取消 + 交易时段 TTL + 分时量比纯算子。
  */
 
-import { isStockCode, isTiIndex } from './store.js?v=0.9.68';
+import { isStockCode, isTiIndex } from './store.js?v=0.9.72';
 
 export const SLOT_N = 241;
 
@@ -161,7 +161,7 @@ function ttlSpec(kind, trading, immutable) {
   if (kind === 'vol_baseline') return { ttl: 43200000, stale: 86400000 };
   if (kind === 'f10' || kind === 'xdxr') return { ttl: 3600000, stale: 7200000 };
   if (kind === 'score' || kind === 'batch_scores') return { ttl: 300000, stale: 900000 };
-  if (kind === 'bg') return { ttl: 600000, stale: 1800000 };
+  if (kind === 'bg' || kind === 'dna') return { ttl: 600000, stale: 1800000 };
   if (kind === 'quote5') return trading ? { ttl: 2000, stale: 8000 } : { ttl: 300000, stale: 900000 };
   if (kind === 'intraday') return trading ? { ttl: 3000, stale: 15000 } : { ttl: 600000, stale: 1800000 };
   if (kind === 'batch_quotes') return trading ? { ttl: 5000, stale: 20000 } : { ttl: 120000, stale: 600000 };
@@ -368,6 +368,10 @@ export function createDataCache(fetchFn, cfg) {
       return { available: true, hit: data.map[c6], card: (data.cards && data.cards[c6]) || null, asof: data.asof || '' };
     }, opts);
   }
+  function getDna(code, opts) {
+    const c = normCodeKey(code), o = opts || {}, inc5m = (o.include5m || o.include_5m) ? 1 : 0;
+    return isStockCode(c) ? runCached('dna|' + c + '|' + inc5m, c, 'dna', (sig) => fetchJson('/api/p/kline/dna/' + enc(c) + '?include_5m=' + inc5m, sig), o) : Promise.resolve(null);
+  }
   function getBatchQuotes(codes, opts) {
     const uniq = Array.from(new Set((Array.isArray(codes) ? codes : []).map(normCodeKey).filter(Boolean))).sort();
     if (!uniq.length) return Promise.resolve({});
@@ -408,7 +412,7 @@ export function createDataCache(fetchFn, cfg) {
     });
   }
   function stats() { return { size: lru.size, maxEntries, inflight: inflight.size, hits, misses }; }
-  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, clearCode: invalidate, abortScope, stats };
+  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getDna, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, clearCode: invalidate, abortScope, stats };
 }
 
 export const sharedCache = createDataCache();

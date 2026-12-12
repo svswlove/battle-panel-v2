@@ -184,6 +184,10 @@ export function timelineDetailHtml(ev, data, openIdx) {
     + (ev.topic ? '<span class="ev-topic">' + esc(ev.topic) + '</span>' : '')
     + '<span class="ev-st-pill ' + st.cls + '">' + esc(st.label) + '</span>'
     + (ev.quiet ? '<span class="ev-topic" title="' + esc(QUIET_HINT) + '">安静沉底</span>' : '')
+    + (ev.concept_slug
+      ? '<button type="button" class="ev-cp-link" data-open-concept="' + esc(ev.concept_slug)
+        + '" title="跳转到概念追踪：' + esc(ev.concept_slug) + '">概念概况 →</button>'
+      : '')
     + '</div>'
     + '<div class="ev-meta">' + dateHtml(ev.start, ev.start_precision) + ' → '
     + dateHtml(ev.last, ev.last_precision) + ' · ' + esc(spanText(ev)) + ' · '

@@ -15,6 +15,7 @@ _SP = load_sibling_module(__file__, __package__ or "", "kline", "sparks")
 _I = load_sibling_module(__file__, __package__ or "", "kline", "intraday")
 _Q = load_sibling_module(__file__, __package__ or "", "kline", "quote5")
 _f10 = load_sibling_module(__file__, __package__ or "", "kline", "f10")
+_DNA = load_sibling_module(__file__, __package__ or "", "kline", "dna")
 _root_routes = load_sibling_module(__file__, __package__ or "", "kline", "root_routes")
 
 _sparks_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -59,6 +60,10 @@ def build_volume_ticks(ctx: Any, ts_code: str) -> Dict[str, Any]:
 def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: Any = 160,
                        ohlcv: Any = False) -> Dict[str, Any]:
     return _SP.build_kline_sparks(ctx, codes, tail=tail, limit=limit, ohlcv=ohlcv, owner=sys.modules[__name__])
+
+
+def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any]:
+    return _DNA.build_dna(ctx, ts_code, include_5m=bool(include_5m))
 
 
 def register(ctx: Any) -> APIRouter:
@@ -109,6 +114,10 @@ def register(ctx: Any) -> APIRouter:
                limit: int = Query(default=160), ohlcv: int = Query(default=0)) -> Dict[str, Any]:
         raw = [c for c in str(codes or "").replace(" ", "").split(",") if c]
         return build_kline_sparks(ctx, raw, tail=tail, limit=limit, ohlcv=bool(ohlcv))
+
+    @router.get("/dna/{ts_code}")
+    def dna(ts_code: str, include_5m: int = Query(default=0)) -> Dict[str, Any]:
+        return build_dna(ctx, ts_code, include_5m=bool(include_5m))
 
     return router
 
