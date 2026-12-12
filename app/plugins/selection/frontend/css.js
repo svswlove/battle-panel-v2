@@ -343,6 +343,7 @@ export const CSS = [
   '.sel-lg .l2{background:var(--warn)}',
   '.sel-lg .l3{background:var(--fg);opacity:.5}',
   '.sel-src{font-size:0.66rem;color:var(--dim);line-height:1.65}',
+  '.sel-footnote{font-size:0.64rem;color:var(--dim);opacity:.58;line-height:1.45;margin-top:-4px}',
   '.sel-toast{align-self:flex-start;font-size:0.72rem;padding:4px 10px;border-radius:var(--radius-sm);background:var(--accent-bg);color:var(--accent-ink,var(--accent));border:1px solid var(--accent)}',
   /* 动效降级与关闭尊重 */
   'html[data-userfx="off"] .sel-btn.is-live,html[data-userfx="off"] .sel-panel,html[data-userfx="off"] .sel-menu,html[data-userfx="off"] .sel-sort-pop{animation:none}',

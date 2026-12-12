@@ -78,13 +78,16 @@ export function buildCardShell(root, S, div, btn) {
     + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
     + '口径：信号=selectionsnap · 价=EOD 收盘 · 要点提示=v5大白话排雷与波段亮点(/api/p/score/hints_map) · 多空与净额=amv_board.db · 归属=ths_board.db。');
 
-  wrap.append(top, status, note, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src);
+  const footnote = div('sel-footnote',
+    '注：自有核心选股公式不开源，公开仓默认采用社区公开替代公式计算（B1/B2/B3/砖型图/单针），仅供参考。');
+
+  wrap.append(top, status, note, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src, footnote);
   root.append(wrap);
   S.el = {
     top, title, modeWrap, btnModeStock, btnModeEtf, badgeFresh,
     sub, viewWrap, btnViewCard, btnViewList, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg,
     status, note, toast, tabs, ctrlbar, searchWrap, btnFilter, btnRegime, fbar, panels, regime,
-    stat, sortBar, head, rows, vp, tableWrap, legend, src,
+    stat, sortBar, head, rows, vp, tableWrap, legend, src, footnote,
   };
   const stockTxt = src.textContent;
   const etfTxt = '数据源：GET /api/selection_etf（etf_snapshot_latest.json）· 只做筛选排序，不重算指标'
