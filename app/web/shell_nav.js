@@ -103,6 +103,63 @@ function flattenCards(plugins) {
   return cards;
 }
 
+export const CARD_SS_KEY = 'v2.shell.activeCard';
+
+export function readHashCard(hashStr) {
+  if (typeof hashStr !== 'string' || !hashStr) return '';
+  const body = hashStr.charAt(0) === '#' ? hashStr.slice(1) : hashStr;
+  const m = body.match(/(?:^|&)card=([^&]+)/);
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]).trim();
+  } catch (err) {
+    return '';
+  }
+}
+
+export function readPersistedCard(loc, ss) {
+  const fromHash = readHashCard(loc && loc.hash);
+  if (fromHash) return fromHash;
+  try {
+    if (ss && typeof ss.getItem === 'function') {
+      return String(ss.getItem(CARD_SS_KEY) || '').trim();
+    }
+  } catch (err) { /* 忽略 */ }
+  return '';
+}
+
+export function persistActiveCard(key, { historyObj, locationObj, storageObj } = {}) {
+  const k = String(key || '').trim();
+  if (!k) return;
+  try {
+    if (storageObj && typeof storageObj.setItem === 'function') {
+      storageObj.setItem(CARD_SS_KEY, k);
+    }
+  } catch (err) { /* 忽略 */ }
+  try {
+    if (historyObj && typeof historyObj.replaceState === 'function') {
+      const loc = locationObj || {};
+      const nextUrl = (loc.pathname || '/') + (loc.search || '') + '#card=' + encodeURIComponent(k);
+      historyObj.replaceState(null, '', nextUrl);
+    }
+  } catch (err) { /* 忽略 */ }
+}
+
+export function resolveInitialCardKey({ wantCard, cards, allCards, persistedKey } = {}) {
+  const list = Array.isArray(cards) ? cards : [];
+  const all = Array.isArray(allCards) ? allCards : [];
+  if (String(wantCard || '').trim()) {
+    return (list[0] && list[0].key) || '';
+  }
+  const pk = String(persistedKey || '').trim();
+  if (pk) {
+    const hit = all.find(function (c) { return c && (c.key === pk || c.id === pk); });
+    if (hit) return hit.key;
+  }
+  const firstNav = navItems(all.length ? all : list)[0];
+  return (firstNav && firstNav.key) || (list[0] && list[0].key) || '';
+}
+
 export function createNavController({ el, state, selectCard }) {
   let lastInkTop = null;
   let inkStretchAnim = null;
@@ -233,6 +290,16 @@ export function createNavController({ el, state, selectCard }) {
       if (!next || next.key === curKey) return;
       event.preventDefault();
       selectCard(next.key);
+    });
+    window.addEventListener('hashchange', function () {
+      if (state.singleCard) return;
+      const key = readHashCard(location.hash);
+      if (!key) return;
+      const pool = state.allCards.length ? state.allCards : state.cards;
+      const target = pool.find(function (c) { return c.key === key || c.id === key; });
+      if (!target) return;
+      if (state.active && state.active.key === target.key) return;
+      selectCard(target.key);
     });
   }
 

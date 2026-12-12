@@ -5,7 +5,7 @@ import { normalizeTheme, createThemeStudio, bindCruiseRecord, buildFsSeg as _bui
 import { createEvaBattleOverlay } from './shell_battle_eva.js';
 import { createStatusController, isOffTradingHours, startStatusLoop, stopStatusLoop } from './shell_status.js';
 import { bindSearchController, searchKindOf } from './shell_search.js';
-import { createNavController, navItems, flattenCards } from './shell_nav.js';
+import { createNavController, navItems, flattenCards, readPersistedCard, persistActiveCard, resolveInitialCardKey } from './shell_nav.js';
 import { initOverlayBridge } from './shell_overlays.js';
 import { createShellFx, normalizeFx } from './shell_fx.js';
 import { createThemeEngine } from './themes/engine.js';
@@ -37,6 +37,7 @@ const state = {
   statusTimer: null,
   note: null,
   notesPanel: null,
+  singleCard: false,
 };
 
 const el = {
@@ -379,6 +380,7 @@ async function selectCard(key, args) {
   host.dataset.cardKey = meta.key;
   el.stage.append(host);
   state.active = { key: meta.key, card: null, host: host };
+  if (!state.singleCard) persistActiveCard(meta.key, { historyObj: history, locationObj: location, storageObj: sessionStorage });
   syncNavActive(meta.key);
 
   let impl;
@@ -502,6 +504,7 @@ async function boot() {
   state.allCards = state.cards.slice();
 
   const wantCard = (new URLSearchParams(location.search).get('card') || '').trim();
+  state.singleCard = !!wantCard;
   if (wantCard) {
     state.cards = state.cards.filter(function (c) { return c.key === wantCard || c.id === wantCard; });
     document.getElementById('rail').style.display = 'none';
@@ -538,8 +541,8 @@ async function boot() {
     syncNoteEntry();
     return;
   }
-  const firstNav = navItems(state.allCards.length ? state.allCards : state.cards)[0];
-  await selectCard(firstNav ? firstNav.key : state.cards[0].key);
+  const initKey = resolveInitialCardKey({ wantCard, cards: state.cards, allCards: state.allCards, persistedKey: readPersistedCard(location, sessionStorage) });
+  if (initKey) await selectCard(initKey);
   syncNoteEntry();
 }
 
