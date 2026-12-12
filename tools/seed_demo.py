@@ -289,31 +289,93 @@ def _db_open(path: Path, ddl: List[str]) -> sqlite3.Connection:
 
 
 def write_amv_board(path: Path, dates: List[str], shares: Dict[str, Dict[str, float]],
-                    recs: List[Dict[str, Any]]) -> int:
-    """M2 sector_daily：12 个交易日 × 24 个 L2，d1/d5 由同一批 share float 差分。"""
+                    recs: List[Dict[str, Any]],
+                    book: Dict[str, List[Dict[str, str]]] | None = None) -> int:
+    """M2 sector_daily + 完整生产同构表（daily_total/sector_meta/stock_amv/stock_state/stock_top/board_flow/stock_flow）。"""
     con = _db_open(path, [
+        """CREATE TABLE daily_total (date TEXT PRIMARY KEY, total REAL NOT NULL)""",
         """CREATE TABLE sector_daily (
              date TEXT NOT NULL, level TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
              amv REAL NOT NULL, share REAL NOT NULL, rank INTEGER,
              d1 REAL, d5 REAL, d20 REAL,
              PRIMARY KEY (date, level, code))""",
+        """CREATE TABLE sector_meta (
+             level TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
+             l1 TEXT, exclude INTEGER NOT NULL DEFAULT 0, is_unmap INTEGER NOT NULL DEFAULT 0,
+             level_num INTEGER, ord INTEGER, PRIMARY KEY (level, code))""",
+        """CREATE TABLE stock_amv (
+             date TEXT NOT NULL, stock TEXT NOT NULL, amv REAL,
+             PRIMARY KEY (date, stock))""",
+        """CREATE TABLE stock_state (
+             stock TEXT NOT NULL, date TEXT NOT NULL, alive REAL, sh REAL,
+             PRIMARY KEY (stock, date))""",
+        """CREATE TABLE stock_top (
+             date TEXT NOT NULL, sector_code TEXT NOT NULL, stock_code TEXT NOT NULL,
+             stock_name TEXT, amt REAL, contrib REAL, rank INTEGER,
+             PRIMARY KEY (date, sector_code, stock_code))""",
+        """CREATE TABLE board_flow (
+             date TEXT NOT NULL, board_code TEXT NOT NULL,
+             main_net REAL, main_pct REAL, close REAL, pct REAL,
+             flow_em REAL, flow_em_pct REAL, flow_calc REAL, flow_main REAL,
+             o REAL, h REAL, l REAL, amt REAL,
+             PRIMARY KEY (date, board_code))""",
+        """CREATE TABLE stock_flow (
+             date TEXT NOT NULL, stock_code TEXT NOT NULL, main_flow REAL,
+             PRIMARY KEY (date, stock_code))""",
         """CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)""",
     ])
     try:
         rows = []
+        tot_rows = []
+        bf_rows = []
+        sa_rows = []
+        st_rows = []
+        top_rows = []
+        board_close: Dict[str, float] = {r["code"]: 1000.0 for r in recs}
+
         for idx, d in enumerate(dates):
             day = shares[d]
             order = sorted(day.items(), key=lambda kv: -kv[1])
             rank = {code: i for i, (code, _) in enumerate(order, 1)}
+            tot_yuan = TOTAL_AMV * 1e8 * (1.0 + 0.002 * (idx - len(dates) + 1))
+            tot_rows.append((d, round(tot_yuan, 2)))
             for r in recs:
-                share = day[r["code"]]
-                rows.append((d, "L2", r["code"], r["name"], share * TOTAL_AMV, share,
-                             rank[r["code"]], _delta(shares, dates, idx, r["code"], 1),
-                             _delta(shares, dates, idx, r["code"], 5), None))
+                code = r["code"]
+                share = day[code]
+                rows.append((d, "L2", code, r["name"], share * TOTAL_AMV, share,
+                             rank[code], _delta(shares, dates, idx, code, 1),
+                             _delta(shares, dates, idx, code, 5), None))
+                day_pct = r["pct"] if idx == len(dates) - 1 else round(r["drift"] * 100.0, 2)
+                board_close[code] = round(board_close[code] * (1.0 + day_pct / 100.0), 4)
+                bf_rows.append((
+                    d, code, None, None, board_close[code], day_pct,
+                    None, None, None, None, None, None, None, round(share * 1.4e12, 2),
+                ))
+                if book and code in book:
+                    mems = book[code]
+                    per_amv = (share * tot_yuan) / max(1, len(mems))
+                    for m_i, m in enumerate(mems, 1):
+                        sa_rows.append((d, m["ticker"], round(per_amv, 2)))
+                        if idx == len(dates) - 1:
+                            st_rows.append((m["ticker"], d, round(per_amv / 15.0, 2), 1.0e8))
+                            top_rows.append((d, code, m["ticker"], m["name"],
+                                             round(per_amv * 0.05, 2), round(per_amv, 2), m_i))
+
+        meta_rows = [
+            ("L2", r["code"], r["name"], f"示例一级 {(i // 4) + 1:02d}", 0, 0, 2, i)
+            for i, r in enumerate(recs)
+        ]
+        con.executemany("insert into daily_total values (?,?)", tot_rows)
         con.executemany("insert into sector_daily values (?,?,?,?,?,?,?,?,?,?)", rows)
-        # 口径标记（2026-11-20）：面板 `/api/caliber.json` 靠 `engine` 里有没有 v9 判断是不是
-        # 完整 AMV 口径。演示数据必须显式标成「非 AMV」——不写这行，面板只能报「口径不可读」，
-        # 用户会把演示数字当成真结论。
+        con.executemany("insert into sector_meta values (?,?,?,?,?,?,?,?)", meta_rows)
+        con.executemany("insert into board_flow values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", bf_rows)
+        if sa_rows:
+            con.executemany("insert into stock_amv values (?,?,?)", sa_rows)
+        if st_rows:
+            con.executemany("insert into stock_state values (?,?,?,?)", st_rows)
+        if top_rows:
+            con.executemany("insert into stock_top values (?,?,?,?,?,?,?)", top_rows)
+
         con.executemany("insert or replace into store_meta(key, value) values (?, ?)", [
             ("caliber", "DEMO 演示数据（自造权重逐日归一）"),
             ("engine", "demo_seed v1（非 AMV）"),
@@ -348,21 +410,82 @@ def write_ths_board(path: Path, recs: List[Dict[str, Any]],
     return len(members)
 
 
-def write_track_pool(path: Path, date: str, items: List[Dict[str, Any]]) -> None:
-    """M6 sentiment：涨停家数与涨停池一致；lb2plus/height 由池内连板数统计得出。"""
+def write_track_pool(path: Path, date: str, items: List[Dict[str, Any]],
+                     dates: List[str] | None = None,
+                     book: Dict[str, List[Dict[str, str]]] | None = None,
+                     rng: random.Random | None = None) -> None:
+    """M6 sentiment（生产 41 列完整结构，含 12 日历史）+ 示例 kline / float_anchor。"""
     zt = len(items)
     lb2plus = sum(1 for it in items if int(it["continue_day_cnt"]) >= 2)
     height = max((int(it["continue_day_cnt"]) for it in items), default=0)
+    cal = dates or [date]
+    rgen = rng or random.Random(20260101)
     con = _db_open(path, [
-        """CREATE TABLE sentiment (trade_date TEXT NOT NULL, ts TEXT NOT NULL,
-             zt_total INTEGER, dt_total INTEGER, zt_pure INTEGER, dt_pure INTEGER,
-             stage TEXT, stage_note TEXT, premium REAL, lb2plus INTEGER, height INTEGER,
+        """CREATE TABLE sentiment (
+             trade_date TEXT NOT NULL, ts TEXT NOT NULL,
+             zt_total REAL, zt_ever REAL, dt_total REAL, dt_ever REAL,
+             zt_pure REAL, dt_pure REAL, lb_all REAL, lb_pure REAL,
+             height REAL, lb2plus REAL, up_cnt REAL, down_cnt REAL,
+             zt_fd REAL, dt_fd REAL, turnover_zt REAL, reseal_rate REAL,
+             zt_ever_pure REAL, dt_ever_pure REAL, up5 REAL, down5 REAL,
+             seal_ok REAL, seal_fail REAL, hgt_net REAL, sgt_net REAL,
+             rz_bal REAL, rq_bal REAL, etf_ns REAL, etf_ns_amt REAL,
+             lhb_buy REAL, lhb_sell REAL, nh20 REAL, nl20 REAL,
+             stage TEXT, stage_note TEXT, premium REAL,
+             promotion_2b REAL, promotion_3b REAL, promotion_4b REAL, promotion_5b REAL,
              PRIMARY KEY (trade_date, ts))""",
+        """CREATE TABLE kline (
+             ts_code TEXT NOT NULL, trade_date TEXT NOT NULL,
+             open REAL, high REAL, low REAL, close REAL, vol REAL, amount REAL,
+             PRIMARY KEY (ts_code, trade_date))""",
+        """CREATE TABLE float_anchor (
+             code TEXT PRIMARY KEY, float_shares REAL NOT NULL,
+             total_shares REAL, free_float_shares REAL, updated_at TEXT)""",
     ])
     try:
-        con.execute("insert into sentiment values (?,?,?,?,?,?,?,?,?,?,?)",
-                    (_date8(date), "close", zt, DT_TOTAL, max(0, zt - 2), max(0, DT_TOTAL - 1),
-                     "高潮", "DEMO 演示：示例情绪阶段，非真实读数", None, lb2plus, height))
+        s_rows = []
+        for idx, d in enumerate(cal):
+            is_last = (d == date)
+            d_zt = zt if is_last else max(8, zt + rgen.randint(-5, 5))
+            d_dt = DT_TOTAL if is_last else max(1, DT_TOTAL + rgen.randint(-3, 4))
+            d_zt_p = max(0, d_zt - 2)
+            d_dt_p = max(0, d_dt - 1)
+            d_lb2 = lb2plus if is_last else max(2, lb2plus + rgen.randint(-2, 2))
+            d_h = height if is_last else max(2, height + rgen.randint(-1, 1))
+            up_c = 2850 + rgen.randint(-500, 500)
+            dn_c = 5100 - up_c
+            s_rows.append((
+                _date8(d), "close",
+                float(d_zt), float(d_zt + 8), float(d_dt), float(d_dt + 3),
+                float(d_zt_p), float(d_dt_p), float(d_lb2), float(max(0, d_lb2 - 1)),
+                float(d_h), float(d_lb2), float(up_c), float(dn_c),
+                12.5, 1.2, float(max(1, d_zt - 3)), 68.5,
+                float(d_zt_p + 6), float(d_dt_p + 2), 210.0, 85.0,
+                10.2, 3.1, 18.0, 12.0,
+                16800.0, 120.0, 2.5, 3.8,
+                28.0, 24.0, 180.0, 65.0,
+                "高潮" if is_last else "发酵",
+                "DEMO 演示：示例情绪阶段，非真实读数",
+                None, 32.0, 25.0, 20.0, 15.0,
+            ))
+        con.executemany(
+            "INSERT INTO sentiment VALUES (" + ",".join("?" * 41) + ")",
+            s_rows,
+        )
+        if book:
+            k_rows = []
+            f_rows = []
+            for mems in book.values():
+                for m in mems:
+                    c6 = m["ticker"]
+                    ts = f"{c6}.SH"
+                    base = 12.0 + (int(c6) % 30)
+                    f_rows.append((c6, 1.0e8, 1.2e8, 0.9e8, f"{date}T15:00:00+08:00"))
+                    for idx, d in enumerate(cal):
+                        c = round(base * (1.0 + 0.005 * (idx - len(cal) + 1)), 2)
+                        k_rows.append((ts, _date8(d), c, round(c * 1.02, 2), round(c * 0.98, 2), c, 2.0e6, round(c * 2.0e6, 2)))
+            con.executemany("INSERT OR REPLACE INTO kline VALUES (?,?,?,?,?,?,?,?)", k_rows)
+            con.executemany("INSERT OR REPLACE INTO float_anchor VALUES (?,?,?,?,?)", f_rows)
         con.commit()
     finally:
         con.close()
@@ -451,15 +574,293 @@ def write_panel_jsons(panel_dir: Path, date: str, dates: List[str],
         "note": "DEMO 演示数据，非真实仓位",
     })
 
-    # O3 多头家数：ratio 是小数；series 要有目标日之前的点才能算环比
+    # O3 多头家数：ratio 是小数；multi/valid 为整数家数；series 要有目标日之前的点才能算环比
     _jwrite(panel_dir / "amv_breadth_latest.json", {
         "_comment": DEMO_TAG,
         "demo": True,
         "date": date,
-        "market": {"ratio": 0.2845, "multi": False, "valid": True,
-                   "series": [{"date": dates[-3], "ratio": 0.3291},
-                              {"date": dates[-2], "ratio": 0.3021}]},
+        "market": {"ratio": 0.2845, "multi": 41, "valid": 144,
+                   "series": [{"date": dates[-3], "ratio": 0.3291, "multi": 47, "valid": 144},
+                              {"date": dates[-2], "ratio": 0.3021, "multi": 44, "valid": 144},
+                              {"date": date, "ratio": 0.2845, "multi": 41, "valid": 144}]},
     })
+
+
+def write_full_demo_extras(
+    out: Path,
+    data_dir: Path,
+    panel_dir: Path,
+    date: str,
+    dates: List[str],
+    recs: List[Dict[str, Any]],
+    shares: Dict[str, Dict[str, float]],
+    book: Dict[str, List[Dict[str, str]]],
+    rng: random.Random,
+) -> None:
+    """补齐其余 19 插件零 500 / 零 503 所需的演示产物（全部明确标注 DEMO）。"""
+    d8 = _date8(date)
+    asof = f"{date} 15:00:00"
+    cal60 = _trade_calendar(date, 60)
+
+    # 1. all_a_latest.json + thermometer/index_880008_series.json
+    a_series = []
+    val = 1000.0
+    for d in cal60:
+        prev = val
+        val = round(val * (1.0 + rng.uniform(-0.012, 0.014)), 2)
+        a_series.append({
+            "date": d,
+            "close": val,
+            "pct": round((val / prev - 1.0) * 100.0, 2),
+            "ma10": round(val * 0.992, 2),
+            "ma20": round(val * 0.985, 2),
+            "amount": 1.45e12,
+        })
+    _jwrite(panel_dir / "all_a_latest.json", {
+        "_comment": DEMO_TAG, "demo": True, "code": "880008", "name": "全A等权(DEMO)",
+        "date": date, "close": a_series[-1]["close"], "pct": a_series[-1]["pct"],
+        "ma10": a_series[-1]["ma10"], "ma20": a_series[-1]["ma20"], "ma60": round(a_series[0]["close"], 2),
+        "state": "多", "series": a_series, "source": "demo_seed", "generated_at": asof,
+    })
+    _jwrite(data_dir / "panel_v2" / "thermometer" / "index_880008_series.json", {
+        "meta": {"merged_last": d8, "demo": True, "note": DEMO_TAG},
+        "series": [{"date": _date8(x["date"]), "close": x["close"]} for x in a_series],
+    })
+
+    # 2. hcl_latest.json（在 data/ 根目录）
+    cal250 = _trade_calendar(date, 250)
+    hcl_pts = [[_date8(d), round(32.0 + 8.0 * ((i % 25) / 25.0), 2)] for i, d in enumerate(cal250)]
+    _jwrite(data_dir / "hcl_latest.json", {
+        "demo": True, "date": d8, "hcl_raw": hcl_pts[-1][1], "hcl_smooth": hcl_pts[-1][1],
+        "pct_5y": 38.5, "chg_1d": 0.4, "chg_5d": -1.1,
+        "peak_all": {"date": hcl_pts[-20][0], "value": 40.0},
+        "history_len": len(hcl_pts),
+        "series": hcl_pts, "series_smooth": hcl_pts,
+        "series_all": hcl_pts, "series_all_smooth": hcl_pts,
+        "source": "demo_seed",
+        "caliber": {"name": "DEMO 演示 HCL", "universe": L2_COUNT, "with_data": L2_COUNT},
+    })
+
+    # 3. amv_live.json + amv_live_sector_track.json + intraday.json
+    leaders = [{"code": r["code"], "name": r["name"], "amv_pct": round(r["pct"] * 1.1, 2), "change_pct": r["pct"]}
+               for r in sorted(recs, key=lambda x: -x["pct"])[:5]]
+    laggards = [{"code": r["code"], "name": r["name"], "amv_pct": round(r["pct"] * 1.1, 2), "change_pct": r["pct"]}
+                for r in sorted(recs, key=lambda x: x["pct"])[:5]]
+    _jwrite(panel_dir / "amv_live.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "amv_live", "trade_date": date,
+                 "generated_at": asof, "producer": TOOL_NAME, "source": "demo_seed", "demo": True},
+        "asof": asof, "trade_date": date, "tick_date": date, "phase": "CLOSED",
+        "source": "demo_seed", "state_date": date,
+        "coverage": {"valid": 144, "denom": 144, "denom_kind": "tradable", "pct": 1.0, "threshold": 0.95, "ok": True},
+        "all": {"amv": TOTAL_AMV * 1e8, "amv_pct": -1.24},
+        "indices": [{"code": "000300", "name": "沪深300(DEMO)", "amv": 3.2e12, "amv_pct": -0.65}],
+        "sectors": {"leaders": leaders, "laggards": laggards},
+        "forecast": {"ok": False, "note": DEMO_TAG},
+        "breadth": {"advance": 2850, "decline": 2100, "flat": 150},
+        "holdings": [],
+    })
+    snaps = []
+    for hm, all_v in (("09:35:00", 0.35), ("10:30:00", -0.18), ("11:30:00", -0.62), ("14:00:00", -0.95), ("15:00:00", -1.24)):
+        b_map = {
+            r["code"]: {
+                "name": r["name"], "amv_pct": round(r["pct"] * 0.9, 2),
+                "amt_share": round(shares[date][r["code"]] * 100.0, 4),
+                "change_pct": r["pct"], "chg_e": r["pct"], "chg_w": r["pct"],
+            }
+            for r in recs
+        }
+        snaps.append({"ts": f"{date} {hm}", "all": all_v, "boards": b_map})
+    _jwrite(panel_dir / "amv_live_sector_track.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "amv_live_sector_track",
+                 "generated_at": asof, "producer": TOOL_NAME, "source": "demo_seed", "demo": True},
+        "dates": {d8: snaps},
+    })
+    _jwrite(panel_dir / "intraday.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "intraday", "trade_date": date,
+                 "generated_at": asof, "producer": TOOL_NAME, "source": "demo_seed", "demo": True},
+        "session": {"date": date, "phase": "CLOSED", "state": "MONITORING", "frozen_reason": None, "last_reset_at": None},
+        "signals": [], "strength_snapshots": [], "env_adjustments": [], "events": [], "commands_b": [],
+        "day_summary": {"signal_count": 0, "triggered_count": 0, "executed_count": 0, "blocked_count": 0, "latest_at": None},
+        "sector_rotation": {"asof": asof, "date": date, "source": "demo_seed", "leaders": leaders, "laggards": laggards},
+        "market_quotes": [
+            {"code": "000001.SH", "name": "上证指数(DEMO)", "price": 3320.5, "change_pct": 0.42, "amount": 6.1e11, "volume": 4.2e10, "quote_time": asof, "source": "demo_seed"},
+            {"code": "399001.SZ", "name": "深证成指(DEMO)", "price": 10680.2, "change_pct": 0.68, "amount": 8.3e11, "volume": 5.5e10, "quote_time": asof, "source": "demo_seed"},
+        ],
+        "market_turnover": {"total_amount": 1.44e12, "progress": 1.0, "estimated": False, "source": "demo_seed", "asof": asof, "forecast_full_day_amount": 1.44e12},
+        "market_breadth": {"advance": 2850, "decline": 2100, "flat": 150, "total": 5100, "source": "demo_seed", "asof": asof},
+    })
+
+    # 4. watchlist / watchlist_quotes / focus_levels / alert_todo / battle_plan
+    sample_stocks = [book[recs[i]["code"]][0] for i in range(4)]
+    _jwrite(panel_dir / "watchlist.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "watchlist", "updated_at": asof, "source": "demo_seed", "demo": True},
+        "groups": [{"id": "demo_g1", "name": "示例自选", "kind": "stock", "order": 1}],
+        "items": [
+            {"kind": "stock", "code": f"{m['ticker']}.SH", "name": m["name"], "added_at": asof, "order": idx, "group": "demo_g1"}
+            for idx, m in enumerate(sample_stocks, 1)
+        ],
+    })
+    _jwrite(panel_dir / "watchlist_quotes.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "watchlist_quotes", "generated_at": asof, "source": "demo_seed", "demo": True},
+        "asof": asof,
+        "quotes": {
+            f"{m['ticker']}.SH": {"price": 15.2 + i, "pre_close": 15.0 + i, "change_pct": 1.33, "quote_time": asof, "volume": 2.0e6, "amount": 3.1e7}
+            for i, m in enumerate(sample_stocks)
+        },
+    })
+    _jwrite(panel_dir / "focus_levels.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "focus_levels", "trade_date": date, "generated_at": asof, "producer": TOOL_NAME, "demo": True},
+        "quote_asof": asof,
+        "items": [
+            {"code": f"{m['ticker']}.SH", "name": m["name"], "origin": ["watchlist"], "price": 15.2 + i, "price_source": "demo_seed", "key_levels": [], "bar_asof": date}
+            for i, m in enumerate(sample_stocks)
+        ],
+    })
+    _jwrite(panel_dir / "alert_todo.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "alert_todo", "trade_date": date, "generated_at": asof, "producer": TOOL_NAME, "demo": True},
+        "date": date, "updated_at": asof, "mode": "snapshot", "phase": "CLOSED", "alerts": [], "todos": [],
+    })
+    _jwrite(panel_dir / "battle_plan.json", {
+        "meta": {"schema_version": "1.1.0", "document_type": "battle_plan", "trade_date": date, "generated_at": asof, "producer": TOOL_NAME, "demo": True},
+        "plan_date": date, "plan_version": "demo-v1",
+        "module_switches": {"entry": False, "exit_stop": True, "exit_profit": True, "alert": True},
+        "sign": {"status": "UNSIGNED", "signed_at": None, "signer": "", "note": DEMO_TAG},
+        "market_context": {"regime": "DEMO", "summary": DEMO_TAG},
+        "operations": [], "watch_levels": [], "buy_plan": [],
+    })
+
+    # 5. dashboard.json + ops_status.json
+    _jwrite(panel_dir / "dashboard.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "dashboard", "trade_date": date, "generated_at": asof, "producer": TOOL_NAME, "demo": True},
+        "engine": {"status": "demo", "mode": "paper", "note": DEMO_TAG},
+        "account": {"total_asset": 500000.0, "cash": 500000.0, "market_value": 0.0},
+        "positions": [], "orders_today": [], "environment": {"regime": "空", "cap_pct": 30},
+        "alerts": [], "risk_locks": [], "executor": {"status": "demo"}, "watchdog": {"ok": True},
+    })
+    _jwrite(panel_dir / "ops_status.json", {
+        "meta": {"schema_version": "1.0.0", "document_type": "ops_status", "trade_date": date, "generated_at": asof, "producer": TOOL_NAME, "demo": True},
+        "summary": {"ok": True, "mode": "demo", "note": DEMO_TAG},
+        "tasks": [], "daemons": [], "freshness": {},
+    })
+
+    # 6. score/latest.json + daxiao/daxiao_latest.json + paper/*
+    score_rows = []
+    rank_n = 0
+    for r in recs[:6]:
+        for m in book[r["code"]]:
+            rank_n += 1
+            sc = round(max(40.0, 92.0 - rank_n * 1.2), 1)
+            score_rows.append({
+                "code": m["ticker"], "ts_code": f"{m['ticker']}.SH", "name": m["name"],
+                "sector": r["name"], "score": sc, "grade": "A" if sc >= 80 else "B",
+                "rank": rank_n, "pct": r["pct"],
+            })
+    _jwrite(data_dir / "panel_v2" / "score" / "latest.json", {
+        "meta": {"asof": date, "generated_at": asof, "caliber": "DEMO 演示打分（非私盘实盘公式）", "demo": True, "total": len(score_rows)},
+        "rows": score_rows,
+    })
+    _jwrite(data_dir / "panel_v2" / "daxiao" / "daxiao_latest.json", {
+        "schema": 1, "run_date": date, "generated_at": asof, "demo": True, "note": DEMO_TAG,
+        "branch1": {"as_of": date, "rows": [], "summary": {"note": DEMO_TAG}},
+        "branch2": {"as_of": date, "rows": []},
+        "branch3": {"as_of": date, "rows": []},
+        "branch4": {"as_of": date, "rows": []},
+    })
+    paper_dir = data_dir / "panel_v2" / "paper"
+    _jwrite(paper_dir / "paper_account.json", {
+        "demo": True, "initial_cash": 500000.0, "cash": 500000.0, "positions": {}, "updated_at": asof,
+    })
+    _jwrite(paper_dir / "paper_trades.json", {"demo": True, "trades": [], "updated_at": asof})
+
+    # 7. news.db（最小生产同构表 + 3 条 DEMO 快讯）
+    news_db = data_dir / "news" / "news.db"
+    news_db.parent.mkdir(parents=True, exist_ok=True)
+    con = _db_open(news_db, [
+        """CREATE TABLE news_raw (
+             uid TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
+             source_ts INTEGER, trade_date TEXT NOT NULL DEFAULT '', time_text TEXT NOT NULL DEFAULT '',
+             fetched_at TEXT NOT NULL, parse_warn INTEGER NOT NULL DEFAULT 0,
+             title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '',
+             url TEXT NOT NULL DEFAULT '', source_level TEXT NOT NULL DEFAULT '',
+             source_sort TEXT NOT NULL DEFAULT '', stocks_json TEXT NOT NULL DEFAULT '[]',
+             stock_codes TEXT NOT NULL DEFAULT '', stock_names TEXT NOT NULL DEFAULT '',
+             raw_json TEXT NOT NULL DEFAULT '{}', first_run_id TEXT)""",
+        """CREATE TABLE news_tag (
+             uid TEXT PRIMARY KEY, norm_title TEXT, usability TEXT,
+             usability_reason TEXT, flags TEXT, rule_version TEXT, tagged_at TEXT)""",
+        """CREATE TABLE news_group (
+             group_id INTEGER PRIMARY KEY AUTOINCREMENT, group_key TEXT UNIQUE NOT NULL,
+             norm_title TEXT, first_uid TEXT, first_source_ts INTEGER,
+             member_count INTEGER DEFAULT 0, created_at TEXT)""",
+        """CREATE TABLE news_group_member (
+             uid TEXT PRIMARY KEY, group_id INTEGER NOT NULL, added_at TEXT)""",
+        """CREATE TABLE source_state (
+             source TEXT PRIMARY KEY, cursor TEXT, cursor_ts INTEGER, status TEXT,
+             status_reason TEXT, consecutive_failures INTEGER DEFAULT 0,
+             last_success_at TEXT, last_nonempty_at TEXT, last_error_at TEXT,
+             last_error TEXT, last_run_id TEXT, updated_at TEXT)""",
+        """CREATE TABLE run_log (
+             run_id TEXT NOT NULL, source TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+             mode TEXT, status TEXT, pages INTEGER DEFAULT 0, fetched INTEGER DEFAULT 0,
+             inserted INTEGER DEFAULT 0, dup INTEGER DEFAULT 0, requests INTEGER DEFAULT 0,
+             min_interval_s REAL, oldest_ts INTEGER, newest_ts INTEGER, error TEXT, note TEXT,
+             PRIMARY KEY (run_id, source))""",
+    ])
+    try:
+        ts_base = int(os.path.getmtime(panel_dir / "amv_live.json"))
+        demo_news = [
+            ("demo:1", "cls", "1", ts_base - 600, d8, "14:50", asof, 0,
+             "【DEMO】示例行业 01 活跃度持续提升", "演示快讯内容，非真实市场资讯。", "", "B", "1", "[]",
+             sample_stocks[0]["ticker"], sample_stocks[0]["name"], "{}", "demo_run"),
+            ("demo:2", "em", "2", ts_base - 300, d8, "14:55", asof, 0,
+             "【DEMO】示例宽基指数收盘平稳", "演示快讯内容，用于验证消息流与标签展示。", "", "", "2", "[]",
+             "", "", "{}", "demo_run"),
+        ]
+        con.executemany("INSERT INTO news_raw VALUES (" + ",".join("?" * 18) + ")", demo_news)
+        con.executemany(
+            "INSERT INTO news_tag VALUES (?,?,?,?,?,?,?)",
+            [("demo:1", "demo示例行业01", "U2", "demo", "[]", "demo", asof),
+             ("demo:2", "demo示例宽基指数", "U3", "demo", "[]", "demo", asof)],
+        )
+        con.execute(
+            "INSERT INTO source_state VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("cls", "1", ts_base, "ok", "demo", 0, asof, asof, None, None, "demo_run", asof),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    # 8. 事件台账 DEMO JSON
+    ev_dir = out / "夏天-activity" / "事件台账"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    _jwrite(ev_dir / "demo_event.json", {
+        "id": "demo_event_01",
+        "名称": "示例产业催化事件（DEMO）",
+        "主题": "示例行业 01",
+        "状态": "发酵中",
+        "起始日": dates[0],
+        "最近进展日": date,
+        "一句话结论": "DEMO 演示事件节点，用于验证事件时间轴渲染。",
+        "关联标的": [{"code": sample_stocks[0]["ticker"], "name": sample_stocks[0]["name"], "角色": "示例龙头"}],
+        "节点": [
+            {"date": dates[0], "类型": "产业", "事实": "示例事件首次出现", "影响": "中性偏多", "来源": "DEMO"},
+            {"date": date, "类型": "盘面", "事实": "示例板块热度升温", "影响": "持续跟踪", "来源": "DEMO"},
+        ],
+    })
+
+    # 9. 估值页 DEMO HTML
+    peg_html = out / "夏天-activity" / "工具" / "peg" / "output" / "peg_dashboard.html"
+    peg_html.parent.mkdir(parents=True, exist_ok=True)
+    peg_html.write_text(
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>估值演示页 (DEMO)</title>"
+        "<style>body{font-family:system-ui,sans-serif;background:#11161d;color:#e5edf5;padding:32px;line-height:1.7}"
+        ".card{max-width:720px;margin:0 auto;padding:24px;border:1px solid #2a3441;border-radius:12px;background:#171e27}</style></head>"
+        "<body><div class='card'><h2>PEG 估值仪表盘 · DEMO 占位页</h2>"
+        f"<p>{DEMO_TAG}（目标日：{date}）。</p>"
+        "<p>独立部署时可将任意自生成的静态估值报表放到 <code>夏天-activity/工具/peg/output/peg_dashboard.html</code>，面板自动托管展示。</p>"
+        "</div></body></html>\n",
+        encoding="utf-8",
+    )
 
 
 def _load_panic_lib() -> Any:
@@ -744,12 +1145,13 @@ def generate(out: Path, date: str, seed: int) -> int:
     print(f"[seed_demo] 演示工作区：{out}")
     print(f"[seed_demo] 目标日 {date}；交易日序列 {dates[0]} → {dates[-1]}（{len(dates)} 天）")
 
-    n_rows = write_amv_board(data_dir / "amv_board.db", dates, shares, recs)
+    n_rows = write_amv_board(data_dir / "amv_board.db", dates, shares, recs, book=book)
     n_members = write_ths_board(data_dir / "ths_board.db", recs, book)
-    write_track_pool(data_dir / "track_pool.db", date, items)
+    write_track_pool(data_dir / "track_pool.db", date, items, dates=dates, book=book, rng=rng)
     write_index_daily(data_dir / "ths_index.db", dates, rng)
     write_panel_jsons(panel_dir, date, dates, recs, shares, items, top_boards)
     panic_path = write_panic_demo(panel_dir, date, rng)
+    write_full_demo_extras(out, data_dir, panel_dir, date, dates, recs, shares, book, rng)
     pool_path = write_pool(pool_dir, date, items)
     md_review = write_review_md(out, date, items, recs)
     md_concept = write_concept_md(out, date)

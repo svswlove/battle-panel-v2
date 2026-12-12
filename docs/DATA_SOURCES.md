@@ -31,6 +31,8 @@
 | 涨停池 + 连板高度 | `hithink_{date}_limitup.json`、`sector_ladder_{date}.json` | 六格第 6 格、情绪 | ✅ 自带脚本（`tools/data_sources/build_sentiment.py`） |
 | 情绪读数（涨停/跌停家数） | `data/track_pool.db::sentiment` | 情绪档、复盘首屏 | ✅ 自带脚本（同上） |
 | 恐慌广度（冰点监控） | `data/panel/panic_breadth.json` | 实时页冰点监控、情绪温度计 | ✅ 自带脚本（`tools/data_sources/build_panic_breadth.py`，支持纯 eltdx 零 vipdoc 冷启动） |
+| HCL 高切低（行业离散度） | `data/hcl_latest.json` | 板块轮动与高低切换温度 | ✅ 自带脚本（`tools/data_sources/build_hcl.py`，纯标准库，支持本地库或 eltdx） |
+| 盘中实时快照与板块轨迹 | `amv_live.json`、`amv_live_sector_track.json`、`intraday.json`、`watchlist_quotes.json` | 实时页、盘中板块轨迹、自选实时报价 | ✅ 自带脚本（`tools/live_collector.py --once / --loop`，前台运行，纯公开快照 + AMV v9） |
 | 两市成交额 | `data/ths_index.db::index_daily` | 复盘温度区、缩量判断 | ✅ 自带脚本（同上） |
 | 个股名称表 | `data/stock_names.json` | 名称反查、搜索 | ✅ 通达信全量清单，`tools/common/build_stock_names.py` |
 | 两融余额 | `sentiment.rz_bal` 等 | 资金主体三层 | 🔧 交易所公开数据，自接 |
@@ -78,13 +80,20 @@ AMV v9 死筹源有界递推引擎现已完整开源在 `tools/amv/` 与 `tools/
 
 ---
 
-## 5. 一键演示（什么数据都没有时）
+## 5. 一键演示（什么数据都没有时，全 19 插件零 500 / 零 503）
 
 ```bash
 python tools/seed_demo.py
 ```
 
-造一套自洽的假数据 + 一份示例复盘 + 一份示例概念总表，然后算出六格。数字是假的，形状和真实的一模一样。用来先看效果、对照格式。
+造一套覆盖全部 19 个业务插件的自洽演示工作区（包含 `amv_board.db` 全表、情绪 41 列库、恐慌广度 95 日序列、HCL、盘中实时与轨迹、自选/预警/事件台账/快讯库/估值占位页与复盘六格）。数字均显式标注 `DEMO`，形状与真实完全一致，用来开箱即看全部界面与对照数据契约。
+
+盘中实时采集（前台运行，不建系统计划任务）：
+
+```bash
+python tools/live_collector.py --once                # 单次刷新盘中 4 份实时产物
+python tools/live_collector.py --loop --interval 60  # 前台每 60 秒循环刷新（Ctrl+C 停止）
+```
 
 ---
 
