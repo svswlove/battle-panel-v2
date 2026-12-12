@@ -14,6 +14,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -116,6 +117,29 @@ FOCUS = {"meta": {"trade_date": "2026-11-20"}, "items": [
 
 
 _DEFAULT = object()
+
+
+@pytest.fixture(autouse=True)
+def _ensure_geo_event_rules_in_standalone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """独立 CI 无外部 projects/news-events 词表时，提供测试用最小夹具以验 event_words_ref。"""
+    from app.core import paths as core_paths
+
+    rel = Path("projects") / "news-events" / "rules" / "usability_rules_v1.json"
+    if (Path(core_paths.WS) / rel).is_file():
+        yield
+        return
+    fake_rules = tmp_path / rel
+    fake_rules.parent.mkdir(parents=True, exist_ok=True)
+    fake_rules.write_text(
+        json.dumps({"rules": [{"id": "u2_geo_military", "any": ["胡塞", "袭击"]}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(core_paths, "WS", tmp_path)
+    backend._rule_cache.clear()
+    try:
+        yield
+    finally:
+        backend._rule_cache.clear()
 
 
 class FakeCtx:
