@@ -49,6 +49,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.plugin_kit import load_sibling_module
 
 _GI = load_sibling_module(__file__, __package__ or "", "intraday", "global_indices")
@@ -85,6 +86,48 @@ THERMO_SOURCE = "thermometer:index_880008"
 ELTDX_SOURCE = "eltdx:%s" % ALL_A_GLB
 
 
+def _sim_context(ctx: Any = None) -> Any:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    if sim is not None:
+        fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        if callable(fn):
+            try:
+                cur = fn()
+                if cur is not None:
+                    return cur
+            except Exception:  # noqa: BLE001
+                pass
+    return _core_get_sim_context()
+
+
+def _is_sim_replay(ctx: Any = None) -> bool:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    fn = getattr(sim, "is_replay", None) if sim is not None else None
+    if callable(fn):
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            pass
+    return bool(_core_is_replay())
+
+
+def _sim_watermark8(ctx: Any = None) -> str:
+    if not _is_sim_replay(ctx):
+        return ""
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    wm_fn = getattr(sim, "daily_watermark", None) if sim is not None else None
+    if callable(wm_fn):
+        try:
+            d8 = _date_key(wm_fn())
+            if len(d8) == 8 and d8.isdigit():
+                return d8
+        except Exception:  # noqa: BLE001
+            pass
+    sc = _sim_context(ctx)
+    wm = _date_key(getattr(sc, "daily_watermark", "") or getattr(sc, "as_of_date", ""))
+    return wm if (len(wm) == 8 and wm.isdigit()) else ""
+
+
 def _bar_attr(bar: Any, *names: str) -> Any:
     """日 K 记录的字段兼容取值（eltdx 不同版本字段名不一致，同 state_tree 的做法）。"""
     for name in names:
@@ -116,7 +159,12 @@ def _series_rows(bars: List[Any], n: int) -> List[Dict[str, Any]]:
     return rows[-n:]
 
 
-def _thermometer_bars(ctx: Any, want: int, min_date8: str = "") -> Optional[List[Any]]:
+def _thermometer_bars(
+    ctx: Any,
+    want: int,
+    min_date8: str = "",
+    max_date8: str = "",
+) -> Optional[List[Any]]:
     """读 thermometer 现成产物 → `[(date, close)]` 升序（末 want 根）；不可用或滞后返回 None。
 
     只读、跨插件：`ctx.output_read` 不存在（旧 core）/ 文件不在 / 损坏 / 结构不符
@@ -144,6 +192,8 @@ def _thermometer_bars(ctx: Any, want: int, min_date8: str = "") -> Optional[List
         date = _date_key(item.get("date") if item.get("date") is not None else item.get("time"))
         close = _num(item.get("close"))
         if not date or close is None or close <= 0.0:
+            continue
+        if max_date8 and date > max_date8:
             continue
         bars.append((date, close))
     if not bars:
@@ -206,6 +256,40 @@ def _all_a_series(ctx: Any, n: int) -> Dict[str, Any]:
     两路都算同口径：`pct` = 当日收盘相对前一交易日收盘的涨跌幅（%）；首行无前收，pct 为 None。
     取数失败 / 空 → ok=false + reason，不静默造数。
     """
+    if _is_sim_replay(ctx):
+        wm8 = _sim_watermark8(ctx)
+        pairs = _thermometer_bars(ctx, n + 1, min_date8="", max_date8=wm8)
+        source = THERMO_SOURCE if pairs else ""
+        err = ""
+        if not pairs:
+            try:
+                bars = ctx.quotes.daily_bars(ALL_A_GLB, max(n + 10, 80)) or []
+            except Exception as exc:  # noqa: BLE001
+                bars, err = [], "%s: %s" % (type(exc).__name__, exc)
+            pairs = []
+            for bar in bars:
+                date = _date_key(_bar_attr(bar, "time"))
+                close = _bar_attr(bar, "close_price", "close")
+                if not date or close is None:
+                    continue
+                if wm8 and date > wm8:
+                    continue
+                pairs.append((date, float(close)))
+            pairs.sort(key=lambda r: r[0])
+            if pairs:
+                source = ELTDX_SOURCE
+        rows = _series_rows(pairs, n) if pairs else []
+        if not rows and not err:
+            err = "回放态全A指数历史序列不可用"
+        return {
+            "ok": bool(rows),
+            "code": ALL_A_GLB,
+            "rows": rows,
+            "source": source,
+            "reason": err,
+            "sim_replay": True,
+        }
+
     now = time.time()
     cached = _ALL_A_CACHE.get("doc")
     if (cached is not None and now - float(_ALL_A_CACHE.get("at") or 0) < ALL_A_TTL
@@ -383,6 +467,13 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/global-indices")
     def global_indices(force: bool = Query(default=False)) -> Dict[str, Any]:
         """美日韩外盘分时代理（Yahoo v8 主源 + Sina 快照兜底，30s 内存 TTL 缓存）。"""
+        if _is_sim_replay(ctx):
+            return {
+                "ok": False,
+                "sim_sealed": True,
+                "items": [],
+                "reason": "回放态已关闭外盘实时代理",
+            }
         return _GI.fetch_global_indices(ctx, force=bool(force))
 
     @router.get("/index-series")
@@ -411,6 +502,8 @@ def register(ctx: Any) -> APIRouter:
         try:
             doc = ctx.panel_json(TRACK_PANEL)
         except FileNotFoundError:
+            if _is_sim_replay(ctx):
+                return {"ok": False, "sim_sealed": True, "reason": "当前回放日无盘中板块轨迹快照"}
             raise HTTPException(status_code=404, detail="板块轨迹生产文件不存在：%s.json" % TRACK_PANEL)
         except PermissionError as exc:
             raise HTTPException(status_code=500, detail="板块轨迹未在插件清单声明：%s" % (exc,))

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 
+from app.core.contract import get_hook as _get_hook, get_sim_context, is_replay
 from app.shared.panel_io import db_conn_503
 from app.shared.values import as_float, is_postclose, now_str
 
@@ -49,6 +50,103 @@ _f = as_float
 _now_str = now_str
 _is_postclose = is_postclose
 _db_conn = db_conn_503
+
+
+def _is_sim_replay(ctx: Any) -> bool:
+    """当前是否处于时光机回放态（实盘与未注入 sim 时返回 False）。"""
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
+def _sim_context(ctx: Any) -> Any:
+    """取当前 `SimContext`（优先经 `ctx.sim` 门面）。"""
+    sim = getattr(ctx, "sim", None)
+    if sim is not None:
+        fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:  # noqa: BLE001
+                pass
+    return get_sim_context()
+
+
+def _sim_scope(ctx: Any, granularity: str = "stream") -> str:
+    """缓存隔离作用域：实盘态恒 `""`，回放态返回 `ctx.sim.cache_scope(granularity)`。"""
+    if not _is_sim_replay(ctx):
+        return ""
+    sim = getattr(ctx, "sim", None)
+    fn = getattr(sim, "cache_scope", None) if sim is not None else None
+    if callable(fn):
+        try:
+            sc = str(fn(granularity) or "")
+            return "" if sc == "live" else sc
+        except Exception:  # noqa: BLE001
+            pass
+    c = _sim_context(ctx)
+    if granularity == "daily":
+        return f"replay:d:{getattr(c, 'daily_watermark', '')}:r{int(bool(getattr(c, 'reveal', False)))}"
+    return (
+        f"replay:{getattr(c, 'session_id', '')}:{getattr(c, 'as_of_date', '')}:"
+        f"{getattr(c, 'as_of_time', '') or '15:00:00'}:w{getattr(c, 'daily_watermark', '')}:"
+        f"r{int(bool(getattr(c, 'reveal', False)))}"
+    )
+
+
+def _sim_now(ctx: Any) -> datetime:
+    """虚拟时钟当前时刻：实盘态 100% 等价于 `datetime.now()`。"""
+    if not _is_sim_replay(ctx):
+        return datetime.now()
+    sim = getattr(ctx, "sim", None)
+    fn = getattr(sim, "effective_now", None) if sim is not None else None
+    if callable(fn):
+        try:
+            dt = fn()
+            if isinstance(dt, datetime):
+                return dt
+        except Exception:  # noqa: BLE001
+            pass
+    c = _sim_context(ctx)
+    d8 = str(getattr(c, "as_of_date", "") or "")
+    hms = str(getattr(c, "as_of_time", "") or "") or "15:00:00"
+    if len(d8) == 8 and d8.isdigit():
+        try:
+            return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def _sim_now_str(ctx: Any) -> str:
+    if not _is_sim_replay(ctx):
+        return _now_str()
+    return _sim_now(ctx).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _sim_kline_intraday_bar(ctx: Any, ts_code: str) -> Optional[Dict[str, Any]]:
+    """回放态按需调用 `sim.kline_intraday_bar(ts_code, sim_ctx)` 获取当日合成未收盘日 K 与分时。"""
+    if not _is_sim_replay(ctx):
+        return None
+    hook = _get_hook("sim.kline_intraday_bar")
+    if not callable(hook):
+        return None
+    sim_ctx = _sim_context(ctx)
+    try:
+        res = hook(ts_code, sim_ctx)
+        return res if isinstance(res, dict) else None
+    except TypeError:
+        try:
+            res = hook(ts_code)
+            return res if isinstance(res, dict) else None
+        except Exception:  # noqa: BLE001
+            return None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _cache_date8(ctx: Any) -> str:

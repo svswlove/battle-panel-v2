@@ -232,7 +232,53 @@ def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
     return prev_close, points
 
 
+def _sim_intraday_pack(ctx: Any, code: str) -> Tuple[List[Dict[str, Any]], Optional[float], str]:
+    """回放态优先从 `sim.kline_intraday_bar` 提取当日截断分时与昨收价。"""
+    pack = _C._sim_kline_intraday_bar(ctx, code)
+    if not isinstance(pack, dict):
+        return [], None, ""
+    raw_bars = pack.get("intraday_bars")
+    if not isinstance(raw_bars, list) or not raw_bars:
+        return [], _f(pack.get("prev_close")), str(pack.get("as_of_date") or "")
+    as_of8 = "".join(ch for ch in str(pack.get("as_of_date") or "") if ch.isdigit())[:8]
+    out: List[Dict[str, Any]] = []
+    for it in raw_bars:
+        if not isinstance(it, dict):
+            continue
+        d8 = "".join(ch for ch in str(it.get("trade_date") or as_of8) if ch.isdigit())[:8]
+        t_raw = str(it.get("time") or it.get("t") or "")
+        if ":" in t_raw:
+            hhmm = t_raw[-5:] if len(t_raw) >= 5 else t_raw
+        elif it.get("hhmm") is not None:
+            try:
+                hm_i = int(it["hhmm"])
+                hhmm = "%02d:%02d" % (hm_i // 100, hm_i % 100)
+            except (TypeError, ValueError):
+                continue
+        else:
+            continue
+        o = _f(it.get("open") if "open" in it else it.get("o"))
+        h = _f(it.get("high") if "high" in it else it.get("h"))
+        l = _f(it.get("low") if "low" in it else it.get("l"))
+        c = _f(it.get("close") if "close" in it else it.get("c"))
+        if None in (o, h, l, c) or min(o, h, l, c) <= 0:  # type: ignore[type-var]
+            continue
+        v = _f(it.get("volume") if "volume" in it else it.get("v"))
+        if v is None and it.get("vol_lots") is not None:
+            vl = _f(it.get("vol_lots"))
+            v = vl * 100.0 if vl is not None else 0.0
+        amt = _f(it.get("amount")) or 0.0
+        out.append({
+            "t": f"{d8} {hhmm}" if d8 else hhmm,
+            "o": float(o), "h": float(h), "l": float(l), "c": float(c),
+            "v": float(v or 0.0), "amount": float(amt),
+        })
+    return out, _f(pack.get("prev_close")), as_of8
+
+
 def _auction(ctx: Any, glb: str, date8: str, *, refresh: bool = False) -> List[Dict[str, Any]]:
+    if _C._is_sim_replay(ctx):
+        return []
     if len(date8) != 8:
         return []
     q = _qs(ctx)
@@ -331,6 +377,31 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
             if isinstance(cached, dict) and cached.get("ok") and cached.get("date") == cache_d8:
                 return cached
 
+    if _C._is_sim_replay(ctx):
+        code_norm = _to_ts(ctx, ts_code) or ts_code
+        sim_bars, sim_pc, sim_d8 = _sim_intraday_pack(ctx, code_norm)
+        if sim_bars:
+            pc, pts_root = _intraday_points(sim_bars, slots, sim_pc)
+            points_pl = [
+                {
+                    "t": p["t"], "close": p["close"], "avg": p["avg"],
+                    "volume": p["volume"], "amount": p["amount"], "cum_volume": p["cum_volume"],
+                }
+                for p in pts_root
+            ]
+            last = points_pl[-1]["close"] if points_pl else None
+            return {
+                "code": ts_code, "ok": True,
+                "date": sim_d8 or _C._sim_now(ctx).strftime("%Y%m%d"),
+                "adj": "raw", "vol_unit": "股", "session": session,
+                "points": points_pl, "count": len(points_pl),
+                "pre_close": round(pc, 3) if pc is not None else None,
+                "last": last,
+                "pct": round((last / pc - 1) * 100, 4) if (last is not None and pc) else None,
+                "source": "sim:intraday",
+                "notice": "分时价未复权；时间轴固定 241 位（13:00 无根）；09:30 首根为开盘价、成交计 0",
+            }
+
     bars = q.minute_bars(glb, 241)
     if not bars:
         return {"code": ts_code, "ok": False, "reason": "eltdx 分钟线不可用",
@@ -369,6 +440,31 @@ def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
 
     days: Dict[str, List[Any]] = {}
     bars: List[Dict[str, Any]] = []
+    if _C._is_sim_replay(ctx):
+        if want and want > today8:
+            payload_sealed: Dict[str, Any] = {
+                "version": "intraday-" + INTRADAY_VERSION, "code": code, "date": want,
+                "adj": "front", "stale": True, "vol_unit": "股", "source": "none",
+                "prev_close": None,
+                "session": {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)},
+                "auction": [], "points": [], "count": 0, "date_fallback": False,
+                "sim_sealed": True, "reason": "回放态未来日期分时已封存",
+            }
+            return payload_sealed, want, False, []
+        if not want or want == today8:
+            sim_bars, sim_pc, sim_d8 = _sim_intraday_pack(ctx, code)
+            if sim_bars:
+                resolved = sim_d8 or today8
+                pc, points = _intraday_points(sim_bars, slots, sim_pc)
+                payload_sim: Dict[str, Any] = {
+                    "version": "intraday-" + INTRADAY_VERSION, "code": code, "date": resolved,
+                    "adj": "front", "stale": not points, "vol_unit": "股",
+                    "source": "sim:intraday",
+                    "prev_close": None if pc is None else round(pc, 3),
+                    "session": {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)},
+                    "auction": [], "points": points, "count": len(points), "date_fallback": False,
+                }
+                return payload_sim, resolved, False, points
     if not want:
         try:
             raw_m = _qs(ctx).minute_bars(glb, 241) or []
@@ -511,7 +607,7 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
     n = max(1, min(INTRADAY_MULTI_MAX_DAYS, n))
     slots = _slots()
     postclose = _C._is_postclose(ctx)
-    today8 = datetime.now().strftime("%Y%m%d")
+    today8 = _C._sim_now(ctx).strftime("%Y%m%d")
     cache_d8 = _C._cache_date8(ctx)
     ref_d8 = cache_d8 if postclose else today8
 

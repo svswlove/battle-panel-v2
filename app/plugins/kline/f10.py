@@ -16,6 +16,8 @@ from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+from app.core.contract import is_replay as _is_replay
+
 F10_BUDGET = 12.0
 F10_TTL = 86400.0
 F10_FAIL_STREAK = 2
@@ -424,6 +426,10 @@ def f10_valuation_only(ctx: Any, glb: str) -> dict[str, Any]:
     key = str(glb or "")
     if not key:
         return {}
+    sim = getattr(ctx, "sim", None)
+    in_replay = bool(sim.is_replay()) if (sim is not None and callable(getattr(sim, "is_replay", None))) else bool(_is_replay())
+    if in_replay:
+        return {"val": {}, "fetched_at": None, "sim_sealed": True}
     disk = _f10_b2_load(ctx, key)
     if disk is not None:
         return {"val": disk.get("val") or {}, "fetched_at": disk.get("fetched_at")}
@@ -441,6 +447,11 @@ def f10_brief(ctx: Any, glb: str, force: bool = False) -> dict[str, Any]:
     }
     if not key:
         empty["errors"] = ["bad_code"]
+        return empty
+    sim = getattr(ctx, "sim", None)
+    in_replay = bool(sim.is_replay()) if (sim is not None and callable(getattr(sim, "is_replay", None))) else bool(_is_replay())
+    if in_replay:
+        empty["errors"] = ["sim_sealed"]
         return empty
 
     hit = None if force else _f10_cache.get(key, F10_TTL)

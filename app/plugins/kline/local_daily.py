@@ -95,6 +95,8 @@ def _local_eligible(ts_code: str, *, owner: Any = None) -> bool:
 
 
 def _factor_health_bad(ctx: Any, *, owner: Any = None) -> set:
+    if _C._is_sim_replay(ctx):
+        return set()
     db_name = str(getattr(owner, "LOCAL_DAILY_DB", LOCAL_DAILY_DB))
     key = (id(ctx), db_name)
     now_mono = time.monotonic()
@@ -213,9 +215,147 @@ def build_factor_health(ctx: Any, *, owner: Any = None) -> Dict[str, Any]:
             "unexplained": unexplained[:30], "checked_at": checked}
 
 
+def _normalize_sim_bar(raw: Any, fallback_date8: str = "") -> Optional[Dict[str, Any]]:
+    """将 `sim.kline_intraday_bar` 返回的 bar 规整为 `{t, o, h, l, c, v[, amount]}`。"""
+    if not isinstance(raw, dict):
+        return None
+    t_raw = raw.get("t") or raw.get("trade_date") or raw.get("date") or fallback_date8
+    d8 = "".join(ch for ch in str(t_raw or "") if ch.isdigit())[:8]
+    if len(d8) != 8:
+        return None
+    o = _f(raw.get("o") if "o" in raw else raw.get("open"))
+    h = _f(raw.get("h") if "h" in raw else raw.get("high"))
+    l = _f(raw.get("l") if "l" in raw else raw.get("low"))
+    c = _f(raw.get("c") if "c" in raw else raw.get("close"))
+    if None in (o, h, l, c) or min(o, h, l, c) <= 0:  # type: ignore[type-var]
+        return None
+    v = _f(raw.get("v") if "v" in raw else raw.get("volume"))
+    if v is None and raw.get("vol_lots") is not None:
+        vl = _f(raw.get("vol_lots"))
+        v = vl * 100.0 if vl is not None else 0.0
+    bar: Dict[str, Any] = {
+        "t": d8,
+        "o": round(float(o), 3),
+        "h": round(float(h), 3),
+        "l": round(float(l), 3),
+        "c": round(float(c), 3),
+        "v": float(v or 0.0),
+    }
+    amt = _f(raw.get("amount"))
+    if amt is not None:
+        bar["amount"] = amt
+    return bar
+
+
+def _local_daily_bars_replay(
+    ctx: Any,
+    code: str,
+    want: int,
+    *,
+    adjust: Optional[str] = "qfq",
+    before8: Optional[str] = None,
+    owner: Any = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """回放态直读已被 Core `TEMP VIEW` 截断至 `<= W_daily` 的本地 `track_pool.db` 日线。
+
+    当 `adjust == "qfq"` 时按截至 `W_daily` 的最新复权因子动态重锚定（`s_rel = s_d / s_A`,
+    `b_rel = (b_d - b_A) / s_A`），杜绝未来除权泄露且确保最新收盘价与不复权撮合原价对齐。
+    """
+    db_name = getattr(owner, "LOCAL_DAILY_DB", LOCAL_DAILY_DB)
+    where = "WHERE k.ts_code = ?"
+    params: List[Any] = [code]
+    if before8:
+        where += " AND k.trade_date < ?"
+        params.append(str(before8))
+    params.append(max(1, int(want)))
+    sql = (
+        "SELECT k.trade_date, k.open, k.high, k.low, k.close, k.vol, k.amount,"
+        " f.qfq_scale, f.qfq_offset FROM kline k"
+        " LEFT JOIN factor f ON f.ts_code = k.ts_code AND f.trade_date = k.trade_date"
+        f" {where} ORDER BY k.trade_date DESC LIMIT ?"
+    )
+    s_anc, b_anc = 1.0, 0.0
+    try:
+        with _db_conn(ctx, db_name) as conn:
+            rows = _rows(conn, sql, params)
+            if adjust == "qfq":
+                anc_rows = _rows(
+                    conn,
+                    "SELECT qfq_scale, qfq_offset FROM factor "
+                    "WHERE ts_code = ? ORDER BY trade_date DESC LIMIT 1",
+                    (code,),
+                )
+                if anc_rows and anc_rows[0][0] is not None:
+                    sa = _f(anc_rows[0][0])
+                    ba = _f(anc_rows[0][1])
+                    if sa and sa != 0.0:
+                        s_anc = sa
+                        b_anc = ba or 0.0
+    except Exception:  # noqa: BLE001
+        return None
+    if not rows:
+        return None
+
+    use_qfq = (adjust == "qfq")
+
+    def _adj(v: Any, scale: Any, off: Any) -> Optional[float]:
+        f = _f(v)
+        if f is None:
+            return None
+        if not use_qfq:
+            return round(f, 3)
+        s = _f(scale)
+        b = _f(off)
+        sd = 1.0 if s is None else s
+        bd = 0.0 if b is None else b
+        s_rel = sd / s_anc
+        b_rel = (bd - b_anc) / s_anc
+        return round(f * s_rel + b_rel, 3)
+
+    out: List[Dict[str, Any]] = []
+    for d, o, h, l, c, vol, amount, scale, off in reversed(rows):
+        o2, h2, l2, c2 = _adj(o, scale, off), _adj(h, scale, off), _adj(l, scale, off), _adj(c, scale, off)
+        if None in (o2, h2, l2, c2):
+            continue
+        bar: Dict[str, Any] = {"t": str(d), "o": o2, "h": h2, "l": l2, "c": c2, "v": float(vol or 0.0)}
+        a = _f(amount)
+        if a is not None:
+            bar["amount"] = a
+        out.append(bar)
+    return out or None
+
+
 def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str,
                             want: int, adjust: Optional[str],
                             *, owner: Any = None) -> Optional[Tuple[List[Dict[str, Any]], str]]:
+    if _C._is_sim_replay(ctx):
+        local = _local_daily_bars_replay(ctx, code, want, adjust=adjust, owner=owner) or []
+        sim_ctx = _C._sim_context(ctx)
+        as_of8 = str(getattr(sim_ctx, "as_of_date", "") or "")
+        sim_pack = _C._sim_kline_intraday_bar(ctx, code)
+        merged_today = False
+        if isinstance(sim_pack, dict):
+            if not local and isinstance(sim_pack.get("bars"), list):
+                for raw_b in sim_pack["bars"]:
+                    nb = _normalize_sim_bar(raw_b)
+                    if nb is not None:
+                        local.append(nb)
+            raw_today = sim_pack.get("today_bar") if "today_bar" in sim_pack else (
+                sim_pack if ("o" in sim_pack or "open" in sim_pack) else None
+            )
+            today_bar = _normalize_sim_bar(raw_today, fallback_date8=as_of8)
+            if today_bar is not None:
+                if local and str(local[-1]["t"])[:8] == today_bar["t"]:
+                    local[-1] = today_bar
+                    merged_today = True
+                elif not local or today_bar["t"] > str(local[-1]["t"])[:8]:
+                    local.append(today_bar)
+                    merged_today = True
+        if not local:
+            return None
+        trimmed = local[-want:] if len(local) > want else local
+        return trimmed, ("sim:local+intraday" if merged_today else "sim:local")
+
     fn = getattr(owner, "_local_daily_bars", None)
     local = fn(ctx, code, want) if callable(fn) else _local_daily_bars(ctx, code, want, owner=owner)
     if not local:

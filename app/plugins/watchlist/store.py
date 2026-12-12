@@ -7,10 +7,12 @@ import os
 import re
 import threading
 import time
+from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 
+from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.values import now_str
 
 PANEL = "watchlist"
@@ -46,6 +48,97 @@ def _opt(owner: Any, name: str, default: Any) -> Any:
     return getattr(owner, name, default) if owner is not None else default
 
 
+def _sim_context(ctx: Any = None) -> Any:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    if sim is not None:
+        fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        if callable(fn):
+            try:
+                cur = fn()
+                if cur is not None:
+                    return cur
+            except Exception:  # noqa: BLE001
+                pass
+    return _core_get_sim_context()
+
+
+def _is_sim_replay(ctx: Any = None) -> bool:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    fn = getattr(sim, "is_replay", None) if sim is not None else None
+    if callable(fn):
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            pass
+    return bool(_core_is_replay())
+
+
+def _sim_scope(ctx: Any = None, granularity: str = "stream") -> str:
+    if not _is_sim_replay(ctx):
+        return ""
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    fn = getattr(sim, "cache_scope", None) if sim is not None else None
+    if callable(fn):
+        try:
+            sc = str(fn(granularity) or "")
+            if sc and sc != "live":
+                return sc
+        except TypeError:
+            try:
+                sc = str(fn() or "")
+                if sc and sc != "live":
+                    return sc
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+    c = _sim_context(ctx)
+    wm = str(getattr(c, "daily_watermark", "") or getattr(c, "as_of_date", "") or "")
+    rev = int(bool(getattr(c, "reveal", False)))
+    if granularity == "daily":
+        return f"replay:d:{wm}:r{rev}"
+    sid = str(getattr(c, "session_id", "") or "")
+    d8 = str(getattr(c, "as_of_date", "") or "")
+    hms = str(getattr(c, "as_of_time", "") or "15:00:00")
+    return f"replay:{sid}:{d8}:{hms}:w{wm}:r{rev}"
+
+
+def _sim_now(ctx: Any = None) -> datetime:
+    if not _is_sim_replay(ctx):
+        return datetime.now()
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    eff_fn = getattr(sim, "effective_now", None) if sim is not None else None
+    if callable(eff_fn):
+        try:
+            dt = eff_fn()
+            if isinstance(dt, datetime):
+                return dt
+        except Exception:  # noqa: BLE001
+            pass
+    c = _sim_context(ctx)
+    d8 = str(getattr(c, "as_of_date", "") or "").replace("-", "")[:8]
+    hms = str(getattr(c, "as_of_time", "") or "15:00:00")
+    if len(hms) == 5:
+        hms += ":00"
+    if len(d8) == 8 and d8.isdigit():
+        try:
+            return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def _sim_now_str(ctx: Any = None) -> str:
+    if not _is_sim_replay(ctx):
+        return now_str()
+    return _sim_now(ctx).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _scoped_key(key: str, ctx: Any = None, granularity: str = "stream") -> str:
+    scope = _sim_scope(ctx, granularity=granularity)
+    return f"{scope}|{key}" if scope else key
+
+
 def _to_ts_code(code: Any) -> Optional[str]:
     """6 位码 → ts_code；已是 ts_code 原样返回；非法 → None（含 15x 深市 ETF、920x 北交所）。"""
     if not code:
@@ -68,17 +161,19 @@ def _to_ts_code(code: Any) -> Optional[str]:
     return None
 
 
-def _cache_get(key: str, ttl: float = CACHE_TTL_S) -> Tuple[bool, Any]:
+def _cache_get(key: str, ttl: float = CACHE_TTL_S, ctx: Any = None) -> Tuple[bool, Any]:
+    ck = _scoped_key(key, ctx=ctx)
     with _CACHE_LOCK:
-        hit = _CACHE.get(key)
+        hit = _CACHE.get(ck)
     if hit is None:
         return False, None
     return ((time.monotonic() - hit[0]) < ttl), hit[1]
 
 
-def _cache_put(key: str, value: Any) -> None:
+def _cache_put(key: str, value: Any, ctx: Any = None) -> None:
+    ck = _scoped_key(key, ctx=ctx)
     with _CACHE_LOCK:
-        _CACHE[key] = (time.monotonic(), value)
+        _CACHE[ck] = (time.monotonic(), value)
         if len(_CACHE) > 4096:
             _CACHE.clear()
 
@@ -88,20 +183,24 @@ def _disk_get(key: str) -> Any:
         return _DISK["items"].get(key, _MISS)
 
 
-def _is_cached(key: str, ttl: float = DB_TTL_S, persist: bool = True) -> bool:
-    ok, _ = _cache_get(key, ttl)
+def _is_cached(key: str, ttl: float = DB_TTL_S, persist: bool = True, ctx: Any = None) -> bool:
+    if _is_sim_replay(ctx):
+        persist = False
+    ok, _ = _cache_get(key, ttl, ctx=ctx)
     if ok:
         return True
     if persist:
         hit = _disk_get(key)
         if hit is not _MISS:
-            _cache_put(key, hit)
+            _cache_put(key, hit, ctx=ctx)
             return True
     return False
 
 
-def _store_cached(key: str, value: Any, persist: bool = True) -> None:
-    _cache_put(key, value)
+def _store_cached(key: str, value: Any, persist: bool = True, ctx: Any = None) -> None:
+    if _is_sim_replay(ctx):
+        persist = False
+    _cache_put(key, value, ctx=ctx)
     if persist:
         _disk_put(key, value)
 
@@ -112,17 +211,19 @@ def _chunks(seq: List[str], size: int = 400) -> Iterable[List[str]]:
 
 
 def _cached(key: str, build: Callable[[], Any], ttl: float = CACHE_TTL_S,
-            persist: bool = False) -> Any:
-    ok, val = _cache_get(key, ttl)
+            persist: bool = False, ctx: Any = None) -> Any:
+    if _is_sim_replay(ctx):
+        persist = False
+    ok, val = _cache_get(key, ttl, ctx=ctx)
     if ok:
         return val
     if persist:
         hit = _disk_get(key)
         if hit is not _MISS:
-            _cache_put(key, hit)
+            _cache_put(key, hit, ctx=ctx)
             return hit
     val = build()
-    _cache_put(key, val)
+    _cache_put(key, val, ctx=ctx)
     if persist:
         _disk_put(key, val)
     return val
@@ -193,6 +294,8 @@ def _db_stamps(ctx: Any) -> Dict[str, List[int]]:
 
 
 def _disk_ensure(ctx: Any, owner: Any = None) -> None:
+    if _is_sim_replay(ctx):
+        return
     cache_owner = id(ctx)
     if (_DISK["loaded"] and _DISK["owner"] == cache_owner
             and time.monotonic() < float(_DISK["next_check"] or 0)):
@@ -235,6 +338,8 @@ def _disk_put(key: str, value: Any) -> None:
 
 
 def _disk_flush(ctx: Any, owner: Any = None) -> None:
+    if _is_sim_replay(ctx):
+        return
     ver = _opt(owner, "_DISK_VERSION", _DISK_VERSION)
     with _DISK_LOCK:
         if not _DISK["dirty"] or _DISK["owner"] != id(ctx):
@@ -302,7 +407,7 @@ def _write_doc(ctx: Any, payload: Dict[str, Any]) -> None:
         raise HTTPException(status_code=500, detail="watchlist 未在 data.write 声明：%s" % (exc,))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503, detail="watchlist 写入失败：%s" % (exc,))
-    _reset_cache("payload:")
+    _reset_cache(_scoped_key("payload:", ctx=ctx))
 
 
 def _read_panel_opt(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
@@ -411,7 +516,7 @@ def _save(ctx: Any, doc: Dict[str, Any], items: List[Dict[str, Any]],
     meta = dict(meta_src)
     meta["schema_version"] = meta.get("schema_version") or "1.0.0"
     meta["document_type"] = meta.get("document_type") or "watchlist"
-    meta["updated_at"] = now_str()
+    meta["updated_at"] = _sim_now_str(ctx) if _is_sim_replay(ctx) else now_str()
     meta["source"] = "server"
 
     payload: Dict[str, Any] = dict(doc)

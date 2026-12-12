@@ -127,8 +127,9 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None,
         }
     code = _C._to_ts(ctx, ts_code)
     glb = _C._glb(ctx, code) if code else ""
-    postclose = _C._is_postclose(ctx)
-    today8 = _C._cache_date8(ctx) if postclose else datetime.now().strftime("%Y%m%d")
+    in_replay = _C._is_sim_replay(ctx)
+    postclose = _C._is_postclose(ctx) and (not in_replay)
+    today8 = _C._cache_date8(ctx) if postclose else _C._sim_now(ctx).strftime("%Y%m%d")
     cache_name = ""
     if code and postclose and not str(date or "").strip():
         cache_name = "intraday_root_%s_%s" % (glb, today8)

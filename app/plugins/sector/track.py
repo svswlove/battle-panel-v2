@@ -62,7 +62,7 @@ def _in_continuous_auction(now: Optional[_dt.datetime] = None) -> bool:
 
 
 def _track_stale(last_ts: Any, now: Optional[_dt.datetime] = None) -> tuple:
-    now = now or _dt.datetime.now()
+    now = now or _store._sim_now()
     if not _in_continuous_auction(now):
         return False, ""
     if not last_ts:
@@ -170,6 +170,14 @@ def _is_idx_freeze_window(ctx: Any, date8: str, now_dt: Optional[_dt.datetime] =
 
 def idx_series_map(ctx: Any, date8: str, owner: Any = None,
                    now_dt: Optional[_dt.datetime] = None) -> Dict[str, List[tuple]]:
+    if _store._is_sim_replay(ctx):
+        codes = getattr(owner, "IDX_CODES", IDX_CODES) if owner is not None else IDX_CODES
+        out_sim: Dict[str, List[tuple]] = {}
+        for code in codes:
+            s = _idx_series_one(ctx, code, date8)
+            if s:
+                out_sim[code] = s
+        return out_sim
     lock = getattr(owner, "_IDX_LOCK", _IDX_LOCK) if owner is not None else _IDX_LOCK
     cache = getattr(owner, "_IDX_CACHE", _IDX_CACHE) if owner is not None else _IDX_CACHE
     ttl = float(getattr(owner, "IDX_CACHE_TTL", IDX_CACHE_TTL) if owner is not None else IDX_CACHE_TTL)
@@ -212,7 +220,7 @@ def fill_idx_chg(ctx: Any, snaps: Any, date8: str,
     out: List[Dict[str, Any]] = []
     if not isinstance(snaps, list):
         return out
-    today = today8 or _dt.date.today().strftime("%Y%m%d")
+    today = today8 or _store._sim_now(ctx).strftime("%Y%m%d")
     need = [s for s in snaps if isinstance(s, dict) and not isinstance(s.get("idx_chg"), dict)]
     fn_map = getattr(owner, "idx_series_map", None) if owner is not None else None
     series: Dict[str, List[tuple]] = (
@@ -252,9 +260,13 @@ def build_sector_intraday(ctx: Any, codes: Any) -> Dict[str, Any]:
              "codes": {c: {"name": c, "points": [], "count": 0, "ok": False} for c in want}}
     data = _panel_opt(ctx, TRACK_PANEL)
     if data is None or not isinstance(data.get("dates"), dict):
+        if _store._is_sim_replay(ctx):
+            empty["sim_sealed"] = True
         return empty
     keys = list(data["dates"].keys())
     if not keys:
+        if _store._is_sim_replay(ctx):
+            empty["sim_sealed"] = True
         return empty
     d = max(keys, key=_dkey)
     snaps = data["dates"].get(d) or []
@@ -293,12 +305,19 @@ def _track_skeleton(ctx: Any, date: Any = "") -> Dict[str, Any]:
 
 
 def build_sector_track(ctx: Any, date: Any, owner: Any = None) -> Dict[str, Any]:
+    in_replay = _store._is_sim_replay(ctx)
     data = _panel_opt(ctx, TRACK_PANEL)
     if data is None or not isinstance(data.get("dates"), dict):
-        return _track_skeleton(ctx, date)
+        sk = _track_skeleton(ctx, date)
+        if in_replay:
+            sk["sim_sealed"] = True
+        return sk
     keys = list(data["dates"].keys())
     if not keys:
-        return _track_skeleton(ctx, date)
+        sk = _track_skeleton(ctx, date)
+        if in_replay:
+            sk["sim_sealed"] = True
+        return sk
     want = _dkey(date) if date else ""
     d = next((k for k in keys if _dkey(k) == want), None) or max(keys, key=_dkey)
     snaps = data["dates"].get(d) or []

@@ -161,10 +161,12 @@ def build_quote5(ctx: Any, ts_code: str, *, include_ok: bool = False) -> Dict[st
     """五档盘口（plugin 版含 `ok` 字段，root 版不含 `ok` 字段）。"""
     code, glb = _resolve_code_and_glb(ctx, ts_code, plugin_mode=include_ok)
     q = _qs(ctx)
-    postclose = _C._is_postclose(ctx)
+    in_replay = _C._is_sim_replay(ctx)
+    sim_scope = _C._sim_scope(ctx, "stream")
+    postclose = _C._is_postclose(ctx) and (not in_replay)
     cache_d8 = _C._cache_date8(ctx)
     mode_tag = "p" if include_ok else "r"
-    memo_key = (id(ctx), id(q), mode_tag, glb, cache_d8)
+    memo_key = (id(ctx), id(q), mode_tag, glb, cache_d8, sim_scope)
     cache_name = "quote5_%s_%s_%s" % (mode_tag, glb, cache_d8) if postclose else ""
     if postclose:
         hit_mem = _q5_memo_get(memo_key, ctx, q)
@@ -190,7 +192,7 @@ def build_quote5(ctx: Any, ts_code: str, *, include_ok: bool = False) -> Dict[st
         "quote_time": None, "asks": [], "bids": [],
         "stats": {"now_vol": None, "total_vol": None, "outer": None, "inner": None,
                   "turnover": None, "vol_ratio": None},
-        "ticks": [], "asof": _now_str(), "source": "eltdx:depth(0x0547)+ticks(0x0fc5)",
+        "ticks": [], "asof": _C._sim_now_str(ctx), "source": "eltdx:depth(0x0547)+ticks(0x0fc5)",
     }
     if include_ok:
         out["ok"] = rec is not None
@@ -291,14 +293,14 @@ def build_volume_profile(ctx: Any, ts_code: str, until: Optional[str] = None,
             "pre_close": pre_close,
             "limit_up": round(float(aux["limit_up"]), 3) if aux.get("limit_up") else None,
             "limit_down": round(float(aux["limit_down"]), 3) if aux.get("limit_down") else None,
-            "until": hm, "asof": _now_str(), "source": "eltdx:ticks(0x0fc5)",
+            "until": hm, "asof": _C._sim_now_str(ctx), "source": "eltdx:ticks(0x0fc5)",
         }
     auxd = _pre_close_limit(ctx, glb, aux)
     return {
         "code": code, "buckets": rows,
         "max_v": max((r["v"] for r in rows), default=0), "total_v": total,
         "pre_close": auxd["pre_close"], "limit_up": auxd["limit_up"],
-        "limit_down": auxd["limit_down"], "asof": _now_str(),
+        "limit_down": auxd["limit_down"], "asof": _C._sim_now_str(ctx),
         "source": "eltdx:ticks(0x0fc5)",
     }
 
@@ -319,7 +321,7 @@ def build_volume_ticks(ctx: Any, ts_code: str, *, plugin_mode: bool = False) -> 
     out: Dict[str, Any] = {
         "code": code, "pre_close": auxd["pre_close"],
         "limit_up": auxd["limit_up"], "limit_down": auxd["limit_down"],
-        "rows": [], "asof": _now_str(), "source": "eltdx:ticks(0x0fc5)",
+        "rows": [], "asof": _C._sim_now_str(ctx), "source": "eltdx:ticks(0x0fc5)",
     }
     slots = _slots()
     idx = {hhmm: i for i, hhmm in enumerate(slots)}

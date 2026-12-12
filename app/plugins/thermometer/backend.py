@@ -38,6 +38,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Query
 
 from app.core import paths
+from app.core.contract import get_sim_context, is_replay
 
 # 兄弟模块加载（与 emotion / concept 同款三级兜底）：生产时 core 用 spec_from_file_location
 # 加载 backend，本模块没有父包；pytest 里走 app.plugins.thermometer 包导入。
@@ -82,14 +83,35 @@ _INDEX_FLOW_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None, "ctx_id": 0}
 _DEFAULT_CTX: Any = None
 
 
+def _sim_watermark(ctx: Any = None) -> tuple[bool, str]:
+    """回放态返回 `(True, W_daily)`；实盘态返回 `(False, "")`。"""
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        if not sim.is_replay():
+            return False, ""
+        wm_fn = getattr(sim, "daily_watermark", None)
+        wm = str(wm_fn() or "") if callable(wm_fn) else ""
+        wm = wm.replace("-", "")[:8]
+        return True, (wm if len(wm) == 8 and wm.isdigit() else "")
+    if not is_replay():
+        return False, ""
+    sc = get_sim_context()
+    wm = str(getattr(sc, "daily_watermark", "") or "").replace("-", "")[:8]
+    return True, (wm if len(wm) == 8 and wm.isdigit() else "")
+
+
 def _index_flow(ctx: Any = None) -> Dict[str, Any]:
     """【降级路径】取全A指数 880008 最近 5 日主力资金（经 `ctx.quotes.money_flow_daily`，**一次请求**）。
 
     只在 L2 历史序列（panel 白名单 `FLOW_SERIES_NAME`）读不到时调用；正常路径不发这个请求。
+    回放态彻底禁用实时外部兜底且绝不读写 `_INDEX_FLOW_CACHE`。
     返回 `{"rows": [{date, main_ratio, main_net, amount}, ...], "reason": ""}`，行已按日期升序。
     eltdx 不可用 / 超时 / 空 → rows=[] + reason（页面把该项标「缺分位」，不编）。
     """
     active = ctx if ctx is not None else _DEFAULT_CTX
+    in_replay, _ = _sim_watermark(active)
+    if in_replay:
+        return {"rows": [], "reason": "回放态已禁用实时主力资金外部兜底"}
     ctx_id = id(active) if active is not None else 0
     now = time.time()
     cached = _INDEX_FLOW_CACHE.get("doc")
@@ -220,12 +242,22 @@ def register(ctx) -> APIRouter:
     @router.get("/meta")
     def meta() -> Dict[str, Any]:
         """口径元信息：断点日期、序列库行数与三项/四项计数。只读白名单文件。"""
+        in_replay, wm8 = _sim_watermark(ctx)
         try:
             doc = ctx.panel_json("panic_breadth")
         except (PermissionError, FileNotFoundError) as exc:
             return _degraded("%s: %s" % (type(exc).__name__, exc))
         if not isinstance(doc, dict):
             return _degraded("panic_breadth.json 结构不符（顶层不是对象）")
+        if in_replay:
+            raw_series = doc.get("series") or []
+            sliced = [
+                r for r in raw_series
+                if isinstance(r, dict)
+                and wm8
+                and str(r.get("date") or "").replace("-", "")[:8] <= wm8
+            ]
+            doc = dict(doc, series=sliced)
         return caliber(doc)
 
     @router.get("/dims")
@@ -243,6 +275,7 @@ def register(ctx) -> APIRouter:
         位置序列（`ctx.data_dir` 下的盘后产物）与主力资金序列（`data/panel/`，走 panel 白名单
         `index_flow_series_880008`）都是只读文件，插件不连行情源。
         """
+        in_replay, wm8 = _sim_watermark(ctx)
         conn = ctx.db_read("track_pool.db")
         try:
             rows = _dims.load_sentiment(conn)
@@ -250,16 +283,25 @@ def register(ctx) -> APIRouter:
                 return {"ok": False, "reason": "track_pool.db::sentiment 里没有 ts='close' 行",
                         "dims": [], "missing": []}
             # 三个只读序列：龙虎榜（hithink 缓存）+ 位置（880008）+ 主力资金（L2 历史序列）；两融已移出
-            dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME)
-            index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE)
-            # 主力资金：优先读 panel 白名单里的 L2 历史序列（507 条 → 250 日分位）；读不到才退回一次实时请求
+            if in_replay:
+                dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME, max_date8=wm8)
+                index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE, max_date8=wm8)
+            else:
+                dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME)
+                index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE)
+            # 主力资金：优先读 panel 白名单里的 L2 历史序列（507 条 → 250 日分位）；读不到才退回一次实时请求（回放态禁用）
             try:
-                flow_series = _dims.parse_index_flow_series(ctx.panel_json(FLOW_SERIES_NAME))
+                raw_flow = ctx.panel_json(FLOW_SERIES_NAME)
+                flow_series = (
+                    _dims.parse_index_flow_series(raw_flow, max_date8=wm8)
+                    if in_replay
+                    else _dims.parse_index_flow_series(raw_flow)
+                )
             except (FileNotFoundError, PermissionError, ValueError) as exc:
                 # 白名单未登记 / 文件缺失 / 顶层不是对象 → 降级，不抛到页面
                 flow_series = {"rows": [], "meta": {}, "latest": {},
                                "reason": "主力资金序列不可读（%s: %s）" % (type(exc).__name__, exc)}
-            index_flow = None if flow_series["rows"] else _index_flow(ctx)
+            index_flow = None if (flow_series["rows"] or in_replay) else _index_flow(ctx)
             return _dims.build_dims(
                 rows, index,
                 promo_rate=promo_rate,

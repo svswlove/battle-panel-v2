@@ -22,7 +22,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter
 
-from app.shared.panel_io import read_panel_or_404 as _panel_or_404
+from app.shared.panel_io import read_panel as _panel, read_panel_or_404 as _panel_or_404
 from app.shared.plugin_kit import load_sibling_module
 
 
@@ -65,6 +65,11 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/dashboard")
     def dashboard() -> Dict[str, Any]:
+        if _gates._is_sim_replay(ctx):
+            doc = _panel(ctx, "dashboard")
+            if isinstance(doc, dict) and doc:
+                return doc
+            return _gates.build_replay_dashboard(ctx)
         return _panel_or_404(ctx, "dashboard")
 
     @router.get("/gates")

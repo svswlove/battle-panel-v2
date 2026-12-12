@@ -36,6 +36,18 @@ build_search = _search.build_search
 
 def build_status(ctx: Any) -> Dict[str, Any]:
     """引擎状态徽章（旧端 `api_status` 同字段）。"""
+    if _gates._is_sim_replay(ctx):
+        return {
+            "code": "RUNNING",
+            "label": "回放推演",
+            "state": "ARMED",
+            "mode": "REPLAY",
+            "kill_switch_active": False,
+            "kill_reason": None,
+            "trade_mode": "paper",
+            "sim_replay": True,
+            "updated_at": _gates._sim_now_str(ctx),
+        }
     dashboard = _panel(ctx, "dashboard") or {}
     engine = dashboard.get("engine") or {}
     kill = engine.get("kill_switch") or {}

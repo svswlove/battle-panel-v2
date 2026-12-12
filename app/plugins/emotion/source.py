@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core import paths
+from app.core.contract import get_sim_context, is_replay
 
 # 兄弟模块加载（与 concept / paper 插件同款三级兜底）：生产时 core 用
 # `spec_from_file_location("_panel_v2_plugin_emotion_backend", ...)` 加载 backend，本模块没有父包，
@@ -174,12 +175,47 @@ def _ladder_levels(payload: Any) -> Optional[Dict[int, set]]:
     return levels
 
 
+def _sim_watermark() -> Tuple[bool, str]:
+    """回放态返回 `(True, daily_watermark)`；实盘态返回 `(False, "")`。"""
+    if not is_replay():
+        return False, ""
+    sc = get_sim_context()
+    wm = str(getattr(sc, "daily_watermark", "") or "").replace("-", "")[:8]
+    return True, (wm if len(wm) == 8 and wm.isdigit() else "")
+
+
 def load_pool() -> Tuple[Dict[str, Dict[int, set]], Dict[str, str]]:
     """加载全部涨停池：{YYYYMMDD: {连板数: {代码}}} + 每日来源。
 
     优先 `limitup`（全池，35 个文件）；缺失日期用 `ladder`（30 天窗口，只有 2 板以上）补。
+    回放态严格隔离 `_FILE_CACHE` 并只收 `date <= W_daily` 的文件。
     """
+    in_replay, wm8 = _sim_watermark()
     base = cache_dir()
+    if in_replay:
+        if not wm8:
+            return {}, {}
+        pool_r: Dict[str, Dict[int, set]] = {}
+        source_r: Dict[str, str] = {}
+        if base.is_dir():
+            for name in sorted(os.listdir(base)):
+                m = LIMITUP_RE.search(name)
+                if not m or m.group(1) > wm8:
+                    continue
+                levels = _limitup_levels(_read_json(base / name))
+                if levels:
+                    pool_r[m.group(1)] = levels
+                    source_r[m.group(1)] = "limitup"
+            for name in sorted(os.listdir(base)):
+                m = LADDER_RE.search(name)
+                if not m or m.group(1) > wm8 or m.group(1) in pool_r:
+                    continue
+                levels = _ladder_levels(_read_json(base / name))
+                if levels:
+                    pool_r[m.group(1)] = levels
+                    source_r[m.group(1)] = "ladder"
+        return pool_r, source_r
+
     sig = _dir_signature(base, LIMITUP_RE) + _dir_signature(base, LADDER_RE)
     cached = _FILE_CACHE.get("pool")
     if cached and cached[0] == sig and (time.time() - cached[1]) < CACHE_TTL_S:
@@ -286,7 +322,25 @@ def load_promotions(conn) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any]]:
 
 def sector_ladder_totals() -> Dict[str, float]:
     """{YYYYMMDD: limitup_total}（`sector_ladder_*.json`），供与 zt_total 逐日比对。"""
+    in_replay, wm8 = _sim_watermark()
     base = panel_dir()
+    if in_replay:
+        if not wm8:
+            return {}
+        out_r: Dict[str, float] = {}
+        if base.is_dir():
+            for name in os.listdir(base):
+                m = SECTOR_LADDER_RE.search(name)
+                if not m or m.group(1) > wm8:
+                    continue
+                payload = _read_json(base / name)
+                if isinstance(payload, dict) and payload.get("limitup_total") is not None:
+                    try:
+                        out_r[m.group(1)] = float(payload["limitup_total"])
+                    except (TypeError, ValueError):
+                        continue
+        return out_r
+
     sig = _dir_signature(base, SECTOR_LADDER_RE)
     cached = _FILE_CACHE.get("ladder_totals")
     if cached and cached[0] == sig and (time.time() - cached[1]) < CACHE_TTL_S:

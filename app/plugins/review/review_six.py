@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.core import paths
+from app.core.contract import get_sim_context, is_replay
 
 DATED_RE = re.compile(r"^review_six_cells_(\d{8})\.json$")
 DATED_FMT = "review_six_cells_%s.json"
@@ -38,6 +39,26 @@ LATEST_NAME = "review_six_cells_latest.json"
 
 class ReviewSixError(Exception):
     """产物缺失 / 日期非法 / 源日期不自洽。"""
+
+
+class ReviewSixSealedError(ReviewSixError):
+    """回放态下请求当日（破壁揭晓前）或未来六格产物，封存禁读（423 Locked）。"""
+
+    def __init__(self, detail: str, *, as_of_date: str = "", reveal: bool = False) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.as_of_date = as_of_date
+        self.reveal = reveal
+
+
+def _sim_cutoff() -> tuple[bool, str, bool]:
+    """返回 `(in_replay, as_of_iso, reveal)`。"""
+    if not is_replay():
+        return False, "", True
+    sc = get_sim_context()
+    d8 = str(getattr(sc, "as_of_date", "") or "").strip()
+    iso = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}" if len(d8) == 8 and d8.isdigit() else ""
+    return True, iso, bool(getattr(sc, "reveal", False))
 
 
 def panel_dir() -> Path:
@@ -61,7 +82,7 @@ def _norm_date(raw: Optional[str]) -> Optional[str]:
 
 
 def available_dates() -> List[str]:
-    """已落盘的产物日期，升序（YYYY-MM-DD）。"""
+    """已落盘的产物日期，升序（YYYY-MM-DD）；回放态自动过滤未揭晓/未来日期。"""
     out: List[str] = []
     for p in panel_dir().glob("review_six_cells_*.json"):
         m = DATED_RE.match(p.name)
@@ -69,7 +90,15 @@ def available_dates() -> List[str]:
             continue
         d8 = m.group(1)
         out.append(f"{d8[:4]}-{d8[4:6]}-{d8[6:]}")
-    return sorted(out)
+    out.sort()
+    in_replay, as_of_iso, reveal = _sim_cutoff()
+    if not in_replay:
+        return out
+    if not as_of_iso:
+        return []
+    if reveal:
+        return [d for d in out if d <= as_of_iso]
+    return [d for d in out if d < as_of_iso]
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
@@ -116,12 +145,60 @@ def _check_sources(doc: Dict[str, Any]) -> None:
 
 
 def load(date: Optional[str] = None) -> Dict[str, Any]:
-    """读指定日期；date 为空读 `_latest`。
+    """读指定日期；date 为空读 `_latest`（回放态按水线读允许的最新按日产物，绝不读实时 `_latest`）。
 
     返回产物原文 + 附加 `available_dates`（列表）与 `artifact`（'latest' 或 'YYYY-MM-DD'）。
-    缺文件 → ReviewSixError（HTTP 层映射 404）；不自洽 → ReviewSixError（映射 500）。
+    缺文件 → ReviewSixError（HTTP 层映射 404）；封存 → ReviewSixSealedError（423）；不自洽 → ReviewSixError（映射 500）。
     """
+    in_replay, as_of_iso, reveal = _sim_cutoff()
     dates = available_dates()
+    if in_replay:
+        if date:
+            norm = _norm_date(date)
+            if not as_of_iso or (not reveal and norm and norm >= as_of_iso):
+                msg = (
+                    "当日复盘已封存，请推进至 15:00 并点击「破壁揭晓」解锁"
+                    if (as_of_iso and norm == as_of_iso)
+                    else "未来复盘已封存，不可提前剧透"
+                )
+                raise ReviewSixSealedError(msg, as_of_date=as_of_iso, reveal=reveal)
+            if reveal and norm and norm > as_of_iso:
+                raise ReviewSixSealedError(
+                    "未来复盘已封存，不可提前剧透", as_of_date=as_of_iso, reveal=reveal
+                )
+            path = panel_dir() / (DATED_FMT % norm.replace("-", ""))
+            if not path.is_file():
+                raise ReviewSixError(
+                    f"没有 {norm} 的六格产物（已有：{', '.join(dates) or '无'}）")
+            doc = _read_json(path)
+            artifact = norm
+        else:
+            if not dates:
+                msg = (
+                    "当日复盘已封存，请推进至 15:00 并点击「破壁揭晓」解锁"
+                    if not reveal
+                    else f"没有 {as_of_iso or '当前回放日'} 及之前的六格产物"
+                )
+                raise ReviewSixSealedError(msg, as_of_date=as_of_iso, reveal=reveal)
+            pick_d = dates[-1]
+            path = panel_dir() / (DATED_FMT % pick_d.replace("-", ""))
+            doc = _read_json(path)
+            artifact = pick_d
+        _check_sources(doc)
+        target = _norm_date((doc.get("meta") or {}).get("target_date"))
+        if date and target != _norm_date(date):
+            raise ReviewSixError(f"产物目标日 {target} ≠ 请求日 {date}")
+        if target and as_of_iso and ((not reveal and target >= as_of_iso) or (reveal and target > as_of_iso)):
+            raise ReviewSixSealedError(
+                "当日复盘已封存，请推进至 15:00 并点击「破壁揭晓」解锁",
+                as_of_date=as_of_iso,
+                reveal=reveal,
+            )
+        out = dict(doc)
+        out["available_dates"] = dates
+        out["artifact"] = artifact
+        return out
+
     if date:
         norm = _norm_date(date)
         path = panel_dir() / (DATED_FMT % norm.replace("-", ""))

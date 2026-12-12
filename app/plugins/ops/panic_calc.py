@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import paths
+from app.core.contract import get_sim_context, is_replay
 from app.shared.plugin_kit import CtxBinder
 
 # 旧仓生产者（口径唯一源）
@@ -65,6 +66,68 @@ def bind_ctx(ctx: Any) -> None:
 
 def _active_ctx(ctx: Any = None) -> Any:
     return _BINDER.active(ctx)
+
+
+def _is_sim_replay(ctx: Any = None) -> bool:
+    active = _active_ctx(ctx)
+    sim = getattr(active, "sim", None) if active is not None else None
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
+def _sim_watermark8(ctx: Any = None) -> str:
+    active = _active_ctx(ctx)
+    sim = getattr(active, "sim", None) if active is not None else None
+    if sim is not None and callable(getattr(sim, "daily_watermark", None)):
+        try:
+            wm = str(sim.daily_watermark() or "").replace("-", "")[:8]
+            if len(wm) == 8 and wm.isdigit():
+                return wm
+        except Exception:  # noqa: BLE001
+            pass
+    sc = get_sim_context()
+    wm = str(getattr(sc, "daily_watermark", "") or "").replace("-", "")[:8]
+    return wm if len(wm) == 8 and wm.isdigit() else ""
+
+
+def _sim_now(ctx: Any = None) -> datetime:
+    if not _is_sim_replay(ctx):
+        return datetime.now()
+    active = _active_ctx(ctx)
+    sim = getattr(active, "sim", None) if active is not None else None
+    if sim is not None and callable(getattr(sim, "effective_now", None)):
+        try:
+            dt = sim.effective_now()
+            if isinstance(dt, datetime):
+                return dt
+        except Exception:  # noqa: BLE001
+            pass
+    sc = get_sim_context()
+    d8 = str(getattr(sc, "as_of_date", "") or "")
+    hms = str(getattr(sc, "as_of_time", "") or "") or "15:00:00"
+    if len(d8) == 8 and d8.isdigit():
+        try:
+            return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def _slice_store_doc(doc: dict[str, Any], wm8: str) -> dict[str, Any]:
+    """按 `<= wm8` 对恐慌广度序列做防御性浅拷贝切片（绝不修改入参或全局 `_STORE`）。"""
+    if not isinstance(doc, dict):
+        return {"meta": {}, "series": []}
+    if not wm8:
+        return {"meta": dict(doc.get("meta") or {}), "series": []}
+    series = [
+        r for r in (doc.get("series") or [])
+        if isinstance(r, dict) and str(r.get("date") or "").replace("-", "")[:8] <= wm8
+    ]
+    return {"meta": dict(doc.get("meta") or {}), "series": series}
 
 # 旧端常量（`engine/server.py:1030-1031`）
 PANIC_SNAP_TTL_S = 2.8          # 面板 3s 一刷 → 同一拍内只取一次数
@@ -138,10 +201,22 @@ def store_file() -> Path:
 def load_store_doc() -> dict[str, Any]:
     """读序列库（按 mtime 缓存：文件不变不重解析）。缺失/损坏 → `{"meta": {}, "series": []}`。
 
-    与旧端 `load_store()` 同口径（`OSError`/`ValueError` → 空库；`series` 不是 list → 空库），
-    但**自己读文件**而不调旧仓那个函数：它内部用旧仓自己的 `store_path()`，会绕过核心白名单。
-    读文件不是口径（分位/评分仍全走旧仓）。
+    回放态下严格隔离全局 `_STORE`，走 `ctx.panel_json("panic_breadth")` 并按 `<= W_daily` 切片临时返回，
+    绝不覆写或污染实盘全局 `_STORE`。
     """
+    if _is_sim_replay():
+        active_ctx = _active_ctx()
+        wm8 = _sim_watermark8(active_ctx)
+        pfn = getattr(active_ctx, "panel_json", None) if active_ctx is not None else None
+        if callable(pfn):
+            try:
+                raw = pfn("panic_breadth")
+                if isinstance(raw, dict):
+                    return _slice_store_doc(raw, wm8)
+            except Exception:  # noqa: BLE001 - Fail-Closed 时安全降级为空库
+                return {"meta": {}, "series": []}
+        return {"meta": {}, "series": []}
+
     path = store_file()
     try:
         mtime = os.path.getmtime(path)
@@ -176,10 +251,10 @@ def _normalize_snap_code(raw: Any) -> str:
 def snapshot(quotes: Any) -> dict[str, Any]:
     """880005/880006/880009 eltdx 快照（TTL 2.8s + 单飞锁），不可达 → `{}`。
 
-    旧端 `_panic_snapshot()`（`engine/server.py:1124`）的等价重写：取数从
-    `fetch_880_snapshot()`（自建 TdxClient）换成 `ctx.quotes`（进程单例连接），
-    字段映射与降级语义逐条照搬（拿不到就给空 dict，端点再降级到序列库，不编造）。
+    回放态下严格隔离全局 `_SNAP` 并直接返回 `{}`（绝不污染实盘快照缓存）。
     """
+    if _is_sim_replay():
+        return {}
     now = time.time()
     if now - _SNAP["at"] < PANIC_SNAP_TTL_S:
         return _SNAP["data"] or {}
@@ -385,7 +460,32 @@ def vol_state(row: dict) -> str:
 
 
 def stage() -> dict[str, Any] | None:
-    """当前六阶段标签：经 `ctx.db_read('track_pool.db')` 只读 `sentiment`（60s 缓存），不可得 → None。"""
+    """当前六阶段标签：经 `ctx.db_read('track_pool.db')` 只读 `sentiment`（60s 缓存），不可得 → None。
+
+    回放态下绕过并绝不覆写全局 `_STAGE`，直接从已被 Core 时间帷幕截断的 `track_pool.db` 临时读取。
+    """
+    if _is_sim_replay():
+        active_ctx = _active_ctx()
+        db_read = getattr(active_ctx, "db_read", None) if active_ctx is not None else None
+        if not callable(db_read):
+            return None
+        conn = None
+        try:
+            conn = db_read("track_pool.db")
+            row = conn.execute("select trade_date, stage from sentiment where ts='close' "
+                               "order by trade_date desc limit 1").fetchone()
+            if row is None:
+                row = conn.execute("select trade_date, stage from sentiment "
+                                   "order by trade_date desc limit 1").fetchone()
+            if row:
+                return {"date": str(row[0]), "label": row[1]}
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            if conn is not None:
+                conn.close()
+        return None
+
     now = time.time()
     if now - _STAGE["at"] < PANIC_STAGE_TTL_S:
         return _STAGE["data"]
@@ -422,14 +522,9 @@ def _intraday_path():
 
 
 def intraday_series(store_doc, day8, legacy=None):
-    """当日恐慌分时 → [{t, value, up_pct, limit_down_pct, limit_down, median_pct, state}]。
-
-    数据源：`data/panel/panic_intraday.json`（tick_feed 每 60s 落一个原始点，见
-    `engine/executor/panic_intraday.py`）；**分位与恐慌值不落盘**，在这里用日频历史现算：
-    直接调旧仓 `score_row`（与日频同一函数、同 250 窗口、同 MIN_SAMPLE），不另写公式。
-    缺项（该分钟没取到跌停/中位）→ 该点 value=None（前端断线，不插值、不补 0）。
-    文件不存在/不是当日 → []（前端如实显示「当日无记录」）。
-    """
+    """当日恐慌分时 → [{t, value, up_pct, limit_down_pct, limit_down, median_pct, state}]。"""
+    if _is_sim_replay():
+        return []
     try:
         with open(_intraday_path(), encoding="utf-8") as f:
             doc = json.load(f)
@@ -635,6 +730,12 @@ def payload(quotes: Any, store_doc: dict[str, Any] | None = None,
     """端点主路径：读库 → (需要时)取快照 → 装配。"""
     token = _CTX_VAR.set(ctx) if ctx is not None else None
     try:
+        in_replay = _is_sim_replay(ctx)
+        if in_replay:
+            wm8 = _sim_watermark8(ctx)
+            doc = _slice_store_doc(store_doc, wm8) if isinstance(store_doc, dict) else load_store_doc()
+            now_dt = now_dt or _sim_now(ctx)
+            return build_payload(doc, {}, stage(), now_dt)
         doc = store_doc if isinstance(store_doc, dict) else load_store_doc()
         now_dt = now_dt or datetime.now()
         kind, day8 = session_kind(now_dt)

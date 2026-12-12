@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
 import os
 import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from fastapi import HTTPException
+
+from app.core.contract import get_sim_context, is_replay
 
 AMV_DB = "amv_board.db"
 POOL_DB = "ths_board.db"
@@ -284,7 +287,66 @@ def _top_set(conn: Any, ds: Optional[str], level: str, n: int, owner: Any = None
     return {c for c, _ in pool[:_top_k(len(pool))]}
 
 
+def _is_sim_replay(ctx: Any) -> bool:
+    """当前是否处于时光机回放态（实盘与未注入 sim 时返回 False）。"""
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
+def _sim_scope(ctx: Any, granularity: str = "daily") -> str:
+    """缓存隔离键：实盘恒 `""`，回放态返回 `ctx.sim.cache_scope(granularity)`。"""
+    if not _is_sim_replay(ctx):
+        return ""
+    sim = getattr(ctx, "sim", None)
+    fn = getattr(sim, "cache_scope", None) if sim is not None else None
+    if callable(fn):
+        try:
+            sc = str(fn(granularity) or "")
+            return "" if sc == "live" else sc
+        except Exception:  # noqa: BLE001
+            pass
+    c = get_sim_context()
+    if granularity == "daily":
+        return f"replay:d:{getattr(c, 'daily_watermark', '')}:r{int(bool(getattr(c, 'reveal', False)))}"
+    return (
+        f"replay:{getattr(c, 'session_id', '')}:{getattr(c, 'as_of_date', '')}:"
+        f"{getattr(c, 'as_of_time', '') or '15:00:00'}:w{getattr(c, 'daily_watermark', '')}:"
+        f"r{int(bool(getattr(c, 'reveal', False)))}"
+    )
+
+
+def _sim_now(ctx: Any = None) -> _dt.datetime:
+    """虚拟时钟当前时刻：实盘态 100% 等价于 `datetime.now()`。"""
+    if ctx is not None and _is_sim_replay(ctx):
+        sim = getattr(ctx, "sim", None)
+        fn = getattr(sim, "effective_now", None) if sim is not None else None
+        if callable(fn):
+            try:
+                dt = fn()
+                if isinstance(dt, _dt.datetime):
+                    return dt
+            except Exception:  # noqa: BLE001
+                pass
+    if is_replay():
+        c = get_sim_context()
+        d8 = str(getattr(c, "as_of_date", "") or "")
+        hms = str(getattr(c, "as_of_time", "") or "") or "15:00:00"
+        if len(d8) == 8 and d8.isdigit():
+            try:
+                return _dt.datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+            except ValueError:
+                pass
+    return _dt.datetime.now()
+
+
 def _is_postclose(ctx: Any) -> bool:
+    if _is_sim_replay(ctx):
+        return False
     try:
         return bool(ctx.trade_clock.postclose())
     except Exception:  # noqa: BLE001

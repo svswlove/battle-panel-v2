@@ -417,3 +417,7 @@ export function createDataCache(fetchFn, cfg) {
 
 export const sharedCache = createDataCache();
 export const dataCache = sharedCache;
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('panel:sim-clock-change', () => { sharedCache.invalidate(); });
+}

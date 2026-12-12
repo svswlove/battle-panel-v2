@@ -178,7 +178,8 @@ def build_mf(ctx: Any, code: str, bars: List[Dict[str, Any]],
         return _mf_skeleton(lb, "unavailable(无日线)")
     dates8 = [str(b["t"])[:8] for b in bars]
     q = getattr(ctx, "quotes", None)
-    mf_key = (id(ctx), id(q), code, lb, int(records), dates8[0], dates8[-1], len(dates8))
+    sim_scope = _C._sim_scope(ctx, "daily")
+    mf_key = (id(ctx), id(q), code, lb, int(records), dates8[0], dates8[-1], len(dates8), sim_scope)
     if not refresh:
         hit = _mf_memo_get(mf_key, ctx, q)
         if hit is not None:
@@ -301,6 +302,8 @@ _PANEL_AUX_TTL_S = 60.0
 
 
 def _panel_doc_cached(ctx: Any, key: str) -> Dict[str, Any]:
+    if _C._is_sim_replay(ctx):
+        return {}
     getter = getattr(ctx, "panel_json", None)
     if not callable(getter):
         return {}
@@ -344,14 +347,15 @@ def _boards(ctx: Any, ts_code: str) -> Dict[str, Any]:
         "industry3_detail": [{"name": r[0], "code": r[1]} for r in ind3 if r[1]],
         "concept_detail": [{"name": r[0], "code": r[1]} for r in cc if r[1]],
     }
-    ml_doc = _panel_doc_cached(ctx, "amv_mainline_latest")
-    ss = (ml_doc.get("stock_summary") or {}).get(code6)
-    if isinstance(ss, dict) and isinstance(ss.get("true_cluster"), dict):
-        res["true_cluster"] = ss["true_cluster"]
-    rb_doc = _panel_doc_cached(ctx, "risk_badges_latest")
-    rb = (rb_doc.get("by_code") or {}).get(code6)
-    if isinstance(rb, dict) and rb:
-        res["risk_badge"] = rb
+    if not _C._is_sim_replay(ctx):
+        ml_doc = _panel_doc_cached(ctx, "amv_mainline_latest")
+        ss = (ml_doc.get("stock_summary") or {}).get(code6)
+        if isinstance(ss, dict) and isinstance(ss.get("true_cluster"), dict):
+            res["true_cluster"] = ss["true_cluster"]
+        rb_doc = _panel_doc_cached(ctx, "risk_badges_latest")
+        rb = (rb_doc.get("by_code") or {}).get(code6)
+        if isinstance(rb, dict) and rb:
+            res["risk_badge"] = rb
     return res
 
 
@@ -492,7 +496,12 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
             span = int(need * (7.5 if p == "w" else 1.6)) + 30
             max_pages = BEFORE_MAX_PAGES_DAILY
         start8 = (end_dt - timedelta(days=span)).strftime("%Y%m%d")
-        bars, _ok = _bars_before(ctx, glb, period_key, adjust, start8, b8, max_pages)
+        if _C._is_sim_replay(ctx) and p == "d":
+            bars = _LD._local_daily_bars_replay(ctx, code, need, adjust=adjust, before8=b8, owner=owner) or []
+            src_before = "sim:local"
+        else:
+            bars, _ok = _bars_before(ctx, glb, period_key, adjust, start8, b8, max_pages)
+            src_before = "eltdx"
         has_more = len(bars) > lim
         yw_paged = None
         if warm and len(bars) > lim:
@@ -503,7 +512,7 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
             bars = bars[-lim:]
         next_before = bars[0]["t"][:8] if bars else None
         mf_paged = int(getattr(owner, "MF_RECORDS_PAGED", MF_RECORDS_PAGED))
-        return _kline_payload(ctx, code, p, bars, False, "eltdx",
+        return _kline_payload(ctx, code, p, bars, False, src_before,
                               has_more=has_more, next_before=next_before,
                               include_paging=True, mf_lookback=mf_lookback,
                               yw=yw_paged, mf_records=mf_paged, mf=mf_arg,
@@ -514,13 +523,14 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
     mf_lb = _mf_lookback(mf_lookback)
     local_on = bool(getattr(owner, "LOCAL_DAILY_ON", False))
     day_tag = _C._cache_date8(ctx) if _C._is_postclose(ctx) else ""
-    memo_key = (id(ctx), id(q), code, p, lim, mf_lb, inc_mf, inc_cm, local_on, day_tag)
+    sim_scope = _C._sim_scope(ctx, "stream")
+    memo_key = (id(ctx), id(q), code, p, lim, mf_lb, inc_mf, inc_cm, local_on, day_tag, sim_scope)
     if not refresh:
         hit = _kline_memo_get(memo_key, ctx, q)
         if hit is not None:
             return hit
         if inc_mf and p == "d":
-            base_key = (id(ctx), id(q), code, p, lim, MF_LOOKBACK_DEFAULT, False, inc_cm, local_on, day_tag)
+            base_key = (id(ctx), id(q), code, p, lim, MF_LOOKBACK_DEFAULT, False, inc_cm, local_on, day_tag, sim_scope)
             base_hit = _kline_memo_get(base_key, ctx, q)
             if base_hit is not None and base_hit.get("bars"):
                 mf_rec = int(getattr(owner, "MF_RECORDS_DEFAULT", MF_RECORDS_DEFAULT))
@@ -549,6 +559,48 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
                                      refresh=refresh, owner=owner)
             _kline_memo_put(memo_key, ctx, q, payload)
             return payload
+
+    if _C._is_sim_replay(ctx) and p == "w":
+        daily_hit = _LD._local_daily_with_topup(ctx, code, glb, "day", (lim + warm) * 6, adjust, owner=owner)
+        if daily_hit is not None:
+            wbars: List[Dict[str, Any]] = []
+            cur_wk: Optional[Tuple[int, int]] = None
+            cur_b: Optional[Dict[str, Any]] = None
+            for db in daily_hit[0]:
+                t8 = str(db["t"])[:8]
+                try:
+                    iso = datetime(int(t8[:4]), int(t8[4:6]), int(t8[6:8])).isocalendar()
+                    wk = (iso[0], iso[1])
+                except ValueError:
+                    continue
+                if wk != cur_wk:
+                    if cur_b is not None:
+                        wbars.append(cur_b)
+                    cur_wk, cur_b = wk, dict(db)
+                else:
+                    assert cur_b is not None
+                    cur_b["h"] = max(float(cur_b["h"]), float(db["h"]))
+                    cur_b["l"] = min(float(cur_b["l"]), float(db["l"]))
+                    cur_b["c"] = db["c"]
+                    cur_b["v"] = float(cur_b.get("v") or 0.0) + float(db.get("v") or 0.0)
+                    if "amount" in cur_b or "amount" in db:
+                        cur_b["amount"] = float(cur_b.get("amount") or 0.0) + float(db.get("amount") or 0.0)
+                    cur_b["t"] = t8
+            if cur_b is not None:
+                wbars.append(cur_b)
+            if wbars:
+                yw_w = None
+                if warm and len(wbars) > lim:
+                    full = _yellow_white(ctx, [float(b["c"]) for b in wbars])
+                    wbars = wbars[-lim:]
+                    if full is not None:
+                        yw_w = (list(full[0][-lim:]), list(full[1][-lim:]))
+                payload = _kline_payload(ctx, code, p, wbars, False, "sim:local:1w",
+                                         mf_lookback=mf_lookback, yw=yw_w,
+                                         mf=mf_arg, include_chips_meta=inc_cm,
+                                         refresh=refresh, owner=owner)
+                _kline_memo_put(memo_key, ctx, q, payload)
+                return payload
 
     bars = _LD._latest_bars(ctx, glb, period_key, lim + warm, adjust)
     if not bars:
@@ -610,11 +662,12 @@ def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any
     glb = q.normalize(ts_code) if q is not None else None
     postclose = _C._is_postclose(ctx)
     cache_d8 = _C._cache_date8(ctx)
-    memo_key = (id(ctx), id(q), glb or ts_code, adjust, limit, postclose, cache_d8 if postclose else "")
+    sim_scope = _C._sim_scope(ctx, "stream")
+    memo_key = (id(ctx), id(q), glb or ts_code, adjust, limit, postclose, cache_d8 if postclose else "", sim_scope)
     hit_mem = _bars_memo_get(memo_key, ctx, q)
     if hit_mem is not None:
         return hit_mem
-    cache_name = "bars_%s_%s_%d_%s" % (glb, adjust, limit, cache_d8) if (postclose and glb) else ""
+    cache_name = "bars_%s_%s_%d_%s" % (glb, adjust, limit, cache_d8) if (postclose and glb and not sim_scope) else ""
     if cache_name:
         try:
             hit_disk = ctx.cache_read(cache_name)
@@ -627,7 +680,26 @@ def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any
                 _bars_memo_put(memo_key, ctx, q, cached)
                 return copy.deepcopy(cached)
     bars: List[Dict[str, Any]] = []
-    if q is not None and glb:
+    source_label = "eltdx"
+    if _C._is_sim_replay(ctx):
+        canon = _to_ts(ctx, ts_code) or ts_code
+        sim_hit = _LD._local_daily_with_topup(
+            ctx, canon, glb or "", "day", limit, None if adjust == "raw" else "qfq"
+        )
+        if sim_hit is not None:
+            dec = _decimals(ts_code)
+            for b in sim_hit[0]:
+                bars.append({
+                    "date": str(b["t"])[:8],
+                    "open": _r(b.get("o"), dec),
+                    "high": _r(b.get("h"), dec),
+                    "low": _r(b.get("l"), dec),
+                    "close": _r(b.get("c"), dec),
+                    "volume": _f(b.get("v")),
+                    "amount": _f(b.get("amount")),
+                })
+            source_label = sim_hit[1]
+    if not bars and q is not None and glb:
         rows = q.daily_bars(glb, limit, adjust=None if adjust == "raw" else "qfq")
         dec = _decimals(ts_code)
         for b in rows:
@@ -656,7 +728,7 @@ def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any
             b["white"] = None
     payload = {"code": ts_code, "period": "d", "adjust": adjust,
                "stale": False, "warnings": [], "bars": bars,
-               "intraday": False, "source": "eltdx",
+               "intraday": False, "source": source_label,
                "last_bar_date": bars[-1]["date"] if bars else None, "notice": PLUGIN_NOTICE}
     _bars_memo_put(memo_key, ctx, q, payload)
     if postclose and cache_name and bars and payload["last_bar_date"] == cache_d8:

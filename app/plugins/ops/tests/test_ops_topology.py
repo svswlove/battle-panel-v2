@@ -2,7 +2,7 @@
 """ops 插件动态拓扑聚合接口契约测试（GET /api/ops/topology）。
 
 覆盖点：
-1. `create_app()` 全量 19 插件端到端请求与 41 份产物 100% 归属 7 大数据域；
+1. `create_app()` 全量 20 插件端到端请求与 41 份产物 100% 归属 7 大数据域；
 2. 故障传播与降级：critical 产物陈旧 → hub error → 下游消费插件 degraded + stale_upstream；
 3. 根因聚类与前向 BFS：`OH_PostCloseChain` 失败归并下游 hub，无上游任务解释的 critical 陈旧 hub 独立报 incident，error 优先排序；
 4. 插件加载失败（ok=False）与禁用（enabled=False）状态及跨插件依赖降级；
@@ -202,10 +202,10 @@ def _mount_ops_app(
     return app, TestClient(app), ctx
 
 
-# ---------------------------------------------------------------- 1. 全量 19 插件 + 41 产物
+# ---------------------------------------------------------------- 1. 全量 20 插件 + 41 产物
 
 
-def test_create_app_full_19_plugins_and_41_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_app_full_20_plugins_and_41_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ops_doc = _sample_ops_doc()
     ops_file = tmp_path / "ops_status.json"
     ops_file.write_text(json.dumps(ops_doc, ensure_ascii=False), encoding="utf-8")
@@ -224,12 +224,13 @@ def test_create_app_full_19_plugins_and_41_artifacts(tmp_path: Path, monkeypatch
     # 四泳道完整有序
     assert [ln["id"] for ln in body["lanes"]] == ["entry", "runtime", "data", "plugins"]
 
-    # 19 个插件全部出现且元信息准确
+    # 20 个插件全部出现且元信息准确
     plugin_nodes = {n["name"]: n for n in body["nodes"] if n["lane"] == "plugins"}
-    assert len(plugin_nodes) == 19
-    assert body["summary"]["plugins_total"] == 19
+    assert len(plugin_nodes) == 20
+    assert body["summary"]["plugins_total"] == 20
     assert plugin_nodes["sector"]["card_key"] == "sector::sector.board"
     assert plugin_nodes["dashboard"]["card_key"] == "dashboard::dashboard.main"
+    assert plugin_nodes["sim"]["card_key"] == "sim::sim.main"
     assert plugin_nodes["emotion"]["backend_only"] is True
     assert plugin_nodes["emotion"]["card_key"] is None
     assert plugin_nodes["score"]["backend_only"] is True

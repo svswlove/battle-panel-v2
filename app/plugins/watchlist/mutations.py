@@ -18,7 +18,9 @@ MMDD_KEEP = 3
 MMDD_CUTOFF_HOUR = 10
 
 
-def _now_dt(owner: Any = None) -> datetime:
+def _now_dt(owner: Any = None, ctx: Any = None) -> datetime:
+    if _store._is_sim_replay(ctx):
+        return _store._sim_now(ctx)
     fn = getattr(owner, "_now_dt", None) if owner is not None else None
     return fn() if callable(fn) else datetime.now()
 
@@ -65,7 +67,7 @@ def _mmdd_sorted(groups: Sequence[Dict[str, Any]], ref: Optional[datetime] = Non
 
 def _mmdd_target(ctx: Any, groups: Sequence[Dict[str, Any]],
                  now: Optional[datetime] = None, owner: Any = None) -> Tuple[str, bool]:
-    now = now or _now_dt(owner)
+    now = now or _now_dt(owner, ctx=ctx)
     mmdd = now.strftime("%m%d")
     is_td = True
     try:
@@ -108,7 +110,8 @@ def build_state(ctx: Any, kind: str = "stock", code: str = "") -> Dict[str, Any]
             if item["kind"] == k and item["code"] == norm:
                 watched = True
                 break
-    return {"ok": True, "kind": k, "code": norm, "watched": watched, "ts": now_str()}
+    return {"ok": True, "kind": k, "code": norm, "watched": watched,
+            "ts": _store._sim_now_str(ctx) if _store._is_sim_replay(ctx) else now_str()}
 
 
 def build_add(ctx: Any, body: Any, owner: Any = None) -> Dict[str, Any]:
@@ -153,7 +156,7 @@ def build_add(ctx: Any, body: Any, owner: Any = None) -> Dict[str, Any]:
                 groups.append(grp)
                 gmap[gid] = grp
                 created_group = nm
-                pruned = _prune_mmdd(groups, items, owner=owner)
+                pruned = _prune_mmdd(groups, items, ref=_now_dt(owner, ctx=ctx), owner=owner)
         else:
             gid = want_group or WATCH_GROUP_DEFAULT[kind]
         hit = next((x for x in items if x["code"] == code), None)
@@ -165,7 +168,8 @@ def build_add(ctx: Any, body: Any, owner: Any = None) -> Dict[str, Any]:
         else:
             nxt = min([x.get("order", 0) for x in items], default=0) - 1
             items.append({"kind": kind, "code": code, "name": name or code,
-                          "added_at": now_str(), "order": nxt, "group": gid})
+                          "added_at": _store._sim_now_str(ctx) if _store._is_sim_replay(ctx) else now_str(),
+                          "order": nxt, "group": gid})
             action = "added"
         _store._save(ctx, doc, items, groups)
         total = len(items)

@@ -6,6 +6,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence
 
+from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.holdings import (
     paper_holdings_view as _paper_holdings_view,
     quote_of as _quote_of,
@@ -33,6 +34,119 @@ GATE_DATA_STALE_SECONDS = 900
 ALERT_PNL_STOP_YELLOW_PCT = 10.0
 ALERT_PNL_STOP_RED_PCT = 5.0
 ALERT_FUTURE_TOLERANCE_SECONDS = 60
+
+
+def _sim_context(ctx: Any = None) -> Any:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    if sim is not None:
+        fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        if callable(fn):
+            try:
+                cur = fn()
+                if cur is not None:
+                    return cur
+            except Exception:  # noqa: BLE001
+                pass
+    return _core_get_sim_context()
+
+
+def _is_sim_replay(ctx: Any = None) -> bool:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    fn = getattr(sim, "is_replay", None) if sim is not None else None
+    if callable(fn):
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            pass
+    return bool(_core_is_replay())
+
+
+def _sim_now(ctx: Any = None) -> datetime:
+    if not _is_sim_replay(ctx):
+        return datetime.now()
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    eff_fn = getattr(sim, "effective_now", None) if sim is not None else None
+    if callable(eff_fn):
+        try:
+            dt = eff_fn()
+            if isinstance(dt, datetime):
+                return dt
+        except Exception:  # noqa: BLE001
+            pass
+    sc = _sim_context(ctx)
+    d8 = str(getattr(sc, "as_of_date", "") or "").replace("-", "")[:8]
+    hms = str(getattr(sc, "as_of_time", "") or "15:00:00")
+    if len(hms) == 5:
+        hms += ":00"
+    if len(d8) == 8 and d8.isdigit():
+        try:
+            return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def _sim_now_str(ctx: Any = None) -> str:
+    if not _is_sim_replay(ctx):
+        return _now()
+    return _sim_now(ctx).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def build_replay_dashboard(ctx: Any) -> Dict[str, Any]:
+    """回放态当 dashboard.json 被 Fail-Closed 封存时，从 sim.panel_json 重建摘要。"""
+    regime_doc = _panel(ctx, "amv_regime_latest") or {}
+    cap_doc = _panel(ctx, "position_cap_latest") or {}
+    now_dt = _sim_now(ctx)
+    now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    trade_date = now_dt.strftime("%Y-%m-%d")
+
+    market_regime = (
+        regime_doc.get("state")
+        or regime_doc.get("regime")
+        or cap_doc.get("regime")
+        or ""
+    )
+    cap_pct = cap_doc.get("final_pct")
+    if cap_pct is None:
+        cap_pct = cap_doc.get("position_cap_pct")
+    env_coef = regime_doc.get("env_coefficient")
+    if env_coef is None:
+        env_coef = cap_doc.get("env_coefficient")
+
+    env: Dict[str, Any] = {}
+    if market_regime:
+        env["market_regime"] = market_regime
+    if cap_pct is not None:
+        env["position_cap_pct"] = cap_pct
+    if env_coef is not None:
+        env["env_coefficient"] = env_coef
+
+    return {
+        "ok": True,
+        "sim_replay": True,
+        "sim_sealed": True,
+        "meta": {
+            "producer": "sim:replay",
+            "generated_at": now_s,
+            "source": "sim_replay",
+            "trade_date": trade_date,
+        },
+        "engine": {
+            "state": "ARMED",
+            "mode": "REPLAY",
+            "kill_switch": {"active": False, "triggered_at": None, "reason": None},
+            "battle_plan_signed": False,
+        },
+        "watchdog": {"present": False, "overall": "OK", "alerts_today": 0},
+        "environment": env,
+        "position_cap": cap_doc if isinstance(cap_doc, dict) else {},
+        "regime": regime_doc if isinstance(regime_doc, dict) else {},
+        "risk_locks": {"kill_switch_off": True, "single_order_cap_ok": True},
+        "account": {},
+        "positions": [],
+        "orders_today": [],
+        "alerts": [],
+    }
 
 
 def _holdings_view_rows(pairs: Sequence[Any], quotes: Dict[str, Dict[str, Any]],
@@ -167,15 +281,17 @@ def _selection_source(ctx: Any) -> Dict[str, Any]:
 
 
 def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
+    replay = _is_sim_replay(ctx)
+    now_dt = _sim_now(ctx) if replay else None
     quotes_fn = quotes_fn or (lambda codes: _quotes_for(ctx, codes))
     positions = _panel(ctx, "positions")
     intraday = _panel(ctx, "intraday") or {}
-    view = _resolve_holdings(ctx, positions)
+    view = _paper_holdings_view(ctx, positions) if replay else _resolve_holdings(ctx, positions)
 
     breadth = intraday.get("market_breadth") or {}
     g1_asof = breadth.get("asof")
     g1 = dict(_emotion_gate(breadth.get("limit_up"), breadth.get("limit_down")),
-              data_asof=g1_asof, data_stale=_data_stale(g1_asof))
+              data_asof=g1_asof, data_stale=_data_stale(g1_asof, now_dt=now_dt))
 
     holdings = view.get("items") or []
     need = [h.get("ts_code") for h in holdings
@@ -202,12 +318,12 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
             "state": state, "trigger_levels": levels,
         })
     g2_asof = view.get("source_updated_at")
-    g2_stale = _data_stale(g2_asof)
+    g2_stale = _data_stale(g2_asof, now_dt=now_dt)
     g2_basis = "updated_at"
     if view.get("trade_mode") == "paper":
         td = view.get("source_trade_date")
         if td:
-            g2_stale = str(td).replace("-", "") != datetime.now().strftime("%Y%m%d")
+            g2_stale = str(td).replace("-", "") != (now_dt or datetime.now()).strftime("%Y%m%d")
             g2_basis = "trade_date"
     g2 = {"state": _worst(tri), "items": items,
           "data_asof": g2_asof, "data_stale": g2_stale, "data_basis": g2_basis,
@@ -217,7 +333,7 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
     selection = _selection_source(ctx)
     sel_date = str(selection.get("date") or "")
     sel_codes = selection.get("codes") or []
-    today8 = datetime.now().strftime("%Y%m%d")
+    today8 = (now_dt or datetime.now()).strftime("%Y%m%d")
     g3_asof = selection.get("asof")
     if not selection or not sel_date:
         g3 = {"state": "UNKNOWN", "reason": "selection 当日产物未产出（无信号库可读）",
@@ -229,15 +345,35 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
         g3 = {"state": "YELLOW" if sel_codes else "GREEN",
               "reason": (f"当日选股命中 {len(sel_codes)} 只" if sel_codes else "当日选股无命中"),
               "pool_size": len(sel_codes), "signals": sel_codes,
-              "data_asof": g3_asof, "data_stale": _data_stale(g3_asof)}
-    return {"version": GATES_VERSION, "updated_at": _now(),
-            "gate1": dict(g1, name="情绪门"),
-            "gate2": dict(g2, name="持仓门"),
-            "gate3": dict(g3, name="选股门")}
+              "data_asof": g3_asof, "data_stale": _data_stale(g3_asof, now_dt=now_dt)}
+    out: Dict[str, Any] = {
+        "version": GATES_VERSION,
+        "updated_at": _sim_now_str(ctx) if replay else _now(),
+        "gate1": dict(g1, name="情绪门"),
+        "gate2": dict(g2, name="持仓门"),
+        "gate3": dict(g3, name="选股门"),
+    }
+    if replay:
+        out["sim_replay"] = True
+        cap_doc = _panel(ctx, "position_cap_latest") or {}
+        if isinstance(cap_doc, dict) and cap_doc.get("final_pct") is not None:
+            out["position_cap_pct"] = cap_doc.get("final_pct")
+    return out
 
 
 def build_real_positions(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
-    data = _panel_or_404(ctx, "real_positions")
+    if _is_sim_replay(ctx):
+        data = _panel(ctx, "real_positions")
+        if data is None:
+            return {
+                "positions": [],
+                "positions_list": [],
+                "market_value_total": 0.0,
+                "sim_replay": True,
+                "sim_sealed": True,
+            }
+    else:
+        data = _panel_or_404(ctx, "real_positions")
     quotes_fn = quotes_fn or (lambda codes: _quotes_for(ctx, codes))
     out = dict(data)
     raw = [p for p in (data.get("positions") or []) if isinstance(p, dict)]

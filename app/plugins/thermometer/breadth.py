@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from app.core.contract import get_sim_context, is_replay
 from app.shared.values import is_finite as _finite, is_postclose as _is_postclose
 
 # 880005/880006 日线「末根距今 ≤ N 自然日」才算新鲜（旧 server.py:107 BREADTH_880_STALE_DAYS）
@@ -268,6 +269,16 @@ def _prev_880(ctx: Any, today8: str, rows5: Optional[List[tuple]] = None) -> Dic
     return prev
 
 
+def _is_sim_replay(ctx: Any) -> bool:
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
 def build_breadth_880(ctx: Any) -> Dict[str, Any]:
     """同源 880005/880006 涨跌家数（旧 8800 `api_breadth_880`，`engine/server.py:979-987`）。
 
@@ -277,8 +288,25 @@ def build_breadth_880(ctx: Any) -> Dict[str, Any]:
     缓存分层：
     - 盘后（`postclose`）优先读落盘缓存（重启后首屏零 RPC）；
     - 盘中 / 收盘过渡期走进程内 `_BREADTH_MEM_CACHE`（连续竞价 15s TTL，>=15:01 当日内存定格，
-      零盘中磁盘 IO，彻底消除 20s 轮询 × 5 RPC 拥堵）。
+      零盘中磁盘 IO，彻底消除 20s 轮询 × 5 RPC 拥堵）；
+    - 回放态彻底禁用外部实时兜底且绝不污染 `_BREADTH_MEM_CACHE`。
     """
+    if _is_sim_replay(ctx):
+        sc = get_sim_context()
+        d8 = str(getattr(sc, "daily_watermark", "") or getattr(sc, "as_of_date", "") or "")
+        return {
+            "today": {
+                "date": d8 or None,
+                "up": None, "down": None, "flat": None,
+                "limit_up": None, "limit_down": None, "total": None,
+                "amount": None,
+            },
+            "prev": {
+                "date": None, "up": None, "down": None, "flat": None,
+                "limit_up": None, "limit_down": None, "amount": None,
+            },
+            "sim_sealed": True,
+        }
     postclose = _is_postclose(ctx)
     expected8 = _expected_date8(ctx) if postclose else ""
     if postclose:

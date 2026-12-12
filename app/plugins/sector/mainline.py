@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.shared.live_overlay import lookup_quote
 from app.shared.plugin_kit import load_sibling_module
 
+_store = load_sibling_module(__file__, __package__ or "", "sector", "store")
 _live_pct = load_sibling_module(__file__, __package__ or "", "sector", "live_pct")
 
 PANEL_KEY_V3 = "amv_mainline_v3_latest"
@@ -81,11 +82,16 @@ def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = N
     """GET /api/p/sector/mainline：返回主线池状态机（v3 主题赛道+五段周期 / v2 回退）+ 轻量索引 by_code。"""
     doc, active_ver = _load_doc(ctx, ver=ver)
     if not doc or not isinstance(doc.get("meta"), dict):
-        return {
+        in_replay = _store._is_sim_replay(ctx)
+        out_empty: Dict[str, Any] = {
             "available": False,
             "version": active_ver,
             "v3_engine_version": "",
-            "reason": "0AMV 主线产物尚未生成（请跑 夏天-activity\\工具\\amv_mainline_v3.py 或 amv_mainline.py）",
+            "reason": (
+                "回放态已封存现态 0AMV 主线（防未来函数剧透；无历史归档时自动降级）"
+                if in_replay
+                else "0AMV 主线产物尚未生成（请跑 夏天-activity\\工具\\amv_mainline_v3.py 或 amv_mainline.py）"
+            ),
             "asof": "",
             "amv_regime": {},
             "mkt_state3": "",
@@ -100,6 +106,9 @@ def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = N
             "concept_clusters": [],
             "concept_to_cluster": {},
         }
+        if in_replay:
+            out_empty["sim_sealed"] = True
+        return out_empty
 
     meta = doc.get("meta") or {}
     lv = str(level or "ALL").strip().upper()

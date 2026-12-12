@@ -365,6 +365,8 @@ def live_all_a_pct(ctx: Any, eod_date: Any) -> Optional[float]:
 
 def daily_bars_cached(ctx: Any, q: Any, glb: str, count: int) -> List[Any]:
     """短 TTL 缓存 `q.daily_bars(glb, count)`，避免 /rank 与 /series 反复打 eltdx。"""
+    if _store._is_sim_replay(ctx):
+        return list(q.daily_bars(glb, count) or [])
     cur_dt = _dt.datetime.now()
     today8 = cur_dt.strftime("%Y%m%d")
     tc = getattr(ctx, "trade_clock", None)

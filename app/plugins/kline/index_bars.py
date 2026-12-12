@@ -148,6 +148,8 @@ def _index_expected_latest_date8(today8: str, now: Optional[datetime] = None,
 def _ths_week_bars(ctx: Any, code: str, limit: int,
                    before8: Optional[str] = None,
                    *, memo: Optional[Dict[Any, Any]] = None) -> Optional[List[Dict[str, Any]]]:
+    if _C._is_sim_replay(ctx):
+        return None
     memo_store = memo if memo is not None else _THS_WEEK_MEMO
     ck = str(code).strip().upper()
     memo_key = ck if not before8 else f"{ck}|{before8}"
@@ -224,7 +226,10 @@ def build_index_kline(ctx: Any, ts_code: str, period: str = "d",
 
     raw_before = str(before or "").strip()
     before8: Optional[str] = raw_before if raw_before else None
-    today8 = today8 or datetime.now().strftime("%Y%m%d")
+    sim_now = _C._sim_now(ctx)
+    today8 = today8 or sim_now.strftime("%Y%m%d")
+    if now is None and _C._is_sim_replay(ctx):
+        now = sim_now
     fetch_n = lim + 1 if before8 else lim
     rows_fn = getattr(owner, "_index_kline_rows", _index_kline_rows)
     memo = getattr(owner, "_THS_WEEK_MEMO", _THS_WEEK_MEMO)

@@ -113,6 +113,13 @@ def _load_named(ctx: Any, name: str) -> Dict[str, Any]:
     try:
         return getter(name)
     except FileNotFoundError as exc:
+        if _store._is_sim_replay(ctx):
+            if name == PANEL:
+                return {"groups": [], "items": [], "meta": {"source": "sim_replay"}, "sim_sealed": True}
+            if name == PANEL_QUOTES:
+                return {"quotes": {}, "asof": None, "meta": {"source": "sim_replay"}, "sim_sealed": True}
+            if name == PANEL_LEVELS:
+                return {"items": [], "meta": {"source": "sim_replay"}, "quote_asof": None, "sim_sealed": True}
         raise HTTPException(status_code=503, detail="%s 不存在: %s" % (name, exc))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503, detail="%s 读取失败: %s" % (name, exc))

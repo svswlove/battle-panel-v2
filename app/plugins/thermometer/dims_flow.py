@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from app.core.contract import get_sim_context, is_replay
+
 TARGET_WINDOW = 250
 #: 位置子项窗口（kline 有 1269 天，够 250）
 POSITION_WINDOW = 250
@@ -202,11 +204,24 @@ def position_series(closes: List[float],
     return {"dev20": dev20, "dev60": dev60, "gap250": gap250}
 
 
-def load_index_series(path) -> Dict[str, Any]:
+def _resolve_cutoff8(max_date8: Optional[str]) -> Optional[str]:
+    """解析回放截断水线 `YYYYMMDD`；实盘态且未显式传入时返回 None。"""
+    if max_date8 is not None:
+        d8 = str(max_date8).replace("-", "")[:8]
+        return d8 if len(d8) == 8 and d8.isdigit() else ""
+    if not is_replay():
+        return None
+    sc = get_sim_context()
+    wm = str(getattr(sc, "daily_watermark", "") or "").replace("-", "")[:8]
+    return wm if len(wm) == 8 and wm.isdigit() else ""
+
+
+def load_index_series(path, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
     """读 880008 全A指数日线（生产脚本 `tools/index_880008_daily.py` 的产物）。
 
     vipdoc 历史 + eltdx 尾部合并；`meta` 里同时保存 vipdoc_last / eltdx_last / merged_last，
     插件据此判「尾部补齐到底补没补到今日」，不把 vipdoc 停更日当今天。
+    回放态自动按 `<= W_daily` 切片，零未来行泄露。
     """
     if path is None or not getattr(path, "is_file", lambda: False)():
         return {"rows": [], "meta": {}, "reason": "位置序列文件不存在（先跑 tools/index_880008_daily.py）"}
@@ -215,6 +230,12 @@ def load_index_series(path) -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         return {"rows": [], "meta": {}, "reason": "位置序列读取失败：%s" % exc}
     rows = [r for r in (doc.get("series") or []) if _f(r.get("close"))]
+    cutoff = _resolve_cutoff8(max_date8)
+    if cutoff is not None:
+        rows = [
+            r for r in rows
+            if cutoff and str(r.get("date") or "").replace("-", "")[:8] <= cutoff
+        ]
     rows.sort(key=lambda r: str(r.get("date")))
     return {"rows": rows, "meta": doc.get("meta") or {}, "reason": ""}
 
@@ -286,7 +307,7 @@ DRAGON_RE = "hithink_%s_dragon.json"
 FLOW_SERIES_FILE = "index_flow_series_880008.json"
 
 
-def parse_index_flow_series(doc) -> Dict[str, Any]:
+def parse_index_flow_series(doc, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
     """把已解析的序列文档规整成 `{rows, meta, latest, reason}`（纯函数，不碰 IO）。
 
     生产路径走 core 的 panel 白名单（`ctx.panel_json("index_flow_series_880008")` →
@@ -294,23 +315,32 @@ def parse_index_flow_series(doc) -> Dict[str, Any]:
     """
     if not isinstance(doc, dict):
         return {"rows": [], "meta": {}, "latest": {}, "reason": "主力资金序列顶层不是对象"}
+    cutoff = _resolve_cutoff8(max_date8)
     rows = []
     for r in (doc.get("series") or []):
         if not isinstance(r, dict) or not r.get("date"):
             continue
+        d_str = str(r["date"])
+        if cutoff is not None:
+            d8 = d_str.replace("-", "")[:8]
+            if not cutoff or d8 > cutoff:
+                continue
         zc = _f(r.get("zc_pct"))
         net = _f(r.get("main_net_yi"))
         if zc is None and net is None:
             continue
         rows.append({
-            "date": str(r["date"]),
+            "date": d_str,
             "zc_pct": zc,
             "main_net_yi": net,
             "amount_yi": _f(r.get("amount_yi")),
         })
     rows.sort(key=lambda x: x["date"])
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
-    latest = doc.get("latest") if isinstance(doc.get("latest"), dict) else {}
+    if cutoff is not None:
+        latest = dict(rows[-1]) if rows else {}
+    else:
+        latest = doc.get("latest") if isinstance(doc.get("latest"), dict) else {}
     return {"rows": rows, "meta": meta, "latest": latest,
             "reason": "" if rows else "序列为空"}
 
@@ -338,7 +368,7 @@ def load_index_flow_series(path) -> Dict[str, Any]:
     return parse_index_flow_series(doc)
 
 
-def load_dragon_series(cache_dir) -> Dict[str, Any]:
+def load_dragon_series(cache_dir, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
     """读龙虎榜缓存（hithink `dragon`），逐日汇总净买额。
 
     口径：`net_value` = 该股当日龙虎榜净买额（元，hithink 原值）；日值 = 全部股票求和。
@@ -347,6 +377,7 @@ def load_dragon_series(cache_dir) -> Dict[str, Any]:
     rows: List[Dict[str, Any]] = []
     if cache_dir is None:
         return {"rows": rows, "reason": "未提供缓存目录"}
+    cutoff = _resolve_cutoff8(max_date8)
     try:
         files = sorted(Path(cache_dir).glob("hithink_*_dragon.json"))
     except OSError as exc:
@@ -354,6 +385,8 @@ def load_dragon_series(cache_dir) -> Dict[str, Any]:
     for f in files:
         m = re.search(r"hithink_(\d{8})_dragon\.json$", f.name)
         if not m:
+            continue
+        if cutoff is not None and (not cutoff or m.group(1) > cutoff):
             continue
         try:
             doc = json.loads(f.read_text(encoding="utf-8"))

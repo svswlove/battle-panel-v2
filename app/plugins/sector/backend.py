@@ -332,7 +332,10 @@ def build_board_flow(ctx: Any, date: Optional[str], period: int,
         latest_ds = ds if date is None else _store._resolve_date(conn, None, owner=owner)
         is_latest = (date is None) or (ds == latest_ds)
         stamp = _db_stamp(conn)
+        sim_scope = _store._sim_scope(ctx, "daily")
         ck = ("bf", ds, period, level, stamp)
+        if sim_scope:
+            ck = (*ck, sim_scope)
         with _CACHE_LOCK:
             hit = _FLOW_CACHE.get(ck)
         if hit is not None:
@@ -395,7 +398,10 @@ def build_rank_recent(ctx: Any, level: str, days: int) -> Dict[str, Any]:
         if not ds:
             return {"dates": [], "total": [], "level": level, "codes": [], "weight": []}
         stamp = _db_stamp(conn)
+        sim_scope = _store._sim_scope(ctx, "daily")
         ck = ("rr", ds, level, days, stamp)
+        if sim_scope:
+            ck = (*ck, sim_scope)
         with _CACHE_LOCK:
             hit = _RECENT_CACHE.get(ck)
         if hit is not None:

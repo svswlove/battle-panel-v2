@@ -200,7 +200,10 @@ def _sec_rank_trail(ctx: Any, conn: Any, ds: str, codes: List[str], period: int,
         return {}
     cache = _store._owner_attr(owner, "_SEC_RANK_CACHE", _SEC_RANK_CACHE)
     lock = _store._cache_lock(owner)
+    sim_scope = _store._sim_scope(ctx, "daily")
     ck = (_members_key(codes), ds, period)
+    if sim_scope:
+        ck = (*ck, sim_scope)
     with lock:
         hit = cache.get(ck)
     if hit is not None:
@@ -425,8 +428,9 @@ def build_score_trail(ctx: Any, code: str, period: int, days: int, owner: Any = 
             (ds, days), owner=owner,
         )]
         score_maps: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        sim_scope = _store._sim_scope(ctx, "daily")
         for d in dates_desc:
-            ck = (d,)
+            ck = (d,) if not sim_scope else (d, sim_scope)
             with lock:
                 sm = cache.get(ck)
             if sm is None:

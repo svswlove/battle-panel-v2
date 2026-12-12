@@ -52,6 +52,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.core.contract import get_sim_context, is_replay
+
 # 唯一扫描目录：**本版不再有模块级缺省值**，一律由调用方传入（生产 = ctx.text_dir）。
 # 仍保留常量名 REVIEW_DIR 供测试 monkeypatch/读取（值为 None 表示"必须显式传目录"）。
 REVIEW_DIR: str | None = None
@@ -128,12 +130,51 @@ def _resolve_dir(review_dir=None) -> str:
     return os.fspath(raw)
 
 
-def scan_candidates(force: bool = False, review_dir=None):
+def _sim_cutoff_iso() -> tuple[str | None, bool]:
+    """回放态时间帷幕边界：返回 `(as_of_iso, strict_before)`；实盘态返回 `(None, False)`。
+
+    - 未破壁揭晓（`not reveal`）：`strict_before=True`，只允许 `< as_of_date`（晨读 T-1）；
+    - 已破壁揭晓（`reveal=True`）：`strict_before=False`，允许 `<= as_of_date`，仍严格屏蔽 `> as_of_date`。
+    """
+    if not is_replay():
+        return None, False
+    sc = get_sim_context()
+    d8 = str(getattr(sc, "as_of_date", "") or "").strip()
+    if len(d8) != 8 or not d8.isdigit():
+        return "", True
+    iso = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}"
+    return iso, (not bool(getattr(sc, "reveal", False)))
+
+
+def _filter_picks_by_cutoff(
+    picks: list[ReviewPick],
+    max_date: str | None = None,
+    strict_before: bool = False,
+) -> list[ReviewPick]:
+    if max_date is None:
+        max_date, strict_before = _sim_cutoff_iso()
+    if max_date is None:
+        return picks
+    if not max_date:
+        return []
+    if strict_before:
+        return [p for p in picks if p.date < max_date]
+    return [p for p in picks if p.date <= max_date]
+
+
+def scan_candidates(
+    force: bool = False,
+    review_dir=None,
+    *,
+    max_date: str | None = None,
+    strict_before: bool = False,
+):
     """扫描复盘目录下全部合法复盘 MD（节流 30s、目录变化立即重扫）。
 
     返回 list[ReviewPick]（顺序=scandir 顺序，调用方按需排序）。
     · 文件名严格匹配且日期真实可解析才收（非法名跳过，不报错）；
-    · 目录不存在 / 权限不足 → 返回 []（不抛穿，前端显示缺失态）。
+    · 目录不存在 / 权限不足 → 返回 []（不抛穿，前端显示缺失态）；
+    · 回放态自动按时光机水线与破壁揭晓标志过滤未来/未揭晓复盘。
     """
     directory = _resolve_dir(review_dir)
     now = _now()
@@ -141,7 +182,7 @@ def scan_candidates(force: bool = False, review_dir=None):
         if (not force and _scan_cache["picks"] is not None
                 and _scan_cache["sig"] == directory
                 and now - _scan_cache["at"] < SCAN_TTL_S):
-            return list(_scan_cache["picks"])
+            return _filter_picks_by_cutoff(list(_scan_cache["picks"]), max_date, strict_before)
         picks = []
         try:
             with os.scandir(directory) as it:
@@ -160,10 +201,16 @@ def scan_candidates(force: bool = False, review_dir=None):
         except OSError:
             picks = []
         _scan_cache.update(at=now, picks=picks, sig=directory)
-        return list(picks)
+        return _filter_picks_by_cutoff(list(picks), max_date, strict_before)
 
 
-def pick_latest(date: str | None = None, review_dir=None):
+def pick_latest(
+    date: str | None = None,
+    review_dir=None,
+    *,
+    max_date: str | None = None,
+    strict_before: bool = False,
+):
     """选最新复盘：未指定 date → 交易日最大、同日 mtime 最大；指定 → 精确定位该日（同日取最新）。
 
     `review_dir`：复盘 MD 目录（生产传 `ctx.text_dir("daily_review")`）；
@@ -171,7 +218,7 @@ def pick_latest(date: str | None = None, review_dir=None):
 
     返回 ReviewPick | None（无可用 MD → None，调用方返 404，不编造）。
     """
-    picks = scan_candidates(review_dir=review_dir)
+    picks = scan_candidates(review_dir=review_dir, max_date=max_date, strict_before=strict_before)
     if date:
         same = [p for p in picks if p.date == date]
         return max(same, key=lambda p: p.mtime_ns) if same else None

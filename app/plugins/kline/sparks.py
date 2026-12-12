@@ -155,29 +155,40 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
     if not want:
         raise HTTPException(status_code=400, detail="codes 不能为空")
 
-    key = "|".join([f"{tl}", f"{lim}", "1" if want_ohlcv else "0"] + sorted(want))
+    sim_scope = _C._sim_scope(ctx, "stream")
+    key_parts = [f"{tl}", f"{lim}", "1" if want_ohlcv else "0"] + sorted(want)
+    if sim_scope:
+        key_parts.insert(0, sim_scope)
+    key = "|".join(key_parts)
     cached = _sparks_cache_get(key, owner=owner)
     if cached is not None:
         return copy.deepcopy(cached)
 
     expected8 = ""
-    try:
-        if ctx.trade_clock.postclose():
-            expected8 = str(ctx.trade_clock.expected_data_date8() or "")
-            disk = _sparks_disk_get(ctx, key, expected8)
-            if disk is not None:
-                _sparks_cache_put(key, disk, owner=owner)
-                return copy.deepcopy(disk)
-    except Exception:  # noqa: BLE001
-        expected8 = ""
+    if not sim_scope:
+        try:
+            if ctx.trade_clock.postclose():
+                expected8 = str(ctx.trade_clock.expected_data_date8() or "")
+                disk = _sparks_disk_get(ctx, key, expected8)
+                if disk is not None:
+                    _sparks_cache_put(key, disk, owner=owner)
+                    return copy.deepcopy(disk)
+        except Exception:  # noqa: BLE001
+            expected8 = ""
 
     raws: Dict[str, List[Dict[str, Any]]] = {}
+    in_replay = bool(sim_scope)
     for code in want:
         try:
             glb = _glb(ctx, code)
         except HTTPException:
             continue
-        bars = _LD._latest_bars(ctx, glb, KLINE_PERIODS["d"], lim + YELLOW_WARMUP, "qfq")
+        if in_replay:
+            canon = _C._to_ts(ctx, code) or code
+            sim_hit = _LD._local_daily_with_topup(ctx, canon, glb, KLINE_PERIODS["d"], lim + YELLOW_WARMUP, "qfq")
+            bars = sim_hit[0] if sim_hit is not None else []
+        else:
+            bars = _LD._latest_bars(ctx, glb, KLINE_PERIODS["d"], lim + YELLOW_WARMUP, "qfq")
         if bars:
             raws[code] = bars
 

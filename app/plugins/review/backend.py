@@ -41,8 +41,10 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from app.core import paths as core_paths
+from app.core.contract import get_sim_context, is_replay
 
 # 插件模块加载方式说明（与 concept / paper 插件同款处理）：
 # 生产时 core 用 `spec_from_file_location("_panel_v2_plugin_review_backend", ...)` 加载，
@@ -88,6 +90,75 @@ REVIEW_MD_PAPER_KEYS = ("paper", "masthead", "css", "footer")
 # 空 charts（v6 不出图）；用新 dict 而不是共享常量，避免调用方改到别处
 def _empty_charts() -> Dict[str, Any]:
     return {"swimlane": None, "track": None}
+
+
+class ReviewSealedError(Exception):
+    """回放态下请求当日（破壁揭晓前）或未来复盘，返回 423 Locked 封存态。"""
+
+    def __init__(self, detail: str, *, as_of_date: str = "", reveal: bool = False) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.as_of_date = as_of_date
+        self.reveal = reveal
+
+
+def _norm_req_iso(raw: Optional[str]) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) == 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return s
+
+
+def _sim_replay_bounds(ctx: Any) -> tuple[bool, str, bool]:
+    """返回 `(in_replay, as_of_iso, reveal)`；实盘态返回 `(False, "", True)`。"""
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        if not sim.is_replay():
+            return False, "", True
+        cur_fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        sc = cur_fn() if callable(cur_fn) else get_sim_context()
+    elif is_replay():
+        sc = get_sim_context()
+    else:
+        return False, "", True
+    d8 = str(getattr(sc, "as_of_date", "") or "").strip()
+    iso = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}" if len(d8) == 8 and d8.isdigit() else ""
+    return True, iso, bool(getattr(sc, "reveal", False))
+
+
+def _check_replay_date_or_raise(ctx: Any, date: Optional[str]) -> tuple[bool, Optional[str], bool]:
+    """校验回放态复盘日期是否被封存；返回 `(in_replay, max_date_iso, strict_before)`。"""
+    in_replay, as_of_iso, reveal = _sim_replay_bounds(ctx)
+    if not in_replay:
+        return False, None, False
+    req_iso = _norm_req_iso(date)
+    if req_iso:
+        if not as_of_iso or (not reveal and req_iso >= as_of_iso):
+            msg = (
+                "当日复盘已封存，请推进至 15:00 并点击「破壁揭晓」解锁"
+                if (as_of_iso and req_iso == as_of_iso)
+                else "未来复盘已封存，不可提前剧透"
+            )
+            raise ReviewSealedError(msg, as_of_date=as_of_iso, reveal=reveal)
+        if reveal and req_iso > as_of_iso:
+            raise ReviewSealedError("未来复盘已封存，不可提前剧透", as_of_date=as_of_iso, reveal=reveal)
+    return True, as_of_iso, (not reveal)
+
+
+def _sealed_response(detail: str, *, as_of_date: str = "", reveal: bool = False) -> JSONResponse:
+    return JSONResponse(
+        status_code=423,
+        content={
+            "ok": False,
+            "sealed": True,
+            "as_of_date": as_of_date,
+            "reveal": bool(reveal),
+            "detail": detail,
+        },
+    )
 
 
 def _review_dir_hint() -> Path:
@@ -158,9 +229,20 @@ def build_review_md(ctx: Any, date: Optional[str] = None,
     · 渲染异常 → `render_cached` 降级：有历史成功内容就回退并标 degraded，没有就
       返回 html=None + degraded=True；后者前端会显示「渲染降级」而非「文件未找到」。
     """
+    in_replay, max_iso, strict_before = _check_replay_date_or_raise(ctx, date)
     review_dir = _review_dir(ctx, date)
-    pick = source.pick_latest(date, review_dir)
+    pick = (
+        source.pick_latest(date, review_dir, max_date=max_iso, strict_before=strict_before)
+        if in_replay
+        else source.pick_latest(date, review_dir)
+    )
     if pick is None:
+        if in_replay and not date and strict_before:
+            raise ReviewSealedError(
+                "当日复盘已封存，请推进至 15:00 并点击「破壁揭晓」解锁",
+                as_of_date=max_iso or "",
+                reveal=False,
+            )
         raise HTTPException(
             status_code=404,
             detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
@@ -191,9 +273,20 @@ def build_review_md_paper(ctx: Any, date: Optional[str] = None) -> Dict[str, Any
       按渲染失败处理；
     · 有 MD 但从未成功渲染出正文 → 502（旧端口径：有文件但渲染不出，前端显示降级态）。
     """
+    in_replay, max_iso, strict_before = _check_replay_date_or_raise(ctx, date)
     review_dir = _review_dir(ctx, date)
-    pick = source.pick_latest(date, review_dir)
+    pick = (
+        source.pick_latest(date, review_dir, max_date=max_iso, strict_before=strict_before)
+        if in_replay
+        else source.pick_latest(date, review_dir)
+    )
     if pick is None:
+        if in_replay and not date and strict_before:
+            raise ReviewSealedError(
+                "当日复盘已封存，请推进至 15:00 并点击「破壁揭晓」解锁",
+                as_of_date=max_iso or "",
+                reveal=False,
+            )
         raise HTTPException(
             status_code=404,
             detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
@@ -232,7 +325,7 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/review.md")
     def review_md(date: Optional[str] = Query(default=None),
                   theme: Optional[str] = Query(default=None),
-                  paper: int = Query(default=0)) -> Dict[str, Any]:
+                  paper: int = Query(default=0)) -> Any:
         """复盘 Tab 数据源（旧 8800 `/api/review.md` 同构）。
 
         · 无参数 → 最新交易日复盘；`?date=YYYY-MM-DD` → 精确定位该日（不回溯）；
@@ -245,21 +338,25 @@ def register(ctx: Any) -> APIRouter:
             if paper:
                 return build_review_md_paper(ctx, date)
             return build_review_md(ctx, date, theme)
+        except ReviewSealedError as exc:
+            return _sealed_response(exc.detail, as_of_date=exc.as_of_date, reveal=exc.reveal)
         except HTTPException:
             raise
         except Exception as e:  # noqa: BLE001 - 兜底：不 500 拖垮面板其他模块
             raise HTTPException(status_code=500, detail=f"复盘渲染失败：{e}") from e
 
     @router.get("/review_six.json")
-    def review_six_json(date: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    def review_six_json(date: Optional[str] = Query(default=None)) -> Any:
         """复盘六格产物（第四个视图「六格」的数据源；同一份 JSON 也供板块页顶部消费）。
 
-        · 无参 → `_latest`；`?date=YYYY-MM-DD` → 该日精确读取（不回溯）；
-        · 缺该日 → 404（附已有日期）；源日期不自洽 / 产物损坏 → 500；日期非法 → 400；
-        · 只读：读取器在 `app/core/review_six.py`，本插件不写盘、不连库。
+        · 无参 → `_latest`（回放态按水线与揭晓态定位）；`?date=YYYY-MM-DD` → 该日精确读取（不回溯）；
+        · 缺该日 → 404（附已有日期）；回放封存 → 423 Locked；源日期不自洽 / 产物损坏 → 500；日期非法 → 400；
+        · 只读：读取器在 `app/plugins/review/review_six.py`，本插件不写盘、不连库。
         """
         try:
             return review_six_mod.load(date)
+        except review_six_mod.ReviewSixSealedError as exc:
+            return _sealed_response(exc.detail, as_of_date=exc.as_of_date, reveal=exc.reveal)
         except review_six_mod.ReviewSixError as exc:
             msg = str(exc)
             if "没有" in msg and "产物" in msg or "产物不存在" in msg:

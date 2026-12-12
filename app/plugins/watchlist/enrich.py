@@ -65,7 +65,7 @@ def _stock_regime(ctx: Any, code6: str, owner: Any = None) -> Optional[str]:
             return None
         return series[-1] if series else None
 
-    return _store._cached("regime:" + code6, build, _db_ttl(owner), persist=True)
+    return _store._cached("regime:" + code6, build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _sector_of(ctx: Any, code6: str, owner: Any = None) -> Dict[str, Any]:
@@ -94,7 +94,7 @@ def _sector_of(ctx: Any, code6: str, owner: Any = None) -> Dict[str, Any]:
                 out["l3"] = {"code": code, "name": name}
         return out
 
-    return _store._cached("sec_of:" + code6, build, _db_ttl(owner), persist=True)
+    return _store._cached("sec_of:" + code6, build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _sector_regime(ctx: Any, level: Any, code: Any, owner: Any = None) -> Optional[str]:
@@ -123,7 +123,7 @@ def _sector_regime(ctx: Any, level: Any, code: Any, owner: Any = None) -> Option
             return None
         return series[-1] if series else None
 
-    return _store._cached("sec_regime:%s:%s" % (level, code), build, _db_ttl(owner), persist=True)
+    return _store._cached("sec_regime:%s:%s" % (level, code), build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _sector_meta(ctx: Any, code: str, owner: Any = None) -> Optional[Dict[str, Any]]:
@@ -137,7 +137,7 @@ def _sector_meta(ctx: Any, code: str, owner: Any = None) -> Optional[Dict[str, A
                 return None
         return {"level": rows[0][0], "name": rows[0][1]} if rows else None
 
-    return _store._cached("sec_meta:" + code, build, _db_ttl(owner), persist=True)
+    return _store._cached("sec_meta:" + code, build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _sector_quote(ctx: Any, code: str, owner: Any = None) -> Optional[Dict[str, Any]]:
@@ -156,7 +156,7 @@ def _sector_quote(ctx: Any, code: str, owner: Any = None) -> Optional[Dict[str, 
                 return None
         return {"date": rows[0][0], "pct": rows[0][1]} if rows else None
 
-    return _store._cached("sec_quote:" + code, build, _db_ttl(owner), persist=True)
+    return _store._cached("sec_quote:" + code, build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _sector_members_map(ctx: Any, board_codes: List[str], owner: Any = None) -> Dict[str, List[str]]:
@@ -168,7 +168,7 @@ def _sector_members_map(ctx: Any, board_codes: List[str], owner: Any = None) -> 
     out: Dict[str, List[str]] = {}
     missing: List[str] = []
     for bc in uniq:
-        ok, val = _store._cache_get("sec_members:" + bc, ttl)
+        ok, val = _store._cache_get("sec_members:" + bc, ttl, ctx=ctx)
         if ok:
             out[bc] = list(val)
         else:
@@ -201,7 +201,7 @@ def _sector_members_map(ctx: Any, board_codes: List[str], owner: Any = None) -> 
                 except Exception:  # noqa: BLE001 - 单测极简 ths_board.db 可能缺 concept/index 表
                     continue
     for bc, mems in fetched.items():
-        _store._cache_put("sec_members:" + bc, mems)
+        _store._cache_put("sec_members:" + bc, mems, ctx=ctx)
         out[bc] = mems
     return out
 
@@ -224,7 +224,7 @@ def _amv_latest_date(ctx: Any) -> Optional[str]:
                     continue
         return None
 
-    return _store._cached("amv_latest_date", build, _store.CACHE_TTL_S, persist=False)
+    return _store._cached("amv_latest_date", build, _store.CACHE_TTL_S, persist=False, ctx=ctx)
 
 
 def _stock_div(ctx: Any, code6: str, win: int = 5, owner: Any = None) -> Optional[float]:
@@ -255,7 +255,7 @@ def _stock_div(ctx: Any, code6: str, win: int = 5, owner: Any = None) -> Optiona
         except ZeroDivisionError:
             return None
 
-    return _store._cached("div:%s:%d" % (code6, win), build, _db_ttl(owner), persist=True)
+    return _store._cached("div:%s:%d" % (code6, win), build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _stock_flow(ctx: Any, code6: str, owner: Any = None) -> Optional[float]:
@@ -277,7 +277,7 @@ def _stock_flow(ctx: Any, code6: str, owner: Any = None) -> Optional[float]:
         except (TypeError, ValueError):
             return None
 
-    return _store._cached("flow:" + code6, build, _db_ttl(owner), persist=True)
+    return _store._cached("flow:" + code6, build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _parse_badges(row: Any) -> List[Dict[str, Any]]:
@@ -317,11 +317,11 @@ def _stock_badges(ctx: Any, ts_code: str, code6: str, owner: Any = None) -> List
                 return []
         return _parse_badges(rows[0] if rows else None)
 
-    return _store._cached("badges:" + ts_code, build, _db_ttl(owner), persist=True)
+    return _store._cached("badges:" + ts_code, build, _db_ttl(owner), persist=True, ctx=ctx)
 
 
 def _warm_ths_board(ctx: Any, stock_c6: List[str], ttl: float) -> None:
-    need_sec = [c6 for c6 in stock_c6 if not _store._is_cached("sec_of:" + c6, ttl=ttl)]
+    need_sec = [c6 for c6 in stock_c6 if not _store._is_cached("sec_of:" + c6, ttl=ttl, ctx=ctx)]
     if not need_sec:
         return
     with _store._db(ctx, "ths_board.db") as conn:
@@ -350,14 +350,14 @@ def _warm_ths_board(ctx: Any, stock_c6: List[str], ttl: float) -> None:
                     elif lvi == 3 and entry["l3"] is None:
                         entry["l3"] = {"code": bcode, "name": bname}
             for c6, val in sec_map.items():
-                _store._store_cached("sec_of:" + c6, val, persist=True)
+                _store._store_cached("sec_of:" + c6, val, persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
 
 
 def _warm_buy_signal(ctx: Any, stock_pairs: List[Tuple[str, str]], ttl: float) -> None:
     need_badges = [(ts, c6) for ts, c6 in dict(stock_pairs).items()
-                   if not _store._is_cached("badges:" + ts, ttl=ttl)]
+                   if not _store._is_cached("badges:" + ts, ttl=ttl, ctx=ctx)]
     if not need_badges:
         return
     with _store._db(ctx, "buy_signal.db") as conn:
@@ -389,13 +389,13 @@ def _warm_buy_signal(ctx: Any, stock_pairs: List[Tuple[str, str]], ttl: float) -
                     etf_rows = {}
             for ts, c6 in need_badges:
                 row = stk_rows.get(ts) or stk_rows.get(c6) or etf_rows.get(ts) or etf_rows.get(c6)
-                _store._store_cached("badges:" + ts, _parse_badges(row), persist=True)
+                _store._store_cached("badges:" + ts, _parse_badges(row), persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
 
 
 def _warm_amv_sectors(conn: Any, need_meta: List[str], need_sq: List[str],
-                      cutoff_60: Optional[str]) -> Dict[str, Optional[Dict[str, Any]]]:
+                      cutoff_60: Optional[str], ctx: Any = None) -> Dict[str, Optional[Dict[str, Any]]]:
     meta_by: Dict[str, Optional[Dict[str, Any]]] = {}
     if need_meta:
         try:
@@ -406,7 +406,7 @@ def _warm_amv_sectors(conn: Any, need_meta: List[str], need_sq: List[str],
                 ):
                     meta_by[code] = {"level": lv, "name": nm}
             for code in need_meta:
-                _store._store_cached("sec_meta:" + code, meta_by.get(code), persist=True)
+                _store._store_cached("sec_meta:" + code, meta_by.get(code), persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
     if need_sq:
@@ -422,14 +422,14 @@ def _warm_amv_sectors(conn: Any, need_meta: List[str], need_sq: List[str],
                     if bcode not in sq_map:
                         sq_map[bcode] = {"date": dt, "pct": pct}
             for c in need_sq:
-                _store._store_cached("sec_quote:" + c, sq_map.get(c), persist=True)
+                _store._store_cached("sec_quote:" + c, sq_map.get(c), persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
     return meta_by
 
 
 def _warm_amv_regimes(conn: Any, lib: Any, need_sreg: List[Tuple[str, str]],
-                      need_reg: List[str], cutoff_500: Optional[str]) -> None:
+                      need_reg: List[str], cutoff_500: Optional[str], ctx: Any = None) -> None:
     if lib is None:
         return
     if need_sreg:
@@ -457,7 +457,7 @@ def _warm_amv_regimes(conn: Any, lib: Any, need_sreg: List[Tuple[str, str]],
                         st = series[-1] if series else None
                     except Exception:  # noqa: BLE001
                         st = None
-                _store._store_cached("sec_regime:%s:%s" % (lv, code), st, persist=True)
+                _store._store_cached("sec_regime:%s:%s" % (lv, code), st, persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
     if need_reg:
@@ -479,13 +479,13 @@ def _warm_amv_regimes(conn: Any, lib: Any, need_sreg: List[Tuple[str, str]],
                         st = series[-1] if series else None
                     except Exception:  # noqa: BLE001
                         st = None
-                _store._store_cached("regime:" + c6, st, persist=True)
+                _store._store_cached("regime:" + c6, st, persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
 
 
 def _warm_amv_flow_div(conn: Any, need_flow: List[str], need_div: List[str],
-                       cutoff_30: Optional[str]) -> None:
+                       cutoff_30: Optional[str], ctx: Any = None) -> None:
     if need_flow:
         try:
             flow_map: Dict[str, Optional[float]] = {}
@@ -505,11 +505,11 @@ def _warm_amv_flow_div(conn: Any, need_flow: List[str], need_div: List[str],
                             except (TypeError, ValueError):
                                 flow_map[sc] = None
             for sc, val in flow_map.items():
-                _store._store_cached("flow:" + sc, val, persist=True)
+                _store._store_cached("flow:" + sc, val, persist=True, ctx=ctx)
             if not cutoff_30:
                 for c6 in need_flow:
                     if c6 not in flow_map:
-                        _store._store_cached("flow:" + c6, None, persist=True)
+                        _store._store_cached("flow:" + c6, None, persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
     if need_div:
@@ -542,7 +542,7 @@ def _warm_amv_flow_div(conn: Any, need_flow: List[str], need_div: List[str],
                     if m0 and m1 and a0 and a1:
                         with contextlib.suppress(ZeroDivisionError):
                             val_out = round((m1 / m0 - 1) * 100 - ((m1 / a1) / (m0 / a0) - 1) * 100, 2)
-                _store._store_cached("div:%s:%d" % (c6, 5), val_out, persist=True)
+                _store._store_cached("div:%s:%d" % (c6, 5), val_out, persist=True, ctx=ctx)
         except Exception:  # noqa: BLE001
             pass
 
@@ -564,19 +564,19 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
         if sec_info.get("l3"):
             sec_levels.add(("L3", sec_info["l3"]["code"]))
 
-    need_meta = [c for c in sec_codes_direct if not _store._is_cached("sec_meta:" + c, ttl=ttl)]
+    need_meta = [c for c in sec_codes_direct if not _store._is_cached("sec_meta:" + c, ttl=ttl, ctx=ctx)]
     need_meta_set = set(need_meta)
     for c in sec_codes_direct:
         if c not in need_meta_set:
             m = _sector_meta(ctx, c, owner=owner)
             if m and m.get("level"):
                 sec_levels.add((str(m["level"]), c))
-    need_sq = [c for c in sec_codes_direct if not _store._is_cached("sec_quote:" + c, ttl=ttl)]
-    need_reg = [c6 for c6 in stock_c6 if not _store._is_cached("regime:" + c6, ttl=ttl)]
-    need_flow = [c6 for c6 in stock_c6 if not _store._is_cached("flow:" + c6, ttl=ttl)]
-    need_div = [c6 for c6 in stock_c6 if not _store._is_cached("div:%s:%d" % (c6, 5), ttl=ttl)]
+    need_sq = [c for c in sec_codes_direct if not _store._is_cached("sec_quote:" + c, ttl=ttl, ctx=ctx)]
+    need_reg = [c6 for c6 in stock_c6 if not _store._is_cached("regime:" + c6, ttl=ttl, ctx=ctx)]
+    need_flow = [c6 for c6 in stock_c6 if not _store._is_cached("flow:" + c6, ttl=ttl, ctx=ctx)]
+    need_div = [c6 for c6 in stock_c6 if not _store._is_cached("div:%s:%d" % (c6, 5), ttl=ttl, ctx=ctx)]
     has_pending_sreg = bool(need_meta) or any(
-        not _store._is_cached("sec_regime:%s:%s" % (lv, c), ttl=ttl) for lv, c in sec_levels
+        not _store._is_cached("sec_regime:%s:%s" % (lv, c), ttl=ttl, ctx=ctx) for lv, c in sec_levels
     )
     if not (need_meta or need_sq or has_pending_sreg or need_reg or need_flow or need_div):
         return
@@ -594,14 +594,14 @@ def _warm_enrich_batch(ctx: Any, stocks: List[Dict[str, Any]],
         except Exception:  # noqa: BLE001
             cutoff_30 = cutoff_60 = cutoff_500 = None
 
-        _warm_amv_sectors(conn, need_meta, need_sq, cutoff_60)
+        _warm_amv_sectors(conn, need_meta, need_sq, cutoff_60, ctx=ctx)
         for c in need_meta:
             m = _sector_meta(ctx, c, owner=owner)
             if m and m.get("level"):
                 sec_levels.add((str(m["level"]), c))
 
         need_sreg = [(lv, c) for lv, c in sorted(sec_levels)
-                     if not _store._is_cached("sec_regime:%s:%s" % (lv, c), ttl=ttl)]
+                     if not _store._is_cached("sec_regime:%s:%s" % (lv, c), ttl=ttl, ctx=ctx)]
         lib = _amv_lib(ctx, owner) if (need_sreg or need_reg) else None
-        _warm_amv_regimes(conn, lib, need_sreg, need_reg, cutoff_500)
-        _warm_amv_flow_div(conn, need_flow, need_div, cutoff_30)
+        _warm_amv_regimes(conn, lib, need_sreg, need_reg, cutoff_500, ctx=ctx)
+        _warm_amv_flow_div(conn, need_flow, need_div, cutoff_30, ctx=ctx)

@@ -925,6 +925,14 @@ def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any
         }
 
     canon_ts, code6, glb = norm
+    if _C._is_sim_replay(ctx):
+        return {
+            "ok": True,
+            "available": False,
+            "sim_sealed": True,
+            "code": canon_ts,
+            "reason": "回放态已封存现态 Stock-DNA（防未来函数剧透）",
+        }
     score_idx = _read_score_latest_index(ctx)
     events_doc = _read_dna_events_doc(ctx)
     row = score_idx["rows"].get(code6) if isinstance(score_idx, dict) else None

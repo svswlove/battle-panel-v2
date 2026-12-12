@@ -81,7 +81,10 @@ def _struct_tags(ctx: Any, ds: str, level: Optional[str], codes: Iterable[str],
     lock = _store._cache_lock(owner)
     cmax = int(_store._owner_attr(owner, "_CACHE_MAX", 64))
     with _store._db_conn(ctx, _store.AMV_DB, owner=owner) as conn:
+        sim_scope = _store._sim_scope(ctx, "daily")
         ck = ("struct", ds, level, period, len(codes), _store._db_stamp(conn, owner=owner))
+        if sim_scope:
+            ck = (*ck, sim_scope)
         with lock:
             hit = cache.get(ck)
         if hit is not None:
@@ -137,7 +140,10 @@ def _dual_bull(ctx: Any, ds: str, level: Optional[str], cur: Iterable[str],
     cmax = int(_store._owner_attr(owner, "_CACHE_MAX", 64))
     with _store._db_conn(ctx, _store.AMV_DB, owner=owner) as conn:
         stamp = _store._db_stamp(conn, owner=owner)
+        sim_scope = _store._sim_scope(ctx, "daily")
         bck = ("bull", ds, level or "", stamp)
+        if sim_scope:
+            bck = (*bck, sim_scope)
         with lock:
             cached = cache.get(bck)
         if cached is not None:

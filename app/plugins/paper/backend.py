@@ -45,6 +45,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from app.core.contract import get_sim_context, is_replay
+
 # 装配层（纯函数：账本/报价 → 对外 JSON）。
 #
 # 三级导入，都是为了「插件按文件路径加载」这个现实（`contract.load_plugin` 用
@@ -80,14 +82,49 @@ PaperOrderError = _orders.PaperOrderError
 # ---------------------------------------------------------------- 小工具
 
 
-def _now_str() -> str:
-    """统一时间口径（YYYY-MM-DD HH:MM:SS）。"""
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def _clock_now(ctx: Any = None) -> datetime:
+    """优先读 `ctx.trade_clock` / `ctx.sim` 的虚拟时钟；实盘态与单测退回 `datetime.now()`。"""
+    if ctx is not None:
+        tc = getattr(ctx, "trade_clock", None)
+        if tc is not None:
+            st_fn = getattr(tc, "status", None)
+            if callable(st_fn):
+                try:
+                    now_s = (st_fn() or {}).get("now")
+                    if isinstance(now_s, str) and now_s:
+                        return datetime.strptime(now_s, "%Y-%m-%d %H:%M:%S")
+                except Exception:  # noqa: BLE001 - 单测简化 ctx 或异常时兜底
+                    pass
+        sim = getattr(ctx, "sim", None)
+        if sim is not None:
+            eff_fn = getattr(sim, "effective_now", None)
+            if callable(eff_fn):
+                try:
+                    dt = eff_fn()
+                    if isinstance(dt, datetime):
+                        return dt
+                except Exception:  # noqa: BLE001
+                    pass
+    if is_replay():
+        sc = get_sim_context()
+        d8 = str(getattr(sc, "as_of_date", "") or "")
+        hms = str(getattr(sc, "as_of_time", "") or "") or "15:00:00"
+        if len(d8) == 8 and d8.isdigit():
+            try:
+                return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+            except ValueError:
+                pass
+    return datetime.now()
 
 
-def _today8() -> str:
-    """当日 8 位日期（委托/条件单口径统一 YYYYMMDD）。"""
-    return datetime.now().strftime("%Y%m%d")
+def _now_str(ctx: Any = None) -> str:
+    """统一时间口径（YYYY-MM-DD HH:MM:SS；回放态自动随 `ctx.trade_clock` 虚拟化）。"""
+    return _clock_now(ctx).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _today8(ctx: Any = None) -> str:
+    """当日 8 位日期（委托/条件单口径统一 YYYYMMDD；回放态自动随 `ctx.trade_clock` 虚拟化）。"""
+    return _clock_now(ctx).strftime("%Y%m%d")
 
 
 def _http_error(exc: PaperOrderError) -> HTTPException:
@@ -187,6 +224,19 @@ def _make_session_ok(ctx: Any):
     facade_holder: Dict[str, Any] = {}
 
     def _session_ok() -> bool:
+        sim = getattr(ctx, "sim", None)
+        if sim is not None and callable(getattr(sim, "is_replay", None)) and sim.is_replay():
+            now = _clock_now(ctx)
+            hm = now.hour * 60 + now.minute
+            if not ((570 <= hm < 690) or (780 <= hm < 900)):
+                return False
+            tc = getattr(ctx, "trade_clock", None)
+            if tc is not None and callable(getattr(tc, "is_trading_day", None)):
+                try:
+                    return bool(tc.is_trading_day(now.date()))
+                except Exception:  # noqa: BLE001
+                    return now.date().weekday() < 5
+            return now.date().weekday() < 5
         now = datetime.now()
         hm = now.hour * 60 + now.minute
         if not ((570 <= hm < 690) or (780 <= hm < 900)):
@@ -369,7 +419,7 @@ def register(ctx: Any) -> APIRouter:
                  and c.get("status") == "ACTIVE" and c.get("code")}
         codes |= set((acc.get("positions") or {}).keys())
         metrics = _order_metrics(ctx, sorted(codes))
-        return {"ok": True, "mode": svc.trade_mode(), "date": date or _today8(),
+        return {"ok": True, "mode": svc.trade_mode(), "date": date or _today8(ctx),
                 "orders": svc.list_orders(date), "conditions": conds,
                 "account": acc, "metrics": metrics}
 
@@ -451,7 +501,14 @@ def register(ctx: Any) -> APIRouter:
         避免插件自己去做文件 IO。
         """
         svc = ctx.paper
-        if not _service.service_status(svc)["files"]["account"]:
+        sim = getattr(ctx, "sim", None)
+        if sim is not None and callable(getattr(sim, "is_replay", None)) and sim.is_replay():
+            has_acct_fn = getattr(svc, "has_account", None)
+            has_acct = bool(has_acct_fn()) if callable(has_acct_fn) else bool(svc.account())
+            if not has_acct:
+                raise HTTPException(status_code=404,
+                                    detail="纸面账本未生成（尚无纸面成交）")
+        elif not _service.service_status(svc)["files"]["account"]:
             raise HTTPException(status_code=404,
                                 detail="纸面账本未生成（尚无纸面成交）")
         acct = svc.account() or {}
@@ -467,7 +524,7 @@ def register(ctx: Any) -> APIRouter:
             except Exception:           # noqa: BLE001 - 单票失败用账本字段兜底
                 pass
             rows_in.append((code, row))
-        return views.build_paper_account(acct, rows_in, quotes, names, now=_now_str())
+        return views.build_paper_account(acct, rows_in, quotes, names, now=_now_str(ctx))
 
     @router.get("/ledger")
     def ledger(mode: str = Query(default="paper")) -> Dict[str, Any]:
@@ -485,7 +542,13 @@ def register(ctx: Any) -> APIRouter:
         svc = ctx.paper
         acct = svc.account() or {}
         try:
-            trades_all = svc.broker.load_trades() or []
+            broker = getattr(svc, "broker", None)
+            if broker is not None and callable(getattr(broker, "load_trades", None)):
+                trades_all = broker.load_trades() or []
+            elif callable(getattr(svc, "load_trades", None)):
+                trades_all = svc.load_trades() or []
+            else:
+                trades_all = []
         except Exception:               # noqa: BLE001 - 流水读失败 → 空表（账本主数据照出）
             trades_all = []
         conditions = svc.list_conditions()
@@ -496,7 +559,7 @@ def register(ctx: Any) -> APIRouter:
         return views.build_ledger(acct, trades_all, conditions, orders, quotes, names,
                                   frozen_cash=svc.frozen_cash(),
                                   frozen_by_code=_frozen_by_code(svc, list(positions.keys())),
-                                  now=_now_str())
+                                  now=_now_str(ctx))
 
     # ---- K 线买卖点 -----------------------------------------------------
 
@@ -518,13 +581,19 @@ def register(ctx: Any) -> APIRouter:
                                 detail="非法 days：%r（需整数）" % (days,))
         svc = ctx.paper
         try:
-            paper_trades = svc.broker.load_trades() or []
+            broker = getattr(svc, "broker", None)
+            if broker is not None and callable(getattr(broker, "load_trades", None)):
+                paper_trades = broker.load_trades() or []
+            elif callable(getattr(svc, "load_trades", None)):
+                paper_trades = svc.load_trades() or []
+            else:
+                paper_trades = []
         except Exception:               # noqa: BLE001 - 流水不可读 → 无点（不编造）
             paper_trades = []
         cost_paper = views.valid_cost(((svc.account() or {}).get("positions") or {})
                                       .get(code, {}).get("cost_price"))
         return views.build_trades_payload(
-            code, days_i, paper_trades, _today8(),
+            code, days_i, paper_trades, _today8(ctx),
             cost_paper=cost_paper, cost_live=_cost_live(ctx, code))
 
     # ---- 诊断 -----------------------------------------------------------

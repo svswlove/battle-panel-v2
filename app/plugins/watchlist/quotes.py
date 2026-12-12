@@ -136,6 +136,8 @@ def _eod_quotes_for(ctx: Any, codes: Sequence[Any]) -> Dict[str, Dict[str, Any]]
     if not keys:
         return {}
     sig = "|".join(sorted(keys))
+    if _store._is_sim_replay(ctx):
+        return _store._cached("eod_batch:" + sig, build, _store.EOD_BATCH_TTL_S, ctx=ctx)
     expected8 = ""
     try:
         if ctx.trade_clock.postclose():
@@ -145,13 +147,15 @@ def _eod_quotes_for(ctx: Any, codes: Sequence[Any]) -> Dict[str, Dict[str, Any]]
                 return disk
     except Exception:  # noqa: BLE001
         expected8 = ""
-    out = _store._cached("eod_batch:" + sig, build, _store.EOD_BATCH_TTL_S)
+    out = _store._cached("eod_batch:" + sig, build, _store.EOD_BATCH_TTL_S, ctx=ctx)
     if expected8:
         _eod_disk_put(ctx, sig, expected8, out)
     return out
 
 
-def _now_dt(owner: Any = None) -> datetime:
+def _now_dt(owner: Any = None, ctx: Any = None) -> datetime:
+    if _store._is_sim_replay(ctx):
+        return _store._sim_now(ctx)
     fn = getattr(owner, "_now_dt", None) if owner is not None else None
     if callable(fn):
         try:
@@ -185,7 +189,7 @@ def _live_quotes(ctx: Any, owner: Any = None) -> Tuple[Dict[str, Any], str]:
         asof8 = _date8_from_str(asof)
         if not asof8:
             return {}, asof
-        today8 = _now_dt(owner).strftime("%Y%m%d")
+        today8 = _now_dt(owner, ctx=ctx).strftime("%Y%m%d")
         if asof8 != today8:
             return {}, asof
     return doc["quotes"], asof
@@ -332,11 +336,12 @@ def _live_sector_pct_for(
                 live_date8 = _date8_from_str(rec.get("asof"))
                 if live_date8:
                     break
-    d8 = live_date8 or _now_dt(owner).strftime("%Y%m%d")
+    d8 = live_date8 or _now_dt(owner, ctx=ctx).strftime("%Y%m%d")
     return pct_map, "%s-%s-%s" % (d8[:4], d8[4:6], d8[6:8])
 
 
 def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, Any]:
+    replay = _store._is_sim_replay(ctx)
     _store._disk_ensure(ctx, owner=owner)
     doc = _store._read_doc_lenient(ctx)
     items = _store._items_of(doc)
@@ -354,11 +359,13 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
 
     facade = getattr(ctx, "quotes", None)
     has_live_hub = facade is not None and callable(getattr(facade, "live_quotes_map", None))
-    cur_now = _now_dt(owner)
+    cur_now = _now_dt(owner, ctx=ctx)
     today8 = cur_now.strftime("%Y%m%d")
 
     use_live_overlay = False
-    if has_live_hub and codes:
+    if replay:
+        use_live_overlay = bool(codes)
+    elif has_live_hub and codes:
         solidified_date = _enrich._amv_latest_date(ctx)
         sig = "|".join(sorted(str(c or "") for c in codes if str(c or "")))
         if sig and _eod_disk_get(ctx, sig, today8) is not None:
@@ -456,31 +463,33 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
             sector["l2"] = dict(sec["l2"], regime=_enrich._sector_regime(ctx, "L2", sec["l2"]["code"], owner=owner))
         if sec.get("l3"):
             sector["l3"] = dict(sec["l3"], regime=_enrich._sector_regime(ctx, "L3", sec["l3"]["code"], owner=owner))
-        _now_m = time.monotonic()
-        _ml_hit = getattr(ctx, "_wl_ml_ss_cache", None)
-        if not (_ml_hit and (_now_m - _ml_hit[0]) < 60.0):
-            try:
-                _ml_doc = ctx.panel_json("amv_mainline_latest") if callable(getattr(ctx, "panel_json", None)) else {}
-                _ml_ss = (_ml_doc.get("stock_summary") or {}) if isinstance(_ml_doc, dict) else {}
-            except Exception:  # noqa: BLE001
-                _ml_ss = {}
-            ctx._wl_ml_ss_cache = (_now_m, _ml_ss)
-        else:
-            _ml_ss = _ml_hit[1]
-        _st_ml = _ml_ss.get(code6)
-        if isinstance(_st_ml, dict) and isinstance(_st_ml.get("true_cluster"), dict):
-            sector["true_cluster"] = _st_ml["true_cluster"]
-        _rb_hit = getattr(ctx, "_wl_rb_cache", None)
-        if not (_rb_hit and (_now_m - _rb_hit[0]) < 60.0):
-            try:
-                _rb_doc = ctx.panel_json("risk_badges_latest") if callable(getattr(ctx, "panel_json", None)) else {}
-                _rb_map = (_rb_doc.get("by_code") or {}) if isinstance(_rb_doc, dict) else {}
-            except Exception:  # noqa: BLE001
-                _rb_map = {}
-            ctx._wl_rb_cache = (_now_m, _rb_map)
-        else:
-            _rb_map = _rb_hit[1]
-        _st_rb = _rb_map.get(code6) if isinstance(_rb_map, dict) else None
+        _st_rb = None
+        if not replay:
+            _now_m = time.monotonic()
+            _ml_hit = getattr(ctx, "_wl_ml_ss_cache", None)
+            if not (_ml_hit and (_now_m - _ml_hit[0]) < 60.0):
+                try:
+                    _ml_doc = ctx.panel_json("amv_mainline_latest") if callable(getattr(ctx, "panel_json", None)) else {}
+                    _ml_ss = (_ml_doc.get("stock_summary") or {}) if isinstance(_ml_doc, dict) else {}
+                except Exception:  # noqa: BLE001
+                    _ml_ss = {}
+                ctx._wl_ml_ss_cache = (_now_m, _ml_ss)
+            else:
+                _ml_ss = _ml_hit[1]
+            _st_ml = _ml_ss.get(code6)
+            if isinstance(_st_ml, dict) and isinstance(_st_ml.get("true_cluster"), dict):
+                sector["true_cluster"] = _st_ml["true_cluster"]
+            _rb_hit = getattr(ctx, "_wl_rb_cache", None)
+            if not (_rb_hit and (_now_m - _rb_hit[0]) < 60.0):
+                try:
+                    _rb_doc = ctx.panel_json("risk_badges_latest") if callable(getattr(ctx, "panel_json", None)) else {}
+                    _rb_map = (_rb_doc.get("by_code") or {}) if isinstance(_rb_doc, dict) else {}
+                except Exception:  # noqa: BLE001
+                    _rb_map = {}
+                ctx._wl_rb_cache = (_now_m, _rb_map)
+            else:
+                _rb_map = _rb_hit[1]
+            _st_rb = _rb_map.get(code6) if isinstance(_rb_map, dict) else None
         if regime in ("多", "偏多"):
             bull_n += 1
         _row_item: Dict[str, Any] = {
@@ -529,7 +538,7 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
                     "added_at": it["added_at"], "order": it["order"], "group": it["group"],
                     "level": level, "regime": regime,
                     "pct": pct_val, "quote_date": qdate})
-    ts_now = now_str()
+    ts_now = _store._sim_now_str(ctx) if replay else now_str()
     payload = {
         "meta": {"schema_version": "1.0.0", "document_type": "watchlist",
                  "generated_at": ts_now, "source": "server:watchlist"},
@@ -547,7 +556,7 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
 def build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, Any]:
     ttl = float(_store._opt(owner, "PAYLOAD_TTL_S", _store.PAYLOAD_TTL_S))
     key = "payload:" + ("live" if mode == "live" else "eod")
-    return _store._cached(key, lambda: _build_watchlist(ctx, mode, owner=owner), ttl)
+    return _store._cached(key, lambda: _build_watchlist(ctx, mode, owner=owner), ttl, ctx=ctx)
 
 
 def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
