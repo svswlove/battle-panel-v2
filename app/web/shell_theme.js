@@ -278,7 +278,7 @@ export function buildFxSeg({ seg, state, defaultFx, onSelect, onPillSync }) {
 
 export function bindCruiseRecord({ onRecord, toast }) {
   const modal = getCruiseReportModal();
-  const AUTO_REASONS = new Set(['self_destruct', 'blackhole_boom', 'leverage_wipeout', 'a_kill', 'storm_drain']);
+  const AUTO_REASONS = new Set(['self_destruct', 'blackhole_boom', 'leverage_wipeout', 'a_kill', 'diban_fail', 'storm_drain']);
   document.addEventListener('panel:cruise-record', function (ev) {
     const d = (ev && ev.detail) || {};
     const score = Math.max(0, Math.round(Number(d.score) || 0));
@@ -303,8 +303,9 @@ export function bindCruiseRecord({ onRecord, toast }) {
         ? ('💥 被「' + (d.bhName || '吸金主线') + '」黑洞吞噬爆仓：')
         : (reason === 'leverage_wipeout' ? '💥 高杠杆穿仓归零：'
           : (reason === 'a_kill' ? '📉 遭遇妖股 A 杀核按钮：'
-            : (reason === 'storm_drain' ? '🩸 股灾退潮赖在村委会扣血自毁：'
-              : (reason === 'self_destruct' ? '💥 星舰能量耗尽自毁：' : '🚀 巡航结算：'))));
+            : (reason === 'diban_fail' ? '💀 翘板失败连吃跌停闷杀：'
+              : (reason === 'storm_drain' ? '🩸 股灾退潮赖在村委会扣血自毁：'
+                : (reason === 'self_destruct' ? '💥 星舰能量耗尽自毁：' : '🚀 巡航结算：')))));
       toast(prefix + rec.score + ' 分 · 最高 ' + rec.maxCombo + ' 连击 · ' + rec.tierName + (isBest ? ' 🏆新纪录' : ''));
     }
     if (AUTO_REASONS.has(reason) && (rec.durationSec >= 3 || peakScore > 0 || score > 0)) {
