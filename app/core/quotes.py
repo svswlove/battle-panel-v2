@@ -9,7 +9,7 @@ import time
 from typing import Any, Callable
 
 from .paths import WS
-from .quotes_ex import DEFAULT_INTL_CODES, global_ex_ticks
+from .quotes_ex import DEFAULT_INTL_CODES, global_ex_ticks as _global_ex_ticks_live
 from .quotes_f10 import (
     F10_B1_TTL,
     F10_ENDPOINTS,
@@ -27,7 +27,6 @@ from .quotes_f10 import (
     _F10_HOSTS,
     _F10_LOCK,
     _f10_build_client,
-    _f10_call,
     _f10_client,
     _f10_endpoint,
     _f10_endpoint_load,
@@ -38,13 +37,13 @@ from .quotes_f10 import (
     _ths_api_key,
     _ths_parse_body,
     _today_str,
-    f10_b1_finance,
-    f10_b1_flow,
-    f10_call,
+    f10_b1_finance as _f10_b1_finance_live,
+    f10_b1_flow as _f10_b1_flow_live,
+    f10_call as _f10_call_live,
     f10_no_proxy,
-    http_get_text,
-    money_flow_daily,
-    ths_index_weekly,
+    http_get_text as _http_get_text_live,
+    money_flow_daily as _money_flow_daily_live,
+    ths_index_weekly as _ths_index_weekly_live,
 )
 from .quotes_order import (
     ATR_PERIOD,
@@ -64,8 +63,8 @@ from .quotes_order import (
     compute_atr14,
     compute_ma5,
     elapsed_minutes,
-    order_metrics,
-    order_quote,
+    order_metrics as _order_metrics_live,
+    order_quote as _order_quote_live,
 )
 
 logger = logging.getLogger(__name__)
@@ -147,8 +146,33 @@ def _drop_client() -> None:
     _CLIENT = None
 
 
+def _sim_quotes_dispatch(
+    method: str,
+    *args: Any,
+    default: Any = None,
+    **kwargs: Any,
+) -> tuple[bool, Any]:
+    """回放态实时入口拦截：绝不连 eltdx，委派 `sim.quotes` 钩子；未注册则返回安全空值。"""
+    from app.core import sim_clock as _sc  # noqa: PLC0415
+
+    if not _sc.is_replay():
+        return False, None
+    from app.core.contract import get_hook  # noqa: PLC0415
+
+    hook = get_hook("sim.quotes")
+    if callable(hook):
+        res = hook(method, _sc.get_sim_context(), *args, **kwargs)
+        if res is not None:
+            return True, res
+    return True, default
+
+
 def call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
     """在单例客户端上调用 `fn_name`，断线重建一次；仍失败返回 None。"""
+    from app.core import sim_clock as _sc  # noqa: PLC0415
+
+    if _sc.is_replay():
+        return None
     with _LOCK:
         for attempt in (0, 1):
             cli = _client()
@@ -263,6 +287,10 @@ _FF_FAIL_UNTIL = 0.0
 
 def depth(glb: str) -> Any:
     """五档快照记录（eltdx `quotes.get_depth` 的 records[0]）；不可用返回 None。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("depth", glb, default=None)
+    if hit_sim:
+        return sim_val
+
     def _load() -> Any:
         res = call("quotes.get_depth", [glb])
         recs = getattr(res, "records", None) or ()
@@ -273,6 +301,12 @@ def depth(glb: str) -> Any:
 
 def today_ticks(glb: str, pages: int = 6, page_size: int = 1800) -> list[Any]:
     """当日逐笔（按时间升序，最后一条是最新成交）。缓存 TICKS_TTL 秒。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "today_ticks", glb, default=[], pages=pages, page_size=page_size
+    )
+    if hit_sim:
+        return sim_val
+
     def _load() -> list[Any] | None:
         pages_data: list[list[Any]] = []
         for page in range(pages):
@@ -298,6 +332,9 @@ def today_ticks(glb: str, pages: int = 6, page_size: int = 1800) -> list[Any]:
 
 def minute_bars(glb: str, count: int = 241) -> list[Any]:
     """最近一个交易日的 1 分钟线（已按末根日期过滤，升序）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("minute_bars", glb, default=[], count=count)
+    if hit_sim:
+        return sim_val
     key = f"{glb}:{count}"
 
     def _load() -> list[Any] | None:
@@ -321,6 +358,11 @@ def minute_bars(glb: str, count: int = 241) -> list[Any]:
 
 def daily_bars(glb: str, count: int = 8, adjust: str | None = None) -> list[Any]:
     """最近 N 根日线（升序）。`adjust="qfq"` 直接要前复权。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "daily_bars", glb, default=[], count=count, adjust=adjust
+    )
+    if hit_sim:
+        return sim_val
     key = f"{glb}:d:{count}:{adjust or 'raw'}"
 
     def _load() -> list[Any] | None:
@@ -336,6 +378,11 @@ def daily_bars(glb: str, count: int = 8, adjust: str | None = None) -> list[Any]
 
 def index_daily_bars(ts_code: str, count: int = 40) -> list[dict[str, Any]]:
     """指数日线（eltdx，不复权）→ [{date8, o, h, l, c, amount}] 升序；不可用 → []。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "index_daily_bars", ts_code, default=[], count=count
+    )
+    if hit_sim:
+        return sim_val
     glb = normalize(ts_code)
     if not glb or count <= 0:
         return []
@@ -366,6 +413,13 @@ def index_daily_bars(ts_code: str, count: int = 40) -> list[dict[str, Any]]:
 
 def stock_aux(glb: str) -> dict[str, Any]:
     """盘口辅助数据：avg5（手）/ circ（股）/ 涨跌停价。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "stock_aux",
+        glb,
+        default={"avg5": None, "circ": None, "limit_up": None, "limit_down": None},
+    )
+    if hit_sim:
+        return sim_val
     key = f"{glb}:aux"
 
     def _load() -> dict[str, Any]:
@@ -417,6 +471,11 @@ def stock_aux(glb: str) -> dict[str, Any]:
 
 def minute_bars_history(glb: str, date8: str) -> list[dict[str, Any]]:
     """指定交易日的历史分时（eltdx `minutes.history`）→ [{t,o,h,l,c,v,amount,pc}]。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "minute_bars_history", glb, default=[], date8=date8
+    )
+    if hit_sim:
+        return sim_val
     d8 = "".join(ch for ch in str(date8 or "") if ch.isdigit())[:8]
     if len(d8) != 8:
         return []
@@ -480,6 +539,11 @@ def _bars_page(glb: str, period: str, count: int) -> list[Any]:
 
 def minute_bars_days(glb: str, days: int = 5) -> dict[str, list[Any]]:
     """最近 N 个交易日的分时，按 `YYYYMMDD` 分组（组内升序）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "minute_bars_days", glb, default={}, days=days
+    )
+    if hit_sim:
+        return sim_val
     days = max(1, min(10, int(days)))
     key = f"{glb}:md:{days}"
 
@@ -574,6 +638,9 @@ def _xdxr_event(rec: Any) -> dict[str, Any] | None:
 
 def xdxr(ts_code: str) -> list[dict[str, Any]]:
     """除权除息事件列表（按日期升序）；指数返回 `[]`。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("xdxr", ts_code, default=[])
+    if hit_sim:
+        return sim_val
     if _is_index(ts_code):
         return []
     market = _tdx_market(ts_code)
@@ -600,6 +667,9 @@ def xdxr(ts_code: str) -> list[dict[str, Any]]:
 
 def free_float(glb: str) -> float | None:
     """自由流通股本（tdx_stats `daily_share_capital.free_float_shares`）；异常熔断避免重复阻塞。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("free_float", glb, default=None)
+    if hit_sim:
+        return sim_val
     global _FF_FAIL_UNTIL
     g = normalize(glb)
     if not g:
@@ -654,6 +724,104 @@ def free_float(glb: str) -> float | None:
             return None
 
     return _ff_cache.get_or_load(g, _FF_TTL_S, _load)
+
+
+def order_metrics(glb: str) -> dict[str, float | None]:
+    """日线 ATR14 / MA5（回放态委派 `sim.quotes`，实盘态走原实现）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "order_metrics", glb, default={"atr14": None, "ma5": None}
+    )
+    if hit_sim:
+        return sim_val
+    return _order_metrics_live(glb)
+
+
+def order_quote(ts_code: str) -> dict[str, Any]:
+    """下单用行情快照（回放态委派 `sim.quotes`，实盘态走原实现）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("order_quote", ts_code, default={})
+    if hit_sim:
+        return sim_val
+    return _order_quote_live(ts_code)
+
+
+def global_ex_ticks(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
+    """国际指数外盘实时行情（回放态禁连外盘，委派 `sim.quotes` 或返 `{}`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("global_ex_ticks", *args, default={}, **kwargs)
+    if hit_sim:
+        return sim_val
+    return _global_ex_ticks_live(*args, **kwargs)
+
+
+def f10_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
+    """F10 实时网关调用（回放态禁连外部 F10，委派 `sim.quotes` 或返 `None`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "f10_call", fn_name, *args, default=None, **kwargs
+    )
+    if hit_sim:
+        return sim_val
+    return _f10_call_live(fn_name, *args, **kwargs)
+
+
+_f10_call = f10_call
+
+
+def f10_b1_flow(glb: str) -> dict[str, Any]:
+    """资金流三件（回放态委派 `sim.quotes` 或返 `{}`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("f10_b1_flow", glb, default={})
+    if hit_sim:
+        return sim_val
+    return _f10_b1_flow_live(glb)
+
+
+def f10_b1_finance(glb: str) -> dict[str, Any]:
+    """股东户数/上市日（回放态禁透未来财报，委派 `sim.quotes` 或返 `{}`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("f10_b1_finance", glb, default={})
+    if hit_sim:
+        return sim_val
+    return _f10_b1_finance_live(glb)
+
+
+def money_flow_daily(code: str) -> list[dict[str, Any]]:
+    """单标的最近 5 日资金流（回放态委派 `sim.quotes` 或返 `[]`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch("money_flow_daily", code, default=[])
+    if hit_sim:
+        return sim_val
+    return _money_flow_daily_live(code)
+
+
+def ths_index_weekly(code: str, start8: Any, end8: Any = None) -> list[dict[str, Any]] | None:
+    """THS 指数原生周线（回放态禁连外网 MCP，委派 `sim.quotes` 或返 `None`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "ths_index_weekly", code, start8, default=None, end8=end8
+    )
+    if hit_sim:
+        return sim_val
+    return _ths_index_weekly_live(code, start8, end8=end8)
+
+
+def http_get_text(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 6.0,
+    use_proxy: bool = True,
+    encoding: str = "utf-8",
+) -> tuple[int, str]:
+    """受控只读 HTTP GET（回放态禁发外网请求，委派 `sim.quotes` 或返 `(503, '')`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "http_get_text",
+        url,
+        default=(503, ""),
+        headers=headers,
+        timeout=timeout,
+        use_proxy=use_proxy,
+        encoding=encoding,
+    )
+    if hit_sim:
+        return sim_val
+    return _http_get_text_live(
+        url, headers=headers, timeout=timeout, use_proxy=use_proxy, encoding=encoding
+    )
 
 
 from .live_quotes import (

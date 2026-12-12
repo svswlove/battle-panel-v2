@@ -11,7 +11,7 @@ from typing import Any
 
 from app.core import paths
 
-CORE_VERSION = "0.3.2"
+CORE_VERSION = "0.4.0"
 MANIFEST_VERSION = 1
 
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -38,7 +38,7 @@ MANIFEST_FILENAME = "plugin.json"
 
 _KNOWN_DATA_KEYS: frozenset[str] = frozenset({
     "read", "panel", "json", "lib", "quotes", "feed", "paper",
-    "text", "ops_run", "amv_live", "write", "state", "misc", "jsonl",
+    "text", "parquet", "ops_run", "amv_live", "write", "state", "misc", "jsonl",
     "subprocesses", "outputs",
 })
 
@@ -133,6 +133,7 @@ class Manifest:
     subprocesses: tuple[str, ...] = ()
     outputs_read: tuple[str, ...] = ()
     nav: NavSpec | None = None
+    parquet_read: tuple[str, ...] = ()
 
     @property
     def panel_write(self) -> tuple[str, ...]:
@@ -171,6 +172,7 @@ class Manifest:
                 "feed": self.feed_read,
                 "paper": self.paper_read,
                 "text": list(self.text_read),
+                "parquet": list(self.parquet_read),
                 "ops_run": self.ops_run,
                 "amv_live": self.amv_live,
                 "write": list(self.data_write),
@@ -368,6 +370,7 @@ def validate_manifest(
     amv_live = bool(data_block.get("amv_live", False))
     ops_run = bool(data_block.get("ops_run", False))
     text_read = _as_list(data_block.get("text", []), "data.text")
+    parquet_read = _as_list(data_block.get("parquet", []), "data.parquet")
 
     unknown_data = sorted(set(data_block) - _KNOWN_DATA_KEYS)
     if unknown_data:
@@ -381,12 +384,12 @@ def validate_manifest(
     subprocesses = _as_list(data_block.get("subprocesses", []), "data.subprocesses")
     outputs_read = _as_list(data_block.get("outputs", []), "data.outputs")
     for item in (
-        data_read + panel_read + json_read + lib_read + text_read
+        data_read + panel_read + json_read + lib_read + text_read + parquet_read
         + data_write + state_write + misc_write + jsonl_write + subprocesses + outputs_read
     ):
         if not isinstance(item, str):
             raise ContractError(
-                "data.read / data.panel / data.json / data.lib / data.text / data.write / data.jsonl / data.subprocesses / data.outputs 只能包含字符串"
+                "data.read / data.panel / data.json / data.lib / data.text / data.parquet / data.write / data.jsonl / data.subprocesses / data.outputs 只能包含字符串"
             )
 
     unknown_write = [n for n in data_write if n not in paths.WRITABLE_PANEL]
@@ -446,6 +449,12 @@ def validate_manifest(
             f"data.text 含白名单外的文本目录: {unknown_text}"
             f"（允许 {sorted(paths.READABLE_TEXT_DIR)}）"
         )
+    unknown_parquet = [n for n in parquet_read if n not in paths.READABLE_PARQUET_DIR]
+    if unknown_parquet:
+        raise ContractError(
+            f"data.parquet 含白名单外的 Parquet 目录: {unknown_parquet}"
+            f"（允许 {sorted(paths.READABLE_PARQUET_DIR)}）"
+        )
 
     nav = _parse_nav(data.get("nav"))
 
@@ -494,6 +503,7 @@ def validate_manifest(
         subprocesses=tuple(subprocesses),
         outputs_read=tuple(outputs_read),
         nav=nav,
+        parquet_read=tuple(parquet_read),
     )
 
 

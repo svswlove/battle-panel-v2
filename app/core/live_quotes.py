@@ -940,6 +940,10 @@ class LiveQuoteHub:
 
     def sweep_group(self, group: str, now: _dt.datetime | None = None) -> int:
         """同步执行单组采集（主要供单测或显式预热调用；仍受限频/单飞与收盘冻结约束）。"""
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            return 0
         cur = now or _dt.datetime.now()
         phase = trade_clock.market_phase(cur)
         if phase in ("pre_open", "non_trading"):
@@ -1397,7 +1401,35 @@ class LiveQuoteHub:
         now: _dt.datetime | None = None,
         for_date: str | None = None,
     ) -> dict[str, Any]:
-        """统一实时行情快照（默认非阻塞 `<1ms`；盘前/休市 0 RPC）。"""
+        """统一实时行情快照（默认非阻塞 `<1ms`；盘前/休市 0 RPC；回放态断流改走 sim.quotes）。"""
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            sim_ctx = _sc.get_sim_context()
+            from app.core.contract import get_hook  # noqa: PLC0415
+
+            hook = get_hook("sim.quotes")
+            if callable(hook):
+                res = hook(
+                    "live_snapshot",
+                    sim_ctx,
+                    codes,
+                    include_etf=include_etf,
+                    for_date=for_date,
+                )
+                if isinstance(res, dict) and isinstance(res.get("quotes"), dict):
+                    return res
+            cur_sim = now or _sc.effective_now(sim_ctx)
+            return {
+                "trade_date": sim_ctx.as_of_date or cur_sim.strftime("%Y%m%d"),
+                "asof": cur_sim.strftime("%Y-%m-%d %H:%M:%S"),
+                "phase": trade_clock.market_phase(cur_sim),
+                "frozen_close": False,
+                "source": "sim:empty",
+                "count": 0,
+                "quotes": {},
+            }
+
         cur = now or _dt.datetime.now()
         phase = trade_clock.market_phase(cur)
 
@@ -1635,6 +1667,31 @@ class LiveQuoteHub:
         return out
 
     def status(self, now: _dt.datetime | None = None) -> dict[str, Any]:
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            sim_ctx = _sc.get_sim_context()
+            cur_sim = now or _sc.effective_now(sim_ctx)
+            return {
+                "running": False,
+                "trade_date": sim_ctx.as_of_date or cur_sim.strftime("%Y%m%d"),
+                "asof": cur_sim.strftime("%Y-%m-%d %H:%M:%S"),
+                "source": "sim:replay",
+                "phase": trade_clock.market_phase(cur_sim),
+                "in_continuous_session": trade_clock.in_continuous_session(cur_sim),
+                "frozen_close": {"ashares": False, "etfs": False, "indices": False},
+                "all_frozen": False,
+                "counts": {"total": 0, "ashares": 0, "etfs": 0, "indices": 0, "adhoc": 0},
+                "ring_depth": {"ashares": 0, "etfs": 0, "indices": 0},
+                "groups": {},
+                "disk": {
+                    "dir": str(_cache_dir()),
+                    "quotes_file": None,
+                    "quotes_exists": False,
+                    "last_save_at": None,
+                    "last_ring_save_at": None,
+                },
+            }
         cur = now or _dt.datetime.now()
         now_mono = time.monotonic()
         with self._lock:

@@ -55,6 +55,8 @@ OUT_DIR: Path = _env_path("PANEL_V2_OUT_DIR", DATA_DIR / "panel_v2")
 #   在**每次调用**时重读该环境变量，import 之后设置也生效）。
 # - 本目录**不登记**进 WRITABLE_PANEL：纸面账本不是生产 panel JSON，旧 data/panel 一字节都不写。
 PAPER_STATE_DIR: Path = _env_path("PANEL_V2_PAPER_DIR", OUT_DIR / "paper")
+# 盘后轻量历史快照归档目录（用于时光机回放历史 _latest.json，由 tools/archive_panel_snapshot.py 产出）
+PANEL_HISTORY_DIR: Path = OUT_DIR / "panel_history"
 
 # v1 允许插件只读的库白名单（库名 -> 绝对路径），见 docs/CONTRACT.md §4
 READABLE_DB: dict[str, Path] = {
@@ -291,6 +293,19 @@ READABLE_TEXT_DIR: dict[str, Path] = {
 def text_dir(name: str) -> Path | None:
     """白名单内的只读文本目录名 -> 绝对路径；不在白名单返回 None。"""
     return READABLE_TEXT_DIR.get(name)
+
+
+# 只读 Parquet 目录白名单（v2.3 / core 0.4.0 新增，CONTRACT §4.12）：
+# 仅登记已有离线行情缓存目录，插件需在 manifest.data.parquet 显式声明并经 ctx.parquet_dir(name) 只读访问。
+READABLE_PARQUET_DIR: dict[str, Path] = {
+    "tdx_5m": DATA_DIR / "cache" / "tdx_5m",
+    "tdx_1m": DATA_DIR / "cache" / "tdx_1m",
+}
+
+
+def parquet_dir(name: str) -> Path | None:
+    """白名单内的只读 Parquet 目录名 -> 绝对路径；不在白名单返回 None。"""
+    return READABLE_PARQUET_DIR.get(name)
 
 
 def panel_path(name: str) -> Path | None:

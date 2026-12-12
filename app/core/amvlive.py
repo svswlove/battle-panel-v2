@@ -153,11 +153,17 @@ def _probe_in_session() -> bool:
 
 
 def in_session() -> bool:
-    """当前是否交易时段（20s 缓存；日历不可用 → 工作日 09:30–15:00 兜底）。
+    """当前是否交易时段（20s 缓存；日历不可用 → 工作日 09:30–15:00 兜底；回放态按虚拟时钟）。
 
     不可用一律走兜底、不抛：时段只决定缓存长短（25s vs 300s），猜错**不影响口径正确性**，
     只影响 QMT 调用频率。所以这里宁可兜底也不把日历故障传给面板。
     """
+    from app.core import sim_clock as _sc  # noqa: PLC0415
+
+    if _sc.is_replay():
+        from app.core import trade_clock as _tc  # noqa: PLC0415
+
+        return _tc.in_continuous_session(_sc.effective_now())
     now = time.time()
     if (now - float(_SESSION["ts"])) < SESSION_TTL_S:
         return bool(_SESSION["value"])
@@ -181,7 +187,7 @@ def _valid_snapshot(doc: Any) -> bool:
 
 
 def snapshot() -> Optional[dict]:
-    """实时逐股快照（缓存：盘中 25s / 盘外 300s）。
+    """实时逐股快照（缓存：盘中 25s / 盘外 300s；回放态绝不连 QMT，改委派 sim.amv_live）。
 
     返回旧仓 `stocks_snapshot()` 原样 dict；取不到（数据源未开 / 超时 / 异常 / 空快照）→ `None`。
     **失败也写缓存**：防连点把数据源打穿（旧端同款）。原因用 `last_error()` 查。
@@ -189,6 +195,18 @@ def snapshot() -> Optional[dict]:
     超时语义（2026-11-16 修）：`join` 到点只代表“本轮没等到”，后台照旧跑完并写缓存；
     已有的实时帧**不清空**，返回上一帧 + `last_error()=="timeout"`，下一拍直接命中。
     """
+    from app.core import sim_clock as _sc  # noqa: PLC0415
+
+    if _sc.is_replay():
+        from app.core.contract import get_hook  # noqa: PLC0415
+
+        hook = get_hook("sim.amv_live")
+        if callable(hook):
+            doc = hook(_sc.get_sim_context())
+            if isinstance(doc, dict) and _valid_snapshot(doc):
+                return doc
+        return None
+
     now = time.time()
     ttl = TTL_IN_SESSION if in_session() else TTL_OFF_SESSION
     with _LOCK:
@@ -248,6 +266,10 @@ def last_error() -> Optional[str]:
 
     成功（有文档）时为 `None`。上层拿它填 `live_err`，**不把失败包装成正常数据**。
     """
+    from app.core import sim_clock as _sc  # noqa: PLC0415
+
+    if _sc.is_replay():
+        return None
     err = _STATE.get("err")
     return str(err) if err else None
 

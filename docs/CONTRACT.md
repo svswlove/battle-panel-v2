@@ -1,7 +1,9 @@
 # 面板 v2 插件总线契约（唯一权威）
 
-**版本**：2.2（2026-12-05，产物契约派生白名单）｜ **core**：0.3.2
+**版本**：2.3（2026-12-13，只读 Parquet 目录白名单与可插拔时光机底座）｜ **core**：0.4.0
 **原则**：manifest 是纯数据；核心只做加载/路由/生命周期/健康；插件按域，不按小卡片拆。
+
+> 2.3 变更（2026-12-13，core `0.3.2 -> 0.4.0`）：新增只读 Parquet 目录白名单 `data.parquet` / `ctx.parquet_dir(name)`（§4.12）与极薄可插拔时光机底座 `app/core/sim_clock.py` / `ctx.sim`（§4.13）。`sim` 插件完全可插拔：禁用或删除（无 `sim.*` 钩子注册）时 Core 100% 退回原实盘行为，零报错、零副作用、旧插件零改动。
 
 > 2.2 变更（2026-12-05）：读白名单不再手写，改由 `config/panel_artifacts.json` 派生（§4.11）；
 > manifest 字段未变，旧插件无需改。回退开关 `PANEL_ARTIFACTS_CONTRACT=0`。
@@ -280,6 +282,60 @@ v9 递推，与 tick_feed 同一条算路）。这是**重模块 + 读 QMT** 的
 未就绪不预热；单任务失败只记录，同一数据日最多重试 3 次。
 清单条目支持 `{codes}` + `codes_from`（从 panel JSON 按字段/过滤条件取代码，core 不含业务常量）。
 **只用于「知不知道数据好了」，绝不参与链自己判断跑不跑。**
+
+### 4.12 只读 Parquet 目录白名单（`data.parquet` / `ctx.parquet_dir`，v2.3 / core 0.4.0 新增）
+
+**背景**：本地离线分钟行情以按标的切分的 Parquet 文件存放在 `data/cache/tdx_5m/` 与 `data/cache/tdx_1m/`。插件禁止硬拼 `DATA_DIR / "cache"` 绕过白名单，也不允许对 Parquet 目录执行任何写操作。
+
+**规则**：
+
+1. 白名单登记在 `app/core/paths.py::READABLE_PARQUET_DIR`（当前：`tdx_5m` → `<DATA_DIR>/cache/tdx_5m`，`tdx_1m` → `<DATA_DIR>/cache/tdx_1m`），并提供查询函数 `paths.parquet_dir(name) -> Path | None`。另在 `paths.py` 定义只读历史归档根常量 `PANEL_HISTORY_DIR = OUT_DIR / "panel_history"`。
+2. 插件必须在 `manifest.data.parquet` 中显式声明所需目录名（字符串数组），加载期由 `validate_manifest()` 校验均在 `READABLE_PARQUET_DIR` 内；`Manifest.public()["data"]["parquet"]` 对外暴露已声明列表。
+3. 运行时通过 `ctx.parquet_dir(name) -> Path` 获取目录路径：未声明或不在核心白名单抛 `PermissionError`，目录缺失抛 `FileNotFoundError`。
+4. **严格只读**：插件仅可读取目录内已有 `.parquet` 文件（如 `pyarrow.parquet`），严禁写入或调用 `.to_parquet(`（由 `cutover_gate.py` 静态拦截）。
+
+### 4.13 可插拔时光机上下文与钩子契约（`ctx.sim` / `sim.*`，v2.3 / core 0.4.0 新增）
+
+**最高铁律（可插拔零残留）**：Core 只提供极薄的请求级虚拟时钟与隔离接缝（`app/core/sim_clock.py`），**不含任何策略、撮合或账本业务逻辑**。所有时光机/模拟盘业务均由独立插件 `sim` 通过 `ctx.register_hook("sim.*", ...)` 挂载；当 `sim` 被禁用或删除（无 `sim.*` 钩子注册）时，Core 100% 退回原实盘行为，零报错、零副作用、零破坏任何现有功能与门禁。
+
+**1. 上下文与门面（`app/core/sim_clock.py` / `ctx.sim`）**：
+
+- `SimContext`（frozen dataclass）：`mode`（`"live" | "replay"`）、`session_id`、`as_of_date`（`YYYYMMDD`）、`as_of_time`（`HH:MM:SS`）、`reveal: bool`、`blind: bool`、`daily_watermark`（$T < 15:00$ 为 `prev_trading_date(D)`，否则为 $D$）、`stream_ts`（东八区 Unix 秒级时间戳）。
+- 门面函数：`get_sim_context()` / `set_sim_context(ctx)` / `reset_sim_context(token)` / `is_replay()` / `effective_now()` / `daily_watermark()` / `stream_ts()` / `cache_scope(granularity="stream")` / `is_revealed()`（实盘态无迷雾恒 `True`，回放态返回 `ctx.reveal`）。
+- 合法导入路径：插件通过 `ctx.sim` 访问完整门面，或从 `app.core.contract` 导入转口的 `SimContext` / `get_sim_context` / `is_replay`（**不放宽** `arch_guard.py::ALLOWED_CORE_MODULES`）。
+
+**2. HTTP 中间件与控制面硬拦截（`app/core/main.py::_sim_clock_middleware`）**：
+
+- 仅当 `get_hook("sim.clock_resolve")` 已注册且非 `/api/p/sim/*` 的 `/api/*` 请求携带 `X-Sim-Session` / `X-Sim-Date` 请求头或 `sim_session` / `sim_date` 查询参数时触发解析并绑定 `ContextVar`，请求结束在 `finally` 中无条件 `reset_sim_context(token)`。
+- `/api/p/sim/` 自身的会话控制请求**豁免**时间帷幕与写闸门，允许 `sim` 插件自由管理会话与读取历史数据。
+- 回放态下硬拦截 `/api/notify/enqueue`、`/api/notify/test`、`/api/news/ingest`、`/api/shell/run-script`、`/api/shell/restart`，直接返回 `409 {"ok": false, "error": "sim_read_only", "detail": "回放态禁止触发实盘控制面操作"}`。
+
+**3. 透明拦截接缝与钩子表（`sim.*`）**：
+
+| 钩子名 | 签名与返回值 | Core 消费位置与无钩子默认行为 |
+|---|---|---|
+| `sim.clock_resolve` | `(params: dict) -> SimContext \| dict \| None` | `main.py::_sim_clock_middleware`；未注册时中间件完全透传实盘 |
+| `sim.panel_json` | `(name: str, sim_ctx: SimContext) -> dict \| None` | `ctx.panel_json(name)`；回放态未命中或无钩子时 **Fail-Closed 抛 `FileNotFoundError("回放态禁读实时快照: <name>")`** |
+| `sim.write_sandbox` | `(op: str, name: str, payload: Any, sim_ctx: SimContext) -> Any` | `ctx.panel_write` / `panel_lock` / `state_write` / `misc_write` / `jsonl_append` / `ops_run` / `ops_action` / `run_subprocess`；未放行（返回 `None`/`False` 或无钩子）一律抛 `PermissionError("SimReadOnly: 回放态禁止写入生产数据")` |
+| `sim.quotes` | `(method: str, sim_ctx: SimContext, *args, **kwargs) -> Any` | `app/core/quotes.py` 与 `live_quotes.py` 全部对外实时入口；回放态物理断绝 eltdx/外网，无钩子返回安全空值（`None`/`[]`/`{}`/空快照） |
+| `sim.amv_live` | `(sim_ctx: SimContext) -> dict \| None` | `app/core/amvlive.py::snapshot()`；回放态物理断绝 QMT 与后台线程，无钩子返回 `None` |
+
+- `ctx.trade_clock`：调用方未显式传 `now` / `d` 时，内部统一读取 `sim_clock.effective_now()`（实盘态 100% 等价于 `datetime.now()`）。
+- `ctx.cache_read` / `ctx.cache_write`：回放态下 `cache_read` 直接抛 `FileNotFoundError`，`cache_write` 静默跳过不落盘，彻底杜绝污染实盘盘后缓存。
+
+**4. SQLite `TEMP VIEW` 时间帷幕（`apply_sqlite_time_veil`）**：
+
+回放态下 `ctx.db_read(name)` 在施加 `PRAGMA query_only=ON` 前按 `main.sqlite_master` 与 `PRAGMA main.table_info` 核验真实表与列后动态建内存 `TEMP VIEW`（实盘态零调用）：
+
+| 数据库 | 表名 | 过滤条件（已核验实盘列与格式） |
+|---|---|---|
+| `track_pool.db` | `kline` / `factor` / `sentiment` / `signal` / `fundamental_extra` / `trades` | `trade_date <= '<W_daily>'`（`TEXT YYYYMMDD`） |
+| `track_pool.db` | `corp_action` | `event_date <= <int(W_daily)>`（实盘为 `INTEGER YYYYMMDD`；自动兼容 `TEXT`/`ex_date`） |
+| `track_pool.db` | `float_shares_events` / `fundamental` | `eff_date <= '<W_daily>'` / `COALESCE(NULLIF(announce_time,''), report_date) <= '<W_daily>'` |
+| `amv_board.db` | `daily_total` / `sector_daily` / `board_flow` / `stock_amv` / `stock_top` / `stock_flow` / `stock_state` | `date <= '<YYYY-MM-DD>'`（实盘均为 `TEXT YYYY-MM-DD`） |
+| `ths_index.db` | `index_daily` | `date <= '<W_daily>'`（实盘为 `TEXT YYYYMMDD`） |
+| `news.db` | `news_raw` / `news_group` | `source_ts <= <stream_ts>` / `first_source_ts <= <stream_ts>`（`INTEGER` 秒级时间戳） |
+| `buy_signal.db` | 全部业务表（`stock_signal` / `etf_signal`） | `WHERE 1=0`（空视图屏蔽单日覆写剧透） |
 
 ## 5. 前端卡片
 

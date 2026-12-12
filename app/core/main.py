@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.core import paths, themes as theme_store
+from app.core import paths, sim_clock, themes as theme_store
 from app.core.contract import (
     CORE_VERSION,
     ContractError,
@@ -40,6 +40,15 @@ logger = logging.getLogger("panel_v2.core")
 
 # 插件前端只允许暴露这些路径（其余如 backend.py / plugin.json / tests 不外发）
 ASSET_PREFIXES: tuple[str, ...] = ("frontend/", "assets/")
+
+# 回放态硬拦截的实盘控制面路径（绝不触发外部推送、抓取、脚本与进程重启）
+_SIM_BLOCKED_CONTROL_PATHS: frozenset[str] = frozenset({
+    "/api/notify/enqueue",
+    "/api/notify/test",
+    "/api/news/ingest",
+    "/api/shell/run-script",
+    "/api/shell/restart",
+})
 
 # ---------------------------------------------------------------- 旧引擎外壳端点（批次 0，2026-10-24）
 #
@@ -717,12 +726,86 @@ def create_app(
                 {"error": f"plugin:{plugin_id}", "detail": f"数据不可用: {exc}"[:500]},
                 status_code=503,
             )
+        except PermissionError as exc:
+            if str(exc).startswith("SimReadOnly"):
+                return JSONResponse(
+                    {"ok": False, "error": "sim_read_only", "detail": str(exc)[:500]},
+                    status_code=409,
+                )
+            logger.exception("插件 %s 权限拒绝", plugin_id)
+            return JSONResponse(
+                {"error": f"plugin:{plugin_id}", "detail": f"{type(exc).__name__}: {exc}"[:500]},
+                status_code=500,
+            )
         except Exception as exc:  # noqa: BLE001 - 插件错误统一包装成 500
             logger.exception("插件 %s 处理失败", plugin_id)
             return JSONResponse(
                 {"error": f"plugin:{plugin_id}", "detail": f"{type(exc).__name__}: {exc}"[:500]},
                 status_code=500,
             )
+
+    @app.middleware("http")
+    async def _sim_clock_middleware(request: Request, call_next):
+        """可插拔时光机请求级时钟绑定（CONTRACT §4.13）。
+
+        仅当 `sim.clock_resolve` 钩子已注册且请求带 `X-Sim-Session`/`X-Sim-Date` 或
+        `sim_session`/`sim_date` 时激活；`/api/p/sim/` 自身会话控制请求不挂帷幕与写闸门。
+        """
+        path = request.url.path
+        if not path.startswith("/api/") or path == "/api/p/sim" or path.startswith("/api/p/sim/"):
+            return await call_next(request)
+        resolver = get_hook("sim.clock_resolve")
+        if not callable(resolver):
+            return await call_next(request)
+
+        headers = request.headers
+        qparams = request.query_params
+        sim_session = (headers.get("x-sim-session") or qparams.get("sim_session") or "").strip()
+        sim_date = (headers.get("x-sim-date") or qparams.get("sim_date") or "").strip()
+        if not sim_session and not sim_date:
+            return await call_next(request)
+
+        sim_params = {
+            "session_id": sim_session,
+            "as_of_date": sim_date,
+            "as_of_time": (headers.get("x-sim-time") or qparams.get("sim_time") or "").strip(),
+            "reveal": (headers.get("x-sim-reveal") or qparams.get("sim_reveal") or "").strip(),
+            "blind": (headers.get("x-sim-blind") or qparams.get("sim_blind") or "").strip(),
+            "path": path,
+            "method": request.method,
+        }
+        try:
+            raw_ctx = resolver(sim_params)
+        except Exception as exc:  # noqa: BLE001 - 显式请求回放但解析失败时 Fail-Closed
+            logger.warning("sim.clock_resolve 解析失败 %s: %s", path, exc)
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "sim_clock_error",
+                    "detail": f"时光机时钟解析失败: {type(exc).__name__}: {exc}"[:500],
+                },
+                status_code=503,
+            )
+
+        sim_ctx = sim_clock.coerce_sim_context(raw_ctx)
+        if sim_ctx is None or sim_ctx.mode != "replay":
+            return await call_next(request)
+
+        if path.rstrip("/") in _SIM_BLOCKED_CONTROL_PATHS:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "sim_read_only",
+                    "detail": "回放态禁止触发实盘控制面操作",
+                },
+                status_code=409,
+            )
+
+        token = sim_clock.set_sim_context(sim_ctx)
+        try:
+            return await call_next(request)
+        finally:
+            sim_clock.reset_sim_context(token)
 
     app.state.panel_v2 = {
         "core_version": CORE_VERSION,

@@ -85,9 +85,16 @@ def degraded() -> dict[str, Any]:
     return dict(_DEGRADED)
 
 
+def _effective_now() -> _dt.datetime:
+    """默认时钟入口：实盘态 100% 等价于 `datetime.now()`；回放态读 `sim_clock.effective_now()`。"""
+    from app.core import sim_clock as _sc  # noqa: PLC0415
+
+    return _sc.effective_now()
+
+
 def _to_date(d: Any) -> _dt.date:
     if d is None:
-        return _dt.date.today()
+        return _effective_now().date()
     if isinstance(d, _dt.datetime):
         return d.date()
     if isinstance(d, _dt.date):
@@ -153,7 +160,7 @@ def expected_data_date8(now: Optional[_dt.datetime] = None) -> str:
     · 交易日 15:00 前 → 上一交易日
     · 非交易日 → 最近交易日
     """
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     d = cur.date()
     if is_trading_day(d):
         if (cur.hour, cur.minute) >= (15, 0):
@@ -167,7 +174,7 @@ def postclose(now: Optional[_dt.datetime] = None) -> bool:
 
     只用于「允许把结果落盘/直读」的保守判定；精确就绪请看板（ops_status.json）。
     """
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     d = cur.date()
     if not is_trading_day(d):
         return True
@@ -201,7 +208,7 @@ def normalize_date8(value: Any) -> Optional[str]:
 
 def market_phase(now: Optional[_dt.datetime] = None) -> str:
     """市场时段：`non_trading` / `pre_open` (<09:25) / `intraday` (09:25–14:59) / `post_close` (>=15:00)。"""
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     if not is_trading_day(cur.date()):
         return "non_trading"
     hm = (cur.hour, cur.minute)
@@ -214,7 +221,7 @@ def market_phase(now: Optional[_dt.datetime] = None) -> str:
 
 def in_continuous_session(now: Optional[_dt.datetime] = None) -> bool:
     """是否处于连续行情采集窗（交易日 09:25–11:32 或 12:58–15:02）。"""
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     if not is_trading_day(cur.date()):
         return False
     hm = (cur.hour, cur.minute)
@@ -234,7 +241,7 @@ def should_overlay_live(
       · `intraday` 且未固化     -> `(True, "intraday")`
       · `post_close` 且未固化   -> `(True, "post_close_transition")`
     """
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     phase = market_phase(cur)
     if phase == "non_trading":
         return False, "non_trading"
@@ -251,7 +258,7 @@ def should_overlay_live(
 
 def session_elapsed_seconds(now: Optional[_dt.datetime] = None) -> float:
     """距 09:30 开盘的连续交易秒数（午休 11:30–13:00 折叠为 7200.0；<09:30 归 0.0；>=15:00 封顶 14400.0）。"""
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     sec = cur.hour * 3600.0 + cur.minute * 60.0 + cur.second + cur.microsecond / 1_000_000.0
     t_open = 9 * 3600.0 + 30 * 60.0
     t_noon_start = 11 * 3600.0 + 30 * 60.0
@@ -270,7 +277,7 @@ def session_elapsed_seconds(now: Optional[_dt.datetime] = None) -> float:
 
 def status(now: Optional[_dt.datetime] = None) -> dict[str, Any]:
     """一处汇总：给 /health、页面标注、预热器共用。"""
-    cur = now or _dt.datetime.now()
+    cur = now or _effective_now()
     return {
         "now": cur.strftime("%Y-%m-%d %H:%M:%S"),
         "today": cur.strftime("%Y%m%d"),

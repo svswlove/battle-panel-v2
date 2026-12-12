@@ -105,12 +105,23 @@ class PluginContext:
         return self._logger
 
     def panel_json(self, name: str) -> dict[str, Any]:
-        """只读加载白名单 panel JSON。"""
+        """只读加载白名单 panel JSON（回放态 Fail-Closed，仅经 sim.panel_json 钩子放行）。"""
         if name not in self.manifest.panel_read:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.panel 声明 {name}")
         path = paths.panel_path(name)
         if path is None:
             raise PermissionError(f"{name} 不在核心只读 panel 白名单内")
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            from app.core.contract import get_hook  # noqa: PLC0415
+
+            hook = get_hook("sim.panel_json")
+            if callable(hook):
+                sim_doc = hook(name, _sc.get_sim_context())
+                if isinstance(sim_doc, dict):
+                    return copy.copy(sim_doc)
+            raise FileNotFoundError(f"回放态禁读实时快照: {name}")
         if not path.is_file():
             raise FileNotFoundError(f"panel JSON 不存在: {path}")
         data = _read_json_file(path, use_cache=(name not in paths.WRITABLE_PANEL))
@@ -140,6 +151,17 @@ class PluginContext:
             raise FileNotFoundError(f"文本目录不存在: {path}")
         return path
 
+    def parquet_dir(self, name: str) -> Path:
+        """只读 Parquet 目录白名单（CONTRACT §4.12）。"""
+        if name not in self.manifest.parquet_read:
+            raise PermissionError(f"插件 {self.id} 未在 manifest.data.parquet 声明 {name}")
+        path = paths.parquet_dir(name)
+        if path is None:
+            raise PermissionError(f"{name} 不在核心只读 Parquet 目录白名单内")
+        if not path.is_dir():
+            raise FileNotFoundError(f"Parquet 目录不存在: {path}")
+        return path
+
     def db_read(self, name: str) -> sqlite3.Connection:
         if name not in self.manifest.data_read:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.read 声明 {name}")
@@ -151,11 +173,22 @@ class PluginContext:
         uri = "file:" + quote(path.resolve().as_posix(), safe="/:") + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA cache_size=-65536")
         conn.execute("PRAGMA temp_store=MEMORY")
         conn.execute("PRAGMA mmap_size=268435456")
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            _sc.apply_sqlite_time_veil(conn, name, _sc.get_sim_context())
+        conn.execute("PRAGMA query_only=ON")
         return conn
+
+    @property
+    def sim(self) -> Any:
+        """可插拔时光机只读门面（CONTRACT §4.13）。"""
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        return _sc
 
     @property
     def trade_clock(self) -> Any:
@@ -242,6 +275,21 @@ class PluginContext:
         self._logger.info("%s %s by %s (%d bytes)", kind, name, self.id, size)
         return path
 
+    def _sim_write_gate(self, op: str, name: str, payload: Any = None) -> tuple[bool, Any]:
+        """回放态写闸门：优先查 `sim.write_sandbox` 放行并重定向；未放行一律抛 SimReadOnly。"""
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if not _sc.is_replay():
+            return False, None
+        from app.core.contract import get_hook  # noqa: PLC0415
+
+        hook = get_hook("sim.write_sandbox")
+        if callable(hook):
+            res = hook(op, name, payload, _sc.get_sim_context())
+            if res is not None and res is not False:
+                return True, res
+        raise PermissionError("SimReadOnly: 回放态禁止写入生产数据")
+
     def panel_write(self, name: str, payload: dict[str, Any]) -> Path:
         """原子写白名单生产 JSON（CONTRACT §4.2）。"""
         if name not in self.manifest.panel_write:
@@ -251,6 +299,9 @@ class PluginContext:
             raise PermissionError(f"{name} 不在可写白名单（WRITABLE_PANEL）内")
         if not isinstance(payload, dict):
             raise ValueError("panel_write 的 payload 必须是 dict")
+        handled, res = self._sim_write_gate("panel_write", name, payload)
+        if handled:
+            return res
         return self._write_whitelisted_json("panel_write", name, path, payload, indent=2)
 
     @contextlib.contextmanager
@@ -261,6 +312,19 @@ class PluginContext:
         path = paths.panel_writable(name)
         if path is None:
             raise PermissionError(f"{name} 不在可写白名单（WRITABLE_PANEL）内")
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            handled, res = self._sim_write_gate("panel_lock", name, None)
+            if handled and isinstance(res, (str, Path)):
+                try:
+                    with exclusive_lock(Path(res), timeout_s=timeout_s) as sentinel:
+                        yield str(sentinel)
+                except FileLockTimeout:
+                    raise LockTimeoutError(f"文件锁超时（{float(timeout_s):.0f}s）：{name}") from None
+                return
+            yield ""
+            return
         try:
             with exclusive_lock(path, timeout_s=timeout_s) as sentinel:
                 yield str(sentinel)
@@ -283,6 +347,9 @@ class PluginContext:
             raise PermissionError(f"{name} 不在追加写白名单（WRITABLE_JSONL）内")
         if not isinstance(record, dict):
             raise ValueError("jsonl_append 的 record 必须是 dict")
+        handled, res = self._sim_write_gate("jsonl_append", name, record)
+        if handled:
+            return res
 
         import os as _os
 
@@ -306,6 +373,9 @@ class PluginContext:
     def ops_run(self, name: str, timeout_s: float = 30.0) -> dict[str, Any]:
         if not self.manifest.ops_run:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.ops_run 声明 true")
+        handled, res = self._sim_write_gate("ops_run", name, {"timeout_s": timeout_s})
+        if handled:
+            return res
         from app.core.contract import get_hook  # noqa: PLC0415
 
         hook = get_hook("ops.run")
@@ -321,6 +391,9 @@ class PluginContext:
     def ops_action(self, name: str) -> dict[str, Any]:
         if not self.manifest.ops_run:
             raise PermissionError(f"插件 {self.id} 未在 manifest.data.ops_run 声明 true")
+        handled, res = self._sim_write_gate("ops_action", name, None)
+        if handled:
+            return res
         from app.core.contract import get_hook  # noqa: PLC0415
 
         hook = get_hook("ops.action")
@@ -336,6 +409,16 @@ class PluginContext:
         path = paths.state_readable(name)
         if path is None:
             raise PermissionError(f"{name} 不在状态白名单（READABLE_STATE / WRITABLE_STATE）内")
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            from app.core.contract import get_hook  # noqa: PLC0415
+
+            hook = get_hook("sim.state_json")
+            if callable(hook):
+                sim_doc = hook(name, _sc.get_sim_context())
+                if isinstance(sim_doc, dict):
+                    return copy.copy(sim_doc)
         if not path.is_file():
             raise FileNotFoundError(f"状态文件不存在: {path}")
         data = _loads_json_bytes(path.read_bytes())
@@ -351,6 +434,9 @@ class PluginContext:
             raise PermissionError(f"{name} 不在可写状态白名单（WRITABLE_STATE）内")
         if not isinstance(payload, dict):
             raise ValueError("state_write 的 payload 必须是 dict")
+        handled, res = self._sim_write_gate("state_write", name, payload)
+        if handled:
+            return res
         return self._write_whitelisted_json("state_write", name, path, payload, indent=2)
 
     def misc_write(self, name: str, payload: dict[str, Any]) -> Path:
@@ -361,9 +447,16 @@ class PluginContext:
             raise PermissionError(f"{name} 不在可写缓存白名单（WRITABLE_MISC）内")
         if not isinstance(payload, dict):
             raise ValueError("misc_write 的 payload 必须是 dict")
+        handled, res = self._sim_write_gate("misc_write", name, payload)
+        if handled:
+            return res
         return self._write_whitelisted_json("misc_write", name, path, payload, indent=None)
 
     def cache_read(self, name: str) -> dict[str, Any]:
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            raise FileNotFoundError(f"回放态禁读实时缓存: {self.id}/{name}")
         path = paths.plugin_cache_path(self.id, name)
         data = _loads_json_bytes(path.read_bytes())
         if not isinstance(data, dict):
@@ -387,6 +480,10 @@ class PluginContext:
     def cache_write(self, name: str, payload: dict[str, Any]) -> Path:
         if not isinstance(payload, dict):
             raise ValueError("cache_write 的 payload 必须是 dict")
+        from app.core import sim_clock as _sc  # noqa: PLC0415
+
+        if _sc.is_replay():
+            return paths.OUT_DIR / "_cache" / self.id / f"{name}.json"
         path = paths.plugin_cache_path(self.id, name)
         return self._atomic_write_text(
             path, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -479,6 +576,12 @@ class PluginContext:
             if not isinstance(item, str) or "\x00" in item:
                 raise ValueError("args 只允许不含 NUL 的字符串")
             clean_args.append(item)
+
+        handled, res = self._sim_write_gate(
+            "run_subprocess", name, {"args": clean_args, "timeout_s": timeout_s}
+        )
+        if handled:
+            return res
 
         eff_timeout = spec.timeout_s
         if timeout_s is not None:

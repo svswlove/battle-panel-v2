@@ -69,6 +69,7 @@ from app.core.manifest import (
     validate_manifest,
     version_cmp,
 )
+from app.core.sim_clock import SimContext, get_sim_context, is_replay
 
 # 核心钩子注册表：供插件向 core 控制面注册可调用入口。
 _HOOKS: dict[str, Any] = {}
@@ -265,6 +266,7 @@ __all__ = [
     "PLUGIN_ID_RE",
     "PluginContext",
     "SENSITIVE_KEY_RE",
+    "SimContext",
     "append_jsonl_line",
     "atomic_write_json_file",
     "backup_file_to_dir",
@@ -275,7 +277,9 @@ __all__ = [
     "find_forbidden_lib_usage",
     "find_forbidden_quote_usage",
     "get_hook",
+    "get_sim_context",
     "invalidate_json_cache",
+    "is_replay",
     "load_manifest",
     "load_plugin",
     "lock_path_for",
