@@ -60,6 +60,7 @@ python tools\\daily_update.py --date 2026-11-20 --data-dir D:\\d --panel-dir D:\
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -92,34 +93,44 @@ INDEX_880008_PY = ROOT / "tools" / "market_temp" / "index_880008_daily.py"
 SIX_PY = ROOT / "tools" / "review" / "review_six_build.py"
 DAXIAO_PY = ROOT / "tools" / "daxiao" / "jzz_build.py"
 MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
+MAINLINE_V3_PY = ROOT / "tools" / "mainline_v3.py"
+SCORE_PY = ROOT / "tools" / "score_engine.py"
+SELECTION_PY = ROOT / "tools" / "selection_engine.py"
 
-STEPS: Tuple[str, ...] = ("boards", "kline", "amv", "sentiment", "panic", "hcl", "index880008", "six")
-OPTIONAL_STEPS: Tuple[str, ...] = ("daxiao", "mainline")
+STEPS: Tuple[str, ...] = (
+    "boards", "kline", "amv", "mainline", "sentiment", "panic",
+    "hcl", "index880008", "score", "selection", "six",
+)
+OPTIONAL_STEPS: Tuple[str, ...] = ("daxiao",)
 STEP_TITLE = {
     "boards": "板块骨架（清单 / 成分 / 初始份额）",
     "sector": "板块份额合成（THS 源专用；eltdx 源已在 boards 里写）",
     "kline": "全 A 不复权日线 + 流通股本（track_pool.db）",
     "amv": "AMV v9 活跃市值引擎 + 三件套（amv_board.db / regime / breadth / cap / all_a）",
+    "mainline": "0AMV 主线雷达 v3（优先完整版 mainline_v3.py，缺 numpy/pandas 回退降级版）",
     "sentiment": "涨停池 + 情绪 + 两市成交额",
     "panic": "恐慌广度（panic_breadth.json）",
     "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
     "index880008": "全 A 880008 日线序列（index_880008_series.json）",
+    "score": "个股六维打分（开源版 score_engine.py）",
+    "selection": "盘后选股快照（社区公开替代公式 selection_engine.py）",
     "six": "六格生成器",
     "daxiao": "大小盘剪刀差（可选 --with-daxiao）",
-    "mainline": "主线引擎降级版（可选 --with-mainline）",
 }
 SKIP_ALIAS = {
     "boards": "boards", "board": "boards", "b": "boards",
     "sector": "sector", "sectors": "sector", "share": "sector",
     "kline": "kline", "klines": "kline", "k": "kline",
     "amv": "amv", "amv_engine": "amv",
+    "mainline": "mainline", "ml": "mainline",
     "sentiment": "sentiment", "senti": "sentiment", "s": "sentiment",
     "panic": "panic", "panic_breadth": "panic",
     "hcl": "hcl", "hcl_latest": "hcl",
     "index880008": "index880008", "880008": "index880008", "all_a": "index880008",
+    "score": "score", "scores": "score",
+    "selection": "selection", "sel": "selection",
     "six": "six", "review": "six", "review_six": "six", "review_six_build": "six",
     "daxiao": "daxiao", "jzz": "daxiao",
-    "mainline": "mainline",
 }
 
 # 状态
@@ -129,14 +140,20 @@ REQUIRED = {
     "sector": True,
     "kline": False,
     "amv": False,
+    "mainline": False,
     "sentiment": False,
     "panic": False,
     "hcl": False,
     "index880008": False,
+    "score": False,
+    "selection": False,
     "six": True,
     "daxiao": False,
-    "mainline": False,
 }
+
+
+def _has_np_pd() -> bool:
+    return bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("pandas"))
 
 
 # ---------------------------------------------------------------- 小工具
@@ -433,7 +450,18 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
     if step == "daxiao":
         return [py, str(DAXIAO_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
     if step == "mainline":
-        return [py, str(MAINLINE_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+        out_v3 = str(panel_dir / "amv_mainline_v3_latest.json")
+        if MAINLINE_V3_PY.is_file() and _has_np_pd():
+            return [py, str(MAINLINE_V3_PY), "--data-dir", str(data_dir), "--out", out_v3] + (
+                ["--asof", date] if date else []
+            )
+        return [py, str(MAINLINE_PY), "--data-dir", str(data_dir), "--out", out_v3]
+    if step == "score":
+        return [py, str(SCORE_PY), "--data-dir", str(data_dir), "--out", str(data_dir / "panel_v2" / "score")]
+    if step == "selection":
+        return [py, str(SELECTION_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)] + (
+            ["--date", date] if date else []
+        )
     cmd = [py, str(SIX_PY)] + (["--date", date] if date else []) + common + ["--allow-degraded"]
     if caliber_note:
         cmd += ["--caliber-note", caliber_note]
@@ -469,9 +497,13 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
     if step == "index880008":
         return [panel_dir / "index_880008_series.json"]
     if step == "daxiao":
-        return [panel_dir / "daxiao_latest.json"]
+        return [data_dir / "panel_v2" / "daxiao" / "daxiao_latest.json"]
     if step == "mainline":
-        return [panel_dir / "amv_mainline_latest.json"]
+        return [panel_dir / "amv_mainline_v3_latest.json"]
+    if step == "score":
+        return [data_dir / "panel_v2" / "score" / "latest.json"]
+    if step == "selection":
+        return [panel_dir / "selection_latest.json"]
     return [panel_dir / f"review_six_cells_{d8}.json", panel_dir / "review_six_cells_latest.json"]
 
 
@@ -636,8 +668,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     active_steps: List[str] = list(STEPS)
     if args.with_daxiao:
         active_steps.append("daxiao")
-    if args.with_mainline:
-        active_steps.append("mainline")
 
     # ---- dry-run：打印每一步将做什么
     if args.dry_run:
@@ -755,7 +785,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     step.status = DEGRADED
                     step.note = (step.note or f"退出码 {step.exit_code}") + " · 沿用已有份额口径继续"
-            elif name in ("kline", "sentiment", "panic", "hcl", "index880008", "daxiao", "mainline"):
+            elif name in ("kline", "mainline", "sentiment", "panic", "hcl", "index880008", "score", "selection", "daxiao"):
                 if step.exit_code == 0:
                     step.status = OK
                 else:

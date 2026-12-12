@@ -27,6 +27,9 @@
 | 板块清单 + 成分 | `data/ths_board.db` | 板块树、归属、HHI 分母 | ✅ 自带脚本，两种源可选：同花顺（90 个，要 Key）`tools/data_sources/build_boards_ths.py` / 通达信（128 个，不要 Key）`tools/data_sources/build_boards.py` |
 | 全 A 不复权日线 + 流通股本 | `data/track_pool.db` (`kline` / `float_anchor`) | AMV v9 递推输入、恐慌广度、复盘基线 | ✅ 自带脚本（`tools/data_sources/build_kline.py`，纯 `eltdx`，自动增量） |
 | **活跃市值引擎（AMV v9 本体）** | `data/amv_board.db`、`sector_temp_latest.json`、`amv_regime_latest.json`、`amv_breadth_latest.json`、`position_cap_latest.json`、`all_a_latest.json` | 板块「钱」维度、六格 1/2/4/5 格、大盘双轨多空、广度与仓位闸门 | ✅ **已开源**（`tools/amv_engine.py` + `tools/amv/*`，纯标准库零 numpy，见 §3） |
+| **0AMV 主线雷达 v3** | `data/panel/amv_mainline_v3_latest.json` | 主题赛道聚合、五段生命周期、拥挤灯、U40 主龙/中军纯化 | ✅ **已完整开源**（`tools/mainline_v3.py`，需 `requirements-full.txt`；缺 numpy/pandas 时自动回退纯标准库 `tools/mainline_engine.py`） |
+| **个股六维打分** | `data/panel_v2/score/latest.json` | 全 A 资金/板块/趋势/量价/估值/质量六维打分 | ✅ 自带开源版（`tools/score_engine.py`） |
+| **盘后选股快照（B1/B2/B3/砖型图/单针/Z哥精纯）** | `data/panel/selection_latest.json` | 选股页分组与 Z哥精纯筛选 | ✅ **社区公开替代版**（`tools/selection_engine.py`，自有核心优化公式不开源，页面底部已注明） |
 | 个股日线 / 快照 | 引擎内存 + `data/panel/*.json` | K 线、自选富化 | ✅ 通达信行情（`eltdx`），抓法见 `engine/collectors/eltdx_adapter.py` |
 | 涨停池 + 连板高度 | `hithink_{date}_limitup.json`、`sector_ladder_{date}.json` | 六格第 6 格、情绪 | ✅ 自带脚本（`tools/data_sources/build_sentiment.py`） |
 | 情绪读数（涨停/跌停家数） | `data/track_pool.db::sentiment` | 情绪档、复盘首屏 | ✅ 自带脚本（同上） |
@@ -40,7 +43,7 @@
 | 概念知识库 | `夏天-activity/概念追踪/` | 概念页 | ✍️ 自己写，格式见 `docs/CONTENT_SPEC.md` |
 | 每日复盘正文 | `夏天-activity/每日复盘/` | 复盘页 | ✍️ 自己写，模板在 `examples/templates/` |
 | 自选池 / 作战表 / 持仓 | `data/panel/watchlist.json` 等 | 自选页、纪律页 | ✍️ 你自己的账户与计划 |
-| **选股公式 / 个股与板块精调打分 / 主力动向** | `selection_latest.json`、`stock_scores_latest.json` 等 | 私有实盘策略域 | 🧠 不公开私盘公式；公开仓提供 `score_engine.py` / `mainline_engine.py` 开源降级基线 |
+| **私有策略边界（自有核心选股公式 / 第三方 L2 主力动向）** | `index_flow_series_880008.json` 等 | 实盘精调策略与第三方闭源公式 | 🧠 不公开；选股由 `tools/selection_engine.py`（社区公开替代公式）替代，L2 主力动向待独立自研替代 |
 | **个股筹码（L2 逐笔）** | 由 `.cah` 解析 | K 线筹码峰 | 🔧 取数客户端已给（§4），解析与聚合由 K 线插件完成 |
 
 ---
@@ -80,20 +83,22 @@ AMV v9 死筹源有界递推引擎现已完整开源在 `tools/amv/` 与 `tools/
 
 ---
 
-## 5. 一键演示（什么数据都没有时，全 19 插件零 500 / 零 503）
+## 5. 一键开箱启动与常驻任务收敛（零计划任务）
 
 ```bash
-python tools/seed_demo.py
+# 零数据 3 秒体验全 19 插件 DEMO
+python tools/start_panel.py --demo
+
+# 真实行情开箱（先安装完整依赖：pip install -r requirements-full.txt）
+python tools/start_panel.py --init     # 首次拉数并启动；日常直接 python tools/start_panel.py
 ```
 
-造一套覆盖全部 19 个业务插件的自洽演示工作区（包含 `amv_board.db` 全表、情绪 41 列库、恐慌广度 95 日序列、HCL、盘中实时与轨迹、自选/预警/事件台账/快讯库/估值占位页与复盘六格）。数字均显式标注 `DEMO`，形状与真实完全一致，用来开箱即看全部界面与对照数据契约。
+`tools/start_panel.py` 在单个前台窗口内协同托管 3 件事（Ctrl+C 优雅退出，不写系统计划任务）：
+1. **Web 服务**：`uvicorn app.core.main:app`（自动开启内置 `LiveQuoteHub` 实时行情中枢）。
+2. **盘中刷新**：仅交易日 `09:25–15:05` 每 60s 执行 `tools/live_collector.py --once` 并轻量刷新 `dashboard` / `alert_todo` / `ops_status`；休市自动休眠零开销。
+3. **盘后日更**：交易日到达 `16:15` 自动执行一次 `tools/daily_update.py`（全链路：`boards -> kline -> amv -> mainline -> sentiment -> panic -> hcl -> index880008 -> score -> selection -> six`）。
 
-盘中实时采集（前台运行，不建系统计划任务）：
-
-```bash
-python tools/live_collector.py --once                # 单次刷新盘中 4 份实时产物
-python tools/live_collector.py --loop --interval 60  # 前台每 60 秒循环刷新（Ctrl+C 停止）
-```
+如需 7×24 服务器后台运行，可用 `systemd` / Docker / Windows 任务计划自行托管 `python tools/start_panel.py --no-browser`。
 
 ---
 

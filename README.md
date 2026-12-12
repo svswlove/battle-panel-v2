@@ -56,7 +56,9 @@
 
 ## 核心特性
 
-- **0AMV 活跃市值 v9 开源引擎 & 公开仓工具链**：仓库现已完整开源 AMV v9 死筹源有界递推核心（[`tools/amv_engine.py`](tools/amv_engine.py) + `tools/amv/*`，纯标准库零 `numpy`）、全 A 日线与流通股本构建器（[`tools/data_sources/build_kline.py`](tools/data_sources/build_kline.py)）、恐慌广度（[`tools/data_sources/build_panic_breadth.py`](tools/data_sources/build_panic_breadth.py)）、HCL 高切低（[`tools/data_sources/build_hcl.py`](tools/data_sources/build_hcl.py)）、前台盘中实时采集器（[`tools/live_collector.py`](tools/live_collector.py)）以及一键每日更新编排（[`tools/daily_update.py`](tools/daily_update.py)）；私有实盘选股公式、个股/板块精调打分与第三方 L2 主力动向完全解耦，公开仓配套 [`tools/mainline_engine.py`](tools/mainline_engine.py) 与 [`tools/score_engine.py`](tools/score_engine.py) 降级基线及全 19 插件零 500/503 一键 DEMO（[`tools/seed_demo.py`](tools/seed_demo.py)）。
+- **全链路开源 + 一键开箱前台启动**：
+  - **一键体验与启动**：[`tools/start_panel.py`](tools/start_panel.py)（附 `start_panel.bat` / `start_panel.sh`）——单条命令即可 `--demo` 3 秒点亮全 19 插件零 503 演示，或在真实模式下前台统一托管 **Web 服务（内置 LiveQuoteHub）+ 盘中自动刷新 + 交易日 16:15 自动盘后更新链**，Ctrl+C 一键干净退出、零系统计划任务污染；
+  - **完整开源指标与引擎**：AMV v9 死筹源有界递推核心（[`tools/amv_engine.py`](tools/amv_engine.py)）、**0AMV 主线雷达 v3 完整版**（[`tools/mainline_v3.py`](tools/mainline_v3.py)，缺 `numpy/pandas` 时自动回退纯标准库 [`tools/mainline_engine.py`](tools/mainline_engine.py)）、全 A 日线与流通股本（[`tools/data_sources/build_kline.py`](tools/data_sources/build_kline.py)）、恐慌广度（[`tools/data_sources/build_panic_breadth.py`](tools/data_sources/build_panic_breadth.py)）、HCL 高切低（[`tools/data_sources/build_hcl.py`](tools/data_sources/build_hcl.py)）、开源六维打分（[`tools/score_engine.py`](tools/score_engine.py)）以及基于社区公开替代公式的选股引擎（[`tools/selection_engine.py`](tools/selection_engine.py)，自有核心选股公式不开源）。
 - **K 线 v2 复盘引擎**：全量原生 ES 模块 + M3 语义 CSS 变量，零打包即改即刷；内置右键区间筹码、划线持久化、分屏/并列对比、个股评分条与右侧信息抽屉。
 - **统一盘中实时叠加中枢**：[`app/core/live_quotes.py`](app/core/live_quotes.py)（`LiveQuoteHub` 单连接中枢）+ 五态交易时钟 + [`app/shared/live_overlay.py`](app/shared/live_overlay.py) 跨插件叠加，消除盘中及 15:00–16:40 盘后固化过渡期的 T-1 回退问题。
 - **数据口径唯一性与优雅降级**：
@@ -112,19 +114,31 @@ tools/           公开仓工具链（amv_engine.py / live_collector.py / daily_
 pip install -r requirements.txt
 ```
 
-### 方式 A：零数据一键体验完整 DEMO（推荐首次尝试）
+### 方式 A：零数据一键体验完整 DEMO（3 秒点亮全 19 插件）
 
-无需任何外部数据库或行情客户端，直接生成隔离的合成演示工作区并在独立端口预览全部核心界面：
+无需任何外部数据库或行情客户端，单条命令自动生成隔离 DEMO 工作区、启动面板并打开浏览器：
 
 ```powershell
-# 1. 生成复盘六格与基础板块 DEMO 演示目录（默认隔离在系统临时目录，绝不碰生产数据）
+python tools/start_panel.py --demo
+```
+
+### 方式 B：真实行情一键开箱（含盘中刷新 + 盘后自动更新）
+
+```powershell
+pip install -r requirements-full.txt          # 含 eltdx + numpy + pandas（启用完整 0AMV 主线雷达 v3）
+python tools/start_panel.py --init            # 首次自动拉取全链路数据并启动（后续直接 python tools/start_panel.py）
+```
+
+> 单前台窗口协同托管 Web 服务 + 交易时段 60s 盘中刷新 + 交易日 16:15 自动盘后更新链；Ctrl+C 优雅关闭全部子任务，不向系统写入计划任务或隐藏守护进程。
+
+（如需手动分步调试 DEMO 工作区，也可继续单独运行 `tools/seed_demo.py`：）
+
+```powershell
+# 1. 生成全 19 插件 DEMO 演示目录（默认隔离在系统临时目录，绝不碰生产数据）
 $demo = Join-Path $env:TEMP "panel_v2_demo"
 python tools/seed_demo.py --out $demo
 
-# 2. 生成 0AMV 主线雷达 v3 完整 DEMO 快照（常态混合日；可加 --scenario bear 看空头防御日）
-python tools/mainline_engine.py --demo --out (Join-Path $demo "data\panel\amv_mainline_v3_latest.json")
-
-# 3. 指向演示目录启动面板并打开浏览器
+# 2. 指向演示目录启动面板并打开浏览器
 $env:PANEL_V2_WS = $demo
 $env:PANEL_V2_DATA_DIR = Join-Path $demo "data"
 $env:PANEL_V2_OUT_DIR = Join-Path $demo "data\panel_v2"

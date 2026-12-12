@@ -862,6 +862,21 @@ def write_full_demo_extras(
         encoding="utf-8",
     )
 
+    # 10. 0AMV 主线雷达 v3 DEMO + 选股快照 DEMO（社区公开替代公式）
+    tools_dir = REPO / "tools"
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+    try:
+        from mainline import demo as ml_demo  # noqa: PLC0415
+        _jwrite(panel_dir / "amv_mainline_v3_latest.json", ml_demo.build_demo_v3_payload(asof=date, scenario="normal"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import selection_engine as sel_eng  # noqa: PLC0415
+        _jwrite(panel_dir / "selection_latest.json", sel_eng.build_demo_selection_payload(date, recs, book))
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def _load_panic_lib() -> Any:
     """加载随包唯一口径库 `app/lib/panic_breadth.py`（纯标准库，零公式复制）。"""
