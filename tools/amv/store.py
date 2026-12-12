@@ -50,6 +50,17 @@ AMV_DDL: Tuple[str, ...] = (
   PRIMARY KEY (date, level, code)
 )""",
     "CREATE INDEX IF NOT EXISTS idx_sector_daily_level_date ON sector_daily(level, date)",
+    """CREATE TABLE IF NOT EXISTS sector_meta (
+  level TEXT NOT NULL,
+  code TEXT NOT NULL,
+  name TEXT NOT NULL,
+  l1 TEXT,
+  exclude INTEGER NOT NULL DEFAULT 0,
+  is_unmap INTEGER NOT NULL DEFAULT 0,
+  level_num INTEGER,
+  ord INTEGER,
+  PRIMARY KEY (level, code)
+)""",
     """CREATE TABLE IF NOT EXISTS stock_amv (
   date TEXT NOT NULL,
   stock TEXT NOT NULL,
@@ -58,37 +69,52 @@ AMV_DDL: Tuple[str, ...] = (
 )""",
     "CREATE INDEX IF NOT EXISTS idx_stock_amv_stock ON stock_amv(stock, date)",
     """CREATE TABLE IF NOT EXISTS stock_state (
-  stock TEXT PRIMARY KEY,
+  stock TEXT NOT NULL,
   date TEXT NOT NULL,
   alive REAL,
-  prev_sh REAL
+  sh REAL,
+  PRIMARY KEY (stock, date)
 )""",
     """CREATE TABLE IF NOT EXISTS stock_top (
   date TEXT NOT NULL,
-  level TEXT NOT NULL,
-  code TEXT NOT NULL,
-  rank INTEGER NOT NULL,
-  stock TEXT NOT NULL,
-  name TEXT,
+  sector_code TEXT NOT NULL,
+  stock_code TEXT NOT NULL,
+  stock_name TEXT,
+  amt REAL,
   contrib REAL,
-  weight REAL,
-  PRIMARY KEY (date, level, code, rank)
+  rank INTEGER,
+  PRIMARY KEY (date, sector_code, stock_code)
 )""",
     """CREATE TABLE IF NOT EXISTS board_flow (
   date TEXT NOT NULL,
-  level TEXT NOT NULL,
-  code TEXT NOT NULL,
+  board_code TEXT NOT NULL,
+  main_net REAL,
+  main_pct REAL,
+  close REAL,
   pct REAL,
-  up INTEGER,
-  down INTEGER,
-  n_valid INTEGER,
-  PRIMARY KEY (date, level, code)
+  flow_em REAL,
+  flow_em_pct REAL,
+  flow_calc REAL,
+  flow_main REAL,
+  o REAL,
+  h REAL,
+  l REAL,
+  amt REAL,
+  PRIMARY KEY (date, board_code)
+)""",
+    """CREATE TABLE IF NOT EXISTS stock_flow (
+  date TEXT NOT NULL,
+  stock_code TEXT NOT NULL,
+  main_flow REAL,
+  PRIMARY KEY (date, stock_code)
 )""",
     """CREATE TABLE IF NOT EXISTS store_meta (
   key TEXT PRIMARY KEY,
   value TEXT
 )""",
 )
+
+LEVEL_NUM_MAP: Dict[str, int] = {"L1": 1, "L2": 2, "L3": 3, "CONCEPT": 4, "INDEX": 5}
 
 
 def _now_iso() -> str:
@@ -175,15 +201,31 @@ def load_boards(ths_db: Path) -> Dict[str, Dict[str, Tuple[str, List[str]]]]:
     return boards
 
 
+def load_board_l1(ths_db: Path) -> Dict[str, Optional[str]]:
+    """可选加载 `ths_board.db::board.l1` 映射（不存在列则返回空字典）。"""
+    if not ths_db.is_file():
+        return {}
+    con = _ro_connect(ths_db)
+    try:
+        if not _table_exists(con, "board"):
+            return {}
+        cols = {r[1] for r in con.execute("PRAGMA table_info(board)")}
+        if "l1" not in cols:
+            return {}
+        return {str(c): (None if l1 is None else str(l1)) for c, l1 in con.execute("SELECT code, l1 FROM board")}
+    finally:
+        con.close()
+
+
 def load_kline_and_float(
     track_db: Path,
     *,
     after_date_iso: Optional[str] = None,
     up_to_date_iso: Optional[str] = None,
-) -> Tuple[List[str], List[str], Dict[str, Dict[str, Tuple[float, float]]], Dict[str, float], Dict[str, float]]:
+) -> Tuple[List[str], List[str], Dict[str, Dict[str, Tuple[float, float]]], Dict[str, float], Dict[str, float], Dict[str, Dict[str, float]]]:
     """从 `track_pool.db` 只读加载日线与流通股本。
 
-    返回 `(dates_iso, stocks, kline_by_date, float_shares, prev_closes)`：
+    返回 `(dates_iso, stocks, kline_by_date, float_shares, prev_closes, amount_by_date)`：
       - `after_date_iso` 给出时，只装载 `trade_date > after_date8` 的日线，并额外取 `trade_date == after_date8`
         的收盘价写入 `prev_closes`，保证增量续算的 `board_flow` 涨跌幅连续。
     """
@@ -193,6 +235,9 @@ def load_kline_and_float(
     try:
         if not _table_exists(con, "kline"):
             raise RuntimeError(f"track_pool.db 缺少 kline 表：{track_db}")
+
+        k_cols = {r[1] for r in con.execute("PRAGMA table_info(kline)")}
+        has_amt = "amount" in k_cols
 
         float_shares: Dict[str, float] = {}
         if _table_exists(con, "float_anchor"):
@@ -218,25 +263,32 @@ def load_kline_and_float(
             where_clauses.append("trade_date <= ?")
             params.append(_iso_to_d8(up_to_date_iso))
 
-        sql = "SELECT ts_code, trade_date, close, vol FROM kline"
+        sql = (
+            "SELECT ts_code, trade_date, close, vol, amount FROM kline"
+            if has_amt
+            else "SELECT ts_code, trade_date, close, vol, NULL FROM kline"
+        )
         if where_clauses:
             sql += " WHERE " + " AND ".join(where_clauses)
         sql += " ORDER BY trade_date"
 
         kline_by_date: Dict[str, Dict[str, Tuple[float, float]]] = {}
+        amount_by_date: Dict[str, Dict[str, float]] = {}
         stock_set = set(float_shares.keys())
-        for ts_code, td, close_v, vol_v in con.execute(sql, params):
+        for ts_code, td, close_v, vol_v, amt_v in con.execute(sql, params):
             c6 = str(ts_code).strip().split(".")[0].zfill(6)
             d_iso = _d8_to_iso(str(td))
             if close_v is None or vol_v is None:
                 continue
             kline_by_date.setdefault(d_iso, {})[c6] = (float(close_v), float(vol_v))
+            if amt_v is not None:
+                amount_by_date.setdefault(d_iso, {})[c6] = float(amt_v)
             stock_set.add(c6)
     finally:
         con.close()
 
     dates_iso = sorted(kline_by_date.keys())
-    return dates_iso, sorted(stock_set), kline_by_date, float_shares, prev_closes
+    return dates_iso, sorted(stock_set), kline_by_date, float_shares, prev_closes, amount_by_date
 
 
 def load_stock_names(data_dir: Path) -> Dict[str, str]:
@@ -269,28 +321,35 @@ def _read_existing_meta(amv_db: Path) -> Dict[str, str]:
 
 def _load_incremental_context(
     amv_db: Path,
-) -> Tuple[Optional[str], Dict[str, Tuple[Optional[float], Optional[float]]], Dict[Tuple[str, str], List[Optional[float]]]]:
-    """读取现有 `amv_board.db` 的 `latest_date`、`stock_state` 以及近 20 日 `sector_daily.share`。"""
+) -> Tuple[Optional[str], Dict[str, Tuple[Optional[float], Optional[float]]], Dict[Tuple[str, str], List[Optional[float]]], Dict[str, float]]:
+    """读取现有 `amv_board.db` 的 `latest_date`、`stock_state`、近 20 日 `sector_daily.share` 与 `board_flow.close`。"""
     con = _ro_connect(amv_db)
     try:
         if not (_table_exists(con, "stock_state") and _table_exists(con, "sector_daily")):
-            return None, {}, {}
+            return None, {}, {}, {}
         meta = {str(k): str(v) for k, v in con.execute("SELECT key, value FROM store_meta")} if _table_exists(con, "store_meta") else {}
         latest_date = meta.get("latest_date")
         if not latest_date:
             row = con.execute("SELECT MAX(date) FROM daily_total").fetchone() if _table_exists(con, "daily_total") else None
             latest_date = str(row[0]) if row and row[0] else None
         if not latest_date:
-            return None, {}, {}
+            return None, {}, {}, {}
 
+        st_cols = {r[1] for r in con.execute("PRAGMA table_info(stock_state)")}
+        sh_col = "sh" if "sh" in st_cols else "prev_sh"
         init_state: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
-        for stk, al, ps in con.execute("SELECT stock, alive, prev_sh FROM stock_state"):
+        rows_st = con.execute(
+            f"SELECT stock, alive, {sh_col} FROM stock_state WHERE date = ?", (latest_date,)
+        ).fetchall()
+        if not rows_st:
+            rows_st = con.execute(f"SELECT stock, alive, {sh_col} FROM stock_state").fetchall()
+        for stk, al, ps in rows_st:
             init_state[str(stk)] = (
                 None if al is None else float(al),
                 None if ps is None else float(ps),
             )
         if not init_state:
-            return None, {}, {}
+            return None, {}, {}, {}
 
         # 取最近 20 个交易日的 share，确保跨边界 d1/d5/d20 与全量一致
         recent_dates = [
@@ -314,7 +373,17 @@ def _load_incremental_context(
             for key, dmap in by_key.items():
                 history_shares[key] = [dmap.get(d) for d in recent_dates]
 
-        return latest_date, init_state, history_shares
+        prev_board_close: Dict[str, float] = {}
+        if _table_exists(con, "board_flow"):
+            bf_cols = {r[1] for r in con.execute("PRAGMA table_info(board_flow)")}
+            if "board_code" in bf_cols and "close" in bf_cols:
+                for bcode, bc in con.execute(
+                    "SELECT board_code, close FROM board_flow WHERE date = ? AND close IS NOT NULL",
+                    (latest_date,),
+                ):
+                    prev_board_close[str(bcode)] = float(bc)
+
+        return latest_date, init_state, history_shares, prev_board_close
     finally:
         con.close()
 
@@ -354,8 +423,10 @@ def write_sector_temp_from_db(
         # 装载当日 board_flow 等权涨跌幅
         flow_pct: Dict[str, Optional[float]] = {}
         if _table_exists(con, "board_flow"):
+            bf_cols = {r[1] for r in con.execute("PRAGMA table_info(board_flow)")}
+            code_col = "board_code" if "board_code" in bf_cols else "code"
             for code, pct in con.execute(
-                "SELECT code, pct FROM board_flow WHERE level='L2' AND date=?", (latest,)
+                f"SELECT {code_col}, pct FROM board_flow WHERE date=?", (latest,)
             ):
                 flow_pct[str(code)] = None if pct is None else float(pct)
     finally:
@@ -435,23 +506,26 @@ def build_amv_db(
     boards = load_boards(ths_db)
     if not boards.get("L2"):
         raise RuntimeError(f"ths_board.db 中无有效 L2 行业板块：{ths_db}")
+    l1_map = load_board_l1(ths_db)
 
     # 判断是否走增量续算：必须是非 full、库已存在且 engine 含 v9、且 stock_state 有效
     can_incremental = (not full) and amv_db.is_file() and ("v9" in existing_engine.lower())
     after_date: Optional[str] = None
     init_state: Optional[Dict[str, Tuple[Optional[float], Optional[float]]]] = None
     history_shares: Optional[Dict[Tuple[str, str], List[Optional[float]]]] = None
+    prev_board_close: Optional[Dict[str, float]] = None
 
     if can_incremental:
-        latest_date, st_map, hist_map = _load_incremental_context(amv_db)
+        latest_date, st_map, hist_map, bc_map = _load_incremental_context(amv_db)
         if latest_date and st_map:
             after_date = latest_date
             init_state = st_map
             history_shares = hist_map
+            prev_board_close = bc_map
         else:
             can_incremental = False
 
-    dates, stocks, kline_by_date, float_shares, prev_closes = load_kline_and_float(
+    dates, stocks, kline_by_date, float_shares, prev_closes, amount_by_date = load_kline_and_float(
         track_db, after_date_iso=after_date, up_to_date_iso=asof
     )
     if not float_shares:
@@ -485,6 +559,8 @@ def build_amv_db(
         init_state=init_state,
         history_shares=history_shares,
         prev_closes=prev_closes,
+        prev_board_close=prev_board_close,
+        amount_by_date=amount_by_date,
         names=stock_names,
         top_k=top_k,
     )
@@ -508,8 +584,27 @@ def build_amv_db(
         con.execute("PRAGMA journal_mode=WAL")
         ensure_amv_schema(con)
         if mode == "full":
-            for tbl in ("daily_total", "sector_daily", "stock_amv", "stock_state", "stock_top", "board_flow"):
+            for tbl in (
+                "daily_total", "sector_daily", "sector_meta",
+                "stock_amv", "stock_state", "stock_top", "board_flow", "stock_flow",
+            ):
                 con.execute(f"DELETE FROM {tbl}")
+
+        sector_meta_rows = []
+        for level, bmap in boards.items():
+            lvl_num = LEVEL_NUM_MAP.get(level, 2)
+            for ord_i, bcode in enumerate(sorted(bmap.keys())):
+                bname, _mems = bmap[bcode]
+                sector_meta_rows.append((
+                    level, bcode, bname, l1_map.get(bcode),
+                    0, 0, lvl_num, ord_i,
+                ))
+        con.executemany(
+            "INSERT OR REPLACE INTO sector_meta"
+            "(level, code, name, l1, exclude, is_unmap, level_num, ord)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            sector_meta_rows,
+        )
 
         con.executemany(
             "INSERT OR REPLACE INTO daily_total(date, total) VALUES(?, ?)",
@@ -526,19 +621,20 @@ def build_amv_db(
             res["stock_amv"],
         )
         con.executemany(
-            "INSERT OR REPLACE INTO stock_state(stock, date, alive, prev_sh) VALUES(?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO stock_state(stock, date, alive, sh) VALUES(?, ?, ?, ?)",
             res["stock_state"],
         )
         con.executemany(
             "INSERT OR REPLACE INTO stock_top"
-            "(date, level, code, rank, stock, name, contrib, weight)"
-            " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            "(date, sector_code, stock_code, stock_name, amt, contrib, rank)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?)",
             res["stock_top"],
         )
         con.executemany(
             "INSERT OR REPLACE INTO board_flow"
-            "(date, level, code, pct, up, down, n_valid)"
-            " VALUES(?, ?, ?, ?, ?, ?, ?)",
+            "(date, board_code, main_net, main_pct, close, pct, flow_em, flow_em_pct,"
+            " flow_calc, flow_main, o, h, l, amt)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             res["board_flow"],
         )
 

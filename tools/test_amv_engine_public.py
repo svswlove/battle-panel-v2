@@ -193,8 +193,8 @@ def test_bj_exclusion_and_l2_share_sum() -> None:
     # L2 share 之和恒等于 1.0
     l2_day2 = [r for r in res["sector_daily"] if r[0] == "2026-01-06" and r[1] == "L2"]
     assert abs(sum(r[5] for r in l2_day2) - 1.0) < 1e-12
-    # stock_top 中绝不出现北交所
-    assert all(r[4] != "920001" for r in res["stock_top"])
+    # stock_top 中绝不出现北交所（tuple: date, sector_code, stock_code, stock_name, amt, contrib, rank）
+    assert all(r[2] != "920001" for r in res["stock_top"])
 
 
 # ---------------------------------------------------------------- 2. 增量续算与全量完全一致
@@ -222,6 +222,10 @@ def test_incremental_matches_full_exactly(tmp_path: Path) -> None:
             (r[0], r[1]): r[2]
             for r in con.execute("SELECT date, stock, amv FROM stock_amv")
         }
+        inc_flow = {
+            (r[0], r[1]): r[2]
+            for r in con.execute("SELECT date, board_code, close FROM board_flow")
+        }
     finally:
         con.close()
 
@@ -240,6 +244,10 @@ def test_incremental_matches_full_exactly(tmp_path: Path) -> None:
         full_stock = {
             (r[0], r[1]): r[2]
             for r in con_b.execute("SELECT date, stock, amv FROM stock_amv")
+        }
+        full_flow = {
+            (r[0], r[1]): r[2]
+            for r in con_b.execute("SELECT date, board_code, close FROM board_flow")
         }
     finally:
         con_b.close()
@@ -263,6 +271,9 @@ def test_incremental_matches_full_exactly(tmp_path: Path) -> None:
 
     for k, fv in full_stock.items():
         assert abs(inc_stock[k] - fv) < 1e-6
+
+    for k, fc in full_flow.items():
+        assert abs(inc_flow[k] - fc) < 1e-4
 
 
 # ---------------------------------------------------------------- 3. 端到端流水线 + amv 插件口径识别
@@ -331,6 +342,30 @@ def test_amv_engine_e2e_and_plugin_caliber(tmp_path: Path) -> None:
 
     daily = amv_backend.build_daily(_FakeCtx(), days=30)
     assert daily["days"] == 30 and daily["dates"][-1] == dates[-1]
+
+    # 验证 sector 插件直接读取生成的 amv_board.db（sector_meta / board_flow / stock_top / daily_total）零 SQL 报错
+    from app.plugins.sector import backend as sector_backend
+
+    import importlib
+
+    class _FakeSectorCtx:
+        def db_read(self, name: str):
+            p = data_dir / name
+            con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+            con.row_factory = sqlite3.Row
+            return con
+
+        def lib(self, name: str):
+            return importlib.import_module("app.lib." + name)
+
+    man = sector_backend.build_manifest(_FakeSectorCtx())
+    assert man and man.get("latest") == dates[-1]
+    tree = sector_backend.build_tree(_FakeSectorCtx())
+    assert tree
+    rank = sector_backend.build_rank(_FakeSectorCtx(), date=dates[-1], level="L2", period=1)
+    assert rank and len(rank.get("rows") or []) == 2
+    bf = sector_backend.build_board_flow(_FakeSectorCtx(), date=dates[-1], period=1, level="L2")
+    assert bf and bf.get("date") == dates[-1]
 
 
 # ---------------------------------------------------------------- 4. 生产库防误覆盖护栏

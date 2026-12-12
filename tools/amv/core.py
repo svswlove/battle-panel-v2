@@ -124,6 +124,8 @@ def run_v9_recursion(
     init_state: Optional[Dict[str, Tuple[Optional[float], Optional[float]]]] = None,
     history_shares: Optional[Dict[Tuple[str, str], List[Optional[float]]]] = None,
     prev_closes: Optional[Dict[str, float]] = None,
+    prev_board_close: Optional[Dict[str, float]] = None,
+    amount_by_date: Optional[Dict[str, Dict[str, float]]] = None,
     names: Optional[Dict[str, str]] = None,
     top_k: int = 10,
     h: float = H,
@@ -133,26 +135,29 @@ def run_v9_recursion(
     """按交易日升序运行 AMV v9 全量或增量递推。
 
     参数
-        dates          : 交易日升序列表（'YYYY-MM-DD'）
-        stocks         : 6 位股票代码列表（可含北交所；北交所写 stock_amv，不参与板块/大盘求和）
-        kline_by_date  : `{date: {code6: (close, vol_shares)}}`（不复权收盘价，成交量单位=股）
-        float_shares   : `{code6: float_shares}`（流通股本，单位=股）
-        boards         : `{level: {board_code: (board_name, [member_code6, ...])}}`
-        init_state     : 增量续算起点 `{code6: (alive_prev, prev_sh)}`
-        history_shares : 增量续算前序份额历史 `{(level, board_code): [share_t-k, ..., share_t-1]}`
-                         （至少保留前 20 个交易日，确保跨边界 d1/d5/d20 与全量重算完全一致）
-        prev_closes    : 增量续算前一日个股收盘价 `{code6: close}`（用于 `board_flow` 等权涨跌幅）
-        names          : 可选 `{code6: stock_name}`（用于 `stock_top`）
-        top_k          : 每个板块每日保留前 K 大活跃市值贡献股（默认 10）
+        dates            : 交易日升序列表（'YYYY-MM-DD'）
+        stocks           : 6 位股票代码列表（可含北交所；北交所写 stock_amv，不参与板块/大盘求和）
+        kline_by_date    : `{date: {code6: (close, vol_shares)}}`（不复权收盘价，成交量单位=股）
+        float_shares     : `{code6: float_shares}`（流通股本，单位=股）
+        boards           : `{level: {board_code: (board_name, [member_code6, ...])}}`
+        init_state       : 增量续算起点 `{code6: (alive_prev, prev_sh)}`
+        history_shares   : 增量续算前序份额历史 `{(level, board_code): [share_t-k, ..., share_t-1]}`
+                           （至少保留前 20 个交易日，确保跨边界 d1/d5/d20 与全量重算完全一致）
+        prev_closes      : 增量续算前一日个股收盘价 `{code6: close}`（用于 `board_flow` 等权涨跌幅）
+        prev_board_close : 增量续算前一日板块等权收盘基点 `{board_code: close}`
+        amount_by_date   : 可选 `{date: {code6: amount_yuan}}`（用于 `stock_top.amt` / `board_flow.amt`）
+        names            : 可选 `{code6: stock_name}`（用于 `stock_top`）
+        top_k            : 每个板块每日保留前 K 大活跃市值贡献股（默认 10）
 
     返回 dict:
         daily_total    : [(date, total_yuan), ...]
         sector_daily   : [(date, level, code, name, amv, share, rank, d1, d5, d20), ...]
         stock_amv      : [(date, stock, amv_or_none), ...]
-        stock_state    : [(stock, latest_date, alive, prev_sh), ...]
-        stock_top      : [(date, level, code, rank, stock, name, contrib, weight), ...]
-        board_flow     : [(date, level, code, pct, up, down, n_valid), ...]
-        state_map      : {code6: (alive, prev_sh)}
+        stock_state    : [(stock, latest_date, alive, sh), ...]
+        stock_top      : [(date, sector_code, stock_code, stock_name, amt, contrib, rank), ...]
+        board_flow     : [(date, board_code, main_net, main_pct, close, pct,
+                           flow_em, flow_em_pct, flow_calc, flow_main, o, h, l, amt), ...]
+        state_map      : {code6: (alive, sh)}
     """
     stock_list = list(dict.fromkeys(str(s).strip() for s in stocks if s))
     stock_names = names or {}
@@ -176,6 +181,8 @@ def run_v9_recursion(
             sh_map[s] = ps
 
     last_close: Dict[str, float] = dict(prev_closes or {})
+    board_close: Dict[str, float] = dict(prev_board_close or {})
+    amt_dates = amount_by_date or {}
 
     # 份额历史缓冲：key = (level, code) -> list[Optional[float]]
     share_hist: Dict[Tuple[str, str], List[Optional[float]]] = {}
@@ -186,8 +193,8 @@ def run_v9_recursion(
     daily_total_rows: List[Tuple[str, float]] = []
     sector_daily_rows: List[Tuple[str, str, str, str, float, float, int, Optional[float], Optional[float], Optional[float]]] = []
     stock_amv_rows: List[Tuple[str, str, Optional[float]]] = []
-    stock_top_rows: List[Tuple[str, str, str, int, str, str, float, float]] = []
-    board_flow_rows: List[Tuple[str, str, str, Optional[float], int, int, int]] = []
+    stock_top_rows: List[Tuple[str, str, str, str, float, float, int]] = []
+    board_flow_rows: List[Tuple[Any, ...]] = []
 
     last_date: Optional[str] = None
 
@@ -244,6 +251,9 @@ def run_v9_recursion(
         daily_total_rows.append((d, total_day))
 
         # 生成 sector_daily / stock_top / board_flow
+        day_amts = amt_dates.get(d) or {}
+        seen_top_codes = set()
+        seen_flow_codes = set()
         for level, lvl_list in level_amvs.items():
             ordered = sorted(lvl_list, key=lambda x: (-x[2], x[0]))
             for rank_idx, (bcode, bname, bamv, members) in enumerate(ordered, start=1):
@@ -258,26 +268,44 @@ def run_v9_recursion(
 
                 sector_daily_rows.append((d, level, bcode, bname, bamv, share, rank_idx, d1, d5, d20))
 
-                if top_k > 0 and bamv > 0.0:
+                if top_k > 0 and bamv > 0.0 and bcode not in seen_top_codes:
+                    seen_top_codes.add(bcode)
                     contribs = [(day_contrib[m], m) for m in members if m in day_contrib and day_contrib[m] > 0.0]
                     contribs.sort(key=lambda x: (-x[0], x[1]))
                     for r_i, (c_val, m_code) in enumerate(contribs[:top_k], start=1):
+                        m_amt = float(day_amts[m_code]) if m_code in day_amts else c_val
                         stock_top_rows.append((
-                            d, level, bcode, r_i, m_code,
+                            d, bcode, m_code,
                             stock_names.get(m_code, m_code),
+                            m_amt,
                             c_val,
-                            c_val / bamv,
+                            r_i,
                         ))
 
-                # board_flow：等权涨跌幅与涨跌家数
-                pcts = [day_pct[m] for m in members if m in day_pct]
-                if pcts:
-                    avg_pct = sum(pcts) / len(pcts)
-                    up_cnt = sum(1 for x in pcts if x > 0.0)
-                    dn_cnt = sum(1 for x in pcts if x < 0.0)
-                    board_flow_rows.append((d, level, bcode, round(avg_pct, 4), up_cnt, dn_cnt, len(pcts)))
-                else:
-                    board_flow_rows.append((d, level, bcode, None, 0, 0, 0))
+                # board_flow：生产表同构（date, board_code, ..., close, pct, ..., amt）
+                if bcode not in seen_flow_codes:
+                    seen_flow_codes.add(bcode)
+                    pcts = [day_pct[m] for m in members if m in day_pct]
+                    prev_bc = board_close.get(bcode, 1000.0)
+                    if pcts:
+                        avg_pct = sum(pcts) / len(pcts)
+                        cur_bc = prev_bc * (1.0 + avg_pct / 100.0)
+                        pct_out: Optional[float] = round(avg_pct, 4)
+                    else:
+                        cur_bc = prev_bc
+                        pct_out = None
+                    board_close[bcode] = cur_bc
+                    b_amt_vals = [day_amts[m] for m in members if m in day_amts]
+                    b_amt = sum(b_amt_vals) if b_amt_vals else None
+                    board_flow_rows.append((
+                        d, bcode,
+                        None, None,          # main_net, main_pct（私盘 L2 不公开）
+                        round(cur_bc, 6),    # close（等权合成收盘基点）
+                        pct_out,             # pct（等权日涨跌幅 %）
+                        None, None, None, None,  # flow_em, flow_em_pct, flow_calc, flow_main
+                        None, None, None,    # o, h, l
+                        b_amt,               # amt（成分股当日成交额之和，元）
+                    ))
 
     stock_state_rows: List[Tuple[str, str, Optional[float], Optional[float]]] = []
     if last_date is not None:
