@@ -436,7 +436,14 @@ def test_craft_css_uses_only_semantic_tokens_and_scoped_selectors() -> None:
         "#panel-review.rv-card-root .rv-paper .sheet",
         "#panel-review.rv-card-root .rv-paper .mh-band",
         "#panel-review.rv-card-root .rv-paper .takeaway",
+        "#panel-review.rv-card-root .rv-paper table tbody tr:nth-child(even)",
+        "#panel-review.rv-card-root .rv-paper table tbody tr.rvp-row-base",
+        "#panel-review.rv-card-root .rv-paper table tbody tr:hover{",
         "position:sticky",
         "color:var(--fg)",
     ):
         assert required in txt, f"craft_css.js 缺少关键样式: {required}"
+    even_i = txt.index("#panel-review.rv-card-root .rv-paper table tbody tr:nth-child(even)")
+    base_i = txt.index("#panel-review.rv-card-root .rv-paper table tbody tr.rvp-row-base")
+    hover_i = txt.index("#panel-review.rv-card-root .rv-paper table tbody tr:hover{")
+    assert even_i < base_i < hover_i, "纸面表格行层叠顺序须为 even → rvp-row-base → hover"
