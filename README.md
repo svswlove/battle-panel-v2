@@ -56,7 +56,7 @@
 
 ## 核心特性
 
-- **0AMV 主线雷达 v3 & 公开仓脱敏工具链**：私有实盘精调引擎与公开仓完全解耦；仓库内置纯标准库 [`tools/mainline_engine.py`](tools/mainline_engine.py)，支持 `--demo`（常态混合日 & `--scenario bear` 空头防御日）与 `--data-dir`（仅用基础 AMV 份额 + 普通 OHLCV 的开源降级基线），并内置写盘安全护栏防误覆写生产目录。
+- **0AMV 活跃市值 v9 开源引擎 & 公开仓工具链**：仓库现已完整开源 AMV v9 死筹源有界递推核心（[`tools/amv_engine.py`](tools/amv_engine.py) + `tools/amv/*`，纯标准库零 `numpy`）、全 A 日线与流通股本构建器（[`tools/data_sources/build_kline.py`](tools/data_sources/build_kline.py)）、恐慌广度独立构建器（[`tools/data_sources/build_panic_breadth.py`](tools/data_sources/build_panic_breadth.py)）以及一键每日更新编排（[`tools/daily_update.py`](tools/daily_update.py)）；私有实盘选股与精调策略完全解耦，公开仓配套 [`tools/mainline_engine.py`](tools/mainline_engine.py) 与 [`tools/score_engine.py`](tools/score_engine.py) 降级基线。
 - **K 线 v2 复盘引擎**：全量原生 ES 模块 + M3 语义 CSS 变量，零打包即改即刷；内置右键区间筹码、划线持久化、分屏/并列对比、个股评分条与右侧信息抽屉。
 - **统一盘中实时叠加中枢**：[`app/core/live_quotes.py`](app/core/live_quotes.py)（`LiveQuoteHub` 单连接中枢）+ 五态交易时钟 + [`app/shared/live_overlay.py`](app/shared/live_overlay.py) 跨插件叠加，消除盘中及 15:00–16:40 盘后固化过渡期的 T-1 回退问题。
 - **数据口径唯一性与优雅降级**：
@@ -87,7 +87,7 @@ app/
   lib/           随包口径纯函数库（amv_contrib / amv_regime / amv_struct_tag / panel_scores / indicators / panic_breadth）
 config/          panel_artifacts.json（41 份数据产物契约清单）
 docs/            契约文档、架构图与 DEMO 截图（docs/images/）
-tools/           公开仓工具链（mainline_engine.py / seed_demo.py / score_engine.py / sanitize_paths.py / shadow_check.py）
+tools/           公开仓工具链（amv_engine.py / daily_update.py / mainline_engine.py / seed_demo.py / score_engine.py / data_sources/*）
 ```
 
 ### 19 个业务插件一览

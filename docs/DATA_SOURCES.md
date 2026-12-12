@@ -5,7 +5,7 @@
 
 ## 一句话
 
-面板主干能配齐：板块、个股行情、涨停、情绪、指数成交额都有公开免费源，仓库里带取数脚本。三样配不了或我们不提供：**活跃市值指标（AMV）的算法**、**个股筹码用的通达信 L2 逐笔数据**（要的话我们已经给了取数客户端，见 §4）、**你自己的交易记录与复盘判断**（只能自己写）。
+面板主干现已可完整配齐：板块、全 A 日线与流通股本、**AMV v9 活跃市值本体与三件套（regime / breadth / position_cap）**、恐慌广度、涨停情绪、两市成交额与全 A 880008 都有公开免费源与仓库自带的纯标准库脚本，一条 `python tools/daily_update.py` 即可跑通。仓库仍保留私有边界的三块：**私盘选股公式与个股/板块精调打分**、**第三方 L2 主力动向公式**、**你自己的交易记录与复盘判断**（只能自己写）。
 
 ---
 
@@ -25,40 +25,44 @@
 | 数据 | 落到哪 | 用来干什么 | 状态 |
 |---|---|---|---|
 | 板块清单 + 成分 | `data/ths_board.db` | 板块树、归属、HHI 分母 | ✅ 自带脚本，两种源可选：同花顺（90 个，要 Key）`tools/data_sources/build_boards_ths.py` / 通达信（128 个，不要 Key）`tools/data_sources/build_boards.py` |
-| 板块日线 + 涨跌幅 | `data/amv_board.db::sector_daily`、`sector_temp_latest.json` | 板块排名、六格的价维度 | ✅ 自带脚本（同上，份额用成交额口径） |
-| 个股日线 / 快照 | 引擎内存 + `data/panel/*.json` | K 线、选股、自选富化 | ✅ 通达信行情（`eltdx`），抓法见 `engine/collectors/eltdx_adapter.py` |
+| 全 A 不复权日线 + 流通股本 | `data/track_pool.db` (`kline` / `float_anchor`) | AMV v9 递推输入、恐慌广度、复盘基线 | ✅ 自带脚本（`tools/data_sources/build_kline.py`，纯 `eltdx`，自动增量） |
+| **活跃市值引擎（AMV v9 本体）** | `data/amv_board.db`、`sector_temp_latest.json`、`amv_regime_latest.json`、`amv_breadth_latest.json`、`position_cap_latest.json`、`all_a_latest.json` | 板块「钱」维度、六格 1/2/4/5 格、大盘双轨多空、广度与仓位闸门 | ✅ **已开源**（`tools/amv_engine.py` + `tools/amv/*`，纯标准库零 numpy，见 §3） |
+| 个股日线 / 快照 | 引擎内存 + `data/panel/*.json` | K 线、自选富化 | ✅ 通达信行情（`eltdx`），抓法见 `engine/collectors/eltdx_adapter.py` |
 | 涨停池 + 连板高度 | `hithink_{date}_limitup.json`、`sector_ladder_{date}.json` | 六格第 6 格、情绪 | ✅ 自带脚本（`tools/data_sources/build_sentiment.py`） |
 | 情绪读数（涨停/跌停家数） | `data/track_pool.db::sentiment` | 情绪档、复盘首屏 | ✅ 自带脚本（同上） |
 | 恐慌广度（冰点监控） | `data/panel/panic_breadth.json` | 实时页冰点监控、情绪温度计 | ✅ 自带脚本（`tools/data_sources/build_panic_breadth.py`，支持纯 eltdx 零 vipdoc 冷启动） |
 | 两市成交额 | `data/ths_index.db::index_daily` | 复盘温度区、缩量判断 | ✅ 自带脚本（同上） |
-| 个股名称表 | `data/stock_names.json` | 名称反查、搜索 | ✅ 通达信全量清单，`tools/build_stock_names.py` |
+| 个股名称表 | `data/stock_names.json` | 名称反查、搜索 | ✅ 通达信全量清单，`tools/common/build_stock_names.py` |
 | 两融余额 | `sentiment.rz_bal` 等 | 资金主体三层 | 🔧 交易所公开数据，自接 |
 | ETF 份额与申赎 | 复盘用，不落库 | 资金主体三层 | 🔧 公开接口，自接 |
 | 概念知识库 | `夏天-activity/概念追踪/` | 概念页 | ✍️ 自己写，格式见 `docs/CONTENT_SPEC.md` |
 | 每日复盘正文 | `夏天-activity/每日复盘/` | 复盘页 | ✍️ 自己写，模板在 `examples/templates/` |
 | 自选池 / 作战表 / 持仓 | `data/panel/watchlist.json` 等 | 自选页、纪律页 | ✍️ 你自己的账户与计划 |
-| **活跃市值份额（AMV）** | `sector_daily.share/d1/d5` | 板块「钱」维度、六格 1/2/4/5 格 | 🧠 **算法不公开**，见 §3 |
-| **个股筹码（L2 逐笔）** | 由 `.cah` 解析 | K 线筹码峰 | 🧠 取数客户端已给（§4），解析与聚合要你自己做 |
+| **选股公式 / 个股与板块精调打分 / 主力动向** | `selection_latest.json`、`stock_scores_latest.json` 等 | 私有实盘策略域 | 🧠 不公开私盘公式；公开仓提供 `score_engine.py` / `mainline_engine.py` 开源降级基线 |
+| **个股筹码（L2 逐笔）** | 由 `.cah` 解析 | K 线筹码峰 | 🔧 取数客户端已给（§4），解析与聚合由 K 线插件完成 |
 
 ---
 
-## 3. 活跃市值（AMV）那一格怎么填
+## 3. 活跃市值（AMV v9）开源引擎与口径契约
 
-六格的「钱」维度在我们系统里是 **AMV 活跃市值份额**：不是成交额，也不是流通市值，是按个股活跃度加权后的市值口径，用半衰期递推逐日更新。**这套算法不公开**，参数也不给。
+AMV v9 死筹源有界递推引擎现已完整开源在 `tools/amv/` 与 `tools/amv_engine.py`（纯 Python 标准库，零 `numpy` 硬依赖）：
 
-你要跑六格，需要一个每天能算、同一天各板块份额加起来约等于 1 的口径。可选的替代（按可用性排序）：
+- **核心参数**：半衰期 `H = 8.75`、换手幂次 `P = 1.0`、校准系数 `K = 1.0122611396835115`、冷启初值 `INIT_RATIO = 0.5`。
+- **单步命令**：
+  ```bash
+  # 1. 拉取全 A 不复权日线 + 流通股本（首次默认 260 日，后续自动增量）
+  python tools/data_sources/build_kline.py
 
-| 口径 | 怎么算 | 特点 |
-|---|---|---|
-| 成交额份额（推荐） | 板块当日成交额 / 全市场当日成交额 | 与 AMV 相关性最高，能保留「钱在板块间迁移」的语义；日间波动更大 |
-| 流通市值份额 | 板块流通市值 / 全市场流通市值 | 变化极慢，六格大部分会空 |
-| 混合加成 | 成交额 × 换手率归一 | 更接近「活跃」的含义，但要自己做归一化 |
+  # 2. 运行 AMV v9 引擎（写 amv_board.db + sector_temp / regime / breadth / position_cap / all_a）
+  python tools/amv_engine.py
 
-选定后把口径写进 `sector_daily` 的生产脚本头注释，并在跑六格时带 `--caliber-note "成交额份额"`，面板顶部会显示这句话。**别今天用一个口径、明天换另一个**——d1 会变成两套口径的差，六格全是噪音。
+  # 或者直接跑完整每日更新链（boards -> kline -> amv -> sentiment -> panic -> index880008 -> six）
+  python tools/daily_update.py
+  ```
+- **市场范围约定**：`stock_amv` 保留全 A（含北交所 43/83/87/92），供 K 线个股四态读取；板块与全市场汇总（`daily_total` / `sector_daily` / `stock_top`）剔除北交所，`daily_total = sum(L2 AMV)` 保证 `sum(L2 share) == 1.0`。
+- **防误覆盖护栏**：若目标 `amv_board.db` 的 `store_meta.init_date < 2010-01-01`（多年历史生产库），`--full` 会默认拒绝覆盖，需显式 `--force-full`。
 
-六格的阈值（前 5 名、冷门 <1%、杠杆背离 |d1|≥0.02pp）是按 AMV 口径调的。你换口径后波动变大，可能要自己调松一点。阈值在 `tools/review_six_build.py` 顶部 `CRITERIA` 附近，改之前先看 `docs/review_six_contract.md`。
-
-**契约**：算出 `amv_board.db` 的数据工厂应在它的 `store_meta` 表里写 `caliber`（人读的口径说明，如「成交额份额」）与 `engine`（算法标识，含 `v9` 才被认作完整 AMV 递推）两个键——面板启动时读它们判断当前是不是完整口径：`engine` 不含 `v9`（或没有这个键）就在页面顶部挂提示条、并给六格标上「非 AMV 口径」；连 `store_meta` 都读不到时按「口径状态不可读」处理。
+**契约**：`amv_board.db::store_meta` 中的 `engine` 含 `v9` 时，面板 `/api/p/amv/caliber.json` 判定 `is_amv = true` 且不挂「非 AMV 口径」告警条；如果跳过 `kline`/`amv` 仅使用 `build_boards.py` 的成交额份额替代口径（`engine = turnover_share v1（非 AMV）`），面板会自动挂提示条并允许六格以 `--allow-degraded` 正常运行。
 
 ---
 

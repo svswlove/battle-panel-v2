@@ -83,26 +83,56 @@ BOARDS_PY = ROOT / "tools" / "data_sources" / "build_boards.py"
 # 2026-11-20（同花顺源补丁）：THS 路只建清单/成分，份额要单独合成；eltdx 路的 build_boards 已自带。
 SECTORS_PY = ROOT / "tools" / "data_sources" / "build_sector_daily.py"
 BOARDS_THS_PY = ROOT / "tools" / "data_sources" / "build_boards_ths.py"
+KLINE_PY = ROOT / "tools" / "data_sources" / "build_kline.py"
+AMV_PY = ROOT / "tools" / "amv_engine.py"
 SENTIMENT_PY = ROOT / "tools" / "data_sources" / "build_sentiment.py"
+PANIC_PY = ROOT / "tools" / "data_sources" / "build_panic_breadth.py"
+INDEX_880008_PY = ROOT / "tools" / "market_temp" / "index_880008_daily.py"
 SIX_PY = ROOT / "tools" / "review" / "review_six_build.py"
+DAXIAO_PY = ROOT / "tools" / "daxiao" / "jzz_build.py"
+MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
 
-STEPS: Tuple[str, ...] = ("boards", "sector", "sentiment", "six")
+STEPS: Tuple[str, ...] = ("boards", "kline", "amv", "sentiment", "panic", "index880008", "six")
+OPTIONAL_STEPS: Tuple[str, ...] = ("daxiao", "mainline")
 STEP_TITLE = {
-    "boards": "板块骨架（清单 / 成分 / 60 日份额）",
+    "boards": "板块骨架（清单 / 成分 / 初始份额）",
     "sector": "板块份额合成（THS 源专用；eltdx 源已在 boards 里写）",
+    "kline": "全 A 不复权日线 + 流通股本（track_pool.db）",
+    "amv": "AMV v9 活跃市值引擎 + 三件套（amv_board.db / regime / breadth / cap / all_a）",
     "sentiment": "涨停池 + 情绪 + 两市成交额",
+    "panic": "恐慌广度（panic_breadth.json）",
+    "index880008": "全 A 880008 日线序列（index_880008_series.json）",
     "six": "六格生成器",
+    "daxiao": "大小盘剪刀差（可选 --with-daxiao）",
+    "mainline": "主线引擎降级版（可选 --with-mainline）",
 }
 SKIP_ALIAS = {
     "boards": "boards", "board": "boards", "b": "boards",
     "sector": "sector", "sectors": "sector", "share": "sector",
+    "kline": "kline", "klines": "kline", "k": "kline",
+    "amv": "amv", "amv_engine": "amv",
     "sentiment": "sentiment", "senti": "sentiment", "s": "sentiment",
+    "panic": "panic", "panic_breadth": "panic",
+    "index880008": "index880008", "880008": "index880008", "all_a": "index880008",
     "six": "six", "review": "six", "review_six": "six", "review_six_build": "six",
+    "daxiao": "daxiao", "jzz": "daxiao",
+    "mainline": "mainline",
 }
 
 # 状态
 OK, DEGRADED, SKIPPED, FAILED, DRY = "OK", "降级", "跳过", "失败", "DRY"
-REQUIRED = {"boards": True, "sentiment": False, "six": True}
+REQUIRED = {
+    "boards": True,
+    "sector": True,
+    "kline": False,
+    "amv": False,
+    "sentiment": False,
+    "panic": False,
+    "index880008": False,
+    "six": True,
+    "daxiao": False,
+    "mainline": False,
+}
 
 
 # ---------------------------------------------------------------- 小工具
@@ -382,8 +412,22 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
     common = ["--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--pool-dir", str(pool_dir)]
     if step == "sector":
         return [py, str(SECTORS_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+    if step == "kline":
+        return [py, str(KLINE_PY), "--data-dir", str(data_dir)]
+    if step == "amv":
+        return [py, str(AMV_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)] + (
+            ["--date", date] if date else []
+        )
     if step == "sentiment":
         return [py, str(SENTIMENT_PY)] + (["--date", date] if date else []) + common
+    if step == "panic":
+        return [py, str(PANIC_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--append"]
+    if step == "index880008":
+        return [py, str(INDEX_880008_PY), "--out", str(panel_dir / "index_880008_series.json")]
+    if step == "daxiao":
+        return [py, str(DAXIAO_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+    if step == "mainline":
+        return [py, str(MAINLINE_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
     cmd = [py, str(SIX_PY)] + (["--date", date] if date else []) + common + ["--allow-degraded"]
     if caliber_note:
         cmd += ["--caliber-note", caliber_note]
@@ -397,10 +441,29 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
                 panel_dir / "sector_temp_latest.json"]
     if step == "sector":
         return [data_dir / "amv_board.db", panel_dir / "sector_temp_latest.json"]
+    if step == "kline":
+        return [data_dir / "track_pool.db"]
+    if step == "amv":
+        return [
+            data_dir / "amv_board.db",
+            panel_dir / "sector_temp_latest.json",
+            panel_dir / "amv_regime_latest.json",
+            panel_dir / "amv_breadth_latest.json",
+            panel_dir / "position_cap_latest.json",
+            panel_dir / "all_a_latest.json",
+        ]
     if step == "sentiment":
         return [pool_dir / f"hithink_{d8}_limitup.json",
                 panel_dir / f"sector_ladder_{d8}.json",
                 data_dir / "track_pool.db", data_dir / "ths_index.db"]
+    if step == "panic":
+        return [panel_dir / "panic_breadth.json"]
+    if step == "index880008":
+        return [panel_dir / "index_880008_series.json"]
+    if step == "daxiao":
+        return [panel_dir / "daxiao_latest.json"]
+    if step == "mainline":
+        return [panel_dir / "amv_mainline_latest.json"]
     return [panel_dir / f"review_six_cells_{d8}.json", panel_dir / "review_six_cells_latest.json"]
 
 
@@ -443,7 +506,9 @@ def _parse_argv(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     ap.add_argument("--panel-dir", default=None, help="面板产物目录，默认 <data-dir>/panel")
     ap.add_argument("--pool-dir", default=None,
                     help=f"涨停池目录，默认 {DEFAULT_POOL_DIR}（若 --data-dir 被改到别处则回落 <data-dir>/pool）")
-    ap.add_argument("--skip", default="", help="跳步：boards,sentiment,six 的逗号分隔子集")
+    ap.add_argument("--skip", default="", help="跳步：boards,kline,amv,sentiment,panic,index880008,six 的逗号分隔子集")
+    ap.add_argument("--with-daxiao", action="store_true", help="追加运行大小盘剪刀差（tools/daxiao/jzz_build.py）")
+    ap.add_argument("--with-mainline", action="store_true", help="追加运行主线降级引擎（tools/mainline_engine.py）")
     ap.add_argument("--board-source", choices=("auto", "ths", "eltdx"), default="auto",
                     help="板块源：auto（缺省，有凭据且脚本在就走 THS）/ ths（没凭据即报错）/ eltdx")
     ap.add_argument("--ths-key-file", default=None,
@@ -494,7 +559,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not raw:
             continue
         if raw not in SKIP_ALIAS:
-            print(f"[daily_update] 不认识的 --skip 名：{raw!r}（可选 boards / sentiment / six）")
+            print(f"[daily_update] 不认识的 --skip 名：{raw!r}（可选 {', '.join(STEPS)}）")
             return 2
         name = SKIP_ALIAS[raw]
         if name not in skip:
@@ -560,10 +625,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"  dry-run    : {'是（只打印命令，不执行、不落盘）' if args.dry_run else '否'}")
     print()
 
+    active_steps: List[str] = list(STEPS)
+    if args.with_daxiao:
+        active_steps.append("daxiao")
+    if args.with_mainline:
+        active_steps.append("mainline")
+
     # ---- dry-run：打印每一步将做什么
     if args.dry_run:
-        for i, name in enumerate(STEPS, 1):
-            print(f"[{i}/{len(STEPS)}] {name} · {STEP_TITLE[name]}")
+        for i, name in enumerate(active_steps, 1):
+            print(f"[{i}/{len(active_steps)}] {name} · {STEP_TITLE[name]}")
             if name in skip:
                 print("    · 跳过（--skip）")
                 continue
@@ -581,7 +652,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"      {_rel(p)}" + (f"   （已存在，{_mtime(p)}，将被更新）" if exists else "   （新建）"))
             print(f"    单步超时: {int(args.timeout)}s")
             print()
-        results = [Step(name, [], status=(SKIPPED if name in skip else DRY)) for name in STEPS]
+        results = [Step(name, [], status=(SKIPPED if name in skip else DRY)) for name in active_steps]
         dry_label = _board_label(data_dir, board_src, skipped="boards" in skip)
         _print_summary(results, date, data_dir, panel_dir, pool_dir, dry_run=True, log_path=None,
                        board_label=dry_label)
@@ -596,8 +667,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     blocked = ""
 
     try:
-        for i, name in enumerate(STEPS, 1):
-            print(f"[{i}/{len(STEPS)}] {name} · {STEP_TITLE[name]}")
+        for i, name in enumerate(active_steps, 1):
+            print(f"[{i}/{len(active_steps)}] {name} · {STEP_TITLE[name]}")
             if name in skip:
                 results.append(Step(name, [], status=SKIPPED, note="--skip"))
                 print("    跳过（--skip）\n")
@@ -664,12 +735,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         step.status = FAILED
                         step.note = why
                         blocked = "sector"
-            elif name == "sentiment":
+            elif name == "amv":
+                if step.exit_code == 0:
+                    step.status = OK
+                    new_latest = _store_meta(boards_db, "latest_date") or ""
+                    if not date_arg and new_latest:
+                        date = new_latest
+                    amv_cal = _store_meta(boards_db, "caliber")
+                    if amv_cal and not args.caliber_note:
+                        caliber_note = amv_cal
+                else:
+                    step.status = DEGRADED
+                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 沿用已有份额口径继续"
+            elif name in ("kline", "sentiment", "panic", "index880008", "daxiao", "mainline"):
                 if step.exit_code == 0:
                     step.status = OK
                 else:
                     step.status = DEGRADED
-                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 六格照跑并标降级"
+                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 可选步降级，主链继续"
             else:                                            # six
                 if step.exit_code == 0:
                     step.status = OK
