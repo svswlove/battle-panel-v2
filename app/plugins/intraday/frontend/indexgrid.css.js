@@ -103,6 +103,16 @@ const CSS = `
 .it-card .ig-grid[data-cols="1"] .ig-price { height:180px; }
 .it-card .ig-grid[data-cols="1"] .ig-yax { height:180px; }
 
+/* ---- K 线模式蜡烛 + 黄白线 ---- */
+.it-card .ig-kcell { cursor:pointer; }
+.it-card .ig-kdate { color:var(--dim); font-size:0.64rem; }
+.it-card .ig-kw-up { stroke:var(--up); stroke-width:1.1; vector-effect:non-scaling-stroke; }
+.it-card .ig-kw-dn { stroke:var(--down); stroke-width:1.1; vector-effect:non-scaling-stroke; }
+.it-card .ig-kb-up { fill:var(--up); stroke:none; }
+.it-card .ig-kb-dn { fill:var(--down); stroke:none; }
+.it-card .ig-k-yellow { fill:none; stroke:var(--mf-yellow,var(--warn)); stroke-width:1.25; vector-effect:non-scaling-stroke; stroke-linejoin:round; }
+.it-card .ig-k-white { fill:none; stroke:var(--fg-strong); stroke-width:1.15; opacity:0.86; vector-effect:non-scaling-stroke; stroke-linejoin:round; }
+
 .it-card .ig-note { margin-top:4px; font-size:0.7rem; color:var(--warn); }
 `;
 

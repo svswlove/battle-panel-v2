@@ -1,7 +1,10 @@
 // 情绪温度计 · 纯函数单测（node，无浏览器、无网络）
 //   node app/plugins/thermometer/tests/js/thermometer_units.mjs
 // 守的是展示层最容易算错的四件事：分位口径、炸板率、断点分段、三态动作。
-import { pctRank, burstRate, splitSegments, decide, bandOf, num } from '../../frontend.js';
+import {
+  pctRank, burstRate, splitSegments, decide, bandOf, num,
+  buildPrevComparisonModel, buildDimRulerModel,
+} from '../../frontend.js';
 
 let failed = 0;
 function eq(name, got, want) {
@@ -80,6 +83,68 @@ eq('档位：40 → 中性', bandOf(40).label, '中性');
 eq('档位：55 → 偏热', bandOf(55).label, '偏热');
 eq('档位：70 → 亢奋', bandOf(70).label, '亢奋');
 eq('档位：缺值 → null', bandOf(null), null);
+
+// ---------------------------------------------------------------- 前一日对比模型
+{
+  const hist = [];
+  const pdates = {};
+  const flowSeries = [];
+  for (let i = 0; i < 10; i += 1) {
+    const date = '202611' + String(i + 1).padStart(2, '0');
+    hist.push({
+      date,
+      score: 30 + i * 4,
+      up_cnt: 1500 + i * 200,
+      down_cnt: 3500 - i * 200,
+      zt_total: 20 + i * 5,
+      zt_ever: 30 + i * 6,
+      dt_total: 5 + i * 2,
+      height: 3 + (i % 5),
+      lb2plus: 6 + i,
+    });
+    pdates[date] = {
+      date,
+      value: 25 + i * 5,
+      median_pct: -1 + i * 0.3,
+      amount_ratio: 0.8 + i * 0.05,
+    };
+    flowSeries.push({ date, zc_pct: -2 + i * 0.5, net_yi: -40 + i * 12 });
+  }
+  const prev = hist[hist.length - 2];
+  const cmp = buildPrevComparisonModel({ prev, hist, pdates, amtPrev: 1.5e12 });
+  eq('前日对比：总温度取 prev.score', cmp.score, prev.score);
+  eq('前日对比：恐慌广度取 pdates[prev.date].value', cmp.panic, pdates[prev.date].value);
+  near('前日对比：涨跌家数占比', cmp.breadth.upPct, (prev.up_cnt / (prev.up_cnt + prev.down_cnt)) * 100, 0.1);
+  // 前日 amount_ratio 是前 9 天里最大值 → (8 + 0.5) / 9 = 94.44%
+  near('前日对比：成交额量能滚动分位', cmp.volume.pct, (8.5 / 9) * 100, 0.1);
+
+  const emptyCmp = buildPrevComparisonModel({ hist: [hist[0]], pdates: {} });
+  eq('前日对比：缺前日不编造（score=null）', emptyCmp.score, null);
+  eq('前日对比：缺前日不编造（panic=null）', emptyCmp.panic, null);
+  eq('前日对比：缺前日不编造（breadth=null）', emptyCmp.breadth, null);
+  eq('前日对比：缺前日不编造（volume=null）', emptyCmp.volume, null);
+
+  const dim = {
+    key: 'test', label: '测试', score: 60,
+    items: [
+      { key: 'zt_total', label: '涨停家数', raw: 65, unit: '家', direction: 'high_hot', percentile: 0.95, oriented: 0.95, used: true },
+      { key: 'dt_total', label: '跌停家数', raw: 23, unit: '家', direction: 'low_hot', percentile: 0.95, oriented: 0.05, used: true },
+      { key: 'main_ratio', label: '主力资金', raw: 2.5, unit: '%', direction: 'high_hot', percentile: 0.95, oriented: 0.95, used: true },
+      { key: 'northbound', label: '北向资金', raw: null, unit: '亿', direction: 'high_hot', percentile: null, oriented: null, used: false },
+    ],
+  };
+  const rm = buildDimRulerModel(dim, { today: hist[hist.length - 1], prev, hist, pdates, flowSeries });
+  const zt = rm.items.find((x) => x.key === 'zt_total');
+  const dt = rm.items.find((x) => x.key === 'dt_total');
+  const mf = rm.items.find((x) => x.key === 'main_ratio');
+  const nb = rm.items.find((x) => x.key === 'northbound');
+  near('维度前日：正向项 zt_total 热度 = 分位', zt.prevHeatPct, (8.5 / 9) * 100, 0.15);
+  eq('维度前日：正向项 rawText', zt.prevRawText, '60家');
+  // dt_total 在前 9 天也是最大值（分位 8.5/9），反向项低值偏热 → 热度 = 1 - 8.5/9 = 0.5/9 ≈ 5.6%
+  near('维度前日：反向项 dt_total 严格取 1 - 分位', dt.prevHeatPct, (0.5 / 9) * 100, 0.15);
+  near('维度前日：主力资金 main_ratio 滚动分位', mf.prevHeatPct, (8.5 / 9) * 100, 0.15);
+  eq('维度前日：无历史序列项返 null 不编造', nb.prevHeatPct, null);
+}
 
 console.log(failed ? 'FAILED ' + failed : 'ALL OK');
 process.exit(failed ? 1 : 0);

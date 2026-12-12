@@ -10,12 +10,12 @@
 import {
   EOD_TTL, MOD, PAYLOAD_CACHE_MS, LEVELS_CACHE_MS, HINTS_CACHE_MS,
   esc, code6, num, pct, signCls, errText, relTime,
-  readMode, writeMode, readView, writeView, ensureStyle,
+  readMode, writeMode, readView, writeView, readFont, ensureStyle,
 } from './frontend/css.js';
 import { fresh, createSparkHydrator } from './frontend/spark.js';
 import {
   FILTER_LABELS, hintOf, isCoreHit, isStealthDist, stealthTip, buildHintChips, hintTip,
-  filterGroupItems, summaryBarHtml, buildLevelIndex, levelHtml,
+  filterGroupItems, summaryBarHtml, buildLevelIndex,
   listTableHtml, sectorCardHtml, isMmddGroup, groupBarHtml,
 } from './frontend/render.js';
 import { bindWatchlistActions } from './frontend/actions.js';
@@ -37,6 +37,7 @@ export default {
         ctx, root,
         mode: readMode(),
         view: readView(),
+        font: readFont(),
         sort: { key: 'order', dir: 'asc' },
         filter: '',
         group: '',
@@ -77,6 +78,7 @@ export default {
       };
 
       const wrap = div('wl-root');
+      wrap.dataset.wlFont = S.font;
       const head = div('wl-head');
       const title = document.createElement('h2');
       title.className = 'wl-title';
@@ -96,8 +98,18 @@ export default {
         vb.type = 'button'; vb.className = 'wl-view-btn'; vb.dataset.wlView = k; vb.textContent = label;
         viewBox.append(vb);
       }
+      const fontBox = div('wl-font-seg');
+      const fontLbl = document.createElement('span');
+      fontLbl.className = 'wl-font-lbl';
+      fontLbl.textContent = '字号';
+      fontBox.append(fontLbl);
+      for (const [k, label] of [['sm', '小'], ['md', '中'], ['lg', '大']]) {
+        const fb = document.createElement('button');
+        fb.type = 'button'; fb.className = 'wl-font-btn'; fb.dataset.wlFont = k; fb.textContent = label;
+        fontBox.append(fb);
+      }
       const modeBox = div('wl-mode');
-      head.append(meta, div('wl-gap'), viewBox, modeBox, mmdd);
+      head.append(meta, div('wl-gap'), viewBox, fontBox, modeBox, mmdd);
 
       const bar = div('wl-bar');
       const groups = div('wl-groups');
@@ -117,14 +129,14 @@ export default {
         ld.appendChild(div('wl-loading-txt', '正在加载自选池…'));
         body.appendChild(ld);
       }
-      S.el = { wrap, head, title, meta, input, drop, mmdd, view: viewBox, bar, groups, summary, mode: modeBox, msg, body, src };
+      S.el = { wrap, head, title, meta, input, drop, mmdd, view: viewBox, font: fontBox, bar, groups, summary, mode: modeBox, msg, body, src };
 
       const groupsOf = () => (S.data && S.data.groups) || [];
       const groupItems = () => ((S.data && S.data.items) || []).filter((x) => x.group === S.group);
       const findGroup = (gid) => groupsOf().find((g) => g.id === gid) || null;
       const { hydrate } = createSparkHydrator({ S, api, groupItems });
 
-      // 卡片视图（3 层结构：顶栏名称+打分+角标 / 中区价格+双图 / 底栏要点+板块+防线）
+      // 个股卡片视图（K线+成交量双图，名称/代码与价格/涨幅毛玻璃角标压图，去掉防线行）
       const stockCardHtml = (it) => {
         const q = it.quote || {};
         const l2 = (it.sector || {}).l2 || {};
@@ -166,29 +178,35 @@ export default {
           + esc(l2.name) + '</span>'
         ) : '') + tcLink;
 
+        const c6 = code6(it.code);
+        const klineAttrs = 'data-role="kline" data-open-kline="' + esc(it.code)
+          + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
+          + '" data-name="' + esc(it.name) + '"';
         const qsrc = (S.mode === 'live' && it.quote_source === 'live') ? '实时（tick_feed）' : '收盘';
         return '<div class="' + cardCls + '" draggable="true" data-code="' + esc(it.code) + '" data-kind="stock"'
           + ' data-group="' + esc(it.group || '') + '" title="拖拽可改顺序 / 拖到其它同类型分组换组">'
-          + '<div class="wl-wc-hd">'
-          + '<span class="wl-nm is-link" data-role="kline" data-open-kline="' + esc(it.code)
-          + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code)
-          + '" data-name="' + esc(it.name) + '" title="点名称看 K 线（' + esc(code6(it.code)) + '）">'
-          + esc(it.name || code6(it.code)) + '</span>'
-          + scBadge + cornerBadge
+          + '<div class="wl-chart-box is-stock">'
+          + '<div class="wl-ov-tl">'
+          + '<span class="wl-nm is-link" ' + klineAttrs + ' title="点名称看 K 线（' + esc(c6) + '）">'
+          + esc(it.name || c6) + '</span>'
+          + '<span class="wl-cd is-link" ' + klineAttrs + ' title="点代码看 K 线">' + esc(c6) + '</span>'
+          + '</div>'
+          + '<div class="wl-ov-tr" title="' + qsrc + '">'
+          + '<span class="wl-price">' + num(q.price, 2) + '</span>'
+          + '<span class="wl-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span>'
+          + '</div>'
+          + '<div class="wl-ov-act">'
+          + '<span class="wl-grip" aria-hidden="true" title="拖拽可改顺序 / 拖到分组换组">⋮⋮</span>'
           + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="移出自选池">✕</button>'
           + '</div>'
-          + '<div class="wl-wc-mid">'
-          + '<div class="wl-px"><span class="wl-price" title="' + qsrc + '">' + num(q.price, 2) + '</span>'
-          + '<span class="wl-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></div>'
-          + '<div class="wl-chart-box">'
-          + '<svg class="wl-main" viewBox="0 0 100 52" preserveAspectRatio="none" aria-hidden="true"></svg>'
-          + '<svg class="wl-sub" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"></svg>'
-          + '</div></div>'
+          + '<svg class="wl-main" viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"></svg>'
+          + '<svg class="wl-sub" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true"></svg>'
+          + '</div>'
           + '<div class="wl-wc-ft">'
           + '<div class="wl-wc-hints" title="' + esc(fullTip) + '">'
+          + scBadge + cornerBadge
           + (hintPills || '<span class="wl-hint-calm">' + (hit ? '平稳观察' : '—') + '</span>')
           + secLink + '</div>'
-          + levelHtml(S, it.code)
           + '</div></div>';
       };
 
@@ -215,6 +233,16 @@ export default {
         if (!box) return;
         for (const btn of box.querySelectorAll('.wl-view-btn')) {
           const on = btn.dataset.wlView === S.view;
+          btn.classList.toggle('is-on', on);
+          btn.setAttribute('aria-pressed', String(on));
+        }
+      };
+      const renderFontToggle = () => {
+        if (S.el.wrap) S.el.wrap.dataset.wlFont = S.font;
+        const box = S.el.font;
+        if (!box) return;
+        for (const btn of box.querySelectorAll('.wl-font-btn')) {
+          const on = btn.dataset.wlFont === S.font;
           btn.classList.toggle('is-on', on);
           btn.setAttribute('aria-pressed', String(on));
         }
@@ -311,6 +339,7 @@ export default {
         S.el.groups.innerHTML = groupBarHtml(S, groupsOf);
         renderMmdd();
         renderViewToggle();
+        renderFontToggle();
         renderMode();
         const cur = findGroup(S.group) || { kind: 'stock' };
         const sumHtml = summaryBarHtml(S, groupItems(), cur.kind === 'sector');
@@ -429,8 +458,8 @@ export default {
 
       const renderGroupsOnly = () => { S.el.groups.innerHTML = groupBarHtml(S, groupsOf); renderMmdd(); };
       bindWatchlistActions({
-        S, api, wrap, input, drop, search, groups, summary, body,
-        findGroup, loadAll, showMsg, render, renderGroupsOnly, emit,
+        S, api, wrap, input, drop, search, groups, summary, body, fontBox,
+        findGroup, loadAll, showMsg, render, renderGroupsOnly, renderFontToggle, emit,
       });
 
       const pc = MOD.payload;

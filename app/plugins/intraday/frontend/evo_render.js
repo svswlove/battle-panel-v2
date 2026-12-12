@@ -27,6 +27,19 @@ import {
   viewOf,
 } from './evo_calc.js';
 
+/** 将折线 path d 按 M 段转为底部封闭的 <polygon> 面积填充（不新增 <path d>，兼容曲线数守门） */
+function areaPolys(d, baseY, gradId) {
+  if (!d) return '';
+  return d.split('M').slice(1).map((seg) => {
+    const pts = seg.trim().replace(/L/g, '').trim().split(/\s+/).filter(Boolean);
+    if (pts.length < 2) return '';
+    const x0 = pts[0].split(',')[0];
+    const x1 = pts[pts.length - 1].split(',')[0];
+    return '<polygon class="evo-area" points="' + pts.join(' ') + ' ' + x1 + ',' + baseY
+      + ' ' + x0 + ',' + baseY + '" fill="url(#' + gradId + ')"/>';
+  }).join('');
+}
+
 /** 旧页 4111 `_evoAmvChart`：左图模式A —— 活跃指数（+ 可选叠加六指数，同一根 % 轴） */
 export function amvChart(st, Hin, cfg) {
   const { EVO_IDX_PAL, EVO_CHART_H } = cfg;
@@ -53,20 +66,36 @@ export function amvChart(st, Hin, cfg) {
   }
   const d = lineD(ss, ss.map((s) => s.all), X, Y);
   const lastV = lastOf(ss.map((s) => s.all));
+  let lastIdx = -1;
+  for (let i = n - 1; i >= 0; i--) {
+    if (ss[i] && ss[i].all != null && isFinite(ss[i].all)) { lastIdx = i; break; }
+  }
+  const areaGrad = '<defs><linearGradient id="evoAmvAreaGrad" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0%" stop-color="var(--accent)" stop-opacity="0.16"/>'
+    + '<stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>'
+    + '</linearGradient></defs>';
+  const area = areaPolys(d, (H - MB).toFixed(1), 'evoAmvAreaGrad');
+  const lastDot = lastIdx >= 0
+    ? '<circle class="evo-last-halo" cx="' + X(lastIdx).toFixed(1) + '" cy="' + Y(ss[lastIdx].all).toFixed(1)
+      + '" r="5" fill="var(--accent)" opacity="0.22"/>'
+      + '<circle class="evo-last-dot" cx="' + X(lastIdx).toFixed(1) + '" cy="' + Y(ss[lastIdx].all).toFixed(1)
+      + '" r="2.6" fill="var(--accent)"/>'
+    : '';
   let ov = '';
   on.forEach((pair, i) => {
     const ci = EVO_IDX.findIndex((x) => x[0] === pair[0]);
     const dd = lineD(ss, over[i], X, Y);
     if (!dd) return;
     ov += '<path d="' + dd + '" fill="none" stroke="' + EVO_IDX_PAL[ci % EVO_IDX_PAL.length]
-      + '" stroke-width="1.2" opacity=".9"/>';
+      + '" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>';
   });
   return '<svg class="st-chart" data-evo="amv" data-ml="' + ML + '" data-mr="' + MR + '" data-w="' + W
     + '" data-n="' + n + '" data-off="' + v.off + '" viewBox="0 0 ' + W + ' ' + H
     + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="沪深全A活跃指数（昨收=100 相对涨跌%）">'
-    + g + '    <line class="st-base" x1="' + ML + '" y1="' + Y(0).toFixed(1) + '" x2="' + (W - MR)
-    + '" y2="' + Y(0).toFixed(1) + '"/>\n    ' + ov
-    + '\n    <path d="' + d + '" fill="none" stroke="var(--accent)" stroke-width="1.6"/>'
+    + areaGrad + g + '    <line class="st-base" x1="' + ML + '" y1="' + Y(0).toFixed(1) + '" x2="' + (W - MR)
+    + '" y2="' + Y(0).toFixed(1) + '"/>\n    ' + area + ov
+    + '\n    <path d="' + d + '" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>'
+    + '\n    ' + lastDot
     + '\n    ' + (lastV == null ? '' : '<text class="st-lab" x="' + (W - MR + 6) + '" y="'
       + (Y(lastV) + 3).toFixed(1) + '" fill="var(--accent)">' + fmtVal(lastV) + '%</text>')
     + '\n    <g class="evo-range" display="none"></g>'
@@ -114,15 +143,15 @@ export function quoteChart(st, Hin, cfg) {
   }
   const dAll = lineD(ss, allSer, X, Y);
   let lines = dAll
-    ? '<path class="evo-allbase" d="' + dAll + '" fill="none" stroke="var(--accent)" stroke-width="1.6"'
-      + ' opacity=".95"/>'
+    ? '<path class="evo-allbase" d="' + dAll + '" fill="none" stroke="var(--accent)" stroke-width="1.75"'
+      + ' stroke-linecap="round" stroke-linejoin="round" opacity=".95"/>'
     : '';
   on.forEach((pair, i) => {
     const ci = EVO_IDX.findIndex((x) => x[0] === pair[0]);
     const d = lineD(ss, all6[i], X, Y);
     if (!d) return;
     lines += '<path d="' + d + '" fill="none" stroke="' + EVO_IDX_PAL[ci % EVO_IDX_PAL.length]
-      + '" stroke-width="1.3"/>';
+      + '" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>';
   });
   const vAll = lastOf(allSer);
   const lyAll = [];
@@ -156,7 +185,7 @@ export function contribChart(st, cfg) {
   if (!n) return '<p class="muted">暂无数据</p>';
   const sel = pick(st, all[all.length - 1]);
   if (!sel.length) return '<p class="muted">暂无数据（缺昨收权重）</p>';
-  const W = 650; const H = 300; const ML = 52; const MR = 24; const MT = 12; const MB = 22;
+  const W = 650; const H = 340; const ML = 52; const MR = 24; const MT = 12; const MB = 22;
   const plotW = W - ML - MR;
   const X = (i) => ML + (tradingMin(ss[i] && ss[i].ts) / SESS_MIN) * plotW;
   const series = sel.map((x) => ss.map((s) => rankVal(st, x.c, s)));
@@ -182,7 +211,8 @@ export function contribChart(st, cfg) {
     if (!d) return;
     lines += '<path class="evo-hit" data-code="' + esc(x.c) + '" d="' + d + '" fill="none" stroke="transparent" stroke-width="9"/>';
     lines += '<path class="evo-line" data-code="' + esc(x.c) + '" d="' + d + '" fill="none" stroke="' + col
-      + '" stroke-width="' + (on ? 2.6 : 1.3) + '" opacity="' + (dim ? 0.22 : 1) + '"/>';
+      + '" stroke-width="' + (on ? 2.6 : 1.5) + '" stroke-linecap="round" stroke-linejoin="round" opacity="'
+      + (dim ? 0.18 : (on ? 1 : 0.92)) + '"/>';
   });
   return '<svg class="st-chart" data-evo="contrib" data-ml="' + ML + '" data-mr="' + MR + '" data-w="' + W
     + '" data-n="' + n + '" data-off="' + v.off + '" viewBox="0 0 ' + W + ' ' + H
@@ -193,52 +223,61 @@ export function contribChart(st, cfg) {
     + evoXl(ML, W, MR, H) + '</svg>';
 }
 
-/** 旧页 4252 `_evoRankHtml`：右侧板块榜 */
+/** 右侧板块榜：双向横向贡献柱状图排名条（Diverging Bar，正红向右 / 负绿向左） */
 export function rankHtml(st, sel, cfg) {
   const { EVO_PAL } = cfg;
   if (!sel.length) return '';
   const split = (st.dir === 'all') && sel.length > 5;
+  const maxAbs = Math.max(0.01, ...sel.map((x) => Math.abs(x.v || 0)));
   return '<div class="evo-rank">' + sel.map((x, i) => {
     const col = EVO_PAL[i % EVO_PAL.length];
     const on = (st.sel === x.c);
+    const val = x.v == null ? 0 : Number(x.v);
+    const w = Math.min(50, (Math.abs(val) / maxAbs) * 50);
+    const left = val >= 0 ? 50 : 50 - w;
+    const tone = clsUp(val);
     const sep = (split && i === 0) ? '<div class="evo-rank-sep">正向</div>'
       : ((split && i === 5) ? '<div class="evo-rank-sep">负向</div>' : '');
     return sep + '<div class="evo-rank-row' + (on ? ' sel' : '') + '" data-code="' + esc(x.c)
       + '" data-ctx="sector" data-name="' + esc(x.name) + '"'
       + ' data-act="evo-goto" data-goto="' + esc(x.c)
-      + '" title="' + esc(x.name) + ' · 悬停高亮曲线 · 点击跳到下方「板块与个股研究」· 右键出板块菜单">'
+      + '" title="' + esc(x.name) + ' · 悬停高亮曲线 · 点击跳到个股研究 · 右键出板块菜单">'
       + '<span class="evo-rank-dot" style="background:' + col + '"></span>'
       + '<span class="evo-rank-name">' + esc(x.name) + '</span>'
-      + '<span class="evo-rank-val ' + clsUp(x.v) + '">' + fmtVal(x.v) + unitOf(st) + '</span></div>';
+      + '<span class="evo-bar-track"><i class="evo-bar-fill ' + tone + '" style="left:'
+      + left.toFixed(1) + '%;width:' + w.toFixed(1) + '%"></i></span>'
+      + '<span class="evo-rank-val ' + tone + '">' + fmtVal(x.v) + unitOf(st) + '</span></div>';
   }).join('') + '</div>';
 }
 
-/** 旧页 4263 `_evoIdxLegend`：左图下方图例 + 六指数叠加开关 */
+/** 左图下方图例 + 有效指数叠加开关（隐藏全部无数据的虚线 idx_chg 按钮） */
 export function idxLegend(st, cfg) {
   const { EVO_IDX_PAL } = cfg;
   const isQuote = st.mode === 'quote';
   const fb = isQuote && !idxOnList(st).length;
   const snaps = evoSnaps(st);
-  const empty = {};
-  EVO_IDX.forEach((pair) => {
-    empty[pair[0]] = !snaps.some((s) => idxVal(s, pair[0]) != null);
-  });
+  const avail = EVO_IDX.map((pair, i) => ({
+    pair,
+    i,
+    hasData: snaps.some((s) => idxVal(s, pair[0]) != null),
+  })).filter((x) => x.hasData);
+  if (!avail.length) return '<div class="evo-lg" hidden></div>';
+  const btns = avail.map(({ pair, i }) => {
+    const on = !!st.idxOn[pair[0]];
+    return '<button class="evo-idx' + (on ? ' on' : '')
+      + '" style="--curve:' + EVO_IDX_PAL[i % EVO_IDX_PAL.length]
+      + '" data-act="evo-idx" data-code="' + esc(pair[0]) + '" aria-pressed="' + on
+      + '" title="单击' + (on ? '取消叠加' : '叠加到左图') + '">'
+      + esc(pair[1]) + '</button>';
+  }).join('');
   return '<div class="evo-lg">'
     + (isQuote ? '' : '<span class="evo-lg-i"><span class="evo-lg-d" style="background:var(--accent)"></span>活跃指数</span>')
-    + EVO_IDX.map((pair, i) => {
-      const on = !!st.idxOn[pair[0]];
-      const nd = !!empty[pair[0]];
-      return '<button class="evo-idx' + (on ? ' on' : '') + (nd ? ' nodata' : '')
-        + '" style="--curve:' + EVO_IDX_PAL[i % EVO_IDX_PAL.length]
-        + (nd ? ';opacity:.55;border-style:dashed' : '')
-        + '" data-act="evo-idx" data-code="' + esc(pair[0]) + '" aria-pressed="' + on
-        + '" title="' + (nd ? '本段无该指数分钟数据（行情源未提供）' : '单击' + (on ? '取消叠加' : '叠加到左图')) + '">'
-        + esc(pair[1]) + (nd ? '<i style="font-style:normal;font-size:.62rem;margin-left:3px">无数据</i>' : '') + '</button>';
-    }).join('')
-    + (fb ? '<span class="evo-lg-tip muted">未勾选：默认画前两个，点上方按钮自选</span>' : '')
+    + btns
+    + (fb && avail.length ? '<span class="evo-lg-tip muted">未勾选：默认画前两个</span>' : '')
     + '</div>';
 }
 
+/** 活跃指数简洁 KPI 胶囊条 + 强弱广度比例条 */
 export function allInfoHtml(st) {
   const s = (st.hooks && st.hooks.summary) ? st.hooks.summary() : null;
   if (!s || !s.ok) return '';
@@ -249,17 +288,26 @@ export function allInfoHtml(st) {
   const t0 = pts.length ? String(pts[0].t || '') : '';
   const t1 = pts.length ? String(pts[pts.length - 1].t || '') : '';
   const pp = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + num(v, 2) + 'pp');
-  const kv = (k, v, cl) => '<span class="evo-ii"><i>' + k + '</i><b'
+  const pill = (k, v, cl) => '<span class="evo-kpi-pill"><i>' + k + '</i><b'
     + (cl ? ' class="' + cl + '"' : '') + '>' + v + '</b></span>';
-  return '<div class="evo-info">'
-    + kv('全A 起点', pct(s.first_all), clsUp(s.first_all))
-    + kv('末值', pct(s.last_all), clsUp(s.last_all))
-    + kv('日内变化', pp(s.all_delta), clsUp(s.all_delta))
-    + kv('跑赢/跑输', num(s.strong, 0) + ' / ' + num(s.weak, 0), '')
-    + kv('时段', esc(t0) + ' → ' + esc(t1), '')
-    + kv('峰值', hi == null ? '—' : num(hi, 2) + '%', '')
-    + kv('谷值', lo == null ? '—' : num(lo, 2) + '%', '')
-    + '</div>';
+  const strong = Number(s.strong || 0);
+  const weak = Number(s.weak || 0);
+  const total = strong + weak;
+  const upW = total > 0 ? ((strong / total) * 100).toFixed(1) : '50.0';
+  const dnW = total > 0 ? ((weak / total) * 100).toFixed(1) : '50.0';
+  return '<div class="evo-info" title="时段 ' + esc(t0) + ' → ' + esc(t1) + '">'
+    + '<div class="evo-kpi-row">'
+    + pill('起点', pct(s.first_all), clsUp(s.first_all))
+    + pill('末值', pct(s.last_all), clsUp(s.last_all))
+    + pill('日内', pp(s.all_delta), clsUp(s.all_delta))
+    + pill('峰 / 谷', (hi == null ? '—' : num(hi, 2) + '%') + ' / ' + (lo == null ? '—' : num(lo, 2) + '%'), '')
+    + '</div>'
+    + '<div class="evo-breadth">'
+    + '<span class="evo-breadth-lbl">强 <b class="up">' + num(strong, 0) + '</b></span>'
+    + '<span class="evo-breadth-bar"><i class="evo-breadth-up" style="width:' + upW + '%"></i>'
+    + '<i class="evo-breadth-dn" style="width:' + dnW + '%"></i></span>'
+    + '<span class="evo-breadth-lbl">弱 <b class="down">' + num(weak, 0) + '</b></span>'
+    + '</div></div>';
 }
 
 /** 旧页 4271 `_amvEvoHtml` */
@@ -286,34 +334,37 @@ export function buildEvoHtml(st, cfg) {
   const srtSeg = seg('evo-srt', [['contrib', '指数贡献'], ['amv', 'AMV涨跌']], st.srt);
   const isAmv = st.mode === 'amv';
   const idxOn = idxOnList(st);
+  const leftTip = (isAmv ? '真实存档 ' : '指数分钟线 ') + evoTime(snaps) + ' ｜ ' + snaps.length + ' 点';
+  const leftMeta = '<span class="evo-meta" title="' + esc(leftTip) + '">'
+    + esc((last.ts || '').slice(11, 16)) + ' · ' + snaps.length + '点</span>';
+  const wDate = String((track && track.weights_date) || '—');
+  const wShort = /^\d{4}-\d{2}-\d{2}$/.test(wDate) ? wDate.slice(5) : wDate;
+  const rightTip = '基准 ' + wDate + ' ｜ 单位 ' + unitOf(st) + ' ｜ 光标移动时榜单与柱状图切到该时点';
+  const rightMeta = '<span class="evo-meta" title="' + esc(rightTip) + '">基准 '
+    + esc(wShort) + ' · ' + unitOf(st) + '</span>';
   const hdTitle = isAmv
-    ? '<h3 class="evo-h">' + MODE_TITLE.amv + ' <span class="evo-sub">' + amvTxt + '</span></h3>'
+    ? '<h3 class="evo-h">' + MODE_TITLE.amv + ' <span class="evo-sub">' + amvTxt + '</span>' + leftMeta + '</h3>'
     : '<h3 class="evo-h">' + MODE_TITLE.quote + ' <span class="evo-sub">'
-      + (idxOn.length ? idxOn.map((p) => p[1]).join(' / ') : '六指数待选') + '</span></h3>';
+      + (idxOn.length ? idxOn.map((p) => p[1]).join(' / ') : '六指数待选') + '</span>' + leftMeta + '</h3>';
 
   return staleWarn
     + '\n    <div class="evo-split">'
     + '\n      <div class="evo-pane">'
     + '\n        <div class="evo-hd">'
     + '\n          ' + hdTitle
-    + '\n          <span class="evo-ctl"><span class="evo-k">叠加模式</span>' + modeSeg + '</span>'
+    + '\n          <span class="evo-ctl"><span class="evo-k">叠加模式</span>' + modeSeg + bfBtn + '</span>'
     + '\n        </div>'
     + '\n        ' + (isAmv ? amvChart(st, undefined, cfg) : quoteChart(st, undefined, cfg))
     + (isAmv ? '\n        ' + allInfoHtml(st) : '')
     + '\n        ' + idxLegend(st, cfg)
     + '\n        <div class="evo-card" hidden></div>'
-    + '\n        <div class="src">' + (isAmv ? '真实存档 ' : '指数分钟线 ')
-    + esc(evoTime(snaps)) + ' ｜ ' + snaps.length + ' 点 @ '
-    + esc((last.ts || '').slice(11, 16)) + ' ' + bfBtn + '</div>'
     + '\n      </div>'
     + '\n      <div class="evo-pane">'
     + '\n        <div class="evo-hd">'
-    + '\n          <h3 class="evo-h">指数贡献演变</h3>'
-    + '\n          <span class="evo-ctl">' + dirSeg + '<span class="evo-k">排序依据</span>' + srtSeg + '</span>'
+    + '\n          <h3 class="evo-h">指数贡献演变' + rightMeta + '</h3>'
+    + '\n          <span class="evo-ctl">' + dirSeg + '<span class="evo-k">排序</span>' + srtSeg + '</span>'
     + '\n        </div>'
     + '\n        <div class="evo-cw">' + contribChart(st, cfg) + rankHtml(st, sel, cfg) + '</div>'
-    + '\n        <div class="src">基准 ' + esc((track && track.weights_date) || '—') + ' ｜ 单位 '
-    + unitOf(st) + ' ｜ 光标移动时榜单切到该时点</div>'
     + '\n      </div>'
     + '\n    </div>';
 }

@@ -22,7 +22,15 @@
  */
 
 import { esc, num, pct, clsUp as cls } from './format.js';
-import { kCode } from './audit.js';
+import { kTsPlayable } from './research.js';
+
+export function kCode(tsCode, label, name) {
+  const ts = (tsCode === null || tsCode === undefined) ? '' : String(tsCode).trim();
+  if (!kTsPlayable(ts)) return '<span class="k-nolink">' + esc(label || '—') + '</span>';
+  const nm = esc(name === undefined || name === null ? '' : name);
+  return '<span class="k-name" data-open-kline="' + esc(ts) + '" data-open-name="' + nm + '"'
+    + ' title="' + esc(ts) + '">' + esc(label || ts) + '</span>';
+}
 
 /** 旧页 5270 AMV_CODE_ALIAS：指数行情码 → amv_live / spark 端点的码（全A = 880008.SH 全A等权） */
 export const AMV_CODE_ALIAS = { '880008.SH': 'ALL' };

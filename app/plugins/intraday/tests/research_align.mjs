@@ -82,6 +82,11 @@ export function normalize(h) {
     .replace(/ data-idle="[^"]*"/g, '')
     .replace(/ data-busy-txt="[^"]*"/g, '')
     .replace(/ aria-busy="(?:true|false)"/g, '')
+    // Wave B v2 视觉打磨：表格底部细微比例条与多空胶囊（不改数据口径与表格结构）
+    .replace(/class="rs-mbar ([^"]*)"/g, 'class="$1"')
+    .replace(/ style="background-size:\d+% (?:100%|2px)"/g, '')
+    .replace(/<span class="rs-tone-pill[^"]*">全A AMV ([^<]*)<\/span><span class="src">([^<]*) ｜ 基准 ([^<]*) ｜ /g,
+      '<span class="src">$2 ｜ 基准 $3 ｜ 全A AMV $1 ｜ ')
     .replace(/ data-kname="([^"]*)" title="/g, ' data-kname="$1" data-open-kline="$1" title="')
     .replace(/>\s+</g, '><')
     .replace(/\s+/g, ' ');

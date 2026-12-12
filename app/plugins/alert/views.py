@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse as _ap
+import datetime as _dt
 from typing import Any, Callable, Dict, List, Optional
 
 from app.shared.plugin_kit import load_sibling_module
@@ -131,6 +132,238 @@ def _delivery_view(p: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_LINE_DESC_MAP = {"white": "白线", "yellow": "黄线"}
+_PULLBACK_RK_MAP = {"white": "白线", "yellow": "黄线", "ek_close": "动能K上沿", "ek_open": "动能K下沿"}
+
+_METRIC_CN: Dict[str, str] = {
+    "stock_price": "股价",
+    "stock_low": "最低价",
+    "stock_high": "最高价",
+    "stock_close": "收盘价",
+    "day_low": "当日最低价",
+    "price_vs_line": "股价相对线位",
+    "line_value": "动态线位",
+    "change_pct": "涨跌幅",
+    "pct_chg": "涨跌幅",
+    "reverse_t_dev": "反T偏离",
+    "reverse_t_excess_pct": "反T偏离",
+    "index_price": "指数点位",
+    "index_pct": "指数涨跌幅",
+    "amv": "活跃市值",
+    "amv_level": "活跃市值",
+    "amv_vs_ma10": "活跃市值距10日线",
+    "amv_ma_gap": "活跃市值距10日线",
+    "breadth_up": "上涨占比",
+    "exec_failure": "执行失败数",
+    "zt_total": "涨停家数",
+    "zhaban_rate": "炸板率",
+}
+_OP_CN: Dict[str, str] = {
+    "<": "低于",
+    "<=": "不高于",
+    ">": "高于",
+    ">=": "不低于",
+    "==": "等于",
+    "!=": "不等于",
+    "cross_down": "跌破",
+    "cross_up": "突破",
+}
+_COND_LINE_CN: Dict[str, str] = {
+    "white": "白线",
+    "yellow": "黄线",
+    "ma5": "5日均线",
+    "ma10": "10日均线",
+    "ma20": "20日均线",
+    "ma60": "60日均线",
+    "ek_open": "动能K下沿",
+    "ek_close": "动能K上沿",
+}
+_PRICE_METRICS = frozenset({"stock_price", "stock_low", "stock_high", "stock_close", "day_low"})
+_PCT_METRICS = frozenset({"change_pct", "pct_chg", "reverse_t_dev", "reverse_t_excess_pct", "index_pct", "breadth_up"})
+_POINT_METRICS = frozenset({"index_price"})
+
+
+def _fmt_cond_num(v: Any) -> str:
+    try:
+        fv = float(v)
+        s = f"{fv:.4f}".rstrip("0").rstrip(".")
+        return "0" if s in ("", "-0") else s
+    except (TypeError, ValueError):
+        return ""
+
+
+def _cond_line_cn(line: Any) -> str:
+    s = str(line or "").strip().lower()
+    if not s:
+        return ""
+    if s in _COND_LINE_CN:
+        return _COND_LINE_CN[s]
+    if s.startswith("ma") and s[2:].isdigit():
+        return f"{s[2:]}日均线"
+    return ""
+
+
+def _format_condition_cn(terms: List[Dict[str, Any]]) -> str:
+    """将条件列表转成纯中文描述，严禁输出英文下划线字段名。"""
+    parts: List[str] = []
+    for t in terms or []:
+        if not isinstance(t, dict):
+            continue
+        metric_raw = str(t.get("metric") or "").strip().lower()
+        metric_cn = _METRIC_CN.get(metric_raw, "指标")
+        op_raw = str(t.get("op") or "").strip().lower()
+        op_cn = _OP_CN.get(op_raw, "满足")
+        line_cn = _cond_line_cn(t.get("line"))
+        val = t.get("value")
+        has_num = isinstance(val, (int, float)) and not isinstance(val, bool)
+        val_str = _fmt_cond_num(val) if has_num else ""
+
+        if metric_raw == "price_vs_line" and line_cn:
+            if not has_num or float(val) == 0.0:
+                parts.append(f"股价{op_cn}{line_cn}")
+            else:
+                parts.append(f"股价相对{line_cn}{op_cn} {val_str}")
+            continue
+
+        if line_cn and (not has_num or float(val) == 0.0):
+            parts.append(f"{metric_cn}{op_cn}{line_cn}")
+            continue
+
+        unit = " 元" if metric_raw in _PRICE_METRICS else (
+            "%" if metric_raw in _PCT_METRICS else (
+                " 点" if metric_raw in _POINT_METRICS else ""
+            )
+        )
+        if line_cn and val_str:
+            parts.append(f"{metric_cn}{op_cn}{line_cn} {val_str}{unit}")
+        elif val_str:
+            parts.append(f"{metric_cn}{op_cn} {val_str}{unit}")
+        elif line_cn:
+            parts.append(f"{metric_cn}{op_cn}{line_cn}")
+        else:
+            parts.append(f"{metric_cn}{op_cn}设定条件")
+    return " 且 ".join(parts)
+
+
+def _fmt_price(v: Any) -> str:
+    try:
+        return f"{float(v):.3f}"
+    except (TypeError, ValueError):
+        return str(v or "")
+
+
+def _line_desc(line: Any) -> str:
+    s = str(line or "").strip().lower()
+    if s in _LINE_DESC_MAP:
+        return _LINE_DESC_MAP[s]
+    if s.startswith("ma") and s[2:].isdigit():
+        return s.upper()
+    return str(line or "")
+
+
+def _trigger_desc(p: Dict[str, Any], t0: Dict[str, Any], terms: List[Dict[str, Any]]) -> str:
+    """生成清晰中文触发方式描述（不改 badge 口径）。"""
+    kind = AS.kind_of(p)
+    val = t0.get("value")
+    op = str(t0.get("op") or "")
+    line = t0.get("line")
+    dyn = bool(t0.get("dynamic"))
+
+    if kind == "PRICE_BELOW":
+        return f"跌破 {_fmt_price(val)} 元" if isinstance(val, (int, float)) else "跌破价位"
+    if kind == "PRICE_ABOVE":
+        return f"突破 {_fmt_price(val)} 元" if isinstance(val, (int, float)) else "突破价位"
+    if kind == "LINE_BELOW":
+        ln = _line_desc(line) or "均线"
+        if dyn or not isinstance(val, (int, float)) or val <= 0:
+            return f"跌破{ln}（动态）"
+        return f"跌破{ln} {_fmt_price(val)} 元"
+    if kind == "MA_BELOW":
+        ln = _line_desc(line) or "MA"
+        if dyn or not isinstance(val, (int, float)) or val <= 0:
+            return f"跌破 {ln}（动态）"
+        return f"跌破 {ln} {_fmt_price(val)} 元"
+    if kind == "MA_ABOVE":
+        ln = _line_desc(line) or "MA"
+        if dyn or not isinstance(val, (int, float)) or val <= 0:
+            return f"突破 {ln}（动态）"
+        return f"突破 {ln} {_fmt_price(val)} 元"
+    if kind == "LINE_TOUCH_HOLD":
+        ln = _line_desc(line) or "均线"
+        return f"回踩{ln}不破"
+    if kind == "PRICE_TOUCH_HOLD":
+        base = terms[1].get("value") if len(terms) > 1 and isinstance(terms[1], dict) else val
+        return f"回踩 {_fmt_price(base)} 元不破" if isinstance(base, (int, float)) else "回踩价位不破"
+    if kind in ("PULLBACK_MA", "PULLBACK_KEYK"):
+        rk = str((p.get("spec") or {}).get("resolved_kind") or "")
+        rk_cn = _PULLBACK_RK_MAP.get(rk, "均线" if kind == "PULLBACK_MA" else "关键K")
+        base = terms[1].get("value") if len(terms) > 1 and isinstance(terms[1], dict) else val
+        if isinstance(base, (int, float)) and base > 0:
+            return f"回踩{rk_cn}不破（{_fmt_price(base)} 元）"
+        return f"回踩{rk_cn}不破"
+    if kind == "CHANGE_PCT":
+        if isinstance(val, (int, float)):
+            av = abs(float(val))
+            if op in (">", ">="):
+                return f"涨幅触发 +{av:.1f}%"
+            if op in ("<", "<="):
+                return f"跌幅触发 -{av:.1f}%"
+            return f"涨跌幅触发 ±{av:.1f}%"
+        return "涨跌幅触发"
+    if kind == "REVERSE_T_DEVIATION":
+        if isinstance(val, (int, float)):
+            return f"反T偏离触发 ≥+{float(val):.1f}%"
+        return "反T偏离触发"
+    if kind == "INDEX_PCT_BELOW":
+        return f"指数跌幅跌破 {float(val):g}%" if isinstance(val, (int, float)) else "指数跌幅触发"
+    if kind == "INDEX_PRICE_BELOW":
+        return f"指数跌破 {float(val):g} 点" if isinstance(val, (int, float)) else "指数破位触发"
+    if kind == "AMV_LEVEL_BELOW":
+        return f"AMV 跌破 {float(val):g}" if isinstance(val, (int, float)) else "AMV 触发"
+    if kind == "AMV_MA_GAP_BELOW":
+        return f"AMV 离 MA10 缺口跌破 {float(val):g}" if isinstance(val, (int, float)) else "AMV 均线缺口触发"
+    if kind == "BREADTH_UP_BELOW":
+        return f"市场广度跌破 {float(val):g}%" if isinstance(val, (int, float)) else "市场广度触发"
+    return str(p.get("theme") or AA.TYPE_CN.get(kind, kind) or "条件触发")
+
+
+def _expiry_view(p: Dict[str, Any], *, today: Optional[_dt.date] = None) -> Dict[str, Any]:
+    """计算创建/过期展示字段（只读派生，不改存储）。"""
+    ref_today = today or _dt.date.today()
+    created_at = p.get("created_at")
+    updated_at = p.get("updated_at")
+    created_d = AS.parse_date10(created_at)
+    days_elapsed = max(0, (ref_today - created_d).days) if created_d is not None else 0
+
+    raw_ttl = p.get("ttl_days")
+    ttl_days = int(raw_ttl) if isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool) else None
+    raw_exp = p.get("expires_at")
+    exp_d = AS.parse_date10(raw_exp) if raw_exp else None
+    expires_at = exp_d.strftime("%Y-%m-%d") if exp_d is not None else None
+
+    if expires_at is None and ttl_days is not None:
+        anchor = created_d or ref_today
+        exp_d = anchor + _dt.timedelta(days=ttl_days)
+        expires_at = exp_d.strftime("%Y-%m-%d")
+
+    days_remaining: Optional[int] = None
+    if exp_d is not None:
+        days_remaining = (exp_d - ref_today).days
+    elif ttl_days is not None:
+        days_remaining = ttl_days - days_elapsed
+
+    expired_ttl = bool(days_remaining is not None and days_remaining < 0)
+    return {
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "ttl_days": ttl_days,
+        "expires_at": expires_at,
+        "days_elapsed": days_elapsed,
+        "days_remaining": days_remaining,
+        "expired_ttl": expired_ttl,
+    }
+
+
 def _describe(p: Dict[str, Any], quotes: Dict[str, Any],
               focus: Dict[Any, Any] = None, *,
               focus_fn: Optional[Callable[[], Dict[Any, Any]]] = None,
@@ -147,6 +380,7 @@ def _describe(p: Dict[str, Any], quotes: Dict[str, Any],
     lit = bool(enabled and state in (AS.PENDING, AS.MONITORING) and not broken)
     eff_focus = focus if focus is not None else (focus_fn() if callable(focus_fn) else {})
     bg = _badge(p, t0, quotes, eff_focus, index_pct_fn=index_pct_fn)
+    exp_info = _expiry_view(p)
     out = {
         "dp_id": p.get("dp_id"),
         "theme": p.get("theme"),
@@ -186,6 +420,8 @@ def _describe(p: Dict[str, Any], quotes: Dict[str, Any],
         "broken": broken,
         "broken_since": p.get("broken_since"),
         "lit": lit,
+        "trigger_desc": _trigger_desc(p, t0, terms),
+        **exp_info,
     }
     # 靠近防线：5% 内越近越深，1% 内转红（主人 2026-11-07）
     # 只对「还亮着的价格/线类」算；涨跌幅类的数字本身是涨跌幅，不是离防线的距离。
@@ -201,11 +437,7 @@ def _describe(p: Dict[str, Any], quotes: Dict[str, Any],
     if cr.get("result") == "回踩不破":
         out["badge"] = out["badge"] + " ✓"
         out["held"] = True
-    terms_txt = " ".join(
-        f"{t.get('metric')}{t.get('op')}{t.get('value')}"
-        + (f"(line={t.get('line')})" if t.get("line") else "")
-        for t in terms if isinstance(t, dict))
-    out["condition_text"] = terms_txt
+    out["condition_text"] = _format_condition_cn(terms)
     return out
 
 
@@ -221,6 +453,8 @@ def _build_args(payload: Dict[str, Any]) -> _ap.Namespace:
         dynamic=bool(payload.get("dynamic")),
         value=payload.get("value"),
         target=str(payload.get("target") or "auto"),
+        ttl_days=payload.get("ttl_days"),
+        expires_at=payload.get("expires_at"),
     )
 
 

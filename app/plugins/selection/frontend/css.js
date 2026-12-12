@@ -58,9 +58,9 @@ export const COLS_ETF = [
 ];
 
 export const CSS = [
-  '.sel-card{display:flex;flex-direction:column;gap:10px;color:var(--fg);min-width:0}',
+  '.sel-card{display:flex;flex-direction:column;gap:8px;color:var(--fg);min-width:0}',
   /* 顶栏 */
-  '.sel-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:32px}',
+  '.sel-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-height:30px}',
   '.sel-title{font-size:1.05rem;font-weight:700;color:var(--fg-strong);letter-spacing:-.01em}',
   '.sel-modewrap{display:inline-flex;padding:2px;gap:2px;background:var(--card2);border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-pill)}',
   '.sel-modebtn{border:0;background:transparent;color:var(--dim);font-family:inherit;font-size:0.72rem;padding:2px 11px;border-radius:var(--radius-pill);cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
@@ -90,7 +90,7 @@ export const CSS = [
   '.sel-pool-btn.on{border-color:color-mix(in srgb,var(--accent) 55%,var(--border-color));background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-weight:600}',
   '.sel-pool-btn.open{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 22%,transparent)}',
   '.sel-cnt{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:16px;padding:0 5px;border-radius:var(--radius-pill);background:var(--card2);color:var(--fg-strong);font-size:0.65rem;font-weight:600;font-variant-numeric:tabular-nums}',
-  '.sel-pool-btn.on .sel-cnt,.sel-all-btn.on .sel-cnt{background:color-mix(in srgb,var(--accent) 22%,var(--card));color:var(--accent-ink,var(--accent))}',
+  '.sel-pool-btn.on .sel-cnt,.sel-all-btn.on .sel-cnt,.sel-fbar-tog.on .sel-cnt{background:color-mix(in srgb,var(--accent) 22%,var(--card));color:var(--accent-ink,var(--accent))}',
   '.sel-split-btn{display:inline-flex;align-items:stretch;border-radius:var(--radius-sm);overflow:hidden}',
   '.sel-split-main{border-top-right-radius:0;border-bottom-right-radius:0;border-right:0}',
   '.sel-split-drop{border-top-left-radius:0;border-bottom-left-radius:0;padding:0 7px;border-left:1px solid var(--border-color);font-size:0.7rem}',
@@ -119,8 +119,10 @@ export const CSS = [
   '.sel-tab .n{display:inline-block;padding:0 5px;border-radius:var(--radius-pill);background:var(--card2);font-size:0.65rem;line-height:1.45;font-weight:500;font-variant-numeric:tabular-nums}',
   '.sel-tab.on .n{background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-weight:600}',
   '.sel-tab.part{border-bottom-style:dashed}',
-  /* 统一筛选工作台 Dock */
+  /* 合并控制条（第 3 行）与可折叠筛选抽屉 */
+  '.sel-ctrlbar{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;padding:5px 8px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card2) 66%,var(--card));border:1px solid var(--line-soft);min-height:36px}',
   '.sel-fbar{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;padding:7px 10px;border-radius:var(--radius-md);background:var(--card2);border:var(--border-w) var(--border-style) var(--line-soft)}',
+  '.sel-fbar.is-collapsed{max-height:0;padding-top:0;padding-bottom:0;border-width:0;overflow:hidden;opacity:0;pointer-events:none;margin-top:-8px}',
   '.sel-fgrp{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}',
   '.sel-fgrp-end{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}',
   '.sel-fsep{width:1px;height:18px;background:var(--border-color);opacity:.7;flex:0 0 auto}',
@@ -174,7 +176,7 @@ export const CSS = [
   '.sel-mini.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-weight:600}',
   /* 设置托盘（展开面板 & 全部筛选） */
   '.sel-panels[hidden]{display:none}',
-  '.sel-panel{border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 32%,var(--border-color));border-radius:var(--radius-md);background:var(--card);box-shadow:var(--shadow-card);padding:11px 14px;font-size:0.74rem;line-height:1.55;animation:selPanelIn var(--fx-fast) var(--ease-out)}',
+  '.sel-panel{border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 32%,var(--border-color));border-radius:var(--radius-md);background:color-mix(in srgb,var(--card) 94%,transparent);backdrop-filter:blur(10px);box-shadow:var(--shadow-pop);padding:11px 14px;font-size:0.74rem;line-height:1.55;animation:selPanelIn var(--fx-fast) var(--ease-out)}',
   '.sel-panel-hd{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding-bottom:7px;border-bottom:1px solid var(--line-soft)}',
   '.sel-panel-hd b{color:var(--fg-strong);font-size:0.8rem;font-weight:600}',
   '.sel-panel-hd .n{font-size:0.68rem;color:var(--dim)}',
@@ -221,10 +223,11 @@ export const CSS = [
   '.sel-pitem:hover{background:var(--card2)}',
   '.sel-pitem .nm{color:var(--fg-strong);font-weight:500}',
   '.sel-pitem .mut{color:var(--dim);font-size:0.68rem;font-variant-numeric:tabular-nums}',
-  /* 活跃筛选标签 & 统计条 */
-  '.sel-stat{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:0.71rem;color:var(--dim);font-variant-numeric:tabular-nums;min-height:22px}',
+  /* 活跃筛选标签 & 统计条（内联于第 3 行控制条） */
+  '.sel-stat{display:inline-flex;align-items:center;gap:5px 8px;flex-wrap:wrap;flex:1 1 auto;min-width:0;font-size:0.71rem;color:var(--dim);font-variant-numeric:tabular-nums}',
   '.sel-stat b{color:var(--fg-strong);font-weight:600}',
-  '.sel-stat-meta{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}',
+  '.sel-stat-cnt{white-space:nowrap;font-variant-numeric:tabular-nums}',
+  '.sel-stat-meta{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}',
   '.sel-atags{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}',
   '.sel-atag{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:var(--radius-pill);background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 32%,transparent);color:var(--accent-ink,var(--accent));font-size:0.67rem;line-height:1.45;white-space:nowrap}',
   '.sel-atag-x{border:0;background:transparent;color:inherit;cursor:pointer;font-family:inherit;font-size:0.75rem;line-height:1;padding:0 1px;opacity:.75}',
@@ -342,9 +345,9 @@ export const CSS = [
   '.sel-src{font-size:0.66rem;color:var(--dim);line-height:1.65}',
   '.sel-toast{align-self:flex-start;font-size:0.72rem;padding:4px 10px;border-radius:var(--radius-sm);background:var(--accent-bg);color:var(--accent-ink,var(--accent));border:1px solid var(--accent)}',
   /* 动效降级与关闭尊重 */
-  'html[data-userfx="off"] .sel-btn.is-live,html[data-userfx="off"] .sel-panel,html[data-userfx="off"] .sel-menu{animation:none}',
+  'html[data-userfx="off"] .sel-btn.is-live,html[data-userfx="off"] .sel-panel,html[data-userfx="off"] .sel-menu,html[data-userfx="off"] .sel-sort-pop{animation:none}',
   'html[data-userfx="off"] .sel-modebtn,html[data-userfx="off"] .sel-btn,html[data-userfx="off"] .sel-tab,html[data-userfx="off"] .sel-pill-tog,html[data-userfx="off"] .sel-pill-drop,html[data-userfx="off"] .sel-chip,html[data-userfx="off"] .sel-seg-btn,html[data-userfx="off"] .sel-split,html[data-userfx="off"] .sel-split-l,html[data-userfx="off"] .sel-split-r,html[data-userfx="off"] .sel-caret,html[data-userfx="off"] .sel-search-wrap,html[data-userfx="off"] .sel-preset,html[data-userfx="off"] .sel-mini,html[data-userfx="off"] .sel-bsug-item,html[data-userfx="off"] .sel-menu-i{transition:none}',
-  '@media (prefers-reduced-motion: reduce){.sel-btn.is-live,.sel-panel,.sel-menu{animation:none}.sel-modebtn,.sel-btn,.sel-tab,.sel-pill-tog,.sel-pill-drop,.sel-chip,.sel-seg-btn,.sel-split,.sel-split-l,.sel-split-r,.sel-caret,.sel-search-wrap,.sel-preset,.sel-mini,.sel-bsug-item,.sel-menu-i{transition:none}}',
+  '@media (prefers-reduced-motion: reduce){.sel-btn.is-live,.sel-panel,.sel-menu,.sel-sort-pop{animation:none}.sel-modebtn,.sel-btn,.sel-tab,.sel-pill-tog,.sel-pill-drop,.sel-chip,.sel-seg-btn,.sel-split,.sel-split-l,.sel-split-r,.sel-caret,.sel-search-wrap,.sel-preset,.sel-mini,.sel-bsug-item,.sel-menu-i{transition:none}}',
   '@media (max-width:720px){.sel-vp{max-height:48vh}.sel-fgrp-end{margin-left:0}}',
   CARDS_CSS,
 ].join('\n');

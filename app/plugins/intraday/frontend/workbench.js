@@ -1,14 +1,12 @@
-// 底段「标签化盘中工作台」：顶部轻量摘要条 + 5 个分段 Tab（按需懒激活）。
+// 顶部吸顶悬浮统一导航栏 + 3 大重构分组（指数与冰点 / 进化与研究 / 板块轨迹，按需懒激活）。
 
 import { esc, num, pct, fmtAmount } from './format.js';
 import { WORKBENCH_CSS } from './workbench.css.js';
 
 export const WORKBENCH_TABS = [
+  { id: 'index', label: '指数与冰点' },
+  { id: 'evo', label: '进化与研究' },
   { id: 'sector', label: '板块轨迹' },
-  { id: 'panic', label: '恐慌冰点' },
-  { id: 'evo', label: '盘中进化' },
-  { id: 'research', label: '个股研究' },
-  { id: 'audit', label: '盘口审计' },
 ];
 
 export function injectWorkbenchCss(doc) {
@@ -44,14 +42,21 @@ export function summaryStripHtml(data = {}, panicCls = {}) {
   if (bt && (bt.up != null || bt.down != null)) {
     const up = bt.up != null ? Number(bt.up) : null;
     const dn = bt.down != null ? Number(bt.down) : null;
-    const tone = (up != null && dn != null) ? (up >= dn ? 'tone-up' : 'tone-down') : '';
-    const lu = bt.limit_up != null ? (' · 停' + esc(bt.limit_up) + '/' + esc(bt.limit_down ?? '—')) : '';
-    pills.push(pillHtml('涨跌', esc((up ?? '—') + ' / ' + (dn ?? '—')) + lu, tone));
+    const upHtml = up != null ? '<em class="it-v-up">' + esc(up) + '</em>' : '<span class="it-v-sep">—</span>';
+    const dnHtml = dn != null ? '<em class="it-v-dn">' + esc(dn) + '</em>' : '<span class="it-v-sep">—</span>';
+    const lu = bt.limit_up != null
+      ? ('<span class="it-v-sep"> · 停</span><em class="it-v-up">' + esc(bt.limit_up)
+        + '</em><span class="it-v-sep">/</span>'
+        + (bt.limit_down != null ? '<em class="it-v-dn">' + esc(bt.limit_down) + '</em>' : '<span class="it-v-sep">—</span>'))
+      : '';
+    pills.push(pillHtml('涨跌', upHtml + '<span class="it-v-sep"> / </span>' + dnHtml + lu, ''));
   } else {
     pills.push(pillHtml('涨跌', '—', ''));
   }
 
-  const to = data.intraday && data.intraday.turnover ? data.intraday.turnover : null;
+  const to = data.intraday && (data.intraday.market_turnover || data.intraday.turnover)
+    ? (data.intraday.market_turnover || data.intraday.turnover)
+    : null;
   const amt = (bt && bt.amount != null) ? bt.amount : (to ? to.total_amount : null);
   if (amt != null) {
     const prevOk = to && to.prev_time_source === 'qmt-1m' && to.prev_same_time_diff_pct != null;
@@ -71,11 +76,6 @@ export function summaryStripHtml(data = {}, panicCls = {}) {
     pills.push(pillHtml('AMV', '—', ''));
   }
 
-  const d = data.intraday;
-  const sigN = d && Array.isArray(d.signals) ? d.signals.length : null;
-  if (d) {
-    pills.push(pillHtml('信号', esc((sigN != null ? sigN : 0) + ' 条'), ''));
-  }
   return pills.join('');
 }
 
@@ -85,19 +85,19 @@ export function createState(host, opts = {}) {
   const doc = (host && host.ownerDocument) || document;
 
   const root = doc.createElement('section');
-  root.className = 'it-wb pv-card';
-  root.setAttribute('aria-label', '盘中研究工作台');
+  root.className = 'it-wb';
+  root.setAttribute('aria-label', '盘中分组工作台');
 
-  const head = doc.createElement('div');
-  head.className = 'it-wb-head';
-
-  const stripEl = doc.createElement('div');
-  stripEl.className = 'it-wb-strip';
+  const nav = doc.createElement('div');
+  nav.className = 'it-wb-nav';
 
   const tabsEl = doc.createElement('div');
   tabsEl.className = 'it-wb-tabs';
   tabsEl.setAttribute('role', 'tablist');
-  tabsEl.setAttribute('aria-label', '盘中分析维度');
+  tabsEl.setAttribute('aria-label', '盘中视图分组');
+
+  const stripEl = doc.createElement('div');
+  stripEl.className = 'it-wb-strip';
 
   const stageEl = doc.createElement('div');
   stageEl.className = 'it-wb-stage';
@@ -137,8 +137,8 @@ export function createState(host, opts = {}) {
     panelEls.set(tab.id, panel);
   });
 
-  head.append(stripEl, tabsEl);
-  root.append(head, stageEl);
+  nav.append(tabsEl, stripEl);
+  root.append(nav, stageEl);
   if (host) {
     host.textContent = '';
     host.appendChild(root);
@@ -147,6 +147,7 @@ export function createState(host, opts = {}) {
   return {
     host,
     root,
+    nav,
     stripEl,
     tabsEl,
     stageEl,

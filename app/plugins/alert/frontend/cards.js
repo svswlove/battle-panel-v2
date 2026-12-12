@@ -1,6 +1,7 @@
 // 预警卡片 · 计数统计、过滤排序与个股防线卡片渲染（import 期零 DOM 副作用）。
 
 import { btn, div, el, fmtNum, normalizeStockCode } from './utils.js';
+import { renderExpiryBar } from './expiry.js';
 import {
   isPlanMonitoring,
   isPlanMuted,
@@ -68,7 +69,7 @@ export function filterAndSortGroups(groups, opts = {}) {
     const hay = [
       g.name, g.code, g.key,
       ...((g.plans || []).flatMap((p) => [
-        p.dp_id, p.theme, p.kind_cn, p.level_tag, p.badge, p.note, p.origin_cn,
+        p.dp_id, p.theme, p.kind_cn, p.level_tag, p.badge, p.trigger_desc, p.note, p.origin_cn,
       ])),
     ].filter(Boolean).join(' ').toLowerCase();
     return hay.includes(q);
@@ -102,7 +103,12 @@ function originChip(p) {
   return chip;
 }
 
-function renderPlanRow(p, highlightDp) {
+function isCompoundCondition(text) {
+  const s = String(text || '').trim();
+  return s.includes(' 且 ') || s.includes(' 或 ');
+}
+
+function renderPlanRow(p, highlightDp, onUpdateExpiry) {
   const muted = isPlanMuted(p);
   const triggered = isPlanTriggered(p);
   const cls = 'wc-row' + (muted ? ' is-muted' : '') + (triggered ? ' is-triggered' : '')
@@ -118,8 +124,17 @@ function renderPlanRow(p, highlightDp) {
   if (p.window) head.append(el('span', 'wc-row-win', p.window));
   main.append(head);
 
-  if (p.condition_text) {
-    main.append(div('wc-row-cond', p.condition_text));
+  const condText = String(p.condition_text || '').trim();
+  const safeCond = condText && !/[a-z]+_[a-z]+/i.test(condText) ? condText : '';
+  if (p.trigger_desc) {
+    const trigEl = div('wc-row-trig', p.trigger_desc);
+    if (safeCond) trigEl.title = safeCond;
+    main.append(trigEl);
+    if (safeCond && isCompoundCondition(safeCond)) {
+      main.append(div('wc-row-cond', safeCond));
+    }
+  } else if (safeCond) {
+    main.append(div('wc-row-cond', safeCond));
   }
   if (p.note) {
     main.append(div('wc-row-note', '备注：' + p.note));
@@ -136,6 +151,7 @@ function renderPlanRow(p, highlightDp) {
         : `收盘确认：${cr.result}`);
     main.append(div('wc-foot-note', desc));
   }
+  main.append(renderExpiryBar(p, { onCommit: onUpdateExpiry }));
 
   const ops = div('ops');
   ops.append(btn('编辑', 'al-btn-xs', 'edit', { dp: p.dp_id }));
@@ -149,7 +165,7 @@ function renderPlanRow(p, highlightDp) {
   return row;
 }
 
-export function renderAlertCard(g, { st, stockPool, onOpenMenu, onStartPress, onFocusDp, onToggleExpand }) {
+export function renderAlertCard(g, { st, stockPool, onOpenMenu, onStartPress, onFocusDp, onToggleExpand, onUpdateExpiry }) {
   const frozen = Boolean(g.frozen);
   const triggered = hasTriggeredGroup(g);
   const hot = !triggered && !frozen && hasHotGroup(g);
@@ -261,7 +277,7 @@ export function renderAlertCard(g, { st, stockPool, onOpenMenu, onStartPress, on
       b.style.setProperty('--prox', String(p.prox));
     }
     b.title = [
-      p.theme || '',
+      p.trigger_desc || p.theme || '',
       stateText(p),
       typeof p.dist_pct === 'number' ? '离防线 ' + p.dist_pct.toFixed(1) + '%' : '',
       p.window || '',
@@ -283,7 +299,7 @@ export function renderAlertCard(g, { st, stockPool, onOpenMenu, onStartPress, on
   if (visiblePlans.length) {
     const rows = div('wc-rows');
     const highlightDp = st.focusDp && st.focusDp[g.key] ? st.focusDp[g.key] : '';
-    visiblePlans.forEach((p) => rows.append(renderPlanRow(p, highlightDp)));
+    visiblePlans.forEach((p) => rows.append(renderPlanRow(p, highlightDp, onUpdateExpiry)));
     if (allPlans.length > 3) {
       const more = document.createElement('button');
       more.type = 'button';

@@ -469,8 +469,9 @@ def test_trace_card_and_amv_summary_removed() -> None:
     # 第三阶段已清理无宿主残留函数
     for fn in ("function trackHtml(", "function pulseHtml(", "function amvHtml("):
         assert fn not in src_all, "残留函数 %s 应已清理" % fn
-    # 三段式重构：顶部 Hero Dual-Stage → 中段 核心指数 3×3 矩阵 → 底段 标签化盘中工作台 → 来源行
-    assert "secHero, secQuotes, workbenchHost, src" in src, "块序应为 Hero → 3×3 矩阵 → 工作台 → 来源"
+    # 顶部吸顶悬浮 3 分组导航：顶栏 → 状态 → 工作台（组1含冰点/Hero/3×3矩阵/持仓）→ 来源行
+    assert "wrap.append(top, status, workbenchHost, src)" in src, "块序应为 顶栏 → 状态 → 吸顶工作台 → 来源"
+    assert "index: [secPanic, secHero, secQuotes, secHold]" in src, "默认分组应为 冰点置顶 → Hero → 3×3 矩阵 → 持仓"
 
 
 def test_sector_click_goes_to_research() -> None:

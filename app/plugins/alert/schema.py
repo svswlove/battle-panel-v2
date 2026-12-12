@@ -157,6 +157,9 @@ def notify_allowed(plan: Dict[str, Any]) -> bool:
 DEFAULT_CHANNELS: Dict[str, bool] = {"page": True, "sound": True, "qq": True}
 CHANNEL_CN: Dict[str, str] = {"page": "页内", "sound": "声音", "qq": "QQ"}
 
+TTL_DAYS_MIN = 1
+TTL_DAYS_MAX = 365
+
 
 def now_str() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -164,6 +167,67 @@ def now_str() -> str:
 
 def today8() -> str:
     return datetime.datetime.now().strftime("%Y%m%d")
+
+
+def parse_date10(value: Any) -> Optional[datetime.date]:
+    """解析 YYYY-MM-DD（允许后接时间后缀）；无效返回 None。"""
+    s = str(value or "").strip()
+    if len(s) < 10:
+        return None
+    head = s[:10]
+    if len(head) != 10 or head[4] != "-" or head[7] != "-":
+        return None
+    try:
+        return datetime.datetime.strptime(head, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def coerce_expiry(
+    ttl_days: Any = None,
+    expires_at: Any = None,
+    *,
+    base_date: Optional[datetime.date] = None,
+) -> Tuple[Optional[int], Optional[str]]:
+    """校验并规整有效期 (ttl_days, expires_at)。
+
+    - 两者皆空 → (None, None)（长期有效）
+    - 给 ttl_days（1..365 整数）→ 未显式给 expires_at 时按 base_date + ttl_days 推导 YYYY-MM-DD
+    - 仅给 expires_at（严格 YYYY-MM-DD）→ 若与 base_date 差值在 1..365 内同时回填 ttl_days
+    """
+    anchor = base_date or datetime.date.today()
+
+    ttl_val: Optional[int] = None
+    if ttl_days is not None and str(ttl_days).strip() != "":
+        if isinstance(ttl_days, bool):
+            raise ValueError(f"ttl_days 须为 {TTL_DAYS_MIN}..{TTL_DAYS_MAX} 的整数")
+        if isinstance(ttl_days, float) and not ttl_days.is_integer():
+            raise ValueError(f"ttl_days 须为 {TTL_DAYS_MIN}..{TTL_DAYS_MAX} 的整数")
+        try:
+            ttl_val = int(ttl_days)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"ttl_days 须为 {TTL_DAYS_MIN}..{TTL_DAYS_MAX} 的整数") from exc
+        if ttl_val < TTL_DAYS_MIN or ttl_val > TTL_DAYS_MAX:
+            raise ValueError(f"ttl_days 须在 {TTL_DAYS_MIN}..{TTL_DAYS_MAX} 范围内，收到 {ttl_val}")
+
+    exp_val: Optional[str] = None
+    if expires_at is not None and str(expires_at).strip() != "":
+        raw = str(expires_at).strip()
+        if len(raw) != 10:
+            raise ValueError("expires_at 须为 YYYY-MM-DD 格式")
+        d = parse_date10(raw)
+        if d is None:
+            raise ValueError("expires_at 须为合法的 YYYY-MM-DD 日期")
+        exp_val = d.strftime("%Y-%m-%d")
+        if ttl_val is None:
+            diff = (d - anchor).days
+            if TTL_DAYS_MIN <= diff <= TTL_DAYS_MAX:
+                ttl_val = diff
+
+    if ttl_val is not None and exp_val is None:
+        exp_val = (anchor + datetime.timedelta(days=ttl_val)).strftime("%Y-%m-%d")
+
+    return ttl_val, exp_val
 
 
 # ---------------------------------------------------------------- 校验 / 规范化
@@ -192,6 +256,8 @@ def normalize_plan(p: Dict[str, Any]) -> Dict[str, Any]:
     out.setdefault("state_since", out.get("updated_at") or out.get("created_at") or now_str())
     out.setdefault("last_hit", None)
     out.setdefault("note", "")
+    out.setdefault("ttl_days", None)
+    out.setdefault("expires_at", None)
     return out
 
 
@@ -208,6 +274,14 @@ def plan_errors(p: Dict[str, Any]) -> List[str]:
         errs.append("state 须为 %s" % "/".join(ALERT_STATES))
     if str(p.get("origin") or "") not in ALERT_ORIGINS:
         errs.append("origin 须为 %s" % "/".join(ALERT_ORIGINS))
+    ttl = p.get("ttl_days")
+    if ttl is not None:
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or not (TTL_DAYS_MIN <= ttl <= TTL_DAYS_MAX):
+            errs.append(f"ttl_days 须为 {TTL_DAYS_MIN}..{TTL_DAYS_MAX} 整数或 None")
+    exp = p.get("expires_at")
+    if exp is not None:
+        if not isinstance(exp, str) or len(exp) != 10 or parse_date10(exp) is None:
+            errs.append("expires_at 须为 YYYY-MM-DD 或 None")
     return errs
 
 

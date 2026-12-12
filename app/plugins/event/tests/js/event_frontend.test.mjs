@@ -32,6 +32,8 @@ import {
   newsCardHtml,
   newsChipsHtml,
   newsFeedHtml,
+  newsModalHtml,
+  newsTopBarHtml,
 } from '../../frontend/news_view.js';
 import {
   QUIET_HINT,
@@ -308,10 +310,19 @@ test('Tab 1 与 Tab 2 纯渲染函数输出完整语义节点', () => {
   assert.ok(cardHtml.includes('2 家同报'));
   assert.ok(cardHtml.includes('data-open-kline="300308.SZ"'));
   assert.ok(cardHtml.includes('data-open-name="中际旭创"'));
-  assert.ok(cardHtml.includes('查看原文'));
 
-  const badUrlHtml = newsCardHtml(rowsAll[2], 'em:103');
-  assert.equal(badUrlHtml.includes('javascript:alert'), false);
+  const modalHtml = newsModalHtml(rowsAll[0]);
+  assert.ok(modalHtml.includes('ev-modal-scrim'));
+  assert.ok(modalHtml.includes('ev-modal-card'));
+  assert.ok(modalHtml.includes('查看原文'));
+  assert.ok(modalHtml.includes('data-open-kline="300308.SZ"'));
+
+  const badUrlModal = newsModalHtml(rowsAll[2]);
+  assert.equal(badUrlModal.includes('javascript:alert'), false);
+
+  const topHtml = newsTopBarHtml({ meta, autoRefresh: true });
+  assert.ok(topHtml.includes('仅读本地库'));
+  assert.ok(topHtml.includes('抓取最新'));
 
   const errFeed = newsFeedHtml({ error: new Error('503 快讯库不可用'), rows: [] });
   assert.ok(errFeed.includes('今日快讯暂不可用') && errFeed.includes('切到事件时间轴'));
@@ -339,6 +350,7 @@ test('JSDOM 全生命周期：默认今日快讯 /api/p/news/*、双 Tab 切换�
     const { meta, rowsAll } = sampleNewsFixtures();
     const tl = sampleTimelineFixture();
     const calls = [];
+    const postCalls = [];
     const api = {
       get(path) {
         calls.push(path);
@@ -371,6 +383,13 @@ test('JSDOM 全生命周期：默认今日快讯 /api/p/news/*、双 Tab 切换�
         if (path === '/data') return Promise.resolve(tl);
         return Promise.reject(new Error('unexpected GET ' + path));
       },
+      post(path, body) {
+        postCalls.push({ path, body });
+        if (path === '/api/news/ingest') {
+          return Promise.resolve({ ok: true, trigger: body && body.trigger });
+        }
+        return Promise.reject(new Error('unexpected POST ' + path));
+      },
     };
 
     const card = eventMod.cards[0];
@@ -397,13 +416,43 @@ test('JSDOM 全生命周期：默认今日快讯 /api/p/news/*、双 Tab 切换�
       { code: '600519.SH', name: '贵州茅台' },
     ]);
 
-    // 点击快讯卡片展开详情；点股票胶囊不折叠详情
+    // lag_collect_min=3 <= 75，不应自动触发 ingest
+    assert.equal(postCalls.length, 0);
+
+    // 点股票胶囊不弹出阅读卡片；点击快讯卡片弹出居中玻璃阅读卡片
     const newsCard = host.querySelector('[data-news-uid="cls:101"]');
-    assert.equal(newsCard.querySelector('.ev-ndetail').hidden, true);
-    newsCard.click();
-    assert.equal(host.querySelector('[data-news-uid="cls:101"] .ev-ndetail').hidden, false);
+    assert.equal(host.querySelector('.ev-modal-scrim'), null);
     host.querySelector('[data-news-uid="cls:101"] [data-open-kline="300308.SZ"]').click();
-    assert.equal(host.querySelector('[data-news-uid="cls:101"] .ev-ndetail').hidden, false);
+    assert.equal(host.querySelector('.ev-modal-scrim'), null);
+    newsCard.click();
+    const modalCard = host.querySelector('.ev-modal-card');
+    assert.ok(modalCard);
+    assert.ok(modalCard.textContent.includes('光模块需求维持高景气'));
+    assert.ok(modalCard.querySelector('[data-open-kline="300308.SZ"]'));
+
+    // 点击卡片内部不关闭；点击遮罩外区关闭
+    modalCard.click();
+    assert.ok(host.querySelector('.ev-modal-scrim'));
+    host.querySelector('.ev-modal-scrim').click();
+    assert.equal(host.querySelector('.ev-modal-scrim'), null);
+
+    // 再次打开，按 Escape 关闭；再打开，点关闭按钮关闭
+    host.querySelector('[data-news-uid="cls:101"]').click();
+    assert.ok(host.querySelector('.ev-modal-scrim'));
+    document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(host.querySelector('.ev-modal-scrim'), null);
+
+    host.querySelector('[data-news-uid="cls:101"]').click();
+    host.querySelector('[data-news-modal-close="btn"]').click();
+    assert.equal(host.querySelector('.ev-modal-scrim'), null);
+
+    // 点击「抓取最新」按钮走 ctx.api.post('/api/news/ingest', { trigger: 'manual' }) 并自动刷新
+    const callsBeforeIngest = calls.length;
+    host.querySelector('[data-news-act="ingest"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(postCalls.length, 1);
+    assert.deepEqual(postCalls[0], { path: '/api/news/ingest', body: { trigger: 'manual' } });
+    assert.ok(calls.length > callsBeforeIngest);
 
     // 切视图芯片到「全部」与关键词过滤
     host.querySelector('[data-news-view="all"]').click();
@@ -535,6 +584,64 @@ test('JSDOM 容错：快讯 503 不可用优雅降级切时间轴 + 前一日切
     await new Promise((r) => setTimeout(r, 15));
     assert.ok(calls.some((p) => p.includes('/api/p/news/meta?date=20261210')));
     assert.ok(calls.some((p) => p.includes('/api/p/news/list?') && p.includes('date=20261210')));
+
+    await card.unmount();
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.localStorage;
+    delete globalThis.CustomEvent;
+  }
+});
+
+test('JSDOM 自动按需抓取：lag_collect_min > 75 时本会话仅温和触发一次 page ingest 并刷新', async () => {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  try {
+    const { meta, rowsAll } = sampleNewsFixtures();
+    const staleMeta = { ...meta, health: { ...meta.health, lag_collect_min: 120, warn: '采集掉队：120 分钟' } };
+    const tl = sampleTimelineFixture();
+    const postCalls = [];
+    let metaCalls = 0;
+    const api = {
+      get(path) {
+        if (path.startsWith('/api/p/news/meta')) {
+          metaCalls += 1;
+          return Promise.resolve(staleMeta);
+        }
+        if (path.startsWith('/api/p/news/list')) {
+          return Promise.resolve({ ok: true, view: 'major', date: '20261211', total: 1, offset: 0, limit: 50, rows: [rowsAll[0]] });
+        }
+        if (path === '/data') return Promise.resolve(tl);
+        return Promise.reject(new Error('unexpected GET ' + path));
+      },
+      post(path, body) {
+        postCalls.push({ path, body });
+        return Promise.resolve({ ok: true, trigger: body && body.trigger });
+      },
+    };
+
+    const card = eventMod.cards[0];
+    const host = document.getElementById('host');
+    await card.mount(host, { api });
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(postCalls.length, 1);
+    assert.deepEqual(postCalls[0], { path: '/api/news/ingest', body: { trigger: 'page' } });
+    assert.ok(metaCalls >= 2, '自动抓取完成后应自动刷新列表');
+
+    // 同会话再次挂载不重复触发自动抓取
+    await card.unmount();
+    await card.mount(host, { api });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(postCalls.length, 1);
 
     await card.unmount();
   } finally {

@@ -41,7 +41,8 @@ export default {
         score: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
         hints: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
         stratScores: Object.create(null), zgClean: true,
-        mcap: { min: '', max: '' }, panel: '', scrollTop: 0, showLpWatch: false,
+        mcap: { min: '', max: '' }, panel: '', fbarOpen: false, regimeOpen: false, sortOpen: false,
+        scrollTop: 0, showLpWatch: false,
         html: Object.create(null), toastTimer: null, armTimer: null, armReset: null, saveTimer: null, raf: 0, el: {},
       };
       this._sel = S;
@@ -387,7 +388,7 @@ export default {
 
       etfCtl = createEtfController({
         S, api, setStatus, paintTop: tb.paintTop, paintHead: tb.paintHead, paintSortBar: tb.paintSortBar,
-        paintRows, isTradingNow, renderAll, load,
+        syncFilterToggle: tb.syncFilterToggle, paintRows, isTradingNow, renderAll, load,
       });
       const liveCtl = createLiveController({
         S, api, div, showToast, setStatus, prefsPayload, load, paintStat: tb.paintStat, armAction,
@@ -415,6 +416,9 @@ export default {
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        if (S.sortOpen && !t.closest('.sel-sort-drop')) {
+          S.sortOpen = false; tb.paintSortBar(isEtf() ? COLS_ETF : undefined);
+        }
         const md = t.closest('[data-mode]');
         if (md) { ev.stopPropagation(); etfCtl.switchMode(md.getAttribute('data-mode')); return; }
         const vm = t.closest('[data-viewmode]');
@@ -441,6 +445,7 @@ export default {
           const key = sh.getAttribute('data-sort') || '';
           if (!key) S.sort = { key: null, dir: 1 };
           else S.sort = (S.sort.key === key) ? { key, dir: -S.sort.dir } : { key, dir: 1 };
+          S.sortOpen = false;
           S.el.vp.scrollTop = 0;
           if (isEtf()) { tb.paintSortBar(COLS_ETF); tb.paintHead(COLS_ETF); etfCtl.repaintEtf(); }
           else { tb.paintSortBar(); tb.paintHead(); repaint(true); }
@@ -450,7 +455,8 @@ export default {
         if (gt) {
           const key = gt.getAttribute('data-g');
           if (key && key !== S.group) {
-            S.group = key; S.panel = ''; S.showLpWatch = false; S.el.vp.scrollTop = 0; S.html = Object.create(null); renderAll();
+            S.group = key; S.panel = ''; S.regimeOpen = false; S.sortOpen = false;
+            S.showLpWatch = false; S.el.vp.scrollTop = 0; S.html = Object.create(null); renderAll();
           }
           return;
         }
@@ -470,6 +476,14 @@ export default {
           if (a === 'refresh') { if (isEtf()) etfCtl.loadEtf(true); else load(); return; }
           if (a === 'live') { liveCtl.liveRefresh(); return; }
           if (a === 'live-menu') { liveCtl.openLiveMenu(act); return; }
+          if (a === 'toggle-fbar') {
+            S.fbarOpen = !S.fbarOpen;
+            if (S.el.fbar) S.el.fbar.classList.toggle('is-collapsed', !S.fbarOpen);
+            tb.syncFilterToggle(isEtf() ? (S.el.stat ? S.el.stat.querySelectorAll('.sel-atag').length : 0) : activeFilterItems().length);
+            return;
+          }
+          if (a === 'toggle-regime') { S.regimeOpen = !S.regimeOpen; tb.paintRegimeBanner(); return; }
+          if (a === 'toggle-sort') { S.sortOpen = !S.sortOpen; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); return; }
           if (a === 'open-kline-pool') {
             const list = buildKlinePool(S);
             if (list.length && typeof CustomEvent === 'function') {
@@ -521,6 +535,8 @@ export default {
       S.onKeydown = (ev) => {
         if (!S.alive || ev.key !== 'Escape') return;
         if (S.liveMenu) liveCtl.closeLiveMenu();
+        if (S.sortOpen) { S.sortOpen = false; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); }
+        if (S.regimeOpen) { S.regimeOpen = false; tb.paintRegimeBanner(); }
         if (S.panel) {
           S.panel = ''; S.html.panels = null;
           pr.paintPanels(); tb.paintFilterBar(); tb.paintTop();

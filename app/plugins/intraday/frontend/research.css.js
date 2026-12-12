@@ -50,8 +50,16 @@ table.rs-tbl { width:100%; border-collapse:collapse; font-size:0.72rem; }
 .rs-tbl thead th[data-k] { cursor:pointer; }
 .rs-tbl thead th[data-k]:hover { color:var(--fg); }
 .rs-tbl thead th.on { color:var(--accent); }
-.rs-tbl tbody td { padding:1px 5px; border-bottom:1px solid var(--line-soft); text-align:right;
+.rs-tbl tbody td { padding:5px 8px; border-bottom:1px solid var(--line-soft); text-align:right;
   font-family:var(--font-mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.rs-tbl tbody td.rs-mbar { background-repeat:no-repeat; background-position:right 6px bottom 2px; }
+.rs-tbl tbody td.rs-mbar.up { color:var(--up); background-image:linear-gradient(90deg,color-mix(in srgb,var(--up) 58%,transparent),color-mix(in srgb,var(--up) 58%,transparent)); }
+.rs-tbl tbody td.rs-mbar.down { color:var(--down); background-image:linear-gradient(90deg,color-mix(in srgb,var(--down) 58%,transparent),color-mix(in srgb,var(--down) 58%,transparent)); }
+.rs-tone-pill { display:inline-flex; align-items:center; padding:1px 8px; border-radius:var(--radius-pill);
+  font-size:0.7rem; font-weight:600; font-family:var(--font-mono); font-variant-numeric:tabular-nums;
+  background:var(--card2); border:1px solid var(--line-soft); color:var(--fg); }
+.rs-tone-pill.up { background:var(--up-bg); color:var(--up); border-color:var(--up); }
+.rs-tone-pill.down { background:var(--down-bg); color:var(--down); border-color:var(--down); }
 .rs-tbl tbody td.rk { color:var(--dim); }
 .rs-tbl tbody td.nm { text-align:left; font-family:inherit; max-width:9.5em; overflow:hidden; text-overflow:ellipsis; }
 .rs-tbl tbody td.nm .cd { color:var(--dim); font-size:0.66rem; margin-left:4px; font-family:var(--font-mono); }
@@ -67,19 +75,19 @@ table.rs-tbl { width:100%; border-collapse:collapse; font-size:0.72rem; }
 .rs-sp .sp-dn { stroke:var(--down); }
 .rs-sp .sp-ma { stroke:var(--dim); stroke-dasharray:1 2; opacity:.7; }
 
-/* ---- 旧页 1519-1537：指数贡献分项条（中栏顶部） ---- */
-.rs-parts { background:var(--card2); border-radius:var(--radius-sm); padding:7px 9px; margin-bottom:6px; flex:0 0 auto; }
-.rs-parts-h { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:5px; }
+/* ---- 因子瀑布卡（中栏顶部） ---- */
+.rs-parts { background:var(--card2); border:1px solid var(--line-soft); border-radius:var(--radius-md); padding:9px 11px; margin-bottom:8px; flex:0 0 auto; }
+.rs-parts-h { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:6px; }
 .rs-parts-t { font-size:0.8rem; font-weight:600; }
 .rs-open { padding:2px 9px; font-size:0.72rem; border-radius:var(--radius-sm); background:var(--card);
   color:var(--dim); border:var(--border-w) var(--border-style) var(--border-color); cursor:pointer; white-space:nowrap; }
 .rs-open:hover { color:var(--fg); }
-.rs-part { display:grid; grid-template-columns:5.6em minmax(40px,1fr) 4.8em; align-items:center; gap:7px; font-size:0.7rem; }
-.rs-part + .rs-part { margin-top:3px; }
+.rs-part { display:grid; grid-template-columns:5.6em minmax(40px,1fr) 4.8em; align-items:center; gap:7px; font-size:0.71rem; }
+.rs-part + .rs-part { margin-top:4px; }
 .rs-part-k { color:var(--dim); white-space:nowrap; }
-.rs-part-bar { position:relative; height:7px; background:var(--line-soft); border-radius:3px; overflow:hidden; }
+.rs-part-bar { position:relative; height:5px; background:var(--line-soft); border-radius:var(--radius-pill); overflow:hidden; }
 .rs-part-bar::before { content:''; position:absolute; left:50%; top:0; bottom:0; width:1px; background:var(--line); }
-.rs-part-bar i { position:absolute; top:0; bottom:0; border-radius:2px; }
+.rs-part-bar i { position:absolute; top:0; bottom:0; border-radius:var(--radius-pill); }
 .rs-part-bar i.up { background:var(--up); }
 .rs-part-bar i.down { background:var(--down); }
 .rs-part-v { text-align:right; font-family:var(--font-mono); font-variant-numeric:tabular-nums; }

@@ -27,29 +27,24 @@ const VIEWPORT_MARGIN = 8;
 const ANCHOR_GAP = 10;
 const LS_HOVER_KEYS = ['panel_hover_card', 'shell_hover_card'];
 
-const WAVE_PILL = {
-  1: { cls: 'good', text: '1波建仓' },
-  2: { cls: 'core', text: '2波鱼身' },
-  3: { cls: 'warn', text: '3波鱼尾' },
-};
-
+const WAVE_PILL = { 1: { cls: 'good', text: '1波建仓' }, 2: { cls: 'core', text: '2波鱼身' }, 3: { cls: 'warn', text: '3波鱼尾' } };
 const PINCH_META = {
-  core: { code: 'core', cls: 'core', text: '核心' },
-  red: { code: 'red', cls: 'bad', text: '排雷' },
-  head: { code: 'head', cls: 'warn', text: '防A杀' },
-  tail: { code: 'tail', cls: 'mut', text: '杂毛' },
+  core: { code: 'core', cls: 'core', text: '核心' }, red: { code: 'red', cls: 'bad', text: '排雷' },
+  head: { code: 'head', cls: 'warn', text: '防A杀' }, tail: { code: 'tail', cls: 'mut', text: '杂毛' },
 };
-
 const CORE_HIGHLIGHTS = new Set(['流畅中军', '板块核心']);
-
-const STRAT_LABELS = [
-  ['B1', 'B1'],
-  ['B2', 'B2'],
-  ['BRICK', '砖形'],
-  ['B3', 'B3'],
-  ['NEEDLE', '单针'],
-  ['F14_LEFT', '底背离'],
-];
+const STRAT_LABELS = [['B1', 'B1'], ['B2', 'B2'], ['BRICK', '砖形'], ['B3', 'B3'], ['NEEDLE', '单针'], ['F14_LEFT', '底背离']];
+const ML_RANK = { S: 4, A: 3, B: 2, C: 1, D: 0 };
+function fmtMlBadge(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.endsWith('主线') || s.endsWith('走坏')) return s;
+  const g = s.toUpperCase();
+  return (g === 'S' || g === 'A' || g === 'B') ? (g + '主线') : (g === 'C' ? 'C走坏' : (g === 'D' ? '' : (s + '主线')));
+}
+function mlCssCls(g) {
+  return g === 'S' ? 'hc-ml ml-s' : (g === 'A' ? 'hc-ml ml-a' : (g === 'C' ? 'hc-ml ml-c' : 'hc-ml'));
+}
 
 /** 仅识别 A 股个股代码（支持 600519.SH 与 6 位纯数字；排除 .TI / 880-888 板块 / ETF / 指数）。 */
 export function isStockSymbol(raw) {
@@ -96,10 +91,19 @@ export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackNa
   const waveNum = Number(h[1] || 0);
   const wavePill = (waveNum >= 1 && waveNum <= 3 && WAVE_PILL[waveNum]) ? WAVE_PILL[waveNum] : null;
 
-  // Line 2: 所属板块 + 主线等级 + 板块核心分与排名 + 定位标
+  // Line 2: 所属板块 + 主线等级 + 关联更强主线 + 板块核心分与排名 + 定位标
+  const sectorCode = String(c.sector_code || '').trim();
   const sectorName = String(c.sector_name || '').trim();
-  const mgRaw = String(c.mainline_grade || '').trim();
-  const mainlineBadge = mgRaw ? (mgRaw.endsWith('主线') ? mgRaw : (mgRaw + '主线')) : '';
+  const mgRaw = String(c.sector_mainline_grade !== undefined ? c.sector_mainline_grade : (c.mainline_grade || '')).trim();
+  const mainlineGrade = mgRaw ? mgRaw.charAt(0).toUpperCase() : '';
+  const mainlineBadge = fmtMlBadge(mgRaw);
+  const bestCode = String(c.best_mainline_code || '').trim();
+  const bestName = String(c.best_mainline_name || '').trim();
+  const bestGrade = String(c.best_mainline_grade || '').trim().toUpperCase().charAt(0);
+  const diffSec = (bestCode && sectorCode) ? (bestCode !== sectorCode) : Boolean(bestName && bestName !== sectorName);
+  const hasAssoc = diffSec && bestName && (bestGrade === 'S' || bestGrade === 'A' || bestGrade === 'B') && ((ML_RANK[bestGrade] || 0) > (ML_RANK[mainlineGrade] || 0));
+  const assocMainlineBadge = hasAssoc ? (bestName + '·' + fmtMlBadge(bestGrade)) : '';
+  const assocMainlineGrade = hasAssoc ? bestGrade : '';
   const secScore = fmtNum1(h[7]);
   const secRank = (h[8] != null && isFinite(Number(h[8]))) ? ('#' + Number(h[8])) : '';
   const secParts = [];
@@ -108,7 +112,7 @@ export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackNa
   const sectorMeta = secParts.join(' · ');
   const pinchKey = h[9] ? String(h[9]).trim() : '';
   const pinch = Object.prototype.hasOwnProperty.call(PINCH_META, pinchKey) ? PINCH_META[pinchKey] : null;
-  const hasSectorLine = Boolean(sectorName || mainlineBadge || sectorMeta || pinch);
+  const hasSectorLine = Boolean(sectorName || mainlineBadge || assocMainlineBadge || sectorMeta || pinch);
 
   // Line 3: 大白话胶囊（红灯 > 橙警 > 绿/紫亮点，最多 4 枚；有任意红灯时不展示正向亮点）
   const alerts = Array.isArray(h[2]) ? h[2] : [];
@@ -192,7 +196,9 @@ export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackNa
     hasSectorLine,
     sectorName,
     mainlineBadge,
-    mainlineGrade: mgRaw ? mgRaw.charAt(0).toUpperCase() : '',
+    mainlineGrade,
+    assocMainlineBadge,
+    assocMainlineGrade,
     sectorMeta,
     pinch,
     hasBad,
@@ -289,10 +295,8 @@ function renderCardDom(cardEl, model) {
   if (model.hasSectorLine) {
     const l2 = addEl(cardEl, 'div', 'hc-l2');
     if (model.sectorName) addEl(l2, 'span', 'hc-sec-name', model.sectorName);
-    if (model.mainlineBadge) {
-      const mlCls = model.mainlineGrade === 'S' ? 'hc-ml ml-s' : (model.mainlineGrade === 'A' ? 'hc-ml ml-a' : 'hc-ml');
-      addEl(l2, 'span', mlCls, model.mainlineBadge);
-    }
+    if (model.mainlineBadge) addEl(l2, 'span', mlCssCls(model.mainlineGrade), model.mainlineBadge);
+    if (model.assocMainlineBadge) addEl(l2, 'span', mlCssCls(model.assocMainlineGrade), model.assocMainlineBadge);
     if (model.sectorMeta) addEl(l2, 'span', 'hc-sec-meta', model.sectorMeta);
     if (model.pinch) addEl(l2, 'span', 'hc-pill hc-pinch ' + model.pinch.cls, model.pinch.text);
   }

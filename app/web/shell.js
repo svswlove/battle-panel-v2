@@ -2,7 +2,7 @@
 import { createCaliberController } from './shell_caliber.js';
 import { createStageShield, createReqTracker } from './shell_feedback.js';
 import { buildThemeSel as _buildThemeSel, buildFsSeg as _buildFsSeg, buildFxSeg as _buildFxSeg, applyTheme as _applyTheme, pushThemeToFrames as _pushThemeToFrames } from './shell_theme.js';
-import { createStatusController } from './shell_status.js';
+import { createStatusController, isOffTradingHours, startStatusLoop, stopStatusLoop } from './shell_status.js';
 import { bindSearchController, searchKindOf } from './shell_search.js';
 import { createNavController, navItems, flattenCards } from './shell_nav.js';
 import { initOverlayBridge } from './shell_overlays.js';
@@ -338,6 +338,7 @@ function startRefreshTimer(card) {
   let inFlight = false;
   refreshTimer = setInterval(async function () {
     if (document.visibilityState !== 'visible') return;
+    if (!card.refreshOffHours && isOffTradingHours(state)) return;
     if (!state.active || state.active.card !== card || inFlight) return;
     inFlight = true;
     bgRefreshDepth += 1;
@@ -577,17 +578,12 @@ window.addEventListener('load', function () {
   if (before !== state.theme) _applyTheme(state, DEFAULT_FX);
 });
 
-refreshStatus();
-if (state.statusTimer) clearInterval(state.statusTimer);
-state.statusTimer = setInterval(function () {
-  if (document.visibilityState !== 'visible') return;
-  refreshStatus();
-}, 5000);
+startStatusLoop({ state, refreshStatus });
 window.addEventListener('beforeunload', function () {
   stopRefreshTimer();
   shellFx.destroy();
   hoverCardCtl.destroy();
-  if (state.statusTimer) { clearInterval(state.statusTimer); state.statusTimer = null; }
+  stopStatusLoop(state);
 });
 
 loadCaliber().catch(function (err) { console.warn('[shell] 口径状态读取失败', err); });

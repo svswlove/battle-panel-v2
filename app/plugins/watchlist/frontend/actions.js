@@ -5,11 +5,11 @@
 // 数据源与口径：只通过 ctx.api.post 写自选池，零全局写操作。
 // 上下游调用：由 ../frontend.js 挂载调用；依赖 ./css.js。
 // ============================================================================
-import { esc, errText, LONGPRESS_MS } from './css.js';
+import { esc, errText, LONGPRESS_MS, writeFont } from './css.js';
 
 export function bindWatchlistActions({
-  S, api, wrap, input, drop, search, groups, summary, body,
-  findGroup, loadAll, showMsg, render, renderGroupsOnly, emit,
+  S, api, wrap, input, drop, search, groups, summary, body, fontBox,
+  findGroup, loadAll, showMsg, render, renderGroupsOnly, renderFontToggle, emit,
 }) {
   const closeDrop = () => { S.el.drop.hidden = true; S.el.drop.textContent = ''; };
 
@@ -213,6 +213,19 @@ export function bindWatchlistActions({
     if (!pill || pill.dataset.gdefault === '1') return;
     ev.preventDefault(); cancelPress(); deleteGroup(pill.dataset.gid);
   });
+
+  if (fontBox) {
+    fontBox.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('[data-wl-font]') : null;
+      if (!btn) return;
+      const f = btn.dataset.wlFont;
+      if (!f || S.font === f) return;
+      S.font = f;
+      writeFont(f);
+      if (wrap) wrap.dataset.wlFont = f;
+      if (renderFontToggle) renderFontToggle();
+    });
+  }
 
   if (summary) {
     summary.addEventListener('click', (ev) => {

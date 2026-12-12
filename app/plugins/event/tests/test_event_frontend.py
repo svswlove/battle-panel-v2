@@ -159,8 +159,10 @@ def test_news_tab_contract_markers() -> None:
     src = _all_src()
     assert "/api/p/news/meta" in src
     assert "/api/p/news/list" in src
-    for label in ("今日快讯", "必看", "跟我有关", "可交易", "全部", "数据截至", "自动刷新"):
+    for label in ("今日快讯", "必看", "跟我有关", "可交易", "全部", "数据截至", "自动刷新", "仅读本地库", "抓取最新"):
         assert label in src, "Tab 1 缺少契约元素：%s" % label
+    assert "/api/news/ingest" in src
+    assert "ev-modal-scrim" in src and "ev-modal-card" in src
     assert "refreshEvery:" in _entry_src()
     assert "refresh(" in _entry_src()
     assert "unmount(" in _entry_src()

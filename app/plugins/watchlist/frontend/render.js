@@ -158,19 +158,6 @@ export function buildLevelIndex(payload) {
   return out;
 }
 
-export function levelHtml(S, code) {
-  const lv = S.levels[code] || S.levels[code6(code)];
-  if (!lv) return '<div class="wl-lvrow" title="最近关键防线（focus_levels，只读）">防线 <b>—</b></div>';
-  const d = Number(lv.distance_pct);
-  const broken = lv.effective === false;
-  const near = !broken && Math.abs(d) <= 2;
-  const cls = broken ? ' is-broken' : (near ? ' is-near' : '');
-  const mark = broken ? '·已破' : '';
-  return '<div class="wl-lvrow' + cls + '" title="最近关键防线（focus_levels，只读；已破或 ≤2% 高亮）">防线 <b>'
-    + esc(LV_CN[lv.level_type] || lv.level_type || '—') + ' ' + num(lv.price, 2) + mark + '</b> '
-    + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</div>';
-}
-
 export function sortedGroupItems(S, items, isSec) {
   if (!S.sort || S.sort.key === 'order') return items;
   const k = S.sort.key;

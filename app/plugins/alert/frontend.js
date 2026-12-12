@@ -269,6 +269,16 @@ export default {
               st.open[gKey] = !st.open[gKey];
               renderGridAndMeta();
             },
+            onUpdateExpiry: (dpId, expiryPayload) => {
+              runAction('调整有效期失败', async () => {
+                const body = { action: 'update_expiry', dp_id: dpId, ...(expiryPayload || {}) };
+                const r = await post(body);
+                if (!r || !r.ok) throw new Error((r && r.error) || '写入失败');
+                return r.ttl_days
+                  ? ('已调整有效期为 ' + r.ttl_days + ' 天' + (r.expires_at ? '（到期 ' + r.expires_at + '）' : ''))
+                  : '已设为长期有效';
+              });
+            },
           }));
         });
       }

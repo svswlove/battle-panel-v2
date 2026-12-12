@@ -57,6 +57,15 @@ const FALLBACK_TYPES = [
   { code: 'BREADTH_UP_BELOW', name: '市场广度' },
 ];
 
+export const TTL_PRESETS = [
+  [7, '7天'],
+  [15, '15天'],
+  [30, '30天'],
+  [60, '60天'],
+  [90, '90天'],
+  [null, '长期'],
+];
+
 export function defaultFormState() {
   return {
     type: 'PRICE_BELOW',
@@ -70,6 +79,7 @@ export function defaultFormState() {
     window: '09:35-14:55',
     source: 'session',
     note: '',
+    ttl_days: null,
   };
 }
 
@@ -96,12 +106,15 @@ export function formStateFromPlan(plan) {
     window: p.window || '09:35-14:55',
     source: p.source || 'session',
     note: p.note || '',
+    ttl_days: (p.ttl_days !== null && p.ttl_days !== undefined && p.ttl_days !== '') ? Number(p.ttl_days) : null,
   };
 }
 
 export function buildWritePayload(form) {
   const f = form || {};
   const t = String(f.type || 'PRICE_BELOW');
+  const rawTtl = f.ttl_days;
+  const ttlNum = (rawTtl === '' || rawTtl === null || rawTtl === undefined) ? null : Number(rawTtl);
   return {
     action: 'add',
     type: t,
@@ -115,6 +128,7 @@ export function buildWritePayload(form) {
     source: f.source || 'session',
     note: String(f.note || '').trim(),
     value: (f.value === '' || f.value === null || f.value === undefined) ? null : Number(f.value),
+    ttl_days: Number.isFinite(ttlNum) && ttlNum > 0 ? Math.round(ttlNum) : null,
     dynamic: t === 'LINE_BELOW' || t === 'MA_BELOW' || t === 'MA_ABOVE',
   };
 }
@@ -280,6 +294,33 @@ export function renderFormDrawerContent(S, { st, onTypeChange }) {
       : [['auto', '自动（上/下沿）'], ['upper', '动能K上沿'], ['lower', '动能K下沿']]));
   }
   formBox.append(mk('监控时间窗', 'window', { placeholder: '09:35-14:55' }));
+
+  const ttlField = div('al-f al-f-full');
+  ttlField.append(el('span', 'al-fl', '有效期（快捷选择）'));
+  const ttlChips = div('al-ttl-chips');
+  const curTtl = (st.form.ttl_days === '' || st.form.ttl_days === undefined) ? null : (st.form.ttl_days === null ? null : Number(st.form.ttl_days));
+  TTL_PRESETS.forEach(([days, label]) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const isAct = (days === null && curTtl === null) || (days !== null && curTtl === days);
+    chip.className = 'al-ttl-chip' + (isAct ? ' is-active' : '');
+    chip.textContent = label;
+    chip.dataset.ttl = days === null ? '' : String(days);
+    chip.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    chip.onclick = (ev) => {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      st.form.ttl_days = days;
+      [...ttlChips.children].forEach((c) => {
+        const match = (days === null && c.dataset.ttl === '') || (days !== null && c.dataset.ttl === String(days));
+        c.classList.toggle('is-active', match);
+        c.setAttribute('aria-pressed', match ? 'true' : 'false');
+      });
+    };
+    ttlChips.append(chip);
+  });
+  ttlField.append(ttlChips);
+  formBox.append(ttlField);
+
   formBox.append(mk('备注（可选）', 'note', { placeholder: '例如：跌破前低观察位' }, true));
 
   body.append(formBox);

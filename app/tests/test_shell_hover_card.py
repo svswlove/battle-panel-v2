@@ -201,6 +201,32 @@ const m4 = buildHoverCardModel('000002', [1, 1, [], [], '', 60, 'B', null, null,
 assert.equal(m4.pinch.text, '杂毛');
 assert.equal(m4.wavePill.text, '1波建仓');
 
+// 4b. buildHoverCardModel - v3 primary vs stronger associated mainline
+const mMlSame = buildHoverCardModel(
+  '000158', [0, 3, [['bad', '出货冷却期']], [], '', 28.7, 'D', 0.0, 108, 'red'],
+  { sector_code: '881271.TI', sector_name: 'IT服务', sector_mainline_grade: 'B', best_mainline_code: '885942.TI', best_mainline_name: '数据安全', best_mainline_grade: 'B' },
+  null, '2026-12-11', '常山北明',
+);
+assert.equal(mMlSame.mainlineBadge, 'B主线');
+assert.equal(mMlSame.assocMainlineBadge, '');
+
+const mMlHigher = buildHoverCardModel(
+  '000568', [3, 1, [], ['走势流畅'], '', 72.0, 'A', 80.5, 2, 'core'],
+  { sector_code: '881273.TI', sector_name: '白酒', sector_mainline_grade: 'D', best_mainline_code: '885001.TI', best_mainline_name: '啤酒概念', best_mainline_grade: 'S' },
+  null, '2026-12-11', '泸州老窖',
+);
+assert.equal(mMlHigher.mainlineBadge, '');
+assert.equal(mMlHigher.assocMainlineBadge, '啤酒概念·S主线');
+assert.equal(mMlHigher.assocMainlineGrade, 'S');
+
+const mMlBroken = buildHoverCardModel(
+  '000002', [1, 0, [], [], '', 40.0, 'C', 30.0, 20, 'tail'],
+  { sector_code: '881153.TI', sector_name: '房地产', sector_mainline_grade: 'C', best_mainline_code: '885760.TI', best_mainline_name: '装配式建筑', best_mainline_grade: 'B' },
+  null, '2026-12-11', '万科A',
+);
+assert.equal(mMlBroken.mainlineBadge, 'C走坏');
+assert.equal(mMlBroken.assocMainlineBadge, '装配式建筑·B主线');
+
 // 5. computeCardPosition - normal, flip left, flip up, clamp >= 8px
 const pNormal = computeCardPosition(
   { left: 100, right: 180, top: 100, bottom: 124 },

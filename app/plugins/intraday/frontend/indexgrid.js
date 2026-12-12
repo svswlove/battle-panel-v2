@@ -31,6 +31,7 @@
 
 import { esc, num, pct, fmtAmount } from './format.js';
 import { injectIndexGridCss } from './indexgrid.css.js';
+import * as igKline from './indexgrid_kline.js';
 import {
   COLS_DEFAULT,
   COLS_KEY,
@@ -96,7 +97,7 @@ export function createState(host, opts) {
   const o = opts || {};
   const colsRaw = Number(readStore(COLS_KEY, COLS_DEFAULT));
   const cols = (colsRaw >= 1 && colsRaw <= 4) ? colsRaw : COLS_DEFAULT;
-  const mode = readStore(MODE_KEY, 'grid') === 'compact' ? 'compact' : 'grid';
+  const mode = readStore(MODE_KEY, 'grid') === 'kline' ? 'kline' : 'grid';
   return {
     host: host || null,
     api: o.api || null,
@@ -108,6 +109,11 @@ export function createState(host, opts) {
     codes: [],
     today: Object.create(null),   // ts → buildSeries 结果
     base: Object.create(null),    // ts → 昨日累计额[]
+    kBars: Object.create(null),   // ts → 日K预处理结果（K线模式懒加载）
+    kCells: [],
+    kCursor: null,
+    kLoading: false,
+    kAc: null,
     todayDate: '',
     baseDate: '',
     baseLoading: false,
@@ -132,8 +138,8 @@ export function createState(host, opts) {
 }
 
 const TOOL_HTML = '<span class="ig-tool">'
-  + '<button type="button" class="ig-btn" data-ig-mode="grid">分时网格</button>'
-  + '<button type="button" class="ig-btn" data-ig-mode="compact">紧凑卡</button>'
+  + '<button type="button" class="ig-btn" data-ig-mode="grid">实时</button>'
+  + '<button type="button" class="ig-btn" data-ig-mode="kline">K线</button>'
   + '<span class="ig-sep"></span>'
   + '<span>列</span>'
   + '<button type="button" class="ig-btn" data-ig-cols="1">1</button>'
@@ -175,9 +181,13 @@ function cellHtml(c) {
 }
 
 function applyMode(st) {
-  const grid = st.mode !== 'compact';
-  if (st.dom.grid) st.dom.grid.classList.toggle('ig-off', !grid);
-  if (st.compactEl) st.compactEl.classList.toggle('ig-off', grid);
+  const isKline = st.mode === 'kline';
+  if (st.dom.grid) st.dom.grid.classList.toggle('ig-off', isKline);
+  if (st.dom.kgrid) {
+    st.dom.kgrid.classList.toggle('ig-off', !isKline);
+    st.dom.kgrid.setAttribute('data-cols', String(st.cols));
+  }
+  if (st.compactEl) st.compactEl.classList.add('ig-off');
   if (st.dom.tool) {
     Array.from(st.dom.tool.querySelectorAll('[data-ig-mode]')).forEach((b) => {
       b.setAttribute('aria-pressed', b.getAttribute('data-ig-mode') === st.mode ? 'true' : 'false');
@@ -186,6 +196,7 @@ function applyMode(st) {
       b.setAttribute('aria-pressed', Number(b.getAttribute('data-ig-cols')) === st.cols ? 'true' : 'false');
     });
   }
+  if (isKline) igKline.loadKline(st);
 }
 
 function setNote(st, text) {
@@ -343,18 +354,22 @@ export function bind(st) {
   if (extTool) st.toolHost.insertAdjacentHTML('beforeend', TOOL_HTML);
   st.host.innerHTML = (extTool ? '' : TOOL_HTML)
     + '<div class="ig-grid" data-cols="' + st.cols + '"></div>'
+    + '<div class="ig-grid ig-kgrid ig-off" data-cols="' + st.cols + '"></div>'
     + '<div class="ig-note ig-off"></div>';
   st.dom.tool = (extTool ? st.toolHost : st.host).querySelector('.ig-tool');
-  st.dom.grid = st.host.querySelector('.ig-grid');
+  st.dom.grid = st.host.querySelector('.ig-grid:not(.ig-kgrid)');
+  st.dom.kgrid = st.host.querySelector('.ig-kgrid');
   st.dom.note = st.host.querySelector('.ig-note');
   st.note = '';
+  st.kAc = typeof AbortController === 'function' ? new AbortController() : null;
+  igKline.bindKlineEvents(st, st.kAc ? { signal: st.kAc.signal } : undefined);
 
   st._onClick = (ev) => {
     const t = ev.target;
     if (!t || !t.closest) return;
     const mb = t.closest('[data-ig-mode]');
     if (mb) {
-      st.mode = mb.getAttribute('data-ig-mode') === 'compact' ? 'compact' : 'grid';
+      st.mode = mb.getAttribute('data-ig-mode') === 'kline' ? 'kline' : 'grid';
       writeStore(MODE_KEY, st.mode);
       applyMode(st);
       return;
@@ -430,6 +445,7 @@ export function bind(st) {
         st.codes = applyOrder(st.codes, st.order);
         ensureCells(st);     // 顺序变了 → 重建骨架（格数不变，只是重排）
         paint(st);
+        if (st.mode === 'kline') igKline.paintKline(st);
       }
     }
     clearDrag(st);
@@ -485,6 +501,7 @@ export async function load(st, quotes) {
   if (!st || !st.alive || !st.api) return;
   st.codes = normalizeCodes(quotes, st.order);
   ensureCells(st);
+  if (st.mode === 'kline') igKline.loadKline(st);
   if (!st.codes.length) {
     paint(st);
     setNote(st, '行情未就绪（market_quotes 为空），暂无可对比的指数');
@@ -515,9 +532,8 @@ export async function load(st, quotes) {
     ? (errCount + ' 个指数分时取数失败（保留上一拍，未编造）')
     : '');
   if (okCount) {
-    // 基准（昨日同刻）不拦首绘：先画图，回填完再刷读数。首拍会等它一次，当天不再重取。
-    await loadBase(st, list);
-    if (st.alive && !ac.signal.aborted) paint(st);
+    // 基准（昨日同刻）不拦首绘与 load 返回：异步回填完再刷读数。
+    loadBase(st, list).then(() => { if (st.alive && !ac.signal.aborted) paint(st); }).catch(() => {});
   }
 }
 
@@ -546,6 +562,12 @@ export function unbind(st) {
   st._onClick = null;
   st._onMove = null;
   st._onLeave = null;
+  if (st.kAc) {
+    try { st.kAc.abort(); } catch (e) { /* 已结束 */ }
+    st.kAc = null;
+  }
+  st.kCells = [];
+  st.kCursor = null;
   st.cells = [];
   st.cursors = null;
   st.dom = {};

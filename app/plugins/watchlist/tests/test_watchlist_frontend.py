@@ -176,20 +176,20 @@ def test_meta_uses_relative_time() -> None:
 # ---------------------------------------------------------------- 主人标注回归
 
 
-def test_stock_subchart_is_amv_ma10_white() -> None:
-    """主人标注 41：个股卡副图 = 活跃市值 + MA10 + 白线（同量纲同轴，不再画「收盘归一」）。
-
-    口径源：/api/kline 的 bars[].amv / amvMa / amvWhite（都是「亿」，后端算好下发，前端零计算）。
-    改前是「收盘归一 + AMV 归一」两条不同量纲的序列各自归一到 100 —— 只能看形状，看不出绝对量。
-    """
+def test_stock_card_kline_candles_and_volume() -> None:
+    """自选卡主图 = 真实日 K 蜡烛图 + 黄白均线，副图 = 成交量柱（移除个股 AMV 副图）。"""
     src = _src()
-    assert "b.amvMa" in src and "b.amvWhite" in src, "副图缺 amvMa / amvWhite 取数"
-    for cls in ("wl-amv", "wl-amv-ma", "wl-amv-wh"):
-        assert 'class="' + cls + '"' in src, "副图缺 %s 的 path" % cls
-    assert "wl-pc" not in src, "旧的「收盘归一」副图线应已移除"
-    assert "na = AMV.map" not in src and "baseAmv" not in src, "旧的 AMV 归一到 100 的写法应已移除"
-    # 三条线共用同一个 subExt（同轴），不能各自归一
-    assert "extentOf([AMV, AMA, AWH]" in src, "副图三条线未共用同一个纵轴范围"
+    spark_src = (PLUGIN_DIR / "frontend" / "spark.js").read_text(encoding="utf-8")
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    assert "ohlcv=1" in spark_src, "批量 spark 请求未开启 ohlcv=1"
+    for cls in ("wl-wick", "wl-body", "wl-yl", "wl-wh", "wl-vol"):
+        assert cls in spark_src and cls in css_src, "缺 K 线/成交量样式类：%s" % cls
+    assert "stroke:var(--warn)" in css_src, "黄线未使用 var(--warn)"
+    assert "stroke:var(--fg-strong)" in css_src, "白线未使用 var(--fg-strong)"
+    assert "wl-amv-ma" not in src and "wl-amv-wh" not in src, "个股旧 AMV 副图应已移除"
+    assert 'class="wl-amv"' not in src, "个股旧 AMV 副图线应已移除"
+    # 板块卡片仍保留 AMV 副图
+    assert "wl-amv2" in src and "sectorCardHtml" in src, "板块卡片 AMV 副图应保持正常"
 
 
 def test_open_speed_module_cache() -> None:
@@ -297,13 +297,37 @@ def test_v6_hints_single_source_integration() -> None:
         assert pill in src, "缺同源体检胶囊或风险行高亮：%s" % pill
 
 
-def test_three_layer_card_view() -> None:
-    """卡片视图重构为清晰 3 层结构（顶栏/中区/底栏）+ 红灯/核心细边框。"""
+def test_compact_overlay_card_view_and_no_card_levels() -> None:
+    """个股卡片：名称/代码左上角与价格/涨幅右上角压图毛玻璃底托、去掉独立价格头行、去掉卡片防线行。"""
+    src = _src()
     fe_src = FRONTEND_JS.read_text(encoding="utf-8")
-    for cls in ("wl-wc-hd", "wl-wc-mid", "wl-wc-ft", "wl-card-sc", "wl-wc-hints", "is-risk", "is-core"):
-        assert cls in fe_src, "3 层卡片视图缺样式类：%s" % cls
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    for cls in ("wl-ov-tl", "wl-ov-tr", "wl-ov-act", "wl-wc-ft", "wl-card-sc", "wl-wc-hints", "is-risk", "is-core"):
+        assert cls in fe_src, "个股卡片缺样式类：%s" % cls
+    assert "color-mix(in srgb,var(--card) 74%,transparent)" in css_src, "角标毛玻璃底托未按三主题 color-mix 实现"
+    assert "wl-lvrow" not in src, "个股卡片应彻底移除 .wl-lvrow 防线行"
+    assert 'class="wl-px"' not in src, "应删除独立价格头行 .wl-px"
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert data["version"] == "0.4.0", "plugin.json 版本号应升至 0.4.0"
+    assert data["version"] == "0.4.0", "plugin.json 版本号应为 0.4.0"
+
+
+def test_card_font_size_control_and_tokens() -> None:
+    """自选池顶栏提供 字号: 小 | 中 | 大 分段控件，持久化 wl_font_v1，通过 CSS 变量驱动卡片字号。"""
+    src = _src()
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    assert "wl_font_v1" in src, "字号偏好未持久化到 localStorage['wl_font_v1']"
+    assert "wl-font-seg" in src and "wl-font-btn" in src, "缺字号分段控件"
+    for attr in ('data-wl-font="sm"', 'data-wl-font="md"', 'data-wl-font="lg"'):
+        assert attr in css_src, "缺字号档位选择器：%s" % attr
+    for var_name in ("--wl-fs-name", "--wl-fs-px", "--wl-fs-sub", "--wl-fs-chip"):
+        assert var_name in css_src, "缺卡片字号 CSS 变量：%s" % var_name
+
+
+def test_single_file_line_budget() -> None:
+    """前端单文件须 <= 600 行。"""
+    for path in [FRONTEND_JS] + sorted((PLUGIN_DIR / "frontend").glob("*.js")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert len(lines) <= 600, f"{path.name} 行数超限：{len(lines)} > 600"
 
 
 def test_hydrate_live_stocks_has_freshness_guard() -> None:
@@ -313,3 +337,20 @@ def test_hydrate_live_stocks_has_freshness_guard() -> None:
     assert m, "找不到 hydrateLiveStocks 实现"
     body = m.group(1)
     assert "fresh(S.live.get(" in body and "LIVE_TTL" in body, "hydrateLiveStocks 缺 LIVE_TTL 新鲜度守卫"
+
+
+def test_kline_extent_excludes_ma_and_clips_overflow() -> None:
+    """K 线主图 Y 轴仅由蜡烛 OHLC 决定（不含 YL/WH），顶部余量 0.18，且 .wl-main 有裁切保护。"""
+    spark_src = (PLUGIN_DIR / "frontend" / "spark.js").read_text(encoding="utf-8")
+    css_src = (PLUGIN_DIR / "frontend" / "css.js").read_text(encoding="utf-8")
+    m = re.search(r"const buildEodRec = \(s\) => \{(.+?)\n  \};", spark_src, re.S)
+    assert m, "找不到 buildEodRec 实现"
+    body = m.group(1)
+    pg_m = re.search(r"const priceGroups\s*=\s*([^\n;]+);", body)
+    assert pg_m, "buildEodRec 缺少 priceGroups 定义"
+    pg_expr = pg_m.group(1)
+    assert "YL" not in pg_expr and "WH" not in pg_expr, f"priceGroups 不得纳入 YL/WH：{pg_expr}"
+    assert "[O, H, L, C]" in pg_expr and "[C]" in pg_expr, f"priceGroups 应仅取 OHLC/C：{pg_expr}"
+    assert "* 0.18" in body and "* 0.24" not in body, "顶部角标预留余量应收紧至 0.18"
+    main_css = re.search(r"\.wl-main\{([^}]+)\}", css_src)
+    assert main_css and "overflow:hidden" in main_css.group(1), ".wl-main 必须设置 overflow:hidden 裁切溢出均线"

@@ -249,7 +249,7 @@ export function createCtxController({
     } catch (err) { toast('移出失败：' + err.message); }
   }
 
-  function openKlineOverlay(meta, code, name, list) {
+  function openKlineOverlay(meta, code, name, list, opts) {
     loadModule(meta.plugin).then(function (mod) {
       const fn = mod && (mod.openKlineStandalone || mod.openKline);
       if (typeof fn !== 'function') {
@@ -258,7 +258,15 @@ export function createCtxController({
         return;
       }
       const api = makeCtx(meta.plugin, { id: meta.id, title: meta.title }).api;
-      Promise.resolve(fn({ api: api, code: code, name: name || '', period: null, list: list || null }))
+      const o = opts && typeof opts === 'object' ? opts : null;
+      const payload = { api: api, code: code, name: name || '', period: (o && o.period) || null, list: list || null };
+      if (o) {
+        if (o.forceMode != null) payload.forceMode = o.forceMode;
+        if (o.forcePeriod != null) payload.forcePeriod = o.forcePeriod;
+        if (o.viewMode != null) payload.viewMode = o.viewMode;
+        if (o.intradayDate != null) payload.intradayDate = o.intradayDate;
+      }
+      Promise.resolve(fn(payload))
         .catch(function (err) {
           console.warn('[shell] K 线弹窗打开失败', code, err);
           toast('K 线弹窗打开失败：' + (err && err.message ? err.message : err));

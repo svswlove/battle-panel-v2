@@ -275,9 +275,56 @@ export const ALERT_CSS = `
 .wc-row-state{font-size:0.67rem;color:var(--dim)}
 .wc-row-state.is-triggered{color:var(--danger-ink);font-weight:600}
 .wc-row-win{font-family:var(--font-mono);font-size:0.66rem;color:var(--dim)}
+.wc-row-trig{
+  font-size:0.75rem;font-weight:600;color:var(--accent-ink);
+  display:inline-flex;align-items:center;align-self:flex-start;
+  padding:1px 7px;margin-top:2px;border-radius:var(--radius-sm);
+  background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);
+}
+.wc-row.is-triggered .wc-row-trig{color:var(--danger-ink);background:var(--danger-bg);border-color:color-mix(in srgb,var(--danger) 36%,transparent)}
 .wc-row-cond,.wc-row-note,.wc-foot-note{font-size:0.68rem;color:var(--dim);word-break:break-word}
 .wc-foot-note.is-danger{color:var(--danger-ink)}
 .wc-row .ops{display:flex;align-items:center;gap:4px;flex:none}
+
+/* ---------------- 单条前向时间轴有效期滑块 ---------------- */
+.al-exp-single{display:flex;align-items:center;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dotted var(--line-soft);min-width:0}
+.al-exp-track{position:relative;flex:1;min-width:88px;height:18px;display:flex;align-items:center}
+.al-exp-rail{position:relative;width:100%;height:5px;border-radius:var(--radius-pill);background:var(--card3);overflow:hidden;pointer-events:none}
+.al-exp-elapsed{position:absolute;top:0;bottom:0;left:0;background:color-mix(in srgb,var(--dim) 36%,var(--card3));border-radius:var(--radius-pill) 0 0 var(--radius-pill)}
+.al-exp-remain{position:absolute;top:0;bottom:0;background:var(--accent-solid);border-radius:0 var(--radius-pill) var(--radius-pill) 0;transition:width var(--fx-fast) var(--ease-standard)}
+.al-exp.is-warn .al-exp-remain{background:var(--warn)}
+.al-exp.is-danger .al-exp-remain{background:var(--danger)}
+.al-exp.is-perm .al-exp-remain{background:transparent}
+.al-exp-now{position:absolute;top:3px;bottom:3px;width:2px;transform:translateX(-50%);background:var(--fg-strong);border-radius:2px;pointer-events:none;z-index:2;opacity:.85}
+.al-exp-range{position:absolute;inset:0;width:100%;height:100%;margin:0;background:transparent;-webkit-appearance:none;appearance:none;cursor:ew-resize;z-index:3}
+.al-exp-range::-webkit-slider-runnable-track{background:transparent;border:none;height:100%}
+.al-exp-range::-moz-range-track{background:transparent;border:none;height:100%}
+.al-exp-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:var(--accent-solid);border:2px solid var(--card);box-shadow:var(--shadow-card);margin-top:3px;cursor:ew-resize}
+.al-exp-range::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--accent-solid);border:2px solid var(--card);box-shadow:var(--shadow-card);cursor:ew-resize}
+.al-exp.is-warn .al-exp-range::-webkit-slider-thumb{background:var(--warn)}
+.al-exp.is-warn .al-exp-range::-moz-range-thumb{background:var(--warn)}
+.al-exp.is-danger .al-exp-range::-webkit-slider-thumb{background:var(--danger)}
+.al-exp.is-danger .al-exp-range::-moz-range-thumb{background:var(--danger)}
+.al-exp.is-perm .al-exp-range::-webkit-slider-thumb{background:var(--dim)}
+.al-exp.is-perm .al-exp-range::-moz-range-thumb{background:var(--dim)}
+.al-exp-status{font-size:0.66rem;font-family:var(--font-num);font-variant-numeric:tabular-nums;color:var(--dim);white-space:nowrap;flex:none}
+.al-exp.is-warn .al-exp-status{color:var(--warn-ink);font-weight:600}
+.al-exp.is-danger .al-exp-status{color:var(--danger-ink);font-weight:600}
+.al-exp-perm{
+  font:inherit;font-size:0.62rem;padding:1px 6px;border-radius:var(--radius-pill);
+  border:1px solid var(--line);background:var(--card);color:var(--dim);cursor:pointer;white-space:nowrap;flex:none;
+}
+.al-exp-perm:hover{border-color:var(--accent);color:var(--accent-ink)}
+
+/* 抽屉有效期快捷芯片 */
+.al-ttl-chips{display:flex;flex-wrap:wrap;gap:6px}
+.al-ttl-chip{
+  font:inherit;font-size:0.74rem;padding:4px 10px;border-radius:var(--radius-pill);
+  border:1px solid var(--line);background:var(--card2);color:var(--fg);cursor:pointer;
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard);
+}
+.al-ttl-chip:hover{border-color:var(--accent);color:var(--accent-ink)}
+.al-ttl-chip.is-active{border-color:var(--accent-solid);background:var(--accent-bg);color:var(--accent-ink);font-weight:600}
 .wc-more-btn{border:1px dashed var(--line);background:transparent;color:var(--dim);font:inherit;font-size:0.7rem;padding:3px 8px;border-radius:var(--radius-sm);cursor:pointer;text-align:center}
 .wc-more-btn:hover{border-color:var(--accent);color:var(--accent)}
 .wc-foot{font-size:0.69rem;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap;padding-top:2px}

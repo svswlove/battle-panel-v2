@@ -485,6 +485,11 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
         return {"ok": False, "error": "value 必须 > 0"}
 
     try:
+        ttl_val, exp_val = AS.coerce_expiry(payload.get("ttl_days"), payload.get("expires_at"))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+
+    try:
         entry = AA.build_entry(atype, code, name, value, _build_args(payload), ctx=ctx)
     except Exception as e:  # noqa: BLE001 - 参数不合法按 4xx 返回，不抛 500
         return {"ok": False, "error": "构建条目失败：%r" % e}
@@ -506,6 +511,8 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
             exit_=ex,
             origin=origin,
             note=str(payload.get("note") or ""),
+            ttl_days=ttl_val,
+            expires_at=exp_val,
             ctx=ctx,
         )
     except (STORE.AlertStoreLocked, PermissionError) as e:
@@ -665,6 +672,33 @@ def register(ctx: Any) -> APIRouter:
                 except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": True, "count": len(saved)}
+            if action == "update_expiry":
+                dp_id = str(p.get("dp_id") or "").strip()
+                if not dp_id:
+                    return {"ok": False, "error": "缺 dp_id"}
+                try:
+                    plan = STORE.update_expiry(
+                        dp_id,
+                        ttl_days=p.get("ttl_days"),
+                        expires_at=p.get("expires_at"),
+                        ctx=ctx,
+                    )
+                except ValueError as e:
+                    return {"ok": False, "error": str(e)}
+                except (STORE.AlertStoreLocked, PermissionError) as e:
+                    return {"ok": False, "error": str(e)}
+                if plan is None:
+                    return {"ok": False, "error": "未找到 dp_id：%s" % dp_id}
+                terms = (plan.get("condition") or {}).get("terms") or []
+                code = str((terms[0] or {}).get("code") or "") if terms else ""
+                qmap = _quotes(ctx, codes=[code] if code else None)
+                return {
+                    "ok": True,
+                    "dp_id": dp_id,
+                    "ttl_days": plan.get("ttl_days"),
+                    "expires_at": plan.get("expires_at"),
+                    "entry": _describe(plan, qmap, ctx=ctx),
+                }
             if action == "channels":
                 ch = p.get("channels") or {}
                 if not isinstance(ch, dict):
@@ -674,7 +708,7 @@ def register(ctx: Any) -> APIRouter:
                 except (STORE.AlertStoreLocked, PermissionError) as e:
                     return {"ok": False, "error": str(e)}
                 return {"ok": True, "channels": cur}
-            return {"ok": False, "error": "action 须为 add/remove/toggle/channels，收到 %r" % action}
+            return {"ok": False, "error": "action 须为 add/remove/toggle/update_expiry/channels，收到 %r" % action}
 
     @router.get("/alert/decision_points")
     def alert_decision_points(date: Optional[str] = Query(

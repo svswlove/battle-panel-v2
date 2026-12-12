@@ -207,6 +207,10 @@ const CSS = `
   font-size:9px;
   font-family:var(--font-mono);
 }
+.it-card .it-hero-ytx-zero {
+  fill:var(--accent-ink,var(--accent));
+  font-weight:600;
+}
 .it-card .it-hero-line {
   fill:none;
   vector-effect:non-scaling-stroke;

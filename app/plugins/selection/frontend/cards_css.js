@@ -4,20 +4,21 @@ export const CARDS_CSS = [
   /* 顶栏视图切换（卡片 / 紧凑列表） */
   '.sel-viewwrap{display:inline-flex;padding:2px;gap:2px;background:var(--card2);border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-pill)}',
   /* 工具条与标签玻璃感统一 */
-  '.sel-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:4px 6px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card2) 72%,var(--card));border:1px solid var(--line-soft)}',
-  '.sel-tab{display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;background:transparent;color:var(--dim);font-family:inherit;font-size:0.76rem;padding:5px 11px;border-radius:var(--radius-pill);cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
+  '.sel-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:3px 6px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card2) 72%,var(--card));border:1px solid var(--line-soft)}',
+  '.sel-tab{display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;background:transparent;color:var(--dim);font-family:inherit;font-size:0.75rem;padding:4px 10px;border-radius:var(--radius-pill);cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
   '.sel-tab:hover{color:var(--fg-strong);background:var(--card)}',
   '.sel-tab.on{color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:var(--accent-bg);font-weight:600}',
   '.sel-tab.part{border-style:dashed;border-color:color-mix(in srgb,var(--accent) 52%,transparent)}',
-  /* 排序条与并列入口 */
-  '.sel-sortbar{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;padding:6px 10px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card2) 66%,var(--card));border:1px solid var(--line-soft)}',
+  /* 合并控制条右侧：排序下拉浮层与并列 K 线入口 */
+  '.sel-sortbar{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;position:relative}',
   '.sel-sortbar[hidden]{display:none}',
-  '.sel-sort-lbl{font-size:0.69rem;color:var(--dim);font-weight:500;white-space:nowrap}',
-  '.sel-sort-list{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1 1 auto;min-width:0}',
+  '.sel-sort-drop{position:relative;display:inline-flex;align-items:center}',
+  '.sel-sort-pop{display:none;position:absolute;top:calc(100% + 5px);right:0;z-index:var(--z-search,70);min-width:196px;max-width:300px;padding:8px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card) 94%,transparent);backdrop-filter:blur(10px);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-pop);flex-wrap:wrap;gap:5px;animation:selPanelIn var(--fx-fast) var(--ease-out)}',
+  '.sel-sort-pop.open{display:flex}',
   '.sel-sort-chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 10px;border-radius:var(--radius-pill);border:var(--border-w) var(--border-style) var(--border-color);background:var(--card);color:var(--dim);font-family:inherit;font-size:0.7rem;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
   '.sel-sort-chip:hover{color:var(--fg-strong);border-color:color-mix(in srgb,var(--accent) 52%,var(--border-color))}',
   '.sel-sort-chip.on{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 58%,var(--border-color));font-weight:600}',
-  '.sel-kline-pool{display:inline-flex;align-items:center;gap:5px;height:25px;padding:0 11px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--accent) 48%,var(--border-color));background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-family:inherit;font-size:0.7rem;font-weight:600;cursor:pointer;white-space:nowrap;margin-left:auto;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
+  '.sel-kline-pool{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 11px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--accent) 48%,var(--border-color));background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-family:inherit;font-size:0.7rem;font-weight:600;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
   '.sel-kline-pool:hover:not(:disabled){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 22%,var(--card))}',
   '.sel-kline-pool:disabled{opacity:.45;cursor:not-allowed}',
   /* 卡片模式容器去框线，避免二重边框 */

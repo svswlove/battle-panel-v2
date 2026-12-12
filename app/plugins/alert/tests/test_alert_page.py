@@ -416,3 +416,113 @@ def test_reverse_t_deviation_alert_add_and_list(env):
     assert e["condition"]["terms"][0]["value"] == 5.0
     d = _endpoint("/alert/list", "GET")()
     assert any(x["code"] == "REVERSE_T_DEVIATION" and x["name"] == "反T偏离" for x in d["enums"]["types"])
+
+
+def test_trigger_desc_for_various_alert_types(env):
+    w = _endpoint("/alert/write")
+    assert w({"action": "add", "type": "PRICE_BELOW", "code": "600271.SH", "name": "航天信息", "value": 37.197})["ok"]
+    assert w({"action": "add", "type": "PRICE_ABOVE", "code": "600271.SH", "name": "航天信息", "value": 52.6})["ok"]
+    assert w({"action": "add", "type": "LINE_BELOW", "code": "600271.SH", "name": "航天信息", "line": "white", "dynamic": True})["ok"]
+    assert w({"action": "add", "type": "LINE_BELOW", "code": "600271.SH", "name": "航天信息", "line": "yellow", "dynamic": True})["ok"]
+    assert w({"action": "add", "type": "MA_BELOW", "code": "600271.SH", "name": "航天信息", "ma": "ma20", "dynamic": True})["ok"]
+    assert w({"action": "add", "type": "MA_ABOVE", "code": "600271.SH", "name": "航天信息", "ma": "ma10", "dynamic": True})["ok"]
+    assert w({"action": "add", "type": "LINE_TOUCH_HOLD", "code": "600271.SH", "name": "航天信息", "line": "white"})["ok"]
+    assert w({"action": "add", "type": "CHANGE_PCT", "code": "600271.SH", "name": "航天信息", "value": 5.0, "dir": "up"})["ok"]
+
+    d = _endpoint("/alert/list", "GET")()
+    by_id = {p["dp_id"]: p for p in d["plans"]}
+    assert by_id["AL-PRICE_BELOW-600271.SH-37.197"]["trigger_desc"] == "跌破 37.197 元"
+    assert by_id["AL-PRICE_ABOVE-600271.SH-52.6"]["trigger_desc"] == "突破 52.600 元"
+    assert by_id["AL-LINE_BELOW-600271.SH-white"]["trigger_desc"] == "跌破白线（动态）"
+    assert by_id["AL-LINE_BELOW-600271.SH-yellow"]["trigger_desc"] == "跌破黄线（动态）"
+    assert by_id["AL-MA_BELOW-600271.SH-ma20"]["trigger_desc"] == "跌破 MA20（动态）"
+    assert by_id["AL-MA_ABOVE-600271.SH-ma10"]["trigger_desc"] == "突破 MA10（动态）"
+    assert by_id["AL-LINE_TOUCH_HOLD-600271.SH-white"]["trigger_desc"] == "回踩白线不破"
+    assert by_id["AL-CHANGE_PCT-600271.SH-up5"]["trigger_desc"] == "涨幅触发 +5.0%"
+    # badge 口径不变：不得外露裸阈值数字
+    assert "37.197" not in by_id["AL-PRICE_BELOW-600271.SH-37.197"]["badge"]
+
+
+def test_expiry_add_list_and_update_expiry(env):
+    import datetime as _dt
+    w = _endpoint("/alert/write")
+    r = w({"action": "add", "type": "PRICE_BELOW", "code": "600271.SH", "name": "航天信息", "value": 7.0, "ttl_days": 30})
+    assert r["ok"] and r["added"] is True
+    dp_id = r["dp_id"]
+    today = _dt.date.today()
+    exp30 = (today + _dt.timedelta(days=30)).strftime("%Y-%m-%d")
+
+    raw = _doc(env)["plans"][0]
+    assert raw["ttl_days"] == 30 and raw["expires_at"] == exp30
+
+    d = _endpoint("/alert/list", "GET")()
+    p = d["plans"][0]
+    assert p["created_at"] and p["updated_at"]
+    assert p["ttl_days"] == 30 and p["expires_at"] == exp30
+    assert p["days_elapsed"] == 0 and p["days_remaining"] == 30 and p["expired_ttl"] is False
+
+    # update_expiry 改 15 天，写盘并记一条 alert_flow
+    r2 = w({"action": "update_expiry", "dp_id": dp_id, "ttl_days": 15})
+    assert r2["ok"] is True and r2["ttl_days"] == 15
+    exp15 = (today + _dt.timedelta(days=15)).strftime("%Y-%m-%d")
+    assert r2["expires_at"] == exp15
+    assert _doc(env)["plans"][0]["ttl_days"] == 15
+    flows = B.STORE.read_flow(10)
+    assert any("调整有效期" in str(f.get("reason") or "") for f in flows)
+
+    # 切长期有效
+    r3 = w({"action": "update_expiry", "dp_id": dp_id, "ttl_days": None, "expires_at": None})
+    assert r3["ok"] is True and r3["ttl_days"] is None and r3["expires_at"] is None
+    assert r3["entry"]["days_remaining"] is None and r3["entry"]["expired_ttl"] is False
+
+    # 指定过去到期日 → expired_ttl=True
+    past = (today - _dt.timedelta(days=2)).strftime("%Y-%m-%d")
+    r4 = w({"action": "update_expiry", "dp_id": dp_id, "expires_at": past})
+    assert r4["ok"] is True and r4["expires_at"] == past
+    assert r4["entry"]["expired_ttl"] is True and r4["entry"]["days_remaining"] == -2
+
+    # 非法参数校验
+    assert w({"action": "update_expiry", "dp_id": "", "ttl_days": 10})["ok"] is False
+    assert w({"action": "update_expiry", "dp_id": "NO-SUCH", "ttl_days": 10})["ok"] is False
+    assert w({"action": "update_expiry", "dp_id": dp_id, "ttl_days": 0})["ok"] is False
+    assert w({"action": "update_expiry", "dp_id": dp_id, "ttl_days": 366})["ok"] is False
+    assert w({"action": "update_expiry", "dp_id": dp_id, "ttl_days": True})["ok"] is False
+    assert w({"action": "update_expiry", "dp_id": dp_id, "expires_at": "2026/12/31"})["ok"] is False
+    assert w({"action": "add", "type": "PRICE_BELOW", "code": "600271.SH", "value": 6.5, "ttl_days": 999})["ok"] is False
+
+
+def test_condition_text_pure_chinese_no_snake_case(env):
+    import re
+    from app.plugins.alert import views as V
+
+    w = _endpoint("/alert/write")
+    assert w({"action": "add", "type": "PRICE_BELOW", "code": "600271.SH", "name": "航天信息", "value": 17.837})["ok"]
+    assert w({"action": "add", "type": "LINE_BELOW", "code": "600271.SH", "name": "航天信息", "line": "white", "dynamic": True})["ok"]
+    assert w({"action": "add", "type": "MA_BELOW", "code": "600271.SH", "name": "航天信息", "ma": "ma20", "dynamic": True})["ok"]
+    assert w({"action": "add", "type": "LINE_TOUCH_HOLD", "code": "600271.SH", "name": "航天信息", "line": "yellow"})["ok"]
+    assert w({"action": "add", "type": "REVERSE_T_DEVIATION", "code": "600271.SH", "name": "航天信息"})["ok"]
+    assert w({"action": "add", "type": "INDEX_PRICE_BELOW", "value": 3600})["ok"]
+    assert w({"action": "add", "type": "AMV_LEVEL_BELOW", "value": 100})["ok"]
+    assert w({"action": "add", "type": "BREADTH_UP_BELOW", "value": 30})["ok"]
+
+    d = _endpoint("/alert/list", "GET")()
+    by_id = {p["dp_id"]: p for p in d["plans"]}
+    assert by_id["AL-PRICE_BELOW-600271.SH-17.837"]["condition_text"] == "股价低于 17.837 元"
+    assert by_id["AL-LINE_BELOW-600271.SH-white"]["condition_text"] == "股价低于白线"
+    assert by_id["AL-MA_BELOW-600271.SH-ma20"]["condition_text"] == "股价低于20日均线"
+    assert " 且 " in by_id["AL-LINE_TOUCH_HOLD-600271.SH-yellow"]["condition_text"]
+    assert "黄线" in by_id["AL-LINE_TOUCH_HOLD-600271.SH-yellow"]["condition_text"]
+
+    for p in d["plans"]:
+        ct = p["condition_text"]
+        assert ct and not re.search(r"[a-z]+_[a-z]+", ct, re.I), f"condition_text 含英文下划线: {ct}"
+
+    assert V._format_condition_cn([{"metric": "stock_low", "op": "<=", "value": 10.5}]) == "最低价不高于 10.5 元"
+    assert V._format_condition_cn([{"metric": "stock_high", "op": ">=", "value": 12.0}]) == "最高价不低于 12 元"
+    assert V._format_condition_cn([{"metric": "stock_close", "op": "cross_down", "line": "ek_open", "value": 0}]) == "收盘价跌破动能K下沿"
+    assert V._format_condition_cn([{"metric": "pct_chg", "op": ">", "value": 3.5}]) == "涨跌幅高于 3.5%"
+    assert V._format_condition_cn([{"metric": "reverse_t_dev", "op": ">=", "value": 5}]) == "反T偏离不低于 5%"
+    assert V._format_condition_cn([{"metric": "amv_level", "op": "<", "value": 120}]) == "活跃市值低于 120"
+    assert V._format_condition_cn([{"metric": "amv_ma_gap", "op": "<", "value": -2.5}]) == "活跃市值距10日线低于 -2.5"
+    assert V._format_condition_cn([{"metric": "stock_price", "op": "cross_up", "line": "ek_close", "value": 0}]) == "股价突破动能K上沿"
+    assert not re.search(r"[a-z]+_[a-z]+", V._format_condition_cn([{"metric": "unknown_field_x", "op": "==", "value": 1}]))

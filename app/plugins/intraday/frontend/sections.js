@@ -2,15 +2,13 @@
 
 import { esc, num, pct, clsIt as cls, code6, fmtAmount } from './format.js';
 
-export const SESS_LOADING = '盘中会话 加载中…（/api/intraday.json）';
-
 export function srcNoteText(refreshMs) {
-  return '数据源：/api/p/kline/intraday/*（A股核心指数分时，零重算）· /api/p/intraday/global-indices（美日韩外盘联动）'
+  return '数据源：/api/p/kline/intraday/* & /api/p/kline/bars/*（A股核心指数分时与日K，零重算）'
+    + ' · /api/p/intraday/global-indices（美日韩外盘联动）'
     + ' · /api/panic（冰点·恐慌广度）· /api/p/amv/live（实时活跃市值）'
-    + ' · /api/p/thermometer/breadth_880（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要，服务端已裁剪）'
-    + ' · /api/p/sector/intraday?codes=（板块当日轨迹）'
-    + ' · /api/intraday.json（实时行情 KPI / 会话行 / 成交额对比 / 审计明细：信号流水·判强判弱·环境系数'
-    + '·盘中事件·通道B）· /api/p/sector/spark?level=INDEX（行情卡背景迷你线，与行情同一拍取）。'
+    + ' · /api/p/thermometer/breadth_880（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要）'
+    + ' · /api/p/sector/track & /api/p/amv/research（日内演化与研究）'
+    + ' · /api/intraday.json（两市成交额与行情列表）· /api/p/sector/spark?level=INDEX。'
     + ' 全卡只读：不写生产文件、不下单。'
     + ' 刷新 ' + (refreshMs / 1000) + 's（页面不可见时暂停）。';
 }
@@ -41,11 +39,6 @@ export function paintHeadState(S, PANIC_CLS, isCloseFrozen, setText) {
   setText(S.el.sub, bits.join(' ｜ '), 'sub');
 }
 
-// ---------------------------------------------------------------- 持仓实时状态（旧页 5318 `_amvHoldHtml`）
-//
-// 旧页它是独立一张卡（排在「板块与个股研究」与审计明细之间），不是 AMV 块的一部分。
-// v2 之前把这张表并进了 AMV 卡，排版上少了一个块——现照旧页拆回来（任务书拍板 L6）。
-// 表头逐字照旧页：标的 / 现价 / 成本 / 盈亏 / 距止损锚；空值一律「—」，不补零。
 export function holdHtml(lv) {
   const hold = (lv && Array.isArray(lv.holdings)) ? lv.holdings : [];
   if (!hold.length) return '<p class="it-muted">持仓实时状态加载中…（amv_live.json；只读展示）</p>';
@@ -61,7 +54,6 @@ export function holdHtml(lv) {
       + '</tr>').join('') + '</tbody></table>';
 }
 
-// ---------------------------------------------------------------- 广度 880（旧端 5162 _br880CardHtml）
 export function breadthHtml(b) {
   if (!b) return '<p class="it-muted">涨跌家数加载中…（/api/p/thermometer/breadth_880）</p>';
   const t = b.today || {};
@@ -115,19 +107,16 @@ export function buildShell(refreshMs, onReload) {
   const quotesBody = div('it-quotes-host');
   const secTurnover = div('it-sec');
   const turnoverBody = div('it-turnover-host');
-  const secAudit = div('it-sec');
   const secHold = div('it-sec');
   const holdBody = div('it-hold-host');
   const secEvo = div('it-sec');
   const evoBody = div('evo-body');
-  const split = div('it-split');
   const sectorBody = div('st-body');
-  const sessLine = div('sess-line', SESS_LOADING);
   const workbenchHost = div('it-wb-host');
   const src = div('it-src', srcNoteText(refreshMs));
   return {
     div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secPanic, secSector,
     secResearch, secQuotes, quotesBody, secTurnover, turnoverBody,
-    secAudit, secHold, holdBody, secEvo, evoBody, split, sectorBody, sessLine, workbenchHost, src,
+    secHold, holdBody, secEvo, evoBody, sectorBody, workbenchHost, src,
   };
 }

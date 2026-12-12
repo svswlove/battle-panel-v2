@@ -343,8 +343,24 @@ def pullback_level(
     raise RuntimeError(f"{code} K线不可得且无有效{'均线' if mode == 'PULLBACK_MA' else '关键K'}回踩档，拒落表")
 
 
+def _attach_expiry(entry: Dict[str, Any], args: Any) -> Dict[str, Any]:
+    """若入参带 ttl_days / expires_at，校验并附到条目上。"""
+    raw_ttl = getattr(args, "ttl_days", None)
+    raw_exp = getattr(args, "expires_at", None)
+    if raw_ttl is not None or raw_exp is not None:
+        ttl_val, exp_val = AS.coerce_expiry(raw_ttl, raw_exp)
+        entry["ttl_days"] = ttl_val
+        entry["expires_at"] = exp_val
+    return entry
+
+
 def build_entry(alert_type: str, code: str, name: str, value: Any, args: Any, *, ctx: Any = None) -> Dict[str, Any]:
     """主人条件 → 结构化 alert 条目。"""
+    entry = _build_entry_core(alert_type, code, name, value, args, ctx=ctx)
+    return _attach_expiry(entry, args)
+
+
+def _build_entry_core(alert_type: str, code: str, name: str, value: Any, args: Any, *, ctx: Any = None) -> Dict[str, Any]:
     if alert_type in L1_TYPES:
         metric, op, cn = L1_TYPES[alert_type]
         if value is None:
@@ -543,6 +559,14 @@ def structural_check(entry: Dict[str, Any]) -> List[str]:
     rc = entry.get("require_cross_down")
     if rc is not None and not isinstance(rc, bool):
         errs.append(f"require_cross_down 须布尔，收到 {rc}")
+    ttl = entry.get("ttl_days")
+    if ttl is not None:
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or not (AS.TTL_DAYS_MIN <= ttl <= AS.TTL_DAYS_MAX):
+            errs.append(f"ttl_days 须为 {AS.TTL_DAYS_MIN}..{AS.TTL_DAYS_MAX} 整数或 None，收到 {ttl}")
+    exp = entry.get("expires_at")
+    if exp is not None:
+        if not isinstance(exp, str) or len(exp) != 10 or AS.parse_date10(exp) is None:
+            errs.append(f"expires_at 须为 YYYY-MM-DD 或 None，收到 {exp}")
     return errs
 
 

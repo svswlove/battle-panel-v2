@@ -415,3 +415,24 @@ def test_frontend_card_matches_manifest() -> None:
     assert "export default" in src
     assert re.search(r"id:\s*'review\.main'", src)
     assert "mount(" in src and "unmount(" in src and "refresh(" in src
+
+
+def test_craft_css_uses_only_semantic_tokens_and_scoped_selectors() -> None:
+    """三主题玻璃质感层：零裸色值、全量作用域锁在 #panel-review.rv-card-root，且补齐关键修复。"""
+    craft_path = PLUGIN_DIR / "frontend" / "craft_css.js"
+    assert craft_path.is_file(), "缺少 frontend/craft_css.js"
+    txt = craft_path.read_text(encoding="utf-8")
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", txt), "craft_css.js 禁止裸十六进制色值"
+    assert not re.search(r"\brgba?\s*\(", txt, re.I), "craft_css.js 禁止裸 rgb/rgba 色值"
+    for required in (
+        "#panel-review.rv-card-root > .rv-card-hd",
+        "#panel-review.rv-card-root .rv-vpill.active",
+        "#panel-review.rv-card-root .rv-six-card",
+        "#panel-review.rv-card-root .rv-six-flag",
+        "#panel-review.rv-card-root .rv-md th",
+        "#panel-review.rv-card-root .rv-md code",
+        "#panel-review.rv-card-root .rv-paper-toc",
+        "position:sticky",
+        "color:var(--fg)",
+    ):
+        assert required in txt, f"craft_css.js 缺少关键样式: {required}"

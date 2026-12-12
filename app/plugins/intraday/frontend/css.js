@@ -18,7 +18,6 @@ const CSS = [
   '.it-sec{border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-lg);background:color-mix(in srgb,var(--card) 78%,transparent);backdrop-filter:blur(var(--pop-blur,16px));padding:12px 14px;box-shadow:var(--shadow-card),var(--card-hairline);min-width:0}',
   '.it-sec.it-sec-hero{border:0;background:transparent;backdrop-filter:none;box-shadow:none;padding:0}',
   '.it-sec.it-sec-matrix{padding:12px 14px 14px}',
-  '.it-wb-panel > .it-sec + .it-sec,.it-wb-panel > .sess-line + .it-sec{margin-top:12px}',
   '.it-sec-hd{display:flex;align-items:baseline;gap:8px;font-size:0.72rem;color:var(--dim);margin-bottom:8px;flex-wrap:wrap}',
   '.it-sec-hd b{color:var(--accent);font-size:0.9375rem;font-weight:700}',
   '.it-sec-n{display:none}',
@@ -28,10 +27,6 @@ const CSS = [
   '.it-n{font-variant-numeric:tabular-nums}',
   // 卡内分段标题（同卡两段内容之间）：持仓卡里分「AMV 摘要 / 持仓表」，轨迹卡里分「摘要 / 逐码脉冲」
   '.it-split-hd{margin:10px 0 6px;padding-top:8px;border-top:1px solid var(--line-soft);color:var(--dim);font-size:0.72rem}',
-  // ---- 顶部两栏（旧页 1547-1556 `.top-split`）：左窄=两市成交额（3 小卡竖排填满）/ 右宽=板块轮动
-  //      列宽逐字照旧页：minmax(190px,0.6fr) 1.7fr；1476 宽下实测 389.7 | 1104.3
-  '.it-split{display:grid;grid-template-columns:minmax(190px,0.6fr) 1.7fr;gap:12px;align-items:stretch}',
-  '.it-split > .it-sec{display:flex;flex-direction:column;min-width:0}',
   // ---- 冰点卡（旧页 1568-1613 `.panic-wrap`）：三段分栏 132 | 分项竖排 | 图
   //      颜色仍走 token（旧页那四个 ice/cold/warm 裸 hex 属主题化前遗留，不进卡片）
   '.it-panic{display:grid;grid-template-columns:132px minmax(230px,0.85fr) minmax(280px,1.5fr);gap:12px;align-items:stretch}',
@@ -129,7 +124,7 @@ const CSS = [
   '.it-pc-n{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
   '.it-pc-v{font-variant-numeric:tabular-nums;flex:0 0 auto}',
   '.it-pc-sub{font-size:0.62rem;color:var(--dim);font-variant-numeric:tabular-nums}',
-  '@media (max-width:1100px){.it-split{grid-template-columns:minmax(0,1fr)}.it-panic{grid-template-columns:110px minmax(200px,1fr)}.it-pchart-box{grid-column:1 / -1}}',
+  '@media (max-width:1100px){.it-panic{grid-template-columns:110px minmax(200px,1fr)}.it-pchart-box{grid-column:1 / -1}}',
   '@media (max-width:760px){.it-panic{grid-template-columns:minmax(0,1fr)}.it-amv{grid-template-columns:minmax(0,1fr)}.it-track{grid-template-columns:minmax(0,1fr)}}',
 ].join('\n');
 

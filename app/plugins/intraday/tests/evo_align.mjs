@@ -207,14 +207,19 @@ export function stripChanged(h, mode) {
 function sameSeries(yl, yc) {
   const n = yl.length;
   if (n !== yc.length || !n) return false;
-  const span = yl[n - 1] - yl[0];
+  let minI = 0; let maxI = 0;
+  for (let i = 1; i < n; i++) {
+    if (yl[i] < yl[minI]) minI = i;
+    if (yl[i] > yl[maxI]) maxI = i;
+  }
+  const span = yl[maxI] - yl[minI];
   if (Math.abs(span) < 1e-9) {
     // 平线：两侧各自必须是常量（比不了斜率，就比「很平」这一件事）
     return yl.every((v) => Math.abs(v - yl[0]) < 1e-9)
       && yc.every((v) => Math.abs(v - yc[0]) < 1e-9);
   }
-  const a = (yc[n - 1] - yc[0]) / span;
-  const b = yc[0] - a * yl[0];
+  const a = (yc[maxI] - yc[minI]) / span;
+  const b = yc[minI] - a * yl[minI];
   if (!isFinite(a) || !isFinite(b)) return false;
   return yl.every((v, i) => Math.abs(a * v + b - yc[i]) < 0.25);
 }
@@ -279,8 +284,8 @@ export function run() {
     }
     const yModern = paths(cu).map(ys); const yLegacy = paths(lg).map(ys);
     const yEqual = JSON.stringify(yModern) === JSON.stringify(yLegacy);
-    // quote 模式：全A 计入 Y 轴范围后像素 Y 必然不同（见 cardHtml 上方注释）→ 改看「同一仿射下逐点吻合」
-    const yAffine = cfg.mode === 'quote' ? yAffineEqual(lg, cu) : yEqual;
+    // 曲线数据保真校验：固定时间轴 + 右图增高对齐（H=340）/ quote 全A 基线后，Y 轴为严格仿射映射
+    const yAffine = yAffineEqual(lg, cu);
     out.cases.push({
       name: name, cfg: cfg,
       svgCount: grab(cu, /<svg /g).length,

@@ -2,6 +2,63 @@
 
 const STATUS_CLASS = { RUNNING: 's-running', DOWN: 's-down' };
 const STATUS_LABEL = { RUNNING: '运行中', DOWN: '服务未连接' };
+export const STATUS_POLL_LIVE_MS = 5000;
+export const STATUS_POLL_IDLE_MS = 60000;
+
+/** 盘后/休市判定：优先消费后端 data_clock（含节假日历），缺失时按本地钟兜底。 */
+export function isOffTradingHours(state, now) {
+  const d = now instanceof Date ? now : new Date();
+  const dc = state && state.dataClock;
+  const m = d.getHours() * 60 + d.getMinutes();
+  if (dc && typeof dc === 'object') {
+    if (dc.is_trading_day === false || dc.market_phase === 'non_trading') return true;
+    if (dc.postclose === true) return true;
+    if (dc.market_phase === 'post_close' && m >= 15 * 60 + 5) return true;
+    if (dc.market_phase === 'pre_open' && m < 9 * 60 + 15) return true;
+    if (dc.market_phase === 'intraday') return false;
+  }
+  const wd = d.getDay();
+  if (wd === 0 || wd === 6) return true;
+  return m < 9 * 60 + 15 || m >= 15 * 60 + 5;
+}
+
+export function stopStatusLoop(state) {
+  if (!state) return;
+  if (state.statusTimer) { clearTimeout(state.statusTimer); state.statusTimer = null; }
+  if (state._statusVisFn && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', state._statusVisFn);
+    state._statusVisFn = null;
+  }
+}
+
+export function startStatusLoop({ state, refreshStatus }) {
+  stopStatusLoop(state);
+  let stopped = false;
+  const schedule = () => {
+    if (stopped) return;
+    const ms = isOffTradingHours(state) ? STATUS_POLL_IDLE_MS : STATUS_POLL_LIVE_MS;
+    state.statusTimer = setTimeout(tick, ms);
+  };
+  const tick = async () => {
+    state.statusTimer = null;
+    if (stopped) return;
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      try { await refreshStatus(); } catch (err) { /* ignore */ }
+    }
+    schedule();
+  };
+  if (typeof document !== 'undefined') {
+    const onVis = () => {
+      if (document.visibilityState !== 'visible' || stopped) return;
+      if (state.statusTimer) { clearTimeout(state.statusTimer); state.statusTimer = null; }
+      tick();
+    };
+    state._statusVisFn = onVis;
+    document.addEventListener('visibilitychange', onVis);
+  }
+  tick();
+  return () => { stopped = true; stopStatusLoop(state); };
+}
 
 export function createStatusController({ el, state, setMsg, onOpenSettings }) {
   function openSettings() {
@@ -49,6 +106,7 @@ export function createStatusController({ el, state, setMsg, onOpenSettings }) {
     }
 
     const dc = (statusData && statusData.data_clock) || {};
+    if (statusData && statusData.data_clock) state.dataClock = dc;
     if (el.statData) {
       const d8 = String(dc.expected_data_date || '');
       if (/^\d{8}$/.test(d8)) {

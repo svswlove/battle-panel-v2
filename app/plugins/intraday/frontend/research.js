@@ -221,6 +221,15 @@ export function rsHead(st) {
  */
 export function rsRows(list, kind, st) {
   if (!list.length) return '<tr><td colspan="6" class="nm muted">（无数据）</td></tr>';
+  const maxAbs = (k) => Math.max(0.01, ...list.map((r) => (r[k] == null || isNaN(r[k])) ? 0 : Math.abs(r[k])));
+  const mxC = maxAbs('contrib');
+  const mxP = maxAbs('px_pct');
+  const mxA = maxAbs('amv_pct');
+  const mbar = (v, mx) => {
+    if (v == null || isNaN(v) || Math.abs(v) < 1e-6) return '';
+    const pctW = Math.min(86, Math.max(4, Math.round((Math.abs(v) / mx) * 86)));
+    return ' style="background-size:' + pctW + '% 2px"';
+  };
   return list.map((x, i) => {
     const sel = (kind === 'b' && x.c === st.sel) ? ' sel' : '';
     const click = kind === 'b'
@@ -237,9 +246,9 @@ export function rsRows(list, kind, st) {
       : ' data-ctx="stock" data-code="' + esc(x.ts || '') + '" data-name="' + esc(x.n || '') + '"';
     return '<tr' + click + ctxAttrs + ' title="' + esc(tip) + '">'
       + '<td class="rk">' + (i + 1) + '</td><td class="nm">' + nm + '</td>'
-      + '<td class="' + cls(x.contrib) + '">' + rsFmt(x.contrib, '‰', 3) + '</td>'
-      + '<td class="' + cls(x.px_pct) + '">' + rsFmt(x.px_pct, '%') + '</td>'
-      + '<td class="' + cls(x.amv_pct) + '">' + rsFmt(x.amv_pct, '%') + '</td>'
+      + '<td class="rs-mbar ' + cls(x.contrib) + '"' + mbar(x.contrib, mxC) + '>' + rsFmt(x.contrib, '‰', 3) + '</td>'
+      + '<td class="rs-mbar ' + cls(x.px_pct) + '"' + mbar(x.px_pct, mxP) + '>' + rsFmt(x.px_pct, '%') + '</td>'
+      + '<td class="rs-mbar ' + cls(x.amv_pct) + '"' + mbar(x.amv_pct, mxA) + '>' + rsFmt(x.amv_pct, '%') + '</td>'
       + '<td class="sp">' + rsSp(x.sp) + '</td></tr>';
   }).join('');
 }
@@ -327,8 +336,9 @@ export function html(st, now) {
     + Object.keys(RS_SRT).map((k) => '<button class="' + (st.srt === k ? 'on' : '') + '" data-act="'
       + ACT_SRT + '" data-v="' + k + '">' + RS_SRT[k] + '</button>').join('')
     + '</span>'
-    + '<span class="src">' + asofTxt + liveWarn + staleTip + ' ｜ 基准 ' + esc(rs.prev || '') + ' ｜ 全A AMV '
-    + rsFmt(rs.total_pct, '%') + ' ｜ ' + esc(rs.level_label || '') + ' ' + rs.n + ' 个</span>'
+    + '<span class="rs-tone-pill ' + cls(rs.total_pct) + '">全A AMV ' + rsFmt(rs.total_pct, '%') + '</span>'
+    + '<span class="src">' + asofTxt + liveWarn + staleTip + ' ｜ 基准 ' + esc(rs.prev || '')
+    + ' ｜ ' + esc(rs.level_label || '') + ' ' + rs.n + ' 个</span>'
     + '</div>';
   const bRows = rsSort(rs.boards || [], st.srt);
   const mAll = rs.members || [];

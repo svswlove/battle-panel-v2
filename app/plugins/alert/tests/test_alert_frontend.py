@@ -16,7 +16,7 @@ FRONTEND_SUB_DIR = PLUGIN_DIR / "frontend"
 MANIFEST = PLUGIN_DIR / "plugin.json"
 NODE_TEST_FILE = PLUGIN_DIR / "tests" / "js" / "alert_frontend.test.mjs"
 
-EXPECTED_SUBMODULES = ("css.js", "cards.js", "decision.js", "form.js", "ruler.js", "utils.js")
+EXPECTED_SUBMODULES = ("css.js", "cards.js", "decision.js", "expiry.js", "form.js", "ruler.js", "utils.js")
 
 
 def _all_js_files() -> list:

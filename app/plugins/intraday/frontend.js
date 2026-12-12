@@ -1,35 +1,36 @@
 // ============================================================================
-// 盘中卡 · v0.2.0（Hero Dual-Stage + 核心指数 3×3 矩阵 + 标签化盘中工作台）
+// 盘中卡 · v0.2.0（顶部悬浮 3 分组导航 + 冰点置顶 + Hero 非对称双大窗 + 3×3 实时/K线双模）
 // ----------------------------------------------------------------------------
-// 架构（docs/PANEL_V2_REDESIGN_MASTER_PLAN.md §②）：
-//   · 顶部 Hero Dual-Stage：左「A股核心对照(全A/国证2000+量比/剪刀差)」 ｜ 右「美日韩外盘联动(同轴/隔夜)」，双向时间轴十字联动
-//   · 中段 核心指数 3×3 矩阵：全A/国证2000 提拔至左上主对照窗后，余 9 只核心指数分时网格 / 紧凑卡双视图
-//   · 底段 标签化盘中工作台：轻量摘要条 + 5 个分段 Tab（板块轨迹 / 恐慌冰点 / 盘中进化 / 个股研究 / 盘口审计）按需懒激活
+// 架构：
+//   · 顶部吸顶悬浮玻璃胶囊栏：切换 3 大组（指数与冰点 / 进化与研究 / 板块轨迹）+ 实时 KPI 胶囊
+//   · 组 1「指数与冰点」（默认）：冰点监控置顶 → A股/美日韩非对称双大窗 → 核心指数 3×3 实时/K线双模 → 持仓
+//   · 组 2「进化与研究」：日内演化（KPI 胶囊+广度条+双向贡献柱状图）+ 板块与个股研究
+//   · 组 3「板块轨迹」：左窄侧栏「两市成交额」单列堆叠 + 右主舞台 2+2 紧凑玻璃「板块轮动」
 //
 // 契约：
 //   1. 原生 ES module，零裸 hex/rgba，import 期零 DOM 副作用。
-//   2. A 股分时只读 /api/p/kline/intraday/*；外盘联动只读 /global-indices；不写生产文件。
+//   2. A 股分时与日 K 只读 /api/p/kline/*；外盘联动只读 /global-indices；不写生产文件。
 //   3. refreshEvery 20s（页面不可见时 core 跳过 tick；09:30 前 / 16:10 后 / 周末停止自动轮询）。
 // ============================================================================
 
 import { esc, errText } from './frontend/format.js';
 import { injectCardCss } from './frontend/card.css.js';
+import { injectEvoCss } from './frontend/evo.css.js';
 import { injectResearchCss } from './frontend/research.css.js';
-import { injectAuditCss } from './frontend/audit.css.js';
+import { injectTurnoverCss } from './frontend/turnover.css.js';
 import * as hero from './frontend/hero.js?v=0.2.0';
 import * as workbench from './frontend/workbench.js?v=0.2.0';
 import * as sector from './frontend/sector.js?v=0.2.0';
 import * as evo from './frontend/evo.js?v=0.2.0';
 import * as research from './frontend/research.js';
-import * as audit from './frontend/audit.js?v=0.2.0';
-import { sessionText, turnoverHtml, turnoverChart } from './frontend/audit.js?v=0.2.0';
+import { turnoverHtml, turnoverChart } from './frontend/turnover.js';
 import * as indexgrid from './frontend/indexgrid.js?v=0.2.0';
 import { injectQuotesCss } from './frontend/quotes.css.js';
 import { mqHtml, sparkCodes, SPARK_TTL_MS } from './frontend/quotes.js';
 import * as amvrefresh from './frontend/amvrefresh.js';
 import { injectMainCss } from './frontend/css.js';
 import { PANIC_CLS, panicHtml, bindPanicCursor } from './frontend/panic.js';
-import { SESS_LOADING, holdHtml, breadthHtml, buildShell, paintHeadState } from './frontend/sections.js';
+import { holdHtml, breadthHtml, buildShell, paintHeadState } from './frontend/sections.js';
 
 export { holdHtml };
 injectMainCss();
@@ -85,33 +86,32 @@ export default {
         sparkAt: 0,
         hero: null,           // Hero Dual-Stage 实例
         grid: null,           // 核心指数 3×3 矩阵实例
-        wb: null,             // 标签化盘中工作台实例
+        wb: null,             // 顶部悬浮 3 分组工作台实例
         trackAt: 0,
         html: Object.create(null),
         el: {},
       };
       this._it = S;
       injectCardCss(document);
+      injectEvoCss(document);
       injectResearchCss(document);
-      injectAuditCss(document);
+      injectTurnoverCss(document);
       injectQuotesCss(document);
       workbench.injectWorkbenchCss(document);
 
       const {
         div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secPanic, secSector,
         secResearch, secQuotes, quotesBody, secTurnover, turnoverBody,
-        secAudit, secHold, holdBody, secEvo, evoBody, split, sectorBody, sessLine, workbenchHost, src,
+        secHold, holdBody, secEvo, evoBody, sectorBody, workbenchHost, src,
       } = buildShell(REFRESH_MS, () => { load(true); });
 
-      // 3 段式骨架：顶部 Hero Dual-Stage → 中段 核心指数 3×3 矩阵 → 底段 标签化盘中工作台 → 来源
-      split.append(secTurnover, secSector);
-      wrap.append(top, status, secHero, secQuotes, workbenchHost, src);
+      wrap.append(top, status, workbenchHost, src);
       root.append(wrap);
       S.el = {
         top, badgePanic, badgeAmv, sub, status, secHero, heroHost,
-        secPanic, sessLine, secQuotes, quotesBody,
-        split, secTurnover, turnoverBody, secSector, secEvo, evoBody,
-        secResearch, secHold, holdBody, secAudit, workbenchHost,
+        secPanic, secQuotes, quotesBody,
+        secTurnover, turnoverBody, secSector, secEvo, evoBody,
+        secResearch, secHold, holdBody, workbenchHost,
       };
 
       const setHtml = (el, html, key) => {
@@ -136,15 +136,13 @@ export default {
       const secHead = (name, note) => '<div class="it-sec-hd"><b>' + esc(name) + '</b>'
         + (note ? '<span class="it-sec-n">' + esc(note) + '</span>' : '') + '</div>';
 
-      // ---- 1. 顶部 Hero Dual-Stage
+      // ---- 组 1：指数与冰点（冰点置顶 → Hero 双大窗 → 3×3 矩阵 → 持仓）
       S.hero = hero.createState(heroHost, { api: api });
       hero.bind(S.hero);
 
-      // ---- 2. 中段 核心指数 3×3 矩阵
       secQuotes.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>核心指数 3×3 矩阵</b>'
-        + '<span class="it-sec-n">全A(880008) 与 国证2000 已提拔至左上对照窗 · 余 9 只核心指数分时/紧凑双视图'
-        + '（分时 /api/p/kline/intraday · KPI /api/intraday.json）</span>'
+        + '<span class="it-sec-n">9 只核心指数实时分时 / 日K 55根双模（点击直达 K 线并带入 9 指数池）</span>'
         + '<span class="ig-toolhost"></span></div>');
       secQuotes.append(quotesBody);
       const gridHost = div('ig-host');
@@ -155,35 +153,30 @@ export default {
       });
       indexgrid.bind(S.grid);
 
-      // ---- 3. 底段工作台各子模块初始化（挂载进工作台面板，惰性激活）
-      secTurnover.insertAdjacentHTML('afterbegin', '<div class="it-sec-hd"><b>两市成交额</b></div>');
-      secTurnover.append(turnoverBody);
+      secHold.insertAdjacentHTML('afterbegin',
+        '<div class="it-sec-hd"><b>持仓实时状态</b>'
+        + '<span class="it-sec-n">只读展示（/api/p/amv/live）</span></div>');
+      const amvNote = div('it-src', '');
+      amvNote.hidden = true;
+      secHold.append(amvNote);
+      secHold.append(holdBody);
 
-      secSector.insertAdjacentHTML('afterbegin',
-        '<div class="it-sec-hd"><b>板块轮动 · 当天</b>'
-        + '<span class="it-sec-n">四象 / 网格 ｜ 旧页 4758-5106 同口径（超额 = 板块 amv_pct − 沪深全A）</span></div>');
-      secSector.append(sectorBody);
-
+      // ---- 组 2：进化与研究（盘中进化 + 板块与个股研究）
       const pickBoard = (code) => {
         if (!code) return;
         if (S.research) research.rsSet(S.research, 'sel', code);
-        if (S.wb) workbench.activateTab(S.wb, 'research');
+        if (S.wb) workbench.activateTab(S.wb, 'evo');
         const sec = S.el && S.el.secResearch;
         if (sec && typeof sec.scrollIntoView === 'function') {
           sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
       };
 
-      S.sector = sector.createState(wrap, sectorBody, { pickBoard: (code) => pickBoard(code) });
-      sector.bind(S.sector);
-      sector.paint(S.sector);
-
       const invalidateTrack = () => { S.trackRaw = null; S.trackAt = 0; };
       const reloadTrack = async () => { invalidateTrack(); await loadSector(true); };
       secEvo.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>日内演化 · 活跃指数与指数贡献</b>'
-        + '<span class="it-sec-n">左：活跃指数 / 六指数叠加 ｜ 右：指数贡献演变 + 板块榜 · '
-        + '旧页 3689-4313 同口径（/api/p/sector/track）</span></div>');
+        + '<span class="it-sec-n">左：活跃指数 ｜ 右：双向贡献柱状图（/api/p/sector/track）</span></div>');
       secEvo.append(evoBody);
       S.evo = evo.createState(wrap, evoBody, {
         api: api,
@@ -208,29 +201,31 @@ export default {
       const researchBody = div('rs-wrap-host');
       secResearch.insertAdjacentHTML('afterbegin',
         '<div class="it-sec-hd"><b>板块与个股研究</b>'
-        + '<span class="it-sec-n">左栏板块排名 / 中栏成分股 · 旧页 4306-4531 同口径'
-        + '（/api/p/amv/research）</span></div>');
+        + '<span class="it-sec-n">左栏板块排名 / 中栏成分股（/api/p/amv/research）</span></div>');
       secResearch.append(researchBody);
       S.research = research.createState(wrap, researchBody, api);
       research.bind(S.research);
 
-      secHold.insertAdjacentHTML('afterbegin',
-        '<div class="it-sec-hd"><b>持仓实时状态</b>'
-        + '<span class="it-sec-n">旧页 5303-5318 同口径（/api/p/amv/live；只读展示）</span></div>');
-      const amvNote = div('it-src', '');
-      amvNote.hidden = true;
-      secHold.append(amvNote);
-      secHold.append(holdBody);
+      // ---- 组 3：板块轨迹（左窄侧栏两市成交额 + 右主舞台板块轮动，工具条置顶无占位标题）
+      secTurnover.insertAdjacentHTML('afterbegin', '<div class="it-sec-hd"><b>两市成交额</b></div>');
+      secTurnover.append(turnoverBody);
 
-      secAudit.insertAdjacentHTML('afterbegin',
-        '<div class="it-sec-hd"><b>审计明细</b>'
-        + '<span class="it-sec-n">旧页 4718-4731 同口径 · 明细默认折叠（点标题展开）</span></div>');
-      const auditBody = div('it-audit-host');
-      secAudit.append(auditBody);
-      S.audit = audit.createState(wrap, auditBody);
-      audit.bind(S.audit);
+      secSector.append(sectorBody);
+      S.sector = sector.createState(wrap, sectorBody, { pickBoard: (code) => pickBoard(code) });
+      sector.bind(S.sector);
+      sector.paint(S.sector);
+      const sectorSplit = div('it-sector-split');
+      sectorSplit.append(secTurnover, secSector);
 
       const renderHead = () => paintHeadState(S, PANIC_CLS, isCloseFrozen, setText);
+
+      const renderIndexPanel = () => {
+        setHtml(S.el.secPanic, secHead('冰点监控 · 恐慌广度', '跌停占比 / 上涨占比 / 全A中位 三项 250 日滚动分位')
+          + panicHtml(S.panic, S.allA), 'panic');
+        bindPanicCursor(S.el.secPanic, S.panic, S.allA, S.breadth);
+        setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/p/amv/live · 只读）</div>'
+          + holdHtml(S.amv), 'hold');
+      };
 
       const renderSectorPanel = () => {
         if (S.el.turnoverBody) {
@@ -243,19 +238,6 @@ export default {
         if (S.sector) sector.paint(S.sector);
       };
 
-      const renderPanicPanel = () => {
-        setHtml(S.el.secPanic, secHead('冰点监控 · 恐慌广度', '跌停占比 / 上涨占比 / 全A中位 三项 250 日滚动分位')
-          + panicHtml(S.panic, S.allA), 'panic');
-        bindPanicCursor(S.el.secPanic, S.panic, S.allA, S.breadth);
-        setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/p/amv/live · 只读）</div>'
-          + holdHtml(S.amv), 'hold');
-      };
-
-      const renderAuditPanel = () => {
-        setText(S.el.sessLine, S.intraday ? sessionText(S.intraday) : SESS_LOADING, 'sess');
-        if (S.audit) audit.paint(S.audit, S.intraday);
-      };
-
       const render = () => {
         setHtml(S.el.quotesBody, mqHtml(S.intraday && S.intraday.market_quotes, S.spark), 'quotes');
         renderHead();
@@ -263,45 +245,38 @@ export default {
           workbench.renderSummary(S.wb, {
             intraday: S.intraday, panic: S.panic, amv: S.amv, breadth: S.breadth,
           }, PANIC_CLS);
-          if (workbench.hasActivated(S.wb, 'sector')) renderSectorPanel();
-          if (workbench.hasActivated(S.wb, 'panic')) renderPanicPanel();
+          if (workbench.hasActivated(S.wb, 'index')) renderIndexPanel();
           if (workbench.hasActivated(S.wb, 'evo')) paintEvo();
-          if (workbench.hasActivated(S.wb, 'audit')) renderAuditPanel();
+          if (workbench.hasActivated(S.wb, 'sector')) renderSectorPanel();
         }
       };
 
       S.wb = workbench.createState(workbenchHost, {
-        defaultTab: 'sector',
+        defaultTab: 'index',
         panels: {
-          sector: split,
-          panic: [secPanic, secHold],
-          evo: secEvo,
-          research: secResearch,
-          audit: [sessLine, secAudit],
+          index: [secPanic, secHero, secQuotes, secHold],
+          evo: [secEvo, secResearch],
+          sector: [sectorSplit],
         },
         onActivate: (tabId, info) => {
           if (!S.alive) return;
-          if (tabId === 'sector') {
-            renderSectorPanel();
-            if (!S.trackRaw) loadSector(false);
-          } else if (tabId === 'panic') {
-            renderPanicPanel();
+          if (tabId === 'index') {
+            renderIndexPanel();
           } else if (tabId === 'evo') {
             S.evoSig = '';
             if (!S.trackRaw) loadSector(false);
             else paintEvo();
-          } else if (tabId === 'research') {
             if (S.research && !S.research.busy) {
               S.research.load(!!info.firstMount && !S.research.rs);
             }
-          } else if (tabId === 'audit') {
-            renderAuditPanel();
+          } else if (tabId === 'sector') {
+            renderSectorPanel();
+            if (!S.trackRaw) loadSector(false);
           }
         },
       });
       workbench.bind(S.wb);
 
-      // ---- 板块轮动全量轨迹（默认 tab 或 evo 激活后才拉，60s 缓存）
       const loadSector = async (force) => {
         if (!S.alive) return;
         if (!force && S.trackRaw && (Date.now() - S.trackAt < TRACK_TTL_MS)) {
@@ -341,6 +316,7 @@ export default {
         }
       };
 
+      let bgSeq = 0;
       const load = async (force) => {
         if (!S.alive || S.loading) return;
         S.loading = true;
@@ -364,28 +340,37 @@ export default {
           take('breadth', br, '广度880');
           take('intraday', it, '盘中流水');
           take('allA', ia, '全A涨跌');
+          await Promise.all([
+            loadSpark(S.intraday && S.intraday.market_quotes),
+          ]);
+          if (!S.alive) return;
           render();
           setStatus(errs.length ? ('部分数据源读取失败 —— ' + errs.join('；')) : '');
 
           const needSector = !S.wb || workbench.hasActivated(S.wb, 'sector') || workbench.hasActivated(S.wb, 'evo');
-          const [tr] = await Promise.all([
-            api.get('/summary').catch((e) => ({ __error: errText(e) })),
-            loadSpark(S.intraday && S.intraday.market_quotes),
-            indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes),
-            hero.load(S.hero, { force, sharedSeries: S.grid && S.grid.today }),
-            needSector ? loadSector(force) : Promise.resolve(),
-          ]);
-          if (!S.alive) return;
-          if (S.hero && S.grid && S.grid.today) {
-            ['000300.SH', '399006.SZ'].forEach((ts) => {
-              if (!S.hero.aSeries[ts] && S.grid.today[ts] && S.grid.today[ts].ok) {
-                S.hero.aSeries[ts] = S.grid.today[ts];
-              }
-            });
-          }
-          take('track', tr, '板块轨迹');
-          render();
-          setStatus(errs.length ? ('部分数据源读取失败 —— ' + errs.join('；')) : '');
+          const myBg = ++bgSeq;
+          S.bgBusy = true;
+          const pSummary = api.get('/summary').catch((e) => ({ __error: errText(e) }));
+          const pGrid = indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes);
+          const pHero = hero.load(S.hero, { force, sharedSeries: S.grid && S.grid.today });
+          const pSector = needSector ? loadSector(force) : Promise.resolve();
+          Promise.all([pSummary, pGrid, pHero, pSector]).then(([tr]) => {
+            if (!S.alive || myBg !== bgSeq) return;
+            if (S.hero && S.grid && S.grid.today) {
+              ['000016.SH', '000300.SH', '000905.SH', '399006.SZ', '000688.SH'].forEach((ts) => {
+                if (!S.hero.aSeries[ts] && S.grid.today[ts] && S.grid.today[ts].ok) {
+                  S.hero.aSeries[ts] = S.grid.today[ts];
+                }
+              });
+            }
+            const bgErrs = errs.slice();
+            if (tr && tr.__error) bgErrs.push('板块轨迹：' + tr.__error);
+            else S.track = tr;
+            render();
+            setStatus(bgErrs.length ? ('部分数据源读取失败 —— ' + bgErrs.join('；')) : '');
+          }).catch(() => {}).finally(() => {
+            if (myBg === bgSeq) S.bgBusy = false;
+          });
         } finally {
           S.loading = false;
         }
@@ -406,7 +391,7 @@ export default {
             workbench.renderSummary(S.wb, {
               intraday: S.intraday, panic: S.panic, amv: S.amv, breadth: S.breadth,
             }, PANIC_CLS);
-            if (workbench.hasActivated(S.wb, 'panic')) {
+            if (workbench.hasActivated(S.wb, 'index')) {
               setHtml(S.el.holdBody, '<div class="it-split-hd">持仓（/api/p/amv/live · 只读）</div>'
                 + holdHtml(S.amv), 'hold');
             }
@@ -445,8 +430,6 @@ export default {
       S.evo = null;
       if (S.research) research.unbind(S.research);
       S.research = null;
-      if (S.audit) audit.unbind(S.audit);
-      S.audit = null;
       if (S.grid) indexgrid.unbind(S.grid);
       S.grid = null;
       S.html = Object.create(null);
@@ -455,10 +438,10 @@ export default {
 
     async refresh() {
       const S = this._it;
-      if (!S || !S.alive || S.loading) return;
+      if (!S || !S.alive || S.loading || S.bgBusy) return;
       if (!inAutoRefreshWindow()) return;
       await S.load(false);
-      if (S.research && S.wb && workbench.hasActivated(S.wb, 'research')) {
+      if (S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) {
         S.research.load(false);
       }
     },

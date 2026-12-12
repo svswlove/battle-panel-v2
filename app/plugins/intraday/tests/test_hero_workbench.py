@@ -1,10 +1,9 @@
-"""Hero Dual-Stage（双大窗 + 双向同步光标）与标签化工作台的前端单测。"""
+"""Hero Dual-Stage（非对称双大窗 + 双向同步光标）、3 分组吸顶工作台、3×3 K线双模与整卡挂载单测。"""
 
 from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -37,7 +36,12 @@ def dom_out() -> dict:
     return _node(TESTS / "hero_dom.mjs")
 
 
-def test_hero_time_and_axis_mapping(pure: dict) -> None:
+@pytest.fixture(scope="module")
+def mount_out() -> dict:
+    return _node(TESTS / "mount_dom.mjs")
+
+
+def test_hero_time_and_tight_range(pure: dict) -> None:
     t = pure["time"]
     assert t["hmValid"] is True and t["minRoundTrip"] is True
     assert t["asianXBounds"] is True and t["asianOpenRatio"] is True and t["asianInverse"] is True
@@ -50,12 +54,18 @@ def test_hero_time_and_axis_mapping(pure: dict) -> None:
     assert t["slotRoundTrip"] is True
 
     ax = pure["axis"]
-    assert ax["emptyFloor"] is True and ax["smallFloor"] is True
-    assert ax["asymScaled"] is True
-    assert ax["zeroMid"] is True and ax["topEdge"] is True and ax["botEdge"] is True
+    assert ax["emptySpan"] is True
+    assert ax["posAboveZero"] is True
+    assert ax["crossContainsZero"] is True
+    assert ax["topEdge"] is True and ax["botEdge"] is True and ax["midVal"] is True
+    assert ax["rightFullTaller"] is True
+    assert ax["ashareCount"] == 6
+    assert ax["ashareDefaults"] == ["880008.SH", "000300.SH"]
+    assert ax["asianCodes"] == ["^N225", "^KS11", "NQ=F"]
+    assert ax["usCodes"] == ["^IXIC", "^GSPC", "^DJI"]
 
 
-def test_hero_paths_scissors_and_vol(pure: dict) -> None:
+def test_hero_paths_and_vol(pure: dict) -> None:
     p = pure["paths"]
     assert p["slotMs"] == 2 and p["slotLs"] == 2
     assert p["asianMs"] == 2 and p["asianLs"] == 2
@@ -63,55 +73,61 @@ def test_hero_paths_scissors_and_vol(pure: dict) -> None:
     assert p["lookupHit"] == {"t": "09:30", "pct": 0.42}
     assert p["lookupMiss"] is None
 
-    s = pure["scissors"]
-    assert s["latest"] == {"allA": 0.65, "gz2000": 1.45, "diffPp": 0.8}
-    assert s["atZero"] == {"allA": 0.1, "gz2000": 0.3, "diffPp": 0.2}
-    assert s["missing"] == {"allA": 0.65, "gz2000": None, "diffPp": None}
-    assert s["volHasUp"] is True
-    assert s["volRatio"] == 1.25
-    assert s["volNoBaseRatio"] is None
+    v = pure["vol"]
+    assert v["volHasUp"] is True
+    assert v["volRatio"] == 1.25
+    assert v["volNoBaseRatio"] is None
 
 
-def test_indexgrid_3x3_matrix_normalization(pure: dict) -> None:
+def test_indexgrid_3x3_matrix_and_kline(pure: dict) -> None:
     m = pure["matrix"]
     assert m["promoted"] == ["880008.SH", "399303.SZ"]
     assert m["count"] == 9
     assert m["excludesAllA"] is True and m["excludesGz2000"] is True
     assert m["includesSzComp"] is True
+    assert m["klineTrimmed55"] is True
+    assert m["klineHasPaths"] is True
 
 
-def test_workbench_summary_strip(pure: dict) -> None:
+def test_workbench_summary_strip_and_turnover(pure: dict) -> None:
     wb = pure["workbench"]
-    assert wb["tabs"] == ["sector", "panic", "evo", "research", "audit"]
+    assert wb["tabs"] == ["index", "evo", "sector"]
     assert wb["stripHasPanic"] is True
     assert wb["stripHasBreadth"] is True
+    assert wb["stripHasTurnoverDiff"] is True
     assert wb["stripHasAmv"] is True
-    assert wb["stripHasSignals"] is True
     assert wb["stripNoHex"] is True
+    assert wb["turnoverClosed"] is True
+    assert wb["turnoverHas3Cards"] is True
 
 
 def test_hero_dom_dual_stage_and_bidirectional_sync(dom_out: dict) -> None:
     init = dom_out["initial"]
     assert init["panes"] == 2
+    assert init["lTitle"] is None
+    assert init["lTopDirectPills"] == 6
+    assert init["rTitle"] == "美日韩"
+    assert init["aPills"] == 6
     assert init["mode"] == "intraday"
+    assert init["modeLabels"] == ["实时", "美股"]
     assert init["preBandCount"] == 1
     assert init["asianLines"] == 3
     assert init["leftLines"] == 2
+    assert init["leftZeroLines"] == 0   # 非对称紧贴范围不含 0% 时不画零轴
     assert init["volPaths"] >= 1
-    assert init["klineLinks"] >= 2
     assert init["staleBadges"] >= 1
-    assert init["scissorsPresent"] is True
     assert init["styleInjected"] is True
 
-    ov = dom_out["overlay"]
-    assert ov["pressed"] == "true"
-    assert ov["leftLinesAfter"] == 3
-    assert ov["fetched300"] is True
+    kc = dom_out["toggleKc"]
+    assert kc["pressed"] == "true"
+    assert kc["leftLinesAfter"] == 3
+    assert kc["leftZeroLinesAfter"] == 1
+    assert kc["fetchedKc"] is True
 
     sl = dom_out["syncFromLeft"]
     assert sl["lVisible"] is True and sl["rVisible"] is True
     assert sl["lTipShown"] is True and sl["rTipShown"] is True
-    assert sl["lTipHasScissors"] is True and sl["rTipHasAsian"] is True
+    assert sl["rTipHasAsian"] is True
 
     sr = dom_out["syncFromRightPre"]
     assert sr["lVisible"] is True and sr["rVisible"] is True
@@ -124,27 +140,52 @@ def test_hero_dom_dual_stage_and_bidirectional_sync(dom_out: dict) -> None:
     assert hd["pressed"] == "false"
     assert hd["asianLinesAfterHide"] == 2
 
-    on = dom_out["overnight"]
-    assert on["mode"] == "overnight"
-    assert on["preBandCount"] == 0
-    assert on["seriesPills"] == 5
-    assert on["linesDrawn"] == 4   # ^N225 仍保持隐藏
+    us = dom_out["usMode"]
+    assert us["mode"] == "us"
+    assert us["preBandCount"] == 0
+    assert us["seriesCodes"] == ["^IXIC", "^GSPC", "^DJI"]
+    assert us["linesDrawn"] == 3
 
 
 def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
     wb = dom_out["workbench"]
     b = wb["beforeTabs"]
-    assert b["sectorVisible"] is True
-    assert b["panicHidden"] is True and b["auditHidden"] is True
+    assert b["indexVisible"] is True
+    assert b["evoHidden"] is True and b["sectorHidden"] is True
     assert b["selectedCount"] == 1
-    assert wb["activeAfter"] == "audit"
+    assert wb["activeAfter"] == "evo"
     assert wb["activations"] == [
-        {"id": "audit", "firstMount": True},
-        {"id": "panic", "firstMount": True},
-        {"id": "audit", "firstMount": False},
+        {"id": "evo", "firstMount": True},
+        {"id": "sector", "firstMount": True},
+        {"id": "evo", "firstMount": False},
     ]
     assert wb["styleInjected"] is True
-    assert wb["stripPills"] == 5
+    assert wb["stripPills"] == 4
+    assert wb["hasStickyNav"] is True
+
+
+def test_full_card_mount_and_no_audit(mount_out: dict) -> None:
+    m = mount_out["mount"]
+    assert m["hasAuditDom"] is False
+    assert m["tabs"] == ["index", "evo", "sector"]
+    assert m["researchCallsBeforeOpen"] == 0
+    assert m["turnoverKV"] >= 2
+    assert "intraday-turnover-css" in m["styles"]
+    assert "intraday-evo-css" in m["styles"]
+    assert m["heroCssInjected"] is True
+    assert m["workbenchCssInjected"] is True
+    assert m["heroGlobalCalled"] is True
+    g = m["grid"]
+    assert g["cells"] == 9 and g["kCells"] == 9
+    assert g["kBarsCalls"] == 9
+    assert g["kBodyFilled"] >= 9
+    assert g["kYellowFilled"] == 9 and g["kWhiteFilled"] == 9
+    assert g["kClickPoolLen"] == 9
+    o = m["order"]
+    assert o["navBeforePanels"] is True
+    assert o["panicBeforeHero"] is True
+    assert o["heroBeforeGrid"] is True
+    assert o["turnoverBeforeSector"] is True
 
 
 def test_file_line_counts_and_zero_bak() -> None:
@@ -157,8 +198,13 @@ def test_file_line_counts_and_zero_bak() -> None:
         fe_dir / "workbench.css.js",
         fe_dir / "workbench.js",
         fe_dir / "indexgrid_calc.js",
+        fe_dir / "indexgrid_kline.js",
         fe_dir / "indexgrid.css.js",
         fe_dir / "indexgrid.js",
+        fe_dir / "evo.css.js",
+        fe_dir / "evo_render.js",
+        fe_dir / "turnover.js",
+        fe_dir / "turnover.css.js",
         fe_dir / "sections.js",
         fe_dir / "css.js",
     ]
@@ -166,3 +212,5 @@ def test_file_line_counts_and_zero_bak() -> None:
         lines = len(p.read_text(encoding="utf-8").splitlines())
         assert lines <= 600, "%s 超过 600 行上限（实测 %d 行）" % (p.name, lines)
     assert not list(PLUGIN.rglob("*.bak*")), "不得存在 .bak 副本"
+    assert not (fe_dir / "audit.js").exists(), "audit.js 必须已物理删除"
+    assert not (fe_dir / "audit.css.js").exists(), "audit.css.js 必须已物理删除"

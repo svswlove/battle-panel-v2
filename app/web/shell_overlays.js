@@ -189,7 +189,14 @@ function bindCardJump() {
     if (!d.code) return;
     if (event.preventDefault) event.preventDefault();
     const list = (Array.isArray(d.list) && d.list.length) ? d.list : klineListOf(event.target);
-    ctxOpenKline(d.code, d.name || '', list);
+    const opts = {
+      forceMode: d.forceMode,
+      forcePeriod: d.forcePeriod,
+      viewMode: d.viewMode,
+      period: d.period,
+      intradayDate: d.intradayDate,
+    };
+    ctxOpenKline(d.code, d.name || '', list, opts);
   });
   document.addEventListener('panel:open-sector', function (event) {
     const d = (event && event.detail) || {};
@@ -204,6 +211,7 @@ function ctxIsIndexCode(code) {
 }
 
 function ctxOpenKline(code, name, list) {
+  const opts = arguments[3] || null;
   code = normalizeStockCode(code);
   if (!code) return false;
   if (window.parent !== window) {
@@ -226,7 +234,7 @@ function ctxOpenKline(code, name, list) {
     }
     if (out.length) normList = out;
   }
-  ctxCtl.openKlineOverlay(meta, code, name, normList);
+  ctxCtl.openKlineOverlay(meta, code, name, normList, opts);
   return true;
 }
 

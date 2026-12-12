@@ -13,10 +13,11 @@ const PLUGIN_DIR = join(HERE, '..', '..');
 // 1. 纯 Node 环境下（尚无 window/document）直接 import 全部 5 个前端模块：验证 import 期零 DOM 副作用
 assert.equal(typeof globalThis.document, 'undefined', 'import 前不应存在全局 document');
 
-import { injectStyle, STYLE_ID } from '../../frontend/css.js';
+import { CSS, injectStyle, STYLE_ID } from '../../frontend/css.js';
 import {
-  HERO_ZONES, buildGaugeGeometry, buildDimRulerModel, heroZoneOf, bandOf,
+  HERO_ZONES, buildGaugeGeometry, buildDimRulerModel, buildPrevComparisonModel, heroZoneOf, bandOf,
 } from '../../frontend/helpers.js';
+import { prevToneMix, buildHeroCompareBar, buildPrevRulerTrack } from '../../frontend/prev_bars.js';
 import { buildChartModel, drawChart } from '../../frontend/charts.js';
 import { renderHeroGaugeSvg, renderDimBentoCard, renderThermometer } from '../../frontend/sections.js';
 import thmMod from '../../frontend.js';
@@ -75,6 +76,8 @@ function makeSamplePayloads(opts = {}) {
   const panicSeries = hist.slice(0, 59).map((r, idx) => ({
     date: r.date,
     value: +(30 + (idx % 45)).toFixed(1),
+    median_pct: +((-1.2 + (idx % 12) * 0.25)).toFixed(2),
+    amount_ratio: +(0.82 + (idx % 10) * 0.05).toFixed(3),
   }));
   const panic = {
     ok: true,
@@ -262,12 +265,31 @@ test('JSDOM 挂载：Hero 弧形仪表 + 250 日分位标尺 + 60 日趋势 SVG 
     );
     assert.ok(host.querySelector('.thm-posture.card.pv-card .thm-do-v'));
 
-    // 维度拆解 Bento 网格 + 水平 250 日分位标尺
+    // 前一日淡色对比条：Hero 双条 + 右侧 3 张 KPI 卡 + 4 维拆解标尺
+    assert.ok(host.querySelector('.thm-hero-cmp .thm-cmp-track.is-prev .thm-cmp-fill.is-prev'), 'Hero 应渲染前日淡色对比条');
+    assert.equal(host.querySelectorAll('.thm-k .thm-mini-track.is-prev .thm-mini-fill.is-prev').length, 2, '恐慌广度与成交额应各渲染一条前日淡色条');
+    assert.ok(host.querySelector('.thm-k .thm-breadth-split.is-prev .thm-breadth-up.is-prev'), '上涨/下跌家数应渲染前日淡色涨跌占比条');
+
+    // 维度拆解 Bento 网格 + 水平 250 日分位标尺 + 前日淡色对比条与图例
     const dimCards = host.querySelectorAll('.thm-dim-card.card.pv-card');
     assert.equal(dimCards.length, 4);
+    assert.equal(host.querySelectorAll('.thm-dim-card .thm-dim-legend').length, 4, '4 张维度卡顶部应带今日/前日图例');
     const rulers = host.querySelectorAll('.thm-ruler-row');
     assert.equal(rulers.length, 15, '4 维共 15 个子项全部展示为水平分位标尺');
     assert.ok(host.querySelector('.thm-ruler-row[data-item-key="promotion"] .thm-ruler-track.is-empty'));
+    for (const key of ['up_ratio', 'zt_total', 'dt_total', 'median_pct', 'height', 'lb2plus', 'burst', 'amount', 'main_ratio']) {
+      assert.ok(
+        host.querySelector('.thm-ruler-row[data-item-key="' + key + '"] .thm-ruler-prev-track .thm-ruler-prev-fill'),
+        '维度项 ' + key + ' 应渲染前日淡色对比条'
+      );
+    }
+    for (const key of ['promotion', 'northbound', 'dev20', 'dev60', 'gap250']) {
+      assert.equal(
+        host.querySelector('.thm-ruler-row[data-item-key="' + key + '"] .thm-ruler-prev-track'),
+        null,
+        '无历史序列维度项 ' + key + ' 不得编造前日条'
+      );
+    }
 
     // 60 日趋势 SVG 图 + 玻璃渐变 + 冰点/过热参考带 + 悬浮十字光标
     const chartSvg = host.querySelector('svg.thm-chart');
@@ -337,11 +359,51 @@ test('JSDOM：/api/panic 旧行回落时恐慌与成交额标缺不补 0', async
   }
 });
 
-test('静态源码红线：零裸 hex / rgb / rgba，五文件均 <= 600 行', () => {
+test('JSDOM：无前日数据时不编造也不渲染任何前日淡色对比条', async () => {
+  const payload = makeSamplePayloads();
+  payload.emotion.history = [payload.emotion.today];
+  payload.panic.series = [];
+  payload.dims.flow_series = [];
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const host = dom.window.document.getElementById('host');
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) return payload.emotion;
+          if (url === '/api/panic') return payload.panic;
+          if (url === '/meta') return payload.meta;
+          if (url.startsWith('/dims')) return payload.dims;
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+    await thmMod.cards[0].mount(host, ctx);
+    assert.equal(host.querySelectorAll('.thm-cmp-track.is-prev').length, 0);
+    assert.equal(host.querySelectorAll('.thm-mini-track.is-prev').length, 0);
+    assert.equal(host.querySelectorAll('.thm-breadth-split.is-prev').length, 0);
+    assert.equal(host.querySelectorAll('.thm-ruler-prev-track').length, 0);
+    await thmMod.cards[0].unmount();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
+test('静态源码红线：零裸 hex / rgb / rgba，前端文件均 <= 600 行', () => {
   const files = [
     join(PLUGIN_DIR, 'frontend.js'),
     join(PLUGIN_DIR, 'frontend', 'css.js'),
     join(PLUGIN_DIR, 'frontend', 'helpers.js'),
+    join(PLUGIN_DIR, 'frontend', 'prev_bars.js'),
     join(PLUGIN_DIR, 'frontend', 'charts.js'),
     join(PLUGIN_DIR, 'frontend', 'sections.js'),
   ];
@@ -351,10 +413,27 @@ test('静态源码红线：零裸 hex / rgb / rgba，五文件均 <= 600 行', (
     assert.deepEqual(src.match(/#[0-9a-fA-F]{3,8}\b/g) || [], [], `${fp} 存在裸 hex`);
     assert.deepEqual(src.match(/rgba?\([^)]*\)/gi) || [], [], `${fp} 存在裸 rgb/rgba`);
   }
+  // 校验前日对比条虚化与悬停显现口径
+  assert.equal(prevToneMix('--temp-warm'), 'color-mix(in srgb, var(--temp-warm) 26%, var(--dim))');
+  const cssText = CSS.join('\n');
+  assert.ok(cssText.includes('.thm-ruler-prev-track{') && cssText.includes('height:2px') && cssText.includes('opacity:0.30'));
+  assert.ok(cssText.includes('.thm-ruler-row:hover .thm-ruler-prev-track{opacity:0.78}'));
+  assert.ok(cssText.includes('.thm-mini-track.is-prev{') && cssText.includes('height:2.5px') && cssText.includes('opacity:0.28'));
+  assert.ok(cssText.includes('.thm-k:hover .thm-mini-track.is-prev{opacity:0.76}'));
+  assert.ok(cssText.includes('.thm-breadth-split.is-prev{') && cssText.includes('opacity:0.26'));
+  assert.ok(cssText.includes('.thm-k:hover .thm-breadth-split.is-prev{opacity:0.72}'));
+  assert.ok(cssText.includes('.thm-cmp-track.is-prev{') && cssText.includes('height:3px') && cssText.includes('opacity:0.30'));
+  assert.ok(cssText.includes('.thm-hero-cmp:hover .thm-cmp-track.is-prev{opacity:0.78}'));
+  assert.ok(cssText.includes('.thm-cmp-leg.is-prev{color:var(--dim);opacity:0.54}'));
+  assert.ok(cssText.includes('.thm-dim-legend{font-size:0.62rem;color:var(--dim);opacity:0.58;white-space:nowrap}'));
+
   // 校验 injectStyle 函数在 JSDOM 下可正常执行且幂等
   withDom((doc) => {
     injectStyle();
     injectStyle();
     assert.equal(doc.querySelectorAll('#' + STYLE_ID).length, 1);
+    assert.equal(buildHeroCompareBar(null, null), null);
+    assert.equal(buildPrevRulerTrack({ prevHeatPct: null }), null);
+    assert.equal(buildPrevComparisonModel({}).score, null);
   });
 });

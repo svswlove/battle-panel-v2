@@ -314,7 +314,7 @@ test('JSDOM 全生命周期：主从联动、详情缓存、筛选搜索、四�
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(calls.length, countAfterSecond, '回点已缓存概念不应重复发请求');
 
-    // 点击「多股并列看盘」按钮：派发 panel:open-kline 并透传全概念成分股池
+    // 点击「多股并列看盘」按钮：派发 panel:open-kline 并透传全概念成分股池 + forceMode/forcePeriod
     let dispatchedDetail = null;
     const onOpenKline = (ev) => { dispatchedDetail = ev.detail; };
     document.addEventListener('panel:open-kline', onOpenKline);
@@ -325,6 +325,66 @@ test('JSDOM 全生命周期：主从联动、详情缓存、筛选搜索、四�
     assert.ok(dispatchedDetail);
     assert.equal(dispatchedDetail.code, '688507.SH');
     assert.deepEqual(dispatchedDetail.list.map((x) => x.code), ['688507.SH', '002896.SZ', '688017.SH', '688836.SH']);
+    assert.equal(dispatchedDetail.forceMode, 'compare');
+    assert.equal(dispatchedDetail.forcePeriod, 'd');
+
+    // 布局切换：默认分栏 -> 网格模式（隐藏详情、全宽多列）-> 点芯片不退出网格 -> 点概念卡切回分栏并展开详情
+    const wrapEl = host.querySelector('.cp-wb');
+    const splitEl = host.querySelector('.cp-split');
+    const detailEl = host.querySelector('.cp-detail');
+    const btnSplit = host.querySelector('[data-cplayout="split"]');
+    const btnGrid = host.querySelector('[data-cplayout="grid"]');
+    assert.ok(btnSplit && btnGrid, '顶部应存在分栏/网格切换按钮');
+    assert.equal(wrapEl.classList.contains('is-grid'), false);
+    assert.equal(splitEl.classList.contains('is-grid'), false);
+    assert.equal(detailEl.hidden, false);
+    assert.equal(btnSplit.classList.contains('active'), true);
+    assert.ok(CONCEPT_CSS.includes('repeat(auto-fill,minmax(300px,1fr))'));
+
+    btnGrid.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(wrapEl.classList.contains('is-grid'), true);
+    assert.equal(splitEl.classList.contains('is-grid'), true);
+    assert.equal(detailEl.hidden, true);
+    assert.equal(btnGrid.classList.contains('active'), true);
+    assert.equal(btnGrid.getAttribute('aria-pressed'), 'true');
+    assert.equal(btnSplit.classList.contains('active'), false);
+
+    // 网格模式下点击成分股芯片：不得切回分栏
+    const chipInGrid = cards[1].querySelector('[data-open-kline]');
+    chipInGrid.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(wrapEl.classList.contains('is-grid'), true, '网格模式下点芯片不应退出网格');
+
+    // 网格模式下点击第二张概念卡：切回分栏并定位展开其详情
+    let scrolledOpts = null;
+    cards[1].scrollIntoView = (opts) => { scrolledOpts = opts; };
+    cards[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(wrapEl.classList.contains('is-grid'), false);
+    assert.equal(splitEl.classList.contains('is-grid'), false);
+    assert.equal(detailEl.hidden, false);
+    assert.equal(btnSplit.classList.contains('active'), true);
+    assert.equal(cards[1].classList.contains('is-selected'), true);
+    assert.ok(detailEl.textContent.includes('三维天地'));
+    assert.deepEqual(scrolledOpts, { block: 'nearest', behavior: 'smooth' });
+
+    // 再次进入网格后点击已选中的概念卡：同样应切回分栏
+    btnGrid.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(wrapEl.classList.contains('is-grid'), true);
+    cards[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(wrapEl.classList.contains('is-grid'), false);
+    assert.equal(detailEl.hidden, false);
+
+    // 网格模式下切换至已归档标签：不主动拉取详情，直到切回分栏才展开
+    btnGrid.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    const callsBeforeGridTab = calls.length;
+    host.querySelector('[data-cptab="archived"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(calls.length, callsBeforeGridTab, '网格模式下切 tab 不应自动拉取详情');
+    assert.equal(host.querySelectorAll('.cp-mcard').length, 1);
+    host.querySelector('[data-cptab="active"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    btnSplit.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(wrapEl.classList.contains('is-grid'), false);
 
     // 搜索与筛选
     const input = host.querySelector('.cp-search input');

@@ -163,6 +163,35 @@ export const EVENT_CSS = [
   '.ev-ndetail-foot a{color:var(--accent);text-decoration:none;font-weight:600}',
   '.ev-ndetail-foot a:hover{text-decoration:underline}',
 
+  '.ev-ingest-note{font-size:0.7rem;color:var(--dim);white-space:nowrap}',
+  '.ev-ingest-note.is-warn{color:var(--warn-ink)}',
+
+  /* ---------------- 快讯居中玻璃阅读卡片（Modal Card） ---------------- */
+  '.ev-modal-scrim{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;'
+    + 'padding:24px;background:color-mix(in srgb,var(--bg) 72%,transparent);'
+    + 'backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur)}',
+  '.ev-modal-card{position:relative;width:min(680px,100%);max-height:min(82vh,720px);'
+    + 'display:flex;flex-direction:column;gap:12px;padding:20px 22px;border-radius:var(--radius-lg);'
+    + 'background:color-mix(in srgb,var(--card) 92%,transparent);'
+    + 'backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);'
+    + 'border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 26%,var(--line));'
+    + 'box-shadow:var(--shadow-pop),var(--card-hairline);color:var(--fg);overflow:hidden}',
+  '.ev-modal-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-right:36px}',
+  '.ev-modal-time{font-family:var(--font-mono);font-size:0.73rem;color:var(--dim);font-variant-numeric:tabular-nums}',
+  '.ev-modal-close{position:absolute;top:14px;right:14px;width:28px;height:28px;'
+    + 'display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-pill);'
+    + 'border:1px solid var(--line);background:var(--card2);color:var(--dim);font-size:1rem;line-height:1;cursor:pointer;'
+    + 'transition:border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard)}',
+  '.ev-modal-close:hover{border-color:var(--accent);color:var(--fg-strong);background:var(--card3)}',
+  '.ev-modal-title{font-size:1.02rem;font-weight:700;color:var(--fg-strong);line-height:1.55;word-break:break-word}',
+  '.ev-modal-body{flex:1 1 auto;overflow-y:auto;padding:12px 14px;border-radius:var(--radius-sm);'
+    + 'background:var(--card2);border:1px solid var(--line-soft);font-size:0.84rem;line-height:1.82;'
+    + 'color:var(--fg);white-space:pre-wrap;word-break:break-word}',
+  '.ev-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;'
+    + 'padding-top:8px;border-top:1px solid var(--line-soft);font-size:0.72rem;color:var(--dim)}',
+  '.ev-modal-foot a{color:var(--accent);text-decoration:none;font-weight:600}',
+  '.ev-modal-foot a:hover{text-decoration:underline}',
+
   '.ev-more-wrap{display:flex;align-items:center;justify-content:center;gap:10px;padding:6px 0}',
   '.ev-state-card{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:18px 20px;'
     + 'border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line)}',
@@ -280,9 +309,10 @@ export const EVENT_CSS = [
     + '.ev-node,.ev-gap{grid-template-columns:16px 82px minmax(0,1fr);gap:7px}.ev-detail{margin-left:18px}}',
   'html[data-userfx="off"] .ev-pulse-dot::after{animation:none;opacity:0}',
   'html[data-userfx="off"] .ev-mode-tab,html[data-userfx="off"] .ev-btn,html[data-userfx="off"] .ev-chip,'
-    + 'html[data-userfx="off"] .ev-stk-pill,html[data-userfx="off"] .ev-item,html[data-userfx="off"] .ev-node{transition:none}',
+    + 'html[data-userfx="off"] .ev-stk-pill,html[data-userfx="off"] .ev-item,html[data-userfx="off"] .ev-node,'
+    + 'html[data-userfx="off"] .ev-modal-close{transition:none}',
   '@media (prefers-reduced-motion:reduce){.ev-pulse-dot::after{animation:none;opacity:0}'
-    + '.ev-mode-tab,.ev-btn,.ev-chip,.ev-stk-pill,.ev-item,.ev-node{transition:none}}',
+    + '.ev-mode-tab,.ev-btn,.ev-chip,.ev-stk-pill,.ev-item,.ev-node,.ev-modal-close{transition:none}}',
 ].join('\n');
 
 export function ensureEventCss(doc = typeof document !== 'undefined' ? document : null) {

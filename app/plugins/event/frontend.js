@@ -20,7 +20,12 @@ import {
   esc,
   filterTimelineEvents,
   formatClockTime,
+  hasAutoIngested,
+  ingestResultText,
+  markAutoIngested,
   num,
+  readLs,
+  writeLs,
 } from './frontend/helpers.js';
 import {
   AUTO_REFRESH_MS,
@@ -28,6 +33,7 @@ import {
   NEWS_VIEWS,
   newsChipsHtml,
   newsFeedHtml,
+  newsModalHtml,
   newsTopBarHtml,
   syncNewsKlineLists,
 } from './frontend/news_view.js';
@@ -39,21 +45,8 @@ import {
 
 const LS_NEWS_VIEW = 'event_news_view_v1';
 const LS_AUTO_REFRESH = 'event_news_auto_v1';
-
-function readLs(key, fallback) {
-  try {
-    const v = localStorage.getItem(key);
-    return v === null ? fallback : v;
-  } catch (e) {
-    return fallback;
-  }
-}
-
-function writeLs(key, value) {
-  try {
-    localStorage.setItem(key, String(value));
-  } catch (e) { /* 忽略受限存储异常 */ }
-}
+const SS_AUTO_INGEST = 'event_news_auto_ingest_v1';
+const AUTO_INGEST_LAG_MIN = 75;
 
 function heroHtml(S) {
   const newsMeta = S.news.meta || {};
@@ -103,6 +96,7 @@ export default {
     slot: 'main',
     order: 17,
     refreshEvery: AUTO_REFRESH_MS,
+    refreshOffHours: true,
 
     async mount(el, ctx) {
       ensureEventCss();
@@ -123,10 +117,13 @@ export default {
           meta: null,
           rows: [],
           total: null,
-          expandedUid: '',
+          modalRow: null,
           autoRefresh: initAuto,
           lastSync: '',
           loading: false,
+          ingesting: false,
+          ingestMsg: '',
+          ingestWarn: false,
           error: null,
           reqSeq: 0,
           qTimer: null,
@@ -174,7 +171,8 @@ export default {
         + '    </div>'
         + '  </div>'
         + '  <div data-k="tl-body"></div>'
-        + '</section>';
+        + '</section>'
+        + '<div data-k="news-modal"></div>';
       el.append(root);
 
       const q = (sel) => root.querySelector(sel);
@@ -184,6 +182,7 @@ export default {
       const $newsTop = q('[data-k="news-top"]');
       const $newsChips = q('[data-k="news-chips"]');
       const $newsFeed = q('[data-k="news-feed"]');
+      const $newsModal = q('[data-k="news-modal"]');
       const $newsQ = q('[data-k="news-q"]');
       const $tlChips = q('[data-k="tl-chips"]');
       const $tlBody = q('[data-k="tl-body"]');
@@ -200,6 +199,12 @@ export default {
         setHtml($hero, heroHtml(S), 'hero');
       };
 
+      const renderModal = () => {
+        if (setHtml($newsModal, newsModalHtml(S.news.modalRow), 'news-modal')) {
+          syncNewsKlineLists($newsModal);
+        }
+      };
+
       const renderNews = () => {
         renderHero();
         setHtml($newsTop, newsTopBarHtml(S.news), 'news-top');
@@ -207,6 +212,7 @@ export default {
         if (setHtml($newsFeed, newsFeedHtml(S.news), 'news-feed')) {
           syncNewsKlineLists($newsFeed);
         }
+        renderModal();
       };
 
       const syncTimelineOpen = () => {
@@ -331,13 +337,51 @@ export default {
         }
       };
 
+      const triggerIngest = async (trigger = 'manual') => {
+        if (!S.alive || S.news.ingesting || !ctx.api || typeof ctx.api.post !== 'function') return;
+        S.news.ingesting = true;
+        S.news.ingestMsg = '';
+        S.news.ingestWarn = false;
+        renderNews();
+        let shouldReload = false;
+        try {
+          const res = await ctx.api.post('/api/news/ingest', { trigger });
+          if (!S.alive) return;
+          const info = ingestResultText(res, null);
+          S.news.ingestMsg = info.text;
+          S.news.ingestWarn = info.warn;
+          shouldReload = !!(res && res.ok);
+        } catch (err) {
+          if (!S.alive) return;
+          const info = ingestResultText(null, err);
+          S.news.ingestMsg = info.text;
+          S.news.ingestWarn = info.warn;
+        } finally {
+          if (S.alive) {
+            S.news.ingesting = false;
+            renderNews();
+          }
+        }
+        if (shouldReload && S.alive) {
+          await loadNews({ background: true });
+        }
+      };
+
       const handleNewsClick = (t) => {
+        if (t.closest('[data-news-modal-close="btn"]') || t.classList.contains('ev-modal-scrim')) {
+          S.news.modalRow = null;
+          renderModal();
+          return true;
+        }
+        if (t.closest('.ev-modal-card')) {
+          return true;
+        }
         const viewBtn = t.closest('[data-news-view]');
         if (viewBtn && !viewBtn.disabled) {
           const nextView = viewBtn.getAttribute('data-news-view') || 'major';
           if (nextView !== S.news.view) {
             S.news.view = nextView;
-            S.news.expandedUid = '';
+            S.news.modalRow = null;
             writeLs(LS_NEWS_VIEW, nextView);
             loadNews();
           }
@@ -350,7 +394,7 @@ export default {
           const nextIdx = navBtn.getAttribute('data-news-nav') === 'prev' ? idx + 1 : idx - 1;
           if (nextIdx >= 0 && nextIdx < dates.length) {
             S.news.date = dates[nextIdx];
-            S.news.expandedUid = '';
+            S.news.modalRow = null;
             loadNews();
           }
           return true;
@@ -359,6 +403,7 @@ export default {
         if (actBtn) {
           const act = actBtn.getAttribute('data-news-act');
           if (act === 'refresh') loadNews();
+          else if (act === 'ingest') triggerIngest('manual');
           else if (act === 'more') loadNews({ append: true });
           else if (act === 'toggle-auto') {
             S.news.autoRefresh = !S.news.autoRefresh;
@@ -379,8 +424,9 @@ export default {
         const card = t.closest('[data-news-uid]');
         if (card && !t.closest('[data-open-kline], a')) {
           const uid = card.getAttribute('data-news-uid') || '';
-          S.news.expandedUid = S.news.expandedUid === uid ? '' : uid;
-          renderNews();
+          const hit = S.news.rows.find((r) => String(r.uid || '') === uid) || null;
+          S.news.modalRow = hit;
+          renderModal();
           return true;
         }
         return false;
@@ -480,6 +526,15 @@ export default {
         }
       });
 
+      const onDocKeydown = (ev) => {
+        if (ev.key === 'Escape' && S.alive && S.news.modalRow) {
+          S.news.modalRow = null;
+          renderModal();
+        }
+      };
+      document.addEventListener('keydown', onDocKeydown);
+      S.onDocKeydown = onDocKeydown;
+
       S.refreshNews = async () => {
         if (!S.alive || S.tab !== 'news' || !S.news.autoRefresh || S.news.loading) return;
         const latest = S.news.meta && S.news.meta.latest_date;
@@ -490,6 +545,11 @@ export default {
       renderNews();
       renderTimeline();
       await Promise.allSettled([loadNews(), loadTimeline()]);
+      const lag = S.news.meta && S.news.meta.health && S.news.meta.health.lag_collect_min;
+      if (S.alive && typeof lag === 'number' && lag > AUTO_INGEST_LAG_MIN && !hasAutoIngested(SS_AUTO_INGEST)) {
+        markAutoIngested(SS_AUTO_INGEST);
+        void triggerIngest('page');
+      }
     },
 
     async refresh() {
@@ -501,6 +561,10 @@ export default {
     async unmount() {
       if (!this._ev) return;
       this._ev.alive = false;
+      if (this._ev.onDocKeydown && typeof document !== 'undefined') {
+        document.removeEventListener('keydown', this._ev.onDocKeydown);
+        this._ev.onDocKeydown = null;
+      }
       if (this._ev.news && this._ev.news.qTimer) {
         clearTimeout(this._ev.news.qTimer);
         this._ev.news.qTimer = null;

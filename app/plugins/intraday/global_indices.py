@@ -28,6 +28,10 @@ _GS = load_sibling_module(__file__, __package__ or "", "intraday", "global_sourc
 
 TZ_BJT = timezone(timedelta(hours=8))
 CACHE_TTL_S = 30.0
+CACHE_TTL_POSTCLOSE_S = 300.0
+CACHE_TTL_WEEKEND_S = 3600.0
+STALE_MAX_S = 86400.0
+CACHE_DISK_NAME = "global_indices_v1"
 HTTP_TIMEOUT_S = 5.0
 OVERNIGHT_SLOTS = 241
 
@@ -55,7 +59,7 @@ ASIAN_CODES: Tuple[str, ...] = ("^N225", "^KS11", "NQ=F")
 OVERNIGHT_CODES: Tuple[str, ...] = ("^IXIC", "^GSPC", "^DJI", "^N225", "^KS11")
 
 _CACHE_LOCK = threading.Lock()
-_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None}
+_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None, "bg_refreshing": False}
 
 
 def clear_cache() -> None:
@@ -63,7 +67,52 @@ def clear_cache() -> None:
     with _CACHE_LOCK:
         _CACHE["at"] = 0.0
         _CACHE["doc"] = None
+        _CACHE["bg_refreshing"] = False
     _GS.clear_rolling()
+
+
+def _effective_ttl(ctx: Any, now_dt: datetime) -> float:
+    if ctx is None:
+        return CACHE_TTL_S
+    now_bjt = now_dt.astimezone(TZ_BJT)
+    if (now_bjt.weekday() == 5 and now_bjt.hour >= 6) or now_bjt.weekday() == 6:
+        return CACHE_TTL_WEEKEND_S
+    tc = getattr(ctx, "trade_clock", None)
+    fn = getattr(tc, "postclose", None) if tc is not None else None
+    if callable(fn):
+        try:
+            if fn():
+                return CACHE_TTL_POSTCLOSE_S
+        except Exception:  # noqa: BLE001
+            pass
+    return CACHE_TTL_S
+
+
+def _disk_read(ctx: Any) -> Optional[Tuple[float, Dict[str, Any]]]:
+    reader = getattr(ctx, "cache_read", None) if ctx is not None else None
+    if not callable(reader):
+        return None
+    try:
+        raw = reader(CACHE_DISK_NAME)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return None
+    doc = raw.get("doc")
+    saved_ts = _num(raw.get("saved_ts"))
+    if not isinstance(doc, dict) or not doc.get("ok") or saved_ts is None:
+        return None
+    return saved_ts, doc
+
+
+def _disk_write(ctx: Any, doc: Dict[str, Any]) -> None:
+    writer = getattr(ctx, "cache_write", None) if ctx is not None else None
+    if not callable(writer):
+        return
+    try:
+        writer(CACHE_DISK_NAME, {"v": 1, "saved_ts": time.time(), "doc": doc})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _num(v: Any) -> Optional[float]:
@@ -636,37 +685,21 @@ def _fetch_sina_all(http_get: Callable[..., Tuple[int, str]]) -> Dict[str, Dict[
     return parse_sina_snapshots(body)
 
 
-def fetch_global_indices(
-    ctx: Any = None,
+def _fetch_live_doc(
+    ctx: Any,
     *,
-    http_get: Optional[Callable[..., Tuple[int, str]]] = None,
-    ex_fetch: Optional[Callable[..., Dict[str, Dict[str, Any]]]] = None,
-    prefer_domestic: Optional[bool] = None,
-    force: bool = False,
-    now: Optional[datetime] = None,
-    monotonic_now: Optional[Callable[[], float]] = None,
+    http_get: Optional[Callable[..., Tuple[int, str]]],
+    ex_fetch: Optional[Callable[..., Dict[str, Dict[str, Any]]]],
+    prefer_domestic: Optional[bool],
+    now_dt: datetime,
+    mono: Callable[[], float],
+    eff_ttl: float,
 ) -> Dict[str, Any]:
-    """并发拉取美日韩 6 只核心外盘指数并输出双序列（含 30s 内存 TTL 缓存与局部容错）。
-
-    生产模式（``prefer_domestic=True``，当传入 ``ctx`` 或 ``ex_fetch`` 时默认开启）：
-    - 美股现货三指数优先走国内直连主源：**eltdx 7727 独立扩展通道 → 腾讯国内直连分时** → Yahoo 兜底；
-    - 纳指期货 ``NQ=F`` 始终并行拉取 **新浪国内直连 0 秒实时 ``hf_NQ``** 缝合尾端，消除 CME 10 分钟延迟；
-    - 日韩现货由 Yahoo 补齐官方日内曲线并缝合新浪 ``b_NKY``/``b_KOSPI``，断代理时自动降级到 **eltdx 7727**。
-    """
-    mono = monotonic_now or time.monotonic
-    t_mono = float(mono())
-    if not force:
-        with _CACHE_LOCK:
-            cached = _CACHE.get("doc")
-            if cached is not None and (t_mono - float(_CACHE.get("at") or 0.0)) < CACHE_TTL_S:
-                return {**cached, "cached": True}
-
     quotes = getattr(ctx, "quotes", None) if ctx is not None else None
     getter = http_get if http_get is not None else (getattr(quotes, "http_get_text", None) if quotes is not None else None)
     ex_getter = ex_fetch if ex_fetch is not None else (getattr(quotes, "global_ex_ticks", None) if quotes is not None else None)
 
     domestic_mode = bool(prefer_domestic) if prefer_domestic is not None else (ctx is not None or ex_fetch is not None)
-    now_dt = now if isinstance(now, datetime) else datetime.now(TZ_BJT)
 
     parsed_curves: Dict[str, Dict[str, Any]] = {}
     sina_map: Dict[str, Dict[str, Any]] = {}
@@ -781,7 +814,7 @@ def fetch_global_indices(
     doc: Dict[str, Any] = {
         "ok": any_ok,
         "asof": now_dt.astimezone(TZ_BJT).strftime("%Y-%m-%d %H:%M:%S"),
-        "cache_ttl_s": int(CACHE_TTL_S),
+        "cache_ttl_s": int(eff_ttl),
         "cached": False,
         "symbols": meta_map,
         "asian_beijing": asian_beijing,
@@ -791,4 +824,99 @@ def fetch_global_indices(
         with _CACHE_LOCK:
             _CACHE["at"] = float(mono())
             _CACHE["doc"] = doc
+        _disk_write(ctx, doc)
     return doc
+
+
+def _spawn_bg_refresh(
+    ctx: Any,
+    *,
+    http_get: Optional[Callable[..., Tuple[int, str]]],
+    ex_fetch: Optional[Callable[..., Dict[str, Dict[str, Any]]]],
+    prefer_domestic: Optional[bool],
+    mono: Callable[[], float],
+    eff_ttl: float,
+) -> None:
+    with _CACHE_LOCK:
+        if _CACHE.get("bg_refreshing"):
+            return
+        _CACHE["bg_refreshing"] = True
+
+    def _worker() -> None:
+        try:
+            _fetch_live_doc(
+                ctx, http_get=http_get, ex_fetch=ex_fetch,
+                prefer_domestic=prefer_domestic, now_dt=datetime.now(TZ_BJT),
+                mono=mono, eff_ttl=eff_ttl,
+            )
+        except Exception:  # noqa: BLE001 - 后台静默刷新失败不抛出
+            pass
+        finally:
+            with _CACHE_LOCK:
+                _CACHE["bg_refreshing"] = False
+
+    threading.Thread(target=_worker, name="intraday-global-swr", daemon=True).start()
+
+
+def fetch_global_indices(
+    ctx: Any = None,
+    *,
+    http_get: Optional[Callable[..., Tuple[int, str]]] = None,
+    ex_fetch: Optional[Callable[..., Dict[str, Dict[str, Any]]]] = None,
+    prefer_domestic: Optional[bool] = None,
+    force: bool = False,
+    now: Optional[datetime] = None,
+    monotonic_now: Optional[Callable[[], float]] = None,
+    allow_swr: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """并发拉取美日韩 6 只核心外盘指数并输出双序列（含分级 TTL、盘后落盘与 SWR 后台刷新）。
+
+    生产模式（``prefer_domestic=True``，当传入 ``ctx`` 或 ``ex_fetch`` 时默认开启）：
+    - 美股现货三指数优先走国内直连主源：**eltdx 7727 独立扩展通道 → 腾讯国内直连分时** → Yahoo 兜底；
+    - 纳指期货 ``NQ=F`` 始终并行拉取 **新浪国内直连 0 秒实时 ``hf_NQ``** 缝合尾端，消除 CME 10 分钟延迟；
+    - 日韩现货由 Yahoo 补齐官方日内曲线并缝合新浪 ``b_NKY``/``b_KOSPI``，断代理时自动降级到 **eltdx 7727**。
+    """
+    mono = monotonic_now or time.monotonic
+    t_mono = float(mono())
+    now_dt = now if isinstance(now, datetime) else datetime.now(TZ_BJT)
+    eff_ttl = _effective_ttl(ctx, now_dt)
+    swr_on = (
+        bool(allow_swr) if allow_swr is not None
+        else (ctx is not None and http_get is None and ex_fetch is None)
+    )
+
+    if not force:
+        with _CACHE_LOCK:
+            cached = _CACHE.get("doc")
+            cached_at = float(_CACHE.get("at") or 0.0)
+        if cached is not None:
+            age = max(0.0, t_mono - cached_at)
+            if age < eff_ttl:
+                return {**cached, "cached": True}
+            if swr_on and age < STALE_MAX_S:
+                _spawn_bg_refresh(
+                    ctx, http_get=http_get, ex_fetch=ex_fetch,
+                    prefer_domestic=prefer_domestic, mono=mono, eff_ttl=eff_ttl,
+                )
+                return {**cached, "cached": True}
+        elif swr_on:
+            disk = _disk_read(ctx)
+            if disk is not None:
+                saved_ts, disk_doc = disk
+                saved_age = max(0.0, time.time() - saved_ts)
+                if saved_age < STALE_MAX_S:
+                    with _CACHE_LOCK:
+                        _CACHE["doc"] = disk_doc
+                        _CACHE["at"] = t_mono - saved_age
+                    if saved_age >= eff_ttl:
+                        _spawn_bg_refresh(
+                            ctx, http_get=http_get, ex_fetch=ex_fetch,
+                            prefer_domestic=prefer_domestic, mono=mono, eff_ttl=eff_ttl,
+                        )
+                    return {**disk_doc, "cached": True}
+
+    return _fetch_live_doc(
+        ctx, http_get=http_get, ex_fetch=ex_fetch,
+        prefer_domestic=prefer_domestic, now_dt=now_dt,
+        mono=mono, eff_ttl=eff_ttl,
+    )

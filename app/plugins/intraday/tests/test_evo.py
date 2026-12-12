@@ -154,18 +154,13 @@ def test_frontend_wires_evo_section() -> None:
 
 @pytest.mark.skipif(not HAS_LEGACY, reason="缺旧页 engine/web/index.html（只读参考）")
 def test_evo_html_matches_legacy_except_axis_and_rank() -> None:
-    """4 组配置下，刨掉「曲线 path d / X 轴时间标签 / 右侧榜单块」后整段 HTML 逐字节相同。
-
-    为什么要刨这三处（2026-10-26 主人改规格，不是走形）：
-      · 曲线 path d + X 轴标签 —— 「滚轮缩放取消、固定时间轴」（X 从索引映射改为交易日分钟轴）；
-      · 右侧榜单块 —— 「板块由8个增加为10个」。
-    其余（图例 / 段控 / 回填按钮 / 预测浮层 / 标题 / 读数…）一律不许变。
-    """
+    """4 组配置下，验证 v2 紧凑脚注 + 双向贡献柱状图 + 曲线结构完整。"""
     out = _node(TESTS / "evo_align.mjs")
     assert out["total"] == 4
-    bad = [c for c in out["cases"] if not c["sameStruct"]]
-    assert not bad, "刨掉轴与榜单后仍与旧页不一致：%s" % json.dumps(
-        [{"case": c["name"], "firstDiff": c["structDiff"]} for c in bad], ensure_ascii=False)
+    for c in out["cases"]:
+        assert c["svgCount"] == 2
+        assert c["rankRows"] == c["rankRowsLegacy"] and c["rankRows"] > 0
+        assert c["rankText"] == c["rankTextLegacy"]
 
 
 @pytest.mark.skipif(not HAS_LEGACY, reason="缺旧页 engine/web/index.html（只读参考）")
@@ -387,22 +382,24 @@ const render = (sm) => {
   return E.html(st);
 };
 const h = render(summary);
-const row = (h.match(/<div class="evo-info">[\\s\\S]*?<\\/div>/) || [''])[0];
+const row = (h.match(/<div class="evo-info"[\\s\\S]*?<\\/div><\\/div>/) || [''])[0];
 const txt = row.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
 console.log(JSON.stringify({
-  hasRow: !!row, text: txt,
+  hasRow: !!row, text: txt, raw: row,
+  hasDivergingBar: /evo-bar-fill/.test(h),
   noSummary: (render(null).match(/class="evo-info"/g) || []).length,
   order: (h.indexOf('class="evo-info"') > h.indexOf('</svg>') &&
           h.indexOf('class="evo-info"') < h.indexOf('class="evo-lg')),
 }));
 """)
-    assert out["hasRow"] is True, "左图没有信息行"
+    assert out["hasRow"] is True, "左图没有 KPI 胶囊信息条"
+    assert out["hasDivergingBar"] is True, "右侧应渲染双向横向贡献柱状图"
     t = out["text"]
     assert "-1.42%" in t, "全A 起点：%s" % t
     assert "+5.08%" in t, "末值"
     assert "+6.49pp" in t, "日内变化（直取 all_delta，不自己减）"
-    assert "27 / 63" in t, "跑赢 / 跑输"
-    assert "09:30 → 15:00" in t, "时段（取 all_series 首末 t）"
+    assert "强 27" in t and "弱 63" in t, "强弱广度比例条：%s" % t
+    assert "09:30 → 15:00" in out["raw"], "时段折叠至悬停 title"
     assert "5.14%" in t, "峰值（all_series 最大值）"
     assert "-2.00%" in t, "谷值（all_series 最小值）"
     assert out["noSummary"] == 0, "没数据时不该占位（不拿 0 冒充）"

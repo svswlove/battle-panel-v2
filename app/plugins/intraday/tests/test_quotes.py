@@ -174,7 +174,7 @@ console.log(JSON.stringify({
 @pytest.mark.skipif(not HAS_JSDOM, reason="缺 jsdom（OH-WorkSpace/node_modules/jsdom）")
 def test_spark_paths_present_on_first_paint() -> None:
     """真 DOM：整卡挂载后 20 条 path 全是满的（首绘即满，不存在「先空后填」窗口）。"""
-    out = _node(TESTS / "audit_dom.mjs")
+    out = _node(TESTS / "mount_dom.mjs")
     m = out["mount"]
     assert m["sparkCalls"] == 1, "spark 只取一次"
     assert m["quoteCards"] == 10, "10 个行情小卡"

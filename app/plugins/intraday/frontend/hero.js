@@ -1,50 +1,58 @@
 /**
- * intraday 卡 · 顶部 Hero Dual-Stage（左：A 股核心对照 ｜ 右：美日韩外盘联动 + 双向十字光标联动）。
+ * intraday 卡 · Hero Dual-Stage（左：A股 6 指标自由对照 ｜ 右：美日韩 实时/美股 双模 + 双向十字光标）。
  * 零裸色值、import 期零 DOM 副作用、每实例状态 + AbortController。
  */
 
-import { esc, num, pct, pp, clsIt } from './format.js';
+import { esc, pct, clsIt } from './format.js';
 import { buildSeries, cumBySlot } from './indexgrid_calc.js';
 import { injectHeroCss } from './hero.css.js';
 import {
   ASHARE_SLOTS,
   ASIAN_SPECS,
-  HERO_BASE_CODES,
+  FULL_PLOT_H,
+  HERO_ASHARE_SPECS,
   HERO_H,
   HERO_MB,
   HERO_ML,
   HERO_MR,
   HERO_MT,
-  HERO_OVERLAY_CODES,
   HERO_VOL_H,
   HERO_W,
-  OVERNIGHT_SPECS,
+  LEFT_PRICE_H,
+  LEFT_VOL_TOP,
+  US_SPECS,
   aShareSlotToTime,
   asianPointsPath,
   asianTimeAtX,
   asianX,
-  computeScissors,
   heroVolBars,
   lookupPointAtTime,
   slotAtX,
   slotLinePath,
   slotX,
-  symmetricHalfSpan,
+  tightRange,
   timeToAShareSlot,
-  yAtPct,
+  yAtRange,
 } from './hero_calc.js';
 
-const HERO_MODE_KEY = 'it_hero_mode';
+const HERO_MODE_KEY = 'it_hero_mode_v2';
 const PLOT_W = HERO_W - HERO_ML - HERO_MR;
-const PRICE_H = HERO_H - HERO_MT - HERO_MB - HERO_VOL_H - 6;
-const VOL_TOP = HERO_MT + PRICE_H + 6;
 
 const readMode = () => {
-  try { return localStorage.getItem(HERO_MODE_KEY) === 'overnight' ? 'overnight' : 'intraday'; } catch (e) { return 'intraday'; }
+  try {
+    const v = localStorage.getItem(HERO_MODE_KEY);
+    return (v === 'us' || v === 'overnight') ? 'us' : 'intraday';
+  } catch (e) { return 'intraday'; }
 };
 const writeMode = (m) => {
   try { localStorage.setItem(HERO_MODE_KEY, m); } catch (e) { /* ignore */ }
 };
+
+function defaultSelected() {
+  const m = Object.create(null);
+  HERO_ASHARE_SPECS.forEach((c) => { m[c.ts] = !!c.defaultOn; });
+  return m;
+}
 
 export function createState(host, opts) {
   const o = opts || {};
@@ -56,7 +64,7 @@ export function createState(host, opts) {
     aBase: Object.create(null),
     aDate: '',
     baseDate: '',
-    overlays: { '000300.SH': false, '399006.SZ': false },
+    selected: defaultSelected(),
     global: null,
     globalErr: '',
     mode: readMode(),
@@ -68,15 +76,14 @@ export function createState(host, opts) {
   };
 }
 
-function pillBtn(code, label, tone, valStr, valCls, pressed, interactive, attrName, tagHtml) {
+function fmtAxisPct(v) {
+  const n = Number(v);
+  if (!isFinite(n)) return '0.00%';
+  return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+}
+
+function pillBtn(code, label, tone, valStr, valCls, pressed, attrName, tagHtml) {
   const tag = tagHtml || '';
-  if (!interactive) {
-    return '<span class="it-hero-pill is-static" style="--pill-tone:' + tone + '">'
-      + '<i class="it-dot"></i>'
-      + '<span class="it-klink" data-open-kline="' + esc(code) + '" data-open-name="' + esc(label) + '">'
-      + esc(label) + '</span>'
-      + '<b class="' + valCls + '">' + esc(valStr) + '</b>' + tag + '</span>';
-  }
   return '<button type="button" class="it-hero-pill" style="--pill-tone:' + tone + '" '
     + attrName + '="' + esc(code) + '" aria-pressed="' + (pressed ? 'true' : 'false') + '">'
     + '<i class="it-dot"></i><span>' + esc(label) + '</span>'
@@ -86,48 +93,38 @@ function pillBtn(code, label, tone, valStr, valCls, pressed, interactive, attrNa
 
 function renderLeftHeader(st) {
   if (!st.dom.lHead) return;
-  const sAll = st.aSeries['880008.SH'];
-  const sGz = st.aSeries['399303.SZ'];
-  const sci = computeScissors(sAll, sGz, null);
-  const sciCls = sci.diffPp == null ? '' : (sci.diffPp >= 0 ? ' is-up' : ' is-down');
-  const sciTxt = sci.diffPp == null ? '—' : pp(sci.diffPp, 2);
-
-  const basePills = HERO_BASE_CODES.map((c) => {
+  const pills = HERO_ASHARE_SPECS.map((c) => {
+    const on = !!st.selected[c.ts];
     const s = st.aSeries[c.ts];
-    const v = (s && s.ok) ? pct(s.lastPct, 2) : '—';
+    const v = (s && s.ok) ? pct(s.lastPct, 2) : (on ? '—' : null);
     const vc = (s && s.ok) ? clsIt(s.lastPct) : '';
-    return pillBtn(c.ts, c.short, c.tone, v, vc, true, false);
-  }).join('');
-
-  const ovPills = HERO_OVERLAY_CODES.map((c) => {
-    const on = !!st.overlays[c.ts];
-    const s = st.aSeries[c.ts];
-    const v = (on && s && s.ok) ? pct(s.lastPct, 2) : null;
-    const vc = (on && s && s.ok) ? clsIt(s.lastPct) : '';
-    return pillBtn(c.ts, c.name, c.tone, v, vc, on, true, 'data-hero-ov');
+    return pillBtn(c.ts, c.name, c.tone, v, vc, on, 'data-hero-a');
   }).join('');
 
   st.dom.lHead.innerHTML = '<div class="it-hero-top">'
-    + '<div class="it-hero-title-grp"><span class="it-hero-title">A 股核心对照</span>'
-    + '<span class="it-hero-sci' + sciCls + '" title="国证2000 涨跌幅 − 全A 涨跌幅">剪刀差 ' + esc(sciTxt) + '</span>'
-    + '</div>'
-    + '<div class="it-hero-pills">' + basePills + ovPills + '</div>'
+    + '<div class="it-hero-pills">' + pills + '</div>'
     + '</div>';
 }
 
-function gridSvg(half, xLabels) {
+function gridSvg(range, plotH, xLabels) {
   const yTop = HERO_MT;
-  const yMid = yAtPct(0, half, HERO_MT, PRICE_H);
-  const yBot = HERO_MT + PRICE_H;
+  const yBot = HERO_MT + plotH;
+  const yHalf = HERO_MT + plotH / 2;
   const xEnd = HERO_W - HERO_MR;
-  const sign = half.toFixed(2);
+  const hasZero = range.lo <= 0 && range.hi >= 0;
+  const yZero = hasZero ? yAtRange(0, range, HERO_MT, plotH) : null;
+  const showZeroLbl = hasZero && (yZero - yTop) >= 12 && (yBot - yZero) >= 12;
+
   let out = '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yTop.toFixed(1) + '" x2="' + xEnd + '" y2="' + yTop.toFixed(1) + '"/>'
-    + '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yBot.toFixed(1) + '" x2="' + xEnd + '" y2="' + yBot.toFixed(1) + '"/>'
-    + '<line class="it-hero-zero-glow" x1="' + HERO_ML + '" y1="' + yMid.toFixed(1) + '" x2="' + xEnd + '" y2="' + yMid.toFixed(1) + '"/>'
-    + '<line class="it-hero-zero" x1="' + HERO_ML + '" y1="' + yMid.toFixed(1) + '" x2="' + xEnd + '" y2="' + yMid.toFixed(1) + '"/>'
-    + '<text class="it-hero-ytx" x="' + (HERO_ML - 5) + '" y="' + (yTop + 4).toFixed(1) + '" text-anchor="end">+' + sign + '%</text>'
-    + '<text class="it-hero-ytx" x="' + (HERO_ML - 5) + '" y="' + (yMid + 3).toFixed(1) + '" text-anchor="end">0.00%</text>'
-    + '<text class="it-hero-ytx" x="' + (HERO_ML - 5) + '" y="' + (yBot + 2).toFixed(1) + '" text-anchor="end">-' + sign + '%</text>';
+    + '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yHalf.toFixed(1) + '" x2="' + xEnd + '" y2="' + yHalf.toFixed(1) + '"/>'
+    + '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yBot.toFixed(1) + '" x2="' + xEnd + '" y2="' + yBot.toFixed(1) + '"/>';
+  if (hasZero) {
+    out += '<line class="it-hero-zero-glow" x1="' + HERO_ML + '" y1="' + yZero.toFixed(1) + '" x2="' + xEnd + '" y2="' + yZero.toFixed(1) + '"/>'
+      + '<line class="it-hero-zero" x1="' + HERO_ML + '" y1="' + yZero.toFixed(1) + '" x2="' + xEnd + '" y2="' + yZero.toFixed(1) + '"/>';
+  }
+  out += '<text class="it-hero-ytx" x="' + (HERO_ML - 5) + '" y="' + (yTop + 4).toFixed(1) + '" text-anchor="end">' + fmtAxisPct(range.hi) + '</text>'
+    + (showZeroLbl ? '<text class="it-hero-ytx it-hero-ytx-zero" x="' + (HERO_ML - 5) + '" y="' + (yZero + 3).toFixed(1) + '" text-anchor="end">0.00%</text>' : '')
+    + '<text class="it-hero-ytx" x="' + (HERO_ML - 5) + '" y="' + (yBot + 2).toFixed(1) + '" text-anchor="end">' + fmtAxisPct(range.lo) + '</text>';
   xLabels.forEach((lbl) => {
     out += '<text class="it-hero-xtx" x="' + lbl.x.toFixed(1) + '" y="' + (HERO_H - 5) + '" text-anchor="' + lbl.anchor + '">' + esc(lbl.text) + '</text>';
   });
@@ -136,30 +133,32 @@ function gridSvg(half, xLabels) {
 
 function renderLeftChart(st) {
   if (!st.dom.lSvg) return;
-  const sAll = st.aSeries['880008.SH'];
-  const sGz = st.aSeries['399303.SZ'];
+  const activeSpecs = HERO_ASHARE_SPECS.filter((c) => !!st.selected[c.ts]);
   const spanInputs = [];
-  if (sAll && sAll.ok) spanInputs.push(sAll.pct);
-  if (sGz && sGz.ok) spanInputs.push(sGz.pct);
-  HERO_OVERLAY_CODES.forEach((c) => {
-    if (st.overlays[c.ts] && st.aSeries[c.ts] && st.aSeries[c.ts].ok) {
-      spanInputs.push(st.aSeries[c.ts].pct);
-    }
-  });
-  const half = symmetricHalfSpan(spanInputs);
-  const vol = heroVolBars(sAll, sGz, st.aBase['880008.SH'], HERO_ML, PLOT_W, VOL_TOP, HERO_VOL_H);
-
-  const pAll = (sAll && sAll.ok) ? slotLinePath(sAll.pct, half, HERO_ML, PLOT_W, HERO_MT, PRICE_H) : '';
-  const pGz = (sGz && sGz.ok) ? slotLinePath(sGz.pct, half, HERO_ML, PLOT_W, HERO_MT, PRICE_H) : '';
-  let ovPaths = '';
-  HERO_OVERLAY_CODES.forEach((c) => {
+  activeSpecs.forEach((c) => {
     const s = st.aSeries[c.ts];
-    if (!st.overlays[c.ts] || !s || !s.ok) return;
-    const d = slotLinePath(s.pct, half, HERO_ML, PLOT_W, HERO_MT, PRICE_H);
-    if (d) ovPaths += '<path class="it-hero-line" d="' + d + '" stroke="' + c.tone + '" stroke-width="1.3" stroke-opacity="0.9"/>';
+    if (s && s.ok) spanInputs.push(s.pct);
+  });
+  const range = tightRange(spanInputs);
+  const sPrimary = st.aSeries['880008.SH'];
+  const sFallback = activeSpecs.map((c) => st.aSeries[c.ts]).find((s) => s && s.ok && s.maxAmt > 0) || null;
+  const vol = heroVolBars(sPrimary, sFallback, st.aBase['880008.SH'], HERO_ML, PLOT_W, LEFT_VOL_TOP, HERO_VOL_H);
+
+  let lines = '';
+  const pathLens = [];
+  // 先画非全A，最后画全A（主线置于最顶层）
+  const ordered = activeSpecs.slice().sort((a, b) => (a.ts === '880008.SH' ? 1 : (b.ts === '880008.SH' ? -1 : 0)));
+  ordered.forEach((c) => {
+    const s = st.aSeries[c.ts];
+    if (!s || !s.ok) return;
+    const d = slotLinePath(s.pct, range, HERO_ML, PLOT_W, HERO_MT, LEFT_PRICE_H);
+    if (!d) return;
+    pathLens.push(c.ts + ':' + d.length);
+    const sw = c.ts === '880008.SH' ? '2.1' : '1.6';
+    lines += '<path class="it-hero-line" data-code="' + esc(c.ts) + '" d="' + d + '" stroke="' + c.tone + '" stroke-width="' + sw + '"/>';
   });
 
-  const sig = [half, pAll.length, pGz.length, ovPaths.length, vol.up.length, vol.down.length].join('|');
+  const sig = [range.lo, range.hi, pathLens.join(','), vol.up.length, vol.down.length].join('|');
   if (sig === st.sigs.L) return;
   st.sigs.L = sig;
 
@@ -170,26 +169,24 @@ function renderLeftChart(st) {
     { x: HERO_ML + PLOT_W * 0.75, anchor: 'middle', text: '14:00' },
     { x: HERO_ML + PLOT_W, anchor: 'end', text: '15:00' },
   ];
-  st.dom.lSvg.innerHTML = gridSvg(half, xLabels)
+  st.dom.lSvg.innerHTML = gridSvg(range, LEFT_PRICE_H, xLabels)
     + '<path class="it-hero-vup" d="' + vol.up + '"/>'
     + '<path class="it-hero-vdown" d="' + vol.down + '"/>'
-    + ovPaths
-    + (pGz ? '<path class="it-hero-line" d="' + pGz + '" stroke="var(--mf-orange)" stroke-width="1.8"/>' : '')
-    + (pAll ? '<path class="it-hero-line" d="' + pAll + '" stroke="var(--accent)" stroke-width="2.1"/>' : '')
+    + lines
     + '<g class="it-hero-cross" hidden><line class="it-hero-cross-v" x1="0" y1="' + HERO_MT + '" x2="0" y2="' + (HERO_H - HERO_MB) + '"/></g>';
 
   if (st.dom.lFoot) {
     const dTxt = st.aDate ? ('数据日 ' + st.aDate) : '分时待就绪';
     const rTxt = vol.ratio != null ? (' · 较昨同刻量比 ×' + vol.ratio.toFixed(2)) : '';
-    st.dom.lFoot.innerHTML = '<span>' + esc(dTxt + rTxt) + '</span><span>底部柱：分钟成交额（红放量 / 绿缩量）</span>';
+    st.dom.lFoot.innerHTML = '<span>' + esc(dTxt + rTxt) + '</span><span>底部柱：全A分钟成交额</span>';
   }
 }
 
 function renderRightHeader(st) {
   if (!st.dom.rHead) return;
   const g = st.global;
-  const isIntra = st.mode !== 'overnight';
-  const specs = isIntra ? ASIAN_SPECS : OVERNIGHT_SPECS;
+  const isIntra = st.mode !== 'us';
+  const specs = isIntra ? ASIAN_SPECS : US_SPECS;
   const seriesMap = isIntra ? (g && g.asian_beijing && g.asian_beijing.series) : (g && g.overnight_norm && g.overnight_norm.series);
 
   const pills = specs.map((sp) => {
@@ -200,14 +197,14 @@ function renderRightHeader(st) {
     let tag = '';
     if (rec && rec.status === 'stale') tag = '<span class="it-tag-stale">' + (rec.snapshot_only ? '快照' : '陈旧') + '</span>';
     else if (rec && rec.status === 'error') tag = '<span class="it-tag-err">异常</span>';
-    return pillBtn(sp.code, sp.name, sp.tone, v, vc, on, true, 'data-hero-series', tag);
+    return pillBtn(sp.code, sp.name, sp.tone, v, vc, on, 'data-hero-series', tag);
   }).join('');
 
   st.dom.rHead.innerHTML = '<div class="it-hero-top">'
-    + '<div class="it-hero-title-grp"><span class="it-hero-title">美日韩外盘联动</span>'
+    + '<div class="it-hero-title-grp"><span class="it-hero-title">美日韩</span>'
     + '<span class="it-hero-seg">'
-    + '<button type="button" data-hero-mode="intraday" aria-pressed="' + (isIntra ? 'true' : 'false') + '">盘中同轴</button>'
-    + '<button type="button" data-hero-mode="overnight" aria-pressed="' + (!isIntra ? 'true' : 'false') + '">隔夜美股复盘</button>'
+    + '<button type="button" data-hero-mode="intraday" aria-pressed="' + (isIntra ? 'true' : 'false') + '">实时</button>'
+    + '<button type="button" data-hero-mode="us" aria-pressed="' + (!isIntra ? 'true' : 'false') + '">美股</button>'
     + '</span></div>'
     + '<div class="it-hero-pills">' + pills + '</div>'
     + '</div>';
@@ -216,8 +213,8 @@ function renderRightHeader(st) {
 function renderRightChart(st) {
   if (!st.dom.rSvg) return;
   const g = st.global;
-  const isIntra = st.mode !== 'overnight';
-  const specs = isIntra ? ASIAN_SPECS : OVERNIGHT_SPECS;
+  const isIntra = st.mode !== 'us';
+  const specs = isIntra ? ASIAN_SPECS : US_SPECS;
   const srcGroup = isIntra ? (g && g.asian_beijing) : (g && g.overnight_norm);
   const seriesMap = (srcGroup && srcGroup.series) || {};
 
@@ -229,7 +226,7 @@ function renderRightChart(st) {
     if (isIntra && Array.isArray(rec.points)) spanInputs.push(rec.points.map((p) => p.pct));
     else if (!isIntra && Array.isArray(rec.pcts)) spanInputs.push(rec.pcts);
   });
-  const half = symmetricHalfSpan(spanInputs);
+  const range = tightRange(spanInputs);
 
   let paths = '';
   specs.forEach((sp) => {
@@ -237,12 +234,12 @@ function renderRightChart(st) {
     const rec = seriesMap[sp.code];
     if (!rec) return;
     const d = isIntra
-      ? asianPointsPath(rec.points, half, HERO_ML, PLOT_W, HERO_MT, PRICE_H)
-      : slotLinePath(rec.pcts, half, HERO_ML, PLOT_W, HERO_MT, PRICE_H);
-    if (d) paths += '<path class="it-hero-line" d="' + d + '" stroke="' + sp.tone + '" stroke-width="1.8"/>';
+      ? asianPointsPath(rec.points, range, HERO_ML, PLOT_W, HERO_MT, FULL_PLOT_H)
+      : slotLinePath(rec.pcts, range, HERO_ML, PLOT_W, HERO_MT, FULL_PLOT_H);
+    if (d) paths += '<path class="it-hero-line" data-code="' + esc(sp.code) + '" d="' + d + '" stroke="' + sp.tone + '" stroke-width="1.8"/>';
   });
 
-  const sig = [isIntra ? 'I' : 'O', half, paths.length, g ? g.asof : ''].join('|');
+  const sig = [isIntra ? 'I' : 'U', range.lo, range.hi, paths.length, g ? g.asof : ''].join('|');
   if (sig === st.sigs.R) return;
   st.sigs.R = sig;
 
@@ -252,9 +249,9 @@ function renderRightChart(st) {
     const x0930 = asianX('09:30', HERO_ML, PLOT_W);
     const x1130 = asianX('11:30', HERO_ML, PLOT_W);
     const x1300 = asianX('13:00', HERO_ML, PLOT_W);
-    bands = '<rect class="it-hero-lead-band" x="' + HERO_ML + '" y="' + HERO_MT + '" width="' + (x0930 - HERO_ML).toFixed(1) + '" height="' + (HERO_H - HERO_MB - HERO_MT) + '"/>'
+    bands = '<rect class="it-hero-lead-band" x="' + HERO_ML + '" y="' + HERO_MT + '" width="' + (x0930 - HERO_ML).toFixed(1) + '" height="' + FULL_PLOT_H + '"/>'
       + '<text class="it-hero-band-lbl" x="' + ((HERO_ML + x0930) / 2).toFixed(1) + '" y="' + (HERO_MT + 10) + '" text-anchor="middle">亚盘引导带</text>'
-      + '<rect class="it-hero-lunch-band" x="' + x1130.toFixed(1) + '" y="' + HERO_MT + '" width="' + (x1300 - x1130).toFixed(1) + '" height="' + (HERO_H - HERO_MB - HERO_MT) + '"/>';
+      + '<rect class="it-hero-lunch-band" x="' + x1130.toFixed(1) + '" y="' + HERO_MT + '" width="' + (x1300 - x1130).toFixed(1) + '" height="' + FULL_PLOT_H + '"/>';
     xLabels = [
       { x: HERO_ML, anchor: 'start', text: '08:00' },
       { x: x0930, anchor: 'middle', text: '09:30' },
@@ -272,8 +269,8 @@ function renderRightChart(st) {
     ];
   }
 
-  st.dom.rSvg.innerHTML = bands + gridSvg(half, xLabels) + paths
-    + '<g class="it-hero-cross" hidden><line class="it-hero-cross-v" x1="0" y1="' + HERO_MT + '" x2="0" y2="' + (HERO_H - HERO_MB) + '"/></g>';
+  st.dom.rSvg.innerHTML = bands + gridSvg(range, FULL_PLOT_H, xLabels) + paths
+    + '<g class="it-hero-cross" hidden><line class="it-hero-cross-v" x1="0" y1="' + HERO_MT + '" x2="0" y2="' + (HERO_MT + FULL_PLOT_H) + '"/></g>';
 
   if (st.dom.rFoot) {
     const asofT = g && g.asof ? String(g.asof).slice(11, 19) : '';
@@ -281,9 +278,9 @@ function renderRightChart(st) {
     const note = st.globalErr
       ? ('外盘接口异常：' + st.globalErr)
       : (g && g.asof
-        ? ((isIntra ? '北京时间同轴 ' + dStr : '交易日进度 0%–100% 映射') + ' · 更新 ' + asofT)
+        ? ((isIntra ? '北京时间同轴 ' + dStr : '美股常规时段 0%–100%') + ' · 更新 ' + asofT)
         : '外盘数据加载中…');
-    st.dom.rFoot.innerHTML = '<span>' + esc(note) + '</span><span>Yahoo v8 · Sina 兜底</span>';
+    st.dom.rFoot.innerHTML = '<span>' + esc(note) + '</span><span>Yahoo · Sina</span>';
   }
 }
 
@@ -300,7 +297,7 @@ function applySyncCrosshair(st) {
   const placeTip = (tip, svg, vbX) => {
     if (!tip || !svg) return;
     const onRight = vbX < HERO_W * 0.55;
-    tip.style.left = onRight ? 'auto' : '50px';
+    tip.style.left = onRight ? 'auto' : '52px';
     tip.style.right = onRight ? '14px' : 'auto';
   };
 
@@ -317,38 +314,27 @@ function applySyncCrosshair(st) {
   const lx = slotX(lSlot, ASHARE_SLOTS, HERO_ML, PLOT_W);
   setCross(st.dom.lSvg, lx);
   if (st.dom.lTip) {
-    const sAll = st.aSeries['880008.SH'];
-    const sGz = st.aSeries['399303.SZ'];
-    const sci = computeScissors(sAll, sGz, lSlot);
     const phaseNote = s.phase === 'pre' ? '（亚盘早盘 · A股未开）' : (s.phase === 'lunch' ? '（A股午休）' : '');
     let rowsHtml = '';
-    HERO_BASE_CODES.forEach((c) => {
+    HERO_ASHARE_SPECS.forEach((c) => {
+      if (!st.selected[c.ts]) return;
       const ser = st.aSeries[c.ts];
       const v = (ser && ser.ok) ? ser.pct[lSlot] : null;
       rowsHtml += '<div class="it-hero-tip-r"><span class="it-hero-tip-k"><i style="--pill-tone:' + c.tone + '"></i>'
-        + esc(c.short) + '</span><b class="' + clsIt(v) + '">' + pct(v, 2) + '</b></div>';
-    });
-    HERO_OVERLAY_CODES.forEach((c) => {
-      const ser = st.aSeries[c.ts];
-      if (!st.overlays[c.ts] || !ser || !ser.ok) return;
-      const v = ser.pct[lSlot];
-      rowsHtml += '<div class="it-hero-tip-r"><span class="it-hero-tip-k"><i style="--pill-tone:' + c.tone + '"></i>'
         + esc(c.name) + '</span><b class="' + clsIt(v) + '">' + pct(v, 2) + '</b></div>';
     });
-    rowsHtml += '<div class="it-hero-tip-r"><span class="it-hero-tip-k">剪刀差</span><b class="' + clsIt(sci.diffPp) + '">'
-      + (sci.diffPp == null ? '—' : pp(sci.diffPp, 2)) + '</b></div>';
     st.dom.lTip.innerHTML = '<div class="it-hero-tip-t">' + esc(s.time || aShareSlotToTime(lSlot)) + esc(phaseNote) + '</div>' + rowsHtml;
     st.dom.lTip.hidden = false;
     placeTip(st.dom.lTip, st.dom.lSvg, lx);
   }
 
   // ---- 右大窗游标 + 浮层
-  const isIntra = st.mode !== 'overnight';
+  const isIntra = st.mode !== 'us';
   const g = st.global;
   const rx = isIntra ? asianX(s.time || '09:30', HERO_ML, PLOT_W) : slotX(lSlot, ASHARE_SLOTS, HERO_ML, PLOT_W);
   setCross(st.dom.rSvg, rx);
   if (st.dom.rTip) {
-    const specs = isIntra ? ASIAN_SPECS : OVERNIGHT_SPECS;
+    const specs = isIntra ? ASIAN_SPECS : US_SPECS;
     const sMap = isIntra ? (g && g.asian_beijing && g.asian_beijing.series) : (g && g.overnight_norm && g.overnight_norm.series);
     let rowsHtml = '';
     specs.forEach((sp) => {
@@ -366,7 +352,7 @@ function applySyncCrosshair(st) {
       rowsHtml += '<div class="it-hero-tip-r"><span class="it-hero-tip-k"><i style="--pill-tone:' + sp.tone + '"></i>'
         + esc(sp.name) + '</span><b class="' + clsIt(v) + '">' + pct(v, 2) + '</b></div>';
     });
-    const headTxt = isIntra ? ('北京时间 ' + (s.time || '09:30')) : ('交易日进度 ' + ((lSlot * 100) / (ASHARE_SLOTS - 1)).toFixed(0) + '%');
+    const headTxt = isIntra ? ('北京时间 ' + (s.time || '09:30')) : ('美股进度 ' + ((lSlot * 100) / (ASHARE_SLOTS - 1)).toFixed(0) + '%');
     st.dom.rTip.innerHTML = '<div class="it-hero-tip-t">' + esc(headTxt) + '</div>' + rowsHtml;
     st.dom.rTip.hidden = false;
     placeTip(st.dom.rTip, st.dom.rSvg, rx || HERO_ML);
@@ -412,18 +398,18 @@ export function bind(st) {
   st.host.addEventListener('click', (ev) => {
     const t = ev.target;
     if (!t || !t.closest) return;
-    const ov = t.closest('[data-hero-ov]');
-    if (ov) {
-      const code = ov.getAttribute('data-hero-ov');
-      st.overlays[code] = !st.overlays[code];
+    const ab = t.closest('[data-hero-a]');
+    if (ab) {
+      const code = ab.getAttribute('data-hero-a');
+      st.selected[code] = !st.selected[code];
       st.sigs.L = '';
       paint(st);
-      if (st.overlays[code] && !st.aSeries[code]) loadOneAShare(st, code);
+      if (st.selected[code] && !st.aSeries[code]) loadOneAShare(st, code);
       return;
     }
     const mb = t.closest('[data-hero-mode]');
     if (mb) {
-      const m = mb.getAttribute('data-hero-mode') === 'overnight' ? 'overnight' : 'intraday';
+      const m = mb.getAttribute('data-hero-mode') === 'us' ? 'us' : 'intraday';
       if (m !== st.mode) {
         st.mode = m;
         writeMode(m);
@@ -515,14 +501,13 @@ export async function load(st, opts) {
   const o = opts || {};
   const shared = o.sharedSeries || null;
   if (shared) {
-    HERO_OVERLAY_CODES.forEach((c) => {
+    HERO_ASHARE_SPECS.forEach((c) => {
       if (shared[c.ts] && shared[c.ts].ok) st.aSeries[c.ts] = shared[c.ts];
     });
   }
-  const codes = ['880008.SH', '399303.SZ'];
-  HERO_OVERLAY_CODES.forEach((c) => {
-    if (st.overlays[c.ts] && (!shared || !shared[c.ts])) codes.push(c.ts);
-  });
+  const codes = HERO_ASHARE_SPECS
+    .filter((c) => st.selected[c.ts] && (o.force || !shared || !shared[c.ts]))
+    .map((c) => c.ts);
 
   const leftPromise = Promise.all(
     codes.map((ts) => st.api.get('/api/p/kline/intraday/' + encodeURIComponent(ts)).catch(() => null)),

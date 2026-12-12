@@ -27,9 +27,9 @@
  */
 
 import { esc, num, clsUp } from './format.js';
-import { snapsOf, latestOf, chgValOf, valOf, unitOf, labelOf, lineD } from './caliber.js';
+import { snapsOf, latestOf, chgValOf, valOf, lineD } from './caliber.js';
+import { quadHtml } from './sector_quad.js';
 
-const QUAD_N = 10;          // 旧页 v6-C：固定前 10 + 后 10（去 5/10/全部 控件）
 const GRID_K = 12;          // 旧页：3 列 × 4 行
 
 /** 建立本实例的板块轮动状态（不碰 DOM）；hooks.pickBoard = 点板块→跳下方研究卡（2026-10-26） */
@@ -167,7 +167,7 @@ function gridHtml(st) {
   const desc = rows.slice().sort((a, b) => b.chg - a.chg);
   const topIn = desc.slice(0, GRID_K);                  // 前 10% · 涨幅降序（最强在左上）
   const topOut = desc.slice(-GRID_K).reverse();         // 后 10% · 涨幅升序（最弱在左上）
-  // 断点感知迷你走势：归一算法与旧页同（mn/mx/MA10），X=全序列索引，Y=旧归一映射
+  // 断点感知迷你走势：按相对 0% 真实涨跌着色，跨 0% 补零轴虚线 + 柔和面积底填充
   const spark = (series) => {
     const s = series.filter((v) => v != null);
     if (s.length < 2) return '';
@@ -182,16 +182,34 @@ function gridHtml(st) {
     const rg = (mx - mn) || 1;
     const n = series.length;
     const X = (i) => (n <= 1 ? 50 : (i / (n - 1) * 100));
-    const Y = (v) => (19 - (v - mn) / rg * 17);
+    const Y = (v) => (38 - (v - mn) / rg * 34);
     let si = 0;
     const maFull = series.map((v) => (v == null ? null : ma[si++]));   // MA 回填到原索引（含 null → 断线）
     const d = lineD(snaps, series, X, Y);
     const dm = lineD(snaps, maFull, X, Y);
-    const stroke = (s[s.length - 1] >= s[0]) ? 'var(--up)' : 'var(--down)';
-    return '<svg class="st-cell-sp" viewBox="0 0 100 20" preserveAspectRatio="none">'
+    const lastV = s[s.length - 1];
+    const stroke = lastV > 0 ? 'var(--up)' : (lastV < 0 ? 'var(--down)' : 'var(--dim)');
+    const crossZero = mn < 0 && mx > 0;
+    const y0 = Y(0);
+    const baseY = crossZero ? y0 : 40;
+    const areaD = d ? d.split(/(?=M)/).map((seg) => {
+      const segPts = seg.trim().match(/[ML]([\d.-]+),([\d.-]+)/g);
+      if (!segPts || segPts.length < 2) return '';
+      const x0 = segPts[0].slice(1).split(',')[0];
+      const x1 = segPts[segPts.length - 1].slice(1).split(',')[0];
+      return seg.trim() + ' L' + x1 + ',' + baseY.toFixed(1) + ' L' + x0 + ',' + baseY.toFixed(1) + ' Z';
+    }).filter(Boolean).join(' ') : '';
+    const zeroLine = crossZero
+      ? '<line x1="0" y1="' + y0.toFixed(1) + '" x2="100" y2="' + y0.toFixed(1)
+        + '" stroke="var(--dim)" stroke-width="0.7" stroke-dasharray="2.5 2.5" opacity="0.35"/>'
+      : '';
+    return '<svg class="st-cell-sp" viewBox="0 0 100 42" preserveAspectRatio="none">'
+      + zeroLine
+      + (areaD ? '<path d="' + areaD + '" fill="' + stroke + '" fill-opacity="0.12" stroke="none"/>' : '')
       + '<path d="' + dm + '" fill="none" stroke="' + stroke
-      + '" stroke-width="0.9" stroke-dasharray="2 1.6" opacity="0.6"/>'
-      + '<path d="' + d + '" fill="none" stroke="' + stroke + '" stroke-width="1.5"/></svg>';
+      + '" stroke-width="0.9" stroke-dasharray="2 1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>'
+      + '<path d="' + d + '" fill="none" stroke="' + stroke
+      + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   };
   const sgn = (v, d) => (v == null ? '—' : (v > 0 ? '+' : '') + num(v, d));
   const cell = (x) => '<div class="st-cell" data-act="st-goto" data-code="' + esc(x.code)
@@ -217,264 +235,13 @@ function gridHtml(st) {
     + all.length + ' → 各 ' + GRID_K + ' 格</div>';
 }
 
-// ---------------------------------------------------------------- 四象视图（旧页 4870 _stQuadHtml，156 行）
-
-function quadHtml(st) {
-  const track = st.track;
-  const latest = latestOf(track);
-  if (!latest) return '<p class="muted">四象：暂无数据</p>';
-  const wmap = (track && track.weights) || {};
-  const snaps = snapsOf(track);
-  const all = Object.keys(latest.boards || {}).map((c) => {
-    const b = latest.boards[c] || {};
-    const series = snaps.map((s) => {
-      const xx = chgValOf(s, c, st.chg);
-      const yy = valOf(track, s, c, st.cal);
-      return (xx == null || yy == null) ? null : { x: xx, y: yy };
-    }).filter(Boolean);
-    return {
-      code: c, name: b.name || c, weight: wmap[c],
-      x: chgValOf(latest, c, st.chg), y: valOf(track, latest, c, st.cal), series,
-    };
-  }).filter((r) => r.weight != null && r.weight > 0 && r.x != null && r.y != null);
-  if (!all.length) return '<p class="muted">四象：数据不足（涨幅口径缺失 / 无快照）</p>';
-
-  const n = QUAD_N;
-  const desc = all.slice().sort((a, b) => b.y - a.y);
-  const sel = [...desc.slice(0, n), ...desc.slice(-n)]
-    .filter((x, i, arr) => arr.findIndex((z) => z.code === x.code) === i);
-  const xs = all.map((r) => r.x);
-  const ys = all.map((r) => r.y);
-  let xLo = Math.min.apply(null, xs.concat([0]));
-  let xHi = Math.max.apply(null, xs.concat([0]));
-  const xp = (xHi - xLo) * 0.12 || 1; xLo -= xp; xHi += xp;
-  let yLo = Math.min.apply(null, ys.concat([0]));
-  let yHi = Math.max.apply(null, ys.concat([0]));
-  const ypd = (yHi - yLo) * 0.12 || 0.5; yLo -= ypd; yHi += ypd;
-  const W = 760, MT = 26, MB = 30, ML = 54, MR = 150, plotW = W - ML - MR, plotH = 380, H = MT + plotH + MB;
-  const X = (v) => ML + (v - xLo) / (xHi - xLo) * plotW;
-  const Y = (v) => MT + plotH * (1 - (v - yLo) / (yHi - yLo));
-  const maxW = Math.max.apply(null, all.map((r) => r.weight));
-  const k = 26 / Math.sqrt(maxW > 0 ? maxW : 1);
-  const R = (r) => Math.max(4, Math.min(26, k * Math.sqrt(Math.max(r.weight, 0.0001))));
-  const fillOf = (r) => (r.x > 0 ? 'var(--up)' : (r.x < 0 ? 'var(--down)' : 'var(--dim)'));
-  const quadOf = (r) => (r.x >= 0 ? (r.y >= 0 ? '真强' : '虚涨') : (r.y >= 0 ? '吸筹' : '真弱'));
-  const f2 = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + num(v, 2));
-  // EMA 平滑（alpha=0.3）：削 60s 采样毛刺，保留趋势走向，尾迹更直观
-  const ema = (pts2, a) => {
-    const r = [pts2[0]];
-    for (let i = 1; i < pts2.length; i++) r.push({ x: a * pts2[i].x + (1 - a) * r[i - 1].x, y: a * pts2[i].y + (1 - a) * r[i - 1].y });
-    return r;
-  };
-  // Catmull-Rom 样条：折线 → 平滑曲线，消除转折点尖角
-  const smoothD = (pts2) => {
-    if (pts2.length < 2) return '';
-    if (pts2.length === 2) return 'M' + pts2[0].x.toFixed(1) + ' ' + pts2[0].y.toFixed(1) + ' L' + pts2[1].x.toFixed(1) + ' ' + pts2[1].y.toFixed(1);
-    let d = 'M' + pts2[0].x.toFixed(1) + ' ' + pts2[0].y.toFixed(1);
-    for (let i = 0; i < pts2.length - 1; i++) {
-      const p0 = pts2[Math.max(0, i - 1)], p1 = pts2[i], p2 = pts2[i + 1], p3 = pts2[Math.min(pts2.length - 1, i + 2)];
-      const c1x = p1.x + (p2.x - p0.x) / 6, c1y = p1.y + (p2.y - p0.y) / 6;
-      const c2x = p2.x - (p3.x - p1.x) / 6, c2y = p2.y - (p3.y - p1.y) / 6;
-      d += ' C' + c1x.toFixed(1) + ' ' + c1y.toFixed(1) + ',' + c2x.toFixed(1) + ' ' + c2y.toFixed(1)
-        + ',' + p2.x.toFixed(1) + ' ' + p2.y.toFixed(1);
-    }
-    return d;
-  };
-  const ribbon = (tp, w0, w1, nn) => {
-    if (!tp || tp.length < 2) return '';
-    const segs = []; let L = 0;
-    for (let i = 1; i < tp.length; i++) {
-      const len = Math.hypot(tp[i].x - tp[i - 1].x, tp[i].y - tp[i - 1].y);
-      segs.push({ a: tp[i - 1], b: tp[i], len, s0: L }); L += len;
-    }
-    if (!(L > 0)) return '';
-    const at = (s) => {
-      let g = segs[segs.length - 1];
-      for (let i = 0; i < segs.length; i++) { if (s <= segs[i].s0 + segs[i].len) { g = segs[i]; break; } }
-      const fr = g.len > 0 ? Math.min(1, Math.max(0, (s - g.s0) / g.len)) : 0;
-      return { x: g.a.x + (g.b.x - g.a.x) * fr, y: g.a.y + (g.b.y - g.a.y) * fr };
-    };
-    const N = Math.max(8, nn || 40); const P = [];
-    for (let q = 0; q <= N; q++) { const pt = at(L * q / N); pt.t = q / N; P.push(pt); }
-    const lf = [], rt = [];
-    for (let q = 0; q <= N; q++) {
-      const a = P[Math.max(0, q - 1)], b = P[Math.min(N, q + 1)];
-      let dx = b.x - a.x, dy = b.y - a.y;
-      const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
-      const h = (w0 + (w1 - w0) * P[q].t) / 2;
-      lf.push({ x: P[q].x - dy * h, y: P[q].y + dx * h });
-      rt.push({ x: P[q].x + dy * h, y: P[q].y - dx * h });
-    }
-    return smoothD(lf) + ' ' + smoothD(rt.reverse()).replace(/^M/, 'L') + ' Z';
-  };
-  const pts = sel.map((r) => {
-    const cx = X(r.x), cy = Y(r.y), rr = R(r);
-    return { r, cx, cy, rr, q: quadOf(r) };
-  });
-  const pinOn = (code) => st.pins.indexOf(code) >= 0;
-  const LAB = Math.min(13.5, Math.max(10, plotH / Math.max(1, pts.length)));
-  const labs = pts.map((p) => ({ p, y: p.cy, pin: pinOn(p.r.code) }))
-    .sort((a, b) => (a.pin === b.pin ? a.y - b.y : (a.pin ? -1 : 1)));
-  let cur = MT + 8;
-  labs.forEach((l) => { l.y = cur; cur += LAB; });
-
-  const o = [];
-  o.push('<svg class="st-quad" viewBox="0 0 ' + W + ' ' + H
-    + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="四象气泡图 ' + sel.length + ' 个板块">');
-  // clipPath id 必须每实例唯一，否则两张卡同时在页上会互相引用对方的裁剪区
-  const clipId = 'stqClip-' + st.uid;
-  o.push('<defs><clipPath id="' + clipId + '"><rect x="' + ML + '" y="' + MT + '" width="' + plotW
-    + '" height="' + plotH + '"/></clipPath></defs>');
-  for (let t = 0; t <= 5; t++) {
-    const v = yLo + (yHi - yLo) * t / 5, y = Y(v);
-    o.push('<line class="st-grid" x1="' + ML + '" y1="' + y.toFixed(1) + '" x2="' + (ML + plotW)
-      + '" y2="' + y.toFixed(1) + '"/><text class="st-ytx" x="' + (ML - 6) + '" y="' + (y + 3).toFixed(1)
-      + '" text-anchor="end">' + v.toFixed(1) + '</text>');
-  }
-  for (let t = 0; t <= 6; t++) {
-    const v = xLo + (xHi - xLo) * t / 6, x = X(v);
-    o.push('<line class="st-grid" x1="' + x.toFixed(1) + '" y1="' + MT + '" x2="' + x.toFixed(1) + '" y2="'
-      + (MT + plotH) + '"/><text class="st-xtx" x="' + x.toFixed(1) + '" y="' + (MT + plotH + 15)
-      + '" text-anchor="middle">' + v.toFixed(1) + '</text>');
-  }
-  o.push('<line class="st-base" x1="' + X(0).toFixed(1) + '" y1="' + MT + '" x2="' + X(0).toFixed(1) + '" y2="' + (MT + plotH) + '"/>');
-  o.push('<line class="st-base" x1="' + ML + '" y1="' + Y(0).toFixed(1) + '" x2="' + (ML + plotW) + '" y2="' + Y(0).toFixed(1) + '"/>');
-  [['真强', ML + plotW - 6, MT + 13, 'end'], ['吸筹', ML + 6, MT + 13, 'start'],
-    ['真弱', ML + 6, MT + plotH - 6, 'start'], ['虚涨', ML + plotW - 6, MT + plotH - 6, 'end']]
-    .forEach(([t, x, y, an]) => o.push('<text class="st-qlab" x="' + x + '" y="' + y
-      + '" text-anchor="' + an + '">' + t + '</text>'));
-  o.push('<g clip-path="url(#' + clipId + ')">');
-  pts.forEach((p) => {
-    const tp0 = p.r.series.map((v) => (v == null ? null : { x: X(v.x), y: Y(v.y) })).filter(Boolean);
-    if (tp0.length < 2) return;
-    const tp = ema(tp0, 0.3);   // EMA 平滑，削毛刺留趋势
-    const w1 = 0.6 * p.rr, w0 = Math.max(0.7, w1 * 0.25);
-    const rib = ribbon(tp, w0, w1, 40);
-    const up = p.r.x > 0;
-    if (rib) o.push('<path class="st-trail" data-code="' + esc(p.r.code) + '" d="' + rib
-      + '" style="fill:' + (up ? 'var(--up)' : 'var(--down)') + ';opacity:0.12;pointer-events:none"/>');
-    // 双层流星（照工作台 vq-tg/vq-tf）：.st-tg 外晕滞后 0.22s / .st-tf 亮芯领先；pathLength=100 归一
-    const d2 = smoothD(tp);
-    o.push('<path class="st-tg" data-code="' + esc(p.r.code) + '" d="' + d2
-      + '" pathLength="100" style="stroke:color-mix(in srgb, ' + (up ? 'var(--up)' : 'var(--down)')
-      + ' 45%, var(--card2));opacity:0"/>');
-    o.push('<path class="st-tf" data-code="' + esc(p.r.code) + '" d="' + d2
-      + '" pathLength="100" style="stroke:' + (up ? 'var(--up)' : 'var(--down)') + ';opacity:0"/>');
-  });
-  o.push('</g>');
-  pts.forEach((p) => {
-    const on = pinOn(p.r.code);
-    const bb = latest.boards[p.r.code];
-    const ab = (bb && bb.amv_pct != null) ? num(bb.amv_pct, 2) + '%（含 v9 日衰减）' : '—';
-    const tt = esc(p.r.name) + ' ｜ 涨幅 ' + f2(p.r.x) + '% ｜ 超额 ' + f2(p.r.y) + 'pp ｜ 权重 '
-      + num(p.r.weight, 2) + '% ｜ 绝对 amv_pct ' + ab + ' ｜ ' + p.q;
-    o.push('<g class="st-bub' + (on ? ' on' : '') + '" data-code="' + esc(p.r.code)
-      + '" tabindex="0" role="button" title="' + tt + '">');
-    if (on) o.push('<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="'
-      + (p.rr + 3.5).toFixed(1) + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>');
-    o.push('<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="' + p.rr.toFixed(1)
-      + '" style="fill:' + fillOf(p.r) + ';stroke:' + fillOf(p.r) + '" fill-opacity="0.8" stroke-width="1.6"/>');
-    o.push('</g>');
-  });
-  // 钉住气泡就地标签（照预览_四象标签避让.html 正本算法：按权重降序、八向逐环 1..4 贪心避让 + 引导线）
-  (() => {
-    const nameW = (s) => {
-      let w = 0;
-      for (const ch of String(s)) w += (ch.charCodeAt(0) > 0x2E80 ? 10 : 5.8);
-      return w;
-    };
-    const hit = (a, b) => !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
-    const inPlot = (r) => r.x >= ML - 1 && r.y >= MT - 1 && r.x + r.w <= ML + plotW + 1 && r.y + r.h <= MT + plotH + 1;
-    const LBH = 10, boxes = [], placed = [];
-    pts.forEach((p) => { boxes.push({ x: p.cx - p.rr - 1.5, y: p.cy - p.rr - 1.5, w: 2 * (p.rr + 1.5), h: 2 * (p.rr + 1.5) }); });
-    const dirs = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1]];
-    pts.filter((p) => pinOn(p.r.code)).slice().sort((a, b) => b.r.weight - a.r.weight).forEach((p) => {
-      const lw = nameW(p.r.name), lh = LBH;
-      let chosen = null;
-      for (let ring = 1; ring <= 4 && !chosen; ring++) {
-        for (let d = 0; d < dirs.length && !chosen; d++) {
-          const dx = dirs[d][0], dy = dirs[d][1];
-          let gx, gy;
-          if (dx !== 0 && dy !== 0) { gx = p.cx + (p.rr * 0.72 + 4) * ring * dx; gy = p.cy + (p.rr * 0.72 + 4) * ring * dy; }
-          else { gx = p.cx + (p.rr + 6) * ring * dx; gy = p.cy + (p.rr + 6) * ring * dy; }
-          let r;
-          if (dx > 0 && dy === 0) r = { x: gx, y: gy - lh / 2 };
-          else if (dx < 0 && dy === 0) r = { x: gx - lw, y: gy - lh / 2 };
-          else if (dy < 0 && dx === 0) r = { x: gx - lw / 2, y: gy - lh };
-          else if (dy > 0 && dx === 0) r = { x: gx - lw / 2, y: gy };
-          else if (dx > 0 && dy < 0) r = { x: gx, y: gy - lh };
-          else if (dx < 0 && dy < 0) r = { x: gx - lw, y: gy - lh };
-          else if (dx > 0 && dy > 0) r = { x: gx, y: gy };
-          else r = { x: gx - lw, y: gy };
-          r.w = lw; r.h = lh;
-          if (!inPlot(r)) continue;
-          let clash = false;
-          for (let b = 0; b < boxes.length; b++) { if (hit(r, boxes[b])) { clash = true; break; } }
-          if (!clash) chosen = r;
-        }
-      }
-      if (!chosen) {   // 全冲突：甩到绘图区空白处（贴边候选），画引导线连回气泡
-        const cands = [[ML + plotW - lw - 2, p.cy - lh / 2], [ML + plotW - lw - 2, p.cy + p.rr + 8],
-          [ML + plotW - lw - 2, p.cy - p.rr - 8 - lh], [ML + 2, p.cy - lh / 2], [ML + 2, p.cy + p.rr + 8],
-          [ML + 2, p.cy - p.rr - 8 - lh], [p.cx - lw / 2, MT + 2], [p.cx - lw / 2, MT + plotH - lh - 2]];
-        for (let q = 0; q < cands.length && !chosen; q++) {
-          const rr = { x: cands[q][0], y: cands[q][1], w: lw, h: lh };
-          if (!inPlot(rr)) continue;
-          let c2 = false;
-          for (let b2 = 0; b2 < boxes.length; b2++) { if (hit(rr, boxes[b2])) { c2 = true; break; } }
-          if (!c2) chosen = rr;
-        }
-        if (!chosen) chosen = { x: ML + plotW - lw - 2, y: Math.min(MT + plotH - lh - 2, Math.max(MT + 2, p.cy - lh / 2)), w: lw, h: lh };
-      }
-      boxes.push({ x: chosen.x, y: chosen.y, w: chosen.w, h: chosen.h });
-      placed.push({ p, r: chosen });
-    });
-    placed.forEach((pl) => {
-      const p = pl.p, r = pl.r;
-      const nx = Math.max(r.x, Math.min(p.cx, r.x + r.w));
-      const ny = Math.max(r.y, Math.min(p.cy, r.y + r.h));
-      const dx = nx - p.cx, dy = ny - p.cy, dist = Math.sqrt(dx * dx + dy * dy);
-      if (dist > p.rr + 8) {
-        const ang = Math.atan2(dy, dx) || 0;
-        o.push('<line class="st-lead" x1="' + (p.cx + Math.cos(ang) * (p.rr + 2)).toFixed(1)
-          + '" y1="' + (p.cy + Math.sin(ang) * (p.rr + 2)).toFixed(1) + '" x2="' + nx.toFixed(1)
-          + '" y2="' + ny.toFixed(1) + '"/>');
-      }
-      const tx = (r.x + 1).toFixed(1), ty = (r.y + r.h / 2).toFixed(1), fill = fillOf(p.r);
-      o.push('<text class="st-blab-h" x="' + tx + '" y="' + ty + '">' + esc(p.r.name) + '</text>');
-      o.push('<text class="st-blab" x="' + tx + '" y="' + ty + '" style="fill:' + fill + '">' + esc(p.r.name) + '</text>');
-    });
-  })();
-  labs.forEach((l) => {
-    const lx = ML + plotW + 4;
-    o.push('<g class="st-ql' + (l.pin ? ' pin' : '') + '" data-code="' + esc(l.p.r.code)
-      + '" data-act="st-goto" data-goto="' + esc(l.p.r.code) + '">');
-    o.push('<rect x="' + lx + '" y="' + (l.y - LAB / 2).toFixed(1) + '" width="140" height="'
-      + LAB.toFixed(1) + '" fill="transparent"/>');
-    o.push('<text class="st-lab" x="' + (lx + 4) + '" y="' + (l.y + 3.5).toFixed(1) + '" style="fill:'
-      + fillOf(l.p.r) + '">' + esc(l.p.r.name) + ' ' + f2(l.p.r.y) + '</text>');
-    o.push('</g>');
-  });
-  o.push('</svg>');
-  const cap = (snaps.length < 2) ? ' ｜ 单点日（周末/节后）仅气泡、无尾迹' : '';
-  o.push('<div class="src">x=板块真实涨幅（流通市值' + (st.chg === 'w' ? '加权' : '等权')
-    + '，剔首日新股，%）· y=超额（amv_pct−沪深全A，pp）｜ 四象限：右上真强（涨+活跃强）· 左上吸筹（跌+活跃强）·'
-    + ' 左下真弱（跌+活跃弱）· 右下虚涨（涨+活跃弱）｜ 气泡=权重 · 色=涨幅方向 · 尾迹=当天 (x,y) 轨迹 ｜ 显示前 '
-    + QUAD_N + ' + 后 ' + QUAD_N + '（' + sel.length + '/' + all.length + '）｜ 悬停高亮看信息 · 点气泡钉住'
-    + '（钉住后就地显示板块名）· 点标签跳到下方研究卡' + cap + '</div>');
-  return o.join('');
-}
-
 // ---------------------------------------------------------------- 命中 / 高亮 / 浮层
 
-/** 旧页 5026 _stHitCode：从事件节点反查板块码 */
+/** 旧页 5026 _stHitCode：从事件节点反查板块码（支持 SVG 气泡与右侧 HTML 榜单整行） */
 export function hitCode(t) {
   if (!t || !t.closest) return null;
-  const g = t.closest('.st-bub, .st-line, .st-line-lab');
+  const g = t.closest('.st-bub, .st-line, .st-line-lab, .st-ql');
   if (g && g.dataset.code) return g.dataset.code;
-  const lab = t.closest('.st-lab');
-  const q = lab && lab.closest('.st-ql');
-  if (q && q.dataset.code) return q.dataset.code;
   return null;
 }
 
@@ -486,8 +253,8 @@ export function applyHl(st) {
   el.querySelectorAll('[data-code]').forEach((n) => {
     const k = n.getAttribute('data-code');
     const on = st.pins.indexOf(k) >= 0 || k === st.hover;
-    if (n.classList.contains('st-trail')) {   // 尾迹三档（照工作台 IDLE/DIM/ON）
-      n.style.opacity = on ? '0.5' : (any ? '0.04' : '0.12');
+    if (n.classList.contains('st-trail')) {   // 尾迹三档：静默 0.08 / 高亮 0.45 / 暗淡 0.025
+      n.style.opacity = on ? '0.45' : (any ? '0.025' : '0.08');
       return;
     }
     n.classList.toggle('dim', any && !on);

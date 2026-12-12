@@ -1019,6 +1019,7 @@ body:has(.np-drawer.on) .un-pin{display:none}
 }
 .hc-ml.ml-s{color:var(--up-ink);background:var(--up-bg);border-color:color-mix(in srgb,var(--up-solid) 40%,transparent)}
 .hc-ml.ml-a{color:var(--accent-ink);background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent-solid) 40%,transparent)}
+.hc-ml.ml-c{color:var(--warn-ink);background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn-solid) 40%,transparent)}
 .hc-sec-meta{color:var(--dim);font-family:var(--font-num)}
 
 .hc-l3{display:flex;align-items:center;flex-wrap:wrap;gap:4px}

@@ -12,11 +12,14 @@
 import { injectStyle } from './frontend/css.js';
 import {
   EMOTION_WINDOW, num, pctRank, burstRate, splitSegments, decide, bandOf,
-  heroZoneOf, buildGaugeGeometry, buildDimRulerModel, el,
+  heroZoneOf, buildGaugeGeometry, buildDimRulerModel, buildPrevComparisonModel, el,
 } from './frontend/helpers.js';
 import { renderThermometer } from './frontend/sections.js';
 
-export { num, pctRank, burstRate, splitSegments, decide, bandOf, heroZoneOf, buildGaugeGeometry, buildDimRulerModel };
+export {
+  num, pctRank, burstRate, splitSegments, decide, bandOf,
+  heroZoneOf, buildGaugeGeometry, buildDimRulerModel, buildPrevComparisonModel,
+};
 
 let activeCleanup = null;
 
@@ -123,7 +126,7 @@ export default {
         const pdates = {};
         for (const p of ((panic && panic.series) || [])) pdates[p.date] = p;
         if (panic && today && String(panic.trade_date || '') === String(today.date || '') && num(panic.value) !== null) {
-          pdates[panic.trade_date] = { date: panic.trade_date, value: panic.value };
+          pdates[panic.trade_date] = { ...(pdates[panic.trade_date] || {}), date: panic.trade_date, value: panic.value };
         }
 
         const prev = hist.length > 1 ? hist[hist.length - 2] : null;

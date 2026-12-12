@@ -410,3 +410,72 @@ def test_total_yahoo_outage_resilience_with_domestic_sources() -> None:
     assert res["asian_beijing"]["series"]["NQ=F"]["source"] == "sina"
     assert res["asian_beijing"]["series"]["NQ=F"]["points"] == [{"t": "10:15", "pct": 0.5}]
     assert res["asian_beijing"]["series"]["^KS11"]["last_pct"] == pytest.approx(-5.359, abs=1e-2)
+
+
+def test_postclose_disk_cache_swr_and_force_bypass() -> None:
+    """盘后落盘命中、过期 SWR 立即返旧并后台刷新、force=True 强制穿透。"""
+    global_indices.clear_cache()
+    ymap = _sample_yahoo_map()
+    disk: Dict[str, Any] = {}
+    calls: List[str] = []
+    bg_done = threading.Event()
+
+    def fake_get(url: str, **kwargs: Any) -> Tuple[int, str]:
+        calls.append(url)
+        if len(calls) > 6:
+            bg_done.set()
+        for enc, body in ymap.items():
+            if enc in url:
+                return 200, body
+        return 404, ""
+
+    class _PostCloseCtx:
+        trade_clock = type("TC", (), {"postclose": staticmethod(lambda: True)})()
+
+        def cache_read(self, name: str) -> Dict[str, Any]:
+            if name not in disk:
+                raise FileNotFoundError(name)
+            return disk[name]
+
+        def cache_write(self, name: str, payload: Dict[str, Any]) -> None:
+            disk[name] = payload
+
+    ctx = _PostCloseCtx()
+    clock = [2000.0]
+    fri_night = datetime(2026, 12, 11, 20, 0, tzinfo=TZ_BJT)
+
+    # 1) 冷启同步拉取并写盘
+    r1 = global_indices.fetch_global_indices(
+        ctx, http_get=fake_get, prefer_domestic=False, now=fri_night,
+        monotonic_now=lambda: clock[0], allow_swr=True,
+    )
+    assert r1["ok"] is True and r1["cached"] is False
+    assert global_indices.CACHE_DISK_NAME in disk
+    assert len(calls) == 6
+
+    # 2) 清内存模拟重启 → 命中盘后磁盘缓存（0 次外部请求）
+    global_indices.clear_cache()
+    r2 = global_indices.fetch_global_indices(
+        ctx, http_get=fake_get, prefer_domestic=False, now=fri_night,
+        monotonic_now=lambda: clock[0], allow_swr=True,
+    )
+    assert r2["cached"] is True
+    assert len(calls) == 6
+
+    # 3) 超过盘后 300s TTL 但在 24h 内 → SWR 立即返旧并后台刷新
+    clock[0] = 2400.0
+    r3 = global_indices.fetch_global_indices(
+        ctx, http_get=fake_get, prefer_domestic=False, now=fri_night,
+        monotonic_now=lambda: clock[0], allow_swr=True,
+    )
+    assert r3["cached"] is True
+    assert bg_done.wait(timeout=5.0), "SWR 应在后台触发刷新"
+
+    # 4) force=True 穿透缓存
+    n_before = len(calls)
+    r4 = global_indices.fetch_global_indices(
+        ctx, http_get=fake_get, prefer_domestic=False, force=True, now=fri_night,
+        monotonic_now=lambda: clock[0], allow_swr=True,
+    )
+    assert r4["cached"] is False
+    assert len(calls) > n_before

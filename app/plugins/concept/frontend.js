@@ -66,6 +66,7 @@ export default {
         alive: true,
         loading: false,
         view: 'active',
+        layout: 'split',
         filter: 'all',
         q: '',
         data: null,
@@ -88,6 +89,10 @@ export default {
         + '    <div class="cp-pool-tabs" role="tablist" aria-label="概念池视图" data-k="tabs"></div>'
         + '  </div>'
         + '  <div class="cp-hero-r">'
+        + '    <div class="cp-layout-seg" role="group" aria-label="布局模式" data-k="layoutSeg">'
+        + '      <button type="button" class="cp-seg-btn active" data-cplayout="split" aria-pressed="true">分栏</button>'
+        + '      <button type="button" class="cp-seg-btn" data-cplayout="grid" aria-pressed="false">网格</button>'
+        + '    </div>'
         + '    <span class="cp-upd" data-k="upd">总表更新 <b>—</b></span>'
         + '    <div class="cp-search">'
         + '      <input type="search" data-k="input" placeholder="检索概念 / 标的 / 板块…" aria-label="检索概念或标的" autocomplete="off" />'
@@ -109,6 +114,7 @@ export default {
 
       const q = (sel) => wrap.querySelector(sel);
       const $tabs = q('[data-k="tabs"]');
+      const $layoutSeg = q('[data-k="layoutSeg"]');
       const $upd = q('[data-k="upd"]');
       const $input = q('[data-k="input"]');
       const $clearQ = q('[data-cpact="clear-q"]');
@@ -121,7 +127,7 @@ export default {
       const $detail = q('[data-k="detail"]');
 
       S.el = {
-        wrap, tabs: $tabs, upd: $upd, input: $input, clearQ: $clearQ, reload: $reload,
+        wrap, tabs: $tabs, layoutSeg: $layoutSeg, upd: $upd, input: $input, clearQ: $clearQ, reload: $reload,
         status: $status, toolbar: $toolbar, body: $body, split: $split, master: $master, detail: $detail,
       };
 
@@ -224,6 +230,21 @@ export default {
         }
       };
 
+      const syncLayoutUi = () => {
+        const isGrid = S.layout === 'grid';
+        wrap.classList.toggle('is-grid', isGrid);
+        $split.classList.toggle('is-grid', isGrid);
+        $detail.hidden = isGrid;
+        if ($layoutSeg) {
+          const btns = $layoutSeg.querySelectorAll('[data-cplayout]');
+          for (let i = 0; i < btns.length; i++) {
+            const on = btns[i].getAttribute('data-cplayout') === S.layout;
+            btns[i].classList.toggle('active', on);
+            btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+          }
+        }
+      };
+
       const syncMasterSelectionClasses = () => {
         const cards = $master.querySelectorAll('.cp-mcard[data-cpselect]');
         for (let i = 0; i < cards.length; i++) {
@@ -235,6 +256,7 @@ export default {
 
       const render = () => {
         $clearQ.hidden = !S.q;
+        syncLayoutUi();
         setHtml($tabs, tabsHtml(S), 'tabs');
 
         if (!S.data) return;
@@ -251,6 +273,11 @@ export default {
 
         const slug = selected ? resolveSelectedSlug(S.view, selected, S.data) : null;
         const entry = slug ? S.detailCache.get(slug) : null;
+        if (S.layout === 'grid') {
+          const info = syncConceptKlineLists(wrap, S, filtered, null);
+          S.detailPool = info.detailPool || buildConceptStockPool(S.view, selected, S.data);
+          return;
+        }
         setHtml($detail, detailPaneHtml(S, selected, entry), 'detail');
         const info = syncConceptKlineLists(wrap, S, filtered, selected);
         S.detailPool = info.detailPool || buildConceptStockPool(S.view, selected, S.data);
@@ -317,12 +344,28 @@ export default {
       };
       S.load = load;
 
-      const selectByKey = (key) => {
-        if (!key || key === S.selectedKey) return;
-        S.selectedKey = key;
-        syncMasterSelectionClasses();
-        $detail.scrollTop = 0;
-        renderDetailOnly();
+      const selectByKey = (key, cardEl) => {
+        if (!key) return;
+        const wasGrid = S.layout === 'grid';
+        if (wasGrid) {
+          S.layout = 'split';
+          syncLayoutUi();
+        }
+        if (key !== S.selectedKey) {
+          S.selectedKey = key;
+          syncMasterSelectionClasses();
+          $detail.scrollTop = 0;
+          renderDetailOnly();
+        } else if (wasGrid) {
+          syncMasterSelectionClasses();
+          $detail.scrollTop = 0;
+          renderDetailOnly();
+        }
+        if (wasGrid && cardEl && typeof cardEl.scrollIntoView === 'function') {
+          try {
+            cardEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          } catch (e) { /* 兼容无 smooth 参数环境 */ }
+        }
       };
 
       wrap.addEventListener('click', (ev) => {
@@ -365,6 +408,8 @@ export default {
                   code: pool[0].code,
                   name: pool[0].name,
                   list: pool.length >= 2 ? pool : null,
+                  forceMode: 'compare',
+                  forcePeriod: 'd',
                 },
                 bubbles: true,
                 cancelable: true,
@@ -372,6 +417,19 @@ export default {
             }
             return;
           }
+        }
+
+        const layoutBtn = t.closest('[data-cplayout]');
+        if (layoutBtn) {
+          const nextLayout = layoutBtn.getAttribute('data-cplayout') === 'grid' ? 'grid' : 'split';
+          if (nextLayout !== S.layout) {
+            S.layout = nextLayout;
+            syncLayoutUi();
+            if (nextLayout === 'split' && S.data) {
+              renderDetailOnly();
+            }
+          }
+          return;
         }
 
         const pill = t.closest('[data-cptab]');
@@ -402,7 +460,7 @@ export default {
 
         const cardEl = t.closest('.cp-mcard[data-cpselect]');
         if (cardEl) {
-          selectByKey(cardEl.getAttribute('data-cpselect'));
+          selectByKey(cardEl.getAttribute('data-cpselect'), cardEl);
         }
       });
 
@@ -414,7 +472,7 @@ export default {
         const cardEl = t.closest('.cp-mcard[data-cpselect]');
         if (cardEl) {
           ev.preventDefault();
-          selectByKey(cardEl.getAttribute('data-cpselect'));
+          selectByKey(cardEl.getAttribute('data-cpselect'), cardEl);
         }
       });
 

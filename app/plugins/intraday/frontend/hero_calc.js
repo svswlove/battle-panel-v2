@@ -2,20 +2,23 @@
  * intraday 卡 · Hero 双大窗纯计算与 SVG 路径层（无 DOM / 无 fetch / 零裸色）。
  *
  * 承担：
- *   1. 左大窗（A 股核心对照：全A 880008.SH + 国证2000 399303.SZ + 可选叠加 000300.SH/399006.SZ）
- *      的涨跌幅折线、剪刀差计算、底部半透明量比/成交额对比柱；
- *   2. 右大窗（美日韩外盘联动：盘中同轴 08:00–15:00 vs 隔夜美股复盘 0%–100%）的坐标映射与折线；
+ *   1. 左大窗（A股：6 大核心指数自由开关 + 底部半透明量比/成交额柱）的紧贴非对称 Y 轴与折线；
+ *   2. 右大窗（美日韩：实时 08:00–15:00 同轴 vs 美股 0%–100% 进度）的满高绘图与折线；
  *   3. 双向时间轴联动（左窗 241 槽位 ↔ 右窗北京时间 HH:MM 或 0%–100% 进度）。
  */
 
 export const HERO_W = 600;
-export const HERO_H = 188;
-export const HERO_ML = 46;
+export const HERO_H = 196;
+export const HERO_ML = 48;
 export const HERO_MR = 12;
 export const HERO_MT = 12;
 export const HERO_MB = 22;
 export const HERO_VOL_H = 38;
-export const MIN_HALF_PCT = 0.5;
+export const FULL_PLOT_H = HERO_H - HERO_MT - HERO_MB;
+export const LEFT_PRICE_H = FULL_PLOT_H - HERO_VOL_H - 6;
+export const LEFT_VOL_TOP = HERO_MT + LEFT_PRICE_H + 6;
+export const MIN_RANGE_SPAN = 0.4;
+export const RANGE_PAD_RATIO = 0.10;
 export const ASHARE_SLOTS = 241;
 
 export const ASIAN_START_MIN = 8 * 60;       // 08:00
@@ -23,28 +26,28 @@ export const ASIAN_END_MIN = 15 * 60;        // 15:00
 export const ASIAN_SPAN_MIN = ASIAN_END_MIN - ASIAN_START_MIN; // 420
 export const ASHARE_OPEN_MIN = 9 * 60 + 30;  // 09:30
 
-export const HERO_BASE_CODES = [
-  { ts: '880008.SH', name: '全A', short: '全A', tone: 'var(--accent)' },
-  { ts: '399303.SZ', name: '国证2000', short: '国证2000', tone: 'var(--mf-orange)' },
+/** 左大窗 A 股 6 大核心指标（全A、沪深300 默认开，其余按需点击加载） */
+export const HERO_ASHARE_SPECS = [
+  { ts: '880008.SH', name: '全A', tone: 'var(--accent)', defaultOn: true },
+  { ts: '000016.SH', name: '上证50', tone: 'var(--mf-orange)', defaultOn: false },
+  { ts: '000300.SH', name: '沪深300', tone: 'var(--cyan-300)', defaultOn: true },
+  { ts: '000905.SH', name: '中证500', tone: 'var(--purple-300)', defaultOn: false },
+  { ts: '399006.SZ', name: '创业板', tone: 'var(--up)', defaultOn: false },
+  { ts: '000688.SH', name: '科创板', tone: 'var(--warn)', defaultOn: false },
 ];
 
-export const HERO_OVERLAY_CODES = [
-  { ts: '000300.SH', name: '沪深300', tone: 'var(--cyan-300)' },
-  { ts: '399006.SZ', name: '创业板指', tone: 'var(--purple-300)' },
-];
-
+/** 右大窗 · 实时模式（08:00–15:00 北京时间同轴） */
 export const ASIAN_SPECS = [
-  { code: '^N225', name: '日经225', tone: 'var(--up)' },
-  { code: '^KS11', name: '韩国KOSPI', tone: 'var(--cyan-300)' },
+  { code: '^N225', name: '日本', tone: 'var(--up)' },
+  { code: '^KS11', name: '韩国', tone: 'var(--cyan-300)' },
   { code: 'NQ=F', name: '纳指期货', tone: 'var(--mf-orange)' },
 ];
 
-export const OVERNIGHT_SPECS = [
+/** 右大窗 · 美股模式（仅美股三大指数，绝不塞入日韩） */
+export const US_SPECS = [
   { code: '^IXIC', name: '纳斯达克', tone: 'var(--accent)' },
   { code: '^GSPC', name: '标普500', tone: 'var(--cyan-300)' },
   { code: '^DJI', name: '道琼斯', tone: 'var(--purple-300)' },
-  { code: '^N225', name: '日经225', tone: 'var(--up)' },
-  { code: '^KS11', name: '韩国KOSPI', tone: 'var(--warn)' },
 ];
 
 const finite = (v) => {
@@ -80,7 +83,7 @@ export function asianX(hhmm, plotL, plotW) {
   return plotL + frac * plotW;
 }
 
-/** 隔夜复盘 / A 股槽位 X 像素（0..n-1 映射到 plotL..plotL+plotW） */
+/** 槽位 X 像素（0..n-1 映射到 plotL..plotL+plotW） */
 export function slotX(idx, count, plotL, plotW) {
   const n = Math.max(2, count || ASHARE_SLOTS);
   const frac = Math.max(0, Math.min(1, idx / (n - 1)));
@@ -112,7 +115,7 @@ export function timeToAShareSlot(hhmm, slots) {
   return { slot: ASHARE_SLOTS - 1, phase: 'post' };
 }
 
-/** 右窗盘中同轴 viewBox X → 北京时间 HH:MM */
+/** 右窗实时同轴 viewBox X → 北京时间 HH:MM */
 export function asianTimeAtX(vbX, plotL, plotW) {
   const frac = Math.max(0, Math.min(1, (vbX - plotL) / (plotW || 1)));
   return minToHm(ASIAN_START_MIN + frac * ASIAN_SPAN_MIN);
@@ -125,27 +128,57 @@ export function slotAtX(vbX, plotL, plotW, count) {
   return Math.round(frac * (n - 1));
 }
 
-/** 对称纵轴半幅（不低于 MIN_HALF_PCT=0.5%） */
-export function symmetricHalfSpan(arrays) {
-  let m = 0;
+/**
+ * 紧贴非对称 Y 轴范围：贴合真实 [min, max]，跨度不低于 minSpan（默认 0.4%），
+ * 上下各留 padRatio（默认 10%）边距，不强制以 0 对称。
+ */
+export function tightRange(arrays, minSpan = MIN_RANGE_SPAN, padRatio = RANGE_PAD_RATIO) {
+  let minV = Infinity;
+  let maxV = -Infinity;
   (arrays || []).forEach((arr) => {
     (arr || []).forEach((v) => {
       const n = finite(v);
-      if (n != null) m = Math.max(m, Math.abs(n));
+      if (n != null) {
+        if (n < minV) minV = n;
+        if (n > maxV) maxV = n;
+      }
     });
   });
-  const span = Math.max(MIN_HALF_PCT, m * 1.10);
-  return Math.max(MIN_HALF_PCT, Math.ceil(span * 100) / 100);
+  const floorSpan = (minSpan > 0 ? minSpan : MIN_RANGE_SPAN);
+  const ratio = (padRatio >= 0 ? padRatio : RANGE_PAD_RATIO);
+  if (!isFinite(minV) || !isFinite(maxV)) {
+    const half = Math.ceil((floorSpan / 2) * 100) / 100;
+    return { lo: -half, hi: half };
+  }
+  let baseLo = minV;
+  let baseHi = maxV;
+  const rawSpan = baseHi - baseLo;
+  if (rawSpan < floorSpan) {
+    const mid = (baseLo + baseHi) / 2;
+    baseLo = mid - floorSpan / 2;
+    baseHi = mid + floorSpan / 2;
+  }
+  const pad = (baseHi - baseLo) * ratio;
+  let lo = Math.floor((baseLo - pad) * 100) / 100;
+  let hi = Math.ceil((baseHi + pad) * 100) / 100;
+  if (hi <= lo) {
+    lo = Math.round((baseLo - floorSpan / 2) * 100) / 100;
+    hi = Math.round((baseHi + floorSpan / 2) * 100) / 100;
+  }
+  return { lo, hi };
 }
 
-export function yAtPct(val, half, plotT, plotH) {
-  const span = half > 0 ? half : MIN_HALF_PCT;
-  const k = Math.max(-1, Math.min(1, Number(val) / span));
-  return plotT + (plotH / 2) * (1 - k);
+/** 按非对称范围 {lo, hi} 将数值映射到 plotT..plotT+plotH */
+export function yAtRange(val, range, plotT, plotH) {
+  const r = (range && typeof range === 'object') ? range : { lo: -0.5, hi: 0.5 };
+  const span = r.hi - r.lo;
+  if (!(span > 0)) return plotT + plotH / 2;
+  const frac = Math.max(0, Math.min(1, (Number(val) - r.lo) / span));
+  return plotT + plotH * (1 - frac);
 }
 
 /** 槽位序列 → 连续折线 SVG path（缺值断开，不插值） */
-export function slotLinePath(vals, half, plotL, plotW, plotT, plotH) {
+export function slotLinePath(vals, range, plotL, plotW, plotT, plotH) {
   const arr = vals || [];
   const n = arr.length;
   if (n < 2) return '';
@@ -155,7 +188,7 @@ export function slotLinePath(vals, half, plotL, plotW, plotT, plotH) {
     const v = finite(arr[i]);
     if (v == null) { pen = false; continue; }
     const x = slotX(i, n, plotL, plotW).toFixed(1);
-    const y = yAtPct(v, half, plotT, plotH).toFixed(1);
+    const y = yAtRange(v, range, plotT, plotH).toFixed(1);
     d += (pen ? 'L' : 'M') + x + ' ' + y + ' ';
     pen = true;
   }
@@ -163,7 +196,7 @@ export function slotLinePath(vals, half, plotL, plotW, plotT, plotH) {
 }
 
 /** 北京时间点列 [{t, pct}] → 亚盘同轴折线 SVG path（>5min 断档则断笔） */
-export function asianPointsPath(points, half, plotL, plotW, plotT, plotH) {
+export function asianPointsPath(points, range, plotL, plotW, plotT, plotH) {
   const arr = points || [];
   if (arr.length < 2) return '';
   let d = '';
@@ -177,7 +210,7 @@ export function asianPointsPath(points, half, plotL, plotW, plotT, plotH) {
       continue;
     }
     const x = asianX(pt.t, plotL, plotW);
-    const y = yAtPct(v, half, plotT, plotH);
+    const y = yAtRange(v, range, plotT, plotH);
     const brk = prevMin == null || (m - prevMin) > 5;
     d += (brk ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
     prevMin = m;
@@ -202,22 +235,6 @@ export function lookupPointAtTime(points, hhmm, maxDiffMin) {
     if (d < bestD) { bestD = d; best = { t: pt.t, pct: v }; }
   }
   return bestD <= lim ? best : null;
-}
-
-/** 计算大小盘剪刀差（国证2000 - 全A，单位 pp） */
-export function computeScissors(allASeries, gzSeries, atSlot) {
-  const pick = (s) => {
-    if (!s || !s.ok) return null;
-    if (atSlot != null) return finite(s.pct && s.pct[atSlot]);
-    return finite(s.lastPct);
-  };
-  const a = pick(allASeries);
-  const g = pick(gzSeries);
-  return {
-    allA: a,
-    gz2000: g,
-    diffPp: (a != null && g != null) ? Math.round((g - a) * 100) / 100 : null,
-  };
 }
 
 /** 左大窗底部半透明量比/成交额对比柱（今日分钟额归一化，按量比或涨跌分色） */

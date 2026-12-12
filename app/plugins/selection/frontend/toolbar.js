@@ -12,9 +12,7 @@ export function buildCardShell(root, S, div, btn) {
   const btnModeStock = btn('sel-modebtn', '个股', { 'data-mode': 'stock' });
   const btnModeEtf = btn('sel-modebtn', 'ETF', { 'data-mode': 'etf' });
   modeWrap.append(btnModeStock, btnModeEtf);
-  const badgeDate = div('sel-badge', '—');
-  const badgeFresh = div('sel-badge', '快照 —');
-  const badgeSrc = div('sel-badge', '—');
+  const badgeFresh = div('sel-badge', '盘后快照 —');
   const sub = div('sel-sub', '');
   const grow = div('sel-grow');
   const topActs = div('sel-top-acts');
@@ -38,17 +36,34 @@ export function buildCardShell(root, S, div, btn) {
   liveSplit.append(btnLive, btnLiveCfg);
   const btnRefresh = btn('sel-btn', '刷新', { 'data-act': 'refresh' });
   topActs.append(viewWrap, btnPool, liveSplit, btnRefresh);
-  top.append(title, modeWrap, badgeDate, badgeFresh, badgeSrc, sub, grow, topActs);
+  top.append(title, modeWrap, badgeFresh, sub, grow, topActs);
 
   const status = div('sel-err'); status.hidden = true;
   const note = div('sel-warn'); note.hidden = true;
   const toast = div('sel-toast', ''); toast.hidden = true;
   const tabs = div('sel-tabs');
-  const fbar = div('sel-fbar');
+
+  // 第 3 行：合并控制条（搜索 + 筛选抽屉开关 + 纪律气泡 + 活跃条件/统计 + 排序下拉 + 多股并列K线）
+  const ctrlbar = div('sel-ctrlbar');
+  const searchWrap = document.createElement('span');
+  searchWrap.className = 'sel-search-wrap';
+  searchWrap.innerHTML = '<input type="text" class="sel-search-inp" data-search placeholder="搜代码/名称/板块" value="" aria-label="搜代码/名称/板块">'
+    + '<button type="button" class="sel-search-clr" data-act="search-clear" title="清空搜索" aria-label="清空搜索" hidden>×</button>';
+  const btnFilter = btn('sel-pill-drop sel-fbar-tog', '', {
+    'data-act': 'toggle-fbar', title: '展开或收起多维筛选抽屉', 'aria-expanded': 'false',
+  });
+  btnFilter.innerHTML = '筛选<span class="sel-caret">▾</span>';
+  const btnRegime = btn('sel-pill-tog sel-regime-btn', '纪律 ⓘ', {
+    'data-act': 'toggle-regime', title: '查看当前分组纪律与大盘防御说明', 'aria-expanded': 'false',
+  });
+  btnRegime.hidden = true;
+  const stat = div('sel-stat', '');
+  const sortBar = div('sel-sortbar');
+  ctrlbar.append(searchWrap, btnFilter, btnRegime, stat, sortBar);
+
+  const fbar = div('sel-fbar is-collapsed');
   const panels = div('sel-panels'); panels.hidden = true;
   const regime = div('sel-regime-bar'); regime.hidden = true;
-  const stat = div('sel-stat', '');
-  const sortBar = div('sel-sortbar'); sortBar.hidden = true;
   const head = div('sel-grid sel-head');
   const rows = div('sel-rows');
   const vp = div('sel-vp'); vp.append(rows);
@@ -63,12 +78,13 @@ export function buildCardShell(root, S, div, btn) {
     + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
     + '口径：信号=selectionsnap · 价=EOD 收盘 · 要点提示=v5大白话排雷与波段亮点(/api/p/score/hints_map) · 多空与净额=amv_board.db · 归属=ths_board.db。');
 
-  wrap.append(top, status, note, tabs, fbar, panels, regime, stat, sortBar, tableWrap, legend, toast, src);
+  wrap.append(top, status, note, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src);
   root.append(wrap);
   S.el = {
-    top, title, modeWrap, btnModeStock, btnModeEtf, badgeDate, badgeFresh, badgeSrc,
+    top, title, modeWrap, btnModeStock, btnModeEtf, badgeFresh,
     sub, viewWrap, btnViewCard, btnViewList, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg,
-    status, note, toast, tabs, fbar, panels, regime, stat, sortBar, head, rows, vp, tableWrap, legend, src,
+    status, note, toast, tabs, ctrlbar, searchWrap, btnFilter, btnRegime, fbar, panels, regime,
+    stat, sortBar, head, rows, vp, tableWrap, legend, src,
   };
   const stockTxt = src.textContent;
   const etfTxt = '数据源：GET /api/selection_etf（etf_snapshot_latest.json）· 只做筛选排序，不重算指标'
@@ -119,16 +135,23 @@ export function createToolbarRenderer({
     const isCard = S.viewMode === 'card';
     if (S.el.tableWrap) S.el.tableWrap.classList.toggle('is-card-view', isCard);
     if (!S.el.sortBar) return;
+    S.el.sortBar.hidden = false;
+    const cnt = (S.view || []).length;
+    const poolBtn = '<button type="button" class="sel-kline-pool" data-act="open-kline-pool"'
+      + (cnt ? '' : ' disabled')
+      + ' title="直达 K 线工作台并透传当前筛选后的全部标的（支持连续切换与多股并列）">'
+      + (cnt >= 2 ? ('多股并列 K线 (' + cnt + ')') : ('打开 K线 (' + cnt + ')')) + '</button>';
     if (!isCard) {
-      S.el.sortBar.hidden = true;
-      if (S.html.sortBar !== '') {
-        S.html.sortBar = '';
-        S.el.sortBar.innerHTML = '';
+      const html = cnt >= 2 ? poolBtn : '';
+      if (S.html.sortBar !== html) {
+        S.html.sortBar = html;
+        S.el.sortBar.innerHTML = html;
       }
       return;
     }
-    S.el.sortBar.hidden = false;
     const baseCols = (cols || (isEtf() ? COLS_ETF : COLS)).filter((c) => !!c.key);
+    const curCol = baseCols.find((c) => c.key === S.sort.key) || null;
+    const curLabel = curCol ? (curCol.label + (S.sort.dir === 1 ? ' ▼' : ' ▲')) : '默认';
     const chips = ['<button type="button" class="sel-sort-chip' + (!S.sort.key ? ' on' : '')
       + '" data-sort="" title="按默认快照顺序展示">默认</button>'];
     for (let i = 0; i < baseCols.length; i++) {
@@ -139,13 +162,13 @@ export function createToolbarRenderer({
         + '" data-sort="' + esc(c.key) + '" title="' + esc(c.tip || '点击排序') + '">'
         + esc(c.label) + arrow + '</button>');
     }
-    const cnt = (S.view || []).length;
-    const poolBtn = '<button type="button" class="sel-kline-pool" data-act="open-kline-pool"'
-      + (cnt ? '' : ' disabled')
-      + ' title="直达 K 线工作台并透传当前筛选后的全部标的（支持连续切换与多股并列）">'
-      + (cnt >= 2 ? ('多股并列 K线 (' + cnt + ')') : ('打开 K线 (' + cnt + ')')) + '</button>';
-    const html = '<span class="sel-sort-lbl">排序</span><div class="sel-sort-list">'
-      + chips.join('') + '</div>' + poolBtn;
+    const html = '<div class="sel-sort-drop">'
+      + '<button type="button" class="sel-pill-drop sel-sort-trig' + (curCol ? ' on' : '')
+      + (S.sortOpen ? ' open' : '') + '" data-act="toggle-sort" aria-expanded="'
+      + (S.sortOpen ? 'true' : 'false') + '" title="切换卡片排序维度">排序 · <b>'
+      + esc(curLabel) + '</b><span class="sel-caret">▾</span></button>'
+      + '<div class="sel-sort-pop' + (S.sortOpen ? ' open' : '') + '" role="menu">'
+      + chips.join('') + '</div></div>' + poolBtn;
     if (S.html.sortBar !== html) {
       S.html.sortBar = html;
       S.el.sortBar.innerHTML = html;
@@ -164,6 +187,7 @@ export function createToolbarRenderer({
     }
     if (S.el.btnModeStock) S.el.btnModeStock.className = 'sel-modebtn' + (isEtf() ? '' : ' on');
     if (S.el.btnModeEtf) S.el.btnModeEtf.className = 'sel-modebtn' + (isEtf() ? ' on' : '');
+    if (S.el.searchWrap) S.el.searchWrap.hidden = isEtf();
     if (isEtf()) {
       const e = S.etf || {};
       const dt = new Date();
@@ -175,15 +199,15 @@ export function createToolbarRenderer({
       S.el.btnPool.hidden = true;
       if (S.el.liveSplit) { S.el.liveSplit.style.display = 'none'; S.el.liveSplit.hidden = true; }
       if (S.el.btnLive) S.el.btnLive.style.display = 'none';
+      if (S.el.btnRegime) S.el.btnRegime.hidden = true;
       setSrc('etf');
-      S.el.badgeDate.textContent = 'ETF ' + (e.date || '—');
-      S.el.badgeFresh.textContent = e.ok ? ('快照 ' + (stale ? '旧' : 'ok')) : '不可用';
-      S.el.badgeFresh.className = 'sel-badge ' + (!e.ok ? 'bad' : (stale ? 'warn' : 'ok'));
-      S.el.badgeFresh.title = 'ETF 快照（盘后链 etf_snapshot 步产物，每日 16:50 前后覆盖）';
-      S.el.badgeSrc.textContent = 'etf_snapshot';
-      S.el.badgeSrc.title = '生成 ' + (e.generated_at || '—') + ' · 只读透传，前端只做筛选排序';
+      S.el.badgeFresh.textContent = e.ok ? ('ETF快照 · ' + (e.date || '—')) : 'ETF不可用';
+      S.el.badgeFresh.className = 'sel-badge' + (!e.ok ? ' bad' : (stale ? '' : ' ok'));
+      S.el.badgeFresh.title = 'ETF 快照（etf_snapshot 每日 16:50 前后覆盖）· 生成 ' + (e.generated_at || '—');
       const st = e.stats || {};
-      S.el.sub.textContent = '股票型 ETF 全量 ' + (st.rows != null ? st.rows : '—')
+      S.el.sub.textContent = '全量 ' + (st.rows != null ? st.rows : '—')
+        + ' 只 · ' + ((e.cats || []).length || '—') + ' 类';
+      S.el.sub.title = '股票型 ETF 全量 ' + (st.rows != null ? st.rows : '—')
         + ' 只 · 分类 ' + ((e.cats || []).length || '—') + ' 类 · 数据日 ' + (e.date || '—');
       return;
     }
@@ -196,22 +220,38 @@ export function createToolbarRenderer({
     setSrc('stock');
     const d = S.data || {};
     const fr = d.freshness || {};
-    const isLive = (d.mode || fr.mode) === 'intraday';
-    S.el.badgeDate.textContent = d.date ? ('当日 ' + d.date) : '快照 —';
-    const st = fr.state || 'unknown';
-    S.el.badgeFresh.textContent = isLive ? '盘中预估' : ('快照 ' + st);
-    S.el.badgeFresh.className = 'sel-badge ' + (isLive ? 'warn' : (st === 'fresh' ? 'ok' : (st === 'stale' ? 'bad' : 'warn')));
-    S.el.badgeFresh.title = isLive
-      ? ('盘中刷新产物：生成 ' + (((d.meta || {}).generated_at) || '—') + '（收盘后由盘后链 selectionsnap 定稿）')
-      : ('快照日 ' + (fr.snapshot_date || '—') + ' · 应产日 ' + (fr.expected_date || '—') + ' · 应产时点 ' + (fr.produce_by || '18:00'));
     const meta = d.meta || {};
-    S.el.badgeSrc.textContent = String(meta.source || '—');
-    S.el.badgeSrc.title = '生成 ' + (meta.generated_at || '—') + ' · 产物 ' + (meta.producer || '—');
+    const isLive = (d.mode || fr.mode) === 'intraday';
+    const st = fr.state || 'unknown';
+    const snapDate = d.date || fr.snapshot_date || '—';
+    const srcInfo = '来源 ' + String(meta.source || '—') + ' · 生成 ' + (meta.generated_at || '—')
+      + (meta.producer ? (' · ' + meta.producer) : '');
+    if (isLive) {
+      S.el.badgeFresh.textContent = '盘中预估 · ' + snapDate;
+      S.el.badgeFresh.className = 'sel-badge warn';
+      S.el.badgeFresh.title = '盘中刷新产物（收盘后由盘后链 selectionsnap 定稿）· ' + srcInfo;
+    } else if (st === 'fresh') {
+      S.el.badgeFresh.textContent = '盘后快照 · ' + snapDate;
+      S.el.badgeFresh.className = 'sel-badge ok';
+      S.el.badgeFresh.title = '最新盘后快照 · 快照日 ' + snapDate + ' · 应产时点 ' + (fr.produce_by || '18:00') + ' · ' + srcInfo;
+    } else if (st === 'stale') {
+      S.el.badgeFresh.textContent = '快照过期 · ' + snapDate;
+      S.el.badgeFresh.className = 'sel-badge bad';
+      S.el.badgeFresh.title = '快照日 ' + (fr.snapshot_date || '—') + ' · 应产日 ' + (fr.expected_date || '—')
+        + ' · 应产时点 ' + (fr.produce_by || '18:00') + ' · ' + srcInfo;
+    } else {
+      // 周末 / 休市 / 18:00 前盘前：冷静中性胶囊，不报假警报
+      S.el.badgeFresh.textContent = '盘后快照 · ' + snapDate;
+      S.el.badgeFresh.className = 'sel-badge';
+      S.el.badgeFresh.title = '休市/盘前状态（'
+        + (fr.today_pending ? ('今日盘后待 ' + (fr.produce_by || '18:00') + ' 后生成') : '非交易时段或交易日历未判定')
+        + '）· 快照日 ' + snapDate + ' · ' + srcInfo;
+    }
     const asof = d.asof || {};
-    S.el.sub.textContent = '信号 ' + (asof.signal_date || '—')
-      + ' · 行情 ' + (((asof.quote || [])[0]) || '—')
-      + ' · 命中 ' + (((d.stats || {}).hits) != null ? d.stats.hits : '—')
+    S.el.sub.textContent = '命中 ' + (((d.stats || {}).hits) != null ? d.stats.hits : '—')
       + ' · 打分 ' + (((d.stats || {}).scored) != null ? d.stats.scored : '—');
+    S.el.sub.title = '信号 ' + (asof.signal_date || '—')
+      + ' · 行情 ' + (((asof.quote || [])[0]) || '—') + ' · ' + srcInfo;
     const n = ((S.pool && S.pool.count) != null) ? S.pool.count : ((d.pool || {}).count || 0);
     S.el.poolCount.textContent = String(n);
     S.el.btnPool.className = 'sel-btn sel-pool-btn' + (n ? ' on' : '') + (S.panel === 'poolview' ? ' open' : '');
@@ -317,13 +357,7 @@ export function createToolbarRenderer({
         + '<button type="button" class="sel-split-r" data-panel="pin" title="设置单针长短期 RSV 阈值" aria-label="设置长短期阈值">⚙</button></div>');
     }
 
-    const q = String(S.query || '');
-    const g3 = '<span class="sel-search-wrap">'
-      + '<input type="text" class="sel-search-inp" data-search placeholder="搜代码/名称/板块" value="'
-      + esc(q) + '" aria-label="搜代码/名称/板块">'
-      + '<button type="button" class="sel-search-clr" data-act="search-clear" title="清空搜索" aria-label="清空搜索"'
-      + (q ? '' : ' hidden') + '>×</button></span>'
-      + '<button type="button" class="sel-pill-drop sel-all-btn'
+    const g3 = '<button type="button" class="sel-pill-drop sel-all-btn'
       + (S.panel === 'all' ? ' open' : '') + (actCnt ? ' on' : '')
       + '" data-panel="all" title="展开全部筛选面板，统一查看与编辑所有条件">全部筛选'
       + (actCnt ? '<b class="sel-cnt">' + actCnt + '</b>' : '')
@@ -334,30 +368,34 @@ export function createToolbarRenderer({
       + '<div class="sel-fgrp">' + g2.join('') + '</div>'
       + '<div class="sel-fgrp-end">' + g3 + '</div>';
     if (S.html.fbar !== html) {
-      const active = (typeof document !== 'undefined') ? document.activeElement : null;
-      const keepFocus = !!(active && S.el.fbar.contains(active) && active.hasAttribute && active.hasAttribute('data-search'));
-      const pos = keepFocus ? active.selectionStart : null;
       S.html.fbar = html;
       S.el.fbar.innerHTML = html;
-      if (keepFocus) {
-        const nextInp = S.el.fbar.querySelector('[data-search]');
-        if (nextInp) {
-          nextInp.focus();
-          if (pos != null && nextInp.setSelectionRange) nextInp.setSelectionRange(pos, pos);
-        }
-      }
     }
+    S.el.fbar.classList.toggle('is-collapsed', !S.fbarOpen);
+    syncSearchClear();
+  };
+
+  const syncFilterToggle = (n) => {
+    const fb = S.el.btnFilter;
+    if (!fb) return;
+    fb.classList.toggle('on', n > 0);
+    fb.classList.toggle('open', !!S.fbarOpen);
+    fb.setAttribute('aria-expanded', S.fbarOpen ? 'true' : 'false');
+    const html = '筛选' + (n > 0 ? ('<b class="sel-cnt">' + n + '</b>') : '') + '<span class="sel-caret">▾</span>';
+    if (S.html.btnFilter !== html) { S.html.btnFilter = html; fb.innerHTML = html; }
   };
 
   const syncSearchClear = () => {
-    if (!S.el.fbar) return;
-    const clr = S.el.fbar.querySelector('[data-act="search-clear"]');
-    if (clr) clr.hidden = !String(S.query || '');
-    const inp = S.el.fbar.querySelector('[data-search]');
-    if (inp && inp.value !== String(S.query || '')) inp.value = String(S.query || '');
-    const allBtn = S.el.fbar.querySelector('.sel-all-btn');
+    if (S.el.searchWrap) {
+      const clr = S.el.searchWrap.querySelector('[data-act="search-clear"]');
+      if (clr) clr.hidden = !String(S.query || '');
+      const inp = S.el.searchWrap.querySelector('[data-search]');
+      if (inp && inp.value !== String(S.query || '')) inp.value = String(S.query || '');
+    }
+    const n = activeFilterItems().length;
+    syncFilterToggle(n);
+    const allBtn = S.el.fbar && S.el.fbar.querySelector('.sel-all-btn');
     if (allBtn) {
-      const n = activeFilterItems().length;
       allBtn.classList.toggle('on', n > 0);
       let cnt = allBtn.querySelector('.sel-cnt');
       if (n > 0) {
@@ -376,30 +414,35 @@ export function createToolbarRenderer({
 
   const paintRegimeBanner = () => {
     const el = S.el.regime;
+    const trig = S.el.btnRegime;
     if (!el) return;
-    if (isEtf()) { el.hidden = true; el.className = 'sel-regime-bar'; el.textContent = ''; return; }
+    if (isEtf()) {
+      el.hidden = true; el.className = 'sel-regime-bar'; el.textContent = ''; S.html.regime = '';
+      if (trig) trig.hidden = true;
+      return;
+    }
     const d = S.data || {};
     const reg = d.amv_regime || {};
     const bear = reg.state === '空';
     const w = d.leader_pullback_watch || {};
     const wCnt = w.count != null ? w.count : (w.rows || []).length;
+    let cls = '', html = '', trigLabel = '', trigTip = '';
     if (S.group === '精选Top30') {
       const g30 = groupOf('精选Top30') || {};
       const tm = g30.top30_meta || {};
       const n1 = tm.tier1 != null ? tm.tier1 : 0;
       const n2 = tm.tier2 != null ? tm.tier2 : 0;
-      el.hidden = false;
-      el.className = 'sel-regime-bar watch';
-      const html = '<span><b>每日精选观察池（≤30只）</b> · 精纯 <b>' + n1 + '</b> 只'
+      cls = 'watch';
+      trigLabel = '纪律 ⓘ';
+      trigTip = '每日精选观察池（精纯 ' + n1 + (n2 > 0 ? (' + 补位 ' + n2) : '') + '）与次日开盘纪律 · 点击展开';
+      html = '<span><b>每日精选观察池（≤30只）</b> · 精纯 <b>' + n1 + '</b> 只'
         + (n2 > 0 ? (' + 防空池补位 <b>' + n2 + '</b> 只') : '')
         + ' · 已剔除慢银行/死鱼/蜈蚣图/60日翻倍/下跌废砖 · 按现网打分降序'
         + '<br>次日开盘纪律：右侧(B2/B3/砖/单针)涨跌超 ±4% 一律放弃，0%~+4% 温和红开直接买勿死等回踩；B1 可开盘买或 70% 开盘 + 30% 低挂 1.5%。</span>';
-      if (S.html.regime !== html) { S.html.regime = html; el.innerHTML = html; }
-      return;
-    }
-    if (S.group === '龙头回调' && bear) {
-      el.hidden = false;
-      el.className = 'sel-regime-bar ' + (S.showLpWatch ? 'watch' : 'bear');
+    } else if (S.group === '龙头回调' && bear) {
+      cls = S.showLpWatch ? 'watch' : 'bear';
+      trigLabel = S.showLpWatch ? ('观察池 ' + wCnt + ' ⓘ') : '空头防御 ⓘ';
+      trigTip = '全A 活跃市值空头防御中 · 观察池命中 ' + wCnt + ' 只 · 点击展开切换';
       const txt = S.showLpWatch
         ? '<span><b>盘后复盘观察池已展开</b> · 以下 ' + wCnt + ' 只仅作技术形态复盘（跳过全A多头门控），非实盘信号（基准日 '
           + esc(reg.asof || d.date || '—') + '）</span>'
@@ -409,40 +452,54 @@ export function createToolbarRenderer({
         ? '<button type="button" class="sel-mini" data-act="toggle-lp-watch">'
           + (S.showLpWatch ? '收起观察池 · 恢复实盘0只' : ('展开跳过大盘观察池 (' + wCnt + '只)')) + '</button>'
         : '';
-      const html = txt + btnHtml;
-      if (S.html.regime !== html) { S.html.regime = html; el.innerHTML = html; }
-      return;
-    }
-    if (S.group === '二次探底' && bear) {
-      el.hidden = false;
-      el.className = 'sel-regime-bar warn';
-      const html = '<span><b>左侧结构策略提示</b> · 当前全A 活跃市值空头（' + esc(reg.asof || d.date || '—')
+      html = txt + btnHtml;
+    } else if (S.group === '二次探底' && bear) {
+      cls = 'warn';
+      trigLabel = '左侧提示 ⓘ';
+      trigTip = '全A 活跃市值空头，深跌二次探底为左侧底背离形态 · 点击展开';
+      html = '<span><b>左侧结构策略提示</b> · 当前全A 活跃市值空头（' + esc(reg.asof || d.date || '—')
         + '），深跌二次探底为左侧底背离形态，请分批验证、严控仓位。</span>';
-      if (S.html.regime !== html) { S.html.regime = html; el.innerHTML = html; }
+    }
+    if (!html) {
+      el.hidden = true; el.className = 'sel-regime-bar'; S.html.regime = ''; el.textContent = '';
+      if (trig) trig.hidden = true;
       return;
     }
-    el.hidden = true;
-    el.className = 'sel-regime-bar';
-    S.html.regime = '';
-    el.textContent = '';
+    if (trig) {
+      trig.hidden = false;
+      trig.textContent = trigLabel;
+      trig.title = trigTip;
+      trig.classList.toggle('on', !!S.regimeOpen);
+      trig.setAttribute('aria-expanded', S.regimeOpen ? 'true' : 'false');
+    }
+    el.className = 'sel-regime-bar ' + cls;
+    el.hidden = !S.regimeOpen;
+    if (S.html.regime !== html) { S.html.regime = html; el.innerHTML = html; }
   };
 
   const paintSnapshot = () => {
     const d = S.data || {};
     const fr = d.freshness || {};
     const el = S.el.status;
-    if (d.__error) { el.hidden = false; el.className = 'sel-err'; el.textContent = '选股快照加载失败：' + d.__error; return; }
-    if (d.error) { el.hidden = false; el.className = 'sel-err'; el.textContent = '⚠ 选股快照未生成：' + d.error; return; }
+    if (d.__error) {
+      el.hidden = false; el.className = 'sel-err'; el.textContent = '选股快照加载失败：' + d.__error;
+      S.el.note.hidden = true; S.el.note.textContent = '';
+      return;
+    }
+    if (d.error) {
+      el.hidden = false; el.className = 'sel-err'; el.textContent = '⚠ 选股快照未生成：' + d.error;
+      S.el.note.hidden = true; S.el.note.textContent = '';
+      return;
+    }
+    setStatus('', 'ok');
     if (fr.state === 'stale') {
-      el.hidden = false;
-      el.className = 'sel-err';
-      el.textContent = '⚠ 选股快照已过期：当前快照 ' + (fr.snapshot_date || '—')
+      S.el.note.hidden = false;
+      S.el.note.textContent = '⚠ 选股快照已过期：当前快照 ' + (fr.snapshot_date || '—')
         + '，应产日 ' + (fr.expected_date || '—') + '（' + (fr.produce_by || '18:00')
         + ' 前应有新版）。下表是旧交易日的选股，不是今天的。';
       return;
     }
     if ((d.mode || fr.mode) === 'intraday') {
-      setStatus('', 'ok');
       const meta = d.meta || {};
       const extra = (meta.notes || []).join('；');
       S.el.note.hidden = false;
@@ -452,10 +509,8 @@ export function createToolbarRenderer({
         + (extra ? (' ' + extra) : '');
       return;
     }
-    setStatus('', 'ok');
+    // 周末/盘前 freshness.state === 'unknown' 时保持 .sel-warn 隐藏，不再弹出假警报黄条
     const warns = [];
-    if (fr.state === 'unknown') warns.push('⚠ 快照新鲜度无法判定（交易日历不可用或快照日缺失）——下表可能不是最新。');
-    if (fr.today_pending) warns.push('今日快照待生成（' + (fr.produce_by || '18:00') + ' 后由盘后链产出）。');
     if ((d.warnings || []).length) warns.push('⚠ 打分告警：' + (d.warnings || []).join('；'));
     if ((d.score_warn || []).length && !(d.warnings || []).length) warns.push('⚠ 打分告警：' + (d.score_warn || []).join('；'));
     if (warns.length) { S.el.note.hidden = false; S.el.note.textContent = warns.join(' '); }
@@ -468,23 +523,20 @@ export function createToolbarRenderer({
     const raw = watchOn ? ((((S.data || {}).leader_pullback_watch || {}).rows || []).length) : (g.rows || []).length;
     const shown = S.view.length;
     const items = activeFilterItems();
-    const head = '<span>分组 <b>' + esc(g.name || g.key || '—') + (watchOn ? '（观察池）' : '')
-      + '</b> · 原始 <b>' + raw + '</b> 行 → 显示 <b>' + shown + '</b> 行'
-      + (shown !== raw ? ('（滤除 ' + (raw - shown) + '）') : '') + '</span>';
+    const sc = S.score || {};
+    const statTip = '分组 ' + (g.name || g.key || '—') + (watchOn ? '（观察池）' : '')
+      + ' · 原始 ' + raw + ' → 显示 ' + shown + (shown !== raw ? ('（滤除 ' + (raw - shown) + '）') : '')
+      + (sc.state === 'ok' ? (' · 打分 ' + (sc.asof || '—') + ' 收盘口径' + (sc.stale ? '（偏旧）' : '')) : '');
+    const head = '<span class="sel-stat-cnt" title="' + esc(statTip) + '"><b>' + shown + '</b>/' + raw + '</span>';
     const tags = items.length
       ? '<span class="sel-atags">' + items.map((it) => '<span class="sel-atag">' + esc(it.label)
         + '<button type="button" class="sel-atag-x" data-clear-filter="' + esc(it.key)
         + '" title="清除此筛选条件" aria-label="清除 ' + esc(it.label) + '">×</button></span>').join('') + '</span>'
       : '';
     const meta = [];
-    const sc = S.score || {};
-    if (sc.state === 'ok') meta.push('打分 ' + esc(sc.asof || '—') + ' 收盘口径' + (sc.stale ? '（偏旧）' : ''));
-    else if (sc.state === 'none') meta.push('<b class="sel-off" title="' + esc(sc.reason || '') + '">无打分数据</b>');
+    if (sc.state === 'none') meta.push('<b class="sel-off" title="' + esc(sc.reason || '') + '">无打分</b>');
     const lb = liveBadgeHtml(S);
     if (lb) meta.push(lb);
-    if (S.viewMode === 'list' && shown >= 2) {
-      meta.push('<button type="button" class="sel-mini" data-act="open-kline-pool" title="打开 K 线并透传当前筛选列表">并列 K线 (' + shown + ')</button>');
-    }
     const html = head + tags + (meta.length ? '<span class="sel-stat-meta">' + meta.join(' · ') + '</span>' : '');
     if (S.html.stat !== html) { S.html.stat = html; S.el.stat.innerHTML = html; }
   };
@@ -513,7 +565,7 @@ export function createToolbarRenderer({
   };
 
   return {
-    paintTop, paintHead, paintSortBar, paintTabs, paintFilterBar, syncSearchClear,
+    paintTop, paintHead, paintSortBar, paintTabs, paintFilterBar, syncSearchClear, syncFilterToggle,
     paintRegimeBanner, paintSnapshot, paintStat, emptyHtml,
   };
 }

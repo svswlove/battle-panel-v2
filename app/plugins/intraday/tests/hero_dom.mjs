@@ -1,5 +1,5 @@
 /**
- * Hero Dual-Stage & Tabbed Workbench · 真 DOM 运行器（jsdom）。
+ * Hero Dual-Stage & Sticky 3-Group Workbench · 真 DOM 运行器（jsdom）。
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,10 +23,10 @@ function mkASlots() {
   return s;
 }
 
-function mkKline(code, pre, deltaEnd, amtPerMin) {
+function mkKline(code, pre, startPct, endPct, amtPerMin) {
   const slots = mkASlots();
   const points = slots.map((t, i) => {
-    const pct = (deltaEnd * i) / (slots.length - 1);
+    const pct = startPct + ((endPct - startPct) * i) / (slots.length - 1);
     const close = Number((pre * (1 + pct / 100)).toFixed(3));
     return { t, close, avg: close, volume: 1000, amount: amtPerMin || 1e9 };
   });
@@ -83,11 +83,11 @@ export async function run() {
   const api = {
     async get(p) {
       calls.push(p);
-      if (p.indexOf('/api/p/kline/intraday/880008.SH') === 0) return mkKline('880008.SH', 1000, 0.80, 1.2e9);
-      if (p.indexOf('/api/p/kline/intraday/399303.SZ') === 0) return mkKline('399303.SZ', 2000, 1.60, 0.8e9);
-      if (p.indexOf('/api/p/kline/intraday/000300.SH') === 0) return mkKline('000300.SH', 3800, 0.35, 0.5e9);
+      if (p.indexOf('/api/p/kline/intraday/880008.SH') === 0) return mkKline('880008.SH', 1000, 0.50, 1.30, 1.2e9);
+      if (p.indexOf('/api/p/kline/intraday/000300.SH') === 0) return mkKline('000300.SH', 3800, 0.60, 1.10, 0.5e9);
+      if (p.indexOf('/api/p/kline/intraday/000688.SH') === 0) return mkKline('000688.SH', 1050, -0.30, 1.80, 0.4e9);
       if (p.indexOf('/api/p/kline/intraday_multi/880008.SH') === 0) {
-        return { ok: true, days: [{ date: '20261210', points: mkKline('880008.SH', 1000, 0.1, 1e9).points }] };
+        return { ok: true, days: [{ date: '20261210', points: mkKline('880008.SH', 1000, 0.1, 0.2, 1e9).points }] };
       }
       if (p.indexOf('/global-indices') === 0) return mkGlobalPayload();
       return {};
@@ -99,35 +99,38 @@ export async function run() {
   hero.bind(st);
   await hero.load(st, { force: false });
 
-  // Mock SVG bounding rects so pointermove maps clientX cleanly
-  st.dom.lSvg.getBoundingClientRect = () => ({ left: 0, width: 600, top: 0, height: 188 });
-  st.dom.rSvg.getBoundingClientRect = () => ({ left: 0, width: 600, top: 0, height: 188 });
+  st.dom.lSvg.getBoundingClientRect = () => ({ left: 0, width: 600, top: 0, height: 196 });
+  st.dom.rSvg.getBoundingClientRect = () => ({ left: 0, width: 600, top: 0, height: 196 });
 
   const out = {};
   out.initial = {
     panes: heroHost.querySelectorAll('.it-hero-pane.pv-card').length,
-    lHeadTxt: st.dom.lHead.textContent,
-    rHeadTxt: st.dom.rHead.textContent,
+    lTitle: st.dom.lHead.querySelector('.it-hero-title') ? st.dom.lHead.querySelector('.it-hero-title').textContent : null,
+    lTopDirectPills: st.dom.lHead.querySelectorAll('.it-hero-top > .it-hero-pills [data-hero-a]').length,
+    rTitle: st.dom.rHead.querySelector('.it-hero-title').textContent,
+    aPills: heroHost.querySelectorAll('[data-hero-a]').length,
     mode: st.mode,
+    modeLabels: Array.from(st.dom.rHead.querySelectorAll('[data-hero-mode]')).map((b) => b.textContent),
     preBandCount: st.dom.rSvg.querySelectorAll('.it-hero-lead-band').length,
     asianLines: st.dom.rSvg.querySelectorAll('.it-hero-line').length,
     leftLines: st.dom.lSvg.querySelectorAll('.it-hero-line').length,
-    volPaths: st.dom.lSvg.querySelectorAll('.it-hero-vup, .it-hero-vdn').length,
-    klineLinks: heroHost.querySelectorAll('[data-open-kline]').length,
+    // 全A/沪深300都在 +0.5% ~ +1.3%，非对称轴不应画 0% 虚线
+    leftZeroLines: st.dom.lSvg.querySelectorAll('.it-hero-zero').length,
+    volPaths: st.dom.lSvg.querySelectorAll('.it-hero-vup, .it-hero-vdown').length,
     staleBadges: st.dom.rHead.querySelectorAll('.it-tag-stale, .it-tag-err').length,
-    scissorsPresent: st.dom.lHead.textContent.includes('剪刀差') && st.dom.lHead.textContent.includes('+0.80pp'),
     styleInjected: !!doc.getElementById('intraday-hero-css'),
   };
 
-  // Overlay toggle: click 沪深300
-  const ov300 = heroHost.querySelector('[data-hero-ov="000300.SH"]');
-  ov300.click();
+  // Toggle on 科创板 (000688.SH) -> crosses 0% -> zero line appears
+  const kcBtn = heroHost.querySelector('[data-hero-a="000688.SH"]');
+  kcBtn.click();
   await new Promise((r) => setTimeout(r, 20));
-  const ov300Live = heroHost.querySelector('[data-hero-ov="000300.SH"]');
-  out.overlay = {
-    pressed: ov300Live ? ov300Live.getAttribute('aria-pressed') : null,
+  const kcLive = heroHost.querySelector('[data-hero-a="000688.SH"]');
+  out.toggleKc = {
+    pressed: kcLive ? kcLive.getAttribute('aria-pressed') : null,
     leftLinesAfter: st.dom.lSvg.querySelectorAll('.it-hero-line').length,
-    fetched300: calls.some((c) => c.includes('000300.SH')),
+    leftZeroLinesAfter: st.dom.lSvg.querySelectorAll('.it-hero-zero').length,
+    fetchedKc: calls.some((c) => c.includes('000688.SH')),
   };
 
   // Bidirectional sync: left pointermove -> syncs right
@@ -139,17 +142,15 @@ export async function run() {
     rVisible: !!rCrossL && !rCrossL.hasAttribute('hidden'),
     lTipShown: !st.dom.lTip.hidden,
     rTipShown: !st.dom.rTip.hidden,
-    lTipHasScissors: st.dom.lTip.textContent.includes('剪刀差'),
-    rTipHasAsian: st.dom.rTip.textContent.includes('日经225') && st.dom.rTip.textContent.includes('纳指期货'),
+    rTipHasAsian: st.dom.rTip.textContent.includes('日本') && st.dom.rTip.textContent.includes('纳指期货'),
   };
 
-  // Right pointermove in pre-open Asian window (x near 08:30 -> left shows pre-open note)
+  // Right pointermove in pre-open Asian window
   st.dom.rSvg.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 85 }));
   out.syncFromRightPre = {
     lVisible: !lCrossL.hasAttribute('hidden'),
     rVisible: !rCrossL.hasAttribute('hidden'),
     lTipPreNote: st.dom.lTip.textContent.includes('亚盘早盘'),
-    rTipText: st.dom.rTip.textContent,
   };
 
   // Pointer leave hides both crosshairs & tooltips
@@ -169,28 +170,26 @@ export async function run() {
     asianLinesAfterHide: st.dom.rSvg.querySelectorAll('.it-hero-line').length,
   };
 
-  // Switch to overnight mode
-  const ovModeBtn = heroHost.querySelector('[data-hero-mode="overnight"]');
-  ovModeBtn.click();
-  out.overnight = {
+  // Switch to US mode ("美股"): strictly 3 US indices, NO ^N225 or ^KS11
+  const usModeBtn = heroHost.querySelector('[data-hero-mode="us"]');
+  usModeBtn.click();
+  out.usMode = {
     mode: st.mode,
     preBandCount: st.dom.rSvg.querySelectorAll('.it-hero-lead-band').length,
-    seriesPills: heroHost.querySelectorAll('[data-hero-series]').length,
+    seriesCodes: Array.from(heroHost.querySelectorAll('[data-hero-series]')).map((b) => b.getAttribute('data-hero-series')),
     linesDrawn: st.dom.rSvg.querySelectorAll('.it-hero-line').length,
   };
 
-  // Workbench lazy tabs test
+  // Sticky 3-group workbench lazy tabs test
   const wbHost = doc.getElementById('wb');
   workbench.injectWorkbenchCss(doc);
   const activations = [];
-  const pSector = doc.createElement('div');
-  const pPanic = doc.createElement('div');
+  const pIndex = doc.createElement('div');
   const pEvo = doc.createElement('div');
-  const pResearch = doc.createElement('div');
-  const pAudit = doc.createElement('div');
+  const pSector = doc.createElement('div');
   const wb = workbench.createState(wbHost, {
-    defaultTab: 'sector',
-    panels: { sector: pSector, panic: pPanic, evo: pEvo, research: pResearch, audit: pAudit },
+    defaultTab: 'index',
+    panels: { index: pIndex, evo: pEvo, sector: pSector },
     onActivate: (id, info) => activations.push({ id, firstMount: info.firstMount }),
   });
   workbench.bind(wb);
@@ -198,23 +197,24 @@ export async function run() {
     panic: { ok: true, value: 35.0, state: '正常' },
     breadth: { today: { up: 2500, down: 2400, limit_up: 50, limit_down: 5, amount: 9e11 } },
     amv: { all: { amv_pct: 0.5 }, holdings: [] },
-    intraday: { signals: [{}] },
+    intraday: { market_turnover: { total_amount: 9e11 } },
   }, { 正常: 'normal' });
   const beforeTabs = {
-    sectorVisible: !wb.panelEls.get('sector').hidden,
-    panicHidden: wb.panelEls.get('panic').hidden,
-    auditHidden: wb.panelEls.get('audit').hidden,
+    indexVisible: !wb.panelEls.get('index').hidden,
+    evoHidden: wb.panelEls.get('evo').hidden,
+    sectorHidden: wb.panelEls.get('sector').hidden,
     selectedCount: wbHost.querySelectorAll('[role="tab"][aria-selected="true"]').length,
   };
-  wbHost.querySelector('[data-wb-tab="audit"]').click();
-  wbHost.querySelector('[data-wb-tab="panic"]').click();
-  wbHost.querySelector('[data-wb-tab="audit"]').click(); // re-visit -> firstMount false
+  wbHost.querySelector('[data-wb-tab="evo"]').click();
+  wbHost.querySelector('[data-wb-tab="sector"]').click();
+  wbHost.querySelector('[data-wb-tab="evo"]').click();
   out.workbench = {
     beforeTabs,
     activeAfter: wb.activeTab,
     activations,
     styleInjected: !!doc.querySelector('style[data-it-workbench-css]'),
     stripPills: wbHost.querySelectorAll('.it-wb-pill').length,
+    hasStickyNav: !!wbHost.querySelector('.it-wb-nav'),
   };
 
   workbench.unbind(wb);

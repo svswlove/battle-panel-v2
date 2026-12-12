@@ -13,7 +13,7 @@ const matchEtfQuery = (r, q) => [r.code, r.code6, r.name, r.cat, r.sub]
   .some((v) => v && String(v).toLowerCase().indexOf(q) >= 0);
 
 export function createEtfController({
-  S, api, setStatus, paintTop, paintHead, paintSortBar, paintRows, isTradingNow, renderAll, load,
+  S, api, setStatus, paintTop, paintHead, paintSortBar, syncFilterToggle, paintRows, isTradingNow, renderAll, load,
 }) {
   const isEtf = () => S.mode === 'etf';
   const etfRowsAll = () => ((S.etf && S.etf.rows) || []);
@@ -132,6 +132,11 @@ export function createEtfController({
     if (clrBtn) clrBtn.hidden = !query;
   };
 
+  const syncEtfDrawer = () => {
+    if (S.el.fbar) S.el.fbar.classList.toggle('is-collapsed', !S.fbarOpen);
+    if (syncFilterToggle) syncFilterToggle(etfActiveTags().length);
+  };
+
   const etfActiveTags = () => {
     const tags = [];
     const add = (key, label) => tags.push('<span class="sel-atag">' + esc(label)
@@ -148,18 +153,16 @@ export function createEtfController({
 
   const paintEtfStat = () => {
     const d = S.etf || {}, all = etfRowsAll().length, shown = S.view.length, tags = etfActiveTags();
-    let s = '<span>ETF 快照 <b>' + esc(d.date || '—') + '</b> · 全量 <b>' + all
-      + '</b> → 显示 <b>' + shown + '</b> 只' + (shown !== all ? '（滤除 ' + (all - shown) + '）' : '') + '</span>';
+    const tip = 'ETF 快照 ' + (d.date || '—') + ' · 全量 ' + all + ' → 显示 ' + shown + ' 只'
+      + (d.generated_at ? (' · 生成 ' + d.generated_at) : '');
+    let s = '<span class="sel-stat-cnt" title="' + esc(tip) + '"><b>' + shown + '</b>/' + all + '</span>';
     if (tags.length) s += '<span class="sel-atags">' + tags.join('') + '</span>';
     const meta = [];
     const lb = liveBadgeHtml(S);
     if (lb) meta.push(lb);
-    if (d.generated_at) meta.push('生成 ' + esc(d.generated_at));
-    if (S.viewMode === 'list' && shown >= 2) {
-      meta.push('<button type="button" class="sel-mini" data-act="open-kline-pool" title="打开 K 线并透传当前筛选列表">并列 K线 (' + shown + ')</button>');
-    }
     if (meta.length) s += '<span class="sel-stat-meta">' + meta.join(' · ') + '</span>';
     if (S.html.stat !== s) { S.html.stat = s; S.el.stat.innerHTML = s; }
+    syncEtfDrawer();
   };
 
   const emptyEtfHtml = () => {
@@ -179,14 +182,10 @@ export function createEtfController({
   const paintEtfSnapshot = () => {
     const d = S.etf;
     if (!d) return;
-    if (!d.ok) { setStatus('⚠ ' + (d.error || 'ETF 快照不可用'), 'err'); return; }
-    const dt = new Date(), ymd = dt.getFullYear() * 10000 + (dt.getMonth() + 1) * 100 + dt.getDate();
-    const dnum = Number(String(d.date || '').replace(/-/g, ''));
+    if (!d.ok) { setStatus('⚠ ' + (d.error || 'ETF 快照不可用'), 'err'); S.el.note.hidden = true; return; }
     setStatus('', 'ok');
-    if (dnum && dnum < ymd) {
-      S.el.note.hidden = false;
-      S.el.note.textContent = 'ETF 快照为 ' + (d.date || '—') + ' 收盘口径（盘后链 etf_snapshot 每日 16:50 前后覆盖）；今日收盘后会自动变成今天的。';
-    } else S.el.note.hidden = true;
+    S.el.note.hidden = true;
+    S.el.note.textContent = '';
   };
 
   const paintEtfRows = () => {

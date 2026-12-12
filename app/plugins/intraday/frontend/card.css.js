@@ -66,10 +66,8 @@ const OLD_RULES = `
 .st-tip[hidden] { display:none; }
 
 /* ---- 旧页 1413-1482：日内演化双栏 ---- */
-.evo-split { display:flex; gap:var(--d-gap); flex-wrap:wrap; align-items:stretch; }
-.evo-pane { min-width:260px; display:flex; flex-direction:column; position:relative; }
-.evo-pane:first-child { flex:1.25 1 340px; }
-.evo-pane:last-child { flex:1.75 1 480px; }
+.evo-split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr); gap:12px; align-items:stretch; }
+.evo-pane { min-width:0; display:flex; flex-direction:column; position:relative; }
 .evo-pane .src { margin-top:3px; }
 .evo-hd { display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:4px; }
 .evo-h { margin:0; font-size:0.86rem; font-weight:600; }
@@ -101,10 +99,10 @@ const OLD_RULES = `
 .evo-card-v.down { color:var(--down); }
 .evo-card-x { float:right; margin-left:8px; cursor:pointer; color:var(--dim); font-size:0.8rem; line-height:1; }
 .evo-card-x:hover { color:var(--fg); }
-.evo-cw { display:flex; gap:8px; align-items:stretch; max-height:300px; }
+.evo-cw { display:flex; gap:10px; align-items:stretch; flex:1 1 auto; }
 .evo-cw .st-chart { flex:1 1 auto; min-width:0; }
 .evo-pane:first-child > svg.st-chart { flex:0 0 auto; height:auto; }
-.evo-rank { flex:0 0 158px; display:flex; flex-direction:column; gap:1px; max-height:300px; overflow-y:auto; }
+.evo-rank { flex:0 0 158px; display:flex; flex-direction:column; gap:1px; overflow-y:auto; }
 .evo-rank-row { display:flex; align-items:center; gap:5px; padding:1px 5px; border-radius:var(--radius-sm); cursor:pointer; font-size:0.72rem; line-height:1.6; }
 .evo-rank-row:hover { background:var(--card2); }
 .evo-rank-row.hi { background:var(--card2); }
@@ -127,39 +125,81 @@ const OLD_RULES = `
 .evo-lg-i { display:inline-flex; align-items:center; gap:4px; font-size:0.72rem; color:var(--dim); }
 .evo-lg-d { width:8px; height:8px; border-radius:2px; flex:0 0 8px; }
 
-/* ---- 旧页 1614-1655：网格视图 + 四象图 ---- */
-.st-grids { display:grid; grid-template-columns:1fr 1fr; gap:var(--d-gap); }
+/* ---- 网格视图 + 四象图（强榜 2 列 + 弱榜 2 列 = 每行 2+2 张玻璃卡片） ---- */
+.st-grids { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 .st-panel { min-width:0; }
-.st-cells { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
-.st-col { display:flex; flex-direction:column; gap:3px; }
-.st-col-hd { color:var(--dim); font-size:0.75rem; margin-bottom:4px; }
-.st-cell { position:relative; display:flex; flex-direction:column; gap:2px; cursor:pointer;
-  background:var(--card2); border-radius:var(--radius-sm); padding:5px 8px; }
-.st-cell:hover { background:var(--card); }
+.st-cells { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+.st-col { display:flex; flex-direction:column; gap:4px; }
+.st-col-hd { color:var(--dim); font-size:0.78rem; font-weight:600; margin-bottom:6px; }
+.st-cell { position:relative; display:flex; flex-direction:column; gap:7px; cursor:pointer;
+  background:color-mix(in srgb,var(--card2) 84%,var(--card)); border:1px solid var(--line-soft);
+  border-radius:var(--radius-md); padding:10px 12px; box-shadow:var(--card-hairline);
+  transition:border-color 150ms ease, background 150ms ease, box-shadow 150ms ease; }
+.st-cell:hover { background:color-mix(in srgb,var(--card) 92%,var(--card2));
+  border-color:color-mix(in srgb,var(--accent) 48%,var(--line)); box-shadow:var(--shadow-card); }
 .st-cell-h { display:flex; align-items:baseline; justify-content:space-between; gap:6px; }
-.st-cell-n { font-size:0.75rem; color:var(--fg); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.st-cell-rk { font-size:0.68rem; color:var(--dim); font-family:var(--mono); white-space:nowrap; }
+.st-cell-n { font-size:0.8rem; font-weight:700; color:var(--fg-strong); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-cell-rk { font-size:0.68rem; color:var(--dim); font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .st-cell-rk b { margin-left:3px; }
 .st-cell-rk b.up { color:var(--up); } .st-cell-rk b.down { color:var(--down); }
-.st-cell-sp { display:block; width:100%; height:22px; }
+.st-cell-sp { display:block; width:100%; height:44px; }
 .st-cell-f { display:flex; align-items:baseline; justify-content:space-between; gap:4px; }
-.st-cell-dw { font-size:0.68rem; color:var(--dim); font-family:var(--mono); }
-.st-cell-v { font-size:0.72rem; font-family:var(--mono); text-align:right; }
+.st-cell-dw { font-size:0.69rem; color:var(--dim); font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.st-cell-v { font-size:0.78rem; font-family:var(--mono); font-variant-numeric:tabular-nums; text-align:right; }
 .st-cell-f .st-cell-v:first-child { text-align:left; font-weight:600; }
-.st-quad { display:block; width:100%; height:auto; background:var(--card2); border-radius:var(--radius-sm); }
-.st-quad .st-grid { stroke:var(--line-soft); stroke-width:1; vector-effect:non-scaling-stroke; }
-.st-quad .st-base { stroke:var(--dim); stroke-width:1; stroke-dasharray:4 3; vector-effect:non-scaling-stroke; }
-.st-quad .st-ytx, .st-quad .st-xtx { fill:var(--dim); font-size:9px; }
-.st-quad .st-qlab { fill:var(--dim); font-size:10px; opacity:.7; }
-.st-quad .st-lab { font-size:10px; }
+
+/* ---- 四象图：两栏毛玻璃布局（左大画布 SVG + 右侧交互榜单） ---- */
+.st-quad-wrap { display:grid; grid-template-columns:minmax(0,1fr) 208px; gap:10px; align-items:stretch; }
+.st-quad-stage { min-width:0; border-radius:var(--radius-lg); border:1px solid var(--line-soft);
+  background:color-mix(in srgb,var(--card2) 72%,var(--card)); box-shadow:var(--card-hairline);
+  padding:6px 6px 4px; display:flex; align-items:center; }
+.st-quad { display:block; width:100%; height:auto; border-radius:var(--radius-md); }
+.st-quad .st-grid { stroke:var(--line-soft); stroke-width:1; opacity:.35; vector-effect:non-scaling-stroke; }
+.st-quad .st-base { stroke:var(--dim); stroke-width:1.1; stroke-dasharray:4 3; opacity:.75; vector-effect:non-scaling-stroke; }
+.st-quad .st-ytx, .st-quad .st-xtx { fill:var(--dim); font-size:9.5px; font-family:var(--font-mono); }
+.st-quad .st-axis-u { fill:var(--dim); font-size:9px; font-weight:600; opacity:.85; }
+.st-quad .st-qbadge rect { stroke-width:0.9; }
+.st-quad .st-qbadge text { font-size:9.5px; font-weight:700; pointer-events:none; }
+.st-quad .st-qb-up rect { fill:var(--up-bg); stroke:color-mix(in srgb,var(--up) 38%,transparent); }
+.st-quad .st-qb-up text { fill:var(--up-ink,var(--up)); }
+.st-quad .st-qb-acc rect { fill:var(--accent-bg); stroke:color-mix(in srgb,var(--accent) 38%,transparent); }
+.st-quad .st-qb-acc text { fill:var(--accent-ink,var(--accent)); }
+.st-quad .st-qb-dn rect { fill:var(--down-bg); stroke:color-mix(in srgb,var(--down) 38%,transparent); }
+.st-quad .st-qb-dn text { fill:var(--down-ink,var(--down)); }
+.st-quad .st-qb-warn rect { fill:var(--warn-bg); stroke:color-mix(in srgb,var(--warn) 38%,transparent); }
+.st-quad .st-qb-warn text { fill:var(--warn-ink,var(--warn)); }
 .st-quad .st-bub { cursor:pointer; }
-.st-quad .st-bub:hover circle:last-child { stroke-width:2.6; }
-.st-quad .st-ql.pin .st-lab { font-weight:700; }
+.st-quad .st-bub-halo { pointer-events:none; transition:fill-opacity 150ms ease; }
+.st-quad .st-bub-core { transition:stroke-width 150ms ease, fill-opacity 150ms ease; }
+.st-quad .st-bub-hi { fill:var(--accent-on); fill-opacity:.32; pointer-events:none; }
+.st-quad .st-bub:hover .st-bub-core, .st-quad .st-bub.hi .st-bub-core { stroke-width:2.2; fill-opacity:.86; }
+.st-quad .st-bub:hover .st-bub-halo, .st-quad .st-bub.hi .st-bub-halo { fill-opacity:.26; }
 .st-quad .st-blab { font-size:10px; dominant-baseline:middle; pointer-events:none; }
 .st-quad .st-blab-h { font-size:10px; dominant-baseline:middle; pointer-events:none; fill:var(--card2); stroke:var(--card2); stroke-width:2.6; stroke-linejoin:round; }
 .st-quad .st-lead { stroke:var(--dim); stroke-width:0.9; opacity:.55; pointer-events:none; }
 .st-quad .st-tg { fill:none; stroke-width:5; stroke-linecap:round; stroke-dasharray:14 86; opacity:0; pointer-events:none; }
 .st-quad .st-tf { fill:none; stroke-width:2; stroke-linecap:round; stroke-dasharray:6 94; opacity:0; pointer-events:none; }
+.st-qlist { display:flex; flex-direction:column; gap:2px; padding:8px; border-radius:var(--radius-lg);
+  border:1px solid var(--line-soft); background:color-mix(in srgb,var(--card2) 78%,var(--card));
+  box-shadow:var(--card-hairline); min-width:0; }
+.st-qlist-hd { font-size:0.68rem; font-weight:700; color:var(--up-ink,var(--up)); padding:2px 6px 3px; letter-spacing:.03em; }
+.st-qlist-hd-dn { color:var(--down-ink,var(--down)); margin-top:5px; padding-top:6px; border-top:1px solid var(--line-soft); }
+.st-qlist-grp { display:flex; flex-direction:column; gap:1px; }
+.st-qlist .st-ql { display:flex; align-items:center; gap:5px; padding:3px 6px; border-radius:var(--radius-sm);
+  cursor:pointer; font-size:0.72rem; line-height:1.35; color:var(--fg);
+  transition:background 140ms ease, opacity 140ms ease; }
+.st-qlist .st-ql:hover, .st-qlist .st-ql.hi { background:color-mix(in srgb,var(--card) 92%,var(--accent-bg)); }
+.st-qlist .st-ql.dim { opacity:.26; }
+.st-qlist .st-ql.pin { background:color-mix(in srgb,var(--accent-bg) 72%,transparent); font-weight:700; }
+.st-qlist .st-ql-dot { width:6px; height:6px; border-radius:50%; flex:0 0 6px; }
+.st-qlist .st-ql-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-qlist .st-ql-bar { width:26px; height:4px; border-radius:var(--radius-pill); background:var(--line-soft); overflow:hidden; flex:0 0 26px; }
+.st-qlist .st-ql-bar i { display:block; height:100%; border-radius:var(--radius-pill); opacity:.8; }
+.st-qlist .st-ql-val { font-family:var(--font-mono); font-size:0.7rem; font-variant-numeric:tabular-nums; text-align:right; min-width:42px; flex:0 0 auto; }
+.st-qlist .st-ql-val.up { color:var(--up); }
+.st-qlist .st-ql-val.down { color:var(--down); }
+.st-quad-leg { margin-top:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:help; }
+@media (max-width:860px) { .it-card .st-quad-wrap { grid-template-columns:minmax(0,1fr); } }
 @keyframes stFlow { from { stroke-dashoffset:100; } to { stroke-dashoffset:0; } }
 /* 「返回全A / 回成分股」忙碌态的小脉冲点（规则在 research.css.js 的 .rs-back.busy::before；
    @keyframes 只能放这里：research.css.js 的守门要求每行带 .it-card 前缀，@ 规则不过关） */

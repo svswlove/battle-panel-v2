@@ -32,6 +32,7 @@
 
 import { esc, errText } from '/web/shared/format.js';
 import { STYLE_ID, ensureReviewCss } from './frontend/css.js';
+import { CSS_CRAFT } from './frontend/craft_css.js';
 import {
   guideHtml, curTheme, chartsHtml,
   toplineHtml as topline, injectPaperCss, sixCard, fallbackHeadline, sixTempBar,
@@ -147,7 +148,7 @@ const CSS_INLINE_COLOR = [
   "#panel-review .rv-md span[style*=\"#888\"] { color:var(--rv-ink3) !important; }",
   "#panel-review .rv-md span[style*=\"#bbb\"] { color:var(--rv-ink3) !important; }",
 ];
-ensureReviewCss(CSS_INLINE_COLOR);
+ensureReviewCss(CSS_INLINE_COLOR.concat(CSS_CRAFT));
 
 // 旧 7897：blockquote 语义与 md2html 同口径（⚠=warning，💡/📊=highlight）。
 function convertBlockquotes(html) {

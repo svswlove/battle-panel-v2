@@ -97,6 +97,7 @@ export function computePriceRulerModel(group) {
         lit: Boolean(p.lit),
         held: Boolean(p.held),
         distText: fmtSignedPct(dist, 1),
+        triggerDesc: p.trigger_desc || '',
         theme: p.theme || '',
         window: p.window || '',
       };
@@ -161,6 +162,7 @@ export function computePriceRulerModel(group) {
         held: Boolean(p.held),
         distText: trig !== null ? ('触发 ' + fmtSignedPct(trig, 1)) : fmtSignedPct(curVal, 1),
         gapText: gap !== null ? fmtSignedPct(gap, 1) : '—',
+        triggerDesc: p.trigger_desc || '',
         theme: p.theme || '',
         window: p.window || '',
       };
@@ -223,7 +225,7 @@ export function renderPriceRulerEl(group, onSelectDp) {
       const chip = el('span', 'al-ruler-pill ' + m.urgency);
       chip.append(el('span', 'al-rp-name', m.roleLabel));
       chip.append(el('span', 'al-rp-val', m.distText));
-      chip.title = (m.theme || m.badge) + (m.window ? ' · ' + m.window : '');
+      chip.title = (m.triggerDesc || m.theme || m.badge) + (m.window ? ' · ' + m.window : '');
       pills.append(chip);
     });
     if (model.markers.length > 3) {
@@ -271,7 +273,7 @@ export function renderPriceRulerEl(group, onSelectDp) {
     pin.className = 'al-pin ' + m.urgency;
     pin.style.left = m.trackPct.toFixed(2) + '%';
     pin.dataset.dp = m.dpId;
-    pin.title = m.roleLabel + '（' + m.distText + '）' + (m.theme ? ' · ' + m.theme : '');
+    pin.title = m.roleLabel + '（' + m.distText + '）' + ((m.triggerDesc || m.theme) ? ' · ' + (m.triggerDesc || m.theme) : '');
     pin.setAttribute('aria-label', m.roleLabel + ' ' + m.distText);
     const stem = el('span', 'al-pin-stem');
     const dot = el('span', 'al-pin-dot');

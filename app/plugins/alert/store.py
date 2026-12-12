@@ -194,6 +194,8 @@ def add_plan(
     exit_: Optional[str] = None,
     note: Optional[str] = None,
     origin: Optional[str] = None,
+    ttl_days: Any = None,
+    expires_at: Any = None,
     ctx: Any = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """加一条条件。返回 (结果码, 计划 dict)。"""
@@ -205,6 +207,12 @@ def add_plan(
         return "error", {"error": "origin 非法：%s" % origin_raw}
     orig = origin_raw or S.origin_from_source(src)
     ex = S.coerce_exit(exit_ or entry.get("exit"), S.EXIT_L2)
+    raw_ttl = ttl_days if ttl_days is not None else entry.get("ttl_days")
+    raw_exp = expires_at if expires_at is not None else entry.get("expires_at")
+    try:
+        ttl_val, exp_val = S.coerce_expiry(raw_ttl, raw_exp)
+    except ValueError as exc:
+        return "error", {"error": str(exc)}
     with store_lock(ctx):
         doc = read_doc()
         dp = str(entry.get("dp_id") or "")
@@ -220,6 +228,8 @@ def add_plan(
             "origin": orig,
             "state": S.PENDING,
             "enabled": True,
+            "ttl_days": ttl_val,
+            "expires_at": exp_val,
             "created_at": now,
             "updated_at": now,
         })
@@ -308,6 +318,50 @@ def set_enabled(
         write_doc(doc, ctx=ctx)
         if rec:
             append_flow(rec, ctx=ctx)
+        return p
+
+
+def update_expiry(
+    dp_id: str,
+    *,
+    ttl_days: Any = None,
+    expires_at: Any = None,
+    by: str = "user",
+    ctx: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """更新单条预警的有效期（ttl_days / expires_at，双 None 表示长期有效），写盘并记流水。"""
+    with store_lock(ctx):
+        doc = read_doc()
+        p = find_plan(doc, dp_id)
+        if p is None:
+            return None
+        base_date = S.parse_date10(p.get("created_at"))
+        ttl_val, exp_val = S.coerce_expiry(ttl_days, expires_at, base_date=base_date)
+        now = S.now_str()
+        p["ttl_days"] = ttl_val
+        p["expires_at"] = exp_val
+        p["updated_at"] = now
+        write_doc(doc, ctx=ctx)
+        if ttl_val is not None and exp_val:
+            desc = f"{ttl_val}天（到期 {exp_val}）"
+        elif exp_val:
+            desc = f"到期 {exp_val}"
+        else:
+            desc = "长期有效"
+        st = str(p.get("state") or S.PENDING)
+        append_flow({
+            "ts": now,
+            "trade_date": S.today8(),
+            "dp_id": dp_id,
+            "theme": p.get("theme") or "",
+            "from": st,
+            "to": st,
+            "reason": f"调整有效期：{desc}",
+            "exit": p.get("exit"),
+            "by": by,
+            "trigger_values": [],
+            "delivery": {},
+        }, ctx=ctx)
         return p
 
 

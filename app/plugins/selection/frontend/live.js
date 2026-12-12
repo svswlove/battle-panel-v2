@@ -263,16 +263,22 @@ export function createLiveController({
     }, 0);
   };
 
+  const isSolidOffHours = () => {
+    const phase = S.livePhase || '';
+    return !!(S.liveFrozen || phase === 'post_close_solidified'
+      || phase === 'non_trading' || phase === 'pre_open');
+  };
+
   const isSlowPoll = () => {
     const phase = S.livePhase || '';
-    if (S.liveFrozen || phase === 'post_close_solidified'
-        || phase === 'non_trading' || phase === 'pre_open') return true;
+    if (isSolidOffHours()) return true;
     if (phase === 'intraday' || phase === 'post_close_transition') return false;
     return !isTradingNow();
   };
 
   const liveQuotes = async (force) => {
     if (!S.alive || !S.el.rows) return;
+    if (!force && quoteAt > 0 && isSolidOffHours()) return;
     const slow = isSlowPoll();
     if (slow && !force && Date.now() - quoteAt < LIVE_IDLE_MS) return;
     quoteAt = Date.now();

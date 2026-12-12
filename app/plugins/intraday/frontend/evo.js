@@ -127,8 +127,8 @@ function applyHl(st) {
   st.body.querySelectorAll('.evo-line').forEach((p) => {
     const k = p.dataset.code;
     const on = (st.sel === k) || (st.hover === k);
-    p.style.opacity = on ? '1' : (any ? '0.22' : '1');
-    p.setAttribute('stroke-width', (st.sel === k) ? '2.6' : (on ? '1.9' : '1.3'));
+    p.style.opacity = on ? '1' : (any ? '0.18' : '0.92');
+    p.setAttribute('stroke-width', (st.sel === k) ? '2.6' : (on ? '2.1' : '1.5'));
   });
   st.body.querySelectorAll('.evo-rank-row').forEach((r) => {
     const k = r.dataset.code;
@@ -244,15 +244,28 @@ function rankSync(st, idx) {
   const s = (idx == null) ? snaps[snaps.length - 1] : (snaps[idx] || {});
   const a = inRange ? Math.min(st.range.a, st.range.b) : null;
   const s0 = inRange ? (snaps[a] || {}) : null;
-  st.body.querySelectorAll('.evo-rank-row').forEach((r) => {
-    const el = r.querySelector('.evo-rank-val');
-    let v;
+  const rows = Array.from(st.body.querySelectorAll('.evo-rank-row'));
+  const vals = rows.map((r) => {
     if (inRange) {
       const v0 = rankVal(st, r.dataset.code, s0);
       const v1 = rankVal(st, r.dataset.code, s);
-      v = (v0 == null || v1 == null) ? null : v1 - v0;
-    } else v = rankVal(st, r.dataset.code, s);
+      return (v0 == null || v1 == null) ? null : v1 - v0;
+    }
+    return rankVal(st, r.dataset.code, s);
+  });
+  const maxAbs = Math.max(0.01, ...vals.map((x) => (x == null ? 0 : Math.abs(x))));
+  rows.forEach((r, idxRow) => {
+    const v = vals[idxRow];
+    const el = r.querySelector('.evo-rank-val');
     if (el) { el.textContent = (v == null ? '—' : fmtVal(v) + unitOf(st)); el.className = 'evo-rank-val ' + clsUp(v); }
+    const bar = r.querySelector('.evo-bar-fill');
+    if (bar) {
+      const numV = v == null ? 0 : Number(v);
+      const w = Math.min(50, (Math.abs(numV) / maxAbs) * 50);
+      bar.style.left = (numV >= 0 ? 50 : 50 - w).toFixed(1) + '%';
+      bar.style.width = w.toFixed(1) + '%';
+      bar.className = 'evo-bar-fill ' + clsUp(numV);
+    }
   });
 }
 

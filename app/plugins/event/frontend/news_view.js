@@ -48,8 +48,11 @@ export function newsTopBarHtml(newsState) {
   const whyText = h.warn ? h.warn : (h.as_of ? ('最新 ' + h.as_of) : '只读复用 news 实时流');
 
   const autoOn = s.autoRefresh !== false;
-  const autoTxt = autoOn ? '自动刷新 60s' : '自动刷新已暂停';
+  const autoTxt = autoOn ? '自动刷新 60s（仅读本地库）' : '自动刷新已暂停（仅读本地库）';
   const syncTxt = s.lastSync ? (' · 同步 ' + s.lastSync) : '';
+  const ingestNote = s.ingestMsg
+    ? '<span class="ev-ingest-note' + (s.ingestWarn ? ' is-warn' : '') + '">' + esc(s.ingestMsg) + '</span>'
+    : '';
 
   return '<div class="ev-date-nav">'
     + '<button type="button" class="ev-icon-btn" data-news-nav="prev" title="前一日"'
@@ -63,10 +66,14 @@ export function newsTopBarHtml(newsState) {
     + '<span>数据截至</span><b>' + esc(asofHm) + '</b>'
     + '<span>· ' + esc(whyText) + esc(syncTxt) + '</span>'
     + '</div>'
+    + ingestNote
     + '<div class="ev-spacer"></div>'
     + '<button type="button" class="ev-btn' + (autoOn ? ' is-on' : '') + '" data-news-act="toggle-auto" aria-pressed="'
-    + (autoOn ? 'true' : 'false') + '" title="切换每 60 秒自动刷新（页面可见时后台静默同步）">'
+    + (autoOn ? 'true' : 'false') + '" title="60s 刷新仅读本地库，不触发远程抓取">'
     + '<span class="ev-pulse-dot" aria-hidden="true"></span><span>' + esc(autoTxt) + '</span></button>'
+    + '<button type="button" class="ev-btn is-primary" data-news-act="ingest"'
+    + (s.ingesting ? ' disabled' : '') + ' title="按需触发一次远程抓取（服务端自带 60s 冷却）">'
+    + (s.ingesting ? '抓取中…' : '抓取最新') + '</button>'
     + '<button type="button" class="ev-btn" data-news-act="refresh"' + (s.loading ? ' disabled' : '') + '>'
     + (s.loading ? '刷新中…' : '立即刷新') + '</button>';
 }
@@ -122,10 +129,10 @@ function stockCapsulesHtml(row) {
   return '<div class="ev-stk-row">' + tags + more + '</div>';
 }
 
-export function newsCardHtml(row, expandedUid) {
+export function newsCardHtml(row, activeUid) {
   const r = row || {};
   const uid = String(r.uid || '');
-  const open = !!uid && uid === expandedUid;
+  const open = !!uid && uid === activeUid;
   const imp = importanceInfo(r);
   const src = sourceInfo(r);
   const use = usabilityInfo(r.usability);
@@ -133,18 +140,11 @@ export function newsCardHtml(row, expandedUid) {
   const isMajor = Number(r.major || 0) >= 1;
   const titleShow = String(r.title_show || r.title || '').trim() || '（无标题快讯）';
   const cleanBody = cleanNewsContent(r.content, titleShow);
-  const showSnippet = !open && cleanBody && cleanBody !== titleShow && cleanBody.length > 18;
-  const url = safeUrl(r.url);
+  const showSnippet = cleanBody && cleanBody !== titleShow && cleanBody.length > 18;
 
   const dotCls = isMine ? 'is-mine' : (imp.level >= 3 ? 'is-s3' : (r.usability === 'U1' ? 'is-u1' : (imp.level === 2 ? 'is-s2' : '')));
   const itemCls = 'ev-nitem' + (isMine ? ' is-mine' : '') + (imp.level >= 3 ? ' is-high' : '');
   const cardCls = 'ev-ncard pv-card card' + (isMine ? ' is-mine' : '') + (imp.level >= 3 ? ' is-s3' : '') + (' is-s' + imp.level);
-
-  const detailWhy = [
-    imp.whyText ? ('重要度：' + imp.whyText) : '',
-    r.major_subject ? ('主题：' + r.major_subject) : '',
-    r.major_why ? ('必看依据：' + r.major_why) : '',
-  ].filter(Boolean).join(' · ');
 
   return '<div class="' + itemCls + '">'
     + '<div class="ev-ntime-col"><span class="ev-ntime">' + esc(r.time || '--:--') + '</span>'
@@ -158,17 +158,53 @@ export function newsCardHtml(row, expandedUid) {
     + '<span class="ev-src-tag" title="' + esc(src.title) + '">'
     + (src.levelLabel ? '<span class="ev-lv-tag">' + esc(src.levelLabel) + '</span>' : '')
     + '<span>' + esc(src.label) + '</span>'
-    + '<span class="ev-exp-cue">' + (open ? '收起 ▴' : '详情 ▾') + '</span>'
+    + '<span class="ev-exp-cue">阅读 ↗</span>'
     + '</span></div>'
     + '<div class="ev-ntitle">' + esc(titleShow) + '</div>'
     + (showSnippet ? '<div class="ev-nsnip">' + esc(cleanBody) + '</div>' : '')
     + stockCapsulesHtml(r)
-    + '<div class="ev-ndetail"' + (open ? '' : ' hidden') + '>'
-    + '<div class="ev-ndetail-body">' + esc(cleanBody || titleShow) + '</div>'
-    + '<div class="ev-ndetail-foot">'
+    + '</article></div>';
+}
+
+export function newsModalHtml(row) {
+  if (!row) return '';
+  const r = row;
+  const imp = importanceInfo(r);
+  const src = sourceInfo(r);
+  const use = usabilityInfo(r.usability);
+  const isMine = !!r.mine;
+  const isMajor = Number(r.major || 0) >= 1;
+  const titleShow = String(r.title_show || r.title || '').trim() || '（无标题快讯）';
+  const cleanBody = cleanNewsContent(r.content, titleShow);
+  const url = safeUrl(r.url);
+  const datePart = r.trade_date ? (formatNewsDate(r.trade_date) + ' ') : '';
+  const timeText = (datePart + (r.time || '--:--')).trim();
+  const detailWhy = [
+    imp.whyText ? ('重要度：' + imp.whyText) : '',
+    r.major_subject ? ('主题：' + r.major_subject) : '',
+    r.major_why ? ('必看依据：' + r.major_why) : '',
+  ].filter(Boolean).join(' · ');
+
+  return '<div class="ev-modal-scrim" data-news-modal-close="scrim" role="dialog" aria-modal="true" aria-label="快讯阅读卡片">'
+    + '<article class="ev-modal-card pv-card card">'
+    + '<button type="button" class="ev-modal-close" data-news-modal-close="btn" title="关闭 (Esc)" aria-label="关闭">×</button>'
+    + '<div class="ev-modal-hd">'
+    + '<span class="ev-modal-time">' + esc(timeText) + '</span>'
+    + '<span class="ev-imp ' + imp.cls + '" title="' + esc(imp.whyText || imp.label) + '">' + esc(imp.label) + '</span>'
+    + (isMajor ? '<span class="ev-mine-tag">必看</span>' : '')
+    + (isMine ? '<span class="ev-mine-tag">跟我有关</span>' : '')
+    + (r.usability && r.usability !== 'U0' ? '<span class="ev-ubadge ' + use.cls + '">' + esc(use.label) + '</span>' : '')
+    + '<span class="ev-src-tag" title="' + esc(src.title) + '">'
+    + (src.levelLabel ? '<span class="ev-lv-tag">' + esc(src.levelLabel) + '</span>' : '')
+    + '<span>' + esc(src.label) + '</span>'
+    + '</span></div>'
+    + '<div class="ev-modal-title">' + esc(titleShow) + '</div>'
+    + '<div class="ev-modal-body">' + esc(cleanBody || titleShow) + '</div>'
+    + stockCapsulesHtml(r)
+    + '<div class="ev-modal-foot">'
     + '<span>' + esc(detailWhy || src.title) + '</span>'
     + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>' : '')
-    + '</div></div>'
+    + '</div>'
     + '</article></div>';
 }
 
@@ -213,7 +249,8 @@ export function newsFeedHtml(newsState) {
   const errBanner = s.error
     ? '<div class="ev-warn">后台刷新失败（已保留上次快讯）：' + esc(errText(s.error)) + '</div>'
     : '';
-  const itemsHtml = rows.map((r) => newsCardHtml(r, s.expandedUid)).join('');
+  const activeUid = s.modalRow ? String(s.modalRow.uid || '') : '';
+  const itemsHtml = rows.map((r) => newsCardHtml(r, activeUid)).join('');
   const total = Number(s.total || rows.length);
   const left = Math.max(0, total - rows.length);
   const moreHtml = left > 0
@@ -236,7 +273,7 @@ export function syncNewsKlineLists(container) {
     globalPool.push({ code: c, name: nm });
   }
 
-  const cards = container.querySelectorAll('.ev-ncard');
+  const cards = container.querySelectorAll('.ev-ncard, .ev-modal-card');
   for (let i = 0; i < cards.length; i++) {
     const nodes = cards[i].querySelectorAll('[data-open-kline]');
     if (!nodes.length) continue;

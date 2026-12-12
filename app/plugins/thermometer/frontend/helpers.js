@@ -215,11 +215,192 @@ export function itemRawText(it, extraBurstRatio) {
   return fmt(raw, dg === undefined ? 2 : dg) + (it.unit || '');
 }
 
+function sortedRowsUpTo(source, maxDate) {
+  const arr = Array.isArray(source) ? source : (source ? Object.values(source) : []);
+  const cut = maxDate ? String(maxDate) : '';
+  return arr
+    .filter((r) => r && r.date && (!cut || String(r.date) <= cut))
+    .slice()
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+}
+
+function histUpToPrev(hist, prev) {
+  if (!Array.isArray(hist) || hist.length < 2) return [];
+  if (prev && prev.date) {
+    const idx = hist.findIndex((r) => r && String(r.date) === String(prev.date));
+    if (idx >= 0) return hist.slice(0, idx + 1);
+  }
+  return hist.slice(0, -1);
+}
+
+/** 计算 Hero 与右侧 KPI 卡片的前一日对比模型（缺值一律返回 null，绝不编造）。 */
+export function buildPrevComparisonModel(opts) {
+  const o = opts || {};
+  const hist = Array.isArray(o.hist) ? o.hist : [];
+  const prev = o.prev || (hist.length > 1 ? hist[hist.length - 2] : null);
+  const prevDate = prev && prev.date ? String(prev.date) : null;
+  const pdates = o.pdates || null;
+
+  const score = prev ? num(prev.score) : null;
+  const scoreZone = heroZoneOf(score);
+  const scorePct = score === null ? null : Math.max(0, Math.min(100, score));
+
+  const prevPanicRow = prevDate && pdates ? (pdates[prevDate] || null) : null;
+  const panic = prevPanicRow ? num(prevPanicRow.value) : null;
+  const panicZone = heroZoneOf(panic);
+  const panicPct = panic === null ? null : Math.max(0, Math.min(100, panic));
+
+  const up = prev ? num(prev.up_cnt) : null;
+  const down = prev ? num(prev.down_cnt) : null;
+  let breadth = null;
+  if (up !== null && down !== null && (up + down) > 0) {
+    const upPct = Math.max(0, Math.min(100, (up / (up + down)) * 100));
+    breadth = {
+      up: Math.round(up),
+      down: Math.round(down),
+      upPct: +upPct.toFixed(1),
+      downPct: +(100 - upPct).toFixed(1),
+    };
+  }
+
+  let volPct = null;
+  let volRatio = null;
+  if (prevDate) {
+    const panicPrevRows = sortedRowsUpTo(pdates, prevDate);
+    const qDirect = prevPanicRow ? num(prevPanicRow.q_amount) : null;
+    const ratio = prevPanicRow ? num(prevPanicRow.amount_ratio) : null;
+    volRatio = ratio;
+    if (qDirect !== null) {
+      volPct = +Math.max(0, Math.min(100, qDirect)).toFixed(1);
+    } else if (ratio !== null) {
+      const rPct = pctRank(panicPrevRows.map((r) => r.amount_ratio), ratio, PANIC_WINDOW);
+      if (rPct !== null) volPct = +(rPct * 100).toFixed(1);
+    } else {
+      const hPrev = histUpToPrev(hist, prev);
+      const amtKey = prev && num(prev.amount) !== null ? 'amount'
+        : (prev && num(prev.amount_ratio) !== null ? 'amount_ratio' : null);
+      if (amtKey && hPrev.length) {
+        const pv = num(prev[amtKey]);
+        if (amtKey === 'amount_ratio') volRatio = pv;
+        const rPct = pctRank(hPrev.map((r) => r[amtKey]), pv, EMOTION_WINDOW);
+        if (rPct !== null) volPct = +(rPct * 100).toFixed(1);
+      }
+    }
+  }
+  const volume = volPct === null ? null : { pct: volPct, ratio: volRatio, amount: num(o.amtPrev) };
+
+  return {
+    date: prevDate,
+    score,
+    scorePct,
+    scoreZone,
+    panic,
+    panicPct,
+    panicZone,
+    breadth,
+    volume,
+  };
+}
+
+function computePrevRulerItem(it, ctx) {
+  const { prev, prevDate, hPrev, panicPrevRows, prevPanicRow, flowPrevRows, prevFlowRow, dragonSeries } = ctx;
+  if (!it || !prev) return null;
+  let prevRawText = null;
+  let prevPct01 = null;
+
+  if (it.key === 'up_ratio') {
+    const ratioOf = (r) => {
+      if (!r) return null;
+      const u = num(r.up_cnt);
+      const d = num(r.down_cnt);
+      return (u !== null && d !== null && (u + d) > 0) ? u / (u + d) : null;
+    };
+    const pv = ratioOf(prev);
+    if (pv === null) return null;
+    prevRawText = fmt(pv * 100, 2) + '%';
+    prevPct01 = pctRank(hPrev.map(ratioOf), pv, EMOTION_WINDOW);
+  } else if (it.key === 'zt_total' || it.key === 'dt_total' || it.key === 'height' || it.key === 'lb2plus') {
+    const pv = num(prev[it.key]);
+    if (pv === null) return null;
+    const unit = it.unit || (it.key === 'height' ? '板' : '家');
+    prevRawText = fmt(pv, 0) + unit;
+    prevPct01 = pctRank(hPrev.map((r) => r[it.key]), pv, EMOTION_WINDOW);
+  } else if (it.key === 'burst') {
+    const pv = burstRate(prev);
+    if (pv === null) return null;
+    prevRawText = fmtPct(pv);
+    prevPct01 = pctRank(hPrev.map(burstRate), pv, EMOTION_WINDOW);
+  } else if (it.key === 'median_pct') {
+    const pv = prevPanicRow ? num(prevPanicRow.median_pct) : null;
+    if (pv === null) return null;
+    prevRawText = fmt(pv, 2) + '%';
+    const qDirect = num(prevPanicRow.q_median);
+    prevPct01 = qDirect !== null ? qDirect / 100 : pctRank(panicPrevRows.map((r) => r.median_pct), pv, PANIC_WINDOW);
+  } else if (it.key === 'amount') {
+    const pv = prevPanicRow ? num(prevPanicRow.amount_ratio) : null;
+    if (pv === null) return null;
+    prevRawText = fmt(pv, 2) + '×';
+    const qDirect = num(prevPanicRow.q_amount);
+    prevPct01 = qDirect !== null ? qDirect / 100 : pctRank(panicPrevRows.map((r) => r.amount_ratio), pv, PANIC_WINDOW);
+  } else if (it.key === 'main_ratio') {
+    const pv = prevFlowRow ? num(prevFlowRow.zc_pct) : null;
+    if (pv === null) return null;
+    prevRawText = fmt(pv, 2) + '%';
+    prevPct01 = pctRank(flowPrevRows.map((r) => r.zc_pct), pv, PANIC_WINDOW);
+  } else if (it.key === 'dragon') {
+    const src = Array.isArray(it.history) ? it.history : dragonSeries;
+    const rows = sortedRowsUpTo(src, prevDate);
+    const lastRow = rows.length && String(rows[rows.length - 1].date) === prevDate ? rows[rows.length - 1] : null;
+    const valOf = (r) => {
+      if (!r) return null;
+      const yi = num(r.net_yi);
+      if (yi !== null) return yi;
+      const ns = num(r.net_sum);
+      if (ns !== null) return ns / 1e8;
+      return num(r.value);
+    };
+    const pv = valOf(lastRow);
+    if (pv === null) return null;
+    prevRawText = fmt(pv, 2) + (it.unit || '亿');
+    prevPct01 = pctRank(rows.map(valOf), pv, PANIC_WINDOW);
+  } else {
+    return null;
+  }
+
+  if (prevPct01 === null) {
+    return { prevRawText, prevPct01: null, prevPctText: null, prevHeat01: null, prevHeatPct: null, prevColorVar: null };
+  }
+  const isLowHot = it.direction === 'low_hot';
+  const prevHeat01 = isLowHot ? 1 - prevPct01 : prevPct01;
+  const prevHeatPct = Math.round(prevHeat01 * 1000) / 10;
+  const prevTone = tempTokenForRatio(prevHeat01);
+  return {
+    prevRawText,
+    prevPct01,
+    prevPctText: Math.round(prevPct01 * 100) + '%',
+    prevHeat01,
+    prevHeatPct,
+    prevColorVar: prevTone.colorVar,
+  };
+}
+
 /** 将后端维度转为统一水平 250 日分位标尺卡片模型。 */
 export function buildDimRulerModel(dim, opts) {
   const o = opts || {};
   const today = o.today || null;
-  const prev = o.prev || null;
+  const hist = Array.isArray(o.hist) ? o.hist : [];
+  const prev = o.prev || (hist.length > 1 ? hist[hist.length - 2] : null);
+  const prevDate = prev && prev.date ? String(prev.date) : null;
+  const hPrev = histUpToPrev(hist, prev);
+  const panicPrevRows = prevDate ? sortedRowsUpTo(o.pdates, prevDate) : [];
+  const prevPanicRow = prevDate && o.pdates ? (o.pdates[prevDate] || null) : null;
+  const flowPrevRows = prevDate ? sortedRowsUpTo(o.flowSeries, prevDate) : [];
+  const prevFlowRow = prevDate ? (flowPrevRows.find((r) => String(r.date) === prevDate) || null) : null;
+  const prevCtx = {
+    prev, prevDate, hPrev, panicPrevRows, prevPanicRow, flowPrevRows, prevFlowRow,
+    dragonSeries: o.dragonSeries || null,
+  };
+
   const todayBurst = today ? burstRate(today) : null;
   const prevBurst = prev ? burstRate(prev) : null;
   const deltaLookup = {
@@ -240,6 +421,7 @@ export function buildDimRulerModel(dim, opts) {
     const rawText = itemRawText(it, it.key === 'burst' ? todayBurst : null);
     const baseText = it.base ? it.base + '日' : '';
     const pctText = pct01 === null ? '无分位' : Math.round(pct01 * 100) + '%' + (it.stale ? '·参考' : '');
+    const prevMeta = computePrevRulerItem(it, prevCtx);
     return {
       key: it.key,
       label: DIM_ITEM_SHORT[it.key] || it.label || it.key,
@@ -260,6 +442,12 @@ export function buildDimRulerModel(dim, opts) {
       source: it.source || '',
       asof: it.asof || '',
       mainNetYi: it.main_net_yi,
+      prevRawText: prevMeta ? prevMeta.prevRawText : null,
+      prevPct01: prevMeta ? prevMeta.prevPct01 : null,
+      prevPctText: prevMeta ? prevMeta.prevPctText : null,
+      prevHeat01: prevMeta ? prevMeta.prevHeat01 : null,
+      prevHeatPct: prevMeta ? prevMeta.prevHeatPct : null,
+      prevColorVar: prevMeta ? prevMeta.prevColorVar : null,
     };
   });
 

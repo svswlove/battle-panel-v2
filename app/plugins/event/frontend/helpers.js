@@ -178,7 +178,7 @@ export function buildNewsMetaPath({ date = '', q = '' } = {}) {
   return '/api/p/news/meta' + (qs ? '?' + qs : '');
 }
 
-export function buildNewsListPath({ view = 'major', date = '', q = '', limit = 50, offset = 0 } = {}) {
+export function buildNewsListPath({ view = 'major', date = '', q = '', code = '', days = 0, limit = 50, offset = 0 } = {}) {
   const p = new URLSearchParams({
     view: String(view || 'major'),
     limit: String(limit),
@@ -186,7 +186,56 @@ export function buildNewsListPath({ view = 'major', date = '', q = '', limit = 5
   });
   if (String(date || '').trim()) p.set('date', String(date).trim());
   if (String(q || '').trim()) p.set('q', String(q).trim());
+  if (String(code || '').trim()) p.set('code', String(code).trim());
+  if (Number(days) > 0) p.set('days', String(Number(days)));
   return '/api/p/news/list?' + p.toString();
+}
+
+export function ingestResultText(res, err) {
+  if (err) {
+    const retry = err && err.payload && err.payload.retry_after;
+    if (retry) return { text: '抓取冷却中（约 ' + retry + 's 后可重试）', warn: true };
+    return { text: '抓取失败：' + errText(err), warn: true };
+  }
+  if (!res) return { text: '抓取完成', warn: false };
+  if (res.ok) return { text: '已抓取最新快讯', warn: false };
+  if (res.reason === 'cooldown') {
+    return { text: '抓取冷却中（约 ' + (res.retry_after || 60) + 's 后可重试）', warn: true };
+  }
+  return { text: '抓取失败：' + String(res.detail || res.reason || '未知原因'), warn: true };
+}
+
+export function readLs(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+export function writeLs(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch (e) { /* 忽略受限存储异常 */ }
+}
+
+export function hasAutoIngested(key) {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage.getItem(key) === '1';
+    }
+  } catch (e) { /* 忽略受限存储 */ }
+  return typeof window !== 'undefined' && !!window.__evAutoIngested;
+}
+
+export function markAutoIngested(key) {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(key, '1');
+    }
+  } catch (e) { /* 忽略受限存储 */ }
+  if (typeof window !== 'undefined') window.__evAutoIngested = true;
 }
 
 export function countTimelineStatuses(events) {

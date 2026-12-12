@@ -30,7 +30,7 @@ export function constituentSectionHtml(pool, unresolvedTargets) {
   const countTxt = list.length ? (list.length + ' 只可看盘') : '暂无可跳转标的';
   const compareBtn = list.length >= 2
     ? '<button type="button" class="cp-btn is-primary" data-cpact="open-kline-pool"'
-      + ' title="打开 K 线工作台并带入全部 ' + list.length + ' 只成分股（可按 G 多股并列）">'
+      + ' title="直接进入 K 线多股并列日线，带入全部 ' + list.length + ' 只成分股（退出后自动恢复原设置）">'
       + '多股并列看盘 (' + list.length + ')</button>'
     : (list.length === 1
       ? '<button type="button" class="cp-btn is-primary" data-cpact="open-kline-pool">打开 K 线</button>'
