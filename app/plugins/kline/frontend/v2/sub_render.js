@@ -22,7 +22,7 @@ const quadTo = (ctx, cpx, cpy, x, y) => { if (typeof ctx.quadraticCurveTo === 'f
 export function capBarPath(ctx, x, y, w, h, r, dirUp) {
   const rad = Math.min(r, w * 0.5, h);
   ctx.beginPath();
-  if (rad <= 0.4) { ctx.rect(x, y, w, h); return; }
+  if (rad <= 0.4) { if (typeof ctx.rect === 'function') ctx.rect(x, y, w, h); else { ctx.moveTo(x, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + h); ctx.lineTo(x, y + h); ctx.closePath(); } return; }
   if (dirUp) {
     ctx.moveTo(x, y + h); ctx.lineTo(x, y + rad); quadTo(ctx, x, y, x + rad, y);
     ctx.lineTo(x + w - rad, y); quadTo(ctx, x + w, y, x + w, y + rad); ctx.lineTo(x + w, y + h);
@@ -45,9 +45,27 @@ export function fillCapGrad(ctx, x, y, w, h, r, dirUp, col, hiA, loA) {
     const g = ctx.createLinearGradient(0, y0, 0, y1);
     g.addColorStop(0, col); g.addColorStop(1, 'transparent');
     withCanvasAlpha(ctx, diff, () => { ctx.fillStyle = g; pathFn(); ctx.fill(); });
-  } else if (diff > 0.01) {
-    withCanvasAlpha(ctx, diff * 0.5, () => { ctx.fillStyle = col; pathFn(); ctx.fill(); });
-  }
+  } else if (diff > 0.01) withCanvasAlpha(ctx, diff * 0.5, () => { ctx.fillStyle = col; pathFn(); ctx.fill(); });
+}
+
+/** 绘制圆顶琉璃空心柱（柔和渐变内填 + 内缩圆角描边）。 */
+export function drawHollowCapBar(ctx, x, y, w, h, r, color, lw, fillTopA, fillBotA, strokeA) {
+  if (!(w > 0) || !(h > 0)) return;
+  if (w < Math.max(2.5, lw * 2.5)) { fillCapGrad(ctx, x, y, w, h, r, true, color, Math.max(fillTopA, 0.72), Math.max(fillBotA, 0.24)); return; }
+  fillCapGrad(ctx, x, y, w, h, r, true, color, fillTopA, fillBotA);
+  const ins = lw * 0.5; const prevLw = ctx.lineWidth;
+  withCanvasAlpha(ctx, strokeA, () => { ctx.strokeStyle = color; ctx.lineWidth = lw; capBarPath(ctx, x + ins, y + ins, w - lw, Math.max(1, h - lw), Math.max(0, r - ins), true); ctx.stroke(); });
+  ctx.lineWidth = prevLw;
+}
+
+/** 绘制双色纵向渐变圆顶胶囊柱（假阴真阳/假阳真阴）。 */
+export function drawDualCapBar(ctx, x, y, w, h, r, topCol, botCol, lw, fillA, strokeA) {
+  if (!(w > 0) || !(h > 0)) return;
+  const hasG = typeof ctx.createLinearGradient === 'function'; let g = botCol;
+  if (hasG) { g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, topCol); g.addColorStop(0.30, topCol); g.addColorStop(0.70, botCol); g.addColorStop(1, botCol); }
+  withCanvasAlpha(ctx, fillA, () => { ctx.fillStyle = g; capBarPath(ctx, x, y, w, h, r, true); ctx.fill(); });
+  if (hasG) { const hi = ctx.createLinearGradient(0, y, 0, y + h); hi.addColorStop(0, topCol); hi.addColorStop(0.55, 'transparent'); withCanvasAlpha(ctx, 0.22, () => { ctx.fillStyle = hi; capBarPath(ctx, x, y, w, h, r, true); ctx.fill(); }); }
+  if (w > lw) { const ins = lw * 0.5; const prevLw = ctx.lineWidth; withCanvasAlpha(ctx, strokeA, () => { ctx.strokeStyle = g; ctx.lineWidth = lw; capBarPath(ctx, x + ins, y + ins, w - lw, Math.max(1, h - lw), Math.max(0, r - ins), true); ctx.stroke(); }); ctx.lineWidth = prevLw; }
 }
 
 function collectLineRuns(values, n, i0, i1, ts, series, hr, vr) {

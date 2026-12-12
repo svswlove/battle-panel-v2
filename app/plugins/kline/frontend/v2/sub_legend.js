@@ -237,14 +237,6 @@ export function buildSubLegendRows(snap) {
       parts.push({ label: '白线', val: fmtInt(b.amvWhite), color: 'var(--fg)' });
       const pct = finite(ind.amvPct && ind.amvPct.smoothed && ind.amvPct.smoothed[i]);
       if (pct != null) parts.push({ label: '分位', val: Math.round(pct) + '%', color: 'var(--dim)' });
-    } else if (key === 'mf') {
-      const mMain = finite(b.mfMain);
-      const mBuy = finite(b.mfBuy);
-      parts.push({ label: '主力资金', val: fmtSignedYi(mMain == null ? null : mMain * 1e4), color: (mMain != null && mMain < 0) ? 'var(--down)' : 'var(--up)' });
-      parts.push({ label: '主买', val: fmtYi(mBuy == null ? null : mBuy * 1e4), color: 'var(--mf-yellow)' });
-      parts.push({ label: '占成交', val: finite(b.mfZc) != null ? Number(b.mfZc).toFixed(1) + '%' : '—', color: 'var(--mf-orange)' });
-      parts.push({ label: '占流通', val: finite(b.mfZlt) != null ? Number(b.mfZlt).toFixed(1) + '‰' : '—', color: 'var(--mf-orange)' });
-      parts.push({ label: 'Q(' + (Number(s.mfLb) || 20) + ')', val: finite(b.mfQ) != null ? Number(b.mfQ).toFixed(2) : '—', color: 'var(--mf-orange)' });
     } else if (key === 'kdj') {
       const classic = s.chartStyle === 'classic';
       const sh = finite(ind.kdj && ind.kdj.stochShort && ind.kdj.stochShort[i]);

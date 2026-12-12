@@ -19,6 +19,7 @@ const fmtPx = (v) => { const n = num(v); return n == null ? '—' : n.toFixed(2)
 const fmtPct = (v) => { const n = num(v); return n == null ? '—' : ((n > 0 ? '+' : '') + n.toFixed(2) + '%'); };
 const toneCls = (v) => { const n = num(v); return n == null ? '' : (n > 0 ? 'is-up' : (n < 0 ? 'is-down' : '')); };
 const shortCode = (c) => { const s = String(c || '').trim().toUpperCase(); return /^\d{6}\.(SH|SZ|BJ)$/.test(s) ? s.slice(0, 6) : s; };
+const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch (e) { return null; } };
 const normItem = (it) => (typeof it === 'string' ? { code: it.trim().toUpperCase(), name: '' } : (it && it.code ? { code: String(it.code).trim().toUpperCase(), name: String(it.name || '').trim() } : null));
 
 export function fmtDate8(d8) {
@@ -99,7 +100,7 @@ export function createHostChrome(store, dataCache, handlers) {
 
   root.innerHTML = `<div class="klv2-prog" data-el="prog"></div><header class="klv2-head">`
     + `<div class="klv2-hgrp is-id"><button type="button" class="klv2-back" data-act="back"${embedded ? ' hidden' : ''}>← 返回</button>`
-    + `<button type="button" class="klv2-stock-btn" data-act="search" title="搜股 / 切换标的 (/ 或数字键)"><span class="klv2-name" data-el="name">—</span><span class="klv2-code" data-el="code"></span><span class="klv2-caret">▾</span></button>`
+    + `<button type="button" class="klv2-stock-btn" data-act="search" title="搜股 / 切换标的 (/ 或数字键 · Ctrl+K)"><span class="klv2-name" data-el="name">—</span><span class="klv2-code" data-el="code"></span><span class="klv2-caret">▾</span></button>`
     + `<div class="klv2-quote"><span class="klv2-price" data-el="price">—</span><span class="klv2-chg" data-el="chg">—</span></div>`
     + `<span class="klv2-hist-pill" data-el="histPill" hidden><span data-el="histTxt"></span><button type="button" data-act="hist-today">回今日</button></span></div><span class="klv2-hsep"></span>`
     + `<div class="klv2-hgrp"><div class="klv2-seg" role="group" aria-label="周期">`
@@ -107,7 +108,7 @@ export function createHostChrome(store, dataCache, handlers) {
     + `<button type="button" class="klv2-seg-btn" data-period="d" title="日线 (D)">日线</button><button type="button" class="klv2-seg-btn" data-period="w" title="周线 (W)">周线</button>`
     + `<button type="button" class="klv2-seg-btn" data-act="min-btn" title="分钟线 (点击▾或右键选周期)"><span data-el="minLbl">15分</span><span class="klv2-caret" data-act="min-pop"> ▾</span></button></div>`
     + `<div class="klv2-seg" role="group" aria-label="视图模式"><button type="button" class="klv2-seg-btn" data-mode="single">单图</button>`
-    + `<button type="button" class="klv2-seg-btn" data-mode="split" title="分屏 (S · 右键切左右/上下)">分屏</button><button type="button" class="klv2-seg-btn" data-mode="compare" title="多股并列 (Ctrl+M / G)">并列</button></div></div><span class="klv2-hsep"></span>`
+    + `<button type="button" class="klv2-seg-btn" data-mode="split" title="分屏 (S · 右键切左右/上下)">分屏</button><button type="button" class="klv2-seg-btn" data-mode="compare" title="多股并列 (G)">并列</button></div></div><span class="klv2-hsep"></span>`
     + `<div class="klv2-hgrp"><button type="button" class="klv2-hbtn" data-act="ind" title="指标与双模板 (右键切①/②)">指标① ▾</button>`
     + `<button type="button" class="klv2-hbtn" data-act="layers" title="图层与视图">图层 ▾</button></div><span class="klv2-hspacer"></span>`
     + `<div class="klv2-hgrp"><button type="button" class="klv2-icon-btn is-star" data-act="watch" title="自选分组">☆</button>`
@@ -141,9 +142,9 @@ export function createHostChrome(store, dataCache, handlers) {
     backBtn: q('[data-act="back"]'), nameEl: q('[data-el="name"]'), codeEl: q('[data-el="code"]'),
     priceEl: q('[data-el="price"]'), chgEl: q('[data-el="chg"]'), histPill: q('[data-el="histPill"]'), histTxt: q('[data-el="histTxt"]'),
     intraBtn: q('[data-period="t"]'), dailyBtn: q('[data-period="d"]'), weeklyBtn: q('[data-period="w"]'),
-    minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'),
+    minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), splitBtn: q('.klv2-seg-btn[data-mode="split"]'), compareBtn: q('.klv2-seg-btn[data-mode="compare"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'),
     watchBtn: q('[data-act="watch"]'), refreshBtn: q('[data-act="refresh"]'), listBtn: q('[data-act="toggle-list"]'),
-    rightBtn: q('[data-act="toggle-right"]'), focusBtn: q('[data-act="toggle-focus"]'), drawRail: q('[data-el="drawRail"]'),
+    rightBtn: q('[data-act="toggle-right"]'), focusBtn: q('[data-act="toggle-focus"]'), focusExitBtn: q('[data-act="exit-focus"]'), drawRail: q('[data-el="drawRail"]'),
     listDrawer: q('[data-el="listDrawer"]'), listCnt: q('[data-el="listCnt"]'), listBody: q('[data-el="listBody"]'), listSortBtn: q('[data-list-act="sort"]'),
     stage: q('[data-el="stage"]'), intradayPane: q('#klv2IntradayPane'), candlePane: q('#klv2CandlePane'), comparePane: q('#klv2ComparePane'),
     resizer: q('[data-el="resizer"]'), splitRight: q('[data-el="splitRight"]'), splitInfo: q('[data-el="splitInfo"]'), vResizer: q('[data-el="vResizer"]'),
@@ -263,6 +264,13 @@ export function createHostChrome(store, dataCache, handlers) {
     els.indBtn.textContent = intraOnly ? '分时指标 ▾' : ((Number(st.activeTpl) === 1 ? '指标②' : '指标①') + ' ▾');
     els.indBtn.title = intraOnly ? '分时指标设置' : 'K线指标与双模板 (右键切①/②)';
     els.layersBtn.classList.toggle('has-dot', !!(h.hasActiveLayers && h.hasActiveLayers()));
+    const kbdOn = lsGet('v2.kline.kbdWizard') === '1', kp = (c) => (kbdOn ? 'Alt+' + c : c);
+    els.dailyBtn.title = `日线 (${kp('D')})`; els.weeklyBtn.title = `周线 (${kp('W')})`;
+    if (els.splitBtn) els.splitBtn.title = `分屏 (${kp('S')} · 右键切左右/上下)`;
+    if (els.compareBtn) els.compareBtn.title = `多股并列 (${kp('G')})`;
+    els.refreshBtn.title = `强制刷新 (${kp('R')})`; els.listBtn.title = `左侧列表 (${kp('L')})`;
+    els.rightBtn.title = `右侧信息抽屉 (${kp('I')})`; els.focusBtn.title = `专注模式 (${kp('F')})`;
+    if (els.focusExitBtn) els.focusExitBtn.textContent = `退出专注 (${kp('F')} / Esc)`;
     els.listBtn.classList.toggle('is-on', !!st.leftListOpen); els.rightBtn.classList.toggle('is-on', !!st.rightDrawerOpen); els.focusBtn.classList.toggle('is-on', !!st.focusMode);
     els.body.classList.toggle('is-rail-collapsed', !st.drawRailOpen); els.drawRail.classList.toggle('is-collapsed', !st.drawRailOpen);
     const colBtn = els.drawRail.querySelector('[data-draw-act="collapse"]'); if (colBtn) colBtn.innerHTML = st.drawRailOpen ? DRAW_ACT_SVGS.collapse : DRAW_ACT_SVGS.expand;
@@ -517,7 +525,7 @@ export function createHostChrome(store, dataCache, handlers) {
   on(els.intraHudLine1, 'click', (ev) => { if (ev.target?.closest?.('.klv2-voldiff-pill')) { ev.stopPropagation(); h.onToggleVolDiff?.(); } });
   on(els.intraHudLine1, 'contextmenu', (ev) => { if (ev.target?.closest?.('.klv2-voldiff-pill')) { ev.preventDefault(); ev.stopPropagation(); h.onToggleVolDiffBase?.(); } });
   on(els.chipsFab, 'click', (ev) => { ev.stopPropagation(); const next = !stNow().settings?.tools?.chips; store?.applySettings?.({ tools: { chips: next } }); });
-  on(q('[data-act="exit-focus"]'), 'click', () => h.onToggleFocus?.(false));
+  on(els.focusExitBtn, 'click', () => h.onToggleFocus?.(false));
   on(doc, 'pointerdown', (ev) => {
     const t = ev.target;
     if (isSearchOpen() && t && !searchEl.contains(t) && !t.closest?.('[data-act="search"]')) closeSearch();

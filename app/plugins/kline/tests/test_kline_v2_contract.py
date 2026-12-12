@@ -217,6 +217,32 @@ def test_v2_preferences_and_core_ux_contracts() -> None:
     assert "klv2-search" in chrome_src and "klv2-toast" in chrome_src
 
 
+def test_v2_mf_retired_ctxmenu_dedup_and_kbd_scheme_a() -> None:
+    store_src = _read(V2_DIR / "store.js")
+    ind_src = _read(V2_DIR / "ind_panel.js")
+    host_src = _read(V2_DIR / "host.js")
+    chrome_src = _read(V2_DIR / "host_chrome.js")
+    ov_src = _read(V2_DIR / "overlays.js")
+
+    # 1. 主力动向(mf) 副图已下架，配置与请求归零
+    assert "SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi'])" in store_src
+    assert "mf: false" in store_src and "slot.sub.mf = false" in store_src
+    assert "主力动向" not in ind_src
+    assert "lastCandleHasMf" not in host_src and "onMf:" not in host_src and "mfLookback" not in host_src
+
+    # 2. 右键菜单去重精简：保留自选/标签/委托线，不含 sub:main / sub:intra / compare / refresh
+    assert "sub:watch" in ov_src and "sub:label" in ov_src
+    assert "mi('mark_toggle', '委托线'" in ov_src and "mk: 'order'" in ov_src
+    for removed in ("sub:main", "sub:intra", "'compare'", "'refresh'"):
+        assert removed not in ov_src, f"overlays.js 不应再包含 {removed}"
+
+    # 3. 快捷键方案 A + Ctrl+M 换回 G
+    assert "Ctrl+M" not in host_src and "Ctrl+M" not in chrome_src
+    assert "纯键盘精灵模式（字母直搜，功能键改用 Alt+字母）" in ind_src
+    assert "createKlineKeyHandler" in host_src and "'kbdWizard'" in host_src
+    assert "v2.kline.kbdWizard" in chrome_src
+
+
 def test_v2_host_and_index_node_runtime_smoke() -> None:
     node = _node_bin()
     if not node:

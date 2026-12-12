@@ -25,8 +25,6 @@ const COND_TYPES = [
   ['rebound_buy', '反弹买入', '低点反弹买'], ['breakout_buy', '突破买入', '涨到触发价买'], ['time_order', '定时委托', '到点委托'],
   ['breakeven_stop', '保本止损', '浮盈回撤保本'], ['ma5_break', '破五日线卖出', '破MA5卖'], ['signal_buy', '信号买入', '分钟信号买'],
 ];
-const MAIN_TOGGLES = [['chips', '日线筹码'], ['adjust', '复权事件'], ['bs', '买卖点'], ['cost', '持仓成本线'], ['tpsl', '止盈止损线'], ['dn', '动能K染色'], ['dna', '恶庄案发现场']];
-const MARK_TOGGLES = [['bs', '买卖点'], ['cost', '持仓成本线'], ['order', '委托线'], ['cond', '条件单线']];
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtP = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v).toFixed(2) : null);
@@ -264,23 +262,21 @@ export function createOverlayController(store, dataCache, callbacks) {
     const pText = pv ? ('¥' + pv) : '—'; const intra = isIntradayPeriod(c.period || s.period);
     if (view.kind === 'root') {
       const hd = '<div class="klv2-ctx-hd"><b>' + esc(s.name || s.code || '—') + '</b> · ' + pText + '</div>';
-      const inW = !!(s.code && watchSet.has(s.code)); const labN = readLabels(null, s.code).length;
+      const inW = !!(s.code && watchSet.has(s.code)); const labN = readLabels(null, s.code).length; const m = s.marks || {};
       if (intra) {
         return hd + mi('buy', '以此价买入', pText, { cls: 'is-up' }) + mi('sell', '以此价卖出', pText, { cls: 'is-down' }) + sep()
           + mi('sub:alert', '设价格预警', (alerts.length ? alerts.length + '条 ' : '') + '▸')
           + mi('sub:cond', '设条件单', '▸') + sep()
-          + mi('sub:intra', '分时显示', '▸')
           + mi('sub:watch', inW ? '自选分组 ★' : '自选分组', '▸')
-          + mi('sub:label', '本票标签', (labN ? labN + '条 ' : '') + '▸') + sep()
-          + mi('refresh', '强制刷新', 'R');
+          + mi('sub:label', '本票标签', (labN ? labN + '条 ' : '') + '▸')
+          + mi('mark_toggle', '委托线', m.order ? '✓' : '', { data: { mk: 'order' } });
       }
       return hd + mi('sub:alert', '设价格预警', (alerts.length ? alerts.length + '条 ' : '') + '▸')
         + mi('sub:cond', '设条件单', '▸') + mi('sub:trade', '以此价买卖', pText + ' ▸') + sep()
         + mi('sub:watch', inW ? '自选分组 ★' : '自选分组', '▸')
         + mi('sub:label', '本票标签', (labN ? labN + '条 ' : '') + '▸')
-        + mi('sub:main', '主图显示', '▸')
-        + ((s.list && s.list.length >= 2) ? mi('compare', '多股并列', s.list.length + '只') : '') + sep()
-        + mi('reset', '重置视图', 'Home') + mi('refresh', '强制刷新', 'R');
+        + mi('mark_toggle', '委托线', m.order ? '✓' : '', { data: { mk: 'order' } }) + sep()
+        + mi('reset', '重置视图', 'Home');
     }
     if (view.kind === 'trade') return backRow('以此价买卖') + mi('buy', '以此价买入', pText, { cls: 'is-up' }) + mi('sell', '以此价卖出', pText, { cls: 'is-down' }) + sep() + mi('order_list', '委托与记录', '');
     if (view.kind === 'alert') {
@@ -297,19 +293,6 @@ export function createOverlayController(store, dataCache, callbacks) {
       return backRow('本票预警') + alerts.map((a) => mi('alert_del', a.kind === 'line' ? ('跌破' + (a.tag || a.line) + '（动态）') : ((a.op === '>' ? '突破 ' : '跌破 ') + (fmtP(a.price) || '—')), a.enabled ? '删除' : '已停', { cls: 'is-danger', data: { dp: a.dp_id } })).join('');
     }
     if (view.kind === 'cond') return backRow('设条件单 · ' + pText) + COND_TYPES.map(([k, lb, ht]) => mi('cond_pick', lb, ht, { data: { ctype: k } })).join('');
-    if (view.kind === 'intra') {
-      const m = s.marks || {}; const t = s.settings?.tools || {};
-      return backRow('分时显示')
-        + mi('vol_diff', '成交量对比背景', s.volDiffOn ? '✓' : '')
-        + mi('vol_base', '对比基准', s.volDiffBase === 'ma5' ? '5日均 ⇄' : '1日(昨) ⇄')
-        + mi('tool_toggle', '分时筹码', t.intradayChips ? '✓' : '', { data: { tk: 'intradayChips' } }) + sep()
-        + MARK_TOGGLES.map(([k, lb]) => mi('mark_toggle', lb, m[k] ? '✓' : '', { data: { mk: k } })).join('') + sep()
-        + mi('mark_off', '关闭全部分时标记', '');
-    }
-    if (view.kind === 'main') {
-      const t = s.settings?.tools || {};
-      return backRow('主图显示') + MAIN_TOGGLES.map(([k, lb]) => mi('tool_toggle', lb, (k === 'adjust' || k === 'bs' ? t[k] !== false : !!t[k]) ? '✓' : '', { data: { tk: k } })).join('');
-    }
     if (view.kind === 'watch') {
       const inW = !!(s.code && watchSet.has(s.code)); const curG = (s.code && watchGroupOf[s.code]) || ''; const inP = !!(s.code && selPoolSet.has(s.code));
       const gsHtml = watchGroups ? (watchGroups.length ? watchGroups.map((g) => {
@@ -382,15 +365,7 @@ export function createOverlayController(store, dataCache, callbacks) {
       closeMenus(); return addAlert(tp, ex);
     }
     if (act === 'alert_del') return delAlert(it.dataset.dp);
-    if (act === 'vol_diff') { store?.setVolDiff?.(!s.volDiffOn); return renderMenu(); }
-    if (act === 'vol_base') { store?.setVolDiff?.(undefined, s.volDiffBase === 'ma5' ? 'prev' : 'ma5'); return renderMenu(); }
     if (act === 'mark_toggle') { const mk = it.dataset.mk; const cur = s.marks || {}; store?.setMarks?.({ [mk]: !cur[mk] }); return renderMenu(); }
-    if (act === 'mark_off') { store?.setMarks?.({ bs: false, cost: false, order: false, cond: false }); return renderMenu(); }
-    if (act === 'tool_toggle') {
-      const tk = it.dataset.tk; const t = s.settings?.tools || {};
-      const curV = (tk === 'adjust' || tk === 'bs') ? t[tk] !== false : !!t[tk];
-      store?.applySettings?.({ tools: { [tk]: !curV } }); return renderMenu();
-    }
     if (act === 'watch_grp') {
       const gid = it.dataset.gid; const on = watchSet.has(s.code) && watchGroupOf[s.code] === gid;
       closeMenus(); return on ? watchRemove() : watchAdd(gid, false);
@@ -405,9 +380,7 @@ export function createOverlayController(store, dataCache, callbacks) {
     if (act === 'chip_del') { removeLabel(null, s.code, Number(it.dataset.idx)); renderLabels(); syncLabelsRemote(); return closeMenus(); }
     if (act === 'chip_col') { updateLabel(null, s.code, Number(it.dataset.idx), { color: it.dataset.c }); renderLabels(); syncLabelsRemote(); return renderMenu(); }
     if (act === 'chip_shp') { updateLabel(null, s.code, Number(it.dataset.idx), { shape: it.dataset.sh }); renderLabels(); syncLabelsRemote(); return renderMenu(); }
-    if (act === 'compare') { closeMenus(); if (typeof cb.onCompare === 'function') cb.onCompare(); else store?.setViewMode?.('compare'); return; }
     if (act === 'reset') { closeMenus(); cb.onResetView?.(); return; }
-    if (act === 'refresh') { closeMenus(); dataCache?.invalidate?.(s.code); cb.onRefresh?.(true); }
   }
 
   // ---------------- 顶栏 ★ 自选分组 Popover ----------------

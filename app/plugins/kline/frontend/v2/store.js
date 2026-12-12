@@ -16,7 +16,7 @@ export const CANDLE_PERIODS = Object.freeze(['d', 'w', 'm60', 'm30', 'm15', 'm5'
 export const DRAWER_TABS = Object.freeze(['overview', 'f10', 'quote', 'score', 'order']);
 export const VIEW_MODES = Object.freeze(['single', 'split', 'compare']);
 export const MAIN_KEYS = Object.freeze(['defaultTrend', 'ma', 'ma2', 'boll', 'supertrend', 'chanlun']);
-export const SUB_KEYS = Object.freeze(['amount', 'amv', 'mf', 'kdj', 'brick', 'macd', 'rsi']);
+export const SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi']);
 export const INTRA_SUB_KEYS = Object.freeze(['vol', 'macd', 'kdj']);
 const PANE_RATIO_KEYS = ['d', 'w', 't', 'm'];
 const PERIOD_ALIAS = { intraday: 't', daily: 'd', weekly: 'w' };
@@ -74,7 +74,7 @@ export function createDefaultMain() {
 }
 export function createDefaultSub() {
   return {
-    amount: true, amv: true, kdj: true, brick: true, macd: true, mf: true, mfLookback: 20,
+    amount: true, amv: true, kdj: true, brick: true, macd: true, mf: false, mfLookback: 20,
     rsi: { enabled: false, lines: [{ label: 'RSI6', period: 6, color: 'var(--signal-main)', visible: true }, { label: 'RSI12', period: 12, color: 'var(--accent)', visible: true }, { label: 'RSI24', period: 24, color: 'var(--warn)', visible: true }] },
     kdjP: { rsv: 9, short: 3, long: 21 }, macdP: { fast: 12, slow: 26, signal: 9 },
     amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: SUB_KEYS.slice(),
@@ -155,7 +155,7 @@ export function mergeSettingsInto(target, raw) {
       if (!slot.main[k] || typeof slot.main[k] !== 'object') slot.main[k] = clone(tplDef[k]);
       else Object.keys(tplDef[k]).forEach((f) => { if (slot.main[k][f] === undefined) slot.main[k][f] = clone(tplDef[k][f]); });
     });
-    slot.sub.paneOrder = reconcileOrder(slot.sub.paneOrder, SUB_KEYS);
+    slot.sub.paneOrder = reconcileOrder(slot.sub.paneOrder, SUB_KEYS); slot.sub.mf = false;
   });
   const active = target.tpl.saved[target.tpl.active] || target.tpl.saved[0];
   target.main = active.main; target.sub = active.sub;

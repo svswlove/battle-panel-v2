@@ -5,7 +5,7 @@
 
 import { COLOR_TOKENS, readCssToken, readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { amvStateRatio, classifyAmountSeries } from './indicators_calc.js?v=0.9.72';
-import { capBarPath, drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.72';
+import { capBarPath, drawDualCapBar, drawHollowCapBar, drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.72';
 import { createBollCraftPrimitive, drawChanlunBackdrop, drawChanlunCraft, drawSupertrendCraft, drawSupertrendMoat } from './main_ind_render.js?v=0.9.72';
 
 const SUB_BAR_ALPHA = 0.70;
@@ -80,11 +80,17 @@ export function createAmountBarsPrimitive(opts) {
       const bw = Math.max(1, Math.round(barSpacing(ts) * hr * 0.9));
       const base = Math.round(y0 * vr); const half = Math.floor(bw / 2);
       const ypix = (v) => { const y = S.series.priceToCoordinate(v == null ? 0 : v); return y == null ? null : Math.round(y * vr); };
-      const band = (x, hi, lo, col) => { const yH = ypix(hi); const yL = ypix(lo); if (yH != null && yL != null) fillRectA(ctx, x, Math.min(yH, yL), bw, Math.abs(yL - yH), col, SUB_BAR_ALPHA); };
+      const band = (x, hi, lo, col, inset) => {
+        const yH = ypix(hi); const yL = ypix(lo);
+        if (yH != null && yL != null) {
+          const ins = inset || 0;
+          fillRectA(ctx, x + ins, Math.min(yH, yL), Math.max(1, bw - ins * 2), Math.abs(yL - yH), col, SUB_BAR_ALPHA);
+        }
+      };
       const virt = S.virt || null; const vProg = virt ? (virt.progress != null ? virt.progress : virt.p) : null;
       const fancy = S.style === 'glass' || S.style === 'vol'; const isVol = S.style === 'vol';
       let avgA = 0; if (isVol) { let s = 0; let c = 0; bars.forEach((b) => { if (b?.amount > 0) { s += b.amount; c += 1; } }); avgA = c ? s / c : 0; }
-      const capR = Math.min(2 * hr, bw * 0.36);
+      const capR = Math.min(2 * hr, bw * 0.36); const lw = Math.max(1, Math.round(1.15 * hr));
       ctx.save(); ctx.lineWidth = Math.max(1, Math.round(hr));
       for (let i = 0; i < bars.length; i += 1) {
         const b = bars[i]; const x = ts.timeToCoordinate(b.time); if (x == null) continue;
@@ -94,19 +100,47 @@ export function createAmountBarsPrimitive(opts) {
         if (virt && i === virt.idx && v > 0 && vProg > 0.02 && vProg < 0.999) {
           const yv = ypix(virt.estimatedAmount != null ? virt.estimatedAmount : (v / vProg));
           if (yv != null && yv < top - 1) {
-            fillRectA(ctx, left, yv, bw, base - yv, pal.line2, 0.16);
-            ctx.save(); ctx.setLineDash([Math.max(2, Math.round(3 * hr)), Math.max(2, Math.round(3 * hr))]);
-            strokeRectA(ctx, left, yv, bw, base - yv, pal.line2, 0.85); ctx.restore();
+            const vh = base - yv;
+            if (fancy) {
+              withCanvasAlpha(ctx, 0.16, () => { ctx.fillStyle = pal.line2; capBarPath(ctx, left, yv, bw, vh, capR, true); ctx.fill(); });
+              ctx.save(); ctx.setLineDash([Math.max(2, Math.round(3 * hr)), Math.max(2, Math.round(3 * hr))]);
+              const vIns = lw * 0.5;
+              withCanvasAlpha(ctx, 0.85, () => {
+                ctx.strokeStyle = pal.line2; ctx.lineWidth = lw;
+                capBarPath(ctx, left + vIns, yv + vIns, Math.max(1, bw - lw), Math.max(1, vh - lw), Math.max(0, capR - vIns), true);
+                ctx.stroke();
+              });
+              ctx.restore();
+            } else {
+              fillRectA(ctx, left, yv, bw, vh, pal.line2, 0.16);
+              ctx.save(); ctx.setLineDash([Math.max(2, Math.round(3 * hr)), Math.max(2, Math.round(3 * hr))]);
+              strokeRectA(ctx, left, yv, bw, vh, pal.line2, 0.85); ctx.restore();
+            }
           }
         }
         const cls = classified[i]; const col = pal[cls.token] || pal.amtGreen;
-        if (cls.hollow) strokeRectA(ctx, left, top, bw, h, col, SUB_BAR_ALPHA);
-        else if (fancy) fillCapGrad(ctx, left, top, bw, h, capR, true, col, isVol ? (avgA > 0 && v >= avgA * 1.3 ? 0.90 : 0.50) : 0.78, 0.24);
-        else fillRectA(ctx, left, top, bw, h, col, SUB_BAR_ALPHA);
-        if (cls.topBandToken) band(left, v * 0.97, v * 0.80, pal[cls.topBandToken] || pal.amtRed);
-        if (cls.halfVol) band(left, v * 0.49, v * 0.51, pal.amtGray);
-        if (cls.doubleVol && cls.prevAmount != null) band(left, cls.prevAmount * 1.02, cls.prevAmount, pal.amtRed);
-        if (cls.doubleDoubleVol && cls.prevPrevAmount != null) band(left, cls.prevPrevAmount * 1.02, cls.prevPrevAmount, pal.amtRed);
+        const relV = (isVol && avgA > 0 && v > 0) ? (v / avgA) : 1;
+        if (fancy) {
+          if (cls.topBandToken) {
+            drawDualCapBar(ctx, left, top, bw, h, capR, pal[cls.topBandToken] || pal.amtRed, col, lw, isVol ? (relV >= 1.25 ? 0.80 : 0.44) : 0.68, isVol ? (relV >= 1.25 ? 0.96 : 0.78) : 0.92);
+          } else if (cls.hollow) {
+            let fTop; let fBot; let stA;
+            if (cls.kind === 'zt') { fTop = isVol ? (relV >= 1.25 ? 0.56 : 0.30) : 0.44; fBot = 0.10; stA = 0.96; }
+            else if (cls.kind === 'flat') { fTop = 0.22; fBot = 0.04; stA = 0.78; }
+            else { fTop = isVol ? (relV >= 1.25 ? 0.44 : 0.18) : 0.30; fBot = 0.05; stA = isVol ? (relV >= 1.25 ? 0.96 : 0.78) : 0.92; }
+            drawHollowCapBar(ctx, left, top, bw, h, capR, col, lw, fTop, fBot, stA);
+          } else {
+            fillCapGrad(ctx, left, top, bw, h, capR, true, col, isVol ? (avgA > 0 && v >= avgA * 1.3 ? 0.90 : 0.50) : 0.78, 0.24);
+          }
+        } else {
+          if (cls.hollow) strokeRectA(ctx, left, top, bw, h, col, SUB_BAR_ALPHA);
+          else fillRectA(ctx, left, top, bw, h, col, SUB_BAR_ALPHA);
+          if (cls.topBandToken) band(left, v * 0.97, v * 0.80, pal[cls.topBandToken] || pal.amtRed);
+        }
+        const tIns = fancy ? lw : 0;
+        if (cls.halfVol) band(left, v * 0.49, v * 0.51, pal.amtGray, tIns);
+        if (cls.doubleVol && cls.prevAmount != null) band(left, cls.prevAmount * 1.02, cls.prevAmount, pal.amtRed, tIns);
+        if (cls.doubleDoubleVol && cls.prevPrevAmount != null) band(left, cls.prevPrevAmount * 1.02, cls.prevPrevAmount, pal.amtRed, tIns);
       }
       ctx.restore();
     });
@@ -169,57 +203,7 @@ export function createAmvGradientPrimitive(opts) {
   }, opts);
 }
 
-// ---- 3. 主力动向柱 + 主买细柱 ----
-export function createMfBarsPrimitive(opts) {
-  return makeBasePrimitive((target, S) => {
-    const ts = S.chart.timeScale(); if (!ts) return;
-    const pal = getPal(S);
-    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize: bm }) => {
-      ctx.save();
-      if (S.note) {
-        withCanvasAlpha(ctx, 0.65, () => {
-          ctx.fillStyle = pal.dim; ctx.font = Math.max(9, Math.round(12 * Math.min(hr, vr))) + 'px sans-serif';
-          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText(S.note, Math.round(bm.width / 2), Math.round(bm.height / 2));
-        });
-        ctx.restore(); return;
-      }
-      const y0 = S.series.priceToCoordinate(0);
-      if (!Array.isArray(S.times) || y0 == null) { ctx.restore(); return; }
-      const sp = barSpacing(ts); const fancy = S.style === 'glass' || S.style === 'vol'; const isVol = S.style === 'vol';
-      const mw = Math.max(1, Math.round(sp * hr * (fancy ? 0.78 : 0.82))); const tw = Math.max(1, Math.round(sp * hr * (fancy ? 0.28 : 0.34)));
-      const mHalf = Math.floor(mw / 2); const tHalf = Math.floor(tw / 2); const y0r = Math.round(y0 * vr);
-      const mvArr = S.mainVals || []; const bvArr = S.buyVals || []; const bars = S.bars || [];
-      let avgA = 0; if (isVol && bars.length) { let s = 0; let c = 0; bars.forEach((b) => { if (b?.amount > 0) { s += b.amount; c += 1; } }); avgA = c ? s / c : 0; }
-      if (fancy) withCanvasAlpha(ctx, 0.65, () => strokeSeg(ctx, 0, y0r + 0.5, bm.width, y0r + 0.5, pal.grid));
-      for (let i = 0; i < S.times.length; i += 1) {
-        const x = ts.timeToCoordinate(S.times[i]); if (x == null) continue;
-        const cx = Math.round(x * hr); const mv = mvArr[i];
-        const relV = (isVol && avgA > 0 && bars[i]?.amount > 0) ? (bars[i].amount / avgA) : 1;
-        if (mv != null && Number.isFinite(mv)) {
-          const ym = S.series.priceToCoordinate(mv);
-          if (ym != null) {
-            const top = Math.round(Math.min(ym, y0) * vr); const bh = Math.round(Math.abs(y0 - ym) * vr);
-            if (fancy) fillCapGrad(ctx, cx - mHalf, top, mw, bh, Math.min(2 * hr, mw * 0.35), mv >= 0, mv >= 0 ? pal.up : pal.down, isVol ? (relV >= 1.25 ? 0.90 : 0.54) : 0.80, 0.24);
-            else fillRectA(ctx, cx - mHalf, top, mw, bh, mv >= 0 ? pal.up : pal.down, SUB_BAR_ALPHA);
-          }
-        }
-        const bv = bvArr[i];
-        if (bv != null && Number.isFinite(bv)) {
-          const yb = S.series.priceToCoordinate(bv);
-          if (yb != null) {
-            const top = Math.round(Math.min(yb, y0) * vr); const bh = Math.max(1, Math.round(Math.abs(y0 - yb) * vr));
-            if (fancy) fillCapGrad(ctx, cx - tHalf, top, tw, bh, Math.min(1.4 * hr, tw * 0.45), bv >= 0, pal.mfYellow, 0.86, 0.42);
-            else { ctx.fillStyle = pal.mfYellow; ctx.fillRect(cx - tHalf, top, tw, bh); }
-          }
-        }
-      }
-      ctx.restore();
-    });
-  }, opts);
-}
-
-// ---- 4. MACD 动态宽度柱 ----
+// ---- 3. MACD 动态宽度柱 ----
 export function createMacdHistPrimitive(opts) {
   return makeBasePrimitive((target, S) => {
     const ts = S.chart.timeScale(); if (!ts || !Array.isArray(S.times) || !Array.isArray(S.hist)) return;

@@ -19,7 +19,7 @@ const MAIN_META = {
   chanlun: ['缠论全层', '笔/线段/中枢/买卖点'],
 };
 const SUB_META = {
-  amount: '成交额（五色）', amv: 'AMV 活跃市值', mf: '主力动向',
+  amount: '成交额（五色）', amv: 'AMV 活跃市值',
   kdj: 'KDJ 指标', brick: '砖形图', macd: 'MACD 指标', rsi: 'RSI 指标',
 };
 const INTRA_SUB_META = { vol: '成交量', macd: 'MACD 指标', kdj: 'KDJ 指标' };
@@ -260,7 +260,7 @@ export function createIndPanel(store, dataCache, callbacks) {
       + '<div class="klv2-pop-row"><span>信息密度</span>' + seg('density', [['minimal', '极简'], ['standard', '标准'], ['rich', '丰富']], t.infoDensity || 'standard') + '</div>'
       + '<div class="klv2-pop-row"><span>默认显示根数</span>' + seg('vb', [[60, '60'], [120, '120'], [240, '240']], vb)
       + '<input class="klv2-input" style="width:52px;flex:0 0 52px;height:22px;padding:0 4px" type="number" min="5" max="2000" data-act="vb_in" value="' + vb + '"></div>'
-      + ck('kbd', '纯键盘精灵模式（任意字母搜股）', kbdOn);
+      + ck('kbd', '纯键盘精灵模式（字母直搜，功能键改用 Alt+字母）', kbdOn);
   }
   function onPopClick(e) {
     const pop = document.getElementById(POP_ID);

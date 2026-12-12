@@ -14,9 +14,10 @@ import {
   readCssToken, readPalette, paletteSignature, withCanvasAlpha, cssColorMix, watchTheme,
 } from '../../frontend/v2/theme.js?v=0.9.72';
 import {
-  LS_KEYS, createKlineStore, isTiIndex, isMarketIndex, isEtfCode, isStockCode,
+  LS_KEYS, SUB_KEYS, createKlineStore, isTiIndex, isMarketIndex, isEtfCode, isStockCode,
   amtLimitPct, normalizePeriod, mergeSettingsInto, createDefaultSettings,
 } from '../../frontend/v2/store.js?v=0.9.72';
+import { createKlineKeyHandler } from '../../frontend/v2/host.js?v=0.9.72';
 import {
   SLOT_N, defaultSlots, isTradingHours, ratioText,
   buildIntradayVolSeries, avgBaseCum, computeVolDiff, createDataCache,
@@ -826,4 +827,124 @@ test('drawer_score & split_info: primary sector mainline vs stronger associated 
   });
   assert.equal(m4.mainlineBadge, 'S主线');
   assert.equal(m4.assocMainline, null);
+});
+
+// ================================================================ 8. MF Retirement & Keyboard Scheme A
+
+test('store: SUB_KEYS excludes mf and mergeSettingsInto strips legacy mf:true / paneOrder mf', () => {
+  assert.equal(SUB_KEYS.includes('mf'), false);
+  const def = createDefaultSettings();
+  assert.equal(def.sub.mf, false);
+  assert.equal(def.sub.paneOrder.includes('mf'), false);
+
+  const legacy = {
+    sub: { mf: true, paneOrder: ['amount', 'mf', 'amv', 'kdj', 'brick', 'macd', 'rsi'] },
+    tpl: {
+      active: 1,
+      saved: [
+        { sub: { mf: true, paneOrder: ['mf', 'amount'] } },
+        { sub: { mf: true, paneOrder: ['macd', 'mf', 'amv'] } },
+      ],
+    },
+  };
+  const merged = mergeSettingsInto(createDefaultSettings(), legacy);
+  assert.equal(merged.sub.mf, false);
+  assert.equal(merged.sub.paneOrder.includes('mf'), false);
+  for (const slot of merged.tpl.saved) {
+    assert.equal(slot.sub.mf, false);
+    assert.equal(slot.sub.paneOrder.includes('mf'), false);
+    assert.equal(slot.sub.paneOrder.length, SUB_KEYS.length);
+  }
+});
+
+test('host keyboard scheme A: kbdWizard=0 (G/Alt+G compare with split memory, Ctrl+M noop) & kbdWizard=1 (bare g->search, Alt+G->compare)', () => {
+  const store = createKlineStore({ storage: makeStorage() });
+  store.openStock({ code: '600519.SH', name: '贵州茅台', period: 'd' });
+
+  let wizard = false;
+  const searches = [];
+  const toasts = [];
+  const periods = [];
+  let refreshes = 0;
+
+  const handler = createKlineKeyHandler({
+    store,
+    isKbdWizard: () => wizard,
+    chrome: {
+      openSearch: (q) => searches.push(q),
+      showToast: (m) => toasts.push(m),
+      isSearchOpen: () => false, closeSearch: () => {},
+      isMinutePopOpen: () => false, closePopovers: () => {},
+    },
+    doc: null, win: null, embedded: true,
+    selectPeriod: (p) => { periods.push(p); store.setPeriod(p); },
+    cyclePeriod: () => {}, navStock: () => {},
+    refresh: () => { refreshes += 1; }, close: () => {}, closeDrawingPop: () => false,
+    toggleSplitFocus: () => {},
+    overlays: { isMenuOpen: () => false, closeMenus: () => {} },
+    indPanel: { isOpen: () => false, close: () => {} },
+    drawings: { getActiveTool: () => null, setActiveTool: () => {}, hasActiveMode: () => false, clearRange: () => {}, undo: () => false, redo: () => false, deleteSelected: () => 0 },
+    compareView: { isPopoverOpen: () => false, closePopovers: () => {}, pageBy: () => {}, toggleIntraday: () => {} },
+    addons: { isPopoverOpen: () => false, closePopovers: () => {} },
+    candleChart: { resetView: () => {} },
+  });
+
+  const fire = (spec) => {
+    const ev = Object.assign({
+      key: '', code: '', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, target: null,
+      prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+    }, spec);
+    handler(ev);
+    return ev;
+  };
+
+  // --- kbdWizard = 0 ---
+  wizard = false;
+  // Ctrl+M must be a no-op
+  const cm = fire({ key: 'm', ctrlKey: true });
+  assert.equal(cm.prevented, false);
+  assert.equal(store.get().viewMode, 'single');
+
+  // Bare 'g': single -> compare -> single
+  fire({ key: 'g' });
+  assert.equal(store.get().viewMode, 'compare');
+  assert.ok(toasts.at(-1).includes('(G 返回)'));
+  fire({ key: 'g' });
+  assert.equal(store.get().viewMode, 'single');
+
+  // Split memory: split -> compare -> split (via g and Alt+G)
+  store.setViewMode('split');
+  fire({ key: 'g' });
+  assert.equal(store.get().viewMode, 'compare');
+  fire({ key: 'g', altKey: true });
+  assert.equal(store.get().viewMode, 'split');
+
+  // --- kbdWizard = 1 ---
+  wizard = true;
+  searches.length = 0;
+  // Bare 'g' opens search with 'g' and does NOT switch viewMode
+  const bg = fire({ key: 'g' });
+  assert.equal(bg.prevented, true);
+  assert.deepEqual(searches, ['g']);
+  assert.equal(store.get().viewMode, 'split');
+
+  // Alt+G toggles compare (preserving split memory) and toast hints Alt+G
+  const ag = fire({ key: 'g', altKey: true });
+  assert.equal(ag.prevented, true);
+  assert.equal(ag.stopped, true);
+  assert.equal(store.get().viewMode, 'compare');
+  assert.ok(toasts.at(-1).includes('(Alt+G 返回)'));
+
+  // macOS Option+G fallback via ev.code === 'KeyG' returns to split
+  const macAg = fire({ key: '©', code: 'KeyG', altKey: true });
+  assert.equal(macAg.prevented, true);
+  assert.equal(store.get().viewMode, 'split');
+
+  // Alt+R still triggers refresh in wizard mode; Ctrl+M still noop
+  fire({ key: 'r', altKey: true });
+  assert.equal(refreshes, 1);
+  const cm2 = fire({ key: 'm', ctrlKey: true });
+  assert.equal(cm2.prevented, false);
 });

@@ -17,7 +17,7 @@ import { buildCandleHudIndicators, calcBullBearMetrics, createSubLegend, createT
 import {
   createAmountBarsPrimitive, createAmvGradientPrimitive, createBgBandsPrimitive, createBollCraftPrimitive, createBrickCraftPrimitive,
   createBsFramePrimitive, createChanlunPrimitive, createDailyChipsCanvas, createDongnengPrimitive,
-  createKdjCraftPrimitive, createMacdHistPrimitive, createMfBarsPrimitive, createSmoothLinesPrimitive,
+  createKdjCraftPrimitive, createMacdHistPrimitive, createSmoothLinesPrimitive,
   createStyledCandlesPrimitive, createSupertrendPrimitive, createTrendLinesPrimitive, createXdxrPrimitive,
   drawDailyChips, resolveColor,
 } from './primitives.js?v=0.9.72';
@@ -32,7 +32,6 @@ const lcTimeToDate8 = (sec) => {
   const p = (n) => (n < 10 ? '0' + n : String(n)); return '' + d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate());
 };
 function fmtAmountAxis(v) { const n = Number(v); if (!Number.isFinite(n)) return ''; return Math.abs(n) >= 1e8 ? (n / 1e8).toFixed(2) + '亿' : (Math.abs(n) >= 1e4 ? (n / 1e4).toFixed(0) + '万' : n.toFixed(0)); }
-const fmtMfAxis = (v) => fmtAmountAxis(Number(v) * 1e4);
 const normCanvasBg = (v) => ((v === 'dots' || v === 'none' || v === 'grid') ? v : 'horz');
 const normChartStyle = (v) => ((v === 'vol' || v === 'classic') ? v : 'glass');
 const gridOpts = (pal, LC, bg) => {
@@ -122,7 +121,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const settleChipsRedraw = (idx) => { if (destroyed || !chipsCanvas) return; queueChipsRedraw(idx); clearTimeout(chipsTimer); chipsTimer = setTimeout(() => { chipsTimer = 0; if (!destroyed) redrawDailyChips(idx === undefined ? lastChipsIdx : idx, true); }, 60); };
   const syncSubLeg = (idx) => {
     if (idx !== undefined) lastHoverIdx = idx;
-    subLeg.update({ panes: paneHeightsNow(), keys: activeSubKeys, solo: paneSolo, kd, ind: lastInd, idx: lastHoverIdx, virt: lastVirt, mfLb: settingsOf().sub?.mfLookback || 20, chartStyle: chartStyleOf() });
+    subLeg.update({ panes: paneHeightsNow(), keys: activeSubKeys, solo: paneSolo, kd, ind: lastInd, idx: lastHoverIdx, virt: lastVirt, chartStyle: chartStyleOf() });
     const bgCfg = settingsOf().bg || {}; const showTug = !!(bgCfg.on && bgCfg.tug !== false && lastInd?.bullBear?.tug?.length && paneSolo < 0);
     const ti = (lastHoverIdx == null || lastHoverIdx < 0 || lastHoverIdx >= kd.length) ? (kd.length - 1) : lastHoverIdx;
     tugW.update(showTug ? lastInd.bullBear.tug[ti] : null, showTug);
@@ -209,14 +208,15 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     }).catch(() => {});
   }
 
+  const DEFAULT_SUB_ORDER = ['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi'];
   function wantSubList(ind) {
-    const sub = settingsOf().sub || {}; const st = stGet() || {};
-    const order = Array.isArray(sub.paneOrder) ? sub.paneOrder : ['amount', 'amv', 'mf', 'kdj', 'brick', 'macd', 'rsi'];
+    const sub = settingsOf().sub || {};
+    const order = Array.isArray(sub.paneOrder) ? sub.paneOrder : DEFAULT_SUB_ORDER;
     return order.filter((k) => {
+      if (DEFAULT_SUB_ORDER.indexOf(k) < 0) return false;
       if (k === 'rsi') return !!(sub.rsi && sub.rsi.enabled && ind.rsiLines.length);
       if (!sub[k]) return false;
       if (k === 'amv') return curPeriod === 'd' && kd.some((b) => b.amv != null);
-      if (k === 'mf') return curPeriod === 'd' && !st.isTi && !st.isIndex;
       return true;
     });
   }
@@ -251,14 +251,6 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
         sM.applyOptions({ color: fancy ? 'transparent' : cM }); sW.applyOptions({ color: fancy ? 'transparent' : cW });
         sB.setData(lineData(kd.map((b) => b.amv), kd)); sM.setData(lineData(d.amvMa, kd)); sW.setData(lineData(kd.map((b) => b.amvWhite), kd));
         pr.update({ palette: pal, style: cs, times: kd.map((b) => b.time), amv: kd.map((b) => b.amv), ma10: d.amvMa, white: kd.map((b) => b.amvWhite), pct: d.amvPct.smoothed, cUp: pal.up, cDown: pal.down, cMa: cM, cWhite: cW });
-      };
-    } else if (key === 'mf') {
-      const hs = addSub(LC.HistogramSeries, Object.assign({ base: 0, priceFormat: { type: 'custom', formatter: fmtMfAxis } }, off), pi);
-      const pr = attachP(hs, createMfBarsPrimitive({ palette: pal, doc }), prims); series.push(hs);
-      update = () => {
-        const hasAny = kd.some((b) => b.mfMain != null || b.mfZc != null);
-        hs.setData(kd.map((b) => ({ time: b.time, value: b.mfMain == null ? 0 : b.mfMain, color: 'transparent' })));
-        pr.update({ palette: pal, style: chartStyleOf(), bars: kd, times: kd.map((b) => b.time), mainVals: kd.map((b) => b.mfMain), buyVals: kd.map((b) => (b.mfBuy == null ? null : b.mfBuy * 0.7)), note: hasAny ? '' : '主力动向：该股无 L2 数据（不可用）' });
       };
     } else if (key === 'kdj') {
       const sJ = addSub(LC.LineSeries, lineOpts(pal.signalMain, 2, Object.assign({ priceFormat: { type: 'custom', formatter: (v) => Number(v).toFixed(0) } }, rOpt)), pi);

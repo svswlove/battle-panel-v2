@@ -26,7 +26,7 @@ import { buildCandleHudIndicators, buildSubLegendRows, calcBullBearMetrics, crea
 import {
   createAmountBarsPrimitive, createAmvGradientPrimitive, createBgBandsPrimitive,
   createBollCraftPrimitive, createBrickCraftPrimitive, createChanlunPrimitive, createDailyChipsCanvas,
-  createDongnengPrimitive, createKdjCraftPrimitive, createMacdHistPrimitive, createMfBarsPrimitive,
+  createDongnengPrimitive, createKdjCraftPrimitive, createMacdHistPrimitive,
   createSmoothLinesPrimitive, createStyledCandlesPrimitive, createSupertrendPrimitive,
   createTrendLinesPrimitive, drawDailyChips, resolveColor,
 } from '../../frontend/v2/primitives.js?v=0.9.72';
@@ -408,18 +408,18 @@ test('sub_legend: buildCandleHudIndicators & buildSubLegendRows cover all 7 sub-
     { amount: 3e8, amv: 1000, amvMa: 990, amvWhite: 980, mfMain: 5000, mfBuy: 2000, mfZc: 4.1, mfZlt: 0.8, mfQ: 1.2 },
     { amount: 8e8, amv: 1050, amvMa: 1010, amvWhite: 995, mfMain: -12000, mfBuy: 3500, mfZc: 6.2, mfZlt: 1.1, mfQ: 1.9 },
   ];
-  const keys = ['amount', 'amv', 'mf', 'kdj', 'brick', 'macd', 'rsi'];
-  const panes = [260, 60, 60, 60, 60, 60, 60, 60];
-  const rows = buildSubLegendRows({ panes, keys, solo: -1, kd, ind, idx: 1, virt: { idx: 1, progress: 0.5 }, mfLb: 20 });
-  assert.equal(rows.length, 7);
+  const keys = ['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi'];
+  const panes = [260, 60, 60, 60, 60, 60, 60];
+  const rows = buildSubLegendRows({ panes, keys, solo: -1, kd, ind, idx: 1, virt: { idx: 1, progress: 0.5 } });
+  assert.equal(rows.length, 6);
   assert.equal(rows[0].top, 263);
   assert.equal(rows[1].top, 323);
   assert.ok(rows[0].parts.some((p) => p.label === '虚拟' && p.val === '16.00亿'));
-  assert.ok(rows[2].parts.some((p) => p.label === '主力资金' && p.color === 'var(--down)'));
-  assert.ok(rows[5].parts.some((p) => p.label === 'DIF' && p.color === 'var(--accent)'));
+  assert.ok(rows[2].parts.some((p) => p.label === 'KDJ'));
+  assert.ok(rows[4].parts.some((p) => p.label === 'DIF' && p.color === 'var(--accent)'));
   const soloRows = buildSubLegendRows({ panes, keys, solo: 3, kd, ind, idx: 1 });
   assert.equal(soloRows.length, 1);
-  assert.equal(soloRows[0].key, 'mf');
+  assert.equal(soloRows[0].key, 'kdj');
   assert.equal(soloRows[0].solo, true);
 });
 
@@ -460,7 +460,6 @@ test('primitives & chart hosts: Node-safe imports and bitmap smoke rendering', (
   const prims = [
     createAmountBarsPrimitive({ palette: pal, code: '600519.SH', bars }),
     createAmvGradientPrimitive({ palette: pal, times: [1000, 1001], amv: [50, 60], ma10: [45, 55], white: [40, 50], pct: [30, 75] }),
-    createMfBarsPrimitive({ palette: pal, times: [1000, 1001], mainVals: [20, -10], buyVals: [12, 5] }),
     createMacdHistPrimitive({ palette: pal, times: [1000, 1001], hist: [-1.2, 2.4], dif: [-0.3, 0.5] }),
     createChanlunPrimitive({ palette: pal, times: [1000, 1001], boxes: [{ s: 0, e: 1, zg: 12, zd: 10, kind: 'seg' }], pens: [{ startIdx: 0, startPrice: 9, endIdx: 1, endPrice: 13, confirmed: true }] }),
     createBgBandsPrimitive({ palette: pal, bars, yellow: [10, 10.5], white: [11, 12], thrust: [0.6, 0.8], climaxes: [0, 1] }),
@@ -544,12 +543,15 @@ test('createCandleChart: persistent LC v5 singleton updates strictly in-place on
     });
     const fakeStore = {
       _style: 'classic',
+      _legacyMf: false,
       get() {
         return {
           code: '600519.SH', period: 'd', isTi: false, isIndex: false, visibleBars: 30,
           settings: {
             main: { defaultTrend: { enabled: true, lines: [{ color: '#7C4DFF', visible: true }, { color: '#F9A825', visible: true }] }, ma: { enabled: false, lines: [] }, ma2: { enabled: false, lines: [] }, boll: { enabled: false }, supertrend: { enabled: false }, chanlun: { enabled: false } },
-            sub: { amount: true, amv: true, mf: true, kdj: true, brick: true, macd: true, rsi: { enabled: false, lines: [] }, paneOrder: ['amount', 'amv', 'mf', 'kdj', 'brick', 'macd', 'rsi'] },
+            sub: this._legacyMf
+              ? { amount: true, amv: true, mf: true, kdj: true, brick: true, macd: true, rsi: { enabled: false, lines: [] }, paneOrder: ['amount', 'amv', 'mf', 'kdj', 'brick', 'macd', 'rsi'] }
+              : { amount: true, amv: true, kdj: true, brick: true, macd: true, rsi: { enabled: false, lines: [] }, paneOrder: ['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi'] },
             tools: { chips: false, adjust: true, bs: true, dn: false, chartStyle: this._style, paneRatios: { d: [], w: [], t: [], m: [] } },
             bg: { on: false, levels: { l2: true, l3: false, stock: false } },
           },
@@ -562,17 +564,24 @@ test('createCandleChart: persistent LC v5 singleton updates strictly in-place on
     const afterFirst = Object.assign({}, counts);
     assert.equal(counts.createChart, 1);
     assert.ok(afterFirst.addSeries > 5);
-    // Non-amount sub-panes (amv/mf/kdj/brick/macd -> panes 2..6) use 0.14/0.14 margins to avoid border tick collisions
-    for (let pi = 2; pi <= 6; pi += 1) assert.deepEqual(counts.subMargins[pi], { top: 0.14, bottom: 0.14 });
+    // Non-amount sub-panes (amv/kdj/brick/macd -> panes 2..5) use 0.14/0.14 margins to avoid border tick collisions
+    for (let pi = 2; pi <= 5; pi += 1) assert.deepEqual(counts.subMargins[pi], { top: 0.14, bottom: 0.14 });
+    assert.equal(counts.subMargins[6], undefined, 'retired mf pane must not be created');
     // Classic mode: legacy stale defaultTrend colors (#7C4DFF / #F9A825) must NEVER override yellow/white theme colors
     assert.equal(counts.series[1].opts.color, 'var(--warn)', 'sYellow must always use pal.line1 in classic');
     assert.equal(counts.series[2].opts.color, 'var(--fg)', 'sWhite must always use pal.white in classic');
     const amtLines = counts.series.filter((s) => s.pi === 1 && s.type === 'L');
     assert.equal(amtLines[0].opts.color, 'var(--accent)', 'amount MA10 must use pal.line2 in classic');
     assert.equal(amtLines[1].opts.color, 'var(--mf-orange)', 'amount MA20 must use pal.mfOrange in classic');
-    const macdLines = counts.series.filter((s) => s.pi === 6 && s.type === 'L');
+    const macdLines = counts.series.filter((s) => s.pi === 5 && s.type === 'L');
     assert.equal(macdLines[0].opts.color, 'var(--accent)', 'MACD DIF must use pal.accent in classic');
     assert.equal(macdLines[1].opts.color, 'var(--warn)', 'MACD DEA must use pal.warn in classic');
+    // Legacy persisted settings containing sub.mf=true & paneOrder with 'mf' must NEVER create an mf sub-pane
+    fakeStore._legacyMf = true;
+    host.setData({ code: '600519.SH', period: 'd', bars: genDays(Date.UTC(2025, 2, 1), 40, 100), has_more: true });
+    assert.equal(panes.length, 6, 'legacy sub.mf=true & paneOrder containing mf must still yield 1 main + 5 sub panes');
+    assert.equal(counts.subMargins[6], undefined, 'legacy mf config must not allocate pane 6');
+    fakeStore._legacyMf = false;
 
     // Switch to flagship glass style -> native series become transparent while craft primitives activate in-place
     fakeStore._style = 'glass';
@@ -1392,14 +1401,13 @@ test('chartStyle craft primitives: glass/vol candles, silk/slope MAs, KDJ single
   dnPrim.paneViews()[0].renderer().draw(dnTarget);
   assert.ok(cvDn.ops.some((o) => o.op === 'fillRect'), 'classic Dongneng-K preserves solid fillRect');
 
-  // 4) Brick + SmoothLines + upgraded amount/amv/mf/macd primitives in glass & vol modes
+  // 4) Brick + SmoothLines + upgraded amount/amv/macd primitives in glass & vol modes
   const bPrim = createBrickCraftPrimitive({ palette: pal, enabled: true, style: 'glass', bars, candles: bars });
   const smPrim = createSmoothLinesPrimitive({ palette: pal, enabled: true, bars, bands: [30, 70], lines: [{ values: [40, 55, 62, 74], color: pal.accent, orb: true }] });
   const aPrim = createAmountBarsPrimitive({ palette: pal, style: 'vol', code: '600570.SH', bars });
   const amvPrim = createAmvGradientPrimitive({ palette: pal, style: 'glass', times: [1000, 1001, 1002, 1003], amv: [50, 54, 58, 62], ma10: [48, 50, 52, 55], white: [45, 47, 50, 53], pct: [30, 50, 70, 82] });
-  const mfPrim = createMfBarsPrimitive({ palette: pal, style: 'vol', bars, times: [1000, 1001, 1002, 1003], mainVals: [100, -50, 300, 420], buyVals: [60, -20, 200, 280] });
   const mcPrim = createMacdHistPrimitive({ palette: pal, style: 'glass', bars, times: [1000, 1001, 1002, 1003], hist: [-0.4, -0.2, 0.3, 0.7], dif: [-0.2, -0.1, 0.2, 0.5], dea: [-0.1, -0.05, 0.05, 0.15] });
-  [bPrim, smPrim, aPrim, amvPrim, mfPrim, mcPrim].forEach((pr) => {
+  [bPrim, smPrim, aPrim, amvPrim, mcPrim].forEach((pr) => {
     pr.attached({ chart: mockChart, series: mockSeries, requestUpdate: () => {} });
     pr.paneViews().forEach((v) => v.renderer().draw(target));
   });
@@ -1531,4 +1539,62 @@ test('main-chart craft indicators: BOLL breathing channel, Supertrend moat & Cha
   chPrim.update({ style: 'classic' });
   chPrim.paneViews().forEach((v) => v.renderer().draw(tChC));
   assert.ok(cvChC.ops.some((o) => o.op === 'strokeRect'), 'classic Chanlun preserves original strokeRect boxes');
+});
+
+test('createAmountBarsPrimitive: glass/vol rounded hollow bull & dual-color fakeBear/fakeBull vs classic strokeRect', () => {
+  const pal = makePalette('dark');
+  // 0: bull (c>o), 1: fakeBear (c<o && c>prevC), 2: fakeBull (c>o && c<prevC), 3: bear (c<o && c<prevC)
+  const bars = [
+    { time: 1000, open: 10.0, high: 10.6, low: 9.9, close: 10.4, amount: 1e8 },
+    { time: 1001, open: 10.9, high: 11.0, low: 10.5, close: 10.6, amount: 1.5e8 },
+    { time: 1002, open: 10.1, high: 10.5, low: 10.0, close: 10.4, amount: 1.2e8 },
+    { time: 1003, open: 10.3, high: 10.4, low: 9.8, close: 9.9, amount: 2.2e8 },
+  ];
+  const mockChart = {
+    timeScale: () => ({
+      logicalToCoordinate: (i) => 40 + i * 20,
+      timeToCoordinate: (t) => 40 + (t - 1000) * 20,
+    }),
+  };
+  const mockSeries = { priceToCoordinate: (v) => 180 - (v / 3e8) * 140 };
+  const mkTarget = (cv) => ({
+    useBitmapCoordinateSpace(fn) {
+      fn({ context: cv.getContext('2d'), horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: { width: 320, height: 200 } });
+    },
+  });
+
+  // 1) glass mode: bull uses rounded stroke + gradient fill (zero strokeRect); fakeBear/fakeBull use 4-stop dual gradient
+  const cvGlass = makeMockCanvas(320, 200);
+  const prim = createAmountBarsPrimitive({ palette: pal, style: 'glass', code: '600519.SH', bars, virt: { idx: 3, progress: 0.5 } });
+  prim.attached({ chart: mockChart, series: mockSeries, requestUpdate: () => {} });
+  prim.paneViews()[0].renderer().draw(mkTarget(cvGlass));
+  assert.equal(cvGlass.ops.filter((o) => o.op === 'strokeRect').length, 0, 'glass amount bars & virt must not use sharp strokeRect');
+  assert.ok(cvGlass.ops.some((o) => o.op === 'quadraticCurveTo'), 'glass amount bars must draw rounded capBarPath');
+  assert.ok(cvGlass.ops.some((o) => o.op === 'stroke' && o.style === pal.amtRed), 'glass bull bar strokes with rounded path');
+  const dualGrads = cvGlass.ops.filter((o) => o.op === 'createLinearGradient' && o.g.stops.length === 4);
+  assert.equal(dualGrads.length, 2, 'fakeBear & fakeBull must each create a 4-stop dual vertical gradient');
+  assert.deepEqual(dualGrads[0].g.stops.map((s) => s[1]), [pal.amtRed, pal.amtRed, pal.amtGreen, pal.amtGreen], 'fakeBear gradient is top amtRed -> bot amtGreen');
+  assert.deepEqual(dualGrads[1].g.stops.map((s) => s[1]), [pal.amtGreen, pal.amtGreen, pal.amtRed, pal.amtRed], 'fakeBull gradient is top amtGreen -> bot amtRed');
+  assert.ok(cvGlass.ops.some((o) => o.op === 'stroke' && o.style && o.style.kind === 'gradient'), 'dual cap bar strokes with dual gradient');
+  assert.equal(cvGlass.ops.filter((o) => o.op === 'fillRect').length, 0, 'glass fakeBear/fakeBull must not draw legacy top-block fillRect');
+  assert.equal(cvGlass.stackDepth(), 0);
+  assert.equal(cvGlass.finalAlpha(), 1);
+
+  // 2) vol mode: same rounded hollow + dual gradient contract with zero strokeRect & balanced stack
+  const cvVol = makeMockCanvas(320, 200);
+  prim.update({ style: 'vol', virt: null });
+  prim.paneViews()[0].renderer().draw(mkTarget(cvVol));
+  assert.equal(cvVol.ops.filter((o) => o.op === 'strokeRect').length, 0, 'vol amount bars must not use sharp strokeRect');
+  assert.equal(cvVol.ops.filter((o) => o.op === 'createLinearGradient' && o.g.stops.length === 4).length, 2);
+  assert.equal(cvVol.stackDepth(), 0);
+  assert.equal(cvVol.finalAlpha(), 1);
+
+  // 3) classic mode: preserves sharp strokeRect for hollow bars and top-block fillRect for fakeBear/fakeBull
+  const cvClassic = makeMockCanvas(320, 200);
+  prim.update({ style: 'classic' });
+  prim.paneViews()[0].renderer().draw(mkTarget(cvClassic));
+  assert.ok(cvClassic.ops.filter((o) => o.op === 'strokeRect').length >= 3, 'classic mode keeps sharp strokeRect for bull/fakeBear/fakeBull');
+  assert.ok(cvClassic.ops.some((o) => o.op === 'fillRect' && o.style === pal.amtRed), 'classic fakeBear keeps top-block fillRect');
+  assert.equal(cvClassic.stackDepth(), 0);
+  assert.equal(cvClassic.finalAlpha(), 1);
 });

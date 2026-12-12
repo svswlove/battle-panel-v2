@@ -39,6 +39,57 @@ const intradaySig = (p) => {
   return [p.date || '', pts.length, l?.t, l?.close, l?.volume, auc.length, la?.t, la?.price].join('|');
 };
 
+export function createKlineKeyHandler(d) {
+  let lastNonCmpMode = 'single';
+  const isWizard = () => (d.isKbdWizard ? d.isKbdWizard() : lsGet(KBD_LS_KEY) === '1');
+  const toggleCompare = () => {
+    const st = d.store.get(), next = st.viewMode === 'compare' ? lastNonCmpMode : (lastNonCmpMode = st.viewMode === 'split' ? 'split' : 'single', 'compare');
+    d.store.setViewMode(next);
+    d.chrome.showToast(next === 'compare' ? `已进入多股并列模式 (${isWizard() ? 'Alt+G' : 'G'} 返回)` : (next === 'split' ? '已返回分屏模式' : '已返回单图模式'), 'ok');
+  };
+  const letterKeys = { d: () => d.selectPeriod('d'), w: () => d.selectPeriod('w'), t: () => d.selectPeriod('t'), l: () => d.store.toggleLeftList(), i: () => d.store.toggleRightDrawer(), s: () => d.store.setViewMode(d.store.get().viewMode === 'split' ? 'single' : 'split'), g: toggleCompare, f: () => d.store.toggleFocus(), r: () => d.refresh(true) };
+  const bracketKeys = { '[': () => d.cyclePeriod(-1), ']': () => d.cyclePeriod(1) };
+  return function onKeyDown(ev) {
+    const st = d.store.get(); if (!st.open) return;
+    const ov = d.win && d.win.__v2Overlay;
+    if (!d.embedded && ov && typeof ov.top === 'function' && ov.top() !== 'kline') return;
+    if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') { ev.preventDefault(); ev.stopImmediatePropagation(); return d.chrome.openSearch(''); }
+    if (ev.key === 'Escape') {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      const dlg = d.doc?.getElementById?.('klv2-dialog');
+      if (d.chrome.isSearchOpen()) return d.chrome.closeSearch();
+      if (dlg && !dlg.hidden) return d.overlays.closeMenus();
+      if (d.drawings.getActiveTool()) return d.drawings.setActiveTool(null);
+      if (d.overlays.isMenuOpen() || d.indPanel.isOpen() || d.chrome.isMinutePopOpen() || d.compareView.isPopoverOpen() || d.addons.isPopoverOpen() || d.closeDrawingPop()) { d.overlays.closeMenus(); d.indPanel.close(); d.chrome.closePopovers(); d.compareView.closePopovers(); d.addons.closePopovers(); return; }
+      if (d.drawings.hasActiveMode()) { d.drawings.clearRange(); try { d.win?.__KLINE_DRAW?.clearSelection?.(); } catch (e) {} return; }
+      if (st.focusMode) return d.store.toggleFocus(false);
+      if (st.leftListOpen) return d.store.toggleLeftList(false);
+      if (((d.win && d.win.innerWidth) || 1440) < 1100 && st.viewMode !== 'split' && st.rightDrawerOpen) return d.store.toggleRightDrawer();
+      if (!d.embedded) d.close();
+      return;
+    }
+    if (isEditable(ev.target)) return;
+    const k = ev.key, kl = String(k || '').toLowerCase();
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+      if (ALT_PERIODS[k]) { ev.preventDefault(); return d.selectPeriod(ALT_PERIODS[k]); }
+      const ak = /^[a-z]$/i.test(k) ? kl : (/^Key([A-Z])$/.test(ev.code || '') ? ev.code.slice(3).toLowerCase() : '');
+      if (ak && letterKeys[ak]) { ev.preventDefault(); ev.stopImmediatePropagation(); letterKeys[ak](); return; }
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (kl === 'z' || kl === 'y')) { const ok = (kl === 'y' || ev.shiftKey) ? d.drawings.redo() : d.drawings.undo(); if (ok) { ev.preventDefault(); d.chrome.showToast((kl === 'y' || ev.shiftKey) ? '已重做划线' : '已撤回划线', 'ok'); } return; }
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (k === 'ArrowUp' || k === 'PageUp') { ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.pageBy(-1); else d.navStock(-1, !!ev.repeat); return; }
+    if (k === 'ArrowDown' || k === 'PageDown') { ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.pageBy(1); else d.navStock(1, !!ev.repeat); return; }
+    if (k === ' ') { ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.toggleIntraday(); else if (st.viewMode === 'split') d.toggleSplitFocus(); else d.store.toggleIntradayCandle(); return; }
+    if (k === '/' || /^[0-9]$/.test(k)) { ev.preventDefault(); return d.chrome.openSearch(k === '/' ? '' : k); }
+    if (k === 'Tab') { ev.preventDefault(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = Number(st.activeTpl) === 1 ? 0 : 1; d.store.switchTpl(n); d.chrome.showToast('已切换K线指标模板' + (n === 1 ? '②' : '①'), 'ok'); return; }
+    if (k === 'Delete' || k === 'Backspace') { if (d.drawings.deleteSelected() > 0) { ev.preventDefault(); d.chrome.showToast('划线已删除', 'ok'); } return; }
+    if (k === 'Home') { ev.preventDefault(); return d.candleChart.resetView(); }
+    if (isWizard() && /^[a-z]$/i.test(k)) { ev.preventDefault(); return d.chrome.openSearch(k); }
+    const fn = letterKeys[kl] || bracketKeys[k];
+    if (fn) { ev.preventDefault(); fn(); }
+  };
+}
+
 export function createKlineHost(store, dataCache, opts) {
   const cfg = opts || {}, doc = cfg.doc || (typeof document !== 'undefined' ? document : null);
   if (!doc) {
@@ -50,8 +101,8 @@ export function createKlineHost(store, dataCache, opts) {
 
   let destroyed = false, remoteLoaded = false, opening = false, syncingCmpPeriod = false, loadSeq = 0, liveTick = 0;
   let liveTimer = 0, prefetchTimer = 0, repeatTimer = 0, repeatCoalescing = false, cmpMounted = false, lastCmpListKey = '';
-  let focusedPane = 'candle', lastNonCmpMode = 'single', drawMagnet = false, drawPin = false, drawVisible = true;
-  let lastCandleSig = '', lastCandleKey = '', lastCandleHasMf = false, lastCandleHasChips = false, lastIntraSig = '', lastIntraKey = '';
+  let focusedPane = 'candle', drawMagnet = false, drawPin = false, drawVisible = true;
+  let lastCandleSig = '', lastCandleKey = '', lastCandleHasChips = false, lastIntraSig = '', lastIntraKey = '';
   let lastIntraPayload = null, curVolDiff = null, lastAlerts = [], lastOrderCtx = null, lastTrades = null;
   let lastDefaultCandle = null, lastDefaultIntra = null, lastBoards = null, lastScoreModel = null, preSplitTab = null, lastVisKey = '', pendingLoad = null;
   const cleanups = [];
@@ -149,88 +200,22 @@ export function createKlineHost(store, dataCache, opts) {
   });
 
   // 2. Capture-Phase 7-Layer Escape & Full Keyboard Engine (registered before sub-controllers)
-  function closeDrawingPop() {
-    const pop = doc.getElementById('klv2-popover');
-    if (pop && !pop.hidden && pop.dataset.owner === 'drawings') { pop.hidden = true; pop.innerHTML = ''; pop.dataset.owner = ''; return true; }
-    return false;
-  }
+  const closeDrawingPop = () => { const pop = doc.getElementById('klv2-popover'); if (pop && !pop.hidden && pop.dataset.owner === 'drawings') { pop.hidden = true; pop.innerHTML = ''; pop.dataset.owner = ''; return true; } return false; };
   function navStock(delta, isRepeat) {
-    const st = stNow();
-    const keepD = (st.viewMode === 'split' && st.settings?.tools?.splitDateLock && st.intradayDate) ? st.intradayDate : null;
+    const st = stNow(), keepD = (st.viewMode === 'split' && st.settings?.tools?.splitDateLock && st.intradayDate) ? st.intradayDate : null;
     if (!store.navList(delta)) return;
     if (keepD && stNow().intradayDate !== keepD) store.set({ intradayDate: keepD });
     chrome.syncListActive();
-    if (isRepeat) {
-      repeatCoalescing = true; if (repeatTimer) clearTimeout(repeatTimer);
-      repeatTimer = setTimeout(() => { repeatTimer = 0; repeatCoalescing = false; loadCurrent({ force: false }); }, 40);
-    }
+    if (isRepeat) { repeatCoalescing = true; if (repeatTimer) clearTimeout(repeatTimer); repeatTimer = setTimeout(() => { repeatTimer = 0; repeatCoalescing = false; loadCurrent({ force: false }); }, 40); }
   }
-  function selectPeriod(p) {
-    if (stNow().viewMode === 'compare') {
-      const cp = isIntradayPeriod(p) ? 'intraday' : p;
-      compareView.setPeriod(cp); syncCompareHeaderPeriod(cp);
-      return;
-    }
-    store.setPeriod(p);
-  }
-  function cyclePeriod(dir) {
-    const st = stNow(), list = st.isTi ? ['d', 'w'] : PERIOD_CYCLE, i = list.indexOf(st.period);
-    selectPeriod(list[((i < 0 ? 0 : i) + dir + list.length) % list.length]);
-  }
-  function onKeyDown(ev) {
-    const st = stNow(); if (!st.open) return;
-    const ov = win && win.__v2Overlay;
-    if (!embedded && ov && typeof ov.top === 'function' && ov.top() !== 'kline') return;
-    if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') { ev.preventDefault(); ev.stopImmediatePropagation(); return chrome.openSearch(''); }
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && String(ev.key || '').toLowerCase() === 'm') { ev.preventDefault(); ev.stopImmediatePropagation(); const next = st.viewMode === 'compare' ? lastNonCmpMode : (lastNonCmpMode = st.viewMode === 'split' ? 'split' : 'single', 'compare'); store.setViewMode(next); return chrome.showToast(next === 'compare' ? '已进入多股并列模式 (Ctrl+M 返回)' : (next === 'split' ? '已返回分屏模式' : '已返回单图模式'), 'ok'); }
-    if (ev.key === 'Escape') {
-      ev.preventDefault(); ev.stopImmediatePropagation();
-      const dlg = doc.getElementById('klv2-dialog');
-      if (chrome.isSearchOpen()) return chrome.closeSearch();
-      if (dlg && !dlg.hidden) return overlays.closeMenus();
-      if (drawings.getActiveTool()) return drawings.setActiveTool(null);
-      if (overlays.isMenuOpen() || indPanel.isOpen() || chrome.isMinutePopOpen() || compareView.isPopoverOpen() || addons.isPopoverOpen() || closeDrawingPop()) {
-        overlays.closeMenus(); indPanel.close(); chrome.closePopovers(); compareView.closePopovers(); addons.closePopovers(); return;
-      }
-      if (drawings.hasActiveMode()) { drawings.clearRange(); try { win?.__KLINE_DRAW?.clearSelection?.(); } catch (e) {} return; }
-      if (st.focusMode) return store.toggleFocus(false);
-      const vw = (win && win.innerWidth) || 1440;
-      if (st.leftListOpen) return store.toggleLeftList(false);
-      if (vw < 1100 && st.viewMode !== 'split' && st.rightDrawerOpen) return store.toggleRightDrawer();
-      if (!embedded) close();
-      return;
-    }
-    if (isEditable(ev.target)) return;
-    const k = ev.key, kl = String(k || '').toLowerCase();
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ALT_PERIODS[k]) { ev.preventDefault(); return selectPeriod(ALT_PERIODS[k]); }
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (kl === 'z' || kl === 'y')) { const ok = (kl === 'y' || ev.shiftKey) ? drawings.redo() : drawings.undo(); if (ok) { ev.preventDefault(); chrome.showToast((kl === 'y' || ev.shiftKey) ? '已重做划线' : '已撤回划线', 'ok'); } return; }
-    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (k === 'ArrowUp' || k === 'PageUp') { ev.preventDefault(); if (st.viewMode === 'compare') compareView.pageBy(-1); else navStock(-1, !!ev.repeat); return; }
-    if (k === 'ArrowDown' || k === 'PageDown') { ev.preventDefault(); if (st.viewMode === 'compare') compareView.pageBy(1); else navStock(1, !!ev.repeat); return; }
-    if (k === ' ') {
-      ev.preventDefault();
-      if (st.viewMode === 'compare') compareView.toggleIntraday();
-      else if (st.viewMode === 'split') { focusedPane = focusedPane === 'intraday' ? 'candle' : 'intraday'; updatePaneFocusUi(); }
-      else store.toggleIntradayCandle();
-      return;
-    }
-    if (k === '/') { ev.preventDefault(); return chrome.openSearch(''); }
-    if (/^[0-9]$/.test(k)) { ev.preventDefault(); return chrome.openSearch(k); }
-    if (k === 'Tab') { ev.preventDefault(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = Number(st.activeTpl) === 1 ? 0 : 1; store.switchTpl(n); chrome.showToast('已切换K线指标模板' + (n === 1 ? '②' : '①'), 'ok'); return; }
-    if (k === 'Delete' || k === 'Backspace') { if (drawings.deleteSelected() > 0) { ev.preventDefault(); chrome.showToast('划线已删除', 'ok'); } return; }
-    if (k === 'Home') { ev.preventDefault(); return candleChart.resetView(); }
-    if (lsGet(KBD_LS_KEY) === '1' && /^[a-z]$/i.test(k)) { ev.preventDefault(); return chrome.openSearch(k); }
-    const keys = {
-      d: () => selectPeriod('d'), w: () => selectPeriod('w'), t: () => selectPeriod('t'),
-      '[': () => cyclePeriod(-1), ']': () => cyclePeriod(1),
-      l: () => store.toggleLeftList(), i: () => store.toggleRightDrawer(),
-      s: () => store.setViewMode(st.viewMode === 'split' ? 'single' : 'split'),
-      g: () => store.setViewMode(st.viewMode === 'compare' ? 'single' : 'compare'),
-      f: () => store.toggleFocus(), r: () => refresh(true),
-    };
-    const fn = keys[kl] || keys[k];
-    if (fn) { ev.preventDefault(); fn(); }
-  }
+  const selectPeriod = (p) => { if (stNow().viewMode === 'compare') { const cp = isIntradayPeriod(p) ? 'intraday' : p; compareView.setPeriod(cp); syncCompareHeaderPeriod(cp); } else store.setPeriod(p); };
+  const cyclePeriod = (dir) => { const st = stNow(), list = st.isTi ? ['d', 'w'] : PERIOD_CYCLE, i = list.indexOf(st.period); selectPeriod(list[((i < 0 ? 0 : i) + dir + list.length) % list.length]); };
+  const onKeyDown = createKlineKeyHandler({
+    store, chrome, doc, win, embedded, selectPeriod, cyclePeriod, navStock, refresh, close, closeDrawingPop,
+    toggleSplitFocus: () => { focusedPane = focusedPane === 'intraday' ? 'candle' : 'intraday'; updatePaneFocusUi(); },
+    get overlays() { return overlays; }, get indPanel() { return indPanel; }, get drawings() { return drawings; },
+    get compareView() { return compareView; }, get addons() { return addons; }, get candleChart() { return candleChart; },
+  });
   doc.addEventListener('keydown', onKeyDown, true);
   cleanups.push(() => doc.removeEventListener('keydown', onKeyDown, true));
 
@@ -241,7 +226,7 @@ export function createKlineHost(store, dataCache, opts) {
   const overlays = createOverlayController(store, dataCache, {
     onToast: (m, k) => chrome.showToast(m, k), onWatchChange: (on) => chrome.setWatchActive(on),
     onAlertsChange: (list) => { lastAlerts = Array.isArray(list) ? list : []; addons?.setAlerts?.(lastAlerts); syncExtraLines(); },
-    onOrder: handlePickOrder, onCompare: () => store.setViewMode('compare'), onResetView: () => candleChart.resetView(), onRefresh: (f) => refresh(!!f),
+    onOrder: handlePickOrder, onResetView: () => candleChart.resetView(),
   });
   overlays.mount(chrome.els.stage);
 
@@ -272,7 +257,7 @@ export function createKlineHost(store, dataCache, opts) {
     onClickXdxr: (ev, x, y) => overlays.showXdxrTip(ev, x, y),
     onNeedMoreLeft: (oldest) => {
       const st = stNow(), codeAt = st.code, p = isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd');
-      dataCache.getCandleMore(codeAt, p, oldest, { includeMf: !!st.settings?.sub?.mf, limit: 240, scope: 'more' }).then((res) => {
+      dataCache.getCandleMore(codeAt, p, oldest, { includeMf: false, limit: 240, scope: 'more' }).then((res) => {
         if (destroyed || stNow().code !== codeAt) return;
         if ((isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd')) !== p || !res) { candleChart.setData(null, { appendOlder: true, failed: true }); return; }
         candleChart.setData(res, { appendOlder: true, code: codeAt, period: p }); updateCandleFootNote(res.notice);
@@ -343,7 +328,7 @@ export function createKlineHost(store, dataCache, opts) {
     if (prefetchTimer) clearTimeout(prefetchTimer);
     prefetchTimer = setTimeout(() => {
       prefetchTimer = 0; const st = stNow();
-      if (!destroyed && st.open && st.viewMode !== 'compare' && st.list.length && st.listIdx >= 0) dataCache.prefetchNeighbors(st.list, st.listIdx, st.period, { includeMf: !!st.settings?.sub?.mf, mfLookback: st.settings?.sub?.mfLookback });
+      if (!destroyed && st.open && st.viewMode !== 'compare' && st.list.length && st.listIdx >= 0) dataCache.prefetchNeighbors(st.list, st.listIdx, st.period, { includeMf: false });
     }, 200);
   };
   const updateCandleFootNote = (notice) => {
@@ -456,15 +441,14 @@ export function createKlineHost(store, dataCache, opts) {
     if (!o.soft) { dataCache.abortScope('main'); dataCache.abortScope('main_base'); dataCache.abortScope('main_aux'); dataCache.abortScope('vol_profile'); chrome.setBusy(true, false); if (st.viewMode === 'single' && isIntradayPeriod(st.period)) chrome.setFootNote(''); }
     const showIntra = (st.viewMode === 'split' || isIntradayPeriod(st.period)) && !o.onlyCandle, showCandle = (st.viewMode === 'split' || isCandlePeriod(st.period)) && !o.onlyIntraday;
     const cPeriod = isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd'), iPeriod = isIntradayPeriod(st.period) ? st.period : 't';
-    const incMf = !!(st.settings?.sub?.mf), tasks = [];
+    const tasks = [];
 
     if (showCandle) {
       const chipsOn = !!(st.settings?.tools?.chips) && !st.isTi && !st.isMarketIndex;
-      lastCandleHasMf = incMf; lastCandleHasChips = chipsOn;
+      lastCandleHasChips = chipsOn;
       const paintSoft = (d, k) => { if (destroyed || seq !== loadSeq || stNow().code !== code) return; const sig = candleSig(d); if (sig === lastCandleSig && k === lastCandleKey) return; lastCandleSig = sig; lastCandleKey = k; paintCandlePayload(code, cPeriod, d, { soft: true, preserveRange: true }); };
-      tasks.push(fetchCandleProgressive(dataCache, code, cPeriod, { limit: (cPeriod === 'd' && chipsOn) ? 480 : 240, includeMf: incMf, includeChipsMeta: chipsOn, mfLookback: st.settings?.sub?.mfLookback, isTi: st.isTi, soft: !!o.soft, force: !!o.force, softLive: !!o.softLive }, {
+      tasks.push(fetchCandleProgressive(dataCache, code, cPeriod, { limit: (cPeriod === 'd' && chipsOn) ? 480 : 240, includeMf: false, includeChipsMeta: chipsOn, isTi: st.isTi, soft: !!o.soft, force: !!o.force, softLive: !!o.softLive }, {
         onRevalidate: paintSoft,
-        onMf: paintSoft,
         onMain: (data, key) => {
           if (destroyed || seq !== loadSeq) return false;
           const sig = candleSig(data); if (o.soft && sig === lastCandleSig && key === lastCandleKey) return true;
@@ -530,7 +514,7 @@ export function createKlineHost(store, dataCache, opts) {
       if (!opening && !syncingCmpPeriod) queueLoad({ force: false });
     }),
     store.on(['period:change', 'intradayDate', 'splitLayout'], () => { indPanel.close(); candleChart.setAnchorDate(stNow().viewMode === 'split' ? stNow().intradayDate : null); if (!opening && !syncingCmpPeriod) queueLoad({ force: false }); }),
-    store.on(['leftListOpen', 'rightDrawerOpen', 'rightDrawerTab', 'drawRailOpen', 'focusMode', 'activeTpl'], () => { chrome.syncAll(); if (stNow().leftListOpen) chrome.renderList(false); }),
+    store.on(['leftListOpen', 'rightDrawerOpen', 'rightDrawerTab', 'drawRailOpen', 'focusMode', 'activeTpl', 'kbdWizard'], () => { chrome.syncAll(); if (stNow().leftListOpen) chrome.renderList(false); }),
     store.on(['volDiffOn', 'volDiffBase'], () => {
       const st = stNow();
       if (!lastIntraPayload || st.isTi || st.period === 't5') return;
@@ -546,7 +530,7 @@ export function createKlineHost(store, dataCache, opts) {
       const st = stNow(); chrome.syncAll(); syncExtraLines(); renderBoardsNow();
       if (opening || !st.open || !st.code || st.viewMode === 'compare') return;
       const chipsOn = !!(st.settings?.tools?.chips) && !st.isTi && !st.isMarketIndex;
-      if (((st.settings?.sub?.mf && !lastCandleHasMf) || (chipsOn && !lastCandleHasChips)) && (st.viewMode === 'split' || isCandlePeriod(st.period))) loadCurrent({ force: false, soft: true, onlyCandle: true });
+      if (chipsOn && !lastCandleHasChips && (st.viewMode === 'split' || isCandlePeriod(st.period))) loadCurrent({ force: false, soft: true, onlyCandle: true });
       else loadCandleOverlays(st.code, isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd'), loadSeq);
       if (lastIntraPayload && !st.isTi && (st.viewMode === 'split' || isIntradayPeriod(st.period))) syncIntradayOverlays(st.code, st.period === 't5' && !st.intradayDate, loadSeq);
     }),
