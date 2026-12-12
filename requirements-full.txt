@@ -1,0 +1,5 @@
+# Full open-source feature set (adds live eltdx quotes + full 0AMV Mainline Radar v3)
+-r requirements.txt
+eltdx>=3.3.0
+numpy>=1.26
+pandas>=2.1
