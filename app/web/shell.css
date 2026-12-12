@@ -1071,3 +1071,111 @@ body:has(.np-drawer.on) .un-pin{display:none}
   font-family:var(--font-num);
 }
 .hc-asof{margin-left:auto;white-space:nowrap;flex:0 0 auto;color:var(--dim)}
+
+/* ---------------------------------------------------------------- 可插拔时光机 Chrono HUD 与防剧透视觉隔离（app/web/shell_sim.js）
+   零裸色值：全走 themes.css 与 shell.css 已有语义 token + color-mix()；仅 html[data-sim-mode="replay"] 生效。 */
+.sim-hud{display:none}
+html[data-sim-mode="replay"] .sim-hud:not([hidden]){
+  position:relative;z-index:4;flex:0 0 auto;
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;
+  padding:6px 14px;
+  background:linear-gradient(90deg,color-mix(in srgb,var(--warn-bg) 82%,var(--card)),var(--card) 42%,color-mix(in srgb,var(--accent-bg) 42%,var(--card)));
+  border-bottom:2px solid color-mix(in srgb,var(--warn) 72%,var(--border-color));
+  box-shadow:var(--shadow-card),var(--card-hairline);
+  font-family:var(--font-ui);font-size:0.74rem;color:var(--fg);
+}
+.sim-hud-meta,.sim-hud-steps,.sim-hud-flow,.sim-hud-right{
+  display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px;
+}
+.sim-hud-right{margin-left:auto;gap:8px}
+.sim-hud-badge{
+  display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--radius-pill);
+  background:var(--warn-solid);color:var(--warn-on);
+  font-family:var(--font-mono);font-size:0.68rem;font-weight:800;letter-spacing:0.08em;
+}
+.sim-hud-clock{
+  font-family:var(--font-mono);font-size:0.84rem;font-weight:700;
+  color:var(--fg-strong);font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.sim-hud-phase,.sim-hud-tier{
+  display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--radius-pill);
+  font-size:0.66rem;font-weight:600;border:1px solid var(--line);background:var(--card2);color:var(--dim);
+  white-space:nowrap;
+}
+.sim-hud-phase.is-live{color:var(--warn-ink);background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn) 55%,transparent)}
+.sim-hud-phase.is-close{color:var(--accent-ink);background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 52%,transparent)}
+.sim-hud-phase.is-reveal{color:var(--up-ink);background:var(--up-bg);border-color:color-mix(in srgb,var(--up) 52%,transparent)}
+.sim-hud-btn{
+  height:26px;padding:0 8px;border-radius:var(--radius-sm);cursor:pointer;
+  border:var(--border-w) var(--border-style) var(--border-color);
+  background:var(--card2);color:var(--fg);font-family:var(--font-ui);font-size:0.72rem;font-weight:600;
+  white-space:nowrap;
+  transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.sim-hud-btn:hover:not(:disabled){border-color:var(--accent);color:var(--fg-strong);background:var(--accent-bg)}
+.sim-hud-btn:active:not(:disabled){transform:scale(.96)}
+.sim-hud-btn:focus-visible,.sim-hud-ledger:focus-visible,.sim-hud-exit:focus-visible{
+  outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring);
+}
+.sim-hud-btn:disabled{opacity:.42;cursor:not-allowed}
+.sim-hud-btn.is-speed{font-family:var(--font-mono);min-width:34px}
+.sim-hud-btn.is-playing{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-ink)}
+.sim-hud-btn.is-reveal.is-ready{
+  background:var(--warn-solid);border-color:var(--warn-solid);color:var(--warn-on);font-weight:700;
+}
+.sim-hud-btn.is-reveal.is-done{
+  background:var(--down-bg);border-color:color-mix(in srgb,var(--down) 48%,transparent);color:var(--down-ink);
+}
+.sim-hud-btn.is-next:not(:disabled){
+  border-color:var(--accent);background:var(--accent-bg);color:var(--accent-ink);
+}
+.sim-hud-ledger{
+  display:inline-flex;align-items:center;gap:8px;height:26px;padding:0 9px;cursor:pointer;
+  border-radius:var(--radius-sm);border:var(--border-w) var(--border-style) var(--border-color);
+  background:var(--card2);color:var(--fg);font-family:var(--font-num);font-size:0.72rem;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.sim-hud-ledger:hover{border-color:var(--accent);background:var(--accent-bg)}
+.sim-hud-ledger:active{transform:scale(.97)}
+.sim-hud-kv b{color:var(--fg-strong);font-weight:700}
+.sim-hud-kv.is-up{color:var(--up);font-weight:700}
+.sim-hud-kv.is-down{color:var(--down);font-weight:700}
+.sim-hud-exit{
+  height:28px;padding:0 11px;border-radius:var(--radius-sm);cursor:pointer;
+  border:var(--border-w) var(--border-style) var(--danger);
+  background:var(--danger-bg);color:var(--danger-ink);
+  font-family:var(--font-ui);font-size:0.74rem;font-weight:700;white-space:nowrap;
+  transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.sim-hud-exit:hover{background:var(--danger-solid);border-color:var(--danger-solid);color:var(--danger-on)}
+.sim-hud-exit:active{transform:scale(.96)}
+
+/* 回放态视口警戒描边与状态指示隔离 */
+html[data-sim-mode="replay"] .main{
+  box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--warn) 82%,transparent);
+}
+html[data-sim-mode="replay"] .main::after{
+  content:'';position:absolute;inset:0;pointer-events:none;z-index:var(--z-shield);
+  border:2px solid color-mix(in srgb,var(--warn) 78%,transparent);
+}
+html[data-sim-mode="replay"] .rail{
+  border-right-color:color-mix(in srgb,var(--warn) 65%,var(--line));
+}
+html[data-sim-mode="replay"] .rail-btn.s-running .lamp{background:var(--warn-solid)}
+html[data-sim-mode="replay"] .req-pill{top:50px}
+
+/* Tier C 防剧透侧栏锁标灰态 */
+.rail-btn.is-sim-locked{opacity:.42;filter:grayscale(.65)}
+.rail-btn.is-sim-locked:hover{opacity:.72}
+.rail-btn.is-sim-locked::before{
+  content:'';position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:50%;
+  background:var(--warn-solid);border:1.5px solid var(--card);pointer-events:none;
+}
+
+html[data-userfx="off"] .sim-hud-btn,
+html[data-userfx="off"] .sim-hud-ledger,
+html[data-userfx="off"] .sim-hud-exit{transition:none}
+@media (prefers-reduced-motion: reduce){
+  .sim-hud-btn,.sim-hud-ledger,.sim-hud-exit{transition:none}
+}

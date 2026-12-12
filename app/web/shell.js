@@ -10,13 +10,13 @@ import { initOverlayBridge } from './shell_overlays.js';
 import { createShellFx, normalizeFx } from './shell_fx.js';
 import { createThemeEngine } from './themes/engine.js';
 import { initStockHoverCard } from './shell_hover_card.js';
+import { createSimShellBridge } from './shell_sim.js';
 
 // 两套 localStorage 键并存（panel_* 旧入口优先，写入两套同步）。
 const LS_THEMES = ['panel_theme', 'shell_theme'];
 const LS_FSS = ['panel_fs', 'shell_fs'];
 const LS_FXS = ['panel_fx', 'shell_fx'];
 const DEFAULT_THEME = 'dark';
-
 const DEFAULT_FS = 'md';
 const DEFAULT_FX = 'mid';
 const THEME_MSG = 'hana:theme';
@@ -287,6 +287,7 @@ async function bindNotesPanel() {
 
 // ---------------------------------------------------------------- 侧边栏（rail）
 const { renderNav, syncNavActive, bindNavKeys } = createNavController({ el, state, selectCard });
+const simBridge = createSimShellBridge({ el, state, selectCard, toast });
 
 // ---------------------------------------------------------------- 卡片挂载与自动刷新
 async function loadModule(plugin) {
@@ -325,7 +326,7 @@ function startRefreshTimer(card) {
   if (every <= 0 || typeof card.refresh !== 'function') return;
   let inFlight = false;
   refreshTimer = setInterval(async function () {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible' || simBridge.isReplay()) return;
     if (!card.refreshOffHours && isOffTradingHours(state)) return;
     if (!state.active || state.active.card !== card || inFlight) return;
     inFlight = true;
@@ -475,7 +476,6 @@ const { bindKlineBridge, bindCardJump, bindCtxMenu, ctxOpenKline } = initOverlay
 });
 
 // ---------------------------------------------------------------- 启动
-
 async function boot() {
   showBanner('');
   state.modules.clear();
@@ -519,6 +519,7 @@ async function boot() {
   }
 
   renderNav();
+  await simBridge.syncPluginEnabled(state.plugins);
 
   if (wantCard && !state.cards.length) {
     stageShield.end(bootShieldSeq);
@@ -569,28 +570,26 @@ bindKlineBridge();
 bindCardJump();
 bindCtxMenu();
 const hoverCardCtl = initStockHoverCard({ noteModeOn, segPills, attachSegPill: shellFx.attachSegPill });
+window.addEventListener('panel:sim-clock-change', function (ev) {
+  hoverCardCtl.hide();
+  const cur = state.active;
+  if (!cur || !cur.key) return;
+  if (cur.card && typeof cur.card.onSimClockChange === 'function') cur.card.onSimClockChange(ev && ev.detail);
+  else if (cur.key !== 'sim::sim.main') selectCard(cur.key);
+});
 bindNavKeys();
 bindThemeFromParent();
 bindNote().catch(function (err) { console.warn('[shell] 标注模块未就绪', err); });
 bindNotesPanel().catch(function (err) { console.warn('[shell] 标注清单面板未就绪', err); });
-
 window.addEventListener('load', function () {
   const before = state.theme;
   buildThemeSel();
   if (before !== state.theme) _applyTheme(state, DEFAULT_FX);
 });
-
 startStatusLoop({ state, refreshStatus });
 window.addEventListener('beforeunload', function () {
-  stopRefreshTimer();
-  evaBattle.destroy();
-  shellFx.destroy();
-  hoverCardCtl.destroy();
-  stopStatusLoop(state);
+  stopRefreshTimer(); evaBattle.destroy(); shellFx.destroy();
+  hoverCardCtl.destroy(); simBridge.destroy(); stopStatusLoop(state);
 });
-
 loadCaliber().catch(function (err) { console.warn('[shell] 口径状态读取失败', err); });
-boot().catch(function (err) {
-  console.error('[shell] 启动失败', err);
-  showBanner('启动失败：' + err.message);
-});
+boot().catch(function (err) { console.error('[shell] 启动失败', err); showBanner('启动失败：' + err.message); });
