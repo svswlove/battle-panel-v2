@@ -1,5 +1,6 @@
 // 壳层搜索面板：最近搜索、防抖 POST /api/shell/search、分区渲染与键盘关闭
 import { esc } from './shared/format.js';
+import { isBattleQuery } from './shell_battle_eva.js';
 
 const LS_RECENT = 'shell_recent_v1';
 const SEARCH_LIMIT = 12;
@@ -11,7 +12,7 @@ export function searchKindOf(item) {
   return isSector ? 'sector' : 'stock';
 }
 
-export function bindSearchController({ el, onPickItem, closeSettings }) {
+export function bindSearchController({ el, onPickItem, closeSettings, onBattleQuery, onBattleLaunch }) {
   const searchState = { timer: null, seq: 0 };
 
   function recentSearches() {
@@ -90,13 +91,14 @@ export function bindSearchController({ el, onPickItem, closeSettings }) {
   function closeSearch() {
     if (el.sPanel) el.sPanel.hidden = true;
     document.removeEventListener('mousedown', onSearchOutside, true);
+    if (typeof onBattleQuery === 'function') onBattleQuery(false);
   }
 
   function onSearchOutside(event) {
     if (!el.sPanel || el.sPanel.hidden) return;
     if (el.sPanel.contains(event.target)) return;
     const target = event.target;
-    if (target && typeof target.closest === 'function' && target.closest('#rail-search')) return;
+    if (target && typeof target.closest === 'function' && (target.closest('#rail-search') || target.closest('#eva-battle-overlay'))) return;
     closeSearch();
   }
 
@@ -110,13 +112,38 @@ export function bindSearchController({ el, onPickItem, closeSettings }) {
     el.sInput.addEventListener('input', function () {
       if (searchState.timer) clearTimeout(searchState.timer);
       const q = el.sInput.value.trim();
+      if (isBattleQuery(q)) {
+        searchState.seq += 1;
+        if (el.sBody) {
+          el.sBody.innerHTML = '<div class="sp-sec">⚠ EMERGENCY PROTOCOL</div>'
+            + '<div class="sp-i sp-battle" data-battle="1">'
+            + '<span class="sp-n">🚀 BATTLE · 星河巡航紧急启航</span>'
+            + '<span class="sp-c">EVA-01</span>'
+            + '<span class="sp-k">按 Enter 出击</span></div>';
+        }
+        if (typeof onBattleQuery === 'function') onBattleQuery(true);
+        return;
+      }
+      if (typeof onBattleQuery === 'function') onBattleQuery(false);
       searchState.timer = setTimeout(function () { runSearch(q); }, 180);
+    });
+    el.sInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' && isBattleQuery(el.sInput.value)) {
+        event.preventDefault();
+        closeSearch();
+        if (typeof onBattleLaunch === 'function') onBattleLaunch();
+      }
     });
   }
   if (el.sBody) {
     el.sBody.addEventListener('click', function (event) {
       const row = event.target && event.target.closest ? event.target.closest('.sp-i') : null;
       if (!row) return;
+      if (row.getAttribute('data-battle') === '1') {
+        closeSearch();
+        if (typeof onBattleLaunch === 'function') onBattleLaunch();
+        return;
+      }
       onPickItem({
         code: row.getAttribute('data-code'),
         name: row.getAttribute('data-name'),

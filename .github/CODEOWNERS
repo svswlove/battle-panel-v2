@@ -1,0 +1,10 @@
+# panel-v2 目录所有权（供协作与 PR 审核边界参考）
+/app/core/          @panel-v2-core
+/app/web/           @panel-v2-core
+/themes/schema/     @panel-v2-core
+/themes/SPEC.md     @panel-v2-core
+/themes/tools/      @panel-v2-core
+/themes/packs/      @panel-v2-themes
+/themes/templates/  @panel-v2-themes
+/tools/theme_guard_baseline.json @panel-v2-core
+/tools/arch_guard_baseline.json  @panel-v2-core

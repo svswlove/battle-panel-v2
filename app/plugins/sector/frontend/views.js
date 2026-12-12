@@ -14,6 +14,7 @@
 
 import { el, esc } from './board.js';
 import { mlBadgeHtml } from './mainline_view.js';
+import { isBlackholeThemeActive, pickBlackholeKeys, renderBlackholeDefs, renderBlackholeBubble } from './cosmic_quad.js';
 
 const VIZ_SPARK_DAYS = 60;
 
@@ -394,9 +395,9 @@ export function renderQuad(o) {
     + '</span>'
     + '<span class="vq-hint">悬停看走势 · 点气泡钉住 · 点板块名开详情卡</span></div>');
 
-  // 不输出 SVG <title>：浏览器会把它当原生悬停提示弹出（8002 2026-10-08 主人的裁定）。
+  const bhMap = isBlackholeThemeActive(typeof document !== 'undefined' ? document : null) ? pickBlackholeKeys(pts) : null;
   out.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(levelName) + '四象限气泡图，' + rows.length + ' 个板块">');
-  out.push('<defs><clipPath id="vqClip"><rect x="' + ML + '" y="' + MT + '" width="' + plotW + '" height="' + plotH + '"/></clipPath></defs>');
+  out.push('<defs><clipPath id="vqClip"><rect x="' + ML + '" y="' + MT + '" width="' + plotW + '" height="' + plotH + '"/></clipPath>' + renderBlackholeDefs(pts, bhMap) + '</defs>');
 
   // y 网格 + 刻度
   for (let t = 0; t <= 5; t++) {
@@ -445,9 +446,10 @@ export function renderQuad(o) {
   // ② 气泡层（点击＝钉住 ⇒ data-nocard 让 vizBind 不绑「点击开卡」）
   draw.forEach((p) => {
     const k = keyOf(p.r);
+    const label = esc(p.r.name) + '，' + p.q + '，权重 ' + p.r.weight.toFixed(2) + '%，区间变化 ' + f2(p.r.dw) + ' pp，活跃涨跌 ' + f2(p.r.pct) + '%';
+    if (bhMap && bhMap.has(k)) { out.push(renderBlackholeBubble(p, bhMap.get(k), dashOf(p.r), label)); return; }
     const dim = p.r.isExit ? ' opacity="0.45"' : '';
-    out.push('<g class="vq-b" data-vkey="' + k + '" data-nocard tabindex="0" role="button"' + dim
-      + ' aria-label="' + esc(p.r.name) + '，' + p.q + '，权重 ' + p.r.weight.toFixed(2) + '%，区间变化 ' + f2(p.r.dw) + ' pp，活跃涨跌 ' + f2(p.r.pct) + '%">');
+    out.push('<g class="vq-b" data-vkey="' + k + '" data-nocard tabindex="0" role="button"' + dim + ' aria-label="' + label + '">');
     out.push('<circle class="vq-ring" cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="' + (p.rr + 3.5).toFixed(1) + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>');
     out.push('<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="' + p.rr.toFixed(1) + '" style="fill:' + p.fill + ';stroke:' + p.fill + '" fill-opacity="0.80" stroke-width="1.6"' + dashOf(p.r) + '/>');
     if (p.r.isExit) out.push('<text class="vq-x" x="' + p.cx.toFixed(1) + '" y="' + (p.cy + 3.5).toFixed(1) + '" text-anchor="middle">✕</text>');

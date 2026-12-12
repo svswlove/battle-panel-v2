@@ -81,7 +81,13 @@
     </div>
     <div class="sec">
       <div class="sec-t">主题风格</div>
+      <div class="ts-bar">
+        <button type="button" class="ts-act is-primary" id="btn-theme-import">📦 导入主题包 (.zip)</button>
+        <button type="button" class="ts-act" id="btn-theme-reload" title="重新扫描本地主题包">↻ 重载</button>
+        <input type="file" id="theme-zip-input" accept=".zip,.paneltheme.zip" hidden />
+      </div>
       <div class="seg" id="theme-seg" role="radiogroup" aria-label="主题"></div>
+      <div class="ts-invalid" id="theme-invalid" hidden></div>
     </div>
     <div class="sec">
       <div class="sec-t">字体大小</div>

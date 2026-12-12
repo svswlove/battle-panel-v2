@@ -104,6 +104,11 @@ export function readPalette(doc) {
   }
   pal.mode = mode;
   pal.isDark = mode === 'dark';
+  const rootEl = resolveDoc(doc)?.documentElement;
+  const rattr = (n) => (rootEl && typeof rootEl.getAttribute === 'function' ? String(rootEl.getAttribute(n) || '') : '');
+  pal.klineCloud = rattr('data-kline-cloud');
+  pal.klineBg = rattr('data-kline-bg');
+  pal.userFx = rattr('data-userfx');
   pal.volDiff = volDiffAlphas(mode);
   pal.neutral = pal.line;
   pal.grid = pal.lineSoft;
@@ -128,7 +133,7 @@ export function readPalette(doc) {
 /** 生成调色板指纹（用于主题切换去重）。 */
 export function paletteSignature(pal) {
   if (!pal || typeof pal !== 'object') return '';
-  return [pal.mode, pal.bg, pal.card, pal.fg, pal.up, pal.down, pal.accent, pal.warn, pal.line].join('|');
+  return [pal.mode, pal.bg, pal.card, pal.fg, pal.up, pal.down, pal.accent, pal.warn, pal.line, pal.klineCloud || '', pal.klineBg || '', pal.userFx || ''].join('|');
 }
 
 /** 在独立 Canvas 透明度上下文中执行绘制，保证结束后必然恢复 globalAlpha。 */
@@ -167,7 +172,7 @@ export function watchTheme(cb, doc) {
     cb(nextPal, nextPal.mode);
   };
   const mo = new MutationObserver(notify);
-  mo.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-fs'] });
+  mo.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-theme-base', 'data-fs', 'data-userfx', 'data-kline-cloud', 'data-kline-cloud-motion', 'data-kline-bg'] });
   const win = d.defaultView || (typeof window !== 'undefined' ? window : null);
   const onStorage = (ev) => { if (!ev || ev.key === 'shell_theme' || ev.key === 'panel_theme') notify(); };
   if (win && typeof win.addEventListener === 'function') win.addEventListener('storage', onStorage);

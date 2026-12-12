@@ -46,8 +46,10 @@ const CSS = [
   '.val-fresh-pill[data-fresh="stale"] .val-dot::after{content:"";position:absolute;inset:-3px;border-radius:50%;border:1.5px solid var(--warn-solid);opacity:0;animation:valWarnPulse 2.2s var(--ease-out) infinite}',
   '.val-fresh-pill[data-fresh="missing"] .val-dot,.val-fresh-pill[data-fresh="error"] .val-dot{background:var(--danger-solid)}',
   '@keyframes valWarnPulse{0%{transform:scale(.75);opacity:.72}70%{transform:scale(1.85);opacity:0}100%{transform:scale(1.85);opacity:0}}',
-  '.val-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;border:var(--border-w) var(--border-style) var(--border-color);background:var(--card2);color:var(--fg);border-radius:var(--radius-pill);padding:0 11px;font-size:0.73rem;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
+  '.val-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;border:var(--border-w) var(--border-style) var(--border-color);background:var(--card2);color:var(--fg);border-radius:var(--radius-pill);padding:0 11px;font-size:0.73rem;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
   '.val-btn:hover:not(:disabled){background:var(--card3);border-color:color-mix(in srgb,var(--accent) 48%,var(--line));color:var(--fg-strong)}',
+  '.val-btn:active:not(:disabled){transform:scale(.97)}',
+  '.val-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}',
   '.val-btn:disabled{opacity:0.65;cursor:not-allowed}',
   '.val-refresh.is-primary{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 48%,var(--line));color:var(--accent-ink);font-weight:600}',
   '.val-refresh.is-primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 22%,var(--card2));border-color:var(--accent)}',
@@ -56,7 +58,7 @@ const CSS = [
   '.val-btn[data-state="failed"]{border-color:var(--danger);background:var(--danger-bg);color:var(--danger-ink)}',
   '.val-frame-box.card.pv-card{position:relative;flex:1 1 auto;min-height:0;display:flex;border-radius:var(--radius-lg);overflow:hidden;border:var(--border-w) var(--border-style) var(--border-color);background:var(--bg);box-shadow:var(--shadow-card),var(--card-hairline)}',
   '.val-frame{flex:1 1 auto;width:100%;height:100%;border:0;display:block;background:var(--bg)}',
-  '.val-loading{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:color-mix(in srgb,var(--bg) 90%,transparent);color:var(--dim);font-size:0.78rem;transition:opacity 120ms ease}',
+  '.val-loading{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:color-mix(in srgb,var(--bg) 90%,transparent);color:var(--dim);font-size:0.78rem;transition:opacity var(--fx-fast) var(--ease-standard)}',
   '.val-loading.is-gone{opacity:0;pointer-events:none}',
   '.val-spin{width:22px;height:22px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 26%,transparent);border-top-color:var(--accent);animation:valSpin 760ms linear infinite}',
   '@keyframes valSpin{to{transform:rotate(360deg)}}',
@@ -362,7 +364,21 @@ export default {
         if (!frame || forceReload) mountFrame(meta.url, meta.mtime);
       }
 
-      btn.addEventListener('click', function () { load(true); });
+      const notify = function (text) {
+        try { document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text } })); } catch (err) { /* ignore */ }
+      };
+
+      btn.addEventListener('click', async function () {
+        btn.disabled = true;
+        btn.textContent = '载入中…';
+        try {
+          await load(true);
+          notify('✓ 估值仪表盘已重新载入');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '重新载入';
+        }
+      });
 
       let pollTimer = null;
       let baseMtime = 0;
@@ -427,6 +443,7 @@ export default {
         const api = win && win.__v2Note;
         if (!api) {
           noteBtn.textContent = '标注未就绪';
+          notify('估值页标注模块尚未就绪，请稍候再试');
           setTimeout(function () { noteBtn.textContent = '标注'; }, 1500);
           return;
         }
@@ -434,6 +451,7 @@ export default {
         api.setMode(next);
         noteBtn.classList.toggle('on', next);
         noteBtn.textContent = next ? '标注中…' : '标注';
+        notify(next ? '已进入估值页标注模式（点任意元素写意见）' : '已退出估值页标注模式');
       });
 
       await load(false);

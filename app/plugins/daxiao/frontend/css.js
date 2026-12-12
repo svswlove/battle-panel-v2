@@ -46,7 +46,7 @@ export const DAXIAO_CSS = `
   padding:14px 18px;border-radius:var(--radius-lg);
   background:linear-gradient(115deg, color-mix(in srgb,var(--accent) 14%,var(--card2)), var(--card));
   border:1px solid color-mix(in srgb,var(--accent) 26%,var(--line));
-  box-shadow:var(--shadow-card);
+  box-shadow:var(--shadow-card),var(--card-hairline);
 }
 .dx-banner-left{display:flex;flex-direction:column;gap:5px;min-width:0}
 .dx-banner-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -95,9 +95,8 @@ export const DAXIAO_CSS = `
   position:sticky;top:-12px;z-index:8;
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   padding:8px 10px;border-radius:var(--radius-md);
-  background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow-card);
+  background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow-card),var(--card-hairline);
 }
-.dx-tabs-bar::-webkit-scrollbar{height:0}
 .dx-tab{
   display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;
   padding:6px 14px;border-radius:var(--radius-pill);border:1px solid transparent;
@@ -122,7 +121,7 @@ export const DAXIAO_CSS = `
 /* ---------------------------------------------------------------- 通用卡片与区间徽章 */
 .dx-card{
   background:var(--card);border:1px solid var(--line);border-radius:var(--radius-lg);
-  box-shadow:var(--shadow-card);padding:16px 18px;min-width:0;
+  box-shadow:var(--shadow-card),var(--card-hairline);padding:16px 18px;min-width:0;
 }
 .dx-card-hd{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .dx-card-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -171,13 +170,13 @@ export const DAXIAO_CSS = `
 .dx-thermo-track{
   position:relative;height:18px;border-radius:var(--radius-pill);
   background:linear-gradient(90deg,var(--temp-cool) 0%,var(--temp-mid) 25%,var(--temp-warm) 45%,var(--temp-hot) 65%,var(--temp-very-hot) 100%);
-  border:1px solid var(--line);box-shadow:inset 0 1px 2px rgba(0,0,0,.18);
+  border:1px solid var(--line);box-shadow:inset 0 1px 2px color-mix(in srgb,var(--fg-strong) 18%,transparent);
 }
 .dx-thermo-track.tall{height:22px}
 .dx-thermo-needle{
   position:absolute;top:-5px;width:4px;height:calc(100% + 10px);
   border-radius:2px;background:var(--fg-strong);border:1px solid var(--bg);
-  transform:translateX(-50%);box-shadow:0 1px 4px rgba(0,0,0,.35);
+  transform:translateX(-50%);box-shadow:0 1px 4px color-mix(in srgb,var(--fg-strong) 32%,transparent);
 }
 .dx-thermo-marks{position:relative;height:20px;margin-top:6px;font-size:0.68rem;color:var(--dim)}
 .dx-thermo-marks span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
@@ -237,8 +236,9 @@ export const DAXIAO_CSS = `
 .dx-chart .hover-line{stroke:var(--fg-strong);stroke-width:1;stroke-dasharray:3 3;opacity:.5}
 .dx-tip{
   position:absolute;pointer-events:none;z-index:5;display:none;
-  background:var(--card);border:1px solid var(--line);border-radius:var(--radius-md);
-  padding:6px 10px;font-size:0.72rem;line-height:1.55;color:var(--fg);box-shadow:var(--shadow-pop);
+  background:var(--surface-glass,var(--card));border:1px solid var(--line);border-radius:var(--radius-md);
+  padding:6px 10px;font-size:0.72rem;line-height:1.55;color:var(--fg);box-shadow:var(--shadow-pop),var(--card-hairline);
+  backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);
 }
 .dx-details{margin-top:12px;border-top:1px dashed var(--line);padding-top:8px;font-size:0.72rem;color:var(--dim)}
 .dx-details summary{cursor:pointer;color:var(--accent-ink,var(--accent));font-weight:600;user-select:none}
@@ -325,7 +325,20 @@ select.dx-kv-inp{text-align:left;cursor:pointer}
   padding:1px 9px;border-radius:var(--radius-pill);background:var(--accent-bg);
   color:var(--accent-ink,var(--accent));font-weight:700;font-family:var(--font-num);font-size:0.76rem;
 }
-.dx-sliders-box input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
+.dx-sliders-box input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:6px;margin:4px 0;cursor:pointer;
+  border-radius:var(--radius-pill);background:var(--card);border:1px solid var(--line-soft);outline:none;
+}
+.dx-sliders-box input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:15px;height:15px;border-radius:50%;
+  background:var(--accent);border:2px solid var(--card);box-shadow:var(--shadow-card);
+  transition:transform var(--fx-fast) var(--ease-press),box-shadow var(--fx-fast) var(--ease-standard);
+}
+.dx-sliders-box input[type=range]::-webkit-slider-thumb:hover,
+.dx-sliders-box input[type=range]:active::-webkit-slider-thumb{transform:scale(1.15);box-shadow:var(--focus-ring)}
+.dx-sliders-box input[type=range]::-moz-range-thumb{
+  width:15px;height:15px;border-radius:50%;background:var(--accent);border:2px solid var(--card);box-shadow:var(--shadow-card);
+}
 .dx-slider-scale{display:flex;justify-content:space-between;font-size:0.66rem;color:var(--dim)}
 
 .dx-filter-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.76rem}
@@ -353,7 +366,8 @@ select.dx-kv-inp{text-align:left;cursor:pointer}
   position:sticky;left:0;z-index:2;border-right:1px solid var(--line-soft);
 }
 .dx-tbl th:first-child{z-index:4;background:var(--card2)}
-.dx-tbl tr:hover td{background:var(--card2)}
+.dx-tbl tr:hover td:not(:first-child){background:var(--row-hover)}
+.dx-tbl tr:hover td:first-child{background:color-mix(in srgb,var(--accent-bg) 45%,var(--card))}
 .dx-tbl tr[data-code]{cursor:pointer}
 .dx-tbl td.n,.dx-tbl th.n{text-align:right}
 .dx-tbl td.c,.dx-tbl th.c{text-align:center}
@@ -397,6 +411,11 @@ select.dx-kv-inp{text-align:left;cursor:pointer}
 .dx-chip{
   border:1px solid var(--line);background:var(--card2);color:var(--dim);
   border-radius:var(--radius-pill);padding:3px 11px;font:inherit;font-size:0.73rem;cursor:pointer;
+  transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.dx-chip:active{transform:scale(.97)}
+.dx-btn:focus-visible,.dx-tab:focus-visible,.dx-chip:focus-visible,.dx-kv-inp:focus-visible,.dx-ctl-inp:focus-visible{
+  outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring);
 }
 .dx-chip:hover{color:var(--fg-strong);border-color:var(--accent)}
 .dx-chip.on{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:var(--accent);font-weight:600}
@@ -468,14 +487,15 @@ select.dx-kv-inp{text-align:left;cursor:pointer}
 /* ---------------------------------------------------------------- 九维拆解详情弹窗 */
 .dx-modal-scrim{
   position:fixed;top:0;right:0;bottom:0;left:var(--rail,52px);z-index:85;display:flex;align-items:center;justify-content:center;padding:16px;
-  background:rgba(5,8,15,.62);animation:dxModalFade var(--fx-fast) var(--ease-out);
+  background:color-mix(in srgb,var(--bg) 68%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);
+  animation:dxModalFade var(--fx-fast) var(--ease-out);
 }
 .dx-modal-scrim[hidden]{display:none}
 @keyframes dxModalFade{from{opacity:0}to{opacity:1}}
 .dx-modal-card{
   width:min(760px,100%);max-height:90vh;display:flex;flex-direction:column;
   background:var(--card);border:1px solid var(--line);border-radius:var(--radius-lg);
-  box-shadow:var(--shadow-pop);overflow:hidden;
+  box-shadow:var(--shadow-pop),var(--card-hairline);overflow:hidden;
   animation:dxPaneIn var(--fx-base) var(--ease-out);
 }
 .dx-modal-hd{
@@ -556,7 +576,7 @@ select.dx-kv-inp{text-align:left;cursor:pointer}
 .dx-macro-card{
   display:flex;flex-direction:column;gap:8px;padding:13px 15px;min-width:0;
   border-radius:var(--radius-lg);background:var(--card);border:1px solid var(--line);
-  box-shadow:var(--shadow-card);
+  box-shadow:var(--shadow-card),var(--card-hairline);
   transition:border-color var(--fx-fast) var(--ease-standard);
 }
 .dx-macro-card:hover{border-color:var(--accent)}

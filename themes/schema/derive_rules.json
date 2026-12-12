@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "description": "Deterministic sRGB derivation rules shared 1:1 by app/web/themes/derive.js and themes/tools/validate_theme.py. Outputs standard #rrggbb and rgba(...) strings for full DOM + Canvas + LightweightCharts v5 compatibility.",
+  "baseDefaults": {
+    "dark": {
+      "bg": "#0f1218",
+      "card": "#161a23",
+      "fg": "#e4e8f0",
+      "accent": "#8ab4f8",
+      "up": "#ff6b66",
+      "down": "#46c97e",
+      "warn": "#fdd663",
+      "danger": "#f28b82"
+    },
+    "light": {
+      "bg": "#f4f7fb",
+      "card": "#ffffff",
+      "fg": "#243042",
+      "accent": "#2563eb",
+      "up": "#dc2626",
+      "down": "#16a34a",
+      "warn": "#b45309",
+      "danger": "#c5221f"
+    }
+  },
+  "mixWeights": {
+    "dark": {
+      "card2ToFg": 0.06,
+      "card3ToFg": 0.12,
+      "fgStrongToWhite": 0.85,
+      "dimToCard": 0.42,
+      "lineAlpha": 0.11,
+      "lineSoftAlpha": 0.06,
+      "accentBgAlpha": 0.14,
+      "accentInkToWhite": 0.36,
+      "upBgAlpha": 0.14,
+      "upInkToWhite": 0.25,
+      "downBgAlpha": 0.14,
+      "downInkToWhite": 0.25,
+      "pageGlowAlpha": 0.12,
+      "rowHoverAlpha": 0.11,
+      "rowHoverMidAlpha": 0.02,
+      "rowActiveAlpha": 0.15,
+      "sbThumbAlpha": 0.28,
+      "sbThumbHoverAlpha": 0.56,
+      "focusRingAlpha": 0.28,
+      "borderActiveAlpha": 0.48,
+      "surfaceGlassAlpha": 0.88
+    },
+    "light": {
+      "card2ToBg": 0.55,
+      "card3ToFg": 0.08,
+      "fgStrongToBlack": 0.60,
+      "dimToCard": 0.34,
+      "lineAlpha": 0.11,
+      "lineSoftAlpha": 0.06,
+      "accentBgAlpha": 0.10,
+      "accentInkToBlack": 0.22,
+      "upBgAlpha": 0.10,
+      "upInkToBlack": 0.18,
+      "downBgAlpha": 0.10,
+      "downInkToBlack": 0.18,
+      "pageGlowAlpha": 0.09,
+      "rowHoverAlpha": 0.09,
+      "rowHoverMidAlpha": 0.02,
+      "rowActiveAlpha": 0.12,
+      "sbThumbAlpha": 0.24,
+      "sbThumbHoverAlpha": 0.52,
+      "focusRingAlpha": 0.22,
+      "borderActiveAlpha": 0.46,
+      "surfaceGlassAlpha": 0.90
+    }
+  }
+}

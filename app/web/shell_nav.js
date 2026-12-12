@@ -107,6 +107,41 @@ export function createNavController({ el, state, selectCard }) {
   let lastInkTop = null;
   let inkStretchAnim = null;
 
+  function initRailTip() {
+    if (typeof document === 'undefined' || !document.body) return;
+    const rail = document.getElementById('rail');
+    if (!rail || document.getElementById('rail-tip')) return;
+    const tip = document.createElement('div');
+    tip.id = 'rail-tip';
+    tip.className = 'rail-tip';
+    tip.setAttribute('data-un', '1');
+    tip.setAttribute('aria-hidden', 'true');
+    tip.hidden = true;
+    document.body.append(tip);
+    document.body.classList.add('has-rail-tip');
+    const show = function (btn) {
+      if (!btn) { tip.hidden = true; return; }
+      const label = btn.getAttribute('aria-label') || btn.title || '';
+      if (!label) { tip.hidden = true; return; }
+      const r = btn.getBoundingClientRect();
+      tip.textContent = label;
+      tip.style.left = Math.round(r.right + 10) + 'px';
+      tip.style.top = Math.round(r.top + r.height * 0.5) + 'px';
+      tip.hidden = false;
+    };
+    const hide = function () { tip.hidden = true; };
+    rail.addEventListener('pointerover', function (ev) {
+      show(ev.target && ev.target.closest ? ev.target.closest('.rail-btn') : null);
+    });
+    rail.addEventListener('pointerleave', hide);
+    rail.addEventListener('focusin', function (ev) {
+      show(ev.target && ev.target.closest ? ev.target.closest('.rail-btn') : null);
+    });
+    rail.addEventListener('focusout', hide);
+    rail.addEventListener('click', hide);
+  }
+  initRailTip();
+
   function syncNavActive(loadingKey) {
     const activeKey = state.active ? state.active.key : null;
     if (!el.railTabs) return;

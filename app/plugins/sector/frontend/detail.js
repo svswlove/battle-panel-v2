@@ -17,7 +17,8 @@
 import { el, esc, heatGrid } from './board.js';
 import {
   LV_TAG, SCALE_A, CARD_COLS, clsNum, fmtPctNum,
-  ensureScore, attachScore, scoreNoteHtml, liveBadgeHtml, sparkInner, pxZoneInner,
+  ensureScore, attachScore, scoreNoteHtml, ensureConceptMap, conceptBadgesHtml,
+  liveBadgeHtml, sparkInner, pxZoneInner,
   secRankTip, buildThead, buildTbody, detailSkeletonHtml,
 } from './detail_render.js';
 import { mlBadgeHtml } from './mainline_view.js';
@@ -146,6 +147,7 @@ function fetchDetail(api, o) {
     q('/contrib?code=' + encodeURIComponent(code) + '&period=' + winN + (date ? '&date=' + encodeURIComponent(date) : '')),
     kl,
     ensureScore(api),          // 永不会 reject：score 插件缺失也只降级成「无打分数据」
+    ensureConceptMap(api),     // 永不会 reject：concept 插件缺失也静默降级
   ]);
 }
 
@@ -355,6 +357,7 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
     + '<span class="card-nm">' + esc(name || code) + '</span>'
     + '<span class="pin-lv ' + esc(lvCls) + '">' + (LV_TAG[level] || level || '') + '</span>'
     + mlBadgeHtml(secMl)
+    + conceptBadgesHtml(code)
     + '<span class="card-sub">' + (date ? '<b>' + esc(date) + '</b> · ' : '')
     + esc(code) + (srok && sr.n_members != null ? ' · ' + sr.n_members + '只' : '') + '</span>'
     + '<span class="card-periods" role="group" aria-label="周期（与板块页周期选择一致）">'
@@ -458,6 +461,15 @@ function bindCard(box, o, rows, state, close, api, memErr) {
         if (o.onPeriodIn) { o.onPeriodIn(n); return; }
         close();
         if (onPeriod) onPeriod(n);
+      });
+    });
+
+    box.querySelectorAll('[data-sec-concept]').forEach((b) => {
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const slug = b.dataset.secConcept || '';
+        if (close) close();
+        if (slug) document.dispatchEvent(new CustomEvent('panel:open-card', { detail: { cardId: 'concept.main', args: { slug } }, bubbles: true, cancelable: true }));
       });
     });
 

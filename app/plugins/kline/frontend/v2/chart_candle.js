@@ -3,24 +3,24 @@
  * 同模板切换标的/翻页严格原地 setData + primitive.update + setMarkers，零拆建、零闪烁。
  */
 
-import { readPalette } from './theme.js?v=0.9.68';
-import { MINUTE_PERIODS } from './store.js?v=0.9.68';
+import { readPalette } from './theme.js?v=0.9.72';
+import { createGalaxyTicker, readKlineThemeCaps } from './galaxy_river.js?v=0.9.72';
+import { MINUTE_PERIODS } from './store.js?v=0.9.72';
 import {
   buildIntradayVolProfile, calcAmvPct, calcBOLL, calcBrick, calcDongnengK,
   calcKDJ, calcMA, calcMACD, calcRSI, calcSupertrend, calcVirtualVolume,
   classifyAmountSeries, lcTime, mergeIntradayVolProfiles, toKLineData, toTs,
-} from './indicators_calc.js?v=0.9.68';
-import { resolveChipsSnapshot } from './chips_calc.js?v=0.9.68';
-import { calcChanlun } from './chanlun_calc.js?v=0.9.68';
-import { buildCandleHudIndicators, calcBullBearMetrics, createSubLegend, createTugWidget, reconcileAmvMa, reconcileYellowWhite } from './sub_legend.js?v=0.9.68';
+} from './indicators_calc.js?v=0.9.72';
+import { resolveChipsSnapshot } from './chips_calc.js?v=0.9.72';
+import { calcChanlun } from './chanlun_calc.js?v=0.9.72';
+import { buildCandleHudIndicators, calcBullBearMetrics, createSubLegend, createTugWidget, reconcileAmvMa, reconcileYellowWhite } from './sub_legend.js?v=0.9.72';
 import {
   createAmountBarsPrimitive, createAmvGradientPrimitive, createBgBandsPrimitive, createBollCraftPrimitive, createBrickCraftPrimitive,
   createBsFramePrimitive, createChanlunPrimitive, createDailyChipsCanvas, createDongnengPrimitive,
   createKdjCraftPrimitive, createMacdHistPrimitive, createMfBarsPrimitive, createSmoothLinesPrimitive,
   createStyledCandlesPrimitive, createSupertrendPrimitive, createTrendLinesPrimitive, createXdxrPrimitive,
   drawDailyChips, resolveColor,
-} from './primitives.js?v=0.9.68';
-
+} from './primitives.js?v=0.9.72';
 const PANE_SOLO_MIN = 30; const RM_MIN_PX = 6;
 const getLC = () => ((typeof window !== 'undefined' && window.LightweightCharts) ? window.LightweightCharts : null);
 const paneGroupKey = (p) => (MINUTE_PERIODS.indexOf(p) >= 0 ? 'm' : (p === 'w' ? 'w' : 'd'));
@@ -39,7 +39,6 @@ const gridOpts = (pal, LC, bg) => {
   const st = LC.LineStyle ? (LC.LineStyle.SparseDotted ?? LC.LineStyle.Dotted ?? 4) : 4; const m = normCanvasBg(bg);
   return { vertLines: m === 'grid' ? { visible: true, color: pal.grid, style: st } : { visible: false }, horzLines: (m === 'horz' || m === 'grid') ? { visible: true, color: pal.grid, style: st } : { visible: false } };
 };
-
 const chartOpts = (pal, LC, w, h, canvasBg) => ({
   width: w, height: h, localization: { locale: 'zh-CN' },
   layout: { background: { type: 'solid', color: 'transparent' }, textColor: pal.dim, attributionLogo: false, panes: { separatorColor: pal.grid, separatorHoverColor: pal.line, enableResize: true } },
@@ -82,6 +81,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const stPrim = createSupertrendPrimitive({ palette: pal, doc, enabled: false }); const dnPrim = createDongnengPrimitive({ palette: pal, doc, enabled: false });
   const xdxrPrim = createXdxrPrimitive({ palette: pal, doc, enabled: true }); const bsPrim = createBsFramePrimitive({ palette: pal, doc, enabled: true });
   [bgPrim, bollPrim, candlePrim, trendPrim, chanPrim, stPrim, dnPrim, xdxrPrim, bsPrim].forEach((pr) => safe(() => sCandle.attachPrimitive(pr)));
+  const galaxyTicker = createGalaxyTicker(doc, containerEl, (ph) => trendPrim.setPhase(ph));
   const chipsCanvas = createDailyChipsCanvas(containerEl);
   const subLeg = createSubLegend(containerEl); const tugW = createTugWidget(containerEl); let lastVirt = null; let lastHoverIdx = null;
   let anchorDate8 = null; const anchorEl = doc ? Object.assign(doc.createElement('div'), { className: 'klv2-anchor-line' }) : null;
@@ -192,7 +192,8 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     dnPrim.update({ enabled: !!ind.dn, style: cs, palette: pal, bars: kd, sig: ind.dn ? ind.dn.sig : [] });
     const bgCfg = cfg.bg || {}; bgPrim.update({ enabled: !!bgCfg.on, showAnchors: bgCfg.anchors !== false, palette: pal, bars: kd, climaxes: ind.bullBear?.climaxes });
     candlePrim.update({ enabled: fancy, style: cs, palette: pal, bars: kd });
-    trendPrim.update({ enabled: fancy, style: cs, palette: pal, bars: kd, yellow: ind.yellow, white: ind.white, showYellow: showY, showWhite: showW, maLines: ind.ma.concat(ind.ma2) });
+    trendPrim.update({ enabled: fancy, style: cs, palette: pal, bars: kd, yellow: ind.yellow, white: ind.white, showYellow: showY, showWhite: showW, maLines: ind.ma.concat(ind.ma2), galaxyCaps: readKlineThemeCaps(doc) });
+    galaxyTicker.sync();
   }
 
   function ensureVolProfile() {
@@ -416,6 +417,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     pal = readPalette(doc); safe(() => chart.applyOptions(chartOpts(pal, LC, containerEl.clientWidth || w0, containerEl.clientHeight || h0, bgStyleOf())));
     applyCanvasBg(); safe(() => sCandle.applyOptions(candleOpts(pal, true, chartStyleOf() !== 'classic')));
     [bgPrim, bollPrim, candlePrim, trendPrim, chanPrim, stPrim, dnPrim, xdxrPrim, bsPrim].forEach((pr) => pr.setPalette(pal));
+    trendPrim.update({ galaxyCaps: readKlineThemeCaps(doc) }); galaxyTicker.sync();
     if (kd.length && lastInd) { updateMainIndicators(lastInd); subPool.forEach((h) => h.update(lastInd)); lastChipsIdx = undefined; redrawDailyChips(null, true); queueChipsRedraw(); syncSubLeg(); }
     if (extraLinesData.length) setExtraLines(extraLinesData);
   }
@@ -534,7 +536,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     getLcHandle: () => ({ chart, candleSeries: sCandle, bars: kd, containerEl }),
     destroy() {
       if (destroyed) return;
-      destroyed = true; cancelRaf(applyRaf); cancelRaf(chipsRaf); cancelRaf(roRaf); clearTimeout(chipsTimer); unsubStore();
+      destroyed = true; galaxyTicker.destroy(); cancelRaf(applyRaf); cancelRaf(chipsRaf); cancelRaf(roRaf); clearTimeout(chipsTimer); unsubStore();
       if (ro) safe(() => ro.disconnect());
       [['contextmenu', onCtxMenu], ['pointerdown', onPtrDown], ['pointermove', onPtrMove], ['pointerup', onPtrUp]].forEach(([ev, fn]) => containerEl.removeEventListener(ev, fn));
       if (doc) { doc.removeEventListener('dblclick', onDblClick, true); doc.removeEventListener('pointerdown', onDocDown, true); doc.removeEventListener('pointerup', onDocUp, true); } else containerEl.removeEventListener('dblclick', onDblClick);

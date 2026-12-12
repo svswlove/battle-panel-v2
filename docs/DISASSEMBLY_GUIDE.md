@@ -39,10 +39,11 @@ Before deleting `app/plugins/<id>/`, run this 5-point dependency check:
 1. **Scaffold** `app/plugins/<id>/`:
    - `plugin.json` matching `app/core/manifest.py` & `docs/CONTRACT.md` (declare every `data.read`, `data.panel`, `data.json`, `data.lib`, `data.write`, `data.state`, `data.quotes`, etc.).
    - `backend.py`: keep thin HTTP router (`register(ctx)` returning `APIRouter`); reuse `app.shared.plugin_kit`, `app.shared.panel_io`, `app.shared.holdings`, `app.shared.values`, `app.shared.codes`. Only touch `ctx.db_read`, `ctx.panel_json`, `ctx.json_read`, `ctx.lib`, `ctx.quotes`, etc.
-   - `frontend.js` (+ optional `frontend/*.js`): pure ES module importing only `/web/shared/*.js` or `./frontend/*.js` (use relative `../../../web/shared/...` if imported by Node unit tests). Use CSS tokens from `app/web/themes.css` (ZERO raw `#hex` literals).
+   - `frontend.js` (+ optional `frontend/*.js`): pure ES module importing only `/web/shared/*.js` or `./frontend/*.js` (use relative `../../../web/shared/...` if imported by Node unit tests). **Must be born theme-compliant** per `themes/SPEC.md` (zero exemption in `app/core/theme_guard.py`: zero raw `#hex`/`rgba()`, no custom `::-webkit-scrollbar`, use `var(--fx-fast)`/`var(--ease-*)`, no hardcoded theme names, valid tokens only, Canvas/SVG charts subscribe via `subscribeTheme()`/`panel:theme-change` with cleanup, `z-index <= 200`, and user actions emit `:active`/`:focus-visible` + `panel:toast` feedback).
    - `tests/`: add API & contract unit tests following sibling plugin patterns.
 2. **If exposing a NAV tab**: add `{ key: '<id>::<card_id>', label: '...', icon: '...' }` to `NAV` in `app/web/shell_nav.js` (or `nav` in `plugin.json`).
 3. **Update AI-Agent Docs**: add one row to `docs/PLUGIN_INDEX.md`.
 4. **Verify**:
-   - `python -m pytest app/tests/test_arch_guard.py app/tests/test_contract.py app/tests/test_contract_v2.py app/tests/test_shell_nav_manifest.py app/tests/test_fe_shell_bridge.py app/plugins/<id>/tests -q`
-   - Ensure `tools/arch_guard_baseline.json` stays `[]`.
+   - `python themes/tools/validate_theme.py --all --strict`
+   - `python -m pytest app/tests/test_arch_guard.py app/tests/test_theme_guard.py app/tests/test_theme_packs.py app/tests/test_contract.py app/tests/test_contract_v2.py app/tests/test_shell_nav_manifest.py app/tests/test_fe_shell_bridge.py app/plugins/<id>/tests -q`
+   - Ensure `tools/arch_guard_baseline.json` stays `[]` and `tools/theme_guard_baseline.json` has zero entries for the new plugin.

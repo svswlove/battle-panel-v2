@@ -39,19 +39,29 @@ export const TOKEN_MAP = [
   ['--d-pad-sm', '--d-pad-sm'], ['--d-rowh', '--d-rowh'], ['--d-cellpad', '--d-cellpad'],
   ['--fx-fast', '--fx-fast'], ['--fx-base', '--fx-base'],
   ['--ease-out', '--ease-out'], ['--ease-standard', '--ease-standard'],
+  // v2 滚动条 / 聚焦环 / 玻璃底色 / 纹理与选中行 token 全量直通
+  ['--sb-size', '--sb-size'], ['--sb-track', '--sb-track'],
+  ['--sb-thumb', '--sb-thumb'], ['--sb-thumb-hover', '--sb-thumb-hover'],
+  ['--sb-radius', '--sb-radius'], ['--focus-ring', '--focus-ring'],
+  ['--border-active', '--border-active'], ['--surface-glass', '--surface-glass'],
+  ['--page-noise', '--page-noise'], ['--page-noise-size', '--page-noise-size'],
+  ['--card-noise', '--card-noise'], ['--card-noise-size', '--card-noise-size'],
+  ['--row-active', '--row-active'], ['--table-head-bg', '--table-head-bg'],
 ];
 
 const SKIN_CSS = `
 /* ① 底色、字体基线与细窄主题化滚动条（零裸色，100% 依赖注入变量） */
 html{font-size:var(--fs-root,100%)}
-html,body{background:var(--bg)!important;background-image:none!important;color:var(--fg);font-family:var(--font-ui);font-size:0.8125rem;line-height:var(--d-rowh,1.6)}
+html,body{background-color:var(--bg)!important;background-image:var(--page-glow)!important;background-repeat:no-repeat!important;background-attachment:local!important;color:var(--fg);font-family:var(--font-ui);font-size:0.8125rem;line-height:var(--d-rowh,1.6)}
 body,button,input,select,textarea{font-family:var(--font-ui)}
-*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dim) 38%,transparent) transparent}
-::-webkit-scrollbar{width:6px;height:6px}
-::-webkit-scrollbar-track{background:transparent}
-::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dim) 36%,transparent);border-radius:var(--radius-pill)}
-::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--accent) 62%,var(--dim))}
+*{scrollbar-width:thin;scrollbar-color:var(--sb-thumb,var(--line)) var(--sb-track,transparent)}
+::-webkit-scrollbar{width:var(--sb-size,7px);height:var(--sb-size,7px)}
+::-webkit-scrollbar-track{background:var(--sb-track,transparent)}
+::-webkit-scrollbar-thumb{background:var(--sb-thumb,var(--line));border-radius:var(--sb-radius,var(--radius-pill))}
+::-webkit-scrollbar-thumb:hover{background:var(--sb-thumb-hover,var(--accent))}
 ::-webkit-scrollbar-corner{background:transparent}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}
+.tab:active,.chip:active,.btn-lens:active,.drawer .d-close:active,.modal .m-x:active{transform:scale(.97)}
 #starfield{display:none!important}
 .kpi::after,.kpi::before,.pulse-dot{animation:none!important}
 
@@ -246,6 +256,27 @@ export function syncRootAttributes(frameDoc, hostDoc) {
   }
 }
 
+function bridgeClickFx(frameEl) {
+  let doc = null;
+  try { doc = frameEl.contentDocument; } catch (err) { return; }
+  const root = doc && doc.documentElement;
+  if (!root || root.dataset.fxBridged === '1') return;
+  root.dataset.fxBridged = '1';
+  const hostDoc = resolveHostDoc(frameEl);
+  const hostWin = (hostDoc && hostDoc.defaultView) || (typeof window !== 'undefined' ? window : null);
+  doc.addEventListener('click', function (ev) {
+    const fx = hostWin && hostWin.__PANEL_SHELL_FX;
+    if (!fx || typeof fx.burstAt !== 'function') return;
+    const t = ev.target;
+    if (!t || !t.closest || t.tagName === 'CANVAS') return;
+    if (!t.closest('button, a, tr, .tab, .chip, .kpi, .btn-lens, summary')) return;
+    try {
+      const fr = frameEl.getBoundingClientRect();
+      fx.burstAt(Math.round(fr.left + ev.clientX), Math.round(fr.top + ev.clientY));
+    } catch (err) { /* ignore */ }
+  }, true);
+}
+
 // 把皮肤与 token 灌进产物文档：只碰自己这张 iframe（同源）；任何一步失败都静默降级，不阻断页面。
 export function applySkin(frameEl) {
   let doc = null;
@@ -266,6 +297,7 @@ export function applySkin(frameEl) {
     s.textContent = SKIN_CSS;
     (doc.head || root).append(s);
   }
+  bridgeClickFx(frameEl);
   enhance(frameEl);
 }
 

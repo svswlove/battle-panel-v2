@@ -209,7 +209,10 @@ export default {
       btnReload.type = 'button';
       btnReload.className = 'rv-btn';
       btnReload.textContent = '刷新';
-      btnReload.addEventListener('click', () => { load(true); });
+      btnReload.addEventListener('click', async () => {
+        await load(true);
+        try { document.dispatchEvent(new CustomEvent('panel:toast', { detail: '✓ 复盘已刷新' })); } catch (e) { /* ignore */ }
+      });
       head.append(vtabs, gap, btnReload);
 
       const status = div('rv-err');

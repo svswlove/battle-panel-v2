@@ -1,0 +1,76 @@
+{
+  "$schema": "../../schema/theme.v2.schema.json",
+  "schemaVersion": 2,
+  "id": "galaxy",
+  "name": "星河巡礼",
+  "base": "dark",
+  "builtin": false,
+  "preset": "galaxy",
+  "author": "panel-v2",
+  "version": "1.0.0",
+  "license": "MIT",
+  "badge": "宇宙旗舰",
+  "fxLabel": "闪烁星空 · 彗星指针 · 星河均线 · 黑洞 · 超新星",
+  "description": "星河巡礼旗舰主题：闪烁星空背景、K线均线流动星河、四象吸金黑洞与超新星点击特效",
+  "tags": ["dark", "galaxy", "cosmic", "flagship"],
+  "swatches": ["#070B18", "#0F162C", "#7C9CFF", "#FF5C77", "#26D07C"],
+  "colors": {
+    "bg": "#070B18",
+    "card": "#0F162C",
+    "fg": "#ECF2FF",
+    "accent": "#7C9CFF",
+    "up": "#FF5C77",
+    "down": "#26D07C",
+    "warn": "#F5B841",
+    "danger": "#FB7185"
+  },
+  "ui": {
+    "surface": "galaxy",
+    "corner": "round",
+    "cardEdge": "starlight",
+    "cardHover": "spotlight",
+    "scrollbar": "neon-line",
+    "quadrantFx": "blackhole"
+  },
+  "motion": {
+    "pageTransition": "starfield-warp",
+    "themeSwitch": "circle-reveal",
+    "loaderTotem": "orbital-ring",
+    "pulseBar": "comet",
+    "bgFx": "starfield",
+    "clickFx": "supernova",
+    "cursorFx": "comet"
+  },
+  "kline": {
+    "preset": "galaxy",
+    "canvas": {
+      "bg": "starfield",
+      "glow": "aurora",
+      "crosshair": "accent",
+      "splitter": "glow"
+    },
+    "candles": {
+      "style": "glass",
+      "radius": "sm",
+      "volBreath": true,
+      "limitMark": "glow",
+      "lastPrice": "pulse"
+    },
+    "trends": {
+      "lineStyle": "depth",
+      "cloud": "galaxy",
+      "cloudTargets": ["yellowWhite", "maBand"],
+      "cloudMotion": "stream",
+      "crossPulse": "ring"
+    },
+    "chips": {
+      "style": "step-glow",
+      "poc": "orb",
+      "coreRail": "glow"
+    }
+  },
+  "tokens": "./tokens.css",
+  "scripts": {
+    "fx": "./fx.js"
+  }
+}

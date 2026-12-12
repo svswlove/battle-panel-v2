@@ -15,6 +15,7 @@
 
 /* ---------- ① 默认基线 = dark（琉璃暗夜 · Obsidian Glass） ---------- */
 :root,
+[data-theme-base="dark"],
 [data-theme="dark"]{
   /* 表面与层级（曜石阶梯） */
   --bg:#0f1218;
@@ -25,6 +26,16 @@
   --line-soft:rgba(255,255,255,.055);
   --page-glow:radial-gradient(ellipse 76% 42% at 50% -6%,rgba(138,180,248,.11),transparent 72%);
   --row-hover:linear-gradient(90deg,rgba(138,180,248,.11),rgba(138,180,248,.02) 48%,transparent);
+  --row-active:rgba(138,180,248,.15);
+  --table-head-bg:#1f2430;
+  --surface-glass:rgba(22,26,35,.88);
+  --border-active:rgba(138,180,248,.48);
+  --focus-ring:0 0 0 3px rgba(138,180,248,.28);
+  --sb-size:7px;
+  --sb-track:transparent;
+  --sb-thumb:rgba(143,152,168,.28);
+  --sb-thumb-hover:rgba(138,180,248,.56);
+  --sb-radius:var(--radius-pill);
 
   /* 文字 */
   --fg:#e4e8f0;
@@ -119,6 +130,7 @@
 }
 
 /* ---------- ② 晴雪丝绸（light · Daylight Silk） ---------- */
+[data-theme-base="light"],
 [data-theme="light"]{
   --bg:#f4f7fb;
   --card:#ffffff;
@@ -128,6 +140,16 @@
   --line-soft:rgba(15,23,42,.055);
   --page-glow:radial-gradient(ellipse 80% 48% at 50% -8%,rgba(37,99,235,.085),transparent 70%);
   --row-hover:linear-gradient(90deg,rgba(37,99,235,.08),rgba(37,99,235,.015) 48%,transparent);
+  --row-active:rgba(37,99,235,.12);
+  --table-head-bg:#eff3fa;
+  --surface-glass:rgba(255,255,255,.90);
+  --border-active:rgba(37,99,235,.46);
+  --focus-ring:0 0 0 3px rgba(37,99,235,.22);
+  --sb-size:7px;
+  --sb-track:transparent;
+  --sb-thumb:rgba(94,108,130,.24);
+  --sb-thumb-hover:rgba(37,99,235,.52);
+  --sb-radius:var(--radius-pill);
 
   --fg:#243042;
   --fg-strong:#0f172a;
@@ -219,6 +241,16 @@
   --line-soft:rgba(87,69,46,.08);
   --page-glow:radial-gradient(ellipse 84% 52% at 50% 0%,rgba(180,130,66,.08),transparent 72%);
   --row-hover:linear-gradient(90deg,rgba(154,99,36,.10),rgba(154,99,36,.02) 48%,transparent);
+  --row-active:rgba(154,99,36,.14);
+  --table-head-bg:#ece4d4;
+  --surface-glass:rgba(250,246,237,.92);
+  --border-active:rgba(154,99,36,.46);
+  --focus-ring:0 0 0 3px rgba(154,99,36,.22);
+  --sb-size:7px;
+  --sb-track:transparent;
+  --sb-thumb:rgba(116,101,82,.26);
+  --sb-thumb-hover:rgba(154,99,36,.52);
+  --sb-radius:var(--radius-pill);
 
   --fg:#3b3124;
   --fg-strong:#211a12;

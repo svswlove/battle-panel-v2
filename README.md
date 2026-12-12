@@ -147,7 +147,7 @@ python -m uvicorn app.core.main:app --host 127.0.0.1 --port 8811
 # 浏览器打开 http://127.0.0.1:8811/v2/
 ```
 
-### 方式 B：空壳启动或接入自有基础数据
+### 方式 C：空壳启动或接入自有基础数据
 
 ```bash
 # 空数据目录起壳（19 个插件均可加载，缺数据端点返回 503/空态，零崩溃）
@@ -213,6 +213,8 @@ python tools/sanitize_paths.py
 | [`docs/DATA_CONTRACT.md`](docs/DATA_CONTRACT.md) | 复盘六格数据形状与约束 |
 | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | 数据来源与自备库补齐方式 |
 | [`docs/CONTENT_SPEC.md`](docs/CONTENT_SPEC.md) | 复盘 MD 与概念知识库格式规范 |
+| [`themes/README.md`](themes/README.md) | 主题工坊子项目 3 分钟上手与 `.zip` 导入指南 |
+| [`themes/SPEC.md`](themes/SPEC.md) | 主题系统 v2 正式规范（7 大模块预设 + K 线联动 + 新页面合规契约） |
 
 ---
 

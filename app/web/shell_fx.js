@@ -1,4 +1,5 @@
 // 壳层 Google Pixel 点阵与 Antigravity 磁力粒子动效引擎（纯 token，零硬编码色值）
+import { sampleStageAnchors, isForegroundActive, readCruiseIdle, emitCruiseRecord, bindInteractExit } from './shell_fx_stage.js';
 const FX_LEVELS = new Set(['off', 'light', 'mid', 'vivid']);
 const CLICK_BURST_SEL = 'button, a, tr, [role="button"], [role="tab"], [role="radio"], .card, .pv-card, .dash-card, .kpi, .gate-lamp, .rail-btn, .seg button, .btn, .pv-btn, .pv-tab, .ctx-item, .sp-i, .np-act, .np-chip, [data-act], [data-code], [data-open-card]';
 const HOVER_CARD_SEL = '.card, .pv-card, .dash-card, .kpi, .gate-lamp, [class*="-card"], [class*="_card"]';
@@ -33,9 +34,13 @@ export function createShellFx({ el, state }) {
 
   let fx = normalizeFx(state && state.fx);
   let width = 0, height = 0, bw = 0, bh = 0, dpr = 1, rafId = 0, destroyed = false;
-  let lastFrameMs = 0, lastSparkMs = 0, pulseTimer = 0, hoveredCard = null;
-  const pointer = { inside: false, x: -9999, y: -9999, sx: -9999, sy: -9999, lastMs: 0 };
+  let lastFrameMs = 0, lastDrawMs = 0, lastSparkMs = 0, pulseTimer = 0, hoveredCard = null;
+  let warpUntilMs = 0, perfScale = 1, slowFrames = 0, smoothFrames = 0;
+  const pointer = { inside: false, x: -9999, y: -9999, sx: -9999, sy: -9999, lastMs: 0, vx: -9999, vy: -9999, vInside: false, interactive: false, onChart: false, suppress: false, vMoveMs: 0 };
+  const SUPPRESS_CURSOR_SEL = 'input, textarea, select, [contenteditable="true"], iframe';
+  const syncCometClass = (on) => { if (document.documentElement) document.documentElement.classList.toggle('is-comet-cursor', !!on); };
   let motes = [], sparks = [], bursts = [], waves = [], palette = null, packDriver = null;
+  let driverErrCount = 0, onDriverError = null;
 
   const bgCanvas = mainEl ? makeLayer('canvas', 'fx-bg', 'fx-canvas fx-bg') : null;
   const bgCtx = bgCanvas ? bgCanvas.getContext('2d', { alpha: true }) : null;
@@ -45,7 +50,8 @@ export function createShellFx({ el, state }) {
 
   if (mainEl) {
     mainEl.insertBefore(bgCanvas, mainEl.firstChild);
-    mainEl.append(burstCanvas, pulseEl);
+    mainEl.append(pulseEl);
+    (document.body || mainEl).append(burstCanvas);
   }
 
   function readPalette() {
@@ -54,13 +60,16 @@ export function createShellFx({ el, state }) {
     const themeAttr = String(root.getAttribute('data-theme') || 'dark').toLowerCase();
     const baseAttr = String(root.getAttribute('data-theme-base') || '').toLowerCase();
     const isLight = baseAttr ? (baseAttr === 'light') : (themeAttr !== 'dark');
+    const bg = readToken(cs, '--bg', 'currentColor');
+    const card = readToken(cs, '--card', bg);
+    const fg = readToken(cs, '--fg', 'currentColor');
     const accent = readToken(cs, '--accent', 'currentColor');
     const cyan = readToken(cs, '--cyan-300', accent);
     const warn = readToken(cs, '--warn-solid', accent);
     const down = readToken(cs, '--down-solid', accent);
     const up = readToken(cs, '--up-solid', accent);
     const dim = readToken(cs, '--dim', accent);
-    palette = { isLight, accent, dim, vividColors: [accent, cyan, down, warn, up], midColors: [accent, cyan, dim] };
+    palette = { isLight, bg, card, fg, accent, dim, up, down, warn, cyan, vividColors: [accent, cyan, down, warn, up], midColors: [accent, cyan, dim] };
   }
 
   function effectiveFx() { return prefersReduced() ? 'off' : fx; }
@@ -99,7 +108,9 @@ export function createShellFx({ el, state }) {
   function clearHoverCard() {
     if (!hoveredCard) return;
     hoveredCard.classList.remove('is-hover-fx');
-    hoveredCard.style.backgroundImage = '';
+    hoveredCard.style.removeProperty('--fx-mx');
+    hoveredCard.style.removeProperty('--fx-my');
+    hoveredCard.style.removeProperty('--fx-spot-pct');
     hoveredCard = null;
   }
 
@@ -175,8 +186,10 @@ export function createShellFx({ el, state }) {
 
   function drawBurstLayer(dt, t, isVivid) {
     if (!burstCtx || width <= 0 || height <= 0) return;
+    const vw = bw || width, vh = bh || height;
+    const mainR = mainEl ? mainEl.getBoundingClientRect() : { left: 0, top: 0 };
     burstCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    burstCtx.clearRect(0, 0, width, height);
+    burstCtx.clearRect(0, 0, vw, vh);
 
     const ptrOn = pointer.inside && pointer.sx > -500;
     const moteColors = isVivid ? palette.vividColors : palette.midColors;
@@ -197,7 +210,7 @@ export function createShellFx({ el, state }) {
       const pulse = 0.5 + 0.5 * Math.sin(t * m.speed + m.phase);
       burstCtx.globalAlpha = ((isVivid ? 0.20 : 0.14) + pulse * (isVivid ? 0.26 : 0.20)) * lightMul;
       burstCtx.fillStyle = moteColors[m.cIdx % moteColors.length];
-      const sx = Math.round(m.x), sy = Math.round(m.y);
+      const sx = Math.round(mainR.left + m.x), sy = Math.round(mainR.top + m.y);
       if (isVivid && m.cross) { burstCtx.fillRect(sx - 2, sy, 5, 1.5); burstCtx.fillRect(sx, sy - 2, 1.5, 5); }
       else burstCtx.fillRect(sx, sy, m.size, m.size);
     }
@@ -211,7 +224,7 @@ export function createShellFx({ el, state }) {
       burstCtx.globalAlpha = life * (isVivid ? 0.72 : 0.55) * lightMul;
       burstCtx.fillStyle = sp.color;
       const sz = sp.size * (0.5 + 0.5 * life);
-      burstCtx.fillRect(Math.round(sp.x), Math.round(sp.y), sz, sz);
+      burstCtx.fillRect(Math.round(mainR.left + sp.x), Math.round(mainR.top + sp.y), sz, sz);
     }
 
     const drag = Math.pow(0.90, dt * 60);
@@ -233,9 +246,26 @@ export function createShellFx({ el, state }) {
   function stepFrame(nowMs) {
     if (destroyed) return;
     if (!particlesActive() || document.visibilityState !== 'visible') { rafId = 0; return; }
+    const isVivid = effectiveFx() === 'vivid';
+    const busy = isVivid || pointer.inside || (nowMs - pointer.vMoveMs) < 350 || bursts.length > 0 || waves.length > 0 || sparks.length > 0 || nowMs < warpUntilMs || !!(packDriver && typeof packDriver.isCruising === 'function' && packDriver.isCruising());
+    if (!busy && lastDrawMs && (nowMs - lastDrawMs) < 32) {
+      rafId = requestAnimationFrame(stepFrame);
+      return;
+    }
     if (!lastFrameMs) lastFrameMs = nowMs;
-    const dt = Math.min(0.05, Math.max(0.004, (nowMs - lastFrameMs) / 1000));
+    const rawDelta = nowMs - lastFrameMs;
+    const dt = Math.min(0.05, Math.max(0.004, rawDelta / 1000));
     lastFrameMs = nowMs;
+    lastDrawMs = nowMs;
+    if (busy) {
+      if (rawDelta > 28) {
+        slowFrames += 1; smoothFrames = 0;
+        if (slowFrames >= 12 && perfScale > 0.5) perfScale = 0.5;
+      } else if (rawDelta < 20) {
+        slowFrames = 0; smoothFrames += 1;
+        if (smoothFrames >= 120 && perfScale < 1) perfScale = 1;
+      }
+    }
 
     if (pointer.inside) {
       const k = 1 - Math.exp(-18 * dt);
@@ -250,9 +280,19 @@ export function createShellFx({ el, state }) {
       wv.r = p * 240; wv.life = 1 - p;
     }
 
-    const isVivid = effectiveFx() === 'vivid', t = nowMs * 0.001;
+    const t = nowMs * 0.001;
     if (packDriver && typeof packDriver.render === 'function') {
-      packDriver.render({ bgCtx, burstCtx, width, height, bw, bh, dpr, dt, t, isVivid, pointer, palette });
+      try {
+        packDriver.render({ bgCtx, burstCtx, width, height, bw, bh, dpr, dt, t, isVivid, pointer, palette, perfScale, foreground: isForegroundActive(), idleSec: readCruiseIdle(state) });
+        driverErrCount = 0;
+      } catch (err) {
+        driverErrCount += 1;
+        if (driverErrCount >= 3) {
+          const cb = onDriverError;
+          setPackDriver(null);
+          if (typeof cb === 'function') cb(err && err.message ? err.message : 'render error');
+        }
+      }
     } else {
       drawBgLattice(t, isVivid);
       drawBurstLayer(dt, t, isVivid);
@@ -277,13 +317,15 @@ export function createShellFx({ el, state }) {
     if (!mainEl || !particlesActive() || document.visibilityState !== 'visible') return;
     if (!palette) readPalette();
     if (packDriver && typeof packDriver.onClick === 'function') {
-      packDriver.onClick({ x: clientX, y: clientY, isVivid: effectiveFx() === 'vivid', palette });
+      warpUntilMs = performance.now() + 650;
+      try {
+        packDriver.onClick({ x: clientX, y: clientY, isVivid: effectiveFx() === 'vivid', palette, perfScale });
+      } catch (err) { /* ignore click fx error */ }
       startLoop();
       return;
     }
     const r = mainEl.getBoundingClientRect();
     const lx = clientX - r.left, ly = clientY - r.top;
-    if (lx < -32 || ly < -32 || lx > r.width + 32 || ly > r.height + 32) return;
 
     const isVivid = effectiveFx() === 'vivid', count = isVivid ? 12 : 7;
     const colors = isVivid ? palette.vividColors : [palette.accent, palette.midColors[1]];
@@ -291,13 +333,15 @@ export function createShellFx({ el, state }) {
       const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
       const spd = 65 + Math.random() * (isVivid ? 115 : 85);
       bursts.push({
-        x: lx, y: ly, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 14,
+        x: clientX, y: clientY, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 14,
         size: isVivid ? (3 + Math.random() * 1.4) : (2.4 + Math.random() * 1.2),
         age: 0, ttl: 0.28 + Math.random() * 0.10, color: colors[i % colors.length],
       });
     }
-    if (waves.length >= 4) waves.shift();
-    waves.push({ x: lx, y: ly, r: 0, age: 0, ttl: 0.48, life: 1 });
+    if (lx >= -32 && ly >= -32 && lx <= r.width + 32 && ly <= r.height + 32) {
+      if (waves.length >= 4) waves.shift();
+      waves.push({ x: lx, y: ly, r: 0, age: 0, ttl: 0.48, life: 1 });
+    }
     startLoop();
   }
 
@@ -331,6 +375,20 @@ export function createShellFx({ el, state }) {
 
   function onMainPointerLeave() { pointer.inside = false; pointer.lastMs = 0; }
 
+  function onDocPointerMove(e) {
+    pointer.vx = e.clientX; pointer.vy = e.clientY; pointer.vInside = true; pointer.vMoveMs = performance.now();
+    const t = e.target;
+    pointer.suppress = !!(t && t.closest && t.closest(SUPPRESS_CURSOR_SEL));
+    pointer.onChart = !pointer.suppress && !!(t && t.closest && t.closest('canvas'));
+    pointer.interactive = !pointer.suppress && !pointer.onChart && !!(t && t.closest && t.closest(CLICK_BURST_SEL));
+    const cometOn = particlesActive() && !pointer.suppress && !!packDriver && document.documentElement.getAttribute('data-cursor-fx') === 'comet';
+    syncCometClass(cometOn);
+    if (particlesActive()) startLoop();
+  }
+
+  function onDocPointerLeave() { pointer.vInside = false; pointer.interactive = false; pointer.onChart = false; syncCometClass(false); }
+  function onWindowBlur() { onDocPointerLeave(); if (packDriver && typeof packDriver.onInteract === 'function') packDriver.onInteract('blur'); }
+
   function onStagePointerMove(e) {
     if (!particlesActive()) { clearHoverCard(); return; }
     const t = e.target, card = t && t.closest ? t.closest(HOVER_CARD_SEL) : null;
@@ -340,8 +398,9 @@ export function createShellFx({ el, state }) {
     if (!card.classList.contains('is-error')) {
       const r = card.getBoundingClientRect();
       const mx = Math.round(e.clientX - r.left), my = Math.round(e.clientY - r.top);
-      const pct = effectiveFx() === 'vivid' ? 16 : 12;
-      card.style.backgroundImage = 'radial-gradient(240px circle at ' + mx + 'px ' + my + 'px, color-mix(in srgb, var(--accent) ' + pct + '%, transparent), transparent 70%)';
+      card.style.setProperty('--fx-mx', mx + 'px');
+      card.style.setProperty('--fx-my', my + 'px');
+      card.style.setProperty('--fx-spot-pct', (effectiveFx() === 'vivid' ? 16 : 12) + '%');
     }
     card.classList.add('is-hover-fx');
   }
@@ -358,7 +417,7 @@ export function createShellFx({ el, state }) {
 
   function onVisibilityChange() {
     if (document.visibilityState === 'visible') { if (particlesActive()) startLoop(); }
-    else stopLoop();
+    else { if (packDriver && typeof packDriver.onInteract === 'function') packDriver.onInteract('blur'); stopLoop(); }
   }
 
   const ro = (mainEl && typeof ResizeObserver === 'function') ? new ResizeObserver(() => resizeCanvases()) : null;
@@ -368,9 +427,13 @@ export function createShellFx({ el, state }) {
 
   if (mainEl) { mainEl.addEventListener('pointermove', onMainPointerMove); mainEl.addEventListener('pointerleave', onMainPointerLeave); }
   if (stageEl) { stageEl.addEventListener('pointermove', onStagePointerMove); stageEl.addEventListener('pointerleave', clearHoverCard); }
+  document.addEventListener('pointermove', onDocPointerMove, { passive: true });
+  document.addEventListener('pointerleave', onDocPointerLeave);
+  window.addEventListener('blur', onWindowBlur);
   document.addEventListener('click', onDocumentClick, true);
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('resize', resizeCanvases);
+  const unbindInteract = bindInteractExit(function (reason) { if (packDriver && typeof packDriver.onInteract === 'function') packDriver.onInteract(reason); });
 
   readPalette();
   resizeCanvases();
@@ -378,15 +441,18 @@ export function createShellFx({ el, state }) {
 
   function syncTheme() { readPalette(); }
 
-  function setPackDriver(factory) {
+  function setPackDriver(factory, errCb) {
     if (packDriver && typeof packDriver.destroy === 'function') {
       try { packDriver.destroy(); } catch (err) { /* ignore */ }
     }
     packDriver = null;
+    driverErrCount = 0;
+    onDriverError = typeof errCb === 'function' ? errCb : null;
     readPalette();
     if (typeof factory === 'function') {
-      try { packDriver = factory({ width, height, dpr, palette }); } catch (err) { packDriver = null; }
+      try { packDriver = factory({ width, height, dpr, palette, getAnchors: () => sampleStageAnchors(stageEl), onCruiseEnd: emitCruiseRecord }); } catch (err) { packDriver = null; }
     }
+    if (!packDriver) syncCometClass(false);
     clearCanvases();
     if (particlesActive()) startLoop();
   }
@@ -395,7 +461,7 @@ export function createShellFx({ el, state }) {
     fx = normalizeFx(mode);
     if (state) state.fx = fx;
     if (particlesActive()) { seedMotes(); startLoop(); }
-    else { stopLoop(); clearHoverCard(); sparks = []; bursts = []; waves = []; clearCanvases(); }
+    else { if (packDriver && typeof packDriver.onInteract === 'function') packDriver.onInteract('fx_off'); stopLoop(); clearHoverCard(); syncCometClass(false); sparks = []; bursts = []; waves = []; clearCanvases(); }
   }
 
   function pulseTopBar(mode) {
@@ -410,8 +476,20 @@ export function createShellFx({ el, state }) {
     } else pulseEl.classList.remove('is-busy', 'is-flash');
   }
 
+  function triggerPageEnter() {
+    if (!particlesActive() || document.visibilityState !== 'visible') return;
+    if (!packDriver || typeof packDriver.onEnter !== 'function') return;
+    if (!palette) readPalette();
+    warpUntilMs = performance.now() + 700;
+    try {
+      packDriver.onEnter({ width, height, bw, bh, isVivid: effectiveFx() === 'vivid', palette, perfScale });
+    } catch (err) { /* ignore enter fx error */ }
+    startLoop();
+  }
+
   function animateStageEntrance(host) {
     if (!host || !particlesActive()) return;
+    triggerPageEnter();
     const nodes = Array.from(host.querySelectorAll(ENTER_BLOCK_SEL)).filter(function (node) {
       if (!node || node.offsetParent === null) return false;
       try { return getComputedStyle(node).position !== 'fixed'; } catch (err) { return true; }
@@ -488,14 +566,33 @@ export function createShellFx({ el, state }) {
     if (mo) mo.disconnect();
     if (mainEl) { mainEl.removeEventListener('pointermove', onMainPointerMove); mainEl.removeEventListener('pointerleave', onMainPointerLeave); }
     if (stageEl) { stageEl.removeEventListener('pointermove', onStagePointerMove); stageEl.removeEventListener('pointerleave', clearHoverCard); }
+    document.removeEventListener('pointermove', onDocPointerMove);
+    document.removeEventListener('pointerleave', onDocPointerLeave);
+    window.removeEventListener('blur', onWindowBlur);
     document.removeEventListener('click', onDocumentClick, true);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('resize', resizeCanvases);
+    unbindInteract();
+    syncCometClass(false);
     clearHoverCard();
     if (bgCanvas && bgCanvas.parentNode) bgCanvas.remove();
     if (burstCanvas && burstCanvas.parentNode) burstCanvas.remove();
     if (pulseEl && pulseEl.parentNode) pulseEl.remove();
   }
 
-  return { syncTheme, setPackDriver, setFx, pulseTopBar, burstAt, burstEl, animateStageEntrance, attachSegPill, destroy };
+  function launchCruise(cx, cy) {
+    if (!particlesActive() || !packDriver || typeof packDriver.launchCruise !== 'function') return false;
+    if (!palette) readPalette();
+    const lx = Number.isFinite(cx) ? cx : (bw * 0.5), ly = Number.isFinite(cy) ? cy : (bh * 0.5);
+    pointer.vx = lx; pointer.vy = ly; pointer.vInside = true; pointer.suppress = false; pointer.onChart = false; pointer.vMoveMs = performance.now();
+    syncCometClass(document.documentElement.getAttribute('data-cursor-fx') === 'comet');
+    warpUntilMs = performance.now() + 700;
+    try { packDriver.launchCruise({ x: lx, y: ly, bw, bh, isVivid: effectiveFx() === 'vivid', palette, perfScale }); } catch (err) { return false; }
+    startLoop();
+    return true;
+  }
+
+  const api = { syncTheme, setPackDriver, setFx, pulseTopBar, burstAt, burstEl, triggerPageEnter, animateStageEntrance, attachSegPill, launchCruise, destroy };
+  if (typeof window !== 'undefined') window.__PANEL_SHELL_FX = api;
+  return api;
 }

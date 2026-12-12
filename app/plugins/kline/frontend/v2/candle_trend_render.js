@@ -3,11 +3,10 @@
  * 支持 glass（琉璃丝带：琉璃渐变K + ③④柔焦丝带均线）与 vol（量能色温：量能呼吸K + ②斜率色温均线）。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.68';
-
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { drawMaGalaxyRiver, drawStarfieldBackdrop, readKlineThemeCaps } from './galaxy_river.js?v=0.9.72';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const getPal = (S) => (S && S.palette) || readPalette(S && S.doc);
-
 function barSpacing(ts) { const a = ts.logicalToCoordinate(0); const b = ts.logicalToCoordinate(1); return (a == null || b == null) ? 6 : Math.max(1, Math.abs(b - a)); }
 function visibleBounds(ts, n) {
   if (!n) return [0, -1];
@@ -15,7 +14,6 @@ function visibleBounds(ts, n) {
   return (!r || !Number.isFinite(r.from) || !Number.isFinite(r.to)) ? [0, n - 1] : [clamp(Math.floor(r.from) - 3, 0, n - 1), clamp(Math.ceil(r.to) + 3, 0, n - 1)];
 }
 const quadTo = (ctx, cpx, cpy, x, y) => { if (typeof ctx.quadraticCurveTo === 'function') ctx.quadraticCurveTo(cpx, cpy, x, y); else ctx.lineTo(x, y); };
-
 function roundRectPath(ctx, x, y, w, h, r) {
   const rad = Math.min(r, w * 0.5, h * 0.5);
   ctx.beginPath();
@@ -27,7 +25,6 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.lineTo(x, y + rad); quadTo(ctx, x, y, x + rad, y);
   ctx.closePath();
 }
-
 function fillVGrad(ctx, pathFn, yTop, yBot, col, topA, botA) {
   const lo = Math.min(topA, botA);
   const diff = Math.abs(topA - botA);
@@ -137,6 +134,7 @@ function makeMultiPrimitive(viewsFactory, initOpts) {
     detached() { S.chart = null; S.series = null; S.requestUpdate = null; },
     paneViews() { return views; },
     update(next) { if (next && typeof next === 'object') Object.assign(S, next); if (S.requestUpdate) { try { S.requestUpdate(); } catch (e) { /* ignore */ } } },
+    setPhase(p) { S.phase = Number(p) || 0; if (S.requestUpdate) { try { S.requestUpdate(); } catch (e) { /* ignore */ } } },
     setPalette(pal) { S.palette = pal || null; if (S.requestUpdate) { try { S.requestUpdate(); } catch (e) { /* ignore */ } } },
     getState() { return S; },
   };
@@ -233,12 +231,21 @@ export function createTrendLinesPrimitive(opts) {
       zOrder: () => 'bottom',
       renderer: () => ({
         draw(target) {
-          if (!S.chart || !S.series || !S.enabled || S.style !== 'glass' || !S.showYellow || !S.showWhite) return;
+          if (!S.chart || !S.series || !S.enabled || S.style === 'classic') return;
           const bars = S.bars; const ts = S.chart.timeScale();
-          if (!ts || !Array.isArray(bars) || !bars.length || !Array.isArray(S.yellow) || !Array.isArray(S.white)) return;
+          if (!ts || !Array.isArray(bars) || !bars.length) return;
           const pal = getPal(S);
+          const caps = S.galaxyCaps || readKlineThemeCaps(S.doc);
+          const isGalaxy = caps.cloud === 'galaxy';
+          const isStarBg = caps.canvasBg === 'starfield';
           const [i0, i1] = visibleBounds(ts, bars.length);
           target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize: bm }) => {
+            if (isStarBg) drawStarfieldBackdrop(ctx, bm, pal, hr, vr, S.phase || 0);
+            if (isGalaxy) {
+              drawMaGalaxyRiver(ctx, S, ts, pal, hr, vr, bm, i0, i1, S.phase || 0);
+              return;
+            }
+            if (S.style !== 'glass' || !S.showYellow || !S.showWhite || !Array.isArray(S.yellow) || !Array.isArray(S.white)) return;
             ctx.save();
             for (let i = i0; i < i1 && i < bars.length - 1; i += 1) {
               const y0 = S.yellow[i]; const w0 = S.white[i]; const y1 = S.yellow[i + 1]; const w1 = S.white[i + 1];

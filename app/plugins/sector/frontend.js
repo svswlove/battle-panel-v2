@@ -120,6 +120,8 @@ const card = {
       document.head.appendChild(hs);
     }
     this._build();
+    this._onThemeChange = () => { if (!this.destroyed && this.view === 'quad') this._render(); };
+    document.addEventListener('panel:theme-change', this._onThemeChange);
     await this._loadAll();
     // 入参（2026-10-31）：估值页点行业 → 壳的 panel:open-card{args:{industry}} → 本卡。
     // 只做「切层级 + 滚动到该行 + 短暂描边」；找不到同名板块就只开卡不定位。
@@ -129,6 +131,7 @@ const card = {
 
   async unmount() {
     this.destroyed = true;
+    if (this._onThemeChange) { document.removeEventListener('panel:theme-change', this._onThemeChange); this._onThemeChange = null; }
     this._tipHide();
     if (this._detailInst) { this._detailInst.destroy(); this._detailInst = null; }
     if (this._focusLine) { this._focusLine.remove(); this._focusLine = null; }

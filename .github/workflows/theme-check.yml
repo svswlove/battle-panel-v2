@@ -1,0 +1,45 @@
+name: Theme Spec & Compliance Guard
+
+on:
+  pull_request:
+    paths:
+      - 'themes/**'
+      - 'app/core/themes.py'
+      - 'app/core/theme_guard.py'
+      - 'app/web/themes/**'
+      - 'app/web/themes.css'
+      - 'app/web/shared/theme.js'
+      - 'app/plugins/**/frontend*.js'
+      - 'tools/theme_guard_baseline.json'
+  push:
+    branches: [main, master]
+    paths:
+      - 'themes/**'
+      - 'app/core/themes.py'
+      - 'app/core/theme_guard.py'
+
+jobs:
+  theme-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Validate all theme packs & templates (strict)
+        run: python themes/tools/validate_theme.py --all --strict
+      - name: Run theme pack, compliance guard & frontend syntax tests
+        run: |
+          python -m pytest \
+            app/tests/test_theme_packs.py \
+            app/tests/test_theme_guard.py \
+            app/tests/test_fe_motion_shield.py \
+            app/tests/test_fe_shell_fx.py \
+            app/tests/test_fe_shell_bridge.py \
+            app/tests/test_fe_esm_syntax.py \
+            app/tests/test_web_single_source.py -q

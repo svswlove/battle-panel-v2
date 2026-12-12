@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.core import paths
+from app.core import paths, themes as theme_store
 from app.core.contract import (
     CORE_VERSION,
     ContractError,
@@ -240,50 +240,7 @@ def _load_all(plugins_dir: Path) -> list[PluginRecord]:
 # 2026-10-26 首页收口：`_v2_owned_tabs()` 已删。它只为「往旧页 <head> 注入 __V2_OWNED」
 #   存在（告诉旧页哪些 Tab 已由 v2 接管，免得 boot 阶段去拉 8002）。首页改成 v2 壳后
 #   不再有「旧页 boot」这一步，注入与守卫都失去对象；旧页在 /legacy/ 下自行完整渲染。
-
-_THEME_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-_BUILTIN_THEME_ORDER = {"dark": 0, "light": 1, "eyecare": 2}
-
-
-def _discover_theme_packs(wdir: Path) -> list[dict[str, Any]]:
-    """扫描 app/web/themes/packs/*/theme.json（忽略 _ 开头模板目录）。"""
-    packs_dir = wdir / "themes" / "packs"
-    if not packs_dir.is_dir():
-        return []
-    out: list[dict[str, Any]] = []
-    for pdir in sorted(packs_dir.iterdir(), key=lambda p: p.name):
-        if not pdir.is_dir() or pdir.name.startswith(("_", ".")):
-            continue
-        meta_path = pdir / "theme.json"
-        if not meta_path.is_file():
-            continue
-        try:
-            raw = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        pid = str(raw.get("id") or "").strip().lower()
-        if not pid or pid != pdir.name or not _THEME_SLUG_RE.match(pid):
-            continue
-        item: dict[str, Any] = {
-            "id": pid,
-            "name": str(raw.get("name") or pid),
-            "shortName": str(raw.get("shortName") or raw.get("name") or pid),
-            "base": "light" if str(raw.get("base") or "").lower() == "light" else "dark",
-            "builtin": bool(raw.get("builtin", pid in _BUILTIN_THEME_ORDER)),
-            "author": str(raw.get("author") or "community"),
-            "version": str(raw.get("version") or "1.0.0"),
-            "badge": str(raw.get("badge") or ("社区主题" if pid not in _BUILTIN_THEME_ORDER else "")),
-            "fxLabel": str(raw.get("fxLabel") or ""),
-            "description": str(raw.get("description") or ""),
-            "swatches": raw.get("swatches") if isinstance(raw.get("swatches"), list) else [],
-        }
-        if (pdir / "tokens.css").is_file():
-            item["tokensUrl"] = f"/static/themes/packs/{pid}/tokens.css"
-        if (pdir / "fx.js").is_file() and raw.get("fx") is not None:
-            item["fxUrl"] = f"/static/themes/packs/{pid}/fx.js"
-        out.append(item)
-    out.sort(key=lambda x: (_BUILTIN_THEME_ORDER.get(x["id"], 99), x["id"]))
-    return out
+# 2026-12-12：主题包多源发现、受控路由与 .zip 导入已抽离至 app/core/themes.py。
 
 
 def create_app(
@@ -432,8 +389,36 @@ def create_app(
 
     @app.get("/api/themes")
     def list_themes() -> dict[str, Any]:
-        """自动发现内置与社区 Drop-in 主题包（app/web/themes/packs/*/theme.json）。"""
-        return {"ok": True, "themes": _discover_theme_packs(wdir)}
+        """自动发现多源主题包（themes/packs、用户 .zip 导入目录、PANEL_V2_THEMES_DIR），零静默返回异常清单。"""
+        items, invalid, _ = theme_store.discover_theme_packs(wdir)
+        return {"ok": True, "themes": items, "invalid": invalid}
+
+    @app.post("/api/themes/import")
+    async def import_theme_pack(request: Request, allow_js: bool = False) -> JSONResponse:
+        """导入 .zip / .paneltheme.zip 主题压缩包（纯二进制流，无需 python-multipart）。"""
+        raw = await request.body()
+        status, body = theme_store.import_theme_zip(raw, wdir, allow_js=allow_js)
+        return JSONResponse(body, status_code=status)
+
+    @app.delete("/api/themes/{pack_id}")
+    def delete_theme_pack(pack_id: str) -> JSONResponse:
+        """移除用户通过 .zip 导入的主题包（内置与仓库主题受保护）。"""
+        status, body = theme_store.remove_user_theme(pack_id)
+        return JSONResponse(body, status_code=status)
+
+    @app.get("/themes/{pack_id}/{asset_path:path}", include_in_schema=False)
+    def theme_pack_asset(pack_id: str, asset_path: str) -> FileResponse:
+        resp = theme_store.resolve_theme_asset_response(pack_id, asset_path, wdir)
+        if resp is None:
+            raise StarletteHTTPException(status_code=404, detail="theme asset not found")
+        return resp
+
+    @app.get("/static/themes/packs/{pack_id}/{asset_path:path}", include_in_schema=False)
+    def legacy_theme_pack_asset(pack_id: str, asset_path: str) -> FileResponse:
+        resp = theme_store.resolve_theme_asset_response(pack_id, asset_path, wdir)
+        if resp is None:
+            raise StarletteHTTPException(status_code=404, detail="theme asset not found")
+        return resp
 
     @app.get("/api/prewarm/status")
     def prewarm_status() -> dict[str, Any]:

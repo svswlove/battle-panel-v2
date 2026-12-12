@@ -37,13 +37,20 @@ export default {
       this._onKeyDown = (ev) => {
         if (ev.key === 'Escape') this._hideScoreModal();
       };
+      this._onThemeChange = () => {
+        if (this._root && this._data && this._tab === '1') {
+          drawMainTempChart(this._root.querySelector('[data-chart="1"]'), this._data.branch1, this._spanYears);
+        }
+      };
       document.addEventListener('keydown', this._onKeyDown);
+      document.addEventListener('panel:theme-change', this._onThemeChange);
       ensureCss();
       await this._load();
     },
 
     async unmount() {
       document.removeEventListener('keydown', this._onKeyDown);
+      document.removeEventListener('panel:theme-change', this._onThemeChange);
       this._destroySphere();
       if (this._root && this._root.parentNode) this._root.parentNode.removeChild(this._root);
       this._root = null;
@@ -121,9 +128,15 @@ export default {
     _toggleFav(code) {
       const c = String(code || '');
       if (!c) return;
-      if (this._favs.has(c)) this._favs.delete(c);
-      else this._favs.add(c);
+      const added = !this._favs.has(c);
+      if (added) this._favs.add(c);
+      else this._favs.delete(c);
       writeFavs(this._favs);
+      try {
+        document.dispatchEvent(new CustomEvent('panel:toast', {
+          detail: { text: added ? ('★ 已收藏观测标的 ' + c) : ('已取消收藏 ' + c) },
+        }));
+      } catch (err) { /* ignore */ }
     },
 
     _syncFavBadges() {
@@ -146,7 +159,7 @@ export default {
       const cntMap = { '1': null, '2': (b2.rows || []).length, '3': (b3.rows || []).length, '4': (b4.rows || []).length, '5': macroInds.length || 20 };
       this._destroySphere();
       host.innerHTML = '<div class="dx-root">'
-        + '<header class="dx-banner"><div class="dx-banner-left"><div class="dx-banner-title-row">'
+        + '<header class="dx-banner pv-card"><div class="dx-banner-left"><div class="dx-banner-title-row">'
         + '  <h2 class="dx-banner-title">大霄战略观测台</h2><span class="dx-drive-pill">真实行情与财报驱动</span></div>'
         + '  <div class="dx-banner-sub">好股票 · 好价格 · 好时机 ｜ ' + ((b2.rows || []).length) + ' 指数相对位置 · 九维全量评分 · 宏观 20 指标（纯观测）</div></div>'
         + '  <div class="dx-banner-right"><div class="dx-fresh-pill"><i class="dx-fresh-dot" aria-hidden="true"></i>'
@@ -168,7 +181,12 @@ export default {
         const b = ev.target.closest('[data-tab]');
         if (b) this._switchTab(b.getAttribute('data-tab'));
       });
-      root.querySelector('[data-act="reload"]').addEventListener('click', () => { this._load(); });
+      root.querySelector('[data-act="reload"]').addEventListener('click', async () => {
+        await this._load();
+        try {
+          document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text: '✓ 大霄战略观测台已刷新' } }));
+        } catch (err) { /* ignore */ }
+      });
       const scrim = root.querySelector('[data-modal="score"]');
       scrim.addEventListener('click', (ev) => { if (ev.target === scrim) this._hideScoreModal(); });
 

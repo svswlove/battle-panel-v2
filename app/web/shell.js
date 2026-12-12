@@ -1,7 +1,8 @@
 // 面板 v2 壳：拉取 /_plugins，动态 import 插件 frontend.js，挂载卡片与全局导航/浮层桥。
 import { createCaliberController } from './shell_caliber.js';
 import { createStageShield, createReqTracker } from './shell_feedback.js';
-import { buildThemeSel as _buildThemeSel, buildFsSeg as _buildFsSeg, buildFxSeg as _buildFxSeg, applyTheme as _applyTheme, pushThemeToFrames as _pushThemeToFrames } from './shell_theme.js';
+import { normalizeTheme, createThemeStudio, bindCruiseRecord, buildFsSeg as _buildFsSeg, buildFxSeg as _buildFxSeg, applyTheme as _applyTheme, pushThemeToFrames as _pushThemeToFrames } from './shell_theme.js';
+import { createEvaBattleOverlay } from './shell_battle_eva.js';
 import { createStatusController, isOffTradingHours, startStatusLoop, stopStatusLoop } from './shell_status.js';
 import { bindSearchController, searchKindOf } from './shell_search.js';
 import { createNavController, navItems, flattenCards } from './shell_nav.js';
@@ -15,29 +16,13 @@ const LS_THEMES = ['panel_theme', 'shell_theme'];
 const LS_FSS = ['panel_fs', 'shell_fs'];
 const LS_FXS = ['panel_fx', 'shell_fx'];
 const DEFAULT_THEME = 'dark';
-const THEME_ALIASES = {
-  dark: 'dark',
-  nightsail: 'dark',
-  acrylic: 'dark',
-  frostnight: 'dark',
-  light: 'light',
-  moonwhite: 'light',
-  frostglass: 'light',
-  comic: 'light',
-  eyecare: 'eyecare',
-  warmpaper: 'eyecare',
-};
-function normalizeTheme(raw) {
-  const k = String(raw || '').trim().toLowerCase();
-  if (Object.prototype.hasOwnProperty.call(THEME_ALIASES, k)) return THEME_ALIASES[k];
-  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : DEFAULT_THEME;
-}
 
 const DEFAULT_FS = 'md';
 const DEFAULT_FX = 'mid';
 const THEME_MSG = 'hana:theme';
 const ASSET_B = '&b=20261125f';
 
+const URL_PREVIEW_THEME = (new URLSearchParams(location.search).get('theme') || '').trim();
 const state = {
   plugins: [],
   cards: [],
@@ -45,7 +30,7 @@ const state = {
   modules: new Map(),
   active: null,
   selectSeq: 0,
-  theme: normalizeTheme(lsGetAny(LS_THEMES, DEFAULT_THEME)),
+  theme: normalizeTheme(URL_PREVIEW_THEME || lsGetAny(LS_THEMES, DEFAULT_THEME)),
   fs: lsGetAny(LS_FSS, DEFAULT_FS),
   fx: normalizeFx(lsGetAny(LS_FXS, DEFAULT_FX)),
   engineCode: null,
@@ -116,7 +101,12 @@ function lsSetAll(keys, value) {
 
 const { showBanner, loadCaliber, toast, setMsg, makeErrorCard } = createCaliberController(el);
 const shellFx = createShellFx({ el, state });
-const themeEngine = createThemeEngine({ shellFx });
+const themeEngine = createThemeEngine({ shellFx, onNotice: toast });
+document.addEventListener('panel:toast', function (ev) {
+  const d = ev && ev.detail;
+  const txt = typeof d === 'string' ? d : (d && d.text);
+  if (txt) toast(txt);
+});
 const segPills = [];
 const syncSegPills = function () { segPills.forEach(function (p) { p.update({ immediate: true }); }); };
 const { openSettings, closeSettings, toggleSettings, refreshStatus, doRestart } = createStatusController({ el, state, setMsg, onOpenSettings: syncSegPills });
@@ -194,16 +184,11 @@ function makeCtx(plugin, card) {
 }
 
 // ---------------------------------------------------------------- 主题 / 字号 / 动效
-function buildThemeSel() {
-  _buildThemeSel({
-    seg: el.themeSeg, state, packs: themeEngine.getPacks(), normalizeTheme,
-    onPillSync: function () { if (segPills[0]) segPills[0].update(); },
-    onSelect: function (code, mark) {
-      state.theme = code; lsSetAll(LS_THEMES, state.theme); mark();
-      _applyTheme(state, DEFAULT_FX); themeEngine.activate(state.theme); shellFx.syncTheme(); _pushThemeToFrames(state, THEME_MSG);
-    },
-  });
-}
+const themeStudio = createThemeStudio({
+  seg: el.themeSeg, state, themeEngine, defaultFx: DEFAULT_FX, themeMsg: THEME_MSG,
+  saveTheme: function (t) { lsSetAll(LS_THEMES, t); }, previewTheme: URL_PREVIEW_THEME, shellFx, segPills, toast,
+});
+function buildThemeSel() { themeStudio.render(); }
 function buildFsSeg() {
   _buildFsSeg({
     seg: el.fsSeg,
@@ -213,8 +198,9 @@ function buildFsSeg() {
       state.fs = fs;
       lsSetAll(LS_FSS, state.fs);
       mark();
-      _applyTheme(state, DEFAULT_FX);
+      _applyTheme(state, DEFAULT_FX, themeEngine.getActiveTheme()?.base);
       _pushThemeToFrames(state, THEME_MSG);
+      toast('✓ 字号已切换：' + ({ sm: '小', md: '中', lg: '大' }[fs] || fs));
     },
   });
 }
@@ -228,8 +214,9 @@ function buildFxSeg() {
       state.fx = normalizeFx(fx);
       lsSetAll(LS_FXS, state.fx);
       mark();
-      _applyTheme(state, DEFAULT_FX);
+      _applyTheme(state, DEFAULT_FX, themeEngine.getActiveTheme()?.base);
       shellFx.setFx(state.fx);
+      toast('✓ 动效力度：' + ({ off: '关', light: '轻', mid: '标准', vivid: '粒子+' }[state.fx] || state.fx));
     },
   });
 }
@@ -464,7 +451,18 @@ function pickSearchItem(item, ctl) {
   toast('已选中 ' + item.name + '（' + item.code + '）');
 }
 
-const searchCtl = bindSearchController({ el, onPickItem: pickSearchItem, closeSettings });
+async function launchBattleCruise(pos) {
+  searchCtl.closeSearch();
+  if (state.theme !== 'galaxy') { await themeStudio.switchTheme('galaxy', { persist: true, silent: true }); buildThemeSel(); toast('🚀 已切入「星河巡礼」紧急出击！'); }
+  if (state.fx === 'off' || state.fx === 'light') { state.fx = 'mid'; lsSetAll(LS_FXS, 'mid'); _applyTheme(state, DEFAULT_FX, themeEngine.getActiveTheme()?.base); shellFx.setFx('mid'); buildFxSeg(); }
+  requestAnimationFrame(function () { shellFx.launchCruise(pos && pos.x, pos && pos.y); });
+}
+const evaBattle = createEvaBattleOverlay({ onLaunch: launchBattleCruise, onDismiss: function () { searchCtl.closeSearch(); } });
+const searchCtl = bindSearchController({
+  el, onPickItem: pickSearchItem, closeSettings,
+  onBattleQuery: function (on) { if (on) evaBattle.show(); else evaBattle.hide(); },
+  onBattleLaunch: function () { evaBattle.triggerLaunch(); },
+});
 
 function noteModeOn() {
   return !!(state.note && typeof state.note.isOn === 'function' && state.note.isOn());
@@ -557,10 +555,11 @@ function bindChrome() {
 
 _applyTheme(state, DEFAULT_FX);
 themeEngine.activate(state.theme);
-themeEngine.loadCatalog().then(function () { buildThemeSel(); themeEngine.activate(state.theme); });
+themeEngine.loadCatalog().then(async function () { buildThemeSel(); await themeStudio.switchTheme(state.theme, { persist: false, silent: true }); buildThemeSel(); });
 buildThemeSel();
 buildFsSeg();
 buildFxSeg();
+bindCruiseRecord({ onRecord: buildThemeSel, toast });
 segPills.push(shellFx.attachSegPill(el.themeSeg), shellFx.attachSegPill(el.fsSeg), shellFx.attachSegPill(el.fxSeg));
 bindChrome();
 bindKlineBridge();
@@ -581,6 +580,7 @@ window.addEventListener('load', function () {
 startStatusLoop({ state, refreshStatus });
 window.addEventListener('beforeunload', function () {
   stopRefreshTimer();
+  evaBattle.destroy();
   shellFx.destroy();
   hoverCardCtl.destroy();
   stopStatusLoop(state);

@@ -4,8 +4,9 @@
   PANEL_V2_WS        工作区根（默认 OH-WorkSpace）
   PANEL_V2_DATA_DIR  数据目录（默认 <WS>/data）
   PANEL_V2_PLUGINS   插件目录（默认 app/plugins）
-  PANEL_V2_OUT_DIR   插件输出目录（默认 <WS>/data/panel_v2）
-  PANEL_V2_PAPER_DIR 纸面交易账本目录（默认 <WS>/data/panel_v2/paper）
+  PANEL_V2_OUT_DIR     插件输出目录（默认 <WS>/data/panel_v2）
+  PANEL_V2_PAPER_DIR   纸面交易账本目录（默认 <WS>/data/panel_v2/paper）
+  PANEL_V2_THEMES_DIR  可选外部主题目录（支持 os.pathsep 分隔多个目录）
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ PANEL_V2_DIR: Path = Path(__file__).resolve().parents[2]
 APP_DIR: Path = PANEL_V2_DIR / "app"
 WEB_DIR: Path = APP_DIR / "web"
 DOCS_DIR: Path = PANEL_V2_DIR / "docs"
+THEMES_DIR: Path = PANEL_V2_DIR / "themes"
 
 
 def _env_path(name: str, default: Path) -> Path:

@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schema/theme.v2.schema.json",
+  "schemaVersion": 2,
+  "id": "my-theme",
+  "name": "我的自定义主题",
+  "base": "dark",
+  "preset": "obsidian",
+  "author": "your-name",
+  "version": "1.0.0",
+  "badge": "L1 单文件主题",
+  "description": "复制本目录并改 id，仅填 4 个核心色与 1 个全局风格 preset，零 CSS/零 JS 即可驱动全站与 K 线。",
+  "colors": {
+    "bg": "#0e1116",
+    "card": "#161b22",
+    "fg": "#e6edf3",
+    "accent": "#58a6ff"
+  }
+}

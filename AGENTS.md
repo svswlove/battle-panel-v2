@@ -8,6 +8,7 @@ AI-Agent 快速定位与拆装导航：总览看 `docs/PROJECT_MAP.md`，全量�
 
 - `app/core/`：只由 core owner 改。任何 manifest 契约变更必须先改 `docs/CONTRACT.md` 并升 `CORE_VERSION`。
 - `app/plugins/<id>/`：一个插件一个 owner；owner 只改自己的目录与自己的 `docs/<id>_contract.md`。
+- `themes/`：独立主题子项目（规范 `themes/SPEC.md`、JSON Schema、内置/社区主题包、校验与打包 CLI），严禁 `import app.*`，保持未来可独立拆仓。
 - `docs/`：任务相关文档可改；不要覆盖别人的报告，新增文件用清晰前缀。
 - `data/panel_v2/`：插件输出，随项目走；不得写生产 `data/panel/`。
 - `projects/panel-v2/` 外部：旧 8800 / 8002 / 8801 一行不动。
@@ -25,10 +26,24 @@ AI-Agent 快速定位与拆装导航：总览看 `docs/PROJECT_MAP.md`，全量�
 - 旧代码不推倒重写；用“新插件 + 旧路径保留 + shadow”的方式迁移。
 - 不新建常驻服务/计划任务；需要定时就用前台 `--loop` 或外部调度器。
 
-## 4. 测试与提交
+## 4. 主题规范与新页面合规契约（新建即合规）
+
+- 所有新页面与已对齐插件（`daxiao`、`valuation`、`news` 及任何新增插件）**零豁免**，必须遵守 `themes/SPEC.md` 8 条硬约束（由 `app/tests/test_theme_guard.py` 强制守门）：
+  1. 零裸 `#hex` / `rgb()` / `rgba()` / `hsl()`（半透明混色一律用 `color-mix(in srgb, var(--token) N%, transparent)`）；
+  2. 严守 A 股红涨绿跌（`--up` / `--down`）与正文 WCAG AA >= 4.5:1 对比度；
+  3. 不私自覆写 `::-webkit-scrollbar`（统一继承壳的 `--sb-*` 滚动条 token）；
+  4. 交互过渡时长使用 `var(--fx-fast)` / `var(--fx-base)` 与 `var(--ease-*)`，不硬编码非零 `ms/s`；
+  5. 不按具体主题名分支（`dark`/`light`/`eyecare`），只读 `data-theme-base` 或计算后的 CSS token；
+  6. 仅引用 `app/web/themes.css` / `themes/schema/tokens.catalog.json` 或本插件内定义的 CSS 变量；
+  7. 含 Canvas / 图表绘制的插件必须订阅主题切换（`subscribeTheme()` / `panel:theme-change`）并在 `unmount()` 清理；
+  8. 卡片内部 `z-index <= 200`（高层浮层使用 `var(--z-*)`），所有按钮/操作需有 `:focus-visible`、`:active` 按压反馈与 `panel:toast` 状态提示。
+
+## 5. 测试与提交
 
 ```powershell
 cd <panel-v2>
+python themes/tools/validate_theme.py --all --strict
+python -m pytest app/tests/test_theme_guard.py app/tests/test_theme_packs.py -q
 python -m pytest app/tests app/plugins/sector/tests app/plugins/kline/tests app/plugins/amv/tests app/plugins/battle_plan/tests app/plugins/watchlist/tests -q
 python tools\shadow_check.py --once
 python tools\cutover_gate.py

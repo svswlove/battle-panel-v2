@@ -130,6 +130,44 @@ export function scoreNoteHtml() {
   return '';
 }
 
+/* ---------------------------------------------------------------- 概念知识库只读联动（优雅降级） */
+const CONCEPT_REF = { map: {}, promise: null };
+
+export function ensureConceptMap(api) {
+  if (CONCEPT_REF.promise) return CONCEPT_REF.promise;
+  CONCEPT_REF.promise = api.get('/api/concept.json').then((d) => {
+    const out = {};
+    const add = (code, item) => {
+      if (!code || !item || !item.slug) return;
+      const arr = out[code] || (out[code] = []);
+      if (!arr.some((x) => x.slug === item.slug)) arr.push(item);
+    };
+    if (d && d.ok !== false) {
+      for (const a of (d.active || [])) {
+        const meta = { name: a.name, slug: a.slug, stage: a.stage_short || a.stage || '' };
+        for (const s of (a.sectors_list || [])) add(s && s.code, meta);
+      }
+      for (const x of (d.archived || [])) {
+        const ml = x && x.mainline;
+        if (ml && ml.code) add(ml.code, { name: x.name, slug: x.slug, stage: '已归档' });
+      }
+    }
+    CONCEPT_REF.map = out;
+    return CONCEPT_REF;
+  }).catch(() => CONCEPT_REF);
+  return CONCEPT_REF.promise;
+}
+
+export function conceptBadgesHtml(code) {
+  const list = (code && CONCEPT_REF.map[code]) || [];
+  if (!list.length) return '';
+  return list.slice(0, 2).map((c) => (
+    '<button type="button" class="sec-cp-pill" data-sec-concept="' + esc(c.slug)
+    + '" title="打开概念追踪：' + esc(c.name) + (c.stage ? '（' + esc(c.stage) + '）' : '') + '">'
+    + '概念：' + esc(c.name) + (c.stage ? ' · ' + esc(c.stage) : '') + '</button>'
+  )).join('');
+}
+
 export function liveBadgeHtml(live, phase, date, asof, prefix) {
   if (!live) return '';
   const isClose = phase === 'post_close_transition';

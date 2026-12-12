@@ -1,17 +1,20 @@
-// 复盘卡片 · 三主题玻璃质感升级层（Wave B）
+// 复盘卡片 · 全主题琉璃质感与纸面主题联动层（方案 A）
 // 100% 使用 themes.css 语义变量 + color-mix()，零硬编码裸色值；
 // 以 #panel-review.rv-card-root 高优先级作用域覆盖，完整保留 css.js 旧版规则锁。
 
 export const CSS_CRAFT = [
+  // ---- 非循环语义别名（供 .rv-paper 继承全局主题而不与 paper 自身 --up/--down/--accent 循环引用） ----
+  '#panel-review.rv-card-root{gap:var(--d-gap);--rvp-bg:var(--bg);--rvp-card:var(--card);--rvp-card2:var(--card2);--rvp-fg:var(--fg);--rvp-fg-strong:var(--fg-strong);--rvp-dim:var(--dim);--rvp-line:var(--line);--rvp-line-soft:var(--line-soft);--rvp-accent:var(--accent);--rvp-accent-bg:var(--accent-bg);--rvp-accent-ink:var(--accent-ink);--rvp-up-solid:var(--up-solid);--rvp-up-bg:var(--up-bg);--rvp-up-ink:var(--up-ink);--rvp-down-solid:var(--down-solid);--rvp-down-bg:var(--down-bg);--rvp-down-ink:var(--down-ink);--rvp-warn-solid:var(--warn-solid);--rvp-warn-bg:var(--warn-bg);--rvp-warn-ink:var(--warn-ink);--rvp-danger-solid:var(--danger-solid);--rvp-danger-bg:var(--danger-bg);--rvp-danger-ink:var(--danger-ink)}',
+
   // ---- 顶栏：玻璃胶囊导航条 + 柔和悬浮激活态 + 精致刷新按钮 ----
-  '#panel-review.rv-card-root{gap:var(--d-gap)}',
   '#panel-review.rv-card-root > .rv-card-hd{padding:6px 10px;border-radius:var(--radius-lg);background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 88%,var(--accent) 12%);box-shadow:var(--shadow-card),var(--card-hairline);gap:8px}',
   '#panel-review.rv-card-root .rv-vtabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--card2) 86%,var(--bg));border:var(--border-w) var(--border-style) var(--line-soft);box-shadow:inset 0 1px 2px color-mix(in srgb,var(--bg) 32%,transparent)}',
-  '#panel-review.rv-card-root .rv-vpill{padding:4px 14px;border-radius:var(--radius-pill);border:1px solid transparent;background:transparent;color:var(--dim);font-size:0.78rem;font-weight:500;line-height:1.4;transition:color var(--fx-fast,160ms) var(--ease-standard,ease),background var(--fx-fast,160ms) var(--ease-standard,ease),border-color var(--fx-fast,160ms) var(--ease-standard,ease),box-shadow var(--fx-fast,160ms) var(--ease-standard,ease),transform var(--fx-fast,160ms) var(--ease-press,ease)}',
+  '#panel-review.rv-card-root .rv-vpill{padding:4px 14px;border-radius:var(--radius-pill);border:1px solid transparent;background:transparent;color:var(--dim);font-size:0.78rem;font-weight:500;line-height:1.4;transition:color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
   '#panel-review.rv-card-root .rv-vpill:hover{color:var(--fg-strong);background:color-mix(in srgb,var(--accent-bg) 52%,transparent);border-color:color-mix(in srgb,var(--accent) 28%,transparent)}',
   '#panel-review.rv-card-root .rv-vpill:active{transform:scale(.97)}',
+  '#panel-review.rv-card-root .rv-vpill:focus-visible,#panel-review.rv-card-root .rv-btn:focus-visible,#panel-review.rv-card-root .rv-paper-toc-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}',
   '#panel-review.rv-card-root .rv-vpill.active{color:var(--accent-ink);font-weight:600;background:color-mix(in srgb,var(--accent-bg) 78%,var(--card));border-color:color-mix(in srgb,var(--accent) 48%,var(--line));box-shadow:var(--card-hairline),0 2px 8px color-mix(in srgb,var(--accent) 18%,transparent)}',
-  '#panel-review.rv-card-root .rv-btn{padding:5px 13px;border-radius:var(--radius-pill);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 84%,var(--accent) 16%);background:color-mix(in srgb,var(--card2) 76%,var(--card));color:var(--fg);font-size:0.75rem;font-weight:500;line-height:1.4;box-shadow:var(--card-hairline);transition:background var(--fx-fast,160ms) var(--ease-standard,ease),border-color var(--fx-fast,160ms) var(--ease-standard,ease),color var(--fx-fast,160ms) var(--ease-standard,ease),transform var(--fx-fast,160ms) var(--ease-press,ease)}',
+  '#panel-review.rv-card-root .rv-btn{padding:5px 13px;border-radius:var(--radius-pill);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 84%,var(--accent) 16%);background:color-mix(in srgb,var(--card2) 76%,var(--card));color:var(--fg);font-size:0.75rem;font-weight:500;line-height:1.4;box-shadow:var(--card-hairline);transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
   '#panel-review.rv-card-root .rv-btn:hover{background:color-mix(in srgb,var(--accent-bg) 62%,var(--card2));border-color:color-mix(in srgb,var(--accent) 52%,var(--line));color:var(--accent-ink)}',
   '#panel-review.rv-card-root .rv-btn:active{transform:scale(.97)}',
   '#panel-review.rv-card-root .rv-err{padding:8px 12px;border-radius:var(--radius-md);border:1px solid color-mix(in srgb,var(--danger-solid) 32%,transparent);box-shadow:var(--card-hairline)}',
@@ -19,22 +22,54 @@ export const CSS_CRAFT = [
   '#panel-review.rv-card-root .rv-guide{border-radius:var(--radius-lg);padding:14px 16px;background:linear-gradient(180deg,color-mix(in srgb,var(--card) 94%,var(--fg-strong) 6%),var(--card) 42%)}',
   '#panel-review.rv-card-root .rv-src-foot{padding:4px 2px;opacity:.88}',
 
-  // ---- 顶行与纸面吸顶目录：对齐三主题玻璃语言 ----
+  // ---- 顶行与纸面吸顶目录：对齐全主题玻璃语言 ----
   '#panel-review.rv-card-root .rv-topline{padding:7px 13px;margin:2px auto 10px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card) 74%,var(--card2));border:var(--border-w) var(--border-style) var(--line-soft);box-shadow:var(--card-hairline);color:var(--dim);line-height:1.55}',
   '#panel-review.rv-card-root .rv-paper-toc{position:sticky;top:6px;z-index:6;gap:5px;padding:6px 10px;margin:0 auto 10px;background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 84%,var(--accent) 16%);border-radius:var(--radius-pill);box-shadow:var(--shadow-pop),var(--card-hairline)}',
-  '#panel-review.rv-card-root .rv-paper-toc-btn{padding:3px 10px;border-radius:var(--radius-pill);border:1px solid transparent;background:transparent;color:var(--dim);font-size:0.74rem;font-weight:500;transition:color var(--fx-fast,160ms) var(--ease-standard,ease),background var(--fx-fast,160ms) var(--ease-standard,ease),border-color var(--fx-fast,160ms) var(--ease-standard,ease)}',
+  '#panel-review.rv-card-root .rv-paper-toc-btn{padding:3px 10px;border-radius:var(--radius-pill);border:1px solid transparent;background:transparent;color:var(--dim);font-size:0.74rem;font-weight:500;transition:color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
   '#panel-review.rv-card-root .rv-paper-toc-btn:hover{color:var(--accent-ink);background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}',
+
+  // ---- 纸面视图（.rv-paper）：全面接入主题语义变量，覆盖固定暖白纸配色 ----
+  '#panel-review.rv-card-root .rv-paper{--desk:transparent;--paper:color-mix(in srgb,var(--rvp-card) 92%,transparent);--paper-2:color-mix(in srgb,var(--rvp-card2) 86%,var(--rvp-card));--paper-3:color-mix(in srgb,var(--rvp-card2) 66%,var(--rvp-bg));--ink:var(--rvp-fg-strong);--ink-2:var(--rvp-fg);--ink-3:var(--rvp-dim);--ink-4:color-mix(in srgb,var(--rvp-dim) 68%,var(--rvp-line));--rule:var(--rvp-line-soft);--rule-2:var(--rvp-line);--up:var(--rvp-up-ink);--down:var(--rvp-down-ink);--gold:var(--rvp-warn-ink);--blue:var(--rvp-accent-ink);--accent:var(--rvp-accent);--up-bg:var(--rvp-up-bg);--down-bg:var(--rvp-down-bg);--tone:var(--rvp-accent);background:transparent;color:var(--rvp-fg)}',
+  '#panel-review.rv-card-root .rv-paper .sheet{background:var(--paper);border:var(--border-w) var(--border-style) var(--rvp-line);border-radius:var(--radius-lg);box-shadow:var(--shadow-card),var(--card-hairline);overflow:hidden}',
+  '#panel-review.rv-card-root .rv-paper .mh-band{background:linear-gradient(125deg,color-mix(in srgb,var(--rvp-accent) 22%,var(--rvp-card2)),var(--rvp-card));color:var(--rvp-fg-strong);border-bottom:1px solid var(--rvp-line)}',
+  '#panel-review.rv-card-root .rv-paper .mh-title{color:var(--rvp-fg-strong)}',
+  '#panel-review.rv-card-root .rv-paper .mh-foot{color:var(--rvp-dim)}',
+  '#panel-review.rv-card-root .rv-paper .brief{background:var(--paper-3);border-bottom:1px solid var(--rvp-line)}',
+  '#panel-review.rv-card-root .rv-paper .s-num{background:var(--paper-2);color:var(--rvp-accent-ink);border-color:var(--rvp-line)}',
+  '#panel-review.rv-card-root .rv-paper .sec--major .s-num{background:var(--rvp-accent-bg);color:var(--rvp-accent-ink);border-color:var(--rvp-accent)}',
+  '#panel-review.rv-card-root .rv-paper .sec.sec--major{border-top-color:color-mix(in srgb,var(--rvp-accent) 48%,var(--rvp-line))}',
+  '#panel-review.rv-card-root .rv-paper .takeaway{background:color-mix(in srgb,var(--rvp-accent-bg) 54%,var(--rvp-card));border-color:color-mix(in srgb,var(--rvp-accent) 32%,var(--rvp-line-soft));border-left-color:var(--rvp-accent);color:var(--rvp-fg-strong);box-shadow:var(--card-hairline)}',
+  '#panel-review.rv-card-root .rv-paper .alert{background:color-mix(in srgb,var(--rvp-danger-bg) 68%,var(--rvp-card));border-color:color-mix(in srgb,var(--rvp-danger-solid) 34%,var(--rvp-line-soft));border-left-color:var(--rvp-danger-solid);color:var(--rvp-fg-strong);box-shadow:var(--card-hairline)}',
+  '#panel-review.rv-card-root .rv-paper .alert strong{color:var(--rvp-danger-ink)}',
+  '#panel-review.rv-card-root .rv-paper .keycard{background:color-mix(in srgb,var(--rvp-accent-bg) 40%,var(--rvp-card2));border-color:color-mix(in srgb,var(--rvp-accent) 28%,var(--rvp-line-soft));border-left-color:var(--rvp-accent);color:var(--rvp-fg);box-shadow:var(--card-hairline)}',
+  '#panel-review.rv-card-root .rv-paper .highlight{background:color-mix(in srgb,var(--rvp-warn-bg) 60%,var(--rvp-card));border-color:color-mix(in srgb,var(--rvp-warn-solid) 30%,var(--rvp-line-soft));border-left-color:var(--rvp-warn-solid);color:var(--rvp-fg)}',
+  '#panel-review.rv-card-root .rv-paper .warning,#panel-review.rv-card-root .rv-paper .quote{background:var(--paper-3);border-color:var(--rvp-line-soft);color:var(--rvp-fg)}',
+  '#panel-review.rv-card-root .rv-paper table thead th{background:color-mix(in srgb,var(--rvp-card2) 92%,var(--rvp-card));color:var(--rvp-fg-strong);border-top:2px solid var(--rvp-accent);border-bottom:1px solid var(--rvp-line)}',
+  '#panel-review.rv-card-root .rv-paper table.rv-tb-merge th.tb-front{background:var(--rvp-up-bg);color:var(--rvp-up-ink);border-top:2px solid var(--rvp-up-solid)}',
+  '#panel-review.rv-card-root .rv-paper table.rv-tb-merge th.tb-back{background:var(--rvp-down-bg);color:var(--rvp-down-ink);border-top:2px solid var(--rvp-down-solid)}',
+  '#panel-review.rv-card-root .rv-paper table tbody tr:hover td{background:var(--row-hover)}',
+  '#panel-review.rv-card-root .rv-paper tr.rvp-row-base{background:color-mix(in srgb,var(--rvp-accent-bg) 42%,transparent)}',
+  '#panel-review.rv-card-root .rv-paper .rvp-pill-gold,#panel-review.rv-card-root .rv-paper .rv-ss-flag{background:var(--rvp-warn-bg);color:var(--rvp-warn-ink)}',
+  '#panel-review.rv-card-root .rv-paper .rv-psix-chip .st,#panel-review.rv-card-root .rv-paper .rv-psix-tier,#panel-review.rv-card-root .rv-paper .rvp-tier-tr{background:var(--paper-3);color:var(--rvp-dim)}',
+  '#panel-review.rv-card-root .rv-paper .rvp-hang-id,#panel-review.rv-card-root .rv-paper .rvp-news-no{background:var(--rvp-accent-bg);color:var(--rvp-accent-ink)}',
+  '#panel-review.rv-card-root .rv-paper .rvp-learn-card{background:color-mix(in srgb,var(--rvp-warn-bg) 34%,var(--rvp-card2));border-color:var(--rvp-line-soft)}',
+  '#panel-review.rv-card-root .rv-paper .rvp-watch-card.is-star,#panel-review.rv-card-root .rv-paper .rvp-check-card.is-err{background:color-mix(in srgb,var(--rvp-danger-bg) 34%,var(--rvp-card2));border-left-color:var(--rvp-danger-solid)}',
+  '#panel-review.rv-card-root .rv-paper .rv-psix-card.c-warn,#panel-review.rv-card-root .rv-paper .rvp-fund-card.t-margin,#panel-review.rv-card-root .rv-paper .rvp-check-card.is-warn{border-left-color:var(--rvp-warn-solid)}',
+  '#panel-review.rv-card-root .rv-paper .rv-ss-row,#panel-review.rv-card-root .rv-paper .rvp-tri-list > li{border-color:var(--rvp-line-soft)}',
+  '#panel-review.rv-card-root .rv-paper .rv-psix-hhi svg text{fill:var(--rvp-dim)}',
+  '#panel-review.rv-card-root .rv-paper span[style*="c0392b" i]{color:var(--rvp-up-ink) !important}',
+  '#panel-review.rv-card-root .rv-paper span[style*="1e7a52" i]{color:var(--rvp-down-ink) !important}',
 
   // ---- 六格看板：温度总览条 + 玻璃卡片 + .rv-six-flag 胶囊 + 表格留白 ----
   '#panel-review.rv-card-root .rv-six{gap:12px}',
   '#panel-review.rv-card-root .rv-six-head{padding:10px 14px;border-radius:var(--radius-md);background:linear-gradient(135deg,color-mix(in srgb,var(--accent-bg) 48%,var(--card)),var(--card) 58%);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 80%,var(--accent) 20%);border-left:3px solid var(--accent-solid);box-shadow:var(--shadow-card),var(--card-hairline)}',
   '#panel-review.rv-card-root .rv-six-temp{gap:8px}',
-  '#panel-review.rv-card-root .rv-six-temp > div{background:linear-gradient(180deg,color-mix(in srgb,var(--card) 72%,var(--card2)),color-mix(in srgb,var(--card2) 86%,var(--card)));border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 85%,transparent);border-radius:var(--radius-md);padding:7px 10px;box-shadow:var(--card-hairline);transition:border-color var(--fx-fast,160ms) var(--ease-standard,ease)}',
+  '#panel-review.rv-card-root .rv-six-temp > div{background:linear-gradient(180deg,color-mix(in srgb,var(--card) 72%,var(--card2)),color-mix(in srgb,var(--card2) 86%,var(--card)));border:var(--border-w) var(--border-style) color-mix(in srgb,var(--line) 85%,transparent);border-radius:var(--radius-md);padding:7px 10px;box-shadow:var(--card-hairline);transition:border-color var(--fx-fast) var(--ease-standard)}',
   '#panel-review.rv-card-root .rv-six-temp > div:hover{border-color:color-mix(in srgb,var(--accent) 42%,var(--line))}',
   '#panel-review.rv-card-root .rv-six-temp span{font-size:0.65rem;margin-bottom:2px;color:var(--dim)}',
   '#panel-review.rv-card-root .rv-six-temp b{font-size:0.8125rem;font-weight:700}',
   '#panel-review.rv-card-root .rv-six-grid{gap:12px}',
-  '#panel-review.rv-card-root .rv-six-card{background:linear-gradient(180deg,color-mix(in srgb,var(--card) 94%,var(--fg-strong) 6%),var(--card) 38%);border-radius:var(--radius-lg);padding:13px 15px 12px;gap:9px;box-shadow:var(--shadow-card),var(--card-hairline);transition:border-color var(--fx-fast,160ms) var(--ease-standard,ease),box-shadow var(--fx-fast,160ms) var(--ease-standard,ease)}',
+  '#panel-review.rv-card-root .rv-six-card{background:linear-gradient(180deg,color-mix(in srgb,var(--card) 94%,var(--fg-strong) 6%),var(--card) 38%);border-radius:var(--radius-lg);padding:13px 15px 12px;gap:9px;box-shadow:var(--shadow-card),var(--card-hairline);transition:border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}',
   '#panel-review.rv-card-root .rv-six-card:hover{border-top-color:color-mix(in srgb,var(--accent) 44%,var(--line));border-right-color:color-mix(in srgb,var(--accent) 44%,var(--line));border-bottom-color:color-mix(in srgb,var(--accent) 44%,var(--line));box-shadow:var(--shadow-pop),var(--card-hairline)}',
   '#panel-review.rv-card-root .rv-six-card.focus{outline:2px solid var(--accent);outline-offset:2px;box-shadow:var(--shadow-pop),0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}',
   '#panel-review.rv-card-root .rv-six-hd{align-items:center;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--line-soft)}',
@@ -42,7 +77,7 @@ export const CSS_CRAFT = [
   '#panel-review.rv-card-root .rv-six-hd b{font-size:0.875rem;font-weight:700;color:var(--fg-strong)}',
   '#panel-review.rv-card-root .rv-six-tag{padding:1px 8px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--card2) 82%,transparent);border:1px solid var(--line-soft);color:var(--dim);font-size:0.6875rem}',
   '#panel-review.rv-card-root .rv-six-chips{gap:6px}',
-  '#panel-review.rv-card-root .rv-six-chip{display:inline-flex;align-items:center;gap:3px;font-size:0.74rem;padding:2px 9px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--card2) 84%,var(--card));border:var(--border-w) var(--border-style) var(--line-soft);color:var(--fg);transition:background var(--fx-fast,160ms) var(--ease-standard,ease),border-color var(--fx-fast,160ms) var(--ease-standard,ease),color var(--fx-fast,160ms) var(--ease-standard,ease)}',
+  '#panel-review.rv-card-root .rv-six-chip{display:inline-flex;align-items:center;gap:3px;font-size:0.74rem;padding:2px 9px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--card2) 84%,var(--card));border:var(--border-w) var(--border-style) var(--line-soft);color:var(--fg);transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
   '#panel-review.rv-card-root .rv-six-chip.rv-link:hover{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 55%,var(--line));color:var(--accent-ink)}',
   '#panel-review.rv-card-root .rv-six-flag{display:inline-flex;align-items:center;font-style:normal;font-size:0.625rem;font-weight:700;line-height:1.3;padding:0 6px;margin-left:3px;border-radius:var(--radius-pill);background:var(--warn-bg);color:var(--warn-ink);border:1px solid color-mix(in srgb,var(--warn-solid) 42%,transparent);letter-spacing:.02em}',
   '#panel-review.rv-card-root .rv-six-basis{font-size:0.75rem;line-height:1.65;color:var(--dim);padding:6px 9px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--card2) 48%,transparent)}',

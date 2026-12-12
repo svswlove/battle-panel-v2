@@ -37,6 +37,9 @@
   --z-search:70;
   --z-toast:210;
   --z-hover-card:220;
+  --z-card-sticky:5;
+  --z-rail-tip:9990;
+  --z-fx-burst:9998;
   /* 动效时长与曲线（L1 手指头层天花板 200ms，不进 themes.css 唯一色表） */
   --fx-fast:120ms;
   --fx-base:170ms;
@@ -136,7 +139,7 @@ body{font-size:0.875rem;line-height:var(--d-rowh,1.6)}
 }
 .fx-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:block}
 .fx-bg{z-index:0}
-.fx-burst{z-index:18}
+.fx-burst{position:fixed;inset:0;width:100vw;height:100vh;z-index:var(--z-fx-burst,9998)}
 .main-pulse{
   position:absolute;left:0;right:0;top:0;height:2px;z-index:25;
   pointer-events:none;overflow:hidden;opacity:0;

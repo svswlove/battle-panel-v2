@@ -1,0 +1,25 @@
+{
+  "$schema": "../../schema/theme.v2.schema.json",
+  "schemaVersion": 2,
+  "id": "my-l2-theme",
+  "name": "我的高定主题（L2）",
+  "base": "dark",
+  "preset": "obsidian",
+  "author": "your-name",
+  "version": "1.0.0",
+  "badge": "L2 高定主题",
+  "fxLabel": "定制微光波纹",
+  "description": "L2 高定模板：在单文件 L1 基础上，可选叠加 tokens.css 微调变量与 fx.js 专属 Canvas 特效。",
+  "colors": {
+    "bg": "#0e1116",
+    "card": "#161b22",
+    "fg": "#e6edf3",
+    "accent": "#58a6ff",
+    "up": "#ff6b66",
+    "down": "#46c97e"
+  },
+  "tokens": "./tokens.css",
+  "scripts": {
+    "fx": "./fx.js"
+  }
+}

@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://battle-panel-v2.local/schemas/theme.v2.schema.json",
+  "title": "Battle Panel v2 Theme Pack Manifest (v2)",
+  "description": "Unified L1 (zero-JS single-file) and L2 (custom CSS/JS) theme pack manifest schema.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "name", "base"],
+  "anyOf": [
+    { "required": ["colors"] },
+    { "required": ["tokens"] },
+    { "properties": { "builtin": { "const": true } }, "required": ["builtin"] }
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "type": "integer", "enum": [1, 2], "default": 2 },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Unique theme slug (lowercase letters, digits, hyphens, underscores, max 32 chars)."
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "base": { "type": "string", "enum": ["dark", "light"] },
+    "builtin": { "type": "boolean" },
+    "preset": {
+      "type": "string",
+      "enum": ["obsidian", "silk", "paper", "cyber", "gold", "ink", "galaxy"],
+      "description": "1-line global visual + motion + K-line preset."
+    },
+    "author": { "type": "string", "maxLength": 64 },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$" },
+    "license": { "type": "string", "maxLength": 32 },
+    "badge": { "type": "string", "maxLength": 24 },
+    "fxLabel": { "type": "string", "maxLength": 40 },
+    "description": { "type": "string", "maxLength": 160 },
+    "tags": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "maxLength": 24 }
+    },
+    "swatches": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 6,
+      "items": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,8}$" }
+    },
+    "colors": {
+      "type": "object",
+      "required": ["bg", "card", "fg", "accent"],
+      "additionalProperties": false,
+      "properties": {
+        "bg": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "card": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "fg": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accent": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "up": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "down": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "warn": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "danger": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": { "type": "string", "enum": ["obsidian", "silk", "paper", "cyber", "matte", "galaxy"] },
+        "corner": { "type": "string", "enum": ["round", "soft", "sharp", "chamfer", "double"] },
+        "cardEdge": { "type": "string", "enum": ["hairline", "neon-rim", "ink-frame", "gold-bevel", "flat", "starlight"] },
+        "cardHover": { "type": "string", "enum": ["spotlight", "lift", "rim-glow", "tilt-lite", "none"] },
+        "displayFont": { "type": "string", "enum": ["sans", "serif", "mono-tech"] },
+        "scrollbar": { "type": "string", "enum": ["sleek", "neon-line", "ink-bar", "gold-rod"] },
+        "controlStyle": { "type": "string", "enum": ["pill", "cyber-notch", "ink-seal", "gold-bevel"] },
+        "railStyle": { "type": "string", "enum": ["solid", "glass", "tinted", "cyber-edge"] },
+        "railIndicator": { "type": "string", "enum": ["pill-bar", "neon-beam", "ink-stamp", "gold-notch", "line-only"] },
+        "quadrantFx": { "type": "string", "enum": ["classic", "blackhole"] }
+      }
+    },
+    "motion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pageTransition": { "type": "string", "enum": ["rise", "fade", "scale-pop", "slide-x", "cyber-scan", "starfield-warp"] },
+        "themeSwitch": { "type": "string", "enum": ["circle-reveal", "diagonal-wipe", "crossfade", "none"] },
+        "loaderTotem": { "type": "string", "enum": ["px-matrix", "kline-bars", "orbital-ring", "radar-sweep", "ink-ripple", "gold-compass"] },
+        "pulseBar": { "type": "string", "enum": ["comet", "laser", "ink-brush", "gold-shimmer", "minimal"] },
+        "bgFx": { "type": "string", "enum": ["stardust", "pixel-lattice", "silk-orbs", "paper-dust", "cyber-grid", "starfield", "none"] },
+        "clickFx": { "type": "string", "enum": ["spark-ripple", "water-double", "ink-ring", "pixel-burst", "cyber-spark", "supernova", "none"] },
+        "cursorFx": { "type": "string", "enum": ["default", "comet"] },
+        "soundPack": { "type": "string", "enum": ["off", "glass-tap", "cyber-tick", "ink-wood", "gold-chime"] }
+      }
+    },
+    "kline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": { "type": "string", "enum": ["glass", "vol", "cyber", "gold", "ink", "classic", "galaxy"] },
+        "canvas": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bg": { "type": "string", "enum": ["horz", "dots", "grid", "none", "blueprint", "scanline", "starfield"] },
+            "glow": { "type": "string", "enum": ["soft", "off", "aurora", "vignette"] },
+            "crosshair": { "type": "string", "enum": ["subtle", "sharp", "accent", "dynamic"] },
+            "splitter": { "type": "string", "enum": ["hairline", "glow", "neon"] }
+          }
+        },
+        "candles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "style": { "type": "string", "enum": ["glass", "vol", "classic", "neon", "lux", "ink"] },
+            "radius": { "type": "string", "enum": ["none", "sm", "md", "capsule"] },
+            "volBreath": { "type": "boolean" },
+            "limitMark": { "type": "string", "enum": ["off", "rim", "glow", "badge"] },
+            "lastPrice": { "type": "string", "enum": ["line", "orb", "pulse", "off"] }
+          }
+        },
+        "volume": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "barShape": { "type": "string", "enum": ["capsule", "rect", "pillar", "needle"] },
+            "doubleVol": { "type": "string", "enum": ["band", "halo", "both", "off"] },
+            "virtualVol": { "type": "string", "enum": ["dashed", "breathe", "off"] },
+            "maLines": { "type": "string", "enum": ["smooth", "orb", "straight"] }
+          }
+        },
+        "trends": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lineStyle": { "type": "string", "enum": ["depth", "slope", "classic", "neon"] },
+            "cloud": { "type": "string", "enum": ["silk", "vgrad", "hatch", "ink", "aurora", "galaxy", "off"] },
+            "cloudTargets": {
+              "type": "array",
+              "items": { "type": "string", "enum": ["yellowWhite", "boll", "supertrend", "maBand"] }
+            },
+            "cloudMotion": { "type": "string", "enum": ["off", "shimmer", "stream"] },
+            "crossPulse": { "type": "string", "enum": ["off", "ring"] },
+            "bollSqueeze": { "type": "string", "enum": ["static", "breathe", "off"] }
+          }
+        },
+        "chips": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "style": { "type": "string", "enum": ["spline", "bars", "step-glow", "neon", "ink"] },
+            "ghost": { "type": "string", "enum": ["dashed", "silhouette", "off"] },
+            "poc": { "type": "string", "enum": ["orb", "beam", "line"] },
+            "coreRail": { "type": "string", "enum": ["solid", "glow", "off"] },
+            "morph": { "type": "string", "enum": ["off", "fast", "smooth"] },
+            "capsule": { "type": "string", "enum": ["glass", "classic", "minimal"] }
+          }
+        },
+        "intraday": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "areaFill": { "type": "string", "enum": ["off", "soft", "aurora"] },
+            "lineGlow": { "type": "string", "enum": ["off", "soft", "neon"] },
+            "livePulse": { "type": "string", "enum": ["off", "orb", "pulse"] },
+            "volDiff": { "type": "string", "enum": ["normal", "subtle", "vivid"] },
+            "subStyle": { "type": "string", "enum": ["follow", "glass", "neon", "ink", "classic"] }
+          }
+        },
+        "interaction": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candleClick": { "type": "string", "enum": ["off", "highlight", "ring", "spark"] },
+            "magnetSnap": { "type": "string", "enum": ["off", "ring"] },
+            "rangeMeasure": { "type": "string", "enum": ["glass", "neon-corners", "classic"] },
+            "transition": { "type": "string", "enum": ["none", "fade", "scan", "shutter"] }
+          }
+        }
+      }
+    },
+    "tokens": { "type": "string", "pattern": "^\\./tokens\\.css$" },
+    "scripts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fx": { "type": "string", "pattern": "^\\./fx\\.js$" },
+        "kline": { "type": "string", "pattern": "^\\./kline\\.js$" }
+      }
+    }
+  }
+}

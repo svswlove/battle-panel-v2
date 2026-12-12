@@ -1,0 +1,22 @@
+{
+  "$schema": "../../schema/theme.v2.schema.json",
+  "schemaVersion": 2,
+  "id": "dark",
+  "name": "琉璃暗夜",
+  "base": "dark",
+  "builtin": true,
+  "preset": "obsidian",
+  "author": "panel-v2",
+  "version": "2.0.0",
+  "badge": "主力深色",
+  "fxLabel": "星尘 · 冰蓝波纹",
+  "description": "与 K 线同源：深黑曜石底、顶部冷蓝氛围光、1px 顶高光线与柔和微光追随。",
+  "swatches": ["#0f1218", "#161a23", "#8ab4f8", "#ff6b66", "#46c97e"],
+  "kline": {
+    "preset": "glass",
+    "canvas": { "bg": "dots" }
+  },
+  "scripts": {
+    "fx": "./fx.js"
+  }
+}

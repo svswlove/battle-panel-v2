@@ -3,6 +3,27 @@
  * 零裸色值：所有视觉均引用 themes.css 或社区主题包的语义 token。
  * ============================================================ */
 
+/* 全站统一主题化滚动条（覆盖全 19 插件，自动跟随主题色） */
+*{
+  scrollbar-width:thin;
+  scrollbar-color:var(--sb-thumb,var(--line)) var(--sb-track,transparent);
+}
+::-webkit-scrollbar{width:var(--sb-size,7px);height:var(--sb-size,7px)}
+::-webkit-scrollbar-track{background:var(--sb-track,transparent)}
+::-webkit-scrollbar-thumb{
+  background:var(--sb-thumb,var(--line));
+  border-radius:var(--sb-radius,var(--radius-pill));
+}
+::-webkit-scrollbar-thumb:hover{background:var(--sb-thumb-hover,var(--accent))}
+::-webkit-scrollbar-corner{background:transparent}
+
+/* 全站键盘聚焦发光环（鼠标点击不显框） */
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:1px;
+  box-shadow:var(--focus-ring);
+}
+
 /* 主舞台顶部氛围柔光 */
 .main{
   background-color:var(--bg);
@@ -11,17 +32,38 @@
   background-attachment:local;
 }
 
-/* 前景点击涟漪画布升级为全视口置顶，确保点击左侧栏、设置抽屉、表格行与卡片都能完整显示涟漪 */
+/* 前景点击涟漪画布全视口置顶，确保点击左侧栏、设置抽屉、表格行、卡片与估值页都能完整显示涟漪 */
 .fx-canvas.fx-burst{
   position:fixed;
   inset:0;
   width:100vw;
   height:100vh;
-  z-index:9998;
+  z-index:var(--z-fx-burst,9998);
   pointer-events:none;
 }
 
-/* 左侧导航栏与卡片顶高光、柔和阴影 */
+/* 侧栏顶层防裁切悬浮提示（单实例 #rail-tip 挂 document.body） */
+.rail-tip{
+  position:fixed;
+  z-index:var(--z-rail-tip,9990);
+  padding:4px 10px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-glass,var(--card2));
+  color:var(--fg-strong);
+  border:var(--border-w) var(--border-style) var(--border-color);
+  box-shadow:var(--shadow-pop),var(--card-hairline);
+  backdrop-filter:var(--pop-blur);
+  -webkit-backdrop-filter:var(--pop-blur);
+  font-size:0.74rem;
+  font-weight:500;
+  white-space:nowrap;
+  pointer-events:none;
+  transform:translateY(-50%);
+}
+.rail-tip[hidden]{display:none}
+body.has-rail-tip .rail-btn .tip{display:none}
+
+/* 左侧导航栏与卡片顶高光、柔和阴影、伪元素聚光灯（不覆盖 --card-noise） */
 .rail{
   box-shadow:var(--card-hairline);
 }
@@ -29,9 +71,22 @@
   box-shadow:var(--shadow-card),var(--card-hairline);
   transition:border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard);
 }
+.card.is-hover-fx:not(.is-error),.pv-card.is-hover-fx:not(.is-error),
+.dash-card.is-hover-fx,.kpi.is-hover-fx,.gate-lamp.is-hover-fx{
+  position:relative;
+}
+.card.is-hover-fx:not(.is-error)::before,.pv-card.is-hover-fx:not(.is-error)::before,
+.dash-card.is-hover-fx::before,.kpi.is-hover-fx::before,.gate-lamp.is-hover-fx::before{
+  content:'';
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  pointer-events:none;
+  background:radial-gradient(240px circle at var(--fx-mx,50%) var(--fx-my,50%),color-mix(in srgb,var(--accent) var(--fx-spot-pct,12%),transparent),transparent 70%);
+}
 .pv-card:hover,.card:not(.is-error):hover,.dash-card:hover,.kpi:hover,.gate-lamp:hover,
 .dash-card.is-hover-fx,.kpi.is-hover-fx,.gate-lamp.is-hover-fx{
-  border-color:color-mix(in srgb,var(--accent) 44%,var(--line));
+  border-color:var(--border-active,color-mix(in srgb,var(--accent) 44%,var(--line)));
 }
 
 /* 全站表格悬停丝滑高光 */
@@ -49,7 +104,52 @@
   box-shadow:var(--shadow-pop),var(--card-hairline);
 }
 
-/* 设置抽屉 · 主题工坊卡片列表（自动适配内置 3 套 + 任意社区扩展主题包） */
+/* 设置抽屉 · 主题导入工具栏与异常主题告警 */
+.ts-bar{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin-bottom:8px;
+}
+.ts-act{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  height:28px;
+  padding:0 10px;
+  border-radius:var(--radius-sm);
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--fg);
+  font-size:0.74rem;
+  font-family:inherit;
+  cursor:pointer;
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.ts-act.is-primary{
+  flex:1 1 auto;
+  border-color:color-mix(in srgb,var(--accent) 48%,var(--line));
+  background:var(--accent-bg);
+  color:var(--accent-ink,var(--accent));
+  font-weight:600;
+}
+.ts-act:hover:not(:disabled){border-color:var(--accent);color:var(--fg-strong)}
+.ts-act:active:not(:disabled){transform:scale(.97)}
+.ts-act:disabled{opacity:.55;cursor:not-allowed}
+.ts-invalid{
+  margin-top:8px;
+  padding:8px 10px;
+  border-radius:var(--radius-sm);
+  border:1px solid var(--warn);
+  background:var(--warn-bg);
+  color:var(--warn-ink,var(--warn));
+  font-size:0.7rem;
+  line-height:1.5;
+}
+.ts-invalid[hidden]{display:none}
+
+/* 设置抽屉 · 主题工坊卡片列表（自动适配内置 3 套 + .zip 导入与任意社区主题包） */
 #theme-seg.is-theme-studio{
   display:flex;
   flex-direction:column;
@@ -98,12 +198,18 @@
   display:flex;
   align-items:center;
   justify-content:space-between;
-  gap:8px;
+  gap:6px;
 }
 .ts-name{
   font-size:0.82rem;
   font-weight:700;
   color:var(--fg-strong);
+}
+.ts-badges{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  margin-left:auto;
 }
 .ts-badge{
   font-size:0.65rem;
@@ -112,6 +218,23 @@
   background:var(--accent-bg);
   color:var(--accent-ink);
   font-weight:600;
+}
+.ts-del{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:18px;
+  height:18px;
+  border-radius:50%;
+  font-size:0.68rem;
+  color:var(--dim);
+  border:1px solid transparent;
+  cursor:pointer;
+}
+.ts-del:hover{
+  color:var(--danger-ink,var(--danger));
+  background:var(--danger-bg);
+  border-color:var(--danger);
 }
 .ts-desc{
   font-size:0.69rem;
@@ -139,12 +262,455 @@
   color:var(--dim);
   font-family:var(--font-mono);
 }
+.ts-trophy{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  margin-top:2px;
+  padding:2px 8px;
+  border-radius:var(--radius-pill);
+  background:color-mix(in srgb,var(--warn,var(--accent)) 16%,var(--card));
+  border:1px solid color-mix(in srgb,var(--warn,var(--accent)) 42%,transparent);
+  color:var(--fg-strong);
+  font-size:0.65rem;
+  font-weight:600;
+  font-family:var(--font-mono);
+}
+.ts-trophy.is-clickable{
+  cursor:pointer;
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.ts-trophy.is-clickable:hover{
+  border-color:var(--warn,var(--accent));
+  background:color-mix(in srgb,var(--warn,var(--accent)) 26%,var(--card));
+}
+.ts-trophy.is-clickable:active{transform:scale(0.97)}
+
+/* 星空展开入场微缩放过渡（零裸色，off/reduce 自动停用） */
+html[data-page-transition="starfield-warp"] .card-host.is-enter{
+  animation:pvWarpCardIn var(--fx-base) var(--ease-out) both;
+}
+@keyframes pvWarpCardIn{
+  from{opacity:0.45;transform:scale(0.985) translateY(6px)}
+  to{opacity:1;transform:none}
+}
+
+/* 彗星指针安全接管（仅在星芒彗核驱动活跃时隐藏系统光标；输入框/K线画布/iframe/降级态自动恢复原生光标） */
+html.is-comet-cursor,
+html.is-comet-cursor *{cursor:none !important}
+html.is-comet-cursor input,
+html.is-comet-cursor textarea,
+html.is-comet-cursor select,
+html.is-comet-cursor [contenteditable="true"]{cursor:text !important}
+html.is-comet-cursor iframe{cursor:default !important}
+html[data-userfx="off"].is-comet-cursor,
+html[data-userfx="off"].is-comet-cursor *,
+html[data-userfx="light"].is-comet-cursor,
+html[data-userfx="light"].is-comet-cursor *{cursor:auto !important}
 
 /* 降级：动效关闭或系统减少动态 */
 html[data-userfx="off"] .main{background-image:none}
+html[data-userfx="off"] .card-host.is-enter{animation:none !important}
+html[data-userfx="off"] .card.is-hover-fx::before,
+html[data-userfx="off"] .pv-card.is-hover-fx::before,
+html[data-userfx="off"] .dash-card.is-hover-fx::before,
+html[data-userfx="off"] .kpi.is-hover-fx::before,
+html[data-userfx="off"] .gate-lamp.is-hover-fx::before,
+html[data-userfx="light"] .card.is-hover-fx::before,
+html[data-userfx="light"] .pv-card.is-hover-fx::before{display:none}
 html[data-userfx="off"] .pv-card,
 html[data-userfx="off"] .pv-tbl tbody tr td,
 html[data-userfx="off"] #theme-seg.is-theme-studio > button{transition:none !important}
+
+/* 搜索彩蛋「battle」· EVA 风格紧急警示与中央启航层（零裸色，纯语义 token + color-mix） */
+.sp-i.sp-battle{
+  border-left:3px solid var(--up);
+  background:color-mix(in srgb,var(--up) 16%,var(--card2));
+}
+.sp-i.sp-battle .sp-n{color:var(--up);font-weight:700}
+.sp-i.sp-battle .sp-c{color:var(--warn);font-family:var(--font-mono);font-weight:700}
+.eva-overlay{
+  position:fixed;
+  inset:0;
+  z-index:calc(var(--z-search,70) - 2);
+  pointer-events:none;
+  overflow:hidden;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  animation:evaFadeIn var(--fx-base) var(--ease-out) both;
+}
+.eva-vignette{
+  position:absolute;
+  inset:0;
+  background:
+    radial-gradient(ellipse 68% 62% at 50% 50%,transparent 34%,color-mix(in srgb,var(--up) 28%,transparent) 100%),
+    repeating-linear-gradient(0deg,transparent 0 3px,color-mix(in srgb,var(--up) 6%,transparent) 3px 4px);
+  animation:evaPulse 1.35s ease-in-out infinite alternate;
+}
+.eva-tape{
+  position:absolute;
+  left:0;
+  right:0;
+  height:28px;
+  display:flex;
+  align-items:center;
+  overflow:hidden;
+  border-top:2px solid var(--up);
+  border-bottom:2px solid var(--up);
+  background:repeating-linear-gradient(-45deg,color-mix(in srgb,var(--up) 82%,var(--bg)) 0 16px,color-mix(in srgb,var(--bg) 92%,var(--card)) 16px 32px);
+}
+.eva-tape.is-top{top:0}
+.eva-tape.is-bot{bottom:0}
+.eva-tape-track{
+  white-space:nowrap;
+  font-family:var(--font-mono);
+  font-size:0.74rem;
+  font-weight:800;
+  letter-spacing:0.14em;
+  color:var(--fg-strong);
+  background:color-mix(in srgb,var(--bg) 78%,transparent);
+  padding:2px 0;
+  animation:evaTapeSlide 12s linear infinite;
+}
+.eva-tape.is-bot .eva-tape-track{animation-direction:reverse}
+.eva-corner{
+  position:absolute;
+  padding:5px 10px;
+  font-family:var(--font-mono);
+  font-size:0.68rem;
+  font-weight:700;
+  letter-spacing:0.1em;
+  color:var(--warn);
+  background:color-mix(in srgb,var(--bg) 80%,transparent);
+  border:1px solid color-mix(in srgb,var(--up) 72%,transparent);
+  animation:evaBlink 1.8s steps(2,end) infinite;
+}
+.eva-corner.is-tl{top:42px;left:64px;border-left:3px solid var(--up)}
+.eva-corner.is-tr{top:42px;right:18px;border-right:3px solid var(--up)}
+.eva-corner.is-bl{bottom:42px;left:64px;border-left:3px solid var(--warn)}
+.eva-corner.is-br{bottom:42px;right:18px;border-right:3px solid var(--warn)}
+.eva-stage{
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+}
+.eva-warn-ring{
+  position:absolute;
+  inset:-110px -150px;
+  pointer-events:none;
+}
+.eva-badge{
+  position:absolute;
+  padding:4px 14px;
+  font-family:var(--font-mono);
+  font-size:0.72rem;
+  font-weight:800;
+  letter-spacing:0.1em;
+  clip-path:polygon(10px 0,100% 0,calc(100% - 10px) 100%,0 100%);
+  animation:evaBadgeStrobe 1.1s ease-in-out infinite alternate;
+}
+.eva-badge.is-red{
+  background:color-mix(in srgb,var(--up) 88%,var(--bg));
+  color:var(--fg-strong);
+  border:1px solid var(--warn);
+}
+.eva-badge.is-amber{
+  background:color-mix(in srgb,var(--warn) 86%,var(--bg));
+  color:var(--bg);
+}
+.eva-badge.is-b1{top:6%;left:14%;animation-delay:0s}
+.eva-badge.is-b2{top:8%;right:12%;animation-delay:.18s}
+.eva-badge.is-b3{top:46%;left:-4%;animation-delay:.34s}
+.eva-badge.is-b4{top:46%;right:-4%;animation-delay:.5s}
+.eva-badge.is-b5{bottom:8%;left:16%;animation-delay:.24s}
+.eva-badge.is-b6{bottom:6%;right:14%;animation-delay:.42s}
+.eva-core{
+  pointer-events:auto;
+  position:relative;
+  width:min(360px,88vw);
+  padding:18px 22px 16px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:8px;
+  background:color-mix(in srgb,var(--card) 92%,var(--bg));
+  border:2px solid var(--up);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--warn) 65%,transparent),0 18px 46px color-mix(in srgb,var(--up) 30%,transparent);
+  clip-path:polygon(16px 0,calc(100% - 16px) 0,100% 16px,100% calc(100% - 16px),calc(100% - 16px) 100%,16px 100%,0 calc(100% - 16px),0 16px);
+  animation:evaCorePop var(--fx-base) var(--ease-out) both;
+}
+.eva-core-hd{
+  font-family:var(--font-mono);
+  font-size:0.7rem;
+  font-weight:800;
+  letter-spacing:0.14em;
+  color:var(--warn);
+}
+.eva-core-title{
+  font-size:1.18rem;
+  font-weight:800;
+  letter-spacing:0.08em;
+  color:var(--fg-strong);
+}
+.eva-core-sub{
+  font-family:var(--font-mono);
+  font-size:0.68rem;
+  color:var(--dim);
+  margin-bottom:4px;
+}
+.eva-launch-btn{
+  width:100%;
+  padding:13px 18px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:3px;
+  cursor:pointer;
+  color:var(--fg-strong);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--up) 86%,var(--bg)),color-mix(in srgb,var(--warn) 72%,var(--up)));
+  border:1.5px solid var(--warn);
+  clip-path:polygon(12px 0,100% 0,calc(100% - 12px) 100%,0 100%);
+  transition:transform var(--fx-fast) var(--ease-press),filter var(--fx-fast) var(--ease-out),box-shadow var(--fx-fast) var(--ease-out);
+}
+.eva-launch-btn:hover{
+  transform:translateY(-1px) scale(1.02);
+  box-shadow:0 0 24px color-mix(in srgb,var(--up) 58%,transparent);
+}
+.eva-launch-btn:active{transform:scale(0.97)}
+.eva-launch-btn:focus-visible{outline:2px solid var(--cyan-300,var(--accent));outline-offset:3px}
+.eva-launch-main{font-size:1.05rem;font-weight:900;letter-spacing:0.14em}
+.eva-launch-hint{font-size:0.68rem;opacity:0.9}
+.eva-cancel-btn{
+  margin-top:2px;
+  padding:4px 12px;
+  background:transparent;
+  border:1px solid color-mix(in srgb,var(--line) 85%,transparent);
+  border-radius:var(--radius-pill);
+  color:var(--dim);
+  font-size:0.7rem;
+  cursor:pointer;
+  transition:color var(--fx-fast) var(--ease-out),border-color var(--fx-fast) var(--ease-out),transform var(--fx-fast) var(--ease-press);
+}
+.eva-cancel-btn:hover{color:var(--fg-strong);border-color:var(--up)}
+.eva-cancel-btn:active{transform:scale(0.96)}
+.eva-cancel-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@keyframes evaFadeIn{from{opacity:0}to{opacity:1}}
+@keyframes evaCorePop{from{opacity:0;transform:scale(0.9)}to{opacity:1;transform:none}}
+@keyframes evaPulse{from{opacity:0.65}to{opacity:1}}
+@keyframes evaTapeSlide{from{transform:translate3d(0,0,0)}to{transform:translate3d(-25%,0,0)}}
+@keyframes evaBlink{0%,60%{opacity:0.95}100%{opacity:0.45}}
+@keyframes evaBadgeStrobe{from{opacity:0.62;transform:scale(0.96)}to{opacity:1;transform:scale(1.04)}}
+html[data-userfx="off"] .eva-vignette,
+html[data-userfx="off"] .eva-tape-track,
+html[data-userfx="off"] .eva-corner,
+html[data-userfx="off"] .eva-badge,
+html[data-userfx="off"] .cr-overlay,
+html[data-userfx="off"] .cr-card{animation:none !important}
+html[data-userfx="off"] .cr-btn,
+html[data-userfx="off"] .cr-close,
+html[data-userfx="off"] .ts-trophy.is-clickable{transition:none !important}
+
+/* 星河交割单·分时走势图非阻塞结算浮层（纯语义 token + color-mix，零裸色） */
+.cr-overlay{
+  position:fixed;
+  inset:0;
+  z-index:calc(var(--z-search,70) - 1);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:16px;
+  background:color-mix(in srgb,var(--bg) 52%,transparent);
+  animation:evaFadeIn var(--fx-fast) var(--ease-out) both;
+}
+.cr-card{
+  position:relative;
+  width:min(448px,94vw);
+  padding:14px 16px 14px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  border-radius:var(--radius-md);
+  background:color-mix(in srgb,var(--card) 94%,var(--bg));
+  border:1px solid color-mix(in srgb,var(--accent) 44%,var(--line));
+  box-shadow:var(--shadow-pop),var(--card-hairline);
+  backdrop-filter:var(--pop-blur);
+  -webkit-backdrop-filter:var(--pop-blur);
+  color:var(--fg);
+  animation:evaCorePop var(--fx-base) var(--ease-out) both;
+}
+.cr-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.cr-title-wrap{display:flex;flex-direction:column;gap:5px;min-width:0}
+.cr-title{font-size:0.95rem;font-weight:800;color:var(--fg-strong);letter-spacing:0.02em}
+.cr-tags{display:flex;flex-wrap:wrap;gap:5px}
+.cr-tag{
+  display:inline-flex;
+  align-items:center;
+  padding:1px 7px;
+  border-radius:var(--radius-pill);
+  font-size:0.66rem;
+  font-weight:700;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--fg);
+}
+.cr-tag.is-weather{
+  border-color:color-mix(in srgb,var(--cyan-300,var(--accent)) 45%,transparent);
+  background:color-mix(in srgb,var(--cyan-300,var(--accent)) 14%,var(--card2));
+  color:var(--cyan-300,var(--accent));
+}
+.cr-tag.is-reason{
+  border-color:color-mix(in srgb,var(--up) 42%,transparent);
+  background:color-mix(in srgb,var(--up) 14%,var(--card2));
+  color:var(--up-ink,var(--up));
+}
+.cr-tag.is-best{
+  border-color:color-mix(in srgb,var(--warn) 55%,transparent);
+  background:color-mix(in srgb,var(--warn) 18%,var(--card2));
+  color:var(--warn-ink,var(--warn));
+}
+.cr-close{
+  flex:0 0 auto;
+  width:26px;
+  height:26px;
+  border-radius:var(--radius-sm);
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--dim);
+  font-size:0.78rem;
+  cursor:pointer;
+  transition:border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.cr-close:hover{border-color:var(--accent);color:var(--fg-strong)}
+.cr-close:active{transform:scale(0.94)}
+.cr-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.cr-kpi{
+  padding:7px 8px;
+  border-radius:var(--radius-sm);
+  background:var(--card2);
+  border:1px solid var(--line-soft);
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+}
+.cr-kpi-lab{font-size:0.64rem;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cr-kpi-val{font-size:0.9rem;font-weight:800;font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--fg-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cr-kpi-val.is-up{color:var(--up)}
+.cr-kpi-val.is-down{color:var(--down)}
+.cr-kpi-val.is-warn{color:var(--warn)}
+.cr-kpi-sub{font-size:0.62rem;color:var(--dim);font-family:var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cr-chart-box{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  padding:8px 8px 6px;
+  border-radius:var(--radius-sm);
+  background:color-mix(in srgb,var(--card2) 72%,var(--bg));
+  border:1px solid var(--line-soft);
+}
+.cr-canvas{display:block;width:100%;height:176px}
+.cr-legend{font-size:0.63rem;color:var(--dim);text-align:center;font-family:var(--font-mono)}
+.cr-strats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.cr-strat{
+  padding:5px 7px;
+  border-radius:var(--radius-sm);
+  background:var(--card2);
+  border:1px solid var(--line-soft);
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+}
+.cr-strat.is-idle{opacity:0.5}
+.cr-strat-top{display:flex;align-items:baseline;justify-content:space-between;gap:4px;min-width:0}
+.cr-strat-name{font-size:0.64rem;font-weight:700;color:var(--fg);white-space:nowrap}
+.cr-strat-net{font-size:0.72rem;font-weight:800;font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--dim);white-space:nowrap}
+.cr-strat-net.is-up{color:var(--up)}
+.cr-strat-net.is-down{color:var(--down)}
+.cr-strat-sub{font-size:0.58rem;color:var(--dim);font-family:var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cr-verdict{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:8px 10px;
+  border-radius:var(--radius-sm);
+  background:var(--card2);
+  border:1px solid var(--line-soft);
+}
+.cr-note{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 auto}
+.cr-solo-badge{
+  align-self:flex-start;
+  display:inline-flex;
+  align-items:center;
+  padding:1px 7px;
+  border-radius:var(--radius-pill);
+  font-size:0.62rem;
+  font-weight:700;
+  color:var(--warn-ink,var(--warn));
+  background:color-mix(in srgb,var(--warn) 16%,var(--card2));
+  border:1px solid color-mix(in srgb,var(--warn) 48%,transparent);
+}
+.cr-comment{font-size:0.74rem;line-height:1.45;color:var(--fg)}
+.cr-dna-line{font-size:0.64rem;color:var(--accent-ink,var(--accent));line-height:1.35}
+.cr-hits{font-size:0.64rem;color:var(--dim);font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.cr-stamp{
+  flex:0 0 auto;
+  padding:5px 10px;
+  border-radius:var(--radius-sm);
+  border:2px double var(--up);
+  background:color-mix(in srgb,var(--up) 12%,transparent);
+  color:var(--up);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  line-height:1.2;
+  transform:rotate(-8deg);
+  user-select:none;
+}
+.cr-stamp.is-gold{
+  border-color:var(--warn);
+  background:color-mix(in srgb,var(--warn) 14%,transparent);
+  color:var(--warn);
+}
+.cr-stamp.is-down{
+  border-color:var(--down);
+  background:color-mix(in srgb,var(--down) 12%,transparent);
+  color:var(--down);
+}
+.cr-stamp-main{font-size:0.78rem;font-weight:900;letter-spacing:0.06em;white-space:nowrap}
+.cr-stamp-sub{font-size:0.58rem;font-weight:700;opacity:0.88;white-space:nowrap}
+.cr-foot{display:flex;align-items:center;gap:8px}
+.cr-btn{
+  flex:1 1 0;
+  height:32px;
+  padding:0 12px;
+  border-radius:var(--radius-sm);
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--fg);
+  font-size:0.76rem;
+  font-weight:700;
+  font-family:inherit;
+  cursor:pointer;
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.cr-btn:hover{border-color:var(--accent);color:var(--fg-strong)}
+.cr-btn:active{transform:scale(0.97)}
+.cr-btn.is-primary{
+  border-color:color-mix(in srgb,var(--up) 65%,var(--warn));
+  background:linear-gradient(135deg,color-mix(in srgb,var(--up) 82%,var(--bg)),color-mix(in srgb,var(--warn) 68%,var(--up)));
+  color:var(--fg-strong);
+}
+.cr-btn.is-primary:hover{
+  border-color:var(--warn);
+  box-shadow:0 0 16px color-mix(in srgb,var(--up) 36%,transparent);
+}
 @media (prefers-reduced-motion:reduce){
-  .pv-card,.pv-tbl tbody tr td,#theme-seg.is-theme-studio > button{transition:none !important}
+  html.is-comet-cursor,html.is-comet-cursor *{cursor:auto !important}
+  .card-host.is-enter,.eva-overlay,.eva-core,.eva-vignette,.eva-tape-track,.eva-corner,.eva-badge,.cr-overlay,.cr-card{animation:none !important}
+  .pv-card,.pv-tbl tbody tr td,#theme-seg.is-theme-studio > button,.eva-launch-btn,.eva-cancel-btn,.cr-btn,.cr-close,.ts-trophy.is-clickable{transition:none !important}
+  .card.is-hover-fx::before,.pv-card.is-hover-fx::before{display:none}
 }

@@ -432,6 +432,10 @@ def test_craft_css_uses_only_semantic_tokens_and_scoped_selectors() -> None:
         "#panel-review.rv-card-root .rv-md th",
         "#panel-review.rv-card-root .rv-md code",
         "#panel-review.rv-card-root .rv-paper-toc",
+        "#panel-review.rv-card-root .rv-paper",
+        "#panel-review.rv-card-root .rv-paper .sheet",
+        "#panel-review.rv-card-root .rv-paper .mh-band",
+        "#panel-review.rv-card-root .rv-paper .takeaway",
         "position:sticky",
         "color:var(--fg)",
     ):

@@ -329,7 +329,17 @@ html{
 .sector-card .vq-tg{fill:none;stroke-width:5;stroke-linecap:round;stroke-dasharray:14 86;opacity:0;pointer-events:none}
 .sector-card .vq-tf{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:6 94;opacity:0;pointer-events:none}
 @keyframes vqFlow{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
-@media (prefers-reduced-motion: reduce){.sector-card .vq-tf,.sector-card .vq-tg{display:none}}
+.sector-card .vq-bh-spin{transform-box:fill-box;transform-origin:center;animation:vqBhSpin 10s linear infinite}
+.sector-card .vq-bh-r1 .vq-bh-spin{animation:vqBhSpin 8.5s linear infinite}
+.sector-card .vq-bh-r2 .vq-bh-spin{animation:vqBhSpin 11.5s linear infinite}
+.sector-card .vq-bh-r3 .vq-bh-spin{animation:vqBhSpin 14.5s linear infinite}
+.sector-card .vq-bh-halo{animation:vqBhPulse 3.6s ease-in-out infinite;pointer-events:none}
+.sector-card .vq-bh:hover .vq-bh-photon{stroke-width:2.8}
+@keyframes vqBhSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@keyframes vqBhPulse{0%,100%{opacity:0.78}50%{opacity:1}}
+html[data-userfx="off"] .sector-card .vq-bh-spin,
+html[data-userfx="off"] .sector-card .vq-bh-halo{animation:none}
+@media (prefers-reduced-motion: reduce){.sector-card .vq-tf,.sector-card .vq-tg{display:none}.sector-card .vq-bh-spin,.sector-card .vq-bh-halo{animation:none}}
 .sector-card .vq-blab{font-size:10.5px;font-weight:600;font-family:var(--ui);dominant-baseline:middle;pointer-events:none}
 .sector-card .vq-blab-h{font-size:10.5px;font-weight:600;font-family:var(--ui);dominant-baseline:middle;pointer-events:none;fill:none;stroke:var(--paper-card);stroke-width:3;stroke-linejoin:round}
 .sector-card .vq-lead{stroke:var(--ink-3);stroke-width:0.9;opacity:0.6;pointer-events:none}
@@ -560,6 +570,8 @@ html[data-userfx="off"] .sector-card .sec-stage.is-enter{animation:none}
   .sector-card .col-hd .ch-rl{grid-column:5}
   .sector-card .col-hd .ch-mn{grid-column:6}
 }
+.sec-cp-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--accent) 44%,var(--line));background:var(--accent-bg);color:var(--accent-ink);font-size:11px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap}
+.sec-cp-pill:hover{border-color:var(--accent)}
 `;
 
 export function injectCardCss(doc) {
