@@ -1,7 +1,7 @@
 // 面板 v2 壳：拉取 /_plugins，动态 import 插件 frontend.js，挂载卡片与全局导航/浮层桥。
 import { createCaliberController } from './shell_caliber.js';
 import { createStageShield, createReqTracker } from './shell_feedback.js';
-import { normalizeTheme, createThemeStudio, bindCruiseRecord, buildFsSeg as _buildFsSeg, buildFxSeg as _buildFxSeg, applyTheme as _applyTheme, pushThemeToFrames as _pushThemeToFrames } from './shell_theme.js';
+import { normalizeTheme, readPersistedTheme, readThemeMeta, inferThemeBase, createThemeStudio, bindCruiseRecord, buildFsSeg as _buildFsSeg, buildFxSeg as _buildFxSeg, applyTheme as _applyTheme, pushThemeToFrames as _pushThemeToFrames } from './shell_theme.js';
 import { createEvaBattleOverlay } from './shell_battle_eva.js';
 import { createStatusController, isOffTradingHours, startStatusLoop, stopStatusLoop } from './shell_status.js';
 import { bindSearchController, searchKindOf } from './shell_search.js';
@@ -30,7 +30,7 @@ const state = {
   modules: new Map(),
   active: null,
   selectSeq: 0,
-  theme: normalizeTheme(URL_PREVIEW_THEME || lsGetAny(LS_THEMES, DEFAULT_THEME)),
+  theme: URL_PREVIEW_THEME ? normalizeTheme(URL_PREVIEW_THEME, DEFAULT_THEME) : readPersistedTheme(safeStorage(), LS_THEMES, DEFAULT_THEME),
   fs: lsGetAny(LS_FSS, DEFAULT_FS),
   fx: normalizeFx(lsGetAny(LS_FXS, DEFAULT_FX)),
   engineCode: null,
@@ -54,9 +54,10 @@ const el = {
   sPanel: byId('s-panel'), sInput: byId('s-input'), sBody: byId('s-body'), sClose: byId('s-close'), toast: byId('toast'),
 };
 
+function safeStorage() { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (err) { return null; } }
 function lsGet(key, fallback) { try { return localStorage.getItem(key) || fallback; } catch (err) { return fallback; } }
 function lsSet(key, value) { try { localStorage.setItem(key, value); } catch (err) { /* 忽略 */ } }
-function lsGetAny(keys, fallback) { for (const key of keys) { const v = lsGet(key, null); if (v) return v; } return fallback; }
+function lsGetAny(keys, fallback) { for (const key of keys) { const v = String(lsGet(key, '') || '').trim(); if (v) return v; } return fallback; }
 function lsSetAll(keys, value) { for (const key of keys) lsSet(key, value); }
 
 const { showBanner, loadCaliber, toast, setMsg, makeErrorCard } = createCaliberController(el);
@@ -192,18 +193,13 @@ function bindThemeFromParent() {
     const d = event.data || {};
     if (d.type !== THEME_MSG) return;
     if (window.parent !== window && event.source !== window.parent) return;
-    if (typeof d.theme === 'string' && d.theme) state.theme = normalizeTheme(d.theme);
     if (typeof d.fs === 'string' && d.fs) state.fs = d.fs;
-    _applyTheme(state, DEFAULT_FX);
-    shellFx.syncTheme();
-    if (el.themeSeg) {
-      for (const btn of el.themeSeg.querySelectorAll('button')) {
-        const on = btn.dataset.theme === state.theme;
-        btn.classList.toggle('active', on);
-        btn.setAttribute('aria-checked', on ? 'true' : 'false');
-      }
-      if (segPills[0]) segPills[0].update({ immediate: true });
+    if (typeof d.theme === 'string' && d.theme) {
+      themeStudio.switchTheme(d.theme, { persist: false, silent: true });
+      return;
     }
+    _applyTheme(state, DEFAULT_FX, themeEngine.getActiveTheme()?.base);
+    shellFx.syncTheme();
   });
 }
 
@@ -516,10 +512,11 @@ function bindChrome() {
   });
 }
 
-_applyTheme(state, DEFAULT_FX);
-themeEngine.activate(state.theme);
-themeEngine.loadCatalog().then(async function () { buildThemeSel(); await themeStudio.switchTheme(state.theme, { persist: false, silent: true }); buildThemeSel(); });
+const initThemeMeta = readThemeMeta(safeStorage(), state.theme);
+_applyTheme(state, DEFAULT_FX, inferThemeBase(state.theme, { meta: initThemeMeta }));
 buildThemeSel();
+themeStudio.switchTheme(state.theme, { persist: false, silent: true });
+themeEngine.loadCatalog().then(function () { return themeStudio.syncAfterCatalog(); });
 buildFsSeg();
 buildFxSeg();
 bindCruiseRecord({ onRecord: buildThemeSel, toast });
@@ -571,9 +568,7 @@ bindThemeFromParent();
 bindNote().catch(function (err) { console.warn('[shell] 标注模块未就绪', err); });
 bindNotesPanel().catch(function (err) { console.warn('[shell] 标注清单面板未就绪', err); });
 window.addEventListener('load', function () {
-  const before = state.theme;
-  buildThemeSel();
-  if (before !== state.theme) _applyTheme(state, DEFAULT_FX);
+  if (!themeEngine.isCatalogLoaded()) buildThemeSel();
 });
 startStatusLoop({ state, refreshStatus });
 window.addEventListener('beforeunload', function () {

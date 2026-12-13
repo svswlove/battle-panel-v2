@@ -1,5 +1,8 @@
 // 壳层主题工坊 / .zip 导入与卸载 / 字号 / 动效开关（纯 ESM，零裸色）
 import { createCruiseReportModal } from './shell_cruise_report.js';
+import { buildDerivedCss } from './themes/derive.js';
+
+export const THEME_META_KEY = 'panel_theme_meta';
 
 let cruiseReportModal = null;
 function getCruiseReportModal() {
@@ -55,8 +58,9 @@ export function buildThemeSel({ seg, state, packs, normalizeTheme, onSelect, onR
     { id: 'eyecare', name: '松烟暖纸', badge: '低蓝光护眼', description: '温润宣纸与静谧墨韵' },
   ]);
   const themes = list.map(function (t) { return Object.assign({ code: t.id || t.code }, t); });
-  state.theme = normalizeTheme(state.theme);
-  if (!themes.some(function (t) { return t.code === state.theme; })) state.theme = themes[0].code;
+  const norm = typeof normalizeTheme === 'function' ? normalizeTheme : function (x) { return String(x || 'dark'); };
+  state.theme = norm(state.theme);
+  // 绝不在此将尚未出现在清单中的外部主题（如 /api/themes 返回前的 galaxy）误覆写为 themes[0].code。
 
   const existingPill = seg.querySelector(':scope > .seg-pill');
   seg.classList.add('is-theme-studio');
@@ -174,10 +178,75 @@ const THEME_ALIASES = {
 export function normalizeTheme(raw, fallback) {
   const k = String(raw || '').trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(THEME_ALIASES, k)) return THEME_ALIASES[k];
-  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : (fallback || 'dark');
+  const fb = fallback == null ? 'dark' : fallback;
+  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : fb;
 }
 
-export function bindThemeZipTools({ btnImport, fileInput, btnReload, invalidEl, themeEngine, onReloaded, onActivate, toast }) {
+export function readPersistedTheme(storage, keys, fallback) {
+  const list = Array.isArray(keys) && keys.length ? keys : ['panel_theme', 'shell_theme'];
+  for (const key of list) {
+    let raw = '';
+    try { raw = storage && typeof storage.getItem === 'function' ? String(storage.getItem(key) || '').trim() : ''; } catch (err) { raw = ''; }
+    if (!raw) continue;
+    const norm = normalizeTheme(raw, '');
+    if (norm) return norm;
+  }
+  return normalizeTheme(fallback, 'dark');
+}
+
+export function readThemeMeta(storage, expectedId) {
+  const want = normalizeTheme(expectedId, '');
+  if (!want || !storage || typeof storage.getItem !== 'function') return null;
+  try {
+    const raw = storage.getItem(THEME_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.id !== want) return null;
+    const base = parsed.base === 'light' ? 'light' : 'dark';
+    const derivedCss = (typeof parsed.derivedCss === 'string'
+      && parsed.derivedCss.indexOf('[data-theme="' + want + '"]') === 0
+      && parsed.derivedCss.indexOf('</') < 0
+      && parsed.derivedCss.indexOf('@import') < 0
+      && parsed.derivedCss.indexOf('url(') < 0)
+      ? parsed.derivedCss
+      : '';
+    return { id: want, base, derivedCss };
+  } catch (err) { return null; }
+}
+
+export function writeThemeMeta(storage, pack) {
+  if (!storage || !pack || !pack.id) return;
+  const id = normalizeTheme(pack.id, '');
+  if (!id) return;
+  if (pack.builtin) {
+    clearThemeMeta(storage);
+    return;
+  }
+  if (typeof storage.setItem !== 'function') return;
+  const base = pack.base === 'light' ? 'light' : 'dark';
+  const payload = { id, base };
+  if (pack.colors && typeof pack.colors === 'object') {
+    const css = buildDerivedCss(pack);
+    if (css) payload.derivedCss = css;
+  }
+  try { storage.setItem(THEME_META_KEY, JSON.stringify(payload)); } catch (err) { /* ignore */ }
+}
+
+export function clearThemeMeta(storage) {
+  if (!storage || typeof storage.removeItem !== 'function') return;
+  try { storage.removeItem(THEME_META_KEY); } catch (err) { /* ignore */ }
+}
+
+export function inferThemeBase(themeId, { pack, meta } = {}) {
+  if (pack && (pack.base === 'light' || pack.base === 'dark')) return pack.base;
+  const id = normalizeTheme(themeId, '');
+  if (id === 'light' || id === 'eyecare') return 'light';
+  if (id === 'dark') return 'dark';
+  if (meta && meta.id === id && (meta.base === 'light' || meta.base === 'dark')) return meta.base;
+  return 'dark';
+}
+
+export function bindThemeZipTools({ btnImport, fileInput, btnReload, invalidEl, themeEngine, onReloaded, onReloadCatalog, onActivate, toast }) {
   const showMsg = function (m) { if (typeof toast === 'function' && m) toast(m); };
 
   if (btnImport && fileInput) {
@@ -229,9 +298,14 @@ export function bindThemeZipTools({ btnImport, fileInput, btnReload, invalidEl, 
       btnReload.textContent = '扫描中…';
       try {
         const list = await themeEngine.loadCatalog();
-        if (typeof onReloaded === 'function') onReloaded();
+        const reloadHandler = typeof onReloadCatalog === 'function' ? onReloadCatalog : onReloaded;
+        if (typeof reloadHandler === 'function') await reloadHandler();
         renderInvalidPacks(invalidEl, themeEngine.getInvalidPacks());
-        showMsg('✓ 已刷新主题清单（共 ' + list.length + ' 套）');
+        if (typeof themeEngine.wasLastCatalogOk === 'function' && !themeEngine.wasLastCatalogOk()) {
+          showMsg('✗ 主题清单刷新失败，已保留当前主题偏好');
+        } else {
+          showMsg('✓ 已刷新主题清单（共 ' + list.length + ' 套）');
+        }
       } catch (err) {
         showMsg('✗ 刷新主题失败：' + (err && err.message ? err.message : String(err)));
       } finally {
@@ -316,30 +390,110 @@ export function bindCruiseRecord({ onRecord, toast }) {
 }
 
 export function applyTheme(state, defaultFx, base) {
-  document.documentElement.setAttribute('data-theme', state.theme);
-  const b = base || (state.theme === 'light' || state.theme === 'eyecare' ? 'light' : 'dark');
-  document.documentElement.setAttribute('data-theme-base', b);
-  document.documentElement.setAttribute('data-fs', state.fs);
-  document.documentElement.setAttribute('data-userfx', state.fx || defaultFx);
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const root = document.documentElement;
+  root.setAttribute('data-theme', state.theme);
+  const b = (base === 'light' || base === 'dark')
+    ? base
+    : (state.theme === 'light' || state.theme === 'eyecare' ? 'light' : 'dark');
+  root.setAttribute('data-theme-base', b);
+  root.setAttribute('data-fs', state.fs);
+  root.setAttribute('data-userfx', state.fx || defaultFx);
 }
 
-export function createThemeStudio({ seg, state, themeEngine, defaultFx, themeMsg, saveTheme, lsSetAll, lsThemes, previewTheme, shellFx, segPills, toast }) {
-  async function switchTheme(code, { persist = true, silent = false } = {}) {
-    state.theme = normalizeTheme(code);
-    if (persist && !previewTheme) {
-      if (typeof saveTheme === 'function') saveTheme(state.theme);
-      else if (typeof lsSetAll === 'function') lsSetAll(lsThemes, state.theme);
-    }
-    const pack = await themeEngine.activate(state.theme);
-    applyTheme(state, defaultFx, pack && pack.base);
-    shellFx.syncTheme();
-    pushThemeToFrames(state, themeMsg);
-    if (!silent && pack && typeof toast === 'function') toast('✓ 已切换主题：' + pack.name);
+export function createThemeStudio({
+  seg, state, themeEngine, defaultFx, themeMsg,
+  saveTheme, lsSetAll, lsThemes, storage,
+  previewTheme, shellFx, segPills, toast,
+}) {
+  let switchSeq = 0;
+  let syncedOnce = false;
+  const getStorage = function () {
+    if (storage !== undefined) return storage;
+    try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (err) { return null; }
+  };
+  const byId = function (id) {
+    return (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+      ? document.getElementById(id)
+      : null;
+  };
+
+  function persistPreference(themeId, pack) {
+    if (previewTheme) return;
+    if (typeof saveTheme === 'function') saveTheme(themeId);
+    else if (typeof lsSetAll === 'function' && lsThemes) lsSetAll(lsThemes, themeId);
+    if (pack) writeThemeMeta(getStorage(), pack);
   }
+
+  function syncButtons() {
+    if (!seg || typeof seg.querySelectorAll !== 'function') return;
+    for (const btn of seg.querySelectorAll('button[data-theme]')) {
+      const on = btn.dataset.theme === state.theme;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    if (segPills && segPills[0]) segPills[0].update();
+  }
+
+  async function switchTheme(code, { persist = true, silent = false, allowFallback } = {}) {
+    const mySeq = ++switchSeq;
+    const requested = normalizeTheme(code);
+    state.theme = requested;
+    syncButtons();
+
+    const catalogReady = typeof themeEngine.isCatalogLoaded === 'function'
+      ? themeEngine.isCatalogLoaded()
+      : true;
+    const effectiveFallback = typeof allowFallback === 'boolean' ? allowFallback : catalogReady;
+    const existingPack = typeof themeEngine.getPack === 'function' ? themeEngine.getPack(requested) : null;
+
+    if (persist && !previewTheme && existingPack) {
+      persistPreference(existingPack.id, existingPack);
+    }
+
+    if (!existingPack && !effectiveFallback) {
+      if (persist && !previewTheme) persistPreference(requested, null);
+      const meta = readThemeMeta(getStorage(), requested);
+      await themeEngine.activate(requested, { allowFallback: false });
+      if (mySeq !== switchSeq) return null;
+      applyTheme(state, defaultFx, inferThemeBase(requested, { meta }));
+      if (shellFx && typeof shellFx.syncTheme === 'function') shellFx.syncTheme();
+      pushThemeToFrames(state, themeMsg);
+      syncButtons();
+      return null;
+    }
+
+    const pack = await themeEngine.activate(requested, { allowFallback: effectiveFallback });
+    if (mySeq !== switchSeq) return pack;
+
+    const resolvedId = (pack && pack.id) || requested;
+    const fellBack = !!(pack && resolvedId !== requested);
+    state.theme = resolvedId;
+
+    if (!previewTheme) {
+      if ((persist && !existingPack) || (fellBack && catalogReady)) {
+        persistPreference(resolvedId, pack);
+      } else if (pack && !pack.builtin) {
+        writeThemeMeta(getStorage(), pack);
+      }
+    }
+
+    applyTheme(state, defaultFx, inferThemeBase(resolvedId, { pack }));
+    if (shellFx && typeof shellFx.syncTheme === 'function') shellFx.syncTheme();
+    pushThemeToFrames(state, themeMsg);
+    syncButtons();
+    if (!silent && pack && typeof toast === 'function') {
+      toast(fellBack
+        ? ('已回落默认主题：' + pack.name)
+        : ('✓ 已切换主题：' + pack.name));
+    }
+    return pack;
+  }
+
   function render() {
     buildThemeSel({
       seg, state, packs: themeEngine.getPacks(), normalizeTheme,
-      onPillSync: function () { if (segPills[0]) segPills[0].update(); },
+      onPillSync: function () { if (segPills && segPills[0]) segPills[0].update(); },
       onSelect: async function (code, mark) { await switchTheme(code); mark(); },
       onRemove: async function (pack) {
         if (typeof confirm === 'function' && !confirm('确定移除本地导入的主题「' + pack.name + '」吗？')) return;
@@ -353,22 +507,54 @@ export function createThemeStudio({ seg, state, themeEngine, defaultFx, themeMsg
         }
       },
     });
-    renderInvalidPacks(document.getElementById('theme-invalid'), themeEngine.getInvalidPacks());
+    renderInvalidPacks(byId('theme-invalid'), themeEngine.getInvalidPacks());
   }
+
+  async function syncAfterCatalog() {
+    const catalogReady = typeof themeEngine.isCatalogLoaded === 'function'
+      ? themeEngine.isCatalogLoaded()
+      : true;
+    if (!catalogReady) {
+      render();
+      return null;
+    }
+    const desired = normalizeTheme(state.theme);
+    const matched = typeof themeEngine.getPack === 'function' ? themeEngine.getPack(desired) : null;
+    const activeId = typeof themeEngine.getActiveId === 'function' ? themeEngine.getActiveId() : null;
+    const needsActivate = !matched || activeId !== desired || !syncedOnce;
+    syncedOnce = true;
+    if (!needsActivate) {
+      render();
+      return matched;
+    }
+    const pack = await switchTheme(desired, {
+      persist: false,
+      silent: true,
+      allowFallback: true,
+    });
+    render();
+    if (!matched && pack && pack.id !== desired && typeof toast === 'function') {
+      toast('原主题「' + desired + '」不可用，已回落至「' + pack.name + '」');
+    }
+    return pack;
+  }
+
   bindThemeZipTools({
-    btnImport: document.getElementById('btn-theme-import'),
-    fileInput: document.getElementById('theme-zip-input'),
-    btnReload: document.getElementById('btn-theme-reload'),
-    invalidEl: document.getElementById('theme-invalid'),
+    btnImport: byId('btn-theme-import'),
+    fileInput: byId('theme-zip-input'),
+    btnReload: byId('btn-theme-reload'),
+    invalidEl: byId('theme-invalid'),
     themeEngine,
     onReloaded: render,
+    onReloadCatalog: syncAfterCatalog,
     onActivate: async function (id) { await switchTheme(id, { silent: true }); render(); },
     toast,
   });
-  return { switchTheme, render };
+  return { switchTheme, syncAfterCatalog, render };
 }
 
 export function pushThemeToFrames(state, themeMsg) {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
   const frames = document.querySelectorAll('iframe');
   for (const f of frames) {
     try {

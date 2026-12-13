@@ -11,6 +11,69 @@
 <link rel="stylesheet" href="/static/shared/quad_celestial.css" />
 <link rel="stylesheet" href="/static/shell.css" />
 <link rel="stylesheet" href="/static/themes/base_craft.css" />
+<!-- 首屏同步防闪烁：仅只读解析用户持久化主题/字号/动效及外部包派生色缓存，绝不覆写 localStorage。 -->
+<script>
+(function () {
+  try {
+    var root = document.documentElement;
+    var aliases = {
+      dark: 'dark', nightsail: 'dark', acrylic: 'dark', frostnight: 'dark',
+      light: 'light', moonwhite: 'light', frostglass: 'light', comic: 'light',
+      eyecare: 'eyecare', warmpaper: 'eyecare'
+    };
+    var norm = function (raw, fb) {
+      var k = String(raw || '').trim().toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(aliases, k)) return aliases[k];
+      return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : fb;
+    };
+    var readTheme = function (keys, fb) {
+      for (var i = 0; i < keys.length; i++) {
+        var v = String(localStorage.getItem(keys[i]) || '').trim();
+        if (!v) continue;
+        var t = norm(v, '');
+        if (t) return t;
+      }
+      return fb;
+    };
+    var readLs = function (keys, fb) {
+      for (var i = 0; i < keys.length; i++) {
+        var v = String(localStorage.getItem(keys[i]) || '').trim();
+        if (v) return v;
+      }
+      return fb;
+    };
+    var q = (new URLSearchParams(location.search).get('theme') || '').trim();
+    var theme = q ? norm(q, 'dark') : readTheme(['panel_theme', 'shell_theme'], 'dark');
+    var fs = readLs(['panel_fs', 'shell_fs'], 'md');
+    var fxRaw = readLs(['panel_fx', 'shell_fx'], 'mid').toLowerCase();
+    var fx = (fxRaw === 'off' || fxRaw === 'light' || fxRaw === 'mid' || fxRaw === 'vivid') ? fxRaw : 'mid';
+    var meta = null;
+    try {
+      var mRaw = localStorage.getItem('panel_theme_meta');
+      if (mRaw) {
+        var parsed = JSON.parse(mRaw);
+        if (parsed && parsed.id === theme) meta = parsed;
+      }
+    } catch (e) { meta = null; }
+    var base = (theme === 'light' || theme === 'eyecare')
+      ? 'light'
+      : (theme === 'dark' ? 'dark' : (meta && meta.base === 'light' ? 'light' : 'dark'));
+    root.setAttribute('data-theme', theme);
+    root.setAttribute('data-theme-base', base);
+    root.setAttribute('data-fs', fs);
+    root.setAttribute('data-userfx', fx);
+    if (meta && typeof meta.derivedCss === 'string' && meta.derivedCss
+        && meta.derivedCss.indexOf('[data-theme="' + theme + '"]') === 0
+        && meta.derivedCss.indexOf('</') < 0 && meta.derivedCss.indexOf('@import') < 0
+        && meta.derivedCss.indexOf('url(') < 0) {
+      var st = document.createElement('style');
+      st.setAttribute('data-theme-pack-derived', theme);
+      st.textContent = meta.derivedCss;
+      document.head.appendChild(st);
+    }
+  } catch (e) { /* 隐私模式或禁存储环境安全兜底 */ }
+})();
+</script>
 </head>
 <body>
 <aside class="rail" id="rail">

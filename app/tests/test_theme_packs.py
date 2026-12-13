@@ -364,3 +364,35 @@ def test_galaxy_flagship_pack_discovery_zip_and_engine_caps(tmp_path: Path) -> N
     engine_src = (THEMES_WEB_DIR / "engine.js").read_text(encoding="utf-8")
     for attr in ("data-quadrant-fx", "data-page-transition", "data-cursor-fx", "data-kline-cloud", "data-kline-bg"):
         assert attr in engine_src, f"engine.js 缺少声明式能力属性: {attr}"
+
+
+def test_theme_persistence_and_antiflash_contracts() -> None:
+    """主题持久化与首屏防闪烁契约：禁止未加载清单前误覆写，shell.html 首屏只读同步初始化。"""
+    shell_html = (WEB / "shell.html").read_text(encoding="utf-8")
+    head_m = re.search(r"<head>([\s\S]*?)</head>", shell_html)
+    assert head_m, "shell.html 缺少 <head>"
+    head_html = head_m.group(1)
+    script_m = re.search(r"<script>([\s\S]*?)</script>", head_html)
+    assert script_m, "shell.html <head> 缺少首屏同步防闪烁内联脚本"
+    boot_script = script_m.group(1)
+    assert head_html.index("/static/themes.css") < head_html.index("<script>"), "防闪烁脚本应在 themes.css 之后注入派生样式"
+    assert not HEX_RE.findall(boot_script), "shell.html 首屏防闪烁脚本不得出现裸 hex"
+    assert not RGBA_RE.findall(boot_script), "shell.html 首屏防闪烁脚本不得出现裸 rgba"
+    assert "localStorage.setItem" not in boot_script, "shell.html 首屏脚本必须只读，禁止覆写 localStorage"
+    for marker in ("panel_theme", "shell_theme", "panel_theme_meta", "data-theme", "data-theme-base", "data-theme-pack-derived"):
+        assert marker in boot_script, f"shell.html 首屏脚本缺少关键标记: {marker}"
+
+    shell_theme_src = (WEB / "shell_theme.js").read_text(encoding="utf-8")
+    assert not HEX_RE.findall(shell_theme_src), "shell_theme.js 不得出现裸 hex"
+    assert not RGBA_RE.findall(shell_theme_src), "shell_theme.js 不得出现裸 rgba"
+    assert "state.theme = themes[0].code" not in shell_theme_src, "buildThemeSel 禁止静默将未加载的外部主题覆写为首个默认主题"
+    for sym in ("export function readPersistedTheme", "syncAfterCatalog", "THEME_META_KEY"):
+        assert sym in shell_theme_src, f"shell_theme.js 缺少持久化关键实现: {sym}"
+
+    engine_src = (THEMES_WEB_DIR / "engine.js").read_text(encoding="utf-8")
+    for sym in ("isCatalogLoaded", "wasLastCatalogOk", "allowFallback"):
+        assert sym in engine_src, f"engine.js 缺少清单就绪状态守卫: {sym}"
+
+    shell_js = (WEB / "shell.js").read_text(encoding="utf-8")
+    assert "syncAfterCatalog" in shell_js, "shell.js 应在 loadCatalog 后调用 themeStudio.syncAfterCatalog()"
+

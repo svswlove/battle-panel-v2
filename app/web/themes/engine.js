@@ -31,6 +31,9 @@ export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
   let packs = FALLBACK_PACKS.slice();
   let invalidPacks = [];
   let activeId = null;
+  let pendingId = null;
+  let catalogLoaded = false;
+  let lastCatalogOk = false;
   let seq = 0;
 
   const byId = (id) => packs.find((p) => p.id === id) || null;
@@ -93,26 +96,45 @@ export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
   }
 
   async function loadCatalog() {
-    if (typeof fetch !== 'function') return packs.slice();
+    if (typeof fetch !== 'function') {
+      lastCatalogOk = false;
+      return packs.slice();
+    }
+    let ok = false;
     try {
       const res = await fetch('/api/themes', { cache: 'no-cache' });
-      if (!res.ok) return packs.slice();
-      const data = await res.json();
-      const list = Array.isArray(data && data.themes) ? data.themes : [];
-      const valid = list.filter((p) => p && typeof p.id === 'string' && SLUG_RE.test(p.id));
-      if (valid.length) packs = valid;
-      invalidPacks = Array.isArray(data && data.invalid) ? data.invalid : [];
-    } catch (err) { /* 离线或测试环境：回退内置三套 */ }
-    if (typeof onPacksLoaded === 'function') onPacksLoaded(packs.slice(), invalidPacks.slice());
+      if (res && res.ok) {
+        const data = await res.json();
+        if (!data || data.ok !== false) {
+          const list = Array.isArray(data && data.themes) ? data.themes : [];
+          const valid = list.filter((p) => p && typeof p.id === 'string' && SLUG_RE.test(p.id));
+          if (valid.length) {
+            packs = valid;
+            invalidPacks = Array.isArray(data && data.invalid) ? data.invalid : [];
+            catalogLoaded = true;
+            ok = true;
+          }
+        }
+      }
+    } catch (err) { /* 离线或网络瞬断：保持既有清单与用户偏好，不覆写 */ }
+    lastCatalogOk = ok;
+    if (typeof onPacksLoaded === 'function') onPacksLoaded(packs.slice(), invalidPacks.slice(), { loaded: catalogLoaded, ok });
     return packs.slice();
   }
 
-  async function activate(rawId) {
+  async function activate(rawId, { allowFallback } = {}) {
     const id = String(rawId || '').trim().toLowerCase();
-    const pack = byId(id) || byId('dark') || packs[0];
+    const matched = byId(id);
+    const canFallback = typeof allowFallback === 'boolean' ? allowFallback : catalogLoaded;
+    if (!matched && !canFallback) {
+      if (id && SLUG_RE.test(id)) pendingId = id;
+      return null;
+    }
+    const pack = matched || byId('dark') || packs[0];
     if (!pack) return null;
     const mySeq = ++seq;
     activeId = pack.id;
+    pendingId = null;
     const base = pack.base === 'light' ? 'light' : 'dark';
 
     ensureDerivedStyle(pack);
@@ -208,7 +230,19 @@ export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
     getInvalidPacks: () => invalidPacks.slice(),
     getPack: (id) => byId(id),
     getActiveId: () => activeId,
-    getActiveTheme: () => byId(activeId) || byId('dark') || packs[0] || null,
+    getPendingId: () => pendingId,
+    isCatalogLoaded: () => catalogLoaded,
+    wasLastCatalogOk: () => lastCatalogOk,
+    getActiveTheme: () => {
+      const cur = byId(activeId);
+      if (cur) return cur;
+      if (pendingId) {
+        const root = (typeof document !== 'undefined' && document.documentElement) ? document.documentElement : null;
+        const domBase = root && root.getAttribute('data-theme-base') === 'light' ? 'light' : 'dark';
+        return { id: pendingId, base: domBase, kline: {} };
+      }
+      return byId('dark') || packs[0] || null;
+    },
     getActiveKlinePreset: () => {
       const cur = byId(activeId);
       return (cur && cur.kline && typeof cur.kline === 'object') ? cur.kline : {};
