@@ -640,10 +640,11 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
         raise HTTPException(status_code=400, detail="非法 days：%r（需整数）" % (days,))
     n = max(1, min(INTRADAY_MULTI_MAX_DAYS, n))
     slots = _slots()
+    is_replay = _C._is_sim_replay(ctx)
     postclose = _C._is_postclose(ctx)
     today8 = _C._sim_now(ctx).strftime("%Y%m%d")
     cache_d8 = _C._cache_date8(ctx)
-    ref_d8 = cache_d8 if postclose else today8
+    ref_d8 = today8 if is_replay else (cache_d8 if postclose else today8)
 
     def _d8(v: Optional[str], name: str) -> Optional[str]:
         if not v:
@@ -654,8 +655,9 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
         return s
 
     end8, before8, after8 = _d8(end, "end"), _d8(before, "before"), _d8(after, "after")
+    has_cursor = bool(end8 or before8 or after8)
     cache_name = ""
-    if postclose and not (end8 or before8 or after8):
+    if postclose and not is_replay and not has_cursor:
         cache_name = "intraday_multi_root_%s_%d_%s" % (glb, n, cache_d8)
         if not refresh:
             try:
@@ -669,22 +671,76 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
                         and cached.get("end") == cache_d8):
                     return cached
     session = {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)}
-    fetch_days = INTRADAY_MULTI_MAX_DAYS if (end8 or before8 or after8) else n
+    fetch_days = INTRADAY_MULTI_MAX_DAYS if has_cursor else n
     grouped = _minute_days(ctx, glb, fetch_days)
-    if not grouped:
+    if is_replay and grouped:
+        grouped = {d: v for d, v in grouped.items() if d <= today8}
+
+    cal_map: Dict[str, float] = {}
+    avail_days = sorted(grouped)
+    window = _days_window(avail_days, n, end8, before8, after8) if avail_days else []
+    need_hist_cal = has_cursor and (
+        not avail_days
+        or len(window) < n
+        or (end8 is not None and end8 < avail_days[0])
+        or (before8 is not None and before8 <= avail_days[0])
+        or (after8 is not None and after8 < avail_days[0])
+    )
+    if need_hist_cal:
+        for d, c in _daily_closes(ctx, glb, 260):
+            if not is_replay or d <= today8:
+                cal_map[d] = c
+        if cal_map:
+            avail_days = sorted(set(avail_days) | set(cal_map))
+            window = _days_window(avail_days, n, end8, before8, after8)
+
+    if not grouped and not window:
         return {"version": "intraday-multi-" + INTRADAY_VERSION, "code": code,
                 "end": end8 or ref_d8, "start": end8 or ref_d8,
                 "before": before8, "after": after8, "adj": "front",
                 "stale": True, "vol_unit": "股", "date_fallback": False,
                 "source": "none", "more": False, "session": session, "days": [], "count": 0}
 
-    window = _days_window(list(grouped), n, end8, before8, after8)
     blocks: List[Dict[str, Any]] = []
-    prev_close = _prev_close_before(ctx, glb, window[0]) if window else None
+    prev_close: Optional[float] = None
+    if window:
+        if cal_map:
+            prior = [d for d in sorted(cal_map) if d < window[0]]
+            prev_close = round(cal_map[prior[-1]], 3) if prior else None
+        if prev_close is None:
+            prev_close = _prev_close_before(ctx, glb, window[0])
+    hist_fn = getattr(_qs(ctx), "minute_bars_history", None)
     for d8 in window:
-        bars = [b for b in (_bar_dict(it, True) for it in (grouped.get(d8) or [])) if b is not None]
-        pc, points = _intraday_points(bars, slots, prev_close)
+        bars: List[Dict[str, Any]] = []
+        sim_pc: Optional[float] = None
+        used_sim = False
+        if is_replay and d8 == today8:
+            sim_bars, s_pc, _, _ = _sim_intraday_pack(ctx, code)
+            if sim_bars or _parse_hhmm(_C._sim_now(ctx)) < 930:
+                bars, sim_pc, used_sim = sim_bars, s_pc, True
+        if not used_sim:
+            if d8 in grouped:
+                bars = [b for b in (_bar_dict(it, True) for it in (grouped.get(d8) or [])) if b is not None]
+            if not bars and callable(hist_fn):
+                try:
+                    raw_h = list(hist_fn(glb, d8) or [])
+                except Exception:  # noqa: BLE001
+                    raw_h = []
+                for it in raw_h:
+                    if isinstance(it, dict):
+                        bars.append(it)
+                    else:
+                        bd = _bar_dict(it, True)
+                        if bd is not None:
+                            bars.append(bd)
+        bar_pc = sim_pc if (sim_pc is not None and sim_pc > 0) else next(
+            (pc for b in bars if (pc := _f(b.get("pc"))) is not None and pc > 0), None
+        )
+        day_pc = round(bar_pc, 3) if bar_pc is not None else prev_close
+        pc, points = _intraday_points(bars, slots, day_pc)
         if not points:
+            if d8 in cal_map:
+                prev_close = round(cal_map[d8], 3)
             continue
         blocks.append({"date": d8, "source": None,
                        "prev_close": None if pc is None else round(pc, 3),
@@ -701,7 +757,7 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
         "more": len(window) >= n, "session": session,
         "days": blocks, "count": sum(b["count"] for b in blocks),
     }
-    if (postclose and cache_name and blocks and not payload["stale"]
+    if (postclose and not is_replay and cache_name and blocks and not payload["stale"]
             and not payload["date_fallback"] and payload["end"] == cache_d8):
         try:
             ctx.cache_write(cache_name, {"v": 1, "date8": cache_d8, "payload": payload})

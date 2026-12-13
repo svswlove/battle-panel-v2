@@ -909,7 +909,7 @@ def build_global_intraday_multi(
         }
 
     daily_bars, used_ex, used_name, _, _ = _fetch_ex_kline_bars(
-        ctx, code, "d", need=max(20, n + 10), spec=spec,
+        ctx, code, "d", need=max(120, n + 10), spec=spec,
     )
     close_by_day: Dict[str, float] = {str(b["t"])[:8]: float(b["c"]) for b in daily_bars}
     ordered_days = sorted(close_by_day)

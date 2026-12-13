@@ -112,7 +112,7 @@ export function createHostChrome(store, dataCache, handlers) {
     + `<div class="klv2-quote"><span class="klv2-price" data-el="price">—</span><span class="klv2-chg" data-el="chg">—</span></div>`
     + `<span class="klv2-hist-pill" data-el="histPill" hidden><span data-el="histTxt"></span><button type="button" data-act="hist-today">回今日</button></span></div><span class="klv2-hsep"></span>`
     + `<div class="klv2-hgrp"><div class="klv2-seg" role="group" aria-label="周期">`
-    + `<button type="button" class="klv2-seg-btn" data-period="t" title="分时 (Space · 点击▾或滚轮缩小切5日分时)"><span data-el="intraLbl">分时</span><span class="klv2-caret" data-act="intra-pop"> ▾</span></button>`
+    + `<button type="button" class="klv2-seg-btn" data-period="t" title="分时 (Space · 滚轮切1-10日/放大详情 · ←→切日期)">分时</button>`
     + `<button type="button" class="klv2-seg-btn" data-period="d" title="日线 (D)">日线</button><button type="button" class="klv2-seg-btn" data-period="w" title="周线 (W)">周线</button>`
     + `<button type="button" class="klv2-seg-btn" data-act="min-btn" title="分钟线 (点击▾或右键选周期)"><span data-el="minLbl">15分</span><span class="klv2-caret" data-act="min-pop"> ▾</span></button></div>`
     + `<div class="klv2-seg" role="group" aria-label="视图模式"><button type="button" class="klv2-seg-btn" data-mode="single">单图</button>`
@@ -228,7 +228,7 @@ export function createHostChrome(store, dataCache, handlers) {
     pop.onclick = (ev) => { const r = ev.target?.closest?.('[data-p]'); if (r && pop.dataset.owner === owner) { ev.stopPropagation(); closePopovers(); onPick(r.dataset.p); } };
   }
   const openMinutePopover = (anchor) => openPeriodMenu('minute', anchor || els.minBtn, MINUTE_PERIODS.map((p) => [p, MIN_LABELS[p] || p]), stNow().period, (p) => h.onSelectPeriod?.(p));
-  const openIntradayPopover = (anchor) => openPeriodMenu('intraday', anchor || els.intraBtn, [['t', '今日分时'], ['t5', '5日分时']], stNow().period, (p) => h.onSelectPeriod?.(p));
+  const openIntradayPopover = () => {};
 
   function updateQuote(price, pct) {
     const tone = toneCls(pct);
@@ -274,8 +274,8 @@ export function createHostChrome(store, dataCache, handlers) {
     const hasHist = !!st.intradayDate && (isIntra || st.viewMode === 'split');
     els.histPill.hidden = !hasHist; if (hasHist) els.histTxt.textContent = '历史分时 ' + fmtDate8(st.intradayDate) + ' · ';
 
-    (els.intraLbl || els.intraBtn).textContent = st.period === 't5' ? '5日' : '分时';
-    els.intraBtn.title = h.isSpaceDelegated?.() ? '分时 (T / Shift+Space · 点击▾或滚轮缩小切5日分时)' : '分时 (Space · 点击▾或滚轮缩小切5日分时)';
+    els.intraBtn.textContent = '分时';
+    els.intraBtn.title = h.isSpaceDelegated?.() ? '分时 (T / Shift+Space · 滚轮切1-10日/放大详情 · ←→切日期)' : '分时 (Space · 滚轮切1-10日/放大详情 · ←→切日期)';
     els.intraBtn.disabled = !!st.isTi; els.minBtn.disabled = !!st.isTi;
     els.minLbl.textContent = MIN_LABELS[isMin ? st.period : (st.minutePick || 'm15')] || '15分';
     els.intraBtn.classList.toggle('is-on', isIntra); els.dailyBtn.classList.toggle('is-on', st.period === 'd');
@@ -318,8 +318,8 @@ export function createHostChrome(store, dataCache, handlers) {
     els.intradayPane.hidden = inCmp || (!inSplit && !isIntra);
     els.splitIntraHd.hidden = !inSplit;
     if (inSplit) {
-      const locked = !!st.settings?.tools?.splitDateLock;
-      els.splitIntraTitle.textContent = st.intradayDate ? ('历史分时 ' + fmtDate8(st.intradayDate)) : '今日分时';
+      const locked = !!st.settings?.tools?.splitDateLock, dc = (typeof h.getIntraDayCount === 'function' ? h.getIntraDayCount() : 1) || 1;
+      els.splitIntraTitle.textContent = dc > 1 ? (st.intradayDate ? (`${dc}日分时 · 至 ` + fmtDate8(st.intradayDate)) : `${dc}日分时`) : (st.intradayDate ? ('历史分时 ' + fmtDate8(st.intradayDate)) : '今日分时');
       els.splitTodayBtn.hidden = !st.intradayDate;
       els.splitLockBtn.classList.toggle('is-on', locked);
       els.splitLockBtn.textContent = locked ? '🔒 已锁日期' : '🔓 锁日期';
@@ -396,13 +396,14 @@ export function createHostChrome(store, dataCache, handlers) {
       const bs = volDiff && volDiff.base && slot >= 0 ? volDiff.base[slot] : (volDiff ? volDiff.lastBase : null);
       const dl = (td != null && bs != null) ? (td - bs) : (volDiff ? volDiff.lastDiff : null), rt = ratioText(td, bs);
       let pill = '';
-      if (volDiff && volDiff.valid && rt !== '—') {
+      if (!info.isMultiDay && volDiff && volDiff.valid && rt !== '—') {
         const up = dl != null && dl >= 0, baseLbl = s.volDiffBase === 'ma5' ? '较5日' : (up ? '放量' : '缩量');
         const pCls = 'klv2-voldiff-pill ' + (up ? 'is-up' : 'is-down') + (s.volDiffOn ? '' : ' is-off');
         const dTxt = fmtSignedAmt(dl, volDiff.unit);
         pill = `<button type="button" class="${pCls}" title="左键开关成交量对比背景 · 右键切较昨日/较5日均">${baseLbl} ${rt}${dTxt ? ' ' + dTxt : ''}</button>`;
       }
-      const d8 = String(info.date || '').replace(/\D/g, ''), md = (s.period === 't5' && d8.length >= 8) ? (d8.slice(4, 6) + '-' + d8.slice(6, 8) + ' ') : '';
+      const d8 = String(info.date || s.intradayDate || '').replace(/\D/g, '');
+      const md = (!policy.blindMask && (info.isMultiDay || s.intradayDate || s.period === 't5') && d8.length >= 8) ? (d8.slice(4, 6) + '-' + d8.slice(6, 8) + ' ') : '';
       html = `<span class="klv2-hud-k">${esc(md + (info.time || '最新'))}</span>`
         + kv('价', fmtPx(info.price) + (info.pct != null ? (' (' + fmtPct(info.pct) + ')') : ''), tc)
         + (num(info.avg) != null ? kv('均', fmtPx(info.avg)) : '') + (num(info.cumAmt) > 0 ? kv('累额', fmtHudAmt(info.cumAmt)) : '') + pill;
@@ -517,13 +518,8 @@ export function createHostChrome(store, dataCache, handlers) {
   on(els.head, 'click', (ev) => {
     const t = ev.target; if (!t || !t.closest) return;
     if (t.closest('[data-act="min-pop"]')) { ev.stopPropagation(); if (!els.minBtn.disabled) openMinutePopover(els.minBtn); return; }
-    if (t.closest('[data-act="intra-pop"]')) { ev.stopPropagation(); if (!els.intraBtn.disabled) openIntradayPopover(els.intraBtn); return; }
     const pb = t.closest('[data-period]');
-    if (pb && !pb.disabled) {
-      const st = stNow();
-      if (pb.dataset.period === 't' && st.viewMode === 'single' && isIntradayPeriod(st.period)) return openIntradayPopover(els.intraBtn);
-      closePopovers(); return h.onSelectPeriod?.(pb.dataset.period);
-    }
+    if (pb && !pb.disabled) { closePopovers(); return h.onSelectPeriod?.(pb.dataset.period); }
     const mb = t.closest('.klv2-seg-btn[data-mode]'); if (mb) { const m = mb.dataset.mode; if ((m === 'split' && policy.hideSplit) || (m === 'compare' && policy.hideCompare)) return; closePopovers(); return h.onSelectMode?.(m); }
     const ab = t.closest('[data-act]'); if (!ab || ab.disabled) return;
     const act = ab.dataset.act;
@@ -539,7 +535,6 @@ export function createHostChrome(store, dataCache, handlers) {
   on(els.head, 'contextmenu', (ev) => {
     const t = ev.target; if (!t || !t.closest) return;
     if (t.closest('[data-act="min-btn"]')) { ev.preventDefault(); if (!els.minBtn.disabled) openMinutePopover(els.minBtn); }
-    else if (t.closest('[data-period="t"]')) { ev.preventDefault(); if (!els.intraBtn.disabled) openIntradayPopover(els.intraBtn); }
     else if (t.closest('[data-mode="split"]')) { ev.preventDefault(); if (!policy.hideSplit) h.onToggleSplitLayout?.(); }
     else if (t.closest('[data-act="ind"]')) { ev.preventDefault(); h.onSwitchTpl?.(); }
   });
