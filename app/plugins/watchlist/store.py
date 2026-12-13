@@ -63,7 +63,18 @@ _GLOBAL_INDEX_FALLBACK: Dict[str, Tuple[str, str]] = {
     "A_HXC": ("A_HXC", "金龙中国指数"),
     "CNY0": ("CNY0", "富时A50期指"),
     "HSI": ("HSI", "恒生指数"),
+    "HZ5017": ("HZ5017", "恒生科技指数"),
+    "B_DAX": ("B_DAX", "德国DAX"),
 }
+
+_US_CODE_FALLBACK_RE = re.compile(
+    r"^(?:US:([A-Za-z][A-Za-z0-9._-]{0,11})|([A-Za-z][A-Za-z0-9._-]{0,11})\.US)$",
+    re.IGNORECASE,
+)
+_HK_CODE_FALLBACK_RE = re.compile(
+    r"^(?:HK:(\d{4,5})|(\d{4,5})\.HK)$",
+    re.IGNORECASE,
+)
 
 
 def _unescape_global(raw: Any) -> str:
@@ -75,7 +86,7 @@ def _unescape_global(raw: Any) -> str:
 
 
 def _resolve_global_index(code: Any, ctx: Any = None) -> Optional[Dict[str, Any]]:
-    """解析外盘指数规范信息；优先调 ctx.quotes.resolve_global_index，缺省兜底内置集合。"""
+    """解析外盘/港美股规范信息；优先调 ctx.quotes.resolve_global_index，缺省兜底内置表与规范码正则。"""
     if not code:
         return None
     raw = str(code).strip()
@@ -93,6 +104,16 @@ def _resolve_global_index(code: Any, ctx: Any = None) -> Optional[Dict[str, Any]
     fb = _GLOBAL_INDEX_FALLBACK.get(_unescape_global(raw))
     if fb is not None:
         return {"code": fb[0], "name": fb[1]}
+    m_us = _US_CODE_FALLBACK_RE.match(raw)
+    if m_us is not None:
+        ticker = (m_us.group(1) or m_us.group(2) or "").upper()
+        if ticker:
+            return {"code": f"{ticker}.US", "name": ticker, "kind": "美股"}
+    m_hk = _HK_CODE_FALLBACK_RE.match(raw)
+    if m_hk is not None:
+        digits = (m_hk.group(1) or m_hk.group(2) or "").zfill(5)
+        canon = f"{digits}.HK"
+        return {"code": canon, "name": canon, "kind": "港股"}
     return None
 
 

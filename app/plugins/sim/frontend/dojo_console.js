@@ -106,14 +106,14 @@ export function createDojoConsole({ getModel, actions }) {
       let res = await fetch('/api/shell/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ q, limit: 10 }),
+        body: JSON.stringify({ q, limit: 20 }),
       });
       if (!res.ok && (res.status === 404 || res.status === 405)) {
-        res = await fetch('/api/shell/search?q=' + encodeURIComponent(q) + '&limit=10', { cache: 'no-store' });
+        res = await fetch('/api/shell/search?q=' + encodeURIComponent(q) + '&limit=20', { cache: 'no-store' });
       }
       const data = res.ok ? await res.json() : null;
       if (seq !== searchSeq || !refs || !refs.dd) return;
-      searchItems = ((data && data.stocks) || []).slice(0, 10);
+      searchItems = ((data && data.stocks) || []).filter((it) => /^\d{6}\.(SH|SZ|BJ)$/i.test(String((it && it.code) || ''))).slice(0, 10);
       if (!searchItems.length) {
         dd.innerHTML = '<div class="sim-empty-inline" style="padding:8px">无匹配股票/ETF，可直接输入6位代码</div>';
       } else {

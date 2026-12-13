@@ -13,7 +13,8 @@ export function searchKindOf(item) {
 }
 
 export function bindSearchController({ el, onPickItem, closeSettings, onBattleQuery, onBattleLaunch }) {
-  const searchState = { timer: null, seq: 0 };
+  const searchState = { timer: null, seq: 0, showingRecent: false, inFlight: false };
+  const doc = typeof document !== 'undefined' ? document : null;
 
   function recentSearches() {
     try { return JSON.parse(localStorage.getItem(LS_RECENT) || '[]') || []; } catch (err) { return []; }
@@ -33,8 +34,41 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
       + '<span class="sp-k">' + esc(item.kind || '') + '</span></div>';
   }
 
+  function firstNonBattleRow() {
+    if (!el.sBody) return null;
+    if (typeof el.sBody.querySelectorAll === 'function') {
+      const rows = el.sBody.querySelectorAll('.sp-i');
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r && typeof r.getAttribute === 'function' && r.getAttribute('data-battle') !== '1') return r;
+      }
+      return null;
+    }
+    if (typeof el.sBody.querySelector === 'function') {
+      const r = el.sBody.querySelector('.sp-i:not([data-battle="1"])');
+      if (r && typeof r.getAttribute === 'function' && r.getAttribute('data-battle') !== '1') return r;
+    }
+    return null;
+  }
+
+  function selectRow(row) {
+    if (!row) return false;
+    if (row.getAttribute('data-battle') === '1') {
+      closeSearch();
+      if (typeof onBattleLaunch === 'function') onBattleLaunch();
+      return true;
+    }
+    onPickItem({
+      code: row.getAttribute('data-code'),
+      name: row.getAttribute('data-name'),
+      kind: row.getAttribute('data-kind'),
+    }, { pushRecent, closeSearch });
+    return true;
+  }
+
   function renderSearchRecent() {
     if (!el.sBody) return;
+    searchState.showingRecent = true;
     const list = recentSearches();
     el.sBody.innerHTML = list.length
       ? ('<div class="sp-sec">最近搜索</div>' + list.map(searchRow).join(''))
@@ -43,6 +77,7 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
 
   function renderSearchResult(payload) {
     if (!el.sBody) return;
+    searchState.showingRecent = false;
     const stocks = (payload && payload.stocks) || [];
     const sectors = (payload && payload.sectors) || [];
     if (!stocks.length && !sectors.length) {
@@ -50,16 +85,18 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
       return;
     }
     let html = '';
-    if (stocks.length) html += '<div class="sp-sec">股票 / ETF</div>' + stocks.map(searchRow).join('');
+    if (stocks.length) html += '<div class="sp-sec">股票 / ETF / 外盘</div>' + stocks.map(searchRow).join('');
     if (sectors.length) html += '<div class="sp-sec">板块</div>' + sectors.map(searchRow).join('');
     el.sBody.innerHTML = html;
   }
 
   async function runSearch(q) {
     const seq = ++searchState.seq;
-    if (!q) { renderSearchRecent(); return; }
+    if (!q) { searchState.inFlight = false; renderSearchRecent(); return; }
+    searchState.inFlight = true;
     const loadTimer = setTimeout(function () {
       if (seq === searchState.seq && el.sBody) {
+        searchState.showingRecent = false;
         el.sBody.innerHTML = '<div class="sp-loading"><i></i><span>正在搜索…</span></div>';
       }
     }, 150);
@@ -72,10 +109,13 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
       const data = await res.json();
       clearTimeout(loadTimer);
       if (seq !== searchState.seq) return;
+      searchState.inFlight = false;
       renderSearchResult(data);
     } catch (err) {
       clearTimeout(loadTimer);
       if (seq !== searchState.seq) return;
+      searchState.inFlight = false;
+      searchState.showingRecent = false;
       if (el.sBody) el.sBody.innerHTML = '<p class="sp-empty">搜索失败：' + esc(err.message) + '</p>';
     }
   }
@@ -85,12 +125,14 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
     el.sPanel.hidden = false;
     if (el.sInput) { el.sInput.value = ''; el.sInput.focus(); }
     renderSearchRecent();
-    document.addEventListener('mousedown', onSearchOutside, true);
+    if (doc) doc.addEventListener('mousedown', onSearchOutside, true);
   }
 
   function closeSearch() {
+    if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
+    searchState.inFlight = false;
     if (el.sPanel) el.sPanel.hidden = true;
-    document.removeEventListener('mousedown', onSearchOutside, true);
+    if (doc) doc.removeEventListener('mousedown', onSearchOutside, true);
     if (typeof onBattleQuery === 'function') onBattleQuery(false);
   }
 
@@ -110,10 +152,12 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
   if (el.sClose) el.sClose.addEventListener('click', closeSearch);
   if (el.sInput) {
     el.sInput.addEventListener('input', function () {
-      if (searchState.timer) clearTimeout(searchState.timer);
+      if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
       const q = el.sInput.value.trim();
       if (isBattleQuery(q)) {
         searchState.seq += 1;
+        searchState.inFlight = false;
+        searchState.showingRecent = false;
         if (el.sBody) {
           el.sBody.innerHTML = '<div class="sp-sec">⚠ EMERGENCY PROTOCOL</div>'
             + '<div class="sp-i sp-battle" data-battle="1">'
@@ -125,38 +169,49 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
         return;
       }
       if (typeof onBattleQuery === 'function') onBattleQuery(false);
-      searchState.timer = setTimeout(function () { runSearch(q); }, 180);
+      searchState.timer = setTimeout(function () { searchState.timer = null; runSearch(q); }, 180);
     });
     el.sInput.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter' && isBattleQuery(el.sInput.value)) {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      if (isBattleQuery(el.sInput.value)) {
         event.preventDefault();
         closeSearch();
         if (typeof onBattleLaunch === 'function') onBattleLaunch();
+        return;
+      }
+      const q = String(el.sInput.value || '').trim();
+      const firstRow = firstNonBattleRow();
+      if (firstRow && !(searchState.showingRecent && q)) {
+        event.preventDefault();
+        if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
+        selectRow(firstRow);
+        return;
+      }
+      if (q && (searchState.showingRecent || searchState.timer || searchState.inFlight)) {
+        event.preventDefault();
+        if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
+        runSearch(q).then(function () {
+          if (el.sPanel && el.sPanel.hidden) return;
+          const hit = firstNonBattleRow();
+          if (hit) selectRow(hit);
+        });
       }
     });
   }
   if (el.sBody) {
     el.sBody.addEventListener('click', function (event) {
       const row = event.target && event.target.closest ? event.target.closest('.sp-i') : null;
-      if (!row) return;
-      if (row.getAttribute('data-battle') === '1') {
-        closeSearch();
-        if (typeof onBattleLaunch === 'function') onBattleLaunch();
-        return;
-      }
-      onPickItem({
-        code: row.getAttribute('data-code'),
-        name: row.getAttribute('data-name'),
-        kind: row.getAttribute('data-kind'),
-      }, { pushRecent, closeSearch });
+      selectRow(row);
     });
   }
-  document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape') {
-      if (el.sPanel && !el.sPanel.hidden) closeSearch();
-      else closeSettings();
-    }
-  });
+  if (doc) {
+    doc.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        if (el.sPanel && !el.sPanel.hidden) closeSearch();
+        else closeSettings();
+      }
+    });
+  }
 
   return { openSearch, closeSearch, toggleSearch };
 }

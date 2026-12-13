@@ -646,6 +646,28 @@ def build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, An
     return _store._cached(key, lambda: _build_watchlist(ctx, mode, owner=owner), ttl, ctx=ctx)
 
 
+def _search_global_symbols(ctx: Any, keyword: str, limit: int) -> List[Dict[str, Any]]:
+    if _store._is_sim_replay(ctx):
+        return []
+    try:
+        facade = getattr(ctx, "quotes", None)
+    except Exception:  # noqa: BLE001
+        facade = None
+    fn = getattr(facade, "search_global_symbols", None) if facade is not None else None
+    if not callable(fn):
+        return []
+    try:
+        rows = fn(keyword, limit=limit)
+    except TypeError:
+        try:
+            rows = fn(keyword)
+        except Exception:  # noqa: BLE001
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    return list(rows) if isinstance(rows, (list, tuple)) else []
+
+
 def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
     keyword = str(q or "").strip()
     if not keyword:
@@ -658,6 +680,7 @@ def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
 
     names, etfs = _store._search_index(ctx)
     stocks: List[Dict[str, Any]] = []
+    seen_codes: set[str] = set()
     for code6, name in names.items():
         code6 = str(code6)
         sfx = suffix_of(code6)
@@ -665,7 +688,9 @@ def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
             continue
         nm = str(name or "")
         if (kl in code6.lower()) or (kl in nm.lower()):
-            stocks.append({"code": "%s.%s" % (code6, sfx), "name": nm, "type": "stock"})
+            full_code = "%s.%s" % (code6, sfx)
+            seen_codes.add(full_code.upper())
+            stocks.append({"code": full_code, "name": nm, "type": "stock"})
     for code6, name in etfs.items():
         code6 = str(code6)
         sfx = suffix_of(code6)
@@ -673,10 +698,68 @@ def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
             continue
         nm = str(name or "")
         if (kl in code6.lower()) or (kl in nm.lower()):
-            stocks.append({"code": "%s.%s" % (code6, sfx), "name": nm, "type": "etf"})
-    stocks.sort(key=lambda x: (0 if (x["code"].lower().startswith(kl)
-                                     or x["name"].lower().startswith(kl)) else 1,
-                               len(x["name"] or ""), x["code"]))
+            full_code = "%s.%s" % (code6, sfx)
+            seen_codes.add(full_code.upper())
+            stocks.append({"code": full_code, "name": nm, "type": "etf"})
+
+    global_meta: Dict[str, Tuple[int, bool, str]] = {}
+    for g_idx, raw in enumerate(_search_global_symbols(ctx, keyword, lim)):
+        if not isinstance(raw, dict):
+            continue
+        g_code = str(raw.get("code") or "").strip()
+        if not g_code:
+            continue
+        g_key = g_code.upper()
+        if g_key in seen_codes:
+            continue
+        seen_codes.add(g_key)
+        g_name = str(raw.get("name") or g_code).strip()
+        g_kind = str(raw.get("kind") or "外盘").strip() or "外盘"
+        global_meta[g_code] = (
+            g_idx,
+            bool(raw.get("exact")),
+            str(raw.get("ex_code") or "").strip().lower(),
+        )
+        stocks.append({"code": g_code, "name": g_name, "type": "stock", "kind": g_kind})
+
+    def _wl_rank(x: Dict[str, Any]):
+        code = x["code"]
+        cl = code.lower()
+        base = cl.rsplit(".", 1)[0] if cl.endswith((".sh", ".sz", ".bj", ".us", ".hk")) else cl
+        nl = str(x.get("name") or "").strip().lower()
+        g_info = global_meta.get(code)
+        if g_info is not None:
+            g_idx, g_exact, g_ex = g_info
+            hk_exact = (
+                x.get("kind") == "港股"
+                and kl.isdigit()
+                and 4 <= len(kl) <= 5
+                and base.isdigit()
+                and base.lstrip("0") == kl.lstrip("0")
+            )
+            is_exact = (
+                g_exact
+                or base == kl
+                or cl == kl
+                or (bool(g_ex) and g_ex == kl)
+                or nl == kl
+                or hk_exact
+            )
+            is_pref = (
+                base.startswith(kl)
+                or cl.startswith(kl)
+                or (bool(g_ex) and g_ex.startswith(kl))
+                or nl.startswith(kl)
+            )
+            tier = 0 if is_exact else (1 if is_pref else 2)
+            return (tier, 1, g_idx, code)
+
+        is_exact = (base == kl or cl == kl or nl == kl)
+        is_pref = (cl.startswith(kl) or nl.startswith(kl))
+        tier = 0 if is_exact else (1 if is_pref else 2)
+        return (tier, 0, len(x.get("name") or ""), code)
+
+    stocks.sort(key=_wl_rank)
     stocks = stocks[:lim]
 
     sectors: List[Dict[str, Any]] = []

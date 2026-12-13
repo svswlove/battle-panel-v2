@@ -174,6 +174,8 @@ def test_to_ts_code_and_name_lookup_global_fallback_without_ctx() -> None:
         "A_HXC": ("A_HXC", "金龙中国指数"),
         "CNY0": ("CNY0", "富时A50期指"),
         "HSI": ("HSI", "恒生指数"),
+        "HZ5017": ("HZ5017", "恒生科技指数"),
+        "B_DAX": ("B_DAX", "德国DAX"),
     }
     for raw, (canon, cname) in expected.items():
         assert wl_store._to_ts_code(raw) == canon
@@ -184,6 +186,26 @@ def test_to_ts_code_and_name_lookup_global_fallback_without_ctx() -> None:
 
     assert wl_store._to_ts_code("%5EN225") == "^N225"
     assert wl_store._to_ts_code("NQ%3DF") == "NQ=F"
+    # 美股 / 港股规范码无 ctx 正则兜底
+    assert wl_store._to_ts_code("NVDA.US") == "NVDA.US"
+    assert wl_store._to_ts_code("nvda.us") == "NVDA.US"
+    assert wl_store._to_ts_code("AMD.US") == "AMD.US"
+    assert wl_store._to_ts_code("US:amd") == "AMD.US"
+    assert wl_store._to_ts_code("BRK.B.US") == "BRK.B.US"
+    assert wl_store._to_ts_code("0700.HK") == "00700.HK"
+    assert wl_store._to_ts_code("00700.hk") == "00700.HK"
+    assert wl_store._to_ts_code("HK:0700") == "00700.HK"
+    assert wl_store._resolve_global_index("NVDA.US") == {"code": "NVDA.US", "name": "NVDA", "kind": "美股"}
+    assert wl_store._resolve_global_index("0700.HK") == {"code": "00700.HK", "name": "00700.HK", "kind": "港股"}
+    # A 股及非法码行为 100% 不变
+    assert wl_store._to_ts_code("600519") == "600519.SH"
+    assert wl_store._to_ts_code("600519.SH") == "600519.SH"
+    assert wl_store._to_ts_code("159915") == "159915.SZ"
+    assert wl_store._to_ts_code("920992") == "920992.BJ"
+    assert wl_store._to_ts_code("12345") is None
+    assert wl_store._to_ts_code("123.HK") is None
+    assert wl_store._to_ts_code("123456.HK") is None
+    assert wl_store._to_ts_code("123456.US") is None
     assert wl_store._to_ts_code("abc") is None
     assert wl_store._to_ts_code("^NOPE") is None
     assert wl_store._to_ts_code("700000") is None
@@ -322,3 +344,133 @@ def test_global_quotes_sealed_in_sim_replay_and_tolerant_to_ex_errors(tmp_path: 
     by_code = {x["code"]: x for x in body2["items"] if x["kind"] == "stock"}
     assert by_code["^N225"]["quote"] is None
     assert by_code["603629.SH"]["quote"]["price"] == 84.0
+
+
+def test_us_hk_search_add_state_quotes_remove_and_replay_seal(tmp_path: Path) -> None:
+    """自选页内搜 英伟达/AMD/腾讯/中芯国际/比亚迪 并一键加入 .US/.HK 自选、查价、移除及回放封存。"""
+    backend._reset_cache()
+    backend._reset_disk_state()
+
+    search_table = {
+        "英伟达": [
+            {"code": "NVDA.US", "name": "英伟达", "kind": "美股", "market": 74, "ex_code": "NVDA", "exact": True},
+            {"code": "NVDL.US", "name": "2倍做多NVDA ETF", "kind": "美股", "market": 74, "ex_code": "NVDL", "exact": False},
+        ],
+        "amd": [
+            {"code": "AMD.US", "name": "超威半导体", "kind": "美股", "market": 74, "ex_code": "AMD", "exact": True},
+            {"code": "AMDL.US", "name": "2倍做多AMD ETF", "kind": "美股", "market": 74, "ex_code": "AMDL", "exact": False},
+        ],
+        "腾讯": [
+            {"code": "00700.HK", "name": "腾讯控股", "kind": "港股", "market": 31, "ex_code": "00700", "exact": False},
+        ],
+        "中芯国际": [
+            {"code": "00981.HK", "name": "中芯国际", "kind": "港股", "market": 31, "ex_code": "00981", "exact": True},
+        ],
+        "比亚迪": [
+            {"code": "01211.HK", "name": "比亚迪股份", "kind": "港股", "market": 31, "ex_code": "01211", "exact": True},
+        ],
+    }
+    search_calls: List[str] = []
+
+    quotes = _GlobalAwareQuotes(
+        {
+            "NVDA.US": {
+                "code": "NVDA.US", "ex_code": "NVDA", "name": "英伟达",
+                "price": 138.25, "prev_close": 135.0, "change_pct": 2.4074,
+                "asof": "2026-12-11", "source": "eltdx:ex",
+            },
+            "AMD.US": {
+                "code": "AMD.US", "ex_code": "AMD", "name": "超威半导体",
+                "price": 142.8, "prev_close": 140.0, "change_pct": 2.0,
+                "asof": "2026-12-11", "source": "eltdx:ex",
+            },
+            "00700.HK": {
+                "code": "00700.HK", "ex_code": "00700", "name": "腾讯控股",
+                "price": 418.6, "prev_close": 410.0, "change_pct": 2.0976,
+                "asof": "2026-12-11", "source": "eltdx:ex",
+            },
+        },
+        daily={"sh603629": [_Bar("20261210", 80.0), _Bar("20261211", 84.0)]},
+    )
+    quotes.search_global_symbols = lambda q, *, limit=20: (  # type: ignore[attr-defined]
+        search_calls.append(str(q)) or [dict(x) for x in search_table.get(str(q).strip().lower(), [])][:limit]
+    )
+
+    ctx = _MiniCtx(tmp_path / "live_us_hk", _base_doc(), quotes=quotes, replay=False)
+    ctx.json_read = lambda name: (  # type: ignore[method-assign]
+        {
+            "names": {
+                "603629": "利通电子",
+                "688981": "中芯国际",
+                "002594": "比亚迪",
+            },
+            "etfs": {"510300": "沪深300ETF"},
+        }
+        if name == "stock_names"
+        else (_ for _ in ()).throw(FileNotFoundError(name))
+    )
+    client = _client(ctx)
+
+    # 1) /api/p/watchlist/search 合入美港股且保持 A 股既有 {"code", "name", "type"} 契约
+    s_nvda = client.post("/api/p/watchlist/search", json={"q": "英伟达"}).json()["stocks"]
+    assert s_nvda[0] == {"code": "NVDA.US", "name": "英伟达", "type": "stock", "kind": "美股"}
+    assert s_nvda[1]["code"] == "NVDL.US"
+
+    s_amd = client.get("/api/p/watchlist/search", params={"q": "AMD"}).json()["stocks"]
+    assert s_amd[0] == {"code": "AMD.US", "name": "超威半导体", "type": "stock", "kind": "美股"}
+
+    s_tx = client.post("/api/p/watchlist/search", json={"q": "腾讯"}).json()["stocks"]
+    assert s_tx[0] == {"code": "00700.HK", "name": "腾讯控股", "type": "stock", "kind": "港股"}
+
+    # 同名 A+H：A 股排第 1（保持 3 键），港股紧随第 2（带 kind="港股"）
+    s_smic = client.post("/api/p/watchlist/search", json={"q": "中芯国际"}).json()["stocks"]
+    assert [x["code"] for x in s_smic[:2]] == ["688981.SH", "00981.HK"]
+    assert set(s_smic[0]) == {"code", "name", "type"}
+    assert s_smic[1] == {"code": "00981.HK", "name": "中芯国际", "type": "stock", "kind": "港股"}
+
+    s_byd = client.post("/api/p/watchlist/search", json={"q": "比亚迪"}).json()["stocks"]
+    assert [x["code"] for x in s_byd[:2]] == ["002594.SZ", "01211.HK"]
+
+    # 2) add (.US / 4位 .HK 自动补零) -> state -> enriched -> remove
+    r1 = client.post("/api/p/watchlist/add", json={"kind": "stock", "code": "NVDA.US", "name": "英伟达"}).json()
+    assert r1["ok"] is True and r1["code"] == "NVDA.US"
+    r2 = client.post("/api/p/watchlist/add", json={"kind": "stock", "code": "US:amd", "name": "超威半导体"}).json()
+    assert r2["ok"] is True and r2["code"] == "AMD.US"
+    r3 = client.post("/api/p/watchlist/add", json={"kind": "stock", "code": "0700.HK", "name": "腾讯控股"}).json()
+    assert r3["ok"] is True and r3["code"] == "00700.HK"
+
+    for raw_q, canon in (("NVDA.US", "NVDA.US"), ("us:amd", "AMD.US"), ("0700.HK", "00700.HK"), ("00700.HK", "00700.HK")):
+        st = client.get("/api/p/watchlist/state", params={"kind": "stock", "code": raw_q}).json()
+        assert st["watched"] is True and st["code"] == canon
+
+    backend._reset_cache()
+    enr = client.get("/api/p/watchlist/enriched").json()
+    by_code = {x["code"]: x for x in enr["items"] if x["kind"] == "stock"}
+    assert by_code["NVDA.US"]["name"] == "英伟达" and by_code["NVDA.US"]["quote"]["price"] == 138.25
+    assert by_code["AMD.US"]["name"] == "超威半导体" and by_code["AMD.US"]["quote"]["price"] == 142.8
+    assert by_code["00700.HK"]["name"] == "腾讯控股" and by_code["00700.HK"]["quote"]["price"] == 418.6
+    assert all(c == "603629.SH" for c in quotes.normalize_calls), "美港股绝不混入 A 股 normalize"
+
+    for rm_code in ("NVDA.US", "AMD.US", "0700.HK"):
+        rm = client.post("/api/p/watchlist/remove", json={"code": rm_code}).json()
+        assert rm["ok"] is True and rm["removed"] == 1
+        st = client.get("/api/p/watchlist/state", params={"kind": "stock", "code": rm_code}).json()
+        assert st["watched"] is False
+
+    # 3) 回放态封存：watchlist/search 不调 search_global_symbols，enriched 不调 global_ex_quote
+    search_calls.clear()
+    quotes.global_quote_calls.clear()
+    replay_doc = _base_doc()
+    replay_doc["items"].append({
+        "kind": "stock", "code": "NVDA.US", "name": "英伟达",
+        "added_at": "2026-12-10 09:30:00", "order": 1, "group": "stock_default",
+    })
+    rctx = _MiniCtx(tmp_path / "replay_us_hk", replay_doc, quotes=quotes, replay=True)
+    rclient = _client(rctx)
+    r_search = rclient.post("/api/p/watchlist/search", json={"q": "英伟达"}).json()
+    assert r_search["stocks"] == []
+    assert search_calls == []
+    r_enr = rclient.get("/api/p/watchlist/enriched").json()
+    nvda_row = next(x for x in r_enr["items"] if x["code"] == "NVDA.US")
+    assert nvda_row["quote"] is None
+    assert quotes.global_quote_calls == []
