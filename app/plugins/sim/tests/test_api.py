@@ -58,21 +58,30 @@ def test_all_live_universe_and_discipline_api_endpoints(tmp_path: Path, monkeypa
     assert created.status_code == 200 and created.json()["universe"]["initial_cash"] == 200000.0
     u2 = created.json()["universe"]["uid"]
 
-    # 2. 下单预演 + 违纪冷静期拦截（无止损裸奔 -> needs_confirm=True）
-    prev = client.post(
+    # 2. 常规无事前止损买入（10% 仓位）不再被 NO_STOP_LOSS 阻断，直接成交
+    prev_ok = client.post(
         f"/api/p/sim/universe/{u2}/order/preview",
         json={"ts_code": "000858.SZ", "side": "BUY", "qty": 200, "order_type": "market"},
     )
-    assert prev.status_code == 200 and prev.json()["requires_cooldown"] is True
+    assert prev_ok.status_code == 200 and prev_ok.json()["requires_cooldown"] is False
+    assert "NO_STOP_LOSS" not in prev_ok.json()["discipline"]["flag_codes"]
+
+    # 极端风控（单票重仓 >35%，800股 * 100 = 40%）仍触发冷却拦截
+    prev_bad = client.post(
+        f"/api/p/sim/universe/{u2}/order/preview",
+        json={"ts_code": "000858.SZ", "side": "BUY", "qty": 800, "order_type": "market"},
+    )
+    assert prev_bad.status_code == 200 and prev_bad.json()["requires_cooldown"] is True
+    assert "OVER_CONCENTRATED" in prev_bad.json()["discipline"]["flag_codes"]
 
     blocked = client.post(
         f"/api/p/sim/universe/{u2}/order",
-        json={"ts_code": "000858.SZ", "side": "BUY", "qty": 200, "order_type": "market"},
+        json={"ts_code": "000858.SZ", "side": "BUY", "qty": 800, "order_type": "market"},
     )
     assert blocked.status_code == 200
     assert blocked.json()["ok"] is False and blocked.json()["needs_confirm"] is True
 
-    # 3. 设好 1R 止损合规下单（直接成交）
+    # 3. 不填事前止损直接合规下单（一键成交）
     filled = client.post(
         f"/api/p/sim/universe/{u2}/order",
         json={
@@ -80,7 +89,6 @@ def test_all_live_universe_and_discipline_api_endpoints(tmp_path: Path, monkeypa
             "side": "BUY",
             "qty": 200,
             "order_type": "market",
-            "stop_loss_1r": 95.0,
             "logic_tag": "突破先锋",
             "mood_tag": "冷静",
         },

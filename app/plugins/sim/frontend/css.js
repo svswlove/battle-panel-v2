@@ -20,21 +20,21 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
 .sim-accent{color:var(--accent-ink,var(--accent))}
 .sim-flat,.sim-muted{color:var(--dim)}
 
-/* 顶部紧凑指挥条 & 3-Tab 导航 */
+/* 顶部紧凑指挥条 & 4-Tab 导航 */
 .sim-topbar{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
-  padding:8px 12px;border-radius:var(--radius-md);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:5px 10px;border-radius:var(--radius-md);
   background:linear-gradient(112deg,color-mix(in srgb,var(--accent) 12%,var(--card2)),var(--card) 68%);
   border:1px solid color-mix(in srgb,var(--accent) 24%,var(--line));
   box-shadow:var(--shadow-card),var(--card-hairline);
 }
-.sim-topbar-l{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
-.sim-topbar-title{margin:0;font-size:0.96rem;font-weight:750;color:var(--fg-strong);letter-spacing:.01em;white-space:nowrap}
+.sim-topbar-l{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.sim-topbar-title{margin:0;font-size:0.88rem;font-weight:750;color:var(--fg-strong);letter-spacing:.01em;white-space:nowrap}
 .sim-topbar-r{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
-.sim-tabs{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.sim-tabs{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .sim-root button.sim-tab,.sim-tab{
-  display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:var(--radius-pill);
-  border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;font-size:0.78rem;font-weight:550;
+  display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:var(--radius-pill);
+  border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;font-size:0.76rem;font-weight:550;
   cursor:pointer;white-space:nowrap;
   transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
 }
@@ -42,7 +42,6 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
 .sim-root button.sim-tab:active,.sim-tab:active{transform:scale(.97)}
 .sim-root button.sim-tab.on,.sim-tab.on{background:var(--accent-solid,var(--accent));border-color:var(--accent-solid,var(--accent));color:var(--accent-on);font-weight:650}
 .sim-tab-badge{font-size:0.64rem;padding:0 5px;border-radius:var(--radius-pill);background:color-mix(in srgb,currentColor 14%,transparent);color:currentColor;font-family:var(--font-mono)}
-.sim-tab-kbd{font-size:0.62rem;padding:1px 4px;border-radius:var(--radius-sm);color:currentColor;opacity:.76;background:color-mix(in srgb,currentColor 10%,transparent);font-family:var(--font-mono)}
 
 .sim-replay-banner{
   display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
@@ -149,23 +148,23 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
 @keyframes simSpin{to{transform:rotate(360deg)}}
 .sim-empty-inline{padding:16px 12px;text-align:center;color:var(--dim);font-size:0.75rem}
 
-/* 模式二：嵌入式原生 K线 v2 训练道场 + 右侧控制台 */
-.sim-dojo-shell{display:flex;flex-direction:column;gap:8px;min-width:0}
-.sim-dojo-bar{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
-  padding:6px 10px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line);font-size:0.73rem;
-}
+/* 模式二：嵌入式原生 K线 v2 训练道场 + 右侧极简零滚动控制台 */
+.sim-dojo-shell{display:flex;flex-direction:column;gap:0;min-width:0}
 .sim-dojo-kline-wrap{
-  position:relative;width:100%;height:calc(100vh - var(--sim-hud-h,0px) - 166px);min-height:520px;
+  position:relative;width:100%;height:calc(100vh - var(--sim-hud-h,0px) - 116px);min-height:540px;
   border-radius:var(--radius-md);overflow:hidden;background:var(--bg);
 }
-.sim-dc{display:flex;flex-direction:column;gap:8px;padding:9px;font-size:0.74rem;color:var(--fg)}
-.sim-dc-sec{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line)}
-.sim-dc-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:0.72rem;font-weight:700;color:var(--fg-strong)}
-.sim-dc-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.sim-dc{display:flex;flex-direction:column;gap:6px;padding:7px;font-size:0.73rem;color:var(--fg)}
+.sim-dc-sec{display:flex;flex-direction:column;gap:5px;padding:6px 8px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line)}
+.sim-dc-top{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:nowrap;min-width:0}
+.sim-dc-top-l{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
+.sim-dc-top-r{display:flex;align-items:center;gap:4px;flex:none}
+.sim-dc-picker{display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px dashed var(--line)}
+.sim-dc-picker[hidden]{display:none}
+.sim-dc-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:0.71rem;font-weight:700;color:var(--fg-strong)}
+.sim-dc-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .sim-dc-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
 .sim-dc-grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
-.sim-dc-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
 .sim-dc-seg2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
 .sim-dc-search{position:relative;flex:1;min-width:0}
 .sim-dc-search .sim-inp{width:100%}
@@ -181,21 +180,27 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
 }
 .sim-dc button.sim-dc-dd-row:hover,.sim-dc-dd-row:hover{background:var(--accent-bg);color:var(--fg-strong)}
 .sim-dc-tbox{
-  padding:7px 8px;border-radius:var(--radius-sm);
+  padding:5px 7px;border-radius:var(--radius-sm);
   background:color-mix(in srgb,var(--warn) 12%,var(--card2));border:1px solid color-mix(in srgb,var(--warn) 44%,var(--line));
-  display:flex;flex-direction:column;gap:4px;font-size:0.71rem;
+  display:flex;flex-direction:column;gap:3px;font-size:0.69rem;
 }
-.sim-dc-kpi{display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:6px 7px;border-radius:var(--radius-sm);background:var(--card2);font-size:0.71rem}
-.sim-dc-cond{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:4px 7px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.7rem}
-.sim-dc-det{border:1px solid var(--line-soft);border-radius:var(--radius-sm);background:var(--card2);padding:5px 7px}
-.sim-dc-det summary{cursor:pointer;font-size:0.71rem;font-weight:600;color:var(--dim);user-select:none}
-.sim-dc-det[open] summary{color:var(--fg-strong);margin-bottom:6px}
+.sim-dc-tbox[hidden]{display:none}
+.sim-dc-kpi{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px;padding:6px 7px;border-radius:var(--radius-sm);background:var(--card2);font-size:0.7rem;line-height:1.35}
+.sim-dc-kpi-lbl{font-size:0.65rem;color:var(--dim)}
+.sim-dc-conds{display:flex;flex-direction:column;gap:3px}
+.sim-dc-cond{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:3px 6px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.69rem}
+.sim-dc-hint{font-size:0.66rem;color:var(--dim);line-height:1.35}
+.sim-dc-det{border:1px solid var(--line-soft);border-radius:var(--radius-sm);background:var(--card2);padding:4px 7px}
+.sim-dc-det summary{cursor:pointer;font-size:0.7rem;font-weight:600;color:var(--dim);user-select:none}
+.sim-dc-det[open] summary{color:var(--fg-strong);margin-bottom:5px}
 .sim-dc-rev{
-  display:flex;flex-direction:column;gap:7px;padding:9px;border-radius:var(--radius-md);
+  display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:var(--radius-md);
   background:linear-gradient(135deg,color-mix(in srgb,var(--up) 10%,var(--card2)),color-mix(in srgb,var(--accent) 8%,var(--card)));
   border:1px solid color-mix(in srgb,var(--accent) 42%,var(--line));
 }
-.sim-dc-turbo{padding:1px 6px;border-radius:var(--radius-pill);background:var(--warn-solid,var(--warn));color:var(--warn-on);font-size:0.65rem;font-weight:700}
+.sim-dc-turbo{padding:1px 6px;border-radius:var(--radius-pill);background:var(--warn-solid,var(--warn));color:var(--warn-on);font-size:0.64rem;font-weight:700}
+.sim-dc-turbo[hidden]{display:none}
+.sim-dc-trade-btn{padding:6px 6px;font-size:0.74rem;font-weight:700}
 
 /* 仪表盘纸面模式融合条（dashboard_slot） */
 .sim-dash-strip{

@@ -49,6 +49,7 @@ except ImportError:  # pragma: no cover
 
 __all__ = [
     "SimMarketData",
+    "build_instant_exec_bar",
     "date8_to_iso",
     "norm_date8",
     "parse_hhmm",
@@ -98,6 +99,91 @@ def parse_hhmm(time_val: Any) -> int:
 
 def _fmt_hhmm(hhmm: int) -> str:
     return f"{hhmm // 100:02d}:{hhmm % 100:02d}"
+
+
+def _norm_hms_sec(time_val: Any, default: str = "15:00:00") -> str:
+    """时间值 → 精确到秒的 'HH:MM:SS'（供集合竞价秒级防未来截断）。"""
+    if time_val is None:
+        return default
+    if isinstance(time_val, (int, float)) and not isinstance(time_val, bool):
+        hm = parse_hhmm(time_val)
+        hh, mm = max(0, min(23, hm // 100)), max(0, min(59, hm % 100))
+        return f"{hh:02d}:{mm:02d}:00"
+    s = str(time_val).strip()
+    if not s:
+        return default
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            hh = max(0, min(23, int(parts[0])))
+            mm = max(0, min(59, int(parts[1]))) if len(parts) > 1 else 0
+            ss = max(0, min(59, int(parts[2][:2]))) if len(parts) > 2 and parts[2][:2].isdigit() else 0
+            return f"{hh:02d}:{mm:02d}:{ss:02d}"
+        except ValueError:
+            return default
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) >= 6:
+        hh, mm, ss = int(digits[:2]), int(digits[2:4]), int(digits[4:6])
+        return f"{max(0, min(23, hh)):02d}:{max(0, min(59, mm)):02d}:{max(0, min(59, ss)):02d}"
+    hm = parse_hhmm(s)
+    hh, mm = max(0, min(23, hm // 100)), max(0, min(59, hm % 100))
+    return f"{hh:02d}:{mm:02d}:00"
+
+
+def build_instant_exec_bar(
+    pack: dict[str, Any],
+    cur_time: str | int | None = None,
+) -> dict[str, Any] | None:
+    """构造盘中即时下单撮合用的当前时刻 Bar（严禁拿全天累计 today_bar 历史高低倒流撮合）。"""
+    if not isinstance(pack, dict):
+        return None
+    intra_bars = pack.get("intraday_bars") or []
+    today_bar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
+    if not isinstance(today_bar, dict):
+        return None
+    cur_hm = parse_hhmm(cur_time) if cur_time is not None else parse_hhmm(pack.get("as_of_time"))
+    if intra_bars:
+        last_m = intra_bars[-1]
+        if isinstance(last_m, dict) and int(last_m.get("hhmm") or 0) == cur_hm:
+            return dict(last_m)
+        if isinstance(last_m, dict):
+            px = float(last_m.get("close") or 0.0)
+            if px > 0:
+                return {
+                    "trade_date": today_bar.get("trade_date"),
+                    "hhmm": cur_hm,
+                    "time": _fmt_hhmm(cur_hm),
+                    "open": px,
+                    "high": px,
+                    "low": px,
+                    "close": px,
+                    "raw_open": px,
+                    "raw_high": px,
+                    "raw_low": px,
+                    "raw_close": px,
+                    "vol_lots": float(last_m.get("vol_lots") or 0.0),
+                    "volume": float(last_m.get("volume") or 0.0),
+                    "amount": float(last_m.get("amount") or 0.0),
+                }
+    px = float(pack.get("last_price") or today_bar.get("raw_close") or today_bar.get("close") or 0.0)
+    if px <= 0:
+        return None
+    return {
+        "trade_date": today_bar.get("trade_date"),
+        "hhmm": cur_hm,
+        "time": _fmt_hhmm(cur_hm),
+        "open": px,
+        "high": px,
+        "low": px,
+        "close": px,
+        "raw_open": px,
+        "raw_high": px,
+        "raw_low": px,
+        "raw_close": px,
+        "vol_lots": float(today_bar.get("vol_lots") or 0.0),
+        "volume": float(today_bar.get("volume") or 0.0),
+        "amount": float(today_bar.get("amount") or 0.0),
+    }
 
 
 def _code6(ts_code: str) -> str:
@@ -542,6 +628,43 @@ class SimMarketData:
             "bars": bars,
         }
 
+    def get_auction_series(
+        self,
+        ts_code: str,
+        date8: str,
+        as_of_time: str | int | None = "15:00:00",
+        session_id: str = "default",
+    ) -> list[dict[str, Any]]:
+        """获取 09:15–09:25 集合竞价序列（零落盘 + 秒级防未来截断 + 与 kline 契约 100% 对齐）。"""
+        d8 = norm_date8(date8)
+        code = glb_to_ts(ts_code)
+        if not d8 or not code:
+            return []
+        hms = _norm_hms_sec(as_of_time, default="15:00:00")
+        # 09:15 之前零 RPC 直接返回空，严防盘前提前泄露
+        if hms < "09:15:00":
+            return []
+        raw_pts = self.mem_cache.get_auction_day(session_id, code, d8)
+        if not raw_pts:
+            return []
+        cutoff_hms = hms if hms < "09:26:00" else "09:25:59"
+        out: list[dict[str, Any]] = []
+        for tl, px, mv, umv, udir in raw_pts:
+            if tl > cutoff_hms:
+                break
+            if not ("09:15:00" <= tl <= "09:25:59") or px <= 0:
+                continue
+            out.append({
+                "t": f"{d8} {tl}",
+                "price": px,
+                "matched": mv,
+                "volume": mv,
+                "amount": round(px * mv, 2),
+                "unmatched": umv,
+                "un_dir": udir,
+            })
+        return out
+
     def get_intraday_bars(
         self,
         ts_code: str,
@@ -750,9 +873,29 @@ class SimMarketData:
                 last5 = b5[-1]
                 first5 = b5[0]
                 up_m = int(round(float(last5["close"])))
-                flat_m = int(round(float(last5["low"])))
-                # 09:31 首根 high 通常是全A总家数（约 5400~5600）
+                # 09:31 首根 high 通常是全A总家数（约 5400~5600）；minutes.history 时 prev_close = total/2
                 cand_tot = max(int(round(float(first5["high"]))), int(prev.get("total") or 0))
+                if m5.get("freq") == "1m_hist" and m5.get("prev_close"):
+                    cand_tot = max(cand_tot, int(round(2.0 * float(m5["prev_close"]))))
+                # 14:58–14:59 尾盘竞价冻结时 sh880005 出现 o==h==l==c==上涨家数，必须延续上一有效 flat
+                flat_m = 0
+                if m5.get("freq") != "1m_hist":
+                    last_valid_flat: int | None = None
+                    for bx in b5:
+                        bo, bh, bl, bc = (
+                            float(bx["open"]),
+                            float(bx["high"]),
+                            float(bx["low"]),
+                            float(bx["close"]),
+                        )
+                        is_frozen = (
+                            abs(bo - bh) <= 1e-6
+                            and abs(bh - bl) <= 1e-6
+                            and abs(bl - bc) <= 1e-6
+                        )
+                        if not is_frozen and (cand_tot <= 0 or bl < cand_tot * 0.2):
+                            last_valid_flat = int(round(bl))
+                    flat_m = last_valid_flat if last_valid_flat is not None else 0
                 if cand_tot < up_m + flat_m:
                     cand_tot = max(int(round(max(float(x["high"]) for x in b5))), up_m + flat_m)
                 down_m = max(0, cand_tot - up_m - flat_m) if cand_tot > 0 else None
@@ -770,9 +913,7 @@ class SimMarketData:
             if b6:
                 last6 = b6[-1]
                 today["limit_up"] = int(round(float(last6["close"])))
-                # 880006 1m 无独立跌停计数，盘中若无则置 0 防空值断裂
-                if today["limit_down"] is None:
-                    today["limit_down"] = 0
+                # 880006 1m 无独立跌停计数，盘中必须保持 None（绝不假填 0 以免污染恐慌度分母）
 
         return {
             "today": today,

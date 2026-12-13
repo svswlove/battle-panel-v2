@@ -511,3 +511,218 @@ def test_v2_dojo_intraday_zero_amount_avg_and_restore_self_heal(tmp_path: Path) 
     assert i_after["points"][0]["avg"] == pytest.approx(250.0, abs=0.05)
 
 
+def test_v3_dojo_t0_auction_blind_pending_and_time_clamp(tmp_path: Path) -> None:
+    """验证 V3 道场：分时 T+0 无限买卖、移除 split、竞价防未来与双盲脱敏、限价挂单不倒流撮合与入队补撮合、时间不倒流与午休钳位。"""
+    import types as _types
+
+    store, md, dates = _build_dojo_env(tmp_path)
+    target_d8 = dates[22]
+    ts_code = "300750.SZ"
+
+    # 写入精细 1m 分钟线（prev_close≈277.5，20% 跌停≈222.0）：09:35 低点 240.0，14:00 现价 280.0，14:05 震荡 278~285，14:10 回踩 248.0
+    d1m = md._get_parquet_dir("tdx_1m")  # noqa: SLF001
+    assert d1m is not None
+    pq.write_table(
+        pa.table({
+            "trade_date": pa.array([int(target_d8)] * 5, type=pa.int32()),
+            "hhmm": pa.array([931, 935, 1400, 1405, 1410], type=pa.int32()),
+            "open": pa.array([274.0, 268.0, 279.0, 280.0, 275.0], type=pa.float32()),
+            "high": pa.array([276.0, 270.0, 282.0, 285.0, 276.0], type=pa.float32()),
+            "low": pa.array([272.0, 240.0, 278.0, 278.0, 248.0], type=pa.float32()),
+            "close": pa.array([275.0, 245.0, 280.0, 282.0, 249.0], type=pa.float32()),
+            "vol_lots": pa.array([3000.0, 5000.0, 4000.0, 4000.0, 6000.0], type=pa.float32()),
+            "amount": pa.array([8.2e7, 1.25e8, 1.12e8, 1.13e8, 1.5e8], type=pa.float32()),
+        }),
+        d1m / f"{ts_code}.parquet",
+    )
+
+    # 注入竞价历史桩（含 09:15–09:25 与 14:57 尾盘竞价）
+    def _fake_hist(fn_name: str, *args: Any, **kwargs: Any) -> Any:
+        if fn_name == "auctions.series":
+            return _types.SimpleNamespace(points=[
+                _types.SimpleNamespace(time_label="09:15:00", price=229.0, matched_volume=300.0, unmatched_volume=50.0, unmatched_direction_raw=1),
+                _types.SimpleNamespace(time_label="09:20:00", price=230.0, matched_volume=500.0, unmatched_volume=20.0, unmatched_direction_raw=-1),
+                _types.SimpleNamespace(time_label="09:24:58", price=231.0, matched_volume=900.0, unmatched_volume=0.0, unmatched_direction_raw=0),
+                _types.SimpleNamespace(time_label="14:58:00", price=260.0, matched_volume=999.0, unmatched_volume=0.0, unmatched_direction_raw=0),
+            ])
+        return None
+
+    md.ctx.quotes = _types.SimpleNamespace(hist_call=_fake_hist)
+    md.mem_cache.trading_days_gap = lambda _d8: 5  # type: ignore[method-assign]
+
+    # 1. 误传 mode="split" 自动规范化，绝不返回 split；且分时自动启用 t_plus_zero=True
+    s_split = dojo.start_session(
+        store, md, mode="split", blind=True, ts_code=ts_code, start_date=target_d8, start_time="09:20:00", initial_cash=200000.0
+    )
+    assert s_split["train_mode"] != "split" and s_split["train_view"] != "split"
+    assert s_split["t_plus_zero"] is True
+    assert s_split["sim_time"] == "09:20:00"
+    st_sp = store.get_universe(s_split["uid"])
+    assert st_sp is not None and st_sp["rules"]["t_plus_zero"] is True
+
+    # 2. 双盲态盘前 09:20 集合竞价：截断至 09:20:00、价格缩放至 ~100 坐标系、日期脱敏不泄露真实 target_d8！
+    i_blind = dojo.build_dojo_intraday(st_sp, store, md)
+    assert i_blind["stale"] is False
+    assert len(i_blind["auction"]) == 2
+    assert all("09:15:00" <= a["t"][-8:] <= "09:20:00" for a in i_blind["auction"])
+    blob_auc = json.dumps(i_blind["auction"], ensure_ascii=False)
+    assert target_d8 not in blob_auc
+    assert abs(i_blind["auction"][0]["price"] - 229.0) > 50.0  # 已按 scale 缩放至 ~100 坐标
+
+    # 3. 明牌分时训练：验证默认 09:31 完整竞价 + T+0 连续买卖 + 无止损不拦截 + 防倒流撮合 + pending 入队补撮合 + 午休钳位
+    s_t0 = dojo.start_session(
+        store, md, mode="intraday", blind=False, ts_code=ts_code, start_date=target_d8, initial_cash=500000.0
+    )
+    uid = s_t0["uid"]
+    assert s_t0["t_plus_zero"] is True
+    assert s_t0["sim_time"] == "09:31:00"
+    st_t0 = store.get_universe(uid)
+    assert st_t0 is not None
+    i_open = dojo.build_dojo_intraday(st_t0, store, md)
+    assert len(i_open["auction"]) == 3  # 完整早盘 3 条，剔除 14:58 尾盘竞价
+
+    # T+0 同日买 -> 立刻全卖（无止损、高集中度也不返 needs_confirm=True）-> 再买再卖
+    b1 = dojo.place_dojo_order(uid, store, md, {"side": "BUY", "position_pct": 0.6, "order_type": "market"})
+    assert b1["ok"] is True and b1["needs_confirm"] is False and b1["status"] == "FILLED"
+    assert b1["session"]["position"]["available_qty"] == b1["session"]["position"]["qty"]
+    assert b1["session"]["position"]["t1_locked_qty"] == 0
+    s1 = dojo.place_dojo_order(uid, store, md, {"side": "SELL", "position_pct": 1.0, "order_type": "market"})
+    assert s1["ok"] is True and s1["status"] == "FILLED"
+    assert s1["session"]["position"] is None
+
+    # 午休钳位 & 防倒流测试：10:00 -> target 12:00 钳位至 11:30；11:30 -> target 12:00 钳位至 13:00
+    st_noon1 = dojo.step_session(uid, store, md, target_time="12:00:00")
+    assert st_noon1["session"]["sim_time"] == "11:30:00"
+    st_noon2 = dojo.step_session(uid, store, md, target_time="12:00:00")
+    assert st_noon2["session"]["sim_time"] == "13:00:00"
+
+    # 推进至 14:00（现价 280.0，但 09:35 曾探低 240.0），此时倒退 target_time="09:35:00" 必须禁止倒退
+    dojo.step_session(uid, store, md, target_time="14:00:00")
+    st_back = dojo.step_session(uid, store, md, target_time="09:35:00")
+    assert st_back["session"]["sim_time"] == "14:00:00"
+
+    # P0 #1 防时光倒流撮合 + pending_orders 入队：14:00 挂 250.0 限价买单绝不能被 09:35 的 240.0 成交！
+    lim_ord = dojo.place_dojo_order(uid, store, md, {"side": "BUY", "qty": 200, "order_type": "limit", "price": 250.0})
+    assert lim_ord["ok"] is True and lim_ord["status"] == "PENDING", lim_ord
+    assert len(lim_ord["session"]["pending_orders"]) == 1
+    assert lim_ord["session"]["position"] is None
+
+    # 步进到 14:05（区间 bar 最低 278.0 > 250.0）：仍保持 PENDING
+    st_1405 = dojo.step_session(uid, store, md, target_time="14:05:00")
+    assert len(st_1405["session"]["pending_orders"]) == 1
+    assert st_1405["session"]["position"] is None
+
+    # 步进到 14:10（区间 bar 最低 248.0 <= 250.0）：自动补撮合成交并清空 pending_orders！
+    st_1410 = dojo.step_session(uid, store, md, target_time="14:10:00")
+    assert any(ev.get("type") == "pending_filled" for ev in st_1410["events"])
+    assert len(st_1410["session"]["pending_orders"]) == 0
+    assert st_1410["session"]["position"]["qty"] == 200
+
+    # 4. 日线 kline 训练保持严格 T+1（t_plus_zero=False，当日买入不可当日卖）
+    s_kline = dojo.start_session(
+        store, md, mode="kline", blind=False, ts_code=ts_code, start_date=target_d8, initial_cash=500000.0
+    )
+    assert s_kline["t_plus_zero"] is False
+    bk = dojo.place_dojo_order(s_kline["uid"], store, md, {"side": "BUY", "qty": 100, "order_type": "market"})
+    assert bk["ok"] is True and bk["session"]["position"]["available_qty"] == 0
+    sk = dojo.place_dojo_order(s_kline["uid"], store, md, {"side": "SELL", "qty": 100, "order_type": "market"})
+    assert sk["ok"] is False and sk["match"]["code"] == "INSUFFICIENT_T1_AVAILABLE"
+
+
+def test_v3_dojo_120_day_daily_window_and_natural_truncation(tmp_path: Path) -> None:
+    """验证日线道场放开至 120 日波段窗口、近端自然截断、反复波段交易与提前揭晓，同时保持分时/多票卡位默认不变。"""
+    # 1. 场景元数据：6 大单票日线场景均为 120 日，mainline_seat 保持 5 日
+    sc_map = {s["id"]: s for s in dojo.list_scenarios()}
+    for sid in ("random_blind", "ice_rebound", "mainline_divergence", "trend_hold", "high_fade", "mistake_retest"):
+        assert sc_map[sid]["default_days"] == 120
+    assert sc_map["mainline_seat"]["default_days"] == 5
+
+    # 2. 构造 260 个连续交易日的历史环境（支持 warmup>=60 + forward=120）
+    dates: list[str] = []
+    cur = _dt.date(2024, 1, 2)
+    while len(dates) < 260:
+        if cur.weekday() < 5:
+            dates.append(cur.strftime("%Y%m%d"))
+        cur += _dt.timedelta(days=1)
+
+    tp_db = tmp_path / "track_pool_260.db"
+    conn = sqlite3.connect(tp_db)
+    conn.execute("CREATE TABLE kline (ts_code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL, vol REAL, amount REAL)")
+    conn.execute("CREATE TABLE factor (ts_code TEXT, trade_date TEXT, qfq_scale REAL, qfq_offset REAL)")
+    conn.execute("CREATE TABLE corp_action (ts_code TEXT, event_date INTEGER, m REAL, c REAL)")
+    conn.execute(
+        "CREATE TABLE sentiment (trade_date TEXT, ts TEXT, stage TEXT, stage_note TEXT, zt_total REAL, "
+        "dt_total REAL, height REAL, lb2plus REAL, up_cnt REAL, down_cnt REAL, reseal_rate REAL, premium REAL)"
+    )
+    ts_code = "300750.SZ"
+    px = 180.0
+    for idx, d8 in enumerate(dates):
+        drift = 0.004 if (idx % 20) < 12 else -0.003
+        o = round(px, 2)
+        c = round(max(10.0, px * (1.0 + drift)), 2)
+        h = round(max(o, c) * 1.01, 2)
+        l = round(min(o, c) * 0.99, 2)
+        conn.execute("INSERT INTO kline VALUES (?,?,?,?,?,?,?,?)", (ts_code, d8, o, h, l, c, 2_000_000.0, 4e8))
+        conn.execute("INSERT INTO factor VALUES (?,?,?,?)", (ts_code, d8, 1.0, 0.0))
+        conn.execute("INSERT INTO sentiment VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (d8, "close", "发酵", "发酵", 60, 5, 4, 8, 2900, 2100, 70.0, 1.0))
+        px = c
+    conn.commit()
+    conn.close()
+
+    amv_db = tmp_path / "amv_board_260.db"
+    ca = sqlite3.connect(amv_db)
+    ca.execute("CREATE TABLE sector_daily (date TEXT, code TEXT, name TEXT, level TEXT, rank INTEGER, d1 REAL, d5 REAL, d20 REAL)")
+    ca.execute("CREATE TABLE stock_top (date TEXT, stock_code TEXT, name TEXT, amt REAL, sector_code TEXT)")
+    ca.commit()
+    ca.close()
+
+    d5m = tmp_path / "tdx_5m_260"
+    d1m = tmp_path / "tdx_1m_260"
+    d5m.mkdir()
+    d1m.mkdir()
+    rdir = tmp_path / "rev_260"
+    rdir.mkdir()
+    ctx = _DojoCtx(tmp_path / "out_260", {"track_pool.db": tp_db, "amv_board.db": amv_db}, {"tdx_5m": d5m, "tdx_1m": d1m}, rdir)
+    store = SimStore(ctx=ctx)
+    md = SimMarketData(ctx=ctx)
+
+    # 3. 日线随机抽题与指定标的均放开至 120 日
+    s_rand = dojo.start_session(store, md, scenario="random_blind", mode="kline", blind=True, seed=7)
+    assert s_rand["total_days"] == 120
+
+    s_exp = dojo.start_session(
+        store, md, scenario="random_blind", mode="free", blind=False, ts_code=ts_code, start_date=dates[80], initial_cash=500000.0
+    )
+    assert s_exp["total_days"] == 120
+    uid = s_exp["uid"]
+
+    # 连续做两轮波段并突破旧 20 日限制（推进至第 30 天仍可继续，且可随时提前揭晓）
+    b1 = dojo.place_dojo_order(uid, store, md, {"side": "BUY", "qty": 200, "order_type": "market"})
+    assert b1["ok"] is True
+    for _ in range(10):
+        dojo.step_session(uid, store, md, step="1d")
+    s1 = dojo.place_dojo_order(uid, store, md, {"side": "SELL", "qty": 200, "order_type": "market"})
+    assert s1["ok"] is True and s1["session"]["position"] is None
+    for _ in range(15):
+        dojo.step_session(uid, store, md, step="1d")
+    b2 = dojo.place_dojo_order(uid, store, md, {"side": "BUY", "qty": 200, "order_type": "market"})
+    assert b2["ok"] is True and b2["session"]["day_index"] == 26
+    assert b2["session"]["total_days"] == 120
+    rev = dojo.reveal_session(uid, store, md)
+    assert rev["session"]["revealed"] is True and rev["reveal"]["grade"] in ("S", "A", "B", "C", "D")
+
+    # 4. 手动指定较近 start_date（仅剩 12 个交易日 < 120）：自然截断为 12 天，不报错
+    s_near = dojo.start_session(
+        store, md, mode="free", blind=False, ts_code=ts_code, start_date=dates[-12]
+    )
+    assert s_near["total_days"] == 12
+
+    # 5. 分时训练保持原 20 日默认不变
+    s_intra = dojo.start_session(
+        store, md, mode="intraday", blind=False, ts_code=ts_code, start_date=dates[100]
+    )
+    assert s_intra["total_days"] == 20 and s_intra["t_plus_zero"] is True
+
+
+
+

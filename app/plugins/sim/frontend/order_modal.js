@@ -1,4 +1,4 @@
-// 模拟道场 · 统一极速下单票 & 3 秒违纪冷静期确认弹窗（模式一 / 模式三复用）
+// 模拟道场 · 统一极速下单票弹窗（模式一 / 模式三复用，无事前止损红线提示）
 import {
   LOGIC_TAGS, MOOD_TAGS, OVERRIDE_REASONS,
   emitToast, esc, extractErrorMessage, fmtMoney, fmtNum, normalizeCode, numOrNull,
@@ -24,6 +24,7 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
     busy = false;
     state = null;
     if (scrimEl) {
+      scrimEl.onclick = null;
       scrimEl.hidden = true;
       scrimEl.innerHTML = '';
     }
@@ -36,22 +37,12 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
     return numOrNull(state.refPrice) || 0;
   }
 
-  function calcRisk1R() {
-    const px = estPrice();
-    const sl = numOrNull(state && state.stopLoss);
-    const qty = Math.max(0, Math.floor(Number(state && state.qty) || 0));
-    if (!px || !sl || sl <= 0 || sl >= px) return null;
-    const pct = ((px - sl) / px) * 100;
-    const loss = (px - sl) * qty;
-    return { pct, loss };
-  }
-
   function applyRatio(ratio) {
     if (!state) return;
     if (state.side === 'SELL') {
       const avail = Math.max(0, Math.floor(Number(state.availQty) || 0));
       if (avail <= 0) {
-        emitToast('当前标的暂无 T+1 可卖股数');
+        emitToast('当前标的暂无可卖股数');
         return;
       }
       if (ratio >= 0.99) {
@@ -77,7 +68,6 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
   function buildPayload(extra) {
     const code = normalizeCode(state.tsCode);
     const px = numOrNull(state.price);
-    const sl = numOrNull(state.stopLoss);
     const effPx = px && px > 0 ? px : (state.orderType === 'limit' ? (numOrNull(state.refPrice) || null) : null);
     return Object.assign({
       ts_code: code,
@@ -90,7 +80,6 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       logic_tag: state.logicTag,
       tag: state.logicTag,
       mood_tag: state.moodTag,
-      stop_loss_1r: sl && sl > 0 ? sl : null,
       note: String(state.note || '').trim(),
       in_plan: state.logicTag !== '计划外试探',
     }, extra || {});
@@ -129,7 +118,7 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       btn.disabled = busy || left > 0 || !hasReason;
       btn.textContent = left > 0
         ? ('⏳ 冷静期倒计时 ' + left + 's…')
-        : '🚨 明知违规，仍强制下单';
+        : '确认继续下单';
     }
   }
 
@@ -192,11 +181,10 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
 
   function renderForm() {
     const isBuy = state.side === 'BUY';
-    const r1 = calcRisk1R();
     const px = estPrice();
     const estAmt = px > 0 ? px * Math.max(0, Number(state.qty) || 0) : 0;
     return '<div class="sim-modal" role="dialog" aria-modal="true" aria-label="极速下单票">'
-      + '<div class="sim-modal-hd"><h3>⚡ 极速下单票 · ' + esc(state.universeName || state.uid) + '</h3>'
+      + '<div class="sim-modal-hd"><h3>⚡ 极速下单 · ' + esc(state.universeName || state.uid) + '</h3>'
       + '<button type="button" class="sim-btn mini" data-act="close">✕ 关闭</button></div>'
       + '<div class="sim-side-seg">'
       + '<button type="button" class="sim-btn' + (isBuy ? ' buy' : '') + '" data-side="BUY">买入 BUY（红）</button>'
@@ -216,28 +204,21 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       + '<button type="button" class="sim-chip" data-ratio="0.5">1/2 仓</button>'
       + '<button type="button" class="sim-chip" data-ratio="1">全仓</button>'
       + (estAmt > 0 ? '<span class="sim-pill accent sim-mono">预估金额 ' + fmtMoney(estAmt) + '</span>' : '') + '</div>'
-      + (isBuy ? ('<div class="sim-field"><label><span>事前 1R 止损价（强烈建议设，避免裸奔违纪）</span>'
-        + '<span class="sim-mono ' + (r1 ? 'sim-warn' : 'sim-muted') + '">'
-        + (r1 ? ('1R 风险 -' + fmtNum(r1.pct, 2) + '% / 约 ' + fmtMoney(r1.loss)) : '未设有效止损') + '</span></label>'
-        + '<div style="display:flex;gap:6px"><input class="sim-inp sim-mono" style="flex:1" type="number" step="0.01" data-f="stopLoss" value="' + esc(state.stopLoss) + '" placeholder="低于买价的止损线" />'
-        + '<button type="button" class="sim-btn mini" data-sl-pct="0.95">-5%</button>'
-        + '<button type="button" class="sim-btn mini" data-sl-pct="0.93">-7%</button>'
-        + '<button type="button" class="sim-btn mini" data-sl-pct="0.90">-10%</button></div></div>') : '')
-      + '<div class="sim-field"><label><span>1 秒逻辑标签（自动存档决策上下文）</span></label><div class="sim-chips-wrap">'
+      + '<div class="sim-field"><label><span>逻辑标签（可选记录）</span></label><div class="sim-chips-wrap">'
       + LOGIC_TAGS.map((t) => '<button type="button" class="sim-chip' + (state.logicTag === t.id ? ' on' : '') + '" data-logic="' + esc(t.id) + '" title="' + esc(t.hint) + '">' + esc(t.label) + '</button>').join('')
       + '</div></div>'
-      + '<div class="sim-field"><label><span>当下心理状态（驱动 Tiltmeter 上头曲线）</span></label><div class="sim-chips-wrap">'
+      + '<div class="sim-field"><label><span>当下心理状态（可选记录）</span></label><div class="sim-chips-wrap">'
       + MOOD_TAGS.map((m) => {
         const cls = state.moodTag === m.id ? (m.tone === 'bad' ? ' on-bad' : (m.tone === 'warn' ? ' on-warn' : ' on')) : '';
         return '<button type="button" class="sim-chip' + cls + '" data-mood="' + esc(m.id) + '">' + esc(m.label) + '</button>';
       }).join('')
       + '</div></div>'
       + '<div class="sim-field"><label><span>一句话理由（可选）</span></label>'
-      + '<input class="sim-inp" data-f="note" value="' + esc(state.note) + '" placeholder="如：主线分歧回踩五日线，跌破前低认赔" /></div>'
+      + '<input class="sim-inp" data-f="note" value="' + esc(state.note) + '" placeholder="如：主线分歧回踩五日线试仓" /></div>'
       + '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">'
       + '<button type="button" class="sim-btn" data-act="close">取消</button>'
       + '<button type="button" class="sim-btn ' + (isBuy ? 'buy' : 'sell') + '" data-act="submit"' + (busy ? ' disabled' : '') + '>'
-      + (busy ? '纪律审计与撮合中…' : (isBuy ? '⚡ 确认买入（纪律直检）' : '⚡ 确认卖出')) + '</button></div></div>';
+      + (busy ? '委托撮合中…' : (isBuy ? '⚡ 确认买入' : '⚡ 确认卖出')) + '</button></div></div>';
   }
 
   function renderCooldown() {
@@ -247,26 +228,26 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
     const total = state.cooldownTotal || 3;
     const offset = (RING_C * (1 - (total > 0 ? left / total : 0))).toFixed(1);
     const hasReason = String(state.overrideReason || '').trim().length >= 2;
-    return '<div class="sim-modal is-cooldown" role="alertdialog" aria-modal="true" aria-label="违纪冷静期确认">'
-      + '<div class="sim-modal-hd"><h3 class="sim-danger">🚨 纪律审计官拦截 · 3 秒违纪冷静期</h3>'
+    return '<div class="sim-modal is-cooldown" role="alertdialog" aria-modal="true" aria-label="风控复核确认">'
+      + '<div class="sim-modal-hd"><h3 class="sim-danger">⚠ 仓位风控复核</h3>'
       + '<button type="button" class="sim-btn mini" data-act="back-edit">↩ 返回修改</button></div>'
       + '<div class="sim-cool-ring-wrap"><div class="sim-cool-ring">'
       + '<svg viewBox="0 0 60 60"><circle class="bg" cx="30" cy="30" r="' + RING_R + '"/>'
       + '<circle class="fg" cx="30" cy="30" r="' + RING_R + '" stroke-dasharray="' + RING_C.toFixed(1) + '" stroke-dashoffset="' + offset + '"/></svg>'
       + '<span class="sim-cool-sec">' + (left > 0 ? (left + 's') : '✓') + '</span></div>'
-      + '<div style="min-width:0"><b class="sim-danger">检测到 ' + flags.length + ' 项交易纪律红线违规</b>'
-      + '<div class="sim-muted" style="font-size:0.73rem;margin-top:3px">本单将在账本中被永久盖章为「违纪单」并计入 Tiltmeter 上头曲线。请深呼吸 3 秒，确认是否仍要硬干。</div></div></div>'
+      + '<div style="min-width:0"><b class="sim-danger">检测到 ' + flags.length + ' 项仓位风控提示</b>'
+      + '<div class="sim-muted" style="font-size:0.73rem;margin-top:3px">确认是否按原委托继续提交，或返回调整委托仓位。</div></div></div>'
       + '<ul class="sim-viol-list">'
       + flags.map((f) => '<li class="sim-viol-item"><b>[' + esc(f.label || f.code) + ']</b> ' + esc(f.detail || '') + '</li>').join('')
       + '</ul>'
-      + '<div class="sim-field"><label><span>必须选择或写明「明知违规，仍强行下单」的理由：</span></label>'
+      + '<div class="sim-field"><label><span>补充备注原因（至少 2 字）：</span></label>'
       + '<div class="sim-chips-wrap">'
       + OVERRIDE_REASONS.map((r) => '<button type="button" class="sim-chip' + (state.overrideReason === r ? ' on-warn' : '') + '" data-oreason="' + esc(r) + '">' + esc(r) + '</button>').join('')
-      + '</div><input class="sim-inp" data-f="overrideReason" value="' + esc(state.overrideReason) + '" placeholder="输入至少 2 字的强行理由以解锁提交…" /></div>'
+      + '</div><input class="sim-inp" data-f="overrideReason" value="' + esc(state.overrideReason) + '" placeholder="输入备注原因以继续提交…" /></div>'
       + '<div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px">'
-      + '<button type="button" class="sim-btn primary" data-act="back-edit">🛡 返回设止损 / 降仓位</button>'
+      + '<button type="button" class="sim-btn primary" data-act="back-edit">↩ 返回调整委托</button>'
       + '<button type="button" class="sim-btn danger" data-act="force-submit"' + (busy || left > 0 || !hasReason ? ' disabled' : '') + '>'
-      + (left > 0 ? ('⏳ 冷静期倒计时 ' + left + 's…') : '🚨 明知违规，仍强制下单') + '</button></div></div>';
+      + (left > 0 ? ('⏳ 冷静期倒计时 ' + left + 's…') : '确认继续下单') + '</button></div></div>';
   }
 
   function render() {
@@ -291,22 +272,12 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       if (btn.dataset.logic) { state.logicTag = btn.dataset.logic; render(); return; }
       if (btn.dataset.mood) { state.moodTag = btn.dataset.mood; render(); return; }
       if (btn.dataset.oreason) { state.overrideReason = btn.dataset.oreason; render(); syncCooldownUi(); return; }
-      if (btn.dataset.slPct) {
-        const px = estPrice();
-        if (px > 0) { state.stopLoss = (px * Number(btn.dataset.slPct)).toFixed(2); render(); }
-        else emitToast('请先填写买入参考价');
-      }
     };
     scrimEl.querySelectorAll('[data-f]').forEach((inp) => {
       const k = inp.dataset.f;
       inp.addEventListener('input', () => {
         state[k] = inp.value;
         if (k === 'overrideReason') syncCooldownUi();
-        if (k === 'stopLoss' || k === 'price' || k === 'qty') {
-          const r1 = calcRisk1R();
-          const slLbl = scrimEl.querySelector('[data-f="stopLoss"]')?.closest('.sim-field')?.querySelector('label span:last-child');
-          if (slLbl) slLbl.textContent = r1 ? ('1R 风险 -' + fmtNum(r1.pct, 2) + '% / 约 ' + fmtMoney(r1.loss)) : '未设有效止损';
-        }
       });
       if (inp.tagName === 'SELECT') inp.addEventListener('change', () => { state[k] = inp.value; render(); });
     });
@@ -327,7 +298,6 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       qty: o.qty != null && o.qty > 0 ? Math.floor(Number(o.qty)) : 100,
       availCash: numOrNull(o.availCash) || 0,
       availQty: Math.max(0, Math.floor(Number(o.availQty) || 0)),
-      stopLoss: o.stopLoss != null ? String(o.stopLoss) : '',
       logicTag: o.logicTag || LOGIC_TAGS[0].id,
       moodTag: o.moodTag || MOOD_TAGS[0].id,
       note: String(o.note || ''),

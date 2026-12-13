@@ -18,7 +18,12 @@ from app.plugins.sim import analytics as _analytics
 from app.plugins.sim import dojo as _dojo
 from app.plugins.sim import paper_bridge as _paper_bridge
 from app.plugins.sim import replay as _replay
-from app.plugins.sim.market_data import SimMarketData, date8_to_iso, norm_date8
+from app.plugins.sim.market_data import (
+    SimMarketData,
+    build_instant_exec_bar,
+    date8_to_iso,
+    norm_date8,
+)
 from app.plugins.sim.matching import (
     audit_discipline,
     calc_fees,
@@ -29,6 +34,7 @@ from app.plugins.sim.matching import (
     normalize_ts_code,
     round_price,
     sync_position_fields,
+    universe_lock,
 )
 from app.plugins.sim.store import (
     DEFAULT_INITIAL_CASH,
@@ -111,6 +117,7 @@ class DojoStartBody(BaseModel):
     ts_code: Optional[str] = None
     code: Optional[str] = None
     start_date: Optional[str] = None
+    start_time: Optional[str] = None
     filter_flat: bool = False
     base_pos_pct: float = 0.0
     initial_cash: float = DEFAULT_INITIAL_CASH
@@ -239,8 +246,9 @@ def _resolve_order_market(
     if mode != "live_paper":
         d8 = str(state.get("trade_date") or today8())
         hms = str(state.get("sim_time") or "15:00:00")
-        pack = md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=5, adjust="raw")
-        bar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
+        sid = str(state.get("uid") or "default")
+        pack = md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=5, adjust="raw", session_id=sid)
+        bar = build_instant_exec_bar(pack, hms)
         pc = pack.get("prev_close")
         summary = {
             "ts_code": ts_code,
@@ -337,7 +345,7 @@ def _resolve_order_qty(
         else:
             d8 = str(state.get("trade_date") or today8())
             pos = (state.get("positions") or {}).get(ts_code)
-            avail = compute_available_qty(pos, d8, ts_code)
+            avail = compute_available_qty(pos, d8, ts_code, state=state)
             if frac >= 0.99:
                 return avail
             return min(avail, max(100, int((avail * frac) // 100) * 100)) if avail >= 100 else avail
@@ -367,7 +375,7 @@ def _build_universe_detail(
         if px > 0:
             marks[code] = px
         qty = int(pos["qty"])
-        avail = compute_available_qty(pos, d8, code)
+        avail = compute_available_qty(pos, d8, code, state=state)
         cost = float(pos.get("avg_cost") or 0.0)
         mv = round(qty * px, 2)
         pnl = round((px - cost) * qty, 2)
@@ -398,7 +406,7 @@ def _build_universe_detail(
     state_view = copy.deepcopy(state)
     for code, px in marks.items():
         if code in (state_view.get("positions") or {}):
-            sync_position_fields(state_view["positions"][code], d8, mark_price=px)
+            sync_position_fields(state_view["positions"][code], d8, mark_price=px, state=state_view)
     summary = _analytics.compute_summary(state_view, execs, decs, rts)
     env_snap = md.build_env_snapshot(d8, hms, is_live=is_live)
 
@@ -488,24 +496,27 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/universe/{uid}/reset")
     def reset_universe(uid: str, body: Optional[ResetUniverseBody] = None) -> dict[str, Any]:
-        st = store.get_universe(uid)
-        if st is None:
-            raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
-        init_cash = float(body.initial_cash) if (body and body.initial_cash) else float(st.get("initial_cash") or DEFAULT_INITIAL_CASH)
-        fresh = default_universe_state(
-            uid=st["uid"],
-            name=st["name"],
-            mode=st["mode"],
-            initial_cash=init_cash,
-            trade_date=today8() if st["mode"] == "live_paper" else str(st.get("trade_date") or today8()),
-            sim_time=now_str()[11:19] if st["mode"] == "live_paper" else str(st.get("sim_time") or "09:30:00"),
-            config=st.get("config"),
-            meta=st.get("meta"),
-        )
-        saved = store.save_universe(fresh, backup=True)
-        if saved["mode"] in ("live_paper", "tm_campaign"):
-            _paper_bridge.sync_paper_account_mirror(store, saved)
-        return {"ok": True, "universe": saved}
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            init_cash = float(body.initial_cash) if (body and body.initial_cash) else float(st.get("initial_cash") or DEFAULT_INITIAL_CASH)
+            fresh = default_universe_state(
+                uid=st["uid"],
+                name=st["name"],
+                mode=st["mode"],
+                initial_cash=init_cash,
+                trade_date=today8() if st["mode"] == "live_paper" else str(st.get("trade_date") or today8()),
+                sim_time=now_str()[11:19] if st["mode"] == "live_paper" else str(st.get("sim_time") or "09:30:00"),
+                config=st.get("config"),
+                meta=st.get("meta"),
+            )
+            saved = store.save_universe(fresh, backup=True)
+            _replay.invalidate_fast_state(uid)
+            if saved["mode"] in ("live_paper", "tm_campaign"):
+                _paper_bridge.sync_paper_account_mirror(store, saved)
+            return {"ok": True, "universe": saved}
 
     @router.post("/universe/{uid}/order/preview")
     def preview_order(uid: str, body: OrderBody) -> dict[str, Any]:
@@ -573,216 +584,230 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/universe/{uid}/order")
     def place_universe_order(uid: str, body: OrderBody) -> dict[str, Any]:
-        st = store.get_universe(uid)
-        if st is None:
-            raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
-        ts = normalize_ts_code(body.ts_code or body.code)
-        if not ts:
-            raise HTTPException(status_code=400, detail="缺少合法证券代码 ts_code")
-        side = str(body.side or "BUY").upper()
-        is_live = st["mode"] == "live_paper"
-        d8 = today8() if is_live else str(st.get("trade_date") or today8())
-        hms = now_str()[11:19] if is_live else str(st.get("sim_time") or "15:00:00")
-        if is_live and d8 > str(st.get("trade_date") or ""):
-            st["trade_date"] = d8
-            for pos in (st.get("positions") or {}).values():
-                if isinstance(pos, dict):
-                    sync_position_fields(pos, d8)
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            ts = normalize_ts_code(body.ts_code or body.code)
+            if not ts:
+                raise HTTPException(status_code=400, detail="缺少合法证券代码 ts_code")
+            side = str(body.side or "BUY").upper()
+            is_live = st["mode"] == "live_paper"
+            d8 = today8() if is_live else str(st.get("trade_date") or today8())
+            hms = now_str()[11:19] if is_live else str(st.get("sim_time") or "15:00:00")
+            if is_live and d8 > str(st.get("trade_date") or ""):
+                st["trade_date"] = d8
+                for pos in (st.get("positions") or {}).values():
+                    if isinstance(pos, dict):
+                        sync_position_fields(pos, d8, state=st)
 
-        q5, bar, pc, qsum = _resolve_order_market(ctx, md, st, ts, explicit_quote=body.quote)
-        ref_px = body.price if body.price is not None else (body.limit_price if body.limit_price is not None else qsum.get("last"))
-        qty = _resolve_order_qty(st, ts, side, body.qty, body.position_pct, float(ref_px) if ref_px else None)
+            q5, bar, pc, qsum = _resolve_order_market(ctx, md, st, ts, explicit_quote=body.quote)
+            ref_px = body.price if body.price is not None else (body.limit_price if body.limit_price is not None else qsum.get("last"))
+            qty = _resolve_order_qty(st, ts, side, body.qty, body.position_pct, float(ref_px) if ref_px else None)
 
-        oid = f"ord_{d8}_{uuid.uuid4().hex[:8]}"
-        ts_str = f"{date8_to_iso(d8)} {hms}"
-        order_req = {
-            "order_id": oid,
-            "ts": ts_str,
-            "ts_code": ts,
-            "name": body.name or qsum.get("name") or ts,
-            "side": side,
-            "qty": qty,
-            "order_type": str(body.order_type or "limit").lower(),
-            "price": body.price if body.price is not None else body.limit_price,
-            "trade_date": d8,
-            "stop_loss_1r": body.stop_loss_1r,
-            "logic_tag": body.logic_tag,
-            "mood_tag": body.mood_tag,
-            "in_plan": body.in_plan,
-        }
-
-        env_snap = md.build_env_snapshot(d8, hms, is_live=is_live, focus_ts_code=ts)
-        q_or_bar = dict(q5 or bar or {})
-        if pc is not None:
-            q_or_bar.setdefault("prev_close", pc)
-        disc = audit_discipline(order_req, st, env_snap, quote_or_bar=q_or_bar)
-        if disc["requires_cooldown"] and not body.force_override:
-            return {
-                "ok": False,
-                "needs_confirm": True,
-                "discipline": disc,
-                "message": "触发交易纪律红线，请冷静 3 秒确认后再强制下单",
-            }
-
-        order_req["discipline_flags"] = list(disc["flag_codes"])
-        execution, match_res = execute_order(st, order_req, quote5=q5, bar=bar, prev_close=pc)
-        status = str(match_res.get("status") or "REJECTED")
-
-        dec_rec = store.append_decision(uid, {
-            "order_id": oid,
-            "ts": ts_str,
-            "trade_date": d8,
-            "action": side,
-            "ts_code": ts,
-            "logic_tag": body.logic_tag,
-            "mood_tag": body.mood_tag,
-            "stop_loss_1r": body.stop_loss_1r,
-            "note": body.override_reason or body.note,
-            "discipline_flags": list(disc["flag_codes"]),
-            "env_snapshot": {
-                "regime": env_snap.get("regime"),
-                "sentiment": env_snap.get("sentiment"),
-                "gate_status": env_snap.get("gate_status"),
-            },
-        })
-
-        pending_rec = None
-        if execution is not None:
-            store.append_execution(uid, execution)
-        elif status == "PENDING":
-            pending_rec = {
+            oid = f"ord_{d8}_{uuid.uuid4().hex[:8]}"
+            ts_str = f"{date8_to_iso(d8)} {hms}"
+            order_req = {
                 "order_id": oid,
+                "ts": ts_str,
                 "ts_code": ts,
-                "name": order_req["name"],
+                "name": body.name or qsum.get("name") or ts,
                 "side": side,
                 "qty": qty,
-                "filled_qty": 0,
-                "price": round_price(float(order_req["price"] or qsum.get("last") or 0.0), ts),
-                "order_type": order_req["order_type"],
+                "order_type": str(body.order_type or "limit").lower(),
+                "price": body.price if body.price is not None else body.limit_price,
                 "trade_date": d8,
-                "created_at": ts_str,
-                "status": "REPORTED",
-                "tif": "DAY",
-                "logic_tag": body.logic_tag,
                 "stop_loss_1r": body.stop_loss_1r,
-                "note": body.note,
+                "logic_tag": body.logic_tag,
+                "mood_tag": body.mood_tag,
+                "in_plan": body.in_plan,
             }
-            st.setdefault("pending_orders", []).append(pending_rec)
-            _sync_frozen_on_state(st)
 
-        eq = compute_equity(st)
-        init_c = float(st.get("initial_cash") or DEFAULT_INITIAL_CASH)
-        st.setdefault("equity_curve", []).append({
-            "date": d8,
-            "time": hms,
-            "equity": eq["equity"],
-            "cash": eq["cash"],
-            "market_value": eq["market_value"],
-            "return_pct": round((eq["equity"] / init_c - 1.0) * 100.0, 2) if init_c > 0 else 0.0,
-        })
-        st = store.save_universe(st)
-        if st["mode"] in ("live_paper", "tm_campaign"):
-            _paper_bridge.sync_paper_account_mirror(store, st)
+            env_snap = md.build_env_snapshot(d8, hms, is_live=is_live, focus_ts_code=ts)
+            q_or_bar = dict(q5 or bar or {})
+            if pc is not None:
+                q_or_bar.setdefault("prev_close", pc)
+            disc = audit_discipline(order_req, st, env_snap, quote_or_bar=q_or_bar)
+            if disc["requires_cooldown"] and not body.force_override:
+                return {
+                    "ok": False,
+                    "needs_confirm": True,
+                    "discipline": disc,
+                    "message": "触发交易纪律红线，请冷静 3 秒确认后再强制下单",
+                }
 
-        return {
-            "ok": status in ("FILLED", "PARTIAL", "PENDING"),
-            "needs_confirm": False,
-            "status": status,
-            "match": match_res,
-            "execution": execution,
-            "order": pending_rec or execution,
-            "decision": dec_rec,
-            "discipline": disc,
-            "universe": st,
-        }
+            order_req["discipline_flags"] = list(disc["flag_codes"])
+            execution, match_res = execute_order(st, order_req, quote5=q5, bar=bar, prev_close=pc)
+            status = str(match_res.get("status") or "REJECTED")
+
+            dec_rec = store.append_decision(uid, {
+                "order_id": oid,
+                "ts": ts_str,
+                "trade_date": d8,
+                "action": side,
+                "ts_code": ts,
+                "logic_tag": body.logic_tag,
+                "mood_tag": body.mood_tag,
+                "stop_loss_1r": body.stop_loss_1r,
+                "note": body.override_reason or body.note,
+                "discipline_flags": list(disc["flag_codes"]),
+                "env_snapshot": {
+                    "regime": env_snap.get("regime"),
+                    "sentiment": env_snap.get("sentiment"),
+                    "gate_status": env_snap.get("gate_status"),
+                },
+            })
+
+            pending_rec = None
+            if execution is not None:
+                store.append_execution(uid, execution)
+            elif status == "PENDING":
+                pending_rec = {
+                    "order_id": oid,
+                    "ts_code": ts,
+                    "name": order_req["name"],
+                    "side": side,
+                    "qty": qty,
+                    "filled_qty": 0,
+                    "price": round_price(float(order_req["price"] or qsum.get("last") or 0.0), ts),
+                    "order_type": order_req["order_type"],
+                    "trade_date": d8,
+                    "created_at": ts_str,
+                    "status": "REPORTED",
+                    "tif": "DAY",
+                    "logic_tag": body.logic_tag,
+                    "stop_loss_1r": body.stop_loss_1r,
+                    "note": body.note,
+                }
+                st.setdefault("pending_orders", []).append(pending_rec)
+                _sync_frozen_on_state(st)
+
+            eq = compute_equity(st)
+            init_c = float(st.get("initial_cash") or DEFAULT_INITIAL_CASH)
+            st.setdefault("equity_curve", []).append({
+                "date": d8,
+                "time": hms,
+                "equity": eq["equity"],
+                "cash": eq["cash"],
+                "market_value": eq["market_value"],
+                "return_pct": round((eq["equity"] / init_c - 1.0) * 100.0, 2) if init_c > 0 else 0.0,
+            })
+            st = store.save_universe(st)
+            _replay.invalidate_fast_state(uid)
+            if st["mode"] in ("live_paper", "tm_campaign"):
+                _paper_bridge.sync_paper_account_mirror(store, st)
+
+            return {
+                "ok": status in ("FILLED", "PARTIAL", "PENDING"),
+                "needs_confirm": False,
+                "status": status,
+                "match": match_res,
+                "execution": execution,
+                "order": pending_rec or execution,
+                "decision": dec_rec,
+                "discipline": disc,
+                "universe": st,
+            }
 
     @router.post("/universe/{uid}/order/{order_id}/cancel")
     def cancel_universe_order(uid: str, order_id: str) -> dict[str, Any]:
-        st = store.get_universe(uid)
-        if st is None:
-            raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
-        pend = list(st.get("pending_orders") or [])
-        idx = next((i for i, o in enumerate(pend) if isinstance(o, dict) and str(o.get("order_id") or "") == order_id), None)
-        if idx is None:
-            raise HTTPException(status_code=404, detail=f"挂单不存在或已终态: {order_id}")
-        removed = pend.pop(idx)
-        st["pending_orders"] = pend
-        _sync_frozen_on_state(st)
-        st = store.save_universe(st)
-        store.append_decision(uid, {
-            "order_id": order_id,
-            "trade_date": str(st.get("trade_date") or today8()),
-            "action": "CANCEL",
-            "ts_code": str(removed.get("ts_code") or ""),
-            "note": "手工撤单",
-        })
-        if st["mode"] in ("live_paper", "tm_campaign"):
-            _paper_bridge.sync_paper_account_mirror(store, st)
-        return {"ok": True, "order_id": order_id, "status": "CANCELLED", "universe": st}
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            pend = list(st.get("pending_orders") or [])
+            idx = next((i for i, o in enumerate(pend) if isinstance(o, dict) and str(o.get("order_id") or "") == order_id), None)
+            if idx is None:
+                raise HTTPException(status_code=404, detail=f"挂单不存在或已终态: {order_id}")
+            removed = pend.pop(idx)
+            st["pending_orders"] = pend
+            _sync_frozen_on_state(st)
+            st = store.save_universe(st)
+            _replay.invalidate_fast_state(uid)
+            store.append_decision(uid, {
+                "order_id": order_id,
+                "trade_date": str(st.get("trade_date") or today8()),
+                "action": "CANCEL",
+                "ts_code": str(removed.get("ts_code") or ""),
+                "note": "手工撤单",
+            })
+            if st["mode"] in ("live_paper", "tm_campaign"):
+                _paper_bridge.sync_paper_account_mirror(store, st)
+            return {"ok": True, "order_id": order_id, "status": "CANCELLED", "universe": st}
 
     @router.post("/universe/{uid}/cond_order")
     def add_universe_cond_order(uid: str, body: CondOrderBody) -> dict[str, Any]:
-        st = store.get_universe(uid)
-        if st is None:
-            raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
-        ts = normalize_ts_code(body.ts_code or body.code)
-        if not ts:
-            raise HTTPException(status_code=400, detail="缺少合法证券代码 ts_code")
-        cid = f"cond_{uuid.uuid4().hex[:10]}"
-        d8 = today8() if st["mode"] == "live_paper" else str(st.get("trade_date") or today8())
-        hms = now_str()[11:19] if st["mode"] == "live_paper" else str(st.get("sim_time") or "09:30:00")
-        side_u = str(body.side or ("BUY" if body.type == "breakout_buy" else "SELL")).upper()
-        rec = {
-            "cond_id": cid,
-            "id": cid,
-            "ts_code": ts,
-            "code": ts,
-            "name": body.name or md.get_stock_name(ts) or ts,
-            "type": body.type,
-            "side": side_u,
-            "qty": int(body.qty or 0),
-            "trigger_price": body.trigger_price,
-            "trail_pct": body.trail_pct if body.trail_pct is not None else body.pct,
-            "status": "ACTIVE",
-            "created_at": f"{date8_to_iso(d8)} {hms}",
-            "note": body.note,
-        }
-        st.setdefault("cond_orders", []).append(rec)
-        st = store.save_universe(st)
-        return {"ok": True, "cond_order": rec, "universe": st}
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            ts = normalize_ts_code(body.ts_code or body.code)
+            if not ts:
+                raise HTTPException(status_code=400, detail="缺少合法证券代码 ts_code")
+            cid = f"cond_{uuid.uuid4().hex[:10]}"
+            d8 = today8() if st["mode"] == "live_paper" else str(st.get("trade_date") or today8())
+            hms = now_str()[11:19] if st["mode"] == "live_paper" else str(st.get("sim_time") or "09:30:00")
+            side_u = str(body.side or ("BUY" if body.type == "breakout_buy" else "SELL")).upper()
+            rec = {
+                "cond_id": cid,
+                "id": cid,
+                "ts_code": ts,
+                "code": ts,
+                "name": body.name or md.get_stock_name(ts) or ts,
+                "type": body.type,
+                "side": side_u,
+                "qty": int(body.qty or 0),
+                "trigger_price": body.trigger_price,
+                "trail_pct": body.trail_pct if body.trail_pct is not None else body.pct,
+                "status": "ACTIVE",
+                "created_at": f"{date8_to_iso(d8)} {hms}",
+                "note": body.note,
+            }
+            st.setdefault("cond_orders", []).append(rec)
+            st = store.save_universe(st)
+            _replay.invalidate_fast_state(uid)
+            return {"ok": True, "cond_order": rec, "universe": st}
 
     @router.post("/universe/{uid}/cond_order/{cond_id}/cancel")
     def cancel_universe_cond_order(uid: str, cond_id: str) -> dict[str, Any]:
-        st = store.get_universe(uid)
-        if st is None:
-            raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
-        found = False
-        for co in (st.get("cond_orders") or []):
-            if isinstance(co, dict) and str(co.get("cond_id") or co.get("id") or "") == cond_id:
-                co["status"] = "CANCELLED"
-                co["closed_at"] = now_str()
-                found = True
-                break
-        if not found:
-            raise HTTPException(status_code=404, detail=f"条件单不存在: {cond_id}")
-        st = store.save_universe(st)
-        return {"ok": True, "cond_id": cond_id, "status": "CANCELLED", "universe": st}
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            found = False
+            for co in (st.get("cond_orders") or []):
+                if isinstance(co, dict) and str(co.get("cond_id") or co.get("id") or "") == cond_id:
+                    co["status"] = "CANCELLED"
+                    co["closed_at"] = now_str()
+                    found = True
+                    break
+            if not found:
+                raise HTTPException(status_code=404, detail=f"条件单不存在: {cond_id}")
+            st = store.save_universe(st)
+            _replay.invalidate_fast_state(uid)
+            return {"ok": True, "cond_id": cond_id, "status": "CANCELLED", "universe": st}
 
     @router.post("/universe/{uid}/pass")
     def record_universe_pass(uid: str, body: Optional[PassBody] = None) -> dict[str, Any]:
-        st = store.get_universe(uid)
-        if st is None:
-            raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
-        b = body or PassBody()
-        dec = store.append_decision(uid, {
-            "trade_date": str(st.get("trade_date") or today8()),
-            "action": "PASS",
-            "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "",
-            "logic_tag": b.logic_tag,
-            "mood_tag": b.mood_tag,
-            "note": b.note,
-        })
-        return {"ok": True, "decision": dec, "universe": st}
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            b = body or PassBody()
+            dec = store.append_decision(uid, {
+                "trade_date": str(st.get("trade_date") or today8()),
+                "action": "PASS",
+                "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "",
+                "logic_tag": b.logic_tag,
+                "mood_tag": b.mood_tag,
+                "note": b.note,
+            })
+            return {"ok": True, "decision": dec, "universe": st}
 
     @router.post("/live/import_legacy")
     def import_legacy(body: Optional[ImportLegacyBody] = None) -> dict[str, Any]:
@@ -818,6 +843,7 @@ def register(ctx: Any) -> APIRouter:
                 train_view=b.train_view,
                 ts_code=b.ts_code or b.code,
                 start_date=b.start_date,
+                start_time=b.start_time,
                 filter_flat=b.filter_flat,
                 base_pos_pct=b.base_pos_pct,
                 initial_cash=b.initial_cash,

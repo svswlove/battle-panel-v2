@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as _dt
+import functools
 import hashlib
 import random
 import uuid
@@ -24,7 +25,13 @@ from typing import Any
 
 from app.plugins.sim import analytics as _analytics
 from app.plugins.sim.etf_catalog import CURATED_LIQUID_STOCKS
-from app.plugins.sim.market_data import SimMarketData, date8_to_iso, norm_date8, parse_hhmm
+from app.plugins.sim.market_data import (
+    SimMarketData,
+    build_instant_exec_bar,
+    date8_to_iso,
+    norm_date8,
+    parse_hhmm,
+)
 from app.plugins.sim.matching import (
     audit_discipline,
     calc_limit_prices,
@@ -36,8 +43,19 @@ from app.plugins.sim.matching import (
     roll_to_date,
     round_price,
     sync_position_fields,
+    universe_lock,
 )
 from app.plugins.sim.store import DEFAULT_INITIAL_CASH, SimStore, now_str
+
+
+def _locked_dojo_uid(fn: Any) -> Any:
+    """按道场宇宙 uid 串行化完整读改写事务，防止并发 /step 与 /order 互相覆写丢更新。"""
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        uid = args[0] if args else kwargs.get("uid", "")
+        with universe_lock(str(uid)):
+            return fn(*args, **kwargs)
+    return _wrapped
 
 __all__ = [
     "DOJO_SCENARIOS",
@@ -62,7 +80,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "情绪博弈",
         "difficulty": "中级",
         "summary": "情绪冰点或连续退潮后捕捉资金回流反核买点，练先手与止损边界。",
-        "default_days": 20,
+        "default_days": 120,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -72,7 +90,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "龙头承接",
         "difficulty": "进阶",
         "summary": "强势主线板块加速后的首次大分歧窗口，检验弱转强识别与仓位节奏。",
-        "default_days": 20,
+        "default_days": 120,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -82,7 +100,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "防卖飞",
         "difficulty": "进阶",
         "summary": "趋势主升段震荡洗盘训练，克服盈利焦虑、用 MA5/结构止盈提升 MFE 捕获率。",
-        "default_days": 25,
+        "default_days": 120,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -92,7 +110,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "空仓大师",
         "difficulty": "地狱",
         "summary": "高位加速后遇退潮拐点；学会 PASS 空仓观望或果断止损，本场空仓避险可拿 S/A 高分！",
-        "default_days": 15,
+        "default_days": 120,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -102,7 +120,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "精准纠偏",
         "difficulty": "定制",
         "summary": "从个人错题本抽取真实亏损股并彻底双盲脱敏，和当年的自己正面复考对决！",
-        "default_days": 20,
+        "default_days": 120,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -112,7 +130,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "全周期实战",
         "difficulty": "通用",
         "summary": "从历史行情库或在线 eltdx 随机抽取活跃标的与交易窗口，纯盘面与环境盲考。",
-        "default_days": 20,
+        "default_days": 120,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -130,9 +148,12 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
 
 _SCENARIO_MAP: dict[str, dict[str, Any]] = {s["id"]: s for s in DOJO_SCENARIOS}
 _WARMUP_BARS = 60
+_DEFAULT_DAILY_DAYS = 120
+_DEFAULT_INTRADAY_DAYS = 20
 _POST_REVEAL_BARS = 15
 _SYNTH_BASE_DATE = _dt.date(2020, 1, 1)
-_VALID_MODES: frozenset[str] = frozenset({"free", "blind", "intraday", "split"})
+_VALID_MODES: frozenset[str] = frozenset({"free", "blind", "intraday", "kline"})
+_INTRADAY_RECENT_DAYS = 85
 
 
 def _intraday_slots_241() -> list[str]:
@@ -204,7 +225,7 @@ def _get_stock_kline_window(
     start_date: str,
     *,
     warmup: int = _WARMUP_BARS,
-    forward: int = 35,
+    forward: int = _DEFAULT_DAILY_DAYS + _POST_REVEAL_BARS,
     session_id: str = "dojo_sample",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """返回 (<= start_date 历史日线, > start_date 未来日线)，本地 DB 优先 + eltdx 在线全覆盖。"""
@@ -238,7 +259,7 @@ def _get_stock_kline_window(
     # 纯在线 eltdx 补齐（零本地库或指定任意标的/起始日均可开箱即用）
     if (not hist or not fut) and md.mem_cache.has_hist_call():
         gap = md.mem_cache.trading_days_gap(s8)
-        need_count = min(2000, max(240, gap + warmup + forward + 20))
+        need_count = min(2000, max(540, gap + warmup + forward + 20))
         all_online = md.mem_cache.get_daily_pit(
             session_id, code, "20991231", limit=need_count, adjust="raw"
         )
@@ -386,6 +407,7 @@ def _pick_dates_for_scenario(
     rng: random.Random,
     *,
     min_forward: int = 10,
+    prefer_recent_days: int | None = None,
 ) -> list[tuple[str, str, str]]:
     """返回候选 [(date8, sector_code, sector_name), ...]。"""
     all_dates = md.list_trading_dates()
@@ -413,32 +435,43 @@ def _pick_dates_for_scenario(
         if len(scoped) >= 5:
             all_dates = scoped
 
+    eff_min_fwd = max(1, int(min_forward))
+    if len(all_dates) <= eff_min_fwd + _WARMUP_BARS:
+        eff_min_fwd = min(eff_min_fwd, max(2, len(all_dates) // 3))
     usable = (
-        all_dates[:-min_forward]
-        if len(all_dates) > min_forward + 2
+        all_dates[:-eff_min_fwd]
+        if len(all_dates) > eff_min_fwd + 2
         else (all_dates[:-1] if len(all_dates) > 1 else all_dates)
     )
-    if len(usable) > 25:
+    if len(usable) > _WARMUP_BARS + 20:
+        usable = usable[_WARMUP_BARS:]
+    elif len(usable) > 25:
         usable = usable[15:]
     usable_set = set(usable)
+    recent_set: set[str] = set()
+    if prefer_recent_days and prefer_recent_days > 0 and usable:
+        recent_set = set(usable[-int(prefer_recent_days):])
     candidates: list[tuple[str, str, str]] = []
 
     if scenario in ("ice_rebound", "high_fade"):
         conn = _open_db(md, "track_pool.db")
-        if conn is not None:
+        if conn is not None and usable:
             try:
                 with contextlib.closing(conn):
+                    hi_d8 = usable[-1]
                     if scenario == "ice_rebound":
                         rows = conn.execute(
                             "SELECT trade_date FROM sentiment "
-                            "WHERE stage IN ('冰点', '退潮', '分歧') OR zt_total <= 38 OR dt_total >= 15 "
-                            "ORDER BY trade_date DESC LIMIT 120"
+                            "WHERE trade_date <= ? AND (stage IN ('冰点', '退潮', '分歧') OR zt_total <= 38 OR dt_total >= 15) "
+                            "ORDER BY trade_date DESC LIMIT 480",
+                            (hi_d8,),
                         ).fetchall()
                     else:
                         rows = conn.execute(
                             "SELECT trade_date FROM sentiment "
-                            "WHERE stage IN ('高潮', '退潮', '加速') OR zt_total >= 80 "
-                            "ORDER BY trade_date DESC LIMIT 120"
+                            "WHERE trade_date <= ? AND (stage IN ('高潮', '退潮', '加速') OR zt_total >= 80) "
+                            "ORDER BY trade_date DESC LIMIT 480",
+                            (hi_d8,),
                         ).fetchall()
                     for (td,) in rows:
                         d8 = norm_date8(td)
@@ -458,21 +491,21 @@ def _pick_dates_for_scenario(
                         rows = conn.execute(
                             "SELECT date, code, name FROM sector_daily "
                             "WHERE date >= ? AND date <= ? AND level = 'L2' "
-                            "AND rank <= 20 AND d1 > 0 ORDER BY d1 DESC LIMIT 240",
+                            "AND rank <= 20 AND d1 > 0 ORDER BY d1 DESC LIMIT 480",
                             (lo_iso, hi_iso),
                         ).fetchall()
                     elif scenario == "mainline_divergence":
                         rows = conn.execute(
                             "SELECT date, code, name FROM sector_daily "
                             "WHERE date >= ? AND date <= ? AND level = 'L2' "
-                            "AND rank <= 20 AND d5 > 0 ORDER BY d5 DESC LIMIT 240",
+                            "AND rank <= 20 AND d5 > 0 ORDER BY d5 DESC LIMIT 480",
                             (lo_iso, hi_iso),
                         ).fetchall()
                     else:
                         rows = conn.execute(
                             "SELECT date, code, name FROM sector_daily "
                             "WHERE date >= ? AND date <= ? AND level = 'L2' "
-                            "AND rank <= 20 AND d20 > 0 ORDER BY d20 DESC LIMIT 240",
+                            "AND rank <= 20 AND d20 > 0 ORDER BY d20 DESC LIMIT 480",
                             (lo_iso, hi_iso),
                         ).fetchall()
                     for dt_iso, scode, sname in rows:
@@ -483,11 +516,26 @@ def _pick_dates_for_scenario(
                 pass
 
     if not candidates:
-        sampled = list(usable)
-        rng.shuffle(sampled)
-        candidates = [(d, "", "") for d in sampled[:40]]
+        if recent_set:
+            rec_list = [d for d in usable if d in recent_set]
+            old_list = [d for d in usable if d not in recent_set]
+            rng.shuffle(rec_list)
+            rng.shuffle(old_list)
+            sampled = rec_list[:40] + old_list[:20]
+        else:
+            sampled = list(usable)
+            rng.shuffle(sampled)
+            sampled = sampled[:40]
+        candidates = [(d, "", "") for d in sampled]
     else:
-        rng.shuffle(candidates)
+        if recent_set:
+            rec_c = [c for c in candidates if c[0] in recent_set]
+            old_c = [c for c in candidates if c[0] not in recent_set]
+            rng.shuffle(rec_c)
+            rng.shuffle(old_c)
+            candidates = rec_c + old_c
+        else:
+            rng.shuffle(candidates)
     return candidates
 
 
@@ -518,20 +566,28 @@ def _build_explicit_stock_case(
     start_date: str | None,
     rng: random.Random,
     *,
-    target_days: int = 20,
+    target_days: int = _DEFAULT_DAILY_DAYS,
+    prefer_recent_days: int | None = None,
 ) -> dict[str, Any]:
-    """根据用户自由指定的 ts_code + start_date 构建训练样本（纯在线 eltdx 零库可用）。"""
+    """根据用户自由指定的 ts_code + start_date 构建训练样本（纯在线 eltdx 零库可用，支持长达 120 日波段训练）。"""
     code = normalize_ts_code(ts_code)
     if not code:
         raise ValueError(f"非法证券代码: {ts_code!r}")
     s8 = norm_date8(start_date) if start_date else ""
     if not s8:
-        # 未指定日期时从该标的可用历史日线中随机选一个有足够后续交易日的起点
-        all_bars = md.get_daily_bars(code, "20991231", limit=360, adjust="raw")
+        # 未指定日期时从该标的可用历史日线中随机选一个有足够 warmup(>=60) + forward(<=120) 的起点（分时优先近 ~85 日）
+        all_bars = md.get_daily_bars(code, "20991231", limit=540, adjust="raw")
         if not all_bars:
             raise ValueError(f"无法获取标的 {code} 的历史日线数据")
-        hi_idx = max(0, len(all_bars) - max(2, min(target_days, len(all_bars) - 1)))
-        lo_idx = min(hi_idx, max(0, min(30, hi_idx)))
+        n_bars = len(all_bars)
+        eff_fwd = target_days if n_bars >= _WARMUP_BARS + target_days else min(target_days, max(2, n_bars // 2))
+        hi_idx = max(0, n_bars - max(2, min(eff_fwd, max(1, n_bars - 1))))
+        warm_need = _WARMUP_BARS if n_bars >= _WARMUP_BARS + 20 else min(30, n_bars // 3)
+        lo_idx = min(hi_idx, max(0, warm_need))
+        if prefer_recent_days and prefer_recent_days > 0:
+            rec_lo = max(lo_idx, n_bars - int(prefer_recent_days))
+            if rec_lo <= hi_idx:
+                lo_idx = rec_lo
         pick_idx = rng.randint(lo_idx, hi_idx)
         s8 = norm_date8(all_bars[pick_idx]["trade_date"])
 
@@ -567,8 +623,9 @@ def _sample_single_stock_case(
     rng: random.Random,
     *,
     mistake_id: str | None = None,
-    target_days: int = 20,
+    target_days: int = _DEFAULT_DAILY_DAYS,
     filter_flat: bool = False,
+    prefer_recent_days: int | None = None,
 ) -> dict[str, Any]:
     """为单票道场抽题：返回 {ts_code, name, sector_code, sector_name, start_date, dates, ...}。"""
     if scenario == "mistake_retest":
@@ -602,13 +659,26 @@ def _sample_single_stock_case(
                     "fallback_note": "",
                 }
         fallback = _sample_single_stock_case(
-            md, store, "random_blind", rng, target_days=target_days, filter_flat=filter_flat
+            md,
+            store,
+            "random_blind",
+            rng,
+            target_days=target_days,
+            filter_flat=filter_flat,
+            prefer_recent_days=prefer_recent_days,
         )
         fallback["fallback_note"] = "错题本暂无可重考记录，已自动切换为随机双盲题"
         return fallback
 
     codes_5m = _avail_5m_codes(md)
-    date_cands = _pick_dates_for_scenario(md, scenario, rng, min_forward=min(10, max(2, target_days // 2)))
+    min_fwd = 2 if (prefer_recent_days and prefer_recent_days > 0) else max(2, int(target_days))
+    date_cands = _pick_dates_for_scenario(
+        md,
+        scenario,
+        rng,
+        min_forward=min_fwd,
+        prefer_recent_days=prefer_recent_days,
+    )
     best_fallback: dict[str, Any] | None = None
 
     for d8, sec_code, sec_name in date_cands[:18]:
@@ -841,23 +911,47 @@ def _compute_ma_series(values: list[float], n: int) -> list[float | None]:
     return out
 
 
+def _clamp_lunch_hm(hm: int, cur_hm: int) -> int:
+    """将午休 11:31–12:59 钳位至 11:30 或 13:00（同时保持不倒流）。"""
+    if 1130 < hm < 1300:
+        return 1300 if cur_hm >= 1130 else 1130
+    return hm
+
+
+def _norm_start_time_hms(raw: str | None, default: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return default
+    hm = max(915, min(1500, parse_hhmm(s)))
+    if 1130 < hm < 1300:
+        hm = 1300
+    ss = 0
+    if len(s) >= 8 and s[2] == ":" and s[5] == ":" and s[6:8].isdigit():
+        ss = max(0, min(59, int(s[6:8])))
+    return f"{hm // 100:02d}:{hm % 100:02d}:{ss:02d}"
+
+
 def _advance_intraday_time(
     cur_time: str,
     step: str | None = None,
     minutes: int | None = None,
     target_time: str | None = None,
 ) -> tuple[str, bool]:
-    """盘中时间步进，返回 (new_time_hms, reached_close)。"""
+    """盘中时间步进，返回 (new_time_hms, reached_close)；禁止同日时间倒流并钳位午休。"""
     cur_hm = parse_hhmm(cur_time)
+    if 1130 < cur_hm < 1300:
+        cur_hm = 1300
     if target_time:
-        tgt = parse_hhmm(target_time)
-        tgt = max(925, min(1500, tgt))
+        raw_tgt = max(915, min(1500, parse_hhmm(target_time)))
+        tgt = max(cur_hm, raw_tgt)
+        tgt = _clamp_lunch_hm(tgt, cur_hm)
         return f"{tgt // 100:02d}:{tgt % 100:02d}:00", tgt >= 1500
     s = str(step or "").strip().lower()
     if s in ("close", "15:00", "15:00:00"):
         return "15:00:00", True
-    if s[:5] in ("09:30", "10:00", "10:30", "11:30", "13:00", "14:30"):
+    if s[:5] in ("09:20", "09:25", "09:30", "10:00", "10:30", "11:30", "13:00", "14:30"):
         tgt = max(cur_hm, parse_hhmm(s[:5]))
+        tgt = _clamp_lunch_hm(tgt, cur_hm)
         return f"{tgt // 100:02d}:{tgt % 100:02d}:00", tgt >= 1500
     delta = minutes
     if delta is None:
@@ -866,6 +960,13 @@ def _advance_intraday_time(
         else:
             delta = 15
     delta = max(1, int(delta))
+    if 915 <= cur_hm < 925:
+        cur_m = (cur_hm // 100) * 60 + (cur_hm % 100)
+        nxt_m = min(9 * 60 + 25, cur_m + delta)
+        hh, mm = divmod(nxt_m, 60)
+        return f"{hh:02d}:{mm:02d}:00", False
+    if 925 <= cur_hm < 930:
+        return "09:30:00", False
     if cur_hm < 930:
         cont = 0
     elif cur_hm <= 1130:
@@ -988,6 +1089,56 @@ def _scale_cond_orders_view(
     return out
 
 
+def _sync_dojo_frozen(state: dict[str, Any]) -> None:
+    """按 pending_orders 同步冻结资金与持仓冻结股数，并重算可用数量。"""
+    state["frozen_cash"] = round(
+        sum(
+            float(po.get("price") or 0.0) * max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
+            for po in (state.get("pending_orders") or [])
+            if isinstance(po, dict) and str(po.get("side") or "").upper() == "BUY"
+        ),
+        2,
+    )
+    cur_date = str(state.get("trade_date") or "")
+    for code, pos in (state.get("positions") or {}).items():
+        if isinstance(pos, dict):
+            pos["frozen_qty"] = sum(
+                max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
+                for po in (state.get("pending_orders") or [])
+                if isinstance(po, dict)
+                and str(po.get("side") or "").upper() == "SELL"
+                and normalize_ts_code(str(po.get("ts_code") or "")) == code
+            )
+            sync_position_fields(pos, cur_date, state=state)
+
+
+def _scale_pending_orders_view(
+    state: dict[str, Any],
+    *,
+    alias_code: str,
+    scale: float,
+    blind_active: bool,
+    day_idx: int = 0,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for po in (state.get("pending_orders") or []):
+        if not isinstance(po, dict):
+            continue
+        out.append({
+            "order_id": str(po.get("order_id") or ""),
+            "code": alias_code if blind_active else str(po.get("ts_code") or ""),
+            "side": str(po.get("side") or "BUY").upper(),
+            "qty": int(po.get("qty") or 0),
+            "price": _scale_px(po.get("price"), scale, blind_active),
+            "order_type": str(po.get("order_type") or "limit"),
+            "status": str(po.get("status") or "PENDING"),
+            "trade_date": _synth_day8(day_idx) if blind_active else str(po.get("trade_date") or ""),
+            "tif": str(po.get("tif") or "DAY"),
+            "note": str(po.get("note") or ""),
+        })
+    return out
+
+
 # ------------------------------------------------------------ 会话启动
 
 
@@ -1001,6 +1152,7 @@ def start_session(
     train_view: str | None = None,
     ts_code: str | None = None,
     start_date: str | None = None,
+    start_time: str | None = None,
     filter_flat: bool = False,
     base_pos_pct: float = 0.0,
     initial_cash: float = DEFAULT_INITIAL_CASH,
@@ -1008,15 +1160,17 @@ def start_session(
     seed: int | None = None,
     target_days: int | None = None,
 ) -> dict[str, Any]:
-    """启动一局新的 K 线/分时训练道场会话（支持自由训练/随机盲测/分时做T/多票卡位）。"""
+    """启动一局新的 K 线/分时训练道场会话（分时训练强制 T+0，移除 split 双屏模式）。"""
     sc = str(scenario or "random_blind").strip()
     if sc not in _SCENARIO_MAP:
         raise ValueError(f"不支持的道场场景: {sc!r}（可选 {list(_SCENARIO_MAP)}）")
     spec = _SCENARIO_MAP[sc]
     rng = random.Random(seed)
-    days_n = int(target_days or spec["default_days"])
 
     eff_mode = str(mode or "").strip().lower()
+    # 移除 split 双屏模式：外部误传 split 按 intraday 规范化
+    if eff_mode == "split":
+        eff_mode = "intraday"
     if eff_mode and eff_mode not in _VALID_MODES:
         raise ValueError(f"不支持的道场模式 mode: {mode!r}（可选 {sorted(_VALID_MODES)}）")
     if not eff_mode:
@@ -1031,9 +1185,16 @@ def start_session(
         eff_blind = bool(blind)
 
     eff_view = str(train_view or "").strip().lower()
+    if eff_view == "split":
+        eff_view = "intraday" if eff_mode == "intraday" else "kline"
     if not eff_view:
-        eff_view = eff_mode if eff_mode in ("intraday", "split") else "kline"
-    is_intraday_mode = eff_mode in ("intraday", "split") or eff_view in ("intraday", "split")
+        eff_view = "intraday" if eff_mode == "intraday" else "kline"
+    if eff_mode == "intraday":
+        eff_view = "intraday"
+    is_intraday_mode = (eff_mode == "intraday") or (eff_view == "intraday")
+    t_plus_zero = bool(is_intraday_mode)
+    default_days = _DEFAULT_INTRADAY_DAYS if (is_intraday_mode and sc != "mainline_seat") else int(spec["default_days"])
+    days_n = int(target_days or default_days)
 
     if sc == "mainline_seat" and not ts_code:
         pack = _sample_mainline_seat_case(md, rng, forward_days=max(2, min(10, days_n)))
@@ -1042,6 +1203,7 @@ def start_session(
             "scenario_name": spec["name"],
             "train_mode": eff_mode,
             "train_view": "kline",
+            "t_plus_zero": False,
             "multi_stock": True,
             "blind": eff_blind,
             "revealed": False,
@@ -1067,8 +1229,11 @@ def start_session(
             sim_time="15:00:00",
             meta={"dojo": dojo_meta},
         )
+        state["rules"] = {"t_plus_zero": False}
+        state = store.save_universe(state)
         return build_dojo_view(state, store, md)
 
+    prefer_recent = _INTRADAY_RECENT_DAYS if is_intraday_mode else None
     if ts_code and str(ts_code).strip():
         case = _build_explicit_stock_case(
             md,
@@ -1076,6 +1241,7 @@ def start_session(
             start_date,
             rng,
             target_days=max(1 if is_intraday_mode else 5, min(120, days_n)),
+            prefer_recent_days=prefer_recent,
         )
     else:
         case = _sample_single_stock_case(
@@ -1084,20 +1250,23 @@ def start_session(
             sc,
             rng,
             mistake_id=mistake_id,
-            target_days=max(5, min(60, days_n)),
+            target_days=max(1 if is_intraday_mode else 5, min(120, days_n)),
             filter_flat=bool(filter_flat),
+            prefer_recent_days=prefer_recent,
         )
 
     alias_code = _make_alias(rng)
     anchor = float(case["anchor_raw_close"])
     scale_factor = 100.0 / anchor if anchor > 0 else 1.0
-    init_time = "09:31:00" if is_intraday_mode else "15:00:00"
+    default_time = "09:31:00" if is_intraday_mode else "15:00:00"
+    init_time = _norm_start_time_hms(start_time, default_time)
 
     dojo_meta = {
         "scenario": sc,
         "scenario_name": spec["name"],
         "train_mode": eff_mode,
         "train_view": eff_view,
+        "t_plus_zero": t_plus_zero,
         "filter_flat": bool(filter_flat),
         "multi_stock": False,
         "blind": eff_blind,
@@ -1131,9 +1300,10 @@ def start_session(
         sim_time=init_time,
         meta={"dojo": dojo_meta},
     )
+    state["rules"] = {"t_plus_zero": t_plus_zero}
     uid = str(state["uid"])
 
-    # 预热分时 1m（供分时/联动训练瞬间渲染）
+    # 预热分时 1m（供分时训练瞬间渲染）
     if is_intraday_mode:
         try:
             md.mem_cache.batch_load_1m_days(uid, [case["ts_code"]], [case["start_date"]])
@@ -1162,7 +1332,7 @@ def start_session(
                     "avg_cost": round(base_px, 4),
                     "last_price": round(base_px, 4),
                     "market_value": init_val,
-                    "lots": [{"buy_date": prev_d8, "qty": qty, "cost_price": round(base_px, 4)}],
+                    "lots": [{"buy_date": prev_d8, "qty": qty, "cost_price": round(base_px, 4), "locked": False}],
                 }
                 state.setdefault("meta", {}).setdefault("dojo", {})["base_position"] = {
                     "enabled": True,
@@ -1172,7 +1342,7 @@ def start_session(
                     "init_value": init_val,
                     "prev_close": round(base_px, 4),
                 }
-                state = store.save_universe(state)
+    state = store.save_universe(state)
 
     return build_dojo_view(state, store, md)
 
@@ -1241,6 +1411,7 @@ def build_dojo_view(
             "mode": "dojo_run",
             "train_mode": str(dojo.get("train_mode") or ("blind" if blind else "free")),
             "train_view": "kline",
+            "t_plus_zero": False,
             "scenario": dojo.get("scenario"),
             "scenario_name": dojo.get("scenario_name"),
             "multi_stock": True,
@@ -1283,7 +1454,7 @@ def build_dojo_view(
     cur_time = str(state.get("sim_time") or "15:00:00")
 
     pack = md.get_bars_with_intraday_synthesis(
-        ts_code, cur_date, cur_time, limit=120, adjust="qfq_at_asof", session_id=uid
+        ts_code, cur_date, cur_time, limit=240, adjust="qfq_at_asof", session_id=uid
     )
     raw_bars = list(pack.get("bars") or [])
     last_raw = float(pack.get("last_price") or dojo.get("anchor_raw_close") or 0.0)
@@ -1336,11 +1507,15 @@ def build_dojo_view(
     init_cash = float(state.get("initial_cash") or DEFAULT_INITIAL_CASH)
     ret_pct = round((eq["equity"] / init_cash - 1.0) * 100.0, 2) if init_cash > 0 else 0.0
 
+    t_plus_zero = bool(
+        dojo.get("t_plus_zero")
+        or ((state.get("rules") or {}).get("t_plus_zero") if isinstance(state.get("rules"), dict) else False)
+    )
     pos_raw = (state.get("positions") or {}).get(ts_code)
     pos_view = None
     if isinstance(pos_raw, dict) and int(pos_raw.get("qty") or 0) > 0:
         qty = int(pos_raw["qty"])
-        avail = compute_available_qty(pos_raw, cur_date, ts_code)
+        avail = compute_available_qty(pos_raw, cur_date, ts_code, t_plus_zero=t_plus_zero, state=state)
         avg_cost = float(pos_raw.get("avg_cost") or 0.0)
         if avg_cost <= 0:
             lots_r = [lt for lt in (pos_raw.get("lots") or []) if isinstance(lt, dict) and int(lt.get("qty") or 0) > 0]
@@ -1417,11 +1592,17 @@ def build_dojo_view(
         else 0.0
     )
 
+    raw_tm = str(dojo.get("train_mode") or ("blind" if blind else "free")).lower()
+    raw_tv = str(dojo.get("train_view") or "kline").lower()
+    norm_tm = "intraday" if raw_tm == "split" else raw_tm
+    norm_tv = "intraday" if raw_tv == "split" else raw_tv
+    cur_day_idx = int(dojo.get("day_index") or 0)
     view: dict[str, Any] = {
         "uid": uid,
         "mode": "dojo_run",
-        "train_mode": str(dojo.get("train_mode") or ("blind" if blind else "free")),
-        "train_view": str(dojo.get("train_view") or "kline"),
+        "train_mode": norm_tm,
+        "train_view": norm_tv,
+        "t_plus_zero": t_plus_zero,
         "scenario": dojo.get("scenario"),
         "scenario_name": dojo.get("scenario_name"),
         "multi_stock": False,
@@ -1429,10 +1610,10 @@ def build_dojo_view(
         "revealed": revealed,
         "display_code": alias_code if blind_active else ts_code,
         "display_name": alias_code if blind_active else (dojo.get("real_name") or ts_code),
-        "day_index": int(dojo.get("day_index") or 0) + 1,
+        "day_index": cur_day_idx + 1,
         "total_days": int(dojo.get("total_days") or 1),
         "sim_time": cur_time,
-        "can_step": (int(dojo.get("day_index") or 0) + 1) < int(dojo.get("total_days") or 1) or parse_hhmm(cur_time) < 1500,
+        "can_step": (cur_day_idx + 1) < int(dojo.get("total_days") or 1) or parse_hhmm(cur_time) < 1500,
         "last_price": _scale_px(last_raw, scale, blind_active),
         "prev_close": _scale_px(prev_c_raw, scale, blind_active),
         "day_change_pct": day_chg_pct,
@@ -1444,6 +1625,9 @@ def build_dojo_view(
         "markers": markers,
         "position": pos_view,
         "t_cost": t_cost,
+        "pending_orders": _scale_pending_orders_view(
+            state, alias_code=alias_code, scale=scale, blind_active=blind_active, day_idx=cur_day_idx
+        ),
         "cond_orders": conds_view,
         "checkpoints": [
             {"id": cp["id"], "label": cp.get("label") or "", "day_index": cp.get("day_index"), "sim_time": cp.get("sim_time")}
@@ -1731,7 +1915,7 @@ def build_dojo_kline(
     if isinstance(pos_raw, dict) and int(pos_raw.get("qty") or 0) > 0:
         pos_line = {
             "qty": int(pos_raw["qty"]),
-            "available_qty": compute_available_qty(pos_raw, cur_date, ts_code),
+            "available_qty": compute_available_qty(pos_raw, cur_date, ts_code, state=state),
             "avg_cost": _scale_px(pos_raw.get("avg_cost"), scale, blind_active),
             "stop_loss_1r": _scale_px(pos_raw.get("stop_loss_1r"), scale, blind_active),
         }
@@ -1895,12 +2079,34 @@ def build_dojo_intraday(
                 "cum_volume": 0.0,
             })
 
+    raw_auction = md.get_auction_series(ts_code, cur_date, cur_time, session_id=uid)
+    disp_d8 = _synth_day8(day_idx) if blind_active else cur_date
+    auction_out: list[dict[str, Any]] = []
+    for a in raw_auction:
+        t_raw = str(a.get("t") or "")
+        tl = t_raw.split(" ", 1)[1] if " " in t_raw else t_raw
+        px_disp = _scale_px(a.get("price"), scale, blind_active)
+        if px_disp is None or px_disp <= 0:
+            continue
+        mv = float(a.get("matched") if a.get("matched") is not None else (a.get("volume") or 0.0))
+        auction_out.append({
+            "t": f"{disp_d8} {tl}" if tl else disp_d8,
+            "price": px_disp,
+            "matched": round(mv, 2),
+            "volume": round(mv, 2),
+            "amount": round(px_disp * mv, 2),
+            "unmatched": a.get("unmatched"),
+            "un_dir": a.get("un_dir"),
+        })
+
     if raw_intra:
         last_raw = float(raw_intra[-1]["close"])
     elif points:
         raw_fallback = float(prev_close_raw or dojo.get("anchor_raw_close") or 0.0)
         p0_c = float(points[-1]["close"] or 0.0)
         last_raw = (p0_c / scale) if (blind_active and scale > 0 and p0_c > 0) else (p0_c if p0_c > 0 else raw_fallback)
+    elif raw_auction:
+        last_raw = float(raw_auction[-1]["price"])
     else:
         last_raw = float(prev_close_raw or dojo.get("anchor_raw_close") or 0.0)
     pct = (
@@ -1935,6 +2141,10 @@ def build_dojo_intraday(
     pre_disp = _scale_px(prev_close_raw, scale, blind_active)
     last_disp = _scale_px(last_raw, scale, blind_active) if last_raw > 0 else None
 
+    t_plus_zero = bool(
+        dojo.get("t_plus_zero")
+        or ((state.get("rules") or {}).get("t_plus_zero") if isinstance(state.get("rules"), dict) else False)
+    )
     return {
         "ok": True,
         "version": "intraday-1",
@@ -1942,14 +2152,15 @@ def build_dojo_intraday(
         "code": disp_code,
         "display_code": disp_code,
         "name": disp_name,
-        "date": _synth_day8(day_idx) if blind_active else cur_date,
+        "date": disp_d8,
         "sim_time": cur_time,
         "adj": "raw",
         "vol_unit": "股",
-        "stale": len(points) == 0,
+        "stale": len(points) == 0 and len(auction_out) == 0,
         "source": "sim:dojo_intraday",
         "blind": blind,
         "revealed": revealed,
+        "t_plus_zero": t_plus_zero,
         "scale_factor": scale if blind_active else 1.0,
         "session": {
             "start": "09:30",
@@ -1965,7 +2176,7 @@ def build_dojo_intraday(
         "limit_down": _scale_px(lim_dn_r, scale, blind_active),
         "points": points,
         "count": len(points),
-        "auction": [],
+        "auction": auction_out,
         "trades": today_trades,
         "t_cost": t_cost,
         "cond_orders": _scale_cond_orders_view(state, alias_code=alias_code, scale=scale, blind_active=blind_active),
@@ -1976,6 +2187,7 @@ def build_dojo_intraday(
 # ------------------------------------------------------------ 存档点（P）与道场条件单
 
 
+@_locked_dojo_uid
 def save_checkpoint(
     uid: str,
     store: SimStore,
@@ -2037,6 +2249,7 @@ def save_checkpoint(
     }
 
 
+@_locked_dojo_uid
 def restore_checkpoint(
     uid: str,
     store: SimStore,
@@ -2072,7 +2285,7 @@ def restore_checkpoint(
     state["positions"] = copy.deepcopy(snap.get("positions") or {})
     for _p in state["positions"].values():
         if isinstance(_p, dict):
-            sync_position_fields(_p, state["trade_date"])
+            sync_position_fields(_p, state["trade_date"], state=state)
     state["pending_orders"] = copy.deepcopy(snap.get("pending_orders") or [])
     state["cond_orders"] = copy.deepcopy(snap.get("cond_orders") or [])
     state["equity_curve"] = copy.deepcopy(snap.get("equity_curve") or [])
@@ -2101,6 +2314,7 @@ def restore_checkpoint(
     }
 
 
+@_locked_dojo_uid
 def add_dojo_cond_order(
     uid: str,
     store: SimStore,
@@ -2177,6 +2391,7 @@ def add_dojo_cond_order(
     }
 
 
+@_locked_dojo_uid
 def cancel_dojo_cond_order(
     uid: str,
     store: SimStore,
@@ -2202,6 +2417,90 @@ def cancel_dojo_cond_order(
         "status": "CANCELLED",
         "session": build_dojo_view(state, store, md),
     }
+
+
+def _process_dojo_pending_orders(
+    state: dict[str, Any],
+    dojo: dict[str, Any],
+    store: SimStore,
+    ts_code: str,
+    cur_date: str,
+    bar_time: str,
+    bar: dict[str, Any] | None,
+    *,
+    prev_close: float | None = None,
+) -> list[dict[str, Any]]:
+    """道场步进时按区间分钟/日 Bar 补撮合 pending_orders 限价挂单（防冻结自锁）。"""
+    if not isinstance(bar, dict):
+        return []
+    pending = list(state.get("pending_orders") or [])
+    if not pending:
+        return []
+    uid = str(state["uid"])
+    blind_active = bool(dojo.get("blind", True)) and not bool(dojo.get("revealed", False))
+    scale = float(dojo.get("scale_factor") or 1.0)
+    ts_str = f"{date8_to_iso(cur_date)} {bar_time}"
+
+    remaining: list[dict[str, Any]] = []
+    out_events: list[dict[str, Any]] = []
+    for po in pending:
+        if not isinstance(po, dict):
+            continue
+        po_code = normalize_ts_code(str(po.get("ts_code") or ts_code))
+        if po_code != ts_code:
+            remaining.append(po)
+            continue
+        rem_qty = max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
+        if rem_qty <= 0:
+            continue
+
+        # 撮合前先临时释放该笔挂单自身占用的冻结资金/冻结股数，避免满仓/全仓挂单自锁
+        po_side = str(po.get("side") or "BUY").upper()
+        po_px = float(po.get("price") or 0.0)
+        if po_side == "BUY":
+            state["frozen_cash"] = round(max(0.0, float(state.get("frozen_cash") or 0.0) - po_px * rem_qty), 2)
+        else:
+            pos_cur = (state.get("positions") or {}).get(ts_code)
+            if isinstance(pos_cur, dict):
+                pos_cur["frozen_qty"] = max(0, int(pos_cur.get("frozen_qty") or 0) - rem_qty)
+
+        ord_req = {
+            "order_id": po.get("order_id"),
+            "ts": ts_str,
+            "ts_code": ts_code,
+            "name": str(po.get("name") or dojo.get("real_name") or ts_code),
+            "side": po_side,
+            "qty": rem_qty,
+            "order_type": str(po.get("order_type") or "limit"),
+            "price": po_px,
+            "trade_date": cur_date,
+            "stop_loss_1r": po.get("stop_loss_1r"),
+            "logic_tag": str(po.get("logic_tag") or ""),
+            "mood_tag": str(po.get("mood_tag") or ""),
+        }
+        ex, res = execute_order(state, ord_req, bar=bar, prev_close=prev_close)
+        if ex is not None:
+            store.append_execution(uid, ex)
+            disp_px = _scale_px(ex["price"], scale, blind_active)
+            out_events.append({
+                "type": "pending_filled",
+                "order_id": po.get("order_id"),
+                "side": ex["side"],
+                "qty": ex["qty"],
+                "price": disp_px,
+                "detail": f"限价挂单成交 {ex['side']} {ex['qty']}股 @ {disp_px}",
+            })
+            left_q = int(res.get("remaining_qty") or 0)
+            if res.get("status") == "PARTIAL" and left_q > 0:
+                upd_po = dict(po)
+                upd_po["filled_qty"] = int(po.get("filled_qty") or 0) + int(ex["qty"])
+                remaining.append(upd_po)
+        else:
+            remaining.append(po)
+
+    state["pending_orders"] = remaining
+    _sync_dojo_frozen(state)
+    return out_events
 
 
 def _eval_dojo_cond_orders(
@@ -2246,7 +2545,7 @@ def _eval_dojo_cond_orders(
         qty = int(trig.get("qty") or 0)
         if qty <= 0 and trig["side"] == "SELL":
             pos = (state.get("positions") or {}).get(ts_code)
-            qty = compute_available_qty(pos, cur_date, ts_code)
+            qty = compute_available_qty(pos, cur_date, ts_code, state=state)
         if qty <= 0:
             continue
         ts_str = f"{date8_to_iso(cur_date)} {cur_time}"
@@ -2295,6 +2594,7 @@ def _eval_dojo_cond_orders(
 # ------------------------------------------------------------ 步进 / 下单 / 揭晓
 
 
+@_locked_dojo_uid
 def step_session(
     uid: str,
     store: SimStore,
@@ -2377,6 +2677,7 @@ def step_session(
     )
 
     if is_intraday:
+        rolled_new_day = False
         if parse_hhmm(cur_time) >= 1500:
             if cur_idx + 1 >= len(run_dates):
                 store.save_universe(state)
@@ -2391,22 +2692,49 @@ def step_session(
             state["sim_time"] = cur_time
             dojo["day_index"] = cur_idx
             dojo["current_date"] = cur_date
+            rolled_new_day = True
             if roll_res.get("corp_actions_applied"):
                 events.append({"type": "corp_action", "items": roll_res["corp_actions_applied"]})
 
+        prev_hm = 929 if rolled_new_day else parse_hhmm(cur_time)
         new_time, _ = _advance_intraday_time(cur_time, step=step_s, minutes=minutes, target_time=target_time)
+        new_hm = parse_hhmm(new_time)
         state["sim_time"] = new_time
         pack = md.get_bars_with_intraday_synthesis(ts_code, cur_date, new_time, limit=10, adjust="raw", session_id=uid)
         tbar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
+        prev_close = pack.get("prev_close")
         closes_raw = [float(b["close"]) for b in (pack.get("bars") or []) if b.get("close")]
         ma5_val = round(sum(closes_raw[-5:]) / 5.0, 3) if len(closes_raw) >= 5 else None
-        events.extend(_eval_dojo_cond_orders(state, dojo, store, md, ts_code, cur_date, new_time, tbar, ma5_val=ma5_val))
+
+        # 严格仅扫 (prev_hm, new_hm] 区间分钟 bar 补撮合限价挂单与评估条件单（绝不拿全天 today_bar 倒流撮合）
+        intra_all = pack.get("intraday_bars") or []
+        step_bars = [b for b in intra_all if prev_hm < int(b.get("hhmm") or 0) <= new_hm]
+        if step_bars:
+            for sb in step_bars:
+                sb_hms = f"{str(sb.get('time') or new_time[:5])[:5]}:00"
+                events.extend(
+                    _process_dojo_pending_orders(
+                        state, dojo, store, ts_code, cur_date, sb_hms, sb, prev_close=prev_close
+                    )
+                )
+                events.extend(
+                    _eval_dojo_cond_orders(state, dojo, store, md, ts_code, cur_date, sb_hms, sb, ma5_val=ma5_val)
+                )
+        elif not intra_all and new_hm >= 1500 and new_hm > prev_hm and isinstance(tbar, dict):
+            events.extend(
+                _process_dojo_pending_orders(
+                    state, dojo, store, ts_code, cur_date, new_time, tbar, prev_close=prev_close
+                )
+            )
+            events.extend(
+                _eval_dojo_cond_orders(state, dojo, store, md, ts_code, cur_date, new_time, tbar, ma5_val=ma5_val)
+            )
 
         last_raw = float(pack.get("last_price") or 0.0)
         if last_raw > 0:
             pos = (state.get("positions") or {}).get(ts_code)
             if isinstance(pos, dict):
-                sync_position_fields(pos, cur_date, mark_price=last_raw)
+                sync_position_fields(pos, cur_date, mark_price=last_raw, state=state)
         eq = compute_equity(state, {ts_code: last_raw} if last_raw > 0 else None)
         init_cash = float(state.get("initial_cash") or DEFAULT_INITIAL_CASH)
         state.setdefault("equity_curve", []).append({
@@ -2431,6 +2759,7 @@ def step_session(
         cas = md.get_corp_actions([ts_code], cur_date, nxt_d8, session_id=uid)
         bars_nxt = md.get_daily_bars(ts_code, nxt_d8, limit=6, adjust="raw", session_id=uid)
         nxt_bar = bars_nxt[-1] if bars_nxt else None
+        nxt_prev_close = float(bars_nxt[-2]["raw_close"]) if len(bars_nxt) >= 2 else None
         mark = {ts_code: float(nxt_bar["raw_close"])} if nxt_bar else None
         roll_res = roll_to_date(state, nxt_d8, corp_actions=cas, mark_prices=mark)
         state["sim_time"] = "15:00:00"
@@ -2441,6 +2770,11 @@ def step_session(
         if roll_res.get("corp_actions_applied"):
             events.append({"type": "corp_action", "items": roll_res["corp_actions_applied"]})
         if nxt_bar is not None:
+            events.extend(
+                _process_dojo_pending_orders(
+                    state, dojo, store, ts_code, cur_date, "15:00:00", nxt_bar, prev_close=nxt_prev_close
+                )
+            )
             closes_r = [float(b["raw_close"]) for b in bars_nxt if b.get("raw_close")]
             ma5_v = round(sum(closes_r[-5:]) / 5.0, 3) if len(closes_r) >= 5 else None
             events.extend(
@@ -2451,6 +2785,7 @@ def step_session(
     return {"session": build_dojo_view(state, store, md), "events": events}
 
 
+@_locked_dojo_uid
 def place_dojo_order(
     uid: str,
     store: SimStore,
@@ -2492,7 +2827,8 @@ def place_dojo_order(
     today_bar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
     if not isinstance(today_bar, dict):
         raise ValueError("当前时间点暂无可用行情 K 线")
-    raw_last = float(today_bar.get("raw_close") or today_bar.get("close") or 0.0)
+    exec_bar = build_instant_exec_bar(pack, cur_time) or today_bar
+    raw_last = float(exec_bar.get("raw_close") or exec_bar.get("close") or today_bar.get("raw_close") or today_bar.get("close") or 0.0)
     prev_close = pack.get("prev_close")
 
     side = str(payload.get("side") or "BUY").upper()
@@ -2519,15 +2855,17 @@ def place_dojo_order(
                 qty = int(budget // (ref_px * 100.0)) * 100
         else:
             pos = (state.get("positions") or {}).get(ts_code)
-            avail_q = compute_available_qty(pos, cur_date, ts_code)
+            avail_q = compute_available_qty(pos, cur_date, ts_code, state=state)
             if frac >= 0.99:
                 qty = avail_q
             else:
                 qty = max(100, int((avail_q * frac) // 100) * 100) if avail_q >= 100 else avail_q
                 qty = min(qty, avail_q)
 
+    oid = f"dord_{cur_date}_{uuid.uuid4().hex[:8]}"
     ts_str = f"{date8_to_iso(cur_date)} {cur_time}"
     order_req: dict[str, Any] = {
+        "order_id": oid,
         "ts": ts_str,
         "ts_code": ts_code,
         "name": str(dojo.get("real_name") or ""),
@@ -2543,22 +2881,17 @@ def place_dojo_order(
     }
 
     env_snap = md.build_env_snapshot(cur_date, cur_time, is_live=False, focus_ts_code=ts_code)
-    bar_for_audit = dict(today_bar)
+    bar_for_audit = dict(exec_bar)
     bar_for_audit["prev_close"] = prev_close
+    # 道场训练下单不再因纪律红线返回 needs_confirm 阻断成交，仅附带非阻断 discipline 供事后归因
     disc = audit_discipline(order_req, state, env_snap, quote_or_bar=bar_for_audit)
-    if disc["requires_cooldown"] and not bool(payload.get("force_override", False)):
-        return {
-            "ok": False,
-            "needs_confirm": True,
-            "discipline": disc,
-            "session": build_dojo_view(state, store, md),
-        }
 
     order_req["discipline_flags"] = list(disc["flag_codes"])
-    execution, match_res = execute_order(state, order_req, bar=today_bar, prev_close=prev_close)
+    execution, match_res = execute_order(state, order_req, bar=exec_bar, prev_close=prev_close)
+    status = str(match_res.get("status") or "REJECTED")
 
     dec_rec = store.append_decision(uid, {
-        "order_id": execution["order_id"] if execution else "",
+        "order_id": execution["order_id"] if execution else oid,
         "ts": ts_str,
         "trade_date": cur_date,
         "action": side,
@@ -2574,8 +2907,31 @@ def place_dojo_order(
             "gate_status": env_snap.get("gate_status"),
         },
     })
+    pending_rec = None
     if execution is not None:
         store.append_execution(uid, execution)
+    elif status == "PENDING":
+        pending_rec = {
+            "order_id": oid,
+            "ts_code": ts_code,
+            "name": order_req["name"],
+            "side": side,
+            "qty": qty,
+            "filled_qty": 0,
+            "price": round_price(float(raw_price or raw_last), ts_code),
+            "order_type": otype,
+            "trade_date": cur_date,
+            "created_at": ts_str,
+            "status": "PENDING",
+            "tif": "GTC" if parse_hhmm(cur_time) >= 1500 else "DAY",
+            "logic_tag": order_req["logic_tag"],
+            "mood_tag": order_req["mood_tag"],
+            "stop_loss_1r": raw_sl,
+            "note": str(payload.get("note") or ""),
+        }
+        state.setdefault("pending_orders", []).append(pending_rec)
+        _sync_dojo_frozen(state)
+
     eq = compute_equity(state, {ts_code: raw_last} if raw_last > 0 else None)
     init_cash = float(state.get("initial_cash") or DEFAULT_INITIAL_CASH)
     state.setdefault("equity_curve", []).append({
@@ -2589,10 +2945,12 @@ def place_dojo_order(
     store.save_universe(state)
 
     return {
-        "ok": match_res["status"] in ("FILLED", "PARTIAL"),
-        "status": match_res["status"],
+        "ok": status in ("FILLED", "PARTIAL", "PENDING"),
+        "needs_confirm": False,
+        "status": status,
         "match": match_res,
         "execution": execution,
+        "order": pending_rec or execution,
         "decision": dec_rec,
         "discipline": disc,
         "session": build_dojo_view(state, store, md),
@@ -2663,6 +3021,7 @@ def _diagnose_quadrant_and_grade(
     return grade, quad, diag, round(score, 1)
 
 
+@_locked_dojo_uid
 def reveal_session(
     uid: str,
     store: SimStore,
@@ -2753,17 +3112,17 @@ def reveal_session(
     cur_date = str(state.get("trade_date") or dojo.get("current_date") or start_date)
     cur_time = str(state.get("sim_time") or "15:00:00")
 
-    pack = md.get_bars_with_intraday_synthesis(ts_code, cur_date, cur_time, limit=120, adjust="qfq_at_asof", session_id=uid)
+    pack = md.get_bars_with_intraday_synthesis(ts_code, cur_date, cur_time, limit=240, adjust="qfq_at_asof", session_id=uid)
     last_raw = float(pack.get("last_price") or dojo.get("anchor_raw_close") or 0.0)
     if last_raw > 0:
         pos = (state.get("positions") or {}).get(ts_code)
         if isinstance(pos, dict):
-            sync_position_fields(pos, cur_date, mark_price=last_raw)
+            sync_position_fields(pos, cur_date, mark_price=last_raw, state=state)
 
     execs, decs = _active_dojo_execs_decs(state, store)
 
     def _price_series(code: str, s8: str, e8: str) -> list[dict[str, Any]]:
-        bars_all = md.get_daily_bars(code, e8, limit=90, adjust="raw", session_id=uid)
+        bars_all = md.get_daily_bars(code, e8, limit=260, adjust="raw", session_id=uid)
         return [b for b in bars_all if b["trade_date"] >= norm_date8(s8)]
 
     round_trips = _analytics.build_round_trips(execs, decs, price_series_fn=_price_series)

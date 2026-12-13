@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as _dt
+import functools
 import json
 import threading
 import types
@@ -21,9 +22,11 @@ from app.core import paths as _paths
 from app.core.contract import SimContext, append_jsonl_line, atomic_write_json_file
 from app.plugins.sim import analytics as _analytics
 from app.plugins.sim.market_data import (
+    BREADTH_CODES,
     INDEX_CODES_10,
     INDEX_NAMES,
     SimMarketData,
+    build_instant_exec_bar,
     date8_to_iso,
     norm_date8,
     parse_hhmm,
@@ -40,6 +43,7 @@ from app.plugins.sim.matching import (
     round_price,
     sync_position_fields,
     tick_size,
+    universe_lock,
 )
 from app.plugins.sim.store import DEFAULT_INITIAL_CASH, SimStore, now_str
 
@@ -50,6 +54,7 @@ __all__ = [
     "flush_campaign",
     "get_active_replay",
     "get_windows_and_presets",
+    "invalidate_fast_state",
     "jump_anomaly_campaign",
     "next_day_campaign",
     "register_sim_hooks",
@@ -58,6 +63,7 @@ __all__ = [
     "start_campaign",
     "step_campaign",
     "stop_campaign",
+    "sync_fast_state_to_disk",
     "update_replay_watchlist",
 ]
 
@@ -124,6 +130,52 @@ def _invalidate_fast_state(uid: str | None = None) -> None:
         else:
             _FAST_STATE_CACHE.pop(str(uid), None)
             _FAST_DIRTY_STEPS.pop(str(uid), None)
+
+
+def invalidate_fast_state(uid: str | None = None) -> None:
+    """清理指定宇宙的 Turbo 内存态脏缓存。"""
+    _invalidate_fast_state(uid)
+
+
+def sync_fast_state_to_disk(store: SimStore, uid: str) -> bool:
+    """将指定宇宙可能尚未落盘的 Turbo 脏态安全刷入磁盘（需在 universe_lock 保护下防丢步/丢更新）。"""
+    uid_s = str(uid or "").strip()
+    if not uid_s:
+        return False
+    with universe_lock(uid_s):
+        with _FAST_LOCK:
+            hit = _FAST_STATE_CACHE.pop(uid_s, None)
+            _FAST_DIRTY_STEPS.pop(uid_s, None)
+            if hit is None:
+                return False
+            cached_mtime, cached_st = hit
+            cur_mtime = _state_disk_mtime_ns(store, uid_s)
+            if cur_mtime == cached_mtime and cached_st.get("mode") == "tm_campaign" and not cached_st.get("archived"):
+                store.save_universe(cached_st)
+                return True
+    return False
+
+
+def _resolve_replay_uid(store: SimStore, session_id: str | None = None) -> str | None:
+    if session_id and session_id != "active":
+        return str(session_id)
+    idx = store.get_index()
+    uid = idx.get("active_replay_id")
+    return str(uid) if uid else None
+
+
+def _locked_replay_uid(fn: Any) -> Any:
+    """先解析时光机真实宇宙 uid，再持 universe_lock(uid) 串行化完整读改写事务。"""
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        store_arg = args[0] if args else kwargs.get("store")
+        sid = kwargs.get("session_id")
+        uid = _resolve_replay_uid(store_arg, session_id=sid) if store_arg is not None else (str(sid) if sid else None)
+        if uid:
+            with universe_lock(uid):
+                return fn(*args, **kwargs)
+        return fn(*args, **kwargs)
+    return _wrapped
 
 
 def _read_json_ro(path: Path | None) -> Any:
@@ -772,8 +824,9 @@ def start_campaign(
     prev_active = store.get_active_universe("replay")
     if prev_active is not None:
         prev_uid = str(prev_active.get("uid") or "")
-        _invalidate_fast_state(prev_uid)
-        md.clear_mem_cache(prev_uid)
+        with universe_lock(prev_uid):
+            _invalidate_fast_state(prev_uid)
+            md.clear_mem_cache(prev_uid)
 
     windows = md.detect_data_windows()
     tier, tier_label, has_news, has_rev = _classify_date_tier(d8, windows)
@@ -844,6 +897,7 @@ def start_campaign(
     return session, state
 
 
+@_locked_replay_uid
 def save_premarket_note(
     store: SimStore,
     md: SimMarketData,
@@ -881,8 +935,13 @@ def _compute_next_replay_time(
     step: str | None = None,
 ) -> str:
     cur_hm = parse_hhmm(cur_time)
+    if 1130 < cur_hm < 1300:
+        cur_hm = 1300
     if target_time:
-        tgt = max(cur_hm, min(1500, parse_hhmm(target_time)))
+        raw_tgt = max(830, min(1500, parse_hhmm(target_time)))
+        tgt = max(cur_hm, raw_tgt)
+        if 1130 < tgt < 1300:
+            tgt = 1300 if cur_hm >= 1130 else 1130
         return f"{tgt // 100:02d}:{tgt % 100:02d}:00"
     s = str(step or "").strip().lower()
     if s in ("close", "15:00", "15:00:00"):
@@ -890,6 +949,8 @@ def _compute_next_replay_time(
     s_hhmm = s[:5] if len(s) >= 5 and s[2:3] == ":" else s
     if s_hhmm in _SESSION_JUMP_TARGETS:
         tgt = max(cur_hm, parse_hhmm(s_hhmm))
+        if 1130 < tgt < 1300:
+            tgt = 1300 if cur_hm >= 1130 else 1130
         return f"{tgt // 100:02d}:{tgt % 100:02d}:00"
     delta = minutes
     if delta is None and s.endswith("m") and s[:-1].lstrip("+").isdigit():
@@ -1399,32 +1460,94 @@ def _process_pending_and_conds(
     md: SimMarketData,
     d8: str,
     hms: str,
+    *,
+    prev_hms: str | None = None,
 ) -> list[dict[str, Any]]:
-    """推进时钟后在当前时间片补撮合未成交限价挂单与触发活跃条件单。"""
+    """推进时钟后严格按 (prev_hms, hms] 区间分钟 Bar 补撮合未成交限价挂单与评估条件单（防倒流撮合）。"""
     uid = str(state["uid"])
     filled_events: list[dict[str, Any]] = []
+    prev_hm = parse_hhmm(prev_hms) if prev_hms is not None else None
+    final_hm = parse_hhmm(hms)
+
+    pack_cache: dict[str, dict[str, Any]] = {}
+    step_bars_cache: dict[str, list[dict[str, Any]]] = {}
+
+    def _get_step_bars(code: str) -> tuple[list[dict[str, Any]], float | None, list[float]]:
+        if code not in pack_cache:
+            pack = md.get_bars_with_intraday_synthesis(code, d8, hms, limit=10, adjust="raw", session_id=uid)
+            pack_cache[code] = pack
+            intra_all = pack.get("intraday_bars") or []
+            if prev_hm is not None:
+                s_bars = [b for b in intra_all if prev_hm < int(b.get("hhmm") or 0) <= final_hm]
+                if not s_bars and not intra_all and final_hm >= 1500 and final_hm > prev_hm:
+                    tbar = pack.get("today_bar")
+                    if isinstance(tbar, dict):
+                        s_bars = [tbar]
+            else:
+                ib = build_instant_exec_bar(pack, hms)
+                s_bars = [ib] if isinstance(ib, dict) else []
+            step_bars_cache[code] = s_bars
+        pack = pack_cache[code]
+        hist_closes = [
+            float(x["close"])
+            for x in (pack.get("bars") or [])
+            if x.get("close") and norm_date8(x.get("trade_date")) < d8
+        ]
+        return step_bars_cache[code], pack.get("prev_close"), hist_closes
 
     remaining_pending: list[dict[str, Any]] = []
     for ord_item in list(state.get("pending_orders") or []):
         if not isinstance(ord_item, dict):
             continue
         code = normalize_ts_code(str(ord_item.get("ts_code") or ""))
-        pack = md.get_bars_with_intraday_synthesis(code, d8, hms, limit=5, adjust="raw", session_id=uid)
-        bar = pack.get("today_bar")
-        if not isinstance(bar, dict):
+        s_bars, pc, _ = _get_step_bars(code)
+        if not s_bars:
             remaining_pending.append(ord_item)
             continue
-        ex, _res = execute_order(state, ord_item, bar=bar, prev_close=pack.get("prev_close"))
-        if ex is not None:
-            store.append_execution(uid, ex)
-            filled_events.append({
-                "kind": "pending_filled",
-                "ts_code": code,
-                "order_id": ord_item.get("order_id"),
-                "detail": f"挂单成交 {code} {ex['side']} {ex['qty']}股 @ {ex['price']}",
-            })
+
+        cur_ord = dict(ord_item)
+        rem_qty = max(0, int(cur_ord.get("qty") or 0) - int(cur_ord.get("filled_qty") or 0))
+        if rem_qty <= 0:
+            continue
+        ord_side = str(cur_ord.get("side") or "BUY").upper()
+        ord_px = float(cur_ord.get("price") or 0.0)
+
+        # 撮合前临时释放该笔挂单自身占用的冻结资金/冻结股数，防止满仓/全仓挂单自锁
+        if ord_side == "BUY":
+            state["frozen_cash"] = round(max(0.0, float(state.get("frozen_cash") or 0.0) - ord_px * rem_qty), 2)
         else:
-            remaining_pending.append(ord_item)
+            pos_cur = (state.get("positions") or {}).get(code)
+            if isinstance(pos_cur, dict):
+                pos_cur["frozen_qty"] = max(0, int(pos_cur.get("frozen_qty") or 0) - rem_qty)
+
+        fully_filled = False
+        for sb in s_bars:
+            if rem_qty <= 0:
+                fully_filled = True
+                break
+            sb_hms = f"{str(sb.get('time') or hms[:5])[:5]}:00"
+            req = {
+                **cur_ord,
+                "ts": f"{date8_to_iso(d8)} {sb_hms}",
+                "qty": rem_qty,
+                "trade_date": d8,
+            }
+            ex, res = execute_order(state, req, bar=sb, prev_close=pc)
+            if ex is not None:
+                store.append_execution(uid, ex)
+                filled_events.append({
+                    "kind": "pending_filled",
+                    "ts_code": code,
+                    "order_id": cur_ord.get("order_id"),
+                    "detail": f"挂单成交 {code} {ex['side']} {ex['qty']}股 @ {ex['price']}",
+                })
+                cur_ord["filled_qty"] = int(cur_ord.get("filled_qty") or 0) + int(ex["qty"])
+                rem_qty = max(0, int(cur_ord.get("qty") or 0) - int(cur_ord["filled_qty"]))
+                if rem_qty <= 0:
+                    fully_filled = True
+                    break
+        if not fully_filled and rem_qty > 0:
+            remaining_pending.append(cur_ord)
     state["pending_orders"] = remaining_pending
 
     active_conds = [
@@ -1432,65 +1555,75 @@ def _process_pending_and_conds(
         if isinstance(co, dict) and str(co.get("status") or "ACTIVE").upper() == "ACTIVE"
     ]
     if active_conds:
-        market_by_code: dict[str, dict[str, Any]] = {}
+        conds_by_code: dict[str, list[dict[str, Any]]] = {}
         for co in active_conds:
             code = normalize_ts_code(str(co.get("ts_code") or ""))
-            if code and code not in market_by_code:
-                pack = md.get_bars_with_intraday_synthesis(code, d8, hms, limit=10, adjust="raw", session_id=uid)
-                bar = pack.get("today_bar")
-                if isinstance(bar, dict):
-                    snap = dict(bar)
-                    closes = [float(x["close"]) for x in (pack.get("bars") or []) if x.get("close")]
-                    if len(closes) >= 5:
-                        snap["ma5"] = round(sum(closes[-5:]) / 5.0, 3)
-                    market_by_code[code] = snap
-        triggered = evaluate_cond_orders(active_conds, market_by_code, state=state)
-        for trig in triggered:
-            cid = trig["cond_id"]
-            if trig.get("t1_blocked"):
-                filled_events.append({
-                    "kind": "cond_t1_blocked",
-                    "ts_code": trig["ts_code"],
-                    "cond_id": cid,
-                    "detail": f"条件单 {trig['ts_code']} 触发但受 T+1 锁定：{trig['detail']}",
-                })
+            if code:
+                conds_by_code.setdefault(code, []).append(co)
+
+        for code, code_conds in conds_by_code.items():
+            s_bars, pc, hist_closes = _get_step_bars(code)
+            if not s_bars:
                 continue
-            code = trig["ts_code"]
-            snap = market_by_code.get(code)
-            qty = int(trig.get("qty") or 0)
-            if qty <= 0 and trig["side"] == "SELL":
-                pos = (state.get("positions") or {}).get(code)
-                qty = compute_available_qty(pos, d8, code)
-            if qty > 0 and isinstance(snap, dict):
-                ex, _ = execute_order(
-                    state,
-                    {
-                        "ts_code": code,
-                        "name": md.get_stock_name(code) or code,
-                        "side": trig["side"],
-                        "qty": qty,
-                        "order_type": "market",
-                        "trade_date": d8,
-                        "logic_tag": f"条件单:{trig['type']}",
-                    },
-                    bar=snap,
-                )
-                if ex is not None:
-                    store.append_execution(uid, ex)
-                    for co in state.get("cond_orders") or []:
-                        if isinstance(co, dict) and str(co.get("cond_id") or co.get("id") or "") == cid:
-                            co["status"] = "TRIGGERED"
-                            co["triggered_at"] = f"{date8_to_iso(d8)} {hms}"
-                    filled_events.append({
-                        "kind": "cond_executed",
-                        "ts_code": code,
-                        "cond_id": cid,
-                        "detail": f"条件单成交 {code} {ex['side']} {ex['qty']}股 @ {ex['price']}",
-                    })
+            for sb in s_bars:
+                still_active = [
+                    co for co in code_conds
+                    if str(co.get("status") or "ACTIVE").upper() == "ACTIVE"
+                ]
+                if not still_active:
+                    break
+                snap = dict(sb)
+                c_val = float(sb.get("close") or 0.0)
+                if c_val > 0 and len(hist_closes) >= 4:
+                    snap["ma5"] = round((sum(hist_closes[-4:]) + c_val) / 5.0, 3)
+                sb_hms = f"{str(sb.get('time') or hms[:5])[:5]}:00"
+                triggered = evaluate_cond_orders(still_active, {code: snap}, state=state)
+                for trig in triggered:
+                    cid = trig["cond_id"]
+                    if trig.get("t1_blocked"):
+                        filled_events.append({
+                            "kind": "cond_t1_blocked",
+                            "ts_code": trig["ts_code"],
+                            "cond_id": cid,
+                            "detail": f"条件单 {trig['ts_code']} 触发但受 T+1 锁定：{trig['detail']}",
+                        })
+                        continue
+                    qty = int(trig.get("qty") or 0)
+                    if qty <= 0 and trig["side"] == "SELL":
+                        pos = (state.get("positions") or {}).get(code)
+                        qty = compute_available_qty(pos, d8, code, state=state)
+                    if qty > 0:
+                        ex, _ = execute_order(
+                            state,
+                            {
+                                "ts": f"{date8_to_iso(d8)} {sb_hms}",
+                                "ts_code": code,
+                                "name": md.get_stock_name(code) or code,
+                                "side": trig["side"],
+                                "qty": qty,
+                                "order_type": "market",
+                                "trade_date": d8,
+                                "logic_tag": f"条件单:{trig['type']}",
+                            },
+                            bar=snap,
+                            prev_close=pc,
+                        )
+                        if ex is not None:
+                            store.append_execution(uid, ex)
+                            for co in state.get("cond_orders") or []:
+                                if isinstance(co, dict) and str(co.get("cond_id") or co.get("id") or "") == cid:
+                                    co["status"] = "TRIGGERED"
+                                    co["triggered_at"] = f"{date8_to_iso(d8)} {sb_hms}"
+                            filled_events.append({
+                                "kind": "cond_executed",
+                                "ts_code": code,
+                                "cond_id": cid,
+                                "detail": f"条件单成交 {code} {ex['side']} {ex['qty']}股 @ {ex['price']}",
+                            })
 
     state["frozen_cash"] = round(
         sum(
-            float(o.get("price") or 0.0) * int(o.get("qty") or 0)
+            float(o.get("price") or 0.0) * max(0, int(o.get("qty") or 0) - int(o.get("filled_qty") or 0))
             for o in (state.get("pending_orders") or [])
             if isinstance(o, dict) and str(o.get("side") or "").upper() == "BUY"
         ),
@@ -1499,7 +1632,7 @@ def _process_pending_and_conds(
     for code, pos in (state.get("positions") or {}).items():
         if isinstance(pos, dict):
             pos["frozen_qty"] = sum(
-                int(o.get("qty") or 0)
+                max(0, int(o.get("qty") or 0) - int(o.get("filled_qty") or 0))
                 for o in (state.get("pending_orders") or [])
                 if isinstance(o, dict)
                 and str(o.get("side") or "").upper() == "SELL"
@@ -1508,6 +1641,7 @@ def _process_pending_and_conds(
     return filled_events
 
 
+@_locked_replay_uid
 def step_campaign(
     store: SimStore,
     md: SimMarketData,
@@ -1551,9 +1685,9 @@ def step_campaign(
     eff_auto_pause = ch_auto_pause if auto_pause is None else bool(auto_pause)
     alert_earliest_hm = int(alert_candidates[0]["hhmm"]) if alert_candidates else None
 
-    # 决定最早急停时刻
+    # 决定最早急停时刻（bp_hm <= planned_hm，修复 +1m 步进异动断点永不触发）
     stop_candidates: list[tuple[int, str]] = []
-    if bp_hm is not None and bp_hm < planned_hm:
+    if bp_hm is not None and bp_hm <= planned_hm:
         stop_candidates.append((bp_hm, "bp"))
     if eff_auto_pause and alert_earliest_hm is not None and alert_earliest_hm <= planned_hm:
         stop_candidates.append((alert_earliest_hm, "alert"))
@@ -1577,7 +1711,7 @@ def step_campaign(
     triggered_alerts = _commit_sim_alert_hits(store, uid, d8, alert_doc, confirmed_alerts)
 
     st["sim_time"] = final_hms
-    fill_events = _process_pending_and_conds(st, store, md, d8, final_hms)
+    fill_events = _process_pending_and_conds(st, store, md, d8, final_hms, prev_hms=prev_hms)
     alert_events = [
         {
             "hhmm": a["hhmm"],
@@ -1650,6 +1784,7 @@ def step_campaign(
     }
 
 
+@_locked_replay_uid
 def flush_campaign(
     store: SimStore,
     md: SimMarketData,
@@ -1675,6 +1810,7 @@ def flush_campaign(
     }
 
 
+@_locked_replay_uid
 def jump_anomaly_campaign(
     store: SimStore,
     md: SimMarketData,
@@ -1749,6 +1885,7 @@ def jump_anomaly_campaign(
     }
 
 
+@_locked_replay_uid
 def reveal_campaign(
     store: SimStore,
     md: SimMarketData,
@@ -1763,9 +1900,10 @@ def reveal_campaign(
     d8 = norm_date8(st.get("trade_date"))
     rm = st.setdefault("meta", {}).setdefault("replay", {})
 
-    if parse_hhmm(st.get("sim_time")) < 1500:
+    prev_sim_t = _norm_time_hms(st.get("sim_time"), "08:30:00")
+    if parse_hhmm(prev_sim_t) < 1500:
         st["sim_time"] = "15:00:00"
-        _process_pending_and_conds(st, store, md, d8, "15:00:00")
+        _process_pending_and_conds(st, store, md, d8, "15:00:00", prev_hms=prev_sim_t)
 
     marks = _mark_prices_for_state(st, md)
     for code, px in marks.items():
@@ -1834,6 +1972,7 @@ def reveal_campaign(
     }
 
 
+@_locked_replay_uid
 def next_day_campaign(
     store: SimStore,
     md: SimMarketData,
@@ -1896,6 +2035,7 @@ def next_day_campaign(
     }
 
 
+@_locked_replay_uid
 def stop_campaign(
     store: SimStore,
     *,
@@ -1920,6 +2060,7 @@ def stop_campaign(
     return {"stopped_uid": stopped_uid, "active": False}
 
 
+@_locked_replay_uid
 def update_replay_watchlist(
     store: SimStore,
     md: SimMarketData,
@@ -2336,6 +2477,637 @@ def _build_intraday_panel_replay(
         "market_turnover": market_turnover,
         "source": "sim:replay",
     }
+
+
+# ------------------------------------------------------------ 回放态实时恐慌度与当日分时冰点曲线
+
+_PANIC_HIST_KEYS: tuple[str, ...] = (
+    "q_limit_down_count",
+    "up",
+    "down",
+    "up_pct",
+    "limit_down",
+    "limit_down_pct",
+    "median_pct",
+    "amount_ratio",
+    "amount_kind",
+    "limit_up",
+    "q_limit_up",
+)
+_PANIC_NOTE = (
+    "恐慌广度=价三维（跌停占比/上涨占比/全A中位）+ 量一维（当日全天额÷昨日全天额，"
+    "盘中用预估、只在下跌日计入）250 日滚动分位（越高越恐慌）反向均值；低值=恐慌；"
+    "涨停家数为展示项，不进分数"
+)
+_PANIC_STATE_EDGES: tuple[tuple[int, str], ...] = (
+    (10, "极冰"),
+    (25, "冰点"),
+    (75, "正常"),
+    (90, "乐观"),
+)
+
+
+def _r2_opt(val: float | None) -> float | None:
+    return None if val is None else round(float(val), 2)
+
+
+def _panic_percentile_rank(legacy: Any, window: list[float], value: float) -> float | None:
+    """分位排名（优先调 legacy.percentile_rank；ctx.lib 白名单未导出时回退同口径纯函数）。"""
+    fn = getattr(legacy, "percentile_rank", None)
+    if callable(fn):
+        return fn(window, value)
+    if not window:
+        return None
+    less = sum(1 for x in window if x < value)
+    equal = sum(1 for x in window if x == value)
+    return (less + 0.5 * equal) / len(window) * 100.0
+
+
+def _panic_score_call(
+    legacy: Any,
+    q_ld: float | None,
+    q_up: float | None,
+    q_med: float | None,
+) -> float | None:
+    fn = getattr(legacy, "panic_score", None)
+    if callable(fn):
+        return fn(q_ld, q_up, q_med)
+    parts: list[float] = []
+    if q_ld is not None:
+        parts.append(float(q_ld))
+    if q_up is not None:
+        parts.append(100.0 - float(q_up))
+    if q_med is not None:
+        parts.append(100.0 - float(q_med))
+    if not parts:
+        return None
+    return round(100.0 - sum(parts) / len(parts), 2)
+
+
+def _panic_state_of(legacy: Any, value: float | None) -> str | None:
+    fn = getattr(legacy, "state_of", None)
+    if callable(fn):
+        return fn(value)
+    if value is None:
+        return None
+    for edge, label in _PANIC_STATE_EDGES:
+        if float(value) < edge:
+            return label
+    return "过热"
+
+
+def _panic_vol_confirm(value: Any, ratio: Any) -> str | None:
+    if value is None or ratio is None:
+        return None
+    try:
+        v, r = float(value), float(ratio)
+    except (TypeError, ValueError):
+        return None
+    if v >= 25.0:
+        return None
+    return "放量确认" if r >= 1.0 else "缩量未出清"
+
+
+def _panic_vol_state(row: dict[str, Any]) -> str:
+    if row.get("q_amount") is not None:
+        return "in"
+    med = row.get("median_pct")
+    if row.get("amount_ratio") is not None and med is not None and float(med) >= 0:
+        return "up_day"
+    if row.get("amount_ratio") is None:
+        return "no_amount"
+    return "thin_sample"
+
+
+def _assemble_panic_payload(
+    row: dict[str, Any],
+    series_rows: list[dict[str, Any]],
+    intraday_pts: list[dict[str, Any]],
+    *,
+    mode: str,
+    live: bool,
+    source: str,
+    asof_str: str,
+    stage_info: dict[str, Any] | None,
+    legacy: Any,
+) -> dict[str, Any]:
+    """按 ops/panic_calc.py::build_payload 100% 键对齐装配恐慌广度返回体。"""
+    win_size = int(getattr(legacy, "WINDOW", 250) or 250)
+    value = row.get("panic")
+    items = [
+        {
+            "key": "limit_down",
+            "label": "跌停占比",
+            "unit": "%",
+            "value": row.get("limit_down_pct"),
+            "count": row.get("limit_down"),
+            "percentile": row.get("q_limit_down"),
+        },
+        {
+            "key": "up_ratio",
+            "label": "上涨占比",
+            "unit": "%",
+            "value": row.get("up_pct"),
+            "count": row.get("up"),
+            "percentile": row.get("q_up"),
+        },
+        {
+            "key": "median",
+            "label": "全A中位涨跌",
+            "unit": "%",
+            "value": row.get("median_pct"),
+            "count": None,
+            "percentile": row.get("q_median"),
+        },
+        {
+            "key": "amount",
+            "label": "量能（成交额/昨日）",
+            "unit": "×",
+            "value": row.get("amount_ratio"),
+            "count": None,
+            "percentile": row.get("q_amount"),
+            "confirm": _panic_vol_confirm(value, row.get("amount_ratio")),
+            "kind": row.get("amount_kind"),
+            "active": False,
+            "state": _panic_vol_state(row),
+            "amount": row.get("amount"),
+            "prev_amount": row.get("amount_prev"),
+            "ratio_same_time": row.get("amount_ratio_same_time"),
+        },
+    ]
+
+    def _hist_row(item: dict[str, Any]) -> dict[str, Any]:
+        out = {"date": item.get("date"), "value": item.get("panic")}
+        for key in _PANIC_HIST_KEYS:
+            out[key] = item.get(key)
+        return out
+
+    hist = [_hist_row(r) for r in series_rows if r.get("panic") is not None]
+    if not series_rows or str(series_rows[-1].get("date") or "") != str(row.get("date") or ""):
+        hist.append(_hist_row(row))
+
+    return {
+        "ok": True,
+        "asof": asof_str,
+        "trade_date": row.get("date"),
+        "mode": mode,
+        "live": bool(live),
+        "source": source,
+        "window": win_size,
+        "value": value,
+        "state": row.get("state") or _panic_state_of(legacy, value),
+        "items": items,
+        "series": hist[-120:],
+        "stage": stage_info or None,
+        "volume": {
+            "amount": row.get("amount"),
+            "kind": row.get("amount_kind"),
+            "prev_day_amount": row.get("amount_prev"),
+            "ratio": row.get("amount_ratio"),
+            "ratio_same_time": row.get("amount_ratio_same_time"),
+            "percentile": row.get("q_amount"),
+            "state": _panic_vol_state(row),
+            "source": row.get("amount_source"),
+        },
+        "intraday_series": intraday_pts,
+        "note": _PANIC_NOTE,
+    }
+
+
+def _build_panic_live_replay(
+    md: SimMarketData,
+    store_doc: dict[str, Any] | None,
+    stage_info: dict[str, Any] | None,
+    legacy: Any,
+    sim_ctx: SimContext,
+) -> dict[str, Any] | None:
+    """回放态实时恐慌度 + 当日分时冰点曲线引擎（严格防未来、2维分母让位、绝不假填跌停=0）。"""
+    d8 = norm_date8(getattr(sim_ctx, "as_of_date", ""))
+    if not d8:
+        return None
+    hms = _norm_time_hms(getattr(sim_ctx, "as_of_time", ""), "15:00:00")
+    sid = str(getattr(sim_ctx, "session_id", "") or "default")
+    cutoff = parse_hhmm(hms)
+    iso = date8_to_iso(d8)
+    asof_str = f"{iso} {hms}"
+
+    raw_series = [
+        r for r in ((store_doc or {}).get("series") or [])
+        if isinstance(r, dict) and norm_date8(r.get("date")) and norm_date8(r.get("date")) <= d8
+    ]
+    hist_before = [r for r in raw_series if norm_date8(r.get("date")) < d8]
+    today_stored = next((r for r in reversed(raw_series) if norm_date8(r.get("date")) == d8), None)
+
+    # 1. 盘前 (< 09:30)：严格返回 < d8 昨日收盘行，intraday_series=[]（零未来泄露）
+    if cutoff < 930:
+        if not hist_before:
+            return {"ok": False, "error": "no_data", "asof": asof_str}
+        return _assemble_panic_payload(
+            dict(hist_before[-1]),
+            hist_before,
+            [],
+            mode="closed",
+            live=False,
+            source="store",
+            asof_str=asof_str,
+            stage_info=stage_info,
+            legacy=legacy,
+        )
+
+    # 2. 预抽严格 < d8 的 250 日滚动分位母库（避免循环内重复切片）
+    win_size = int(getattr(legacy, "WINDOW", 250) or 250)
+    min_sample = int(getattr(legacy, "MIN_SAMPLE", 30) or 30)
+    hist_win = hist_before[-win_size:]
+
+    win_ld_pct = [float(r["limit_down_pct"]) for r in hist_win if r.get("limit_down_pct") is not None]
+    win_ld_cnt = [float(r["limit_down"]) for r in hist_win if r.get("limit_down") is not None]
+    win_up_pct = [float(r["up_pct"]) for r in hist_win if r.get("up_pct") is not None]
+    win_med_pct = [float(r["median_pct"]) for r in hist_win if r.get("median_pct") is not None]
+    win_lup_cnt = [float(r["limit_up"]) for r in hist_win if r.get("limit_up") is not None]
+    win_amt_ratio = [float(r["amount_ratio"]) for r in hist_win if r.get("amount_ratio") is not None]
+    if len(win_amt_ratio) < min_sample:
+        amt_calc: list[float] = []
+        for i in range(1, len(hist_before)):
+            try:
+                fc = float(hist_before[i].get("amount") or 0.0)
+                fp = float(hist_before[i - 1].get("amount") or 0.0)
+                if fc > 0 and fp > 0:
+                    amt_calc.append(round(fc / fp, 4))
+            except (TypeError, ValueError):
+                pass
+        if len(amt_calc) > len(win_amt_ratio):
+            win_amt_ratio = amt_calc[-win_size:]
+
+    def _score_safe(raw: dict[str, Any]) -> dict[str, Any]:
+        # 绝不向 legacy.score_row 传 limit_down_pct=None（会抛 TypeError），分调分位 + panic_score 2维分母让位
+        q_ld = (
+            _panic_percentile_rank(legacy, win_ld_pct, float(raw["limit_down_pct"]))
+            if (raw.get("limit_down_pct") is not None and len(win_ld_pct) >= min_sample)
+            else None
+        )
+        q_ldc = (
+            _panic_percentile_rank(legacy, win_ld_cnt, float(raw["limit_down"]))
+            if (raw.get("limit_down") is not None and len(win_ld_cnt) >= min_sample)
+            else None
+        )
+        q_up = (
+            _panic_percentile_rank(legacy, win_up_pct, float(raw["up_pct"]))
+            if (raw.get("up_pct") is not None and len(win_up_pct) >= min_sample)
+            else None
+        )
+        q_med = (
+            _panic_percentile_rank(legacy, win_med_pct, float(raw["median_pct"]))
+            if (raw.get("median_pct") is not None and len(win_med_pct) >= min_sample)
+            else None
+        )
+        q_lup = (
+            _panic_percentile_rank(legacy, win_lup_cnt, float(raw["limit_up"]))
+            if (raw.get("limit_up") is not None and len(win_lup_cnt) >= min_sample)
+            else None
+        )
+        q_amt = None
+        if (
+            raw.get("amount_ratio") is not None
+            and raw.get("median_pct") is not None
+            and float(raw["median_pct"]) < 0
+            and len(win_amt_ratio) >= min_sample
+        ):
+            q_amt = _panic_percentile_rank(legacy, win_amt_ratio, float(raw["amount_ratio"]))
+        val = _panic_score_call(legacy, q_ld, q_up, q_med)
+        return {
+            "q_limit_down": _r2_opt(q_ld),
+            "q_limit_down_count": _r2_opt(q_ldc),
+            "q_limit_up": _r2_opt(q_lup),
+            "q_up": _r2_opt(q_up),
+            "q_median": _r2_opt(q_med),
+            "q_amount": _r2_opt(q_amt),
+            "panic": val,
+            "state": _panic_state_of(legacy, val),
+        }
+
+    # 3. 加载 880005 / 880006 / 880009 当日截断 1m 序列，逐分钟生成当日分时冰点曲线
+    cutoff_eff = min(cutoff, 1500)
+    try:
+        md.mem_cache.batch_load_1m_days(sid, list(BREADTH_CODES), [d8])
+    except Exception:  # noqa: BLE001
+        pass
+
+    m5 = md.get_intraday_1m("880005.SH", d8, as_of_time=cutoff_eff, session_id=sid)
+    m6 = md.get_intraday_1m("880006.SH", d8, as_of_time=cutoff_eff, session_id=sid)
+    m9 = md.get_intraday_1m("880009.SH", d8, as_of_time=cutoff_eff, session_id=sid)
+    b5 = m5.get("bars") or []
+    b6 = m6.get("bars") or []
+    b9 = m9.get("bars") or []
+    freq5 = str(m5.get("freq") or "none")
+
+    prev_d8 = md.prev_trading_date(d8)
+    if prev_d8 == d8:
+        prev_d8 = ""
+
+    # 全A总家数基准：Tier A 用首根 high；Tier B 用 2*mh5.prev_close；兜底昨日落盘行或日线
+    total_est = 0
+    if b5:
+        if freq5 == "1m":
+            total_est = int(round(float(b5[0]["high"])))
+        elif freq5 == "1m_hist" and m5.get("prev_close"):
+            total_est = int(round(2.0 * float(m5["prev_close"])))
+    if total_est < 1000 and hist_before:
+        prev_r = hist_before[-1]
+        u_p = int(prev_r.get("up") or 0)
+        d_p = int(prev_r.get("down") or 0)
+        if u_p + d_p >= 1000:
+            total_est = u_p + d_p
+    if total_est < 1000 and b5:
+        total_est = max(total_est, int(round(max(float(x["high"]) for x in b5))))
+
+    # sh880009 精确基准昨收（自动适配 2026-11-30 TDX 改为每日重置 1000.0 的制度跳变）
+    pc9: float | None = None
+    if b9:
+        pc9 = md.mem_cache.get_880009_prev_close(sid, d8)
+
+    map6 = {int(b["hhmm"]): b for b in b6}
+    map9 = {int(b["hhmm"]): b for b in b9}
+
+    intraday_pts: list[dict[str, Any]] = []
+    last_raw: dict[str, Any] | None = None
+    last_valid_flat = 0
+    last_lup: int | None = None
+    last_b9_c: float | None = None
+    cum_amt = 0.0
+
+    for bx in b5:
+        hm = int(bx["hhmm"])
+        t_lbl = str(bx["time"])
+        up_i = int(round(float(bx["close"])))
+        if freq5 == "1m":
+            bo, bh, bl, bc = (
+                float(bx["open"]),
+                float(bx["high"]),
+                float(bx["low"]),
+                float(bx["close"]),
+            )
+            is_frozen = abs(bo - bh) <= 1e-6 and abs(bh - bl) <= 1e-6 and abs(bl - bc) <= 1e-6
+            if not is_frozen and (total_est <= 0 or bl < total_est * 0.2):
+                last_valid_flat = int(round(bl))
+            flat_i = last_valid_flat
+        else:
+            flat_i = 0
+
+        tot_i = max(total_est, up_i + flat_i)
+        down_i = max(0, tot_i - up_i - flat_i)
+        denom = up_i + down_i
+        if denom <= 0:
+            continue
+        up_pct = round(up_i / denom * 100.0, 4)
+
+        b6_cur = map6.get(hm)
+        if b6_cur is not None:
+            last_lup = int(round(float(b6_cur["close"])))
+        b9_cur = map9.get(hm)
+        if b9_cur is not None and float(b9_cur["close"]) > 0:
+            last_b9_c = float(b9_cur["close"])
+
+        med_pct: float | None = None
+        if last_b9_c is not None and pc9 is not None and pc9 > 0:
+            med_pct = round((last_b9_c / pc9 - 1.0) * 100.0, 4)
+
+        cum_amt += float(bx.get("amount") or 0.0)
+        pt_raw: dict[str, Any] = {
+            "up": up_i,
+            "down": down_i,
+            "up_pct": up_pct,
+            "limit_down": None,
+            "limit_down_pct": None,
+            "median_pct": med_pct,
+            "limit_up": last_lup,
+        }
+        sc_pt = _score_safe(pt_raw)
+        intraday_pts.append({
+            "t": t_lbl,
+            "value": sc_pt["panic"],
+            "state": sc_pt["state"],
+            "up_pct": up_pct,
+            "limit_down_pct": None,
+            "limit_down": None,
+            "median_pct": med_pct,
+        })
+        last_raw = pt_raw
+
+    # 4. 计算量能比（预估全天额 / 昨日全天额 + 同时刻量能比 + vol_confirm）
+    prev_day_amt: float | None = None
+    if hist_before:
+        try:
+            a_p = float(hist_before[-1].get("amount") or 0.0)
+            if a_p > 0:
+                prev_day_amt = a_p
+        except (TypeError, ValueError):
+            prev_day_amt = None
+    if prev_day_amt is None:
+        d5_prev = md.get_daily_bars("880005.SH", d8, limit=2, adjust="raw", strict_before=True, session_id=sid)
+        if d5_prev and float(d5_prev[-1].get("amount") or 0.0) > 0:
+            prev_day_amt = float(d5_prev[-1]["amount"])
+
+    prev_same_amt: float | None = None
+    if prev_d8 and cum_amt > 0:
+        prev_m5 = md.get_intraday_1m("880005.SH", prev_d8, as_of_time=cutoff_eff, session_id=sid)
+        prev_b5 = prev_m5.get("bars") or []
+        if prev_b5:
+            ps = sum(float(x.get("amount") or 0.0) for x in prev_b5)
+            if ps > 0:
+                prev_same_amt = ps
+
+    em = _elapsed_trading_minutes(cutoff_eff)
+    progress = min(1.0, em / 240.0) if em > 0 else 0.0
+    ratio_same_time = (
+        round(cum_amt / prev_same_amt, 4)
+        if (cum_amt > 0 and prev_same_amt and prev_same_amt > 0)
+        else None
+    )
+
+    # 5. 盘中推演（09:30–14:59）：2 维（或 Tier C 1 维）实时头部 + 逐分钟分时曲线
+    if cutoff < 1500:
+        if last_raw is None:
+            if not hist_before:
+                return {"ok": False, "error": "no_data", "asof": asof_str}
+            return _assemble_panic_payload(
+                dict(hist_before[-1]),
+                hist_before,
+                [],
+                mode="closed",
+                live=False,
+                source="store",
+                asof_str=asof_str,
+                stage_info=stage_info,
+                legacy=legacy,
+            )
+
+        # 优先按昨日同时刻成交额占昨日全天比例 w(t) 推算全天预估额（匹配 A 股 U 型成交节奏，避免早盘线性外推虚高），缺昨日分时时回落线性外推
+        prev_w = (
+            (prev_same_amt / prev_day_amt)
+            if (prev_same_amt and prev_day_amt and prev_day_amt > 0)
+            else None
+        )
+        if cum_amt > 0 and prev_w is not None and 0.02 <= prev_w <= 1.0:
+            forecast_amt = round(cum_amt / prev_w, 2)
+        elif cum_amt > 0 and progress > 0:
+            forecast_amt = round(cum_amt / progress, 2)
+        else:
+            forecast_amt = None
+        amt_ratio = (
+            round(forecast_amt / prev_day_amt, 4)
+            if (forecast_amt is not None and prev_day_amt and prev_day_amt > 0)
+            else None
+        )
+        head_raw = {
+            **last_raw,
+            "amount": forecast_amt,
+            "amount_kind": "forecast" if forecast_amt is not None else None,
+            "amount_prev": round(prev_day_amt, 2) if prev_day_amt is not None else None,
+            "amount_ratio": amt_ratio,
+            "amount_ratio_same_time": ratio_same_time,
+            "amount_source": "sim:880005-1m-forecast|prev=store" if forecast_amt is not None else None,
+        }
+        head_sc = _score_safe(head_raw)
+        row = {**head_raw, **head_sc, "date": d8, "live": True}
+        if head_raw.get("median_pct") is not None:
+            src_tag = "sim:eltdx-1m(2d)" if freq5 == "1m" else "sim:eltdx-1m-hist(2d)"
+        else:
+            src_tag = "sim:eltdx-1m(1d-up)"
+        return _assemble_panic_payload(
+            row,
+            hist_before,
+            intraday_pts,
+            mode="live",
+            live=True,
+            source=src_tag,
+            asof_str=asof_str,
+            stage_info=stage_info,
+            legacy=legacy,
+        )
+
+    # 6. 收盘/揭晓（>= 15:00）：头部优先当日精确 3 维落盘行，缺行则用日线 880005/06/09 补算 3 维
+    if today_stored is not None:
+        row_c = dict(today_stored)
+        row_c["live"] = False
+        if row_c.get("amount_ratio_same_time") is None and ratio_same_time is not None:
+            row_c["amount_ratio_same_time"] = ratio_same_time
+        return _assemble_panic_payload(
+            row_c,
+            raw_series,
+            intraday_pts,
+            mode="close",
+            live=False,
+            source="store",
+            asof_str=asof_str,
+            stage_info=stage_info,
+            legacy=legacy,
+        )
+
+    # 缺落盘行：用日线 880005/06/09 精确补算 3 维收盘（含精确 limit_down）
+    d5_cur = [
+        r for r in md.get_daily_bars("880005.SH", d8, limit=2, adjust="raw", strict_before=False, session_id=sid)
+        if r.get("trade_date") == d8
+    ]
+    d6_cur = [
+        r for r in md.get_daily_bars("880006.SH", d8, limit=2, adjust="raw", strict_before=False, session_id=sid)
+        if r.get("trade_date") == d8
+    ]
+    d9_cur = [
+        r for r in md.get_daily_bars("880009.SH", d8, limit=2, adjust="raw", strict_before=False, session_id=sid)
+        if r.get("trade_date") == d8
+    ]
+    if d5_cur:
+        up_c = int(round(float(d5_cur[-1]["raw_close"])))
+        down_c = int(round(float(d5_cur[-1]["raw_open"])))
+        denom_c = up_c + down_c
+        up_pct_c = round(up_c / denom_c * 100.0, 4) if denom_c > 0 else None
+        lup_c = int(round(float(d6_cur[-1]["raw_close"]))) if d6_cur else (last_raw.get("limit_up") if last_raw else None)
+        ld_c = int(round(float(d6_cur[-1]["raw_open"]))) if d6_cur else None
+        ld_pct_c = round(ld_c / denom_c * 100.0, 4) if (ld_c is not None and denom_c > 0) else None
+        med_c: float | None = None
+        if d9_cur:
+            pc9_c = pc9 or md.mem_cache.get_880009_prev_close(sid, d8)
+            if pc9_c and pc9_c > 0:
+                med_c = round((float(d9_cur[-1]["raw_close"]) / pc9_c - 1.0) * 100.0, 4)
+        if med_c is None and last_raw is not None:
+            med_c = last_raw.get("median_pct")
+        day_amt = float(d5_cur[-1].get("amount") or 0.0) or (round(cum_amt, 2) if cum_amt > 0 else None)
+        amt_ratio_c = (
+            round(day_amt / prev_day_amt, 4)
+            if (day_amt and prev_day_amt and prev_day_amt > 0)
+            else None
+        )
+        close_raw = {
+            "up": up_c,
+            "down": down_c,
+            "up_pct": up_pct_c,
+            "limit_up": lup_c,
+            "limit_down": ld_c,
+            "limit_down_pct": ld_pct_c,
+            "median_pct": med_c,
+            "amount": round(day_amt, 2) if day_amt is not None else None,
+            "amount_kind": "actual" if day_amt is not None else None,
+            "amount_prev": round(prev_day_amt, 2) if prev_day_amt is not None else None,
+            "amount_ratio": amt_ratio_c,
+            "amount_ratio_same_time": ratio_same_time,
+            "amount_source": "sim:880005-day|prev=store" if day_amt is not None else None,
+        }
+        sc_c = _score_safe(close_raw)
+        row_d = {**close_raw, **sc_c, "date": d8, "live": False}
+        return _assemble_panic_payload(
+            row_d,
+            hist_before,
+            intraday_pts,
+            mode="close",
+            live=False,
+            source="sim:eltdx-day(3d)" if ld_c is not None else "sim:eltdx-day(2d)",
+            asof_str=asof_str,
+            stage_info=stage_info,
+            legacy=legacy,
+        )
+
+    if last_raw is not None:
+        day_amt_m = round(cum_amt, 2) if cum_amt > 0 else None
+        amt_ratio_m = (
+            round(day_amt_m / prev_day_amt, 4)
+            if (day_amt_m and prev_day_amt and prev_day_amt > 0)
+            else None
+        )
+        fb_raw = {
+            **last_raw,
+            "amount": day_amt_m,
+            "amount_kind": "actual" if day_amt_m is not None else None,
+            "amount_prev": round(prev_day_amt, 2) if prev_day_amt is not None else None,
+            "amount_ratio": amt_ratio_m,
+            "amount_ratio_same_time": ratio_same_time,
+            "amount_source": "sim:880005-1m-actual|prev=store" if day_amt_m is not None else None,
+        }
+        sc_m = _score_safe(fb_raw)
+        return _assemble_panic_payload(
+            {**fb_raw, **sc_m, "date": d8, "live": False},
+            hist_before,
+            intraday_pts,
+            mode="close",
+            live=False,
+            source="sim:eltdx-1m(2d)" if fb_raw.get("median_pct") is not None else "sim:eltdx-1m(1d-up)",
+            asof_str=asof_str,
+            stage_info=stage_info,
+            legacy=legacy,
+        )
+
+    if hist_before:
+        return _assemble_panic_payload(
+            dict(hist_before[-1]),
+            hist_before,
+            intraday_pts,
+            mode="close",
+            live=False,
+            source="store",
+            asof_str=asof_str,
+            stage_info=stage_info,
+            legacy=legacy,
+        )
+    return {"ok": False, "error": "no_data", "asof": asof_str}
 
 
 def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str, Any]:
@@ -2990,10 +3762,20 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
         d8 = norm_date8(sim_ctx.as_of_date)
         hms = _norm_time_hms(sim_ctx.as_of_time, "15:00:00")
         sid = str(sim_ctx.session_id or "default")
-        return md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=120, adjust="qfq_at_asof", session_id=sid)
+        pack = md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=120, adjust="qfq_at_asof", session_id=sid)
+        pack["auction"] = md.get_auction_series(ts_code, d8, hms, session_id=sid)
+        return pack
 
     def sim_amv_live(sim_ctx: SimContext) -> dict[str, Any] | None:
         return _build_amv_live_replay(store, md, sim_ctx)
+
+    def sim_panic_live(
+        store_doc: dict[str, Any] | None,
+        stage_info: dict[str, Any] | None,
+        legacy: Any,
+        sim_ctx: SimContext,
+    ) -> dict[str, Any] | None:
+        return _build_panic_live_replay(md, store_doc, stage_info, legacy, sim_ctx)
 
     hooks = {
         "sim.clock_resolve": clock_resolve,
@@ -3004,6 +3786,7 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
         "sim.alert_flow_read": sim_alert_flow_read,
         "sim.kline_intraday_bar": sim_kline_intraday_bar,
         "sim.amv_live": sim_amv_live,
+        "sim.panic_live": sim_panic_live,
     }
     reg = getattr(ctx, "register_hook", None)
     if callable(reg):

@@ -39,12 +39,15 @@ export function mergeDojoTrades(klineTrades, intraTrades, intraDate) {
   return out;
 }
 
-export function buildDojoOverlays(session, blindActive, stopLossInput) {
+export function buildDojoOverlays(session, blindActive) {
+  const isIntra = Boolean(session && (session.train_view === 'intraday' || session.t_plus_zero));
   const tStr = String((session && session.sim_time) || '15:00').slice(0, 5);
   const realDate = session && (session.trade_date || (session.real_info && session.real_info.current_date));
   const badge = blindActive
-    ? ('双盲 · Day ' + (session.day_index || 1) + '/' + (session.total_days || 20) + ' ' + tStr)
-    : ((session.revealed ? '已揭晓 · ' : '自由 · ') + fmtDate(realDate) + ' ' + tStr);
+    ? (isIntra
+      ? ('双盲分时 · T+0 · ' + tStr)
+      : ('双盲 · Day ' + (session.day_index || 1) + '/' + (session.total_days || 120)))
+    : ((session.revealed ? '已揭晓 · ' : (isIntra ? '分时 T+0 · ' : '自由 · ')) + fmtDate(realDate) + (isIntra ? (' ' + tStr) : ''));
   const meta = {
     name: session.display_name || '盲测标的',
     code: blindActive ? '' : (session.display_code || ''),
@@ -54,11 +57,15 @@ export function buildDojoOverlays(session, blindActive, stopLossInput) {
   };
   const pos = session.position || null;
   const tc = session.t_cost || null;
+  const t0 = Boolean(session.t_plus_zero || isIntra);
   let costOverlay = null;
   if (tc && tc.enabled && numOrNull(tc.effective_cost) > 0) {
-    costOverlay = { price: Number(tc.effective_cost), qty: (pos && pos.qty) || tc.cur_qty || 0, availableQty: (pos && pos.available_qty != null) ? pos.available_qty : (tc.cur_qty || 0), label: '做T成本' };
+    const qty = (pos && pos.qty) || tc.cur_qty || 0;
+    const avail = t0 ? qty : ((pos && pos.available_qty != null) ? pos.available_qty : qty);
+    costOverlay = { price: Number(tc.effective_cost), qty, availableQty: avail, label: '做T成本' };
   } else if (pos && pos.qty > 0 && numOrNull(pos.avg_cost) > 0) {
-    costOverlay = { price: Number(pos.avg_cost), qty: pos.qty, availableQty: pos.available_qty != null ? pos.available_qty : pos.qty, label: '成本' };
+    const avail = t0 ? pos.qty : (pos.available_qty != null ? pos.available_qty : pos.qty);
+    costOverlay = { price: Number(pos.avg_cost), qty: pos.qty, availableQty: avail, label: '成本' };
   }
   const extraLines = [];
   if (tc && tc.enabled && numOrNull(tc.init_cost) > 0 && tc.init_cost !== tc.effective_cost) {
@@ -69,11 +76,7 @@ export function buildDojoOverlays(session, blindActive, stopLossInput) {
     const isTp = c.type === 'take_profit' || c.type === 'breakout_buy';
     extraLines.push({ id: 'dcond:' + c.cond_id, kind: 'tpsl', condType: c.type, side: isTp ? 'tp' : 'sl', price: Number(c.trigger_price), label: (isTp ? '止盈 ' : '止损 ') + Number(c.trigger_price).toFixed(2) });
   });
-  if (pos && numOrNull(pos.stop_loss_1r) > 0 && !activeConds.some((c) => c.type === 'stop_loss')) {
-    extraLines.push({ id: 'sl_1r', kind: 'tpsl', side: 'sl', price: Number(pos.stop_loss_1r), label: '1R止损 ' + Number(pos.stop_loss_1r).toFixed(2) });
-  }
-  const slPx = numOrNull(stopLossInput);
-  return { meta, costOverlay, extraLines, previewPrice: slPx > 0 ? slPx : null };
+  return { meta, costOverlay, extraLines };
 }
 
 export function buildDojoMistakePayload(uid, rv) {
@@ -145,7 +148,7 @@ export function createDojoDataCache(getState, ctxApi) {
   function getCandle(code, period, opts) {
     const o = opts || {}, p = String(period || 'd').toLowerCase(), st = stateOf();
     if (o.before || !st.uid) return Promise.resolve({ ok: true, version: 'kline-2', code: normCode(code), period: p, bars: [], count: 0, boards: [] });
-    const lim = Math.max(10, Math.min(500, Number(o.limit) || 240));
+    const lim = Math.max(300, Math.min(500, Number(o.limit) || 300));
     const incPost = (st.revealed && st.includePostReveal !== false) ? 1 : 0;
     const key = ['candle', st.uid, p, lim, incPost].join('|');
     const url = '/api/p/sim/dojo/' + enc(st.uid) + '/kline?period=' + enc(p) + '&limit=' + lim + '&include_post_reveal=' + incPost;
@@ -159,10 +162,15 @@ export function createDojoDataCache(getState, ctxApi) {
 
   function getIntraday(code, opts) {
     const st = stateOf();
-    if (!st.uid) return Promise.resolve({ ok: false, points: [], session: { slots: defaultSlots() }, pre_close: null, prev_close: null });
+    if (!st.uid) return Promise.resolve({ ok: false, points: [], auction: [], session: { slots: defaultSlots() }, pre_close: null, prev_close: null });
     return runCached('intraday|' + st.uid, async (sig) => {
       const data = await fetchJson('/api/p/sim/dojo/' + enc(st.uid) + '/intraday', sig);
-      if (data && typeof data === 'object') { const pre = data.pre_close ?? data.prev_close; if (pre != null) { data.pre_close = pre; data.prev_close = pre; } }
+      if (data && typeof data === 'object') {
+        const pre = data.pre_close ?? data.prev_close;
+        if (pre != null) { data.pre_close = pre; data.prev_close = pre; }
+        // 原样无损透传后端 09:15-09:25 集合竞价数据给 kline v2 chart_intraday.js
+        if (!Array.isArray(data.auction)) data.auction = [];
+      }
       if (typeof st.onData === 'function') st.onData('intraday', data);
       return data;
     }, opts);
@@ -174,7 +182,7 @@ export function createDojoDataCache(getState, ctxApi) {
 
   return {
     getCandle,
-    hasCandle: (c, p, o) => { const st = stateOf(); return !!(st.uid && cache.has(['candle', st.uid, String(p || 'd').toLowerCase(), Math.max(10, Math.min(500, Number((o && o.limit) || 240))), (st.revealed && st.includePostReveal !== false) ? 1 : 0].join('|'))); },
+    hasCandle: (c, p, o) => { const st = stateOf(); return !!(st.uid && cache.has(['candle', st.uid, String(p || 'd').toLowerCase(), Math.max(300, Math.min(500, Number((o && o.limit) || 300))), (st.revealed && st.includePostReveal !== false) ? 1 : 0].join('|'))); },
     getCandleMore: (c, p, before, o) => getCandle(c, p, Object.assign({}, o, { before })),
     getIntraday,
     getIntradayMulti: () => Promise.resolve({ ok: false, days: [], notice: '道场模式仅提供当日同步分时' }),

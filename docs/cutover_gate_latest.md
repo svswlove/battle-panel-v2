@@ -1,8 +1,8 @@
 # M4 切流门禁最新结果
 
-- 时间：2026-12-13 13:48:40
+- 时间：2026-12-13 16:48:57
 - 结论：**PASS**
-- 耗时：416.2s
+- 耗时：354.9s
 - 端点：http://127.0.0.1:8810
 
 | 项 | 结果 | 证据 |
@@ -12,7 +12,7 @@
 | 8810 路由与顶层结构基线 | PASS | exit=0 
   declared_retired /api/watchlist/reorder — 第三阶段清理：迁入 /api/p/watchlist/reorder
   declared_retired /api/watchlist/state — 第三阶段清理：迁入 /api/p/watchlist/state
-PASS  routes=212/180 methods=219/185 shapes_ok=77+2 skipped=9 retired_skipped=32 fails=0 extras=18 declared_new=73 declared_retired=41 (33 |
+PASS  routes=212/180 methods=219/185 shapes_ok=77+2 skipped=9 retired_skipped=32 fails=0 extras=18 declared_new=73 declared_retired=41 (25 |
 | AMV 快照 文件↔端点 | PASS | exit=0 amv_live: equal=True
 amv_regime_latest: equal=True
 position_cap_latest: equal=True |
@@ -23,7 +23,7 @@ position_cap_latest: equal=True |
     mkt_med_ret = np.nanmedian(np.where(valid_bar & np.isfinite(ret_1d), ret_1d.astype(np.float64), np.nan), axis=1).astype(np.float32)
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-2487 passed, 6 skipped, 3 warnings in 407.89s (0 |
+2513 passed, 6 skipped, 3 warnings in 348.36s (0 |
 
 ## 说明
 

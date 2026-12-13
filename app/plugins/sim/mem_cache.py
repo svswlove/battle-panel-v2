@@ -53,8 +53,8 @@ INDEX_CODES_10: tuple[str, ...] = (
     "399303.SZ",
 )
 
-# 广度伪指数（880005 涨跌家数与全A成交额；880006 涨跌停家数）
-BREADTH_CODES: tuple[str, ...] = ("880005.SH", "880006.SH")
+# 广度伪指数（880005 涨跌家数与全A成交额；880006 涨跌停家数；880009 全A中位涨跌）
+BREADTH_CODES: tuple[str, ...] = ("880005.SH", "880006.SH", "880009.SH")
 
 INDEX_NAMES: dict[str, str] = {
     "880008.SH": "全A等权",
@@ -75,9 +75,11 @@ INDEX_NAMES: dict[str, str] = {
 
 _BARS_1M_MAX_GAP = 95
 _BREADTH_1M_MAX_GAP = 90
+_AUCTION_MAX_GAP = 340
 _DEFAULT_1M_LIMIT = 256
 _DEFAULT_5M_LIMIT = 128
 _DEFAULT_DAILY_LIMIT = 512
+_DEFAULT_AUCTION_LIMIT = 128
 
 # Compact 7-tuple: (hhmm:int, o:float, h:float, l:float, c:float, vl:float, amt:float)
 MinuteBarTuple = tuple[int, float, float, float, float, float, float]
@@ -85,6 +87,8 @@ MinuteBarTuple = tuple[int, float, float, float, float, float, float]
 DailyBarTuple = tuple[str, float, float, float, float, float, float]
 # Compact 3-tuple: (ex_date8:str, qfq_scale:float, qfq_offset:float)
 AdjFactorTuple = tuple[str, float, float]
+# Compact 5-tuple: (tl_hms:str, price:float, matched:float, unmatched:float|None, un_dir:int|None)
+AuctionPointTuple = tuple[str, float, float, float | None, int | None]
 
 
 def _norm_d8(value: Any) -> str:
@@ -246,6 +250,7 @@ class _SessionBucket:
         self.minute_5m = _LRU(_DEFAULT_5M_LIMIT)
         self.daily_raw = _LRU(limit_daily)
         self.adj_factors = _LRU(limit_daily)
+        self.auction = _LRU(_DEFAULT_AUCTION_LIMIT)
         self.kv: dict[str, Any] = {}
 
     def clear(self) -> None:
@@ -253,6 +258,7 @@ class _SessionBucket:
         self.minute_5m.clear()
         self.daily_raw.clear()
         self.adj_factors.clear()
+        self.auction.clear()
         self.kv.clear()
 
 
@@ -394,13 +400,14 @@ class SimMemCache:
             if session_id is not None:
                 b = self._sessions.get(str(session_id))
                 if b is None:
-                    return {"sessions": len(self._sessions), "minute_1m": 0, "daily_raw": 0, "adj_factors": 0}
+                    return {"sessions": len(self._sessions), "minute_1m": 0, "daily_raw": 0, "adj_factors": 0, "auction": 0}
                 return {
                     "sessions": len(self._sessions),
                     "minute_1m": len(b.minute_1m),
                     "minute_5m": len(b.minute_5m),
                     "daily_raw": len(b.daily_raw),
                     "adj_factors": len(b.adj_factors),
+                    "auction": len(b.auction),
                     "kv_keys": list(b.kv.keys()),
                 }
             return {
@@ -408,6 +415,7 @@ class SimMemCache:
                 "minute_1m": sum(len(b.minute_1m) for b in self._sessions.values()),
                 "daily_raw": sum(len(b.daily_raw) for b in self._sessions.values()),
                 "adj_factors": sum(len(b.adj_factors) for b in self._sessions.values()),
+                "auction": sum(len(b.auction) for b in self._sessions.values()),
             }
 
     def get_kv(self, session_id: str | None, key: str) -> Any:
@@ -719,9 +727,14 @@ class SimMemCache:
                             continue
                         if px < 0:
                             continue
-                        amt = round(px * vl * 100.0, 2) if (px > 0 and vl > 0) else 0.0
+                        if is_index_code(norm_c):
+                            amt = round(vl * 10000.0, 2) if vl > 0 else 0.0
+                        else:
+                            amt = round(px * vl * 100.0, 2) if (px > 0 and vl > 0) else 0.0
                         pts.append((hm, px, px, px, px, round(vl, 2), amt))
                     pts.sort(key=lambda x: x[0])
+                    if norm_c == "880009.SH" and pc is not None and pc > 0:
+                        bucket.kv[f"pc_880009:{date8}"] = pc
                     if pts:
                         bucket.minute_1m.put((norm_c, date8), ("1m_hist", pc, tuple(pts)))
 
@@ -867,6 +880,143 @@ class SimMemCache:
                         if (c, d8) in bucket.minute_1m:
                             loaded += 1
         return loaded
+
+    # ------------------------------------------------------------ 09:15–09:25 集合竞价 & 880009 精确昨收
+
+    def get_auction_day(
+        self,
+        session_id: str | None,
+        ts_code: str,
+        date8: str,
+    ) -> tuple[AuctionPointTuple, ...]:
+        """获取单票单日 09:15–09:25 集合竞价紧凑元组序列（零落盘、严滤尾盘竞价、空结果负缓存）。"""
+        norm = glb_to_ts(ts_code)
+        d8 = _norm_d8(date8)
+        if not norm or not d8:
+            return ()
+
+        bucket = self._bucket(session_id)
+        key = (norm, d8)
+        with self._lock:
+            if key in bucket.auction:
+                return bucket.auction.get(key) or ()
+
+        if not self.has_hist_call():
+            return ()
+
+        gap = self.trading_days_gap(d8)
+        # 历史指数无竞价（仅最新交易日 gap==0 部分指数有）；个股/ETF 最多回溯 ~338 交易日
+        if (is_index_code(norm) and gap > 0) or gap > _AUCTION_MAX_GAP:
+            with self._lock:
+                bucket.auction.put(key, ())
+            return ()
+
+        glb = ts_to_glb(norm)
+        iso = _d8_iso(d8)
+        if not glb or not iso:
+            with self._lock:
+                bucket.auction.put(key, ())
+            return ()
+
+        res = self.hist_call("auctions.series", glb, iso)
+        pts = getattr(res, "points", None) or ()
+        parsed: list[AuctionPointTuple] = []
+        for pt in pts:
+            tl_raw = str(getattr(pt, "time_label", None) or getattr(pt, "time", "") or "").strip()
+            if len(tl_raw) == 5 and tl_raw[2] == ":":
+                tl = tl_raw + ":00"
+            elif len(tl_raw) >= 8 and tl_raw[2] == ":" and tl_raw[5] == ":":
+                tl = tl_raw[:8]
+            else:
+                continue
+            # 严禁包含 14:57–15:00 尾盘竞价（防未来函数泄露）
+            if not ("09:15:00" <= tl <= "09:25:59"):
+                continue
+            try:
+                px = round(float(getattr(pt, "price", 0.0) or 0.0), 3)
+            except (TypeError, ValueError):
+                continue
+            if px <= 0:
+                continue
+            mv_raw = getattr(pt, "matched_volume", None)
+            if mv_raw is None:
+                mv_raw = getattr(pt, "volume", 0.0)
+            try:
+                mv = round(max(0.0, float(mv_raw or 0.0)), 2)
+            except (TypeError, ValueError):
+                mv = 0.0
+            um_raw = getattr(pt, "unmatched_volume", None)
+            if um_raw is None:
+                um_raw = getattr(pt, "unmatched", None)
+            try:
+                umv = None if um_raw is None else round(max(0.0, float(um_raw)), 2)
+            except (TypeError, ValueError):
+                umv = None
+            ud_raw = getattr(pt, "unmatched_direction_raw", None)
+            if ud_raw is None:
+                ud_raw = getattr(pt, "un_dir", None)
+            try:
+                udir = None if ud_raw is None else int(ud_raw)
+            except (TypeError, ValueError):
+                udir = None
+            parsed.append((tl, px, mv, umv, udir))
+
+        parsed.sort(key=lambda x: x[0])
+        out = tuple(parsed)
+        with self._lock:
+            bucket.auction.put(key, out)
+        return out
+
+    def get_880009_prev_close(
+        self,
+        session_id: str | None,
+        date8: str,
+    ) -> float | None:
+        """获取 sh880009 当日精确基准 prev_close（兼容 2026-11-30 制度改为每日重置 1000.0 的跳变）。"""
+        d8 = _norm_d8(date8)
+        if not d8:
+            return None
+        bucket = self._bucket(session_id)
+        kv_key = f"pc_880009:{d8}"
+        with self._lock:
+            if kv_key in bucket.kv:
+                val = bucket.kv[kv_key]
+                return float(val) if val is not None else None
+            hit_1m = bucket.minute_1m.get(("880009.SH", d8))
+            if hit_1m is not None and hit_1m[1] is not None and float(hit_1m[1]) > 0:
+                pc_hit = round(float(hit_1m[1]), 4)
+                bucket.kv[kv_key] = pc_hit
+                return pc_hit
+
+        pc: float | None = None
+        if self.has_hist_call():
+            iso = _d8_iso(d8)
+            res = self.hist_call("minutes.history", "sh880009", iso)
+            mser = None
+            if isinstance(res, dict):
+                mser = res.get("sh880009") or res.get("880009.SH") or next(iter(res.values()), None)
+            else:
+                mser = res
+            pc_raw = getattr(mser, "prev_close", None) if mser is not None else None
+            if pc_raw is None and isinstance(mser, dict):
+                pc_raw = mser.get("prev_close")
+            try:
+                if pc_raw is not None and float(pc_raw) > 0:
+                    pc = round(float(pc_raw), 4)
+            except (TypeError, ValueError):
+                pc = None
+
+        if pc is None:
+            if d8 >= "20261130":
+                pc = 1000.0
+            else:
+                prev_bars = self.get_daily_pit(session_id, "880009.SH", d8, limit=2, adjust="raw", strict_before=True)
+                if prev_bars and float(prev_bars[-1].get("raw_close") or 0.0) > 0:
+                    pc = round(float(prev_bars[-1]["raw_close"]), 4)
+
+        with self._lock:
+            bucket.kv[kv_key] = pc
+        return pc
 
     # ------------------------------------------------------------ PIT 防未来除权日线
 
@@ -1124,10 +1274,14 @@ class SimMemCache:
         day_pair = [x for x in (prev_d8, d8) if x]
 
         idx_loaded = self.batch_load_1m_days(session_id, idx_all, day_pair)
-        # 顺带预热 12 只指数最近日线（供昨日收盘价、昨日 880005/880006 涨跌家数与成交额基线）
+        # 顺带预热指数最近日线 + 缓存 sh880009 精确基准 prev_close（防 2026-11-30 制度跳变坑）
         if self.has_hist_call():
             gap = self.trading_days_gap(d8)
             self.batch_load_daily_raw(session_id, idx_all, count=min(800, max(30, gap + 15)))
+            try:
+                self.get_880009_prev_close(session_id, d8)
+            except Exception:  # noqa: BLE001
+                pass
 
         watch_norm = [
             glb_to_ts(c) for c in (watch_codes or ())

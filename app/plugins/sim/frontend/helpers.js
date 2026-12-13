@@ -32,9 +32,10 @@ export const OVERRIDE_REASONS = Object.freeze([
 ]);
 
 export const WORKSPACE_TABS = Object.freeze([
-  { id: 'dojo', icon: '🥋', label: 'K线 / 分时训练道场', keyHint: 'Alt+1' },
-  { id: 'replay', icon: '⏳', label: '整面板时光机', keyHint: 'Alt+2' },
-  { id: 'analytics', icon: '📊', label: '归因 & 错题本', keyHint: 'Alt+3' },
+  { id: 'dojo_kline', icon: '📈', label: 'K线训练', keyHint: '' },
+  { id: 'dojo_intraday', icon: '⚡', label: '分时训练', keyHint: '' },
+  { id: 'replay', icon: '⏳', label: '整面板时光机', keyHint: '' },
+  { id: 'analytics', icon: '📊', label: '归因 & 错题本', keyHint: '' },
 ]);
 
 export function esc(val) {

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import math
+import threading
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
@@ -31,7 +32,22 @@ __all__ = [
     "round_price",
     "sync_position_fields",
     "tick_size",
+    "universe_lock",
 ]
+
+_UNIVERSE_LOCKS_META = threading.Lock()
+_UNIVERSE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def universe_lock(uid: str) -> threading.RLock:
+    """返回按宇宙 uid 粒度的可重入互斥锁，串行化「读 state -> 撮合/步进 -> 落盘」完整读改写事务，防止并发丢更新。"""
+    key = str(uid or "").strip() or "_default"
+    with _UNIVERSE_LOCKS_META:
+        lk = _UNIVERSE_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _UNIVERSE_LOCKS[key] = lk
+        return lk
 
 _ETF_PREFIXES: tuple[str, ...] = ("51", "56", "58", "159")
 _CHINEXT_STAR_PREFIXES: tuple[str, ...] = ("300", "301", "688", "689")
@@ -150,33 +166,64 @@ def calc_fees(
     }
 
 
-# ------------------------------------------------------------ T+1 与持仓滚动
+# ------------------------------------------------------------ T+1 / T+0 与持仓滚动
+
+
+def _resolve_t_plus_zero(
+    state: dict[str, Any] | None = None,
+    *,
+    t_plus_zero: bool | None = None,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """解析账户是否启用 T+0 规则（显式参数 > state['rules']['t_plus_zero'] > dojo/config）。"""
+    if t_plus_zero is not None:
+        return bool(t_plus_zero)
+    if isinstance(state, dict):
+        rules = state.get("rules")
+        if isinstance(rules, dict) and "t_plus_zero" in rules:
+            return bool(rules["t_plus_zero"])
+        meta = state.get("meta")
+        if isinstance(meta, dict):
+            dojo_m = meta.get("dojo")
+            if isinstance(dojo_m, dict) and "t_plus_zero" in dojo_m:
+                return bool(dojo_m["t_plus_zero"])
+        scfg = state.get("config")
+        if isinstance(scfg, dict) and "t_plus_zero" in scfg:
+            return bool(scfg["t_plus_zero"])
+    if isinstance(config, dict) and "t_plus_zero" in config:
+        return bool(config["t_plus_zero"])
+    return False
 
 
 def compute_available_qty(
     position: dict[str, Any] | None,
     current_trade_date: str,
     ts_code: str = "",
+    *,
+    t_plus_zero: bool | None = None,
+    state: dict[str, Any] | None = None,
 ) -> int:
-    """按交易日严格计算可用可卖股数（ETF 恒为 T+0 全部可卖）。"""
+    """按交易日计算可用可卖股数（ETF 或 t_plus_zero=True 恒为 T+0 全部可卖）。"""
     if not isinstance(position, dict):
         return 0
     code = str(ts_code or position.get("ts_code") or "")
+    t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero)
     frozen = max(0, int(position.get("frozen_qty") or 0))
     lots = position.get("lots")
     if isinstance(lots, list) and lots:
-        if is_etf(code):
+        if is_etf(code) or t0:
             unlocked = sum(max(0, int(lot.get("qty") or 0)) for lot in lots if isinstance(lot, dict))
         else:
             cur_d = str(current_trade_date or "")
             unlocked = sum(
                 max(0, int(lot.get("qty") or 0))
                 for lot in lots
-                if isinstance(lot, dict) and str(lot.get("buy_date") or "") < cur_d
+                if isinstance(lot, dict)
+                and (lot.get("locked") is False or str(lot.get("buy_date") or "") < cur_d)
             )
         return max(0, unlocked - frozen)
     total = max(0, int(position.get("qty") or 0))
-    if is_etf(code):
+    if is_etf(code) or t0:
         return max(0, total - frozen)
     return max(0, min(total, int(position.get("available_qty") or 0)) - frozen)
 
@@ -192,13 +239,22 @@ def sync_position_fields(
     position: dict[str, Any],
     current_trade_date: str,
     mark_price: float | None = None,
+    *,
+    t_plus_zero: bool | None = None,
+    state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """根据 lots 同步持仓总量、可用量、加权成本与市值。"""
+    """根据 lots 同步持仓总量、可用量、加权成本与市值（支持 T+0 规则）。"""
     code = str(position.get("ts_code") or "")
+    t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero)
+    cur_d = str(current_trade_date or "")
     lots = [lot for lot in (position.get("lots") or []) if isinstance(lot, dict) and int(lot.get("qty") or 0) > 0]
     for lot in lots:
         if lot.get("cost_price") is None and lot.get("cost") is not None:
             lot["cost_price"] = round(float(lot.get("cost") or 0.0), 4)
+        if t0 or is_etf(code):
+            lot["locked"] = False
+        elif lot.get("locked") is True and str(lot.get("buy_date") or "") < cur_d:
+            lot["locked"] = False
     position["lots"] = lots
     qty = sum(int(lot["qty"]) for lot in lots)
     position["qty"] = qty
@@ -214,7 +270,9 @@ def sync_position_fields(
         position["high_since_entry"] = round(max(prev_hi, mp), 4)
     last_p = float(position.get("last_price") or position.get("avg_cost") or 0.0)
     position["market_value"] = round(qty * last_p, 2)
-    position["available_qty"] = compute_available_qty(position, current_trade_date, code)
+    position["available_qty"] = compute_available_qty(
+        position, current_trade_date, code, t_plus_zero=t0, state=state
+    )
     return position
 
 
@@ -290,8 +348,10 @@ def roll_to_date(
     new_trade_date: str,
     corp_actions: dict[str, Any] | list[dict[str, Any]] | None = None,
     mark_prices: dict[str, float] | None = None,
+    *,
+    t_plus_zero: bool | None = None,
 ) -> dict[str, Any]:
-    """跨交易日推进：释放过期挂单、按交易日解锁 T+1、结算除权分红送转。"""
+    """跨交易日推进：释放过期挂单、按交易日解锁 T+1（或保持 T+0）、结算除权分红送转。"""
     new_d8 = str(new_trade_date or "").replace("-", "")[:8]
     if len(new_d8) != 8 or not new_d8.isdigit():
         raise ValueError(f"非法目标交易日: {new_trade_date!r}")
@@ -371,12 +431,13 @@ def roll_to_date(
     meta["applied_corp_actions"] = sorted(applied_set)
 
     unlocked_codes: list[str] = []
+    t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero)
     prices = mark_prices or {}
     for code, pos in list(positions.items()):
         if not isinstance(pos, dict):
             continue
         prev_avail = int(pos.get("available_qty") or 0)
-        sync_position_fields(pos, new_d8, mark_price=prices.get(code))
+        sync_position_fields(pos, new_d8, mark_price=prices.get(code), t_plus_zero=t0, state=state)
         if int(pos.get("available_qty") or 0) > prev_avail:
             unlocked_codes.append(code)
         if int(pos.get("qty") or 0) <= 0:
@@ -500,9 +561,11 @@ def match_order(
     bar: dict[str, Any] | None = None,
     prev_close: float | None = None,
     config: dict[str, Any] | None = None,
+    t_plus_zero: bool | None = None,
 ) -> dict[str, Any]:
-    """确定性写实撮合（同时支持实时五档 quote5 与历史 bar 两种模式）。"""
+    """确定性写实撮合（同时支持实时五档 quote5 与历史 bar 两种模式，及 T+0 规则）。"""
     cfg = _cfg(config, state)
+    t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero, config=config)
     side = str(order.get("side") or "").upper()
     if side not in ("BUY", "SELL"):
         return _reject("INVALID_SIDE", f"非法买卖方向: {side!r}", order)
@@ -518,7 +581,7 @@ def match_order(
     avail_qty: int | None = None
     if state is not None and side == "SELL":
         pos = (state.get("positions") or {}).get(ts_code)
-        avail_qty = compute_available_qty(pos, trade_date, ts_code)
+        avail_qty = compute_available_qty(pos, trade_date, ts_code, t_plus_zero=t0, state=state)
         if qty > avail_qty:
             return _reject(
                 "INSUFFICIENT_T1_AVAILABLE",
@@ -716,13 +779,16 @@ def apply_fill_to_state(
     state: dict[str, Any],
     order: dict[str, Any],
     match_result: dict[str, Any],
+    *,
+    t_plus_zero: bool | None = None,
 ) -> dict[str, Any]:
-    """将已成交结果原子应用到 state 账本（FIFO 扣减 lots），并返回不可变 execution 记录。"""
+    """将已成交结果原子应用到 state 账本（FIFO 扣减 lots，支持 T+0），并返回不可变 execution 记录。"""
     status = str(match_result.get("status") or "")
     fill_qty = int(match_result.get("filled_qty") or 0)
     if status not in ("FILLED", "PARTIAL") or fill_qty <= 0:
         raise ValueError(f"非成交状态无法入账: {status}")
 
+    t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero)
     side = str(order.get("side") or "").upper()
     ts_code = normalize_ts_code(str(order.get("ts_code") or ""))
     name = str(order.get("name") or "")
@@ -757,13 +823,15 @@ def apply_fill_to_state(
         if stop_loss is not None:
             pos["stop_loss_1r"] = float(stop_loss)
         unit_cost = round((amt + total_fee) / fill_qty, 4)
+        lot_locked = False if (t0 or is_etf(ts_code)) else True
         pos.setdefault("lots", []).append({
             "buy_date": trade_date,
             "qty": fill_qty,
             "cost_price": unit_cost,
+            "locked": lot_locked,
             "stop_loss_1r": float(stop_loss) if stop_loss is not None else None,
         })
-        sync_position_fields(pos, trade_date, mark_price=px)
+        sync_position_fields(pos, trade_date, mark_price=px, t_plus_zero=t0, state=state)
     else:
         pos = positions.get(ts_code)
         if not isinstance(pos, dict):
@@ -779,7 +847,7 @@ def apply_fill_to_state(
             l_qty = int(lot.get("qty") or 0)
             if l_qty <= 0:
                 continue
-            unlocked = etf_flag or (str(lot.get("buy_date") or "") < trade_date)
+            unlocked = etf_flag or t0 or (lot.get("locked") is False) or (str(lot.get("buy_date") or "") < trade_date)
             if rem > 0 and unlocked:
                 take = min(l_qty, rem)
                 cost_closed += take * _lot_cost_price(lot)
@@ -794,7 +862,7 @@ def apply_fill_to_state(
         pos["lots"] = new_lots
         realized = round((amt - total_fee) - cost_closed, 2)
         state["realized_pnl"] = round(float(state.get("realized_pnl") or 0.0) + realized, 2)
-        sync_position_fields(pos, trade_date, mark_price=px)
+        sync_position_fields(pos, trade_date, mark_price=px, t_plus_zero=t0, state=state)
         if int(pos.get("qty") or 0) <= 0:
             positions.pop(ts_code, None)
 
@@ -831,6 +899,7 @@ def execute_order(
     bar: dict[str, Any] | None = None,
     prev_close: float | None = None,
     config: dict[str, Any] | None = None,
+    t_plus_zero: bool | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """一站式撮合并落入账本 state（成交返回 (execution, match_result)，否则 (None, match_result)）。"""
     res = match_order(
@@ -840,9 +909,10 @@ def execute_order(
         bar=bar,
         prev_close=prev_close,
         config=config,
+        t_plus_zero=t_plus_zero,
     )
     if res["status"] in ("FILLED", "PARTIAL") and res["filled_qty"] > 0:
-        execution = apply_fill_to_state(state, order, res)
+        execution = apply_fill_to_state(state, order, res, t_plus_zero=t_plus_zero)
         return execution, res
     return None, res
 
@@ -855,6 +925,7 @@ def evaluate_cond_orders(
     market_by_code: dict[str, dict[str, Any]],
     *,
     state: dict[str, Any] | None = None,
+    t_plus_zero: bool | None = None,
 ) -> list[dict[str, Any]]:
     """评估活跃条件单（支持 stop_loss / take_profit / trailing_sell / breakout_buy / ma5_break）。
 
@@ -862,6 +933,7 @@ def evaluate_cond_orders(
     """
     triggered: list[dict[str, Any]] = []
     trade_date = str(state.get("trade_date") or "") if isinstance(state, dict) else ""
+    t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero)
 
     for cond in cond_orders:
         if not isinstance(cond, dict):
@@ -937,7 +1009,7 @@ def evaluate_cond_orders(
         t1_blocked = False
         if side == "SELL" and isinstance(state, dict):
             pos = (state.get("positions") or {}).get(code)
-            avail = compute_available_qty(pos, trade_date, code)
+            avail = compute_available_qty(pos, trade_date, code, t_plus_zero=t0, state=state)
             if avail <= 0:
                 t1_blocked = True
 
@@ -966,7 +1038,7 @@ def audit_discipline(
     quote_or_bar: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """下单纪律审计官：检查 RED_GATE / OVER_CAP / NO_STOP_LOSS / CHASING_HIGH / OVER_CONCENTRATED。"""
+    """下单纪律审计官：检查 RED_GATE / OVER_CAP / CHASING_HIGH / OVER_CONCENTRATED（止损改为事后拖动设置）。"""
     cfg = _cfg(config, state)
     env = env_snapshot if isinstance(env_snapshot, dict) else {}
     side = str(order.get("side") or "BUY").upper()
@@ -1022,18 +1094,7 @@ def audit_discipline(
                 "severity": "violation",
             })
 
-    # 3. NO_STOP_LOSS：开仓未设置有效 stop_loss_1r（裸奔）
-    sl = order.get("stop_loss_1r")
-    sl_invalid = sl is None or float(sl) <= 0 or (px > 0 and float(sl) >= px)
-    if sl_invalid:
-        flags.append({
-            "code": "NO_STOP_LOSS",
-            "label": "裸奔无止损",
-            "detail": "开仓前必须预设低于买价的 1R 止损价",
-            "severity": "violation",
-        })
-
-    # 4. CHASING_HIGH：当日涨幅 > 7% 且非计划追高
+    # 3. CHASING_HIGH：当日涨幅 > 7% 且非计划追高
     chasing_th = float(cfg.get("chasing_pct_threshold", 7.0))
     day_pct = order.get("change_pct")
     if day_pct is None and isinstance(quote_or_bar, dict):

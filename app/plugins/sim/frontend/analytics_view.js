@@ -60,8 +60,12 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
   let overview = null;
   let mistakes = [];
   let loading = false;
+  let loadSeq = 0;
+  let destroyed = false;
 
   async function load() {
+    if (destroyed) return;
+    const seq = ++loadSeq;
     loading = true;
     render();
     try {
@@ -73,15 +77,18 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
         api.get('/analytics/overview' + qs).catch(() => null),
         api.get('/mistakes').catch(() => null),
       ]);
+      if (destroyed || seq !== loadSeq) return;
       overview = ovRes || {};
       const mList = (msRes && (msRes.items || msRes.mistakes)) || [];
       mistakes = Array.isArray(mList) ? mList : [];
       if (typeof onCountChange === 'function') onCountChange({ mistakeCount: mistakes.length });
     } catch (err) {
-      emitToast('加载归因中心失败：' + extractErrorMessage(err));
+      if (!destroyed && seq === loadSeq) emitToast('加载归因中心失败：' + extractErrorMessage(err));
     } finally {
-      loading = false;
-      render();
+      if (seq === loadSeq) {
+        loading = false;
+        if (!destroyed) render();
+      }
     }
   }
 
@@ -254,5 +261,12 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
     };
   }
 
-  return { load, destroy: () => {} };
+  return {
+    load,
+    destroy() {
+      destroyed = true;
+      loadSeq += 1;
+      if (container) container.onclick = null;
+    },
+  };
 }

@@ -507,11 +507,25 @@ def test_e2e_replay_time_veil_and_anti_spoiler(
         assert r_th_dims.status_code == 200, r_th_dims.text[:300]
         _assert_no_future_dates_in_tree(r_th_dims.json(), watermark_d8, _path="thermometer.dims")
 
-        # 6. /api/panic：200 且无 > W_daily 日期泄露
+        # 6. /api/panic：200 且遵循 V3 实时恐慌度防未来口径（无 > target_date 日期、盘中 2 维 limit_down=None、分时 <= 10:30）
         r_panic = client.get("/api/panic", headers=replay_headers)
         assert r_panic.status_code == 200, r_panic.text[:300]
         panic_body = r_panic.json()
-        _assert_no_future_dates_in_tree(panic_body, watermark_d8, _path="panic")
+        _assert_no_future_dates_in_tree(panic_body, target_date, _path="panic")
+        assert panic_body.get("ok") is True
+        assert panic_body.get("mode") == "live", f"盘中回放 /api/panic 应为 live，实际 {panic_body.get('mode')}"
+        assert panic_body.get("trade_date") == target_date
+        p_intra = panic_body.get("intraday_series") or []
+        assert len(p_intra) > 0, "盘中回放 /api/panic intraday_series 不应为空"
+        assert all(str(pt.get("t") or "") <= "10:30" for pt in p_intra), f"panic 分时泄露未来分钟: {p_intra[-1]}"
+        assert str(p_intra[-1].get("t") or "") <= "10:30"
+        assert all(pt.get("limit_down") is None and pt.get("limit_down_pct") is None for pt in p_intra), (
+            "盘中 panic intraday_series 不得假填 limit_down=0"
+        )
+        ld_item = next((it for it in (panic_body.get("items") or []) if isinstance(it, dict) and it.get("key") == "limit_down"), None)
+        assert ld_item is not None and ld_item.get("value") is None and ld_item.get("count") is None, (
+            f"盘中 panic 头部 limit_down 必须为 None，绝不假填 0: {ld_item}"
+        )
 
         # 7. /api/p/kline/bars/600519.SH：200 且所有 bar 日期 <= 20261203（含盘中合成日K，零未来日）
         r_kline = client.get("/api/p/kline/bars/600519.SH", headers=replay_headers)

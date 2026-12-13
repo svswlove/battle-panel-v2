@@ -1,4 +1,4 @@
-// 模拟道场 · 模式三：整面板时光机发射台 & 战役指挥室（纯 eltdx 零库 + 满血20日 + 无闪烁联动）
+// 模拟道场 · 模式三：整面板时光机发射台 & 战役指挥室（纯 eltdx 零库 + 满血20日 + 原地 Patch 零吞点击）
 import {
   emitToast, esc, extractErrorMessage, fmtDate, fmtMoney, fmtNum, fmtPct,
   getSimShell, normalizeCode, numOrNull, openPanelCard, renderMarkdownSafe, signCls, stockLinkHtml,
@@ -12,15 +12,25 @@ const QUICK_JUMPS = [
   { id: 'alert', label: '🔔 预警' },
   { id: 'dashboard', label: '📊 仪表盘' },
 ];
+const ACTS = ['第一幕 · 08:30 晨读', '第二幕 · 09:25 开盘', '第三幕 · 09:30~15:00 推演', '第四幕 · 15:00 破壁揭晓'];
 
 const isoToDate8 = (s) => String(s || '').replace(/\D/g, '').slice(0, 8);
 const date8ToIso = (d8) => { const s = isoToDate8(d8); return s.length === 8 ? (s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8)) : ''; };
+const setTxt = (node, txt) => { if (node && node.textContent !== txt) node.textContent = txt; };
 
 export function createReplayView({ container, api, orderModal, onReplayChange }) {
   let windowsData = null, activeSession = null, revealPayload = null, eventFeed = [];
   let customForm = { startDate: '', days: 5, initialCash: 500000, name: '' };
   let noteLines = ['', '', ''], watchInput = '', autoPause = true;
-  let busy = false, loading = false;
+  let busy = false, loading = false, loadSeq = 0, destroyed = false;
+  let rwSlotCache = Object.create(null);
+
+  function setRwSlot(name, html) {
+    if (!container || rwSlotCache[name] === html) return;
+    rwSlotCache[name] = html;
+    const node = container.querySelector('[data-rw-slot="' + name + '"]');
+    if (node) node.innerHTML = html;
+  }
 
   function syncNoteFromSession(s) {
     const entry = s && s.premarket_note;
@@ -44,6 +54,8 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
   }
 
   async function load(opts = {}) {
+    if (destroyed) return;
+    const seq = ++loadSeq;
     const silent = !!opts.silent;
     if (!silent) { loading = true; render(); }
     try {
@@ -51,6 +63,7 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
         (silent && windowsData) ? Promise.resolve(windowsData) : api.get('/replay/windows').catch(() => windowsData),
         api.get('/replay/active').catch(() => null),
       ]);
+      if (destroyed || seq !== loadSeq) return;
       windowsData = winRes || windowsData || {};
       const ws = windowsData.windows || windowsData;
       const ff = ws.full_fidelity || {}, c65 = ws.campaign_65d || {};
@@ -70,15 +83,17 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       }
       if (typeof onReplayChange === 'function') onReplayChange(activeSession);
     } catch (err) {
-      if (!silent) emitToast('读取时光机状态失败：' + extractErrorMessage(err));
+      if (!destroyed && seq === loadSeq && !silent) emitToast('读取时光机状态失败：' + extractErrorMessage(err));
     } finally {
-      loading = false;
-      render();
+      if (seq === loadSeq) {
+        loading = false;
+        if (!destroyed) render();
+      }
     }
   }
 
   async function startReplay(opts) {
-    if (busy) return;
+    if (destroyed || busy) return;
     const start8 = isoToDate8(opts.start_date || customForm.startDate);
     if (start8.length !== 8) { emitToast('请先选择合法的历史起始交易日'); return; }
     busy = true; render();
@@ -88,6 +103,7 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
         initial_cash: Number(opts.initial_cash || customForm.initialCash || 500000),
         name: opts.name || customForm.name || ('时光战役 ' + fmtDate(start8)), preset_id: opts.preset_id || null,
       });
+      if (destroyed) return;
       activeSession = (res && res.session) || res; revealPayload = null;
       eventFeed = Array.isArray(activeSession && activeSession.breakpoints) ? activeSession.breakpoints.slice().reverse() : [];
       syncNoteFromSession(activeSession);
@@ -95,34 +111,38 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       if (shell && typeof shell.enterReplay === 'function') shell.enterReplay(activeSession);
       emitToast('🚀 时空穿越已激活！顶部 Chrono HUD 已点亮，全站进入防剧透回放态');
       if (typeof onReplayChange === 'function') onReplayChange(activeSession);
-    } catch (err) { emitToast('开启时光机失败：' + extractErrorMessage(err)); }
-    finally { busy = false; render(); }
+    } catch (err) { if (!destroyed) emitToast('开启时光机失败：' + extractErrorMessage(err)); }
+    finally { busy = false; if (!destroyed) render(); }
   }
 
   async function doStep(params) {
-    if (!activeSession || busy) return;
+    if (destroyed || !activeSession || busy) return;
     busy = true;
+    patchWarRoom();
     try {
       const shell = getSimShell();
       const body = Object.assign({ auto_pause: autoPause }, params);
       const res = shell && typeof shell.step === 'function'
         ? await shell.step(body)
         : await api.post('/replay/step', Object.assign({ session_id: activeSession.session_id || activeSession.uid }, body));
+      if (destroyed) return;
       if (res && res.session) activeSession = res.session;
       if (res) pushEvents(res.events, res.triggered_alerts);
       await load({ silent: true });
-    } catch (err) { emitToast('时光推进失败：' + extractErrorMessage(err)); }
-    finally { busy = false; render(); }
+    } catch (err) { if (!destroyed) emitToast('时光推进失败：' + extractErrorMessage(err)); }
+    finally { busy = false; if (!destroyed) render(); }
   }
 
   async function doJumpAnomaly() {
-    if (!activeSession || busy) return;
+    if (destroyed || !activeSession || busy) return;
     busy = true;
+    patchWarRoom();
     try {
       const shell = getSimShell();
       const res = shell && typeof shell.jumpAnomaly === 'function'
         ? await shell.jumpAnomaly({})
         : await api.post('/replay/jump_anomaly', { session_id: activeSession.session_id || activeSession.uid });
+      if (destroyed) return;
       if (res && res.session) activeSession = res.session;
       if (res) {
         pushEvents(res.events, res.triggered_alerts);
@@ -130,51 +150,56 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
         if (!shell && res.notice) emitToast(res.notice);
       }
       await load({ silent: true });
-    } catch (err) { emitToast('异动跳转失败：' + extractErrorMessage(err)); }
-    finally { busy = false; render(); }
+    } catch (err) { if (!destroyed) emitToast('异动跳转失败：' + extractErrorMessage(err)); }
+    finally { busy = false; if (!destroyed) render(); }
   }
 
   async function doReveal() {
-    if (!activeSession || busy) return;
+    if (destroyed || !activeSession || busy) return;
     busy = true;
+    patchWarRoom();
     try {
       const shell = getSimShell();
       const res = shell && typeof shell.reveal === 'function'
         ? await shell.reveal({})
         : await api.post('/replay/reveal', { session_id: activeSession.session_id || activeSession.uid });
+      if (destroyed) return;
       if (res) { revealPayload = res.reveal || (res.session && res.session.reveal_data) || res; if (res.session) activeSession = res.session; }
       await load({ silent: true });
-    } catch (err) { emitToast('破壁揭晓失败：' + extractErrorMessage(err)); }
-    finally { busy = false; render(); }
+    } catch (err) { if (!destroyed) emitToast('破壁揭晓失败：' + extractErrorMessage(err)); }
+    finally { busy = false; if (!destroyed) render(); }
   }
 
   async function doNextDay() {
-    if (!activeSession || busy) return;
+    if (destroyed || !activeSession || busy) return;
     busy = true;
+    patchWarRoom();
     try {
       const shell = getSimShell();
       const res = shell && typeof shell.nextDay === 'function'
         ? await shell.nextDay({})
         : await api.post('/replay/next_day', { session_id: activeSession.session_id || activeSession.uid });
+      if (destroyed) return;
       if (res && res.session) activeSession = res.session;
       revealPayload = null;
       await load({ silent: true });
-    } catch (err) { emitToast('推进次日失败：' + extractErrorMessage(err)); }
-    finally { busy = false; render(); }
+    } catch (err) { if (!destroyed) emitToast('推进次日失败：' + extractErrorMessage(err)); }
+    finally { busy = false; if (!destroyed) render(); }
   }
 
   async function doStop() {
-    if (!activeSession || busy) return;
+    if (destroyed || !activeSession || busy) return;
     busy = true;
     try {
       await api.post('/replay/stop', { session_id: activeSession.session_id || activeSession.uid });
-      activeSession = null; revealPayload = null; eventFeed = [];
+      if (destroyed) return;
+      activeSession = null; revealPayload = null; eventFeed = []; rwSlotCache = Object.create(null);
       const shell = getSimShell();
-      if (shell && typeof shell.exitReplay === 'function') shell.exitReplay({ hardReload: false });
+      if (shell && typeof shell.exitReplay === 'function') shell.exitReplay({ hardReload: false, notifyBackend: false });
       emitToast('✓ 时光机战役已结束，恢复实盘模式');
       if (typeof onReplayChange === 'function') onReplayChange(null);
-    } catch (err) { emitToast('结束战役失败：' + extractErrorMessage(err)); }
-    finally { busy = false; render(); }
+    } catch (err) { if (!destroyed) emitToast('结束战役失败：' + extractErrorMessage(err)); }
+    finally { busy = false; if (!destroyed) render(); }
   }
 
   function renderWindowsBar() {
@@ -203,6 +228,7 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
   }
 
   function renderLaunchpad() {
+    rwSlotCache = Object.create(null);
     const presets = (windowsData && windowsData.presets) || [];
     container.innerHTML = renderWindowsBar()
       + '<section class="sim-card"><div class="sim-card-hd"><h3>🎬 精选经典历史战役（一键穿越）</h3>'
@@ -256,36 +282,102 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       + renderMarkdownSafe(mdText) + '</div></div></section>';
   }
 
-  function renderWarRoom() {
-    const s = activeSession, uid = s.uid || s.session_id, t = String(s.as_of_time || '08:30:00');
+  function buildPositionsHtml(posList) {
+    if (!posList.length) return '<div class="sim-empty-inline">当前战役空仓，可点「战役下单」或在 K 线 / 仪表盘直接下单。</div>';
+    return '<div class="sim-tbl-wrap"><table class="sim-tbl"><thead><tr><th>标的</th><th class="n">持仓 / 可卖</th><th class="n">成本 / 现价</th><th class="n">浮盈</th><th class="c">操作</th></tr></thead><tbody>'
+      + posList.map((p) => '<tr><td>' + stockLinkHtml(p.ts_code, p.name || p.ts_code) + '</td>'
+        + '<td class="n">' + p.qty + ' / <span class="sim-down">' + (p.available_qty || 0) + '</span></td>'
+        + '<td class="n">' + fmtNum(p.avg_cost) + ' / ' + fmtNum(p.last_price) + '</td>'
+        + '<td class="n ' + signCls(p.pnl_pct) + '">' + fmtPct(p.pnl_pct) + '</td>'
+        + '<td class="c"><button type="button" class="sim-btn sell mini" data-rsell="' + esc(p.ts_code) + '"' + ((p.available_qty || 0) <= 0 ? ' disabled' : '') + '>卖出</button></td></tr>').join('')
+      + '</tbody></table></div>';
+  }
+
+  function buildWatchHtml(watch) {
+    if (!watch.length) return '<div class="sim-empty-inline">加入自选后，盘中显著异动或预警命中将自动急停播报！</div>';
+    return '<div class="sim-chips-wrap">' + watch.map((item) => {
+      const code = typeof item === 'string' ? item : (item.code || item.ts_code || '');
+      const nm = typeof item === 'object' && item ? (item.name || code) : code;
+      const pctTxt = item && item.pct != null ? (' <span class="sim-mono ' + signCls(item.pct) + '">' + fmtPct(item.pct, 1) + '</span>') : '';
+      return '<span class="sim-pill accent" style="gap:5px">' + stockLinkHtml(code, nm) + pctTxt
+        + '<button type="button" class="sim-btn mini" data-rorder="' + esc(code) + '">买</button>'
+        + '<button type="button" class="sim-btn mini" data-del-watch="' + esc(code) + '" title="移出">✕</button></span>';
+    }).join('') + '</div>';
+  }
+
+  function buildEventsHtml() {
+    if (!eventFeed.length) return '<div class="sim-empty-inline">步进推进时，触发涨跌停、异动脉冲、条件单或模拟预警将实时在此播报。</div>';
+    return '<div class="sim-event-feed">' + eventFeed.map((e) => '<div class="sim-event-item"><b>'
+      + esc(e.time || e.at || '') + '</b> ' + esc(e.detail || e.message || '') + '</div>').join('') + '</div>';
+  }
+
+  function patchWarRoom() {
+    if (!container || !activeSession) return false;
+    const s = activeSession;
+    const uid = String(s.uid || s.session_id || '');
     const rev = Boolean(s.reveal || s.revealed || revealPayload);
+    const root = container.querySelector('[data-rw-root]');
+    if (!root || root.dataset.rwUid !== uid || root.dataset.rwRev !== (rev ? '1' : '0')) return false;
+
+    const t = String(s.as_of_time || '08:30:00');
     const closed = t >= '15:00:00';
     const actIdx = rev ? 3 : (t < '09:25:00' ? 0 : (t < '09:30:00' ? 1 : (t < '15:00:00' ? 2 : 3)));
-    const acts = ['第一幕 · 08:30 晨读', '第二幕 · 09:25 开盘', '第三幕 · 09:30~15:00 推演', '第四幕 · 15:00 破壁揭晓'];
-    const watch = Array.isArray(s.watchlist) ? s.watchlist : [];
-    const posList = Array.isArray(s.positions) ? s.positions.filter((p) => Number(p.qty || 0) > 0) : [];
     const equity = numOrNull(s.equity ?? s.nav ?? s.ledger_equity) ?? 500000;
     const cash = numOrNull(s.cash ?? (s.account && s.account.cash)) ?? equity;
     const retPct = numOrNull(s.pnl_pct ?? s.return_pct ?? s.ledger_day_pnl_pct) ?? 0;
+    const posList = Array.isArray(s.positions) ? s.positions.filter((p) => Number(p.qty || 0) > 0) : [];
+    const watch = Array.isArray(s.watchlist) ? s.watchlist : [];
 
-    container.innerHTML = '<div class="sim-acts">'
-      + acts.map((lbl, i) => '<div class="sim-act-step ' + (i === actIdx ? 'active' : (i < actIdx ? 'done' : '')) + '"><span>' + (i < actIdx ? '✓' : (i + 1)) + '</span><span>' + lbl + '</span></div>').join('') + '</div>'
+    root.querySelectorAll('[data-rw-act]').forEach((el) => {
+      const i = Number(el.dataset.rwAct);
+      el.className = 'sim-act-step ' + (i === actIdx ? 'active' : (i < actIdx ? 'done' : ''));
+      setTxt(el.firstElementChild, i < actIdx ? '✓' : String(i + 1));
+    });
+    setTxt(root.querySelector('[data-rw-val="tier"]'), '⏳ ' + (s.tier_label || '战役进行中'));
+    setTxt(root.querySelector('[data-rw-val="clock"]'), fmtDate(s.as_of_date) + ' ' + t.slice(0, 5));
+    setTxt(root.querySelector('[data-rw-val="day"]'), '第 ' + (s.day_index || 1) + ' / ' + (s.campaign_days || 5) + ' 日');
+    setTxt(root.querySelector('[data-rw-val="equity"]'), fmtMoney(equity));
+    const retEl = root.querySelector('[data-rw-val="ret"]');
+    if (retEl) { setTxt(retEl, fmtPct(retPct)); retEl.className = signCls(retPct); }
+    setTxt(root.querySelector('[data-rw-val="pos-cnt"]'), '📦 战役持仓（' + posList.length + ' 只）');
+    setTxt(root.querySelector('[data-rw-val="cash"]'), '可用现金 ' + fmtMoney(cash));
+    setTxt(root.querySelector('[data-rw-val="ev-cnt"]'), eventFeed.length + ' 条');
+
+    root.querySelectorAll('[data-rstep],[data-rtarget],[data-act="jump-anomaly"]').forEach((b) => { b.disabled = busy || rev || closed; });
+    const revBtn = root.querySelector('[data-act="reveal"]');
+    if (revBtn) revBtn.disabled = busy || rev;
+    const nxtBtn = root.querySelector('[data-act="next-day"]');
+    if (nxtBtn) nxtBtn.disabled = busy || !s.can_next_day;
+
+    setRwSlot('positions', buildPositionsHtml(posList));
+    setRwSlot('watch', buildWatchHtml(watch));
+    setRwSlot('events', buildEventsHtml());
+    return true;
+  }
+
+  function renderWarRoom() {
+    if (patchWarRoom()) return;
+    rwSlotCache = Object.create(null);
+    const s = activeSession, uid = String(s.uid || s.session_id || ''), rev = Boolean(s.reveal || s.revealed || revealPayload);
+    container.innerHTML = '<div data-rw-root data-rw-uid="' + esc(uid) + '" data-rw-rev="' + (rev ? '1' : '0') + '" style="display:flex;flex-direction:column;gap:10px">'
+      + '<div class="sim-acts">'
+      + ACTS.map((lbl, i) => '<div class="sim-act-step" data-rw-act="' + i + '"><span>' + (i + 1) + '</span><span>' + lbl + '</span></div>').join('') + '</div>'
       + '<div class="sim-jump-bar"><span class="sim-muted">🧭 全站联动快跳：</span>'
       + QUICK_JUMPS.map((j) => '<button type="button" class="sim-btn mini" data-jump-card="' + j.id + '">' + j.label + '</button>').join('')
       + '<label class="sim-chk" style="margin-left:auto"><input type="checkbox" data-opt="auto-pause"' + (autoPause ? ' checked' : '') + ' /><span>🔔 触发预警自动暂停</span></label></div>'
-      + '<div class="sim-toolbar"><span class="sim-pill warn">⏳ ' + esc(s.tier_label || '战役进行中') + '</span>'
-      + '<b class="sim-mono">' + fmtDate(s.as_of_date) + ' ' + esc(t.slice(0, 5)) + '</b>'
-      + '<span class="sim-pill accent">第 ' + (s.day_index || 1) + ' / ' + (s.campaign_days || 5) + ' 日</span>'
-      + '<span class="sim-mono">净值 <b>' + fmtMoney(equity) + '</b> (<b class="' + signCls(retPct) + '">' + fmtPct(retPct) + '</b>)</span>'
+      + '<div class="sim-toolbar"><span class="sim-pill warn" data-rw-val="tier"></span>'
+      + '<b class="sim-mono" data-rw-val="clock"></b>'
+      + '<span class="sim-pill accent" data-rw-val="day"></span>'
+      + '<span class="sim-mono">净值 <b data-rw-val="equity"></b> (<b data-rw-val="ret"></b>)</span>'
       + '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">'
-      + '<button type="button" class="sim-btn mini" data-rstep="1"' + (busy || rev || closed ? ' disabled' : '') + '>+1m</button>'
-      + '<button type="button" class="sim-btn mini" data-rstep="5"' + (busy || rev || closed ? ' disabled' : '') + '>+5m</button>'
-      + '<button type="button" class="sim-btn mini" data-rstep="15"' + (busy || rev || closed ? ' disabled' : '') + '>+15m</button>'
-      + '<button type="button" class="sim-btn mini" data-rtarget="15:00:00"' + (busy || rev || closed ? ' disabled' : '') + '>跳15:00</button>'
-      + '<button type="button" class="sim-btn warn mini" data-act="jump-anomaly"' + (busy || rev || closed ? ' disabled' : '') + '>⚡ 跳下一次异动</button>'
+      + '<button type="button" class="sim-btn mini" data-rstep="1">+1m</button>'
+      + '<button type="button" class="sim-btn mini" data-rstep="5">+5m</button>'
+      + '<button type="button" class="sim-btn mini" data-rstep="15">+15m</button>'
+      + '<button type="button" class="sim-btn mini" data-rtarget="15:00:00">跳15:00</button>'
+      + '<button type="button" class="sim-btn warn mini" data-act="jump-anomaly">⚡ 跳下一次异动</button>'
       + '<button type="button" class="sim-btn buy mini" data-act="replay-order">⚡ 战役下单</button>'
-      + '<button type="button" class="sim-btn warn mini" data-act="reveal"' + (busy || rev ? ' disabled' : '') + '>🔓 破壁揭晓</button>'
-      + '<button type="button" class="sim-btn primary mini" data-act="next-day"' + (busy || !s.can_next_day ? ' disabled' : '') + '>⏭ 下一日</button>'
+      + '<button type="button" class="sim-btn warn mini" data-act="reveal">🔓 破壁揭晓</button>'
+      + '<button type="button" class="sim-btn primary mini" data-act="next-day">⏭ 下一日</button>'
       + '<button type="button" class="sim-btn danger mini" data-act="stop">⏏ 结束</button></div></div>'
       + '<div class="sim-grid-2"><div style="display:flex;flex-direction:column;gap:11px">'
       + '<section class="sim-card"><div class="sim-card-hd"><h3>📝 盘前 3 行预判卡（15:00 破壁验真）</h3>'
@@ -293,33 +385,18 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       + '<div style="display:flex;flex-direction:column;gap:6px">'
       + ['1. 今日大盘 / AMV 情绪主基调预判…', '2. 今日核心主线板块与真龙预判…', '3. 今日计划买点与绝不触碰的交易铁律…']
           .map((ph, idx) => '<input class="sim-inp" data-note="' + idx + '" value="' + esc(noteLines[idx]) + '" placeholder="' + ph + '" />').join('') + '</div></section>'
-      + '<section class="sim-card"><div class="sim-card-hd"><h3>📦 战役持仓（' + posList.length + ' 只）</h3><span class="sim-muted">可用现金 ' + fmtMoney(cash) + '</span></div>'
-      + (posList.length ? '<div class="sim-tbl-wrap"><table class="sim-tbl"><thead><tr><th>标的</th><th class="n">持仓 / 可卖</th><th class="n">成本 / 现价</th><th class="n">浮盈</th><th class="c">操作</th></tr></thead><tbody>'
-        + posList.map((p) => '<tr><td>' + stockLinkHtml(p.ts_code, p.name || p.ts_code) + '</td>'
-          + '<td class="n">' + p.qty + ' / <span class="sim-down">' + (p.available_qty || 0) + '</span></td>'
-          + '<td class="n">' + fmtNum(p.avg_cost) + ' / ' + fmtNum(p.last_price) + '</td>'
-          + '<td class="n ' + signCls(p.pnl_pct) + '">' + fmtPct(p.pnl_pct) + '</td>'
-          + '<td class="c"><button type="button" class="sim-btn sell mini" data-rsell="' + esc(p.ts_code) + '"' + ((p.available_qty || 0) <= 0 ? ' disabled' : '') + '>卖出</button></td></tr>').join('')
-        + '</tbody></table></div>' : '<div class="sim-empty-inline">当前战役空仓，可点「战役下单」或在 K 线 / 仪表盘直接下单。</div>')
-      + '</section></div><div style="display:flex;flex-direction:column;gap:11px">'
+      + '<section class="sim-card"><div class="sim-card-hd"><h3 data-rw-val="pos-cnt"></h3><span class="sim-muted" data-rw-val="cash"></span></div>'
+      + '<div data-rw-slot="positions"></div></section></div>'
+      + '<div style="display:flex;flex-direction:column;gap:11px">'
       + '<section class="sim-card"><div class="sim-card-hd"><h3>👁 战役自选池（异动 & 预警监控）</h3></div>'
       + '<div class="sim-quick-bar" style="margin-bottom:7px">'
       + '<input class="sim-inp sim-mono" data-wf="code" value="' + esc(watchInput) + '" placeholder="输入代码加入战役自选 如 300750" style="flex:1" />'
       + '<button type="button" class="sim-btn primary mini" data-act="add-watch">+ 加入</button></div>'
-      + (watch.length ? '<div class="sim-chips-wrap">' + watch.map((item) => {
-          const code = typeof item === 'string' ? item : (item.code || item.ts_code || '');
-          const nm = typeof item === 'object' && item ? (item.name || code) : code;
-          const pctTxt = item && item.pct != null ? (' <span class="sim-mono ' + signCls(item.pct) + '">' + fmtPct(item.pct, 1) + '</span>') : '';
-          return '<span class="sim-pill accent" style="gap:5px">' + stockLinkHtml(code, nm) + pctTxt
-            + '<button type="button" class="sim-btn mini" data-rorder="' + esc(code) + '">买</button>'
-            + '<button type="button" class="sim-btn mini" data-del-watch="' + esc(code) + '" title="移出">✕</button></span>';
-        }).join('') + '</div>' : '<div class="sim-empty-inline">加入自选后，盘中显著异动或预警命中将自动急停播报！</div>')
-      + '</section><section class="sim-card"><div class="sim-card-hd"><h3>⚡ 异动 & 模拟预警事件流</h3><span class="sim-muted">' + eventFeed.length + ' 条</span></div>'
-      + (eventFeed.length ? '<div class="sim-event-feed">' + eventFeed.map((e) => '<div class="sim-event-item"><b>'
-          + esc(e.time || e.at || '') + '</b> ' + esc(e.detail || e.message || '') + '</div>').join('') + '</div>'
-        : '<div class="sim-empty-inline">步进推进时，触发涨跌停、异动脉冲、条件单或模拟预警将实时在此播报。</div>')
-      + '</section></div></div>' + (rev ? renderRevealSplit(s) : '');
+      + '<div data-rw-slot="watch"></div></section>'
+      + '<section class="sim-card"><div class="sim-card-hd"><h3>⚡ 异动 & 模拟预警事件流</h3><span class="sim-muted" data-rw-val="ev-cnt"></span></div>'
+      + '<div data-rw-slot="events"></div></section></div></div>' + (rev ? renderRevealSplit(s) : '') + '</div>';
 
+    patchWarRoom();
     container.querySelectorAll('[data-note]').forEach((inp) => inp.addEventListener('input', () => { noteLines[Number(inp.dataset.note)] = inp.value; }));
     const wInp = container.querySelector('[data-wf="code"]');
     if (wInp) wInp.addEventListener('input', () => { watchInput = wInp.value; });
@@ -328,41 +405,44 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
 
     container.onclick = async (ev) => {
       const btn = ev.target.closest('button');
-      if (!btn || btn.disabled || btn.dataset.openKline) return;
+      if (!btn || btn.disabled || btn.dataset.openKline || !activeSession) return;
+      const cur = activeSession, curUid = cur.uid || cur.session_id;
+      const curCash = numOrNull(cur.cash ?? (cur.account && cur.account.cash) ?? cur.equity ?? cur.nav ?? cur.ledger_equity) ?? 500000;
+      const curPos = Array.isArray(cur.positions) ? cur.positions.filter((p) => Number(p.qty || 0) > 0) : [];
       if (btn.dataset.jumpCard) { openPanelCard(btn.dataset.jumpCard); return; }
       if (btn.dataset.rstep) { doStep({ minutes: Number(btn.dataset.rstep) }); return; }
       if (btn.dataset.rtarget) { doStep({ target_time: btn.dataset.rtarget }); return; }
-      if (btn.dataset.rorder) { orderModal.open({ uid, universeName: s.name || '时光战役', side: 'BUY', tsCode: btn.dataset.rorder, availCash: cash }); return; }
+      if (btn.dataset.rorder) { orderModal.open({ uid: curUid, universeName: cur.name || '时光战役', side: 'BUY', tsCode: btn.dataset.rorder, availCash: curCash }); return; }
       if (btn.dataset.rsell) {
-        const pos = posList.find((p) => p.ts_code === btn.dataset.rsell);
-        orderModal.open({ uid, universeName: s.name || '时光战役', side: 'SELL', tsCode: btn.dataset.rsell, qty: pos ? pos.available_qty : 100, availQty: pos ? pos.available_qty : 0, refPrice: pos ? pos.last_price : 0 });
+        const pos = curPos.find((p) => p.ts_code === btn.dataset.rsell);
+        orderModal.open({ uid: curUid, universeName: cur.name || '时光战役', side: 'SELL', tsCode: btn.dataset.rsell, qty: pos ? pos.available_qty : 100, availQty: pos ? pos.available_qty : 0, refPrice: pos ? pos.last_price : 0 });
         return;
       }
       if (btn.dataset.delWatch) {
-        try { await api.post('/replay/watchlist', { session_id: uid, action: 'remove', ts_code: btn.dataset.delWatch }); emitToast('已移出战役自选'); await load({ silent: true }); }
+        try { await api.post('/replay/watchlist', { session_id: curUid, action: 'remove', ts_code: btn.dataset.delWatch }); emitToast('已移出战役自选'); await load({ silent: true }); }
         catch (err) { emitToast('移出失败：' + extractErrorMessage(err)); }
         return;
       }
       const act = btn.dataset.act;
       if (act === 'jump-anomaly') doJumpAnomaly();
-      else if (act === 'replay-order') orderModal.open({ uid, universeName: s.name || '时光战役', side: 'BUY', availCash: cash });
+      else if (act === 'replay-order') orderModal.open({ uid: curUid, universeName: cur.name || '时光战役', side: 'BUY', availCash: curCash });
       else if (act === 'reveal') doReveal();
       else if (act === 'next-day') doNextDay();
       else if (act === 'stop') doStop();
       else if (act === 'save-note') {
-        try { await api.post('/replay/premarket_note', { session_id: uid, lines: noteLines }); emitToast('🔒 盘前 3 行预判已锁定存档，15:00 破壁验真！'); }
+        try { await api.post('/replay/premarket_note', { session_id: curUid, lines: noteLines }); emitToast('🔒 盘前 3 行预判已锁定存档，15:00 破壁验真！'); }
         catch (err) { emitToast('保存预判失败：' + extractErrorMessage(err)); }
       } else if (act === 'add-watch') {
         const code = normalizeCode(watchInput);
         if (!code) { emitToast('请输入 6 位代码'); return; }
-        try { await api.post('/replay/watchlist', { session_id: uid, action: 'add', ts_code: code }); watchInput = ''; emitToast('✓ 已加入战役自选：' + code); await load({ silent: true }); }
+        try { await api.post('/replay/watchlist', { session_id: curUid, action: 'add', ts_code: code }); watchInput = ''; if (wInp) wInp.value = ''; emitToast('✓ 已加入战役自选：' + code); await load({ silent: true }); }
         catch (err) { emitToast('加入自选失败：' + extractErrorMessage(err)); }
       }
     };
   }
 
   function render() {
-    if (!container) return;
+    if (destroyed || !container) return;
     if (loading && !windowsData && !activeSession) {
       container.innerHTML = '<div class="sim-loading"><i class="sim-spin"></i><span>正在扫描历史时光窗口…</span></div>';
       return;
@@ -374,14 +454,17 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
   return {
     load,
     syncFromShell(sess, detail) {
+      if (destroyed) return;
       if (!sess) { activeSession = null; revealPayload = null; load({ silent: true }); return; }
       activeSession = Object.assign({}, activeSession || {}, sess);
-      const isEditing = typeof document !== 'undefined' && document.activeElement && container && container.contains(document.activeElement)
-        && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName || '');
       if (detail && (detail.dateChanged || detail.revealChanged)) load({ silent: true });
-      else if (!isEditing) renderWarRoom();
+      else if (!patchWarRoom()) renderWarRoom();
     },
     getActiveSession: () => activeSession,
-    destroy: () => {},
+    destroy() {
+      destroyed = true;
+      loadSeq += 1;
+      if (container) container.onclick = null;
+    },
   };
 }

@@ -270,7 +270,7 @@ def test_evaluate_cond_orders_all_types() -> None:
 def test_audit_discipline_all_five_rules() -> None:
     state = default_universe_state("u_disc", "纪律测试", initial_cash=100000.0, trade_date="20261205")
     env_red = {"gate_status": "red", "position_cap_pct": 30}
-    # 触发全部 5 条红线：红灯 + 买 40000(40% > 30% cap 且 > 35% 单票) + 无止损 + 涨幅 8.5% 追高
+    # 触发剩余 4 条红线（已移除 NO_STOP_LOSS）：红灯 + 买 40000(40% > 30% cap 且 > 35% 单票) + 涨幅 8.5% 追高
     audit_bad = audit_discipline(
         {"ts_code": "300308.SZ", "side": "BUY", "qty": 400, "price": 100.0, "change_pct": 8.5},
         state,
@@ -279,14 +279,15 @@ def test_audit_discipline_all_five_rules() -> None:
     assert audit_bad["severity"] == "violation"
     assert audit_bad["requires_cooldown"] is True
     assert audit_bad["cooldown_sec"] == 3
+    assert "NO_STOP_LOSS" not in audit_bad["flag_codes"]
     assert set(audit_bad["flag_codes"]) == {
-        "RED_GATE", "OVER_CAP", "NO_STOP_LOSS", "CHASING_HIGH", "OVER_CONCENTRATED",
+        "RED_GATE", "OVER_CAP", "CHASING_HIGH", "OVER_CONCENTRATED",
     }
 
-    # 合规单：绿灯 + 20% 仓位 + 设了 1R 止损 + 涨幅 2%
+    # 合规单：绿灯 + 20% 仓位 + 未设事前止损（止损事后拖动设置，不再触发违纪）+ 涨幅 2%
     env_ok = {"gate_status": "green", "position_cap_pct": 70}
     audit_ok = audit_discipline(
-        {"ts_code": "300308.SZ", "side": "BUY", "qty": 200, "price": 100.0, "stop_loss_1r": 95.0, "change_pct": 2.0},
+        {"ts_code": "300308.SZ", "side": "BUY", "qty": 200, "price": 100.0, "change_pct": 2.0},
         state,
         env_ok,
     )
@@ -302,6 +303,68 @@ def test_audit_discipline_all_five_rules() -> None:
     )
     assert audit_plan["severity"] == "ok"
     assert audit_discipline({"ts_code": "300308.SZ", "side": "SELL", "qty": 200, "price": 100.0}, state, env_red)["severity"] == "ok"
+
+
+def test_t_plus_zero_rule_same_day_unlimited_roundtrips() -> None:
+    """验证 t_plus_zero=True 规则：买入新建 lot locked=False、available_qty==qty、当日无限买卖做 T 且条件单不被 T+1 拦截。"""
+    state = default_universe_state("u_t0", "分时T0测试", initial_cash=200000.0, trade_date="20261202")
+    state["rules"] = {"t_plus_zero": True}
+    bar1 = {"open": 10.0, "high": 10.5, "low": 9.8, "close": 10.0, "vol_lots": 50000}
+    bar2 = {"open": 10.3, "high": 10.6, "low": 10.1, "close": 10.4, "vol_lots": 50000}
+
+    # 第 1 轮：同日买入 -> lot.locked=False 且 available_qty==qty -> 同日立刻卖出
+    ex_b1, r_b1 = execute_order(
+        state,
+        {"ts_code": "000001.SZ", "side": "BUY", "qty": 1000, "order_type": "limit", "price": 10.0},
+        bar=bar1,
+        prev_close=10.0,
+    )
+    assert ex_b1 is not None and r_b1["status"] == "FILLED"
+    pos = state["positions"]["000001.SZ"]
+    assert pos["lots"][0]["locked"] is False
+    assert pos["available_qty"] == 1000
+    assert compute_available_qty(pos, "20261202", "000001.SZ") == 1000
+
+    # 条件止损单同日也不应被 T+1 锁定
+    hits = evaluate_cond_orders(
+        [{"cond_id": "sl_t0", "ts_code": "000001.SZ", "type": "stop_loss", "trigger_price": 9.9, "qty": 1000, "status": "ACTIVE"}],
+        {"000001.SZ": {"open": 9.95, "high": 10.0, "low": 9.85, "close": 9.88}},
+        state=state,
+    )
+    assert len(hits) == 1 and hits[0]["t1_blocked"] is False
+
+    ex_s1, r_s1 = execute_order(
+        state,
+        {"ts_code": "000001.SZ", "side": "SELL", "qty": 1000, "order_type": "limit", "price": 10.4},
+        bar=bar2,
+        prev_close=10.0,
+    )
+    assert ex_s1 is not None and r_s1["status"] == "FILLED"
+    assert "000001.SZ" not in state["positions"]
+
+    # 第 2 轮：同日再次买回再卖出，验证无限次做 T
+    ex_b2, _ = execute_order(
+        state,
+        {"ts_code": "000001.SZ", "side": "BUY", "qty": 500, "order_type": "market"},
+        bar=bar1,
+        prev_close=10.0,
+    )
+    assert ex_b2 is not None
+    assert state["positions"]["000001.SZ"]["available_qty"] == 500
+    ex_s2, r_s2 = execute_order(
+        state,
+        {"ts_code": "000001.SZ", "side": "SELL", "qty": 500, "order_type": "market"},
+        bar=bar2,
+        prev_close=10.0,
+    )
+    assert ex_s2 is not None and r_s2["status"] == "FILLED"
+    assert "000001.SZ" not in state["positions"]
+
+    # 显式 t_plus_zero=False（默认 A 股）保持 T+1 锁定不变
+    state_t1 = default_universe_state("u_t1", "T1回归", initial_cash=200000.0, trade_date="20261202")
+    execute_order(state_t1, {"ts_code": "000001.SZ", "side": "BUY", "qty": 500, "order_type": "market"}, bar=bar1, prev_close=10.0)
+    assert state_t1["positions"]["000001.SZ"]["lots"][0]["locked"] is True
+    assert state_t1["positions"]["000001.SZ"]["available_qty"] == 0
 
 
 def test_matching_edge_cases_lot_cage_cash_and_t1_cond() -> None:

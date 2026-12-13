@@ -1,4 +1,4 @@
-// 模拟道场 · 主卡片 sim.main 入口（3 大聚焦 Tab：K线/分时训练道场 · 整面板时光机 · 归因&错题本）
+// 模拟道场 · 主卡片 sim.main 入口（4 大独立工作区：K线训练 · 分时训练 · 整面板时光机 · 归因&错题本）
 import { ensureSimCss } from './frontend/css.js';
 import './frontend/dashboard_slot.js';
 import { WORKSPACE_TABS, emitToast, esc, fmtDate, getSimShell, isTypingTarget } from './frontend/helpers.js';
@@ -6,6 +6,11 @@ import { createOrderModal } from './frontend/order_modal.js';
 import { createDojoView } from './frontend/dojo_view.js';
 import { createReplayView } from './frontend/replay_view.js';
 import { createAnalyticsView } from './frontend/analytics_view.js';
+
+function normalizeTab(raw) {
+  if (raw === 'dojo') return 'dojo_kline';
+  return WORKSPACE_TABS.some((t) => t.id === raw) ? raw : '';
+}
 
 export default {
   cards: [{
@@ -18,15 +23,16 @@ export default {
       ensureSimCss();
       this._host = host;
       this._ctx = ctx;
-      this._tab = 'dojo';
-      this._badges = { dojo: '', replay: '', analytics: '' };
-      this._loaded = { dojo: false, replay: false, analytics: false };
+      this._unmounted = false;
+      this._tab = 'dojo_kline';
+      this._badges = { dojo_kline: '', dojo_intraday: '', replay: '', analytics: '' };
+      this._loaded = { dojo_kline: false, dojo_intraday: false, replay: false, analytics: false };
 
       const shell = getSimShell();
       const inReplay = Boolean(shell && typeof shell.isReplay === 'function' && shell.isReplay());
       const args = (ctx && ctx.card && ctx.card.args) || {};
-      const reqTab = args.tab;
-      if (reqTab && WORKSPACE_TABS.some((t) => t.id === reqTab)) this._tab = reqTab;
+      const reqTab = normalizeTab(args.tab);
+      if (reqTab) this._tab = reqTab;
       else if (inReplay) this._tab = 'replay';
 
       host.innerHTML = '<div class="sim-root">'
@@ -36,8 +42,7 @@ export default {
         + '    <nav class="sim-tabs" aria-label="模拟道场工作区切换">'
         + WORKSPACE_TABS.map((t) => '<button type="button" class="sim-tab' + (t.id === this._tab ? ' on' : '') + '" data-sim-tab="' + t.id + '">'
           + '<span>' + t.icon + '</span><span>' + esc(t.label) + '</span>'
-          + '<span class="sim-tab-badge" data-tab-badge="' + t.id + '" hidden></span>'
-          + '<span class="sim-tab-kbd">' + esc(t.keyHint) + '</span></button>').join('')
+          + '<span class="sim-tab-badge" data-tab-badge="' + t.id + '" hidden></span></button>').join('')
         + '    </nav>'
         + '  </div>'
         + '  <div class="sim-topbar-r">'
@@ -63,8 +68,9 @@ export default {
       const root = this._root;
       const paneOf = (id) => root.querySelector('[data-sim-pane="' + id + '"]');
 
-      // 捕获阶段优先于嵌入式 kline v2 接管 Alt+1/2/3 与下单弹窗 Esc
+      // 捕获阶段优先于嵌入式 kline v2 接管 Alt+1/2/3/4 与下单弹窗 Esc
       this._onKeyDown = (ev) => {
+        if (this._unmounted) return;
         if (ev.key === 'Escape' && this._orderModal && this._orderModal.isOpen()) {
           ev.preventDefault();
           ev.stopImmediatePropagation();
@@ -72,7 +78,7 @@ export default {
           return;
         }
         if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !isTypingTarget(ev)) {
-          const map = { '1': 'dojo', '2': 'replay', '3': 'analytics' };
+          const map = { '1': 'dojo_kline', '2': 'dojo_intraday', '3': 'replay', '4': 'analytics' };
           if (map[ev.key]) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
@@ -91,9 +97,19 @@ export default {
         },
       });
 
-      this._dojo = createDojoView({
-        container: paneOf('dojo'),
+      this._dojoKline = createDojoView({
+        container: paneOf('dojo_kline'),
         api: ctx.api,
+        fixedMode: 'kline',
+        storageKey: 'v2.sim.lastDojoUid.kline',
+        onMistakeSaved: () => { this._loaded.analytics = false; },
+      });
+
+      this._dojoIntraday = createDojoView({
+        container: paneOf('dojo_intraday'),
+        api: ctx.api,
+        fixedMode: 'intraday',
+        storageKey: 'v2.sim.lastDojoUid.intraday',
         onMistakeSaved: () => { this._loaded.analytics = false; },
       });
 
@@ -111,8 +127,8 @@ export default {
           if (info && info.mistakeCount != null) this._setBadge('analytics', info.mistakeCount > 0 ? String(info.mistakeCount) : '');
         },
         onRetestMistake: async (mistakeId) => {
-          await this._switchTab('dojo');
-          await this._dojo.startMistakeRetest(mistakeId);
+          await this._switchTab('dojo_kline');
+          if (!this._unmounted && this._dojoKline) await this._dojoKline.startMistakeRetest(mistakeId);
         },
       });
 
@@ -140,20 +156,22 @@ export default {
 
       this._syncReplayBanner(inReplay ? shell.getSession() : null);
       if (args.mistake_id) {
-        await this._switchTab('dojo');
-        await this._dojo.startMistakeRetest(args.mistake_id);
+        await this._switchTab('dojo_kline');
+        if (!this._unmounted && this._dojoKline) await this._dojoKline.startMistakeRetest(args.mistake_id);
       } else {
         await this._switchTab(this._tab, { force: true });
       }
     },
 
     async unmount() {
+      this._unmounted = true;
       if (this._onKeyDown) {
         document.removeEventListener('keydown', this._onKeyDown, true);
         this._onKeyDown = null;
       }
       if (this._orderModal) { this._orderModal.destroy(); this._orderModal = null; }
-      if (this._dojo) { this._dojo.destroy(); this._dojo = null; }
+      if (this._dojoKline) { this._dojoKline.destroy(); this._dojoKline = null; }
+      if (this._dojoIntraday) { this._dojoIntraday.destroy(); this._dojoIntraday = null; }
       if (this._replay) { this._replay.destroy(); this._replay = null; }
       if (this._analytics) { this._analytics.destroy(); this._analytics = null; }
       if (this._root && this._root.parentNode) this._root.parentNode.removeChild(this._root);
@@ -162,6 +180,7 @@ export default {
     },
 
     onSimClockChange(detail) {
+      if (this._unmounted) return;
       const sess = (detail && typeof detail === 'object' && detail.session !== undefined) ? detail.session : detail;
       this._syncReplayBanner(sess);
       if (this._replay) this._replay.syncFromShell(sess, detail);
@@ -200,19 +219,23 @@ export default {
     },
 
     async _switchTab(tabId, opts = {}) {
-      if (!this._root || !WORKSPACE_TABS.some((t) => t.id === tabId)) return;
-      this._tab = tabId;
-      this._root.querySelectorAll('[data-sim-tab]').forEach((b) => b.classList.toggle('on', b.getAttribute('data-sim-tab') === tabId));
-      this._root.querySelectorAll('[data-sim-pane]').forEach((p) => p.classList.toggle('on', p.getAttribute('data-sim-pane') === tabId));
-      if (this._dojo) this._dojo.setActive(tabId === 'dojo');
-      if (opts.force || !this._loaded[tabId]) {
-        this._loaded[tabId] = true;
+      const target = normalizeTab(tabId);
+      if (this._unmounted || !this._root || !target) return;
+      this._tab = target;
+      this._root.querySelectorAll('[data-sim-tab]').forEach((b) => b.classList.toggle('on', b.getAttribute('data-sim-tab') === target));
+      this._root.querySelectorAll('[data-sim-pane]').forEach((p) => p.classList.toggle('on', p.getAttribute('data-sim-pane') === target));
+      if (this._dojoKline) this._dojoKline.setActive(target === 'dojo_kline');
+      if (this._dojoIntraday) this._dojoIntraday.setActive(target === 'dojo_intraday');
+      if (opts.force || !this._loaded[target]) {
+        this._loaded[target] = true;
         await this._reloadCurrentTab();
       }
     },
 
     async _reloadCurrentTab() {
-      if (this._tab === 'dojo' && this._dojo) await this._dojo.load();
+      if (this._unmounted) return;
+      if (this._tab === 'dojo_kline' && this._dojoKline) await this._dojoKline.load();
+      else if (this._tab === 'dojo_intraday' && this._dojoIntraday) await this._dojoIntraday.load();
       else if (this._tab === 'replay' && this._replay) await this._replay.load();
       else if (this._tab === 'analytics' && this._analytics) await this._analytics.load();
     },

@@ -9,16 +9,25 @@ import {
 let activeState = null;
 
 function teardownActive() {
-  if (!activeState) return;
-  const st = activeState;
-  activeState = null;
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('panel:sim-clock-change', st.onClock);
-    window.removeEventListener('panel:sim-universe-change', st.onUniv);
+  if (activeState) {
+    const st = activeState;
+    activeState = null;
+    if (typeof window !== 'undefined') {
+      if (st.onClock) window.removeEventListener('panel:sim-clock-change', st.onClock);
+      if (st.onUniv) window.removeEventListener('panel:sim-universe-change', st.onUniv);
+    }
+    if (st.orderModal) { try { st.orderModal.destroy(); } catch (e) {} }
+    if (st.scrimEl && st.scrimEl.parentNode) st.scrimEl.remove();
+    if (st.slotEl) {
+      st.slotEl.onchange = null;
+      st.slotEl.onclick = null;
+      st.slotEl.hidden = true;
+      st.slotEl.innerHTML = '';
+    }
   }
-  if (st.orderModal) { try { st.orderModal.destroy(); } catch (e) {} }
-  if (st.scrimEl && st.scrimEl.parentNode) st.scrimEl.remove();
-  if (st.slotEl) { st.slotEl.hidden = true; st.slotEl.innerHTML = ''; }
+  if (typeof document !== 'undefined') {
+    document.querySelectorAll('.sim-modal-scrim[data-sim-dash-scrim]').forEach((el) => el.remove());
+  }
 }
 
 export function mountDashboardStrip(detail) {
@@ -33,6 +42,7 @@ export function mountDashboardStrip(detail) {
   const api = createSimApi('/api/p/sim');
   const scrimEl = document.createElement('div');
   scrimEl.className = 'sim-modal-scrim';
+  scrimEl.dataset.simDashScrim = '1';
   scrimEl.hidden = true;
   document.body.appendChild(scrimEl);
 
@@ -210,13 +220,15 @@ export function mountDashboardStrip(detail) {
     if (act === 'live-order') {
       try {
         const uid = await ensureLiveUid();
+        if (activeState !== st) return;
         if (!uid) { emitToast('未找到可用模拟宇宙'); return; }
         const uInfo = st.universes.find((u) => u.uid === uid);
         const det = await api.get('/universe/' + encodeURIComponent(uid)).catch(() => null);
+        if (activeState !== st) return;
         const uState = (det && (det.universe || det.state)) || {};
         const availCash = Math.max(0, Number(uState.cash || 500000) - Number(uState.frozen_cash || 0));
         st.orderModal.open({ uid, universeName: (uInfo && uInfo.name) || uState.name || '纪律模拟盘', side: 'BUY', availCash });
-      } catch (err) { emitToast('打开下单票失败：' + extractErrorMessage(err)); }
+      } catch (err) { if (activeState === st) emitToast('打开下单票失败：' + extractErrorMessage(err)); }
       return;
     }
 
