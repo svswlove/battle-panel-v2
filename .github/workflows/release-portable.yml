@@ -97,8 +97,8 @@ jobs:
           Expand-Archive -Path (Join-Path $outDir "BattlePanel-Portable-win64.zip") -DestinationPath $smokeDir -Force
           Push-Location $smokeDir
           try {
-            & ".\BattlePanel.exe" --selfcheck
-            if ($LASTEXITCODE -ne 0) { throw "BattlePanel.exe --selfcheck failed ($LASTEXITCODE)" }
+            $scProc = Start-Process -FilePath ".\BattlePanel.exe" -ArgumentList "--selfcheck" -Wait -PassThru -NoNewWindow
+            if ($scProc.ExitCode -ne 0) { throw "BattlePanel.exe --selfcheck failed ($($scProc.ExitCode))" }
             & ".\runtime\python.exe" -c "import fastapi, uvicorn, pydantic, httpx, eltdx, numpy, pandas; from app.core import main; print('PORTABLE_IMPORT_OK')"
             if ($LASTEXITCODE -ne 0) { throw "Embedded runtime import check failed ($LASTEXITCODE)" }
           } finally {
