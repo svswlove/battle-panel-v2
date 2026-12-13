@@ -156,12 +156,16 @@ discover → validate → import backend → register(ctx) → mount router → 
 
 **扩展行情只读门面（`app/core/quotes_ex.py` 经 `ctx.quotes` 导出，向后兼容增量能力）**：
 
-- 通过独立 `eltdx.MacExClient`（7727 端口 + 独立 `_EX_LOCK`）与 A 股 7709 通道物理隔离，全量异常兜底、绝不抛错：
-  - `resolve_global_index(code) -> dict | None`：纯函数，支持大小写不敏感与 URL 编码还原（`%5E`/`%3D`），将 `^IXIC`/`^GSPC`/`^DJI`/`^N225`/`^KS11`/`NQ=F` 及直传扩展代码（`A_IXIC`/`A_SPX`/`A_DJI`/`A_NDX`/`NK0Y`/`C_NQJP`/`D_NQKR`/`A_SOX`/`A_HXC`/`CNY0`/`HSI` 等）映射为 `{code, market, ex_code, fallbacks, name, decimals}`。
-  - `global_ex_kline(code, *, period="d", count=240, start=0, timeout=5.0) -> dict`：支持 7 周期（`d`/`w`/`m60`/`m30`/`m15`/`m5`/`m1`）、按 `start` 翻页、`fallbacks` 兜底与 30s TTL 缓存，返回 `{ok, code, ex_code, name, period, bars}`。
+- 通过独立 `eltdx.MacExClient`（7727 端口 + 独立 `_EX_LOCK`/目录单飞锁）与 A 股 7709 通道物理隔离，全量异常兜底、绝不抛错：
+  - **零冲突规范代码与 `resolve_global_index(code) -> dict | None`**：纯函数，支持大小写不敏感与 URL 编码还原（`%5E`/`%3D`），统一覆盖三类外盘标的并返回 `{code, market, ex_code, fallbacks, name, decimals, kind, is_stock}`：
+    1. 美股（`market=74`, `kind="美股"`, `is_stock=True`）：规范码 `<TICKER>.US`（如 `NVDA.US`、`AMD.US`、`BRK.B.US`、`ALL.US`，兼容 `US:<TICKER>` 归一为 `<TICKER>.US`）；
+    2. 港股（`market=31|48`, `kind="港股"`, `is_stock=True`）：规范码 `<5位数字>.HK`（如 `00700.HK`、`08017.HK`；4 位如 `0700.HK` 自动左补零，`08` 开头路由创业板 `48`，其余主板 `31`）；
+    3. 外盘/港股指数（`market=12|27`, `kind="外盘"`, `is_stock=False`）：`GLOBAL_INDEX_SPECS`（`^IXIC`/`^GSPC`/`^DJI`/`^N225`/`^KS11`/`NQ=F`/`^HSI` 及 `A_IXIC`/`A_SPX`/`A_DJI`/`A_NDX`/`NK0Y`/`C_NQJP`/`D_NQKR`/`A_SOX`/`A_HXC`/`CNY0`/`HSI`/`HZ5017`/`B_DAX` 等）与已加载目录指数。
+  - `global_ex_kline(code, *, period="d", count=240, start=0, timeout=5.0) -> dict`：支持 7 周期（`d`/`w`/`m60`/`m30`/`m15`/`m5`/`m1`）、按 `start` 翻页、`fallbacks` 兜底与 30s TTL 缓存；港股（`market in (31, 48)`）每根 K 线 `v` 自动乘 `100.0` 归一为「股」，顶层附带 `float_shares`（末根有效 `MacBar.float_shares * 10000.0` 归一为「股」，无则为 `None`），返回 `{ok, code, ex_code, name, period, bars, float_shares}`。
   - `global_ex_intraday(code, *, query_date=None, timeout=5.0) -> dict`：拉取单日/历史分时（支持跨午夜时段按真实返回顺序去重构造 `slots` 与 `points`），带 15s TTL 缓存。
   - `global_ex_quote(codes, *, timeout=4.0) -> dict`：批量拉取外盘报价，单只缺失 `pre_close`/`close` 时自动用日线兜底补齐，带 15s TTL 缓存（同时保留 `global_ex_ticks` 原样兼容）。
-- **回放态封存**：除纯函数 `resolve_global_index` 外，`global_ex_kline` / `global_ex_intraday` / `global_ex_quote` / `global_ex_ticks` 均经 `_sim_quotes_dispatch` 拦截；回放态未注册钩子时返回安全空值（`ok=False` / `{}`），物理阻断 7727 外盘实盘连接。
+  - `search_global_symbols(q, *, limit=12) -> list[dict]` 与 `warm_global_catalog(*, blocking=False) -> int`：双层零等待全域外盘搜索引擎（Tier 0 内置 120+ 热门美股/ETF/港股龙头/外盘指数含中英文与拼音别名 0ms 瞬时命中；Tier 1 全量 ~17,000 标的落盘 `data/panel_v2/cache/global_ex_catalog_v1.json`，24h TTL，未命中时单飞 `daemon=True` 后台异步热身不阻塞请求），每条返回 `{code, name, kind, market, ex_code, exact}`。
+- **回放态封存**：除纯函数 `resolve_global_index` 外，`global_ex_kline` / `global_ex_intraday` / `global_ex_quote` / `global_ex_ticks` / `search_global_symbols` / `warm_global_catalog` 均经 `_sim_quotes_dispatch` 拦截；回放态未注册钩子时返回安全空值（`ok=False` / `{}` / `[]` / `0`），物理阻断 7727 外盘实盘连接与现代新股剧透。
 
 ### 4.2 受控写（v1.4 新增，2026-10-23）
 

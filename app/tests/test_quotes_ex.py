@@ -2,8 +2,10 @@
 """独立扩展行情门面（quotes_ex.py / MacExClient 7727）单元测试。"""
 from __future__ import annotations
 
+import json
 import math
 import sys
+import time
 from datetime import date as dt_date
 from datetime import datetime as dt_datetime
 from datetime import time as dt_time
@@ -136,6 +138,8 @@ def test_resolve_global_index_all_specs_case_and_url_unquote() -> None:
             "fallbacks": fbs,
             "name": name,
             "decimals": 2,
+            "kind": "外盘",
+            "is_stock": False,
         }
 
     # 大小写不敏感 + URL 编码还原（%5E / %3D）
@@ -144,20 +148,74 @@ def test_resolve_global_index_all_specs_case_and_url_unquote() -> None:
     assert Q.resolve_global_index("nq%3df")["code"] == "NQ=F"
     assert Q.resolve_global_index("nq%3DF")["ex_code"] == "A_NDX"
 
-    # 直接传 eltdx 扩展代码兼容（mkt 12 与 HSI mkt 27）
-    for ex_cd in ("A_IXIC", "A_SPX", "A_DJI", "A_NDX", "NK0Y", "C_NQJP", "D_NQKR", "A_SOX", "A_HXC", "CNY0"):
+    # 直接传 eltdx 扩展代码兼容（mkt 12 与 HSI/HZ5017 mkt 27 + B_DAX mkt 12）
+    for ex_cd in ("A_IXIC", "A_SPX", "A_DJI", "A_NDX", "NK0Y", "C_NQJP", "D_NQKR", "A_SOX", "A_HXC", "CNY0", "B_DAX"):
         sp = Q.resolve_global_index(ex_cd.lower())
         assert sp is not None
         assert sp["code"] == ex_cd
         assert sp["market"] == 12
         assert sp["ex_code"] == ex_cd
         assert sp["decimals"] == 2
+        assert sp["kind"] == "外盘" and sp["is_stock"] is False
 
     hsi = Q.resolve_global_index("hsi")
     assert hsi is not None and hsi["code"] == "HSI" and hsi["market"] == 27 and hsi["ex_code"] == "HSI"
+    hstech = Q.resolve_global_index("hz5017")
+    assert hstech is not None and hstech["code"] == "HZ5017" and hstech["market"] == 27 and hstech["name"] == "恒生科技指数"
+    dax = Q.resolve_global_index("b_dax")
+    assert dax is not None and dax["code"] == "B_DAX" and dax["market"] == 12 and dax["name"] == "德国DAX"
 
-    # 未命中（A股/空串/None）
-    for bad in ("600519.SH", "000001.SH", "sh600519", "881101.TI", "", "   ", None, "UNKNOWN"):
+    # 美股规范码 <TICKER>.US 与 US:<TICKER>（零冲突：裸 ALL 不命中，ALL.US 命中美股）
+    assert Q.resolve_global_index("ALL") is None
+    sp_all_us = Q.resolve_global_index("all.us")
+    assert sp_all_us is not None and sp_all_us["code"] == "ALL.US" and sp_all_us["market"] == 74 and sp_all_us["kind"] == "美股" and sp_all_us["is_stock"] is True
+
+    sp_nvda = Q.resolve_global_index("nvda.us")
+    assert sp_nvda == {
+        "code": "NVDA.US",
+        "market": 74,
+        "ex_code": "NVDA",
+        "fallbacks": (),
+        "name": "英伟达",
+        "decimals": 2,
+        "kind": "美股",
+        "is_stock": True,
+    }
+    assert Q.resolve_global_index("US:NVDA") == sp_nvda
+    assert Q.resolve_global_index("us%3Anvda") == sp_nvda
+
+    sp_amd = Q.resolve_global_index("AMD.US")
+    assert sp_amd is not None and sp_amd["name"] == "超威半导体" and sp_amd["ex_code"] == "AMD" and sp_amd["market"] == 74
+
+    sp_brkb = Q.resolve_global_index("brk.b.us")
+    assert sp_brkb is not None and sp_brkb["code"] == "BRK.B.US" and sp_brkb["ex_code"] == "BRK.B" and sp_brkb["name"] == "伯克希尔B"
+    assert Q.resolve_global_index("US:brk.b")["code"] == "BRK.B.US"
+
+    # 未在内置热词表且内存目录未加载时，名称回退 ex_code
+    sp_ionq = Q.resolve_global_index("ionq.us")
+    assert sp_ionq is not None and sp_ionq["code"] == "IONQ.US" and sp_ionq["name"] == "IONQ"
+
+    # 港股规范码 <5位>.HK（4位自动左补零；08开头路由48创业板，其余路由31主板）
+    sp_700 = Q.resolve_global_index("00700.hk")
+    assert sp_700 == {
+        "code": "00700.HK",
+        "market": 31,
+        "ex_code": "00700",
+        "fallbacks": (),
+        "name": "腾讯控股",
+        "decimals": 3,
+        "kind": "港股",
+        "is_stock": True,
+    }
+    assert Q.resolve_global_index("0700.HK") == sp_700
+    assert Q.resolve_global_index("HK:0700") == sp_700
+
+    sp_gem = Q.resolve_global_index("08017.hk")
+    assert sp_gem is not None and sp_gem["code"] == "08017.HK" and sp_gem["market"] == 48 and sp_gem["ex_code"] == "08017" and sp_gem["kind"] == "港股" and sp_gem["is_stock"] is True
+    assert Q.resolve_global_index("8017.HK")["market"] == 48
+
+    # 未命中（A股/非法前后缀/空串/None）
+    for bad in ("600519.SH", "000001.SH", "sh600519", "881101.TI", "", "   ", None, "UNKNOWN", ".US", "..US", "12345.US", "00000.HK", "700000"):
         assert Q.resolve_global_index(bad) is None  # type: ignore[arg-type]
 
     # 返回副本防调用方污染 GLOBAL_INDEX_SPECS
@@ -534,16 +592,26 @@ def test_global_ex_sealed_in_replay_and_delegates_to_sim_hook() -> None:
         rt = Q.global_ex_ticks(("A_DJI",), client_factory=_boom)
         assert rt == {}
 
+        # 搜索与目录预热在回放态默认封存为空列表 / 0，防现代新股剧透
+        rs = Q.search_global_symbols("英伟达", client_factory=_boom)
+        assert rs == []
+        rw = Q.warm_global_catalog(blocking=True, client_factory=_boom)
+        assert rw == 0
+
         # 注册 sim.quotes 钩子时准确委派
         register_hook(
             "sim.quotes",
             lambda method, sc, *a, **kw: (
-                {"ok": True, "code": "^IXIC", "ex_code": "A_IXIC", "name": "纳斯达克", "period": "d", "bars": [{"t": sc.as_of_date, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 0.0, "amount": 0.0}]}
+                {"ok": True, "code": "^IXIC", "ex_code": "A_IXIC", "name": "纳斯达克", "period": "d", "bars": [{"t": sc.as_of_date, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 0.0, "amount": 0.0}], "float_shares": None}
                 if method == "global_ex_kline"
                 else (
                     {"^IXIC": {"code": "^IXIC", "price": 20000.0, "source": "sim:hook"}}
                     if method == "global_ex_quote"
-                    else None
+                    else (
+                        [{"code": "AAPL.US", "name": "苹果", "kind": "美股", "market": 74, "ex_code": "AAPL", "exact": True}]
+                        if method == "search_global_symbols"
+                        else None
+                    )
                 )
             ),
         )
@@ -551,3 +619,254 @@ def test_global_ex_sealed_in_replay_and_delegates_to_sim_hook() -> None:
         assert rk_hook["ok"] is True and rk_hook["bars"][0]["t"] == "20261203"
         rq_hook = Q.global_ex_quote(["^IXIC"], client_factory=_boom)
         assert rq_hook["^IXIC"]["source"] == "sim:hook"
+        rs_hook = Q.search_global_symbols("AAPL", client_factory=_boom)
+        assert len(rs_hook) == 1 and rs_hook[0]["code"] == "AAPL.US"
+
+
+# ---------------------------------------------------------------- 7. 美股/港股量纲与流通股增强 + 全域双层搜索引擎
+
+
+def test_global_ex_kline_us_hk_volume_scaling_and_float_shares() -> None:
+    class _StockKlineClient:
+        def __init__(self, timeout: float = 5.0) -> None:
+            pass
+
+        def __enter__(self) -> "_StockKlineClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def goods_kline(self, market: int, code: str, *, period: Any, start: int = 0, count: int = 240) -> list[Any]:
+            if (market, code) == (74, "NVDA"):
+                return [
+                    SimpleNamespace(
+                        datetime=dt_datetime(2026, 12, 10, 0, 0),
+                        open=124.0, high=126.5, low=123.5, close=125.5,
+                        vol=260_000_000.0, amount=32_600_000_000.0, float_shares=2_400_000.0,
+                    ),
+                    SimpleNamespace(
+                        datetime=dt_datetime(2026, 12, 11, 0, 0),
+                        open=126.0, high=128.0, low=125.0, close=127.5,
+                        vol=273_731_712.0, amount=34_685_227_008.0, float_shares=2_450_000.0,
+                    ),
+                ]
+            if (market, code) == (31, "00700"):
+                # 港股主板：vol 单位为百股(手)，需乘 100.0 归一为股；float_shares 单位为万股，乘 10000.0 为股
+                return [
+                    SimpleNamespace(
+                        datetime=dt_datetime(2026, 12, 11, 0, 0),
+                        open=345.0, high=350.0, low=344.0, close=347.2,
+                        vol=187_794.0, amount=6_471_740_928.0, float_shares=909_055.8125,
+                    ),
+                ]
+            if (market, code) == (48, "08017"):
+                # 港股创业板 mkt=48：分钟线同样将 v 乘 100.0
+                return [
+                    SimpleNamespace(
+                        datetime=dt_datetime(2026, 12, 11, 10, 0),
+                        open=0.82, high=0.86, low=0.81, close=0.85,
+                        vol=6_360.0, amount=537_580.0, float_shares=70_000.25,
+                    ),
+                ]
+            return [
+                SimpleNamespace(
+                    datetime=dt_datetime(2026, 12, 11, 0, 0),
+                    open=23000.0, high=23500.0, low=22900.0, close=23400.0,
+                    vol=100.0, amount=0.0, float_shares=0.0,
+                ),
+            ]
+
+    # 1) 美股 NVDA.US：vol 保持原值（股），float_shares = 2_450_000 * 10000 = 24_500_000_000 股
+    r_us = Q.global_ex_kline("NVDA.US", period="d", count=10, client_factory=_StockKlineClient)
+    assert r_us["ok"] is True
+    assert r_us["code"] == "NVDA.US" and r_us["name"] == "英伟达"
+    assert r_us["bars"][-1]["v"] == 273_731_712.0
+    assert r_us["float_shares"] == 24_500_000_000.0
+
+    # 缓存命中亦完整保留 float_shares
+    r_us_cached = Q.global_ex_kline("US:nvda", period="d", count=10, client_factory=_StockKlineClient)
+    assert r_us_cached["float_shares"] == 24_500_000_000.0
+
+    # 2) 港股主板 00700.HK（及 0700.HK 归一）：vol 乘 100.0 归一为股，float_shares 乘 10000.0 归一为股
+    r_hk = Q.global_ex_kline("0700.HK", period="d", count=10, client_factory=_StockKlineClient)
+    assert r_hk["ok"] is True
+    assert r_hk["code"] == "00700.HK" and r_hk["ex_code"] == "00700" and r_hk["name"] == "腾讯控股"
+    assert r_hk["bars"][-1]["v"] == pytest.approx(18_779_400.0)
+    assert r_hk["float_shares"] == pytest.approx(909_055.8125 * 10000.0)
+
+    # 3) 港股创业板 08017.HK 分钟线：vol 同样乘 100.0
+    r_gem = Q.global_ex_kline("08017.HK", period="m15", count=10, client_factory=_StockKlineClient)
+    assert r_gem["ok"] is True and r_gem["bars"][-1]["v"] == pytest.approx(636_000.0)
+    assert r_gem["float_shares"] == pytest.approx(70_000.25 * 10000.0)
+
+    # 4) 外盘指数 float_shares=0 -> 返回 None
+    r_idx = Q.global_ex_kline("^IXIC", period="d", count=5, client_factory=_StockKlineClient)
+    assert r_idx["ok"] is True and r_idx["float_shares"] is None
+
+
+def test_tier0_seed_search_zero_network_and_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tier 0 内置 100+ 热词表：冷启动无磁盘缓存且不触网时 0ms 瞬时命中。"""
+    monkeypatch.setattr(QX, "_CATALOG_CACHE_PATH", tmp_path / "no_cache_yet.json")
+    assert len(QX._SEED_LIST) >= 100
+
+    # PYTEST_CURRENT_TEST 环境下未传 client_factory 绝不发起真实网络请求
+    def _forbid_net(timeout: float) -> object:
+        raise AssertionError("Tier 0 搜索在 pytest 无缓存下绝不允许发起真实网络连接!")
+
+    monkeypatch.setattr(QX, "_default_mac_ex_client", _forbid_net)
+
+    expect_top1 = [
+        ("英伟达", "NVDA.US", "美股", 74, "NVDA", True),
+        ("NVDA", "NVDA.US", "美股", 74, "NVDA", True),
+        ("nvidia", "NVDA.US", "美股", 74, "NVDA", True),
+        ("ywd", "NVDA.US", "美股", 74, "NVDA", True),
+        ("AMD", "AMD.US", "美股", 74, "AMD", True),
+        ("超威半导体", "AMD.US", "美股", 74, "AMD", True),
+        ("cwbdt", "AMD.US", "美股", 74, "AMD", True),
+        ("超威", "AMD.US", "美股", 74, "AMD", False),
+        ("腾讯", "00700.HK", "港股", 31, "00700", True),
+        ("00700", "00700.HK", "港股", 31, "00700", True),
+        ("0700", "00700.HK", "港股", 31, "00700", True),
+        ("tx", "00700.HK", "港股", 31, "00700", True),
+        ("恒生科技", "HZ5017", "外盘", 27, "HZ5017", True),
+        ("德国DAX", "B_DAX", "外盘", 12, "B_DAX", True),
+        ("纳斯达克", "^IXIC", "外盘", 12, "A_IXIC", True),
+        ("伯克希尔B", "BRK.B.US", "美股", 74, "BRK.B", True),
+    ]
+    for query, exp_code, exp_kind, exp_mkt, exp_ex, exp_exact in expect_top1:
+        hits = Q.search_global_symbols(query, limit=8)
+        assert hits, f"query={query!r} 未命中任何标的"
+        top = hits[0]
+        assert set(top.keys()) == {"code", "name", "kind", "market", "ex_code", "exact"}
+        assert top["code"] == exp_code, f"query={query!r} top1={top}"
+        assert top["kind"] == exp_kind
+        assert top["market"] == exp_mkt
+        assert top["ex_code"] == exp_ex
+        assert top["exact"] is exp_exact
+
+    assert Q.search_global_symbols("") == []
+    assert Q.search_global_symbols("   ") == []
+    assert Q.search_global_symbols("NVDA", limit=0) == []
+
+
+def test_tier1_catalog_disk_cache_ranking_over_leveraged_etfs_and_multiword(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier 1 全量目录：清理控制字符、原子落盘缓存、正股排第 1 压过 2x/3x 杠杆 ETF、多词分词。"""
+    cache_file = tmp_path / "cache" / "global_ex_catalog_v1.json"
+    monkeypatch.setattr(QX, "_CATALOG_CACHE_PATH", cache_file)
+    monkeypatch.setattr(QX, "_CATALOG_FETCH_PAGE", 3)  # 同时验证小页多次 start 翻页
+
+    inst_calls: list[tuple[int, int, int]] = []
+    mock_data: dict[int, list[SimpleNamespace]] = {
+        74: [
+            SimpleNamespace(market=74, code="AMDL", name="GraniteShares 2倍做多AMD每日ETF"),
+            SimpleNamespace(market=74, code="AMDU", name="2倍做多超威半导体ETF"),
+            SimpleNamespace(market=74, code="AMD", name="超威半导体\x00"),
+            SimpleNamespace(market=74, code="NVDB", name="2倍做多英伟达ETF"),
+            SimpleNamespace(market=74, code="NVDL", name="GraniteShares 2倍做多NVDA"),
+            SimpleNamespace(market=74, code="NVDA", name="英伟达\x00"),
+            SimpleNamespace(market=74, code="IONQ", name="IonQ\x00\x01"),
+            SimpleNamespace(market=74, code="RDDT", name="Reddit"),
+            SimpleNamespace(market=74, code="AAC+", name="SPAC权证应过滤"),
+        ],
+        31: [
+            SimpleNamespace(market=31, code="07200", name="FL二南方腾讯杠杆"),
+            SimpleNamespace(market=31, code="00700", name="腾讯控股\x00"),
+            SimpleNamespace(market=31, code="09988", name="阿里巴巴－Ｗ\x00"),  # 全角符号归一
+        ],
+        48: [
+            SimpleNamespace(market=48, code="08017", name="捷利交易宝\x00"),
+        ],
+        12: [
+            SimpleNamespace(market=12, code="A_IXIC", name="纳斯达克综合"),
+            SimpleNamespace(market=12, code="B_DAX", name="德国DAX指数"),
+            SimpleNamespace(market=12, code="A_NBI", name="纳指生物科技指数"),
+        ],
+        27: [
+            SimpleNamespace(market=27, code="HSI", name="恒生指数"),
+            SimpleNamespace(market=27, code="HZ5017", name="恒生科技指数"),
+            SimpleNamespace(market=27, code="HZ5014", name="恒生国企指数"),
+        ],
+    }
+
+    class _CatalogClient:
+        def __init__(self, timeout: float = 10.0) -> None:
+            pass
+
+        def __enter__(self) -> "_CatalogClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def instruments(self, market: int, start: int = 0, count: int = 600) -> list[SimpleNamespace]:
+            inst_calls.append((market, start, count))
+            rows = mock_data.get(market, [])
+            return rows[start : start + count]
+
+    total = Q.warm_global_catalog(blocking=True, client_factory=_CatalogClient)
+    assert total > 100
+    assert cache_file.is_file()
+    raw_disk = cache_file.read_text(encoding="utf-8")
+    assert "\x00" not in raw_disk and "\x01" not in raw_disk
+    assert "AAC+" not in raw_disk
+
+    # 1) 内存目录加载后，resolve_global_index 自动返回真实中文/官方名与扩展目录指数
+    assert Q.resolve_global_index("IONQ.US")["name"] == "IonQ"
+    assert Q.resolve_global_index("08017.HK")["name"] == "捷利交易宝"
+    assert Q.resolve_global_index("09988.HK")["name"] == "阿里巴巴-W"
+    sp_nbi = Q.resolve_global_index("a_nbi")
+    assert sp_nbi is not None and sp_nbi["code"] == "A_NBI" and sp_nbi["market"] == 12 and sp_nbi["name"] == "纳指生物科技指数"
+
+    # 2) 精准排序：正股排第 1，严格压过 2倍做多衍生 ETF
+    for q_str, must_first in (
+        ("英伟达", "NVDA.US"),
+        ("NVDA", "NVDA.US"),
+        ("AMD", "AMD.US"),
+        ("超威", "AMD.US"),
+        ("超威半导体", "AMD.US"),
+        ("腾讯", "00700.HK"),
+        ("00700", "00700.HK"),
+        ("0700", "00700.HK"),
+        ("IONQ", "IONQ.US"),
+        ("RDDT", "RDDT.US"),
+        ("捷利交易宝", "08017.HK"),
+    ):
+        res = Q.search_global_symbols(q_str, limit=10, client_factory=_CatalogClient)
+        assert res and res[0]["code"] == must_first, f"q={q_str!r} got={res[:3]}"
+
+    # 验证衍生 ETF 仍在后续候选中可搜到，但排在正股之后
+    amd_hits = [r["code"] for r in Q.search_global_symbols("AMD", limit=10, client_factory=_CatalogClient)]
+    assert amd_hits[0] == "AMD.US" and "AMDL.US" in amd_hits[1:]
+    nv_hits = [r["code"] for r in Q.search_global_symbols("英伟达", limit=10, client_factory=_CatalogClient)]
+    assert nv_hits[0] == "NVDA.US" and "NVDB.US" in nv_hits[1:]
+
+    # 3) 多词空格分词检索
+    mw1 = Q.search_global_symbols("nvda 英伟达", limit=5, client_factory=_CatalogClient)
+    assert mw1 and mw1[0]["code"] == "NVDA.US" and mw1[0]["exact"] is True
+    mw2 = Q.search_global_symbols("阿里巴巴 港股", limit=5, client_factory=_CatalogClient)
+    assert mw2 and mw2[0]["code"] == "09988.HK"
+
+    # 4) 清空内存缓存后，第二次 warm_global_catalog 直接命中磁盘缓存，零 RPC 调用
+    calls_before = len(inst_calls)
+    QX.reset_ex_cache()
+    reloaded = Q.warm_global_catalog(blocking=False, client_factory=_CatalogClient)
+    assert reloaded == total
+    assert len(inst_calls) == calls_before
+    assert Q.search_global_symbols("IONQ", limit=3, client_factory=_CatalogClient)[0]["code"] == "IONQ.US"
+
+    # 5) 非阻塞后台单飞热身验证（缓存过期后异步线程刷新）
+    doc = json.loads(cache_file.read_text(encoding="utf-8"))
+    doc["updated_at"] = time.time() - QX.EX_CATALOG_TTL_S - 100
+    cache_file.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    QX.reset_ex_cache()
+
+    Q.warm_global_catalog(blocking=False, client_factory=_CatalogClient)
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if Q.resolve_global_index("IONQ.US")["name"] == "IonQ":
+            break
+        time.sleep(0.02)
+    assert Q.resolve_global_index("IONQ.US")["name"] == "IonQ"

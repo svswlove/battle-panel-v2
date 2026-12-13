@@ -18,6 +18,8 @@ from .quotes_ex import (
     global_ex_ticks as _global_ex_ticks_live,
     reset_ex_cache as _reset_ex_cache,
     resolve_global_index,
+    search_global_symbols as _search_global_symbols_live,
+    warm_global_catalog as _warm_global_catalog_live,
 )
 from .quotes_f10 import (
     F10_B1_TTL,
@@ -888,6 +890,7 @@ def global_ex_kline(
         "name": spec["name"] if spec else "",
         "period": str(period or "d").strip().lower() or "d",
         "bars": [],
+        "float_shares": None,
     }
     hit_sim, sim_val = _sim_quotes_dispatch(
         "global_ex_kline",
@@ -968,6 +971,49 @@ def global_ex_quote(
     return _global_ex_quote_live(
         codes,
         timeout=timeout,
+        client_factory=client_factory,
+    )
+
+
+def warm_global_catalog(
+    *,
+    blocking: bool = False,
+    client_factory: Any = None,
+) -> int:
+    """外盘全量标的目录预热（回放态物理封存不连 7727，委派 `sim.quotes` 或返回 `0`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "warm_global_catalog",
+        default=0,
+        blocking=blocking,
+        client_factory=client_factory,
+    )
+    if hit_sim:
+        return int(sim_val or 0)
+    return _warm_global_catalog_live(
+        blocking=blocking,
+        client_factory=client_factory,
+    )
+
+
+def search_global_symbols(
+    q: str,
+    *,
+    limit: int = 12,
+    client_factory: Any = None,
+) -> list[dict[str, Any]]:
+    """全域外盘美股/港股/指数检索（回放态默认返回 `[]`，防现代新股泄露进历史回放）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "search_global_symbols",
+        q,
+        default=[],
+        limit=limit,
+        client_factory=client_factory,
+    )
+    if hit_sim:
+        return sim_val
+    return _search_global_symbols_live(
+        q,
+        limit=limit,
         client_factory=client_factory,
     )
 
