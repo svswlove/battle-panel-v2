@@ -101,13 +101,35 @@ export function closeKlineV2() {
   try { if (_host) _host.close(); } catch (e) {}
 }
 
-/** 嵌入式挂载 K 线 v2 工作台（用于 ?card=kline.main 或容器直嵌）。 */
+/**
+ * 嵌入式挂载 K 线 v2 工作台（通用复用入口，零 sim 耦合）。
+ * 支持 5 项标准扩展钩子：
+ *   - opts.dataCache: 外部数据源适配器（默认回退 sharedCache）
+ *   - opts.storeOpts: 状态存储隔离选项（如 { remoteSync: false, readUserPrefsOnce: true }）
+ *   - opts.customDrawer: { width, lockOpen, keepInSplit, mount(el, hostApi) -> { update, unmount } }
+ *   - opts.chromePolicy: { hideWatch, hideCompare, hideBack, hideSearch, blindMask }
+ *   - opts.keyPolicy: { disableSpace, onArrowRight }
+ * 以及可选 timeFormatter / tickMarkFormatter / onSubmitOrder / onSubmitCondOrder / onSubmitAlert。
+ */
 export async function mountEmbeddedV2(rootEl, opt) {
+  const o = opt || {};
   cleanupLegacyEngineStorage();
   await ensureVendors();
-  const store = createKlineStore();
-  const host = createKlineHost(store, sharedCache, { embedded: true, container: rootEl });
-  if (opt && opt.code) host.open(opt);
+  const store = createKlineStore(o.storeOpts || {});
+  const cache = o.dataCache || sharedCache;
+  const host = createKlineHost(store, cache, {
+    embedded: true,
+    container: rootEl,
+    customDrawer: o.customDrawer || null,
+    chromePolicy: o.chromePolicy || null,
+    keyPolicy: o.keyPolicy || null,
+    timeFormatter: o.timeFormatter || null,
+    tickMarkFormatter: o.tickMarkFormatter || null,
+    onSubmitOrder: o.onSubmitOrder || null,
+    onSubmitCondOrder: o.onSubmitCondOrder || null,
+    onSubmitAlert: o.onSubmitAlert || null,
+  });
+  if (o.code) host.open(o);
   return host;
 }
 

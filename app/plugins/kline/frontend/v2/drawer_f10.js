@@ -350,13 +350,23 @@ const f10Sig = (d) => JSON.stringify([
   d.gd_plans, d.north, d.eps_forecast, d.rzrq, d.perf_q, d.gdhs,
 ]);
 
+export function isF10Sealed(d, replayNow) {
+  if (!d || typeof d !== 'object') return false;
+  if (d.sim_sealed || d.sealed) return true;
+  if (Array.isArray(d.errors) && d.errors.includes('sim_sealed')) return true;
+  if (typeof d.source === 'string' && d.source.includes('sim_sealed')) return true;
+  const noCore = !d.sector && !isNum(d.pe_ttm) && !isNum(d.pb_mrq) && !isNum(d.total_mcap);
+  return !!(replayNow && noCore);
+}
+
 export function mountF10Drawer(containerEl, store, dataCache) {
   if (typeof document === 'undefined' || !containerEl) {
     return { refresh: () => Promise.resolve(null), unmount: () => {} };
   }
   const doc = containerEl.ownerDocument || document;
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
-  let seq = 0; let lastCode = ''; let lastSig = ''; let unmounted = false;
+  let seq = 0; let lastCode = ''; let lastSig = ''; let lastReplay = false; let unmounted = false;
+  const isReplayNow = () => !!(win && win.__v2SimShell && typeof win.__v2SimShell.isReplay === 'function' && win.__v2SimShell.isReplay());
   const curState = () => (store && store.get ? store.get() : {}) || {};
   const isActive = () => { const s = curState(); return !!(s.open && (s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'f10'); };
   const showEmpty = (txt) => { lastSig = ''; containerEl.innerHTML = `<div class="klv2-empty">${esc(txt)}</div>`; };
@@ -373,6 +383,9 @@ export function mountF10Drawer(containerEl, store, dataCache) {
 
   function paintData(d, stockName) {
     if (!d) { showEmpty('F10 数据暂不可用'); return; }
+    if (isF10Sealed(d, isReplayNow())) {
+      showEmpty('回放态已封存 F10 基本面（防未来财报剧透）'); return;
+    }
     if (!d.sector && !isNum(d.pe_ttm) && !isNum(d.pb_mrq) && !isNum(d.total_mcap)) {
       showEmpty('非个股（ETF / 基金 / 指数）暂无 F10 基本面'); return;
     }
@@ -409,6 +422,8 @@ export function mountF10Drawer(containerEl, store, dataCache) {
     if (!code) { lastCode = ''; showEmpty('未选择标的'); return Promise.resolve(null); }
     if (!isStockCode(code)) { lastCode = code; showEmpty('非 A 股个股（ETF / 指数 / 板块）暂无 F10 基本面'); return Promise.resolve(null); }
     if (!dataCache || typeof dataCache.getF10 !== 'function') { showEmpty('F10 数据源不可用'); return Promise.resolve(null); }
+    const replayNow = isReplayNow();
+    if (replayNow !== lastReplay) { lastReplay = replayNow; lastSig = ''; }
     if (!force && lastCode === code && lastSig) { redrawCanvases(); return Promise.resolve(null); }
     if (code !== lastCode) { lastCode = code; lastSig = ''; showEmpty('加载 F10 基本面…'); }
     const my = ++seq;

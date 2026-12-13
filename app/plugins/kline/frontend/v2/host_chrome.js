@@ -68,10 +68,12 @@ export function deriveBackLabel(doc, win) {
 function clampUnder(pop, anchor, win) {
   if (!pop || !win) return;
   const r = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: 160, bottom: 44 };
+  let minY = 8;
+  try { const hv = parseFloat(win.getComputedStyle?.(win.document?.documentElement)?.getPropertyValue('--sim-hud-h')); if (Number.isFinite(hv) && hv > 0) minY = hv + 8; } catch (e) {}
   pop.style.left = '0px'; pop.style.top = '0px';
   const pr = pop.getBoundingClientRect();
   pop.style.left = Math.min(Math.max(8, r.left), Math.max(8, (win.innerWidth || 1280) - pr.width - 8)) + 'px';
-  pop.style.top = Math.min(Math.max(8, r.bottom + 6), Math.max(8, (win.innerHeight || 800) - pr.height - 8)) + 'px';
+  pop.style.top = Math.min(Math.max(minY, r.bottom + 6), Math.max(minY, (win.innerHeight || 800) - pr.height - 8)) + 'px';
 }
 
 export function createHostChrome(store, dataCache, handlers) {
@@ -83,15 +85,21 @@ export function createHostChrome(store, dataCache, handlers) {
       setBusy: noop, pulsePane: noop, renderCandleHud: noop, renderIntradayHud: noop, setFootNote: noop, setNotice: noop,
       renderList: noop, syncListActive: noop, openSearch: noop, closeSearch: noop, isSearchOpen: () => false,
       openMinutePopover: noop, openIntradayPopover: noop, closePopovers: noop, isMinutePopOpen: () => false,
+      setHeaderMeta: noop, setBlindMask: noop, getChromePolicy: () => ({}), getHeaderName: () => '',
       showToast: noop, destroy: noop,
     };
   }
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null), embedded = !!h.embedded;
+  const customD = h.customDrawer || null;
+  let policy = Object.assign({ hideWatch: false, hideCompare: false, hideBack: embedded, hideSearch: false, blindMask: false }, h.chromePolicy || {});
+  let headerMeta = null;
   const cleanups = [];
   const on = (el, ev, fn, opt) => { if (!el) return; el.addEventListener(ev, fn, opt); cleanups.push(() => el.removeEventListener(ev, fn, opt)); };
 
   const root = doc.createElement('div');
-  root.id = 'klineModal'; root.className = (embedded ? 'klv2 is-embedded' : 'klv2') + ' notranslate';
+  if (!embedded) root.id = 'klineModal';
+  root.className = (embedded ? 'klv2 is-embedded' : 'klv2') + (customD ? ' is-custom-drawer' : '') + (customD && customD.keepInSplit !== false ? ' is-keep-split' : '') + ' notranslate';
+  if (customD && Number(customD.width) > 0) root.style.setProperty('--klv2-rdrawer-w', Math.round(Number(customD.width)) + 'px');
   root.setAttribute('translate', 'no');
   root.setAttribute('data-mode', 'single'); root.style.display = embedded ? 'flex' : 'none';
   const drawHtml = DRAW_TOOLS.map((t, i) => ((i > 0 && t.group !== DRAW_TOOLS[i - 1].group) ? '<span class="klv2-draw-sep"></span>' : '')
@@ -100,7 +108,7 @@ export function createHostChrome(store, dataCache, handlers) {
 
   root.innerHTML = `<div class="klv2-prog" data-el="prog"></div><header class="klv2-head">`
     + `<div class="klv2-hgrp is-id"><button type="button" class="klv2-back" data-act="back"${embedded ? ' hidden' : ''}>← 返回</button>`
-    + `<button type="button" class="klv2-stock-btn" data-act="search" title="搜股 / 切换标的 (/ 或数字键 · Ctrl+K)"><span class="klv2-name" data-el="name">—</span><span class="klv2-code" data-el="code"></span><span class="klv2-caret">▾</span></button>`
+    + `<button type="button" class="klv2-stock-btn" data-act="search" title="搜股 / 切换标的 (/ 或数字键 · Ctrl+K)"><span class="klv2-name" data-el="name">—</span><span class="klv2-code" data-el="code"></span><span class="klv2-meta-badge" data-el="metaBadge" hidden></span><span class="klv2-caret">▾</span></button>`
     + `<div class="klv2-quote"><span class="klv2-price" data-el="price">—</span><span class="klv2-chg" data-el="chg">—</span></div>`
     + `<span class="klv2-hist-pill" data-el="histPill" hidden><span data-el="histTxt"></span><button type="button" data-act="hist-today">回今日</button></span></div><span class="klv2-hsep"></span>`
     + `<div class="klv2-hgrp"><div class="klv2-seg" role="group" aria-label="周期">`
@@ -124,14 +132,15 @@ export function createHostChrome(store, dataCache, handlers) {
     + `<aside class="klv2-list-drawer" data-el="listDrawer" aria-label="标的列表"><div class="klv2-list-hd"><span class="klv2-list-title">列表</span><span class="klv2-list-cnt" data-el="listCnt">0/0</span>`
     + `<span class="klv2-list-acts"><button type="button" class="klv2-mini-btn" data-list-act="sort">原序</button><button type="button" class="klv2-mini-btn" data-list-act="compare">◫并列</button></span></div><div class="klv2-list-body" data-el="listBody"></div></aside>`
     + `<section class="klv2-stage" data-el="stage" data-mode="single">`
-    + `<div id="klv2CandlePane" class="klv2-pane"><div class="klv2-hud" data-el="candleHud"><div class="klv2-hud-ohlc" data-el="candleHudLine1" hidden></div><div class="klv2-hud-ind" data-el="candleHudLine2" hidden></div><div class="klv2-hud-boards" data-el="candleBoards" hidden></div><button type="button" class="klv2-hud-score" data-el="candleHudScore" hidden></button></div><button type="button" class="klv2-chips-fab" data-act="toggle-chips" aria-pressed="false" title="筹码分布（点击开关）" hidden><i class="klv2-chips-dot"></i><span>筹码</span></button></div>`
+    + `<div${embedded ? '' : ' id="klv2CandlePane"'} class="klv2-pane klv2-candle-pane"><div class="klv2-hud" data-el="candleHud"><div class="klv2-hud-ohlc" data-el="candleHudLine1" hidden></div><div class="klv2-hud-ind" data-el="candleHudLine2" hidden></div><div class="klv2-hud-boards" data-el="candleBoards" hidden></div><button type="button" class="klv2-hud-score" data-el="candleHudScore" hidden></button></div><button type="button" class="klv2-chips-fab" data-act="toggle-chips" aria-pressed="false" title="筹码分布（点击开关）" hidden><i class="klv2-chips-dot"></i><span>筹码</span></button></div>`
     + `<div class="klv2-split-resizer" data-el="resizer" hidden></div>`
     + `<div class="klv2-split-right" data-el="splitRight" hidden><div class="klv2-split-info" data-el="splitInfo" hidden></div><div class="klv2-split-vresizer" data-el="vResizer" hidden></div>`
-    + `<div id="klv2IntradayPane" class="klv2-pane" hidden><div class="klv2-split-intra-hd" data-el="splitIntraHd" hidden><span class="klv2-si-title" data-el="splitIntraTitle">今日分时</span><span class="klv2-si-acts"><button type="button" class="klv2-mini-btn" data-act="split-intra-ind" title="分时指标设置">分时指标 ▾</button><button type="button" class="klv2-mini-btn" data-act="split-today" hidden>回今日</button><button type="button" class="klv2-mini-btn" data-act="split-lock" title="锁定复盘日期：切股保留同一日分时">🔓 锁日期</button></span></div><div class="klv2-hud" data-el="intraHud"><div class="klv2-hud-ohlc" data-el="intraHudLine1" hidden></div><div class="klv2-hud-boards" data-el="intraBoards" hidden></div><button type="button" class="klv2-hud-score" data-el="intraHudScore" hidden></button></div></div></div>`
-    + `<div id="klv2ComparePane" class="klv2-pane" hidden></div>`
+    + `<div${embedded ? '' : ' id="klv2IntradayPane"'} class="klv2-pane klv2-intraday-pane" hidden><div class="klv2-split-intra-hd" data-el="splitIntraHd" hidden><span class="klv2-si-title" data-el="splitIntraTitle">今日分时</span><span class="klv2-si-acts"><button type="button" class="klv2-mini-btn" data-act="split-intra-ind" title="分时指标设置">分时指标 ▾</button><button type="button" class="klv2-mini-btn" data-act="split-today" hidden>回今日</button><button type="button" class="klv2-mini-btn" data-act="split-lock" title="锁定复盘日期：切股保留同一日分时">🔓 锁日期</button></span></div><div class="klv2-hud" data-el="intraHud"><div class="klv2-hud-ohlc" data-el="intraHudLine1" hidden></div><div class="klv2-hud-boards" data-el="intraBoards" hidden></div><button type="button" class="klv2-hud-score" data-el="intraHudScore" hidden></button></div></div></div>`
+    + `<div${embedded ? '' : ' id="klv2ComparePane"'} class="klv2-pane klv2-compare-pane" hidden></div>`
     + `<div class="klv2-foot-note" data-el="footNote" hidden></div><div class="klv2-notice" data-el="notice" hidden></div><button type="button" class="klv2-focus-exit" data-act="exit-focus">退出专注 (F / Esc)</button></section>`
     + `<aside class="klv2-right-drawer" data-el="rightDrawer" aria-label="右侧检查器"><div class="klv2-rtabs" role="tablist">${rtabsHtml}</div>`
-    + `<div class="klv2-rbody" data-rpanel="overview" hidden></div><div class="klv2-rbody" data-rpanel="quote"></div><div class="klv2-rbody" data-rpanel="score" hidden></div><div class="klv2-rbody" data-rpanel="f10" hidden></div><div class="klv2-rbody" data-rpanel="order" hidden></div></aside></div>`;
+    + `<div class="klv2-rbody" data-rpanel="overview" hidden></div><div class="klv2-rbody" data-rpanel="quote"></div><div class="klv2-rbody" data-rpanel="score" hidden></div><div class="klv2-rbody" data-rpanel="f10" hidden></div><div class="klv2-rbody" data-rpanel="order" hidden></div>`
+    + `<div class="klv2-custom-drawer-body" data-el="customDrawerBody"${customD ? '' : ' hidden'}></div></aside></div>`;
 
   const parent = h.container || doc.body;
   if (parent) parent.appendChild(root);
@@ -139,20 +148,21 @@ export function createHostChrome(store, dataCache, handlers) {
   const q = (sel) => root.querySelector(sel);
   const els = {
     prog: q('[data-el="prog"]'), head: q('.klv2-head'), body: q('[data-el="body"]'),
-    backBtn: q('[data-act="back"]'), nameEl: q('[data-el="name"]'), codeEl: q('[data-el="code"]'),
+    backBtn: q('[data-act="back"]'), nameEl: q('[data-el="name"]'), codeEl: q('[data-el="code"]'), metaBadge: q('[data-el="metaBadge"]'),
     priceEl: q('[data-el="price"]'), chgEl: q('[data-el="chg"]'), histPill: q('[data-el="histPill"]'), histTxt: q('[data-el="histTxt"]'),
     intraBtn: q('[data-period="t"]'), dailyBtn: q('[data-period="d"]'), weeklyBtn: q('[data-period="w"]'),
     minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), splitBtn: q('.klv2-seg-btn[data-mode="split"]'), compareBtn: q('.klv2-seg-btn[data-mode="compare"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'),
     watchBtn: q('[data-act="watch"]'), refreshBtn: q('[data-act="refresh"]'), listBtn: q('[data-act="toggle-list"]'),
     rightBtn: q('[data-act="toggle-right"]'), focusBtn: q('[data-act="toggle-focus"]'), focusExitBtn: q('[data-act="exit-focus"]'), drawRail: q('[data-el="drawRail"]'),
     listDrawer: q('[data-el="listDrawer"]'), listCnt: q('[data-el="listCnt"]'), listBody: q('[data-el="listBody"]'), listSortBtn: q('[data-list-act="sort"]'),
-    stage: q('[data-el="stage"]'), intradayPane: q('#klv2IntradayPane'), candlePane: q('#klv2CandlePane'), comparePane: q('#klv2ComparePane'),
+    stage: q('[data-el="stage"]'), intradayPane: q('.klv2-intraday-pane'), candlePane: q('.klv2-candle-pane'), comparePane: q('.klv2-compare-pane'),
     resizer: q('[data-el="resizer"]'), splitRight: q('[data-el="splitRight"]'), splitInfo: q('[data-el="splitInfo"]'), vResizer: q('[data-el="vResizer"]'),
     splitIntraHd: q('[data-el="splitIntraHd"]'), splitIntraTitle: q('[data-el="splitIntraTitle"]'),
     splitTodayBtn: q('[data-act="split-today"]'), splitLockBtn: q('[data-act="split-lock"]'),
     intraHud: q('[data-el="intraHud"]'), intraHudLine1: q('[data-el="intraHudLine1"]'), intraBoards: q('[data-el="intraBoards"]'), intraHudScore: q('[data-el="intraHudScore"]'),
     candleHud: q('[data-el="candleHud"]'), candleHudLine1: q('[data-el="candleHudLine1"]'), candleHudLine2: q('[data-el="candleHudLine2"]'), candleBoards: q('[data-el="candleBoards"]'), candleHudScore: q('[data-el="candleHudScore"]'), chipsFab: q('[data-act="toggle-chips"]'),
     hudScore: q('[data-el="candleHudScore"]'), footNote: q('[data-el="footNote"]'), notice: q('[data-el="notice"]'), rightDrawer: q('[data-el="rightDrawer"]'),
+    customDrawerBody: q('[data-el="customDrawerBody"]'),
     panels: { overview: q('[data-rpanel="overview"]'), quote: q('[data-rpanel="quote"]'), score: q('[data-rpanel="score"]'), f10: q('[data-rpanel="f10"]'), order: q('[data-rpanel="order"]') },
   };
 
@@ -247,13 +257,23 @@ export function createHostChrome(store, dataCache, handlers) {
   }
   function syncAll() {
     const st = stNow(), ma = modeAttrOf(st), isIntra = isIntradayPeriod(st.period), isMin = MINUTE_PERIODS.indexOf(st.period) >= 0;
-    root.setAttribute('data-mode', ma); els.stage.setAttribute('data-mode', ma); root.classList.toggle('is-focus', !!st.focusMode);
-    if (!embedded) els.backBtn.textContent = deriveBackLabel(doc, win);
-    els.nameEl.textContent = st.name || st.code || '—'; els.codeEl.textContent = st.code || '';
+    const masked = !!policy.blindMask, keepSplitDrawer = !!(customD && customD.keepInSplit !== false);
+    root.setAttribute('data-mode', ma); els.stage.setAttribute('data-mode', ma);
+    root.classList.toggle('is-focus', !!st.focusMode); root.classList.toggle('is-blind-mask', masked);
+    els.backBtn.hidden = !!(embedded || policy.hideBack);
+    if (!els.backBtn.hidden) els.backBtn.textContent = deriveBackLabel(doc, win);
+    els.watchBtn.hidden = !!(policy.hideWatch || masked);
+    if (els.compareBtn) els.compareBtn.hidden = !!policy.hideCompare;
+    const listCmp = els.listDrawer.querySelector('[data-list-act="compare"]'); if (listCmp) listCmp.hidden = !!policy.hideCompare;
+    if (els.rightBtn && customD && customD.lockOpen !== false) els.rightBtn.hidden = true;
+    els.nameEl.textContent = masked ? ((headerMeta && headerMeta.name) || '盲测标的') : ((headerMeta && headerMeta.name) || st.name || st.code || '—');
+    els.codeEl.textContent = masked ? ((headerMeta && headerMeta.code) || '') : ((headerMeta && headerMeta.code != null) ? headerMeta.code : (st.code || ''));
+    if (els.metaBadge) { const b = headerMeta && headerMeta.badge ? String(headerMeta.badge) : ''; els.metaBadge.textContent = b; els.metaBadge.hidden = !b; }
     const hasHist = !!st.intradayDate && (isIntra || st.viewMode === 'split');
     els.histPill.hidden = !hasHist; if (hasHist) els.histTxt.textContent = '历史分时 ' + fmtDate8(st.intradayDate) + ' · ';
 
     els.intraBtn.textContent = st.period === 't5' ? '5日' : '分时';
+    els.intraBtn.title = h.isSpaceDelegated?.() ? '分时 (T / Shift+Space · 右键切5日)' : '分时 (Space · 右键切5日)';
     els.intraBtn.disabled = !!st.isTi; els.minBtn.disabled = !!st.isTi;
     els.minLbl.textContent = MIN_LABELS[isMin ? st.period : (st.minutePick || 'm15')] || '15分';
     els.intraBtn.classList.toggle('is-on', isIntra); els.dailyBtn.classList.toggle('is-on', st.period === 'd');
@@ -274,12 +294,13 @@ export function createHostChrome(store, dataCache, handlers) {
     els.listBtn.classList.toggle('is-on', !!st.leftListOpen); els.rightBtn.classList.toggle('is-on', !!st.rightDrawerOpen); els.focusBtn.classList.toggle('is-on', !!st.focusMode);
     els.body.classList.toggle('is-rail-collapsed', !st.drawRailOpen); els.drawRail.classList.toggle('is-collapsed', !st.drawRailOpen);
     const colBtn = els.drawRail.querySelector('[data-draw-act="collapse"]'); if (colBtn) colBtn.innerHTML = st.drawRailOpen ? DRAW_ACT_SVGS.collapse : DRAW_ACT_SVGS.expand;
-    els.listDrawer.classList.toggle('is-open', !!st.leftListOpen); els.rightDrawer.classList.toggle('is-open', !!st.rightDrawerOpen);
+    els.listDrawer.classList.toggle('is-open', !!st.leftListOpen);
+    els.rightDrawer.classList.toggle('is-open', (customD && customD.lockOpen !== false) ? true : !!st.rightDrawerOpen);
     els.rightDrawer.querySelectorAll('.klv2-rtab').forEach((tb) => { const a = tb.dataset.rtab === st.rightDrawerTab; tb.classList.toggle('is-on', a); tb.setAttribute('aria-selected', a ? 'true' : 'false'); });
-    Object.keys(els.panels).forEach((k) => { els.panels[k].hidden = k !== st.rightDrawerTab; });
+    Object.keys(els.panels).forEach((k) => { els.panels[k].hidden = !!customD || k !== st.rightDrawerTab; });
 
     const inCmp = st.viewMode === 'compare', inSplit = st.viewMode === 'split';
-    if (inSplit) {
+    if (inSplit && !keepSplitDrawer) {
       if (els.rightDrawer.parentNode !== els.splitInfo) els.splitInfo.appendChild(els.rightDrawer);
       els.rightDrawer.classList.add('is-docked-split');
     } else {
@@ -290,8 +311,8 @@ export function createHostChrome(store, dataCache, handlers) {
     els.candlePane.hidden = inCmp || (!inSplit && isIntra);
     els.resizer.hidden = !inSplit;
     els.splitRight.hidden = inCmp || (!inSplit && !isIntra);
-    els.splitInfo.hidden = !inSplit;
-    els.vResizer.hidden = !inSplit;
+    els.splitInfo.hidden = !inSplit || keepSplitDrawer;
+    els.vResizer.hidden = !inSplit || keepSplitDrawer;
     els.intradayPane.hidden = inCmp || (!inSplit && !isIntra);
     els.splitIntraHd.hidden = !inSplit;
     if (inSplit) {
@@ -320,7 +341,8 @@ export function createHostChrome(store, dataCache, handlers) {
     const pre = prevBar && num(prevBar.close) > 0 ? Number(prevBar.close) : num(bar.open);
     const pct = (pre > 0 && num(bar.close) != null) ? ((bar.close / pre - 1) * 100) : null;
     const kv = (k, v, cls) => `<span><span class="klv2-hud-k">${k}</span><span class="klv2-hud-v${cls ? ' ' + cls : ''}">${v}</span></span>`;
-    els.candleHudLine1.innerHTML = `<span class="klv2-hud-k">${esc(bar.t8 ? fmtDate8(bar.t8) : (bar.t || ''))}</span>`
+    const dtTxt = (typeof h.formatBarDate === 'function' ? h.formatBarDate(bar) : '') || (policy.blindMask ? '盲测' : (bar.t8 ? fmtDate8(bar.t8) : (bar.t || '')));
+    els.candleHudLine1.innerHTML = `<span class="klv2-hud-k">${esc(dtTxt)}</span>`
       + kv('开', fmtPx(bar.open)) + kv('高', fmtPx(bar.high)) + kv('低', fmtPx(bar.low))
       + kv('收', fmtPx(bar.close) + (pct != null ? (' (' + fmtPct(pct) + ')') : ''), toneCls(pct))
       + (num(bar.amount) > 0 ? kv('额', fmtHudAmt(bar.amount)) : '') + (num(bar.turnover) != null ? kv('换', Number(bar.turnover).toFixed(2) + '%') : '');
@@ -470,9 +492,21 @@ export function createHostChrome(store, dataCache, handlers) {
   }
   function pickSearch(item) { if (!item || !item.code) return; pushRecent(item); closeSearch(); h.onPickSearch?.(item); }
   function openSearch(initialText) {
+    if (policy.hideSearch || policy.blindMask) return;
     const el = ensureSearchEl(); closePopovers(); el.hidden = false;
     searchIn.value = initialText ? String(initialText) : ''; searchIn.focus();
     if (initialText) runSearch(searchIn.value.trim()); else { searchItems = readRecent(); searchIdx = 0; paintSearchRows(); }
+  }
+  function setHeaderMeta(meta) {
+    headerMeta = meta && typeof meta === 'object' ? Object.assign({}, meta) : null;
+    if (headerMeta && (headerMeta.price != null || headerMeta.pct != null)) updateQuote(headerMeta.price, headerMeta.pct);
+    syncAll();
+  }
+  function setBlindMask(on, meta) {
+    policy.blindMask = !!on;
+    if (meta !== undefined) headerMeta = meta && typeof meta === 'object' ? Object.assign({}, meta) : null;
+    if (policy.blindMask) closeSearch();
+    syncAll();
   }
   function closeSearch() { if (searchTimer) { clearTimeout(searchTimer); searchTimer = 0; } if (searchEl) searchEl.hidden = true; }
   const isSearchOpen = () => !!(searchEl && !searchEl.hidden);
@@ -545,6 +579,8 @@ export function createHostChrome(store, dataCache, handlers) {
     root, els, syncAll, updateQuote, setWatchActive, setDrawState, setBusy, pulsePane,
     renderCandleHud, renderIntradayHud, setFootNote, setNotice, renderList, syncListActive,
     openSearch, closeSearch, isSearchOpen, openMinutePopover, openIntradayPopover,
-    closePopovers, isMinutePopOpen, showToast, destroy,
+    closePopovers, isMinutePopOpen, setHeaderMeta, setBlindMask,
+    getChromePolicy: () => Object.assign({}, policy), getHeaderName: () => els.nameEl?.textContent || '',
+    showToast, destroy,
   };
 }

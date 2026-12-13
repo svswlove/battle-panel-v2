@@ -1,6 +1,6 @@
 /**
- * K线 v2 标签层、点击下钻右键菜单、自选分组浮层与复权详情卡（纯 ESM，零裸色值）。
- * 复用 ../labels.js 纯函数；直接订阅 store，无 MutationObserver 黑魔法。
+ * K线 v2 标签层、悬停级联右键菜单集成、自选分组浮层与复权详情卡（纯 ESM，零裸色值）。
+ * 复用 ../labels.js 与 ./ctx_menu.js；直接订阅 store，零 sim 耦合。
  */
 
 import {
@@ -9,9 +9,8 @@ import {
   readAll as readAllLabels, readCode as readLabels, readOn as readLabelsOn, writeOn as writeLabelsOn,
   addLabel, updateLabel, removeLabel, clearCode as clearCodeLabels,
 } from '../labels.js?v=0.9.72';
-import { isIntradayPeriod } from './store.js?v=0.9.72';
+import { createCtxMenu, readAuxFlags } from './ctx_menu.js?v=0.9.72';
 
-const CTX_ID = 'klv2-ctxmenu';
 const POP_ID = 'klv2-popover';
 const DLG_ID = 'klv2-dialog';
 const ALERT_KINDS = {
@@ -20,11 +19,6 @@ const ALERT_KINDS = {
   PULLBACK_MA: 1, PULLBACK_KEYK: 1,
 };
 const LINE_ALERT_KINDS = { LINE_BELOW: 1, MA_BELOW: 1, MA_ABOVE: 1, LINE_TOUCH_HOLD: 1, PULLBACK_MA: 1 };
-const COND_TYPES = [
-  ['stop_loss', '止损卖出', '跌到触发价卖'], ['take_profit', '止盈卖出', '涨到触发价卖'], ['trailing_sell', '回落卖出', '高点回落卖'],
-  ['rebound_buy', '反弹买入', '低点反弹买'], ['breakout_buy', '突破买入', '涨到触发价买'], ['time_order', '定时委托', '到点委托'],
-  ['breakeven_stop', '保本止损', '浮盈回撤保本'], ['ma5_break', '破五日线卖出', '破MA5卖'], ['signal_buy', '信号买入', '分钟信号买'],
-];
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtP = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v).toFixed(2) : null);
@@ -32,10 +26,12 @@ const postJson = (url, body) => jsonFetch(url, { method: 'POST', headers: { 'Con
 
 function clampEl(el, x, y) {
   if (typeof window === 'undefined' || !el) return;
+  let minY = 8;
+  try { const hv = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sim-hud-h')); if (Number.isFinite(hv) && hv > 0) minY = hv + 8; } catch (e) {}
   el.style.left = '0px'; el.style.top = '0px';
   const r = el.getBoundingClientRect();
   el.style.left = Math.min(Math.max(8, x), Math.max(8, window.innerWidth - r.width - 8)) + 'px';
-  el.style.top = Math.min(Math.max(8, y), Math.max(8, window.innerHeight - r.height - 8)) + 'px';
+  el.style.top = Math.min(Math.max(minY, y), Math.max(minY, window.innerHeight - r.height - 8)) + 'px';
 }
 async function jsonFetch(url, opt) {
   const r = await fetch(url, opt || { cache: 'no-store' });
@@ -46,12 +42,13 @@ async function jsonFetch(url, opt) {
 
 export function createOverlayController(store, dataCache, callbacks) {
   const cb = callbacks || {};
-  let stageEl = null; let labelsEl = null; let adjEl = null; let ctxEl = null; let dlgEl = null;
+  let stageEl = null; let labelsEl = null; let adjEl = null; let dlgEl = null;
   let watchGroups = null; let watchSet = new Set(); let watchGroupOf = Object.create(null); let selPoolSet = new Set();
-  let alerts = []; let ctxState = null; let viewStack = []; let watchAnchor = null; let cleanups = [];
+  let alerts = []; let watchAnchor = null; let cleanups = [];
 
   const stNow = () => (store?.get ? store.get() : { code: '', name: '', period: 'd', list: [], settings: { tools: {} }, marks: {} });
   const toast = (msg, kind) => { cb.onToast?.(msg, kind || 'ok'); };
+  const isWatchHidden = () => { const p = cb.getChromePolicy?.(); return !!(p && (p.hideWatch || p.blindMask)); };
   const notifyWatch = () => {
     if (typeof window !== 'undefined') {
       window.__watchSet = watchSet; window.__watchGroups = watchGroups;
@@ -61,12 +58,10 @@ export function createOverlayController(store, dataCache, callbacks) {
     const c = stNow().code;
     cb.onWatchChange?.(!!(c && watchSet.has(c)), (c && watchGroupOf[c]) || '');
   };
-  const syncLabelsRemote = () => {
-    try { store?.syncAnnotations?.({ labels: readAllLabels(null) }); } catch (e) {}
-  };
+  const syncLabelsRemote = () => { try { store?.syncAnnotations?.({ labels: readAllLabels(null) }); } catch (e) {} };
 
-  // ---------------- 自选分组 & 选股池 & 预警同步 ----------------
   async function syncWatchState(code) {
+    if (isWatchHidden()) return false;
     const target = String(code || stNow().code || '').trim().toUpperCase();
     try {
       const [wd, sp] = await Promise.all([
@@ -80,13 +75,15 @@ export function createOverlayController(store, dataCache, callbacks) {
       }
       if (sp) selPoolSet = new Set((sp.items || []).map((x) => x.code).filter(Boolean));
       notifyWatch();
-      if (ctxEl && !ctxEl.hidden && viewStack.length && viewStack[viewStack.length - 1].kind === 'watch') renderMenu();
+      if (ctxMenu.isOpen()) ctxMenu.refresh();
       const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null;
       if (pop && !pop.hidden && pop.dataset.owner === 'watch' && watchAnchor) renderWatchPop(pop);
     } catch (e) {}
     return !!(target && watchSet.has(target));
   }
+
   async function loadAlerts(code) {
+    if (cb.skipRemoteAlerts?.()) { alerts = []; return alerts; }
     const c = String(code || stNow().code || '').trim().toUpperCase();
     if (!c) { alerts = []; return alerts; }
     try {
@@ -98,30 +95,20 @@ export function createOverlayController(store, dataCache, callbacks) {
         const numVal = p.value != null && Number.isFinite(Number(p.value)) && Number(p.value) > 0 ? Number(p.value) : null;
         const distVal = p.dist_pct != null && Number.isFinite(Number(p.dist_pct)) ? Number(p.dist_pct) : null;
         return {
-          dp_id: p.dp_id,
-          kind: isLine ? 'line' : 'price',
-          raw_kind: p.kind,
-          kind_cn: p.kind_cn || '',
-          line: lineKey,
-          ma: maKey,
-          tag: p.level_tag || '',
-          op: p.op || '<',
-          price: isLine ? null : numVal,
-          value: numVal,
+          dp_id: p.dp_id, kind: isLine ? 'line' : 'price', raw_kind: p.kind, kind_cn: p.kind_cn || '',
+          line: lineKey, ma: maKey, tag: p.level_tag || '', op: p.op || '<',
+          price: isLine ? null : numVal, value: numVal,
           trigger_desc: p.trigger_desc || p.badge || p.condition_text || p.theme || '',
-          dist_pct: distVal,
-          days_remaining: p.days_remaining != null ? p.days_remaining : null,
-          enabled: p.enabled !== false,
-          lit: p.lit !== false,
-          state: p.state || '',
-          theme: p.theme || '',
+          dist_pct: distVal, days_remaining: p.days_remaining != null ? p.days_remaining : null,
+          enabled: p.enabled !== false, lit: p.lit !== false, state: p.state || '', theme: p.theme || '',
         };
       });
       cb.onAlertsChange?.(alerts);
-      if (ctxEl && !ctxEl.hidden && viewStack.length && /^alert/.test(viewStack[viewStack.length - 1].kind)) renderMenu();
+      if (ctxMenu.isOpen()) ctxMenu.refresh();
     } catch (e) { alerts = []; }
     return alerts;
   }
+
   async function watchAdd(gid, autoMmdd) {
     const s = stNow(); if (!s.code) return;
     const body = { kind: 'stock', code: s.code, name: s.name || '' };
@@ -151,6 +138,10 @@ export function createOverlayController(store, dataCache, callbacks) {
     const s = stNow(); if (!s.code) return;
     const body = Object.assign({ action: 'add', code: s.code, name: s.name || '', type, source: 'kline', window: '09:35-14:55' }, extra || {});
     if ((type === 'PRICE_BELOW' || type === 'PRICE_ABOVE') && !(Number(body.value) > 0)) return toast('请先指向有效价格', 'warn');
+    if (typeof cb.onSubmitAlert === 'function') {
+      try { await cb.onSubmitAlert(body); toast('已设预警', 'ok'); } catch (e) { toast('设预警失败：' + e.message, 'err'); }
+      return;
+    }
     try {
       const j = await postJson('/api/p/alert/alert/write', body);
       if (!j?.ok) return toast('设预警失败：' + (j?.error || '未知'), 'err');
@@ -168,7 +159,7 @@ export function createOverlayController(store, dataCache, callbacks) {
   function renderLabels() {
     if (!labelsEl) return;
     const s = stNow();
-    if (!s.open || !s.code) { labelsEl.hidden = true; labelsEl.innerHTML = ''; return; }
+    if (!s.open || !s.code || cb.getChromePolicy?.()?.blindMask) { labelsEl.hidden = true; labelsEl.innerHTML = ''; return; }
     const list = readLabels(null, s.code);
     const on = readLabelsOn(null);
     labelsEl.innerHTML = '';
@@ -181,9 +172,7 @@ export function createOverlayController(store, dataCache, callbacks) {
       labelsEl.appendChild(chip);
     });
   }
-  function closeDialog() {
-    if (dlgEl) { dlgEl.hidden = true; dlgEl.innerHTML = ''; }
-  }
+  function closeDialog() { if (dlgEl) { dlgEl.hidden = true; dlgEl.innerHTML = ''; } }
   function openLabelDialog(existing) {
     if (typeof document === 'undefined') return;
     closeMenus();
@@ -214,9 +203,7 @@ export function createOverlayController(store, dataCache, callbacks) {
     LAB_SHAPES.forEach((k) => { const b = Object.assign(document.createElement('button'), { type: 'button', className: 'klv2-seg-btn' + (k === shape ? ' is-on' : ''), textContent: SHAPE_LABEL[k] || k }); b.dataset.shape = k; shps.appendChild(b); });
     const paint = () => {
       pv.className = 'klv2-lab-chip is-' + shape; pv.style.color = color; pv.innerHTML = '';
-      const dot = Object.assign(document.createElement('i'), { className: 'klv2-lab-dot' });
-      const txt = Object.assign(document.createElement('span'), { className: 'klv2-lab-txt', textContent: inp.value.trim() || '标签预览' });
-      pv.append(dot, txt);
+      pv.append(Object.assign(document.createElement('i'), { className: 'klv2-lab-dot' }), Object.assign(document.createElement('span'), { className: 'klv2-lab-txt', textContent: inp.value.trim() || '标签预览' }));
     };
     const commit = () => {
       const res = editIdx != null ? updateLabel(null, s.code, editIdx, { text: inp.value, color, shape }) : addLabel(null, s.code, { text: inp.value, color, shape });
@@ -237,150 +224,93 @@ export function createOverlayController(store, dataCache, callbacks) {
     };
   }
 
-  // ---------------- 点击下钻右键菜单 (#klv2-ctxmenu) ----------------
-  function ensureCtx() {
-    if (typeof document === 'undefined') return null;
-    if (!ctxEl || !document.body.contains(ctxEl)) {
-      ctxEl = document.getElementById(CTX_ID);
-      if (!ctxEl) { ctxEl = document.createElement('div'); ctxEl.id = CTX_ID; ctxEl.className = 'klv2-ctxmenu notranslate'; ctxEl.setAttribute('translate', 'no'); ctxEl.hidden = true; document.body.appendChild(ctxEl); }
-      ctxEl.onclick = onCtxClick;
-    }
-    return ctxEl;
-  }
-  const mi = (act, label, hint, extra) => {
-    const e = extra || {};
-    const cls = 'klv2-ctx-item' + (e.cls ? ' ' + e.cls : '') + (e.disabled ? ' is-disabled' : '');
-    const attrs = Object.keys(e.data || {}).map((k) => ' data-' + k + '="' + esc(e.data[k]) + '"').join('');
-    return '<div class="' + cls + '" data-act="' + esc(act) + '"' + attrs + '><span>' + esc(label) + '</span>'
-      + (hint ? '<span class="klv2-ctx-hint">' + hint + '</span>' : '') + '</div>';
-  };
-  const sep = () => '<div class="klv2-ctx-sep"></div>';
-  const backRow = (title) => '<div class="klv2-ctx-back" data-act="back">← 返回 · ' + esc(title) + '</div>';
-
-  function buildViewHtml(view) {
-    const s = stNow(); const c = ctxState || {}; const pv = fmtP(c.price);
-    const pText = pv ? ('¥' + pv) : '—'; const intra = isIntradayPeriod(c.period || s.period);
-    if (view.kind === 'root') {
-      const hd = '<div class="klv2-ctx-hd"><b>' + esc(s.name || s.code || '—') + '</b> · ' + pText + '</div>';
-      const inW = !!(s.code && watchSet.has(s.code)); const labN = readLabels(null, s.code).length; const m = s.marks || {};
-      if (intra) {
-        return hd + mi('buy', '以此价买入', pText, { cls: 'is-up' }) + mi('sell', '以此价卖出', pText, { cls: 'is-down' }) + sep()
-          + mi('sub:alert', '设价格预警', (alerts.length ? alerts.length + '条 ' : '') + '▸')
-          + mi('sub:cond', '设条件单', '▸') + sep()
-          + mi('sub:watch', inW ? '自选分组 ★' : '自选分组', '▸')
-          + mi('sub:label', '本票标签', (labN ? labN + '条 ' : '') + '▸')
-          + mi('mark_toggle', '委托线', m.order ? '✓' : '', { data: { mk: 'order' } });
-      }
-      return hd + mi('sub:alert', '设价格预警', (alerts.length ? alerts.length + '条 ' : '') + '▸')
-        + mi('sub:cond', '设条件单', '▸') + mi('sub:trade', '以此价买卖', pText + ' ▸') + sep()
-        + mi('sub:watch', inW ? '自选分组 ★' : '自选分组', '▸')
-        + mi('sub:label', '本票标签', (labN ? labN + '条 ' : '') + '▸')
-        + mi('mark_toggle', '委托线', m.order ? '✓' : '', { data: { mk: 'order' } }) + sep()
-        + mi('reset', '重置视图', 'Home');
-    }
-    if (view.kind === 'trade') return backRow('以此价买卖') + mi('buy', '以此价买入', pText, { cls: 'is-up' }) + mi('sell', '以此价卖出', pText, { cls: 'is-down' }) + sep() + mi('order_list', '委托与记录', '');
-    if (view.kind === 'alert') {
-      return backRow('设价格预警 · ' + pText)
-        + mi('alert_add', '突破 ' + pText, '涨到提醒', { data: { type: 'PRICE_ABOVE', price: pv || '' }, disabled: !pv })
-        + mi('alert_add', '跌破 ' + pText, '跌到提醒', { data: { type: 'PRICE_BELOW', price: pv || '' }, disabled: !pv })
-        + (!intra ? (sep() + mi('sub:alert_line', '白黄线预警', '▸') + mi('sub:alert_ma', '移动均线预警', '▸')) : '')
-        + sep() + mi('sub:alert_list', '本票预警', alerts.length + ' 条 ▸');
-    }
-    if (view.kind === 'alert_line') return backRow('白黄线预警') + mi('alert_add', '跌破白线', '动态', { data: { type: 'LINE_BELOW', line: 'white' } }) + mi('alert_add', '跌破黄线', '动态', { data: { type: 'LINE_BELOW', line: 'yellow' } });
-    if (view.kind === 'alert_ma') return backRow('移动均线预警') + [['ma5', 'MA5'], ['ma10', 'MA10'], ['ma20', 'MA20'], ['ma60', 'MA60']].map(([k, lb]) => mi('alert_add', '跌破 ' + lb, '动态', { data: { type: 'MA_BELOW', ma: k } })).join('');
-    if (view.kind === 'alert_list') {
-      if (!alerts.length) return backRow('本票预警') + mi('noop', '暂无预警', '', { disabled: true });
-      return backRow('本票预警') + alerts.map((a) => mi('alert_del', a.kind === 'line' ? ('跌破' + (a.tag || a.line) + '（动态）') : ((a.op === '>' ? '突破 ' : '跌破 ') + (fmtP(a.price) || '—')), a.enabled ? '删除' : '已停', { cls: 'is-danger', data: { dp: a.dp_id } })).join('');
-    }
-    if (view.kind === 'cond') return backRow('设条件单 · ' + pText) + COND_TYPES.map(([k, lb, ht]) => mi('cond_pick', lb, ht, { data: { ctype: k } })).join('');
-    if (view.kind === 'watch') {
-      const inW = !!(s.code && watchSet.has(s.code)); const curG = (s.code && watchGroupOf[s.code]) || ''; const inP = !!(s.code && selPoolSet.has(s.code));
-      const gsHtml = watchGroups ? (watchGroups.length ? watchGroups.map((g) => {
-        const on = inW && curG === g.id;
-        return '<div class="klv2-ctx-item" data-act="watch_grp" data-gid="' + esc(g.id) + '"><span>' + esc(g.name) + '</span><span class="klv2-ctx-star' + (on ? ' is-on' : '') + '">' + (on ? '★' : '☆') + '</span></div>';
-      }).join('') : mi('noop', '无自选分组', '', { disabled: true })) : mi('noop', '分组加载中…', '', { disabled: true });
-      return backRow('自选分组') + gsHtml + sep()
-        + mi('watch_sel', '加入今日选股组', '★')
-        + mi('sel_pool', inP ? '移出当日选股池' : '加入当日选股池', inP ? '✓' : '＋')
-        + (inW ? (sep() + mi('watch_off', '移出自选', '☆', { cls: 'is-danger' })) : '');
-    }
-    if (view.kind === 'label') {
-      const n = readLabels(null, s.code).length; const on = readLabelsOn(null);
-      return backRow('本票标签') + mi('lab_new', '新建标签…', '＋') + mi('lab_show', '显示标签', on ? '✓' : '') + sep()
-        + mi('lab_clear', '清空本票标签', n ? (n + '条') : '', { disabled: !n, cls: 'is-danger' });
-    }
-    if (view.kind === 'chip') {
-      const lb = readLabels(null, s.code)[view.idx]; if (!lb) return '';
-      return '<div class="klv2-ctx-hd">标签 · <b>' + esc(lb.text) + '</b></div>'
-        + mi('chip_edit', '修改文字…', '双击', { data: { idx: view.idx } })
-        + mi('sub:chip_style', '更改颜色 / 形态', '▸', { data: { idx: view.idx } }) + sep()
-        + mi('chip_del', '删除标签', '', { cls: 'is-danger', data: { idx: view.idx } });
-    }
-    if (view.kind === 'chip_style') {
-      const lb = readLabels(null, s.code)[view.idx]; if (!lb) return '';
-      const sws = '<div class="klv2-pop-sws" style="padding:4px 6px">' + LAB_COLORS.map((col) => '<button type="button" class="klv2-pop-sw' + (col === lb.color ? ' is-on' : '') + '" data-act="chip_col" data-idx="' + view.idx + '" data-c="' + esc(col) + '" style="background:' + esc(col) + '"></button>').join('') + '</div>';
-      const shs = LAB_SHAPES.map((sh) => mi('chip_shp', SHAPE_LABEL[sh] || sh, sh === lb.shape ? '✓' : '', { data: { idx: view.idx, sh } })).join('');
-      return backRow('标签样式') + sws + sep() + shs;
-    }
-    return '';
-  }
-  function renderMenu() {
-    if (!ctxEl || !viewStack.length) return;
-    ctxEl.innerHTML = buildViewHtml(viewStack[viewStack.length - 1]);
-    ctxEl.hidden = false;
-    clampEl(ctxEl, ctxState?.x ?? 120, ctxState?.y ?? 120);
-  }
-  function openContextMenu(ev, ctx) {
-    const m = ensureCtx(); if (!m) return;
-    closeWatchPop();
-    const s = stNow();
-    ctxState = Object.assign({ x: ev?.clientX ?? 120, y: ev?.clientY ?? 120, price: null, period: s.period }, ctx || {});
-    if (ev?.clientX != null) { ctxState.x = ev.clientX; ctxState.y = ev.clientY; }
-    viewStack = [{ kind: 'root' }];
-    renderMenu();
-    syncWatchState(s.code);
-    loadAlerts(s.code);
-  }
+  // ---------------- 悬停级联右键菜单集成 (ctx_menu.js) ----------------
   function openOrder(opts) {
     closeMenus();
     if (typeof cb.onOrder === 'function') cb.onOrder(opts);
     else if (store?.toggleRightDrawer) { store.setRightDrawerTab?.('order'); if (!stNow().rightDrawerOpen) store.toggleRightDrawer('order'); }
   }
-  function onCtxClick(e) {
-    const it = e.target?.closest?.('[data-act]'); if (!it) return;
-    e.preventDefault(); e.stopPropagation();
-    const act = it.dataset.act; const s = stNow(); const p = fmtP(ctxState?.price);
-    if (act === 'back') { if (viewStack.length > 1) { viewStack.pop(); renderMenu(); } return; }
-    if (act.startsWith('sub:')) {
-      const k = act.slice(4); viewStack.push({ kind: k, idx: it.dataset.idx != null ? Number(it.dataset.idx) : undefined });
-      if (k === 'watch') syncWatchState(s.code);
-      if (k === 'alert' || k === 'alert_list') loadAlerts(s.code);
-      return renderMenu();
-    }
-    if (act === 'buy' || act === 'sell') return openOrder({ side: act, price: p ? Number(p) : null, tab: act });
-    if (act === 'order_list') return openOrder({ tab: 'list' });
-    if (act === 'cond_pick') return openOrder({ tab: 'cond', price: p ? Number(p) : null, condType: it.dataset.ctype });
-    if (act === 'alert_add') {
-      const tp = it.dataset.type; const ex = tp === 'LINE_BELOW' ? { line: it.dataset.line, dynamic: true } : (tp === 'MA_BELOW' ? { ma: it.dataset.ma, dynamic: true } : { value: Number(it.dataset.price) });
-      closeMenus(); return addAlert(tp, ex);
-    }
-    if (act === 'alert_del') return delAlert(it.dataset.dp);
-    if (act === 'mark_toggle') { const mk = it.dataset.mk; const cur = s.marks || {}; store?.setMarks?.({ [mk]: !cur[mk] }); return renderMenu(); }
-    if (act === 'watch_grp') {
-      const gid = it.dataset.gid; const on = watchSet.has(s.code) && watchGroupOf[s.code] === gid;
-      closeMenus(); return on ? watchRemove() : watchAdd(gid, false);
-    }
-    if (act === 'watch_sel') { closeMenus(); return watchAdd('', true); }
-    if (act === 'sel_pool') { closeMenus(); return toggleSelPool(); }
-    if (act === 'watch_off') { closeMenus(); return watchRemove(); }
-    if (act === 'lab_new') return openLabelDialog(null);
-    if (act === 'lab_show') { writeLabelsOn(null, !readLabelsOn(null)); renderLabels(); return renderMenu(); }
-    if (act === 'lab_clear') { clearCodeLabels(null, s.code); renderLabels(); syncLabelsRemote(); return closeMenus(); }
-    if (act === 'chip_edit') return openLabelDialog(Number(it.dataset.idx));
-    if (act === 'chip_del') { removeLabel(null, s.code, Number(it.dataset.idx)); renderLabels(); syncLabelsRemote(); return closeMenus(); }
-    if (act === 'chip_col') { updateLabel(null, s.code, Number(it.dataset.idx), { color: it.dataset.c }); renderLabels(); syncLabelsRemote(); return renderMenu(); }
-    if (act === 'chip_shp') { updateLabel(null, s.code, Number(it.dataset.idx), { shape: it.dataset.sh }); renderLabels(); syncLabelsRemote(); return renderMenu(); }
-    if (act === 'reset') { closeMenus(); cb.onResetView?.(); return; }
+  const ctxMenu = createCtxMenu({
+    getState: stNow,
+    getLastPrice: () => cb.getLastPrice?.(),
+    getChipLabel: (idx) => readLabels(null, stNow().code)[idx] || null,
+    onPreviewLine: (p, side, lbl) => cb.onPreviewLine?.(p, side, lbl),
+    onClearPreview: () => cb.onClearPreview?.(),
+    buildSnapshot: (ctx) => ({
+      state: stNow(), price: ctx.price, period: ctx.period,
+      lastPrice: cb.getLastPrice?.(), alerts,
+      watchGroups, watchSet, watchGroupOf, selPoolSet,
+      labels: readLabels(null, stNow().code), labelsOn: readLabelsOn(null),
+      chromePolicy: cb.getChromePolicy?.(), headerName: cb.getHeaderName?.(),
+    }),
+    onAction(act, info) {
+      const ds = info?.dataset || {}; const ctx = info?.ctx || {}; const s = stNow(); const p = fmtP(ctx.price);
+      if (act === 'buy' || act === 'sell') { openOrder({ side: act, price: p ? Number(p) : null, tab: act }); return; }
+      if (act === 'order_list') { openOrder({ tab: 'list' }); return; }
+      if (act === 'cond_pick') { openOrder({ tab: 'cond', price: p ? Number(p) : null, condType: ds.ctype }); return; }
+      if (act === 'drag_order') {
+        const lp = Number(cb.getLastPrice?.()) || 0; const px = p ? Number(p) : lp;
+        ctxMenu.close({ keepPreview: true });
+        cb.onDragAdjust?.({ mode: 'order', price: px, side: (lp > 0 && px > lp) ? 'sell' : 'buy', pane: ctx.pane });
+        return 'keep_preview';
+      }
+      if (act === 'drag_alert') {
+        ctxMenu.close({ keepPreview: true });
+        cb.onDragAdjust?.({ mode: 'alert', price: p ? Number(p) : null, pane: ctx.pane });
+        return 'keep_preview';
+      }
+      if (act === 'alert_add') {
+        const tp = ds.type;
+        const ex = tp === 'LINE_BELOW' ? { line: ds.line, dynamic: true } : (tp === 'MA_BELOW' ? { ma: ds.ma, dynamic: true } : { value: Number(ds.price) });
+        addAlert(tp, ex); return;
+      }
+      if (act === 'alert_del') { delAlert(ds.dp); return 'keep'; }
+      if (act === 'aux_toggle') {
+        const cur = readAuxFlags(s); const k = ds.aux;
+        if (k) {
+          const next = !cur[k];
+          if (typeof store?.setAuxLines === 'function') store.setAuxLines({ [k]: next });
+          else if (k === 'order') store?.setMarks?.({ order: next });
+        }
+        return 'keep';
+      }
+      if (act === 'aux_set_all') {
+        store?.setAuxLines?.(info.flags);
+        toast(info.enteringPure ? '已开启极简纯 K 线模式（隐藏全部辅助线）' : '已恢复交易与辅助线', 'ok');
+        return 'keep';
+      }
+      if (act === 'draw_tool') { cb.onSelectDrawTool?.(ds.tool); return; }
+      if (act === 'draw_clear') { cb.onClearDrawings?.(); return; }
+      if (act === 'watch_grp') {
+        const gid = ds.gid; const on = watchSet.has(s.code) && watchGroupOf[s.code] === gid;
+        if (on) watchRemove(); else watchAdd(gid, false);
+        return;
+      }
+      if (act === 'watch_sel') { watchAdd('', true); return; }
+      if (act === 'sel_pool') { toggleSelPool(); return; }
+      if (act === 'watch_off') { watchRemove(); return; }
+      if (act === 'lab_new') { openLabelDialog(null); return; }
+      if (act === 'lab_show') { writeLabelsOn(null, !readLabelsOn(null)); renderLabels(); return 'keep'; }
+      if (act === 'lab_clear') { clearCodeLabels(null, s.code); renderLabels(); syncLabelsRemote(); return; }
+      if (act === 'chip_edit') { openLabelDialog(Number(ds.idx)); return; }
+      if (act === 'chip_del') { removeLabel(null, s.code, Number(ds.idx)); renderLabels(); syncLabelsRemote(); return; }
+      if (act === 'chip_col') { updateLabel(null, s.code, Number(ds.idx), { color: ds.c }); renderLabels(); syncLabelsRemote(); return 'keep'; }
+      if (act === 'chip_shp') { updateLabel(null, s.code, Number(ds.idx), { shape: ds.sh }); renderLabels(); syncLabelsRemote(); return 'keep'; }
+      if (act === 'copy_price' && p) {
+        try { navigator.clipboard?.writeText?.(p); } catch (e) {}
+        toast('已复制价位 ¥' + p, 'ok'); return;
+      }
+      if (act === 'reset') { cb.onResetView?.(); return; }
+      if (act === 'open_settings') { cb.onOpenSettings?.(); return; }
+    },
+  });
+
+  function openContextMenu(ev, ctx) {
+    closeWatchPop();
+    const s = stNow();
+    ctxMenu.open(ev, Object.assign({ period: s.period }, ctx || {}));
+    syncWatchState(s.code);
+    loadAlerts(s.code);
   }
 
   // ---------------- 顶栏 ★ 自选分组 Popover ----------------
@@ -411,7 +341,7 @@ export function createOverlayController(store, dataCache, callbacks) {
     };
   }
   function openWatchPopover(anchorEl) {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || isWatchHidden()) return;
     closeMenus();
     let pop = document.getElementById(POP_ID);
     if (!pop) { pop = document.createElement('div'); pop.id = POP_ID; pop.className = 'klv2-pop'; document.body.appendChild(pop); }
@@ -444,13 +374,12 @@ export function createOverlayController(store, dataCache, callbacks) {
   const hideXdxrTip = () => { if (adjEl) adjEl.style.display = 'none'; };
 
   // ---------------- 生命周期与挂载 ----------------
-  function closeMenus() {
-    if (ctxEl) { ctxEl.hidden = true; ctxEl.innerHTML = ''; }
-    viewStack = []; closeWatchPop(); closeDialog(); hideXdxrTip();
+  function closeMenus(opts) {
+    ctxMenu.close(opts); closeWatchPop(); closeDialog(); hideXdxrTip();
   }
   function isMenuOpen() {
     const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null;
-    return !!((ctxEl && !ctxEl.hidden) || (dlgEl && !dlgEl.hidden) || (pop && !pop.hidden && pop.dataset.owner === 'watch') || (adjEl && adjEl.style.display === 'block'));
+    return !!(ctxMenu.isOpen() || (dlgEl && !dlgEl.hidden) || (pop && !pop.hidden && pop.dataset.owner === 'watch') || (adjEl && adjEl.style.display === 'block'));
   }
   function mount(el) {
     destroy(); stageEl = el;
@@ -467,14 +396,10 @@ export function createOverlayController(store, dataCache, callbacks) {
     on(labelsEl, 'contextmenu', (e) => {
       const ch = e.target?.closest?.('.klv2-lab-chip'); if (!ch) return;
       e.preventDefault(); e.stopPropagation();
-      const m = ensureCtx(); if (!m) return;
-      ctxState = { x: e.clientX, y: e.clientY, price: null, period: stNow().period };
-      viewStack = [{ kind: 'chip', idx: Number(ch.dataset.idx) }];
-      renderMenu();
+      ctxMenu.openForChip(e, Number(ch.dataset.idx));
     });
     on(document, 'pointerdown', (e) => {
       const t = e.target;
-      if (ctxEl && !ctxEl.hidden && (!t || !ctxEl.contains(t))) { ctxEl.hidden = true; viewStack = []; }
       const pop = document.getElementById(POP_ID);
       if (pop && !pop.hidden && pop.dataset.owner === 'watch' && (!t || (!pop.contains(t) && !(watchAnchor && watchAnchor.contains(t))))) closeWatchPop();
       if (adjEl && adjEl.style.display === 'block' && (!t || !adjEl.contains(t))) hideXdxrTip();
@@ -497,5 +422,5 @@ export function createOverlayController(store, dataCache, callbacks) {
     if (adjEl) { adjEl.remove(); adjEl = null; }
     stageEl = null;
   }
-  return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, delAlert, destroy };
+  return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, loadAlerts, addAlert, delAlert, renderLabels, destroy };
 }

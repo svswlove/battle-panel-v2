@@ -171,6 +171,9 @@ const readJson = (st, k) => { const r = lsGet(st, k); if (!r) return null; try {
 export function createKlineStore(opts) {
   const o = opts || {};
   const storage = getStorage(o.storage);
+  const remoteSync = o.remoteSync !== false;
+  const readUserPrefsOnce = !!o.readUserPrefsOnce;
+  const writeStorage = (!remoteSync && readUserPrefsOnce && !o.persistStorage) ? null : storage;
   const defaultFetch = typeof o.fetch === 'function' ? o.fetch : (typeof fetch === 'function' ? fetch : null);
   const debounceMs = typeof o.debounceMs === 'number' ? o.debounceMs : 400;
   const settings = createDefaultSettings();
@@ -212,6 +215,7 @@ export function createKlineStore(opts) {
   };
   const snapSettings = () => { state.settings.ts = Date.now(); return { ts: state.settings.ts, tpl: clone(state.settings.tpl), tools: clone(state.settings.tools), bg: clone(state.settings.bg) }; };
   async function pushRemote(snap, annPatch, fetchFn) {
+    if (!remoteSync) return false;
     const f = fetchFn || defaultFetch; if (!f) return false;
     try {
       const res = await f('/api/kline-indicator-settings'); if (!res || !res.ok) return false;
@@ -223,6 +227,7 @@ export function createKlineStore(opts) {
     } catch (e) { return false; }
   }
   function scheduleRemoteSave(snap, annPatch, fetchFn) {
+    if (!remoteSync) return;
     if (annPatch) pendingAnn = Object.assign({}, pendingAnn || {}, annPatch);
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { saveTimer = null; const ann = pendingAnn; pendingAnn = null; pushRemote(snap, ann, fetchFn); }, debounceMs);
@@ -258,35 +263,52 @@ export function createKlineStore(opts) {
       if (state.rightDrawerOpen && state.rightDrawerTab === tab) nextOpen = false;
       else { nextOpen = true; patch.rightDrawerTab = tab; if (isCandlePeriod(state.period)) patch.rightKlineTab = tab; }
     } else nextOpen = !state.rightDrawerOpen;
-    patch.rightDrawerOpen = nextOpen; lsSet(storage, LS_KEYS.rightOpen, nextOpen ? '1' : '0');
+    patch.rightDrawerOpen = nextOpen; lsSet(writeStorage, LS_KEYS.rightOpen, nextOpen ? '1' : '0');
     set(patch); return nextOpen;
   }
   function applySettings(patch, cfgOpts) {
     const co = cfgOpts || {};
     mergeSettingsInto(state.settings, patch); state.activeTpl = state.settings.tpl.active;
     if (co.persist !== false) {
-      const snap = snapSettings(); lsSet(storage, LS_KEYS.settings, JSON.stringify(snap));
-      if (co.remote !== false) scheduleRemoteSave(snap, null, co.fetch);
+      const snap = snapSettings(); lsSet(writeStorage, LS_KEYS.settings, JSON.stringify(snap));
+      if (remoteSync && co.remote !== false) scheduleRemoteSave(snap, null, co.fetch);
     }
     emit('settings', state.settings); emit('activeTpl', state.activeTpl); emit('*', { keys: ['settings', 'activeTpl'], state });
     return state.settings;
   }
   async function loadRemoteSettings(fetchFn) {
+    if (!remoteSync && !readUserPrefsOnce) return null;
     const f = fetchFn || defaultFetch; if (!f) return null;
     try {
       const res = await f('/api/kline-indicator-settings'); if (!res || !res.ok) return null;
       const doc = await res.json(); if (!doc || typeof doc !== 'object') return null;
       if (doc.kline_lc && typeof doc.kline_lc === 'object' && (Number(doc.kline_lc.ts) || 0) >= (Number(state.settings.ts) || 0)) {
         mergeSettingsInto(state.settings, doc.kline_lc); state.activeTpl = state.settings.tpl.active;
-        lsSet(storage, LS_KEYS.settings, JSON.stringify(doc.kline_lc)); emit('settings', state.settings);
+        lsSet(writeStorage, LS_KEYS.settings, JSON.stringify(doc.kline_lc)); emit('settings', state.settings);
       }
-      if (doc.annotations && doc.annotations.labels && typeof doc.annotations.labels === 'object') {
+      if (remoteSync && doc.annotations && doc.annotations.labels && typeof doc.annotations.labels === 'object') {
         const curMap = readJson(storage, LS_KEYS.labels) || {};
         Object.keys(doc.annotations.labels).forEach((k) => { if (Array.isArray(doc.annotations.labels[k]) && doc.annotations.labels[k].length) curMap[k] = doc.annotations.labels[k]; });
-        lsSet(storage, LS_KEYS.labels, JSON.stringify(curMap)); emit('annotations:loaded', doc.annotations);
+        lsSet(writeStorage, LS_KEYS.labels, JSON.stringify(curMap)); emit('annotations:loaded', doc.annotations);
       }
       return doc;
     } catch (e) { return null; }
+  }
+  function setAuxLines(patch) {
+    if (!patch || typeof patch !== 'object') return;
+    const mkP = {}; const tP = {};
+    if ('cost' in patch) { mkP.cost = !!patch.cost; tP.cost = !!patch.cost; }
+    if ('order' in patch) { mkP.order = !!patch.order; }
+    if ('tpsl' in patch) { mkP.cond = !!patch.tpsl; tP.tpsl = !!patch.tpsl; }
+    if ('cond' in patch) { mkP.cond = !!patch.cond; tP.tpsl = !!patch.cond; }
+    if ('alerts' in patch) { tP.alerts = !!patch.alerts; }
+    if ('bs' in patch) { mkP.bs = !!patch.bs; tP.bs = !!patch.bs; }
+    if (Object.keys(mkP).length) {
+      const next = Object.assign({}, state.marks, mkP);
+      lsSet(writeStorage, LS_KEYS.marks, JSON.stringify(next));
+      set({ marks: next });
+    }
+    if (Object.keys(tP).length) applySettings({ tools: tP });
   }
   return {
     get, set, on, subscribe: on, emit, switchStock, setPeriod, toggleRightDrawer, applySettings, loadRemoteSettings,
@@ -299,21 +321,22 @@ export function createKlineStore(opts) {
     },
     toggleIntradayCandle: () => (isIntradayPeriod(state.period) ? setPeriod(state.lastCandlePeriod || 'd') : setPeriod('t')),
     setViewMode: (mode, layout) => { if (VIEW_MODES.indexOf(mode) < 0) return false; const p = { viewMode: mode }; if (layout === 'lr' || layout === 'tb') p.splitLayout = layout; set(p); return true; },
-    toggleLeftList: (force) => { const n = typeof force === 'boolean' ? force : !state.leftListOpen; lsSet(storage, LS_KEYS.listOpen, n ? '1' : '0'); set({ leftListOpen: n }); return n; },
+    toggleLeftList: (force) => { const n = typeof force === 'boolean' ? force : !state.leftListOpen; lsSet(writeStorage, LS_KEYS.listOpen, n ? '1' : '0'); set({ leftListOpen: n }); return n; },
     setRightDrawerTab: (tab) => { if (DRAWER_TABS.indexOf(tab) < 0) return false; const p = { rightDrawerTab: tab }; if (isCandlePeriod(state.period)) p.rightKlineTab = tab; set(p); return true; },
-    toggleDrawRail: (force) => { const n = typeof force === 'boolean' ? force : !state.drawRailOpen; lsSet(storage, LS_KEYS.drawRail, n ? '1' : '0'); set({ drawRailOpen: n }); return n; },
+    toggleDrawRail: (force) => { const n = typeof force === 'boolean' ? force : !state.drawRailOpen; lsSet(writeStorage, LS_KEYS.drawRail, n ? '1' : '0'); set({ drawRailOpen: n }); return n; },
     toggleFocus: (force) => { const n = typeof force === 'boolean' ? force : !state.focusMode; set({ focusMode: n }); return n; },
     setVolDiff: (onFlag, base) => {
       const p = {};
-      if (typeof onFlag === 'boolean') { p.volDiffOn = onFlag; lsSet(storage, LS_KEYS.volDiff, onFlag ? '1' : '0'); }
-      if (base === 'prev' || base === 'ma5') { p.volDiffBase = base; lsSet(storage, LS_KEYS.volDiffBase, base); }
+      if (typeof onFlag === 'boolean') { p.volDiffOn = onFlag; lsSet(writeStorage, LS_KEYS.volDiff, onFlag ? '1' : '0'); }
+      if (base === 'prev' || base === 'ma5') { p.volDiffBase = base; lsSet(writeStorage, LS_KEYS.volDiffBase, base); }
       set(p); return { on: state.volDiffOn, base: state.volDiffBase };
     },
     switchTpl: (idx) => applySettings({ tpl: { active: Number(idx) === 1 ? 1 : 0, saved: state.settings.tpl.saved } }),
-    setVisibleBars: (n) => { const v = Math.max(5, Math.min(2000, Math.round(Number(n) || 60))); lsSet(storage, LS_KEYS.visibleBars, String(v)); set({ visibleBars: v }); return v; },
-    setMarks: (patch) => { const next = Object.assign({}, state.marks); ['bs', 'cost', 'order', 'cond'].forEach((k) => { if (patch && k in patch) next[k] = !!patch[k]; }); lsSet(storage, LS_KEYS.marks, JSON.stringify(next)); set({ marks: next }); return next; },
-    flushRemoteSettings: (fetchFn) => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } const ann = pendingAnn; pendingAnn = null; return pushRemote(snapSettings(), ann, fetchFn); },
-    syncAnnotations: (annPatch, fetchFn) => scheduleRemoteSave(null, annPatch, fetchFn),
+    setVisibleBars: (n) => { const v = Math.max(5, Math.min(2000, Math.round(Number(n) || 60))); lsSet(writeStorage, LS_KEYS.visibleBars, String(v)); set({ visibleBars: v }); return v; },
+    setMarks: (patch) => { const next = Object.assign({}, state.marks); ['bs', 'cost', 'order', 'cond'].forEach((k) => { if (patch && k in patch) next[k] = !!patch[k]; }); lsSet(writeStorage, LS_KEYS.marks, JSON.stringify(next)); set({ marks: next }); return next; },
+    setAuxLines,
+    flushRemoteSettings: (fetchFn) => { if (!remoteSync) return Promise.resolve(false); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } const ann = pendingAnn; pendingAnn = null; return pushRemote(snapSettings(), ann, fetchFn); },
+    syncAnnotations: (annPatch, fetchFn) => { if (remoteSync) scheduleRemoteSave(null, annPatch, fetchFn); },
   };
 }
 export const createStore = createKlineStore;

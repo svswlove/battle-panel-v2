@@ -26,12 +26,14 @@ ROOT = PLUGIN.parents[2]
 V2_DIR = PLUGIN / "frontend" / "v2"
 ENTRY = PLUGIN / "frontend.js"
 THEMES_CSS = ROOT / "app" / "web" / "themes.css"
+SHELL_CSS = ROOT / "app" / "web" / "shell.css"
 
 EXPECTED_V2_FILES = {
     "chanlun_calc.js",
     "chart_candle.js",
     "chart_intraday.js",
     "compare_view.js",
+    "ctx_menu.js",
     "data_cache.js",
     "drawer_f10.js",
     "drawer_order.js",
@@ -43,11 +45,14 @@ EXPECTED_V2_FILES = {
     "ind_panel.js",
     "index.js",
     "indicators_calc.js",
+    "overlay_drag.js",
+    "overlay_lines.js",
     "overlays.js",
     "primitives.js",
     "split_info.js",
     "store.js",
     "styles.js",
+    "styles_craft.js",
     "sub_legend.js",
     "theme.js",
 }
@@ -131,6 +136,8 @@ def test_v2_every_relative_import_carries_manifest_version() -> None:
 
 def test_v2_every_css_token_exists_in_themes_css() -> None:
     tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(THEMES_CSS)))
+    if SHELL_CSS.is_file():
+        tokens |= set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(SHELL_CSS)))
     bad: dict[str, list[str]] = {}
     for f in _v2_files():
         src = _read(f)
@@ -139,7 +146,7 @@ def test_v2_every_css_token_exists_in_themes_css() -> None:
         missing = sorted(t for t in used if t not in tokens and t not in declared)
         if missing:
             bad[f.name] = missing
-    assert not bad, f"v2 模块引用了 themes.css 未定义 token: {bad}"
+    assert not bad, f"v2 模块引用了 themes.css/shell.css 未定义 token: {bad}"
 
 
 def test_v2_zero_cutover_banned_write_substrings() -> None:
@@ -230,11 +237,13 @@ def test_v2_mf_retired_ctxmenu_dedup_and_kbd_scheme_a() -> None:
     assert "主力动向" not in ind_src
     assert "lastCandleHasMf" not in host_src and "onMf:" not in host_src and "mfLookback" not in host_src
 
-    # 2. 右键菜单去重精简：保留自选/标签/委托线，不含 sub:main / sub:intra / compare / refresh
-    assert "sub:watch" in ov_src and "sub:label" in ov_src
-    assert "mi('mark_toggle', '委托线'" in ov_src and "mk: 'order'" in ov_src
-    for removed in ("sub:main", "sub:intra", "'compare'", "'refresh'"):
-        assert removed not in ov_src, f"overlays.js 不应再包含 {removed}"
+    # 2. 悬停级联右键菜单去重与 4 分组高频交易动线：保留自选/标签/辅助线开关，不含旧版低频下钻项
+    ctx_src = _read(V2_DIR / "ctx_menu.js")
+    assert "createCtxMenu" in ov_src
+    assert "id: 'watch'" in ctx_src and "id: 'label'" in ctx_src and "id: 'aux'" in ctx_src
+    assert "委托挂单线" in ctx_src and "极简纯 K 线模式" in ctx_src
+    for removed in ("sub:main", "sub:intra", "'compare'", "'refresh'", "klv2-ctx-back"):
+        assert removed not in ov_src and removed not in ctx_src, f"右键菜单不应再包含 {removed}"
 
     # 3. 快捷键方案 A + Ctrl+M 换回 G
     assert "Ctrl+M" not in host_src and "Ctrl+M" not in chrome_src

@@ -403,6 +403,17 @@ export function createDataCache(fetchFn, cfg) {
       if (task) task.catch(() => {});
     });
   }
+  const LIVE_PREFIXES = ['intraday|', 'quote5|', 'batch_quotes|', 'vp|', 'ticks|', 'trades|'];
+  function isLiveKey(k) {
+    for (let i = 0; i < LIVE_PREFIXES.length; i += 1) {
+      if (k.startsWith(LIVE_PREFIXES[i])) return true;
+    }
+    if (k.startsWith('candle|')) {
+      const parts = k.split('|');
+      return !parts[4]; // 非分页实时/当日 K 线（before 为空）；保留历史翻页缓存
+    }
+    return false;
+  }
   function invalidate(code) {
     if (!code) { lru.clear(); return; }
     const tag = normCodeKey(code); const tag6 = tag.slice(0, 6);
@@ -411,13 +422,27 @@ export function createDataCache(fetchFn, cfg) {
       if ((e && (e.code === tag || e.code === tag6)) || k.indexOf('|' + tag) >= 0) lru.delete(k);
     });
   }
+  function invalidateLive(code) {
+    const tag = code ? normCodeKey(code) : '';
+    const tag6 = tag ? tag.slice(0, 6) : '';
+    Array.from(lru.keys()).forEach((k) => {
+      if (!isLiveKey(k)) return;
+      if (!tag) { lru.delete(k); return; }
+      const e = lru.get(k);
+      if (k.startsWith('batch_quotes|') || (e && (e.code === tag || e.code === tag6)) || k.indexOf('|' + tag) >= 0) lru.delete(k);
+    });
+  }
   function stats() { return { size: lru.size, maxEntries, inflight: inflight.size, hits, misses }; }
-  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getDna, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, clearCode: invalidate, abortScope, stats };
+  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getDna, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, invalidateLive, clearCode: invalidate, abortScope, stats };
 }
 
 export const sharedCache = createDataCache();
 export const dataCache = sharedCache;
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('panel:sim-clock-change', () => { sharedCache.invalidate(); });
+  window.addEventListener('panel:sim-clock-change', (ev) => {
+    const dt = ev && ev.detail;
+    if (dt && dt.dateChanged === false && !dt.revealChanged) sharedCache.invalidateLive();
+    else sharedCache.invalidate();
+  });
 }

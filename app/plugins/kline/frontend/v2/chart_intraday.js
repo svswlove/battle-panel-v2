@@ -8,6 +8,7 @@ import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_
 import { calcIntradayKDJ, calcMACD } from './indicators_calc.js?v=0.9.72';
 import { resolveColor } from './primitives.js?v=0.9.72';
 import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.72';
+import { helperLineSpec, paintHelperLines } from './overlay_lines.js?v=0.9.72';
 
 const MIN_HALF_PCT = 0.5;
 const finite = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -349,14 +350,13 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   withCanvasAlpha(ctx, 0.85, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, pr.x, midY, pr.x + pr.w, midY); });
   ctx.restore();
 
-  // 4. 成本/委托/条件单/预警/预览虚线 + 叠加对比线
-  (Array.isArray(o.extraLines) ? o.extraLines : []).concat(o.previewLine ? [o.previewLine] : []).forEach((ln) => {
-    const pVal = finite(ln && ln.price); if (!(pVal > 0)) return;
-    const y = layout.priceToY(pVal); if (y == null || y < pr.y || y > pr.y + pr.h) return;
-    const col = resolveColor(ln.color || (ln.side === 'sell' ? pal.down : (ln.side === 'buy' ? pal.up : pal.warn)), pal, o.doc);
-    ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = col; ctx.lineWidth = 1; line(ctx, mr.x, y, mr.x + mr.w, y);
-    ctx.setLineDash([]); ctx.fillStyle = col; ctx.font = '10px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
-    ctx.fillText(ln.label || pVal.toFixed(2), mr.x + mr.w - 3, Math.max(pr.y + 10, y - 2)); ctx.restore();
+  // 4. 成本/委托/止盈止损/预警/预览虚线（统一克制主题化系统）+ 叠加对比线
+  paintHelperLines(ctx, {
+    lines: o.extraLines, preview: o.previewLine, hoverId: o.hoverLineId,
+    lastPrice: series.lastIdx >= 0 ? series.close[series.lastIdx] : series.preClose,
+    hideCostPill: !!o.hideCostPill, palette: pal, doc: o.doc, hr: 1, vr: 1,
+    xLeft: mr.x, xRight: mr.x + mr.w, yMin: pr.y, yMax: pr.y + pr.h,
+    priceToY: layout.priceToY,
   });
   (Array.isArray(o.overlays) ? o.overlays : []).forEach((ov) => {
     if (!ov || !Array.isArray(ov.pct)) return;
@@ -450,27 +450,43 @@ export function paintIntradayCanvas(canvas, payload, opts) {
 /** 持久化单例 Canvas 分时宿主（支持单图 / 分屏，零 HQChart / jQuery）。 */
 export function createIntradayChart(containerEl, store, dataCache, callbacks) {
   const cb = callbacks || {}, doc = (containerEl && containerEl.ownerDocument) || (typeof document !== 'undefined' ? document : null);
-  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, clearSolo: noop, getSolo: () => null, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, repaint: noop, destroy: noop }; }
+  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, clearSolo: noop, getSolo: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
   const canvas = doc.createElement('canvas'); canvas.className = 'klv2-pane-canvas'; canvas.style.cssText = 'display:block;width:100%;height:100%;'; containerEl.appendChild(canvas);
-  let pal = readPalette(doc), destroyed = false, curPayload = null, curOpts = {}, curVolDiff = null, curChips = null, curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null;
+  let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, curOpts = {}, curVolDiff = null, curChips = null, curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false;
   const stGet = () => (store && typeof store.get === 'function' ? store.get() : null);
+  const hitTestHelper = (y) => {
+    const lay = lastRes && lastRes.layout; if (!lay || y == null || !curExtraLines.length) return null;
+    let best = null; let bestD = 8;
+    curExtraLines.forEach((ln) => {
+      const sp = helperLineSpec(ln, pal, doc, null); if (!sp || !sp.visible) return;
+      const ly = lay.priceToY(sp.price); if (ly == null) return;
+      const d = Math.abs(ly - y); if (d <= 7 && d < bestD) { bestD = d; best = { id: sp.id, kind: sp.kind, price: sp.price, y: ly, raw: ln }; }
+    });
+    return best;
+  };
   const repaint = () => {
-    if (destroyed) return;
-    const st = stGet() || {}, cfgSub = st.settings?.tools?.intradaySub, subPanes = Array.isArray(curOpts.subPanes) ? curOpts.subPanes : (Array.isArray(cfgSub) ? cfgSub : ['vol']);
-    if (soloSub && !subPanes.includes(soloSub)) soloSub = null;
-    let dynPadT = curOpts.padT;
-    if (dynPadT == null && !curOpts.compact && typeof containerEl.querySelector === 'function' && typeof canvas.getBoundingClientRect === 'function') {
-      const hud = containerEl.querySelector('.klv2-hud');
-      if (hud && !hud.hidden && typeof hud.getBoundingClientRect === 'function') {
-        const hr = hud.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
-        if (hr.height > 0 && cr.height > 0 && hr.bottom > cr.top) dynPadT = Math.min(Math.round(cr.height * 0.36), Math.max(26, Math.ceil(hr.bottom - cr.top) + 6));
+    if (destroyed || inRepaint) return;
+    inRepaint = true;
+    try {
+      const st = stGet() || {}, cfgSub = st.settings?.tools?.intradaySub, subPanes = Array.isArray(curOpts.subPanes) ? curOpts.subPanes : (Array.isArray(cfgSub) ? cfgSub : ['vol']);
+      if (soloSub && !subPanes.includes(soloSub)) soloSub = null;
+      let dynPadT = curOpts.padT;
+      if (dynPadT == null && !curOpts.compact && typeof containerEl.querySelector === 'function' && typeof canvas.getBoundingClientRect === 'function') {
+        const hud = containerEl.querySelector('.klv2-hud');
+        if (hud && !hud.hidden && typeof hud.getBoundingClientRect === 'function') {
+          const hr = hud.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+          if (hr.height > 0 && cr.height > 0 && hr.bottom > cr.top) dynPadT = Math.min(Math.round(cr.height * 0.36), Math.max(26, Math.ceil(hr.bottom - cr.top) + 6));
+        }
       }
+      lastRes = paintIntradayCanvas(canvas, curPayload, Object.assign({}, curOpts, dynPadT != null ? { padT: dynPadT } : {}, {
+        doc, palette: pal, subPanes, soloSub, volDiff: curVolDiff || curOpts.volDiff || null, volDiffOn: st.volDiffOn !== false, chips: curChips,
+        showChips: !!(curOpts.showChips || (st.settings && st.settings.tools && st.settings.tools.intradayChips)),
+        trades: curTrades, extraLines: curExtraLines, previewLine: curPreview, hoverLineId, hideCostPill, crosshair: curCross,
+      }));
+      cb.onViewportChange?.();
+    } finally {
+      inRepaint = false;
     }
-    lastRes = paintIntradayCanvas(canvas, curPayload, Object.assign({}, curOpts, dynPadT != null ? { padT: dynPadT } : {}, {
-      doc, palette: pal, subPanes, soloSub, volDiff: curVolDiff || curOpts.volDiff || null, volDiffOn: st.volDiffOn !== false, chips: curChips,
-      showChips: !!(curOpts.showChips || (st.settings && st.settings.tools && st.settings.tools.intradayChips)),
-      trades: curTrades, extraLines: curExtraLines, previewLine: curPreview, crosshair: curCross,
-    }));
   };
   const emitCross = (x, y) => {
     if (!lastRes || !lastRes.layout || !lastRes.series) return;
@@ -489,8 +505,23 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
       cb.onCrosshair({ inAuction: false, slotIdx: slot, time: series.times[slot] || '', date: series.dates[slot] || series.date, price: series.close[slot], pct: series.pct[slot], avg: series.avg[slot], volume: series.vol[slot], amount: series.amt[slot], cumAmt: series.cumAmt[slot], cumVol: series.cumVol[slot], cumAmtText: fmtCompactAmt(series.cumAmt[slot]), volDiffRatio: (td != null && bs > 0) ? (td / bs) : null, volDiffRatioText: ratioText(td, bs), volDiffDelta: vd && vd.diff ? vd.diff[slot] : null, volDiffUnit: vd ? vd.unit : 'amount', x, y });
     }
   };
-  const onMove = (e) => { const r = canvas.getBoundingClientRect(); emitCross(e.clientX - r.left, e.clientY - r.top); };
-  const onLeave = () => { if (!curCross) return; curCross = null; repaint(); if (typeof cb.onCrosshair === 'function') cb.onCrosshair(null); };
+  const onMove = (e) => {
+    const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left; const y = e.clientY - r.top;
+    const hHit = hitTestHelper(y); const nextId = hHit ? hHit.id : null;
+    if (nextId !== hoverLineId) { hoverLineId = nextId; cb.onHelperLineHover?.(hHit); }
+    emitCross(x, y);
+  };
+  const onLeave = () => {
+    const hadH = hoverLineId != null; hoverLineId = null;
+    if (hadH) cb.onHelperLineHover?.(null);
+    if (!curCross && !hadH) return;
+    curCross = null; repaint(); if (typeof cb.onCrosshair === 'function') cb.onCrosshair(null);
+  };
+  const onPtrDown = (e) => {
+    if (e.button !== 0 || typeof cb.onCostLinePointerDown !== 'function') return;
+    const r = canvas.getBoundingClientRect(); const hHit = hitTestHelper(e.clientY - r.top);
+    if (hHit && hHit.kind === 'cost' && cb.onCostLinePointerDown(e, hHit)) { e.preventDefault(); e.stopPropagation(); }
+  };
   const onCtx = (e) => {
     e.preventDefault(); e.stopPropagation();
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, layout = lastRes && lastRes.layout, series = lastRes && lastRes.series, slot = layout ? layout.xToSlot(x) : null;
@@ -503,25 +534,35 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     if (!hit) return;
     soloSub = soloSub === hit ? null : hit; e.preventDefault(); e.stopPropagation(); repaint();
   };
-  canvas.addEventListener('pointermove', onMove); canvas.addEventListener('pointerleave', onLeave); canvas.addEventListener('contextmenu', onCtx); canvas.addEventListener('dblclick', onDbl);
+  canvas.addEventListener('pointerdown', onPtrDown); canvas.addEventListener('pointermove', onMove); canvas.addEventListener('pointerleave', onLeave); canvas.addEventListener('contextmenu', onCtx); canvas.addEventListener('dblclick', onDbl);
   let roRaf = 0;
   const scheduleRepaint = () => { if (roRaf || destroyed) return; roRaf = (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16))(() => { roRaf = 0; if (!destroyed) repaint(); }); };
   const ro = (typeof ResizeObserver === 'function') ? new ResizeObserver(scheduleRepaint) : null; if (ro) ro.observe(containerEl);
   const unsub = (store && typeof store.on === 'function') ? store.on(['volDiffOn', 'volDiffBase', 'settings'], () => { if (!destroyed) repaint(); }) : () => {};
   return {
-    setData(payload, opts) { curPayload = payload; curOpts = Object.assign({}, curOpts, { emptyTitle: '', emptyText: '' }, opts || {}); curCross = null; repaint(); },
+    setData(payload, opts) { curPayload = payload; curOpts = Object.assign({}, curOpts, { emptyTitle: '', emptyText: '' }, opts || {}); if (!(opts && (opts.soft || opts.preserveCrosshair))) curCross = null; repaint(); },
     setVolDiff(volDiff) { curVolDiff = volDiff || null; repaint(); },
     setChips(vp, ticks) { curChips = (vp || ticks) ? { vp: vp || null, ticks: ticks || null } : null; repaint(); },
     setTrades(trades) { curTrades = Array.isArray(trades) ? trades : ((trades && Array.isArray(trades.points)) ? trades.points : []); repaint(); },
     setExtraLines(lines) { curExtraLines = Array.isArray(lines) ? lines : []; repaint(); },
-    setPreviewLine(price, side, label) { const p = finite(price); curPreview = (p > 0) ? { price: p, side, label: label || p.toFixed(2) } : null; repaint(); },
-    clearPreviewLine() { curPreview = null; repaint(); }, clearSolo() { if (soloSub != null) { soloSub = null; repaint(); } }, getSolo: () => soloSub, applyTheme() { pal = readPalette(doc); repaint(); },
-    priceAtY: (y) => (lastRes && lastRes.layout ? lastRes.layout.priceAtY(y) : null), yOfPrice: (p) => (lastRes && lastRes.layout ? lastRes.layout.priceToY(p) : null), repaint,
+    setPreviewLine(price, side, label) {
+      const p = finite(price);
+      const next = (p > 0) ? { price: p, side: side || 'preview', label: label || p.toFixed(2) } : null;
+      if ((!curPreview && !next) || (curPreview && next && curPreview.price === next.price && curPreview.side === next.side && curPreview.label === next.label)) return;
+      curPreview = next; repaint();
+    },
+    clearPreviewLine() { if (!curPreview) return; curPreview = null; repaint(); },
+    setHideCostPill(on) { const n = !!on; if (hideCostPill === n) return; hideCostPill = n; repaint(); },
+    setHelperHover(id) { const next = id || null; if (hoverLineId !== next) { hoverLineId = next; repaint(); } },
+    getLastPrice() { const s = lastRes && lastRes.series; return (s && s.lastIdx >= 0 && s.close[s.lastIdx] > 0) ? s.close[s.lastIdx] : (s && s.preClose > 0 ? s.preClose : null); },
+    getRightAxisWidth: () => (lastRes && lastRes.layout && Number.isFinite(lastRes.layout.padR) ? Math.ceil(lastRes.layout.padR) : 56),
+    clearSolo() { if (soloSub != null) { soloSub = null; repaint(); } }, getSolo: () => soloSub, applyTheme() { pal = readPalette(doc); repaint(); },
+    priceAtY: (y) => (lastRes && lastRes.layout ? lastRes.layout.priceAtY(y) : null), yOfPrice: (p) => (lastRes && lastRes.layout ? lastRes.layout.priceToY(p) : null), resize: repaint, repaint,
     destroy() {
       if (destroyed) return;
       destroyed = true; unsub(); if (roRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(roRaf);
       if (ro) { try { ro.disconnect(); } catch (e) {} }
-      canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerleave', onLeave); canvas.removeEventListener('contextmenu', onCtx); canvas.removeEventListener('dblclick', onDbl);
+      canvas.removeEventListener('pointerdown', onPtrDown); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerleave', onLeave); canvas.removeEventListener('contextmenu', onCtx); canvas.removeEventListener('dblclick', onDbl);
       if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
     },
   };
