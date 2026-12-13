@@ -142,6 +142,18 @@ discover → validate → import backend → register(ctx) → mount router → 
 另：`minutes.history(code, date)`（协议 0x0FB4）虽然能取更深历史，但**无 `amount`、无 09:30、无 `open`**，
 均价线只能价×量推，与当日分时（走 1m bars，有真 amount）口径不一致 —— 所以多日分时也统一走 `bars.get` + start 翻页。
 
+**只读历史白名单通道 `hist_call(fn_name, *args, **kwargs)`（2026-12-13 增补）**：
+
+- 面向时光机回放与道场训练的纯在线历史按需拉取，在 `app/core/quotes.py` 懒建独立连接池
+  `TdxClient(timeout=8, probe_hosts=False, pool_size=4)`（与实盘单例隔离，插件仍零直导 `eltdx`）。
+- **严格白名单（`HIST_ALLOWED_METHODS`）**：仅放行历史/静态只读 RPC：
+  `bars.get`、`minutes.history`、`trades.history`、`auctions.series`、
+  `corporate.adjustment_factors`、`corporate.capital_changes`、
+  `codes.all_a_shares`、`codes.all_etfs`、`codes.all_indices`、`codes.etfs`、`codes.latest_stock_list`、
+  `helpers.index_members`、`helpers.board_quotes`、`helpers.board_members`、
+  `workdays.{is_trading_day,trading_days,prev_trading_day,next_trading_day,is_workday,range,previous_workday,next_workday,iter_days,today,today_is_workday}`。
+- **硬拦截实时 RPC**：任何不在白名单内的方法（如 `quotes.get_depth` / `quotes.get_snapshots` / `quotes.list_by_category` / `minutes.today` / `trades.today`）一律抛 `PermissionError`。当 `sim` 禁用/移除时该连接池永不初始化，对实盘 100% 零影响。
+
 ### 4.2 受控写（v1.4 新增，2026-10-23）
 
 **背景**：迁移旧后端全部端点时，自选池增删改、签收、急停、下单这些**写操作**必须能落盘。
@@ -306,7 +318,7 @@ v9 递推，与 tick_feed 同一条算路）。这是**重模块 + 读 QMT** 的
 
 **2. HTTP 中间件与控制面硬拦截（`app/core/main.py::_sim_clock_middleware`）**：
 
-- 仅当 `get_hook("sim.clock_resolve")` 已注册且非 `/api/p/sim/*` 的 `/api/*` 请求携带 `X-Sim-Session` / `X-Sim-Date` 请求头或 `sim_session` / `sim_date` 查询参数时触发解析并绑定 `ContextVar`，请求结束在 `finally` 中无条件 `reset_sim_context(token)`。
+- 仅当 `get_hook("sim.clock_resolve")` 已注册且非 `/api/p/sim/*` 的 `/api/*` 请求携带 `X-Sim-Session` / `X-Sim-Date` 请求头或 `sim_session` / `sim_date` 查询参数时触发解析并绑定 `ContextVar`，请求结束在 `finally` 中无条件 `reset_sim_context(token)`；若实盘态（无 `X-Sim-Session`/`X-Sim-Date`）携带 `X-Sim-Universe` 头或 `sim_universe` 查询参数，则仅绑定 `SimContext(mode="live", session_id=<uid>)`（`is_replay()` 仍恒 `False`，零时间帷幕、零写闸门），供 `paper.service` 钩子按用户主动选择路由至对应实验宇宙。
 - `/api/p/sim/` 自身的会话控制请求**豁免**时间帷幕与写闸门，允许 `sim` 插件自由管理会话与读取历史数据。
 - 回放态下硬拦截 `/api/notify/enqueue`、`/api/notify/test`、`/api/news/ingest`、`/api/shell/run-script`、`/api/shell/restart`，直接返回 `409 {"ok": false, "error": "sim_read_only", "detail": "回放态禁止触发实盘控制面操作"}`。
 

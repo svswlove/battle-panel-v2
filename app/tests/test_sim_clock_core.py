@@ -802,3 +802,113 @@ def test_middleware_replay_binding_sim_exemption_and_control_plane_409(
                 "error": "sim_read_only",
                 "detail": "回放态禁止触发实盘控制面操作",
             }
+
+
+def test_quotes_hist_call_whitelist_and_live_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 quotes.hist_call 历史/静态白名单放行（含 workdays 别名）与任何实时 RPC 硬拒。"""
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    class _FakeSvc:
+        def __init__(self, ns: str) -> None:
+            self._ns = ns
+
+        def __getattr__(self, name: str):
+            def _fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                calls.append((f"{self._ns}.{name}", args, kwargs))
+                return {"called": f"{self._ns}.{name}", "args": args, "kwargs": kwargs}
+            return _fn
+
+    class _FakeWorkdays:
+        """只暴露真实 eltdx WorkdayService 方法名，以验证别名重映射。"""
+
+        def _rec(self, name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            calls.append((f"workdays.{name}", args, kwargs))
+            return {"called": f"workdays.{name}", "args": args, "kwargs": kwargs}
+
+        def is_workday(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return self._rec("is_workday", *args, **kwargs)
+
+        def range(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return self._rec("range", *args, **kwargs)
+
+        def previous_workday(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return self._rec("previous_workday", *args, **kwargs)
+
+        def next_workday(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return self._rec("next_workday", *args, **kwargs)
+
+    class _FakeHistClient:
+        bars = _FakeSvc("bars")
+        minutes = _FakeSvc("minutes")
+        trades = _FakeSvc("trades")
+        auctions = _FakeSvc("auctions")
+        corporate = _FakeSvc("corporate")
+        codes = _FakeSvc("codes")
+        helpers = _FakeSvc("helpers")
+        workdays = _FakeWorkdays()
+        quotes = _FakeSvc("quotes")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(quotes, "_HIST_CLIENT", _FakeHistClient())
+    try:
+        r1 = quotes.hist_call("bars.get", ["sh000001"], period="1m", count=10)
+        assert r1["called"] == "bars.get"
+        r2 = quotes.hist_call("minutes.history", ["sh000001"], "2025-01-22")
+        assert r2["called"] == "minutes.history"
+        r3 = quotes.hist_call("workdays.trading_days", "2025-01-01", "2025-01-31")
+        assert r3["called"] == "workdays.range"
+        r4 = quotes.hist_call("workdays.is_trading_day", "2025-01-22")
+        assert r4["called"] == "workdays.is_workday"
+        r5 = quotes.hist_call("corporate.adjustment_factors", "sh600519")
+        assert r5["called"] == "corporate.adjustment_factors"
+
+        # 实时 RPC 一律抛出 PermissionError
+        for forbidden in (
+            "quotes.get_depth",
+            "quotes.get_snapshots",
+            "quotes.get_category_quotes",
+            "minutes.today",
+            "trades.today",
+            "unknown.method",
+        ):
+            with pytest.raises(PermissionError, match="hist_call"):
+                quotes.hist_call(forbidden, "sh600519")
+    finally:
+        monkeypatch.setattr(quotes, "_HIST_CLIENT", None)
+
+
+def test_middleware_x_sim_universe_live_passthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cal: _FakeCal
+) -> None:
+    """验证实盘态 X-Sim-Universe 透传：无钩子零影响；有钩子时保持 is_replay=False 并传递 session_id，结束复位。"""
+    dbs = _build_test_dbs(tmp_path / "dbs")
+    monkeypatch.setattr(paths, "READABLE_DB", dbs)
+    pdir = tmp_path / "plugins"
+    wdir = tmp_path / "web"
+    wdir.mkdir()
+    (wdir / "shell.html").write_text("<!doctype html>", encoding="utf-8")
+    _write_probe_plugin(pdir, "alpha", include_db=True)
+
+    app = create_app(plugins_dir=pdir, web_dir=wdir)
+    with TestClient(app) as client:
+        # 1. 无 sim.clock_resolve 钩子（sim 禁用/移除）：完全忽略 X-Sim-Universe
+        r_no_hook = client.get("/api/p/alpha/state", headers={"X-Sim-Universe": "exp_u1"})
+        assert r_no_hook.status_code == 200
+        b0 = r_no_hook.json()
+        assert b0["mode"] == "live" and not b0["session_id"]
+        assert b0["dates"] == ["20261202", "20261203", "20261204"]
+
+        # 2. 注册 sim.clock_resolve 后：X-Sim-Universe 仅透传 session_id，mode 仍为 live（无时间帷幕）
+        register_hook("sim.clock_resolve", lambda _p: None)
+        r_uni = client.get("/api/p/alpha/state", headers={"X-Sim-Universe": "exp_u1"})
+        assert r_uni.status_code == 200
+        b1 = r_uni.json()
+        assert b1["mode"] == "live" and b1["session_id"] == "exp_u1"
+        assert b1["dates"] == ["20261202", "20261203", "20261204"]
+
+        # 3. 请求结束后务必复位
+        assert not get_sim_context().session_id
+        assert is_replay() is False
+

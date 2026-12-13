@@ -76,6 +76,44 @@ BARS_PAGE = 720
 
 _LOCK = threading.Lock()
 _CLIENT: Any = None
+_HIST_LOCK = threading.Lock()
+_HIST_CLIENT: Any = None
+
+# 只读历史/静态 RPC 白名单（CONTRACT §4.1）：严禁放行任何实时行情/实时排行/当日逐笔 RPC
+HIST_ALLOWED_METHODS: frozenset[str] = frozenset({
+    "bars.get",
+    "minutes.history",
+    "trades.history",
+    "auctions.series",
+    "corporate.adjustment_factors",
+    "corporate.capital_changes",
+    "codes.all_a_shares",
+    "codes.all_etfs",
+    "codes.all_indices",
+    "codes.etfs",
+    "codes.latest_stock_list",
+    "helpers.index_members",
+    "helpers.board_quotes",
+    "helpers.board_members",
+    "workdays.is_trading_day",
+    "workdays.trading_days",
+    "workdays.prev_trading_day",
+    "workdays.next_trading_day",
+    "workdays.is_workday",
+    "workdays.range",
+    "workdays.previous_workday",
+    "workdays.next_workday",
+    "workdays.iter_days",
+    "workdays.today",
+    "workdays.today_is_workday",
+})
+
+_HIST_METHOD_ALIASES: dict[str, str] = {
+    "workdays.is_trading_day": "workdays.is_workday",
+    "workdays.trading_days": "workdays.range",
+    "workdays.prev_trading_day": "workdays.previous_workday",
+    "workdays.next_trading_day": "workdays.next_workday",
+}
 
 
 def normalize(code: str) -> str | None:
@@ -144,6 +182,77 @@ def _drop_client() -> None:
     except Exception:  # noqa: BLE001
         pass
     _CLIENT = None
+
+
+def _hist_client() -> Any:
+    """懒建只读历史独立连接池（pool_size=4），与实时单例隔离、进程内复用。"""
+    global _HIST_CLIENT
+    with _HIST_LOCK:
+        if _HIST_CLIENT is not None:
+            return _HIST_CLIENT
+        try:
+            if str(ELTDX_DIR) not in sys.path:
+                sys.path.insert(0, str(ELTDX_DIR))
+            from eltdx import TdxClient  # noqa: PLC0415
+
+            _HIST_CLIENT = TdxClient(timeout=8, probe_hosts=False, pool_size=4)
+        except Exception:  # noqa: BLE001
+            _HIST_CLIENT = None
+        return _HIST_CLIENT
+
+
+def _drop_hist_client(expected: Any = None) -> None:
+    global _HIST_CLIENT
+    with _HIST_LOCK:
+        if expected is not None and _HIST_CLIENT is not expected:
+            return
+        cli = _HIST_CLIENT
+        _HIST_CLIENT = None
+    try:
+        if cli is not None:
+            cli.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _resolve_hist_callable(cli: Any, fn_name: str) -> Any:
+    """按点路径解析客户端方法；若 workdays 别名不存在则透明映射到 eltdx 原生方法。"""
+    for cand in (fn_name, _HIST_METHOD_ALIASES.get(fn_name)):
+        if not cand:
+            continue
+        target = cli
+        ok = True
+        for part in cand.split("."):
+            if not hasattr(target, part):
+                ok = False
+                break
+            target = getattr(target, part)
+        if ok and callable(target):
+            return target
+    raise AttributeError(f"eltdx client missing method: {fn_name}")
+
+
+def hist_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
+    """只读历史/静态白名单通道（独立 4 连接池，允许回放态按需拉取历史数据）。
+
+    任何不在 `HIST_ALLOWED_METHODS` 内的实时 RPC（如 quotes.get_depth / quotes.get_snapshots /
+    minutes.today / trades.today 等）一律抛出 `PermissionError`。
+    """
+    clean_name = str(fn_name or "").strip()
+    if clean_name not in HIST_ALLOWED_METHODS:
+        raise PermissionError(f"hist_call 仅放行只读历史/静态白名单 RPC，禁止调用: {fn_name!r}")
+    for attempt in (0, 1):
+        cli = _hist_client()
+        if cli is None:
+            return None
+        try:
+            target = _resolve_hist_callable(cli, clean_name)
+            return target(*args, **kwargs)
+        except Exception:  # noqa: BLE001
+            if attempt == 1:
+                return None
+            _drop_hist_client(expected=cli)
+    return None
 
 
 def _sim_quotes_dispatch(
@@ -850,6 +959,7 @@ def reset() -> None:
     live_reset()
     with _LOCK:
         _drop_client()
+    _drop_hist_client()
     with _F10_LOCK:
         _F10_CLIENT["cli"] = None
         _F10_ENDPOINT.clear()

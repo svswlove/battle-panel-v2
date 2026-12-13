@@ -763,7 +763,16 @@ def create_app(
         sim_session = (headers.get("x-sim-session") or qparams.get("sim_session") or "").strip()
         sim_date = (headers.get("x-sim-date") or qparams.get("sim_date") or "").strip()
         if not sim_session and not sim_date:
-            return await call_next(request)
+            sim_universe = (headers.get("x-sim-universe") or qparams.get("sim_universe") or "").strip()
+            if not sim_universe:
+                return await call_next(request)
+            token = sim_clock.set_sim_context(
+                sim_clock.SimContext(mode="live", session_id=sim_universe)
+            )
+            try:
+                return await call_next(request)
+            finally:
+                sim_clock.reset_sim_context(token)
 
         sim_params = {
             "session_id": sim_session,
