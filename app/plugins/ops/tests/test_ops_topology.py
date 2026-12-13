@@ -245,9 +245,9 @@ def test_create_app_full_20_plugins_and_41_artifacts(tmp_path: Path, monkeypatch
     assert expected_hubs.issubset(data_nodes.keys())
     assert {"core:quotes", "core:notify", "core:prewarm"}.issubset(data_nodes.keys())
 
-    # 41 份契约产物 100% 归入 7 个 hub 的 metrics.children
+    # 42 份契约产物 100% 归入 7 个 hub 的 metrics.children
     contract_keys = set(core_paths.load_artifacts_contract().keys())
-    assert len(contract_keys) == 41
+    assert len(contract_keys) == 42
     mapped_keys: set[str] = set()
     for hid in expected_hubs:
         for ch in data_nodes[hid]["metrics"]["children"]:

@@ -124,6 +124,22 @@ function makeTable(title, headers, rows, wrapClass) {
   return sec;
 }
 
+function normFreshList(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw).map(([k, v]) => {
+      const o = v && typeof v === 'object' ? v : {};
+      return Object.assign({
+        key: k,
+        label: o.label || k,
+        state: o.state || (o.exists ? '新鲜' : '未知'),
+        latest: o.latest || (o.mtime ? String(o.mtime).slice(0, 10) : null),
+      }, o);
+    });
+  }
+  return [];
+}
+
 /**
  * 渲染红卡（登记册解析失败 / 覆盖度告警）与要处理清单（过滤休市待机进程，支持一键重跑与查看日志）。
  */
@@ -132,9 +148,9 @@ export function renderAlerts(opsDoc, opts = {}) {
   const d = opsDoc || {};
   const m = d.meta || {};
   const cov = m.coverage || {};
-  const tasks = d.tasks || [];
-  const daemons = d.daemons || [];
-  const fresh = d.freshness || [];
+  const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+  const daemons = Array.isArray(d.daemons) ? d.daemons : [];
+  const fresh = normFreshList(d.freshness);
   const tActive = tasks.filter((x) => x.active !== false);
   const dActive = daemons.filter((x) => x.active !== false);
   const topoNodes = opts.nodes || [];
@@ -279,9 +295,9 @@ export function renderClassicTables(opsDoc, topoNodes, opts = {}) {
   const frag = document.createDocumentFragment();
   const d = opsDoc || {};
   const m = d.meta || {};
-  const tasks = d.tasks || [];
-  const daemons = d.daemons || [];
-  const fresh = d.freshness || [];
+  const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+  const daemons = Array.isArray(d.daemons) ? d.daemons : [];
+  const fresh = normFreshList(d.freshness);
   const tActive = tasks.filter((x) => x.active !== false);
   const tRetired = tasks.filter((x) => x.active === false);
   const dActive = daemons.filter((x) => x.active !== false);

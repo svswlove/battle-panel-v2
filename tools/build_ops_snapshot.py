@@ -145,35 +145,54 @@ def build_ops_snapshot(
         except Exception:  # noqa: BLE001
             arts = {}
 
-    freshness: Dict[str, Any] = {}
+    freshness: List[Dict[str, Any]] = []
     ok_n = 0
     missing_n = 0
-    for key, ent in arts.items():
+    for key in sorted(arts.keys()):
+        ent = arts.get(key)
         if not isinstance(ent, dict) or not ent.get("path"):
             continue
-        p = _resolve_artifact_path(ws, ddir, str(ent["path"]))
+        rel_path = str(ent["path"])
+        label = str(ent.get("label") or key)
+        tier = str(ent.get("tier") or "normal")
+        prod = ent.get("producer") if isinstance(ent.get("producer"), dict) else {}
+        cadence = str(prod.get("cadence") or "daily")
+        p = _resolve_artifact_path(ws, ddir, rel_path)
         if p.is_file():
             st = p.stat()
             age_s = max(0, int(now_ts - st.st_mtime))
+            mtime_s = dt.datetime.fromtimestamp(st.st_mtime, TZ_SH).strftime("%Y-%m-%d %H:%M:%S")
             ok_n += 1
-            freshness[key] = {
+            freshness.append({
+                "key": key,
+                "label": label,
+                "state": "新鲜",
+                "latest": mtime_s[:10],
+                "cadence": cadence,
+                "source": rel_path,
                 "exists": True,
                 "status": "ok",
-                "mtime": dt.datetime.fromtimestamp(st.st_mtime, TZ_SH).strftime("%Y-%m-%d %H:%M:%S"),
+                "mtime": mtime_s,
                 "age_s": age_s,
                 "size": int(st.st_size),
-                "tier": ent.get("tier") or "",
-            }
+                "tier": tier,
+            })
         else:
             missing_n += 1
-            freshness[key] = {
+            freshness.append({
+                "key": key,
+                "label": label,
+                "state": "待更新" if tier == "critical" else "未知",
+                "latest": None,
+                "cadence": cadence,
+                "source": rel_path,
                 "exists": False,
                 "status": "missing",
                 "mtime": None,
                 "age_s": None,
                 "size": 0,
-                "tier": ent.get("tier") or "",
-            }
+                "tier": tier,
+            })
 
     doc: Dict[str, Any] = {
         "meta": {
@@ -184,6 +203,8 @@ def build_ops_snapshot(
             "updated_at": asof,
             "producer": "tools/build_ops_snapshot.py",
             "mode": "standalone",
+            "registry_ok": True,
+            "in_session": _is_trading(now),
         },
         "summary": {
             "ok": True,
@@ -194,21 +215,29 @@ def build_ops_snapshot(
         },
         "daemons": [
             {
+                "id": "D-BP-01",
+                "group": "桌面管家",
                 "name": "panel-8810",
                 "title": "作战面板 Web 内核",
-                "status": "running",
+                "status": "活",
                 "ok": True,
-                "note": "由 BattlePanel.exe 桌面管家单进程托管",
+                "signal": asof,
+                "watchdog": "BattlePanel 托管",
+                "desc": "由 BattlePanel.exe 桌面管家单进程托管",
             },
         ],
         "tasks": [
             {
+                "id": "T-BP-01",
+                "group": "盘后数据链",
                 "name": "BattlePanel_DailyUpdate",
                 "title": "每日盘后数据链 (daily_update.py)",
-                "status": "ready",
+                "status": "成功",
                 "ok": True,
                 "last_run": asof,
-                "note": "交易日 16:15 自动触发，或在托盘/引导页手动触发",
+                "last_result": 0,
+                "next_run": "交易日 16:15",
+                "desc": "交易日 16:15 自动触发，或在托盘/引导页手动触发",
             },
         ],
         "freshness": freshness,

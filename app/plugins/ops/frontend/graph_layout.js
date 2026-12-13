@@ -476,9 +476,13 @@ export function computeSwimlaneLayout(rawNodes, rawEdges, rawLanes, opts = {}) {
 export function synthesizeTopologyFromOps(opsDoc) {
   const d = opsDoc || {};
   const meta = d.meta || {};
-  const tasks = (d.tasks || []).filter((x) => x.active !== false);
-  const daemons = (d.daemons || []).filter((x) => x.active !== false);
-  const fresh = d.freshness || [];
+  const tasks = (Array.isArray(d.tasks) ? d.tasks : []).filter((x) => x.active !== false);
+  const daemons = (Array.isArray(d.daemons) ? d.daemons : []).filter((x) => x.active !== false);
+  const fresh = Array.isArray(d.freshness)
+    ? d.freshness
+    : (d.freshness && typeof d.freshness === 'object'
+      ? Object.entries(d.freshness).map(([k, v]) => Object.assign({ key: k, label: (v && v.label) || k, state: (v && v.state) || (v && v.exists ? '新鲜' : '未知'), latest: (v && (v.latest || v.mtime)) || null }, v || {}))
+      : []);
   const manual = Object.assign({}, SAFE_MAINTENANCE_TASKS, (meta.manual && meta.manual.enabled) || {});
 
   const nodes = [];

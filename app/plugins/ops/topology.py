@@ -119,13 +119,14 @@ ARTIFACT_TO_HUB: Dict[str, str] = {
     "all_a_latest": "hub:sector_amv",
     "etf_sector_map": "hub:sector_amv",
     "hcl_latest": "hub:sector_amv",
-    # hub:selection (6)
+    # hub:selection (7)
     "selection_latest": "hub:selection",
     "selection_live": "hub:selection",
     "selection_pool": "hub:selection",
     "selection_filter": "hub:selection",
     "etf_snapshot_latest": "hub:selection",
     "score": "hub:selection",
+    "dna_events_latest": "hub:selection",
     # hub:sentiment (5)
     "sentiment": "hub:sentiment",
     "thermometer_880008": "hub:sentiment",

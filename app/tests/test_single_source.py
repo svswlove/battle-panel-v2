@@ -44,6 +44,7 @@ SKIP_DIR_NAMES = {
     ".git", "__pycache__", ".pytest_cache", ".venv", "envs", "backup", "backups",
     "_vendor_src", "node_modules", "dist", "build", "downloads", "资料库",
     "oh-媒体库", "归档", "_归档", "attic", "_tmp", "tmp", "临时",
+    "临时文件", "battlepanel_本地测试",
 }
 
 # 只有对应解析器才会同时定义的函数名组
