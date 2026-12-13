@@ -51,10 +51,10 @@ from app.core.contract import get_sim_context, is_replay
 # 那种情况下本模块**没有父包**，相对导入不存在；测试里走 `app.plugins.review.backend` 包导入。
 # 因此三级兜底：相对导入 → 包绝对导入 → 按文件路径加载兄弟模块。
 try:                                        # 1) 正常包导入（pytest / 其他模块 import）
-    from . import paper, render, review_six as review_six_mod, source  # type: ignore
+    from . import paper, render, review_ledger as review_ledger_mod, review_six as review_six_mod, source  # type: ignore
 except ImportError:                         # pragma: no cover - 由 core 按文件加载时走这里
     try:                                    # 2) 项目根在 sys.path 时的绝对导入
-        from app.plugins.review import paper, render, review_six as review_six_mod, source  # type: ignore
+        from app.plugins.review import paper, render, review_ledger as review_ledger_mod, review_six as review_six_mod, source  # type: ignore
     except ImportError:                     # 3) 兜底：按路径加载同目录兄弟模块
         import importlib.util as _ilu
 
@@ -75,6 +75,7 @@ except ImportError:                         # pragma: no cover - 由 core 按文
         render = _sibling("render")   # type: ignore
         paper = _sibling("paper")     # type: ignore（paper 依赖 render，已先加载）
         review_six_mod = _sibling("review_six")     # type: ignore
+        review_ledger_mod = _sibling("review_ledger")  # type: ignore
 
 PLUGIN_ID = "review"
 
@@ -366,5 +367,10 @@ def register(ctx: Any) -> APIRouter:
             raise HTTPException(status_code=500, detail=msg) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"date 参数不合法：{exc}") from exc
+
+    @router.get("/review_ledger.json")
+    def review_ledger_json(date: Optional[str] = Query(default=None)) -> Any:
+        """近 30 日复盘判断台账兑现摘要（纯只读 + 回放防前视掩码）。"""
+        return review_ledger_mod.load_summary(date)
 
     return router

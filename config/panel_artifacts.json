@@ -694,6 +694,32 @@
         "positions"
       ]
     },
+    "dna_events_latest": {
+      "key": "dna_events_latest",
+      "label": "Stock-DNA R3 恶庄历史事件明细",
+      "path": "data/panel_v2/score/dna_events_latest.json",
+      "whitelist_group": "direct",
+      "tier": "normal",
+      "owner": "score",
+      "producer": {
+        "chain_step": "stock_score",
+        "cadence": "daily"
+      },
+      "depends_on": [
+        "track_pool"
+      ],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.asof",
+        "check_by": "盘后链 stock_score 同批产出",
+        "deadline_hhmm": "19:00",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "events"
+      ]
+    },
     "score": {
       "key": "score",
       "label": "六维打分",

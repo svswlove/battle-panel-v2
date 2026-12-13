@@ -56,59 +56,115 @@ function kTsPlayable(ts) {
   return /^[023569]\d{5}$/.test(s);
 }
 
-function wireTableKNames(scope) {
+const NAME_COL_RE = /标的|名称|简称|个股|股票|龙头|核心|代表|领涨/;
+const NON_NAME_COL_RE = /行业|板块|概念|赛道|主线|信号|触发|动作|阶段|催化|逻辑|备注|原因|点评|评级|状态|方向|归因|结论|仓位/;
+const INLINE_STK_RE = /([\u4e00-\u9fa5A-Za-z*][\u4e00-\u9fa5A-Za-z0-9*]{1,9})\s*[（(\[【/\s]\s*([023569]\d{5}(?:\.(?:SH|SZ|BJ))?)\s*[）)\]】]?/g;
+
+function wireInlineCodeText(el) {
+  if (!el || el.classList.contains('k-name') || el.querySelector('.k-name, a, button, code, pre')) return 0;
+  const raw = (el.textContent || '').trim();
+  if (!raw || !/[023569]\d{5}/.test(raw)) return 0;
+  INLINE_STK_RE.lastIndex = 0;
+  let m;
+  let last = 0;
+  let count = 0;
+  const frag = document.createDocumentFragment();
+  while ((m = INLINE_STK_RE.exec(raw)) !== null) {
+    const nm = (m[1] || '').trim();
+    const code = (m[2] || '').trim();
+    if (!nm || !kTsPlayable(code) || !/[\u4e00-\u9fa5]/.test(nm)) continue;
+    if (m.index > last) frag.append(document.createTextNode(raw.slice(last, m.index)));
+    frag.append(makeKName(m[0], code, nm));
+    last = m.index + m[0].length;
+    count += 1;
+  }
+  if (!count) return 0;
+  if (last < raw.length) frag.append(document.createTextNode(raw.slice(last)));
+  el.innerHTML = '';
+  el.append(frag);
+  return count;
+}
+
+export function wireTableKNames(scope) {
   if (!scope || !scope.querySelectorAll) return 0;
   const hasCn = (s) => /[\u4e00-\u9fa5]/.test(s);
   let n = 0;
-  scope.querySelectorAll('table tr').forEach((tr) => {
-    const tds = Array.from(tr.children).filter((td) => td.tagName === 'TD');
-    if (!tds.length) return;
-    const codeAt = {};
-    tds.forEach((td, i) => {
-      if (td.classList.contains('k-name')) return;
-      const t = (td.textContent || '').trim();
-      if (kTsPlayable(t)) codeAt[i] = t;
-    });
-    tds.forEach((td, i) => {
-      if (td.classList.contains('k-name')) return;         // 幂等：已转过
-      if (td.querySelector('.k-name')) return;
-      const raw = (td.textContent || '').trim();
-      if (!raw) return;
-      if (codeAt[i]) {
-        // 情形 A：纯代码格 → 找相邻含中文的名称格
-        const nb = [i + 1, i - 1].map((j) => tds[j]).filter(Boolean);
-        const nmTd = nb.find((x) => !x.classList.contains('k-name')
-          && !x.querySelector('.k-name') && hasCn((x.textContent || '').trim()));
-        if (nmTd) {
-          const nmTxt = (nmTd.textContent || '').trim();
-          nmTd.innerHTML = '';
-          nmTd.append(makeKName(nmTxt, codeAt[i]));
+  scope.querySelectorAll('table').forEach((tbl) => {
+    const thRow = tbl.querySelector('thead tr') || tbl.querySelector('tr');
+    const headers = thRow
+      ? Array.from(thRow.children).map((c) => (c.textContent || '').trim())
+      : [];
+    const isNameCol = (idx) => {
+      const h = headers[idx] || '';
+      return Boolean(h && NAME_COL_RE.test(h) && !NON_NAME_COL_RE.test(h) && !/代码/.test(h));
+    };
+    const isNonNameCol = (idx) => {
+      const h = headers[idx] || '';
+      return Boolean(h && NON_NAME_COL_RE.test(h));
+    };
+    tbl.querySelectorAll('tr').forEach((tr) => {
+      const tds = Array.from(tr.children).filter((td) => td.tagName === 'TD');
+      if (!tds.length) return;
+      const codeAt = {};
+      tds.forEach((td, i) => {
+        if (td.classList.contains('k-name') || td.querySelector('.k-name')) return;
+        const t = (td.textContent || '').trim();
+        if (kTsPlayable(t)) codeAt[i] = t;
+      });
+      tds.forEach((td, i) => {
+        if (td.classList.contains('k-name') || td.querySelector('.k-name')) return;
+        const raw = (td.textContent || '').trim();
+        if (!raw) return;
+        if (codeAt[i]) {
+          // 情形 A：纯代码格 → 优先表头认领的名称列，其次左邻(i-1)再右邻(i+1)，绝不误点行业/信号列
+          const candIdx = [i - 1, i + 1].filter((j) => tds[j] && !tds[j].classList.contains('k-name')
+            && !tds[j].querySelector('.k-name') && hasCn((tds[j].textContent || '').trim()));
+          let nmIdx = candIdx.find((j) => isNameCol(j));
+          if (nmIdx === undefined) nmIdx = candIdx.find((j) => !isNonNameCol(j));
+          let resolvedName = '';
+          if (nmIdx !== undefined) {
+            const nmTd = tds[nmIdx];
+            resolvedName = (nmTd.textContent || '').trim();
+            nmTd.innerHTML = '';
+            nmTd.append(makeKName(resolvedName, codeAt[i], resolvedName));
+            n += 1;
+          }
+          // 代码格自身也变为可点，点标的或点代码均可直达 K 线
+          td.innerHTML = '';
+          td.append(makeKName(codeAt[i], codeAt[i], resolvedName || codeAt[i]));
           n += 1;
+          return;
         }
-        return;
-      }
-      // 情形 B：名称 + 代码同格
-      const m = raw.match(/(?:^|\s)(\d{6}(?:\.[A-Z]{2})?)(?:\s|$)/);
-      if (!m) return;
-      const code = m[1];
-      if (!kTsPlayable(code)) return;
-      const name = raw.replace(m[0], ' ').trim();
-      if (!name) return;
-      td.innerHTML = '';
-      td.append(makeKName(name, code));
-      n += 1;
+        // 情形 B：名称 + 代码同格（支持空格、括号、斜杠或单格多只）
+        const hitN = wireInlineCodeText(td);
+        if (hitN > 0) { n += hitN; return; }
+        const m = raw.match(/(?:^|\s)(\d{6}(?:\.[A-Z]{2})?)(?:\s|$)/);
+        if (!m) return;
+        const code = m[1];
+        if (!kTsPlayable(code)) return;
+        const name = raw.replace(m[0], ' ').trim();
+        if (!name) return;
+        td.innerHTML = '';
+        td.append(makeKName(name, code, name));
+        n += 1;
+      });
     });
+  });
+  // 正文列表/段落中的显式「名称(002563)」/「名称（600519）」同步变可点
+  scope.querySelectorAll('.rv-paper .doc li, .rv-paper .doc p, .rv-md li, .rv-md p').forEach((el) => {
+    n += wireInlineCodeText(el);
   });
   return n;
 }
 
-function makeKName(name, code) {
+function makeKName(text, code, openName) {
   const span = document.createElement('span');
   span.className = 'k-name';
   span.setAttribute('data-open-kline', code);
-  span.setAttribute('data-open-name', name);
-  span.setAttribute('title', code);
-  span.textContent = name;
+  const nm = openName || text;
+  if (nm) span.setAttribute('data-open-name', nm);
+  span.setAttribute('title', (nm && nm !== code ? nm + ' · ' : '') + code + ' · 点击看 K 线');
+  span.textContent = text;
   return span;
 }
 
@@ -185,6 +241,8 @@ export default {
         sixFocus: argCell,       // 跳转定位（板块页点哪格，就在六格视图里描边哪张卡）
         sixDate: argDate,        // 六格取数日期覆盖（空 = 跟复盘卡当前归属日）
         data: null,
+        ledger: null,
+        ledgerOpen: false,
         html: Object.create(null),
         el: {},
         themeObs: null,
@@ -219,14 +277,16 @@ export default {
       status.hidden = true;
       const note = div('rv-note-line');
       note.hidden = true;
+      const ledgerBar = div('rv-ledger-bar');
+      ledgerBar.hidden = true;
       const body = div('rv-card-body');
       const foot = div('rv-src-foot', '数据源：/api/review.md?paper=1（纸面）· '
-        + '/api/review.md?theme=（文档 v6）· /api/review_six.json（六格）。'
-        + '本卡只读，零写盘；个股名只带 data-kname 占位，点击由旧页桥接接管。');
+        + '/api/review.md?theme=（文档 v6）· /api/review_six.json（六格）· /api/review_ledger.json（台账）。'
+        + '本卡只读，零写盘；个股名透传复盘日分时直连 K 线。');
 
-      wrap.append(head, status, note, body, foot);
+      wrap.append(head, status, note, ledgerBar, body, foot);
       root.append(wrap);
-      S.el = { head, vtabs, status, note, body };
+      S.el = { head, vtabs, status, note, ledgerBar, body };
 
       const setHtml = (el, html, key) => {
         if (!el) return;
@@ -385,6 +445,53 @@ export default {
         return { ok: true };
       };
 
+      const renderLedger = () => {
+        const box = S.el.ledgerBar;
+        const lg = S.ledger;
+        if (!box || !lg || !lg.ok) {
+          if (box) box.hidden = true;
+          return;
+        }
+        const st = lg.stats_30d || {};
+        const rateTxt = st.hit_rate_pct != null ? (st.hit_rate_pct + '%（' + (st.hit || 0) + '/' + (st.closed || 0) + '）') : '—';
+        const pendN = lg.pending_count || 0;
+        const verN = (lg.today_verified || []).length;
+        const curIso = (S.data && S.data.date) || lg.asof || '';
+        const showSim = Boolean(lg.has_miss || (curIso && lg.asof && curIso !== lg.asof));
+        const headHtml = '<div class="rv-lg-hd">'
+          + '<button type="button" class="rv-lg-toggle" data-rvlg-toggle="1" aria-expanded="' + (S.ledgerOpen ? 'true' : 'false') + '">'
+          + '🎯 判断台账兑现带 · 近30d命中率 <b>' + esc(rateTxt) + '</b> · 待验 <b>' + pendN + '</b> · 当日核销 <b>' + verN + '</b>'
+          + (S.ledgerOpen ? ' ▴' : ' ▾') + '</button>'
+          + '<div class="rv-lg-ops">'
+          + '<button type="button" class="rv-lg-btn" data-rvopen="alert.main">🔔 预警台</button>'
+          + (showSim ? '<button type="button" class="rv-lg-btn" data-rvopen="sim.main" data-rvdate="' + esc(curIso) + '">⏳ 时光机该日</button>' : '')
+          + '</div></div>';
+        let bodyHtml = '';
+        if (S.ledgerOpen) {
+          const pRows = (lg.pending || []).map((x) =>
+            '<li><span class="rv-lg-tag is-pend">待验</span><b>' + esc(x.due || '') + '</b> ' + esc(x.claim || '')
+            + ' <small>(' + esc(x.test || '') + ')</small></li>').join('');
+          const vRows = (lg.today_verified || []).map((x) =>
+            '<li><span class="rv-lg-tag ' + (x.status === 'hit' ? 'is-hit' : (x.status === 'miss' ? 'is-miss' : 'is-void')) + '">'
+            + esc(x.status === 'hit' ? '命中' : (x.status === 'miss' ? '未中' : '作废')) + '</span>'
+            + esc(x.claim || '') + (x.actual ? ' <small>实测：' + esc(x.actual) + '</small>' : '') + '</li>').join('');
+          bodyHtml = '<ul class="rv-lg-list">' + (vRows + pRows || '<li>暂无待验或当日核销记录</li>') + '</ul>';
+        }
+        box.hidden = false;
+        box.innerHTML = headHtml + bodyHtml;
+      };
+
+      const fetchLedger = async () => {
+        try {
+          const dt = (S.data && S.data.date) || S.sixDate || '';
+          const url = '/api/review_ledger.json' + (dt ? ('?date=' + encodeURIComponent(dt)) : '');
+          const res = await api.get(url);
+          if (!S.alive) return;
+          S.ledger = res;
+          renderLedger();
+        } catch (e) { /* 台账不可用时静默降级不阻塞复盘正文 */ }
+      };
+
       const RENDER = { paper: renderPaper, doc: renderDoc, six: renderSix };
       const CHAIN = { paper: ['paper', 'doc'], doc: ['doc'], six: ['six'] };
 
@@ -408,6 +515,7 @@ export default {
                 const label = (VIEWS.find((v) => v[0] === view) || [view, view])[1];
                 setNote('已自动回退到「' + label + '」：' + (fails.join('；') || '上一级不可用'));
               }
+              fetchLedger();
               return;
             }
             fails.push((res && res.why) || '不可用');
@@ -425,10 +533,64 @@ export default {
       };
       S.load = load;
 
+      // 窗口捕获阶段拦截复盘内个股点击：先于 shell_overlays.js document 捕获，透传复盘日历史分时并保留同表列表
+      const onWinCaptureClick = (ev) => {
+        if (!S.alive || ev.defaultPrevented) return;
+        if (typeof window !== 'undefined' && window.__v2Note && typeof window.__v2Note.isOn === 'function' && window.__v2Note.isOn()) return;
+        const t = ev.target;
+        if (!t || !t.closest || !wrap.contains(t)) return;
+        const kn = t.closest('[data-open-kline]');
+        if (!kn) return;
+        const code = (kn.getAttribute('data-open-kline') || '').trim();
+        const name = kn.getAttribute('data-open-name') || (kn.textContent || '').trim();
+        const dRaw = (S.data && S.data.date) || '';
+        const date8 = String(dRaw).replace(/-/g, '').slice(0, 8);
+        if (!code || !/^\d{8}$/.test(date8)) return;
+        ev.stopPropagation();
+        try {
+          kn.dispatchEvent(new CustomEvent('panel:open-kline', {
+            detail: { code, name, intradayDate: date8 },
+            bubbles: true,
+            cancelable: true,
+          }));
+        } catch (e) { /* ignore */ }
+      };
+      if (typeof window !== 'undefined') {
+        window.addEventListener('click', onWinCaptureClick, true);
+        S.winClick = onWinCaptureClick;
+      }
+
       // 事件委托：视图切换（按钮随数据重绘，监听挂稳定的 wrap 上）
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        const lgTgl = t.closest('[data-rvlg-toggle]');
+        if (lgTgl) {
+          S.ledgerOpen = !S.ledgerOpen;
+          renderLedger();
+          return;
+        }
+        const openCard = t.closest('[data-rvopen]');
+        if (openCard) {
+          const cardId = openCard.getAttribute('data-rvopen');
+          const dIso = openCard.getAttribute('data-rvdate') || '';
+          const detail = dIso ? { cardId, ctx: { date: dIso } } : { cardId };
+          try { document.dispatchEvent(new CustomEvent('panel:open-card', { detail })); } catch (e) { /* ignore */ }
+          return;
+        }
+        const kn = t.closest('[data-open-kline]');
+        if (kn) {
+          const code = kn.getAttribute('data-open-kline') || '';
+          const name = kn.getAttribute('data-open-name') || (kn.textContent || '').trim();
+          const dRaw = (S.data && S.data.date) || '';
+          const date8 = String(dRaw).replace(/-/g, '').slice(0, 8);
+          if (code) {
+            ev.stopPropagation();
+            const detail = /^\d{8}$/.test(date8) ? { code, name, intradayDate: date8 } : { code, name };
+            try { document.dispatchEvent(new CustomEvent('panel:open-kline', { detail })); } catch (e) { /* ignore */ }
+          }
+          return;
+        }
         const v = t.closest('[data-rvview]');
         if (v) {
           const next = v.getAttribute('data-rvview');
@@ -471,6 +633,9 @@ export default {
       const S = this._rv;
       if (!S) return;
       S.alive = false;
+      if (S.winClick && typeof window !== 'undefined') {
+        try { window.removeEventListener('click', S.winClick, true); } catch (e) { /* ignore */ }
+      }
       if (S.themeObs) { try { S.themeObs.disconnect(); } catch (e) { /* ignore */ } }
       S.html = Object.create(null);
       const paper = document.getElementById(PAPER_CSS_ID);

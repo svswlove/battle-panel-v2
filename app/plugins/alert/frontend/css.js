@@ -358,6 +358,34 @@ export const ALERT_CSS = `
 .al-dp-pill.run{color:var(--down-ink)}
 .al-dp-pill.stale{color:var(--warn-ink)}
 .al-dp-pill.exit{color:var(--dim)}
+
+/* ---------------- 复盘盯盘草案确认带 ---------------- */
+.al-rv-drafts{
+  display:flex;flex-direction:column;gap:8px;
+  padding:10px 12px;border-radius:var(--radius-md);
+  background:var(--card);border:1px solid color-mix(in srgb,var(--warn) 42%,var(--line));
+}
+.al-rv-hd{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.al-rv-ttl{font-size:0.79rem;font-weight:700;color:var(--warn-ink)}
+.al-rv-list{display:flex;flex-direction:column;gap:6px}
+.al-rv-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:6px 8px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);
+}
+.al-rv-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.al-rv-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.75rem;color:var(--fg-strong)}
+.al-rv-rule{font-size:0.7rem;padding:1px 6px;border-radius:var(--radius-pill);background:var(--accent-bg);color:var(--accent-ink)}
+.al-rv-note{font-size:0.69rem;color:var(--dim)}
+.al-rv-ops{display:flex;align-items:center;gap:6px;flex:none}
+.al-rv-btn{
+  font:inherit;font-size:0.71rem;padding:3px 9px;border-radius:var(--radius-pill);
+  border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;
+  transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-standard);
+}
+.al-rv-btn:hover{border-color:var(--accent);color:var(--accent-ink)}
+.al-rv-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.al-rv-btn:active{transform:scale(0.97)}
+.al-rv-btn.pri{border-color:var(--accent-solid);background:var(--accent-bg);color:var(--accent-ink);font-weight:600}
 .al-dp-pill.unknown{color:var(--warn-ink)}
 .al-dp-kpis{display:flex;gap:14px;flex-wrap:wrap;font-size:0.74rem;color:var(--dim);font-variant-numeric:tabular-nums}
 .al-dp-kpi{display:inline-flex;align-items:baseline;gap:5px}

@@ -3,22 +3,9 @@
 // 写入 `/alert/write` & `/alert/wake_switch`。
 
 import { ensureCss } from './frontend/css.js';
-import {
-  buildAlertStockPool,
-  computeAlertCounts,
-  filterAndSortGroups,
-  renderAlertCard,
-} from './frontend/cards.js';
-import { renderRecordsArea, renderWakeBanner } from './frontend/decision.js';
-import {
-  beep,
-  createCardInteractions,
-  defaultFormState,
-  formStateFromPlan,
-  renderFormDrawerContent,
-  submitAlertForm,
-  unlockAudio,
-} from './frontend/form.js';
+import { buildAlertStockPool, computeAlertCounts, filterAndSortGroups, renderAlertCard } from './frontend/cards.js';
+import { handleReviewDraftAction, renderRecordsArea, renderReviewDraftsStrip, renderWakeBanner } from './frontend/decision.js';
+import { beep, createCardInteractions, defaultFormState, formStateFromPlan, renderFormDrawerContent, submitAlertForm, unlockAudio } from './frontend/form.js';
 import { btn, div, el } from './frontend/utils.js';
 
 const REFRESH_MS = 15000;
@@ -44,7 +31,8 @@ export default {
         dp: null,
         dpErr: '',
         dpOpen: {},
-        folds: { dp: true, flow: true, todo: false },
+        folds: { dp: true, flow: true, todo: false, rvdrafts: true },
+        dismissedDrafts: {},
         open: {},
         focusDp: {},
         filter: 'all',
@@ -92,10 +80,9 @@ export default {
       cmdBar.append(segWrap, searchBox, cmdMeta);
       cmdEl.append(cmdTop, cmdBar);
 
-      const msgEl = div('al-msg');
-      msgEl.hidden = true;
-      const wakeTopEl = div('al-wake-top');
-      wakeTopEl.hidden = true;
+      const msgEl = div('al-msg'); msgEl.hidden = true;
+      const wakeTopEl = div('al-wake-top'); wakeTopEl.hidden = true;
+      const rvDraftsEl = div('al-rv-drafts'); rvDraftsEl.hidden = true;
       const secHeadEl = div('al-sec', '个股预警防线');
       const gridEl = div('al-grid');
       const recordsEl = div('al-records');
@@ -112,7 +99,7 @@ export default {
       const simBannerEl = div('al-msg', '⏳ 回放模拟预警 · 独立会话存储 · QQ 已隔离');
       simBannerEl.dataset.simReplayBanner = '1';
       simBannerEl.hidden = true;
-      wrap.append(simBannerEl, cmdEl, msgEl, wakeTopEl, secHeadEl, gridEl, recordsEl, scrimEl, drawerEl);
+      wrap.append(simBannerEl, cmdEl, msgEl, wakeTopEl, rvDraftsEl, secHeadEl, gridEl, recordsEl, scrimEl, drawerEl);
 
       function renderDrawer() {
         scrimEl.classList.toggle('is-open', st.formOpen);
@@ -322,6 +309,7 @@ export default {
         } else {
           wakeTopEl.hidden = true;
         }
+        renderReviewDraftsStrip(rvDraftsEl, st, replay);
       }
 
       function renderAll(redrawDrawer = true, keepMenu = false) {
@@ -483,6 +471,10 @@ export default {
             return '唤醒总开关已' + (on ? '开启（会叫醒夏天）' : '关闭（不会叫醒夏天）')
               + '（' + ((r.switch && r.switch.updated_at) || '') + '）';
           });
+          return;
+        }
+        if (act === 'rv-draft-fold' || act === 'rv-draft-ignore' || act === 'rv-draft-add') {
+          await handleReviewDraftAction(act, actEl, { st, container: rvDraftsEl, replay: isReplayMode(), runAction, post });
           return;
         }
         if (act === 'review') {

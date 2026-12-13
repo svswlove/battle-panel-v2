@@ -35,6 +35,7 @@
     "paper": true,
     "state": ["wake_switch", "engine_state"],
     "write": ["alert_plan"],
+    "outputs": ["review"],
     "jsonl": ["alert_flow", "wake_switch_audit"]
   },
   "config": {},

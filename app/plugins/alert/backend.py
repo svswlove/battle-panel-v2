@@ -448,6 +448,71 @@ def _todo_block(ctx: Any = None) -> Dict[str, Any]:
     }
 
 
+def _load_review_drafts(ctx: Any, raw_plans: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """读取日复盘 v2 产出的半自动盯盘草案（data/panel_v2/review/alert_drafts_latest.json）。
+    - 回放态一律返回 []（防前视穿越）；
+    - 自动过滤非法类型、超过 4 个自然日的陈旧草案、以及当前未关闭计划中已存在的同类同价条目；
+    - 硬截断 <= 3 条。
+    """
+    if _is_replay_ctx(ctx):
+        return []
+    reader = getattr(ctx, "output_read", None) if ctx is not None else None
+    if not callable(reader):
+        return []
+    try:
+        doc = reader("review", "alert_drafts_latest", default=None)
+    except Exception:  # noqa: BLE001
+        return []
+    if not isinstance(doc, dict):
+        return []
+    asof_s = str(doc.get("asof") or "").strip()
+    if asof_s:
+        try:
+            d_asof = datetime.strptime(asof_s[:10], "%Y-%m-%d").date()
+            if (datetime.now().date() - d_asof).days > 4:
+                return []
+        except ValueError:
+            pass
+    # 构建活跃计划去重键：(code, kind/type, value_round)
+    active_keys = set()
+    for p in raw_plans or []:
+        if not isinstance(p, dict):
+            continue
+        if str(p.get("state") or "") == AS.CLOSED or p.get("enabled") is False:
+            continue
+        terms = (p.get("condition") or {}).get("terms") or [{}]
+        t0 = terms[0] if terms and isinstance(terms[0], dict) else {}
+        c = str(t0.get("code") or p.get("code") or "").strip()
+        k = str(AS.kind_of(p) or "").upper()
+        v = t0.get("value")
+        vr = round(float(v), 4) if isinstance(v, (int, float)) else None
+        active_keys.add((c, k, vr))
+
+    out: List[Dict[str, Any]] = []
+    for item in (doc.get("drafts") or []):
+        if not isinstance(item, dict):
+            continue
+        atype = str(item.get("type") or "").strip().upper()
+        if atype not in AA.ALERT_TYPES:
+            continue
+        code = str(item.get("code") or "").strip()
+        if code.upper().endswith(".TI"):
+            continue
+        val = item.get("value") if item.get("value") is not None else item.get("threshold")
+        vr = round(float(val), 4) if isinstance(val, (int, float)) else None
+        if (code, atype, vr) in active_keys:
+            continue
+        rec = dict(item)
+        rec["type"] = atype
+        rec["type_cn"] = AA.TYPE_CN.get(atype, atype)
+        rec["value"] = val
+        rec.setdefault("asof", asof_s)
+        out.append(rec)
+        if len(out) >= 3:
+            break
+    return out
+
+
 def _notify_health(ctx: Any = None) -> Dict[str, Any]:
     """QQ 通道状态（只读）：经 ctx.notify_status() 取核心状态，失败不影响页面；回放态隔离。"""
     if _is_replay_ctx(ctx):
@@ -606,6 +671,7 @@ def register(ctx: Any) -> APIRouter:
                 "notify_origins": sorted(AS.NOTIFY_ORIGINS),
             },
             "todo": _todo_block(ctx),
+            "review_drafts": _load_review_drafts(ctx, raw_plans),
             "notify": _notify_health(ctx),
             "paths": {
                 "store": "sim:sandbox" if replay else (

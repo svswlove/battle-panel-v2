@@ -306,3 +306,98 @@ export function renderRecordsArea(data, { st, onToggleFold }) {
 
   return frag;
 }
+
+export function buildReviewDraftWriteBody(d) {
+  const body = {
+    action: 'add',
+    code: d.code || '',
+    name: d.name || d.code || '',
+    type: d.type,
+    value: d.value != null ? d.value : d.threshold,
+    ttl_days: d.ttl_days || 2,
+    note: d.note || '',
+    origin: 'review',
+    source: 'session',
+  };
+  if (d.line != null) body.line = d.line;
+  if (d.target != null) body.target = d.target;
+  if (d.dynamic != null) body.dynamic = d.dynamic;
+  return body;
+}
+
+export function renderReviewDraftsStrip(container, st, replay) {
+  container.textContent = '';
+  const list = ((st.data && st.data.review_drafts) || [])
+    .filter((d) => d && !st.dismissedDrafts[d.draft_id || (d.code + '|' + d.type)]);
+  if (replay || !list.length) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  const hd = div('al-rv-hd');
+  const ttl = div('al-rv-ttl', '📋 复盘盯盘草案（' + list.length + '）');
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'al-rv-btn';
+  toggleBtn.dataset.act = 'rv-draft-fold';
+  toggleBtn.textContent = st.folds.rvdrafts ? '收起' : '展开';
+  hd.append(ttl, toggleBtn);
+  container.append(hd);
+  if (!st.folds.rvdrafts) return;
+  const ul = div('al-rv-list');
+  list.forEach((d) => {
+    const did = d.draft_id || (d.code + '|' + d.type);
+    const row = div('al-rv-row');
+    const info = div('al-rv-info');
+    const main = div('al-rv-main');
+    main.append(
+      el('b', '', (d.name || d.code || '大盘') + (d.code ? ' (' + d.code + ')' : '')),
+      el('span', 'al-rv-rule', (d.type_cn || d.type) + (d.value != null ? ' ' + d.value : '') + ' · TTL ' + (d.ttl_days || 2) + '天')
+    );
+    info.append(main);
+    if (d.note) info.append(div('al-rv-note', d.note));
+    const ops = div('al-rv-ops');
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'al-rv-btn pri';
+    okBtn.dataset.act = 'rv-draft-add';
+    okBtn.dataset.did = did;
+    okBtn.textContent = '一键设预警';
+    const igBtn = document.createElement('button');
+    igBtn.type = 'button';
+    igBtn.className = 'al-rv-btn';
+    igBtn.dataset.act = 'rv-draft-ignore';
+    igBtn.dataset.did = did;
+    igBtn.textContent = '忽略';
+    ops.append(okBtn, igBtn);
+    row.append(info, ops);
+    ul.append(row);
+  });
+  container.append(ul);
+}
+
+export async function handleReviewDraftAction(act, actEl, { st, container, replay, runAction, post }) {
+  if (act === 'rv-draft-fold') {
+    st.folds.rvdrafts = !st.folds.rvdrafts;
+    renderReviewDraftsStrip(container, st, replay);
+    return true;
+  }
+  if (act === 'rv-draft-ignore') {
+    if (actEl.dataset.did) st.dismissedDrafts[actEl.dataset.did] = true;
+    renderReviewDraftsStrip(container, st, replay);
+    return true;
+  }
+  if (act === 'rv-draft-add') {
+    const d = ((st.data && st.data.review_drafts) || [])
+      .find((x) => (x.draft_id || (x.code + '|' + x.type)) === (actEl.dataset.did || ''));
+    if (!d) return true;
+    await runAction('加入复盘预警失败', async () => {
+      const r = await post(buildReviewDraftWriteBody(d));
+      if (!r || !r.ok) throw new Error((r && r.error) || '写入失败');
+      try { document.dispatchEvent(new CustomEvent('panel:toast', { detail: '✓ 已加入复盘预警：' + (d.name || d.code) })); } catch (e) { /* ignore */ }
+      return '已加入复盘预警：' + (d.name || d.code) + '（' + (d.type_cn || d.type) + '）';
+    });
+    return true;
+  }
+  return false;
+}

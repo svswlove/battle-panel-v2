@@ -1,17 +1,18 @@
-# review 插件契约（v0.2.0，只读 + 卡片）
+# review 插件契约（v0.4.0，只读 + 卡片 + 台账兑现带）
 
-**插件**：`app/plugins/review/`（id=`review`，v0.2.0）
-**挂载**：`backend.mount = "root"` → 完整路径 `/api/review.md`、`/api/review_chart.json`（与旧端同名；前端用绝对 `/api/` 前缀）
+**插件**：`app/plugins/review/`（id=`review`，v0.4.0）
+**挂载**：`backend.mount = "root"` → 完整路径 `/api/review.md`、`/api/review_six.json`、`/api/review_ledger.json`（前端用绝对 `/api/` 前缀）
 **安全边界**：只有 GET；不写任何文件、不连 QMT、不写 `data/panel`（`tools/cutover_gate.py` 静态扫描守着）。
-**数据源**：`夏天-activity/每日复盘/`（`ctx.text_dir("daily_review")`）+ 图表装配器在 core（`app/core/review_chart.py`）。
+**数据源**：`夏天-activity/每日复盘/`（`ctx.text_dir("daily_review")`）、只读 `data/panel/review_six_cells_*.json` 与只读 `data/panel/hyp_ledger.json`（含回放态防前视掩码）。
 
 ## 1. 端点
 
 | 端点 | 说明 |
 |---|---|
 | `GET /api/review.md?theme=&date=` | v6 正文：`{date, file, title, html, mtime_ns, charts{swimlane,track}, degraded, error, cache, theme}`（10 键） |
-| `GET /api/review.md?paper=1` | 纸面保真：上述 10 键 ∪ `{paper, masthead, css, footer}`（14 键，`paper:true`、`theme:"paper"`） |
-| `GET /api/review_chart.json?date=` | 图表模板 RV_DATA（`ok/meta/head/levels/index/amv/breadth/temp/turnover/sector/ladder/anomaly/sentiment/news/positions/gate/tomorrow/scenarios/gaps/md_quotes/file/mtime_ns/cache`） |
+| `GET /api/review.md?paper=1` | 纸面保真：上述 10 键 ∪ `{paper, masthead, css, footer}`（14 键，`paper:true`、`theme:"paper"`；支持 `rvp-hero` / `rv-kpi-bar` / `rv-seesaw` / `t-etf`+`rvp-tiers` / `rvp-ledger` 六大视觉组件） |
+| `GET /api/review_six.json?date=` | 复盘六格只读产物（旧 `review_chart.json` 已于第三阶段整链退役） |
+| `GET /api/review_ledger.json?date=` | 近 30 日判断台账兑现摘要（命中率、pending 与当日核销；回放态按水线掩码未来核销防前视） |
 
 - 无 MD / 指定日期不存在 → 404；渲染降级 → `degraded:true` + 保留上一份成功内容；纸面「有文件但渲染不出」→ 502。
 - 返回键与旧端逐字一致（`docs/misc_samples/keys_expected.json`）。
@@ -23,7 +24,9 @@
 
 | 项 | 约定 |
 |---|---|
-| 三视图 | 图表 / 纸面 / 文档（胶囊切换）；每视图保留旧端同一条自动降级链 |
+| 三视图 | 纸面 / 文档 / 六格（胶囊切换）；纸面自动降级链：纸面 → v6 |
+| 台账兑现带 | 头部下方异步拉取 `/api/review_ledger.json` 渲染可折叠 30 日命中率带，附 `alert.main` / `sim.main` 跨卡跳转按钮 |
+| 个股点击直连 | 表格中 `[data-open-kline]` 点击透传当前复盘日 `intradayDate` 派发 `panel:open-kline` 打开当日历史分时 + 日线 |
 | 降级链 | 图表视图：图表 → 纸面 → v6；纸面视图：纸面 → v6；文档视图：仅 v6。回退时卡上一行提示「已自动回退到「X」：原因」 |
 | 图表视图 | `GET /api/review_chart.json`，成功判据 = `ok===true && head && meta`（旧 7822 同口径）；渲染走 `window.RVC.render(D, mount, mode)` |
 | 组件库 | 复用旧仓 `review_chart.js`（同源静态 `/legacy/review_chart.js`），懒加载一次；**3s 超时兜底**（脚本既不 load 也不 error 时按不可用处理，避免卡片永久空白） |

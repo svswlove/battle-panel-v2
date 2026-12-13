@@ -182,10 +182,21 @@ def _read_json_ro(path: Path | None) -> Any:
     if path is None:
         return None
     try:
-        if not path.is_file():
-            return None
-        raw = path.read_text(encoding="utf-8")
-        return json.loads(raw) if raw.strip() else None
+        if path.is_file():
+            if path.suffix == ".gz":
+                import gzip  # noqa: PLC0415
+                with gzip.open(path, "rt", encoding="utf-8") as fh:
+                    raw = fh.read()
+            else:
+                raw = path.read_text(encoding="utf-8")
+            return json.loads(raw) if raw.strip() else None
+        gz_path = Path(str(path) + ".gz")
+        if gz_path.is_file():
+            import gzip  # noqa: PLC0415
+            with gzip.open(gz_path, "rt", encoding="utf-8") as fh:
+                raw = fh.read()
+            return json.loads(raw) if raw.strip() else None
+        return None
     except (OSError, ValueError):
         return None
 
