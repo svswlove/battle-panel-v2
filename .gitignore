@@ -33,6 +33,11 @@ shell/PanelShell/obj/
 [Rr]elease/
 *.user
 
+# ---- 桌面管家（Go）构建产物 ----
+desktop/dist/
+desktop/*.exe
+desktop/*.syso
+
 # ---- Node ----
 node_modules/
 package-lock.json
@@ -50,3 +55,6 @@ desktop.ini
 tools/data_sources/_out/
 *.cah
 *.blob
+
+# ---- 本地私有插件（不进公开仓）----
+/app/plugins/perfect_chart/

@@ -1,0 +1,695 @@
+// 职责：本地反代网关 + /setup 引导页托管 + /api/launcher/* 控制面 API（严格 Host + X-Launcher-Token 防 CSRF）+ POST /api/shell/restart 拦截 + 休眠唤醒过渡页。
+// 上游：main.go 启动监听 127.0.0.1:<8810..8819>；WebView2 窗口与外部浏览器访问本网关。
+// 下游：将 /v2/*、/api/*、/_plugins/* 反向代理到受管 Python uvicorn 端口，绝不触发旧 restart_8810.ps1。
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const wakingPageHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="2">
+<title>正在唤醒作战面板内核…</title>
+<style>
+  html,body{margin:0;height:100%;background:#0f1218;color:#e6edf7;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center}
+  .card{width:420px;padding:32px;border-radius:18px;background:rgba(24,29,40,0.88);border:1px solid rgba(138,180,248,0.22);box-shadow:0 24px 60px rgba(0,0,0,0.55);text-align:center}
+  .spinner{width:40px;height:40px;margin:0 auto 18px;border:3px solid rgba(138,180,248,0.2);border-top-color:#8ab4f8;border-radius:50%;animation:spin .9s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  h1{font-size:18px;margin:0 0 10px;font-weight:600}
+  p{font-size:13px;color:#9aa8bf;margin:0;line-height:1.6}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="spinner"></div>
+    <h1>正在唤醒作战面板内核…</h1>
+    <p>闲时休眠已为您节省内存，正在秒级拉起本地分析引擎，通常需要 2–4 秒，页面将自动进入。</p>
+  </div>
+</body>
+</html>`
+
+func GenerateSessionToken() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+type GatewayServer struct {
+	rt  *AppRuntime
+	srv *http.Server
+}
+
+func NewGatewayServer(rt *AppRuntime) *GatewayServer {
+	g := &GatewayServer{rt: rt}
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/setup", g.handleSetupPage)
+	mux.HandleFunc("/api/launcher/status", g.handleStatus)
+	mux.HandleFunc("/api/launcher/diag", g.handleDiagCard)
+	mux.HandleFunc("/api/launcher/demo", g.handleDemo)
+	mux.HandleFunc("/api/launcher/select-dir", g.handleSelectDir)
+	mux.HandleFunc("/api/launcher/pick-dir", g.handlePickDirDialog)
+	mux.HandleFunc("/api/launcher/init", g.handleInit)
+	mux.HandleFunc("/api/launcher/daily", g.handleDaily)
+	mux.HandleFunc("/api/launcher/progress", g.handleProgress)
+	mux.HandleFunc("/api/launcher/ths-key/verify", g.handleTHSKeyVerify)
+	mux.HandleFunc("/api/launcher/ths-key/clear", g.handleTHSKeyClear)
+	mux.HandleFunc("/api/launcher/prefs", g.handlePrefs)
+	mux.HandleFunc("/api/launcher/update/check", g.handleUpdateCheck)
+	mux.HandleFunc("/api/launcher/update/upload", g.handleUpdateUpload)
+	mux.HandleFunc("/api/launcher/update/rollback", g.handleUpdateRollback)
+	mux.HandleFunc("/api/launcher/open-panel", g.handleOpenPanel)
+	mux.HandleFunc("/api/launcher/open-external", g.handleOpenExternal)
+	mux.HandleFunc("/api/launcher/skill-prompt", g.handleSkillPrompt)
+	mux.HandleFunc("/api/shell/restart", g.handleShellRestartIntercept)
+	mux.HandleFunc("/", g.handleProxy)
+
+	g.srv = &http.Server{
+		Addr:              fmt.Sprintf("127.0.0.1:%d", rt.GatewayPort),
+		Handler:           g.hostGuard(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return g
+}
+
+func (g *GatewayServer) Start() error {
+	ln, err := net.Listen("tcp", g.srv.Addr)
+	if err != nil {
+		return err
+	}
+	go func() {
+		_ = g.srv.Serve(ln)
+	}()
+	return nil
+}
+
+func (g *GatewayServer) Shutdown(ctx context.Context) error {
+	return g.srv.Shutdown(ctx)
+}
+
+// hostGuard 强制校验 Host 头为本机回环地址，防止 DNS Rebinding 攻击。
+func (g *GatewayServer) hostGuard(next http.Handler) http.Handler {
+	allowed1 := fmt.Sprintf("127.0.0.1:%d", g.rt.GatewayPort)
+	allowed2 := fmt.Sprintf("localhost:%d", g.rt.GatewayPort)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower(strings.TrimSpace(r.Host))
+		if host != allowed1 && host != allowed2 && host != "127.0.0.1" && host != "localhost" {
+			http.Error(w, "Forbidden Host", http.StatusForbidden)
+			return
+		}
+		g.rt.TouchActivity()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func drainSmallBody(r *http.Request) {
+	if r != nil && r.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 64*1024))
+	}
+}
+
+func (g *GatewayServer) requireLauncherToken(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		drainSmallBody(r)
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return false
+	}
+	tok := strings.TrimSpace(r.Header.Get("X-Launcher-Token"))
+	if tok == "" || tok != g.rt.SessionToken {
+		drainSmallBody(r)
+		writeJSONResp(w, http.StatusForbidden, map[string]any{"ok": false, "error": "invalid launcher token"})
+		return false
+	}
+	return true
+}
+
+func writeJSONResp(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (g *GatewayServer) handleSetupPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	html := strings.ReplaceAll(setupPageHTML, "__LAUNCHER_TOKEN__", g.rt.SessionToken)
+	_, _ = io.WriteString(w, html)
+}
+
+func (g *GatewayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
+	g.rt.SyncExternalConfigIfChanged()
+	diag := g.rt.BuildDiagSnapshot()
+	if r.URL.Query().Get("diag") == "1" {
+		writeJSONResp(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"diag": diag,
+			"card": BuildSanitizedDiagCard(diag),
+		})
+		return
+	}
+	cfg, _ := g.rt.GetConfig()
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"diag":     diag,
+		"progress": g.rt.GetTaskProgress(),
+		"prefs": map[string]any{
+			"idle_sleep_enabled":   cfg.IdleSleepEnabled,
+			"auto_check_update":    cfg.AutoCheckUpdate,
+			"auto_update_on_start": cfg.AutoUpdateOnStart,
+			"auto_daily_update":    cfg.AutoDailyUpdate,
+			"auto_open_window":     cfg.AutoOpenWindow,
+			"autostart":            cfg.Autostart,
+		},
+	})
+}
+
+func (g *GatewayServer) handleDiagCard(w http.ResponseWriter, r *http.Request) {
+	diag := g.rt.BuildDiagSnapshot()
+	card := BuildSanitizedDiagCard(diag)
+	if r.Method == http.MethodPost {
+		if !g.requireLauncherToken(w, r) {
+			return
+		}
+		drainSmallBody(r)
+		_ = CopyTextToClipboard(card)
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"card": card,
+		"diag": diag,
+	})
+}
+
+func (g *GatewayServer) handleDemo(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	if err := g.rt.RunSeedDemo(); err != nil {
+		writeJSONResp(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "message": "已启动 3 秒 DEMO 构建"})
+}
+
+func (g *GatewayServer) handlePickDirDialog(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	picked, err := PickFolderDialog("请选择作战面板数据包目录（包含 data/ 或 *.db）")
+	if err != nil || strings.TrimSpace(picked) == "" {
+		writeJSONResp(w, http.StatusOK, map[string]any{"ok": false, "cancelled": true})
+		return
+	}
+	wsDir, dataDir, ok := ResolveSelectedDataDir(picked)
+	if !ok {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "所选目录未识别到 data/ 或核心数据库，请选择包含 data/ 的工作区目录或直接选择 data 目录",
+		})
+		return
+	}
+	_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
+		c.Mode = "REAL"
+		c.WorkspaceDir = wsDir
+		c.DataDir = dataDir
+	})
+	g.rt.StartBackendAsync()
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "已绑定数据包目录并正在启动面板内核",
+	})
+}
+
+func (g *GatewayServer) handleSelectDir(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式错误"})
+		return
+	}
+	wsDir, dataDir, ok := ResolveSelectedDataDir(req.Path)
+	if !ok {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "未识别到有效数据包目录（需包含 data/ 子目录或 panel/ / amv_board.db）",
+		})
+		return
+	}
+	_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
+		c.Mode = "REAL"
+		c.WorkspaceDir = wsDir
+		c.DataDir = dataDir
+	})
+	g.rt.StartBackendAsync()
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "message": "数据包目录已绑定，正在启动面板"})
+}
+
+func (g *GatewayServer) handleInit(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req struct {
+		AllowELTDX128   bool `json:"allow_eltdx_128"`
+		AllowSkipBoards bool `json:"allow_skip_boards"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
+	dec, err := g.rt.RunDailyUpdate(true, false, req.AllowSkipBoards, req.AllowELTDX128)
+	if err != nil {
+		writeJSONResp(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !dec.Allowed {
+		writeJSONResp(w, http.StatusPreconditionRequired, map[string]any{
+			"ok":       false,
+			"decision": dec,
+			"error":    dec.Reason,
+		})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "decision": dec})
+}
+
+func (g *GatewayServer) handleDaily(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req struct {
+		AllowELTDX128   bool `json:"allow_eltdx_128"`
+		AllowSkipBoards bool `json:"allow_skip_boards"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
+	dec, err := g.rt.RunDailyUpdate(false, false, req.AllowSkipBoards, req.AllowELTDX128)
+	if err != nil {
+		writeJSONResp(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !dec.Allowed {
+		writeJSONResp(w, http.StatusPreconditionRequired, map[string]any{
+			"ok":       false,
+			"decision": dec,
+			"error":    dec.Reason,
+		})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "decision": dec})
+}
+
+func (g *GatewayServer) handleProgress(w http.ResponseWriter, r *http.Request) {
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"progress": g.rt.GetTaskProgress(),
+		"state":    g.rt.State(),
+	})
+}
+
+func (g *GatewayServer) handleTHSKeyVerify(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req struct {
+		APIKey   string `json:"api_key"`
+		SaveOnly bool   `json:"save_only"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式错误"})
+		return
+	}
+	key := strings.TrimSpace(req.APIKey)
+	if key == "" {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请输入同花顺扶摇 API Key"})
+		return
+	}
+	res := VerifyTHSKey(r.Context(), key)
+	g.rt.SetTHSLastEnum(res.StateEnum)
+
+	if res.OK {
+		if err := SaveTHSKey(g.rt.Root, key); err != nil {
+			writeJSONResp(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "DPAPI 加密保存失败: " + err.Error()})
+			return
+		}
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":     res.OK,
+		"saved":  res.OK,
+		"result": res,
+	})
+}
+
+func (g *GatewayServer) handleTHSKeyClear(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	if err := ClearTHSKey(g.rt.Root); err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	g.rt.SetTHSLastEnum("NOT_SET")
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "message": "已安全清除加密保存的同花顺 API Key"})
+}
+
+func (g *GatewayServer) handlePrefs(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req map[string]bool
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "参数错误"})
+		return
+	}
+	err := g.rt.UpdateConfig(func(c *LauncherConfig) {
+		if v, ok := req["idle_sleep_enabled"]; ok {
+			c.IdleSleepEnabled = v
+		}
+		if v, ok := req["auto_check_update"]; ok {
+			c.AutoCheckUpdate = v
+		}
+		if v, ok := req["auto_update_on_start"]; ok {
+			c.AutoUpdateOnStart = v
+		}
+		if v, ok := req["auto_daily_update"]; ok {
+			c.AutoDailyUpdate = v
+		}
+		if v, ok := req["auto_open_window"]; ok {
+			c.AutoOpenWindow = v
+		}
+		if v, ok := req["autostart"]; ok {
+			if SetAutostart(v) == nil {
+				c.Autostart = v
+			}
+		}
+	})
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (g *GatewayServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	cfg, _ := g.rt.GetConfig()
+	m, src, err := FetchLatestManifest(r.Context(), cfg.UpdateSources)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	hasNew := m.Version != "" && m.Version != cfg.CurrentAppVersion
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"has_new":  hasNew,
+		"source":   src,
+		"manifest": m,
+	})
+}
+
+func (g *GatewayServer) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "上传补丁包解析失败"})
+		return
+	}
+	file, _, err := r.FormFile("patch")
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少 patch 文件字段"})
+		return
+	}
+	defer file.Close()
+
+	dlDir := filepath.Join(g.rt.Root, "state", "downloads")
+	_ = os.MkdirAll(dlDir, 0o755)
+	tmpZip := filepath.Join(dlDir, fmt.Sprintf("offline_%d.zip", time.Now().UnixNano()))
+	out, err := os.Create(tmpZip)
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	_, copyErr := io.Copy(out, io.LimitReader(file, 30<<20))
+	_ = out.Close()
+	defer os.Remove(tmpZip)
+	if copyErr != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": copyErr.Error()})
+		return
+	}
+
+	cfg, _ := g.rt.GetConfig()
+	err = ApplyPatchAtomic(
+		g.rt.Root, tmpZip, nil, cfg.TrustedPublicKey, true,
+		func() { g.rt.StopBackend(false) },
+		func(t time.Duration) error { return g.rt.EnsureBackendRunning(t) },
+	)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "message": "离线补丁已原子替换并通过 10 秒健康检查"})
+}
+
+func (g *GatewayServer) handleUpdateRollback(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	err := RollbackToPrevApp(
+		g.rt.Root,
+		func() { g.rt.StopBackend(false) },
+		func(t time.Duration) error { return g.rt.EnsureBackendRunning(t) },
+	)
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "message": "已成功回退到上一版本"})
+}
+
+func (g *GatewayServer) handleOpenPanel(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	cfg, paths := g.rt.GetConfig()
+	if strings.TrimSpace(cfg.Mode) == "" {
+		h := DetectDataHealth(paths, cfg)
+		if h.State != "missing" {
+			_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
+				c.Mode = "REAL"
+			})
+		}
+	}
+	g.rt.StartBackendAsync()
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "url": fmt.Sprintf("http://127.0.0.1:%d/v2/", g.rt.GatewayPort)})
+}
+
+// handleSkillPrompt 生成带真实本地路径的渐进式 Skill 提示词（支持 kind="install" | "migrate_data"，仅限带 X-Launcher-Token 的本地 /setup 页面调用）。
+func (g *GatewayServer) handleSkillPrompt(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"`
+		Copy bool   `json:"copy"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4*1024)).Decode(&req)
+	kind := strings.TrimSpace(req.Kind)
+	if kind == "" {
+		kind = "install"
+	}
+
+	cfg, paths := g.rt.GetConfig()
+	skillDir := filepath.Join(paths.AppDir, "examples", "agent_skills", "battle-panel")
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	if !fileExistsNonEmpty(skillPath) {
+		altDir := filepath.Join(g.rt.Root, "examples", "agent_skills", "battle-panel")
+		altSkill := filepath.Join(altDir, "SKILL.md")
+		if fileExistsNonEmpty(altSkill) {
+			skillDir = altDir
+			skillPath = altSkill
+		}
+	}
+	wsDir := paths.WorkspaceDir
+	dataDir := paths.DataDir
+	if strings.EqualFold(cfg.Mode, "DEMO") {
+		realCfg := cfg
+		realCfg.Mode = "REAL"
+		realPaths := ResolvePortablePaths(g.rt.Root, &realCfg)
+		wsDir = realPaths.WorkspaceDir
+		dataDir = realPaths.DataDir
+	}
+
+	var prompt string
+	if kind == "migrate_data" {
+		migrateRefPath := filepath.Join(skillDir, "references", "migrate-old-data.md")
+		targetDataDir := filepath.Join(g.rt.Root, "data")
+		launcherCfgPath := ConfigFilePath(g.rt.Root)
+		prompt = strings.Join([]string{
+			"我电脑里之前用 AI Agent 部署过旧版作战面板（panel-v2），但我找不到当时的数据包落在哪个文件夹了。",
+			"请先读取我当前新版 BattlePanel 桌面版内置的渐进式技能入口与老数据迁移规范：",
+			"1) " + skillPath,
+			"2) " + migrateRefPath,
+			"",
+			"请按规范帮我在电脑常见目录中自动搜索旧版真实行情数据库（amv_board.db / track_pool.db，严格排除当前目录的 state\\demo_ws 演示小库），找到后按非破坏性方式安全迁移/绑定到我当前的新版便携目录，并运行一次 bootstrap_standalone.py --offline 完成底座自愈：",
+			"- 当前新版便携根目录：" + g.rt.Root,
+			"- 推荐目标数据目录：" + targetDataDir,
+			"- 桌面管家配置文件：" + launcherCfgPath,
+			"",
+			"顺便把 battle-panel 技能一并自动安装到你的本地技能库，完成后告诉我找到的旧数据路径、总大小和最新交易日即可！",
+		}, "\n")
+	} else {
+		prompt = strings.Join([]string{
+			"请读取我本地 BattlePanel 作战面板内置的渐进式 Skill 入口文件：",
+			skillPath,
+			"",
+			"请按文件中的「自动安装与工作区绑定 SOP」，将该 battle-panel 技能目录（含 SKILL.md 与 references/）完整安装到你的本地技能库，并写入 workspace.json 绑定我的作战面板目录：",
+			"- 工作区目录：" + wsDir,
+			"- 数据目录：" + dataDir,
+			"",
+			"安装完成后告诉我一声，并简要确认当前 data/panel/ 下最新交易日的数据状态即可（遵循渐进式披露，后续我说「写今天复盘」「接入我的复盘」或「更新概念追踪」时再按需读取对应 reference 执行）。",
+		}, "\n")
+	}
+
+	copied := false
+	if req.Copy {
+		if err := CopyTextToClipboard(prompt); err == nil {
+			copied = true
+		}
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"kind":          kind,
+		"prompt":        prompt,
+		"skill_path":    skillPath,
+		"workspace_dir": wsDir,
+		"data_dir":      dataDir,
+		"copied":        copied,
+	})
+}
+
+// isAllowedExternalURL 严格白名单校验外部链接（仅放行同花顺扶摇平台与本仓库地址）。
+func isAllowedExternalURL(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "fuyao.aicubes.cn" {
+		return u.String(), true
+	}
+	if host == "github.com" && (u.Path == "/svswlove/battle-panel-v2" || strings.HasPrefix(u.Path, "/svswlove/battle-panel-v2/")) {
+		return u.String(), true
+	}
+	return "", false
+}
+
+func (g *GatewayServer) handleOpenExternal(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024)).Decode(&req); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式错误"})
+		return
+	}
+	safeURL, ok := isAllowedExternalURL(req.URL)
+	if !ok {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "安全策略拦截：仅允许打开官方白名单链接"})
+		return
+	}
+	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", safeURL).Start()
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
+}
+
+// handleShellRestartIntercept 显式拦截 POST /api/shell/restart，改为优雅重启受管 Python，不触发旧 restart_8810.ps1。
+func (g *GatewayServer) handleShellRestartIntercept(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		drainSmallBody(r)
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	drainSmallBody(r)
+	go func() {
+		_ = g.rt.RestartBackend(15 * time.Second)
+	}()
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"managed": "battlepanel-desktop",
+		"message": "已由桌面管家接管并优雅重启本地面板内核",
+	})
+}
+
+func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
+	// 根路径智能分流：首次未完成引导或数据缺失则跳 /setup，否则跳 /v2/
+	if r.URL.Path == "/" {
+		cfg, paths := g.rt.GetConfig()
+		h := DetectDataHealth(paths, cfg)
+		if h.State == "missing" || strings.TrimSpace(cfg.Mode) == "" {
+			http.Redirect(w, r, "/setup", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, "/v2/", http.StatusFound)
+		return
+	}
+
+	g.rt.activeConns.Add(1)
+	defer g.rt.activeConns.Add(-1)
+
+	state := g.rt.State()
+	backendPort := g.rt.GetBackendPort()
+
+	if state != StateRunning || backendPort <= 0 {
+		g.rt.StartBackendAsync()
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_plugins/") {
+			writeJSONResp(w, http.StatusServiceUnavailable, map[string]any{
+				"ok":     false,
+				"waking": true,
+				"detail": "正在唤醒作战面板内核，请稍候…",
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, wakingPageHTML)
+		return
+	}
+
+	target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", backendPort))
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
+		g.rt.StartBackendAsync()
+		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		rw.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(rw, wakingPageHTML)
+	}
+	proxy.ServeHTTP(w, r)
+}

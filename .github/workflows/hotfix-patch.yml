@@ -1,0 +1,112 @@
+name: hotfix-patch
+
+# 高频滚动热更通道（一天 10+ 版不刷屏正式 Release 列表）
+# 每次推送 main 必须先过全量 pytest 守门，通过后打包约 1.5~2MB 的 patch-latest.zip
+# 与 version.json，覆盖上传到固定预发布标签 hotfix-latest。
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish-hotfix:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+      PANEL_V2_WS: ${{ github.workspace }}
+      PANEL_V2_OUT_DIR: ${{ github.workspace }}/data/panel_v2
+      PANEL_V2_PAPER_DIR: ${{ github.workspace }}/data/panel_v2/paper
+      PANEL_V2_NOTIFY_DISABLE: "1"
+      PANEL_V2_PREWARM: "0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Gate - pytest (app & tools)
+        shell: pwsh
+        run: python -m pytest app tools -q
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache: true
+          cache-dependency-path: desktop/go.sum
+
+      - name: Build hotfix patch (patch-latest.zip + version.json)
+        shell: powershell
+        env:
+          BATTLE_PANEL_SIGN_KEY: ${{ secrets.BATTLE_PANEL_SIGN_KEY }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "hotfix-out"
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $ts = (Get-Date).ToUniversalTime().ToString("yyyyMMdd.HHmmss")
+          $patchVer = "hotfix-$ts-$shortSha"
+          & ".\desktop\scripts\build_patch.ps1" `
+            -OutDir $outDir `
+            -Version $patchVer `
+            -Repo "$env:GITHUB_REPOSITORY" `
+            -ReleaseTag "hotfix-latest"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish rolling prerelease (hotfix-latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "hotfix-out"
+          $zipPath = Join-Path $outDir "patch-latest.zip"
+          $verPath = Join-Path $outDir "version.json"
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $utcNow = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss UTC")
+          $notes = "Rolling hotfix patch built from commit ``$shortSha`` at $utcNow.`n`n- Download ``patch-latest.zip`` for offline import, or use in-app tray updater.`n- This rolling prerelease is overwritten automatically on ``main`` pushes."
+
+          $exists = $true
+          gh release view hotfix-latest *> $null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+
+          if (-not $exists) {
+            gh release create hotfix-latest `
+              $zipPath $verPath `
+              --prerelease `
+              --target "$env:GITHUB_SHA" `
+              --title "Hotfix Rolling Patch (latest)" `
+              --notes $notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release upload hotfix-latest $zipPath $verPath --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit hotfix-latest `
+              --prerelease `
+              --target "$env:GITHUB_SHA" `
+              --notes $notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
