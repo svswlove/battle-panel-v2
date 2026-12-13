@@ -55,7 +55,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const LC = getLC();
   if (!containerEl || !LC || typeof LC.createChart !== 'function') {
     const noop = () => {};
-    return { setData: noop, setBg: noop, setChipDailyData: noop, resetTugPos: noop, setTrades: noop, setXdxr: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, setTimeFormatter: noop, setAnchorDate: noop, toggleAlertLine: noop, applyTheme: noop, fitDefaultBars: noop, resetView: noop, resize: noop, getRightAxisWidth: () => 68, getIndicatorsAt: () => null, getLastPrice: () => null, priceAtY: () => null, yOfPrice: () => null, timeAtX: () => null, getLcHandle: () => ({ chart: null, candleSeries: null, bars: [], containerEl }), destroy: noop };
+    return { setData: noop, setBg: noop, setChipDailyData: noop, resetTugPos: noop, setTrades: noop, setXdxr: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, setTimeFormatter: noop, setAnchorDate: noop, toggleAlertLine: noop, applyTheme: noop, fitDefaultBars: noop, resetView: noop, resize: noop, getRightAxisWidth: () => 68, getIndicatorsAt: () => null, getLastPrice: () => null, priceAtY: () => null, yOfPrice: () => null, timeAtX: () => null, getLcHandle: () => ({ chart: null, candleSeries: null, bars: [], containerEl }), destroy: noop };
   }
 
   let pal = readPalette(doc); let destroyed = false; let kd = [];
@@ -438,16 +438,13 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     syncHelperPrim();
   }
 
+  const canDragHit = (h) => !!(h && !h.locked && (h.raw?.draggable !== undefined ? h.raw.draggable : h.kind === 'cost'));
   chart.subscribeCrosshairMove((param) => {
     if (destroyed) return;
-    if (!param || param.time == null || !param.point) {
-      helperPrim.setHover(null); cb.onHelperLineHover?.(null);
-      redrawDailyChips(null); syncSubLeg(null); tugW.setTip(null);
-      if (typeof cb.onCrosshair === 'function') cb.onCrosshair(null);
-      return;
-    }
-    const hHit = helperPrim.hitTest(param.point.y, 7);
+    const hHit = (param && param.point) ? helperPrim.hitTest(param.point.y, 7, param.point.x) : null;
+    if (containerEl.style) containerEl.style.cursor = canDragHit(hHit) ? 'ns-resize' : '';
     helperPrim.setHover(hHit ? hHit.id : null); cb.onHelperLineHover?.(hHit);
+    if (!param || param.time == null || !param.point) { redrawDailyChips(null); syncSubLeg(null); tugW.setTip(null); cb.onCrosshair?.(null); return; }
     const idx = idxByTime[param.time]; const bar = barsByTime[param.time]; redrawDailyChips(idx); syncSubLeg(idx);
     const bgCfg = settingsOf().bg || {}, cl = (bgCfg.on && bgCfg.anchors !== false && paneSolo < 0 && lastInd?.bullBear?.tug?.[idx]) ? lastInd.bullBear.tug[idx].climax : null;
     const dotY = (cl && bar) ? (sCandle.priceToCoordinate(cl.dir > 0 ? bar.low : bar.high) + (cl.dir > 0 ? 6.5 : -6.5)) : null;
@@ -500,10 +497,10 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const onCtxMenu = (e) => { e.preventDefault(); e.stopPropagation(); if (!rmLastWasDrag && typeof cb.onRightClick === 'function') cb.onRightClick(Object.assign(pickPoint(e), { event: e })); };
   const onPtrDown = (e) => {
     if (e.button === 0) {
-      if (!isUiTarget(e.target) && !(typeof cb.isDrawingActive === 'function' && cb.isDrawingActive()) && paneHit(e.clientY).idx === 0 && typeof cb.onCostLinePointerDown === 'function') {
-        const yRel = e.clientY - containerEl.getBoundingClientRect().top;
-        const hHit = helperPrim.hitTest(yRel, 7);
-        if (hHit && hHit.kind === 'cost' && cb.onCostLinePointerDown(e, hHit)) { e.preventDefault(); e.stopPropagation(); lDown = null; return; }
+      const lineDown = cb.onHelperLinePointerDown || cb.onCostLinePointerDown;
+      if (!isUiTarget(e.target) && !(typeof cb.isDrawingActive === 'function' && cb.isDrawingActive()) && paneHit(e.clientY).idx === 0 && typeof lineDown === 'function') {
+        const rect = containerEl.getBoundingClientRect(), hHit = helperPrim.hitTest(e.clientY - rect.top, 7, e.clientX - rect.left);
+        if (canDragHit(hHit) && lineDown(e, hHit)) { e.preventDefault(); e.stopPropagation(); lDown = null; return; }
       }
       lDown = isUiTarget(e.target) ? null : { x: e.clientX, y: e.clientY }; if (rmCommitted && typeof cb.onRangeDrag === 'function') { rmCommitted = false; cb.onRangeDrag({ phase: 'clear' }); } return;
     }
@@ -581,6 +578,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     toggleAlertLine(dpId, force) { if (!dpId) return; const k = String(dpId); alertOpenMap[k] = typeof force === 'boolean' ? force : (alertOpenMap[k] === false); syncHelperPrim(); },
     resetView() { fitDefaultBars(); }, getIndicatorsAt: (idx) => buildCandleHudIndicators(lastInd, idx), getLastPrice: () => (kd.length ? kd[kd.length - 1].close : null), priceAtY: (y) => (sCandle ? sCandle.coordinateToPrice(y) : null),
     yOfPrice: (p) => (sCandle ? sCandle.priceToCoordinate(p) : null), timeAtX: (x) => (chart ? chart.timeScale().coordinateToTime(x) : null),
+    hitTestHelper: (y, x) => helperPrim.hitTest(y, 8, x),
     getLcHandle: () => ({ chart, candleSeries: sCandle, bars: kd, containerEl }),
     destroy() {
       if (destroyed) return;

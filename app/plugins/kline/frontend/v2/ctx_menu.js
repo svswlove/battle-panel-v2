@@ -6,6 +6,7 @@
 import { COLORS as LAB_COLORS, SHAPES as LAB_SHAPES, SHAPE_LABEL } from '../labels.js?v=0.9.72';
 import { isIntradayPeriod } from './store.js?v=0.9.72';
 import { formatDeltaPct } from './overlay_lines.js?v=0.9.72';
+import { describeAuxLockHint, isHelperLineLocked, readAuxLock } from './helper_line_drag.js?v=0.9.72';
 
 const CTX_ID = 'klv2-ctxmenu';
 const HOVER_OPEN_MS = 88;
@@ -107,7 +108,8 @@ export function buildContextMenuTree(ctx) {
   const lastPx = Number(ctx.lastPrice) > 0 ? Number(ctx.lastPrice) : null;
   const deltaTxt = (pv && lastPx) ? formatDeltaPct(Number(pv), lastPx) : '';
   const alerts = Array.isArray(ctx.alerts) ? ctx.alerts : [];
-  const aux = readAuxFlags(s);
+  const aux = readAuxFlags(s), lock = readAuxLock(s), lockHint = describeAuxLockHint(s);
+  const hitLine = (ctx.hitLine && typeof ctx.hitLine === 'object') ? ctx.hitLine : null;
   const policy = ctx.chromePolicy || {};
   const hideWatch = !!(policy.hideWatch || policy.blindMask);
   const inWatch = !!(s.code && ctx.watchSet && ctx.watchSet.has(s.code));
@@ -144,6 +146,7 @@ export function buildContextMenuTree(ctx) {
   const alertChildren = [
     { act: 'alert_add', label: '突破 ' + pText, hint: '涨到提醒', data: { type: 'PRICE_ABOVE', price: pv || '' }, disabled: !pv },
     { act: 'alert_add', label: '跌破 ' + pText, hint: '跌到提醒', data: { type: 'PRICE_BELOW', price: pv || '' }, disabled: !pv },
+    { act: 'alert_drag', label: '↕ 拖动微调设预警…', hint: '画布拖线', data: { price: pv || '' }, disabled: !pv },
   ];
   if (!intra) {
     alertChildren.push(
@@ -197,8 +200,17 @@ export function buildContextMenuTree(ctx) {
     { act: 'draw_clear', label: '清除本票画线', cls: 'is-danger', disabled: intra },
   );
 
-  // 第 3 组 · 交易与辅助线（高频显隐开关）
+  // 第 3 组 · 交易与辅助线（全局/按类防误触锁 + 高频显隐开关）
+  const lockCatChildren = [
+    { act: 'aux_lock_cat', label: '锁定价格预警线', checked: !!(lock.all || lock.alert), data: { cat: 'alert' }, keepOpen: true },
+    { act: 'aux_lock_cat', label: '锁定持仓成本线', checked: !!(lock.all || lock.cost), data: { cat: 'cost' }, keepOpen: true },
+    { act: 'aux_lock_cat', label: '锁定委托挂单线', checked: !!(lock.all || lock.order), data: { cat: 'order' }, keepOpen: true },
+    { act: 'aux_lock_cat', label: '锁定止盈止损线', checked: !!(lock.all || lock.tpsl), data: { cat: 'tpsl' }, keepOpen: true },
+  ];
   const auxChildren = [
+    { act: 'aux_lock_all', label: '🔒 锁定全部辅助线', checked: lock.all, hint: '防误触', keepOpen: true },
+    { id: 'aux_lock_cat', label: '按类锁定辅助线', children: lockCatChildren },
+    { sep: true },
     { act: 'aux_toggle', label: '持仓成本线', checked: aux.cost, data: { aux: 'cost' }, keepOpen: true },
     { act: 'aux_toggle', label: '委托挂单线', checked: aux.order, data: { aux: 'order' }, keepOpen: true },
     { act: 'aux_toggle', label: '止盈止损线', checked: aux.tpsl, data: { aux: 'tpsl' }, keepOpen: true },
@@ -214,14 +226,29 @@ export function buildContextMenuTree(ctx) {
     },
   ];
 
-  // 第 4 组 · 视图与设置
-  const items = [
+  // 顶部辅助线上下文专属分组（命中任意辅助线或右缘药丸时置顶显示）+ 4 分组主菜单
+  const items = [];
+  if (hitLine) {
+    const hRaw = hitLine.raw || hitLine, hId = String(hitLine.id || hRaw.id || ''), hKind = String(hitLine.kind || hRaw.kind || '');
+    const hLocked = isHelperLineLocked(s, { id: hId, kind: hKind });
+    const cleanLbl = String(hitLine.cleanLabel || hRaw.label || hitLine.pillText || '').replace(/^🔒\s*/, '').trim() || '辅助线';
+    items.push(
+      { group: '当前辅助线 · ' + cleanLbl },
+      { act: 'aux_lock_line', label: hLocked ? '🔓 解锁此线（允许拖动）' : '🔒 锁定此线（防误触）', hint: hLocked ? '已锁' : '可拖', data: { lid: hId, lkind: hKind } },
+      { act: 'aux_lock_all', label: lock.all ? '🔓 解锁全部辅助线' : '🔒 锁定全部辅助线', hint: lock.all ? '一键全解' : '防误触' },
+    );
+    if (hKind === 'alert' && hRaw.dp_id) items.push({ act: 'alert_del', label: '删除此预警', hint: '✕', cls: 'is-danger', data: { dp: hRaw.dp_id, close: '1' } });
+    else if (hKind === 'order' && hRaw.order_id) items.push({ act: 'order_cancel_line', label: '撤销此挂单', hint: '✕', cls: 'is-danger', data: { oid: hRaw.order_id } });
+    else if ((hKind === 'tpsl' || hKind === 'cond') && hRaw.cond_id) items.push({ act: 'cond_cancel_line', label: '撤销此条件单', hint: '✕', cls: 'is-danger', data: { cid: hRaw.cond_id } });
+    items.push({ sep: true });
+  }
+  items.push(
     { group: '交易与预警' },
     { id: 'trade', label: pv ? `以此价买卖 (${pText})` : '以此价买卖', children: tradeChildren },
     { id: 'alert', label: pv ? `设价格预警 (${pText})` : '设价格预警', hint: alerts.length ? (alerts.length + '条') : '', children: alertChildren },
     { sep: true },
     { group: '自选与画线' },
-  ];
+  );
   if (!hideWatch) {
     items.push(
       { act: 'sel_pool', label: inPool ? '移出自选池' : '加入自选池', hint: inPool ? '✓' : '＋' },
@@ -233,7 +260,7 @@ export function buildContextMenuTree(ctx) {
     { act: 'draw_clear', label: '清除画线', cls: 'is-danger', disabled: intra },
     { sep: true },
     { group: '交易与辅助线' },
-    { id: 'aux', label: '交易与辅助线', hint: aux.pure ? '极简' : '', children: auxChildren },
+    { id: 'aux', label: '交易与辅助线', hint: aux.pure ? '极简' : lockHint, children: auxChildren },
     { sep: true },
     { group: '视图与设置' },
     { act: 'copy_price', label: pv ? `复制价位 (${pText})` : '复制价位', disabled: !pv },

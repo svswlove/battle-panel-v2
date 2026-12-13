@@ -67,6 +67,7 @@ export function helperLineSpec(raw, pal, doc, lastPrice) {
   const dash = Array.isArray(it.dash) ? it.dash : (DASH_BY_KIND[kind] || DASH_BY_KIND.cost);
   const normalAlpha = num(it.alpha) != null ? Math.max(0.2, Math.min(1, Number(it.alpha))) : (ALPHA_BY_KIND[kind] ?? 0.55);
   const id = it.id != null ? String(it.id) : `${kind}:${price.toFixed(4)}:${it.label || ''}`;
+  const locked = !!it.locked;
   let pillText = String(it.label || '').trim();
   if (!pillText) {
     const pfx = kind === 'cost' ? '成本' : (kind === 'order' ? (side === 'sell' ? '卖单' : '买单') : (kind === 'alert' ? '预警' : (kind === 'preview' ? '参考' : '条件')));
@@ -76,9 +77,11 @@ export function helperLineSpec(raw, pal, doc, lastPrice) {
     const dt = formatDeltaPct(price, lastPrice);
     if (dt) pillText += ' ' + dt;
   }
+  const cleanLabel = pillText.replace(/^🔒\s*/, '');
+  if (locked && kind !== 'preview' && !pillText.startsWith('🔒')) pillText = '🔒 ' + pillText;
   return {
     id, kind, price, color, dash, normalAlpha, hoverAlpha: 1.0,
-    pillText, skipPill: !!it.skipPill, visible: it.visible !== false,
+    pillText, cleanLabel, locked, skipPill: !!it.skipPill, visible: it.visible !== false,
     raw: it,
   };
 }
@@ -154,8 +157,8 @@ export function paintHelperLines(ctx, opts) {
     const yCss = o.priceToY(sp.price);
     if (yCss == null || !Number.isFinite(yCss) || yCss < yMin || yCss > yMax) return;
     const isHot = sp.kind === 'preview' || (o.hoverId && sp.id === o.hoverId) || !!sp.raw.highlight;
-    const skipPill = sp.skipPill || (o.hideCostPill && sp.kind === 'cost' && !sp.raw.forcePill);
-    placed.push({ spec: sp, y: yCss, isHot, skipPill });
+    const skipPill = sp.skipPill || (!sp.locked && o.hideCostPill && sp.kind === 'cost' && !sp.raw.forcePill);
+    placed.push({ spec: sp, y: yCss, isHot, skipPill, pillBox: null, _pIdx: placed.length });
   });
   if (!placed.length) return [];
 
@@ -186,7 +189,8 @@ export function paintHelperLines(ctx, opts) {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
 
-  stacked.forEach(({ spec, drawY, isHot }) => {
+  stacked.forEach((stIt) => {
+    const { spec, drawY, isHot } = stIt;
     const txt = spec.pillText;
     const tw = ctx.measureText ? ctx.measureText(txt).width : txt.length * 6.2 * hr;
     const padX = Math.round(5 * hr);
@@ -195,6 +199,7 @@ export function paintHelperLines(ctx, opts) {
     const rx = Math.round(xRight * hr) - pw - Math.round(3 * hr);
     const ry = Math.round(drawY * vr - ph * 0.5);
     const rad = Math.round(3 * Math.min(hr, vr));
+    if (placed[stIt._pIdx]) placed[stIt._pIdx].pillBox = { x: rx / hr, y: ry / vr, w: pw / hr, h: ph / vr };
 
     withCanvasAlpha(ctx, isHot ? 0.96 : 0.84, () => {
       ctx.fillStyle = pal.card;
@@ -214,6 +219,37 @@ export function paintHelperLines(ctx, opts) {
   });
   ctx.restore();
   return placed;
+}
+
+/** 通用辅助线命中检测：优先精准命中防重叠堆叠后的右缘药丸 pillBox，再回退水平虚线距离（纯函数，Node 可单测）。 */
+export function hitTestPlacedLines(placed, yCss, tol = 7, xCss = null) {
+  if (yCss == null || !Number.isFinite(yCss) || !Array.isArray(placed) || !placed.length) return null;
+  const toRes = (it) => ({
+    id: it.spec.id, kind: it.spec.kind, price: it.spec.price, y: it.y,
+    locked: !!it.spec.locked, cleanLabel: it.spec.cleanLabel || it.spec.pillText,
+    pillText: it.spec.pillText, pillBox: it.pillBox || null, raw: it.spec.raw,
+  });
+  if (xCss != null && Number.isFinite(xCss)) {
+    let bestPill = null; let bestPD = Infinity;
+    for (let i = 0; i < placed.length; i += 1) {
+      const it = placed[i];
+      if (!it || !it.spec || it.spec.kind === 'preview' || !it.pillBox) continue;
+      const pb = it.pillBox;
+      if (xCss >= pb.x - 2 && xCss <= pb.x + pb.w + 2 && yCss >= pb.y - 2 && yCss <= pb.y + pb.h + 2) {
+        const pd = Math.abs((pb.y + pb.h * 0.5) - yCss);
+        if (pd < bestPD) { bestPill = it; bestPD = pd; }
+      }
+    }
+    if (bestPill) return toRes(bestPill);
+  }
+  let best = null; let bestD = tol + 1;
+  for (let i = 0; i < placed.length; i += 1) {
+    const it = placed[i];
+    if (!it || !it.spec || it.spec.kind === 'preview') continue;
+    const d = Math.abs(it.y - yCss);
+    if (d <= tol && d < bestD) { best = it; bestD = d; }
+  }
+  return best ? toRes(best) : null;
 }
 
 /** LightweightCharts v5 辅助线图元（订阅主题调色板，支持悬停高亮与命中检测）。 */
@@ -261,15 +297,8 @@ export function createHelperLinesPrimitive(initOpts) {
       S.hoverId = next;
       req();
     },
-    hitTest(yCss, tol = 6) {
-      if (yCss == null || !Number.isFinite(yCss) || !S._placed.length) return null;
-      let best = null; let bestD = tol + 1;
-      for (let i = 0; i < S._placed.length; i += 1) {
-        const it = S._placed[i];
-        const d = Math.abs(it.y - yCss);
-        if (d <= tol && d < bestD) { best = it; bestD = d; }
-      }
-      return best ? { id: best.spec.id, kind: best.spec.kind, price: best.spec.price, y: best.y, raw: best.spec.raw } : null;
+    hitTest(yCss, tol = 7, xCss = null) {
+      return hitTestPlacedLines(S._placed, yCss, tol, xCss);
     },
     getState: () => S,
   };

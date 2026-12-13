@@ -19,6 +19,7 @@ import { dispatchOpenSector, renderBoardStrip } from './split_info.js?v=0.9.72';
 import { createHostChrome, describeIntradayEmpty, fmtDate8 } from './host_chrome.js?v=0.9.72';
 import { bindSimClockRefresh, bindSplitLayout, buildHelperLines, buildHostApi, createHostAddons, createNoopHost, fetchCandleProgressive, mountRightDrawers, resolvePrimaryCost } from './host_addons.js?v=0.9.72';
 import { createOverlayDragController } from './overlay_drag.js?v=0.9.72';
+import { createHelperLineDragController, isHelperLineLocked } from './helper_line_drag.js?v=0.9.72';
 
 const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']), ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' }), KBD_LS_KEY = 'v2.kline.kbdWizard';
 const todayStr8 = () => { const d = new Date(), p = (n) => (n < 10 ? '0' + n : '' + n); return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()); };
@@ -32,7 +33,7 @@ const intradaySig = (p) => (!p ? '' : (Array.isArray(p.days) ? ('m|' + p.days.le
 export function createKlineKeyHandler(d) {
   let lastNonCmpMode = 'single';
   const isWizard = () => (d.isKbdWizard ? d.isKbdWizard() : lsGet(KBD_LS_KEY) === '1');
-  const hasOpenFloat = () => { const dlg = d.doc?.getElementById?.('klv2-dialog'); return Boolean(d.chrome?.isSearchOpen?.() || (dlg && !dlg.hidden) || d.overlays?.isMenuOpen?.() || d.indPanel?.isOpen?.() || d.chrome?.isMinutePopOpen?.() || d.compareView?.isPopoverOpen?.() || d.addons?.isPopoverOpen?.() || d.overlayDrag?.isActive?.()); };
+  const hasOpenFloat = () => { const dlg = d.doc?.getElementById?.('klv2-dialog'); return Boolean(d.chrome?.isSearchOpen?.() || (dlg && !dlg.hidden) || d.overlays?.isMenuOpen?.() || d.indPanel?.isOpen?.() || d.chrome?.isMinutePopOpen?.() || d.compareView?.isPopoverOpen?.() || d.addons?.isPopoverOpen?.() || d.overlayDrag?.isActive?.() || d.helperDrag?.isActive?.()); };
   const toggleCompare = () => {
     if (d.chrome?.getChromePolicy?.().hideCompare) return;
     const st = d.store.get(), next = st.viewMode === 'compare' ? lastNonCmpMode : (lastNonCmpMode = st.viewMode === 'split' ? 'split' : 'single', 'compare');
@@ -49,7 +50,7 @@ export function createKlineKeyHandler(d) {
     if (ev.key === 'Escape') {
       ev.preventDefault(); ev.stopImmediatePropagation();
       const dlg = d.doc?.getElementById?.('klv2-dialog');
-      if (d.overlayDrag?.isActive?.() || d.overlayDrag?.hasLinkedPreview?.()) return d.overlayDrag.cancelAll();
+      if (d.helperDrag?.isActive?.()) return d.helperDrag.cancel(); if (d.overlayDrag?.isActive?.() || d.overlayDrag?.hasLinkedPreview?.()) return d.overlayDrag.cancelAll();
       if (d.chrome.isSearchOpen()) return d.chrome.closeSearch();
       if (dlg && !dlg.hidden) return d.overlays.closeMenus();
       if (d.drawings.getActiveTool()) return d.drawings.setActiveTool(null);
@@ -93,7 +94,7 @@ export function createKlineHost(store, dataCache, opts) {
   let drawMagnet = false, drawPin = false, drawVisible = true, pendingWheelDays = 0, blindMaskOn = !!(cfg.chromePolicy && cfg.chromePolicy.blindMask), lastCandleSig = '', lastCandleKey = '', lastCandleHasChips = false, lastIntraSig = '', lastIntraKey = '';
   let lastIntraPayload = null, curVolDiff = null, lastAlerts = [], lastOrderCtx = null, lastTrades = null, lastDefaultCandle = null, lastDefaultIntra = null, lastBoards = null, lastScoreModel = null, preSplitTab = null, lastVisKey = '', pendingLoad = null;
   let externalTrades = null, externalExtraLines = null, externalCost = null, customDrawerHandle = null, customTimeFmt = typeof cfg.timeFormatter === 'function' ? cfg.timeFormatter : null, customTickFmt = typeof cfg.tickMarkFormatter === 'function' ? cfg.tickMarkFormatter : null;
-  let indPanel = null, overlays = null, candleChart = null, intradayChart = null, drawings = null, addons = null, overlayDrag = null, compareView = null, drawers = null, splitCtl = null, resizeRaf1 = 0, resizeRaf2 = 0;
+  let indPanel = null, overlays = null, candleChart = null, intradayChart = null, drawings = null, addons = null, overlayDrag = null, helperDrag = null, curHelperLines = [], compareView = null, drawers = null, splitCtl = null, resizeRaf1 = 0, resizeRaf2 = 0;
   const tape = createIntradayTapeStore(dataCache), cleanups = [];
 
   const stNow = () => store.get();
@@ -120,12 +121,12 @@ export function createKlineHost(store, dataCache, opts) {
   const cancelResize = () => { const cAF = win?.cancelAnimationFrame || clearTimeout; if (resizeRaf1) { cAF(resizeRaf1); resizeRaf1 = 0; } if (resizeRaf2) { cAF(resizeRaf2); resizeRaf2 = 0; } };
   const resizeAll = () => { if (destroyed || !stNow().open) return; candleChart?.resize?.(); intradayChart?.repaint?.(); overlayDrag?.reposition?.(); };
   const scheduleResize = () => { cancelResize(); const rAF = win?.requestAnimationFrame || ((fn) => setTimeout(fn, 16)); resizeRaf1 = rAF(() => { resizeRaf1 = 0; resizeAll(); resizeRaf2 = rAF(() => { resizeRaf2 = 0; resizeAll(); }); }); };
+  const primaryCostIdOf = (st) => (externalCost && num(externalCost.price) > 0 ? 'cost:ext' : ((lastOrderCtx?.account?.positions?.[st.code]?.cost_price > 0 || lastTrades?.cost?.paper > 0) ? 'cost:paper' : 'cost:live')), isPrimaryCostLocked = () => { const st = stNow(); return isHelperLineLocked(st, { id: primaryCostIdOf(st), kind: 'cost' }); };
   function syncExtraLines() {
     if (!candleChart || !intradayChart || !overlayDrag) return;
-    const st = stNow(), t = st.settings?.tools || {}, mk = st.marks || {}, lines = buildHelperLines({ state: st, lastTrades, lastOrderCtx, lastAlerts, externalCost, externalExtraLines, addons });
-    overlayDrag.syncCostHandles(resolvePrimaryCost({ state: st, lastTrades, lastOrderCtx, externalCost }), !!(t.cost || mk.cost) && !!(st.open && st.viewMode !== 'compare'));
-    const hidePill = overlayDrag.hasCostHandle();
-    candleChart.setHideCostPill(hidePill); intradayChart.setHideCostPill(hidePill); candleChart.setExtraLines(lines); intradayChart.setExtraLines(lines);
+    const st = stNow(), t = st.settings?.tools || {}, mk = st.marks || {}, lines = (curHelperLines = buildHelperLines({ state: st, lastTrades, lastOrderCtx, lastAlerts, externalCost, externalExtraLines, addons, draggingLineId: helperDrag?.getDraggingId?.() }));
+    overlayDrag.syncCostHandles(resolvePrimaryCost({ state: st, lastTrades, lastOrderCtx, externalCost }), !isPrimaryCostLocked() && !!(t.cost || mk.cost) && !!(st.open && st.viewMode !== 'compare'));
+    const hidePill = overlayDrag.hasCostHandle(); candleChart.setHideCostPill(hidePill); intradayChart.setHideCostPill(hidePill); candleChart.setExtraLines(lines); intradayChart.setExtraLines(lines);
     if (overlayDrag.hasLinkedPreview?.()) overlayDrag.reposition();
   }
   function syncIntraHudAndFoot(activeSer) {
@@ -231,20 +232,21 @@ export function createKlineHost(store, dataCache, opts) {
   const onKeyDown = createKlineKeyHandler({
     store, chrome, doc, win, embedded, keyPolicy, customDrawer: customDrawerCfg, selectPeriod, cyclePeriod, navStock, stepIntradayDay,
     isSplitIntraFocused: () => Boolean(chrome.els.intradayPane?.classList?.contains?.('is-focused')), refresh, close, closeDrawingPop, toggleSplitFocus: () => splitCtl.toggleFocus(),
-    get overlays() { return overlays; }, get indPanel() { return indPanel; }, get drawings() { return drawings; }, get compareView() { return compareView; }, get addons() { return addons; }, get candleChart() { return candleChart; }, get overlayDrag() { return overlayDrag; },
+    get overlays() { return overlays; }, get indPanel() { return indPanel; }, get drawings() { return drawings; }, get compareView() { return compareView; }, get addons() { return addons; }, get candleChart() { return candleChart; }, get overlayDrag() { return overlayDrag; }, get helperDrag() { return helperDrag; },
   });
   doc.addEventListener('keydown', onKeyDown, true); cleanups.push(() => doc.removeEventListener('keydown', onKeyDown, true));
 
   // 3. Sub-controllers
+  const refreshOrderCtx = () => { if (customDrawerCfg) { syncExtraLines(); return Promise.resolve(); } const s = stNow(); if ((s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'order') return drawers?.order?.refresh?.(true); return typeof fetch === 'function' ? fetch('/api/order/list', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (!destroyed && j) { lastOrderCtx = { orders: j.orders || [], conditions: j.conditions || [], account: j.account || null }; syncExtraLines(); } }).catch(() => {}) : Promise.resolve(); }, onHelperDown = (pane, ev, hit) => (!hit || hit.locked ? false : (hit.kind === 'cost' ? (overlayDrag?.beginCostDragFromLine?.(pane, ev) || false) : (helperDrag?.beginLineDrag?.(pane, ev, hit) || false)));
   indPanel = createIndPanel(store, dataCache, { onResetTugPos: () => { candleChart.resetTugPos?.(); chrome.showToast('已重置多空拔河微条位置', 'ok'); } });
   overlays = createOverlayController(store, dataCache, {
     onToast: (m, k) => chrome.showToast(m, k), onWatchChange: (on) => chrome.setWatchActive(on),
     onAlertsChange: (list) => { lastAlerts = Array.isArray(list) ? list : []; addons?.setAlerts?.(lastAlerts); syncExtraLines(); },
     onOrder: handlePickOrder, onResetView: () => candleChart.resetView(),
-    onPreviewLine: setPreviewAll, onClearPreview: () => { if (!overlayDrag?.isActive?.() && !overlayDrag?.restoreLinkedPreview?.()) setPreviewAll(null, null, ''); },
+    onPreviewLine: setPreviewAll, onClearPreview: () => { if (!overlayDrag?.isActive?.() && !helperDrag?.isActive?.() && !overlayDrag?.restoreLinkedPreview?.()) setPreviewAll(null, null, ''); },
     onDragAdjust: (o) => overlayDrag?.startDragAdjust?.(o), onSelectDrawTool: (id) => drawings.setActiveTool(id),
     onClearDrawings: () => { drawings.clearCode(); chrome.showToast('已清空本票画线', 'ok'); },
-    onOpenSettings: () => indPanel.openLayers(chrome.els.layersBtn), onSubmitAlert: cfg.onSubmitAlert || null,
+    onOpenSettings: () => indPanel.openLayers(chrome.els.layersBtn), onSubmitAlert: cfg.onSubmitAlert || null, getHelperLines: () => curHelperLines, onCancelOrder: (id) => helperDrag?.cancelOrder?.(id), onCancelCond: (id) => helperDrag?.cancelCond?.(id),
     getLastPrice: getLastPriceNow, getChromePolicy: () => chrome.getChromePolicy(), getHeaderName: () => chrome.getHeaderName(), skipRemoteAlerts: () => !!(customDrawerCfg || blindMaskOn),
   });
   function syncCompareHeaderPeriod(cp) {
@@ -260,8 +262,9 @@ export function createKlineHost(store, dataCache, opts) {
       addons?.onCrosshair?.(info); if (!info) { if (lastDefaultCandle) chrome.renderCandleHud(lastDefaultCandle.bar, lastDefaultCandle.prev, lastDefaultCandle.ind, st.settings); return; }
       chrome.renderCandleHud(info.bar, info.prevBar, info.indicators, st.settings);
     },
-    onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && hit.kind === 'cost')),
-    onCostLinePointerDown: (ev) => overlayDrag?.beginCostDragFromLine?.('candle', ev) || false,
+    onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && !hit.locked && hit.kind === 'cost')),
+    onHelperLinePointerDown: (ev, hit) => onHelperDown('candle', ev, hit),
+    onRightClick: (pt) => overlays.openContextMenu(pt.event, { price: pt.price, bar: pt.bar, pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd'), hitLine: candleChart.hitTestHelper?.(pt.y, pt.x) || null }),
     onViewportChange: () => overlayDrag?.reposition?.(), isDrawingActive: () => !!drawings.getActiveTool(),
     onClickCandle: (date8) => {
       const st = stNow(); if (st.viewMode !== 'split' || st.isTi || !date8) return;
@@ -287,8 +290,8 @@ export function createKlineHost(store, dataCache, opts) {
       if (!info) { syncIntraHudAndFoot(); return; }
       chrome.renderIntradayHud(info, info.isMultiDay ? null : curVolDiff, st);
     },
-    onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && hit.kind === 'cost')),
-    onCostLinePointerDown: (ev) => overlayDrag?.beginCostDragFromLine?.('intraday', ev) || false,
+    onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && !hit.locked && hit.kind === 'cost')),
+    onHelperLinePointerDown: (ev, hit) => onHelperDown('intraday', ev, hit),
     onDayCountChange: (_dc, ser) => { const st = stNow(); if (!st.isTi) { syncIntradayOverlays(st.code, _dc > 1, loadSeq); if (_dc === 1 && lastIntraPayload && !Array.isArray(lastIntraPayload.auction)) loadCurrent({ force: false, soft: true, onlyIntraday: true, keepDayCount: true }); } syncIntraHudAndFoot(ser); },
     onNeedMultiTape: (wantD) => {
       const st = stNow(); if (customDrawerCfg || st.isTi || !dataCache?.getIntradayMulti) return;
@@ -302,26 +305,27 @@ export function createKlineHost(store, dataCache, opts) {
     },
     onStepDay: (customDrawerCfg || blindMaskOn) ? null : (delta) => stepIntradayDay(delta, false),
     onViewportChange: () => overlayDrag?.reposition?.(),
-    onRightClick: (info) => overlays.openContextMenu(info.event, { price: info.price, x: info.clientX, y: info.clientY, pane: 'intraday', period: 't' }),
+    onRightClick: (info) => overlays.openContextMenu(info.event, { price: info.price, x: info.clientX, y: info.clientY, pane: 'intraday', period: 't', hitLine: intradayChart.hitTestHelper?.(info.y, info.x) || null }),
   });
   drawings = createDrawingController(store, dataCache, () => candleChart, {
     onToolChange: (tool) => chrome.setDrawState({ tool, magnet: drawMagnet, pin: drawPin, visible: drawVisible, canUndo: drawings.canUndo() }),
     onHistoryChange: (hs) => chrome.setDrawState({ tool: drawings.getActiveTool(), magnet: drawMagnet, pin: drawPin, visible: drawVisible, canUndo: !!(hs && hs.canUndo) }),
     onToast: (m, k) => chrome.showToast(m, k),
-    onContextMenu: (ev, info) => overlays.openContextMenu(ev, Object.assign({}, info, { pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd') })),
+    onContextMenu: (ev, info) => overlays.openContextMenu(ev, Object.assign({}, info, { pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd'), hitLine: candleChart.hitTestHelper?.(info.y, info.x) || null })),
   });
   drawings.attach(candleChart.getLcHandle(), chrome.els.candlePane);
   addons = createHostAddons({ store, chrome, candleChart, overlays, dataCache, onSyncExtraLines: syncExtraLines, initialBlindMask: blindMaskOn, skipRemoteAddons: !!customDrawerCfg });
   overlayDrag = createOverlayDragController({
-    doc, embedded, isActive: keyPolicy?.isActive, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart,
+    doc, embedded, isActive: keyPolicy?.isActive, isCostLocked: isPrimaryCostLocked, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart,
     getState: stNow, getLastPrice: getLastPriceNow, getAvailCash: () => lastOrderCtx?.account?.available_cash || 0,
-    onBeforeOpen: () => overlays?.closeMenus?.({ keepPreview: true }), onPreviewLine: setPreviewAll, onClearPreview: () => setPreviewAll(null, null, ''),
+    onBeforeOpen: () => { helperDrag?.cancel?.(); overlays?.closeMenus?.({ keepPreview: true }); }, onPreviewLine: setPreviewAll, onClearPreview: () => setPreviewAll(null, null, ''),
     onLinkedPriceChange: (px) => { if (!customDrawerCfg) drawers?.order?.setExternalPrice?.(px); },
-    onCostHoverChange: (on) => { const cid = on ? (externalCost ? 'cost:ext' : 'cost:paper') : null; candleChart.setHelperHover(cid); intradayChart.setHelperHover(cid); },
+    onCostHoverChange: (on) => { const cid = on ? primaryCostIdOf(stNow()) : null; candleChart.setHelperHover(cid); intradayChart.setHelperHover(cid); },
     onAddAlert: (tp, ex) => overlays.addAlert(tp, ex), onSubmitOrder: cfg.onSubmitOrder || null, onSubmitCondOrder: cfg.onSubmitCondOrder || null,
     onSubmitAlert: cfg.onSubmitAlert || null, onToast: (m, k) => chrome.showToast(m, k),
-    onOrderSubmitted: () => { if (!customDrawerCfg) drawers.order.refresh(true); else syncExtraLines(); },
+    onOrderSubmitted: () => refreshOrderCtx(),
   });
+  helperDrag = createHelperLineDragController({ doc, embedded, isActive: keyPolicy?.isActive, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart, getState: stNow, getLastPrice: getLastPriceNow, getAlerts: () => lastAlerts, onBeforeDrag: () => { overlays?.closeMenus?.(); overlayDrag?.cancelAll?.(); }, onPreviewLine: setPreviewAll, onClearPreview: () => { if (!overlayDrag?.restoreLinkedPreview?.()) setPreviewAll(null, null, ''); }, onSyncLines: syncExtraLines, onOptimisticAlertUpdate: (dpId, patch) => overlays?.updateAlertLocal?.(dpId, patch), onOptimisticOrderUpdate: (oid, px) => { (lastOrderCtx?.orders || []).forEach((o) => { if (o.paper_order_id === oid) o.limit_price = px; }); }, onOptimisticCondUpdate: (cid, px) => { (lastOrderCtx?.conditions || []).forEach((c) => { if (c.cond_id === cid && c.trigger) c.trigger.price = px; }); }, onReloadAlerts: (c) => overlays?.loadAlerts?.(c), onRefreshOrders: refreshOrderCtx, onToast: (m, k) => chrome.showToast(m, k) });
   compareView = createCompareView(chrome.els.comparePane, store, dataCache, {
     onSelectStock: (code, name, sortedList) => { store.setViewMode('single'); store.switchStock(code, name, { list: sortedList }); },
     onPeriodChange: (cp) => { if (stNow().viewMode === 'compare') syncCompareHeaderPeriod(cp); },
@@ -559,7 +563,7 @@ export function createKlineHost(store, dataCache, opts) {
   function close() {
     cancelResize(); if (repeatTimer) { clearTimeout(repeatTimer); repeatTimer = 0; } if (dayStepTimer) { clearTimeout(dayStepTimer); dayStepTimer = 0; } if (prefetchTimer) { clearTimeout(prefetchTimer); prefetchTimer = 0; }
     repeatCoalescing = false; stepInFlight = false; lastStepTs = 0; stopLive(); ['main', 'main_multi', 'prefetch_multi', 'step_multi', 'main_cal', 'main_base', 'main_aux', 'vol_profile', 'more'].forEach((s) => dataCache.abortScope(s));
-    chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); overlayDrag.cancelAll(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
+    chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); helperDrag.cancel(); overlayDrag.cancelAll(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
     if (cmpMounted) { cmpMounted = false; lastCmpListKey = ''; compareView.unmount(); }
     store.close(); if (!embedded) { chrome.root.style.display = 'none'; win?.__v2Overlay?.pop?.('kline'); }
   }
@@ -574,7 +578,7 @@ export function createKlineHost(store, dataCache, opts) {
   }
   const hostApi = buildHostApi({
     store, chrome, dataCache, candleChart, stNow, open, selectPeriod, setPreviewAll, setBlindMask, refresh, loadCurrent,
-    isInteracting: () => Boolean(overlays?.isMenuOpen?.() || overlayDrag?.isActive?.()),
+    isInteracting: () => Boolean(overlays?.isMenuOpen?.() || overlayDrag?.isActive?.() || helperDrag?.isActive?.()),
     applyExternalTrades: (tr) => { externalTrades = tr == null ? null : tr; candleChart.setTrades(tr || []); intradayChart.setTrades(tr || []); syncExtraLines(); },
     applyExternalLines: (lns) => { externalExtraLines = Array.isArray(lns) ? lns : null; syncExtraLines(); },
     applyExternalCost: (info) => { externalCost = info && num(info.price) > 0 ? info : null; syncExtraLines(); },
@@ -585,7 +589,7 @@ export function createKlineHost(store, dataCache, opts) {
     if (destroyed) return; destroyed = true; close(); cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
     try { customDrawerHandle?.unmount?.(); } catch (e) {} customDrawerHandle = null;
     [drawers.overview, drawers.quote, drawers.score, drawers.f10, drawers.order, compareView].forEach((d) => d.unmount());
-    [overlayDrag, drawings, overlays, indPanel, candleChart, intradayChart, chrome, addons].forEach((d) => d.destroy());
+    [helperDrag, overlayDrag, drawings, overlays, indPanel, candleChart, intradayChart, chrome, addons].forEach((d) => d.destroy());
   }
   function mountEmbedded(el, opt) { const sub = createKlineHost(store, dataCache, Object.assign({}, cfg, { embedded: true, container: el })); if (opt && opt.code) sub.open(opt); return sub; }
   return Object.assign({}, hostApi, { open, close, refresh, stepIntradayDay, mountEmbedded, destroy, getStore: () => store, getChrome: () => chrome, getIntradayChart: () => intradayChart, api: hostApi });

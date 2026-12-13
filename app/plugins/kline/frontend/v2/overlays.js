@@ -10,6 +10,7 @@ import {
   addLabel, updateLabel, removeLabel, clearCode as clearCodeLabels,
 } from '../labels.js?v=0.9.72';
 import { createCtxMenu, readAuxFlags } from './ctx_menu.js?v=0.9.72';
+import { applyAuxLock, isHelperLineLocked, readAuxLock, setAllAuxLock, toggleAuxBucketLock, toggleSingleLineLock } from './helper_line_drag.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover';
 const DLG_ID = 'klv2-dialog';
@@ -162,6 +163,12 @@ export function createOverlayController(store, dataCache, callbacks) {
     try { const j = await postJson('/api/p/alert/alert/write', { action: 'remove', dp_id: dpId }); if (!j?.ok) return toast('删预警失败：' + (j?.error || '未知'), 'err'); toast('已删预警', 'ok'); loadAlerts(stNow().code); }
     catch (e) { toast('删预警失败：' + e.message, 'err'); }
   }
+  function updateAlertLocal(dpId, patch) {
+    if (!dpId || !patch) return;
+    let hit = false;
+    alerts = alerts.map((a) => (!a || String(a.dp_id) !== String(dpId) ? a : (hit = true, Object.assign({}, a, patch))));
+    if (hit) { cb.onAlertsChange?.(alerts); if (ctxMenu.isOpen()) ctxMenu.refresh(); }
+  }
 
   // ---------------- 本票用户标签层 & 弹窗 ----------------
   function renderLabels() {
@@ -246,7 +253,7 @@ export function createOverlayController(store, dataCache, callbacks) {
     onClearPreview: () => cb.onClearPreview?.(),
     buildSnapshot: (ctx) => ({
       state: stNow(), price: ctx.price, period: ctx.period,
-      lastPrice: cb.getLastPrice?.(), alerts,
+      lastPrice: cb.getLastPrice?.(), alerts, hitLine: ctx.hitLine || null,
       watchGroups, watchSet, watchGroupOf, selPoolSet,
       labels: readLabels(null, stNow().code), labelsOn: readLabelsOn(null),
       chromePolicy: cb.getChromePolicy?.(), headerName: cb.getHeaderName?.(),
@@ -256,12 +263,37 @@ export function createOverlayController(store, dataCache, callbacks) {
       if (act === 'buy' || act === 'sell') { openOrder({ side: act, price: p ? Number(p) : null, tab: act }); return; }
       if (act === 'order_list') { openOrder({ tab: 'list' }); return; }
       if (act === 'cond_pick') { openOrder({ tab: 'cond', price: p ? Number(p) : null, condType: ds.ctype }); return; }
+      if (act === 'alert_drag') {
+        const px = Number(ds.price) > 0 ? Number(ds.price) : (p ? Number(p) : cb.getLastPrice?.());
+        cb.onDragAdjust?.({ mode: 'alert', price: px, pane: ctx.pane || 'candle' });
+        return 'keep_preview';
+      }
       if (act === 'alert_add') {
         const tp = ds.type;
         const ex = tp === 'LINE_BELOW' ? { line: ds.line, dynamic: true } : (tp === 'MA_BELOW' ? { ma: ds.ma, dynamic: true } : { value: Number(ds.price) });
         addAlert(tp, ex); return;
       }
-      if (act === 'alert_del') { delAlert(ds.dp); return 'keep'; }
+      if (act === 'alert_del') { delAlert(ds.dp); return ds.close === '1' ? undefined : 'keep'; }
+      if (act === 'order_cancel_line') { cb.onCancelOrder?.(ds.oid); return; }
+      if (act === 'cond_cancel_line') { cb.onCancelCond?.(ds.cid); return; }
+      if (act === 'aux_lock_all') {
+        const want = !readAuxLock(s).all;
+        applyAuxLock(store, setAllAuxLock(s, want));
+        toast(want ? '已锁定全部辅助线（防误触）' : '已解锁全部辅助线', 'ok');
+        return;
+      }
+      if (act === 'aux_lock_cat') {
+        applyAuxLock(store, toggleAuxBucketLock(s, ds.cat, cb.getHelperLines?.() || []));
+        return 'keep';
+      }
+      if (act === 'aux_lock_line') {
+        const line = { id: ds.lid, kind: ds.lkind };
+        const next = toggleSingleLineLock(s, line, cb.getHelperLines?.() || []);
+        applyAuxLock(store, next);
+        const nowL = isHelperLineLocked({ settings: { tools: { auxLock: next } } }, line);
+        toast(nowL ? '已锁定该辅助线（防误触）' : '已解锁该辅助线（允许拖动）', 'ok');
+        return;
+      }
       if (act === 'aux_toggle') {
         const cur = readAuxFlags(s); const k = ds.aux;
         if (k) {
@@ -424,5 +456,5 @@ export function createOverlayController(store, dataCache, callbacks) {
     unmountDom();
     ctxMenu.destroy();
   }
-  return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, loadAlerts, addAlert, delAlert, renderLabels, destroy };
+  return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, loadAlerts, addAlert, delAlert, updateAlertLocal, renderLabels, destroy };
 }

@@ -7,7 +7,7 @@ import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_cache.js?v=0.9.72';
 import { resolveColor } from './primitives.js?v=0.9.72';
 import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.72';
-import { helperLineSpec, paintHelperLines } from './overlay_lines.js?v=0.9.72';
+import { hitTestPlacedLines, paintHelperLines } from './overlay_lines.js?v=0.9.72';
 import { clampZoomView, clipPlotRect, computeZoomedBounds, computeZoomedTimeTicks, drawCallAuction, drawEmptyState, drawIntradayTrades, drawSubBands, drawVolDiffBackdrop, drawZoomBadge, isZoomedView, panIntradayView, resolveIntradayTapePayload, stepWheelState, syncMultiTapeWithLive } from './intraday_zoom.js?v=0.9.72';
 
 const MIN_HALF_PCT = 0.5;
@@ -234,7 +234,7 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   }
 
   // 4. 辅助线 + 叠加对比线 + 5. 均价线（多日跨日边界自动断笔重起）+ 6. 红绿跨零双段分时折线与分钟圆点
-  paintHelperLines(ctx, { lines: o.extraLines, preview: o.previewLine, hoverId: o.hoverLineId, lastPrice: series.lastIdx >= 0 ? series.close[series.lastIdx] : series.preClose, hideCostPill: !!o.hideCostPill, palette: pal, doc: o.doc, hr: 1, vr: 1, xLeft: mr.x, xRight: mr.x + mr.w, yMin: pr.y, yMax: pr.y + pr.h, priceToY: layout.priceToY });
+  const placed = paintHelperLines(ctx, { lines: o.extraLines, preview: o.previewLine, hoverId: o.hoverLineId, lastPrice: series.lastIdx >= 0 ? series.close[series.lastIdx] : series.preClose, hideCostPill: !!o.hideCostPill, palette: pal, doc: o.doc, hr: 1, vr: 1, xLeft: mr.x, xRight: mr.x + mr.w, yMin: pr.y, yMax: pr.y + pr.h, priceToY: layout.priceToY });
   const i0 = isZoomed ? Math.max(0, layout.viewStart - 1) : 0, i1 = isZoomed ? Math.min(layout.totalSlots - 1, layout.viewEnd + 1) : (layout.totalSlots - 1);
   if (isZoomed) { ctx.save(); clipPlotRect(ctx, mr.x, pr.y, mr.w, pr.h); }
   (Array.isArray(o.overlays) ? o.overlays : []).forEach((ov) => {
@@ -320,13 +320,13 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   }
   ctx.restore();
   const zoomBadgeRect = (!compact && (isZoomed || series.days > 1)) ? drawZoomBadge(ctx, layout, series, zoomView, pal) : null;
-  return { layout, series, bounds, zoomView, zoomBadgeRect };
+  return { layout, series, bounds, zoomView, zoomBadgeRect, placed };
 }
 
 /** 持久化单例 Canvas 分时宿主（支持 1~10 日连续滚轮切换、<1 日微观缩放、拖拽平移/切日与一键还原）。 */
 export function createIntradayChart(containerEl, store, dataCache, callbacks) {
   const cb = callbacks || {}, doc = (containerEl && containerEl.ownerDocument) || (typeof document !== 'undefined' ? document : null);
-  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setMultiTape: noop, setDayCount: () => 1, getDayCount: () => 1, getMaxDays: () => 1, getActiveSeries: () => null, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, clearSolo: noop, getSolo: () => null, resetZoom: () => false, getZoomView: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
+  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setMultiTape: noop, setDayCount: () => 1, getDayCount: () => 1, getMaxDays: () => 1, getActiveSeries: () => null, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, clearSolo: noop, getSolo: () => null, resetZoom: () => false, getZoomView: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
   const canvas = doc.createElement('canvas'); canvas.className = 'klv2-pane-canvas'; canvas.style.cssText = 'display:block;width:100%;height:100%;'; containerEl.appendChild(canvas);
   let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, multiTape = null, curOpts = {}, curVolDiff = null, curChips = null;
   let curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false;
@@ -340,22 +340,13 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     return (curPayload && Array.isArray(curPayload.days)) ? Math.min(10, Math.max(1, curPayload.days.length)) : 1;
   };
   const hitZoomBadge = (x, y) => { const b = lastRes && lastRes.zoomBadgeRect; return !!(b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h); };
-  const hitTestHelper = (y) => {
-    const lay = lastRes && lastRes.layout; if (!lay || y == null || !curExtraLines.length) return null;
-    let best = null, bestD = 8;
-    curExtraLines.forEach((ln) => {
-      const sp = helperLineSpec(ln, pal, doc, null); if (!sp || !sp.visible) return;
-      const ly = lay.priceToY(sp.price); if (ly == null) return;
-      const d = Math.abs(ly - y); if (d <= 7 && d < bestD) { bestD = d; best = { id: sp.id, kind: sp.kind, price: sp.price, y: ly, raw: ln }; }
-    });
-    return best;
-  };
+  const canDragHit = (h) => !!(h && !h.locked && (h.raw?.draggable !== undefined ? h.raw.draggable : h.kind === 'cost'));
+  const hitTestHelper = (y, x, tol = 8) => hitTestPlacedLines(lastRes && lastRes.placed, y, tol, x);
   const syncCursor = (x, y) => {
     if (!canvas.style || curOpts.compact) return;
     if (dragPan && dragPan.moved) { canvas.style.cursor = 'grabbing'; return; }
     if (x != null && y != null && hitZoomBadge(x, y)) { canvas.style.cursor = 'pointer'; return; }
-    const h = y != null ? hitTestHelper(y) : null;
-    if (h && h.kind === 'cost') { canvas.style.cursor = 'ns-resize'; return; }
+    if (y != null && canDragHit(hitTestHelper(y, x, 7))) { canvas.style.cursor = 'ns-resize'; return; }
     const lay = lastRes && lastRes.layout;
     if (lay && (isZoomedView(zoomView, lay.totalSlots) || typeof cb.onStepDay === 'function') && x != null && x >= lay.mainRect.x && x <= lay.mainRect.x + lay.mainRect.w) canvas.style.cursor = 'grab';
     else canvas.style.cursor = '';
@@ -431,7 +422,7 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
       emitCross(x, y); return;
     }
     syncCursor(x, y);
-    const hHit = hitTestHelper(y), nextId = hHit ? hHit.id : null;
+    const hHit = hitTestHelper(y, x, 7), nextId = hHit ? hHit.id : null;
     if (nextId !== hoverLineId) { hoverLineId = nextId; cb.onHelperLineHover?.(hHit); }
     emitCross(x, y);
   };
@@ -451,9 +442,10 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     if (e.button !== 0 || curOpts.compact) return;
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (hitZoomBadge(x, y)) { resetZoom(); syncCursor(x, y); e.preventDefault?.(); e.stopPropagation?.(); return; }
-    if (typeof cb.onCostLinePointerDown === 'function') {
-      const hHit = hitTestHelper(y);
-      if (hHit && hHit.kind === 'cost' && cb.onCostLinePointerDown(e, hHit)) { e.preventDefault?.(); e.stopPropagation?.(); return; }
+    const lineDown = cb.onHelperLinePointerDown || cb.onCostLinePointerDown;
+    if (typeof lineDown === 'function') {
+      const hHit = hitTestHelper(y, x, 7);
+      if (canDragHit(hHit) && lineDown(e, hHit)) { e.preventDefault?.(); e.stopPropagation?.(); return; }
     }
     const lay = lastRes && lastRes.layout, ser = lastRes && lastRes.series;
     if (lay && ser && x >= lay.mainRect.x && x <= lay.mainRect.x + lay.mainRect.w && y >= lay.priceRect.y && y <= lay.h) {
@@ -533,7 +525,7 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     getLastPrice() { const s = lastRes && lastRes.series; return (s && s.lastIdx >= 0 && s.close[s.lastIdx] > 0) ? s.close[s.lastIdx] : (s && s.preClose > 0 ? s.preClose : null); },
     getRightAxisWidth: () => (lastRes && lastRes.layout && Number.isFinite(lastRes.layout.padR) ? Math.ceil(lastRes.layout.padR) : 56),
     clearSolo() { if (soloSub != null) { soloSub = null; repaint(); } }, getSolo: () => soloSub, applyTheme() { pal = readPalette(doc); repaint(); },
-    priceAtY: (y) => (lastRes && lastRes.layout ? lastRes.layout.priceAtY(y) : null), yOfPrice: (p) => (lastRes && lastRes.layout ? lastRes.layout.priceToY(p) : null), resize: repaint, repaint,
+    priceAtY: (y) => (lastRes && lastRes.layout ? lastRes.layout.priceAtY(y) : null), yOfPrice: (p) => (lastRes && lastRes.layout ? lastRes.layout.priceToY(p) : null), hitTestHelper: (y, x) => hitTestHelper(y, x, 8), resize: repaint, repaint,
     destroy() {
       if (destroyed) return;
       destroyed = true; dragPan = null; unsub(); if (roRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(roRaf);

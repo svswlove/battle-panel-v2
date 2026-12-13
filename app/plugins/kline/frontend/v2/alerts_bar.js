@@ -5,6 +5,7 @@
 
 import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { calcMA } from './indicators_calc.js?v=0.9.72';
+import { applyAuxLock, isHelperLineLocked, readAuxLock, toggleAuxBucketLock, toggleSingleLineLock } from './helper_line_drag.js?v=0.9.72';
 
 const STYLE_ID = 'klv2-alerts-css';
 const POP_CLS = 'klv2-alert-pop';
@@ -43,6 +44,10 @@ const ALERTS_CSS = `
 .klv2-ap-dist{font-family:var(--font-num);color:var(--warn-ink);}
 .klv2-ap-dist.is-up{color:var(--up);}
 .klv2-ap-dist.is-down{color:var(--down);}
+.klv2-ap-lock{border:none;background:transparent;color:var(--dim);font-size:12px;cursor:pointer;padding:2px 4px;border-radius:var(--r-base-sm);transition:color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard);}
+.klv2-ap-lock:hover,.klv2-ap-lock.is-locked{color:var(--warn-ink);background:var(--warn-bg);}
+.klv2-ap-lock:focus-visible,.klv2-ap-del:focus-visible{outline:1px solid var(--warn);outline-offset:1px;}
+.klv2-ap-lock:active,.klv2-ap-del:active{transform:scale(.94);}
 .klv2-ap-del{border:none;background:transparent;color:var(--dim);font-size:12px;cursor:pointer;padding:2px 4px;border-radius:var(--r-base-sm);}
 .klv2-ap-del:hover{color:var(--danger);background:var(--danger-bg);}
 .klv2-ap-empty{padding:20px 12px;text-align:center;color:var(--dim);font-size:12px;}
@@ -273,6 +278,8 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
 
   function renderPop() {
     const el = ensurePop();
+    const st = store && typeof store.get === 'function' ? store.get() : null;
+    const lock = readAuxLock(st), catLocked = Boolean(lock.all || lock.alert);
     const maPts = computeMaAlertPoints(alerts, lastBars, lastInd);
     const maById = Object.create(null);
     maPts.forEach((p) => { if (p.dp_id) maById[String(p.dp_id)] = p; });
@@ -281,6 +288,7 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
       const isLine = a.kind === 'line';
       const mp = maById[id] || null;
       const vis = isPriceLineVisible(id);
+      const rowLocked = !isLine && id ? isHelperLineLocked(st, { id: 'alert:' + id, kind: 'alert' }) : false;
       const dist = a.dist_pct != null ? a.dist_pct : (mp ? mp.distPct : null);
       const distStr = fmtDist(dist);
       const distCls = dist == null ? '' : (dist >= 0 ? ' is-up' : ' is-down');
@@ -297,16 +305,21 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
       const swHtml = !isLine
         ? `<label class="klv2-ap-sw" title="显示/隐藏该条价格预警线"><input type="checkbox" data-ap-item="${esc(id)}"${vis ? ' checked' : ''}></label>`
         : '';
+      const lockBtnHtml = (!isLine && id)
+        ? `<button type="button" class="klv2-ap-lock${rowLocked ? ' is-locked' : ''}" data-ap-lock="${esc(id)}" aria-pressed="${rowLocked ? 'true' : 'false'}" title="${rowLocked ? '已锁定（点此解锁允许拖动）' : '未锁定（点此锁定防误触）'}">${rowLocked ? '🔒' : '🔓'}</button>`
+        : '';
       return `<div class="klv2-ap-row${a.enabled === false ? ' is-off' : ''}">`
         + swHtml
         + `<div class="klv2-ap-main"><div class="klv2-ap-top"><span class="klv2-ap-tag${isLine ? ' is-ma' : ''}">${isLine ? '均线' : '价格'}</span><span>${esc(title)}</span></div>`
         + `<div class="klv2-ap-sub">${subParts.join('')}</div></div>`
+        + lockBtnHtml
         + (id ? `<button type="button" class="klv2-ap-del" data-ap-del="${esc(id)}" title="删除预警">✕</button>` : '')
         + `</div>`;
     }).join('') : '<div class="klv2-ap-empty">当前标的暂无预警，可在 K 线右键快速设置</div>';
 
     el.innerHTML = `<div class="klv2-ap-hd"><span class="klv2-ap-title">本票预警 (${alerts.length})</span>`
       + `<div class="klv2-ap-hd-r"><label class="klv2-ap-sw" title="总开关：显示/隐藏全部预警线"><input type="checkbox" data-ap-master="1"${masterVisible ? ' checked' : ''}><span>画线</span></label>`
+      + `<label class="klv2-ap-sw" title="锁定/解锁全部价格预警线（防误触拖动）"><input type="checkbox" data-ap-lock-cat="1"${catLocked ? ' checked' : ''}><span>🔒 锁定</span></label>`
       + `<button type="button" class="klv2-mini-btn" data-ap-close="1">✕</button></div></div>`
       + `<div class="klv2-ap-list">${rowsHtml}</div>`;
   }
@@ -329,6 +342,11 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
   pillBtn.addEventListener('click', onPillClick);
   cleanups.push(() => pillBtn.removeEventListener('click', onPillClick));
 
+  const priceAlertLines = () => alerts.filter((a) => a && a.kind === 'price' && a.dp_id).map((a) => ({ id: 'alert:' + a.dp_id, kind: 'alert' }));
+  if (store && typeof store.on === 'function') {
+    cleanups.push(store.on('settings', () => { if (isOpen()) renderPop(); }));
+  }
+
   const onDocClick = (ev) => {
     const t = ev.target;
     if (!popEl || popEl.hidden) return;
@@ -338,6 +356,24 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
         masterVisible = !!mCb.checked;
         updateMaPrim();
         renderPop();
+        o.onVisibilityChange?.();
+        return;
+      }
+      const lCat = t.closest?.('[data-ap-lock-cat]');
+      if (lCat) {
+        if (store?.applySettings) applyAuxLock(store, toggleAuxBucketLock(store.get(), 'alert', priceAlertLines(), !!lCat.checked));
+        renderPop();
+        o.onLockChange?.(!!lCat.checked, 'cat');
+        o.onVisibilityChange?.();
+        return;
+      }
+      const lBtn = t.closest?.('[data-ap-lock]');
+      if (lBtn) {
+        const dpId = lBtn.dataset.apLock, lineObj = { id: 'alert:' + dpId, kind: 'alert' };
+        if (store?.applySettings) applyAuxLock(store, toggleSingleLineLock(store.get(), lineObj, priceAlertLines()));
+        const nowL = isHelperLineLocked(store?.get?.(), lineObj);
+        renderPop();
+        o.onLockChange?.(nowL, dpId);
         o.onVisibilityChange?.();
         return;
       }

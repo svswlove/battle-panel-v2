@@ -5,6 +5,7 @@
  */
 
 import { formatDeltaPct } from './overlay_lines.js?v=0.9.72';
+import { isLinkedPreviewLocked } from './helper_line_drag.js?v=0.9.72';
 
 const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 const round2 = (v) => Math.max(0.01, Math.round(Number(v) * 100) / 100);
@@ -130,6 +131,11 @@ export function createOverlayDragController(deps) {
   }
   function positionLinkedStrips() {
     if (!linked) return;
+    if (isLinkedPreviewLocked(d.getState?.(), linked.side)) {
+      if (linked.dragging) { clearActiveDrag(); linked.dragging = false; }
+      Object.values(linked.strips).forEach((el) => { if (el) el.hidden = true; });
+      return;
+    }
     const tone = (linked.side === 'buy' || linked.side === 'tp') ? 'is-up' : ((linked.side === 'sell' || linked.side === 'sl') ? 'is-down' : '');
     ['candle', 'intraday'].forEach((k) => {
       const info = getPaneInfo(k);
@@ -450,7 +456,7 @@ export function createOverlayDragController(deps) {
   }
 
   function startCostDrag(paneKey, ev) {
-    if (!costInfo || !(costInfo.price > 0)) return false;
+    if (!costInfo || !(costInfo.price > 0) || (typeof d.isCostLocked === 'function' && d.isCostLocked())) return false;
     closeAdjust(); closeTpSl(); clearLinkedPreview(false);
     const info = getPaneInfo(paneKey); if (!info.el) return false;
     const h = handles[paneKey], startY = ev.clientY;

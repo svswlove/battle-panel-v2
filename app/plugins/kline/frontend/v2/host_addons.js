@@ -12,6 +12,7 @@ import { mountScoreDrawer } from './drawer_score.js?v=0.9.72';
 import { mountF10Drawer } from './drawer_f10.js?v=0.9.72';
 import { mountOrderDrawer } from './drawer_order.js?v=0.9.72';
 import { mountOverviewPanel } from './split_info.js?v=0.9.72';
+import { canDragHelperLine, isHelperLineLocked } from './helper_line_drag.js?v=0.9.72';
 
 const SPLIT_DEF = Object.freeze({ lr: 0.58, rv: 0.46, tb: 0.45 });
 const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch (e) { return null; } };
@@ -74,7 +75,12 @@ export function buildHelperLines(ctx) {
         .forEach((o) => {
           const p = Number(o.limit_price);
           const isBuy = String(o.side || '').toUpperCase() === 'BUY';
-          lines.push({ id: 'ord:' + (o.paper_order_id || p), kind: 'order', side: isBuy ? 'buy' : 'sell', price: p, label: (isBuy ? '委买 ' : '委卖 ') + p.toFixed(2) });
+          const remQty = Math.max(0, (Number(o.qty) || 0) - (Number(o.filled_qty) || 0)) || Math.max(100, Number(o.qty) || 100);
+          lines.push({
+            id: 'ord:' + (o.paper_order_id || p), kind: 'order', side: isBuy ? 'buy' : 'sell', price: p,
+            label: (isBuy ? '委买 ' : '委卖 ') + p.toFixed(2),
+            order_id: o.paper_order_id || '', qty: remQty, order_type: o.order_type || 'limit',
+          });
         });
     }
     if (showTpsl) {
@@ -84,7 +90,12 @@ export function buildHelperLines(ctx) {
           const tp = c.type === 'take_profit' || c.type === 'breakout_buy' || c.type === 'rebound_buy';
           const sl = c.type === 'stop_loss' || c.type === 'trailing_sell' || c.type === 'breakeven_stop';
           const pfx = c.type === 'take_profit' ? '止盈 ' : (c.type === 'stop_loss' ? '止损 ' : '条件 ');
-          lines.push({ id: 'cond:' + (c.cond_id || p), kind: 'tpsl', condType: c.type, side: tp ? 'tp' : (sl ? 'sl' : ''), price: p, label: pfx + p.toFixed(2) });
+          lines.push({
+            id: 'cond:' + (c.cond_id || p), kind: 'tpsl', condType: c.type, side: tp ? 'tp' : (sl ? 'sl' : ''), price: p,
+            label: pfx + p.toFixed(2),
+            cond_id: c.cond_id || '', qty: Math.max(100, Number(c.qty) || 100), order_type: c.order_type || 'market',
+            confirm_count: c.confirm_count, valid_until: c.valid_until, buffer_atr: c.buffer_atr,
+          });
         });
     }
   }
@@ -95,7 +106,9 @@ export function buildHelperLines(ctx) {
         lines.push({
           id: 'alert:' + (a.dp_id || p), kind: 'alert', price: p,
           label: (a.op === '>' ? '突破 ' : '跌破 ') + p.toFixed(2),
-          dp_id: a.dp_id, visible: addons ? addons.isAlertVisible(a.dp_id) : true,
+          dp_id: a.dp_id || '', raw_kind: a.raw_kind || (a.op === '>' ? 'PRICE_ABOVE' : 'PRICE_BELOW'),
+          op: a.op || (a.raw_kind === 'PRICE_ABOVE' ? '>' : '<'),
+          visible: addons ? addons.isAlertVisible(a.dp_id) : true,
         });
       });
   }
@@ -104,7 +117,12 @@ export function buildHelperLines(ctx) {
       if (ln && num(ln.price) > 0) lines.push(Object.assign({ id: 'ext:' + idx }, ln));
     });
   }
-  return lines;
+  const draggingId = ctx?.draggingLineId ? String(ctx.draggingLineId) : '';
+  return lines.map((ln) => {
+    const locked = isHelperLineLocked(st, ln);
+    const vis = (draggingId && String(ln.id) === draggingId) ? false : (ln.visible !== false);
+    return Object.assign({}, ln, { visible: vis, locked, draggable: !locked && canDragHelperLine(ln) });
+  });
 }
 
 /** 单飞最新优先合并节流器（供回放 1m 高速步进零堆积使用，永不丢尾帧）。 */
@@ -310,6 +328,7 @@ export function createHostAddons(deps) {
   const alertsBar = createAlertsBar(store, chrome, candleChart, {
     onVisibilityChange: () => onSyncExtraLines?.(),
     onDeleteAlert: (dpId) => overlays?.delAlert?.(dpId),
+    onLockChange: (locked, scope) => chrome?.showToast?.(scope === 'cat' ? (locked ? '已锁定价格预警线（防误触）' : '已解锁价格预警线') : (locked ? '已锁定该条预警线' : '已解锁该条预警线（可拖动）'), 'ok'),
   });
   const newsBulb = createNewsBulb(store, chrome, candleChart);
   const dnaOverlay = createDnaOverlay(store, chrome, candleChart, dataCache);
