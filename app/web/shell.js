@@ -40,65 +40,24 @@ const state = {
   singleCard: false,
 };
 
+const byId = (id) => document.getElementById(id);
 const el = {
-  railTabs: document.getElementById('rail-tabs'),
-  railInk: null,
-  railSearch: document.getElementById('rail-search'),
-  railNote: document.getElementById('rail-note'),
-  railNotes: document.getElementById('rail-notes'),
-  railGear: document.getElementById('rail-gear'),
-  drawer: document.getElementById('drawer'),
-  scrim: document.getElementById('scrim'),
-  drawerClose: document.getElementById('drawer-close'),
-  themeSeg: document.getElementById('theme-seg'),
-  fsSeg: document.getElementById('fs-seg'),
-  fxSeg: document.getElementById('fx-seg'),
-  stat: document.getElementById('stat'),
-  statLab: document.getElementById('stat-lab'),
-  statData: document.getElementById('stat-data'),
-  statFactor: document.getElementById('stat-factor'),
-  statTs: document.getElementById('stat-ts'),
-  statHint: document.getElementById('stat-hint'),
-  btnRestart: document.getElementById('btn-restart'),
-  btnReload: document.getElementById('btn-reload'),
-  svcMsg: document.getElementById('svc-msg'),
-  main: document.getElementById('main'),
-  stage: document.getElementById('stage'),
-  stageShield: document.getElementById('stage-shield'),
-  shTitle: document.getElementById('sh-title'),
-  shSub: document.getElementById('sh-sub'),
-  reqPill: document.getElementById('req-pill'),
-  reqPillText: document.getElementById('req-pill-text'),
-  empty: document.getElementById('empty'),
-  banner: document.getElementById('banner'),
-  caliberBanner: null,
-  caliberText: null,
-  title: document.getElementById('main-title'),
-  sub: document.getElementById('main-sub'),
-  version: document.getElementById('core-version'),
-  sPanel: document.getElementById('s-panel'),
-  sInput: document.getElementById('s-input'),
-  sBody: document.getElementById('s-body'),
-  sClose: document.getElementById('s-close'),
-  toast: document.getElementById('toast'),
+  railTabs: byId('rail-tabs'), railInk: null, railSearch: byId('rail-search'), railNote: byId('rail-note'),
+  railNotes: byId('rail-notes'), railGear: byId('rail-gear'), drawer: byId('drawer'), scrim: byId('scrim'),
+  drawerClose: byId('drawer-close'), themeSeg: byId('theme-seg'), fsSeg: byId('fs-seg'), fxSeg: byId('fx-seg'),
+  stat: byId('stat'), statLab: byId('stat-lab'), statData: byId('stat-data'), statFactor: byId('stat-factor'),
+  statTs: byId('stat-ts'), statHint: byId('stat-hint'), btnRestart: byId('btn-restart'), btnReload: byId('btn-reload'),
+  svcMsg: byId('svc-msg'), main: byId('main'), stage: byId('stage'), stageShield: byId('stage-shield'),
+  shTitle: byId('sh-title'), shSub: byId('sh-sub'), reqPill: byId('req-pill'), reqPillText: byId('req-pill-text'),
+  empty: byId('empty'), banner: byId('banner'), caliberBanner: null, caliberText: null,
+  title: byId('main-title'), sub: byId('main-sub'), version: byId('core-version'),
+  sPanel: byId('s-panel'), sInput: byId('s-input'), sBody: byId('s-body'), sClose: byId('s-close'), toast: byId('toast'),
 };
 
-function lsGet(key, fallback) {
-  try { return localStorage.getItem(key) || fallback; } catch (err) { return fallback; }
-}
-function lsSet(key, value) {
-  try { localStorage.setItem(key, value); } catch (err) { /* 忽略 */ }
-}
-function lsGetAny(keys, fallback) {
-  for (const key of keys) {
-    const v = lsGet(key, null);
-    if (v) return v;
-  }
-  return fallback;
-}
-function lsSetAll(keys, value) {
-  for (const key of keys) lsSet(key, value);
-}
+function lsGet(key, fallback) { try { return localStorage.getItem(key) || fallback; } catch (err) { return fallback; } }
+function lsSet(key, value) { try { localStorage.setItem(key, value); } catch (err) { /* 忽略 */ } }
+function lsGetAny(keys, fallback) { for (const key of keys) { const v = lsGet(key, null); if (v) return v; } return fallback; }
+function lsSetAll(keys, value) { for (const key of keys) lsSet(key, value); }
 
 const { showBanner, loadCaliber, toast, setMsg, makeErrorCard } = createCaliberController(el);
 const shellFx = createShellFx({ el, state });
@@ -107,6 +66,9 @@ document.addEventListener('panel:toast', function (ev) {
   const d = ev && ev.detail;
   const txt = typeof d === 'string' ? d : (d && d.text);
   if (txt) toast(txt);
+});
+document.addEventListener('panel:dashboard-slot', function (ev) {
+  if (simBridge && typeof simBridge.handleDashboardSlot === 'function') simBridge.handleDashboardSlot(ev);
 });
 const segPills = [];
 const syncSegPills = function () { segPills.forEach(function (p) { p.update({ immediate: true }); }); };
@@ -122,15 +84,19 @@ function clearStage() {
 }
 
 let bgRefreshDepth = 0;
+async function runSilent(fn) {
+  bgRefreshDepth += 1;
+  try { return await fn(); }
+  finally { bgRefreshDepth = Math.max(0, bgRefreshDepth - 1); }
+}
+window.__v2ShellRunSilent = runSilent;
 function fxOff() {
   if (state.fx === 'off') return true;
   try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (err) { return false; }
 }
 const stageShield = createStageShield({ el, fxOff });
 const _reqTrackerInner = createReqTracker({
-  el,
-  fxOff,
-  getShieldVisible: function () { return stageShield.visible; },
+  el, fxOff, getShieldVisible: function () { return stageShield.visible; },
 });
 const reqTracker = {
   enter(kind) {
@@ -139,7 +105,7 @@ const reqTracker = {
   },
   leave(ok) {
     const r = _reqTrackerInner.leave(ok);
-    if (ok && !stageShield.visible) shellFx.pulseTopBar('flash');
+    if (ok && bgRefreshDepth <= 0 && !stageShield.visible) shellFx.pulseTopBar('flash');
     return r;
   },
 };
@@ -287,7 +253,7 @@ async function bindNotesPanel() {
 
 // ---------------------------------------------------------------- 侧边栏（rail）
 const { renderNav, syncNavActive, bindNavKeys } = createNavController({ el, state, selectCard });
-const simBridge = createSimShellBridge({ el, state, selectCard, toast });
+const simBridge = createSimShellBridge({ el, state, selectCard, syncNavActive, toast });
 
 // ---------------------------------------------------------------- 卡片挂载与自动刷新
 async function loadModule(plugin) {
@@ -330,12 +296,8 @@ function startRefreshTimer(card) {
     if (!card.refreshOffHours && isOffTradingHours(state)) return;
     if (!state.active || state.active.card !== card || inFlight) return;
     inFlight = true;
-    bgRefreshDepth += 1;
-    try { await card.refresh(); } catch (err) { console.warn('[shell] refresh 失败', err); }
-    finally {
-      inFlight = false;
-      bgRefreshDepth = Math.max(0, bgRefreshDepth - 1);
-    }
+    try { await runSilent(function () { return card.refresh(); }); } catch (err) { console.warn('[shell] refresh 失败', err); }
+    finally { inFlight = false; }
   }, every);
 }
 
@@ -350,30 +312,28 @@ function playCardEnter(host) {
 }
 
 async function selectCard(key, args) {
+  const silent = !!(arguments[2] && arguments[2].silent);
   const pool = state.allCards.length ? state.allCards : state.cards;
   const meta = pool.find(function (c) { return c.key === key; });
   if (!meta) return;
 
   const seq = ++state.selectSeq;
   pendingArgs = args || null;
-  const shieldSeq = stageShield.begin('正在加载「' + meta.title + '」…', '正在等待服务器返回数据');
-  shellFx.pulseTopBar('busy');
-  syncNavActive(meta.key);
+  const shieldSeq = silent ? null : stageShield.begin('正在加载「' + meta.title + '」…', '正在等待服务器返回数据');
+  if (!silent) { shellFx.pulseTopBar('busy'); syncNavActive(meta.key); }
 
   await unmountActive();
   if (seq !== state.selectSeq) return;
   clearStage();
   el.empty.hidden = true;
-  if (el.stage) el.stage.scrollTop = 0;
+  if (el.stage && !silent) el.stage.scrollTop = 0;
 
   if (el.title) el.title.textContent = meta.title;
   document.title = (meta.title ? meta.title + ' · ' : '') + '作战面板 v2';
   if (el.sub) {
     const cardTitle = String(meta.title || '').trim();
     const pname = String(meta.pluginName || '').trim();
-    el.sub.textContent = (pname && pname !== cardTitle)
-      ? (pname + ' · ' + String(meta.pluginId || ''))
-      : String(meta.pluginId || '');
+    el.sub.textContent = (pname && pname !== cardTitle) ? (pname + ' · ' + String(meta.pluginId || '')) : String(meta.pluginId || '');
   }
 
   const host = document.createElement('div');
@@ -382,7 +342,7 @@ async function selectCard(key, args) {
   el.stage.append(host);
   state.active = { key: meta.key, card: null, host: host };
   if (!state.singleCard) persistActiveCard(meta.key, { historyObj: history, locationObj: location, storageObj: sessionStorage });
-  syncNavActive(meta.key);
+  syncNavActive(silent ? null : meta.key, silent ? { immediate: true } : undefined);
 
   let impl;
   try {
@@ -393,8 +353,7 @@ async function selectCard(key, args) {
     if (typeof impl.mount !== 'function') throw new Error('卡片 ' + meta.id + ' 缺少 mount(el, ctx)');
   } catch (err) {
     if (seq !== state.selectSeq) { host.remove(); return; }
-    stageShield.end(shieldSeq);
-    shellFx.pulseTopBar('idle');
+    if (!silent) { stageShield.end(shieldSeq); shellFx.pulseTopBar('idle'); }
     syncNavActive(null);
     console.error('[shell] 加载卡片失败', meta.key, err);
     el.stage.append(makeErrorCard('卡片 ' + meta.title + ' 加载失败', err));
@@ -411,19 +370,18 @@ async function selectCard(key, args) {
       if (host.parentNode) host.remove();
       return;
     }
-    stageShield.end(shieldSeq);
-    syncNavActive(null);
-    playCardEnter(host);
-    shellFx.pulseTopBar('flash');
-    shellFx.animateStageEntrance(host);
-    startRefreshTimer(impl);
-    if (state.note && typeof state.note.refresh === 'function') {
-      try { state.note.refresh(); } catch (noteErr) { /* 忽略 */ }
+    if (!silent) {
+      stageShield.end(shieldSeq);
+      syncNavActive(null);
+      playCardEnter(host);
+      shellFx.pulseTopBar('flash');
+      shellFx.animateStageEntrance(host);
     }
+    startRefreshTimer(impl);
+    if (state.note && typeof state.note.refresh === 'function') { try { state.note.refresh(); } catch (noteErr) { /* 忽略 */ } }
   } catch (err) {
     if (seq !== state.selectSeq) { host.remove(); return; }
-    stageShield.end(shieldSeq);
-    shellFx.pulseTopBar('idle');
+    if (!silent) { stageShield.end(shieldSeq); shellFx.pulseTopBar('idle'); }
     syncNavActive(null);
     console.error('[shell] mount 失败', meta.key, err);
     host.textContent = '';
@@ -543,7 +501,8 @@ async function boot() {
     return;
   }
   const initKey = resolveInitialCardKey({ wantCard, cards: state.cards, allCards: state.allCards, persistedKey: readPersistedCard(location, sessionStorage) });
-  if (initKey) await selectCard(initKey);
+  const safeInit = (initKey && simBridge.isCardLocked(initKey)) ? 'dashboard::dashboard.main' : initKey;
+  if (safeInit) await selectCard(safeInit);
   syncNoteEntry();
 }
 
@@ -570,12 +529,42 @@ bindKlineBridge();
 bindCardJump();
 bindCtxMenu();
 const hoverCardCtl = initStockHoverCard({ noteModeOn, segPills, attachSegPill: shellFx.attachSegPill });
+let simClockBusy = false, simClockQueued = false, simClockDetail = null;
+async function flushSimClock() {
+  if (simClockBusy) return;
+  simClockBusy = true;
+  try {
+    while (simClockQueued) {
+      const d = simClockDetail; simClockQueued = false; simClockDetail = null;
+      hoverCardCtl.hide();
+      const cur = state.active;
+      if (!cur || !cur.key) continue;
+      try {
+        if (cur.card && typeof cur.card.onSimClockChange === 'function') {
+          await runSilent(function () { return cur.card.onSimClockChange(d); });
+        } else if (cur.key !== 'sim::sim.main' && (!d || d.dateChanged || d.revealChanged)) {
+          await runSilent(function () { return selectCard(cur.key, null, { silent: true }); });
+        }
+      } catch (err) { console.warn('[shell] sim clock 刷新失败', err); }
+    }
+  } finally {
+    simClockBusy = false;
+    if (simClockQueued) flushSimClock();
+  }
+}
 window.addEventListener('panel:sim-clock-change', function (ev) {
-  hoverCardCtl.hide();
-  const cur = state.active;
-  if (!cur || !cur.key) return;
-  if (cur.card && typeof cur.card.onSimClockChange === 'function') cur.card.onSimClockChange(ev && ev.detail);
-  else if (cur.key !== 'sim::sim.main') selectCard(cur.key);
+  const d = ev && ev.detail;
+  if (simClockQueued && simClockDetail && d) {
+    simClockDetail = Object.assign({}, d, {
+      prev: simClockDetail.prev,
+      dateChanged: !!(simClockDetail.dateChanged || d.dateChanged),
+      timeChanged: !!(simClockDetail.timeChanged || d.timeChanged),
+      revealChanged: !!(simClockDetail.revealChanged || d.revealChanged),
+    });
+  } else simClockDetail = d || null;
+  simClockQueued = true;
+  const p = flushSimClock();
+  if (d && typeof d._track === 'function') d._track(p);
 });
 bindNavKeys();
 bindThemeFromParent();

@@ -306,8 +306,8 @@ def test_undefined_tokens_not_used() -> None:
 def test_shell_css_tokens_exist() -> None:
     """shell.css 的 var() 除自身布局常量外，必须在 themes.css 里有定义。"""
     tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(THEMES_CSS)))
-    local = {"--rail", "--z-rail", "--z-shield", "--z-scrim", "--z-drawer", "--z-search", "--z-toast",
-             "--z-hover-card", "--z-fx-burst",
+    local = {"--rail", "--sim-hud-h", "--z-rail", "--z-shield", "--z-scrim", "--z-drawer", "--z-search",
+             "--z-sim-hud", "--z-toast", "--z-hover-card", "--z-fx-burst",
              "--z-note", "--z-note-pop", "--z-note-fab",
              "--fx-fast", "--fx-base", "--fx-slow",
              "--ease-out", "--ease-standard", "--ease-press"}

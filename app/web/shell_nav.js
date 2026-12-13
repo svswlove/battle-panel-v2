@@ -199,7 +199,9 @@ export function createNavController({ el, state, selectCard }) {
   }
   initRailTip();
 
-  function syncNavActive(loadingKey) {
+  function syncNavActive(loadingKey, opts) {
+    if (loadingKey && typeof loadingKey === 'object') { opts = loadingKey; loadingKey = null; }
+    const immediate = !!(opts && opts.immediate);
     const activeKey = state.active ? state.active.key : null;
     if (!el.railTabs) return;
     let activeBtn = null;
@@ -214,6 +216,16 @@ export function createNavController({ el, state, selectCard }) {
     if (el.railInk) {
       if (activeBtn) {
         const nextTop = activeBtn.offsetTop;
+        if (immediate) {
+          if (inkStretchAnim) { inkStretchAnim.cancel(); inkStretchAnim = null; }
+          el.railInk.style.transition = 'none';
+          el.railInk.style.transform = 'translateY(' + nextTop + 'px)';
+          el.railInk.classList.add('on');
+          void el.railInk.offsetTop;
+          el.railInk.style.transition = '';
+          lastInkTop = nextTop;
+          return;
+        }
         el.railInk.style.transform = 'translateY(' + nextTop + 'px)';
         el.railInk.classList.add('on');
         const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -253,11 +265,13 @@ export function createNavController({ el, state, selectCard }) {
     ink.setAttribute('aria-hidden', 'true');
     wrap.append(ink);
     el.railInk = ink;
-    for (const it of items) {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'rail-btn';
       btn.dataset.cardKey = it.key;
+      btn.dataset.navOrigIdx = String(i);
       btn.setAttribute('aria-label', it.label);
       btn.title = it.label;
       btn.innerHTML = railIcon(it.icon) + '<span class="tip">' + escapeHtml(it.label) + '</span>';
@@ -279,17 +293,20 @@ export function createNavController({ el, state, selectCard }) {
       const menu = document.getElementById('ctx-menu');
       if (menu && !menu.hidden) return;
       if (el.sPanel && !el.sPanel.hidden) return;
-      const pool = state.allCards.length ? state.allCards : state.cards;
-      const items = navItems(pool);
-      if (items.length < 2) return;
+      const domBtns = (el.railTabs && typeof el.railTabs.querySelectorAll === 'function')
+        ? Array.from(el.railTabs.querySelectorAll('.rail-btn:not(.is-sim-locked)')) : [];
+      const keys = domBtns.length
+        ? domBtns.map(function (b) { return (b.dataset && b.dataset.cardKey) || ''; }).filter(Boolean)
+        : navItems(state.allCards.length ? state.allCards : state.cards).map(function (x) { return x.key; });
+      if (keys.length < 2) return;
       const curKey = state.active ? state.active.key : '';
-      let idx = items.findIndex(function (x) { return x.key === curKey; });
+      let idx = keys.indexOf(curKey);
       if (idx < 0) idx = 0;
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      const next = items[(idx + step + items.length) % items.length];
-      if (!next || next.key === curKey) return;
+      const nextKey = keys[(idx + step + keys.length) % keys.length];
+      if (!nextKey || nextKey === curKey) return;
       event.preventDefault();
-      selectCard(next.key);
+      selectCard(nextKey);
     });
     window.addEventListener('hashchange', function () {
       if (state.singleCard) return;

@@ -23,6 +23,7 @@
 
 :root{
   --rail:52px;
+  --sim-hud-h:0px;
   --z-rail:10;
   /* 标注层（2026-10-26）：高亮/pin 在卡片之上、遮罩与抽屉之下；
      输入框/跟随提示/浮动入口再高一层，避免被抽屉与遮罩压住。
@@ -35,6 +36,7 @@
   --z-scrim:30;
   --z-drawer:31;
   --z-search:70;
+  --z-sim-hud:202;
   --z-toast:210;
   --z-hover-card:220;
   --z-card-sticky:5;
@@ -473,12 +475,12 @@ body{font-size:0.875rem;line-height:var(--d-rowh,1.6)}
 }
 
 .stat{
-  display:flex;align-items:center;gap:9px;padding:9px 12px;
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;padding:9px 12px;
   background:var(--card2);border:var(--border-w) var(--border-style) var(--border-color);
   border-radius:var(--radius-md);
 }
 .stat .dot{position:relative;width:9px;height:9px;border-radius:50%;background:var(--dim);flex-shrink:0}
-.stat .lab{font-weight:600;color:var(--fg-strong)}
+.stat .lab{font-weight:600;color:var(--fg-strong);white-space:nowrap;flex-shrink:0}
 /* 数据日（2026-11-07）：紧跟状态词，次要色；不参与右对齐（右对齐留给时间戳） */
 .stat .dd{font-size:0.7rem;color:var(--dim);white-space:nowrap}
 /* 因子状态灯（2026-12-07）：绿=对账全对得上，黄=有自愈/少量未解释，红=不收敛 */
@@ -486,7 +488,7 @@ body{font-size:0.875rem;line-height:var(--d-rowh,1.6)}
 .stat .dd.f-warn{color:var(--warn-ink)}
 .stat .dd.f-bad{color:var(--up)}
 .stat .dd.f-unknown{display:none}
-.stat .ts{margin-left:auto;font-size:0.7rem;color:var(--dim)}
+.stat .ts{margin-left:auto;font-size:0.7rem;color:var(--dim);white-space:nowrap;flex-shrink:0}
 .stat.s-running .dot{background:var(--down)}
 .stat.s-running .dot::after{
   content:'';position:absolute;inset:-1px;border-radius:50%;
@@ -1076,13 +1078,18 @@ body:has(.np-drawer.on) .un-pin{display:none}
    零裸色值：全走 themes.css 与 shell.css 已有语义 token + color-mix()；仅 html[data-sim-mode="replay"] 生效。 */
 .sim-hud{display:none}
 html[data-sim-mode="replay"] .sim-hud:not([hidden]){
-  position:relative;z-index:4;flex:0 0 auto;
+  position:fixed;top:0;left:0;right:0;z-index:var(--z-sim-hud);
   display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;
-  padding:6px 14px;
-  background:linear-gradient(90deg,color-mix(in srgb,var(--warn-bg) 82%,var(--card)),var(--card) 42%,color-mix(in srgb,var(--accent-bg) 42%,var(--card)));
-  border-bottom:2px solid color-mix(in srgb,var(--warn) 72%,var(--border-color));
-  box-shadow:var(--shadow-card),var(--card-hairline);
+  padding:6px 14px;min-height:42px;
+  background:linear-gradient(90deg,color-mix(in srgb,var(--warn-bg) 86%,var(--card)),var(--card) 42%,color-mix(in srgb,var(--accent-bg) 44%,var(--card)));
+  border-bottom:2px solid color-mix(in srgb,var(--warn) 74%,var(--border-color));
+  box-shadow:var(--shadow-pop),var(--card-hairline);
+  backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);
   font-family:var(--font-ui);font-size:0.74rem;color:var(--fg);
+}
+html[data-sim-mode="replay"] .sim-hud.is-turbo:not([hidden]){
+  border-bottom-color:var(--up-solid);
+  background:linear-gradient(90deg,color-mix(in srgb,var(--up-bg) 72%,var(--card)),var(--card) 44%,color-mix(in srgb,var(--warn-bg) 52%,var(--card)));
 }
 .sim-hud-meta,.sim-hud-steps,.sim-hud-flow,.sim-hud-right{
   display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px;
@@ -1092,6 +1099,18 @@ html[data-sim-mode="replay"] .sim-hud:not([hidden]){
   display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--radius-pill);
   background:var(--warn-solid);color:var(--warn-on);
   font-family:var(--font-mono);font-size:0.68rem;font-weight:800;letter-spacing:0.08em;
+}
+.sim-hud-turbo-ind{
+  display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--radius-pill);
+  background:var(--up-solid);color:var(--up-on);
+  font-family:var(--font-mono);font-size:0.66rem;font-weight:800;letter-spacing:0.06em;
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--up-solid) 32%,transparent);
+  animation:simTurboPulse 1.1s ease-in-out infinite;
+}
+.sim-hud-turbo-ind[hidden]{display:none}
+@keyframes simTurboPulse{
+  0%,100%{opacity:1;transform:scale(1)}
+  50%{opacity:.76;transform:scale(1.04)}
 }
 .sim-hud-clock{
   font-family:var(--font-mono);font-size:0.84rem;font-weight:700;
@@ -1105,6 +1124,13 @@ html[data-sim-mode="replay"] .sim-hud:not([hidden]){
 .sim-hud-phase.is-live{color:var(--warn-ink);background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn) 55%,transparent)}
 .sim-hud-phase.is-close{color:var(--accent-ink);background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 52%,transparent)}
 .sim-hud-phase.is-reveal{color:var(--up-ink);background:var(--up-bg);border-color:color-mix(in srgb,var(--up) 52%,transparent)}
+.sim-hud-playgrp{
+  display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:var(--radius-pill);
+  background:color-mix(in srgb,var(--card2) 82%,var(--bg));
+  border:var(--border-w) var(--border-style) var(--border-color);
+}
+.sim-hud-playgrp .sim-hud-btn{height:22px;border-radius:var(--radius-pill);border-color:transparent;background:transparent}
+.sim-hud-playgrp .sim-hud-btn:hover:not(:disabled){background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
 .sim-hud-btn{
   height:26px;padding:0 8px;border-radius:var(--radius-sm);cursor:pointer;
   border:var(--border-w) var(--border-style) var(--border-color);
@@ -1114,12 +1140,16 @@ html[data-sim-mode="replay"] .sim-hud:not([hidden]){
 }
 .sim-hud-btn:hover:not(:disabled){border-color:var(--accent);color:var(--fg-strong);background:var(--accent-bg)}
 .sim-hud-btn:active:not(:disabled){transform:scale(.96)}
-.sim-hud-btn:focus-visible,.sim-hud-ledger:focus-visible,.sim-hud-exit:focus-visible{
+.sim-hud-btn:focus-visible,.sim-hud-ledger:focus-visible,.sim-hud-exit:focus-visible,.sim-alert-code:focus-visible,.sim-alert-x:focus-visible{
   outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring);
 }
 .sim-hud-btn:disabled{opacity:.42;cursor:not-allowed}
-.sim-hud-btn.is-speed{font-family:var(--font-mono);min-width:34px}
+.sim-hud-btn.is-speed{font-family:var(--font-mono);min-width:30px;padding:0 6px}
 .sim-hud-btn.is-playing{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-ink)}
+.sim-hud-btn.is-anomaly{border-color:color-mix(in srgb,var(--warn) 52%,var(--border-color));color:var(--warn-ink);background:color-mix(in srgb,var(--warn-bg) 65%,var(--card2))}
+.sim-hud-btn.is-anomaly:hover:not(:disabled){border-color:var(--warn);background:var(--warn-bg);color:var(--warn-ink)}
+.sim-hud-btn.is-turbo{padding:0 7px;min-width:26px}
+.sim-hud-btn.is-turbo.is-active{background:var(--up-solid);border-color:var(--up-solid);color:var(--up-on)}
 .sim-hud-btn.is-reveal.is-ready{
   background:var(--warn-solid);border-color:var(--warn-solid);color:var(--warn-on);font-weight:700;
 }
@@ -1151,6 +1181,70 @@ html[data-sim-mode="replay"] .sim-hud:not([hidden]){
 .sim-hud-exit:hover{background:var(--danger-solid);border-color:var(--danger-solid);color:var(--danger-on)}
 .sim-hud-exit:active{transform:scale(.96)}
 
+/* 回放态模拟预警浮卡（直跳 K 线） */
+.sim-alert-pop{
+  position:fixed;right:16px;top:calc(var(--sim-hud-h) + 12px);z-index:var(--z-toast);
+  width:min(368px,calc(100vw - 32px));padding:10px 12px;
+  border-radius:var(--radius-md);background:var(--card);color:var(--fg);
+  border:var(--border-w) var(--border-style) color-mix(in srgb,var(--warn) 76%,var(--border-color));
+  box-shadow:var(--shadow-pop),var(--card-hairline),inset 3px 0 0 var(--warn-solid);
+  font-family:var(--font-ui);font-size:0.74rem;
+}
+.sim-alert-pop:not([hidden]){animation:popIn var(--fx-fast) var(--ease-out)}
+.sim-alert-pop[hidden]{display:none}
+.sim-alert-hd{display:flex;align-items:center;gap:6px;margin-bottom:7px}
+.sim-alert-title{font-weight:700;color:var(--warn-ink)}
+.sim-alert-paused{
+  padding:1px 6px;border-radius:var(--radius-pill);font-size:0.64rem;font-weight:600;
+  background:var(--warn-bg);color:var(--warn-ink);border:1px solid color-mix(in srgb,var(--warn) 50%,transparent);
+}
+.sim-alert-x{
+  margin-left:auto;border:0;background:transparent;color:var(--dim);cursor:pointer;
+  padding:2px 5px;border-radius:var(--radius-sm);font-size:0.78rem;line-height:1;
+  transition:color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard);
+}
+.sim-alert-x:hover{color:var(--fg-strong);background:var(--card2)}
+.sim-alert-body{display:flex;flex-direction:column;gap:5px}
+.sim-alert-row{
+  display:flex;align-items:center;gap:6px;padding:5px 7px;border-radius:var(--radius-sm);
+  background:var(--card2);border:1px solid var(--line-soft);
+}
+.sim-alert-code{
+  display:inline-flex;align-items:baseline;gap:4px;flex:0 0 auto;cursor:pointer;
+  padding:2px 7px;border-radius:var(--radius-sm);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);
+  background:var(--accent-bg);color:var(--accent-ink);font-family:var(--font-ui);font-size:0.72rem;font-weight:700;
+  transition:background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.sim-alert-code:hover{background:var(--accent-solid);color:var(--accent-on)}
+.sim-alert-code:active{transform:scale(.96)}
+.sim-alert-code em{font-style:normal;font-family:var(--font-mono);font-size:0.65rem;opacity:.82}
+.sim-alert-name{font-weight:700;color:var(--fg-strong);flex:0 0 auto}
+.sim-alert-msg{flex:1 1 auto;min-width:0;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sim-alert-tm{flex:0 0 auto;font-family:var(--font-mono);font-size:0.66rem;color:var(--dim)}
+
+/* 回放态视口全量避让（仅 html[data-sim-mode="replay"] 生效，禁用 sim 时零影响） */
+html[data-sim-mode="replay"] .rail,
+html[data-sim-mode="replay"] .main,
+html[data-sim-mode="replay"] .drawer,
+html[data-sim-mode="replay"] .np-drawer{
+  top:var(--sim-hud-h);
+  height:calc(100vh - var(--sim-hud-h));
+}
+html[data-sim-mode="replay"] .rail-tabs{max-height:calc(100vh - var(--sim-hud-h) - 120px)}
+html[data-sim-mode="replay"] .s-panel{
+  top:calc(var(--sim-hud-h) + 12px);
+  max-height:calc(100vh - var(--sim-hud-h) - 24px);
+}
+html[data-sim-mode="replay"] #klineModal.klv2:not(.is-embedded),
+html[data-sim-mode="replay"] #sector-modal,
+html[data-sim-mode="replay"] #klineCompare{
+  top:var(--sim-hud-h);
+  height:calc(100vh - var(--sim-hud-h));
+  max-height:calc(100vh - var(--sim-hud-h));
+}
+html[data-sim-mode="replay"] #klv2-search{top:calc(var(--sim-hud-h) + 48px)}
+html[data-sim-mode="replay"] .req-pill{top:calc(var(--sim-hud-h) + 10px)}
+
 /* 回放态视口警戒描边与状态指示隔离 */
 html[data-sim-mode="replay"] .main{
   box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--warn) 82%,transparent);
@@ -1163,19 +1257,32 @@ html[data-sim-mode="replay"] .rail{
   border-right-color:color-mix(in srgb,var(--warn) 65%,var(--line));
 }
 html[data-sim-mode="replay"] .rail-btn.s-running .lamp{background:var(--warn-solid)}
-html[data-sim-mode="replay"] .req-pill{top:50px}
 
-/* Tier C 防剧透侧栏锁标灰态 */
-.rail-btn.is-sim-locked{opacity:.42;filter:grayscale(.65)}
-.rail-btn.is-sim-locked:hover{opacity:.72}
-.rail-btn.is-sim-locked::before{
-  content:'';position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:50%;
-  background:var(--warn-solid);border:1.5px solid var(--card);pointer-events:none;
+/* 侧栏锁定沉底分割线与 🔒 徽标 */
+.rail-sim-sep{
+  width:24px;height:1px;flex:0 0 auto;margin:4px 0;
+  background:color-mix(in srgb,var(--warn) 58%,var(--line));
+  border-radius:var(--radius-pill);
+}
+.rail-btn.is-sim-locked{opacity:.46;filter:grayscale(.6);cursor:not-allowed}
+.rail-btn.is-sim-locked:hover{opacity:.72;background:color-mix(in srgb,var(--warn-bg) 52%,var(--card2))}
+.rail-btn.is-sim-locked:active{transform:none}
+.rail-lock-ico{
+  position:absolute;right:1px;bottom:1px;
+  width:14px;height:14px;border-radius:var(--radius-pill);
+  display:flex;align-items:center;justify-content:center;
+  background:var(--card);border:1px solid color-mix(in srgb,var(--warn) 68%,var(--line));
+  color:var(--warn-ink);font-size:0.54rem;line-height:1;pointer-events:none;
 }
 
 html[data-userfx="off"] .sim-hud-btn,
 html[data-userfx="off"] .sim-hud-ledger,
-html[data-userfx="off"] .sim-hud-exit{transition:none}
+html[data-userfx="off"] .sim-hud-exit,
+html[data-userfx="off"] .sim-alert-code,
+html[data-userfx="off"] .sim-alert-x{transition:none}
+html[data-userfx="off"] .sim-hud-turbo-ind,
+html[data-userfx="off"] .sim-alert-pop:not([hidden]){animation:none}
 @media (prefers-reduced-motion: reduce){
-  .sim-hud-btn,.sim-hud-ledger,.sim-hud-exit{transition:none}
+  .sim-hud-btn,.sim-hud-ledger,.sim-hud-exit,.sim-alert-code,.sim-alert-x{transition:none}
+  .sim-hud-turbo-ind,.sim-alert-pop:not([hidden]){animation:none}
 }

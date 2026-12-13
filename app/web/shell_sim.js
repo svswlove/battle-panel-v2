@@ -1,62 +1,50 @@
-// 面板 v2 壳 · 可插拔时光机桥（Chrono HUD、同源 /api/* fetch 拦截、Tier C 侧栏锁标与会话恢复）
-// 铁律：仅在 /_plugins 中存在已启用的 sim 插件时激活；禁用/卸载时零请求、零 DOM 残留、原样透传 fetch。
+// 面板 v2 壳 · 可插拔时光机桥（顶层 Chrono HUD、1m 平滑步进、Space/→ 热键、侧栏沉底锁标与宇宙头透传）
+// 铁律：仅在 /_plugins 中存在已启用的 sim 插件时激活；禁用/卸载时零请求、零 DOM 残留、零监听、原样透传 fetch。
+import { createSimHotkeyController } from './shell_sim_hotkeys.js';
 
 export const SIM_SS_KEY = 'v2.sim.replaySession';
-export const DEFAULT_LOCKED_PLUGINS = ['concept', 'valuation', 'ops', 'alert', 'selection', 'event', 'daxiao'];
-
-const HUD_ID = 'sim-chrono-hud';
-const AUTOPLAY_CFG = { 1: { minutes: 5, delayMs: 2500 }, 3: { minutes: 15, delayMs: 1400 } };
+export const DEFAULT_LOCKED_PLUGINS = ['concept', 'valuation', 'ops', 'event', 'daxiao'];
+export const AUTOPLAY_SPEEDS = [1, 2, 4];
+export const AUTOPLAY_CFG = {
+  1: { minutes: 1, delayMs: 1200 }, 2: { minutes: 1, delayMs: 600 },
+  4: { minutes: 1, delayMs: 250 }, turbo: { minutes: 1, delayMs: 120, fast: true },
+};
+const HUD_ID = 'sim-chrono-hud', ALERT_POP_ID = 'sim-alert-toast', SEP_CLS = 'rail-sim-sep', LOCK_ICO_CLS = 'rail-lock-ico';
 const TIER_LABELS = { full_fidelity: '满血20日', campaign_65d: '65日战役', dojo_2y: '2年道场' };
-
-const HUD_MARKUP = '<div class="sim-hud-meta"><span class="sim-hud-badge">REPLAY</span>'
-  + '<span class="sim-hud-clock" data-sim-field="clock">—</span><span class="sim-hud-phase" data-sim-field="phase">盘中</span>'
-  + '<span class="sim-hud-tier" data-sim-field="tier">时光回放</span></div><div class="sim-hud-steps">'
-  + '<button type="button" class="sim-hud-btn" data-sim-step="5">+5m</button>'
-  + '<button type="button" class="sim-hud-btn" data-sim-step="15">+15m</button>'
-  + '<button type="button" class="sim-hud-btn" data-sim-step="30">+30m</button>'
-  + '<button type="button" class="sim-hud-btn" data-sim-target="14:30:00">跳14:30</button>'
-  + '<button type="button" class="sim-hud-btn" data-sim-target="15:00:00">15:00收盘</button>'
-  + '<button type="button" class="sim-hud-btn" data-sim-act="autoplay" aria-pressed="false">▶ 自动</button>'
-  + '<button type="button" class="sim-hud-btn is-speed" data-sim-act="speed" title="切换自动推进倍速">1x</button></div>'
-  + '<div class="sim-hud-flow"><button type="button" class="sim-hud-btn is-reveal" data-sim-act="reveal">🔓 破壁揭晓</button>'
-  + '<button type="button" class="sim-hud-btn is-next" data-sim-act="next_day" disabled>⏭ 下一日</button></div>'
+const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
+const HUD_MARKUP = '<div class="sim-hud-meta"><span class="sim-hud-badge">REPLAY</span><span class="sim-hud-turbo-ind" data-sim-field="turbo" hidden>⚡ TURBO</span>'
+  + '<span class="sim-hud-clock" data-sim-field="clock">—</span><span class="sim-hud-phase" data-sim-field="phase">盘中</span><span class="sim-hud-tier" data-sim-field="tier">时光回放</span></div>'
+  + '<div class="sim-hud-steps"><button type="button" class="sim-hud-btn" data-sim-step="1" title="单步推进 1 分钟（→）">+1m</button><button type="button" class="sim-hud-btn" data-sim-step="5">+5m</button>'
+  + '<button type="button" class="sim-hud-btn" data-sim-target="10:00:00">10:00</button><button type="button" class="sim-hud-btn" data-sim-target="13:00:00">13:00</button>'
+  + '<button type="button" class="sim-hud-btn" data-sim-target="14:30:00">14:30</button><button type="button" class="sim-hud-btn" data-sim-target="15:00:00">15:00</button>'
+  + '<button type="button" class="sim-hud-btn is-anomaly" data-sim-act="jump_anomaly" title="跳转至下一次异动分钟">⚡异动</button>'
+  + '<span class="sim-hud-playgrp"><button type="button" class="sim-hud-btn" data-sim-act="autoplay" aria-pressed="false" title="播放/暂停（短按 Space）">▶ 自动</button>'
+  + '<button type="button" class="sim-hud-btn is-speed" data-sim-act="speed" title="切换倍速（1x / 2x / 4x）">1x</button>'
+  + '<button type="button" class="sim-hud-btn is-turbo" data-sim-act="turbo" aria-pressed="false" title="极速流逝 +1m/120ms（长按 Space）">⚡</button></span></div>'
+  + '<div class="sim-hud-flow"><button type="button" class="sim-hud-btn is-reveal" data-sim-act="reveal">🔓 破壁揭晓</button><button type="button" class="sim-hud-btn is-next" data-sim-act="next_day" disabled>⏭ 下一日</button></div>'
   + '<div class="sim-hud-right"><button type="button" class="sim-hud-ledger" data-sim-act="open_sim" title="前往模拟道场查看战役账本">'
-  + '<span class="sim-hud-kv">净值 <b data-sim-field="equity">—</b></span><span class="sim-hud-kv" data-sim-field="pnl">—</span>'
-  + '<span class="sim-hud-kv">持仓 <b data-sim-field="pos">0</b></span></button>'
+  + '<span class="sim-hud-kv">净值 <b data-sim-field="equity">—</b></span><span class="sim-hud-kv" data-sim-field="pnl">—</span><span class="sim-hud-kv">持仓 <b data-sim-field="pos">0</b></span></button>'
   + '<button type="button" class="sim-hud-exit" data-sim-act="exit">⏏ 返回实盘</button></div>';
 
-export function isSimPluginEnabled(plugins) {
-  return Array.isArray(plugins) && plugins.some((p) => !!(p && p.id === 'sim' && p.enabled !== false));
-}
-
+export const isSimPluginEnabled = (plugins) => Array.isArray(plugins) && plugins.some((p) => !!(p && p.id === 'sim' && p.enabled !== false));
 export function normalizeSimTime(raw) {
   const s = String(raw || '').trim();
   if (/^\d{2}:\d{2}:\d{2}$/.test(s)) return s;
   if (/^\d{2}:\d{2}$/.test(s)) return s + ':00';
   const d = s.replace(/\D/g, '');
-  if (d.length === 4) return d.slice(0, 2) + ':' + d.slice(2, 4) + ':00';
-  if (d.length >= 6) return d.slice(0, 2) + ':' + d.slice(2, 4) + ':' + d.slice(4, 6);
-  return '09:30:00';
+  return d.length === 4 ? (d.slice(0, 2) + ':' + d.slice(2, 4) + ':00') : (d.length >= 6 ? (d.slice(0, 2) + ':' + d.slice(2, 4) + ':' + d.slice(4, 6)) : '09:30:00');
 }
-
-export function formatSimDate(d8) {
-  const s = String(d8 || '').replace(/\D/g, '').slice(0, 8);
-  return s.length === 8 ? (s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8)) : (s || '----');
-}
-
+export const formatSimDate = (d8) => { const s = String(d8 || '').replace(/\D/g, '').slice(0, 8); return s.length === 8 ? (s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8)) : (s || '----'); };
 export function phaseMetaOf(asOfTime, reveal, overrideLabel) {
   if (reveal) return { cls: 'is-reveal', label: '已揭晓' };
-  const t = normalizeSimTime(asOfTime);
-  const cls = t >= '15:00:00' ? 'is-close' : (t < '09:30:00' ? 'is-pre' : 'is-live');
-  if (overrideLabel) return { cls, label: String(overrideLabel) };
-  return { cls, label: t < '09:30:00' ? '盘前' : (t < '15:00:00' ? '盘中' : '已收盘') };
+  const t = normalizeSimTime(asOfTime), cls = t >= '15:00:00' ? 'is-close' : (t < '09:30:00' ? 'is-pre' : 'is-live');
+  return { cls, label: overrideLabel ? String(overrideLabel) : (t < '09:30:00' ? '盘前' : (t < '15:00:00' ? '盘中' : '已收盘')) };
 }
 
-function finiteOrNull(v) {
-  if (v === null || v === undefined || v === '') return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
+const finiteOrNull = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+const fmtEquity = (v) => { const n = finiteOrNull(v); return n === null ? '—' : (Math.abs(n) >= 1e5 ? ((n / 1e4).toFixed(2) + '万') : n.toFixed(Math.abs(n) >= 100 ? 0 : 3)); };
+const fmtPct = (v) => { const n = finiteOrNull(v); return n === null ? '—' : ((n > 0 ? '+' : '') + n.toFixed(2) + '%'); };
+const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export function normalizeSimSession(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -64,13 +52,11 @@ export function normalizeSimSession(raw) {
   const sessionId = String(s.session_id || s.id || s.uid || '').trim();
   const asOfDate = String(s.as_of_date || s.trade_date || s.date || '').replace(/\D/g, '').slice(0, 8);
   if (!sessionId && !asOfDate) return null;
-
   const asOfTime = normalizeSimTime(s.as_of_time || s.sim_time || s.time || '09:30:00');
   const reveal = Boolean(s.reveal || s.revealed || s.is_revealed);
   const locked = Array.isArray(s.locked_plugins)
     ? s.locked_plugins.map((x) => String(x || '').trim()).filter(Boolean) : DEFAULT_LOCKED_PLUGINS.slice();
-  const acct = (s.account && typeof s.account === 'object') ? s.account
-    : ((s.ledger && typeof s.ledger === 'object') ? s.ledger : s);
+  const acct = (s.account && typeof s.account === 'object') ? s.account : ((s.ledger && typeof s.ledger === 'object') ? s.ledger : s);
   const equity = finiteOrNull(acct.nav ?? acct.equity ?? acct.total_equity ?? acct.total_assets ?? s.nav ?? s.equity);
   const dayPnlPct = finiteOrNull(acct.day_pnl_pct ?? acct.daily_pnl_pct ?? acct.pnl_pct ?? acct.return_pct ?? s.day_pnl_pct ?? s.pnl_pct);
   let posCount = finiteOrNull(acct.position_count ?? acct.positions_count ?? s.position_count ?? s.positions_count);
@@ -81,55 +67,72 @@ export function normalizeSimSession(raw) {
   const tierKey = String(s.window_tier || s.fidelity || s.tier || '').trim();
   const tierLabel = String(s.window_label || s.tier_label || TIER_LABELS[tierKey] || '时光回放').trim();
   const phase = phaseMetaOf(asOfTime, reveal, s.phase_label);
-
   return Object.assign({}, s, {
-    session_id: sessionId, as_of_date: asOfDate, as_of_time: asOfTime, reveal,
-    locked_plugins: locked, tier_label: tierLabel, phase_label: phase.label, phase_cls: phase.cls,
+    session_id: sessionId, as_of_date: asOfDate, as_of_time: asOfTime, reveal, locked_plugins: locked,
+    tier_label: tierLabel, phase_label: phase.label, phase_cls: phase.cls,
     can_next_day: s.can_next_day != null ? Boolean(s.can_next_day) : reveal,
-    ledger_equity: equity, ledger_day_pnl_pct: dayPnlPct,
-    ledger_positions: Math.max(0, Math.round(posCount || 0)),
+    ledger_equity: equity, ledger_day_pnl_pct: dayPnlPct, ledger_positions: Math.max(0, Math.round(posCount || 0)),
   });
 }
 
-export function shouldInterceptSimUrl(input, baseOrigin) {
-  const rawUrl = typeof input === 'string' ? input
-    : (input instanceof URL ? input.href : (input && typeof input.url === 'string' ? input.url : ''));
-  if (!rawUrl) return false;
-  const origin = (baseOrigin && baseOrigin !== 'null') ? baseOrigin : 'http://localhost';
-  let parsed;
-  try { parsed = new URL(rawUrl, origin); } catch (err) { return false; }
-  if (parsed.origin !== origin) return false;
-  const p = parsed.pathname || '';
-  return p.startsWith('/api/') && p !== '/api/p/sim' && !p.startsWith('/api/p/sim/');
-}
-
-export function buildSimHeaders(session, input, init) {
-  const headers = new Headers();
-  if (input && typeof input === 'object' && input.headers) new Headers(input.headers).forEach((v, k) => { headers.set(k, v); });
-  if (init && init.headers) new Headers(init.headers).forEach((v, k) => { headers.set(k, v); });
-  if (session.session_id) headers.set('X-Sim-Session', String(session.session_id));
-  if (session.as_of_date) headers.set('X-Sim-Date', String(session.as_of_date));
-  if (session.as_of_time) headers.set('X-Sim-Time', String(session.as_of_time));
-  headers.set('X-Sim-Reveal', session.reveal ? '1' : '0');
-  return headers;
-}
-export function createSimFetchWrapper({ rawFetch, isEnabled, isReplay, getSession, getOrigin }) {
-  return function simInterceptedFetch(input, init) {
-    if (!isEnabled() || !isReplay()) return arguments.length < 2 ? rawFetch(input) : rawFetch(input, init);
-    const sess = getSession();
-    const origin = typeof getOrigin === 'function' ? getOrigin() : 'http://localhost';
-    if (!sess || !shouldInterceptSimUrl(input, origin)) return arguments.length < 2 ? rawFetch(input) : rawFetch(input, init);
-    return rawFetch(input, Object.assign({}, init || {}, { headers: buildSimHeaders(sess, input, init), cache: 'no-store' }));
+export function buildClockChangeDetail(nextSess, prevSess) {
+  const cur = nextSess ? Object.assign({}, nextSess) : null, prev = prevSess ? Object.assign({}, prevSess) : null;
+  const curD = cur ? cur.as_of_date : '', prevD = prev ? prev.as_of_date : '';
+  const curT = cur ? cur.as_of_time : '', prevT = prev ? prev.as_of_time : '';
+  return {
+    session: cur, prev,
+    dateChanged: curD !== prevD || (!!cur !== !!prev) || ((cur ? cur.session_id : '') !== (prev ? prev.session_id : '')),
+    timeChanged: curT !== prevT || curD !== prevD || (!!cur !== !!prev),
+    revealChanged: (cur ? !!cur.reveal : false) !== (prev ? !!prev.reveal : false),
+    silent: true,
   };
 }
-function fmtEquity(v) {
-  const n = finiteOrNull(v);
-  if (n === null) return '—';
-  return Math.abs(n) >= 1e5 ? ((n / 1e4).toFixed(2) + '万') : n.toFixed(Math.abs(n) >= 100 ? 0 : 3);
-}
-function fmtPct(v) { const n = finiteOrNull(v); return n === null ? '—' : ((n > 0 ? '+' : '') + n.toFixed(2) + '%'); }
 
-export function createSimShellBridge({ el, state, selectCard, toast, env } = {}) {
+function parseSameOriginPath(input, baseOrigin) {
+  const rawUrl = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input && typeof input.url === 'string' ? input.url : ''));
+  if (!rawUrl) return null;
+  const origin = (baseOrigin && baseOrigin !== 'null') ? baseOrigin : 'http://localhost';
+  try { const parsed = new URL(rawUrl, origin); return parsed.origin === origin ? (parsed.pathname || '') : null; } catch (err) { return null; }
+}
+export function shouldInterceptSimUrl(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && p.startsWith('/api/') && p !== '/api/p/sim' && !p.startsWith('/api/p/sim/'); }
+export function shouldAttachUniverseHeader(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && /^\/api\/(?:ledger|order|condition|trades)(?:\/|$)/.test(p); }
+export function isReplayOrderMutationPath(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && /^\/api\/(?:order\/(?:place|cancel)|condition\/(?:add|cancel))(?:\/|$)/.test(p); }
+function cloneMergedHeaders(input, init) {
+  const h = new Headers();
+  if (input && typeof input === 'object' && input.headers) new Headers(input.headers).forEach((v, k) => h.set(k, v));
+  if (init && init.headers) new Headers(init.headers).forEach((v, k) => h.set(k, v));
+  return h;
+}
+export function buildSimHeaders(session, input, init) {
+  const h = cloneMergedHeaders(input, init);
+  if (session.session_id) h.set('X-Sim-Session', String(session.session_id));
+  if (session.as_of_date) h.set('X-Sim-Date', String(session.as_of_date));
+  if (session.as_of_time) h.set('X-Sim-Time', String(session.as_of_time));
+  h.set('X-Sim-Reveal', session.reveal ? '1' : '0');
+  return h;
+}
+export function createSimFetchWrapper({ rawFetch, isEnabled, isReplay, getSession, getUniverse, getOrigin, onReplayOrderMutation }) {
+  return function simInterceptedFetch(input, init) {
+    if (!isEnabled()) return arguments.length < 2 ? rawFetch(input) : rawFetch(input, init);
+    const origin = typeof getOrigin === 'function' ? getOrigin() : 'http://localhost';
+    if (isReplay()) {
+      const sess = getSession();
+      if (!sess || !shouldInterceptSimUrl(input, origin)) return arguments.length < 2 ? rawFetch(input) : rawFetch(input, init);
+      const method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+      const prom = rawFetch(input, Object.assign({}, init || {}, { headers: buildSimHeaders(sess, input, init), cache: 'no-store' }));
+      if (method === 'POST' && typeof onReplayOrderMutation === 'function' && isReplayOrderMutationPath(input, origin)) {
+        Promise.resolve(prom).then((res) => { if (res && res.ok) onReplayOrderMutation(); }).catch(() => {});
+      }
+      return prom;
+    }
+    const uid = typeof getUniverse === 'function' ? String(getUniverse() || '').trim() : '';
+    if (!uid || !shouldAttachUniverseHeader(input, origin)) return arguments.length < 2 ? rawFetch(input) : rawFetch(input, init);
+    const headers = cloneMergedHeaders(input, init); headers.set('X-Sim-Universe', uid);
+    return rawFetch(input, Object.assign({}, init || {}, { headers, cache: 'no-store' }));
+  };
+}
+
+export function createSimShellBridge({ el, state, selectCard, syncNavActive, toast, env } = {}) {
   const cfgEnv = env || {};
   const win = cfgEnv.win !== undefined ? cfgEnv.win : (typeof window !== 'undefined' ? window : null);
   const doc = cfgEnv.doc !== undefined ? cfgEnv.doc : (typeof document !== 'undefined' ? document : null);
@@ -137,312 +140,380 @@ export function createSimShellBridge({ el, state, selectCard, toast, env } = {})
   const loc = cfgEnv.loc !== undefined ? cfgEnv.loc : (typeof location !== 'undefined' ? location : null);
   const notify = typeof toast === 'function' ? toast : () => {};
 
-  let simEnabled = false, session = null, hudEl = null, busy = false, exiting = false;
-  let autoPlaying = false, autoSpeed = 1, autoTimer = null;
-  let origFetch = null, wrappedFetch = null, railClickBound = false;
-  const cacheClearers = new Set();
+  let simEnabled = false, session = null, activeUniverse = '', railModified = false;
+  let hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
+  let busy = false, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false;
+  let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null;
+  let autoTimer = null, playGen = 0, lastClockPromises = [];
+  let origFetch = null, wrappedFetch = null, railClickBound = false, dashSlotBound = false, dashSlotLoaded = false, hotkeyCtl = null, unregHudHotkeys = null;
+  const cacheClearers = new Set(), dashSlotHandlers = new Set();
 
   const getOrigin = () => ((loc && loc.origin && loc.origin !== 'null') ? loc.origin : 'http://localhost');
   const isReplay = () => simEnabled && !!session;
   const getSession = () => (session ? Object.assign({}, session) : null);
+  const getActiveUniverse = () => activeUniverse;
+  const isCardLocked = (cardKey) => !!(isReplay() && session && cardKey && (session.locked_plugins || DEFAULT_LOCKED_PLUGINS).includes(String(cardKey).split('::')[0]));
 
+  function setRootStyle(prop, val) {
+    const st = doc && doc.documentElement && doc.documentElement.style; if (!st) return;
+    if (val == null) { if (typeof st.removeProperty === 'function') st.removeProperty(prop); } else if (typeof st.setProperty === 'function') st.setProperty(prop, val);
+  }
+  function syncHudHeight() {
+    if (!isReplay() || !hudEl || hudEl.hidden) { setRootStyle('--sim-hud-h', null); return; }
+    const r = typeof hudEl.getBoundingClientRect === 'function' ? hudEl.getBoundingClientRect() : null;
+    setRootStyle('--sim-hud-h', Math.ceil((r && r.height) || hudEl.offsetHeight || 42) + 'px');
+  }
   function rawFetchCall(input, init) {
     const fn = cfgEnv.fetch || origFetch || (win && win.fetch);
     if (typeof fn !== 'function') return Promise.reject(new Error('fetch unavailable'));
-    if (cfgEnv.fetch) return arguments.length < 2 ? fn(input) : fn(input, init);
-    return arguments.length < 2 ? fn.call(win, input) : fn.call(win, input, init);
+    return cfgEnv.fetch ? (arguments.length < 2 ? fn(input) : fn(input, init)) : (arguments.length < 2 ? fn.call(win, input) : fn.call(win, input, init));
   }
-  function persistSession(sess) {
-    if (!storage) return;
-    try { if (sess) storage.setItem(SIM_SS_KEY, JSON.stringify(sess)); else storage.removeItem(SIM_SS_KEY); } catch (err) { /* 忽略 */ }
+  const postJson = (url, body) => rawFetchCall(url, { method: 'POST', headers: JSON_HEADERS, cache: 'no-store', body: JSON.stringify(body || {}) });
+  const persistSession = (sess) => { if (!storage) return; try { if (sess) storage.setItem(SIM_SS_KEY, JSON.stringify(sess)); else storage.removeItem(SIM_SS_KEY); } catch (err) { /* 忽略 */ } };
+  const readStoredSession = () => { if (!storage) return null; try { const raw = storage.getItem(SIM_SS_KEY); return raw ? normalizeSimSession(JSON.parse(raw)) : null; } catch (err) { return null; } };
+  async function fetchActiveSession(sid) {
+    const res = await rawFetchCall('/api/p/sim/replay/active' + (sid ? ('?session_id=' + encodeURIComponent(sid)) : ''), { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    if (!res || !res.ok) return null;
+    const data = await res.json();
+    return (data && data.active !== false && data.ok !== false) ? normalizeSimSession(data.session || data) : null;
   }
-  function readStoredSession() {
-    if (!storage) return null;
-    try { const raw = storage.getItem(SIM_SS_KEY); return raw ? normalizeSimSession(JSON.parse(raw)) : null; } catch (err) { return null; }
+  async function refreshHudLedgerSilent() {
+    if (!isReplay() || !session || hudLedgerSyncing) return;
+    const sid = session.session_id; hudLedgerSyncing = true;
+    try { const liveSess = await fetchActiveSession(sid); if (liveSess && isReplay() && session && session.session_id === sid) updateSession(liveSess, { silent: true }); }
+    catch (err) { /* 静默同步失败不打扰下单 */ } finally { hudLedgerSyncing = false; }
   }
   function installFetchInterceptor() {
-    if (!win || wrappedFetch) return;
-    if (typeof (cfgEnv.fetch || win.fetch) !== 'function') return;
+    if (!win || wrappedFetch || typeof (cfgEnv.fetch || win.fetch) !== 'function') return;
     origFetch = win.fetch;
     const boundBase = cfgEnv.fetch || function (i, o) { return arguments.length < 2 ? origFetch.call(win, i) : origFetch.call(win, i, o); };
-    wrappedFetch = createSimFetchWrapper({ rawFetch: boundBase, isEnabled: () => simEnabled, isReplay, getSession, getOrigin });
+    wrappedFetch = createSimFetchWrapper({ rawFetch: boundBase, isEnabled: () => simEnabled, isReplay, getSession, getUniverse: getActiveUniverse, getOrigin, onReplayOrderMutation: refreshHudLedgerSilent });
     win.fetch = wrappedFetch;
   }
-  function uninstallFetchInterceptor() {
-    if (win && wrappedFetch && win.fetch === wrappedFetch && origFetch) win.fetch = origFetch;
-    wrappedFetch = null; origFetch = null;
+  const uninstallFetchInterceptor = () => { if (win && wrappedFetch && win.fetch === wrappedFetch && origFetch) win.fetch = origFetch; wrappedFetch = null; origFetch = null; };
+  function clearFrontendCaches(detail) {
+    cacheClearers.forEach((fn) => { try { fn(detail); } catch (err) { /* 忽略 */ } });
+    if (win && Array.isArray(win.__v2SimCacheClearers)) win.__v2SimCacheClearers.forEach((fn) => { try { if (typeof fn === 'function') fn(detail); } catch (err) { /* 忽略 */ } });
   }
-  function clearFrontendCaches() {
-    const snap = getSession();
-    cacheClearers.forEach((fn) => { try { fn(snap); } catch (err) { /* 忽略 */ } });
-    if (win && Array.isArray(win.__v2SimCacheClearers)) {
-      win.__v2SimCacheClearers.forEach((fn) => { try { if (typeof fn === 'function') fn(snap); } catch (err) { /* 忽略 */ } });
-    }
-  }
-  function emitClockChange(detail) {
-    clearFrontendCaches();
-    if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      win.dispatchEvent(new CustomEvent('panel:sim-clock-change', { detail }));
-    }
-  }
-  function stopAutoplay() {
-    autoPlaying = false;
-    if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
-    renderHud();
+  function emitClockChange(nextSess, prevSess) {
+    const detail = buildClockChangeDetail(nextSess, prevSess), promises = [];
+    Object.defineProperty(detail, '_track', { value: (p) => { if (p && typeof p.then === 'function') promises.push(p); }, enumerable: false });
+    clearFrontendCaches(detail);
+    if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') win.dispatchEvent(new CustomEvent('panel:sim-clock-change', { detail }));
+    lastClockPromises = promises;
+    return detail;
   }
 
-  function scheduleNextAutoStep() {
-    if (!autoPlaying || !isReplay() || !session) { stopAutoplay(); return; }
-    if (session.reveal || session.as_of_time >= '15:00:00') {
-      stopAutoplay(); notify('已到达 15:00 收盘，自动推进已暂停'); return;
-    }
-    const cfg = AUTOPLAY_CFG[autoSpeed] || AUTOPLAY_CFG[1];
+  const clearAutoTimer = () => { if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } };
+  function flushReplay() {
+    if (!isReplay() || !session) return Promise.resolve(null);
+    if (busy) { pendingFlush = true; return Promise.resolve(null); }
+    pendingFlush = false;
+    return postJson('/api/p/sim/replay/flush', { session_id: session.session_id }).catch(() => null);
+  }
+  function stopAutoplay({ flush = true } = {}) {
+    const wasTurbo = turboActive; autoPlaying = false; turboActive = false; turboPrev = null; pendingPlayKick = 0;
+    playGen += 1; clearAutoTimer(); renderHud(); if (wasTurbo && flush) flushReplay();
+  }
+  function scheduleNextAutoStep(gen, overrideDelayMs) {
+    if (gen !== playGen || (!autoPlaying && !turboActive) || !isReplay() || !session) { if (gen === playGen) stopAutoplay({ flush: true }); return; }
+    if (session.reveal || session.as_of_time >= '15:00:00') { stopAutoplay({ flush: true }); notify('已到达 15:00 收盘，自动推进已暂停'); return; }
+    const cfg = turboActive ? AUTOPLAY_CFG.turbo : (AUTOPLAY_CFG[autoSpeed] || AUTOPLAY_CFG[1]); clearAutoTimer();
     autoTimer = setTimeout(async () => {
-      autoTimer = null;
-      if (!autoPlaying || !isReplay()) return;
-      const ok = await step({ minutes: cfg.minutes });
-      if (ok && autoPlaying) scheduleNextAutoStep(); else stopAutoplay();
-    }, cfg.delayMs);
+      autoTimer = null; if (gen !== playGen || (!autoPlaying && !turboActive) || !isReplay()) return;
+      const data = await step(cfg.fast ? { minutes: cfg.minutes, fast: true } : { minutes: cfg.minutes });
+      if (!data || gen !== playGen || (!autoPlaying && !turboActive)) { if (!data && gen === playGen) stopAutoplay({ flush: true }); return; }
+      if (lastClockPromises.length) await Promise.race([Promise.allSettled(lastClockPromises.slice()), new Promise((r) => setTimeout(r, 180))]);
+      if (gen === playGen && (autoPlaying || turboActive)) scheduleNextAutoStep(gen);
+    }, overrideDelayMs != null ? overrideDelayMs : cfg.delayMs);
   }
-
   function toggleAutoplay() {
     if (!isReplay()) return;
-    if (autoPlaying) { stopAutoplay(); return; }
-    if (session && (session.reveal || session.as_of_time >= '15:00:00')) {
-      notify('当前已收盘，可直接破壁揭晓'); return;
+    if (autoPlaying || turboActive) { stopAutoplay({ flush: true }); return; }
+    if (session && (session.reveal || session.as_of_time >= '15:00:00')) { notify('当前已收盘，可直接破壁揭晓'); return; }
+    autoPlaying = true; playGen += 1; renderHud(); scheduleNextAutoStep(playGen);
+  }
+  function enterTurbo(prev) {
+    if (!isReplay() || !session || session.reveal || session.as_of_time >= '15:00:00') return;
+    turboPrev = (prev && typeof prev === 'object') ? Object.assign({}, prev) : { playing: autoPlaying && !turboActive, speed: autoSpeed };
+    turboActive = true; autoPlaying = true; playGen += 1; clearAutoTimer(); renderHud();
+    if (busy) pendingPlayKick = playGen; else scheduleNextAutoStep(playGen, 0);
+  }
+  function exitTurbo(prev) {
+    if (!turboActive) return;
+    const restore = (prev && typeof prev === 'object') ? prev : turboPrev;
+    turboActive = false; turboPrev = null; pendingPlayKick = 0; playGen += 1; clearAutoTimer(); flushReplay();
+    if (restore && AUTOPLAY_CFG[restore.speed]) autoSpeed = restore.speed;
+    if (restore && restore.playing && isReplay() && session && !session.reveal && session.as_of_time < '15:00:00') {
+      autoPlaying = true; renderHud(); if (busy) pendingPlayKick = playGen; else scheduleNextAutoStep(playGen);
+    } else { autoPlaying = false; renderHud(); }
+  }
+  const cycleSpeed = () => { autoSpeed = AUTOPLAY_SPEEDS[(AUTOPLAY_SPEEDS.indexOf(autoSpeed) + 1) % AUTOPLAY_SPEEDS.length]; renderHud(); };
+  const hideAlertPopup = () => { if (alertTimer) { clearTimeout(alertTimer); alertTimer = null; } if (alertEl) alertEl.hidden = true; };
+
+  function buildHudAlertHtml(alerts, paused) {
+    const rows = alerts.slice(0, 5).map((a) => {
+      const code = String(a.ts_code || a.code || '').trim(), name = String(a.name || a.stock_name || code || '标的').trim();
+      const px = finiteOrNull(a.trigger_price ?? a.price), tm = String(a.hit_time || a.time || (session ? session.as_of_time.slice(0, 5) : ''));
+      const btn = code ? ('<button type="button" class="sim-alert-code" data-sim-alert-code="' + escHtml(code) + '" data-sim-alert-name="' + escHtml(name) + '">' + escHtml(name) + ' <em>' + escHtml(code) + '</em></button>') : ('<span class="sim-alert-name">' + escHtml(name) + '</span>');
+      return '<div class="sim-alert-row">' + btn + '<span class="sim-alert-msg">' + escHtml(String(a.message || a.reason || a.summary || a.rule_type || '命中预警条件')) + (px !== null ? (' · ¥' + px.toFixed(2)) : '') + '</span>' + (tm ? ('<span class="sim-alert-tm">' + escHtml(tm.slice(0, 5)) + '</span>') : '') + '</div>';
+    }).join('');
+    return '<div class="sim-alert-hd"><span class="sim-alert-title">🔔 模拟预警触发 (' + alerts.length + ')</span>' + (paused ? '<span class="sim-alert-paused">已自动暂停</span>' : '') + '<button type="button" class="sim-alert-x" data-sim-alert-close="1" aria-label="关闭">✕</button></div><div class="sim-alert-body">' + rows + '</div>';
+  }
+  function showTriggeredAlerts(alerts, paused) {
+    if (!Array.isArray(alerts) || !alerts.length) return;
+    const f = alerts[0] || {}, host = doc && doc.body;
+    const fallback = '🔔 模拟预警触发：' + (f.name || f.stock_name || f.ts_code || f.code || '') + ' ' + (f.message || f.reason || f.rule_type || '') + (paused ? '（已自动暂停）' : '');
+    if (!host || typeof doc.createElement !== 'function') { notify(fallback); return; }
+    if (!alertEl) {
+      const box = doc.createElement('div'); if (!box) { notify(fallback); return; }
+      box.id = ALERT_POP_ID; box.className = 'sim-alert-pop'; box.hidden = true; box.setAttribute('data-un', '1'); box.setAttribute('role', 'alert');
+      if (typeof box.addEventListener === 'function') box.addEventListener('click', (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-sim-alert-close]')) { hideAlertPopup(); return; }
+        const jb = ev.target && ev.target.closest ? ev.target.closest('[data-sim-alert-code]') : null;
+        if (jb && doc && typeof doc.dispatchEvent === 'function' && typeof CustomEvent === 'function' && jb.dataset.simAlertCode) doc.dispatchEvent(new CustomEvent('panel:open-kline', { detail: { code: jb.dataset.simAlertCode, name: jb.dataset.simAlertName || '' }, bubbles: true, cancelable: true }));
+      });
+      host.appendChild(box); alertEl = box;
     }
-    autoPlaying = true; renderHud(); scheduleNextAutoStep();
+    alertEl.innerHTML = buildHudAlertHtml(alerts, paused); alertEl.hidden = false;
+    if (alertTimer) clearTimeout(alertTimer); alertTimer = setTimeout(hideAlertPopup, 9000);
   }
 
+  function buildLockIcon() { const ico = doc && typeof doc.createElement === 'function' ? doc.createElement('span') : null; if (ico) { ico.className = LOCK_ICO_CLS; ico.setAttribute('aria-hidden', 'true'); ico.textContent = '🔒'; } return ico; }
   function syncRailLocks() {
-    const wrap = el && el.railTabs;
-    if (!wrap || typeof wrap.querySelectorAll !== 'function') return;
-    const lockedSet = new Set(isReplay() && session ? (session.locked_plugins || DEFAULT_LOCKED_PLUGINS) : []);
-    for (const btn of wrap.querySelectorAll('.rail-btn')) {
-      const pid = ((btn.dataset && btn.dataset.cardKey) || '').split('::')[0];
-      if (isReplay() && !!pid && lockedSet.has(pid)) {
+    const wrap = el && el.railTabs; if (!wrap || typeof wrap.querySelectorAll !== 'function') return;
+    const active = isReplay() && !!session, oldSep = typeof wrap.querySelector === 'function' ? wrap.querySelector('.' + SEP_CLS) : null;
+    if (!active && !railModified && !oldSep) return;
+    const lockedSet = new Set(active ? (session.locked_plugins || DEFAULT_LOCKED_PLUGINS) : []);
+    const btns = Array.from(wrap.querySelectorAll('.rail-btn')), unlocked = [], locked = [];
+    for (let i = 0; i < btns.length; i++) {
+      const btn = btns[i], pid = ((btn.dataset && btn.dataset.cardKey) || '').split('::')[0];
+      if (btn.dataset && btn.dataset.navOrigIdx === undefined) btn.dataset.navOrigIdx = String(i);
+      if (active && !!pid && lockedSet.has(pid)) {
         if (!btn.dataset.simOrigTitle) btn.dataset.simOrigTitle = btn.title || '';
         if (!btn.dataset.simOrigLabel) btn.dataset.simOrigLabel = btn.getAttribute('aria-label') || btn.title || '';
-        const hint = (btn.dataset.simOrigLabel || pid) + '（时光机防剧透已锁定）';
-        btn.classList.add('is-sim-locked'); btn.dataset.simLocked = '1';
-        btn.title = hint; btn.setAttribute('aria-label', hint);
+        const hint = '🔒 ' + (btn.dataset.simOrigLabel || pid) + '（时光机防剧透已锁定）';
+        btn.classList.add('is-sim-locked'); btn.dataset.simLocked = '1'; btn.title = hint; btn.setAttribute('aria-label', hint);
+        if (typeof btn.querySelector === 'function' && typeof btn.appendChild === 'function' && !btn.querySelector('.' + LOCK_ICO_CLS)) { const ico = buildLockIcon(); if (ico) btn.appendChild(ico); }
+        locked.push(btn);
       } else {
         btn.classList.remove('is-sim-locked');
+        const ico = typeof btn.querySelector === 'function' ? btn.querySelector('.' + LOCK_ICO_CLS) : null; if (ico && typeof ico.remove === 'function') ico.remove();
         if (btn.dataset) {
           delete btn.dataset.simLocked;
           if (btn.dataset.simOrigTitle !== undefined) { btn.title = btn.dataset.simOrigTitle; delete btn.dataset.simOrigTitle; }
           if (btn.dataset.simOrigLabel !== undefined) { btn.setAttribute('aria-label', btn.dataset.simOrigLabel); delete btn.dataset.simOrigLabel; }
         }
+        unlocked.push(btn);
       }
     }
+    if (oldSep && typeof oldSep.remove === 'function') oldSep.remove();
+    const byOrig = (a, b) => Number((a.dataset && a.dataset.navOrigIdx) || 0) - Number((b.dataset && b.dataset.navOrigIdx) || 0);
+    if (typeof wrap.appendChild === 'function') {
+      if (active) {
+        unlocked.sort(byOrig).forEach((b) => wrap.appendChild(b));
+        if (locked.length) {
+          const sep = doc && typeof doc.createElement === 'function' ? doc.createElement('div') : null;
+          if (sep) { sep.className = SEP_CLS; sep.setAttribute('role', 'separator'); sep.setAttribute('aria-hidden', 'true'); wrap.appendChild(sep); }
+          locked.sort(byOrig).forEach((b) => wrap.appendChild(b));
+        }
+      } else btns.slice().sort(byOrig).forEach((b) => wrap.appendChild(b));
+    }
+    railModified = active;
+    if (active && state && state.active && state.active.key && isCardLocked(state.active.key) && typeof selectCard === 'function') {
+      const target = unlocked.find((b) => b.dataset && b.dataset.cardKey === 'dashboard::dashboard.main') || unlocked[0];
+      selectCard((target && target.dataset && target.dataset.cardKey) || 'dashboard::dashboard.main');
+      notify('🔒 时光机防剧透已锁定当前页，已切换至仪表盘');
+    }
+    if (typeof syncNavActive === 'function') syncNavActive(null, { immediate: true });
   }
 
   function onRailClick(ev) {
     if (!isReplay()) return;
-    const btn = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.rail-btn.is-sim-locked') : null;
-    if (btn) notify('🔒 「' + ((btn.dataset && btn.dataset.simOrigLabel) || '该页面') + '」处于时光机防剧透锁定态');
+    const btn = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.rail-btn.is-sim-locked') : null; if (!btn) return;
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    notify('🔒 「' + ((btn.dataset && btn.dataset.simOrigLabel) || '该页面') + '」时光机防剧透已锁定');
   }
-
   function bindRailClick(on) {
-    const wrap = el && el.railTabs;
-    if (!wrap) return;
-    if (on && !railClickBound && typeof wrap.addEventListener === 'function') { wrap.addEventListener('click', onRailClick); railClickBound = true; }
-    else if (!on && railClickBound && typeof wrap.removeEventListener === 'function') { wrap.removeEventListener('click', onRailClick); railClickBound = false; }
+    const wrap = el && el.railTabs; if (!wrap) return;
+    if (on && !railClickBound && typeof wrap.addEventListener === 'function') { wrap.addEventListener('click', onRailClick, true); railClickBound = true; }
+    else if (!on && railClickBound && typeof wrap.removeEventListener === 'function') { wrap.removeEventListener('click', onRailClick, true); railClickBound = false; }
   }
-
   function openSimCard() {
     if (typeof selectCard !== 'function') return;
-    const pool = state && ((state.allCards && state.allCards.length) ? state.allCards : state.cards) || [];
+    const pool = (state && ((state.allCards && state.allCards.length) ? state.allCards : state.cards)) || [];
     const target = pool.find((c) => c && (c.key === 'sim::sim.main' || c.pluginId === 'sim'));
     selectCard(target ? target.key : 'sim::sim.main');
   }
-
   function ensureHud() {
-    if (hudEl || !doc || !el || !el.main) return hudEl;
-    const bar = doc.createElement('div');
-    if (!bar) return null;
-    bar.id = HUD_ID; bar.className = 'sim-hud'; bar.hidden = true;
+    const host = (doc && doc.body) || (el && el.main);
+    if (hudEl || !doc || !host || typeof doc.createElement !== 'function') return hudEl;
+    const bar = doc.createElement('div'); if (!bar) return null;
+    bar.id = HUD_ID; bar.className = 'sim-hud'; bar.hidden = true; bar.innerHTML = HUD_MARKUP;
     bar.setAttribute('data-un', '1'); bar.setAttribute('role', 'region'); bar.setAttribute('aria-label', '时光机时空控制栏');
-    bar.innerHTML = HUD_MARKUP;
     bar.addEventListener('click', (ev) => {
-      const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
-      if (!btn || btn.disabled) return;
-      if (btn.dataset.simStep) { stopAutoplay(); step({ minutes: Number(btn.dataset.simStep) }); return; }
-      if (btn.dataset.simTarget) { stopAutoplay(); step({ target_time: btn.dataset.simTarget }); return; }
+      const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null; if (!btn || btn.disabled) return;
+      if (btn.dataset.simStep) { stopAutoplay({ flush: true }); step({ minutes: Number(btn.dataset.simStep) }); return; }
+      if (btn.dataset.simTarget) { stopAutoplay({ flush: true }); step({ target_time: btn.dataset.simTarget }); return; }
       const act = btn.dataset.simAct;
-      if (act === 'autoplay') toggleAutoplay();
-      else if (act === 'speed') { autoSpeed = autoSpeed === 1 ? 3 : 1; renderHud(); }
-      else if (act === 'reveal') { stopAutoplay(); reveal(); }
-      else if (act === 'next_day') { stopAutoplay(); nextDay(); }
-      else if (act === 'open_sim') openSimCard();
-      else if (act === 'exit') exitReplay({ hardReload: true });
+      if (act === 'autoplay') toggleAutoplay(); else if (act === 'speed') cycleSpeed();
+      else if (act === 'turbo') { if (turboActive) exitTurbo(turboPrev); else enterTurbo(); }
+      else if (act === 'jump_anomaly') { stopAutoplay({ flush: true }); jumpAnomaly(); }
+      else if (act === 'reveal') { stopAutoplay({ flush: true }); reveal(); }
+      else if (act === 'next_day') { stopAutoplay({ flush: true }); nextDay(); }
+      else if (act === 'open_sim') openSimCard(); else if (act === 'exit') exitReplay({ hardReload: true });
     });
-    el.main.insertBefore(bar, el.main.firstChild);
+    if (typeof host.appendChild === 'function') host.appendChild(bar); else if (typeof host.insertBefore === 'function') host.insertBefore(bar, host.firstChild);
     hudEl = bar;
+    const RO = (win && win.ResizeObserver) || (typeof ResizeObserver === 'function' ? ResizeObserver : null);
+    if (RO) { hudRO = new RO(syncHudHeight); try { hudRO.observe(bar); } catch (err) { /* 忽略 */ } }
     return hudEl;
   }
 
   function renderHud() {
     const active = isReplay() && session;
-    if (doc && doc.documentElement) {
-      if (active) doc.documentElement.setAttribute('data-sim-mode', 'replay');
-      else doc.documentElement.removeAttribute('data-sim-mode');
-    }
-    if (!active) { if (hudEl) hudEl.hidden = true; return; }
-    const bar = ensureHud();
-    if (!bar) return;
-    bar.hidden = false;
-
-    const q = (sel) => bar.querySelector(sel);
-    const setTxt = (sel, txt) => { const n = q(sel); if (n) n.textContent = txt; return n; };
+    if (doc && doc.documentElement) { if (active) doc.documentElement.setAttribute('data-sim-mode', 'replay'); else doc.documentElement.removeAttribute('data-sim-mode'); }
+    if (!active) { if (hudEl) { hudEl.hidden = true; hudEl.classList.remove('is-turbo'); } setRootStyle('--sim-hud-h', null); return; }
+    const bar = ensureHud(); if (!bar) return;
+    bar.hidden = false; bar.classList.toggle('is-turbo', turboActive);
+    const q = (sel) => bar.querySelector(sel), setTxt = (sel, txt) => { const n = q(sel); if (n) n.textContent = txt; return n; };
+    const turboInd = q('[data-sim-field="turbo"]'); if (turboInd) turboInd.hidden = !turboActive;
     setTxt('[data-sim-field="clock"]', formatSimDate(session.as_of_date) + ' ' + session.as_of_time.slice(0, 5));
-    const phaseEl = setTxt('[data-sim-field="phase"]', session.phase_label);
-    if (phaseEl) phaseEl.className = 'sim-hud-phase ' + (session.phase_cls || '');
-    setTxt('[data-sim-field="tier"]', session.tier_label || '时光回放');
-    setTxt('[data-sim-field="equity"]', fmtEquity(session.ledger_equity));
+    const phaseEl = setTxt('[data-sim-field="phase"]', session.phase_label); if (phaseEl) phaseEl.className = 'sim-hud-phase ' + (session.phase_cls || '');
+    setTxt('[data-sim-field="tier"]', session.tier_label || '时光回放'); setTxt('[data-sim-field="equity"]', fmtEquity(session.ledger_equity));
     const pnlEl = setTxt('[data-sim-field="pnl"]', fmtPct(session.ledger_day_pnl_pct));
-    if (pnlEl) {
-      const pv = session.ledger_day_pnl_pct;
-      pnlEl.className = 'sim-hud-kv' + (pv > 0 ? ' is-up' : (pv < 0 ? ' is-down' : ''));
-    }
+    if (pnlEl) pnlEl.className = 'sim-hud-kv' + (session.ledger_day_pnl_pct > 0 ? ' is-up' : (session.ledger_day_pnl_pct < 0 ? ' is-down' : ''));
     setTxt('[data-sim-field="pos"]', String(session.ledger_positions || 0));
-
-    const closed = session.as_of_time >= '15:00:00';
-    for (const b of bar.querySelectorAll('[data-sim-step],[data-sim-target]')) b.disabled = busy || session.reveal || closed;
-    const autoBtn = q('[data-sim-act="autoplay"]');
-    if (autoBtn) {
-      autoBtn.disabled = busy || session.reveal || closed;
-      autoBtn.classList.toggle('is-playing', autoPlaying);
-      autoBtn.setAttribute('aria-pressed', autoPlaying ? 'true' : 'false');
-      autoBtn.textContent = autoPlaying ? '⏸ 暂停' : '▶ 自动';
-    }
-    const spdBtn = q('[data-sim-act="speed"]');
-    if (spdBtn) { spdBtn.disabled = busy; spdBtn.textContent = autoSpeed + 'x'; }
-    const revBtn = q('[data-sim-act="reveal"]');
-    if (revBtn) {
-      revBtn.disabled = busy || session.reveal;
-      revBtn.classList.toggle('is-ready', closed && !session.reveal);
-      revBtn.classList.toggle('is-done', session.reveal);
-      revBtn.textContent = session.reveal ? '🔓 已揭晓' : '🔓 破壁揭晓';
-    }
-    const nextBtn = q('[data-sim-act="next_day"]');
-    if (nextBtn) {
-      nextBtn.disabled = busy || !session.can_next_day;
-      nextBtn.title = session.can_next_day ? '推进至下一交易日 09:25' : '请先在 15:00 后破壁揭晓当日';
-    }
+    const closed = session.as_of_time >= '15:00:00', playing = autoPlaying || turboActive;
+    for (const b of bar.querySelectorAll('[data-sim-step],[data-sim-target],[data-sim-act="jump_anomaly"]')) b.disabled = busy || session.reveal || closed;
+    const autoBtn = q('[data-sim-act="autoplay"]'), spdBtn = q('[data-sim-act="speed"]'), turboBtn = q('[data-sim-act="turbo"]'), revBtn = q('[data-sim-act="reveal"]'), nextBtn = q('[data-sim-act="next_day"]');
+    if (autoBtn) { autoBtn.disabled = (busy && !playing) || session.reveal || closed; autoBtn.classList.toggle('is-playing', playing); autoBtn.setAttribute('aria-pressed', String(playing)); autoBtn.textContent = playing ? '⏸ 暂停' : '▶ 自动'; }
+    if (spdBtn) { spdBtn.disabled = busy && !autoPlaying; spdBtn.textContent = autoSpeed + 'x'; }
+    if (turboBtn) { turboBtn.disabled = session.reveal || closed; turboBtn.classList.toggle('is-active', turboActive); turboBtn.setAttribute('aria-pressed', String(turboActive)); }
+    if (revBtn) { revBtn.disabled = busy || session.reveal; revBtn.classList.toggle('is-ready', closed && !session.reveal); revBtn.classList.toggle('is-done', session.reveal); revBtn.textContent = session.reveal ? '🔓 已揭晓' : '🔓 破壁揭晓'; }
+    if (nextBtn) { nextBtn.disabled = busy || !session.can_next_day; nextBtn.title = session.can_next_day ? '推进至下一交易日 09:25' : '请先在 15:00 后破壁揭晓当日'; }
+    syncHudHeight();
   }
 
   async function postSimReplay(endpoint, body) {
     if (!isReplay() || !session || busy) return null;
     busy = true; renderHud();
     try {
-      const res = await rawFetchCall('/api/p/sim/replay/' + endpoint, {
-        method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        cache: 'no-store', body: JSON.stringify(Object.assign({ session_id: session.session_id }, body || {})),
-      });
+      const res = await postJson('/api/p/sim/replay/' + endpoint, Object.assign({ session_id: session.session_id }, body || {}));
       const text = await res.text();
-      let data = null;
-      try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
+      let data = null; try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
       if (!res.ok) { notify('时光机请求失败：' + ((data && (data.detail || data.error)) || text || ('HTTP ' + res.status))); return null; }
       const next = normalizeSimSession((data && data.session) || data);
       if (next) updateSession(next);
+      if (data && Array.isArray(data.triggered_alerts) && data.triggered_alerts.length) {
+        const shouldPause = data.auto_pause === true || (data.auto_pause !== false && (!session || session.auto_pause !== false));
+        if (shouldPause) stopAutoplay({ flush: true });
+        showTriggeredAlerts(data.triggered_alerts, shouldPause);
+      }
       if (data && (data.notice || data.breakpoint_msg || data.message)) notify(String(data.notice || data.breakpoint_msg || data.message));
       return data;
-    } catch (err) {
-      notify('时光机通信异常：' + (err && err.message ? err.message : String(err)));
-      return null;
-    } finally { busy = false; renderHud(); }
+    } catch (err) { notify('时光机通信异常：' + (err && err.message ? err.message : String(err))); return null; }
+    finally {
+      busy = false; renderHud();
+      if (pendingFlush && isReplay() && session) { pendingFlush = false; flushReplay(); }
+      if (pendingPlayKick && pendingPlayKick === playGen && (autoPlaying || turboActive)) { const g = pendingPlayKick; pendingPlayKick = 0; scheduleNextAutoStep(g, 0); }
+    }
   }
 
-  const step = (params) => postSimReplay('step', params);
-  const reveal = (params) => postSimReplay('reveal', params).then((data) => {
-    if (data && !data.notice && !data.message) notify('🔓 已破壁揭晓当日复盘与后市视角');
-    return data;
-  });
-  const nextDay = (params) => postSimReplay('next_day', params).then((data) => {
-    if (data && !data.notice && !data.message && session) notify('⏭ 已推进至下一交易日 ' + formatSimDate(session.as_of_date));
-    return data;
-  });
-
+  const step = (params) => postSimReplay('step', params), jumpAnomaly = (params) => postSimReplay('jump_anomaly', params);
+  const reveal = (params) => postSimReplay('reveal', params).then((d) => { if (d && !d.notice && !d.message) notify('🔓 已破壁揭晓当日复盘与后市视角'); return d; });
+  const nextDay = (params) => postSimReplay('next_day', params).then((d) => { if (d && !d.notice && !d.message && session) notify('⏭ 已推进至下一交易日 ' + formatSimDate(session.as_of_date)); return d; });
   function applySession(norm, opts) {
+    const prev = getSession();
     session = norm; persistSession(session); bindRailClick(true); renderHud(); syncRailLocks();
-    if (!opts || !opts.silent) emitClockChange(getSession());
+    if (!opts || !opts.silent) emitClockChange(getSession(), prev);
     return getSession();
   }
-
-  const enterReplay = (raw, opts) => {
-    if (!simEnabled) return null;
-    const norm = normalizeSimSession(raw);
-    return norm ? applySession(norm, opts) : null;
-  };
-
-  const updateSession = (patch, opts) => {
-    if (!simEnabled) return null;
-    if (!session) return enterReplay(patch, opts);
-    const merged = (patch && typeof patch === 'object') ? Object.assign({}, session, patch.session || patch) : session;
-    const norm = normalizeSimSession(merged);
-    return norm ? applySession(norm, opts) : null;
-  };
-
+  const enterReplay = (raw, opts) => (!simEnabled ? null : ((raw = normalizeSimSession(raw)) ? applySession(raw, opts) : null));
+  const updateSession = (patch, opts) => (!simEnabled ? null : (!session ? enterReplay(patch, opts)
+    : ((patch = normalizeSimSession((patch && typeof patch === 'object') ? Object.assign({}, session, patch.session || patch) : session)) ? applySession(patch, opts) : null)));
+  function setActiveUniverse(uid) {
+    activeUniverse = simEnabled ? String(uid || '').trim() : '';
+    if (simEnabled && win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') win.dispatchEvent(new CustomEvent('panel:sim-universe-change', { detail: { universe: activeUniverse } }));
+    return activeUniverse;
+  }
   async function exitReplay(opts) {
     if (exiting) return;
-    const prev = session;
-    const wasReplay = !!prev;
-    const notifyBackend = !opts || opts.notifyBackend !== false;
-    stopAutoplay();
+    const prev = getSession(), wasReplay = !!prev, notifyBackend = !opts || opts.notifyBackend !== false;
+    stopAutoplay({ flush: false }); hideAlertPopup();
     if (simEnabled && notifyBackend && wasReplay) {
       exiting = true;
-      try {
-        const body = prev.session_id ? JSON.stringify({ session_id: prev.session_id }) : '{}';
-        await rawFetchCall('/api/p/sim/replay/stop', {
-          method: 'POST',
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-          cache: 'no-store',
-          body,
-        });
-      } catch (err) { /* 后端通知失败不阻断退出回放 */ }
-      finally { exiting = false; }
+      try { await postJson('/api/p/sim/replay/stop', prev.session_id ? { session_id: prev.session_id } : {}); } catch (err) { /* 忽略 */ } finally { exiting = false; }
     }
     session = null; persistSession(null); renderHud(); syncRailLocks();
-    if (opts && opts.hardReload && loc && typeof loc.reload === 'function') { clearFrontendCaches(); loc.reload(); return; }
-    if (wasReplay) { if (!opts || opts.silent !== true) notify('✓ 已退出时光机，恢复实盘模式'); emitClockChange(null); }
+    if (opts && opts.hardReload && loc && typeof loc.reload === 'function') { clearFrontendCaches(buildClockChangeDetail(null, prev)); loc.reload(); return; }
+    if (wasReplay) { if (!opts || opts.silent !== true) notify('✓ 已退出时光机，恢复实盘模式'); emitClockChange(null, prev); }
   }
-
+  function installHotkeys() {
+    if (hotkeyCtl) return;
+    hotkeyCtl = createSimHotkeyController({ win, doc });
+    unregHudHotkeys = hotkeyCtl.registerHandler(10, {
+      isActive: () => isReplay() && !!session, togglePlay: toggleAutoplay, getState: () => ({ playing: autoPlaying && !turboActive, speed: autoSpeed }), enterTurbo, exitTurbo,
+      step: (opts) => { if (!isReplay() || !session || busy) return; if (session.reveal || session.as_of_time >= '15:00:00') { notify('当前已收盘，可直接破壁揭晓'); return; } stopAutoplay({ flush: true }); step({ minutes: (opts && opts.fast) ? 10 : 1 }); },
+    });
+  }
+  function lazyLoadDashSlot() {
+    dashSlotLoaded = true;
+    try { const p = cfgEnv.loadDashboardSlot ? cfgEnv.loadDashboardSlot() : import('/plugins/sim/frontend/dashboard_slot.js'); Promise.resolve(p).catch(() => { dashSlotLoaded = false; }); }
+    catch (err) { dashSlotLoaded = false; }
+  }
+  function handleDashboardSlot(evOrDetail) {
+    if (!simEnabled || !evOrDetail || typeof evOrDetail !== 'object') return;
+    const isEv = evOrDetail.detail !== undefined; if (isEv) { if (evOrDetail._v2DashHandled) return; evOrDetail._v2DashHandled = true; }
+    const detail = isEv ? evOrDetail.detail : evOrDetail; if (!detail || typeof detail !== 'object') return;
+    lastDashSlot = detail.action === 'unmount' ? null : detail;
+    if (detail.action !== 'unmount' && !dashSlotHandlers.size) { if (!dashSlotLoaded) lazyLoadDashSlot(); return; }
+    dashSlotHandlers.forEach((fn) => { try { fn(detail); } catch (err) { /* 忽略 */ } });
+  }
+  function bindDashSlot(on) {
+    if (!doc) return;
+    if (on && !dashSlotBound && typeof doc.addEventListener === 'function') { doc.addEventListener('panel:dashboard-slot', handleDashboardSlot); dashSlotBound = true; }
+    else if (!on && dashSlotBound && typeof doc.removeEventListener === 'function') { doc.removeEventListener('panel:dashboard-slot', handleDashboardSlot); dashSlotBound = false; }
+  }
+  function registerDashboardSlot(fn) {
+    if (!simEnabled || typeof fn !== 'function') return () => {};
+    dashSlotHandlers.add(fn); if (lastDashSlot) { try { fn(lastDashSlot); } catch (err) { /* 忽略 */ } }
+    return () => { dashSlotHandlers.delete(fn); };
+  }
+  function teardownBridge(clearDom) {
+    stopAutoplay({ flush: false }); hideAlertPopup();
+    if (unregHudHotkeys) { unregHudHotkeys(); unregHudHotkeys = null; } if (hotkeyCtl) { hotkeyCtl.destroy(); hotkeyCtl = null; }
+    uninstallFetchInterceptor(); bindRailClick(false); bindDashSlot(false); setRootStyle('--sim-hud-h', null);
+    if (hudRO) { hudRO.disconnect(); hudRO = null; }
+    if (clearDom) {
+      if (doc && doc.documentElement) doc.documentElement.removeAttribute('data-sim-mode');
+      if (hudEl && hudEl.parentNode) hudEl.remove(); if (alertEl && alertEl.parentNode) alertEl.remove();
+      if (lastDashSlot && lastDashSlot.slotEl) { lastDashSlot.slotEl.hidden = true; lastDashSlot.slotEl.textContent = ''; }
+      hudEl = null; alertEl = null; lastDashSlot = null; dashSlotLoaded = false; dashSlotHandlers.clear();
+    }
+    if (win && win.__v2SimShell === publicApi) delete win.__v2SimShell;
+  }
   const publicApi = {
-    enterReplay, updateSession, exitReplay, isReplay, getSession, step, reveal, nextDay,
+    enterReplay, updateSession, exitReplay, isReplay, getSession, isCardLocked, step, jumpAnomaly, flush: flushReplay,
+    reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse,
+    registerDashboardSlot, getDashboardSlot: () => lastDashSlot,
+    registerHotkeyHandler: (p, h) => (hotkeyCtl ? hotkeyCtl.registerHandler(p, h) : () => {}),
+    unregisterHotkeyHandler: (h) => { if (hotkeyCtl) hotkeyCtl.unregisterHandler(h); },
     registerCacheClearer: (fn) => { if (typeof fn === 'function') cacheClearers.add(fn); },
   };
-
   async function syncPluginEnabled(plugins) {
-    if (!isSimPluginEnabled(plugins)) {
-      simEnabled = false; stopAutoplay(); session = null; persistSession(null);
-      uninstallFetchInterceptor(); bindRailClick(false); syncRailLocks();
-      if (doc && doc.documentElement) doc.documentElement.removeAttribute('data-sim-mode');
-      if (hudEl && hudEl.parentNode) hudEl.remove();
-      hudEl = null;
-      if (win && win.__v2SimShell === publicApi) delete win.__v2SimShell;
-      return false;
-    }
-    simEnabled = true; installFetchInterceptor(); bindRailClick(true);
+    if (!isSimPluginEnabled(plugins)) { simEnabled = false; activeUniverse = ''; session = null; persistSession(null); teardownBridge(true); syncRailLocks(); return false; }
+    simEnabled = true; installFetchInterceptor(); installHotkeys(); bindRailClick(true); bindDashSlot(true);
     if (win) win.__v2SimShell = publicApi;
     if (session) { renderHud(); syncRailLocks(); return true; }
-    const cached = readStoredSession();
-    if (!cached) return true;
+    const cached = readStoredSession(); if (!cached) return true;
     try {
-      const qs = cached.session_id ? ('?session_id=' + encodeURIComponent(cached.session_id)) : '';
-      const res = await rawFetchCall('/api/p/sim/replay/active' + qs, { headers: { Accept: 'application/json' }, cache: 'no-store' });
-      if (!res.ok) { await exitReplay({ notifyBackend: false, silent: true }); return true; }
-      const data = await res.json();
-      const liveSess = (data && data.active !== false && data.ok !== false) ? normalizeSimSession(data.session || data) : null;
+      const liveSess = await fetchActiveSession(cached.session_id);
       if (liveSess) enterReplay(liveSess, { silent: true }); else await exitReplay({ notifyBackend: false, silent: true });
     } catch (err) { await exitReplay({ notifyBackend: false, silent: true }); }
     return true;
   }
-
-  function destroy() {
-    stopAutoplay(); uninstallFetchInterceptor(); bindRailClick(false);
-    if (win && win.__v2SimShell === publicApi) delete win.__v2SimShell;
-  }
-
-  return Object.assign({}, publicApi, { syncPluginEnabled, syncRailLocks, destroy });
+  return Object.assign({}, publicApi, { syncPluginEnabled, syncRailLocks, handleDashboardSlot, destroy: () => teardownBridge(false) });
 }
