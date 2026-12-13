@@ -237,12 +237,10 @@ export function createKlineHost(store, dataCache, opts) {
   });
 
   function syncCompareHeaderPeriod(cp) {
-    const sp = cp === 'intraday' ? 't' : cp;
-    if (!sp) return;
+    const sp = cp === 'intraday' ? 't' : cp; if (!sp) return;
     const patch = { period: sp };
     if (isCandlePeriod(sp)) { patch.lastCandlePeriod = sp; if (MINUTE_PERIODS.indexOf(sp) >= 0) patch.minutePick = sp; }
-    syncingCmpPeriod = true;
-    try { store.set(patch); chrome.syncAll(); } finally { syncingCmpPeriod = false; }
+    syncingCmpPeriod = true; try { store.set(patch); chrome.syncAll(); } finally { syncingCmpPeriod = false; }
   }
 
   candleChart = createCandleChart(chrome.els.candlePane, store, dataCache, {
@@ -283,6 +281,7 @@ export function createKlineHost(store, dataCache, opts) {
     },
     onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && hit.kind === 'cost')),
     onCostLinePointerDown: (ev) => overlayDrag?.beginCostDragFromLine?.('intraday', ev) || false,
+    onZoomOutMore: () => { const st = stNow(); if (st.viewMode === 'single' && st.period === 't' && !st.intradayDate && !st.isTi && !customDrawerCfg) { store.setPeriod('t5'); chrome.showToast('已展开 5日分时（滚轮向上可放大任意时段）', 'ok'); } },
     onViewportChange: () => overlayDrag?.reposition?.(),
     onRightClick: (info) => overlays.openContextMenu(info.event, { price: info.price, x: info.clientX, y: info.clientY, pane: 'intraday', period: isIntradayPeriod(stNow().period) ? stNow().period : 't' }),
   });
@@ -397,7 +396,7 @@ export function createKlineHost(store, dataCache, opts) {
     } else if (ser.lastIdx >= 0) {
       chrome.updateQuote(ser.lastClose, ser.lastPct);
       drawers.overview.setLiveQuote(code, { last: ser.lastClose, change_pct: ser.lastPct, pre_close: ser.pre });
-      lastDefaultIntra = { inAuction: false, slotIdx: ser.lastIdx, time: ser.slots[ser.lastIdx], price: ser.lastClose, pct: ser.lastPct, avg: ser.avg[ser.lastIdx] != null && ser.pre > 0 ? ser.pre * (1 + ser.avg[ser.lastIdx] / 100) : null, cumAmt: ser.lastCumAmt };
+      lastDefaultIntra = { inAuction: false, slotIdx: ser.lastIdx, time: ser.slots[ser.lastIdx], date: ser.date, price: ser.lastClose, pct: ser.lastPct, avg: ser.avg[ser.lastIdx] != null && ser.pre > 0 ? ser.pre * (1 + ser.avg[ser.lastIdx] / 100) : null, cumAmt: ser.lastCumAmt };
       chrome.renderIntradayHud(lastDefaultIntra, curVolDiff, st);
     }
     if (st.viewMode === 'single') {

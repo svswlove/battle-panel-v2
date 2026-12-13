@@ -1,14 +1,14 @@
 /**
  * K线 v2 零依赖高分屏 2D Canvas 分时引擎（纯 ESM，零裸色值，Node 可导入）。
- * 单图分时（t / t5）、分屏分时、多股并列对比格共用同一套纯几何与绘制函数。
+ * 单图分时（t / t5）、分屏分时、多股并列对比格共用同一套纯几何与绘制函数，支持光标锚定滚轮缩放与拖拽平移。
  */
 
-import { readPalette, volDiffAlphas, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_cache.js?v=0.9.72';
-import { calcIntradayKDJ, calcMACD } from './indicators_calc.js?v=0.9.72';
 import { resolveColor } from './primitives.js?v=0.9.72';
 import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.72';
 import { helperLineSpec, paintHelperLines } from './overlay_lines.js?v=0.9.72';
+import { clampZoomView, clipPlotRect, computeZoomedBounds, computeZoomedTimeTicks, drawCallAuction, drawEmptyState, drawIntradayTrades, drawSubBands, drawVolDiffBackdrop, drawZoomBadge, isZoomedView, panIntradayView, zoomIntradayView } from './intraday_zoom.js?v=0.9.72';
 
 const MIN_HALF_PCT = 0.5;
 const finite = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -73,14 +73,20 @@ export function computeIntradayBounds(series, opts) {
   return { preClose: pre, halfPct, lo: pre - span, hi: pre + span, span };
 }
 
-/** 分时几何布局纯函数（含 241 槽 / 5D / 09:15–09:25 三区竞价条 / 副图带 / 精确解析坐标映射）。 */
+/** 分时几何布局纯函数（含 241 槽 / 5D / viewStart..viewEnd 局部缩放 / 09:15–09:25 竞价条 / 副图带）。 */
 export function computeIntradayLayout(w, h, opts) {
   const W = finite(w); const H = finite(h); if (!(W > 0) || !(H > 0)) return null;
   const o = opts || {}; const compact = !!o.compact;
   const days = Math.max(1, Math.floor(Number(o.days) || 1));
   const slotsPerDay = Math.max(2, Math.floor(Number(o.slotsPerDay) || SLOT_N));
   const totalSlots = Math.max(2, Math.floor(Number(o.totalSlots) || (days * slotsPerDay)));
-  const showAuction = o.showAuction !== undefined ? (!!o.showAuction && days === 1) : (!compact && days === 1 && W >= 360);
+  const rawVS = finite(o.viewStart), rawVE = finite(o.viewEnd);
+  let viewStart = rawVS != null ? Math.max(0, Math.min(totalSlots - 1, Math.round(rawVS))) : 0;
+  let viewEnd = rawVE != null ? Math.max(0, Math.min(totalSlots - 1, Math.round(rawVE))) : (totalSlots - 1);
+  if (viewStart > viewEnd) { const t = viewStart; viewStart = viewEnd; viewEnd = t; }
+  if (viewStart === viewEnd && totalSlots > 1) { if (viewEnd < totalSlots - 1) viewEnd += 1; else viewStart = Math.max(0, viewStart - 1); }
+  const isZoomed = totalSlots > 2 && (viewStart > 0 || viewEnd < totalSlots - 1);
+  const showAuction = viewStart > 0 ? false : (o.showAuction !== undefined ? (!!o.showAuction && days === 1) : (!compact && days === 1 && W >= 360));
   const auctionGap = showAuction ? 4 : 0;
   const auctionWidth = showAuction ? Math.max(48, Math.min(Math.round(W * 0.28), Math.round(finite(o.auctionWidth) || Math.min(180, Math.max(78, W * 0.16))))) : 0;
   const subPanes = Array.isArray(o.subPanes) ? o.subPanes.slice() : (o.showVol === false ? [] : ['vol']);
@@ -113,8 +119,9 @@ export function computeIntradayLayout(w, h, opts) {
   const lo = finite(o.lo) != null ? finite(o.lo) : (preClose - span);
   const hi = finite(o.hi) != null ? finite(o.hi) : (preClose + span);
   const range = (hi - lo) || 1; const midY = priceRect.y + priceRect.h * 0.5;
-  const slotToX = (idx) => mainRect.x + (totalSlots > 1 ? (idx / (totalSlots - 1)) * mainRect.w : mainRect.w * 0.5);
-  const xToSlot = (x) => { const xv = finite(x); return (xv == null || xv < mainRect.x - 4 || xv > mainRect.x + mainRect.w + 4) ? null : Math.round(Math.max(0, Math.min(1, (xv - mainRect.x) / mainRect.w)) * (totalSlots - 1)); };
+  const viewSpan = viewEnd - viewStart;
+  const slotToX = (idx) => mainRect.x + (viewSpan > 0 ? ((idx - viewStart) / viewSpan) * mainRect.w : mainRect.w * 0.5);
+  const xToSlot = (x) => { const xv = finite(x); return (xv == null || xv < mainRect.x - 4 || xv > mainRect.x + mainRect.w + 4) ? null : (viewStart + Math.round(Math.max(0, Math.min(1, (xv - mainRect.x) / mainRect.w)) * viewSpan)); };
   const auctionIndexToX = (i, count) => (!auctionRect ? null : auctionRect.x + 2 + ((Math.max(1, count || 1) > 1) ? (i / (count - 1)) * Math.max(1, auctionRect.w - 4) : (auctionRect.w - 4) * 0.5));
   const inAuctionX = (x) => !!(auctionRect && x >= auctionRect.x && x <= auctionRect.x + auctionRect.w);
   const priceToY = (p) => { const v = finite(p); return v == null ? null : priceRect.y + ((hi - v) / range) * priceRect.h; };
@@ -124,7 +131,7 @@ export function computeIntradayLayout(w, h, opts) {
   const lunchIndices = []; const dayDividers = [];
   for (let d = 0; d < days; d += 1) { lunchIndices.push(d * slotsPerDay + Math.floor((slotsPerDay - 1) / 2)); if (d > 0) dayDividers.push(d * slotsPerDay); }
   return {
-    w: W, h: H, compact, days, slotsPerDay, totalSlots, showAuction, auctionWidth, showTimeAxis,
+    w: W, h: H, compact, days, slotsPerDay, totalSlots, viewStart, viewEnd, isZoomed, showAuction, auctionWidth, showTimeAxis,
     padL, padR, padT, padB, timeH, priceRect, auctionRect, auctionZones, mainRect, subRects, subPanes, soloSub,
     midY, preClose, halfPct, lo, hi, lunchIndices, dayDividers,
     slotToX, xToSlot, auctionIndexToX, inAuctionX, priceToY, priceAtY, pctToY, pctAtY,
@@ -147,7 +154,7 @@ export function computeIntradayTimeTicks(series) {
 }
 
 /** 红绿双段分时折线切分（零轴处按线性比例精确插值交点，零断层）。 */
-export function splitZeroSegments(points, midY) {
+export function splitZeroSegments(points, zeroY) {
   const up = []; const down = []; let curUp = null; let curDn = null;
   const pushPt = (side, pt, fresh) => {
     const seg = side === 'up' ? ((fresh || !curUp) ? (curUp = [], up.push(curUp), curUp) : curUp) : ((fresh || !curDn) ? (curDn = [], down.push(curDn), curDn) : curDn);
@@ -161,7 +168,7 @@ export function splitZeroSegments(points, midY) {
     if (aUp && bUp) { pushPt('up', { x: a.x, y: a.y }, !curUp); pushPt('up', { x: b.x, y: b.y }, false); curDn = null; continue; }
     if (!aUp && !bUp) { pushPt('down', { x: a.x, y: a.y }, !curDn); pushPt('down', { x: b.x, y: b.y }, false); curUp = null; continue; }
     const denom = Math.abs(a.pct) + Math.abs(b.pct);
-    const cross = { x: a.x + (b.x - a.x) * (denom > 0 ? Math.abs(a.pct) / denom : 0.5), y: midY };
+    const cross = { x: a.x + (b.x - a.x) * (denom > 0 ? Math.abs(a.pct) / denom : 0.5), y: zeroY };
     const first = aUp ? 'up' : 'down'; const second = aUp ? 'down' : 'up';
     pushPt(first, { x: a.x, y: a.y }, !(first === 'up' ? curUp : curDn)); pushPt(first, cross, false);
     if (first === 'up') curUp = null; else curDn = null;
@@ -181,158 +188,6 @@ function strokeSegs(ctx, segs, color, width) {
   });
 }
 
-function drawVolDiffBackdrop(ctx, layout, volDiff, pal, compact) {
-  if (!volDiff || !volDiff.valid || !Array.isArray(volDiff.diff)) return;
-  const alphas = volDiffAlphas(pal.mode); const diff = volDiff.diff;
-  const n = Math.min(diff.length, layout.totalSlots);
-  let first = -1; let last = -1; let hasUp = false; let hasDn = false;
-  for (let i = 0; i < n; i += 1) { const v = finite(diff[i]); if (v == null) continue; if (first < 0) first = i; last = i; if (v > 0) hasUp = true; if (v < 0) hasDn = true; }
-  if (first < 0 || last <= first || last < 2) return;
-  const maxAbs = Math.max(finite(volDiff.maxAbs) || 0, (last < 15 && finite(volDiff.lastBase) > 0) ? volDiff.lastBase * 0.05 : 0);
-  if (!(maxAbs > 0)) return;
-  const { midY, priceRect } = layout; const halfH = priceRect.h * 0.5;
-  const yOfDiff = (v) => midY - Math.max(-1, Math.min(1, v / maxAbs)) * halfH;
-  const paintSide = (isUp) => {
-    const col = isUp ? pal.up : pal.down; const clamp = (v) => (isUp ? Math.max(0, v) : Math.min(0, v));
-    const traceArea = () => {
-      ctx.beginPath(); ctx.moveTo(layout.slotToX(first), midY);
-      for (let i = first; i <= last; i += 1) { const v = finite(diff[i]); if (v != null) ctx.lineTo(layout.slotToX(i), yOfDiff(clamp(v))); }
-      ctx.lineTo(layout.slotToX(last), midY); ctx.closePath();
-    };
-    if (compact) { withCanvasAlpha(ctx, alphas.cell, () => { ctx.fillStyle = col; traceArea(); ctx.fill(); }); return; }
-    const edgeY = isUp ? priceRect.y : (priceRect.y + priceRect.h);
-    const fadeA = Math.max(0, Math.min(1, (alphas.peak - alphas.mid) / Math.max(0.01, 1 - alphas.mid)));
-    withCanvasAlpha(ctx, alphas.mid, () => { ctx.fillStyle = col; traceArea(); ctx.fill(); });
-    withCanvasAlpha(ctx, fadeA, () => { const g = ctx.createLinearGradient(0, edgeY, 0, midY); g.addColorStop(0, col); g.addColorStop(1, 'transparent'); ctx.fillStyle = g; traceArea(); ctx.fill(); });
-    withCanvasAlpha(ctx, alphas.stroke, () => {
-      ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.beginPath(); let on = false;
-      for (let i = first; i <= last; i += 1) { const v = finite(diff[i]); if (v == null) { on = false; continue; } const x = layout.slotToX(i); const y = yOfDiff(clamp(v)); if (!on) { ctx.moveTo(x, y); on = true; } else ctx.lineTo(x, y); }
-      ctx.stroke();
-    });
-  };
-  if (hasUp) paintSide(true); if (hasDn) paintSide(false);
-  if (!compact && layout.w >= 420) {
-    withCanvasAlpha(ctx, 0.45, () => {
-      ctx.fillStyle = pal.dim; ctx.font = '10px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      const lx = layout.mainRect.x + layout.mainRect.w - 6;
-      ctx.fillText('+放量', lx, midY - 9); ctx.fillText('-缩量', lx, midY + 9);
-    });
-  }
-}
-
-function drawCallAuction(ctx, layout, auction, preClose, pal) {
-  const az = layout.auctionZones; if (!az) return;
-  withCanvasAlpha(ctx, pal.isDark ? 0.04 : 0.03, () => { ctx.fillStyle = pal.fg; ctx.fillRect(az.price.x, az.price.y, az.price.w, az.price.h); });
-  withCanvasAlpha(ctx, 0.6, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, az.price.x + az.price.w + 2, az.price.y, az.price.x + az.price.w + 2, az.volBand.y + az.volBand.h); });
-  if (!auction || !auction.length) {
-    withCanvasAlpha(ctx, 0.65, () => { ctx.fillStyle = pal.dim; ctx.font = '10px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('该日无竞价数据', az.price.x + az.price.w * 0.5, az.price.y + Math.min(24, az.price.h * 0.25)); });
-    return;
-  }
-  const n = auction.length;
-  ctx.save(); ctx.strokeStyle = pal.fg; ctx.lineWidth = 1.1; ctx.setLineDash([2, 2]); ctx.beginPath();
-  for (let i = 0; i < n; i += 1) { const y = layout.priceToY(auction[i].price); if (y != null) { if (i === 0) ctx.moveTo(layout.auctionIndexToX(i, n), y); else ctx.lineTo(layout.auctionIndexToX(i, n), y); } }
-  ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = pal.fg;
-  for (let i = 0; i < n; i += 1) { const y = layout.priceToY(auction[i].price); if (y != null) { ctx.beginPath(); ctx.arc(layout.auctionIndexToX(i, n), y, 1.5, 0, Math.PI * 2); ctx.fill(); } }
-  ctx.restore();
-  let maxSum = 0;
-  auction.forEach((a) => { const s = Math.max(0, finite(a.matched != null ? a.matched : a.volume) || 0) + Math.max(0, finite(a.unmatched) || 0); if (s > maxSum) maxSum = s; });
-  if (!(maxSum > 0)) return;
-  const vb = az.volBand; const bw = Math.max(1, Math.min(3, ((vb.w - 4) / Math.max(n, 1)) * 0.72)); const botY = vb.y + vb.h;
-  for (let i = 0; i < n; i += 1) {
-    const a = auction[i]; const x = layout.auctionIndexToX(i, n);
-    const m = Math.max(0, finite(a.matched != null ? a.matched : a.volume) || 0); const u = Math.max(0, finite(a.unmatched) || 0);
-    const col = a.un_dir === 1 ? pal.up : (a.un_dir === -1 ? pal.down : (u > 0 ? pal.dim : (a.price >= preClose ? pal.up : pal.down)));
-    if (m > 0) { const mh = Math.max(1, (m / maxSum) * vb.h); withCanvasAlpha(ctx, 0.82, () => { ctx.fillStyle = col; ctx.fillRect(x - bw * 0.5, botY - mh, bw, mh); }); }
-    if (u > 0) { const uh = Math.max(1, (u / maxSum) * vb.h); withCanvasAlpha(ctx, 0.72, () => { ctx.fillStyle = col; ctx.fillRect(x - bw * 0.5, vb.y, bw, uh); }); }
-  }
-}
-
-function drawSubBands(ctx, layout, series, pal, hoverSlot) {
-  const { subRects, totalSlots } = layout; const bw = Math.max(1, (layout.mainRect.w / Math.max(totalSlots, 1)) * 0.64);
-  const drawLeg = (key, x, y, items) => withCanvasAlpha(ctx, 0.88, () => {
-    const list = (!layout.compact && layout.soloSub === key) ? items.concat([['[双击还原]', pal.accent]]) : items;
-    ctx.font = '10px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; let cx = x;
-    list.forEach(([txt, col]) => { if (!txt) return; ctx.fillStyle = col; ctx.fillText(txt, cx, y); cx += (ctx.measureText ? ctx.measureText(txt).width : txt.length * 6) + 7; });
-  });
-  const atSlot = (hoverSlot != null && series.close[hoverSlot] != null) ? hoverSlot : series.lastIdx;
-  if (subRects.vol) {
-    const r = subRects.vol; const topH = (!layout.compact && r.h >= 28) ? 13 : 0; const py = r.y + topH; const ph = Math.max(8, r.h - topH);
-    withCanvasAlpha(ctx, 0.7, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, layout.priceRect.x, r.y - 2, r.x + r.w, r.y - 2); });
-    const src = series.maxAmt > 0 ? series.amt : series.vol;
-    const pos = src.filter((v) => v > 0).sort((a, b) => a - b);
-    const maxV = pos.length ? pos[pos.length - 1] : 0; const p95 = pos.length ? pos[Math.min(pos.length - 1, Math.floor(pos.length * 0.95))] : 0;
-    const norm = Math.max(p95, maxV * 0.25) || 1; let prevC = series.preClose; let atCol = pal.dim;
-    for (let i = 0; i < totalSlots; i += 1) {
-      const c = series.close[i];
-      if (c != null) {
-        const col = c >= prevC ? pal.up : pal.down; if (i === atSlot) atCol = col;
-        if (src[i] > 0) { const bh = Math.max(1, Math.min(ph, (src[i] / norm) * ph)); withCanvasAlpha(ctx, 0.82, () => { ctx.fillStyle = col; ctx.fillRect(layout.slotToX(i) - bw * 0.5, py + ph - bh, bw, bh); }); }
-        prevC = c;
-      }
-    }
-    if (!layout.compact && r.w >= 140) {
-      const av = atSlot >= 0 ? finite(src[atSlot]) : null;
-      const vt = av == null ? '' : (series.maxAmt > 0 ? (av >= 1e8 ? (av / 1e8).toFixed(2) + '亿' : (av >= 1e4 ? (av / 1e4).toFixed(1) + '万' : Math.round(av) + '')) : (Math.round(av / 100) + '手'));
-      drawLeg('vol', r.x + 4, r.y + 1, [['成交量', pal.dim], [vt, atCol]]);
-    }
-  }
-  const contBars = []; const contIdx = [];
-  for (let i = 0; i < totalSlots; i += 1) if (series.close[i] != null) { const c = series.close[i], hi = finite(series.high?.[i]), lo = finite(series.low?.[i]); contBars.push({ open: c, high: hi ?? c, low: lo ?? c, close: c, time: i }); contIdx.push(i); }
-  let atK = contIdx.indexOf(atSlot); if (atK < 0) atK = contIdx.length - 1;
-  const oscLine = (vals, yMap, col, lw) => {
-    ctx.strokeStyle = col; ctx.lineWidth = lw || 1; ctx.beginPath(); let on = false;
-    for (let k = 0; k < vals.length; k += 1) { const v = finite(vals[k]); if (v == null) { on = false; continue; } const x = layout.slotToX(contIdx[k]); const y = yMap(v); if (!on) { ctx.moveTo(x, y); on = true; } else ctx.lineTo(x, y); }
-    ctx.stroke();
-  };
-  const fmtV = (v, d) => (finite(v) == null ? '—' : Number(v).toFixed(d));
-  if (subRects.macd && contBars.length > 1) {
-    const r = subRects.macd; const topH = (!layout.compact && r.h >= 28) ? 13 : 0; const py = r.y + topH; const ph = Math.max(10, r.h - topH);
-    const m = calcMACD(contBars); let maxA = 0.001;
-    withCanvasAlpha(ctx, 0.55, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, layout.priceRect.x, r.y - 2, r.x + r.w, r.y - 2); });
-    m.dif.concat(m.dea, m.hist).forEach((v) => { if (v != null && Math.abs(v) > maxA) maxA = Math.abs(v); });
-    const yM = (v) => py + ph * 0.5 - (v / (maxA * 1.1)) * (ph * 0.48); const y0 = yM(0);
-    withCanvasAlpha(ctx, 0.5, () => { ctx.strokeStyle = pal.line; line(ctx, r.x, y0, r.x + r.w, y0); });
-    for (let k = 0; k < m.hist.length; k += 1) { const v = finite(m.hist[k]); if (v == null) continue; const y = yM(v); withCanvasAlpha(ctx, 0.78, () => { ctx.fillStyle = v >= 0 ? pal.up : pal.down; ctx.fillRect(layout.slotToX(contIdx[k]) - bw * 0.4, Math.min(y, y0), Math.max(1, bw * 0.8), Math.max(1, Math.abs(y - y0))); }); }
-    oscLine(m.dif, yM, pal.accent, 1); oscLine(m.dea, yM, pal.warn, 1);
-    if (!layout.compact && atK >= 0) { const hv = finite(m.hist[atK]); drawLeg('macd', r.x + 4, r.y + 1, [['MACD', pal.dim], ['DIF ' + fmtV(m.dif[atK], 2), pal.accent], ['DEA ' + fmtV(m.dea[atK], 2), pal.warn], ['柱 ' + fmtV(hv, 2), (hv != null && hv < 0) ? pal.down : pal.up]]); }
-  }
-  if (subRects.kdj && contBars.length > 0) {
-    const r = subRects.kdj; const topH = (!layout.compact && r.h >= 28) ? 13 : 0; const py = r.y + topH; const ph = Math.max(10, r.h - topH);
-    const kd = calcIntradayKDJ(contBars);
-    withCanvasAlpha(ctx, 0.55, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, layout.priceRect.x, r.y - 2, r.x + r.w, r.y - 2); });
-    let loK = 0, hiK = 100; kd.j.forEach((v) => { if (v != null) { if (v < loK) loK = v; if (v > hiK) hiK = v; } });
-    loK = Math.max(-25, loK < 0 ? loK - 4 : 0); hiK = Math.min(125, hiK > 100 ? hiK + 4 : 100);
-    const yK = (v) => py + ((hiK - Math.max(loK, Math.min(hiK, v))) / Math.max(1, hiK - loK)) * ph;
-    [20, 50, 80].forEach((lv) => {
-      const yv = yK(lv);
-      withCanvasAlpha(ctx, lv === 50 ? 0.28 : 0.4, () => { ctx.strokeStyle = pal.dim; ctx.setLineDash([3, 3]); line(ctx, r.x, yv, r.x + r.w, yv); ctx.setLineDash([]); });
-      if (!layout.compact && layout.padR >= 24 && (ph >= 34 || lv !== 50)) withCanvasAlpha(ctx, 0.65, () => { ctx.fillStyle = pal.dim; ctx.font = '9px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(String(lv), r.x + r.w + 6, yv); });
-    });
-    oscLine(kd.k, yK, pal.fg, 1.1); oscLine(kd.d, yK, pal.warn, 1.1); oscLine(kd.j, yK, pal.signalMain, 1.2);
-    if (!layout.compact && atK >= 0) drawLeg('kdj', r.x + 4, r.y + 1, [['KDJ(9,3,3)', pal.dim], ['K ' + fmtV(kd.k[atK], 1), pal.fg], ['D ' + fmtV(kd.d[atK], 1), pal.warn], ['J ' + fmtV(kd.j[atK], 1), pal.signalMain]]);
-  }
-}
-
-function drawIntradayChips(ctx, layout, chips, curPrice, hoverSlot, pal) {
-  drawIntradayChipsOverlay(ctx, layout, chips, curPrice, hoverSlot, pal);
-}
-
-function drawEmptyState(ctx, W, H, pal, o) {
-  const title = String(o.emptyTitle || '').trim(), body = String(o.emptyText || (title ? '' : '暂无分时数据')).trim();
-  const cx = W * 0.5, cy = Math.max((finite(o.padT) || (o.compact ? 8 : 44)) + 28, H * 0.5);
-  ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  if (o.compact) { ctx.fillStyle = pal.dim; ctx.font = '11px sans-serif'; ctx.fillText(title || body || '暂无分时数据', cx, H * 0.5); ctx.restore(); return; }
-  const maxW = Math.max(120, W - 48), lines = []; ctx.font = '11px sans-serif';
-  body.split('\n').forEach((seg) => {
-    let cur = ''; for (const ch of seg) { const nxt = cur + ch; if (cur && (ctx.measureText ? ctx.measureText(nxt).width : nxt.length * 11) > maxW) { lines.push(cur); cur = ch; } else cur = nxt; }
-    if (cur) lines.push(cur);
-  });
-  let y = cy - ((title ? 22 : 0) + lines.length * 17) * 0.5;
-  if (title) { ctx.font = '600 13px sans-serif'; ctx.fillStyle = pal.fg; withCanvasAlpha(ctx, 0.86, () => ctx.fillText(title, cx, y + 8)); y += 22; }
-  ctx.font = '11px sans-serif'; ctx.fillStyle = pal.dim; lines.forEach((ln) => { ctx.fillText(ln, cx, y + 7); y += 17; });
-  ctx.restore();
-}
-
 /** 高分屏分时画布主绘制函数（单图 / 分屏 / 并列对比格统一入口，严守自底向上 Z 序）。 */
 export function paintIntradayCanvas(canvas, payload, opts) {
   if (!canvas || typeof canvas.getContext !== 'function') return null;
@@ -345,61 +200,73 @@ export function paintIntradayCanvas(canvas, payload, opts) {
 
   const series = (payload && Array.isArray(payload.close) && payload.slotsPerDay) ? payload : normalizeIntradayPayload(payload);
   if (!series.ok) { drawEmptyState(ctx, W, H, pal, o); return { layout: null, series }; }
-  const bounds = computeIntradayBounds(series, Object.assign({}, o, { includeAuction: (o.showAuction !== false && !o.compact) || series.filled === 0 || series.isPreOpenPlaceholder }));
-  const layout = bounds ? computeIntradayLayout(W, H, Object.assign({}, o, { days: series.days, slotsPerDay: series.slotsPerDay, totalSlots: series.totalSlots, preClose: bounds.preClose, halfPct: bounds.halfPct, lo: bounds.lo, hi: bounds.hi })) : null;
+  const rawView = (!o.compact && (o.zoomView || o.viewStart != null || o.viewEnd != null)) ? (o.zoomView || { start: o.viewStart ?? 0, end: o.viewEnd ?? (series.totalSlots - 1) }) : null;
+  const zoomView = clampZoomView(rawView, series.totalSlots);
+  const incAuc = ((o.showAuction !== false && !o.compact) && !(zoomView && zoomView.start > 0)) || series.filled === 0 || series.isPreOpenPlaceholder;
+  const bounds = computeZoomedBounds(series, zoomView, computeIntradayBounds, Object.assign({}, o, { includeAuction: incAuc }));
+  const layout = bounds ? computeIntradayLayout(W, H, Object.assign({}, o, { days: series.days, slotsPerDay: series.slotsPerDay, totalSlots: series.totalSlots, preClose: bounds.preClose, halfPct: bounds.halfPct, lo: bounds.lo, hi: bounds.hi, viewStart: zoomView ? zoomView.start : 0, viewEnd: zoomView ? zoomView.end : (series.totalSlots - 1) })) : null;
   if (!layout) return { layout: null, series };
-  const { priceRect: pr, mainRect: mr, midY, compact } = layout;
+  const { priceRect: pr, mainRect: mr, midY, compact, isZoomed } = layout, zeroY = layout.priceToY(bounds.preClose);
 
   // 1. 柔和网格 + 11:30·13:00 午休缝 + 多日分隔线
-  const singleTicks = series.days === 1 ? computeIntradayTimeTicks(series) : null;
+  const singleTicks = (!isZoomed && series.days === 1) ? computeIntradayTimeTicks(series) : null;
+  const zoomTicks = isZoomed ? computeZoomedTimeTicks(series, zoomView, mr.w) : null;
   const isCnSession = !series.times.length || series.times[0] === '09:30';
   ctx.save(); ctx.strokeStyle = pal.grid; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i += 1) line(ctx, pr.x, pr.y + (pr.h * i) / 4, pr.x + pr.w, pr.y + (pr.h * i) / 4);
-  (singleTicks ? singleTicks.map((t) => t[0]) : layout.dayDividers).forEach((s) => line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h));
-  if (isCnSession) withCanvasAlpha(ctx, 0.65, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h)); });
+  if (isZoomed) {
+    (zoomTicks || []).forEach(([s]) => { if (s >= layout.viewStart && s <= layout.viewEnd) line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h); });
+    withCanvasAlpha(ctx, 0.78, () => { ctx.strokeStyle = pal.line; layout.dayDividers.forEach((idx) => { if (idx >= layout.viewStart && idx <= layout.viewEnd) line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h); }); });
+    if (isCnSession) withCanvasAlpha(ctx, 0.55, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => { if (idx >= layout.viewStart && idx <= layout.viewEnd) line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h); }); });
+  } else {
+    (singleTicks ? singleTicks.map((t) => t[0]) : layout.dayDividers).forEach((s) => line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h));
+    if (isCnSession) withCanvasAlpha(ctx, 0.65, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h)); });
+  }
   ctx.restore();
 
   // 2. 分时成交量对比背景板
-  if (!series.isMulti && !series.isPreOpenPlaceholder && o.volDiffOn !== false && o.volDiff) drawVolDiffBackdrop(ctx, layout, o.volDiff, pal, compact);
+  if (!series.isMulti && !series.isPreOpenPlaceholder && o.volDiffOn !== false && o.volDiff) {
+    if (isZoomed) { ctx.save(); clipPlotRect(ctx, mr.x, pr.y, mr.w, pr.h); }
+    drawVolDiffBackdrop(ctx, layout, o.volDiff, pal, compact);
+    if (isZoomed) ctx.restore();
+  }
 
-  // 3. 0.00% 昨收虚线中轴
-  ctx.save(); ctx.setLineDash([4, 4]);
-  withCanvasAlpha(ctx, 0.85, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, pr.x, midY, pr.x + pr.w, midY); });
-  ctx.restore();
+  // 3. 0.00% 昨收虚线（缩放态下仅当 zeroY 落在 priceRect 内时绘制）
+  if (zeroY != null && zeroY >= pr.y - 0.5 && zeroY <= pr.y + pr.h + 0.5) {
+    ctx.save(); ctx.setLineDash([4, 4]);
+    withCanvasAlpha(ctx, 0.85, () => { ctx.strokeStyle = pal.line; ctx.lineWidth = 1; line(ctx, pr.x, zeroY, pr.x + pr.w, zeroY); });
+    ctx.restore();
+  }
 
-  // 4. 成本/委托/止盈止损/预警/预览虚线（统一克制主题化系统）+ 叠加对比线
-  paintHelperLines(ctx, {
-    lines: o.extraLines, preview: o.previewLine, hoverId: o.hoverLineId,
-    lastPrice: series.lastIdx >= 0 ? series.close[series.lastIdx] : series.preClose,
-    hideCostPill: !!o.hideCostPill, palette: pal, doc: o.doc, hr: 1, vr: 1,
-    xLeft: mr.x, xRight: mr.x + mr.w, yMin: pr.y, yMax: pr.y + pr.h,
-    priceToY: layout.priceToY,
-  });
+  // 4. 成本/委托/止盈止损/预警/预览虚线 + 叠加对比线 + 5. 均价线 + 6. 红绿跨零双段分时折线与分钟圆点
+  paintHelperLines(ctx, { lines: o.extraLines, preview: o.previewLine, hoverId: o.hoverLineId, lastPrice: series.lastIdx >= 0 ? series.close[series.lastIdx] : series.preClose, hideCostPill: !!o.hideCostPill, palette: pal, doc: o.doc, hr: 1, vr: 1, xLeft: mr.x, xRight: mr.x + mr.w, yMin: pr.y, yMax: pr.y + pr.h, priceToY: layout.priceToY });
+  const i0 = isZoomed ? Math.max(0, layout.viewStart - 1) : 0, i1 = isZoomed ? Math.min(layout.totalSlots - 1, layout.viewEnd + 1) : (layout.totalSlots - 1);
+  if (isZoomed) { ctx.save(); clipPlotRect(ctx, mr.x, pr.y, mr.w, pr.h); }
   (Array.isArray(o.overlays) ? o.overlays : []).forEach((ov) => {
     if (!ov || !Array.isArray(ov.pct)) return;
     ctx.save(); ctx.strokeStyle = resolveColor(ov.color || pal.accent, pal, o.doc); ctx.lineWidth = 1.2; ctx.beginPath(); let on = false;
-    for (let i = 0; i < Math.min(ov.pct.length, layout.totalSlots); i += 1) { const y = layout.pctToY(ov.pct[i]); if (y == null) { on = false; continue; } if (!on) { ctx.moveTo(layout.slotToX(i), y); on = true; } else ctx.lineTo(layout.slotToX(i), y); }
+    for (let i = i0; i <= Math.min(ov.pct.length - 1, i1); i += 1) { const y = layout.pctToY(ov.pct[i]); if (y == null) { on = false; continue; } if (!on) { ctx.moveTo(layout.slotToX(i), y); on = true; } else ctx.lineTo(layout.slotToX(i), y); }
     ctx.stroke(); ctx.restore();
   });
-
-  // 5. 黄色均价线（含 0.8..1.2×close 异常守卫） + 6. 红绿跨零双段分时价格线
   if (!series.isPreOpenPlaceholder) {
     ctx.save();
     withCanvasAlpha(ctx, 0.9, () => {
       ctx.strokeStyle = pal.warn; ctx.lineWidth = compact ? 1.0 : 1.2; ctx.beginPath(); let on = false;
-      for (let i = 0; i < layout.totalSlots; i += 1) { const y = layout.pctToY(series.avgPct[i]); if (y == null) { on = false; continue; } if (!on) { ctx.moveTo(layout.slotToX(i), y); on = true; } else ctx.lineTo(layout.slotToX(i), y); }
+      for (let i = i0; i <= i1; i += 1) { const y = layout.pctToY(series.avgPct[i]); if (y == null) { on = false; continue; } if (!on) { ctx.moveTo(layout.slotToX(i), y); on = true; } else ctx.lineTo(layout.slotToX(i), y); }
       ctx.stroke();
     });
     ctx.restore();
-    const linePts = new Array(layout.totalSlots);
-    for (let i = 0; i < layout.totalSlots; i += 1) linePts[i] = series.pct[i] == null ? null : { x: layout.slotToX(i), y: layout.pctToY(series.pct[i]), pct: series.pct[i] };
-    const segs = splitZeroSegments(linePts, midY);
+    const linePts = new Array(i1 - i0 + 1);
+    for (let i = i0; i <= i1; i += 1) linePts[i - i0] = series.pct[i] == null ? null : { x: layout.slotToX(i), y: layout.pctToY(series.pct[i]), pct: series.pct[i] };
+    const segs = splitZeroSegments(linePts, zeroY != null ? zeroY : midY);
     strokeSegs(ctx, segs.up, pal.up, compact ? 1.4 : 1.6); strokeSegs(ctx, segs.down, pal.down, compact ? 1.4 : 1.6);
-    if (series.filled === 1 && series.lastIdx >= 0 && linePts[series.lastIdx]) {
-      const p0 = linePts[series.lastIdx];
-      ctx.fillStyle = p0.pct >= 0 ? pal.up : pal.down; ctx.beginPath(); ctx.arc(p0.x, p0.y, 2, 0, Math.PI * 2); ctx.fill();
+    if (mr.w / Math.max(1, layout.viewEnd - layout.viewStart + 1) >= 7) {
+      for (let i = layout.viewStart; i <= layout.viewEnd; i += 1) { const pt = linePts[i - i0]; if (pt && pt.y != null) { ctx.fillStyle = pt.pct >= 0 ? pal.up : pal.down; ctx.beginPath(); ctx.arc(pt.x, pt.y, 1.8, 0, Math.PI * 2); ctx.fill(); } }
+    } else if (series.filled === 1 && series.lastIdx >= i0 && series.lastIdx <= i1 && linePts[series.lastIdx - i0]) {
+      const p0 = linePts[series.lastIdx - i0]; ctx.fillStyle = p0.pct >= 0 ? pal.up : pal.down; ctx.beginPath(); ctx.arc(p0.x, p0.y, 2, 0, Math.PI * 2); ctx.fill();
     }
   }
+  if (isZoomed) ctx.restore();
   if (!series.isMulti) {
     const preWait = series.filled === 0 || series.isPreOpenPlaceholder;
     const matchWait = !compact && !preWait && series.auction.length > 0 && series.filled <= 2 && series.maxVol > 0;
@@ -407,27 +274,18 @@ export function paintIntradayCanvas(canvas, payload, opts) {
     if (hint) withCanvasAlpha(ctx, 0.72, () => { ctx.fillStyle = pal.dim; ctx.font = compact ? '10px sans-serif' : '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(hint, mr.x + mr.w * 0.5, midY - 14); });
   }
 
-  // 7. 左侧 09:15–09:25 三区集合竞价条 + 8. 副图 + 9. 右侧筹码 + 10. 买卖点 + 11. 轴与十字线
+  // 7. 左侧集合竞价条 + 8. 副图 + 9. 右侧筹码 + 10. 买卖点 + 11. 纵横轴、十字线与缩放胶囊
   if (layout.showAuction) drawCallAuction(ctx, layout, series.auction, bounds.preClose, pal);
   drawSubBands(ctx, layout, series, pal, o.crosshair && o.crosshair.slotIdx != null ? o.crosshair.slotIdx : series.lastIdx);
   if (o.showChips && o.chips && !compact) {
     const at = (o.crosshair && o.crosshair.slotIdx != null) ? o.crosshair.slotIdx : series.lastIdx;
-    drawIntradayChips(ctx, layout, o.chips, at >= 0 ? series.close[at] : null, o.crosshair ? o.crosshair.slotIdx : null, pal);
+    drawIntradayChipsOverlay(ctx, layout, o.chips, at >= 0 ? series.close[at] : null, o.crosshair ? o.crosshair.slotIdx : null, pal);
   }
-  if (Array.isArray(o.trades) && o.trades.length && !compact) {
-    o.trades.forEach((tr) => {
-      if (series.date && tr.date && String(tr.date).replace(/\D/g, '').slice(0, 8) !== series.date) return;
-      const idx = tr.t ? series.times.indexOf(String(tr.t).slice(0, 5)) : -1; const y = layout.priceToY(tr.price); if (idx < 0 || y == null) return;
-      const x = layout.slotToX(idx); const isBuy = String(tr.side || '').toUpperCase() === 'BUY'; const col = isBuy ? pal.up : pal.down;
-      ctx.save(); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
-      if (tr.mode === 'paper') ctx.setLineDash([3, 2]);
-      ctx.strokeRect(x - 8, y - 7, 16, 14); ctx.setLineDash([]);
-      ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(isBuy ? 'B' : 'S', x, y + 0.5); ctx.restore();
-    });
-  }
+  drawIntradayTrades(ctx, layout, series, o.trades, pal);
   ctx.save(); ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
   (compact ? [0, 2, 4] : [0, 1, 2, 3, 4]).forEach((step) => {
-    const frac = step / 4; const y = pr.y + pr.h * frac; const pc = bounds.halfPct * (1 - 2 * frac);
+    const frac = step / 4, y = pr.y + pr.h * frac, px = bounds.hi - frac * (bounds.hi - bounds.lo);
+    const rawPc = bounds.preClose > 0 ? (px / bounds.preClose - 1) * 100 : 0, pc = Math.abs(rawPc) < 0.0005 ? 0 : rawPc;
     const pctTxt = (pc > 0 ? '+' : '') + pc.toFixed(2) + '%';
     ctx.fillStyle = pc > 0.001 ? pal.up : (pc < -0.001 ? pal.down : pal.dim);
     if (compact) {
@@ -435,18 +293,16 @@ export function paintIntradayCanvas(canvas, payload, opts) {
       else { ctx.textAlign = 'left'; ctx.fillText(pctTxt, pr.x + 3, step === 0 ? pr.y + 7 : (step === 4 ? pr.y + pr.h - 7 : y)); }
     } else {
       const ty = step === 0 ? pr.y + 4 : y;
-      ctx.textAlign = 'right'; ctx.fillText((bounds.preClose * (1 + pc / 100)).toFixed(2), layout.padL - 6, ty);
+      ctx.textAlign = 'right'; ctx.fillText(px.toFixed(2), layout.padL - 6, ty);
       ctx.textAlign = 'left'; ctx.fillText(pctTxt, W - layout.padR + 6, ty);
     }
   });
   if (layout.showTimeAxis) {
     const ty = H - layout.padB - 2; ctx.fillStyle = pal.dim; ctx.textBaseline = 'bottom';
     if (layout.showAuction && layout.auctionRect && layout.auctionRect.w >= 54) { ctx.textAlign = 'center'; ctx.fillText(layout.auctionRect.w >= 86 ? '竞价 09:15-25' : '09:15-25', layout.auctionRect.x + layout.auctionRect.w * 0.5, ty); }
-    if (series.days === 1) {
-      (singleTicks || []).forEach(([s, lbl, al]) => { ctx.textAlign = al; ctx.fillText(lbl, layout.slotToX(s), ty); });
-    } else {
-      series.dayDates.forEach((d8, di) => { ctx.textAlign = 'center'; ctx.fillText(d8.length >= 8 ? (d8.slice(4, 6) + '-' + d8.slice(6, 8)) : d8, layout.slotToX(di * series.slotsPerDay + Math.floor(series.slotsPerDay / 2)), ty); });
-    }
+    if (isZoomed) (zoomTicks || []).forEach(([s, lbl, al]) => { ctx.textAlign = al || 'center'; ctx.fillText(lbl, layout.slotToX(s), ty); });
+    else if (series.days === 1) (singleTicks || []).forEach(([s, lbl, al]) => { ctx.textAlign = al; ctx.fillText(lbl, layout.slotToX(s), ty); });
+    else series.dayDates.forEach((d8, di) => { ctx.textAlign = 'center'; ctx.fillText(d8.length >= 8 ? (d8.slice(4, 6) + '-' + d8.slice(6, 8)) : d8, layout.slotToX(di * series.slotsPerDay + Math.floor(series.slotsPerDay / 2)), ty); });
   }
   if (o.crosshair && o.crosshair.x != null && o.crosshair.y != null) {
     const ch = o.crosshair; ctx.setLineDash([4, 3]);
@@ -455,31 +311,48 @@ export function paintIntradayCanvas(canvas, payload, opts) {
       if (ch.y >= pr.y && ch.y <= pr.y + pr.h) line(ctx, pr.x, ch.y, pr.x + pr.w, ch.y);
     });
     ctx.setLineDash([]);
-    if (ch.slotIdx != null && series.pct[ch.slotIdx] != null) {
-      ctx.fillStyle = series.pct[ch.slotIdx] >= 0 ? pal.up : pal.down;
-      ctx.beginPath(); ctx.arc(layout.slotToX(ch.slotIdx), layout.pctToY(series.pct[ch.slotIdx]), 3, 0, Math.PI * 2); ctx.fill();
+    if (ch.slotIdx != null && ch.slotIdx >= layout.viewStart && ch.slotIdx <= layout.viewEnd && series.pct[ch.slotIdx] != null) {
+      const cy = layout.pctToY(series.pct[ch.slotIdx]);
+      if (cy != null && cy >= pr.y - 1 && cy <= pr.y + pr.h + 1) {
+        ctx.fillStyle = series.pct[ch.slotIdx] >= 0 ? pal.up : pal.down;
+        ctx.beginPath(); ctx.arc(layout.slotToX(ch.slotIdx), cy, 3, 0, Math.PI * 2); ctx.fill();
+      }
     }
   }
   ctx.restore();
-  return { layout, series };
+  const zoomBadgeRect = (!compact && isZoomed) ? drawZoomBadge(ctx, layout, series, zoomView, pal) : null;
+  return { layout, series, bounds, zoomView, zoomBadgeRect };
 }
 
-/** 持久化单例 Canvas 分时宿主（支持单图 / 分屏，零 HQChart / jQuery）。 */
+/** 持久化单例 Canvas 分时宿主（支持单图 / 分屏、滚轮缩放、拖拽平移与一键还原）。 */
 export function createIntradayChart(containerEl, store, dataCache, callbacks) {
   const cb = callbacks || {}, doc = (containerEl && containerEl.ownerDocument) || (typeof document !== 'undefined' ? document : null);
-  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, clearSolo: noop, getSolo: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
+  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, clearSolo: noop, getSolo: () => null, resetZoom: () => false, getZoomView: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
   const canvas = doc.createElement('canvas'); canvas.className = 'klv2-pane-canvas'; canvas.style.cssText = 'display:block;width:100%;height:100%;'; containerEl.appendChild(canvas);
-  let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, curOpts = {}, curVolDiff = null, curChips = null, curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false;
+  let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, curOpts = {}, curVolDiff = null, curChips = null;
+  let curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false;
+  let zoomView = null, dragPan = null, zoomOutAccum = 0, zoomOutTs = 0;
   const stGet = () => (store && typeof store.get === 'function' ? store.get() : null);
+  const hitZoomBadge = (x, y) => { const b = lastRes && lastRes.zoomBadgeRect; return !!(b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h); };
   const hitTestHelper = (y) => {
     const lay = lastRes && lastRes.layout; if (!lay || y == null || !curExtraLines.length) return null;
-    let best = null; let bestD = 8;
+    let best = null, bestD = 8;
     curExtraLines.forEach((ln) => {
       const sp = helperLineSpec(ln, pal, doc, null); if (!sp || !sp.visible) return;
       const ly = lay.priceToY(sp.price); if (ly == null) return;
       const d = Math.abs(ly - y); if (d <= 7 && d < bestD) { bestD = d; best = { id: sp.id, kind: sp.kind, price: sp.price, y: ly, raw: ln }; }
     });
     return best;
+  };
+  const syncCursor = (x, y) => {
+    if (!canvas.style || curOpts.compact) return;
+    if (dragPan) { canvas.style.cursor = 'grabbing'; return; }
+    if (x != null && y != null && hitZoomBadge(x, y)) { canvas.style.cursor = 'pointer'; return; }
+    const h = y != null ? hitTestHelper(y) : null;
+    if (h && h.kind === 'cost') { canvas.style.cursor = 'ns-resize'; return; }
+    const lay = lastRes && lastRes.layout;
+    if (lay && isZoomedView(zoomView, lay.totalSlots) && x != null && x >= lay.mainRect.x && x <= lay.mainRect.x + lay.mainRect.w) canvas.style.cursor = 'grab';
+    else canvas.style.cursor = '';
   };
   const repaint = () => {
     if (destroyed || inRepaint) return;
@@ -496,14 +369,20 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
         }
       }
       lastRes = paintIntradayCanvas(canvas, curPayload, Object.assign({}, curOpts, dynPadT != null ? { padT: dynPadT } : {}, {
-        doc, palette: pal, subPanes, soloSub, volDiff: curVolDiff || curOpts.volDiff || null, volDiffOn: st.volDiffOn !== false, chips: curChips,
+        doc, palette: pal, subPanes, soloSub, zoomView, volDiff: curVolDiff || curOpts.volDiff || null, volDiffOn: st.volDiffOn !== false, chips: curChips,
         showChips: !!(curOpts.showChips || (st.settings && st.settings.tools && st.settings.tools.intradayChips)),
         trades: curTrades, extraLines: curExtraLines, previewLine: curPreview, hoverLineId, hideCostPill, crosshair: curCross,
       }));
+      if (lastRes && lastRes.series && lastRes.series.ok) zoomView = lastRes.zoomView || null;
       cb.onViewportChange?.();
     } finally {
       inRepaint = false;
     }
+  };
+  const resetZoom = () => {
+    if (!zoomView) return false;
+    zoomView = null; dragPan = null; zoomOutAccum = 0; if (curCross && curCross.slotIdx != null) curCross = null;
+    repaint(); if (!curCross && typeof cb.onCrosshair === 'function') cb.onCrosshair(null); return true;
   };
   const emitCross = (x, y) => {
     if (!lastRes || !lastRes.layout || !lastRes.series) return;
@@ -523,21 +402,81 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     }
   };
   const onMove = (e) => {
-    const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left; const y = e.clientY - r.top;
-    const hHit = hitTestHelper(y); const nextId = hHit ? hHit.id : null;
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (dragPan && (dragPan.pointerId == null || e.pointerId == null || e.pointerId === dragPan.pointerId)) {
+      const lay = lastRes && lastRes.layout, ser = lastRes && lastRes.series;
+      if (lay && ser && isZoomedView(zoomView, ser.totalSlots) && lay.mainRect.w > 0) {
+        const dx = x - dragPan.lastX; dragPan.lastX = x;
+        if (dx !== 0) {
+          const pxPerSlot = lay.mainRect.w / Math.max(1, zoomView.end - zoomView.start);
+          const panned = panIntradayView(zoomView, ser.totalSlots, (-dx / pxPerSlot) + dragPan.rem);
+          dragPan.rem = panned.remainder;
+          if (panned.view && (panned.view.start !== zoomView.start || panned.view.end !== zoomView.end)) { zoomView = panned.view; repaint(); }
+        }
+      }
+      emitCross(x, y); return;
+    }
+    syncCursor(x, y);
+    const hHit = hitTestHelper(y), nextId = hHit ? hHit.id : null;
     if (nextId !== hoverLineId) { hoverLineId = nextId; cb.onHelperLineHover?.(hHit); }
     emitCross(x, y);
   };
+  const onPtrUp = (e) => {
+    if (!dragPan || (dragPan.pointerId != null && e && e.pointerId != null && e.pointerId !== dragPan.pointerId)) return;
+    try { if (e && e.pointerId != null) canvas.releasePointerCapture?.(e.pointerId); } catch (_) {}
+    dragPan = null;
+    if (e && typeof canvas.getBoundingClientRect === 'function') { const r = canvas.getBoundingClientRect(); syncCursor(e.clientX - r.left, e.clientY - r.top); }
+    else syncCursor(null, null);
+  };
   const onLeave = () => {
+    if (dragPan) return;
     const hadH = hoverLineId != null; hoverLineId = null;
     if (hadH) cb.onHelperLineHover?.(null);
+    syncCursor(null, null);
     if (!curCross && !hadH) return;
     curCross = null; repaint(); if (typeof cb.onCrosshair === 'function') cb.onCrosshair(null);
   };
   const onPtrDown = (e) => {
-    if (e.button !== 0 || typeof cb.onCostLinePointerDown !== 'function') return;
-    const r = canvas.getBoundingClientRect(); const hHit = hitTestHelper(e.clientY - r.top);
-    if (hHit && hHit.kind === 'cost' && cb.onCostLinePointerDown(e, hHit)) { e.preventDefault(); e.stopPropagation(); }
+    if (e.button !== 0 || curOpts.compact) return;
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (hitZoomBadge(x, y)) { resetZoom(); syncCursor(x, y); e.preventDefault?.(); e.stopPropagation?.(); return; }
+    if (typeof cb.onCostLinePointerDown === 'function') {
+      const hHit = hitTestHelper(y);
+      if (hHit && hHit.kind === 'cost' && cb.onCostLinePointerDown(e, hHit)) { e.preventDefault?.(); e.stopPropagation?.(); return; }
+    }
+    const lay = lastRes && lastRes.layout, ser = lastRes && lastRes.series;
+    if (lay && ser && isZoomedView(zoomView, ser.totalSlots) && x >= lay.mainRect.x && x <= lay.mainRect.x + lay.mainRect.w && y >= lay.priceRect.y && y <= lay.h) {
+      dragPan = { pointerId: e.pointerId, lastX: x, rem: 0 };
+      try { if (e.pointerId != null) canvas.setPointerCapture?.(e.pointerId); } catch (_) {}
+      syncCursor(x, y); e.preventDefault?.();
+    }
+  };
+  const onWheel = (e) => {
+    if (curOpts.compact) return;
+    const lay = lastRes && lastRes.layout, ser = lastRes && lastRes.series;
+    if (!lay || !ser || !ser.ok || !(ser.totalSlots > 2)) return;
+    const rawDy = Number(e.deltaY) || 0;
+    const dy = e.deltaMode === 1 ? rawDy * 33 : (e.deltaMode === 2 ? rawDy * 300 : rawDy);
+    if (!dy) return;
+    e.preventDefault?.(); e.stopPropagation?.();
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (!isZoomedView(zoomView, ser.totalSlots) && dy > 0) {
+      const now = Date.now();
+      if (now - zoomOutTs > 600) zoomOutAccum = 0;
+      zoomOutTs = now; zoomOutAccum += dy;
+      if (zoomOutAccum >= 160) { zoomOutAccum = 0; cb.onZoomOutMore?.(); }
+      return;
+    }
+    zoomOutAccum = 0;
+    const anchorFrac = lay.mainRect.w > 0 ? Math.max(0, Math.min(1, (x - lay.mainRect.x) / lay.mainRect.w)) : 0.5;
+    const nextView = zoomIntradayView(zoomView, ser.totalSlots, dy, anchorFrac);
+    const pS = zoomView ? zoomView.start : 0, pE = zoomView ? zoomView.end : (ser.totalSlots - 1);
+    const nS = nextView ? nextView.start : 0, nE = nextView ? nextView.end : (ser.totalSlots - 1);
+    zoomView = nextView;
+    if (nS !== pS || nE !== pE) {
+      repaint(); syncCursor(x, y);
+      if (x >= lay.mainRect.x - 4 && x <= lay.mainRect.x + lay.mainRect.w + 4) emitCross(x, y);
+    }
   };
   const onCtx = (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -545,19 +484,25 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     if (typeof cb.onRightClick === 'function') cb.onRightClick({ price: layout ? layout.priceAtY(y) : null, x, y, clientX: e.clientX, clientY: e.clientY, time: (series && slot != null) ? (series.times[slot] || '') : '', event: e });
   };
   const onDbl = (e) => {
-    const lay = lastRes && lastRes.layout; if (!lay || lay.compact || !lay.subRects) return;
+    const lay = lastRes && lastRes.layout; if (!lay || lay.compact) return;
     const r0 = canvas.getBoundingClientRect(), x = e.clientX - r0.left, y = e.clientY - r0.top;
-    const hit = Object.keys(lay.subRects).find((k) => { const r = lay.subRects[k]; return r && x >= r.x && x <= r.x + r.w && y >= r.y - 4 && y <= r.y + r.h; });
-    if (!hit) return;
-    soloSub = soloSub === hit ? null : hit; e.preventDefault(); e.stopPropagation(); repaint();
+    const hit = lay.subRects ? Object.keys(lay.subRects).find((k) => { const r = lay.subRects[k]; return r && x >= r.x && x <= r.x + r.w && y >= r.y - 4 && y <= r.y + r.h; }) : null;
+    if (hit) { soloSub = soloSub === hit ? null : hit; e.preventDefault?.(); e.stopPropagation?.(); repaint(); return; }
+    const pr = lay.priceRect;
+    if (pr && isZoomedView(zoomView, lay.totalSlots) && x >= pr.x && x <= pr.x + pr.w && y >= pr.y && y <= pr.y + pr.h) {
+      resetZoom(); syncCursor(x, y); e.preventDefault?.(); e.stopPropagation?.();
+    }
   };
-  canvas.addEventListener('pointerdown', onPtrDown); canvas.addEventListener('pointermove', onMove); canvas.addEventListener('pointerleave', onLeave); canvas.addEventListener('contextmenu', onCtx); canvas.addEventListener('dblclick', onDbl);
+  canvas.addEventListener('pointerdown', onPtrDown); canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onPtrUp); canvas.addEventListener('pointercancel', onPtrUp);
+  canvas.addEventListener('pointerleave', onLeave); canvas.addEventListener('contextmenu', onCtx);
+  canvas.addEventListener('dblclick', onDbl); canvas.addEventListener('wheel', onWheel, { passive: false });
   let roRaf = 0;
   const scheduleRepaint = () => { if (roRaf || destroyed) return; roRaf = (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16))(() => { roRaf = 0; if (!destroyed) repaint(); }); };
   const ro = (typeof ResizeObserver === 'function') ? new ResizeObserver(scheduleRepaint) : null; if (ro) ro.observe(containerEl);
   const unsub = (store && typeof store.on === 'function') ? store.on(['volDiffOn', 'volDiffBase', 'settings'], () => { if (!destroyed) repaint(); }) : () => {};
   return {
-    setData(payload, opts) { curPayload = payload; curOpts = Object.assign({}, curOpts, { emptyTitle: '', emptyText: '' }, opts || {}); if (!(opts && (opts.soft || opts.preserveCrosshair))) curCross = null; repaint(); },
+    setData(payload, opts) { curPayload = payload; curOpts = Object.assign({}, curOpts, { emptyTitle: '', emptyText: '' }, opts || {}); if (!(opts && (opts.soft || opts.preserveCrosshair))) { curCross = null; zoomView = null; dragPan = null; zoomOutAccum = 0; } repaint(); },
     setVolDiff(volDiff) { curVolDiff = volDiff || null; repaint(); },
     setChips(vp, ticks) { curChips = (vp || ticks) ? { vp: vp || null, ticks: ticks || null } : null; repaint(); },
     setTrades(trades) { curTrades = Array.isArray(trades) ? trades : ((trades && Array.isArray(trades.points)) ? trades.points : []); repaint(); },
@@ -571,15 +516,19 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     clearPreviewLine() { if (!curPreview) return; curPreview = null; repaint(); },
     setHideCostPill(on) { const n = !!on; if (hideCostPill === n) return; hideCostPill = n; repaint(); },
     setHelperHover(id) { const next = id || null; if (hoverLineId !== next) { hoverLineId = next; repaint(); } },
+    resetZoom, getZoomView: () => (zoomView ? { start: zoomView.start, end: zoomView.end } : null),
     getLastPrice() { const s = lastRes && lastRes.series; return (s && s.lastIdx >= 0 && s.close[s.lastIdx] > 0) ? s.close[s.lastIdx] : (s && s.preClose > 0 ? s.preClose : null); },
     getRightAxisWidth: () => (lastRes && lastRes.layout && Number.isFinite(lastRes.layout.padR) ? Math.ceil(lastRes.layout.padR) : 56),
     clearSolo() { if (soloSub != null) { soloSub = null; repaint(); } }, getSolo: () => soloSub, applyTheme() { pal = readPalette(doc); repaint(); },
     priceAtY: (y) => (lastRes && lastRes.layout ? lastRes.layout.priceAtY(y) : null), yOfPrice: (p) => (lastRes && lastRes.layout ? lastRes.layout.priceToY(p) : null), resize: repaint, repaint,
     destroy() {
       if (destroyed) return;
-      destroyed = true; unsub(); if (roRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(roRaf);
+      destroyed = true; dragPan = null; unsub(); if (roRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(roRaf);
       if (ro) { try { ro.disconnect(); } catch (e) {} }
-      canvas.removeEventListener('pointerdown', onPtrDown); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerleave', onLeave); canvas.removeEventListener('contextmenu', onCtx); canvas.removeEventListener('dblclick', onDbl);
+      canvas.removeEventListener('pointerdown', onPtrDown); canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onPtrUp); canvas.removeEventListener('pointercancel', onPtrUp);
+      canvas.removeEventListener('pointerleave', onLeave); canvas.removeEventListener('contextmenu', onCtx);
+      canvas.removeEventListener('dblclick', onDbl); canvas.removeEventListener('wheel', onWheel);
       if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
     },
   };
