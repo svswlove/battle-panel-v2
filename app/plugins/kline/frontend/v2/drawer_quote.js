@@ -3,7 +3,7 @@
  * 纯 ESM，Node 可导入；零裸色值，样式复用 styles.js (.klv2-*) 与 themes.css token。
  */
 
-import { isTiIndex } from './store.js?v=0.9.72';
+import { isGlobalIndex, isTiIndex } from './store.js?v=0.9.72';
 import { isTradingHours } from './data_cache.js?v=0.9.72';
 
 const POLL_MS = 3000;
@@ -105,7 +105,26 @@ function buildQuoteHtml(d) {
     + `${ticksHtml(d.ticks, pre)}</div>`;
 }
 
-const dataSignature = (d) => JSON.stringify([d.asks, d.bids, d.stats, d.limit_up, d.limit_down, d.high, d.low, d.last, d.pre_close, d.change_pct, d.ticks]);
+function buildGlobalQuoteHtml(d) {
+  const pre = d.pre_close;
+  const pcls = quotePriceCls(d.last, pre);
+  const amp = (isNum(d.high) && isNum(d.low) && isNum(pre) && Number(pre) > 0)
+    ? (((Number(d.high) - Number(d.low)) / Number(pre)) * 100).toFixed(2) + '%' : '—';
+  return `<div class="klv2-rsec"><div class="klv2-rsec-hd"><span>外盘行情</span><span class="klv2-q-time">${esc(d.quote_time || d.asof || '')}</span></div>`
+    + `<div class="klv2-quote" style="justify-content:space-between;align-items:baseline">`
+    + `<span class="klv2-price ${pcls}">${fmtQuotePrice(d.last)}</span>`
+    + `<span class="klv2-chg ${pcls}">${fmtSigned(d.change)} ${fmtPct(d.change_pct)}</span></div></div>`
+    + `<div class="klv2-rsec"><div class="klv2-rkvs">`
+    + kvCell('今开', fmtQuotePrice(d.open), hiLoCls(d.open, pre))
+    + kvCell('昨收', fmtQuotePrice(pre), '')
+    + kvCell('最高', fmtQuotePrice(d.high), hiLoCls(d.high, pre))
+    + kvCell('最低', fmtQuotePrice(d.low), hiLoCls(d.low, pre))
+    + kvCell('振幅', amp, '')
+    + kvCell('通道', esc(d.ex_code || '—'), '')
+    + `</div></div><div class="klv2-empty">外盘指数无五档盘口与逐笔</div>`;
+}
+
+const dataSignature = (d) => JSON.stringify([d.asks, d.bids, d.stats, d.limit_up, d.limit_down, d.open, d.high, d.low, d.last, d.pre_close, d.change_pct, d.ticks]);
 
 export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
   if (typeof document === 'undefined' || !containerEl) {
@@ -152,7 +171,18 @@ export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
 
   function renderData(d) {
     const hasLv = !!(d && ((Array.isArray(d.asks) && d.asks.length) || (Array.isArray(d.bids) && d.bids.length)));
-    if (!hasLv) { renderEmpty('暂无盘口', d && d.quote_time ? d.quote_time : ''); return; }
+    if (!hasLv) {
+      if (d && isGlobalIndex(currentCode())) {
+        if (!isNum(d.last)) { renderEmpty('外盘指数暂无行情', d.quote_time || ''); return; }
+        const sig = 'g|' + dataSignature(d);
+        if (sig === lastSig) return;
+        lastSig = sig;
+        containerEl.innerHTML = buildGlobalQuoteHtml(d);
+        return;
+      }
+      renderEmpty('暂无盘口', d && d.quote_time ? d.quote_time : '');
+      return;
+    }
     const sig = dataSignature(d);
     if (sig === lastSig) {
       const tEl = containerEl.querySelector('.klv2-q-time');

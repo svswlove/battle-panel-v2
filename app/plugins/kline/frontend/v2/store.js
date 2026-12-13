@@ -22,10 +22,15 @@ const PANE_RATIO_KEYS = ['d', 'w', 't', 'm'], PERIOD_ALIAS = { intraday: 't', da
 const normCode = (c) => String(c == null ? '' : c).trim().toUpperCase();
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
+const GLOBAL_EX_CODES = new Set(['A_IXIC', 'A_SPX', 'A_DJI', 'A_NDX', 'NK0Y', 'C_NQJP', 'D_NQKR', 'A_SOX', 'A_HXC', 'CNY0', 'HSI']);
+export function isGlobalIndex(code) {
+  const c = normCode(code);
+  return !!c && (/^(\^[A-Z0-9]+|[A-Z0-9]+=F)$/.test(c) || GLOBAL_EX_CODES.has(c));
+}
 export function isTiIndex(code) { return /\.TI$/i.test(normCode(code)); }
 export function isMarketIndex(code) {
   const c = normCode(code); if (!c || isTiIndex(c)) return false;
-  if (c === 'ALL' || /\.CSI$/.test(c)) return true;
+  if (c === 'ALL' || /\.CSI$/.test(c) || isGlobalIndex(c)) return true;
   const m = /^(\d{6})\.(SH|SZ|BJ)$/.exec(c);
   return !!m && (m[2] === 'SH' ? /^(000|880|999)/.test(m[1]) : (m[2] === 'SZ' ? /^399/.test(m[1]) : /^899/.test(m[1])));
 }
@@ -153,7 +158,7 @@ export function createKlineStore(opts) {
   const rawVb = parseInt(lsGet(storage, LS_KEYS.visibleBars), 10), sm = readJson(storage, LS_KEYS.marks), initRightTab = readRightTab(storage);
   const state = {
     open: false, code: '', name: '',
-    isTi: false, isIndex: false, isMarketIndex: false, isEtf: false, isStock: false,
+    isTi: false, isIndex: false, isMarketIndex: false, isGlobal: false, isEtf: false, isStock: false,
     period: 'd', lastCandlePeriod: 'd', minutePick: 'm15', intradayDate: null, minuteBefore: null,
     viewMode: 'single', splitLayout: 'lr', list: [], listIdx: -1,
     leftListOpen: lsGet(storage, LS_KEYS.listOpen) === '1',
@@ -218,7 +223,7 @@ export function createKlineStore(opts) {
     const idx = list.findIndex((it) => normCode(typeof it === 'string' ? it : (it && it.code)) === c);
     set({
       code: c, name: (name != null && String(name).trim()) ? String(name).trim() : c,
-      isTi: ti, isIndex: ti, isMarketIndex: isMarketIndex(c), isEtf: isEtfCode(c), isStock: isStockCode(c),
+      isTi: ti, isIndex: ti, isMarketIndex: isMarketIndex(c), isGlobal: isGlobalIndex(c), isEtf: isEtfCode(c), isStock: isStockCode(c),
       list, listIdx: idx, intradayDate: so.intradayDate !== undefined ? so.intradayDate : null,
       minuteBefore: so.minuteBefore !== undefined ? so.minuteBefore : null, crosshair: null,
     });

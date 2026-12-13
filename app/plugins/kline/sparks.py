@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _LD = load_sibling_module(__file__, __package__ or "", "kline", "local_daily")
 _D = load_sibling_module(__file__, __package__ or "", "kline", "daily")
 _glb = _C._glb
@@ -164,8 +165,9 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
     if cached is not None:
         return copy.deepcopy(cached)
 
+    has_global = any(_GB.is_global_kline_code(ctx, c) for c in want)
     expected8 = ""
-    if not sim_scope:
+    if not sim_scope and not has_global:
         try:
             if ctx.trade_clock.postclose():
                 expected8 = str(ctx.trade_clock.expected_data_date8() or "")
@@ -177,8 +179,14 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
             expected8 = ""
 
     raws: Dict[str, List[Dict[str, Any]]] = {}
+    global_items: Dict[str, Any] = {}
     in_replay = bool(sim_scope)
     for code in want:
+        if _GB.is_global_kline_code(ctx, code):
+            g_entry = _GB.build_global_sparks_entry(ctx, code, tl, lim, want_ohlcv)
+            if g_entry is not None:
+                global_items[code] = g_entry
+            continue
         try:
             glb = _glb(ctx, code)
         except HTTPException:
@@ -212,6 +220,11 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45,
 
     items: Dict[str, Any] = {}
     last_t: Optional[str] = None
+    for code, g_item in global_items.items():
+        items[code] = g_item
+        gt = g_item.get("t")
+        if gt and (last_t is None or str(gt) > last_t):
+            last_t = str(gt)
     for code, w in windows.items():
         bars_full = w["bars"]
         bars = bars_full[-tl:]
@@ -257,6 +270,16 @@ def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
     raw = str(ts_code or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="ts_code 不能为空")
+    if _GB.is_global_kline_code(ctx, raw):
+        spec = _GB.resolve_global(ctx, raw) or {}
+        return {
+            "mode": m,
+            "code": str(spec.get("code") or raw),
+            "name": str(spec.get("name") or raw),
+            "level": None,
+            "items": {},
+            "reason": "外盘指数无 A 股板块/AMV背景带",
+        }
 
     code: Optional[str] = None
     name = ""

@@ -13,6 +13,7 @@ from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
 _IX = load_sibling_module(__file__, __package__ or "", "kline", "index_bars")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _LD = load_sibling_module(__file__, __package__ or "", "kline", "local_daily")
 _D = load_sibling_module(__file__, __package__ or "", "kline", "daily")
 _SP = load_sibling_module(__file__, __package__ or "", "kline", "sparks")
@@ -125,6 +126,8 @@ def build_intraday(ctx: Any, ts_code: str, date: Optional[str] = None,
             "session": {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)},
             "auction": [], "points": [], "count": 0, "date_fallback": False,
         }
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_intraday(ctx, ts_code, date=date, plugin_mode=False, refresh=refresh)
     code = _C._to_ts(ctx, ts_code)
     glb = _C._glb(ctx, code) if code else ""
     in_replay = _C._is_sim_replay(ctx)

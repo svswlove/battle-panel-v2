@@ -12,6 +12,7 @@ from app.core.contract import get_hook as _get_hook
 from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _f = _C._f
 _qs = _C._qs
 _glb = _C._glb
@@ -115,6 +116,17 @@ def _f10_b2(ctx: Any, glb: str, force: bool = False) -> Dict[str, Any]:
 
 
 def build_f10_brief(ctx: Any, ts_code: str, force: bool = False) -> Dict[str, Any]:
+    if _GB.is_global_kline_code(ctx, ts_code):
+        spec = _GB.resolve_global(ctx, ts_code) or {}
+        out = copy.deepcopy(_F10_SKELETON)
+        out.update({
+            "code": str(spec.get("code") or ts_code),
+            "name": str(spec.get("name") or ""),
+            "global_index": True,
+            "asof": _now_str(),
+            "source": "global_index(no stock fundamentals)",
+        })
+        return out
     code = _to_ts(ctx, ts_code)
     if not code:
         raise HTTPException(status_code=400, detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))
@@ -156,6 +168,9 @@ def build_f10_brief(ctx: Any, ts_code: str, force: bool = False) -> Dict[str, An
 
 
 def build_f10_quick(ctx: Any, ts_code: str) -> Dict[str, Any]:
+    if _GB.is_global_kline_code(ctx, ts_code):
+        spec = _GB.resolve_global(ctx, ts_code) or {}
+        return {"ok": True, "code": str(spec.get("code") or ts_code), "global_index": True, "val": {}, "fetched_at": None}
     code = _to_ts(ctx, ts_code)
     if not code:
         raise HTTPException(status_code=400, detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))

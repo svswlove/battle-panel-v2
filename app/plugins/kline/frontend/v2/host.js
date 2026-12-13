@@ -5,7 +5,7 @@
 
 import { injectV2Css } from './styles.js?v=0.9.72';
 import { watchTheme } from './theme.js?v=0.9.72';
-import { isCandlePeriod, isIntradayPeriod, isTiIndex, MINUTE_PERIODS } from './store.js?v=0.9.72';
+import { isCandlePeriod, isGlobalIndex, isIntradayPeriod, isTiIndex, MINUTE_PERIODS } from './store.js?v=0.9.72';
 import { buildIntradayVolSeries, computeVolDiff, isTradingHours } from './data_cache.js?v=0.9.72';
 import { createCandleChart } from './chart_candle.js?v=0.9.72';
 import { createIntradayChart } from './chart_intraday.js?v=0.9.72';
@@ -329,7 +329,7 @@ export function createKlineHost(store, dataCache, opts) {
     if (!kd.length || (st.viewMode === 'single' && isIntradayPeriod(st.period))) return;
     const last = kd[kd.length - 1];
     const tail = blindMaskOn ? '' : ` · 至 ${last.t8 ? fmtDate8(last.t8) : (last.t || '')}`;
-    chrome.setFootNote(`前复权 · ${kd.length}根${tail}${notice ? ' · ' + notice : ''}`);
+    chrome.setFootNote(`${isGlobalIndex(st.code) ? '' : '前复权 · '}${kd.length}根${tail}${notice ? ' · ' + notice : ''}`);
   };
   function paintCandlePayload(code, period, data, opts) {
     const st = stNow();
@@ -355,9 +355,9 @@ export function createKlineHost(store, dataCache, opts) {
   function loadCandleOverlays(code, period, seq) {
     const st = stNow(), t = st.settings?.tools || {}, mk = st.marks || {};
     if (externalTrades !== null) { candleChart.setTrades(externalTrades); syncExtraLines(); }
-    else if (!customDrawerCfg && !st.isTi && (t.bs !== false || t.cost || mk.cost)) dataCache.getTrades(code, { scope: 'main_aux' }).then((tr) => { if (!destroyed && seq === loadSeq) { lastTrades = tr; candleChart.setTrades(tr); syncExtraLines(); } }).catch(() => {});
+    else if (!customDrawerCfg && !st.isTi && !isGlobalIndex(code) && (t.bs !== false || t.cost || mk.cost)) dataCache.getTrades(code, { scope: 'main_aux' }).then((tr) => { if (!destroyed && seq === loadSeq) { lastTrades = tr; candleChart.setTrades(tr); syncExtraLines(); } }).catch(() => {});
     else { lastTrades = null; candleChart.setTrades([]); }
-    if (!blindMaskOn && period === 'd' && !st.isTi && t.adjust !== false) dataCache.getXdxr(code, { scope: 'main_aux' }).then((xd) => { if (!destroyed && seq === loadSeq) candleChart.setXdxr(xd); }).catch(() => {});
+    if (!blindMaskOn && period === 'd' && !st.isTi && !isGlobalIndex(code) && t.adjust !== false) dataCache.getXdxr(code, { scope: 'main_aux' }).then((xd) => { if (!destroyed && seq === loadSeq) candleChart.setXdxr(xd); }).catch(() => {});
     else candleChart.setXdxr([]);
   }
   function syncIntradayOverlays(code, isMulti, seq) {
@@ -367,7 +367,7 @@ export function createKlineHost(store, dataCache, opts) {
         .then(([vp, tk]) => { if (!destroyed && seq === loadSeq) intradayChart.setChips(vp, tk); });
     } else intradayChart.setChips(null, null);
     if (externalTrades !== null) intradayChart.setTrades(externalTrades);
-    else if (!customDrawerCfg && !isMulti && st.marks?.bs) dataCache.getTrades(code, { scope: 'main_aux' }).then((tr) => { if (!destroyed && seq === loadSeq) intradayChart.setTrades(tr); }).catch(() => {});
+    else if (!customDrawerCfg && !isMulti && !isGlobalIndex(code) && st.marks?.bs) dataCache.getTrades(code, { scope: 'main_aux' }).then((tr) => { if (!destroyed && seq === loadSeq) intradayChart.setTrades(tr); }).catch(() => {});
     else intradayChart.setTrades([]);
   }
   const clearIntraEmpty = (title, body) => { lastDefaultIntra = null; curVolDiff = null; intradayChart.setVolDiff(null); chrome.renderIntradayHud(null); intradayChart.setData(null, { emptyTitle: title, emptyText: body }); };
@@ -386,7 +386,7 @@ export function createKlineHost(store, dataCache, opts) {
       return;
     }
     if (st.viewMode === 'single') chrome.setNotice('', '');
-    intradayChart.setData(data, { showAuction: !isMulti, soft: isSoft, preserveCrosshair: isSoft });
+    intradayChart.setData(data, { showAuction: !isMulti && !isGlobalIndex(code), soft: isSoft, preserveCrosshair: isSoft });
     const ser = isMulti ? buildIntradayVolSeries(data.days[data.days.length - 1]) : buildIntradayVolSeries(data);
     const isPreOpen = !isMulti && hasAuction && (ser.filled === 0 || (ser.filled <= 2 && ser.maxVol === 0 && ser.maxAmt === 0));
     if (isPreOpen) {

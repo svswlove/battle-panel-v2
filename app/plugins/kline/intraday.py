@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _f = _C._f
 _qs = _C._qs
 _glb = _C._glb
@@ -373,6 +374,8 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
     if raw_code in ("", "null", "undefined", "none"):
         return {"code": None, "ok": False, "reason": "empty_code", "session": session,
                 "points": [], "count": 0, "source": "none"}
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_intraday(ctx, ts_code, date=None, plugin_mode=True)
     q = _qs(ctx)
     glb = q.normalize(ts_code)
     if not glb:
@@ -446,6 +449,9 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
 def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
                              today8: str, *, refresh: bool = False) -> Tuple[Dict[str, Any], str, bool, List[Dict[str, Any]]]:
     """计算 root `/api/intraday` 载荷及落盘判定元信息（由 root_routes 完成磁盘缓存读写）。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        payload = _GB.build_global_intraday(ctx, ts_code, date=date, plugin_mode=False, refresh=refresh)
+        return payload, str(payload.get("date") or today8), bool(payload.get("date_fallback")), list(payload.get("points") or [])
     code = _to_ts(ctx, ts_code)
     if not code:
         raise HTTPException(status_code=400,
@@ -552,6 +558,8 @@ def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
 
 
 def build_intraday_multi_plugin(ctx: Any, ts_code: str, days: int = 5) -> Dict[str, Any]:
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_intraday_multi(ctx, ts_code, days=days, plugin_mode=True)
     q = _qs(ctx)
     glb = q.normalize(ts_code)
     if not glb:
@@ -616,6 +624,11 @@ def build_intraday_multi_root(ctx: Any, ts_code: str, days: Any = None,
                               end: Optional[str] = None, before: Optional[str] = None,
                               after: Optional[str] = None,
                               *, refresh: bool = False) -> Dict[str, Any]:
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_intraday_multi(
+            ctx, ts_code, days=days, end=end, before=before, after=after,
+            plugin_mode=False, refresh=refresh,
+        )
     code = _to_ts(ctx, ts_code)
     if not code:
         raise HTTPException(status_code=400,

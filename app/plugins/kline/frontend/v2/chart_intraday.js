@@ -131,6 +131,21 @@ export function computeIntradayLayout(w, h, opts) {
   };
 }
 
+/** 计算单日分时 X 轴时间刻度：A 股保持原 5 刻度，外盘按真实时段等分采样 5 刻度。 */
+export function computeIntradayTimeTicks(series) {
+  const times = Array.isArray(series && series.times) ? series.times : [];
+  const n = Math.max(0, Number(series && series.slotsPerDay) || times.length);
+  if (!n || times[0] === '09:30') {
+    return [[0, '09:30', 'left'], [60, '10:30', 'center'], [120, '11:30·13:00', 'center'], [180, '14:00', 'center'], [240, '15:00', 'right']];
+  }
+  const last = n - 1, seen = new Set();
+  return [[0, 'left'], [0.25, 'center'], [0.5, 'center'], [0.75, 'center'], [1, 'right']].reduce((acc, [frac, al]) => {
+    const idx = Math.round(last * frac);
+    if (!seen.has(idx) && times[idx]) { seen.add(idx); acc.push([idx, String(times[idx]), al]); }
+    return acc;
+  }, []);
+}
+
 /** 红绿双段分时折线切分（零轴处按线性比例精确插值交点，零断层）。 */
 export function splitZeroSegments(points, midY) {
   const up = []; const down = []; let curUp = null; let curDn = null;
@@ -336,10 +351,12 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   const { priceRect: pr, mainRect: mr, midY, compact } = layout;
 
   // 1. 柔和网格 + 11:30·13:00 午休缝 + 多日分隔线
+  const singleTicks = series.days === 1 ? computeIntradayTimeTicks(series) : null;
+  const isCnSession = !series.times.length || series.times[0] === '09:30';
   ctx.save(); ctx.strokeStyle = pal.grid; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i += 1) line(ctx, pr.x, pr.y + (pr.h * i) / 4, pr.x + pr.w, pr.y + (pr.h * i) / 4);
-  (series.days === 1 ? [0, 60, 120, 180, 240] : layout.dayDividers).forEach((s) => line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h));
-  withCanvasAlpha(ctx, 0.65, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h)); });
+  (singleTicks ? singleTicks.map((t) => t[0]) : layout.dayDividers).forEach((s) => line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h));
+  if (isCnSession) withCanvasAlpha(ctx, 0.65, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h)); });
   ctx.restore();
 
   // 2. 分时成交量对比背景板
@@ -426,7 +443,7 @@ export function paintIntradayCanvas(canvas, payload, opts) {
     const ty = H - layout.padB - 2; ctx.fillStyle = pal.dim; ctx.textBaseline = 'bottom';
     if (layout.showAuction && layout.auctionRect && layout.auctionRect.w >= 54) { ctx.textAlign = 'center'; ctx.fillText(layout.auctionRect.w >= 86 ? '竞价 09:15-25' : '09:15-25', layout.auctionRect.x + layout.auctionRect.w * 0.5, ty); }
     if (series.days === 1) {
-      [[0, '09:30', 'left'], [60, '10:30', 'center'], [120, '11:30·13:00', 'center'], [180, '14:00', 'center'], [240, '15:00', 'right']].forEach(([s, lbl, al]) => { ctx.textAlign = al; ctx.fillText(lbl, layout.slotToX(s), ty); });
+      (singleTicks || []).forEach(([s, lbl, al]) => { ctx.textAlign = al; ctx.fillText(lbl, layout.slotToX(s), ty); });
     } else {
       series.dayDates.forEach((d8, di) => { ctx.textAlign = 'center'; ctx.fillText(d8.length >= 8 ? (d8.slice(4, 6) + '-' + d8.slice(6, 8)) : d8, layout.slotToX(di * series.slotsPerDay + Math.floor(series.slotsPerDay / 2)), ty); });
     }

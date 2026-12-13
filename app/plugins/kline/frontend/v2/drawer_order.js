@@ -3,8 +3,10 @@
  * 纯 ESM，Node 可导入；零裸色值，保留 ko_lock/ko_qty_mode/ko_amount_last/ko_qty_last 持久化键。
  */
 
-import { isTiIndex } from './store.js?v=0.9.72';
+import { isGlobalIndex, isTiIndex } from './store.js?v=0.9.72';
 import { isTradingHours } from './data_cache.js?v=0.9.72';
+
+const isUnsupportedOrderCode = (c) => isTiIndex(c) || isGlobalIndex(c);
 
 const POLL_MS = 4000;
 const SCOPE = 'drawer_order';
@@ -92,7 +94,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
   const clearPreview = () => { if (typeof cbs.onPreviewPrice === 'function') cbs.onPreviewPrice(null, null, ''); if (typeof cbs.onClearPreview === 'function') cbs.onClearPreview(); };
   const previewLabel = (side, px) => `${side === 'cond' ? (COND_LABEL[st.condType] || '条件') : (side === 'sell' ? '卖出' : '买入')} ${fmt(px)}`;
   const syncPreviewFromForm = () => {
-    if (st.unmounted || !isActive() || isTiIndex(currentCode())) return false;
+    if (st.unmounted || !isActive() || isUnsupportedOrderCode(currentCode())) return false;
     if ((st.tab === 'buy' || st.tab === 'sell') && st.orderType === 'limit') {
       const p = num((qEl('price') || {}).value);
       if (p != null && p > 0) { emitPreview(p, st.tab, previewLabel(st.tab, p)); return true; }
@@ -242,6 +244,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     const code = currentCode();
     if (!code) { containerEl.innerHTML = '<div class="klv2-empty">未选择标的</div>'; return; }
     if (isTiIndex(code)) { containerEl.innerHTML = '<div class="klv2-empty">板块指数不支持纸盘下单</div>'; return; }
+    if (isGlobalIndex(code)) { containerEl.innerHTML = '<div class="klv2-empty">外盘指数不支持纸盘下单</div>'; return; }
     const body = st.tab === 'cond' ? condFormHtml(code) : (st.tab === 'list' ? recordsHtml(code) : orderFormHtml(st.tab, code));
     containerEl.innerHTML = `<div class="klv2-rsec-hd">${segHtml('subtab', [['buy', '买入'], ['sell', '卖出'], ['cond', '条件单'], ['list', '记录']], st.tab)}<span class="klv2-tag mut">纸盘</span></div>`
       + `<div style="display:flex;flex-direction:column;gap:7px" data-el="body">${body}</div>`
@@ -250,7 +253,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
 
   function syncLive() {
     const code = currentCode();
-    if (!code || isTiIndex(code)) return;
+    if (!code || isUnsupportedOrderCode(code)) return;
     const q = st.quote || {};
     if (st.tab === 'buy' || st.tab === 'sell') {
       const pi = qEl('price'); const qi = qEl('qty');
@@ -285,7 +288,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     if (st.unmounted || !isActive()) return Promise.resolve(null);
     if (isReplayNow()) stopPoll();
     const code = currentCode();
-    if (!code || isTiIndex(code)) { renderAll(); return Promise.resolve(null); }
+    if (!code || isUnsupportedOrderCode(code)) { renderAll(); return Promise.resolve(null); }
     const my = ++st.seq;
     const qP = (dataCache && dataCache.getQuote5) ? dataCache.getQuote5(code, { force: !!force, scope: SCOPE }).catch(() => null) : Promise.resolve(null);
     return Promise.all([qP, fetchJson('/api/order/list').catch(() => null), fetchJson('/api/p/alert/alert/list').catch(() => null)]).then(([qData, listData, alertData]) => {
@@ -468,7 +471,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     const code = currentCode();
     if (code !== st.lastCode) { st.lastCode = code; st.quote = null; st.alerts = []; st.pricePick = null; st.msg = ''; st.autoPreviewed = false; clearPreview(); renderAll(); }
     else if (!qEl('body')) renderAll();
-    if (code && !isTiIndex(code)) {
+    if (code && !isUnsupportedOrderCode(code)) {
       loadContext(false); startPoll();
       if (!st.autoPreviewed) st.autoPreviewed = syncPreviewFromForm();
     } else stopPoll();

@@ -16,6 +16,7 @@ from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
 _IX = load_sibling_module(__file__, __package__ or "", "kline", "index_bars")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _LD = load_sibling_module(__file__, __package__ or "", "kline", "local_daily")
 _CM = load_sibling_module(__file__, __package__ or "", "kline", "chips_meta")
 _f = _C._f
@@ -469,6 +470,12 @@ def build_kline(ctx: Any, ts_code: str, period: str = "d", limit: Any = KLINE_LI
             return idx_fn(ctx, ts_code, period=period, limit=limit, before=before)
         return _IX.build_index_kline(ctx, ts_code, period=period, limit=limit, before=before,
                                      owner=owner, payload_fn=_kline_payload)
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_kline(
+            ctx, ts_code, period=period, limit=limit, before=before,
+            refresh=refresh, include_chips_meta=include_chips_meta,
+            owner=owner, payload_fn=_kline_payload,
+        )
     code, p, lim = _kline_validate(ctx, ts_code, period, limit, owner=owner)
     glb = _glb(ctx, code)
     period_key = KLINE_PERIODS[p]
@@ -655,6 +662,8 @@ def _bars_memo_put(key: Tuple[Any, ...], ctx: Any, q: Any, payload: Dict[str, An
 
 def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any]:
     """`/api/p/kline/bars/{ts_code}`：仅已完成日线 + 黄白线。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_bars_plugin(ctx, ts_code, limit=limit, adjust=adjust)
     if adjust not in ("qfq", "raw"):
         raise HTTPException(status_code=400, detail="adjust 只支持 qfq/raw")
     limit = max(1, min(MAX_PLUGIN_LIMIT, int(limit)))
@@ -741,6 +750,8 @@ def build_bars(ctx: Any, ts_code: str, limit: int, adjust: str) -> Dict[str, Any
 
 def build_bg(ctx: Any, ts_code: str, limit: int) -> Dict[str, Any]:
     """`/api/p/kline/bg/{ts_code}`：个股四态背景带（预热 60 根）。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_bg(ctx, ts_code, limit=limit)
     lib = ctx.lib(REGIME_LIB)
     limit = max(12, min(MAX_PLUGIN_LIMIT, int(limit)))
     fetch_n = limit + 60

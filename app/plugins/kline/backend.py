@@ -82,7 +82,8 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/quote/{ts_code}")
     def quote(ts_code: str, adjust: str = Query(default="qfq")) -> Dict[str, Any]:
         data = build_bars(ctx, ts_code, 1, adjust)
-        return {"code": ts_code, "adjust": adjust, "bar": data["bars"][-1],
+        bar = data["bars"][-1] if data.get("bars") else None
+        return {"code": ts_code, "adjust": adjust, "bar": bar,
                 "warnings": data["warnings"]}
 
     @router.get("/bg/{ts_code}")

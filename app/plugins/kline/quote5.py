@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _I = load_sibling_module(__file__, __package__ or "", "kline", "intraday")
 _f = _C._f
 _qs = _C._qs
@@ -159,6 +160,8 @@ def _resolve_code_and_glb(ctx: Any, ts_code: str, *, plugin_mode: bool) -> Tuple
 
 def build_quote5(ctx: Any, ts_code: str, *, include_ok: bool = False) -> Dict[str, Any]:
     """五档盘口（plugin 版含 `ok` 字段，root 版不含 `ok` 字段）。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_quote5(ctx, ts_code, include_ok=include_ok)
     code, glb = _resolve_code_and_glb(ctx, ts_code, plugin_mode=include_ok)
     q = _qs(ctx)
     in_replay = _C._is_sim_replay(ctx)
@@ -256,6 +259,8 @@ def build_quote5(ctx: Any, ts_code: str, *, include_ok: bool = False) -> Dict[st
 def build_volume_profile(ctx: Any, ts_code: str, until: Optional[str] = None,
                          *, plugin_mode: bool = False) -> Dict[str, Any]:
     """价位成交量分布（筹码峰）：只计真实成交，同价合并，升序。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_volume_profile(ctx, ts_code, until=until, plugin_mode=plugin_mode)
     code, glb = _resolve_code_and_glb(ctx, ts_code, plugin_mode=plugin_mode)
     q = _qs(ctx)
     hm: Optional[str] = None
@@ -307,6 +312,8 @@ def build_volume_profile(ctx: Any, ts_code: str, until: Optional[str] = None,
 
 def build_volume_ticks(ctx: Any, ts_code: str, *, plugin_mode: bool = False) -> Dict[str, Any]:
     """逐笔压缩：`rows=[[minute_idx, price_milli, vol]]`。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        return _GB.build_global_volume_ticks(ctx, ts_code, plugin_mode=plugin_mode)
     if plugin_mode:
         glb = _glb(ctx, ts_code)
         code = _glb_to_ts(glb)

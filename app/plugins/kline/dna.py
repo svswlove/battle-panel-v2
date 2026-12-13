@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.shared.plugin_kit import load_sibling_module
 
 _C = load_sibling_module(__file__, __package__ or "", "kline", "common")
+_GB = load_sibling_module(__file__, __package__ or "", "kline", "global_bars")
 _LD = load_sibling_module(__file__, __package__ or "", "kline", "local_daily")
 _D = load_sibling_module(__file__, __package__ or "", "kline", "daily")
 
@@ -915,6 +916,15 @@ def _compute_m5_check(ctx: Any, glb: str, r3_tox: Optional[float], include_5m: b
 
 def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any]:
     """构造 `/api/p/kline/dna/{ts_code}` 完整响应。"""
+    if _GB.is_global_kline_code(ctx, ts_code):
+        spec = _GB.resolve_global(ctx, ts_code) or {}
+        return {
+            "ok": True,
+            "available": False,
+            "global_index": True,
+            "code": str(spec.get("code") or ts_code),
+            "reason": _NON_ASHARE_REASON,
+        }
     norm = _normalize_a_share(ts_code)
     if norm is None:
         return {
