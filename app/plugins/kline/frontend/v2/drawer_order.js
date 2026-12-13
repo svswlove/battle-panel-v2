@@ -244,7 +244,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     const code = currentCode();
     if (!code) { containerEl.innerHTML = '<div class="klv2-empty">未选择标的</div>'; return; }
     if (isTiIndex(code)) { containerEl.innerHTML = '<div class="klv2-empty">板块指数不支持纸盘下单</div>'; return; }
-    if (isGlobalIndex(code)) { containerEl.innerHTML = '<div class="klv2-empty">外盘指数不支持纸盘下单</div>'; return; }
+    if (isGlobalIndex(code)) { containerEl.innerHTML = '<div class="klv2-empty">外盘暂不支持 A 股纸盘下单</div>'; return; }
     const body = st.tab === 'cond' ? condFormHtml(code) : (st.tab === 'list' ? recordsHtml(code) : orderFormHtml(st.tab, code));
     containerEl.innerHTML = `<div class="klv2-rsec-hd">${segHtml('subtab', [['buy', '买入'], ['sell', '卖出'], ['cond', '条件单'], ['list', '记录']], st.tab)}<span class="klv2-tag mut">纸盘</span></div>`
       + `<div style="display:flex;flex-direction:column;gap:7px" data-el="body">${body}</div>`

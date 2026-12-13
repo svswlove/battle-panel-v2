@@ -22,11 +22,13 @@ const PANE_RATIO_KEYS = ['d', 'w', 't', 'm'], PERIOD_ALIAS = { intraday: 't', da
 const normCode = (c) => String(c == null ? '' : c).trim().toUpperCase();
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
-const GLOBAL_EX_CODES = new Set(['A_IXIC', 'A_SPX', 'A_DJI', 'A_NDX', 'NK0Y', 'C_NQJP', 'D_NQKR', 'A_SOX', 'A_HXC', 'CNY0', 'HSI']);
+const GLOBAL_EX_CODES = new Set(['A_IXIC', 'A_SPX', 'A_DJI', 'A_NDX', 'NK0Y', 'C_NQJP', 'D_NQKR', 'A_SOX', 'A_HXC', 'CNY0', 'HSI', 'HZ5017', 'B_DAX']);
+const GLOBAL_CODE_RE = /^(\^[A-Z0-9]+|[A-Z0-9]+=F|[A-Z0-9][A-Z0-9._-]{0,9}\.US|US:[A-Z0-9][A-Z0-9._-]{0,9}|\d{4,5}\.HK)$/;
 export function isGlobalIndex(code) {
   const c = normCode(code);
-  return !!c && (/^(\^[A-Z0-9]+|[A-Z0-9]+=F)$/.test(c) || GLOBAL_EX_CODES.has(c));
+  return !!c && (GLOBAL_CODE_RE.test(c) || GLOBAL_EX_CODES.has(c));
 }
+export const isGlobalSymbol = isGlobalIndex;
 export function isTiIndex(code) { return /\.TI$/i.test(normCode(code)); }
 export function isMarketIndex(code) {
   const c = normCode(code); if (!c || isTiIndex(c)) return false;

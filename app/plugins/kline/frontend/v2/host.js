@@ -362,7 +362,7 @@ export function createKlineHost(store, dataCache, opts) {
   }
   function syncIntradayOverlays(code, isMulti, seq) {
     const st = stNow();
-    if (!isMulti && !st.intradayDate && st.settings?.tools?.intradayChips) {
+    if (!isMulti && !st.intradayDate && !isGlobalIndex(code) && st.settings?.tools?.intradayChips) {
       Promise.all([dataCache.getVolumeProfile(code, { scope: 'main_aux' }).catch(() => null), dataCache.getVolumeTicks(code, { scope: 'main_aux' }).catch(() => null)])
         .then(([vp, tk]) => { if (!destroyed && seq === loadSeq) intradayChart.setChips(vp, tk); });
     } else intradayChart.setChips(null, null);

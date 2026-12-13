@@ -121,10 +121,10 @@ function buildGlobalQuoteHtml(d) {
     + kvCell('最低', fmtQuotePrice(d.low), hiLoCls(d.low, pre))
     + kvCell('振幅', amp, '')
     + kvCell('通道', esc(d.ex_code || '—'), '')
-    + `</div></div><div class="klv2-empty">外盘指数无五档盘口与逐笔</div>`;
+    + `</div></div><div class="klv2-empty">外盘无 A 股五档盘口与逐笔</div>`;
 }
 
-const dataSignature = (d) => JSON.stringify([d.asks, d.bids, d.stats, d.limit_up, d.limit_down, d.open, d.high, d.low, d.last, d.pre_close, d.change_pct, d.ticks]);
+const dataSignature = (d) => JSON.stringify([d.ex_code, d.asks, d.bids, d.stats, d.limit_up, d.limit_down, d.open, d.high, d.low, d.last, d.pre_close, d.change_pct, d.ticks]);
 
 export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
   if (typeof document === 'undefined' || !containerEl) {
@@ -173,7 +173,7 @@ export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
     const hasLv = !!(d && ((Array.isArray(d.asks) && d.asks.length) || (Array.isArray(d.bids) && d.bids.length)));
     if (!hasLv) {
       if (d && isGlobalIndex(currentCode())) {
-        if (!isNum(d.last)) { renderEmpty('外盘指数暂无行情', d.quote_time || ''); return; }
+        if (!isNum(d.last)) { renderEmpty('外盘暂无行情', d.quote_time || ''); return; }
         const sig = 'g|' + dataSignature(d);
         if (sig === lastSig) return;
         lastSig = sig;
@@ -221,8 +221,9 @@ export function mountQuoteDrawer(containerEl, store, dataCache, callbacks) {
     const code = currentCode();
     if (!code) { stopPoll(); renderEmpty('未选择标的'); return; }
     if (isTiIndex(code)) { stopPoll(); lastCode = code; renderEmpty('板块指数暂无盘口'); return; }
-    if (code !== lastCode) { lastSig = ''; if (dataCache && dataCache.abortScope) dataCache.abortScope(SCOPE); }
-    load(!!force);
+    const codeChanged = code !== lastCode;
+    if (codeChanged) { lastSig = ''; if (dataCache && dataCache.abortScope) dataCache.abortScope(SCOPE); }
+    load(!!force || codeChanged);
     startPoll();
   }
 

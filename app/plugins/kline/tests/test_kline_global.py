@@ -2,6 +2,7 @@
 """V4 K 线插件外盘原生支持回归测试（后端全端点 + 回放封存 + 翻页 + 前端 Node ESM）。"""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -25,12 +26,34 @@ from test_kline_compat import _FakeQuotes, _dbars_span, _mk_ctx  # noqa: E402
 
 
 _SPECS: Dict[str, Dict[str, Any]] = {
-    "^IXIC": {"code": "^IXIC", "market": 12, "ex_code": "A_IXIC", "fallbacks": (), "name": "纳斯达克", "decimals": 2},
-    "^GSPC": {"code": "^GSPC", "market": 12, "ex_code": "A_SPX", "fallbacks": (), "name": "标普500", "decimals": 2},
-    "^DJI": {"code": "^DJI", "market": 12, "ex_code": "A_DJI", "fallbacks": (), "name": "道琼斯", "decimals": 2},
-    "^N225": {"code": "^N225", "market": 12, "ex_code": "NK0Y", "fallbacks": ("C_NQJP",), "name": "日经225", "decimals": 2},
-    "^KS11": {"code": "^KS11", "market": 12, "ex_code": "D_NQKR", "fallbacks": (), "name": "韩国KOSPI", "decimals": 2},
-    "NQ=F": {"code": "NQ=F", "market": 12, "ex_code": "A_NDX", "fallbacks": (), "name": "纳指期货", "decimals": 2},
+    "^IXIC": {"code": "^IXIC", "market": 12, "ex_code": "A_IXIC", "fallbacks": (), "name": "纳斯达克", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^GSPC": {"code": "^GSPC", "market": 12, "ex_code": "A_SPX", "fallbacks": (), "name": "标普500", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^DJI": {"code": "^DJI", "market": 12, "ex_code": "A_DJI", "fallbacks": (), "name": "道琼斯", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^N225": {"code": "^N225", "market": 12, "ex_code": "NK0Y", "fallbacks": ("C_NQJP",), "name": "日经225", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^KS11": {"code": "^KS11", "market": 12, "ex_code": "D_NQKR", "fallbacks": (), "name": "韩国KOSPI", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "NQ=F": {"code": "NQ=F", "market": 12, "ex_code": "A_NDX", "fallbacks": (), "name": "纳指期货", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^HSI": {"code": "^HSI", "market": 27, "ex_code": "HSI", "fallbacks": (), "name": "恒生指数", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "HSI": {"code": "HSI", "market": 27, "ex_code": "HSI", "fallbacks": (), "name": "恒生指数", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "HZ5017": {"code": "HZ5017", "market": 27, "ex_code": "HZ5017", "fallbacks": (), "name": "恒生科技指数", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "B_DAX": {"code": "B_DAX", "market": 12, "ex_code": "B_DAX", "fallbacks": (), "name": "德国DAX", "decimals": 2, "kind": "外盘", "is_stock": False},
+}
+
+_STOCK_NAMES: Dict[str, str] = {
+    "NVDA.US": "英伟达",
+    "AMD.US": "超威半导体",
+    "BRK.B.US": "伯克希尔B",
+    "ALL.US": "好事达",
+    "00700.HK": "腾讯控股",
+    "08017.HK": "港股创业板样本",
+}
+
+_FLOAT_SHARES_BY_CODE: Dict[str, float] = {
+    "NVDA.US": 24_000_000_000.0,
+    "AMD.US": 1_620_000_000.0,
+    "BRK.B.US": 1_300_000_000.0,
+    "ALL.US": 265_000_000.0,
+    "00700.HK": 9_200_000_000.0,
+    "08017.HK": 500_000_000.0,
 }
 
 
@@ -73,6 +96,77 @@ def _gen_minute_bars(n: int = 240, step_min: int = 15, base: float = 18500.0) ->
     return out
 
 
+def _gen_us_overnight_minute_bars(n: int = 240, step_min: int = 15, base: float = 130.0) -> List[Dict[str, Any]]:
+    """模拟 eltdx 美股（market=74）真实跨午夜分钟线：同一美股交易日 d8 内 22:30..23:59 -> d8 00:00..05:00。"""
+    days: List[date] = []
+    cur_d = date(2026, 10, 1)
+    while len(days) < 80:
+        if cur_d.weekday() < 5:
+            days.append(cur_d)
+        cur_d += timedelta(days=1)
+    out: List[Dict[str, Any]] = []
+    idx = 0
+    for d in days:
+        d8 = d.strftime("%Y%m%d")
+        offset = step_min
+        while offset <= 390:
+            total_m = (22 * 60 + 30 + offset) % (24 * 60)
+            hm = f"{total_m // 60:02d}:{total_m % 60:02d}"
+            c = round(base + idx * 0.15, 2)
+            out.append({
+                "t": f"{d8} {hm}",
+                "o": round(c - 0.4, 2),
+                "h": round(c + 0.6, 2),
+                "l": round(c - 0.5, 2),
+                "c": c,
+                "v": 240_000.0 + idx * 100.0,
+                "amount": round((240_000.0 + idx * 100.0) * c, 2),
+            })
+            idx += 1
+            offset += step_min
+    return out[-n:] if len(out) > n else out
+
+
+def _gen_hk_daytime_minute_bars(n: int = 240, step_min: int = 15, base: float = 400.0) -> List[Dict[str, Any]]:
+    """模拟 eltdx 港股（market=31/48/27）白天分钟线：09:30..12:00 + 13:00..16:00 同日递增无跨夜。"""
+    days: List[date] = []
+    cur_d = date(2026, 10, 1)
+    while len(days) < 90:
+        if cur_d.weekday() < 5:
+            days.append(cur_d)
+        cur_d += timedelta(days=1)
+    out: List[Dict[str, Any]] = []
+    idx = 0
+    for d in days:
+        d8 = d.strftime("%Y%m%d")
+        for seg_start, seg_end in ((9 * 60 + 30, 12 * 60), (13 * 60, 16 * 60)):
+            m = seg_start + step_min
+            while m <= seg_end:
+                hm = f"{m // 60:02d}:{m % 60:02d}"
+                c = round(base + idx * 0.2, 2)
+                out.append({
+                    "t": f"{d8} {hm}",
+                    "o": round(c - 0.6, 2),
+                    "h": round(c + 0.8, 2),
+                    "l": round(c - 0.7, 2),
+                    "c": c,
+                    "v": 180_000.0 + idx * 100.0,
+                    "amount": round((180_000.0 + idx * 100.0) * c, 2),
+                })
+                idx += 1
+                m += step_min
+    return out[-n:] if len(out) > n else out
+
+
+def _hk_daytime_slots() -> List[str]:
+    slots: List[str] = []
+    for m in range(9 * 60 + 30, 12 * 60 + 1):
+        slots.append(f"{m // 60:02d}:{m % 60:02d}")
+    for m in range(13 * 60 + 1, 16 * 60 + 1):
+        slots.append(f"{m // 60:02d}:{m % 60:02d}")
+    return slots
+
+
 def _overnight_slots(start_h: int = 22, start_m: int = 30, count: int = 390) -> List[str]:
     slots: List[str] = []
     total = start_h * 60 + start_m
@@ -93,19 +187,81 @@ class _GlobalFakeQuotes(_FakeQuotes):
         self.quote_calls: List[List[str]] = []
 
     def resolve_global_index(self, code: str) -> Optional[Dict[str, Any]]:
-        s = str(code or "").strip().replace("%5E", "^").replace("%5e", "^").replace("%3D", "=").replace("%3d", "=").upper()
+        s = (
+            str(code or "")
+            .strip()
+            .replace("%5E", "^").replace("%5e", "^")
+            .replace("%3D", "=").replace("%3d", "=")
+            .replace("%3A", ":").replace("%3a", ":")
+            .upper()
+        )
         hit = _SPECS.get(s)
-        return dict(hit) if hit else None
+        if hit:
+            return dict(hit)
+        m_us = re.match(r"^(?:([A-Z0-9._-]{1,10})\.US|US:([A-Z0-9._-]{1,10}))$", s)
+        if m_us:
+            tk = m_us.group(1) or m_us.group(2)
+            if tk and not tk.startswith(".") and any(ch.isalnum() for ch in tk):
+                canon = f"{tk}.US"
+                return {
+                    "code": canon,
+                    "market": 74,
+                    "ex_code": tk,
+                    "fallbacks": (),
+                    "name": _STOCK_NAMES.get(canon, tk),
+                    "decimals": 2,
+                    "kind": "美股",
+                    "is_stock": True,
+                }
+        m_hk = re.match(r"^(\d{4,5})\.HK$", s)
+        if m_hk:
+            ex = m_hk.group(1).zfill(5)
+            canon = f"{ex}.HK"
+            return {
+                "code": canon,
+                "market": 48 if ex.startswith("08") else 31,
+                "ex_code": ex,
+                "fallbacks": (),
+                "name": _STOCK_NAMES.get(canon, ex),
+                "decimals": 3,
+                "kind": "港股",
+                "is_stock": True,
+            }
+        return None
 
     def global_ex_kline(self, code: str, *, period: str = "d", count: int = 240, start: int = 0) -> Dict[str, Any]:
         spec = self.resolve_global_index(code)
         assert spec is not None
         self.kline_calls.append({"code": spec["code"], "period": period, "count": count, "start": start})
+        mkt = int(spec["market"])
+        fsh = _FLOAT_SHARES_BY_CODE.get(spec["code"])
         if period in ("d", "w"):
-            series = self._g_daily
+            if spec.get("is_stock"):
+                vol_base = 240_000_000.0 if mkt == 74 else 23_000_000.0
+                px_base = 135.0 if mkt == 74 else 410.0
+                series = [
+                    {
+                        **b,
+                        "o": round(px_base + idx * 0.25 - 1.0, 2),
+                        "h": round(px_base + idx * 0.25 + 2.0, 2),
+                        "l": round(px_base + idx * 0.25 - 2.0, 2),
+                        "c": round(px_base + idx * 0.25, 2),
+                        "v": vol_base + idx * 10000.0,
+                        "amount": round((vol_base + idx * 10000.0) * (px_base + idx * 0.25), 2),
+                    }
+                    for idx, b in enumerate(self._g_daily)
+                ]
+            else:
+                series = self._g_daily
         else:
             step = {"m1": 1, "m5": 5, "m15": 15, "m30": 30, "m60": 60}.get(period, 15)
-            series = _gen_minute_bars(max(600, count + start + 20), step_min=step)
+            want_n = max(600, count + start + 20)
+            if mkt == 74:
+                series = _gen_us_overnight_minute_bars(want_n, step_min=step)
+            elif mkt in (31, 48, 27):
+                series = _gen_hk_daytime_minute_bars(want_n, step_min=step)
+            else:
+                series = _gen_minute_bars(want_n, step_min=step)
         end = len(series) - int(start)
         if end <= 0:
             bars: List[Dict[str, Any]] = []
@@ -118,6 +274,7 @@ class _GlobalFakeQuotes(_FakeQuotes):
             "ex_code": spec["ex_code"],
             "name": spec["name"],
             "period": period,
+            "float_shares": fsh,
             "bars": bars,
         }
 
@@ -125,9 +282,20 @@ class _GlobalFakeQuotes(_FakeQuotes):
         spec = self.resolve_global_index(code)
         assert spec is not None
         self.intraday_calls.append({"code": spec["code"], "query_date": query_date})
-        slots = _overnight_slots(14, 55, 120) if spec["code"] == "^N225" else _overnight_slots(22, 30, 390)
+        mkt = int(spec["market"])
+        if spec["code"] == "^N225":
+            slots = _overnight_slots(14, 55, 120)
+            base = 39000.0
+        elif mkt in (31, 48, 27):
+            slots = _hk_daytime_slots()
+            base = 415.0
+        elif mkt == 74:
+            slots = _overnight_slots(22, 30, 390)
+            base = 138.0
+        else:
+            slots = _overnight_slots(22, 30, 390)
+            base = 20000.0
         d8 = str(query_date or self._g_daily[-1]["t"]).replace("-", "")[:8]
-        base = 39000.0 if spec["code"] == "^N225" else 20000.0
         pts = [
             {
                 "t": hm,
@@ -215,11 +383,136 @@ def _make_client(tmp_path: Path, *, replay: bool = False, postclose: bool = Fals
 
 def test_resolve_global_and_classifier(tmp_path: Path) -> None:
     _, gq, ctx, _ = _make_client(tmp_path)
-    for code in ("^N225", "^KS11", "NQ=F", "^IXIC", "^GSPC", "^DJI", "%5EN225", "NQ%3DF", "^n225"):
+    for code in (
+        "^N225", "^KS11", "NQ=F", "^IXIC", "^GSPC", "^DJI", "%5EN225", "NQ%3DF", "^n225",
+        "NVDA.US", "AMD.US", "BRK.B.US", "ALL.US", "US:NVDA", "00700.HK", "0700.HK", "08017.HK",
+        "HZ5017", "B_DAX",
+    ):
         assert global_bars.is_global_kline_code(ctx, code), code
-    for non_global in ("600519.SH", "000001.SZ", "885728.TI", "000300.SH", "NOT_A_CODE", ""):
+    for non_global in ("600519.SH", "000001.SZ", "885728.TI", "000300.SH", "ALL", "NOT_A_CODE", "..US", ""):
         assert not global_bars.is_global_kline_code(ctx, non_global), non_global
     assert gq.kline_calls == []
+
+
+def test_resolve_global_fallback_without_ctx() -> None:
+    """无 ctx 兜底同样支持 <TICKER>.US、US:<TICKER>、<4~5位>.HK 与 HZ5017/B_DAX。"""
+    nvda = global_bars.resolve_global(None, "nvda.us")
+    assert nvda is not None
+    assert nvda["code"] == "NVDA.US" and nvda["market"] == 74 and nvda["ex_code"] == "NVDA"
+    assert nvda["kind"] == "美股" and nvda["is_stock"] is True
+
+    brk = global_bars.resolve_global(None, "US%3ABRK.B")
+    assert brk is not None and brk["code"] == "BRK.B.US" and brk["ex_code"] == "BRK.B" and brk["market"] == 74
+
+    all_us = global_bars.resolve_global(None, "ALL.US")
+    assert all_us is not None and all_us["code"] == "ALL.US" and all_us["market"] == 74
+    assert global_bars.resolve_global(None, "ALL") is None
+
+    hk700 = global_bars.resolve_global(None, "0700.hk")
+    assert hk700 is not None
+    assert hk700["code"] == "00700.HK" and hk700["market"] == 31 and hk700["ex_code"] == "00700"
+    assert hk700["kind"] == "港股" and hk700["is_stock"] is True
+
+    hk_gem = global_bars.resolve_global(None, "08017.HK")
+    assert hk_gem is not None and hk_gem["code"] == "08017.HK" and hk_gem["market"] == 48
+
+    hz = global_bars.resolve_global(None, "hz5017")
+    assert hz is not None and hz["code"] == "HZ5017" and hz["market"] == 27 and hz["is_stock"] is False
+
+    dax = global_bars.resolve_global(None, "b_dax")
+    assert dax is not None and dax["code"] == "B_DAX" and dax["market"] == 12 and dax["is_stock"] is False
+
+    for bad in ("600519.SH", "000001.SZ", "885728.TI", "..US", "123456.HK", ""):
+        assert global_bars.resolve_global(None, bad) is None, bad
+
+
+def test_us_hk_stocks_all_7_periods_turnover_intraday_and_sparks(tmp_path: Path) -> None:
+    """美股/港股全 7 周期 K 线（跨午夜递增 vs 港股白天不偏移）、真实 turnover、分时/5日分时与 sparks。"""
+    cli, _, _, _ = _make_client(tmp_path)
+    expected_notice = {
+        "NVDA.US": "eltdx 美股行情 · NVDA",
+        "AMD.US": "eltdx 美股行情 · AMD",
+        "BRK.B.US": "eltdx 美股行情 · BRK.B",
+        "00700.HK": "eltdx 港股行情 · 00700",
+    }
+    for sym in ("NVDA.US", "AMD.US", "BRK.B.US", "00700.HK"):
+        enc = quote(sym, safe="")
+        fsh = _FLOAT_SHARES_BY_CODE[sym]
+        for period in ("d", "w", "m60", "m30", "m15", "m5", "m1"):
+            r = cli.get(f"/api/kline/{enc}?period={period}&limit=120")
+            assert r.status_code == 200, (sym, period, r.text)
+            body = r.json()
+            assert body["code"] == sym
+            assert body["period"] == period
+            assert body["stale"] is False
+            assert body["global_index"] is True
+            assert body["index"] is False
+            assert body["vol_unit"] == "股"
+            assert body["notice"] == expected_notice[sym]
+            bars = body["bars"]
+            assert len(bars) == 120
+            # 时间戳严格递增（LightweightCharts 硬性要求）
+            ts_list = [b["t"] for b in bars]
+            assert all(ts_list[i] < ts_list[i + 1] for i in range(len(ts_list) - 1)), (sym, period, ts_list[:6])
+            # 港股分钟线保持白天 09:30..16:00 同日不偏移；美股分钟线包含跨午夜凌晨段
+            if period not in ("d", "w"):
+                hms = [t[9:14] for t in ts_list]
+                if sym.endswith(".HK"):
+                    assert all("09:30" <= hm <= "16:00" for hm in hms), hms[:8]
+                elif period != "m1":
+                    assert any(hm < "06:00" for hm in hms) and any(hm >= "22:30" for hm in hms), hms[:10]
+                else:
+                    assert all(hm <= "05:00" for hm in hms), hms[:10]
+            # 真实换手率 turnover(%) = round(v / float_shares * 100, 2)
+            last = bars[-1]
+            assert last["turnover"] is not None
+            assert last["turnover"] == round(last["v"] / fsh * 100.0, 2)
+            if period in ("d", "w"):
+                assert last["turnover"] > 0
+
+        # 单日分时 + 5日分时 + quote5 + 辅助端点全 200
+        ri = cli.get(f"/api/intraday/{enc}")
+        assert ri.status_code == 200 and ri.json()["ok"] is True
+        assert ri.json()["vol_unit"] == "股" and ri.json()["notice"] == expected_notice[sym]
+        if sym.endswith(".HK"):
+            assert ri.json()["session"]["start"] == "09:30"
+            assert ri.json()["session"]["end"] == "16:00"
+        else:
+            assert ri.json()["session"]["start"] == "22:30"
+            assert ri.json()["session"]["end"] == "04:59"
+
+        rm = cli.get(f"/api/intraday_multi/{enc}?days=5")
+        assert rm.status_code == 200 and rm.json()["ok"] is True and len(rm.json()["days"]) == 5
+        assert rm.json()["notice"] == expected_notice[sym]
+
+        for aux_path in (
+            f"/api/p/kline/bars/{enc}?limit=30",
+            f"/api/p/kline/quote/{enc}",
+            f"/api/p/kline/quote5/{enc}",
+            f"/api/f10_brief/{enc}",
+            f"/api/p/kline/dna/{enc}",
+        ):
+            ra = cli.get(aux_path)
+            assert ra.status_code == 200, (aux_path, ra.status_code, ra.text)
+
+    # 兼容 0700.HK -> 00700.HK 与新增指数 HZ5017 / B_DAX（指数无 float_shares，turnover 为 None）
+    r_hk4 = cli.get("/api/kline/0700.HK?period=d&limit=30")
+    assert r_hk4.status_code == 200 and r_hk4.json()["code"] == "00700.HK"
+    for idx_code in ("HZ5017", "B_DAX"):
+        ri_k = cli.get(f"/api/kline/{idx_code}?period=d&limit=30")
+        assert ri_k.status_code == 200
+        ib = ri_k.json()
+        assert ib["index"] is True and ib["notice"] == f"eltdx 扩展行情 · {idx_code}"
+        assert ib["bars"][-1]["turnover"] is None
+
+    # sparks 混合美股 + 港股 + 外盘指数 + A 股
+    sp = cli.get("/api/p/kline/sparks?codes=NVDA.US,AMD.US,BRK.B.US,00700.HK,HZ5017,600519.SH&tail=20&limit=120&ohlcv=1")
+    assert sp.status_code == 200, sp.text
+    sd = sp.json()
+    for c in ("NVDA.US", "AMD.US", "BRK.B.US", "00700.HK", "HZ5017", "600519.SH"):
+        assert c in sd["items"], (c, list(sd["items"]))
+        it = sd["items"][c]
+        assert len(it["c"]) == 20 and len(it["v"]) == 20 and it["w"][-1] is not None
 
 
 def test_global_kline_all_7_periods_and_notice(tmp_path: Path) -> None:
@@ -420,11 +713,42 @@ def test_overnight_minute_bars_monotonic_alignment() -> None:
     ]
     assert [b["c"] for b in jp_out] == [58050.0, 58100.0, 58150.0, 58200.0, 58250.0, 58300.0]
 
+    # 美股 market=74 左边缘截断仅剩凌晨段（01:30..05:00）+ 次日完整跨夜
+    us_trunc_raw = [
+        {"t": "20261210 01:30", "o": 127.0, "h": 128.0, "l": 126.5, "c": 127.5, "v": 100, "amount": 0},
+        {"t": "20261210 05:00", "o": 127.5, "h": 128.5, "l": 127.0, "c": 128.0, "v": 100, "amount": 0},
+        {"t": "20261211 23:30", "o": 128.0, "h": 129.0, "l": 127.5, "c": 128.5, "v": 100, "amount": 0},
+        {"t": "20261211 00:30", "o": 128.5, "h": 129.5, "l": 128.0, "c": 129.0, "v": 100, "amount": 0},
+        {"t": "20261211 05:00", "o": 129.0, "h": 130.0, "l": 128.5, "c": 129.5, "v": 100, "amount": 0},
+    ]
+    us74_out = global_bars._merge_and_align_pages(
+        [global_bars._clean_bars(us_trunc_raw, intraday=True)], intraday=True, market=74,
+    )
+    assert [b["t"] for b in us74_out] == [
+        "20261211 01:30", "20261211 05:00", "20261211 23:30", "20261212 00:30", "20261212 05:00",
+    ]
+
+    # 港股 market in (31, 48, 27) 白天 09:30..16:00 绝不误偏移
+    hk_raw = [
+        {"t": "20261210 10:30", "o": 410.0, "h": 412.0, "l": 409.0, "c": 411.0, "v": 100, "amount": 0},
+        {"t": "20261210 16:00", "o": 411.0, "h": 413.0, "l": 410.0, "c": 412.0, "v": 100, "amount": 0},
+        {"t": "20261211 10:30", "o": 412.0, "h": 414.0, "l": 411.0, "c": 413.0, "v": 100, "amount": 0},
+        {"t": "20261211 16:00", "o": 413.0, "h": 415.0, "l": 412.0, "c": 414.0, "v": 100, "amount": 0},
+    ]
+    for hk_mkt in (31, 48, 27):
+        hk_out = global_bars._merge_and_align_pages(
+            [global_bars._clean_bars(hk_raw, intraday=True)], intraday=True, market=hk_mkt,
+        )
+        assert [b["t"] for b in hk_out] == [
+            "20261210 10:30", "20261210 16:00", "20261211 10:30", "20261211 16:00",
+        ]
+
 
 def test_fallback_specs_parity_with_core_quotes_ex() -> None:
-    """兜底映射表与 core/quotes_ex.py::GLOBAL_INDEX_SPECS 逐项对齐。"""
+    """兜底映射表与 core/quotes_ex.py::GLOBAL_INDEX_SPECS 逐项对齐（含新增 HZ5017 / B_DAX）。"""
     from app.core import quotes_ex
 
+    assert {"HZ5017", "B_DAX"} <= set(global_bars._FALLBACK_SPECS)
     assert set(global_bars._FALLBACK_SPECS) == set(quotes_ex.GLOBAL_INDEX_SPECS)
     for k, spec in quotes_ex.GLOBAL_INDEX_SPECS.items():
         assert global_bars._FALLBACK_SPECS[k]["ex_code"] == spec["ex_code"]
@@ -440,26 +764,39 @@ def test_v2_frontend_global_index_node_runtime() -> None:
 
     script = """
 import assert from 'node:assert/strict';
-import { isGlobalIndex, isMarketIndex, isStockCode, isTiIndex, createKlineStore } from './app/plugins/kline/frontend/v2/store.js?v=0.9.72';
+import { isGlobalIndex, isGlobalSymbol, isMarketIndex, isStockCode, isTiIndex, createKlineStore } from './app/plugins/kline/frontend/v2/store.js?v=0.9.72';
 import { computeIntradayTimeTicks, normalizeIntradayPayload, paintIntradayCanvas } from './app/plugins/kline/frontend/v2/chart_intraday.js?v=0.9.72';
 import { mountOrderDrawer } from './app/plugins/kline/frontend/v2/drawer_order.js?v=0.9.72';
 import { mountQuoteDrawer } from './app/plugins/kline/frontend/v2/drawer_quote.js?v=0.9.72';
 import { mountF10Drawer } from './app/plugins/kline/frontend/v2/drawer_f10.js?v=0.9.72';
 import { mountScoreDrawer } from './app/plugins/kline/frontend/v2/drawer_score.js?v=0.9.72';
 
-// 1. store.js classifiers
-for (const c of ['^N225', '^KS11', 'NQ=F', '^IXIC', '^GSPC', '^DJI', 'A_NDX', 'NK0Y', 'HSI']) {
+// 1. store.js classifiers (global indices + .US + .HK + HZ5017 + B_DAX)
+assert.equal(isGlobalSymbol, isGlobalIndex);
+for (const c of [
+  '^N225', '^KS11', 'NQ=F', '^IXIC', '^GSPC', '^DJI', 'A_NDX', 'NK0Y', 'HSI', 'HZ5017', 'B_DAX',
+  'NVDA.US', 'AMD.US', 'BRK.B.US', 'ALL.US', 'US:NVDA', '00700.HK', '0700.HK', '08017.HK',
+]) {
   assert.equal(isGlobalIndex(c), true, c + ' should be global');
   assert.equal(isMarketIndex(c), true, c + ' should be marketIndex');
-  assert.equal(isStockCode(c), false, c + ' should not be stock');
+  assert.equal(isStockCode(c), false, c + ' should not be A-share stock');
   assert.equal(isTiIndex(c), false, c + ' should not be ti');
 }
 assert.equal(isGlobalIndex('600519.SH'), false);
 assert.equal(isGlobalIndex('000001.SH'), false);
 assert.equal(isGlobalIndex('885728.TI'), false);
+assert.equal(isGlobalIndex('ALL'), false);
+assert.equal(isGlobalIndex('..US'), false);
 assert.equal(isMarketIndex('000001.SH'), true);
+assert.equal(isMarketIndex('ALL'), true);
 
 const st = createKlineStore({ storage: null, remoteSync: false });
+st.openStock({ code: 'NVDA.US', name: '英伟达', period: 'd' });
+assert.equal(st.get().isGlobal, true);
+assert.equal(st.get().isMarketIndex, true);
+assert.equal(st.get().isStock, false);
+st.switchStock('00700.HK', '腾讯控股');
+assert.equal(st.get().isGlobal, true);
 st.openStock({ code: '^N225', name: '日经225', period: 't' });
 assert.equal(st.get().isGlobal, true);
 assert.equal(st.get().isMarketIndex, true);
@@ -541,15 +878,18 @@ const fakeCache = {
   abortScope() {},
 };
 const ord = mountOrderDrawer(ordEl, st, fakeCache, {});
-assert.ok(ordEl.innerHTML.includes('外盘指数不支持纸盘下单'), ordEl.innerHTML);
-assert.equal(quoteCalls, 0, 'order drawer must not call quote5 for global index');
+assert.ok(ordEl.innerHTML.includes('外盘暂不支持 A 股纸盘下单'), ordEl.innerHTML);
+assert.equal(quoteCalls, 0, 'order drawer must not call quote5 for global symbol');
+st.switchStock('NVDA.US', '英伟达');
+assert.ok(ordEl.innerHTML.includes('外盘暂不支持 A 股纸盘下单'), ordEl.innerHTML);
+st.switchStock('^N225', '日经225');
 ord.unmount();
 
 st.set({ rightDrawerTab: 'quote' });
 const qEl = mkEl(); qEl.ownerDocument = fakeDoc;
 const qd = mountQuoteDrawer(qEl, st, fakeCache, {});
 await qd.refresh(true);
-assert.ok(qEl.innerHTML.includes('39250.50') && qEl.innerHTML.includes('外盘指数无五档盘口与逐笔'), qEl.innerHTML);
+assert.ok(qEl.innerHTML.includes('39250.50') && qEl.innerHTML.includes('外盘无 A 股五档盘口与逐笔'), qEl.innerHTML);
 qd.unmount();
 
 st.set({ rightDrawerTab: 'f10' });

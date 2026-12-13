@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import threading
 import time
 import weakref
@@ -45,25 +46,32 @@ _EMPTY_BOARDS: Dict[str, Any] = {
 }
 
 _FALLBACK_SPECS: Dict[str, Dict[str, Any]] = {
-    "^IXIC": {"code": "^IXIC", "market": 12, "ex_code": "A_IXIC", "fallbacks": (), "name": "纳斯达克", "decimals": 2},
-    "^GSPC": {"code": "^GSPC", "market": 12, "ex_code": "A_SPX", "fallbacks": (), "name": "标普500", "decimals": 2},
-    "^DJI": {"code": "^DJI", "market": 12, "ex_code": "A_DJI", "fallbacks": (), "name": "道琼斯", "decimals": 2},
-    "^N225": {"code": "^N225", "market": 12, "ex_code": "NK0Y", "fallbacks": ("C_NQJP",), "name": "日经225", "decimals": 2},
-    "^KS11": {"code": "^KS11", "market": 12, "ex_code": "D_NQKR", "fallbacks": (), "name": "韩国KOSPI", "decimals": 2},
-    "NQ=F": {"code": "NQ=F", "market": 12, "ex_code": "A_NDX", "fallbacks": (), "name": "纳指期货", "decimals": 2},
-    "^HSI": {"code": "^HSI", "market": 27, "ex_code": "HSI", "fallbacks": (), "name": "恒生指数", "decimals": 2},
-    "A_IXIC": {"code": "A_IXIC", "market": 12, "ex_code": "A_IXIC", "fallbacks": (), "name": "纳斯达克", "decimals": 2},
-    "A_SPX": {"code": "A_SPX", "market": 12, "ex_code": "A_SPX", "fallbacks": (), "name": "标普500", "decimals": 2},
-    "A_DJI": {"code": "A_DJI", "market": 12, "ex_code": "A_DJI", "fallbacks": (), "name": "道琼斯", "decimals": 2},
-    "A_NDX": {"code": "A_NDX", "market": 12, "ex_code": "A_NDX", "fallbacks": (), "name": "纳斯达克100", "decimals": 2},
-    "NK0Y": {"code": "NK0Y", "market": 12, "ex_code": "NK0Y", "fallbacks": ("C_NQJP",), "name": "日经225", "decimals": 2},
-    "C_NQJP": {"code": "C_NQJP", "market": 12, "ex_code": "C_NQJP", "fallbacks": (), "name": "日经225", "decimals": 2},
-    "D_NQKR": {"code": "D_NQKR", "market": 12, "ex_code": "D_NQKR", "fallbacks": (), "name": "韩国KOSPI", "decimals": 2},
-    "A_SOX": {"code": "A_SOX", "market": 12, "ex_code": "A_SOX", "fallbacks": (), "name": "费城半导体", "decimals": 2},
-    "A_HXC": {"code": "A_HXC", "market": 12, "ex_code": "A_HXC", "fallbacks": (), "name": "纳斯达克金龙中国", "decimals": 2},
-    "CNY0": {"code": "CNY0", "market": 12, "ex_code": "CNY0", "fallbacks": (), "name": "富时中国A50", "decimals": 2},
-    "HSI": {"code": "HSI", "market": 27, "ex_code": "HSI", "fallbacks": (), "name": "恒生指数", "decimals": 2},
+    "^IXIC": {"code": "^IXIC", "market": 12, "ex_code": "A_IXIC", "fallbacks": (), "name": "纳斯达克", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^GSPC": {"code": "^GSPC", "market": 12, "ex_code": "A_SPX", "fallbacks": (), "name": "标普500", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^DJI": {"code": "^DJI", "market": 12, "ex_code": "A_DJI", "fallbacks": (), "name": "道琼斯", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^N225": {"code": "^N225", "market": 12, "ex_code": "NK0Y", "fallbacks": ("C_NQJP",), "name": "日经225", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^KS11": {"code": "^KS11", "market": 12, "ex_code": "D_NQKR", "fallbacks": (), "name": "韩国KOSPI", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "NQ=F": {"code": "NQ=F", "market": 12, "ex_code": "A_NDX", "fallbacks": (), "name": "纳指期货", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "^HSI": {"code": "^HSI", "market": 27, "ex_code": "HSI", "fallbacks": (), "name": "恒生指数", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "A_IXIC": {"code": "A_IXIC", "market": 12, "ex_code": "A_IXIC", "fallbacks": (), "name": "纳斯达克", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "A_SPX": {"code": "A_SPX", "market": 12, "ex_code": "A_SPX", "fallbacks": (), "name": "标普500", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "A_DJI": {"code": "A_DJI", "market": 12, "ex_code": "A_DJI", "fallbacks": (), "name": "道琼斯", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "A_NDX": {"code": "A_NDX", "market": 12, "ex_code": "A_NDX", "fallbacks": (), "name": "纳斯达克100", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "NK0Y": {"code": "NK0Y", "market": 12, "ex_code": "NK0Y", "fallbacks": ("C_NQJP",), "name": "日经225", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "C_NQJP": {"code": "C_NQJP", "market": 12, "ex_code": "C_NQJP", "fallbacks": (), "name": "日经225", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "D_NQKR": {"code": "D_NQKR", "market": 12, "ex_code": "D_NQKR", "fallbacks": (), "name": "韩国KOSPI", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "A_SOX": {"code": "A_SOX", "market": 12, "ex_code": "A_SOX", "fallbacks": (), "name": "费城半导体", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "A_HXC": {"code": "A_HXC", "market": 12, "ex_code": "A_HXC", "fallbacks": (), "name": "纳斯达克金龙中国", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "CNY0": {"code": "CNY0", "market": 12, "ex_code": "CNY0", "fallbacks": (), "name": "富时中国A50", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "B_DAX": {"code": "B_DAX", "market": 12, "ex_code": "B_DAX", "fallbacks": (), "name": "德国DAX", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "HSI": {"code": "HSI", "market": 27, "ex_code": "HSI", "fallbacks": (), "name": "恒生指数", "decimals": 2, "kind": "外盘", "is_stock": False},
+    "HZ5017": {"code": "HZ5017", "market": 27, "ex_code": "HZ5017", "fallbacks": (), "name": "恒生科技指数", "decimals": 2, "kind": "外盘", "is_stock": False},
 }
+
+_US_SUFFIX_RE = re.compile(r"^([A-Z0-9._-]{1,10})\.US$")
+_US_PREFIX_RE = re.compile(r"^US:([A-Z0-9._-]{1,10})$")
+_HK_SUFFIX_RE = re.compile(r"^(\d{4,5})\.HK$")
+_HK_DAYTIME_MARKETS = (31, 48, 27)
 
 _MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, Dict[str, Any]]] = {}
 _MEMO_LOCK = threading.Lock()
@@ -132,12 +140,51 @@ def _unquote_basic(raw: Any) -> str:
         s = (
             s.replace("%5E", "^").replace("%5e", "^")
             .replace("%3D", "=").replace("%3d", "=")
+            .replace("%3A", ":").replace("%3a", ":")
         )
     return s.strip()
 
 
+def _fallback_resolve_global(cleaned: str) -> Optional[Dict[str, Any]]:
+    u = cleaned.strip().upper()
+    if not u:
+        return None
+    hit = _FALLBACK_SPECS.get(u)
+    if hit is not None:
+        return dict(hit)
+    m_us = _US_SUFFIX_RE.match(u) or _US_PREFIX_RE.match(u)
+    if m_us is not None:
+        ticker = m_us.group(1)
+        if not ticker.startswith(".") and any(ch.isalnum() for ch in ticker):
+            return {
+                "code": f"{ticker}.US",
+                "market": 74,
+                "ex_code": ticker,
+                "fallbacks": (),
+                "name": ticker,
+                "decimals": 2,
+                "kind": "美股",
+                "is_stock": True,
+            }
+    m_hk = _HK_SUFFIX_RE.match(u)
+    if m_hk is not None:
+        ex_code = m_hk.group(1).zfill(5)
+        mkt = 48 if ex_code.startswith("08") else 31
+        return {
+            "code": f"{ex_code}.HK",
+            "market": mkt,
+            "ex_code": ex_code,
+            "fallbacks": (),
+            "name": ex_code,
+            "decimals": 3,
+            "kind": "港股",
+            "is_stock": True,
+        }
+    return None
+
+
 def resolve_global(ctx: Any, ts_code: Any) -> Optional[Dict[str, Any]]:
-    """解析外盘代码规格：优先经 `ctx.quotes.resolve_global_index`，缺省回退本地只读表。"""
+    """解析外盘代码规格：优先经 `ctx.quotes.resolve_global_index`，缺省回退本地只读表/规则。"""
     cleaned = _unquote_basic(ts_code)
     if not cleaned:
         return None
@@ -148,19 +195,28 @@ def resolve_global(ctx: Any, ts_code: Any) -> Optional[Dict[str, Any]]:
             spec = fn(cleaned)
         except Exception:  # noqa: BLE001
             spec = None
-        return dict(spec) if isinstance(spec, dict) and spec.get("code") else None
-    hit = _FALLBACK_SPECS.get(cleaned.upper())
-    return dict(hit) if hit is not None else None
+        if isinstance(spec, dict) and spec.get("code"):
+            return dict(spec)
+    return _fallback_resolve_global(cleaned)
 
 
 def is_global_kline_code(ctx: Any, ts_code: Any) -> bool:
-    """判断是否为受支持的外盘指数代码（如 `^N225`/`^KS11`/`NQ=F`/`^IXIC`/`^GSPC`/`^DJI`）。"""
+    """判断是否为受支持的外盘指数或美股/港股代码（如 `NVDA.US`/`00700.HK`/`^N225`/`NQ=F`）。"""
     return resolve_global(ctx, ts_code) is not None
 
 
-def _global_notice(code: str, ex_code: str) -> str:
+def _global_notice(code: str, ex_code: str, spec: Optional[Dict[str, Any]] = None) -> str:
     c = str(code or "").strip().upper()
     ex = str(ex_code or "").strip()
+    sp = spec or {}
+    mkt = int(sp.get("market") or 0)
+    kind = str(sp.get("kind") or "")
+    if kind == "美股" or mkt == 74 or c.endswith(".US"):
+        tag = ex or (c[:-3] if c.endswith(".US") else c)
+        return f"eltdx 美股行情 · {tag}"
+    if kind == "港股" or mkt in (31, 48) or c.endswith(".HK"):
+        tag = ex or (c[:-3] if c.endswith(".HK") else c)
+        return f"eltdx 港股行情 · {tag}"
     if c == "NQ=F":
         return f"eltdx 扩展行情 · 纳斯达克100({ex or 'A_NDX'})"
     return f"eltdx 扩展行情 · {ex or c}"
@@ -212,9 +268,14 @@ def _clean_bars(raw_bars: Any, *, intraday: bool = False) -> List[Dict[str, Any]
     return out
 
 
-def _merge_and_align_pages(pages: List[List[Dict[str, Any]]], *, intraday: bool) -> List[Dict[str, Any]]:
+def _merge_and_align_pages(
+    pages: List[List[Dict[str, Any]]],
+    *,
+    intraday: bool,
+    market: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     """合并翻页结果（旧页在前、新页在后），并将跨午夜分钟线对齐为严格递增的真实时间轴。"""
-    if not intraday:
+    if (not intraday) or (market in _HK_DAYTIME_MARKETS):
         uniq: Dict[str, Dict[str, Any]] = {}
         for page in reversed(pages):
             for b in page:
@@ -237,7 +298,7 @@ def _merge_and_align_pages(pages: List[List[Dict[str, Any]]], *, intraday: bool)
                 grp.append(b)
 
     # 判断跨午夜交易日归属：若存在跨午夜后延续至白天(>=08:00，如日经夜盘+日盘)，则夜盘归前一日(D-1)；
-    # 否则(如美股/韩股 22:30..05:00)午夜后归次日(D+1)。
+    # 否则(如美股 market==74 / 美指 / 韩指 / 德指 晚盘..05:00)午夜后归次日(D+1)。
     pre_midnight_prev_day = False
     wrap_pos: Dict[str, Optional[int]] = {}
     for d8, grp in by_day.items():
@@ -249,13 +310,26 @@ def _merge_and_align_pages(pages: List[List[Dict[str, Any]]], *, intraday: bool)
                 w_idx = i
                 break
         wrap_pos[d8] = w_idx
-        if w_idx is not None and grp[-1]["t"][9:14] >= "08:00":
+        if market != 74 and w_idx is not None and grp[-1]["t"][9:14] >= "08:00":
             pre_midnight_prev_day = True
+
+    has_overnight_next = (market == 74) or (
+        (not pre_midnight_prev_day) and any(w is not None for w in wrap_pos.values())
+    )
 
     aligned: Dict[str, Dict[str, Any]] = {}
     for d8 in sorted(by_day):
         grp = by_day[d8]
         w_idx = wrap_pos[d8]
+        if (
+            w_idx is None
+            and has_overnight_next
+            and grp
+            and len(grp[-1]["t"]) >= 14
+            and grp[-1]["t"][9:14] < "08:00"
+        ):
+            # 窗口左边缘截断仅剩凌晨段（如 00:00..05:00）时，同样归属次日(D+1)
+            w_idx = 0
         for i, b in enumerate(grp):
             t_adj = b["t"]
             if w_idx is not None and len(t_adj) >= 14:
@@ -278,14 +352,17 @@ def _fetch_ex_kline_bars(
     need: int,
     before8: Optional[str] = None,
     spec: Optional[Dict[str, Any]] = None,
-) -> Tuple[List[Dict[str, Any]], str, str, bool]:
+) -> Tuple[List[Dict[str, Any]], str, str, Optional[float], bool]:
     """拉取外盘 K 线并支持最多 4 页翻页凑齐 `< before8` 或热身根数。"""
     q = getattr(ctx, "quotes", None)
     fn = getattr(q, "global_ex_kline", None) if q is not None else None
     used_ex = str((spec or {}).get("ex_code") or code)
     used_name = str((spec or {}).get("name") or code)
+    raw_mkt = (spec or {}).get("market")
+    mkt = int(raw_mkt) if isinstance(raw_mkt, (int, float)) and int(raw_mkt) > 0 else None
+    used_float_sh: Optional[float] = None
     if not callable(fn):
-        return [], used_ex, used_name, False
+        return [], used_ex, used_name, None, False
 
     intraday = period not in ("d", "w")
     pages: List[List[Dict[str, Any]]] = []
@@ -308,6 +385,9 @@ def _fetch_ex_kline_bars(
                 used_ex = str(res["ex_code"])
             if res.get("name"):
                 used_name = str(res["name"])
+            fsh = _f(res.get("float_shares"))
+            if fsh is not None and fsh > 0.0 and used_float_sh is None:
+                used_float_sh = float(fsh)
             if res.get("ok"):
                 any_ok = True
             page_bars = _clean_bars(res.get("bars"), intraday=intraday)
@@ -321,9 +401,10 @@ def _fetch_ex_kline_bars(
             if added == 0:
                 break
             pages.append(page_bars)
-            older_cnt = sum(1 for t in seen_raw if t[:8] < before8)
+            aligned_now = _merge_and_align_pages(pages, intraday=intraday, market=mkt)
+            older_cnt = sum(1 for b in aligned_now if b["t"][:8] < before8)
             if older_cnt >= need:
-                break
+                return aligned_now, used_ex, used_name, used_float_sh, any_ok
     else:
         want = max(1, int(need))
         start = 0
@@ -339,6 +420,9 @@ def _fetch_ex_kline_bars(
                 used_ex = str(res["ex_code"])
             if res.get("name"):
                 used_name = str(res["name"])
+            fsh = _f(res.get("float_shares"))
+            if fsh is not None and fsh > 0.0 and used_float_sh is None:
+                used_float_sh = float(fsh)
             if res.get("ok"):
                 any_ok = True
             page_bars = _clean_bars(res.get("bars"), intraday=intraday)
@@ -356,7 +440,7 @@ def _fetch_ex_kline_bars(
                 break
             start += len(page_bars)
 
-    return _merge_and_align_pages(pages, intraday=intraday), used_ex, used_name, any_ok
+    return _merge_and_align_pages(pages, intraday=intraday, market=mkt), used_ex, used_name, used_float_sh, any_ok
 
 
 def _default_payload_fn() -> Any:
@@ -418,7 +502,7 @@ def build_global_kline(
             include_chips_meta=False, owner=owner,
         )
         payload["global_index"] = True
-        payload["index"] = True
+        payload["index"] = not bool(spec.get("is_stock"))
         payload["name"] = name
         payload["ex_code"] = ex_code
         payload["adj"] = "raw"
@@ -435,7 +519,7 @@ def build_global_kline(
 
     warm = YELLOW_WARMUP if p in ("d", "w") else 0
     need = lim + warm + (1 if before8 else 0)
-    all_bars, used_ex, used_name, _ok = _fetch_ex_kline_bars(
+    all_bars, used_ex, used_name, used_float_sh, _ok = _fetch_ex_kline_bars(
         ctx, code, p, need=need, before8=before8, spec=spec,
     )
 
@@ -461,18 +545,19 @@ def build_global_kline(
             if full is not None:
                 yw_out = (list(full[0][-lim:]), list(full[1][-lim:]))
 
+    float_sh = used_float_sh if (used_float_sh is not None and used_float_sh > 0.0) else None
     payload = pfn(
         ctx, code, p, bars, (not bars), ("eltdx:ex" if bars else "eltdx:ex:empty"),
         has_more=has_more, next_before=next_before, include_paging=bool(before8),
-        yw=yw_out, boards=_EMPTY_BOARDS, amv_map={}, float_sh=None, mf=None,
+        yw=yw_out, boards=_EMPTY_BOARDS, amv_map={}, float_sh=float_sh, mf=None,
         include_chips_meta=False, refresh=refresh, owner=owner,
     )
     payload["global_index"] = True
-    payload["index"] = True
+    payload["index"] = not bool(spec.get("is_stock"))
     payload["name"] = used_name
     payload["ex_code"] = used_ex
     payload["adj"] = "raw"
-    payload["notice"] = _global_notice(code, used_ex)
+    payload["notice"] = _global_notice(code, used_ex, spec)
     if bars:
         _memo_put(memo_key, ctx, q, payload, _TTL_KLINE_PAGED_S if before8 else _TTL_KLINE_S)
     return payload
@@ -511,7 +596,7 @@ def build_global_bars_plugin(
     if hit is not None:
         return hit
 
-    all_bars, used_ex, used_name, _ok = _fetch_ex_kline_bars(
+    all_bars, used_ex, used_name, _fsh, _ok = _fetch_ex_kline_bars(
         ctx, code, "d", need=lim + YELLOW_WARMUP, spec=spec,
     )
     yw = _yellow_white(ctx, [float(b["c"]) for b in all_bars]) if all_bars else None
@@ -539,7 +624,7 @@ def build_global_bars_plugin(
         "bars": out_bars, "intraday": False,
         "source": "eltdx:ex" if out_bars else "eltdx:ex:empty",
         "last_bar_date": out_bars[-1]["date"] if out_bars else None,
-        "notice": _global_notice(code, used_ex),
+        "notice": _global_notice(code, used_ex, spec),
     }
     if out_bars:
         _memo_put(memo_key, ctx, q, payload, _TTL_KLINE_S)
@@ -620,7 +705,7 @@ def _norm_intraday_points(raw_pts: Any, raw_slots: Any) -> Tuple[List[str], List
 def _prior_daily_close(ctx: Any, code: str, day8: str, spec: Dict[str, Any]) -> Optional[float]:
     if not day8:
         return None
-    bars, _, _, _ = _fetch_ex_kline_bars(ctx, code, "d", need=20, spec=spec)
+    bars, _, _, _, _ = _fetch_ex_kline_bars(ctx, code, "d", need=20, spec=spec)
     for b in reversed(bars):
         if str(b["t"])[:8] < day8:
             return round(float(b["c"]), 3)
@@ -723,7 +808,7 @@ def build_global_intraday(
         "points": points,
         "count": len(points),
         "date_fallback": bool(not want and res_date and res_date != today8),
-        "notice": _global_notice(code, used_ex),
+        "notice": _global_notice(code, used_ex, spec),
     }
     if not points:
         payload["reason"] = "外盘行情源暂无该日分时数据（可能休市或未收录）"
@@ -820,10 +905,10 @@ def build_global_intraday_multi(
             "adj": "raw", "vol_unit": "股", "date_fallback": False,
             "source": "none", "more": False, "session": empty_session,
             "days": [], "count": 0,
-            "notice": _global_notice(code, ex_code),
+            "notice": _global_notice(code, ex_code, spec),
         }
 
-    daily_bars, used_ex, used_name, _ = _fetch_ex_kline_bars(
+    daily_bars, used_ex, used_name, _, _ = _fetch_ex_kline_bars(
         ctx, code, "d", need=max(20, n + 10), spec=spec,
     )
     close_by_day: Dict[str, float] = {str(b["t"])[:8]: float(b["c"]) for b in daily_bars}
@@ -925,7 +1010,7 @@ def build_global_intraday_multi(
         "session": session,
         "days": blocks,
         "count": sum(int(b["count"]) for b in blocks),
-        "notice": _global_notice(code, used_ex),
+        "notice": _global_notice(code, used_ex, spec),
     }
     if blocks:
         _memo_put(memo_key, ctx, q, payload, _TTL_INTRADAY_S)
@@ -1106,7 +1191,7 @@ def build_global_sparks_entry(
     lim = max(8, min(1000, int(limit or 160)))
     tl = max(2, min(lim, int(tail or 45)))
 
-    all_bars, _, _, _ = _fetch_ex_kline_bars(ctx, canon, "d", need=lim + YELLOW_WARMUP, spec=spec)
+    all_bars, _, _, _, _ = _fetch_ex_kline_bars(ctx, canon, "d", need=lim + YELLOW_WARMUP, spec=spec)
     if not all_bars:
         return None
 
