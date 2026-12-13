@@ -108,6 +108,16 @@ tools/           公开仓工具链（amv_engine.py / live_collector.py / daily_
 
 ## 快速开始
 
+### 方式 0：Windows 绿色桌面版开箱（推荐新手 · 零 Python 安装）
+
+不想折腾 Python 环境？前往仓库 **Releases** 下载 `BattlePanel-Portable-win64.zip`（内置便携 Python 3.12 + 独立暗色 WebView2 桌面窗口 + 托盘管家 + 1.5MB 一键热更新），解压到非系统盘目录后双击 `BattlePanel.exe` 即可按 `/setup` 引导 3 秒体验 DEMO 或接入真实数据。
+
+👉 详细图文步骤（SmartScreen 放行、同花顺扶摇 API Key 配置、90/128 口径防串味、离线补丁导入与脱敏排障卡）请见 **[`docs/PORTABLE_GUIDE.md`](docs/PORTABLE_GUIDE.md)**。
+
+---
+
+### 源码运行（开发者 / 自定义环境）
+
 需要 **Python 3.12+**（本地已验证 Python 3.14）。
 
 ```bash
@@ -207,6 +217,7 @@ python tools/sanitize_paths.py
 
 | 文档 | 说明 |
 |---|---|
+| [`docs/PORTABLE_GUIDE.md`](docs/PORTABLE_GUIDE.md) | Windows 绿色桌面版开箱指南（下载、SmartScreen、同花顺 Key、热更新与排障） |
 | [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md) | 项目全景图与插件维护清单 |
 | [`docs/CONTRACT.md`](docs/CONTRACT.md) | 插件总线与 `PluginContext` 契约 |
 | [`docs/UNIFIED_LIVE_QUOTES_ARCH.md`](docs/UNIFIED_LIVE_QUOTES_ARCH.md) | 统一盘中实时行情中枢架构设计 |
