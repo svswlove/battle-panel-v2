@@ -58,3 +58,6 @@ tools/data_sources/_out/
 
 # ---- 本地私有插件（不进公开仓）----
 /app/plugins/perfect_chart/
+
+# ---- 工作区本地便携测试目录（不进公开仓）----
+/BattlePanel_本地测试/

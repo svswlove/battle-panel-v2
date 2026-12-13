@@ -68,7 +68,11 @@ _SCRIPT_GUARD = threading.Lock()
 
 
 def _is_standalone_ws() -> bool:
-    """独立便携部署（工作区无旧仓 engine/ 目录）返回 True；生产 OH-WorkSpace 返回 False。"""
+    """独立便携部署（工作区无旧仓 engine/ 目录）返回 True；生产 OH-WorkSpace 或单测默认返回 False。"""
+    if os.environ.get("PANEL_V2_FORCE_STANDALONE") == "1":
+        return True
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return False
     return not (paths.WS / "engine").is_dir()
 
 

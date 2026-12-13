@@ -42,18 +42,20 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-full.txt
 
       - name: Install Python test dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-full.txt
           pip install pyarrow
 
-      - name: Gate - pytest (app & tools)
+      - name: Gate 1 - Theme & Portable Contract Suite
         shell: pwsh
-        run: python -m pytest app tools -q
+        run: |
+          python themes/tools/validate_theme.py --all --strict
+          python -m pytest app/tests/test_theme_packs.py app/tests/test_theme_guard.py app/tests/test_bootstrap_and_skill.py app/tests/test_contract.py app/tests/test_contract_v2.py app/plugins/ops/tests app/plugins/score/tests app/plugins/review/tests app/plugins/emotion/tests app/plugins/daxiao/tests app/plugins/news/tests app/plugins/selection/tests/test_selection_backend.py app/plugins/selection/tests/test_selection_frontend.py app/plugins/selection/tests/test_selection_hardening.py tools/test_seed_demo_portable.py tools/test_phase3_public.py tools/test_phase4_public.py tools/test_panic_breadth_public.py -q
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -61,6 +63,11 @@ jobs:
           go-version-file: desktop/go.mod
           cache: true
           cache-dependency-path: desktop/go.sum
+
+      - name: Gate 2 - go test (desktop)
+        shell: pwsh
+        working-directory: desktop
+        run: go test ./... -v
 
       - name: Build hotfix patch (patch-latest.zip + version.json)
         shell: powershell

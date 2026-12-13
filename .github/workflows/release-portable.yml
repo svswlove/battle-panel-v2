@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-full.txt
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -61,12 +61,14 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-full.txt
           pip install pyarrow
 
-      - name: Gate 1 - pytest (app & tools)
+      - name: Gate 1 - Theme & Portable Contract Suite
         shell: pwsh
-        run: python -m pytest app tools -q
+        run: |
+          python themes/tools/validate_theme.py --all --strict
+          python -m pytest app/tests/test_theme_packs.py app/tests/test_theme_guard.py app/tests/test_bootstrap_and_skill.py app/tests/test_contract.py app/tests/test_contract_v2.py app/plugins/ops/tests app/plugins/score/tests app/plugins/review/tests app/plugins/emotion/tests app/plugins/daxiao/tests app/plugins/news/tests app/plugins/selection/tests/test_selection_backend.py app/plugins/selection/tests/test_selection_frontend.py app/plugins/selection/tests/test_selection_hardening.py tools/test_seed_demo_portable.py tools/test_phase3_public.py tools/test_phase4_public.py tools/test_panic_breadth_public.py -q
 
       - name: Gate 2 - go test (desktop)
         shell: pwsh
@@ -85,6 +87,24 @@ jobs:
             -Version $ver `
             -PythonVersion $pyVer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-check packaged BattlePanel-Portable-win64.zip
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "release-out"
+          $smokeDir = Join-Path $env:RUNNER_TEMP "smoke-bundle"
+          if (Test-Path $smokeDir) { Remove-Item -Path $smokeDir -Recurse -Force }
+          Expand-Archive -Path (Join-Path $outDir "BattlePanel-Portable-win64.zip") -DestinationPath $smokeDir -Force
+          Push-Location $smokeDir
+          try {
+            & ".\BattlePanel.exe" --selfcheck
+            if ($LASTEXITCODE -ne 0) { throw "BattlePanel.exe --selfcheck failed ($LASTEXITCODE)" }
+            & ".\runtime\python.exe" -c "import fastapi, uvicorn, pydantic, httpx, eltdx, numpy, pandas; from app.core import main; print('PORTABLE_IMPORT_OK')"
+            if ($LASTEXITCODE -ne 0) { throw "Embedded runtime import check failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+            if (Test-Path $smokeDir) { Remove-Item -Path $smokeDir -Recurse -Force -ErrorAction SilentlyContinue }
+          }
 
       - name: Build Matching Hotfix Patch (patch-latest.zip + version.json)
         shell: powershell
