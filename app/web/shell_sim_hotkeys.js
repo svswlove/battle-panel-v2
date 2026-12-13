@@ -3,7 +3,7 @@
 
 export const SPACE_LONG_PRESS_MS = 280;
 const EDITABLE_SEL = 'input, textarea, select, [contenteditable], [contenteditable="true"]';
-const BLOCKING_MODAL_SELS = ['#s-panel', '#ctx-menu', '#klv2-search', '#klv2-dialog', '.sim-modal', '.un-box'];
+const BLOCKING_MODAL_SELS = ['#s-panel', '#ctx-menu', '#klv2-search', '#klv2-dialog', '#klv2-ctxmenu', '.klv2-ctxmenu', '#klv2-popover', '.klv2-drag-bar', '.klv2-tpsl-card', '.sim-modal', '.un-box'];
 
 function isVisibleNode(node) {
   if (!node || node.hidden === true) return false;

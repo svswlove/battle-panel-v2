@@ -133,25 +133,18 @@ export function createSimFetchWrapper({ rawFetch, isEnabled, isReplay, getSessio
 }
 
 export function createSimShellBridge({ el, state, selectCard, syncNavActive, toast, env } = {}) {
-  const cfgEnv = env || {};
+  const cfgEnv = env || {}, notify = typeof toast === 'function' ? toast : () => {};
   const win = cfgEnv.win !== undefined ? cfgEnv.win : (typeof window !== 'undefined' ? window : null);
   const doc = cfgEnv.doc !== undefined ? cfgEnv.doc : (typeof document !== 'undefined' ? document : null);
   const storage = cfgEnv.storage !== undefined ? cfgEnv.storage : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
   const loc = cfgEnv.loc !== undefined ? cfgEnv.loc : (typeof location !== 'undefined' ? location : null);
-  const notify = typeof toast === 'function' ? toast : () => {};
-
-  let simEnabled = false, session = null, activeUniverse = '', railModified = false;
-  let hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
-  let busy = false, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false;
-  let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null;
-  let autoTimer = null, playGen = 0, lastClockPromises = [];
+  let simEnabled = false, session = null, activeUniverse = '', railModified = false, hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
+  let busy = false, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false, flushInflight = null;
+  let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null, autoTimer = null, playGen = 0, lastClockPromises = [];
   let origFetch = null, wrappedFetch = null, railClickBound = false, dashSlotBound = false, dashSlotLoaded = false, hotkeyCtl = null, unregHudHotkeys = null;
   const cacheClearers = new Set(), dashSlotHandlers = new Set();
-
   const getOrigin = () => ((loc && loc.origin && loc.origin !== 'null') ? loc.origin : 'http://localhost');
-  const isReplay = () => simEnabled && !!session;
-  const getSession = () => (session ? Object.assign({}, session) : null);
-  const getActiveUniverse = () => activeUniverse;
+  const isReplay = () => simEnabled && !!session, getSession = () => (session ? Object.assign({}, session) : null), getActiveUniverse = () => activeUniverse;
   const isCardLocked = (cardKey) => !!(isReplay() && session && cardKey && (session.locked_plugins || DEFAULT_LOCKED_PLUGINS).includes(String(cardKey).split('::')[0]));
 
   function setRootStyle(prop, val) {
@@ -177,10 +170,11 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     const data = await res.json();
     return (data && data.active !== false && data.ok !== false) ? normalizeSimSession(data.session || data) : null;
   }
+  const simClockKey = (s) => (!s ? '' : ((s.as_of_date || '') + '|' + normalizeSimTime(s.as_of_time) + '|' + (s.reveal ? '1' : '0')));
   async function refreshHudLedgerSilent() {
     if (!isReplay() || !session || hudLedgerSyncing) return;
     const sid = session.session_id; hudLedgerSyncing = true;
-    try { const liveSess = await fetchActiveSession(sid); if (liveSess && isReplay() && session && session.session_id === sid) updateSession(liveSess, { silent: true }); }
+    try { const liveSess = await fetchActiveSession(sid); if (liveSess && isReplay() && session && session.session_id === sid && simClockKey(liveSess) >= simClockKey(session)) updateSession(liveSess, { silent: true }); }
     catch (err) { /* 静默同步失败不打扰下单 */ } finally { hudLedgerSyncing = false; }
   }
   function installFetchInterceptor() {
@@ -209,7 +203,9 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (!isReplay() || !session) return Promise.resolve(null);
     if (busy) { pendingFlush = true; return Promise.resolve(null); }
     pendingFlush = false;
-    return postJson('/api/p/sim/replay/flush', { session_id: session.session_id }).catch(() => null);
+    const p = postJson('/api/p/sim/replay/flush', { session_id: session.session_id }).catch(() => null);
+    flushInflight = p.finally(() => { if (flushInflight === p) flushInflight = null; });
+    return flushInflight;
   }
   function stopAutoplay({ flush = true } = {}) {
     const wasTurbo = turboActive; autoPlaying = false; turboActive = false; turboPrev = null; pendingPlayKick = 0;
@@ -355,14 +351,14 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     bar.setAttribute('data-un', '1'); bar.setAttribute('role', 'region'); bar.setAttribute('aria-label', '时光机时空控制栏');
     bar.addEventListener('click', (ev) => {
       const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null; if (!btn || btn.disabled) return;
-      if (btn.dataset.simStep) { stopAutoplay({ flush: true }); step({ minutes: Number(btn.dataset.simStep) }); return; }
-      if (btn.dataset.simTarget) { stopAutoplay({ flush: true }); step({ target_time: btn.dataset.simTarget }); return; }
+      if (btn.dataset.simStep) { stopAutoplay({ flush: busy }); step({ minutes: Number(btn.dataset.simStep) }); return; }
+      if (btn.dataset.simTarget) { stopAutoplay({ flush: busy }); step({ target_time: btn.dataset.simTarget }); return; }
       const act = btn.dataset.simAct;
       if (act === 'autoplay') toggleAutoplay(); else if (act === 'speed') cycleSpeed();
       else if (act === 'turbo') { if (turboActive) exitTurbo(turboPrev); else enterTurbo(); }
-      else if (act === 'jump_anomaly') { stopAutoplay({ flush: true }); jumpAnomaly(); }
-      else if (act === 'reveal') { stopAutoplay({ flush: true }); reveal(); }
-      else if (act === 'next_day') { stopAutoplay({ flush: true }); nextDay(); }
+      else if (act === 'jump_anomaly') { stopAutoplay({ flush: busy }); jumpAnomaly(); }
+      else if (act === 'reveal') { stopAutoplay({ flush: busy }); reveal(); }
+      else if (act === 'next_day') { stopAutoplay({ flush: busy }); nextDay(); }
       else if (act === 'open_sim') openSimCard(); else if (act === 'exit') exitReplay({ hardReload: true });
     });
     if (typeof host.appendChild === 'function') host.appendChild(bar); else if (typeof host.insertBefore === 'function') host.insertBefore(bar, host.firstChild);
@@ -401,6 +397,8 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (!isReplay() || !session || busy) return null;
     busy = true; renderHud();
     try {
+      if (flushInflight) await flushInflight;
+      if (!isReplay() || !session) return null;
       const res = await postJson('/api/p/sim/replay/' + endpoint, Object.assign({ session_id: session.session_id }, body || {}));
       const text = await res.text();
       let data = null; try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
@@ -456,7 +454,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     hotkeyCtl = createSimHotkeyController({ win, doc });
     unregHudHotkeys = hotkeyCtl.registerHandler(10, {
       isActive: () => isReplay() && !!session, togglePlay: toggleAutoplay, getState: () => ({ playing: autoPlaying && !turboActive, speed: autoSpeed }), enterTurbo, exitTurbo,
-      step: (opts) => { if (!isReplay() || !session || busy) return; if (session.reveal || session.as_of_time >= '15:00:00') { notify('当前已收盘，可直接破壁揭晓'); return; } stopAutoplay({ flush: true }); step({ minutes: (opts && opts.fast) ? 10 : 1 }); },
+      step: (opts) => { if (!isReplay() || !session || busy) return; if (session.reveal || session.as_of_time >= '15:00:00') { notify('当前已收盘，可直接破壁揭晓'); return; } stopAutoplay({ flush: false }); step({ minutes: (opts && opts.fast) ? 10 : 1 }); },
     });
   }
   function lazyLoadDashSlot() {
@@ -488,9 +486,13 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     uninstallFetchInterceptor(); bindRailClick(false); bindDashSlot(false); setRootStyle('--sim-hud-h', null);
     if (hudRO) { hudRO.disconnect(); hudRO = null; }
     if (clearDom) {
+      const slotEl = lastDashSlot && lastDashSlot.slotEl ? lastDashSlot.slotEl : null;
+      dashSlotHandlers.forEach((fn) => { try { fn({ action: 'unmount', slotEl }); } catch (err) { /* 忽略 */ } });
+      const scrimRoot = (doc && typeof doc.querySelectorAll === 'function') ? doc : (doc && doc.body && typeof doc.body.querySelectorAll === 'function' ? doc.body : null);
+      if (scrimRoot) { try { Array.from(scrimRoot.querySelectorAll('.sim-modal-scrim')).forEach((n) => { if (n && typeof n.remove === 'function') n.remove(); }); } catch (err) { /* 忽略 */ } }
       if (doc && doc.documentElement) doc.documentElement.removeAttribute('data-sim-mode');
       if (hudEl && hudEl.parentNode) hudEl.remove(); if (alertEl && alertEl.parentNode) alertEl.remove();
-      if (lastDashSlot && lastDashSlot.slotEl) { lastDashSlot.slotEl.hidden = true; lastDashSlot.slotEl.textContent = ''; }
+      if (slotEl) { slotEl.hidden = true; slotEl.textContent = ''; }
       hudEl = null; alertEl = null; lastDashSlot = null; dashSlotLoaded = false; dashSlotHandlers.clear();
     }
     if (win && win.__v2SimShell === publicApi) delete win.__v2SimShell;
@@ -509,10 +511,8 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (win) win.__v2SimShell = publicApi;
     if (session) { renderHud(); syncRailLocks(); return true; }
     const cached = readStoredSession(); if (!cached) return true;
-    try {
-      const liveSess = await fetchActiveSession(cached.session_id);
-      if (liveSess) enterReplay(liveSess, { silent: true }); else await exitReplay({ notifyBackend: false, silent: true });
-    } catch (err) { await exitReplay({ notifyBackend: false, silent: true }); }
+    try { const liveSess = await fetchActiveSession(cached.session_id); if (liveSess) enterReplay(liveSess, { silent: true }); else await exitReplay({ notifyBackend: false, silent: true }); }
+    catch (err) { await exitReplay({ notifyBackend: false, silent: true }); }
     return true;
   }
   return Object.assign({}, publicApi, { syncPluginEnabled, syncRailLocks, handleDashboardSlot, destroy: () => teardownBridge(false) });

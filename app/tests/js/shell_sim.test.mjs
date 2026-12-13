@@ -870,3 +870,87 @@ test('shell_sim.js and shell_sim_hotkeys.js obey line budgets, 1m config, 5-item
   assert.equal(dSame.revealChanged, false);
   assert.equal(dSame.silent, true);
 });
+
+test('V3 shell_sim_hotkeys blocks K-line v2 ctxmenu, popover, drag-bar, and tpsl-card', () => {
+  const env = makeMockEnv({ withDom: true });
+  const mkKey = (key) => ({ key, code: key === ' ' ? 'Space' : key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+  const cases = [
+    makeMockNode('div', { id: 'klv2-ctxmenu' }),
+    makeMockNode('div', { className: 'klv2-ctxmenu' }),
+    makeMockNode('div', { id: 'klv2-popover' }),
+    makeMockNode('div', { className: 'klv2-drag-bar' }),
+    makeMockNode('div', { className: 'klv2-tpsl-card' }),
+  ];
+  for (const node of cases) {
+    env.doc.body.appendChild(node);
+    assert.equal(shouldBailOutHotkey(mkKey(' '), { doc: env.doc, win: env.win }), true, 'Space blocked by K-line overlay');
+    assert.equal(shouldBailOutHotkey(mkKey('ArrowRight'), { doc: env.doc, win: env.win }), true, 'ArrowRight blocked by K-line overlay');
+    node.hidden = true;
+    assert.equal(shouldBailOutHotkey(mkKey(' '), { doc: env.doc, win: env.win }), false);
+    node.remove();
+  }
+});
+
+test('V3 shell_sim teardownBridge unmounts dashSlotHandlers & cleans .sim-modal-scrim, serializes flush/step, and guards monotonic clock', async () => {
+  const events = [];
+  let releaseFlush = null;
+  let activeRes = { session_id: 's_v3', as_of_date: '20261203', as_of_time: '10:30:00', reveal: false, account: { equity: 500000, position_count: 1 } };
+  let releaseActive = null;
+
+  const env = makeMockEnv({
+    withDom: true,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/replay/flush')) {
+        events.push('flush:start');
+        await new Promise((r) => { releaseFlush = r; });
+        events.push('flush:end');
+        return new Response('{"ok":true}', { status: 200 });
+      }
+      if (String(url).endsWith('/replay/step')) {
+        events.push('step:start');
+        return new Response(JSON.stringify({ ok: true, session: { session_id: 's_v3', as_of_date: '20261203', as_of_time: '10:31:00', reveal: false } }), { status: 200 });
+      }
+      if (String(url).startsWith('/api/p/sim/replay/active')) {
+        await new Promise((r) => { releaseActive = r; });
+        return new Response(JSON.stringify({ ok: true, active: true, session: activeRes }), { status: 200 });
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    },
+  });
+  const bridge = createSimShellBridge({ el: {}, state: {}, env });
+  await bridge.syncPluginEnabled([{ id: 'sim', enabled: true }]);
+  bridge.enterReplay({ session_id: 's_v3', as_of_date: '20261203', as_of_time: '10:30:00', reveal: false });
+
+  // 1) Serialize flush + step (no concurrent overlap)
+  const flushP = bridge.flush();
+  const stepP = bridge.step({ minutes: 1 });
+  await Promise.resolve();
+  assert.deepEqual(events, ['flush:start'], 'step must wait for in-flight flush');
+  releaseFlush();
+  await Promise.all([flushP, stepP]);
+  assert.deepEqual(events, ['flush:start', 'flush:end', 'step:start']);
+  assert.equal(bridge.getSession().as_of_time, '10:31:00');
+
+  // 2) Monotonic clock guard in refreshHudLedgerSilent prevents old response from rolling clock back
+  const ordP = env.win.fetch('/api/order/place', { method: 'POST', body: '{}' });
+  await ordP;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(releaseActive, 'order mutation should kick silent active fetch');
+  // Session advances to 10:35:00 while /replay/active (still at 10:30:00) is in flight
+  bridge.updateSession({ as_of_time: '10:35:00' }, { silent: true });
+  releaseActive();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bridge.getSession().as_of_time, '10:35:00', 'stale /replay/active must NOT roll HUD clock backwards');
+
+  // 3) teardownBridge(true) dispatches unmount to dashSlotHandlers and removes .sim-modal-scrim
+  const actions = [];
+  const slotEl = makeMockNode('div', { className: 'db-ext-slot' });
+  bridge.handleDashboardSlot({ detail: { action: 'mount', slotEl } });
+  bridge.registerDashboardSlot((d) => actions.push(d.action));
+  const scrim = makeMockNode('div', { className: 'sim-modal-scrim' });
+  env.doc.body.appendChild(scrim);
+  assert.equal(env.doc.body.querySelectorAll('.sim-modal-scrim').length, 1);
+  await bridge.syncPluginEnabled([]);
+  assert.ok(actions.includes('unmount'), 'teardownBridge(true) must notify dashSlotHandlers with unmount');
+  assert.equal(env.doc.body.querySelectorAll('.sim-modal-scrim').length, 0, 'teardownBridge(true) must clean .sim-modal-scrim');
+});
