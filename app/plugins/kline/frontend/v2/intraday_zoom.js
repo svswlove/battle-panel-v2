@@ -15,10 +15,8 @@ const parseHM = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '').tri
 
 /** 判断视窗是否处于局部缩放态。 */
 export function isZoomedView(view, totalSlots) {
-  const n = Math.floor(Number(totalSlots) || 0);
-  if (!view || n <= 2) return false;
-  const s = finite(view.start), e = finite(view.end);
-  return s != null && e != null && (s > 0 || e < n - 1);
+  const n = Math.floor(Number(totalSlots) || 0), s = view ? finite(view.start) : null, e = view ? finite(view.end) : null;
+  return Boolean(view && n > 2 && s != null && e != null && (s > 0 || e < n - 1));
 }
 
 /** 夹紧分时缩放区间至 [0, totalSlots - 1]，覆盖全区间时归一返回 null。 */
@@ -29,14 +27,9 @@ export function clampZoomView(view, totalSlots, minSpan = 24) {
   if (s == null || e == null) return null;
   s = Math.round(s); e = Math.round(e);
   if (s > e) { const t = s; s = e; e = t; }
-  const effMin = Math.min(n, Math.max(12, Math.round(Number(minSpan) || 24)));
-  const count = e - s + 1;
+  const effMin = Math.min(n, Math.max(12, Math.round(Number(minSpan) || 24))), count = e - s + 1;
   if (count >= n) return null;
-  if (count < effMin) {
-    const mid = (s + e) * 0.5;
-    s = Math.round(mid - (effMin - 1) * 0.5);
-    e = s + effMin - 1;
-  }
+  if (count < effMin) { const mid = (s + e) * 0.5; s = Math.round(mid - (effMin - 1) * 0.5); e = s + effMin - 1; }
   if (s < 0) { e -= s; s = 0; }
   if (e > n - 1) { s = Math.max(0, s - (e - (n - 1))); e = n - 1; }
   return (s <= 0 && e >= n - 1) ? null : { start: s, end: e };
@@ -44,26 +37,16 @@ export function clampZoomView(view, totalSlots, minSpan = 24) {
 
 /** 光标比例锚定平滑指数缩放（向上 deltaY < 0 放大至 minSpan，向下 deltaY > 0 缩小回全宽返回 null）。 */
 export function zoomIntradayView(curView, totalSlots, deltaY, anchorFrac, minSpan = 24) {
-  const n = Math.floor(Number(totalSlots) || 0);
-  if (n <= 2) return null;
+  const n = Math.floor(Number(totalSlots) || 0); if (n <= 2) return null;
   const effMin = Math.min(n, Math.max(12, Math.round(Number(minSpan) || 24)));
   const base = isZoomedView(curView, n) ? (clampZoomView(curView, n, effMin) || { start: 0, end: n - 1 }) : { start: 0, end: n - 1 };
-  const dy = finite(deltaY);
-  if (!dy) return clampZoomView(base, n, effMin);
-  const curCount = base.end - base.start + 1;
-  if (dy > 0 && curCount >= n) return null;
-  const clampedDy = Math.max(-360, Math.min(360, dy));
-  let nextCount = Math.round(curCount * Math.exp(clampedDy * 0.0022));
-  if (Math.abs(dy) >= 10) {
-    if (dy < 0 && nextCount > curCount - 2) nextCount = curCount - 2;
-    if (dy > 0 && nextCount < curCount + 2) nextCount = curCount + 2;
-  }
-  nextCount = Math.max(effMin, Math.min(n, nextCount));
-  if (nextCount >= n) return null;
-  const frac = Math.max(0, Math.min(1, finite(anchorFrac) != null ? Number(anchorFrac) : 0.5));
-  const anchorSlot = base.start + frac * (base.end - base.start);
-  const nextSpanIdx = nextCount - 1;
-  let s = Math.round(anchorSlot - frac * nextSpanIdx), e = s + nextSpanIdx;
+  const dy = finite(deltaY); if (!dy) return clampZoomView(base, n, effMin);
+  const curCount = base.end - base.start + 1; if (dy > 0 && curCount >= n) return null;
+  let nextCount = Math.round(curCount * Math.exp(Math.max(-360, Math.min(360, dy)) * 0.0022));
+  if (Math.abs(dy) >= 10) { if (dy < 0 && nextCount > curCount - 2) nextCount = curCount - 2; if (dy > 0 && nextCount < curCount + 2) nextCount = curCount + 2; }
+  nextCount = Math.max(effMin, Math.min(n, nextCount)); if (nextCount >= n) return null;
+  const frac = Math.max(0, Math.min(1, finite(anchorFrac) != null ? Number(anchorFrac) : 0.5)), nextSpanIdx = nextCount - 1;
+  let s = Math.round((base.start + frac * (base.end - base.start)) - frac * nextSpanIdx), e = s + nextSpanIdx;
   if (s < 0) { e -= s; s = 0; }
   if (e > n - 1) { s = Math.max(0, s - (e - (n - 1))); e = n - 1; }
   return clampZoomView({ start: s, end: e }, n, effMin);
@@ -104,19 +87,12 @@ export function stepWheelState(cur, deltaY, anchorFrac, slots1D, maxAvailableDay
 
 /** 盘中 3s 软刷新单日分时时，同步更新内存 multiTape 最末日 points，确保看多日分时期间今日末端实时跳动。 */
 export function syncMultiTapeWithLive(multiTape, singlePayload) {
-  if (!multiTape || !Array.isArray(multiTape.days) || !multiTape.days.length) return multiTape;
-  if (!singlePayload || !Array.isArray(singlePayload.points) || !singlePayload.points.length) return multiTape;
-  const d8 = normD8(singlePayload.date);
-  if (d8.length !== 8) return multiTape;
-  const days = multiTape.days.slice();
-  const pre = finite(singlePayload.prev_close ?? singlePayload.pre_close);
-  const idx = days.findIndex((d) => normD8(d?.date) === d8);
-  if (idx >= 0) {
-    days[idx] = Object.assign({}, days[idx], { date: d8, prev_close: pre ?? days[idx].prev_close, points: singlePayload.points, count: singlePayload.points.length });
-  } else if (d8 > normD8(days[days.length - 1]?.date)) {
-    days.push({ date: d8, prev_close: pre, points: singlePayload.points, count: singlePayload.points.length });
-    if (days.length > 10) days.splice(0, days.length - 10);
-  } else return multiTape;
+  if (!multiTape || !Array.isArray(multiTape.days) || !multiTape.days.length || !singlePayload || !Array.isArray(singlePayload.points) || !singlePayload.points.length) return multiTape;
+  const d8 = normD8(singlePayload.date); if (d8.length !== 8) return multiTape;
+  const days = multiTape.days.slice(), pre = finite(singlePayload.prev_close ?? singlePayload.pre_close), idx = days.findIndex((d) => normD8(d?.date) === d8);
+  if (idx >= 0) days[idx] = Object.assign({}, days[idx], { date: d8, prev_close: pre ?? days[idx].prev_close, points: singlePayload.points, count: singlePayload.points.length });
+  else if (d8 > normD8(days[days.length - 1]?.date)) { days.push({ date: d8, prev_close: pre, points: singlePayload.points, count: singlePayload.points.length }); if (days.length > 10) days.splice(0, days.length - 10); }
+  else return multiTape;
   return Object.assign({}, multiTape, { days, start: days[0]?.date, end: days[days.length - 1]?.date });
 }
 
@@ -160,30 +136,45 @@ export function stepTradingDay(calDates, curAnchorDate, delta) {
   return { changed: nextAnchor !== prevNorm, intradayDate: nextAnchor, resolvedDate: picked, atStart: false, atEnd: nextAnchor === null };
 }
 
-/** 标的级 10 日分时磁带与 240 日交易日历内存缓存器（支持 0ms 瞬时切日与 >10 日历史自动续接）。 */
+/** 标的级 80 日分时磁带（超前 10 日静默预取）与 240 日交易日历内存缓存器（0ms 原子整窗平移）。 */
 export function createIntradayTapeStore(dataCache) {
-  let tapeCode = '', tapeSession = null;
-  const tapeMap = new Map(), calCache = new Map(), calInflight = new Map();
+  let tapeCode = '', tapeSession = null, exhaustedBefore = '';
+  const tapeMap = new Map(), calCache = new Map(), calLoaded = new Set(), calInflight = new Map(), probed = new Set(), prefetched = new Set(), prefetchInflight = new Set();
   const keyOf = (c) => String(c || '').trim().toUpperCase();
-  const resetTape = (c) => { tapeCode = keyOf(c); tapeSession = null; tapeMap.clear(); };
-  const recordCal = (c, arr) => {
+  const resetTape = (c) => { tapeCode = keyOf(c); tapeSession = null; exhaustedBefore = ''; tapeMap.clear(); probed.clear(); prefetched.clear(); prefetchInflight.clear(); };
+  const recordCal = (c, arr, full) => {
     const k = keyOf(c); if (!k || !Array.isArray(arr)) return;
     let s = calCache.get(k); if (!s) { s = new Set(); calCache.set(k, s); }
     arr.forEach((d) => { const d8 = normD8(d); if (d8.length === 8) s.add(d8); });
+    if (full && s.size) calLoaded.add(k);
   };
-  const mergeTape = (c, multi) => {
-    const k = keyOf(c); if (!multi || !Array.isArray(multi.days) || !multi.days.length) return;
+  const mergeTape = (c, multi, meta) => {
+    const k = keyOf(c), ask = Number(meta?.askDays) || 10, bf = normD8(meta?.before), ed = normD8(meta?.end);
+    if (!multi || !Array.isArray(multi.days) || !multi.days.length) { if (bf && tapeCode === k) exhaustedBefore = bf; return; }
     if (tapeCode !== k) resetTape(k);
     if (multi.session && Array.isArray(multi.session.slots)) tapeSession = multi.session;
     const ds = [];
-    multi.days.forEach((d) => { const d8 = normD8(d?.date); if (d8.length === 8 && Array.isArray(d.points) && d.points.length) { tapeMap.set(d8, Object.assign({}, d, { date: d8 })); ds.push(d8); } });
+    multi.days.forEach((d) => { const d8 = normD8(d?.date); if (d8.length === 8 && Array.isArray(d.points) && d.points.length) { if (tapeMap.has(d8)) tapeMap.delete(d8); tapeMap.set(d8, Object.assign({}, d, { date: d8 })); ds.push(d8); probed.add(d8); } });
+    while (tapeMap.size > 80) tapeMap.delete(tapeMap.keys().next().value);
     recordCal(k, ds);
+    if (ds.length) { const hi = bf || ed || ds[ds.length - 1]; (calCache.get(k) || []).forEach((d) => { if (d >= ds[0] && d <= hi) probed.add(d); }); }
+    const earliest = Array.from(tapeMap.keys()).sort()[0] || '';
+    if ((bf && (!ds.some((d) => d < bf) || ds.length < ask || multi.more === false)) || (ed && ds.length < ask)) exhaustedBefore = earliest || bf || ed;
   };
   const sliceForAnchor = (c, anchorDate) => {
-    if (tapeCode !== keyOf(c) || !tapeMap.size) return null;
+    const k = keyOf(c); if (tapeCode !== k || !tapeMap.size) return null;
     const a8 = normD8(anchorDate), keys = Array.from(tapeMap.keys()).sort();
-    const picked = (a8.length === 8 ? keys.filter((k) => k <= a8) : keys).slice(-10);
-    return picked.length ? { code: tapeCode, ok: true, session: tapeSession, start: picked[0], end: picked[picked.length - 1], days: picked.map((k) => tapeMap.get(k)) } : null;
+    let pool = a8.length === 8 ? keys.filter((d) => d <= a8) : keys;
+    const cal = calCache.get(k);
+    if (cal && cal.size && pool.length) {
+      const calLe = Array.from(cal).sort().filter((d) => d <= pool[pool.length - 1]);
+      let floor = pool[pool.length - 1];
+      for (let i = calLe.length - 1; i >= 0; i -= 1) { if (tapeMap.has(calLe[i]) || probed.has(calLe[i])) floor = calLe[i]; else break; }
+      pool = pool.filter((d) => d >= floor);
+    }
+    const picked = pool.slice(-10);
+    picked.forEach((d) => { const v = tapeMap.get(d); tapeMap.delete(d); tapeMap.set(d, v); });
+    return picked.length ? { code: tapeCode, ok: true, session: tapeSession, start: picked[0], end: picked[picked.length - 1], days: picked.map((d) => tapeMap.get(d)) } : null;
   };
   const getDay = (c, d8) => (tapeCode === keyOf(c) && d8 && tapeMap.has(normD8(d8))) ? Object.assign({ code: c, ok: true, session: tapeSession }, tapeMap.get(normD8(d8))) : null;
   const getKnownCal = (c, extraDate) => {
@@ -192,35 +183,41 @@ export function createIntradayTapeStore(dataCache) {
     const ex = normD8(extraDate); if (ex.length === 8) out.add(ex);
     return Array.from(out).sort();
   };
-  const hasFullCal = (c) => (calCache.get(keyOf(c))?.size || 0) >= 15;
+  const hasFullCal = (c) => { const k = keyOf(c); return calLoaded.has(k) || (calCache.get(k)?.size || 0) >= 15; };
+  const hasWindow = (c, anchorDate, dayCount) => {
+    const k = keyOf(c), a8 = normD8(anchorDate), dc = Math.max(1, Math.min(10, Math.floor(Number(dayCount) || 1)));
+    if (tapeCode !== k || a8.length !== 8 || !tapeMap.has(a8)) return false;
+    const sl = sliceForAnchor(k, a8); if (!sl || !sl.days.length) return false;
+    if (exhaustedBefore && sl.start <= exhaustedBefore) return true;
+    return sl.days.length >= (hasFullCal(k) ? Math.min(dc, getKnownCal(k, a8).filter((d) => d <= a8).length) : dc);
+  };
+  const maybePrefetchOlder = (c, anchorDate, onMerged) => {
+    const k = keyOf(c); if (!k || tapeCode !== k || !tapeMap.size || !dataCache?.getIntradayMulti) return null;
+    const keys = Array.from(tapeMap.keys()).sort(), earliest = keys[0];
+    if (!earliest || (exhaustedBefore && earliest <= exhaustedBefore) || prefetched.has(earliest) || prefetchInflight.has(earliest)) return null;
+    if (hasFullCal(k)) { const cal = getKnownCal(k); if (cal.length && cal[0] >= earliest) { exhaustedBefore = earliest; return null; } }
+    const sl = sliceForAnchor(k, anchorDate); if (sl && keys.indexOf(sl.start) > 4) return null;
+    prefetchInflight.add(earliest); prefetched.add(earliest);
+    return dataCache.getIntradayMulti(c, 10, { before: earliest, scope: 'prefetch_multi' }).then((md) => { if (tapeCode === k) { mergeTape(k, md, { before: earliest, askDays: 10 }); onMerged?.(); } }).catch((err) => { if (err?.name === 'AbortError') prefetched.delete(earliest); }).finally(() => prefetchInflight.delete(earliest));
+  };
   const ensureCal = (c, extraDate) => {
-    const k = keyOf(c); if (!k || !dataCache?.getCandle || (calCache.get(k)?.size || 0) >= 30) return Promise.resolve(getKnownCal(k, extraDate));
+    const k = keyOf(c); if (!k || !dataCache?.getCandle || calLoaded.has(k) || (calCache.get(k)?.size || 0) >= 30) return Promise.resolve(getKnownCal(k, extraDate));
     if (calInflight.has(k)) return calInflight.get(k);
-    const p = dataCache.getCandle(c, 'd', { limit: 240, includeMf: false, scope: 'main_cal' })
-      .then((res) => { recordCal(k, (res?.bars || []).map((b) => b?.t8 || b?.t || b?.date)); return getKnownCal(k, extraDate); })
-      .catch(() => getKnownCal(k, extraDate)).finally(() => calInflight.delete(k));
+    const p = dataCache.getCandle(c, 'd', { limit: 240, includeMf: false, scope: 'main_cal' }).then((res) => { recordCal(k, (res?.bars || []).map((b) => b?.t8 || b?.t || b?.date), true); return getKnownCal(k, extraDate); }).catch(() => getKnownCal(k, extraDate)).finally(() => calInflight.delete(k));
     calInflight.set(k, p); return p;
   };
-  const clearAll = (c) => { resetTape(c); if (c) calCache.delete(keyOf(c)); else calCache.clear(); };
-  return { resetTape, recordCal, mergeTape, sliceForAnchor, getDay, getKnownCal, hasFullCal, ensureCal, clearAll };
+  const clearAll = (c) => { resetTape(c); if (c) { const k = keyOf(c); calCache.delete(k); calLoaded.delete(k); } else { calCache.clear(); calLoaded.clear(); } };
+  return { resetTape, recordCal, mergeTape, sliceForAnchor, getDay, getKnownCal, hasFullCal, hasWindow, maybePrefetchOlder, ensureCal, clearAll, getTapeSize: (c) => (tapeCode === keyOf(c) ? tapeMap.size : 0) };
 }
 
 /** 缩放态浮点槽位平滑平移（保留亚槽位余数 remainder，慢拖 1px 丝滑无跳帧）。 */
 export function panIntradayView(curView, totalSlots, deltaSlotsFloat) {
-  const n = Math.floor(Number(totalSlots) || 0);
-  if (!isZoomedView(curView, n)) return { view: null, remainder: 0 };
-  const s0 = Math.max(0, Math.min(n - 1, Math.round(Number(curView.start) || 0)));
-  const e0 = Math.max(s0 + 1, Math.min(n - 1, Math.round(Number(curView.end) || 0)));
+  const n = Math.floor(Number(totalSlots) || 0); if (!isZoomedView(curView, n)) return { view: null, remainder: 0 };
+  const s0 = Math.max(0, Math.min(n - 1, Math.round(Number(curView.start) || 0))), e0 = Math.max(s0 + 1, Math.min(n - 1, Math.round(Number(curView.end) || 0)));
   if (s0 <= 0 && e0 >= n - 1) return { view: null, remainder: 0 };
-  const d = finite(deltaSlotsFloat) || 0, spanIdx = e0 - s0, step = Math.trunc(d);
-  let rem = d - step;
-  if (step === 0) {
-    if ((s0 <= 0 && rem < 0) || (e0 >= n - 1 && rem > 0)) rem = 0;
-    return { view: { start: s0, end: e0 }, remainder: rem };
-  }
-  let s = s0 + step;
-  if (s < 0) { s = 0; rem = 0; }
-  if (s + spanIdx > n - 1) { s = (n - 1) - spanIdx; rem = 0; }
+  const d = finite(deltaSlotsFloat) || 0, spanIdx = e0 - s0, step = Math.trunc(d); let rem = d - step;
+  if (step === 0) { if ((s0 <= 0 && rem < 0) || (e0 >= n - 1 && rem > 0)) rem = 0; return { view: { start: s0, end: e0 }, remainder: rem }; }
+  let s = s0 + step; if (s < 0) { s = 0; rem = 0; } if (s + spanIdx > n - 1) { s = (n - 1) - spanIdx; rem = 0; }
   return { view: { start: s, end: s + spanIdx }, remainder: rem };
 }
 

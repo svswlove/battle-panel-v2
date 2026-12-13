@@ -20,12 +20,9 @@ import { createHostChrome, describeIntradayEmpty, fmtDate8 } from './host_chrome
 import { bindSimClockRefresh, bindSplitLayout, buildHelperLines, buildHostApi, createHostAddons, createNoopHost, fetchCandleProgressive, mountRightDrawers, resolvePrimaryCost } from './host_addons.js?v=0.9.72';
 import { createOverlayDragController } from './overlay_drag.js?v=0.9.72';
 
-const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']);
-const ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' });
-const KBD_LS_KEY = 'v2.kline.kbdWizard';
+const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']), ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' }), KBD_LS_KEY = 'v2.kline.kbdWizard';
 const todayStr8 = () => { const d = new Date(), p = (n) => (n < 10 ? '0' + n : '' + n); return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()); };
-const normD8 = (v) => String(v || '').replace(/\D/g, '').slice(0, 8);
-const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+const normD8 = (v) => String(v || '').replace(/\D/g, '').slice(0, 8), num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch (e) { return null; } };
 const isEditable = (el) => !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '') || el.closest?.('input,textarea,select,[contenteditable],[contenteditable="true"]')));
 const isElHidden = (el, doc) => !!(el && (el.isConnected === false || el.hidden || el.style?.display === 'none' || el.closest?.('[hidden]') || (typeof el.getClientRects === 'function' && el.getClientRects().length === 0 && (Object.prototype.hasOwnProperty.call(el, 'getClientRects') || !doc?.body || typeof doc.body.getClientRects !== 'function' || doc.body.getClientRects().length > 0))));
@@ -39,8 +36,7 @@ export function createKlineKeyHandler(d) {
   const toggleCompare = () => {
     if (d.chrome?.getChromePolicy?.().hideCompare) return;
     const st = d.store.get(), next = st.viewMode === 'compare' ? lastNonCmpMode : (lastNonCmpMode = st.viewMode === 'split' ? 'split' : 'single', 'compare');
-    d.store.setViewMode(next);
-    d.chrome.showToast(next === 'compare' ? `已进入多股并列模式 (${isWizard() ? 'Alt+G' : 'G'} 返回)` : (next === 'split' ? '已返回分屏模式' : '已返回单图模式'), 'ok');
+    d.store.setViewMode(next); d.chrome.showToast(next === 'compare' ? `已进入多股并列模式 (${isWizard() ? 'Alt+G' : 'G'} 返回)` : (next === 'split' ? '已返回分屏模式' : '已返回单图模式'), 'ok');
   };
   const letterKeys = { d: () => d.selectPeriod('d'), w: () => d.selectPeriod('w'), t: () => d.selectPeriod('t'), l: () => d.store.toggleLeftList(), i: () => d.store.toggleRightDrawer(), s: () => { if (!d.chrome?.getChromePolicy?.().hideSplit) d.store.setViewMode(d.store.get().viewMode === 'split' ? 'single' : 'split'); }, g: toggleCompare, f: () => d.store.toggleFocus(), r: () => d.refresh(true) };
   const bracketKeys = { '[': () => d.cyclePeriod(-1), ']': () => d.cyclePeriod(1) };
@@ -76,14 +72,8 @@ export function createKlineKeyHandler(d) {
     if (k === 'ArrowUp' || k === 'PageUp') { if (hasOpenFloat()) return; ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.pageBy(-1); else d.navStock(-1, !!ev.repeat); return; }
     if (k === 'ArrowDown' || k === 'PageDown') { if (hasOpenFloat()) return; ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.pageBy(1); else d.navStock(1, !!ev.repeat); return; }
     if (k === 'ArrowRight' && typeof d.keyPolicy?.onArrowRight === 'function') { ev.preventDefault(); d.keyPolicy.onArrowRight(ev); return; }
-    if ((k === 'ArrowLeft' || k === 'ArrowRight') && !d.customDrawer && !d.keyPolicy?.onArrowRight && !hasOpenFloat() && st.viewMode !== 'compare') {
-      const inIntra = (st.viewMode === 'single' && isIntradayPeriod(st.period)) || (st.viewMode === 'split' && !!d.isSplitIntraFocused?.());
-      if (inIntra && !st.isTi) { ev.preventDefault(); ev.stopImmediatePropagation(); d.stepIntradayDay?.(k === 'ArrowLeft' ? -1 : 1, !!ev.repeat); return; }
-    }
-    if (k === ' ') {
-      if ((d.keyPolicy?.disableSpace || d.win?.__v2SimShell?.isReplay?.()) && !ev.shiftKey) return;
-      ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.toggleIntraday(); else if (st.viewMode === 'split') d.toggleSplitFocus(); else d.store.toggleIntradayCandle(); return;
-    }
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && !d.customDrawer && !d.keyPolicy?.onArrowRight && !hasOpenFloat() && st.viewMode !== 'compare' && ((st.viewMode === 'single' && isIntradayPeriod(st.period)) || (st.viewMode === 'split' && !!d.isSplitIntraFocused?.())) && !st.isTi) { ev.preventDefault(); ev.stopImmediatePropagation(); d.stepIntradayDay?.(k === 'ArrowLeft' ? -1 : 1, !!ev.repeat); return; }
+    if (k === ' ') { if ((d.keyPolicy?.disableSpace || d.win?.__v2SimShell?.isReplay?.()) && !ev.shiftKey) return; ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.toggleIntraday(); else if (st.viewMode === 'split') d.toggleSplitFocus(); else d.store.toggleIntradayCandle(); return; }
     if (k === '/' || /^[0-9]$/.test(k)) { ev.preventDefault(); return d.chrome.openSearch(k === '/' ? '' : k); }
     if (k === 'Tab') { ev.preventDefault(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = Number(st.activeTpl) === 1 ? 0 : 1; d.store.switchTpl(n); d.chrome.showToast('已切换K线指标模板' + (n === 1 ? '②' : '①'), 'ok'); return; }
     if (k === 'Delete' || k === 'Backspace') { if (d.drawings.deleteSelected() > 0) { ev.preventDefault(); d.chrome.showToast('划线已删除', 'ok'); } return; }
@@ -99,14 +89,10 @@ export function createKlineHost(store, dataCache, opts) {
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null), embedded = !!cfg.embedded;
   const customDrawerCfg = cfg.customDrawer || null, keyPolicy = cfg.keyPolicy || null, keepSplitDrawer = !!(customDrawerCfg && customDrawerCfg.keepInSplit !== false);
   injectV2Css(doc);
-  let destroyed = false, remoteLoaded = false, opening = false, syncingCmpPeriod = false, loadSeq = 0, liveTick = 0;
-  let liveTimer = 0, prefetchTimer = 0, repeatTimer = 0, dayStepTimer = 0, repeatCoalescing = false, cmpMounted = false, lastCmpListKey = '';
-  let drawMagnet = false, drawPin = false, drawVisible = true, pendingWheelDays = 0, blindMaskOn = !!(cfg.chromePolicy && cfg.chromePolicy.blindMask);
-  let lastCandleSig = '', lastCandleKey = '', lastCandleHasChips = false, lastIntraSig = '', lastIntraKey = '';
-  let lastIntraPayload = null, curVolDiff = null, lastAlerts = [], lastOrderCtx = null, lastTrades = null;
-  let lastDefaultCandle = null, lastDefaultIntra = null, lastBoards = null, lastScoreModel = null, preSplitTab = null, lastVisKey = '', pendingLoad = null;
-  let externalTrades = null, externalExtraLines = null, externalCost = null, customDrawerHandle = null;
-  let customTimeFmt = typeof cfg.timeFormatter === 'function' ? cfg.timeFormatter : null, customTickFmt = typeof cfg.tickMarkFormatter === 'function' ? cfg.tickMarkFormatter : null;
+  let destroyed = false, remoteLoaded = false, opening = false, syncingCmpPeriod = false, loadSeq = 0, liveTick = 0, liveTimer = 0, prefetchTimer = 0, repeatTimer = 0, dayStepTimer = 0, repeatCoalescing = false, stepInFlight = false, lastStepTs = 0, cmpMounted = false, lastCmpListKey = '';
+  let drawMagnet = false, drawPin = false, drawVisible = true, pendingWheelDays = 0, blindMaskOn = !!(cfg.chromePolicy && cfg.chromePolicy.blindMask), lastCandleSig = '', lastCandleKey = '', lastCandleHasChips = false, lastIntraSig = '', lastIntraKey = '';
+  let lastIntraPayload = null, curVolDiff = null, lastAlerts = [], lastOrderCtx = null, lastTrades = null, lastDefaultCandle = null, lastDefaultIntra = null, lastBoards = null, lastScoreModel = null, preSplitTab = null, lastVisKey = '', pendingLoad = null;
+  let externalTrades = null, externalExtraLines = null, externalCost = null, customDrawerHandle = null, customTimeFmt = typeof cfg.timeFormatter === 'function' ? cfg.timeFormatter : null, customTickFmt = typeof cfg.tickMarkFormatter === 'function' ? cfg.tickMarkFormatter : null;
   let indPanel = null, overlays = null, candleChart = null, intradayChart = null, drawings = null, addons = null, overlayDrag = null, compareView = null, drawers = null, splitCtl = null, resizeRaf1 = 0, resizeRaf2 = 0;
   const tape = createIntradayTapeStore(dataCache), cleanups = [];
 
@@ -115,17 +101,9 @@ export function createKlineHost(store, dataCache, opts) {
   const isSpaceDelegated = () => !!(keyPolicy?.disableSpace || isReplayNow());
   const openRightTab = (tab) => { if (customDrawerCfg) return; const st = stNow(); store.setRightDrawerTab(tab); if (!st.rightDrawerOpen && st.viewMode !== 'split') store.toggleRightDrawer(tab); chrome.syncAll(); };
   const openSectorChip = (code, name) => { if (!dispatchOpenSector(doc, code, name)) chrome.showToast('无法打开板块：' + (name || code), 'warn'); };
-  const renderBoardsNow = () => {
-    const st = stNow(), dens = st.settings?.tools?.infoDensity || 'standard';
-    if (blindMaskOn) { chrome.els.candleBoards.hidden = true; chrome.els.intraBoards.hidden = true; return; }
-    renderBoardStrip(chrome.els.candleBoards, lastBoards, lastScoreModel, dens); renderBoardStrip(chrome.els.intraBoards, lastBoards, lastScoreModel, dens);
-    if (st.open && (st.viewMode === 'split' || isIntradayPeriod(st.period))) intradayChart?.repaint?.();
-  };
+  const renderBoardsNow = () => { chrome.els.intraBoards.hidden = true; chrome.els.intraHudScore.hidden = true; if (blindMaskOn) { chrome.els.candleBoards.hidden = true; return; } renderBoardStrip(chrome.els.candleBoards, lastBoards, lastScoreModel, stNow().settings?.tools?.infoDensity || 'standard'); };
   const queueLoad = (o) => { pendingLoad = Object.assign(pendingLoad || {}, o || {}); Promise.resolve().then(() => { if (destroyed || !pendingLoad) return; const x = pendingLoad; pendingLoad = null; loadCurrent(x); }); };
-  const setPreviewAll = (price, side, label) => {
-    if (price != null && Number.isFinite(Number(price)) && Number(price) > 0) { candleChart?.setPreviewLine?.(price, side, label); intradayChart?.setPreviewLine?.(price, side, label); }
-    else { candleChart?.clearPreviewLine?.(); intradayChart?.clearPreviewLine?.(); }
-  };
+  const setPreviewAll = (price, side, label) => { if (price != null && Number.isFinite(Number(price)) && Number(price) > 0) { candleChart?.setPreviewLine?.(price, side, label); intradayChart?.setPreviewLine?.(price, side, label); } else { candleChart?.clearPreviewLine?.(); intradayChart?.clearPreviewLine?.(); } };
   const getLastPriceNow = () => { const st = stNow(); return (isIntradayPeriod(st.period) && st.viewMode !== 'split') ? (intradayChart?.getLastPrice?.() || candleChart?.getLastPrice?.()) : (candleChart?.getLastPrice?.() || intradayChart?.getLastPrice?.()); };
   const effectiveTimeFmt = () => (customTimeFmt || (!blindMaskOn ? null : (t) => { const bars = candleChart?.getLcHandle?.()?.bars || [], i = bars.findIndex((b) => b && b.time === t); return i >= 0 ? ('Day ' + (i + 1)) : 'Day'; }));
   const formatBarDate = (bar) => (!bar ? '' : (customTimeFmt ? String(customTimeFmt(bar.time) || '') : (blindMaskOn ? (() => { const i = (candleChart?.getLcHandle?.()?.bars || []).indexOf(bar); return i >= 0 ? ('Day ' + (i + 1)) : '盲测'; })() : '')));
@@ -162,26 +140,45 @@ export function createKlineHost(store, dataCache, opts) {
     }
     if (st.viewMode === 'split') chrome.syncAll();
   }
-  function applyDayStep(code, res, isRepeat) {
-    if (!res.changed) { if (res.atStart && !isRepeat) chrome.showToast('已到最早可查分时交易日', 'warn'); return false; }
-    const nextD = res.intradayDate, anchor8 = nextD || res.resolvedDate, hitDay = tape.getDay(code, anchor8);
+  const syncTapeToChart = (code, anchor) => { const sl = tape.sliceForAnchor(code, anchor); if (sl) intradayChart.setMultiTape(sl); };
+  const kickPrefetch = (code, anchor) => { if (!customDrawerCfg && !blindMaskOn) tape.maybePrefetchOlder(code, anchor, () => { if (!destroyed && stNow().code === code) { syncTapeToChart(code, stNow().intradayDate || lastIntraPayload?.date || ''); syncIntraHudAndFoot(); } }); };
+  function commitDayAnchor(code, nextD, anchor8, hitDay) {
+    lastStepTs = Date.now();
     repeatCoalescing = true; try { store.set({ intradayDate: nextD }); candleChart.setAnchorDate(stNow().viewMode === 'split' ? nextD : null); chrome.syncAll(); } finally { repeatCoalescing = false; }
     if (hitDay) {
-      lastIntraPayload = hitDay; intradayChart.setMultiTape(tape.sliceForAnchor(code, anchor8)); intradayChart.setData(hitDay, { showAuction: !isGlobalIndex(code), keepDayCount: true });
-      const ser1 = buildIntradayVolSeries(hitDay);
-      if (ser1.lastIdx >= 0) { chrome.updateQuote(ser1.lastClose, ser1.lastPct); lastDefaultIntra = { inAuction: false, slotIdx: ser1.lastIdx, time: ser1.slots[ser1.lastIdx], date: ser1.date, price: ser1.lastClose, pct: ser1.lastPct, avg: ser1.avg[ser1.lastIdx] != null && ser1.pre > 0 ? ser1.pre * (1 + ser1.avg[ser1.lastIdx] / 100) : null, cumAmt: ser1.lastCumAmt }; }
+      lastIntraPayload = hitDay; intradayChart.setData(hitDay, { multiTape: tape.sliceForAnchor(code, anchor8), showAuction: !isGlobalIndex(code), keepDayCount: true });
+      const s1 = buildIntradayVolSeries(hitDay);
+      if (s1.lastIdx >= 0) { chrome.updateQuote(s1.lastClose, s1.lastPct); lastDefaultIntra = { inAuction: false, slotIdx: s1.lastIdx, time: s1.slots[s1.lastIdx], date: s1.date, price: s1.lastClose, pct: s1.lastPct, avg: s1.avg[s1.lastIdx] != null && s1.pre > 0 ? s1.pre * (1 + s1.avg[s1.lastIdx] / 100) : null, cumAmt: s1.lastCumAmt }; }
       syncIntraHudAndFoot();
     }
+    kickPrefetch(code, anchor8);
+  }
+  function applyDayStep(code, res, isRepeat) {
+    if (!res.changed) { if (res.atStart && !isRepeat) chrome.showToast('已到最早可查分时交易日', 'warn'); return false; }
+    const nextD = res.intradayDate, anchor8 = nextD || res.resolvedDate, dc = intradayChart?.getDayCount?.() || 1;
+    if (dc > 1 && tape.hasWindow(code, anchor8, dc)) { commitDayAnchor(code, nextD, anchor8, tape.getDay(code, anchor8)); return true; }
+    if (dc > 1 && dataCache?.getIntradayMulti) {
+      stepInFlight = true;
+      const fail = () => { commitDayAnchor(code, nextD, anchor8, null); loadCurrent({ force: false, keepDayCount: true }); };
+      dataCache.getIntradayMulti(code, 10, { end: anchor8, scope: 'step_multi' }).then((md) => {
+        if (destroyed || stNow().code !== code) return;
+        tape.mergeTape(code, md, { end: anchor8, askDays: 10 });
+        const hit = tape.getDay(code, anchor8); if (hit) commitDayAnchor(code, nextD, anchor8, hit); else fail();
+      }).catch((err) => { if (err?.name !== 'AbortError' && !destroyed && stNow().code === code) fail(); }).finally(() => { stepInFlight = false; });
+      return true;
+    }
+    commitDayAnchor(code, nextD, anchor8, tape.getDay(code, anchor8));
     if (dayStepTimer) { clearTimeout(dayStepTimer); dayStepTimer = 0; }
-    if (isRepeat) dayStepTimer = setTimeout(() => { dayStepTimer = 0; if (!destroyed) loadCurrent({ force: false, keepDayCount: true }); }, 45); else loadCurrent({ force: false, keepDayCount: true });
+    if (isRepeat) dayStepTimer = setTimeout(() => { dayStepTimer = 0; if (!destroyed) loadCurrent({ force: false, keepDayCount: true }); }, 60); else loadCurrent({ force: false, keepDayCount: true });
     return true;
   }
   function stepIntradayDay(delta, isRepeat) {
     const st = stNow();
-    if (destroyed || !st.open || !st.code || st.isTi || customDrawerCfg || blindMaskOn) return false;
+    if (destroyed || !st.open || !st.code || st.isTi || customDrawerCfg || blindMaskOn || stepInFlight || (isRepeat && Date.now() - lastStepTs < 180)) return false;
     const code = st.code, curAnchor = st.intradayDate || normD8(lastIntraPayload?.date) || null, res = stepTradingDay(tape.getKnownCal(code, lastIntraPayload?.date), curAnchor, delta);
     if (!res.changed && delta < 0 && !tape.hasFullCal(code) && dataCache?.getCandle) {
-      tape.ensureCal(code, lastIntraPayload?.date).then((full) => { if (!destroyed && stNow().code === code) applyDayStep(code, stepTradingDay(full, stNow().intradayDate || normD8(lastIntraPayload?.date) || null, delta), isRepeat); });
+      stepInFlight = true;
+      tape.ensureCal(code, lastIntraPayload?.date).then((full) => { stepInFlight = false; if (!destroyed && stNow().code === code) applyDayStep(code, stepTradingDay(full, stNow().intradayDate || normD8(lastIntraPayload?.date) || null, delta), isRepeat); }).catch(() => { stepInFlight = false; });
       return true;
     }
     return applyDayStep(code, res, isRepeat);
@@ -292,14 +289,14 @@ export function createKlineHost(store, dataCache, opts) {
     },
     onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && hit.kind === 'cost')),
     onCostLinePointerDown: (ev) => overlayDrag?.beginCostDragFromLine?.('intraday', ev) || false,
-    onDayCountChange: (_dc, ser) => { const st = stNow(); if (!st.isTi) syncIntradayOverlays(st.code, _dc > 1, loadSeq); syncIntraHudAndFoot(ser); },
+    onDayCountChange: (_dc, ser) => { const st = stNow(); if (!st.isTi) { syncIntradayOverlays(st.code, _dc > 1, loadSeq); if (_dc === 1 && lastIntraPayload && !Array.isArray(lastIntraPayload.auction)) loadCurrent({ force: false, soft: true, onlyIntraday: true, keepDayCount: true }); } syncIntraHudAndFoot(ser); },
     onNeedMultiTape: (wantD) => {
       const st = stNow(); if (customDrawerCfg || st.isTi || !dataCache?.getIntradayMulti) return;
       pendingWheelDays = Math.min(10, Math.max(2, Number(wantD) || 2));
       const anchor = st.intradayDate || '', code = st.code;
       dataCache.getIntradayMulti(code, 10, { end: anchor || undefined, scope: 'main_multi' }).then((md) => {
         if (destroyed || stNow().code !== code) return;
-        tape.mergeTape(code, md); intradayChart.setMultiTape(tape.sliceForAnchor(code, anchor));
+        tape.mergeTape(code, md, { end: anchor || undefined, askDays: 10 }); syncTapeToChart(code, anchor); kickPrefetch(code, anchor || lastIntraPayload?.date || '');
         if (pendingWheelDays > 1) { const t = Math.min(pendingWheelDays, intradayChart.getMaxDays()); pendingWheelDays = 0; if (t > 1) intradayChart.setDayCount(t); }
       }).catch(() => {});
     },
@@ -345,7 +342,7 @@ export function createKlineHost(store, dataCache, opts) {
     const st = stNow();
     if (data?.period_unavailable) { if (st.viewMode === 'single') chrome.setNotice('该周期暂不可用', data.unavailable_reason || '暂无数据', '切至日线', () => store.setPeriod('d')); return; }
     if (!Array.isArray(data?.bars) || !data.bars.length) { if (st.viewMode === 'single') chrome.setNotice('暂无 K 线数据', (data && (data.unavailable_reason || data.notice)) || (code + ' 该周期无数据'), period !== 'd' ? '切至日线' : '', () => store.setPeriod('d')); return; }
-    if (period === 'd') tape.recordCal(code, data.bars.map((b) => b?.t8 || b?.t || b?.date));
+    if (period === 'd') tape.recordCal(code, data.bars.map((b) => b?.t8 || b?.t || b?.date), true);
     if (st.viewMode === 'single') chrome.setNotice('', '');
     if (data && data.boards) { lastBoards = data.boards; drawers.overview.setBoards(code, data.boards); renderBoardsNow(); }
     candleChart.setData(data, { code, period, soft: !!(pOpts && pOpts.soft), preserveRange: !!(pOpts && pOpts.preserveRange) });
@@ -388,8 +385,8 @@ export function createKlineHost(store, dataCache, opts) {
       return;
     }
     if (st.viewMode === 'single') chrome.setNotice('', '');
-    const sl = tape.sliceForAnchor(code, st.intradayDate || data.date || ''); if (sl) intradayChart.setMultiTape(sl);
-    intradayChart.setData(data, { showAuction: !isGlobalIndex(code), soft: isSoft, preserveCrosshair: isSoft, keepDayCount: keepDc });
+    const sl = tape.sliceForAnchor(code, st.intradayDate || data.date || '');
+    intradayChart.setData(data, Object.assign({ showAuction: !isGlobalIndex(code), soft: isSoft, preserveCrosshair: isSoft, keepDayCount: keepDc }, sl ? { multiTape: sl } : null));
     const ser = buildIntradayVolSeries(data), isPreOpen = hasAuction && (ser.filled === 0 || (ser.filled <= 2 && ser.maxVol === 0 && ser.maxAmt === 0));
     if (isPreOpen) {
       const a = data.auction[data.auction.length - 1], ap = num(a?.price), apct = (ap > 0 && pre > 0) ? ((ap / pre - 1) * 100) : null;
@@ -465,20 +462,20 @@ export function createKlineHost(store, dataCache, opts) {
         }));
         if (!customDrawerCfg && dataCache?.getIntradayMulti) {
           const sl = tape.sliceForAnchor(code, anchor), needM = !!o.force || (!(o.softLive && !anchor && sl) && (!sl || sl.days.length < 10 || (anchor && sl.end !== normD8(anchor))));
-          if (needM) {
-            dataCache.getIntradayMulti(code, 10, { end: anchor || undefined, scope: 'main_multi', force: !!o.force }).then((md) => {
-              if (destroyed || stNow().code !== code) return;
-              tape.mergeTape(code, md); intradayChart.setMultiTape(tape.sliceForAnchor(code, stNow().intradayDate || lastIntraPayload?.date || ''));
-              if (pendingWheelDays > 1) { const t = Math.min(pendingWheelDays, intradayChart.getMaxDays()); pendingWheelDays = 0; if (t > 1) intradayChart.setDayCount(t); }
-              syncIntraHudAndFoot();
-            }).catch(() => {});
-          } else if (sl) intradayChart.setMultiTape(sl);
+          if (needM) dataCache.getIntradayMulti(code, 10, { end: anchor || undefined, scope: 'main_multi', force: !!o.force }).then((md) => {
+            if (destroyed || stNow().code !== code) return;
+            const curA = stNow().intradayDate || lastIntraPayload?.date || '';
+            tape.mergeTape(code, md, { end: anchor || undefined, askDays: 10 }); syncTapeToChart(code, curA); kickPrefetch(code, curA);
+            if (pendingWheelDays > 1) { const t = Math.min(pendingWheelDays, intradayChart.getMaxDays()); pendingWheelDays = 0; if (t > 1) intradayChart.setDayCount(t); }
+            syncIntraHudAndFoot();
+          }).catch(() => {});
+          else if (sl) { intradayChart.setMultiTape(sl); kickPrefetch(code, anchor || lastIntraPayload?.date || ''); }
           if (!blindMaskOn && (!showCandle || cPeriod !== 'd')) tape.ensureCal(code, lastIntraPayload?.date);
         }
       }
     }
     if (!o.soft && !blindMaskOn) {
-      renderHudScoreChip(chrome.els.candleHudScore, code, dataCache, () => openRightTab('score')); renderHudScoreChip(chrome.els.intraHudScore, code, dataCache, () => openRightTab('score'));
+      chrome.els.intraBoards.hidden = true; chrome.els.intraHudScore.hidden = true; renderHudScoreChip(chrome.els.candleHudScore, code, dataCache, () => openRightTab('score'));
       if (dataCache?.getScore) dataCache.getScore(code, { scope: 'main_aux' }).then((sr) => { if (!destroyed && seq === loadSeq && stNow().code === code) { lastScoreModel = buildScoreModel(code, sr); renderBoardsNow(); } }).catch(() => {});
     }
     await Promise.all(tasks);
@@ -498,16 +495,17 @@ export function createKlineHost(store, dataCache, opts) {
   cleanups.push(bindSimClockRefresh({ win, chrome, dataCache, drawers, stNow, isDestroyed: () => destroyed, loadCurrent, skip: !!customDrawerCfg }));
   cleanups.push(
     store.on('stock:change', () => {
-      dataCache.abortScope('main_cal'); pendingWheelDays = 0; tape.resetTape(stNow().code); intradayChart.setMultiTape(null); intradayChart.setDayCount(1, { silent: true });
+      ['main_cal', 'prefetch_multi', 'step_multi'].forEach((s) => dataCache.abortScope(s)); stepInFlight = false; lastStepTs = 0; pendingWheelDays = 0;
+      tape.resetTape(stNow().code); intradayChart.setMultiTape(null); intradayChart.setDayCount(1, { silent: true });
       lastDefaultCandle = null; lastDefaultIntra = null; curVolDiff = null; lastIntraPayload = null; lastBoards = null; lastScoreModel = null;
-      chrome.els.candleBoards.dataset.expanded = '0'; chrome.els.intraBoards.dataset.expanded = '0'; renderBoardsNow(); chrome.syncAll(); chrome.syncListActive();
+      chrome.els.candleBoards.dataset.expanded = '0'; renderBoardsNow(); chrome.syncAll(); chrome.syncListActive();
       if (!opening && !repeatCoalescing) queueLoad({ force: false, keepDayCount: false });
     }),
     store.on('viewMode', (mode) => {
       indPanel.close();
       if (mode === 'split') { preSplitTab = stNow().rightDrawerTab; if (stNow().rightDrawerTab !== 'overview') store.setRightDrawerTab('overview', { persist: false }); }
       else if (preSplitTab && stNow().rightDrawerTab === 'overview') { store.setRightDrawerTab(preSplitTab, { persist: false }); preSplitTab = null; }
-      candleChart.setAnchorDate(mode === 'split' ? stNow().intradayDate : null); if (!opening && !syncingCmpPeriod) queueLoad({ force: false }); scheduleResize();
+      candleChart.setAnchorDate(mode === 'split' ? stNow().intradayDate : null); if (!opening && !syncingCmpPeriod && !repeatCoalescing) queueLoad({ force: false }); scheduleResize();
     }),
     store.on(['period:change', 'intradayDate', 'splitLayout'], () => {
       if (stNow().period === 't5') { intradayChart.setDayCount(5, { silent: true }); store.set({ period: 't' }); return; }
@@ -543,7 +541,7 @@ export function createKlineHost(store, dataCache, opts) {
     const st = stNow(); if (!st.open || !st.code) return;
     loadCandleOverlays(st.code, isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd'), loadSeq);
     if (!blindMaskOn) {
-      renderHudScoreChip(chrome.els.candleHudScore, st.code, dataCache, () => openRightTab('score')); renderHudScoreChip(chrome.els.intraHudScore, st.code, dataCache, () => openRightTab('score'));
+      chrome.els.intraBoards.hidden = true; chrome.els.intraHudScore.hidden = true; renderHudScoreChip(chrome.els.candleHudScore, st.code, dataCache, () => openRightTab('score'));
       if (dataCache?.getScore) dataCache.getScore(st.code, { scope: 'main_aux' }).then((sr) => { if (!destroyed && stNow().code === st.code) { lastScoreModel = buildScoreModel(st.code, sr); renderBoardsNow(); } }).catch(() => {});
     }
     if (lastDefaultCandle) chrome.renderCandleHud(lastDefaultCandle.bar, lastDefaultCandle.prev, lastDefaultCandle.ind, st.settings);
@@ -560,7 +558,7 @@ export function createKlineHost(store, dataCache, opts) {
   }
   function close() {
     cancelResize(); if (repeatTimer) { clearTimeout(repeatTimer); repeatTimer = 0; } if (dayStepTimer) { clearTimeout(dayStepTimer); dayStepTimer = 0; } if (prefetchTimer) { clearTimeout(prefetchTimer); prefetchTimer = 0; }
-    repeatCoalescing = false; stopLive(); ['main', 'main_multi', 'main_cal', 'main_base', 'main_aux', 'vol_profile', 'more'].forEach((s) => dataCache.abortScope(s));
+    repeatCoalescing = false; stepInFlight = false; lastStepTs = 0; stopLive(); ['main', 'main_multi', 'prefetch_multi', 'step_multi', 'main_cal', 'main_base', 'main_aux', 'vol_profile', 'more'].forEach((s) => dataCache.abortScope(s));
     chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); overlayDrag.cancelAll(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
     if (cmpMounted) { cmpMounted = false; lastCmpListKey = ''; compareView.unmount(); }
     store.close(); if (!embedded) { chrome.root.style.display = 'none'; win?.__v2Overlay?.pop?.('kline'); }
@@ -569,7 +567,7 @@ export function createKlineHost(store, dataCache, opts) {
     const st = stNow(); if (!st.open) return Promise.resolve();
     if (force && typeof force === 'object' && force.soft) { dataCache.invalidateLive?.(st.code); return loadCurrent(Object.assign({ soft: true, softLive: true }, force)); }
     if (st.viewMode === 'compare') return compareView.refresh(!!force);
-    if (force) { dataCache.invalidate(st.code); tape.clearAll(st.code); drawings.clearRange(); }
+    if (force) { ['prefetch_multi', 'step_multi'].forEach((s) => dataCache.abortScope(s)); stepInFlight = false; dataCache.invalidate(st.code); tape.clearAll(st.code); drawings.clearRange(); }
     if (!customDrawerCfg && (st.rightDrawerOpen || st.viewMode === 'split') && drawers[st.rightDrawerTab]) drawers[st.rightDrawerTab].refresh(!!force);
     if (st.leftListOpen) chrome.renderList(!!force);
     return loadCurrent({ force: !!force, keepDayCount: true });

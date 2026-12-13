@@ -297,7 +297,10 @@ const mockCv = {
   }),
 };
 
-// Paint 3-day full-slot tape and verify yellow VWAP stroke breaks with moveTo ('M') at slot 241 and slot 482!
+// Paint 3-day full-slot tape (with vol/macd/kdj sub-panes) and verify:
+// (a) yellow VWAP stroke breaks with moveTo ('M') at slot 241 and slot 482
+// (b) dayDividers [241, 482] draw [5, 4] dashed pal.dim lines (alpha=0.65, width=1.15) spanning from priceRect.y down through ALL sub-panes to H - layout.timeH
+// (c) 2<=days<=4 lunch seams soften to pal.grid (alpha=0.38, solid)
 const fullPts = (base) => slots.map((t, i) => ({ t, close: base + (i / 240), avg: base + (i / 480), volume: 1000, amount: 1000 * base }));
 const tape3Full = {
   session: { slots },
@@ -307,8 +310,20 @@ const tape3Full = {
     { date: '20261211', prev_close: 103, points: fullPts(101) },
   ],
 };
-const r3 = paintIntradayCanvas(mockCv, tape3Full, { palette: pal, width: 820, height: 420 });
+const r3 = paintIntradayCanvas(mockCv, tape3Full, { palette: pal, width: 820, height: 420, subPanes: ['vol', 'macd', 'kdj'] });
 assert.equal(stStack.length, 0);
+const botY3 = 420 - r3.layout.timeH;
+assert.ok(botY3 >= r3.layout.subRects.kdj.y + r3.layout.subRects.kdj.h, 'botY reaches bottom of lowest sub-pane');
+const divStrokes3 = ops.filter((o) => o.op === 'stroke' && o.style === pal.dim && o.dash.length === 2 && o.dash[0] === 5 && o.dash[1] === 4 && Math.abs(o.alpha - 0.65) < 0.02);
+assert.equal(divStrokes3.length, 2, '3D must stroke 2 cross-day [5,4] dashed dividers');
+[241, 482].forEach((slot, idx) => {
+  const p = divStrokes3[idx].path;
+  assert.ok(Math.abs(p[0][1] - r3.layout.slotToX(slot)) < 1e-6, `divider ${idx} X matches slot ${slot}`);
+  assert.equal(p[0][2], r3.layout.priceRect.y, 'divider starts at top of main priceRect');
+  assert.equal(p[1][2], botY3, 'divider spans through all sub-panes down to H - timeH');
+});
+const lunchStrokes3 = ops.filter((o) => o.op === 'stroke' && o.style === pal.grid && o.dash.length === 0 && Math.abs(o.alpha - 0.38) < 0.02);
+assert.equal(lunchStrokes3.length, 3, '3D lunch seams soften to solid pal.grid alpha=0.38');
 const vwapStroke = ops.find((o) => o.op === 'stroke' && o.style === pal.warn && Math.abs(o.alpha - 0.9) < 0.02);
 assert.ok(vwapStroke, 'found yellow VWAP stroke');
 const moveTos = vwapStroke.path.filter((p) => p[0] === 'M').map((p) => p[1]);
@@ -317,8 +332,12 @@ assert.ok(Math.abs(moveTos[1] - r3.layout.slotToX(241)) < 1e-6, 'day 2 starts wi
 assert.ok(Math.abs(moveTos[2] - r3.layout.slotToX(482)) < 1e-6, 'day 3 starts with moveTo at slot 482');
 assert.ok(ops.some((o) => o.op === 'fillText' && o.text === '3日分时 · 双击回1日'), 'multi-day top-right capsule rendered');
 
-// Narrow 10D canvas (width=380 -> mainRect.w < 420 -> mainRect.w/10 < 42) auto-thins MM-DD labels to prevent overlap
-paintIntradayCanvas(mockCv, tape10, { palette: pal, width: 380, height: 300 });
+// Narrow 10D canvas: 9 full-height [5,4] dashed dividers, ZERO lunch seams (days >= 5), and thinned MM-DD labels
+const r10 = paintIntradayCanvas(mockCv, tape10, { palette: pal, width: 380, height: 300, subPanes: ['vol', 'macd'] });
+const divStrokes10 = ops.filter((o) => o.op === 'stroke' && o.style === pal.dim && o.dash.length === 2 && o.dash[0] === 5 && o.dash[1] === 4);
+assert.equal(divStrokes10.length, 9, '10D must stroke 9 cross-day [5,4] dashed dividers');
+assert.equal(divStrokes10[0].path[1][2], 300 - r10.layout.timeH, '10D dividers span through sub-panes to H - timeH');
+assert.equal(ops.filter((o) => o.op === 'stroke' && Math.abs(o.alpha - 0.38) < 0.02).length, 0, 'days>=5 omits intraday lunch vertical lines');
 const mdTextsNarrow = ops.filter((o) => o.op === 'fillText' && /^\\d{2}-\\d{2}$/.test(o.text)).map((o) => o.text);
 assert.ok(mdTextsNarrow.length <= 5 && mdTextsNarrow.includes('12-11'), `narrow 10D must thin MM-DD labels: ${JSON.stringify(mdTextsNarrow)}`);
 
@@ -349,20 +368,20 @@ for (let i = 0; i < 3; i += 1) fire('wheel', { deltaY: 100, clientX: 400, client
 assert.equal(chart.getDayCount(), 4);
 assert.deepEqual(dcChanges, [2, 3, 4]);
 
-// Unzoomed horizontal drag right by 200px steps backward multiple trading days in one continuous gesture while keeping dayCount=4!
-fire('pointerdown', { button: 0, pointerId: 1, clientX: 200, clientY: 180 });
-fire('pointermove', { pointerId: 1, clientX: 310, clientY: 180 });
-fire('pointermove', { pointerId: 1, clientX: 420, clientY: 180 });
-fire('pointerup', { pointerId: 1, clientX: 420, clientY: 180 });
-assert.ok(stepped.length >= 2 && stepped.every((d) => d === -1), `dragging right steps backward continuously: ${JSON.stringify(stepped)}`);
+// Unzoomed horizontal drag right steps 1 trading day per stabilized stepPx (708/4=177px) while keeping dayCount=4!
+fire('pointerdown', { button: 0, pointerId: 1, clientX: 100, clientY: 180 });
+fire('pointermove', { pointerId: 1, clientX: 285, clientY: 180 });
+fire('pointermove', { pointerId: 1, clientX: 470, clientY: 180 });
+fire('pointerup', { pointerId: 1, clientX: 470, clientY: 180 });
+assert.deepEqual(stepped, [-1, -1], `dragging right steps 1 day per move: ${JSON.stringify(stepped)}`);
 assert.equal(chart.getDayCount(), 4, 'day stepping preserves current dayCount');
 
-// Dragging left steps forward (+1)
+// Fast single-frame drag left (-520px in one pointermove) MUST step strictly +1 day (never multi-day jump in 1 frame!)
 stepped.length = 0;
-fire('pointerdown', { button: 0, pointerId: 2, clientX: 500, clientY: 180 });
-fire('pointermove', { pointerId: 2, clientX: 360, clientY: 180 });
-fire('pointerup', { pointerId: 2, clientX: 360, clientY: 180 });
-assert.ok(stepped.length >= 1 && stepped.every((d) => d === 1), `dragging left steps forward: ${JSON.stringify(stepped)}`);
+fire('pointerdown', { button: 0, pointerId: 2, clientX: 640, clientY: 180 });
+fire('pointermove', { pointerId: 2, clientX: 120, clientY: 180 });
+fire('pointerup', { pointerId: 2, clientX: 120, clientY: 180 });
+assert.deepEqual(stepped, [1], `single fast pointermove must step strictly 1 day: ${JSON.stringify(stepped)}`);
 
 // Cost-line drag takes priority over day-step drag
 chart.setDayCount(1);
@@ -491,11 +510,11 @@ const fakeCache = {{
     return {{ ok: true, code, date: d, prev_close: 100 + idx, session: {{ slots }}, points: mkPts(100.5 + idx), auction: [] }};
   }},
   getIntradayMulti: async (code, days, opts) => {{
-    multiCalls.push({{ code, days, end: (opts && opts.end) || '' }});
-    const endD = (opts && opts.end) || calDates[calDates.length - 1];
-    const pool = calDates.filter((d) => d <= endD).slice(-days);
+    const bf = (opts && opts.before) || '', ed = (opts && opts.end) || '';
+    multiCalls.push({{ code, days, end: ed, before: bf, scope: (opts && opts.scope) || '' }});
+    const pool = (bf ? calDates.filter((d) => d < bf) : calDates.filter((d) => d <= (ed || calDates[calDates.length - 1]))).slice(-days);
     return {{
-      ok: true, code, session: {{ slots }}, start: pool[0], end: pool[pool.length - 1],
+      ok: true, code, session: {{ slots }}, start: pool[0] || '', end: pool[pool.length - 1] || '',
       days: pool.map((d) => {{ const idx = calDates.indexOf(d); return {{ date: d, prev_close: 100 + idx, points: mkPts(100.5 + idx) }}; }}),
     }};
   }},
@@ -645,3 +664,212 @@ console.log('V7_SINGLE_BTN_AND_HOTKEY_ZERO_CONFLICT_OK');
     )
     assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
     assert "V7_SINGLE_BTN_AND_HOTKEY_ZERO_CONFLICT_OK" in proc.stdout
+
+
+def test_v8_multiday_atomic_step_prefetch_repeat_throttle_and_clean_hud_jsdom() -> None:
+    """V8 三项精修验证：10日超前预取0ms整窗平移1天(N-1天重叠零塌缩帧) + 未预热跨界stepInFlight原子锁 + ev.repeat 180ms节流 + 分时隐藏板块条与打分芯片。"""
+    node = _node_bin()
+    if not node:
+        pytest.skip("node unavailable")
+    repo = ROOT.parent.parent
+    jsdom_api = repo / "node_modules" / "jsdom" / "lib" / "api.js"
+    if not jsdom_api.is_file():
+        pytest.skip("jsdom unavailable")
+
+    jsdom_url = jsdom_api.as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+const {{ JSDOM }} = await import({json.dumps(jsdom_url)});
+const dom = new JSDOM('<!doctype html><html><head></head><body><div id="mount"></div></body></html>', {{ url: 'http://127.0.0.1:8810/' }});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.HTMLElement = dom.window.HTMLElement;
+globalThis.Element = dom.window.Element;
+globalThis.CustomEvent = dom.window.CustomEvent;
+globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+globalThis.localStorage = dom.window.localStorage;
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+
+const {{ createKlineStore }} = await import('./app/plugins/kline/frontend/v2/store.js?v=0.9.72');
+const {{ createKlineHost }} = await import('./app/plugins/kline/frontend/v2/host.js?v=0.9.72');
+const {{ defaultSlots }} = await import('./app/plugins/kline/frontend/v2/data_cache.js?v=0.9.72');
+
+const slots = defaultSlots();
+const calDates = [
+  '20261109', '20261110', '20261111', '20261112', '20261113',
+  '20261116', '20261117', '20261118', '20261119', '20261120',
+  '20261123', '20261124', '20261125', '20261126', '20261127',
+  '20261130', '20261201', '20261202', '20261203', '20261204',
+  '20261207', '20261208', '20261209', '20261210', '20261211',
+];
+const mkPts = (base) => slots.slice(0, 40).map((t, i) => ({{ t, close: base + i * 0.02, avg: base + i * 0.01, volume: 3000, amount: 300000 }}));
+const fakeCtx = {{
+  globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1, font: '10px sans-serif', textAlign: 'left', textBaseline: 'alphabetic',
+  save() {{}}, restore() {{}}, setTransform() {{}}, clearRect() {{}}, beginPath() {{}}, closePath() {{}},
+  moveTo() {{}}, lineTo() {{}}, quadraticCurveTo() {{}}, rect() {{}}, clip() {{}}, arc() {{}},
+  fill() {{}}, stroke() {{}}, fillRect() {{}}, strokeRect() {{}}, fillText() {{}},
+  measureText: (t) => ({{ width: String(t).length * 6 }}), setLineDash() {{}},
+  createLinearGradient: () => ({{ addColorStop() {{}} }}),
+}};
+dom.window.HTMLCanvasElement.prototype.getContext = function getContext(kind) {{ return kind === '2d' ? fakeCtx : null; }};
+globalThis.fetch = async () => ({{ ok: true, json: async () => ({{ ok: true, plans: [], groups: [], items: [] }}) }});
+
+let holdPrefetch = false;
+let stepDeferred = null;
+const multiLog = [];
+const fakeCache = {{
+  abortScope() {{}}, invalidate() {{}}, invalidateLive() {{}}, prefetchNeighbors() {{}},
+  getCandle: async (code) => ({{
+    code, period: 'd',
+    boards: {{ industry_detail: [{{ code: '880471', name: '酿酒行业' }}], concept_detail: [{{ code: '885555', name: '核心资产' }}] }},
+    bars: calDates.map((d, i) => ({{ t: d, t8: d, o: 100 + i, h: 102 + i, l: 99 + i, c: 101 + i, v: 10000, amount: 1e6 }})),
+  }}),
+  getIntraday: async (code, opts) => {{
+    const d = (opts && opts.date) || calDates[calDates.length - 1];
+    const idx = Math.max(0, calDates.indexOf(d));
+    return {{ ok: true, code, date: d, prev_close: 100 + idx, session: {{ slots }}, points: mkPts(100.5 + idx), auction: [] }};
+  }},
+  getIntradayMulti: (code, days, opts) => {{
+    const o = opts || {{}}, bf = o.before || '', ed = o.end || '', sc = o.scope || '';
+    multiLog.push({{ code, days, before: bf, end: ed, scope: sc }});
+    if (sc === 'prefetch_multi' && holdPrefetch) return new Promise(() => {{}});
+    const pool = (bf ? calDates.filter((d) => d < bf) : calDates.filter((d) => d <= (ed || calDates[calDates.length - 1]))).slice(-days);
+    const payload = {{
+      ok: true, code, session: {{ slots }}, start: pool[0] || '', end: pool[pool.length - 1] || '',
+      days: pool.map((d) => {{ const idx = calDates.indexOf(d); return {{ date: d, prev_close: 100 + idx, points: mkPts(100.5 + idx) }}; }}),
+    }};
+    if (sc === 'step_multi' && stepDeferred) {{
+      const waiter = stepDeferred;
+      return waiter.promise.then(() => payload);
+    }}
+    return Promise.resolve(payload);
+  }},
+  getVolBaseline: async () => null, getTrades: async () => [], getXdxr: async () => [], getQuote5: async () => null,
+  getScore: async () => ({{
+    available: true,
+    hit: ['600519', '贵州茅台', [['good', '趋势强']], [], '', 78.5, 'A'],
+    card: null, asof: '20261211',
+  }}),
+}};
+
+const store = createKlineStore({{ storage: {{ getItem: () => null, setItem: () => {{}} }}, remoteSync: false }});
+const host = createKlineHost(store, fakeCache, {{ doc: document, embedded: true, container: document.getElementById('mount') }});
+const els = host.getChrome().els;
+
+// 1. CSS & HUD clean space check: intraday hides boards & v6 score across ALL views; daily candle shows both!
+const cssTxt = document.getElementById('kline-v2-css')?.textContent || '';
+assert.ok(cssTxt.includes('.klv2 .klv2-intraday-pane .klv2-hud-boards{{display:none}}'), 'CSS hides intraBoards in all views');
+assert.ok(cssTxt.includes('.klv2 .klv2-intraday-pane .klv2-hud-score{{display:none}}'), 'CSS hides intraHudScore in all views');
+
+host.open({{ code: '600519.SH', name: '贵州茅台', period: 'd' }});
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(els.candleBoards.hidden, false, '日线正常显示板块详情条');
+assert.ok(els.candleBoards.textContent.includes('酿酒行业'));
+assert.equal(els.candleHudScore.hidden, false, '日线正常显示 v6 个股打分胶囊');
+assert.ok(els.candleHudScore.textContent.includes('78.5'));
+assert.equal(els.intraBoards.hidden, true, '分时板块条恒隐藏');
+assert.equal(els.intraHudScore.hidden, true, '分时打分胶囊恒隐藏');
+
+// Switch to Intraday ('t') and expand to 10日分时
+store.setPeriod('t');
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(els.intraBoards.hidden, true, '单图分时下 intraBoards 恒隐藏');
+assert.equal(els.intraHudScore.hidden, true, '单图分时下 intraHudScore 恒隐藏');
+assert.equal(els.intraHudLine1.hidden, false, '分时保留1行报价盘口');
+
+// Verify background prefetch_multi already ran for before='20261130' (earliest of initial 10D [20261130..20261211])
+assert.ok(multiLog.some((c) => c.scope === 'prefetch_multi' && c.before === '20261130'), `expected prefetch_multi before=20261130: ${{JSON.stringify(multiLog)}}`);
+
+const chart = host.getIntradayChart();
+chart.setDayCount(10);
+assert.deepEqual(chart.getActiveSeries().dayDates, calDates.slice(15, 25));
+
+// 2. Step ArrowLeft 6 times in 10日分时: EVERY step shifts strictly 1 trading day with 9 overlapping days & ZERO 10->9->10 collapse!
+const fireKey = (key, repeat = false) => {{
+  const ev = new dom.window.KeyboardEvent('keydown', {{ key, repeat, bubbles: true, cancelable: true }});
+  document.body.dispatchEvent(ev);
+  return ev;
+}};
+let prevWindow = chart.getActiveSeries().dayDates.slice();
+for (let step = 1; step <= 6; step += 1) {{
+  fireKey('ArrowLeft', false);
+  const curWindow = chart.getActiveSeries().dayDates.slice();
+  assert.equal(curWindow.length, 10, `step ${{step}} must immediately render full 10 days (zero 9-day collapsed frame)`);
+  assert.deepEqual(curWindow, calDates.slice(15 - step, 25 - step), `step ${{step}} shifts window strictly by -1 trading day`);
+  assert.deepEqual(curWindow.slice(1), prevWindow.slice(0, 9), `step ${{step}} overlaps 9 consecutive days seamlessly`);
+  prevWindow = curWindow;
+}}
+// Reaching index 9..18 (within <=4 days of earliest prefetched 20261116) triggers next prefetch_multi before='20261116'
+await new Promise((r) => setTimeout(r, 20));
+assert.ok(multiLog.some((c) => c.scope === 'prefetch_multi' && c.before === '20261116'), 'approaching left buffer edge prefetches next 10 older days');
+
+// 3. ev.repeat === true high-frequency key-hold throttle (>= 180ms, zero runaway multi-day jump)
+const beforeRepeatAnchor = store.get().intradayDate; // calDates[18] = '20261203'
+assert.equal(beforeRepeatAnchor, '20261203');
+// Immediate repeat events within <180ms of last step are throttled!
+for (let i = 0; i < 5; i += 1) fireKey('ArrowRight', true);
+assert.equal(store.get().intradayDate, '20261203', 'burst ev.repeat within 180ms must not advance');
+await new Promise((r) => setTimeout(r, 195));
+fireKey('ArrowRight', true);
+assert.equal(store.get().intradayDate, '20261204', 'ev.repeat after >=180ms advances strictly +1 trading day');
+assert.deepEqual(chart.getActiveSeries().dayDates, calDates.slice(10, 20), 'ArrowRight shifts 10D window forward +1 day with 9-day overlap');
+// Immediate burst right after that repeat step is also throttled
+fireKey('ArrowRight', true);
+fireKey('ArrowRight', true);
+assert.equal(store.get().intradayDate, '20261204', 'subsequent burst within 180ms stays locked at +1 day');
+
+// Split view also keeps intraBoards & intraHudScore hidden while candleBoards & candleHudScore stay visible
+store.setViewMode('split');
+await new Promise((r) => setTimeout(r, 30));
+assert.equal(els.intraBoards.hidden, true, '分屏下 intraBoards 恒隐藏');
+assert.equal(els.intraHudScore.hidden, true, '分屏下 intraHudScore 恒隐藏');
+assert.equal(els.candleBoards.hidden, false, '分屏K线窗保留 candleBoards');
+assert.equal(els.candleHudScore.hidden, false, '分屏K线窗保留 candleHudScore');
+store.setViewMode('single');
+await new Promise((r) => setTimeout(r, 25));
+
+// 4. Unprefetched cold cross-boundary: step_multi atomic lock (zero 9-day intermediate frame & zero accumulated jumps while in-flight)
+holdPrefetch = true;
+let releaseStep = null;
+stepDeferred = {{ promise: new Promise((res) => {{ releaseStep = res; }}) }};
+store.switchStock('000001.SZ', '平安银行');
+await new Promise((r) => setTimeout(r, 35));
+chart.setDayCount(10);
+// For 000001.SZ, holdPrefetch=true prevented prefetch_multi from completing, so tapeMap ONLY has latest 10 days [calDates[15]..calDates[24]]!
+assert.deepEqual(chart.getActiveSeries().dayDates, calDates.slice(15, 25));
+
+// Press ArrowLeft once -> triggers step_multi (deferred), plus 3 rapid extra ArrowLeft taps while stepInFlight=true!
+fireKey('ArrowLeft', false);
+fireKey('ArrowLeft', false);
+fireKey('ArrowLeft', false);
+fireKey('ArrowLeft', true);
+// While step_multi is in flight: NO 9-day collapsed frame, window stays cleanly at [15..24], intradayDate not prematurely mutated!
+assert.equal(chart.getActiveSeries().dayDates.length, 10, 'must NEVER paint a 9-day stretched frame while step_multi is in flight');
+assert.deepEqual(chart.getActiveSeries().dayDates, calDates.slice(15, 25));
+assert.equal(store.get().intradayDate, null);
+
+// Resolve step_multi -> atomically commits strictly 1 day shift to [14..23] (20261210), ignoring the 3 in-flight extra presses!
+stepDeferred = null;
+releaseStep();
+await new Promise((r) => setTimeout(r, 25));
+assert.equal(store.get().intradayDate, '20261210', 'cold step_multi commits strictly -1 trading day without accumulating in-flight presses');
+assert.deepEqual(chart.getActiveSeries().dayDates, calDates.slice(14, 24), '10D window shifts atomically from [15..24] to [14..23] with 9-day overlap');
+assert.equal(els.intraBoards.hidden, true);
+assert.equal(els.intraHudScore.hidden, true);
+
+host.destroy();
+console.log('V8_INTRADAY_POLISH_ALL_OK');
+""".strip()
+
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
+    assert "V8_INTRADAY_POLISH_ALL_OK" in proc.stdout

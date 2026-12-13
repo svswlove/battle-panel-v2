@@ -206,13 +206,16 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   const isCnSession = !series.times.length || series.times[0] === '09:30';
   ctx.save(); ctx.strokeStyle = pal.grid; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i += 1) line(ctx, pr.x, pr.y + (pr.h * i) / 4, pr.x + pr.w, pr.y + (pr.h * i) / 4);
-  if (isZoomed) {
-    (zoomTicks || []).forEach(([s]) => { if (s >= layout.viewStart && s <= layout.viewEnd) line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h); });
-    withCanvasAlpha(ctx, 0.78, () => { ctx.strokeStyle = pal.line; layout.dayDividers.forEach((idx) => { if (idx >= layout.viewStart && idx <= layout.viewEnd) line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h); }); });
-    if (isCnSession) withCanvasAlpha(ctx, 0.55, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => { if (idx >= layout.viewStart && idx <= layout.viewEnd) line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h); }); });
-  } else {
-    (singleTicks ? singleTicks.map((t) => t[0]) : layout.dayDividers).forEach((s) => line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h));
-    if (isCnSession) withCanvasAlpha(ctx, 0.65, () => { ctx.strokeStyle = pal.line; layout.lunchIndices.forEach((idx) => line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h)); });
+  if (isZoomed) (zoomTicks || []).forEach(([s]) => { if (s >= layout.viewStart && s <= layout.viewEnd && !layout.dayDividers.includes(s)) line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h); });
+  else if (series.days === 1) (singleTicks || []).forEach(([s]) => line(ctx, layout.slotToX(s), pr.y, layout.slotToX(s), pr.y + pr.h));
+  if (isCnSession && series.days < 5) {
+    const lAlpha = series.days === 1 ? (isZoomed ? 0.55 : 0.65) : 0.38, lCol = series.days === 1 ? pal.line : pal.grid;
+    withCanvasAlpha(ctx, lAlpha, () => { ctx.strokeStyle = lCol; layout.lunchIndices.forEach((idx) => { if (idx >= layout.viewStart && idx <= layout.viewEnd) line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), pr.y + pr.h); }); });
+  }
+  if (series.days > 1) {
+    const botY = H - layout.timeH; ctx.setLineDash([5, 4]);
+    withCanvasAlpha(ctx, 0.65, () => { ctx.strokeStyle = pal.dim; ctx.lineWidth = 1.15; layout.dayDividers.forEach((idx) => { if (idx >= layout.viewStart && idx <= layout.viewEnd) line(ctx, layout.slotToX(idx), pr.y, layout.slotToX(idx), botY); }); });
+    ctx.setLineDash([]);
   }
   ctx.restore();
 
@@ -421,10 +424,9 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
       } else if (dragPan.mode === 'day' && lay && dx !== 0) {
         dragPan.accX += dx;
         if (!dragPan.moved && Math.abs(dragPan.accX) >= 4) { dragPan.moved = true; syncCursor(x, y); }
-        const effD = Math.max(1, (ser && ser.days) || dayCount || 1), stepPx = Math.max(44, Math.min(96, lay.mainRect.w / Math.max(3, effD + 2)));
-        let guard = 0;
-        while (dragPan && dragPan.accX >= stepPx && guard < 10) { dragPan.accX -= stepPx; guard += 1; cb.onStepDay?.(-1); }
-        while (dragPan && dragPan.accX <= -stepPx && guard < 10) { dragPan.accX += stepPx; guard += 1; cb.onStepDay?.(1); }
+        const effD = Math.max(1, (ser && ser.days) || dayCount || 1), stepPx = Math.max(88, Math.min(180, lay.mainRect.w / Math.max(2, Math.min(effD, 5))));
+        if (dragPan.accX >= stepPx) { dragPan.accX = Math.min(stepPx * 0.35, dragPan.accX - stepPx); cb.onStepDay?.(-1); }
+        else if (dragPan.accX <= -stepPx) { dragPan.accX = Math.max(-stepPx * 0.35, dragPan.accX + stepPx); cb.onStepDay?.(1); }
       }
       emitCross(x, y); return;
     }
@@ -510,7 +512,8 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
   return {
     setData(payload, opts) {
       const o = opts || {}; curPayload = payload; curOpts = Object.assign({}, curOpts, { emptyTitle: '', emptyText: '' }, o);
-      if (multiTape) multiTape = syncMultiTapeWithLive(multiTape, payload);
+      if (o.multiTape !== undefined) multiTape = (o.multiTape && Array.isArray(o.multiTape.days)) ? syncMultiTapeWithLive(o.multiTape, payload) : null;
+      else if (multiTape) multiTape = syncMultiTapeWithLive(multiTape, payload);
       if (o.dayCount != null) dayCount = Math.max(1, Math.min(10, Math.round(Number(o.dayCount) || 1)));
       if (!(o.soft || o.preserveCrosshair)) { curCross = null; zoomView = null; wheelAcc = 0; if (!o.keepDayCount && o.dayCount == null) dayCount = 1; if (!(o.keepDayCount && dragPan && dragPan.mode === 'day')) dragPan = null; }
       repaint();
