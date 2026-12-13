@@ -68,10 +68,10 @@ export function createDefaultMain() {
 }
 export function createDefaultSub() {
   return {
-    amount: true, amv: true, kdj: true, brick: true, macd: true, mf: false, mfLookback: 20,
+    amount: true, amv: false, kdj: true, brick: false, macd: true, mf: false, mfLookback: 20,
     rsi: { enabled: false, lines: [{ label: 'RSI6', period: 6, color: 'var(--signal-main)', visible: true }, { label: 'RSI12', period: 12, color: 'var(--accent)', visible: true }, { label: 'RSI24', period: 24, color: 'var(--warn)', visible: true }] },
     kdjP: { rsv: 9, short: 3, long: 21 }, macdP: { fast: 12, slow: 26, signal: 9 },
-    amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: SUB_KEYS.slice(),
+    amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: ['amount', 'macd', 'kdj', 'amv', 'brick', 'rsi'],
   };
 }
 export function createDefaultSettings() {

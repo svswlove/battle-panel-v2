@@ -293,7 +293,8 @@ export function createToolbarRenderer({
     const sigs = ((d.group_sigs || {})[S.group]) || [];
     const sigSel = P.sigs && P.sigs[S.group];
     const sigPart = Array.isArray(sigSel) && sigs.length > 1 && sigSel.length < sigs.length;
-    const gf = ((d.group_filters || {})[S.group]) || [];
+    const rawGf = (d.group_filters || {})[S.group];
+    const gf = Array.isArray(rawGf) ? rawGf : [];
     const mlKey = P.mainline || 'off';
     const gfVal = S.gradeFilter || '';
     const mNow = maOf(S.group);

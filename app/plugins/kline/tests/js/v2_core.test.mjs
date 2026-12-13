@@ -461,6 +461,13 @@ test('data_cache: LRU eviction, include_mf=0, in-flight dedup, SWR, and AbortCon
   assert.deepEqual(stUx.get().settings.tools.intradaySub, ['vol']);
   assert.deepEqual(stUx.get().settings.tools.intradaySubOrder, ['vol', 'macd', 'kdj']);
   assert.equal(stUx.get().settings.tools.splitDateLock, false);
+  assert.equal(stUx.get().settings.sub.amount, true);
+  assert.equal(stUx.get().settings.sub.macd, true);
+  assert.equal(stUx.get().settings.sub.kdj, true);
+  assert.equal(stUx.get().settings.sub.amv, false);
+  assert.equal(stUx.get().settings.sub.brick, false);
+  assert.equal(stUx.get().settings.sub.rsi.enabled, false);
+  assert.deepEqual(stUx.get().settings.sub.paneOrder.slice(0, 3), ['amount', 'macd', 'kdj']);
   assert.equal(stUx.get().rightDrawerTab, 'score');
   assert.equal(stUx.setRightDrawerTab('overview'), true);
   assert.equal(stUx.get().rightDrawerTab, 'overview');
