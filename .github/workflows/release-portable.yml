@@ -62,6 +62,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install pyarrow
 
       - name: Gate 1 - pytest (app & tools)
         shell: pwsh
