@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.core.contract import get_sim_context, is_replay
 from app.shared.live_overlay import (
     build_quote_index,
     get_live_snapshot,
@@ -39,13 +40,53 @@ SELECTION_SKELETON: Dict[str, Any] = {
 }
 
 
+def _is_replay_ctx(ctx: Any) -> bool:
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
+def _effective_now(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> datetime:
+    if _is_replay_ctx(ctx):
+        sim = getattr(ctx, "sim", None)
+        fn = getattr(sim, "effective_now", None) if sim is not None else None
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            sc = get_sim_context()
+            d8 = str(getattr(sc, "as_of_date", "") or "")
+            hms = str(getattr(sc, "as_of_time", "") or "15:00:00")
+            if len(d8) == 8 and d8.isdigit():
+                return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except Exception:  # noqa: BLE001
+            pass
+    return now_fn() if callable(now_fn) else datetime.now()
+
+
+def _effective_now_str(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> str:
+    if _is_replay_ctx(ctx):
+        return _effective_now(ctx, now_fn).strftime("%Y-%m-%d %H:%M:%S")
+    return _now()
+
+
 def _vol_avg20(ctx: Any, glbs: List[str]) -> Dict[str, float]:
-    day = datetime.now().strftime("%Y%m%d")
-    cache = _VOL20_CACHE
-    if cache.get("day") != day:
-        cache["day"] = day
-        cache["map"] = {}
-    book: Dict[str, Any] = cache["map"]
+    replay = _is_replay_ctx(ctx)
+    day = _effective_now(ctx).strftime("%Y%m%d")
+    if replay:
+        book: Dict[str, Any] = {}
+    else:
+        cache = _VOL20_CACHE
+        if cache.get("day") != day:
+            cache["day"] = day
+            cache["map"] = {}
+        book = cache["map"]
     out: Dict[str, float] = {}
     for g in glbs:
         if g in book:
@@ -136,7 +177,9 @@ def _norm_date8(value: Any) -> str:
 
 
 def _cached_vol_avg20(ctx: Any, code: Any, today8: str) -> Optional[float]:
-    """仅查当日内存 `_VOL20_CACHE`，绝不触发串行 `daily_bars` RPC。"""
+    """仅查当日内存 `_VOL20_CACHE`，绝不触发串行 `daily_bars` RPC；回放态旁路全局缓存防串台。"""
+    if _is_replay_ctx(ctx):
+        return None
     if not today8 or _VOL20_CACHE.get("day") != today8:
         return None
     book = _VOL20_CACHE.get("map")
@@ -214,6 +257,24 @@ def _quote_pct(q: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def _collect_group_codes(out: Dict[str, Any], limit: int = 300) -> List[str]:
+    codes: List[str] = []
+    seen: set[str] = set()
+    for g in (out.get("groups") or ()):
+        if not isinstance(g, dict):
+            continue
+        for r in (g.get("rows") or ()):
+            if not isinstance(r, dict):
+                continue
+            c = str(r.get("code") or r.get("ts_code") or r.get("code6") or "").strip()
+            if c and c not in seen:
+                seen.add(c)
+                codes.append(c)
+                if len(codes) >= limit:
+                    return codes
+    return codes
+
+
 def _overlay_stock_rows(
     ctx: Any,
     out: Dict[str, Any],
@@ -224,11 +285,27 @@ def _overlay_stock_rows(
     """统一双阶段叠加：盘中/盘后过渡全量覆盖 pct + pct_5m；固化/休市保留固化 pct 并附尾盘 pct_5m。"""
     doc_date8 = _norm_date8(doc_date)
     today8 = cur_now.strftime("%Y%m%d")
-    use_live, phase = should_overlay(ctx, doc_date, now=cur_now)
+    replay = _is_replay_ctx(ctx)
     meta = dict(out.get("meta") or {})
+    if replay:
+        is_post = (cur_now.hour * 60 + cur_now.minute) >= 15 * 60
+        phase = "post_close" if is_post else "intraday"
+        if meta.get("live_pct_applied"):
+            meta["live_phase"] = phase
+            meta.setdefault("live_asof", cur_now.strftime("%Y-%m-%d %H:%M:%S"))
+            meta.setdefault("live_trade_date", today8)
+            meta["frozen_close"] = is_post
+            out["meta"] = meta
+            return out
+        use_live = True
+    else:
+        use_live, phase = should_overlay(ctx, doc_date, now=cur_now)
 
     if use_live:
-        lsnap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=1.5, now=cur_now)
+        snap_codes = _collect_group_codes(out) if replay else None
+        lsnap = get_live_snapshot(
+            ctx, codes=snap_codes, include_etf=False, allow_fetch=True, wait_s=1.5, now=cur_now,
+        )
         q_idx = build_quote_index(lsnap.get("quotes") or {})
         snap_d8 = _norm_date8(lsnap.get("trade_date"))
         valid_live = bool(q_idx) and bool(snap_d8) and (
@@ -344,7 +421,7 @@ def _live_doc(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Opti
     meta = doc.get("meta") or {}
     if str(meta.get("mode") or "") != "intraday":
         return None
-    cur_now = now_fn() if callable(now_fn) else datetime.now()
+    cur_now = _effective_now(ctx, now_fn)
     today = cur_now.strftime("%Y-%m-%d")
     trade = str(meta.get("trade_date") or doc.get("date") or "")
     return doc if trade == today else None
@@ -393,36 +470,38 @@ def _attach_true_clusters(ctx: Any, out: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
-    cur_now = now_fn() if callable(now_fn) else datetime.now()
+    replay = _is_replay_ctx(ctx)
+    cur_now = _effective_now(ctx, now_fn)
+    eff_now_fn = (lambda: cur_now) if replay else now_fn
     snap = _panel(ctx, "selection_latest")
-    live = _live_doc(ctx, now_fn=now_fn)
-    snap_date0 = _pool._dash_date(str((snap or {}).get("date") or ""), now_fn=now_fn) if isinstance(snap, dict) else ""
+    live = _live_doc(ctx, now_fn=eff_now_fn)
+    snap_date0 = _pool._dash_date(str((snap or {}).get("date") or ""), now_fn=eff_now_fn) if isinstance(snap, dict) else ""
     today0 = cur_now.strftime("%Y-%m-%d")
     if live is not None and snap_date0 < today0:
         out = dict(live)
         sig = str((live.get("meta") or {}).get("signal_date")
                   or (live.get("asof") or {}).get("signal_date") or live.get("date") or "")
-        out["pool"] = _pool.build_selection_pool(ctx, "", today=sig, now_fn=now_fn)
+        out["pool"] = _pool.build_selection_pool(ctx, "", today=sig, now_fn=eff_now_fn)
         out["freshness"] = _live_freshness(live)
         out["mode"] = "intraday"
         return _attach_true_clusters(ctx, _overlay_stock_rows(ctx, out, doc_date=snap_date0, cur_now=cur_now))
     if not isinstance(snap, dict) or not snap.get("groups"):
         out = copy.deepcopy(SELECTION_SKELETON)
-        out["meta"]["generated_at"] = _now()
+        out["meta"]["generated_at"] = _effective_now_str(ctx, now_fn)
         out["meta"]["source"] = "server:selection:missing_snapshot"
         out["error"] = ("快照未生成：selection_latest.json 不可读（文件缺失/JSON 损坏/groups 为空）。"
                         "请跑 engine/collectors/selection_snapshot_builder.py"
                         "（盘后链 selectionsnap 步会自动产）")
         out["warnings"] = ["snapshot_missing"]
         out["score_warn"] = ["snapshot_missing"]
-        out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=now_fn)
+        out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=eff_now_fn)
         out["freshness"] = _freshness(snap if isinstance(snap, dict) else {}, now=cur_now)
         return out
     out = dict(snap)
     snap_signal = (snap.get("meta") or {}).get("signal_date") or snap.get("date") or ""
-    out["pool"] = _pool.build_selection_pool(ctx, "", today=snap_signal, now_fn=now_fn)
+    out["pool"] = _pool.build_selection_pool(ctx, "", today=snap_signal, now_fn=eff_now_fn)
     out["freshness"] = _freshness(snap, now=cur_now)
-    out["mode"] = "postclose"
+    out["mode"] = "intraday" if (replay and str(snap.get("mode") or "") == "intraday") else "postclose"
     doc_date = snap.get("date") or (snap.get("meta") or {}).get("trade_date") or ""
     return _attach_true_clusters(ctx, _overlay_stock_rows(ctx, out, doc_date=doc_date, cur_now=cur_now))
 
@@ -485,22 +564,35 @@ def build_selection_etf(ctx: Any, now_fn: Optional[Callable[[], datetime]] = Non
                 "error": "ETF 快照未生成：etf_snapshot_latest.json 不可读（文件缺失/损坏/rows 为空）。"
                          "盘后链 etf_snapshot 步会自动产（engine/collectors/etf_snapshot.py）",
                 "source": "panel:etf_snapshot:missing"}
-    cur_now = now_fn() if callable(now_fn) else datetime.now()
+    replay = _is_replay_ctx(ctx)
+    cur_now = _effective_now(ctx, now_fn)
     doc_date = snap.get("date") or (snap.get("meta") or {}).get("date") or ""
     doc_date8 = _norm_date8(doc_date)
     today8 = cur_now.strftime("%Y%m%d")
-    use_live, phase = should_overlay(ctx, doc_date, now=cur_now)
+    snap_meta = snap.get("meta") if isinstance(snap.get("meta"), dict) else {}
+    replay_pre_applied = replay and bool(snap_meta.get("live_pct_applied"))
+    if replay:
+        is_post = (cur_now.hour * 60 + cur_now.minute) >= 15 * 60
+        phase = "post_close" if is_post else "intraday"
+        use_live = not replay_pre_applied
+    else:
+        use_live, phase = should_overlay(ctx, doc_date, now=cur_now)
 
     apply_live = False
     attach_p5_only = False
     matched_disk = False
-    frozen = False
+    frozen = bool(snap_meta.get("frozen_close")) if replay_pre_applied else False
     em: Optional[int] = None
     lsnap: Dict[str, Any] = {}
     q_idx: Dict[str, Dict[str, Any]] = {}
 
-    if use_live:
-        lsnap = get_live_snapshot(ctx, include_etf=True, allow_fetch=True, wait_s=1.5, now=cur_now)
+    if replay_pre_applied:
+        apply_live = False
+    elif use_live:
+        etf_codes = [c for _, c in (_etf_code(r.get("code")) for r in snap["rows"] if isinstance(r, dict)) if c][:250] if replay else None
+        lsnap = get_live_snapshot(
+            ctx, codes=etf_codes, include_etf=True, allow_fetch=True, wait_s=1.5, now=cur_now,
+        )
         q_idx = build_quote_index(lsnap.get("quotes") or {})
         snap_d8 = _norm_date8(lsnap.get("trade_date"))
         apply_live = bool(q_idx) and bool(snap_d8) and (
@@ -538,11 +630,22 @@ def build_selection_etf(ctx: Any, now_fn: Optional[Callable[[], datetime]] = Non
             row[k] = r.get(k)
         if "close" in r:
             row["close"] = r.get("close")
-        row["pct_5m"] = None
+        p5_init = _as_float(r.get("pct_5m"))
+        row["pct_5m"] = round(p5_init, 2) if p5_init is not None else None
         amt = r.get("amount")
-        row["amount_yi"] = round(float(amt) / 1e8, 2) if _finite(amt) else None
+        if _finite(amt):
+            row["amount_yi"] = round(float(amt) / 1e8, 2)
+        elif _finite(r.get("amount_yi")):
+            row["amount_yi"] = round(float(r["amount_yi"]), 2)
+        else:
+            row["amount_yi"] = None
         t30 = r.get("tail30_ratio")
-        row["tail30"] = round(float(t30) * 100, 1) if _finite(t30) else None
+        if _finite(t30):
+            row["tail30"] = round(float(t30) * 100, 1)
+        elif _finite(r.get("tail30")):
+            row["tail30"] = round(float(r["tail30"]), 1)
+        else:
+            row["tail30"] = None
 
         if apply_live or attach_p5_only:
             q = lookup_quote(q_idx, ts)
@@ -576,17 +679,25 @@ def build_selection_etf(ctx: Any, now_fn: Optional[Callable[[], datetime]] = Non
                 m["desc"] = "ETF（同个股公式）：" + (m.get("desc") or m.get("label") or s)
                 _bd.append(m)
             row["badges"] = _bd
+        elif isinstance(r.get("badges"), list) and r.get("badges"):
+            row["badges"] = r["badges"]
         out_rows.append(row)
         cat = str(r.get("cat") or "未分类")
         by_cat[cat] = by_cat.get(cat, 0) + 1
     out_rows.sort(key=lambda x: (-(x.get("amount_yi") or -1.0), x["code6"]))
     cats = [{"key": k, "n": v} for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])]
-    meta = dict(snap.get("meta") or {})
+    meta = dict(snap_meta)
     meta["live_phase"] = phase
-    meta["live_asof"] = lsnap.get("asof") if (apply_live or matched_disk) else None
-    meta["live_trade_date"] = lsnap.get("trade_date") if (apply_live or matched_disk) else None
-    meta["live_pct_applied"] = bool(apply_live)
-    meta["frozen_close"] = frozen
+    if replay_pre_applied:
+        meta.setdefault("live_asof", cur_now.strftime("%Y-%m-%d %H:%M:%S"))
+        meta.setdefault("live_trade_date", today8)
+        meta["live_pct_applied"] = True
+        meta["frozen_close"] = (cur_now.hour * 60 + cur_now.minute) >= 15 * 60
+    else:
+        meta["live_asof"] = lsnap.get("asof") if (apply_live or matched_disk) else None
+        meta["live_trade_date"] = lsnap.get("trade_date") if (apply_live or matched_disk) else None
+        meta["live_pct_applied"] = bool(apply_live)
+        meta["frozen_close"] = frozen
     return {"ok": True, "date": str(snap.get("date") or ""),
             "generated_at": str(snap.get("generated_at") or ""),
             "source": "panel:etf_snapshot", "meta": meta,
@@ -596,21 +707,24 @@ def build_selection_etf(ctx: Any, now_fn: Optional[Callable[[], datetime]] = Non
 
 
 def build_selection_live(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
-    doc = _live_doc(ctx, now_fn=now_fn)
+    replay = _is_replay_ctx(ctx)
+    cur_now = _effective_now(ctx, now_fn)
+    eff_now_fn = (lambda: cur_now) if replay else now_fn
+    doc = _live_doc(ctx, now_fn=eff_now_fn)
     if doc is None:
         out = copy.deepcopy(SELECTION_SKELETON)
-        out["meta"]["generated_at"] = _now()
+        out["meta"]["generated_at"] = _effective_now_str(ctx, now_fn)
         out["meta"]["source"] = "server:selection_live:missing"
         out["error"] = "尚无当日盘中刷新产物（点选股页「刷新」按钮现算一次）"
         out["freshness"] = {"state": "missing", "snapshot_date": "", "expected_date": "",
                             "produce_by": SELECTION_PRODUCE_BY, "today_pending": False,
                             "mode": "intraday"}
-        out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=now_fn)
+        out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=eff_now_fn)
         return out
     out = dict(doc)
     sig = str((doc.get("meta") or {}).get("signal_date")
               or (doc.get("asof") or {}).get("signal_date") or doc.get("date") or "")
-    out["pool"] = _pool.build_selection_pool(ctx, "", today=sig, now_fn=now_fn)
+    out["pool"] = _pool.build_selection_pool(ctx, "", today=sig, now_fn=eff_now_fn)
     out["freshness"] = _live_freshness(doc)
     out["mode"] = "intraday"
     return out
@@ -624,7 +738,7 @@ def build_selection_prefs(ctx: Any) -> Dict[str, Any]:
 def build_selection_prefs_save(ctx: Any, body: Any) -> Dict[str, Any]:
     doc: Dict[str, Any] = {"meta": {"schema_version": "1.0.0",
                                      "document_type": "selection_filter",
-                                     "updated_at": _now(), "source": "server"}}
+                                     "updated_at": _effective_now_str(ctx), "source": "server"}}
     for k, v in body.model_dump().items():
         if v is not None:
             doc[k] = v
@@ -638,8 +752,8 @@ def build_selection_quotes(
     now_fn: Optional[Callable[[], datetime]] = None,
 ) -> Dict[str, Any]:
     raw = [c.strip() for c in str(codes or "").split(",") if c.strip()][:1200]
-    cur_now = now_fn() if callable(now_fn) else datetime.now()
-    asof_fallback = _now()[:16]
+    cur_now = _effective_now(ctx, now_fn)
+    asof_fallback = _effective_now_str(ctx, now_fn)[:16]
     q_facade = getattr(ctx, "quotes", None)
     has_hub = callable(getattr(q_facade, "live_snapshot", None))
 

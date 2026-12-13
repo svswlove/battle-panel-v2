@@ -54,14 +54,26 @@ export function fileDay(lv) {
   return (raw || String((lv && lv.asof) || meta.generated_at || '')).slice(0, 10);
 }
 
+function isSimReplayNow() {
+  try {
+    const sh = typeof globalThis !== 'undefined' ? globalThis.__v2SimShell : null;
+    return !!(sh && typeof sh.isReplay === 'function' && sh.isReplay());
+  } catch (e) {
+    return false;
+  }
+}
+
 /**
  * 这一次该不该 POST。
  * @returns {{act: boolean, why: string}}
- *   why ∈ unmounted / loading / hidden / off-session / throttled / tick / stale-file
+ *   why ∈ sim-replay / unmounted / loading / hidden / off-session / throttled / tick / stale-file
  */
 export function planRefresh(opt) {
   const o = opt || {};
   const now = (o.now instanceof Date) ? o.now : new Date();
+  if (o.replay === true || (o.replay !== false && isSimReplayNow())) {
+    return { act: false, why: 'sim-replay' };
+  }
   if (o.alive === false) return { act: false, why: 'unmounted' };
   if (o.loading) return { act: false, why: 'loading' };       // 防「刷新→整卡取数→再刷新」递归
   if (o.visible === false) return { act: false, why: 'hidden' };
@@ -108,7 +120,7 @@ export function createRefresher(o) {
   async function tick() {
     const s = stateOf() || {};
     const plan = planRefresh({ now: nowOf(), alive: s.alive, loading: s.loading || busy,
-      visible: s.visible, lastPostAt: lastPostAt, lv: s.lv });
+      visible: s.visible, replay: s.replay, lastPostAt: lastPostAt, lv: s.lv });
     if (!plan.act) return { act: false, why: plan.why };
     if (typeof api.post !== 'function') return { act: false, why: 'no-post-api' };
     lastPostAt = nowOf().getTime();       // 先占位：失败也算一次，防失败后每拍重试

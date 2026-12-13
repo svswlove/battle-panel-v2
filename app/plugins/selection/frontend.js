@@ -273,7 +273,7 @@ export default {
               }
             } catch (e) { /* 忽略 */ }
           }
-          S.el.vp.scrollTop = 0;
+          if (!S.simKeepScroll) S.el.vp.scrollTop = 0;
           if (isEtf() && !S.etf) etfCtl.loadEtf();
           renderAll();
           const dt = Math.round(now() - t0);
@@ -391,7 +391,7 @@ export default {
         syncFilterToggle: tb.syncFilterToggle, paintRows, isTradingNow, renderAll, load,
       });
       const liveCtl = createLiveController({
-        S, api, div, showToast, setStatus, prefsPayload, load, paintStat: tb.paintStat, armAction,
+        S, api, div, showToast, setStatus, prefsPayload, load, paintStat: tb.paintStat, armAction, renderAll,
       });
       S.openLiveMenu = liveCtl.openLiveMenu;
       S.closeLiveMenu = liveCtl.closeLiveMenu;
@@ -399,6 +399,7 @@ export default {
       S.liveQuotes = liveCtl.liveQuotes;
       S.kickLive = liveCtl.kickLive;
       S.syncLiveBtn = liveCtl.syncLiveBtn;
+      S.onSimClockChange = liveCtl.onSimClockChange;
 
       const pa = createPanelActions({
         S, P, maOf, pr, tb, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel,
@@ -583,6 +584,11 @@ export default {
       const S = this._sel;
       if (!S || !S.alive || S.loading || S.saving || S.submitting) return;
       await S.load();
+    },
+
+    async onSimClockChange(ev) {
+      const S = this._sel;
+      if (S && S.alive && S.onSimClockChange) await S.onSimClockChange(ev);
     },
   }],
 };

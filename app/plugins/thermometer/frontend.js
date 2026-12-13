@@ -47,12 +47,14 @@ export default {
 
       let hasPainted = false;
       let loadSeq = 0;
+      let alive = true;
 
-      function showLoading() {
+      function showLoading(silent) {
         if (hasPainted) {
-          hint.textContent = '刷新读数中…';
+          if (!silent) hint.textContent = '刷新读数中…';
           return;
         }
+        if (silent) return;
         const box = el('div', 'thm-loading');
         box.append(el('i', 'thm-spin'), el('span', null, '正在读取市场情绪与恐慌分位…'));
         root.textContent = '';
@@ -66,9 +68,11 @@ export default {
         root.append(bar, msg);
       }
 
-      async function load() {
+      async function load(opts) {
+        if (!alive) return;
+        const silent = !!(opts && opts.silent);
         const seq = ++loadSeq;
-        showLoading();
+        showLoading(silent);
         let emotion = null;
         let panic = null;
         let meta = null;
@@ -139,10 +143,24 @@ export default {
       }
 
       btn.addEventListener('click', function () { load(); });
+      this._thm = {
+        load,
+        dispose() { alive = false; },
+      };
       await load();
     },
 
+    async onSimClockChange(ev) {
+      if (!ev || (!ev.dateChanged && !ev.revealChanged)) return;
+      if (!this._thm || typeof this._thm.load !== 'function') return;
+      await this._thm.load({ silent: true });
+    },
+
     async unmount() {
+      if (this._thm) {
+        this._thm.dispose();
+        this._thm = null;
+      }
       if (activeCleanup) {
         activeCleanup();
         activeCleanup = null;

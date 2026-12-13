@@ -148,6 +148,8 @@ const card = {
     this._mlAt = 0;
     this._rrCache = null;
     this._flowCache = null;
+    this._simBusy = false;
+    this._simPending = null;
   },
 
   async refresh() {
@@ -157,6 +159,44 @@ const card = {
     if (this._flowCache) this._flowCache.clear();
     if (this._rrCache) this._rrCache.clear();
     await this._loadAll();
+  },
+
+  async onSimClockChange(ev) {
+    if (this.destroyed) return;
+    const next = {
+      dateChanged: !!(ev && ev.dateChanged),
+      revealChanged: !!(ev && ev.revealChanged),
+    };
+    if (this._simBusy) {
+      this._simPending = {
+        dateChanged: !!(this._simPending && this._simPending.dateChanged) || next.dateChanged,
+        revealChanged: !!(this._simPending && this._simPending.revealChanged) || next.revealChanged,
+      };
+      return;
+    }
+    this._simBusy = true;
+    let cur = next;
+    try {
+      while (cur && !this.destroyed) {
+        if (cur.dateChanged || cur.revealChanged || !this.rankRecent) {
+          this.mainline = null;
+          this._mlAt = 0;
+          this.flowMeta = null;
+          if (this._flowCache) this._flowCache.clear();
+          if (this._rrCache) this._rrCache.clear();
+          this.dayA = null;
+          this.dayB = null;
+          await this._loadAll({ silent: true });
+        } else {
+          if (this._flowCache) this._flowCache.clear();
+          await this._recompute({ reloadFlow: true });
+        }
+        cur = this._simPending;
+        this._simPending = null;
+      }
+    } finally {
+      this._simBusy = false;
+    }
   },
 
   /**
@@ -259,14 +299,18 @@ const card = {
     return this.ctx.api.get(path);
   },
 
-  async _loadAll() {
+  async _loadAll(opts) {
+    const silent = !!(opts && opts.silent);
     const seq = ++this._seq;
-    this.status.hidden = false;
-    this.status.textContent = '加载中…';
-    this.status.style.color = '';
-    const loadTimer = setTimeout(() => {
-      if (!this.destroyed && seq === this._seq && this.body) this.body.classList.add('is-loading');
-    }, 150);
+    let loadTimer = null;
+    if (!silent) {
+      this.status.hidden = false;
+      this.status.textContent = '加载中…';
+      this.status.style.color = '';
+      loadTimer = setTimeout(() => {
+        if (!this.destroyed && seq === this._seq && this.body) this.body.classList.add('is-loading');
+      }, 150);
+    }
     try {
       const mlStale = !this.mainline || (Date.now() - (this._mlAt || 0)) >= FLOW_CACHE_TTL_MS;
       const mlPromise = mlStale
@@ -311,7 +355,7 @@ const card = {
       this.status.textContent = '加载失败：' + (err && err.message ? err.message : err);
       this.status.style.color = 'var(--danger-ink)';
     } finally {
-      clearTimeout(loadTimer);
+      if (loadTimer) clearTimeout(loadTimer);
       if (!this.destroyed && this.body) this.body.classList.remove('is-loading');
     }
   },

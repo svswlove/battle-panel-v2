@@ -1,0 +1,225 @@
+# -*- coding: utf-8 -*-
+"""selection 回放态后端时钟/沙盒/旁路缓存 + 前端 1m 原地 patch 单测。"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.core import sim_clock  # noqa: E402
+from app.plugins.selection import backend as B  # noqa: E402
+from app.plugins.selection import etf as E  # noqa: E402
+
+
+class _ReplayQuotes:
+    def __init__(self) -> None:
+        self.calls: List[Any] = []
+
+    def live_snapshot(self, codes=None, **kwargs: Any) -> Dict[str, Any]:
+        self.calls.append((codes, kwargs))
+        return {
+            "trade_date": "20261211",
+            "asof": "2026-12-11 10:30:00",
+            "phase": "intraday",
+            "frozen_close": False,
+            "source": "sim:replay",
+            "quotes": {
+                "600519.SH": {
+                    "code": "600519.SH",
+                    "price": 1520.0,
+                    "pre_close": 1500.0,
+                    "pct": 1.33,
+                    "pct_5m": 0.45,
+                    "volume": 12000.0,
+                    "vol_avg20": 40000.0,
+                    "amount": 1.8e9,
+                },
+                "510300.SH": {
+                    "code": "510300.SH",
+                    "price": 4.12,
+                    "pre_close": 4.00,
+                    "pct": 3.00,
+                    "pct_5m": 0.25,
+                    "volume": 200000.0,
+                    "vol_avg20": 500000.0,
+                    "amount": 8.2e8,
+                },
+            },
+        }
+
+
+class _FakeCtx:
+    def __init__(self, panels: Dict[str, Any], quotes: Any) -> None:
+        self._panels = panels
+        self.quotes = quotes
+        self.sim = sim_clock
+        self.writes: List[tuple] = []
+
+    def panel_json(self, name: str) -> Dict[str, Any]:
+        if name not in self._panels:
+            raise FileNotFoundError(name)
+        return self._panels[name]
+
+    def panel_write(self, name: str, payload: Dict[str, Any]) -> None:
+        self.writes.append((name, payload))
+        self._panels[name] = payload
+
+    def db_read(self, name: str) -> Any:
+        raise FileNotFoundError(name)
+
+
+def test_selection_replay_clock_overlay_and_cache_bypass() -> None:
+    # 预先往全局 _VOL20_CACHE 塞实盘假值，验证回放态绝不串台读取
+    E._VOL20_CACHE["day"] = "20261211"
+    E._VOL20_CACHE["map"] = {"600519.SH": 999999.0}
+    panels = {
+        "selection_latest": {
+            "date": "2026-12-11",
+            "mode": "intraday",
+            "meta": {"live_phase": "intraday", "live_pct_applied": False},
+            "stats": {"hits": 1, "groups": 1, "scored": 1},
+            "groups": [{
+                "key": "B1",
+                "label": "低位B1",
+                "rows": [{"code": "600519.SH", "code6": "600519", "name": "贵州茅台", "pct": 0.1, "price": 1501.0}],
+            }],
+        },
+        "etf_snapshot_latest": {
+            "date": "2026-12-11",
+            "meta": {"live_phase": "intraday", "live_pct_applied": True, "live_asof": "2026-12-11 10:30:00"},
+            "rows": [{
+                "code": "510300.SH", "name": "沪深300ETF", "cat": "宽基", "sub": "沪深300",
+                "close": 4.12, "pct": 3.0, "pct_5m": 0.25, "amount": 8.2e8, "ratio": 1.2,
+            }],
+        },
+        "selection_pool": {"current": "2026-12-11", "pools": {"2026-12-11": {"items": []}}},
+        "selection_filter": {"zgClean": True},
+    }
+    quotes = _ReplayQuotes()
+    ctx = _FakeCtx(panels, quotes)
+    sc = sim_clock.SimContext(mode="replay", session_id="s1", as_of_date="20261211", as_of_time="10:30:00")
+    with sim_clock.use_sim_context(sc):
+        sel = B.build_selection(ctx)
+        etf_doc = B.build_selection_etf(ctx)
+        q_doc = B.build_selection_quotes(ctx, "600519.SH")
+        assert E._cached_vol_avg20(ctx, "600519.SH", "20261211") is None
+
+    assert sel["mode"] == "intraday"
+    assert sel["meta"]["live_phase"] == "intraday"
+    assert sel["meta"]["live_pct_applied"] is True
+    assert sel["groups"][0]["rows"][0]["pct"] == 1.33
+    assert sel["groups"][0]["rows"][0]["pct_5m"] == 0.45
+
+    assert etf_doc["ok"] is True
+    assert etf_doc["meta"]["live_phase"] == "intraday"
+    assert etf_doc["rows"][0]["pct_5m"] == 0.25
+
+    assert q_doc["phase"] == "intraday"
+    assert q_doc["quotes"]["600519.SH"]["pct_5m"] == 0.45
+    assert q_doc["quotes"]["600519.SH"]["vr"] is not None
+
+
+def test_selection_frontend_on_sim_clock_change_patches_without_losing_scroll() -> None:
+    repo = ROOT.parent.parent
+    jsdom_api = repo / "node_modules" / "jsdom" / "lib" / "api.js"
+    if not jsdom_api.is_file():
+        pytest.skip("jsdom unavailable")
+    fe_url = (ROOT / "app" / "plugins" / "selection" / "frontend.js").as_uri()
+    jsdom_url = jsdom_api.as_uri()
+    loader_code = (
+        f"export async function resolve(spec, ctx, next) {{"
+        f" if (spec === '/web/shared/format.js') return {{ shortCircuit: true, url: {json.dumps((ROOT / 'app' / 'web' / 'shared' / 'format.js').as_uri())} }};"
+        f" return next(spec, ctx);"
+        f" }}"
+    )
+    loader_url = "data:text/javascript," + loader_code
+    script = f"""
+import {{ register }} from 'node:module';
+register({json.dumps(loader_url)});
+const {{ JSDOM }} = await import({json.dumps(jsdom_url)});
+const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {{ url: 'http://127.0.0.1:8810/' }});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.localStorage = dom.window.localStorage;
+globalThis.CustomEvent = dom.window.CustomEvent;
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+window.__v2SimShell = {{ isReplay: () => true }};
+localStorage.setItem('sel_view_v1', 'list');
+localStorage.setItem('sel_mode_v1', 'stock');
+
+const calls = [];
+let tick = 1;
+const api = {{
+  async get(p) {{
+    calls.push(p);
+    if (p === '/api/selection') {{
+      return {{
+        date: '2026-12-11', mode: 'intraday',
+        meta: {{ live_phase: 'intraday', live_asof: '2026-12-11 10:30:00', live_pct_applied: true }},
+        stats: {{ hits: 1, groups: 1, scored: 1 }},
+        groups: [{{ key: 'B1', label: '低位B1', rows: [
+          {{ code: '600519.SH', code6: '600519', name: '贵州茅台', pct: 1.0, pct_5m: 0.1, vol_ratio: 1.1, j: 15, mcap_yi: 20000, flow_yi: 1.2, zg_clean: true }},
+        ] }}],
+      }};
+    }}
+    if (p.startsWith('/api/selection_quotes')) {{
+      tick += 1;
+      return {{
+        ok: true, asof: '2026-12-11 10:31:00', phase: 'intraday', frozen_close: false,
+        quotes: {{ '600519.SH': {{ last: 1530.0, pre: 1500.0, pct: 2.0 + tick * 0.1, pct_5m: 0.88, vr: 2.34, vol: 5000 }} }},
+      }};
+    }}
+    if (p === '/api/selection_prefs') return {{}};
+    if (p === '/api/selection_pool') return {{ items: [], count: 0 }};
+    if (p === '/api/selection_board_options') return {{ favorites: [], catalog: [] }};
+    return {{}};
+  }},
+  async post() {{ return {{ ok: true }}; }},
+}};
+
+const mod = await import({json.dumps(fe_url)});
+const card = mod.default.cards[0];
+const host = document.getElementById('host');
+await card.mount(host, {{ api }});
+const vp = host.querySelector('.sel-vp');
+vp.scrollTop = 84;
+const rowBefore = host.querySelector('[data-code="600519.SH"]');
+const selCallsBefore = calls.filter((c) => c === '/api/selection').length;
+
+await card.onSimClockChange({{ dateChanged: false, revealChanged: false }});
+const rowAfterTick = host.querySelector('[data-code="600519.SH"]');
+const selCallsAfterTick = calls.filter((c) => c === '/api/selection').length;
+const pctText = rowAfterTick.querySelector('[data-k="pct"]').textContent;
+const p5Text = rowAfterTick.querySelector('[data-k="pct_5m"]').textContent;
+const vrText = rowAfterTick.querySelector('[data-k="vr"]').textContent;
+const scrollAfterTick = vp.scrollTop;
+
+await card.onSimClockChange({{ dateChanged: true, revealChanged: false }});
+const selCallsAfterDay = calls.filter((c) => c === '/api/selection').length;
+const scrollAfterDay = vp.scrollTop;
+await card.unmount();
+console.log(JSON.stringify({{
+  sameRowNode: rowBefore === rowAfterTick,
+  selCallsBefore, selCallsAfterTick, selCallsAfterDay,
+  pctText, p5Text, vrText, scrollAfterTick, scrollAfterDay,
+}}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["sameRowNode"] is True, "同日 1m 应原地 patch 行节点不重建"
+    assert out["selCallsAfterTick"] == out["selCallsBefore"], "同日 1m 不应重拉 /api/selection"
+    assert "0.88" in out["p5Text"]
+    assert "2.34" in out["vrText"]
+    assert out["scrollAfterTick"] == 84
+    assert out["selCallsAfterDay"] == out["selCallsBefore"] + 1
+    assert out["scrollAfterDay"] == 84

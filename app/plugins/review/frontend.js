@@ -484,5 +484,13 @@ export default {
       if (!S || !S.alive || S.loading) return;
       await S.load(false);
     },
+
+    async onSimClockChange(ev) {
+      if (!ev || (!ev.dateChanged && !ev.revealChanged)) return;
+      const S = this._rv;
+      if (!S || !S.alive) return;
+      S.data = null;
+      await S.load(false);
+    },
   }],
 };

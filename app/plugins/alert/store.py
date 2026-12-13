@@ -2,13 +2,14 @@
 """alert/store.py · 预警条件与生命周期存储（走 core 写闸：panel_lock + panel_write + jsonl_append）。"""
 from __future__ import annotations
 
+import datetime as _dt
 import importlib.util
 import json
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core import paths as _paths
-from app.core.contract import LockTimeoutError
+from app.core.contract import LockTimeoutError, get_hook, get_sim_context, is_replay
 
 try:
     from . import schema as S  # type: ignore
@@ -77,14 +78,81 @@ def store_lock(ctx: Any = None, timeout: float = LOCK_TIMEOUT_S):
     return _StoreLockGuard(ctx, timeout_s=timeout)
 
 
-def _empty_doc() -> Dict[str, Any]:
-    now = S.now_str()
+def _is_replay_ctx(ctx: Any = None) -> bool:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
+def _sim_ctx_of(ctx: Any = None) -> Any:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    fn = getattr(sim, "get_sim_context", None) if sim is not None else None
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            pass
+    return get_sim_context()
+
+
+def _effective_dt(ctx: Any = None) -> Optional[_dt.datetime]:
+    if not _is_replay_ctx(ctx):
+        return None
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    fn = getattr(sim, "effective_now", None) if sim is not None else None
+    if callable(fn):
+        try:
+            dt = fn()
+            if isinstance(dt, _dt.datetime):
+                return dt
+        except Exception:  # noqa: BLE001
+            pass
+    sc = _sim_ctx_of(ctx)
+    d8 = str(getattr(sc, "as_of_date", "") or "")
+    hms = str(getattr(sc, "as_of_time", "") or "15:00:00")
+    if len(d8) == 8 and d8.isdigit():
+        try:
+            return _dt.datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except ValueError:
+            pass
+    return None
+
+
+def now_str(ctx: Any = None) -> str:
+    dt = _effective_dt(ctx)
+    return dt.strftime("%Y-%m-%d %H:%M:%S") if dt is not None else S.now_str()
+
+
+def today8(ctx: Any = None) -> str:
+    dt = _effective_dt(ctx)
+    return dt.strftime("%Y%m%d") if dt is not None else S.today8()
+
+
+def effective_date(ctx: Any = None) -> Optional[_dt.date]:
+    dt = _effective_dt(ctx)
+    return dt.date() if dt is not None else None
+
+
+def _default_channels(ctx: Any = None) -> Dict[str, bool]:
+    ch = dict(S.DEFAULT_CHANNELS)
+    if _is_replay_ctx(ctx):
+        ch["qq"] = False
+        ch["auto_pause"] = True
+    return ch
+
+
+def _empty_doc(ctx: Any = None) -> Dict[str, Any]:
+    now = now_str(ctx)
     return {
         "meta": {
             "schema_version": S.SCHEMA_VERSION,
             "persistent": True,
-            "trade_date": S.today8(),
-            "channels": dict(S.DEFAULT_CHANNELS),
+            "trade_date": today8(ctx),
+            "channels": _default_channels(ctx),
             "created_at": now,
             "updated_at": now,
             "generated_at": now,
@@ -94,24 +162,45 @@ def _empty_doc() -> Dict[str, Any]:
     }
 
 
-def read_doc() -> Dict[str, Any]:
-    """读存储（不加锁，供只读方用）。"""
-    try:
-        with open(store_path(), encoding="utf-8") as f:
-            doc = json.load(f)
-    except (OSError, ValueError):
-        return _empty_doc()
+def _normalize_channels(raw: Any, ctx: Any = None) -> Dict[str, bool]:
+    src = raw if isinstance(raw, dict) else {}
+    replay = _is_replay_ctx(ctx)
+    out = {k: bool(src.get(k, v)) for k, v in S.DEFAULT_CHANNELS.items()}
+    if replay:
+        out["qq"] = False
+        out["auto_pause"] = bool(src.get("auto_pause", True))
+    return out
+
+
+def read_doc(ctx: Any = None) -> Dict[str, Any]:
+    """读存储（不加锁，供只读方用；回放态未覆写测试路径时走 ctx.panel_json 沙盒）。"""
+    doc: Any = None
+    if _is_replay_ctx(ctx) and STORE_FILE is None:
+        try:
+            getter = getattr(ctx, "panel_json", None) if ctx is not None else None
+            if callable(getter):
+                doc = getter("alert_plan_persistent")
+            else:
+                hook = get_hook("sim.panel_json")
+                if callable(hook):
+                    doc = hook("alert_plan_persistent", _sim_ctx_of(ctx))
+        except (FileNotFoundError, PermissionError, OSError, ValueError):
+            return _empty_doc(ctx)
+    else:
+        try:
+            with open(store_path(), encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            return _empty_doc(ctx)
     if not isinstance(doc, dict) or not isinstance(doc.get("plans"), list):
-        return _empty_doc()
-    doc.setdefault("meta", {})
-    meta = doc["meta"]
+        return _empty_doc(ctx)
+    doc = dict(doc)
+    meta = dict(doc.get("meta") or {})
     meta.setdefault("schema_version", 1)
     meta.setdefault("persistent", True)
-    meta["channels"] = {
-        k: bool((meta.get("channels") or {}).get(k, v))
-        for k, v in S.DEFAULT_CHANNELS.items()
-    }
-    meta.setdefault("trade_date", S.today8())
+    meta["channels"] = _normalize_channels(meta.get("channels"), ctx=ctx)
+    meta.setdefault("trade_date", today8(ctx))
+    doc["meta"] = meta
     doc["plans"] = [S.normalize_plan(p) for p in doc["plans"] if isinstance(p, dict)]
     return doc
 
@@ -122,10 +211,10 @@ def write_doc(doc: Dict[str, Any], *, ctx: Any = None) -> None:
     meta = doc.setdefault("meta", {})
     meta["schema_version"] = S.SCHEMA_VERSION
     meta["persistent"] = True
-    meta["updated_at"] = S.now_str()
+    meta["updated_at"] = now_str(ctx)
     meta["generated_at"] = meta["updated_at"]
     meta["source"] = "alert_store.py"
-    meta.setdefault("channels", dict(S.DEFAULT_CHANNELS))
+    meta["channels"] = _normalize_channels(meta.get("channels"), ctx=ctx)
     c.panel_write("alert_plan", doc)
 
 
@@ -152,8 +241,48 @@ def append_flow(rec: Dict[str, Any], *, ctx: Any = None) -> None:
         pass
 
 
-def read_flow(n: int = 200, trade_date: Optional[str] = None) -> List[Dict[str, Any]]:
-    """最近 n 条流水（新→旧）。"""
+def _read_sim_flow(n: int, trade_date: Optional[str], ctx: Any = None) -> List[Dict[str, Any]]:
+    hook = get_hook("sim.alert_flow_read")
+    if not callable(hook):
+        return []
+    sim_ctx = _sim_ctx_of(ctx)
+    raw: Any = None
+    try:
+        raw = hook(sim_ctx, n=n, trade_date=trade_date)
+    except TypeError:
+        try:
+            raw = hook(sim_ctx)
+        except TypeError:
+            try:
+                raw = hook(n=n, trade_date=trade_date)
+            except Exception:  # noqa: BLE001
+                return []
+    except Exception:  # noqa: BLE001
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    limit = max(1, int(n))
+    for rec in raw:
+        if not isinstance(rec, dict):
+            continue
+        if trade_date and str(rec.get("trade_date") or "") != str(trade_date):
+            continue
+        out.append(rec)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def read_flow(
+    n: int = 200,
+    trade_date: Optional[str] = None,
+    *,
+    ctx: Any = None,
+) -> List[Dict[str, Any]]:
+    """最近 n 条流水（新→旧；回放态未覆写测试路径时走 sim.alert_flow_read 钩子）。"""
+    if _is_replay_ctx(ctx) and FLOW_FILE is None:
+        return _read_sim_flow(n, trade_date, ctx=ctx)
     try:
         with open(flow_path(), encoding="utf-8") as f:
             lines = f.readlines()
@@ -179,7 +308,7 @@ def read_flow(n: int = 200, trade_date: Optional[str] = None) -> List[Dict[str, 
 def bulk_update(fn, *, trade_date: Optional[str] = None, ctx: Any = None) -> List[Dict[str, Any]]:
     """一次锁内完成 读 → 批量改 → 写 → 写流水。"""
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         recs = fn(doc, trade_date) or []
         write_doc(doc, ctx=ctx)
         for rec in recs:
@@ -210,17 +339,17 @@ def add_plan(
     raw_ttl = ttl_days if ttl_days is not None else entry.get("ttl_days")
     raw_exp = expires_at if expires_at is not None else entry.get("expires_at")
     try:
-        ttl_val, exp_val = S.coerce_expiry(raw_ttl, raw_exp)
+        ttl_val, exp_val = S.coerce_expiry(raw_ttl, raw_exp, base_date=effective_date(ctx))
     except ValueError as exc:
         return "error", {"error": str(exc)}
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         dp = str(entry.get("dp_id") or "")
         if not dp:
             return "error", {"error": "缺 dp_id"}
         if find_plan(doc, dp) is not None:
             return "duplicate", find_plan(doc, dp) or {}
-        now = S.now_str()
+        now = now_str(ctx)
         plan = S.normalize_plan({
             **entry,
             "exit": ex,
@@ -242,7 +371,7 @@ def add_plan(
         write_doc(doc, ctx=ctx)
         append_flow({
             "ts": now,
-            "trade_date": S.today8(),
+            "trade_date": today8(ctx),
             "dp_id": dp,
             "theme": plan.get("theme") or "",
             "from": None,
@@ -258,7 +387,7 @@ def add_plan(
 
 def remove_plan(dp_id: str, *, ctx: Any = None) -> bool:
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         plans = doc.get("plans") or []
         target = find_plan({"plans": plans}, dp_id)
         if target is None:
@@ -266,8 +395,8 @@ def remove_plan(dp_id: str, *, ctx: Any = None) -> bool:
         doc["plans"] = [p for p in plans if str(p.get("dp_id")) != str(dp_id)]
         write_doc(doc, ctx=ctx)
         append_flow({
-            "ts": S.now_str(),
-            "trade_date": S.today8(),
+            "ts": now_str(ctx),
+            "trade_date": today8(ctx),
             "dp_id": dp_id,
             "theme": target.get("theme") or "",
             "from": target.get("state"),
@@ -290,12 +419,12 @@ def set_enabled(
 ) -> Optional[Dict[str, Any]]:
     """手工开/关：只改 enabled 通道，不删记录。"""
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         p = find_plan(doc, dp_id)
         if p is None:
             return None
         p["enabled"] = bool(enabled)
-        p["updated_at"] = S.now_str()
+        p["updated_at"] = now_str(ctx)
         target = S.PENDING if enabled else S.CLOSED
         rec = None
         src = str(p.get("state") or S.PENDING)
@@ -304,7 +433,7 @@ def set_enabled(
             p["state_since"] = p["updated_at"]
             rec = {
                 "ts": p["updated_at"],
-                "trade_date": S.today8(),
+                "trade_date": today8(ctx),
                 "dp_id": dp_id,
                 "theme": p.get("theme") or "",
                 "from": src,
@@ -331,13 +460,13 @@ def update_expiry(
 ) -> Optional[Dict[str, Any]]:
     """更新单条预警的有效期（ttl_days / expires_at，双 None 表示长期有效），写盘并记流水。"""
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         p = find_plan(doc, dp_id)
         if p is None:
             return None
-        base_date = S.parse_date10(p.get("created_at"))
+        base_date = S.parse_date10(p.get("created_at")) or effective_date(ctx)
         ttl_val, exp_val = S.coerce_expiry(ttl_days, expires_at, base_date=base_date)
-        now = S.now_str()
+        now = now_str(ctx)
         p["ttl_days"] = ttl_val
         p["expires_at"] = exp_val
         p["updated_at"] = now
@@ -351,7 +480,7 @@ def update_expiry(
         st = str(p.get("state") or S.PENDING)
         append_flow({
             "ts": now,
-            "trade_date": S.today8(),
+            "trade_date": today8(ctx),
             "dp_id": dp_id,
             "theme": p.get("theme") or "",
             "from": st,
@@ -369,35 +498,37 @@ def set_card_order(order: List[str], *, ctx: Any = None) -> List[str]:
     """记下主人拖过的卡片顺序（meta.card_order）。"""
     keys = [str(k) for k in (order or []) if isinstance(k, str) and k]
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         doc.setdefault("meta", {})["card_order"] = keys
         write_doc(doc, ctx=ctx)
     return keys
 
 
 def set_channels(channels: Dict[str, Any], *, ctx: Any = None) -> Dict[str, bool]:
-    """三个提醒开关（页内/声音/QQ），存 meta.channels。"""
+    """三个提醒开关（页内/声音/QQ），存 meta.channels；回放态强制 qq=False 且支持 auto_pause。"""
+    replay = _is_replay_ctx(ctx)
     with store_lock(ctx):
-        doc = read_doc()
+        doc = read_doc(ctx=ctx)
         meta = doc.setdefault("meta", {})
-        cur = {
-            k: bool((meta.get("channels") or {}).get(k, v))
-            for k, v in S.DEFAULT_CHANNELS.items()
-        }
+        cur = _normalize_channels(meta.get("channels"), ctx=ctx)
         for k in S.DEFAULT_CHANNELS:
             if k in (channels or {}):
                 cur[k] = bool(channels[k])
+        if replay:
+            cur["qq"] = False
+            if "auto_pause" in (channels or {}):
+                cur["auto_pause"] = bool(channels["auto_pause"])
         meta["channels"] = cur
         write_doc(doc, ctx=ctx)
         return cur
 
 
-def snapshot(trade_date: Optional[str] = None) -> Dict[str, Any]:
+def snapshot(trade_date: Optional[str] = None, *, ctx: Any = None) -> Dict[str, Any]:
     """页面用的完整只读快照：条件 + 流水 + 统计 + 枚举表。"""
-    doc = read_doc()
-    today = str(trade_date or S.today8())
+    doc = read_doc(ctx=ctx)
+    today = str(trade_date or today8(ctx))
     plans = doc.get("plans") or []
-    flow = read_flow(200, trade_date=today)
+    flow = read_flow(200, trade_date=today, ctx=ctx)
     stats = {
         "total": len(plans),
         "enabled": 0,

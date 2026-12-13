@@ -275,12 +275,16 @@ function renderRightChart(st) {
   if (st.dom.rFoot) {
     const asofT = g && g.asof ? String(g.asof).slice(11, 19) : '';
     const dStr = (srcGroup && srcGroup.date) ? srcGroup.date : '';
-    const note = st.globalErr
-      ? ('外盘接口异常：' + st.globalErr)
-      : (g && g.asof
-        ? ((isIntra ? '北京时间同轴 ' + dStr : '美股常规时段 0%–100%') + ' · 更新 ' + asofT)
-        : '外盘数据加载中…');
-    st.dom.rFoot.innerHTML = '<span>' + esc(note) + '</span><span>Yahoo · Sina</span>';
+    const sealed = !!(g && g.sim_sealed);
+    const note = sealed
+      ? '回放态已封存外盘'
+      : (st.globalErr
+        ? ('外盘接口异常：' + st.globalErr)
+        : (g && g.asof
+          ? ((isIntra ? '北京时间同轴 ' + dStr : '美股常规时段 0%–100%') + ' · 更新 ' + asofT)
+          : '外盘数据加载中…'));
+    const rightMeta = sealed ? '时光机防剧透' : 'Yahoo · Sina';
+    st.dom.rFoot.innerHTML = '<span>' + esc(note) + '</span><span>' + esc(rightMeta) + '</span>';
   }
 }
 
@@ -502,11 +506,14 @@ export async function load(st, opts) {
   const shared = o.sharedSeries || null;
   if (shared) {
     HERO_ASHARE_SPECS.forEach((c) => {
-      if (shared[c.ts] && shared[c.ts].ok) st.aSeries[c.ts] = shared[c.ts];
+      if (shared[c.ts] && shared[c.ts].ok) {
+        st.aSeries[c.ts] = shared[c.ts];
+        if (shared[c.ts].date) st.aDate = shared[c.ts].date;
+      }
     });
   }
   const codes = HERO_ASHARE_SPECS
-    .filter((c) => st.selected[c.ts] && (o.force || !shared || !shared[c.ts]))
+    .filter((c) => st.selected[c.ts] && (o.force || !shared || !shared[c.ts] || !shared[c.ts].ok))
     .map((c) => c.ts);
 
   const leftPromise = Promise.all(
@@ -525,20 +532,23 @@ export async function load(st, opts) {
     loadBaseVol(st);
   });
 
-  const rightPromise = st.api.get('/global-indices' + (o.force ? '?force=1' : ''))
-    .then((doc) => {
-      if (!st.alive) return;
-      st.global = doc || null;
-      st.globalErr = (doc && doc.ok === false) ? '全部外盘数据源不可用' : '';
-      st.sigs.R = '';
-      paint(st);
-    })
-    .catch((e) => {
-      if (!st.alive) return;
-      st.globalErr = (e && e.message) ? e.message : String(e);
-      st.sigs.R = '';
-      paint(st);
-    });
+  const skipGlobal = !!(o.skipGlobal && st.global);
+  const rightPromise = skipGlobal
+    ? Promise.resolve()
+    : st.api.get('/global-indices' + (o.force ? '?force=1' : ''))
+      .then((doc) => {
+        if (!st.alive) return;
+        st.global = doc || null;
+        st.globalErr = (doc && doc.ok === false && !doc.sim_sealed) ? '全部外盘数据源不可用' : '';
+        st.sigs.R = '';
+        paint(st);
+      })
+      .catch((e) => {
+        if (!st.alive) return;
+        st.globalErr = (e && e.message) ? e.message : String(e);
+        st.sigs.R = '';
+        paint(st);
+      });
 
   await Promise.all([leftPromise, rightPromise]);
 }

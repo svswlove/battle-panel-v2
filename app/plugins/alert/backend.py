@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from fastapi import APIRouter, Body, Query
 
 from app.core import paths as _paths  # noqa: E402
+from app.core.contract import is_replay as _is_replay  # noqa: E402
 from app.shared.live_overlay import build_quote_index, lookup_quote  # noqa: E402
 from app.shared.values import is_finite as _is_finite  # noqa: E402
 
@@ -81,6 +82,16 @@ INTRADAY = _DEFAULT_INTRADAY
 ALERT_TODO = os.path.join(PANEL_DIR, "alert_todo.json")
 
 _FOCUS_CACHE = {"ts": 0.0, "map": {}}
+
+
+def _is_replay_ctx(ctx: Any = None) -> bool:
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(_is_replay())
 
 
 def _allow_live_hub(ctx: Any, *, path_overridden: bool) -> bool:
@@ -153,6 +164,8 @@ def _read_quotes_panel(ctx: Any = None) -> Dict[str, Any]:
                     return doc
             except Exception:  # noqa: BLE001
                 pass
+        if _is_replay_ctx(ctx):
+            return {}
     return _read_json(QUOTES)
 
 
@@ -166,6 +179,8 @@ def _read_intraday_panel(ctx: Any = None) -> Dict[str, Any]:
                     return doc
             except Exception:  # noqa: BLE001
                 pass
+        if _is_replay_ctx(ctx):
+            return {}
     return _read_json(INTRADAY)
 
 
@@ -331,11 +346,13 @@ def _resolve_index_pct(ctx: Any, code: str, idx_cache: Optional[Dict[str, Any]] 
     return None
 
 
-def _focus_map() -> Dict[Any, Any]:
-    """(code, level_type) → 防线价（来自关注池关键位，30s 缓存）。
+def _focus_map(ctx: Any = None) -> Dict[Any, Any]:
+    """(code, level_type) → 防线价（来自关注池关键位，30s 缓存；回放态隔离实盘 focus_levels）。
 
     为什么要它：白线/黄线/动能K 的价格每天变，预警表里不冻结；页面要算「离防线多远」
     只能拿当日的线值——focus_levels 正是盘后算好的那张表，直接读、不重算。"""
+    if _is_replay_ctx(ctx):
+        return {}
     import time  # noqa: PLC0415
     now = time.time()
     if now - float(_FOCUS_CACHE["ts"]) < 30 and _FOCUS_CACHE["map"]:
@@ -381,7 +398,7 @@ def _badge(p: Dict[str, Any], t0: Dict[str, Any], quotes: Dict[str, Any],
 def _describe(p: Dict[str, Any], quotes: Dict[str, Any],
               focus: Dict[Any, Any] = None, *, ctx: Any = None,
               idx_cache: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    return VIEWS._describe(p, quotes, focus, focus_fn=_focus_map,
+    return VIEWS._describe(p, quotes, focus, focus_fn=lambda: _focus_map(ctx),
                            index_pct_fn=lambda c: _resolve_index_pct(ctx, c, idx_cache=idx_cache))
 
 _LOCK = threading.Lock()          # 同进程内串行（跨进程锁在 alert_store 里）
@@ -400,12 +417,22 @@ def _quotes(ctx: Any = None, codes: Optional[Sequence[str]] = None) -> Dict[str,
     return quotes
 
 
-def _todo_block() -> Dict[str, Any]:
-    """今日异动（只读，来自 alert_todo.json）。
+def _todo_block(ctx: Any = None) -> Dict[str, Any]:
+    """今日异动（只读，来自 alert_todo.json；回放态隔离实盘返回安全沙盒空结构）。
 
     为什么**不并入**条件表：alert_todo 是 alert_todo_builder 每 5 分钟整表重写的**事件快照**
     （关注池异动 + 待办），不是主人设的条件，没有生命周期。并进去会被整表重写冲掉。
     """
+    if _is_replay_ctx(ctx):
+        return {
+            "updated_at": STORE.now_str(ctx),
+            "phase": "replay",
+            "mode": "sim_replay",
+            "alerts": [],
+            "todos": [],
+            "source": "sim:replay（回放态已隔离实盘异动）",
+            "sim_sealed": True,
+        }
     doc = _read_json(ALERT_TODO)
     alerts = [a for a in (doc.get("alerts") or []) if isinstance(a, dict)]
     todos = [t for t in (doc.get("todos") or []) if isinstance(t, dict)]
@@ -420,7 +447,10 @@ def _todo_block() -> Dict[str, Any]:
 
 
 def _notify_health(ctx: Any = None) -> Dict[str, Any]:
-    """QQ 通道状态（只读）：经 ctx.notify_status() 取核心状态，失败不影响页面。"""
+    """QQ 通道状态（只读）：经 ctx.notify_status() 取核心状态，失败不影响页面；回放态隔离。"""
+    if _is_replay_ctx(ctx):
+        return {"ok": True, "configured": False, "sim_isolated": True,
+                "detail": "回放态已隔离 QQ 推送"}
     try:
         fn = getattr(ctx, "notify_status", None) if ctx is not None else None
         if not callable(fn):
@@ -485,7 +515,11 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
         return {"ok": False, "error": "value 必须 > 0"}
 
     try:
-        ttl_val, exp_val = AS.coerce_expiry(payload.get("ttl_days"), payload.get("expires_at"))
+        ttl_val, exp_val = AS.coerce_expiry(
+            payload.get("ttl_days"),
+            payload.get("expires_at"),
+            base_date=STORE.effective_date(ctx),
+        )
     except ValueError as e:
         return {"ok": False, "error": str(e)}
 
@@ -499,7 +533,7 @@ def _add(payload: Dict[str, Any], *, ctx: Any = None) -> Dict[str, Any]:
 
     first = (entry.get("condition") or {}).get("terms") or [{}]
     term0 = first[0] if first else {}
-    if isinstance(term0.get("value"), (int, float)) and not term0.get("dynamic"):
+    if not _is_replay_ctx(ctx) and isinstance(term0.get("value"), (int, float)) and not term0.get("dynamic"):
         conflicts = AA.protection_conflicts(code, term0.get("value"))
         if conflicts:
             return {"ok": False, "error": "与持仓保护价冲突：" + "；".join(conflicts)}
@@ -537,10 +571,11 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/alert/list")
     def alert_list() -> Dict[str, Any]:
-        snap = STORE.snapshot()
+        replay = _is_replay_ctx(ctx)
+        snap = STORE.snapshot(ctx=ctx)
         raw_plans = snap.get("plans") or []
         quotes, _ = _resolve_quotes(ctx, codes=_plan_stock_codes(raw_plans))
-        focus = _focus_map()          # 当日防线价表（白线/黄线/动能K），算「离防线多远」用
+        focus = _focus_map(ctx)          # 当日防线价表（白线/黄线/动能K），算「离防线多远」用
         idx_cache: Dict[str, Any] = {}
         plans = [_describe(p, quotes, focus, ctx=ctx, idx_cache=idx_cache) for p in raw_plans]
         plans.sort(key=lambda x: (
@@ -548,11 +583,14 @@ def register(ctx: Any) -> APIRouter:
             0 if x["exit"] == AS.EXIT_L1 else 1,
             x.get("theme") or ""))
         groups = _group_plans(plans, snap.get("card_order"))
-        return {
+        channels = dict(snap.get("channels") or {})
+        if replay:
+            channels["qq"] = False
+        res: Dict[str, Any] = {
             "ok": True,
             "trade_date": snap.get("trade_date"),
             "updated_at": snap.get("updated_at"),
-            "channels": snap.get("channels"),
+            "channels": channels,
             "stats": snap.get("stats"),
             "plans": plans,
             "groups": groups,
@@ -565,10 +603,17 @@ def register(ctx: Any) -> APIRouter:
                 "origins": [{"code": o, "name": AS.ORIGIN_CN[o]} for o in AS.ALERT_ORIGINS],
                 "notify_origins": sorted(AS.NOTIFY_ORIGINS),
             },
-            "todo": _todo_block(),
+            "todo": _todo_block(ctx),
             "notify": _notify_health(ctx),
-            "paths": {"store": PERSISTENT if PERSISTENT != _DEFAULT_PERSISTENT else STORE.store_path()},
+            "paths": {
+                "store": "sim:sandbox" if replay else (
+                    PERSISTENT if PERSISTENT != _DEFAULT_PERSISTENT else STORE.store_path()
+                ),
+            },
         }
+        if replay:
+            res["sim_replay"] = True
+        return res
 
     @router.post("/alert/write")
     def alert_write(payload: Optional[dict] = Body(default=None)) -> Dict[str, Any]:
@@ -616,7 +661,7 @@ def register(ctx: Any) -> APIRouter:
                     return str((terms[0] or {}).get("code") or "") == code
 
                 def _mut(doc: Dict[str, Any], _td: Any) -> List[Dict[str, Any]]:
-                    now_s = AS.now_str()
+                    now_s = STORE.now_str(ctx)
                     for x in doc.get("plans") or []:
                         if not _matches(x):
                             continue
@@ -637,14 +682,14 @@ def register(ctx: Any) -> APIRouter:
                 return {"ok": True, "code": code, "exit": want_exit, "enabled": enabled}
             if action == "review_close":
                 # 收盘确认（主人 2026-11-07）：当天最低碰过防线、收盘没丢 → 回踩不破
-                enabled_plans = [x for x in (STORE.read_doc().get("plans") or [])
+                enabled_plans = [x for x in (STORE.read_doc(ctx=ctx).get("plans") or [])
                                  if isinstance(x, dict) and x.get("enabled") is not False]
                 quotes, today = _resolve_quotes(ctx, codes=_plan_stock_codes(enabled_plans))
-                focus = _focus_map()
+                focus = _focus_map(ctx)
                 stat = {"全部": 0, "回踩不破": 0, "跌破": 0, "未触及": 0, "无数据": 0}
 
                 def _mut(doc: Dict[str, Any], _td: Any) -> List[Dict[str, Any]]:
-                    now_s = AS.now_str()
+                    now_s = STORE.now_str(ctx)
                     for x in doc.get("plans") or []:
                         if x.get("enabled") is False:
                             continue
@@ -703,6 +748,8 @@ def register(ctx: Any) -> APIRouter:
                 ch = p.get("channels") or {}
                 if not isinstance(ch, dict):
                     return {"ok": False, "error": "channels 须为对象"}
+                if _is_replay_ctx(ctx):
+                    ch = {**ch, "qq": False}
                 try:
                     cur = STORE.set_channels(ch, ctx=ctx)
                 except (STORE.AlertStoreLocked, PermissionError) as e:
@@ -722,6 +769,37 @@ def register(ctx: Any) -> APIRouter:
         if day and not DU.DAY8_RE.match(day):
             return {"ok": False, "error": "bad_date",
                     "detail": "date 须 YYYYMMDD，实际: %r" % day}
+        if _is_replay_ctx(ctx):
+            d8 = day or STORE.today8(ctx)
+            iso = f"{d8[:4]}-{d8[4:6]}-{d8[6:]}" if len(d8) == 8 else ""
+            return {
+                "ok": True,
+                "sim_sealed": True,
+                "now": STORE.now_str(ctx),
+                "date": iso,
+                "date8": d8,
+                "is_today": True,
+                "plan": {
+                    "present": False, "reason": "not_generated", "file": "",
+                    "trade_date": iso or None, "generated_at": None, "source": "sim:replay",
+                    "count": 0, "items": [], "latest_plan_date": None,
+                },
+                "hits": {"count": 0, "timeline": [], "bad_lines": 0, "unplanned": []},
+                "evaluator": {
+                    "state": "UNKNOWN", "raw_status": "SIM_REPLAY", "pid": None,
+                    "last_heartbeat": STORE.now_str(ctx), "heartbeat_age_s": 0, "stale": False,
+                    "plan_path": None, "plan_path_matches_today": None,
+                    "note": "回放态由时光机引擎按 1m 实时评估会话预警",
+                },
+                "switch": {
+                    "enabled": True, "ok": True, "reason": "sim_replay_isolated",
+                    "updated_at": STORE.now_str(ctx), "by": "sim", "path": None,
+                },
+                "caliber": {
+                    "readonly": True,
+                    "sources": {"plan": "sim:replay", "events": "sim:sandbox"},
+                },
+            }
         return DU.build(date8=day or None)
 
     @router.post("/alert/wake_switch")
@@ -736,6 +814,12 @@ def register(ctx: Any) -> APIRouter:
         备份/原子替换/核心审计由 core 统一做；`common/wake_switch.py` 只管读取、口径与审计追加。
         路径写死在白名单里，不接受任何外部路径。
         """
+        if _is_replay_ctx(ctx):
+            return {
+                "ok": False,
+                "sim_sealed": True,
+                "error": "回放态已隔离实盘唤醒开关，不会修改实盘配置或触发唤醒",
+            }
         p = payload or {}
         if "enabled" not in p:
             return {"ok": False, "error": "缺 enabled（布尔）"}
@@ -765,7 +849,7 @@ def register(ctx: Any) -> APIRouter:
 
     @router.get("/alert/health")
     def alert_health() -> Dict[str, Any]:
-        plans = STORE.read_doc().get("plans") or []
+        plans = STORE.read_doc(ctx=ctx).get("plans") or []
         enabled_codes = [str((p.get("condition") or {}).get("terms", [{}])[0].get("code") or "")
                          for p in plans if p.get("enabled") is not False]
         quotes, _ = _resolve_quotes(ctx, codes=[c for c in enabled_codes if c])

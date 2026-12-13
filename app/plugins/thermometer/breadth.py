@@ -279,6 +279,215 @@ def _is_sim_replay(ctx: Any) -> bool:
     return bool(is_replay())
 
 
+def _replay_sim_context(ctx: Any) -> Any:
+    sim = getattr(ctx, "sim", None)
+    fn = getattr(sim, "get_sim_context", None) if sim is not None else None
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            pass
+    return get_sim_context()
+
+
+def _minute_880(ctx: Any, code: str) -> List[Any]:
+    """回放态读 `sh880005` / `sh880006` 当日截断 1m 分时（走 ctx.quotes.minute_bars）。"""
+    quotes = _safe_quotes(ctx)
+    fn = getattr(quotes, "minute_bars", None) if quotes is not None else None
+    if not callable(fn):
+        return []
+    try:
+        rows = fn("sh" + code, count=241)
+    except TypeError:
+        try:
+            rows = fn("sh" + code)
+        except Exception:  # noqa: BLE001
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    return list(rows or ())
+
+
+def _replay_prev_880(
+    today8: str,
+    rows5: List[tuple],
+    rows6: List[tuple],
+) -> Dict[str, Any]:
+    """回放态昨日广度：从日线严格取 `< today8` 的最近一根（防 `rows[-1]` 已是昨日被误跳）。"""
+    prev: Dict[str, Any] = {
+        "date": None, "up": None, "down": None, "flat": None,
+        "limit_up": None, "limit_down": None, "amount": None,
+    }
+    try:
+        t_int = int(today8)
+        today = _dt.datetime.strptime(today8, "%Y%m%d")
+    except (TypeError, ValueError):
+        return prev
+
+    def _pick(rows: List[tuple]) -> Optional[tuple]:
+        for row in reversed(rows):
+            if row[0] >= t_int:
+                continue
+            try:
+                gap = (today - _dt.datetime.strptime(str(row[0]), "%Y%m%d")).days
+            except ValueError:
+                return None
+            if gap > BREADTH_880_STALE_DAYS:
+                return None
+            return row
+        return None
+
+    r5 = _pick(rows5)
+    r6 = _pick(rows6)
+    if r5 is not None:
+        d, open_, high, close, amount = r5
+        up, down, total = _count_880(close), _count_880(open_), _count_880(high)
+        prev.update({
+            "date": str(d),
+            "up": up,
+            "down": down,
+            "amount": float(amount) if _finite(amount) else None,
+        })
+        if total is not None and up is not None and down is not None and total >= up + down:
+            prev["flat"] = total - up - down
+    if r6 is not None:
+        prev["limit_up"], prev["limit_down"] = _count_880(r6[3]), _count_880(r6[1])
+        if prev["date"] is None:
+            prev["date"] = str(r6[0])
+    return prev
+
+
+def _build_replay_breadth_880(ctx: Any) -> Dict[str, Any]:
+    """回放态广度：通过 ctx.quotes 读 sh880005/sh880006 当日截断 1m + 昨日日线；不可用优雅降级。"""
+    sc = _replay_sim_context(ctx)
+    as_of_d8 = str(getattr(sc, "as_of_date", "") or "")
+    wm_d8 = str(getattr(sc, "daily_watermark", "") or "")
+    as_of_time = str(getattr(sc, "as_of_time", "") or "")
+    today8 = as_of_d8 or wm_d8
+    today: Dict[str, Any] = {
+        "date": today8 or None,
+        "up": None, "down": None, "flat": None,
+        "limit_up": None, "limit_down": None, "total": None,
+        "amount": None,
+    }
+    prev: Dict[str, Any] = {
+        "date": None, "up": None, "down": None, "flat": None,
+        "limit_up": None, "limit_down": None, "amount": None,
+    }
+    if _safe_quotes(ctx) is None:
+        return {"today": today, "prev": prev, "sim_sealed": True}
+
+    rows5 = _day_880(ctx, "880005", count=6)
+    rows6 = _day_880(ctx, "880006", count=6)
+    if today8:
+        prev = _replay_prev_880(today8, rows5, rows6)
+
+    prev_total: Optional[int] = None
+    if rows5 and today8:
+        try:
+            t_int = int(today8)
+        except (TypeError, ValueError):
+            t_int = 0
+        for row in reversed(rows5):
+            if t_int and row[0] < t_int:
+                prev_total = _count_880(row[2])
+                break
+
+    bars5 = _minute_880(ctx, "880005")
+    bars6 = _minute_880(ctx, "880006")
+    if bars5:
+        last5 = bars5[-1]
+        up = _count_880(getattr(last5, "close", None))
+        has_ohlc = any(
+            (_count_880(getattr(b, "high", None)) != _count_880(getattr(b, "close", None)))
+            or (_count_880(getattr(b, "low", None)) != _count_880(getattr(b, "close", None)))
+            for b in bars5
+        )
+        amt_sum = 0.0
+        has_amt = False
+        for b in bars5:
+            a = getattr(b, "amount", None)
+            if _finite(a) and float(a) > 0:
+                amt_sum += float(a)
+                has_amt = True
+        today["up"] = up
+        if has_amt:
+            today["amount"] = amt_sum
+        if has_ohlc:
+            highs = [_count_880(getattr(b, "high", None)) for b in bars5]
+            total = max((h for h in highs if h is not None), default=None)
+            flat = _count_880(getattr(last5, "low", None))
+            if total is not None and up is not None and flat is not None and total >= up + flat:
+                today["total"] = total
+                today["flat"] = flat
+                today["down"] = total - up - flat
+            elif total is not None and up is not None and total >= up:
+                today["total"] = total
+                today["down"] = total - up
+        elif prev_total is not None and up is not None and prev_total >= up:
+            today["total"] = prev_total
+            today["down"] = prev_total - up
+
+    if bars6:
+        last6 = bars6[-1]
+        today["limit_up"] = _count_880(getattr(last6, "close", None))
+
+    # 补充：若 sim.quotes 的 live_indices 返回 880005/880006 快照，填补缺失字段
+    hub_snaps = _snapshots_from_live_indices(ctx)
+    s5 = hub_snaps.get("880005")
+    if s5 is not None:
+        up, down, total, amount = s5
+        if today["up"] is None:
+            today["up"] = up
+        if today["down"] is None:
+            today["down"] = down
+        if today["amount"] is None and amount is not None:
+            today["amount"] = amount
+        if today["total"] is None and total is not None and today["up"] is not None and today["down"] is not None:
+            if total >= today["up"] + today["down"]:
+                today["total"] = total
+                today["flat"] = total - today["up"] - today["down"]
+    s6 = hub_snaps.get("880006")
+    if s6 is not None:
+        if today["limit_up"] is None:
+            today["limit_up"] = s6[0]
+        if today["limit_down"] is None:
+            today["limit_down"] = s6[1]
+
+    # 15:00 收盘后（或 1m 不可用时），若当日日线已就位，用精确日线补全（尤其 limit_down / 收盘精确值）
+    if today8 and (not bars5 or (as_of_time >= "15:00:00")):
+        try:
+            t_int = int(today8)
+        except (TypeError, ValueError):
+            t_int = 0
+        if t_int:
+            r5_today = next((r for r in reversed(rows5) if r[0] == t_int), None)
+            if r5_today is not None:
+                _, open_, high, close, amount = r5_today
+                up_d, down_d, total_d = _count_880(close), _count_880(open_), _count_880(high)
+                if up_d is not None and (today["up"] is None or as_of_time >= "15:00:00"):
+                    today["up"] = up_d
+                if down_d is not None and (today["down"] is None or as_of_time >= "15:00:00"):
+                    today["down"] = down_d
+                if total_d is not None and today["up"] is not None and today["down"] is not None and total_d >= today["up"] + today["down"]:
+                    today["total"] = total_d
+                    today["flat"] = total_d - today["up"] - today["down"]
+                if _finite(amount) and (today["amount"] is None or as_of_time >= "15:00:00"):
+                    today["amount"] = float(amount)
+            r6_today = next((r for r in reversed(rows6) if r[0] == t_int), None)
+            if r6_today is not None:
+                lu_d, ld_d = _count_880(r6_today[3]), _count_880(r6_today[1])
+                if lu_d is not None and (today["limit_up"] is None or as_of_time >= "15:00:00"):
+                    today["limit_up"] = lu_d
+                if ld_d is not None and today["limit_down"] is None:
+                    today["limit_down"] = ld_d
+
+    has_any = any(today.get(k) is not None for k in ("up", "down", "limit_up", "amount")) or (prev.get("up") is not None)
+    if not has_any:
+        return {"today": today, "prev": prev, "sim_sealed": True}
+    return {"today": today, "prev": prev}
+
+
 def build_breadth_880(ctx: Any) -> Dict[str, Any]:
     """同源 880005/880006 涨跌家数（旧 8800 `api_breadth_880`，`engine/server.py:979-987`）。
 
@@ -289,24 +498,11 @@ def build_breadth_880(ctx: Any) -> Dict[str, Any]:
     - 盘后（`postclose`）优先读落盘缓存（重启后首屏零 RPC）；
     - 盘中 / 收盘过渡期走进程内 `_BREADTH_MEM_CACHE`（连续竞价 15s TTL，>=15:01 当日内存定格，
       零盘中磁盘 IO，彻底消除 20s 轮询 × 5 RPC 拥堵）；
-    - 回放态彻底禁用外部实时兜底且绝不污染 `_BREADTH_MEM_CACHE`。
+    - 回放态走 `ctx.quotes`（由 `sim.quotes` 钩子承接 `sh880005`/`sh880006` 当日截断 1m + 昨日日线），
+      绝不污染 `_BREADTH_MEM_CACHE` 或磁盘缓存。
     """
     if _is_sim_replay(ctx):
-        sc = get_sim_context()
-        d8 = str(getattr(sc, "daily_watermark", "") or getattr(sc, "as_of_date", "") or "")
-        return {
-            "today": {
-                "date": d8 or None,
-                "up": None, "down": None, "flat": None,
-                "limit_up": None, "limit_down": None, "total": None,
-                "amount": None,
-            },
-            "prev": {
-                "date": None, "up": None, "down": None, "flat": None,
-                "limit_up": None, "limit_down": None, "amount": None,
-            },
-            "sim_sealed": True,
-        }
+        return _build_replay_breadth_880(ctx)
     postclose = _is_postclose(ctx)
     expected8 = _expected_date8(ctx) if postclose else ""
     if postclose:

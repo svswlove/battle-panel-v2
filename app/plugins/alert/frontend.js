@@ -55,6 +55,7 @@ export default {
         lastFlowTs: null,
         booted: false,
         loading: false,
+        simPending: false,
         soundOn: false,
         msg: '',
         msgErr: false,
@@ -64,6 +65,11 @@ export default {
       };
 
       const post = (body) => ctx.api.post('/alert/write', body);
+      const isReplayMode = () => {
+        if (st.data && st.data.sim_replay) return true;
+        try { return !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay()); }
+        catch (e) { return false; }
+      };
 
       // ---- 持久化骨架（防刷新失焦与屏闪）
       const cmdEl = div('al-cmd');
@@ -105,7 +111,10 @@ export default {
       drawerEl.setAttribute('aria-label', '预警条件编辑抽屉');
       drawerEl.setAttribute('aria-hidden', 'true');
 
-      wrap.append(cmdEl, msgEl, wakeTopEl, secHeadEl, gridEl, recordsEl, scrimEl, drawerEl);
+      const simBannerEl = div('al-msg', '⏳ 回放模拟预警 · 独立会话存储 · QQ 已隔离');
+      simBannerEl.dataset.simReplayBanner = '1';
+      simBannerEl.hidden = true;
+      wrap.append(simBannerEl, cmdEl, msgEl, wakeTopEl, secHeadEl, gridEl, recordsEl, scrimEl, drawerEl);
 
       function renderDrawer() {
         scrimEl.classList.toggle('is-open', st.formOpen);
@@ -191,11 +200,10 @@ export default {
         const right = div('al-ops-right');
         const chBox = div('al-ch');
         const ch = d.channels || {};
-        const chList = [
-          ['sound', '声音'],
-          ['page', '页内'],
-          ['qq', 'QQ'],
-        ];
+        const replay = isReplayMode();
+        const chList = replay
+          ? [['sound', '声音'], ['page', '页内'], ['auto_pause', '触发暂停']]
+          : [['sound', '声音'], ['page', '页内'], ['qq', 'QQ']];
         chList.forEach(([code, label]) => {
           const on = Boolean(ch[code]);
           if (code === 'sound') st.soundOn = on;
@@ -292,9 +300,14 @@ export default {
             renderRecords();
           },
         }));
+        if (isReplayMode()) {
+          recordsEl.querySelectorAll('.al-dp-on, .al-dpw, [data-act="wake-switch"]').forEach((n) => { n.hidden = true; });
+        }
       }
 
       function renderFeedbackAndBanner() {
+        const replay = isReplayMode();
+        simBannerEl.hidden = !replay;
         if (st.msg) {
           msgEl.hidden = false;
           msgEl.className = 'al-msg' + (st.msgErr ? ' err' : '');
@@ -303,7 +316,7 @@ export default {
           msgEl.hidden = true;
           msgEl.textContent = '';
         }
-        const topSw = renderWakeBanner(st.dp);
+        const topSw = replay ? null : renderWakeBanner(st.dp);
         wakeTopEl.textContent = '';
         if (topSw) {
           wakeTopEl.hidden = false;
@@ -355,8 +368,18 @@ export default {
           renderFeedbackAndBanner();
         } finally {
           st.loading = false;
+          if (st.alive && st.simPending) {
+            st.simPending = false;
+            Promise.resolve().then(() => { if (st.alive) load(false); });
+          }
         }
       }
+
+      const onSimClockChange = async () => {
+        if (!st.alive) return;
+        if (st.loading) { st.simPending = true; return; }
+        await load(false);
+      };
 
       searchInp.addEventListener('input', () => {
         st.query = searchInp.value || '';
@@ -542,18 +565,34 @@ export default {
         }
       });
 
+      const doUnmount = () => {
+        st.alive = false;
+        closeCardMenu();
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('keydown', onKeyDown);
+        }
+        wrap.textContent = '';
+      };
+      this._al = { load, onSimClockChange, isReplayMode, unmount: doUnmount };
       await load(false);
       return {
         refresh: () => load(false),
-        unmount: () => {
-          st.alive = false;
-          closeCardMenu();
-          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-            document.removeEventListener('keydown', onKeyDown);
-          }
-          wrap.textContent = '';
-        },
+        onSimClockChange,
+        unmount: doUnmount,
       };
+    },
+
+    async onSimClockChange(ev) {
+      if (this._al && typeof this._al.onSimClockChange === 'function') {
+        await this._al.onSimClockChange(ev);
+      }
+    },
+
+    async unmount() {
+      if (this._al && typeof this._al.unmount === 'function') {
+        this._al.unmount();
+        this._al = null;
+      }
     },
   }],
 };

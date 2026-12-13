@@ -14,6 +14,7 @@
 // ============================================================================
 
 import { esc, errText } from './frontend/format.js';
+import { subscribeTheme } from '../../web/shared/theme.js';
 import { injectCardCss } from './frontend/card.css.js';
 import { injectEvoCss } from './frontend/evo.css.js';
 import { injectResearchCss } from './frontend/research.css.js';
@@ -37,6 +38,18 @@ injectMainCss();
 
 const REFRESH_MS = 20000;
 const TRACK_TTL_MS = 60000;
+const SHARED_HERO_CODES = ['000016.SH', '000300.SH', '000905.SH', '399006.SZ', '000688.SH'];
+
+const isReplayNow = () => {
+  try {
+    return !!(typeof window !== 'undefined'
+      && window.__v2SimShell
+      && typeof window.__v2SimShell.isReplay === 'function'
+      && window.__v2SimShell.isReplay());
+  } catch (e) {
+    return false;
+  }
+};
 
 const AUTO_FROM_MIN = 9 * 60 + 30;    // 09:30
 const AUTO_TO_MIN = 16 * 60 + 10;     // 16:10
@@ -87,7 +100,10 @@ export default {
         hero: null,           // Hero Dual-Stage 实例
         grid: null,           // 核心指数 3×3 矩阵实例
         wb: null,             // 顶部悬浮 3 分组工作台实例
+        offTheme: null,       // 主题切换退订句柄
         trackAt: 0,
+        simBusy: false,
+        simPending: null,
         html: Object.create(null),
         el: {},
       };
@@ -277,6 +293,14 @@ export default {
       });
       workbench.bind(S.wb);
 
+      // 主题切换（如切入/切出星河巡礼）：仅在已激活板块轨迹且处于四象视图时重渲，保留 st.pins 与当前 Tab
+      S.offTheme = subscribeTheme(() => {
+        if (!S.alive || !S.sector || S.sector.view !== 'quad') return;
+        if (S.wb && !workbench.hasActivated(S.wb, 'sector')) return;
+        sector.paint(S.sector);
+        sector.applyHl(S.sector);
+      });
+
       const loadSector = async (force) => {
         if (!S.alive) return;
         if (!force && S.trackRaw && (Date.now() - S.trackAt < TRACK_TTL_MS)) {
@@ -316,23 +340,45 @@ export default {
         }
       };
 
+      const syncHeroShared = () => {
+        if (!S.hero || !S.grid || !S.grid.today) return;
+        SHARED_HERO_CODES.forEach((ts) => {
+          const ser = S.grid.today[ts];
+          if (ser && ser.ok) {
+            S.hero.aSeries[ts] = ser;
+            if (ser.date) S.hero.aDate = ser.date;
+          }
+        });
+      };
+
       let bgSeq = 0;
-      const load = async (force) => {
+      const load = async (force, opts) => {
         if (!S.alive || S.loading) return;
+        const o = opts || {};
+        const simTick = !!o.simTick;
+        const sameDayTick = simTick && !o.dateChanged && !o.revealChanged;
+        if (o.dateChanged) {
+          S.sparkAt = 0;
+          S.trackRaw = null;
+          S.trackAt = 0;
+          if (S.grid) { S.grid.base = Object.create(null); S.grid.baseDate = ''; }
+          if (S.hero) { S.hero.aBase = Object.create(null); S.hero.baseDate = ''; }
+        }
         S.loading = true;
         if (force) S.html = Object.create(null);
         const errs = [];
         const take = (slot, data, label) => {
+          if (data === undefined) return;
           if (data && data.__error) { errs.push(label + '：' + data.__error); return; }
           S[slot] = data;
         };
         try {
           const [lv, pn, br, it, ia] = await Promise.all([
             api.get('/api/p/amv/live').catch((e) => ({ __error: errText(e) })),
-            api.get('/api/panic').catch((e) => ({ __error: errText(e) })),
+            sameDayTick ? Promise.resolve(undefined) : api.get('/api/panic').catch((e) => ({ __error: errText(e) })),
             api.get('/api/p/thermometer/breadth_880').catch((e) => ({ __error: errText(e) })),
             api.get('/api/intraday.json').catch((e) => ({ __error: errText(e) })),
-            api.get('/index-series?n=80').catch((e) => ({ __error: errText(e) })),
+            sameDayTick ? Promise.resolve(undefined) : api.get('/index-series?n=80').catch((e) => ({ __error: errText(e) })),
           ]);
           if (!S.alive) return;
           take('amv', lv, 'AMV');
@@ -340,9 +386,9 @@ export default {
           take('breadth', br, '广度880');
           take('intraday', it, '盘中流水');
           take('allA', ia, '全A涨跌');
-          await Promise.all([
-            loadSpark(S.intraday && S.intraday.market_quotes),
-          ]);
+          if (!sameDayTick) {
+            await loadSpark(S.intraday && S.intraday.market_quotes);
+          }
           if (!S.alive) return;
           render();
           setStatus(errs.length ? ('部分数据源读取失败 —— ' + errs.join('；')) : '');
@@ -350,38 +396,87 @@ export default {
           const needSector = !S.wb || workbench.hasActivated(S.wb, 'sector') || workbench.hasActivated(S.wb, 'evo');
           const myBg = ++bgSeq;
           S.bgBusy = true;
-          const pSummary = api.get('/summary').catch((e) => ({ __error: errText(e) }));
-          const pGrid = indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes);
-          const pHero = hero.load(S.hero, { force, sharedSeries: S.grid && S.grid.today });
-          const pSector = needSector ? loadSector(force) : Promise.resolve();
-          Promise.all([pSummary, pGrid, pHero, pSector]).then(([tr]) => {
-            if (!S.alive || myBg !== bgSeq) return;
-            if (S.hero && S.grid && S.grid.today) {
-              ['000016.SH', '000300.SH', '000905.SH', '399006.SZ', '000688.SH'].forEach((ts) => {
-                if (!S.hero.aSeries[ts] && S.grid.today[ts] && S.grid.today[ts].ok) {
-                  S.hero.aSeries[ts] = S.grid.today[ts];
-                }
+          const bgRun = (async () => {
+            try {
+              const pSummary = sameDayTick
+                ? Promise.resolve(undefined)
+                : api.get('/summary').catch((e) => ({ __error: errText(e) }));
+              const pSector = needSector ? loadSector(force || !!o.dateChanged) : Promise.resolve();
+              await indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes);
+              if (!S.alive || myBg !== bgSeq) return;
+              syncHeroShared();
+              const pHero = hero.load(S.hero, {
+                force,
+                sharedSeries: S.grid && S.grid.today,
+                skipGlobal: sameDayTick,
               });
+              const [tr] = await Promise.all([pSummary, pHero, pSector]);
+              if (!S.alive || myBg !== bgSeq) return;
+              syncHeroShared();
+              if (S.hero) {
+                S.hero.sigs.L = '';
+                hero.paint(S.hero);
+              }
+              const bgErrs = errs.slice();
+              if (tr !== undefined) {
+                if (tr && tr.__error) bgErrs.push('板块轨迹：' + tr.__error);
+                else S.track = tr;
+              }
+              render();
+              setStatus(bgErrs.length ? ('部分数据源读取失败 —— ' + bgErrs.join('；')) : '');
+            } catch (e) { /* 静默容错 */ } finally {
+              if (myBg === bgSeq) S.bgBusy = false;
             }
-            const bgErrs = errs.slice();
-            if (tr && tr.__error) bgErrs.push('板块轨迹：' + tr.__error);
-            else S.track = tr;
-            render();
-            setStatus(bgErrs.length ? ('部分数据源读取失败 —— ' + bgErrs.join('；')) : '');
-          }).catch(() => {}).finally(() => {
-            if (myBg === bgSeq) S.bgBusy = false;
-          });
+          })();
+          if (simTick) await bgRun;
         } finally {
           S.loading = false;
+          if (S.alive && !S.simBusy && S.simPending && S.onSimClockChange) {
+            const p = S.simPending;
+            S.simPending = null;
+            Promise.resolve().then(() => { if (S.alive && S.onSimClockChange) S.onSimClockChange(p); });
+          }
         }
       };
       S.load = load;
+      S.onSimClockChange = async (ev) => {
+        if (!S.alive) return;
+        const next = {
+          dateChanged: !!(ev && ev.dateChanged),
+          revealChanged: !!(ev && ev.revealChanged),
+        };
+        if (S.simBusy || S.loading) {
+          S.simPending = {
+            dateChanged: !!(S.simPending && S.simPending.dateChanged) || next.dateChanged,
+            revealChanged: !!(S.simPending && S.simPending.revealChanged) || next.revealChanged,
+          };
+          return;
+        }
+        S.simBusy = true;
+        let cur = next;
+        try {
+          while (cur && S.alive) {
+            await S.load(false, {
+              simTick: true,
+              dateChanged: cur.dateChanged,
+              revealChanged: cur.revealChanged,
+            });
+            if (cur.dateChanged && S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) {
+              S.research.load(false);
+            }
+            cur = S.simPending;
+            S.simPending = null;
+          }
+        } finally {
+          S.simBusy = false;
+        }
+      };
 
       const visible = () => !(typeof document !== 'undefined' && document.hidden);
       const amvRefresh = amvrefresh.createRefresher({
         api: api,
         now: () => new Date(),
-        state: () => ({ alive: S.alive, loading: S.loading, visible: visible(), lv: S.amv }),
+        state: () => ({ alive: S.alive, loading: S.loading, visible: visible(), lv: S.amv, replay: isReplayNow() }),
         onAmv: (doc) => {
           if (!S.alive) return;
           S.amv = doc;
@@ -418,6 +513,7 @@ export default {
       const S = this._it;
       if (!S) return;
       S.alive = false;
+      if (S.offTheme) { try { S.offTheme(); } catch (e) { /* 忽略退订异常 */ } S.offTheme = null; }
       if (S.amvTimer) { clearInterval(S.amvTimer); S.amvTimer = null; }
       S.amvRefresh = null;
       if (S.hero) hero.unbind(S.hero);
@@ -439,11 +535,18 @@ export default {
     async refresh() {
       const S = this._it;
       if (!S || !S.alive || S.loading || S.bgBusy) return;
+      if (isReplayNow()) return;
       if (!inAutoRefreshWindow()) return;
       await S.load(false);
       if (S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) {
         S.research.load(false);
       }
+    },
+
+    async onSimClockChange(ev) {
+      const S = this._it;
+      if (!S || !S.alive || !S.onSimClockChange) return;
+      await S.onSimClockChange(ev);
     },
   }],
 };

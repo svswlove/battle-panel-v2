@@ -15,7 +15,7 @@ import {
 import { fresh, createSparkHydrator } from './frontend/spark.js';
 import {
   FILTER_LABELS, hintOf, isCoreHit, isStealthDist, stealthTip, buildHintChips, hintTip,
-  filterGroupItems, summaryBarHtml, buildLevelIndex,
+  filterGroupItems, sortedGroupItems, summaryBarHtml, buildLevelIndex,
   listTableHtml, sectorCardHtml, isMmddGroup, groupBarHtml,
 } from './frontend/render.js';
 import { bindWatchlistActions } from './frontend/actions.js';
@@ -51,6 +51,7 @@ export default {
         drag: null,
         editing: false,
         searchTimer: null, searchSeq: 0, liveSeq: 0, eodSeq: 0, hintsSeq: 0,
+        simBusy: false, simPending: null, bodyKey: '',
         alive: true, onDocDown: null, el: {},
       };
       this._wl = S;
@@ -298,25 +299,55 @@ export default {
         return s;
       };
 
-      const renderBody = () => {
-        const items = groupItems();
-        const cur = findGroup(S.group) || { kind: 'stock' };
-        const isSec = cur.kind === 'sector';
-        S.els = new Map();
-        S.el.body.textContent = '';
+      const tryPatchPriceCells = (visible, isSec, nextBodyKey, effectiveLive) => {
+        if (!S.el.body || S.bodyKey !== nextBodyKey) return false;
+        const isList = S.view !== 'card';
+        const list = isList ? sortedGroupItems(S, visible, isSec) : visible;
+        const nodes = S.el.body.querySelectorAll(isList ? 'tbody tr.wl-tr' : '.wl-grid > .wl-wc');
+        if (!nodes.length || nodes.length !== list.length) return false;
+        for (let i = 0; i < list.length; i++) {
+          if (nodes[i].dataset.code !== list[i].code || (nodes[i].dataset.kind === 'sector') !== isSec) return false;
+        }
+        for (let i = 0; i < list.length; i++) {
+          const el = nodes[i], it = list[i], q = it.quote || {};
+          if (isSec) {
+            const cEl = isList ? (el.children[4] && el.children[4].querySelector('span')) : el.querySelector('[data-kv="0"] b');
+            if (cEl) { cEl.className = signCls(it.pct); cEl.textContent = pct(it.pct); }
+            const dEl = isList && el.children[5] && el.children[5].querySelector('.wl-list-lv');
+            if (dEl) dEl.textContent = it.quote_date || '—';
+          } else {
+            const pEl = el.querySelector(isList ? '.wl-px-main' : '.wl-price');
+            const cEl = el.querySelector(isList ? '.wl-px-chg' : '.wl-chg');
+            if (pEl) pEl.textContent = num(q.price, 2);
+            if (cEl) { cEl.className = (isList ? 'wl-px-chg ' : 'wl-chg ') + signCls(q.change_pct); cEl.textContent = pct(q.change_pct); }
+            const box = isList && el.querySelector('.wl-px-cell');
+            if (box) box.title = (effectiveLive && it.quote_source === 'live') ? '实时（tick_feed）' : '收盘';
+          }
+        }
+        return true;
+      };
+
+      const renderBody = (opts) => {
+        const items = groupItems(), cur = findGroup(S.group) || { kind: 'stock' }, isSec = cur.kind === 'sector';
+        const effectiveLive = (opts && opts.forceLive) || S.mode === 'live';
         if (!items.length) {
+          S.bodyKey = ''; S.els = new Map(); S.el.body.textContent = '';
           const gname = (findGroup(S.group) || {}).name || '该分组';
-          S.el.body.append(div('wl-empty-hint', '「' + gname
-            + '」暂无条目。用顶部搜索框加入，或把其它分组的条目拖到上方同类型分组标签。'));
+          S.el.body.append(div('wl-empty-hint', '「' + gname + '」暂无条目。用顶部搜索框加入，或把其它分组的条目拖到上方同类型分组标签。'));
           return;
         }
         const visible = filterGroupItems(S, items, isSec);
         if (!visible.length) {
+          S.bodyKey = ''; S.els = new Map(); S.el.body.textContent = '';
           const flabel = FILTER_LABELS[S.filter] || S.filter;
           S.el.body.innerHTML = '<div class="wl-filter-empty"><span>当前筛选「' + esc(flabel)
             + '」下暂无标的</span><button type="button" class="wl-reset-btn" data-act="reset-filter">查看全组</button></div>';
           return;
         }
+        const nextBodyKey = [S.group, S.view, isSec ? '1' : '0', S.filter || '',
+          S.sort ? (S.sort.key + ':' + S.sort.dir) : '', MOD.levels.at || 0, MOD.hints.at || 0].join('#');
+        if (opts && opts.patchPrices && tryPatchPriceCells(visible, isSec, nextBodyKey, effectiveLive)) return;
+        S.bodyKey = nextBodyKey; S.els = new Map(); S.el.body.textContent = '';
         if (S.view !== 'card') {
           S.el.body.innerHTML = listTableHtml(S, visible, isSec);
           for (const rowEl of S.el.body.querySelectorAll('.wl-tr')) S.els.set(rowEl.dataset.code, rowEl);
@@ -329,26 +360,30 @@ export default {
         for (const cardEl of grid.querySelectorAll('.wl-wc')) S.els.set(cardEl.dataset.code, cardEl);
       };
 
-      const render = () => {
+      const render = (opts) => {
         const d = S.data || {};
         const items = d.items || [];
         const st = d.stats || {};
         const total = st.total == null ? items.length : st.total;
         S.el.meta.textContent = total + ' 只 · 股 ' + (st.stocks == null ? 0 : st.stocks)
           + ' / 板 ' + (st.sectors == null ? 0 : st.sectors) + ' · 行情 ' + relTime(d.quote_asof);
-        S.el.groups.innerHTML = groupBarHtml(S, groupsOf);
+        const gHtml = groupBarHtml(S, groupsOf);
+        if (S._groupsHtml !== gHtml) { S._groupsHtml = gHtml; S.el.groups.innerHTML = gHtml; }
         renderMmdd();
         renderViewToggle();
         renderFontToggle();
-        renderMode();
+        if (!(opts && opts.patchPrices) || S._modePainted !== S.mode) {
+          S._modePainted = S.mode;
+          renderMode();
+        }
         const cur = findGroup(S.group) || { kind: 'stock' };
         const sumHtml = summaryBarHtml(S, groupItems(), cur.kind === 'sector');
-        S.el.summary.innerHTML = sumHtml;
+        if (S._sumHtml !== sumHtml) { S._sumHtml = sumHtml; S.el.summary.innerHTML = sumHtml; }
         S.el.summary.hidden = !sumHtml;
         const sig = dataSig(d) + '#' + (MOD.levels.at || 0) + '#' + (MOD.hints.at || 0);
-        if (S.mode === 'eod' && sig === lastSig && !eodStale()) return;
+        if (!(opts && opts.patchPrices) && S.mode === 'eod' && sig === lastSig && !eodStale()) return;
         lastSig = sig;
-        renderBody();
+        renderBody(opts);
         if (S.view === 'card') hydrate();
       };
 
@@ -397,7 +432,7 @@ export default {
         }
       };
 
-      const applyData = (data) => {
+      const applyData = (data, opts) => {
         S.data = data || {};
         const gs = groupsOf();
         if (!gs.some((g) => g.id === S.group)) {
@@ -405,8 +440,8 @@ export default {
           S.group = gs.some((g) => g.id === fallback) ? fallback : ((gs[0] && gs[0].id) || 'stock_default');
           S.filter = '';
         }
-        render();
-        loadHintsForItems(S.data.items);
+        render(opts);
+        if (!(opts && opts.skipHints)) loadHintsForItems(S.data.items);
       };
 
       const fetchLevels = async () => {
@@ -414,37 +449,63 @@ export default {
         catch (e) { return null; }
       };
 
-      const loadAll = async () => {
+      const loadAll = async (opts) => {
         if (!S.alive) return;
+        const o = opts || {};
         const lc = MOD.levels;
-        const levelsP = (lc.data && (Date.now() - lc.at) < LEVELS_CACHE_MS)
-          ? Promise.resolve(lc.data)
+        const levelsP = (o.skipLevels || (lc.data && (Date.now() - lc.at) < LEVELS_CACHE_MS))
+          ? Promise.resolve(lc.data || null)
           : fetchLevels().then((v) => {
             if (v) MOD.levels = { at: Date.now(), data: v };
             if (S.alive && v && S.data) { S.levels = v; lastSig = ''; render(); }
             return v;
           });
         const levelsSoftP = Promise.race([levelsP, new Promise((res) => { setTimeout(() => res(null), 180); })]);
+        const useLiveMode = o.forceLive || S.mode === 'live';
         let d = null;
         try {
           const r = await Promise.all([
-            api.get('/api/p/watchlist/enriched' + (S.mode === 'live' ? '?mode=live' : '')),
+            api.get('/api/p/watchlist/enriched' + (useLiveMode ? '?mode=live' : '')),
             levelsSoftP,
           ]);
           d = r[0];
           if (r[1]) S.levels = r[1];
         } catch (e) {
-          body.textContent = '';
-          showMsg('加载失败：' + errText(e), true);
+          if (!o.silent) {
+            body.textContent = '';
+            showMsg('加载失败：' + errText(e), true);
+          }
           return;
         }
         if (!S.alive) return;
         MOD.payload = { at: Date.now(), data: d || {} };
-        applyData(d);
+        applyData(d, o);
         if (!S.el.msg.classList.contains('is-err')) showMsg('', false);
       };
       S.reload = loadAll;
       S.showMsg = showMsg;
+      S.onSimClockChange = async (ev) => {
+        if (!S.alive || S.drag || S.editing) return;
+        const next = { dateChanged: !!(ev && ev.dateChanged), revealChanged: !!(ev && ev.revealChanged) };
+        if (S.simBusy) {
+          S.simPending = {
+            dateChanged: !!(S.simPending && S.simPending.dateChanged) || next.dateChanged,
+            revealChanged: !!(S.simPending && S.simPending.revealChanged) || next.revealChanged,
+          };
+          return;
+        }
+        S.simBusy = true;
+        let cur = next;
+        try {
+          while (cur && S.alive) {
+            MOD.payload = { at: 0, data: null }; S.live.clear(); S.secLive.clear();
+            const dayChange = !!(cur.dateChanged || cur.revealChanged);
+            if (dayChange) { S.eod.clear(); S.secEod.clear(); MOD.levels = { at: 0, data: null }; }
+            await loadAll({ forceLive: true, patchPrices: true, silent: true, skipLevels: !dayChange, skipHints: !dayChange });
+            cur = S.simPending; S.simPending = null;
+          }
+        } finally { S.simBusy = false; }
+      };
 
       const switchMode = (mode) => {
         const next = mode === 'live' ? 'live' : 'eod';
@@ -489,6 +550,12 @@ export default {
       const input = S.el.input;
       if (input && (document.activeElement === input || String(input.value || '').trim())) return;
       await S.reload();
+    },
+
+    async onSimClockChange(ev) {
+      const S = this._wl;
+      if (!S || !S.alive || !S.onSimClockChange) return;
+      await S.onSimClockChange(ev);
     },
   }],
 };

@@ -81,6 +81,19 @@ def _now_dt() -> datetime:
     return datetime.now()
 
 
+def _ctx_now(ctx: Any) -> datetime:
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            if sim.is_replay():
+                fn = getattr(sim, "effective_now", None)
+                if callable(fn):
+                    return fn()
+        except Exception:  # noqa: BLE001
+            pass
+    return _now_dt()
+
+
 def _mmdd_groups(wl: Dict[str, Any]) -> List[Dict[str, Any]]:
     return _pool._mmdd_groups(wl, now_fn=_now_dt)
 
@@ -90,23 +103,23 @@ def _mmdd_to_date(nm: str) -> str:
 
 
 def build_selection_pool(ctx: Any, date: Any = "", today: Any = None) -> Dict[str, Any]:
-    return _pool.build_selection_pool(ctx, date=date, today=today, now_fn=_now_dt)
+    return _pool.build_selection_pool(ctx, date=date, today=today, now_fn=lambda: _ctx_now(ctx))
 
 
 def build_selection(ctx: Any) -> Dict[str, Any]:
-    return _etf.build_selection(ctx, now_fn=_now_dt)
+    return _etf.build_selection(ctx, now_fn=lambda: _ctx_now(ctx))
 
 
 def build_selection_etf(ctx: Any) -> Dict[str, Any]:
-    return _etf.build_selection_etf(ctx, now_fn=_now_dt)
+    return _etf.build_selection_etf(ctx, now_fn=lambda: _ctx_now(ctx))
 
 
 def build_selection_live(ctx: Any) -> Dict[str, Any]:
-    return _etf.build_selection_live(ctx, now_fn=_now_dt)
+    return _etf.build_selection_live(ctx, now_fn=lambda: _ctx_now(ctx))
 
 
 def build_selection_quotes(ctx: Any, codes: str) -> Dict[str, Any]:
-    return _etf.build_selection_quotes(ctx, codes, now_fn=_now_dt)
+    return _etf.build_selection_quotes(ctx, codes, now_fn=lambda: _ctx_now(ctx))
 
 
 def register(ctx: Any) -> APIRouter:

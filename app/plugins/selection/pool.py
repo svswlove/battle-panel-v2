@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
+from app.core.contract import get_sim_context, is_replay
 from app.shared.panel_io import db_conn_opt as _conn, db_rows_safe as _rows, read_panel as _panel
 from app.shared.values import now_str as _now
 
@@ -14,6 +15,42 @@ AMV_DB = "amv_board.db"
 THS_DB = "ths_board.db"
 SEL_POOL_KEEP = 5
 _CUSTOM_CODE_FN: List[Any] = []
+
+
+def _is_replay_ctx(ctx: Any) -> bool:
+    sim = getattr(ctx, "sim", None)
+    if sim is not None and callable(getattr(sim, "is_replay", None)):
+        try:
+            return bool(sim.is_replay())
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(is_replay())
+
+
+def _ctx_now(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> datetime:
+    if _is_replay_ctx(ctx):
+        sim = getattr(ctx, "sim", None)
+        fn = getattr(sim, "effective_now", None) if sim is not None else None
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            sc = get_sim_context()
+            d8 = str(getattr(sc, "as_of_date", "") or "")
+            hms = str(getattr(sc, "as_of_time", "") or "15:00:00")
+            if len(d8) == 8 and d8.isdigit():
+                return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
+        except Exception:  # noqa: BLE001
+            pass
+    return _get_now(now_fn)
+
+
+def _ctx_now_str(ctx: Any) -> str:
+    if _is_replay_ctx(ctx):
+        return _ctx_now(ctx).strftime("%Y-%m-%d %H:%M:%S")
+    return _now()
 
 
 def _get_now(now_fn: Optional[Callable[[], datetime]] = None) -> datetime:
@@ -116,7 +153,7 @@ def _sel_pools_save(ctx: Any, pools: Dict[str, Any], current: str = "") -> Dict[
     if current and current not in pools:
         current = ""
     doc = {"meta": {"schema_version": "2.0.0", "document_type": "selection_pool",
-                    "updated_at": _now(), "source": "server", "keep": SEL_POOL_KEEP},
+                    "updated_at": _ctx_now_str(ctx), "source": "server", "keep": SEL_POOL_KEEP},
            "current": current, "pools": pools}
     ctx.panel_write("selection_pool", doc)
     return doc
@@ -182,24 +219,25 @@ def _build_selection_pool_legacy(ctx: Any, date: Any = "", today: Any = None,
 
 def build_selection_pool(ctx: Any, date: Any = "", today: Any = None,
                          now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
+    eff_now_fn = (lambda: _ctx_now(ctx, now_fn)) if _is_replay_ctx(ctx) else now_fn
     try:
         wl = _panel(ctx, "watchlist")
     except Exception:  # noqa: BLE001
         wl = {}
     wl = wl if isinstance(wl, dict) else {}
-    groups = _mmdd_groups(wl, now_fn=now_fn)
+    groups = _mmdd_groups(wl, now_fn=eff_now_fn)
     all_items = [x for x in (wl.get("items") or []) if isinstance(x, dict)]
-    want = _dash_date(date) if str(date or "").strip() else ""
+    want = _dash_date(date, now_fn=eff_now_fn) if str(date or "").strip() else ""
     if not groups:
-        return _build_selection_pool_legacy(ctx, date, today, now_fn=now_fn)
+        return _build_selection_pool_legacy(ctx, date, today, now_fn=eff_now_fn)
     cur = groups[0]
     if want:
         for g in groups:
-            if _mmdd_to_date(g.get("name"), now_fn=now_fn) == want:
+            if _mmdd_to_date(g.get("name"), now_fn=eff_now_fn) == want:
                 cur = g
                 break
     gid = str(cur.get("id") or "")
-    d = _mmdd_to_date(cur.get("name"), now_fn=now_fn) or (want or "")
+    d = _mmdd_to_date(cur.get("name"), now_fn=eff_now_fn) or (want or "")
     items = [
         {"code": it.get("code"), "name": it.get("name") or "",
          "group": gid, "sig": "",
@@ -207,14 +245,14 @@ def build_selection_pool(ctx: Any, date: Any = "", today: Any = None,
         for it in all_items if str(it.get("group") or "") == gid
     ]
     items.sort(key=lambda x: (x.get("order") or 0, x.get("added_at") or ""))
-    today_s = _dash_date(today) or _get_now(now_fn).strftime("%Y-%m-%d")
+    today_s = _dash_date(today, now_fn=eff_now_fn) or _get_now(eff_now_fn).strftime("%Y-%m-%d")
     return {
         "date": d,
         "count": len(items),
         "is_current": bool(d) and d == today_s and (not want or want == d),
         "names": [str(x.get("name")) for x in items if x.get("name")][:3],
         "items": items,
-        "slots": [{"date": _mmdd_to_date(g.get("name"), now_fn=now_fn),
+        "slots": [{"date": _mmdd_to_date(g.get("name"), now_fn=eff_now_fn),
                    "count": sum(1 for it in all_items if str(it.get("group")) == str(g.get("id"))),
                    "saved_at": ""} for g in groups],
         "keep": 3, "group_id": gid,
@@ -227,7 +265,8 @@ def build_selection_pool_add(ctx: Any, body: Any) -> Dict[str, Any]:
     if not raw:
         raise HTTPException(status_code=422, detail="code 不能为空")
     code = _code_norm(raw)
-    date = _dash_date(_now()[:10]) or _now()[:10]
+    now_s = _ctx_now_str(ctx)
+    date = _dash_date(now_s[:10]) or now_s[:10]
     pools, cur = _sel_pools_doc(ctx)
     d = cur or date
     items = list(pools.get(d, {}).get("items") or [])
@@ -241,10 +280,10 @@ def build_selection_pool_add(ctx: Any, body: Any) -> Dict[str, Any]:
     else:
         items.append({"code": code, "name": str(body.name or ""),
                       "group": str(body.group or ""), "sig": str(body.sig or ""),
-                      "added_at": _now(),
+                      "added_at": now_s,
                       "order": (min(x.get("order", 0) for x in items) - 1) if items else 0})
         action = "added"
-    pools[d] = {"items": items, "saved_at": _now()}
+    pools[d] = {"items": items, "saved_at": now_s}
     doc = _sel_pools_save(ctx, pools, d)
     n = len(doc["pools"][d]["items"])
     return {"ok": True, "action": action, "date": d, "count": n, "items": doc["pools"][d]["items"]}
@@ -257,8 +296,9 @@ def build_selection_pool_remove(ctx: Any, body: Any) -> Dict[str, Any]:
     raw_u = raw.upper()
     c6 = raw_u.split(".")[0]
     has_sfx = "." in raw_u
+    now_s = _ctx_now_str(ctx)
     pools, cur = _sel_pools_doc(ctx)
-    d = cur or _dash_date(_now()[:10]) or _now()[:10]
+    d = cur or _dash_date(now_s[:10]) or now_s[:10]
     items = list(pools.get(d, {}).get("items") or [])
     kept = []
     for x in items:
@@ -267,7 +307,7 @@ def build_selection_pool_remove(ctx: Any, body: Any) -> Dict[str, Any]:
         if not match:
             kept.append(x)
     removed = len(items) - len(kept)
-    pools[d] = {"items": kept, "saved_at": _now()}
+    pools[d] = {"items": kept, "saved_at": now_s}
     doc = _sel_pools_save(ctx, pools, d)
     n = len(doc["pools"][d]["items"])
     return {"ok": True, "removed": removed, "count": n, "items": doc["pools"][d]["items"]}

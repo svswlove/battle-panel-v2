@@ -36,6 +36,7 @@ export default {
         api,
         alive: true,
         loading: false,
+        pendingLoad: false,
         ledger: null,
         dash: null,
         gates: null,
@@ -60,6 +61,9 @@ export default {
 
       // ---- 骨架只建一次，之后经 setHtml 比对写入（零屏闪、零布局抖动）
       const wrap = div('db-root');
+      const extSlot = div('db-ext-slot');
+      extSlot.setAttribute('data-slot', 'dashboard-toolbar');
+      extSlot.hidden = true;
       const hero = div('db-hero card');
       const kpis = div('lg-kpis');
       const wbCard = div('dash-card db-workbench');
@@ -76,10 +80,10 @@ export default {
           + ' · /api/p/dashboard/dashboard（看门狗与环境状态）。点击个股可打开 K 线并透传当前持仓股池。'
       );
 
-      wrap.append(hero, kpis, wbCard, toast, src);
+      wrap.append(extSlot, hero, kpis, wbCard, toast, src);
       root.append(wrap);
 
-      S.el = { wrap, hero, kpis, wbCard, wbHead, wbBody, toast };
+      S.el = { wrap, extSlot, hero, kpis, wbCard, wbHead, wbBody, toast };
 
       const setHtml = (el, html, key) => {
         if (!el) return false;
@@ -177,10 +181,24 @@ export default {
           render();
         } finally {
           S.loading = false;
+          if (S.alive && S.pendingLoad) {
+            S.pendingLoad = false;
+            Promise.resolve().then(() => { if (S.alive) load(); });
+          }
         }
       };
       S.load = load;
       S.render = render;
+      S.emitSlot = (action) => {
+        try {
+          if (typeof CustomEvent === 'function' && typeof document !== 'undefined') {
+            document.dispatchEvent(new CustomEvent('panel:dashboard-slot', {
+              detail: { action, slotEl: extSlot, refresh: () => S.load() },
+              bubbles: true,
+            }));
+          }
+        } catch (e) { /* 无监听方时静默 */ }
+      };
 
       wrap.addEventListener('click', async (ev) => {
         const t = ev.target;
@@ -272,6 +290,7 @@ export default {
       });
 
       render();
+      S.emitSlot('mount');
       await load();
     },
 
@@ -279,6 +298,7 @@ export default {
       const S = this._db;
       if (!S) return;
       S.alive = false;
+      if (typeof S.emitSlot === 'function') S.emitSlot('unmount');
       if (S.toastTimer) clearTimeout(S.toastTimer);
       S.html = Object.create(null);
       S.text = Object.create(null);
@@ -289,6 +309,13 @@ export default {
       const S = this._db;
       if (!S || !S.alive) return;
       if (S.loading) return;
+      await S.load();
+    },
+
+    async onSimClockChange() {
+      const S = this._db;
+      if (!S || !S.alive) return;
+      if (S.loading) { S.pendingLoad = true; return; }
       await S.load();
     },
   }],

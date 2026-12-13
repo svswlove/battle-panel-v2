@@ -6,6 +6,17 @@ export const LIVE_QUOTE_MS = 10000;
 export const LIVE_IDLE_MS = 120000;
 const CORE_GROUPS = ['B1', 'B2', 'B3', '砖形图'];
 
+const isReplayNow = () => {
+  try {
+    return !!(typeof window !== 'undefined'
+      && window.__v2SimShell
+      && typeof window.__v2SimShell.isReplay === 'function'
+      && window.__v2SimShell.isReplay());
+  } catch (e) {
+    return false;
+  }
+};
+
 export const isTradingNow = () => {
   const d = new Date(), wd = d.getDay();
   if (wd === 0 || wd === 6) return false;
@@ -58,9 +69,10 @@ export function liveBadgeHtml(S) {
 }
 
 export function createLiveController({
-  S, api, div, showToast, setStatus, prefsPayload, load, paintStat, armAction,
+  S, api, div, showToast, setStatus, prefsPayload, load, paintStat, armAction, renderAll,
 }) {
   let spinTimer = null, pollTimer = null, outsideTimer = null, liveKick = 0, liveLast = 0, quoteAt = 0;
+  let simBusy = false, simPending = null;
 
   const clearRunTimers = () => {
     if (spinTimer) { clearInterval(spinTimer); spinTimer = null; }
@@ -278,6 +290,8 @@ export function createLiveController({
 
   const liveQuotes = async (force) => {
     if (!S.alive || !S.el.rows) return;
+    const replay = isReplayNow();
+    if (!force && replay) return;
     if (!force && quoteAt > 0 && isSolidOffHours()) return;
     const slow = isSlowPoll();
     if (slow && !force && Date.now() - quoteAt < LIVE_IDLE_MS) return;
@@ -294,13 +308,13 @@ export function createLiveController({
     const prevPhase = S.livePhase, prevFrozen = S.liveFrozen;
     if (j.frozen_close !== undefined) S.liveFrozen = !!j.frozen_close;
     const respPhase = String(j.phase || '');
-    if (respPhase && S.livePhase !== 'post_close_solidified') {
+    if (respPhase && (replay || S.livePhase !== 'post_close_solidified')) {
       if (respPhase === 'post_close') S.livePhase = 'post_close_transition';
       else if (respPhase === 'intraday' || respPhase === 'non_trading' || respPhase === 'pre_open') {
         S.livePhase = respPhase;
       }
     }
-    const solidified = S.livePhase === 'post_close_solidified';
+    const solidified = !replay && S.livePhase === 'post_close_solidified';
     const trading = S.livePhase === 'intraday' || (!S.livePhase && isTradingNow());
     let hit = 0;
     for (let i = 0; i < nodes.length; i++) {
@@ -313,9 +327,25 @@ export function createLiveController({
       const vrRaw = (row.vr == null || row.vr === '') ? null : Number(row.vr);
       const vr = (vrRaw != null && isFinite(vrRaw)) ? vrRaw : null;
       const vol = Number(row.vol || 0);
+      const amt = Number(row.amount || 0);
       const rowObj = (S.view || []).find((x) => x && x.code === code) || null;
       if (!solidified) {
         S.livePct[code] = { pct, pct_5m: pct5m, last, pre, vr, vol, asof };
+        if (rowObj) {
+          rowObj.pct = pct;
+          rowObj.pct_5m = pct5m;
+          if (isFinite(last) && last > 0) {
+            if ('price' in rowObj) rowObj.price = last;
+            if ('close' in rowObj) rowObj.close = last;
+          }
+          if (vr != null) {
+            if (S.mode === 'etf') rowObj.ratio = vr;
+            else rowObj.vol_ratio = vr;
+          }
+          if (S.mode === 'etf' && isFinite(amt) && amt > 0) {
+            rowObj.amount_yi = Math.round((amt / 1e8) * 100) / 100;
+          }
+        }
         const cell = nodes[i].querySelector('[data-k="pct"]');
         if (cell) {
           cell.innerHTML = numCell(pct, 2, true) + (S.viewMode === 'card' ? '' : gapWarnBadge(rowObj, pct));
@@ -331,6 +361,15 @@ export function createLiveController({
           vc.innerHTML = numCell(vr, 2, false);
           vc.title = (trading ? '盘中实时量比' : '全日量比')
             + '（累计 ' + vol.toFixed(0) + ' 手 / 前20日均量）· ' + asof;
+        }
+        if (S.mode === 'etf') {
+          const amtEl = nodes[i].querySelector('.c-amt');
+          if (amtEl && isFinite(amt) && amt > 0) {
+            amtEl.innerHTML = numCell(amt / 1e8, 2, false);
+          }
+          if (!vc && amtEl && amtEl.nextElementSibling && vr != null) {
+            amtEl.nextElementSibling.innerHTML = numCell(vr, 2, false);
+          }
         }
       } else if (pct5m != null) {
         const prev = S.livePct[code];
@@ -353,8 +392,65 @@ export function createLiveController({
     }
   };
 
+  const silentReloadEtf = async () => {
+    if (!S.alive || S.etfLoading) return;
+    const savedScroll = S.el.vp ? S.el.vp.scrollTop : 0;
+    S.etfLoading = true;
+    try {
+      const d = await api.get('/api/selection_etf').catch((e) => ({ __error: errText(e) }));
+      if (!S.alive) return;
+      S.etf = (d && !d.__error) ? d : { ok: false, rows: [], cats: [], error: (d || {}).__error || '空响应' };
+      S.livePct = Object.create(null);
+      S.html = Object.create(null);
+      if (S.mode === 'etf') {
+        syncLiveMeta(S, S.etf);
+        if (typeof renderAll === 'function') renderAll();
+        if (S.el.vp) S.el.vp.scrollTop = savedScroll;
+      }
+    } finally {
+      S.etfLoading = false;
+    }
+  };
+
+  const onSimClockChange = async (ev) => {
+    if (!S.alive) return;
+    const next = {
+      dateChanged: !!(ev && ev.dateChanged),
+      revealChanged: !!(ev && ev.revealChanged),
+    };
+    if (simBusy) {
+      simPending = {
+        dateChanged: !!(simPending && simPending.dateChanged) || next.dateChanged,
+        revealChanged: !!(simPending && simPending.revealChanged) || next.revealChanged,
+      };
+      return;
+    }
+    simBusy = true;
+    let cur = next;
+    try {
+      while (cur && S.alive) {
+        if (cur.dateChanged || cur.revealChanged) {
+          if (S.mode === 'etf') {
+            S.data = null;
+            await silentReloadEtf();
+          } else {
+            S.etf = null;
+            S.simKeepScroll = true;
+            try { await load(); } finally { S.simKeepScroll = false; }
+          }
+        } else {
+          await liveQuotes(true);
+        }
+        cur = simPending;
+        simPending = null;
+      }
+    } finally {
+      simBusy = false;
+    }
+  };
+
   const kickLive = () => {
-    if (!S.alive || isSlowPoll()) return;
+    if (!S.alive || isReplayNow() || isSlowPoll()) return;
     if (liveKick) clearTimeout(liveKick);
     liveKick = setTimeout(() => {
       liveKick = 0;
@@ -366,5 +462,5 @@ export function createLiveController({
 
   S.closeLiveMenu = closeLiveMenu;
   S.syncLiveBtn = syncLiveBtn;
-  return { openLiveMenu, closeLiveMenu, liveRefresh, liveQuotes, kickLive, syncLiveBtn };
+  return { openLiveMenu, closeLiveMenu, liveRefresh, liveQuotes, kickLive, syncLiveBtn, onSimClockChange };
 }
