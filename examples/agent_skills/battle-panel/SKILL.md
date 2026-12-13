@@ -42,7 +42,7 @@ description: BattlePanel 作战面板 v2 官方协作技能。支持将本技能
 
 | 用户意图 | 按需读取的参考文件 | 输出落点 |
 |---|---|---|
-| **写每日复盘** / **把用户自有复盘接入面板** | `references/daily-review.md` + `references/data-sources.md` | `<WorkspaceDir>/夏天-activity/每日复盘/日复盘 YYYY-MM-DD.md` |
+| **写每日复盘** / **把用户自有复盘接入面板** | `references/daily-review.md` + `references/data-sources.md` | `<WorkspaceDir>/夏天-activity/每日复盘/日复盘 YYYY-MM-DD.md`（可选联动：`<DataDir>/panel_v2/review/alert_drafts_latest.json`） |
 | **更新概念追踪总表** / **新增或归档概念** / **写概念概况** | `references/concept-tracker.md` + `references/data-sources.md` | `<WorkspaceDir>/夏天-activity/概念追踪/概念与催化总表.md` 及 `{概念名}/概况.md` |
 | **找回电脑里的旧版数据包并自动迁移/绑定** | `references/migrate-old-data.md` | `<PortableRoot>/data/` 与 `<PortableRoot>/state/launcher.json` |
 | **仅查询今日盘面 / 主线 / 选股 / 情绪 / 快讯数据** | 仅 `references/data-sources.md` | 直接在对话中回答（只读不写盘） |
@@ -54,5 +54,5 @@ description: BattlePanel 作战面板 v2 官方协作技能。支持将本技能
 ## 3. 全局三条铁律（所有任务必须严守）
 
 1. **严禁编造数字**：所有涨跌幅、成交额、连板数、分数、仓位上限必须来自 `<DataDir>` 真实文件或本地 HTTP 接口；读不到的字段一律写 `—`，绝不臆测补齐。
-2. **只写文档、不碰数据库**：只允许以 **UTF-8 无 BOM** 写入 `<WorkspaceDir>/夏天-activity/每日复盘/` 与 `<WorkspaceDir>/夏天-activity/概念追踪/` 下的 Markdown 文件，严禁修改 `<DataDir>/*.db` 或 `data/panel/*.json`。
+2. **只写文档与唯一联动槽、不碰生产库**：只允许以 **UTF-8 无 BOM** 写入 `<WorkspaceDir>/夏天-activity/每日复盘/` 与 `<WorkspaceDir>/夏天-activity/概念追踪/` 下的 Markdown 文件，以及可选的复盘盯盘草案槽 `<DataDir>/panel_v2/review/alert_drafts_latest.json`（≤3 条，经用户在面板「预警」页一键确认后才生效）；严禁修改 `<DataDir>/*.db` 或 `<DataDir>/panel/*.json`。
 3. **增量维护、保留手工记录**：更新 `概念与催化总表.md` 时先读原文再增量更新，保留用户手工维护的条目；退潮概念移入 `## 已归档`，不要无故清空。

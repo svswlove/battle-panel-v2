@@ -205,7 +205,10 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
     trade_date = str(regime.get("date") or sel.get("date") or asof or dt.datetime.now(TZ_SH).strftime("%Y-%m-%d"))[:10]
     wd = _weekday_cn(trade_date)
     state = str(regime.get("state") or "观察")
-    cap_pct = cap.get("cap_pct") or cap.get("position_cap") or "—"
+    cap_v = cap.get("final_pct")
+    if cap_v is None:
+        cap_v = cap.get("cap_pct") if cap.get("cap_pct") is not None else cap.get("position_cap")
+    cap_pct = f"{float(cap_v):.0f}%" if isinstance(cap_v, (int, float)) else (cap_v or "—")
     hits_n = ((sel.get("stats") or {}).get("hits")) or 0
 
     sec_lines: List[str] = []
@@ -268,7 +271,8 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
    - 仓库已内置统一的渐进式披露 Agent Skill：`app/examples/agent_skills/battle-panel/SKILL.md`（按需加载 `references/` 下的复盘/概念/数据参考文件，完整说明见 `app/docs/AI_AGENT_SKILLS_GUIDE.md`）。
    - 你可以直接在桌面引导页点击「一键复制 AI 自动安装提示词」发给你的 AI Agent，或直接对它说：「请读取 `app/examples/agent_skills/battle-panel/SKILL.md` 并按其中的自动安装流程安装为本地 Skill，然后根据当前 `data/panel/` 的最新数据为我生成今天的日复盘」。
 3. **如何把你自己现有的复盘放进面板**：
-   - 面板不强制章节结构！只要把你自己的 Markdown 复盘改名为 `日复盘 YYYY-MM-DD.md` 放进 `夏天-activity/每日复盘/`，首行写 `# 日复盘 YYYY-MM-DD（周X · 一句话总结）`，等待最多 30 秒刷新即可呈现报纸级排版；表格里的 `名称 600519` 还会自动变成可点击的 K 线入口！
+   - 面板不强制章节结构！只要把你自己的 Markdown 复盘改名为 `日复盘 YYYY-MM-DD.md` 放进 `夏天-activity/每日复盘/`，首行写 `# 日复盘 YYYY-MM-DD（周X · 一句话总结）`，等待最多 30 秒刷新即可呈现报纸级排版；表格里的 `名称 600519` 还会自动变成可点击的历史分时 K 线入口！
+   - 进阶联动：复盘明日盯盘位还可按 `references/daily-review.md` §6 输出至 `data/panel_v2/review/alert_drafts_latest.json`（≤3 条），在「预警」页顶部一键确认入库。
 """
     target = rdir / f"日复盘 {trade_date}.md"
     if dry_run:
