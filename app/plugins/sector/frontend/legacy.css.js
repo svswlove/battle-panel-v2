@@ -236,7 +236,7 @@ html{
 .sector-card .vq-q{font-size:11px;font-weight:500;fill:var(--ink-3);font-family:var(--ui)}
 .sector-card .vq-b{cursor:pointer}
 .sector-card .vq-b:focus{outline:none}
-.sector-card .vq-b:hover circle:not(.vq-ring){stroke-width:2.6}
+.sector-card .vq-b:not(.pvq-cel):hover circle:not(.vq-ring){stroke-width:2.6}
 .sector-card .vq-lab{font-size:10.5px;font-weight:500;font-family:var(--ui);pointer-events:none}
 .sector-card .vq-l{cursor:pointer}
 .sector-card .vq-l .vq-hit{fill:none;stroke:transparent;pointer-events:all}
@@ -319,27 +319,17 @@ html{
 .sector-card .vq-bar .vz-grp button + button{border-left:0.5px solid var(--line)}
 .sector-card .vq-bar .vz-grp button.on{background:var(--accent);color:var(--accent-on)}
 .sector-card .vq-hint{margin-left:auto}
-.sector-card .vq-b.vq-hi circle:not(.vq-ring){stroke-width:2.8}
+.sector-card .vq-b:not(.pvq-cel).vq-hi circle:not(.vq-ring){stroke-width:2.8}
 .sector-card .vq-b.vq-dim,.sector-card .vq-l.vq-dim{opacity:0.12}
 .sector-card .vq-ring{display:none}
 .sector-card .vq-b.vq-pin .vq-ring{display:inline}
-.sector-card .vq-b.vq-pin circle:not(.vq-ring){stroke-width:2.6}
+.sector-card .vq-b:not(.pvq-cel).vq-pin circle:not(.vq-ring){stroke-width:2.6}
 .sector-card .vq-l.vq-hi .vq-lab,.sector-card .vq-l.vq-pin .vq-lab{font-weight:700}
 .sector-card .vq-l:focus-visible .vq-hit{stroke:var(--accent);stroke-width:1}
 .sector-card .vq-tg{fill:none;stroke-width:5;stroke-linecap:round;stroke-dasharray:14 86;opacity:0;pointer-events:none}
 .sector-card .vq-tf{fill:none;stroke-width:2;stroke-linecap:round;stroke-dasharray:6 94;opacity:0;pointer-events:none}
 @keyframes vqFlow{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
-.sector-card .vq-bh-spin{transform-box:fill-box;transform-origin:center;animation:vqBhSpin 10s linear infinite}
-.sector-card .vq-bh-r1 .vq-bh-spin{animation:vqBhSpin 8.5s linear infinite}
-.sector-card .vq-bh-r2 .vq-bh-spin{animation:vqBhSpin 11.5s linear infinite}
-.sector-card .vq-bh-r3 .vq-bh-spin{animation:vqBhSpin 14.5s linear infinite}
-.sector-card .vq-bh-halo{animation:vqBhPulse 3.6s ease-in-out infinite;pointer-events:none}
-.sector-card .vq-bh:hover .vq-bh-photon{stroke-width:2.8}
-@keyframes vqBhSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-@keyframes vqBhPulse{0%,100%{opacity:0.78}50%{opacity:1}}
-html[data-userfx="off"] .sector-card .vq-bh-spin,
-html[data-userfx="off"] .sector-card .vq-bh-halo{animation:none}
-@media (prefers-reduced-motion: reduce){.sector-card .vq-tf,.sector-card .vq-tg{display:none}.sector-card .vq-bh-spin,.sector-card .vq-bh-halo{animation:none}}
+@media (prefers-reduced-motion: reduce){.sector-card .vq-tf,.sector-card .vq-tg{display:none}}
 .sector-card .vq-blab{font-size:10.5px;font-weight:600;font-family:var(--ui);dominant-baseline:middle;pointer-events:none}
 .sector-card .vq-blab-h{font-size:10.5px;font-weight:600;font-family:var(--ui);dominant-baseline:middle;pointer-events:none;fill:none;stroke:var(--paper-card);stroke-width:3;stroke-linejoin:round}
 .sector-card .vq-lead{stroke:var(--ink-3);stroke-width:0.9;opacity:0.6;pointer-events:none}

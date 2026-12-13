@@ -149,6 +149,38 @@ export function createThemeFx({ width = 0, height = 0, getAnchors, onCruiseEnd }
     ctx.beginPath(); ctx.arc(cx, cy, 2.0, 0, Math.PI * 2); ctx.fill();
   }
 
+  function drawBgMeteor(ctx, m, isVivid, fg, tint) {
+    const prog = m.age / m.ttl;
+    const ease = 1 - Math.pow(1 - prog, 1.45);
+    const dist = m.travel * ease;
+    const mx = m.x + m.ux * dist, my = m.y + m.uy * dist;
+    const fade = prog < 0.16 ? (prog / 0.16) : Math.pow(Math.max(0, 1 - (prog - 0.16) / 0.84), 1.35);
+    const tailLen = Math.min(dist, m.travel * 0.36 * Math.pow(Math.sin(prog * Math.PI), 0.65));
+    if (tailLen <= 1.5 || fade <= 0.02) return;
+    const tx = mx - m.ux * tailLen, ty = my - m.uy * tailLen;
+    const nx = -m.uy, ny = m.ux, baseA = fade * (isVivid ? 0.78 : 0.56);
+    const fillWedge = (hw, alpha, c0, c1) => {
+      let style = c0;
+      if (typeof ctx.createLinearGradient === 'function') {
+        const g = ctx.createLinearGradient(mx, my, tx, ty);
+        g.addColorStop(0, c0); g.addColorStop(0.38, c1); g.addColorStop(1, 'transparent');
+        style = g;
+      }
+      ctx.globalAlpha = alpha; ctx.fillStyle = style;
+      ctx.beginPath(); ctx.moveTo(tx, ty);
+      ctx.lineTo(mx + nx * hw, my + ny * hw);
+      ctx.lineTo(mx + m.ux * (hw * 1.35), my + m.uy * (hw * 1.35));
+      ctx.lineTo(mx - nx * hw, my - ny * hw); ctx.closePath(); ctx.fill();
+    };
+    const ws = 0.45 + 0.55 * fade;
+    fillWedge(2.0 * ws, baseA * 0.34, tint, tint);
+    fillWedge(0.85 * ws, baseA * 0.94, fg, tint);
+    ctx.globalAlpha = baseA * 0.24; ctx.fillStyle = tint;
+    ctx.beginPath(); ctx.arc(mx, my, Math.max(1.2, 2.4 * fade), 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = baseA * 0.98; ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.arc(mx, my, Math.max(0.8, 1.15 * ws), 0, Math.PI * 2); ctx.fill();
+  }
+
   function render({ bgCtx, burstCtx, width: cw, height: ch, bw, bh, dpr, dt, t, isVivid, pointer, palette, perfScale = 1, foreground = true, idleSec = 30 }) {
     if (cw !== w || ch !== h) { w = cw; h = ch; }
     if (!stars.length || seededVivid !== !!isVivid) seedStars(isVivid);
@@ -179,18 +211,21 @@ export function createThemeFx({ width = 0, height = 0, getAnchors, onCruiseEnd }
         bgCtx.beginPath(); bgCtx.arc(sx, sy, s.r, 0, Math.PI * 2); bgCtx.fill();
       }
       if (!meteor && t >= nextMeteorAt) {
-        meteor = { x: w * (0.18 + Math.random() * 0.64), y: h * (0.06 + Math.random() * 0.28), vx: 360 + Math.random() * 180, vy: 140 + Math.random() * 90, age: 0, ttl: 0.62 };
+        const dir = Math.random() > 0.35 ? 1 : -1;
+        const pitch = (28 + Math.random() * 16) * (Math.PI / 180);
+        meteor = {
+          x: w * (dir > 0 ? (0.14 + Math.random() * 0.52) : (0.34 + Math.random() * 0.52)),
+          y: h * (0.05 + Math.random() * 0.26),
+          ux: dir * Math.cos(pitch), uy: Math.sin(pitch),
+          travel: Math.max(150, Math.min(w, h) * (0.30 + Math.random() * 0.16)),
+          age: 0, ttl: 0.72 + Math.random() * 0.16, warm: Math.random() > 0.62,
+        };
         nextMeteorAt = t + 5.5 + Math.random() * 4.5;
       }
       if (meteor) {
         meteor.age += dt;
         if (meteor.age >= meteor.ttl) meteor = null;
-        else {
-          const mx = meteor.x + meteor.vx * meteor.age, my = meteor.y + meteor.vy * meteor.age;
-          bgCtx.globalAlpha = Math.sin((meteor.age / meteor.ttl) * Math.PI) * (isVivid ? 0.68 : 0.48);
-          bgCtx.strokeStyle = fg; bgCtx.lineWidth = 1.4;
-          bgCtx.beginPath(); bgCtx.moveTo(mx, my); bgCtx.lineTo(mx - meteor.vx * 0.08, my - meteor.vy * 0.08); bgCtx.stroke();
-        }
+        else drawBgMeteor(bgCtx, meteor, isVivid, fg, meteor.warm ? warn : cyan);
       }
       bgCtx.globalAlpha = 1;
     }

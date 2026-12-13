@@ -1,103 +1,144 @@
 /**
- * 板块四象图 · 宇宙主题「吸金大黑洞」渲染模块（纯 SVG + GPU CSS，零 JS rAF、零裸色）。
- * 仅在主题声明 `ui.quadrantFx = "blackhole"`（即 html[data-quadrant-fx="blackhole"]）时生效。
+ * 板块四象图 · 星河天体图鉴薄代理层（唯一事实源：app/web/shared/quad_celestial.js）。
+ *
+ * 保留既有导出名兼容旧调用方与单测，内部全部委托共享层，杜绝第二份口径或几何实现。
  */
 
+import { esc } from './board.js';
+import {
+  CELESTIAL_KINDS,
+  readQuadrantFxMode,
+  isCelestialThemeActive,
+  classifyCelestials,
+  renderCelestialDefs,
+  renderCelestialBubble,
+  formatCelestialTip,
+  renderCelestialLegendHtml,
+} from '../../../web/shared/quad_celestial.js';
+
+export {
+  CELESTIAL_KINDS,
+  readQuadrantFxMode,
+  isCelestialThemeActive,
+  classifyCelestials,
+  renderCelestialDefs,
+  renderCelestialBubble,
+  formatCelestialTip,
+  renderCelestialLegendHtml,
+};
+
 function keyOf(r) {
-  return r.side + '|' + r.code;
+  return String((r && r.side) || 'in') + '|' + String((r && r.code) || '');
 }
 
-/** 判断当前主题是否开启四象黑洞特效（绝不写死主题名）。 */
+/** 将板块四象图点位与 flowMap 归一化为共享 QuadItem（纯物理量，缺字段统一为 null）。 */
+export function toSectorQuadItem(p, flowMap = null, medWeight = null) {
+  const r = (p && p.r) || {};
+  const fm = (flowMap && r.code && flowMap[r.code]) || {};
+  const amvPct = r.pct != null ? r.pct : (fm.amv_pct != null ? fm.amv_pct : null);
+  const realPct = r.realPct != null
+    ? r.realPct
+    : (r.real_pct != null ? r.real_pct : (fm.real_pct != null ? fm.real_pct : null));
+  const diverge = r.diverge != null
+    ? r.diverge
+    : (fm.diverge != null
+      ? fm.diverge
+      : (amvPct != null && realPct != null ? Number((Number(amvPct) - Number(realPct)).toFixed(2)) : null));
+  const flow = r.flow != null ? r.flow : (fm.main != null ? Number(fm.main) / 1e4 : null);
+  const bull = r.bull != null ? r.bull : (fm.bull != null ? fm.bull : null);
+  const rankDelta = (r.rank != null && r.rankPrev != null) ? (Number(r.rankPrev) - Number(r.rank)) : null;
+  const weightRatio = p && p.rt != null
+    ? p.rt
+    : (medWeight != null && Number(medWeight) > 0 && r.weight != null
+      ? Number(r.weight) / Number(medWeight)
+      : null);
+
+  return {
+    id: keyOf(r),
+    code: r.code || '',
+    name: r.name || r.code || '',
+    cx: p ? p.cx : 0,
+    cy: p ? p.cy : 0,
+    r: p ? p.rr : 8,
+    fill: (p && p.fill) || 'var(--dim)',
+    side: r.side || 'in',
+    isExit: Boolean(r.isExit),
+    weight: r.weight != null ? r.weight : null,
+    weightRatio,
+    dw: r.dw != null ? r.dw : null,
+    amvPct,
+    pricePct: realPct,
+    excessY: null,
+    diverge,
+    flow,
+    bull,
+    isNew: Boolean(r.isNew),
+    isReentry: Boolean(r.isReentry),
+    flipped: Boolean(r.flipped),
+    rankDelta,
+    surgeDy: null,
+    surgeDx: null,
+  };
+}
+
+/** 兼容旧名：当前主题是否启用星河四象天体特效（只读 data-quadrant-fx）。 */
 export function isBlackholeThemeActive(doc) {
-  const d = doc || (typeof document !== 'undefined' ? document : null);
-  const root = d && d.documentElement;
-  if (!root || typeof root.getAttribute !== 'function') return false;
-  try {
-    return String(root.getAttribute('data-quadrant-fx') || '').trim().toLowerCase() === 'blackhole';
-  } catch (e) {
-    return false;
-  }
+  return isCelestialThemeActive(doc);
 }
 
 /**
- * 选出四象图中吸金最强的 1~3 个板块（前 10% 榜/指数、非退出、区间权重净增 dw > 0）。
- * 综合权重净增与主力净流入排序，返回 Map<vkey, { rank: 1|2|3, power: 0..1 }>。
+ * 兼容旧名：基于共享分类器选出吸金黑洞（传 allKinds:true 时返回完整 4+1 映射）。
+ * 自动继承共享层 amvPct >= 1.0 & pricePct >= 0 护栏（杜绝大跌日绿球误判黑洞）。
  */
-export function pickBlackholeKeys(pts, { maxCount = 3 } = {}) {
+export function pickBlackholeKeys(pts, opts = {}) {
+  if (!Array.isArray(pts) || !pts.length) return new Map();
+  const medWeight = opts.medWeight != null ? opts.medWeight : null;
+  const items = pts.map((p) => toSectorQuadItem(p, opts.flowMap || null, medWeight));
+  const map = classifyCelestials(items, {
+    mode: 'sector',
+    period: opts.period != null ? opts.period : 1,
+    isIndexLayer: Boolean(opts.isIndexLayer),
+    poolSize: opts.poolSize != null ? opts.poolSize : items.length,
+    medWeight,
+    yP95: null,
+    maxActive: opts.maxActive,
+  });
+  if (opts.allKinds) return map;
   const out = new Map();
-  if (!Array.isArray(pts) || !pts.length) return out;
-  const cands = pts.filter((p) => (
-    p && p.r && !p.r.isExit
-    && (p.r.side === 'in' || p.r.side === 'all')
-    && Number(p.r.dw) > 0
-  ));
-  if (!cands.length) return out;
-
-  const maxDw = Math.max.apply(null, cands.map((p) => Number(p.r.dw) || 0)) || 1;
-  const scored = cands.map((p) => {
-    const dwNorm = (Number(p.r.dw) || 0) / maxDw;
-    const fl = Number(p.r.flow);
-    const flowBonus = Number.isFinite(fl) && fl > 0 ? Math.min(1.2, Math.log1p(fl) * 0.25) : 0;
-    const quadBonus = p.q === '领先' ? 0.35 : (p.q === '改善' ? 0.15 : 0);
-    return { p, score: dwNorm * 1.4 + flowBonus + quadBonus };
-  }).sort((a, b) => b.score - a.score);
-
-  const topScore = scored[0].score || 1;
-  const limit = Math.max(1, Math.min(3, Number(maxCount) || 3));
-  for (let i = 0; i < Math.min(limit, scored.length); i += 1) {
-    const it = scored[i];
-    out.set(keyOf(it.p.r), {
-      rank: i + 1,
-      power: Math.max(0.45, Math.min(1, it.score / topScore)),
-    });
-  }
+  map.forEach((info, id) => {
+    if (info && info.kind === 'blackhole') out.set(id, info);
+  });
   return out;
 }
 
-/** 复用型黑洞 SVG 渐变定义（100% 语义 token，零裸色）。 */
-export function renderBlackholeDefs(pts, bhMap) {
-  if (!bhMap || !bhMap.size) return '';
-  return '<radialGradient id="vqBhHalo" cx="50%" cy="50%" r="50%">'
-    + '<stop offset="0%" style="stop-color:var(--bg);stop-opacity:0.95"/>'
-    + '<stop offset="42%" style="stop-color:var(--up-solid);stop-opacity:0.46"/>'
-    + '<stop offset="68%" style="stop-color:var(--purple-300);stop-opacity:0.22"/>'
-    + '<stop offset="100%" style="stop-color:var(--accent);stop-opacity:0"/>'
-    + '</radialGradient>'
-    + '<radialGradient id="vqBhCore" cx="50%" cy="50%" r="50%">'
-    + '<stop offset="0%" style="stop-color:var(--bg);stop-opacity:1"/>'
-    + '<stop offset="76%" style="stop-color:var(--bg);stop-opacity:0.98"/>'
-    + '<stop offset="100%" style="stop-color:var(--card);stop-opacity:0.92"/>'
-    + '</radialGradient>';
+/** 兼容旧名：转发共享层实例隔离 <defs>（首参传 scopeId 字符串；兼容旧 2 参数组首参）。 */
+export function renderBlackholeDefs(scopeOrPts, activeKinds) {
+  const scopeId = typeof scopeOrPts === 'string' ? scopeOrPts : 'sector';
+  return renderCelestialDefs(scopeId, activeKinds);
 }
 
-/** 渲染单个「吸金大黑洞」气泡（保留 .vq-b / .vq-ring / data-vkey / data-nocard 完整交互契约）。 */
-export function renderBlackholeBubble(p, info, dashAttr, ariaLabel) {
-  const k = keyOf(p.r);
-  const cx = p.cx.toFixed(1);
-  const cy = p.cy.toFixed(1);
-  const rr = Math.max(8, p.rr);
-  const rank = (info && info.rank) || 1;
-  const haloR = (rr * (rank === 1 ? 2.1 : 1.85)).toFixed(1);
-  const diskRx = (rr * 1.62).toFixed(1);
-  const diskRy = (rr * 0.54).toFixed(1);
-  const diskRx2 = (rr * 1.32).toFixed(1);
-  const diskRy2 = (rr * 0.44).toFixed(1);
-  const arcR = (rr * 1.24).toFixed(1);
-  const coreR = (rr * 0.80).toFixed(1);
-  const photonR = (rr * 0.96).toFixed(1);
-  const pinR = (rr + 4.5).toFixed(1);
-
-  return '<g class="vq-b vq-bh vq-bh-r' + rank + '" data-vkey="' + k + '" data-nocard tabindex="0" role="button"'
-    + ' aria-label="' + ariaLabel + '">'
-    + '<circle class="vq-bh-halo" cx="' + cx + '" cy="' + cy + '" r="' + haloR + '" fill="url(#vqBhHalo)"/>'
-    + '<g class="vq-bh-tilt" transform="translate(' + cx + ' ' + cy + ') rotate(-24)">'
-    + '<g class="vq-bh-spin">'
-    + '<ellipse class="vq-bh-disk" cx="0" cy="0" rx="' + diskRx + '" ry="' + diskRy + '" fill="none" style="stroke:var(--up-solid)" stroke-width="2.1" stroke-dasharray="14 6 5 7" opacity="0.82"/>'
-    + '<ellipse class="vq-bh-disk2" cx="0" cy="0" rx="' + diskRx2 + '" ry="' + diskRy2 + '" fill="none" style="stroke:var(--warn)" stroke-width="1.35" stroke-dasharray="9 7" opacity="0.72"/>'
-    + '<circle class="vq-bh-arc" cx="0" cy="0" r="' + arcR + '" fill="none" style="stroke:var(--accent)" stroke-width="1.05" stroke-dasharray="6 11" opacity="0.58"/>'
-    + '</g></g>'
-    + '<circle class="vq-ring" cx="' + cx + '" cy="' + cy + '" r="' + pinR + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>'
-    + '<circle class="vq-bh-photon" cx="' + cx + '" cy="' + cy + '" r="' + photonR + '" fill="none" style="stroke:' + p.fill + '" stroke-width="2.1"' + (dashAttr || '') + '/>'
-    + '<circle class="vq-bh-core" cx="' + cx + '" cy="' + cy + '" r="' + coreR + '" fill="url(#vqBhCore)" style="stroke:var(--warn)" stroke-opacity="0.58" stroke-width="1"/>'
-    + '</g>';
+/** 兼容旧名：转发共享层天体气泡渲染，保留 .vq-b / .vq-ring / data-vkey / data-nocard 契约。 */
+export function renderBlackholeBubble(p, info, dashAttr, ariaLabel, hostOpts = {}) {
+  const item = toSectorQuadItem(p, hostOpts.flowMap || null, hostOpts.medWeight || null);
+  const resolvedInfo = (info && info.kind)
+    ? info
+    : { kind: 'blackhole', rank: (info && info.rank) || 1, power: (info && info.power) || 1 };
+  const rr = Math.max(4, Number(item.r) || 8);
+  const pinR = (rr + (resolvedInfo.kind === 'blackhole' ? 4.5 : 3.5)).toFixed(1);
+  const cx = (Number(item.cx) || 0).toFixed(1);
+  const cy = (Number(item.cy) || 0).toFixed(1);
+  const pinRingHtml = hostOpts.pinRingHtml != null
+    ? hostOpts.pinRingHtml
+    : ('<circle class="vq-ring" cx="' + cx + '" cy="' + cy + '" r="' + pinR
+      + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>');
+  return renderCelestialBubble(item, resolvedInfo, {
+    scopeId: hostOpts.scopeId || 'sector',
+    plotClipId: hostOpts.plotClipId || '',
+    wrapperClass: hostOpts.wrapperClass || 'vq-b',
+    wrapperAttrs: hostOpts.wrapperAttrs || ('data-vkey="' + esc(item.id) + '" data-nocard'),
+    dashAttr: dashAttr || '',
+    pinRingHtml,
+    ariaLabel: ariaLabel || item.name,
+    exitMark: Boolean(item.isExit),
+  });
 }

@@ -29,6 +29,7 @@
 import { esc, num, clsUp } from './format.js';
 import { snapsOf, latestOf, chgValOf, valOf, lineD } from './caliber.js';
 import { quadHtml } from './sector_quad.js';
+import { formatCelestialTip } from '../../../web/shared/quad_celestial.js';
 
 const GRID_K = 12;          // 旧页：3 列 × 4 行
 
@@ -46,6 +47,7 @@ export function createState(cardEl, bodyEl, hooks) {
     chg: 'e',
     pins: [],
     hover: null,
+    celestials: null,
     mouse: { x: 0, y: 0 },
     ac: new AbortController(),
   };
@@ -64,7 +66,7 @@ export function createState(cardEl, bodyEl, hooks) {
 
 /** 旧页 4758 stSet：切视图/涨幅口径，切视图与涨幅时清掉钉住（旧页如此） */
 export function stSet(st, k, v) {
-  if (k === 'view') { st.view = v; st.pins = []; st.hover = null; }
+  if (k === 'view') { st.view = v; st.pins = []; st.hover = null; if (v !== 'quad') st.celestials = null; }
   else if (k === 'chg') { st.chg = v; st.pins = []; }
   else { st.cal = v; }
   paint(st);
@@ -112,9 +114,9 @@ function html(st) {
     + calGrp + '<span class="src">' + srcTxt + '</span></div>';
   const body = st.view === 'quad'
     ? quadHtml(st)
-    : gridHtml(st) + (snaps.length < 2
+    : ((st.celestials = null), gridHtml(st) + (snaps.length < 2
       ? '<div class="src">当天仅 1 点（' + esc(calName) + '）——盘中 60s 采样累积后走势更完整</div>'
-      : '');
+      : ''));
   return bar + body;
 }
 
@@ -292,6 +294,9 @@ export function showTip(st, code, clientX, clientY) {
   const b = (snap.boards || {})[code] || {};
   const w = ((st.track && st.track.weights) || {})[code];
   const f = (v, d) => (v == null ? '—' : (v > 0 ? '+' : '') + num(v, d));
+  const cel = st.celestials && st.celestials.map ? st.celestials.map.get(code) : null;
+  const celItem = cel && st.celestials.items ? st.celestials.items.get(code) : null;
+  const celTip = cel ? formatCelestialTip(cel, celItem || {}, st.celestials.ctx) : null;
   const t = tipEl(st);
   t.innerHTML = '<b>' + esc(b.name || code) + '</b> <span style="color:var(--dim)">' + esc(code) + '</span>'
     + '<br>真实涨幅 <b class="' + clsUp(chgValOf(snap, code, st.chg)) + '" style="font-family:var(--font-mono)">'
@@ -299,7 +304,8 @@ export function showTip(st, code, clientX, clientY) {
     + '<br>超额 <b class="' + clsUp(valOf(st.track, snap, code, st.cal)) + '" style="font-family:var(--font-mono)">'
     + f(valOf(st.track, snap, code, st.cal), 2) + 'pp</b>'
     + '<br>权重 ' + (w == null ? '—' : num(w, 2) + '%') + ' ｜ 活跃涨跌 <b class="'
-    + clsUp(b.amv_pct) + '" style="font-family:var(--font-mono)">' + f(b.amv_pct, 2) + '%</b>';
+    + clsUp(b.amv_pct) + '" style="font-family:var(--font-mono)">' + f(b.amv_pct, 2) + '%</b>'
+    + (celTip ? celTip.html : '');
   t.hidden = false;
   moveTip(st, clientX, clientY);
 }

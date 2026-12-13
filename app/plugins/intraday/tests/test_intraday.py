@@ -353,21 +353,20 @@ def test_frontend_no_raw_hex() -> None:
 
 
 def test_frontend_no_third_party_imports() -> None:
-    """零外部依赖：只允许相对路径的**同插件**子模块，不得有裸包名 / URL / 构建产物。
-
-    2026-10-25 C 单：frontend.js 从 599 行单文件拆成 frontend/{format,caliber,sector,card.css}.js，
-    于是「零 import」这条旧断言（v0.1.0 契约）不再成立，改为守真正想要的性质：
-    不引入任何第三方依赖、不拉 CDN、不依赖构建。
+    """零外部依赖：只允许本插件相对路径子模块或 core 共享层（../../web/shared/ 与 ../../../web/shared/），
+    不得有裸包名 / URL / 跨插件互引 / 构建产物。
     """
     src = _js()
     specs = re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", src, re.M)
     for spec in specs:
-        assert spec.startswith('./'), "frontend.js 只允许相对路径导入，实测到：%s" % spec
-    # 子模块同样不得拉外部依赖
+        assert spec.startswith('./') or spec.startswith('../../web/shared/'), \
+            "frontend.js 只允许本插件相对路径或 ../../web/shared/ 导入，实测到：%s" % spec
+    # 子模块同样不得拉外部依赖或跨插件互引
     for sub in (PLUGIN_DIR / "frontend").glob("*.js"):
         body = sub.read_text(encoding="utf-8")
         for spec in re.findall(r"^\s*import\s[^'\"]*['\"]([^'\"]+)['\"]", body, re.M):
-            assert spec.startswith('./'), "%s 出现非相对导入：%s" % (sub.name, spec)
+            assert spec.startswith('./') or spec.startswith('../../../web/shared/'), \
+                "%s 出现非法导入：%s" % (sub.name, spec)
         assert "http://" not in body and "https://" not in body, "%s 出现外部 URL" % sub.name
 
 
@@ -679,3 +678,209 @@ def test_index_series_postclose_lag_guard_never_reverts_to_t_minus_1() -> None:
     assert body2["source"] == "thermometer:index_880008"
     assert body2["rows"][-1]["date"] == "20261210"
     assert q2.calls == []
+
+
+# ---------------------------------------------------------------- 6. 实时四象图共享天体接入与主题切换
+
+
+def test_intraday_quad_celestial_adapter_and_theme_sync() -> None:
+    """端到端验收实时四象图接入 app/web/shared/quad_celestial.js 与 panel:theme-change 联动：
+    1. 经典主题不激活天体、不渲染 .pvq-cel / .pvq-legend，st.celestials=null；
+    2. 星河天体主题命中 blackhole / meteor / giant / nova（含跨午休连续交易分钟脉冲与单点 yP95 降级）、排除 ALL；
+    3. ?stcal=amt 切口径不影响天体分类（显式走 rel 超额）；
+    4. 多实例 <defs> ID 隔离（pvq-it-<uid>-*）、气泡裁边不越 plot、showTip 输出天体理由；
+    5. 整卡切换 panel:theme-change 仅重绘已激活的 quad 并 100% 保留 st.pins 与当前 Tab，unmount 正确退订。
+    """
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const ROOT = process.cwd();
+const JSDOM_API = path.resolve(ROOT, '..', '..', 'node_modules', 'jsdom', 'lib', 'api.js');
+const jsdomMod = await import(pathToFileURL(JSDOM_API).href);
+const JSDOM = jsdomMod.JSDOM || (jsdomMod.default && jsdomMod.default.JSDOM);
+
+const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+  pretendToBeVisual: true,
+  url: 'http://127.0.0.1:8810/',
+});
+const doc = dom.window.document;
+globalThis.document = doc;
+globalThis.window = dom.window;
+globalThis.localStorage = dom.window.localStorage;
+globalThis.CustomEvent = dom.window.CustomEvent;
+globalThis.AbortController = dom.window.AbortController || AbortController;
+
+const { quadHtml } = await import(pathToFileURL(path.join(ROOT, 'app/plugins/intraday/frontend/sector_quad.js')).href);
+const sector = await import(pathToFileURL(path.join(ROOT, 'app/plugins/intraday/frontend/sector.js')).href);
+const feMod = await import(pathToFileURL(path.join(ROOT, 'app/plugins/intraday/frontend.js')).href);
+
+// 构造 24 个 L2 板块 + ALL（含 11:15 -> 11:30 -> 13:01 -> 13:05 正常跨午休连续段）
+const weights = { ALL: 100 };
+const mkBoards = (tPhase) => {
+  const b = {
+    ALL: { name: '全A', amv_pct: 5.0, chg_e: 4.0, chg_w: 4.0, amt_share: 100 },
+    B_BH: { name: '半导体', amv_pct: tPhase === 1 ? 6.5 : 3.0, chg_e: tPhase === 1 ? 3.8 : 1.5, chg_w: 3.6, amt_share: 8.5 },
+    B_MET: { name: '煤炭开采', amv_pct: tPhase === 1 ? -4.8 : -1.0, chg_e: tPhase === 1 ? -2.9 : -0.6, chg_w: -2.8, amt_share: 3.0 },
+    B_GIANT: { name: '白酒虚拉', amv_pct: -2.6, chg_e: 1.9, chg_w: 1.8, amt_share: 4.2 },
+    B_NOVA: { name: '小盘电机', amv_pct: tPhase === 1 ? 4.4 : 0.6, chg_e: tPhase === 1 ? 2.1 : 0.4, chg_w: 2.0, amt_share: 1.1 },
+    B_EDGE: { name: '极值边界', amv_pct: 0.2, chg_e: 18.0, chg_w: 18.0, amt_share: 0.9 },
+  };
+  weights.B_BH = 9.0;
+  weights.B_MET = 6.0;
+  weights.B_GIANT = 5.0;
+  weights.B_NOVA = 0.45;
+  weights.B_EDGE = 2.0;
+  for (let i = 1; i <= 18; i += 1) {
+    const code = 'B_N' + String(i).padStart(2, '0');
+    weights[code] = 1.2 + i * 0.1;
+    const v = (i - 9) * 0.08;
+    b[code] = { name: '常规' + i, amv_pct: v, chg_e: v * 0.5, chg_w: v * 0.5, amt_share: 1.0 };
+  }
+  return b;
+};
+
+const track = {
+  date: '2026-12-13',
+  weights,
+  snapshots: [
+    { ts: '2026-12-13 11:15:00', all: 0.2, boards: mkBoards(0) },
+    { ts: '2026-12-13 11:18:00', all: 0.22, boards: mkBoards(0) },
+    { ts: '2026-12-13 11:21:00', all: 0.24, boards: mkBoards(0) },
+    { ts: '2026-12-13 11:24:00', all: 0.26, boards: mkBoards(0) },
+    { ts: '2026-12-13 11:27:00', all: 0.28, boards: mkBoards(0) },
+    { ts: '2026-12-13 11:30:00', all: 0.3, boards: mkBoards(0) },
+    { ts: '2026-12-13 13:01:00', all: 0.35, boards: mkBoards(1) },
+    { ts: '2026-12-13 13:03:00', all: 0.38, boards: mkBoards(1) },
+    { ts: '2026-12-13 13:05:00', all: 0.4, boards: mkBoards(1) },
+  ],
+};
+
+// 1) 经典主题：无天体元素、st.celestials 为空
+doc.documentElement.setAttribute('data-quadrant-fx', 'classic');
+const stClassic = { uid: 'c1', track, cal: 'rel', chg: 'e', pins: [], celestials: null };
+const htmlClassic = quadHtml(stClassic);
+assert.equal(htmlClassic.includes('pvq-cel'), false, 'classic theme must not emit .pvq-cel');
+assert.equal(htmlClassic.includes('pvq-legend'), false, 'classic theme must not emit .pvq-legend');
+assert.equal(stClassic.celestials, null);
+
+// 2) 星河主题 + cal='amt' 干扰：仍须按 rel 物理量正确识别 4 类天体，且排除 ALL
+doc.documentElement.setAttribute('data-quadrant-fx', 'blackhole');
+const stA = { uid: 'uA', track, cal: 'amt', chg: 'e', pins: ['B_BH'], celestials: null };
+const stB = { uid: 'uB', track, cal: 'rel', chg: 'e', pins: [], celestials: null };
+const htmlA = quadHtml(stA);
+const htmlB = quadHtml(stB);
+
+assert.ok(stA.celestials && stA.celestials.map instanceof Map, 'st.celestials must be populated');
+assert.equal(stA.celestials.map.has('ALL'), false, 'ALL must be excluded from celestials');
+assert.equal(stA.celestials.map.get('B_BH')?.kind, 'blackhole');
+assert.equal(stA.celestials.map.get('B_MET')?.kind, 'meteor');
+assert.equal(stA.celestials.map.get('B_GIANT')?.kind, 'giant');
+assert.equal(stA.celestials.map.get('B_NOVA')?.kind, 'nova');
+assert.equal(stA.celestials.map.get('B_NOVA')?.reason, 'surge', 'lunch-folded 20min window must trigger surge');
+
+// 多实例 <defs> ID 隔离 + 星河巡航 .vq-bh / data-celestial-name 契约 + 图例
+assert.ok(htmlA.includes('id="pvq-it-uA-bh-halo"') && htmlA.includes('url(#pvq-it-uA-bh-halo)'));
+assert.ok(htmlB.includes('id="pvq-it-uB-bh-halo"') && !htmlB.includes('pvq-it-uA'));
+assert.ok(htmlA.includes('vq-bh') && htmlA.includes('data-celestial="blackhole"') && htmlA.includes('data-celestial-name="半导体"'));
+assert.ok(htmlA.includes('pvq-legend'));
+
+// 单点日退化：无 surge，小盘极强超额（top 5% yP95）仍可触发 nova(top5)
+const trackSingle = {
+  date: '2026-12-13',
+  weights,
+  snapshots: [{ ts: '2026-12-13 09:31:00', all: 0.4, boards: mkBoards(1) }],
+};
+const stSingle = { uid: 'uS', track: trackSingle, cal: 'rel', chg: 'e', pins: [], celestials: null };
+quadHtml(stSingle);
+assert.equal(stSingle.celestials.map.get('B_NOVA')?.kind, 'nova');
+assert.equal(stSingle.celestials.map.get('B_NOVA')?.reason, 'top5');
+
+// 断更截断：13:01 -> 13:12 超过 3 交易分钟必须截断不跨断更算假脉冲，自动退化 top5
+const trackGap = {
+  date: '2026-12-13',
+  weights,
+  snapshots: [
+    { ts: '2026-12-13 13:01:00', all: 0.2, boards: mkBoards(0) },
+    { ts: '2026-12-13 13:12:00', all: 0.4, boards: mkBoards(1) },
+  ],
+};
+const stGap = { uid: 'uG', track: trackGap, cal: 'rel', chg: 'e', pins: [], celestials: null };
+quadHtml(stGap);
+assert.equal(stGap.celestials.map.get('B_NOVA')?.reason, 'top5', 'gap > 3 trading min must break surge window');
+
+// 气泡裁边：所有气泡圆心必落在 [ML+r, ML+plotW-r] x [MT+r, MT+plotH-r] 内
+for (const it of stB.celestials.items.values()) {
+  assert.ok(it.cx >= 50 + it.r - 0.1 && it.cx <= 644 - it.r + 0.1, `cx out of plot: ${it.code} ${it.cx}`);
+  assert.ok(it.cy >= 24 + it.r - 0.1 && it.cy <= 424 - it.r + 0.1, `cy out of plot: ${it.code} ${it.cy}`);
+}
+
+// showTip 输出天体命中理由
+const cardEl = doc.createElement('div');
+cardEl.className = 'it-card';
+const bodyEl = doc.createElement('div');
+bodyEl.className = 'st-body';
+cardEl.append(bodyEl);
+doc.body.append(cardEl);
+const stTip = sector.createState(cardEl, bodyEl, {});
+stTip.track = track;
+sector.paint(stTip);
+sector.showTip(stTip, 'B_BH', 120, 120);
+assert.ok(stTip.tip && stTip.tip.innerHTML.includes('吸金黑洞') && stTip.tip.innerHTML.includes('pvq-tip-bh'));
+sector.showTip(stTip, 'B_GIANT', 120, 120);
+assert.ok(stTip.tip.innerHTML.includes('虚火红巨星') && stTip.tip.innerHTML.includes('缩量虚拉'));
+cardEl.remove();
+
+// 3) 整卡挂载：切 panel:theme-change 保留 st.pins 与当前 Tab，且 unmount 后不再触发
+doc.documentElement.setAttribute('data-quadrant-fx', 'classic');
+const host = doc.getElementById('host');
+const card = feMod.default.cards[0];
+const stubApi = {
+  async get(p) {
+    if (p.startsWith('/api/p/sector/track')) return track;
+    if (p.startsWith('/api/p/amv/live')) return { all: { amv: 1, amv_pct: 1 }, indices: [], sectors: {}, holdings: [] };
+    if (p.startsWith('/api/panic')) return { ok: false, error: 'stub' };
+    if (p.startsWith('/api/p/thermometer/breadth_880')) return { today: {}, prev: {} };
+    if (p.startsWith('/api/intraday.json')) return { market_quotes: [], market_turnover: {} };
+    if (p.startsWith('/index-series')) return { ok: false, rows: [] };
+    if (p === '/summary') return { ok: false, reason: 'stub' };
+    return {};
+  },
+};
+await card.mount(host, { api: stubApi, card: { id: 'intraday.main', args: null }, plugin: { id: 'intraday' } });
+const secTab = host.querySelector('[data-wb-tab="sector"]');
+assert.ok(secTab);
+secTab.click();
+await new Promise((r) => setTimeout(r, 40));
+const bhBub = host.querySelector('.st-bub[data-code="B_BH"]');
+assert.ok(bhBub, 'sector quad should render bubbles after activating sector tab');
+bhBub.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+assert.deepEqual(card._it.sector.pins, ['B_BH']);
+assert.equal(host.querySelector('.pvq-cel-bh'), null, 'classic theme has no blackhole');
+
+doc.documentElement.setAttribute('data-quadrant-fx', 'blackhole');
+doc.dispatchEvent(new CustomEvent('panel:theme-change', { detail: { id: 'galaxy', base: 'dark' } }));
+assert.ok(host.querySelector('.pvq-cel-bh'), 'theme-change to galaxy must immediately render blackhole');
+assert.deepEqual(card._it.sector.pins, ['B_BH'], 'theme-change must preserve st.pins');
+assert.equal(card._it.wb.activeTab, 'sector', 'theme-change must not reset active workbench tab');
+assert.equal(host.querySelector('[data-wb-tab="sector"]').getAttribute('aria-selected'), 'true');
+assert.ok(host.querySelector('.st-bub[data-code="B_BH"]').classList.contains('hi'), 'pinned bubble must keep hi after theme-change');
+
+await card.unmount();
+assert.equal(card._it, null);
+// unmount 后再触发 theme-change 不抛错
+doc.dispatchEvent(new CustomEvent('panel:theme-change', { detail: { id: 'dark', base: 'dark' } }));
+dom.window.close();
+console.log('INTRADAY_QUAD_CELESTIAL_OK');
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        cwd=str(ROOT),
+    )
+    assert proc.returncode == 0, (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert "INTRADAY_QUAD_CELESTIAL_OK" in proc.stdout

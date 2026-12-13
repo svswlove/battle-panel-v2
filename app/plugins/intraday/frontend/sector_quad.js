@@ -1,181 +1,70 @@
 /**
  * intraday 卡 · 板块轮动四象气泡图（纯 HTML/SVG 构建，零裸色、import 期零 DOM 副作用）
  *
- * 两栏毛玻璃布局：左侧清爽大画布 SVG（660×456，四象微底色 + 玻璃质感气泡 + 避让标签 + 流星轨迹），
+ * 两栏毛玻璃布局：左侧清爽大画布 SVG（660×456，四象微底色 + 气泡/星河天体 + 避让标签 + 流星轨迹），
  * 右侧 HTML 交互榜单侧栏（前 10 强势 / 后 10 弱势，悬停联动气泡与轨迹，点击跳下方研究卡）。
  */
 
 import { esc, num, clsUp } from './format.js';
-import { snapsOf, latestOf, chgValOf, valOf } from './caliber.js';
+import { snapsOf, latestOf, chgValOf, valOf, contribOf, gapBreak } from './caliber.js';
+import { tradingMin } from './evo_calc.js';
+import {
+  isCelestialThemeActive,
+  classifyCelestials,
+  renderCelestialDefs,
+  renderCelestialBubble,
+  renderCelestialLegendHtml,
+} from '../../../web/shared/quad_celestial.js';
+import {
+  emaSmooth,
+  catmullRomD,
+  taperedRibbonPath,
+  clampToPlot,
+  placePinnedLabels,
+} from '../../../web/shared/quad_geom.js';
 
 const QUAD_N = 10;
 
-// EMA 平滑（alpha=0.3）：削 60s 采样毛刺，保留趋势走向
-function ema(pts2, a) {
-  const r = [pts2[0]];
-  for (let i = 1; i < pts2.length; i++) {
-    r.push({
-      x: a * pts2[i].x + (1 - a) * r[i - 1].x,
-      y: a * pts2[i].y + (1 - a) * r[i - 1].y,
-    });
+/**
+ * 在末点所属连续交易段内（用 tradingMin 折叠正常午休，遇 >3 交易分钟断更截断），
+ * 找交易分钟差落于 [10, 35] 且按距 20min 由近到远排序的候选快照索引。
+ */
+function surgeCandidateIndices(snaps) {
+  if (!Array.isArray(snaps) || snaps.length < 2) return [];
+  const lastIdx = snaps.length - 1;
+  const lastTm = tradingMin(snaps[lastIdx].ts);
+  const cands = [];
+  for (let i = lastIdx - 1; i >= 0; i -= 1) {
+    const stepTm = tradingMin(snaps[i + 1].ts) - tradingMin(snaps[i].ts);
+    if (gapBreak(snaps, i + 1) && stepTm > 3) break;
+    const dt = lastTm - tradingMin(snaps[i].ts);
+    if (dt > 35) break;
+    if (dt >= 10) cands.push({ idx: i, dist: Math.abs(dt - 20) });
   }
-  return r;
-}
-
-// Catmull-Rom 样条：折线 → 平滑曲线
-function smoothD(pts2) {
-  if (pts2.length < 2) return '';
-  if (pts2.length === 2) {
-    return 'M' + pts2[0].x.toFixed(1) + ' ' + pts2[0].y.toFixed(1)
-      + ' L' + pts2[1].x.toFixed(1) + ' ' + pts2[1].y.toFixed(1);
-  }
-  let d = 'M' + pts2[0].x.toFixed(1) + ' ' + pts2[0].y.toFixed(1);
-  for (let i = 0; i < pts2.length - 1; i++) {
-    const p0 = pts2[Math.max(0, i - 1)];
-    const p1 = pts2[i];
-    const p2 = pts2[i + 1];
-    const p3 = pts2[Math.min(pts2.length - 1, i + 2)];
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = p1.y + (p2.y - p0.y) / 6;
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = p2.y - (p3.y - p1.y) / 6;
-    d += ' C' + c1x.toFixed(1) + ' ' + c1y.toFixed(1) + ',' + c2x.toFixed(1) + ' ' + c2y.toFixed(1)
-      + ',' + p2.x.toFixed(1) + ' ' + p2.y.toFixed(1);
-  }
-  return d;
-}
-
-function ribbon(tp, w0, w1, nn) {
-  if (!tp || tp.length < 2) return '';
-  const segs = [];
-  let L = 0;
-  for (let i = 1; i < tp.length; i++) {
-    const len = Math.hypot(tp[i].x - tp[i - 1].x, tp[i].y - tp[i - 1].y);
-    segs.push({ a: tp[i - 1], b: tp[i], len, s0: L });
-    L += len;
-  }
-  if (!(L > 0)) return '';
-  const at = (s) => {
-    let g = segs[segs.length - 1];
-    for (let i = 0; i < segs.length; i++) {
-      if (s <= segs[i].s0 + segs[i].len) { g = segs[i]; break; }
-    }
-    const fr = g.len > 0 ? Math.min(1, Math.max(0, (s - g.s0) / g.len)) : 0;
-    return { x: g.a.x + (g.b.x - g.a.x) * fr, y: g.a.y + (g.b.y - g.a.y) * fr };
-  };
-  const N = Math.max(8, nn || 40);
-  const P = [];
-  for (let q = 0; q <= N; q++) {
-    const pt = at(L * q / N);
-    pt.t = q / N;
-    P.push(pt);
-  }
-  const lf = [];
-  const rt = [];
-  for (let q = 0; q <= N; q++) {
-    const a = P[Math.max(0, q - 1)];
-    const b = P[Math.min(N, q + 1)];
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    const d = Math.hypot(dx, dy) || 1;
-    dx /= d;
-    dy /= d;
-    const h = (w0 + (w1 - w0) * P[q].t) / 2;
-    lf.push({ x: P[q].x - dy * h, y: P[q].y + dx * h });
-    rt.push({ x: P[q].x + dy * h, y: P[q].y - dx * h });
-  }
-  return smoothD(lf) + ' ' + smoothD(rt.reverse()).replace(/^M/, 'L') + ' Z';
+  cands.sort((a, b) => a.dist - b.dist);
+  return cands.map((c) => c.idx);
 }
 
 function pinnedLabelsSvg(pts, pinOn, fillOf, ML, MT, plotW, plotH) {
-  const nameW = (s) => {
-    let w = 0;
-    for (const ch of String(s)) w += (ch.charCodeAt(0) > 0x2E80 ? 10 : 5.8);
-    return w;
-  };
-  const hit = (a, b) => !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
-  const inPlot = (r) => r.x >= ML - 1 && r.y >= MT - 1 && r.x + r.w <= ML + plotW + 1 && r.y + r.h <= MT + plotH + 1;
-  const LBH = 10;
-  const boxes = [];
-  const placed = [];
-  pts.forEach((p) => {
-    boxes.push({ x: p.cx - p.rr - 1.5, y: p.cy - p.rr - 1.5, w: 2 * (p.rr + 1.5), h: 2 * (p.rr + 1.5) });
-  });
-  const dirs = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1]];
-  pts.filter((p) => pinOn(p.r.code)).slice().sort((a, b) => b.r.weight - a.r.weight).forEach((p) => {
-    const lw = nameW(p.r.name);
-    const lh = LBH;
-    let chosen = null;
-    for (let ring = 1; ring <= 4 && !chosen; ring++) {
-      for (let d = 0; d < dirs.length && !chosen; d++) {
-        const dx = dirs[d][0];
-        const dy = dirs[d][1];
-        let gx;
-        let gy;
-        if (dx !== 0 && dy !== 0) {
-          gx = p.cx + (p.rr * 0.72 + 4) * ring * dx;
-          gy = p.cy + (p.rr * 0.72 + 4) * ring * dy;
-        } else {
-          gx = p.cx + (p.rr + 6) * ring * dx;
-          gy = p.cy + (p.rr + 6) * ring * dy;
-        }
-        let r;
-        if (dx > 0 && dy === 0) r = { x: gx, y: gy - lh / 2 };
-        else if (dx < 0 && dy === 0) r = { x: gx - lw, y: gy - lh / 2 };
-        else if (dy < 0 && dx === 0) r = { x: gx - lw / 2, y: gy - lh };
-        else if (dy > 0 && dx === 0) r = { x: gx - lw / 2, y: gy };
-        else if (dx > 0 && dy < 0) r = { x: gx, y: gy - lh };
-        else if (dx < 0 && dy < 0) r = { x: gx - lw, y: gy - lh };
-        else if (dx > 0 && dy > 0) r = { x: gx, y: gy };
-        else r = { x: gx - lw, y: gy };
-        r.w = lw;
-        r.h = lh;
-        if (!inPlot(r)) continue;
-        let clash = false;
-        for (let b = 0; b < boxes.length; b++) { if (hit(r, boxes[b])) { clash = true; break; } }
-        if (!clash) chosen = r;
-      }
-    }
-    if (!chosen) {
-      const cands = [
-        [ML + plotW - lw - 2, p.cy - lh / 2], [ML + plotW - lw - 2, p.cy + p.rr + 8],
-        [ML + plotW - lw - 2, p.cy - p.rr - 8 - lh], [ML + 2, p.cy - lh / 2],
-        [ML + 2, p.cy + p.rr + 8], [ML + 2, p.cy - p.rr - 8 - lh],
-        [p.cx - lw / 2, MT + 2], [p.cx - lw / 2, MT + plotH - lh - 2],
-      ];
-      for (let q = 0; q < cands.length && !chosen; q++) {
-        const rr = { x: cands[q][0], y: cands[q][1], w: lw, h: lh };
-        if (!inPlot(rr)) continue;
-        let c2 = false;
-        for (let b2 = 0; b2 < boxes.length; b2++) { if (hit(rr, boxes[b2])) { c2 = true; break; } }
-        if (!c2) chosen = rr;
-      }
-      if (!chosen) {
-        chosen = {
-          x: ML + plotW - lw - 2,
-          y: Math.min(MT + plotH - lh - 2, Math.max(MT + 2, p.cy - lh / 2)),
-          w: lw,
-          h: lh,
-        };
-      }
-    }
-    boxes.push({ x: chosen.x, y: chosen.y, w: chosen.w, h: chosen.h });
-    placed.push({ p, r: chosen });
-  });
+  const labelItems = pts
+    .filter((p) => pinOn(p.r.code))
+    .map((p) => ({ cx: p.cx, cy: p.cy, r: p.rr, text: p.r.name, weight: p.r.weight, meta: p }));
+  if (!labelItems.length) return '';
+  const allBubbles = pts.map((p) => ({ cx: p.cx, cy: p.cy, r: p.rr }));
+  const placed = placePinnedLabels(
+    labelItems,
+    allBubbles,
+    { ml: ML, mt: MT, plotW, plotH },
+    { lineHeight: 10, cjkPx: 10, asciiPx: 5.8 },
+  );
   const out = [];
   placed.forEach((pl) => {
-    const p = pl.p;
-    const r = pl.r;
-    const nx = Math.max(r.x, Math.min(p.cx, r.x + r.w));
-    const ny = Math.max(r.y, Math.min(p.cy, r.y + r.h));
-    const dx = nx - p.cx;
-    const dy = ny - p.cy;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist > p.rr + 8) {
-      const ang = Math.atan2(dy, dx) || 0;
-      out.push('<line class="st-lead" x1="' + (p.cx + Math.cos(ang) * (p.rr + 2)).toFixed(1)
-        + '" y1="' + (p.cy + Math.sin(ang) * (p.rr + 2)).toFixed(1) + '" x2="' + nx.toFixed(1)
-        + '" y2="' + ny.toFixed(1) + '"/>');
+    const p = pl.item.meta;
+    const r = pl.rect;
+    if (pl.lead) {
+      out.push('<line class="st-lead" x1="' + pl.lead.x1.toFixed(1)
+        + '" y1="' + pl.lead.y1.toFixed(1) + '" x2="' + pl.lead.x2.toFixed(1)
+        + '" y2="' + pl.lead.y2.toFixed(1) + '"/>');
     }
     const tx = (r.x + 1).toFixed(1);
     const ty = (r.y + r.h / 2).toFixed(1);
@@ -189,7 +78,10 @@ function pinnedLabelsSvg(pts, pinOn, fillOf, ML, MT, plotW, plotH) {
 export function quadHtml(st) {
   const track = st.track;
   const latest = latestOf(track);
-  if (!latest) return '<p class="muted">四象：暂无数据</p>';
+  if (!latest) {
+    st.celestials = null;
+    return '<p class="muted">四象：暂无数据</p>';
+  }
   const wmap = (track && track.weights) || {};
   const snaps = snapsOf(track);
   const all = Object.keys(latest.boards || {}).map((c) => {
@@ -199,12 +91,35 @@ export function quadHtml(st) {
       const yy = valOf(track, s, c, st.cal);
       return (xx == null || yy == null) ? null : { x: xx, y: yy };
     }).filter(Boolean);
+    const relY = valOf(track, latest, c, 'rel');
+    const contrib = contribOf(track, c, latest);
+    const dwLive = contrib == null ? null : contrib / 10;
     return {
-      code: c, name: b.name || c, weight: wmap[c],
-      x: chgValOf(latest, c, st.chg), y: valOf(track, latest, c, st.cal), series,
+      code: c,
+      name: b.name || c,
+      weight: wmap[c],
+      x: chgValOf(latest, c, st.chg),
+      y: valOf(track, latest, c, st.cal),
+      relY,
+      amvPct: b.amv_pct == null ? null : b.amv_pct,
+      dwLive,
+      series,
     };
   }).filter((r) => r.weight != null && r.weight > 0 && r.x != null && r.y != null);
-  if (!all.length) return '<p class="muted">四象：数据不足（涨幅口径缺失 / 无快照）</p>';
+  if (!all.length) {
+    st.celestials = null;
+    return '<p class="muted">四象：数据不足（涨幅口径缺失 / 无快照）</p>';
+  }
+
+  // 全市场分位与中位权重必须在 top10+bot10 截断前基于全量 all 计算（并防御性排除 ALL）
+  const poolNoAll = all.filter((r) => String(r.code || '').trim().toUpperCase() !== 'ALL');
+  const poolStats = poolNoAll.length ? poolNoAll : all;
+  const poolWeights = poolStats.map((r) => r.weight).filter((w) => w > 0).sort((a, b) => a - b);
+  const medWeight = poolWeights.length ? (poolWeights[Math.floor(poolWeights.length / 2)] || 1) : 1;
+  const poolRelYs = poolStats.map((r) => r.relY).filter((v) => v != null && isFinite(v)).sort((a, b) => a - b);
+  const yP95 = poolRelYs.length
+    ? poolRelYs[Math.min(poolRelYs.length - 1, Math.max(0, Math.ceil(poolRelYs.length * 0.95) - 1))]
+    : null;
 
   const n = QUAD_N;
   const desc = all.slice().sort((a, b) => b.y - a.y);
@@ -244,10 +159,82 @@ export function quadHtml(st) {
   const f2 = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + num(v, 2));
   const pinOn = (code) => st.pins.indexOf(code) >= 0;
 
-  const pts = sel.map((r) => ({ r, cx: X(r.x), cy: Y(r.y), rr: R(r), q: quadOf(r) }));
+  const plotBox = { ml: ML, mt: MT, plotW, plotH };
+  const pts = sel.map((r) => {
+    const rr = R(r);
+    const cl = clampToPlot(X(r.x), Y(r.y), rr, plotBox);
+    return { r, cx: cl.cx, cy: cl.cy, rr, clipped: cl.clipped, q: quadOf(r) };
+  });
   const x0 = Math.max(ML, Math.min(ML + plotW, X(0)));
   const y0 = Math.max(MT, Math.min(MT + plotH, Y(0)));
   const clipId = 'stqClip-' + st.uid;
+  const scopeId = 'it-' + st.uid;
+
+  const doc = typeof document !== 'undefined' ? document : null;
+  const celestialOn = isCelestialThemeActive(doc);
+  const surgeCands = celestialOn ? surgeCandidateIndices(snaps) : [];
+  const surgeOf = (code, curRelY, curX) => {
+    if (!surgeCands.length || curRelY == null || curX == null) return { dy: null, dx: null };
+    for (let i = 0; i < surgeCands.length; i += 1) {
+      const s = snaps[surgeCands[i]];
+      const prevRelY = valOf(track, s, code, 'rel');
+      const prevX = chgValOf(s, code, st.chg);
+      if (prevRelY != null && prevX != null && isFinite(prevRelY) && isFinite(prevX)) {
+        return { dy: curRelY - prevRelY, dx: curX - prevX };
+      }
+    }
+    return { dy: null, dx: null };
+  };
+
+  let celestialMap = null;
+  const quadItemByCode = new Map();
+  if (celestialOn) {
+    const quadItems = pts.map((p) => {
+      const sg = surgeOf(p.r.code, p.r.relY, p.r.x);
+      const item = {
+        id: p.r.code,
+        code: p.r.code,
+        name: p.r.name,
+        cx: p.cx,
+        cy: p.cy,
+        r: p.rr,
+        fill: fillOf(p.r),
+        side: topCodes.has(p.r.code) ? 'in' : 'out',
+        isExit: false,
+        weight: p.r.weight,
+        weightRatio: medWeight > 0 ? (p.r.weight / medWeight) : 1,
+        dw: p.r.dwLive,
+        amvPct: p.r.amvPct,
+        pricePct: p.r.x,
+        excessY: p.r.relY,
+        diverge: null,
+        flow: null,
+        bull: null,
+        isNew: false,
+        isReentry: false,
+        flipped: false,
+        rankDelta: null,
+        surgeDy: sg.dy,
+        surgeDx: sg.dx,
+      };
+      quadItemByCode.set(item.id, item);
+      return item;
+    });
+    const quadCtx = {
+      mode: 'intraday',
+      period: 1,
+      isIndexLayer: false,
+      poolSize: sel.length,
+      medWeight,
+      yP95,
+    };
+    celestialMap = classifyCelestials(quadItems, quadCtx);
+    st.celestials = { map: celestialMap, items: quadItemByCode, ctx: quadCtx };
+  } else {
+    st.celestials = null;
+  }
+
+  const celDefs = celestialOn ? renderCelestialDefs(scopeId, celestialMap) : '';
 
   const o = [];
   o.push('<div class="st-quad-wrap">');
@@ -255,7 +242,7 @@ export function quadHtml(st) {
   o.push('<svg class="st-quad" viewBox="0 0 ' + W + ' ' + H
     + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="四象气泡图 ' + sel.length + ' 个板块">');
   o.push('<defs><clipPath id="' + clipId + '"><rect x="' + ML + '" y="' + MT + '" width="' + plotW
-    + '" height="' + plotH + '" rx="6"/></clipPath></defs>');
+    + '" height="' + plotH + '" rx="6"/></clipPath>' + celDefs + '</defs>');
 
   // 四象限柔和微底色
   o.push('<g clip-path="url(#' + clipId + ')">');
@@ -313,16 +300,17 @@ export function quadHtml(st) {
   pts.forEach((p) => {
     const tp0 = p.r.series.map((v) => (v == null ? null : { x: X(v.x), y: Y(v.y) })).filter(Boolean);
     if (tp0.length < 2) return;
-    const tp = ema(tp0, 0.3);
+    tp0[tp0.length - 1] = { x: p.cx, y: p.cy };
+    const tp = emaSmooth(tp0, 0.3);
     const w1 = 0.6 * p.rr;
     const w0 = Math.max(0.7, w1 * 0.25);
-    const rib = ribbon(tp, w0, w1, 40);
+    const rib = taperedRibbonPath(tp, w0, w1, 40, { smooth: true });
     const up = p.r.x > 0;
     if (rib) {
       o.push('<path class="st-trail" data-code="' + esc(p.r.code) + '" d="' + rib
         + '" style="fill:' + (up ? 'var(--up)' : 'var(--down)') + ';opacity:0.08;pointer-events:none"/>');
     }
-    const d2 = smoothD(tp);
+    const d2 = catmullRomD(tp);
     o.push('<path class="st-tg" data-code="' + esc(p.r.code) + '" d="' + d2
       + '" pathLength="100" style="stroke:color-mix(in srgb, ' + (up ? 'var(--up)' : 'var(--down)')
       + ' 45%, var(--card2));opacity:0"/>');
@@ -331,22 +319,40 @@ export function quadHtml(st) {
   });
   o.push('</g>');
 
-  // 玻璃质感气泡球
+  // 气泡球（星河天体模式走共享 quad_celestial.js；经典主题保留玻璃气泡）
   pts.forEach((p) => {
     const on = pinOn(p.r.code);
     const bb = latest.boards[p.r.code];
     const ab = (bb && bb.amv_pct != null) ? num(bb.amv_pct, 2) + '%（含 v9 日衰减）' : '—';
-    const tt = esc(p.r.name) + ' ｜ 涨幅 ' + f2(p.r.x) + '% ｜ 超额 ' + f2(p.r.y) + 'pp ｜ 权重 '
+    const rawTip = p.r.name + ' ｜ 涨幅 ' + f2(p.r.x) + '% ｜ 超额 ' + f2(p.r.y) + 'pp ｜ 权重 '
       + num(p.r.weight, 2) + '% ｜ 绝对 amv_pct ' + ab + ' ｜ ' + p.q;
+    const rawAria = p.r.name + ' 涨幅 ' + f2(p.r.x) + '% 超额 ' + f2(p.r.y) + 'pp 权重 '
+      + num(p.r.weight, 2) + '% ' + p.q;
+    const pinRingHtml = on
+      ? ('<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="'
+        + (p.rr + 4.6).toFixed(1) + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>')
+      : '';
+    if (celestialOn) {
+      const item = quadItemByCode.get(p.r.code);
+      const info = celestialMap ? (celestialMap.get(p.r.code) || null) : null;
+      o.push(renderCelestialBubble(item, info, {
+        scopeId,
+        plotClipId: clipId,
+        wrapperClass: 'st-bub' + (on ? ' on' : ''),
+        wrapperAttrs: 'data-code="' + esc(p.r.code) + '"',
+        dashAttr: '',
+        pinRingHtml,
+        ariaLabel: rawAria,
+        titleAttr: rawTip,
+      }));
+      return;
+    }
     const col = fillOf(p.r);
     o.push('<g class="st-bub' + (on ? ' on' : '') + '" data-code="' + esc(p.r.code)
-      + '" tabindex="0" role="button" title="' + tt + '">');
+      + '" tabindex="0" role="button" aria-label="' + esc(rawAria) + '" title="' + esc(rawTip) + '">');
     o.push('<circle class="st-bub-halo" cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1)
       + '" r="' + (p.rr + 3.2).toFixed(1) + '" style="fill:' + col + '" fill-opacity="0.14"/>');
-    if (on) {
-      o.push('<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="'
-        + (p.rr + 4.6).toFixed(1) + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>');
-    }
+    if (pinRingHtml) o.push(pinRingHtml);
     o.push('<circle class="st-bub-core" cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1)
       + '" r="' + p.rr.toFixed(1) + '" style="fill:' + col + ';stroke:' + col + '" fill-opacity="0.72" stroke-width="1.4"/>');
     if (p.rr >= 7) {
@@ -382,6 +388,11 @@ export function quadHtml(st) {
   }
   o.push('</aside>');
   o.push('</div>');
+
+  const celLegend = renderCelestialLegendHtml(doc);
+  if (celLegend) {
+    o.push('<div class="st-quad-cel-leg">' + celLegend + '</div>');
+  }
 
   const cap = (snaps.length < 2) ? ' ｜ 单点日无尾迹' : '';
   const fullTip = 'x=板块真实涨幅（流通市值' + (st.chg === 'w' ? '加权' : '等权')

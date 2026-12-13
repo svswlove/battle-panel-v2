@@ -3,7 +3,7 @@
 const SHIELD_CARD_SEL = '.card, .pv-card, .dash-card, .kpi, [class*="-card"], section';
 const BULL_NODE_SEL = '.up, .is-up, .viz-up, .dx-up, .rv-six-up, .rvp-up';
 const DOWN_NODE_SEL = '.down, .is-down, .viz-down, .dx-down, .rv-six-down, .rvp-down';
-const BH_NODE_SEL = '.vq-bh';
+const BH_NODE_SEL = '.vq-bh, [data-celestial="blackhole"]';
 
 export function isForegroundActive() {
   if (typeof document === 'undefined') return true;
@@ -85,7 +85,8 @@ export function sampleStageAnchors(stageEl) {
     if (r.width < 16 || r.height < 16 || !inViewport(r, vw, vh)) continue;
     const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
     const rad = Math.max(14, Math.min(48, Math.max(r.width, r.height) * 0.5));
-    const name = String((node.getAttribute && node.getAttribute('aria-label')) || '').trim().split(/\s+/)[0] || '吸金主线';
+    const rawName = (node.getAttribute && (node.getAttribute('data-celestial-name') || node.getAttribute('aria-label'))) || '';
+    const name = String(rawName).trim().split(/[\s，,｜|]+/)[0] || '吸金主线';
     out.bhNodes.push({ cx, cy, r: rad, key: 'bh_' + Math.round(cx / 20) + '_' + Math.round(cy / 20), name });
   }
   const downs = stageEl.querySelectorAll(DOWN_NODE_SEL);

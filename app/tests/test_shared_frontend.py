@@ -28,7 +28,10 @@ def test_shared_assets_served_with_no_cache_headers() -> None:
             "/web/shared/dom.js",
             "/web/shared/http.js",
             "/web/shared/svg.js",
+            "/web/shared/quad_celestial.js",
+            "/web/shared/quad_geom.js",
             "/static/shared/components.css",
+            "/static/shared/quad_celestial.css",
         ):
             resp = client.get(url)
             assert resp.status_code == 200, f"{url} -> {resp.status_code}"

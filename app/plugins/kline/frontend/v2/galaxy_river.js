@@ -6,6 +6,105 @@
 import { withCanvasAlpha } from './theme.js?v=0.9.72';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const METEOR_CYCLE = 7.6;
+const METEOR_DUR = 0.78;
+
+function hash01(seed) {
+  const v = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return v - Math.floor(v);
+}
+
+/** 计算当前相位下 K 线星空底板的斜掠流星运动学状态（头尾严格共线、28°~44°斜向划落、零状态分配）。 */
+export function computeSkyMeteor(bm, phase, minRatio = 1) {
+  if (!bm || !(bm.width > 0) || !(bm.height > 0)) return null;
+  const ph = Number(phase) || 0;
+  const cycleIdx = Math.floor(ph / METEOR_CYCLE);
+  const localT = ((ph % METEOR_CYCLE) + METEOR_CYCLE) % METEOR_CYCLE;
+  if (localT <= 0.005 || localT >= METEOR_DUR) return null;
+  const prog = localT / METEOR_DUR;
+  const dir = hash01(cycleIdx * 3.17 + 1.1) > 0.32 ? 1 : -1;
+  const pitch = (28 + hash01(cycleIdx * 5.71 + 2.3) * 16) * (Math.PI / 180);
+  const ux = dir * Math.cos(pitch);
+  const uy = Math.sin(pitch);
+  const sxNorm = dir > 0
+    ? (0.12 + hash01(cycleIdx * 7.13 + 3.7) * 0.54)
+    : (0.34 + hash01(cycleIdx * 7.13 + 3.7) * 0.54);
+  const syNorm = 0.06 + hash01(cycleIdx * 11.3 + 5.1) * 0.30;
+  const sx = bm.width * sxNorm;
+  const sy = bm.height * syNorm;
+  const scaleR = Math.max(0.5, Number(minRatio) || 1);
+  const travel = clamp(
+    Math.min(bm.width, bm.height) * (0.28 + hash01(cycleIdx * 13.7 + 7.9) * 0.16),
+    90 * scaleR,
+    260 * scaleR,
+  );
+  const ease = 1 - Math.pow(1 - prog, 1.45);
+  const dist = travel * ease;
+  const hx = sx + ux * dist;
+  const hy = sy + uy * dist;
+  const fade = prog < 0.16
+    ? (prog / 0.16)
+    : Math.pow(Math.max(0, 1 - (prog - 0.16) / 0.84), 1.35);
+  const maxTail = travel * (0.34 + hash01(cycleIdx * 17.3 + 9.1) * 0.10);
+  const tailLen = Math.min(dist, maxTail * Math.pow(Math.sin(prog * Math.PI), 0.65));
+  const tx = hx - ux * tailLen;
+  const ty = hy - uy * tailLen;
+  const warm = hash01(cycleIdx * 19.1 + 4.3) > 0.62;
+  return { sx, sy, hx, hy, tx, ty, ux, uy, dist, tailLen, fade, prog, warm };
+}
+
+/** 绘制锥形渐变真实感流星（头尾严格沿速度方向共线、零裸色、零 shadowBlur）。 */
+function drawSkyMeteor(ctx, mt, pal, minRatio) {
+  if (!mt || mt.tailLen <= 1.5 || mt.fade <= 0.02) return;
+  const tintCol = mt.warm ? (pal.warn || pal.fg) : (pal.cyan || pal.accent || pal.fg);
+  const baseA = (pal.isDark ? 0.90 : 0.68) * mt.fade;
+  const nx = -mt.uy;
+  const ny = mt.ux;
+  const fillWedge = (halfW, alpha, cHead, cMid) => {
+    let style = cHead;
+    if (typeof ctx.createLinearGradient === 'function') {
+      const g = ctx.createLinearGradient(mt.hx, mt.hy, mt.tx, mt.ty);
+      g.addColorStop(0, cHead);
+      g.addColorStop(0.38, cMid);
+      g.addColorStop(1, 'transparent');
+      style = g;
+    }
+    withCanvasAlpha(ctx, alpha, () => {
+      ctx.fillStyle = style;
+      ctx.beginPath();
+      ctx.moveTo(mt.tx, mt.ty);
+      ctx.lineTo(mt.hx + nx * halfW, mt.hy + ny * halfW);
+      ctx.lineTo(mt.hx + mt.ux * (halfW * 1.35), mt.hy + mt.uy * (halfW * 1.35));
+      ctx.lineTo(mt.hx - nx * halfW, mt.hy - ny * halfW);
+      ctx.closePath();
+      ctx.fill();
+    });
+  };
+  const widthScale = 0.45 + 0.55 * mt.fade;
+  fillWedge(2.1 * minRatio * widthScale, baseA * 0.34, tintCol, tintCol);
+  fillWedge(0.85 * minRatio * widthScale, baseA * 0.94, pal.fg, tintCol);
+  withCanvasAlpha(ctx, baseA * 0.24, () => {
+    ctx.fillStyle = tintCol;
+    ctx.beginPath();
+    ctx.arc(mt.hx, mt.hy, Math.max(1.2, 2.5 * minRatio * mt.fade), 0, Math.PI * 2);
+    ctx.fill();
+  });
+  withCanvasAlpha(ctx, baseA * 0.98, () => {
+    ctx.fillStyle = pal.fg;
+    ctx.beginPath();
+    ctx.arc(mt.hx, mt.hy, Math.max(0.8, 1.15 * minRatio * widthScale), 0, Math.PI * 2);
+    ctx.fill();
+  });
+  if (mt.fade > 0.52) {
+    const arm = 3.2 * minRatio * mt.fade;
+    const thick = Math.max(0.8, 0.85 * minRatio);
+    withCanvasAlpha(ctx, baseA * 0.42, () => {
+      ctx.fillStyle = pal.fg;
+      ctx.fillRect(mt.hx - arm, mt.hy - thick * 0.5, arm * 2, thick);
+      ctx.fillRect(mt.hx - thick * 0.5, mt.hy - arm, thick, arm * 2);
+    });
+  }
+}
 
 function resolveDoc(doc) {
   return doc || (typeof document !== 'undefined' ? document : null);
@@ -52,11 +151,12 @@ export function pickRiverLines(S) {
   return null;
 }
 
-/** 绘制 K 线主图星空闪烁底板（40 颗确定性静态星点，零内存分配、零 shadowBlur）。 */
+/** 绘制 K 线主图星空闪烁底板（40 颗确定性静态星点 + 偶尔斜掠的真实感流星，零内存分配、零 shadowBlur）。 */
 export function drawStarfieldBackdrop(ctx, bm, pal, hr, vr, phase) {
   if (!ctx || !bm || !(bm.width > 0) || !(bm.height > 0)) return;
   const cols = [pal.fg, pal.accent, pal.cyan, pal.warn];
   const ph = Number(phase) || 0;
+  const minRatio = Math.min(hr, vr);
   ctx.save();
   for (let k = 0; k < 40; k += 1) {
     const s1 = Math.sin(k * 12.9898 + 0.7) * 43758.5453;
@@ -66,7 +166,7 @@ export function drawStarfieldBackdrop(ctx, bm, pal, hr, vr, phase) {
     const x = rx * bm.width;
     const y = ry * bm.height;
     const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(ph * (1.2 + (k % 5) * 0.45) + k * 1.37));
-    const r = (0.65 + ((k * 17) % 10) * 0.11) * Math.min(hr, vr);
+    const r = (0.65 + ((k * 17) % 10) * 0.11) * minRatio;
     const col = cols[k % cols.length];
     const alpha = (pal.isDark ? 0.36 : 0.22) * tw;
     if (k < 8 && tw > 0.64) {
@@ -84,6 +184,8 @@ export function drawStarfieldBackdrop(ctx, bm, pal, hr, vr, phase) {
       ctx.fill();
     });
   }
+  const mt = computeSkyMeteor(bm, ph, minRatio);
+  if (mt) drawSkyMeteor(ctx, mt, pal, minRatio);
   ctx.restore();
 }
 
@@ -146,7 +248,7 @@ function drawMiniPlanet(ctx, x, y, r, kind, pal, hr, vr) {
   }
 }
 
-/** 绘制双均线之间的流动星河云带：微型星球 + 点点星光 + 一闪而逝的星星 + 偶尔飞跃的流星。 */
+/** 绘制双均线之间的流动星河云带：微型星球 + 点点星光 + 一闪而逝的星星。 */
 export function drawMaGalaxyRiver(ctx, S, ts, pal, hr, vr, bm, i0, i1, phase) {
   const pair = pickRiverLines(S);
   const bars = S && S.bars;
@@ -278,26 +380,6 @@ export function drawMaGalaxyRiver(ctx, S, ts, pal, hr, vr, bm, i0, i1, phase) {
       });
     }
 
-    // 2D. 偶尔飞跃的流星（每 5.6 秒仅闪现 0.72 秒，其余帧零绘制开销）
-    for (let mt = 0; mt < 2; mt += 1) {
-      const localT = ((ph * 0.95 + mt * 2.9 + s * 1.3) % 5.6 + 5.6) % 5.6;
-      if (localT > 0.72) continue;
-      const prog = localT / 0.72;
-      const fade = Math.sin(prog * Math.PI);
-      const uHead = clamp(0.14 + mt * 0.42 + prog * 0.36, 0.05, 0.96);
-      const q = sampleAt(uHead);
-      const my = q.ya + (q.yb - q.ya) * (0.24 + mt * 0.32 + (prog - 0.5) * 0.24);
-      const tailLen = (24 + 14 * fade) * hr;
-      const dy = (mt === 0 ? -1 : 1) * tailLen * 0.32;
-      withCanvasAlpha(ctx, (pal.isDark ? 0.86 : 0.65) * fade, () => {
-        ctx.strokeStyle = mt === 0 ? (pal.cyan || pal.fg) : (pal.warn || pal.fg);
-        ctx.lineCap = 'round';
-        ctx.lineWidth = Math.max(1, 1.45 * minRatio * fade);
-        ctx.beginPath(); ctx.moveTo(q.x, my); ctx.lineTo(q.x - tailLen, my - dy); ctx.stroke();
-        ctx.fillStyle = pal.fg;
-        ctx.beginPath(); ctx.arc(q.x, my, Math.max(1, 1.6 * minRatio), 0, Math.PI * 2); ctx.fill();
-      });
-    }
     ctx.restore();
   }
   ctx.restore();

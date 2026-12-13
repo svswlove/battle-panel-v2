@@ -14,7 +14,20 @@
 
 import { el, esc } from './board.js';
 import { mlBadgeHtml } from './mainline_view.js';
-import { isBlackholeThemeActive, pickBlackholeKeys, renderBlackholeDefs, renderBlackholeBubble } from './cosmic_quad.js';
+import {
+  isCelestialThemeActive,
+  classifyCelestials,
+  renderCelestialDefs,
+  renderCelestialBubble,
+  formatCelestialTip,
+  renderCelestialLegendHtml,
+} from '../../../web/shared/quad_celestial.js';
+import {
+  taperedRibbonPath,
+  clampToPlot,
+  placePinnedLabels,
+} from '../../../web/shared/quad_geom.js';
+import { toSectorQuadItem } from './cosmic_quad.js';
 
 const VIZ_SPARK_DAYS = 60;
 
@@ -42,7 +55,7 @@ export function vizRows(lists, flowMap, isPick, idxRows) {
       pct: (ap == null ? null : ap),
       flow: (mn == null ? null : mn / 1e4),
       rank: r.rank, rankPrev: r.rankPrev,
-      streak: r.streak, isNew: r.isNew, isReentry: r.isReentry,
+      streak: r.streak, isNew: r.isNew, isReentry: r.isReentry, flipped: !!r.flipped,
     };
   };
   // 各大指数：工作台本来就是「全列指数」（不切 10%）——照它来，不改它的逻辑
@@ -109,33 +122,42 @@ function badgeOf(r) {
   return t.length ? ' <span class="b">' + t.join('') + '</span>' : '';
 }
 
-/** 悬停浮标内容（8002 `vizTipHtml` app.js:2242 逐字）。 */
-function tipHtml(r, ml) {
+/** 悬停浮标内容（8002 `vizTipHtml` app.js:2242 逐字；星河天体启用时追加命中理由行）。 */
+function tipHtml(r, ml, celTip) {
   const where = r.side === 'in' ? '前10%榜' : (r.side === 'out' ? '后10%榜' : '');
   const st = (where && r.streak != null && Math.abs(r.streak) >= 2)
     ? '　连续在' + where + ' ' + Math.abs(r.streak) + ' 日' : '';
   const mlTxt = ml && ml.label ? '　主线：<b>' + esc(ml.label) + '</b>' : '';
+  const celHtml = celTip && celTip.html ? celTip.html : '';
   return '<b>' + esc(r.name) + '</b>' + (r.l1 && r.l1 !== r.name ? ' <span style="color:var(--dim)">' + esc(r.l1) + '</span>' : '') + mlTxt + '<br>'
     + '权重 <b>' + r.weight.toFixed(2) + '%</b>　权重变化 <span class="' + vizCls(r.dw) + '">' + vizFmt(r.dw) + ' pp</span><br>'
     + '活跃涨跌 <span class="' + vizCls(r.pct) + '">' + vizFmt(r.pct) + '%</span><br>'
     + '主力净流入 <span class="' + vizCls(r.flow) + '">' + vizFmt(r.flow, 1) + ' 亿</span>' + st
-    + (r._ov ? '　<span style="color:var(--dim)">（端点已溢出·裁到边界）</span>' : '');
+    + (r._ov ? '　<span style="color:var(--dim)">（端点已溢出·裁到边界）</span>' : '')
+    + celHtml;
 }
 
 /** 8002 `vizBind` app.js:2252：悬停浮标 + 点击开卡（data-nocard 只给读数）。 */
 function vizBind(host, rows, o) {
   const byKey = new Map(rows.map((r) => [r.side + '|' + r.code, r]));
   const mlOf = (r) => (o.idxMode ? null : (o.mainlineMap || {})[r.code]);
+  const celTipOf = (r) => {
+    if (!o.celestialMap || !o.quadItemByKey) return null;
+    const k = r.side + '|' + r.code;
+    const info = o.celestialMap.get(k);
+    if (!info) return null;
+    return formatCelestialTip(info, o.quadItemByKey.get(k), o.quadCtx);
+  };
   const open = (r) => { if (o.tipHide) o.tipHide(); o.onOpen(r.code, r.name); };
   host.querySelectorAll('[data-vkey]').forEach((n) => {
     const r = byKey.get(n.dataset.vkey);
     if (!r) return;
-    n.addEventListener('mouseenter', (e) => o.tipShow(tipHtml(r, mlOf(r)), e));
+    n.addEventListener('mouseenter', (e) => o.tipShow(tipHtml(r, mlOf(r), celTipOf(r)), e));
     n.addEventListener('mousemove', (e) => o.tipShow(null, e, true));
     n.addEventListener('mouseleave', () => o.tipHide && o.tipHide());
     n.addEventListener('focus', () => {
       const b = n.getBoundingClientRect();
-      o.tipShow(tipHtml(r, mlOf(r)), { clientX: b.left + b.width, clientY: b.top });
+      o.tipShow(tipHtml(r, mlOf(r), celTipOf(r)), { clientX: b.left + b.width, clientY: b.top });
     });
     n.addEventListener('blur', () => o.tipHide && o.tipHide());
     if (n.hasAttribute('data-nocard')) return;
@@ -195,6 +217,7 @@ const TRAIL_IDLE = 0.26, TRAIL_DIM = 0.06;
 const LAB_STEP_MAX = 13.5, LAB_STEP_MIN = 10;
 const EPS = 1e-3;
 const K_TRAIL = 10;   // 尾迹窗口＝近 10 交易日（2026-10-02 主人：30 日太长）
+let _quadUidSeq = 0;
 
 /**
  * 四象 · 气泡图（8002 `vizQuad` app.js:2783 逐字搬运，400 行）。
@@ -262,17 +285,14 @@ export function renderQuad(o) {
   S.pins = S.pins.filter((k) => rows.some((r) => keyOf(r) === k));
   if (S.hover && !rows.some((r) => keyOf(r) === S.hover)) S.hover = null;
 
-  // --- 落点（含裁边标记 _ov，供浮标提示） ---
+  // --- 落点（含裁边标记 _ov，供浮标提示；复用共享 clampToPlot） ---
+  const plot = { ml: ML, mt: MT, plotW, plotH };
   const pts = rows.map((r) => {
     const rt = ratio(r);
-    let cx = X(rt), cy = Y(r.dw), ov = false;
     const rr = R(r);
-    if (cx < ML + rr) { cx = ML + rr; ov = true; }
-    if (cx > ML + plotW - rr) { cx = ML + plotW - rr; ov = true; }
-    if (cy < MT + rr) { cy = MT + rr; ov = true; }
-    if (cy > MT + plotH - rr) { cy = MT + plotH - rr; ov = true; }
-    if (ov) r._ov = true; else delete r._ov;
-    return { r, rt, cx, cy, rr, fill: fillOf(r), q: quadOf(rt, r.dw) };
+    const cl = clampToPlot(X(rt), Y(r.dw), rr, plot);
+    if (cl.clipped) r._ov = true; else delete r._ov;
+    return { r, rt, cx: cl.cx, cy: cl.cy, rr, fill: fillOf(r), q: quadOf(rt, r.dw) };
   });
 
   // --- 历史尾迹数据（近 10 交易日）---
@@ -293,44 +313,6 @@ export function renderQuad(o) {
   });
   const ptsByKey = new Map(pts.map((p) => [keyOf(p.r), p]));
 
-  /* 折线弧长游走器：{L: 总长, at(s): 取弧长 s 处坐标}。ribbon 在用。 */
-  const arcWalk = (tp) => {
-    const segs = [];
-    let L = 0;
-    for (let i = 1; i < tp.length; i++) {
-      const len = Math.hypot(tp[i].x - tp[i - 1].x, tp[i].y - tp[i - 1].y);
-      segs.push({ a: tp[i - 1], b: tp[i], len, s0: L });
-      L += len;
-    }
-    const at = (s) => {
-      let g = segs[segs.length - 1];
-      for (let i = 0; i < segs.length; i++) { if (s <= segs[i].s0 + segs[i].len) { g = segs[i]; break; } }
-      const f = g.len > 0 ? Math.min(1, Math.max(0, (s - g.s0) / g.len)) : 0;
-      return { x: g.a.x + (g.b.x - g.a.x) * f, y: g.a.y + (g.b.y - g.a.y) * f };
-    };
-    return { L, at };
-  };
-  /* 变宽带（ribbon）：把「线径表示时间」做成一个闭合 path（沿折线细采样 → 逐点法线 → 左右偏移）。 */
-  const ribbon = (tp, w0, w1, n) => {
-    if (!tp || tp.length < 2) return '';
-    const { L, at } = arcWalk(tp);
-    if (!(L > 0)) return '';
-    const N = Math.max(8, n || 40);
-    const P = [];
-    for (let k = 0; k <= N; k++) { const q = at(L * k / N); q.t = k / N; P.push(q); }
-    const lf = [], rt = [];
-    for (let k = 0; k <= N; k++) {
-      const a = P[Math.max(0, k - 1)], b = P[Math.min(N, k + 1)];
-      let dx = b.x - a.x, dy = b.y - a.y;
-      const d = Math.hypot(dx, dy) || 1;
-      dx /= d; dy /= d;
-      const h = (w0 + (w1 - w0) * P[k].t) / 2;
-      lf.push([P[k].x - dy * h, P[k].y + dx * h]);
-      rt.push([P[k].x + dy * h, P[k].y - dx * h]);
-    }
-    const poly = lf.concat(rt.reverse());
-    return poly.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' ') + ' Z';
-  };
   const trailOf = (r) => {
     const base = wPct(DA, r.j);
     if (base == null) return [];
@@ -372,6 +354,32 @@ export function renderQuad(o) {
   pts.forEach((p) => { cnt[p.q]++; });
 
   // --- 组装 ---
+  const doc = typeof document !== 'undefined' ? document : null;
+  const uid = o.uid || ('sec' + (++_quadUidSeq));
+  const scopeId = 'pvq-' + uid;
+  const plotClipId = scopeId + '-plot';
+  const celestialOn = isCelestialThemeActive(doc);
+  const period = Math.max(1, Number((C && C.winN) || (DB - DA)) || 1);
+  const quadCtx = {
+    mode: 'sector',
+    period,
+    isIndexLayer: isIdx,
+    poolSize: pts.length,
+    medWeight: med,
+    yP95: null,
+  };
+  const quadItemByKey = new Map();
+  const quadItems = [];
+  if (celestialOn) {
+    for (let i = 0; i < draw.length; i += 1) {
+      const it = toSectorQuadItem(draw[i], flowMap, med);
+      quadItemByKey.set(it.id, it);
+      quadItems.push(it);
+    }
+  }
+  const celestialMap = celestialOn ? classifyCelestials(quadItems, quadCtx) : null;
+  const celLegend = renderCelestialLegendHtml(doc);
+
   const out = [];
   const topQ = o.vizTopQ == null ? 10 : o.vizTopQ;
   out.push('<div class="vq-bar"><span class="vq-k">气泡＝权重（越大越重）</span>'
@@ -393,11 +401,12 @@ export function renderQuad(o) {
         + ' title="一键把「' + t + '」的气泡全部钉住 / 再点恢复（多空＝AMV 双轨态）">' + t + '</button>';
     }).join('')
     + '</span>'
+    + celLegend
     + '<span class="vq-hint">悬停看走势 · 点气泡钉住 · 点板块名开详情卡</span></div>');
 
-  const bhMap = isBlackholeThemeActive(typeof document !== 'undefined' ? document : null) ? pickBlackholeKeys(pts) : null;
   out.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(levelName) + '四象限气泡图，' + rows.length + ' 个板块">');
-  out.push('<defs><clipPath id="vqClip"><rect x="' + ML + '" y="' + MT + '" width="' + plotW + '" height="' + plotH + '"/></clipPath>' + renderBlackholeDefs(pts, bhMap) + '</defs>');
+  out.push('<defs><clipPath id="' + plotClipId + '"><rect x="' + ML + '" y="' + MT + '" width="' + plotW + '" height="' + plotH + '"/></clipPath>'
+    + (celestialMap ? renderCelestialDefs(scopeId, celestialMap) : '') + '</defs>');
 
   // y 网格 + 刻度
   for (let t = 0; t <= 5; t++) {
@@ -425,15 +434,15 @@ export function renderQuad(o) {
   out.push('<text class="vq-axn" x="' + (ML + plotW) + '" y="' + (MT + plotH + 28) + '" text-anchor="end">权重水平（÷截面中位，对数轴）→</text>');
 
   // ① 尾迹层（最底；悬停/钉住才显形）——近 10 交易日
-  out.push('<g clip-path="url(#vqClip)">');
+  out.push('<g clip-path="url(#' + plotClipId + ')">');
   draw.forEach((p) => {
     const tp = trailOf(p.r);
     if (tp.length < 2) return;
     const d = tp.map((q, i) => (i ? 'L' : 'M') + q.x.toFixed(1) + ' ' + q.y.toFixed(1)).join(' ');
-    out.push('<g class="vq-trail" data-vkey="' + keyOf(p.r) + '" data-nocard style="opacity:' + TRAIL_IDLE + ';pointer-events:none">');
+    out.push('<g class="vq-trail" data-vkey="' + esc(keyOf(p.r)) + '" data-nocard style="opacity:' + TRAIL_IDLE + ';pointer-events:none">');
     const w1 = 0.6 * p.rr;                      // 头宽 = 0.3 × (2R)
     const w0 = Math.max(0.7, w1 * 0.25);        // 尾宽
-    const rib = ribbon(tp, w0, w1, 40);
+    const rib = taperedRibbonPath(tp, w0, w1, 40);
     if (rib) out.push('<path d="' + rib + '" fill="' + p.fill
       + '" style="fill:color-mix(in srgb, ' + p.fill + ' 55%, var(--card))" opacity="0.5"/>');
     // 双层流星：外晕 .vq-tg 在后（动画滞后 0.22s）、亮芯 .vq-tf 领先
@@ -446,83 +455,54 @@ export function renderQuad(o) {
   // ② 气泡层（点击＝钉住 ⇒ data-nocard 让 vizBind 不绑「点击开卡」）
   draw.forEach((p) => {
     const k = keyOf(p.r);
-    const label = esc(p.r.name) + '，' + p.q + '，权重 ' + p.r.weight.toFixed(2) + '%，区间变化 ' + f2(p.r.dw) + ' pp，活跃涨跌 ' + f2(p.r.pct) + '%';
-    if (bhMap && bhMap.has(k)) { out.push(renderBlackholeBubble(p, bhMap.get(k), dashOf(p.r), label)); return; }
+    const rawLabel = String(p.r.name || '') + '，' + p.q + '，权重 ' + p.r.weight.toFixed(2) + '%，区间变化 ' + f2(p.r.dw) + ' pp，活跃涨跌 ' + f2(p.r.pct) + '%';
+    if (celestialOn && celestialMap) {
+      const item = quadItemByKey.get(k);
+      const info = celestialMap.get(k) || null;
+      const celTip = info ? formatCelestialTip(info, item, quadCtx) : null;
+      const ariaLabel = celTip ? (rawLabel + '，' + celTip.text) : rawLabel;
+      const pinR = (p.rr + (info && info.kind === 'blackhole' ? 4.5 : 3.5)).toFixed(1);
+      const pinRingHtml = '<circle class="vq-ring" cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1)
+        + '" r="' + pinR + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>';
+      out.push(renderCelestialBubble(item, info, {
+        scopeId,
+        plotClipId,
+        wrapperClass: 'vq-b',
+        wrapperAttrs: 'data-vkey="' + esc(k) + '" data-nocard',
+        dashAttr: dashOf(p.r),
+        pinRingHtml,
+        ariaLabel,
+        exitMark: Boolean(p.r.isExit),
+      }));
+      return;
+    }
     const dim = p.r.isExit ? ' opacity="0.45"' : '';
-    out.push('<g class="vq-b" data-vkey="' + k + '" data-nocard tabindex="0" role="button"' + dim + ' aria-label="' + label + '">');
+    out.push('<g class="vq-b" data-vkey="' + esc(k) + '" data-nocard tabindex="0" role="button"' + dim + ' aria-label="' + esc(rawLabel) + '">');
     out.push('<circle class="vq-ring" cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="' + (p.rr + 3.5).toFixed(1) + '" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>');
     out.push('<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) + '" r="' + p.rr.toFixed(1) + '" style="fill:' + p.fill + ';stroke:' + p.fill + '" fill-opacity="0.80" stroke-width="1.6"' + dashOf(p.r) + '/>');
     if (p.r.isExit) out.push('<text class="vq-x" x="' + p.cx.toFixed(1) + '" y="' + (p.cy + 3.5).toFixed(1) + '" text-anchor="middle">✕</text>');
     out.push('</g>');
   });
 
-  // ③′ 已钉住气泡的就地板块名（8 向候选位贪心避让 + 引导线；字符估宽：汉字 10.5px、其余 6.1px）
+  // ③′ 已钉住气泡的就地板块名（复用共享 8 向 4 环防撞避让布局器 + 引导线）
   const blabItems = [];
   draw.forEach((p) => {
     if (pinList.indexOf(keyOf(p.r)) < 0) return;
-    const tx = esc(short(p.r.name));
-    let tw = 0;
-    for (let i = 0; i < tx.length; i++) tw += tx.charCodeAt(i) > 0x2e80 ? 10.5 : 6.1;
-    blabItems.push({ p, tx, w: tw, h: 10.5 });
+    blabItems.push({ cx: p.cx, cy: p.cy, r: p.rr, text: short(p.r.name), weight: p.r.weight, meta: p });
   });
-  const blabBoxes = pts.map((p) => ({ x: p.cx - p.rr - 1.5, y: p.cy - p.rr - 1.5, w: 2 * (p.rr + 1.5), h: 2 * (p.rr + 1.5) }));
-  const blabIn = (b) => (b.x >= ML - 1 && b.y >= MT - 1 && b.x + b.w <= ML + plotW + 1 && b.y + b.h <= MT + plotH + 1);
-  const blabHit = (a, b) => !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
-  const blabDirs = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1]];
-  const blabPlaced = [];
-  blabItems.slice().sort((a, b) => b.p.r.weight - a.p.r.weight).forEach((it) => {
-    const p = it.p, lw = it.w, lh = it.h;
-    let chosen = null;
-    for (let ring = 1; ring <= 4 && !chosen; ring++) {
-      for (let d = 0; d < blabDirs.length && !chosen; d++) {
-        const dx = blabDirs[d][0], dy = blabDirs[d][1];
-        const gx = (dx !== 0 && dy !== 0) ? p.cx + (p.rr * 0.72 + 4) * ring * dx : p.cx + (p.rr + 6) * ring * dx;
-        const gy = (dx !== 0 && dy !== 0) ? p.cy + (p.rr * 0.72 + 4) * ring * dy : p.cy + (p.rr + 6) * ring * dy;
-        let r;
-        if (dx > 0 && dy === 0) r = { x: gx, y: gy - lh / 2 };
-        else if (dx < 0 && dy === 0) r = { x: gx - lw, y: gy - lh / 2 };
-        else if (dy < 0 && dx === 0) r = { x: gx - lw / 2, y: gy - lh };
-        else if (dy > 0 && dx === 0) r = { x: gx - lw / 2, y: gy };
-        else if (dx > 0 && dy < 0) r = { x: gx, y: gy - lh };
-        else if (dx < 0 && dy < 0) r = { x: gx - lw, y: gy - lh };
-        else if (dx > 0 && dy > 0) r = { x: gx, y: gy };
-        else r = { x: gx - lw, y: gy };
-        r.w = lw; r.h = lh;
-        if (!blabIn(r)) continue;
-        let clash = false;
-        for (let b = 0; b < blabBoxes.length; b++) { if (blabHit(r, blabBoxes[b])) { clash = true; break; } }
-        if (!clash) chosen = r;
-      }
-    }
-    if (!chosen) {   // 全冲突 ⇒ 甩到空白区，下面用引导线连回气泡
-      const cands = [[ML + plotW - lw - 2, p.cy - lh / 2], [ML + plotW - lw - 2, p.cy + p.rr + 8], [ML + plotW - lw - 2, p.cy - p.rr - 8 - lh],
-        [ML + 2, p.cy - lh / 2], [ML + 2, p.cy + p.rr + 8], [ML + 2, p.cy - p.rr - 8 - lh], [p.cx - lw / 2, MT + 2], [p.cx - lw / 2, MT + plotH - lh - 2]];
-      for (let q = 0; q < cands.length && !chosen; q++) {
-        const cb = { x: cands[q][0], y: cands[q][1], w: lw, h: lh };
-        if (!blabIn(cb)) continue;
-        let c2 = false;
-        for (let b2 = 0; b2 < blabBoxes.length; b2++) { if (blabHit(cb, blabBoxes[b2])) { c2 = true; break; } }
-        if (!c2) chosen = cb;
-      }
-      if (!chosen) chosen = { x: ML + plotW - lw - 2, y: Math.min(MT + plotH - lh - 2, Math.max(MT + 2, p.cy - lh / 2)), w: lw, h: lh };
-    }
-    blabBoxes.push({ x: chosen.x, y: chosen.y, w: chosen.w, h: chosen.h });
-    blabPlaced.push({ it, r: chosen });
-  });
+  const allBubbleObstacles = pts.map((p) => ({ cx: p.cx, cy: p.cy, r: p.rr }));
+  const blabPlaced = placePinnedLabels(blabItems, allBubbleObstacles, plot, { lineHeight: 10.5, cjkPx: 10.5, asciiPx: 6.1 });
   blabPlaced.forEach((pl) => {
-    const p = pl.it.p, r = pl.r;
-    const nx = Math.max(r.x, Math.min(p.cx, r.x + r.w)), ny = Math.max(r.y, Math.min(p.cy, r.y + r.h));
-    const dx = nx - p.cx, dy = ny - p.cy, dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist > p.rr + 8) {
-      const ang = Math.atan2(dy, dx) || 0;
-      out.push('<line class="vq-lead" x1="' + (p.cx + Math.cos(ang) * (p.rr + 2)).toFixed(1) + '" y1="' + (p.cy + Math.sin(ang) * (p.rr + 2)).toFixed(1)
-        + '" x2="' + nx.toFixed(1) + '" y2="' + ny.toFixed(1) + '"/>');
+    if (pl.lead) {
+      out.push('<line class="vq-lead" x1="' + pl.lead.x1.toFixed(1) + '" y1="' + pl.lead.y1.toFixed(1)
+        + '" x2="' + pl.lead.x2.toFixed(1) + '" y2="' + pl.lead.y2.toFixed(1) + '"/>');
     }
   });
   blabPlaced.forEach((pl) => {
-    const lx = (pl.r.x + 1).toFixed(1), ly = (pl.r.y + pl.r.h / 2).toFixed(1);
-    out.push('<text class="vq-blab-h" x="' + lx + '" y="' + ly + '">' + pl.it.tx + '</text>');
-    out.push('<text class="vq-blab" x="' + lx + '" y="' + ly + '" style="fill:' + pl.it.p.fill + '">' + pl.it.tx + '</text>');
+    const lx = (pl.rect.x + 1).toFixed(1), ly = (pl.rect.y + pl.rect.h / 2).toFixed(1);
+    const tx = esc(pl.item.text);
+    out.push('<text class="vq-blab-h" x="' + lx + '" y="' + ly + '">' + tx + '</text>');
+    out.push('<text class="vq-blab" x="' + lx + '" y="' + ly + '" style="fill:' + pl.item.meta.fill + '">' + tx + '</text>');
   });
 
   // ③ 右侧板块名（无引线；点击＝开详情卡）
@@ -593,6 +573,6 @@ export function renderQuad(o) {
     if (o.onRerender) o.onRerender();
   }));
 
-  vizBind(host, rows, o);   // 悬停浮标 + 右侧板块名点击开卡（气泡带 data-nocard，不绑开卡）
+  vizBind(host, rows, Object.assign({}, o, { celestialMap, quadItemByKey, quadCtx }));   // 悬停浮标（含天体命中理由）+ 右侧板块名点击开卡
   return host;
 }

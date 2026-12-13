@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  computeSkyMeteor,
   drawMaGalaxyRiver,
   drawStarfieldBackdrop,
   pickRiverLines,
@@ -12,6 +13,12 @@ import {
   pickBlackholeKeys,
   renderBlackholeBubble,
   renderBlackholeDefs,
+  toSectorQuadItem,
+  classifyCelestials,
+  renderCelestialDefs,
+  renderCelestialBubble,
+  formatCelestialTip,
+  renderCelestialLegendHtml,
 } from '../../plugins/sector/frontend/cosmic_quad.js';
 import { createThemeFx as createGalaxyFx } from '../../../themes/packs/galaxy/fx.js';
 import { createStarshipGame, SHIP_TIERS } from '../../../themes/packs/galaxy/assets/starship.js';
@@ -176,36 +183,122 @@ test('drawStarfieldBackdrop and drawMaGalaxyRiver render cleanly with clip and s
   assert.ok(ctx2.ops.includes('clip'), 'MA galaxy river must clip inside ribbon');
   assert.ok(ctx2.ops.includes('ellipse'), 'MA galaxy river should render ringed Saturn planet');
   assert.ok(ctx2.ops.includes('arc'), 'MA galaxy river should render planets and pinpoint stars');
-  assert.ok(ctx2.ops.includes('stroke'), 'MA galaxy river should render planet rings and occasional meteors');
+  assert.ok(ctx2.ops.includes('stroke'), 'MA galaxy river should render planet rings');
 });
 
-test('cosmic_quad picks top <=3 absorbing sectors and renders zero-raw-color black holes', () => {
+test('sky meteor trajectory is strictly diagonal and 100% collinear with tapered tail', () => {
+  const bm = { width: 800, height: 420 };
+  let total = 0;
+  let active = 0;
+  const activeCycles = new Set();
+  for (let ph = 0; ph <= 32; ph += 0.06) {
+    total += 1;
+    const m1 = computeSkyMeteor(bm, ph, 1);
+    if (!m1) continue;
+    active += 1;
+    activeCycles.add(Math.floor(ph / 7.6));
+    assert.ok(m1.tailLen <= m1.dist + 1e-6, 'tail must never extend behind ignition origin');
+    const m2 = computeSkyMeteor(bm, ph + 0.01, 1);
+    if (m2 && Math.floor(ph / 7.6) === Math.floor((ph + 0.01) / 7.6) && m1.tailLen > 1.5) {
+      const vx = m2.hx - m1.hx;
+      const vy = m2.hy - m1.hy;
+      const dx = m1.hx - m1.tx;
+      const dy = m1.hy - m1.ty;
+      const vNorm = Math.hypot(vx, vy);
+      const dNorm = Math.hypot(dx, dy);
+      assert.ok(vNorm > 0 && dNorm > 0);
+      const cosSim = (vx * dx + vy * dy) / (vNorm * dNorm);
+      assert.ok(cosSim > 0.9999, `head velocity and tail must be collinear, got cosSim=${cosSim}`);
+      assert.ok(vy > 0, 'meteor must descend downward');
+      assert.ok(Math.abs(vy / vx) >= 0.45, `meteor must be diagonal (not horizontal), got |vy/vx|=${Math.abs(vy / vx)}`);
+    }
+  }
+  assert.ok(active / total < 0.20, `meteor should stay silent most frames, got active ratio ${(active / total).toFixed(3)}`);
+  assert.ok(activeCycles.size >= 3, `expected >=3 active cycles, got ${activeCycles.size}`);
+
+  const ctx = makeMockCanvasCtx();
+  const pal = {
+    isDark: true, fg: 'var(--fg)', accent: 'var(--accent)', cyan: 'var(--cyan-300)', warn: 'var(--warn)',
+  };
+  drawStarfieldBackdrop(ctx, bm, pal, 1, 1, 0.35);
+  assert.ok(ctx.ops.includes('closePath') && ctx.ops.includes('fill') && ctx.ops.includes('arc'), 'active meteor must draw tapered plasma wedge and head glow');
+});
+
+test('cosmic_quad proxy delegates to shared 4+1 celestial layer with green-bubble guard and scoped defs', () => {
   assert.equal(isBlackholeThemeActive(makeMockDoc({ 'data-quadrant-fx': 'blackhole' })), true);
   assert.equal(isBlackholeThemeActive(makeMockDoc({ 'data-quadrant-fx': 'classic' })), false);
+  assert.ok(renderCelestialLegendHtml(makeMockDoc({ 'data-quadrant-fx': 'blackhole' })).includes('pvq-legend'));
+  assert.equal(renderCelestialLegendHtml(makeMockDoc({ 'data-quadrant-fx': 'classic' })), '');
 
   const pts = [
-    { r: { side: 'in', code: 'A', name: '半导体', isExit: false, dw: 1.8, flow: 25.0 }, q: '领先', cx: 300, cy: 120, rr: 22, fill: 'var(--up-solid)' },
-    { r: { side: 'in', code: 'B', name: '算力', isExit: false, dw: 1.2, flow: 14.0 }, q: '领先', cx: 260, cy: 150, rr: 18, fill: 'var(--up-solid)' },
-    { r: { side: 'in', code: 'C', name: '军工', isExit: false, dw: 0.9, flow: 6.0 }, q: '改善', cx: 180, cy: 180, rr: 15, fill: 'var(--up-solid)' },
-    { r: { side: 'in', code: 'D', name: '机器人', isExit: false, dw: 0.4, flow: 1.0 }, q: '改善', cx: 150, cy: 210, rr: 12, fill: 'var(--up-solid)' },
-    { r: { side: 'in', code: 'E', name: '退出板块', isExit: true, dw: 2.5, flow: 30.0 }, q: '领先', cx: 310, cy: 100, rr: 20, fill: 'var(--up-solid)' },
-    { r: { side: 'out', code: 'F', name: '流出板块', isExit: false, dw: 3.0, flow: 40.0 }, q: '走弱', cx: 290, cy: 320, rr: 20, fill: 'var(--down-solid)' },
+    { r: { side: 'in', code: 'A', name: '半导体', isExit: false, weight: 11.78, dw: 0.33, pct: 4.16, flow: 65.45 }, rt: 5.83, cx: 300, cy: 120, rr: 22, fill: 'var(--up-solid)' },
+    { r: { side: 'in', code: 'B', name: '软件开发', isExit: false, weight: 2.21, dw: 0.21, pct: 11.67, flow: 20.32 }, rt: 1.09, cx: 260, cy: 150, rr: 15, fill: 'var(--up-solid)' },
+    { r: { side: 'in', code: 'C', name: '抗跌绿球', isExit: false, weight: 3.10, dw: 0.50, pct: -2.40, flow: 12.0 }, rt: 1.53, cx: 240, cy: 140, rr: 16, fill: 'var(--down-solid)' },
+    { r: { side: 'in', code: 'BAT', name: '电池', isExit: false, weight: 3.44, dw: 0.15, pct: 5.93, flow: -3.93 }, rt: 1.70, cx: 275, cy: 165, rr: 17, fill: 'var(--up-solid)' },
+    { r: { side: 'in', code: 'MTR', name: '电机', isExit: false, weight: 0.33, dw: 0.10, pct: 45.31, flow: 2.73, streak: 2 }, rt: 0.16, cx: 120, cy: 175, rr: 5, fill: 'var(--up-solid)' },
+    { r: { side: 'in', code: 'E', name: '退出板块', isExit: true, weight: 2.78, dw: 0.40, pct: 6.50, flow: 30.0 }, rt: 1.38, cx: 310, cy: 100, rr: 16, fill: 'var(--up-solid)' },
+    { r: { side: 'out', code: 'F', name: '元件', isExit: false, weight: 4.70, dw: -0.29, pct: -4.73, flow: -14.49 }, rt: 2.33, cx: 290, cy: 320, rr: 18, fill: 'var(--down-solid)' },
+    { r: { side: 'out', code: 'G', name: '化学制品', isExit: false, weight: 1.84, dw: -0.14, pct: -6.15, flow: -11.83 }, rt: 0.91, cx: 190, cy: 300, rr: 13, fill: 'var(--down-solid)' },
   ];
+  // 补齐 14+ 标准池规模以触发完整 4+1 分类配额
+  for (let i = 0; i < 8; i += 1) {
+    pts.push({
+      r: { side: i < 4 ? 'in' : 'out', code: 'N' + i, name: '常规' + i, isExit: false, weight: 2.0, dw: i < 4 ? 0.02 : -0.02, pct: i < 4 ? 0.4 : -0.4, flow: 0 },
+      rt: 1.0, cx: 200 + i * 10, cy: 220, rr: 11, fill: i < 4 ? 'var(--up-solid)' : 'var(--down-solid)',
+    });
+  }
+  const flowMap = {
+    A: { real_pct: 0.69, diverge: 3.47, bull: true },
+    B: { real_pct: 2.14, diverge: 9.53, bull: true },
+    C: { real_pct: -3.20, diverge: 0.80, bull: false },
+    BAT: { real_pct: -2.75, diverge: 8.68, bull: true },
+    MTR: { real_pct: 8.93, diverge: 36.38, bull: true },
+    F: { real_pct: -6.19, diverge: 1.46, bull: false },
+    G: { real_pct: -3.19, diverge: -2.96, bull: false },
+  };
 
-  const bhMap = pickBlackholeKeys(pts);
-  assert.equal(bhMap.size, 3);
+  const bhMap = pickBlackholeKeys(pts, { flowMap, period: 3, medWeight: 2.02 });
+  assert.equal(bhMap.size, 2, 'standard blackhole cap must be <= 2');
   assert.equal(bhMap.get('in|A').rank, 1);
   assert.equal(bhMap.get('in|B').rank, 2);
-  assert.equal(bhMap.get('in|C').rank, 3);
+  assert.equal(bhMap.has('in|C'), false, 'falling green sector with dw>0 must NOT become a blackhole');
+  assert.equal(bhMap.has('in|BAT'), false, 'divergent fake-up giant must NOT become a blackhole');
   assert.equal(bhMap.has('in|E'), false, 'exit sectors must not become black holes');
   assert.equal(bhMap.has('out|F'), false, 'outflow sectors must not become black holes');
 
-  const defs = renderBlackholeDefs(pts, bhMap);
-  const svg = renderBlackholeBubble(pts[0], bhMap.get('in|A'), '', '半导体');
-  assert.ok(defs.includes('id="vqBhHalo"') && defs.includes('id="vqBhCore"'));
-  assert.ok(svg.includes('vq-bh-spin') && svg.includes('vq-ring') && svg.includes('vq-bh-core'));
-  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(defs + svg), false, 'black hole SVG must contain zero raw hex');
-  assert.equal(/rgba?\([^)]*\)/.test(defs + svg), false, 'black hole SVG must contain zero raw rgba');
+  const allMap = pickBlackholeKeys(pts, { flowMap, period: 3, medWeight: 2.02, allKinds: true });
+  assert.equal(allMap.get('in|A').kind, 'blackhole');
+  assert.equal(allMap.get('in|B').kind, 'blackhole');
+  assert.equal(allMap.get('in|BAT').kind, 'giant', 'AMV up + real price down with high diverge must classify as giant');
+  assert.equal(allMap.get('in|MTR').kind, 'nova', 'small-weight high-elasticity breakout (电机) must classify as nova');
+  assert.equal(allMap.get('out|F').kind, 'meteor');
+  assert.equal(allMap.get('out|G').kind, 'meteor');
+  assert.equal(allMap.get('in|E').kind, 'remnant');
+
+  const defsA = renderBlackholeDefs('secA', allMap);
+  const defsB = renderBlackholeDefs('secB', allMap);
+  assert.ok(defsA.includes('id="pvq-secA-bh-halo"') && defsA.includes('id="pvq-secA-bh-core"'));
+  assert.ok(defsA.includes('id="pvq-secA-bh-back"') && defsA.includes('id="pvq-secA-bh-front"'));
+  assert.ok(defsA.includes('id="pvq-secA-met-tail"') && defsA.includes('id="pvq-secA-nova-halo"'));
+  assert.ok(defsB.includes('id="pvq-secB-bh-halo"') && !defsB.includes('pvq-secA-'), 'multi-instance defs must isolate scopeId');
+
+  const svgBh = renderBlackholeBubble(pts[0], allMap.get('in|A'), '', '半导体', { scopeId: 'secA', plotClipId: 'pvq-secA-plot', flowMap });
+  assert.ok(svgBh.includes('vq-bh') && svgBh.includes('pvq-cel-bh') && svgBh.includes('data-celestial="blackhole"') && svgBh.includes('data-celestial-name="半导体"'));
+  assert.ok(svgBh.includes('pvq-bh-plane') && svgBh.includes('scale(1 0.42)'), 'accretion ring must squash outer orbital plane instead of rotating ellipse');
+  assert.ok(svgBh.includes('pvq-bh-spin') && svgBh.includes('pvq-bh-spin-in') && svgBh.includes('vq-ring') && svgBh.includes('pvq-core-ring') && svgBh.includes('pvq-bh-core'));
+  assert.ok(svgBh.includes('clip-path="url(#pvq-secA-bh-back)"') && svgBh.includes('clip-path="url(#pvq-secA-bh-front)"'));
+  assert.equal(svgBh.includes('<ellipse'), false, 'black hole SVG must not rotate 2D <ellipse> elements');
+  assert.ok(svgBh.indexOf('pvq-bh-front') > svgBh.indexOf('pvq-bh-core'), 'front accretion ring must render above event horizon core');
+
+  const smallNovaItem = toSectorQuadItem(pts[4], flowMap, 2.02);
+  const svgNova = renderCelestialBubble(smallNovaItem, allMap.get('in|MTR'), { scopeId: 'secA', plotClipId: 'pvq-secA-plot', wrapperClass: 'vq-b' });
+  assert.ok(svgNova.includes('r="5.0"'), 'small nova bubble must preserve true weight radius without forced inflation');
+  const giantTip = formatCelestialTip(allMap.get('in|BAT'), toSectorQuadItem(pts[3], flowMap, 2.02), { mode: 'sector', period: 3 });
+  assert.ok(giantTip && giantTip.label === '虚火红巨星' && giantTip.html.includes('pvq-tip-giant'));
+
+  const allMarkup = defsA + svgBh + svgNova;
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(allMarkup), false, 'celestial SVG must contain zero raw hex');
+  assert.equal(/rgba?\([^)]*\)/.test(allMarkup), false, 'celestial SVG must contain zero raw rgba');
 });
 
 test('galaxy fx renders comet tail, star-needle head, interactive star-flare, warp and supernova cleanly', () => {
@@ -248,6 +341,17 @@ test('galaxy fx renders comet tail, star-needle head, interactive star-flare, wa
     pointer: { inside: true, sx: 250, sy: 220, vInside: true, vx: 280, vy: 240, interactive: false, onChart: true, suppress: false },
   });
   assert.ok(burstCtx.ops.includes('stroke') && burstCtx.ops.includes('arc'), 'onChart must render cosmic star-crosshair');
+
+  // Advance past nextMeteorAt -> background diagonal tapered meteor renders cleanly
+  bgCtx.ops.length = 0;
+  for (let step = 0; step < 5; step += 1) {
+    fx.render({
+      bgCtx, burstCtx, width: 1200, height: 700, bw: 1200, bh: 700, dpr: 1, dt: 0.05, t: 12.0 + step * 0.05,
+      isVivid: true, perfScale: 1, palette: pal,
+      pointer: { inside: false, sx: -999, sy: -999, vInside: false, vx: -999, vy: -999, interactive: false, suppress: false },
+    });
+  }
+  assert.ok(bgCtx.ops.includes('closePath') && bgCtx.ops.includes('fill') && bgCtx.ops.includes('arc'), 'background starfield must render tapered diagonal meteor');
 
   fx.destroy();
 });

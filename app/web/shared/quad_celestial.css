@@ -1,0 +1,253 @@
+/* ============================================================
+ * app/web/shared/quad_celestial.css
+ * 四象图共享天体元素样式（零裸色、零未登记变量、零模糊滤镜）
+ * 统一服务于 sector / intraday 及未来全部四象图插件。
+ * ============================================================ */
+
+.pvq-fx-clip,
+.pvq-bh-tilt,
+.pvq-bh-halo,
+.pvq-nova-halo,
+.pvq-nova-pulse,
+.pvq-nova-rays,
+.pvq-nova-glint,
+.pvq-met-frame,
+.pvq-met-glint,
+.pvq-giant-shell,
+.pvq-giant-inner,
+.pvq-rem-ring,
+.pvq-norm-hi {
+  pointer-events: none;
+}
+
+.pvq-cel {
+  cursor: pointer;
+}
+.pvq-cel:focus {
+  outline: none;
+}
+.pvq-core-ring {
+  transition: stroke-width var(--fx-fast) var(--ease-standard), fill-opacity var(--fx-fast) var(--ease-standard);
+}
+
+/* 悬停 / 高亮 / 钉住：全站统一仅加粗语义主环，绝不污染外饰星环 */
+.pvq-cel:hover .pvq-core-ring,
+.pvq-cel.vq-hi .pvq-core-ring,
+.pvq-cel.hi .pvq-core-ring,
+.pvq-cel.vq-pin .pvq-core-ring,
+.pvq-cel.on .pvq-core-ring {
+  stroke-width: 2.8;
+}
+.pvq-cel-normal:hover .pvq-core-ring,
+.pvq-cel-normal.vq-hi .pvq-core-ring,
+.pvq-cel-normal.hi .pvq-core-ring {
+  fill-opacity: 0.90;
+}
+.pvq-cel-giant:hover .pvq-core-ring,
+.pvq-cel-giant.vq-hi .pvq-core-ring,
+.pvq-cel-giant.hi .pvq-core-ring {
+  fill-opacity: 0.24;
+}
+
+/* 非目标淡化态同步暂停动画，把视觉焦点 100% 让路给悬停/钉住目标与尾迹 */
+.pvq-cel.vq-dim .pvq-anim,
+.pvq-cel.dim .pvq-anim {
+  animation-play-state: paused;
+}
+
+/* 双层 <g> 内层局部 (0,0) 动画锚点（外层仅静态 translate/rotate） */
+.pvq-anim {
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
+/* 1. 吸金黑洞：外盘/内盘差速圆对称绕转 + 光晕呼吸 */
+.pvq-bh-spin {
+  animation: pvqBhSpin 9s linear infinite;
+}
+.pvq-bh-spin-in {
+  animation: pvqBhSpin 6s linear infinite;
+}
+.pvq-bh-r1 .pvq-bh-spin {
+  animation: pvqBhSpin 7.5s linear infinite;
+}
+.pvq-bh-r1 .pvq-bh-spin-in {
+  animation: pvqBhSpin 4.8s linear infinite;
+}
+.pvq-bh-r2 .pvq-bh-spin {
+  animation: pvqBhSpin 10.5s linear infinite;
+}
+.pvq-bh-r2 .pvq-bh-spin-in {
+  animation: pvqBhSpin 6.8s linear infinite;
+}
+.pvq-bh-halo {
+  animation: pvqBhPulse 3.6s ease-in-out infinite;
+}
+
+/* 2. 坠落陨石：烧蚀尾焰流线 + 迎风激波轻闪 */
+.pvq-met-streaks {
+  animation: pvqMetStreak 1.4s linear infinite;
+}
+.pvq-met-r2 .pvq-met-streaks {
+  animation: pvqMetStreak 1.75s linear infinite;
+}
+.pvq-met-bow {
+  animation: pvqMetBow 2.2s ease-in-out infinite;
+}
+
+/* 3. 突围新星：单圈外扩脉冲波 + 十字星芒静谧呼吸（不旋转以区隔黑洞） */
+.pvq-nova-pulse {
+  animation: pvqNovaPulse 2.6s ease-out infinite;
+}
+.pvq-nova-r2 .pvq-nova-pulse {
+  animation: pvqNovaPulse 3.1s ease-out infinite;
+}
+.pvq-nova-rays {
+  animation: pvqNovaTwinkle 2.8s ease-in-out infinite;
+}
+
+/* 4. 虚火红巨星：外圈不安琥珀虚环慢速呼吸（无倾斜无旋转） */
+.pvq-giant-shell {
+  animation: pvqGiantBreath 3.2s ease-in-out infinite;
+}
+
+@keyframes pvqBhSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes pvqBhPulse {
+  0%, 100% { opacity: 0.76; }
+  50% { opacity: 1; }
+}
+@keyframes pvqMetStreak {
+  0% { transform: translateX(0px); opacity: 0.88; }
+  100% { transform: translateX(7px); opacity: 0; }
+}
+@keyframes pvqMetBow {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+@keyframes pvqNovaPulse {
+  0% { transform: scale(1); opacity: 0.82; }
+  100% { transform: scale(1.6); opacity: 0; }
+}
+@keyframes pvqNovaTwinkle {
+  0%, 100% { transform: scale(0.92); opacity: 0.72; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+@keyframes pvqGiantBreath {
+  0%, 100% { transform: scale(0.96); opacity: 0.46; }
+  50% { transform: scale(1.08); opacity: 0.92; }
+}
+
+/* 悬停浮标内的天体语义命中行（sector / intraday 共用） */
+.pvq-tip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.pvq-tip-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  font-weight: 700;
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.pvq-tip-bh {
+  background: var(--up-bg);
+  color: var(--up-ink);
+  border: 1px solid color-mix(in srgb, var(--warn) 58%, transparent);
+}
+.pvq-tip-met {
+  background: var(--down-bg);
+  color: var(--down-ink);
+  border: 1px solid color-mix(in srgb, var(--cyan-300) 55%, transparent);
+}
+.pvq-tip-nova {
+  background: color-mix(in srgb, var(--warn) 18%, var(--up-bg));
+  color: var(--up-ink);
+  border: 1px solid color-mix(in srgb, var(--warn) 65%, transparent);
+}
+.pvq-tip-giant {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px dashed color-mix(in srgb, var(--warn-solid) 72%, transparent);
+}
+.pvq-tip-rem {
+  background: var(--card2);
+  color: var(--dim);
+  border: 1px dotted var(--line);
+}
+.pvq-tip-detail {
+  color: var(--dim);
+}
+
+/* 精简天体图例条（仅在星河天体主题启用时渲染） */
+.pvq-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.pvq-lg-i {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pvq-lg-ic {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.pvq-lg-bh .pvq-lg-ic {
+  background: var(--bg);
+  border: 2px solid var(--up-solid);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 72%, transparent);
+}
+.pvq-lg-met .pvq-lg-ic {
+  background: var(--down-solid);
+  border: 1.5px solid var(--cyan-300);
+}
+.pvq-lg-nova .pvq-lg-ic {
+  background: var(--up-solid);
+  border: 1.5px solid var(--warn);
+}
+.pvq-lg-giant .pvq-lg-ic {
+  background: color-mix(in srgb, var(--up-solid) 18%, transparent);
+  border: 1.5px dashed var(--warn);
+}
+
+/* 三档动效降级与无障碍停动 */
+html[data-userfx="light"] .pvq-anim-pulse {
+  animation: none;
+}
+html[data-userfx="off"] .pvq-anim {
+  animation: none;
+}
+html[data-userfx="off"] .pvq-core-ring {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pvq-anim {
+    animation: none;
+  }
+  .pvq-core-ring {
+    transition: none;
+  }
+}
