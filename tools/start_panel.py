@@ -43,6 +43,7 @@ TZ_SH = dt.timezone(dt.timedelta(hours=8))
 SEED_DEMO_PY = ROOT / "tools" / "seed_demo.py"
 LIVE_COLLECTOR_PY = ROOT / "tools" / "live_collector.py"
 DAILY_UPDATE_PY = ROOT / "tools" / "daily_update.py"
+BOOTSTRAP_PY = ROOT / "tools" / "bootstrap_standalone.py"
 
 
 def _now_sh() -> dt.datetime:
@@ -207,6 +208,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("[start_panel] 提示：当前数据目录尚无 amv_board.db。", flush=True)
             print("  · 首次真实拉数：python tools/start_panel.py --init", flush=True)
             print("  · 零配置体验  ：python tools/start_panel.py --demo", flush=True)
+        if BOOTSTRAP_PY.is_file():
+            subprocess.run(
+                [py, "-X", "utf8", str(BOOTSTRAP_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--offline"],
+                cwd=str(ROOT),
+            )
+            if enable_live:
+                threading.Thread(
+                    target=lambda: subprocess.run(
+                        [py, "-X", "utf8", str(BOOTSTRAP_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--enrich"],
+                        cwd=str(ROOT),
+                    ),
+                    daemon=True,
+                    name="panel_bootstrap_enrich",
+                ).start()
         refresh_light_snapshots(panel_dir, mode="live")
 
     env = build_launch_env(ws_dir, data_dir, enable_live_quotes=enable_live)

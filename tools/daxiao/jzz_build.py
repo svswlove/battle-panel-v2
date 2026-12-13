@@ -1363,9 +1363,12 @@ def build_branch4(pool: List[str], universe: Dict[str, Dict[str, Any]], local: D
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global OUT_DIR
     ap = argparse.ArgumentParser(description="大霄观测产物生成")
-    ap.add_argument("--out", default=str(OUT_DIR), help="产物目录（默认 data/panel_v2/daxiao）")
+    ap.add_argument("--data-dir", default=None, help="数据目录（独立部署时覆盖 DB_PATH 与默认 OUT_DIR）")
+    ap.add_argument("--panel-dir", default=None, help="兼容 daily_update 传参（忽略，产物固定落 OUT_DIR）")
+    ap.add_argument("--out", default=None, help="产物目录（默认 <data-dir>/panel_v2/daxiao）")
     ap.add_argument("--date", default=None, help="交易日 YYYYMMDD（链里传入；缺省今天）")
     ap.add_argument("--limit", type=int, default=0, help="分支三只处理前 N 只（调试）")
+    ap.add_argument("--fast", action="store_true", help="独立便携快速模式：实时生成指数估值(B1/B2)+宏观指标，跳过重度全市场 F10 抓取")
     ap.add_argument("--skip-eltdx", action="store_true", help="跳过 eltdx 取数（只用缓存，调试）")
     ap.add_argument("--full", action="store_true", help="首次全量：忽略当天/7天缓存全部重拉（手工执行，别挂链）")
     ap.add_argument("--retry-failed", action="store_true", help="只补当天 fetch_log 失败的接口，然后重算产物")
@@ -1377,9 +1380,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--index-only", action="store_true", help="只重算 branch1/branch2 并合并进现有产物（晚间补刷）")
     args = ap.parse_args(argv)
 
-    global DISABLE_HTTP_CACHE
+    global DISABLE_HTTP_CACHE, DB_PATH, OUT_DIR, HTTP_CACHE_DIR
     DISABLE_HTTP_CACHE = bool(args.no_cache)
-    OUT_DIR = Path(args.out)
+    if args.data_dir:
+        dd = Path(args.data_dir).expanduser().resolve()
+        DB_PATH = dd / "track_pool.db"
+        if not args.out:
+            OUT_DIR = dd / "panel_v2" / "daxiao"
+    if args.out:
+        OUT_DIR = Path(args.out).expanduser().resolve()
+    HTTP_CACHE_DIR = OUT_DIR / "cache" / "http"
     (OUT_DIR / "hist").mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "cache").mkdir(parents=True, exist_ok=True)
 
@@ -1430,6 +1440,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     b2 = build_branch2(csi, (csi["000300"]["pe"][-1][0] if csi["000300"].get("pe") else csi["000300"]["dates"][-1]), target_iso)
     macro_doc = jzz_macro.fetch_macro(OUT_DIR / "cache", force=bool(args.no_cache))
     log("     宏观经济 %d 项指标，最新期 %s" % (macro_doc.get("count", 0), macro_doc.get("as_of")))
+
+    if args.fast:
+        latest = OUT_DIR / "daxiao_latest.json"
+        prev_b3: Dict[str, Any] = {"as_of": target_iso, "count": 0, "rows": [],
+                                   "note": "快速模式（已加载沪深300+14宽基指数+宏观20项；如需全市场蓝筹 F10 财报池请跑 --full）"}
+        prev_b4: Dict[str, Any] = {"as_of": target_iso, "count": 0, "rows": []}
+        if latest.is_file():
+            try:
+                old = json.loads(latest.read_text(encoding="utf-8"))
+                if isinstance(old.get("branch3"), dict) and old["branch3"].get("rows"):
+                    prev_b3 = old["branch3"]
+                if isinstance(old.get("branch4"), dict) and old["branch4"].get("rows"):
+                    prev_b4 = old["branch4"]
+            except Exception:  # noqa: BLE001
+                pass
+        artifact = {
+            "schema": 1, "plugin": "daxiao",
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "run_date": run_date8,
+            "duration_s": round(time.perf_counter() - t0, 1),
+            "fetch": {"ok": len(csi), "fail": 0, "stopped": False, "full": False, "fast": True},
+            "sources": {
+                "branch1_price": "东财 push2his 沪深300 日线（http）",
+                "branch1_pe": "中证 index-perf（peg 字段，2012 起）",
+                "branch2_pe": "中证 index-perf + 蛋卷深市指数 PE",
+                "macro": "国家统计局 (data.stats.gov.cn) 20 项核心指标",
+            },
+            "branch1": b1, "branch2": b2, "branch3": prev_b3, "branch4": prev_b4, "macro": macro_doc,
+        }
+        write_outputs(artifact, run_date8, args.keep)
+        return 0
 
     if args.index_only:
         latest = OUT_DIR / "daxiao_latest.json"

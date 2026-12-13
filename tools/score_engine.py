@@ -160,7 +160,7 @@ def run(args: argparse.Namespace) -> int:
         payload = compose.build_payload(universe, [fund, sector, trend, volprice, value, quality],
                                         cfg, ledger, asof, {"universe": uni_meta})
 
-        if args.calibrate:
+        if args.calibrate or not cfg.get("grade_cutoffs"):
             _calibrate(payload, cfg, cfg_path, ledger, asof, save=not args.dry_run)
     finally:
         if tdx is not None:

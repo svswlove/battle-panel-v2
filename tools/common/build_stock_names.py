@@ -93,12 +93,21 @@ def fetch_etfs() -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="忽略当日缓存，强制重拉")
+    ap.add_argument("--data-dir", default=None, help="数据目录（默认 <PANEL_V2_DATA_DIR> 或 <WS>/data）")
+    ap.add_argument("--out", default=None, help="输出 JSON 路径（默认 <data-dir>/stock_names.json）")
     args = ap.parse_args(argv)
 
+    if args.out:
+        out_path = os.path.abspath(os.path.expanduser(args.out))
+    elif args.data_dir:
+        out_path = os.path.join(os.path.abspath(os.path.expanduser(args.data_dir)), "stock_names.json")
+    else:
+        out_path = os.path.join(str(_paths.DATA_DIR), "stock_names.json")
+
     today = time.strftime("%Y-%m-%d")
-    if not args.force and os.path.exists(OUT):
+    if not args.force and os.path.exists(out_path):
         try:
-            with open(OUT, encoding="utf-8") as f:
+            with open(out_path, encoding="utf-8") as f:
                 doc = json.load(f)
             if doc.get("date") == today and doc.get("names") and doc.get("etfs"):
                 print("当日缓存命中（%s，个股 %d 条 / ETF %d 条），跳过"
@@ -128,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     if not etfs:
         print("ETF 返回 0 条，etfs 段为空（搜索会只剩个股）", file=sys.stderr)
 
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
     doc = {
         "date": today,
         "source": "eltdx.codes.latest_stocks + codes.etfs",
@@ -138,12 +147,12 @@ def main(argv: list[str] | None = None) -> int:
         "etfs": etfs,
     }
     # 原子替换：先写临时文件再改名，避免读到半截 JSON
-    tmp = OUT + ".tmp"
+    tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, OUT)
+    os.replace(tmp, out_path)
 
-    print("已写出 %s：个股 %d 条 / ETF %d 条，耗时 %.1fs" % (OUT, len(names), len(etfs), time.time() - t0))
+    print("已写出 %s：个股 %d 条 / ETF %d 条，耗时 %.1fs" % (out_path, len(names), len(etfs), time.time() - t0))
     for probe in ("688809", "600519", "000001"):
         if probe in names:
             print("  抽样 %s -> %s" % (probe, names[probe]))

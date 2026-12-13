@@ -324,12 +324,12 @@ def evaluate_stock_signals(
     zg_ok = (len(reasons) == 0)
     zg_strats = [s for s in sigs if s in ("B1", "B2", "B3", "单针", "砖形图")]
 
-    # 近 30 日 spark（与前端同构）
+    # 近 30 日 spark（与前端 cells.js / prefs.js 严格同构）
     tail_start = max(0, n - 30)
     spark = {
-        "c": [round(closes[k], 2) for k in range(tail_start, n)],
-        "y": [None if yellow[k] is None else round(yellow[k], 2) for k in range(tail_start, n)],
-        "w": [round(white[k], 2) for k in range(tail_start, n)],
+        "close": [round(closes[k], 2) for k in range(tail_start, n)],
+        "yellow": [None if yellow[k] is None else round(yellow[k], 2) for k in range(tail_start, n)],
+        "white": [round(white[k], 2) for k in range(tail_start, n)],
     }
 
     # 简单结构防守位（近 20 日低点）
@@ -368,12 +368,54 @@ def evaluate_stock_signals(
     }
 
 
+def _fetch_live_bars_map(ts_codes: Sequence[str], log=print) -> Dict[str, Tuple[str, float, float, float, float, float]]:
+    """盘中现算：延迟导入 eltdx 批量拉取当日实时快照，返回 {ts_code: (d8, o, h, l, c, vol)}。"""
+    try:
+        from eltdx import TdxClient  # noqa: PLC0415
+    except ImportError:
+        log("[selection][live] 缺 eltdx，回退使用最新收盘 K 线")
+        return {}
+    today8 = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y%m%d")
+    full_to_ts: Dict[str, str] = {}
+    for ts in ts_codes:
+        parts = str(ts).split(".")
+        if len(parts) == 2 and len(parts[0]) == 6:
+            full_to_ts[parts[1].lower() + parts[0]] = ts
+    full_list = list(full_to_ts.keys())
+    out: Dict[str, Tuple[str, float, float, float, float, float]] = {}
+    try:
+        with TdxClient(timeout=15, probe_hosts=False) as cli:
+            for i in range(0, len(full_list), 80):
+                batch = full_list[i:i + 80]
+                try:
+                    snaps = cli.quotes.get_snapshots(batch) or []
+                except Exception:  # noqa: BLE001
+                    continue
+                for s in snaps:
+                    fc = str(getattr(s, "full_code", "") or "").lower()
+                    ts = full_to_ts.get(fc)
+                    if not ts:
+                        continue
+                    last = float(getattr(s, "last_price", 0) or 0)
+                    if last <= 0:
+                        continue
+                    op = float(getattr(s, "open_price", 0) or 0) or last
+                    hi = float(getattr(s, "high_price", 0) or 0) or max(op, last)
+                    lo = float(getattr(s, "low_price", 0) or 0) or min(op, last)
+                    vol_h = float(getattr(s, "total_hand", 0) or 0)
+                    out[ts] = (today8, op, hi, lo, last, vol_h * 100.0)
+    except Exception as exc:  # noqa: BLE001
+        log(f"[selection][live] eltdx 快照拉取异常（回退收盘口径）：{type(exc).__name__}: {exc}")
+    return out
+
+
 def build_selection_snapshot(
     data_dir: Path,
     panel_dir: Optional[Path] = None,
     *,
     out_path: Optional[Path] = None,
     asof: Optional[str] = None,
+    live: bool = False,
     dry_run: bool = False,
     log=print,
 ) -> Dict[str, Any]:
@@ -381,7 +423,8 @@ def build_selection_snapshot(
     t0 = time.time()
     ddir = Path(data_dir).expanduser().resolve()
     pdir = Path(panel_dir).expanduser().resolve() if panel_dir else (ddir / "panel")
-    target = Path(out_path).expanduser().resolve() if out_path else (pdir / "selection_latest.json")
+    default_name = "selection_live.json" if live else "selection_latest.json"
+    target = Path(out_path).expanduser().resolve() if out_path else (pdir / default_name)
 
     track_db = ddir / "track_pool.db"
     if not track_db.is_file():
@@ -407,14 +450,16 @@ def build_selection_snapshot(
     }
     score_by_c6: Dict[str, Dict[str, Any]] = {}
     for r in (score_doc.get("rows") or []):
-        if isinstance(r, dict) and r.get("code"):
-            score_by_c6[str(r["code"]).split(".")[0].zfill(6)] = r
+        if isinstance(r, dict):
+            raw_c = r.get("code") or r.get("code6") or r.get("ts_code")
+            if raw_c:
+                score_by_c6[str(raw_c).split(".")[0].zfill(6)] = r
 
     ml_summary: Dict[str, Dict[str, Any]] = ml_doc.get("stock_summary") if isinstance(ml_doc.get("stock_summary"), dict) else {}
 
     # 2. 读行业/概念映射
     sector_by_c6: Dict[str, Dict[str, str]] = {}
-    concepts_by_c6: Dict[str, List[str]] = defaultdict(list)
+    concepts_by_c6: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
     ind_names: set = set()
     con_names: set = set()
     ths_db = ddir / "ths_board.db"
@@ -430,11 +475,11 @@ def build_selection_snapshot(
                     sector_by_c6.setdefault(c6, {"code": str(bc), "name": str(bn), "regime": ""})
                     ind_names.add(str(bn))
             if "concept" in tbls and "concept_member" in tbls:
-                for stk, cn in con_t.execute(
-                    "SELECT m.stock, c.name FROM concept_member m JOIN concept c ON c.code=m.concept_code"
+                for stk, cc, cn in con_t.execute(
+                    "SELECT m.stock, c.code, c.name FROM concept_member m JOIN concept c ON c.code=m.concept_code"
                 ):
                     c6 = str(stk).split(".")[0].zfill(6)
-                    concepts_by_c6[c6].append(str(cn))
+                    concepts_by_c6[c6].append((str(cc), str(cn)))
                     con_names.add(str(cn))
         finally:
             con_t.close()
@@ -485,6 +530,12 @@ def build_selection_snapshot(
     finally:
         con_k.close()
 
+    live_bars: Dict[str, Tuple[str, float, float, float, float, float]] = {}
+    today_iso = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d")
+    if live:
+        live_bars = _fetch_live_bars_map(list(bars_by_ts.keys()), log=log)
+        signal_date = today_iso
+
     # 4. 逐股评估社区公开替代信号
     grouped: Dict[str, List[Dict[str, Any]]] = {g: [] for g in GROUP_ORDER}
     all_hits: List[Dict[str, Any]] = []
@@ -492,19 +543,27 @@ def build_selection_snapshot(
 
     for ts_code, bars in sorted(bars_by_ts.items()):
         c6 = ts_code.split(".")[0].zfill(6)
-        nm = names_map.get(c6, c6)
+        sc_rec = score_by_c6.get(c6)
+        nm = names_map.get(c6) or str((sc_rec or {}).get("name") or "").strip() or c6
         is_st = ("ST" in nm.upper())
         ml_info = ml_summary.get(c6) or {}
         is_ml_lead = bool(ml_info.get("is_sa_leader") or ml_info.get("is_core_mid"))
 
-        ev = evaluate_stock_signals(bars, is_st=is_st, is_mainline_leader=is_ml_lead)
+        eval_bars = bars
+        lb = live_bars.get(ts_code)
+        if lb is not None and bars:
+            if bars[-1][0] == lb[0]:
+                eval_bars = list(bars[:-1]) + [lb]
+            else:
+                eval_bars = list(bars) + [lb]
+
+        ev = evaluate_stock_signals(eval_bars, is_st=is_st, is_mainline_leader=is_ml_lead)
         if ev is None:
             continue
 
         sh = float_map.get(c6, 0.0)
         mcap_yi = round((ev["close"] * sh) / 1e8, 1) if sh > 0 else None
         sec = sector_by_c6.get(c6) or {"code": "", "name": "", "regime": ""}
-        sc_rec = score_by_c6.get(c6)
         sc_val = float(sc_rec.get("score")) if (sc_rec and sc_rec.get("score") is not None) else 50.0
 
         badges = [{"label": s, "cls": BADGE_CLS.get(s, "b1"), "desc": BADGE_DESC.get(s, s)} for s in ev["sigs"]]
@@ -549,7 +608,17 @@ def build_selection_snapshot(
                 "rs": ml_info.get("role_reason") or "",
             } if ml_info.get("role_key") else None,
         }
-        board_map[c6] = {"industry": sec.get("name") or "", "concepts": concepts_by_c6.get(c6, [])[:8]}
+        con_pairs = concepts_by_c6.get(c6, [])[:8]
+        sec_nm = sec.get("name") or ""
+        sec_cd = sec.get("code") or ""
+        board_map[c6] = {
+            "industry": sec_nm,
+            "concepts": [cn for _, cn in con_pairs],
+            "ind": [sec_nm] if sec_nm else [],
+            "ind_codes": [sec_cd] if sec_cd else [],
+            "con": [cn for _, cn in con_pairs],
+            "con_codes": [cc for cc, _ in con_pairs],
+        }
         all_hits.append(row_base)
 
         for s in ev["sigs"]:
@@ -587,19 +656,32 @@ def build_selection_snapshot(
         for g in GROUP_ORDER
     ]
 
+    meta_doc: Dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "document_type": "selection",
+        "generated_at": _now_str(),
+        "source": "tools/selection_engine.py" + (" --live" if live else ""),
+        "producer": "tools/selection_engine.py",
+        "trade_date": signal_date,
+        "signal_date": signal_date,
+        "formula_tier": "community_public",
+        "disclaimer": DISCLAIMER,
+        "note": DISCLAIMER,
+    }
+    if live:
+        meta_doc["mode"] = "intraday"
+
+    group_sigs_out = {
+        g: [{"code": g, "label": g, "cls": BADGE_CLS.get(g, "b1"), "desc": BADGE_DESC.get(g, g)}]
+        for g in GROUP_ORDER if g not in ("精选Top30", "池内买点", "共振")
+    }
+    group_filters_out = {
+        "B1": [], "B2": [], "B3": [], "动能": [],
+        "单针": [{"type": "pin_rsv"}],
+    }
+
     doc: Dict[str, Any] = {
-        "meta": {
-            "schema_version": "1.0.0",
-            "document_type": "selection",
-            "generated_at": _now_str(),
-            "source": "tools/selection_engine.py",
-            "producer": "tools/selection_engine.py",
-            "trade_date": signal_date,
-            "signal_date": signal_date,
-            "formula_tier": "community_public",
-            "disclaimer": DISCLAIMER,
-            "note": DISCLAIMER,
-        },
+        "meta": meta_doc,
         "date": signal_date,
         "amv_regime": {
             "state": regime_doc.get("state") or "",
@@ -626,8 +708,8 @@ def build_selection_snapshot(
             "ma": {"jMax": 13, "shortOverLong": 0.995, "closeOverLong": 0.995},
             "defaults": {"zgClean": True},
         },
-        "group_sigs": {g: [g] for g in GROUP_ORDER if g not in ("精选Top30", "池内买点", "共振")},
-        "group_filters": {g: {"zgClean": True} for g in ("B1", "B2", "B3", "单针", "动能")},
+        "group_sigs": group_sigs_out,
+        "group_filters": group_filters_out,
         "board_map": board_map,
         "hot_concepts": {"asof": signal_date, "window_days": 5, "level": "CONCEPT", "rule": "community_public", "boards": [], "stocks": {}},
         "stats": {"hits": len(all_hits), "groups": len(groups_out), "scored": len(score_by_c6)},
@@ -667,9 +749,9 @@ def build_demo_selection_payload(date: str, recs: Sequence[Dict[str, Any]], book
         ts = f"{c6}.SH"
         base_p = 14.0 + idx * 1.5
         spark = {
-            "c": [round(base_p * (1.0 + 0.004 * (k - 15)), 2) for k in range(30)],
-            "y": [round(base_p * 0.96, 2) for _ in range(30)],
-            "w": [round(base_p * 0.99, 2) for _ in range(30)],
+            "close": [round(base_p * (1.0 + 0.004 * (k - 15)), 2) for k in range(30)],
+            "yellow": [round(base_p * 0.96, 2) for _ in range(30)],
+            "white": [round(base_p * 0.99, 2) for _ in range(30)],
         }
         badge = {"label": sig, "cls": BADGE_CLS.get(sig, "b1"), "desc": BADGE_DESC.get(sig, sig)}
         row = {
@@ -689,7 +771,10 @@ def build_demo_selection_payload(date: str, recs: Sequence[Dict[str, Any]], book
             "mainline": {"g": "S" if idx <= 2 else "A", "st": "MAIN_UP", "lb": "主升", "k": "accel", "sn": rec["name"]},
             "role": None,
         }
-        board_map[c6] = {"industry": rec["name"], "concepts": ["示例概念"]}
+        board_map[c6] = {
+            "industry": rec["name"], "concepts": ["示例概念"],
+            "ind": [rec["name"]], "ind_codes": [rec["code"]], "con": ["示例概念"], "con_codes": [],
+        }
         all_rows.append(row)
         grouped[sig].append(row)
         r_top = dict(row)
@@ -716,8 +801,11 @@ def build_demo_selection_payload(date: str, recs: Sequence[Dict[str, Any]], book
             "ma": {"jMax": 13, "shortOverLong": 0.995, "closeOverLong": 0.995},
             "defaults": {"zgClean": True},
         },
-        "group_sigs": {g: [g] for g in GROUP_ORDER if g not in ("精选Top30", "池内买点", "共振")},
-        "group_filters": {g: {"zgClean": True} for g in ("B1", "B2", "B3", "单针", "动能")},
+        "group_sigs": {
+            g: [{"code": g, "label": g, "cls": BADGE_CLS.get(g, "b1"), "desc": BADGE_DESC.get(g, g)}]
+            for g in GROUP_ORDER if g not in ("精选Top30", "池内买点", "共振")
+        },
+        "group_filters": {"B1": [], "B2": [], "B3": [], "动能": [], "单针": [{"type": "pin_rsv"}]},
         "board_map": board_map,
         "hot_concepts": {"asof": date, "window_days": 5, "level": "CONCEPT", "rule": "demo", "boards": [], "stocks": {}},
         "stats": {"hits": len(all_rows), "groups": len(groups_out), "scored": len(all_rows)},
@@ -735,14 +823,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--panel-dir", default=None, help="面板输出目录（默认 <data-dir>/panel）")
     ap.add_argument("--out", default=None, help="输出 JSON 路径（默认 <panel-dir>/selection_latest.json）")
     ap.add_argument("--date", default=None, help="目标交易日 YYYY-MM-DD / YYYYMMDD")
+    ap.add_argument("--live", action="store_true", help="盘中现算模式（叠加实时快照，默认输出 selection_live.json）")
     ap.add_argument("--dry-run", action="store_true", help="只算不落盘")
     args = ap.parse_args(argv)
 
     data_dir = Path(args.data_dir).expanduser().resolve()
     panel_dir = Path(args.panel_dir).expanduser().resolve() if args.panel_dir else (data_dir / "panel")
-    out_path = Path(args.out).expanduser().resolve() if args.out else (panel_dir / "selection_latest.json")
+    default_fn = "selection_live.json" if args.live else "selection_latest.json"
+    out_path = Path(args.out).expanduser().resolve() if args.out else (panel_dir / default_fn)
     try:
-        build_selection_snapshot(data_dir, panel_dir, out_path=out_path, asof=args.date, dry_run=args.dry_run)
+        build_selection_snapshot(
+            data_dir, panel_dir, out_path=out_path, asof=args.date, live=args.live, dry_run=args.dry_run
+        )
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"[selection] 失败：{type(exc).__name__}: {exc}", file=sys.stderr)

@@ -58,9 +58,47 @@ _ACTION_LOCKS: dict[str, threading.Lock] = {
 }
 _ACTION_LOCKS_GUARD = threading.Lock()
 SCRIPT_TIMEOUT_S = 300
-SCRIPT_LOG = paths.WS / "OH-Works" / "定时日志" / "ops_script.log"
+SCRIPT_LOG = (
+    (paths.WS / "OH-Works" / "定时日志" / "ops_script.log")
+    if (paths.WS / "OH-Works" / "定时日志").is_dir()
+    else (paths.OUT_DIR / "logs" / "ops_script.log")
+)
 _SCRIPT_LOCKS: dict[str, threading.Lock] = {}
 _SCRIPT_GUARD = threading.Lock()
+
+
+def _is_standalone_ws() -> bool:
+    """独立便携部署（工作区无旧仓 engine/ 目录）返回 True；生产 OH-WorkSpace 返回 False。"""
+    return not (paths.WS / "engine").is_dir()
+
+
+def _standalone_manual_scripts() -> dict[str, dict[str, Any]]:
+    """独立便携部署的按需脚本白名单（旧仓 engine/ops/ops_status.py 不存在时启用）。"""
+    return {
+        "valuation_refresh": {
+            "python": sys.executable,
+            "args": [
+                str(ROOT / "tools" / "build_valuation_peg.py"),
+                "--ws", str(paths.WS),
+                "--data-dir", str(paths.DATA_DIR),
+            ],
+            "cwd": str(ROOT),
+            "timeout_s": 120,
+            "must_exist": str(ROOT / "tools" / "build_valuation_peg.py"),
+        },
+        "selection_live_refresh": {
+            "python": sys.executable,
+            "args": [
+                str(ROOT / "tools" / "selection_engine.py"),
+                "--data-dir", str(paths.DATA_DIR),
+                "--panel-dir", str(paths.PANEL_DIR),
+                "--live",
+            ],
+            "cwd": str(ROOT),
+            "timeout_s": 240,
+            "must_exist": str(ROOT / "tools" / "selection_engine.py"),
+        },
+    }
 
 
 class OpsRunError(RuntimeError):
@@ -366,6 +404,10 @@ def _amv_refresh() -> dict[str, Any]:
 
     def _job() -> Any:
         try:
+            if _is_standalone_ws() and not Path(LEGACY_AMV_LIVE).is_file():
+                from tools import live_collector as _lc  # noqa: PLC0415
+                _lc.collect_once(paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
+                return _read_panel_json("amv_live")
             module = _load_module(LEGACY_AMV_LIVE, "_panel_v2_legacy_amv_live", ("run_once",))
             return module.run_once(publish=True)
         finally:
@@ -415,6 +457,13 @@ def _sector_backfill() -> dict[str, Any]:
     if not lock.acquire(blocking=False):
         return {"ok": False, "status": "busy", "detail": "检查进行中，请稍后"}
     try:
+        if _is_standalone_ws() and not Path(LEGACY_SECTOR_BACKFILL).is_file():
+            try:
+                from tools import live_collector as _lc  # noqa: PLC0415
+                _lc.collect_once(paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
+                return {"ok": True, "status": "ok", "gaps": [], "points": 1}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "status": "error", "detail": "%s: %s" % (type(exc).__name__, exc)}
         try:
             module = _load_module(LEGACY_SECTOR_BACKFILL, "_panel_v2_legacy_backfill", ("run",))
         except OpsRunError as exc:
@@ -445,6 +494,12 @@ def _ops_snapshot() -> dict[str, Any]:
         return {"ok": False, "status": "busy", "http": 429,
                 "detail": "上一次重算仍在进行，请稍候"}
     try:
+        if _is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file():
+            from tools import build_ops_snapshot as _bos  # noqa: PLC0415
+            data = _bos.build_ops_snapshot(paths.WS, paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
+            meta = (data or {}).get("meta") or {}
+            return {"ok": True, "status": "ok", "updated_at": meta.get("updated_at"),
+                    "summary": (data or {}).get("summary")}
         engine_dir = str(paths.WS / "engine")
         inserted = engine_dir not in sys.path
         if inserted:
@@ -497,8 +552,11 @@ def check_script(name: str) -> tuple[list[str], str, int]:
     if not isinstance(name, str) or not name.strip():
         raise ValueError("脚本名必须是非空字符串")
     key = name.strip()
-    module = _load_legacy()
-    scripts = getattr(module, "MANUAL_SCRIPTS", None) or {}
+    if _is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file():
+        scripts = _standalone_manual_scripts()
+    else:
+        module = _load_legacy()
+        scripts = getattr(module, "MANUAL_SCRIPTS", None) or {}
     spec_raw = scripts.get(key)
     if not spec_raw:
         raise ValueError("未登记的按需脚本：%s（可选 %s）" % (key, "/".join(sorted(scripts))))
@@ -514,7 +572,7 @@ def check_script(name: str) -> tuple[list[str], str, int]:
         cmd = [python] + args
         cwd = str(spec_raw.get("cwd") or paths.WS)
         timeout_s = int(spec_raw.get("timeout_s") or SCRIPT_TIMEOUT_S)
-        must_exist = os.path.join(cwd, args[-1]) if args else ""
+        must_exist = str(spec_raw.get("must_exist") or (os.path.join(cwd, args[-1]) if args else ""))
     if must_exist and not Path(must_exist).is_file():
         raise OpsRunError("脚本不存在：%s" % must_exist)
     return cmd, cwd, timeout_s

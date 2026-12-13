@@ -80,6 +80,7 @@ WS = Path(os.environ.get("PANEL_V2_WS") or ROOT.parent.parent)
 DEFAULT_DATA_DIR = WS / "data"
 DEFAULT_POOL_DIR = WS / "夏天-activity" / "工具" / "xiaoshi_cache"
 
+STOCK_NAMES_PY = ROOT / "tools" / "common" / "build_stock_names.py"
 BOARDS_PY = ROOT / "tools" / "data_sources" / "build_boards.py"
 # 2026-11-20（同花顺源补丁）：THS 路只建清单/成分，份额要单独合成；eltdx 路的 build_boards 已自带。
 SECTORS_PY = ROOT / "tools" / "data_sources" / "build_sector_daily.py"
@@ -96,13 +97,21 @@ MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
 MAINLINE_V3_PY = ROOT / "tools" / "mainline_v3.py"
 SCORE_PY = ROOT / "tools" / "score_engine.py"
 SELECTION_PY = ROOT / "tools" / "selection_engine.py"
+ETF_SNAP_PY = ROOT / "tools" / "data_sources" / "build_etf_snapshot.py"
+LIVE_PY = ROOT / "tools" / "live_collector.py"
+VALUATION_PY = ROOT / "tools" / "build_valuation_peg.py"
+NEWS_PY = ROOT / "tools" / "data_sources" / "build_news.py"
+STARTER_DOCS_PY = ROOT / "tools" / "seed_starter_docs.py"
+OPS_SNAP_PY = ROOT / "tools" / "build_ops_snapshot.py"
 
 STEPS: Tuple[str, ...] = (
-    "boards", "kline", "amv", "mainline", "sentiment", "panic",
-    "hcl", "index880008", "score", "selection", "six",
+    "stock_names", "boards", "kline", "amv", "mainline", "sentiment", "panic",
+    "hcl", "index880008", "score", "selection", "etf_snapshot", "six",
+    "live", "valuation", "daxiao", "news", "starter_docs", "ops_snap",
 )
-OPTIONAL_STEPS: Tuple[str, ...] = ("daxiao",)
+OPTIONAL_STEPS: Tuple[str, ...] = ()
 STEP_TITLE = {
+    "stock_names": "全 A 个股与 ETF 中文名称表（stock_names.json）",
     "boards": "板块骨架（清单 / 成分 / 初始份额）",
     "sector": "板块份额合成（THS 源专用；eltdx 源已在 boards 里写）",
     "kline": "全 A 不复权日线 + 流通股本（track_pool.db）",
@@ -111,13 +120,20 @@ STEP_TITLE = {
     "sentiment": "涨停池 + 情绪 + 两市成交额",
     "panic": "恐慌广度（panic_breadth.json）",
     "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
-    "index880008": "全 A 880008 日线序列（index_880008_series.json）",
+    "index880008": "全 A 880008 日线序列（thermometer/index_880008_series.json）",
     "score": "个股六维打分（开源版 score_engine.py）",
     "selection": "盘后选股快照（社区公开替代公式 selection_engine.py）",
+    "etf_snapshot": "ETF 日度快照（etf_snapshot_latest.json）",
     "six": "六格生成器",
-    "daxiao": "大小盘剪刀差（可选 --with-daxiao）",
+    "live": "盘中指数/广度/板块轨迹快照（live_collector.py --once）",
+    "valuation": "PEG 与核心标的估值雷达（peg_dashboard.html）",
+    "daxiao": "大霄观测指数与宏观快照（默认快速模式，--with-daxiao 全量）",
+    "news": "快讯事件库采集与便携垫片（news.db）",
+    "starter_docs": "概念追踪与每日复盘首跑引导种子（不覆盖已有文件）",
+    "ops_snap": "后台状态监控快照与轻量底座（ops_status.json）",
 }
 SKIP_ALIAS = {
+    "stock_names": "stock_names", "names": "stock_names",
     "boards": "boards", "board": "boards", "b": "boards",
     "sector": "sector", "sectors": "sector", "share": "sector",
     "kline": "kline", "klines": "kline", "k": "kline",
@@ -129,13 +145,20 @@ SKIP_ALIAS = {
     "index880008": "index880008", "880008": "index880008", "all_a": "index880008",
     "score": "score", "scores": "score",
     "selection": "selection", "sel": "selection",
+    "etf_snapshot": "etf_snapshot", "etf": "etf_snapshot",
     "six": "six", "review": "six", "review_six": "six", "review_six_build": "six",
+    "live": "live", "intraday": "live",
+    "valuation": "valuation", "peg": "valuation",
     "daxiao": "daxiao", "jzz": "daxiao",
+    "news": "news",
+    "starter_docs": "starter_docs", "docs": "starter_docs",
+    "ops_snap": "ops_snap", "ops": "ops_snap",
 }
 
 # 状态
 OK, DEGRADED, SKIPPED, FAILED, DRY = "OK", "降级", "跳过", "失败", "DRY"
 REQUIRED = {
+    "stock_names": False,
     "boards": True,
     "sector": True,
     "kline": False,
@@ -147,8 +170,14 @@ REQUIRED = {
     "index880008": False,
     "score": False,
     "selection": False,
+    "etf_snapshot": False,
     "six": True,
+    "live": False,
+    "valuation": False,
     "daxiao": False,
+    "news": False,
+    "starter_docs": False,
+    "ops_snap": False,
 }
 
 
@@ -420,9 +449,23 @@ def _board_label(data_dir: Path, src: str, skipped: bool) -> str:
     return f"eltdx · {n} 个" if n else "eltdx · 128（待落库确认）"
 
 
+def _panic_needs_backfill(panel_dir: Path) -> bool:
+    p = panel_dir / "panic_breadth.json"
+    if not p.is_file():
+        return True
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return len(doc.get("series") or []) < 30
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: Path,
              caliber_note: Optional[str], board_src: str = "eltdx",
-             key_file: Optional[str] = None) -> List[str]:
+             key_file: Optional[str] = None, with_daxiao_full: bool = False) -> List[str]:
+    ws_dir = data_dir.parent
+    if step == "stock_names":
+        return [py, str(STOCK_NAMES_PY), "--data-dir", str(data_dir)]
     if step == "boards":
         if board_src == "ths":
             cmd = [py, str(BOARDS_THS_PY), "--data-dir", str(data_dir)]
@@ -442,13 +485,21 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
     if step == "sentiment":
         return [py, str(SENTIMENT_PY)] + (["--date", date] if date else []) + common
     if step == "panic":
-        return [py, str(PANIC_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--append"]
+        mode_flag = "--backfill" if _panic_needs_backfill(panel_dir) else "--append"
+        return [py, str(PANIC_PY), "--data-dir", str(data_dir), "--out", str(panel_dir / "panic_breadth.json"), mode_flag]
     if step == "hcl":
         return [py, str(HCL_PY), "--data-dir", str(data_dir)] + (["--date", date] if date else [])
     if step == "index880008":
-        return [py, str(INDEX_880008_PY), "--out", str(panel_dir / "index_880008_series.json")]
+        return [
+            py, str(INDEX_880008_PY),
+            "--data-dir", str(data_dir),
+            "--out", str(data_dir / "panel_v2" / "thermometer" / "index_880008_series.json"),
+        ]
     if step == "daxiao":
-        return [py, str(DAXIAO_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+        cmd = [py, str(DAXIAO_PY), "--data-dir", str(data_dir)]
+        if not with_daxiao_full:
+            cmd.append("--fast")
+        return cmd
     if step == "mainline":
         out_v3 = str(panel_dir / "amv_mainline_v3_latest.json")
         if MAINLINE_V3_PY.is_file() and _has_np_pd():
@@ -462,6 +513,18 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
         return [py, str(SELECTION_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)] + (
             ["--date", date] if date else []
         )
+    if step == "etf_snapshot":
+        return [py, str(ETF_SNAP_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+    if step == "live":
+        return [py, str(LIVE_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--once"]
+    if step == "valuation":
+        return [py, str(VALUATION_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir)]
+    if step == "news":
+        return [py, str(NEWS_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--install-shim"]
+    if step == "starter_docs":
+        return [py, str(STARTER_DOCS_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+    if step == "ops_snap":
+        return [py, str(OPS_SNAP_PY), "--ws", str(ws_dir), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
     cmd = [py, str(SIX_PY)] + (["--date", date] if date else []) + common + ["--allow-degraded"]
     if caliber_note:
         cmd += ["--caliber-note", caliber_note]
@@ -470,6 +533,9 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
 
 def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: Path) -> List[Path]:
     d8 = _date8(date) if date else "YYYYMMDD"
+    ws_dir = data_dir.parent
+    if step == "stock_names":
+        return [data_dir / "stock_names.json"]
     if step == "boards":
         return [data_dir / "ths_board.db", data_dir / "amv_board.db",
                 panel_dir / "sector_temp_latest.json"]
@@ -495,7 +561,7 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
     if step == "hcl":
         return [data_dir / "hcl_latest.json"]
     if step == "index880008":
-        return [panel_dir / "index_880008_series.json"]
+        return [data_dir / "panel_v2" / "thermometer" / "index_880008_series.json"]
     if step == "daxiao":
         return [data_dir / "panel_v2" / "daxiao" / "daxiao_latest.json"]
     if step == "mainline":
@@ -504,6 +570,18 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
         return [data_dir / "panel_v2" / "score" / "latest.json"]
     if step == "selection":
         return [panel_dir / "selection_latest.json"]
+    if step == "etf_snapshot":
+        return [panel_dir / "etf_snapshot_latest.json"]
+    if step == "live":
+        return [panel_dir / "amv_live.json", panel_dir / "intraday.json", panel_dir / "amv_live_sector_track.json"]
+    if step == "valuation":
+        return [ws_dir / "夏天-activity" / "工具" / "peg" / "output" / "peg_dashboard.html"]
+    if step == "news":
+        return [data_dir / "news" / "news.db"]
+    if step == "starter_docs":
+        return [ws_dir / "夏天-activity" / "概念追踪" / "概念与催化总表.md"]
+    if step == "ops_snap":
+        return [panel_dir / "ops_status.json"]
     return [panel_dir / f"review_six_cells_{d8}.json", panel_dir / "review_six_cells_latest.json"]
 
 
@@ -666,7 +744,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print()
 
     active_steps: List[str] = list(STEPS)
-    if args.with_daxiao:
+    if args.with_daxiao and "daxiao" not in active_steps:
         active_steps.append("daxiao")
 
     # ---- dry-run：打印每一步将做什么
@@ -680,7 +758,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print("    · 跳过（eltdx 源：份额已由 boards 一步写入，不重复算）")
                 continue
             cmd = _cmd_for(name, py, date, data_dir, panel_dir, pool_dir, caliber_note,
-                           board_src=board_src, key_file=args.ths_key_file)
+                           board_src=board_src, key_file=args.ths_key_file,
+                           with_daxiao_full=bool(args.with_daxiao))
             print("    将要执行:")
             print("      " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
             prods = _products(name, date, data_dir, panel_dir, pool_dir)
@@ -726,7 +805,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 continue
 
             cmd = _cmd_for(name, py, date, data_dir, panel_dir, pool_dir, caliber_note,
-                           board_src=board_src, key_file=args.ths_key_file)
+                           board_src=board_src, key_file=args.ths_key_file,
+                           with_daxiao_full=bool(args.with_daxiao))
             step = Step(name, cmd)
             print("    cmd: " + " ".join(f'"{c}"' if " " in c else c for c in cmd), flush=True)
             step_start = time.time()

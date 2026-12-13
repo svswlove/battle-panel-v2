@@ -122,27 +122,34 @@ def drop_live_bar(series: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="880008 全A指数日线：vipdoc 历史 + eltdx 尾部")
+    ap = argparse.ArgumentParser(description="880008 全A指数日线：vipdoc 历史 + eltdx 尾部（无 vipdoc 自动纯 eltdx 800 根）")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--vipdoc", default=str(VIPDOC))
+    ap.add_argument("--data-dir", default=None, help="数据目录（默认推导 <data-dir>/panel_v2/thermometer/index_880008_series.json）")
+    ap.add_argument("--out", default=None, help="可选额外输出 JSON 路径")
     args = ap.parse_args()
 
     path = Path(args.vipdoc) / "sh" / "lday" / ("sh%s.day" % CODE)
-    if not path.is_file():
-        raise SystemExit("vipdoc 缺 %s" % path)
-    vip = parse_day(path)
-    print("vipdoc %d 根  %s..%s  末收 %.2f" % (len(vip), vip[0]["date"], vip[-1]["date"], vip[-1]["close"]))
+    vip: List[Dict[str, Any]] = []
+    if path.is_file():
+        vip = parse_day(path)
+        print("vipdoc %d 根  %s..%s  末收 %.2f" % (len(vip), vip[0]["date"], vip[-1]["date"], vip[-1]["close"]))
+    else:
+        print("vipdoc 不存在（%s），独立部署模式自动改用纯 eltdx 800 根全A日线" % path)
 
     tail: List[Dict[str, Any]] = []
     try:
         tail = fetch_eltdx()
-        print("eltdx  %d 根  %s..%s  末收 %.2f" % (
-            len(tail), tail[0]["date"], tail[-1]["date"], tail[-1]["close"]))
+        if tail:
+            print("eltdx  %d 根  %s..%s  末收 %.2f" % (
+                len(tail), tail[0]["date"], tail[-1]["date"], tail[-1]["close"]))
     except Exception as exc:  # noqa: BLE001 - 拉不到就只用 vipdoc，并在产物里标
-        print("eltdx 拉取失败：%s: %s（只用 vipdoc 历史）" % (type(exc).__name__, exc))
+        print("eltdx 拉取失败：%s: %s（回退已有 vipdoc）" % (type(exc).__name__, exc))
 
     got = merge(vip, tail)
     series = drop_live_bar(got["series"])
+    if not series:
+        raise SystemExit("vipdoc 与 eltdx 均未取到 880008 日线，无法落盘")
     got["series"] = series
     print("合并   %d 根  %s..%s  重叠 %d 日 收盘最大差 %s" % (
         len(series), series[0]["date"], series[-1]["date"], got["overlap_n"], got["overlap_max_diff"]))
@@ -154,9 +161,13 @@ def main() -> int:
         print("dry-run：不写文件")
         return 0
 
+    src_label = (
+        "vipdoc sh880008.day（历史）+ eltdx bars.get('sh880008')（尾部）"
+        if vip else "eltdx bars.get('sh880008', 800)（独立部署无 vipdoc 模式）"
+    )
     doc = {
         "meta": {
-            "source": "vipdoc sh880008.day（历史）+ eltdx bars.get('sh880008')（尾部）",
+            "source": src_label,
             "caliber": ("880008 = 全A指数（与 880005 同日 amount 一致，同源）；价格×100 存于 vipdoc，已 ÷100；"
                         "eltdx 点位直接用"),
             "vipdoc_last": vip[-1]["date"] if vip else None,
@@ -169,11 +180,24 @@ def main() -> int:
         },
         "series": series,
     }
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SERIES_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, SERIES_FILE)
-    print("已写 %s（%d 根，最新 %s）" % (SERIES_FILE, len(series), doc["meta"]["merged_last"]))
+    if args.data_dir:
+        primary_file = Path(args.data_dir).expanduser().resolve() / "panel_v2" / "thermometer" / "index_880008_series.json"
+    else:
+        primary_file = SERIES_FILE
+
+    targets = [primary_file]
+    if args.out:
+        extra = Path(args.out).expanduser().resolve()
+        if extra != primary_file:
+            targets.append(extra)
+
+    payload = json.dumps(doc, ensure_ascii=False)
+    for tgt in targets:
+        tgt.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tgt.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, tgt)
+        print("已写 %s（%d 根，最新 %s）" % (tgt, len(series), doc["meta"]["merged_last"]))
     return 0
 
 

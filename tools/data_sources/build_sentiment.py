@@ -53,8 +53,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]          # panel-v2
-WS = ROOT.parent.parent                             # OH-WorkSpace
-DATA_DIR = WS / "data"
+WS = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else ROOT.parent.parent
+DATA_DIR = Path(os.environ["PANEL_V2_DATA_DIR"]).expanduser().resolve() if os.environ.get("PANEL_V2_DATA_DIR") else (WS / "data")
 PANEL_DIR = DATA_DIR / "panel"
 POOL_DIR = WS / "夏天-activity" / "工具" / "xiaoshi_cache"
 
@@ -98,22 +98,37 @@ def _open_db(path: Path) -> sqlite3.Connection:
 
 SENTIMENT_DDL = """
 CREATE TABLE IF NOT EXISTS sentiment (
-    trade_date TEXT NOT NULL,          -- YYYYMMDD
-    ts         TEXT NOT NULL,          -- 'close'（本脚本只写收盘档）
-    zt_total   REAL,                   -- 涨停家数（880005 全口径，含 ST）
-    dt_total   REAL,                   -- 跌停家数（同上）
-    zt_pure    REAL,                   -- 剔 ST 涨停：本源点不准，恒 NULL（见模块头「已知偏差」）
-    dt_pure    REAL,                   -- 剔 ST 跌停：同上
-    lb2plus    REAL,                   -- 2 板及以上家数（涨停池逐股统计）
-    height     REAL,                   -- 市场高度 = 最大连板数（涨停池逐股统计）
-    up_cnt     REAL,                   -- 上涨家数
-    down_cnt   REAL,                   -- 下跌家数
-    stage      TEXT,                   -- 情绪阶段（粗分档，规则见 judge_stage）
-    stage_note TEXT,                   -- 判定依据
-    premium    REAL,                   -- 昨涨停溢价：本脚本无源，恒 NULL
+    trade_date   TEXT NOT NULL,        -- YYYYMMDD
+    ts           TEXT NOT NULL,        -- 'close'（本脚本只写收盘档）
+    zt_total     REAL,                 -- 涨停家数（880005 全口径，含 ST）
+    zt_ever      REAL,                 -- 曾涨停（含炸板）；本源无源时为 NULL
+    dt_total     REAL,                 -- 跌停家数（同上）
+    zt_pure      REAL,                 -- 剔 ST 涨停：本源点不准，恒 NULL
+    dt_pure      REAL,                 -- 剔 ST 跌停：同上
+    lb2plus      REAL,                 -- 2 板及以上家数（涨停池逐股统计）
+    height       REAL,                 -- 市场高度 = 最大连板数（涨停池逐股统计）
+    up_cnt       REAL,                 -- 上涨家数
+    down_cnt     REAL,                 -- 下跌家数
+    reseal_rate  REAL,                 -- 封板率（无源时 NULL）
+    stage        TEXT,                 -- 情绪阶段（粗分档，规则见 judge_stage）
+    stage_note   TEXT,                 -- 判定依据
+    promotion_2b REAL,                 -- 1进2 晋级率（%）
+    promotion_3b REAL,                 -- 2进3 晋级率（%）
+    promotion_4b REAL,                 -- 3进4 晋级率（%）
+    promotion_5b REAL,                 -- 4进5 晋级率（%）
+    premium      REAL,                 -- 昨涨停溢价：本脚本无源，恒 NULL
     PRIMARY KEY (trade_date, ts)
 );
 """
+
+_SENTIMENT_EXTRA_COLS: Tuple[Tuple[str, str], ...] = (
+    ("zt_ever", "REAL"),
+    ("reseal_rate", "REAL"),
+    ("promotion_2b", "REAL"),
+    ("promotion_3b", "REAL"),
+    ("promotion_4b", "REAL"),
+    ("promotion_5b", "REAL"),
+)
 
 INDEX_DDL = """
 CREATE TABLE IF NOT EXISTS index_daily (
@@ -327,22 +342,48 @@ def write_ladder_json(path: Path, date: str, total: int, dist: Dict[str, int],
     return merged
 
 
+def ensure_sentiment_schema(con: sqlite3.Connection) -> None:
+    """建表并幂等补齐 emotion 插件必需的 6 列，兼容老库原地升级。"""
+    con.executescript(SENTIMENT_DDL)
+    existing = {r[1] for r in con.execute("PRAGMA table_info(sentiment)")}
+    for col, col_type in _SENTIMENT_EXTRA_COLS:
+        if col not in existing:
+            con.execute(f"ALTER TABLE sentiment ADD COLUMN {col} {col_type}")
+
+
 def write_sentiment(db: Path, row: Dict[str, Any]) -> None:
     con = _open_db(db)
     try:
-        con.executescript(SENTIMENT_DDL)
+        ensure_sentiment_schema(con)
+        full_row = {
+            "zt_ever": None, "reseal_rate": None,
+            "promotion_2b": None, "promotion_3b": None,
+            "promotion_4b": None, "promotion_5b": None,
+        }
+        full_row.update(row)
         con.execute(
-            """INSERT INTO sentiment (trade_date, ts, zt_total, dt_total, zt_pure, dt_pure,
-                                      lb2plus, height, up_cnt, down_cnt, stage, stage_note, premium)
-               VALUES (:trade_date, :ts, :zt_total, :dt_total, :zt_pure, :dt_pure,
-                       :lb2plus, :height, :up_cnt, :down_cnt, :stage, :stage_note, :premium)
+            """INSERT INTO sentiment (trade_date, ts, zt_total, zt_ever, dt_total, zt_pure, dt_pure,
+                                      lb2plus, height, up_cnt, down_cnt, reseal_rate,
+                                      stage, stage_note,
+                                      promotion_2b, promotion_3b, promotion_4b, promotion_5b, premium)
+               VALUES (:trade_date, :ts, :zt_total, :zt_ever, :dt_total, :zt_pure, :dt_pure,
+                       :lb2plus, :height, :up_cnt, :down_cnt, :reseal_rate,
+                       :stage, :stage_note,
+                       :promotion_2b, :promotion_3b, :promotion_4b, :promotion_5b, :premium)
                ON CONFLICT(trade_date, ts) DO UPDATE SET
-                 zt_total=excluded.zt_total, dt_total=excluded.dt_total,
+                 zt_total=excluded.zt_total, zt_ever=COALESCE(excluded.zt_ever, sentiment.zt_ever),
+                 dt_total=excluded.dt_total,
                  zt_pure=excluded.zt_pure, dt_pure=excluded.dt_pure,
                  lb2plus=excluded.lb2plus, height=excluded.height,
                  up_cnt=excluded.up_cnt, down_cnt=excluded.down_cnt,
-                 stage=excluded.stage, stage_note=excluded.stage_note, premium=excluded.premium""",
-            row)
+                 reseal_rate=COALESCE(excluded.reseal_rate, sentiment.reseal_rate),
+                 stage=excluded.stage, stage_note=excluded.stage_note,
+                 promotion_2b=COALESCE(excluded.promotion_2b, sentiment.promotion_2b),
+                 promotion_3b=COALESCE(excluded.promotion_3b, sentiment.promotion_3b),
+                 promotion_4b=COALESCE(excluded.promotion_4b, sentiment.promotion_4b),
+                 promotion_5b=COALESCE(excluded.promotion_5b, sentiment.promotion_5b),
+                 premium=excluded.premium""",
+            full_row)
         con.commit()
     finally:
         con.close()

@@ -79,9 +79,9 @@ TOTAL_AMV = 128600.0          # 亿元。O1.amv 与 Σ(sector_daily.amv) 取同�
 ZT_TOTAL_CAP = 0.28           # 连板（≥2 板）占涨停家数的比例，用于生成连板分布
 DT_TOTAL = 5                  # 跌停家数
 
-REPO = Path(__file__).resolve().parents[1]           # panel-v2
-PROD_WS = REPO.parents[1]                            # OH-WorkSpace（生产工作区，禁写）
-PROD_DATA = PROD_WS / "data"                         # 生产数据目录，禁写
+REPO = Path(__file__).resolve().parents[1]           # panel-v2 或便携包 <PortableRoot>/app
+PROD_WS = REPO.parents[1] if len(REPO.parents) > 1 else REPO.parent  # 开发态 OH-WorkSpace（禁写）
+PROD_DATA = PROD_WS / "data"                         # 开发态生产数据目录，禁写
 BUILDER = REPO / "tools" / "review" / "review_six_build.py"
 
 # 板块形态：决定份额漂移方向与涨跌幅，让六格各有命中行。
@@ -167,17 +167,54 @@ def _trade_calendar(end: str, n: int) -> List[str]:
 
 
 def _guard_target(path: Path) -> Path:
-    """拒绝写进生产工作区 / 生产 data / 本仓库 / 盘根 / 家目录。返回 resolve 后的路径。"""
+    """拒绝写进受保护目录（开发态禁写 OH-WorkSpace/panel-v2；便携态保护 app/runtime/data 与 PANEL_V2_DATA_DIR，显式放行 <PortableRoot>/state/demo_ws）。"""
     rp = path.expanduser().resolve()
     if rp.parent == rp:
         raise SystemExit(f"[seed_demo] 拒绝使用盘根目录：{rp}")
     if rp == Path.home().resolve():
         raise SystemExit(f"[seed_demo] 拒绝直接使用家目录：{rp}")
-    for bad, why in ((REPO, "panel-v2 仓库"), (PROD_WS, "生产工作区（含生产 data/）")):
+
+    repo = REPO.resolve()
+    env_data_raw = os.environ.get("PANEL_V2_DATA_DIR", "").strip()
+    env_data = Path(env_data_raw).expanduser().resolve() if env_data_raw else None
+
+    if repo.parent.name == "projects":
+        # 开发工作区模式：保持原护栏，禁写 panel-v2 仓库、OH-WorkSpace 及 PANEL_V2_DATA_DIR
+        prod_ws = repo.parents[1] if len(repo.parents) > 1 else repo.parent
+        guarded: List[Tuple[Path, str]] = [
+            (repo, "panel-v2 仓库"),
+            (prod_ws, "生产工作区（含生产 data/）"),
+        ]
+        if env_data is not None:
+            guarded.append((env_data, "环境变量 PANEL_V2_DATA_DIR 指向的数据目录"))
+        for bad, why in guarded:
+            if rp == bad or bad in rp.parents:
+                raise SystemExit(
+                    f"[seed_demo] 拒绝写入{why}：{rp}\n"
+                    f"           演示数据换一个 --out（例如 D:\\demo_ws 或默认临时目录）")
+        return rp
+
+    # 便携包模式（<PortableRoot>/app）：保护 app/、runtime/、data/、PANEL_V2_DATA_DIR 与便携根目录本身；
+    # 显式放行 <PortableRoot>/state/demo_ws（含子目录）及外部独立目录。
+    portable_root = repo.parent
+    if rp == portable_root:
+        raise SystemExit(
+            f"[seed_demo] 拒绝直接写入便携包根目录：{rp}\n"
+            f"           请使用 {portable_root / 'state' / 'demo_ws'} 或外部临时目录")
+
+    guarded_portable: List[Tuple[Path, str]] = [
+        (repo, "便携包程序目录 app/"),
+        (portable_root / "runtime", "便携包运行时目录 runtime/"),
+        (portable_root / "data", "便携包用户数据目录 data/"),
+    ]
+    if env_data is not None:
+        guarded_portable.append((env_data, "环境变量 PANEL_V2_DATA_DIR 指向的数据目录"))
+
+    for bad, why in guarded_portable:
         if rp == bad or bad in rp.parents:
             raise SystemExit(
                 f"[seed_demo] 拒绝写入{why}：{rp}\n"
-                f"           演示数据换一个 --out（例如 D:\\demo_ws 或默认临时目录）")
+                f"           便携模式下请写入 {portable_root / 'state' / 'demo_ws'} 或临时目录")
     return rp
 
 
