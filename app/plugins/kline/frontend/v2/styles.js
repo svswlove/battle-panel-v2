@@ -320,6 +320,16 @@ body .klv2 button,#klv2-popover button,.klv2-pop button,#klv2-dialog button,.klv
 .klv2 .klv2-sc-hero.is-bad{border-color:color-mix(in srgb,var(--danger-solid) 55%,var(--line));box-shadow:inset 3px 0 0 var(--danger-solid)}
 .klv2 .klv2-sc-val{font-family:var(--font-num);font-size:1.32rem;font-weight:700;color:var(--fg-strong)}
 .klv2 .klv2-sc-tags{display:flex;flex-wrap:wrap;gap:4px}
+.klv2 .klv2-sc-fold-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.7rem;font-weight:600;color:var(--dim);text-align:left;cursor:pointer;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
+.klv2 .klv2-sc-fold-btn:hover{border-color:var(--accent);color:var(--fg-strong)}
+.klv2 .klv2-sc-fold-btn:active{transform:scale(0.99)}
+.klv2 .klv2-sc-fold-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.klv2 .klv2-sc-fold-btn[aria-expanded="true"]{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 42%,transparent);color:var(--accent-ink)}
+.klv2 .klv2-sc-fold-meta{display:inline-flex;align-items:center;gap:4px;font-size:0.65rem;font-weight:500;color:var(--dim)}
+.klv2 .klv2-sc-fold-btn:hover .klv2-sc-fold-meta,.klv2 .klv2-sc-fold-btn[aria-expanded="true"] .klv2-sc-fold-meta{color:var(--accent-ink)}
+.klv2 .klv2-sc-fold-arrow{display:inline-flex;align-items:center;justify-content:center;font-size:0.7rem;line-height:1;transition:transform var(--fx-fast) var(--ease-standard)}
+.klv2 .klv2-sc-fold-btn[aria-expanded="true"] .klv2-sc-fold-arrow{transform:rotate(90deg)}
+.klv2 .klv2-sc-fold.is-open .klv2-sc-strats{animation:klv2Pop var(--fx-fast) var(--ease-out)}
 .klv2 .klv2-sc-strats{display:grid;grid-template-columns:1fr 1fr;gap:5px}
 .klv2 .klv2-sc-strat{display:flex;justify-content:space-between;align-items:baseline;padding:5px 7px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.7rem}
 .klv2 .klv2-sc-reason{font-size:0.72rem;line-height:1.5;color:var(--fg)}

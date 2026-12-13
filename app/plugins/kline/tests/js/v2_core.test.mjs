@@ -186,8 +186,8 @@ test('store: confirmed defaults, persistence, and tab auto-switch without openin
 
   assert.equal(st.leftListOpen, false);
   assert.equal(st.rightDrawerOpen, false);
-  assert.equal(st.rightDrawerTab, 'f10');
-  assert.equal(st.rightKlineTab, 'f10');
+  assert.equal(st.rightDrawerTab, 'score');
+  assert.equal(st.rightKlineTab, 'score');
   assert.equal(st.volDiffOn, true);
   assert.equal(st.volDiffBase, 'prev');
   assert.equal(st.viewMode, 'single');
@@ -202,10 +202,10 @@ test('store: confirmed defaults, persistence, and tab auto-switch without openin
   assert.equal(store.get().rightDrawerOpen, false);
   assert.equal(store.get().rightDrawerTab, 'quote');
 
-  // Switch t -> m15: tab restores to 'f10', drawer stays CLOSED, lastCandlePeriod updated
+  // Switch t -> m15: tab restores to 'score', drawer stays CLOSED, lastCandlePeriod updated
   store.setPeriod('m15');
   assert.equal(store.get().rightDrawerOpen, false);
-  assert.equal(store.get().rightDrawerTab, 'f10');
+  assert.equal(store.get().rightDrawerTab, 'score');
   assert.equal(store.get().lastCandlePeriod, 'm15');
 
   // Space toggle: m15 -> t -> m15
@@ -214,28 +214,30 @@ test('store: confirmed defaults, persistence, and tab auto-switch without openin
   assert.equal(store.get().rightDrawerTab, 'quote');
   store.toggleIntradayCandle();
   assert.equal(store.get().period, 'm15');
-  assert.equal(store.get().rightDrawerTab, 'f10');
-
-  // User opens right drawer on 'score' tab during candle period -> remembered across period switches & restarts
-  store.toggleRightDrawer('score');
-  assert.equal(store.get().rightDrawerOpen, true);
   assert.equal(store.get().rightDrawerTab, 'score');
-  assert.equal(store.get().rightKlineTab, 'score');
+
+  // User opens right drawer on 'f10' tab during candle period -> remembered across period switches & restarts
+  store.toggleRightDrawer('f10');
+  assert.equal(store.get().rightDrawerOpen, true);
+  assert.equal(store.get().rightDrawerTab, 'f10');
+  assert.equal(store.get().rightKlineTab, 'f10');
   assert.equal(storage.dump()[LS_KEYS.rightOpen], '1');
+  assert.equal(storage.dump()[LS_KEYS.rightTab], 'f10');
 
   store.setPeriod('t');
   assert.equal(store.get().rightDrawerOpen, true);
   assert.equal(store.get().rightDrawerTab, 'quote');
   store.setPeriod('d');
   assert.equal(store.get().rightDrawerOpen, true);
-  assert.equal(store.get().rightDrawerTab, 'score');
+  assert.equal(store.get().rightDrawerTab, 'f10');
 
-  // Clicking active tab closes drawer and persists '0'
-  store.toggleRightDrawer('score');
+  // Clicking active tab closes drawer and persists '0' while retaining remembered tab
+  store.toggleRightDrawer('f10');
   assert.equal(store.get().rightDrawerOpen, false);
   assert.equal(storage.dump()[LS_KEYS.rightOpen], '0');
+  assert.equal(storage.dump()[LS_KEYS.rightTab], 'f10');
 
-  // Persist left list, draw rail, volDiff
+  // Persist left list, draw rail, volDiff, rightTab
   store.toggleLeftList(true);
   store.toggleDrawRail(false);
   store.setVolDiff(false, 'ma5');
@@ -245,6 +247,8 @@ test('store: confirmed defaults, persistence, and tab auto-switch without openin
   const store2 = createKlineStore({ storage });
   assert.equal(store2.get().leftListOpen, true);
   assert.equal(store2.get().rightDrawerOpen, false);
+  assert.equal(store2.get().rightDrawerTab, 'f10');
+  assert.equal(store2.get().rightKlineTab, 'f10');
   assert.equal(store2.get().drawRailOpen, false);
   assert.equal(store2.get().volDiffOn, false);
   assert.equal(store2.get().volDiffBase, 'ma5');
@@ -457,7 +461,7 @@ test('data_cache: LRU eviction, include_mf=0, in-flight dedup, SWR, and AbortCon
   assert.deepEqual(stUx.get().settings.tools.intradaySub, ['vol']);
   assert.deepEqual(stUx.get().settings.tools.intradaySubOrder, ['vol', 'macd', 'kdj']);
   assert.equal(stUx.get().settings.tools.splitDateLock, false);
-  assert.equal(stUx.get().rightDrawerTab, 'f10');
+  assert.equal(stUx.get().rightDrawerTab, 'score');
   assert.equal(stUx.setRightDrawerTab('overview'), true);
   assert.equal(stUx.get().rightDrawerTab, 'overview');
 });

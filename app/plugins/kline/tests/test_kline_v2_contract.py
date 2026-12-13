@@ -282,12 +282,15 @@ const ls = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { me
 const st = createKlineStore({ storage: ls });
 assert.equal(st.get().leftListOpen, false, 'leftListOpen must default false');
 assert.equal(st.get().rightDrawerOpen, false, 'rightDrawerOpen defaults false until persisted');
+assert.equal(st.get().rightDrawerTab, 'score', 'rightDrawerTab must default to score');
 assert.equal(st.get().volDiffOn, true, 'volDiffOn must default true');
 assert.equal(st.get().volDiffBase, 'prev', 'volDiffBase must default prev');
 st.toggleRightDrawer('f10');
 assert.equal(mem['v2.kline.rightOpen'], '1', 'rightDrawerOpen must persist');
+assert.equal(mem['v2.kline.rightTab'], 'f10', 'rightDrawerTab must persist');
 const st2 = createKlineStore({ storage: ls });
 assert.equal(st2.get().rightDrawerOpen, true, 'rightDrawerOpen must restore from localStorage');
+assert.equal(st2.get().rightDrawerTab, 'f10', 'rightDrawerTab must restore from localStorage');
 st2.openStock({ code: '300750.SZ', name: '宁德时代', period: 'd' });
 st2.toggleIntradayCandle();
 assert.equal(st2.get().period, 't');

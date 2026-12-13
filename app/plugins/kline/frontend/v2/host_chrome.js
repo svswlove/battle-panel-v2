@@ -139,7 +139,7 @@ export function createHostChrome(store, dataCache, handlers) {
     + `<div${embedded ? '' : ' id="klv2ComparePane"'} class="klv2-pane klv2-compare-pane" hidden></div>`
     + `<div class="klv2-foot-note" data-el="footNote" hidden></div><div class="klv2-notice" data-el="notice" hidden></div><button type="button" class="klv2-focus-exit" data-act="exit-focus">退出专注 (F / Esc)</button></section>`
     + `<aside class="klv2-right-drawer" data-el="rightDrawer" aria-label="右侧检查器"><div class="klv2-rtabs" role="tablist">${rtabsHtml}</div>`
-    + `<div class="klv2-rbody" data-rpanel="overview" hidden></div><div class="klv2-rbody" data-rpanel="quote"></div><div class="klv2-rbody" data-rpanel="score" hidden></div><div class="klv2-rbody" data-rpanel="f10" hidden></div><div class="klv2-rbody" data-rpanel="order" hidden></div>`
+    + `<div class="klv2-rbody" data-rpanel="overview" hidden></div><div class="klv2-rbody" data-rpanel="quote" hidden></div><div class="klv2-rbody" data-rpanel="score"></div><div class="klv2-rbody" data-rpanel="f10" hidden></div><div class="klv2-rbody" data-rpanel="order" hidden></div>`
     + `<div class="klv2-custom-drawer-body" data-el="customDrawerBody"${customD ? '' : ' hidden'}></div></aside></div>`;
 
   const parent = h.container || doc.body;

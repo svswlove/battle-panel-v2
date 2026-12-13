@@ -494,8 +494,8 @@ export function createKlineHost(store, dataCache, opts) {
     store.on('stock:change', () => { lastDefaultCandle = null; lastDefaultIntra = null; curVolDiff = null; lastIntraPayload = null; lastBoards = null; lastScoreModel = null; chrome.els.candleBoards.dataset.expanded = '0'; chrome.els.intraBoards.dataset.expanded = '0'; renderBoardsNow(); chrome.syncAll(); chrome.syncListActive(); if (!opening && !repeatCoalescing) queueLoad({ force: false }); }),
     store.on('viewMode', (mode) => {
       indPanel.close();
-      if (mode === 'split') { preSplitTab = stNow().rightDrawerTab; if (stNow().rightDrawerTab !== 'overview') store.setRightDrawerTab('overview'); }
-      else if (preSplitTab && stNow().rightDrawerTab === 'overview') { store.setRightDrawerTab(preSplitTab); preSplitTab = null; }
+      if (mode === 'split') { preSplitTab = stNow().rightDrawerTab; if (stNow().rightDrawerTab !== 'overview') store.setRightDrawerTab('overview', { persist: false }); }
+      else if (preSplitTab && stNow().rightDrawerTab === 'overview') { store.setRightDrawerTab(preSplitTab, { persist: false }); preSplitTab = null; }
       candleChart.setAnchorDate(mode === 'split' ? stNow().intradayDate : null);
       if (!opening && !syncingCmpPeriod) queueLoad({ force: false });
       scheduleResize();

@@ -204,7 +204,7 @@ export function renderHudScoreChip(containerEl, code, dataCache, onClickOpen) {
   });
 }
 
-function renderScoreBody(doc, containerEl, m) {
+export function renderScoreBody(doc, containerEl, m) {
   containerEl.textContent = '';
   const hero = addEl(doc, containerEl, 'div', 'klv2-sc-hero' + (m.hasBad ? ' is-bad' : ''));
   const top = addEl(doc, hero, 'div', 'klv2-rsec-hd');
@@ -276,9 +276,31 @@ function renderScoreBody(doc, containerEl, m) {
   m.tags.forEach((t) => addEl(doc, tagBox, 'span', 'klv2-tag ' + t.cls, t.txt));
   if (m.coolRem > 0) addEl(doc, tagBox, 'span', 'klv2-tag warn', '冷却期剩 ' + m.coolRem + ' 天');
 
-  const stSec = addEl(doc, containerEl, 'div', 'klv2-rsec');
-  addEl(doc, stSec, 'div', 'klv2-rsec-hd', '6 战法专属分');
+  const stSec = addEl(doc, containerEl, 'div', 'klv2-rsec klv2-sc-fold');
+  stSec.setAttribute('data-sc-fold', 'strats');
+  const foldBtn = addEl(doc, stSec, 'button', 'klv2-sc-fold-btn');
+  foldBtn.type = 'button';
+  foldBtn.setAttribute('data-sc-fold-btn', 'strats');
+  foldBtn.title = '点击展开或收起 6 战法专属分';
+  addEl(doc, foldBtn, 'span', '', '6 战法专属分');
+  const foldMeta = addEl(doc, foldBtn, 'span', 'klv2-sc-fold-meta');
+  const foldHint = addEl(doc, foldMeta, 'span', 'klv2-sc-fold-hint', '展开');
+  const foldArrow = addEl(doc, foldMeta, 'span', 'klv2-sc-fold-arrow', '▸');
+  foldArrow.setAttribute('aria-hidden', 'true');
   const grid = addEl(doc, stSec, 'div', 'klv2-sc-strats');
+  const syncFold = (open) => {
+    foldBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (stSec.classList) stSec.classList.toggle('is-open', open);
+    grid.hidden = !open;
+    foldHint.textContent = open ? '收起' : '展开';
+  };
+  let stratsOpen = false;
+  syncFold(false);
+  foldBtn.onclick = (ev) => {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    stratsOpen = !stratsOpen;
+    syncFold(stratsOpen);
+  };
   m.strats.forEach((s) => {
     const cell = addEl(doc, grid, 'div', 'klv2-sc-strat');
     addEl(doc, cell, 'span', 'klv2-rk', s.label);
@@ -296,10 +318,10 @@ function renderScoreBody(doc, containerEl, m) {
 }
 
 export function mountScoreDrawer(containerEl, store, dataCache) {
-  if (typeof document === 'undefined' || !containerEl) {
+  const doc = (containerEl && containerEl.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  if (!doc || !containerEl) {
     return { refresh: () => Promise.resolve(null), unmount: () => {} };
   }
-  const doc = containerEl.ownerDocument || document;
   containerEl.textContent = '';
   const scoreSlot = addEl(doc, containerEl, 'div', 'klv2-sc-slot');
   const dnaSlot = addEl(doc, containerEl, 'div', 'klv2-dna-slot');
