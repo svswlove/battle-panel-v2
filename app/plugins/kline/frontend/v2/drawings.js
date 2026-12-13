@@ -73,7 +73,8 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
   const getBars = () => { const h = liveH(); return Array.isArray(h?.bars) ? h.bars.map(normBar).filter(Boolean) : []; };
   const paneH0 = () => { try { const h0 = liveH()?.chart?.panes?.()?.[0]?.getHeight?.(); return h0 > 0 ? Number(h0) : 0; } catch (e) { return 0; } };
   const redraw = () => { try { s.dm?.redraw(); } catch (e) {} };
-  const vpSync = () => { const c = stNow().code || ''; if (c !== s.vpCode) { s.vpCode = c; s.vpDays = Object.create(null); s.vpTried = Object.create(null); s.vpMerged = null; s.vpCache = Object.create(null); s.vpEp += 1; } };
+  const clearVpCache = () => { s.vpDays = Object.create(null); s.vpTried = Object.create(null); s.vpMerged = null; s.vpCache = Object.create(null); s.vpEp += 1; };
+  const vpSync = () => { const c = stNow().code || ''; if (c !== s.vpCode) { s.vpCode = c; clearVpCache(); } };
   const notifyHist = () => cb.onHistoryChange?.({ canUndo: s.histIdx > 0, canRedo: s.histIdx >= 0 && s.histIdx < s.hist.length - 1 });
 
   function updateHint() {
@@ -135,7 +136,7 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       const day = queue.shift(); act += 1;
       const req = dataCache?.getIntraday ? dataCache.getIntraday(code, { date: day }) : fetch('/api/intraday/' + encodeURIComponent(code) + '?date=' + day).then((r) => (r.ok ? r.json() : null));
       Promise.resolve(req).then((j) => {
-        act -= 1; if (stNow().code !== code) { queue.length = 0; return done(); }
+        act -= 1; if (stNow().code !== code || s.vpDays !== myD) { queue.length = 0; return done(); }
         let prevC = bars.find((x) => x.d8 === day)?.open || 0; const arr = [];
         (Array.isArray(j?.points) ? j.points : []).forEach((pt) => {
           const hm = String(pt.t || ''); const v = Number(pt.volume) || 0; const c = Number(pt.close); if (hm.length !== 5 || !(v > 0) || !(c > 0)) return;
@@ -555,6 +556,12 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
         store.on('viewMode', (vm) => { if (vm === 'compare') clearRange(); }),
         store.on('annotations:loaded', (ann) => { const dm = ann?.drawings || {}; Object.keys(dm).forEach((k) => { if (!s.store[k]) { try { s.store[k] = JSON.stringify(Array.isArray(dm[k]) ? dm[k] : []); } catch (e) {} } }); if (stNow().code && s.dm && !(s.dm.drawings() || []).length) loadForCode(stNow().code); }),
       );
+    }
+    const simWin = s.pane?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (simWin && typeof simWin.addEventListener === 'function') {
+      const onSimClock = () => { clearVpCache(); redraw(); };
+      simWin.addEventListener('panel:sim-clock-change', onSimClock);
+      s.offs.push(() => simWin.removeEventListener('panel:sim-clock-change', onSimClock));
     }
     s.offs.push(watchTheme(() => { refreshVp(); redraw(); if (s.rmCommit && s.rAnchor) { s.rAnchor.lastW = -1; repositionRange(); } })); if (stNow().code) loadForCode(stNow().code); return true;
   }

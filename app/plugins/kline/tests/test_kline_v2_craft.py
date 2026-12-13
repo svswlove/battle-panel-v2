@@ -196,9 +196,10 @@ const tree = buildContextMenuTree({
 const groups = tree.items.filter((x) => x.group).map((x) => x.group);
 assert.deepEqual(groups, ['交易与预警', '自选与画线', '交易与辅助线', '视图与设置']);
 const tradeNode = tree.items.find((x) => x.id === 'trade');
-assert.ok(tradeNode.children.some((x) => x.act === 'drag_order'));
+assert.equal(tradeNode.children.some((x) => x.act === 'drag_order'), false, 'drag_order removed from context menu');
+assert.ok(tradeNode.children.some((x) => x.act === 'buy') && tradeNode.children.some((x) => x.act === 'sell'));
 const alertNode = tree.items.find((x) => x.id === 'alert');
-assert.ok(alertNode.children.some((x) => x.act === 'drag_alert'));
+assert.equal(alertNode.children.some((x) => x.act === 'drag_alert'), false, 'drag_alert removed from context menu');
 assert.ok(alertNode.children.some((x) => x.id === 'alert_line'));
 assert.ok(alertNode.children.some((x) => x.id === 'alert_ma'));
 const auxNode = tree.items.find((x) => x.id === 'aux');
@@ -599,7 +600,7 @@ flushRafs();
 assert.ok(resizeCalls.some(([w, h]) => w === 1120 && h === 640), `open() must resize chart to full container 1120x640, got ${JSON.stringify(resizeCalls)}`);
 modalHost.destroy();
 
-// --- Regression 4 & 5: drag_order immediately closes parent context menu & 1 Esc cancels drag-adjust ---
+// --- Regression 4 & 5: buy immediately closes parent context menu & 1 Esc cancels drag-adjust ---
 let dragOpened = false;
 const dragCtl2 = createOverlayDragController({
   doc, candlePane, intradayPane: intraPane,
@@ -617,9 +618,8 @@ const ctxMenu = createCtxMenu({
     price: ctx.price, lastPrice: 10.5, alerts: [], watchGroups: [], watchSet: new Set(), watchGroupOf: {}, selPoolSet: new Set(), labels: [], labelsOn: true, chromePolicy: {},
   }),
   onAction: (act, info) => {
-    if (act === 'drag_order') {
-      assert.equal(ctxMenu.isOpen(), false, 'context menu MUST already be closed before drag_order runs');
-      dragCtl2.startDragAdjust({ mode: 'order', price: Number(info.dataset.price), side: 'buy', pane: 'candle' });
+    if (act === 'buy') {
+      dragCtl2.startDragAdjust({ mode: 'order', price: Number(info.ctx.price), side: 'buy', pane: 'candle' });
       dragOpened = true;
     }
   },
@@ -631,10 +631,11 @@ const tradeRow = rootMenu.querySelector('[data-sub="trade"]');
 rootMenu.onclick({ target: tradeRow, preventDefault() {}, stopPropagation() {} });
 const flyout = doc.body.children.find((c) => c.classList && c.classList.contains('klv2-ctx-flyout'));
 assert.ok(flyout, 'trade flyout should open');
-const dragBtn = flyout.querySelector('[data-act="drag_order"]');
-flyout.onclick({ target: dragBtn, preventDefault() {}, stopPropagation() {} });
+assert.equal(flyout.querySelector('[data-act="drag_order"]'), null, 'drag_order must not be in trade flyout');
+const buyBtn = flyout.querySelector('[data-act="buy"]');
+flyout.onclick({ target: buyBtn, preventDefault() {}, stopPropagation() {} });
 assert.equal(dragOpened, true);
-assert.equal(ctxMenu.isOpen(), false, 'context menu must stay closed after drag_order');
+assert.equal(ctxMenu.isOpen(), false, 'context menu must stay closed after buy');
 assert.equal(dragCtl2.isActive(), true, 'drag-adjust must be active');
 // Single Escape cancels drag-adjust cleanly
 doc.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });

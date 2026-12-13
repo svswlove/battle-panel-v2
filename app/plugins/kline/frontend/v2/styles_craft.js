@@ -50,8 +50,11 @@ const CRAFT_CSS = `
 .klv2-ctxmenu.klv2-ctx-flyout{z-index:var(--z-hover-card);min-width:194px;max-height:min(70vh,460px);overflow-y:auto;animation:klv2Pop var(--fx-fast) var(--ease-out)}
 
 /* ------------------------------------------- Inline Virtual Drag-Adjust Bar */
+.klv2-drag-strip[hidden],.klv2-drag-bar[hidden],.klv2-tpsl-card[hidden]{display:none !important}
 .klv2-drag-strip{position:absolute;left:0;right:76px;height:16px;margin-top:-8px;z-index:68;cursor:ns-resize;touch-action:none}
-.klv2-drag-strip::after{content:'';position:absolute;left:0;right:0;top:7px;height:2px;background:color-mix(in srgb,var(--accent) 18%,transparent);opacity:0;transition:opacity var(--fx-fast) var(--ease-standard)}
+.klv2-drag-strip::after{content:'';position:absolute;left:0;right:0;top:7px;height:2px;background:color-mix(in srgb,var(--accent) 26%,transparent);opacity:0;transition:opacity var(--fx-fast) var(--ease-standard)}
+.klv2-drag-strip.is-up::after{background:color-mix(in srgb,var(--up) 36%,transparent)}
+.klv2-drag-strip.is-down::after{background:color-mix(in srgb,var(--down) 36%,transparent)}
 .klv2-drag-strip:hover::after,.klv2-drag-strip.is-dragging::after{opacity:1}
 .klv2-drag-bar{position:absolute;right:80px;z-index:74;display:flex;align-items:center;flex-wrap:wrap;gap:5px;max-width:calc(100% - 96px);padding:5px 8px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card) 94%,transparent);border:1px solid color-mix(in srgb,var(--accent) 46%,var(--line));box-shadow:var(--shadow-pop);backdrop-filter:var(--pop-blur);font-family:var(--font-ui);font-size:0.71rem;color:var(--fg);font-variant-numeric:tabular-nums;user-select:none;transition:border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}
 .klv2-drag-bar.is-up{border-color:color-mix(in srgb,var(--up) 54%,var(--line))}

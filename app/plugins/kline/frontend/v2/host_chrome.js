@@ -91,7 +91,7 @@ export function createHostChrome(store, dataCache, handlers) {
   }
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null), embedded = !!h.embedded;
   const customD = h.customDrawer || null;
-  let policy = Object.assign({ hideWatch: false, hideCompare: false, hideBack: embedded, hideSearch: false, blindMask: false }, h.chromePolicy || {});
+  let policy = Object.assign({ hideWatch: false, hideCompare: false, hideSplit: false, hideBack: embedded, hideSearch: false, blindMask: false }, h.chromePolicy || {});
   let headerMeta = null;
   const cleanups = [];
   const on = (el, ev, fn, opt) => { if (!el) return; el.addEventListener(ev, fn, opt); cleanups.push(() => el.removeEventListener(ev, fn, opt)); };
@@ -151,7 +151,7 @@ export function createHostChrome(store, dataCache, handlers) {
     backBtn: q('[data-act="back"]'), nameEl: q('[data-el="name"]'), codeEl: q('[data-el="code"]'), metaBadge: q('[data-el="metaBadge"]'),
     priceEl: q('[data-el="price"]'), chgEl: q('[data-el="chg"]'), histPill: q('[data-el="histPill"]'), histTxt: q('[data-el="histTxt"]'),
     intraBtn: q('[data-period="t"]'), dailyBtn: q('[data-period="d"]'), weeklyBtn: q('[data-period="w"]'),
-    minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), splitBtn: q('.klv2-seg-btn[data-mode="split"]'), compareBtn: q('.klv2-seg-btn[data-mode="compare"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'),
+    minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), modeSeg: q('.klv2-seg[aria-label="视图模式"]'), splitBtn: q('.klv2-seg-btn[data-mode="split"]'), compareBtn: q('.klv2-seg-btn[data-mode="compare"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'),
     watchBtn: q('[data-act="watch"]'), refreshBtn: q('[data-act="refresh"]'), listBtn: q('[data-act="toggle-list"]'),
     rightBtn: q('[data-act="toggle-right"]'), focusBtn: q('[data-act="toggle-focus"]'), focusExitBtn: q('[data-act="exit-focus"]'), drawRail: q('[data-el="drawRail"]'),
     listDrawer: q('[data-el="listDrawer"]'), listCnt: q('[data-el="listCnt"]'), listBody: q('[data-el="listBody"]'), listSortBtn: q('[data-list-act="sort"]'),
@@ -263,7 +263,9 @@ export function createHostChrome(store, dataCache, handlers) {
     els.backBtn.hidden = !!(embedded || policy.hideBack);
     if (!els.backBtn.hidden) els.backBtn.textContent = deriveBackLabel(doc, win);
     els.watchBtn.hidden = !!(policy.hideWatch || masked);
+    if (els.splitBtn) els.splitBtn.hidden = !!policy.hideSplit;
     if (els.compareBtn) els.compareBtn.hidden = !!policy.hideCompare;
+    if (els.modeSeg) els.modeSeg.hidden = !!(policy.hideSplit && policy.hideCompare);
     const listCmp = els.listDrawer.querySelector('[data-list-act="compare"]'); if (listCmp) listCmp.hidden = !!policy.hideCompare;
     if (els.rightBtn && customD && customD.lockOpen !== false) els.rightBtn.hidden = true;
     els.nameEl.textContent = masked ? ((headerMeta && headerMeta.name) || '盲测标的') : ((headerMeta && headerMeta.name) || st.name || st.code || '—');
@@ -515,7 +517,7 @@ export function createHostChrome(store, dataCache, handlers) {
     const t = ev.target; if (!t || !t.closest) return;
     if (t.closest('[data-act="min-pop"]')) { ev.stopPropagation(); return openMinutePopover(els.minBtn); }
     const pb = t.closest('[data-period]'); if (pb && !pb.disabled) { closePopovers(); return h.onSelectPeriod?.(pb.dataset.period); }
-    const mb = t.closest('.klv2-seg-btn[data-mode]'); if (mb) { closePopovers(); return h.onSelectMode?.(mb.dataset.mode); }
+    const mb = t.closest('.klv2-seg-btn[data-mode]'); if (mb) { const m = mb.dataset.mode; if ((m === 'split' && policy.hideSplit) || (m === 'compare' && policy.hideCompare)) return; closePopovers(); return h.onSelectMode?.(m); }
     const ab = t.closest('[data-act]'); if (!ab || ab.disabled) return;
     const act = ab.dataset.act;
     const map = {
@@ -531,7 +533,7 @@ export function createHostChrome(store, dataCache, handlers) {
     const t = ev.target; if (!t || !t.closest) return;
     if (t.closest('[data-act="min-btn"]')) { ev.preventDefault(); if (!els.minBtn.disabled) openMinutePopover(els.minBtn); }
     else if (t.closest('[data-period="t"]')) { ev.preventDefault(); if (!els.intraBtn.disabled) openIntradayPopover(els.intraBtn); }
-    else if (t.closest('[data-mode="split"]')) { ev.preventDefault(); h.onToggleSplitLayout?.(); }
+    else if (t.closest('[data-mode="split"]')) { ev.preventDefault(); if (!policy.hideSplit) h.onToggleSplitLayout?.(); }
     else if (t.closest('[data-act="ind"]')) { ev.preventDefault(); h.onSwitchTpl?.(); }
   });
   on(els.drawRail, 'click', (ev) => {

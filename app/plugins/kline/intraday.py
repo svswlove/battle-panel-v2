@@ -232,15 +232,29 @@ def _intraday_points(bars: List[Dict[str, Any]], slots: List[str],
     return prev_close, points
 
 
-def _sim_intraday_pack(ctx: Any, code: str) -> Tuple[List[Dict[str, Any]], Optional[float], str]:
-    """回放态优先从 `sim.kline_intraday_bar` 提取当日截断分时与昨收价。"""
+def _parse_hhmm(val: Any) -> int:
+    if isinstance(val, datetime):
+        return val.hour * 100 + val.minute
+    d = "".join(ch for ch in str(val or "") if ch.isdigit())
+    if len(d) >= 4:
+        try:
+            return int(d[:2]) * 100 + int(d[2:4])
+        except ValueError:
+            pass
+    return 1500
+
+
+def _sim_intraday_pack(ctx: Any, code: str) -> Tuple[List[Dict[str, Any]], Optional[float], str, List[Dict[str, Any]]]:
+    """回放态优先从 `sim.kline_intraday_bar` 提取当日截断分时、昨收价与集合竞价。"""
     pack = _C._sim_kline_intraday_bar(ctx, code)
     if not isinstance(pack, dict):
-        return [], None, ""
+        return [], None, "", []
+    as_of8 = "".join(ch for ch in str(pack.get("as_of_date") or "") if ch.isdigit())[:8]
+    raw_auction = pack.get("auction")
+    auction = [dict(a) for a in raw_auction if isinstance(a, dict)] if isinstance(raw_auction, list) else []
     raw_bars = pack.get("intraday_bars")
     if not isinstance(raw_bars, list) or not raw_bars:
-        return [], _f(pack.get("prev_close")), str(pack.get("as_of_date") or "")
-    as_of8 = "".join(ch for ch in str(pack.get("as_of_date") or "") if ch.isdigit())[:8]
+        return [], _f(pack.get("prev_close")), as_of8, auction
     out: List[Dict[str, Any]] = []
     for it in raw_bars:
         if not isinstance(it, dict):
@@ -273,7 +287,7 @@ def _sim_intraday_pack(ctx: Any, code: str) -> Tuple[List[Dict[str, Any]], Optio
             "o": float(o), "h": float(h), "l": float(l), "c": float(c),
             "v": float(v or 0.0), "amount": float(amt),
         })
-    return out, _f(pack.get("prev_close")), as_of8
+    return out, _f(pack.get("prev_close")), as_of8, auction
 
 
 def _auction(ctx: Any, glb: str, date8: str, *, refresh: bool = False) -> List[Dict[str, Any]]:
@@ -379,8 +393,9 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
 
     if _C._is_sim_replay(ctx):
         code_norm = _to_ts(ctx, ts_code) or ts_code
-        sim_bars, sim_pc, sim_d8 = _sim_intraday_pack(ctx, code_norm)
-        if sim_bars:
+        sim_bars, sim_pc, sim_d8, sim_auction = _sim_intraday_pack(ctx, code_norm)
+        sim_now = _C._sim_now(ctx)
+        if sim_bars or sim_auction or _parse_hhmm(sim_now) < 930:
             pc, pts_root = _intraday_points(sim_bars, slots, sim_pc)
             points_pl = [
                 {
@@ -389,11 +404,14 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
                 }
                 for p in pts_root
             ]
-            last = points_pl[-1]["close"] if points_pl else None
+            last = points_pl[-1]["close"] if points_pl else (
+                _f(sim_auction[-1].get("price")) if sim_auction else None
+            )
             return {
                 "code": ts_code, "ok": True,
-                "date": sim_d8 or _C._sim_now(ctx).strftime("%Y%m%d"),
+                "date": sim_d8 or sim_now.strftime("%Y%m%d"),
                 "adj": "raw", "vol_unit": "股", "session": session,
+                "auction": sim_auction,
                 "points": points_pl, "count": len(points_pl),
                 "pre_close": round(pc, 3) if pc is not None else None,
                 "last": last,
@@ -452,18 +470,21 @@ def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str],
             }
             return payload_sealed, want, False, []
         if not want or want == today8:
-            sim_bars, sim_pc, sim_d8 = _sim_intraday_pack(ctx, code)
-            if sim_bars:
+            sim_bars, sim_pc, sim_d8, sim_auction = _sim_intraday_pack(ctx, code)
+            sim_now = _C._sim_now(ctx)
+            if sim_bars or sim_auction or _parse_hhmm(sim_now) < 930:
                 resolved = sim_d8 or today8
                 pc, points = _intraday_points(sim_bars, slots, sim_pc)
                 payload_sim: Dict[str, Any] = {
                     "version": "intraday-" + INTRADAY_VERSION, "code": code, "date": resolved,
-                    "adj": "front", "stale": not points, "vol_unit": "股",
+                    "adj": "front", "stale": (not points and not sim_auction), "vol_unit": "股",
                     "source": "sim:intraday",
                     "prev_close": None if pc is None else round(pc, 3),
                     "session": {"start": SESSION_START, "end": SESSION_END, "slots": slots, "slot_count": len(slots)},
-                    "auction": [], "points": points, "count": len(points), "date_fallback": False,
+                    "auction": sim_auction, "points": points, "count": len(points), "date_fallback": False,
                 }
+                if not points and not sim_auction:
+                    payload_sim["reason"] = "盘前尚无集合竞价或分时数据"
                 return payload_sim, resolved, False, points
     if not want:
         try:

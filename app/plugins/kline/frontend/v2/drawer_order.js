@@ -65,7 +65,7 @@ const condRowHtml = (c) => `<div class="klv2-ord-row"><span style="font-weight:6
 
 export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
   if (typeof document === 'undefined' || !containerEl) {
-    return { refresh: () => Promise.resolve(null), prefill: () => {}, unmount: () => {} };
+    return { refresh: () => Promise.resolve(null), prefill: () => {}, setExternalPrice: () => {}, unmount: () => {} };
   }
   const cbs = callbacks || {};
   const doc = containerEl.ownerDocument || document;
@@ -73,7 +73,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     tab: 'buy', condType: 'stop_loss', quote: null, account: null, orders: [], conds: [], alerts: [], metrics: null,
     pricePick: null, qtyMode: lsGet('ko_qty_mode') === 'amt' ? 'amt' : 'qty', lock: lsGet('ko_lock') === '1',
     orderType: 'limit', condOType: 'market', condSide: 'buy', condBuf: '0', condConf: '1',
-    busy: false, msg: '', msgCls: '', seq: 0, timer: null, lastCode: '', unmounted: false,
+    busy: false, msg: '', msgCls: '', seq: 0, timer: null, lastCode: '', autoPreviewed: false, unmounted: false,
   };
 
   const sGet = () => (store && store.get ? store.get() : {}) || {};
@@ -90,6 +90,19 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
   const levelPrice = (f) => { const q = st.quote || {}; return num({ last: q.last, bid1: q.bids && q.bids[0] && q.bids[0].price, ask1: q.asks && q.asks[0] && q.asks[0].price, limit_up: q.limit_up, limit_down: q.limit_down }[f]); };
   const emitPreview = (price, side, label) => { if (typeof cbs.onPreviewPrice === 'function') cbs.onPreviewPrice(price != null && Number.isFinite(Number(price)) && Number(price) > 0 ? Number(price) : null, price > 0 ? (side || st.tab) : null, price > 0 ? (label || '') : ''); };
   const clearPreview = () => { if (typeof cbs.onPreviewPrice === 'function') cbs.onPreviewPrice(null, null, ''); if (typeof cbs.onClearPreview === 'function') cbs.onClearPreview(); };
+  const previewLabel = (side, px) => `${side === 'cond' ? (COND_LABEL[st.condType] || '条件') : (side === 'sell' ? '卖出' : '买入')} ${fmt(px)}`;
+  const syncPreviewFromForm = () => {
+    if (st.unmounted || !isActive() || isTiIndex(currentCode())) return false;
+    if ((st.tab === 'buy' || st.tab === 'sell') && st.orderType === 'limit') {
+      const p = num((qEl('price') || {}).value);
+      if (p != null && p > 0) { emitPreview(p, st.tab, previewLabel(st.tab, p)); return true; }
+    } else if (st.tab === 'cond') {
+      const ct = num((qEl('ctrig') || {}).value);
+      if (ct != null && ct > 0) { emitPreview(ct, 'cond', previewLabel('cond', ct)); return true; }
+    }
+    clearPreview();
+    return false;
+  };
   const setMsg = (txt, cls) => {
     st.msg = txt || ''; st.msgCls = cls || '';
     const el = qEl('msg'); if (el) { el.textContent = st.msg; el.className = 'klv2-rk' + (st.msgCls ? ' ' + st.msgCls : ''); }
@@ -270,6 +283,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
 
   function loadContext(force) {
     if (st.unmounted || !isActive()) return Promise.resolve(null);
+    if (isReplayNow()) stopPoll();
     const code = currentCode();
     if (!code || isTiIndex(code)) { renderAll(); return Promise.resolve(null); }
     const my = ++st.seq;
@@ -290,6 +304,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
         });
       }
       if (!qEl('body')) renderAll(); else syncLive();
+      if (!st.autoPreviewed) st.autoPreviewed = syncPreviewFromForm();
       if (typeof cbs.onDataChanged === 'function') cbs.onDataChanged({ orders: st.orders, conditions: st.conds, alerts: st.alerts, account: st.account });
       return { quote: st.quote, orders: st.orders, conditions: st.conds, alerts: st.alerts };
     });
@@ -360,12 +375,19 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
       .then(() => { setMsg(`已撤 ${done} 笔${fail ? `，失败 ${fail} 笔` : ''}`, fail ? 'is-danger' : 'is-up'); loadContext(true); });
   }
 
+  const isReplayNow = () => {
+    try {
+      const w = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+      return !!(w && w.__v2SimShell && typeof w.__v2SimShell.isReplay === 'function' && w.__v2SimShell.isReplay());
+    } catch (e) { return false; }
+  };
   const stopPoll = () => { if (st.timer) { clearInterval(st.timer); st.timer = null; } };
   const startPoll = () => {
+    if (isReplayNow()) { stopPoll(); return; }
     if (!isTradingHours()) { stopPoll(); return; }
     if (!st.timer && !st.unmounted) {
       st.timer = setInterval(() => {
-        if (st.unmounted || !isTradingHours()) { stopPoll(); return; }
+        if (st.unmounted || isReplayNow() || !isTradingHours()) { stopPoll(); return; }
         if (!doc.hidden && isActive()) loadContext(false);
       }, POLL_MS);
     }
@@ -377,17 +399,17 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     const btn = ev.target && ev.target.closest ? ev.target.closest('[data-act]') : null;
     if (!btn || !containerEl.contains(btn)) return;
     const act = btn.getAttribute('data-act');
-    if (act === 'subtab') { st.tab = btn.getAttribute('data-v') || 'buy'; st.msg = ''; st.pricePick = null; clearPreview(); renderAll(); syncLive(); return; }
+    if (act === 'subtab') { st.tab = btn.getAttribute('data-v') || 'buy'; st.msg = ''; st.pricePick = null; renderAll(); syncLive(); st.autoPreviewed = syncPreviewFromForm(); return; }
     if (act === 'step') {
       const pi = qEl('price'); if (!pi) return;
       const v = Math.max(0.01, (num(pi.value) || priceNow() || 0) + (num(btn.getAttribute('data-d')) || 0));
-      pi.value = v.toFixed(2); pi.dataset.touched = '1'; st.pricePick = null; renderChipState(); syncLive();
-      emitPreview(v, st.tab, `${st.tab === 'buy' ? '买入 ' : '卖出 '}${v.toFixed(2)}`); return;
+      pi.value = v.toFixed(2); pi.dataset.touched = '1'; st.pricePick = null; st.autoPreviewed = true; renderChipState(); syncLive();
+      emitPreview(v, st.tab, previewLabel(st.tab, v)); return;
     }
     if (act === 'fill') {
       const f = btn.getAttribute('data-f'); const v = levelPrice(f); if (v == null) return;
-      st.pricePick = f; const pi = qEl('price'); if (pi) { pi.value = fmt(v); pi.dataset.touched = '1'; }
-      renderChipState(); syncLive(); emitPreview(v, st.tab, `${st.tab === 'buy' ? '买入 ' : '卖出 '}${fmt(v)}`); return;
+      st.pricePick = f; st.autoPreviewed = true; const pi = qEl('price'); if (pi) { pi.value = fmt(v); pi.dataset.touched = '1'; }
+      renderChipState(); syncLive(); emitPreview(v, st.tab, previewLabel(st.tab, v)); return;
     }
     if (act === 'qmode') {
       if (st.lock && st.tab === 'buy') return setMsg('已锁定，先解锁再切换', 'is-warn');
@@ -406,7 +428,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
       const n = st.tab === 'buy' ? clampLot((availCash() / (p || 1)) * r) : (r >= 1 ? availQty(currentCode()) : Math.floor((availQty(currentCode()) * r) / 100) * 100);
       qi.value = n > 0 ? n : 100; lsSet('ko_qty_last', qi.value); syncLive(); return;
     }
-    if (act === 'otype') { st.orderType = btn.getAttribute('data-v') || 'limit'; setSegBtn(btn); return; }
+    if (act === 'otype') { st.orderType = btn.getAttribute('data-v') || 'limit'; setSegBtn(btn); syncPreviewFromForm(); return; }
     if (act === 'cotype') { st.condOType = btn.getAttribute('data-v') || 'market'; setSegBtn(btn); return; }
     if (act === 'cside') { st.condSide = btn.getAttribute('data-v') || 'buy'; setSegBtn(btn); const qh = qEl('cqtyh'); if (qh) qh.textContent = condQtyHint(); return; }
     if (act === 'cbuf') { st.condBuf = btn.getAttribute('data-v') || '0'; setSegBtn(btn); return; }
@@ -422,55 +444,72 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
   function onInput(ev) {
     const el = ev.target; const role = el && el.getAttribute ? el.getAttribute('data-el') : '';
     if (role === 'price') {
-      el.dataset.touched = '1'; st.pricePick = null; renderChipState(); syncLive();
-      const v = num(el.value); emitPreview(v, st.tab, v != null ? `${st.tab === 'buy' ? '买入 ' : '卖出 '}${fmt(v)}` : '');
+      el.dataset.touched = '1'; st.pricePick = null; st.autoPreviewed = true; renderChipState(); syncLive();
+      const v = num(el.value); emitPreview(v, st.tab, v > 0 ? previewLabel(st.tab, v) : '');
     } else if (role === 'qty') {
       el.dataset.touched = '1';
       if (!st.lock || st.tab !== 'buy') { const v = num(el.value); if (v > 0) lsSet(st.tab === 'buy' && st.qtyMode === 'amt' ? 'ko_amount_last' : 'ko_qty_last', Math.round(v)); }
       syncLive();
     } else if (role === 'ctrig') {
-      const v = num(el.value); emitPreview(v, 'cond', v != null ? `${COND_LABEL[st.condType] || '条件'} ${fmt(v)}` : '');
+      st.autoPreviewed = true;
+      const v = num(el.value); emitPreview(v, 'cond', v > 0 ? previewLabel('cond', v) : '');
       const cc = qEl('ccost'); if (cc) cc.textContent = condCostHint();
     } else if (role === 'cqty') {
       const cc = qEl('ccost'); if (cc) cc.textContent = condCostHint();
     }
   }
 
-  const onChange = (ev) => { const el = ev.target; if (el && el.getAttribute && el.getAttribute('data-el') === 'ctype') { st.condType = el.value; clearPreview(); renderAll(); syncLive(); } };
-  const onFocusOut = (ev) => { const r = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-el') : ''; if (r === 'price' || r === 'ctrig') clearPreview(); };
+  const onChange = (ev) => { const el = ev.target; if (el && el.getAttribute && el.getAttribute('data-el') === 'ctype') { st.condType = el.value; renderAll(); syncLive(); syncPreviewFromForm(); } };
   const onKeyDown = (ev) => { if (ev.key === 'Enter' && ev.target && ev.target.tagName === 'INPUT') { ev.preventDefault(); if (st.tab === 'cond') submitCond(); else if (st.tab === 'buy' || st.tab === 'sell') submitOrder(); } };
 
   function syncActive() {
     if (st.unmounted) return;
-    if (!isActive()) { stopPoll(); clearPreview(); if (dataCache && dataCache.abortScope) dataCache.abortScope(SCOPE); return; }
+    if (!isActive()) { stopPoll(); st.autoPreviewed = false; clearPreview(); if (dataCache && dataCache.abortScope) dataCache.abortScope(SCOPE); return; }
     const code = currentCode();
-    if (code !== st.lastCode) { st.lastCode = code; st.quote = null; st.alerts = []; st.pricePick = null; st.msg = ''; clearPreview(); renderAll(); }
+    if (code !== st.lastCode) { st.lastCode = code; st.quote = null; st.alerts = []; st.pricePick = null; st.msg = ''; st.autoPreviewed = false; clearPreview(); renderAll(); }
     else if (!qEl('body')) renderAll();
-    if (code && !isTiIndex(code)) { loadContext(false); startPoll(); } else stopPoll();
+    if (code && !isTiIndex(code)) {
+      loadContext(false); startPoll();
+      if (!st.autoPreviewed) st.autoPreviewed = syncPreviewFromForm();
+    } else stopPoll();
   }
 
-  const evs = [['click', onClick], ['input', onInput], ['change', onChange], ['focusout', onFocusOut], ['keydown', onKeyDown]];
+  const evs = [['click', onClick], ['input', onInput], ['change', onChange], ['keydown', onKeyDown]];
   evs.forEach(([k, fn]) => containerEl.addEventListener(k, fn));
   const unsub = (store && store.on) ? store.on(['open', 'code', 'viewMode', 'rightDrawerOpen', 'rightDrawerTab'], syncActive) : () => {};
   syncActive();
 
   return {
     refresh: (force) => loadContext(!!force),
+    setExternalPrice(px) {
+      if (st.unmounted || !isActive()) return;
+      const v = num(px);
+      if (!(v > 0)) return;
+      const txt = fmt(v);
+      if (st.tab === 'buy' || st.tab === 'sell') {
+        const pi = qEl('price');
+        if (pi) { pi.value = txt; pi.dataset.touched = '1'; st.pricePick = null; renderChipState(); syncLive(); }
+      } else if (st.tab === 'cond') {
+        const ct = qEl('ctrig');
+        if (ct) { ct.value = txt; const cc = qEl('ccost'); if (cc) cc.textContent = condCostHint(); }
+      }
+    },
     prefill(opts) {
       const o = opts || {};
       if (o.tab && ['buy', 'sell', 'cond', 'list'].indexOf(o.tab) >= 0) st.tab = o.tab;
       else if (o.condType) st.tab = 'cond';
       else if (o.side === 'sell' || o.side === 'buy') st.tab = o.side;
       if (o.condType && Object.prototype.hasOwnProperty.call(COND_LABEL, o.condType)) st.condType = o.condType;
-      st.pricePick = null; st.msg = ''; renderAll();
+      st.pricePick = null; st.msg = ''; st.autoPreviewed = true; renderAll();
       const px = num(o.price);
-      if (px != null && px > 0) {
+      if (st.tab === 'list') clearPreview();
+      else if (px != null && px > 0) {
         if (st.tab === 'cond') {
-          const ct = qEl('ctrig'); if (ct) { ct.value = fmt(px); emitPreview(px, 'cond', `${COND_LABEL[st.condType] || '条件'} ${fmt(px)}`); }
+          const ct = qEl('ctrig'); if (ct) { ct.value = fmt(px); emitPreview(px, 'cond', previewLabel('cond', px)); }
         } else if (st.tab === 'buy' || st.tab === 'sell') {
-          const pi = qEl('price'); if (pi) { pi.value = fmt(px); pi.dataset.touched = '1'; emitPreview(px, st.tab, `${st.tab === 'buy' ? '买入 ' : '卖出 '}${fmt(px)}`); }
+          const pi = qEl('price'); if (pi) { pi.value = fmt(px); pi.dataset.touched = '1'; emitPreview(px, st.tab, previewLabel(st.tab, px)); }
         }
-      }
+      } else syncPreviewFromForm();
       syncLive(); loadContext(false);
     },
     unmount() {

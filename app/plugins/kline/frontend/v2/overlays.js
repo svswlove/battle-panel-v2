@@ -45,6 +45,7 @@ export function createOverlayController(store, dataCache, callbacks) {
   let stageEl = null; let labelsEl = null; let adjEl = null; let dlgEl = null;
   let watchGroups = null; let watchSet = new Set(); let watchGroupOf = Object.create(null); let selPoolSet = new Set();
   let alerts = []; let watchAnchor = null; let cleanups = [];
+  let watchSeq = 0; let alertsSeq = 0;
 
   const stNow = () => (store?.get ? store.get() : { code: '', name: '', period: 'd', list: [], settings: { tools: {} }, marks: {} });
   const toast = (msg, kind) => { cb.onToast?.(msg, kind || 'ok'); };
@@ -62,12 +63,15 @@ export function createOverlayController(store, dataCache, callbacks) {
 
   async function syncWatchState(code) {
     if (isWatchHidden()) return false;
-    const target = String(code || stNow().code || '').trim().toUpperCase();
+    const codeAt = String(code || stNow().code || '').trim().toUpperCase();
+    const mySeq = ++watchSeq;
     try {
       const [wd, sp] = await Promise.all([
         jsonFetch('/api/watchlist.json').catch(() => null),
         jsonFetch('/api/selection_pool').catch(() => null),
       ]);
+      const curCode = String(stNow().code || '').trim().toUpperCase();
+      if (mySeq !== watchSeq || (codeAt && curCode !== codeAt)) return false;
       if (wd) {
         watchGroups = (wd.groups || []).filter((g) => g && g.kind === 'stock').sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
         watchSet = new Set(); watchGroupOf = Object.create(null);
@@ -79,16 +83,18 @@ export function createOverlayController(store, dataCache, callbacks) {
       const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null;
       if (pop && !pop.hidden && pop.dataset.owner === 'watch' && watchAnchor) renderWatchPop(pop);
     } catch (e) {}
-    return !!(target && watchSet.has(target));
+    return !!(codeAt && watchSet.has(codeAt));
   }
 
   async function loadAlerts(code) {
     if (cb.skipRemoteAlerts?.()) { alerts = []; return alerts; }
-    const c = String(code || stNow().code || '').trim().toUpperCase();
-    if (!c) { alerts = []; return alerts; }
+    const codeAt = String(code || stNow().code || '').trim().toUpperCase();
+    if (!codeAt) { alerts = []; return alerts; }
+    const mySeq = ++alertsSeq;
     try {
       const j = await jsonFetch('/api/p/alert/alert/list');
-      alerts = ((j && j.plans) || []).filter((p) => p && p.code === c && ALERT_KINDS[p.kind]).map((p) => {
+      if (mySeq !== alertsSeq || String(stNow().code || '').trim().toUpperCase() !== codeAt) return alerts;
+      alerts = ((j && j.plans) || []).filter((p) => p && p.code === codeAt && ALERT_KINDS[p.kind]).map((p) => {
         const isLine = !!LINE_ALERT_KINDS[p.kind];
         const maKey = p.ma || ((p.kind === 'MA_BELOW' || p.kind === 'MA_ABOVE') ? (p.line || 'ma5') : '');
         const lineKey = p.line || maKey || (isLine ? 'white' : '');
@@ -105,7 +111,9 @@ export function createOverlayController(store, dataCache, callbacks) {
       });
       cb.onAlertsChange?.(alerts);
       if (ctxMenu.isOpen()) ctxMenu.refresh();
-    } catch (e) { alerts = []; }
+    } catch (e) {
+      if (mySeq === alertsSeq && String(stNow().code || '').trim().toUpperCase() === codeAt) alerts = [];
+    }
     return alerts;
   }
 
@@ -248,17 +256,6 @@ export function createOverlayController(store, dataCache, callbacks) {
       if (act === 'buy' || act === 'sell') { openOrder({ side: act, price: p ? Number(p) : null, tab: act }); return; }
       if (act === 'order_list') { openOrder({ tab: 'list' }); return; }
       if (act === 'cond_pick') { openOrder({ tab: 'cond', price: p ? Number(p) : null, condType: ds.ctype }); return; }
-      if (act === 'drag_order') {
-        const lp = Number(cb.getLastPrice?.()) || 0; const px = p ? Number(p) : lp;
-        ctxMenu.close({ keepPreview: true });
-        cb.onDragAdjust?.({ mode: 'order', price: px, side: (lp > 0 && px > lp) ? 'sell' : 'buy', pane: ctx.pane });
-        return 'keep_preview';
-      }
-      if (act === 'drag_alert') {
-        ctxMenu.close({ keepPreview: true });
-        cb.onDragAdjust?.({ mode: 'alert', price: p ? Number(p) : null, pane: ctx.pane });
-        return 'keep_preview';
-      }
       if (act === 'alert_add') {
         const tp = ds.type;
         const ex = tp === 'LINE_BELOW' ? { line: ds.line, dynamic: true } : (tp === 'MA_BELOW' ? { ma: ds.ma, dynamic: true } : { value: Number(ds.price) });
@@ -381,8 +378,15 @@ export function createOverlayController(store, dataCache, callbacks) {
     const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null;
     return !!(ctxMenu.isOpen() || (dlgEl && !dlgEl.hidden) || (pop && !pop.hidden && pop.dataset.owner === 'watch') || (adjEl && adjEl.style.display === 'block'));
   }
+  function unmountDom() {
+    closeMenus();
+    cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
+    if (labelsEl) { labelsEl.remove(); labelsEl = null; }
+    if (adjEl) { adjEl.remove(); adjEl = null; }
+    stageEl = null;
+  }
   function mount(el) {
-    destroy(); stageEl = el;
+    unmountDom(); stageEl = el;
     if (!stageEl || typeof document === 'undefined') return false;
     labelsEl = document.createElement('div'); labelsEl.className = 'klv2-labels'; labelsEl.hidden = true;
     adjEl = document.createElement('div'); adjEl.className = 'klv2-adj-tip';
@@ -416,11 +420,9 @@ export function createOverlayController(store, dataCache, callbacks) {
     return true;
   }
   function destroy() {
-    closeMenus();
-    cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
-    if (labelsEl) { labelsEl.remove(); labelsEl = null; }
-    if (adjEl) { adjEl.remove(); adjEl = null; }
-    stageEl = null;
+    watchSeq += 1; alertsSeq += 1;
+    unmountDom();
+    ctxMenu.destroy();
   }
   return { mount, openContextMenu, openLabelDialog, openWatchPopover, showXdxrTip, hideXdxrTip, closeMenus, isMenuOpen, syncWatchState, loadAlerts, addAlert, delAlert, renderLabels, destroy };
 }

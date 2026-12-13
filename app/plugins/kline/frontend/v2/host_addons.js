@@ -135,8 +135,8 @@ export function createLatestRunner(taskFn) {
 
 /** 挂载右侧 5 抽屉（传入 customDrawer 时返回空桩，跳过全部轮询定时器）。 */
 export function mountRightDrawers(opts) {
-  const { chrome, store, dataCache, customDrawerCfg, openSectorChip, handlePickOrder, setPreviewAll, onOrderData } = opts || {};
-  const stub = { refresh: () => Promise.resolve(), prefill: () => {}, setBoards: () => {}, setLiveQuote: () => {}, unmount: () => {} };
+  const { chrome, store, dataCache, customDrawerCfg, openSectorChip, handlePickOrder, setPreviewAll, onOrderPreview, onOrderClearPreview, onOrderData } = opts || {};
+  const stub = { refresh: () => Promise.resolve(), prefill: () => {}, setExternalPrice: () => {}, setBoards: () => {}, setLiveQuote: () => {}, unmount: () => {} };
   if (customDrawerCfg) return { overview: stub, quote: stub, score: stub, f10: stub, order: stub };
   return {
     overview: mountOverviewPanel(chrome.els.panels.overview, store, dataCache, { onOpenSector: openSectorChip, onSwitchTab: (tab) => store.setRightDrawerTab(tab) }),
@@ -144,7 +144,8 @@ export function mountRightDrawers(opts) {
     score: mountScoreDrawer(chrome.els.panels.score, store, dataCache),
     f10: mountF10Drawer(chrome.els.panels.f10, store, dataCache),
     order: mountOrderDrawer(chrome.els.panels.order, store, dataCache, {
-      onPreviewPrice: setPreviewAll, onClearPreview: () => setPreviewAll(null, null, ''),
+      onPreviewPrice: onOrderPreview || setPreviewAll,
+      onClearPreview: onOrderClearPreview || (() => setPreviewAll(null, null, '')),
       onToast: (m, k) => chrome.showToast(m, k), onDataChanged: (ctx) => onOrderData?.(ctx),
     }),
   };
@@ -237,6 +238,7 @@ export function bindSimClockRefresh(opts) {
 
 /** 构造通用嵌入式 hostApi（供 customDrawer 与外部调用方复用，零 sim 耦合）。 */
 export function buildHostApi(d) {
+  const interacting = () => Boolean(d.isInteracting ? d.isInteracting() : (d.overlayDrag?.isActive?.() || d.overlays?.isMenuOpen?.()));
   return {
     getStore: () => d.store,
     setCode: (code, name, o) => (!d.stNow().open ? d.open(Object.assign({ code, name }, o || {})) : d.store.switchStock(code, name, o)),
@@ -244,7 +246,8 @@ export function buildHostApi(d) {
     setViewMode: (m, lay) => d.store.setViewMode(m, lay),
     setTrades: (tr) => d.applyExternalTrades(tr),
     setExtraLines: (lns) => d.applyExternalLines(lns),
-    setPreviewLine: (p, side, lbl) => d.setPreviewAll(p, side, lbl),
+    setPreviewLine: (p, side, lbl) => { if (interacting()) return; d.setPreviewAll(p, side, lbl); },
+    isInteracting: interacting,
     setHeaderMeta: (meta) => d.chrome.setHeaderMeta(meta),
     setBlindMask: (on, meta) => d.setBlindMask(on, meta),
     setCostOverlay: (info) => d.applyExternalCost(info),
@@ -270,7 +273,7 @@ export function createNoopHost(store) {
   const noop = () => {};
   const api = {
     getStore: () => store, setCode: noop, setPeriod: noop, setViewMode: noop,
-    setTrades: noop, setExtraLines: noop, setPreviewLine: noop, setHeaderMeta: noop,
+    setTrades: noop, setExtraLines: noop, setPreviewLine: noop, isInteracting: () => false, setHeaderMeta: noop,
     setBlindMask: noop, setCostOverlay: noop, setTimeFormatter: noop,
     refresh: () => Promise.resolve(), resetView: noop, showToast: noop,
   };

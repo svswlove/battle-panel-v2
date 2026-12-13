@@ -122,7 +122,6 @@ export function buildContextMenuTree(ctx) {
     { act: 'buy', label: '以此价买入 ' + pText, hint: deltaTxt || '限价', cls: 'is-up', disabled: !pv },
     { act: 'sell', label: '以此价卖出 ' + pText, hint: deltaTxt || '限价', cls: 'is-down', disabled: !pv },
     { sep: true },
-    { act: 'drag_order', label: '↕ 拖线微调挂单', hint: '画布直拖', disabled: !pv },
     {
       id: 'cond', label: '设条件单', hint: '',
       children: COND_TYPES.map(([k, lb, ht]) => ({ act: 'cond_pick', label: lb, hint: ht, data: { ctype: k } })),
@@ -145,7 +144,6 @@ export function buildContextMenuTree(ctx) {
   const alertChildren = [
     { act: 'alert_add', label: '突破 ' + pText, hint: '涨到提醒', data: { type: 'PRICE_ABOVE', price: pv || '' }, disabled: !pv },
     { act: 'alert_add', label: '跌破 ' + pText, hint: '跌到提醒', data: { type: 'PRICE_BELOW', price: pv || '' }, disabled: !pv },
-    { act: 'drag_alert', label: '↕ 拖线微调预警', hint: '画布直拖', disabled: !pv },
   ];
   if (!intra) {
     alertChildren.push(
@@ -283,6 +281,7 @@ export function createCtxMenu(deps) {
   let chipIdx = -1;
   let openPath = []; // active submenu ids per level
   let pureSnap = null;
+  let globalBound = false;
   const cleanups = [];
 
   const getMinY = () => {
@@ -344,9 +343,22 @@ export function createCtxMenu(deps) {
 
   function openFlyout(parentItemEl, subItem, level) {
     if (!parentItemEl || !subItem || !Array.isArray(subItem.children)) return;
+    if (parentItemEl.isConnected === false) return;
     const existing = flyouts.find((f) => f.level === level);
     if (existing && existing.key === subItem.id) {
+      if (existing.parentItemEl && existing.parentItemEl !== parentItemEl) {
+        try { existing.parentItemEl.classList?.remove('is-sub-open'); } catch (e) {}
+      }
+      existing.parentItemEl = parentItemEl;
+      parentItemEl.classList.add('is-sub-open');
       renderPanelItems(existing.el, subItem.children, level, null);
+      const pr = parentItemEl.getBoundingClientRect();
+      if (pr && (pr.width > 0 || pr.height > 0)) {
+        const sr = existing.el.getBoundingClientRect();
+        const pos = computeFlyoutPosition(pr, sr.width, sr.height, window.innerWidth, window.innerHeight, getMinY());
+        existing.el.style.left = pos.left + 'px';
+        existing.el.style.top = pos.top + 'px';
+      }
       return;
     }
     closeFromLevel(level);
@@ -383,7 +395,11 @@ export function createCtxMenu(deps) {
         const curAt = flyouts.find((f) => f.level === level + 1);
         if (curAt && curAt.key === subId) return;
         if (openTimer) clearTimeout(openTimer);
-        openTimer = setTimeout(() => { openTimer = 0; openFlyout(row, item, level + 1); }, HOVER_OPEN_MS);
+        openTimer = setTimeout(() => {
+          openTimer = 0;
+          if (row.isConnected === false || !panelEl.contains(row)) return;
+          openFlyout(row, item, level + 1);
+        }, HOVER_OPEN_MS);
       } else {
         if (openTimer) { clearTimeout(openTimer); openTimer = 0; }
         if (flyouts.some((f) => f.level > level) && !closeTimer) {
@@ -411,13 +427,6 @@ export function createCtxMenu(deps) {
         refresh();
         return;
       }
-      if (act === 'drag_order' || act === 'drag_alert') {
-        const ds = Object.assign({}, target.dataset);
-        const snapCtx = curCtx ? Object.assign({}, curCtx) : {};
-        close({ keepPreview: true });
-        d.onAction?.(act, { dataset: ds, ctx: snapCtx });
-        return;
-      }
       const res = d.onAction?.(act, { dataset: target.dataset, ctx: curCtx });
       if (res === 'keep' || keepOpen) refresh();
       else if (res === 'keep_preview') close({ keepPreview: true });
@@ -425,8 +434,17 @@ export function createCtxMenu(deps) {
     };
   }
 
+  function bindGlobal() {
+    if (globalBound || typeof document === 'undefined') return;
+    globalBound = true;
+    const onDown = (e) => { if (isOpen() && !contains(e.target)) close(); };
+    document.addEventListener('pointerdown', onDown, true);
+    cleanups.push(() => { document.removeEventListener('pointerdown', onDown, true); globalBound = false; });
+  }
+
   function ensureRoot() {
     if (typeof document === 'undefined') return null;
+    bindGlobal();
     if (!rootEl || !document.body.contains(rootEl)) {
       rootEl = document.getElementById(CTX_ID);
       if (!rootEl) {
@@ -446,6 +464,7 @@ export function createCtxMenu(deps) {
   function renderTree(tree, reposition) {
     const el = ensureRoot();
     if (!el || !tree) return;
+    clearTimers();
     curTree = tree;
     renderPanelItems(el, tree.items, 0, tree.header);
     el.hidden = false;
@@ -478,6 +497,7 @@ export function createCtxMenu(deps) {
 
   function refresh() {
     if (!rootEl || rootEl.hidden || !curCtx) return;
+    clearTimers();
     if (curMode === 'chip') {
       const lb = d.getChipLabel?.(chipIdx);
       if (!lb) return close();
@@ -530,15 +550,12 @@ export function createCtxMenu(deps) {
   };
   const isOpen = () => !!(rootEl && !rootEl.hidden);
 
-  if (typeof document !== 'undefined') {
-    const onDown = (e) => { if (isOpen() && !contains(e.target)) close(); };
-    document.addEventListener('pointerdown', onDown, true);
-    cleanups.push(() => document.removeEventListener('pointerdown', onDown, true));
-  }
+  bindGlobal();
 
   function destroy() {
     close();
     cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
+    globalBound = false;
   }
 
   return { open, openForChip, refresh, close, isOpen, contains, destroy };
