@@ -186,7 +186,7 @@ handler(e4);
 assert.equal(e4.prevented, true);
 assert.equal(arrowRightCalls, 1);
 
-// 4. Cascading Context Menu 4 groups, flyout viewport flip & pure mode snapshot
+// 4. Cascading Context Menu 3 groups, flyout viewport flip & pure mode snapshot
 const tree = buildContextMenuTree({
   state: { code: '600519.SH', name: '贵州茅台', period: 'd', marks: { bs: true, cost: true, order: true, cond: true }, settings: { tools: { bs: true, cost: true, tpsl: true, alerts: true } } },
   price: 1520.5, lastPrice: 1500.0, alerts: [{ dp_id: 'a1', kind: 'price', op: '>', price: 1600, enabled: true }],
@@ -194,15 +194,18 @@ const tree = buildContextMenuTree({
   labels: [], labelsOn: true, chromePolicy: {},
 });
 const groups = tree.items.filter((x) => x.group).map((x) => x.group);
-assert.deepEqual(groups, ['交易与预警', '自选与画线', '交易与辅助线', '视图与设置']);
+assert.deepEqual(groups, ['交易与预警', '自选与标签', '交易与辅助线']);
 const tradeNode = tree.items.find((x) => x.id === 'trade');
 assert.equal(tradeNode.children.some((x) => x.act === 'drag_order'), false, 'drag_order removed from context menu');
 assert.ok(tradeNode.children.some((x) => x.act === 'buy') && tradeNode.children.some((x) => x.act === 'sell'));
 const alertNode = tree.items.find((x) => x.id === 'alert');
-assert.equal(alertNode.children.some((x) => x.act === 'drag_alert'), false, 'drag_alert removed from context menu');
+assert.equal(alertNode.children.some((x) => x.act === 'drag_alert' || x.act === 'alert_drag'), false, 'drag_alert/alert_drag removed from context menu');
 assert.ok(alertNode.children.some((x) => x.id === 'alert_line'));
 assert.ok(alertNode.children.some((x) => x.id === 'alert_ma'));
+assert.ok(tree.items.some((x) => x.id === 'label'), 'label submenu directly under 自选与标签');
+assert.equal(tree.items.some((x) => x.id === 'draw' || x.act === 'draw_clear' || x.act === 'copy_price' || x.act === 'reset' || x.act === 'open_settings'), false);
 const auxNode = tree.items.find((x) => x.id === 'aux');
+assert.equal(auxNode.children.some((x) => x.act === 'aux_lock_all' || x.id === 'aux_lock_cat'), false);
 assert.equal(auxNode.children.filter((x) => x.act === 'aux_toggle').length, 5);
 assert.ok(auxNode.children.some((x) => x.act === 'aux_pure'));
 

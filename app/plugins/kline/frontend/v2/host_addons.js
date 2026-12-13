@@ -328,7 +328,6 @@ export function createHostAddons(deps) {
   const alertsBar = createAlertsBar(store, chrome, candleChart, {
     onVisibilityChange: () => onSyncExtraLines?.(),
     onDeleteAlert: (dpId) => overlays?.delAlert?.(dpId),
-    onLockChange: (locked, scope) => chrome?.showToast?.(scope === 'cat' ? (locked ? '已锁定价格预警线（防误触）' : '已解锁价格预警线') : (locked ? '已锁定该条预警线' : '已解锁该条预警线（可拖动）'), 'ok'),
   });
   const newsBulb = createNewsBulb(store, chrome, candleChart);
   const dnaOverlay = createDnaOverlay(store, chrome, candleChart, dataCache);
@@ -364,6 +363,7 @@ export function createHostAddons(deps) {
   return {
     resolveOpen: (opt) => tempOv.resolveOpen(opt),
     isAlertVisible: (dpId) => alertsBar.isPriceLineVisible(dpId),
+    hitTestMaTag: (x, y) => (blindMask ? null : alertsBar.hitTestMaTag(x, y)),
     setAlerts: (list) => alertsBar.setAlerts(list),
     setBlindMask(on) {
       blindMask = !!on;

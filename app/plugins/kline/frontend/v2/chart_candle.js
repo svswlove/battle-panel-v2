@@ -42,12 +42,12 @@ const gridOpts = (pal, LC, bg) => {
 const chartOpts = (pal, LC, w, h, canvasBg, timeFmt, tickFmt) => ({
   width: w, height: h, localization: timeFmt ? { locale: 'zh-CN', timeFormatter: timeFmt } : { locale: 'zh-CN' },
   layout: { background: { type: 'solid', color: 'transparent' }, textColor: pal.dim, attributionLogo: false, panes: { separatorColor: pal.grid, separatorHoverColor: pal.line, enableResize: true } },
-  grid: gridOpts(pal, LC, canvasBg), rightPriceScale: { borderColor: pal.grid },
+  grid: gridOpts(pal, LC, canvasBg), rightPriceScale: { borderColor: pal.grid, scaleMargins: { top: 0.11, bottom: 0.08 } },
   timeScale: Object.assign({ borderColor: pal.grid, rightOffset: 4, barSpacing: 8, minBarSpacing: 0.5, timeVisible: false, secondsVisible: false }, tickFmt ? { tickMarkFormatter: tickFmt } : {}),
   crosshair: { mode: LC.CrosshairMode ? LC.CrosshairMode.Normal : 0, vertLine: { color: pal.dim, labelBackgroundColor: pal.tag, labelVisible: false }, horzLine: { color: pal.dim, labelBackgroundColor: pal.tag } },
 });
 const candleOpts = (pal, hollow, hide) => (hide ? { upColor: 'transparent', downColor: 'transparent', borderVisible: false, borderUpColor: 'transparent', borderDownColor: 'transparent', wickUpColor: 'transparent', wickDownColor: 'transparent', priceLineVisible: false, lastValueVisible: hollow } : { upColor: hollow ? 'transparent' : pal.up, downColor: pal.down, borderVisible: true, borderUpColor: pal.up, borderDownColor: pal.down, wickUpColor: pal.up, wickDownColor: pal.down, priceLineVisible: false, lastValueVisible: hollow });
-const lineOpts = (color, width, extra) => Object.assign({ color, lineWidth: width || 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, extra || {});
+const lineOpts = (color, width, extra) => Object.assign({ color, lineWidth: width || 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, extra || {}), mainLineOpts = (color, width) => lineOpts(color, width, { autoscaleInfoProvider: () => null });
 
 export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const cb = callbacks || {};
@@ -78,7 +78,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const applyCanvasBg = () => { const m = bgStyleOf(); safe(() => chart.applyOptions({ grid: gridOpts(pal, LC, m) })); if (containerEl.dataset) { containerEl.dataset.canvasBg = m; containerEl.dataset.chartStyle = chartStyleOf(); } };
   if (containerEl.dataset) { containerEl.dataset.canvasBg = bgStyleOf(); containerEl.dataset.chartStyle = chartStyleOf(); }
   const sCandle = chart.addSeries(LC.CandlestickSeries, candleOpts(pal, true, chartStyleOf() !== 'classic'), 0);
-  const sYellow = chart.addSeries(LC.LineSeries, lineOpts(pal.line1, 1), 0); const sWhite = chart.addSeries(LC.LineSeries, lineOpts(pal.white, 1), 0);
+  const sYellow = chart.addSeries(LC.LineSeries, mainLineOpts(pal.line1, 1), 0); const sWhite = chart.addSeries(LC.LineSeries, mainLineOpts(pal.white, 1), 0);
   const bgPrim = createBgBandsPrimitive({ palette: pal, doc, enabled: false }); const candlePrim = createStyledCandlesPrimitive({ palette: pal, doc, enabled: false }); const bollPrim = createBollCraftPrimitive({ palette: pal, doc, enabled: false });
   const trendPrim = createTrendLinesPrimitive({ palette: pal, doc, enabled: false }); const chanPrim = createChanlunPrimitive({ palette: pal, doc, enabled: false });
   const stPrim = createSupertrendPrimitive({ palette: pal, doc, enabled: false }); const dnPrim = createDongnengPrimitive({ palette: pal, doc, enabled: false });
@@ -152,7 +152,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     const arr = mainPool[poolKey];
     if (arr.length === specs.length) { specs.forEach((sp, i) => { arr[i].applyOptions({ color: sp.color, lineWidth: sp.width || 1, visible: true }); arr[i].setData(lineData(sp.values, kd)); }); return; }
     while (arr.length) safe(() => chart.removeSeries(arr.pop()));
-    specs.forEach((sp) => { const s = chart.addSeries(LC.LineSeries, lineOpts(sp.color, sp.width || 1), 0); s.setData(lineData(sp.values, kd)); arr.push(s); });
+    specs.forEach((sp) => { const s = chart.addSeries(LC.LineSeries, mainLineOpts(sp.color, sp.width || 1), 0); s.setData(lineData(sp.values, kd)); arr.push(s); });
   }
 
   function computeIndicators() {

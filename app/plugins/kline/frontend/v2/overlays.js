@@ -10,7 +10,7 @@ import {
   addLabel, updateLabel, removeLabel, clearCode as clearCodeLabels,
 } from '../labels.js?v=0.9.72';
 import { createCtxMenu, readAuxFlags } from './ctx_menu.js?v=0.9.72';
-import { applyAuxLock, isHelperLineLocked, readAuxLock, setAllAuxLock, toggleAuxBucketLock, toggleSingleLineLock } from './helper_line_drag.js?v=0.9.72';
+import { applyAuxLock, isHelperLineLocked, readAuxLock, setAllAuxLock, toggleSingleLineLock } from './helper_line_drag.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover';
 const DLG_ID = 'klv2-dialog';
@@ -263,11 +263,6 @@ export function createOverlayController(store, dataCache, callbacks) {
       if (act === 'buy' || act === 'sell') { openOrder({ side: act, price: p ? Number(p) : null, tab: act }); return; }
       if (act === 'order_list') { openOrder({ tab: 'list' }); return; }
       if (act === 'cond_pick') { openOrder({ tab: 'cond', price: p ? Number(p) : null, condType: ds.ctype }); return; }
-      if (act === 'alert_drag') {
-        const px = Number(ds.price) > 0 ? Number(ds.price) : (p ? Number(p) : cb.getLastPrice?.());
-        cb.onDragAdjust?.({ mode: 'alert', price: px, pane: ctx.pane || 'candle' });
-        return 'keep_preview';
-      }
       if (act === 'alert_add') {
         const tp = ds.type;
         const ex = tp === 'LINE_BELOW' ? { line: ds.line, dynamic: true } : (tp === 'MA_BELOW' ? { ma: ds.ma, dynamic: true } : { value: Number(ds.price) });
@@ -281,10 +276,6 @@ export function createOverlayController(store, dataCache, callbacks) {
         applyAuxLock(store, setAllAuxLock(s, want));
         toast(want ? '已锁定全部辅助线（防误触）' : '已解锁全部辅助线', 'ok');
         return;
-      }
-      if (act === 'aux_lock_cat') {
-        applyAuxLock(store, toggleAuxBucketLock(s, ds.cat, cb.getHelperLines?.() || []));
-        return 'keep';
       }
       if (act === 'aux_lock_line') {
         const line = { id: ds.lid, kind: ds.lkind };
@@ -308,8 +299,6 @@ export function createOverlayController(store, dataCache, callbacks) {
         toast(info.enteringPure ? '已开启极简纯 K 线模式（隐藏全部辅助线）' : '已恢复交易与辅助线', 'ok');
         return 'keep';
       }
-      if (act === 'draw_tool') { cb.onSelectDrawTool?.(ds.tool); return; }
-      if (act === 'draw_clear') { cb.onClearDrawings?.(); return; }
       if (act === 'watch_grp') {
         const gid = ds.gid; const on = watchSet.has(s.code) && watchGroupOf[s.code] === gid;
         if (on) watchRemove(); else watchAdd(gid, false);
@@ -325,12 +314,6 @@ export function createOverlayController(store, dataCache, callbacks) {
       if (act === 'chip_del') { removeLabel(null, s.code, Number(ds.idx)); renderLabels(); syncLabelsRemote(); return; }
       if (act === 'chip_col') { updateLabel(null, s.code, Number(ds.idx), { color: ds.c }); renderLabels(); syncLabelsRemote(); return 'keep'; }
       if (act === 'chip_shp') { updateLabel(null, s.code, Number(ds.idx), { shape: ds.sh }); renderLabels(); syncLabelsRemote(); return 'keep'; }
-      if (act === 'copy_price' && p) {
-        try { navigator.clipboard?.writeText?.(p); } catch (e) {}
-        toast('已复制价位 ¥' + p, 'ok'); return;
-      }
-      if (act === 'reset') { cb.onResetView?.(); return; }
-      if (act === 'open_settings') { cb.onOpenSettings?.(); return; }
     },
   });
 

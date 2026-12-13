@@ -26,6 +26,10 @@ OWNED_JS_BUDGETS = {
     "chart_candle.js": 598,
     "chart_intraday.js": 550,
     "host.js": 598,
+    "host_chrome.js": 590,
+    "styles.js": 600,
+    "drawer_score.js": 600,
+    "split_info.js": 600,
 }
 
 
@@ -87,9 +91,12 @@ const {{
 const {{ helperLineSpec, paintHelperLines, hitTestPlacedLines, createHelperLinesPrimitive }} = await import('./app/plugins/kline/frontend/v2/overlay_lines.js?v=0.9.72');
 const {{ buildHelperLines }} = await import('./app/plugins/kline/frontend/v2/host_addons.js?v=0.9.72');
 const {{ createOverlayDragController }} = await import('./app/plugins/kline/frontend/v2/overlay_drag.js?v=0.9.72');
-const {{ buildContextMenuTree }} = await import('./app/plugins/kline/frontend/v2/ctx_menu.js?v=0.9.72');
+const {{ buildContextMenuTree, buildLineTagMenuTree }} = await import('./app/plugins/kline/frontend/v2/ctx_menu.js?v=0.9.72');
 const {{ createOverlayController }} = await import('./app/plugins/kline/frontend/v2/overlays.js?v=0.9.72');
 const {{ createAlertsBar }} = await import('./app/plugins/kline/frontend/v2/alerts_bar.js?v=0.9.72');
+const {{ createHostChrome }} = await import('./app/plugins/kline/frontend/v2/host_chrome.js?v=0.9.72');
+const {{ renderHudScoreChip }} = await import('./app/plugins/kline/frontend/v2/drawer_score.js?v=0.9.72');
+const {{ renderBoardStrip }} = await import('./app/plugins/kline/frontend/v2/split_info.js?v=0.9.72');
 const {{ createIntradayChart }} = await import('./app/plugins/kline/frontend/v2/chart_intraday.js?v=0.9.72');
 const {{ createCandleChart }} = await import('./app/plugins/kline/frontend/v2/chart_candle.js?v=0.9.72');
 const {{ defaultSlots }} = await import('./app/plugins/kline/frontend/v2/data_cache.js?v=0.9.72');
@@ -181,10 +188,15 @@ assert.equal(costPlaced.skipPill, false, 'locked cost line must paint canvas pil
 assert.equal(costPlaced.spec.pillText, '🔒 成本 18.10');
 assert.equal(alertPlaced.spec.pillText, '🔒 突破 18.12');
 assert.ok(costPlaced.pillBox && alertPlaced.pillBox, 'pillBox recorded on placed items');
-const hitCostPill = hitTestPlacedLines(placed, costPlaced.pillBox.y + costPlaced.pillBox.h * 0.5, 7, costPlaced.pillBox.x + 5);
-const hitAlertPill = hitTestPlacedLines(placed, alertPlaced.pillBox.y + alertPlaced.pillBox.h * 0.5, 7, alertPlaced.pillBox.x + 5);
-assert.equal(hitCostPill.id, 'cost:paper', 'clicking stacked cost pillBox hits cost:paper accurately');
+const hitCostPill = hitTestPlacedLines(placed, costPlaced.pillBox.y + costPlaced.pillBox.h * 0.5, 7, costPlaced.pillBox.x - 3.5);
+const hitAlertPill = hitTestPlacedLines(placed, alertPlaced.pillBox.y - 3.5, 7, alertPlaced.pillBox.x + 5);
+const hitCostDashOnly = hitTestPlacedLines(placed, costPlaced.y, 7, 120);
+assert.equal(hitCostPill.id, 'cost:paper', 'clicking stacked cost pillBox (±4px pad) hits cost:paper accurately');
+assert.equal(hitCostPill.inPill, true, 'pillBox hit sets inPill: true');
 assert.equal(hitAlertPill.id, 'alert:a1', 'clicking stacked alert pillBox hits alert:a1 accurately');
+assert.equal(hitAlertPill.inPill, true, 'pillBox hit sets inPill: true');
+assert.equal(hitCostDashOnly.id, 'cost:paper');
+assert.equal(hitCostDashOnly.inPill, false, 'horizontal dashed line hit away from pill sets inPill: false');
 
 applyAuxLock(store, setAllAuxLock(store.get(), false));
 
@@ -401,8 +413,10 @@ assert.equal(helperDrag.beginLineDrag('candle', {{ clientY: 180 }}, intraAlertLo
 intraChart.destroy();
 applyAuxLock(store, setAllAuxLock(store.get(), false));
 
-// 4c. K线蜡烛图 (chart_candle.js) 通用辅助线悬停 ns-resize、直拖入口、hitTestHelper 及锁定后 100% 穿透防误触！
+// 4c. K线蜡烛图 (chart_candle.js) 通用辅助线悬停 ns-resize、直拖入口、主图均线截断不压扁 K 线及锁定后 100% 穿透防误触！
 let lcCrosshairCb = null;
+let lastChartOpts = null;
+const addedSeriesLog = [];
 const lcAttachedPrims = [];
 window.LightweightCharts = {{
   LineStyle: {{ SparseDotted: 4, Dashed: 2 }},
@@ -411,47 +425,58 @@ window.LightweightCharts = {{
   LineSeries: 'Line',
   HistogramSeries: 'Histogram',
   createSeriesMarkers: () => ({{ setMarkers() {{}} }}),
-  createChart: () => ({{
-    applyOptions() {{}},
-    resize() {{}},
-    remove() {{}},
-    panes: () => [{{ getHeight: () => 360, setStretchFactor() {{}}, getSeries: () => [] }}],
-    priceScale: () => ({{ applyOptions() {{}}, width: () => 64 }}),
-    timeScale: () => ({{
-      applyOptions() {{}}, width: () => 736,
-      getVisibleLogicalRange: () => ({{ from: 0, to: 10 }}),
-      setVisibleLogicalRange() {{}},
-      subscribeVisibleLogicalRangeChange() {{}},
-      timeToCoordinate: () => 200,
-      coordinateToTime: () => 1700000000,
-      coordinateToLogical: () => 0,
-      logicalToCoordinate: () => 200,
-    }}),
-    subscribeCrosshairMove: (fn) => {{ lcCrosshairCb = fn; }},
-    subscribeClick() {{}},
-    removePane() {{}},
-    removeSeries() {{}},
-    addSeries: () => ({{
+  createChart: (_el, cOpts) => {{
+    lastChartOpts = cOpts;
+    return {{
       applyOptions() {{}},
-      setData() {{}},
-      createPriceLine: () => ({{ applyOptions() {{}} }}),
-      priceToCoordinate: (p) => (20 - Number(p)) * 100,
-      coordinateToPrice: (y) => 20 - Number(y) * 0.01,
-      attachPrimitive: (pr) => {{
-        lcAttachedPrims.push(pr);
-        pr.attached?.({{
-          chart: {{ panes: () => [{{ getHeight: () => 360 }}] }},
-          series: {{ priceToCoordinate: (p) => (20 - Number(p)) * 100 }},
-          requestUpdate: () => {{
-            pr.paneViews?.().forEach((v) => v.renderer?.().draw?.({{
-              useBitmapCoordinateSpace: (fn) => fn({{ context: mockCtx, horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: {{ width: 800, height: 360 }} }}),
-            }}));
+      resize() {{}},
+      remove() {{}},
+      panes: () => [{{ getHeight: () => 360, setStretchFactor() {{}}, getSeries: () => [] }}, {{ getHeight: () => 120, setStretchFactor() {{}}, getSeries: () => [] }}],
+      priceScale: () => ({{ applyOptions() {{}}, width: () => 64 }}),
+      timeScale: () => ({{
+        applyOptions() {{}}, width: () => 736,
+        getVisibleLogicalRange: () => ({{ from: 0, to: 10 }}),
+        setVisibleLogicalRange() {{}},
+        subscribeVisibleLogicalRangeChange() {{}},
+        timeToCoordinate: () => 200,
+        coordinateToTime: () => 1700000000,
+        coordinateToLogical: () => 0,
+        logicalToCoordinate: () => 200,
+      }}),
+      subscribeCrosshairMove: (fn) => {{ lcCrosshairCb = fn; }},
+      subscribeClick() {{}},
+      removePane() {{}},
+      removeSeries() {{}},
+      addSeries: (type, sOpts, paneIdx = 0) => {{
+        const rec = {{ type, opts: Object.assign({{}}, sOpts), paneIdx }};
+        addedSeriesLog.push(rec);
+        return {{
+          applyOptions(nextOpts) {{ Object.assign(rec.opts, nextOpts); }},
+          setData() {{}},
+          createPriceLine: () => ({{ applyOptions() {{}} }}),
+          priceToCoordinate: (p) => (20 - Number(p)) * 100,
+          coordinateToPrice: (y) => 20 - Number(y) * 0.01,
+          attachPrimitive: (pr) => {{
+            lcAttachedPrims.push(pr);
+            pr.attached?.({{
+              chart: {{ panes: () => [{{ getHeight: () => 360 }}] }},
+              series: {{ priceToCoordinate: (p) => (20 - Number(p)) * 100 }},
+              requestUpdate: () => {{
+                pr.paneViews?.().forEach((v) => v.renderer?.().draw?.({{
+                  useBitmapCoordinateSpace: (fn) => fn({{ context: mockCtx, horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: {{ width: 800, height: 360 }} }}),
+                }}));
+              }},
+            }});
           }},
-        }});
+        }};
       }},
-    }}),
-  }}),
+    }};
+  }},
 }};
+store.applySettings({{
+  main: {{ ma: {{ enabled: true, lines: [{{ label: 'MA60', period: 60, color: 'var(--accent)', visible: true }}] }}, boll: {{ enabled: true, period: 20, multiplier: 2 }} }},
+  sub: {{ amount: true, kdj: true }},
+}});
 const cBox = document.createElement('div');
 Object.defineProperty(cBox, 'clientWidth', {{ value: 800 }});
 Object.defineProperty(cBox, 'clientHeight', {{ value: 360 }});
@@ -462,6 +487,12 @@ const cChart = createCandleChart(cBox, store, null, {{
   onHelperLinePointerDown: (_ev, hit) => {{ candleHelperDrags += 1; return hit.kind === 'alert'; }},
 }});
 cChart.setData({{ bars: [{{ t: '20261210', o: 17.8, h: 18.4, l: 17.7, c: 18.0, v: 1000, a: 18000 }}] }}, {{ code: '600519.SH', period: 'd' }});
+assert.deepEqual(lastChartOpts.rightPriceScale.scaleMargins, {{ top: 0.11, bottom: 0.08 }}, 'main pane rightPriceScale uses compact 0.11/0.08 margins');
+const mainLines = addedSeriesLog.filter((s) => s.paneIdx === 0 && s.type === 'Line');
+assert.ok(mainLines.length >= 5, 'sYellow + sWhite + MA + BOLL line series mounted on pane 0');
+assert.ok(mainLines.every((s) => typeof s.opts.autoscaleInfoProvider === 'function' && s.opts.autoscaleInfoProvider() === null), 'all main-pane overlay lines return null from autoscaleInfoProvider so candlesticks never compress');
+const subLines = addedSeriesLog.filter((s) => s.paneIdx >= 1 && s.type === 'Line');
+assert.ok(subLines.length >= 2 && subLines.every((s) => typeof s.opts.autoscaleInfoProvider === 'function' && s.opts.autoscaleInfoProvider(() => ({{ priceRange: {{ minValue: 0, maxValue: 100 }} }}))?.priceRange?.maxValue === 100), 'sub-pane line series keep tightAutoscale untouched');
 const cAlertUnlocked = buildHelperLines({{ state: store.get(), lastAlerts: [{{ dp_id: 'ca1', kind: 'price', op: '>', price: 18.50, enabled: true }}] }});
 cChart.setExtraLines(cAlertUnlocked);
 lcCrosshairCb({{ time: 1700000000, point: {{ x: 250, y: 150 }} }});
@@ -487,28 +518,32 @@ delete window.LightweightCharts;
 applyAuxLock(store, setAllAuxLock(store.get(), false));
 
 // ============================================================================
-// 5. 成本线锁定隐藏 .klv2-cost-handle & 联动预览虚线锁定隐藏 .klv2-drag-strip + 右键 alert_drag
+// 5. 成本线锁定隐藏 .klv2-cost-handle & 联动预览虚线锁定隐藏 .klv2-drag-strip
 // ============================================================================
 let costLockedFlag = false;
+let costTagCtxEvent = null;
 const ovDrag = createOverlayDragController({{
   doc: document, candlePane, intradayPane: null,
   candleChart: linCandleChart, intradayChart: null,
   getState: () => store.get(),
   getLastPrice: () => 18.00,
   isCostLocked: () => costLockedFlag,
+  onCostTagContextMenu: (ev, pane, ci) => {{ costTagCtxEvent = {{ ev, pane, ci }}; }},
   onPreviewLine: (p, s, l) => previews.push([p, s, l]),
   onClearPreview: () => {{}},
 }});
 ovDrag.syncCostHandles({{ price: 18.10, qty: 1000, availableQty: 1000, label: '成本' }}, true);
 assert.equal(ovDrag.hasCostHandle(), true);
-assert.equal(candlePane.querySelector('.klv2-cost-handle').hidden, false);
+const costHandleBtn = candlePane.querySelector('.klv2-cost-handle');
+assert.equal(costHandleBtn.hidden, false);
+assert.ok(costHandleBtn.title.includes('右键标签可锁定'));
 
 // Lock cost line -> syncCostHandles(..., !costLocked) hides floating .klv2-cost-handle & blocks beginCostDragFromLine
 costLockedFlag = true;
 applyAuxLock(store, toggleAuxBucketLock(store.get(), 'cost', [], true));
 ovDrag.syncCostHandles({{ price: 18.10, qty: 1000, availableQty: 1000, label: '成本' }}, !costLockedFlag);
 assert.equal(ovDrag.hasCostHandle(), false, 'locked cost line hides floating DOM handle so canvas draws 🔒 成本 pill');
-assert.equal(candlePane.querySelector('.klv2-cost-handle').hidden, true);
+assert.equal(costHandleBtn.hidden, true);
 assert.equal(ovDrag.beginCostDragFromLine('candle', {{ clientY: 190 }}), false, 'locked cost line blocks drag');
 
 // Linked order drawer preview strip: visible when order unlocked, hidden when order locked!
@@ -522,57 +557,94 @@ applyAuxLock(store, setAllAuxLock(store.get(), false));
 ovDrag.reposition();
 assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, false, 'unlocking order restores .klv2-drag-strip handle');
 ovDrag.clearLinkedPreview(false);
+costLockedFlag = false;
+ovDrag.syncCostHandles({{ price: 18.10, qty: 1000, availableQty: 1000, label: '成本' }}, true);
 
 // ============================================================================
-// 6. 三处锁定/解锁 UI 入口联调（右键单线置顶组 + 右键交易与辅助线子菜单 + 顶栏 alerts_bar 浮层）
+// 6. V10 标签右键专属锁定菜单 vs 画布精简 3 分组右键菜单 vs 均线预警标签命中 vs 紧凑 2 行 HUD
 // ============================================================================
-let dragAdjustArgs = null;
+let menuPreviewSet = 0;
+let menuPreviewCleared = 0;
+let canceledOid = null;
+let canceledCid = null;
 const ovStage = document.createElement('div');
 document.body.appendChild(ovStage);
 const ovCtl = createOverlayController(store, null, {{
   getLastPrice: () => 18.00,
   getHelperLines: () => sampleLines,
-  onDragAdjust: (o) => {{ dragAdjustArgs = o; }},
+  onPreviewLine: () => {{ menuPreviewSet += 1; }},
+  onClearPreview: () => {{ menuPreviewCleared += 1; }},
+  onCancelOrder: (oid) => {{ canceledOid = oid; }},
+  onCancelCond: (cid) => {{ canceledCid = cid; }},
 }});
 ovCtl.mount(ovStage);
 
-// Entry 1: Right-click directly on alert line -> top group '当前辅助线 · 突破 18.50'
-const hitAlertForMenu = {{ id: 'alert:a1', kind: 'alert', price: 18.50, cleanLabel: '突破 18.50', raw: {{ id: 'alert:a1', kind: 'alert', dp_id: 'a1', label: '突破 18.50' }} }};
-ovCtl.openContextMenu({{ clientX: 220, clientY: 180 }}, {{ price: 18.50, pane: 'candle', period: 'd', hitLine: hitAlertForMenu }});
+// 6a. Right-click directly on helper line's PILL TAG (inPill: true) -> opens buildLineTagMenuTree, clears preview line!
+const hitAlertTag = {{ id: 'alert:a1', kind: 'alert', price: 18.50, cleanLabel: '突破 18.50', inPill: true, raw: {{ id: 'alert:a1', kind: 'alert', dp_id: 'a1', label: '突破 18.50' }} }};
+menuPreviewSet = 0; menuPreviewCleared = 0;
+ovCtl.openContextMenu({{ clientX: 560, clientY: 150 }}, {{ price: 18.50, pane: 'candle', period: 'd', hitLine: hitAlertTag }});
 const ctxRoot = document.getElementById('klv2-ctxmenu');
 assert.ok(ctxRoot && !ctxRoot.hidden);
-const firstGrp = ctxRoot.querySelector('.klv2-ctx-grp');
-assert.equal(firstGrp.textContent, '当前辅助线 · 突破 18.50');
+assert.equal(menuPreviewSet, 0, 'right-clicking a tag must NOT spawn virtual price preview line');
+assert.ok(menuPreviewCleared >= 1);
+assert.equal(ctxRoot.querySelector('.klv2-ctx-hd b').textContent, '预警标签 · 突破 18.50');
+assert.equal(ctxRoot.querySelector('[data-sub="trade"]'), null, 'tag menu must not mix normal K-line trade items');
 const lockLineItem = ctxRoot.querySelector('[data-act="aux_lock_line"]');
 assert.ok(lockLineItem.textContent.includes('🔒 锁定此线'));
 assert.ok(ctxRoot.querySelector('[data-act="alert_del"]').textContent.includes('删除此预警'));
 lockLineItem.click();
-assert.equal(isHelperLineLocked(store.get(), sampleLines[0]), true, 'clicking 锁定此线 locks alert:a1');
+assert.equal(isHelperLineLocked(store.get(), sampleLines[0]), true, 'clicking 锁定此线 in tag menu locks alert:a1');
 
-// Re-open on locked alert:a1 -> shows '🔓 解锁此线（允许拖动）'
-ovCtl.openContextMenu({{ clientX: 220, clientY: 180 }}, {{ price: 18.50, pane: 'candle', period: 'd', hitLine: hitAlertForMenu }});
+// Re-open on locked alert:a1 pill tag -> shows '🔓 解锁此线（允许拖动）'
+ovCtl.openContextMenu({{ clientX: 560, clientY: 150 }}, {{ price: 18.50, pane: 'candle', period: 'd', hitLine: hitAlertTag }});
 const unlockLineItem = ctxRoot.querySelector('[data-act="aux_lock_line"]');
 assert.ok(unlockLineItem.textContent.includes('🔓 解锁此线'));
 unlockLineItem.click();
 assert.equal(isHelperLineLocked(store.get(), sampleLines[0]), false, 'clicking 解锁此线 unlocks alert:a1');
 
-// Entry 2 & alert_drag: Check buildContextMenuTree '交易与辅助线' lock items + '↕ 拖动微调设预警…'
-const tree = buildContextMenuTree({{ state: store.get(), price: 18.35, period: 'd', lastPrice: 18.00, alerts: liveAlerts }});
-const alertSub = tree.items.find((x) => x.id === 'alert');
-assert.ok(alertSub.children.some((c) => c.act === 'alert_drag'), '设价格预警 submenu includes alert_drag');
-const auxSub = tree.items.find((x) => x.id === 'aux');
-assert.equal(auxSub.children[0].act, 'aux_lock_all');
-assert.equal(auxSub.children[1].id, 'aux_lock_cat');
-assert.equal(auxSub.children[1].children.length, 4);
+// Order & Condition pill tag menus expose order_cancel_line / cond_cancel_line
+const ordTagTree = buildLineTagMenuTree({{ state: store.get(), hitLine: {{ id: 'ord:o1', kind: 'order', cleanLabel: '委买 17.80', inPill: true, raw: {{ order_id: 'o1' }} }} }});
+assert.equal(ordTagTree.header.name, '挂单标签 · 委买 17.80');
+assert.ok(ordTagTree.items.some((x) => x.act === 'order_cancel_line' && x.data.oid === 'o1'));
+const condTagTree = buildLineTagMenuTree({{ state: store.get(), hitLine: {{ id: 'cond:c1', kind: 'tpsl', cleanLabel: '止损 17.50', inPill: true, raw: {{ cond_id: 'c1' }} }} }});
+assert.equal(condTagTree.header.name, '条件单标签 · 止损 17.50');
+assert.ok(condTagTree.items.some((x) => x.act === 'cond_cancel_line' && x.data.cid === 'c1'));
 
-// Trigger alert_drag via context menu DOM -> routes to overlayDrag.startDragAdjust
-ovCtl.openContextMenu({{ clientX: 220, clientY: 180 }}, {{ price: 18.35, pane: 'candle', period: 'd' }});
-ctxRoot.querySelector('[data-sub="alert"]').click();
-const alertFlyout = document.querySelector('.klv2-ctx-flyout');
-alertFlyout.querySelector('[data-act="alert_drag"]').click();
-assert.deepEqual(dragAdjustArgs, {{ mode: 'alert', price: 18.35, pane: 'candle' }});
+// 6b. Right-click on .klv2-cost-handle DOM capsule -> routes via onCostTagContextMenu -> opens '成本标签 · 成本 18.10' lock menu!
+const costCtxEv = new dom.window.MouseEvent('contextmenu', {{ bubbles: true, cancelable: true, clientX: 540, clientY: 190 }});
+costHandleBtn.dispatchEvent(costCtxEv);
+assert.equal(costCtxEv.defaultPrevented, true);
+assert.ok(costTagCtxEvent && costTagCtxEvent.pane === 'candle' && costTagCtxEvent.ci.price === 18.10);
+const costLb = (costTagCtxEvent.ci.label || '成本') + ' ' + Number(costTagCtxEvent.ci.price).toFixed(2);
+ovCtl.openContextMenu(costTagCtxEvent.ev, {{
+  price: costTagCtxEvent.ci.price, pane: costTagCtxEvent.pane,
+  hitLine: {{ id: 'cost:paper', kind: 'cost', price: costTagCtxEvent.ci.price, cleanLabel: costLb, pillText: costLb, inPill: true, raw: {{ id: 'cost:paper', kind: 'cost', price: costTagCtxEvent.ci.price, label: costLb }} }},
+}});
+assert.equal(ctxRoot.querySelector('.klv2-ctx-hd b').textContent, '成本标签 · 成本 18.10');
+ctxRoot.querySelector('[data-act="aux_lock_line"]').click();
+assert.equal(isHelperLineLocked(store.get(), sampleLines[2]), true, 'cost handle right-click locks cost:paper');
+applyAuxLock(store, setAllAuxLock(store.get(), false));
 
-// Entry 3: Top-bar alerts_bar.js popover header '🔒 锁定' checkbox & per-row '🔒/🔓' button
+// 6c. Right-click on horizontal dashed line (inPill: false) or blank canvas -> opens clean 3-group K-line context menu WITHOUT lock clutter!
+const hitAlertDashOnly = {{ id: 'alert:a1', kind: 'alert', price: 18.50, cleanLabel: '突破 18.50', inPill: false, raw: {{ id: 'alert:a1', kind: 'alert', dp_id: 'a1' }} }};
+menuPreviewSet = 0;
+ovCtl.openContextMenu({{ clientX: 220, clientY: 150 }}, {{ price: 18.50, pane: 'candle', period: 'd', hitLine: hitAlertDashOnly }});
+assert.equal(menuPreviewSet, 1, 'canvas/dashed-line right-click sets normal price reference preview line');
+const grpTitles = [...ctxRoot.querySelectorAll('.klv2-ctx-grp')].map((el) => el.textContent);
+assert.deepEqual(grpTitles, ['交易与预警', '自选与标签', '交易与辅助线']);
+assert.equal(ctxRoot.querySelector('[data-act="aux_lock_line"]'), null, 'inPill:false must NOT show tag lock menu');
+assert.ok(ctxRoot.querySelector('[data-sub="label"]'), '本票标签 moved directly under 自选与标签');
+assert.equal(ctxRoot.querySelector('[data-sub="draw"]'), null, 'redundant draw submenu removed');
+assert.equal(ctxRoot.querySelector('[data-act="draw_clear"]'), null);
+assert.equal(ctxRoot.querySelector('[data-act="copy_price"]'), null);
+assert.equal(ctxRoot.querySelector('[data-act="reset"]'), null);
+assert.equal(ctxRoot.querySelector('[data-act="open_settings"]'), null);
+const cleanTree = buildContextMenuTree({{ state: store.get(), price: 18.35, period: 'd', lastPrice: 18.00, alerts: liveAlerts, hitLine: hitAlertTag }});
+const auxSub = cleanTree.items.find((x) => x.id === 'aux');
+assert.equal(auxSub.children.some((c) => c.act === 'aux_lock_all' || c.id === 'aux_lock_cat'), false, 'lock items completely removed from aux submenu');
+assert.equal(cleanTree.items.find((x) => x.id === 'alert').children.some((c) => c.act === 'alert_drag'), false, 'alert_drag removed');
+
+// 6d. Top-bar alerts_bar.js: V9 lock clutter removed + dynamic MA alert micro-tag hitTestMaTag -> tag menu
 const headEl = document.createElement('div');
 const watchBtn = document.createElement('button');
 headEl.appendChild(watchBtn);
@@ -580,28 +652,67 @@ document.body.appendChild(headEl);
 const alertsBar = createAlertsBar(store, {{ root: headEl, els: {{ head: headEl, watchBtn }} }}, null, {{ doc: document }});
 alertsBar.setAlerts([
   {{ dp_id: 'a1', kind: 'price', op: '>', price: 18.50, enabled: true }},
-  {{ dp_id: 'a2', kind: 'price', op: '<', price: 17.20, enabled: true }},
+  {{ dp_id: 'ma_w1', kind: 'line', raw_kind: 'LINE_BELOW', line: 'white', op: '<', enabled: true }},
 ]);
+alertsBar.setCandleContext([{{ time: 1700000000, close: 18.20, white: 18.00 }}], {{ white: [18.00] }});
 headEl.querySelector('.klv2-alert-pill').click();
 const alertPop = document.querySelector('.klv2-alert-pop');
 assert.ok(alertPop && !alertPop.hidden);
-const catCb = alertPop.querySelector('[data-ap-lock-cat]');
-assert.ok(catCb && !catCb.checked);
-// Lock single alert a1 via row button
-const rowLockBtn = alertPop.querySelector('[data-ap-lock="a1"]');
-assert.equal(rowLockBtn.textContent, '🔓');
-rowLockBtn.click();
-assert.equal(isHelperLineLocked(store.get(), sampleLines[0]), true);
-assert.equal(isHelperLineLocked(store.get(), sampleLines[1]), false);
-assert.equal(alertPop.querySelector('[data-ap-lock="a1"]').textContent, '🔒');
-// Toggle header category lock ON -> locks all alerts; toggle OFF -> unlocks all alerts
-const catCb2 = alertPop.querySelector('[data-ap-lock-cat]');
-catCb2.click();
-assert.equal(isHelperLineLocked(store.get(), sampleLines[1]), true);
-const catCb3 = alertPop.querySelector('[data-ap-lock-cat]');
-catCb3.click();
-assert.equal(isHelperLineLocked(store.get(), sampleLines[0]), false);
-assert.equal(isHelperLineLocked(store.get(), sampleLines[1]), false);
+assert.equal(alertPop.querySelector('[data-ap-lock-cat]'), null, 'alerts popover header must NOT have lock checkbox');
+assert.equal(alertPop.querySelector('[data-ap-lock]'), null, 'alerts popover rows must NOT have lock buttons');
+assert.ok(alertPop.querySelector('[data-ap-master]') && alertPop.querySelector('[data-ap-del="a1"]'));
+
+const maPrim = alertsBar.getMaPrimitive();
+maPrim.attached({{
+  chart: {{ timeScale: () => ({{ timeToCoordinate: () => 420 }}) }},
+  series: {{ priceToCoordinate: () => 200 }},
+  requestUpdate: () => {{}},
+}});
+maPrim.paneViews()[0].renderer().draw({{
+  useBitmapCoordinateSpace: (fn) => fn({{ context: mockCtx, horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: {{ width: 800, height: 360 }} }}),
+}});
+const boxes = maPrim.getState()._tagBoxes;
+assert.equal(boxes.length, 1);
+const hitMa = alertsBar.hitTestMaTag(boxes[0].x + 4, boxes[0].y + 4);
+assert.ok(hitMa && hitMa.inPill === true && hitMa.dynamicNoDrag === true && hitMa.raw.dp_id === 'ma_w1');
+ovCtl.openContextMenu({{ clientX: 440, clientY: 200 }}, {{ price: 18.00, pane: 'candle', period: 'd', hitLine: hitMa }});
+assert.ok(ctxRoot.querySelector('.klv2-ctx-hd b').textContent.startsWith('预警标签 · 跌破白线'));
+assert.ok(ctxRoot.innerHTML.includes('动态均线预警（自动跟随均线）'));
+assert.ok(ctxRoot.querySelector('[data-act="aux_lock_all"]'));
+assert.ok(ctxRoot.querySelector('[data-act="alert_del"]'));
+alertsBar.setMasterVisible(false);
+maPrim.paneViews()[0].renderer().draw({{
+  useBitmapCoordinateSpace: (fn) => fn({{ context: mockCtx, horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: {{ width: 800, height: 360 }} }}),
+}});
+assert.equal(alertsBar.hitTestMaTag(boxes[0].x + 4, boxes[0].y + 4), null, 'disabled MA alert clears _tagBoxes');
+
+// 6e. Compact 2-row .klv2-hud-row layout + deduplicated renderHudScoreChip + standard maxConc=2
+const hostMount = document.createElement('div');
+document.body.appendChild(hostMount);
+const chrome = createHostChrome(store, null, {{ doc: document, embedded: true, container: hostMount }});
+const hudRows = chrome.els.candleHud.querySelectorAll('.klv2-hud-row');
+assert.equal(hudRows.length, 2, 'candleHud wraps items into 2 compact .klv2-hud-row rows');
+assert.ok(hudRows[0].classList.contains('is-top') && hudRows[0].contains(chrome.els.candleHudLine1) && hudRows[0].contains(chrome.els.candleHudLine2));
+assert.ok(hudRows[1].classList.contains('is-meta') && hudRows[1].contains(chrome.els.candleHudScore) && hudRows[1].contains(chrome.els.candleBoards));
+
+await renderHudScoreChip(chrome.els.candleHudScore, '600519.SH', {{
+  getScore: async () => ({{
+    hit: ['600519', 2, [], ['板块核心'], '', 78.5, 'A', 85.0, 3, 'core'],
+    card: {{ sector_name: '酿酒行业', sector_code: '880471', sector_mainline_grade: 'A' }},
+  }}),
+}});
+assert.equal(chrome.els.candleHudScore.hidden, false);
+assert.ok(chrome.els.candleHudScore.textContent.includes('78.5') && chrome.els.candleHudScore.textContent.includes('2波鱼身'));
+assert.equal(chrome.els.candleHudScore.textContent.includes('酿酒行业'), false, 'HUD score chip drops duplicate sectorName#rank next to candleBoards');
+
+renderBoardStrip(chrome.els.candleBoards, {{
+  industry_detail: [{{ name: '酿酒行业', code: '880471' }}],
+  concept_detail: [{{ name: 'C1', code: '1' }}, {{ name: 'C2', code: '2' }}, {{ name: 'C3', code: '3' }}, {{ name: 'C4', code: '4' }}],
+}}, null, 'standard');
+assert.ok(chrome.els.candleBoards.innerHTML.includes('C1') && chrome.els.candleBoards.innerHTML.includes('C2'));
+assert.equal(chrome.els.candleBoards.innerHTML.includes('>C3<'), false, 'standard density caps unexpanded concepts at 2');
+assert.ok(chrome.els.candleBoards.innerHTML.includes('+2'), 'shows +2 overflow chip for remaining concepts');
+chrome.destroy();
 
 alertsBar.destroy();
 ovCtl.destroy();
@@ -611,7 +722,8 @@ console.log('V9_LINE_DRAG_LOCK_OK');
 """.strip()
 
     proc = subprocess.run(
-        [node, "--input-type=module", "-e", script],
+        [node, "--input-type=module", "-"],
+        input=script,
         cwd=str(ROOT),
         capture_output=True,
         text=True,

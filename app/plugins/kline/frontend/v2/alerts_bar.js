@@ -5,7 +5,6 @@
 
 import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { calcMA } from './indicators_calc.js?v=0.9.72';
-import { applyAuxLock, isHelperLineLocked, readAuxLock, toggleAuxBucketLock, toggleSingleLineLock } from './helper_line_drag.js?v=0.9.72';
 
 const STYLE_ID = 'klv2-alerts-css';
 const POP_CLS = 'klv2-alert-pop';
@@ -44,12 +43,10 @@ const ALERTS_CSS = `
 .klv2-ap-dist{font-family:var(--font-num);color:var(--warn-ink);}
 .klv2-ap-dist.is-up{color:var(--up);}
 .klv2-ap-dist.is-down{color:var(--down);}
-.klv2-ap-lock{border:none;background:transparent;color:var(--dim);font-size:12px;cursor:pointer;padding:2px 4px;border-radius:var(--r-base-sm);transition:color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard);}
-.klv2-ap-lock:hover,.klv2-ap-lock.is-locked{color:var(--warn-ink);background:var(--warn-bg);}
-.klv2-ap-lock:focus-visible,.klv2-ap-del:focus-visible{outline:1px solid var(--warn);outline-offset:1px;}
-.klv2-ap-lock:active,.klv2-ap-del:active{transform:scale(.94);}
 .klv2-ap-del{border:none;background:transparent;color:var(--dim);font-size:12px;cursor:pointer;padding:2px 4px;border-radius:var(--r-base-sm);}
 .klv2-ap-del:hover{color:var(--danger);background:var(--danger-bg);}
+.klv2-ap-del:focus-visible{outline:1px solid var(--warn);outline-offset:1px;}
+.klv2-ap-del:active{transform:scale(.94);}
 .klv2-ap-empty{padding:20px 12px;text-align:center;color:var(--dim);font-size:12px;}
 `;
 
@@ -115,63 +112,69 @@ export function computeMaAlertPoints(alerts, bars, ind) {
   return out;
 }
 
-/** 轻量 LC Primitive：在对应白线/黄线/MA 最新 K 线处绘制均线预警微标记与连点。 */
+/** 轻量 LC Primitive：在对应白线/黄线/MA 最新 K 线处绘制均线预警微标记与连点，并支持标签药丸命中测试。 */
 export function createMaAlertPrimitive(opts) {
   const S = Object.assign({
-    chart: null, series: null, requestUpdate: null, palette: null, doc: null, enabled: true, points: [],
+    chart: null, series: null, requestUpdate: null, palette: null, doc: null, enabled: true, points: [], _tagBoxes: [],
   }, opts || {});
   const view = {
     zOrder: () => 'top',
     renderer: () => ({
       draw: (target) => {
-        if (!S.chart || !S.series || !S.enabled || !Array.isArray(S.points) || !S.points.length) return;
+        if (!S.enabled || !Array.isArray(S.points) || !S.points.length || !S.chart || !S.series) {
+          S._tagBoxes = [];
+          return;
+        }
         const ts = S.chart.timeScale();
-        if (!ts) return;
+        if (!ts) { S._tagBoxes = []; return; }
         const pal = S.palette || readPalette(S.doc);
         target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize }) => {
           ctx.save();
           ctx.font = `600 ${Math.max(10, Math.round(10.5 * vr))}px var(--font-ui), sans-serif`;
           ctx.textBaseline = 'middle';
           const usedY = [];
+          const boxes = [];
+          const hrSafe = hr || 1, vrSafe = vr || 1;
           S.points.forEach((pt) => {
             const x0 = ts.timeToCoordinate(pt.time);
             const y0 = S.series.priceToCoordinate(pt.price);
             if (x0 == null || y0 == null) return;
-            const cx = Math.round(x0 * hr);
-            const cy = Math.round(y0 * vr);
+            const cx = Math.round(x0 * hrSafe);
+            const cy = Math.round(y0 * vrSafe);
             const col = pt.tone === 'warn' ? pal.warn : (pt.tone === 'white' ? pal.white : pal.accent);
             // Outer halo ring
             withCanvasAlpha(ctx, 0.28, () => {
               ctx.fillStyle = col;
               ctx.beginPath();
-              ctx.arc(cx, cy, Math.max(4, 6 * hr), 0, Math.PI * 2);
+              ctx.arc(cx, cy, Math.max(4, 6 * hrSafe), 0, Math.PI * 2);
               ctx.fill();
             });
             // Core dot
             ctx.fillStyle = col;
             ctx.beginPath();
-            ctx.arc(cx, cy, Math.max(2.5, 3.2 * hr), 0, Math.PI * 2);
+            ctx.arc(cx, cy, Math.max(2.5, 3.2 * hrSafe), 0, Math.PI * 2);
             ctx.fill();
             // Connector line to micro-tag on right
             let ly = cy;
-            const minGap = Math.round(16 * vr);
+            const minGap = Math.round(16 * vrSafe);
             for (let k = 0; k < usedY.length; k += 1) {
               if (Math.abs(ly - usedY[k]) < minGap) ly = usedY[k] - minGap;
             }
             usedY.push(ly);
-            const tagX = Math.min(bitmapSize.width - Math.round(78 * hr), cx + Math.round(12 * hr));
+            const tagX = Math.min(bitmapSize.width - Math.round(78 * hrSafe), cx + Math.round(12 * hrSafe));
             withCanvasAlpha(ctx, 0.75, () => {
               ctx.strokeStyle = col;
-              ctx.lineWidth = Math.max(1, Math.round(hr));
+              ctx.lineWidth = Math.max(1, Math.round(hrSafe));
               ctx.beginPath();
-              ctx.moveTo(cx + Math.round(4 * hr), cy);
+              ctx.moveTo(cx + Math.round(4 * hrSafe), cy);
               ctx.lineTo(tagX, ly);
               ctx.stroke();
             });
             const txt = pt.label + (pt.distPct != null ? (' ' + (pt.distPct >= 0 ? '+' : '') + pt.distPct.toFixed(1) + '%') : '');
             const tw = ctx.measureText(txt).width;
-            const padX = Math.round(5 * hr);
-            const th = Math.round(15 * vr);
+            const padX = Math.round(5 * hrSafe);
+            const th = Math.round(15 * vrSafe);
+            boxes.push({ dp_id: pt.dp_id, label: txt, price: pt.price, x: tagX / hrSafe, y: (ly - th / 2) / vrSafe, w: (tw + padX * 2) / hrSafe, h: th / vrSafe });
             withCanvasAlpha(ctx, 0.85, () => {
               ctx.fillStyle = pal.card || pal.bg;
               ctx.fillRect(tagX, ly - th / 2, tw + padX * 2, th);
@@ -183,6 +186,7 @@ export function createMaAlertPrimitive(opts) {
             ctx.fillStyle = col;
             ctx.fillText(txt, tagX + padX, ly);
           });
+          S._tagBoxes = boxes;
           ctx.restore();
         });
       },
@@ -190,10 +194,30 @@ export function createMaAlertPrimitive(opts) {
   };
   return {
     attached(p) { S.chart = p.chart; S.series = p.series; S.requestUpdate = p.requestUpdate; },
-    detached() { S.chart = null; S.series = null; S.requestUpdate = null; },
+    detached() { S.chart = null; S.series = null; S.requestUpdate = null; S._tagBoxes = []; },
     paneViews: () => [view],
-    update(next) { if (next && typeof next === 'object') Object.assign(S, next); if (S.requestUpdate) { try { S.requestUpdate(); } catch (e) {} } },
+    update(next) {
+      if (next && typeof next === 'object') Object.assign(S, next);
+      if (!S.enabled || !Array.isArray(S.points) || !S.points.length) S._tagBoxes = [];
+      if (S.requestUpdate) { try { S.requestUpdate(); } catch (e) {} }
+    },
     setPalette(pal) { S.palette = pal || null; if (S.requestUpdate) { try { S.requestUpdate(); } catch (e) {} } },
+    hitTestTag(xCss, yCss, pad = 4) {
+      if (xCss == null || yCss == null || !Number.isFinite(xCss) || !Number.isFinite(yCss) || !S.enabled || !Array.isArray(S._tagBoxes) || !S._tagBoxes.length) return null;
+      let best = null; let bestD = Infinity;
+      for (let i = 0; i < S._tagBoxes.length; i += 1) {
+        const b = S._tagBoxes[i];
+        if (xCss >= b.x - pad && xCss <= b.x + b.w + pad && yCss >= b.y - pad && yCss <= b.y + b.h + pad) {
+          const d = Math.abs((b.y + b.h * 0.5) - yCss);
+          if (d < bestD) { best = b; bestD = d; }
+        }
+      }
+      return best ? {
+        id: 'ma_alert:' + best.dp_id, kind: 'alert', price: best.price,
+        cleanLabel: best.label, pillText: best.label, inPill: true, dynamicNoDrag: true,
+        raw: { dp_id: best.dp_id, kind: 'alert', label: best.label },
+      } : null;
+    },
     getState: () => S,
   };
 }
@@ -221,6 +245,7 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
       toggleAlertVisible: (id) => { const k = String(id || ''); if (hiddenIds.has(k)) hiddenIds.delete(k); else hiddenIds.add(k); o.onVisibilityChange?.(); },
       setAlerts: (list) => { alerts = Array.isArray(list) ? list : []; },
       setCandleContext: (bars, ind) => { lastBars = Array.isArray(bars) ? bars : []; lastInd = ind || null; maPrim.update({ points: computeMaAlertPoints(alerts, lastBars, lastInd) }); },
+      hitTestMaTag: (x, y) => maPrim.hitTestTag(x, y),
       applyTheme: () => {},
       close: () => {},
       isOpen: () => false,
@@ -278,8 +303,6 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
 
   function renderPop() {
     const el = ensurePop();
-    const st = store && typeof store.get === 'function' ? store.get() : null;
-    const lock = readAuxLock(st), catLocked = Boolean(lock.all || lock.alert);
     const maPts = computeMaAlertPoints(alerts, lastBars, lastInd);
     const maById = Object.create(null);
     maPts.forEach((p) => { if (p.dp_id) maById[String(p.dp_id)] = p; });
@@ -288,7 +311,6 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
       const isLine = a.kind === 'line';
       const mp = maById[id] || null;
       const vis = isPriceLineVisible(id);
-      const rowLocked = !isLine && id ? isHelperLineLocked(st, { id: 'alert:' + id, kind: 'alert' }) : false;
       const dist = a.dist_pct != null ? a.dist_pct : (mp ? mp.distPct : null);
       const distStr = fmtDist(dist);
       const distCls = dist == null ? '' : (dist >= 0 ? ' is-up' : ' is-down');
@@ -305,21 +327,16 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
       const swHtml = !isLine
         ? `<label class="klv2-ap-sw" title="显示/隐藏该条价格预警线"><input type="checkbox" data-ap-item="${esc(id)}"${vis ? ' checked' : ''}></label>`
         : '';
-      const lockBtnHtml = (!isLine && id)
-        ? `<button type="button" class="klv2-ap-lock${rowLocked ? ' is-locked' : ''}" data-ap-lock="${esc(id)}" aria-pressed="${rowLocked ? 'true' : 'false'}" title="${rowLocked ? '已锁定（点此解锁允许拖动）' : '未锁定（点此锁定防误触）'}">${rowLocked ? '🔒' : '🔓'}</button>`
-        : '';
       return `<div class="klv2-ap-row${a.enabled === false ? ' is-off' : ''}">`
         + swHtml
         + `<div class="klv2-ap-main"><div class="klv2-ap-top"><span class="klv2-ap-tag${isLine ? ' is-ma' : ''}">${isLine ? '均线' : '价格'}</span><span>${esc(title)}</span></div>`
         + `<div class="klv2-ap-sub">${subParts.join('')}</div></div>`
-        + lockBtnHtml
         + (id ? `<button type="button" class="klv2-ap-del" data-ap-del="${esc(id)}" title="删除预警">✕</button>` : '')
         + `</div>`;
     }).join('') : '<div class="klv2-ap-empty">当前标的暂无预警，可在 K 线右键快速设置</div>';
 
     el.innerHTML = `<div class="klv2-ap-hd"><span class="klv2-ap-title">本票预警 (${alerts.length})</span>`
       + `<div class="klv2-ap-hd-r"><label class="klv2-ap-sw" title="总开关：显示/隐藏全部预警线"><input type="checkbox" data-ap-master="1"${masterVisible ? ' checked' : ''}><span>画线</span></label>`
-      + `<label class="klv2-ap-sw" title="锁定/解锁全部价格预警线（防误触拖动）"><input type="checkbox" data-ap-lock-cat="1"${catLocked ? ' checked' : ''}><span>🔒 锁定</span></label>`
       + `<button type="button" class="klv2-mini-btn" data-ap-close="1">✕</button></div></div>`
       + `<div class="klv2-ap-list">${rowsHtml}</div>`;
   }
@@ -342,11 +359,6 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
   pillBtn.addEventListener('click', onPillClick);
   cleanups.push(() => pillBtn.removeEventListener('click', onPillClick));
 
-  const priceAlertLines = () => alerts.filter((a) => a && a.kind === 'price' && a.dp_id).map((a) => ({ id: 'alert:' + a.dp_id, kind: 'alert' }));
-  if (store && typeof store.on === 'function') {
-    cleanups.push(store.on('settings', () => { if (isOpen()) renderPop(); }));
-  }
-
   const onDocClick = (ev) => {
     const t = ev.target;
     if (!popEl || popEl.hidden) return;
@@ -356,24 +368,6 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
         masterVisible = !!mCb.checked;
         updateMaPrim();
         renderPop();
-        o.onVisibilityChange?.();
-        return;
-      }
-      const lCat = t.closest?.('[data-ap-lock-cat]');
-      if (lCat) {
-        if (store?.applySettings) applyAuxLock(store, toggleAuxBucketLock(store.get(), 'alert', priceAlertLines(), !!lCat.checked));
-        renderPop();
-        o.onLockChange?.(!!lCat.checked, 'cat');
-        o.onVisibilityChange?.();
-        return;
-      }
-      const lBtn = t.closest?.('[data-ap-lock]');
-      if (lBtn) {
-        const dpId = lBtn.dataset.apLock, lineObj = { id: 'alert:' + dpId, kind: 'alert' };
-        if (store?.applySettings) applyAuxLock(store, toggleSingleLineLock(store.get(), lineObj, priceAlertLines()));
-        const nowL = isHelperLineLocked(store?.get?.(), lineObj);
-        renderPop();
-        o.onLockChange?.(nowL, dpId);
         o.onVisibilityChange?.();
         return;
       }
@@ -403,6 +397,7 @@ export function createAlertsBar(store, chrome, candleChart, opts) {
     toggleAlertVisible(id) { const k = String(id || ''); if (hiddenIds.has(k)) hiddenIds.delete(k); else hiddenIds.add(k); if (isOpen()) renderPop(); o.onVisibilityChange?.(); },
     setAlerts(list) { alerts = Array.isArray(list) ? list : []; syncPill(); updateMaPrim(); if (isOpen()) renderPop(); },
     setCandleContext(bars, ind) { lastBars = Array.isArray(bars) ? bars : []; lastInd = ind || null; updateMaPrim(); if (isOpen()) renderPop(); },
+    hitTestMaTag: (x, y) => maPrim.hitTestTag(x, y),
     applyTheme() { maPrim.setPalette(readPalette(doc)); },
     close,
     isOpen,

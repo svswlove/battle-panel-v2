@@ -56,7 +56,7 @@ function stealthBadgeHtml(b) {
   return `<span class="klv2-tag bad" title="${esc(sTip)}">5m暗中派发</span>`;
 }
 
-/** 渲染画布左上角所属板块/概念与信息密度条（minimal=隐藏 / standard=实跟+行业+3概念 / rich=实跟+行业+8概念+体检高亮）。 */
+/** 渲染画布左上角所属板块/概念与信息密度条（minimal=隐藏 / standard=实跟+行业+2概念 / rich=实跟+行业+8概念+体检高亮）。 */
 export function renderBoardStrip(el, boards, scoreModel, density, opts) {
   if (!el) return;
   const dens = density || 'standard';
@@ -66,7 +66,7 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
   const ind3 = normalizeBoardItems(b.industry3_detail, b.industry3);
   const conc = normalizeBoardItems(b.concept_detail, b.concepts);
   const expanded = el.dataset.expanded === '1';
-  const maxConc = expanded ? conc.length : (dens === 'rich' ? 8 : 3);
+  const maxConc = expanded ? conc.length : (dens === 'rich' ? 8 : 2);
   const chips = [];
   const tcTop = trueClusterChipHtml(b);
   if (tcTop) chips.push(tcTop);
@@ -100,7 +100,7 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
   if (conc.length > maxConc) {
     const allNames = conc.map((x) => x.name).join(' · ');
     chips.push(`<button type="button" class="klv2-bchip" data-bmore="1" title="${esc(allNames)}">+${conc.length - maxConc}</button>`);
-  } else if (expanded && conc.length > (dens === 'rich' ? 8 : 3)) {
+  } else if (expanded && conc.length > (dens === 'rich' ? 8 : 2)) {
     chips.push('<button type="button" class="klv2-bchip" data-bmore="1">收起</button>');
   }
   if (dens === 'rich' && scoreModel && Array.isArray(scoreModel.tags)) {

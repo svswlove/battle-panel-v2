@@ -224,10 +224,10 @@ export function paintHelperLines(ctx, opts) {
 /** 通用辅助线命中检测：优先精准命中防重叠堆叠后的右缘药丸 pillBox，再回退水平虚线距离（纯函数，Node 可单测）。 */
 export function hitTestPlacedLines(placed, yCss, tol = 7, xCss = null) {
   if (yCss == null || !Number.isFinite(yCss) || !Array.isArray(placed) || !placed.length) return null;
-  const toRes = (it) => ({
+  const toRes = (it, inPill) => ({
     id: it.spec.id, kind: it.spec.kind, price: it.spec.price, y: it.y,
     locked: !!it.spec.locked, cleanLabel: it.spec.cleanLabel || it.spec.pillText,
-    pillText: it.spec.pillText, pillBox: it.pillBox || null, raw: it.spec.raw,
+    pillText: it.spec.pillText, pillBox: it.pillBox || null, inPill: !!inPill, raw: it.spec.raw,
   });
   if (xCss != null && Number.isFinite(xCss)) {
     let bestPill = null; let bestPD = Infinity;
@@ -235,12 +235,12 @@ export function hitTestPlacedLines(placed, yCss, tol = 7, xCss = null) {
       const it = placed[i];
       if (!it || !it.spec || it.spec.kind === 'preview' || !it.pillBox) continue;
       const pb = it.pillBox;
-      if (xCss >= pb.x - 2 && xCss <= pb.x + pb.w + 2 && yCss >= pb.y - 2 && yCss <= pb.y + pb.h + 2) {
+      if (xCss >= pb.x - 4 && xCss <= pb.x + pb.w + 4 && yCss >= pb.y - 4 && yCss <= pb.y + pb.h + 4) {
         const pd = Math.abs((pb.y + pb.h * 0.5) - yCss);
         if (pd < bestPD) { bestPill = it; bestPD = pd; }
       }
     }
-    if (bestPill) return toRes(bestPill);
+    if (bestPill) return toRes(bestPill, true);
   }
   let best = null; let bestD = tol + 1;
   for (let i = 0; i < placed.length; i += 1) {
@@ -249,7 +249,7 @@ export function hitTestPlacedLines(placed, yCss, tol = 7, xCss = null) {
     const d = Math.abs(it.y - yCss);
     if (d <= tol && d < bestD) { best = it; bestD = d; }
   }
-  return best ? toRes(best) : null;
+  return best ? toRes(best, false) : null;
 }
 
 /** LightweightCharts v5 辅助线图元（订阅主题调色板，支持悬停高亮与命中检测）。 */

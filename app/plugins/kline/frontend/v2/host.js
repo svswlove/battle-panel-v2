@@ -264,7 +264,7 @@ export function createKlineHost(store, dataCache, opts) {
     },
     onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && !hit.locked && hit.kind === 'cost')),
     onHelperLinePointerDown: (ev, hit) => onHelperDown('candle', ev, hit),
-    onRightClick: (pt) => overlays.openContextMenu(pt.event, { price: pt.price, bar: pt.bar, pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd'), hitLine: candleChart.hitTestHelper?.(pt.y, pt.x) || null }),
+    onRightClick: (pt) => overlays.openContextMenu(pt.event, { price: pt.price, bar: pt.bar, pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd'), hitLine: (() => { const h = candleChart.hitTestHelper?.(pt.y, pt.x); return (h && h.inPill) ? h : (addons?.hitTestMaTag?.(pt.x, pt.y) || h || null); })() }),
     onViewportChange: () => overlayDrag?.reposition?.(), isDrawingActive: () => !!drawings.getActiveTool(),
     onClickCandle: (date8) => {
       const st = stNow(); if (st.viewMode !== 'split' || st.isTi || !date8) return;
@@ -311,7 +311,7 @@ export function createKlineHost(store, dataCache, opts) {
     onToolChange: (tool) => chrome.setDrawState({ tool, magnet: drawMagnet, pin: drawPin, visible: drawVisible, canUndo: drawings.canUndo() }),
     onHistoryChange: (hs) => chrome.setDrawState({ tool: drawings.getActiveTool(), magnet: drawMagnet, pin: drawPin, visible: drawVisible, canUndo: !!(hs && hs.canUndo) }),
     onToast: (m, k) => chrome.showToast(m, k),
-    onContextMenu: (ev, info) => overlays.openContextMenu(ev, Object.assign({}, info, { pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd'), hitLine: candleChart.hitTestHelper?.(info.y, info.x) || null })),
+    onContextMenu: (ev, info) => overlays.openContextMenu(ev, Object.assign({}, info, { pane: 'candle', period: isCandlePeriod(stNow().period) ? stNow().period : (stNow().lastCandlePeriod || 'd'), hitLine: (() => { const h = candleChart.hitTestHelper?.(info.y, info.x); return (h && h.inPill) ? h : (addons?.hitTestMaTag?.(info.x, info.y) || h || null); })() })),
   });
   drawings.attach(candleChart.getLcHandle(), chrome.els.candlePane);
   addons = createHostAddons({ store, chrome, candleChart, overlays, dataCache, onSyncExtraLines: syncExtraLines, initialBlindMask: blindMaskOn, skipRemoteAddons: !!customDrawerCfg });
@@ -323,7 +323,7 @@ export function createKlineHost(store, dataCache, opts) {
     onCostHoverChange: (on) => { const cid = on ? primaryCostIdOf(stNow()) : null; candleChart.setHelperHover(cid); intradayChart.setHelperHover(cid); },
     onAddAlert: (tp, ex) => overlays.addAlert(tp, ex), onSubmitOrder: cfg.onSubmitOrder || null, onSubmitCondOrder: cfg.onSubmitCondOrder || null,
     onSubmitAlert: cfg.onSubmitAlert || null, onToast: (m, k) => chrome.showToast(m, k),
-    onOrderSubmitted: () => refreshOrderCtx(),
+    onOrderSubmitted: () => refreshOrderCtx(), onCostTagContextMenu: (ev, pane, ci) => { const cid = primaryCostIdOf(stNow()), lb = (ci.label || '成本') + ' ' + Number(ci.price).toFixed(2); overlays.openContextMenu(ev, { price: ci.price, pane, hitLine: { id: cid, kind: 'cost', price: ci.price, cleanLabel: lb, pillText: lb, inPill: true, raw: { id: cid, kind: 'cost', price: ci.price, label: lb } } }); },
   });
   helperDrag = createHelperLineDragController({ doc, embedded, isActive: keyPolicy?.isActive, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart, getState: stNow, getLastPrice: getLastPriceNow, getAlerts: () => lastAlerts, onBeforeDrag: () => { overlays?.closeMenus?.(); overlayDrag?.cancelAll?.(); }, onPreviewLine: setPreviewAll, onClearPreview: () => { if (!overlayDrag?.restoreLinkedPreview?.()) setPreviewAll(null, null, ''); }, onSyncLines: syncExtraLines, onOptimisticAlertUpdate: (dpId, patch) => overlays?.updateAlertLocal?.(dpId, patch), onOptimisticOrderUpdate: (oid, px) => { (lastOrderCtx?.orders || []).forEach((o) => { if (o.paper_order_id === oid) o.limit_price = px; }); }, onOptimisticCondUpdate: (cid, px) => { (lastOrderCtx?.conditions || []).forEach((c) => { if (c.cond_id === cid && c.trigger) c.trigger.price = px; }); }, onReloadAlerts: (c) => overlays?.loadAlerts?.(c), onRefreshOrders: refreshOrderCtx, onToast: (m, k) => chrome.showToast(m, k) });
   compareView = createCompareView(chrome.els.comparePane, store, dataCache, {

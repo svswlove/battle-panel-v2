@@ -193,11 +193,10 @@ export function renderHudScoreChip(containerEl, code, dataCache, onClickOpen) {
     if (m.grade) addEl(doc, chip, 'span', 'klv2-grade g-' + m.grade, m.grade);
     if (m.hasBad) {
       addEl(doc, chip, 'span', 'klv2-tag bad', m.badAlerts[0] || '硬排雷红灯');
-    } else {
-      const secTxt = m.sectorName ? (m.sectorName + (m.secRank != null ? ('#' + m.secRank) : '')) : '';
-      if (secTxt) { addEl(doc, chip, 'span', 'klv2-hud-k', '·'); addEl(doc, chip, 'span', '', secTxt); }
-      if (m.wave) addEl(doc, chip, 'span', 'klv2-tag ' + m.wave.cls, m.wave.txt);
-      else if (m.tags[0] && m.tags[0].cls !== 'mut') addEl(doc, chip, 'span', 'klv2-tag ' + m.tags[0].cls, m.tags[0].txt);
+    } else if (m.wave) {
+      addEl(doc, chip, 'span', 'klv2-tag ' + m.wave.cls, m.wave.txt);
+    } else if (m.tags[0] && m.tags[0].cls !== 'mut') {
+      addEl(doc, chip, 'span', 'klv2-tag ' + m.tags[0].cls, m.tags[0].txt);
     }
     containerEl.hidden = false;
     return m;

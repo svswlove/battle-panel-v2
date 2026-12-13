@@ -489,11 +489,12 @@ export function createOverlayDragController(deps) {
     if (handles[paneKey]) return handles[paneKey];
     const info = getPaneInfo(paneKey); if (!info.el) return null;
     const el = doc.createElement('button');
-    el.type = 'button'; el.className = 'klv2-cost-handle'; el.hidden = true; el.title = '按住向上拖设止盈 · 向下拖设止损';
+    el.type = 'button'; el.className = 'klv2-cost-handle'; el.hidden = true; el.title = '按住向上拖设止盈 · 向下拖设止损 · 右键标签可锁定';
     el.innerHTML = '<span class="klv2-ch-lbl">成本 —</span><span class="klv2-ch-hint">▲拖止盈 · ▼拖止损</span>';
     el.addEventListener('pointerenter', () => setCostHover(true));
     el.addEventListener('pointerleave', () => { if (!tpsl?.dragging) setCostHover(false); });
     el.addEventListener('pointerdown', (ev) => { if (ev.button !== 0) return; ev.preventDefault(); ev.stopPropagation(); startCostDrag(paneKey, ev); });
+    el.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (costInfo) d.onCostTagContextMenu?.(ev, paneKey, costInfo); });
     info.el.appendChild(el);
     handles[paneKey] = { el, paneEl: info.el, chart: info.chart };
     return handles[paneKey];
