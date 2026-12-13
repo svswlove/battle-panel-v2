@@ -507,6 +507,8 @@ def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -
 
 
 def _etf_daily_sigs(ctx: Any) -> Dict[str, List[str]]:
+    if _is_replay_ctx(ctx):
+        return {}
     out: Dict[str, List[str]] = {}
     with _conn(ctx, "buy_signal.db") as conn:
         if conn is None:

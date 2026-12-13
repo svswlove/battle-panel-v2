@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import paths
-from app.core.contract import get_sim_context, is_replay
+from app.core.contract import get_hook, get_sim_context, is_replay
 from app.shared.plugin_kit import CtxBinder
 
 # 旧仓生产者（口径唯一源）
@@ -92,6 +92,34 @@ def _sim_watermark8(ctx: Any = None) -> str:
     sc = get_sim_context()
     wm = str(getattr(sc, "daily_watermark", "") or "").replace("-", "")[:8]
     return wm if len(wm) == 8 and wm.isdigit() else ""
+
+
+def _sim_context(ctx: Any = None) -> Any:
+    active = _active_ctx(ctx)
+    sim = getattr(active, "sim", None) if active is not None else None
+    if sim is not None and callable(getattr(sim, "get_sim_context", None)):
+        try:
+            sc = sim.get_sim_context()
+            if sc is not None:
+                return sc
+        except Exception:  # noqa: BLE001
+            pass
+    return get_sim_context()
+
+
+def _sim_as_of_date8(sim_ctx: Any = None) -> str:
+    sc = sim_ctx if sim_ctx is not None else get_sim_context()
+    d8 = str(getattr(sc, "as_of_date", "") or "").replace("-", "")[:8]
+    return d8 if len(d8) == 8 and d8.isdigit() else ""
+
+
+def _sim_slice_cap8(ctx: Any = None, sim_ctx: Any = None) -> str:
+    """回放态序列库切片上限：严格 <= min(W_daily, as_of_date)，绝不泄露 > as_of_date 行。"""
+    wm8 = _sim_watermark8(ctx)
+    d8 = _sim_as_of_date8(sim_ctx if sim_ctx is not None else _sim_context(ctx))
+    if wm8 and d8:
+        return min(wm8, d8)
+    return wm8
 
 
 def _sim_now(ctx: Any = None) -> datetime:
@@ -206,13 +234,13 @@ def load_store_doc() -> dict[str, Any]:
     """
     if _is_sim_replay():
         active_ctx = _active_ctx()
-        wm8 = _sim_watermark8(active_ctx)
+        cap8 = _sim_slice_cap8(active_ctx)
         pfn = getattr(active_ctx, "panel_json", None) if active_ctx is not None else None
         if callable(pfn):
             try:
                 raw = pfn("panic_breadth")
                 if isinstance(raw, dict):
-                    return _slice_store_doc(raw, wm8)
+                    return _slice_store_doc(raw, cap8)
             except Exception:  # noqa: BLE001 - Fail-Closed 时安全降级为空库
                 return {"meta": {}, "series": []}
         return {"meta": {}, "series": []}
@@ -732,10 +760,23 @@ def payload(quotes: Any, store_doc: dict[str, Any] | None = None,
     try:
         in_replay = _is_sim_replay(ctx)
         if in_replay:
-            wm8 = _sim_watermark8(ctx)
-            doc = _slice_store_doc(store_doc, wm8) if isinstance(store_doc, dict) else load_store_doc()
+            sim_ctx = _sim_context(ctx)
+            cap8 = _sim_slice_cap8(ctx, sim_ctx)
+            doc = _slice_store_doc(store_doc, cap8) if isinstance(store_doc, dict) else load_store_doc()
+            if cap8 and doc.get("series"):
+                doc = _slice_store_doc(doc, cap8)
             now_dt = now_dt or _sim_now(ctx)
-            return build_payload(doc, {}, stage(), now_dt)
+            stage_info = stage()
+            hook = get_hook("sim.panic_live")
+            if callable(hook):
+                legacy = _load_legacy()
+                try:
+                    live_res = hook(doc, stage_info, legacy, sim_ctx)
+                except Exception:  # noqa: BLE001 - 钩子异常安全退回 T-1 落盘行
+                    live_res = None
+                if isinstance(live_res, dict) and live_res.get("ok") is True:
+                    return live_res
+            return build_payload(doc, {}, stage_info, now_dt)
         doc = store_doc if isinstance(store_doc, dict) else load_store_doc()
         now_dt = now_dt or datetime.now()
         kind, day8 = session_kind(now_dt)

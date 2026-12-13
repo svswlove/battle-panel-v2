@@ -53,9 +53,7 @@ export default {
         editingDpId: '',
         editingPlan: null,
         lastFlowTs: null,
-        booted: false,
-        loading: false,
-        simPending: false,
+        booted: false, loading: false, loadSeq: 0, simPending: false,
         soundOn: false,
         msg: '',
         msgErr: false,
@@ -326,9 +324,9 @@ export default {
         }
       }
 
-      function renderAll(redrawDrawer = true) {
+      function renderAll(redrawDrawer = true, keepMenu = false) {
         if (!st.alive) return;
-        closeCardMenu();
+        if (!keepMenu) closeCardMenu();
         renderCommandBar();
         renderFeedbackAndBanner();
         renderGridAndMeta();
@@ -338,13 +336,14 @@ export default {
 
       async function load(force) {
         if (st.loading && !force) return;
+        const mySeq = ++st.loadSeq;
         st.loading = true;
         try {
           const [d, dp] = await Promise.all([
             ctx.api.get('/alert/list'),
             ctx.api.get('/alert/decision_points').catch((e) => ({ ok: false, detail: (e && e.message) || String(e) })),
           ]);
-          if (!st.alive) return;
+          if (!st.alive || mySeq !== st.loadSeq) return;
           st.dp = dp || null;
           st.dpErr = (dp && dp.ok === false) ? (dp.detail || dp.error || '接口异常') : '';
           const prev = st.lastFlowTs;
@@ -359,18 +358,17 @@ export default {
           }
           if (newest) st.lastFlowTs = newest.ts;
           st.booted = true;
-          // 后台轮询期间若抽屉正打开输入中，不重置抽屉输入态
-          renderAll(!st.formOpen);
+          // 后台轮询期间若抽屉正打开输入中不重置抽屉，且保留已展开菜单
+          renderAll(!st.formOpen, !force);
         } catch (e) {
-          if (!st.alive) return;
+          if (!st.alive || mySeq !== st.loadSeq) return;
           st.msg = '加载失败：' + (e && e.message ? e.message : e);
           st.msgErr = true;
           renderFeedbackAndBanner();
         } finally {
-          st.loading = false;
-          if (st.alive && st.simPending) {
-            st.simPending = false;
-            Promise.resolve().then(() => { if (st.alive) load(false); });
+          if (mySeq === st.loadSeq) {
+            st.loading = false;
+            if (st.alive && st.simPending) { st.simPending = false; Promise.resolve().then(() => { if (st.alive) load(false); }); }
           }
         }
       }

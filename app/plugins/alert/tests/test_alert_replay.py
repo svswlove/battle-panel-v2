@@ -186,3 +186,83 @@ console.log(JSON.stringify({{
     assert out["hasQqBtn"] is False
     assert out["hasAutoPauseBtn"] is True
     assert out["listCallsAfter"] == out["listCallsBefore"] + 1
+
+
+def test_alert_backend_replay_guards_panel_reads_when_ctx_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(B, "_read_json", lambda path: (calls.append(path) or {"leaked": True}))
+    sc = sim_clock.SimContext(mode="replay", session_id="s_none", as_of_date="20261211", as_of_time="10:30:00")
+    with sim_clock.use_sim_context(sc):
+        assert B._read_quotes_panel(None) == {}
+        assert B._read_intraday_panel(None) == {}
+    assert calls == [], "回放态即使 ctx=None 也绝不能直读生产 watchlist_quotes/intraday JSON"
+
+
+def test_alert_frontend_load_seq_and_silent_refresh_keeps_card_menu() -> None:
+    repo = ROOT.parent.parent
+    jsdom_api = repo / "node_modules" / "jsdom" / "lib" / "api.js"
+    if not jsdom_api.is_file():
+        pytest.skip("jsdom unavailable")
+    fe_url = (ROOT / "app" / "plugins" / "alert" / "frontend.js").as_uri()
+    jsdom_url = jsdom_api.as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+const {{ JSDOM }} = await import({json.dumps(jsdom_url)});
+const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', {{ url: 'http://127.0.0.1:8810/' }});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+const mkList = (tag) => ({{
+  ok: true, trade_date: '20261211',
+  channels: {{ page: true, sound: false, qq: false }},
+  stats: {{ total: 1, enabled: 1, monitoring: 1, hit_today: 0, closed: 0, by_origin: {{ manual: 1 }} }},
+  plans: [{{ dp_id: 'dp1', code: '600519.SH', name: tag, kind: 'PRICE_ABOVE', op: '>', value: 1500, enabled: true, state: 'MONITORING', origin: 'manual' }}],
+  groups: [{{ key: '600519.SH', code: '600519.SH', name: tag, exit: 'L2', plans: [{{ dp_id: 'dp1', code: '600519.SH', name: tag, kind: 'PRICE_ABOVE', op: '>', value: 1500, enabled: true, state: 'MONITORING', origin: 'manual' }}] }}],
+  flow: [], enums: {{ types: [] }}, todo: {{ alerts: [], todos: [] }},
+}});
+let listReq = 0, releaseSlow = null;
+const api = {{
+  async get(p) {{
+    if (p === '/alert/list') {{
+      listReq += 1;
+      if (listReq === 1) return mkList('初始茅台');
+      if (listReq === 2) return new Promise((res) => {{ releaseSlow = () => res(mkList('旧慢响应')); }});
+      return mkList('新快响应');
+    }}
+    return {{ ok: true, date: '2026-12-11', plan: {{ present: false, count: 0, items: [] }}, hits: {{ count: 0, timeline: [] }}, evaluator: {{ state: 'UNKNOWN' }}, switch: {{ enabled: true, ok: true }} }};
+  }},
+  async post() {{ return {{ ok: true }}; }},
+}};
+const mod = await import({json.dumps(fe_url)});
+const card = mod.default.cards[0];
+const host = document.getElementById('host');
+const handle = await card.mount(host, {{ api }});
+// Open card menu via card's menu button
+const moreBtn = host.querySelector('.al-card-more, [data-act="card-menu"], button[title*="更多"]');
+let menuOpened = false;
+if (moreBtn) {{
+  moreBtn.click();
+  menuOpened = !!document.querySelector('.al-cmenu');
+}}
+// Start slow silent load (req 2), then preempt with force load (req 3)
+const pSlow = handle.refresh();
+const pFast = card._al.load(true);
+await pFast;
+assert.match(host.textContent, /新快响应/);
+releaseSlow();
+await pSlow;
+assert.match(host.textContent, /新快响应/, 'stale load response must not overwrite newer seq');
+// Re-open menu and verify silent refresh (load(false)) preserves open card menu
+const moreBtn2 = host.querySelector('.al-card-more, [data-act="card-menu"], button[title*="更多"]');
+if (moreBtn2) {{
+  moreBtn2.click();
+  assert.ok(document.querySelector('.al-cmenu'), 'card menu should open');
+  await handle.refresh();
+  assert.ok(document.querySelector('.al-cmenu'), 'silent refresh must keep open card menu');
+}}
+await card.unmount();
+console.log('ALERT_FE_V3_OK', menuOpened);
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert "ALERT_FE_V3_OK" in proc.stdout
+

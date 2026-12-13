@@ -163,7 +163,7 @@ function bindTodayCursor(host, p) {
   if (!svg || !tip || !g || svg.dataset.tcur === '1') return;
   const pts = ((p && p.intraday_series) || []).filter((x) => x && x.t).slice()
     .sort((a, b) => String(a.t).localeCompare(String(b.t)));
-  if (pts.length < 2) return;
+  if (!pts.length) return;
   svg.dataset.tcur = '1';
   const W = 600; const H = 150; const L = 34; const R = 40; const T = 10; const B = 20;
   const iw = W - L - R; const ih = H - T - B;
@@ -312,10 +312,10 @@ function panicTodayChart(p) {
   const pts = ((p.intraday_series || []).filter((x) => x && x.t)).slice()
     .sort((a, b) => String(a.t).localeCompare(String(b.t)));
   if (!pts.length) {
-    return '<div class="it-pday"><div class="it-pday-empty">'
-      + '当日走势暂无记录：盘中每分钟落一个点（09:30–11:30 / 13:00–15:00），跨日清零。'
-      + '本条自 2026-11-18 收盘后上线，今日无点，下个交易日开盘后开始累积。'
-      + '</div></div>';
+    const hint = p && p.mode === 'closed'
+      ? '当前处于非连续交易时段（盘前/休市），开盘后按分钟累积当日恐慌走势（09:30–11:30 / 13:00–15:00）。'
+      : '盘中按分钟记录恐慌走势（09:30–11:30 / 13:00–15:00），开盘推进或采样点就绪后自动呈现。';
+    return '<div class="it-pday"><div class="it-pday-empty">当日走势暂无记录：' + hint + '</div></div>';
   }
   const valid = pts.filter((x) => x.value != null);
   const W = 600; const H = 150; const L = 34; const R = 40; const T = 10; const B = 20;
@@ -517,19 +517,20 @@ export function panicHtml(p, allA) {
       ? (x.state === 'in' ? (VOL_KIND[x.kind] || '') : (VOL_MARK[x.state] || ''))
       : '';
     const lab = isVol ? ('量能（成交额/昨日）' + (mark ? ' · ' + mark : '')) : x.label;
+    const valDisp = x.value == null ? '—' : (num(x.value, nd) + (x.unit || ''));
     const tip = isVol
-      ? '量能 当前 ' + num(x.value, 3) + '×（今日成交额 ÷ 昨日全天额）；同日刻比 '
-        + num(x.ratio_same_time, 3) + '×（与预估比背离=盘中节奏差异，不改分）'
+      ? '量能 当前 ' + (x.value == null ? '—' : (num(x.value, 3) + '×')) + '（今日成交额 ÷ 昨日全天额）；同日刻比 '
+        + (x.ratio_same_time == null ? '—' : (num(x.ratio_same_time, 3) + '×')) + '（与预估比背离=盘中节奏差异，不改分）'
         + (mark ? '；口径：' + mark : '')
         + '；2026-11-19 起量能**不参与打分**，只在冰点区做确认标签'
         + (x.confirm ? '（当前：' + x.confirm + '）' : '')
-      : (x.label + ' 当前 ' + num(x.value, nd) + (x.unit || '') + '，处于过去 '
+      : (x.label + ' 当前 ' + valDisp + '，处于过去 '
         + num(p.window, 0) + ' 个交易日分位 ' + num(x.percentile, 1));
     const volTag = isVol ? (x.confirm || '不参与打分') : ('分位 ' + num(x.percentile, 1));
     return '<div class="it-pitem" style="--pq:' + pq.toFixed(1) + '%" title="' + esc(tip) + '">'
       + '<span class="it-pitem-k">' + esc(lab)
       + (x.count != null ? '<span class="it-pitem-c">' + num(x.count, 0) + ' 家</span>' : '') + '</span>'
-      + '<span class="it-pitem-v ' + valCls + '">' + num(x.value, nd) + esc(x.unit || '') + '</span>'
+      + '<span class="it-pitem-v ' + valCls + '">' + esc(valDisp) + '</span>'
       + '<span class="it-pitem-q">' + esc(volTag) + '</span></div>';
   }).join('');
   const stg = (p.stage && p.stage.label) ? (esc(p.stage.label) + '（' + esc(p.stage.date || '') + '）') : '—';

@@ -71,7 +71,7 @@ export function liveBadgeHtml(S) {
 export function createLiveController({
   S, api, div, showToast, setStatus, prefsPayload, load, paintStat, armAction, renderAll,
 }) {
-  let spinTimer = null, pollTimer = null, outsideTimer = null, liveKick = 0, liveLast = 0, quoteAt = 0;
+  let spinTimer = null, pollTimer = null, outsideTimer = null, liveKick = 0, liveLast = 0, quoteAt = 0, quoteSeq = 0;
   let simBusy = false, simPending = null;
 
   const clearRunTimers = () => {
@@ -84,18 +84,32 @@ export function createLiveController({
     ? '盘中现算' : ('盘中现算 (' + sc.length + '/' + LIVE_GROUPS.length + ')'));
 
   const syncLiveBtn = () => {
-    const btnEl = S.el.btnLive, cfgEl = S.el.btnLiveCfg, sc = getScope();
+    const btnEl = S.el.btnLive, cfgEl = S.el.btnLiveCfg, sc = getScope(), replay = isReplayNow();
     if (btnEl) {
       if (!S.liveBusy && btnEl.getAttribute('data-arm') !== '1') btnEl.textContent = idleBtnLabel(sc);
-      btnEl.disabled = !!S.liveBusy;
-      btnEl.title = '按当前行情重算全市场选股（当前范围：' + scopeTextOf(sc)
-        + '，约 2~3 分钟；点击右侧 ▾ 调整范围，产物不覆盖盘后快照）';
+      btnEl.disabled = !!S.liveBusy || replay;
+      btnEl.title = replay
+        ? '回放态禁跑实盘现算（仅实盘可用）'
+        : ('按当前行情重算全市场选股（当前范围：' + scopeTextOf(sc)
+          + '，约 2~3 分钟；点击右侧 ▾ 调整范围，产物不覆盖盘后快照）');
     }
     if (cfgEl) {
-      cfgEl.disabled = !!S.liveBusy;
+      cfgEl.disabled = !!S.liveBusy || replay;
       cfgEl.classList.toggle('open', !!S.liveMenu);
       cfgEl.setAttribute('aria-expanded', S.liveMenu ? 'true' : 'false');
     }
+  };
+
+  const notifyReplayBlocked = () => {
+    const msg = '回放态禁跑实盘现算';
+    showToast(msg);
+    try {
+      const w = typeof window !== 'undefined' ? window : null;
+      if (w && typeof w.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        w.dispatchEvent(new CustomEvent('panel:toast', { detail: { text: msg, msg, kind: 'warn' } }));
+      }
+    } catch (e) { /* 忽略 */ }
+    syncLiveBtn();
   };
 
   const resetArmOnLiveBtn = () => {
@@ -125,6 +139,7 @@ export function createLiveController({
 
   const startLiveRefresh = async () => {
     if (S.liveBusy || !S.alive) return;
+    if (isReplayNow()) { notifyReplayBlocked(); return; }
     const scopeText = scopeTextOf(getScope());
     S.liveBusy = true;
     const btnEl = S.el.btnLive, cfgEl = S.el.btnLiveCfg, t0 = now();
@@ -172,6 +187,7 @@ export function createLiveController({
 
   const liveRefresh = async (skipConfirm) => {
     if (S.liveBusy) return;
+    if (isReplayNow()) { closeLiveMenu(); notifyReplayBlocked(); return; }
     closeLiveMenu();
     const sc = getScope();
     const shortScope = sc.length === LIVE_GROUPS.length ? ('全部' + sc.length + '组') : (sc.length + '组');
@@ -200,6 +216,7 @@ export function createLiveController({
 
   const openLiveMenu = (anchorEl, y) => {
     if (S.liveBusy) return;
+    if (isReplayNow()) { notifyReplayBlocked(); return; }
     if (S.liveMenu) { closeLiveMenu(); return; }
     const draft = new Set(getScope()), m = div('sel-menu');
     m.setAttribute('role', 'dialog');
@@ -298,12 +315,13 @@ export function createLiveController({
     quoteAt = Date.now();
     const nodes = S.el.rows.querySelectorAll('[data-code]');
     if (!nodes.length) return;
+    const mySeq = ++quoteSeq;
     const codes = [];
     for (let i = 0; i < nodes.length; i++) codes.push(nodes[i].getAttribute('data-code'));
     let j = null;
     try { j = await api.get('/api/selection_quotes?codes=' + encodeURIComponent(codes.join(','))); }
     catch (e) { return; }
-    if (!S.alive || !j) return;
+    if (!S.alive || !j || mySeq !== quoteSeq) return;
     const q = j.quotes || {}, asof = j.asof || '';
     const prevPhase = S.livePhase, prevFrozen = S.liveFrozen;
     if (j.frozen_close !== undefined) S.liveFrozen = !!j.frozen_close;
@@ -318,8 +336,10 @@ export function createLiveController({
     const trading = S.livePhase === 'intraday' || (!S.livePhase && isTradingNow());
     let hit = 0;
     for (let i = 0; i < nodes.length; i++) {
-      const code = nodes[i].getAttribute('data-code'), row = q[code];
+      const node = nodes[i];
+      const code = node.getAttribute('data-code'), row = q[code];
       if (!row) continue;
+      const domAlive = node.isConnected !== false;
       const pct = Number(row.pct), last = Number(row.last), pre = Number(row.pre);
       if (!isFinite(pct) || !isFinite(last) || !isFinite(pre)) continue;
       const p5Raw = (row.pct_5m == null || row.pct_5m === '') ? null : Number(row.pct_5m);
@@ -346,40 +366,44 @@ export function createLiveController({
             rowObj.amount_yi = Math.round((amt / 1e8) * 100) / 100;
           }
         }
-        const cell = nodes[i].querySelector('[data-k="pct"]');
-        if (cell) {
-          cell.innerHTML = numCell(pct, 2, true) + (S.viewMode === 'card' ? '' : gapWarnBadge(rowObj, pct));
-          cell.title = (trading ? '实时 ' : '收盘 ') + last.toFixed(2)
-            + '（昨收 ' + pre.toFixed(2) + '）· ' + asof;
-        }
-        const pxEl = nodes[i].querySelector('[data-k="price"]');
-        if (pxEl && isFinite(last) && last > 0) {
-          pxEl.innerHTML = numCell(last, S.mode === 'etf' && last < 10 ? 3 : 2, false);
-        }
-        const vc = nodes[i].querySelector('[data-k="vr"]');
-        if (vc && vr != null) {
-          vc.innerHTML = numCell(vr, 2, false);
-          vc.title = (trading ? '盘中实时量比' : '全日量比')
-            + '（累计 ' + vol.toFixed(0) + ' 手 / 前20日均量）· ' + asof;
-        }
-        if (S.mode === 'etf') {
-          const amtEl = nodes[i].querySelector('.c-amt');
-          if (amtEl && isFinite(amt) && amt > 0) {
-            amtEl.innerHTML = numCell(amt / 1e8, 2, false);
+        if (domAlive) {
+          const cell = node.querySelector('[data-k="pct"]');
+          if (cell) {
+            cell.innerHTML = numCell(pct, 2, true) + (S.viewMode === 'card' ? '' : gapWarnBadge(rowObj, pct));
+            cell.title = (trading ? '实时 ' : '收盘 ') + last.toFixed(2)
+              + '（昨收 ' + pre.toFixed(2) + '）· ' + asof;
           }
-          if (!vc && amtEl && amtEl.nextElementSibling && vr != null) {
-            amtEl.nextElementSibling.innerHTML = numCell(vr, 2, false);
+          const pxEl = node.querySelector('[data-k="price"]');
+          if (pxEl && isFinite(last) && last > 0) {
+            pxEl.innerHTML = numCell(last, S.mode === 'etf' && last < 10 ? 3 : 2, false);
+          }
+          const vc = node.querySelector('[data-k="vr"]');
+          if (vc && vr != null) {
+            vc.innerHTML = numCell(vr, 2, false);
+            vc.title = (trading ? '盘中实时量比' : '全日量比')
+              + '（累计 ' + vol.toFixed(0) + ' 手 / 前20日均量）· ' + asof;
+          }
+          if (S.mode === 'etf') {
+            const amtEl = node.querySelector('.c-amt');
+            if (amtEl && isFinite(amt) && amt > 0) {
+              amtEl.innerHTML = numCell(amt / 1e8, 2, false);
+            }
+            if (!vc && amtEl && amtEl.nextElementSibling && vr != null) {
+              amtEl.nextElementSibling.innerHTML = numCell(vr, 2, false);
+            }
           }
         }
       } else if (pct5m != null) {
         const prev = S.livePct[code];
         S.livePct[code] = Object.assign({}, prev || {}, { pct_5m: pct5m, asof });
       }
-      const p5c = nodes[i].querySelector('[data-k="pct_5m"]');
-      if (p5c) {
-        const disp5 = pct5m != null ? pct5m : (rowObj ? rowObj.pct_5m : null);
-        p5c.innerHTML = numCell(disp5, 2, true);
-        p5c.title = disp5 != null ? ('近5分钟涨速 · ' + asof) : '';
+      if (domAlive) {
+        const p5c = node.querySelector('[data-k="pct_5m"]');
+        if (p5c) {
+          const disp5 = pct5m != null ? pct5m : (rowObj ? rowObj.pct_5m : null);
+          p5c.innerHTML = numCell(disp5, 2, true);
+          p5c.title = disp5 != null ? ('近5分钟涨速 · ' + asof) : '';
+        }
       }
       hit += 1;
     }
@@ -394,6 +418,7 @@ export function createLiveController({
 
   const silentReloadEtf = async () => {
     if (!S.alive || S.etfLoading) return;
+    quoteSeq += 1;
     const savedScroll = S.el.vp ? S.el.vp.scrollTop : 0;
     S.etfLoading = true;
     try {
@@ -414,6 +439,7 @@ export function createLiveController({
 
   const onSimClockChange = async (ev) => {
     if (!S.alive) return;
+    syncLiveBtn();
     const next = {
       dateChanged: !!(ev && ev.dateChanged),
       revealChanged: !!(ev && ev.revealChanged),
@@ -430,6 +456,7 @@ export function createLiveController({
     try {
       while (cur && S.alive) {
         if (cur.dateChanged || cur.revealChanged) {
+          quoteSeq += 1;
           if (S.mode === 'etf') {
             S.data = null;
             await silentReloadEtf();

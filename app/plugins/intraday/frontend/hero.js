@@ -7,32 +7,10 @@ import { esc, pct, clsIt } from './format.js';
 import { buildSeries, cumBySlot } from './indexgrid_calc.js';
 import { injectHeroCss } from './hero.css.js';
 import {
-  ASHARE_SLOTS,
-  ASIAN_SPECS,
-  FULL_PLOT_H,
-  HERO_ASHARE_SPECS,
-  HERO_H,
-  HERO_MB,
-  HERO_ML,
-  HERO_MR,
-  HERO_MT,
-  HERO_VOL_H,
-  HERO_W,
-  LEFT_PRICE_H,
-  LEFT_VOL_TOP,
-  US_SPECS,
-  aShareSlotToTime,
-  asianPointsPath,
-  asianTimeAtX,
-  asianX,
-  heroVolBars,
-  lookupPointAtTime,
-  slotAtX,
-  slotLinePath,
-  slotX,
-  tightRange,
-  timeToAShareSlot,
-  yAtRange,
+  ASHARE_SLOTS, ASIAN_SPECS, FULL_PLOT_H, HERO_ASHARE_SPECS, HERO_H, HERO_MB,
+  HERO_ML, HERO_MR, HERO_MT, HERO_VOL_H, HERO_W, LEFT_PRICE_H, LEFT_VOL_TOP, US_SPECS,
+  aShareSlotToTime, asianPointsPath, asianTimeAtX, asianX, heroVolBars,
+  lookupPointAtTime, slotAtX, slotLinePath, slotX, tightRange, timeToAShareSlot, yAtRange,
 } from './hero_calc.js';
 
 const HERO_MODE_KEY = 'it_hero_mode_v2';
@@ -57,35 +35,39 @@ function defaultSelected() {
 export function createState(host, opts) {
   const o = opts || {};
   return {
-    host: host || null,
-    api: o.api || null,
-    alive: true,
-    aSeries: Object.create(null),
-    aBase: Object.create(null),
-    aDate: '',
-    baseDate: '',
-    selected: defaultSelected(),
-    global: null,
-    globalErr: '',
-    mode: readMode(),
-    hidden: Object.create(null),
-    sync: null,
-    dom: {},
-    sigs: { L: '', R: '' },
-    ac: new AbortController(),
+    host: host || null, api: o.api || null, alive: true,
+    aSeries: Object.create(null), aBase: Object.create(null), aDate: '', baseDate: '',
+    selected: defaultSelected(), global: null, globalErr: '', mode: readMode(),
+    hidden: Object.create(null), sync: null, dom: {}, sigs: { L: '', R: '' },
+    loadSeq: 0, ctxMenu: null, ctxAc: null, ac: new AbortController(),
   };
 }
 
 function fmtAxisPct(v) {
   const n = Number(v);
-  if (!isFinite(n)) return '0.00%';
-  return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+  return isFinite(n) ? ((n > 0 ? '+' : '') + n.toFixed(2) + '%') : '0.00%';
 }
 
-function pillBtn(code, label, tone, valStr, valCls, pressed, attrName, tagHtml) {
+function leftFocusSpec(st) {
+  const active = HERO_ASHARE_SPECS.filter((c) => !!st.selected[c.ts]);
+  if (active.length === 1) return active[0];
+  return (active.length > 1 ? (active.find((c) => c.ts === '880008.SH') || active[0]) : HERO_ASHARE_SPECS[0]);
+}
+
+function syncLeftCtx(st) {
+  const f = leftFocusSpec(st);
+  if (!f) return;
+  [st.dom.lStage, st.dom.lPane].forEach((el) => {
+    if (!el) return;
+    el.setAttribute('data-ctx', 'stock'); el.setAttribute('data-code', f.ts); el.setAttribute('data-name', f.name);
+  });
+}
+
+function pillBtn(code, label, tone, valStr, valCls, pressed, attrName, tagHtml, extraAttr) {
   const tag = tagHtml || '';
+  const ex = extraAttr ? (' ' + extraAttr) : '';
   return '<button type="button" class="it-hero-pill" style="--pill-tone:' + tone + '" '
-    + attrName + '="' + esc(code) + '" aria-pressed="' + (pressed ? 'true' : 'false') + '">'
+    + attrName + '="' + esc(code) + '"' + ex + ' aria-pressed="' + (pressed ? 'true' : 'false') + '">'
     + '<i class="it-dot"></i><span>' + esc(label) + '</span>'
     + (valStr != null ? '<b class="' + valCls + '">' + esc(valStr) + '</b>' : '')
     + tag + '</button>';
@@ -98,23 +80,17 @@ function renderLeftHeader(st) {
     const s = st.aSeries[c.ts];
     const v = (s && s.ok) ? pct(s.lastPct, 2) : (on ? '—' : null);
     const vc = (s && s.ok) ? clsIt(s.lastPct) : '';
-    return pillBtn(c.ts, c.name, c.tone, v, vc, on, 'data-hero-a');
+    const ctxAttr = 'data-ctx="stock" data-code="' + esc(c.ts) + '" data-name="' + esc(c.name) + '"';
+    return pillBtn(c.ts, c.name, c.tone, v, vc, on, 'data-hero-a', '', ctxAttr);
   }).join('');
-
-  st.dom.lHead.innerHTML = '<div class="it-hero-top">'
-    + '<div class="it-hero-pills">' + pills + '</div>'
-    + '</div>';
+  st.dom.lHead.innerHTML = '<div class="it-hero-top"><div class="it-hero-pills">' + pills + '</div></div>';
 }
 
 function gridSvg(range, plotH, xLabels) {
-  const yTop = HERO_MT;
-  const yBot = HERO_MT + plotH;
-  const yHalf = HERO_MT + plotH / 2;
-  const xEnd = HERO_W - HERO_MR;
+  const yTop = HERO_MT, yBot = HERO_MT + plotH, yHalf = HERO_MT + plotH / 2, xEnd = HERO_W - HERO_MR;
   const hasZero = range.lo <= 0 && range.hi >= 0;
   const yZero = hasZero ? yAtRange(0, range, HERO_MT, plotH) : null;
   const showZeroLbl = hasZero && (yZero - yTop) >= 12 && (yBot - yZero) >= 12;
-
   let out = '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yTop.toFixed(1) + '" x2="' + xEnd + '" y2="' + yTop.toFixed(1) + '"/>'
     + '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yHalf.toFixed(1) + '" x2="' + xEnd + '" y2="' + yHalf.toFixed(1) + '"/>'
     + '<line class="it-hero-grid" x1="' + HERO_ML + '" y1="' + yBot.toFixed(1) + '" x2="' + xEnd + '" y2="' + yBot.toFixed(1) + '"/>';
@@ -135,15 +111,10 @@ function renderLeftChart(st) {
   if (!st.dom.lSvg) return;
   const activeSpecs = HERO_ASHARE_SPECS.filter((c) => !!st.selected[c.ts]);
   const spanInputs = [];
-  activeSpecs.forEach((c) => {
-    const s = st.aSeries[c.ts];
-    if (s && s.ok) spanInputs.push(s.pct);
-  });
+  activeSpecs.forEach((c) => { const s = st.aSeries[c.ts]; if (s && s.ok) spanInputs.push(s.pct); });
   const range = tightRange(spanInputs);
-  const sPrimary = st.aSeries['880008.SH'];
   const sFallback = activeSpecs.map((c) => st.aSeries[c.ts]).find((s) => s && s.ok && s.maxAmt > 0) || null;
-  const vol = heroVolBars(sPrimary, sFallback, st.aBase['880008.SH'], HERO_ML, PLOT_W, LEFT_VOL_TOP, HERO_VOL_H);
-
+  const vol = heroVolBars(st.aSeries['880008.SH'], sFallback, st.aBase['880008.SH'], HERO_ML, PLOT_W, LEFT_VOL_TOP, HERO_VOL_H);
   let lines = '';
   const pathLens = [];
   // 先画非全A，最后画全A（主线置于最顶层）
@@ -155,26 +126,20 @@ function renderLeftChart(st) {
     if (!d) return;
     pathLens.push(c.ts + ':' + d.length);
     const sw = c.ts === '880008.SH' ? '2.1' : '1.6';
-    lines += '<path class="it-hero-line" data-code="' + esc(c.ts) + '" d="' + d + '" stroke="' + c.tone + '" stroke-width="' + sw + '"/>';
+    lines += '<path class="it-hero-line" data-ctx="stock" data-code="' + esc(c.ts)
+      + '" data-name="' + esc(c.name) + '" d="' + d + '" stroke="' + c.tone + '" stroke-width="' + sw + '"/>';
   });
-
   const sig = [range.lo, range.hi, pathLens.join(','), vol.up.length, vol.down.length].join('|');
   if (sig === st.sigs.L) return;
   st.sigs.L = sig;
-
   const xLabels = [
-    { x: HERO_ML, anchor: 'start', text: '09:30' },
-    { x: HERO_ML + PLOT_W * 0.25, anchor: 'middle', text: '10:30' },
+    { x: HERO_ML, anchor: 'start', text: '09:30' }, { x: HERO_ML + PLOT_W * 0.25, anchor: 'middle', text: '10:30' },
     { x: HERO_ML + PLOT_W * 0.5, anchor: 'middle', text: '11:30·13:00' },
-    { x: HERO_ML + PLOT_W * 0.75, anchor: 'middle', text: '14:00' },
-    { x: HERO_ML + PLOT_W, anchor: 'end', text: '15:00' },
+    { x: HERO_ML + PLOT_W * 0.75, anchor: 'middle', text: '14:00' }, { x: HERO_ML + PLOT_W, anchor: 'end', text: '15:00' },
   ];
   st.dom.lSvg.innerHTML = gridSvg(range, LEFT_PRICE_H, xLabels)
-    + '<path class="it-hero-vup" d="' + vol.up + '"/>'
-    + '<path class="it-hero-vdown" d="' + vol.down + '"/>'
-    + lines
+    + '<path class="it-hero-vup" d="' + vol.up + '"/><path class="it-hero-vdown" d="' + vol.down + '"/>' + lines
     + '<g class="it-hero-cross" hidden><line class="it-hero-cross-v" x1="0" y1="' + HERO_MT + '" x2="0" y2="' + (HERO_H - HERO_MB) + '"/></g>';
-
   if (st.dom.lFoot) {
     const dTxt = st.aDate ? ('数据日 ' + st.aDate) : '分时待就绪';
     const rTxt = vol.ratio != null ? (' · 较昨同刻量比 ×' + vol.ratio.toFixed(2)) : '';
@@ -246,45 +211,31 @@ function renderRightChart(st) {
   let bands = '';
   let xLabels;
   if (isIntra) {
-    const x0930 = asianX('09:30', HERO_ML, PLOT_W);
-    const x1130 = asianX('11:30', HERO_ML, PLOT_W);
-    const x1300 = asianX('13:00', HERO_ML, PLOT_W);
+    const x0930 = asianX('09:30', HERO_ML, PLOT_W), x1130 = asianX('11:30', HERO_ML, PLOT_W), x1300 = asianX('13:00', HERO_ML, PLOT_W);
     bands = '<rect class="it-hero-lead-band" x="' + HERO_ML + '" y="' + HERO_MT + '" width="' + (x0930 - HERO_ML).toFixed(1) + '" height="' + FULL_PLOT_H + '"/>'
       + '<text class="it-hero-band-lbl" x="' + ((HERO_ML + x0930) / 2).toFixed(1) + '" y="' + (HERO_MT + 10) + '" text-anchor="middle">亚盘引导带</text>'
       + '<rect class="it-hero-lunch-band" x="' + x1130.toFixed(1) + '" y="' + HERO_MT + '" width="' + (x1300 - x1130).toFixed(1) + '" height="' + FULL_PLOT_H + '"/>';
     xLabels = [
-      { x: HERO_ML, anchor: 'start', text: '08:00' },
-      { x: x0930, anchor: 'middle', text: '09:30' },
-      { x: x1130, anchor: 'middle', text: '11:30' },
-      { x: x1300, anchor: 'middle', text: '13:00' },
+      { x: HERO_ML, anchor: 'start', text: '08:00' }, { x: x0930, anchor: 'middle', text: '09:30' },
+      { x: x1130, anchor: 'middle', text: '11:30' }, { x: x1300, anchor: 'middle', text: '13:00' },
       { x: HERO_ML + PLOT_W, anchor: 'end', text: '15:00' },
     ];
   } else {
     xLabels = [
-      { x: HERO_ML, anchor: 'start', text: '0%' },
-      { x: HERO_ML + PLOT_W * 0.25, anchor: 'middle', text: '25%' },
-      { x: HERO_ML + PLOT_W * 0.5, anchor: 'middle', text: '50%' },
-      { x: HERO_ML + PLOT_W * 0.75, anchor: 'middle', text: '75%' },
+      { x: HERO_ML, anchor: 'start', text: '0%' }, { x: HERO_ML + PLOT_W * 0.25, anchor: 'middle', text: '25%' },
+      { x: HERO_ML + PLOT_W * 0.5, anchor: 'middle', text: '50%' }, { x: HERO_ML + PLOT_W * 0.75, anchor: 'middle', text: '75%' },
       { x: HERO_ML + PLOT_W, anchor: 'end', text: '100%' },
     ];
   }
-
   st.dom.rSvg.innerHTML = bands + gridSvg(range, FULL_PLOT_H, xLabels) + paths
     + '<g class="it-hero-cross" hidden><line class="it-hero-cross-v" x1="0" y1="' + HERO_MT + '" x2="0" y2="' + (HERO_MT + FULL_PLOT_H) + '"/></g>';
-
   if (st.dom.rFoot) {
     const asofT = g && g.asof ? String(g.asof).slice(11, 19) : '';
     const dStr = (srcGroup && srcGroup.date) ? srcGroup.date : '';
     const sealed = !!(g && g.sim_sealed);
-    const note = sealed
-      ? '回放态已封存外盘'
-      : (st.globalErr
-        ? ('外盘接口异常：' + st.globalErr)
-        : (g && g.asof
-          ? ((isIntra ? '北京时间同轴 ' + dStr : '美股常规时段 0%–100%') + ' · 更新 ' + asofT)
-          : '外盘数据加载中…'));
-    const rightMeta = sealed ? '时光机防剧透' : 'Yahoo · Sina';
-    st.dom.rFoot.innerHTML = '<span>' + esc(note) + '</span><span>' + esc(rightMeta) + '</span>';
+    const note = sealed ? '回放态已封存外盘' : (st.globalErr ? ('外盘接口异常：' + st.globalErr)
+      : (g && g.asof ? ((isIntra ? '北京时间同轴 ' + dStr : '美股常规时段 0%–100%') + ' · 更新 ' + asofT) : '外盘数据加载中…'));
+    st.dom.rFoot.innerHTML = '<span>' + esc(note) + '</span><span>' + esc(sealed ? '时光机防剧透' : 'Yahoo · Sina') + '</span>';
   }
 }
 
@@ -363,8 +314,101 @@ function applySyncCrosshair(st) {
   }
 }
 
+function emitToast(text) {
+  if (!text || typeof document === 'undefined' || typeof CustomEvent !== 'function') return;
+  document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text: String(text) } }));
+}
+
+function copyText(text) {
+  const s = String(text || '').trim();
+  if (!s) return;
+  const done = () => emitToast('已复制：' + s);
+  const fb = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = s; ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed'; ta.style.left = '-9999px';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      if (ok) done(); else emitToast('复制失败');
+    } catch (e) { emitToast('复制失败'); }
+  };
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(s).then(done, fb);
+    return;
+  }
+  fb();
+}
+
+function closeRightCtx(st) {
+  if (!st) return;
+  if (st.ctxAc) { try { st.ctxAc.abort(); } catch (e) { /* ignore */ } st.ctxAc = null; }
+  if (st.ctxMenu) { try { st.ctxMenu.remove(); } catch (e) { /* ignore */ } st.ctxMenu = null; }
+}
+
+function openRightCtx(st, ev) {
+  if (!st || !st.alive || typeof document === 'undefined') return;
+  ev.preventDefault(); ev.stopPropagation();
+  closeRightCtx(st);
+  const isIntra = st.mode !== 'us';
+  const specs = isIntra ? ASIAN_SPECS : US_SPECS;
+  const t = ev.target;
+  const pill = t && t.closest ? t.closest('[data-hero-series]') : null;
+  const ln = !pill && t && t.closest ? t.closest('.it-hero-line[data-code]') : null;
+  const hitCode = (pill && pill.getAttribute('data-hero-series')) || (ln && ln.getAttribute('data-code')) || '';
+  const target = specs.find((sp) => sp.code === hitCode) || specs.find((sp) => !st.hidden[sp.code]) || specs[0];
+  const g = st.global;
+  const sMap = isIntra ? (g && g.asian_beijing && g.asian_beijing.series) : (g && g.overnight_norm && g.overnight_norm.series);
+  const rec = (sMap && target && sMap[target.code]) || null;
+  const pctStr = (rec && rec.last_pct != null) ? pct(rec.last_pct, 2) : '—';
+  const pxNum = (rec && rec.last_price != null && isFinite(Number(rec.last_price))) ? Number(rec.last_price).toFixed(2) : '';
+  const valSummary = (g && g.sim_sealed) ? '回放态已封存' : ((pxNum ? pxNum + ' ' : '') + pctStr);
+  const node = document.createElement('div');
+  node.className = 'ctx-menu it-hero-ctx';
+  node.setAttribute('role', 'menu');
+  node.setAttribute('data-hero-ctx-code', target.code);
+  node.innerHTML = '<div class="ctx-head it-hero-ctx-head">' + esc(target.name + ' (' + target.code + ') · ' + valSummary) + '</div>'
+    + '<button type="button" class="ctx-item it-hero-ctx-item" data-hero-ctx="only">🎯 仅看此线</button>'
+    + '<button type="button" class="ctx-item it-hero-ctx-item" data-hero-ctx="toggle">' + (st.hidden[target.code] ? '👁 显示此线' : '👁 隐藏此线') + '</button>'
+    + '<button type="button" class="ctx-item it-hero-ctx-item" data-hero-ctx="showall">✨ 显示全部外盘</button>'
+    + '<div class="ctx-sep it-hero-ctx-sep"></div>'
+    + '<button type="button" class="ctx-item it-hero-ctx-item" data-hero-ctx="mode">' + (isIntra ? '⇄ 切换至美股隔夜' : '⇄ 切换至实时亚盘') + '</button>'
+    + '<button type="button" class="ctx-item it-hero-ctx-item" data-hero-ctx="refresh">↻ 强制刷新外盘</button>'
+    + '<button type="button" class="ctx-item it-hero-ctx-item" data-hero-ctx="copy">📋 复制代码与行情</button>';
+  document.body.appendChild(node);
+  const r = node.getBoundingClientRect ? node.getBoundingClientRect() : { width: 204, height: 224 };
+  const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+  const vh = (typeof window !== 'undefined' && window.innerHeight) || 720;
+  node.style.left = Math.max(8, Math.min(ev.clientX || 0, vw - (r.width || 204) - 8)) + 'px';
+  node.style.top = Math.max(8, Math.min(ev.clientY || 0, vh - (r.height || 224) - 8)) + 'px';
+  const ctxAc = new AbortController(), cOpt = { signal: ctxAc.signal };
+  st.ctxMenu = node; st.ctxAc = ctxAc;
+  node.addEventListener('click', (cev) => {
+    const btn = cev.target && cev.target.closest ? cev.target.closest('[data-hero-ctx]') : null;
+    if (!btn) return;
+    const act = btn.getAttribute('data-hero-ctx');
+    closeRightCtx(st);
+    if (act === 'only') { specs.forEach((sp) => { st.hidden[sp.code] = sp.code !== target.code; }); st.sigs.R = ''; paint(st); }
+    else if (act === 'toggle') { st.hidden[target.code] = !st.hidden[target.code]; st.sigs.R = ''; paint(st); }
+    else if (act === 'showall') { st.hidden = Object.create(null); st.sigs.R = ''; paint(st); }
+    else if (act === 'mode') { st.mode = isIntra ? 'us' : 'intraday'; writeMode(st.mode); st.sigs.R = ''; st.sync = null; applySyncCrosshair(st); paint(st); }
+    else if (act === 'refresh') { load(st, { force: true }); emitToast('已强制刷新外盘行情'); }
+    else if (act === 'copy') { copyText(target.name + ' (' + target.code + ') ' + valSummary); }
+  }, cOpt);
+  document.addEventListener('click', (dev) => { if (!node.contains(dev.target)) closeRightCtx(st); }, cOpt);
+  document.addEventListener('contextmenu', (dev) => { if (!node.contains(dev.target)) closeRightCtx(st); }, cOpt);
+  document.addEventListener('keydown', (kev) => { if (kev.key === 'Escape') closeRightCtx(st); }, cOpt);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('scroll', () => closeRightCtx(st), { signal: ctxAc.signal, capture: true });
+    window.addEventListener('resize', () => closeRightCtx(st), cOpt);
+    window.addEventListener('blur', () => closeRightCtx(st), cOpt);
+  }
+}
+
 export function paint(st) {
   if (!st || !st.alive || !st.dom.lSvg) return;
+  syncLeftCtx(st);
   renderLeftHeader(st);
   renderLeftChart(st);
   renderRightHeader(st);
@@ -387,17 +431,13 @@ export function bind(st) {
     + '<div class="it-hero-foot" data-hero-ft="R"></div>'
     + '</div></div>';
 
+  const q = (s) => st.host.querySelector(s);
   st.dom = {
-    lHead: st.host.querySelector('[data-hero-hd="L"]'),
-    lSvg: st.host.querySelector('[data-hero-svg="L"]'),
-    lTip: st.host.querySelector('[data-hero-tip="L"]'),
-    lFoot: st.host.querySelector('[data-hero-ft="L"]'),
-    rHead: st.host.querySelector('[data-hero-hd="R"]'),
-    rSvg: st.host.querySelector('[data-hero-svg="R"]'),
-    rTip: st.host.querySelector('[data-hero-tip="R"]'),
-    rFoot: st.host.querySelector('[data-hero-ft="R"]'),
+    lPane: q('[data-hero-pane="L"]'), lStage: q('[data-hero-pane="L"] .it-hero-stage'),
+    lHead: q('[data-hero-hd="L"]'), lSvg: q('[data-hero-svg="L"]'), lTip: q('[data-hero-tip="L"]'), lFoot: q('[data-hero-ft="L"]'),
+    rPane: q('[data-hero-pane="R"]'), rHead: q('[data-hero-hd="R"]'), rSvg: q('[data-hero-svg="R"]'),
+    rTip: q('[data-hero-tip="R"]'), rFoot: q('[data-hero-ft="R"]'),
   };
-
   const opt = { signal: st.ac.signal };
   st.host.addEventListener('click', (ev) => {
     const t = ev.target;
@@ -405,32 +445,18 @@ export function bind(st) {
     const ab = t.closest('[data-hero-a]');
     if (ab) {
       const code = ab.getAttribute('data-hero-a');
-      st.selected[code] = !st.selected[code];
-      st.sigs.L = '';
-      paint(st);
+      st.selected[code] = !st.selected[code]; st.sigs.L = ''; paint(st);
       if (st.selected[code] && !st.aSeries[code]) loadOneAShare(st, code);
       return;
     }
     const mb = t.closest('[data-hero-mode]');
     if (mb) {
       const m = mb.getAttribute('data-hero-mode') === 'us' ? 'us' : 'intraday';
-      if (m !== st.mode) {
-        st.mode = m;
-        writeMode(m);
-        st.sigs.R = '';
-        st.sync = null;
-        applySyncCrosshair(st);
-        paint(st);
-      }
+      if (m !== st.mode) { st.mode = m; writeMode(m); st.sigs.R = ''; st.sync = null; applySyncCrosshair(st); paint(st); }
       return;
     }
     const sb = t.closest('[data-hero-series]');
-    if (sb) {
-      const code = sb.getAttribute('data-hero-series');
-      st.hidden[code] = !st.hidden[code];
-      st.sigs.R = '';
-      paint(st);
-    }
+    if (sb) { st.hidden[sb.getAttribute('data-hero-series')] = !st.hidden[sb.getAttribute('data-hero-series')]; st.sigs.R = ''; paint(st); }
   }, opt);
 
   const onMove = (side, ev) => {
@@ -465,15 +491,17 @@ export function bind(st) {
   st.dom.lSvg.addEventListener('pointerleave', onLeave, opt);
   st.dom.rSvg.addEventListener('pointermove', (ev) => onMove('R', ev), opt);
   st.dom.rSvg.addEventListener('pointerleave', onLeave, opt);
+  if (st.dom.rPane) st.dom.rPane.addEventListener('contextmenu', (ev) => openRightCtx(st, ev), opt);
 
   paint(st);
 }
 
 async function loadOneAShare(st, tsCode) {
   if (!st || !st.alive || !st.api) return;
+  const seq = st.loadSeq;
   try {
     const raw = await st.api.get('/api/p/kline/intraday/' + encodeURIComponent(tsCode));
-    if (!st.alive) return;
+    if (!st.alive || seq !== st.loadSeq) return;
     const s = raw ? buildSeries(raw) : null;
     if (s && s.ok) {
       st.aSeries[tsCode] = s;
@@ -484,11 +512,11 @@ async function loadOneAShare(st, tsCode) {
   } catch (e) { /* 单只失败保留旧态 */ }
 }
 
-async function loadBaseVol(st) {
+async function loadBaseVol(st, seq) {
   if (!st || !st.alive || !st.api || !st.aDate || st.baseDate === st.aDate) return;
   try {
     const r = await st.api.get('/api/p/kline/intraday_multi/' + encodeURIComponent('880008.SH') + '?days=2');
-    if (!st.alive) return;
+    if (!st.alive || (seq != null && seq !== st.loadSeq)) return;
     const days = r && Array.isArray(r.days) ? r.days : [];
     const prev = days.filter((d) => d && d.date && String(d.date) !== st.aDate).pop();
     if (prev && Array.isArray(prev.points) && prev.points.length) {
@@ -502,6 +530,7 @@ async function loadBaseVol(st) {
 
 export async function load(st, opts) {
   if (!st || !st.alive || !st.api) return;
+  const seq = ++st.loadSeq;
   const o = opts || {};
   const shared = o.sharedSeries || null;
   if (shared) {
@@ -519,7 +548,7 @@ export async function load(st, opts) {
   const leftPromise = Promise.all(
     codes.map((ts) => st.api.get('/api/p/kline/intraday/' + encodeURIComponent(ts)).catch(() => null)),
   ).then((rows) => {
-    if (!st.alive) return;
+    if (!st.alive || seq !== st.loadSeq) return;
     rows.forEach((r, i) => {
       const s = r ? buildSeries(r) : null;
       if (s && s.ok) {
@@ -529,7 +558,7 @@ export async function load(st, opts) {
     });
     st.sigs.L = '';
     paint(st);
-    loadBaseVol(st);
+    loadBaseVol(st, seq);
   });
 
   const skipGlobal = !!(o.skipGlobal && st.global);
@@ -537,14 +566,14 @@ export async function load(st, opts) {
     ? Promise.resolve()
     : st.api.get('/global-indices' + (o.force ? '?force=1' : ''))
       .then((doc) => {
-        if (!st.alive) return;
+        if (!st.alive || seq !== st.loadSeq) return;
         st.global = doc || null;
         st.globalErr = (doc && doc.ok === false && !doc.sim_sealed) ? '全部外盘数据源不可用' : '';
         st.sigs.R = '';
         paint(st);
       })
       .catch((e) => {
-        if (!st.alive) return;
+        if (!st.alive || seq !== st.loadSeq) return;
         st.globalErr = (e && e.message) ? e.message : String(e);
         st.sigs.R = '';
         paint(st);
@@ -556,6 +585,7 @@ export async function load(st, opts) {
 export function unbind(st) {
   if (!st) return;
   st.alive = false;
+  closeRightCtx(st);
   try { st.ac.abort(); } catch (e) { /* ignore */ }
   st.dom = {};
   st.sync = null;

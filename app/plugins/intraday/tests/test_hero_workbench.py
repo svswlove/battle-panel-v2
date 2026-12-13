@@ -146,6 +146,34 @@ def test_hero_dom_dual_stage_and_bidirectional_sync(dom_out: dict) -> None:
     assert us["seriesCodes"] == ["^IXIC", "^GSPC", "^DJI"]
     assert us["linesDrawn"] == 3
 
+    lc = dom_out["leftCtx"]
+    assert lc["allPillsHaveCtx"] is True
+    assert lc["noPillHasOpenKline"] is True
+    assert lc["allLinesHaveCtx"] is True
+    assert lc["focusBefore"] == {"stageCode": "880008.SH", "paneCode": "880008.SH"}
+    assert lc["focusSolo"] == {
+        "stageCtx": "stock",
+        "stageCode": "000300.SH",
+        "stageName": "沪深300",
+        "paneCode": "000300.SH",
+    }
+
+    rc = dom_out["rightCtx"]
+    assert rc["prevented"] is True
+    assert rc["stoppedBubble"] is True
+    assert rc["headHasN225"] is True
+    assert rc["itemCount"] == 6
+    assert rc["afterOnlyLines"] == 1
+    assert rc["menuClosedAfterAction"] is True
+    assert rc["afterShowAllLines"] == 3
+    assert rc["forceRefreshed"] is True
+    assert rc["hasToast"] is True
+    assert rc["openedBeforeEsc"] is True
+    assert rc["closedAfterEsc"] is True
+    assert rc["cleanedOnUnbind"] is True
+
+    assert dom_out["loadSeqGuard"]["finalAsof"] == "2026-12-11 14:00:00"
+
 
 def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
     wb = dom_out["workbench"]

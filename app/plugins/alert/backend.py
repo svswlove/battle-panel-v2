@@ -155,30 +155,32 @@ def _panel_date_fresh(ctx: Any, asof_val: Any) -> bool:
 
 
 def _read_quotes_panel(ctx: Any = None) -> Dict[str, Any]:
-    if QUOTES == _DEFAULT_QUOTES and ctx is not None:
-        getter = getattr(ctx, "panel_json", None)
-        if callable(getter):
-            try:
-                doc = getter("watchlist_quotes")
-                if isinstance(doc, dict):
-                    return doc
-            except Exception:  # noqa: BLE001
-                pass
+    if QUOTES == _DEFAULT_QUOTES:
+        if ctx is not None:
+            getter = getattr(ctx, "panel_json", None)
+            if callable(getter):
+                try:
+                    doc = getter("watchlist_quotes")
+                    if isinstance(doc, dict):
+                        return doc
+                except Exception:  # noqa: BLE001
+                    pass
         if _is_replay_ctx(ctx):
             return {}
     return _read_json(QUOTES)
 
 
 def _read_intraday_panel(ctx: Any = None) -> Dict[str, Any]:
-    if INTRADAY == _DEFAULT_INTRADAY and ctx is not None:
-        getter = getattr(ctx, "panel_json", None)
-        if callable(getter):
-            try:
-                doc = getter("intraday")
-                if isinstance(doc, dict):
-                    return doc
-            except Exception:  # noqa: BLE001
-                pass
+    if INTRADAY == _DEFAULT_INTRADAY:
+        if ctx is not None:
+            getter = getattr(ctx, "panel_json", None)
+            if callable(getter):
+                try:
+                    doc = getter("intraday")
+                    if isinstance(doc, dict):
+                        return doc
+                except Exception:  # noqa: BLE001
+                    pass
         if _is_replay_ctx(ctx):
             return {}
     return _read_json(INTRADAY)

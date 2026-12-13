@@ -33,32 +33,10 @@ import { esc, num, pct, fmtAmount } from './format.js';
 import { injectIndexGridCss } from './indexgrid.css.js';
 import * as igKline from './indexgrid_kline.js';
 import {
-  COLS_DEFAULT,
-  COLS_KEY,
-  CONCURRENCY,
-  GUTTER_L,
-  MIN_HALF_PCT,
-  MODE_KEY,
-  ORDER_KEY,
-  PRICE_H,
-  SLOT_N,
-  VIEW_W,
-  VOL_H,
-  HERO_PROMOTED,
-  applyOrder,
-  avgLinePath,
-  buildSeries,
-  cumBySlot,
-  diffAreaPaths,
-  diffSeries,
-  halfSpanOf,
-  lineTonePaths,
-  maskByClose,
-  maxAbsOf,
-  normalizeCodes,
-  pool,
-  ratioText,
-  volBars,
+  COLS_DEFAULT, COLS_KEY, CONCURRENCY, GUTTER_L, MIN_HALF_PCT, MODE_KEY, ORDER_KEY,
+  PRICE_H, SLOT_N, VIEW_W, VOL_H, HERO_PROMOTED, applyOrder, avgLinePath, buildSeries,
+  cumBySlot, diffAreaPaths, diffSeries, halfSpanOf, lineTonePaths, maskByClose,
+  maxAbsOf, normalizeCodes, pool, ratioText, volBars,
 } from './indexgrid_calc.js';
 
 export {
@@ -117,6 +95,7 @@ export function createState(host, opts) {
     todayDate: '',
     baseDate: '',
     baseLoading: false,
+    clockSeq: 0,
     cells: [],
     cursors: null,                // 当前游标槽位（null = 常态读数）
     inflight: null,
@@ -155,7 +134,8 @@ const TOOL_HTML = '<span class="ig-tool">'
 function cellHtml(c) {
   const ts = esc(c.ts);
   const nm = esc(c.name);
-  return '<div class="ig-cell pv-card" data-code="' + ts + '" draggable="true" title="拖拽可换位置">'
+  return '<div class="ig-cell pv-card" data-ctx="stock" data-code="' + ts + '" data-name="' + nm
+    + '" draggable="true" title="拖拽可换位置">'
     + '<div class="ig-hd"><span class="ig-name" data-open-kline="' + ts + '" data-open-name="' + nm
     + '" title="' + ts + ' · 点名字开 K 线">' + nm + '</span>'
     + '<span class="ig-ro"><b>—</b></span></div>'
@@ -474,11 +454,12 @@ async function loadBase(st, list) {
   if (st.baseLoading || !st.api || !st.todayDate) return;
   const missing = list.filter((c) => !st.base[c.ts]);
   if (!missing.length && st.baseDate === st.todayDate) return;
+  const seq = st.clockSeq || 0;
   st.baseLoading = true;
   try {
     const rows = await pool(missing, 2, (c) => st.api.get(
       '/api/p/kline/intraday_multi/' + encodeURIComponent(c.ts) + '?days=2').catch(() => null));
-    if (!st.alive) return;
+    if (!st.alive || (st.clockSeq || 0) !== seq) return;
     rows.forEach((r, i) => {
       const ts = missing[i].ts;
       const days = r && Array.isArray(r.days) ? r.days : [];
@@ -489,7 +470,7 @@ async function loadBase(st, list) {
     });
     st.baseDate = st.todayDate;
   } finally {
-    st.baseLoading = false;
+    if ((st.clockSeq || 0) === seq) st.baseLoading = false;
   }
 }
 
@@ -511,10 +492,11 @@ export async function load(st, quotes) {
   const ac = new AbortController();
   if (st.inflight) st.inflight.abort();     // 新的一拍到了，上一拍在途的作废
   st.inflight = ac;
+  const seq = st.clockSeq || 0;
   const list = st.codes.slice();
   const rows = await pool(list, CONCURRENCY,
     (c) => st.api.get('/api/p/kline/intraday/' + encodeURIComponent(c.ts)).catch(() => null));
-  if (!st.alive || ac.signal.aborted) return;   // 被下一拍打断：结果丢弃，不动 DOM
+  if (!st.alive || ac.signal.aborted || (st.clockSeq || 0) !== seq) return;   // 被下一拍或换日打断：丢弃
   st.inflight = null;
   let okCount = 0;
   let errCount = 0;
@@ -571,6 +553,19 @@ export function unbind(st) {
   st.cells = [];
   st.cursors = null;
   st.dom = {};
+}
+
+/** 回放切日/揭晓时清空分时、昨基准与日K缓存，彻底防止跨日未来函数残留 */
+export function resetForClockChange(st, dateChanged) {
+  if (!st || !dateChanged) return;
+  st.clockSeq = (st.clockSeq || 0) + 1;
+  if (st.inflight) { try { st.inflight.abort(); } catch (e) { /* 已结束 */ } st.inflight = null; }
+  st.today = Object.create(null); st.todayDate = '';
+  st.base = Object.create(null); st.baseDate = ''; st.baseLoading = false;
+  st.kBars = Object.create(null); st.kLoading = false;
+  st.cursors = null; st.kCursor = null;
+  (st.cells || []).forEach((c) => { c.sig = ''; c.roSig = ''; });
+  (st.kCells || []).forEach((c) => { c.sig = ''; });
 }
 
 /** 切视图时外部（frontend.js 的 render）不需要额外动作；这里导出给需要显式刷新显隐的调用方 */

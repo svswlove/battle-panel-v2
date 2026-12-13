@@ -223,3 +223,109 @@ console.log(JSON.stringify({{
     assert out["scrollAfterTick"] == 84
     assert out["selCallsAfterDay"] == out["selCallsBefore"] + 1
     assert out["scrollAfterDay"] == 84
+
+
+def test_etf_daily_sigs_sealed_in_replay_mode(tmp_path: Path) -> None:
+    import sqlite3
+    db_path = tmp_path / "buy_signal.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE etf_signal (etf TEXT, daily_sigs TEXT)")
+    conn.execute("INSERT INTO etf_signal VALUES ('510300.SH', 'B1,B2')")
+    conn.commit()
+    conn.close()
+
+    class _DbCtx:
+        sim = sim_clock
+
+        def db_read(self, name: str):
+            return sqlite3.connect(str(db_path))
+
+    ctx = _DbCtx()
+    assert E._etf_daily_sigs(ctx) == {"510300.SH": ["B1", "B2"]}
+    sc = sim_clock.SimContext(mode="replay", session_id="s_etf", as_of_date="20250601", as_of_time="10:30:00")
+    with sim_clock.use_sim_context(sc):
+        assert E._etf_daily_sigs(ctx) == {}, "回放态严禁读取生产 etf_signal 泄露未来信号"
+
+
+def test_selection_live_replay_blocks_run_script_and_guards_quote_seq() -> None:
+    repo = ROOT.parent.parent
+    jsdom_api = repo / "node_modules" / "jsdom" / "lib" / "api.js"
+    if not jsdom_api.is_file():
+        pytest.skip("jsdom unavailable")
+    live_url = (ROOT / "app" / "plugins" / "selection" / "frontend" / "live.js").as_uri()
+    jsdom_url = jsdom_api.as_uri()
+    loader_code = (
+        f"export async function resolve(spec, ctx, next) {{"
+        f" if (spec === '/web/shared/format.js') return {{ shortCircuit: true, url: {json.dumps((ROOT / 'app' / 'web' / 'shared' / 'format.js').as_uri())} }};"
+        f" return next(spec, ctx);"
+        f" }}"
+    )
+    loader_url = "data:text/javascript," + loader_code
+    script = f"""
+import assert from 'node:assert/strict';
+import {{ register }} from 'node:module';
+register({json.dumps(loader_url)});
+const {{ JSDOM }} = await import({json.dumps(jsdom_url)});
+const dom = new JSDOM('<!doctype html><html><body><div id="rows"></div><button id="bl"></button><button id="bc"></button></body></html>', {{ url: 'http://127.0.0.1:8810/' }});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.CustomEvent = dom.window.CustomEvent;
+globalThis.localStorage = dom.window.localStorage;
+window.__v2SimShell = {{ isReplay: () => true }};
+
+const {{ createLiveController }} = await import({json.dumps(live_url)});
+const toasts = [], panelToasts = [], postCalls = [];
+window.addEventListener('panel:toast', (e) => panelToasts.push(e.detail));
+
+let resolveFirst = null;
+const rowsBox = document.getElementById('rows');
+const row1 = document.createElement('div');
+row1.setAttribute('data-code', '600519.SH');
+row1.innerHTML = '<span data-k="pct">0</span><span data-k="pct_5m">0</span>';
+rowsBox.appendChild(row1);
+
+const S = {{
+  alive: true, mode: 'stock', viewMode: 'list', liveScope: ['B1'], liveBusy: false,
+  livePct: Object.create(null), html: Object.create(null),
+  view: [{{ code: '600519.SH', pct: 0, pct_5m: 0 }}],
+  el: {{ btnLive: document.getElementById('bl'), btnLiveCfg: document.getElementById('bc'), rows: rowsBox }},
+}};
+const api = {{
+  async post(u, b) {{ postCalls.push([u, b]); return {{ ok: true }}; }},
+  async get(u) {{
+    if (!resolveFirst) {{
+      return new Promise((res) => {{
+        resolveFirst = () => res({{ asof: '10:00', phase: 'intraday', quotes: {{ '600519.SH': {{ pct: -9.99, last: 90, pre: 100, pct_5m: -1.0 }} }} }});
+      }});
+    }}
+    return {{ asof: '10:05', phase: 'intraday', quotes: {{ '600519.SH': {{ pct: 3.21, last: 103.21, pre: 100, pct_5m: 0.55 }} }} }};
+  }},
+}};
+const ctl = createLiveController({{
+  S, api, div: () => document.createElement('div'),
+  showToast: (m) => toasts.push(m), setStatus: () => {{}}, prefsPayload: () => ({{}}),
+  load: async () => {{}}, paintStat: () => {{}}, armAction: null, renderAll: () => {{}},
+}});
+ctl.syncLiveBtn();
+assert.equal(S.el.btnLive.disabled, true, 'btnLive disabled in replay');
+await ctl.liveRefresh(true);
+assert.equal(postCalls.length, 0, 'must never POST /api/shell/run-script in replay');
+assert.ok(panelToasts.some((d) => String(d.text || '').includes('回放态禁跑实盘现算')));
+
+// Out-of-order liveQuotes dropped by seq guard & detached node safely skipped
+const p1 = ctl.liveQuotes(true);
+const p2 = ctl.liveQuotes(true);
+await p2;
+assert.equal(S.livePct['600519.SH'].pct, 3.21);
+resolveFirst();
+await p1;
+assert.equal(S.livePct['600519.SH'].pct, 3.21, 'stale liveQuotes response must not overwrite newer seq');
+row1.remove();
+const p3 = ctl.liveQuotes(true);
+await p3;
+console.log('SEL_LIVE_V3_OK');
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert "SEL_LIVE_V3_OK" in proc.stdout
+

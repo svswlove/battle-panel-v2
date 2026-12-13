@@ -53,7 +53,7 @@ function mkGlobalPayload() {
     ok: true,
     asian_beijing: {
       series: {
-        '^N225': { code: '^N225', name: '日经225', status: 'ok', last_pct: 0.90, points: mkAsianPts(0.20) },
+        '^N225': { code: '^N225', name: '日经225', status: 'ok', last_price: 39250.5, last_pct: 0.90, points: mkAsianPts(0.20) },
         '^KS11': { code: '^KS11', name: '韩国KOSPI', status: 'stale', last_pct: 0.45, points: mkAsianPts(-0.25) },
         'NQ=F': { code: 'NQ=F', name: '纳指期货', status: 'ok', last_pct: 1.10, points: mkAsianPts(0.40) },
       },
@@ -77,6 +77,7 @@ export async function run() {
   globalThis.document = doc;
   globalThis.window = dom.window;
   globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
   globalThis.AbortController = dom.window.AbortController || AbortController;
 
   const calls = [];
@@ -180,6 +181,103 @@ export async function run() {
     linesDrawn: st.dom.rSvg.querySelectorAll('.it-hero-line').length,
   };
 
+  // Left pane context-menu attributes (pills + lines + dynamic stage/pane focus, zero data-open-kline)
+  const aPills = Array.from(heroHost.querySelectorAll('[data-hero-a]'));
+  const lLines = Array.from(st.dom.lSvg.querySelectorAll('.it-hero-line'));
+  const lStage = heroHost.querySelector('[data-hero-pane="L"] .it-hero-stage');
+  const lPane = heroHost.querySelector('[data-hero-pane="L"]');
+  const focusBefore = { stageCode: lStage.getAttribute('data-code'), paneCode: lPane.getAttribute('data-code') };
+  // Turn off 全A & 科创板 -> only 沪深300 stays selected -> focus switches to 000300.SH
+  heroHost.querySelector('[data-hero-a="880008.SH"]').click();
+  heroHost.querySelector('[data-hero-a="000688.SH"]').click();
+  const focusSolo = {
+    stageCtx: lStage.getAttribute('data-ctx'),
+    stageCode: lStage.getAttribute('data-code'),
+    stageName: lStage.getAttribute('data-name'),
+    paneCode: lPane.getAttribute('data-code'),
+  };
+  out.leftCtx = {
+    allPillsHaveCtx: aPills.length === 6 && aPills.every((b) => b.getAttribute('data-ctx') === 'stock' && b.getAttribute('data-code') && b.getAttribute('data-name')),
+    noPillHasOpenKline: aPills.every((b) => !b.hasAttribute('data-open-kline')),
+    allLinesHaveCtx: lLines.length >= 2 && lLines.every((p) => p.getAttribute('data-ctx') === 'stock' && p.getAttribute('data-code') && p.getAttribute('data-name')),
+    focusBefore,
+    focusSolo,
+  };
+
+  // Right pane custom context menu (美日韩): switch back to intraday, test open/only/showall/mode/refresh/copy/Escape/unbind
+  heroHost.querySelector('[data-hero-mode="intraday"]').click();
+  const toasts = [];
+  doc.addEventListener('panel:toast', (ev) => toasts.push(ev.detail && ev.detail.text));
+  let docCtxBubbled = false;
+  doc.addEventListener('contextmenu', () => { docCtxBubbled = true; });
+  const rN225Pill = heroHost.querySelector('[data-hero-series="^N225"]');
+  const cmEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 });
+  rN225Pill.dispatchEvent(cmEv);
+  const menu1 = doc.querySelector('.it-hero-ctx');
+  const headText = menu1 ? (menu1.querySelector('.it-hero-ctx-head') || {}).textContent : '';
+  const itemCount = menu1 ? menu1.querySelectorAll('.it-hero-ctx-item').length : 0;
+  // Click "仅看此线" -> only ^N225 stays visible & menu closes
+  if (menu1) menu1.querySelector('[data-hero-ctx="only"]').click();
+  const afterOnlyLines = st.dom.rSvg.querySelectorAll('.it-hero-line').length;
+  const menuClosedAfterAction = !doc.querySelector('.it-hero-ctx');
+  // Re-open on right stage & click "显示全部外盘"
+  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
+  doc.querySelector('.it-hero-ctx [data-hero-ctx="showall"]').click();
+  const afterShowAllLines = st.dom.rSvg.querySelectorAll('.it-hero-line').length;
+  // Re-open & click "强制刷新外盘"
+  const forceBefore = calls.filter((c) => c === '/global-indices?force=1').length;
+  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
+  doc.querySelector('.it-hero-ctx [data-hero-ctx="refresh"]').click();
+  await new Promise((r) => setTimeout(r, 15));
+  const forceAfter = calls.filter((c) => c === '/global-indices?force=1').length;
+  // Re-open & press Escape -> menu removed
+  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
+  const openedBeforeEsc = !!doc.querySelector('.it-hero-ctx');
+  doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  const closedAfterEsc = !doc.querySelector('.it-hero-ctx');
+  // Re-open & leave open until unbind -> unbind must remove DOM node
+  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
+  out.rightCtx = {
+    prevented: cmEv.defaultPrevented,
+    stoppedBubble: !docCtxBubbled,
+    headHasN225: headText.includes('日本') && headText.includes('^N225') && headText.includes('39250.50'),
+    itemCount,
+    afterOnlyLines,
+    menuClosedAfterAction,
+    afterShowAllLines,
+    forceRefreshed: forceAfter === forceBefore + 1,
+    hasToast: toasts.some((t) => String(t).includes('外盘')),
+    openedBeforeEsc,
+    closedAfterEsc,
+  };
+
+  // Monotonic loadSeq guard: stale slow load must not overwrite newer load
+  let resolveSlow;
+  const slowPromise = new Promise((r) => { resolveSlow = r; });
+  let slowCall = true;
+  const raceHost = doc.createElement('div');
+  doc.body.appendChild(raceHost);
+  const raceSt = hero.createState(raceHost, {
+    api: {
+      async get(p) {
+        if (p.startsWith('/global-indices')) {
+          if (slowCall) { slowCall = false; return slowPromise; }
+          return { ok: true, asof: '2026-12-11 14:00:00', asian_beijing: { series: {} } };
+        }
+        return null;
+      },
+    },
+  });
+  hero.bind(raceSt);
+  const pSlow = hero.load(raceSt, { force: true });
+  const pFast = hero.load(raceSt, { force: true });
+  await pFast;
+  resolveSlow({ ok: true, asof: '2026-12-10 09:31:00', asian_beijing: { series: {} } });
+  await pSlow;
+  out.loadSeqGuard = { finalAsof: raceSt.global && raceSt.global.asof };
+  hero.unbind(raceSt);
+  raceHost.remove();
+
   // Sticky 3-group workbench lazy tabs test
   const wbHost = doc.getElementById('wb');
   workbench.injectWorkbenchCss(doc);
@@ -219,6 +317,7 @@ export async function run() {
 
   workbench.unbind(wb);
   hero.unbind(st);
+  out.rightCtx.cleanedOnUnbind = !doc.querySelector('.it-hero-ctx');
   dom.window.close();
   return out;
 }

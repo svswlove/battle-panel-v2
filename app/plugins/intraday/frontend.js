@@ -357,12 +357,19 @@ export default {
         const o = opts || {};
         const simTick = !!o.simTick;
         const sameDayTick = simTick && !o.dateChanged && !o.revealChanged;
-        if (o.dateChanged) {
+        if (o.dateChanged || o.revealChanged) {
           S.sparkAt = 0;
           S.trackRaw = null;
           S.trackAt = 0;
-          if (S.grid) { S.grid.base = Object.create(null); S.grid.baseDate = ''; }
-          if (S.hero) { S.hero.aBase = Object.create(null); S.hero.baseDate = ''; }
+          if (S.grid) indexgrid.resetForClockChange(S.grid, true);
+          if (S.hero) {
+            S.hero.loadSeq = (S.hero.loadSeq || 0) + 1;
+            S.hero.aSeries = Object.create(null);
+            S.hero.aDate = '';
+            S.hero.aBase = Object.create(null);
+            S.hero.baseDate = '';
+            S.hero.sigs.L = '';
+          }
         }
         S.loading = true;
         if (force) S.html = Object.create(null);
@@ -375,7 +382,7 @@ export default {
         try {
           const [lv, pn, br, it, ia] = await Promise.all([
             api.get('/api/p/amv/live').catch((e) => ({ __error: errText(e) })),
-            sameDayTick ? Promise.resolve(undefined) : api.get('/api/panic').catch((e) => ({ __error: errText(e) })),
+            api.get('/api/panic').catch((e) => ({ __error: errText(e) })),
             api.get('/api/p/thermometer/breadth_880').catch((e) => ({ __error: errText(e) })),
             api.get('/api/intraday.json').catch((e) => ({ __error: errText(e) })),
             sameDayTick ? Promise.resolve(undefined) : api.get('/index-series?n=80').catch((e) => ({ __error: errText(e) })),
