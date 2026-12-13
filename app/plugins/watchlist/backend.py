@@ -201,8 +201,27 @@ def build_items_with_quotes(ctx: Any, kind: str | None, group: str | None,
     except HTTPException:
         q = {}
     quotes = q.get("quotes") if isinstance(q.get("quotes"), dict) else {}
+    miss_global: List[str] = []
     for item in base["items"]:
-        item["quote"] = quotes.get(str(item.get("code")))
+        code = str(item.get("code") or "")
+        hit = quotes.get(code)
+        item["quote"] = hit
+        if hit is None and item.get("kind") == "stock":
+            gspec = _store._resolve_global_index(code, ctx=ctx)
+            if gspec is not None:
+                miss_global.append(str(gspec.get("code") or code))
+    if miss_global:
+        gq_map = _quotes._global_quotes_for(ctx, list(dict.fromkeys(miss_global)))
+        for item in base["items"]:
+            if item.get("quote") is None and item.get("kind") == "stock":
+                code = str(item.get("code") or "")
+                gspec = _store._resolve_global_index(code, ctx=ctx)
+                if gspec is not None:
+                    canon = str(gspec.get("code") or code)
+                    item["quote"] = (
+                        gq_map.get(code) or gq_map.get(code.upper())
+                        or gq_map.get(canon) or gq_map.get(canon.upper())
+                    )
     base["quote_asof"] = q.get("asof")
     return base
 

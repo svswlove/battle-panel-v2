@@ -204,51 +204,76 @@ export async function run() {
     focusSolo,
   };
 
-  // Right pane custom context menu (美日韩): switch back to intraday, test open/only/showall/mode/refresh/copy/Escape/unbind
+  // Right pane native shell context-menu attributes (US mode + intraday mode, zero custom .it-hero-ctx)
+  const rStage = heroHost.querySelector('[data-hero-pane="R"] .it-hero-stage');
+  const rPane = heroHost.querySelector('[data-hero-pane="R"]');
+  const usPills = Array.from(heroHost.querySelectorAll('[data-hero-series]'));
+  const usLines = Array.from(st.dom.rSvg.querySelectorAll('.it-hero-line'));
+  const usFocusDefault = {
+    stageCtx: rStage.getAttribute('data-ctx'),
+    stageCode: rStage.getAttribute('data-code'),
+    stageName: rStage.getAttribute('data-name'),
+    paneCode: rPane.getAttribute('data-code'),
+  };
+  // Hide ^IXIC & ^GSPC -> solo ^DJI stays visible -> focus switches to ^DJI
+  heroHost.querySelector('[data-hero-series="^IXIC"]').click();
+  heroHost.querySelector('[data-hero-series="^GSPC"]').click();
+  const usFocusSolo = {
+    stageCtx: rStage.getAttribute('data-ctx'),
+    stageCode: rStage.getAttribute('data-code'),
+    stageName: rStage.getAttribute('data-name'),
+    paneCode: rPane.getAttribute('data-code'),
+  };
+
+  // Switch back to intraday & restore ^N225 (was hidden in hideOneCurve)
   heroHost.querySelector('[data-hero-mode="intraday"]').click();
-  const toasts = [];
-  doc.addEventListener('panel:toast', (ev) => toasts.push(ev.detail && ev.detail.text));
-  let docCtxBubbled = false;
-  doc.addEventListener('contextmenu', () => { docCtxBubbled = true; });
+  heroHost.querySelector('[data-hero-series="^N225"]').click();
+  const asianPills = Array.from(heroHost.querySelectorAll('[data-hero-series]'));
+  const asianLines = Array.from(st.dom.rSvg.querySelectorAll('.it-hero-line'));
+  const asianFocusDefault = {
+    stageCtx: rStage.getAttribute('data-ctx'),
+    stageCode: rStage.getAttribute('data-code'),
+    stageName: rStage.getAttribute('data-name'),
+    paneCode: rPane.getAttribute('data-code'),
+  };
+  // Hide ^N225 -> ^KS11 & NQ=F remain -> focus switches to first visible (^KS11)
+  heroHost.querySelector('[data-hero-series="^N225"]').click();
+  const asianFocusFirstVisible = {
+    stageCode: rStage.getAttribute('data-code'),
+    stageName: rStage.getAttribute('data-name'),
+    paneCode: rPane.getAttribute('data-code'),
+  };
+  // Hide ^KS11 too -> solo NQ=F -> focus switches to NQ=F
+  heroHost.querySelector('[data-hero-series="^KS11"]').click();
+  const asianFocusSolo = {
+    stageCode: rStage.getAttribute('data-code'),
+    stageName: rStage.getAttribute('data-name'),
+    paneCode: rPane.getAttribute('data-code'),
+  };
+
+  // Right-click must bubble to document for native shell #ctx-menu (no preventDefault, no .it-hero-ctx)
+  let docCtxBubbled = 0;
+  doc.addEventListener('contextmenu', () => { docCtxBubbled += 1; });
   const rN225Pill = heroHost.querySelector('[data-hero-series="^N225"]');
-  const cmEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 });
-  rN225Pill.dispatchEvent(cmEv);
-  const menu1 = doc.querySelector('.it-hero-ctx');
-  const headText = menu1 ? (menu1.querySelector('.it-hero-ctx-head') || {}).textContent : '';
-  const itemCount = menu1 ? menu1.querySelectorAll('.it-hero-ctx-item').length : 0;
-  // Click "仅看此线" -> only ^N225 stays visible & menu closes
-  if (menu1) menu1.querySelector('[data-hero-ctx="only"]').click();
-  const afterOnlyLines = st.dom.rSvg.querySelectorAll('.it-hero-line').length;
-  const menuClosedAfterAction = !doc.querySelector('.it-hero-ctx');
-  // Re-open on right stage & click "显示全部外盘"
-  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
-  doc.querySelector('.it-hero-ctx [data-hero-ctx="showall"]').click();
-  const afterShowAllLines = st.dom.rSvg.querySelectorAll('.it-hero-line').length;
-  // Re-open & click "强制刷新外盘"
-  const forceBefore = calls.filter((c) => c === '/global-indices?force=1').length;
-  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
-  doc.querySelector('.it-hero-ctx [data-hero-ctx="refresh"]').click();
-  await new Promise((r) => setTimeout(r, 15));
-  const forceAfter = calls.filter((c) => c === '/global-indices?force=1').length;
-  // Re-open & press Escape -> menu removed
-  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
-  const openedBeforeEsc = !!doc.querySelector('.it-hero-ctx');
-  doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  const closedAfterEsc = !doc.querySelector('.it-hero-ctx');
-  // Re-open & leave open until unbind -> unbind must remove DOM node
-  st.dom.rPane.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 }));
+  const cmPillEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 });
+  rN225Pill.dispatchEvent(cmPillEv);
+  const cmStageEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 180 });
+  rStage.dispatchEvent(cmStageEv);
+  const hasCtxAttrs = (el) => el.getAttribute('data-ctx') === 'stock' && !!el.getAttribute('data-code') && !!el.getAttribute('data-name');
   out.rightCtx = {
-    prevented: cmEv.defaultPrevented,
-    stoppedBubble: !docCtxBubbled,
-    headHasN225: headText.includes('日本') && headText.includes('^N225') && headText.includes('39250.50'),
-    itemCount,
-    afterOnlyLines,
-    menuClosedAfterAction,
-    afterShowAllLines,
-    forceRefreshed: forceAfter === forceBefore + 1,
-    hasToast: toasts.some((t) => String(t).includes('外盘')),
-    openedBeforeEsc,
-    closedAfterEsc,
+    allUsPillsHaveCtx: usPills.length === 3 && usPills.every(hasCtxAttrs),
+    noUsPillHasOpenKline: usPills.every((b) => !b.hasAttribute('data-open-kline')),
+    allUsLinesHaveCtx: usLines.length === 3 && usLines.every(hasCtxAttrs),
+    usFocusDefault,
+    usFocusSolo,
+    allAsianPillsHaveCtx: asianPills.length === 3 && asianPills.every(hasCtxAttrs),
+    noAsianPillHasOpenKline: asianPills.every((b) => !b.hasAttribute('data-open-kline')),
+    allAsianLinesHaveCtx: asianLines.length === 3 && asianLines.every(hasCtxAttrs),
+    asianFocusDefault,
+    asianFocusFirstVisible,
+    asianFocusSolo,
+    bubbledToShell: docCtxBubbled === 2 && !cmPillEv.defaultPrevented && !cmStageEv.defaultPrevented,
+    noCustomCtxDom: !doc.querySelector('.it-hero-ctx'),
   };
 
   // Monotonic loadSeq guard: stale slow load must not overwrite newer load
@@ -317,7 +342,6 @@ export async function run() {
 
   workbench.unbind(wb);
   hero.unbind(st);
-  out.rightCtx.cleanedOnUnbind = !doc.querySelector('.it-hero-ctx');
   dom.window.close();
   return out;
 }

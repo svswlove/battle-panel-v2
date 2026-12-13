@@ -43,6 +43,62 @@ _DISK_LOCK = threading.Lock()
 
 _NAME_BAD = re.compile(r"^[\s?？\ufffd]*$")
 
+# 无 ctx.quotes.resolve_global_index 时的内置外盘指数规范兜底表：key(大写) -> (canonical_code, 标准中文名)
+_GLOBAL_INDEX_FALLBACK: Dict[str, Tuple[str, str]] = {
+    "^N225": ("^N225", "日经225"),
+    "^KS11": ("^KS11", "韩国KOSPI"),
+    "NQ=F": ("NQ=F", "纳指期货"),
+    "^IXIC": ("^IXIC", "纳斯达克"),
+    "^GSPC": ("^GSPC", "标普500"),
+    "^DJI": ("^DJI", "道琼斯"),
+    "^HSI": ("^HSI", "恒生指数"),
+    "A_DJI": ("A_DJI", "道琼斯"),
+    "A_SPX": ("A_SPX", "标普500"),
+    "A_IXIC": ("A_IXIC", "纳斯达克"),
+    "A_NDX": ("A_NDX", "纳斯达克100"),
+    "NK0Y": ("NK0Y", "日经225期指"),
+    "C_NQJP": ("C_NQJP", "纳斯达克日本"),
+    "D_NQKR": ("D_NQKR", "纳斯达克韩国"),
+    "A_SOX": ("A_SOX", "费城半导体"),
+    "A_HXC": ("A_HXC", "金龙中国指数"),
+    "CNY0": ("CNY0", "富时A50期指"),
+    "HSI": ("HSI", "恒生指数"),
+}
+
+
+def _unescape_global(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if "%" in s:
+        s = re.sub(r"%5[eE]", "^", s)
+        s = re.sub(r"%3[dD]", "=", s)
+    return s.upper()
+
+
+def _resolve_global_index(code: Any, ctx: Any = None) -> Optional[Dict[str, Any]]:
+    """解析外盘指数规范信息；优先调 ctx.quotes.resolve_global_index，缺省兜底内置集合。"""
+    if not code:
+        return None
+    raw = str(code).strip()
+    if not raw:
+        return None
+    facade = getattr(ctx, "quotes", None) if ctx is not None else None
+    fn = getattr(facade, "resolve_global_index", None) if facade is not None else None
+    if callable(fn):
+        try:
+            hit = fn(raw)
+            if isinstance(hit, dict) and hit.get("code"):
+                return hit
+        except Exception:  # noqa: BLE001
+            pass
+    fb = _GLOBAL_INDEX_FALLBACK.get(_unescape_global(raw))
+    if fb is not None:
+        return {"code": fb[0], "name": fb[1]}
+    return None
+
+
+def _is_global_code(code: Any, ctx: Any = None) -> bool:
+    return _resolve_global_index(code, ctx=ctx) is not None
+
 
 def _opt(owner: Any, name: str, default: Any) -> Any:
     return getattr(owner, name, default) if owner is not None else default
@@ -139,25 +195,28 @@ def _scoped_key(key: str, ctx: Any = None, granularity: str = "stream") -> str:
     return f"{scope}|{key}" if scope else key
 
 
-def _to_ts_code(code: Any) -> Optional[str]:
-    """6 位码 → ts_code；已是 ts_code 原样返回；非法 → None（含 15x 深市 ETF、920x 北交所）。"""
+def _to_ts_code(code: Any, ctx: Any = None) -> Optional[str]:
+    """6 位码 → ts_code；已是 ts_code 原样返回；放行外盘规范代码；非法 → None（含 15x 深市 ETF、920x 北交所）。"""
     if not code:
         return None
     s = str(code).strip()
     if len(s) == 9 and s[6] == "." and s[:6].isdigit() and s[7:].upper() in ("SH", "SZ", "BJ"):
         return s
-    if len(s) != 6 or not s.isdigit():
+    if len(s) == 6 and s.isdigit():
+        if s[:3] == "920":
+            return s + ".BJ"
+        if s[0] in ("6", "5", "9"):
+            return s + ".SH"
+        if s[0] in ("0", "2", "3"):
+            return s + ".SZ"
+        if s.startswith("15"):
+            return s + ".SZ"
+        if s[0] in ("4", "8"):
+            return s + ".BJ"
         return None
-    if s[:3] == "920":
-        return s + ".BJ"
-    if s[0] in ("6", "5", "9"):
-        return s + ".SH"
-    if s[0] in ("0", "2", "3"):
-        return s + ".SZ"
-    if s.startswith("15"):
-        return s + ".SZ"
-    if s[0] in ("4", "8"):
-        return s + ".BJ"
+    g = _resolve_global_index(s, ctx=ctx)
+    if g is not None:
+        return str(g["code"])
     return None
 
 
@@ -545,8 +604,13 @@ def _search_index(ctx: Any) -> Tuple[Dict[str, str], Dict[str, str]]:
 
 def _name_or_lookup(ctx: Any, code: str, name: Any) -> str:
     nm = str(name or "").strip()
+    g = _resolve_global_index(code, ctx=ctx)
     if nm and not _NAME_BAD.match(nm):
+        if g is not None and g.get("name") and nm.upper() == str(g.get("code") or code).strip().upper():
+            return str(g["name"]).strip()
         return nm
+    if g is not None and g.get("name"):
+        return str(g["name"]).strip()
     try:
         names, etfs = _search_index(ctx)
     except Exception:  # noqa: BLE001

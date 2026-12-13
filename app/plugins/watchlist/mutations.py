@@ -102,12 +102,13 @@ def build_groups(ctx: Any) -> Dict[str, Any]:
 def build_state(ctx: Any, kind: str = "stock", code: str = "") -> Dict[str, Any]:
     k = "sector" if str(kind or "").strip().lower() == "sector" else "stock"
     raw = str(code or "").strip()
-    norm = raw.upper() if k == "sector" else (_store._to_ts_code(raw) or raw)
+    norm = raw.upper() if k == "sector" else (_store._to_ts_code(raw, ctx=ctx) or raw)
     watched = False
     if norm:
         doc = _store._read_doc_lenient(ctx)
+        norm_up = norm.upper()
         for item in _store._items_of(doc):
-            if item["kind"] == k and item["code"] == norm:
+            if item["kind"] == k and (item["code"] == norm or item["code"].upper() == norm_up):
                 watched = True
                 break
     return {"ok": True, "kind": k, "code": norm, "watched": watched,
@@ -118,7 +119,7 @@ def build_add(ctx: Any, body: Any, owner: Any = None) -> Dict[str, Any]:
     payload = _store._body_dict(body)
     kind = payload.get("kind") if payload.get("kind") in ("stock", "sector") else "stock"
     if kind == "stock":
-        code = _store._to_ts_code(payload.get("code"))
+        code = _store._to_ts_code(payload.get("code"), ctx=ctx)
         if not code:
             raise HTTPException(status_code=422, detail="非法 ts_code：%s" % (payload.get("code"),))
     else:
@@ -183,10 +184,16 @@ def build_remove(ctx: Any, body: Any) -> Dict[str, Any]:
     raw_code = str(_store._body_dict(body).get("code") or "").strip()
     if not raw_code:
         raise HTTPException(status_code=422, detail="code 不能为空")
+    g = _store._resolve_global_index(raw_code, ctx=ctx)
+    g_code = str(g["code"]) if g is not None and g.get("code") else ""
     with _store._WATCH_LOCK:
         doc = _store._read_doc_for_write(ctx)
         items = _store._items_of(doc)
-        kept = [x for x in items if not _code_matches(x["code"], raw_code)]
+        kept = [
+            x for x in items
+            if not (_code_matches(x["code"], raw_code)
+                    or (g_code and _code_matches(x["code"], g_code)))
+        ]
         removed = len(items) - len(kept)
         _store._save(ctx, doc, kept, _store._groups_of(doc))
         total = len(kept)
@@ -207,6 +214,10 @@ def build_move(ctx: Any, body: Any) -> Dict[str, Any]:
             raise HTTPException(status_code=422, detail="未知分组：%s" % (gid,))
         items = _store._items_of(doc)
         hit = _find_item(items, raw_code)
+        if hit is None:
+            g = _store._resolve_global_index(raw_code, ctx=ctx)
+            if g is not None and g.get("code"):
+                hit = _find_item(items, str(g["code"]))
         if hit is None:
             raise HTTPException(status_code=404, detail="自选池无此条目：%s" % (raw_code,))
         if gmap[gid]["kind"] != hit["kind"]:

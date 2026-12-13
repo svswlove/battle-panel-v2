@@ -159,18 +159,47 @@ def test_hero_dom_dual_stage_and_bidirectional_sync(dom_out: dict) -> None:
     }
 
     rc = dom_out["rightCtx"]
-    assert rc["prevented"] is True
-    assert rc["stoppedBubble"] is True
-    assert rc["headHasN225"] is True
-    assert rc["itemCount"] == 6
-    assert rc["afterOnlyLines"] == 1
-    assert rc["menuClosedAfterAction"] is True
-    assert rc["afterShowAllLines"] == 3
-    assert rc["forceRefreshed"] is True
-    assert rc["hasToast"] is True
-    assert rc["openedBeforeEsc"] is True
-    assert rc["closedAfterEsc"] is True
-    assert rc["cleanedOnUnbind"] is True
+    assert rc["allUsPillsHaveCtx"] is True
+    assert rc["noUsPillHasOpenKline"] is True
+    assert rc["allUsLinesHaveCtx"] is True
+    assert rc["usFocusDefault"] == {
+        "stageCtx": "stock",
+        "stageCode": "^IXIC",
+        "stageName": "纳斯达克",
+        "paneCode": "^IXIC",
+    }
+    assert rc["usFocusSolo"] == {
+        "stageCtx": "stock",
+        "stageCode": "^DJI",
+        "stageName": "道琼斯",
+        "paneCode": "^DJI",
+    }
+    assert rc["allAsianPillsHaveCtx"] is True
+    assert rc["noAsianPillHasOpenKline"] is True
+    assert rc["allAsianLinesHaveCtx"] is True
+    assert rc["asianFocusDefault"] == {
+        "stageCtx": "stock",
+        "stageCode": "^N225",
+        "stageName": "日本",
+        "paneCode": "^N225",
+    }
+    assert rc["asianFocusFirstVisible"] == {
+        "stageCode": "^KS11",
+        "stageName": "韩国",
+        "paneCode": "^KS11",
+    }
+    assert rc["asianFocusSolo"] == {
+        "stageCode": "NQ=F",
+        "stageName": "纳指期货",
+        "paneCode": "NQ=F",
+    }
+    assert rc["bubbledToShell"] is True
+    assert rc["noCustomCtxDom"] is True
+
+    hero_js = (PLUGIN / "frontend" / "hero.js").read_text(encoding="utf-8")
+    hero_css = (PLUGIN / "frontend" / "hero.css.js").read_text(encoding="utf-8")
+    assert "it-hero-ctx" not in hero_js and "it-hero-ctx" not in hero_css
+    assert "openRightCtx" not in hero_js and "openGlobalCtx" not in hero_js
 
     assert dom_out["loadSeqGuard"]["finalAsof"] == "2026-12-11 14:00:00"
 

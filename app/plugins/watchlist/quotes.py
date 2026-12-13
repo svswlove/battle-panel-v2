@@ -43,6 +43,8 @@ _EOD_DISK_KEEP = 8
 
 
 def _eod_quote_one(ctx: Any, code: str) -> Optional[Dict[str, Any]]:
+    if _store._is_global_code(code, ctx=ctx):
+        return None
     facade = getattr(ctx, "quotes", None)
     if facade is None:
         return None
@@ -265,6 +267,57 @@ def _format_hub_quote(rec: Dict[str, Any]) -> Dict[str, Any]:
     return quote
 
 
+def _format_global_quote(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if not isinstance(rec, dict):
+        return None
+    px = rec.get("price")
+    if not is_finite(px) or float(px) <= 0:
+        return None
+    chg = rec.get("change_pct") if is_finite(rec.get("change_pct")) else rec.get("pct")
+    pre = rec.get("prev_close") if is_finite(rec.get("prev_close")) else rec.get("pre_close")
+    if not is_finite(chg) and is_finite(pre) and float(pre) > 0:
+        chg = (float(px) / float(pre) - 1.0) * 100.0
+    quote: Dict[str, Any] = {
+        "price": round(float(px), 3),
+        "change_pct": round(float(chg), 4) if is_finite(chg) else None,
+        "source": str(rec.get("source") or "eltdx:ex"),
+        "asof": str(rec.get("asof") or ""),
+    }
+    if is_finite(pre) and float(pre) > 0:
+        quote["pre_close"] = round(float(pre), 3)
+    return quote
+
+
+def _global_quotes_for(ctx: Any, codes: Sequence[Any]) -> Dict[str, Dict[str, Any]]:
+    """批量拉取外盘指数报价（仅非回放态；回放态安全留空防未来泄露）。"""
+    if _store._is_sim_replay(ctx):
+        return {}
+    keys = [str(c or "").strip() for c in (codes or []) if str(c or "").strip()]
+    if not keys:
+        return {}
+    facade = getattr(ctx, "quotes", None)
+    fn = getattr(facade, "global_ex_quote", None) if facade is not None else None
+    if not callable(fn):
+        return {}
+    try:
+        raw = fn(keys) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for k, rec in raw.items():
+        fmt = _format_global_quote(rec)
+        if fmt is None:
+            continue
+        for alias in (k, rec.get("code"), rec.get("ex_code")):
+            ak = str(alias or "").strip()
+            if ak:
+                out[ak] = fmt
+                out[ak.upper()] = fmt
+    return out
+
+
 def _live_sector_pct_for(
     ctx: Any,
     sector_codes: Sequence[str],
@@ -354,8 +407,20 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
 
     stocks = [it for it in items if it.get("kind") == "stock"]
     sectors = [it for it in items if it.get("kind") == "sector"]
-    _enrich._warm_enrich_batch(ctx, stocks, sectors, owner=owner)
-    codes = [it["code"] for it in stocks]
+    global_spec_by_code: Dict[str, Dict[str, Any]] = {}
+    a_stocks: List[Dict[str, Any]] = []
+    global_codes: List[str] = []
+    for it in stocks:
+        c = it["code"]
+        gspec = _store._resolve_global_index(c, ctx=ctx)
+        if gspec is not None:
+            global_spec_by_code[c] = gspec
+            global_codes.append(str(gspec.get("code") or c))
+        else:
+            a_stocks.append(it)
+    _enrich._warm_enrich_batch(ctx, a_stocks, sectors, owner=owner)
+    codes = [it["code"] for it in a_stocks]
+    global_q = _global_quotes_for(ctx, list(dict.fromkeys(global_codes))) if global_codes else {}
 
     facade = getattr(ctx, "quotes", None)
     has_live_hub = facade is not None and callable(getattr(facade, "live_quotes_map", None))
@@ -422,13 +487,35 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
 
     def _nm(code: str, raw: Any) -> str:
         nm = str(raw or "").strip()
+        g = _store._resolve_global_index(code, ctx=ctx)
         if nm and not _store._NAME_BAD.match(nm):
+            if g is not None and g.get("name") and nm.upper() == str(g.get("code") or code).strip().upper():
+                return str(g["name"]).strip()
             return nm
+        if g is not None and g.get("name"):
+            return str(g["name"]).strip()
         c6 = str(code or "").split(".")[0].strip().upper()
         return str(names_tbl.get(c6) or etfs_tbl.get(c6) or "").strip() or nm or c6
 
     for it in stocks:
         ts = it["code"]
+        gspec = global_spec_by_code.get(ts)
+        if gspec is not None:
+            canon = str(gspec.get("code") or ts)
+            gq = (global_q.get(ts) or global_q.get(ts.upper())
+                  or global_q.get(canon) or global_q.get(canon.upper()))
+            quote = dict(gq) if isinstance(gq, dict) else None
+            qsrc = "live" if (quote is not None and mode == "live") else "eod"
+            if quote and quote.get("asof"):
+                asofs.append(str(quote["asof"]))
+            out.append({
+                "kind": "stock", "code": ts, "name": _nm(ts, it["name"]),
+                "added_at": it["added_at"], "order": it["order"], "group": it["group"],
+                "quote": quote, "quote_source": qsrc,
+                "regime": None, "sector": {},
+                "div": None, "flow": None, "badges": [],
+            })
+            continue
         code6 = ts.split(".")[0]
         quote: Optional[Dict[str, Any]] = None
         qsrc = "eod"
