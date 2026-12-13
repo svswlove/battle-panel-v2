@@ -1,4 +1,4 @@
-// 模拟道场 · 统一行为归因中心 & 个人错题本
+// 模拟道场 · 统一行为归因中心 & 个人错题本（支持勾选合并主纸面盘 paper 历史成交）
 import {
   buildSparklineSvg, emitToast, esc, extractErrorMessage,
   fmtDate, fmtMoney, fmtNum, fmtPct, numOrNull, signCls, stockLinkHtml,
@@ -6,9 +6,9 @@ import {
 
 const MODE_FILTERS = [
   { id: 'all', label: '全部模式' },
-  { id: 'live_paper', label: '⚡ 仅盘中模拟' },
-  { id: 'dojo_run', label: '🥋 仅K线道场' },
-  { id: 'tm_campaign', label: '⏳ 仅时光机战役' },
+  { id: 'live_paper', label: '⚡ 实验模拟盘' },
+  { id: 'dojo_run', label: '🥋 K线道场' },
+  { id: 'tm_campaign', label: '⏳ 时光机战役' },
 ];
 
 const TILT_META = {
@@ -56,6 +56,7 @@ function renderZellaBar(mae, mfe, pnlPct) {
 
 export function createAnalyticsView({ container, api, onRetestMistake, onCountChange }) {
   let modeFilter = 'all';
+  let includePaper = true;
   let overview = null;
   let mistakes = [];
   let loading = false;
@@ -64,7 +65,10 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
     loading = true;
     render();
     try {
-      const qs = modeFilter === 'all' ? '' : ('?mode=' + encodeURIComponent(modeFilter));
+      const qsParts = [];
+      if (modeFilter !== 'all') qsParts.push('mode=' + encodeURIComponent(modeFilter));
+      if (includePaper) qsParts.push('include_paper=1');
+      const qs = qsParts.length ? ('?' + qsParts.join('&')) : '';
       const [ovRes, msRes] = await Promise.all([
         api.get('/analytics/overview' + qs).catch(() => null),
         api.get('/mistakes').catch(() => null),
@@ -110,7 +114,7 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
     return [
       '# 🔪 模拟道场 · 毒舌纪律复盘单',
       '',
-      '- **筛选模式**：`' + modeFilter + '`',
+      '- **筛选模式**：`' + modeFilter + '`（合并主纸面盘：`' + (includePaper ? '是' : '否') + '`）',
       '- **回合数 / 胜率 / 盈亏比 / 平均R**：`' + (sum.trade_count || 0) + '` / `' + fmtPct(sum.win_rate, 1, false) + '` / `' + fmtNum(sum.payoff_ratio) + '` / `' + fmtNum(sum.avg_r) + 'R`',
       '- **计划合规 vs 违纪冲动**：计划 `' + fmtMoney(plan.total_pnl || 0) + '` vs 违纪 `' + fmtMoney(viol.total_pnl || 0) + '`',
       '',
@@ -155,12 +159,20 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
     const viol = disc.violation || { count: 0, total_pnl: 0, win_rate: 0 };
     const scissor = Number(plan.total_pnl || 0) - Number(viol.total_pnl || 0);
     const matrix = Array.isArray(sum.regime_logic_matrix) ? sum.regime_logic_matrix : [];
+    const paperAvail = !!ov.paper_trades_available;
+    const paperMerged = Number(ov.paper_merged_exec_count || 0);
+    const paperBadge = includePaper
+      ? (paperMerged > 0 ? ('已合并 ' + paperMerged + ' 笔') : (paperAvail ? '已勾选 · 0 笔' : '主纸面盘暂无历史成交'))
+      : (paperAvail ? '可合并主纸面盘历史流水' : '主纸面盘暂无历史成交');
 
     container.innerHTML = ''
       + '<div class="sim-toolbar">'
       + '  <div class="sim-chips-wrap">'
       + MODE_FILTERS.map((f) => '<button type="button" class="sim-chip' + (modeFilter === f.id ? ' on' : '') + '" data-mfilter="' + esc(f.id) + '">' + f.label + '</button>').join('')
       + '  </div>'
+      + '  <label class="sim-chk" style="margin-left:6px"><input type="checkbox" data-opt="include-paper"' + (includePaper ? ' checked' : '') + ' />'
+      + '    <span>合并主纸面盘(paper)历史成交</span></label>'
+      + '  <span class="sim-pill ' + (includePaper && paperMerged > 0 ? 'accent' : '') + ' sim-mono">' + esc(paperBadge) + '</span>'
       + '  <button type="button" class="sim-btn primary mini" style="margin-left:auto" data-act="copy-md">📋 复制毒舌复盘 Markdown（喂 AI）</button></div>'
 
       + '<div class="sim-kpi-grid cols-6">'
@@ -186,7 +198,7 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
       + buildSparklineSvg((tilt.series || []).map((x) => Number(x.score || 0)), { height: 74, tone: tilt.current_score >= 45 ? 'is-up' : 'is-warn' }) + '</section></div>'
 
       + '<section class="sim-card"><div class="sim-card-hd"><h3>📏 单笔 MAE / MFE Zella 效率标尺</h3>'
-      + '<span class="sim-muted">绿段=持有期最大浮亏 MAE · 红段=最高浮盈 MFE · 圆点=真实落袋收益（一眼看穿扛单与卖飞）</span></div>'
+      + '<span class="sim-muted">绿段=持有期最大浮亏 MAE · 红段=最高浮盈 MFE · 圆点=真实落袋收益</span></div>'
       + (rts.length ? '<div class="sim-tbl-wrap"><table class="sim-tbl"><thead><tr><th>标的 / 区间</th><th class="n">收益% / R</th><th>Zella 效率标尺 (MAE ↔ MFE)</th><th class="n">卖后5日+</th><th>逻辑 / 纪律</th><th class="c">错题</th></tr></thead><tbody>'
         + rts.slice().reverse().slice(0, 30).map((r, idx) => '<tr><td>' + stockLinkHtml(r.ts_code, r.name || r.ts_code)
           + '<div class="sim-muted sim-mono" style="font-size:0.66rem">' + fmtDate(r.entry_date) + ' → ' + fmtDate(r.exit_date) + '</div></td>'
@@ -204,7 +216,7 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
       + '<div class="sim-grid-eq">'
       + '  <section class="sim-card"><div class="sim-card-hd"><h3>🔥 AMV Regime × 逻辑标签胜率热力表</h3></div>' + renderHeatmap(matrix) + '</section>'
       + '  <section class="sim-card"><div class="sim-card-hd"><h3>📓 个人错题本 <span class="sim-pill warn">' + mistakes.length + ' 题</span></h3>'
-      + '    <span class="sim-muted">一键送入模式二匿名重考</span></div>'
+      + '    <span class="sim-muted">一键送入道场匿名重考</span></div>'
       + (mistakes.length ? '<div class="sim-tbl-wrap"><table class="sim-tbl"><thead><tr><th>标的 / 标签</th><th class="n">原盈亏 / R</th><th class="n">重考记录</th><th class="c">重考</th></tr></thead><tbody>'
         + mistakes.map((m) => '<tr><td><div>' + stockLinkHtml(m.ts_code, m.name || m.ts_code) + '</div>'
           + '<div class="sim-chips-wrap" style="margin-top:3px">' + (m.mistake_tags || []).slice(0, 2).map((t) => '<span class="sim-pill danger">' + esc(t) + '</span>').join('') + '</div></td>'
@@ -216,6 +228,9 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
         + '</tbody></table></div>'
         : '<div class="sim-empty-inline">错题本为空。在 K 线道场揭晓页或上方回合表点「收入错题本」沉淀你的高价值反面教材！</div>')
       + '  </section></div>';
+
+    const incCk = container.querySelector('[data-opt="include-paper"]');
+    if (incCk) incCk.addEventListener('change', async () => { includePaper = !!incCk.checked; await load(); });
 
     const reversedRts = rts.slice().reverse().slice(0, 30);
     container.onclick = async (ev) => {
@@ -235,9 +250,7 @@ export function createAnalyticsView({ container, api, onRetestMistake, onCountCh
         if (rt) await addRoundTripToMistakes(rt);
         return;
       }
-      if (btn.dataset.retest && typeof onRetestMistake === 'function') {
-        onRetestMistake(btn.dataset.retest);
-      }
+      if (btn.dataset.retest && typeof onRetestMistake === 'function') onRetestMistake(btn.dataset.retest);
     };
   }
 

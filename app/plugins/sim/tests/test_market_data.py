@@ -346,3 +346,178 @@ def test_real_disk_parquet_smoke_if_available() -> None:
     assert len(res["bars"]) > 0
     assert all(b["hhmm"] <= 1030 for b in res["bars"])
     assert res["bars"][0]["volume"] == pytest.approx(res["bars"][0]["vol_lots"] * 100.0, abs=0.1)
+
+
+def test_v2_mem_cache_index_isolation_3tier_1m_pit_and_selection(tmp_path: Path) -> None:
+    """验证 V2 数据枢纽：指数/个股不串台、三级 1m 路由、PIT 防未来除权、纯在线选股/ETF 与异动定位。"""
+    import datetime as _dt
+    import types as _types
+
+    # 构造本地 000001.parquet（平安银行 12.5 元），验证 000001.SH（上证指数 3300 点）绝不串台读它！
+    d1m = tmp_path / "tdx_1m"
+    d1m.mkdir()
+    pq.write_table(
+        pa.table({
+            "trade_date": pa.array([20260408], type=pa.int32()),
+            "hhmm": pa.array([931], type=pa.int32()),
+            "open": pa.array([12.5], type=pa.float32()),
+            "high": pa.array([12.6], type=pa.float32()),
+            "low": pa.array([12.4], type=pa.float32()),
+            "close": pa.array([12.55], type=pa.float32()),
+            "vol_lots": pa.array([500.0], type=pa.float32()),
+            "amount": pa.array([625000.0], type=pa.float32()),
+        }),
+        d1m / "000001.parquet",
+    )
+
+    rpc_log: list[str] = []
+
+    def _fake_hist(fn_name: str, *args: Any, **kwargs: Any) -> Any:
+        rpc_log.append(fn_name)
+        if fn_name == "workdays.trading_days":
+            s_d = _dt.date.fromisoformat(args[0])
+            e_d = _dt.date.fromisoformat(args[1])
+            days: list[_dt.date] = []
+            cur = s_d
+            while cur <= e_d:
+                if cur.weekday() < 5:
+                    days.append(cur)
+                cur += _dt.timedelta(days=1)
+            return days
+        if fn_name == "bars.get":
+            codes = args[0] if isinstance(args[0], list) else [args[0]]
+            period = kwargs.get("period", "1d")
+            out: dict[str, Any] = {}
+            for g in codes:
+                if period == "1m":
+                    bars = [
+                        _types.SimpleNamespace(
+                            time=_dt.datetime(2026, 4, 8, 9, 31),
+                            open=3300.0 if g == "sh000001" else 100.0,
+                            high=3305.0 if g == "sh000001" else 101.0,
+                            low=3295.0 if g == "sh000001" else 99.5,
+                            close=3302.0 if g == "sh000001" else 100.5,
+                            volume_lots=1000.0, amount=1e9,
+                        ),
+                        _types.SimpleNamespace(
+                            time=_dt.datetime(2026, 4, 8, 9, 35),
+                            open=3302.0 if g == "sh000001" else 100.5,
+                            high=3310.0 if g == "sh000001" else 103.5,  # +3% 异动
+                            low=3300.0 if g == "sh000001" else 100.4,
+                            close=3308.0 if g == "sh000001" else 103.0,
+                            volume_lots=5000.0, amount=1.5e9,
+                        ),
+                    ]
+                    out[g] = _types.SimpleNamespace(bars=bars)
+                else:
+                    # 生成 25 天日线（模拟 600519 在 2025-06-26 除息 28 元，以及 2026-06-26 未来除息 30 元）
+                    if g == "sh600519":
+                        bars = [
+                            _types.SimpleNamespace(time=_dt.datetime(2025, 6, 25), open=1528.0, high=1530.0, low=1520.0, close=1528.0, volume_lots=1000.0, amount=1.5e9),
+                            _types.SimpleNamespace(time=_dt.datetime(2025, 6, 26), open=1500.0, high=1505.0, low=1495.0, close=1500.0, volume_lots=1200.0, amount=1.8e9),
+                            _types.SimpleNamespace(time=_dt.datetime(2026, 6, 26), open=1470.0, high=1475.0, low=1465.0, close=1470.0, volume_lots=1100.0, amount=1.6e9),
+                        ]
+                    else:
+                        bars = [
+                            _types.SimpleNamespace(
+                                time=_dt.datetime(2026, 3, 1) + _dt.timedelta(days=i),
+                                open=10.0 + i * 0.1, high=10.3 + i * 0.1, low=9.8 + i * 0.1, close=10.1 + i * 0.1,
+                                volume_lots=10000.0 + i * 200.0, amount=1e8,
+                            )
+                            for i in range(25)
+                        ]
+                    out[g] = _types.SimpleNamespace(bars=bars)
+            return out if isinstance(args[0], list) else out[codes[0]]
+        if fn_name == "minutes.history":
+            codes = args[0] if isinstance(args[0], list) else [args[0]]
+            pts = [
+                _types.SimpleNamespace(time_label="09:31", price=14.0, volume=100),
+                _types.SimpleNamespace(time_label="09:32", price=14.2, volume=200),
+            ]
+            out = {g: _types.SimpleNamespace(points=pts) for g in codes}
+            return out if isinstance(args[0], list) else out[codes[0]]
+        if fn_name == "corporate.adjustment_factors":
+            # 2025-06-26 除息 -28.0；未来 2026-06-26 除息 -30.0（严格仅对 < ex_date 生效）
+            return _types.SimpleNamespace(items=[
+                _types.SimpleNamespace(date="2025-06-26", qfq_scale=1.0, qfq_offset=-58.0),
+                _types.SimpleNamespace(date="2026-06-26", qfq_scale=1.0, qfq_offset=-30.0),
+            ])
+        if fn_name == "helpers.index_members":
+            return ["sh600519", "sz000858", "sz300750"]
+        return None
+
+    fake_ctx = _types.SimpleNamespace(
+        quotes=_types.SimpleNamespace(hist_call=_fake_hist),
+        parquet_dir=lambda name: d1m if name == "tdx_1m" else (_ for _ in ()).throw(FileNotFoundError(name)),
+    )
+    md = SimMarketData(ctx=fake_ctx, parquet_dirs={"tdx_1m": d1m})
+    # 让 trading_days_gap 对 20260408 判为近端（<=95d），对 20210105 判为远端（>95d）
+    md.mem_cache.trading_days_gap = lambda d8: 5 if str(d8) >= "20260101" else 500  # type: ignore[method-assign]
+
+    # 1. 指数不串台：000001.SH 名称为上证指数，且 1m 价格 ~3300 而非平安银行 12.55！
+    assert md.get_stock_name("000001.SH") == "上证指数"
+    idx_1m = md.get_intraday_1m("000001.SH", "20260408", as_of_time="09:35:00", session_id="s1")
+    assert idx_1m["freq"] == "1m"
+    assert idx_1m["bars"][0]["close"] == pytest.approx(3302.0, abs=0.1)
+
+    # 平安银行 000001.SZ 命中本地 1m parquet
+    stk_1m = md.get_intraday_1m("000001.SZ", "20260408", as_of_time="09:35:00", session_id="s1")
+    assert stk_1m["freq"] == "1m"
+    assert stk_1m["bars"][0]["close"] == pytest.approx(12.55, abs=0.05)
+
+    # 2. >95 交易日自动切 minutes.history
+    old_1m = md.get_intraday_1m("600519.SH", "20210105", as_of_time="09:35:00", session_id="s1")
+    assert old_1m["freq"] == "1m_hist"
+    assert "minutes.history" in rpc_log
+    assert len(old_1m["bars"]) == 2 and old_1m["bars"][-1]["close"] == pytest.approx(14.2, abs=0.01)
+
+    # 3. PIT 防未来除权：以 20250626 为锚点，20250626 自身=1500（零受 2026-06-26 未来 -30 除息影响！），20250625=1528-28=1500
+    pit_bars = md.get_daily_bars("600519.SH", "20250626", limit=5, adjust="qfq_at_asof", session_id="s1")
+    assert [b["trade_date"] for b in pit_bars] == ["20250625", "20250626"]
+    assert pit_bars[-1]["close"] == pytest.approx(1500.0, abs=0.05)
+    assert pit_bars[-2]["close"] == pytest.approx(1500.0, abs=0.05)
+
+    # 4. 异动定位：000858.SZ 在 09:35 跳升 +3% -> 精准定位 09:35
+    hit = md.find_next_anomaly_time(["000858.SZ"], "20260408", "09:31:00", session_id="s1")
+    assert hit is not None and hit["time"] == "09:35"
+
+    # 5. 纯在线零库选股/ETF：验证 40~80 只活跃股池且全部填写真实/估算 mcap_yi（绝不为 None）
+    sel_s = md.build_replay_selection_stocks("20260325", "15:00:00", session_id="s1")
+    assert sel_s["stats"]["scored"] >= 50
+    active_rows = sel_s["groups"][0]["rows"]
+    assert len(active_rows) >= 50
+    assert all(isinstance(r.get("mcap_yi"), (int, float)) and r["mcap_yi"] > 0 for r in active_rows)
+    assert any(50.0 <= float(r["mcap_yi"]) <= 3000.0 for r in active_rows)
+    sel_e = md.build_replay_selection_etfs("20260325", "15:00:00", session_id="s1")
+    assert len(sel_e["rows"]) >= 1
+
+    # 6. 清空会话缓存立即释放 RAM
+    md.clear_mem_cache("s1")
+    assert "s1" not in md.mem_cache._sessions
+
+
+def test_v2_replay_selection_stocks_dedup_and_real_mcap_from_db(tmp_path: Path) -> None:
+    """验证本地 DB 路径下 stock_top 跨多板块去重（不重复计数）并按 stock_state.sh 算真实 mcap_yi。"""
+    dbs, pdirs, rdir = _build_fixtures(tmp_path)
+    # 往 amv_board.db 补充 stock_state 表与多板块重复 stock_top 行（模拟真实多概念归属）
+    conn_a = sqlite3.connect(dbs["amv_board.db"])
+    conn_a.execute("CREATE TABLE stock_state (stock TEXT, date TEXT, alive REAL, sh REAL)")
+    conn_a.execute("INSERT INTO stock_state VALUES ('000858', '2025-01-22', 1.0, 3.88e9)")
+    for i in range(15):
+        conn_a.execute(
+            "INSERT INTO stock_top VALUES ('2025-01-22', ?, '000858', '五粮液', 5e9, 0.01, 1)",
+            (f"8859{i:02d}.TI",),
+        )
+    conn_a.commit()
+    conn_a.close()
+
+    ctx = _FakeCtx(dbs=dbs, parquet_dirs=pdirs, text_dirs={"daily_review": rdir})
+    md = SimMarketData(ctx)
+    doc = md.build_replay_selection_stocks("20250123", "10:30:00", session_id="s_db")
+    rows = doc["groups"][0]["rows"]
+    wly = [r for r in rows if r["code"] == "000858.SZ"]
+    assert len(wly) == 1  # 多概念归属不重复
+    # 3.88e9 股 * 130.35 元 / 1e8 = 5057.6 亿元（真实流通市值，绝非 None）
+    assert wly[0]["mcap_yi"] == pytest.approx(3.88e9 * 130.35 / 1e8, abs=1.0)
+
+

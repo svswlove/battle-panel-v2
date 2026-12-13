@@ -334,3 +334,180 @@ def test_dojo_high_fade_pass_rewards_high_grade_and_mainline_seat(tmp_path: Path
     assert len(ms_rev["reveal"]["ranking"]) >= 4
     assert ms_rev["reveal"]["sector_name"] == "核心半导体"
     assert ms_rev["session"]["revealed"] is True
+
+
+def test_v2_dojo_free_intraday_t_cost_kline_adapters_checkpoint_and_cond_order(tmp_path: Path) -> None:
+    """验证 V2 道场：自由训练、分时做 T 底仓成本线、kline/intraday v2 同构适配、存档点回档与条件单触发。"""
+    store, md, dates = _build_dojo_env(tmp_path)
+
+    # 1. 自由指定任意标的 + 起始日（mode="free" 自动不脱敏）+ 50% 底仓做 T + 分时视图
+    sess = dojo.start_session(
+        store,
+        md,
+        mode="intraday",
+        blind=False,
+        ts_code="300750.SZ",
+        start_date=dates[22],
+        base_pos_pct=50,
+        initial_cash=200000.0,
+    )
+    uid = sess["uid"]
+    assert sess["blind"] is False
+    assert sess["train_mode"] == "intraday"
+    assert sess["sim_time"] == "09:31:00"
+    assert sess["display_code"] == "300750.SZ"
+    # 开局未点 +1m 时分时图立即可见（至少含 09:30 开盘锚点且 avg > 0）
+    st_init = store.get_universe(uid)
+    assert st_init is not None
+    intra_init = dojo.build_dojo_intraday(st_init, store, md)
+    assert intra_init["stale"] is False and len(intra_init["points"]) >= 1
+    assert intra_init["points"][0]["t"] == "09:30" and intra_init["points"][0]["avg"] > 0
+    # 底仓 T+0 当日可卖且 avg_cost 有效
+    assert sess["position"] is not None and sess["position"]["available_qty"] == sess["position"]["qty"]
+    assert sess["position"]["avg_cost"] > 0
+    assert sess["t_cost"] is not None and sess["t_cost"]["enabled"] is True
+
+    # 2. 步进到 10:01 后先高抛一半做 T，验证 kline / intraday v2 同构接口及步进后底仓 avg_cost 不归零
+    st_step = dojo.step_session(uid, store, md, step="30m")
+    assert st_step["session"]["position"]["avg_cost"] > 0
+    st_now = store.get_universe(uid)
+    assert st_now is not None
+
+    kl_d = dojo.build_dojo_kline(st_now, store, md, period="d", limit=60)
+    assert kl_d["version"] == "kline-2" and kl_d["code"] == "300750.SZ"
+    assert len(kl_d["bars"]) >= 10
+    assert {"t", "o", "h", "l", "c", "v", "yellow", "white", "chg", "amp"} <= set(kl_d["bars"][-1])
+
+    kl_w = dojo.build_dojo_kline(st_now, store, md, period="w", limit=30)
+    assert kl_w["period"] == "w" and len(kl_w["bars"]) >= 2
+
+    kl_m5 = dojo.build_dojo_kline(st_now, store, md, period="m5", limit=60)
+    assert kl_m5["period"] == "m5" and len(kl_m5["bars"]) >= 1
+
+    intra = dojo.build_dojo_intraday(st_now, store, md)
+    assert intra["ok"] is True and intra["session"]["slot_count"] == 241
+    assert len(intra["points"]) >= 2
+    assert {"t", "close", "avg", "volume", "amount", "cum_volume"} <= set(intra["points"][-1])
+    assert intra["pre_close"] is not None and intra["last"] is not None
+    assert intra["t_cost"] is not None
+
+    # 3. 存档点保存 (P) -> 卖出做 T -> 恢复存档点验证零污染还原
+    cp_res = dojo.save_checkpoint(uid, store, md, label="早盘起点")
+    cp_id = cp_res["checkpoint"]["id"]
+    cash_at_cp = cp_res["session"]["account"]["cash"]
+    qty_at_cp = cp_res["session"]["position"]["qty"]
+
+    sell_res = dojo.place_dojo_order(uid, store, md, {"side": "SELL", "position_pct": 0.5, "order_type": "market"})
+    assert sell_res["ok"] is True
+    assert sell_res["session"]["position"]["qty"] < qty_at_cp
+    assert len(sell_res["session"]["executions"]) == 1
+
+    restored = dojo.restore_checkpoint(uid, store, md, checkpoint_id=cp_id)
+    assert restored["session"]["account"]["cash"] == pytest.approx(cash_at_cp, abs=0.01)
+    assert restored["session"]["position"]["qty"] == qty_at_cp
+    assert restored["session"]["position"]["avg_cost"] > 0
+    assert len(restored["session"]["executions"]) == 0  # 回档后视图干净
+    st_restored = store.get_universe(uid)
+    assert st_restored is not None
+    intra_restored = dojo.build_dojo_intraday(st_restored, store, md)
+    assert intra_restored["stale"] is False and len(intra_restored["points"]) >= 2
+    assert all(pt["avg"] is not None and pt["avg"] > 0 for pt in intra_restored["points"])
+
+    # 4. 道场条件单（挂高位止盈卖单，推进次日自动触发成交）
+    cond_res = dojo.add_dojo_cond_order(
+        uid,
+        store,
+        md,
+        {"type": "take_profit", "side": "SELL", "qty": 100, "trigger_price": 1.0, "note": "测试必触发"},
+    )
+    assert cond_res["ok"] is True
+    step_trig = dojo.step_session(uid, store, md, step="1d")
+    assert any(ev.get("type") == "cond_executed" for ev in step_trig["events"])
+
+    # 5. 双盲态 /kline 与 /intraday 严格脱敏防泄露
+    blind_s = dojo.start_session(store, md, mode="blind", filter_flat=True, seed=9)
+    b_st = store.get_universe(blind_s["uid"])
+    assert b_st is not None
+    b_kl = dojo.build_dojo_kline(b_st, store, md, period="d", limit=40)
+    b_intra = dojo.build_dojo_intraday(b_st, store, md)
+    real_c6 = b_st["meta"]["dojo"]["ts_code"].split(".")[0]
+    real_d8 = b_st["meta"]["dojo"]["start_date"]
+    assert real_c6 not in json.dumps(b_kl, ensure_ascii=False)
+    assert real_d8 not in json.dumps(b_kl, ensure_ascii=False)
+    assert real_c6 not in json.dumps(b_intra, ensure_ascii=False)
+    assert b_kl["bars"][-1]["c"] == pytest.approx(100.0, abs=0.05)
+
+
+def test_v2_dojo_intraday_zero_amount_avg_and_restore_self_heal(tmp_path: Path) -> None:
+    """验证分时道场：无 amount 分钟点按 sum(price*vol)/sum(vol) 兜底算 avg，且回档旧存档点自动修复 avg 与 avg_cost。"""
+    store, md, dates = _build_dojo_env(tmp_path)
+    target_d8 = dates[22]
+    ts_code = "300750.SZ"
+
+    # 写入无 amount（全 0）的 1m parquet，验证兜底 VWAP 均价
+    d1m = md._get_parquet_dir("tdx_1m")  # noqa: SLF001
+    assert d1m is not None
+    tbl_1m = pa.table({
+        "trade_date": pa.array([int(target_d8)] * 4, type=pa.int32()),
+        "hhmm": pa.array([931, 932, 933, 934], type=pa.int32()),
+        "open": pa.array([250.0, 252.0, 254.0, 256.0], type=pa.float32()),
+        "high": pa.array([252.5, 254.5, 256.5, 258.0], type=pa.float32()),
+        "low": pa.array([249.5, 251.5, 253.5, 255.0], type=pa.float32()),
+        "close": pa.array([252.0, 254.0, 256.0, 258.0], type=pa.float32()),
+        "vol_lots": pa.array([1000.0, 2000.0, 3000.0, 0.0], type=pa.float32()),
+        "amount": pa.array([0.0, 0.0, 0.0, 0.0], type=pa.float32()),
+    })
+    pq.write_table(tbl_1m, d1m / f"{ts_code}.parquet")
+
+    # 1. 启动 train_view="intraday" → 默认 09:31:00，立即有 [09:30, 09:31] 且 avg > 0
+    sess = dojo.start_session(
+        store,
+        md,
+        mode="free",
+        train_view="intraday",
+        ts_code=ts_code,
+        start_date=target_d8,
+        base_pos_pct=50,
+    )
+    uid = sess["uid"]
+    assert sess["sim_time"] == "09:31:00"
+    st0 = store.get_universe(uid)
+    assert st0 is not None
+    i0 = dojo.build_dojo_intraday(st0, store, md)
+    assert i0["stale"] is False
+    assert [p["t"] for p in i0["points"]] == ["09:30", "09:31"]
+    assert i0["points"][0]["avg"] == pytest.approx(250.0, abs=0.05)
+    assert i0["points"][1]["avg"] == pytest.approx(252.0, abs=0.05)
+
+    # 2. 步进到 09:34 → 验证无 amount 兜底加权均价 & 0 成交量分钟沿用上根有效 avg
+    dojo.step_session(uid, store, md, minutes=3)
+    st1 = store.get_universe(uid)
+    assert st1 is not None
+    i1 = dojo.build_dojo_intraday(st1, store, md)
+    assert [p["t"] for p in i1["points"]] == ["09:30", "09:31", "09:32", "09:33", "09:34"]
+    exp_933 = (252.0 * 1000 + 254.0 * 2000 + 256.0 * 3000) / 6000.0
+    assert i1["points"][3]["avg"] == pytest.approx(exp_933, abs=0.01)
+    assert i1["points"][4]["avg"] == pytest.approx(exp_933, abs=0.01)
+
+    # 3. 保存存档点并模拟旧版 checkpoint（含 sim_time=09:30:00、lots 旧键 'cost'、avg_cost=0.0）→ 回档自动修复
+    cp = dojo.save_checkpoint(uid, store, md, label="测试存档")
+    cp_id = cp["checkpoint"]["id"]
+    st_edit = store.get_universe(uid)
+    assert st_edit is not None
+    snap = st_edit["meta"]["dojo"]["checkpoints"][-1]["snapshot"]
+    snap["sim_time"] = "09:30:00"
+    pos_s = snap["positions"][ts_code]
+    pos_s["avg_cost"] = 0.0
+    pos_s["lots"] = [{"buy_date": dates[21], "qty": pos_s["qty"], "cost": 248.5}]
+    store.save_universe(st_edit)
+
+    rest = dojo.restore_checkpoint(uid, store, md, checkpoint_id=cp_id)
+    assert rest["session"]["position"]["avg_cost"] == pytest.approx(248.5, abs=0.01)
+    st_after = store.get_universe(uid)
+    assert st_after is not None
+    i_after = dojo.build_dojo_intraday(st_after, store, md)
+    assert i_after["stale"] is False
+    assert len(i_after["points"]) == 1 and i_after["points"][0]["t"] == "09:30"
+    assert i_after["points"][0]["avg"] == pytest.approx(250.0, abs=0.05)
+
+

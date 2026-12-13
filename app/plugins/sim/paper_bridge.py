@@ -48,6 +48,7 @@ __all__ = [
     "ensure_live_universe",
     "import_legacy_paper",
     "is_live_paper_takeover_enabled",
+    "load_legacy_paper_executions",
     "register_paper_bridge",
     "sync_paper_account_mirror",
 ]
@@ -874,8 +875,8 @@ def register_paper_bridge(
         prev_hook = getattr(prev_hook, "_prev_hook", None)
 
     def _router() -> Any:
+        sim_ctx = get_sim_context()
         if is_replay():
-            sim_ctx = get_sim_context()
             sid = sim_ctx.session_id
             st = store.get_universe(sid) if (sid and sid != "active" and sid != "adhoc") else None
             if st is None or st.get("mode") != "tm_campaign":
@@ -884,6 +885,15 @@ def register_paper_bridge(
                 if not (store.universe_dir(st["uid"]) / "paper_account.json").is_file():
                     sync_paper_account_mirror(store, st)
                 return SimPaperServiceAdapter(store, md, ctx, uid=str(st["uid"]), is_replay_mode=True)
+
+        # 实盘态：仅当请求头显式携带 X-Sim-Universe: <uid>（且非默认/旧 paper 标识）时路由至该实验宇宙
+        req_uid = str(getattr(sim_ctx, "session_id", None) or "").strip()
+        if req_uid and req_uid.lower() not in ("paper", "default", "legacy", "active", "adhoc"):
+            exp_st = store.get_universe(req_uid)
+            if exp_st is not None and not exp_st.get("archived"):
+                if not (store.universe_dir(exp_st["uid"]) / "paper_account.json").is_file():
+                    sync_paper_account_mirror(store, exp_st)
+                return SimPaperServiceAdapter(store, md, ctx, uid=str(exp_st["uid"]), is_replay_mode=False)
 
         if is_live_paper_takeover_enabled():
             live_st = ensure_live_universe(store)
@@ -1065,4 +1075,116 @@ def import_legacy_paper(
         "skipped_count": skipped,
         "source_file": str(trades_path),
         "universe": st,
+    }
+
+
+def load_legacy_paper_executions(
+    md: SimMarketData,
+    *,
+    legacy_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """只读解析旧 data/panel_v2/paper/paper_trades.json 供归因可选聚合（零写入、零副作用）。"""
+    if legacy_dir is not None:
+        base = Path(legacy_dir).expanduser()
+    else:
+        env_dir = os.environ.get("PANEL_V2_PAPER_DIR")
+        base = Path(env_dir).expanduser() if env_dir else Path(_paths.PAPER_STATE_DIR)
+
+    trades_path = base / "paper_trades.json"
+    acct_path = base / "paper_account.json"
+    if not trades_path.is_file():
+        return {
+            "available": False,
+            "source_file": str(trades_path),
+            "executions": [],
+            "decisions": [],
+            "initial_cash": DEFAULT_INITIAL_CASH,
+            "cash": DEFAULT_INITIAL_CASH,
+            "realized_pnl": 0.0,
+        }
+
+    try:
+        raw_doc = json.loads(trades_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {
+            "available": False,
+            "source_file": str(trades_path),
+            "executions": [],
+            "decisions": [],
+            "initial_cash": DEFAULT_INITIAL_CASH,
+            "cash": DEFAULT_INITIAL_CASH,
+            "realized_pnl": 0.0,
+        }
+
+    acct_doc: dict[str, Any] = {}
+    if acct_path.is_file():
+        try:
+            parsed = json.loads(acct_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                acct_doc = parsed
+        except (OSError, ValueError):
+            acct_doc = {}
+
+    trades_raw = (
+        raw_doc.get("trades", [])
+        if isinstance(raw_doc, dict)
+        else (raw_doc if isinstance(raw_doc, list) else [])
+    )
+    filled_rows = [
+        r for r in trades_raw
+        if isinstance(r, dict) and str(r.get("status") or "").upper() in ("FILLED", "PARTIAL")
+    ]
+    filled_rows.sort(key=lambda r: str(r.get("created_at") or r.get("matched_bar") or ""))
+
+    execs: list[dict[str, Any]] = []
+    decs: list[dict[str, Any]] = []
+    for idx, tr in enumerate(filled_rows):
+        code = normalize_ts_code(str(tr.get("ts_code") or tr.get("code") or ""))
+        side = str(tr.get("side") or "").upper()
+        qty = int(tr.get("filled_qty") or tr.get("qty") or 0)
+        px = float(tr.get("filled_price") or tr.get("limit_price") or 0.0)
+        if not code or side not in ("BUY", "SELL") or qty <= 0 or px <= 0:
+            continue
+        oid = str(tr.get("paper_order_id") or tr.get("order_id") or f"leg_{idx + 1}")
+        ts_str = str(tr.get("created_at") or tr.get("matched_bar") or now_str())
+        d8 = norm_date8(ts_str[:10]) or today8()
+        amt = round(float(tr.get("filled_amount") or (qty * px)), 2)
+        fee_val = round(float(tr.get("fee") or 0.0), 2)
+        execs.append({
+            "exec_id": f"leg_{oid}",
+            "order_id": oid,
+            "ts": ts_str,
+            "trade_date": d8,
+            "ts_code": code,
+            "name": str(tr.get("name") or md.get_stock_name(code) or code),
+            "side": side,
+            "qty": qty,
+            "price": px,
+            "amount": amt,
+            "fee": fee_val,
+            "tag": "旧模拟盘",
+            "logic_tag": "旧模拟盘",
+            "source_uid": "paper_legacy",
+            "source_mode": "legacy_paper",
+        })
+        decs.append({
+            "order_id": oid,
+            "ts": ts_str,
+            "trade_date": d8,
+            "action": side,
+            "ts_code": code,
+            "logic_tag": "旧模拟盘",
+            "mood_tag": "冷静",
+            "note": str(tr.get("note") or ""),
+            "discipline_flags": [],
+        })
+
+    return {
+        "available": True,
+        "source_file": str(trades_path),
+        "executions": execs,
+        "decisions": decs,
+        "initial_cash": round(float(acct_doc.get("initial_cash") or DEFAULT_INITIAL_CASH), 2),
+        "cash": round(float(acct_doc.get("cash") or DEFAULT_INITIAL_CASH), 2),
+        "realized_pnl": round(float(acct_doc.get("realized_pnl") or 0.0), 2),
     }

@@ -1,15 +1,20 @@
 # -*- coding: utf-8 -*-
-"""sim 插件独立可插拔 & 端到端时光机防剧透集成测试。
+"""sim 插件独立可插拔 & V2 核心链路端到端回归测试。
 
 验证用户核心铁律：「独立插件，随时插拔，不影响其他功能」：
 - 测试 A（sim 启用态）：全量 20 插件 ok=True，核心 /api/p/sim/* 端点 200，/_plugins 含 sim 且 nav.label == "模拟道场"；
 - 测试 B（sim 禁用/拔出态）：拔除目录 & enabled=False 双态构造 create_app(plugins_dir=...)，
-  其余 19 插件全部 ok=True，健康端点全绿，携带 X-Sim-* 回放头时因无 sim.clock_resolve 钩子
-  Core 100% 保持 live 态零异常，/api/ledger?mode=paper 与 /api/order/list 100% 正常，
-  shell_nav 精确退回原始 13 页签顺序；
+  其余 19 插件全部 ok=True，健康端点全绿，携带 X-Sim-Universe / X-Sim-Session / X-Sim-Date 回放头时
+  因无 sim.clock_resolve 钩子 Core 100% 保持 live 态零异常，dashboard / kline / alert / selection /
+  intraday / paper 全部零异常，shell_nav 精确退回原始 13 页签顺序；
 - 测试 C（端到端时光机防剧透集成）：启动历史日回放，验证 review 423 封存与破壁解锁、
   news 严格截断 source_ts <= stream_ts、sector/emotion/thermometer/panic/kline/dashboard/ledger
   全量 200 且零未来日期泄露、控制面 /api/notify/enqueue 拦截返回 409、最后 stop 清理会话；
+- 测试 D（V2 回放态核心链路与预警沙盒隔离）：验证 /api/p/amv/live 200、/api/intraday.json 200
+  且含 market_quotes 与 market_turnover、/api/selection 与 /api/selection_etf 正常返回可买标的、
+  /api/p/alert/alert/list 返回 sim_replay=True 且写预警仅落 tmp_path 会话沙盒零触碰实盘 alert_plan_persistent.json；
+- 测试 E（V2 道场自由/分时做T全链路）：验证 POST /dojo/start（自由+分时做T模式）+ /kline + /intraday
+  + /checkpoint / /restore / /cond_order（新增、撤单与步进自动触发）全通；
   全程重定向 PANEL_V2_OUT_DIR / PANEL_V2_PAPER_DIR 至 tmp_path，绝不污染真实 data/panel_v2/。
 """
 from __future__ import annotations
@@ -310,17 +315,25 @@ def test_sim_unplugged_or_disabled_zero_impact(
         assert sim_rec["enabled"] is False
         assert sim_rec["ok"] is True
 
-    # 3. 即使携带 X-Sim-Session / X-Sim-Date 回放头，因无 sim.clock_resolve 钩子，Core 100% 保持 live 态零异常
+    # 3. 即使携带 X-Sim-Universe / X-Sim-Session / X-Sim-Date 回放头，因无 sim.clock_resolve 钩子，Core 100% 保持 live 态零异常
     spoof_headers = {
+        "X-Sim-Universe": "fake-unplugged-universe",
         "X-Sim-Session": "fake-unplugged-session",
         "X-Sim-Date": "20261203",
         "X-Sim-Time": "10:30:00",
     }
-    assert client.get("/api/health", headers=spoof_headers).status_code == 200
-    assert sim_clock.is_replay() is False
+    universe_only_headers = {
+        "X-Sim-Universe": "fake-unplugged-universe",
+    }
+    for hdrs in (spoof_headers, universe_only_headers):
+        assert client.get("/api/health", headers=hdrs).status_code == 200
+        assert sim_clock.is_replay() is False
+        assert sim_clock.get_sim_context().mode == "live"
+        assert sim_clock.get_sim_context().session_id == ""
 
-    # 4. /api/ledger?mode=paper 与 /api/order/list 等原有路由 100% 正常（带/不带回放头均正常）
-    for hdrs in ({}, spoof_headers):
+    # 4. dashboard / kline / alert / selection / intraday / paper 全部零异常且保持 live 态（带/不带回放与宇宙头均正常）
+    for hdrs in ({}, spoof_headers, universe_only_headers):
+        # paper
         r_ledger = client.get("/api/ledger?mode=paper", headers=hdrs)
         assert r_ledger.status_code == 200, f"ledger failed ({mode}, {hdrs}): {r_ledger.text[:300]}"
         assert r_ledger.json().get("mode") == "paper"
@@ -328,6 +341,46 @@ def test_sim_unplugged_or_disabled_zero_impact(
         r_orders = client.get("/api/order/list", headers=hdrs)
         assert r_orders.status_code == 200, f"order/list failed ({mode}, {hdrs}): {r_orders.text[:300]}"
         assert r_orders.json().get("ok") is True
+
+        # dashboard
+        r_dash_h = client.get("/api/p/dashboard/health", headers=hdrs)
+        assert r_dash_h.status_code == 200, f"dashboard/health failed ({mode}, {hdrs}): {r_dash_h.text[:300]}"
+        r_dash = client.get("/api/p/dashboard/dashboard", headers=hdrs)
+        assert r_dash.status_code == 200, f"dashboard failed ({mode}, {hdrs}): {r_dash.text[:300]}"
+        assert isinstance(r_dash.json(), dict)
+
+        # kline
+        r_kline = client.get("/api/p/kline/bars/600519.SH?limit=30", headers=hdrs)
+        assert r_kline.status_code == 200, f"kline failed ({mode}, {hdrs}): {r_kline.text[:300]}"
+        assert isinstance(r_kline.json().get("bars"), list)
+
+        # alert（必须非回放态）
+        r_alert = client.get("/api/p/alert/alert/list", headers=hdrs)
+        assert r_alert.status_code == 200, f"alert/list failed ({mode}, {hdrs}): {r_alert.text[:300]}"
+        alert_body = r_alert.json()
+        assert alert_body.get("ok") is True
+        assert alert_body.get("sim_replay") is not True
+
+        # selection
+        r_sel = client.get("/api/selection", headers=hdrs)
+        assert r_sel.status_code == 200, f"selection failed ({mode}, {hdrs}): {r_sel.text[:300]}"
+        assert isinstance(r_sel.json(), dict)
+
+        r_sel_etf = client.get("/api/selection_etf", headers=hdrs)
+        assert r_sel_etf.status_code == 200, f"selection_etf failed ({mode}, {hdrs}): {r_sel_etf.text[:300]}"
+        assert isinstance(r_sel_etf.json(), dict)
+
+        # intraday
+        r_intra_h = client.get("/api/p/intraday/health", headers=hdrs)
+        assert r_intra_h.status_code == 200, f"intraday/health failed ({mode}, {hdrs}): {r_intra_h.text[:300]}"
+        r_intra_json = client.get("/api/intraday.json", headers=hdrs)
+        assert r_intra_json.status_code in (200, 404, 503), f"intraday.json unexpected {r_intra_json.status_code}"
+        if (paths.PANEL_DIR / "intraday.json").is_file():
+            assert r_intra_json.status_code == 200, f"intraday.json failed ({mode}, {hdrs}): {r_intra_json.text[:300]}"
+
+        # 请求结束后核心时钟始终保持 live 态无残留
+        assert sim_clock.is_replay() is False
+        assert sim_clock.get_sim_context().session_id == ""
 
     # 原 sim 路由自然 404（已拔出/禁用）
     assert client.get("/api/p/sim/bootstrap").status_code == 404
@@ -518,3 +571,291 @@ def test_e2e_replay_time_veil_and_anti_spoiler(
 
     assert client.get("/api/p/sim/replay/active").json().get("active") is False
     assert (out_dir / "sim").is_dir()
+
+
+# ---------------------------------------------------------------- 测试 D：V2 回放态核心链路与预警沙盒隔离
+
+
+def test_v2_replay_core_chain_and_alert_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """测试 D：V2 回放态核心链路（amv/live 200、intraday.json 200、selection/etf 可买标的、alert 沙盒隔离）。"""
+    out_dir = _isolate_output_dirs(tmp_path, monkeypatch)
+    contract._HOOKS.clear()
+
+    if not (paths.db_path("track_pool.db") and paths.db_path("track_pool.db").is_file()):
+        pytest.skip("本地缺少 track_pool.db，跳过 V2 回放核心链路测试")
+
+    # 记录实盘 alert_plan_persistent.json 基线快照，验证回放读写 100% 零污染生产文件
+    prod_alert_path = paths.PANEL_DIR / "alert_plan_persistent.json"
+    prod_existed = prod_alert_path.is_file()
+    prod_bytes_before = prod_alert_path.read_bytes() if prod_existed else None
+    prod_mtime_before = prod_alert_path.stat().st_mtime_ns if prod_existed else None
+
+    app = core_main.create_app()
+    client = TestClient(app)
+
+    target_date = "20261203"
+    target_time = "10:30:00"
+
+    r_start = client.post(
+        "/api/p/sim/replay/start",
+        json={"start_date": target_date, "campaign_days": 5, "name": "V2核心链路验收战役"},
+    )
+    assert r_start.status_code == 200, r_start.text[:400]
+    sid = r_start.json()["session"]["session_id"]
+    assert sid
+
+    try:
+        r_step = client.post(
+            "/api/p/sim/replay/step",
+            json={"session_id": sid, "target_time": target_time, "ignore_breakpoints": True},
+        )
+        assert r_step.status_code == 200, r_step.text[:400]
+        assert r_step.json()["session"]["as_of_time"] == target_time
+
+        replay_headers = {
+            "X-Sim-Session": sid,
+            "X-Sim-Date": target_date,
+            "X-Sim-Time": target_time,
+        }
+
+        # 1. GET /api/p/amv/live 返回 200（不再 503！）且无未来日期泄露
+        r_amv_live = client.get("/api/p/amv/live", headers=replay_headers)
+        assert r_amv_live.status_code == 200, f"amv/live 应 200，实际 {r_amv_live.status_code}: {r_amv_live.text[:300]}"
+        amv_body = r_amv_live.json()
+        assert amv_body.get("source") == "sim:replay"
+        assert isinstance(amv_body.get("all"), dict)
+        _assert_no_future_dates_in_tree(amv_body, target_date, _path="amv.live")
+
+        # 2. GET /api/intraday.json 返回 200 且含 market_quotes 与 market_turnover（不再 404！）
+        r_intraday = client.get("/api/intraday.json", headers=replay_headers)
+        assert r_intraday.status_code == 200, f"intraday.json 应 200，实际 {r_intraday.status_code}: {r_intraday.text[:300]}"
+        intra_body = r_intraday.json()
+        assert intra_body.get("source") == "sim:replay"
+        assert isinstance(intra_body.get("market_quotes"), list) and len(intra_body["market_quotes"]) > 0
+        assert isinstance(intra_body.get("market_turnover"), dict)
+        assert "progress" in intra_body["market_turnover"]
+        assert "series_today" in intra_body["market_turnover"]
+        _assert_no_future_dates_in_tree(intra_body, target_date, _path="intraday.json")
+
+        # 3. GET /api/selection 与 GET /api/selection_etf 在回放态正常返回可买标的
+        r_sel = client.get("/api/selection", headers=replay_headers)
+        assert r_sel.status_code == 200, f"selection 应 200，实际 {r_sel.status_code}: {r_sel.text[:300]}"
+        sel_body = r_sel.json()
+        sel_groups = sel_body.get("groups") or []
+        sel_rows = [
+            row
+            for grp in sel_groups
+            if isinstance(grp, dict)
+            for row in (grp.get("rows") or [])
+            if isinstance(row, dict)
+        ]
+        assert len(sel_rows) > 0, f"回放态 /api/selection 应返回可买个股标的: {sel_body.keys()}"
+        assert all(row.get("code") or row.get("ts_code") for row in sel_rows[:5])
+        _assert_no_future_dates_in_tree(sel_body, target_date, _path="selection")
+
+        r_sel_etf = client.get("/api/selection_etf", headers=replay_headers)
+        assert r_sel_etf.status_code == 200, f"selection_etf 应 200，实际 {r_sel_etf.status_code}: {r_sel_etf.text[:300]}"
+        etf_body = r_sel_etf.json()
+        assert etf_body.get("ok") is True
+        etf_rows = etf_body.get("rows") or []
+        assert len(etf_rows) > 0, f"回放态 /api/selection_etf 应返回可买 ETF 标的: {etf_body}"
+        assert all(row.get("code") for row in etf_rows[:5])
+        _assert_no_future_dates_in_tree(etf_body, target_date, _path="selection_etf")
+
+        # 4. GET /api/p/alert/alert/list 返回 sim_replay: True 且沙盒独立不写实盘 alert_plan_persistent.json
+        r_alert_list = client.get("/api/p/alert/alert/list", headers=replay_headers)
+        assert r_alert_list.status_code == 200, f"alert/list 应 200，实际 {r_alert_list.status_code}: {r_alert_list.text[:300]}"
+        al_body = r_alert_list.json()
+        assert al_body.get("ok") is True
+        assert al_body.get("sim_replay") is True
+        assert (al_body.get("channels") or {}).get("qq") is False
+        assert (al_body.get("paths") or {}).get("store") == "sim:sandbox"
+
+        # 在回放沙盒新增一条个股预警，验证落盘于 tmp_path 会话沙盒且不碰实盘文件
+        r_alert_add = client.post(
+            "/api/p/alert/alert/write",
+            headers=replay_headers,
+            json={
+                "action": "add",
+                "code": "600519.SH",
+                "name": "贵州茅台",
+                "type": "PRICE_BELOW",
+                "value": 1200.0,
+                "note": "V2沙盒隔离验收",
+            },
+        )
+        assert r_alert_add.status_code == 200, r_alert_add.text[:300]
+        add_body = r_alert_add.json()
+        assert add_body.get("ok") is True, f"回放沙盒新增预警失败: {add_body}"
+        added_dp_id = add_body.get("dp_id")
+        assert added_dp_id
+
+        r_alert_after = client.get("/api/p/alert/alert/list", headers=replay_headers)
+        assert r_alert_after.status_code == 200
+        replay_dp_ids = [p.get("dp_id") for p in (r_alert_after.json().get("plans") or [])]
+        assert added_dp_id in replay_dp_ids
+
+        # 实盘视图绝不包含沙盒预警，且实盘文件字节与 mtime 100% 未变更
+        r_alert_live = client.get("/api/p/alert/alert/list")
+        assert r_alert_live.status_code == 200
+        assert r_alert_live.json().get("sim_replay") is not True
+        live_dp_ids = [p.get("dp_id") for p in (r_alert_live.json().get("plans") or [])]
+        assert added_dp_id not in live_dp_ids
+
+        sandbox_file = out_dir / "sim" / "universes" / sid / "sim_alerts.json"
+        assert sandbox_file.is_file(), f"预期沙盒预警文件不存在: {sandbox_file}"
+        assert prod_alert_path.is_file() == prod_existed
+        if prod_existed:
+            assert prod_alert_path.stat().st_mtime_ns == prod_mtime_before
+            assert prod_alert_path.read_bytes() == prod_bytes_before
+    finally:
+        r_stop = client.post("/api/p/sim/replay/stop", json={"session_id": sid})
+        assert r_stop.status_code == 200
+
+
+# ---------------------------------------------------------------- 测试 E：V2 道场自由/分时做T全链路
+
+
+def test_v2_dojo_http_free_intraday_t_checkpoint_restore_and_cond_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """测试 E：POST /dojo/start（自由+分时做T）+ /kline + /intraday + /checkpoint + /restore + /cond_order 全通。"""
+    out_dir = _isolate_output_dirs(tmp_path, monkeypatch)
+    contract._HOOKS.clear()
+
+    if not (paths.db_path("track_pool.db") and paths.db_path("track_pool.db").is_file()):
+        pytest.skip("本地缺少 track_pool.db，跳过 V2 道场全链路测试")
+
+    app = core_main.create_app()
+    client = TestClient(app)
+
+    # 1. 自由训练模式启动 + /kline 验证
+    r_free = client.post(
+        "/api/p/sim/dojo/start",
+        json={
+            "mode": "free",
+            "blind": False,
+            "ts_code": "600519.SH",
+            "start_date": "20261203",
+            "initial_cash": 1_000_000.0,
+        },
+    )
+    assert r_free.status_code == 200, r_free.text[:400]
+    free_body = r_free.json()
+    assert free_body.get("ok") is True
+    free_uid = free_body["uid"]
+    assert free_body["session"]["blind"] is False
+    assert free_body["session"]["train_mode"] == "free"
+
+    r_free_kl = client.get(f"/api/p/sim/dojo/{free_uid}/kline?period=d&limit=60")
+    assert r_free_kl.status_code == 200, r_free_kl.text[:300]
+    free_kl = r_free_kl.json()
+    assert free_kl.get("version") == "kline-2"
+    assert free_kl.get("code") == "600519.SH"
+    assert len(free_kl.get("bars") or []) >= 5
+
+    # 2. 分时做T模式启动（50% 隔夜可卖底仓）
+    r_start = client.post(
+        "/api/p/sim/dojo/start",
+        json={
+            "mode": "intraday",
+            "blind": False,
+            "ts_code": "600519.SH",
+            "start_date": "20261203",
+            "base_pos_pct": 50,
+            "initial_cash": 1_000_000.0,
+        },
+    )
+    assert r_start.status_code == 200, r_start.text[:400]
+    start_body = r_start.json()
+    assert start_body.get("ok") is True
+    uid = start_body["uid"]
+    sess = start_body["session"]
+    assert sess["train_mode"] == "intraday"
+    assert sess["blind"] is False
+    assert sess["sim_time"] == "09:31:00"
+    assert sess["t_cost"] is not None and sess["t_cost"]["enabled"] is True
+    assert sess["position"] is not None and sess["position"]["available_qty"] >= 200
+    assert float(sess["position"].get("avg_cost") or 0.0) > 0.0
+
+    # 3. 推进 30 分钟后验证 /kline 与 /intraday v2 同构接口（09:31 + 30m = 10:01）
+    r_step30 = client.post(f"/api/p/sim/dojo/{uid}/step", json={"step": "30m"})
+    assert r_step30.status_code == 200, r_step30.text[:300]
+    assert r_step30.json()["session"]["sim_time"] == "10:01:00"
+
+    r_kl = client.get(f"/api/p/sim/dojo/{uid}/kline?period=d&limit=60")
+    assert r_kl.status_code == 200, r_kl.text[:300]
+    kl = r_kl.json()
+    assert kl.get("version") == "kline-2"
+    assert kl.get("code") == "600519.SH"
+    assert len(kl.get("bars") or []) >= 5
+    assert kl.get("t_cost") is not None
+
+    r_intra = client.get(f"/api/p/sim/dojo/{uid}/intraday")
+    assert r_intra.status_code == 200, r_intra.text[:300]
+    intra = r_intra.json()
+    assert intra.get("ok") is True
+    assert (intra.get("session") or {}).get("slot_count") == 241
+    assert len(intra.get("points") or []) >= 1
+    assert intra.get("pre_close") is not None and intra.get("last") is not None
+    assert intra.get("t_cost") is not None
+
+    # 4. 保存存档点 -> 卖出做T -> 回档验证状态完全还原
+    r_cp = client.post(f"/api/p/sim/dojo/{uid}/checkpoint", json={"label": "早盘10点存档"})
+    assert r_cp.status_code == 200, r_cp.text[:300]
+    cp_body = r_cp.json()
+    assert cp_body.get("ok") is True
+    cp_id = cp_body["checkpoint"]["id"]
+    cash_at_cp = cp_body["session"]["account"]["cash"]
+    qty_at_cp = cp_body["session"]["position"]["qty"]
+
+    r_sell = client.post(
+        f"/api/p/sim/dojo/{uid}/order",
+        json={"side": "SELL", "position_pct": 0.5, "order_type": "market"},
+    )
+    assert r_sell.status_code == 200, r_sell.text[:300]
+    sell_body = r_sell.json()
+    assert sell_body.get("ok") is True
+    assert sell_body["session"]["position"]["qty"] < qty_at_cp
+    assert len(sell_body["session"]["executions"]) == 1
+
+    r_restore = client.post(f"/api/p/sim/dojo/{uid}/restore", json={"checkpoint_id": cp_id})
+    assert r_restore.status_code == 200, r_restore.text[:300]
+    restored = r_restore.json()
+    assert restored.get("ok") is True
+    assert restored["session"]["account"]["cash"] == pytest.approx(cash_at_cp, abs=0.01)
+    assert restored["session"]["position"]["qty"] == qty_at_cp
+    assert len(restored["session"]["executions"]) == 0
+
+    # 5. 条件单新增 + 撤单 + 步进自动触发成交全通
+    r_cond_cancel_add = client.post(
+        f"/api/p/sim/dojo/{uid}/cond_order",
+        json={"type": "stop_loss", "side": "SELL", "qty": 100, "trigger_price": 10.0, "note": "待撤测试"},
+    )
+    assert r_cond_cancel_add.status_code == 200, r_cond_cancel_add.text[:300]
+    c_body1 = r_cond_cancel_add.json()
+    assert c_body1.get("ok") is True
+    cid1 = c_body1["cond_order"]["cond_id"]
+
+    r_cond_cancel = client.post(f"/api/p/sim/dojo/{uid}/cond_order/{cid1}/cancel")
+    assert r_cond_cancel.status_code == 200, r_cond_cancel.text[:300]
+    assert r_cond_cancel.json().get("ok") is True
+
+    r_cond_trig = client.post(
+        f"/api/p/sim/dojo/{uid}/cond_order",
+        json={"type": "take_profit", "side": "SELL", "qty": 100, "trigger_price": 1.0, "note": "必触发验收"},
+    )
+    assert r_cond_trig.status_code == 200, r_cond_trig.text[:300]
+    assert r_cond_trig.json().get("ok") is True
+
+    r_step1d = client.post(f"/api/p/sim/dojo/{uid}/step", json={"step": "1d"})
+    assert r_step1d.status_code == 200, r_step1d.text[:300]
+    step1d_body = r_step1d.json()
+    assert any(ev.get("type") == "cond_executed" for ev in (step1d_body.get("events") or [])), (
+        f"预期条件单在推进 1d 后自动触发成交，实际 events={step1d_body.get('events')}"
+    )
+    assert (out_dir / "sim" / "universes" / uid).is_dir()

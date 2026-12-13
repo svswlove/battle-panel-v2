@@ -1,476 +1,337 @@
-// 模拟道场 · 模式二：K线训练道场（选场大厅 / 单票双盲实战 / 主线多票卡位 / 揭晓时刻）
-import { createDojoChart } from './dojo_chart.js';
-import {
-  LOGIC_TAGS, buildSparklineSvg, emitToast, esc, extractErrorMessage,
-  fmtDate, fmtMoney, fmtNum, fmtPct, isTypingTarget, numOrNull, renderMarkdownSafe, signCls, stockLinkHtml,
-} from './helpers.js';
+// 模拟道场 · 模式二：原生 kline v2 嵌入式 K线/分时训练道场主控（零阻路大厅、Space/→播控、成本线拖止盈止损）
+import { mountEmbeddedV2 } from '/plugins/kline/frontend/v2/index.js?v=0.9.72';
+import { buildDojoMistakePayload, buildDojoOverlays, createDojoDataCache, mergeDojoTrades } from './dojo_data_cache.js';
+import { FALLBACK_SCENARIOS, createDojoConsole, renderSeatArenaHtml } from './dojo_console.js';
+import { LOGIC_TAGS, emitToast, extractErrorMessage, getSimShell, isTypingTarget, numOrNull } from './helpers.js';
 
-const FALLBACK_SCENARIOS = [
-  { id: 'ice_rebound', icon: '🧊', title: '冰点反核', tag: '情绪博弈', desc: '情绪冰点或连续退潮后捕捉资金回流反核买点，练先手与止损边界。' },
-  { id: 'mainline_divergence', icon: '🔥', title: '主线分歧', tag: '龙头承接', desc: '强势主线板块加速后的首次大分歧窗口，检验弱转强识别与仓位节奏。' },
-  { id: 'trend_hold', icon: '🚀', title: '主升格局', tag: '防卖飞', desc: '趋势主升段震荡洗盘训练，克服盈利焦虑、用 MA5 提升 MFE 捕获率。' },
-  { id: 'high_fade', icon: '⚠️', title: '高位退潮逃生', tag: '空仓大师', desc: '高位加速后遇退潮拐点，学会 PASS 空仓观望同样拿 S/A 高分！' },
-  { id: 'mistake_retest', icon: '📓', title: '错题本匿名重考', tag: '精准纠偏', desc: '从个人错题本抽取真实亏损股并彻底双盲脱敏，和当年自己正面复考。' },
-  { id: 'random_blind', icon: '🎲', title: '随机双盲', tag: '全周期实战', desc: '从本地 2 年分钟库随机抽取高流动性标的与交易窗口，纯盘面与环境盲考。' },
-  { id: 'mainline_seat', icon: '👑', title: '主线多票卡位训练', tag: '旗舰 · 选龙', featured: true, desc: '同屏盲选 4~6 只主线启动日匿名候选股分配仓位，一键快进 5 日验真龙头！' },
-];
+const LAST_DOJO_KEY = 'v2.sim.lastDojoUid';
+const SPEEDS = [1, 2, 4];
+const SPEED_MS = { 1: 1100, 2: 550, 4: 240, turbo: 110 };
+const isSeatMode = (s) => !!(s && (s.multi_stock || s.scenario === 'mainline_seat' || (Array.isArray(s.candidates) && s.candidates.length > 0)));
+const readLastUid = () => { try { return typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem(LAST_DOJO_KEY) || '') : ''; } catch (e) { return ''; } };
+const saveLastUid = (uid) => { try { if (typeof sessionStorage !== 'undefined') { if (uid) sessionStorage.setItem(LAST_DOJO_KEY, uid); else sessionStorage.removeItem(LAST_DOJO_KEY); } } catch (e) {} };
+const hasBlockingPop = () => typeof document !== 'undefined' && ['#s-panel', '#ctx-menu', '#klv2-search', '#klv2-dialog', '.sim-modal-scrim:not([hidden])']
+  .some((sel) => { const n = document.querySelector(sel); return !!(n && !n.hidden && n.style.display !== 'none'); });
 
 export function createDojoView({ container, api, onMistakeSaved }) {
-  let scenarios = FALLBACK_SCENARIOS.slice();
-  let session = null;
-  let revealData = null;
-  let pendingConfirm = null;
-  let blindMode = true;
-  let initCash = 500000;
-  let showMA = true;
-  let showYW = true;
-  let selectedLogic = LOGIC_TAGS[0].id;
-  let stopLossInput = '';
-  let seatAlloc = {};
-  let autoPlay = false;
-  let autoSpeed = 1;
-  let autoTimer = null;
-  let chartApi = null;
-  let mountedUid = '';
-  let busy = false;
-  let tabActive = false;
+  let scenarios = FALLBACK_SCENARIOS.slice(), session = null, revealData = null, pendingConfirm = null;
+  let blindMode = true, filterFlat = true, trainView = 'kline', basePosPct = 0, initCash = 500000;
+  let selectedLogic = LOGIC_TAGS[0].id, stopLossInput = '', seatAlloc = {};
+  let autoPlay = false, autoSpeed = 1, turboActive = false, turboPrev = null, playTimer = null, playGen = 0;
+  let busy = false, tabActive = false, klineHost = null, klineMounted = false, unregShellHotkeys = null;
+  let lastKlineTrades = [], lastIntraTrades = [], lastIntraDate = '';
 
-  function stopAuto() {
-    autoPlay = false;
-    if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
-  }
-
-  function destroyChart() {
-    if (chartApi) { try { chartApi.destroy(); } catch (e) { /* ignore */ } chartApi = null; }
-    mountedUid = '';
-  }
-
-  const isSeatMode = (s) => !!(s && (s.multi_stock || s.scenario === 'mainline_seat' || (Array.isArray(s.candidates) && s.candidates.length > 0)));
+  const isBlindActive = () => Boolean(session && session.blind !== false && !session.revealed);
+  const isIntradayView = () => trainView === 'intraday' || trainView === 'split';
   const getRv = () => revealData || (session && (session.reveal_report || session.reveal)) || null;
+  const getUid = () => String((session && (session.uid || session.session_id)) || '');
+  const postDojo = (sub, body) => api.post('/dojo/' + encodeURIComponent(getUid()) + sub, body || {});
 
-  async function loadScenarios() {
-    try {
-      const res = await api.get('/dojo/scenarios');
-      const items = (res && (res.scenarios || res.items)) || [];
-      if (Array.isArray(items) && items.length) {
-        scenarios = items.map((it) => {
-          const id = it.id || it.scenario;
-          const fb = FALLBACK_SCENARIOS.find((x) => x.id === id) || {};
-          return {
-            id, icon: fb.icon || '🥋',
-            title: it.name || it.title || fb.title || id,
-            tag: it.badge || it.tag || fb.tag || '实战',
-            desc: it.summary || it.desc || it.description || fb.desc || '',
-            featured: Boolean(it.multi_stock || it.featured || id === 'mainline_seat'),
-          };
-        });
-      }
-    } catch (err) { /* keep fallback */ }
-    render();
+  function stopAuto() { autoPlay = false; turboActive = false; turboPrev = null; playGen += 1; if (playTimer) { clearTimeout(playTimer); playTimer = null; } }
+  function destroyKline() { if (klineHost) { try { klineHost.destroy(); } catch (e) {} klineHost = null; } klineMounted = false; }
+
+  function syncHostVisuals() {
+    if (!klineHost || !session || isSeatMode(session)) return;
+    const blind = isBlindActive(), ov = buildDojoOverlays(session, blind, stopLossInput);
+    klineHost.setBlindMask(blind, ov.meta); klineHost.setHeaderMeta(ov.meta);
+    klineHost.setCostOverlay(ov.costOverlay); klineHost.setExtraLines(ov.extraLines);
+    klineHost.setTrades(mergeDojoTrades(lastKlineTrades, lastIntraTrades, lastIntraDate));
+    klineHost.setPreviewLine(ov.previewPrice, ov.previewPrice ? 'sl' : null, ov.previewPrice ? ('1R止损 ' + ov.previewPrice.toFixed(2)) : '');
   }
 
-  async function startScenario(scenarioId, extra = {}) {
+  const dataCache = createDojoDataCache(() => ({
+    uid: getUid(), blindActive: isBlindActive(), revealed: Boolean(session && session.revealed),
+    realCode: (!isBlindActive() && session && ((session.real_info && session.real_info.ts_code) || session.display_code)) || '',
+    includePostReveal: Boolean(session && session.revealed),
+    onData(kind, data) {
+      if (!data || typeof data !== 'object') return;
+      if (kind === 'kline') lastKlineTrades = Array.isArray(data.trades) ? data.trades : [];
+      else if (kind === 'intraday') { lastIntraTrades = Array.isArray(data.trades) ? data.trades : []; lastIntraDate = String(data.date || '').replace(/\D/g, '').slice(0, 8); }
+      if (klineHost) klineHost.setTrades(mergeDojoTrades(lastKlineTrades, lastIntraTrades, lastIntraDate));
+    },
+  }), api);
+
+  const dojoConsole = createDojoConsole({
+    getModel: () => ({ session, revealData: getRv(), pendingConfirm, scenarios, blindMode, filterFlat, trainView, basePosPct, initCash, selectedLogic, stopLossInput, autoPlay, autoSpeed, turboActive, busy }),
+    actions: {
+      onNextRandom: () => startSession({ scenario: 'random_blind', blind: blindMode }),
+      onStartFreeStock: ({ tsCode, startDate }) => startSession({ scenario: 'random_blind', blind: blindMode, mode: isIntradayView() ? trainView : (blindMode ? 'blind' : 'free'), train_view: trainView, ts_code: tsCode, start_date: startDate || undefined }),
+      onStartScenario: (scId) => startSession({ scenario: scId, blind: blindMode }),
+      onToggleBlind: (on) => { blindMode = !!on; startSession({ scenario: (session && session.scenario) || 'random_blind', blind: blindMode, train_view: trainView }); },
+      onToggleFilterFlat: (on) => { filterFlat = !!on; dojoConsole.render(); },
+      onSwitchView: (v) => switchTrainView(v),
+      onToggleBasePos: (pct) => { basePosPct = Number(pct) || 0; startIntradaySession(); },
+      onStep: (mult) => { stopAuto(); stepByMode(mult); },
+      onTogglePlay: toggleAutoPlay,
+      onCycleSpeed: () => { autoSpeed = SPEEDS[(SPEEDS.indexOf(autoSpeed) + 1) % SPEEDS.length]; dojoConsole.render(); },
+      onToggleTurbo: () => (turboActive ? exitTurbo(turboPrev) : enterTurbo()),
+      onCheckpoint: saveCheckpoint,
+      onRestore: restoreCheckpoint,
+      onReveal: revealDojo,
+      onPass: () => { stopAuto(); stepDojo(isIntradayView() ? { minutes: 5, pass_action: true } : { step: '1d', pass_action: true }); },
+      onSelectLogic: (id) => { selectedLogic = id; dojoConsole.render(); },
+      onStopLossChange: (val) => { stopLossInput = String(val || ''); const px = numOrNull(stopLossInput); if (klineHost) klineHost.setPreviewLine(px > 0 ? px : null, px > 0 ? 'sl' : null, px > 0 ? ('1R止损 ' + px.toFixed(2)) : ''); },
+      onOrder: (side, ratio, force) => submitDojoOrder({ side, position_pct: ratio, order_type: 'market' }, force),
+      onForceOrder: () => { if (pendingConfirm) submitDojoOrder(pendingConfirm.req, true); },
+      onCancelConfirm: () => { pendingConfirm = null; dojoConsole.render(); },
+      onCancelCond: cancelCondOrder,
+      onSaveMistake: saveToMistakeBook,
+    },
+  });
+
+  function startIntradaySession() {
+    const ri = (!blindMode && session && !session.blind && session.real_info) || null;
+    return startSession({ scenario: 'random_blind', blind: blindMode, mode: trainView === 'split' ? 'split' : 'intraday', train_view: trainView, ts_code: ri ? ri.ts_code : undefined, start_date: ri ? ri.start_date : undefined, base_pos_pct: basePosPct });
+  }
+  function switchTrainView(nextView) {
+    trainView = nextView || 'kline';
+    if (isIntradayView() && (!session || session.revealed || session.train_view === 'kline')) { startIntradaySession(); return; }
+    if (klineHost && session && !isSeatMode(session)) {
+      syncHostVisuals();
+      if (trainView === 'split') klineHost.setViewMode('split');
+      else { klineHost.setViewMode('single'); klineHost.setPeriod(trainView === 'intraday' ? 't' : 'd'); }
+      syncHostVisuals();
+    }
+    dojoConsole.render();
+  }
+  async function ensureKlineMounted() {
+    if (!container || !session || isSeatMode(session)) return false;
+    if (klineMounted && klineHost && container.querySelector('.sim-dojo-kline-wrap')) return false;
+    destroyKline();
+    container.innerHTML = '<div class="sim-dojo-shell"><div class="sim-dojo-bar">'
+      + '<span class="sim-muted">⌨ 热键：<b class="sim-mono">Space</b> 播停 · <b class="sim-mono">长按Space</b> ⚡Turbo · <b class="sim-mono">→/Shift+→</b> 步进 · <b class="sim-mono">B/S/F</b> 下单 · <b class="sim-mono">P</b> 存档 · <b class="sim-mono">R</b> 换票</span>'
+      + '<button type="button" class="sim-btn mini" data-bar-act="seat">👑 主线多票卡位</button></div>'
+      + '<div class="sim-dojo-kline-wrap" data-slot="kline-host"></div></div>';
+    container.querySelector('[data-bar-act="seat"]')?.addEventListener('click', () => startSession({ scenario: 'mainline_seat' }));
+    klineHost = await mountEmbeddedV2(container.querySelector('[data-slot="kline-host"]'), {
+      dataCache, storeOpts: { remoteSync: false, readUserPrefsOnce: true },
+      customDrawer: { width: 320, lockOpen: true, keepInSplit: true, mount: (el, hApi) => dojoConsole.mount(el, hApi) },
+      chromePolicy: { hideWatch: true, hideCompare: true, hideBack: true, hideSearch: true, blindMask: isBlindActive() },
+      keyPolicy: { disableSpace: true, onArrowRight: (ev) => { if (!tabActive || !session || session.revealed) return; stopAuto(); stepByMode(ev && ev.shiftKey ? 10 : 1); } },
+      onSubmitOrder: async ({ side, price, qty, order_type }) => submitDojoOrder({ side: String(side || 'BUY').toUpperCase(), price, qty, order_type: order_type || 'limit' }, false),
+      onSubmitCondOrder: async ({ type, trigger_price, qty }) => { if (!getUid()) return; const res = await postDojo('/cond_order', { type, trigger_price, qty, note: 'kline_cost_drag' }); if (res && res.session) session = res.session; syncHostVisuals(); dojoConsole.render(); },
+      code: isBlindActive() ? (getUid() || 'DOJO') : (session.display_code || getUid() || 'DOJO'), name: session.display_name || '盲测标的',
+      period: trainView === 'intraday' ? 't' : 'd', viewMode: trainView === 'split' ? 'split' : 'single',
+    });
+    klineMounted = true;
+    const st = klineHost.getStore && klineHost.getStore();
+    if (st && typeof st.applySettings === 'function') st.applySettings({ tools: { cost: true, tpsl: true, bs: true } });
+    syncHostVisuals(); return true;
+  }
+  async function startSession(extra = {}) {
     if (busy) return;
-    stopAuto(); destroyChart();
-    busy = true; revealData = null; pendingConfirm = null; seatAlloc = {}; stopLossInput = '';
-    render();
+    stopAuto(); busy = true; revealData = null; pendingConfirm = null; seatAlloc = {}; stopLossInput = '';
+    lastKlineTrades = []; lastIntraTrades = []; dataCache.invalidate(); dojoConsole.render();
     try {
-      const res = await api.post('/dojo/start', Object.assign({
-        scenario: scenarioId, blind: blindMode, initial_cash: initCash,
-      }, extra));
+      const tv = extra.train_view || trainView, bl = extra.blind !== undefined ? !!extra.blind : !!blindMode;
+      const mode = extra.mode || (tv === 'intraday' || tv === 'split' ? tv : (bl ? 'blind' : 'free'));
+      if (klineHost && bl) klineHost.setBlindMask(true, { name: '盲测标的', code: '', badge: '双盲 · 加载中' });
+      const res = await api.post('/dojo/start', Object.assign({ scenario: extra.scenario || 'random_blind', blind: bl, mode, train_view: tv, filter_flat: filterFlat, base_pos_pct: isIntradayView() ? basePosPct : 0, initial_cash: initCash }, extra, { blind: bl }));
       session = (res && res.session) || res;
-      if (res && (res.reveal || res.reveal_report)) revealData = res.reveal || res.reveal_report;
-      emitToast('🥋 道场开局：' + ((session && (session.display_name || session.scenario_name || scenarioId)) || '准备开战'));
-    } catch (err) {
-      emitToast('开局失败：' + extractErrorMessage(err));
-    } finally { busy = false; render(); }
+      if (session && !isSeatMode(session)) saveLastUid(getUid());
+      if (isSeatMode(session)) { destroyKline(); renderSeatArena(); }
+      else {
+        const freshly = await ensureKlineMounted();
+        if (!freshly) {
+          syncHostVisuals();
+          klineHost.setViewMode(trainView === 'split' ? 'split' : 'single');
+          klineHost.setCode(isBlindActive() ? (getUid() || 'DOJO') : (session.display_code || getUid()), session.display_name || '盲测标的', { period: trainView === 'intraday' ? 't' : 'd' });
+          syncHostVisuals(); await klineHost.refresh(false); syncHostVisuals();
+        }
+        dojoConsole.render();
+      }
+      emitToast('🥋 道场开局：' + ((session && (session.display_name || session.scenario_name)) || '就绪'));
+    } catch (err) { emitToast('道场开局失败：' + extractErrorMessage(err)); }
+    finally { busy = false; dojoConsole.render(); }
   }
-
   async function stepDojo(stepSpec) {
     if (!session || busy || session.revealed) return false;
-    const uid = session.uid || session.session_id;
-    busy = true; pendingConfirm = null; syncArenaControls();
+    busy = true; pendingConfirm = null; dojoConsole.render();
     try {
-      const res = await api.post('/dojo/' + encodeURIComponent(uid) + '/step', stepSpec);
+      const res = await postDojo('/step', stepSpec);
       session = (res && res.session) || Object.assign({}, session, res);
-      if (res && res.reveal) revealData = res.reveal;
       const evs = (res && res.events) || [];
-      const ended = evs.some((e) => e && e.type === 'end_of_session') || session.can_step === false;
+      evs.forEach((e) => { if (e && e.type === 'cond_executed') emitToast('🎯 ' + (e.detail || '条件单触发成交')); });
       if (stepSpec.pass_action) emitToast('🛑 已记录克制空仓 PASS');
+      const ended = evs.some((e) => e && e.type === 'end_of_session') || session.can_step === false;
+      dataCache.invalidateLive(); syncHostVisuals();
+      if (klineHost) await klineHost.refresh({ soft: true });
       if (ended && !getRv()) { busy = false; await revealDojo(); return false; }
-      renderArenaBody();
       return !session.revealed;
-    } catch (err) {
-      stopAuto();
-      emitToast('步进失败：' + extractErrorMessage(err));
-      return false;
-    } finally { busy = false; syncArenaControls(); }
+    } catch (err) { stopAuto(); emitToast('步进失败：' + extractErrorMessage(err)); return false; }
+    finally { busy = false; dojoConsole.render(); }
   }
 
-  function scheduleAuto() {
-    if (!autoPlay || !session || session.revealed) { stopAuto(); syncArenaControls(); return; }
-    autoTimer = setTimeout(async () => {
-      autoTimer = null;
-      if (!autoPlay) return;
-      const ok = await stepDojo({ step: '1d' });
-      if (ok && autoPlay) scheduleAuto(); else { stopAuto(); syncArenaControls(); }
-    }, autoSpeed === 3 ? 650 : 1500);
-  }
+  const stepByMode = (mult) => (!session || session.revealed) ? Promise.resolve(false)
+    : (isIntradayView() ? stepDojo({ minutes: mult >= 10 ? 10 : 1 }) : stepDojo({ step: mult >= 10 ? '5d' : '1d' }));
 
-  async function submitDojoOrder(side, ratio, forceOverride = false) {
+  function scheduleAuto(gen, overrideMs) {
+    if (gen !== playGen || (!autoPlay && !turboActive) || !session || session.revealed) {
+      if (gen === playGen) { stopAuto(); dojoConsole.render(); }
+      return;
+    }
+    playTimer = setTimeout(async () => {
+      playTimer = null;
+      if (gen !== playGen || (!autoPlay && !turboActive)) return;
+      const ok = await stepByMode(1);
+      if (ok && gen === playGen && (autoPlay || turboActive)) scheduleAuto(gen);
+      else if (gen === playGen) { stopAuto(); dojoConsole.render(); }
+    }, overrideMs != null ? overrideMs : (turboActive ? SPEED_MS.turbo : (SPEED_MS[autoSpeed] || 1100)));
+  }
+  function toggleAutoPlay() {
+    if (!session || session.revealed) return;
+    if (autoPlay || turboActive) { stopAuto(); dojoConsole.render(); return; }
+    autoPlay = true; playGen += 1; dojoConsole.render(); scheduleAuto(playGen, 0);
+  }
+  function enterTurbo(prev) {
+    if (!session || session.revealed) return;
+    turboPrev = prev || { playing: autoPlay && !turboActive, speed: autoSpeed };
+    turboActive = true; autoPlay = true; playGen += 1;
+    if (playTimer) { clearTimeout(playTimer); playTimer = null; }
+    dojoConsole.render(); scheduleAuto(playGen, 0);
+  }
+  function exitTurbo(prev) {
+    if (!turboActive) return;
+    const restore = prev || turboPrev;
+    turboActive = false; turboPrev = null; playGen += 1;
+    if (playTimer) { clearTimeout(playTimer); playTimer = null; }
+    if (restore && SPEEDS.includes(restore.speed)) autoSpeed = restore.speed;
+    autoPlay = Boolean(restore && restore.playing && session && !session.revealed);
+    dojoConsole.render();
+    if (autoPlay) scheduleAuto(playGen);
+  }
+  async function submitDojoOrder(req, forceOverride) {
     if (!session || busy || session.revealed) return;
-    const uid = session.uid || session.session_id;
-    const body = {
-      side, position_pct: ratio, order_type: 'market',
-      logic_tag: selectedLogic,
-      in_plan: selectedLogic !== '计划外试探',
-      stop_loss_1r: numOrNull(stopLossInput),
-      force_override: forceOverride,
-    };
-    busy = true; syncArenaControls();
+    const body = Object.assign({ order_type: 'market', logic_tag: selectedLogic, in_plan: selectedLogic !== '计划外试探', stop_loss_1r: numOrNull(stopLossInput), force_override: !!forceOverride }, req);
+    busy = true; dojoConsole.render();
     try {
-      const res = await api.post('/dojo/' + encodeURIComponent(uid) + '/order', body);
+      const res = await postDojo('/order', body);
       if (res && res.session) session = res.session;
-      if (res && res.needs_confirm && !forceOverride) {
-        pendingConfirm = { side, ratio, discipline: res.discipline || {} };
-        emitToast('🚨 触发交易纪律审计！请确认风险或补设 1R 止损');
-      } else if (res && res.ok === false) {
-        pendingConfirm = null;
-        emitToast('⚠ ' + ((res.match && res.match.reason) || res.reason || res.detail || '撮合未成交'));
-      } else {
-        pendingConfirm = null;
-        emitToast('✓ 道场' + (side === 'BUY' ? '买入' : '卖出') + '执行完成');
-      }
-      renderArenaBody();
-    } catch (err) {
-      emitToast('道场下单失败：' + extractErrorMessage(err));
-    } finally { busy = false; syncArenaControls(); }
+      if (res && res.needs_confirm && !forceOverride) { pendingConfirm = { req, discipline: res.discipline || {} }; emitToast('🚨 触发纪律红线！请补设 1R 止损或强制确认'); }
+      else if (res && res.ok === false) { pendingConfirm = null; emitToast('⚠ ' + ((res.match && res.match.reason) || res.reason || '撮合未成交')); }
+      else { pendingConfirm = null; emitToast('✓ 道场' + (body.side === 'BUY' ? '买入' : '卖出') + '成交'); dataCache.invalidateLive(); syncHostVisuals(); if (klineHost) await klineHost.refresh({ soft: true }); }
+    } catch (err) { emitToast('道场下单失败：' + extractErrorMessage(err)); }
+    finally { busy = false; dojoConsole.render(); }
   }
-
-  async function submitSeatPicks() {
-    if (!session || busy) return;
-    const uid = session.uid || session.session_id;
-    const alloc = {};
-    for (const [cid, pct] of Object.entries(seatAlloc)) {
-      if (Number(pct) > 0) alloc[cid] = Number(pct) / 100;
-    }
-    if (!Object.keys(alloc).length) { emitToast('请至少为 1 只候选先锋分配仓位'); return; }
-    busy = true; render();
+  async function runSimplePost(sub, okMsg, errPrefix, fullReload) {
+    if (!getUid()) return null;
     try {
-      await api.post('/dojo/' + encodeURIComponent(uid) + '/step', { step: '5d', allocations: alloc });
-      await revealDojo(alloc);
-    } catch (err) {
-      emitToast('提交卡位选择失败：' + extractErrorMessage(err));
-      busy = false; render();
-    }
+      const res = await postDojo(sub, {});
+      if (res && res.session) session = res.session;
+      if (fullReload) { revealData = null; pendingConfirm = null; dataCache.invalidate(); }
+      syncHostVisuals();
+      if (fullReload && klineHost) await klineHost.refresh(false);
+      dojoConsole.render();
+      emitToast(typeof okMsg === 'function' ? okMsg(res) : okMsg);
+      return res;
+    } catch (err) { emitToast(errPrefix + extractErrorMessage(err)); return null; }
   }
-
+  function cancelCondOrder(cid) { return cid && runSimplePost('/cond_order/' + encodeURIComponent(cid) + '/cancel', '✓ 已撤销条件单', '撤单失败：', false); }
+  function saveCheckpoint() { return !busy && session && !session.revealed && runSimplePost('/checkpoint', (r) => '💾 已存档：' + ((r && r.checkpoint && r.checkpoint.label) || '快照已保存'), '存档失败：', false); }
+  async function restoreCheckpoint() {
+    if (!getUid() || busy) return;
+    stopAuto(); busy = true;
+    try { await runSimplePost('/restore', (r) => '↩ 已回档至：' + ((r && r.restored && r.restored.label) || '最近存档点'), '回档失败：', true); }
+    finally { busy = false; dojoConsole.render(); }
+  }
   async function revealDojo(allocations) {
-    if (!session) return;
-    stopAuto();
-    const uid = session.uid || session.session_id;
-    busy = true;
+    if (!getUid()) return;
+    stopAuto(); busy = true; dojoConsole.render();
     try {
-      const res = await api.post('/dojo/' + encodeURIComponent(uid) + '/reveal', allocations ? { allocations } : {});
+      const res = await postDojo('/reveal', allocations ? { allocations } : {});
       revealData = (res && (res.reveal || res.reveal_report)) || res;
       session = (res && res.session) || Object.assign({}, session, { revealed: true });
-      pendingConfirm = null;
-      emitToast('🔓 真相已揭晓！');
-    } catch (err) {
-      emitToast('揭晓失败：' + extractErrorMessage(err));
-    } finally { busy = false; render(); }
+      pendingConfirm = null; saveLastUid('');
+      if (isSeatMode(session)) renderSeatArena();
+      else {
+        dataCache.invalidate();
+        if (klineHost && session.display_code) klineHost.setCode(session.display_code, session.display_name || session.display_code);
+        syncHostVisuals();
+        if (klineHost) await klineHost.refresh(false);
+      }
+      emitToast('🔓 真相已揭晓！后续真实走势已解锁至图表');
+    } catch (err) { emitToast('揭晓失败：' + extractErrorMessage(err)); }
+    finally { busy = false; dojoConsole.render(); }
   }
-
   async function saveToMistakeBook() {
-    const rv = getRv();
-    if (!rv && !session) return;
-    const bench = (rv && rv.benchmarks) || {};
-    const sum = (rv && rv.summary) || {};
-    const topRank = (rv && Array.isArray(rv.ranking) && rv.ranking[0]) || null;
-    const code = (rv && rv.ts_code) || (topRank && topRank.ts_code) || '';
-    const name = (rv && rv.name) || (topRank && topRank.name) || '';
-    if (!code) { emitToast('当前会话无具体标的编码可收入错题本'); return; }
-    try {
-      await api.post('/mistakes', {
-        source_uid: (session && (session.uid || session.session_id)) || '',
-        source_mode: 'dojo_run',
-        ts_code: code,
-        name,
-        entry_date: (rv && rv.start_date) || '',
-        exit_date: (rv && (rv.current_date || rv.end_date)) || '',
-        pnl_pct: numOrNull(bench.user_return_pct ?? (rv && rv.return_pct)) || 0,
-        r_multiple: numOrNull(sum.avg_r),
-        mistake_tags: [rv && rv.quadrant ? rv.quadrant : '道场错题', rv && rv.grade ? ('评级' + rv.grade) : '复盘'],
-        note: (rv && rv.diagnosis) || '来自 K 线训练道场复盘收入',
-      });
-      emitToast('📥 已收入个人错题本，随时可匿名重考');
-      if (typeof onMistakeSaved === 'function') onMistakeSaved();
-    } catch (err) { emitToast('收入错题本失败：' + extractErrorMessage(err)); }
+    const body = buildDojoMistakePayload(getUid(), getRv());
+    if (!body) { emitToast('当前会话暂无标的编码'); return; }
+    try { await api.post('/mistakes', body); emitToast('📥 已收入个人错题本'); if (typeof onMistakeSaved === 'function') onMistakeSaved(); }
+    catch (err) { emitToast('收入错题本失败：' + extractErrorMessage(err)); }
   }
-
-  function renderLobby() {
-    container.innerHTML = '<div class="sim-toolbar">'
-      + '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">'
-      + '<input type="checkbox" data-opt="blind"' + (blindMode ? ' checked' : '') + ' />'
-      + '<span>启用双盲脱敏（隐藏真实代码 / 日期 / 归一化 100 坐标系）</span></label>'
-      + '<span class="sim-muted" style="margin-left:auto">初始资金：</span>'
-      + '<select class="sim-sel sim-mono" data-opt="cash">'
-      + [100000, 500000, 1000000].map((v) => '<option value="' + v + '"' + (initCash === v ? ' selected' : '') + '>' + (v / 10000) + ' 万</option>').join('')
-      + '</select></div><div class="sim-scen-grid">'
-      + scenarios.map((sc) => '<article class="sim-scen-card' + (sc.featured ? ' featured' : '') + '">'
-        + '<div class="sim-scen-top"><span class="sim-scen-title">' + esc(sc.icon) + ' ' + esc(sc.title) + '</span>'
-        + '<span class="sim-pill ' + (sc.featured ? 'up' : 'accent') + '">' + esc(sc.tag) + '</span></div>'
-        + '<p class="sim-scen-desc">' + esc(sc.desc) + '</p>'
-        + '<button type="button" class="sim-btn ' + (sc.featured ? 'primary' : '') + '" data-start-scen="' + esc(sc.id) + '"' + (busy ? ' disabled' : '') + '>'
-        + (busy ? '正在抽题…' : '⚡ 一键开练') + '</button></article>').join('') + '</div>';
-    container.querySelector('[data-opt="blind"]')?.addEventListener('change', (ev) => { blindMode = !!ev.target.checked; });
-    container.querySelector('[data-opt="cash"]')?.addEventListener('change', (ev) => { initCash = Number(ev.target.value) || 500000; });
-    container.onclick = (ev) => {
-      const btn = ev.target.closest('[data-start-scen]');
-      if (btn && !btn.disabled) startScenario(btn.dataset.startScen);
-    };
-  }
-
   function renderSeatArena() {
-    const cands = Array.isArray(session.candidates) ? session.candidates : [];
-    const totalPct = Object.values(seatAlloc).reduce((a, b) => a + Number(b || 0), 0);
-    const rv = getRv();
-    const rankMap = new Map();
-    if (rv && Array.isArray(rv.ranking)) rv.ranking.forEach((r) => rankMap.set(r.candidate_id, r));
-
-    container.innerHTML = '<div class="sim-dojo-top"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
-      + '<span class="sim-pill up">👑 主线多票卡位</span>'
-      + '<b>' + esc(session.display_sector || (rv && rv.sector_name) || '匿名主线启动日') + '</b>'
-      + '<span class="sim-muted">已分配仓位 <b class="sim-mono">' + totalPct + '%</b> / 100%</span></div>'
-      + '<div style="display:flex;gap:6px">'
-      + (!rv ? '<button type="button" class="sim-btn primary" data-act="seat-submit"' + (busy ? ' disabled' : '') + '>⚡ 确认选龙，快进 5 日验真</button>' : '')
-      + '<button type="button" class="sim-btn" data-act="exit-dojo">← 返回大厅</button></div></div>'
-      + '<div class="sim-seat-grid">'
-      + cands.map((c) => {
-        const cid = c.candidate_id || c.alias;
-        const alloc = Number(seatAlloc[cid] || 0);
-        const rk = rankMap.get(cid);
-        const isWin = Boolean(rk && rk.is_dragon);
-        const closes = (c.mini_bars || []).map((b) => Number(b.c ?? b.close ?? 0));
-        const fwd = rk ? rk.forward_5d_pct : c.forward_5d_pct;
-        return '<div class="sim-seat-card' + (isWin ? ' winner' : (alloc > 0 ? ' picked' : '')) + '">'
-          + '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">'
-          + '<b>' + (rv && (rk || c).ts_code ? stockLinkHtml((rk || c).ts_code, (rk || c).name || cid) : esc(c.display_name || c.alias)) + '</b>'
-          + (isWin ? '<span class="sim-pill up">🐉 真龙 #1</span>' : '<span class="sim-pill accent">板块 #' + esc(c.sector_rank ?? '—') + '</span>') + '</div>'
-          + buildSparklineSvg(closes, { height: 56 })
-          + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:0.71rem" class="sim-mono">'
-          + '<span>当日 <b class="' + signCls(c.day_pct) + '">' + fmtPct(c.day_pct, 1) + '</b></span>'
-          + '<span>5日 <b class="' + signCls(c.prev_5d_pct) + '">' + fmtPct(c.prev_5d_pct, 1) + '</b></span>'
-          + '<span>量比 <b>' + fmtNum(c.vol_ratio, 2) + '</b></span>'
-          + '<span>紧度 <b>' + fmtNum(c.chip_tightness, 1) + '</b></span></div>'
-          + (rv ? '<div style="padding:6px 8px;border-radius:var(--radius-sm);background:var(--card2);font-size:0.73rem" class="sim-mono">'
-            + '5日表现 <b class="' + signCls(fwd) + '">' + fmtPct(fwd) + '</b>'
-            + (rk && rk.user_weight > 0 ? (' · 你配 ' + Math.round(rk.user_weight * 100) + '%') : '') + '</div>'
-            : '<div class="sim-chips-wrap">' + [0, 25, 50, 100].map((p) => '<button type="button" class="sim-chip' + (alloc === p ? ' on' : '')
-              + '" data-seat="' + esc(cid) + '" data-pct="' + p + '">' + (p === 0 ? '弃权' : (p + '%')) + '</button>').join('') + '</div>')
-          + '</div>';
-      }).join('') + '</div>' + (rv ? renderRevealSection(rv) : '');
-
-    container.onclick = (ev) => {
+    container.innerHTML = renderSeatArenaHtml(session, seatAlloc, getRv());
+    container.onclick = async (ev) => {
       const btn = ev.target.closest('button');
       if (!btn || btn.disabled || btn.dataset.openKline) return;
       if (btn.dataset.seat) { seatAlloc[btn.dataset.seat] = Number(btn.dataset.pct || 0); renderSeatArena(); }
-      else if (btn.dataset.act === 'seat-submit') submitSeatPicks();
-      else if (btn.dataset.act === 'exit-dojo') { session = null; revealData = null; render(); }
-      else if (btn.dataset.act === 'save-mistake') saveToMistakeBook();
-      else if (btn.dataset.act === 'play-again') startScenario('mainline_seat');
+      else if (btn.dataset.seatAct === 'submit') {
+        const alloc = {};
+        Object.entries(seatAlloc).forEach(([k, v]) => { if (Number(v) > 0) alloc[k] = Number(v) / 100; });
+        if (!Object.keys(alloc).length) { emitToast('请至少为 1 只候选股分配仓位'); return; }
+        await postDojo('/step', { step: '5d', allocations: alloc }); await revealDojo(alloc);
+      } else if (btn.dataset.seatAct === 'mistake') saveToMistakeBook();
+      else if (btn.dataset.seatAct === 'again') startSession({ scenario: 'mainline_seat' });
+      else if (btn.dataset.seatAct === 'back') startSession({ scenario: 'random_blind' });
     };
   }
-
-  function renderRevealSection(rv) {
-    const grade = String(rv.grade || 'B').toUpperCase();
-    const b = rv.benchmarks || {};
-    const userPct = numOrNull(b.user_return_pct ?? rv.return_pct) ?? 0;
-    const rows = [
-      { label: '你的操作收益', val: userPct },
-      b.buy_and_hold_pct != null ? { label: '买入持有基准', val: Number(b.buy_and_hold_pct) } : null,
-      b.ma5_stop_pct != null ? { label: '破MA5纪律基准', val: Number(b.ma5_stop_pct) } : null,
-      b.sector_equal_weight_pct != null ? { label: '板块等权均值', val: Number(b.sector_equal_weight_pct) } : null,
-      b.dragon_return_pct != null ? { label: '真龙5日涨幅', val: Number(b.dragon_return_pct) } : null,
-      b.mistake_orig_pnl_pct != null ? { label: '错题当年原操作', val: Number(b.mistake_orig_pnl_pct) } : null,
-    ].filter(Boolean);
-    const maxAbs = Math.max(5, ...rows.map((r) => Math.abs(r.val || 0)));
-    const excerpt = (rv.daily_review && rv.daily_review.excerpt) || '';
-
-    return '<section class="sim-card" style="display:flex;flex-direction:column;gap:12px"><div class="sim-reveal-hero">'
-      + '<div style="display:flex;align-items:center;gap:12px"><div class="sim-grade-badge grade-' + esc(grade) + '">' + esc(grade) + '</div>'
-      + '<div><div style="font-size:0.96rem;font-weight:750;color:var(--fg-strong)">🔓 揭晓时刻 · '
-      + (rv.ts_code ? stockLinkHtml(rv.ts_code, (rv.name || rv.ts_code) + ' (' + rv.ts_code + ')') : esc(rv.sector_name || '主线卡位揭晓'))
-      + (rv.quadrant ? ' <span class="sim-pill accent">' + esc(rv.quadrant) + '</span>' : '') + '</div>'
-      + '<div class="sim-muted sim-mono" style="margin-top:3px">真实区间 ' + fmtDate(rv.start_date) + ' → ' + fmtDate(rv.current_date || rv.end_date)
-      + (rv.sector_name ? (' ｜ 主线：' + esc(rv.sector_name)) : '') + (rv.score != null ? (' ｜ 综合 ' + fmtNum(rv.score, 1) + '分') : '') + '</div></div></div>'
-      + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
-      + '<button type="button" class="sim-btn warn" data-act="save-mistake">📥 收入个人错题本</button>'
-      + '<button type="button" class="sim-btn primary" data-act="play-again">🔁 再来一局</button>'
-      + '<button type="button" class="sim-btn" data-act="exit-dojo">🏛 返回大厅</button></div></div>'
-      + '<div class="sim-grid-eq"><div class="sim-hud-panel"><h4>📊 四维收益对照</h4><div class="sim-bench-bars">'
-      + rows.map((r) => '<div class="sim-bench-row"><span>' + esc(r.label) + '</span>'
-        + '<div class="sim-bar-track"><div class="sim-bar-fill ' + (r.val >= 0 ? 'is-up' : 'is-ok') + '" style="width:' + Math.min(100, Math.round((Math.abs(r.val) / maxAbs) * 100)) + '%"></div></div>'
-        + '<b class="sim-mono ' + signCls(r.val) + '" style="text-align:right">' + fmtPct(r.val) + '</b></div>').join('')
-      + '</div><div class="sim-muted" style="font-size:0.74rem;line-height:1.6">' + esc(rv.diagnosis || '') + '</div></div>'
-      + '<div class="sim-hud-panel"><h4>📝 历史《日复盘 MD》摘录</h4>' + renderMarkdownSafe(excerpt) + '</div></div></section>';
+  function onCaptureKeyDown(ev) {
+    if (!tabActive || !session || isSeatMode(session) || isTypingTarget(ev) || hasBlockingPop() || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const k = String(ev.key || '').toLowerCase();
+    const stop = () => { ev.preventDefault(); ev.stopImmediatePropagation(); };
+    if (k === 'r') { stop(); startSession({ scenario: 'random_blind' }); return; }
+    if (session.revealed) return;
+    if (k === 'b') { stop(); submitDojoOrder({ side: 'BUY', position_pct: ev.shiftKey ? 1 : 0.5, order_type: 'market' }, false); }
+    else if (k === 's') { stop(); submitDojoOrder({ side: 'SELL', position_pct: 0.5, order_type: 'market' }, false); }
+    else if (k === 'f') { stop(); submitDojoOrder({ side: 'SELL', position_pct: 1, order_type: 'market' }, false); }
+    else if (k === 'p') { stop(); saveCheckpoint(); }
+    else if (/^[1-5]$/.test(k)) { const tag = LOGIC_TAGS[Number(k) - 1]; if (tag) { stop(); selectedLogic = tag.id; dojoConsole.render(); } }
   }
-
-  function renderArenaSkeleton() {
-    const uid = session.uid || 'dojo';
-    container.innerHTML = '<div class="sim-dojo-top" data-slot="dojo-top"></div>'
-      + '<div class="sim-dojo-arena"><div style="min-width:0"><div class="sim-chart-toolbar">'
-      + '<div class="sim-chips-wrap"><button type="button" class="sim-chip' + (showMA ? ' on' : '') + '" data-tog="ma">MA5/10/20</button>'
-      + '<button type="button" class="sim-chip' + (showYW ? ' on' : '') + '" data-tog="yw">黄白线</button>'
-      + '<button type="button" class="sim-chip" data-tog="fit">适配视图</button></div>'
-      + '<span class="sim-mono sim-muted" data-slot="bar-readout"></span></div>'
-      + '<div class="sim-chart-box"><div class="sim-chart-lwc" data-slot="lwc"></div></div>'
-      + '<div class="sim-intra-wrap" data-slot="intra-wrap" hidden>'
-      + '<div style="display:flex;justify-content:space-between;font-size:0.7rem" class="sim-muted"><span>当日同步分时</span><span class="sim-mono" data-slot="intra-meta"></span></div>'
-      + '<canvas class="sim-intra-canvas" data-slot="intra-canvas"></canvas></div>'
-      + '<div class="sim-transport" data-slot="transport"></div></div>'
-      + '<div class="sim-hud-box" data-slot="hud"></div></div><div data-slot="reveal"></div>';
-
-    chartApi = createDojoChart({ chartEl: container.querySelector('[data-slot="lwc"]'), intradayCanvas: container.querySelector('[data-slot="intra-canvas"]') });
-    mountedUid = uid;
-    container.onclick = (ev) => {
-      const btn = ev.target.closest('button');
-      if (!btn || btn.disabled || btn.dataset.openKline) return;
-      if (btn.dataset.tog === 'ma') { showMA = !showMA; btn.classList.toggle('on', showMA); chartApi.setOptions({ showMA }); }
-      else if (btn.dataset.tog === 'yw') { showYW = !showYW; btn.classList.toggle('on', showYW); chartApi.setOptions({ showYW }); }
-      else if (btn.dataset.tog === 'fit') { chartApi.resetFit(); }
-      else if (btn.dataset.step) { stopAuto(); stepDojo({ step: btn.dataset.step }); }
-      else if (btn.dataset.logic) { selectedLogic = btn.dataset.logic; renderArenaBody(); }
-      else if (btn.dataset.dord) { const [sd, rt] = btn.dataset.dord.split(':'); submitDojoOrder(sd, Number(rt || 1), false); }
-      else if (btn.dataset.act === 'force-dojo') { if (pendingConfirm) submitDojoOrder(pendingConfirm.side, pendingConfirm.ratio, true); }
-      else if (btn.dataset.act === 'cancel-confirm') { pendingConfirm = null; renderArenaBody(); }
-      else if (btn.dataset.act === 'auto') { autoPlay = !autoPlay; syncArenaControls(); if (autoPlay) scheduleAuto(); else stopAuto(); }
-      else if (btn.dataset.act === 'speed') { autoSpeed = autoSpeed === 1 ? 3 : 1; syncArenaControls(); }
-      else if (btn.dataset.act === 'reveal') { revealDojo(); }
-      else if (btn.dataset.act === 'pass') { stopAuto(); stepDojo({ step: '1d', pass_action: true }); }
-      else if (btn.dataset.act === 'exit-dojo') { stopAuto(); destroyChart(); session = null; revealData = null; render(); }
-      else if (btn.dataset.act === 'save-mistake') { saveToMistakeBook(); }
-      else if (btn.dataset.act === 'play-again') { startScenario(session.scenario || 'random_blind'); }
-    };
-  }
-
-  function syncArenaControls() {
-    const tr = container && container.querySelector('[data-slot="transport"]');
-    if (!tr || !session) return;
-    const done = Boolean(session.revealed || getRv());
-    tr.innerHTML = '<div style="display:flex;gap:6px;flex-wrap:wrap">'
-      + '<button type="button" class="sim-btn mini" data-step="15m"' + (busy || done ? ' disabled' : '') + '>+15m</button>'
-      + '<button type="button" class="sim-btn mini" data-step="30m"' + (busy || done ? ' disabled' : '') + '>+30m</button>'
-      + '<button type="button" class="sim-btn primary mini" data-step="1d"' + (busy || done ? ' disabled' : '') + '>+1日 (Space)</button>'
-      + '<button type="button" class="sim-btn mini' + (autoPlay ? ' warn' : '') + '" data-act="auto"' + (done ? ' disabled' : '') + '>' + (autoPlay ? '⏸ 暂停' : '▶ 自动播') + '</button>'
-      + '<button type="button" class="sim-btn mini sim-mono" data-act="speed">' + autoSpeed + 'x</button></div>'
-      + '<button type="button" class="sim-btn ' + (done ? '' : 'warn') + ' mini" data-act="reveal"' + (busy || done ? ' disabled' : '') + '>'
-      + (done ? '🔓 已揭晓真相' : '🔓 揭晓真相 (R)') + '</button>';
-  }
-
-  function renderArenaBody() {
-    if (!session || !container) return;
-    const uid = session.uid || 'dojo';
-    if (!chartApi || mountedUid !== uid) renderArenaSkeleton();
-    const rv = getRv();
-    const baseBars = Array.isArray(session.bars) ? session.bars : [];
-    const postBars = (rv && Array.isArray(session.post_reveal_bars)) ? session.post_reveal_bars : [];
-    const allBars = baseBars.concat(postBars);
-    const lastBar = baseBars.length ? baseBars[baseBars.length - 1] : null;
-    const acct = session.account || {};
-    const equity = numOrNull(acct.equity) ?? initCash;
-    const retPct = numOrNull(acct.return_pct) ?? ((equity / initCash - 1) * 100);
-    const pos = session.position || {};
-    const posQty = Number(pos.qty || 0);
-    const availQty = Number(pos.available_qty || 0);
-    const env = session.env_hud || {};
-    const idxVals = (env.index_880008_norm || []).map((x) => Number(x.value ?? x.close ?? 0));
-    const regState = env.regime_state || '未知';
-    const topEl = container.querySelector('[data-slot="dojo-top"]');
-    if (topEl) {
-      topEl.innerHTML = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
-        + '<span class="sim-pill accent">' + esc(session.display_name || session.display_code || '匿名标的') + '</span>'
-        + '<span class="sim-mono"><b>Day ' + (session.day_index || 1) + ' / ' + (session.total_days || 20) + '</b> ' + esc(String(session.sim_time || '').slice(0, 5)) + '</span>'
-        + '<span class="sim-mono">净值 <b>' + fmtMoney(equity) + '</b> (<b class="' + signCls(retPct) + '">' + fmtPct(retPct) + '</b>)</span>'
-        + (posQty > 0 ? '<span class="sim-pill ' + (availQty > 0 ? 'down' : 'warn') + '">持仓 ' + posQty + ' · ' + (availQty > 0 ? ('可卖 ' + availQty) : 'T+1锁') + '</span>' : '<span class="sim-pill">空仓</span>')
-        + '</div><button type="button" class="sim-btn mini" data-act="exit-dojo">← 返回大厅</button>';
-    }
-    const readEl = container.querySelector('[data-slot="bar-readout"]');
-    if (readEl && lastBar) readEl.textContent = 'O ' + fmtNum(lastBar.open) + '  H ' + fmtNum(lastBar.high) + '  L ' + fmtNum(lastBar.low) + '  C ' + fmtNum(lastBar.close) + (session.day_change_pct != null ? ('  (' + fmtPct(session.day_change_pct) + ')') : '');
-    const intraWrap = container.querySelector('[data-slot="intra-wrap"]');
-    const intraBars = Array.isArray(session.intraday_bars) ? session.intraday_bars : [];
-    if (intraWrap) {
-      intraWrap.hidden = intraBars.length === 0;
-      const metaEl = container.querySelector('[data-slot="intra-meta"]');
-      if (metaEl && intraBars.length) metaEl.textContent = (session.intraday_freq || '5m') + ' · 截断至 ' + (intraBars[intraBars.length - 1].time || '');
-    }
-    chartApi.setData({
-      bars: allBars, blind: Boolean(session.blind !== false && !rv), revealed: Boolean(rv),
-      revealSplitIdx: baseBars.length - 1, markers: session.markers || [],
-      costPrice: pos.avg_cost || null, stopLossPrice: pos.stop_loss_1r || numOrNull(stopLossInput),
-      intradayBars: intraBars, prevClose: session.prev_close || null,
+  if (typeof document !== 'undefined') document.addEventListener('keydown', onCaptureKeyDown, true);
+  const shell = getSimShell();
+  if (shell && typeof shell.registerHotkeyHandler === 'function') {
+    unregShellHotkeys = shell.registerHotkeyHandler(20, {
+      isActive: () => tabActive && !!session && !isSeatMode(session) && !session.revealed,
+      togglePlay: () => toggleAutoPlay(),
+      getState: () => ({ playing: autoPlay && !turboActive, speed: autoSpeed }),
+      enterTurbo: (prev) => enterTurbo(prev),
+      exitTurbo: (prev) => exitTurbo(prev),
+      step: (opts) => { stopAuto(); stepByMode(opts && opts.fast ? 10 : 1); },
+      fastStep: () => { stopAuto(); stepByMode(10); },
     });
-    syncArenaControls();
-
-    const hudEl = container.querySelector('[data-slot="hud"]');
-    if (hudEl) {
-      const done = Boolean(rv);
-      const sectors = Array.isArray(env.top_sectors) ? env.top_sectors : [];
-      hudEl.innerHTML = '<div class="sim-hud-panel"><h4>🌐 匿名市场环境 HUD <span class="sim-pill ' + (regState === '多' ? 'up' : (regState === '空' ? 'down' : 'warn')) + '">AMV ' + esc(regState) + '</span></h4>'
-        + '<div class="sim-muted" style="font-size:0.7rem">全A(880008) 同期归一化走势</div>' + buildSparklineSvg(idxVals, { height: 50 })
-        + '<div style="display:flex;gap:5px;flex-wrap:wrap">'
-        + '<span class="sim-pill accent">情绪 ' + esc(env.sentiment_stage || '—') + (env.sentiment_score != null ? (' ' + fmtNum(env.sentiment_score, 0)) : '') + '</span>'
-        + '<span class="sim-pill warn">红线 ' + (env.position_cap_pct != null ? (env.position_cap_pct + '%') : '—') + '</span>'
-        + (env.panic_score != null ? '<span class="sim-pill">恐慌 ' + fmtNum(env.panic_score, 1) + '</span>' : '')
-        + (env.stock_sector_rank != null ? '<span class="sim-pill up">板块第#' + env.stock_sector_rank + '</span>' : '') + '</div>'
-        + (sectors.length ? '<div style="display:flex;flex-direction:column;gap:3px;font-size:0.71rem">' + sectors.slice(0, 4).map((s) => '<div style="display:flex;justify-content:space-between"><span' + (s.is_own_sector ? ' class="sim-accent"' : '') + '>' + esc(s.name) + '</span><b class="sim-mono ' + signCls(s.d1_pct) + '">' + fmtPct(s.d1_pct) + '</b></div>').join('') + '</div>' : '')
-        + '</div><div class="sim-hud-panel"><h4>⚔ 极速操盘台 <span class="sim-muted">键 1-5 切标签</span></h4>'
-        + '<div class="sim-chips-wrap">' + LOGIC_TAGS.map((t) => '<button type="button" class="sim-chip' + (selectedLogic === t.id ? ' on' : '') + '" data-logic="' + esc(t.id) + '">' + esc(t.label) + '</button>').join('') + '</div>'
-        + '<div class="sim-field"><label><span>事前 1R 止损价（设后防裸奔违纪）</span></label>'
-        + '<input class="sim-inp sim-mono" data-dojo-sl type="number" step="0.01" value="' + esc(stopLossInput) + '" placeholder="低于现价的止损位" /></div>'
-        + (pendingConfirm ? '<div style="padding:8px;border-radius:var(--radius-sm);background:var(--danger-bg);border:1px solid var(--danger);font-size:0.72rem">'
-          + '<b class="sim-danger">🚨 纪律拦截：</b>' + (pendingConfirm.discipline.flags || []).map((f) => esc(f.label || f.code)).join(' · ')
-          + '<div style="display:flex;gap:6px;margin-top:6px"><button type="button" class="sim-btn mini" data-act="cancel-confirm">返回设止损</button>'
-          + '<button type="button" class="sim-btn danger mini" data-act="force-dojo">明知违规，强制执行</button></div></div>' : '')
-        + '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">'
-        + '<button type="button" class="sim-btn buy mini" data-dord="BUY:0.25"' + (busy || done ? ' disabled' : '') + '>买 25%</button>'
-        + '<button type="button" class="sim-btn buy mini" data-dord="BUY:0.5"' + (busy || done ? ' disabled' : '') + '>买 50%</button>'
-        + '<button type="button" class="sim-btn buy mini" data-dord="BUY:1"' + (busy || done ? ' disabled' : '') + '>全仓买</button></div>'
-        + '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">'
-        + '<button type="button" class="sim-btn sell mini" data-dord="SELL:0.5"' + (busy || done || availQty <= 0 ? ' disabled' : '') + '>卖 50%</button>'
-        + '<button type="button" class="sim-btn sell mini" data-dord="SELL:1"' + (busy || done || availQty <= 0 ? ' disabled' : '') + '>全仓卖</button>'
-        + '<button type="button" class="sim-btn mini" data-act="pass"' + (busy || done ? ' disabled' : '') + '>🛑 PASS</button></div></div>';
-      const slInp = hudEl.querySelector('[data-dojo-sl]');
-      if (slInp) slInp.addEventListener('input', () => { stopLossInput = slInp.value; });
+  }
+  async function load() {
+    api.get('/dojo/scenarios').then((res) => {
+      const items = (res && (res.scenarios || res.items)) || [];
+      if (Array.isArray(items) && items.length) {
+        scenarios = items.map((it) => { const fb = FALLBACK_SCENARIOS.find((x) => x.id === (it.id || it.scenario)) || {}; return { id: it.id || it.scenario, icon: fb.icon || '🥋', title: it.name || fb.title || it.id, desc: it.summary || fb.desc || '' }; });
+        dojoConsole.render();
+      }
+    }).catch(() => {});
+    if (session && !isSeatMode(session)) { await ensureKlineMounted(); return; }
+    const savedUid = readLastUid();
+    if (savedUid) {
+      try {
+        const res = await api.get('/dojo/' + encodeURIComponent(savedUid));
+        const restored = res && res.session;
+        if (restored && !restored.revealed && !isSeatMode(restored)) {
+          session = restored; trainView = restored.train_view || 'kline'; blindMode = restored.blind !== false;
+          await ensureKlineMounted(); dojoConsole.render(); return;
+        }
+      } catch (e) { saveLastUid(''); }
     }
-    const revSlot = container.querySelector('[data-slot="reveal"]');
-    if (revSlot) revSlot.innerHTML = rv ? renderRevealSection(rv) : '';
+    await startSession({ scenario: 'random_blind' });
   }
-
-  function render() {
-    if (!container) return;
-    if (!session) { destroyChart(); renderLobby(); return; }
-    if (isSeatMode(session)) { destroyChart(); renderSeatArena(); return; }
-    renderArenaBody();
-  }
-
-  function onKeyDown(ev) {
-    if (!tabActive || !session || isSeatMode(session) || isTypingTarget(ev)) return;
-    if (ev.code === 'Space' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) { ev.preventDefault(); stopAuto(); stepDojo({ step: '1d' }); }
-    else if ((ev.key === 'r' || ev.key === 'R') && !ev.ctrlKey && !ev.altKey && !ev.metaKey) { ev.preventDefault(); revealDojo(); }
-    else if (/^[1-5]$/.test(ev.key) && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-      const tag = LOGIC_TAGS[Number(ev.key) - 1];
-      if (tag) { selectedLogic = tag.id; renderArenaBody(); }
-    }
-  }
-
-  if (typeof document !== 'undefined') document.addEventListener('keydown', onKeyDown);
-
   return {
-    load: loadScenarios,
-    setActive(on) { tabActive = Boolean(on); if (tabActive && chartApi) chartApi.resetFit(); },
-    startMistakeRetest(mistakeId) { return startScenario('mistake_retest', { mistake_id: mistakeId }); },
+    load,
+    setActive(on) { tabActive = Boolean(on); if (!tabActive) stopAuto(); },
+    startMistakeRetest: (mistakeId) => startSession({ scenario: 'mistake_retest', mistake_id: mistakeId, blind: true }),
     hasActiveSession: () => !!session,
-    destroy() { stopAuto(); destroyChart(); if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeyDown); },
+    destroy() {
+      stopAuto();
+      if (unregShellHotkeys) { unregShellHotkeys(); unregShellHotkeys = null; }
+      if (typeof document !== 'undefined') document.removeEventListener('keydown', onCaptureKeyDown, true);
+      dataCache.abortScope('main'); destroyKline();
+    },
   };
 }

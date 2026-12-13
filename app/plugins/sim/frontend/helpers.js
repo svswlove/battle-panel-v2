@@ -32,10 +32,9 @@ export const OVERRIDE_REASONS = Object.freeze([
 ]);
 
 export const WORKSPACE_TABS = Object.freeze([
-  { id: 'live', icon: '⚡', label: '盘中模拟盘', keyHint: 'Alt+1' },
-  { id: 'dojo', icon: '🥋', label: 'K线训练道场', keyHint: 'Alt+2' },
-  { id: 'replay', icon: '⏳', label: '整面板时光机', keyHint: 'Alt+3' },
-  { id: 'analytics', icon: '📊', label: '归因 & 错题本', keyHint: 'Alt+4' },
+  { id: 'dojo', icon: '🥋', label: 'K线 / 分时训练道场', keyHint: 'Alt+1' },
+  { id: 'replay', icon: '⏳', label: '整面板时光机', keyHint: 'Alt+2' },
+  { id: 'analytics', icon: '📊', label: '归因 & 错题本', keyHint: 'Alt+3' },
 ]);
 
 export function esc(val) {
@@ -97,11 +96,56 @@ export function normalizeCode(raw) {
   return s;
 }
 
+export function getSimShell() {
+  return (typeof window !== 'undefined' && window.__v2SimShell) ? window.__v2SimShell : null;
+}
+
 export function emitToast(text) {
   if (!text || typeof document === 'undefined') return;
   try {
     document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text: String(text) } }));
   } catch (err) { /* ignore */ }
+}
+
+export function openPanelCard(pluginId, args) {
+  if (!pluginId || typeof document === 'undefined') return false;
+  try {
+    const ev = new CustomEvent('panel:open-card', {
+      detail: { pluginId: String(pluginId), args: args || null },
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(ev);
+    return !!ev.defaultPrevented;
+  } catch (err) {
+    return false;
+  }
+}
+
+export function createSimApi(base = '/api/p/sim') {
+  async function req(method, path, body, init) {
+    const url = path.startsWith('http') || path.startsWith('/api/') ? path : (base + path);
+    const opts = method === 'POST'
+      ? { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body == null ? {} : body), cache: 'no-store' }
+      : { headers: { Accept: 'application/json' }, cache: 'no-store' };
+    const res = await fetch(url, Object.assign(opts, init || {}));
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (err) { data = text; }
+    if (!res.ok) {
+      const detail = (data && typeof data === 'object' && (data.detail || data.error)) || text || res.statusText;
+      const err = new Error(method + ' ' + url + ' -> ' + res.status + ': ' + detail);
+      err.status = res.status;
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  }
+  return {
+    base,
+    get: (path, init) => req('GET', path, null, init),
+    post: (path, body, init) => req('POST', path, body, init),
+  };
 }
 
 export function stockLinkHtml(tsCode, name, extraCls = '') {

@@ -323,16 +323,192 @@ def test_core_sim_hooks_quotes_panel_json_and_sandbox(tmp_path: Path, monkeypatc
     assert hooks["sim.panel_json"]("risk_badges_latest", sc1) is None
     assert hooks["sim.panel_json"]("amv_mainline_v3_latest", sc1) is None
 
-    # 4. sim.write_sandbox：仅放行 watchlist 与 ui_notes，其余一律拒绝（返回 None）
+    # 4. sim.write_sandbox：放行 watchlist / ui_notes / alert_plan / alert_flow / selection_pool / selection_filter，其余拒绝
     wl_res = hooks["sim.write_sandbox"]("panel_write", "watchlist", {"items": [{"kind": "stock", "code": "000858.SZ"}]}, sc1)
     assert wl_res is not None and Path(wl_res).is_file()
     note_res = hooks["sim.write_sandbox"]("state_write", "ui_notes", {"notes": [{"id": "n1", "text": "test"}]}, sc1)
     assert note_res is not None and Path(note_res).is_file()
     assert hooks["sim.state_json"]("ui_notes", sc1)["notes"][0]["id"] == "n1"
-    assert hooks["sim.write_sandbox"]("panel_write", "selection_pool", {"items": []}, sc1) is None
+    sp_res = hooks["sim.write_sandbox"]("panel_write", "selection_pool", {"current": "2025-01-22", "pools": {}}, sc1)
+    assert sp_res is not None and Path(sp_res).is_file()
+    sf_res = hooks["sim.write_sandbox"]("panel_write", "selection_filter", {"pools": ["all"]}, sc1)
+    assert sf_res is not None and Path(sf_res).is_file()
+    assert hooks["sim.write_sandbox"]("panel_write", "battle_plan", {"operations": []}, sc1) is None
     assert hooks["sim.write_sandbox"]("ops_run", "ops_runner", {}, sc1) is None
 
-    # 5. sim.kline_intraday_bar & sim.amv_live
+    # 5. sim.kline_intraday_bar & sim.amv_live（内存合成，不再返回 None）
     kbar = hooks["sim.kline_intraday_bar"]("000858.SZ", sc1)
     assert kbar["today_bar"]["synthesized"] is True and kbar["last_price"] == pytest.approx(105.2, abs=0.05)
-    assert hooks["sim.amv_live"](sc1) is None
+    amv_live = hooks["sim.amv_live"](sc1)
+    assert isinstance(amv_live, dict) and amv_live["source"] == "sim:replay"
+
+
+def test_v2_replay_unlock_panel_synthesis_alerts_turbo_and_jump_anomaly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证 V2 全盘时光机：解封 alert/selection、内存合成 amv_live/intraday/selection、实时预警、Turbo 写盘节流与跳异动。"""
+    import types as _types
+
+    ctx, store, md = _build_replay_fixture(tmp_path, monkeypatch)
+
+    # 注入轻量历史 eltdx 桩以验证 10 大指数 + 880005/880006 2 日 1m 合成
+    def _fake_hist_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
+        if fn_name == "bars.get":
+            codes = args[0] if isinstance(args[0], list) else [args[0]]
+            period = kwargs.get("period", "1d")
+            out: dict[str, Any] = {}
+            for g in codes:
+                if period == "1m":
+                    bars = []
+                    for d_i, (d_str, base_amt) in enumerate([("2025-01-21", 8e9), ("2025-01-22", 1e10)]):
+                        for hm_i, hhmm_s in enumerate(["09:31", "09:35", "09:45", "10:30"]):
+                            if g == "sh880005":
+                                bars.append(_types.SimpleNamespace(
+                                    time=_dt.datetime.strptime(f"{d_str} {hhmm_s}", "%Y-%m-%d %H:%M"),
+                                    open=2100.0, high=5300.0, low=120.0, close=3100.0 + hm_i * 50,
+                                    volume_lots=0.0, amount=base_amt,
+                                ))
+                            elif g == "sh880006":
+                                bars.append(_types.SimpleNamespace(
+                                    time=_dt.datetime.strptime(f"{d_str} {hhmm_s}", "%Y-%m-%d %H:%M"),
+                                    open=4.0, high=60.0, low=0.0, close=52.0 + hm_i * 3,
+                                    volume_lots=0.0, amount=0.0,
+                                ))
+                            elif g == "sz000858":
+                                continue  # 让 000858.SZ 走本地 tdx_5m 精确测试夹具价格
+                            else:
+                                px = 3200.0 + d_i * 30.0 + hm_i * 5.0
+                                bars.append(_types.SimpleNamespace(
+                                    time=_dt.datetime.strptime(f"{d_str} {hhmm_s}", "%Y-%m-%d %H:%M"),
+                                    open=px - 2.0, high=px + 3.0, low=px - 3.0, close=px,
+                                    volume_lots=10000.0, amount=2e9,
+                                ))
+                    out[g] = _types.SimpleNamespace(bars=bars)
+                else:
+                    bars = [
+                        _types.SimpleNamespace(
+                            time=_dt.datetime(2025, 1, 21),
+                            open=2000.0 if g == "sh880005" else 3180.0,
+                            high=5300.0 if g == "sh880005" else 3210.0,
+                            low=150.0 if g == "sh880005" else 3170.0,
+                            close=3150.0 if g == "sh880005" else 3200.0,
+                            volume_lots=200000.0, amount=9.5e11,
+                        ),
+                        _types.SimpleNamespace(
+                            time=_dt.datetime(2025, 1, 22),
+                            open=1900.0 if g == "sh880005" else 3205.0,
+                            high=5300.0 if g == "sh880005" else 3250.0,
+                            low=110.0 if g == "sh880005" else 3195.0,
+                            close=3290.0 if g == "sh880005" else 3235.0,
+                            volume_lots=220000.0, amount=1.1e12,
+                        ),
+                    ]
+                    out[g] = _types.SimpleNamespace(bars=bars)
+            return out if isinstance(args[0], list) else out[codes[0]]
+        if fn_name == "workdays.trading_days":
+            return [_dt.date(2025, 1, 21), _dt.date(2025, 1, 22), _dt.date(2025, 1, 23)]
+        return None
+
+    ctx.quotes = _types.SimpleNamespace(hist_call=_fake_hist_call)
+    md.mem_cache.trading_days_gap = lambda _d8: 5  # 模拟近 90 交易日内真 1m 路由  # type: ignore[method-assign]
+    hooks = replay.register_sim_hooks(ctx, store, md)
+
+    # 1. 解封校验
+    assert "alert" in replay.ACTIVE_REPLAY_PLUGINS
+    assert "selection" in replay.ACTIVE_REPLAY_PLUGINS
+    assert replay.DEFAULT_LOCKED_PLUGINS == ["concept", "valuation", "ops", "event", "daxiao"]
+
+    sess, _ = replay.start_campaign(store, md, start_date="20250122", watchlist=["000858.SZ"])
+    uid = sess["session_id"]
+    assert "alert" not in sess["locked_plugins"] and "selection" not in sess["locked_plugins"]
+
+    sc_mid = SimContext(mode="replay", session_id=uid, as_of_date="20250122", as_of_time="10:30:00")
+
+    # 2. live_snapshot 修复 phase="intraday" + pct_5m + vol_avg20 + 880005/880006 广度
+    snap = hooks["sim.quotes"]("live_snapshot", sc_mid, ["000858.SZ", "880005.SH", "880006.SH"])
+    assert snap["phase"] == "intraday"
+    assert snap["quotes"]["000858.SZ"]["pct_5m"] is not None
+    assert snap["quotes"]["000858.SZ"]["vol_avg20"] is not None
+    assert snap["quotes"]["880005.SH"]["price"] == 3250.0
+    assert snap["quotes"]["880006.SH"]["price"] == 61.0
+
+    sc_close = SimContext(mode="replay", session_id=uid, as_of_date="20250122", as_of_time="15:00:00")
+    assert hooks["sim.quotes"]("live_snapshot", sc_close, ["000858.SZ"])["phase"] == "post_close"
+
+    # 3. sim.panel_json: amv_live / intraday / selection_latest / etf_snapshot_latest / alert_plan_persistent
+    amv_live = hooks["sim.panel_json"]("amv_live", sc_mid)
+    assert amv_live["stale"] is False and amv_live["all"]["amv_pct"] is not None
+    intraday = hooks["sim.panel_json"]("intraday", sc_mid)
+    assert len(intraday["market_quotes"]) == 10
+    mt = intraday["market_turnover"]
+    assert mt["prev_time_source"] == "qmt-1m"
+    assert mt["prev_same_time_amount"] > 0 and mt["total_amount"] > 0
+    assert len(mt["series_today"]) > 0 and len(mt["series_prev"]) > 0
+
+    sel_stocks = hooks["sim.panel_json"]("selection_latest", sc_mid)
+    assert isinstance(sel_stocks, dict) and isinstance(sel_stocks.get("groups"), list)
+    sel_etfs = hooks["sim.panel_json"]("etf_snapshot_latest", sc_mid)
+    assert isinstance(sel_etfs, dict) and isinstance(sel_etfs.get("rows"), list)
+
+    # 4. 沙箱预警写入（强制 qq=False） + 步进实时评估 + auto_pause 精确急停 + sim.alert_flow_read
+    al_doc = {
+        "meta": {"channels": {"page": True, "sound": True, "qq": True, "auto_pause": True}},
+        "plans": [{
+            "dp_id": "AL-PRICE_ABOVE-000858.SZ-104.5",
+            "kind": "PRICE_ABOVE",
+            "theme": "五粮液突破 104.5",
+            "severity": "notify",
+            "state": "MONITORING",
+            "enabled": True,
+            "window": "09:30-15:00",
+            "condition": {"logic": "AND", "terms": [
+                {"metric": "stock_price", "code": "000858.SZ", "op": ">=", "value": 104.5},
+            ]},
+        }],
+    }
+    hooks["sim.write_sandbox"]("panel_write", "alert_plan", al_doc, sc_mid)
+    saved_al = hooks["sim.panel_json"]("alert_plan_persistent", sc_mid)
+    assert saved_al["meta"]["channels"]["qq"] is False
+
+    # 从 08:30 推到 09:30，再推到 11:00：000858.SZ 在 09:45 高点 105.0 首次 >= 104.5，应精确急停在 09:45！
+    replay.step_campaign(store, md, session_id=uid, target_time="09:30:00", ignore_breakpoints=True)
+    hit_res = replay.step_campaign(store, md, session_id=uid, target_time="11:00:00", ignore_breakpoints=True)
+    assert hit_res["breakpoint_hit"] is True
+    assert hit_res["session"]["as_of_time"] == "09:45:00"
+    assert len(hit_res["triggered_alerts"]) == 1
+    assert hit_res["triggered_alerts"][0]["dp_id"] == "AL-PRICE_ABOVE-000858.SZ-104.5"
+
+    after_al = hooks["sim.panel_json"]("alert_plan_persistent", sc_mid)
+    assert after_al["plans"][0]["state"] == "HIT"
+    flow_rows = hooks["sim.alert_flow_read"](sc_mid, n=20)
+    assert len(flow_rows) >= 1 and flow_rows[0]["to"] == "HIT"
+
+    # 5. Turbo fast=True 节流写盘 + flush_campaign
+    st_file = store.universe_dir(uid) / "state.json"
+    mtime_before = st_file.stat().st_mtime_ns
+    t1 = replay.step_campaign(store, md, session_id=uid, delta_min=1, ignore_breakpoints=True, fast=True)
+    assert t1["persisted"] is False
+    assert t1["session"]["as_of_time"] == "09:46:00"
+    assert st_file.stat().st_mtime_ns == mtime_before  # 未落盘，但内存态最新！
+    assert replay.get_active_replay(store, md, session_id=uid)["as_of_time"] == "09:46:00"
+
+    fl = replay.flush_campaign(store, md, session_id=uid)
+    assert fl["flushed"] is True
+    assert store.get_universe(uid)["sim_time"] == "09:46:00"
+
+    # 6. 节段跳转（13:00）+ ⚡ 跳下一次异动
+    jmp_s = replay.step_campaign(store, md, session_id=uid, step="13:00", ignore_breakpoints=True)
+    assert jmp_s["session"]["as_of_time"] == "13:00:00"
+
+    # 回到 09:30 测试跳异动（09:45 涨幅 104.5/100.8 = +3.67% 触发异动）
+    st_reset = store.get_universe(uid)
+    st_reset["sim_time"] = "09:30:00"
+    store.save_universe(st_reset)
+    anom = replay.jump_anomaly_campaign(store, md, session_id=uid)
+    assert anom["found"] is True and anom["anomaly"]["time"] == "09:45"
+    assert anom["session"]["as_of_time"] == "09:45:00"
+
+    # 7. stop_campaign 同步清空 mem_cache
+    replay.stop_campaign(store, session_id=uid, md=md)
+    assert uid not in md.mem_cache._sessions
+

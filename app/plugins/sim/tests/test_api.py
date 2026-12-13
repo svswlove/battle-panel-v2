@@ -418,3 +418,85 @@ def test_frozen_paper_routes_work_through_sim_adapter(tmp_path: Path, monkeypatc
     r_tr = tc.get("/api/trades/000858.SZ?days=30")
     assert r_tr.status_code == 200 and r_tr.json()["count"] == 1
 
+
+def test_v2_api_new_endpoints_x_sim_universe_and_include_paper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """端到端验证 V2 新增 8 条 HTTP 路由、X-Sim-Universe 实验宇宙路由与 analytics?include_paper=1 只读聚合。"""
+    # 1. Dojo 新增 6 条路由
+    dojo_dir = tmp_path / "dojo_v2"
+    dojo_dir.mkdir(parents=True, exist_ok=True)
+    _sd, md_d, dates = _build_dojo_env(dojo_dir)
+    app_d = FastAPI()
+    app_d.include_router(sim_backend.register(md_d.ctx), prefix="/api/p/sim")
+    cd = TestClient(app_d)
+
+    st_r = cd.post(
+        "/api/p/sim/dojo/start",
+        json={"mode": "intraday", "blind": False, "ts_code": "300750.SZ", "start_date": dates[22], "base_pos_pct": 50},
+    )
+    assert st_r.status_code == 200
+    duid = st_r.json()["uid"]
+
+    assert cd.get(f"/api/p/sim/dojo/{duid}/kline?period=d&limit=40").json()["version"] == "kline-2"
+    assert cd.get(f"/api/p/sim/dojo/{duid}/intraday").json()["session"]["slot_count"] == 241
+    cp_r = cd.post(f"/api/p/sim/dojo/{duid}/checkpoint", json={"label": "起点"})
+    assert cp_r.status_code == 200 and cp_r.json()["checkpoint"]["label"] == "起点"
+    rs_r = cd.post(f"/api/p/sim/dojo/{duid}/restore", json={})
+    assert rs_r.status_code == 200
+    co_r = cd.post(f"/api/p/sim/dojo/{duid}/cond_order", json={"type": "stop_loss", "qty": 100, "trigger_price": 180.0})
+    assert co_r.status_code == 200 and co_r.json()["ok"] is True
+    cid = co_r.json()["cond_order"]["cond_id"]
+    cc_r = cd.post(f"/api/p/sim/dojo/{duid}/cond_order/{cid}/cancel")
+    assert cc_r.status_code == 200 and cc_r.json()["status"] == "CANCELLED"
+
+    # 2. Replay 新增 2 条路由（/replay/jump_anomaly & /replay/flush）+ Turbo fast 步进
+    rep_dir = tmp_path / "rep_v2"
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    client, ctx = _make_api_client(rep_dir, monkeypatch)
+    r_st = client.post("/api/p/sim/replay/start", json={"start_date": "20250122", "watchlist": ["000858.SZ"]})
+    assert r_st.status_code == 200
+    sid = r_st.json()["session"]["session_id"]
+
+    s_fast = client.post("/api/p/sim/replay/step", json={"session_id": sid, "delta_min": 1, "fast": True, "ignore_breakpoints": True})
+    assert s_fast.status_code == 200 and s_fast.json()["persisted"] is False
+    fl = client.post("/api/p/sim/replay/flush", json={"session_id": sid})
+    assert fl.status_code == 200 and fl.json()["flushed"] is True
+    ja = client.post("/api/p/sim/replay/jump_anomaly", json={"session_id": sid})
+    assert ja.status_code == 200 and ja.json()["ok"] is True
+
+    # 3. X-Sim-Universe 实验宇宙路由（默认实盘零干扰旧 paper，仅带非默认 session_id 时切实验宇宙）
+    exp_u = client.post("/api/p/sim/universes", json={"name": "反核实验", "mode": "live_paper", "initial_cash": 300000}).json()["universe"]["uid"]
+    from app.plugins.sim.market_data import SimMarketData
+    from app.plugins.sim.store import SimStore
+
+    store_v = SimStore(ctx=ctx)
+    legacy_obj = object()
+    router_fn = paper_bridge.register_paper_bridge(ctx, store_v, SimMarketData(ctx=ctx), fallback_hook=lambda: legacy_obj)
+    monkeypatch.delenv("PANEL_V2_SIM_TAKEOVER_PAPER", raising=False)
+    assert router_fn() is legacy_obj
+    with sim_clock.use_sim_context(SimContext(mode="live", session_id=exp_u)):
+        svc_exp = router_fn()
+        assert isinstance(svc_exp, paper_bridge.SimPaperServiceAdapter)
+        assert svc_exp.uid == exp_u and svc_exp.is_replay_mode is False
+
+    # 4. analytics/overview?include_paper=1 只读聚合旧 paper_trades.json
+    leg_dir = tmp_path / "leg_paper"
+    leg_dir.mkdir()
+    leg_file = leg_dir / "paper_trades.json"
+    raw_bytes = json.dumps({
+        "trades": [
+            {"paper_order_id": "L1", "ts_code": "000858.SZ", "name": "五粮液", "side": "BUY", "filled_qty": 100, "filled_price": 100.0, "status": "FILLED", "created_at": "2025-01-21 10:00:00"},
+            {"paper_order_id": "L2", "ts_code": "000858.SZ", "name": "五粮液", "side": "SELL", "filled_qty": 100, "filled_price": 110.0, "status": "FILLED", "created_at": "2025-01-22 14:00:00"},
+        ]
+    }).encode("utf-8")
+    leg_file.write_bytes(raw_bytes)
+    monkeypatch.setenv("PANEL_V2_PAPER_DIR", str(leg_dir))
+
+    ov0 = client.get("/api/p/sim/analytics/overview?include_paper=0").json()
+    assert ov0["paper_trades_available"] is True and ov0["paper_merged_exec_count"] == 0
+    ov1 = client.get("/api/p/sim/analytics/overview?include_paper=1").json()
+    assert ov1["paper_merged_exec_count"] == 2
+    assert any(rt.get("source_mode") == "legacy_paper" for rt in ov1["round_trips"])
+    assert leg_file.read_bytes() == raw_bytes  # 只读零改动
+

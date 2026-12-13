@@ -181,6 +181,13 @@ def compute_available_qty(
     return max(0, min(total, int(position.get("available_qty") or 0)) - frozen)
 
 
+def _lot_cost_price(lot: dict[str, Any]) -> float:
+    raw = lot.get("cost_price")
+    if raw is None:
+        raw = lot.get("cost")
+    return float(raw or 0.0)
+
+
 def sync_position_fields(
     position: dict[str, Any],
     current_trade_date: str,
@@ -189,11 +196,14 @@ def sync_position_fields(
     """根据 lots 同步持仓总量、可用量、加权成本与市值。"""
     code = str(position.get("ts_code") or "")
     lots = [lot for lot in (position.get("lots") or []) if isinstance(lot, dict) and int(lot.get("qty") or 0) > 0]
+    for lot in lots:
+        if lot.get("cost_price") is None and lot.get("cost") is not None:
+            lot["cost_price"] = round(float(lot.get("cost") or 0.0), 4)
     position["lots"] = lots
     qty = sum(int(lot["qty"]) for lot in lots)
     position["qty"] = qty
     if qty > 0:
-        cost_sum = sum(int(lot["qty"]) * float(lot.get("cost_price") or 0.0) for lot in lots)
+        cost_sum = sum(int(lot["qty"]) * _lot_cost_price(lot) for lot in lots)
         position["avg_cost"] = round(cost_sum / qty, 4)
     else:
         position["avg_cost"] = 0.0
@@ -337,7 +347,7 @@ def roll_to_date(
                 continue
             upd_lot = dict(lot)
             upd_lot["qty"] = int(l_qty * m + 1e-9)
-            upd_lot["cost_price"] = round((float(lot.get("cost_price") or 0.0) - c) / m, 4)
+            upd_lot["cost_price"] = round((_lot_cost_price(lot) - c) / m, 4)
             if upd_lot.get("stop_loss_1r") is not None:
                 upd_lot["stop_loss_1r"] = round(max(0.001, (float(upd_lot["stop_loss_1r"]) - c) / m), 4)
             if upd_lot["qty"] > 0:
@@ -772,7 +782,7 @@ def apply_fill_to_state(
             unlocked = etf_flag or (str(lot.get("buy_date") or "") < trade_date)
             if rem > 0 and unlocked:
                 take = min(l_qty, rem)
-                cost_closed += take * float(lot.get("cost_price") or 0.0)
+                cost_closed += take * _lot_cost_price(lot)
                 rem -= take
                 left = l_qty - take
                 if left > 0:

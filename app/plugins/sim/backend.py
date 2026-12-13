@@ -105,11 +105,36 @@ class ImportLegacyBody(BaseModel):
 
 class DojoStartBody(BaseModel):
     scenario: str = "random_blind"
-    blind: bool = True
+    blind: Optional[bool] = None
+    mode: Optional[str] = None
+    train_view: Optional[str] = None
+    ts_code: Optional[str] = None
+    code: Optional[str] = None
+    start_date: Optional[str] = None
+    filter_flat: bool = False
+    base_pos_pct: float = 0.0
     initial_cash: float = DEFAULT_INITIAL_CASH
     mistake_id: Optional[str] = None
     seed: Optional[int] = None
     target_days: Optional[int] = None
+
+
+class DojoCheckpointBody(BaseModel):
+    label: str = ""
+
+
+class DojoRestoreBody(BaseModel):
+    checkpoint_id: Optional[str] = None
+
+
+class DojoCondOrderBody(BaseModel):
+    type: str = "stop_loss"
+    side: Optional[str] = None
+    qty: int = 0
+    trigger_price: Optional[float] = None
+    trail_pct: Optional[float] = None
+    pct: Optional[float] = None
+    note: str = ""
 
 
 class DojoStepBody(BaseModel):
@@ -153,9 +178,18 @@ class ReplayStartBody(BaseModel):
 class ReplayStepBody(BaseModel):
     session_id: Optional[str] = None
     minutes: Optional[int] = None
+    delta_min: Optional[int] = None
     target_time: Optional[str] = None
     step: Optional[str] = None
     ignore_breakpoints: bool = False
+    fast: bool = False
+    auto_pause: Optional[bool] = None
+
+
+class ReplayJumpAnomalyBody(BaseModel):
+    session_id: Optional[str] = None
+    amp_pct: float = 1.5
+    vol_mult: float = 3.0
 
 
 class ReplaySessionBody(BaseModel):
@@ -780,6 +814,12 @@ def register(ctx: Any) -> APIRouter:
                 md,
                 scenario=b.scenario,
                 blind=b.blind,
+                mode=b.mode,
+                train_view=b.train_view,
+                ts_code=b.ts_code or b.code,
+                start_date=b.start_date,
+                filter_flat=b.filter_flat,
+                base_pos_pct=b.base_pos_pct,
                 initial_cash=b.initial_cash,
                 mistake_id=b.mistake_id,
                 seed=b.seed,
@@ -796,6 +836,73 @@ def register(ctx: Any) -> APIRouter:
             raise HTTPException(status_code=404, detail=f"道场会话不存在: {uid}")
         rev = bool(((st.get("meta") or {}).get("dojo") or {}).get("revealed"))
         return {"ok": True, "uid": uid, "session": _dojo.build_dojo_view(st, store, md, include_post_reveal=rev)}
+
+    @router.get("/dojo/{uid}/kline")
+    def dojo_kline(
+        uid: str,
+        period: str = Query(default="d"),
+        limit: int = Query(default=240),
+        include_post_reveal: int = Query(default=0),
+    ) -> dict[str, Any]:
+        st = store.get_universe(uid)
+        if st is None:
+            raise HTTPException(status_code=404, detail=f"道场会话不存在: {uid}")
+        try:
+            return _dojo.build_dojo_kline(
+                st, store, md, period=period, limit=limit, include_post_reveal=bool(include_post_reveal)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @router.get("/dojo/{uid}/intraday")
+    def dojo_intraday(uid: str) -> dict[str, Any]:
+        st = store.get_universe(uid)
+        if st is None:
+            raise HTTPException(status_code=404, detail=f"道场会话不存在: {uid}")
+        try:
+            return _dojo.build_dojo_intraday(st, store, md)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @router.post("/dojo/{uid}/checkpoint")
+    def dojo_checkpoint(uid: str, body: Optional[DojoCheckpointBody] = None) -> dict[str, Any]:
+        b = body or DojoCheckpointBody()
+        try:
+            res = _dojo.save_checkpoint(uid, store, md, label=b.label)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "uid": uid, **res}
+
+    @router.post("/dojo/{uid}/restore")
+    def dojo_restore(uid: str, body: Optional[DojoRestoreBody] = None) -> dict[str, Any]:
+        b = body or DojoRestoreBody()
+        try:
+            res = _dojo.restore_checkpoint(uid, store, md, checkpoint_id=b.checkpoint_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "uid": uid, **res}
+
+    @router.post("/dojo/{uid}/cond_order")
+    def dojo_add_cond_order(uid: str, body: DojoCondOrderBody) -> dict[str, Any]:
+        try:
+            res = _dojo.add_dojo_cond_order(uid, store, md, body.model_dump())
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"uid": uid, **res}
+
+    @router.post("/dojo/{uid}/cond_order/{cond_id}/cancel")
+    def dojo_cancel_cond_order(uid: str, cond_id: str) -> dict[str, Any]:
+        try:
+            res = _dojo.cancel_dojo_cond_order(uid, store, md, cond_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        return {"uid": uid, **res}
 
     @router.post("/dojo/{uid}/step")
     def dojo_step(uid: str, body: Optional[DojoStepBody] = None) -> dict[str, Any]:
@@ -875,14 +982,43 @@ def register(ctx: Any) -> APIRouter:
                 md,
                 session_id=b.session_id,
                 minutes=b.minutes,
+                delta_min=b.delta_min,
                 target_time=b.target_time,
                 step=b.step,
                 ignore_breakpoints=b.ignore_breakpoints,
+                fast=b.fast,
+                auto_pause=b.auto_pause,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, **res}
+
+    @router.post("/replay/jump_anomaly")
+    def replay_jump_anomaly(body: Optional[ReplayJumpAnomalyBody] = None) -> dict[str, Any]:
+        b = body or ReplayJumpAnomalyBody()
+        try:
+            res = _replay.jump_anomaly_campaign(
+                store,
+                md,
+                session_id=b.session_id,
+                amp_pct=b.amp_pct,
+                vol_mult=b.vol_mult,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, **res}
+
+    @router.post("/replay/flush")
+    def replay_flush(body: Optional[ReplaySessionBody] = None) -> dict[str, Any]:
+        b = body or ReplaySessionBody()
+        try:
+            res = _replay.flush_campaign(store, md, session_id=b.session_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
         return {"ok": True, **res}
 
     @router.post("/replay/reveal")
@@ -908,7 +1044,7 @@ def register(ctx: Any) -> APIRouter:
     @router.post("/replay/stop")
     def replay_stop(body: Optional[ReplaySessionBody] = None) -> dict[str, Any]:
         b = body or ReplaySessionBody()
-        res = _replay.stop_campaign(store, session_id=b.session_id)
+        res = _replay.stop_campaign(store, session_id=b.session_id, md=md)
         return {"ok": True, **res}
 
     @router.post("/replay/premarket_note")
@@ -947,6 +1083,7 @@ def register(ctx: Any) -> APIRouter:
     def analytics_overview(
         mode: Optional[str] = Query(default=None),
         uid: Optional[str] = Query(default=None),
+        include_paper: bool = Query(default=False),
     ) -> dict[str, Any]:
         target_states: list[dict[str, Any]] = []
         if uid:
@@ -994,8 +1131,27 @@ def register(ctx: Any) -> APIRouter:
             if len(target_states) == 1:
                 curve_merged = list(st.get("equity_curve") or [])
 
+        # 可选只读聚合旧 data/panel_v2/paper/paper_trades.json（零写入、零侵入）
+        legacy_pack = _paper_bridge.load_legacy_paper_executions(md)
+        paper_available = bool(legacy_pack.get("available"))
+        paper_merged_count = 0
+        if include_paper and not uid and paper_available:
+            leg_execs = list(legacy_pack.get("executions") or [])
+            leg_decs = list(legacy_pack.get("decisions") or [])
+            if leg_execs:
+                all_execs.extend(leg_execs)
+                all_decs.extend(leg_decs)
+                leg_rts = _analytics.build_round_trips(leg_execs, leg_decs, price_series_fn=_price_series)
+                for rt in leg_rts:
+                    rt["source_uid"] = "paper_legacy"
+                    rt["source_mode"] = "legacy_paper"
+                all_rts.extend(leg_rts)
+                total_init += float(legacy_pack.get("initial_cash") or DEFAULT_INITIAL_CASH)
+                total_cash += float(legacy_pack.get("cash") or DEFAULT_INITIAL_CASH)
+                total_realized += float(legacy_pack.get("realized_pnl") or 0.0)
+                paper_merged_count = len(leg_execs)
+
         if len(target_states) != 1 and target_states:
-            # 多宇宙按时间戳聚合最近净值轨迹
             for st in target_states:
                 for pt in (st.get("equity_curve") or [])[-30:]:
                     if isinstance(pt, dict):
@@ -1009,7 +1165,7 @@ def register(ctx: Any) -> APIRouter:
             "mode": mode or "all",
             "trade_date": today8(),
             "initial_cash": total_init if total_init > 0 else DEFAULT_INITIAL_CASH,
-            "cash": total_cash if target_states else DEFAULT_INITIAL_CASH,
+            "cash": total_cash if (target_states or paper_merged_count > 0) else DEFAULT_INITIAL_CASH,
             "realized_pnl": total_realized,
             "positions": merged_positions,
             "equity_curve": curve_merged,
@@ -1020,6 +1176,9 @@ def register(ctx: Any) -> APIRouter:
             "ok": True,
             "mode": mode or "all",
             "uid": uid,
+            "include_paper": bool(include_paper),
+            "paper_trades_available": paper_available,
+            "paper_merged_exec_count": paper_merged_count,
             "universes_count": len(target_states),
             "summary": summary,
             "round_trips": all_rts,
