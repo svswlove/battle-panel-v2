@@ -162,6 +162,10 @@ def run(args: argparse.Namespace) -> int:
 
         if args.calibrate or not cfg.get("grade_cutoffs"):
             _calibrate(payload, cfg, cfg_path, ledger, asof, save=not args.dry_run)
+        elif not payload["meta"].get("grade_cutoffs"):
+            _calibrate(payload, cfg, cfg_path, ledger, asof, save=False)
+        hint_panel = panel if panel else compose.load_raw_hint_panel_from_track_db(data_dir / "track_pool.db")
+        compose.enrich_public_v5_hints(payload, hint_panel)
     finally:
         if tdx is not None:
             tdx.close()

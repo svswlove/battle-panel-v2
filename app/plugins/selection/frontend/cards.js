@@ -62,8 +62,15 @@ function liveMetaOf(r, S, isTradingNow, vrRaw) {
   return { pctVal, p5Val, pctTip, vrVal, vrTip };
 }
 
+function cleanBuyHint(raw) {
+  const s = String(raw || '').trim();
+  if (!s || /不开源|仅供参考/.test(s)) return '';
+  return s;
+}
+
 function triggerSummaryOf(r, S) {
-  if (r && r.zg_buy_hint) return String(r.zg_buy_hint);
+  const bh = cleanBuyHint(r && r.zg_buy_hint);
+  if (bh) return bh;
   const code6 = (r && r.code6) || String((r && r.code) || '').split('.')[0];
   const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6] : null;
   if (h && h[4]) return String(h[4]);
@@ -92,7 +99,7 @@ export function stockCardHtml(r, S, isTradingNow) {
   const turn = turnoverOf(r);
   const val = valuationOf(r);
   const why = triggerSummaryOf(r, S);
-  const cardTip = [r.code, r.zg_buy_hint, vetoTip].filter(Boolean).join(' · ');
+  const cardTip = [r.code, cleanBuyHint(r.zg_buy_hint), vetoTip].filter(Boolean).join(' · ');
 
   const gradeHtml = sc.grade
     ? '<span class="sel-grade-pill g-' + esc(sc.grade) + '" title="' + esc(dsTip(S, code6))

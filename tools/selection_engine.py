@@ -60,18 +60,18 @@ BADGE_CLS: Dict[str, str] = {
 }
 
 BADGE_DESC: Dict[str, str] = {
-    "B1": "B1·社区公开版（白>黄 + KDJ.J≤12 + 缩量温和回调）",
-    "B2": "B2·社区公开版（B1/低位J后放量中阳站上白线确认）",
-    "B3": "B3·社区公开版（B2后缩量回踩白线不破再收阳）",
-    "砖形图": "砖形图·社区公开版（4日极值通道平滑由绿翻红 + 白>黄）",
-    "单针": "单针·社区公开版（白>黄 + 长下影探底收回）",
-    "周B1": "周B1·社区公开版（周线多头 + 周KDJ.J≤12 缩量）",
-    "五日线": "五日线·社区公开版（白>黄 + 缩量回踩MA5企稳）",
-    "二次探底": "二次探底·社区公开版（20日内二次回踩前低不破收阳）",
-    "龙头回调": "龙头回调·社区公开版（主线高分板块成员回踩白线）",
-    "动能": "动能·社区公开版（放量突破20日高点 + 白>黄）",
-    "共振": "共振·社区公开版（同日命中≥2项社区公开买点）",
-    "池内买点": "池内买点·社区公开版（自选池标的命中买点）",
+    "B1": "B1（白>黄 + KDJ.J≤12 + 缩量温和回调）",
+    "B2": "B2（低位J后放量中阳站上白线确认）",
+    "B3": "B3（B2后缩量回踩白线不破再收阳）",
+    "砖形图": "砖形图（4日极值通道平滑由绿翻红 + 白>黄）",
+    "单针": "单针（白>黄 + 长下影探底收回）",
+    "周B1": "周B1（周线多头 + 周KDJ.J≤12 缩量）",
+    "五日线": "五日线（白>黄 + 缩量回踩MA5企稳）",
+    "二次探底": "二次探底（20日内二次回踩前低不破收阳）",
+    "龙头回调": "龙头回调（主线高分板块成员回踩白线）",
+    "动能": "动能（放量突破20日高点 + 白>黄）",
+    "共振": "共振（同日命中≥2项买点信号）",
+    "池内买点": "池内买点（自选池标的命中买点）",
 }
 
 
@@ -335,11 +335,25 @@ def evaluate_stock_signals(
     # 简单结构防守位（近 20 日低点）
     def_low = min(lows[max(0, i - 20):i + 1])
     dist_pct = round((c_now / def_low - 1.0) * 100.0, 2) if def_low > 0 else 0.0
+    prim_sig = sigs[0]
+    if prim_sig == "B1":
+        buy_hint = f"B1缩量低吸：J={j_now:.1f} · 量比{vol_ratio:.2f} · 20日防线 {def_low:.2f} (+{dist_pct:.1f}%)"
+    elif prim_sig == "B2":
+        buy_hint = f"B2放量转强：当日{pct:+.2f}% · 量比{vol_ratio:.2f} · 站上白线{mav_pct:+.1f}%"
+    elif prim_sig == "B3":
+        buy_hint = f"B3回踩确认：距白线{mav_pct:+.1f}% · 量比{vol_ratio:.2f} · 防线 {def_low:.2f}"
+    elif prim_sig == "砖形图":
+        buy_hint = f"砖型由绿翻红：多头趋势 · J={j_now:.1f} · 距防线+{dist_pct:.1f}%"
+    elif prim_sig == "单针":
+        buy_hint = f"单针下影探底：均线支撑企稳 · 量比{vol_ratio:.2f} · 防线 {def_low:.2f}"
+    else:
+        buy_hint = f"{prim_sig}：距白线{mav_pct:+.1f}% · 量比{vol_ratio:.2f} · 20日防线 {def_low:.2f} (+{dist_pct:.1f}%)"
 
     return {
         "sigs": sigs,
         "pct": round(pct, 2),
         "close": round(c_now, 2),
+        "vol": v_now,
         "vol_ratio": round(vol_ratio, 2),
         "mav_pct": round(mav_pct, 2),
         "j": round(j_now, 1),
@@ -350,7 +364,7 @@ def evaluate_stock_signals(
             "line": "LOW20",
             "price": round(def_low, 2),
             "status": "above" if c_now >= def_low else "below",
-            "rule": "近20日低点防守（社区公开版）",
+            "rule": "近20日结构低点防守",
             "distance_pct": dist_pct,
         },
         "zg": {
@@ -363,7 +377,7 @@ def evaluate_stock_signals(
         "zg_clean": bool(zg_ok and len(zg_strats) > 0),
         "zg_tier": 1 if (zg_ok and len(zg_strats) > 0) else 2,
         "zg_strats": zg_strats,
-        "zg_buy_hint": "社区公开版信号，仅供参考（自有核心公式不开源）",
+        "zg_buy_hint": buy_hint,
         "kline_asof": _d8_to_iso(dates[-1]),
     }
 
@@ -456,6 +470,13 @@ def build_selection_snapshot(
                 score_by_c6[str(raw_c).split(".")[0].zfill(6)] = r
 
     ml_summary: Dict[str, Dict[str, Any]] = ml_doc.get("stock_summary") if isinstance(ml_doc.get("stock_summary"), dict) else {}
+    ml_by_code: Dict[str, Dict[str, Any]] = ml_doc.get("by_code") if isinstance(ml_doc.get("by_code"), dict) else {}
+    board_regime_map: Dict[str, str] = {}
+    for bkey, brec in ml_by_code.items():
+        if isinstance(brec, dict) and brec.get("amv_state"):
+            st_s = str(brec["amv_state"])
+            board_regime_map[str(bkey)] = st_s
+            board_regime_map[str(bkey).split(".")[0]] = st_s
 
     # 2. 读行业/概念映射
     sector_by_c6: Dict[str, Dict[str, str]] = {}
@@ -472,7 +493,9 @@ def build_selection_snapshot(
                     "SELECT m.stock, b.code, b.name FROM board_member m JOIN board b ON b.code=m.board_code WHERE COALESCE(b.sw_level, 2)=2"
                 ):
                     c6 = str(stk).split(".")[0].zfill(6)
-                    sector_by_c6.setdefault(c6, {"code": str(bc), "name": str(bn), "regime": ""})
+                    bcs = str(bc)
+                    reg = board_regime_map.get(bcs) or board_regime_map.get(bcs.split(".")[0]) or ""
+                    sector_by_c6.setdefault(c6, {"code": bcs, "name": str(bn), "regime": reg})
                     ind_names.add(str(bn))
             if "concept" in tbls and "concept_member" in tbls:
                 for stk, cc, cn in con_t.execute(
@@ -536,7 +559,14 @@ def build_selection_snapshot(
         live_bars = _fetch_live_bars_map(list(bars_by_ts.keys()), log=log)
         signal_date = today_iso
 
-    # 4. 逐股评估社区公开替代信号
+    # 4. 逐股评估社区公开替代信号（先算全市场 20 日涨幅中位数，用于卡片相对强弱胶囊）
+    ret20_map: Dict[str, float] = {}
+    for ts_code, bars in bars_by_ts.items():
+        if len(bars) >= 21 and bars[-21][4] > 0 and bars[-1][4] > 0:
+            ret20_map[ts_code] = (bars[-1][4] / bars[-21][4] - 1.0) * 100.0
+    ret20_sorted = sorted(ret20_map.values())
+    med_ret20 = ret20_sorted[len(ret20_sorted) // 2] if ret20_sorted else 0.0
+
     grouped: Dict[str, List[Dict[str, Any]]] = {g: [] for g in GROUP_ORDER}
     all_hits: List[Dict[str, Any]] = []
     board_map: Dict[str, Dict[str, Any]] = {}
@@ -563,8 +593,30 @@ def build_selection_snapshot(
 
         sh = float_map.get(c6, 0.0)
         mcap_yi = round((ev["close"] * sh) / 1e8, 1) if sh > 0 else None
+        turnover_pct = round((ev["vol"] / sh) * 100.0, 2) if (sh > 0 and ev["vol"] > 0) else None
+        rs_20d = round(ret20_map[ts_code] - med_ret20, 2) if ts_code in ret20_map else None
         sec = sector_by_c6.get(c6) or {"code": "", "name": "", "regime": ""}
         sc_val = float(sc_rec.get("score")) if (sc_rec and sc_rec.get("score") is not None) else 50.0
+
+        con_pairs = concepts_by_c6.get(c6, [])[:8]
+        con_obj: Optional[Dict[str, Any]] = None
+        if ml_info.get("best_ml_level") == "CONCEPT" and ml_info.get("best_ml_name"):
+            cn_main = str(ml_info["best_ml_name"])
+            ml_c_rec = ml_by_code.get(str(ml_info.get("best_ml_code") or "")) or {}
+            con_obj = {
+                "n": cn_main,
+                "src": "ml",
+                "g": ml_info.get("best_ml_grade") or "",
+                "d5": ml_c_rec.get("d5_pp"),
+                "m": ml_c_rec.get("n_members"),
+                "more": [cn for _, cn in con_pairs if cn != cn_main][:4],
+            }
+        elif con_pairs:
+            con_obj = {
+                "n": con_pairs[0][1],
+                "src": "hot",
+                "more": [cn for _, cn in con_pairs[1:5]],
+            }
 
         badges = [{"label": s, "cls": BADGE_CLS.get(s, "b1"), "desc": BADGE_DESC.get(s, s)} for s in ev["sigs"]]
         row_base: Dict[str, Any] = {
@@ -575,10 +627,14 @@ def build_selection_snapshot(
             "badge": badges[0],
             "sig": ev["sigs"][0],
             "sector": sec,
+            "concept": con_obj,
             "pct": ev["pct"],
+            "turnover": turnover_pct,
             "vol_ratio": ev["vol_ratio"],
             "mav_pct": ev["mav_pct"],
             "j": ev["j"],
+            "rs_u40_20d": rs_20d,
+            "rs_u40_ok": (rs_20d >= 0.0) if rs_20d is not None else None,
             "mcap_yi": mcap_yi,
             "mcap_src": "anchor" if mcap_yi is not None else "none",
             "flow_yi": None,
@@ -600,6 +656,8 @@ def build_selection_snapshot(
                 "lb": ml_info.get("best_ml_label") or "",
                 "k": ml_info.get("best_ml_key") or "",
                 "sn": ml_info.get("best_ml_name") or sec.get("name") or "",
+                "c": bool(ml_info.get("any_broken_c")),
+                "cn": list(ml_info.get("broken_c_names") or []),
             } if ml_info else None,
             "role": {
                 "k": ml_info.get("role_key") or "",
@@ -608,7 +666,6 @@ def build_selection_snapshot(
                 "rs": ml_info.get("role_reason") or "",
             } if ml_info.get("role_key") else None,
         }
-        con_pairs = concepts_by_c6.get(c6, [])[:8]
         sec_nm = sec.get("name") or ""
         sec_cd = sec.get("code") or ""
         board_map[c6] = {
@@ -758,7 +815,9 @@ def build_demo_selection_payload(date: str, recs: Sequence[Dict[str, Any]], book
             "code": ts, "code6": c6, "name": m["name"],
             "badges": [badge], "badge": badge, "sig": sig, "group": sig,
             "sector": {"code": rec["code"], "name": rec["name"], "regime": rec["state"]},
-            "pct": pct, "vol_ratio": vr, "mav_pct": 0.8, "j": j_val,
+            "concept": {"n": "示例概念", "src": "ml", "g": "S" if idx <= 2 else "A", "more": []},
+            "pct": pct, "turnover": round(2.4 + idx * 0.6, 2), "vol_ratio": vr, "mav_pct": 0.8, "j": j_val,
+            "rs_u40_20d": round(6.5 - idx * 0.9, 1), "rs_u40_ok": True,
             "mcap_yi": round(65.0 + idx * 12.0, 1), "mcap_src": "demo", "flow_yi": None,
             "defense": {"kind": "N型", "label": "20日结构低位", "line": "LOW20", "price": round(base_p * 0.93, 2),
                         "status": "above", "rule": "DEMO", "distance_pct": 7.5},
@@ -766,7 +825,7 @@ def build_demo_selection_payload(date: str, recs: Sequence[Dict[str, Any]], book
             "quote_asof": date, "kline_asof": date,
             "zg": {"ok": zg_ok, "wb": True, "ty3": 3.2, "reasons": [], "pass": {sig: zg_ok}},
             "zg_clean": zg_ok, "zg_tier": 1, "zg_strats": [sig], "zg_rank": idx,
-            "zg_buy_hint": "DEMO 社区公开替代公式示例",
+            "zg_buy_hint": f"{sig}示例：J={j_val:.1f} · 量比{vr:.2f} · 20日低点防线 {base_p * 0.93:.2f} (+7.5%)",
             "score": {"base": round(88.0 - idx * 2.5, 1), "grade": "A"},
             "mainline": {"g": "S" if idx <= 2 else "A", "st": "MAIN_UP", "lb": "主升", "k": "accel", "sn": rec["name"]},
             "role": None,

@@ -133,6 +133,202 @@ def build_payload(universe: Sequence[Dict[str, str]], factors: Sequence[FactorRe
     return payload
 
 
+def load_raw_hint_panel_from_track_db(track_db: Any) -> Dict[str, List[Any]]:
+    """当 panel 缺失（如 --offline 且独立库无 factor 表）时，只读拉取近 65 日 kline+float_anchor 供卡片提示。"""
+    import sqlite3
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    db = Path(track_db)
+    if not db.is_file() or db.stat().st_size <= 0:
+        return {}
+    out: Dict[str, List[Any]] = {}
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db.as_posix(), uri=True)
+        try:
+            tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "kline" not in tbls:
+                return {}
+            d_rows = [str(r[0]) for r in con.execute(
+                "SELECT DISTINCT trade_date FROM kline ORDER BY trade_date DESC LIMIT 65"
+            )]
+            if not d_rows:
+                return {}
+            min_d = min(d_rows)
+            floats: Dict[str, float] = {}
+            if "float_anchor" in tbls:
+                fcols = {r[1] for r in con.execute("PRAGMA table_info(float_anchor)")}
+                code_col = "code" if "code" in fcols else ("ts_code" if "ts_code" in fcols else "")
+                if code_col and "float_shares" in fcols:
+                    for c, sh in con.execute(f"SELECT {code_col}, float_shares FROM float_anchor WHERE float_shares > 0"):
+                        floats[str(c).split(".")[0].zfill(6)] = float(sh)
+            for ts, td, cl, vl in con.execute(
+                "SELECT ts_code, trade_date, close, vol FROM kline WHERE trade_date >= ? ORDER BY ts_code, trade_date",
+                (min_d,),
+            ):
+                if cl is None or float(cl) <= 0:
+                    continue
+                c6 = str(ts).split(".")[0].zfill(6)
+                out.setdefault(c6, []).append(
+                    SimpleNamespace(
+                        date8=str(td),
+                        close=float(cl),
+                        vol_lots=float(vl or 0.0),
+                        float_shares=floats.get(c6, 0.0),
+                    )
+                )
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {}
+    return out
+
+
+def enrich_public_v5_hints(
+    payload: Dict[str, Any],
+    panel: Optional[Dict[str, Any]],
+) -> None:
+    """基于纯公开经典技术面为 rows 追加 v5 兼容属性字段，供 /api/p/score/hints_map 点亮选股卡标签。
+
+    绝不修改原有 score / rank / grade / dim_* 数值，100% 保持与六维打分对表兼容。
+    """
+    rows = payload.get("rows") or []
+    if not rows:
+        return
+
+    # 1. 统计每个二级行业内的有效样本数
+    sec_counts: Dict[str, int] = {}
+    for r in rows:
+        sc = r.get("sector_code") or ""
+        if sc and r.get("rank_in_sector") is not None:
+            sec_counts[sc] = sec_counts.get(sc, 0) + 1
+
+    panel_map = panel or {}
+    for r in rows:
+        c6 = str(r.get("code6") or "")
+        nm = str(r.get("name") or "")
+        sc = str(r.get("sector_code") or "")
+        base_sc = r.get("score")
+        rk_sec = r.get("rank_in_sector")
+        m_sec = sec_counts.get(sc, 0)
+
+        # 板块内核心/后排定位
+        sv5: Optional[float] = None
+        pinch = ""
+        sec_tags: List[str] = []
+        if rk_sec is not None and m_sec >= 2:
+            sv5 = round(100.0 * (m_sec - int(rk_sec)) / max(1, m_sec - 1), 1)
+            if m_sec >= 5 and int(rk_sec) <= max(1, int(m_sec * 0.15)):
+                pinch = "core"
+            elif m_sec >= 5 and int(rk_sec) > int(m_sec * 0.80):
+                pinch = "tail"
+
+        bars = panel_map.get(c6) or []
+        wave = 0
+        bias_w: Optional[float] = None
+        turn_10d: Optional[float] = None
+        atag = ""
+        ptag = ""
+        smooth: Optional[float] = None
+        risk_flags: List[str] = []
+        is_st = ("ST" in nm.upper())
+        if is_st:
+            risk_flags.append("ST股")
+
+        if len(bars) >= 20:
+            closes = [float(b.close) for b in bars if getattr(b, "close", 0) > 0]
+            vols = [float(getattr(b, "vol_lots", 0.0) or 0.0) for b in bars]
+            if len(closes) >= 20:
+                c_now = closes[-1]
+                ma5 = sum(closes[-5:]) / 5.0
+                ma10 = sum(closes[-10:]) / 10.0
+                ma20 = sum(closes[-20:]) / 20.0
+                ma60 = sum(closes[-60:]) / 60.0 if len(closes) >= 60 else ma20
+                if ma10 > 0:
+                    bias_w = round((c_now / ma10 - 1.0) * 100.0, 2)
+
+                # 波段阶段（纯公开 60 日涨幅位置 + 均线多头）
+                c_ref60 = closes[-60] if len(closes) >= 60 else closes[0]
+                ret60 = ((c_now / c_ref60 - 1.0) * 100.0) if c_ref60 > 0 else 0.0
+                if c_now >= ma20 or ma20 >= ma60:
+                    if ret60 >= 48.0:
+                        wave = 3
+                    elif ret60 >= 18.0 and ma20 >= ma60:
+                        wave = 2
+                    elif c_now >= ma20:
+                        wave = 1
+
+                # 缩量回踩 / 贴白线支撑
+                v5 = sum(vols[-6:-1]) / 5.0 if len(vols) >= 6 else 0.0
+                v_now = vols[-1] if vols else 0.0
+                if ma20 >= ma60 and v5 > 0 and v_now < v5 * 0.90 and bias_w is not None and -2.5 <= bias_w <= 3.0:
+                    atag = "P"
+                elif c_now >= ma20 and bias_w is not None and abs(bias_w) <= 1.8:
+                    ptag = "S"
+
+                # 走势流畅度（近 20 日上涨天数占比 + 均线多头排列）
+                up_days = sum(1 for k in range(len(closes) - 19, len(closes)) if closes[k] >= closes[k - 1])
+                if ma5 >= ma20 >= ma60 and up_days >= 12:
+                    smooth = round(65.0 + (up_days - 11) * 3.5, 1)
+                    if pinch == "core":
+                        sec_tags.append("流畅拉升中军")
+
+                # 10 日累计换手与基础风控标记
+                turns10: List[float] = []
+                for b in bars[-10:]:
+                    fs = float(getattr(b, "float_shares", 0.0) or 0.0)
+                    vl = float(getattr(b, "vol_lots", 0.0) or 0.0)
+                    if fs > 0 and vl >= 0:
+                        turns10.append(vl / fs * 100.0)
+                if len(turns10) >= 5:
+                    turn_10d = round(sum(turns10), 1)
+                    if turn_10d >= 160.0:
+                        risk_flags.append("换手发散>=38%")
+
+                lo60 = min(closes[-60:]) if len(closes) >= 60 else min(closes)
+                if lo60 > 0 and c_now / lo60 >= 2.0:
+                    risk_flags.append("60日翻倍高位")
+
+                hi20, lo20 = max(closes[-20:]), min(closes[-20:])
+                if lo20 > 0 and (hi20 / lo20 - 1.0) * 100.0 < 6.5 and turn_10d is not None and turn_10d < 6.0:
+                    risk_flags.append("低波死鱼")
+
+        r["score_in_sector_v5"] = sv5
+        r["rank_in_sector_v5"] = rk_sec
+        r["sector_pinch"] = pinch
+        if sec_tags:
+            r["sector_tags"] = sec_tags
+        r["wave_stage"] = wave
+        r["bias_w"] = bias_w
+        r["turn_10d"] = turn_10d
+        r["action_tag"] = atag
+        r["pos_tag"] = ptag
+        r["is_st"] = is_st
+        if smooth is not None:
+            r["p04_smoothness"] = smooth
+        if risk_flags:
+            r["risk_flags"] = risk_flags
+
+        # 公开版分策略参考分（供切换 B1/B2/B3/砖形图/单针 分组时展示）
+        if is_num(base_sc):
+            bval = float(base_sc)
+            dt_v = float(r.get("dim_trend") or bval)
+            dv_v = float(r.get("dim_volprice") or bval)
+            r["strat_scores"] = {
+                "B1": round(min(99.0, max(1.0, 0.70 * bval + 0.30 * dv_v)), 1),
+                "B2": round(min(99.0, max(1.0, 0.65 * bval + 0.35 * dt_v)), 1),
+                "B3": round(min(99.0, max(1.0, 0.75 * bval + 0.25 * dt_v)), 1),
+                "BRICK": round(min(99.0, max(1.0, 0.70 * bval + 0.30 * dt_v)), 1),
+                "NEEDLE": round(min(99.0, max(1.0, 0.72 * bval + 0.28 * dv_v)), 1),
+            }
+
+    meta = payload.setdefault("meta", {})
+    meta["v5"] = {
+        "caliber": "community_public",
+        "new5_clean_use_base_only": True,
+    }
+
+
 # ============================================================ meta
 def _build_meta(rows: Sequence[Dict[str, Any]], universe: Sequence[Dict[str, str]],
                 by_key: Dict[str, FactorResult], available: Sequence[str], cfg: Dict[str, Any],

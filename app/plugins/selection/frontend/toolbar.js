@@ -73,21 +73,19 @@ export function buildCardShell(root, S, div, btn) {
     + '<span><i class="l3"></i>白线</span>'
     + '<span style="margin-left:auto">近 30 交易日 · 三条线共用同一量纲 · 缺值留空不插值</span>';
   const src = div('sel-src',
-    '数据源：GET /api/selection（8.2MB 盘后快照，只读透传；固定行高 42px 窗口化渲染）'
+    '数据源：GET /api/selection（盘后快照，只读透传；窗口化渲染）'
     + ' · GET|POST /api/selection_prefs（筛选偏好）· GET /api/selection_pool（选股池）'
     + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
-    + '口径：信号=selectionsnap · 价=EOD 收盘 · 要点提示=v5大白话排雷与波段亮点(/api/p/score/hints_map) · 多空与净额=amv_board.db · 归属=ths_board.db。');
+    + '口径：信号=selectionsnap · 价=EOD 收盘 · 要点提示=排雷与波段亮点(/api/p/score/hints_map) · 多空与净额=amv_board.db · 归属=ths_board.db'
+    + ' · 说明：自有核心选股公式不开源，公开版默认采用经典公开替代规则计算（B1/B2/B3/砖型图/单针），仅供参考。');
 
-  const footnote = div('sel-footnote',
-    '注：自有核心选股公式不开源，公开仓默认采用社区公开替代公式计算（B1/B2/B3/砖型图/单针），仅供参考。');
-
-  wrap.append(top, status, note, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src, footnote);
+  wrap.append(top, status, note, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src);
   root.append(wrap);
   S.el = {
     top, title, modeWrap, btnModeStock, btnModeEtf, badgeFresh,
     sub, viewWrap, btnViewCard, btnViewList, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg,
     status, note, toast, tabs, ctrlbar, searchWrap, btnFilter, btnRegime, fbar, panels, regime,
-    stat, sortBar, head, rows, vp, tableWrap, legend, src, footnote,
+    stat, sortBar, head, rows, vp, tableWrap, legend, src,
   };
   const stockTxt = src.textContent;
   const etfTxt = '数据源：GET /api/selection_etf（etf_snapshot_latest.json）· 只做筛选排序，不重算指标'
