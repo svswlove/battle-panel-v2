@@ -84,6 +84,9 @@ export const CSS = `
 .news-tag { flex:0 0 auto; font-size:10.5px; color:var(--fg); background:var(--card2);
             border:1px solid var(--line-soft); border-radius:3px; padding:1px 5px;
             font-family:var(--font-num); white-space:nowrap; }
+.news-tag[data-open-kline] { cursor:pointer; }
+.news-tag[data-open-kline]:hover { border-color:var(--accent); color:var(--fg-strong); }
+.news-dw-tags { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; }
 .news-row.mine .news-tag { border-color:var(--accent); color:var(--fg-strong); }
 .news-tag.more { color:var(--dim); border-style:dashed; }
 .news-title { font-size:12.5px; color:var(--fg); overflow:hidden; text-overflow:ellipsis;

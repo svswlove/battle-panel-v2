@@ -173,14 +173,21 @@ export default {
         }).join('');
       }
 
+      function stockTagsHtml(codes, names, moreCount) {
+        const tags = (codes || []).map((code, i) => {
+          const name = (names || [])[i] || '';
+          const text = name || code;
+          const tip = (name && name !== code ? (name + ' · ') : '') + code + ' · 点击看 K 线';
+          return '<span class="news-tag" data-open-kline="' + esc(code) + '" data-open-name="' + esc(name) +
+            '" title="' + esc(tip) + '">' + esc(text) + '</span>';
+        }).join('');
+        const more = moreCount ? '<span class="news-tag more">+' + moreCount + '</span>' : '';
+        return tags + more;
+      }
+
       function rowHtml(r) {
         const mine = !!r.mine;
-        const tags = (r.codes || []).map((code, i) => {
-          const name = (r.names || [])[i];
-          const text = name || code;
-          return '<span class="news-tag" title="' + esc(code) + '">' + esc(text) + '</span>';
-        }).join('');
-        const more = r.codes_more ? '<span class="news-tag more">+' + r.codes_more + '</span>' : '';
+        const tags = stockTagsHtml(r.codes, r.names, r.codes_more);
         const dot = r.usability === 'U1' ? 'u1' : (r.usability === 'U2' ? 'u2' : '');
         const seen = S.seen.has(r.uid) ? ' seen' : '';
         const stars = Number(r.importance || 1);
@@ -196,7 +203,7 @@ export default {
           '<div class="news-t">' + esc(r.time) + '</div>' +
           '<div class="news-dot ' + dot + '"></div>' +
           '<div class="news-star s' + stars + '" title="' + esc(r.importance_why || '') + '">' + starTxt + '</div>' +
-          '<div class="news-main">' + tags + more +
+          '<div class="news-main">' + tags +
           '<span class="news-title" title="' + esc(r.title_show) + '">' + esc(r.title_show) + '</span></div>' +
           '<div class="news-src" title="' + esc(srcTitle) + '">' + esc(srcLabel) + '</div>' +
           '</div>';
@@ -423,9 +430,12 @@ export default {
                 '</div>').join('') +
               '</div>'
             : '';
+          const dwTags = (it.codes && it.codes.length)
+            ? '<div class="news-dw-tags">' + stockTagsHtml(it.codes, it.names, 0) + '</div>'
+            : '';
           body.innerHTML =
             '<div class="news-dw-title">' + esc(t || '') + '</div>' +
-            '<div class="news-dw-star">' + starLabel(it) + '</div>' + rel +
+            '<div class="news-dw-star">' + starLabel(it) + '</div>' + dwTags + rel +
             '<div class="news-dw-text">' + esc(text) + '</div>' + links;
           // 已读标记：只影响行标题灰度，不做红点/未读计数（任务书 §3 不做信息轰炸）
           S.seen.add(uid); saveSeen(S.seen);
@@ -442,6 +452,7 @@ export default {
       el.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        if (t.closest('[data-open-kline]')) return;
         const chip = t.closest('[data-view]');
         if (chip && !chip.disabled) {
           S.view = chip.dataset.view;

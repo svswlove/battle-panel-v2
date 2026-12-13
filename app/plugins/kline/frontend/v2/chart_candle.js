@@ -494,7 +494,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     if (pi !== 0 || typeof cb.onDblClickCandle !== 'function' || !kd.length || (typeof cb.isDrawingActive === 'function' && cb.isDrawingActive())) return;
     const d8 = d8OfPt(pickPoint(e)); if (d8) { e.preventDefault(); cb.onDblClickCandle(d8); }
   };
-  const onCtxMenu = (e) => { e.preventDefault(); e.stopPropagation(); if (!rmLastWasDrag && typeof cb.onRightClick === 'function') cb.onRightClick(Object.assign(pickPoint(e), { event: e })); };
+  const onCtxMenu = (e) => { if (isUiTarget(e.target)) return; e.preventDefault(); e.stopPropagation(); if (!rmLastWasDrag && typeof cb.onRightClick === 'function') cb.onRightClick(Object.assign(pickPoint(e), { event: e })); };
   const onPtrDown = (e) => {
     if (e.button === 0) {
       const lineDown = cb.onHelperLinePointerDown || cb.onCostLinePointerDown;
@@ -504,7 +504,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
       }
       lDown = isUiTarget(e.target) ? null : { x: e.clientX, y: e.clientY }; if (rmCommitted && typeof cb.onRangeDrag === 'function') { rmCommitted = false; cb.onRangeDrag({ phase: 'clear' }); } return;
     }
-    if (e.button !== 2) return;
+    if (e.button !== 2 || isUiTarget(e.target)) return;
     e.preventDefault(); rmDown = pickPoint(e); rmDrag = false; safe(() => containerEl.setPointerCapture(e.pointerId));
   };
   const onPtrMove = (e) => {

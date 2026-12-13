@@ -36,7 +36,9 @@ function normalizeBoardItems(detailArr, nameArr) {
 }
 
 function chipHtml(it, cls, prefix) {
-  const attrs = it.code ? ` data-bcode="${esc(it.code)}" data-bname="${esc(it.name)}" title="点击查看 ${esc(it.name)} 板块详情"` : '';
+  const attrs = it.code
+    ? ` data-bcode="${esc(it.code)}" data-bname="${esc(it.name)}" data-ctx="sector" data-code="${esc(it.code)}" data-name="${esc(it.name)}" title="左键查看 ${esc(it.name)} 板块详情 · 右键更多操作"`
+    : '';
   return `<button type="button" class="klv2-bchip${cls ? ' ' + cls : ''}"${attrs}>${prefix ? `<span>${esc(prefix)}</span>` : ''}${esc(it.name)}</button>`;
 }
 
@@ -45,8 +47,9 @@ function trueClusterChipHtml(b) {
   if (!tc) return '';
   const lbl = tc.is_implicit ? '隐性·' : '实跟·';
   const drv = tc.driver_name ? ` · 联动龙头 ${tc.driver_name}(${tc.driver_r ?? '—'})` : '';
-  const tip = `${tc.is_implicit ? '跨行业隐性认领主线' : '市场定价真实主线簇'}：${tc.name}（20日相关 ${tc.ew20 ?? '—'} · 60日 ${tc.c60 ?? '—'} · 同向命中 ${tc.cohit ?? '—'}${drv}）· 点击看板块详情`;
-  return `<button type="button" class="klv2-bchip is-ind" data-bcode="${esc(tc.code || '')}" data-bname="${esc(tc.name)}" title="${esc(tip)}"><span>${esc(lbl)}</span>${esc(tc.name)}</button>`;
+  const tip = `${tc.is_implicit ? '跨行业隐性认领主线' : '市场定价真实主线簇'}：${tc.name}（20日相关 ${tc.ew20 ?? '—'} · 60日 ${tc.c60 ?? '—'} · 同向命中 ${tc.cohit ?? '—'}${drv}）· 左键看板块详情 · 右键更多操作`;
+  const ctxAttrs = tc.code ? ` data-ctx="sector" data-code="${esc(tc.code)}" data-name="${esc(tc.name)}"` : '';
+  return `<button type="button" class="klv2-bchip is-ind" data-bcode="${esc(tc.code || '')}" data-bname="${esc(tc.name)}"${ctxAttrs} title="${esc(tip)}"><span>${esc(lbl)}</span>${esc(tc.name)}</button>`;
 }
 
 function stealthBadgeHtml(b) {
@@ -91,7 +94,7 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
     const am = scoreModel.assocMainline;
     const amTip = `关联主线：${am.name} · ${am.badge}${am.label ? '（' + am.label + '）' : ''} · 点击查看板块详情`;
     if (am.code) {
-      chips.push(`<button type="button" class="klv2-bchip is-assoc" data-bcode="${esc(am.code)}" data-bname="${esc(am.name)}" title="${esc(amTip)}">${esc(am.chipText)}</button>`);
+      chips.push(`<button type="button" class="klv2-bchip is-assoc" data-bcode="${esc(am.code)}" data-bname="${esc(am.name)}" data-ctx="sector" data-code="${esc(am.code)}" data-name="${esc(am.name)}" title="${esc(amTip)}">${esc(am.chipText)}</button>`);
     } else {
       chips.push(`<span class="klv2-tag ${esc(am.cls || 'core')}" title="${esc(amTip)}">${esc(am.chipText)}</span>`);
     }
