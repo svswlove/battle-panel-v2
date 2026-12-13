@@ -154,6 +154,15 @@ discover → validate → import backend → register(ctx) → mount router → 
   `workdays.{is_trading_day,trading_days,prev_trading_day,next_trading_day,is_workday,range,previous_workday,next_workday,iter_days,today,today_is_workday}`。
 - **硬拦截实时 RPC**：任何不在白名单内的方法（如 `quotes.get_depth` / `quotes.get_snapshots` / `quotes.list_by_category` / `minutes.today` / `trades.today`）一律抛 `PermissionError`。当 `sim` 禁用/移除时该连接池永不初始化，对实盘 100% 零影响。
 
+**扩展行情只读门面（`app/core/quotes_ex.py` 经 `ctx.quotes` 导出，向后兼容增量能力）**：
+
+- 通过独立 `eltdx.MacExClient`（7727 端口 + 独立 `_EX_LOCK`）与 A 股 7709 通道物理隔离，全量异常兜底、绝不抛错：
+  - `resolve_global_index(code) -> dict | None`：纯函数，支持大小写不敏感与 URL 编码还原（`%5E`/`%3D`），将 `^IXIC`/`^GSPC`/`^DJI`/`^N225`/`^KS11`/`NQ=F` 及直传扩展代码（`A_IXIC`/`A_SPX`/`A_DJI`/`A_NDX`/`NK0Y`/`C_NQJP`/`D_NQKR`/`A_SOX`/`A_HXC`/`CNY0`/`HSI` 等）映射为 `{code, market, ex_code, fallbacks, name, decimals}`。
+  - `global_ex_kline(code, *, period="d", count=240, start=0, timeout=5.0) -> dict`：支持 7 周期（`d`/`w`/`m60`/`m30`/`m15`/`m5`/`m1`）、按 `start` 翻页、`fallbacks` 兜底与 30s TTL 缓存，返回 `{ok, code, ex_code, name, period, bars}`。
+  - `global_ex_intraday(code, *, query_date=None, timeout=5.0) -> dict`：拉取单日/历史分时（支持跨午夜时段按真实返回顺序去重构造 `slots` 与 `points`），带 15s TTL 缓存。
+  - `global_ex_quote(codes, *, timeout=4.0) -> dict`：批量拉取外盘报价，单只缺失 `pre_close`/`close` 时自动用日线兜底补齐，带 15s TTL 缓存（同时保留 `global_ex_ticks` 原样兼容）。
+- **回放态封存**：除纯函数 `resolve_global_index` 外，`global_ex_kline` / `global_ex_intraday` / `global_ex_quote` / `global_ex_ticks` 均经 `_sim_quotes_dispatch` 拦截；回放态未注册钩子时返回安全空值（`ok=False` / `{}`），物理阻断 7727 外盘实盘连接。
+
 ### 4.2 受控写（v1.4 新增，2026-10-23）
 
 **背景**：迁移旧后端全部端点时，自选池增删改、签收、急停、下单这些**写操作**必须能落盘。

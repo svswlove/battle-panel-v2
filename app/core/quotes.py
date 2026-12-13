@@ -9,7 +9,16 @@ import time
 from typing import Any, Callable
 
 from .paths import WS
-from .quotes_ex import DEFAULT_INTL_CODES, global_ex_ticks as _global_ex_ticks_live
+from .quotes_ex import (
+    DEFAULT_INTL_CODES,
+    GLOBAL_INDEX_SPECS,
+    global_ex_intraday as _global_ex_intraday_live,
+    global_ex_kline as _global_ex_kline_live,
+    global_ex_quote as _global_ex_quote_live,
+    global_ex_ticks as _global_ex_ticks_live,
+    reset_ex_cache as _reset_ex_cache,
+    resolve_global_index,
+)
 from .quotes_f10 import (
     F10_B1_TTL,
     F10_ENDPOINTS,
@@ -861,6 +870,108 @@ def global_ex_ticks(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
     return _global_ex_ticks_live(*args, **kwargs)
 
 
+def global_ex_kline(
+    code: str,
+    *,
+    period: str = "d",
+    count: int = 240,
+    start: int = 0,
+    timeout: float = 5.0,
+    client_factory: Any = None,
+) -> dict[str, Any]:
+    """外盘 7 周期 K 线（回放态默认安全封存不连 7727，委派 `sim.quotes` 或返空）。"""
+    spec = resolve_global_index(code)
+    sealed_default: dict[str, Any] = {
+        "ok": False,
+        "code": spec["code"] if spec else str(code or "").strip(),
+        "ex_code": spec["ex_code"] if spec else "",
+        "name": spec["name"] if spec else "",
+        "period": str(period or "d").strip().lower() or "d",
+        "bars": [],
+    }
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "global_ex_kline",
+        code,
+        default=sealed_default,
+        period=period,
+        count=count,
+        start=start,
+        timeout=timeout,
+        client_factory=client_factory,
+    )
+    if hit_sim:
+        return sim_val
+    return _global_ex_kline_live(
+        code,
+        period=period,
+        count=count,
+        start=start,
+        timeout=timeout,
+        client_factory=client_factory,
+    )
+
+
+def global_ex_intraday(
+    code: str,
+    *,
+    query_date: Any = None,
+    timeout: float = 5.0,
+    client_factory: Any = None,
+) -> dict[str, Any]:
+    """外盘单日/历史分时（回放态默认安全封存不连 7727，委派 `sim.quotes` 或返空）。"""
+    spec = resolve_global_index(code)
+    sealed_default: dict[str, Any] = {
+        "ok": False,
+        "code": spec["code"] if spec else str(code or "").strip(),
+        "ex_code": spec["ex_code"] if spec else "",
+        "name": spec["name"] if spec else "",
+        "date": "",
+        "prev_close": None,
+        "last_price": None,
+        "slots": [],
+        "points": [],
+    }
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "global_ex_intraday",
+        code,
+        default=sealed_default,
+        query_date=query_date,
+        timeout=timeout,
+        client_factory=client_factory,
+    )
+    if hit_sim:
+        return sim_val
+    return _global_ex_intraday_live(
+        code,
+        query_date=query_date,
+        timeout=timeout,
+        client_factory=client_factory,
+    )
+
+
+def global_ex_quote(
+    codes: Any,
+    *,
+    timeout: float = 4.0,
+    client_factory: Any = None,
+) -> dict[str, dict[str, Any]]:
+    """外盘批量报价（回放态默认安全封存不连 7727，委派 `sim.quotes` 或返 `{}`）。"""
+    hit_sim, sim_val = _sim_quotes_dispatch(
+        "global_ex_quote",
+        codes,
+        default={},
+        timeout=timeout,
+        client_factory=client_factory,
+    )
+    if hit_sim:
+        return sim_val
+    return _global_ex_quote_live(
+        codes,
+        timeout=timeout,
+        client_factory=client_factory,
+    )
+
+
 def f10_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
     """F10 实时网关调用（回放态禁连外部 F10，委派 `sim.quotes` 或返 `None`）。"""
     hit_sim, sim_val = _sim_quotes_dispatch(
@@ -956,6 +1067,7 @@ def reset() -> None:
     _FF_FAIL_UNTIL = 0.0
     _B1_FLOW_CACHE.clear()
     _B1_FIN_CACHE.clear()
+    _reset_ex_cache()
     live_reset()
     with _LOCK:
         _drop_client()
