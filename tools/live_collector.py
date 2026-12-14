@@ -195,7 +195,7 @@ def _extract_records(raw: Any) -> List[Any]:
         return []
     if isinstance(raw, (list, tuple)):
         return list(raw)
-    for attr in ("records", "snapshots", "rows", "items"):
+    for attr in ("records", "snapshots", "bars", "rows", "items"):
         val = getattr(raw, attr, None)
         if val is not None:
             return list(val)
