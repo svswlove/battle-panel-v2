@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,19 @@ type BoardLockDecision struct {
 	ExtraArgs       []string `json:"extra_args"`
 }
 
+func readFileHead(path string, maxBytes int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 // DetectExistingBoardSource 探测已有数据包是 90 板块（THS）还是 128 板块（eltdx）。
 func DetectExistingBoardSource(dataDir string, cfgLock string) string {
 	lock := strings.ToLower(strings.TrimSpace(cfgLock))
@@ -31,22 +45,29 @@ func DetectExistingBoardSource(dataDir string, cfgLock string) string {
 		return "eltdx_128"
 	}
 
-	// 1. 存在非空 ths_board.db 即判定为同花顺 90 板块口径
-	if fileExistsNonEmpty(filepath.Join(dataDir, "ths_board.db")) {
+	// 1. 优先检查 ths_board.db：build_boards.py（eltdx 128）也会写 ths_board.db，但带 tdxhy-x2 标记
+	thsPath := filepath.Join(dataDir, "ths_board.db")
+	if fileExistsNonEmpty(thsPath) {
+		head := readFileHead(thsPath, 4*1024*1024)
+		if bytes.Contains(head, []byte("tdxhy-x2")) {
+			return "eltdx_128"
+		}
 		return "ths_90"
 	}
 
-	// 2. 扫描 amv_board.db 中是否带同花顺 881xxx / ths 口径标识（纯 Go 零 CGO，不锁库）
+	// 2. 扫描 amv_board.db 中是否带同花顺 881xxx / ths 或 eltdx 口径标识（纯 Go 零 CGO，不锁库）
 	amvPath := filepath.Join(dataDir, "amv_board.db")
 	if fileExistsNonEmpty(amvPath) {
-		if b, err := os.ReadFile(amvPath); err == nil {
-			// SQLite 文件内若包含 store_meta 里的 ths / 8811 标识
-			if bytes.Contains(b, []byte("board_source")) && bytes.Contains(b, []byte("ths")) {
-				return "ths_90"
-			}
-			if bytes.Contains(b, []byte("eltdx")) {
-				return "eltdx_128"
-			}
+		head := readFileHead(amvPath, 4*1024*1024)
+		if bytes.Contains(head, []byte("tdxhy-x2")) {
+			return "eltdx_128"
+		}
+		if bytes.Contains(head, []byte("eltdx")) && !bytes.Contains(head, []byte("ths_board.db L2")) {
+			return "eltdx_128"
+		}
+		if (bytes.Contains(head, []byte("board_source")) && bytes.Contains(head, []byte("ths"))) ||
+			bytes.Contains(head, []byte(".TI")) {
+			return "ths_90"
 		}
 	}
 	return "none"

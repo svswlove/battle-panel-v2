@@ -224,10 +224,11 @@ func (g *GatewayServer) handlePickDirDialog(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{
 			"ok":    false,
-			"error": "所选目录未识别到 data/ 或核心数据库，请选择包含 data/ 的工作区目录或直接选择 data 目录",
+			"error": "所选文件夹中未找到核心行情数据库（amv_board.db）。若您是首次使用尚无旧数据包，请直接点击左侧「立即 3 秒体验 DEMO」或右侧「开始 19 步联网初始化」自动生成数据！",
 		})
 		return
 	}
+	_ = os.MkdirAll(filepath.Join(dataDir, "panel"), 0o755)
 	_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
 		c.Mode = "REAL"
 		c.WorkspaceDir = wsDir
@@ -255,10 +256,11 @@ func (g *GatewayServer) handleSelectDir(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{
 			"ok":    false,
-			"error": "未识别到有效数据包目录（需包含 data/ 子目录或 panel/ / amv_board.db）",
+			"error": "所选文件夹中未找到核心行情数据库（amv_board.db）。若您是首次使用尚无旧数据包，请直接点击左侧「立即 3 秒体验 DEMO」或右侧「开始 19 步联网初始化」自动生成数据！",
 		})
 		return
 	}
+	_ = os.MkdirAll(filepath.Join(dataDir, "panel"), 0o755)
 	_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
 		c.Mode = "REAL"
 		c.WorkspaceDir = wsDir
@@ -497,13 +499,18 @@ func (g *GatewayServer) handleOpenPanel(w http.ResponseWriter, r *http.Request) 
 	}
 	drainSmallBody(r)
 	cfg, paths := g.rt.GetConfig()
+	h := DetectDataHealth(paths, cfg)
+	if !h.ReadyForPanel() {
+		writeJSONResp(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"error": "当前数据目录缺少核心数据库 amv_board.db，请先在下方选择「立即 3 秒体验 DEMO」或「开始 19 步联网初始化」生成数据后再进入面板。",
+		})
+		return
+	}
 	if strings.TrimSpace(cfg.Mode) == "" {
-		h := DetectDataHealth(paths, cfg)
-		if h.State != "missing" {
-			_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
-				c.Mode = "REAL"
-			})
-		}
+		_ = g.rt.UpdateConfig(func(c *LauncherConfig) {
+			c.Mode = "REAL"
+		})
 	}
 	g.rt.StartBackendAsync()
 	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true, "url": fmt.Sprintf("http://127.0.0.1:%d/v2/", g.rt.GatewayPort)})
@@ -648,16 +655,22 @@ func (g *GatewayServer) handleShellRestartIntercept(w http.ResponseWriter, r *ht
 }
 
 func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
-	// 根路径智能分流：首次未完成引导或数据缺失则跳 /setup，否则跳 /v2/
-	if r.URL.Path == "/" {
+	// 根路径与 /v2* 智能守门：未完成引导或核心库 amv_board.db 缺失（且无法由 ths_board+track_pool 离线合成）则强制回 /setup
+	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/v2") {
 		cfg, paths := g.rt.GetConfig()
 		h := DetectDataHealth(paths, cfg)
-		if h.State == "missing" || strings.TrimSpace(cfg.Mode) == "" {
-			http.Redirect(w, r, "/setup", http.StatusFound)
+		if strings.TrimSpace(cfg.Mode) == "" || !h.ReadyForPanel() {
+			target := "/setup"
+			if strings.HasPrefix(r.URL.Path, "/v2") {
+				target = "/setup?reason=missing_amv"
+			}
+			http.Redirect(w, r, target, http.StatusFound)
 			return
 		}
-		http.Redirect(w, r, "/v2/", http.StatusFound)
-		return
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/v2/", http.StatusFound)
+			return
+		}
 	}
 
 	g.rt.activeConns.Add(1)

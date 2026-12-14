@@ -444,3 +444,105 @@ func TestSyncExternalConfigReloadsDataBinding(t *testing.T) {
 		t.Fatal("expected second SyncExternalConfigIfChanged without disk change to return false")
 	}
 }
+
+func TestResolveSelectedDataDirRejectsEmptyAndAcceptsCoreDBs(t *testing.T) {
+	tmp := t.TempDir()
+	emptyWs := filepath.Join(tmp, "portable_empty")
+	emptyData := filepath.Join(emptyWs, "data")
+	if err := os.MkdirAll(filepath.Join(emptyData, "panel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 空 data/ 与含空 data/ 的父目录必须被拒绝，防止新用户误绑空目录跳进 503 页
+	if _, _, ok := ResolveSelectedDataDir(emptyData); ok {
+		t.Fatal("empty data dir should be rejected by ResolveSelectedDataDir")
+	}
+	if _, _, ok := ResolveSelectedDataDir(emptyWs); ok {
+		t.Fatal("workspace with empty data dir should be rejected by ResolveSelectedDataDir")
+	}
+
+	// 写入 amv_board.db 后应同时支持直接选 data/ 与选父工作区目录
+	if err := os.WriteFile(filepath.Join(emptyData, "amv_board.db"), []byte("SQLite format 3\x00ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws1, d1, ok1 := ResolveSelectedDataDir(emptyWs)
+	if !ok1 || ws1 != emptyWs || d1 != emptyData {
+		t.Fatalf("expected valid ws dir with amv_board.db, got ok=%v ws=%q data=%q", ok1, ws1, d1)
+	}
+	ws2, d2, ok2 := ResolveSelectedDataDir(emptyData)
+	if !ok2 || ws2 != emptyWs || d2 != emptyData {
+		t.Fatalf("expected valid data dir with amv_board.db, got ok=%v ws=%q data=%q", ok2, ws2, d2)
+	}
+
+	// 仅有 ths_board.db + track_pool.db（可离线合成 amv_board.db）也应放行
+	synthWs := filepath.Join(tmp, "synth_ws")
+	synthData := filepath.Join(synthWs, "data")
+	if err := os.MkdirAll(synthData, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(synthData, "ths_board.db"), []byte("SQLite format 3\x00ths"), 0o644)
+	_ = os.WriteFile(filepath.Join(synthData, "track_pool.db"), []byte("SQLite format 3\x00trk"), 0o644)
+	if _, _, ok := ResolveSelectedDataDir(synthData); !ok {
+		t.Fatal("data dir with ths_board.db + track_pool.db should be accepted")
+	}
+}
+
+func TestDetectExistingBoardSourceDistinguishesELTDXFromTHS(t *testing.T) {
+	tmp := t.TempDir()
+	eltdxDir := filepath.Join(tmp, "eltdx_data")
+	if err := os.MkdirAll(eltdxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// build_boards.py（eltdx 128）写的 ths_board.db 含 tdxhy-x2 标记
+	if err := os.WriteFile(filepath.Join(eltdxDir, "ths_board.db"), []byte("SQLite format 3\x00board tdxhy-x2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectExistingBoardSource(eltdxDir, ""); got != "eltdx_128" {
+		t.Fatalf("expected eltdx_128 for tdxhy-x2 ths_board.db, got %q", got)
+	}
+	// 中断后重跑 eltdx 128 初始化应放行，绝不误报 ths_90 拦截
+	dec := ResolveBoardSourceLock(eltdxDir, "", true, false, false, false, true)
+	if !dec.Allowed || dec.BoardSourceArg != "eltdx" {
+		t.Fatalf("retry eltdx init after partial ths_board.db should be allowed, got %+v", dec)
+	}
+}
+
+func TestGatewayBlocksV2AndOpenPanelWhenAMVMissing(t *testing.T) {
+	tmp := t.TempDir()
+	// 制造一个已存在但为空的 data/ 目录，且 Mode 已为 REAL（复现用户陷入 incomplete 的场景）
+	if err := os.MkdirAll(filepath.Join(tmp, "data", "panel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	rt := NewAppRuntime(tmp, 8819, "tok-guard", cfg, nil)
+	gw := NewGatewayServer(rt)
+
+	// 1. GET / 应 302 跳回 /setup
+	reqRoot := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8819/", nil)
+	reqRoot.Host = "127.0.0.1:8819"
+	recRoot := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(recRoot, reqRoot)
+	if recRoot.Code != http.StatusFound || recRoot.Header().Get("Location") != "/setup" {
+		t.Fatalf("GET / expected 302 -> /setup, got %d loc=%q", recRoot.Code, recRoot.Header().Get("Location"))
+	}
+
+	// 2. GET /v2/ 应 302 跳回 /setup?reason=missing_amv
+	reqV2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8819/v2/", nil)
+	reqV2.Host = "127.0.0.1:8819"
+	recV2 := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(recV2, reqV2)
+	if recV2.Code != http.StatusFound || recV2.Header().Get("Location") != "/setup?reason=missing_amv" {
+		t.Fatalf("GET /v2/ expected 302 -> /setup?reason=missing_amv, got %d loc=%q", recV2.Code, recV2.Header().Get("Location"))
+	}
+
+	// 3. POST /api/launcher/open-panel 应 409 拒绝
+	reqOpen := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8819/api/launcher/open-panel", strings.NewReader("{}"))
+	reqOpen.Host = "127.0.0.1:8819"
+	reqOpen.Header.Set("X-Launcher-Token", "tok-guard")
+	recOpen := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(recOpen, reqOpen)
+	if recOpen.Code != http.StatusConflict {
+		t.Fatalf("POST /api/launcher/open-panel expected 409 when amv_board.db missing, got %d body=%s", recOpen.Code, recOpen.Body.String())
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -316,7 +317,7 @@ func (tm *trayManager) openMainOrSetup() {
 	tm.rt.SyncExternalConfigIfChanged()
 	cfg, paths := tm.rt.GetConfig()
 	h := DetectDataHealth(paths, cfg)
-	if h.State == "missing" || strings.TrimSpace(cfg.Mode) == "" {
+	if !h.ReadyForPanel() || strings.TrimSpace(cfg.Mode) == "" {
 		tm.rt.OpenOrActivateWindow("/setup", "作战面板 v2 · 引导设置")
 		return
 	}
@@ -340,9 +341,10 @@ func (tm *trayManager) handleMenuCommand(id int) {
 			}
 			wsDir, dataDir, ok := ResolveSelectedDataDir(picked)
 			if !ok {
-				ShowMessageBox("目录未识别", "未在所选目录发现 data/ 或核心数据库，请选择包含 data/ 的工作区或 data 目录。", 0x30)
+				ShowMessageBox("目录未包含核心数据库", "所选文件夹中未找到核心行情数据库（amv_board.db）。\n\n若您是首次使用尚无旧数据包，请打开 /setup 引导中心，点击「立即 3 秒体验 DEMO」或「开始 19 步联网初始化」自动生成数据！", 0x30)
 				return
 			}
+			_ = os.MkdirAll(filepath.Join(dataDir, "panel"), 0o755)
 			_ = tm.rt.UpdateConfig(func(c *LauncherConfig) {
 				c.Mode = "REAL"
 				c.WorkspaceDir = wsDir

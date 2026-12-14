@@ -374,21 +374,34 @@ func detectLatestTradeDay(panelDir string) string {
 	return ""
 }
 
+// HasCoreMarketDB 判断指定 data/ 目录是否至少包含 amv_board.db，或同时包含可离线合成它的 ths_board.db + track_pool.db。
+func HasCoreMarketDB(dataDir string) bool {
+	if fileExistsNonEmpty(filepath.Join(dataDir, "amv_board.db")) {
+		return true
+	}
+	return fileExistsNonEmpty(filepath.Join(dataDir, "ths_board.db")) &&
+		fileExistsNonEmpty(filepath.Join(dataDir, "track_pool.db"))
+}
+
+// ReadyForPanel 判断当前数据包是否具备进入 /v2/ 主面板的最低核心库条件。
+func (h DataHealth) ReadyForPanel() bool {
+	return h.HasDataDir && (h.HasAMVBoard || (h.HasTHSBoard && h.HasTrackPool))
+}
+
 // ResolveSelectedDataDir 智能识别用户选中的目录：既支持直接选 data/ 目录，也支持选含 data/ 子目录的 WS 根目录。
+// 严格要求目标 data/ 内存在核心行情库（amv_board.db，或 ths_board.db + track_pool.db），拒绝绑定空目录。
 func ResolveSelectedDataDir(picked string) (wsDir string, dataDir string, ok bool) {
 	p := filepath.Clean(strings.TrimSpace(picked))
 	if p == "" || !dirExists(p) {
 		return "", "", false
 	}
-	// 如果选中的是包含 data/ 子目录的 WS 根目录
-	if dirExists(filepath.Join(p, "data")) {
-		return p, filepath.Join(p, "data"), true
+	// 如果选中的是包含 data/ 子目录的 WS 根目录，且 data/ 内有核心库
+	subData := filepath.Join(p, "data")
+	if dirExists(subData) && HasCoreMarketDB(subData) {
+		return p, subData, true
 	}
-	// 如果选中的本身就是 data/ 目录（内含 panel/ 或 *.db）
-	if dirExists(filepath.Join(p, "panel")) ||
-		fileExistsNonEmpty(filepath.Join(p, "amv_board.db")) ||
-		fileExistsNonEmpty(filepath.Join(p, "track_pool.db")) ||
-		strings.EqualFold(filepath.Base(p), "data") {
+	// 如果选中的本身就是包含核心库的 data/ 目录
+	if HasCoreMarketDB(p) {
 		return filepath.Dir(p), p, true
 	}
 	return "", "", false

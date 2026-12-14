@@ -259,8 +259,8 @@ async function refreshStatus() {
       readyBannerText.textContent = "✅ 已识别本地就绪数据包（最新交易日 " + (d.latest_trade_day || "最新") + "），核对下方可选配置与 AI 技能后即可一键进入面板。";
     } else if (d.data_state === "incomplete") {
       badge.textContent = d.mode + " · 缺少核心库";
-      sub.textContent = "检测到缺少：" + (d.missing_items || []).join("、") + "，可立即跑一次 19 步联网初始化补齐，或先体验 3 秒 DEMO。";
-      enterBtn.style.display = "inline-flex";
+      sub.textContent = "检测到缺少：" + (d.missing_items || []).join("、") + "。首次使用请先点击下方「立即 3 秒体验 DEMO」或「开始 19 步联网初始化」生成核心数据库后再进入面板。";
+      enterBtn.style.display = "none";
       readyBanner.className = "ready-banner";
     } else {
       badge.textContent = "首次启动 · 未检测到数据包";
@@ -500,7 +500,11 @@ async function copyDiag() {
 
 async function enterPanel() {
   try {
-    await api("/api/launcher/open-panel", { method: "POST", body: "{}" });
+    const res = await api("/api/launcher/open-panel", { method: "POST", body: "{}" });
+    if (!res || !res.ok) {
+      showMsg("globalStatus", (res && res.error) || "核心数据库尚未就绪，请先完成开箱初始化或体验 DEMO。", true);
+      return;
+    }
     location.href = "/v2/";
   } catch (e) {
     showMsg("globalStatus", "进入面板失败：" + (e && e.message ? e.message : e), true);
@@ -561,6 +565,9 @@ async function copyAgentSkillPrompt() {
   }
 }
 
+if (new URLSearchParams(location.search).get("reason") === "missing_amv") {
+  showMsg("globalStatus", "⚠️ 当前真实数据目录尚未生成核心数据库（amv_board.db），已为您返回开箱引导页；请先在下方选择「立即 3 秒体验 DEMO」、「绑定已有数据包」或「开始 19 步联网初始化」。", true);
+}
 refreshStatus();
 // 轻量可见态状态轮询：当用户的 AI Agent 在外部自动迁移/绑定老数据完成后，页面自动变绿就绪
 setInterval(() => {
