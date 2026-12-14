@@ -546,16 +546,19 @@ assert.equal(ovDrag.hasCostHandle(), false, 'locked cost line hides floating DOM
 assert.equal(costHandleBtn.hidden, true);
 assert.equal(ovDrag.beginCostDragFromLine('candle', {{ clientY: 190 }}), false, 'locked cost line blocks drag');
 
-// Linked order drawer preview strip: visible when order unlocked, hidden when order locked!
+// Linked order drawer draft preview strip: NEVER blocked by existing-order/all anti-misclick locks!
 ovDrag.syncLinkedPreview({{ price: 17.90, side: 'buy', label: '买入 17.90' }});
 assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, false);
 applyAuxLock(store, toggleAuxBucketLock(store.get(), 'order', [], true));
-assert.equal(isLinkedPreviewLocked(store.get(), 'buy'), true);
+assert.equal(isLinkedPreviewLocked(store.get(), 'buy'), false);
 ovDrag.reposition();
-assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, true, 'locked order hides .klv2-drag-strip handle');
+assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, false, 'locked existing orders must NOT block order-drawer draft preview dragging');
+applyAuxLock(store, setAllAuxLock(store.get(), true));
+ovDrag.reposition();
+assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, false, 'global auxLock must NOT block order-drawer draft preview dragging');
 applyAuxLock(store, setAllAuxLock(store.get(), false));
 ovDrag.reposition();
-assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, false, 'unlocking order restores .klv2-drag-strip handle');
+assert.equal(candlePane.querySelector('.klv2-drag-strip').hidden, false);
 ovDrag.clearLinkedPreview(false);
 costLockedFlag = false;
 ovDrag.syncCostHandles({{ price: 18.10, qty: 1000, availableQty: 1000, label: '成本' }}, true);

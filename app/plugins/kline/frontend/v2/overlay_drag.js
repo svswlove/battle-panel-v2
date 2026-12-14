@@ -83,10 +83,11 @@ export function createOverlayDragController(deps) {
   }
 
   const getPaneInfo = (paneKey) => (paneKey === 'intraday' && d.intradayPane && d.intradayChart ? { key: 'intraday', el: d.intradayPane, chart: d.intradayChart } : { key: 'candle', el: d.candlePane, chart: d.candleChart });
-  const paneHeight = (el) => (el ? (el.clientHeight || 360) : 360);
+  const paneHeight = (el, chart) => ((chart && typeof chart.getMainPaneHeight === 'function' ? num(chart.getMainPaneHeight()) : null) || (el ? (el.clientHeight || 360) : 360));
   const priceFromClientY = (paneEl, chart, clientY) => {
     if (!paneEl || !chart || typeof chart.priceAtY !== 'function') return null;
-    const r = paneEl.getBoundingClientRect(), p = chart.priceAtY(Math.max(8, Math.min(Math.max(24, r.height - 8), clientY - r.top)));
+    const r = paneEl.getBoundingClientRect(), h = paneHeight(paneEl, chart);
+    const p = chart.priceAtY(Math.max(8, Math.min(Math.max(24, h - 8), clientY - r.top)));
     return (p != null && Number.isFinite(Number(p)) && Number(p) > 0) ? round2(p) : null;
   };
   const yOf = (chart, price) => { if (!chart || typeof chart.yOfPrice !== 'function' || !(price > 0)) return null; const y = chart.yOfPrice(price); return (y != null && Number.isFinite(Number(y))) ? Number(y) : null; };
@@ -99,11 +100,12 @@ export function createOverlayDragController(deps) {
   const rightOffOf = (paneKey, chart) => computeRightEdgeOffset(paneKey, chart?.getRightAxisWidth?.());
   const placeStrip = (el, paneKey, paneEl, chart, price, toneCls, dragging, clampEdge = false) => {
     if (!el) return null;
-    const rawY = yOf(chart, price), h = paneHeight(paneEl), rOff = rightOffOf(paneKey, chart);
-    const y = (rawY != null && clampEdge) ? Math.max(12, Math.min(Math.max(12, h - 12), rawY)) : rawY;
+    const rawY = yOf(chart, price), h = paneHeight(paneEl, chart), rOff = rightOffOf(paneKey, chart);
+    const axisW = num(chart?.getRightAxisWidth?.()) || (paneKey === 'intraday' ? 56 : 68);
+    const y = (rawY != null && clampEdge) ? Math.max(8, Math.min(Math.max(8, h - 8), rawY)) : rawY;
     el.className = 'klv2-drag-strip' + (toneCls ? ' ' + toneCls : '') + (dragging ? ' is-dragging' : '');
     el.hidden = y == null || (!clampEdge && (y < 4 || y > h - 4));
-    el.style.right = Math.max(0, rOff - 4) + 'px';
+    el.style.right = Math.max(0, Math.ceil(axisW)) + 'px';
     if (y != null) el.style.top = Math.round(y) + 'px';
     return { y, h, rOff };
   };
@@ -193,7 +195,7 @@ export function createOverlayDragController(deps) {
     if (!adjust) return;
     const { mode, side, condType, paneKey, paneEl, chart, price } = adjust;
     const tone = mode === 'order' ? (side === 'sell' ? 'is-down' : 'is-up') : (mode === 'cond' ? (/take_profit|breakout_buy|rebound_buy/.test(condType || '') ? 'is-up' : 'is-down') : '');
-    const { y, h, rOff } = placeStrip(adjust.stripEl, paneKey, paneEl, chart, price, tone, adjust.dragging) || { y: yOf(chart, price), h: paneHeight(paneEl), rOff: rightOffOf(paneKey, chart) };
+    const { y, h, rOff } = placeStrip(adjust.stripEl, paneKey, paneEl, chart, price, tone, adjust.dragging) || { y: yOf(chart, price), h: paneHeight(paneEl, chart), rOff: rightOffOf(paneKey, chart) };
     if (!adjust.barEl) return;
     if (adjust.dragging) { adjust.barEl.hidden = true; return; }
     adjust.barEl.hidden = false;
@@ -514,7 +516,7 @@ export function createOverlayDragController(deps) {
     if (!tpsl || !tpsl.cardEl) return;
     if (tpsl.dragging) { tpsl.cardEl.hidden = true; return; }
     tpsl.cardEl.hidden = false;
-    const y = yOf(tpsl.chart, tpsl.price), h = paneHeight(tpsl.paneEl), ch = tpsl.cardEl.offsetHeight || 152;
+    const y = yOf(tpsl.chart, tpsl.price), h = paneHeight(tpsl.paneEl, tpsl.chart), ch = tpsl.cardEl.offsetHeight || 152;
     tpsl.cardEl.style.right = rightOffOf(tpsl.paneKey, tpsl.chart) + 'px';
     tpsl.cardEl.style.top = computeDockTop(y, ch, h, 18) + 'px';
   }
@@ -525,7 +527,7 @@ export function createOverlayDragController(deps) {
     ['candle', 'intraday'].forEach((k) => {
       const h = ensureCostHandle(k); if (!h) return;
       if (!costInfo || h.paneEl.hidden) { h.el.hidden = true; return; }
-      const y = yOf(h.chart, costInfo.price), maxH = paneHeight(h.paneEl);
+      const y = yOf(h.chart, costInfo.price), maxH = paneHeight(h.paneEl, h.chart);
       if (y == null || y < 14 || y > maxH - 14) { h.el.hidden = true; return; }
       const lbl = h.el.querySelector('.klv2-ch-lbl');
       if (lbl) lbl.textContent = (costInfo.label || '成本') + ' ' + costInfo.price.toFixed(2);

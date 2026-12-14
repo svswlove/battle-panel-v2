@@ -251,3 +251,95 @@ console.log(JSON.stringify({{
     assert res["globalUniAfter"] == ""
     assert len(res["placeCalls"]) == 1 and res["placeCalls"][0]["uni"] == "live_exp1"
     assert len(res["tempLedgerCalls"]) >= 1
+
+
+def test_linked_preview_bidirectional_drag_under_aux_lock_and_subpanes():
+    """下单预览虚线不受已挂单防误触锁影响、贴齐主图 Pane 0 高度，并与下单框价格双向实时联动。"""
+    drag_url = (V2_DIR / "overlay_drag.js").as_uri()
+    order_url = (V2_DIR / "drawer_order.js").as_uri()
+    jsdom_dir = Path(__file__).resolve().parents[6] / "node_modules" / "jsdom"
+    assert jsdom_dir.is_dir(), f"jsdom missing at {jsdom_dir}"
+    res = _run_node(f"""
+import {{ createRequire }} from 'node:module';
+const req = createRequire(import.meta.url);
+const {{ JSDOM }} = req({json.dumps(str(jsdom_dir))});
+const dom = new JSDOM('<!doctype html><html><body><div id="pane"></div><div id="box"></div></body></html>', {{ url: 'http://127.0.0.1:8810/' }});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.localStorage = dom.window.localStorage;
+globalThis.fetch = async () => ({{ ok: true, json: async () => ({{ ok: true, orders: [], conditions: [], plans: [], account: {{ available_cash: 500000, total_asset: 500000, positions: {{}} }} }}) }});
+
+const {{ createOverlayDragController }} = await import({json.dumps(drag_url)});
+const {{ mountOrderDrawer }} = await import({json.dumps(order_url)});
+
+const pane = document.getElementById('pane');
+Object.defineProperty(pane, 'clientHeight', {{ value: 700 }});
+pane.getBoundingClientRect = () => ({{ left: 0, top: 0, width: 600, height: 700, right: 600, bottom: 700 }});
+// 主图 Pane 0 高 320px（20.00 -> y=0, 10.00 -> y=320），下方 320..700 为成交量/MACD/KDJ 副图
+const candleChart = {{
+  getMainPaneHeight: () => 320,
+  getRightAxisWidth: () => 68,
+  yOfPrice: (p) => ((20 - p) / 10) * 320,
+  priceAtY: (y) => 20 - (y / 320) * 10,
+}};
+
+const state = {{
+  open: true, code: '000721.SZ', name: '西安饮食', viewMode: 'single',
+  rightDrawerOpen: true, rightDrawerTab: 'order',
+  settings: {{ tools: {{ auxLock: {{ all: true, order: true, cost: true, tpsl: true, alert: true }} }} }},
+}};
+const store = {{ get: () => state, on: () => () => {{}} }};
+const previews = [];
+let orderCtl = null;
+const ovDrag = createOverlayDragController({{
+  doc: document, candlePane: pane, intradayPane: null,
+  candleChart, intradayChart: null,
+  getState: () => state, getLastPrice: () => 15.0,
+  onPreviewLine: (p, s, l) => previews.push({{ p, s, l }}),
+  onClearPreview: () => previews.push({{ p: null }}),
+  onLinkedPriceChange: (px) => orderCtl?.setExternalPrice?.(px),
+}});
+orderCtl = mountOrderDrawer(document.getElementById('box'), store, {{ getQuote5: async () => ({{ last: 15.0, limit_up: 16.5, limit_down: 13.5 }}) }}, {{
+  getLastPrice: () => 15.0,
+  onPreviewPrice: (p, side, lbl) => {{
+    previews.push({{ p, side, lbl }});
+    ovDrag.syncLinkedPreview(p > 0 ? {{ price: p, side, label: lbl }} : null);
+  }},
+  onClearPreview: () => ovDrag.clearLinkedPreview(false),
+}});
+await new Promise((r) => setTimeout(r, 30));
+
+const strip = pane.querySelector('.klv2-drag-strip');
+const stripHiddenInitial = strip ? strip.hidden : true;
+const stripTopInitial = strip ? strip.style.top : '';
+const stripRightInitial = strip ? strip.style.right : '';
+
+// 1. 拖拽虚线手柄从 y=160 (15.00) 拖到 y=96 (17.00) -> 输入框同步变为 17.00
+const mkEv = (type, y) => {{ const e = new dom.window.Event(type, {{ bubbles: true, cancelable: true }}); e.button = 0; e.clientY = y; return e; }};
+strip.onpointerdown(mkEv('pointerdown', 160));
+document.dispatchEvent(mkEv('pointermove', 96));
+document.dispatchEvent(mkEv('pointerup', 96));
+const priceInputAfterDrag = document.querySelector('[data-el="price"]').value;
+const stripTopAfterDrag = strip.style.top;
+
+// 2. 修改输入框价格为 8.00（低于主图底边 10.00）-> 虚线手柄必须贴在主图 Pane 0 底边 312px，不得掉入副图
+const pi = document.querySelector('[data-el="price"]');
+pi.value = '8.00';
+pi.dispatchEvent(new dom.window.Event('input', {{ bubbles: true }}));
+const stripTopClamped = strip.style.top;
+const lastPreview = previews[previews.length - 1];
+
+orderCtl.unmount();
+ovDrag.destroy();
+console.log(JSON.stringify({{
+  stripHiddenInitial, stripTopInitial, stripRightInitial,
+  priceInputAfterDrag, stripTopAfterDrag, stripTopClamped, lastPreview,
+}}));
+""")
+    assert res["stripHiddenInitial"] is False
+    assert res["stripTopInitial"] == "160px"
+    assert res["stripRightInitial"] == "68px"
+    assert res["priceInputAfterDrag"] == "17.00"
+    assert res["stripTopAfterDrag"] == "96px"
+    assert res["stripTopClamped"] == "312px"
+    assert res["lastPreview"]["p"] == 8.0

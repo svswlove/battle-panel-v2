@@ -326,7 +326,7 @@ export function paintIntradayCanvas(canvas, payload, opts) {
 /** 持久化单例 Canvas 分时宿主（支持 1~10 日连续滚轮切换、<1 日微观缩放、拖拽平移/切日与一键还原）。 */
 export function createIntradayChart(containerEl, store, dataCache, callbacks) {
   const cb = callbacks || {}, doc = (containerEl && containerEl.ownerDocument) || (typeof document !== 'undefined' ? document : null);
-  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setMultiTape: noop, setDayCount: () => 1, getDayCount: () => 1, getMaxDays: () => 1, getActiveSeries: () => null, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, clearSolo: noop, getSolo: () => null, resetZoom: () => false, getZoomView: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
+  if (!containerEl || !doc) { const noop = () => {}; return { setData: noop, setMultiTape: noop, setDayCount: () => 1, getDayCount: () => 1, getMaxDays: () => 1, getActiveSeries: () => null, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, clearSolo: noop, getSolo: () => null, resetZoom: () => false, getZoomView: () => null, getLastPrice: () => null, getRightAxisWidth: () => 56, getMainPaneHeight: () => 360, applyTheme: noop, priceAtY: () => null, yOfPrice: () => null, resize: noop, repaint: noop, destroy: noop }; }
   const canvas = doc.createElement('canvas'); canvas.className = 'klv2-pane-canvas'; canvas.style.cssText = 'display:block;width:100%;height:100%;'; containerEl.appendChild(canvas);
   let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, multiTape = null, curOpts = {}, curVolDiff = null, curChips = null;
   let curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false;
@@ -524,6 +524,7 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     setHelperHover(id) { const next = id || null; if (hoverLineId !== next) { hoverLineId = next; repaint(); } }, resetZoom, getZoomView: () => (zoomView ? { start: zoomView.start, end: zoomView.end } : null),
     getLastPrice() { const s = lastRes && lastRes.series; return (s && s.lastIdx >= 0 && s.close[s.lastIdx] > 0) ? s.close[s.lastIdx] : (s && s.preClose > 0 ? s.preClose : null); },
     getRightAxisWidth: () => (lastRes && lastRes.layout && Number.isFinite(lastRes.layout.padR) ? Math.ceil(lastRes.layout.padR) : 56),
+    getMainPaneHeight: () => (lastRes && lastRes.layout && lastRes.layout.priceRect ? Math.ceil(lastRes.layout.priceRect.y + lastRes.layout.priceRect.h) : (containerEl.clientHeight || 360)),
     clearSolo() { if (soloSub != null) { soloSub = null; repaint(); } }, getSolo: () => soloSub, applyTheme() { pal = readPalette(doc); repaint(); },
     priceAtY: (y) => (lastRes && lastRes.layout ? lastRes.layout.priceAtY(y) : null), yOfPrice: (p) => (lastRes && lastRes.layout ? lastRes.layout.priceToY(p) : null), hitTestHelper: (y, x) => hitTestHelper(y, x, 8), resize: repaint, repaint,
     destroy() {

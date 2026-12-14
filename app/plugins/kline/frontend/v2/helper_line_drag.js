@@ -66,13 +66,9 @@ export function isHelperLineLocked(state, line) {
   return !!(id && lock.ids[id]);
 }
 
-/** 判定下单抽屉联动预览虚线的画布拖线手柄（.klv2-drag-strip）是否因防误触锁而隐藏。 */
-export function isLinkedPreviewLocked(state, side) {
-  const lock = readAuxLock(state);
-  if (lock.all) return true;
-  const s = String(side || 'buy').trim().toLowerCase();
-  const bucket = (s === 'tp' || s === 'sl' || s === 'cond') ? 'tpsl' : (s === 'alert' ? 'alert' : 'order');
-  return !!lock[bucket];
+/** 下单抽屉的草稿预览虚线仅修改表单价格、不触发真实改单/撤单，不受已挂单防误触锁阻塞。 */
+export function isLinkedPreviewLocked() {
+  return false;
 }
 
 /** 生成右键菜单「交易与辅助线」右侧锁定状态短提示（'🔒已锁' / '部分锁' / ''）。 */
@@ -223,7 +219,9 @@ export function createHelperLineDragController(deps) {
   const getPaneInfo = (paneKey) => (paneKey === 'intraday' && d.intradayPane && d.intradayChart ? { key: 'intraday', el: d.intradayPane, chart: d.intradayChart } : { key: 'candle', el: d.candlePane, chart: d.candleChart });
   const priceFromClientY = (paneEl, chart, clientY) => {
     if (!paneEl || !chart || typeof chart.priceAtY !== 'function') return null;
-    const r = paneEl.getBoundingClientRect(), p = chart.priceAtY(Math.max(8, Math.min(Math.max(24, r.height - 8), clientY - r.top)));
+    const r = paneEl.getBoundingClientRect();
+    const h = (typeof chart.getMainPaneHeight === 'function' ? num(chart.getMainPaneHeight()) : null) || r.height;
+    const p = chart.priceAtY(Math.max(8, Math.min(Math.max(24, h - 8), clientY - r.top)));
     return (p != null && Number.isFinite(Number(p)) && Number(p) > 0) ? round2(p) : null;
   };
   const lastPrice = () => { const p = num(d.getLastPrice?.()); return p > 0 ? p : null; };

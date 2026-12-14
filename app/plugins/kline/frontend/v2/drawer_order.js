@@ -233,8 +233,10 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     if (st.tab === 'buy' || st.tab === 'sell') {
       const pi = qEl('price'), qi = qEl('qty');
       if (pi) {
+        const prevVal = pi.value;
         if (st.pricePick) { const lv = levelPrice(st.pricePick); if (lv != null) { pi.value = fmt(lv); pi.dataset.touched = '1'; st.draftPrice = lv; } }
         else if (!pi.dataset.touched) { const np = priceNow(); if (np != null) pi.value = fmt(np); }
+        if (pi.value && pi.value !== prevVal && st.orderType === 'limit') st.autoPreviewed = syncPreviewFromForm();
       }
       if (st.tab === 'buy' && st.qtyMode === 'qty' && qi && !qi.dataset.touched && !(num(qi.value) > 0)) {
         const pNow = num(pi && pi.value) || priceNow() || 0;

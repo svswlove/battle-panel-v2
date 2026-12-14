@@ -55,7 +55,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const LC = getLC();
   if (!containerEl || !LC || typeof LC.createChart !== 'function') {
     const noop = () => {};
-    return { setData: noop, setBg: noop, setChipDailyData: noop, resetTugPos: noop, setTrades: noop, setXdxr: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, setTimeFormatter: noop, setAnchorDate: noop, toggleAlertLine: noop, applyTheme: noop, fitDefaultBars: noop, resetView: noop, resize: noop, getRightAxisWidth: () => 68, getIndicatorsAt: () => null, getLastPrice: () => null, priceAtY: () => null, yOfPrice: () => null, timeAtX: () => null, getLcHandle: () => ({ chart: null, candleSeries: null, bars: [], containerEl }), destroy: noop };
+    return { setData: noop, setBg: noop, setChipDailyData: noop, resetTugPos: noop, setTrades: noop, setXdxr: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, setTimeFormatter: noop, setAnchorDate: noop, toggleAlertLine: noop, applyTheme: noop, fitDefaultBars: noop, resetView: noop, resize: noop, getRightAxisWidth: () => 68, getMainPaneHeight: () => 360, getIndicatorsAt: () => null, getLastPrice: () => null, priceAtY: () => null, yOfPrice: () => null, timeAtX: () => null, getLcHandle: () => ({ chart: null, candleSeries: null, bars: [], containerEl }), destroy: noop };
   }
 
   let pal = readPalette(doc); let destroyed = false; let kd = [];
@@ -569,7 +569,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
 
   return {
     setData, setExtraLines, setPreviewLine, clearPreviewLine, setHideCostPill, setHelperHover, setTimeFormatter, applyTheme, fitDefaultBars,
-    resize: () => applySize(false), getRightAxisWidth,
+    resize: () => applySize(false), getRightAxisWidth, getMainPaneHeight: () => { const hs = paneHeightsNow(); return (hs && hs[0] > 24) ? hs[0] : (containerEl.clientHeight || 360); },
     setBg() {}, resetTugPos: () => tugW.resetPos(),
     setChipDailyData(code, payload) { if (code !== curCode) return; chipDailyKd = (payload && Array.isArray(payload.bars)) ? toKLineData(payload.bars, null) : null; chipDailyMeta = (payload && payload.chips_meta) || null; chipCache = null; queueChipsRedraw(); },
     setTrades(trades) { rawTrades = Array.isArray(trades) ? trades : ((trades && Array.isArray(trades.points)) ? trades.points : []); refreshTradesPrim(); },

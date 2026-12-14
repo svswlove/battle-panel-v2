@@ -484,7 +484,7 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       ts0.subscribeVisibleLogicalRangeChange(onRangeSync); s.offs.push(() => { try { ts0.unsubscribeVisibleLogicalRangeChange?.(onRangeSync); } catch (e) {} });
     }
     on(s.host, 'pointerdown', (e) => {
-      if (e.target?.closest?.('#kVpLock')) return;
+      if (e.target?.closest?.('#kVpLock, .klv2-drag-strip, .klv2-drag-bar, .klv2-cost-handle, .klv2-tpsl-card')) return;
       if (e.button === 2) {
         if (stNow().period === 't' || stNow().period === 't5' || hitAny(e) || s.sub?.paneAtEvent(e)) return;
         const r = s.pane.getBoundingClientRect(); s.rmDown = { x: e.clientX - r.left, y: e.clientY - r.top }; s.rmDrag = false; return;
