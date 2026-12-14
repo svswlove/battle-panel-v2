@@ -10,7 +10,7 @@ const NAV = [
   { key: 'intraday::intraday.main',         label: '盘中',
     icon: '<path d="M3 12h3.5l2.5-7 4 14 2.5-7H21"/>' },
   { key: 'event::event.main',               label: '事件',
-    icon: '<path d="M7 3.5v17"/><circle cx="7" cy="7" r="2.2"/><circle cx="7" cy="14.5" r="2.2"/><path d="M11.5 7h8"/><path d="M11.5 14.5h5.5"/>' },
+    icon: '<rect x="1.5" y="5" width="21" height="14" rx="3"/><text x="12" y="12.3" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="7.6" font-weight="800" font-family="system-ui,-apple-system,sans-serif" letter-spacing="0.2">NEW</text>' },
   { key: 'sector::sector.board',            label: '板块',
     icon: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.2"/>' },
   { key: 'concept::concept.main',           label: '概念',

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "news",
   "name": "消息",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "min_core_version": "0.3.1",
   "enabled": true,
   "kind": "domain",

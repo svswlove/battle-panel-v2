@@ -67,9 +67,9 @@ ROWS = [
     # ★★★：命中重大事件词（胡塞）且多源同报
     ("cls:9", "cls", T0 - 2400, "也门胡塞武装称袭击了沙特港口", "也门胡塞武装称袭击了沙特港口", "", "U2"),
     ("em:9", "em", T0 - 2500, "也门胡塞武装称袭击了沙特港口", "也门胡塞武装称袭击了沙特港口（东财）", "", "U2"),
-    # major：主体白名单 + 事件类型词（usability 是 U4，分类把它藏起来了）
+    # major：主体白名单 + 事件类型词（usability 是 U0，分类未覆盖但必看不能漏）
     ("cls:10", "cls", T0 - 2700, "李强同澳大利亚总理共同出席第九届中澳工商界CEO圆桌会",
-     "李强同澳大利亚总理共同出席第九届中澳工商界CEO圆桌会", "", "U4"),
+     "李强同澳大利亚总理共同出席第九届中澳工商界CEO圆桌会", "", "U0"),
     # major：标题是日汇总（usability 是 U0）
     ("cls:11", "cls", T0 - 2760, "11月21日周六《新闻联播》要闻18条",
      "11月21日周六《新闻联播》要闻18条：一、…", "", "U0"),
@@ -195,11 +195,13 @@ def test_meta_counts_after_fold(tmp_path):
     c = _client(tmp_path)
     d = c.get("/api/p/news/meta").json()
     assert d["date"] == "20261121"
-    # 10 条原始行折成 8 行：必看 3（cls:1 持仓 + g1 持仓 + g2 事件多源）、重要 4（再+em:8）、未分类 1
+    # 16 条原始行折成 14 行；必看 7（cls:10/cls:11/4条美联储 + g2 多源地缘突发）；未分类 3（em:4/cls:10/cls:11）
     c = d["counts"]
-    # 16 条原始行折成 14 行；必看 6（2 + 4 条美联储同族）
-    assert (c["major"], c["mine"], c["all"], c["unclassified"]) == (6, 2, 14, 2)
-    assert (c["must"], c["important"], c["tradeable"]) == (3, 8, 5)
+    assert (c["major"], c["mine"], c["all"], c["unclassified"]) == (7, 2, 14, 3)
+    # 统一分级：所有 major=1 + 持仓 U1/U2 均为 S(3星) -> must=9；A级 em:8 -> important=10；tradeable=5
+    assert (c["must"], c["important"], c["tradeable"]) == (9, 10, 5)
+    assert d["cleaning"]["raw_total"] == 16 and d["cleaning"]["dedup_total"] == 14
+    assert d["cleaning"]["removed"] == 2
     assert d["focus"]["ok"] is True and d["focus"]["count"] == 2
 
 
@@ -260,22 +262,22 @@ def test_names_missing_degrades_to_literal(tmp_path):
 
 def test_list_views(tmp_path):
     c = _client(tmp_path)
-    assert c.get("/api/p/news/list?view=must").json()["total"] == 3
-    assert c.get("/api/p/news/list?view=important").json()["total"] == 8
+    assert c.get("/api/p/news/list?view=must").json()["total"] == 9
+    assert c.get("/api/p/news/list?view=important").json()["total"] == 10
     assert c.get("/api/p/news/list?view=mine").json()["total"] == 2
     assert c.get("/api/p/news/list?view=tradeable").json()["total"] == 5
     assert c.get("/api/p/news/list?view=all").json()["total"] == 14
     unc = c.get("/api/p/news/list?view=unclassified").json()
-    assert unc["total"] == 2   # em:4（成立智算）+ cls:11（新闻联播汇总，U0 但 major=1）
+    assert unc["total"] == 3   # em:4 + cls:10 + cls:11
 
 
 def test_list_order_star_then_time_and_paging(tmp_path):
-    """排序：星级倒序 → 同级内时间倒序（任务书 §7.3）；分页在折叠后的行上切。"""
+    """排序：星级倒序 → 同级内时间倒序；分页在折叠后的行上切。"""
     c = _client(tmp_path)
     d = c.get("/api/p/news/list?view=all&limit=2&offset=0").json()
     assert [r["uid"] for r in d["rows"]] == ["cls:1", "em:9"]
     d2 = c.get("/api/p/news/list?view=all&limit=2&offset=2").json()
-    assert [r["uid"] for r in d2["rows"]] == ["em:6", "em:8"]
+    assert [r["uid"] for r in d2["rows"]] == ["cls:10", "cls:11"]
     stars = [r["importance"] for r in d["rows"] + d2["rows"]]
     assert stars == sorted(stars, reverse=True), "星级必须递减"
 
@@ -296,8 +298,9 @@ def test_empty_title_falls_back_to_first_sentence(tmp_path):
     d = _client(tmp_path).get("/api/p/news/list?view=all&q=比特币").json()
     row = d["rows"][0]
     assert row["title"] == ""
-    assert row["title_show"].startswith("财联社11月21日电，比特币跌破57000美元")
-    assert len(row["title_show"]) <= 61
+    # 重构后自动剥离「财联社11月21日电，」电头
+    assert row["title_show"].startswith("比特币跌破57000美元")
+    assert len(row["title_show"]) <= 69
 
 
 # ---------------------------------------------------------------- /item
@@ -344,12 +347,13 @@ def test_db_missing_returns_503(tmp_path):
 # ---------------------------------------------------------------- 静态禁令
 
 def test_plugin_has_no_direct_sqlite(tmp_path):
-    src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
-    assert "sqlite3.connect" not in src
-    assert "subprocess" not in src
+    for name in ("backend.py", "cleaning.py", "grading.py"):
+        src = (PLUGIN_DIR / name).read_text(encoding="utf-8")
+        assert "sqlite3.connect" not in src
+        assert "subprocess" not in src
 
 
-# ---------------------------------------------------------------- 星级（importance）
+# ---------------------------------------------------------------- 星级（importance）与统一分级（S/A/B/C）
 
 def _rows(c, view="all"):
     return {r["uid"]: r for r in c.get("/api/p/news/list?view=%s&limit=99" % view).json()["rows"]}
@@ -358,7 +362,8 @@ def _rows(c, view="all"):
 def test_importance_focus_hit_is_three(tmp_path):
     rows = _rows(_client(tmp_path))
     assert rows["cls:1"]["importance"] == 3
-    assert rows["cls:1"]["importance_why"] == "focus_hit"
+    assert rows["cls:1"]["grade"] == "S"
+    assert rows["cls:1"]["importance_why"] == "focus_catalyst:U1"
 
 
 def test_importance_event_multi_source_is_three(tmp_path):
@@ -391,7 +396,7 @@ def test_home_has_two_sections(tmp_path):
     d = _client(tmp_path).get("/api/p/news/home").json()
     secs = {s["id"]: s for s in d["sections"]}
     assert set(secs) == {"major", "mine"}
-    assert secs["major"]["title"] == "必看" and secs["major"]["total"] == 6
+    assert secs["major"]["title"] == "必看" and secs["major"]["total"] == 7
     assert secs["mine"]["title"] == "跟我有关" and secs["mine"]["total"] == 2
     assert d["empty"] is False
 
@@ -408,15 +413,15 @@ def test_major_folded_by_subject(tmp_path):
     assert sum(g["total"] for g in major["groups"]) == major["total"]
 
 
-def test_major_hit_even_when_usability_noise(tmp_path):
-    """major=1 的条目即使 usability=U4/U0 也必须在必看里（两者不许联动）。"""
+def test_major_hit_even_when_usability_u0(tmp_path):
+    """major=1 的 U0 外交/要闻汇总条目仍进必看且必为 S(3星)，杜绝 1星+必看 矛盾。"""
     rows = {r["uid"]: r for r in _client(tmp_path).get(
         "/api/p/news/list?view=major&limit=99").json()["rows"]}
-    assert rows["cls:10"]["usability"] == "U4"
-    assert rows["cls:10"]["major"] == 1
+    assert rows["cls:10"]["usability"] == "U0"
+    assert rows["cls:10"]["major"] == 1 and rows["cls:10"]["grade"] == "S" and rows["cls:10"]["importance"] == 3
     assert rows["cls:10"]["major_why"].startswith("subject_and_event")
     assert rows["cls:11"]["usability"] == "U0"
-    assert rows["cls:11"]["major"] == 1
+    assert rows["cls:11"]["major"] == 1 and rows["cls:11"]["grade"] == "S" and rows["cls:11"]["importance"] == 3
     assert rows["cls:11"]["major_why"].startswith("digest_title")
 
 
@@ -424,7 +429,7 @@ def test_home_empty_when_no_major_and_no_mine(tmp_path, monkeypatch):
     """两段都空 → empty=true（页面显示空态，不拿全量填）。"""
     fake = {"meta": {}, "items": [{"code": "600000.SH", "name": "浦发银行"}]}
     d = _client(tmp_path, focus=fake).get("/api/p/news/home").json()
-    assert d["sections"][0]["total"] == 6      # major 仍在
+    assert d["sections"][0]["total"] == 7      # major 仍在
     assert d["sections"][1]["total"] == 0      # mine 空
     assert d["empty"] is False                 # 有一段不空就不是空态
 
@@ -618,3 +623,86 @@ def test_health_backfill_run_log_fallback(tmp_path):
     assert h["schedule_mode"] == "on_demand"
     assert h["lag_collect_min"] is not None and h["lag_collect_min"] <= 10
     assert "采集掉队" not in h["warn"]
+
+
+# ---------------------------------------------------------------- v2 清洗去重 + 统一 S/A/B/C 分级专项
+
+def test_semantic_dedup_ruixinwei_and_guardrails_and_hide_noise(tmp_path):
+    """瑞芯微 3 条跨源+3小时改写聚成 1 条（A级+U4+mine），*ST瑞茂/*ST东珠不误合，玩转ETF不进必看且可 hide_noise 过滤。"""
+    db = tmp_path / "news_v2.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(SCHEMA)
+    t0 = T0
+    sample = [
+        ("em:rx1", "em", t0, "瑞芯微：股东励民拟向浙江大学教育基金会无偿捐赠85-90万股公司股份",
+         "瑞芯微(603893.SH)公告称，公司股东励民为支持浙江大学教育事业，拟向浙江大学教育基金会无偿捐赠其直接持有的85-90万股无限售条件流通股，占公司总股本的0.20%-0.21%。",
+         "603893", "", "U4"),
+        ("cls:rx1", "cls", t0, "瑞芯微：实控人励民拟向浙江大学教育基金会无偿捐赠85-90万股公司股份 按收盘价计对应市值约1.8亿元-1.9亿元",
+         "财联社12月14日电，瑞芯微(603893.SH)公告称，公司股东励民为支持浙江大学教育事业，拟向浙江大学教育基金会无偿捐赠其直接持有的85-90万股无限售条件流通股，占公司总股本的0.20%-0.21%。小财注：对应市值约1.8亿元-1.9亿元。",
+         "603893", "B", "U4"),
+        ("em:rx2", "em", t0 + 10478, "瑞芯微：实控人励民拟向母校浙江大学捐赠股份 总价值或超1.8亿元",
+         "瑞芯微12月14日公告，公司实际控制人励民为支持母校浙江大学教育事业，拟向浙江大学教育基金会无偿捐赠其直接持有的85万-90万股无限售条件流通股，占公司总股本的0.20%-0.21%。以瑞芯微今日收盘价计算，市值约1.8亿元-1.9亿元。",
+         "603893", "", "U4"),
+        # 不同退市股：不得误合
+        ("em:rm", "em", t0 + 60, "*ST瑞茂：股票触及交易类强制退市 12月15日起停牌",
+         "*ST瑞茂：股票触及交易类强制退市 12月15日起停牌", "600180", "", "U1"),
+        ("em:dz", "em", t0 + 120, "*ST东珠：股票触及交易类强制退市 12月15日起停牌",
+         "*ST东珠：股票触及交易类强制退市 12月15日起停牌", "603359", "", "U1"),
+        # 营销软文：不得进必看，标 C 级噪音
+        ("cls:ad", "cls", t0 + 180, "【玩转ETF】海内外大厂进展不断，美联储降息催化可期",
+         "【玩转ETF】海内外大厂进展不断，美联储降息催化可期", "", "C", "U4"),
+        # 投行预测 U4：不得进必看
+        ("cls:u4", "cls", t0 + 240, "大摩：预计美联储将在明年1月、3月和4月加息",
+         "大摩：预计美联储将在明年1月、3月和4月加息", "", "C", "U4"),
+        # 纯 U5 噪音
+        ("cls:u5", "cls", t0 + 300, "中央气象台继续发布暴雪蓝色预警",
+         "中央气象台继续发布暴雪蓝色预警", "", "C", "U5"),
+    ]
+    for uid, src, ts, title, content, codes, lvl, use in sample:
+        conn.execute(
+            "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+            "title,content,url,source_level,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid, src, uid.split(":")[1], ts, "20261214", "", "2026-12-14T22:30:00+08:00",
+             title, content, ("https://cls.cn/" + uid if src == "cls" else ""), lvl, codes, ""),
+        )
+        conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES(?,?,?)", (uid, use, "u3.0"))
+    conn.execute("INSERT INTO source_state(source,status,last_success_at,last_nonempty_at) "
+                 "VALUES('cls','ok','2026-12-14 22:30:00','2026-12-14 22:30:00')")
+    conn.commit()
+    conn.close()
+
+    focus = {"meta": {}, "items": [{"code": "603893.SH", "name": "瑞芯微"}]}
+    names = {"names": {"603893": "瑞芯微", "600180": "*ST瑞茂", "603359": "*ST东珠"}}
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, focus, names)), prefix="/api/p/news")
+    c = TestClient(app)
+
+    meta = c.get("/api/p/news/meta?date=20261214").json()
+    assert meta["cleaning"]["raw_total"] == 8
+    assert meta["cleaning"]["dedup_total"] == 6
+    assert meta["cleaning"]["removed"] == 2
+    assert meta["cleaning"]["noise_total"] == 2  # cls:ad + cls:u5
+    assert meta["counts"]["major"] == 0, "玩转ETF 与 U4 投行预测绝不进必看"
+    assert meta["counts"]["mine"] == 1
+
+    mine_rows = c.get("/api/p/news/list?view=mine&date=20261214").json()["rows"]
+    assert len(mine_rows) == 1
+    rx = mine_rows[0]
+    assert rx["uid"] == "cls:rx1"
+    assert rx["group_n"] == 3 and rx["group_sources"] == 2 and rx["merged_count"] == 2
+    assert rx["usability"] == "U4" and rx["grade"] == "A" and rx["importance"] == 2
+
+    # /item 应返回全部 3 条语义簇成员
+    item_res = c.get("/api/p/news/item?uid=cls:rx1").json()
+    assert len(item_res["members"]) == 3
+    assert {m["uid"] for m in item_res["members"]} == {"em:rx1", "cls:rx1", "em:rx2"}
+
+    # *ST瑞茂 与 *ST东珠 必须分列 2 条
+    all_rows = c.get("/api/p/news/list?view=all&date=20261214").json()["rows"]
+    assert {"em:rm", "em:dz"} <= {r["uid"] for r in all_rows}
+
+    # hide_noise=1 过滤掉 cls:ad 与 cls:u5，保留其余 4 条
+    clean_rows = c.get("/api/p/news/list?view=all&date=20261214&hide_noise=true").json()["rows"]
+    assert len(clean_rows) == 4
+    assert "cls:ad" not in {r["uid"] for r in clean_rows}
+    assert "cls:u5" not in {r["uid"] for r in clean_rows}

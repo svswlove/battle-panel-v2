@@ -17,11 +17,11 @@ export const TY_CLS = {
 };
 
 const USABILITY_MAP = {
-  U1: { label: 'U1 可直交易', cls: 'is-u1' },
-  U2: { label: 'U2 可催化', cls: 'is-u2' },
-  U3: { label: 'U3 宏观行业', cls: 'is-u3' },
-  U4: { label: 'U4 观察参考', cls: 'is-dim' },
-  U5: { label: 'U5 噪声偏弱', cls: 'is-dim' },
+  U1: { label: 'U1 盘面/公告', cls: 'is-u1' },
+  U2: { label: 'U2 政策/催化', cls: 'is-u2' },
+  U3: { label: 'U3 行情/数据', cls: 'is-u3' },
+  U4: { label: 'U4 观点/参考', cls: 'is-dim' },
+  U5: { label: 'U5 低噪杂讯', cls: 'is-dim' },
   U0: { label: 'U0 待归类', cls: 'is-dim' },
 };
 
@@ -29,8 +29,13 @@ const WHY_MAP = {
   focus_hit: '命中关注池/持仓',
   cls_level_a: '财联社 A 级电报',
   tradeable_with_code: '可交易且带关联标的',
+  tradeable_u1: '盘面/重大公告 (U1)',
+  tradeable_multi: '多源产业催化 (U2)',
   cls_level_b: '财联社 B 级电报',
+  marketing_noise: '营销/投教专栏',
 };
+
+const DATELINE_RE = /^(?:(?:财联社|东方财富|东财|界面新闻|证券时报|每日经济新闻|上海证券报|中国证券报|央视新闻|新华社|南方财经)\s*\d{1,2}月\d{1,2}日(?:电|讯)|每经AI快讯|e公司讯|上证报中国证券网讯|中证报中证网讯|\d{1,2}月\d{1,2}日(?:电|讯))[，,：:\s]*/;
 
 export const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;')
@@ -100,13 +105,16 @@ export function sourceInfo(row) {
   const srcRaw = String(r.source || '').trim().toLowerCase();
   const single = srcRaw === 'cls' ? '财联社' : (srcRaw === 'em' ? '东财' : (r.source || '快讯'));
   const grp = Number(r.group_sources || 1);
-  const label = grp > 1 ? (grp + ' 家同报') : single;
+  const totalN = Math.max(grp, Number(r.group_n || 1));
+  let label = single;
+  if (grp > 1) label = totalN > grp ? (grp + ' 家同报 · 合 ' + totalN + ' 条') : (grp + ' 家同报');
+  else if (totalN > 1) label = single + ' · 合 ' + totalN + ' 条';
   const lvl = String(r.source_level || '').trim().toUpperCase();
   const levelLabel = (lvl === 'A' || lvl === 'B') ? (lvl + '级') : '';
-  const title = grp > 1
-    ? (grp + ' 家同报（首发：' + single + '）')
+  const title = totalN > 1
+    ? ('已合并 ' + totalN + ' 条同事件快讯（' + grp + ' 家信源，首发：' + single + '）')
     : (single + (levelLabel ? ' · ' + levelLabel : ''));
-  return { label, single, levelLabel, title };
+  return { label, single, levelLabel, title, groupN: totalN, groupSources: grp };
 }
 
 export function importanceWhyText(why) {
@@ -114,15 +122,27 @@ export function importanceWhyText(why) {
   if (!raw) return '';
   if (raw.startsWith('event_multi:')) return '重大事件·多源同报（' + raw.slice(12) + '）';
   if (raw.startsWith('event_single:')) return '重大事件（' + raw.slice(13) + '）';
+  if (raw.startsWith('subject_and_event:')) return '核心主体决策（' + raw.slice(18) + '）';
+  if (raw.startsWith('policy_direct:')) return '重磅政策（' + raw.slice(14) + '）';
+  if (raw.startsWith('digest_title:')) return '要闻汇总（' + raw.slice(13) + '）';
+  if (raw.startsWith('focus_catalyst:')) return '关注池实质催化（' + raw.slice(15) + '）';
+  if (raw.startsWith('focus_watch:')) return '关注池观察（' + raw.slice(12) + '）';
+  if (raw.startsWith('noise:')) return '低噪杂讯（' + raw.slice(6) + '）';
   return WHY_MAP[raw] || raw;
 }
 
 export function importanceInfo(row) {
-  const n = Number((row && row.importance) || 1);
-  const whyText = importanceWhyText(row && row.importance_why);
-  if (n >= 3) return { level: 3, stars: '★★★', label: '★★★ 重要', cls: 'is-s3', whyText };
-  if (n === 2) return { level: 2, stars: '★★', label: '★★ 关注', cls: 'is-s2', whyText };
-  return { level: 1, stars: '★', label: '★ 快讯', cls: 'is-s1', whyText };
+  const r = row || {};
+  const whyText = importanceWhyText(r.grade_why || r.importance_why);
+  const g = String(r.grade || '').trim().toUpperCase();
+  if (g === 'S') return { grade: 'S', level: 3, stars: '★★★', label: 'S 必看', cls: 'is-s3', whyText };
+  if (g === 'A') return { grade: 'A', level: 2, stars: '★★', label: 'A 重点', cls: 'is-s2', whyText };
+  if (g === 'C' || r.is_noise) return { grade: 'C', level: 1, stars: '★', label: 'C 噪音', cls: 'is-noise', whyText };
+  if (g === 'B') return { grade: 'B', level: 1, stars: '★', label: 'B 常规', cls: 'is-s1', whyText };
+  const n = Number(r.importance || 1);
+  if (n >= 3) return { grade: 'S', level: 3, stars: '★★★', label: 'S 必看', cls: 'is-s3', whyText };
+  if (n === 2) return { grade: 'A', level: 2, stars: '★★', label: 'A 重点', cls: 'is-s2', whyText };
+  return { grade: 'B', level: 1, stars: '★', label: 'B 常规', cls: 'is-s1', whyText };
 }
 
 export function usabilityInfo(u) {
@@ -138,6 +158,7 @@ export function cleanNewsContent(content, titleShow) {
   if (m && t && (m[1].includes(t.slice(0, 8)) || t.includes(m[1].slice(0, 8)))) {
     text = text.slice(m[0].length).trim();
   }
+  text = text.replace(DATELINE_RE, '').trim();
   return text;
 }
 
@@ -178,7 +199,7 @@ export function buildNewsMetaPath({ date = '', q = '' } = {}) {
   return '/api/p/news/meta' + (qs ? '?' + qs : '');
 }
 
-export function buildNewsListPath({ view = 'major', date = '', q = '', code = '', days = 0, limit = 50, offset = 0 } = {}) {
+export function buildNewsListPath({ view = 'major', date = '', q = '', code = '', days = 0, hideNoise = false, limit = 50, offset = 0 } = {}) {
   const p = new URLSearchParams({
     view: String(view || 'major'),
     limit: String(limit),
@@ -188,7 +209,12 @@ export function buildNewsListPath({ view = 'major', date = '', q = '', code = ''
   if (String(q || '').trim()) p.set('q', String(q).trim());
   if (String(code || '').trim()) p.set('code', String(code).trim());
   if (Number(days) > 0) p.set('days', String(Number(days)));
+  if (hideNoise) p.set('hide_noise', '1');
   return '/api/p/news/list?' + p.toString();
+}
+
+export function buildNewsItemPath(uid) {
+  return '/api/p/news/item?uid=' + encodeURIComponent(String(uid || '').trim());
 }
 
 export function ingestResultText(res, err) {

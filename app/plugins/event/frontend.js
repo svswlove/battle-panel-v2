@@ -15,17 +15,8 @@
 
 import { ensureEventCss } from './frontend/css.js';
 import {
-  buildNewsListPath,
-  buildNewsMetaPath,
-  esc,
-  filterTimelineEvents,
-  formatClockTime,
-  hasAutoIngested,
-  ingestResultText,
-  markAutoIngested,
-  num,
-  readLs,
-  writeLs,
+  buildNewsItemPath, buildNewsListPath, buildNewsMetaPath, esc, filterTimelineEvents,
+  formatClockTime, hasAutoIngested, ingestResultText, markAutoIngested, num, readLs, writeLs,
 } from './frontend/helpers.js';
 import {
   AUTO_REFRESH_MS,
@@ -45,6 +36,7 @@ import {
 
 const LS_NEWS_VIEW = 'event_news_view_v1';
 const LS_AUTO_REFRESH = 'event_news_auto_v1';
+const LS_HIDE_NOISE = 'event_news_hide_noise_v1';
 const SS_AUTO_INGEST = 'event_news_auto_ingest_v1';
 const AUTO_INGEST_LAG_MIN = 75;
 
@@ -103,30 +95,17 @@ export default {
       const savedView = readLs(LS_NEWS_VIEW, 'major');
       const initView = NEWS_VIEWS.some((v) => v.id === savedView) ? savedView : 'major';
       const initAuto = readLs(LS_AUTO_REFRESH, '1') !== '0';
+      const initHideNoise = readLs(LS_HIDE_NOISE, '0') === '1';
       const args = (ctx && ctx.card && ctx.card.args) || {};
       const initTab = args.tab === 'timeline' ? 'timeline' : 'news';
 
       const S = {
-        alive: true,
-        tab: initTab,
-        html: Object.create(null),
+        alive: true, tab: initTab, html: Object.create(null),
         news: {
-          view: initView,
-          date: '',
-          q: '',
-          meta: null,
-          rows: [],
-          total: null,
-          modalRow: null,
-          autoRefresh: initAuto,
-          lastSync: '',
-          loading: false,
-          ingesting: false,
-          ingestMsg: '',
-          ingestWarn: false,
-          error: null,
-          reqSeq: 0,
-          qTimer: null,
+          view: initView, date: '', q: '', hideNoise: initHideNoise,
+          meta: null, rows: [], total: null, modalRow: null, modalMembers: null,
+          autoRefresh: initAuto, lastSync: '', loading: false,
+          ingesting: false, ingestMsg: '', ingestWarn: false, error: null, reqSeq: 0, qTimer: null,
         },
         tl: {
           status: '全部',
@@ -200,7 +179,7 @@ export default {
       };
 
       const renderModal = () => {
-        if (setHtml($newsModal, newsModalHtml(S.news.modalRow), 'news-modal')) {
+        if (setHtml($newsModal, newsModalHtml(S.news.modalRow, S.news.modalMembers), 'news-modal')) {
           syncNewsKlineLists($newsModal);
         }
       };
@@ -249,13 +228,11 @@ export default {
           renderNews();
         }
         try {
+          const hideNoise = S.news.view === 'all' && S.news.hideNoise;
           if (append) {
             const listPath = buildNewsListPath({
-              view: S.news.view,
-              date: S.news.date,
-              q: S.news.q,
-              limit: NEWS_PAGE_SIZE,
-              offset: S.news.rows.length,
+              view: S.news.view, date: S.news.date, q: S.news.q, hideNoise,
+              limit: NEWS_PAGE_SIZE, offset: S.news.rows.length,
             });
             const res = await ctx.api.get(listPath);
             if (!S.alive || seq !== S.news.reqSeq) return;
@@ -266,11 +243,8 @@ export default {
           } else {
             const metaPath = buildNewsMetaPath({ date: S.news.date, q: S.news.q });
             const listPath = buildNewsListPath({
-              view: S.news.view,
-              date: S.news.date,
-              q: S.news.q,
-              limit: NEWS_PAGE_SIZE,
-              offset: 0,
+              view: S.news.view, date: S.news.date, q: S.news.q, hideNoise,
+              limit: NEWS_PAGE_SIZE, offset: 0,
             });
             const [metaRes, listRes] = await Promise.all([
               ctx.api.get(metaPath),
@@ -370,9 +344,7 @@ export default {
 
       const handleNewsClick = (t) => {
         if (t.closest('[data-news-modal-close="btn"]') || t.classList.contains('ev-modal-scrim')) {
-          S.news.modalRow = null;
-          renderModal();
-          return true;
+          S.news.modalRow = null; S.news.modalMembers = null; renderModal(); return true;
         }
         if (t.closest('.ev-modal-card')) {
           return true;
@@ -410,6 +382,10 @@ export default {
             S.news.autoRefresh = !S.news.autoRefresh;
             writeLs(LS_AUTO_REFRESH, S.news.autoRefresh ? '1' : '0');
             renderNews();
+          } else if (act === 'toggle-noise') {
+            S.news.hideNoise = !S.news.hideNoise;
+            writeLs(LS_HIDE_NOISE, S.news.hideNoise ? '1' : '0');
+            loadNews();
           } else if (act === 'clear-q') {
             $newsQ.value = '';
             if (S.news.q) { S.news.q = ''; loadNews(); }
@@ -426,8 +402,15 @@ export default {
         if (card && !t.closest('[data-open-kline], a')) {
           const uid = card.getAttribute('data-news-uid') || '';
           const hit = S.news.rows.find((r) => String(r.uid || '') === uid) || null;
-          S.news.modalRow = hit;
-          renderModal();
+          S.news.modalRow = hit; S.news.modalMembers = null; renderModal();
+          if (hit && Number(hit.group_n || hit.group_sources || 1) > 1 && ctx.api && typeof ctx.api.get === 'function') {
+            ctx.api.get(buildNewsItemPath(uid)).then((res) => {
+              if (!S.alive || !S.news.modalRow || String(S.news.modalRow.uid || '') !== uid) return;
+              if (res && Array.isArray(res.members) && res.members.length > 1) {
+                S.news.modalMembers = res.members; renderModal();
+              }
+            }).catch(() => {});
+          }
           return true;
         }
         return false;

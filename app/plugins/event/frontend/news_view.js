@@ -98,13 +98,27 @@ export function newsChipsHtml(newsState) {
       + '<span>' + esc(v.label) + '</span><b>' + esc(cntText) + '</b>' + na + '</button>';
   }).join('');
 
+  const cleaning = m.cleaning || {};
+  const removed = Number(cleaning.removed || 0);
+  const noiseTotal = Number(cleaning.noise_total || 0);
+  const hideNoise = !!s.hideNoise;
+  const cleanPill = removed > 0
+    ? '<span class="ev-clean-badge" title="原始 ' + num(cleaning.raw_total) + ' 条，清洗合并后 '
+      + num(cleaning.dedup_total) + ' 条">已合 ' + num(removed) + ' 条重复</span>'
+    : '';
+  const noiseBtn = (s.view === 'all' && (noiseTotal > 0 || hideNoise))
+    ? '<button type="button" class="ev-chip ev-noise-btn' + (hideNoise ? ' is-active' : '')
+      + '" data-news-act="toggle-noise" aria-pressed="' + (hideNoise ? 'true' : 'false')
+      + '" title="隐藏 C 级低噪杂讯与营销软文"><span>过滤噪音</span><b>' + num(noiseTotal) + '</b></button>'
+    : '';
+
   const rowsLen = Array.isArray(s.rows) ? s.rows.length : 0;
   const total = s.total == null ? rowsLen : Number(s.total);
   const summary = s.loading && !rowsLen
     ? '快讯加载中…'
     : ('当前视图已展 ' + rowsLen + ' / 共 ' + num(total) + ' 条');
 
-  return chips + '<span class="ev-bar-summary">' + esc(summary) + '</span>';
+  return chips + noiseBtn + cleanPill + '<span class="ev-bar-summary">' + esc(summary) + '</span>';
 }
 
 function stockCapsulesHtml(row) {
@@ -137,14 +151,16 @@ export function newsCardHtml(row, activeUid) {
   const src = sourceInfo(r);
   const use = usabilityInfo(r.usability);
   const isMine = !!r.mine;
-  const isMajor = Number(r.major || 0) >= 1;
+  const isNoise = imp.grade === 'C' || !!r.is_noise;
   const titleShow = String(r.title_show || r.title || '').trim() || '（无标题快讯）';
   const cleanBody = cleanNewsContent(r.content, titleShow);
   const showSnippet = cleanBody && cleanBody !== titleShow && cleanBody.length > 18;
+  const catText = String(r.category || '').trim();
 
   const dotCls = isMine ? 'is-mine' : (imp.level >= 3 ? 'is-s3' : (r.usability === 'U1' ? 'is-u1' : (imp.level === 2 ? 'is-s2' : '')));
   const itemCls = 'ev-nitem' + (isMine ? ' is-mine' : '') + (imp.level >= 3 ? ' is-high' : '');
-  const cardCls = 'ev-ncard pv-card card' + (isMine ? ' is-mine' : '') + (imp.level >= 3 ? ' is-s3' : '') + (' is-s' + imp.level);
+  const cardCls = 'ev-ncard pv-card card' + (isMine ? ' is-mine' : '') + (imp.level >= 3 ? ' is-s3' : '')
+    + (' is-s' + imp.level) + (isNoise ? ' is-noise' : '');
 
   return '<div class="' + itemCls + '">'
     + '<div class="ev-ntime-col"><span class="ev-ntime">' + esc(r.time || '--:--') + '</span>'
@@ -152,9 +168,10 @@ export function newsCardHtml(row, activeUid) {
     + '<article class="' + cardCls + '" data-news-uid="' + esc(uid) + '" aria-expanded="' + (open ? 'true' : 'false') + '">'
     + '<div class="ev-ncard-top">'
     + '<span class="ev-imp ' + imp.cls + '" title="' + esc(imp.whyText || imp.label) + '">' + esc(imp.label) + '</span>'
-    + (isMajor ? '<span class="ev-mine-tag">必看</span>' : '')
     + (isMine ? '<span class="ev-mine-tag">跟我有关</span>' : '')
-    + (r.usability && r.usability !== 'U0' ? '<span class="ev-ubadge ' + use.cls + '">' + esc(use.label) + '</span>' : '')
+    + (r.usability && r.usability !== 'U0'
+      ? '<span class="ev-ubadge ' + use.cls + '">' + esc(use.label) + '</span>'
+      : (catText ? '<span class="ev-ubadge is-dim">' + esc(catText) + '</span>' : ''))
     + '<span class="ev-src-tag" title="' + esc(src.title) + '">'
     + (src.levelLabel ? '<span class="ev-lv-tag">' + esc(src.levelLabel) + '</span>' : '')
     + '<span>' + esc(src.label) + '</span>'
@@ -166,23 +183,42 @@ export function newsCardHtml(row, activeUid) {
     + '</article></div>';
 }
 
-export function newsModalHtml(row) {
+function modalMembersHtml(members, groupSources) {
+  if (!Array.isArray(members) || members.length <= 1) return '';
+  const srcSet = new Set(members.map((m) => String((m && m.source) || '').trim()).filter(Boolean));
+  const srcCnt = Math.max(srcSet.size, Number(groupSources || 1));
+  const items = members.map((m) => {
+    const sRaw = String((m && m.source) || '').trim().toLowerCase();
+    const sName = sRaw === 'cls' ? '财联社' : (sRaw === 'em' ? '东财' : (m.source || '快讯'));
+    const u = safeUrl(m.url);
+    return '<div class="ev-merged-row' + (m.is_current ? ' is-cur' : '') + '">'
+      + '<span class="ev-merged-t">' + esc(m.time || '--:--') + '</span>'
+      + '<span class="ev-merged-src">' + esc(sName) + '</span>'
+      + '<span class="ev-merged-ttl">' + esc(m.title_show || '') + '</span>'
+      + (u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">原文 ↗</a>' : '')
+      + '</div>';
+  }).join('');
+  return '<div class="ev-modal-merged">'
+    + '<div class="ev-merged-hd">已合并 ' + members.length + ' 条同事件快讯（' + srcCnt + ' 家信源）</div>'
+    + '<div class="ev-merged-list">' + items + '</div></div>';
+}
+
+export function newsModalHtml(row, members) {
   if (!row) return '';
   const r = row;
   const imp = importanceInfo(r);
   const src = sourceInfo(r);
   const use = usabilityInfo(r.usability);
   const isMine = !!r.mine;
-  const isMajor = Number(r.major || 0) >= 1;
   const titleShow = String(r.title_show || r.title || '').trim() || '（无标题快讯）';
   const cleanBody = cleanNewsContent(r.content, titleShow);
   const url = safeUrl(r.url);
   const datePart = r.trade_date ? (formatNewsDate(r.trade_date) + ' ') : '';
   const timeText = (datePart + (r.time || '--:--')).trim();
   const detailWhy = [
-    imp.whyText ? ('重要度：' + imp.whyText) : '',
+    imp.whyText ? ('分级依据：' + imp.whyText) : '',
+    r.category ? ('分类：' + r.category) : '',
     r.major_subject ? ('主题：' + r.major_subject) : '',
-    r.major_why ? ('必看依据：' + r.major_why) : '',
   ].filter(Boolean).join(' · ');
 
   return '<div class="ev-modal-scrim" data-news-modal-close="scrim" role="dialog" aria-modal="true" aria-label="快讯阅读卡片">'
@@ -191,7 +227,6 @@ export function newsModalHtml(row) {
     + '<div class="ev-modal-hd">'
     + '<span class="ev-modal-time">' + esc(timeText) + '</span>'
     + '<span class="ev-imp ' + imp.cls + '" title="' + esc(imp.whyText || imp.label) + '">' + esc(imp.label) + '</span>'
-    + (isMajor ? '<span class="ev-mine-tag">必看</span>' : '')
     + (isMine ? '<span class="ev-mine-tag">跟我有关</span>' : '')
     + (r.usability && r.usability !== 'U0' ? '<span class="ev-ubadge ' + use.cls + '">' + esc(use.label) + '</span>' : '')
     + '<span class="ev-src-tag" title="' + esc(src.title) + '">'
@@ -200,6 +235,7 @@ export function newsModalHtml(row) {
     + '</span></div>'
     + '<div class="ev-modal-title">' + esc(titleShow) + '</div>'
     + '<div class="ev-modal-body">' + esc(cleanBody || titleShow) + '</div>'
+    + modalMembersHtml(members, r.group_sources)
     + stockCapsulesHtml(r)
     + '<div class="ev-modal-foot">'
     + '<span>' + esc(detailWhy || src.title) + '</span>'

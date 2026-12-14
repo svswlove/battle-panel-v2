@@ -126,6 +126,11 @@ export const EVENT_CSS = [
   '.ev-imp.is-s3{background:var(--up-bg);color:var(--up-ink);border-color:color-mix(in srgb,var(--up) 36%,transparent)}',
   '.ev-imp.is-s2{background:var(--warn-bg);color:var(--warn-ink);border-color:color-mix(in srgb,var(--warn) 38%,transparent)}',
   '.ev-imp.is-s1{background:var(--card2);color:var(--dim);border-color:var(--line-soft);font-weight:500}',
+  '.ev-imp.is-noise{background:var(--card2);color:var(--dim);border-color:var(--line-soft);border-style:dashed;font-weight:400;opacity:.78}',
+  '.ev-ncard.is-noise{opacity:.68}',
+  '.ev-ncard.is-noise:hover{opacity:.95}',
+  '.ev-clean-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--radius-pill);'
+    + 'background:var(--card2);border:1px dashed var(--line);font-size:0.69rem;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}',
 
   '.ev-ubadge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--radius-pill);'
     + 'font-size:0.66rem;font-weight:600;white-space:nowrap}',
@@ -191,6 +196,19 @@ export const EVENT_CSS = [
     + 'padding-top:8px;border-top:1px solid var(--line-soft);font-size:0.72rem;color:var(--dim)}',
   '.ev-modal-foot a{color:var(--accent);text-decoration:none;font-weight:600}',
   '.ev-modal-foot a:hover{text-decoration:underline}',
+  '.ev-modal-merged{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:var(--radius-sm);'
+    + 'background:var(--card2);border:1px solid var(--line-soft)}',
+  '.ev-merged-hd{font-size:0.71rem;font-weight:600;color:var(--dim)}',
+  '.ev-merged-list{display:flex;flex-direction:column;gap:5px;max-height:132px;overflow-y:auto}',
+  '.ev-merged-row{display:grid;grid-template-columns:72px 46px minmax(0,1fr) auto;gap:8px;align-items:baseline;'
+    + 'font-size:0.72rem;color:var(--fg);padding:2px 0;border-bottom:1px dashed var(--line-soft)}',
+  '.ev-merged-row:last-child{border-bottom:0}',
+  '.ev-merged-row.is-cur{color:var(--fg-strong);font-weight:600}',
+  '.ev-merged-t{font-family:var(--font-mono);font-size:0.68rem;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}',
+  '.ev-merged-src{font-size:0.68rem;color:var(--dim);white-space:nowrap}',
+  '.ev-merged-ttl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.ev-merged-row a{color:var(--accent);text-decoration:none;font-size:0.69rem;white-space:nowrap}',
+  '.ev-merged-row a:hover{text-decoration:underline}',
 
   '.ev-more-wrap{display:flex;align-items:center;justify-content:center;gap:10px;padding:6px 0}',
   '.ev-state-card{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:18px 20px;'

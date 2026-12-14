@@ -1,71 +1,59 @@
 # -*- coding: utf-8 -*-
-"""news 插件后端：「消息」卡的三个只读端点。
+"""news 插件后端：「消息」与「今日快讯」的只读端点（v0.5.0 重构版）。
 
-契约：`docs/CONTRACT.md`；本插件的数据契约：`docs/news_contract.md`。
-
-## 只读边界（任务书 §4.1）
-
-- 只经 `ctx.db_read("news.db")` 只读 `data/news/news.db`；**不重算指标、不改打标**，
-  可用性（U0–U5）原样取自 `news_tag`，本插件不产生第二套判定。
-- 「我的票」只读 `ctx.panel_json("focus_levels")` 的 `items[].code` 集合
-  （口径 = 自选∪实盘持仓，由 focus_levels_builder 生产）；文件缺失时**显式报不可用**，
-  不退化成一个空集合冒充「今天没有我的票」。
-- 时间一律按 Asia/Shanghai 呈现；「数据截至」= 库内 `MAX(source_ts)`，
-  **不用当前时间冒充**（任务书 §2 顶部一行）。
-
-## 端点
-
-| 端点 | 用途 |
-|---|---|
-| `GET /meta` | 数据截至、采集健康、四个 chip 的计数、可用日期、关注池可用性 |
-| `GET /list` | 某个视图（tradeable/mine/all/unclassified）的分页列表 |
-| `GET /item` | 单条详情 + 同组「另 N 家同报」 |
-
-## 为什么视图在服务端切
-
-四个 chip 的计数必须与列表同源，否则会出现「点了我的票 14 条，列表只有 3 条」的错位。
-所以计数和列表共用同一份当日行集（`_load_day`），在内存里做四种视图切片——
-一天 300–600 行，一次读全量比四套 SQL 更不容易漂，也不会慢到影响手感。
+职责：
+  - 只经 `ctx.db_read("news.db")` 只读 `data/news/news.db`；
+  - 清洗去重走 `cleaning.py`（先尊重库内 group_id，再兜底 4 级+5 护栏语义聚类）；
+  - 分级走 `grading.py`（统一 S/A/B/C 分级，同时向下兼容 importance/major/usability）；
+  - 端点：`GET /meta`、`GET /list`、`GET /home`、`GET /item`。
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import importlib.util as _ilu
 import json
-import os
 import re
+import sys as _sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.core import paths
 
-try:
-    from . import ingest as _ingest  # type: ignore
-except ImportError:
+def _load_sibling(name: str):
+    pkg = __package__
+    if pkg:
+        try:
+            mod = __import__(f"{pkg}.{name}", fromlist=[name])
+            return mod
+        except ImportError:
+            pass
     try:
-        from app.plugins.news import ingest as _ingest  # type: ignore
+        return __import__(f"app.plugins.news.{name}", fromlist=[name])
     except ImportError:
-        import importlib.util as _ilu
-        import sys as _sys
+        alias = f"_panel_v2_news_{name}"
+        if alias in _sys.modules:
+            return _sys.modules[alias]
+        spec = _ilu.spec_from_file_location(alias, Path(__file__).resolve().parent / f"{name}.py")
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载 news/{name}.py")
+        mod = _ilu.module_from_spec(spec)
+        _sys.modules[alias] = mod
+        spec.loader.exec_module(mod)
+        return mod
 
-        _spec = _ilu.spec_from_file_location("_panel_v2_news_ingest", Path(__file__).resolve().parent / "ingest.py")
-        if _spec is None or _spec.loader is None:
-            raise ImportError("无法加载 news/ingest.py")
-        _ingest = _ilu.module_from_spec(_spec)
-        _sys.modules[_spec.name] = _ingest
-        _spec.loader.exec_module(_ingest)
+
+_ingest = _load_sibling("ingest")
+_cleaning = _load_sibling("cleaning")
+_grading = _load_sibling("grading")
 
 TZ = timezone(timedelta(hours=8))
 USABILITY_ORDER = ("U0", "U1", "U2", "U3", "U4", "U5")
 TRADEABLE = ("U1", "U2")
 VIEWS = ("major", "mine", "tradeable", "all", "unclassified", "must", "important")
-# 默认视图 = 两段：「必看」（major=1）+「跟我有关」（命中关注池）。
-# 2026-11-21 主人批注：不许因为「与持仓无关」把 major 滤掉——那正是这次返工的原因。
 DEFAULT_VIEW = "home"
-RULE_FILE = Path(__file__).resolve().parent / "rules" / "importance_rules_v1.json"
-MAJOR_RULE_FILE = Path(__file__).resolve().parent / "rules" / "major_rules_v1.json"
-# 采集健康：这两个阈值只在页面标注用，不改任何数据（口径见任务书 §4.4）
+RULE_FILE = _grading.RULE_FILE
+_rule_cache = _grading._rule_cache
 STALE_MINUTES = 90
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -84,7 +72,6 @@ def _hm(ts: Optional[int]) -> str:
 
 
 def _parse_dt(s: Optional[str]) -> Optional[datetime]:
-    """把 ``YYYY-MM-DD HH:MM:SS`` / ISO 解析成带 +08:00 的时间；失败返回 None。"""
     if not s:
         return None
     try:
@@ -94,27 +81,11 @@ def _parse_dt(s: Optional[str]) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=TZ)
 
 
-def _first_sentence(text: str, limit: int = 60) -> str:
-    """空标题条目的兜底（库内 cls 夜间有大量无标题快讯，正文是全文）。
-
-    只做展示截断，不改写原文、不猜标题：取第一句（到 。！？），超长再截到 limit。
-    """
-    s = (text or "").strip().replace("\n", " ")
-    if not s:
-        return ""
-    for sep in ("。", "！", "？"):
-        idx = s.find(sep)
-        if 0 < idx <= limit:
-            return s[: idx + 1]
-    return s[:limit] + ("…" if len(s) > limit else "")
-
-
 def _codes(raw: str) -> List[str]:
     return [c for c in (raw or "").split(" ") if c]
 
 
 def _normalize_code6(raw: str) -> str:
-    """把 300308.SZ / sz300308 / 300308 归一化为 6 位数字代码；非法返回空串。"""
     s = (raw or "").strip()
     if not s:
         return ""
@@ -123,7 +94,6 @@ def _normalize_code6(raw: str) -> str:
 
 
 def _parse_stocks_json(raw: Optional[str]) -> Dict[str, str]:
-    """解析行级 stocks_json（cls/em 字典列表），提取 {6位码: 中文名} 兜底退市股等。"""
     s = (raw or "").strip()
     if not s or s == "[]":
         return {}
@@ -158,142 +128,11 @@ def _resolve_code_names(
     row_stocks: Dict[str, str],
     focus_names: Dict[str, str],
 ) -> List[str]:
-    """按校验后代码 1-to-1 查名：merged_names -> stocks_json -> focus_levels -> 代码本身。"""
     out: List[str] = []
     for c in codes:
         nm = (merged_names.get(c) or row_stocks.get(c) or focus_names.get(c) or "").strip()
         out.append(nm or c)
     return out
-
-
-_rule_cache: Dict[str, Any] = {}
-
-
-def _load_importance_rules() -> Dict[str, Any]:
-    """加载星级规则 + 把「重大事件词」拼齐（地缘部分只认采集侧那一份）。
-
-    地缘词表不复制：按 `event_words_ref` 的 rule_id 去 usability 规则里取 `any`。
-    采集侧一个字节不改（只读它的规则文件）。
-    """
-    if "rules" in _rule_cache:
-        return _rule_cache["rules"]
-    doc: Dict[str, Any] = {}
-    try:
-        doc = json.loads(RULE_FILE.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - 规则缺失按 1 星降级，不阻断页面
-        doc = {}
-    words = set()
-    ref = doc.get("event_words_ref") or {}
-    rel, rid = ref.get("usability_rules"), ref.get("rule_id")
-    if rel and rid:
-        try:
-            u = json.loads((Path(paths.WS) / rel).read_text(encoding="utf-8"))
-            for r in u.get("rules") or []:
-                if r.get("id") == rid:
-                    words.update(r.get("any") or [])
-                    break
-        except Exception:  # noqa: BLE001 - 读不到就只剩 extra，不静默假装完整
-            pass
-    words.update((doc.get("event_words_extra") or {}).get("words") or [])
-    doc["_event_words"] = sorted(words)
-    _rule_cache["rules"] = doc
-    return doc
-
-
-def _first_event_word(text: str, words: List[str]) -> str:
-    for w in words:
-        if w and w in text:
-            return w
-    return ""
-
-
-def _load_major_rules() -> Dict[str, Any]:
-    """加载 major 规则（主体白名单 + 事件类型词 + 日汇总标题词）。
-
-    major 与 usability 完全独立：它回答「这条是不是一件大事」，不看分类。
-    2026-11-21 主人批注：APEC/元首外交 12 条被判散（U5/U4/U0），抓到了却被分类藏起来。
-    """
-    if "major" in _rule_cache:
-        return _rule_cache["major"]
-    doc: Dict[str, Any] = {}
-    try:
-        doc = json.loads(MAJOR_RULE_FILE.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - 规则缺失按 0 处理，不阻断页面
-        doc = {}
-    doc["_subjects"] = (doc.get("subjects") or {}).get("words") or []
-    doc["_events"] = (doc.get("event_types") or {}).get("words") or []
-    doc["_digest"] = (doc.get("digest_titles") or {}).get("words") or []
-    _rule_cache["major"] = doc
-    return doc
-
-
-def _major(row: Dict[str, Any], rules: Dict[str, Any]) -> Tuple[int, str, str]:
-    """major（0/1）+ 理由 + **命中主体**（族标签，用于必看段折叠）。
-
-    任一成立即 1：
-      ① 主体白名单 & 事件类型词；② 财联社 level=A；③ 同组 ≥3 源；④ 标题是新闻联播/要闻汇总。
-    **不参考 usability**——U5 的元首外交照样算必看。
-
-    第三个返回值是族标签：只有①才有主体；其余三类归「其他」。
-    2026-11-21 主人：必看按主体折叠（同族最多 3 条），不给美联储开特例——
-    换个主体扎堆（地缘/AI）不用再改代码。
-    """
-    text = (row.get("title") or "") + " " + (row.get("content") or "")
-    subj = _first_event_word(text, rules.get("_subjects") or [])
-    typ = _first_event_word(text, rules.get("_events") or [])
-    if subj and typ:
-        return 1, "subject_and_event:%s+%s" % (subj, typ), subj
-    if str(row.get("source_level") or "").strip().upper() == "A":
-        return 1, "cls_level_a", ""
-    if int(row.get("group_sources") or 1) >= 3:
-        return 1, "multi_source_3", ""
-    title = row.get("title") or ""
-    digest = _first_event_word(title, rules.get("_digest") or [])
-    if digest:
-        return 1, "digest_title:%s" % digest, ""
-    return 0, "", ""
-
-
-def _fold_by_subject(rows: List[Dict[str, Any]], per_group: int = 3) -> List[Dict[str, Any]]:
-    """必看段按主体折叠：同族最多露 `per_group` 条，其余进 `hidden`（计数保留，不隐藏）。
-
-    族的顺序 = 该族最新一条在时间倒序里的位置；组内仍按时间倒序。
-    """
-    buckets: Dict[str, List[Dict[str, Any]]] = {}
-    order: List[str] = []
-    for r in rows:
-        key = str(r.get("major_subject") or "") or "其他"
-        if key not in buckets:
-            buckets[key] = []
-            order.append(key)
-        buckets[key].append(r)
-    return [{"subject": k, "total": len(buckets[k]),
-             "rows": buckets[k][:per_group],
-             "hidden": buckets[k][per_group:]} for k in order]
-
-
-def _importance(row: Dict[str, Any], words: List[str]) -> Tuple[int, str]:
-    """星级（1–3）：先给档再封顶，判决与理由一起返回（便于人工复核）。
-
-    事件词**只在标题里匹配**（标题空时退回正文首句）：2026-11-21 实测，用全文匹配会把
-    行情稿与研报拉进 ★★★——它们正文里提到了「加息」「回购」，但标题本身并不是大事。
-    """
-    head = (row.get("title") or "").strip() or (row.get("title_show") or "")
-    lvl = str(row.get("source_level") or "").strip().upper()
-    hit = _first_event_word(head, words)
-    if row.get("mine"):
-        return 3, "focus_hit"
-    if lvl == "A":
-        return 3, "cls_level_a"
-    if hit and int(row.get("group_sources") or 1) >= 2:
-        return 3, "event_multi:%s" % hit
-    if row.get("usability") in TRADEABLE and row.get("codes"):
-        return 2, "tradeable_with_code"
-    if hit:
-        return 2, "event_single:%s" % hit
-    if lvl == "B":
-        return 2, "cls_level_b"
-    return 1, ""
 
 
 def _code_in_text(
@@ -302,13 +141,6 @@ def _code_in_text(
     names: Optional[dict],
     extra_names: Optional[dict] = None,
 ) -> bool:
-    """代码标签必须能自证：代码本身或「代码→名称」出现在标题/正文里。
-
-    为什么必须校验：财联社/东财的 stockList 里大半是 ETF 代码与跳市场同码（2026-11-21 实测
-    当日 90 个代码只有 34 个能在正文里对上），其中最坑的是同码误命中：`恒生科技指数增加
-    20 只成份股` 挂了 300308，而 300308 正好在关注池里 → 一条不相干的指数新闻被标成「我的票」。
-    宁可不显示代码，也不让标签骗人。
-    """
     if not code or not text:
         return False
     if re.search(r"(?<!\d)" + re.escape(code) + r"(?!\d)", text):
@@ -317,68 +149,12 @@ def _code_in_text(
     return bool(name) and name in text
 
 
-def _fold_groups(rows: List[Dict[str, Any]], by_star: bool = False) -> List[Dict[str, Any]]:
-    """每个精确去重组只留一行：代表条取组内 `MIN(source_ts)`（最早发布=首发）。
-
-    为什么在视图筛选**之后**折叠：先折叠再筛，会把「组里最早那条不属本视图」的组整组丢掉；
-    先筛后折叠，代表条永远是本视图里最早的那条，页面上看到的每一行都是真存在的条目。
-
-    星级取组内**最高**：一行代表 N 家，其中一家是必看，这一行就该是必看。
-
-    排序：只有「全部」视图按星级倒序（2026-11-21 口径：星级降级为全量流的排序依据）；
-    其他视图按时间倒序——「我的票」里三条就是三条，不需要再排优先级。
-    """
-    reps: Dict[Any, Dict[str, Any]] = {}
-    order: List[Any] = []
-    for r in rows:
-        key = ("g", r["group_id"]) if r.get("group_id") else ("u", r["uid"])
-        cur = reps.get(key)
-        if cur is None:
-            reps[key] = r
-            order.append(key)
-        elif (r.get("source_ts") or 0) < (cur.get("source_ts") or 0):
-            reps[key] = r
-    # 星级取组内最高（代表条可能不是星级最高的那条）
-    best: Dict[Any, Tuple[int, str]] = {}
-    for r in rows:
-        key = ("g", r["group_id"]) if r.get("group_id") else ("u", r["uid"])
-        cand = (int(r.get("importance") or 1), str(r.get("importance_why") or ""))
-        if key not in best or cand[0] > best[key][0]:
-            best[key] = cand
-    out = []
-    for k in order:
-        rep = reps[k]
-        stars, why = best.get(k, (int(rep.get("importance") or 1), ""))
-        rep["importance"], rep["importance_why"] = stars, why
-        out.append(rep)
-    if by_star:
-        out.sort(key=lambda r: (-int(r.get("importance") or 1), -(r.get("source_ts") or 0), r["uid"]))
-    else:
-        out.sort(key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
-    return out
-
-
-def _names(raw: str) -> List[str]:
-    return [n for n in (raw or "").split(" ") if n]
-
-
-def _focus_codes(ctx) -> Tuple[Optional[set], str]:
-    """关注池代码集合（6 位）。返回 (set|None, 不可用原因)。
-
-    None = 文件不可用：页面据此把「我的票」chip 置灰并显示「关注池不可用」，
-    **不退化成空集合**（空集合会被读成「今天没有我的票」，那是假信息）。
-    """
-    codes, _names_map, reason = _focus_info(ctx)
-    return codes, reason
-
-
 def _focus_info(ctx) -> Tuple[Optional[set], Dict[str, str], str]:
-    """读取关注池：返回 (codes_set|None, {code6: name}, 不可用原因)。"""
     try:
         doc = ctx.panel_json("focus_levels")
     except FileNotFoundError:
         return None, {}, "focus_levels.json 不存在"
-    except Exception as exc:  # noqa: BLE001 - 读失败如实报，不吞
+    except Exception as exc:  # noqa: BLE001
         return None, {}, "%s: %s" % (type(exc).__name__, exc)
     items = (doc or {}).get("items") if isinstance(doc, dict) else None
     if not isinstance(items, list):
@@ -400,6 +176,13 @@ def _focus_info(ctx) -> Tuple[Optional[set], Dict[str, str], str]:
     return out, fnames, ""
 
 
+def _strip_internal(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(row)
+    out.pop("_codes_all", None)
+    out.pop("_names_all", None)
+    return out
+
+
 def register(ctx):  # noqa: ANN001 - 契约签名
     _ingest.bind_ctx(ctx)
     reg = getattr(ctx, "register_hook", None)
@@ -407,13 +190,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         reg("news.ingest", lambda trigger="manual": _ingest.run(trigger=trigger, ctx=ctx))
     router = APIRouter()
 
-    # ---------------------------------------------------------------- 数据读取
-
-    def _conn():
-        return ctx.db_read("news.db")
-
     def _conn_or_503():
-        """库不可用 → 503 并说实话（任务书 §4：缺数据就标缺，不伪装空列表）。"""
         try:
             return ctx.db_read("news.db")
         except FileNotFoundError as exc:
@@ -424,10 +201,6 @@ def register(ctx):  # noqa: ANN001 - 契约签名
     _names_cache: Dict[str, Any] = {}
 
     def _load_names() -> Dict[str, str]:
-        """代码→名称（合并 `data/stock_names.json` 的 `etfs` 与 `names`，A 股优先），首次读后缓存。
-
-        读不到不能把标签全关了：降级为「只认代码字面出现」，宁严不漏噪。
-        """
         if "v" in _names_cache:
             return _names_cache["v"]
         names: Dict[str, str] = {}
@@ -444,7 +217,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
                     for k, v in raw.items():
                         if v:
                             names[str(k)] = str(v)
-        except Exception:  # noqa: BLE001 - 名称表缺失/读失败：降级为字面匹配，不阻断页面
+        except Exception:  # noqa: BLE001
             names = {}
         _names_cache["v"] = names
         return names
@@ -455,7 +228,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             rows = conn.execute(
                 "SELECT trade_date, COUNT(*) AS n FROM news_raw "
                 "WHERE trade_date <> '' GROUP BY trade_date "
-                "ORDER BY trade_date DESC LIMIT 7").fetchall()
+                "ORDER BY trade_date DESC LIMIT 7"
+            ).fetchall()
         finally:
             conn.close()
         return [r["trade_date"] for r in rows]
@@ -465,12 +239,13 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         try:
             row = conn.execute(
                 "SELECT trade_date FROM news_raw WHERE trade_date <> '' "
-                "ORDER BY trade_date DESC LIMIT 1").fetchone()
+                "ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
         finally:
             conn.close()
         return (row["trade_date"] if row else "") or ""
 
-    def _enrich_rows(
+    def _enrich_raw_rows(
         rows: List[Dict[str, Any]],
         focus: Optional[set],
         focus_names: Dict[str, str],
@@ -479,14 +254,12 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         target_name: str = "",
     ) -> List[Dict[str, Any]]:
         names = _load_names()
-        words = _load_importance_rules().get("_event_words") or []
-        major_rules = _load_major_rules()
         out: List[Dict[str, Any]] = []
         for row in rows:
-            row["title_show"] = (row["title"] or "").strip() or _first_sentence(row["content"])
-            text = ((row["title"] or "") + " " + (row["content"] or ""))
+            row["title_show"] = _cleaning.clean_title_show(row.get("title"), row.get("content"))
+            text = (row.get("title") or "") + " " + (row.get("content") or "")
             row_stocks = _parse_stocks_json(row.get("stocks_json"))
-            raw_codes = _codes(row["stock_codes"])
+            raw_codes = _codes(row.get("stock_codes") or "")
             codes_all = [c for c in raw_codes if _code_in_text(c, text, names, row_stocks)]
             if target_code6:
                 target_extra = dict(row_stocks)
@@ -497,38 +270,40 @@ def register(ctx):  # noqa: ANN001 - 契约签名
                 if target_code6 not in codes_all:
                     codes_all = [target_code6] + codes_all
             names_all = _resolve_code_names(codes_all, names, row_stocks, focus_names)
-            # 关键词像代码时，只认「正文提到」或「校验后的代码」：源站 stockList 里的噪码不应搜得出来
             if kw and kw not in text and kw not in codes_all and kw not in " ".join(names_all):
                 continue
             row["codes"] = codes_all[:2]
             row["codes_more"] = max(0, len(codes_all) - 2)
             row["codes_dropped"] = max(0, len(raw_codes) - len([c for c in raw_codes if c in codes_all]))
             row["names"] = names_all[:2]
-            row["time"] = _hm(row["source_ts"])
-            row["usability"] = row["usability"] or "U0"
+            row["_codes_all"] = codes_all
+            row["_names_all"] = names_all
+            row["time"] = _hm(row.get("source_ts"))
+            row["usability"] = (row.get("usability") or "U0").strip().upper()
             row["mine"] = bool(focus is not None and set(codes_all) & focus)
-            row["importance"], row["importance_why"] = _importance(row, words)
-            row["major"], row["major_why"], row["major_subject"] = _major(row, major_rules)
             row.pop("stock_codes", None)
             row.pop("stock_names", None)
             row.pop("stocks_json", None)
             out.append(row)
         return out
 
-    def _load_day(
+    def _fold_and_grade(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """先按 DB group_id + 语义去重聚簇合并，再对每个事件簇做统一 S/A/B/C 分级。"""
+        rules = _grading.load_grading_rules(RULE_FILE)
+        clusters = _cleaning.cluster_rows(rows)
+        folded: List[Dict[str, Any]] = []
+        for members in clusters:
+            rep = _cleaning.merge_cluster(members)
+            rep.update(_grading.grade_row(rep, rules))
+            folded.append(_strip_internal(rep))
+        return folded
+
+    def _fetch_day_raw(
         date8: str,
         keyword: str = "",
         focus: Optional[set] = None,
         focus_names: Optional[Dict[str, str]] = None,
     ) -> List[Dict[str, Any]]:
-        """当日（或指定日）全部条目，连带可用性、去重组与**校验后的**代码。
-
-        两个口径在这里生效：
-          ① 代码标签必须能自证：代码对应名称（stock_names）或代码本身出现在标题/正文里，
-             否则该代码不显示、也不参与「我的票」——源站 stockList 大半是 ETF/跨市场同码噪声
-             （2026-11-21 实测：90 个代码仅 34 个能在正文里对上）。
-          ② 去重组折叠不在这里做（见 `_fold`）：先按视图筛，再折叠，免得代表条被过滤掉。
-        """
         sql = (
             "SELECT r.uid, r.source, r.source_ts, r.trade_date, r.title, r.content, r.url, "
             "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, r.parse_warn, "
@@ -540,12 +315,12 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             "LEFT JOIN news_tag t          ON t.uid = r.uid "
             "LEFT JOIN news_group_member m ON m.uid = r.uid "
             "LEFT JOIN news_group g        ON g.group_id = m.group_id "
-            "WHERE r.trade_date = ?")
+            "WHERE r.trade_date = ?"
+        )
         args: List[Any] = [date8]
         kw = (keyword or "").strip()
         if kw:
-            sql += (" AND (r.title LIKE ? OR r.content LIKE ? OR r.stock_codes LIKE ?"
-                    " OR r.stock_names LIKE ?)")
+            sql += " AND (r.title LIKE ? OR r.content LIKE ? OR r.stock_codes LIKE ? OR r.stock_names LIKE ?)"
             like = "%" + kw + "%"
             args.extend([like, like, like, like])
         sql += " ORDER BY r.source_ts DESC, r.uid"
@@ -554,7 +329,16 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
         finally:
             conn.close()
-        return _enrich_rows(rows, focus, focus_names or {}, kw=kw)
+        return _enrich_raw_rows(rows, focus, focus_names or {}, kw=kw)
+
+    def _load_day_clusters(
+        date8: str,
+        keyword: str = "",
+        focus: Optional[set] = None,
+        focus_names: Optional[Dict[str, str]] = None,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        raw_rows = _fetch_day_raw(date8, keyword, focus, focus_names)
+        return _fold_and_grade(raw_rows), len(raw_rows)
 
     def _load_by_code(
         code6: str,
@@ -563,8 +347,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         keyword: str = "",
         focus: Optional[set] = None,
         focus_names: Optional[Dict[str, str]] = None,
+        hide_noise: bool = False,
     ) -> List[Dict[str, Any]]:
-        """按 6 位股票代码跨日检索近 span_days 天快讯，经 _code_in_text 精校并按时间倒序折叠。"""
         fnames = focus_names or {}
         names = _load_names()
         stock_name = (names.get(code6) or fnames.get(code6) or "").strip()
@@ -585,7 +369,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             "LEFT JOIN news_tag t          ON t.uid = r.uid "
             "LEFT JOIN news_group_member m ON m.uid = r.uid "
             "LEFT JOIN news_group g        ON g.group_id = m.group_id "
-            "WHERE r.trade_date >= ? AND r.trade_date <= ? ")
+            "WHERE r.trade_date >= ? AND r.trade_date <= ? "
+        )
         args: List[Any] = [start_date8, end_date8]
         like_code = "%" + code6 + "%"
         if stock_name:
@@ -606,33 +391,70 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
         finally:
             conn.close()
-        enriched = _enrich_rows(
+        enriched = _enrich_raw_rows(
             rows, focus, fnames, kw=kw,
             target_code6=code6, target_name=stock_name,
         )
-        return _fold_groups(enriched, by_star=False)
+        folded = _fold_and_grade(enriched)
+        if hide_noise:
+            folded = [r for r in folded if not r.get("is_noise")]
+        folded.sort(key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
+        return folded
 
-    def _view_rows(rows: List[Dict[str, Any]], view: str) -> List[Dict[str, Any]]:
-        """视图筛选 → 去重组折叠。只有「全部」按星级排序，其余按时间倒序。"""
+    def _slice_view(
+        clusters: List[Dict[str, Any]],
+        view: str,
+        hide_noise: bool = False,
+    ) -> List[Dict[str, Any]]:
         if view == "major":
-            sel = [r for r in rows if int(r.get("major") or 0) >= 1]
+            sel = [r for r in clusters if int(r.get("major") or 0) >= 1]
         elif view == "must":
-            sel = [r for r in rows if int(r.get("importance") or 1) >= 3]
+            sel = [r for r in clusters if int(r.get("importance") or 1) >= 3]
         elif view == "important":
-            sel = [r for r in rows if int(r.get("importance") or 1) >= 2]
+            sel = [r for r in clusters if int(r.get("importance") or 1) >= 2]
         elif view == "unclassified":
-            sel = [r for r in rows if r["usability"] == "U0"]
+            sel = [r for r in clusters if r.get("usability") == "U0"]
         elif view == "mine":
-            sel = [r for r in rows if r["mine"]]
+            sel = [r for r in clusters if r.get("mine")]
         elif view == "tradeable":
-            sel = [r for r in rows if r["usability"] in TRADEABLE]
+            sel = [r for r in clusters if r.get("usability") in TRADEABLE]
         else:
-            sel = list(rows)
-        return _fold_groups(sel, by_star=(view == "all"))
+            sel = list(clusters)
 
-    def _counts(rows: List[Dict[str, Any]]) -> Dict[str, int]:
-        """四个 chip 的计数（与列表同源同算）+ 两个兼容旧视图的计数。"""
-        return {v: len(_view_rows(rows, v)) for v in VIEWS}
+        if hide_noise:
+            sel = [r for r in sel if not r.get("is_noise")]
+
+        if view == "all":
+            sel.sort(key=lambda r: (
+                -int(r.get("importance") or 1),
+                1 if r.get("is_noise") else 0,
+                -(r.get("source_ts") or 0),
+                r["uid"],
+            ))
+        else:
+            sel.sort(key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
+        return sel
+
+    def _counts(clusters: List[Dict[str, Any]]) -> Dict[str, int]:
+        return {v: len(_slice_view(clusters, v)) for v in VIEWS}
+
+    def _cleaning_summary(clusters: List[Dict[str, Any]], raw_total: int) -> Dict[str, Any]:
+        grade_counts = {"S": 0, "A": 0, "B": 0, "C": 0}
+        noise_total = 0
+        for r in clusters:
+            g = str(r.get("grade") or "B")
+            if g in grade_counts:
+                grade_counts[g] += 1
+            if r.get("is_noise"):
+                noise_total += 1
+        dedup_total = len(clusters)
+        return {
+            "raw_total": raw_total,
+            "dedup_total": dedup_total,
+            "removed": max(0, raw_total - dedup_total),
+            "noise_total": noise_total,
+            "grade_counts": grade_counts,
+        }
 
     def _health() -> Dict[str, Any]:
         conn = _conn_or_503()
@@ -643,13 +465,12 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             fetched_max_at = (as_of["ft"] if as_of else None) or None
             states = [dict(r) for r in conn.execute(
                 "SELECT source, status, status_reason, last_success_at, last_nonempty_at, "
-                "       last_error FROM source_state ORDER BY source").fetchall()]
+                "       last_error FROM source_state ORDER BY source"
+            ).fetchall()]
             try:
-                rl = conn.execute(
-                    "SELECT MAX(finished_at) AS fin FROM run_log WHERE status = 'ok'"
-                ).fetchone()
+                rl = conn.execute("SELECT MAX(finished_at) AS fin FROM run_log WHERE status = 'ok'").fetchone()
                 run_log_ok_at = (rl["fin"] if rl else None) or None
-            except Exception:  # noqa: BLE001 - 旧测试库可能不含 run_log 表
+            except Exception:  # noqa: BLE001
                 run_log_ok_at = None
         finally:
             conn.close()
@@ -684,20 +505,23 @@ def register(ctx):  # noqa: ANN001 - 契约签名
     # ---------------------------------------------------------------- 路由
 
     @router.get("/meta")
-    def meta(date: str = Query("", description="YYYYMMDD，空=最新交易日"),
-             q: str = Query("", description="关键词；带上它计数才跟列表一致")) -> Dict[str, Any]:
+    def meta(
+        date: str = Query("", description="YYYYMMDD，空=最新交易日"),
+        q: str = Query("", description="关键词；带上它计数才跟列表一致"),
+    ) -> Dict[str, Any]:
         date8 = (date or "").strip() or _latest_date()
         if not date8:
             raise HTTPException(503, "快讯库还没有数据（先跑一次采集）")
         focus, focus_names, focus_reason = _focus_info(ctx)
-        rows = _load_day(date8, q, focus, focus_names)
+        clusters, raw_total = _load_day_clusters(date8, q, focus, focus_names)
         health = _health()
         return {
             "ok": True,
             "date": date8,
             "dates": _dates(),
             "latest_date": _latest_date(),
-            "counts": _counts(rows),
+            "counts": _counts(clusters),
+            "cleaning": _cleaning_summary(clusters, raw_total),
             "health": health,
             "focus": {"ok": focus is not None, "count": len(focus or ()), "reason": focus_reason},
             "cooldown": _ingest.cooldown_left(),
@@ -710,6 +534,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         q: str = Query(""),
         code: str = Query("", description="可选：股票代码（如 300308.SZ / 300308），启用跨日个股检索"),
         days: int = Query(0, ge=0, le=365, description="跨日检索天数（配合 code 使用，默认 30）"),
+        hide_noise: bool = Query(False, description="可选：为 true 时过滤 C 级低噪条目"),
         limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
         offset: int = Query(0, ge=0),
     ) -> Dict[str, Any]:
@@ -723,7 +548,7 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         if code_raw:
             code6 = _normalize_code6(code_raw)
             span = days if days > 0 else 30
-            rows = _load_by_code(code6, date8, span, q, focus, focus_names) if code6 else []
+            rows = _load_by_code(code6, date8, span, q, focus, focus_names, hide_noise=hide_noise) if code6 else []
             page = rows[offset: offset + limit]
             return {
                 "ok": True, "view": view, "date": date8,
@@ -733,7 +558,8 @@ def register(ctx):  # noqa: ANN001 - 契约签名
                 "focus_ok": focus is not None,
                 "focus_reason": focus_reason,
             }
-        rows = _view_rows(_load_day(date8, q, focus, focus_names), view)
+        clusters, _raw_total = _load_day_clusters(date8, q, focus, focus_names)
+        rows = _slice_view(clusters, view, hide_noise=hide_noise)
         page = rows[offset: offset + limit]
         return {
             "ok": True, "view": view, "date": date8,
@@ -744,30 +570,29 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         }
 
     @router.get("/home")
-    def home(date: str = Query(""), q: str = Query(""),
-             limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)) -> Dict[str, Any]:
-        """默认视图：两段「必看」（major=1）+「跟我有关」（命中关注池）。
-
-        两段都空才是真空；**不许因为「与持仓无关」把 major 滤掉**——2026-11-21 返工的原因就是
-        抓到了元首外交/政策消息，却被「跟我无关」的默认筛选藏起来。
-        """
+    def home(
+        date: str = Query(""),
+        q: str = Query(""),
+        limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    ) -> Dict[str, Any]:
         date8 = (date or "").strip() or _latest_date()
         if not date8:
             raise HTTPException(503, "快讯库还没有数据（先跑一次采集）")
         focus, focus_names, focus_reason = _focus_info(ctx)
-        rows = _load_day(date8, q, focus, focus_names)
-        major_rows = _view_rows(rows, "major")
-        mine_rows = _view_rows(rows, "mine")
+        clusters, _raw_total = _load_day_clusters(date8, q, focus, focus_names)
+        major_rows = _slice_view(clusters, "major")
+        mine_rows = _slice_view(clusters, "mine")
         sections = [
-            # 必看段按主体折叠：同族最多 3 条，其余进 hidden（前端点开才展开，计数不藏）
             {"id": "major", "title": "必看", "total": len(major_rows),
-             "groups": _fold_by_subject(major_rows)},
+             "groups": _grading.fold_by_subject(major_rows)},
             {"id": "mine", "title": "跟我有关", "total": len(mine_rows),
              "rows": mine_rows[:limit]},
         ]
-        return {"ok": True, "date": date8, "sections": sections,
-                "empty": all(s["total"] == 0 for s in sections),
-                "focus_ok": focus is not None, "focus_reason": focus_reason, "q": q}
+        return {
+            "ok": True, "date": date8, "sections": sections,
+            "empty": all(s["total"] == 0 for s in sections),
+            "focus_ok": focus is not None, "focus_reason": focus_reason, "q": q,
+        }
 
     @router.get("/item")
     def item(uid: str = Query(..., description="news_raw.uid")) -> Dict[str, Any]:
@@ -775,52 +600,63 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         try:
             row = conn.execute(
                 "SELECT r.uid, r.source, r.source_ts, r.trade_date, r.title, r.content, r.url, "
-                "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, t.usability, m.group_id, "
-                "       COALESCE((SELECT COUNT(DISTINCT r2.source) FROM news_group_member m2 "
-                "                 JOIN news_raw r2 ON r2.uid = m2.uid "
-                "                 WHERE m2.group_id = m.group_id), 1) AS group_sources "
+                "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, t.usability, m.group_id "
                 "FROM news_raw r LEFT JOIN news_tag t ON t.uid = r.uid "
                 "LEFT JOIN news_group_member m ON m.uid = r.uid WHERE r.uid = ?",
-                (uid,)).fetchone()
+                (uid,),
+            ).fetchone()
             if row is None:
                 raise HTTPException(404, "条目不存在：%s" % uid)
             doc = dict(row)
-            members: List[Dict[str, Any]] = []
-            if doc.get("group_id"):
-                # 同组**所有**来源都列（含当前条）：折叠后一行代表 N 家，抽屉里要能把 N 家逐个看到
-                members = [dict(m) for m in conn.execute(
-                    "SELECT r.uid, r.source, r.source_ts, r.url, r.title, r.content "
-                    "FROM news_group_member gm JOIN news_raw r ON r.uid = gm.uid "
-                    "WHERE gm.group_id = ? ORDER BY r.source_ts ASC",
-                    (doc["group_id"],)).fetchall()]
         finally:
             conn.close()
 
-        doc["title_show"] = (doc["title"] or "").strip() or _first_sentence(doc["content"], 80)
         focus, focus_names, _reason = _focus_info(ctx)
-        raw_codes = _codes(doc["stock_codes"])
-        text = (doc.get("title") or "") + " " + (doc.get("content") or "")
-        names_map = _load_names()
-        row_stocks = _parse_stocks_json(doc.get("stocks_json"))
-        valid = [c for c in raw_codes if _code_in_text(c, text, names_map, row_stocks)]
-        doc["codes"] = valid
-        doc["names"] = _resolve_code_names(valid, names_map, row_stocks, focus_names)
-        doc["mine"] = bool(focus is not None and set(valid) & focus)
-        doc["importance"], doc["importance_why"] = _importance(
-            doc, _load_importance_rules().get("_event_words") or [])
-        doc["major"], doc["major_why"], doc["major_subject"] = _major(doc, _load_major_rules())
-        doc["time"] = _iso_min(doc["source_ts"])
-        doc["usability"] = doc["usability"] or "U0"
-        doc.pop("stock_codes", None)
-        doc.pop("stock_names", None)
-        doc.pop("stocks_json", None)
-        for m in members:
-            m["time"] = _iso_min(m["source_ts"])
-            m["title_show"] = (m["title"] or "").strip() or _first_sentence(m["content"], 40)
-            m["is_current"] = (m["uid"] == uid)
-            m.pop("content", None)
-        if len(members) < 2:
-            members = []          # 单条不成组：抽屉不列「另 0 家同报」
-        return {"ok": True, "item": doc, "members": members}
+        date8 = (doc.get("trade_date") or "").strip()
+        cluster_members: List[Dict[str, Any]] = []
+        if date8:
+            day_raw = _fetch_day_raw(date8, "", focus, focus_names)
+            cluster_members = _cleaning.find_cluster_members(uid, day_raw)
+
+        if cluster_members:
+            merged = _cleaning.merge_cluster(cluster_members)
+            # 保留所查 uid 自身正文与元信息，同时带上完整簇分级与合并计数
+            target_row = next((m for m in cluster_members if m["uid"] == uid), cluster_members[0])
+            out_doc = dict(target_row)
+            out_doc["codes"] = merged["codes"]
+            out_doc["names"] = merged["names"]
+            out_doc["codes_more"] = merged["codes_more"]
+            out_doc["mine"] = merged["mine"]
+            out_doc["usability"] = merged["usability"]
+            out_doc["source_level"] = merged["source_level"] or out_doc.get("source_level") or ""
+            out_doc["group_n"] = merged["group_n"]
+            out_doc["group_sources"] = merged["group_sources"]
+            out_doc["merged_count"] = merged["merged_count"]
+            out_doc["sources_list"] = merged["sources_list"]
+            out_doc.update(_grading.grade_row(out_doc, _grading.load_grading_rules(RULE_FILE)))
+            out_doc = _strip_internal(out_doc)
+            members_out = [
+                {
+                    "uid": m["uid"],
+                    "source": m["source"],
+                    "source_level": m.get("source_level") or "",
+                    "source_ts": m.get("source_ts"),
+                    "time": _iso_min(m.get("source_ts")),
+                    "title_show": m.get("title_show") or _cleaning.clean_title_show(m.get("title"), m.get("content"), 80),
+                    "url": m.get("url") or "",
+                    "is_current": m["uid"] == uid,
+                }
+                for m in cluster_members
+            ] if len(cluster_members) > 1 else []
+            return {"ok": True, "item": out_doc, "members": members_out}
+
+        enriched = _enrich_raw_rows([doc], focus, focus_names)
+        out_doc = enriched[0]
+        out_doc["group_n"] = 1
+        out_doc["group_sources"] = 1
+        out_doc["merged_count"] = 0
+        out_doc["sources_list"] = [out_doc["source"]] if out_doc.get("source") else []
+        out_doc.update(_grading.grade_row(out_doc, _grading.load_grading_rules(RULE_FILE)))
+        return {"ok": True, "item": _strip_internal(out_doc), "members": []}
 
     return router

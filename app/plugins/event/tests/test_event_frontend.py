@@ -200,6 +200,7 @@ def test_manifest_and_nav_contracts() -> None:
     i_sector = shell_src.index("sector::sector.board")
     assert i_intraday < i_event < i_sector, "「事件」必须排在「盘中」之后、「板块」之前"
     assert "label: '事件'" in shell_src
+    assert ">NEW<" in shell_src[i_event:i_sector], "快讯/事件侧边栏标志应为 NEW"
 
     news_src = NEWS_FE.read_text(encoding="utf-8")
     assert 'data-mode="timeline"' not in news_src

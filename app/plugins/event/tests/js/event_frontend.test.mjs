@@ -64,6 +64,7 @@ function sampleNewsFixtures() {
     dates: ['20261211', '20261210'],
     latest_date: '20261211',
     counts: { major: 2, mine: 1, tradeable: 2, all: 3, unclassified: 0, must: 1, important: 2 },
+    cleaning: { raw_total: 5, dedup_total: 3, removed: 2, noise_total: 1, grade_counts: { S: 1, A: 1, B: 0, C: 1 } },
     health: {
       as_of_ts: 1797057000,
       as_of: '12-11 14:30',
@@ -293,8 +294,10 @@ test('纯函数：代码归一化、路径拼接、月精度约 N 天与状态�
 
 test('Tab 1 与 Tab 2 纯渲染函数输出完整语义节点', () => {
   const { meta, rowsAll } = sampleNewsFixtures();
-  const chips = newsChipsHtml({ view: 'major', meta, rows: rowsAll.slice(0, 2), total: 2 });
+  const chips = newsChipsHtml({ view: 'all', meta, rows: rowsAll.slice(0, 2), total: 3, hideNoise: false });
   assert.ok(chips.includes('必看') && chips.includes('跟我有关') && chips.includes('可交易') && chips.includes('全部'));
+  assert.ok(chips.includes('已合 2 条重复'));
+  assert.ok(chips.includes('过滤噪音'));
 
   const noFocusChips = newsChipsHtml({
     view: 'major',
@@ -305,15 +308,19 @@ test('Tab 1 与 Tab 2 纯渲染函数输出完整语义节点', () => {
   assert.ok(noFocusChips.includes('关注池不可用'));
   assert.ok(noFocusChips.includes('disabled'));
 
-  const cardHtml = newsCardHtml(rowsAll[0], 'cls:101');
-  assert.ok(cardHtml.includes('★★★ 重要'));
-  assert.ok(cardHtml.includes('2 家同报'));
+  const cardHtml = newsCardHtml({ ...rowsAll[0], grade: 'S', group_n: 3 }, 'cls:101');
+  assert.ok(cardHtml.includes('S 必看'));
+  assert.ok(cardHtml.includes('2 家同报 · 合 3 条'));
   assert.ok(cardHtml.includes('data-open-kline="300308.SZ"'));
   assert.ok(cardHtml.includes('data-open-name="中际旭创"'));
 
-  const modalHtml = newsModalHtml(rowsAll[0]);
+  const modalHtml = newsModalHtml(rowsAll[0], [
+    { uid: 'cls:101', source: 'cls', time: '12-11 14:30', title_show: '算力基建迎政策加码', url: 'https://example.test/news/101', is_current: true },
+    { uid: 'em:101', source: 'em', time: '12-11 14:31', title_show: '算力基建获政策加码', url: '', is_current: false },
+  ]);
   assert.ok(modalHtml.includes('ev-modal-scrim'));
   assert.ok(modalHtml.includes('ev-modal-card'));
+  assert.ok(modalHtml.includes('已合并 2 条同事件快讯'));
   assert.ok(modalHtml.includes('查看原文'));
   assert.ok(modalHtml.includes('data-open-kline="300308.SZ"'));
 
@@ -379,6 +386,16 @@ test('JSDOM 全生命周期：默认今日快讯 /api/p/news/*、双 Tab 切换�
           else if (view === 'mine') rows = rows.filter((r) => r.mine);
           else if (view === 'tradeable') rows = rows.filter((r) => ['U1', 'U2'].includes(r.usability));
           return Promise.resolve({ ok: true, view, date: '20261211', total: rows.length, offset: 0, limit: 50, rows });
+        }
+        if (path.startsWith('/api/p/news/item')) {
+          return Promise.resolve({
+            ok: true,
+            item: rowsAll[0],
+            members: [
+              { uid: 'cls:101', source: 'cls', time: '12-11 14:30', title_show: '算力基建迎政策加码', url: 'https://example.test/news/101', is_current: true },
+              { uid: 'em:101', source: 'em', time: '12-11 14:31', title_show: '算力基建再迎政策加码', url: '', is_current: false },
+            ],
+          });
         }
         if (path === '/data') return Promise.resolve(tl);
         return Promise.reject(new Error('unexpected GET ' + path));
@@ -556,6 +573,16 @@ test('JSDOM 容错：快讯 503 不可用优雅降级切时间轴 + 前一日切
           if (path.startsWith('/api/p/news/meta')) return Promise.resolve({ ...meta, date });
           return Promise.resolve({ ok: true, view: 'major', date, total: 1, offset: 0, limit: 50, rows: [rowsAll[0]] });
         }
+        if (path.startsWith('/api/p/news/item')) {
+          return Promise.resolve({
+            ok: true,
+            item: rowsAll[0],
+            members: [
+              { uid: 'cls:101', source: 'cls', time: '12-11 14:30', title_show: '算力基建迎政策加码', url: 'https://example.test/news/101', is_current: true },
+              { uid: 'em:101', source: 'em', time: '12-11 14:31', title_show: '算力基建再迎政策加码', url: '', is_current: false },
+            ],
+          });
+        }
         if (path === '/data') return Promise.resolve(tl);
         return Promise.reject(new Error('unexpected ' + path));
       },
@@ -619,6 +646,16 @@ test('JSDOM 自动按需抓取：lag_collect_min > 75 时本会话仅温和触�
         if (path.startsWith('/api/p/news/list')) {
           return Promise.resolve({ ok: true, view: 'major', date: '20261211', total: 1, offset: 0, limit: 50, rows: [rowsAll[0]] });
         }
+        if (path.startsWith('/api/p/news/item')) {
+          return Promise.resolve({
+            ok: true,
+            item: rowsAll[0],
+            members: [
+              { uid: 'cls:101', source: 'cls', time: '12-11 14:30', title_show: '算力基建迎政策加码', url: 'https://example.test/news/101', is_current: true },
+              { uid: 'em:101', source: 'em', time: '12-11 14:31', title_show: '算力基建再迎政策加码', url: '', is_current: false },
+            ],
+          });
+        }
         if (path === '/data') return Promise.resolve(tl);
         return Promise.reject(new Error('unexpected GET ' + path));
       },
@@ -670,7 +707,17 @@ test('event 时间轴支持 args.eventId 预选与 data-open-concept 跳回概�
       card: { id: 'event.main', args: { tab: 'timeline', eventId: tl.events[0].id } },
       api: {
         get(path) {
-          if (path === '/data') return Promise.resolve(tl);
+          if (path.startsWith('/api/p/news/item')) {
+          return Promise.resolve({
+            ok: true,
+            item: rowsAll[0],
+            members: [
+              { uid: 'cls:101', source: 'cls', time: '12-11 14:30', title_show: '算力基建迎政策加码', url: 'https://example.test/news/101', is_current: true },
+              { uid: 'em:101', source: 'em', time: '12-11 14:31', title_show: '算力基建再迎政策加码', url: '', is_current: false },
+            ],
+          });
+        }
+        if (path === '/data') return Promise.resolve(tl);
           if (path.startsWith('/api/p/news/meta')) return Promise.resolve({ ok: true, counts: { all: 0 }, dates: [], health: {} });
           if (path.startsWith('/api/p/news/list')) return Promise.resolve({ ok: true, rows: [], total: 0 });
           return Promise.reject(new Error('unexpected ' + path));
