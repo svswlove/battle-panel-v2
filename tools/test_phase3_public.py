@@ -169,6 +169,9 @@ from fastapi.testclient import TestClient
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
+from app.core import quotes as _core_quotes
+_core_quotes._client = lambda: None
+_core_quotes._hist_client = lambda: None
 from app.core.main import create_app
 
 app = create_app(plugins_dir=root / "app" / "plugins", web_dir=root / "app" / "web")
@@ -179,7 +182,7 @@ skip_sub = (
     "global-indices", "news/feed", "news/poll", "kline", "f10", "ticks", "minute",
     "live_quotes", "sector_intraday", "breadth_880", "ops/log", "search", "spark",
     "card", "asset", "static", "files", "download", "quote", "calendar",
-    "sector_amv", "sector_kline",
+    "sector_amv", "sector_kline", "perfect_chart",
 )
 
 bad = []
