@@ -154,11 +154,17 @@ export function paintHelperLines(ctx, opts) {
 
   const placed = [];
   all.forEach((sp) => {
-    const yCss = o.priceToY(sp.price);
-    if (yCss == null || !Number.isFinite(yCss) || yCss < yMin || yCss > yMax) return;
+    const rawY = o.priceToY(sp.price);
+    if (rawY == null || !Number.isFinite(rawY)) return;
+    let yCss = rawY, clamped = '';
+    if (rawY < yMin || rawY > yMax) {
+      if (sp.kind !== 'preview') return;
+      clamped = rawY < yMin ? 'top' : 'bottom';
+      yCss = clamped === 'top' ? Math.min(yMax, yMin + 8) : Math.max(yMin, yMax - 8);
+    }
     const isHot = sp.kind === 'preview' || (o.hoverId && sp.id === o.hoverId) || !!sp.raw.highlight;
     const skipPill = sp.skipPill || (!sp.locked && o.hideCostPill && sp.kind === 'cost' && !sp.raw.forcePill);
-    placed.push({ spec: sp, y: yCss, isHot, skipPill, pillBox: null, _pIdx: placed.length });
+    placed.push({ spec: sp, y: yCss, rawY, clamped, isHot, skipPill, pillBox: null, _pIdx: placed.length });
   });
   if (!placed.length) return [];
 
@@ -190,8 +196,8 @@ export function paintHelperLines(ctx, opts) {
   ctx.textAlign = 'right';
 
   stacked.forEach((stIt) => {
-    const { spec, drawY, isHot } = stIt;
-    const txt = spec.pillText;
+    const { spec, drawY, isHot, clamped } = stIt;
+    const txt = clamped === 'top' ? ('▲ ' + spec.pillText) : (clamped === 'bottom' ? ('▼ ' + spec.pillText) : spec.pillText);
     const tw = ctx.measureText ? ctx.measureText(txt).width : txt.length * 6.2 * hr;
     const padX = Math.round(5 * hr);
     const pw = Math.round(tw + padX * 2);

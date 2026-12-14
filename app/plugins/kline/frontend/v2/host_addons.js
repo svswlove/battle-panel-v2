@@ -153,8 +153,8 @@ export function createLatestRunner(taskFn) {
 
 /** 挂载右侧 5 抽屉（传入 customDrawer 时返回空桩，跳过全部轮询定时器）。 */
 export function mountRightDrawers(opts) {
-  const { chrome, store, dataCache, customDrawerCfg, openSectorChip, handlePickOrder, setPreviewAll, onOrderPreview, onOrderClearPreview, onOrderData } = opts || {};
-  const stub = { refresh: () => Promise.resolve(), prefill: () => {}, setExternalPrice: () => {}, setBoards: () => {}, setLiveQuote: () => {}, unmount: () => {} };
+  const { chrome, store, dataCache, customDrawerCfg, openSectorChip, handlePickOrder, setPreviewAll, onOrderPreview, onOrderClearPreview, onOrderData, getLastPrice } = opts || {};
+  const stub = { refresh: () => Promise.resolve(), prefill: () => {}, setExternalPrice: () => {}, setBoards: () => {}, setLiveQuote: () => {}, getOrderHeaders: () => ({}), syncFallbackPrice: () => false, resetTempLedger: () => {}, unmount: () => {} };
   if (customDrawerCfg) return { overview: stub, quote: stub, score: stub, f10: stub, order: stub };
   return {
     overview: mountOverviewPanel(chrome.els.panels.overview, store, dataCache, { onOpenSector: openSectorChip, onSwitchTab: (tab) => store.setRightDrawerTab(tab) }),
@@ -165,6 +165,7 @@ export function mountRightDrawers(opts) {
       onPreviewPrice: onOrderPreview || setPreviewAll,
       onClearPreview: onOrderClearPreview || (() => setPreviewAll(null, null, '')),
       onToast: (m, k) => chrome.showToast(m, k), onDataChanged: (ctx) => onOrderData?.(ctx),
+      getLastPrice,
     }),
   };
 }

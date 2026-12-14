@@ -206,8 +206,10 @@ export function createHelperLineDragController(deps) {
     if (!f) return Promise.reject(new Error('fetch unavailable'));
     return f(url, opt);
   };
-  async function postJson(url, body) {
-    const res = await fetchFn(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const orderHeaders = () => (typeof d.getOrderHeaders === 'function' ? (d.getOrderHeaders() || {}) : {});
+  async function postJson(url, body, withOrderHdr) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, withOrderHdr ? orderHeaders() : {});
+    const res = await fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((data && (data.detail || data.error)) || ('HTTP ' + res.status));
     return data;
@@ -294,14 +296,14 @@ export function createHelperLineDragController(deps) {
     d.onSyncLines?.();
     let cancelled = false;
     try {
-      await postJson('/api/order/cancel', { order_id: orderId });
+      await postJson('/api/order/cancel', { order_id: orderId }, true);
       cancelled = true;
-      await postJson('/api/order/place', { code, name, side, qty, price: curPrice, order_type: 'limit', note: 'kline_line_drag' });
+      await postJson('/api/order/place', { code, name, side, qty, price: curPrice, order_type: 'limit', note: 'kline_line_drag' }, true);
       d.onToast?.(`已改挂${side === 'sell' ? '卖单' : '买单'}至 ¥${curPrice.toFixed(2)} × ${qty}股`, 'ok');
       await d.onRefreshOrders?.();
       return true;
     } catch (err) {
-      if (cancelled) await postJson('/api/order/place', { code, name, side, qty, price: origPrice, order_type: 'limit', note: 'kline_line_drag_rollback' }).catch(() => {});
+      if (cancelled) await postJson('/api/order/place', { code, name, side, qty, price: origPrice, order_type: 'limit', note: 'kline_line_drag_rollback' }, true).catch(() => {});
       d.onOptimisticOrderUpdate?.(orderId, origPrice);
       d.onSyncLines?.();
       d.onToast?.('挂单改价失败：' + (err?.message || err), 'err');
@@ -325,15 +327,15 @@ export function createHelperLineDragController(deps) {
     d.onSyncLines?.();
     let cancelled = false;
     try {
-      await postJson('/api/condition/cancel', { cond_id: condId });
+      await postJson('/api/condition/cancel', { cond_id: condId }, true);
       cancelled = true;
-      await postJson('/api/condition/add', mkBody(curPrice));
+      await postJson('/api/condition/add', mkBody(curPrice), true);
       const lbl = condType === 'take_profit' ? '止盈' : (condType === 'stop_loss' ? '止损' : '条件');
       d.onToast?.(`已调整${lbl}单至 ¥${curPrice.toFixed(2)}`, 'ok');
       await d.onRefreshOrders?.();
       return true;
     } catch (err) {
-      if (cancelled) await postJson('/api/condition/add', mkBody(origPrice)).catch(() => {});
+      if (cancelled) await postJson('/api/condition/add', mkBody(origPrice), true).catch(() => {});
       d.onOptimisticCondUpdate?.(condId, origPrice);
       d.onSyncLines?.();
       d.onToast?.('条件单改价失败：' + (err?.message || err), 'err');
@@ -397,12 +399,12 @@ export function createHelperLineDragController(deps) {
 
   async function cancelOrder(orderId) {
     if (!orderId) return false;
-    try { await postJson('/api/order/cancel', { order_id: orderId }); d.onToast?.('已撤挂单', 'ok'); await d.onRefreshOrders?.(); return true; }
+    try { await postJson('/api/order/cancel', { order_id: orderId }, true); d.onToast?.('已撤挂单', 'ok'); await d.onRefreshOrders?.(); return true; }
     catch (e) { d.onToast?.('撤单失败：' + (e?.message || e), 'err'); return false; }
   }
   async function cancelCond(condId) {
     if (!condId) return false;
-    try { await postJson('/api/condition/cancel', { cond_id: condId }); d.onToast?.('已撤条件单', 'ok'); await d.onRefreshOrders?.(); return true; }
+    try { await postJson('/api/condition/cancel', { cond_id: condId }, true); d.onToast?.('已撤条件单', 'ok'); await d.onRefreshOrders?.(); return true; }
     catch (e) { d.onToast?.('撤条件单失败：' + (e?.message || e), 'err'); return false; }
   }
 

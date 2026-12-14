@@ -101,6 +101,40 @@ const CRAFT_CSS = `
 .klv2-tpsl-pnl b.is-up{color:var(--up)}
 .klv2-tpsl-pnl b.is-down{color:var(--down)}
 .klv2-tpsl-ft{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding-top:2px}
+
+/* ------------------------- Order Drawer: Temp Ledger, Position Bar & Records */
+.klv2 .klv2-ldg-bar{display:flex;align-items:center;gap:6px;padding:4px 7px;margin-bottom:6px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.7rem}
+.klv2 .klv2-ldg-bar.is-temp{border-color:color-mix(in srgb,var(--warn) 52%,var(--line));background:color-mix(in srgb,var(--warn) 10%,var(--card2))}
+.klv2 .klv2-ldg-sel{flex:1 1 auto;min-width:0;height:22px;padding:0 6px;font-size:0.7rem}
+.klv2 .klv2-ldg-badge{flex:0 0 auto;height:20px;padding:0 6px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--warn) 55%,transparent);background:var(--warn-bg);color:var(--warn-ink);font-size:0.64rem;font-weight:600;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
+.klv2 .klv2-ldg-badge:hover{background:color-mix(in srgb,var(--warn) 26%,var(--card2))}
+.klv2 .klv2-ldg-badge:active{transform:scale(0.97)}
+.klv2 .klv2-ldg-badge:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.klv2 .klv2-ldg-new{display:flex;flex-direction:column;gap:5px;padding:6px 7px;margin-bottom:6px;border-radius:var(--radius-sm);background:var(--card2);border:1px dashed color-mix(in srgb,var(--accent) 45%,var(--line))}
+.klv2 .klv2-ldg-new-row{display:flex;align-items:center;gap:5px}
+
+.klv2 .klv2-posbar{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}
+.klv2 .klv2-posbar-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:0.68rem;color:var(--dim);font-variant-numeric:tabular-nums}
+.klv2 .klv2-pos-it{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.klv2 .klv2-pos-it b{color:var(--fg-strong);font-family:var(--font-num);font-weight:600}
+.klv2 .klv2-pos-dot{display:inline-block;width:7px;height:7px;border-radius:2px;flex:0 0 auto}
+.klv2 .klv2-pos-dot.is-held{background:var(--accent-solid)}
+.klv2 .klv2-pos-dot.is-pend{background:repeating-linear-gradient(135deg,var(--warn-solid) 0 3px,color-mix(in srgb,var(--warn-solid) 36%,var(--card2)) 3px 6px)}
+.klv2 .klv2-pos-dot.is-avail{background:color-mix(in srgb,var(--cyan-300) 38%,var(--card3));border:1px solid color-mix(in srgb,var(--cyan-300) 50%,var(--line))}
+.klv2 .klv2-posbar-track{display:flex;width:100%;height:7px;border-radius:var(--radius-pill);background:var(--card3);border:1px solid var(--line-soft);overflow:hidden}
+.klv2 .klv2-posbar-seg{height:100%;min-width:0;flex:0 0 auto;transition:width var(--fx-base) var(--ease-out)}
+.klv2 .klv2-posbar-seg.is-held{background:var(--accent-solid)}
+.klv2 .klv2-posbar-seg.is-pend{background:repeating-linear-gradient(135deg,var(--warn-solid) 0 3px,color-mix(in srgb,var(--warn-solid) 36%,var(--card2)) 3px 6px)}
+.klv2 .klv2-posbar-seg.is-avail{background:color-mix(in srgb,var(--cyan-300) 38%,var(--card3))}
+
+.klv2 .klv2-ord-recent{margin-top:2px;padding-top:6px;border-top:1px solid var(--line-soft)}
+.klv2 .klv2-ord-row.is-pend{background:color-mix(in srgb,var(--warn) 8%,var(--card2));border-radius:var(--radius-sm);padding-left:4px;padding-right:4px}
+.klv2 .klv2-ord-stk{border:0;background:transparent;padding:0 2px;color:var(--fg-strong);font-family:inherit;font-size:0.7rem;font-weight:600;cursor:pointer;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;transition:color var(--fx-fast) var(--ease-standard)}
+.klv2 .klv2-ord-stk:hover{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.klv2 .klv2-ord-stk:active{transform:scale(0.98)}
+.klv2 .klv2-ord-stk:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:var(--radius-sm)}
+html[data-userfx="off"] .klv2 .klv2-posbar-seg{transition:none}
+@media (prefers-reduced-motion:reduce){.klv2 .klv2-posbar-seg{transition:none}}
 `;
 
 export const CRAFT_V2_CSS = CRAFT_CSS;

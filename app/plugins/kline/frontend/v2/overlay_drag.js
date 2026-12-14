@@ -51,8 +51,9 @@ export function computeDockTop(lineY, cardH, paneH, gap = 18) {
   const above = Math.round(y - ch - g);
   return above >= 8 ? Math.min(h - ch - 8, above) : Math.max(8, Math.min(h - ch - 8, (h - y >= y) ? below : above));
 }
-async function postJson(url, body) {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+async function postJson(url, body, extraHeaders) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, extraHeaders || {});
+  const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data && (data.detail || data.error)) || ('HTTP ' + res.status));
   return data;
@@ -94,12 +95,14 @@ export function createOverlayDragController(deps) {
   const currentCode = () => String(d.getState?.()?.code || '').trim().toUpperCase();
   const currentName = () => String(d.getState?.()?.name || '');
 
+  const orderHeaders = () => (typeof d.getOrderHeaders === 'function' ? (d.getOrderHeaders() || {}) : {});
   const rightOffOf = (paneKey, chart) => computeRightEdgeOffset(paneKey, chart?.getRightAxisWidth?.());
-  const placeStrip = (el, paneKey, paneEl, chart, price, toneCls, dragging) => {
+  const placeStrip = (el, paneKey, paneEl, chart, price, toneCls, dragging, clampEdge = false) => {
     if (!el) return null;
-    const y = yOf(chart, price), h = paneHeight(paneEl), rOff = rightOffOf(paneKey, chart);
+    const rawY = yOf(chart, price), h = paneHeight(paneEl), rOff = rightOffOf(paneKey, chart);
+    const y = (rawY != null && clampEdge) ? Math.max(12, Math.min(Math.max(12, h - 12), rawY)) : rawY;
     el.className = 'klv2-drag-strip' + (toneCls ? ' ' + toneCls : '') + (dragging ? ' is-dragging' : '');
-    el.hidden = y == null || y < 4 || y > h - 4;
+    el.hidden = y == null || (!clampEdge && (y < 4 || y > h - 4));
     el.style.right = Math.max(0, rOff - 4) + 'px';
     if (y != null) el.style.top = Math.round(y) + 'px';
     return { y, h, rOff };
@@ -110,7 +113,7 @@ export function createOverlayDragController(deps) {
       const res = await d.onSubmitCondOrder({ code, name: currentName(), type, trigger_price: triggerPrice, qty, cost_price: cp || null, est_pnl: m.pnl, est_pct: m.pct });
       return !(res === false || (res && res.ok === false));
     }
-    await postJson('/api/condition/add', { code, name: currentName(), type, qty, trigger_price: triggerPrice, order_type: 'market', confirm_count: 1, note });
+    await postJson('/api/condition/add', { code, name: currentName(), type, qty, trigger_price: triggerPrice, order_type: 'market', confirm_count: 1, note }, orderHeaders());
     return true;
   };
   const isFrozenEl = (el, hovered) => {
@@ -162,7 +165,7 @@ export function createOverlayDragController(deps) {
         };
         info.el.appendChild(strip); linked.strips[k] = strip;
       }
-      placeStrip(strip, k, info.el, info.chart, linked.price, tone, linked.dragging);
+      placeStrip(strip, k, info.el, info.chart, linked.price, tone, linked.dragging, true);
     });
   }
   function syncLinkedPreview(info) {
@@ -280,7 +283,7 @@ export function createOverlayDragController(deps) {
         if (typeof d.onSubmitOrder === 'function') {
           const res = await d.onSubmitOrder({ code, name: currentName(), side: cur.side, price: cur.price, qty, order_type: 'limit' });
           if (res === false || (res && res.ok === false)) return;
-        } else await postJson('/api/order/place', { code, name: currentName(), side: cur.side, qty, price: cur.price, order_type: 'limit', note: 'kline_drag' });
+        } else await postJson('/api/order/place', { code, name: currentName(), side: cur.side, qty, price: cur.price, order_type: 'limit', note: 'kline_drag' }, orderHeaders());
         d.onToast?.(`已挂${cur.side === 'sell' ? '卖单' : '买单'} ¥${cur.price.toFixed(2)} × ${qty}股`, 'ok');
         closeAdjust(); d.onOrderSubmitted?.();
       } else if (cur.mode === 'cond') {

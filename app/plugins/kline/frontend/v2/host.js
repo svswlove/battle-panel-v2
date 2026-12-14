@@ -150,7 +150,7 @@ export function createKlineHost(store, dataCache, opts) {
       lastIntraPayload = hitDay; intradayChart.setData(hitDay, { multiTape: tape.sliceForAnchor(code, anchor8), showAuction: !isGlobalIndex(code), keepDayCount: true });
       const s1 = buildIntradayVolSeries(hitDay);
       if (s1.lastIdx >= 0) { chrome.updateQuote(s1.lastClose, s1.lastPct); lastDefaultIntra = { inAuction: false, slotIdx: s1.lastIdx, time: s1.slots[s1.lastIdx], date: s1.date, price: s1.lastClose, pct: s1.lastPct, avg: s1.avg[s1.lastIdx] != null && s1.pre > 0 ? s1.pre * (1 + s1.avg[s1.lastIdx] / 100) : null, cumAmt: s1.lastCumAmt }; }
-      syncIntraHudAndFoot();
+      syncIntraHudAndFoot(); drawers?.order?.syncFallbackPrice?.();
     }
     kickPrefetch(code, anchor8);
   }
@@ -237,7 +237,7 @@ export function createKlineHost(store, dataCache, opts) {
   doc.addEventListener('keydown', onKeyDown, true); cleanups.push(() => doc.removeEventListener('keydown', onKeyDown, true));
 
   // 3. Sub-controllers
-  const refreshOrderCtx = () => { if (customDrawerCfg) { syncExtraLines(); return Promise.resolve(); } const s = stNow(); if ((s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'order') return drawers?.order?.refresh?.(true); return typeof fetch === 'function' ? fetch('/api/order/list', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (!destroyed && j) { lastOrderCtx = { orders: j.orders || [], conditions: j.conditions || [], account: j.account || null }; syncExtraLines(); } }).catch(() => {}) : Promise.resolve(); }, onHelperDown = (pane, ev, hit) => (!hit || hit.locked ? false : (hit.kind === 'cost' ? (overlayDrag?.beginCostDragFromLine?.(pane, ev) || false) : (helperDrag?.beginLineDrag?.(pane, ev, hit) || false)));
+  const refreshOrderCtx = () => { if (customDrawerCfg) { syncExtraLines(); return Promise.resolve(); } const s = stNow(); if ((s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'order') return drawers?.order?.refresh?.(true); return typeof fetch === 'function' ? fetch('/api/order/list', { cache: 'no-store', headers: drawers?.order?.getOrderHeaders?.() || {} }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (!destroyed && j) { lastOrderCtx = { orders: j.orders || [], conditions: j.conditions || [], account: j.account || null }; syncExtraLines(); } }).catch(() => {}) : Promise.resolve(); }, onHelperDown = (pane, ev, hit) => (!hit || hit.locked ? false : (hit.kind === 'cost' ? (overlayDrag?.beginCostDragFromLine?.(pane, ev) || false) : (helperDrag?.beginLineDrag?.(pane, ev, hit) || false)));
   indPanel = createIndPanel(store, dataCache, { onResetTugPos: () => { candleChart.resetTugPos?.(); chrome.showToast('已重置多空拔河微条位置', 'ok'); } });
   overlays = createOverlayController(store, dataCache, {
     onToast: (m, k) => chrome.showToast(m, k), onWatchChange: (on) => chrome.setWatchActive(on),
@@ -317,7 +317,7 @@ export function createKlineHost(store, dataCache, opts) {
   addons = createHostAddons({ store, chrome, candleChart, overlays, dataCache, onSyncExtraLines: syncExtraLines, initialBlindMask: blindMaskOn, skipRemoteAddons: !!customDrawerCfg });
   overlayDrag = createOverlayDragController({
     doc, embedded, isActive: keyPolicy?.isActive, isCostLocked: isPrimaryCostLocked, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart,
-    getState: stNow, getLastPrice: getLastPriceNow, getAvailCash: () => lastOrderCtx?.account?.available_cash || 0,
+    getState: stNow, getLastPrice: getLastPriceNow, getAvailCash: () => lastOrderCtx?.account?.available_cash || 0, getOrderHeaders: () => drawers?.order?.getOrderHeaders?.() || {},
     onBeforeOpen: () => { helperDrag?.cancel?.(); overlays?.closeMenus?.({ keepPreview: true }); }, onPreviewLine: setPreviewAll, onClearPreview: () => setPreviewAll(null, null, ''),
     onLinkedPriceChange: (px) => { if (!customDrawerCfg) drawers?.order?.setExternalPrice?.(px); },
     onCostHoverChange: (on) => { const cid = on ? primaryCostIdOf(stNow()) : null; candleChart.setHelperHover(cid); intradayChart.setHelperHover(cid); },
@@ -325,13 +325,13 @@ export function createKlineHost(store, dataCache, opts) {
     onSubmitAlert: cfg.onSubmitAlert || null, onToast: (m, k) => chrome.showToast(m, k),
     onOrderSubmitted: () => refreshOrderCtx(), onCostTagContextMenu: (ev, pane, ci) => { const cid = primaryCostIdOf(stNow()), lb = (ci.label || '成本') + ' ' + Number(ci.price).toFixed(2); overlays.openContextMenu(ev, { price: ci.price, pane, hitLine: { id: cid, kind: 'cost', price: ci.price, cleanLabel: lb, pillText: lb, inPill: true, raw: { id: cid, kind: 'cost', price: ci.price, label: lb } } }); },
   });
-  helperDrag = createHelperLineDragController({ doc, embedded, isActive: keyPolicy?.isActive, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart, getState: stNow, getLastPrice: getLastPriceNow, getAlerts: () => lastAlerts, onBeforeDrag: () => { overlays?.closeMenus?.(); overlayDrag?.cancelAll?.(); }, onPreviewLine: setPreviewAll, onClearPreview: () => { if (!overlayDrag?.restoreLinkedPreview?.()) setPreviewAll(null, null, ''); }, onSyncLines: syncExtraLines, onOptimisticAlertUpdate: (dpId, patch) => overlays?.updateAlertLocal?.(dpId, patch), onOptimisticOrderUpdate: (oid, px) => { (lastOrderCtx?.orders || []).forEach((o) => { if (o.paper_order_id === oid) o.limit_price = px; }); }, onOptimisticCondUpdate: (cid, px) => { (lastOrderCtx?.conditions || []).forEach((c) => { if (c.cond_id === cid && c.trigger) c.trigger.price = px; }); }, onReloadAlerts: (c) => overlays?.loadAlerts?.(c), onRefreshOrders: refreshOrderCtx, onToast: (m, k) => chrome.showToast(m, k) });
+  helperDrag = createHelperLineDragController({ doc, embedded, isActive: keyPolicy?.isActive, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart, getState: stNow, getLastPrice: getLastPriceNow, getOrderHeaders: () => drawers?.order?.getOrderHeaders?.() || {}, getAlerts: () => lastAlerts, onBeforeDrag: () => { overlays?.closeMenus?.(); overlayDrag?.cancelAll?.(); }, onPreviewLine: setPreviewAll, onClearPreview: () => { if (!overlayDrag?.restoreLinkedPreview?.()) setPreviewAll(null, null, ''); }, onSyncLines: syncExtraLines, onOptimisticAlertUpdate: (dpId, patch) => overlays?.updateAlertLocal?.(dpId, patch), onOptimisticOrderUpdate: (oid, px) => { (lastOrderCtx?.orders || []).forEach((o) => { if (o.paper_order_id === oid) o.limit_price = px; }); }, onOptimisticCondUpdate: (cid, px) => { (lastOrderCtx?.conditions || []).forEach((c) => { if (c.cond_id === cid && c.trigger) c.trigger.price = px; }); }, onReloadAlerts: (c) => overlays?.loadAlerts?.(c), onRefreshOrders: refreshOrderCtx, onToast: (m, k) => chrome.showToast(m, k) });
   compareView = createCompareView(chrome.els.comparePane, store, dataCache, {
     onSelectStock: (code, name, sortedList) => { store.setViewMode('single'); store.switchStock(code, name, { list: sortedList }); },
     onPeriodChange: (cp) => { if (stNow().viewMode === 'compare') syncCompareHeaderPeriod(cp); },
     onToast: (m, k) => chrome.showToast(m, k), onProgress: (b) => chrome.setBusy(b, false),
   });
-  drawers = mountRightDrawers({ chrome, store, dataCache, customDrawerCfg, openSectorChip, handlePickOrder, setPreviewAll, onOrderPreview: (p, side, lbl) => { setPreviewAll(p, side, lbl); overlayDrag?.syncLinkedPreview?.(p > 0 ? { price: p, side, label: lbl } : null); }, onOrderClearPreview: () => { overlayDrag?.clearLinkedPreview?.(false); setPreviewAll(null, null, ''); }, onOrderData: (ctx) => { lastOrderCtx = ctx; syncExtraLines(); } });
+  drawers = mountRightDrawers({ chrome, store, dataCache, customDrawerCfg, openSectorChip, handlePickOrder, setPreviewAll, getLastPrice: getLastPriceNow, onOrderPreview: (p, side, lbl) => { setPreviewAll(p, side, lbl); overlayDrag?.syncLinkedPreview?.(p > 0 ? { price: p, side, label: lbl } : null); }, onOrderClearPreview: () => { overlayDrag?.clearLinkedPreview?.(false); setPreviewAll(null, null, ''); }, onOrderData: (ctx) => { lastOrderCtx = ctx; syncExtraLines(); } });
   splitCtl = bindSplitLayout({ chrome, stNow, keepSplitDrawer }); cleanups.push(() => splitCtl.cleanup()); overlays.mount(chrome.els.stage);
 
   // 5. Zero-Lag Data Pipeline
@@ -357,7 +357,7 @@ export function createKlineHost(store, dataCache, opts) {
       if (st.viewMode === 'single') chrome.updateQuote(last.close, pct);
       drawers.overview.setLiveQuote(code, { last: last.close, change_pct: pct, pre_close: prev ? prev.close : null, turnover: last.turnover });
       lastDefaultCandle = { bar: last, prev, ind: candleChart.getIndicatorsAt(kd.length - 1) || { yellow: last.yellow, white: last.white } };
-      addons.onCandleData(kd, lastDefaultCandle.ind); chrome.renderCandleHud(last, prev, lastDefaultCandle.ind, st.settings); updateCandleFootNote(data.notice);
+      addons.onCandleData(kd, lastDefaultCandle.ind); chrome.renderCandleHud(last, prev, lastDefaultCandle.ind, st.settings); updateCandleFootNote(data.notice); drawers?.order?.syncFallbackPrice?.();
     }
   }
   function loadCandleOverlays(code, period, seq) {
@@ -400,7 +400,7 @@ export function createKlineHost(store, dataCache, opts) {
       chrome.updateQuote(ser.lastClose, ser.lastPct); drawers.overview.setLiveQuote(code, { last: ser.lastClose, change_pct: ser.lastPct, pre_close: ser.pre });
       lastDefaultIntra = { inAuction: false, slotIdx: ser.lastIdx, time: ser.slots[ser.lastIdx], date: ser.date, price: ser.lastClose, pct: ser.lastPct, avg: ser.avg[ser.lastIdx] != null && ser.pre > 0 ? ser.pre * (1 + ser.avg[ser.lastIdx] / 100) : null, cumAmt: ser.lastCumAmt };
     }
-    syncIntraHudAndFoot();
+    syncIntraHudAndFoot(); drawers?.order?.syncFallbackPrice?.();
     if (!isTiIndex(code) && !isPreOpen && !isSoft && dataCache?.getVolBaseline) {
       dataCache.getVolBaseline(code, normD8(data.date || st.intradayDate || ''), st.volDiffBase, { historical: !!st.intradayDate, scope: 'main_base' }).then((base) => {
         if (destroyed || seq !== loadSeq || stNow().code !== code) return;
@@ -471,7 +471,7 @@ export function createKlineHost(store, dataCache, opts) {
             const curA = stNow().intradayDate || lastIntraPayload?.date || '';
             tape.mergeTape(code, md, { end: anchor || undefined, askDays: 10 }); syncTapeToChart(code, curA); kickPrefetch(code, curA);
             if (pendingWheelDays > 1) { const t = Math.min(pendingWheelDays, intradayChart.getMaxDays()); pendingWheelDays = 0; if (t > 1) intradayChart.setDayCount(t); }
-            syncIntraHudAndFoot();
+            syncIntraHudAndFoot(); drawers?.order?.syncFallbackPrice?.();
           }).catch(() => {});
           else if (sl) { intradayChart.setMultiTape(sl); kickPrefetch(code, anchor || lastIntraPayload?.date || ''); }
           if (!blindMaskOn && (!showCandle || cPeriod !== 'd')) tape.ensureCal(code, lastIntraPayload?.date);
@@ -563,7 +563,7 @@ export function createKlineHost(store, dataCache, opts) {
   function close() {
     cancelResize(); if (repeatTimer) { clearTimeout(repeatTimer); repeatTimer = 0; } if (dayStepTimer) { clearTimeout(dayStepTimer); dayStepTimer = 0; } if (prefetchTimer) { clearTimeout(prefetchTimer); prefetchTimer = 0; }
     repeatCoalescing = false; stepInFlight = false; lastStepTs = 0; stopLive(); ['main', 'main_multi', 'prefetch_multi', 'step_multi', 'main_cal', 'main_base', 'main_aux', 'vol_profile', 'more'].forEach((s) => dataCache.abortScope(s));
-    chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); helperDrag.cancel(); overlayDrag.cancelAll(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
+    chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); helperDrag.cancel(); overlayDrag.cancelAll(); drawers?.order?.resetTempLedger?.(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
     if (cmpMounted) { cmpMounted = false; lastCmpListKey = ''; compareView.unmount(); }
     store.close(); if (!embedded) { chrome.root.style.display = 'none'; win?.__v2Overlay?.pop?.('kline'); }
   }
