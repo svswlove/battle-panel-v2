@@ -4,7 +4,7 @@ import {
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, stratKeyOfGroup,
 } from './cells.js';
 
-export const STOCK_CARD_H = 196;
+export const STOCK_CARD_H = 216;
 export const ETF_CARD_H = 196;
 export const CARD_GAP = 12;
 export const CARD_BUFFER_ROWS = 2;

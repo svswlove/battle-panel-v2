@@ -26,7 +26,7 @@ export const CARDS_CSS = [
   '.sel-tablewrap.is-card-view .sel-vp{max-height:64vh;min-height:240px;padding:2px}',
   /* 响应式 3–4 列玻璃 Bento 网格 */
   '.sel-cgrid{display:grid;grid-template-columns:repeat(var(--sel-cols,3),minmax(0,1fr));gap:12px;padding:2px}',
-  '.sel-bcard.pv-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:7px;height:196px;padding:12px 14px;border-radius:var(--radius-md);background-color:var(--card);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-card),var(--card-hairline);cursor:pointer;min-width:0;overflow:hidden;transition:transform var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}',
+  '.sel-bcard.pv-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:7px;height:216px;padding:12px 14px;border-radius:var(--radius-md);background-color:var(--card);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-card),var(--card-hairline);cursor:pointer;min-width:0;overflow:hidden;transition:transform var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}',
   '.sel-bcard.pv-card.is-etf{height:196px;gap:8px}',
   '.sel-bcard.pv-card:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 48%,var(--border-color))}',
   '.sel-bcard.pv-card.is-gS{border-color:color-mix(in srgb,var(--up) 36%,var(--border-color))}',
@@ -56,8 +56,8 @@ export const CARDS_CSS = [
   '.sel-bc-p5wrap [data-k="pct_5m"]{font-weight:600}',
   /* 卡片中段 */
   '.sel-bc-mid{display:flex;flex-direction:column;gap:5px;flex:1 1 auto;min-height:0;overflow:hidden}',
-  '.sel-bc-sec{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:0.71rem}',
-  '.sel-bc-score{display:flex;align-items:center;gap:7px;min-width:0}',
+  '.sel-bc-sec{display:flex;flex-direction:column;gap:2px;min-width:0;flex:0 0 auto;font-size:0.71rem}',
+  '.sel-bc-score{display:flex;align-items:center;gap:7px;min-width:0;flex:0 0 auto}',
   '.sel-score-lbl{font-size:0.64rem;color:var(--dim);flex:0 0 auto;white-space:nowrap}',
   '.sel-score-track{flex:1 1 auto;height:5px;border-radius:var(--radius-pill);background:var(--card3);border:1px solid var(--line-soft);overflow:hidden;min-width:48px}',
   '.sel-score-fill{height:100%;border-radius:var(--radius-pill);background:var(--accent-solid);transition:width var(--fx-base) var(--ease-out)}',
@@ -67,7 +67,7 @@ export const CARDS_CSS = [
   '.sel-score-fill.g-C{background:var(--dim)}',
   '.sel-score-fill.g-D{background:var(--down-solid)}',
   '.sel-score-num{font-family:var(--font-num);font-size:0.72rem;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums;flex:0 0 auto}',
-  '.sel-bcard-reasons{min-width:0;overflow:hidden;min-height:20px;display:flex;align-items:center}',
+  '.sel-bcard-reasons{min-width:0;overflow:hidden;min-height:20px;flex:0 0 auto;display:flex;align-items:center}',
   '.sel-bcard-reasons .sel-hints{width:100%}',
   /* 卡片底栏 */
   '.sel-bc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--line-soft);min-width:0}',

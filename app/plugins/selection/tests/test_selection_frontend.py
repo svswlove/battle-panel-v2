@@ -779,3 +779,6 @@ def test_selection_cards_no_duplicate_why_and_suppress_hover() -> None:
     hover_src = (PLUGIN_DIR.parents[1] / "web" / "shell_hover_card.js").read_text(encoding="utf-8")
     assert "data-no-hover-card" in hover_src
     assert len(hover_src.splitlines()) <= 600
+    m = re.search(r"export const STOCK_CARD_H\s*=\s*(\d+);", cards_src)
+    assert m and int(m.group(1)) >= 214, "股票卡高度须 >= 214px 以避免双行板块+要点标签被裁切"
+    assert "height:216px" in css_src, "卡片样式 height 须与 STOCK_CARD_H 同步"
