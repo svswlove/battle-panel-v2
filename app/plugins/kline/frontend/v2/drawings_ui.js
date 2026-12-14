@@ -21,12 +21,13 @@ const svg = (body) => '<svg class="klv2-dsvg" viewBox="0 0 16 16" fill="none" st
 
 export const DRAW_TOOL_SVGS = Object.freeze({
   'trend-line': svg('<line x1="3" y1="13" x2="13" y2="3"/><circle cx="3" cy="13" r="1.4" fill="currentColor"/><circle cx="13" cy="3" r="1.4" fill="currentColor"/>'),
+  arrow: svg('<line x1="2.8" y1="13.2" x2="11.2" y2="4.8"/><polygon points="13.8,2.2 8.8,3.6 12.4,7.2" fill="currentColor" stroke="none"/>'),
   hsegment: svg('<line x1="2.5" y1="8" x2="13.5" y2="8"/><circle cx="3" cy="8" r="1.3" fill="currentColor"/><circle cx="13" cy="8" r="1.3" fill="currentColor"/>'),
-  'horizontal-ray': svg('<line x1="3.5" y1="8" x2="14" y2="8" stroke-dasharray="2.5 2"/><circle cx="3.5" cy="8" r="1.6" fill="currentColor"/><polyline points="11.5,5.5 14,8 11.5,10.5"/>'),
-  ray: svg('<line x1="3" y1="13" x2="13.5" y2="2.5"/><circle cx="3" cy="13" r="1.4" fill="currentColor"/><polyline points="9.5,2.5 13.5,2.5 13.5,6.5"/>'),
+  'horizontal-ray': svg('<line x1="3" y1="8" x2="9.2" y2="8"/><line x1="9.2" y1="8" x2="14" y2="8" stroke-dasharray="2.1 2"/><circle cx="3" cy="8" r="1.6" fill="currentColor"/>'),
+  ray: svg('<line x1="3" y1="13" x2="8.4" y2="7.6"/><line x1="8.4" y1="7.6" x2="14" y2="2" stroke-dasharray="2.1 2"/><circle cx="3" cy="13" r="1.4" fill="currentColor"/><circle cx="8.4" cy="7.6" r="1.2" fill="currentColor"/>'),
   'parallel-channel': svg('<line x1="2" y1="10.5" x2="11.5" y2="3"/><line x1="4.5" y1="13" x2="14" y2="5.5"/><line x1="3.2" y1="11.8" x2="12.8" y2="4.2" stroke-dasharray="2 2" opacity="0.65"/>'),
   rectangle: svg('<rect x="2.5" y="4" width="11" height="8" rx="1.2"/><circle cx="2.5" cy="4" r="1.1" fill="currentColor"/><circle cx="13.5" cy="12" r="1.1" fill="currentColor"/>'),
-  'pct-line': svg('<line x1="2.5" y1="3" x2="13.5" y2="3"/><line x1="2.5" y1="6.8" x2="13.5" y2="6.8" stroke-dasharray="2 1.8" opacity="0.7"/><line x1="2.5" y1="10" x2="13.5" y2="10" stroke-dasharray="2 1.8" opacity="0.7"/><line x1="2.5" y1="13" x2="13.5" y2="13"/>'),
+  'pct-line': svg('<line x1="2.5" y1="3" x2="13.5" y2="3" stroke-dasharray="2.2 1.6"/><line x1="2.5" y1="6.8" x2="13.5" y2="6.8" stroke-dasharray="2 1.8" opacity="0.78"/><line x1="2.5" y1="10" x2="13.5" y2="10" stroke-dasharray="2 1.8" opacity="0.78"/><line x1="2.5" y1="13" x2="13.5" y2="13" stroke-dasharray="2.2 1.6"/>'),
   'trend-angle': svg('<polyline points="2.5,12.5 8,3.5 13.5,12.5"/><line x1="8" y1="3.5" x2="8" y2="13" stroke-dasharray="1.8 1.8" opacity="0.55"/><circle cx="8" cy="3.5" r="1.3" fill="currentColor"/>'),
   text: svg('<path d="M3.5 4h9M8 4v8.5M6 12.5h4"/>'),
   'fixed-range-volume-profile': svg('<line x1="3" y1="2.5" x2="3" y2="13.5"/><line x1="3" y1="4.5" x2="8.5" y2="4.5" stroke-width="2"/><line x1="3" y1="8" x2="13.5" y2="8" stroke-width="2"/><line x1="3" y1="11.5" x2="10.5" y2="11.5" stroke-width="2"/>'),
@@ -58,6 +59,45 @@ export function buildFibLevels(preset, pal, baseColor) {
     [0, P.dim || main], [0.236, P.cyan || main], [0.382, P.warn || main],
     [0.5, main], [0.618, P.warn || main], [0.786, P.cyan || main], [1, P.dim || main],
   ].map(([coeff, color]) => ({ coeff, color, visible: true }));
+}
+
+/** 百分比 / 黄金分割线统一默认与预览样式（默认百分比刻度、虚线、起点 0% → 终点 100%）。 */
+export function pctLineStyle(pf, pal) {
+  const P = pal || {};
+  const f = pf || {};
+  const pctPreset = f.pctPreset === 'fib' ? 'fib' : 'pct';
+  const color = f.color || P.accent;
+  const lineWidth = Number(f.lineWidth || f.width || 1.2);
+  const reverse = f.reverse !== undefined ? !!f.reverse : true;
+  return {
+    pctPreset,
+    style: {
+      color, width: lineWidth, lineWidth,
+      lineStyle: f.lineStyle || 'dashed',
+      reverse,
+      levels: buildFibLevels(pctPreset, P, color),
+      labelFontSize: 11,
+      fibTrendLine: { visible: true, color: P.dim || color, width: 1, style: 'dotted' },
+      fibLevelsAsPercents: true,
+      showCoeffs: true, showPrices: true,
+      fillBackground: f.fillBackground !== false,
+      transparency: f.transparency != null ? Number(f.transparency) : 90,
+      extendLeft: !!f.extendLeft, extendRight: !!f.extendRight,
+    },
+  };
+}
+
+/** 箭头线段统一默认与预览样式（末端单向箭头，不无限延伸）。 */
+export function arrowLineStyle(pf, pal) {
+  const P = pal || {};
+  const f = pf || {};
+  const lineWidth = Number(f.lineWidth || f.width || 1.8);
+  return {
+    color: f.color || P.accent, width: lineWidth, lineWidth,
+    lineStyle: f.lineStyle || 'solid',
+    leftEnd: 0, rightEnd: 1, extendLeft: false, extendRight: false,
+    showStats: !!f.showStats, showPriceRange: true, showPercentPriceRange: true, showBarsRange: true,
+  };
 }
 
 /** 区间成交量高质感默认配置（琥珀金 POC + 柔和虚线 VAH/VAL）。 */
@@ -270,18 +310,19 @@ export function openDrawingPopover(ctx) {
     body = '<div class="klv2-pop-sec">颜色</div>' + sw(SW_DRAW, st.color || P.accent, 'c');
     if (kind !== 'text') {
       body += '<div class="klv2-pop-row"><span>线宽</span>' + seg([[1, '1'], [1.5, '1.5'], [2, '2'], [3, '3']], Number(st.lineWidth || st.width || 1.5), 'w') + '</div>'
-        + '<div class="klv2-pop-row"><span>线型</span>' + seg([['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']], st.lineStyle || 'solid', 'ls') + '</div>';
+        + '<div class="klv2-pop-row"><span>线型</span>' + seg([['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']], st.lineStyle || (kind === 'fib-retracement' ? 'dashed' : 'solid'), 'ls') + '</div>';
     }
-    if (EXT_KINDS[kind] || kind === 'trend-line' || kind === 'ray') {
+    if (EXT_KINDS[kind] || kind === 'trend-line' || kind === 'ray' || kind === 'arrow') {
       const extBtns = [];
       if (EXT_KINDS[kind]) { extBtns.push(tog('extl', '← 左延', !!st.extendLeft)); extBtns.push(tog('extr', '右延 →', !!st.extendRight)); }
-      if ((kind === 'trend-line' || kind === 'ray') && !gid) extBtns.push(tog('stats', '涨跌标', !!st.showStats));
+      if ((kind === 'trend-line' || kind === 'ray' || kind === 'arrow') && !gid) extBtns.push(tog('stats', '涨跌标', !!st.showStats));
       if (extBtns.length) body += '<div class="klv2-pop-row"><span>延伸与标注</span><div style="display:flex;gap:4px">' + extBtns.join('') + '</div></div>';
     }
     if (kind === 'fib-retracement') {
-      const preset = cur.pctPreset || prefOf('pct-line').pctPreset || 'fib';
-      body += '<div class="klv2-pop-row"><span>刻度</span>' + seg([['fib', '黄金分割'], ['pct', '百分比']], preset, 'fibp') + '</div>'
-        + '<div class="klv2-pop-row"><span>区间</span><div style="display:flex;gap:4px">' + tog('rev', '⇅ 反转', !!st.reverse) + tog('fibbg', '淡底色', st.fillBackground !== false) + '</div></div>';
+      const preset = cur.pctPreset || prefOf('pct-line').pctPreset || 'pct';
+      const isZeroStart = st.reverse !== false;
+      body += '<div class="klv2-pop-row"><span>刻度</span>' + seg([['pct', '百分比'], ['fib', '黄金分割']], preset, 'fibp') + '</div>'
+        + '<div class="klv2-pop-row"><span>区间</span><div style="display:flex;gap:4px">' + tog('rev', isZeroStart ? '⇅ 0%→100%' : '⇅ 100%→0%', !isZeroStart) + tog('fibbg', '淡底色', st.fillBackground !== false) + '</div></div>';
     }
     if (FILL_KINDS[kind]) {
       body += '<div class="klv2-pop-row"><span>底色透明</span>' + seg([[50, '50%'], [70, '70%'], [86, '86%'], [94, '94%']], Number(st.transparency ?? 86), 't') + '</div>';
@@ -322,7 +363,7 @@ export function openDrawingPopover(ctx) {
     if (ds.extr) { applyStyle(cur.id, { extendRight: !st.extendRight }); return reopen(); }
     if (ds.stats) { const on = !st.showStats; applyStyle(cur.id, { showStats: on, showPriceRange: true, showPercentPriceRange: true, showBarsRange: true }); return reopen(); }
     if (ds.fibp) { const pr = ds.fibp === 'pct' ? 'pct' : 'fib'; prefOf('pct-line').pctPreset = pr; savePrefs(); updateDrawing(cur.id, { pctPreset: pr }); applyStyle(cur.id, { levels: buildFibLevels(pr, P, st.color || P.accent) }); return reopen(); }
-    if (ds.rev) { applyStyle(cur.id, { reverse: !st.reverse }); return reopen(); }
+    if (ds.rev) { applyStyle(cur.id, { reverse: !(st.reverse !== false) }); return reopen(); }
     if (ds.fibbg) { applyStyle(cur.id, { fillBackground: st.fillBackground === false, transparency: 90 }); return reopen(); }
     if (ds.t) { applyStyle(cur.id, { fillBackground: true, transparency: Number(ds.t) }); return reopen(); }
     if (ds.fs) { applyStyle(cur.id, { fontSize: Number(ds.fs) }); return reopen(); }

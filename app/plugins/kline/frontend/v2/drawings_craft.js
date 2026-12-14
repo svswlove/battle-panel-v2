@@ -39,12 +39,12 @@ function cornerBrackets(x, y, w, h, col, op) {
 function fibLabelPill(it, P, isDark) {
   const txt = String(it.text || '');
   if (!txt || !Number.isFinite(it.x) || !Number.isFinite(it.y)) return null;
-  const fs = it.fontSize || 11;
+  const fs = it.size || it.fontSize || 11;
   const pw = Math.max(26, Math.round(txt.length * fs * 0.58 + 10));
   const ph = Math.round(fs + 5);
   let rx = it.x - 4;
-  if (it.anchor === 'end') rx = it.x - pw + 4;
-  else if (it.anchor === 'middle') rx = it.x - pw * 0.5;
+  if (it.anchor === 'end' || it.anchor === 'right') rx = it.x - pw + 4;
+  else if (it.anchor === 'middle' || it.anchor === 'center') rx = it.x - pw * 0.5;
   let ry = it.y - ph * 0.5;
   if (it.baseline === 'alphabetic' || it.baseline === 'bottom') ry = it.y - ph + 2;
   else if (it.baseline === 'top' || it.baseline === 'hanging') ry = it.y - 2;
@@ -58,6 +58,7 @@ function fibLabelPill(it, P, isDark) {
 function enhanceLineLike(scene, d, P, isDark, selected) {
   const tool = d.__ddTool || d.kind;
   const isRay = d.kind === 'ray' || d.kind === 'horizontal-ray';
+  const isArrow = d.kind === 'arrow';
   const isSym = tool === 'trend-angle' || !!d.symGroup;
   const isHseg = tool === 'hsegment';
   const out = [];
@@ -76,8 +77,8 @@ function enhanceLineLike(scene, d, P, isDark, selected) {
     if (isSym) {
       out.push({ t: 'line', a: { x: mainLine.a.x, y: mainLine.a.y - 52 }, b: { x: mainLine.a.x, y: mainLine.a.y + 52 }, stroke: col, strokeWidth: 1, strokeOpacity: 0.22, dash: '2 4', inert: true });
       out.push(...orbItems(mainLine.a, col, isDark, P.fg, 1.18));
-    } else if (isRay) {
-      out.push(...orbItems(mainLine.a, col, isDark, P.fg, d.kind === 'horizontal-ray' ? 1.12 : 1.0));
+    } else if (isRay || isArrow) {
+      out.push(...orbItems(mainLine.a, col, isDark, P.fg, d.kind === 'horizontal-ray' ? 1.12 : 0.96));
     } else {
       out.push(...orbItems(mainLine.a, col, isDark, P.fg, 0.96), ...orbItems(mainLine.b, col, isDark, P.fg, 0.96));
       if (isHseg) {
@@ -159,6 +160,10 @@ function enhanceFib(scene, d, P, isDark, selected) {
       const pill = fibLabelPill(it, P, isDark);
       if (pill) out.push(pill);
       out.push(it);
+    } else if (it.t === 'group' && Array.isArray(it.items) && it.items.length === 1 && it.items[0]?.t === 'text') {
+      const pill = fibLabelPill(it.items[0], P, isDark);
+      if (pill) out.push(pill);
+      out.push(it);
     } else {
       out.push(it);
     }
@@ -218,13 +223,21 @@ export function enhanceDrawingScenes(entries, dm, pal) {
     const sc = entry?.scene;
     if (!Array.isArray(sc) || !sc.length || isLockBadge(sc)) return entry;
     if (idx === entries.length - 1 && dm?.pending?.length && dm?.cursor) {
+      const pk = dm.tool?.();
+      const dot = sc.find((it) => it.t === 'circle' && !it.inert && it.r === 3);
+      const clean = dot ? sc.filter((it) => !(it.t === 'circle' && !it.inert && it.r === 3)) : sc;
+      const stub = { kind: pk, style: { color: dot?.fill || P.accent } };
+      if (pk === 'fib-retracement') return Object.assign({}, entry, { scene: enhanceFib(clean, stub, P, isDark, false) });
+      if (pk === 'trend-line' || pk === 'ray' || pk === 'horizontal-ray' || pk === 'arrow') return Object.assign({}, entry, { scene: enhanceLineLike(clean, stub, P, isDark, false) });
+      if (pk === 'parallel-channel') return Object.assign({}, entry, { scene: enhanceChannel(clean, stub, P, isDark, false) });
+      if (pk === 'rectangle') return Object.assign({}, entry, { scene: enhanceRect(clean, stub, P, isDark) });
       return Object.assign({}, entry, { scene: enhancePreview(sc, isDark) });
     }
     const d = visList[di] || null;
     if (d) di += 1;
     if (!d || d.kind === 'fixed-range-volume-profile') return entry;
     let next = sc;
-    if (d.kind === 'trend-line' || d.kind === 'ray' || d.kind === 'horizontal-ray') next = enhanceLineLike(sc, d, P, isDark, !!entry.selected);
+    if (d.kind === 'trend-line' || d.kind === 'ray' || d.kind === 'horizontal-ray' || d.kind === 'arrow') next = enhanceLineLike(sc, d, P, isDark, !!entry.selected);
     else if (d.kind === 'parallel-channel') next = enhanceChannel(sc, d, P, isDark, !!entry.selected);
     else if (d.kind === 'rectangle') next = enhanceRect(sc, d, P, isDark);
     else if (d.kind === 'fib-retracement') next = enhanceFib(sc, d, P, isDark, !!entry.selected);

@@ -6,23 +6,24 @@
 import { readPalette, watchTheme } from './theme.js?v=0.9.72';
 import { lcTime, toTs } from './indicators_calc.js?v=0.9.72';
 import { vpReadStat } from './chanlun_calc.js?v=0.9.72';
-import { DRAW_ACT_SVGS, DRAW_TOOL_SVGS, buildFibLevels, buildRangeInfoHtml, calcVpProfile, openDrawingPopover, paintRangeVpGlass, vpStyleConfig } from './drawings_ui.js?v=0.9.72';
+import { DRAW_ACT_SVGS, DRAW_TOOL_SVGS, arrowLineStyle, buildFibLevels, buildRangeInfoHtml, calcVpProfile, openDrawingPopover, paintRangeVpGlass, pctLineStyle, vpStyleConfig } from './drawings_ui.js?v=0.9.72';
 import { enhanceDrawingScenes } from './drawings_craft.js?v=0.9.72';
+import { createSubPaneDrawings } from './drawings_sub.js?v=0.9.72';
 
 const PREFS_KEY = 'kline.dd.prefs.v1';
 const POP_ID = 'klv2-popover';
 const HIST_MAX = 30;
 const FILL_K = { rectangle: 1, circle: 1, ellipse: 1, 'parallel-channel': 1 };
 const ALIAS = { hsegment: 'trend-line', 'pct-line': 'fib-retracement', 'trend-angle': 'ray' };
-const LABELS = { 'trend-line': '趋势线段', hsegment: '水平线段', 'horizontal-ray': '水平射线', ray: '向右射线', 'parallel-channel': '平行通道', rectangle: '矩形选框', 'fib-retracement': '黄金分割/百分比', 'pct-line': '黄金分割/百分比', 'trend-angle': '对称角度线', text: '文字标注', 'fixed-range-volume-profile': '区间成交量' };
-const KTOOL = { 'trend-line': 'trend-line', 'horizontal-ray': 'horizontal-ray', 'fib-retracement': 'pct-line', ray: 'ray', 'parallel-channel': 'parallel-channel', rectangle: 'rectangle', text: 'text', 'fixed-range-volume-profile': 'fixed-range-volume-profile' };
+const LABELS = { 'trend-line': '趋势线段', arrow: '箭头线段', hsegment: '水平线段', 'horizontal-ray': '水平射线', ray: '向右射线', 'parallel-channel': '平行通道', rectangle: '矩形选框', 'fib-retracement': '百分比 / 黄金分割', 'pct-line': '百分比 / 黄金分割', 'trend-angle': '对称角度线', text: '文字标注', 'fixed-range-volume-profile': '区间成交量' };
+const KTOOL = { 'trend-line': 'trend-line', arrow: 'arrow', 'horizontal-ray': 'horizontal-ray', 'fib-retracement': 'pct-line', ray: 'ray', 'parallel-channel': 'parallel-channel', rectangle: 'rectangle', text: 'text', 'fixed-range-volume-profile': 'fixed-range-volume-profile' };
 const PREF_KEYS = ['color', 'lineWidth', 'width', 'lineStyle', 'fillBackground', 'backgroundColor', 'transparency', 'extendLeft', 'extendRight', 'showStats', 'pctPreset', 'reverse', 'fontSize', 'bold', 'drawBorder'];
 
 export const DRAW_TOOLS = Object.freeze([
-  ['trend-line', '趋势线段', 'trend-line', 2, 'line'], ['hsegment', '水平线段', 'trend-line', 2, 'line'],
+  ['trend-line', '趋势线段', 'trend-line', 2, 'line'], ['arrow', '箭头线段', 'arrow', 2, 'line'], ['hsegment', '水平线段', 'trend-line', 2, 'line'],
   ['horizontal-ray', '水平射线（一点出价位）', 'horizontal-ray', 1, 'line'], ['ray', '向右射线', 'ray', 2, 'line'],
   ['parallel-channel', '平行通道（三点）', 'parallel-channel', 3, 'zone'], ['rectangle', '矩形选框', 'rectangle', 2, 'zone'],
-  ['pct-line', '黄金分割 / 百分比线', 'fib-retracement', 2, 'zone'], ['trend-angle', '对称角度线', 'ray', 2, 'zone'],
+  ['pct-line', '百分比 / 黄金分割', 'fib-retracement', 2, 'zone'], ['trend-angle', '对称角度线', 'ray', 2, 'zone'],
   ['text', '文字标注', 'text', 1, 'note'], ['fixed-range-volume-profile', '区间成交量', 'fixed-range-volume-profile', 2, 'note'],
 ].map(([id, label, base, pointCount, group]) => Object.freeze({ id, label, icon: DRAW_TOOL_SVGS[id] || '', base, pointCount, group })));
 
@@ -53,7 +54,7 @@ function barAtX(x, ts, n) {
 export function createDrawingController(store, dataCache, getCandleChart, callbacks) {
   const cb = callbacks || {};
   const s = {
-    lc: null, pane: null, host: null, dm: null, tool: null, mag: false, vis: true, pin: false, rest: false, syncH: false,
+    lc: null, pane: null, host: null, dm: null, sub: null, tool: null, mag: false, vis: true, pin: false, rest: false, syncH: false,
     drag: null, magSaved: null, click: null, lastCode: '', sym: Object.create(null), symSeq: 0, store: Object.create(null),
     hist: [], histIdx: -1, vpCode: '', vpDays: Object.create(null), vpTried: Object.create(null), vpMerged: null, vpBusy: false, vpT: 0, vpEp: 0, vpCache: Object.create(null),
     rBox: null, rInfo: null, vpLock: null, hintEl: null, symSvg: null, vpCtx: null, vpLT: 0,
@@ -61,6 +62,11 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     rmDown: null, rmDrag: false, rmCommit: false, rmLastDrag: false, rmLastAt: 0, rA: null, rB: null, rVp: null, offs: [], prefs: {},
   };
   try { if (typeof localStorage !== 'undefined') s.prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) {}
+  if (!s.prefs._pctV2) {
+    if (s.prefs['pct-line']) ['pctPreset', 'lineStyle', 'reverse'].forEach((k) => delete s.prefs['pct-line'][k]);
+    s.prefs._pctV2 = 1;
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(PREFS_KEY, JSON.stringify(s.prefs)); } catch (e) {}
+  }
 
   const pal = () => readPalette();
   const stNow = () => (store?.get ? store.get() : { code: '', period: 'd', isTi: false });
@@ -68,11 +74,11 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
   const prefOf = (t) => (s.prefs[t] || (s.prefs[t] = {}));
   const savePrefs = () => { try { if (typeof localStorage !== 'undefined') localStorage.setItem(PREFS_KEY, JSON.stringify(s.prefs)); } catch (e) {} };
   const prefsFor = (t) => { const p = s.prefs[t]; const o = {}; if (p) PREF_KEYS.forEach((k) => { if (p[k] != null) o[k] = p[k]; }); return o; };
-  const fibLevelsFor = (c, preset) => buildFibLevels(preset || prefOf('pct-line').pctPreset || 'fib', pal(), c);
+  const fibLevelsFor = (c, preset) => buildFibLevels(preset || prefOf('pct-line').pctPreset || 'pct', pal(), c);
   const liveH = () => { try { const h = typeof getCandleChart === 'function' ? getCandleChart()?.getLcHandle?.() : null; if (h?.chart && h?.candleSeries) return h; } catch (e) {} return s.lc; };
   const getBars = () => { const h = liveH(); return Array.isArray(h?.bars) ? h.bars.map(normBar).filter(Boolean) : []; };
   const paneH0 = () => { try { const h0 = liveH()?.chart?.panes?.()?.[0]?.getHeight?.(); return h0 > 0 ? Number(h0) : 0; } catch (e) { return 0; } };
-  const redraw = () => { try { s.dm?.redraw(); } catch (e) {} };
+  const redraw = () => { try { s.dm?.redraw(); } catch (e) {} s.sub?.redrawAll(); };
   const clearVpCache = () => { s.vpDays = Object.create(null); s.vpTried = Object.create(null); s.vpMerged = null; s.vpCache = Object.create(null); s.vpEp += 1; };
   const vpSync = () => { const c = stNow().code || ''; if (c !== s.vpCode) { s.vpCode = c; clearVpCache(); } };
   const notifyHist = () => cb.onHistoryChange?.({ canUndo: s.histIdx > 0, canRedo: s.histIdx >= 0 && s.histIdx < s.hist.length - 1 });
@@ -82,7 +88,7 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     if (!s.tool) { s.hintEl.hidden = true; return; }
     const spec = DRAW_TOOLS.find((x) => x.id === s.tool);
     const lb = spec ? spec.label.split('（')[0] : (LABELS[s.tool] || s.tool);
-    const tip = spec?.pointCount === 1 ? '点击主图放置 · Esc 退出' : (spec?.pointCount >= 3 ? `依次点 3 个锚点 (${(Array.isArray(s.dm?.pending) ? s.dm.pending.length : 0) + 1}/3) · Esc 退出` : '左键拖拽绘制 · Shift 磁吸 · Esc 退出');
+    const tip = spec?.pointCount === 1 ? '点击主图/副图放置 · Esc 退出' : (spec?.pointCount >= 3 ? `主图/副图依次点 3 个锚点 (${(Array.isArray(s.dm?.pending) ? s.dm.pending.length : 0) + 1}/3) · Esc 退出` : (s.tool === 'fixed-range-volume-profile' ? '在主图左键拖拽框选 · Esc 退出' : '主图/副图均可拖拽绘制 · Shift 磁吸 · Esc 退出'));
     s.hintEl.textContent = lb + ' · ' + tip + (s.pin ? ' · 连续模式' : ''); s.hintEl.hidden = false;
   }
 
@@ -175,43 +181,44 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     const val = rd ? { poc: rd.poc, vah: rd.vah, val: rd.val } : null; s.vpCache[key] = { at: Date.now(), val }; return val;
   }
 
-  function buildDrawing(tool, pts) {
+  function buildDrawing(tool, pts, dm) {
     const LWD = typeof window !== 'undefined' ? window.LightweightChartsDrawing : null;
-    if (!LWD?.finishPlacement || !s.dm) return null;
+    const tdm = dm || s.dm;
+    if (!LWD?.finishPlacement || !tdm) return null;
     const base = baseOf(tool); const P = pal(); const pf = prefOf(tool);
     const p = (tool === 'hsegment' && pts.length >= 2) ? [{ time: pts[0].time, price: pts[0].price }, { time: pts[1].time, price: pts[0].price }] : pts;
     try {
-      const sz = s.dm.paneSize(); const obj = LWD.finishPlacement(base, p, s.dm.coords, { w: sz.w, h: sz.h }); if (!obj) return null;
+      const sz = tdm.paneSize(); const obj = LWD.finishPlacement(base, p, tdm.coords, { w: sz.w, h: sz.h }); if (!obj) return null;
       if (LWD.defaultStyleFor) { try { obj.style = Object.assign({}, LWD.defaultStyleFor(base), obj.style || {}); } catch (e) {} }
-      if (tool === 'pct-line') { const pc = pf.color || P.accent; const pr = pf.pctPreset || 'fib'; obj.pctPreset = pr; Object.assign(obj.style, { levels: fibLevelsFor(pc, pr), color: pc, width: 1.2, lineWidth: 1.2, labelFontSize: 11, fibTrendLine: { visible: true, color: P.dim, width: 1, style: 'dotted' }, fibLevelsAsPercents: true, showCoeffs: true, showPrices: true, fillBackground: pf.fillBackground !== false, transparency: 90, extendLeft: false, extendRight: false }); }
-      else if (tool === 'text') { obj.text = '文字'; Object.assign(obj.style, { fontSize: 12, color: pf.color || P.fg, fillBackground: true, drawBorder: true, backgroundColor: P.card, borderColor: P.line, transparency: 14 }); }
-      else if (base === 'fixed-range-volume-profile') { obj.points = normalizeVpPoints(obj.points); obj.style.vp = vpStyle(base, obj.points); }
-      else if (tool === 'horizontal-ray') Object.assign(obj.style, { color: pf.color || P.warn, width: 1.6, lineWidth: 1.6, lineStyle: 'dashed', showPriceLabels: true });
-      else if (FILL_K[base]) { const fc = pf.color || P.accent; Object.assign(obj.style, { color: fc, width: 1.6, lineWidth: 1.6, backgroundColor: fc, fillBackground: true, transparency: pf.transparency ?? (base === 'parallel-channel' ? 88 : 86) }); }
-      else Object.assign(obj.style, { color: pf.color || P.accent, width: 1.6, lineWidth: 1.6, showPriceRange: true, showPercentPriceRange: true, showBarsRange: true });
-      Object.assign(obj.style, prefsFor(tool));
-      if (tool === 'pct-line') obj.style.levels = fibLevelsFor(obj.style.color || P.accent, obj.pctPreset || pf.pctPreset || 'fib');
+      if (tool === 'pct-line') { const ps = pctLineStyle(pf, P); obj.pctPreset = ps.pctPreset; Object.assign(obj.style, ps.style); }
+      else if (tool === 'arrow') Object.assign(obj.style, arrowLineStyle(pf, P));
+      else if (tool === 'text') { obj.text = '文字'; Object.assign(obj.style, { fontSize: 12, color: pf.color || P.fg, fillBackground: true, drawBorder: true, backgroundColor: P.card, borderColor: P.line, transparency: 14 }, prefsFor(tool)); }
+      else if (base === 'fixed-range-volume-profile') { obj.points = normalizeVpPoints(obj.points); obj.style.vp = vpStyle(base, obj.points); Object.assign(obj.style, prefsFor(tool)); }
+      else if (tool === 'horizontal-ray') Object.assign(obj.style, { color: pf.color || P.warn, width: 1.6, lineWidth: 1.6, lineStyle: 'dashed', showPriceLabels: true }, prefsFor(tool));
+      else if (FILL_K[base]) { const fc = pf.color || P.accent; Object.assign(obj.style, { color: fc, width: 1.6, lineWidth: 1.6, backgroundColor: fc, fillBackground: true, transparency: pf.transparency ?? (base === 'parallel-channel' ? 88 : 86) }, prefsFor(tool)); }
+      else Object.assign(obj.style, { color: pf.color || P.accent, width: 1.6, lineWidth: 1.6, showPriceRange: true, showPercentPriceRange: true, showBarsRange: true }, prefsFor(tool));
       obj.__ddTool = tool; return obj;
     } catch (e) { return null; }
   }
 
-  function mirrorPt(a, b) {
-    const c = s.dm?.coords; let t = null;
+  function mirrorPt(a, b, dm) {
+    const c = (dm || s.dm)?.coords; let t = null;
     try { const ia = c.timeToBarIndex(a.time); const ib = c.timeToBarIndex(b.time); if (ia != null && ib != null) t = c.barIndexToTime(Math.round(2 * ia - ib)); } catch (e) {}
     return { time: t ?? (2 * a.time - b.time), price: b.price };
   }
   const hideSymPrev = () => { if (s.symSvg) { s.symSvg.style.display = 'none'; s.symSvg.innerHTML = ''; } };
-  function paintSymPrev(aPx, bPx) {
+  function paintSymPrev(aPx, bPx, yOff) {
     if (!s.symSvg || !aPx || !bPx) return;
+    const dyOff = Number(yOff) || 0;
     const dx = aPx.x - bPx.x; const dy = bPx.y - aPx.y; const len = Math.hypot(dx, dy); if (!(len > 2)) { hideSymPrev(); return; }
     const scale = 1800 / len; const col = prefsFor('trend-angle').color || pal().accent;
-    s.symSvg.innerHTML = `<line x1="${aPx.x.toFixed(1)}" y1="${aPx.y.toFixed(1)}" x2="${(aPx.x + dx * scale).toFixed(1)}" y2="${(aPx.y + dy * scale).toFixed(1)}" stroke="${col}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.72"/>`;
+    s.symSvg.innerHTML = `<line x1="${aPx.x.toFixed(1)}" y1="${(aPx.y + dyOff).toFixed(1)}" x2="${(aPx.x + dx * scale).toFixed(1)}" y2="${(aPx.y + dyOff + dy * scale).toFixed(1)}" stroke="${col}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.72"/>`;
     s.symSvg.style.display = 'block';
   }
-  function addSym(a, b) {
-    const gid = 'sym_' + Date.now().toString(36) + '_' + (++s.symSeq); const pf = prefsFor('trend-angle'); const c = pf.color || pal().accent; const w = pf.lineWidth || pf.width || 1.5; const ls = pf.lineStyle || 'solid'; const ids = [];
-    [buildDrawing('ray', [a, b]), buildDrawing('ray', [a, mirrorPt(a, b)])].forEach((arm) => { if (!arm) return; Object.assign(arm.style, { color: c, lineWidth: w, width: w, lineStyle: ls }); arm.__ddTool = 'trend-angle'; arm.symGroup = gid; try { ids.push(s.dm.add(arm)); } catch (e) {} });
-    if (ids.length === 2) s.sym[gid] = { ids, a: { time: a.time, price: a.price }, b: { time: b.time, price: b.price } };
+  function addSym(a, b, dm) {
+    const tdm = dm || s.dm; const gid = 'sym_' + Date.now().toString(36) + '_' + (++s.symSeq); const pf = prefsFor('trend-angle'); const c = pf.color || pal().accent; const w = pf.lineWidth || pf.width || 1.5; const ls = pf.lineStyle || 'solid'; const ids = [];
+    [buildDrawing('ray', [a, b], tdm), buildDrawing('ray', [a, mirrorPt(a, b, tdm)], tdm)].forEach((arm) => { if (!arm) return; Object.assign(arm.style, { color: c, lineWidth: w, width: w, lineStyle: ls }); arm.__ddTool = 'trend-angle'; arm.symGroup = gid; try { ids.push(tdm.add(arm)); } catch (e) {} });
+    if (tdm === s.dm && ids.length === 2) s.sym[gid] = { ids, a: { time: a.time, price: a.price }, b: { time: b.time, price: b.price } };
   }
   function rebuildSym() {
     s.sym = Object.create(null); if (!s.dm) return; const groups = Object.create(null);
@@ -230,30 +237,30 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       g.a = { time: A.time, price: A.price }; g.b = { time: B.time, price: B.price };
     });
   }
-  const removeId = (id) => { if (!s.dm) return 0; const gid = symOf(id); if (gid) { const ids = s.sym[gid].ids.slice(); delete s.sym[gid]; let n = 0; ids.forEach((x) => { try { s.dm.remove(x); n += 1; } catch (e) {} }); return n; } try { s.dm.remove(id); return 1; } catch (e) { return 0; } };
-  const updateDrawing = (id, patch) => { if (!s.dm) return; const gid = symOf(id); (gid ? s.sym[gid].ids.slice() : [id]).forEach((x) => { let cur = null; try { cur = s.dm.get(x); } catch (e) {} if (cur) { try { s.dm.update(Object.assign({}, cur, patch)); } catch (e) {} } }); };
-  function cloneDrawing(id) {
-    if (!s.dm) return; const gid = symOf(id); const nudge = (pts) => (pts || []).map((pt) => ({ time: pt.time, price: Number((pt.price * 0.985).toFixed(4)) }));
-    const dup = (x, extra) => { let c = null; try { c = s.dm.get(x); } catch (e) {} if (!c) return null; const cp = Object.assign({}, c, { locked: false, points: nudge(c.points), style: Object.assign({}, c.style || {}) }, extra || {}); delete cp.id; try { return s.dm.add(cp); } catch (e) { return null; } };
+  const removeId = (id, dm) => { const tdm = dm || s.dm; if (!tdm) return 0; const gid = tdm === s.dm ? symOf(id) : null; if (gid) { const ids = s.sym[gid].ids.slice(); delete s.sym[gid]; let n = 0; ids.forEach((x) => { try { tdm.remove(x); n += 1; } catch (e) {} }); return n; } try { tdm.remove(id); return 1; } catch (e) { return 0; } };
+  const updateDrawing = (id, patch, dm) => { const tdm = dm || s.dm; if (!tdm) return; const gid = tdm === s.dm ? symOf(id) : null; (gid ? s.sym[gid].ids.slice() : [id]).forEach((x) => { let cur = null; try { cur = tdm.get(x); } catch (e) {} if (cur) { try { tdm.update(Object.assign({}, cur, patch)); } catch (e) {} } }); };
+  function cloneDrawing(id, dm) {
+    const tdm = dm || s.dm; if (!tdm) return; const gid = tdm === s.dm ? symOf(id) : null; const nudge = (pts) => (pts || []).map((pt) => ({ time: pt.time, price: Number((pt.price * 0.985).toFixed(4)) }));
+    const dup = (x, extra) => { let c = null; try { c = tdm.get(x); } catch (e) {} if (!c) return null; const cp = Object.assign({}, c, { locked: false, points: nudge(c.points), style: Object.assign({}, c.style || {}) }, extra || {}); delete cp.id; try { return tdm.add(cp); } catch (e) { return null; } };
     if (gid && s.sym[gid]) { const ng = 'sym_' + Date.now().toString(36) + '_' + (++s.symSeq); if (s.sym[gid].ids.map((x) => dup(x, { symGroup: ng })).filter(Boolean).length === 2) rebuildSym(); return; }
     dup(id);
   }
   const refreshVp = () => { if (!s.dm) return; let ch = false; (s.dm.drawings() || []).forEach((d) => { if (d?.kind === 'fixed-range-volume-profile' && d.id) { try { s.dm.update(Object.assign({}, d, { style: Object.assign({}, d.style || {}, { vp: vpStyle(d.kind, d.points) }) })); ch = true; } catch (e) {} } }); if (ch) redraw(); };
   const closePop = () => { if (typeof document === 'undefined') return; const el = document.getElementById(POP_ID); if (el && el.dataset.owner === 'drawings') { el.hidden = true; el.innerHTML = ''; el.dataset.owner = ''; } };
-  function applyStyle(id, patch) {
-    if (!s.dm) return; const gid = symOf(id); const ids = gid ? s.sym[gid].ids.slice() : [id]; let tool = null; let k0 = null;
+  function applyStyle(id, patch, dm) {
+    const tdm = dm || s.dm; if (!tdm) return; const gid = tdm === s.dm ? symOf(id) : null; const ids = gid ? s.sym[gid].ids.slice() : [id]; let tool = null; let k0 = null;
     ids.forEach((x) => {
-      let cur = null; try { cur = s.dm.get(x); } catch (e) {} if (!cur) return;
+      let cur = null; try { cur = tdm.get(x); } catch (e) {} if (!cur) return;
       k0 = k0 || cur.kind; tool = tool || cur.__ddTool || (gid ? 'trend-angle' : (KTOOL[cur.kind] || cur.kind)); const nx = Object.assign({}, patch);
       if (FILL_K[cur.kind] && patch.color != null) nx.backgroundColor = patch.color;
       if (cur.kind === 'fib-retracement' && patch.color != null && !patch.levels) nx.levels = fibLevelsFor(patch.color, cur.pctPreset);
-      try { s.dm.update(Object.assign({}, cur, { style: Object.assign({}, cur.style || {}, nx) })); } catch (e) {}
+      try { tdm.update(Object.assign({}, cur, { style: Object.assign({}, cur.style || {}, nx) })); } catch (e) {}
     });
     if (tool) { const pf = prefOf(tool); Object.keys(patch).forEach((k) => { if (k !== 'levels') pf[k] = patch[k]; }); if (patch.color != null && FILL_K[k0]) pf.backgroundColor = patch.color; savePrefs(); }
   }
-  function openPop(ev, id) {
-    if (typeof document === 'undefined' || !s.dm) return; let cur = null; try { cur = s.dm.get(id); } catch (e) {} if (!cur) return; const gid = symOf(id);
-    openDrawingPopover({ ev, cur, gid, title: gid ? '对称角度线' : (LABELS[cur.__ddTool || cur.kind] || cur.kind), pal: pal(), prefOf, savePrefs, applyStyle, updateDrawing, cloneDrawing, removeId, refreshVpDrawing: (did) => { try { const lat = s.dm.get(did); if (lat) s.dm.update(Object.assign({}, lat, { style: Object.assign({}, lat.style || {}, { vp: vpStyle(lat.kind, lat.points) }) })); } catch (e) {} }, onToast: cb.onToast, closePop, reopen: () => openPop(ev, id) });
+  function openPop(ev, id, dm) {
+    const tdm = dm || s.dm; if (typeof document === 'undefined' || !tdm) return; let cur = null; try { cur = tdm.get(id); } catch (e) {} if (!cur) return; const gid = tdm === s.dm ? symOf(id) : null;
+    openDrawingPopover({ ev, cur, gid, title: (gid ? '对称角度线' : (LABELS[cur.__ddTool || cur.kind] || cur.kind)) + (tdm !== s.dm ? ' · 指标临时' : ''), pal: pal(), prefOf, savePrefs, applyStyle: (did, p) => applyStyle(did, p, tdm), updateDrawing: (did, p) => updateDrawing(did, p, tdm), cloneDrawing: (did) => cloneDrawing(did, tdm), removeId: (did) => removeId(did, tdm), refreshVpDrawing: (did) => { try { const lat = tdm.get(did); if (lat) tdm.update(Object.assign({}, lat, { style: Object.assign({}, lat.style || {}, { vp: vpStyle(lat.kind, lat.points) }) })); } catch (e) {} }, onToast: cb.onToast, closePop, reopen: () => openPop(ev, id, tdm) });
   }
 
   function normalizeVpPoints(pts) {
@@ -426,14 +433,16 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       if (typeof s.dm.scenes === 'function') { const origScenes = s.dm.scenes.bind(s.dm); s.dm.scenes = (w, h) => enhanceDrawingScenes(origScenes(w, h), s.dm, pal(), w, h); }
       if (s.dm.coords) s.dm.coords.xToTime = (x) => { const ts = s.lc.chart.timeScale(); const arr = getBars(); const i = barAtX(x, ts, arr.length); return (i != null && arr[i]) ? arr[i].time : ts.coordinateToTime?.(x) ?? null; };
       if (typeof window !== 'undefined') { window.__KLINE_DRAW = s.dm; window.__KLINE_VP_READ = (bs, lo, hi, pct) => vpReadStat(bs, lo, hi, pct, 0.01); window.__KLINE_VP_RANGE = (t0, t1) => vpRange(t0, t1, true); window.__KLINE_VP_BARS = (t0, t1) => vpInRange(t0, t1, false); }
-      _styleOwner = () => {
-        const tool = s.tool || s.drag?.kind || null; if (!tool) return {};
+      _styleOwner = (kind) => {
+        const tool = s.tool || s.drag?.kind || (kind ? (KTOOL[kind] || kind) : null); if (!tool) return {};
+        if (tool === 'pct-line' || kind === 'fib-retracement') return pctLineStyle(prefOf('pct-line'), pal()).style;
+        if (tool === 'arrow' || kind === 'arrow') return arrowLineStyle(prefOf('arrow'), pal());
         const out = Object.assign({ width: 1.5, lineWidth: 1.5 }, prefsFor(tool));
-        if (tool === 'pct-line') Object.assign(out, { levels: fibLevelsFor(out.color || pal().accent), fibLevelsAsPercents: true, extendLeft: false, extendRight: false, fillBackground: out.fillBackground !== false, transparency: 90, showCoeffs: true, showPrices: true });
-        else if (tool === 'parallel-channel') Object.assign(out, { fillBackground: true, transparency: out.transparency ?? 88 });
+        if (tool === 'parallel-channel') Object.assign(out, { fillBackground: true, transparency: out.transparency ?? 88 });
         return out;
       };
       if (!_hooked && LWD.setDefaultStyleOverride) { _hooked = true; LWD.setDefaultStyleOverride((k) => (_styleOwner ? _styleOwner(k) : {})); }
+      s.sub = createSubPaneDrawings({ getLc: liveH, getBars, barAtX, pal, isVisible: () => s.vis, getTool: () => s.tool, isPin: () => s.pin, onExitTool: () => setActiveTool(null), onTextEdit: (d, subDm) => openPop({ clientX: 200, clientY: 160, autoFocusText: true }, d.id, subDm) });
       s.offs.push(
         s.dm.on('add', (d) => {
           if (s.rest || !d) return;
@@ -467,7 +476,8 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       if (obj) { const P = pal(); Object.assign(obj.style, { color: ctx.kind === 'POC' ? (P.warn || P.accent) : (P.accent || P.fg), lineStyle: ctx.kind === 'POC' ? 'solid' : 'dashed', width: 1.5, lineWidth: 1.5, showPriceLabels: true }); try { s.dm.add(obj); redraw(); cb.onToast?.('已锁定 ' + (ctx.kind || 'POC') + ' 为水平射线 · ' + ctx.price.toFixed(2), 'ok'); } catch (er) {} }
       hideLock();
     });
-    const setPrev = () => { if (!s.dm || !s.drag) return; if (!s.dm.spec) { try { s.dm.setTool(baseOf(s.drag.kind)); } catch (e) {} } s.dm.pending = [s.drag.a]; s.dm.cursor = s.drag.kind === 'hsegment' ? { x: s.drag.curPx.x, y: s.drag.aPx.y } : s.drag.curPx; if (s.drag.kind === 'trend-angle' && s.drag.moved) paintSymPrev(s.drag.aPx, s.drag.curPx); else hideSymPrev(); redraw(); };
+    const hitAny = (e) => { if (s.dm) { try { const h0 = s.dm.hitTopmost(s.dm.panePoint(e)); if (h0?.drawing) return { hit: h0, dm: s.dm }; } catch (er) {} } return s.sub?.hitTopmost(e) || null; };
+    const setPrev = () => { const dm = s.drag?.dm || s.dm; if (!dm || !s.drag) return; if (!dm.spec) { try { dm.setTool(baseOf(s.drag.kind)); } catch (e) {} } dm.pending = [s.drag.a]; dm.cursor = s.drag.kind === 'hsegment' ? { x: s.drag.curPx.x, y: s.drag.aPx.y } : s.drag.curPx; if (s.drag.kind === 'trend-angle' && s.drag.moved) paintSymPrev(s.drag.aPx, s.drag.curPx, s.drag.yOff); else hideSymPrev(); try { dm.redraw(); } catch (e) {} };
     const ts0 = s.lc.chart.timeScale?.();
     if (ts0?.subscribeVisibleLogicalRangeChange) {
       const onRangeSync = () => { if (!s.rmCommit || !s.rAnchor || s.rSyncRaf) return; hideRangeInfo(true); const run = () => { s.rSyncRaf = 0; repositionRange(); }; s.rSyncRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (run(), 0); };
@@ -476,42 +486,45 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     on(s.host, 'pointerdown', (e) => {
       if (e.target?.closest?.('#kVpLock')) return;
       if (e.button === 2) {
-        if (stNow().period === 't' || stNow().period === 't5') return;
-        let hit = null; try { hit = s.dm?.hitTopmost(s.dm.panePoint(e)); } catch (er) {} if (hit) return;
+        if (stNow().period === 't' || stNow().period === 't5' || hitAny(e) || s.sub?.paneAtEvent(e)) return;
         const r = s.pane.getBoundingClientRect(); s.rmDown = { x: e.clientX - r.left, y: e.clientY - r.top }; s.rmDrag = false; return;
       }
       if (e.button !== 0 || !s.dm) return;
       if (!s.tool) {
-        let hit = null; try { hit = s.dm.hitTopmost(s.dm.panePoint(e)); } catch (er) {}
-        s.click = hit?.drawing ? { id: hit.drawing.id, x: e.clientX, y: e.clientY } : null;
-        s.rmClick = null;
-        if (!hit && s.rmCommit && s.lastRangeMeta && s.rBox?.style.display !== 'none') {
+        const found = hitAny(e); s.click = found ? { id: found.hit.drawing.id, dm: found.dm, x: e.clientX, y: e.clientY } : null; s.rmClick = null;
+        if (!found && s.rmCommit && s.lastRangeMeta && s.rBox?.style.display !== 'none') {
           const r = s.pane.getBoundingClientRect(); const rx = e.clientX - r.left; const ry = e.clientY - r.top; const b = s.lastRangeMeta.box;
           if (rx >= b.left && rx <= b.right && ry >= b.top && ry <= b.bottom) s.rmClick = { x: e.clientX, y: e.clientY };
         }
-        if (hit?.drawing?.kind === 'fixed-range-volume-profile') { s.magSaved = s.mag ? 'weak' : 'off'; try { s.dm.setMagnet('off'); } catch (er) {} }
+        if (found?.dm === s.dm && found.hit.drawing.kind === 'fixed-range-volume-profile') { s.magSaved = s.mag ? 'weak' : 'off'; try { s.dm.setMagnet('off'); } catch (er) {} }
         return;
       }
       const tool = s.tool; const base = baseOf(tool); const spec = LWD?.OVERLAY_SPECS?.[base]; if (!spec || spec.variableLength || spec.freehand) return;
-      const px = s.dm.panePoint(e); const h0 = paneH0();
-      if (!px || (h0 > 0 && (px.y < 0 || px.y > h0))) { if ((spec.pointCount || 2) >= 3) { e.stopPropagation(); e.preventDefault(); } return; }
-      if ((spec.pointCount || 2) >= 3) { setTimeout(updateHint, 0); return; }
-      try { s.dm.setMagnet(tool === 'hsegment' ? 'off' : ((e.shiftKey || s.mag) ? 'weak' : 'off')); } catch (er) {}
-      let d0 = null; try { d0 = s.dm.dataAt(px); } catch (er) {} if (!d0) return;
+      const subHit = s.sub?.paneAtEvent(e); let tdm = s.dm; let yOff = 0;
+      if (subHit) {
+        if (tool === 'fixed-range-volume-profile') { cb.onToast?.('区间成交量仅支持主图 K 线', 'info'); return; }
+        const res = s.sub.resolveAtEvent(e); if (!res?.dm) return;
+        tdm = res.dm; yOff = (res.rect && s.pane) ? (res.rect.top - s.pane.getBoundingClientRect().top) : 0;
+      }
+      const px = tdm.panePoint(e); const sz = tdm.paneSize?.() || { w: 0, h: paneH0() };
+      if (!px || px.x < 0 || (sz.w > 0 && px.x > sz.w) || px.y < 0 || (sz.h > 0 && px.y > sz.h)) { if ((spec.pointCount || 2) >= 3) { e.stopPropagation(); e.preventDefault(); } return; }
+      if ((spec.pointCount || 2) >= 3) { if (tdm !== s.dm && !tdm.spec) { try { tdm.setTool(base); } catch (er) {} } setTimeout(updateHint, 0); return; }
+      if (tdm === s.dm) { try { s.dm.setMagnet(tool === 'hsegment' ? 'off' : ((e.shiftKey || s.mag) ? 'weak' : 'off')); } catch (er) {} }
+      let d0 = null; try { d0 = tdm.dataAt(px); } catch (er) {} if (!d0) return;
       e.stopPropagation(); e.preventDefault();
       const aPx = { x: px.x, y: px.y };
-      if (tool === 'hsegment' && s.dm.coords?.priceToY) { const y2 = s.dm.coords.priceToY(d0.price); if (y2 != null && Number.isFinite(y2)) aPx.y = y2; }
+      if (tool === 'hsegment' && tdm.coords?.priceToY) { const y2 = tdm.coords.priceToY(d0.price); if (y2 != null && Number.isFinite(y2)) aPx.y = y2; }
       if ((spec.pointCount || 2) <= 1) {
-        const one = buildDrawing(tool, [d0]); let id = null; if (one) { try { id = s.dm.add(one); } catch (er) {} }
+        const one = buildDrawing(tool, [d0], tdm); let id = null; if (one) { try { id = tdm.add(one); } catch (er) {} }
         if (!s.pin || tool === 'text') setActiveTool(null);
-        if (id && tool === 'text') openPop({ clientX: e.clientX, clientY: e.clientY, autoFocusText: true }, id);
+        if (id && tool === 'text') openPop({ clientX: e.clientX, clientY: e.clientY, autoFocusText: true }, id, tdm);
         return;
       }
-      s.drag = { kind: tool, a: d0, aPx, curPx: { x: px.x, y: px.y }, moved: false }; setPrev(); try { s.host.setPointerCapture(e.pointerId); } catch (er) {}
+      s.drag = { dm: tdm, yOff, kind: tool, a: d0, aPx, curPx: { x: px.x, y: px.y }, moved: false }; setPrev(); try { s.host.setPointerCapture(e.pointerId); } catch (er) {}
     }, true);
     on(s.host, 'pointermove', (e) => {
       if (s.rmDown) { const r = s.pane.getBoundingClientRect(); const x = e.clientX - r.left; const y = e.clientY - r.top; if (!s.rmDrag && Math.hypot(x - s.rmDown.x, y - s.rmDown.y) > 4) { s.rmDrag = true; s.rmCommit = false; s.rAnchor = null; s.rA = Object.assign({}, s.rmDown); } if (s.rmDrag) { s.rB = { x, y }; renderRange(); } return; }
-      if (s.drag && s.dm) { const px = s.dm.panePoint(e); if (!px) return; s.drag.curPx = { x: px.x, y: px.y }; if (!s.drag.moved && Math.hypot(px.x - s.drag.aPx.x, px.y - s.drag.aPx.y) >= 3) s.drag.moved = true; if (s.drag.kind !== 'hsegment') { try { s.dm.setMagnet((e.shiftKey || s.mag) ? 'weak' : 'off'); } catch (er) {} } return setPrev(); }
+      if (s.drag) { const dm = s.drag.dm || s.dm; if (!dm) return; const px = dm.panePoint(e); if (!px) return; s.drag.curPx = { x: px.x, y: px.y }; if (!s.drag.moved && Math.hypot(px.x - s.drag.aPx.x, px.y - s.drag.aPx.y) >= 3) s.drag.moved = true; if (dm === s.dm && s.drag.kind !== 'hsegment') { try { dm.setMagnet((e.shiftKey || s.mag) ? 'weak' : 'off'); } catch (er) {} } return setPrev(); }
       if (e.target?.closest?.('#kVpLock')) { if (s.vpLT) { clearTimeout(s.vpLT); s.vpLT = 0; } return; }
       if (Object.keys(s.sym).length) syncSym();
       if (!e.buttons && stNow().period !== 't' && stNow().period !== 't5') { const r = s.pane.getBoundingClientRect(); const rx = e.clientX - r.left; const ry = e.clientY - r.top; hoverVpLock(rx, ry); if (!s.tool && !s.drag && !s.rmDown) updateHoverRangeInfo(rx, ry); }
@@ -521,23 +534,24 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       if (e.target?.closest?.('#kVpLock')) return;
       if (s.magSaved != null && s.dm) { try { s.dm.setMagnet(s.magSaved); } catch (er) {} s.magSaved = null; }
       if (s.rmDown) { const was = s.rmDrag; const r = s.pane.getBoundingClientRect(); s.rmDown = null; s.rmDrag = false; s.rmLastDrag = was; s.rmLastAt = Date.now(); if (was) { s.rB = { x: e.clientX - r.left, y: e.clientY - r.top }; s.rmCommit = true; renderRange(); } return; }
-      if (s.drag && s.dm) {
-        const st = s.drag; s.drag = null; s.dm.pending = []; s.dm.cursor = null; hideSymPrev();
-        try { s.dm.setMagnet(s.mag ? 'weak' : 'off'); s.host.releasePointerCapture(e.pointerId); } catch (er) {}
-        if (!st.moved) return redraw();
-        let b = null; try { b = s.dm.dataAt(s.dm.panePoint(e) || st.curPx); } catch (er) {} if (!b) return redraw();
-        if (st.kind === 'trend-angle') addSym(st.a, b); else { const obj = buildDrawing(st.kind, [st.a, b]); if (obj) { try { s.dm.add(obj); } catch (er) {} } }
+      if (s.drag) {
+        const st = s.drag; const dm = st.dm || s.dm; s.drag = null; hideSymPrev();
+        if (dm) { dm.pending = []; dm.cursor = null; }
+        try { if (dm === s.dm) s.dm?.setMagnet(s.mag ? 'weak' : 'off'); s.host.releasePointerCapture(e.pointerId); } catch (er) {}
+        if (!st.moved || !dm) return redraw();
+        let b = null; try { b = dm.dataAt(dm.panePoint(e) || st.curPx); } catch (er) {} if (!b) return redraw();
+        if (st.kind === 'trend-angle') addSym(st.a, b, dm); else { const obj = buildDrawing(st.kind, [st.a, b], dm); if (obj) { try { dm.add(obj); } catch (er) {} } }
         return s.pin ? redraw() : setActiveTool(null);
       }
-      if (s.click) { const cd = s.click; s.click = null; if (Math.hypot(e.clientX - cd.x, e.clientY - cd.y) <= 4) openPop(e, cd.id); }
+      if (s.click) { const cd = s.click; s.click = null; if (Math.hypot(e.clientX - cd.x, e.clientY - cd.y) <= 4) openPop(e, cd.id, cd.dm); }
       if (s.rmClick) { const rc = s.rmClick; s.rmClick = null; if (Math.hypot(e.clientX - rc.x, e.clientY - rc.y) <= 4) clearRange(); }
       if (Object.keys(s.sym).length) syncSym();
     }, true);
-    on(s.host, 'pointercancel', () => { s.drag = null; s.rmDown = null; s.rmDrag = false; s.click = null; s.rmClick = null; hideSymPrev(); if (s.dm) { s.dm.pending = []; s.dm.cursor = null; redraw(); } }, true);
+    on(s.host, 'pointercancel', () => { const dDm = s.drag?.dm; s.drag = null; s.rmDown = null; s.rmDrag = false; s.click = null; s.rmClick = null; hideSymPrev(); [s.dm, dDm].forEach((m) => { if (m) { m.pending = []; m.cursor = null; } }); redraw(); }, true);
     on(s.host, 'contextmenu', (e) => {
       if (e.target?.closest?.('#kVpLock')) return;
       e.preventDefault(); e.stopPropagation(); if (s.rmLastDrag && Date.now() - s.rmLastAt < 600) return;
-      if (s.dm) { let hit = null; try { hit = s.dm.hitTopmost(s.dm.panePoint(e)); } catch (er) {} if (hit?.drawing) return openPop(e, hit.drawing.id); }
+      const found = hitAny(e); if (found?.hit?.drawing) return openPop(e, found.hit.drawing.id, found.dm);
       const r = s.pane.getBoundingClientRect(); const x = e.clientX - r.left; const y = e.clientY - r.top; const h = liveH(); const bars = getBars();
       cb.onContextMenu?.(e, { price: h?.candleSeries?.coordinateToPrice?.(y) ?? null, x, y, bar: bars[barAtX(x, h?.chart?.timeScale?.(), bars.length)] || null, period: stNow().period });
     }, true);
@@ -549,33 +563,27 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       if (s.drag || s.tool) { e.preventDefault(); e.stopPropagation(); s.drag = null; hideSymPrev(); return setActiveTool(null); }
       if (s.rmCommit || s.rmDrag) { e.preventDefault(); e.stopPropagation(); clearRange(); }
     }, true);
-    if (store?.on) {
-      s.offs.push(
-        store.on('stock:change', (info) => { if (s.lastCode && info?.code !== s.lastCode) saveForCode(s.lastCode); clearRange(); closePop(); if (info?.code) loadForCode(info.code); }),
-        store.on('period:change', () => clearRange()), store.on('modal:close', () => clearRange()),
-        store.on('viewMode', (vm) => { if (vm === 'compare') clearRange(); }),
-        store.on('annotations:loaded', (ann) => { const dm = ann?.drawings || {}; Object.keys(dm).forEach((k) => { if (!s.store[k]) { try { s.store[k] = JSON.stringify(Array.isArray(dm[k]) ? dm[k] : []); } catch (e) {} } }); if (stNow().code && s.dm && !(s.dm.drawings() || []).length) loadForCode(stNow().code); }),
-      );
-    }
+    if (store?.on) s.offs.push(
+      store.on('stock:change', (info) => { if (s.lastCode && info?.code !== s.lastCode) saveForCode(s.lastCode); s.sub?.clearAll(); clearRange(); closePop(); if (info?.code) loadForCode(info.code); }),
+      store.on('period:change', () => { s.sub?.clearAll(); clearRange(); }), store.on('modal:close', () => clearRange()),
+      store.on('viewMode', (vm) => { if (vm === 'compare') clearRange(); }),
+      store.on('annotations:loaded', (ann) => { const dm = ann?.drawings || {}; Object.keys(dm).forEach((k) => { if (!s.store[k]) { try { s.store[k] = JSON.stringify(Array.isArray(dm[k]) ? dm[k] : []); } catch (e) {} } }); if (stNow().code && s.dm && !(s.dm.drawings() || []).length) loadForCode(stNow().code); }),
+    );
     const simWin = s.pane?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
-    if (simWin && typeof simWin.addEventListener === 'function') {
-      const onSimClock = () => { clearVpCache(); redraw(); };
-      simWin.addEventListener('panel:sim-clock-change', onSimClock);
-      s.offs.push(() => simWin.removeEventListener('panel:sim-clock-change', onSimClock));
-    }
+    if (simWin?.addEventListener) { const onSimClock = () => { clearVpCache(); redraw(); }; simWin.addEventListener('panel:sim-clock-change', onSimClock); s.offs.push(() => simWin.removeEventListener('panel:sim-clock-change', onSimClock)); }
     s.offs.push(watchTheme(() => { refreshVp(); redraw(); if (s.rmCommit && s.rAnchor) { s.rAnchor.lastW = -1; repositionRange(); } })); if (stNow().code) loadForCode(stNow().code); return true;
   }
 
-  const setActiveTool = (toolId) => { s.tool = toolId || null; hideSymPrev(); if (s.dm) { try { s.dm.setTool(s.tool ? baseOf(s.tool) : null); } catch (e) {} if (!s.tool) { s.dm.pending = []; s.dm.cursor = null; redraw(); } } updateHint(); cb.onToolChange?.(s.tool); return s.tool; };
+  const setActiveTool = (toolId) => { s.tool = toolId || null; hideSymPrev(); const base = s.tool ? baseOf(s.tool) : null; const is3 = (DRAW_TOOLS.find((x) => x.id === s.tool)?.pointCount || 0) >= 3; if (s.dm) { try { s.dm.setTool(base); } catch (e) {} if (!s.tool) { s.dm.pending = []; s.dm.cursor = null; } } s.sub?.setTool(s.tool && s.tool !== 'fixed-range-volume-profile' ? base : null, is3); if (!s.tool) redraw(); updateHint(); cb.onToolChange?.(s.tool); return s.tool; };
   const setMagnet = (on) => { s.mag = !!on; if (s.dm?.setMagnet) { try { s.dm.setMagnet(s.mag ? 'weak' : 'off'); } catch (e) {} } return s.mag; };
   const setPin = (on) => { s.pin = !!on; updateHint(); return s.pin; };
   const setVisible = (on) => { s.vis = !!on; redraw(); return s.vis; };
-  const clearCode = () => { if (!s.dm) return; hideRangeInfo(true); s.sym = Object.create(null); try { s.dm.clear(); s.dm.setTool(null); } catch (e) {} setActiveTool(null); saveForCode(); };
-  const deleteSelected = () => { if (!s.dm?.selection) return 0; let n = 0; (s.dm.selection() || []).slice().forEach((id) => { n += removeId(id); }); if (n) saveForCode(); return n; };
-  const hasActiveMode = () => { const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null; return !!(s.tool || s.drag || s.rmCommit || s.rmDrag || (pop && !pop.hidden && pop.dataset.owner === 'drawings') || (s.dm?.selection?.().length > 0)); };
+  const clearCode = () => { if (!s.dm) return; hideRangeInfo(true); s.sym = Object.create(null); s.sub?.clearAll(); try { s.dm.clear(); s.dm.setTool(null); } catch (e) {} setActiveTool(null); saveForCode(); };
+  const deleteSelected = () => { let n = s.sub?.deleteSelected?.() || 0; if (s.dm?.selection) { (s.dm.selection() || []).slice().forEach((id) => { n += removeId(id); }); if (n) saveForCode(); } return n; };
+  const hasActiveMode = () => { const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null; return !!(s.tool || s.drag || s.rmCommit || s.rmDrag || (pop && !pop.hidden && pop.dataset.owner === 'drawings') || (s.dm?.selection?.().length > 0) || s.sub?.hasSelection?.()); };
   function destroy() {
     clearRange(); closePop(); hideSymPrev(); if (s.vpT) { clearTimeout(s.vpT); s.vpT = 0; }
-    s.offs.splice(0).forEach((fn) => { try { fn(); } catch (e) {} }); if (s.dm) { try { s.dm.destroy(); } catch (e) {} s.dm = null; }
+    s.offs.splice(0).forEach((fn) => { try { fn(); } catch (e) {} }); s.sub?.destroy(); s.sub = null; if (s.dm) { try { s.dm.destroy(); } catch (e) {} s.dm = null; }
     [s.rBox, s.rInfo, s.vpLock, s.hintEl, s.symSvg].forEach((el) => el?.remove());
     Object.assign(s, { rBox: null, rInfo: null, vpLock: null, hintEl: null, symSvg: null, lc: null, pane: null, host: null, tool: null, drag: null, click: null, rmClick: null });
   }
