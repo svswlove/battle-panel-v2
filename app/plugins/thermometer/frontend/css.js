@@ -16,6 +16,8 @@ export const CSS = [
     + 'box-shadow:var(--shadow-card),var(--card-hairline);font-size:0.73rem;color:var(--dim)}',
   '.thm-bar-stamp{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}',
   '.thm-bar-stamp b{color:var(--fg-strong);font-weight:700;font-variant-numeric:tabular-nums}',
+  '.thm-live-stamp{display:inline-flex;align-items:center;gap:5px}',
+  '.thm-live-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background-color:var(--up);flex:0 0 auto}',
   '.thm-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--radius-pill);'
     + 'font-size:0.68rem;font-weight:600;border:1px solid var(--line);background-color:var(--card2);color:var(--fg);white-space:nowrap}',
   '.thm-pill.is-accent{background-color:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 36%,transparent)}',
@@ -27,6 +29,7 @@ export const CSS = [
     + 'padding:4px 13px;font-size:0.72rem;font-weight:600;font-family:inherit;cursor:pointer;'
     + 'transition:border-color var(--fx-fast) var(--ease-standard),background-color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
   '.thm-btn:hover{border-color:var(--accent);background-color:color-mix(in srgb,var(--accent) 22%,transparent)}',
+  '.thm-btn:focus-visible{outline:none;box-shadow:var(--focus-ring)}',
   '.thm-btn:active{transform:scale(.97)}',
 
   // ---------------- Hero 舞台：弧形玻璃温度计 + 右侧 Bento ----------------
@@ -84,6 +87,26 @@ export const CSS = [
     + 'padding:7px 10px;border-radius:var(--radius-md);background-color:var(--card2);border:1px solid var(--line-soft);font-size:0.71rem;color:var(--dim)}',
   '.thm-hero-foot b{color:var(--fg-strong);font-weight:600}',
   '.thm-say{min-width:0;line-height:1.45}',
+  '.thm-zt-progress{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:var(--radius-md);'
+    + 'background-color:color-mix(in srgb,var(--accent) 8%,var(--card2));border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line-soft));'
+    + 'font-size:0.7rem;color:var(--fg);font-variant-numeric:tabular-nums}',
+  '.thm-zt-progress-txt{font-weight:600;color:var(--fg-strong)}',
+  '.thm-zt-progress-raw{margin-left:auto;font-size:0.65rem;color:var(--dim)}',
+
+  // 昨涨停溢价伴随条带（简洁单行，不喧宾夺主）
+  '.thm-premium-bar{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;'
+    + 'padding:9px 14px;border-radius:var(--radius-md);background-color:var(--card);'
+    + 'border:var(--border-w) var(--border-style) var(--border-color);min-width:0}',
+  '.thm-prem-head{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto}',
+  '.thm-prem-head b{font-size:0.8rem;font-weight:700;color:var(--fg-strong)}',
+  '.thm-prem-metrics{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;min-width:0}',
+  '.thm-prem-item{display:inline-flex;align-items:baseline;gap:6px;white-space:nowrap;font-variant-numeric:tabular-nums}',
+  '.thm-prem-lbl{font-size:0.68rem;color:var(--dim)}',
+  '.thm-prem-val{font-family:var(--font-num);font-size:0.84rem;font-weight:700;color:var(--fg-strong)}',
+  '.thm-prem-val.thm-up{color:var(--up)}',
+  '.thm-prem-val.thm-down{color:var(--down)}',
+  '.thm-prem-val.thm-miss{color:var(--warn-ink,var(--warn))}',
+  '.thm-promo-sub{font-variant-numeric:tabular-nums;background-color:color-mix(in srgb,var(--card2) 88%,var(--bg))}',
 
   // Hero 右侧 2×2 Bento 卡片组
   '.thm-hero-bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}',
@@ -265,6 +288,7 @@ export const CSS = [
   '@media (max-width:1180px){.thm-hero-stage{grid-template-columns:minmax(0,1fr)}'
     + '.thm-dims-bento{grid-template-columns:minmax(0,1fr)}.thm-advisory-row{grid-template-columns:minmax(0,1fr)}}',
   '@media (max-width:720px){.thm-hero-bento{grid-template-columns:minmax(0,1fr)}'
+    + '.thm-premium-bar{align-items:flex-start}.thm-prem-metrics{gap:6px 12px}'
     + '.thm-ruler-row{grid-template-columns:minmax(78px,1fr) minmax(80px,1.1fr) auto;gap:6px}}',
 ];
 

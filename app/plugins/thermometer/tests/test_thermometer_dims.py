@@ -504,6 +504,25 @@ def test_position_dimension_short_series_is_missing_not_guessed():
     assert all(it["raw"] is None and it["used"] is False for it in items)
 
 
+def test_dims_promotion_label_aligns_to_3c_default_and_override():
+    """/dims 的晋级率子项默认对齐 v2.0 3C「涨停连板率（基准 20%）」，并兼容前端透传 promo_label。"""
+    mod = _dims()
+    rows = [{"trade_date": "202611%02d" % (i + 1), "promotion_2b": 20.0 + i} for i in range(10)]
+    out_default = mod.build_dims(rows, {"rows": [], "meta": {}}, promo_rate=0.25, promo_base=40)
+    relay_default = [d for d in out_default["dims"] if d["key"] == "relay"][0]
+    promo_default = [it for it in relay_default["items"] if it["key"] == "promotion"][0]
+    assert promo_default["label"] == "涨停连板率（基准 20%）"
+    assert promo_default["used"] is True and promo_default["denominator"] == 40
+    assert "昨日 2 板" not in relay_default["note"]
+
+    out_small = mod.build_dims(rows, {"rows": [], "meta": {}}, promo_rate=0.25, promo_base=6, promo_label="涨停连板率")
+    relay_small = [d for d in out_small["dims"] if d["key"] == "relay"][0]
+    promo_small = [it for it in relay_small["items"] if it["key"] == "promotion"][0]
+    assert promo_small["label"] == "涨停连板率（基准 20%）"
+    assert promo_small["used"] is False and "样本不足" in promo_small["why"]
+    assert "昨日 2 板" not in promo_small["why"]
+
+
 def test_position_stale_series_does_not_pass_as_today():
     """序列停在 10-22、情绪侧 asof 是 10-29 → 位置整维标缺（不拿旧点位冒充今日）。"""
     mod = _dims()

@@ -5,7 +5,7 @@
 
 | 事 | 谁做 | 页面怎么拿 |
 |---|---|---|
-| 情绪指数 / 六因子 / 盘面原始值 / stage | `emotion` 插件（口径唯一源，v1.1） | 前端 `ctx.api.get('/api/p/emotion/payload')` |
+| 情绪指数 / 六因子 / 盘面原始值 / stage | `emotion` 插件（口径唯一源，v2.0） | 前端 `ctx.api.get('/api/p/emotion/payload')` |
 | 恐慌广度 / 四项 / 成交额 / 量能 | core `panic_calc` → 旧仓 `engine/collectors/panic_breadth.py` | 前端 `ctx.api.get('/api/panic')` |
 | 恐慌口径断点 + 序列库行数 | **本模块** `/meta` | 页面图例与章节注脚 |
 
@@ -261,8 +261,9 @@ def register(ctx) -> APIRouter:
         return caliber(doc)
 
     @router.get("/dims")
-    def dims(promo_rate: Optional[float] = Query(None, ge=0.0, le=1.0, description="emotion 今日晋级率（比例，0.4 = 40%）"),
-             promo_base: Optional[int] = Query(None, ge=0, description="emotion 今日晋级率分母（昨日 2 板家数）"),
+    def dims(promo_rate: Optional[float] = Query(None, ge=0.0, le=1.0, description="emotion 今日涨停连板率（比例，0.20 = 20% 基准）"),
+             promo_base: Optional[int] = Query(None, ge=0, description="emotion 今日涨停连板率分母（昨日全涨停家数，兼容老昨日2板分母）"),
+             promo_label: Optional[str] = Query(None, description="emotion 今日晋级率主口径名称（默认 涨停连板率）"),
              panic_median_q: Optional[float] = Query(None, ge=0.0, le=100.0, description="/api/panic 全A中位项的 250 日分位（百分数）"),
              panic_amount_q: Optional[float] = Query(None, ge=0.0, le=100.0, description="/api/panic 量能项的 250 日分位（百分数）"),
              panic_median: Optional[float] = Query(None, description="/api/panic 全A中位原始值（%）"),
@@ -306,6 +307,7 @@ def register(ctx) -> APIRouter:
                 rows, index,
                 promo_rate=promo_rate,
                 promo_base=promo_base,
+                promo_label=promo_label,
                 panic_median_q=panic_median_q,
                 panic_amount_q=panic_amount_q,
                 panic_median=panic_median,

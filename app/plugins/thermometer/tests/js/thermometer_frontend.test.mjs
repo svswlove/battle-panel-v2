@@ -15,8 +15,11 @@ assert.equal(typeof globalThis.document, 'undefined', 'import 前不应存在全
 
 import { CSS, injectStyle, STYLE_ID } from '../../frontend/css.js';
 import {
-  HERO_ZONES, buildGaugeGeometry, buildDimRulerModel, buildPrevComparisonModel, heroZoneOf, bandOf,
+  HERO_ZONES, buildGaugeGeometry, buildDimRulerModel, buildPrevComparisonModel, heroZoneOf, bandOf, decide,
 } from '../../frontend/helpers.js';
+import {
+  extractZtLiveProgress, renderPremiumStrip, renderZtProgressBanner,
+} from '../../frontend/live_panels.js';
 import { prevToneMix, buildHeroCompareBar, buildPrevRulerTrack } from '../../frontend/prev_bars.js';
 import { buildChartModel, drawChart } from '../../frontend/charts.js';
 import { renderHeroGaugeSvg, renderDimBentoCard, renderThermometer } from '../../frontend/sections.js';
@@ -398,11 +401,348 @@ test('JSDOM：无前日数据时不编造也不渲染任何前日淡色对比条
   }
 });
 
+test('JSDOM：v2.0 盘中实时态（早盘初期护栏 / 进度徽标 / 因子1透明进度 / 昨涨停溢价 / 晋级明细 / 跨日基线 / panicFresh 同日解除旧态）', async () => {
+  const payload = makeSamplePayloads({ score: 18.4 });
+  const liveDate = '20261214';
+  const prevCloseDate = '20261211';
+  payload.emotion.asof = liveDate;
+  payload.emotion.caliber_version = 'v2.0';
+  payload.emotion.caliber_revised = '2026-12-14';
+  payload.emotion.is_live = true;
+  payload.emotion.live_phase = 'INTRADAY';
+  payload.emotion.live_time = '09:38';
+  payload.emotion.live_progress = 0.34;
+  payload.emotion.live_early = true;
+  payload.emotion.premium = { mean: 2.35, median: 1.4, win_rate: 0.68, base: 50, open_mean: 1.9 };
+  payload.emotion.preopen_premium = null;
+  payload.emotion.today = {
+    ...payload.emotion.today,
+    date: liveDate,
+    score: 18.4,
+    band: '冰点',
+    up_cnt: 3361,
+    zt_total: 18,
+    is_live: true,
+    live_phase: 'INTRADAY',
+    live_time: '09:38',
+    live_progress: 0.34,
+    live_early: true,
+    promotion_2b: 0.24,
+    promotion_base: 50,
+    promotion_label: '涨停连板率',
+    promotions_detail: {
+      all_zt: { rate: 0.24, hit: 12, base: 50 },
+      b1_to_2: { rate: 0.175, hit: 7, base: 40 },
+      b2plus: { rate: 0.5, hit: 5, base: 10 },
+    },
+    premium: { mean: 2.35, median: 1.4, win_rate: 0.68, base: 50, open_mean: 1.9 },
+    factors: [
+      { key: 'zt_total', raw: 18, threshold: 17.0, raw_threshold: 50, progress: 0.34, points: 0.4, participated: true },
+    ],
+  };
+  payload.emotion.history[59] = { ...payload.emotion.history[59], date: liveDate, score: 18.4 };
+  // 盘中 /api/panic 同日对齐 → 自动解除 panicStale
+  payload.panic.trade_date = liveDate;
+  payload.panic.mode = 'live';
+  payload.panic.value = 19.5;
+  payload.panic.state = '冰点';
+  payload.panic.volume = { kind: 'est', amount: 1.35e12, prev_day_amount: 1.50e12, ratio: 0.9, percentile: 42.0 };
+  payload.panic.items[1].count = 3743;
+  // dims 历史基线仍在 T-1 收盘日
+  payload.dims.asof = prevCloseDate;
+
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevSetInterval = globalThis.setInterval;
+  const prevClearInterval = globalThis.clearInterval;
+  const scheduled = [];
+  const cleared = [];
+  let nextTid = 100;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.setInterval = (fn, ms) => { const id = ++nextTid; scheduled.push({ id, fn, ms }); return id; };
+  globalThis.clearInterval = (id) => { cleared.push(id); };
+  try {
+    const host = dom.window.document.getElementById('host');
+    let dimsUrl = '';
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) return payload.emotion;
+          if (url === '/api/panic') return payload.panic;
+          if (url === '/meta') return payload.meta;
+          if (url.startsWith('/dims')) { dimsUrl = url; return payload.dims; }
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+    await thmMod.cards[0].mount(host, ctx);
+
+    // 顶栏实时态、进度徽标与早盘警示徽标
+    assert.equal(host.querySelector('.thm-bar-stamp b').textContent, '2026-12-14 盘中实时 09:38');
+    assert.equal(host.querySelector('.thm-live-prog').textContent, '进度 34%');
+    assert.equal(host.querySelector('.thm-live-early').textContent, '早盘初期·波动大');
+
+    // 早盘初期护栏：即使 score=18.4 且 panic=19.5，也不触发冰点硬警报，显示「早盘观察」
+    assert.equal(host.querySelector('.thm-posture .thm-do-v').textContent, '早盘观察');
+    assert.ok(host.querySelector('.thm-posture .thm-do-why').textContent.includes('待 09:45 后确认'));
+
+    // 盘中 panic 同日对齐：自动解除 panicStale，恐慌广度与成交额有读数且透传给 /dims
+    const kpiVals = Array.from(host.querySelectorAll('.thm-k .thm-k-v b')).map((n) => n.textContent);
+    assert.equal(kpiVals[0], '19.5');
+    assert.ok(dimsUrl.includes('panic_median='), '同日对齐时应透传 panic_median 给 /dims');
+    assert.ok(dimsUrl.includes('promo_label='), '应透传主口径名称 promo_label');
+
+    // 因子 1 实时进度透明展示
+    const ztProg = host.querySelector('.thm-zt-progress[data-factor-key="zt_total"]');
+    assert.ok(ztProg, '应渲染因子 1 盘中实时进度条');
+    assert.ok(ztProg.textContent.includes('实时 18 家 / 同时段预期 17 家（进度 34%）'));
+
+    // 昨涨停溢价条带（红涨绿跌、中位涨、红盘胜率、样本）
+    const premBar = host.querySelector('.thm-premium-bar[data-premium-mode="live"]');
+    assert.ok(premBar, '应渲染昨涨停溢价条带');
+    assert.equal(premBar.querySelector('[data-prem-key="mean"] .thm-prem-val').textContent, '+2.35%');
+    assert.ok(premBar.querySelector('[data-prem-key="mean"] .thm-prem-val').classList.contains('thm-up'));
+    assert.equal(premBar.querySelector('[data-prem-key="median"] .thm-prem-val').textContent, '+1.40%');
+    assert.equal(premBar.querySelector('[data-prem-key="win_rate"] .thm-prem-val').textContent, '68.0%');
+    assert.equal(premBar.querySelector('[data-prem-key="base"] .thm-prem-val').textContent, '50 只');
+
+    // dimsHead 右侧动态主口径分母 + 1进2 / >=2板微标 + tooltip
+    assert.equal(host.querySelector('.thm-promo-base').textContent, '昨日全涨停分母 50 只');
+    assert.ok(host.querySelector('.thm-promo-base').title.includes('12/50'));
+    const sub12 = host.querySelector('.thm-promo-sub[data-promo-tier="b1_to_2"]');
+    const sub2p = host.querySelector('.thm-promo-sub[data-promo-tier="b2plus"]');
+    assert.equal(sub12.textContent, '1进2 17.5%');
+    assert.ok(sub12.title.includes('7/40'));
+    assert.equal(sub2p.textContent, '≥2板 50.0%');
+    assert.ok(sub2p.title.includes('5/10'));
+
+    // 跨日维度提示徽标
+    const crossPill = host.querySelector('.thm-dims-crossday');
+    assert.ok(crossPill, 'is_live 且 dims.asof < today.date 时应显示跨日基线提示');
+    assert.equal(crossPill.textContent, '历史分位基线 T-1 收盘');
+
+    // v2.0 上涨家数双口径核对（沪深非ST vs 全A）：不误报「不一致，需查源」
+    const alertsText = Array.from(host.querySelectorAll('.thm-a')).map((n) => n.textContent).join('\n');
+    assert.ok(alertsText.includes('emotion(沪深非ST) 3361 / panic(全A) 3743（沪深非ST vs 全A 口径差异正常）'));
+    assert.ok(!alertsText.includes('不一致，需查源'), 'v2.0 正常子集差异不应误报不一致');
+
+    // 60s 静默轮询定时器：实时态启动 1 个 60000ms 定时器；unmount 彻底清理
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].ms, 60000);
+    await thmMod.cards[0].unmount();
+    assert.ok(cleared.includes(scheduled[0].id), 'unmount 必须 clearInterval');
+  } finally {
+    globalThis.setInterval = prevSetInterval;
+    globalThis.clearInterval = prevClearInterval;
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
+test('JSDOM：PREOPEN 竞价观察与开盘溢价 + POST_CLOSE_LIVE + 缺失溢价标缺 + 定时器生命周期清理', async () => {
+  const payload = makeSamplePayloads({ score: 52.0 });
+  payload.emotion.is_live = false;
+  payload.emotion.live_phase = 'PREOPEN';
+  payload.emotion.live_time = '09:27';
+  payload.emotion.preopen_premium = { mean: -0.85, median: -1.1, win_rate: 0.35, base: 40, open_mean: -0.85 };
+  payload.emotion.today.premium = { mean: 3.2, median: 2.0, win_rate: 0.8, base: 55, open_mean: 2.5 };
+
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevSetInterval = globalThis.setInterval;
+  const prevClearInterval = globalThis.clearInterval;
+  const scheduled = [];
+  const cleared = [];
+  let nextTid = 200;
+  let emotionCalls = 0;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.setInterval = (fn, ms) => { const id = ++nextTid; scheduled.push({ id, fn, ms }); return id; };
+  globalThis.clearInterval = (id) => { cleared.push(id); };
+  try {
+    const host = dom.window.document.getElementById('host');
+    let curEmotion = payload.emotion;
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) { emotionCalls += 1; return curEmotion; }
+          if (url === '/api/panic') return payload.panic;
+          if (url === '/meta') return payload.meta;
+          if (url.startsWith('/dims')) return payload.dims;
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+
+    // 1) PREOPEN 态：保留 收盘 + 竞价观察，优先显示 preopen_premium 并标「开盘溢价」，启用 60s 轮询
+    await thmMod.cards[0].mount(host, ctx);
+    assert.ok(host.querySelector('.thm-bar-stamp b').textContent.endsWith(' 收盘'));
+    assert.equal(host.querySelector('.thm-live-preopen').textContent, '竞价观察');
+    const premPre = host.querySelector('.thm-premium-bar[data-premium-mode="preopen"]');
+    assert.ok(premPre, '竞价态应以 preopen 模式渲染昨涨停溢价');
+    assert.ok(premPre.textContent.includes('开盘溢价'));
+    assert.equal(premPre.querySelector('[data-prem-key="mean"] .thm-prem-val').textContent, '-0.85%');
+    assert.ok(premPre.querySelector('[data-prem-key="mean"] .thm-prem-val').classList.contains('thm-down'));
+    assert.equal(premPre.querySelector('[data-prem-key="win_rate"] .thm-prem-val').textContent, '35.0%');
+    assert.equal(premPre.querySelector('[data-prem-key="base"] .thm-prem-val').textContent, '40 只');
+    assert.equal(scheduled.length, 1, 'PREOPEN 应开启 60s 静默轮询');
+
+    // 2) 切换到 POST_CLOSE_LIVE 且 premium 缺失 → 触发一次轮询回调：先清旧定时器再建新定时器，溢价诚实标缺
+    curEmotion = {
+      ...payload.emotion,
+      is_live: true,
+      live_phase: 'POST_CLOSE_LIVE',
+      live_time: '15:00',
+      live_progress: 1.0,
+      live_early: false,
+      premium: null,
+      preopen_premium: null,
+      today: {
+        ...payload.emotion.today,
+        is_live: true,
+        live_phase: 'POST_CLOSE_LIVE',
+        live_time: '15:00',
+        live_progress: 1.0,
+        live_early: false,
+        premium: null,
+      },
+    };
+    const firstTid = scheduled[0].id;
+    scheduled[0].fn();
+    // 等待异步轮询完成
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(emotionCalls >= 2);
+    assert.ok(cleared.includes(firstTid), '重绘轮询前必须清理旧定时器');
+    assert.equal(scheduled.length, 2);
+    assert.ok(host.querySelector('.thm-bar-stamp b').textContent.includes('盘后实时 15:00'));
+    assert.equal(host.querySelector('.thm-live-prog'), null, 'progress === 1 不显示进度微标');
+    const premMiss = host.querySelector('.thm-premium-bar');
+    assert.equal(premMiss.querySelector('[data-prem-key="mean"] .thm-prem-val').textContent, '缺');
+    assert.equal(premMiss.querySelector('[data-prem-key="win_rate"] .thm-prem-val').textContent, '缺');
+    assert.equal(premMiss.querySelector('[data-prem-key="base"] .thm-prem-val').textContent, '缺');
+
+    // 3) 切换到收盘静态 CLOSE：清理定时器且不再新建任何定时器
+    const secondTid = scheduled[1].id;
+    curEmotion = {
+      ...payload.emotion,
+      is_live: false,
+      live_phase: 'CLOSE',
+      live_time: null,
+      live_progress: null,
+      live_early: false,
+      today: { ...payload.emotion.today, is_live: false, live_phase: 'CLOSE' },
+    };
+    scheduled[1].fn();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(cleared.includes(secondTid), '切回 CLOSE 时必须清理实时定时器');
+    assert.equal(scheduled.length, 2, '非实时态不得新建轮询定时器');
+
+    // 4) 异常/无 today 文案同步包含 sentiment 与 kline / stock_names.json
+    curEmotion = { ok: true, today: null };
+    host.querySelector('.thm-btn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    const errText = host.querySelector('.thm-msg').textContent;
+    assert.ok(errText.includes('sentiment') && errText.includes('kline') && errText.includes('stock_names.json'));
+
+    await thmMod.cards[0].unmount();
+  } finally {
+    globalThis.setInterval = prevSetInterval;
+    globalThis.clearInterval = prevClearInterval;
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
+test('JSDOM：预警区与信号表同步因子3炸板率 ±20 钳位及盘中小样本保护（participated=false 不扣分不触发）', async () => {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevSetInterval = globalThis.setInterval;
+  const prevClearInterval = globalThis.clearInterval;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.setInterval = () => 1;
+  globalThis.clearInterval = () => {};
+  try {
+    const host = dom.window.document.getElementById('host');
+    // 场景 A：炸板率 47.96%（51/98），后端因子3钳位 -20.00 → 预警必须印 -20.00（绝不印 -27.96），信号表触发
+    const payloadA = makeSamplePayloads({ score: 60.72 });
+    payloadA.emotion.today.zt_total = 51;
+    payloadA.emotion.today.zt_ever = 98;
+    payloadA.emotion.today.factors = [
+      { key: 'burst', raw: 0.4796, threshold: 0.2, points: -20.0, participated: true },
+    ];
+    let curPayload = payloadA;
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) return curPayload.emotion;
+          if (url === '/api/panic') return curPayload.panic;
+          if (url === '/meta') return curPayload.meta;
+          if (url.startsWith('/dims')) return curPayload.dims;
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+    await thmMod.cards[0].mount(host, ctx);
+    const alertsA = Array.from(host.querySelectorAll('.thm-a')).map((n) => n.textContent).join('\n');
+    assert.ok(alertsA.includes('炸板率 47.96%（>20%，因子3 -20.00）'), '炸板率扣分必须钳位为 -20.00: ' + alertsA);
+    assert.ok(!alertsA.includes('-27.96'), '不得输出未钳位越界扣分 -27.96');
+    const burstRowA = Array.from(host.querySelectorAll('.thm-sig tbody tr')).find((tr) => tr.children[0].textContent.includes('炸板率 >35%'));
+    assert.equal(burstRowA.children[1].textContent, '触发');
+    await thmMod.cards[0].unmount();
+    host.textContent = '';
+
+    // 场景 B：盘中 09:31 曾涨停 5 只（3/5 炸板 = 60%），后端 participated=false → 预警不报扣分且信号表不触发
+    const payloadB = makeSamplePayloads({ score: 42.0 });
+    payloadB.emotion.is_live = true;
+    payloadB.emotion.live_phase = 'INTRADAY';
+    payloadB.emotion.live_time = '09:31';
+    payloadB.emotion.live_early = true;
+    payloadB.emotion.today.is_live = true;
+    payloadB.emotion.today.live_phase = 'INTRADAY';
+    payloadB.emotion.today.zt_total = 2;
+    payloadB.emotion.today.zt_ever = 5;
+    payloadB.emotion.today.dt_total = 0;
+    payloadB.emotion.today.factors = [
+      { key: 'burst', raw: 0.6, threshold: 0.2, points: 0.0, participated: false },
+    ];
+    curPayload = payloadB;
+    await thmMod.cards[0].mount(host, ctx);
+    const alertsB = Array.from(host.querySelectorAll('.thm-a')).map((n) => n.textContent).join('\n');
+    assert.ok(!alertsB.includes('因子3'), 'participated=false 时预警区不得报因子3扣分: ' + alertsB);
+    const burstRowB = Array.from(host.querySelectorAll('.thm-sig tbody tr')).find((tr) => tr.children[0].textContent.includes('炸板率 >35%'));
+    assert.equal(burstRowB.children[1].textContent, '未触发', 'participated=false 时信号表炸板率 >35% 不得触发');
+    await thmMod.cards[0].unmount();
+  } finally {
+    globalThis.setInterval = prevSetInterval;
+    globalThis.clearInterval = prevClearInterval;
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
 test('静态源码红线：零裸 hex / rgb / rgba，前端文件均 <= 600 行', () => {
   const files = [
     join(PLUGIN_DIR, 'frontend.js'),
     join(PLUGIN_DIR, 'frontend', 'css.js'),
     join(PLUGIN_DIR, 'frontend', 'helpers.js'),
+    join(PLUGIN_DIR, 'frontend', 'live_panels.js'),
     join(PLUGIN_DIR, 'frontend', 'prev_bars.js'),
     join(PLUGIN_DIR, 'frontend', 'charts.js'),
     join(PLUGIN_DIR, 'frontend', 'sections.js'),

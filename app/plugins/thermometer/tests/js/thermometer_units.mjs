@@ -4,6 +4,7 @@
 import {
   pctRank, burstRate, splitSegments, decide, bandOf, num,
   buildPrevComparisonModel, buildDimRulerModel,
+  normDate8, fmtSignedPct, resolveLiveState, extractZtLiveProgress, resolveBurstState,
 } from '../../frontend.js';
 
 let failed = 0;
@@ -68,13 +69,65 @@ eq('炸板率：空行 → null', burstRate(null), null);
   eq('分段：全缺 → 0 段', splitSegments([{ date: '20261029', value: null }], '20261029').length, 0);
 }
 
-// ---------------------------------------------------------------- 三态动作
+// ---------------------------------------------------------------- 三态动作（含早盘初期豁免窗）
 eq('动作：冰点共振 → 等信号', decide(8.26, 23.1).label, '等信号');
 eq('动作：情绪冰点但恐慌不冰 → 不加仓', decide(20, 60).label, '不加仓');
 eq('动作：中性区间 → 做结构', decide(45, 30).label, '做结构');
 eq('动作：偏热 → 做结构（持股为主）', decide(75, 60).label, '做结构');
 eq('动作：恐慌过热压过偏热 → 不加仓', decide(75, 85).label, '不加仓');
 eq('动作：情绪缺失 → 不出判定', decide(null, 23.1).label, '缺读数');
+{
+  const e1 = decide(12.5, 18.0, { liveEarly: true });
+  eq('动作：早盘初期 <25（即使恐慌<25）不触发冰点共振 → 早盘观察', e1, {
+    key: 'wait',
+    label: '早盘观察',
+    why: '早盘初期（09:30–09:45）样本波动较大，暂不触发冰点硬警报，待 09:45 后确认',
+  });
+  const e2 = decide(20.0, 60.0, { liveEarly: true });
+  eq('动作：早盘初期 <25（单侧冰点）不触发不加仓 → 早盘观察', e2.label, '早盘观察');
+  eq('动作：早盘初期 >=25 照常走做结构', decide(45, 40, { liveEarly: true }).label, '做结构');
+  eq('动作：早盘初期恐慌>=70 照常走不加仓', decide(45, 75, { liveEarly: true }).label, '不加仓');
+  eq('动作：liveEarly=false 照常触发冰点共振', decide(12.5, 18.0, { liveEarly: false }).label, '等信号');
+}
+
+// ---------------------------------------------------------------- v2.0 实时态与进度纯函数
+eq('normDate8：横杠日期归一', normDate8('2026-12-14'), '20261214');
+eq('normDate8：8位日期保持', normDate8('20261214'), '20261214');
+eq('fmtSignedPct：正负零缺', [fmtSignedPct(2.35), fmtSignedPct(-1.2), fmtSignedPct(0), fmtSignedPct(null)], ['+2.35%', '-1.20%', '0.00%', '缺']);
+eq('resolveLiveState：老 v1.1 payload 默认 CLOSE', resolveLiveState({}, {}), {
+  isLive: false, livePhase: 'CLOSE', liveTime: null, liveProgress: null, liveEarly: false,
+});
+eq('resolveLiveState：盘中早盘初期', resolveLiveState(
+  { is_live: true, live_phase: 'INTRADAY', live_time: '09:38', live_progress: 0.34, live_early: true },
+  { is_live: true, live_phase: 'INTRADAY', live_time: '09:38', live_progress: 0.34, live_early: true }
+), {
+  isLive: true, livePhase: 'INTRADAY', liveTime: '09:38', liveProgress: 0.34, liveEarly: true,
+});
+{
+  const p = extractZtLiveProgress({
+    zt_total: 28,
+    factors: [{ key: 'zt_total', raw: 28, threshold: 24.6, raw_threshold: 41, progress: 0.6 }],
+  });
+  eq('因子1进度提取：progress < 1', p.text, '实时 28 家 / 同时段预期 24.6 家（进度 60%）');
+  eq('因子1进度提取：progress === 1 返回 null', extractZtLiveProgress({
+    zt_total: 45,
+    factors: [{ key: 'zt_total', raw: 45, threshold: 41, raw_threshold: 41, progress: 1.0 }],
+  }), null);
+  const bClamped = resolveBurstState({
+    zt_total: 51,
+    zt_ever: 98,
+    factors: [{ key: 'burst', raw: 0.4796, points: -20.0, participated: true }],
+  }, { isLive: false });
+  eq('因子3炸板：优先读后端 points (-20)', [bClamped.participated, bClamped.points], [true, -20]);
+  const bFallback = resolveBurstState({ zt_total: 51, zt_ever: 98 }, { isLive: false });
+  eq('因子3炸板：无 factors 时兜底 clamp ±20', [bFallback.participated, bFallback.points], [true, -20]);
+  const bSmall = resolveBurstState({
+    zt_total: 2,
+    zt_ever: 5,
+    factors: [{ key: 'burst', raw: 0.6, points: 0.0, participated: false }],
+  }, { isLive: true });
+  eq('因子3炸板：participated=false 不参与不扣分', [bSmall.participated, bSmall.points], [false, null]);
+}
 
 // ---------------------------------------------------------------- 档位（与 emotion.BANDS 同值）
 eq('档位：8.26 → 冰点', bandOf(8.26).label, '冰点');

@@ -249,7 +249,10 @@ def test_meta_on_real_core(client):
 
 
 def test_upstream_readings_agree_on_up_count(client):
-    """同一个「上涨家数」两个上游必须一致（页面顶栏就是拿它做交叉校验）。
+    """「上涨家数」两处交叉核对：
+    - emotion v1.x（全A sentiment）与 panic（全A）同日必须完全一致；
+    - emotion v2.0（沪深非 ST 现算，剔 ST/退/北交/前5日新股）是 panic（全A）的子集，
+      同日校验 0 <= emotion.up_cnt <= panic.up_ratio.count 且占比合理（>=70%）。
 
     只在「两上游数据日相同」时可比：`/api/panic` 在非交易时段（开盘前/零点后）会按设计
     回落库内最后一行（mode=closed），此时它的上涨家数属于另一天，不能当不一致。
@@ -258,7 +261,8 @@ def test_upstream_readings_agree_on_up_count(client):
     panic = client.get("/api/panic")
     if emotion.status_code != 200 or panic.status_code != 200:
         pytest.skip("上游接口当前不可用（无收盘行/旧仓缺失）")
-    e = emotion.json()["today"]
+    emo_doc = emotion.json()
+    e = emo_doc["today"]
     p = panic.json()
     if str(p.get("trade_date")) != str(e.get("date")):
         # 盘中：panic 是 live（当日实时行），emotion 的 today 仍是上一收盘行 → 数据日天然不同
@@ -270,7 +274,18 @@ def test_upstream_readings_agree_on_up_count(client):
     up_item = next((i for i in p["items"] if i["key"] == "up_ratio"), None)
     assert up_item is not None
     assert e["up_cnt"] is not None and up_item["count"] is not None
-    assert int(e["up_cnt"]) == int(up_item["count"])
+    emo_up, pan_up = int(e["up_cnt"]), int(up_item["count"])
+    ver = str(emo_doc.get("caliber_version") or "").lower().lstrip("v")
+    if ver.startswith("2"):
+        assert 0 <= emo_up <= pan_up, (
+            "v2.0 沪深非ST上涨家数(%d)不得大于全A panic(%d)" % (emo_up, pan_up)
+        )
+        if pan_up >= 100:
+            assert emo_up / pan_up >= 0.70, (
+                "v2.0 沪深非ST上涨家数(%d)占全A(%d)比例过低，需查源" % (emo_up, pan_up)
+            )
+    else:
+        assert emo_up == pan_up
 
 
 def test_today_readings_match_page_numbers(client):

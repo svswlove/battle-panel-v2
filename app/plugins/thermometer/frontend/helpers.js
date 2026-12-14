@@ -74,14 +74,21 @@ export function splitSegments(points, breakDate) {
 }
 
 /** 三态动作：只按今日两个读数判，规则原文写在页面上（展示用，未经回测）。
- *  三种动作 = 「不加仓 / 做结构 / 等信号」；分歧日按较弱的一侧执行。 */
-export function decide(score, panic) {
+ *  三种动作 = 「不加仓 / 做结构 / 等信号」；早盘初期（09:30–09:45）<25 走「早盘观察」豁免窗。 */
+export function decide(score, panic, opts) {
   const s = num(score);
   const p = num(panic);
   if (s === null) {
     return { key: 'wait', label: '缺读数', why: '情绪指数缺失，不出判定' };
   }
   if (s < 25) {
+    if (opts && opts.liveEarly) {
+      return {
+        key: 'wait',
+        label: '早盘观察',
+        why: '早盘初期（09:30–09:45）样本波动较大，暂不触发冰点硬警报，待 09:45 后确认',
+      };
+    }
     if (p !== null && p < 25) {
       return {
         key: 'wait', label: '等信号',
@@ -514,8 +521,41 @@ export function deltaInfo(cur, prevV, digits, suffix, scale) {
 }
 
 export function md(date8) {
-  const s = String(date8 || '');
-  return s.length === 8 ? s.slice(4, 6) + '-' + s.slice(6, 8) : s;
+  const s = normDate8(date8);
+  return s.length === 8 ? s.slice(4, 6) + '-' + s.slice(6, 8) : String(date8 || '');
+}
+
+export function normDate8(d) {
+  const s = String(d || '').replace(/-/g, '').trim();
+  return /^\d{8}/.test(s) ? s.slice(0, 8) : '';
+}
+
+export function fmtDateDash(d) {
+  const s = normDate8(d);
+  return s.length === 8 ? s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8) : (d ? String(d) : '—');
+}
+
+export function fmtSignedPct(val, digits) {
+  const n = num(val);
+  if (n === null) return '缺';
+  const dg = digits === undefined ? 2 : digits;
+  return (n > 0 ? '+' : '') + n.toFixed(dg) + '%';
+}
+
+/** 归一化 emotion v2.0 实时态字段（today 优先，兼容顶层与老 v1.1 payload）。 */
+export function resolveLiveState(emotion, today) {
+  const e = emotion || {};
+  const t = today || {};
+  const isLive = Boolean(t.is_live !== undefined ? t.is_live : e.is_live);
+  const livePhase = String(t.live_phase || e.live_phase || (isLive ? 'INTRADAY' : 'CLOSE'));
+  const rawTime = (t.live_time !== undefined && t.live_time !== null && t.live_time !== '')
+    ? t.live_time : e.live_time;
+  const liveTime = (rawTime !== undefined && rawTime !== null && rawTime !== '') ? String(rawTime) : null;
+  const rawProg = (t.live_progress !== undefined && t.live_progress !== null)
+    ? t.live_progress : e.live_progress;
+  const liveProgress = num(rawProg);
+  const liveEarly = Boolean(t.live_early !== undefined ? t.live_early : e.live_early);
+  return { isLive, livePhase, liveTime, liveProgress, liveEarly };
 }
 
 export function el(tag, cls, text) {

@@ -126,7 +126,9 @@ def _sentiment_items(rows: List[Dict[str, Any]]) -> Dict[str, List[Optional[floa
 
 def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = None, *,
                promo_rate: Optional[float] = None,
-               promo_base: Optional[int] = None, panic_median_q: Optional[float] = None,
+               promo_base: Optional[int] = None,
+               promo_label: Optional[str] = None,
+               panic_median_q: Optional[float] = None,
                panic_amount_q: Optional[float] = None, panic_median: Optional[float] = None,
                panic_amount: Optional[float] = None,
                flow_series: Optional[Dict[str, Any]] = None,
@@ -170,20 +172,27 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
     dims = [_dim("breadth", "广度", breadth_items,
                  note="%d 日基（sentiment 收盘行现 %d 行；全A中位为 panic 250 日基）" % (window, n))]
 
-    # ---- ② 接力：最高板 / 连板 / 晋级率 / 炸板率
-    promo_item = _item("promotion", "晋级率（2→3 板）",
+    # ---- ② 接力：最高板 / 连板 / 涨停连板率 / 炸板率
+    _raw_promo_lbl = (promo_label or "").strip()
+    if not _raw_promo_lbl:
+        _promo_title = "涨停连板率（基准 20%）"
+    elif "基准" in _raw_promo_lbl:
+        _promo_title = _raw_promo_lbl
+    else:
+        _promo_title = "%s（基准 20%%）" % _raw_promo_lbl
+    promo_item = _item("promotion", _promo_title,
                        None if promo_rate is None else float(promo_rate) * 100,
                        direction="high_hot",
                        pct=None if promo_rate is None else pct_rank(ser["promotion"], float(promo_rate) * 100.0, window),
                        base=_sample_n(ser["promotion"], window), source="sentiment:promotion_2b", unit="%")
-    # 分母样本（昨日 2 板家数）由 emotion 透传；它是「样本是否足够」的唯一判据
+    # 分母样本（昨日全涨停家数，兼容老昨日 2 板）由 emotion 透传；它是「样本是否足够」的唯一判据
     promo_item["denominator"] = promo_base
     if promo_base is not None and promo_base < 10:
         promo_item["used"] = False
-        promo_item["why"] = "样本不足：昨日 2 板仅 %d 只（<10），不给分" % promo_base
+        promo_item["why"] = "样本不足：分母仅 %d 只（<10），不给分" % promo_base
     elif promo_rate is None:
         promo_item["used"] = False
-        promo_item["why"] = "上游 emotion 未提供晋级率（无样本）"
+        promo_item["why"] = "上游 emotion 未提供涨停连板率（无样本）"
     relay_items = [
         _item("height", "最高板", last("height"), direction="high_hot",
               pct=pct_rank(ser["height"], last("height"), window),
@@ -198,7 +207,7 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
               base=_sample_n(ser["burst"], window), source="sentiment:zt_ever/zt_total",
               text="%d 日分位（绝对值不可比，自算偏高）" % window),
     ]
-    dims.append(_dim("relay", "接力", relay_items, note="晋级率分母 <10 只时不参与"))
+    dims.append(_dim("relay", "接力", relay_items, note="涨停连板率分母 <10 只时不参与"))
 
     # ---- ③ 资金：量能（250 日基）+ 主力资金（880008）+ 龙虎榜 + 北向（停披露）
     #
