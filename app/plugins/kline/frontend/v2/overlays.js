@@ -44,7 +44,8 @@ async function jsonFetch(url, opt) {
 export function createOverlayController(store, dataCache, callbacks) {
   const cb = callbacks || {};
   let stageEl = null; let labelsEl = null; let adjEl = null; let dlgEl = null;
-  let watchGroups = null; let watchSet = new Set(); let watchGroupOf = Object.create(null); let selPoolSet = new Set();
+  let watchGroups = null; let watchSet = new Set(); let watchGroupOf = Object.create(null); let watchGroupsOf = Object.create(null);
+  let mmddGroup = ''; let mmddName = '';
   let alerts = []; let watchAnchor = null; let cleanups = [];
   let watchSeq = 0; let alertsSeq = 0;
 
@@ -54,7 +55,7 @@ export function createOverlayController(store, dataCache, callbacks) {
   const notifyWatch = () => {
     if (typeof window !== 'undefined') {
       window.__watchSet = watchSet; window.__watchGroups = watchGroups;
-      window.__watchGroupOf = watchGroupOf; window.__selPoolSet = selPoolSet;
+      window.__watchGroupOf = watchGroupOf; window.__watchGroupsOf = watchGroupsOf;
       try { if (typeof window.onWatchlistChanged === 'function') window.onWatchlistChanged(); } catch (e) {}
     }
     const c = stNow().code;
@@ -67,18 +68,39 @@ export function createOverlayController(store, dataCache, callbacks) {
     const codeAt = String(code || stNow().code || '').trim().toUpperCase();
     const mySeq = ++watchSeq;
     try {
-      const [wd, sp] = await Promise.all([
+      const [wd, st] = await Promise.all([
         jsonFetch('/api/watchlist.json').catch(() => null),
-        jsonFetch('/api/selection_pool').catch(() => null),
+        codeAt ? jsonFetch('/api/p/watchlist/state?kind=stock&code=' + encodeURIComponent(codeAt)).catch(() => null) : Promise.resolve(null),
       ]);
       const curCode = String(stNow().code || '').trim().toUpperCase();
       if (mySeq !== watchSeq || (codeAt && curCode !== codeAt)) return false;
       if (wd) {
         watchGroups = (wd.groups || []).filter((g) => g && g.kind === 'stock').sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-        watchSet = new Set(); watchGroupOf = Object.create(null);
-        (wd.items || []).forEach((x) => { if (x?.kind === 'stock' && x.code) { watchSet.add(x.code); watchGroupOf[x.code] = x.group || ''; } });
+        watchSet = new Set(); watchGroupOf = Object.create(null); watchGroupsOf = Object.create(null);
+        (wd.items || []).forEach((x) => {
+          if (x?.kind === 'stock' && x.code) {
+            const gs = Array.isArray(x.groups) && x.groups.length ? x.groups : (x.group ? [x.group] : []);
+            watchSet.add(x.code);
+            watchGroupOf[x.code] = x.group || gs[0] || '';
+            watchGroupsOf[x.code] = new Set(gs);
+          }
+        });
       }
-      if (sp) selPoolSet = new Set((sp.items || []).map((x) => x.code).filter(Boolean));
+      if (st && typeof st === 'object') {
+        mmddGroup = String(st.mmdd_group || '');
+        mmddName = String(st.mmdd_name || '');
+        if (codeAt && Array.isArray(st.groups)) {
+          if (st.groups.length) {
+            watchSet.add(codeAt);
+            watchGroupsOf[codeAt] = new Set(st.groups);
+            watchGroupOf[codeAt] = st.groups[0] || '';
+          } else {
+            watchSet.delete(codeAt);
+            delete watchGroupsOf[codeAt];
+            delete watchGroupOf[codeAt];
+          }
+        }
+      }
       notifyWatch();
       if (ctxMenu.isOpen()) ctxMenu.refresh();
       const pop = typeof document !== 'undefined' ? document.getElementById(POP_ID) : null;
@@ -118,30 +140,39 @@ export function createOverlayController(store, dataCache, callbacks) {
     return alerts;
   }
 
+  const emitWlUpdated = () => { try { document.dispatchEvent(new CustomEvent('panel:watchlist-updated')); } catch (e) {} };
   async function watchAdd(gid, autoMmdd) {
     const s = stNow(); if (!s.code) return;
     const body = { kind: 'stock', code: s.code, name: s.name || '' };
     if (autoMmdd) body.autoMmdd = true; else if (gid) body.group = gid;
     try {
       const j = await postJson('/api/watchlist/add', body);
-      watchSet.add(s.code); watchGroupOf[s.code] = j?.group || gid || ''; notifyWatch();
       const gn = j?.group_name || (watchGroups || []).find((g) => g.id === (gid || j?.group))?.name || gid || '自选';
-      toast(autoMmdd ? ('已加入今日选股组「' + gn + '」') : ('已加入「' + gn + '」'), 'ok');
-      if (autoMmdd) syncWatchState(s.code);
+      toast(autoMmdd ? ('已加入选股「' + gn + '」') : ('已加入「' + gn + '」'), 'ok');
+      await syncWatchState(s.code);
+      emitWlUpdated();
     } catch (e) { toast('加入自选失败：' + e.message, 'err'); }
   }
-  async function watchRemove() {
+  async function watchRemoveFromGroup(gid, label) {
     const s = stNow(); if (!s.code) return;
-    try { await postJson('/api/watchlist/remove', { code: s.code }); watchSet.delete(s.code); delete watchGroupOf[s.code]; notifyWatch(); toast('已移出自选', 'ok'); }
-    catch (e) { toast('移出失败：' + e.message, 'err'); }
-  }
-  async function toggleSelPool() {
-    const s = stNow(); if (!s.code) return; const on = selPoolSet.has(s.code);
+    const body = gid ? { code: s.code, group: gid } : { code: s.code };
     try {
-      await postJson(on ? '/api/selection_pool/remove' : '/api/selection_pool/add', on ? { code: s.code } : { code: s.code, name: s.name || '', group: '', sig: '' });
-      if (on) selPoolSet.delete(s.code); else selPoolSet.add(s.code);
-      notifyWatch(); toast(on ? '已移出当日选股池' : '已加入当日选股池', 'ok');
-    } catch (e) { toast('选股池操作失败：' + e.message, 'err'); }
+      await postJson('/api/watchlist/remove', body);
+      toast('已从' + (label ? ('「' + label + '」') : '自选') + '移出', 'ok');
+      await syncWatchState(s.code);
+      emitWlUpdated();
+    } catch (e) { toast('移出失败：' + e.message, 'err'); }
+  }
+  async function watchNewGroup() {
+    const s = stNow(); if (!s.code) return;
+    const nm = String((typeof window !== 'undefined' && window.prompt ? window.prompt('新建个股分组名称：') : '') || '').trim();
+    if (!nm) return;
+    try {
+      const j = await postJson('/api/p/watchlist/group/add', { name: nm, kind: 'stock' });
+      const gid = j?.group?.id;
+      if (gid) await watchAdd(gid, false);
+      else toast('建组失败', 'err');
+    } catch (e) { toast('建组失败：' + e.message, 'err'); }
   }
   async function addAlert(type, extra) {
     const s = stNow(); if (!s.code) return;
@@ -254,7 +285,7 @@ export function createOverlayController(store, dataCache, callbacks) {
     buildSnapshot: (ctx) => ({
       state: stNow(), price: ctx.price, period: ctx.period,
       lastPrice: cb.getLastPrice?.(), alerts, hitLine: ctx.hitLine || null,
-      watchGroups, watchSet, watchGroupOf, selPoolSet,
+      watchGroups, watchSet, watchGroupOf, watchGroupsOf, mmddGroup, mmddName,
       labels: readLabels(null, stNow().code), labelsOn: readLabelsOn(null),
       chromePolicy: cb.getChromePolicy?.(), headerName: cb.getHeaderName?.(),
     }),
@@ -300,13 +331,17 @@ export function createOverlayController(store, dataCache, callbacks) {
         return 'keep';
       }
       if (act === 'watch_grp') {
-        const gid = ds.gid; const on = watchSet.has(s.code) && watchGroupOf[s.code] === gid;
-        if (on) watchRemove(); else watchAdd(gid, false);
+        const gid = ds.gid; const on = ds.on === '1';
+        if (on) watchRemoveFromGroup(gid, ds.gname || ''); else watchAdd(gid, false);
         return;
       }
-      if (act === 'watch_sel') { watchAdd('', true); return; }
-      if (act === 'sel_pool') { toggleSelPool(); return; }
-      if (act === 'watch_off') { watchRemove(); return; }
+      if (act === 'watch_sel') {
+        const on = ds.on === '1'; const gid = ds.gid || mmddGroup;
+        if (on && gid) watchRemoveFromGroup(gid, '选股 ' + (ds.gname || mmddName));
+        else watchAdd('', true);
+        return;
+      }
+      if (act === 'watch_newgrp') { watchNewGroup(); return; }
       if (act === 'lab_new') { openLabelDialog(null); return; }
       if (act === 'lab_show') { writeLabelsOn(null, !readLabelsOn(null)); renderLabels(); return 'keep'; }
       if (act === 'lab_clear') { clearCodeLabels(null, s.code); renderLabels(); syncLabelsRemote(); return; }
@@ -333,23 +368,28 @@ export function createOverlayController(store, dataCache, callbacks) {
     watchAnchor = null;
   }
   function renderWatchPop(pop) {
-    const s = stNow(); const inW = !!(s.code && watchSet.has(s.code)); const curG = (s.code && watchGroupOf[s.code]) || ''; const inP = !!(s.code && selPoolSet.has(s.code));
-    const rows = watchGroups ? watchGroups.map((g) => {
-      const on = inW && curG === g.id;
-      return '<div class="klv2-pop-row' + (on ? ' is-on' : '') + '" data-wact="grp" data-gid="' + esc(g.id) + '"><span>' + esc(g.name) + '</span><span>' + (on ? '★' : '☆') + '</span></div>';
+    const s = stNow();
+    const curSet = (s.code && watchGroupsOf[s.code]) || new Set();
+    const isMmddGrp = (g) => !!g && /^\d{4}$/.test(String(g.name || '').trim());
+    const menuGs = (watchGroups || []).filter((g) => !isMmddGrp(g));
+    const customIds = new Set(menuGs.filter((g) => g.id !== 'stock_holdings' && g.id !== 'stock_default').map((g) => g.id));
+    const inWl = curSet.has('stock_default') || [...curSet].some((gid) => customIds.has(gid));
+    const inMmdd = !!(mmddGroup && curSet.has(mmddGroup));
+    const rows = watchGroups ? menuGs.map((g) => {
+      const on = g.id === 'stock_default' ? inWl : curSet.has(g.id);
+      return '<div class="klv2-pop-row' + (on ? ' is-on' : '') + '" data-wact="grp" data-gid="' + esc(g.id) + '" data-gname="' + esc(g.name) + '" data-on="' + (on ? '1' : '0') + '"><span>' + esc(g.name) + '</span><span>' + (on ? '★' : '☆') + '</span></div>';
     }).join('') : '<div class="klv2-empty">加载分组中…</div>';
     pop.innerHTML = '<div class="klv2-pop-hd"><span>自选分组 · ' + esc(s.name || s.code) + '</span><button type="button" class="klv2-mini-btn" data-wact="close">✕</button></div>'
-      + rows + '<div class="klv2-pop-row" data-wact="sel"><span>加入今日选股组</span><span>★</span></div>'
-      + '<div class="klv2-pop-row' + (inP ? ' is-on' : '') + '" data-wact="pool"><span>' + (inP ? '移出当日选股池' : '加入当日选股池') + '</span><span>' + (inP ? '✓' : '＋') + '</span></div>'
-      + (inW ? '<div class="klv2-pop-row is-danger" data-wact="off"><span>移出自选</span><span>☆</span></div>' : '');
+      + rows
+      + '<div class="klv2-pop-row' + (inMmdd ? ' is-on' : '') + '" data-wact="sel" data-on="' + (inMmdd ? '1' : '0') + '"><span>' + (inMmdd ? '已入选股' : '加入选股') + (mmddName ? (' (' + esc(mmddName) + ')') : '') + '</span><span>' + (inMmdd ? '★' : '☆') + '</span></div>'
+      + '<div class="klv2-pop-row" data-wact="newgrp"><span>新建分组…</span><span>＋</span></div>';
     pop.onclick = (e) => {
       const row = e.target?.closest?.('[data-wact]'); if (!row || pop.dataset.owner !== 'watch') return;
       e.stopPropagation(); const wa = row.dataset.wact;
       if (wa === 'close') return closeWatchPop();
-      if (wa === 'grp') { const gid = row.dataset.gid; const on = watchSet.has(s.code) && watchGroupOf[s.code] === gid; closeWatchPop(); return on ? watchRemove() : watchAdd(gid, false); }
-      if (wa === 'sel') { closeWatchPop(); return watchAdd('', true); }
-      if (wa === 'pool') { closeWatchPop(); return toggleSelPool(); }
-      if (wa === 'off') { closeWatchPop(); return watchRemove(); }
+      if (wa === 'grp') { const gid = row.dataset.gid; const on = row.dataset.on === '1'; closeWatchPop(); return on ? watchRemoveFromGroup(gid, row.dataset.gname || '') : watchAdd(gid, false); }
+      if (wa === 'sel') { const on = row.dataset.on === '1'; closeWatchPop(); return (on && mmddGroup) ? watchRemoveFromGroup(mmddGroup, '选股 ' + mmddName) : watchAdd('', true); }
+      if (wa === 'newgrp') { closeWatchPop(); return watchNewGroup(); }
     };
   }
   function openWatchPopover(anchorEl) {
@@ -426,6 +466,10 @@ export function createOverlayController(store, dataCache, callbacks) {
     on(document, 'keydown', (e) => {
       if (e.key === 'Escape' && isMenuOpen()) { e.preventDefault(); e.stopPropagation(); closeMenus(); }
     }, true);
+    on(document, 'panel:watchlist-updated', () => {
+      const c = stNow().code;
+      if (c) syncWatchState(c);
+    });
     if (store?.on) {
       cleanups.push(store.on(['code', 'open', 'annotations:loaded'], () => { renderLabels(); hideXdxrTip(); }));
       cleanups.push(store.on('stock:change', (info) => { if (info?.code) { syncWatchState(info.code); loadAlerts(info.code); } }));

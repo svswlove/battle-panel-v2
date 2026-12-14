@@ -118,7 +118,7 @@ export function createHostChrome(store, dataCache, handlers) {
     + `<div class="klv2-seg" role="group" aria-label="视图模式"><button type="button" class="klv2-seg-btn" data-mode="single">单图</button>`
     + `<button type="button" class="klv2-seg-btn" data-mode="split" title="分屏 (S · 右键切左右/上下)">分屏</button><button type="button" class="klv2-seg-btn" data-mode="compare" title="多股并列 (G)">并列</button></div></div><span class="klv2-hsep"></span>`
     + `<div class="klv2-hgrp"><button type="button" class="klv2-hbtn" data-act="ind" title="指标与双模板 (右键切①/②)">指标① ▾</button>`
-    + `<button type="button" class="klv2-hbtn" data-act="layers" title="图层与视图">图层 ▾</button></div><span class="klv2-hspacer"></span>`
+    + `<button type="button" class="klv2-hbtn" data-act="layers" title="图层与视图">图层 ▾</button><button type="button" class="klv2-hbtn" data-act="ai-diag" title="AI 深度诊断当前标的">✨ AI</button></div><span class="klv2-hspacer"></span>`
     + `<div class="klv2-hgrp"><button type="button" class="klv2-icon-btn is-star" data-act="watch" title="自选分组">☆</button>`
     + `<button type="button" class="klv2-icon-btn" data-act="refresh" title="强制刷新 (R)">↻</button><span class="klv2-hsep"></span>`
     + `<button type="button" class="klv2-icon-btn" data-act="toggle-list" title="左侧列表 (L)">☰</button>`
@@ -151,7 +151,7 @@ export function createHostChrome(store, dataCache, handlers) {
     backBtn: q('[data-act="back"]'), nameEl: q('[data-el="name"]'), codeEl: q('[data-el="code"]'), metaBadge: q('[data-el="metaBadge"]'),
     priceEl: q('[data-el="price"]'), chgEl: q('[data-el="chg"]'), histPill: q('[data-el="histPill"]'), histTxt: q('[data-el="histTxt"]'),
     intraBtn: q('[data-period="t"]'), intraLbl: q('[data-el="intraLbl"]'), dailyBtn: q('[data-period="d"]'), weeklyBtn: q('[data-period="w"]'),
-    minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), modeSeg: q('.klv2-seg[aria-label="视图模式"]'), splitBtn: q('.klv2-seg-btn[data-mode="split"]'), compareBtn: q('.klv2-seg-btn[data-mode="compare"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'),
+    minBtn: q('[data-act="min-btn"]'), minLbl: q('[data-el="minLbl"]'), modeSeg: q('.klv2-seg[aria-label="视图模式"]'), splitBtn: q('.klv2-seg-btn[data-mode="split"]'), compareBtn: q('.klv2-seg-btn[data-mode="compare"]'), indBtn: q('[data-act="ind"]'), layersBtn: q('[data-act="layers"]'), aiBtn: q('[data-act="ai-diag"]'),
     watchBtn: q('[data-act="watch"]'), refreshBtn: q('[data-act="refresh"]'), listBtn: q('[data-act="toggle-list"]'),
     rightBtn: q('[data-act="toggle-right"]'), focusBtn: q('[data-act="toggle-focus"]'), focusExitBtn: q('[data-act="exit-focus"]'), drawRail: q('[data-el="drawRail"]'),
     listDrawer: q('[data-el="listDrawer"]'), listCnt: q('[data-el="listCnt"]'), listBody: q('[data-el="listBody"]'), listSortBtn: q('[data-list-act="sort"]'),
@@ -262,7 +262,7 @@ export function createHostChrome(store, dataCache, handlers) {
     root.classList.toggle('is-focus', !!st.focusMode); root.classList.toggle('is-blind-mask', masked);
     els.backBtn.hidden = !!(embedded || policy.hideBack);
     if (!els.backBtn.hidden) els.backBtn.textContent = deriveBackLabel(doc, win);
-    els.watchBtn.hidden = !!(policy.hideWatch || masked);
+    els.watchBtn.hidden = !!(policy.hideWatch || masked); if (els.aiBtn) els.aiBtn.hidden = !!masked;
     if (els.splitBtn) els.splitBtn.hidden = !!policy.hideSplit;
     if (els.compareBtn) els.compareBtn.hidden = !!policy.hideCompare;
     if (els.modeSeg) els.modeSeg.hidden = !!(policy.hideSplit && policy.hideCompare);
@@ -526,7 +526,7 @@ export function createHostChrome(store, dataCache, handlers) {
     const map = {
       back: () => h.onClose?.(), search: () => openSearch(''), 'hist-today': () => h.onHistToday?.(),
       'min-btn': () => { closePopovers(); h.onSelectPeriod?.(stNow().minutePick || 'm15'); },
-      ind: () => { closePopovers(); h.onOpenInd?.(ab); }, layers: () => { closePopovers(); h.onOpenLayers?.(ab); },
+      ind: () => { closePopovers(); h.onOpenInd?.(ab); }, layers: () => { closePopovers(); h.onOpenLayers?.(ab); }, 'ai-diag': () => { closePopovers(); const st = stNow(); if (!policy.blindMask && st.code && typeof CustomEvent === 'function' && typeof doc.dispatchEvent === 'function') doc.dispatchEvent(new CustomEvent('panel:ai-ask', { detail: { scope: st.isTi ? 'sector' : 'stock', promptId: st.isTi ? 'sector_quick' : 'stock_deep', code: st.code, name: (headerMeta && headerMeta.name) || st.name || st.code, source: 'kline' } })); },
       watch: () => { closePopovers(); h.onOpenWatch?.(ab); }, refresh: () => h.onRefresh?.(),
       'toggle-list': () => h.onToggleList?.(), 'toggle-right': () => h.onToggleRight?.(), 'toggle-focus': () => h.onToggleFocus?.(),
     };

@@ -71,6 +71,21 @@ def register(ctx: Any) -> APIRouter:
     if callable(reg):
         reg("kline.f10_brief", _f10.f10_brief)
         reg("kline.f10_valuation_only", _f10.f10_valuation_only)
+
+        def _ai_snapshot(ts_code: str) -> Dict[str, Any]:
+            bars_doc = build_bars(ctx, ts_code, 25, "qfq")
+            dna_doc = None
+            try:
+                dna_doc = build_dna(ctx, ts_code, include_5m=False)
+            except Exception:  # noqa: BLE001
+                dna_doc = None
+            return {
+                "bars": (bars_doc.get("bars") or [])[-20:],
+                "warnings": bars_doc.get("warnings") or [],
+                "dna": dna_doc,
+            }
+
+        reg("kline.ai_snapshot", _ai_snapshot)
     router = APIRouter()
 
     @router.get("/bars/{ts_code}")

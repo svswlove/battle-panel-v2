@@ -142,7 +142,8 @@ export function buildContextMenuTree(ctx) {
   const hideWatch = !!(policy.hideWatch || policy.blindMask);
   const inWatch = !!(s.code && ctx.watchSet && ctx.watchSet.has(s.code));
   const curGroup = (s.code && ctx.watchGroupOf && ctx.watchGroupOf[s.code]) || '';
-  const inPool = !!(s.code && ctx.selPoolSet && ctx.selPoolSet.has(s.code));
+  const rawGset = s.code && ctx.watchGroupsOf && ctx.watchGroupsOf[s.code];
+  const curSet = rawGset ? new Set(rawGset) : new Set(inWatch && curGroup ? [curGroup] : []);
   const labels = Array.isArray(ctx.labels) ? ctx.labels : [];
   const labelsOn = ctx.labelsOn !== false;
   const titleName = policy.blindMask ? (ctx.headerName || '盲测标的') : (s.name || s.code || '—');
@@ -198,17 +199,20 @@ export function buildContextMenuTree(ctx) {
     { id: 'alert_list', label: `本票预警 (${alerts.length}条)`, children: alertListChildren },
   );
 
-  // 第 2 组 · 自选与标签
-  const watchChildren = (Array.isArray(ctx.watchGroups) ? ctx.watchGroups : []).map((g) => ({
-    act: 'watch_grp', label: g.name, star: inWatch && curGroup === g.id, data: { gid: g.id },
-  }));
+  // 第 2 组 · 自选与标签（三类非互斥：持仓 / 自选+自建 / 每日选股；移出直接点二级菜单 ★）
+  const isMmddGrp = (g) => !!g && /^\d{4}$/.test(String(g.name || '').trim());
+  const menuGroups = (Array.isArray(ctx.watchGroups) ? ctx.watchGroups : []).filter((g) => !isMmddGrp(g));
+  const customIds = new Set(menuGroups.filter((g) => g.id !== 'stock_holdings' && g.id !== 'stock_default').map((g) => g.id));
+  const inWatchlist = curSet.has('stock_default') || [...curSet].some((gid) => customIds.has(gid));
+  const mmddGid = String(ctx.mmddGroup || '');
+  const mmddName = String(ctx.mmddName || '');
+  const inMmdd = !!(mmddGid && curSet.has(mmddGid));
+  const watchChildren = menuGroups.map((g) => {
+    const on = g.id === 'stock_default' ? inWatchlist : curSet.has(g.id);
+    return { act: 'watch_grp', label: g.name, star: on, data: { gid: g.id, gname: g.name, on: on ? '1' : '0' } };
+  });
   if (!watchChildren.length) watchChildren.push({ act: 'noop', label: ctx.watchGroups ? '无自选分组' : '分组加载中…', disabled: true });
-  watchChildren.push(
-    { sep: true },
-    { act: 'watch_sel', label: '加入今日选股组', hint: '★' },
-    { act: 'sel_pool', label: inPool ? '移出当日选股池' : '加入当日选股池', hint: inPool ? '✓' : '＋' },
-  );
-  if (inWatch) watchChildren.push({ sep: true }, { act: 'watch_off', label: '移出自选', hint: '☆', cls: 'is-danger' });
+  watchChildren.push({ sep: true }, { act: 'watch_newgrp', label: '新建分组…', hint: '＋' });
 
   const labelChildren = [
     { act: 'lab_new', label: '新建标签…', hint: '＋' },
@@ -243,8 +247,8 @@ export function buildContextMenuTree(ctx) {
   ];
   if (!hideWatch) {
     items.push(
-      { act: 'sel_pool', label: inPool ? '移出自选池' : '加入自选池', hint: inPool ? '✓' : '＋' },
-      { id: 'watch', label: inWatch ? '自选分组 ★' : '自选分组', children: watchChildren },
+      { id: 'watch', label: (inWatchlist || curSet.has('stock_holdings')) ? '加入自选 ★' : '加入自选', children: watchChildren },
+      { act: 'watch_sel', label: (inMmdd ? '已入选股' : '加入选股') + (mmddName ? ` (${mmddName})` : ''), star: inMmdd, data: { on: inMmdd ? '1' : '0', gid: mmddGid, gname: mmddName } },
     );
   }
   items.push(

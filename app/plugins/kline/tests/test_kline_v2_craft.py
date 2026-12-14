@@ -190,11 +190,24 @@ assert.equal(arrowRightCalls, 1);
 const tree = buildContextMenuTree({
   state: { code: '600519.SH', name: '贵州茅台', period: 'd', marks: { bs: true, cost: true, order: true, cond: true }, settings: { tools: { bs: true, cost: true, tpsl: true, alerts: true } } },
   price: 1520.5, lastPrice: 1500.0, alerts: [{ dp_id: 'a1', kind: 'price', op: '>', price: 1600, enabled: true }],
-  watchGroups: [{ id: 'g1', name: '核心池' }], watchSet: new Set(['600519.SH']), watchGroupOf: { '600519.SH': 'g1' }, selPoolSet: new Set(),
+  watchGroups: [{ id: 'stock_holdings', name: '持仓' }, { id: 'stock_default', name: '自选' }, { id: 'g1', name: '核心池' }],
+  watchSet: new Set(['600519.SH']),
+  watchGroupOf: { '600519.SH': 'g1' },
+  watchGroupsOf: { '600519.SH': new Set(['stock_holdings', 'g1', 'sel_1214']) },
+  mmddGroup: 'sel_1214',
+  mmddName: '1214',
   labels: [], labelsOn: true, chromePolicy: {},
 });
 const groups = tree.items.filter((x) => x.group).map((x) => x.group);
 assert.deepEqual(groups, ['交易与预警', '自选与标签', '交易与辅助线']);
+const watchNode = tree.items.find((x) => x.id === 'watch');
+assert.ok(watchNode && watchNode.label.startsWith('加入自选'), 'watch submenu must be 加入自选');
+assert.equal(watchNode.children.some((x) => x.act === 'watch_off'), false, 'watch_off removed from context menu');
+assert.equal(watchNode.children.find((x) => x.data?.gid === 'stock_holdings')?.star, true);
+assert.equal(watchNode.children.find((x) => x.data?.gid === 'stock_default')?.star, true);
+assert.equal(watchNode.children.find((x) => x.data?.gid === 'g1')?.star, true);
+const mmddNode = tree.items.find((x) => x.act === 'watch_sel');
+assert.ok(mmddNode && mmddNode.star === true && mmddNode.label.includes('1214'), 'top-level 加入选股 must reflect active mmdd star');
 const tradeNode = tree.items.find((x) => x.id === 'trade');
 assert.equal(tradeNode.children.some((x) => x.act === 'drag_order'), false, 'drag_order removed from context menu');
 assert.ok(tradeNode.children.some((x) => x.act === 'buy') && tradeNode.children.some((x) => x.act === 'sell'));
