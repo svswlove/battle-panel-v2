@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -201,25 +202,55 @@ def _extract_records(raw: Any) -> List[Any]:
     return []
 
 
+def _pick_float(obj: Any, names: Sequence[str], default: float = 0.0) -> float:
+    is_dict = isinstance(obj, dict)
+    for name in names:
+        val = obj.get(name) if is_dict else getattr(obj, name, None)
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fv):
+            return fv
+    return default
+
+
 def _parse_quote_rec(rec: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
-    """归一化单条 eltdx 快照记录为 `(code6, {price, pre_close, change_pct, vol_shares, amount, name, ts_code})`。"""
+    """归一化单条 eltdx 快照记录为 `(code6, {price, pre_close, open, change_pct, vol_shares, amount, name, ts_code})`。"""
     if isinstance(rec, dict):
-        code_raw = str(rec.get("full_code") or rec.get("ts_code") or rec.get("code") or "").strip()
-        price = float(rec.get("price") or rec.get("last") or rec.get("close") or 0.0)
-        pre = float(rec.get("pre_close") or rec.get("last_close") or rec.get("prev_close") or 0.0)
-        vol_sh = float(rec.get("vol_shares") if rec.get("vol_shares") is not None else float(rec.get("volume_lots") or rec.get("volume") or 0.0) * 100.0)
-        amt = float(rec.get("amount") or 0.0)
+        code_raw = str(rec.get("full_code") or rec.get("ts_code") or "").strip()
+        if not code_raw:
+            exch = str(rec.get("exchange") or "").strip().lower()
+            c_only = str(rec.get("code") or "").strip()
+            code_raw = f"{exch}{c_only}" if (exch in ("sh", "sz", "bj") and len(c_only) == 6) else c_only
+        price = _pick_float(rec, ("price", "last_price", "last", "close"), 0.0)
+        pre = _pick_float(rec, ("pre_close", "pre_close_price", "last_close_price", "last_close", "prev_close"), 0.0)
+        open_px = _pick_float(rec, ("open_price", "open"), 0.0)
+        raw_vs = rec.get("vol_shares")
+        if raw_vs is not None and not isinstance(raw_vs, bool):
+            vol_sh = _pick_float(rec, ("vol_shares",), 0.0)
+        else:
+            vol_sh = _pick_float(rec, ("total_hand", "volume_lots", "volume"), 0.0) * 100.0
+        amt = _pick_float(rec, ("amount",), 0.0)
         name = str(rec.get("name") or "")
         qt = rec.get("quote_time")
     else:
-        code_raw = str(getattr(rec, "full_code", "") or getattr(rec, "code", "") or "").strip()
-        price = float(getattr(rec, "price", None) or getattr(rec, "last_price", None) or getattr(rec, "close", None) or 0.0)
-        pre = float(getattr(rec, "last_close", None) or getattr(rec, "pre_close", None) or getattr(rec, "prev_close", None) or 0.0)
-        lots = getattr(rec, "volume_lots", None)
-        if lots is None:
-            lots = getattr(rec, "volume", None) or 0.0
-        vol_sh = float(lots) * 100.0
-        amt = float(getattr(rec, "amount", None) or 0.0)
+        code_raw = str(getattr(rec, "full_code", "") or getattr(rec, "ts_code", "") or "").strip()
+        if not code_raw:
+            exch = str(getattr(rec, "exchange", "") or "").strip().lower()
+            c_only = str(getattr(rec, "code", "") or "").strip()
+            code_raw = f"{exch}{c_only}" if (exch in ("sh", "sz", "bj") and len(c_only) == 6) else c_only
+        price = _pick_float(rec, ("price", "last_price", "last", "close"), 0.0)
+        pre = _pick_float(rec, ("pre_close_price", "last_close_price", "last_close", "pre_close", "prev_close"), 0.0)
+        open_px = _pick_float(rec, ("open_price", "open"), 0.0)
+        raw_vs = getattr(rec, "vol_shares", None)
+        if raw_vs is not None and not isinstance(raw_vs, bool):
+            vol_sh = _pick_float(rec, ("vol_shares",), 0.0)
+        else:
+            vol_sh = _pick_float(rec, ("total_hand", "volume_lots", "volume"), 0.0) * 100.0
+        amt = _pick_float(rec, ("amount",), 0.0)
         name = str(getattr(rec, "name", "") or "")
         qt = getattr(rec, "quote_time", None)
 
@@ -234,6 +265,7 @@ def _parse_quote_rec(rec: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
         "name": name or code6,
         "price": price,
         "pre_close": pre,
+        "open": open_px,
         "change_pct": chg,
         "vol_shares": max(0.0, vol_sh),
         "amount": max(0.0, amt),
@@ -242,31 +274,76 @@ def _parse_quote_rec(rec: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
 
 
 def fetch_eltdx_snapshots(extra_ts_codes: Sequence[str] = ()) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    """经 eltdx 拉取全市场沪深 A 股快照 + 核心指数与自选股快照。"""
+    """经 eltdx 分页拉取全市场沪深 A 股快照 + 核心指数、广度伪指数与自选股快照。"""
     from eltdx import Client  # noqa: PLC0415
 
     client = Client(timeout=15)
     try:
         stock_quotes: Dict[str, Dict[str, Any]] = {}
-        raw_all = client.quotes.list_by_category("沪深A股")
-        for rec in _extract_records(raw_all):
-            parsed = _parse_quote_rec(rec)
-            if parsed:
+        seen_ts: set[str] = set()
+        page_size = 80
+        start = 0
+        for _ in range(100):
+            try:
+                raw_page = client.quotes.list_by_category(
+                    "沪深A股",
+                    sort_by="代码",
+                    start=start,
+                    count=page_size,
+                    ascending=True,
+                )
+            except TypeError:
+                raw_page = client.quotes.list_by_category("沪深A股")
+                recs = _extract_records(raw_page)
+                for rec in recs:
+                    parsed = _parse_quote_rec(rec)
+                    if parsed:
+                        c6, info = parsed
+                        stock_quotes[c6] = info
+                break
+            recs = _extract_records(raw_page)
+            if not recs:
+                break
+            for rec in recs:
+                parsed = _parse_quote_rec(rec)
+                if not parsed:
+                    continue
                 c6, info = parsed
+                ts = info["ts_code"]
+                if ts in seen_ts:
+                    continue
+                seen_ts.add(ts)
                 stock_quotes[c6] = info
+            start += len(recs)
+            if len(recs) < page_size:
+                break
 
-        # 拉取核心指数与自选股补充快照
-        idx_map: Dict[str, Dict[str, Any]] = {}
-        idx_full = [fc for (_ts, fc, _name) in MAJOR_INDICES]
+        # 拉取核心指数、广度伪指数（880005/880006）与深证综指成交额补充快照
+        idx_map: Dict[str, Any] = {}
+        idx_full = [fc for (_ts, fc, _name) in MAJOR_INDICES] + ["sh880005", "sh880006", "sz399106"]
         raw_idx = client.quotes.get_snapshots(idx_full, on_missing="skip")
         idx_name_by_ts = {ts: nm for (ts, _fc, nm) in MAJOR_INDICES}
         for rec in _extract_records(raw_idx):
             parsed = _parse_quote_rec(rec)
-            if parsed:
-                _c6, info = parsed
-                ts = info["ts_code"]
-                if ts in idx_name_by_ts:
-                    info["name"] = idx_name_by_ts[ts]
+            if not parsed:
+                continue
+            _c6, info = parsed
+            ts = info["ts_code"]
+            if ts == "880006.SH":
+                if info["price"] >= 0.0 and info["open"] >= 0.0:
+                    idx_map["__breadth_880006__"] = {
+                        "limit_up": int(round(info["price"])),
+                        "limit_down": int(round(info["open"])),
+                    }
+                continue
+            if ts == "880005.SH":
+                continue
+            if ts == "399106.SZ":
+                if info["amount"] > 0.0:
+                    idx_map["__sz_turnover__"] = info["amount"]
+                continue
+            if ts in idx_name_by_ts:
+                info["name"] = idx_name_by_ts[ts]
                 idx_map[ts] = info
 
         missing_extra = [_ts_to_full(ts) for ts in extra_ts_codes if ts.split(".")[0] not in stock_quotes]
@@ -355,10 +432,13 @@ def collect_once(
             continue
         denom_cnt += 1
         q = stock_quotes.get(stk)
-        if not q or q["price"] <= 0.0 or not sh_prev or sh_prev <= 0.0:
+        if not q or not sh_prev or sh_prev <= 0.0:
+            continue
+        eff_price = q["price"] if q["price"] > 0.0 else (q["pre_close"] if phase == "PREOPEN" and q["pre_close"] > 0.0 else 0.0)
+        if eff_price <= 0.0:
             continue
         _al, _sh, contrib = step_one_day_scalar(
-            al_prev, sh_prev, q["price"], q["vol_shares"], sh_prev, day_frac=day_frac
+            al_prev, sh_prev, eff_price, q["vol_shares"], sh_prev, day_frac=day_frac
         )
         if contrib is not None:
             valid_cnt += 1
@@ -429,6 +509,22 @@ def collect_once(
 
     cov_pct = round(valid_cnt / denom_cnt, 4) if denom_cnt > 0 else 0.0
 
+    # 广度涨跌停（来自 sh880006 伪指数，可选）与两市权威成交额（000001.SH + 399106.SZ）
+    b880006 = (raw_indices or {}).get("__breadth_880006__")
+    breadth_extra: Dict[str, int] = {}
+    if isinstance(b880006, dict) and "limit_up" in b880006 and "limit_down" in b880006:
+        breadth_extra = {
+            "limit_up": int(b880006["limit_up"]),
+            "limit_down": int(b880006["limit_down"]),
+        }
+    sh_amt = float(((raw_indices or {}).get("000001.SH") or {}).get("amount") or 0.0)
+    sz_amt = float(
+        (raw_indices or {}).get("__sz_turnover__")
+        or (((raw_indices or {}).get("399106.SZ") or {}).get("amount") or 0.0)
+    )
+    if sh_amt > 0.0 and sz_amt > 0.0:
+        total_mkt_amt = sh_amt + sz_amt
+
     # 1. amv_live.json
     amv_live_doc: Dict[str, Any] = {
         "meta": {
@@ -457,7 +553,7 @@ def collect_once(
         "indices": indices_amv,
         "sectors": {"leaders": leaders, "laggards": laggards},
         "forecast": {"ok": False, "note": "开源版不含盘中尾盘预测模型"},
-        "breadth": {"advance": adv, "decline": dec, "flat": flat},
+        "breadth": {"advance": adv, "decline": dec, "flat": flat, **breadth_extra},
         "holdings": [],
     }
 
@@ -553,6 +649,7 @@ def collect_once(
             "decline": dec,
             "flat": flat,
             "total": adv + dec + flat,
+            **breadth_extra,
             "source": "eltdx:snapshot",
             "asof": asof,
         },

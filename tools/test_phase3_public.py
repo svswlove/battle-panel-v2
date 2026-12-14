@@ -152,6 +152,82 @@ def test_live_collector_outputs_and_plugin_readers(tmp_path: Path) -> None:
     assert len(summary["leaders"]) > 0
 
 
+def test_live_collector_eltdx_model_pagination_and_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """回归：eltdx 分页拉取 >80 只沪深A股、保留 exchange 避免沪指误判、解析 pre_close_price/total_hand 与 880006 涨跌停。"""
+    import types
+    from tools import live_collector as lc
+
+    class _FakeRec:
+        def __init__(self, exchange: str, code: str, last_price: float, pre_close_price: float,
+                     open_price: float, total_hand: float, amount: float) -> None:
+            self.exchange = exchange
+            self.code = code
+            self.last_price = last_price
+            self.pre_close_price = pre_close_price
+            self.open_price = open_price
+            self.total_hand = total_hand
+            self.amount = amount
+
+    class _FakePage:
+        def __init__(self, records) -> None:
+            self.records = records
+
+    all_recs = [
+        _FakeRec("sz", f"{i:06d}", 10.2, 10.0, 10.1, 1234.0, 1.25e7)
+        for i in range(1, 96)  # 95 > 80，强制跨两页
+    ]
+    snap_recs = [
+        _FakeRec("sh", "000001", 3633.75, 3629.10, 3630.06, 4.0e8, 5.2e11),
+        _FakeRec("sh", "880008", 1258.53, 1252.20, 1260.36, 8.2e8, 1.1e12),
+        _FakeRec("sz", "399106", 2047.00, 2037.67, 2050.63, 4.5e8, 5.8e11),
+        _FakeRec("sh", "880006", 48.0, 61.0, 16.0, 0.0, 0.0),
+    ]
+    page_calls: list[tuple[int, int]] = []
+
+    class _FakeQuotes:
+        def list_by_category(self, category: str, *, sort_by: str = "代码", start: int = 0,
+                             count: int = 80, ascending: bool = True):
+            page_calls.append((start, count))
+            return _FakePage(all_recs[start:start + count])
+
+        def get_snapshots(self, codes, on_missing: str = "skip"):
+            return snap_recs
+
+    class _FakeClient:
+        def __init__(self, timeout: int = 15) -> None:
+            self.quotes = _FakeQuotes()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setitem(sys.modules, "eltdx", types.SimpleNamespace(Client=_FakeClient))
+
+    stocks, idx_map = lc.fetch_eltdx_snapshots()
+    assert page_calls == [(0, 80), (80, 80)]
+    assert len(stocks) == 95
+    assert stocks["000001"]["ts_code"] == "000001.SZ"
+    assert stocks["000001"]["change_pct"] == pytest.approx(2.0, abs=1e-4)
+    assert stocks["000001"]["vol_shares"] == pytest.approx(123400.0)
+    # 沪市指数保留 .SH，不被误判为 000001.SZ / 880008.BJ
+    assert "000001.SH" in idx_map and idx_map["000001.SH"]["change_pct"] == pytest.approx(0.1281, abs=1e-3)
+    assert "880008.SH" in idx_map and idx_map["880008.SH"]["change_pct"] == pytest.approx(0.5055, abs=1e-3)
+    assert idx_map["__breadth_880006__"] == {"limit_up": 48, "limit_down": 16}
+    assert idx_map["__sz_turnover__"] == pytest.approx(5.8e11)
+
+    # collect_once 透传涨跌停数与沪深两市总成交额
+    data_dir = tmp_path / "data"
+    panel_dir = data_dir / "panel"
+    t_now = dt.datetime(2026, 12, 14, 13, 30, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    res = lc.collect_once(data_dir, panel_dir, now=t_now, snapshot_provider=lambda _wl: (stocks, idx_map), log=lambda _m: None)
+    assert res["ok"] is True
+    intra = json.loads((panel_dir / "intraday.json").read_text(encoding="utf-8"))
+    assert intra["market_breadth"]["limit_up"] == 48
+    assert intra["market_breadth"]["limit_down"] == 16
+    assert intra["market_turnover"]["total_amount"] == pytest.approx(1.1e12)
+    amv_live = json.loads((panel_dir / "amv_live.json").read_text(encoding="utf-8"))
+    assert amv_live["breadth"]["limit_up"] == 48 and amv_live["breadth"]["limit_down"] == 16
+
+
 # ---------------------------------------------------------------- 3. seed_demo 零 500 / 零 503 烟雾审计
 def test_seed_demo_zero_500_zero_503(tmp_path: Path) -> None:
     demo_ws = tmp_path / "demo_ws"
