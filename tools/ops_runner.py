@@ -87,7 +87,7 @@ def _standalone_manual_scripts() -> dict[str, dict[str, Any]]:
                 "--data-dir", str(paths.DATA_DIR),
             ],
             "cwd": str(ROOT),
-            "timeout_s": 120,
+            "timeout_s": 300,
             "must_exist": str(ROOT / "tools" / "build_valuation_peg.py"),
         },
         "selection_live_refresh": {
