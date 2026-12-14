@@ -24,6 +24,14 @@ export function createCaliberController(el) {
     box.hidden = true;
     const text = document.createElement('span');
     text.className = 'caliber-banner-text';
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'caliber-banner-action';
+    actionBtn.textContent = '⚙️ 前往开箱引导生成数据 →';
+    actionBtn.hidden = true;
+    actionBtn.addEventListener('click', function () {
+      location.href = '/setup?reason=missing_amv';
+    });
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'caliber-banner-close';
@@ -34,11 +42,12 @@ export function createCaliberController(el) {
       box.hidden = true;
       try { sessionStorage.setItem(CALIBER_DISMISS_KEY, text.textContent); } catch (err) { /* 忽略 */ }
     });
-    box.append(text, close);
+    box.append(text, actionBtn, close);
     if (el.banner && el.banner.parentNode) el.banner.parentNode.insertBefore(box, el.banner.nextSibling);
     else if (el.stage && el.stage.parentNode) el.stage.parentNode.insertBefore(box, el.stage);
     el.caliberBanner = box;
     el.caliberText = text;
+    el.caliberAction = actionBtn;
     return box;
   }
 
@@ -66,10 +75,33 @@ export function createCaliberController(el) {
       showCaliberNotice('口径状态不可读（' + err.message + '），六格阈值是否可比无法确认。');
       return null;
     }
+    if (data.ok === true) {
+      try { sessionStorage.removeItem('bp_missing_amv_redirected'); } catch (err) { /* 忽略 */ }
+      if (el.caliberAction) el.caliberAction.hidden = true;
+    }
     if (data.is_amv === true) { showCaliberNotice(''); return data; }
     showCaliberNotice(data.message || ('当前板块份额口径：' + (data.caliber || '未知')
       + '，不是 AMV 活跃市值。六格与板块资金维度的阈值是按 AMV 校准的，这里只作参考。'
       + '要用完整口径，需自行实现 AMV 计算（见 docs/DATA_SOURCES.md §3）。'));
+    const msgStr = String(data.message || '');
+    if (data.ok === false && /amv_board\.db/.test(msgStr) && /数据库不存在/.test(msgStr)) {
+      try {
+        const lr = await fetch('/api/launcher/status', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (lr.ok) {
+          const st = await lr.json();
+          if (st && st.ok && st.diag && st.diag.data_state !== 'healthy') {
+            if (el.caliberAction) el.caliberAction.hidden = false;
+            if (el.caliberBanner) el.caliberBanner.hidden = false;
+            let redirected = false;
+            try { redirected = sessionStorage.getItem('bp_missing_amv_redirected') === '1'; } catch (err) { redirected = false; }
+            if (!redirected) {
+              try { sessionStorage.setItem('bp_missing_amv_redirected', '1'); } catch (err) { /* 忽略 */ }
+              location.replace('/setup?reason=missing_amv');
+            }
+          }
+        }
+      } catch (err) { /* 非桌面管家模式忽略 */ }
+    }
     return data;
   }
 

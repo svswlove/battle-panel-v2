@@ -71,6 +71,131 @@ def _migrate_sentiment_if_needed(data_dir: Path, log=print) -> bool:
         con.close()
 
 
+def _table_has_rows(db_path: Path, table: str) -> bool:
+    if not db_path.is_file() or db_path.stat().st_size <= 0:
+        return False
+    try:
+        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if not exists:
+                return False
+            row = con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+            return row is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+
+
+def _heal_amv_board_if_needed(data_dir: Path, panel_dir: Path, log=print) -> List[str]:
+    """幂等自愈 amv_board.db（绝不在空 data/ 目录伪造 0 行空库）：
+    1) 若已有 ths_board.db + track_pool.db（含 kline 与 float_anchor）但缺 amv_board.db（或缺核心表），
+       纯本地离线运行 amv_engine 合成完整 9 表 amv_board.db 与三件套 JSON；
+    2) 若 amv_board.db 已存在但仅有 build_boards.py 写的 2 张表（sector_daily + store_meta），
+       幂等补齐全部 9 表并回填 sector_meta / daily_total 及 sector_temp_latest.json。
+    """
+    amv_db = data_dir / "amv_board.db"
+    ths_db = data_dir / "ths_board.db"
+    track_db = data_dir / "track_pool.db"
+    actions: List[str] = []
+
+    amv_exists = amv_db.is_file() and amv_db.stat().st_size > 0
+    amv_has_meta = amv_exists and _table_has_rows(amv_db, "sector_meta")
+    amv_has_total = amv_exists and _table_has_rows(amv_db, "daily_total")
+
+    # 情形 A：上游 ths_board.db + track_pool.db 就绪，但缺 amv_board.db 或缺核心表 → 纯本地离线重建完整 AMV
+    if (not amv_exists or not amv_has_meta or not amv_has_total) and (
+        _table_has_rows(ths_db, "board")
+        and _table_has_rows(track_db, "kline")
+        and _table_has_rows(track_db, "float_anchor")
+    ):
+        try:
+            from tools import amv_engine
+            amv_engine.run_amv_pipeline(data_dir, panel_dir, with_all_a=False, log=log)
+            actions.append("amv_board_rebuilt_offline")
+            log("[bootstrap] 已由本地 ths_board.db + track_pool.db 离线合成完整 amv_board.db")
+            return actions
+        except Exception as exc:  # noqa: BLE001
+            log(f"[bootstrap] amv_board.db 离线合成回退：{exc}")
+
+    # 情形 B：amv_board.db 已存在且含 sector_daily（如仅跑过 build_boards.py 的 2 表库）→ 补齐 9 表与目录元数据
+    if amv_exists and _table_has_rows(amv_db, "sector_daily") and (not amv_has_meta or not amv_has_total):
+        from tools.amv.store import LEVEL_NUM_MAP, ensure_amv_schema, load_board_l1, write_sector_temp_from_db
+
+        l1_map = load_board_l1(ths_db) if ths_db.is_file() else {}
+        con = sqlite3.connect(str(amv_db), timeout=15.0)
+        try:
+            ensure_amv_schema(con)
+            if not con.execute("SELECT 1 FROM sector_meta LIMIT 1").fetchone():
+                seen_meta = set()
+                meta_rows = []
+                ord_by_lvl: Dict[str, int] = {}
+                for lvl, code, name in con.execute(
+                    "SELECT DISTINCT level, code, name FROM sector_daily ORDER BY level, code"
+                ).fetchall():
+                    lvl_s, code_s, name_s = str(lvl), str(code), str(name or code)
+                    ord_i = ord_by_lvl.get(lvl_s, 0)
+                    ord_by_lvl[lvl_s] = ord_i + 1
+                    seen_meta.add((lvl_s, code_s))
+                    meta_rows.append((
+                        lvl_s, code_s, name_s, l1_map.get(code_s),
+                        0, 0, LEVEL_NUM_MAP.get(lvl_s, 2), ord_i,
+                    ))
+                if ths_db.is_file():
+                    try:
+                        tcon = sqlite3.connect(f"file:{ths_db.as_posix()}?mode=ro", uri=True, timeout=5.0)
+                        try:
+                            for tbl, lvl_s in (("concept", "CONCEPT"), ("broad_index", "INDEX")):
+                                if tcon.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
+                                    for code, name in tcon.execute(f"SELECT code, name FROM {tbl} ORDER BY code").fetchall():
+                                        code_s = str(code)
+                                        if (lvl_s, code_s) in seen_meta:
+                                            continue
+                                        ord_i = ord_by_lvl.get(lvl_s, 0)
+                                        ord_by_lvl[lvl_s] = ord_i + 1
+                                        seen_meta.add((lvl_s, code_s))
+                                        meta_rows.append((
+                                            lvl_s, code_s, str(name or code_s), None,
+                                            0, 0, LEVEL_NUM_MAP.get(lvl_s, 4), ord_i,
+                                        ))
+                        finally:
+                            tcon.close()
+                    except sqlite3.Error:
+                        pass
+                if meta_rows:
+                    con.executemany(
+                        "INSERT OR REPLACE INTO sector_meta"
+                        "(level, code, name, l1, exclude, is_unmap, level_num, ord)"
+                        " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                        meta_rows,
+                    )
+            if not con.execute("SELECT 1 FROM daily_total LIMIT 1").fetchone():
+                tot_rows = con.execute(
+                    "SELECT date, SUM(amv) FROM sector_daily WHERE level='L2' GROUP BY date ORDER BY date"
+                ).fetchall()
+                if tot_rows:
+                    con.executemany(
+                        "INSERT OR REPLACE INTO daily_total(date, total) VALUES(?, ?)",
+                        [(str(d), float(t or 0.0)) for d, t in tot_rows],
+                    )
+            con.commit()
+        finally:
+            con.close()
+
+        if not (panel_dir / "sector_temp_latest.json").is_file():
+            try:
+                write_sector_temp_from_db(amv_db, panel_dir)
+            except Exception:  # noqa: BLE001
+                pass
+        actions.append("amv_board_schema_healed")
+        log("[bootstrap] 已为 2 表 amv_board.db 幂等补齐 sector_meta / daily_total 及完整 9 表结构")
+
+    return actions
+
+
 def _count_news_rows(news_db: Path) -> int:
     if not news_db.is_file() or news_db.stat().st_size <= 0:
         return 0
@@ -146,6 +271,12 @@ def bootstrap_offline(
             actions.append("sentiment_schema_migrated")
     except Exception as exc:  # noqa: BLE001
         log(f"[bootstrap] sentiment 迁移跳过：{exc}")
+
+    # 1b. amv_board.db 离线合成（上游 ths_board+track_pool 就绪时）或 2 表补齐 9 表（绝不在空目录建空库）
+    try:
+        actions.extend(_heal_amv_board_if_needed(ddir, pdir, log=log))
+    except Exception as exc:  # noqa: BLE001
+        log(f"[bootstrap] amv_board 自愈跳过：{exc}")
 
     # 2. 便携版快讯垫片 + 事件台账 + 缺 news.db 时初始化 6 表
     try:

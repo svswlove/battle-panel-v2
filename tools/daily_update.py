@@ -224,6 +224,17 @@ def _norm_date(raw: Optional[str]) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
 
+def _safe_norm_date(raw: Optional[str]) -> str:
+    """将 store_meta.latest_date（支持 YYYYMMDD / YYYY-MM-DD）安全归一为 YYYY-MM-DD，异常返回空串。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})$", s)
+    if not m:
+        return ""
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+
+
 def _date8(day: str) -> str:
     return day.replace("-", "")
 
@@ -684,7 +695,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skip.append(name)
 
     boards_db = data_dir / "amv_board.db"
-    meta_latest = _store_meta(boards_db, "latest_date") or ""
+    meta_latest = _safe_norm_date(_store_meta(boards_db, "latest_date"))
     caliber_meta = _store_meta(boards_db, "caliber") or ""
     caliber_note = args.caliber_note
 
@@ -820,7 +831,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     blocked = "boards"
                 else:
                     step.status = OK
-                    new_latest = _store_meta(boards_db, "latest_date") or ""
+                    new_latest = _safe_norm_date(_store_meta(boards_db, "latest_date"))
                     if not date_arg and new_latest:
                         date = new_latest
                     elif date_arg and new_latest and new_latest != date_arg:
@@ -842,7 +853,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     step.status = OK
                     # THS 路的份额步是唯一能定交易日的地方（清单不带日期）
-                    new_latest = _store_meta(boards_db, "latest_date") or ""
+                    new_latest = _safe_norm_date(_store_meta(boards_db, "latest_date"))
                     if not date and new_latest:
                         date = new_latest
                         date_src = "来自 sector 步写入的 store_meta.latest_date"
@@ -854,24 +865,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         step.note = why
                         blocked = "sector"
             elif name == "amv":
-                if step.exit_code == 0:
-                    step.status = OK
-                    new_latest = _store_meta(boards_db, "latest_date") or ""
+                used_ths_fallback = False
+                if step.exit_code != 0 and board_src == "ths" and (data_dir / "ths_board.db").is_file():
+                    has_l2 = _ro_query(boards_db, "select count(*) from sector_daily where level='L2'")
+                    if not has_l2 and SECTORS_PY.is_file():
+                        print("    · AMV 未落库，尝试用 build_sector_daily.py 从 ths_board.db 兜底合成份额序列…", flush=True)
+                        fb_cmd = [py, str(SECTORS_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)]
+                        fb_step = Step("sector", fb_cmd)
+                        _run_step(fb_step, log_path, args.timeout, args.quiet)
+                        step.elapsed += fb_step.elapsed
+                        used_ths_fallback = (fb_step.exit_code == 0)
+
+                l2_cnt = _ro_query(boards_db, "select count(*) from sector_daily where level='L2'")
+                if not l2_cnt:
+                    step.status = FAILED
+                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 核心库 amv_board.db 未生成"
+                    blocked = "amv"
+                else:
+                    new_latest = _safe_norm_date(_store_meta(boards_db, "latest_date"))
                     if not date_arg and new_latest:
                         date = new_latest
                     amv_cal = _store_meta(boards_db, "caliber")
                     if amv_cal and not args.caliber_note:
                         caliber_note = amv_cal
-                else:
-                    step.status = DEGRADED
-                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 沿用已有份额口径继续"
-            elif name in ("kline", "mainline", "sentiment", "panic", "hcl", "index880008", "score", "selection", "daxiao"):
-                if step.exit_code == 0:
-                    step.status = OK
-                else:
-                    step.status = DEGRADED
-                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 可选步降级，主链继续"
-            else:                                            # six
+                    if step.exit_code == 0:
+                        step.status = OK
+                    else:
+                        step.status = DEGRADED
+                        suffix = " · 已由 THS 成分份额兜底合成" if used_ths_fallback else " · 沿用已有份额口径继续"
+                        step.note = (step.note or f"退出码 {step.exit_code}") + suffix
+            elif name == "six":
                 if step.exit_code == 0:
                     step.status = OK
                     dated = panel_dir / f"review_six_cells_{_date8(date)}.json"
@@ -879,6 +902,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     step.status = FAILED
                     step.note = step.note or f"退出码 {step.exit_code}"
+            else:
+                if step.exit_code == 0:
+                    step.status = OK
+                else:
+                    step.status = DEGRADED
+                    step.note = (step.note or f"退出码 {step.exit_code}") + " · 可选步降级，主链继续"
 
             tag = {OK: "OK", DEGRADED: "降级", FAILED: "失败", SKIPPED: "跳过"}[step.status]
             print(f"    → {tag}  {_fmt_secs(step.elapsed)}  {step.note}\n", flush=True)
@@ -894,7 +923,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     _print_summary(results, date, data_dir, panel_dir, pool_dir, dry_run=False, log_path=log_path,
                    board_label=board_lbl, run_start=run_start)
 
-    failed_required = [r for r in results if r.status == FAILED and REQUIRED[r.name]]
+    failed_required = [r for r in results if r.status == FAILED and (REQUIRED[r.name] or r.name == "amv")]
     degraded = [r for r in results if r.status == DEGRADED]
     if failed_required:
         print(_Color.red(f"退出码 1：必需步失败（{', '.join(r.name for r in failed_required)}）"))
