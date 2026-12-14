@@ -388,7 +388,9 @@ def bootstrap_enrich(
             actions.append("daxiao_fast")
 
     if (ddir / "amv_board.db").is_file() and (
-        not (pdir / "amv_live.json").is_file() or not (pdir / "intraday.json").is_file()
+        not (pdir / "amv_live.json").is_file()
+        or not (pdir / "intraday.json").is_file()
+        or not (pdir / "panic_intraday.json").is_file()
     ):
         if _run_tool_subprocess(
             "tools/live_collector.py",

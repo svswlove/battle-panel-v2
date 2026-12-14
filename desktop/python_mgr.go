@@ -938,7 +938,9 @@ func (r *AppRuntime) ensureStandaloneSnapshotsAsync() {
 		runOne(filepath.Join("tools", "build_ops_snapshot.py"), "--ws", paths.WorkspaceDir, "--data-dir", paths.DataDir, "--panel-dir", panelDir)
 	}
 	if fileExistsNonEmpty(filepath.Join(paths.DataDir, "amv_board.db")) &&
-		(!fileExistsNonEmpty(filepath.Join(panelDir, "amv_live.json")) || !fileExistsNonEmpty(filepath.Join(panelDir, "intraday.json"))) {
+		(!fileExistsNonEmpty(filepath.Join(panelDir, "amv_live.json")) ||
+			!fileExistsNonEmpty(filepath.Join(panelDir, "intraday.json")) ||
+			!fileExistsNonEmpty(filepath.Join(panelDir, "panic_intraday.json"))) {
 		runOne(filepath.Join("tools", "live_collector.py"), "--data-dir", paths.DataDir, "--panel-dir", panelDir, "--once")
 	}
 	if !fileExistsNonEmpty(filepath.Join(paths.WorkspaceDir, "夏天-activity", "概念追踪", "概念与催化总表.md")) {

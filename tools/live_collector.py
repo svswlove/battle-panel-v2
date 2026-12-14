@@ -273,6 +273,158 @@ def _parse_quote_rec(rec: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
     }
 
 
+def _median_pct_of_quotes(stock_quotes: Dict[str, Dict[str, Any]]) -> Optional[float]:
+    vals = [
+        q["change_pct"] for q in (stock_quotes or {}).values()
+        if q.get("price", 0.0) > 0.0 and q.get("pre_close", 0.0) > 0.0
+    ]
+    if len(vals) < 200:
+        return None
+    vals.sort()
+    mid = len(vals) // 2
+    med = vals[mid] if (len(vals) % 2 == 1) else (vals[mid - 1] + vals[mid]) * 0.5
+    return round(float(med), 4)
+
+
+def _fetch_panic_intraday_points(client: Any, pc9: float = 1000.0) -> List[Dict[str, Any]]:
+    """拉取 sh880005/sh880006/sh880009 当日分钟序列，还原 09:30 至此刻的恐慌广度原始点。"""
+    minutes_api = getattr(client, "minutes", None)
+    today_fn = getattr(minutes_api, "today", None)
+    if not callable(today_fn):
+        return []
+    try:
+        m5 = getattr(today_fn("sh880005"), "points", None) or []
+        m6 = getattr(today_fn("sh880006"), "points", None) or []
+        m9 = getattr(today_fn("sh880009"), "points", None) or []
+    except Exception:  # noqa: BLE001
+        return []
+    if not m5 or not m6 or not m9:
+        return []
+
+    def _to_map(pts: Sequence[Any]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for pt in pts:
+            tl = str(getattr(pt, "time_label", None) or getattr(pt, "time", "") or "")[:5]
+            if len(tl) == 5 and tl[2] == ":" and (("09:30" <= tl <= "11:30") or ("13:00" <= tl <= "15:00")):
+                out[tl] = pt
+        return out
+
+    map5, map6, map9 = _to_map(m5), _to_map(m6), _to_map(m9)
+    base9 = pc9 if (pc9 and pc9 > 0.0) else 1000.0
+    res: List[Dict[str, Any]] = []
+    for t in sorted(set(map5) & set(map6) & set(map9)):
+        p5, p6, p9 = map5[t], map6[t], map9[t]
+        up_i = int(round(_pick_float(p5, ("price",), 0.0)))
+        dn_i = int(round(_pick_float(p5, ("avg_price",), 0.0)))
+        if up_i + dn_i <= 0:
+            continue
+        lu_i = int(round(_pick_float(p6, ("price",), 0.0)))
+        ld_i = int(round(_pick_float(p6, ("avg_price",), 0.0)))
+        px9 = _pick_float(p9, ("price",), 0.0)
+        if px9 <= 0.0:
+            continue
+        res.append({
+            "t": t,
+            "up": up_i,
+            "down": dn_i,
+            "limit_down": max(0, ld_i),
+            "limit_up": max(0, lu_i),
+            "median_pct": round((px9 / base9 - 1.0) * 100.0, 4),
+        })
+    return res
+
+
+def _fetch_turnover_5m(client: Any) -> Dict[str, Any]:
+    """拉取 000001.SH + 399106.SZ 近两交易日 5m 成交额序列，生成今昨分时累计对比。"""
+    bars_api = getattr(client, "bars", None)
+    get_fn = getattr(bars_api, "get", None)
+    if not callable(get_fn):
+        return {}
+    try:
+        r_sh = _extract_records(get_fn("sh000001", period="5m", count=120))
+        r_sz = _extract_records(get_fn("sz399106", period="5m", count=120))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not r_sh or not r_sz:
+        return {}
+
+    by_day_hm: Dict[str, Dict[str, float]] = {}
+    for recs in (r_sh, r_sz):
+        for bar in recs:
+            bt = getattr(bar, "time", None)
+            if bt is None:
+                continue
+            d_str = bt.strftime("%Y-%m-%d") if hasattr(bt, "strftime") else str(bt)[:10]
+            hm_str = bt.strftime("%H:%M") if hasattr(bt, "strftime") else str(bt)[11:16]
+            if len(d_str) != 10 or len(hm_str) != 5:
+                continue
+            amt = _pick_float(bar, ("amount",), 0.0)
+            if amt < 0.0:
+                continue
+            day_map = by_day_hm.setdefault(d_str, {})
+            day_map[hm_str] = day_map.get(hm_str, 0.0) + amt
+
+    days = sorted(by_day_hm.keys())
+    if not days:
+        return {}
+
+    def _cum(day_key: str) -> List[Dict[str, Any]]:
+        cum_val = 0.0
+        pts: List[Dict[str, Any]] = []
+        for hm in sorted(by_day_hm[day_key].keys()):
+            cum_val += by_day_hm[day_key][hm]
+            pts.append({"t": hm, "a": round(cum_val, 2)})
+        return pts
+
+    today_key = days[-1]
+    prev_key = days[-2] if len(days) >= 2 else None
+    out: Dict[str, Any] = {"today_date": today_key, "series_today": _cum(today_key)}
+    if prev_key:
+        out["prev_date"] = prev_key
+        out["series_prev"] = _cum(prev_key)
+    return out
+
+
+def _hm_to_trad_min(hm: str) -> Optional[int]:
+    try:
+        hh, mm = int(hm[:2]), int(hm[3:5])
+    except (TypeError, ValueError):
+        return None
+    total = hh * 60 + mm
+    if total <= 11 * 60 + 30:
+        return max(0, total - (9 * 60 + 30))
+    if total < 13 * 60:
+        return 120
+    return min(240, 120 + (total - 13 * 60))
+
+
+def _interp_prev_turnover(series_prev: Sequence[Dict[str, Any]], hm_ref: str) -> Optional[float]:
+    target = _hm_to_trad_min(hm_ref)
+    if target is None or not series_prev:
+        return None
+    pts: List[Tuple[int, float]] = []
+    for p in series_prev:
+        tm = _hm_to_trad_min(str(p.get("t") or ""))
+        if tm is not None and p.get("a") is not None:
+            pts.append((tm, float(p["a"])))
+    if not pts:
+        return None
+    pts.sort(key=lambda x: x[0])
+    if target <= pts[0][0]:
+        return pts[0][1] * (target / pts[0][0]) if pts[0][0] > 0 else pts[0][1]
+    if target >= pts[-1][0]:
+        return pts[-1][1]
+    for i in range(1, len(pts)):
+        t0, a0 = pts[i - 1]
+        t1, a1 = pts[i]
+        if t0 <= target <= t1:
+            if t1 == t0:
+                return a1
+            frac = (target - t0) / (t1 - t0)
+            return a0 + (a1 - a0) * frac
+    return pts[-1][1]
+
+
 def fetch_eltdx_snapshots(extra_ts_codes: Sequence[str] = ()) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     """经 eltdx 分页拉取全市场沪深 A 股快照 + 核心指数、广度伪指数与自选股快照。"""
     from eltdx import Client  # noqa: PLC0415
@@ -318,11 +470,12 @@ def fetch_eltdx_snapshots(extra_ts_codes: Sequence[str] = ()) -> Tuple[Dict[str,
             if len(recs) < page_size:
                 break
 
-        # 拉取核心指数、广度伪指数（880005/880006）与深证综指成交额补充快照
+        # 拉取核心指数、广度伪指数（880005/880006/880009）与深证综指成交额补充快照
         idx_map: Dict[str, Any] = {}
-        idx_full = [fc for (_ts, fc, _name) in MAJOR_INDICES] + ["sh880005", "sh880006", "sz399106"]
+        idx_full = [fc for (_ts, fc, _name) in MAJOR_INDICES] + ["sh880005", "sh880006", "sh880009", "sz399106"]
         raw_idx = client.quotes.get_snapshots(idx_full, on_missing="skip")
         idx_name_by_ts = {ts: nm for (ts, _fc, nm) in MAJOR_INDICES}
+        pc9 = 1000.0
         for rec in _extract_records(raw_idx):
             parsed = _parse_quote_rec(rec)
             if not parsed:
@@ -338,6 +491,12 @@ def fetch_eltdx_snapshots(extra_ts_codes: Sequence[str] = ()) -> Tuple[Dict[str,
                 continue
             if ts == "880005.SH":
                 continue
+            if ts == "880009.SH":
+                if info["pre_close"] > 0.0:
+                    pc9 = info["pre_close"]
+                if info["price"] > 0.0 and pc9 > 0.0:
+                    idx_map["__median_880009__"] = round((info["price"] / pc9 - 1.0) * 100.0, 4)
+                continue
             if ts == "399106.SZ":
                 if info["amount"] > 0.0:
                     idx_map["__sz_turnover__"] = info["amount"]
@@ -345,6 +504,14 @@ def fetch_eltdx_snapshots(extra_ts_codes: Sequence[str] = ()) -> Tuple[Dict[str,
             if ts in idx_name_by_ts:
                 info["name"] = idx_name_by_ts[ts]
                 idx_map[ts] = info
+
+        # 拉取当日恐慌广度分钟序列（880005/880006/880009）与今昨 5m 两市成交额对比
+        panic_pts = _fetch_panic_intraday_points(client, pc9)
+        if panic_pts:
+            idx_map["__panic_points__"] = panic_pts
+        to5 = _fetch_turnover_5m(client)
+        if to5:
+            idx_map["__turnover_5m__"] = to5
 
         missing_extra = [_ts_to_full(ts) for ts in extra_ts_codes if ts.split(".")[0] not in stock_quotes]
         for i in range(0, len(missing_extra), 80):
@@ -557,18 +724,23 @@ def collect_once(
         "holdings": [],
     }
 
-    # 2. amv_live_sector_track.json（读-合-写，保留近 30 个交易日）
+    # 2. amv_live_sector_track.json（读-合-写，保留近 30 个交易日；自动清理异常脏点并守门覆盖率）
     track_path = p_dir / "amv_live_sector_track.json"
     existing_track = _read_json_optional(track_path)
     dates_map = existing_track.get("dates")
     if not isinstance(dates_map, dict):
         dates_map = {}
-    day_snaps = list(dates_map.get(date8) or [])
-    new_snap = {"ts": asof, "all": all_amv_pct, "boards": track_boards}
-    if day_snaps and isinstance(day_snaps[-1], dict) and day_snaps[-1].get("ts") == asof:
-        day_snaps[-1] = new_snap
-    else:
-        day_snaps.append(new_snap)
+    raw_day_snaps = list(dates_map.get(date8) or [])
+    day_snaps = [
+        s for s in raw_day_snaps
+        if isinstance(s, dict) and abs(float(s.get("all") or 0.0)) <= 35.0
+    ]
+    if denom_cnt == 0 or cov_pct >= 0.5:
+        new_snap = {"ts": asof, "all": all_amv_pct, "boards": track_boards}
+        if day_snaps and day_snaps[-1].get("ts") == asof:
+            day_snaps[-1] = new_snap
+        else:
+            day_snaps.append(new_snap)
     dates_map[date8] = day_snaps
     for old_k in sorted(dates_map.keys())[:-30]:
         dates_map.pop(old_k, None)
@@ -604,6 +776,40 @@ def collect_once(
         })
 
     forecast_amt = round(total_mkt_amt / day_frac, 2) if day_frac > 0 else total_mkt_amt
+    turnover_extra: Dict[str, Any] = {}
+    to5 = (raw_indices or {}).get("__turnover_5m__")
+    if isinstance(to5, dict):
+        s_today = list(to5.get("series_today") or [])
+        s_prev = list(to5.get("series_prev") or [])
+        if total_mkt_amt > 0.0:
+            hm_now = t_now.strftime("%H:%M")
+            if ("09:30" <= hm_now <= "11:30") or ("13:00" <= hm_now <= "15:00"):
+                if not s_today or s_today[-1].get("t") != hm_now:
+                    s_today.append({"t": hm_now, "a": round(total_mkt_amt, 2)})
+                else:
+                    s_today[-1] = {"t": hm_now, "a": round(total_mkt_amt, 2)}
+        if s_today:
+            turnover_extra["series_today"] = s_today
+        if s_prev:
+            turnover_extra["series_prev"] = s_prev
+            hm_ref = t_now.strftime("%H:%M")
+            if phase == "NOON_BREAK":
+                hm_ref = "11:30"
+            elif phase == "CLOSED":
+                hm_ref = "15:00"
+            prev_same = _interp_prev_turnover(s_prev, hm_ref)
+            prev_full = float(s_prev[-1].get("a") or 0.0)
+            if prev_same is not None and prev_same > 0.0:
+                diff = round(total_mkt_amt - prev_same, 2)
+                diff_pct = round((total_mkt_amt / prev_same - 1.0) * 100.0, 4)
+                turnover_extra["prev_same_time_amount"] = round(prev_same, 2)
+                turnover_extra["prev_same_time_diff"] = diff
+                turnover_extra["prev_same_time_diff_pct"] = diff_pct
+                turnover_extra["prev_time_source"] = "eltdx-5m"
+                if prev_full > 0.0 and phase != "CLOSED":
+                    forecast_amt = round(total_mkt_amt * (prev_full / prev_same), 2)
+                    turnover_extra["estimate_method"] = "profile"
+                    turnover_extra["estimate_note"] = "预估=今日累计×(昨日全天÷昨日同刻)；昨日同刻=昨日5m真值"
     intraday_doc: Dict[str, Any] = {
         "meta": {
             "schema_version": "1.0.0",
@@ -643,6 +849,7 @@ def collect_once(
             "source": "eltdx:snapshot",
             "asof": asof,
             "forecast_full_day_amount": forecast_amt,
+            **turnover_extra,
         },
         "market_breadth": {
             "advance": adv,
@@ -682,11 +889,52 @@ def collect_once(
         "quotes": wl_quotes_out,
     }
 
+    # 5. panic_intraday.json（当日恐慌广度分钟序列：eltdx 880005/06/09 回填 + 当下实盘点合并）
+    panic_path = p_dir / "panic_intraday.json"
+    existing_panic = _read_json_optional(panic_path)
+    pts_by_t: Dict[str, Dict[str, Any]] = {}
+    if str(existing_panic.get("date") or "") == date8:
+        for pt in existing_panic.get("points") or []:
+            if isinstance(pt, dict) and pt.get("t"):
+                pts_by_t[str(pt["t"])[:5]] = pt
+    for pt in (raw_indices or {}).get("__panic_points__") or []:
+        if isinstance(pt, dict) and pt.get("t"):
+            pts_by_t[str(pt["t"])[:5]] = pt
+    hm_cur = t_now.strftime("%H:%M")
+    in_cont = t_now.weekday() < 5 and (("09:30" <= hm_cur <= "11:30") or ("13:00" <= hm_cur <= "15:00"))
+    if in_cont and (adv + dec) > 0 and ("limit_down" in breadth_extra):
+        med_cur = _median_pct_of_quotes(stock_quotes)
+        if med_cur is None:
+            med_cur = (raw_indices or {}).get("__median_880009__")
+        if med_cur is not None:
+            pts_by_t[hm_cur] = {
+                "t": hm_cur,
+                "up": adv,
+                "down": dec,
+                "limit_down": int(breadth_extra["limit_down"]),
+                "limit_up": int(breadth_extra["limit_up"]),
+                "median_pct": round(float(med_cur), 4),
+            }
+    panic_doc: Optional[Dict[str, Any]] = None
+    if pts_by_t:
+        sorted_pts = [pts_by_t[k] for k in sorted(pts_by_t.keys())][-300:]
+        panic_doc = {
+            "date": date8,
+            "points": sorted_pts,
+            "meta": {
+                "updated_at": asof,
+                "source": "eltdx:880005+880006+880009",
+                "note": "当日恐慌广度分时原始值（由 live_collector 基于 880005/880006/880009 分钟序列与快照合并落盘）",
+            },
+        }
+
     if not dry_run:
         _atomic_write_json(p_dir / "amv_live.json", amv_live_doc)
         _atomic_write_json(track_path, track_doc)
         _atomic_write_json(intraday_path, intraday_doc)
         _atomic_write_json(p_dir / "watchlist_quotes.json", wl_quotes_doc)
+        if panic_doc is not None:
+            _atomic_write_json(panic_path, panic_doc)
 
     log(f"[live_collector] asof={asof} phase={phase} all_amv_pct={all_amv_pct:+.2f}% "
         f"adv/dec={adv}/{dec} boards={len(track_boards)} wl={len(wl_quotes_out)} dry_run={dry_run}")

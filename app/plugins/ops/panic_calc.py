@@ -546,6 +546,12 @@ def stage() -> dict[str, Any] | None:
 # ---------------------------------------------------------------- 当日恐慌分时（2026-11-18）
 
 def _intraday_path():
+    env_p = os.environ.get("DSH_PANIC_INTRADAY_SERIES")
+    if env_p:
+        return Path(env_p)
+    p_panel = paths.PANEL_DIR / "panic_intraday.json"
+    if p_panel.is_file():
+        return p_panel
     return paths.WS / "data" / "panel" / "panic_intraday.json"
 
 

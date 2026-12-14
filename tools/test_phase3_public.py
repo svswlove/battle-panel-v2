@@ -227,6 +227,33 @@ def test_live_collector_eltdx_model_pagination_and_fields(tmp_path: Path, monkey
     amv_live = json.loads((panel_dir / "amv_live.json").read_text(encoding="utf-8"))
     assert amv_live["breadth"]["limit_up"] == 48 and amv_live["breadth"]["limit_down"] == 16
 
+    # 验证 panic_intraday.json 与 5m 成交额对比回填及脏点清理
+    idx_with_extras = dict(idx_map)
+    idx_with_extras["__panic_points__"] = [
+        {"t": "09:31", "up": 4100, "down": 900, "limit_down": 8, "limit_up": 18, "median_pct": 0.75},
+        {"t": "10:00", "up": 3800, "down": 1200, "limit_down": 10, "limit_up": 32, "median_pct": 0.45},
+    ]
+    idx_with_extras["__turnover_5m__"] = {
+        "series_today": [{"t": "09:35", "a": 2.0e11}, {"t": "13:30", "a": 1.1e12}],
+        "series_prev": [{"t": "09:35", "a": 1.8e11}, {"t": "13:30", "a": 1.0e12}, {"t": "15:00", "a": 1.5e12}],
+    }
+    # 写入一条异常脏点（all=-97.8）验证会被自动清理
+    (panel_dir / "amv_live_sector_track.json").write_text(
+        json.dumps({"dates": {"20261214": [{"ts": "2026-12-14 09:31:00", "all": -97.8, "boards": {}}]}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    lc.collect_once(data_dir, panel_dir, now=t_now, snapshot_provider=lambda _wl: (stocks, idx_with_extras), log=lambda _m: None)
+    panic_doc = json.loads((panel_dir / "panic_intraday.json").read_text(encoding="utf-8"))
+    assert panic_doc["date"] == "20261214"
+    assert [p["t"] for p in panic_doc["points"]] == ["09:31", "10:00"]
+    intra2 = json.loads((panel_dir / "intraday.json").read_text(encoding="utf-8"))
+    mt2 = intra2["market_turnover"]
+    assert mt2["prev_same_time_amount"] == pytest.approx(1.0e12)
+    assert mt2["prev_same_time_diff_pct"] == pytest.approx(10.0, abs=1e-3)
+    assert mt2["forecast_full_day_amount"] == pytest.approx(1.65e12)
+    track2 = json.loads((panel_dir / "amv_live_sector_track.json").read_text(encoding="utf-8"))
+    assert all(abs(float(s.get("all") or 0.0)) <= 35.0 for s in track2["dates"]["20261214"])
+
 
 # ---------------------------------------------------------------- 3. seed_demo 零 500 / 零 503 烟雾审计
 def test_seed_demo_zero_500_zero_503(tmp_path: Path) -> None:
