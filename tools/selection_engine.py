@@ -758,7 +758,7 @@ def build_selection_snapshot(
         },
         "asof": {"signal_date": signal_date, "quote": signal_date, "kline": signal_date,
                  "amv": regime_doc.get("date") or "", "board": signal_date},
-        "filters": {"mcap_min": 0, "mcap_max": 0},
+        "filters": {"mcap_min": None, "mcap_max": None},
         "filter_options": {
             "industries": sorted(ind_names),
             "concepts": sorted(con_names)[:100],
@@ -853,7 +853,7 @@ def build_demo_selection_payload(date: str, recs: Sequence[Dict[str, Any]], book
         "mainline_meta": {"asof": date, "counts": {"S": 2, "A": 4, "B": 6, "C": 2, "D": 10}},
         "leader_pullback_watch": {"amv_state": "空", "count": 0, "rows": []},
         "asof": {"signal_date": date, "quote": date, "kline": date, "amv": date, "board": date},
-        "filters": {"mcap_min": 0, "mcap_max": 0},
+        "filters": {"mcap_min": None, "mcap_max": None},
         "filter_options": {
             "industries": [r["name"] for r in recs],
             "concepts": ["示例概念"],

@@ -736,8 +736,10 @@ def collect_once(
         if isinstance(s, dict) and abs(float(s.get("all") or 0.0)) <= 35.0
     ]
     if denom_cnt == 0 or cov_pct >= 0.5:
-        new_snap = {"ts": asof, "all": all_amv_pct, "boards": track_boards}
-        if day_snaps and day_snaps[-1].get("ts") == asof:
+        # 盘后采集（>=15:00）锚定到 15:00:00 收盘槽，确保仅在盘后运行的用户也能在 09:30–15:00 四象图看到当日收盘点
+        track_ts = f"{trade_date} 15:00:00" if phase == "CLOSED" else asof
+        new_snap = {"ts": track_ts, "all": all_amv_pct, "boards": track_boards}
+        if day_snaps and day_snaps[-1].get("ts") == track_ts:
             day_snaps[-1] = new_snap
         else:
             day_snaps.append(new_snap)

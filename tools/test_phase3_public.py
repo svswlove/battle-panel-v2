@@ -348,3 +348,37 @@ def test_phase3_pure_stdlib_imports() -> None:
                     assert alias.name.split(".")[0] not in forbidden, f"{path.name} 顶层导入了 {alias.name}"
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.module.split(".")[0] not in forbidden, f"{path.name} 顶层导入了 {node.module}"
+
+
+def test_selection_engine_demo_filters_default_unlimited() -> None:
+    from tools import selection_engine
+
+    recs = [{"code": "881001", "name": "示例板块", "state": "主升"}]
+    book = {"881001": [{"ticker": f"60000{i}", "name": f"示例股{i}"} for i in range(6)]}
+    doc = selection_engine.build_demo_selection_payload("2026-12-14", recs, book)
+    assert doc["filters"] == {"mcap_min": None, "mcap_max": None}
+
+
+def test_live_collector_clamps_postclose_track_ts_to_1500(tmp_path: Path) -> None:
+    import datetime as dt
+    from tools import live_collector
+
+    data_dir = tmp_path / "data"
+    panel_dir = data_dir / "panel"
+    panel_dir.mkdir(parents=True)
+
+    def _fake_provider(_extra):
+        return (
+            {"000001": {"code": "000001", "price": 10.5, "pre_close": 10.0, "amount": 1e8, "vol_shares": 1e7}},
+            {},
+        )
+
+    live_collector.collect_once(
+        data_dir, panel_dir,
+        now=dt.datetime(2026, 12, 14, 16, 15, 0),
+        snapshot_provider=_fake_provider,
+        log=lambda _m: None,
+    )
+    track = json.loads((panel_dir / "amv_live_sector_track.json").read_text(encoding="utf-8"))
+    snaps = track["dates"]["20261214"]
+    assert snaps and snaps[-1]["ts"] == "2026-12-14 15:00:00"
