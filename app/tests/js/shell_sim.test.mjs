@@ -245,6 +245,7 @@ test('shouldAttachUniverseHeader matches ledger/order/condition/trades and skips
   assert.equal(shouldAttachUniverseHeader('/api/order/submit', origin), true);
   assert.equal(shouldAttachUniverseHeader('/api/condition/add', origin), true);
   assert.equal(shouldAttachUniverseHeader('/api/trades/recent', origin), true);
+  assert.equal(shouldAttachUniverseHeader('/api/paper_account', origin), true);
   assert.equal(shouldAttachUniverseHeader('/api/p/sector/board', origin), false);
   assert.equal(shouldAttachUniverseHeader('/api/p/sim/universes', origin), false);
   assert.equal(shouldAttachUniverseHeader('https://evil.test/api/ledger', origin), false);
@@ -276,13 +277,20 @@ test('fetch interceptor injects X-Sim-* in replay, X-Sim-Universe in live non-de
   assert.equal(calls[3].init.headers.get('X-Sim-Universe'), 'exp_alpha');
   await env.win.fetch('/api/trades/history');
   assert.equal(calls[4].init.headers.get('X-Sim-Universe'), 'exp_alpha');
+  await env.win.fetch('/api/paper_account');
+  assert.equal(calls[5].init.headers.get('X-Sim-Universe'), 'exp_alpha');
+  // Explicit per-request X-Sim-Universe (e.g. K-line temporary ledger override or 'paper' default) must be preserved
+  await env.win.fetch('/api/ledger?mode=paper', { headers: { 'X-Sim-Universe': 'exp_beta' } });
+  assert.equal(calls[6].init.headers.get('X-Sim-Universe'), 'exp_beta', '显式请求头 X-Sim-Universe 不应被全局账本覆盖');
+  await env.win.fetch('/api/order/place', { method: 'POST', headers: { 'X-Sim-Universe': 'paper' } });
+  assert.equal(calls[7].init.headers.get('X-Sim-Universe'), 'paper', '显式切回主模拟盘 paper 不应被全局账本覆盖');
   await env.win.fetch('/api/p/sector/board');
-  assert.equal(calls[5].init, undefined, '非账本路由不附带 X-Sim-Universe');
+  assert.equal(calls[8].init, undefined, '非账本路由不附带 X-Sim-Universe');
 
   // Reset universe to empty -> zero header attachment
   bridge.setActiveUniverse('');
   await env.win.fetch('/api/ledger?mode=paper');
-  assert.equal(calls[6].init, undefined);
+  assert.equal(calls[9].init, undefined);
 
   // Replay mode attaches X-Sim-* headers and exempts /api/p/sim/*
   bridge.enterReplay({ session_id: 'tm_20261203', as_of_date: '20261203', as_of_time: '10:30:00', reveal: false, window_tier: 'full_fidelity' });

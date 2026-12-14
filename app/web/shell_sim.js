@@ -95,7 +95,7 @@ function parseSameOriginPath(input, baseOrigin) {
   try { const parsed = new URL(rawUrl, origin); return parsed.origin === origin ? (parsed.pathname || '') : null; } catch (err) { return null; }
 }
 export function shouldInterceptSimUrl(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && p.startsWith('/api/') && p !== '/api/p/sim' && !p.startsWith('/api/p/sim/'); }
-export function shouldAttachUniverseHeader(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && /^\/api\/(?:ledger|order|condition|trades)(?:\/|$)/.test(p); }
+export function shouldAttachUniverseHeader(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && /^\/api\/(?:ledger|order|condition|trades|paper_account)(?:\/|$)/.test(p); }
 export function isReplayOrderMutationPath(input, baseOrigin) { const p = parseSameOriginPath(input, baseOrigin); return !!p && /^\/api\/(?:order\/(?:place|cancel)|condition\/(?:add|cancel))(?:\/|$)/.test(p); }
 function cloneMergedHeaders(input, init) {
   const h = new Headers();
@@ -127,7 +127,7 @@ export function createSimFetchWrapper({ rawFetch, isEnabled, isReplay, getSessio
     }
     const uid = typeof getUniverse === 'function' ? String(getUniverse() || '').trim() : '';
     if (!uid || !shouldAttachUniverseHeader(input, origin)) return arguments.length < 2 ? rawFetch(input) : rawFetch(input, init);
-    const headers = cloneMergedHeaders(input, init); headers.set('X-Sim-Universe', uid);
+    const headers = cloneMergedHeaders(input, init); if (!headers.has('X-Sim-Universe')) headers.set('X-Sim-Universe', uid);
     return rawFetch(input, Object.assign({}, init || {}, { headers, cache: 'no-store' }));
   };
 }
