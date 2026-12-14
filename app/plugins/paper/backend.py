@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from app.core.contract import get_sim_context, is_replay
+from app.core.contract import get_hook, get_sim_context, is_replay
 
 # 装配层（纯函数：账本/报价 → 对外 JSON）。
 #
@@ -617,9 +617,12 @@ def register(ctx: Any) -> APIRouter:
             paper_trades = []
         cost_paper = views.valid_cost(((svc.account() or {}).get("positions") or {})
                                       .get(code, {}).get("cost_price"))
+        real_snap = _real_ledger_for_code(code)
+        real_trades = real_snap.get("trades") if isinstance(real_snap.get("trades"), list) else []
         return views.build_trades_payload(
             code, days_i, paper_trades, _today8(ctx),
-            cost_paper=cost_paper, cost_live=_cost_live(ctx, code))
+            cost_paper=cost_paper, cost_live=_cost_live(ctx, code, real_snap=real_snap),
+            real_trades=real_trades)
 
     # ---- 诊断 -----------------------------------------------------------
 
@@ -631,11 +634,27 @@ def register(ctx: Any) -> APIRouter:
     return router
 
 
-def _cost_live(ctx: Any, code: str) -> Optional[float]:
-    """实盘成本线：`real_positions.json` 里该码的 `cost_price`（须 >0，旧端同口径）。
+def _real_ledger_for_code(code: str) -> Dict[str, Any]:
+    """经受控核心钩子 `real_ledger.for_code` 读取只读真实账本该股交割单与持仓成本。"""
+    fn = get_hook("real_ledger.for_code")
+    if not callable(fn):
+        return {}
+    try:
+        res = fn(code)
+        return res if isinstance(res, dict) else {}
+    except Exception:  # noqa: BLE001 - 真实账本未就绪或异常 → 安全空字典
+        return {}
+
+
+def _cost_live(ctx: Any, code: str, real_snap: Optional[Dict[str, Any]] = None) -> Optional[float]:
+    """实盘成本线：优先取真实账本钩子 `real_ledger.for_code` 的 `cost_price`（>0），无则回退 `real_positions.json`。
 
     读不到（未声明/文件缺失/无该持仓）→ None，**不猜也不拿纸面成本冒充**。
     """
+    snap = real_snap if isinstance(real_snap, dict) else _real_ledger_for_code(code)
+    hook_cost = views.valid_cost(snap.get("cost_price"))
+    if hook_cost is not None:
+        return hook_cost
     try:
         doc = ctx.panel_json("real_positions")
     except Exception:                   # noqa: BLE001 - 未声明/文件缺失 → 无成本线

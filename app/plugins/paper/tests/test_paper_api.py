@@ -595,3 +595,79 @@ def test_preopen_order_rests_then_auto_matches_at_open_on_ledger_poll(client_svc
     assert tr["count"] == 1
     assert tr["points"][0]["t"] == "09:30"
     assert tr["points"][0]["price"] == pytest.approx(14.78)
+
+
+def test_trades_merges_real_ledger_points_and_live_cost(client_svc, monkeypatch) -> None:
+    """/api/trades/{code} 通过 real_ledger.for_code 钩子合并实盘 B/S 点（mode='real'）与 cost.live，并阻断未来日期前视泄漏。"""
+    from datetime import datetime, timedelta
+    from app.core import contract as core_contract
+
+    client, _svc = client_svc
+    _place(client)  # 纸面买入 600519.SH @ 10.01
+
+    today = datetime.now()
+    d_prev = (today - timedelta(days=2)).strftime("%Y%m%d")
+    d_today = today.strftime("%Y%m%d")
+    d_future = (today + timedelta(days=2)).strftime("%Y%m%d")
+
+    def fake_real_for_code(ts_code: str) -> Dict[str, Any]:
+        assert ts_code == CODE
+        return {
+            "cost_price": 9.65,
+            "trades": [
+                {
+                    "code": CODE, "date": d_prev, "time": "09:45",
+                    "side": "BUY", "price": 9.50, "qty": 200, "amount": 1900.0,
+                    "name": "贵州茅台", "trade_id": "real_b1",
+                },
+                {
+                    "code": CODE6, "date": d_today, "time": "10:15",
+                    "side": "SELL", "price": 10.20, "qty": 100, "amount": 1020.0,
+                    "name": "贵州茅台", "trade_id": "real_s1",
+                },
+                # 未来日期（回放态/异常脏数据）必须被 <= today8 过滤
+                {
+                    "code": CODE, "date": d_future, "time": "14:00",
+                    "side": "SELL", "price": 11.00, "qty": 100, "amount": 1100.0,
+                    "name": "贵州茅台", "trade_id": "real_future",
+                },
+                # 其他股票必须被代码过滤
+                {
+                    "code": "000001.SZ", "date": d_today, "time": "10:20",
+                    "side": "BUY", "price": 12.00, "qty": 100, "amount": 1200.0,
+                    "name": "平安银行", "trade_id": "real_other",
+                },
+            ],
+        }
+
+    orig_hook = core_contract.get_hook("real_ledger.for_code")
+    core_contract.register_hook("real_ledger.for_code", fake_real_for_code)
+    try:
+        body = client.get("/api/trades/%s?days=60" % CODE).json()
+        assert body["cost"]["live"] == pytest.approx(9.65)
+        assert body["cost"]["paper"] is not None
+        pts = body["points"]
+        real_pts = [p for p in pts if p["mode"] == "real"]
+        paper_pts = [p for p in pts if p["mode"] == "paper"]
+        assert len(paper_pts) == 1
+        assert len(real_pts) == 2
+        for p in pts:
+            assert set(p) == {"mode", "side", "date", "t", "price", "qty", "amount", "name", "id"}
+        assert [p["id"] for p in real_pts] == ["real_b1", "real_s1"]
+        assert real_pts[0]["side"] == "BUY" and real_pts[0]["price"] == pytest.approx(9.50)
+        assert real_pts[1]["side"] == "SELL" and real_pts[1]["qty"] == 100
+
+        # 钩子无 cost_price 时回退 real_positions.json
+        core_contract.register_hook("real_ledger.for_code", lambda _c: {"trades": [], "cost_price": None})
+        monkeypatch.setattr(
+            PluginContext,
+            "panel_json",
+            lambda self, name: {"positions": [{"code": CODE, "cost_price": 8.88}]} if name == "real_positions" else {},
+        )
+        body2 = client.get("/api/trades/%s?days=60" % CODE).json()
+        assert body2["cost"]["live"] == pytest.approx(8.88)
+    finally:
+        if orig_hook is not None:
+            core_contract.register_hook("real_ledger.for_code", orig_hook)
+        else:
+            core_contract._HOOKS.pop("real_ledger.for_code", None)

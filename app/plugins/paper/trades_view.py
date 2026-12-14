@@ -65,6 +65,14 @@ def valid_cost(value: Any) -> Optional[float]:
     return value
 
 
+def _same_code(raw: Any, target: str) -> bool:
+    r = str(raw or "").strip().upper()
+    t = str(target or "").strip().upper()
+    if not r or not t:
+        return False
+    return r == t or r.split(".", 1)[0] == t.split(".", 1)[0]
+
+
 def build_trades_payload(
     code: str,
     days: int,
@@ -72,6 +80,7 @@ def build_trades_payload(
     today8: str,
     cost_paper: Optional[float] = None,
     cost_live: Optional[float] = None,
+    real_trades: Sequence[Dict[str, Any]] = (),
 ) -> Dict[str, Any]:
     days = max(TRADES_DAYS_MIN, min(TRADES_DAYS_MAX, int(days)))
     points: List[Dict[str, Any]] = []
@@ -98,8 +107,36 @@ def build_trades_payload(
             "name": str(tr.get("name") or ""),
             "id": tr.get("paper_order_id"),
         })
+    for tr in real_trades or []:
+        if not isinstance(tr, dict):
+            continue
+        raw_code = tr.get("ts_code") or tr.get("code") or tr.get("code6")
+        if raw_code and not _same_code(raw_code, code):
+            continue
+        side = str(tr.get("side") or "").strip().upper()
+        if side not in ("BUY", "SELL"):
+            continue
+        d8 = trade_date8(tr.get("date") or tr.get("trade_date"))
+        if not d8:
+            continue
+        price = round(_num(tr.get("price"), 0.0) or 0.0, 3)
+        qty = int(_num(tr.get("qty"), 0.0) or 0)
+        raw_amt = tr.get("amount")
+        amount = (round(_num(raw_amt, 0.0) or 0.0, 2)
+                  if raw_amt is not None
+                  else (round(price * qty, 2) if price > 0 and qty > 0 else None))
+        points.append({
+            "mode": "real", "side": side,
+            "date": d8,
+            "t": trade_hhmm(tr.get("time") or tr.get("t")),
+            "price": price,
+            "qty": qty,
+            "amount": amount,
+            "name": str(tr.get("name") or ""),
+            "id": tr.get("trade_id") or tr.get("id"),
+        })
     lo = (datetime.strptime(today8, "%Y%m%d") - timedelta(days=days)).strftime("%Y%m%d")
-    points = [p for p in points if (p.get("date") or "") >= lo]
+    points = [p for p in points if lo <= (p.get("date") or "") <= today8]
     points.sort(key=lambda p: ((p.get("date") or ""), (p.get("t") or "")))
     return {
         "version": "trades-%s" % TRADES_VERSION,
