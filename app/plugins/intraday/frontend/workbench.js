@@ -1,12 +1,12 @@
-// 顶部吸顶悬浮统一导航栏 + 3 大重构分组（指数与冰点 / 进化与研究 / 板块轨迹，按需懒激活）。
+// 顶部吸顶悬浮统一导航栏 + 3 大重构分组（指数与冰点 / 板块轨迹 / 进化与研究，按需懒激活）。
 
 import { esc, num, pct, fmtAmount } from './format.js';
 import { WORKBENCH_CSS } from './workbench.css.js';
 
 export const WORKBENCH_TABS = [
   { id: 'index', label: '指数与冰点' },
-  { id: 'evo', label: '进化与研究' },
   { id: 'sector', label: '板块轨迹' },
+  { id: 'evo', label: '进化与研究' },
 ];
 
 export function injectWorkbenchCss(doc) {

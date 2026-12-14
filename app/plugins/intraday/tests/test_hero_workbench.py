@@ -91,7 +91,7 @@ def test_indexgrid_3x3_matrix_and_kline(pure: dict) -> None:
 
 def test_workbench_summary_strip_and_turnover(pure: dict) -> None:
     wb = pure["workbench"]
-    assert wb["tabs"] == ["index", "evo", "sector"]
+    assert wb["tabs"] == ["index", "sector", "evo"]
     assert wb["stripHasPanic"] is True
     assert wb["stripHasBreadth"] is True
     assert wb["stripHasTurnoverDiff"] is True
@@ -224,7 +224,7 @@ def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
 def test_full_card_mount_and_no_audit(mount_out: dict) -> None:
     m = mount_out["mount"]
     assert m["hasAuditDom"] is False
-    assert m["tabs"] == ["index", "evo", "sector"]
+    assert m["tabs"] == ["index", "sector", "evo"]
     assert m["researchCallsBeforeOpen"] == 0
     assert m["turnoverKV"] >= 2
     assert "intraday-turnover-css" in m["styles"]
