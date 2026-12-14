@@ -5,10 +5,7 @@ import { createSimHotkeyController } from './shell_sim_hotkeys.js';
 export const SIM_SS_KEY = 'v2.sim.replaySession';
 export const DEFAULT_LOCKED_PLUGINS = ['concept', 'valuation', 'ops', 'event', 'daxiao'];
 export const AUTOPLAY_SPEEDS = [1, 2, 4];
-export const AUTOPLAY_CFG = {
-  1: { minutes: 1, delayMs: 1200 }, 2: { minutes: 1, delayMs: 600 },
-  4: { minutes: 1, delayMs: 250 }, turbo: { minutes: 1, delayMs: 120, fast: true },
-};
+export const AUTOPLAY_CFG = { 1: { minutes: 1, delayMs: 1200 }, 2: { minutes: 1, delayMs: 600 }, 4: { minutes: 1, delayMs: 250 }, turbo: { minutes: 1, delayMs: 120, fast: true } };
 const HUD_ID = 'sim-chrono-hud', ALERT_POP_ID = 'sim-alert-toast', SEP_CLS = 'rail-sim-sep', LOCK_ICO_CLS = 'rail-lock-ico';
 const TIER_LABELS = { full_fidelity: '满血20日', campaign_65d: '65日战役', dojo_2y: '2年道场' };
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -497,9 +494,11 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     }
     if (win && win.__v2SimShell === publicApi) delete win.__v2SimShell;
   }
+  const listUniverses = (mode = 'live_paper') => (!simEnabled ? Promise.resolve([]) : rawFetchCall('/api/p/sim/universes?mode=' + encodeURIComponent(mode), { headers: { Accept: 'application/json' }, cache: 'no-store' }).then((r) => (r && r.ok ? r.json() : null)).then((d) => (Array.isArray(d && d.universes) ? d.universes : (Array.isArray(d) ? d : []))).catch(() => []));
+  const createUniverse = (body) => (!simEnabled ? Promise.reject(new Error('多账本插件未启用')) : postJson('/api/p/sim/universes', Object.assign({ mode: 'live_paper', set_active: false }, body || {})).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error((d && (d.detail || d.error)) || ('HTTP ' + r.status)); return (d && d.universe) || d; }));
   const publicApi = {
     enterReplay, updateSession, exitReplay, isReplay, getSession, isCardLocked, step, jumpAnomaly, flush: flushReplay,
-    reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse,
+    reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse, listUniverses, createUniverse,
     registerDashboardSlot, getDashboardSlot: () => lastDashSlot,
     registerHotkeyHandler: (p, h) => (hotkeyCtl ? hotkeyCtl.registerHandler(p, h) : () => {}),
     unregisterHotkeyHandler: (h) => { if (hotkeyCtl) hotkeyCtl.unregisterHandler(h); },

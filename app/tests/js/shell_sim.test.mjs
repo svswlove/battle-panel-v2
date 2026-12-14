@@ -292,6 +292,14 @@ test('fetch interceptor injects X-Sim-* in replay, X-Sim-Universe in live non-de
   await env.win.fetch('/api/ledger?mode=paper');
   assert.equal(calls[9].init, undefined);
 
+  // Pluggable listUniverses / createUniverse helpers on bridge
+  const listed = await bridge.listUniverses('live_paper');
+  assert.equal(Array.isArray(listed), true);
+  assert.equal(calls[10].input, '/api/p/sim/universes?mode=live_paper');
+  await bridge.createUniverse({ name: '测试', initial_cash: 500000 });
+  assert.equal(calls[11].input, '/api/p/sim/universes');
+  assert.deepEqual(JSON.parse(calls[11].init.body), { mode: 'live_paper', set_active: false, name: '测试', initial_cash: 500000 });
+
   // Replay mode attaches X-Sim-* headers and exempts /api/p/sim/*
   bridge.enterReplay({ session_id: 'tm_20261203', as_of_date: '20261203', as_of_time: '10:30:00', reveal: false, window_tier: 'full_fidelity' });
   await env.win.fetch('/api/p/sector/board?date=latest', { headers: { Accept: 'application/json', 'X-Test': '1' } });
@@ -340,6 +348,8 @@ test('disabled or absent sim plugin has 0 requests, 0 fetch wrapping, 0 hotkey l
   assert.equal(env.doc.body.children.length, 0, '禁用 sim 时不创建 HUD');
   assert.equal(env.rootStyles.has('--sim-hud-h'), false);
   assert.equal(bridge.enterReplay({ session_id: 'x', as_of_date: '20261201' }), null);
+  assert.deepEqual(await bridge.listUniverses(), [], '禁用 sim 时 listUniverses 零请求返回空数组');
+  assert.equal(calls.length, 0);
 });
 
 test('rail locks sink 5 locked tabs to bottom with separator + 🔒, block clicks in capture, auto-switch locked active tab, and restore exact order', async () => {
