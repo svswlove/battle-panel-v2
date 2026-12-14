@@ -259,6 +259,9 @@ func ApplyPatchAtomic(
 	stopBackend func(),
 	startAndCheck func(timeout time.Duration) error,
 ) error {
+	if cfg, err := LoadLauncherConfig(root); err == nil && strings.TrimSpace(cfg.AppDir) != "" {
+		return errors.New("当前已直连本地源码目录 (app_dir)，跳过热更新覆盖以保护本地代码")
+	}
 	// 1. 校验 SHA256 与签名（如果提供了 manifest）
 	size, shaHex, err := ComputeFileSHA256(zipPath)
 	if err != nil {

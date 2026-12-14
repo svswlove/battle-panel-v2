@@ -21,6 +21,7 @@ import (
 // LauncherConfig 保存在 <PortableRoot>/state/launcher.json。
 type LauncherConfig struct {
 	PythonExe          string   `json:"python_exe,omitempty"`
+	AppDir             string   `json:"app_dir,omitempty"`
 	Mode               string   `json:"mode"` // "", "REAL", "DEMO"
 	DataDir            string   `json:"data_dir,omitempty"`
 	WorkspaceDir       string   `json:"workspace_dir,omitempty"`
@@ -87,6 +88,12 @@ func ResolvePortablePaths(root string, cfg *LauncherConfig) PortablePaths {
 		DemoWSDir:    filepath.Join(absRoot, "state", "demo_ws"),
 	}
 	if cfg != nil {
+		if !strings.EqualFold(cfg.Mode, "DEMO") && strings.TrimSpace(cfg.AppDir) != "" {
+			ad := filepath.Clean(cfg.AppDir)
+			if st, err := os.Stat(ad); err == nil && st.IsDir() {
+				p.AppDir = ad
+			}
+		}
 		if strings.EqualFold(cfg.Mode, "DEMO") {
 			p.WorkspaceDir = p.DemoWSDir
 			p.DataDir = filepath.Join(p.DemoWSDir, "data")

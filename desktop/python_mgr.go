@@ -249,10 +249,14 @@ func (r *AppRuntime) SyncExternalConfigIfChanged() bool {
 
 	r.cfgMu.Lock()
 	changedBinding := r.Config.Mode != diskCfg.Mode ||
+		r.Config.AppDir != diskCfg.AppDir ||
+		r.Config.PythonExe != diskCfg.PythonExe ||
 		r.Config.DataDir != diskCfg.DataDir ||
 		r.Config.WorkspaceDir != diskCfg.WorkspaceDir ||
 		r.Config.BoardSourceLock != diskCfg.BoardSourceLock
 	r.Config.Mode = diskCfg.Mode
+	r.Config.AppDir = diskCfg.AppDir
+	r.Config.PythonExe = diskCfg.PythonExe
 	r.Config.DataDir = diskCfg.DataDir
 	r.Config.WorkspaceDir = diskCfg.WorkspaceDir
 	r.Config.BoardSourceLock = diskCfg.BoardSourceLock

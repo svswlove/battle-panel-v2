@@ -546,3 +546,29 @@ func TestGatewayBlocksV2AndOpenPanelWhenAMVMissing(t *testing.T) {
 		t.Fatalf("POST /api/launcher/open-panel expected 409 when amv_board.db missing, got %d body=%s", recOpen.Code, recOpen.Body.String())
 	}
 }
+
+func TestResolvePortablePathsAppDirAndHotfixGuard(t *testing.T) {
+	root := t.TempDir()
+	devRepo := t.TempDir()
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.AppDir = devRepo
+	if err := SaveLauncherConfig(root, cfg); err != nil {
+		t.Fatalf("SaveLauncherConfig failed: %v", err)
+	}
+	paths := ResolvePortablePaths(root, &cfg)
+	if paths.AppDir != filepath.Clean(devRepo) {
+		t.Fatalf("expected AppDir=%q, got %q", devRepo, paths.AppDir)
+	}
+	// DEMO mode must ignore AppDir
+	demoCfg := cfg
+	demoCfg.Mode = "DEMO"
+	demoPaths := ResolvePortablePaths(root, &demoCfg)
+	if demoPaths.AppDir != filepath.Join(root, "app") {
+		t.Fatalf("expected DEMO AppDir=%q, got %q", filepath.Join(root, "app"), demoPaths.AppDir)
+	}
+	// ApplyPatchAtomic must refuse overwriting a linked app_dir dev repo
+	if err := ApplyPatchAtomic(root, filepath.Join(root, "missing.zip"), nil, "", true, nil, nil); err == nil || !strings.Contains(err.Error(), "app_dir") {
+		t.Fatalf("expected app_dir hotfix guard error, got %v", err)
+	}
+}
