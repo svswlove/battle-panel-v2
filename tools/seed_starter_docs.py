@@ -218,29 +218,16 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
         sec_lines.append(f"| {idx} | {b['name']} | {b['grade']}级 | {b['score']:.1f} | {pct_s} | {lead} |")
     sec_table = "\n".join(sec_lines) or "| 1 | 暂无主线数据 | — | — | — | — |"
 
-    top_picks: List[str] = []
-    for g in (sel.get("groups") or []):
-        if g.get("key") == "精选Top30":
-            for r in (g.get("rows") or [])[:6]:
-                c6 = str(r.get("code6") or "")
-                nm = str(names_map.get(c6) or r.get("name") or c6)
-                sec_nm = str((r.get("sector") or {}).get("name") or "—")
-                pct_v = r.get("pct")
-                pct_s = f"{float(pct_v):+.2f}%" if pct_v is not None else "—"
-                top_picks.append(f"| {nm} | {c6} | {sec_nm} | {r.get('sig') or '—'} | {pct_s} |")
-            break
-    picks_table = "\n".join(top_picks) or "| — | — | — | — | — |"
-
     md = f"""# 日复盘 {trade_date}（{wd} · 大盘{state} · 首日真实数据简报）
 
 > **数据时点**：{trade_date} 盘后收盘
-> **口径**：本地 0AMV 双轨 + 社区公开选股快照（首日自动引导版）
-> **温度**：50°C 中性引导档（接入你的 AI Agent 后自动按情绪与恐慌分位定档）
+> **口径**：本地 0AMV 双轨 + 0AMV 主线雷达 v3（首日自动引导版）
+> **温度**：50°C 中性引导档（接入你的 AI 后自动按情绪与恐慌分位定档）
 > **指令**：当前大盘状态「{state}」，参考仓位上限 {cap_pct}
 
-> 🎯 本篇复盘由 BattlePanel 首日根据你的本地真实数据自动生成，确保「复盘」页开箱即用。你可以直接让自己的 AI Agent（Claude Code / Cursor / Antigravity / Codex）读取内置 Skill 模板，每日盘后自动调用面板数据生成专属复盘，或把你自己原有的复盘 Markdown 放入目录直接渲染！
+> 🎯 本篇复盘由 BattlePanel 首日根据你的本地真实数据自动生成，确保「复盘」页开箱即用。后续每日盘后可直接点击本页或「选股」页右上角 **「✨ AI 复盘 / 提示词」** 按钮一键直出，或复制最新提示词与契约给 Workbuddy / Claude Code / Cursor / Antigravity 生成！
 
-> 📌 **30 秒让你的 AI Agent 自动安装技能并接管每日复盘**：在桌面引导页（托盘右键 → 数据源与同花顺 Key → 打开引导中心）点击「一键复制 AI 自动安装提示词」，或直接把 `app/examples/agent_skills/battle-panel/SKILL.md` 发给你的 AI Agent，它会自动完成技能安装并学会读本地 `data/panel/*.json` 写出本文件。
+> 📌 **无需背诵复盘模板**：所有版式规则与用户两池（持仓池 + 当日选股池）体检口径统一维护在唯一契约源 `app/examples/agent_skills/battle-panel/references/daily-review.md`，面板内的提示词工坊会自动实时同步。
 
 ## 一、大盘状态与仓位闸门
 
@@ -248,7 +235,7 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
 |---|---|---|
 | 全A 0AMV 状态 | {state} | 来源 `data/panel/amv_regime_latest.json` |
 | 参考仓位上限 | {cap_pct} | 来源 `data/panel/position_cap_latest.json` |
-| 当日公开选股命中 | {hits_n} 只 | 来源 `data/panel/selection_latest.json` |
+| 当日公开选股命中 | {hits_n} 只 | 来源 `data/panel/selection_latest.json`（复盘仅体检你的持仓池与当日选股池） |
 
 ## 二、板块轮动（0AMV 主线雷达 Top 6）
 
@@ -256,23 +243,11 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
 |---|---|---|---|---|---|
 {sec_table}
 
-## 三、选股精选速览（点击个股名直达 K 线）
+## 三、如何生成每日复盘（直连最新契约与提示词工坊）
 
-| 标的 | 代码 | 所属行业 | 触发信号 | 当日涨跌 |
-|---|---|---|---|---|
-{picks_table}
-
-## 四、如何让你的 AI Agent 自动写复盘（契约与 Skill 指南）
-
-1. **文件路径与命名红线（严格匹配）**：
-   - 存放目录：`夏天-activity/每日复盘/`
-   - 文件名格式：`日复盘 YYYY-MM-DD.md`（注意：`日复盘` 与日期之间**必须恰好一个半角空格**，不能多空格或全角空格；后缀小写 `.md`）。
-2. **如何创建复盘 Skill**：
-   - 仓库已内置统一的渐进式披露 Agent Skill：`app/examples/agent_skills/battle-panel/SKILL.md`（按需加载 `references/` 下的复盘/概念/数据参考文件，完整说明见 `app/docs/AI_AGENT_SKILLS_GUIDE.md`）。
-   - 你可以直接在桌面引导页点击「一键复制 AI 自动安装提示词」发给你的 AI Agent，或直接对它说：「请读取 `app/examples/agent_skills/battle-panel/SKILL.md` 并按其中的自动安装流程安装为本地 Skill，然后根据当前 `data/panel/` 的最新数据为我生成今天的日复盘」。
-3. **如何把你自己现有的复盘放进面板**：
-   - 面板不强制章节结构！只要把你自己的 Markdown 复盘改名为 `日复盘 YYYY-MM-DD.md` 放进 `夏天-activity/每日复盘/`，首行写 `# 日复盘 YYYY-MM-DD（周X · 一句话总结）`，等待最多 30 秒刷新即可呈现报纸级排版；表格里的 `名称 600519` 还会自动变成可点击的历史分时 K 线入口！
-   - 进阶联动：复盘明日盯盘位还可按 `references/daily-review.md` §6 输出至 `data/panel_v2/review/alert_drafts_latest.json`（≤3 条），在「预警」页顶部一键确认入库。
+- **方式一 · 面板内一键直出（有 API Key）**：在面板左侧边栏打开 **`⚙ 设置 → AI 模型接口`** 填入任意 OpenAI 兼容 API Key（本地 DPAPI 加密保存），即可在「选股」或「复盘」页右上角点 **`✨ AI 复盘 / 提示词`** 一键生成并即时刷新。
+- **方式二 · 无 API 一键复制（Workbuddy / 网页 AI / 任意 Agent）**：直接点「选股」或「复盘」页右上角 **`✨ AI 复盘 / 提示词`**，在弹窗中一键复制**实时附带今日盘后数据与用户持仓/选股池的最新提示词或 `battle-panel` 契约 Skill**，粘贴发给你的 AI 即可生成（亦可在桌面引导页 `/setup` 第 3 步一键自安装技能）。
+- **唯一权威契约源（后续升级自动同步）**：`app/examples/agent_skills/battle-panel/SKILL.md` 及 `references/daily-review.md`（含文件名 `日复盘 YYYY-MM-DD.md`、报纸视觉卡片、自有复盘 30 秒无损接入与预警草案联动规范）。
 """
     target = rdir / f"日复盘 {trade_date}.md"
     if dry_run:

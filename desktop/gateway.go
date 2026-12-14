@@ -700,7 +700,16 @@ func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
 		g.rt.StartBackendAsync()
+		if strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/_plugins/") {
+			writeJSONResp(rw, http.StatusServiceUnavailable, map[string]any{
+				"ok":     false,
+				"waking": true,
+				"detail": "正在唤醒作战面板内核，请稍候…",
+			})
+			return
+		}
 		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		rw.Header().Set("Cache-Control", "no-store")
 		rw.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(rw, wakingPageHTML)
 	}

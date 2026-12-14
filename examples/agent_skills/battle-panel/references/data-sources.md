@@ -12,7 +12,9 @@
 | 0AMV 主线雷达 v3 | `panel/amv_mainline_v3_latest.json` | `meta.{asof, mkt_state3}`, `macro_themes[].{theme_name, theme_grade, lifecycle_stage, lifecycle_cn, core_l2}`, `by_code.<board>.{name, grade, state, label, mainline_score, pct}` |
 | 板块温度简表 | `panel/sector_temp_latest.json` | `date`, `boards[].{code, name, level, state, pct, weight_delta, amv_pct}` |
 | 复盘六格数据 | `panel/review_six_cells_latest.json` | `meta.target_date`, `cells[]` / 六格汇总字段 |
-| 社区公开选股快照 | `panel/selection_latest.json` | `date`, `stats.hits`, `groups[].rows[]`（`精选Top30` 等；主线等级建议以 `amv_mainline_v3_latest.json` 覆写为准） |
+| 社区公开选股快照（仅选股卡 / 两池交叉用） | `panel/selection_latest.json` | `date`, `stats.hits`, `groups[].rows[]`（`精选Top30` 仅供「选股」卡展示或与用户两池交叉补齐主线字段；**每日复盘只体检用户持仓池与当日选股池，绝不铺排全量 Top30**） |
+| 用户持仓池（每日复盘排雷池 1） | `panel/watchlist.json`（锁定分组 `stock_holdings`「持仓」）+ `panel_v2/real_ledger/ledger.json` | 优先取 `watchlist.json` 的锁定分组 `stock_holdings`（「持仓」）∪ `panel_v2/real_ledger/ledger.json`（`positions` 含 `qty`/`cost_price` 与 `trades` 交割单，只读展示与复盘体检；导入契约见 `references/real-ledger-import.md`；兼容旧 `panel/real_account.json` / `panel/real_positions.json`） |
+| 当日选股池（每日复盘排雷池 2） | `panel/watchlist.json`（`MMDD` 分组）或 `panel/selection_pool.json` | 优先取 `watchlist.json` 中 `name=="MMDD"`（如 `1214`）的股票分组；未建该分组时回退 `selection_pool.json` 的 `pools[YYYY-MM-DD].items` |
 | 个股六维打分与 R3 恶庄体检 | `panel_v2/score/latest.json` | `meta.asof`, `rows[].{code, name, score, grade, dna_r3_tox, dna_drift_alarm}`（`dna_r3_tox >= 0.80` 高危、`>= 0.90` 恶庄） |
 | 5m 暗中派发风控徽章 | `panel/risk_badges_latest.json` | 仅当 `meta.m5_asof == 目标日` 时读 `by_code.<code6>.stealth_dist`（**跳过**静态 `mae5_*`/`twin_mae` 字段） |
 | 恐慌广度 250 日分位 | `panel/panic_breadth.json` | `series[].{date, up_pct, limit_down_pct, median_pct}`（可滚动算 250 日历史分位） |
@@ -32,6 +34,7 @@
   - `GET /api/p/amv/regime` — 大盘多空状态
   - `GET /api/p/amv/position_cap` — 仓位上限
   - `GET /api/p/sector/mainline_v3` — 0AMV 主线雷达 v3
+  - `GET /api/ai/review/prompt` — 获取当日实时组装的复盘数据包、提示词与 `battle-panel` 契约全文（供工坊与外部 Agent 复用）
   - `GET /api/review.md?paper=1` / `GET /api/review.md?theme=` — 复盘纸面 / 文档视图
   - `GET /api/review_six.json` — 复盘六格（root 挂载）
   - `GET /api/review_ledger.json` — 近 30 日复盘判断台账兑现摘要（root 挂载，支持 `?date=YYYYMMDD`，回放态自动防前视掩码）

@@ -300,3 +300,41 @@ def test_peg_valuation_offline_works_without_requests_package(tmp_path: Path, mo
     assert len(html) > 10_000
     assert "PEG" in html
 
+
+def test_bootstrap_enrich_checks_panel_v2_thermometer_dir_and_is_idempotent(tmp_path: Path, monkeypatch):
+    """Phase 2 --enrich 必须检查 data/panel_v2/thermometer/（而非 data/panel/thermometer/）并幂等补缺。"""
+    ws = tmp_path / "enrich_ws"
+    ddir = ws / "data"
+    pdir = ddir / "panel"
+    thm_dir = ddir / "panel_v2" / "thermometer"
+    pdir.mkdir(parents=True, exist_ok=True)
+    thm_dir.mkdir(parents=True, exist_ok=True)
+
+    # 预先放好其它无关文件，只让温度计三件套缺失
+    (ddir / "stock_names.json").write_text("{}", encoding="utf-8")
+    (pdir / "etf_snapshot_latest.json").write_text("{}", encoding="utf-8")
+    (pdir / "daxiao_latest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(bootstrap_standalone, "_count_news_rows", lambda *_: 10)
+
+    calls = []
+
+    def _fake_sub(script_rel, args, **kwargs):
+        calls.append((script_rel, list(args)))
+        if script_rel == "tools/market_temp/refresh_thermometer_snapshots.py":
+            for fn in ("index_880008_series.json", "margin_market_series.json", "dragon_market_series.json"):
+                (thm_dir / fn).write_text('{"meta":{},"series":[]}', encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(bootstrap_standalone, "_run_tool_subprocess", _fake_sub)
+
+    r1 = bootstrap_standalone.bootstrap_enrich(ws, ddir, pdir, force_standalone=True, log=lambda *_: None)
+    assert "thermometer_snapshots" in r1["actions"]
+    assert calls == [("tools/market_temp/refresh_thermometer_snapshots.py", ["--data-dir", str(ddir), "--only-missing"])]
+
+    # 二次调用：三份文件已在 data/panel_v2/thermometer/ 就位，必须完全跳过不再重复拉取
+    calls.clear()
+    r2 = bootstrap_standalone.bootstrap_enrich(ws, ddir, pdir, force_standalone=True, log=lambda *_: None)
+    assert "thermometer_snapshots" not in r2["actions"]
+    assert calls == []
+
+
