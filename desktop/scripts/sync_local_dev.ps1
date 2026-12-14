@@ -209,9 +209,13 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $appStageDir "app_version.txt"), $Version + "`n", $utf8NoBom)
 
     if (Test-Path $appDstDir) {
-        Remove-Item -Path $appDstDir -Recurse -Force
+        robocopy $appStageDir $appDstDir /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) {
+            throw "[sync_local_dev] robocopy 镜像同步 app/ 失败（exit=$LASTEXITCODE）"
+        }
+    } else {
+        Move-Item -Path $appStageDir -Destination $appDstDir -Force
     }
-    Move-Item -Path $appStageDir -Destination $appDstDir -Force
 } finally {
     if (Test-Path $appStageDir) {
         Remove-Item -Path $appStageDir -Recurse -Force -ErrorAction SilentlyContinue
