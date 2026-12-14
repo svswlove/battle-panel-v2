@@ -280,7 +280,7 @@ function listStockRowHtml(S, it, idx) {
     + '<td class="n">' + lvCell + '</td>'
     + '<td class="wl-list-act"><div class="wl-act-box"><span class="wl-ord" title="拖拽可改序或拖到分组标签换组">'
     + (idx + 1) + '</span><button type="button" class="wl-x" data-role="remove" data-code="'
-    + esc(it.code) + '" title="移出自选池">✕</button></div></td></tr>';
+    + esc(it.code) + '" title="从当前分组移出">✕</button></div></td></tr>';
 }
 
 function listSectorRowHtml(it, idx) {
@@ -298,7 +298,7 @@ function listSectorRowHtml(it, idx) {
     + '<td class="n"><span class="' + signCls(it.pct) + '">' + pct(it.pct) + '</span></td>'
     + '<td class="n"><span class="wl-list-lv">' + esc(it.quote_date || '—') + '</span></td>'
     + '<td class="wl-list-act"><button type="button" class="wl-x" data-role="remove" data-code="'
-    + esc(it.code) + '" title="移出自选池">✕</button></td></tr>';
+    + esc(it.code) + '" title="从当前分组移出">✕</button></td></tr>';
 }
 
 export function listTableHtml(S, items, isSec) {
@@ -340,7 +340,7 @@ export function sectorCardHtml(it) {
     + '<span class="wl-chip' + rcls + '" title="板块多空（AMV 双轨）"><i class="wl-dot ' + dot + '"></i>'
     + esc(rg || '—') + '</span>'
     + (it.level ? '<span class="wl-chip">' + esc(it.level) + '</span>' : '')
-    + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="移出自选池">✕</button>'
+    + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="从当前分组移出">✕</button>'
     + '</div><div class="wl-chart-box">'
     + '<svg class="wl-main" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>'
     + '<div class="wl-kv2" data-kv="0">涨幅 <b class="' + signCls(it.pct) + '">' + pct(it.pct) + '</b></div>'
@@ -354,14 +354,18 @@ export const isMmddGroup = (g) => !!g && g.kind === 'stock' && /^\d{4}$/.test(St
 export function groupBarHtml(S, groupsOf) {
   const mk = (g) => {
     const isDefault = (g.id === 'stock_default' || g.id === 'sector_default');
-    const tip = isDefault
-      ? '默认分组（不可改名/删除）· 拖卡片到此处换组'
-      : '双击改名 · 右键或长按删除 · 拖卡片到此处换组 · 拖动标签可调顺序';
+    const isHoldings = (g.id === 'stock_holdings');
+    const isLocked = isDefault || isHoldings;
+    const tip = isHoldings
+      ? '内置持仓池（不可改名/删除）· 直连真实账本、K 线 B/S 点与每日复盘'
+      : (isDefault
+        ? '默认自选（包含所有自建分组及未分组自选，不可改名/删除）· 拖卡片到此处移出当前自建组'
+        : '双击改名 · 右键或长按删除 · 拖卡片到此处换组 · 拖动标签可调顺序');
     return '<span class="wl-group' + (g.id === S.group ? ' is-on' : '') + '" data-gid="' + esc(g.id)
       + '" draggable="true" data-gkind="' + esc(g.kind) + '" data-gname="' + esc(g.name) + '"'
-      + ' data-gdefault="' + (isDefault ? '1' : '0') + '" title="' + esc(tip) + '">'
+      + ' data-gdefault="' + (isLocked ? '1' : '0') + '" title="' + esc(tip) + '">'
       + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span>'
-      + (isDefault ? '' : '<span class="wl-gx" data-act="gdel" title="删除分组">✕</span>') + '</span>';
+      + (isLocked ? '' : '<span class="wl-gx" data-act="gdel" title="删除分组">✕</span>') + '</span>';
   };
   const stockGs = groupsOf().filter((g) => g.kind === 'stock' && !isMmddGroup(g));
   const sectorGs = groupsOf().filter((g) => g.kind === 'sector');

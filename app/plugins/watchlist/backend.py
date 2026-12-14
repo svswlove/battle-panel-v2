@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.core.contract import register_hook
 from app.shared.plugin_kit import load_sibling_module
 
 _store = load_sibling_module(__file__, __package__ or "", "watchlist", "store")
@@ -62,7 +63,7 @@ def build_groups(ctx: Any) -> Dict[str, Any]:
 
 
 def build_state(ctx: Any, kind: str = "stock", code: str = "") -> Dict[str, Any]:
-    return _mutations.build_state(ctx, kind=kind, code=code)
+    return _mutations.build_state(ctx, kind=kind, code=code, owner=_owner())
 
 
 def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
@@ -163,12 +164,14 @@ def build_summary(ctx: Any) -> Dict[str, Any]:
 
 
 def build_items(ctx: Any, kind: str | None, group: str | None, limit: int) -> Dict[str, Any]:
+    from app.shared.watchlist_groups import item_in_group as _wl_item_in_group
     data = _load(ctx)
     items = _sorted(_items(data))
     if kind:
         items = [x for x in items if str(x.get("kind")) == kind]
     if group:
-        items = [x for x in items if str(x.get("group")) == group]
+        gmap = {g["id"]: g for g in (data.get("groups") or []) if isinstance(g, dict) and g.get("id")}
+        items = [x for x in items if _wl_item_in_group(x, group, gmap)]
     return {"kind": kind, "group": group, "n": len(items), "items": items[:limit]}
 
 
@@ -253,6 +256,7 @@ def build_levels(ctx: Any, code: str | None = None, only_effective: bool = True)
 
 
 def register(ctx: Any) -> APIRouter:
+    register_hook("watchlist.invalidate", _store._reset_cache)
     router = APIRouter()
 
     @router.get("/summary")

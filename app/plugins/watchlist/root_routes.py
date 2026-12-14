@@ -75,7 +75,7 @@ def build_groups(ctx: Any) -> Dict[str, Any]:
 
 
 def build_state(ctx: Any, kind: str = "stock", code: str = "") -> Dict[str, Any]:
-    return _mutations.build_state(ctx, kind=kind, code=code)
+    return _mutations.build_state(ctx, kind=kind, code=code, owner=_owner())
 
 
 def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:

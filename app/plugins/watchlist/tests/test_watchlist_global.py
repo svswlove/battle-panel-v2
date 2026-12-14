@@ -21,7 +21,7 @@ from app.plugins.watchlist import backend  # noqa: E402
 from app.plugins.watchlist import store as wl_store  # noqa: E402
 
 OLD_WL_STOCK = {
-    "kind", "code", "name", "added_at", "order", "group",
+    "kind", "code", "name", "added_at", "order", "group", "groups",
     "quote", "quote_source", "regime", "sector", "div", "flow", "badges",
 }
 

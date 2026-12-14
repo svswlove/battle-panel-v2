@@ -169,6 +169,30 @@ def expected_data_date8(now: Optional[_dt.datetime] = None) -> str:
     return latest_trading_date(d).strftime("%Y%m%d")
 
 
+MMDD_CUTOFF_HOUR = 9
+
+
+def selection_date8(now: Optional[_dt.datetime] = None) -> str:
+    """每日选股分组归属交易日（YYYYMMDD，统一 09:00 切日口径）。
+
+    · 交易日 >= 09:00 → 当日
+    · 交易日 < 09:00 → 上一交易日（如周一 08:00 归属上周五）
+    · 非交易日（周末/节假日）→ 最近一个交易日
+    """
+    cur = now or _effective_now()
+    d = cur.date()
+    if is_trading_day(d):
+        if cur.hour >= MMDD_CUTOFF_HOUR:
+            return d.strftime("%Y%m%d")
+        return prev_trading_date(d).strftime("%Y%m%d")
+    return latest_trading_date(d).strftime("%Y%m%d")
+
+
+def selection_mmdd(now: Optional[_dt.datetime] = None) -> str:
+    """每日选股分组归属 4 位日期 MMDD（基于 `selection_date8` 09:00 切日口径）。"""
+    return selection_date8(now)[4:8]
+
+
 def postclose(now: Optional[_dt.datetime] = None) -> bool:
     """数据固定窗口（保守兜底）：非交易日，或交易日 >= 16:40。
 

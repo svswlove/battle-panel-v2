@@ -52,7 +52,7 @@ export default {
         editing: false,
         searchTimer: null, searchSeq: 0, liveSeq: 0, eodSeq: 0, hintsSeq: 0,
         simBusy: false, simPending: null, bodyKey: '',
-        alive: true, onDocDown: null, el: {},
+        alive: true, onDocDown: null, onWlUpdated: null, el: {},
       };
       this._wl = S;
       const api = ctx.api;
@@ -109,8 +109,14 @@ export default {
         fb.type = 'button'; fb.className = 'wl-font-btn'; fb.dataset.wlFont = k; fb.textContent = label;
         fontBox.append(fb);
       }
+      const ledgerBtn = document.createElement('button');
+      ledgerBtn.type = 'button';
+      ledgerBtn.className = 'wl-view-btn';
+      ledgerBtn.textContent = '📥 识股 / 交割单';
+      ledgerBtn.title = '文本/截图批量识股入池 · 导入券商交割单与真实持仓（直连 K 线 B/S 点）';
+      ledgerBtn.addEventListener('click', () => { emit('panel:open-real-ledger', { group: S.group }); });
       const modeBox = div('wl-mode');
-      head.append(meta, div('wl-gap'), viewBox, fontBox, modeBox, mmdd);
+      head.append(meta, div('wl-gap'), ledgerBtn, viewBox, fontBox, modeBox, mmdd);
 
       const bar = div('wl-bar');
       const groups = div('wl-groups');
@@ -133,7 +139,21 @@ export default {
       S.el = { wrap, head, title, meta, input, drop, mmdd, view: viewBox, font: fontBox, bar, groups, summary, mode: modeBox, msg, body, src };
 
       const groupsOf = () => (S.data && S.data.groups) || [];
-      const groupItems = () => ((S.data && S.data.items) || []).filter((x) => x.group === S.group);
+      const itemGroupsOf = (x) => (Array.isArray(x.groups) && x.groups.length ? x.groups : (x.group ? [x.group] : []));
+      const groupItems = () => {
+        const gs = groupsOf();
+        const customIds = new Set(
+          gs.filter((g) => g && g.kind === 'stock' && g.id !== 'stock_holdings' && g.id !== 'stock_default' && !isMmddGroup(g))
+            .map((g) => g.id)
+        );
+        return ((S.data && S.data.items) || []).filter((x) => {
+          const igs = itemGroupsOf(x);
+          if (S.group === 'stock_default') {
+            return x.kind === 'stock' && igs.some((gid) => gid === 'stock_default' || customIds.has(gid));
+          }
+          return igs.includes(S.group);
+        });
+      };
       const findGroup = (gid) => groupsOf().find((g) => g.id === gid) || null;
       const { hydrate } = createSparkHydrator({ S, api, groupItems });
 
@@ -198,7 +218,7 @@ export default {
           + '</div>'
           + '<div class="wl-ov-act">'
           + '<span class="wl-grip" aria-hidden="true" title="拖拽可改顺序 / 拖到分组换组">⋮⋮</span>'
-          + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="移出自选池">✕</button>'
+          + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="从当前分组移出">✕</button>'
           + '</div>'
           + '<svg class="wl-main" viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"></svg>'
           + '<svg class="wl-sub" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true"></svg>'
@@ -291,7 +311,7 @@ export default {
           + (S.filter || '') + '#' + items.length;
         for (const it of items) {
           const q = it.quote || {};
-          s += '|' + it.code + ',' + it.group + ',' + it.order + ',' + q.price + ',' + q.change_pct
+          s += '|' + it.code + ',' + itemGroupsOf(it).join('+') + ',' + it.order + ',' + q.price + ',' + q.change_pct
             + ',' + it.regime + ',' + it.level + ',' + it.pct
             + ',' + ((it.badges || []).map((b) => (b && b.label) || '').join('+'))
             + ',' + (isStealthDist(it) ? '1' : '0');
@@ -522,6 +542,13 @@ export default {
         S, api, wrap, input, drop, search, groups, summary, body, fontBox,
         findGroup, loadAll, showMsg, render, renderGroupsOnly, renderFontToggle, emit,
       });
+      const onWlUpdated = () => {
+        if (!S.alive) return;
+        MOD.payload = { at: 0, data: null };
+        loadAll();
+      };
+      S.onWlUpdated = onWlUpdated;
+      document.addEventListener('panel:watchlist-updated', onWlUpdated);
 
       const pc = MOD.payload;
       if (pc.data && (Date.now() - pc.at) < PAYLOAD_CACHE_MS) {
@@ -538,6 +565,7 @@ export default {
       S.alive = false;
       clearTimeout(S.searchTimer);
       if (S.onDocDown) document.removeEventListener('mousedown', S.onDocDown, true);
+      if (S.onWlUpdated) document.removeEventListener('panel:watchlist-updated', S.onWlUpdated);
       S.els.clear();
       this._wl = null;
     },

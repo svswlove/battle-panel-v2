@@ -17,6 +17,7 @@ from app.shared.live_overlay import (
 )
 from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import is_finite, now_str
+from app.shared.watchlist_groups import item_groups as _wl_item_groups, item_in_group as _wl_item_in_group
 
 _store = load_sibling_module(__file__, __package__ or "", "watchlist", "store")
 _enrich = load_sibling_module(__file__, __package__ or "", "watchlist", "enrich")
@@ -399,10 +400,12 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
     doc = _store._read_doc_lenient(ctx)
     items = _store._items_of(doc)
     groups = _store._groups_of(doc)
-    counts: Dict[str, int] = {}
+    gmap = {g["id"]: g for g in groups}
+    counts: Dict[str, int] = {g["id"]: 0 for g in groups}
     for item in items:
-        gid = item.get("group")
-        counts[gid] = counts.get(gid, 0) + 1
+        for g in groups:
+            if item.get("kind") == g.get("kind") and _wl_item_in_group(item, g["id"], gmap):
+                counts[g["id"]] = counts.get(g["id"], 0) + 1
     groups_out = [dict(g, count=counts.get(g["id"], 0)) for g in groups]
 
     stocks = [it for it in items if it.get("kind") == "stock"]
@@ -511,6 +514,7 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
             out.append({
                 "kind": "stock", "code": ts, "name": _nm(ts, it["name"]),
                 "added_at": it["added_at"], "order": it["order"], "group": it["group"],
+                "groups": list(_wl_item_groups(it)),
                 "quote": quote, "quote_source": qsrc,
                 "regime": None, "sector": {},
                 "div": None, "flow": None, "badges": [],
@@ -582,6 +586,7 @@ def _build_watchlist(ctx: Any, mode: str = "", owner: Any = None) -> Dict[str, A
         _row_item: Dict[str, Any] = {
             "kind": "stock", "code": ts, "name": _nm(ts, it["name"]),
             "added_at": it["added_at"], "order": it["order"], "group": it["group"],
+            "groups": list(_wl_item_groups(it)),
             "quote": quote, "quote_source": qsrc,
             "regime": regime, "sector": sector,
             "div": _enrich._stock_div(ctx, code6, owner=owner),

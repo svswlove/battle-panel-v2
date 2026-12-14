@@ -17,13 +17,16 @@ export function bindWatchlistActions({
     closeDrop();
     S.el.input.value = '';
     try {
-      await api.post('/api/p/watchlist/add', {
-        kind: kind === 'sector' ? 'sector' : 'stock', code: code, name: name || '',
-      });
       const cur = findGroup(S.group);
       const wantSector = kind === 'sector';
+      const targetGroup = (cur && (cur.kind === 'sector') === wantSector)
+        ? S.group
+        : (wantSector ? 'sector_default' : 'stock_default');
+      await api.post('/api/p/watchlist/add', {
+        kind: wantSector ? 'sector' : 'stock', code: code, name: name || '', group: targetGroup,
+      });
       if (cur && (cur.kind === 'sector') !== wantSector) {
-        S.group = wantSector ? 'sector_default' : 'stock_default';
+        S.group = targetGroup;
         S.filter = '';
       }
       await loadAll();
@@ -32,19 +35,21 @@ export function bindWatchlistActions({
   };
 
   const removeItem = async (code) => {
-    if (!confirm('从自选池移出 ' + code + '？')) return;
+    const cur = findGroup(S.group);
+    const gname = (cur && cur.name) || '当前分组';
+    if (!confirm('从「' + gname + '」移出 ' + code + '？')) return;
     try {
-      await api.post('/api/p/watchlist/remove', { code: code });
+      await api.post('/api/p/watchlist/remove', { code: code, group: S.group || '' });
       S.eod.delete(code);
       S.live.delete(code);
       await loadAll();
-      showMsg('已移出自选池：' + code, false);
+      showMsg('已从「' + gname + '」移出：' + code, false);
     } catch (e) { showMsg('移除失败：' + errText(e), true); }
   };
 
   const moveCard = async (code, gid) => {
     try {
-      await api.post('/api/p/watchlist/move', { code: code, group: gid });
+      await api.post('/api/p/watchlist/move', { code: code, group: gid, from_group: S.group || '' });
       S.group = gid;
       S.filter = '';
       await loadAll();
@@ -77,7 +82,7 @@ export function bindWatchlistActions({
 
   const deleteGroup = async (gid) => {
     const g = findGroup(gid);
-    if (!g || gid === 'stock_default' || gid === 'sector_default') return;
+    if (!g || gid === 'stock_default' || gid === 'sector_default' || gid === 'stock_holdings') return;
     if (!window.confirm('删除分组「' + g.name + '」？组内 ' + (Number(g.count) || 0)
       + ' 张卡片将移入同类型默认分组。')) return;
     try {
@@ -104,6 +109,7 @@ export function bindWatchlistActions({
   const startRename = (pill) => {
     if (S.editing) return;
     const gid = pill.dataset.gid, oldName = pill.dataset.gname || '';
+    if (gid === 'stock_default' || gid === 'sector_default' || gid === 'stock_holdings') return;
     S.editing = true;
     pill.textContent = '';
     const box = document.createElement('input');

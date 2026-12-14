@@ -14,12 +14,15 @@ from fastapi import HTTPException
 
 from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.values import now_str
+from app.shared.watchlist_groups import item_groups as _wl_item_groups, sync_item_groups as _wl_sync_item_groups
 
 PANEL = "watchlist"
 PANEL_QUOTES = "watchlist_quotes"
 
 WATCH_GROUP_DEFAULT: Dict[str, str] = {"stock": "stock_default", "sector": "sector_default"}
 WATCH_GROUP_DEFAULT_NAME: Dict[str, str] = {"stock": "自选", "sector": "板块"}
+WATCH_GROUP_HOLDINGS_ID = "stock_holdings"
+WATCH_GROUP_HOLDINGS_NAME = "持仓"
 
 CACHE_TTL_S = 60.0
 DB_TTL_S = 900.0
@@ -520,17 +523,46 @@ def _norm_group(raw: Any, idx: int) -> Optional[Dict[str, Any]]:
     return out
 
 
+def _legacy_holdings_group_ids(doc: Dict[str, Any]) -> set[str]:
+    """返回 doc['groups'] 中用户旧自建的个股「持仓」分组 id（与内置 stock_holdings 去重合并）。"""
+    raw = doc.get("groups") if isinstance(doc, dict) else None
+    if not isinstance(raw, list):
+        return set()
+    out: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        gid = str(item.get("id") or "").strip()
+        kind = str(item.get("kind") or "stock")
+        name = str(item.get("name") or "").strip()
+        if gid and gid != WATCH_GROUP_HOLDINGS_ID and kind == "stock" and name == WATCH_GROUP_HOLDINGS_NAME:
+            out.add(gid)
+    return out
+
+
 def _groups_of(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     raw = doc.get("groups") if isinstance(doc, dict) else None
+    legacy_ids = _legacy_holdings_group_ids(doc)
     out: List[Dict[str, Any]] = []
     seen: set[str] = set()
     if isinstance(raw, list):
         for idx, item in enumerate(raw):
             grp = _norm_group(item, idx)
-            if grp is None or grp["id"] in seen:
+            if grp is None or grp["id"] in legacy_ids or grp["id"] in seen:
                 continue
+            if grp["id"] == WATCH_GROUP_HOLDINGS_ID:
+                grp["name"] = WATCH_GROUP_HOLDINGS_NAME
+                grp["kind"] = "stock"
             seen.add(grp["id"])
             out.append(grp)
+    if WATCH_GROUP_HOLDINGS_ID not in seen:
+        out.append({
+            "id": WATCH_GROUP_HOLDINGS_ID,
+            "name": WATCH_GROUP_HOLDINGS_NAME,
+            "kind": "stock",
+            "order": -1,
+        })
+        seen.add(WATCH_GROUP_HOLDINGS_ID)
     for kind, gid in WATCH_GROUP_DEFAULT.items():
         if gid not in seen:
             grp = {"id": gid, "name": WATCH_GROUP_DEFAULT_NAME[kind], "kind": kind,
@@ -541,7 +573,8 @@ def _groups_of(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def _norm_item(raw: Any, idx: int, valid_gids: Sequence[str]) -> Optional[Dict[str, Any]]:
+def _norm_item(raw: Any, idx: int, valid_gids: Sequence[str],
+               legacy_ids: Optional[set[str]] = None) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     code = str(raw.get("code") or raw.get("ts_code") or "").strip()
@@ -554,16 +587,17 @@ def _norm_item(raw: Any, idx: int, valid_gids: Sequence[str]) -> Optional[Dict[s
         order = int(raw.get("order"))
     except (TypeError, ValueError):
         order = idx
-    gid = str(raw.get("group") or "").strip()
-    if gid not in valid_gids:
-        gid = WATCH_GROUP_DEFAULT[kind]
     out = dict(raw)
     out["kind"] = kind
     out["code"] = code
     out["name"] = str(raw.get("name") or "")
     out["added_at"] = str(raw.get("added_at") or "")
     out["order"] = order
-    out["group"] = gid
+    groups_list = _wl_item_groups(out, valid_gids=valid_gids, legacy_holdings_ids=legacy_ids)
+    gid = str(raw.get("group") or "").strip()
+    if legacy_ids and gid in legacy_ids:
+        gid = WATCH_GROUP_HOLDINGS_ID
+    _wl_sync_item_groups(out, groups_list, primary=gid if gid in groups_list else groups_list[0])
     return out
 
 
@@ -571,10 +605,11 @@ def _items_of(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     raw = doc.get("items") if isinstance(doc, dict) else None
     if not isinstance(raw, list):
         return []
+    legacy_ids = _legacy_holdings_group_ids(doc)
     gids = [g["id"] for g in _groups_of(doc)]
     out: List[Dict[str, Any]] = []
     for idx, item in enumerate(raw):
-        row = _norm_item(item, idx, gids)
+        row = _norm_item(item, idx, gids, legacy_ids=legacy_ids)
         if row is not None:
             out.append(row)
     out.sort(key=lambda x: (x.get("order", 0), x.get("added_at", "")))
@@ -584,13 +619,13 @@ def _items_of(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
 def _save(ctx: Any, doc: Dict[str, Any], items: List[Dict[str, Any]],
           groups: List[Dict[str, Any]]) -> Dict[str, Any]:
     valid = {g["id"]: g for g in groups}
+    valid_ids = list(valid.keys())
     ordered = sorted(items, key=lambda x: (x.get("order", 0), x.get("added_at", "")))
     for i, item in enumerate(ordered):
         item["order"] = i
+        gs = _wl_item_groups(item, valid_gids=valid_ids)
         gid = str(item.get("group") or "").strip()
-        if gid not in valid:
-            gid = WATCH_GROUP_DEFAULT.get(str(item.get("kind") or "stock"), "stock_default")
-        item["group"] = gid
+        _wl_sync_item_groups(item, gs, primary=gid if gid in gs else gs[0])
 
     meta_src = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
     meta = dict(meta_src)

@@ -45,7 +45,7 @@ BACKEND_PY = PLUGIN_DIR / "backend.py"
 OLD_WL_TOP = {"meta", "updated_at", "quote_asof", "mode", "groups", "stats", "items"}
 OLD_WL_META = {"schema_version", "document_type", "generated_at", "source"}
 OLD_WL_GROUP = {"id", "name", "kind", "order", "count"}
-OLD_WL_STOCK = {"kind", "code", "name", "added_at", "order", "group",
+OLD_WL_STOCK = {"kind", "code", "name", "added_at", "order", "group", "groups",
                 "quote", "quote_source", "regime", "sector", "div", "flow", "badges"}
 OLD_WL_SECTOR = {"kind", "code", "name", "added_at", "order", "group",
                  "level", "regime", "pct", "quote_date"}
@@ -445,7 +445,7 @@ def test_watchlist_json_missing_file_degrades_to_empty(tmp_path) -> None:
     ctx = _ctx(tmp_path)                             # 不写 watchlist.json
     body = _client(ctx).get("/api/p/watchlist/enriched").json()
     assert body["items"] == []
-    assert [g["id"] for g in body["groups"]] == ["stock_default", "sector_default"]
+    assert [g["id"] for g in body["groups"]] == ["stock_holdings", "stock_default", "sector_default"]
     assert body["stats"]["total"] == 0
 
 
@@ -469,7 +469,11 @@ def test_state_normalizes_code_like_add(tmp_path) -> None:
     body = client.get("/api/p/watchlist/state?kind=stock&code=603629").json()
     assert body["watched"] is True
     assert body["code"] == "603629.SH"
-    assert set(body) == {"ok", "kind", "code", "watched", "ts"}
+    assert set(body) == {"ok", "kind", "code", "watched", "groups",
+                         "in_holdings", "in_watchlist", "in_mmdd",
+                         "mmdd_group", "mmdd_name", "ts"}
+    assert body["groups"] == ["stock_default"]
+    assert body["in_watchlist"] is True and body["in_holdings"] is False
     # 未命中 → false（不编造）
     assert client.get("/api/p/watchlist/state?kind=stock&code=600000").json()["watched"] is False
     # 板块：大写原样
@@ -542,7 +546,8 @@ def test_add_accepts_sh_and_sz_etf(tmp_path) -> None:
         assert want in codes, "%s 应归一为 %s，实际 %s" % (raw, want, codes)
     # 归类仍走 stock 分组（kind=stock）：ETF 不是 sector，不新造 kind
     st = client.get("/api/p/watchlist/state?code=159915").json()
-    assert st == {"ok": True, "kind": "stock", "code": "159915.SZ", "watched": True, "ts": st["ts"]}
+    assert st["ok"] is True and st["kind"] == "stock" and st["code"] == "159915.SZ"
+    assert st["watched"] is True and st["in_watchlist"] is True and st["groups"] == ["stock_default"]
 
 
 # ---------------------------------------------------------------- 4/5. 写操作 + 未知字段保留
@@ -1005,10 +1010,10 @@ def test_add_auto_mmdd_prunes_oldest_over_three(tmp_path, monkeypatch) -> None:
     assert all(it["group"] != "sel_1109" for it in doc["items"])
 
 
-def test_add_auto_mmdd_before_10_goes_to_latest(tmp_path, monkeypatch) -> None:
-    """交易日 10:00 前 → 落到最近一个日期组，不新建、不清理。"""
+def test_add_auto_mmdd_before_9_goes_to_prev_trading_day(tmp_path, monkeypatch) -> None:
+    """交易日 09:00 前 → 归属上一交易日（不新建今日组）；周一 08:00 归属上周五。"""
     ctx = _ctx(tmp_path, doc=_mmdd_doc(["1111", "1110"]))
-    _set_now(monkeypatch, datetime(2026, 11, 12, 9, 30))
+    _set_now(monkeypatch, datetime(2026, 11, 12, 8, 30))
     _set_trading(ctx, True)
     body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
@@ -1017,29 +1022,89 @@ def test_add_auto_mmdd_before_10_goes_to_latest(tmp_path, monkeypatch) -> None:
     assert body["created_group"] == ""
     assert body["pruned"] == []
 
+    # 周一 08:00（2026-12-14 是周一）→ 归属上周五 1211
+    mon_dir = tmp_path / "mon"
+    mon_dir.mkdir(parents=True, exist_ok=True)
+    ctx_mon = _ctx(mon_dir, doc=_base_doc())
+    _set_now(monkeypatch, datetime(2026, 12, 14, 8, 0))
+    _set_trading(ctx_mon, True)
+    body_mon = _client(ctx_mon).post("/api/p/watchlist/add",
+                                     json={"code": "603279", "name": "景津装备",
+                                           "kind": "stock", "autoMmdd": True}).json()
+    assert body_mon["group"] == "sel_1211"
+    assert body_mon["created_group"] == "1211"
 
-def test_add_auto_mmdd_holiday_goes_to_latest(tmp_path, monkeypatch) -> None:
-    """非交易日（日历判否）→ 落到最近一个日期组，绝不新建。"""
-    ctx = _ctx(tmp_path, doc=_mmdd_doc(["1111", "1110"]))
+
+def test_add_auto_mmdd_holiday_goes_to_latest_trading_day(tmp_path, monkeypatch) -> None:
+    """非交易日（周六 2026-11-14）→ 归属最近交易日周五 1113。"""
+    ctx = _ctx(tmp_path, doc=_mmdd_doc(["1113", "1112"]))
     _set_now(monkeypatch, datetime(2026, 11, 14, 14, 0))
     _set_trading(ctx, False)
     body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
-    assert body["group"] == "sel_1111"
+    assert body["group"] == "sel_1113"
     assert body["created_group"] == ""
 
 
-def test_add_auto_mmdd_no_group_at_all_creates_today(tmp_path, monkeypatch) -> None:
-    """一个日期组都没有（含 10 点前/非交易日）→ 建当日组，否则票无处可去。"""
+def test_add_auto_mmdd_at_9_creates_today_group(tmp_path, monkeypatch) -> None:
+    """交易日 09:00 起（含 09:00 / 09:30）→ 建当日选股组。"""
     ctx = _ctx(tmp_path, doc=_base_doc())
-    _set_now(monkeypatch, datetime(2026, 11, 12, 9, 30))
+    _set_now(monkeypatch, datetime(2026, 11, 12, 9, 0))
     _set_trading(ctx, True)
     body = _client(ctx).post("/api/p/watchlist/add",
                              json={"code": "603279", "name": "景津装备",
                                    "kind": "stock", "autoMmdd": True}).json()
     assert body["group"] == "sel_1112"
     assert body["created_group"] == "1112"
+
+
+def test_three_category_non_exclusive_and_custom_exclusive(tmp_path, monkeypatch) -> None:
+    """三类非互斥（持仓 / 自选+自建 / 每日选股），仅自建分组之间互斥；按组移出互不误伤。"""
+    doc = _base_doc()
+    doc["groups"].append({"id": "g_trend", "name": "趋势", "kind": "stock", "order": 2})
+    ctx = _ctx(tmp_path, doc=doc)
+    _set_now(monkeypatch, datetime(2026, 12, 14, 10, 0))
+    _set_trading(ctx, True)
+    client = _client(ctx)
+
+    # 1) 同一只票同时加入：持仓 + 追踪(自建) + 每日选股(1214) → 全部共存
+    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "stock_holdings"})
+    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "3169210f"})
+    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "autoMmdd": True})
+
+    st = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
+    assert set(st["groups"]) == {"stock_holdings", "3169210f", "sel_1214"}
+    assert st["in_holdings"] is True
+    assert st["in_watchlist"] is True
+    assert st["in_mmdd"] is True
+    assert st["mmdd_group"] == "sel_1214"
+
+    # 2) 再加入另一自建分组「趋势」→ 仅替换原自建组「追踪」，持仓与每日选股完好无损
+    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "g_trend"})
+    st2 = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
+    assert set(st2["groups"]) == {"stock_holdings", "g_trend", "sel_1214"}
+
+    # 3) 自选组计数包含：未分组自选(603629) + 追踪(300750) + 趋势(600519) = 3 只
+    en = client.get("/api/p/watchlist/enriched").json()
+    gcounts = {g["id"]: g["count"] for g in en["groups"]}
+    assert gcounts["stock_default"] == 3
+    assert gcounts["stock_holdings"] == 1
+    assert gcounts["g_trend"] == 1
+    assert gcounts["sel_1214"] == 1
+
+    # 4) 按组移出：从「趋势」移出 → 离开自选/趋势，但仍保留在持仓与 1214 选股中
+    rm1 = client.post("/api/p/watchlist/remove", json={"code": "600519.SH", "group": "g_trend"}).json()
+    assert rm1["removed"] == 1
+    st3 = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
+    assert set(st3["groups"]) == {"stock_holdings", "sel_1214"}
+    assert st3["in_watchlist"] is False and st3["in_holdings"] is True and st3["in_mmdd"] is True
+
+    # 5) 再加入「趋势」后从「自选(stock_default)」移出 → 一键移出整个自选大类，保留持仓与 1214
+    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "g_trend"})
+    client.post("/api/p/watchlist/remove", json={"code": "600519.SH", "group": "stock_default"})
+    st4 = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
+    assert set(st4["groups"]) == {"stock_holdings", "sel_1214"}
 
 
 # ---------------------------------------------------------------- 8. 名称占位兜底（2026-11-18）
@@ -1463,3 +1528,62 @@ def test_post_close_solidified_falls_back_to_eod_when_frozen_hub_empty_or_partia
         kw.get("allow_fetch") is False and kw.get("for_date") == "20261210"
         for kw in weekend_hub.hub_kwargs
     )
+
+
+# ---------------------------------------------------------------- 10. 内置「持仓」分组锁定与旧组归并
+
+
+def test_holdings_group_locked_and_add_idempotent(tmp_path) -> None:
+    """内置 stock_holdings「持仓」分组禁止改名/删除（422），重复建同名个股组幂等返回 exists。"""
+    from app.core.contract import get_hook
+
+    ctx = _ctx(tmp_path, doc=_base_doc())
+    client = _client(ctx)
+    assert callable(get_hook("watchlist.invalidate"))
+
+    calls_before = len(ctx.panel_write_calls)
+    assert client.post("/api/p/watchlist/group/rename",
+                       json={"id": "stock_holdings", "name": "新名"}).status_code == 422
+    assert client.post("/api/p/watchlist/group/remove",
+                       json={"id": "stock_holdings"}).status_code == 422
+    assert len(ctx.panel_write_calls) == calls_before
+
+    dup = client.post("/api/p/watchlist/group/add",
+                      json={"kind": "stock", "name": "持仓"}).json()
+    assert dup["ok"] is True
+    assert dup["action"] == "exists"
+    assert dup["group"] == {"id": "stock_holdings", "name": "持仓", "kind": "stock", "order": -1}
+    assert len(ctx.panel_write_calls) == calls_before
+
+
+def test_legacy_custom_holdings_group_merged_losslessly(tmp_path) -> None:
+    """用户历史自建的同名个股「持仓」分组自动去重归并到 stock_holdings，组内条目无损重映射。"""
+    doc = _base_doc()
+    doc["groups"].append({"id": "legacy_hd", "name": "持仓", "kind": "stock", "order": 2})
+    doc["items"].append({
+        "kind": "stock", "code": "600519.SH", "name": "贵州茅台",
+        "added_at": "2026-10-22 10:00:00", "order": 3, "group": "legacy_hd",
+        "note": "旧持仓备注",
+    })
+    ctx = _ctx(tmp_path, doc=doc)
+    client = _client(ctx)
+
+    body = client.get("/api/p/watchlist/enriched").json()
+    gids = [g["id"] for g in body["groups"]]
+    assert "stock_holdings" in gids
+    assert "legacy_hd" not in gids
+    hd_grp = next(g for g in body["groups"] if g["id"] == "stock_holdings")
+    assert set(hd_grp) == OLD_WL_GROUP
+    assert hd_grp["name"] == "持仓" and hd_grp["count"] == 1
+    hit = next(x for x in body["items"] if x["code"] == "600519.SH")
+    assert hit["group"] == "stock_holdings"
+
+    # 触发一次写操作后落盘：stock_holdings 严格仅 4 键，且重映射条目的未知键保留
+    client.post("/api/p/watchlist/add", json={"code": "000001", "name": "平安银行", "kind": "stock"})
+    saved = ctx.doc()
+    saved_hd = next(g for g in saved["groups"] if g["id"] == "stock_holdings")
+    assert set(saved_hd) == {"id", "name", "kind", "order"}
+    assert all(g["id"] != "legacy_hd" for g in saved["groups"])
+    saved_item = next(x for x in saved["items"] if x["code"] == "600519.SH")
+    assert saved_item["group"] == "stock_holdings"
+    assert saved_item["note"] == "旧持仓备注"
