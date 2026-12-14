@@ -198,9 +198,10 @@ export function renderTab2(self) {
     const st = self._b2[i], catCls = cat === '双创' ? 'sc' : (cat === '风格' ? 'st' : '');
     const pPct = r.price_pct, pBar = pPct == null ? 0 : Math.max(0, Math.min(100, pPct));
     const pePct = st.pct, peBar = pePct == null ? 0 : Math.max(0, Math.min(100, pePct));
-    const peTitle = '分位窗口：' + (r.pe_window_type || '2012起') + '（' + (r.pe_window || '') + ' 起，' + (r.pe_n || 0) + ' 个样本，来源：' + (r.pe_source || '中证指数') + '）';
+    const peTitle = '分位窗口：' + (r.pe_window_type || '2012起') + '（' + (r.pe_window || '') + ' 起，' + (r.pe_n || 0) + ' 个样本，来源：' + (r.pe_source || '中证指数') + (r.pe_as_of ? '，数据日：' + r.pe_as_of : '') + '）' + (r.note ? ' · ' + r.note : '');
+    const staleTag = r.stale_cache && r.pe_as_of ? ' <small class="dx-muted" title="' + escAttr(r.note || '') + '">(' + esc(r.pe_as_of.slice(5)) + '缓存)</small>' : '';
     return '<tr data-i="' + i + '">'
-      + '<td><b>' + esc(r.name) + '</b> <span class="dx-muted dx-mono">' + esc(r.code) + '</span></td>'
+      + '<td><b>' + esc(r.name) + '</b> <span class="dx-muted dx-mono">' + esc(r.code) + '</span>' + staleTag + '</td>'
       + '<td class="c"><span class="dx-cat-pill ' + catCls + '">' + esc(cat) + '</span></td>'
       + '<td class="n">' + (r.close == null ? '<span class="miss">缺失</span>' : ('<b>' + num(r.close, 2) + '</b>' + (r.chg_20d != null ? ' <small class="' + clsNum(r.chg_20d) + '">' + sgn(r.chg_20d, 1) + '%</small>' : ''))) + '</td>'
       + '<td class="n">' + (pPct == null ? '<span class="miss">缺失</span>' : '<span class="dx-mini-temp"><b style="color:' + levelColor(pPct) + '">' + num(pPct, 1) + '%</b><span class="dx-mini-bar"><i style="width:' + pBar.toFixed(0) + '%;background:' + levelColor(pPct) + '"></i></span></span>') + '</td>'
