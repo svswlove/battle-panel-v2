@@ -20,9 +20,9 @@
     },
     "panel_scores": {
       "source": "夏天-activity/工具/panel_scores.py",
-      "source_sha256": "cec99f795bb80f80e85cd50e850bbc52097fd2412b9b284b5a8914c290878f9a",
-      "bytes": 8284,
-      "local_sha256": "cec99f795bb80f80e85cd50e850bbc52097fd2412b9b284b5a8914c290878f9a"
+      "source_sha256": "bcbc218f1405cafdc7e241934356062ae22e1af7985d7e8c6fe322bea66f5526",
+      "bytes": 8866,
+      "local_sha256": "bcbc218f1405cafdc7e241934356062ae22e1af7985d7e8c6fe322bea66f5526"
     },
     "indicators": {
       "source": "engine/common/indicators.py",
