@@ -26,7 +26,7 @@ export const CARDS_CSS = [
   '.sel-tablewrap.is-card-view .sel-vp{max-height:64vh;min-height:240px;padding:2px}',
   /* 响应式 3–4 列玻璃 Bento 网格 */
   '.sel-cgrid{display:grid;grid-template-columns:repeat(var(--sel-cols,3),minmax(0,1fr));gap:12px;padding:2px}',
-  '.sel-bcard.pv-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:7px;height:224px;padding:12px 14px;border-radius:var(--radius-md);background-color:var(--card);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-card),var(--card-hairline);cursor:pointer;min-width:0;overflow:hidden;transition:transform var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}',
+  '.sel-bcard.pv-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:7px;height:196px;padding:12px 14px;border-radius:var(--radius-md);background-color:var(--card);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-card),var(--card-hairline);cursor:pointer;min-width:0;overflow:hidden;transition:transform var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}',
   '.sel-bcard.pv-card.is-etf{height:196px;gap:8px}',
   '.sel-bcard.pv-card:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 48%,var(--border-color))}',
   '.sel-bcard.pv-card.is-gS{border-color:color-mix(in srgb,var(--up) 36%,var(--border-color))}',
@@ -69,7 +69,6 @@ export const CARDS_CSS = [
   '.sel-score-num{font-family:var(--font-num);font-size:0.72rem;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums;flex:0 0 auto}',
   '.sel-bcard-reasons{min-width:0;overflow:hidden;min-height:20px;display:flex;align-items:center}',
   '.sel-bcard-reasons .sel-hints{width:100%}',
-  '.sel-bc-why{font-size:0.65rem;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}',
   /* 卡片底栏 */
   '.sel-bc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--line-soft);min-width:0}',
   '.sel-bc-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;flex:1 1 auto;min-width:0}',

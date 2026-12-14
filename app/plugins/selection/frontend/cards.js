@@ -4,7 +4,7 @@ import {
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, stratKeyOfGroup,
 } from './cells.js';
 
-export const STOCK_CARD_H = 224;
+export const STOCK_CARD_H = 196;
 export const ETF_CARD_H = 196;
 export const CARD_GAP = 12;
 export const CARD_BUFFER_ROWS = 2;
@@ -68,21 +68,6 @@ function cleanBuyHint(raw) {
   return s;
 }
 
-function triggerSummaryOf(r, S) {
-  const bh = cleanBuyHint(r && r.zg_buy_hint);
-  if (bh) return bh;
-  const code6 = (r && r.code6) || String((r && r.code) || '').split('.')[0];
-  const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6] : null;
-  if (h && h[4]) return String(h[4]);
-  const d = r && r.defense;
-  if (d && d.distance_pct != null) {
-    const lb = d.label || d.kind || '防线';
-    return '止损参考：' + lb + ' ' + pct(d.distance_pct);
-  }
-  if (r && r.badge && r.badge.desc) return String(r.badge.desc);
-  return '点击卡片查看 K 线与完整多空结构';
-}
-
 export function stockCardHtml(r, S, isTradingNow) {
   const inPool = S.poolSet.has(r.code);
   const code6 = r.code6 || String(r.code || '').split('.')[0];
@@ -98,7 +83,7 @@ export function stockCardHtml(r, S, isTradingNow) {
   const px = priceOf(r, S);
   const turn = turnoverOf(r);
   const val = valuationOf(r);
-  const why = triggerSummaryOf(r, S);
+  const hintsHtml = hintCell(r, S);
   const cardTip = [r.code, cleanBuyHint(r.zg_buy_hint), vetoTip].filter(Boolean).join(' · ');
 
   const gradeHtml = sc.grade
@@ -122,7 +107,7 @@ export function stockCardHtml(r, S, isTradingNow) {
 
   return '<article class="sel-bcard pv-card' + (vetoed ? ' veto' : '') + gradeCls
     + '" data-code="' + esc(r.code) + '" data-open-kline="' + esc(r.code)
-    + '" data-open-name="' + esc(r.name || r.code) + '"'
+    + '" data-open-name="' + esc(r.name || r.code) + '" data-no-hover-card="1"'
     + (cardTip ? ' title="' + esc(cardTip) + '"' : '') + '>'
     + '<div class="sel-bc-top">'
     + '<div class="sel-bc-head">'
@@ -147,8 +132,8 @@ export function stockCardHtml(r, S, isTradingNow) {
     + '<div class="sel-score-track"><div class="sel-score-fill' + (sc.grade ? ' g-' + esc(sc.grade) : '')
     + '" style="width:' + barW + '%"></div></div>'
     + '<span class="sel-score-num">' + (sc.score != null ? sc.score.toFixed(1) : '—') + '</span></div>'
-    + '<div class="sel-bcard-reasons c-df" title="' + esc(hintTip(r, S)) + '">' + hintCell(r, S) + '</div>'
-    + '<div class="sel-bc-why" title="' + esc(why) + '">' + esc(why) + '</div></div>'
+    + (hintsHtml ? ('<div class="sel-bcard-reasons c-df" title="' + esc(hintTip(r, S)) + '">' + hintsHtml + '</div>') : '')
+    + '</div>'
     + '<div class="sel-bc-foot"><div class="sel-bc-metrics">'
     + '<div class="sel-bc-kv"><span>现价</span><b data-k="price">' + numCell(px, 2, false) + '</b></div>'
     + m2Html + m3Html + m4Html + '</div>'
@@ -169,7 +154,7 @@ export function etfCardHtml(r, S, isTradingNow) {
 
   return '<article class="sel-bcard pv-card is-etf" data-code="' + esc(r.code)
     + '" data-open-kline="' + esc(r.code) + '" data-open-name="' + esc(r.name || r.code)
-    + '" title="' + esc(r.code) + '">'
+    + '" data-no-hover-card="1" title="' + esc(r.code) + '">'
     + '<div class="sel-bc-top">'
     + '<div class="sel-bc-head">'
     + '<div class="sel-bc-id"><span class="sel-bc-name">' + esc(r.name || r.code) + '</span>'

@@ -490,7 +490,7 @@ export function initStockHoverCard(opts) {
       return;
     }
     const anchor = typeof target.closest === 'function' ? target.closest('[data-open-kline]') : null;
-    if (!anchor) return;
+    if (!anchor || (anchor.hasAttribute && anchor.hasAttribute('data-no-hover-card')) || (anchor.closest && anchor.closest('[data-no-hover-card],.sel-bcard'))) { if (currentAnchor || !cardEl.hidden) hide(); return; }
     const code6 = isStockSymbol(anchor.getAttribute ? anchor.getAttribute('data-open-kline') : '');
     if (!code6) return;
 

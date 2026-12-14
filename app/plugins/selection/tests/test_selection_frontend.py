@@ -767,3 +767,15 @@ def test_selection_ui_offline_jsdom_suite() -> None:
     )
     assert proc.returncode == 0, f"test_selection_ui.mjs failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "PASS 22/22" in proc.stdout
+
+
+def test_selection_cards_no_duplicate_why_and_suppress_hover() -> None:
+    """选股卡片不渲染重复 .sel-bc-why 描述行，且声明 data-no-hover-card 禁用壳层悬浮卡。"""
+    cards_src = (PLUGIN_DIR / "frontend" / "cards.js").read_text(encoding="utf-8")
+    css_src = (PLUGIN_DIR / "frontend" / "cards_css.js").read_text(encoding="utf-8")
+    assert "sel-bc-why" not in cards_src
+    assert "sel-bc-why" not in css_src
+    assert 'data-no-hover-card="1"' in cards_src
+    hover_src = (PLUGIN_DIR.parents[1] / "web" / "shell_hover_card.js").read_text(encoding="utf-8")
+    assert "data-no-hover-card" in hover_src
+    assert len(hover_src.splitlines()) <= 600
