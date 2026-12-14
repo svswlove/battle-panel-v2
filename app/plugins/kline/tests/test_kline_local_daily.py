@@ -201,3 +201,38 @@ def test_small_lag_still_merges(tmp_path, local_on):
     got = rr._local_daily_with_topup(ctx, "000001.SZ", "000001", "day", 240, "qfq")
     assert got is not None and got[1] == "local+eltdx"
     assert got[0][-1]["t"] == "20261203"
+
+
+def test_local_intraday_overlays_today_live_bar_via_should_overlay_live(tmp_path, local_on):
+    """盘中（09:25–14:59）expected_data_date8 仍为昨交易日，须靠 should_overlay_live 触发补齐当日实时日K；周末不出网。"""
+    db = _mk_db(tmp_path, _rows(days=("20261209", "20261210", "20261211")))
+
+    class _IntradayClock:
+        def expected_data_date8(self):
+            return "20261211"
+
+        def should_overlay_live(self, last8):
+            return (str(last8) < "20261214", "intraday")
+
+    q_live = _Quotes(daily=[_Bar("20261211", 12.1), _Bar("20261214", 12.02)])
+    ctx_live = _Ctx(db, "20261211", q_live)
+    ctx_live.trade_clock = _IntradayClock()
+    got = rr._local_daily_with_topup(ctx_live, "000001.SZ", "000001", "day", 240, "qfq")
+    assert got is not None and got[1] == "local+eltdx"
+    assert got[0][-1]["t"] == "20261214" and got[0][-1]["c"] == pytest.approx(12.02)
+    assert len(q_live.calls) == 1
+
+    class _WeekendClock:
+        def expected_data_date8(self):
+            return "20261211"
+
+        def should_overlay_live(self, last8):
+            return (False, "non_trading")
+
+    q_wknd = _Quotes(daily=[_Bar("20261211", 12.1)])
+    ctx_wknd = _Ctx(db, "20261211", q_wknd)
+    ctx_wknd.trade_clock = _WeekendClock()
+    got2 = rr._local_daily_with_topup(ctx_wknd, "000001.SZ", "000001", "day", 240, "qfq")
+    assert got2 is not None and got2[1] == "local"
+    assert got2[0][-1]["t"] == "20261211"
+    assert q_wknd.calls == []

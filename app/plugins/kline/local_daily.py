@@ -325,6 +325,22 @@ def _local_daily_bars_replay(
     return out or None
 
 
+def _needs_live_topup(ctx: Any, last8: str) -> bool:
+    """判定本地日线末根 `last8` 是否需要向 eltdx 补齐当日盘中/未入库最新 bar。"""
+    expected = _expected_data_date8(ctx)
+    if expected and last8 < expected:
+        return True
+    tc = getattr(ctx, "trade_clock", None)
+    ov_fn = getattr(tc, "should_overlay_live", None) if tc is not None else None
+    if callable(ov_fn):
+        try:
+            use_live, _phase = ov_fn(last8)
+            return bool(use_live)
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
 def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str,
                             want: int, adjust: Optional[str],
                             *, owner: Any = None) -> Optional[Tuple[List[Dict[str, Any]], str]]:
@@ -361,9 +377,8 @@ def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str,
     if not local:
         return None
     source = "local"
-    expected = _expected_data_date8(ctx)
     last8 = str(local[-1]["t"])[:8]
-    if expected and last8 < expected:
+    if _needs_live_topup(ctx, last8):
         top = _latest_bars(ctx, glb, period_key, LOCAL_MAX_LAG_BARS + 3, adjust)
         if top:
             top_dates = [str(b["t"])[:8] for b in top]
