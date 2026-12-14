@@ -33,6 +33,7 @@ from app.core.contract import (
     get_hook,
     load_manifest,
     load_plugin,
+    register_hook,
     resolve_plugin_order,
 )
 
@@ -48,6 +49,9 @@ _SIM_BLOCKED_CONTROL_PATHS: frozenset[str] = frozenset({
     "/api/news/ingest",
     "/api/shell/run-script",
     "/api/shell/restart",
+    "/api/ai/test",
+    "/api/ai/models",
+    "/api/ai/review/generate",
 })
 
 # ---------------------------------------------------------------- 旧引擎外壳端点（批次 0，2026-10-24）
@@ -260,6 +264,8 @@ def create_app(
     pdir = Path(plugins_dir) if plugins_dir is not None else paths.PLUGINS_DIR
     wdir = Path(web_dir) if web_dir is not None else paths.WEB_DIR
 
+    mcp_holder: list[Any] = [None]
+
     @contextlib.asynccontextmanager
     async def _lifespan(_app: FastAPI):
         from app.core import notify as _notify  # noqa: PLC0415
@@ -281,31 +287,34 @@ def create_app(
 
             _live_quotes.start_hub()
             logger.info("LiveQuoteHub 后台行情中枢已启动")
-        try:
-            yield
-        finally:
+        async with contextlib.AsyncExitStack() as _exit_stack:
+            if mcp_holder[0] is not None:
+                await _exit_stack.enter_async_context(mcp_holder[0].lifespan(_app))
             try:
-                _prewarm.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            if _start_lq or "app.core.live_quotes" in sys.modules:
+                yield
+            finally:
                 try:
-                    mod_lq = sys.modules.get("app.core.live_quotes")
-                    if mod_lq is not None:
-                        mod_lq.stop_hub()
+                    _prewarm.stop()
                 except Exception:  # noqa: BLE001
                     pass
-            if os.environ.get("PANEL_V2_FEED", "0") == "1" or "app.core.feed" in sys.modules:
-                try:
-                    mod = sys.modules.get("app.core.feed")
-                    if mod is not None:
-                        mod.get_feed().stop()
-                    elif os.environ.get("PANEL_V2_FEED", "0") == "1":
-                        from app.core.feed import get_feed  # noqa: PLC0415
+                if _start_lq or "app.core.live_quotes" in sys.modules:
+                    try:
+                        mod_lq = sys.modules.get("app.core.live_quotes")
+                        if mod_lq is not None:
+                            mod_lq.stop_hub()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if os.environ.get("PANEL_V2_FEED", "0") == "1" or "app.core.feed" in sys.modules:
+                    try:
+                        mod = sys.modules.get("app.core.feed")
+                        if mod is not None:
+                            mod.get_feed().stop()
+                        elif os.environ.get("PANEL_V2_FEED", "0") == "1":
+                            from app.core.feed import get_feed  # noqa: PLC0415
 
-                        get_feed().stop()
-                except Exception:  # noqa: BLE001
-                    pass
+                            get_feed().stop()
+                    except Exception:  # noqa: BLE001
+                        pass
 
     app = FastAPI(
         title="作战面板 v2",
@@ -337,6 +346,10 @@ def create_app(
                             status_code=403,
                         )
         return await call_next(request)
+
+    from app.core import real_ledger  # noqa: PLC0415
+
+    register_hook("real_ledger.for_code", real_ledger.get_code_snapshot)
 
     records = _load_all(pdir)
     by_id: dict[str, PluginRecord] = {r.id: r for r in records}
@@ -535,6 +548,207 @@ def create_app(
         from app.core import notify  # noqa: PLC0415
         rc = notify.receipt(key) if key else None
         return {"ok": True, "key": key, "status": "unknown", **(rc or {})}
+
+    # ------------------------------------------------------------ 通用 AI 模型接口与复盘工坊（2026-12-14）
+    @app.get("/api/ai/config")
+    def ai_config_get() -> dict[str, Any]:
+        from app.core import ai_service  # noqa: PLC0415
+        return ai_service.get_public_config()
+
+    @app.post("/api/ai/config")
+    async def ai_config_save(request: Request) -> JSONResponse:
+        if sim_clock.is_replay():
+            return JSONResponse({"ok": False, "error": "sim_read_only", "detail": "回放态禁止修改 AI 配置"}, status_code=409)
+        from app.core import ai_service  # noqa: PLC0415
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        try:
+            return JSONResponse(ai_service.save_config(body))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/ai/test")
+    async def ai_config_test(request: Request) -> JSONResponse:
+        from app.core import ai_service  # noqa: PLC0415
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = None
+        try:
+            res = await asyncio.to_thread(ai_service.test_connection, body if isinstance(body, dict) else None)
+            return JSONResponse(res)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/ai/models")
+    async def ai_models_detect(request: Request) -> JSONResponse:
+        if sim_clock.is_replay():
+            return JSONResponse(
+                {"ok": False, "error": "sim_read_only", "detail": "回放态禁止在线检测模型列表"},
+                status_code=409,
+            )
+        from app.core import ai_service  # noqa: PLC0415
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = None
+        try:
+            res = await asyncio.to_thread(ai_service.detect_models, body if isinstance(body, dict) else None)
+            return JSONResponse(res)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.get("/api/ai/review/prompt")
+    def ai_review_prompt(date: str = "") -> JSONResponse:
+        from app.core import ai_review  # noqa: PLC0415
+        try:
+            return JSONResponse(ai_review.build_review_prompt_bundle(date or None))
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/ai/review/generate")
+    async def ai_review_generate(request: Request) -> JSONResponse:
+        from app.core import ai_review  # noqa: PLC0415
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        try:
+            res = await asyncio.to_thread(
+                ai_review.generate_review_via_api,
+                date=(str(body.get("date") or "").strip() or None),
+                extra_note=str(body.get("extra_note") or ""),
+                overwrite=bool(body.get("overwrite", False)),
+            )
+            return JSONResponse(res)
+        except FileExistsError as exc:
+            return JSONResponse({"ok": False, "exists": True, "detail": str(exc)}, status_code=409)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/ai/recognize")
+    async def ai_recognize(request: Request) -> JSONResponse:
+        if sim_clock.is_replay():
+            return JSONResponse(
+                {"ok": False, "error": "sim_read_only", "detail": "回放态禁止调用 AI 识图提取"},
+                status_code=409,
+            )
+        from app.core import ai_service  # noqa: PLC0415
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
+        try:
+            res = await asyncio.to_thread(ai_service.recognize_stocks_and_ledger, body)
+            return JSONResponse(res)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    from app.core import ai_ask, ai_mcp  # noqa: PLC0415
+
+    app.include_router(ai_ask.router)
+    mcp_holder[0] = ai_mcp.mount_mcp(app)
+
+    # ------------------------------------------------------------ 识股贴标签 & 只读真实账本（2026-12-14）
+    @app.get("/api/real_ledger")
+    def real_ledger_get() -> JSONResponse:
+        try:
+            return JSONResponse(real_ledger.get_ledger())
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/real_ledger/parse")
+    async def real_ledger_parse(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
+        try:
+            text = str(body.get("text") or "")
+            mode = str(body.get("mode") or "auto")
+            image_data_url = str(body.get("image_data_url") or "")
+            if image_data_url:
+                import asyncio
+                res = await asyncio.to_thread(real_ledger.parse_input, text, mode, image_data_url)
+            else:
+                res = real_ledger.parse_input(text, mode)
+            return JSONResponse(res)
+        except RuntimeError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=503)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/real_ledger/import")
+    async def real_ledger_import(request: Request) -> JSONResponse:
+        if sim_clock.is_replay():
+            return JSONResponse(
+                {"ok": False, "error": "sim_read_only", "detail": "回放态禁止写入真实账本"},
+                status_code=409,
+            )
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
+        try:
+            return JSONResponse(real_ledger.import_ledger(body))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/real_ledger/delete")
+    async def real_ledger_delete(request: Request) -> JSONResponse:
+        if sim_clock.is_replay():
+            return JSONResponse(
+                {"ok": False, "error": "sim_read_only", "detail": "回放态禁止修改真实账本"},
+                status_code=409,
+            )
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
+        try:
+            return JSONResponse(real_ledger.delete_entry(body))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+    @app.post("/api/real_ledger/batch_watchlist")
+    async def real_ledger_batch_watchlist(request: Request) -> JSONResponse:
+        if sim_clock.is_replay():
+            return JSONResponse(
+                {"ok": False, "error": "sim_read_only", "detail": "回放态禁止批量写入自选池"},
+                status_code=409,
+            )
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
+        try:
+            return JSONResponse(real_ledger.batch_add_watchlist(body))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
 
 
     @app.post("/api/notify/test")

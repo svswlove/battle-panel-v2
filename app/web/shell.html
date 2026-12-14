@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/static/shared/components.css" />
 <link rel="stylesheet" href="/static/shared/quad_celestial.css" />
 <link rel="stylesheet" href="/static/shell.css" />
+<link rel="stylesheet" href="/static/shell_ai_drawer.css" />
 <link rel="stylesheet" href="/static/themes/base_craft.css" />
 <!-- 首屏同步防闪烁：仅只读解析用户持久化主题/字号/动效及外部包派生色缓存，绝不覆写 localStorage。 -->
 <script>
@@ -166,21 +167,67 @@
       </div>
     </div>
     <div class="sec">
-      <div class="sec-t">个股悬停体检</div>
+      <div class="sec-t" title="鼠标悬停全站任意个股名，弹出 v6 排雷与打分体检浮层">个股悬停体检</div>
       <div class="seg" id="hover-seg">
         <button type="button" data-hover="on">开</button><button type="button" data-hover="off">关</button>
       </div>
-      <div class="hint">鼠标悬停全站任意个股名，弹出 v6 排雷与打分体检浮层。</div>
+    </div>
+    <div class="sec" id="sec-ai-settings">
+      <details class="dr-fold" id="ai-settings-fold">
+        <summary class="dr-fold-sum">
+          <span class="dr-fold-t">AI 模型接口</span>
+          <span class="ai-pill" id="ai-status-pill">未配置</span>
+          <span class="dr-fold-chev" aria-hidden="true">▾</span>
+        </summary>
+        <div class="ai-form">
+          <div class="ai-step-lbl">① 选服务商，填 API 地址与 Key</div>
+          <select id="ai-provider" class="ai-sel" aria-label="AI 服务商预设"></select>
+          <input type="text" id="ai-base-url" class="ai-inp" placeholder="API 地址（如 https://api.deepseek.com/v1）" autocomplete="off" spellcheck="false" />
+          <input type="password" id="ai-api-key" class="ai-inp" placeholder="粘贴 API Key（本机 DPAPI 加密）" autocomplete="off" />
+          <button type="button" class="btn ai-detect-btn" id="btn-ai-detect">🔍 检测并读取模型</button>
+
+          <div class="ai-step-lbl">② 选择模型（检测后直接下拉选，无需背全名）</div>
+          <input type="text" id="ai-model-filter" class="ai-inp" placeholder="筛模型关键词（如 deepseek / gemini / qwen）" autocomplete="off" spellcheck="false" hidden />
+          <select id="ai-model-select" class="ai-sel" aria-label="已检测到的可用模型" hidden></select>
+          <input type="text" id="ai-model" class="ai-inp" placeholder="模型名称（或点上方检测自动读取）" autocomplete="off" spellcheck="false" />
+
+          <div class="ai-think-hd">
+            <span class="ai-step-lbl">③ 思考强度</span>
+            <span class="ai-think-badge" id="ai-think-badge">⚡ 标准快答</span>
+          </div>
+          <div class="ai-effort-seg" id="ai-effort-seg" role="group" aria-label="思考强度">
+            <button type="button" data-effort="auto" class="is-on" aria-pressed="true">默认</button>
+            <button type="button" data-effort="off" aria-pressed="false">关闭</button>
+            <button type="button" data-effort="low" aria-pressed="false">轻度</button>
+            <button type="button" data-effort="medium" aria-pressed="false">标准</button>
+            <button type="button" data-effort="high" aria-pressed="false">深度</button>
+          </div>
+          <div class="ai-think-hint" id="ai-think-hint">常规快速对话模型，响应快、无独立思考强度档位。</div>
+
+          <div class="row">
+            <button type="button" class="btn primary" id="btn-ai-save">💾 保存</button>
+            <button type="button" class="btn" id="btn-ai-test">⚡ 测试</button>
+            <button type="button" class="btn danger" id="btn-ai-clear">清除</button>
+          </div>
+        </div>
+        <div class="msg" id="ai-msg"></div>
+        <div class="ai-mcp-box" id="ai-mcp-box">
+          <div class="ai-mcp-hd">🔌 外部 AI 接入（MCP · Cherry Studio / Claude）</div>
+          <div class="ai-mcp-url" id="ai-mcp-url">http://127.0.0.1:8810/mcp</div>
+          <div class="row">
+            <button type="button" class="btn" id="btn-mcp-copy-url">📋 复制地址</button>
+            <button type="button" class="btn" id="btn-mcp-copy-cfg">🧩 复制配置 JSON</button>
+          </div>
+        </div>
+      </details>
     </div>
     <div class="sec">
-      <div class="sec-t">服务</div>
-      <div class="row"><button type="button" class="btn" id="btn-restart">↻ 重启面板</button></div>
-      <div class="hint">重启作战面板服务（8810）：约 3–6 秒不可用，就绪后本页自动刷新。</div>
+      <div class="sec-t">服务与插件</div>
+      <div class="row dr-ops-row">
+        <button type="button" class="btn" id="btn-reload">↻ 重新加载插件</button>
+        <button type="button" class="btn" id="btn-restart">⚡ 重启面板</button>
+      </div>
       <div class="msg" id="svc-msg"></div>
-    </div>
-    <div class="sec">
-      <div class="sec-t">面板</div>
-      <div class="row"><button type="button" class="btn" id="btn-reload">重新加载插件</button></div>
       <div class="msg" id="core-version"></div>
     </div>
   </div>

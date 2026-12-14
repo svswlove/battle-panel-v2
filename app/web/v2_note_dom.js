@@ -1,7 +1,7 @@
 // v2 页面标注（元素级）· DOM 选取 / 稳定 selector / 高亮 / 悬浮入口按钮。
 const OWN_ATTR = 'data-un';
 const PATH_DEPTH = 6;
-const SHELL_UI = '[data-un], .rail, .drawer, .scrim, .s-panel, .ctx-menu, .toast';
+const SHELL_UI = '[data-un], .rail, .drawer, .scrim, .s-panel, .ctx-menu, .toast, .ai-ask-drawer';
 const FAB_POS_KEY = 'v2_note_fab_pos_v1';
 const OVERLAY_RATIO = 0.25;
 const INK_TTL = 800;

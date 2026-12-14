@@ -11,6 +11,9 @@ import { createShellFx, normalizeFx } from './shell_fx.js';
 import { createThemeEngine } from './themes/engine.js';
 import { initStockHoverCard } from './shell_hover_card.js';
 import { createSimShellBridge } from './shell_sim.js';
+import { initShellAi } from './shell_ai.js';
+import { initShellAiDrawer } from './shell_ai_drawer.js';
+import { initShellLedger } from './shell_ledger.js';
 
 // 两套 localStorage 键并存（panel_* 旧入口优先，写入两套同步）。
 const LS_THEMES = ['panel_theme', 'shell_theme'];
@@ -425,8 +428,10 @@ function noteModeOn() {
   return !!(state.note && typeof state.note.isOn === 'function' && state.note.isOn());
 }
 
+let shellAiDrawerCtl = null;
 const { bindKlineBridge, bindCardJump, bindCtxMenu, ctxOpenKline } = initOverlayBridge({
   state, makeCtx, loadModule, selectCard, toast, findCardByPlugin, noteModeOn,
+  getAiMenuMeta: function () { return shellAiDrawerCtl ? shellAiDrawerCtl.getMenuMeta() : null; },
 });
 
 // ---------------------------------------------------------------- 启动
@@ -526,6 +531,16 @@ bindKlineBridge();
 bindCardJump();
 bindCtxMenu();
 const hoverCardCtl = initStockHoverCard({ noteModeOn, segPills, attachSegPill: shellFx.attachSegPill });
+const shellAiCtl = initShellAi({ openSettings, closeSettings, selectCard, findCardByPlugin, doRestart, toast, state });
+shellAiDrawerCtl = initShellAiDrawer({
+  openSettings: function () { shellAiCtl.openSettings(); },
+  toast,
+});
+const shellLedgerCtl = initShellLedger({
+  openSettings: function () { shellAiCtl.openSettings(); },
+  closeSettings,
+  toast,
+});
 let simClockBusy = false, simClockQueued = false, simClockDetail = null;
 async function flushSimClock() {
   if (simClockBusy) return;
@@ -573,7 +588,7 @@ window.addEventListener('load', function () {
 startStatusLoop({ state, refreshStatus });
 window.addEventListener('beforeunload', function () {
   stopRefreshTimer(); evaBattle.destroy(); shellFx.destroy();
-  hoverCardCtl.destroy(); simBridge.destroy(); stopStatusLoop(state);
+  hoverCardCtl.destroy(); shellAiCtl.destroy(); if (shellAiDrawerCtl) shellAiDrawerCtl.destroy(); shellLedgerCtl.destroy(); simBridge.destroy(); stopStatusLoop(state);
 });
 loadCaliber().catch(function (err) { console.warn('[shell] 口径状态读取失败', err); });
 boot().catch(function (err) { console.error('[shell] 启动失败', err); showBanner('启动失败：' + err.message); });

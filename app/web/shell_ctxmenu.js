@@ -28,6 +28,8 @@ export function createCtxController({
     etfAt: 0,
     node: null,
     list: null,
+    newsMeta: null,
+    lastNewsUid: '',
     seq: 0,
   };
 
@@ -36,6 +38,11 @@ export function createCtxController({
     const tr = t.closest('[data-ctx]');
     if (tr) {
       const k = tr.getAttribute('data-ctx');
+      if (k === 'news') {
+        const uid = tr.getAttribute('data-uid') || tr.getAttribute('data-code') || '';
+        const title = tr.getAttribute('data-name') || tr.getAttribute('title') || (tr.textContent || '').trim().slice(0, 80);
+        if (uid || title) return { kind: 'news', code: uid || '__news__', uid: uid, name: title, fallbackTitle: title, fallbackText: '' };
+      }
       const c = tr.getAttribute('data-code') || '';
       if (c) return { kind: k === 'sector' ? 'sector' : 'stock', code: c, name: tr.getAttribute('data-name') || '' };
     }
@@ -43,6 +50,24 @@ export function createCtxController({
     if (sk) {
       const c = sk.getAttribute('data-open-kline') || '';
       if (c) return { kind: ctxIsIndexCode(c) ? 'sector' : 'stock', code: c, name: sk.getAttribute('data-open-name') || '' };
+    }
+    const newsRow = t.closest('.card-host[data-card-key^="news::"] .news-row[data-uid]');
+    if (newsRow) {
+      const uid = newsRow.getAttribute('data-uid') || '';
+      const titEl = newsRow.querySelector('.news-title');
+      const title = (titEl && (titEl.getAttribute('title') || titEl.textContent)) ? String(titEl.getAttribute('title') || titEl.textContent).trim() : '';
+      if (uid) return { kind: 'news', code: uid, uid: uid, name: title || uid, fallbackTitle: title, fallbackText: '' };
+    }
+    const newsDw = t.closest('.card-host[data-card-key^="news::"] .news-drawer');
+    if (newsDw) {
+      const titEl = newsDw.querySelector('.news-dw-title');
+      const txtEl = newsDw.querySelector('.news-dw-text');
+      const title = titEl ? String(titEl.textContent || '').trim() : '';
+      const text = txtEl ? String(txtEl.textContent || '').trim().slice(0, 1800) : '';
+      const uid = ctxState.lastNewsUid || '';
+      if (uid || title || text) {
+        return { kind: 'news', code: uid || '__news_drawer__', uid: uid, name: title || '快讯详情', fallbackTitle: title, fallbackText: text };
+      }
     }
     const sc = t.closest('[data-open-amv]');
     if (sc) {
@@ -182,6 +207,7 @@ export function createCtxController({
     delete node.dataset.ctxCode;
     delete node.dataset.ctxName;
     ctxState.list = null;
+    ctxState.newsMeta = null;
   }
 
   async function ctxGroups(kind) {
@@ -195,16 +221,33 @@ export function createCtxController({
         ctxState.groups = ctxState.groups || [];
       }
     }
-    return (ctxState.groups || []).filter(function (g) { return g && g.kind === kind; });
+    return (ctxState.groups || []).filter(function (g) {
+      if (!g || g.kind !== kind) return false;
+      if (kind === 'stock' && /^\d{4}$/.test(String(g.name || '').trim())) return false;
+      return true;
+    });
   }
 
-  async function ctxWatched(kind, code) {
+  async function ctxWatchState(kind, code) {
     try {
       const res = await fetch('/api/p/watchlist/state?kind=' + encodeURIComponent(kind)
         + '&code=' + encodeURIComponent(code), { cache: 'no-store' });
       const data = await res.json();
-      return !!(data && data.watched);
-    } catch (err) { return false; }
+      if (!data || typeof data !== 'object') {
+        return { watched: false, groups: [], in_holdings: false, in_watchlist: false, in_mmdd: false, mmdd_group: '', mmdd_name: '' };
+      }
+      return {
+        watched: !!data.watched,
+        groups: Array.isArray(data.groups) ? data.groups : [],
+        in_holdings: !!data.in_holdings,
+        in_watchlist: !!data.in_watchlist,
+        in_mmdd: !!data.in_mmdd,
+        mmdd_group: String(data.mmdd_group || ''),
+        mmdd_name: String(data.mmdd_name || ''),
+      };
+    } catch (err) {
+      return { watched: false, groups: [], in_holdings: false, in_watchlist: false, in_mmdd: false, mmdd_group: '', mmdd_name: '' };
+    }
   }
 
   async function ctxEtfSectorOf(code) {
@@ -224,28 +267,46 @@ export function createCtxController({
     return hit && hit.sector_code ? hit : null;
   }
 
-  async function ctxAddWatch(kind, code, name, group) {
+  async function ctxAddWatch(kind, code, name, group, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const payload = { code: code, name: name, kind: kind };
+    if (o.autoMmdd) payload.autoMmdd = true;
+    else payload.group = group || '';
     try {
       const res = await fetch('/api/p/watchlist/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code, name: name, kind: kind, group: group || '' }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (data && data.ok !== false) toast('已加入自选：' + (name || code));
+      if (data && data.ok !== false) {
+        const gn = data.group_name || '';
+        const msg = o.autoMmdd
+          ? ('已加入选股' + (gn ? '「' + gn + '」' : '') + '：' + (name || code))
+          : ('已加入' + (gn ? '「' + gn + '」' : '自选') + '：' + (name || code));
+        toast(msg);
+        try { document.dispatchEvent(new CustomEvent('panel:watchlist-updated')); } catch (_) {}
+      }
       else toast('加入失败：' + ((data && data.detail) || '未知错误'));
     } catch (err) { toast('加入失败：' + err.message); }
   }
 
-  async function ctxRemoveWatch(code, name) {
+  async function ctxRemoveWatch(code, name, group, groupName) {
+    const payload = { code: code };
+    if (group) payload.group = group;
     try {
       const res = await fetch('/api/p/watchlist/remove', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      toast(data && data.ok !== false ? ('已移出自选：' + (name || code)) : '移出失败');
+      if (data && data.ok !== false) {
+        toast('已从' + (groupName ? '「' + groupName + '」' : '自选') + '移出：' + (name || code));
+        try { document.dispatchEvent(new CustomEvent('panel:watchlist-updated')); } catch (_) {}
+      } else {
+        toast('移出失败');
+      }
     } catch (err) { toast('移出失败：' + err.message); }
   }
 
@@ -355,6 +416,17 @@ export function createCtxController({
     const node = ctxEnsureNode();
     if (!node || !tgt || !tgt.code) return;
     const seq = ++ctxState.seq;
+    if (tgt.kind === 'news') {
+      node.dataset.ctxKind = 'news';
+      node.dataset.ctxCode = tgt.uid || tgt.code || '';
+      node.dataset.ctxName = tgt.name || '';
+      ctxState.list = null;
+      ctxState.newsMeta = tgt;
+      node.innerHTML = buildItemsHtml('news', tgt.uid || tgt.code, tgt.name, [], false, null, null);
+      node.hidden = false;
+      ctxPosition(node, ev);
+      return;
+    }
     const headText = tgt.name && tgt.name !== tgt.code ? (tgt.name + ' · ' + tgt.code) : tgt.code;
     const loadTimer = setTimeout(function () {
       if (seq !== ctxState.seq) return;
@@ -363,9 +435,9 @@ export function createCtxController({
       node.hidden = false;
       ctxPosition(node, ev);
     }, 120);
-    const [groups, watched, etfSec] = await Promise.all([
+    const [groups, watchState, etfSec] = await Promise.all([
       ctxGroups(tgt.kind),
-      ctxWatched(tgt.kind, tgt.code),
+      ctxWatchState(tgt.kind, tgt.code),
       tgt.kind === 'stock' ? ctxEtfSectorOf(tgt.code) : Promise.resolve(null),
     ]);
     clearTimeout(loadTimer);
@@ -375,7 +447,7 @@ export function createCtxController({
     node.dataset.ctxName = tgt.name || '';
     const list = klineListOf(ev.target);
     ctxState.list = list;
-    node.innerHTML = buildItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watched, etfSec, list);
+    node.innerHTML = buildItemsHtml(tgt.kind, tgt.code, tgt.name, groups, watchState, etfSec, list);
     node.hidden = false;
     ctxPosition(node, ev);
   }
@@ -389,15 +461,20 @@ export function createCtxController({
       ctxOpen(event, tgt);
     });
     document.addEventListener('click', function (event) {
+      const t = event.target;
+      const nr = t && t.closest ? t.closest('.card-host[data-card-key^="news::"] .news-row[data-uid]') : null;
+      if (nr) ctxState.lastNewsUid = nr.getAttribute('data-uid') || '';
       const node = ctxState.node;
       if (!node || node.hidden) return;
-      const t = event.target;
       const item = t && t.closest ? t.closest('.ctx-item[data-act]') : null;
       if (!item) {
         if (!(t && t.closest && t.closest('#ctx-menu'))) ctxClose();
         return;
       }
       onRunAction(item);
+    });
+    document.addEventListener('panel:watchlist-updated', function () {
+      ctxState.groupsAt = 0;
     });
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') ctxClose();

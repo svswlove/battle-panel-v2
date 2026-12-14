@@ -290,15 +290,42 @@ function ctxOpenSector(code, name) {
   return false;
 }
 
-function ctxItemsHtml(kind, code, name, groups, watched, etfSec, list) {
+function ctxItemsHtml(kind, code, name, groups, watchState, etfSec, list) {
   const esc = escapeHtml;
+  if (kind === 'news') {
+    const tit = String(name || '快讯').trim();
+    const head = tit.length > 26 ? (tit.slice(0, 26) + '…') : tit;
+    return '<div class="ctx-head">' + esc(head) + '</div>'
+      + '<div class="ctx-item" data-act="ai-ask" data-prompt="news_impact">⚡ 问 AI：这条快讯有什么影响</div>'
+      + '<div class="ctx-item" data-act="ai-ask" data-prompt="news_chain">🔗 问 AI：受益链与预期差</div>'
+      + '<div class="ctx-sep"></div>'
+      + '<div class="ctx-item" data-act="copy-news">📋 复制标题</div>';
+  }
+  const ws = (watchState && typeof watchState === 'object')
+    ? watchState
+    : { watched: !!watchState, groups: [], in_holdings: false, in_watchlist: false, in_mmdd: false, mmdd_group: '', mmdd_name: '' };
+  const activeGids = new Set(Array.isArray(ws.groups) ? ws.groups : []);
   const g = (groups || []).map(function (x) {
-    return '<div class="ctx-item" data-act="add" data-group="' + esc(x.id) + '">' + esc(x.name) + '</div>';
+    const on = (x.id === 'stock_default') ? !!ws.in_watchlist : activeGids.has(x.id);
+    return '<div class="ctx-item" data-act="toggle-group" data-group="' + esc(x.id)
+      + '" data-gname="' + esc(x.name) + '" data-on="' + (on ? '1' : '0') + '">'
+      + '<span>' + esc(x.name) + '</span>'
+      + '<span class="ctx-star' + (on ? ' is-on' : '') + '">' + (on ? '★' : '☆') + '</span></div>';
   }).join('');
-  const addMenu = '<div class="ctx-item ctx-sub">加入自选<span class="ctx-arrow">›</span>'
+  const hasAnyWatch = !!(ws.in_watchlist || ws.in_holdings || (kind === 'sector' && ws.watched));
+  const addMenu = '<div class="ctx-item ctx-sub"><span>' + (hasAnyWatch ? '加入自选 ★' : '加入自选') + '</span><span class="ctx-arrow">›</span>'
     + '<div class="ctx-submenu ctx-menu">' + g
     + '<div class="ctx-sep"></div>'
     + '<div class="ctx-item" data-act="newgroup">新建分组…</div></div></div>';
+  const mmddName = String(ws.mmdd_name || '');
+  const mmddGid = String(ws.mmdd_group || '');
+  const inMmdd = !!ws.in_mmdd;
+  const mmddItem = kind === 'stock'
+    ? ('<div class="ctx-item" data-act="toggle-mmdd" data-on="' + (inMmdd ? '1' : '0')
+      + '" data-group="' + esc(mmddGid) + '" data-gname="' + esc(mmddName) + '">'
+      + '<span>' + (inMmdd ? '已入选股' : '加入选股') + (mmddName ? ('（' + esc(mmddName) + '）') : '') + '</span>'
+      + '<span class="ctx-star' + (inMmdd ? ' is-on' : '') + '">' + (inMmdd ? '★' : '☆') + '</span></div>')
+    : '';
   const etfItem = (etfSec && etfSec.sector_code)
     ? ('<div class="ctx-item" data-act="amv" data-code="' + esc(etfSec.sector_code)
       + '" data-name="' + esc(etfSec.sector || '') + '">打开对应板块（'
@@ -309,9 +336,26 @@ function ctxItemsHtml(kind, code, name, groups, watched, etfSec, list) {
     : ('<div class="ctx-item" data-act="kline">' + (etfSec ? '打开 ETF 走势' : '打开 K 线') + '</div>' + etfItem);
   const cmpN = Array.isArray(list) ? list.length : 0;
   const cmpItem = (kind === 'stock' && cmpN >= 2) ? '<div class="ctx-item" data-act="compare">多股并列</div>' : '';
+  const aiMeta = D && typeof D.getAiMenuMeta === 'function' ? D.getAiMenuMeta() : null;
+  const isHold = kind === 'stock' && !!(ws.in_holdings || (aiMeta && typeof aiMeta.isHolding === 'function' && aiMeta.isHolding(code)));
+  const aiDefPrompt = kind === 'sector' ? 'sector_quick' : 'stock_quick';
+  const aiSubItems = kind === 'sector'
+    ? '<div class="ctx-item" data-act="ai-ask" data-prompt="sector_quick">🧭 板块主线与虚正体检</div>'
+    : (
+      (isHold ? '<div class="ctx-item" data-act="ai-ask" data-prompt="stock_holding">🛡 持仓处置剧本（持仓）</div>' : '')
+      + '<div class="ctx-item" data-act="ai-ask" data-prompt="stock_quick">⚡ 一眼体检（3秒速览）</div>'
+      + '<div class="ctx-item" data-act="ai-ask" data-prompt="stock_deep">📊 深度诊断</div>'
+      + '<div class="ctx-item" data-act="ai-ask" data-prompt="stock_risk">🚨 排雷与异动归因</div>'
+      + (isHold ? '' : '<div class="ctx-item" data-act="ai-ask" data-prompt="stock_holding">🛡 持仓处置剧本</div>')
+    );
+  const aiBlock = '<div class="ctx-sep"></div>'
+    + '<div class="ctx-item" data-act="ai-ask" data-prompt="' + aiDefPrompt + '">✨ AI 速诊</div>'
+    + '<div class="ctx-item ctx-sub">🤖 问 AI<span class="ctx-arrow">›</span>'
+    + '<div class="ctx-submenu ctx-menu">' + aiSubItems + '</div></div>';
   return '<div class="ctx-head">' + esc(name && name !== code ? (name + ' · ' + code) : code) + '</div>'
-    + addMenu + (watched ? '<div class="ctx-item" data-act="remove">移出自选</div>' : '')
-    + '<div class="ctx-sep"></div>' + openItem + cmpItem + '<div class="ctx-item" data-act="copy">复制代码</div>';
+    + addMenu + mmddItem
+    + '<div class="ctx-sep"></div>' + openItem + cmpItem + '<div class="ctx-item" data-act="copy">复制代码</div>'
+    + aiBlock;
 }
 
 function ctxRunAction(item) {
@@ -322,7 +366,21 @@ function ctxRunAction(item) {
   const kind = node.dataset.ctxKind || 'stock';
   const code = item.getAttribute('data-code') || node.dataset.ctxCode || '';
   const name = item.hasAttribute('data-name') ? (item.getAttribute('data-name') || '') : (node.dataset.ctxName || '');
-  if (act === 'add') {
+  if (act === 'toggle-group') {
+    const group = item.getAttribute('data-group') || '';
+    const gname = item.getAttribute('data-gname') || '';
+    const on = item.getAttribute('data-on') === '1';
+    ctxCtl.ctxClose();
+    if (on) ctxCtl.ctxRemoveWatch(code, name, group, gname);
+    else ctxCtl.ctxAddWatch(kind, code, name, group);
+  } else if (act === 'toggle-mmdd') {
+    const group = item.getAttribute('data-group') || '';
+    const gname = item.getAttribute('data-gname') || '';
+    const on = item.getAttribute('data-on') === '1';
+    ctxCtl.ctxClose();
+    if (on && group) ctxCtl.ctxRemoveWatch(code, name, group, '选股 ' + gname);
+    else ctxCtl.ctxAddWatch('stock', code, name, '', { autoMmdd: true });
+  } else if (act === 'add') {
     const group = item.getAttribute('data-group') || '';
     ctxCtl.ctxClose();
     ctxCtl.ctxAddWatch(kind, code, name, group);
@@ -356,6 +414,32 @@ function ctxRunAction(item) {
   } else if (act === 'copy') {
     ctxCtl.ctxClose();
     ctxCtl.ctxCopy(code);
+  } else if (act === 'copy-news') {
+    const nm = (ctxState.newsMeta && ctxState.newsMeta.fallbackTitle) || name || code;
+    ctxCtl.ctxClose();
+    ctxCtl.ctxCopy(nm);
+  } else if (act === 'ai-ask') {
+    const promptId = item.getAttribute('data-prompt') || '';
+    const newsMeta = ctxState.newsMeta;
+    ctxCtl.ctxClose();
+    const detail = kind === 'news'
+      ? {
+        scope: 'news',
+        promptId: promptId || 'news_impact',
+        uid: (newsMeta && newsMeta.uid) || '',
+        name: (newsMeta && newsMeta.name) || name || '',
+        fallbackTitle: (newsMeta && newsMeta.fallbackTitle) || name || '',
+        fallbackText: (newsMeta && newsMeta.fallbackText) || '',
+        source: 'ctxmenu',
+      }
+      : {
+        scope: kind === 'sector' ? 'sector' : 'stock',
+        promptId: promptId || (kind === 'sector' ? 'sector_quick' : 'stock_quick'),
+        code: code,
+        name: name || '',
+        source: 'ctxmenu',
+      };
+    try { document.dispatchEvent(new CustomEvent('panel:ai-ask', { detail: detail })); } catch (_) {}
   } else {
     ctxCtl.ctxClose();
   }

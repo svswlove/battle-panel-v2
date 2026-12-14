@@ -155,7 +155,7 @@ export function createStatusController({ el, state, setMsg, onOpenSettings }) {
   }
 
   async function doRestart() {
-    if (!confirm('确认重启作战面板（8810）？约 3–6 秒页面不可用，就绪后本页会自动刷新。')) return;
+    if (!confirm('确认重启作战面板？约 3–6 秒页面不可用，就绪后本页会自动刷新。')) return;
     const btn = el.btnRestart;
     if (btn) btn.disabled = true;
     setMsg(el.svcMsg, '正在启动重启流程…', true);
