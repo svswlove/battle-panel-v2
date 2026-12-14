@@ -611,3 +611,57 @@ func TestEnsureBackendTimeoutKillsChildNoLeak(t *testing.T) {
 		t.Fatalf("expected timed-out backend process & job to be reaped, got cmd=%v job=%v", leakedCmd, leakedJob)
 	}
 }
+
+func TestProductionWorkspaceGuardsDailyUpdateAndProxyWhileUpdating(t *testing.T) {
+	// 1. IsProductionWorkspace detects engine/ or projects/panel-v2/
+	ws := t.TempDir()
+	if IsProductionWorkspace(ws) {
+		t.Fatal("empty dir should not be production workspace")
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "engine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsProductionWorkspace(ws) {
+		t.Fatal("dir with engine/ should be detected as production workspace")
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.WorkspaceDir = ws
+	cfg.DataDir = filepath.Join(ws, "data")
+	rt := NewAppRuntime(root, 8819, "tok-prod", cfg, nil)
+	if _, err := rt.RunDailyUpdate(false, true, false, false); err == nil || !strings.Contains(err.Error(), "主工作区") {
+		t.Fatalf("expected RunDailyUpdate to refuse production workspace, got %v", err)
+	}
+
+	// 2. handleProxy continues forwarding while StateUpdating if backendPort > 0
+	mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockBackend.Close()
+	var port int
+	_, _ = strings.CutPrefix(mockBackend.URL, "http://127.0.0.1:")
+	if idx := strings.LastIndex(mockBackend.URL, ":"); idx >= 0 {
+		for _, ch := range mockBackend.URL[idx+1:] {
+			port = port*10 + int(ch-'0')
+		}
+	}
+	rt.stateMu.Lock()
+	rt.state = StateUpdating
+	rt.BackendPort = port
+	rt.stateMu.Unlock()
+
+	gw := NewGatewayServer(rt)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8819/api/health", nil)
+	req.Host = "127.0.0.1:8819"
+	rec := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("expected proxy to forward during StateUpdating, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

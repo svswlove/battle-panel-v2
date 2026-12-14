@@ -110,6 +110,21 @@ func ResolvePortablePaths(root string, cfg *LauncherConfig) PortablePaths {
 	return p
 }
 
+// IsProductionWorkspace 判断 wsDir 是否为主生产工作区（含 projects/panel-v2 或 engine），
+// 与 tools/bootstrap_standalone.py::is_production_workspace 保持同口径：
+// 命中时桌面端只做纯只读桌面宿主，不运行便携版 daily_update / live_collector / bootstrap，避免与主仓链路冲突。
+func IsProductionWorkspace(wsDir string) bool {
+	ws := strings.TrimSpace(wsDir)
+	if ws == "" {
+		return false
+	}
+	abs, err := filepath.Abs(ws)
+	if err == nil {
+		ws = abs
+	}
+	return dirExists(filepath.Join(ws, "projects", "panel-v2")) || dirExists(filepath.Join(ws, "engine"))
+}
+
 // DetectExecutableRoot 返回当前 BattlePanel.exe 所在目录。
 func DetectExecutableRoot() string {
 	exe, err := os.Executable()

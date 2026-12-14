@@ -103,11 +103,12 @@ type AppRuntime struct {
 	pyJob    *ProcessJob
 	pyDone   chan struct{}
 
-	lastActivityNano atomic.Int64
-	activeConns      atomic.Int64
-	liveRefreshBusy  atomic.Bool
-	lastLiveNano     atomic.Int64
-	bootstrapBusy    atomic.Bool
+	lastActivityNano     atomic.Int64
+	activeConns          atomic.Int64
+	liveRefreshBusy      atomic.Bool
+	lastLiveNano         atomic.Int64
+	lastDailyAttemptNano atomic.Int64
+	bootstrapBusy        atomic.Bool
 
 	webviewMu   sync.Mutex
 	webviewCmd  *exec.Cmd
@@ -729,6 +730,10 @@ func (r *AppRuntime) RunDailyUpdate(isInit, unattended, allowSkipBoards, allowEL
 		realCfg.Mode = "REAL"
 		paths = ResolvePortablePaths(r.Root, &realCfg)
 	}
+	if IsProductionWorkspace(paths.WorkspaceDir) {
+		releaseTask()
+		return BoardLockDecision{}, errors.New("当前绑定的是本地主工作区（由 engine/postclose_chain.py 维护），桌面端已跳过便携版日更以免口径冲突")
+	}
 
 	hasKey := HasTHSKey(r.Root)
 	dec := ResolveBoardSourceLock(paths.DataDir, cfg.BoardSourceLock, isInit, unattended, hasKey, allowSkipBoards, allowELTDX128)
@@ -791,7 +796,11 @@ func (r *AppRuntime) RunDailyUpdate(isInit, unattended, allowSkipBoards, allowEL
 				p.Done = true
 				p.Error = fmt.Sprintf("启动 daily_update.py 失败: %v", err)
 			})
-			r.setState(StateError, err.Error())
+			if port := r.GetBackendPort(); port > 0 && checkBackendHealth(port, 1200*time.Millisecond) == nil {
+				r.setState(StateRunning, "")
+			} else {
+				r.setState(StateError, err.Error())
+			}
 			return
 		}
 		if r.Job != nil {
@@ -813,7 +822,11 @@ func (r *AppRuntime) RunDailyUpdate(isInit, unattended, allowSkipBoards, allowEL
 				p.Done = true
 				p.Error = fmt.Sprintf("盘后更新未完全成功: %v", runErr)
 			})
-			r.setState(StateError, runErr.Error())
+			if port := r.GetBackendPort(); port > 0 && checkBackendHealth(port, 1200*time.Millisecond) == nil {
+				r.setState(StateRunning, "")
+			} else {
+				r.setState(StateError, runErr.Error())
+			}
 			r.notify("盘后日更提示", "执行过程中有步骤报错，可在日志目录查看详情")
 			return
 		}
@@ -918,9 +931,9 @@ func (r *AppRuntime) StartBackgroundLoops() {
 	}()
 }
 
-// runBootstrapOffline 在后端启动窗口内同步执行本地毫秒/秒级自愈（老库迁移/快讯垫片/离线估值/引导文档/ops 快照）。
+// runBootstrapOffline 在后端启动窗口内并行执行本地毫秒/秒级自愈（老库迁移/快讯垫片/离线估值/引导文档/ops 快照）。
 func (r *AppRuntime) runBootstrapOffline(cfg LauncherConfig, paths PortablePaths, pyExe string) {
-	if strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) {
+	if strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	script := filepath.Join(paths.AppDir, "tools", "bootstrap_standalone.py")
@@ -945,7 +958,7 @@ func (r *AppRuntime) runBootstrapOffline(cfg LauncherConfig, paths PortablePaths
 // ensureStandaloneSnapshotsAsync 后端首次唤醒后异步补齐缺失的联网快照（单飞防重入）。
 func (r *AppRuntime) ensureStandaloneSnapshotsAsync() {
 	cfg, paths := r.GetConfig()
-	if strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) {
+	if strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	if !r.bootstrapBusy.CompareAndSwap(false, true) {
@@ -1002,7 +1015,7 @@ func (r *AppRuntime) ensureStandaloneSnapshotsAsync() {
 // tickLiveRefresh 交易时段每 60 秒单飞静默刷新一次盘中指数与 AMV 实时快照。
 func (r *AppRuntime) tickLiveRefresh() {
 	cfg, paths := r.GetConfig()
-	if strings.EqualFold(cfg.Mode, "DEMO") || r.State() != StateRunning || r.isTaskRunning() {
+	if strings.EqualFold(cfg.Mode, "DEMO") || r.State() != StateRunning || r.isTaskRunning() || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	if !IsCNTradingWindow(NowCST()) {
@@ -1061,10 +1074,14 @@ func (r *AppRuntime) tickIdleSleep() {
 
 func (r *AppRuntime) tickDailySchedule() {
 	cfg, paths := r.GetConfig()
-	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") {
+	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	if !dirExists(paths.DataDir) || r.isTaskRunning() {
+		return
+	}
+	// 失败或已尝试后冷却 30 分钟，避免 30s ticker 无限重试轰炸并中断正常浏览
+	if last := r.lastDailyAttemptNano.Load(); last > 0 && time.Since(time.Unix(0, last)) < 30*time.Minute {
 		return
 	}
 	now := NowCST()
@@ -1078,6 +1095,7 @@ func (r *AppRuntime) tickDailySchedule() {
 	hh, mm := 16, 15
 	_, _ = fmt.Sscanf(cfg.DailyUpdateTime, "%d:%d", &hh, &mm)
 	if now.Hour()*60+now.Minute() >= hh*60+mm {
+		r.lastDailyAttemptNano.Store(time.Now().UnixNano())
 		_, _ = r.RunDailyUpdate(false, true, false, false)
 	}
 }

@@ -679,7 +679,7 @@ func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	state := g.rt.State()
 	backendPort := g.rt.GetBackendPort()
 
-	if state != StateRunning || backendPort <= 0 {
+	if (state != StateRunning && state != StateUpdating) || backendPort <= 0 {
 		g.rt.StartBackendAsync()
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_plugins/") {
 			writeJSONResp(w, http.StatusServiceUnavailable, map[string]any{
