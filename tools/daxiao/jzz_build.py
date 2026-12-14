@@ -106,19 +106,42 @@ def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+_DOMESTIC_DIRECT_HOSTS = (
+    "csindex.com.cn",
+    "danjuanfunds.com",
+    "eastmoney.com",
+    "gtimg.cn",
+    "stats.gov.cn",
+)
+
+
+def _prefer_direct(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in _DOMESTIC_DIRECT_HOSTS)
+
+
 def http_get(url: str, headers: Dict[str, str], timeout: float = 30.0, retries: int = 3) -> bytes:
     last: Optional[Exception] = None
     ctx = ssl._create_unverified_context()
+    direct_opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
+    sys_opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+    prefer_direct = _prefer_direct(url)
     for attempt in range(retries + 1):
+        # 国内金融数据源优先直连，避免系统代理导致 503/超时；末次尝试回退系统代理兜底
+        use_direct = prefer_direct and (attempt < retries or retries == 0)
+        opener = direct_opener if use_direct else sys_opener
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return resp.read()
         except Exception as exc:  # noqa: BLE001
             last = exc
             if attempt < retries:
                 code = getattr(exc, "code", None)
-                wait_s = 1.5 * (attempt + 1) + (2.0 if code in (429, 502, 503, 504) else 0.0)
+                wait_s = 1.2 * (attempt + 1) + (2.0 if code in (429, 502, 503, 504) else 0.0)
                 time.sleep(wait_s)
     raise RuntimeError("%s 失败：%s: %s" % (url.split("?")[0], type(last).__name__, last))
 
@@ -162,7 +185,7 @@ HTTP_CACHE_DIR = OUT_DIR / "cache" / "http"
 
 
 def cached_json(key: str, url: str, headers: Dict[str, str], max_age_s: float = 6 * 3600,
-                force: bool = False) -> Any:
+                force: bool = False, timeout: float = 30.0, retries: int = 2) -> Any:
     path = HTTP_CACHE_DIR / (key + ".json")
     if not (DISABLE_HTTP_CACHE or force) and path.is_file():
         try:
@@ -170,23 +193,81 @@ def cached_json(key: str, url: str, headers: Dict[str, str], max_age_s: float = 
                 return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
-    doc = http_json(url, headers)
+    doc = http_json(url, headers, timeout=timeout, retries=retries)
     atomic_write_json(path, doc)
     return doc
 
 
-# ---------------------------------------------------------------- 东财沪深300 / 中证
+def _load_latest_http_cache(prefix: str) -> Tuple[Optional[Any], Optional[str]]:
+    """查找 HTTP_CACHE_DIR 中最新的有效历史缓存（用于网络抖动时的诚实降级，绝不伪造当日日期）。"""
+    if not HTTP_CACHE_DIR.is_dir():
+        return None, None
+    cands = sorted(HTTP_CACHE_DIR.glob(prefix + "*.json"), key=lambda p: (p.name, p.stat().st_mtime), reverse=True)
+    for p in cands:
+        try:
+            if p.stat().st_size <= 2:
+                continue
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            if doc:
+                tag = p.stem[len(prefix):] if p.stem.startswith(prefix) else ""
+                return doc, (tag[:8] if len(tag) >= 8 and tag[:8].isdigit() else None)
+        except (OSError, ValueError):
+            continue
+    return None, None
 
-def fetch_hs300() -> Dict[str, Any]:
-    qs = {"secid": "1.000300", "ut": "fa5fd1943c7b386f172d6893dbfba10b",
-          "fields1": "f1,f2,f3,f4,f5,f6", "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-          "klt": "101", "fqt": "1", "end": "20500101", "lmt": "8000"}
-    url = "http://push2his.eastmoney.com/api/qt/stock/kline/get?" + urllib.parse.urlencode(qs)
-    doc = cached_json("hs300_%s" % datetime.now().strftime("%Y%m%d"), url, UA_EM, max_age_s=600)
+
+# ---------------------------------------------------------------- eltdx / 东财 / 中证指数
+
+def _fetch_eltdx_index_kline(symbol: str, min_bars: int = 200) -> Optional[Dict[str, Any]]:
+    """通过权威通道 eltdx 直拉指数日线（含 close 与 amount，规避东财 push2his 503/断连）。"""
+    try:
+        import eltdx  # noqa: PLC0415
+
+        client = eltdx.Client()
+        ser = client.bars.get(symbol, period="day", all_pages=True, page_size=800)
+        bars = getattr(ser, "bars", None) or getattr(ser, "items", None) or []
+        dates: List[str] = []
+        closes: List[float] = []
+        amounts: List[float] = []
+        for b in bars:
+            t = getattr(b, "time", None)
+            c = getattr(b, "close", None)
+            if t is None or c is None:
+                continue
+            d = t.strftime("%Y-%m-%d") if hasattr(t, "strftime") else str(t)[:10]
+            dates.append(d)
+            closes.append(float(c))
+            amt = getattr(b, "amount", None)
+            amounts.append(float(amt) if amt is not None else 0.0)
+        if len(dates) >= min_bars:
+            return {"dates": dates, "closes": closes, "amounts": amounts, "source": "eltdx"}
+    except Exception as exc:  # noqa: BLE001
+        log("  eltdx 指数日线 %s 失败（转备用源）：%s" % (symbol, exc))
+    return None
+
+
+def _fetch_tencent_index_kline(symbol: str, count: int = 800) -> Optional[Dict[str, Any]]:
+    """腾讯日线兜底（供深市指数近 3 年点位位置使用，零东财依赖）。"""
+    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,day,,,%d,qfq" % (symbol, count)
+    try:
+        doc = http_json(url, {"User-Agent": UA_EM["User-Agent"], "Referer": "https://gu.qq.com/"}, timeout=15.0, retries=1)
+        item = ((doc or {}).get("data") or {}).get(symbol) or {}
+        rows = item.get("qfqday") or item.get("day") or []
+        dates, closes = [], []
+        for r in rows:
+            if isinstance(r, list) and len(r) >= 3:
+                dates.append(str(r[0])[:10])
+                closes.append(float(r[2]))
+        if dates:
+            return {"dates": dates, "closes": closes, "source": "tencent"}
+    except Exception as exc:  # noqa: BLE001
+        log("  腾讯指数日线 %s 失败：%s" % (symbol, exc))
+    return None
+
+
+def _parse_em_klines(doc: Any) -> Tuple[List[str], List[float], List[float], str]:
     data = (doc or {}).get("data") or {}
     klines = data.get("klines") or []
-    if len(klines) < 800:
-        raise RuntimeError("东财沪深300日线异常：只拿到 %d 根" % len(klines))
     dates, closes, amounts = [], [], []
     for line in klines:
         p = line.split(",")
@@ -195,14 +276,56 @@ def fetch_hs300() -> Dict[str, Any]:
         dates.append(p[0])
         closes.append(float(p[2]))
         amounts.append(float(p[6]))
-    return {"name": data.get("name") or "沪深300", "dates": dates, "closes": closes, "amounts": amounts}
+    return dates, closes, amounts, (data.get("name") or "沪深300")
 
 
-def fetch_csi(code: str, start: str = "20120101", force: bool = False) -> Dict[str, Any]:
+def fetch_hs300() -> Dict[str, Any]:
+    """沪深300 日线（点位+成交额）：优先 eltdx 直连，其次东财 push2his，末位历史缓存。"""
     end = datetime.now().strftime("%Y%m%d")
-    url = ("https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=%s&startDate=%s&endDate=%s"
-           % (code, start, end))
-    doc = cached_json("csi_%s_%s" % (code, end), url, UA_CS, max_age_s=600, force=force)
+    eltdx_cache = HTTP_CACHE_DIR / ("hs300_eltdx_%s.json" % end)
+    if not DISABLE_HTTP_CACHE and eltdx_cache.is_file():
+        try:
+            if time.time() - eltdx_cache.stat().st_mtime < 600:
+                cached = json.loads(eltdx_cache.read_text(encoding="utf-8"))
+                if len(cached.get("dates") or []) >= 800:
+                    return cached
+        except (OSError, ValueError):
+            pass
+
+    res = _fetch_eltdx_index_kline("sh000300", min_bars=800)
+    if res:
+        out = {"name": "沪深300", "dates": res["dates"], "closes": res["closes"],
+               "amounts": res["amounts"], "source": "eltdx"}
+        atomic_write_json(eltdx_cache, out)
+        return out
+
+    qs = {"secid": "1.000300", "ut": "fa5fd1943c7b386f172d6893dbfba10b",
+          "fields1": "f1,f2,f3,f4,f5,f6", "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+          "klt": "101", "fqt": "1", "end": "20500101", "lmt": "8000"}
+    url = "http://push2his.eastmoney.com/api/qt/stock/kline/get?" + urllib.parse.urlencode(qs)
+    try:
+        doc = cached_json("hs300_%s" % end, url, UA_EM, max_age_s=600)
+        dates, closes, amounts, name = _parse_em_klines(doc)
+        if len(dates) >= 800:
+            return {"name": name, "dates": dates, "closes": closes, "amounts": amounts, "source": "eastmoney"}
+    except Exception as exc:  # noqa: BLE001
+        log("  东财沪深300日线失败（尝试缓存兜底）：%s" % exc)
+
+    for prefix in ("hs300_eltdx_", "hs300_"):
+        doc, tag = _load_latest_http_cache(prefix)
+        if not doc:
+            continue
+        if prefix == "hs300_eltdx_" and len(doc.get("dates") or []) >= 800:
+            log("  沪深300日线回退至 %s eltdx 缓存" % (tag or "历史"))
+            return doc
+        dates, closes, amounts, name = _parse_em_klines(doc)
+        if len(dates) >= 800:
+            log("  沪深300日线回退至 %s 东财缓存" % (tag or "历史"))
+            return {"name": name, "dates": dates, "closes": closes, "amounts": amounts, "source": "cache"}
+    raise RuntimeError("沪深300日线不可用（eltdx、东财及本地缓存均失败）")
+
+
+def _parse_csi_doc(code: str, doc: Any) -> Dict[str, Any]:
     rows = (doc or {}).get("data") or []
     dates: List[str] = []
     closes: List[Optional[float]] = []
@@ -226,34 +349,29 @@ def fetch_csi(code: str, start: str = "20120101", force: bool = False) -> Dict[s
     return {"code": code, "dates": dates, "closes": closes, "pe": pe_pairs}
 
 
-def fetch_sz_index(code: str, dj_code: str, force: bool = False) -> Dict[str, Any]:
-    """深市指数（创业板指/深证成指/深证100）：东财日线点位 + 蛋卷 10Y PE 历史序列。"""
+def fetch_csi(code: str, start: str = "20120101", force: bool = False,
+              timeout: float = 30.0, retries: int = 2) -> Dict[str, Any]:
     end = datetime.now().strftime("%Y%m%d")
-    qs = {
-        "secid": "0." + code,
-        "ut": "fa5fd1943c7b386f172d6893dbfba10b",
-        "fields1": "f1,f2,f3,f4,f5,f6",
-        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-        "klt": "101",
-        "fqt": "1",
-        "end": "20500101",
-        "lmt": "2500",
-    }
-    kline_url = "http://push2his.eastmoney.com/api/qt/stock/kline/get?" + urllib.parse.urlencode(qs)
-    kdoc = cached_json("idx_kline_%s_%s" % (code, end), kline_url, UA_EM, max_age_s=600, force=force)
-    klines = ((kdoc or {}).get("data") or {}).get("klines") or []
-    dates: List[str] = []
-    closes: List[Optional[float]] = []
-    for line in klines:
-        p = line.split(",")
-        if len(p) >= 3:
-            dates.append(p[0])
-            closes.append(float(p[2]))
-    if not dates:
-        raise RuntimeError("东财深市指数 %s 日线空" % code)
+    url = ("https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=%s&startDate=%s&endDate=%s"
+           % (code, start, end))
+    doc = cached_json("csi_%s_%s" % (code, end), url, UA_CS, max_age_s=600, force=force,
+                      timeout=timeout, retries=retries)
+    return _parse_csi_doc(code, doc)
 
-    pe_url = "https://danjuanfunds.com/djapi/index_eva/pe_history/%s?day=all" % dj_code
-    pdoc = cached_json("dj_pe_%s_%s" % (dj_code, end), pe_url, UA_DJ, max_age_s=3600, force=force)
+
+def _fetch_csi_cached_fallback(code: str) -> Optional[Dict[str, Any]]:
+    doc, _ = _load_latest_http_cache("csi_%s_" % code)
+    if not doc:
+        return None
+    try:
+        parsed = _parse_csi_doc(code, doc)
+        parsed["stale_cache"] = True
+        return parsed
+    except RuntimeError:
+        return None
+
+
+def _parse_dj_pe_doc(pdoc: Any) -> Dict[str, float]:
     eva_rows = ((pdoc or {}).get("data") or {}).get("index_eva_pe_growths") or []
     pe_map: Dict[str, float] = {}
     for r in eva_rows:
@@ -263,16 +381,80 @@ def fetch_sz_index(code: str, dj_code: str, force: bool = False) -> Dict[str, An
             continue
         dt = datetime.utcfromtimestamp(float(ts) / 1000.0 + 8 * 3600).strftime("%Y-%m-%d")
         pe_map[dt] = float(pe)
+    return pe_map
+
+
+def fetch_sz_index(code: str, dj_code: str, force: bool = False,
+                   timeout: float = 30.0, retries: int = 2) -> Dict[str, Any]:
+    """深市指数（创业板指/深证成指/深证100）：eltdx 主日线（腾讯/东财兜底）+ 蛋卷 10Y PE 历史序列。"""
+    end = datetime.now().strftime("%Y%m%d")
+    dates: List[str] = []
+    closes: List[Optional[float]] = []
+    stale_cache = False
+
+    # 1. 日线点位：优先权威 eltdx（避开东财 push2his 503），失败依次退腾讯 -> 东财 -> 历史缓存
+    ek = _fetch_eltdx_index_kline("sz" + code, min_bars=120)
+    if ek:
+        dates = ek["dates"][-2500:]
+        closes = [float(x) for x in ek["closes"][-2500:]]
+    else:
+        tk = _fetch_tencent_index_kline("sz" + code, count=800)
+        if tk:
+            dates = tk["dates"]
+            closes = [float(x) for x in tk["closes"]]
+        else:
+            qs = {
+                "secid": "0." + code,
+                "ut": "fa5fd1943c7b386f172d6893dbfba10b",
+                "fields1": "f1,f2,f3,f4,f5,f6",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+                "klt": "101", "fqt": "1", "end": "20500101", "lmt": "2500",
+            }
+            kline_url = "http://push2his.eastmoney.com/api/qt/stock/kline/get?" + urllib.parse.urlencode(qs)
+            try:
+                kdoc = cached_json("idx_kline_%s_%s" % (code, end), kline_url, UA_EM, max_age_s=600, force=force,
+                                   timeout=timeout, retries=retries)
+                klines = ((kdoc or {}).get("data") or {}).get("klines") or []
+                for line in klines:
+                    p = line.split(",")
+                    if len(p) >= 3:
+                        dates.append(p[0])
+                        closes.append(float(p[2]))
+            except Exception as exc:  # noqa: BLE001
+                kdoc, _ = _load_latest_http_cache("idx_kline_%s_" % code)
+                if kdoc:
+                    for line in ((kdoc or {}).get("data") or {}).get("klines") or []:
+                        p = line.split(",")
+                        if len(p) >= 3:
+                            dates.append(p[0])
+                            closes.append(float(p[2]))
+                    stale_cache = True
+                else:
+                    raise RuntimeError("深市指数 %s 日线空：%s" % (code, exc)) from exc
+    if not dates:
+        raise RuntimeError("深市指数 %s 日线空" % code)
+
+    # 2. 蛋卷 10Y PE 历史序列（直连优先，失败时诚实回退历史缓存并标 stale_cache）
+    pe_url = "https://danjuanfunds.com/djapi/index_eva/pe_history/%s?day=all" % dj_code
+    try:
+        pdoc = cached_json("dj_pe_%s_%s" % (dj_code, end), pe_url, UA_DJ, max_age_s=3600, force=force,
+                           timeout=timeout, retries=retries)
+    except Exception as exc:  # noqa: BLE001
+        pdoc, _ = _load_latest_http_cache("dj_pe_%s_" % dj_code)
+        if not pdoc:
+            raise RuntimeError("蛋卷 PE %s 失败且无本地缓存：%s" % (dj_code, exc)) from exc
+        stale_cache = True
+    pe_map = _parse_dj_pe_doc(pdoc)
 
     # 合入蛋卷当日估值快照，保证最新交易日 PE 不滞后周频点
     try:
-        dj_list = cached_json("dj_eva_list_%s" % end, "https://danjuanfunds.com/djapi/index_eva/dj", UA_DJ, max_age_s=1800, force=force)
+        dj_list = cached_json("dj_eva_list_%s" % end, "https://danjuanfunds.com/djapi/index_eva/dj", UA_DJ,
+                              max_age_s=1800, force=force, timeout=timeout, retries=1)
         for it in ((dj_list or {}).get("data") or {}).get("items") or []:
             if it.get("index_code") == dj_code and it.get("pe"):
                 ts = it.get("ts")
                 dt = (datetime.utcfromtimestamp(float(ts) / 1000.0 + 8 * 3600).strftime("%Y-%m-%d")
                       if ts else dates[-1])
-                # 以东财最后交易日对齐或取蛋卷自身日期
                 snap_dt = dates[-1] if dt >= dates[-1] else dt
                 pe_map[snap_dt] = float(it["pe"])
                 break
@@ -280,7 +462,74 @@ def fetch_sz_index(code: str, dj_code: str, force: bool = False) -> Dict[str, An
         pass
 
     pe_pairs = sorted((d, v) for d, v in pe_map.items() if v > 0)
-    return {"code": code, "dates": dates, "closes": closes, "pe": pe_pairs}
+    out: Dict[str, Any] = {"code": code, "dates": dates, "closes": closes, "pe": pe_pairs}
+    if stale_cache:
+        out["stale_cache"] = True
+    return out
+
+
+def fetch_all_indices(target_iso: str, target_trade: bool, attempts: int = 1,
+                      no_cache: bool = False, retry_wait_s: float = 60.0,
+                      rescue_wait_s: float = 2.5) -> Dict[str, Dict[str, Any]]:
+    """拉取 14 只核心指数：绝不清空已成功项 + 失败项自动二次补捞 + 最终仅对持续失败项诚实回退历史缓存。"""
+    csi: Dict[str, Dict[str, Any]] = {}
+    for attempt in range(1, max(1, attempts) + 1):
+        if attempt > 1:
+            log("     中证当日未发布，%.0fs 后重试（%d/%d）" % (retry_wait_s, attempt, attempts))
+            time.sleep(retry_wait_s)
+        failed_defs: List[Tuple[str, str, str, str, Optional[str]]] = []
+        for item in INDEX_DEFS:
+            code, name, cat, src, dj_code = item
+            existing = csi.get(code)
+            if attempt > 1 and existing and not existing.get("stale_cache"):
+                ex_last = existing["pe"][-1][0] if existing.get("pe") else None
+                if ex_last == target_iso:
+                    continue
+            try:
+                if src == "sz_dj" and dj_code:
+                    csi[code] = fetch_sz_index(code, dj_code, force=(attempt > 1 or no_cache))
+                else:
+                    csi[code] = fetch_csi(code, force=(attempt > 1 or no_cache))
+                tag = " [缓存]" if csi[code].get("stale_cache") else ""
+                log("     %s %s(%s)  %d 行 / PE %d 个 / 末 %s%s"
+                    % (code, name, cat, len(csi[code]["dates"]), len(csi[code]["pe"]),
+                       csi[code]["pe"][-1][0] if csi[code]["pe"] else "—", tag))
+            except RuntimeError as exc:
+                log("     %s %s 失败（纳入补捞队列）：%s" % (code, name, exc))
+                failed_defs.append(item)
+            time.sleep(0.25)
+
+        if failed_defs:
+            log("     补捞本轮失败的 %d 只指数（冷却 %.1fs）" % (len(failed_defs), rescue_wait_s))
+            time.sleep(rescue_wait_s)
+            for code, name, cat, src, dj_code in failed_defs:
+                try:
+                    if src == "sz_dj" and dj_code:
+                        csi[code] = fetch_sz_index(code, dj_code, force=True, timeout=35.0, retries=3)
+                    else:
+                        csi[code] = fetch_csi(code, force=True, timeout=35.0, retries=3)
+                    log("     [补捞成功] %s %s(%s)  末 %s"
+                        % (code, name, cat, csi[code]["pe"][-1][0] if csi[code]["pe"] else "—"))
+                except RuntimeError as exc:
+                    fb = _fetch_csi_cached_fallback(code) if src != "sz_dj" else None
+                    if fb and code not in csi:
+                        csi[code] = fb
+                        log("     [缓存兜底] %s %s(%s)  实时失败，暂沿用 %s 缓存"
+                            % (code, name, cat, fb["pe"][-1][0] if fb.get("pe") else "—"))
+                    else:
+                        log("     [补捞失败] %s %s：%s" % (code, name, exc))
+                time.sleep(0.6)
+
+        last_pe = csi.get("000300", {}).get("pe", [])
+        last_pe = last_pe[-1][0] if last_pe else None
+        if last_pe == target_iso:
+            log("     中证 000300 末日 %s = 目标交易日" % last_pe)
+            break
+        log("     中证 000300 末日 %s ≠ 目标 %s（第 %d/%d 次）" % (last_pe, target_iso, attempt, attempts))
+        if not target_trade:
+            log("     目标日无沪深300日线（非交易日），不重试")
+            break
+    return csi
 
 
 # ---------------------------------------------------------------- 腾讯行情
@@ -470,7 +719,9 @@ def build_branch2(csi: Dict[str, Dict[str, Any]], as_of: str, target: Optional[s
         cap_temp = (calc.CAP_MAP[cap] + calc.CAP_MAP[hj] + calc.CAP_MAP[sb]) / 3.0
         temp = calc.temp_of(pct, calc.EMO_MAP[emo], cap_temp)
         zone, act = calc.zone_of(temp)
-        rows.append({
+        pe_as_of = series["pe"][-1][0] if series.get("pe") else None
+        is_stale_cache = bool(series.get("stale_cache"))
+        row: Dict[str, Any] = {
             "code": code, "name": name, "type": cat,
             "close": close_now, "chg_20d": chg_20d,
             "price_pct": price_pct, "price_n": len(win_c),
@@ -481,9 +732,13 @@ def build_branch2(csi: Dict[str, Dict[str, Any]], as_of: str, target: Optional[s
             "temp": temp, "zone": zone, "act": act, "one": calc.one_liner(temp),
             "pe_window": window_start, "pe_window_type": window_type,
             "pe_n": len(window_vals),
-            "pe_as_of": series["pe"][-1][0] if series.get("pe") else None,
+            "pe_as_of": pe_as_of,
             "pe_source": "蛋卷估值" if src == "sz_dj" else "中证指数",
-        })
+        }
+        if is_stale_cache:
+            row["stale_cache"] = True
+            row["note"] = "当日抓取超时，暂沿用 %s 缓存" % (pe_as_of or "历史")
+        rows.append(row)
     return {
         "as_of": as_of,
         "pe_as_of": csi.get("000300", {}).get("pe", [])[-1][0] if csi.get("000300", {}).get("pe") else None,
@@ -1397,41 +1652,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     t0 = time.perf_counter()
     t0_mono = time.monotonic()
 
-    log("1/7 东财沪深300日线")
+    log("1/7 沪深300日线（eltdx 主源 / 东财兜底）")
     bars = fetch_hs300()
-    log("     %s → %s，%d 根" % (bars["dates"][0], bars["dates"][-1], len(bars["dates"])))
+    log("     %s → %s，%d 根（%s）" % (bars["dates"][0], bars["dates"][-1], len(bars["dates"]), bars.get("source") or "eltdx"))
 
     log("2/7 指数 PE/点位（%d 只：中证 + 深市/蛋卷）" % len(INDEX_DEFS))
     target_iso = "%s-%s-%s" % (run_date8[:4], run_date8[4:6], run_date8[6:8])
     target_trade = target_iso in bars["dates"]
     attempts = (2 if args.index_only else 1) if target_trade else 1
-    csi: Dict[str, Dict[str, Any]] = {}
-    for attempt in range(1, attempts + 1):
-        if attempt > 1:
-            log("     中证当日未发布，60s 后重试（%d/%d）" % (attempt, attempts))
-            time.sleep(60)
-        csi = {}
-        for code, name, cat, src, dj_code in INDEX_DEFS:
-            try:
-                if src == "sz_dj" and dj_code:
-                    csi[code] = fetch_sz_index(code, dj_code, force=(attempt > 1 or args.no_cache))
-                else:
-                    csi[code] = fetch_csi(code, force=(attempt > 1 or args.no_cache))
-                log("     %s %s(%s)  %d 行 / PE %d 个 / 末 %s"
-                    % (code, name, cat, len(csi[code]["dates"]), len(csi[code]["pe"]),
-                       csi[code]["pe"][-1][0] if csi[code]["pe"] else "—"))
-            except RuntimeError as exc:
-                log("     %s %s 失败：%s" % (code, name, exc))
-            time.sleep(0.25)
-        last_pe = csi.get("000300", {}).get("pe", [])
-        last_pe = last_pe[-1][0] if last_pe else None
-        if last_pe == target_iso:
-            log("     中证 000300 末日 %s = 目标交易日" % last_pe)
-            break
-        log("     中证 000300 末日 %s ≠ 目标 %s（第 %d/%d 次）" % (last_pe, target_iso, attempt, attempts))
-        if not target_trade:
-            log("     目标日无沪深300日线（非交易日），不重试")
-            break
+    csi = fetch_all_indices(target_iso=target_iso, target_trade=target_trade,
+                            attempts=attempts, no_cache=bool(args.no_cache))
     if "000300" not in csi:
         log("中证 000300 不可用：终止")
         return 2
