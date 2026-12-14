@@ -1475,7 +1475,8 @@ def build_branch3(candidates: List[str], universe: Dict[str, Dict[str, Any]], lo
     for ts in candidates:
         q = universe[ts]
         code6 = q["code6"]
-        st = _pepb_stats(cache, code6, q.get("pe_dyn"), q.get("pb"))
+        pe_ttm = q.get("pe") if q.get("pe") is not None else q.get("pe_dyn")
+        st = _pepb_stats(cache, code6, pe_ttm, q.get("pb"))
         low, price, low_pct = _low_pct(conn, q, quote_date8)
         temp = calc.temp_of(st["pe_pct"], float(args.emo), float(args.cap))
         zone, act = calc.zone_of(temp)
@@ -1519,7 +1520,8 @@ def build_branch4(pool: List[str], universe: Dict[str, Dict[str, Any]], local: D
     for ts in pool:
         q = universe[ts]
         code6 = q["code6"]
-        st = _pepb_stats(cache, code6, q.get("pe_dyn"), q.get("pb"))
+        pe_ttm = q.get("pe") if q.get("pe") is not None else q.get("pe_dyn")
+        st = _pepb_stats(cache, code6, pe_ttm, q.get("pb"))
         val = calc.valuation_score(st["pe_pct"], st["pb_pct"])
         low, price, low_pct = _low_pct(conn, q, quote_date8)
         lowpoint = calc.lowpoint_score(low_pct)

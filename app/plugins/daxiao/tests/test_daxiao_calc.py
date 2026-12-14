@@ -166,3 +166,11 @@ def test_margin_score_general_and_broker():
     brk_lo = calc.margin_score(-50.8, -46.4, None, -7.8, broker=True, gmu_yoy=-27.0)
     assert brk_hi is not None and brk_hi >= 95.0
     assert brk_lo is not None and brk_lo <= 30.0
+
+
+def test_roe_and_profit_clamp_extreme_outliers():
+    """超出样条节点域的极端输入必须夹紧在边界，不得外推反翘。"""
+    # q_cv=1905.08 必须等于边界 q_cv=20.0，不再高于正常值
+    assert calc.profit_score(20.0, 1.0, 1905.08) == calc.profit_score(20.0, 1.0, 20.0)
+    assert calc.profit_score(20.0, 50.0, 1.0) == calc.profit_score(20.0, 10.0, 1.0)
+    assert calc.roe_score(15.0, 15.0, 50.0) == calc.roe_score(15.0, 15.0, 20.0)

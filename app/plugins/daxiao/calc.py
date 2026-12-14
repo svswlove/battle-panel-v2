@@ -245,9 +245,9 @@ def roe_score(ttm: Optional[float], avg5: Optional[float], std5: Optional[float]
     """ROE：0.4·均值 + 0.35·TTM + 0.25·标准差；银行/一般两套系数（各 40/125 样本，max 0.8/0.7）。"""
     if ttm is None or avg5 is None or std5 is None:
         return None
-    t = round(float(ttm), 1)
-    a = round(float(avg5), 1)
-    s = round(float(std5), 1)
+    t = clamp(round(float(ttm), 1), ROE_LEVEL_KNOTS[0], ROE_LEVEL_KNOTS[-1])
+    a = clamp(round(float(avg5), 1), ROE_LEVEL_KNOTS[0], ROE_LEVEL_KNOTS[-1])
+    s = clamp(round(float(std5), 1), ROE_STD_KNOTS[0], ROE_STD_KNOTS[-1])
     b = ROE_COEF_BANK if bank else ROE_COEF_GEN
     lvl = (0.4 * sum(b[i + 1] * max(0.0, a - k) for i, k in enumerate(ROE_LEVEL_KNOTS))
            + 0.35 * sum(b[i + 1] * max(0.0, t - k) for i, k in enumerate(ROE_LEVEL_KNOTS)))
@@ -275,9 +275,9 @@ def profit_score(margin: Optional[float], cash: Optional[float], cv: Optional[fl
     """盈利：0.4·TTM扣非净利率 + 0.35·现金含量 + 0.25·单季扣非波动；银行/一般两套（40/81 样本，max 0.86/1.35）。"""
     if margin is None or cash is None or cv is None:
         return None
-    m = round(float(margin), 1)
-    c = round(float(cash), 2)
-    v = round(float(cv), 2)
+    m = clamp(round(float(margin), 1), PROFIT_M_KNOTS[0], PROFIT_M_KNOTS[-1])
+    c = clamp(round(float(cash), 2), PROFIT_C_KNOTS[0], PROFIT_C_KNOTS[-1])
+    v = clamp(round(float(cv), 2), PROFIT_V_KNOTS[0], PROFIT_V_KNOTS[-1])
     b = PROFIT_COEF_BANK if bank else PROFIT_COEF_GEN
     val = (b[0]
            + 0.4 * sum(b[1 + i] * max(0.0, m - k) for i, k in enumerate(PROFIT_M_KNOTS))
