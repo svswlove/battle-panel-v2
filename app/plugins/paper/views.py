@@ -138,10 +138,100 @@ def quote_records(raw_quotes: Optional[Dict[str, Dict[str, Any]]]) -> Dict[str, 
 # ---------------------------------------------------------------- 1. 持仓明细视图
 
 
+def _aggregate_today_trades(
+    trades_all: Optional[Sequence[Dict[str, Any]]],
+    today8: str,
+) -> Tuple[Dict[str, int], Dict[str, float], Dict[str, int], Dict[str, float]]:
+    """按当日已成交（FILLED/PARTIAL）汇总各标的买入量/买入含费成本与卖出量/卖出净回款。"""
+    bought_qty: Dict[str, int] = {}
+    bought_cost: Dict[str, float] = {}
+    sold_qty: Dict[str, int] = {}
+    sold_net: Dict[str, float] = {}
+    for t in trades_all or []:
+        if not isinstance(t, dict):
+            continue
+        if str(t.get("status") or "") not in ("FILLED", "PARTIAL"):
+            continue
+        if str(t.get("created_at") or "")[:10].replace("-", "") != today8:
+            continue
+        code = str(t.get("ts_code") or "")
+        if not code:
+            continue
+        fq = int(t.get("filled_qty") or 0)
+        if fq <= 0:
+            continue
+        fp = num(t.get("filled_price")) or 0.0
+        fee = num(t.get("fee")) or 0.0
+        if str(t.get("side") or "").upper() == "BUY":
+            bought_qty[code] = bought_qty.get(code, 0) + fq
+            if fp > 0:
+                bought_cost[code] = bought_cost.get(code, 0.0) + fq * fp + fee
+        else:
+            sold_qty[code] = sold_qty.get(code, 0) + fq
+            if fp > 0:
+                sold_net[code] = sold_net.get(code, 0.0) + fq * fp - fee
+    return bought_qty, bought_cost, sold_qty, sold_net
+
+
+def _calc_position_day_pnl(
+    qty: int,
+    cost: float,
+    price: float,
+    has_live: bool,
+    prev_close: Any,
+    b_qty: int,
+    b_cost: float,
+    s_qty: int,
+    s_net: float,
+    *,
+    pos_today_bought: int = 0,
+    pct_digits: int = 2,
+) -> Tuple[Optional[float], Optional[float]]:
+    """计算单只持仓当日盈亏（区分隔夜底仓按昨收与当日新买按实际买入成本）。"""
+    if not has_live or qty <= 0:
+        return None, None
+    if b_qty == 0 and b_cost == 0.0 and pos_today_bought >= qty and s_qty == 0:
+        b_qty = qty
+        b_cost = cost * qty
+    prev_qty = max(0, qty - b_qty + s_qty)
+    if prev_qty == 0 and s_qty == 0:
+        day_amt = round((price - cost) * qty, 2)
+        day_pct = round((price / cost - 1) * 100, pct_digits) if cost > 0 else 0.0
+        return day_amt, day_pct
+    if prev_qty == 0 and s_qty > 0:
+        base = b_cost if b_cost > 0 else (cost * (qty + s_qty))
+        day_amt = round(qty * price + s_net - base, 2)
+        day_pct = round(day_amt / base * 100, pct_digits) if base > 0 else None
+        return day_amt, day_pct
+    if not (finite(prev_close) and float(prev_close) > 0):
+        return None, None
+    prev_f = float(prev_close)
+    if b_qty == 0 and s_qty == 0:
+        return round((price - prev_f) * qty, 2), round((price / prev_f - 1) * 100, pct_digits)
+    eff_b_cost = b_cost if b_cost > 0 else (b_qty * cost)
+    base = prev_qty * prev_f + eff_b_cost
+    day_amt = round((qty * price + s_net) - base, 2)
+    day_pct = round(day_amt / base * 100, pct_digits) if base > 0 else None
+    return day_amt, day_pct
+
+
+def _trade_fill_hms(trade: Dict[str, Any]) -> str:
+    """成交流水展示时间：优先取 matched_bar 的 HH:MM:SS，缺失回退 created_at。"""
+    mb = str(trade.get("matched_bar") or "").strip()
+    if len(mb) >= 19 and mb[13:14] == ":" and mb[16:17] == ":":
+        return mb[11:19]
+    if len(mb) == 8 and mb[2:3] == ":" and mb[5:6] == ":":
+        return mb
+    return str(trade.get("created_at") or "")[11:]
+
+
 def build_holdings_view(
     positions: Iterable[Tuple[str, Dict[str, Any]]],
     quotes: Optional[Dict[str, Dict[str, Any]]],
     names: Optional[Dict[str, str]],
+    *,
+    trades_all: Optional[Sequence[Dict[str, Any]]] = None,
+    today8: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, float]]:
     """统一持仓明细视图（旧端 `_build_holdings_view` 移植版）。
 
@@ -157,6 +247,8 @@ def build_holdings_view(
     rows: List[Dict[str, Any]] = []
     mv_total = 0.0
     qmap = quotes or {}
+    d8 = today8 or _now_str()[:10].replace("-", "")
+    b_qty_map, b_cost_map, s_qty_map, s_net_map = _aggregate_today_trades(trades_all, d8)
     for code, p in positions:
         p = p if isinstance(p, dict) else {}
         qty = int(p.get("qty") or 0)
@@ -169,13 +261,13 @@ def build_holdings_view(
         mv = round(qty * last, 2)
         pnl_amt = round((last - cost) * qty, 2)
         pnl_pct = round((last / cost - 1) * 100, 4) if cost else 0.0
-        # 当日收益：有现价且昨收可得 → (现价-昨收)×数量；否则 None（不编造）
-        prev = q.get("prev_close")
-        day_amt: Optional[float] = None
-        day_pct: Optional[float] = None
-        if has_live and finite(prev) and float(prev) > 0:
-            day_amt = round((last - float(prev)) * qty, 2)
-            day_pct = round((last / float(prev) - 1) * 100, 4)
+        day_amt, day_pct = _calc_position_day_pnl(
+            qty, cost, last, has_live, q.get("prev_close"),
+            b_qty_map.get(code, 0), b_cost_map.get(code, 0.0),
+            s_qty_map.get(code, 0), s_net_map.get(code, 0.0),
+            pos_today_bought=int(p.get("today_bought") or 0),
+            pct_digits=4,
+        )
         mv_total += mv
         rows.append({
             "ts_code": code,
@@ -204,6 +296,8 @@ def build_paper_account(
     quotes: Optional[Dict[str, Dict[str, Any]]],
     names: Optional[Dict[str, str]],
     now: Optional[str] = None,
+    *,
+    trades_all: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """纸面独立账本视图（旧端 `api_paper_account` 逐键）。
 
@@ -216,7 +310,8 @@ def build_paper_account(
     `frozen_cash` 这里恒 0.0（旧端口径）：挂单冻结在 `/api/ledger` 里体现，
     两个端点分工与旧端一致，不做「顺手改口径」。
     """
-    rows, agg = build_holdings_view(positions, quotes, names)
+    today8 = (now or _now_str())[:10].replace("-", "")
+    rows, agg = build_holdings_view(positions, quotes, names, trades_all=trades_all, today8=today8)
     cash = num(acct.get("cash"))
     total = round(cash + agg["market_value"], 2)
     upnl_total = sum(r["pnl_amount"] for r in rows)
@@ -366,37 +461,25 @@ def build_ledger(
         return (table.get(str(code or "")) or table.get(str(code or "").split(".")[0])
                 or str(fallback or "") or str(code or ""))
 
-    # 当日买/卖量（只认已成交：FILLED/PARTIAL）
-    bought: Dict[str, int] = {}
-    sold: Dict[str, int] = {}
-    for t in trades_all or []:
-        if not isinstance(t, dict):
-            continue
-        if str(t.get("status")) not in ("FILLED", "PARTIAL"):
-            continue
-        if str(t.get("created_at") or "")[:10].replace("-", "") != today8:
-            continue
-        q = int(t.get("filled_qty") or 0)
-        code = t.get("ts_code")
-        if str(t.get("side")).upper() == "BUY":
-            bought[code] = bought.get(code, 0) + q
-        else:
-            sold[code] = sold.get(code, 0) + q
+    # 当日买/卖量及含费现金流（只认已成交：FILLED/PARTIAL）
+    bought, bought_cost, sold, sold_net = _aggregate_today_trades(trades_all, today8)
 
     cash = num(acct.get("cash"))
     rows: List[Dict[str, Any]] = []
     mv_total = 0.0
     pnl_total = 0.0
     day_total = 0.0
+    held_codes = set()
     for code, p in (acct.get("positions") or {}).items():
         p = p if isinstance(p, dict) else {}
         qty = int(p.get("qty") or 0)
         if qty <= 0:
             continue
+        held_codes.add(code)
         cost = num(p.get("cost_price"))
         q = qmap.get(code) or qmap.get(str(code).split(".")[0]) or {}
-        price = num(q.get("price")) or cost
-        prev = num(q.get("prev_close"))
+        has_live = finite(q.get("price")) and float(q.get("price")) > 0
+        price = float(q["price"]) if has_live else cost
         # T+1：可卖 = 持仓 − 当日买入 − 挂单冻结；账本 today_bought 只作上限交叉校验
         avail = max(0, qty - int(bought.get(code, 0)))
         if p.get("today_bought") is not None:
@@ -404,7 +487,13 @@ def build_ledger(
         avail = max(0, avail - int(frozen_map.get(code, 0)))
         mv = round(qty * price, 2)
         pnl = round((price - cost) * qty, 2)
-        day = round((price - prev) * qty, 2) if prev > 0 else None
+        day, day_pct = _calc_position_day_pnl(
+            qty, cost, price, has_live, q.get("prev_close"),
+            int(bought.get(code, 0)), bought_cost.get(code, 0.0),
+            int(sold.get(code, 0)), sold_net.get(code, 0.0),
+            pos_today_bought=int(p.get("today_bought") or 0),
+            pct_digits=2,
+        )
         mv_total += mv
         pnl_total += pnl
         day_total += day or 0.0
@@ -417,12 +506,28 @@ def build_ledger(
             "pnl": pnl,
             "pnl_pct": round((price / cost - 1) * 100, 2) if cost else 0.0,
             "day_pnl": day,
-            "day_pnl_pct": round((price / prev - 1) * 100, 2) if prev > 0 else None,
+            "day_pnl_pct": day_pct,
             "market_value": mv, "weight_pct": None,
             "bought_today": int(bought.get(code, 0)),
             "sold_today": int(sold.get(code, 0)),
             "mode": "paper",
         })
+    # 当日已全部清仓标的的当日实现盈亏也并入账户 day_pnl
+    for code, s_q in sold.items():
+        if code in held_codes or s_q <= 0:
+            continue
+        b_q = int(bought.get(code, 0))
+        b_c = bought_cost.get(code, 0.0)
+        s_n = sold_net.get(code, 0.0)
+        prev_qty_closed = max(0, s_q - b_q)
+        if prev_qty_closed == 0:
+            if b_c > 0:
+                day_total += round(s_n - b_c, 2)
+        else:
+            qc = qmap.get(code) or qmap.get(str(code).split(".")[0]) or {}
+            prev_c = num(qc.get("prev_close")) or 0.0
+            if prev_c > 0:
+                day_total += round(s_n - (prev_qty_closed * prev_c + b_c), 2)
     for r in rows:
         r["weight_pct"] = round(r["market_value"] / mv_total * 100, 2) if mv_total > 0 else None
 
@@ -435,7 +540,7 @@ def build_ledger(
             continue
         qty = int(t.get("filled_qty") or 0)
         price = num(t.get("filled_price"))
-        trades.append({"time": str(t.get("created_at") or "")[11:], "code": t.get("ts_code"),
+        trades.append({"time": _trade_fill_hms(t), "code": t.get("ts_code"),
                        "name": _nm(t.get("ts_code"), t.get("name") or ""),
                        "side": t.get("side"), "price": price,
                        "qty": qty, "amount": round(price * qty, 2),

@@ -569,6 +569,61 @@ class TestSessionGates(OrdersTestBase):
                   quote={"last": 10.0, "fresh": True, "limit_up": 11.0, "limit_down": 9.0})
         assert svc.match_pending({"000001.SZ": {"last": 9.40}}) == []
 
+    def test_preopen_0928_limit_rests_and_matches_at_open_price(self):
+        """09:28 盘前限价单即使行情 fresh=True 也不即时成交；09:30 开盘按 open 撮合，未触及则盘中回落再成交。"""
+        in_session = {"ok": False}
+        svc = self._new_svc(cond_name="preopen_match.json", session_ok=lambda: in_session["ok"])
+        today = time.strftime("%Y-%m-%d")
+
+        # 1. 09:28 下两张限价买单：单A限价 10.20（高于开盘价 10.05），单B限价 9.90（低于开盘价 10.05）
+        q_pre = {"last": 10.05, "open": 10.05, "fresh": True, "quote_time": "09:28:40",
+                 "asks": [{"price": 10.05, "vol": 100}], "bids": [{"price": 10.04, "vol": 100}],
+                 "limit_up": 11.0, "limit_down": 9.0}
+        res_a = svc.place("000001.SZ", "buy", 100, 10.20, order_type="limit", quote=q_pre)
+        res_b = svc.place("000002.SZ", "buy", 100, 9.90, order_type="limit", quote=q_pre)
+        assert res_a["order"]["status"] == "REPORTED"
+        assert res_b["order"]["status"] == "REPORTED"
+
+        # 固定两单 created_at 为当日 09:28:44
+        doc = state.read_json(self.paths.trades, {})
+        for r in doc.get("trades") or []:
+            r["created_at"] = f"{today} 09:28:44"
+        state.atomic_write_json(self.paths.trades, doc, audit_event="test.preopen_ts")
+
+        # 2. 涨停封死开盘（asks=[]）不得假成交
+        in_session["ok"] = True
+        sealed = svc.match_pending({
+            "000001.SZ": {"last": 11.0, "open": 10.05, "fresh": True, "quote_time": "09:30:01",
+                          "asks": [], "bids": [{"price": 11.0, "vol": 5000}]},
+        })
+        assert sealed == []
+
+        # 3. 09:30 正常开盘：open=10.05，last 已跳至 10.30 → 单A按开盘价 10.05 成交，单B继续挂单
+        filled = svc.match_pending({
+            "000001.SZ": {"last": 10.30, "open": 10.05, "fresh": True, "quote_time": "09:30:03",
+                          "asks": [{"price": 10.30, "vol": 100}], "bids": [{"price": 10.29, "vol": 100}]},
+            "000002.SZ": {"last": 10.10, "open": 10.05, "fresh": True, "quote_time": "09:30:03",
+                          "asks": [{"price": 10.10, "vol": 100}], "bids": [{"price": 10.09, "vol": 100}]},
+        })
+        assert len(filled) == 1
+        rec_a = self.broker.get_trade(res_a["order"]["paper_order_id"])
+        rec_b = self.broker.get_trade(res_b["order"]["paper_order_id"])
+        assert rec_a["status"] == "FILLED"
+        assert round(rec_a["filled_price"], 3) == 10.05
+        assert rec_a["matched_bar"] == f"{today} 09:30:00"
+        assert rec_b["status"] == "REPORTED"
+
+        # 4. 盘中 09:42 回落至 9.88 → 单B按盘口 9.88 补成交，且 matched_bar 含完整日期
+        filled2 = svc.match_pending({
+            "000002.SZ": {"last": 9.88, "open": 10.05, "fresh": True, "quote_time": "09:42:10",
+                          "asks": [{"price": 9.88, "vol": 100}], "bids": [{"price": 9.87, "vol": 100}]},
+        })
+        assert len(filled2) == 1
+        rec_b2 = self.broker.get_trade(res_b["order"]["paper_order_id"])
+        assert rec_b2["status"] == "FILLED"
+        assert round(rec_b2["filled_price"], 3) == 9.88
+        assert rec_b2["matched_bar"] == f"{today} 09:42:10"
+
 
 # ---------------------------------------------------------------- 实盘通道（整类删除 → skip）
 class TestLiveChannelRemoved(OrdersTestBase):

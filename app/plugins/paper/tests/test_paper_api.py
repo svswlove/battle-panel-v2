@@ -209,7 +209,9 @@ def test_place_and_list(client_svc) -> None:
     assert row["qty"] == 100
     assert row["last_price"] == pytest.approx(10.0)        # 假行情 last
     assert row["price_source"] == "fake"                   # src 如实透出
-    assert row["day_pnl_amount"] == pytest.approx((10.0 - 9.8) * 100)
+    # 当日新建仓的当日盈亏按实际买入含费成本计算（与累计盈亏一致），不按昨收 9.8 虚增
+    assert row["day_pnl_amount"] == pytest.approx(row["pnl_amount"])
+    assert row["day_pnl_amount"] < 0
 
     # ---- /api/ledger?mode=paper ----
     lg = client.get("/api/ledger?mode=paper").json()
@@ -470,3 +472,126 @@ def test_valuation_quote_map_decoupled_from_order_quote(tmp_path: Path, monkeypa
         paper_service._BOUND_FEED = orig_f
         paper_service._BOUND_TRADE_CLOCK = orig_tc
         paper_service.reset_service()
+
+
+def test_day_pnl_matrix_new_buy_overnight_add_and_sell() -> None:
+    """当日盈亏矩阵：纯今日新买（不按昨收）、纯隔夜、隔夜+加仓、隔夜+部分卖出与清仓。"""
+    from app.plugins.paper import views as paper_views
+
+    today = "2026-12-14"
+    # 1. 纯今日新买（复刻 000888.SZ 与 002045.SZ 实盘反馈场景）
+    acct = {
+        "cash": 482067.02,
+        "positions": {
+            "000888.SZ": {"qty": 600, "cost_price": 14.7816, "today_bought": 600},
+            "002045.SZ": {"qty": 900, "cost_price": 10.0711, "today_bought": 900},
+        },
+    }
+    trades_all = [
+        {"ts_code": "000888.SZ", "side": "BUY", "status": "FILLED",
+         "filled_qty": 600, "filled_price": 14.78, "fee": 0.98,
+         "created_at": f"{today} 09:28:44", "matched_bar": f"{today} 09:30:00"},
+        {"ts_code": "002045.SZ", "side": "BUY", "status": "FILLED",
+         "filled_qty": 900, "filled_price": 10.07, "fee": 1.0,
+         "created_at": f"{today} 09:30:20", "matched_bar": f"{today} 09:30:20"},
+    ]
+    quotes = {
+        "000888.SZ": {"price": 15.86, "prev_close": 14.42, "source": "fake"},
+        "002045.SZ": {"price": 9.73, "prev_close": 9.55, "source": "fake"},
+    }
+    lg = paper_views.build_ledger(acct, trades_all, [], [], quotes, {}, now=f"{today} 10:30:00")
+    by_code = {r["code"]: r for r in lg["positions"]}
+    assert by_code["000888.SZ"]["day_pnl"] == pytest.approx(647.04)
+    assert by_code["000888.SZ"]["day_pnl_pct"] == pytest.approx(7.30)
+    assert by_code["002045.SZ"]["day_pnl"] == pytest.approx(-306.99)
+    assert by_code["002045.SZ"]["day_pnl_pct"] == pytest.approx(-3.39)
+    assert lg["account"]["day_pnl"] == pytest.approx(round(647.04 - 306.99, 2))
+    # 当日成交流水时间优先展示 matched_bar 成交时刻
+    t_000888 = [t for t in lg["trades"] if t["code"] == "000888.SZ"][0]
+    assert t_000888["time"] == "09:30:00"
+
+    # 2. 纯隔夜 + 隔夜加仓 + 隔夜部分卖出 + 当日清仓
+    acct2 = {
+        "cash": 400000.0,
+        "positions": {
+            "600001.SH": {"qty": 1000, "cost_price": 9.0, "today_bought": 0},       # 纯隔夜
+            "600002.SH": {"qty": 2000, "cost_price": 10.25, "today_bought": 1000},  # 隔夜1000 + 今日加1000@10.5
+            "600003.SH": {"qty": 600, "cost_price": 9.5, "today_bought": 0},        # 隔夜1000 - 今日卖400@10.5
+        },
+    }
+    trades2 = [
+        {"ts_code": "600002.SH", "side": "BUY", "status": "FILLED",
+         "filled_qty": 1000, "filled_price": 10.50, "fee": 1.16,
+         "created_at": f"{today} 10:00:00", "matched_bar": f"{today} 10:00:00"},
+        {"ts_code": "600003.SH", "side": "SELL", "status": "FILLED",
+         "filled_qty": 400, "filled_price": 10.50, "fee": 2.56,
+         "created_at": f"{today} 10:05:00", "matched_bar": f"{today} 10:05:00"},
+        {"ts_code": "600004.SH", "side": "SELL", "status": "FILLED",
+         "filled_qty": 500, "filled_price": 11.00, "fee": 3.36,
+         "created_at": f"{today} 10:10:00", "matched_bar": f"{today} 10:10:00"},
+    ]
+    quotes2 = {
+        "600001.SH": {"price": 10.30, "prev_close": 10.00, "source": "fake"},
+        "600002.SH": {"price": 10.60, "prev_close": 10.00, "source": "fake"},
+        "600003.SH": {"price": 10.20, "prev_close": 10.00, "source": "fake"},
+        "600004.SH": {"price": 11.10, "prev_close": 10.00, "source": "fake"},
+    }
+    lg2 = paper_views.build_ledger(acct2, trades2, [], [], quotes2, {}, now=f"{today} 11:00:00")
+    b2 = {r["code"]: r for r in lg2["positions"]}
+    assert b2["600001.SH"]["day_pnl"] == pytest.approx(300.0)
+    assert b2["600002.SH"]["day_pnl"] == pytest.approx(698.84)
+    assert b2["600003.SH"]["day_pnl"] == pytest.approx(317.44)
+    # 含 600004.SH 清仓当日盈亏 (5500 - 3.36 - 5000 = 496.64)
+    assert lg2["account"]["day_pnl"] == pytest.approx(round(300.0 + 698.84 + 317.44 + 496.64, 2))
+
+
+def test_preopen_order_rests_then_auto_matches_at_open_on_ledger_poll(client_svc, monkeypatch) -> None:
+    """盘前 09:28 限价单不得即时成交；开盘后轮询 /api/ledger 自动按开盘价 open 撮合且 /api/trades 有 t=09:30。"""
+    client, svc = client_svc
+    today = svc.broker._now_str()[:10]
+    svc._session_ok = lambda: False
+    monkeypatch.setattr(
+        PaperOrderService, "quote_for",
+        lambda self, ts_code: {
+            "last": 14.78, "pre_close": 14.42, "open": 14.78,
+            "bids": [{"price": 14.78, "vol": 500}], "asks": [{"price": 14.78, "vol": 500}],
+            "limit_up": 15.86, "limit_down": 12.98,
+            "quote_time": "09:28:40", "fresh": True, "src": "fake",
+        },
+    )
+    placed = _place(client, price=14.90, qty=600, side="buy", code="000888")
+    oid = placed["order"]["paper_order_id"]
+    assert placed["order"]["status"] == "REPORTED"
+    assert placed["order"]["filled_qty"] == 0
+
+    # 将委托创建时间固定在当日 09:28:44 模拟盘前下单
+    from app.plugins.paper import state as paper_state
+    doc = paper_state.read_json(svc.trades_path, {})
+    for r in doc.get("trades") or []:
+        if r.get("paper_order_id") == oid:
+            r["created_at"] = f"{today} 09:28:44"
+    paper_state.atomic_write_json(svc.trades_path, doc, audit_event="test.set_preopen_ts")
+
+    # 切到开盘（09:30+）：现价已跳至 15.05，但当日开盘价为 14.78 <= 限价 14.90 → 应按开盘价 14.78 成交
+    svc._session_ok = lambda: True
+    monkeypatch.setattr(
+        PaperOrderService, "quote_for",
+        lambda self, ts_code: {
+            "last": 15.05, "pre_close": 14.42, "open": 14.78,
+            "bids": [{"price": 15.04, "vol": 500}], "asks": [{"price": 15.05, "vol": 500}],
+            "limit_up": 15.86, "limit_down": 12.98,
+            "quote_time": "09:30:05", "fresh": True, "src": "fake",
+        },
+    )
+    lg = client.get("/api/ledger?mode=paper").json()
+    assert lg["ok"] is True
+    assert len(lg["positions"]) == 1
+    assert lg["positions"][0]["code"] == "000888.SZ"
+    assert lg["positions"][0]["qty"] == 600
+    assert lg["trades"][0]["price"] == pytest.approx(14.78)
+    assert lg["trades"][0]["time"] == "09:30:00"
+
+    tr = client.get("/api/trades/000888.SZ?days=60").json()
+    assert tr["count"] == 1
+    assert tr["points"][0]["t"] == "09:30"
+    assert tr["points"][0]["price"] == pytest.approx(14.78)

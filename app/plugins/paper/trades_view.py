@@ -88,7 +88,9 @@ def build_trades_payload(
         points.append({
             "mode": "paper", "side": side,
             "date": paper_date8(tr, today8),
-            "t": trade_hhmm(tr.get("matched_bar")),
+            "t": (trade_hhmm(tr.get("matched_bar"))
+                  or trade_hhmm(tr.get("closed_at"))
+                  or trade_hhmm(tr.get("created_at"))),
             "price": round(_num(tr.get("filled_price"), 0.0) or 0.0, 3),
             "qty": int(tr.get("filled_qty") or tr.get("qty") or 0),
             "amount": (round(_num(tr.get("filled_amount"), 0.0) or 0.0, 2)

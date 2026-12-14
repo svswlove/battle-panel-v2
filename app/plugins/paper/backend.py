@@ -409,10 +409,25 @@ def register(ctx: Any) -> APIRouter:
             raise _http_error(exc)
         return {"ok": True, "order_id": res.get("order_id"), "status": res.get("status")}
 
+    def _load_trades_safe(svc: Any) -> List[Dict[str, Any]]:
+        try:
+            broker = getattr(svc, "broker", None)
+            if broker is not None and callable(getattr(broker, "load_trades", None)):
+                return broker.load_trades() or []
+            if callable(getattr(svc, "load_trades", None)):
+                return svc.load_trades() or []
+        except Exception:               # noqa: BLE001 - 流水读失败 → 空表
+            pass
+        return []
+
     @router.get("/order/list")
     def order_list(date: Optional[str] = Query(default=None)) -> Dict[str, Any]:
         """当日委托 + 条件单 + 账户摘要 + 指标（旧端 `api_order_list` 同结构）。"""
         svc = ctx.paper
+        if date is None:
+            drive_fn = getattr(svc, "maybe_drive_pending", None)
+            if callable(drive_fn):
+                drive_fn()
         conds = svc.list_conditions()
         acc = svc.account_view()
         codes = {c["code"] for c in conds if isinstance(c, dict)
@@ -501,6 +516,9 @@ def register(ctx: Any) -> APIRouter:
         避免插件自己去做文件 IO。
         """
         svc = ctx.paper
+        drive_fn = getattr(svc, "maybe_drive_pending", None)
+        if callable(drive_fn):
+            drive_fn()
         sim = getattr(ctx, "sim", None)
         if sim is not None and callable(getattr(sim, "is_replay", None)) and sim.is_replay():
             has_acct_fn = getattr(svc, "has_account", None)
@@ -512,6 +530,7 @@ def register(ctx: Any) -> APIRouter:
             raise HTTPException(status_code=404,
                                 detail="纸面账本未生成（尚无纸面成交）")
         acct = svc.account() or {}
+        trades_all = _load_trades_safe(svc)
         positions = acct.get("positions") or {}
         names = _names(ctx)
         quotes = views.quote_records(svc.valuation_quote_map(list(positions.keys())))
@@ -524,7 +543,8 @@ def register(ctx: Any) -> APIRouter:
             except Exception:           # noqa: BLE001 - 单票失败用账本字段兜底
                 pass
             rows_in.append((code, row))
-        return views.build_paper_account(acct, rows_in, quotes, names, now=_now_str(ctx))
+        return views.build_paper_account(
+            acct, rows_in, quotes, names, now=_now_str(ctx), trades_all=trades_all)
 
     @router.get("/ledger")
     def ledger(mode: str = Query(default="paper")) -> Dict[str, Any]:
@@ -540,22 +560,27 @@ def register(ctx: Any) -> APIRouter:
             return {"ok": False, "mode": "live",
                     "error": "paper-only: 实盘账本请在旧 8800 查看"}
         svc = ctx.paper
+        drive_fn = getattr(svc, "maybe_drive_pending", None)
+        if callable(drive_fn):
+            drive_fn()
         acct = svc.account() or {}
-        try:
-            broker = getattr(svc, "broker", None)
-            if broker is not None and callable(getattr(broker, "load_trades", None)):
-                trades_all = broker.load_trades() or []
-            elif callable(getattr(svc, "load_trades", None)):
-                trades_all = svc.load_trades() or []
-            else:
-                trades_all = []
-        except Exception:               # noqa: BLE001 - 流水读失败 → 空表（账本主数据照出）
-            trades_all = []
+        trades_all = _load_trades_safe(svc)
         conditions = svc.list_conditions()
         orders = svc.list_orders()
         positions = acct.get("positions") or {}
         names = _names(ctx)
-        quotes = views.quote_records(svc.valuation_quote_map(list(positions.keys())))
+        today8 = _today8(ctx)
+        sold_today_codes = {
+            str(t.get("ts_code") or "")
+            for t in trades_all
+            if isinstance(t, dict)
+            and str(t.get("status") or "") in ("FILLED", "PARTIAL")
+            and str(t.get("side") or "").upper() == "SELL"
+            and str(t.get("created_at") or "")[:10].replace("-", "") == today8
+            and t.get("ts_code")
+        }
+        quote_codes = list(positions.keys()) + [c for c in sorted(sold_today_codes) if c not in positions]
+        quotes = views.quote_records(svc.valuation_quote_map(quote_codes))
         return views.build_ledger(acct, trades_all, conditions, orders, quotes, names,
                                   frozen_cash=svc.frozen_cash(),
                                   frozen_by_code=_frozen_by_code(svc, list(positions.keys())),

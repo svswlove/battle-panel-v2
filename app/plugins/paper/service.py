@@ -142,6 +142,45 @@ def wanted_codes(svc: Optional[PaperOrderService] = None) -> List[str]:
 # 也方便测试对 `PaperOrderService.quote_for` 直接 monkeypatch。
 
 
+def _enrich_open_price(code: str, q: Dict[str, Any]) -> Dict[str, Any]:
+    """为下单行情补齐当日开盘价 `open`（优先复用已缓存 depth.open_price，零额外网络 RPC）。"""
+    if not isinstance(q, dict) or not q:
+        return q
+    cur = q.get("open")
+    if is_finite(cur) and float(cur) > 0:
+        return q
+    quotes = _BOUND_QUOTES
+    if quotes is None:
+        return q
+    open_px = None
+    try:
+        norm_fn = getattr(quotes, "normalize", None)
+        depth_fn = getattr(quotes, "depth", None)
+        if callable(norm_fn) and callable(depth_fn):
+            glb = norm_fn(code)
+            if glb:
+                rec = depth_fn(glb)
+                cand = getattr(rec, "open_price", None) if rec is not None else None
+                if is_finite(cand) and float(cand) > 0:
+                    open_px = float(cand)
+    except Exception:  # noqa: BLE001 - 开盘价补齐失败不阻断下单行情
+        pass
+    if open_px is None:
+        try:
+            lq_fn = getattr(quotes, "live_quote", None)
+            if callable(lq_fn):
+                lq = lq_fn(code) or {}
+                cand = lq.get("open") if isinstance(lq, dict) else None
+                if is_finite(cand) and float(cand) > 0:
+                    open_px = float(cand)
+        except Exception:  # noqa: BLE001
+            pass
+    if open_px is not None and open_px > 0:
+        q = dict(q)
+        q["open"] = round(open_px, 3)
+    return q
+
+
 def _quote_for(self: PaperOrderService, ts_code: str) -> Dict[str, Any]:
     """下单/估值行情：`feed.order_quote` 优先；feed 不可用 → `quotes.order_quote`；都失败 → `{}`。
 
@@ -160,7 +199,7 @@ def _quote_for(self: PaperOrderService, ts_code: str) -> Dict[str, Any]:
         if feed is not None:
             q = feed.order_quote(code)
             if isinstance(q, dict) and q:
-                return q
+                return _enrich_open_price(code, q)
     except Exception:  # noqa: BLE001 - feed 不可用不影响下单行情降级
         pass
     # 二级：经运行时绑定的 quotes 门面
@@ -168,7 +207,7 @@ def _quote_for(self: PaperOrderService, ts_code: str) -> Dict[str, Any]:
         quotes = _BOUND_QUOTES
         if quotes is not None:
             q = quotes.order_quote(code)
-            return q if isinstance(q, dict) else {}
+            return _enrich_open_price(code, q) if isinstance(q, dict) else {}
     except Exception:  # noqa: BLE001 - 行情源故障 → 空字典（下单一侧按 no_quote 处理）
         pass
     return {}
@@ -407,9 +446,44 @@ def _audit_quiet(self: PaperOrderService, event: str, detail: str) -> None:
         pass
 
 
+def _maybe_drive_pending(self: PaperOrderService, throttle_s: float = 2.0) -> None:
+    """便携版无后台推送进程时的轻量兜底：盘中且存在活跃挂单/条件单时按节流间隔补撮合。"""
+    if not self._session_ok() or _cond_watch_alive():
+        return
+    codes = set()
+    for r in self._trades():
+        if isinstance(r, dict) and str(r.get("status") or "") in ("REPORTED", "PARTIAL") and r.get("ts_code"):
+            codes.add(str(r["ts_code"]))
+    for c in self._load_cond().get("orders") or []:
+        if isinstance(c, dict) and str(c.get("status") or "") == "ACTIVE" and c.get("code"):
+            codes.add(str(c["code"]))
+    if not codes:
+        return
+    now_m = time.monotonic()
+    last_m = float(getattr(self, "_last_drive_mono", 0.0) or 0.0)
+    if throttle_s > 0 and (now_m - last_m) < throttle_s:
+        return
+    self._last_drive_mono = now_m
+    try:
+        qmap = self.quote_map(sorted(codes))
+        if not qmap:
+            return
+        try:
+            self.evaluate(qmap)
+        except Exception as exc:  # noqa: BLE001 - 读接口兜底撮合绝不外抛
+            _audit_quiet(self, "poll.evaluate_error", "%s: %s" % (type(exc).__name__, exc))
+        try:
+            self.match_pending(qmap)
+        except Exception as exc:  # noqa: BLE001
+            _audit_quiet(self, "poll.match_pending_error", "%s: %s" % (type(exc).__name__, exc))
+    except Exception as exc:  # noqa: BLE001
+        _audit_quiet(self, "poll.drive_error", "%s: %s" % (type(exc).__name__, exc))
+
+
 # 挂到 PaperOrderService（模块导入即完成；写在类上等价于实例方法）
 PaperOrderService.quote_for = _quote_for                     # type: ignore[attr-defined]
 PaperOrderService.quote_map = _quote_map                     # type: ignore[attr-defined]
 PaperOrderService.valuation_quote_map = _valuation_quote_map # type: ignore[attr-defined]
 PaperOrderService.on_quotes = _on_quotes                     # type: ignore[attr-defined]
+PaperOrderService.maybe_drive_pending = _maybe_drive_pending # type: ignore[attr-defined]
 

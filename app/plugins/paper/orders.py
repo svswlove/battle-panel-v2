@@ -77,6 +77,28 @@ def _default_session_ok() -> bool:
     return (570 <= hm < 690) or (780 <= hm < 900)
 
 
+def _extract_hms(raw: Any) -> Optional[str]:
+    """从时间串提取 HH:MM:SS（支持 YYYY-MM-DD HH:MM:SS / HH:MM:SS / HH:MM）。"""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if len(s) >= 19 and s[13:14] == ":" and s[16:17] == ":":
+        return s[11:19]
+    if len(s) >= 8 and s[2:3] == ":" and s[5:6] == ":":
+        return s[:8]
+    if len(s) >= 5 and s[2:3] == ":":
+        return s[:5] + ":00"
+    return None
+
+
+def _normalize_match_ts(raw_qt: Any, today_iso: str, floor_hms: str = "09:30:00") -> str:
+    """规范补成交时间戳为 YYYY-MM-DD HH:MM:SS，缺失回退当前时刻且不早于开盘下限。"""
+    hms = _extract_hms(raw_qt) or now_str()[11:19]
+    if floor_hms and hms < floor_hms:
+        hms = floor_hms
+    return f"{today_iso} {hms}"
+
+
 class PaperOrderService(_CondOrdersMixin):
     """手工委托 + 条件单（paper-only）。broker / 行情 / 信号 / 时段全部可注入，零外部依赖。"""
 
@@ -308,7 +330,8 @@ class PaperOrderService(_CondOrdersMixin):
                 raise PaperOrderError(f"价格 {px:.2f} 低于跌停价 {limit_down:.2f}", "invalid")
         else:
             px = _round_tick(last, ts_code)
-        if otype == "limit" and q.get("fresh") is not False:
+        in_session = bool(allow_off_hours or self._session_ok())
+        if otype == "limit" and in_session and q.get("fresh") is not False:
             self._check_price_cage(side_u, px, q, code=ts_code)
 
         warnings: List[str] = []
@@ -333,7 +356,11 @@ class PaperOrderService(_CondOrdersMixin):
                     f"单笔 ¥{amount:,.0f} 超过纸面总资产 {int(SINGLE_ORDER_CAP_RATIO * 100)}%"
                     f"（¥{total_asset * SINGLE_ORDER_CAP_RATIO:,.0f}），手工单已放行")
 
-            fill_px = self._resolve_fill(side_u, px, q, market=(otype == "market"), allow_stale=allow_off_hours)
+            fill_px = (
+                self._resolve_fill(side_u, px, q, market=(otype == "market"), allow_stale=allow_off_hours)
+                if in_session
+                else None
+            )
             bar = None
             if fill_px is not None:
                 vol_hand = 0
@@ -365,6 +392,8 @@ class PaperOrderService(_CondOrdersMixin):
                 sim = rec.get("simulation") or {}
                 if sim.get("partial"):
                     warnings.append(f"部分成交 {rec.get('filled_qty')} 股（当分钟流动性不足，纸面模拟）")
+            elif not in_session:
+                warnings.append(f"已挂单：当前非连续竞价时段，开盘后按开盘价/盘口规则撮合（限价 {px:.2f}），期间可随时撤单")
             else:
                 warnings.append(f"已挂单：买一/卖一真正打到 {px:.2f} 才成交，期间可随时撤单")
             return {"order": rec, "warnings": warnings, "account": self._account_view()}
@@ -446,12 +475,45 @@ class PaperOrderService(_CondOrdersMixin):
         self._sync_freeze(self.broker.get_trade(oid) or {"paper_order_id": oid, "status": "CANCELLED"})
         return {"order_id": oid, "status": "CANCELLED"}
 
+    def _resolve_preopen_fill(self, rec: Dict[str, Any], side_u: str, limit_px: float,
+                              quote: Dict[str, Any], today8: str) -> Tuple[Optional[float], Optional[str]]:
+        """当日盘前（< 09:30:00）未成交挂单在开盘后按当日开盘价撮合。"""
+        if int(rec.get("filled_qty") or 0) > 0:
+            return None, None
+        created = str(rec.get("created_at") or "")
+        if created[:10].replace("-", "") != today8:
+            return None, None
+        created_hms = _extract_hms(created)
+        if not created_hms or created_hms >= "09:30:00":
+            return None, None
+        open_px = _f(quote.get("open"))
+        if not open_px or open_px <= 0:
+            return None, None
+        qt_hms = _extract_hms(quote.get("quote_time"))
+        if quote.get("fresh") is False and not (qt_hms and "09:25:00" <= qt_hms < "15:00:00"):
+            return None, None
+        if side_u == "BUY" and "asks" in quote and (quote.get("asks") or []) == [] and quote.get("bids"):
+            return None, None
+        if side_u == "SELL" and "bids" in quote and (quote.get("bids") or []) == [] and quote.get("asks"):
+            return None, None
+        is_mkt = str(rec.get("order_type") or "").lower() == "market"
+        matched = is_mkt or (
+            open_px <= limit_px + 1e-9 if side_u == "BUY" else open_px >= limit_px - 1e-9
+        )
+        if not matched:
+            return None, None
+        today_iso = f"{today8[:4]}-{today8[4:6]}-{today8[6:8]}"
+        bar_hms = "09:25:00" if created_hms < "09:25:00" else "09:30:00"
+        return open_px, f"{today_iso} {bar_hms}"
+
     def match_pending(self, quotes: Dict[str, Dict[str, Any]],
                       only_sources: Tuple[str, ...] = ("manual", "conditional")) -> List[Dict[str, Any]]:
-        """挂单补成交：非交易时段不撮合；交易时段内按 quote.fresh 与最新价走 reconcile_fill。"""
+        """挂单补成交：非交易时段不撮合；交易时段内盘前挂单先按开盘价撮合，其余按盘口走 reconcile_fill。"""
         if not self._session_ok():
             return []
         self._maybe_expire_stale()
+        today8 = _today8()
+        today_iso = f"{today8[:4]}-{today8[4:6]}-{today8[6:8]}"
         filled = []
         for r in self._trades():
             if not isinstance(r, dict):
@@ -463,21 +525,28 @@ class PaperOrderService(_CondOrdersMixin):
                 continue
             code = str(r.get("ts_code") or "")
             q = quotes.get(code) or {}
-            last = _f(q.get("last"))
             lp = _f(r.get("limit_price")) or 0.0
-            if not last or last <= 0 or lp <= 0:
+            if lp <= 0:
                 continue
             side = str(r.get("side") or "").upper()
-            if str(r.get("order_type") or "") == "market":
-                px = self._resolve_fill(side, lp, q, market=True)
-            else:
-                px = self._resolve_fill(side, lp, q)
+            px, bar_ts = self._resolve_preopen_fill(r, side, lp, q, today8)
+            note = "open_auction_match"
             if px is None:
-                continue
+                last = _f(q.get("last"))
+                if not last or last <= 0:
+                    continue
+                if str(r.get("order_type") or "") == "market":
+                    px = self._resolve_fill(side, lp, q, market=True)
+                else:
+                    px = self._resolve_fill(side, lp, q)
+                if px is None:
+                    continue
+                bar_ts = _normalize_match_ts(q.get("quote_time"), today_iso, floor_hms="09:30:00")
+                note = "manual_match"
             try:
                 res = self.broker.reconcile_fill(
                     r.get("paper_order_id"), filled_price=_round_tick(px, code),
-                    matched_bar_ts=q.get("quote_time"), note="manual_match")
+                    matched_bar_ts=bar_ts, note=note)
                 if res.get("changed"):
                     self._sync_freeze(self.broker.get_trade(r.get("paper_order_id")) or r)
                     filled.append(res)
