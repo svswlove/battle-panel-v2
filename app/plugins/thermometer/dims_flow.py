@@ -305,6 +305,98 @@ def position_block(index: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], Lis
 DRAGON_RE = "hithink_%s_dragon.json"
 #: 主力资金历史序列文件名（`build_index_flow_series.py` 的产物，落在 data/panel/）
 FLOW_SERIES_FILE = "index_flow_series_880008.json"
+#: 全市场两融历史序列文件名（`tools/market_temp/margin_market_daily.py` 的产物，落在 data/panel_v2/thermometer/）
+MARGIN_SERIES_FILE = "margin_market_series.json"
+#: 东财免费龙虎榜日汇总序列文件名（`tools/market_temp/dragon_market_daily.py` 的产物，落在 data/panel_v2/thermometer/）
+DRAGON_SERIES_FILE = "dragon_market_series.json"
+
+
+def parse_panic_series(doc, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
+    """把 `panic_breadth.json` 解析后的 dict 规整为 `{rows, reason}`（纯函数，不碰 IO）。
+
+    专供资金维度「量能比」独立计算全交易日 250 日分位（不受恐慌广度「上涨日置空 q_amount」限制）。
+    回放态自动按 `<= W_daily` 切片，零未来行泄露。
+    """
+    if not isinstance(doc, dict):
+        return {"rows": [], "reason": "panic_breadth 顶层不是对象"}
+    cutoff = _resolve_cutoff8(max_date8)
+    rows: List[Dict[str, Any]] = []
+    for r in (doc.get("series") or []):
+        if not isinstance(r, dict) or not r.get("date"):
+            continue
+        d8 = str(r["date"]).replace("-", "")[:8]
+        if len(d8) != 8 or not d8.isdigit():
+            continue
+        if cutoff is not None and (not cutoff or d8 > cutoff):
+            continue
+        ar = _f(r.get("amount_ratio"))
+        amt = _f(r.get("amount"))
+        med = _f(r.get("median_pct"))
+        if ar is None and amt is None and med is None:
+            continue
+        rows.append({
+            "date": d8,
+            "amount": amt,
+            "amount_ratio": ar,
+            "median_pct": med,
+        })
+    rows.sort(key=lambda x: x["date"])
+    return {"rows": rows, "reason": "" if rows else "panic_breadth 序列为空"}
+
+
+def parse_margin_series(doc, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
+    """把全市场两融序列 JSON 规整为 `{rows, meta, reason}`（纯函数，不碰 IO）。
+
+    数据源：`eltdx F10 market_margin_summary`（沪+深+北全市场汇总），交易所 T+1 晨间披露。
+    回放态自动按 `<= W_daily` 切片，零未来行泄露。
+    """
+    if not isinstance(doc, dict):
+        return {"rows": [], "meta": {}, "reason": "两融序列顶层不是对象"}
+    cutoff = _resolve_cutoff8(max_date8)
+    rows: List[Dict[str, Any]] = []
+    for r in (doc.get("series") or []):
+        if not isinstance(r, dict) or not r.get("date"):
+            continue
+        d8 = str(r["date"]).replace("-", "")[:8]
+        if len(d8) != 8 or not d8.isdigit():
+            continue
+        if cutoff is not None and (not cutoff or d8 > cutoff):
+            continue
+        rz_net = _f(r.get("rz_net_yi"))
+        rz_chg = _f(r.get("rz_chg_pct"))
+        net_pct = _f(r.get("rz_net_pct_amt"))
+        if rz_net is None and rz_chg is None and net_pct is None:
+            continue
+        rows.append({
+            "date": d8,
+            "rz_bal_yi": _f(r.get("rz_bal_yi")),
+            "rq_bal_yi": _f(r.get("rq_bal_yi")),
+            "rzrq_bal_yi": _f(r.get("rzrq_bal_yi")),
+            "rz_buy_yi": _f(r.get("rz_buy_yi")),
+            "rz_net_yi": rz_net,
+            "rz_chg_pct": rz_chg,
+            "amount_yi": _f(r.get("amount_yi")),
+            "rz_net_pct_amt": net_pct,
+            "rz_buy_pct_amt": _f(r.get("rz_buy_pct_amt")),
+        })
+    rows.sort(key=lambda x: x["date"])
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    return {"rows": rows, "meta": meta, "reason": "" if rows else "两融序列为空"}
+
+
+def load_margin_series(path, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
+    """读全市场两融日序列（`tools/market_temp/margin_market_daily.py` 的产物，只读）。"""
+    if path is None or not getattr(path, "is_file", lambda: False)():
+        return {
+            "rows": [],
+            "meta": {},
+            "reason": "两融序列文件不存在（先跑 tools/market_temp/margin_market_daily.py）",
+        }
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"rows": [], "meta": {}, "reason": "两融序列读取失败：%s" % exc}
+    return parse_margin_series(doc, max_date8=max_date8)
 
 
 def parse_index_flow_series(doc, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
@@ -403,4 +495,53 @@ def load_dragon_series(cache_dir, *, max_date8: Optional[str] = None) -> Dict[st
         })
     rows.sort(key=lambda x: x["date"])
     return {"rows": rows, "reason": "" if rows else "%s 下无 hithink_*_dragon.json" % cache_dir}
+
+
+def parse_dragon_series(doc, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
+    """把东财龙虎榜日汇总序列 JSON 规整为 `{rows, meta, reason}`（纯函数，不碰 IO）。
+
+    回放态自动按 `<= W_daily` 切片，零未来行泄露；与 hithink 龙虎榜严格分源，绝不混窗。
+    """
+    if not isinstance(doc, dict):
+        return {"rows": [], "meta": {}, "reason": "龙虎榜序列顶层不是对象"}
+    cutoff = _resolve_cutoff8(max_date8)
+    rows: List[Dict[str, Any]] = []
+    for r in (doc.get("series") or []):
+        if not isinstance(r, dict) or not r.get("date"):
+            continue
+        d8 = str(r["date"]).replace("-", "")[:8]
+        if len(d8) != 8 or not d8.isdigit():
+            continue
+        if cutoff is not None and (not cutoff or d8 > cutoff):
+            continue
+        net_sum = _f(r.get("net_sum"))
+        if net_sum is None:
+            net_yi = _f(r.get("net_yi"))
+            net_sum = None if net_yi is None else net_yi * 1e8
+        if net_sum is None:
+            continue
+        rows.append({
+            "date": d8,
+            "net_sum": float(net_sum),
+            "n": int(r["n"]) if r.get("n") is not None else None,
+            "n_net": int(r["n_net"]) if r.get("n_net") is not None else None,
+        })
+    rows.sort(key=lambda x: x["date"])
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    return {"rows": rows, "meta": meta, "reason": "" if rows else "龙虎榜日汇总序列为空"}
+
+
+def load_dragon_series_file(path, *, max_date8: Optional[str] = None) -> Dict[str, Any]:
+    """读东财免费龙虎榜日汇总序列（`tools/market_temp/dragon_market_daily.py` 的产物，只读）。"""
+    if path is None or not getattr(path, "is_file", lambda: False)():
+        return {
+            "rows": [],
+            "meta": {},
+            "reason": "龙虎榜日汇总序列不存在（先跑 tools/market_temp/dragon_market_daily.py）",
+        }
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"rows": [], "meta": {}, "reason": "龙虎榜日汇总读取失败：%s" % exc}
+    return parse_dragon_series(doc, max_date8=max_date8)
 

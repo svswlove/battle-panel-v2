@@ -102,6 +102,16 @@ def _standalone_manual_scripts() -> dict[str, dict[str, Any]]:
             "timeout_s": 240,
             "must_exist": str(ROOT / "tools" / "selection_engine.py"),
         },
+        "thermometer_refresh": {
+            "python": sys.executable,
+            "args": [
+                str(ROOT / "tools" / "market_temp" / "refresh_thermometer_snapshots.py"),
+                "--data-dir", str(paths.DATA_DIR),
+            ],
+            "cwd": str(ROOT),
+            "timeout_s": 120,
+            "must_exist": str(ROOT / "tools" / "market_temp" / "refresh_thermometer_snapshots.py"),
+        },
     }
 
 

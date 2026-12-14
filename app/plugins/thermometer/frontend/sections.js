@@ -3,7 +3,7 @@
 import {
   HERO_ZONES, PANIC_WINDOW, PCT_MIN_SAMPLE, BREAK_FALLBACK,
   num, pctRank, decide, bandOf, heroZoneOf, buildGaugeGeometry,
-  buildDimRulerModel, buildPrevComparisonModel, fmt, fmtPct, fmtAmt, fmtDelta, md,
+  buildDimRulerModel, buildPrevComparisonModel, fmt, fmtPct, fmtAmt, fmtDelta, fmtSignedPct, md,
   normDate8, resolveLiveState, el, sec, svgEl,
 } from './helpers.js';
 import {
@@ -140,6 +140,7 @@ export function renderDimBentoCard(dim, opts) {
     lbl.append(el('span', null, it.label));
     if (it.baseText) lbl.append(el('em', 'thm-ruler-tag', it.baseText));
     if (it.isLowHot) lbl.append(el('em', 'thm-ruler-tag is-inv', '反向'));
+    if (it.isTMinus1) lbl.append(el('em', 'thm-ruler-tag is-t1', 'T-1'));
     if (it.isStale) lbl.append(el('em', 'thm-ruler-tag is-stale', '参考'));
 
     const track = el('div', 'thm-ruler-track' + (it.heatPct === null ? ' is-empty' : ''));
@@ -191,6 +192,8 @@ export function renderDimBentoCard(dim, opts) {
       it.prevRawText ? '前日 ' + it.prevRawText + (it.prevPctText ? '（分位 ' + it.prevPctText + '）' : '') : '',
       it.isLowHot ? '方向：低值偏热（标尺已反向为热度）' : '',
       it.mainNetYi !== null && it.mainNetYi !== undefined ? '净额 ' + fmt(it.mainNetYi, 2) + ' 亿' : '',
+      it.rzNetPctAmt !== null && it.rzNetPctAmt !== undefined ? '占成交 ' + fmtSignedPct(it.rzNetPctAmt, 2) : '',
+      it.rzBalYi !== null && it.rzBalYi !== undefined ? '融资余额 ' + fmt(it.rzBalYi, 1) + ' 亿' : '',
       it.asof ? '数据日 ' + it.asof : '',
       it.why || '',
     ].filter(Boolean).join(' · ');
@@ -202,7 +205,7 @@ export function renderDimBentoCard(dim, opts) {
   return card;
 }
 
-function buildHeroStage({ today, prev, hist, emotion, panic, pdates, panicFresh, panicStale, panicErr, score, scorePct, panicVal, amt, amtPrev, live }) {
+function buildHeroStage({ today, prev, hist, emotion, panic, pdates, panicFresh, panicStale, panicErr, score, scorePct, panicVal, amt, amtPrev, live, dims }) {
   const lv = live || resolveLiveState(emotion, today);
   const stage = el('div', 'thm-hero-stage');
   const prevCmp = buildPrevComparisonModel({ prev, hist, pdates, amtPrev });
@@ -382,7 +385,11 @@ function buildHeroStage({ today, prev, hist, emotion, panic, pdates, panicFresh,
     el('span', null, panicFresh && panic.volume ? ('量能 ' + fmt(panic.volume.ratio, 2) + '×') : ''));
   const volTrack = el('div', 'thm-mini-track');
   const volFill = el('div', 'thm-mini-fill');
-  const volQ = panicFresh && panic.volume ? num(panic.volume.percentile) : null;
+  const dimAmt = dims && Array.isArray(dims.dims)
+    ? ((dims.dims.find((x) => x.key === 'capital') || {}).items || []).find((x) => x.key === 'amount') : null;
+  const volQ = panicFresh
+    ? (panic && panic.volume && num(panic.volume.percentile) !== null
+      ? num(panic.volume.percentile) : (dimAmt && num(dimAmt.percentile) !== null ? num(dimAmt.percentile) * 100 : null)) : null;
   volFill.style.width = volQ === null ? '0%' : Math.max(0, Math.min(100, volQ)) + '%';
   volFill.style.background = volQ === null ? 'transparent' : 'var(--accent)';
   volTrack.append(volFill);
@@ -449,7 +456,7 @@ export function renderThermometer({ root, bar, stamp, hint, d, calm }) {
 
   // ① Hero 弧形温度计 + 操作姿态 + 伴随 KPI Bento + 昨涨停溢价条带
   root.append(buildHeroStage({
-    today, prev, hist, emotion, panic, pdates, panicFresh, panicStale, panicErr, score, scorePct, panicVal, amt, amtPrev, live,
+    today, prev, hist, emotion, panic, pdates, panicFresh, panicStale, panicErr, score, scorePct, panicVal, amt, amtPrev, live, dims,
   }));
   root.append(renderPremiumStrip({ emotion, today, live }));
 

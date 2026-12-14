@@ -777,3 +777,96 @@ test('静态源码红线：零裸 hex / rgb / rgba，前端文件均 <= 600 行'
     assert.equal(buildPrevComparisonModel({}).score, null);
   });
 });
+
+test('JSDOM：两融净买 T-1 徽标/前日对比条渲染 + 上涨日两市成交额卡片分位回退 dims', async () => {
+  const payload = makeSamplePayloads();
+  payload.panic.volume.percentile = null;
+  payload.dims.dims[2].items[0] = {
+    key: 'amount', label: '量能（成交额/昨日）', raw: 0.87, unit: '×',
+    direction: 'high_hot', percentile: 0.098, oriented: 0.098, base: 250, used: true, why: '',
+  };
+  payload.dims.dims[2].items[3] = {
+    key: 'margin_net', label: '两融净买（全市场融资净买入）', raw: -90.04, unit: '亿',
+    direction: 'high_hot', percentile: 0.218, oriented: 0.218, base: 250, used: true, why: '',
+    t_minus_1: true, rz_net_pct_amt: -0.53, rz_bal_yi: 21969.8, asof: '20261211',
+    prev_raw: 87.25, prev_percentile: 0.796,
+  };
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const host = dom.window.document.getElementById('host');
+    const ctx = {
+      api: {
+        async get(url) {
+          if (url.startsWith('/api/p/emotion/payload')) return payload.emotion;
+          if (url === '/api/panic') return payload.panic;
+          if (url === '/meta') return payload.meta;
+          if (url.startsWith('/dims')) return payload.dims;
+          throw new Error('unexpected url: ' + url);
+        },
+      },
+    };
+    await thmMod.cards[0].mount(host, ctx);
+    const mgRow = host.querySelector('.thm-ruler-row[data-item-key="margin_net"]');
+    assert.ok(mgRow, '应渲染 margin_net 行');
+    assert.equal(mgRow.querySelector('.thm-ruler-lbl span').textContent, '两融净买');
+    assert.equal(mgRow.querySelector('.thm-ruler-tag.is-t1').textContent, 'T-1');
+    assert.ok(mgRow.title.includes('占成交 -0.53%'), 'tooltip 应含占成交: ' + mgRow.title);
+    assert.ok(mgRow.title.includes('融资余额 21969.8 亿'), 'tooltip 应含融资余额: ' + mgRow.title);
+    assert.ok(mgRow.querySelector('.thm-ruler-prev-track .thm-ruler-prev-fill'), '带 prev_raw/prev_percentile 时应渲染前日对比条');
+    const amtKpiText = host.querySelectorAll('.thm-k .thm-k-d')[2].textContent;
+    assert.ok(amtKpiText.includes('250日分位 9.8%'), '上涨日 panic.volume.percentile=null 应回退 dims.amount 分位: ' + amtKpiText);
+    await thmMod.cards[0].unmount();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
+test('轻快照指纹与缺数据引导模型：健康态返回 null，缺失轻快照或短样本正确提示', async () => {
+  const { snapshotSignature, buildGuideModel } = await import('../../frontend.js');
+  const fullMeta = {
+    refresh_script: 'thermometer_refresh',
+    snapshots: {
+      files: {
+        index_880008: { exists: true, mtime: 1001 },
+        margin_market: { exists: true, mtime: 1002 },
+        dragon_market: { exists: true, mtime: 1003 },
+      },
+      missing: [],
+      missing_count: 0,
+    },
+  };
+  assert.equal(snapshotSignature(fullMeta), 'index_880008:1:1001|margin_market:1:1002|dragon_market:1:1003');
+  assert.equal(buildGuideModel(fullMeta, { sentiment_rows: 260 }, { date: '2026-12-14' }), null);
+
+  const missMeta = {
+    refresh_script: 'thermometer_refresh',
+    snapshots: {
+      files: {
+        index_880008: { exists: true, mtime: 1001 },
+        margin_market: { exists: false, mtime: null },
+        dragon_market: { exists: false, mtime: null },
+      },
+      missing: [
+        { key: 'margin_market', label: '两融净买' },
+        { key: 'dragon_market', label: '龙虎榜汇总' },
+      ],
+      missing_count: 2,
+    },
+  };
+  const g1 = buildGuideModel(missMeta, { sentiment_rows: 260 }, { date: '2026-12-14' });
+  assert.ok(g1 && g1.canSync && g1.title === '轻快照待补齐');
+  assert.ok(g1.message.includes('两融净买、龙虎榜汇总'));
+
+  const g2 = buildGuideModel(fullMeta, { sentiment_rows: 12 }, { date: '2026-12-14' });
+  assert.ok(g2 && g2.shortHistory && g2.title === '历史样本不足');
+  assert.ok(g2.message.includes('/setup'));
+});

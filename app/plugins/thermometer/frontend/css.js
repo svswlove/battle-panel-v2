@@ -31,6 +31,14 @@ export const CSS = [
   '.thm-btn:hover{border-color:var(--accent);background-color:color-mix(in srgb,var(--accent) 22%,transparent)}',
   '.thm-btn:focus-visible{outline:none;box-shadow:var(--focus-ring)}',
   '.thm-btn:active{transform:scale(.97)}',
+  '.thm-btn:disabled{opacity:.58;cursor:not-allowed;transform:none}',
+  '.thm-btn.is-ghost{border-color:var(--line);background-color:var(--card2);color:var(--fg)}',
+  '.thm-btn.is-ghost:hover:not(:disabled){border-color:color-mix(in srgb,var(--accent) 52%,var(--line));background-color:var(--card3)}',
+  '.thm-guide-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;'
+    + 'border-radius:var(--radius-md);background-color:var(--warn-bg);'
+    + 'border:1px solid color-mix(in srgb,var(--warn) 38%,var(--line));font-size:0.72rem;color:var(--fg)}',
+  '.thm-guide-text{display:flex;align-items:center;gap:6px;flex:1 1 280px;line-height:1.45;color:var(--fg)}',
+  '.thm-guide-text b{color:var(--warn-ink,var(--warn));font-weight:700}',
 
   // ---------------- Hero 舞台：弧形玻璃温度计 + 右侧 Bento ----------------
   '.thm-hero-stage{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1.15fr);gap:12px;align-items:stretch}',
@@ -197,6 +205,7 @@ export const CSS = [
     + 'background-color:var(--card3);color:var(--dim);font-variant-numeric:tabular-nums}',
   '.thm-ruler-tag.is-inv{color:var(--accent-ink,var(--accent));background-color:var(--accent-bg)}',
   '.thm-ruler-tag.is-stale{color:var(--warn-ink,var(--warn));background-color:var(--warn-bg)}',
+  '.thm-ruler-tag.is-t1{color:var(--accent-ink,var(--accent));background-color:var(--accent-bg)}',
   '.thm-ruler-tracks{display:flex;flex-direction:column;gap:3px;min-width:0}',
   '.thm-ruler-track{position:relative;height:8px;border-radius:var(--radius-pill);background-color:var(--card3);overflow:visible}',
   '.thm-ruler-track.is-empty{background-color:transparent;border:1px dashed var(--line)}',

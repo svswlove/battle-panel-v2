@@ -91,6 +91,7 @@ SENTIMENT_PY = ROOT / "tools" / "data_sources" / "build_sentiment.py"
 PANIC_PY = ROOT / "tools" / "data_sources" / "build_panic_breadth.py"
 HCL_PY = ROOT / "tools" / "data_sources" / "build_hcl.py"
 INDEX_880008_PY = ROOT / "tools" / "market_temp" / "index_880008_daily.py"
+THERMO_SNAP_PY = ROOT / "tools" / "market_temp" / "refresh_thermometer_snapshots.py"
 SIX_PY = ROOT / "tools" / "review" / "review_six_build.py"
 DAXIAO_PY = ROOT / "tools" / "daxiao" / "jzz_build.py"
 MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
@@ -121,7 +122,7 @@ STEP_TITLE = {
     "sentiment": "涨停池 + 情绪 + 两市成交额",
     "panic": "恐慌广度（panic_breadth.json）",
     "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
-    "index880008": "全 A 880008 日线序列（thermometer/index_880008_series.json）",
+    "index880008": "温度计轻快照（880008 日线 + 全市场两融 + 龙虎榜序列）",
     "score": "个股 v6 六维正交实战打分 + DNA R3（公开版 stock_score_engine.py，缺 numpy/pandas 回退轻量版）",
     "selection": "盘后选股快照（社区公开替代公式 selection_engine.py）",
     "etf_snapshot": "ETF 日度快照（etf_snapshot_latest.json）",
@@ -144,6 +145,7 @@ SKIP_ALIAS = {
     "panic": "panic", "panic_breadth": "panic",
     "hcl": "hcl", "hcl_latest": "hcl",
     "index880008": "index880008", "880008": "index880008", "all_a": "index880008",
+    "thermometer": "index880008", "margin": "index880008", "dragon": "index880008",
     "score": "score", "scores": "score",
     "selection": "selection", "sel": "selection",
     "etf_snapshot": "etf_snapshot", "etf": "etf_snapshot",
@@ -265,7 +267,7 @@ def _ro_query(db: Path, sql: str, params: Sequence[Any] = ()) -> Optional[Any]:
     """只读打开（mode=ro）：绝不因为「看一眼」就建出 -wal 或空库。"""
     if not db.is_file():
         return None
-    uri = f"file:{db.as_posix()}?mode=ro"
+    uri = f"{db.resolve().as_uri()}?mode=ro"
     try:
         con = sqlite3.connect(uri, uri=True, timeout=2.0)
         try:
@@ -472,10 +474,15 @@ def _panic_needs_backfill(panel_dir: Path) -> bool:
         return True
 
 
+def _resolve_ws_dir(data_dir: Path) -> Path:
+    env_ws = os.environ.get("PANEL_V2_WS")
+    return Path(env_ws).expanduser().resolve() if env_ws else data_dir.parent
+
+
 def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: Path,
              caliber_note: Optional[str], board_src: str = "eltdx",
              key_file: Optional[str] = None, with_daxiao_full: bool = False) -> List[str]:
-    ws_dir = data_dir.parent
+    ws_dir = _resolve_ws_dir(data_dir)
     if step == "stock_names":
         return [py, str(STOCK_NAMES_PY), "--data-dir", str(data_dir)]
     if step == "boards":
@@ -502,6 +509,8 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
     if step == "hcl":
         return [py, str(HCL_PY), "--data-dir", str(data_dir)] + (["--date", date] if date else [])
     if step == "index880008":
+        if THERMO_SNAP_PY.is_file():
+            return [py, str(THERMO_SNAP_PY), "--data-dir", str(data_dir)]
         return [
             py, str(INDEX_880008_PY),
             "--data-dir", str(data_dir),
@@ -550,7 +559,7 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
 
 def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: Path) -> List[Path]:
     d8 = _date8(date) if date else "YYYYMMDD"
-    ws_dir = data_dir.parent
+    ws_dir = _resolve_ws_dir(data_dir)
     if step == "stock_names":
         return [data_dir / "stock_names.json"]
     if step == "boards":
@@ -578,7 +587,12 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
     if step == "hcl":
         return [data_dir / "hcl_latest.json"]
     if step == "index880008":
-        return [data_dir / "panel_v2" / "thermometer" / "index_880008_series.json"]
+        thm_dir = data_dir / "panel_v2" / "thermometer"
+        return [
+            thm_dir / "index_880008_series.json",
+            thm_dir / "margin_market_series.json",
+            thm_dir / "dragon_market_series.json",
+        ]
     if step == "daxiao":
         return [data_dir / "panel_v2" / "daxiao" / "daxiao_latest.json"]
     if step == "mainline":

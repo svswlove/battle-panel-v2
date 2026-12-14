@@ -910,6 +910,54 @@
         "series"
       ]
     },
+    "thermometer_margin": {
+      "key": "thermometer_margin",
+      "label": "温度计 · 全市场两融日序列（T-1）",
+      "path": "data/panel_v2/thermometer/margin_market_series.json",
+      "whitelist_group": "direct",
+      "tier": "normal",
+      "owner": "thermometer",
+      "producer": {
+        "chain_step": "margin_market",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.last",
+        "check_by": "链组 C（交易所 T+1 披露，允许滞后 1 交易日）",
+        "deadline_hhmm": "17:00",
+        "max_lag_trading_days": 1
+      },
+      "required_keys": [
+        "meta",
+        "series"
+      ]
+    },
+    "thermometer_dragon": {
+      "key": "thermometer_dragon",
+      "label": "温度计 · 全市场龙虎榜日汇总（东财免Key）",
+      "path": "data/panel_v2/thermometer/dragon_market_series.json",
+      "whitelist_group": "direct",
+      "tier": "normal",
+      "owner": "thermometer",
+      "producer": {
+        "chain_step": "dragon_market",
+        "cadence": "daily"
+      },
+      "depends_on": [],
+      "freshness_rule": {
+        "mode": "field",
+        "date_field": "meta.last",
+        "check_by": "链组 C / 便携版日更",
+        "deadline_hhmm": "17:30",
+        "max_lag_trading_days": 0
+      },
+      "required_keys": [
+        "meta",
+        "series"
+      ]
+    },
     "ths_board": {
       "key": "ths_board",
       "label": "THS 板块池（周更）",

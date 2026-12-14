@@ -637,31 +637,96 @@ def write_full_demo_extras(
     """补齐其余 19 插件零 500 / 零 503 所需的演示产物（全部明确标注 DEMO）。"""
     d8 = _date8(date)
     asof = f"{date} 15:00:00"
-    cal60 = _trade_calendar(date, 60)
+    cal310 = _trade_calendar(date, 310)
+    cal260 = cal310[-260:]
 
-    # 1. all_a_latest.json + thermometer/index_880008_series.json
-    a_series = []
+    # 1. all_a_latest.json (60d) + thermometer/index_880008_series.json (310d，支持满 250 日位置分位)
+    a_series_all = []
     val = 1000.0
-    for d in cal60:
+    for d in cal310:
         prev = val
         val = round(val * (1.0 + rng.uniform(-0.012, 0.014)), 2)
-        a_series.append({
+        hi = round(val * (1.0 + rng.uniform(0.002, 0.012)), 2)
+        a_series_all.append({
             "date": d,
             "close": val,
+            "high": hi,
             "pct": round((val / prev - 1.0) * 100.0, 2),
             "ma10": round(val * 0.992, 2),
             "ma20": round(val * 0.985, 2),
             "amount": 1.45e12,
         })
+    a_series = a_series_all[-60:]
     _jwrite(panel_dir / "all_a_latest.json", {
         "_comment": DEMO_TAG, "demo": True, "code": "880008", "name": "全A等权(DEMO)",
         "date": date, "close": a_series[-1]["close"], "pct": a_series[-1]["pct"],
         "ma10": a_series[-1]["ma10"], "ma20": a_series[-1]["ma20"], "ma60": round(a_series[0]["close"], 2),
         "state": "多", "series": a_series, "source": "demo_seed", "generated_at": asof,
     })
-    _jwrite(data_dir / "panel_v2" / "thermometer" / "index_880008_series.json", {
-        "meta": {"merged_last": d8, "demo": True, "note": DEMO_TAG},
-        "series": [{"date": _date8(x["date"]), "close": x["close"]} for x in a_series],
+    thm_dir = data_dir / "panel_v2" / "thermometer"
+    _jwrite(thm_dir / "index_880008_series.json", {
+        "meta": {"merged_last": d8, "rows": len(a_series_all), "demo": True, "note": DEMO_TAG},
+        "series": [{"date": _date8(x["date"]), "close": x["close"], "high": x["high"]} for x in a_series_all],
+    })
+
+    # 1b. thermometer/margin_market_series.json (260d，末日取 T-1 模拟交易所次日晨间披露)
+    mg_cal = cal310[-261:-1]
+    mg_series = []
+    rz_bal = 18500.0
+    for d in mg_cal:
+        rz_net = round(rng.uniform(-120.0, 140.0), 4)
+        prev_bal = rz_bal
+        rz_bal = round(max(12000.0, rz_bal + rz_net), 4)
+        amt_yi = round(14500.0 + rng.uniform(-2200.0, 2800.0), 2)
+        mg_series.append({
+            "date": _date8(d),
+            "rz_bal_yi": rz_bal,
+            "rq_bal_yi": round(110.0 + rng.uniform(-10.0, 12.0), 4),
+            "rzrq_bal_yi": round(rz_bal + 110.0, 4),
+            "rz_buy_yi": round(amt_yi * rng.uniform(0.075, 0.105), 4),
+            "rz_net_yi": rz_net,
+            "rz_chg_pct": round(rz_net / prev_bal * 100.0, 4),
+            "amount_yi": amt_yi,
+            "rz_net_pct_amt": round(rz_net / amt_yi * 100.0, 4),
+            "rz_buy_pct_amt": round(rng.uniform(7.5, 10.5), 4),
+        })
+    _jwrite(thm_dir / "margin_market_series.json", {
+        "meta": {
+            "source": "demo:seed_demo（全市场两融 T-1 演示序列）",
+            "rows": len(mg_series),
+            "first": mg_series[0]["date"],
+            "last": mg_series[-1]["date"],
+            "demo": True,
+            "note": DEMO_TAG,
+        },
+        "series": mg_series,
+    })
+
+    # 1c. thermometer/dragon_market_series.json (260d，全市场龙虎榜日汇总演示序列)
+    dg_series = []
+    for d in cal260:
+        net_yi = round(rng.uniform(-18.0, 36.0), 4)
+        n_stk = rng.randint(45, 85)
+        dg_series.append({
+            "date": _date8(d),
+            "net_sum": round(net_yi * 1e8, 2),
+            "net_yi": net_yi,
+            "buy_yi": round(abs(net_yi) + rng.uniform(45.0, 95.0), 4),
+            "sell_yi": round(rng.uniform(40.0, 85.0), 4),
+            "n": n_stk,
+            "n_net": n_stk,
+            "source": "demo:seed_demo",
+        })
+    _jwrite(thm_dir / "dragon_market_series.json", {
+        "meta": {
+            "source": "demo:seed_demo（全市场龙虎榜日汇总演示序列）",
+            "rows": len(dg_series),
+            "first": dg_series[0]["date"],
+            "last": dg_series[-1]["date"],
+            "demo": True,
+            "note": DEMO_TAG,
+        },
+        "series": dg_series,
     })
 
     # 2. hcl_latest.json（在 data/ 根目录）
@@ -1066,7 +1131,7 @@ def write_review_md(ws: Path, date: str, items: List[Dict[str, Any]],
     body = f"""# 日复盘 {date}（DEMO 演示样例）
 
 > **{DEMO_TAG}**。这份文件只是给面板「复盘」页撑个骨架，**不含任何真实行情结论**，
-> 数字全部来自 `tools/seed_demo.py` 造的合成数据。正式复盘请按仓库 docs/ 的结构说明自己写。
+> 数字全部来自 `tools/seed_demo.py` 造的合成数据。正式复盘请直接点击面板「选股 / 复盘」页顶部的「✨ AI 复盘 / 提示词」按钮（一键直出或复制最新提示词与契约，唯一契约源：`app/examples/agent_skills/battle-panel/references/daily-review.md`）。
 
 ## 一、温度区（演示读数）
 

@@ -206,7 +206,7 @@ export function buildGaugeGeometry(score) {
 const DIM_ITEM_SHORT = {
   up_ratio: '上涨占比', zt_total: '涨停家数', dt_total: '跌停家数', median_pct: '全A中位',
   height: '最高板', lb2plus: '连板数', promotion: '晋级率', burst: '炸板率',
-  amount: '量能比', main_ratio: '主力资金', dragon: '龙虎榜', northbound: '北向资金',
+  amount: '量能比', main_ratio: '主力资金', dragon: '龙虎榜', margin_net: '两融净买', northbound: '北向资金',
   dev20: 'MA20偏离', dev60: 'MA60偏离', gap250: '距250日高',
 };
 const DIM_ITEM_DIGITS = { zt_total: 0, dt_total: 0, height: 0, lb2plus: 0 };
@@ -311,11 +311,16 @@ export function buildPrevComparisonModel(opts) {
 
 function computePrevRulerItem(it, ctx) {
   const { prev, prevDate, hPrev, panicPrevRows, prevPanicRow, flowPrevRows, prevFlowRow, dragonSeries } = ctx;
-  if (!it || !prev) return null;
+  if (!it) return null;
   let prevRawText = null;
   let prevPct01 = null;
-
-  if (it.key === 'up_ratio') {
+  if (num(it.prev_raw) !== null && num(it.prev_percentile) !== null) {
+    const dg = DIM_ITEM_DIGITS[it.key];
+    prevRawText = fmt(num(it.prev_raw), dg === undefined ? 2 : dg) + (it.unit || '');
+    prevPct01 = num(it.prev_percentile);
+  } else if (!prev) {
+    return null;
+  } else if (it.key === 'up_ratio') {
     const ratioOf = (r) => {
       if (!r) return null;
       const u = num(r.up_cnt);
@@ -441,6 +446,7 @@ export function buildDimRulerModel(dim, opts) {
       baseText,
       isLowHot: it.direction === 'low_hot',
       isStale: Boolean(it.stale),
+      isTMinus1: Boolean(it.t_minus_1),
       used: Boolean(it.used),
       why: it.why || '',
       colorVar: tone.colorVar,
@@ -449,6 +455,8 @@ export function buildDimRulerModel(dim, opts) {
       source: it.source || '',
       asof: it.asof || '',
       mainNetYi: it.main_net_yi,
+      rzNetPctAmt: num(it.rz_net_pct_amt),
+      rzBalYi: num(it.rz_bal_yi),
       prevRawText: prevMeta ? prevMeta.prevRawText : null,
       prevPct01: prevMeta ? prevMeta.prevPct01 : null,
       prevPctText: prevMeta ? prevMeta.prevPctText : null,

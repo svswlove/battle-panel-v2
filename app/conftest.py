@@ -53,11 +53,12 @@ os.environ["PANEL_V2_OUT_DIR"] = str(_TEST_OUT_DIR)
 os.environ["PANEL_V2_PAPER_DIR"] = str(_TEST_PAPER_DIR)
 
 if _HAS_PROD_DATA:
-    _src_880008 = _ORIG_OUT_DIR / "thermometer" / "index_880008_series.json"
-    if _src_880008.is_file():
-        _dst_880008 = _TEST_OUT_DIR / "thermometer" / "index_880008_series.json"
-        _dst_880008.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(_src_880008, _dst_880008)
+    for _thm_fn in ("index_880008_series.json", "margin_market_series.json", "dragon_market_series.json"):
+        _src_thm = _ORIG_OUT_DIR / "thermometer" / _thm_fn
+        if _src_thm.is_file():
+            _dst_thm = _TEST_OUT_DIR / "thermometer" / _thm_fn
+            _dst_thm.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(_src_thm, _dst_thm)
 
 if "app.core.paths" in sys.modules:
     _paths_mod = sys.modules["app.core.paths"]

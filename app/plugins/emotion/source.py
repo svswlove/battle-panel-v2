@@ -681,7 +681,7 @@ def _compute_or_load_kline_history(
 ) -> Optional[Dict[str, Any]]:
     """计算（或命中缓存读取）基于 `kline` 的收盘历史每日指标包。"""
     req_days = int(history_days) if history_days and history_days > 0 else 60
-    need_days = max(req_days + 60, 125)
+    need_days = max(req_days + 60, 260)
     db_sig = None if in_replay else _db_file_sig(conn)
 
     # 实盘态先用 <0.3ms 极速探针校验内存/磁盘缓存（命中直接跳过全量日历与 kline 查询）
@@ -1539,6 +1539,56 @@ def build_payload(
             "revision_note": engine.CALIBER_REVISION_NOTE,
         },
     }
+
+
+def load_daily_history(
+    conn,
+    *,
+    min_days: int = 260,
+    ctx: Any = None,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """返回 emotion v2.0 沪深非 ST kline 现算收盘日序列（升序），供下游只读复核/分位计算。
+
+    无 kline 表或无有效日线时返回 `([], "none")`，由调用方决定是否回退旧 `sentiment` 表。
+    回放态自动按 `daily_watermark` 截断且不读写任何实时缓存。
+    """
+    tables = _existing_tables(conn)
+    if "kline" not in tables:
+        return [], "none"
+    in_replay, wm8 = _sim_watermark()
+    names_map, names_sig, eligible_names, eligible_codes = _load_stock_names_bundle(ctx)
+    hist_pkg = _compute_or_load_kline_history(
+        conn,
+        history_days=max(int(min_days) - 60, 200),
+        ctx=ctx,
+        tables=tables,
+        names_map=names_map,
+        names_sig=names_sig,
+        eligible_names=eligible_names,
+        eligible_codes=eligible_codes,
+        in_replay=in_replay,
+        wm8=wm8,
+    )
+    days = (hist_pkg or {}).get("days") or []
+    if not days:
+        return [], "none"
+    out: List[Dict[str, Any]] = []
+    for d in days:
+        all_zt = (d.get("promotions_detail") or {}).get("all_zt") or {}
+        promo_rate = all_zt.get("rate")
+        out.append({
+            "trade_date": str(d.get("trade_date") or ""),
+            "up_cnt": d.get("up_cnt"),
+            "down_cnt": d.get("down_cnt"),
+            "zt_total": d.get("zt_total"),
+            "dt_total": d.get("dt_total"),
+            "zt_ever": d.get("zt_ever"),
+            "height": d.get("height"),
+            "lb2plus": d.get("lb2plus"),
+            "promotion_2b": None if promo_rate is None else round(float(promo_rate) * 100.0, 4),
+            "promotion_base": all_zt.get("base"),
+        })
+    return out, "emotion_v2"
 
 
 def clear_cache() -> None:

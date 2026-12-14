@@ -38,7 +38,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Query
 
 from app.core import paths
-from app.core.contract import get_sim_context, is_replay
+from app.core.contract import get_hook, get_sim_context, is_replay
 
 # 兄弟模块加载（与 emotion / concept 同款三级兜底）：生产时 core 用 spec_from_file_location
 # 加载 backend，本模块没有父包；pytest 里走 app.plugins.thermometer 包导入。
@@ -142,8 +142,20 @@ def _index_flow(ctx: Any = None) -> Dict[str, Any]:
     return doc
 #: 断点的展示文案（图例与竖线标注共用）
 CALIBER_BREAK_LABEL = "此前三项口径 / 此后四项含量能"
-#: 位置序列文件名（880008 全A指数日线，由 tools/index_880008_daily.py 写入）
+#: 位置序列文件名（880008 全A指数日线，由 tools/market_temp/index_880008_daily.py 写入）
 INDEX_FILE = "index_880008_series.json"
+#: 全市场两融序列文件名（由 tools/market_temp/margin_market_daily.py 写入）
+MARGIN_FILE = "margin_market_series.json"
+#: 东财免费龙虎榜日汇总序列文件名（由 tools/market_temp/dragon_market_daily.py 写入）
+DRAGON_FILE = "dragon_market_series.json"
+#: 温度计轻快照白名单刷新脚本名（供 POST /api/shell/run-script 触发，本插件保持纯只读）
+REFRESH_SCRIPT_KEY = "thermometer_refresh"
+#: 轻快照三件套定义（key, 文件名, 展示名）
+SNAPSHOT_FILES = (
+    ("index_880008", INDEX_FILE, "880008 日线"),
+    ("margin_market", MARGIN_FILE, "两融净买"),
+    ("dragon_market", DRAGON_FILE, "龙虎榜汇总"),
+)
 #: 主力资金历史序列的 panel 白名单名（core `paths.READABLE_PANEL` 登记 + manifest `data.panel` 声明）；
 #: 文件名本体只在 `dims.FLOW_SERIES_FILE` 定义一次，报错文案引用它。
 FLOW_SERIES_NAME = "index_flow_series_880008"
@@ -234,6 +246,32 @@ def _degraded(reason: str) -> Dict[str, Any]:
     }
 
 
+def _snapshot_status(data_dir: Any) -> Dict[str, Any]:
+    """纯只读 os.stat 检查温度计三份轻快照是否存在及最新 mtime。"""
+    base = Path(data_dir) if data_dir is not None else None
+    files: Dict[str, Any] = {}
+    missing: list = []
+    for key, filename, label in SNAPSHOT_FILES:
+        exists = False
+        mtime = None
+        if base is not None:
+            p = base / filename
+            try:
+                if p.is_file() and p.stat().st_size > 0:
+                    exists = True
+                    mtime = int(p.stat().st_mtime)
+            except OSError:
+                exists = False
+        files[key] = {"exists": exists, "mtime": mtime, "file": filename, "label": label}
+        if not exists:
+            missing.append({"key": key, "file": filename, "label": label})
+    return {
+        "files": files,
+        "missing": missing,
+        "missing_count": len(missing),
+    }
+
+
 def register(ctx) -> APIRouter:
     global _DEFAULT_CTX
     _DEFAULT_CTX = ctx
@@ -241,14 +279,21 @@ def register(ctx) -> APIRouter:
 
     @router.get("/meta")
     def meta() -> Dict[str, Any]:
-        """口径元信息：断点日期、序列库行数与三项/四项计数。只读白名单文件。"""
+        """口径元信息：断点日期、序列库行数、三项/四项计数与轻快照状态。只读白名单文件。"""
         in_replay, wm8 = _sim_watermark(ctx)
+        snaps = _snapshot_status(getattr(ctx, "data_dir", None))
         try:
             doc = ctx.panel_json("panic_breadth")
         except (PermissionError, FileNotFoundError) as exc:
-            return _degraded("%s: %s" % (type(exc).__name__, exc))
+            out = _degraded("%s: %s" % (type(exc).__name__, exc))
+            out["refresh_script"] = REFRESH_SCRIPT_KEY
+            out["snapshots"] = snaps
+            return out
         if not isinstance(doc, dict):
-            return _degraded("panic_breadth.json 结构不符（顶层不是对象）")
+            out = _degraded("panic_breadth.json 结构不符（顶层不是对象）")
+            out["refresh_script"] = REFRESH_SCRIPT_KEY
+            out["snapshots"] = snaps
+            return out
         if in_replay:
             raw_series = doc.get("series") or []
             sliced = [
@@ -258,7 +303,10 @@ def register(ctx) -> APIRouter:
                 and str(r.get("date") or "").replace("-", "")[:8] <= wm8
             ]
             doc = dict(doc, series=sliced)
-        return caliber(doc)
+        out = caliber(doc)
+        out["refresh_script"] = REFRESH_SCRIPT_KEY
+        out["snapshots"] = snaps
+        return out
 
     @router.get("/dims")
     def dims(promo_rate: Optional[float] = Query(None, ge=0.0, le=1.0, description="emotion 今日涨停连板率（比例，0.20 = 20% 基准）"),
@@ -277,19 +325,45 @@ def register(ctx) -> APIRouter:
         `index_flow_series_880008`）都是只读文件，插件不连行情源。
         """
         in_replay, wm8 = _sim_watermark(ctx)
+        rows: list = []
+        row_source = "sentiment"
+        emo_hook = get_hook("emotion.daily_history")
+        if callable(emo_hook):
+            try:
+                got = emo_hook(min_days=260)
+                if isinstance(got, tuple) and len(got) == 2 and got[0]:
+                    rows, row_source = list(got[0]), str(got[1] or "emotion_v2")
+            except Exception:  # noqa: BLE001 - 钩子异常回退 sentiment
+                rows, row_source = [], "sentiment"
+
         conn = ctx.db_read("track_pool.db")
         try:
-            rows = _dims.load_sentiment(conn)
             if not rows:
-                return {"ok": False, "reason": "track_pool.db::sentiment 里没有 ts='close' 行",
+                rows = _dims.load_sentiment(conn)
+                row_source = "sentiment"
+            if not rows:
+                return {"ok": False, "reason": "track_pool.db 里既无 emotion v2.0 日线也无 sentiment ts='close' 行",
                         "dims": [], "missing": []}
-            # 三个只读序列：龙虎榜（hithink 缓存）+ 位置（880008）+ 主力资金（L2 历史序列）；两融已移出
+            # 只读序列：龙虎榜（hithink 缓存 + 东财免费日汇总回退）+ 位置（880008）+ 两融（全市场汇总）+ 恐慌广度量能序列 + 主力资金（L2）
             if in_replay:
                 dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME, max_date8=wm8)
+                dragon_series = _dims.load_dragon_series_file(Path(ctx.data_dir) / DRAGON_FILE, max_date8=wm8)
                 index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE, max_date8=wm8)
+                margin_series = _dims.load_margin_series(Path(ctx.data_dir) / MARGIN_FILE, max_date8=wm8)
             else:
                 dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME)
+                dragon_series = _dims.load_dragon_series_file(Path(ctx.data_dir) / DRAGON_FILE)
                 index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE)
+                margin_series = _dims.load_margin_series(Path(ctx.data_dir) / MARGIN_FILE)
+            try:
+                raw_panic = ctx.panel_json("panic_breadth")
+                panic_series = (
+                    _dims.parse_panic_series(raw_panic, max_date8=wm8)
+                    if in_replay
+                    else _dims.parse_panic_series(raw_panic)
+                )
+            except (FileNotFoundError, PermissionError, ValueError) as exc:
+                panic_series = {"rows": [], "reason": "%s: %s" % (type(exc).__name__, exc)}
             # 主力资金：优先读 panel 白名单里的 L2 历史序列（507 条 → 250 日分位）；读不到才退回一次实时请求（回放态禁用）
             try:
                 raw_flow = ctx.panel_json(FLOW_SERIES_NAME)
@@ -315,6 +389,10 @@ def register(ctx) -> APIRouter:
                 flow_series=flow_series,
                 index_flow=index_flow,
                 dragon=dragon,
+                row_source=row_source,
+                panic_series=panic_series,
+                margin_series=margin_series,
+                dragon_series=dragon_series,
             )
         finally:
             conn.close()

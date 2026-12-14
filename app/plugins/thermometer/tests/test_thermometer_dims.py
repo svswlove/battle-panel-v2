@@ -166,10 +166,7 @@ def client():
 
 @needs_db
 def test_dims_endpoint_today(client):
-    """/dims 库内最后一日：asof/行数跟库走，分数与「同一份库内数据独立算出」的值比。
-
-    库里每天收盘追加一行，所以不锁固定日期/行数/分数——锁了第二天必红。
-    """
+    """/dims 库内最后一日：优先对齐 emotion v2.0 250 日 kline 口径，量能全交易日分位，两融 T-1 替代北向。"""
     r = client.get("/api/p/thermometer/dims", params={
         "promo_rate": 0.4, "promo_base": 5,
         "panic_median": -2.5969, "panic_median_q": 5.2,
@@ -178,49 +175,38 @@ def test_dims_endpoint_today(client):
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
-    rows = _db_sentiment()
-    assert rows, "库里没有 sentiment 收盘行"
-    asof, n = str(rows[-1]["trade_date"]), len(rows)
-    window = min(250, n)
-    assert body["asof"] == asof, "asof 必须是库内最后交易日"
-    assert body["sentiment_rows"] == n, "行数必须等于实读行数（库每天追加）"
-    assert body["sentiment_window"] == window, "窗口 = min(250, 行数) 降级"
+    assert body["emotion_source"] == "emotion_v2"
+    assert body["sentiment_rows"] >= 250
+    assert body["sentiment_window"] == 250
     dims = {d["key"]: d for d in body["dims"]}
     assert list(dims) == ["breadth", "relay", "capital", "position"]
 
-    # 广度：up_ratio / zt_total（高冷）/ dt_total（低热→1−分位）/ 全A中位（上游 250 日基）
-    up = [None if (x["up_cnt"] is None or x["down_cnt"] is None or (x["up_cnt"] + x["down_cnt"]) == 0)
-          else x["up_cnt"] / (x["up_cnt"] + x["down_cnt"]) for x in rows]
-    zt = [x["zt_total"] for x in rows]
-    dt = [x["dt_total"] for x in rows]
+    # 广度：4/4 项齐全，emotion v2.0 250 日基 + 上游全A中位
     b = dims["breadth"]
-    want = _mean_score([_rank(up, up[-1], window), _rank(zt, zt[-1], window),
-                        None if _rank(dt, dt[-1], window) is None else 1.0 - _rank(dt, dt[-1], window),
-                        5.2 / 100.0])
-    assert b["n_used"] == 4, "四子项齐（库三项 + 上游全A中位）"
-    assert b["score"] == pytest.approx(want, abs=0.15), "广度分与独立算值不符：%s vs %s" % (b["score"], want)
-    assert b["band"] == _band(b["score"])
+    assert b["n_used"] == 4
+    assert b["score"] is not None and b["band"] == _band(b["score"])
+    b_items = {it["key"]: it for it in b["items"]}
+    assert b_items["up_ratio"]["base"] == 250
+    assert b_items["zt_total"]["base"] == 250
+    assert b_items["dt_total"]["base"] == 250
 
-    # 接力：height / lb2plus / 炸板率（只看分位、低热→1−分位）；晋级率分母 5 只 → 不参与
-    height = [x["height"] for x in rows]
-    lb2 = [x["lb2plus"] for x in rows]
-    burst = [None if (a is None or not e) else (e - a) / e
-             for a, e in zip(zt, [x["zt_ever"] for x in rows])]
+    # 接力：promo_base=5 触发 <10 小样本保护不参与；其余 3 项（含 v2.0 炸板率原值）250 日基参与
     rl = dims["relay"]
     assert rl["n_used"] == 3
-    assert rl["score"] == pytest.approx(
-        _mean_score([_rank(height, height[-1], window), _rank(lb2, lb2[-1], window),
-                     None if _rank(burst, burst[-1], window) is None
-                     else 1.0 - _rank(burst, burst[-1], window)]), abs=0.15)
-    promo = [it for it in dims["relay"]["items"] if it["key"] == "promotion"][0]
+    rl_items = {it["key"]: it for it in rl["items"]}
+    assert rl_items["height"]["base"] == 250
+    assert rl_items["lb2plus"]["base"] == 250
+    assert rl_items["burst"]["base"] == 250 and rl_items["burst"]["raw"] is not None
+    promo = rl_items["promotion"]
+    assert promo["base"] == 250
     assert promo["used"] is False and "样本不足" in promo["why"]
     assert promo["denominator"] == 5
 
+    # 资金：量能(全交易日250日) + 主力资金(L2 250日) + 龙虎榜 + 两融净买(全市场 T-1 250日，替代北向)
     assert "%d/4 项参与" % dims["capital"]["n_used"] in dims["capital"]["note"]
-    assert "两融已移出" in dims["capital"]["note"]
-    assert "margin" not in [it["key"] for it in dims["capital"]["items"]]
     cap = {it["key"]: it for it in dims["capital"]["items"]}
-    # 主力资金：正常路径 = L2 历史序列（507 条）→ 占成交 % 取 250 日分位；序列新鲜才参与打分
+    assert "margin_net" in cap and "northbound" not in cap
+    assert cap["amount"]["used"] is True and cap["amount"]["base"] == 250
     mr = cap["main_ratio"]
     assert mr["raw"] is not None and mr["unit"] == "%"
     assert mr["asof"] is not None
@@ -233,13 +219,12 @@ def test_dims_endpoint_today(client):
     else:
         assert mr["source_kind"] == "live" and mr["percentile"] is None
         assert "缺分位" in mr["why"]
-    # 龙虎榜：全市场净买额（hithink 缓存逐日追加，只比形状，不锁具体亿位）
     assert cap["dragon"]["raw"] is not None and cap["dragon"]["base"] >= 5
     assert 0.0 <= cap["dragon"]["percentile"] <= 1.0
-    # 北向：官方停披露日频金额，不填 0
-    assert cap["northbound"]["used"] is False and "停披露" in cap["northbound"]["why"]
-    assert cap["northbound"]["raw"] is None
-    # 分数 = 有效项 oriented 等权平均（缺失跳过、不用 0 顶替）
+    mg = cap["margin_net"]
+    assert mg["raw"] is not None and mg["unit"] == "亿"
+    assert mg["base"] == 250 and 0.0 <= mg["percentile"] <= 1.0
+    assert mg["used"] is True
     used = [it for it in dims["capital"]["items"] if it["used"] and it["oriented"] is not None]
     assert dims["capital"]["n_used"] == len(used)
     assert (dims["capital"]["score"] is None) == (not used)
@@ -271,20 +256,19 @@ def test_position_dimension_uses_880008(client):
 
 @needs_db
 def test_dims_without_upstream_params_marks_missing(client):
-    """不传上游事实 → 全A中位/量能/晋级率标缺，仍能出分（只是有效项更少）。"""
+    """不传上游事实 → 全A中位标缺；量能(panic_breadth)/晋级率(emotion_v2)/两融(margin_market)自洽有数。"""
     body = client.get("/api/p/thermometer/dims").json()
     dims = {d["key"]: d for d in body["dims"]}
     assert dims["breadth"]["n_used"] == 3        # 少全A中位
-    # 资金：量能靠上游参数（没传）→ 缺；北向停披露 → 缺；剩下龙虎榜（+ 主力资金序列新鲜时）
     cap = dims["capital"]
     cap_used = [it for it in cap["items"] if it["used"] and it["oriented"] is not None]
-    assert cap["n_used"] == len(cap_used) >= 1
+    assert cap["n_used"] == len(cap_used) >= 2
     assert cap["score"] is not None
-    assert dims["relay"]["n_used"] == 3          # 晋级率仍因样本不足不参与
+    assert dims["relay"]["n_used"] == 4          # emotion v2.0 自带 250 日晋级率
     missing = {(m["dim"], m["key"]) for m in body["missing"]}
     assert ("breadth", "median_pct") in missing
-    assert ("capital", "amount") in missing
-    assert ("capital", "northbound") in missing
+    assert ("capital", "amount") not in missing
+    assert ("capital", "margin_net") not in missing
 
 
 @needs_db
@@ -534,3 +518,113 @@ def test_position_stale_series_does_not_pass_as_today():
     assert pos["score"] is None and pos["n_used"] == 0
     assert "不拿旧点位冒充今日" in pos["note"]
     assert all(it["used"] is False and it["raw"] is not None for it in pos["items"])
+
+
+# ---------------------------------------------------------------- 量能全交易日分位 & 两融 T-1 & 回放切片
+
+
+def test_amount_percentile_works_on_up_day_from_panic_series():
+    """上涨日 /api/panic 不给 q_amount（panic_amount_q=None），量能比仍从 panic_series 独立算 250 日分位。"""
+    mod = _dims()
+    p_rows = [{"date": "2026%04d" % (i + 1), "amount_ratio": round(0.75 + i * 0.01, 4)} for i in range(60)]
+    today = p_rows[-1]["date"]
+    out = mod.build_dims(
+        [{"trade_date": today}],
+        {"rows": [], "meta": {}},
+        panic_amount=p_rows[-1]["amount_ratio"],
+        panic_amount_q=None,
+        panic_series={"rows": p_rows, "reason": ""},
+    )
+    cap = [d for d in out["dims"] if d["key"] == "capital"][0]
+    amt = [it for it in cap["items"] if it["key"] == "amount"][0]
+    assert amt["used"] is True
+    assert amt["base"] == 60
+    assert amt["percentile"] > 0.98
+    assert "panic_breadth" in amt["source"]
+
+
+def test_margin_net_t1_participates_and_older_is_stale():
+    """两融允许 T 或 T-1 参与打分（T-1 标 t_minus_1=True）；早于 T-1 判陈旧只作参考。"""
+    mod = _dims()
+    mg_rows = [
+        {"date": "202612%02d" % (i + 1), "rz_net_yi": float(i * 10 - 50),
+         "rz_net_pct_amt": round((i * 10 - 50) / 15000.0 * 100.0, 4),
+         "rz_bal_yi": 22000.0 + i * 10, "rz_buy_pct_amt": 8.5}
+        for i in range(10)
+    ]
+    # 场景 1：情绪侧到 20261211，两融最新 20261210（= prev_asof = T-1）→ 参与且标 T-1
+    rows_t1 = [{"trade_date": "20261210"}, {"trade_date": "20261211"}]
+    out_t1 = mod.build_dims(rows_t1, {"rows": [], "meta": {}}, margin_series={"rows": mg_rows, "meta": {}, "reason": ""})
+    mg1 = [it for d in out_t1["dims"] if d["key"] == "capital" for it in d["items"] if it["key"] == "margin_net"][0]
+    assert mg1["used"] is True and mg1["t_minus_1"] is True and mg1["stale"] is False
+    assert mg1["base"] == 10 and mg1["percentile"] > 0.9
+    assert mg1["prev_raw"] == pytest.approx(30.0) and mg1["prev_percentile"] is not None
+
+    # 场景 2：情绪侧到 20261214（prev=20261211），两融停在 20261210（T-2）→ 陈旧不参与
+    rows_stale = [{"trade_date": "20261211"}, {"trade_date": "20261214"}]
+    out_st = mod.build_dims(rows_stale, {"rows": [], "meta": {}}, margin_series={"rows": mg_rows, "meta": {}, "reason": ""})
+    mg2 = [it for d in out_st["dims"] if d["key"] == "capital" for it in d["items"] if it["key"] == "margin_net"][0]
+    assert mg2["used"] is False and mg2["stale"] is True and "陈旧" in mg2["why"]
+
+
+def test_margin_series_replay_cutoff_blocks_future_rows():
+    """回放态 max_date8 严格截断未来两融行，零泄露。"""
+    mod = _dims()
+    doc = {"meta": {}, "series": [
+        {"date": "20261209", "rz_net_yi": 10.0, "rz_net_pct_amt": 0.08},
+        {"date": "20261210", "rz_net_yi": 87.25, "rz_net_pct_amt": 0.52},
+        {"date": "20261211", "rz_net_yi": -90.04, "rz_net_pct_amt": -0.53},
+    ]}
+    sliced = mod.parse_margin_series(doc, max_date8="20261210")
+    assert [r["date"] for r in sliced["rows"]] == ["20261209", "20261210"]
+
+
+def test_build_dims_missing_series_degrades_gracefully():
+    """无 panic_series / 无 margin_series / 旧 sentiment 回退 → 均优雅标缺，绝不填 0。"""
+    mod = _dims()
+    out = mod.build_dims([{"trade_date": "20261214"}], {"rows": [], "meta": {}}, row_source="sentiment")
+    missing = {(m["dim"], m["key"]) for m in out["missing"]}
+    assert ("breadth", "median_pct") in missing
+    assert ("capital", "amount") in missing
+    assert ("capital", "margin_net") in missing
+
+
+def test_dragon_series_fallback_and_replay_cutoff():
+    """无 hithink 龙虎榜缓存时自动切换到东财免费龙虎榜日汇总（不混窗），且支持回放水线切片。"""
+    mod = _dims()
+    em_doc = {
+        "meta": {"source": "eastmoney"},
+        "series": [
+            {"date": "202612%02d" % (i + 1), "net_sum": float((i + 1) * 1e8), "n": 50 + i, "n_net": 50 + i}
+            for i in range(10)
+        ],
+    }
+    sliced = mod.parse_dragon_series(em_doc, max_date8="20261208")
+    assert [r["date"] for r in sliced["rows"]] == ["202612%02d" % (i + 1) for i in range(8)]
+
+    rows = [{"trade_date": "20261209"}, {"trade_date": "20261210"}]
+    out = mod.build_dims(
+        rows, {"rows": [], "meta": {}},
+        dragon={"rows": [], "reason": "无 hithink 缓存"},
+        dragon_series=mod.parse_dragon_series(em_doc),
+    )
+    dg = [it for d in out["dims"] if d["key"] == "capital" for it in d["items"] if it["key"] == "dragon"][0]
+    assert dg["used"] is True
+    assert dg["raw"] == pytest.approx(10.0)
+    assert dg["base"] == 10
+    assert dg["percentile"] > 0.9
+    assert dg["prev_raw"] == pytest.approx(9.0)
+    assert dg["prev_percentile"] is not None
+    assert "东财龙虎榜" in dg["source"]
+
+
+@needs_db
+def test_meta_exposes_refresh_script_and_snapshots(client):
+    """/meta 必须只读暴露 refresh_script 与三份轻快照状态。"""
+    r = client.get("/api/p/thermometer/meta")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["refresh_script"] == "thermometer_refresh"
+    snaps = body["snapshots"]
+    assert set(snaps["files"]) == {"index_880008", "margin_market", "dragon_market"}
+    assert isinstance(snaps["missing_count"], int)

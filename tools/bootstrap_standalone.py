@@ -371,13 +371,19 @@ def bootstrap_enrich(
         ):
             actions.append("etf_snapshot")
 
-    if not (pdir / "thermometer" / "index_880008_series.json").is_file():
+    thm_dir = ddir / "panel_v2" / "thermometer"
+    thm_files = (
+        "index_880008_series.json",
+        "margin_market_series.json",
+        "dragon_market_series.json",
+    )
+    if any(not (thm_dir / fn).is_file() or (thm_dir / fn).stat().st_size <= 0 for fn in thm_files):
         if _run_tool_subprocess(
-            "tools/market_temp/index_880008_daily.py",
-            ["--data-dir", str(ddir)],
-            ws_dir=ws, data_dir=ddir, timeout_s=60.0, log=log,
+            "tools/market_temp/refresh_thermometer_snapshots.py",
+            ["--data-dir", str(ddir), "--only-missing"],
+            ws_dir=ws, data_dir=ddir, timeout_s=120.0, log=log,
         ):
-            actions.append("index_880008")
+            actions.append("thermometer_snapshots")
 
     if not (pdir / "daxiao_latest.json").is_file():
         if _run_tool_subprocess(

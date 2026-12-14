@@ -54,6 +54,17 @@ def register(ctx) -> APIRouter:
         finally:
             conn.close()
 
+    def _daily_history(min_days: int = 260) -> Any:
+        conn = ctx.db_read("track_pool.db")
+        try:
+            return source.load_daily_history(conn, min_days=min_days, ctx=ctx)
+        finally:
+            conn.close()
+
+    reg_hook = getattr(ctx, "register_hook", None)
+    if callable(reg_hook):
+        reg_hook("emotion.daily_history", _daily_history)
+
     @router.get("/meta")
     def meta() -> Dict[str, Any]:
         """轻量口径/健康：数据日、实时态、溢价、晋级明细与口径元信息。"""
