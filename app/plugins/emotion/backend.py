@@ -1,23 +1,18 @@
 # -*- coding: utf-8 -*-
-"""emotion 插件后端：情绪连续打分（0–100）。
+"""emotion 插件后端：情绪连续打分 v2.0（沪深非 ST 现算 + 3C 涨停连板率 + 4A 盘中实时）。
 
 ## 分工
 
 | 事 | 谁做 | 位置 |
 |---|---|---|
-| 六因子口径 + 滚动分位 + 档位 | `engine.py`（纯函数，零 IO） | 本插件 |
-| 取数（sentiment 收盘行 / 涨停池晋级率复算） | `source.py`（只读） | 本插件 |
+| 沪深非 ST 日线/盘中现算 + 除权 + 溢价 | `calc.py`（纯函数，零 IO） | 本插件 |
+| 六因子口径 + 到达进度曲线 + 滚动分位 | `engine.py`（纯函数，零 IO） | 本插件 |
+| 主键取数 + 本地缓存 + LiveQuoteHub 叠加 | `source.py`（只读 + `ctx.cache_*`） | 本插件 |
 | HTTP | **本模块**：`/payload`（一次拿全）与 `/meta`（轻量健康/口径） | 本插件 |
-| 展示 | `frontend.js` | 本插件 |
 
-**为什么算在插件里、不做「外部脚本产 JSON + 插件只托管」**（valuation / score 的模式）：
-那两个插件的产物体量大（232KB HTML / 3.6MB 榜单）、生成要联网几十秒；本插件的输入是
-58 行收盘数据 + 50 个小 JSON，纯本地、毫秒级，现场算比「先跑脚本再刷新」更少一步操作，
-也避免了「产物过期但页面不知道」。拆卸仍然只是删本目录 + 删 `shell.js` NAV 一行：
-core 一行不动（`app/core/main.py`、`app/core/paths.py` 里不含 emotion 字样）。
-
-**只读**：`ctx.db_read("track_pool.db")`（core 只读白名单，`PRAGMA query_only=ON`），
-`xiaoshi_cache` 与 `data/panel` 只读文件。本插件不写任何数据源，`manifest.data.write` 为空。
+**只读边界**：`ctx.db_read("track_pool.db")`（core 只读白名单，`PRAGMA query_only=ON`），
+`ctx.json_read("stock_names")`，`ctx.quotes.live_snapshot()`，插件自留缓存走 `ctx.cache_read/write`
+（回放态自动隔离）。本插件不写任何生产数据源，`manifest.data.write` 为空。
 """
 from __future__ import annotations
 
@@ -44,7 +39,9 @@ except ImportError:                         # pragma: no cover - core 按文件�
         _spec.loader.exec_module(source)
 
 #: 缺数据时的提示（唯一补数据方式）
-REFRESH_HINT = "检查 data/track_pool.db::sentiment 是否有 ts='close' 行；晋级率需要 xiaoshi_cache 涨停池"
+REFRESH_HINT = (
+    "检查 data/track_pool.db::kline 日线与 data/stock_names.json（或旧库 sentiment ts='close' 行）是否已就位"
+)
 
 
 def register(ctx) -> APIRouter:
@@ -53,22 +50,31 @@ def register(ctx) -> APIRouter:
     def _payload(history_days: int) -> Dict[str, Any]:
         conn = ctx.db_read("track_pool.db")
         try:
-            return source.build_payload(conn, history_days=history_days)
+            return source.build_payload(conn, history_days=history_days, ctx=ctx)
         finally:
             conn.close()
 
     @router.get("/meta")
     def meta() -> Dict[str, Any]:
-        """轻量口径/健康：数据日、样本数、因子可用性。前端首屏也可以只打这一个。"""
+        """轻量口径/健康：数据日、实时态、溢价、晋级明细与口径元信息。"""
         payload = _payload(0)
+        today = payload.get("today") or {}
         return {
             "ok": True,
             "asof": payload.get("asof"),
             "n_trade_dates": payload.get("n_trade_dates"),
             "window": payload.get("window"),
-            "score": (payload.get("today") or {}).get("score"),
-            "band": (payload.get("today") or {}).get("band"),
-            "stage": (payload.get("today") or {}).get("stage"),
+            "is_live": payload.get("is_live"),
+            "live_phase": payload.get("live_phase"),
+            "live_time": payload.get("live_time"),
+            "live_progress": payload.get("live_progress"),
+            "live_early": payload.get("live_early"),
+            "score": today.get("score"),
+            "band": today.get("band"),
+            "stage": today.get("stage"),
+            "premium": payload.get("premium"),
+            "preopen_premium": payload.get("preopen_premium"),
+            "promotions_detail": today.get("promotions_detail"),
             "promotion": payload.get("promotion"),
             "checks": payload.get("checks"),
             "caliber": payload.get("caliber"),
@@ -77,14 +83,14 @@ def register(ctx) -> APIRouter:
 
     @router.get("/payload")
     def payload(history_days: int = Query(60, ge=1, le=400)) -> Any:
-        """今日明细（六因子逐项）+ 近 N 日序列 + 口径元信息，一次拿全。
+        """今日明细（六因子逐项 + 实时态 + 溢价 + 三口径晋级）+ 近 N 日序列 + 口径元信息。
 
-        没有收盘行 → 503 + 提示（面板显示「还没数据」，不 500、不编分数）。
+        没有可用收盘/日线数据 → 503 + 提示（面板显示「还没数据」，不 500、不编分数）。
         """
         data = _payload(history_days)
         if not data.get("today"):
             return JSONResponse(
-                {"error": "emotion: no close rows in sentiment", "hint": REFRESH_HINT},
+                {"error": "emotion: no valid kline or close sentiment rows", "hint": REFRESH_HINT},
                 status_code=503,
             )
         return data

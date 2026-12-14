@@ -19,9 +19,9 @@
   "data": {
     "read": ["track_pool.db"],
     "panel": [],
-    "json": [],
+    "json": ["stock_names"],
     "lib": [],
-    "quotes": false,
+    "quotes": true,
     "write": []
   },
   "config": {},
