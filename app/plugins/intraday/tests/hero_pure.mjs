@@ -130,7 +130,7 @@ out.matrix = {
   count: norm9.length,
   excludesAllA: !norm9.some((x) => x.ts === '880008.SH'),
   excludesGz2000: !norm9.some((x) => x.ts === '399303.SZ'),
-  includesSzComp: norm9.some((x) => x.ts === '399106.SZ' && x.name === '深证综指'),
+  includesMicroCap: norm9.some((x) => x.ts === '880823.SH' && x.name === '微盘股'),
   klineTrimmed55: kPrep.ok && kPrep.bars.length === 55,
   klineHasPaths: !!kSvg.bodyUp && !!kSvg.yellow && !!kSvg.white && !!kSvg.volUp,
 };

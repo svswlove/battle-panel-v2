@@ -330,7 +330,7 @@ export async function pool(items, limit, fn, signal) {
 }
 
 export const HERO_PROMOTED = ['880008.SH', '399303.SZ'];
-export const MATRIX_EXTRA = { ts: '399106.SZ', name: '深证综指' };
+export const MATRIX_EXTRA = { ts: '880823.SH', name: '微盘股' };
 
 /** 行情小卡给的 codes → [ts_code, name]（剔除已升格左大窗的 全A / 国证2000，补齐 3×3 核心指数矩阵） */
 export function normalizeCodes(quotes, order) {

@@ -84,7 +84,7 @@ def test_indexgrid_3x3_matrix_and_kline(pure: dict) -> None:
     assert m["promoted"] == ["880008.SH", "399303.SZ"]
     assert m["count"] == 9
     assert m["excludesAllA"] is True and m["excludesGz2000"] is True
-    assert m["includesSzComp"] is True
+    assert m["includesMicroCap"] is True
     assert m["klineTrimmed55"] is True
     assert m["klineHasPaths"] is True
 
