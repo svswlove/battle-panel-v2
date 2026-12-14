@@ -341,6 +341,28 @@ assert.equal(ops.filter((o) => o.op === 'stroke' && Math.abs(o.alpha - 0.38) < 0
 const mdTextsNarrow = ops.filter((o) => o.op === 'fillText' && /^\\d{2}-\\d{2}$/.test(o.text)).map((o) => o.text);
 assert.ok(mdTextsNarrow.length <= 5 && mdTextsNarrow.includes('12-11'), `narrow 10D must thin MM-DD labels: ${JSON.stringify(mdTextsNarrow)}`);
 
+// Pre-open (09:25 / 09:28) and exact (09:30) trade markers must anchor onto 09:30 slot in both 1D and multi-day views
+const r1Trades = paintIntradayCanvas(mockCv, payload1D, {
+  palette: pal, width: 820, height: 420,
+  trades: [
+    { date: '20261211', t: '09:28', price: 109.5, side: 'BUY', mode: 'paper' },
+    { date: '20261211', t: '09:25', price: 109.4, side: 'SELL', mode: 'paper' },
+    { date: '20261211', t: '09:30', price: 109.6, side: 'BUY', mode: 'paper' },
+  ],
+});
+const marks1D = ops.filter((o) => o.op === 'fillText' && (o.text === 'B' || o.text === 'S'));
+assert.equal(marks1D.length, 3, `09:28/09:25/09:30 markers must all render in 1D, got ${marks1D.length}`);
+assert.ok(Math.abs(marks1D[0].x - r1Trades.layout.slotToX(0)) < 1e-6, '09:28 marker anchors to 09:30 slot 0');
+assert.ok(Math.abs(marks1D[1].x - r1Trades.layout.slotToX(0)) < 1e-6, '09:25 marker anchors to 09:30 slot 0');
+
+const r3Trades = paintIntradayCanvas(mockCv, tape3Full, {
+  palette: pal, width: 820, height: 420,
+  trades: [{ date: '20261210', t: '09:28', price: 102.0, side: 'BUY', mode: 'paper' }],
+});
+const marks3D = ops.filter((o) => o.op === 'fillText' && o.text === 'B');
+assert.equal(marks3D.length, 1, '09:28 marker must render in multi-day intraday view');
+assert.ok(Math.abs(marks3D[0].x - r3Trades.layout.slotToX(241)) < 1e-6, 'day-2 09:28 marker anchors to day-2 09:30 slot 241');
+
 // 5. Interactive createIntradayChart: wheel 1..10..1..subZoom, badge/dblclick reset, cost-line priority & multi-day drag step
 const listeners = new Map();
 mockCv.getBoundingClientRect = () => ({ left: 0, top: 0, width: 820, height: 420 });

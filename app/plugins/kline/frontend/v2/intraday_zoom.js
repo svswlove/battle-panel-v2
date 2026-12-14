@@ -566,22 +566,31 @@ export function drawEmptyState(ctx, W, H, pal, o) {
   ctx.restore();
 }
 
-/** 分时买卖点 B/S 标记绘制（兼容单日与多日缩放视窗）。 */
+/** 分时买卖点 B/S 标记绘制（兼容单日/多日缩放视窗，盘前竞价与跨槽位成交自动吸附）。 */
 export function drawIntradayTrades(ctx, layout, series, trades, pal) {
-  if (!Array.isArray(trades) || !trades.length || layout.compact) return;
+  if (!Array.isArray(trades) || !trades.length || layout.compact || !series.times?.length) return;
   const pr = layout.priceRect;
   trades.forEach((tr) => {
     const d8 = normD8(tr.date);
-    if (!series.isMulti && series.date && d8 && d8 !== series.date) return;
+    let s0 = 0, s1 = series.times.length - 1;
+    if (series.isMulti) {
+      if (!d8) return;
+      s0 = -1; s1 = -1;
+      for (let k = 0; k < series.totalSlots; k += 1) { if (series.dates[k] === d8) { if (s0 < 0) s0 = k; s1 = k; } }
+      if (s0 < 0) return;
+    } else if (series.date && d8 && d8 !== series.date) return;
     const hm = tr.t ? String(tr.t).slice(0, 5) : '';
     let idx = -1;
-    if (hm) {
-      if (series.isMulti && d8) { for (let k = 0; k < series.totalSlots; k += 1) { if (series.dates[k] === d8 && series.times[k] === hm) { idx = k; break; } } }
-      else idx = series.times.indexOf(hm);
+    for (let k = s0; hm && k <= s1; k += 1) { if (series.times[k] === hm) { idx = k; break; } }
+    if (idx < 0 && hm) {
+      const tm = parseHM(hm), t0 = parseHM(series.times[s0]), t1 = parseHM(series.times[s1]);
+      if (tm != null && t0 != null && tm < t0) idx = s0;
+      else if (tm != null && t1 != null && tm > t1) idx = s1;
+      else if (tm != null) { idx = s0; for (let k = s0; k <= s1; k += 1) { const tk = parseHM(series.times[k]); if (tk != null && tk <= tm) idx = k; } }
     }
-    const y = layout.priceToY(tr.price);
-    if (idx < layout.viewStart || idx > layout.viewEnd || y == null || y < pr.y || y > pr.y + pr.h) return;
-    const x = layout.slotToX(idx), isBuy = String(tr.side || '').toUpperCase() === 'BUY', col = isBuy ? pal.up : pal.down;
+    const rawY = layout.priceToY(tr.price);
+    if (idx < layout.viewStart || idx > layout.viewEnd || rawY == null || rawY < pr.y - 6 || rawY > pr.y + pr.h + 6) return;
+    const x = layout.slotToX(idx), y = Math.max(pr.y + 7, Math.min(pr.y + pr.h - 7, rawY)), isBuy = String(tr.side || '').toUpperCase() === 'BUY', col = isBuy ? pal.up : pal.down;
     ctx.save(); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
     if (tr.mode === 'paper') ctx.setLineDash([3, 2]);
     ctx.strokeRect(x - 8, y - 7, 16, 14); ctx.setLineDash([]);
