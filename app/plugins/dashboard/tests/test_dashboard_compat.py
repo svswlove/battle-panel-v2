@@ -615,6 +615,21 @@ def test_search_matches_pinyin_and_code_anywhere():
     assert backend.build_search(ctx, "519")["stocks"][0]["code"] == "600519.SH"
 
 
+def test_search_pinyin_fallback_without_pinyin_index_file():
+    """独立便携版缺 engine/state/pinyin_index.json 时，内置拼音表仍支持全拼与首字母模糊搜索。"""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    names = {"603983": "丸美生物", "600519": "贵州茅台"}
+    ctx = SimpleNamespace(
+        json_read=lambda n: ({"names": names} if n == "stock_names" else {}),
+        db_read=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no db")),
+    )
+    for q in ("wmsw", "wanmeishengwu", "wm"):
+        got = backend.build_search(ctx, q)
+        assert any(s["code"] == "603983.SH" for s in got["stocks"]), q
+    assert backend.build_search(ctx, "gzmt")["stocks"][0]["code"] == "600519.SH"
+
+
 def test_shell_search_returns_old_shape():
     """/api/shell/search（POST {q,limit}）→ {q, stocks, sectors}，与旧壳 api_shell_search 同形。
 

@@ -9,6 +9,9 @@ from typing import Any, Dict, List, Tuple
 from app.core.contract import is_replay as _core_is_replay
 from app.shared.codes import suffix_of as _suffix_of
 from app.shared.panel_io import name_index as _name_index
+from app.shared.plugin_kit import load_sibling_module
+
+_PY_FALLBACK = load_sibling_module(__file__, __package__ or "", "dashboard", "pinyin_fallback")
 
 SEARCH_LIMIT_DEFAULT = 20
 SEARCH_LIMIT_MAX = 50
@@ -117,7 +120,7 @@ def _search_sectors(ctx: Any, keyword: str, keyword_lower: str, limit: int) -> L
         for level, code, name in conn.execute("SELECT level, code, name FROM sector_meta"):
             if not name:
                 continue
-            p = py.get(str(name)) or {}
+            p = py.get(str(name)) or _PY_FALLBACK.pinyin_of(str(name))
             if _code_hit(kw_norm, str(code), str(code).lower()) \
                     or _text_hit(kw_norm, _norm_text(name),
                                  str(p.get("f") or ""), str(p.get("i") or "")):
@@ -161,7 +164,7 @@ def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
         full_code = f"{code6}.{suffix}"
         full = full_code.lower()
         low = _norm_text(label)
-        p = py.get(label) or {}
+        p = py.get(label) or _PY_FALLBACK.pinyin_of(label)
         pf, pi = str(p.get("f") or ""), str(p.get("i") or "")
         if not all(_code_hit(t, str(code6), full) or _text_hit(t, low, pf, pi) for t in tokens):
             continue
