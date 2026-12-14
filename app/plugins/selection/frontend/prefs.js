@@ -18,6 +18,16 @@ export const maDefaultJ = (g) => (g === '周B1' ? 0 : 13);
 const maUpgradeJ = (v, g) => (g === '周B1' && Math.abs(Number(v) - 13) < 1e-9 ? 0 : Number(v));
 const maUpgrade = (v, oldDefault) => (Math.abs(Number(v) - oldDefault) < 1e-9 ? 0.995 : Number(v));
 
+export function normMcap(raw) {
+  if (!raw || typeof raw !== 'object') return { min: '', max: '' };
+  const parse = (v) => (v === '' || v == null || !isNum(v) ? '' : Number(v));
+  let lo = parse(raw.min);
+  let hi = parse(raw.max);
+  if (hi !== '' && hi <= 0) hi = '';
+  if (lo !== '' && lo <= 0) lo = '';
+  return { min: lo, max: hi };
+}
+
 export function mcapLabel(mcap) {
   const lo = mcap && mcap.min !== '' && mcap.min != null ? String(mcap.min) : '';
   const hi = mcap && mcap.max !== '' && mcap.max != null ? String(mcap.max) : '';
@@ -85,8 +95,7 @@ export function createPrefsAndFilter(S) {
       };
     }
     if (s.mcap && typeof s.mcap === 'object') {
-      const n = (v) => (v === '' || v == null || !isNum(v) ? '' : Number(v));
-      P.mcap = { min: n(s.mcap.min), max: n(s.mcap.max) };
+      P.mcap = normMcap(s.mcap);
     }
     if (Array.isArray(s.boards)) {
       P.boards = s.boards.filter((x) => x && (x.code || x.name)).map((x) => ({

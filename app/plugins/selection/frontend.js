@@ -10,7 +10,7 @@ import {
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, numCell, sparkSvg,
 } from './frontend/cells.js';
 import { paintCardGrid, syncKlinePools, buildKlinePool, stockCardHtml, etfCardHtml } from './frontend/cards.js';
-import { createPrefsAndFilter } from './frontend/prefs.js';
+import { createPrefsAndFilter, normMcap } from './frontend/prefs.js';
 import { buildCardShell, createToolbarRenderer } from './frontend/toolbar.js';
 import { createPanelRenderer, createPanelActions } from './frontend/panels.js';
 import { createEtfController } from './frontend/etf.js';
@@ -259,18 +259,13 @@ export default {
           const gs = (S.data.groups || []);
           if (!gs.some((g) => g.key === S.group)) S.group = (gs[0] || {}).key || 'B1';
           const f = (S.data || {}).filters || {};
-          S.mcap = {
-            min: f.mcap_min == null ? '' : f.mcap_min,
-            max: f.mcap_max == null ? '' : f.mcap_max,
-          };
+          S.mcap = normMcap({ min: f.mcap_min, max: f.mcap_max });
           if (P.mcap && typeof P.mcap === 'object') {
-            S.mcap = { min: isNum(P.mcap.min) ? Number(P.mcap.min) : '', max: isNum(P.mcap.max) ? Number(P.mcap.max) : '' };
+            S.mcap = normMcap(P.mcap);
           } else {
             try {
               const saved = JSON.parse(localStorage.getItem(LS_MCAP) || 'null');
-              if (saved && (isNum(saved.min) || isNum(saved.max))) {
-                S.mcap = { min: isNum(saved.min) ? Number(saved.min) : '', max: isNum(saved.max) ? Number(saved.max) : '' };
-              }
+              if (saved && (isNum(saved.min) || isNum(saved.max))) S.mcap = normMcap(saved);
             } catch (e) { /* 忽略 */ }
           }
           if (!S.simKeepScroll) S.el.vp.scrollTop = 0;

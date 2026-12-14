@@ -782,3 +782,37 @@ def test_selection_cards_no_duplicate_why_and_suppress_hover() -> None:
     m = re.search(r"export const STOCK_CARD_H\s*=\s*(\d+);", cards_src)
     assert m and int(m.group(1)) >= 214, "股票卡高度须 >= 214px 以避免双行板块+要点标签被裁切"
     assert "height:216px" in css_src, "卡片样式 height 须与 STOCK_CARD_H 同步"
+
+
+def test_norm_mcap_sanitizes_zero_yi_defaults() -> None:
+    """历史快照或脏偏好带 {min:0, max:0} 时自动归一为不限，避免新用户选不出股。"""
+    prefs_src = (PLUGIN_DIR / "frontend" / "prefs.js").read_text(encoding="utf-8")
+    frontend_src = FRONTEND_JS.read_text(encoding="utf-8")
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    assert "export function normMcap(" in prefs_src
+    assert "normMcap(" in frontend_src and "normMcap(" in panels_src
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node unavailable")
+    prefs_url = (PLUGIN_DIR / "frontend" / "prefs.js").resolve().as_uri()
+    app_dir = PLUGIN_DIR.parents[1].resolve().as_posix()
+    script = (
+        "import assert from 'node:assert/strict';\n"
+        "import { registerHooks } from 'node:module';\n"
+        "import { join } from 'node:path';\n"
+        "import { pathToFileURL } from 'node:url';\n"
+        f"const APP_DIR = {json.dumps(app_dir)};\n"
+        "registerHooks({ resolve(spec, ctx, next) {\n"
+        "  const c = spec.split('?', 1)[0];\n"
+        "  if (c.startsWith('/web/')) return { url: pathToFileURL(join(APP_DIR, c.slice(1))).href, shortCircuit: true };\n"
+        "  return next(spec, ctx);\n"
+        "} });\n"
+        f"const {{ normMcap, mcapLabel }} = await import({json.dumps(prefs_url)});\n"
+        "assert.deepEqual(normMcap({ min: 0, max: 0 }), { min: '', max: '' });\n"
+        "assert.deepEqual(normMcap({ min: 0, max: 300 }), { min: '', max: 300 });\n"
+        "assert.deepEqual(normMcap({ min: 40, max: 0 }), { min: 40, max: '' });\n"
+        "assert.deepEqual(normMcap({ min: 40, max: 300 }), { min: 40, max: 300 });\n"
+        "assert.equal(mcapLabel(normMcap({ min: 0, max: 0 })), '不限');\n"
+    )
+    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=15)
+    assert proc.returncode == 0, f"normMcap check failed:\n{proc.stdout}\n{proc.stderr}"

@@ -1,7 +1,7 @@
 // 选股卡内联设置托盘（股票池 / 流通市值 / 自选板块自动补全 / 形态 / KDJ / 均线 / 长短期 / 全部筛选 / 选股池）
 import { POOLS, LS_MCAP } from './css.js';
 import { esc } from './cells.js';
-import { ZG_CLEAN_GROUPS, ML_FILTER_OPTS, maDefaultJ } from './prefs.js';
+import { ZG_CLEAN_GROUPS, ML_FILTER_OPTS, maDefaultJ, normMcap } from './prefs.js';
 
 const POOL_PRESETS = [
   { key: 'main', label: '仅主板', pools: ['mainboard'] },
@@ -348,7 +348,7 @@ export function createPanelActions({
       loV = lo ? parseFloat(lo.value) : NaN;
       hiV = hi ? parseFloat(hi.value) : NaN;
     }
-    S.mcap = { min: isFinite(loV) ? loV : '', max: isFinite(hiV) ? hiV : '' };
+    S.mcap = normMcap({ min: isFinite(loV) ? loV : '', max: isFinite(hiV) ? hiV : '' });
     try { localStorage.setItem(LS_MCAP, JSON.stringify(S.mcap)); } catch (e) { /* 忽略 */ }
     P.mcap = { min: S.mcap.min, max: S.mcap.max };
     savePrefs();
