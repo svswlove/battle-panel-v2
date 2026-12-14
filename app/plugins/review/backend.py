@@ -44,7 +44,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from app.core import paths as core_paths
-from app.core.contract import get_sim_context, is_replay
+from app.core.contract import get_sim_context, is_replay, register_hook
 
 # 插件模块加载方式说明（与 concept / paper 插件同款处理）：
 # 生产时 core 用 `spec_from_file_location("_panel_v2_plugin_review_backend", ...)` 加载，
@@ -175,9 +175,8 @@ def _review_dir_hint() -> Path:
 def _review_md_guide(date: Optional[str] = None, why: Optional[str] = None) -> str:
     """复盘页「缺 MD」空态话术：缺什么 / 放哪里 / 怎么生成（一行一条）。
 
-    2026-11-20：空态文案只在本函数维护，前端拿 404 detail 逐行排版，不再写第二份。
-    结构说明文档（docs/CONTENT_SPEC.md）当前不存在，所以指向「仓库 docs/ 下的结构说明」，
-    不写死一个打不开的路径。
+    空态文案只在本函数维护，前端拿 404 detail 逐行排版，并直接导向「✨ AI 复盘 / 提示词」工坊
+    与唯一契约源 `examples/agent_skills/battle-panel/references/daily-review.md`，不再硬编码复盘模板细则。
     """
     target = _review_dir_hint() / ("日复盘 %s.md" % (date or "YYYY-MM-DD"))
     lines = []
@@ -185,8 +184,9 @@ def _review_md_guide(date: Optional[str] = None, why: Optional[str] = None) -> s
         lines.append("原因：%s" % why)
     lines.append("缺文件：复盘 MD —— 文件名严格是「日复盘 YYYY-MM-DD.md」，日期就是复盘那天")
     lines.append("放这里：%s" % target)
-    lines.append("怎么生成：python tools/seed_demo.py 一键铺一份自洽的演示数据（复盘 MD + 概念总表）；"
-                 "正式内容照仓库 docs/ 下的复盘 MD 结构说明写")
+    lines.append("怎么生成：点击本卡「✨ AI 复盘 / 提示词」按钮（配置侧边栏 AI 接口可一键直出，"
+                 "无 API 可一键复制最新提示词与 battle-panel 契约给 Workbuddy 等 Agent 生成）；"
+                 "演示兜底可跑 python tools/seed_demo.py")
     return "\n".join(lines)
 
 
@@ -292,7 +292,7 @@ def build_review_md_paper(ctx: Any, date: Optional[str] = None) -> Dict[str, Any
             status_code=404,
             detail=_review_md_guide(date, "复盘 MD 缺失（%s）" % (date or "最新交易日")))
     res = source.render_cached(pick, "paper", paper.render_paper,
-                               asset_paths=(paper.REPORT_CSS_PATH,))
+                               asset_paths=(paper._resolve_report_css_path(),))
     if res.get("css") is None and not res.get("degraded"):
         # 防御层：纸面渲染器异常但被缓存"静默成功"了（字段缺失）→ 按渲染失败处理
         res = dict(res, html=None, degraded=True,
@@ -321,6 +321,7 @@ def build_review_md_paper(ctx: Any, date: Optional[str] = None) -> Dict[str, Any
 # ---------------------------------------------------------------- 路由
 def register(ctx: Any) -> APIRouter:
     """root 挂载：注册 `/review.md` 与 `/review_six.json` 路由，完整路径 = `/api/...`（与旧端同名）。"""
+    register_hook("review.invalidate_scan", source.invalidate_scan)
     router = APIRouter()
 
     @router.get("/review.md")

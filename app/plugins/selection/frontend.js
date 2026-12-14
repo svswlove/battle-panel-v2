@@ -470,6 +470,14 @@ export default {
         if (act) {
           const a = act.getAttribute('data-act');
           if (a === 'refresh') { if (isEtf()) etfCtl.loadEtf(true); else load(); return; }
+          if (a === 'open-ai-review') {
+            if (typeof CustomEvent === 'function') {
+              document.dispatchEvent(new CustomEvent('panel:open-ai-review', {
+                detail: { source: 'selection', date: (S.data && S.data.date) || '' }, bubbles: true, cancelable: true,
+              }));
+            }
+            return;
+          }
           if (a === 'live') { liveCtl.liveRefresh(); return; }
           if (a === 'live-menu') { liveCtl.openLiveMenu(act); return; }
           if (a === 'toggle-fbar') {

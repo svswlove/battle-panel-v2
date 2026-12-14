@@ -20,6 +20,7 @@ export const CSS_CRAFT = [
   '#panel-review.rv-card-root .rv-err{padding:8px 12px;border-radius:var(--radius-md);border:1px solid color-mix(in srgb,var(--danger-solid) 32%,transparent);box-shadow:var(--card-hairline)}',
   '#panel-review.rv-card-root .rv-note-line{padding:8px 12px;border-radius:var(--radius-md);border:1px solid color-mix(in srgb,var(--warn-solid) 30%,transparent);box-shadow:var(--card-hairline)}',
   '#panel-review.rv-card-root .rv-guide{border-radius:var(--radius-lg);padding:14px 16px;background:linear-gradient(180deg,color-mix(in srgb,var(--card) 94%,var(--fg-strong) 6%),var(--card) 42%)}',
+  '#panel-review.rv-card-root .rv-guide-act{margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
   '#panel-review.rv-card-root .rv-src-foot{padding:4px 2px;opacity:.88}',
 
   // ---- 顶行与纸面吸顶目录：对齐全主题玻璃语言 ----

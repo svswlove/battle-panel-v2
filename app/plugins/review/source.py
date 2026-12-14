@@ -99,6 +99,14 @@ _mainline_lock = threading.Lock()
 _mainline_cache = {"at": 0.0, "ver": None}                   # ver: (max_mtime_ns, count)
 
 
+def invalidate_scan() -> None:
+    """立即失效目录扫描节流缓存（供 AI 复盘落盘后 0ms 刷新调用）。"""
+    with _scan_lock:
+        _scan_cache["at"] = 0.0
+        _scan_cache["picks"] = None
+        _scan_cache["sig"] = None
+
+
 def _now() -> float:
     import time
     return time.monotonic()

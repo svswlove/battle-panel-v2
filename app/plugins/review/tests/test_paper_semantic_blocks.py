@@ -159,6 +159,26 @@ def test_real_1106_has_takeaway_and_no_buried_marks() -> None:
         assert not re.search(r"[🎯📌🚨]", inner)
 
 
+def test_enhance_dense_paragraphs_splits_wall_of_text() -> None:
+    """超过 150 字的密集长段落自动拆分为首句提纲 + 清爽要点列表，短段落不受影响。"""
+    dense = (
+        '<section class="sec tone-main">'
+        "<p>今天市场呈现出明显的缩量分化与高低切换格局，整体风险偏好偏向防御。"
+        "第一，电力与电网设备连续两日获得主力净流入 +14.3 亿，结构保持多头共振；"
+        "第二，汽车整车与零部件借消费税政策催化走强，主力净流入 +23.7 亿；"
+        "第三，半导体与软件开发继续失血 -52.8 亿，科创50 盘中创出新低。</p>"
+        "<p>这是一句普通的简短结论。</p>"
+        "</section>"
+    )
+    out = review_paper._enhance_dense_paragraphs(dense)
+    assert 'class="rvp-prose-card"' in out
+    assert 'class="rvp-prose-lead"' in out
+    assert 'class="rvp-prose-list"' in out
+    assert out.count("<li>") >= 3
+    assert "<p>这是一句普通的简短结论。</p>" in out
+
+
+
 # ---------------------------------------------------------------- 4. 垫片口径：字号与三段同宽
 
 

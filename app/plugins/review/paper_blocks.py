@@ -272,7 +272,7 @@ def _transform_fund_layers(html):
         r"((?:<h3>[\s\S]*?资金主体[\s\S]*?</h3>|<p>\s*<strong>[^<]*资金主体[^<]*</strong>[\s\S]*?</p>)\s*)"
         r"<ul>([\s\S]*?)</ul>"
     )
-    anchors = (("01", "t-etf", ("宽基 ETF", "宽基ETF", "ETF 份额")),
+    anchors = (("01", "t-etf", ("宽基 ETF", "宽基ETF", "ETF 份额", "宽基指数基金", "宽基基金")),
                ("02", "t-margin", ("两融",)), ("03", "t-flow", ("散户", "主力", "四档")))
 
     def _repl(m):

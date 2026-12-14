@@ -424,3 +424,74 @@ def _hoist_conclusion_hero(html):
     if sec_i < 0:
         return hero + "\n" + cleaned.lstrip()
     return cleaned[:sec_i] + hero + "\n" + cleaned[sec_i:]
+
+
+def _enhance_dense_paragraphs(html):
+    """兜底拆分超过 150 字的密集长段落为「首句提纲 + 清爽要点列表」，避免任何外部/AI 复盘出现文字墙。"""
+    sec_re = re.compile(r'(<section class="sec[^"]*">)([\s\S]*?)(</section>)')
+    p_re = re.compile(r"<p>([\s\S]*?)</p>")
+
+    def _split_dense_p(pm):
+        inner = pm.group(1).strip()
+        if any(tag in inner for tag in ("<table", "<div", "<ul", "<ol", "rvp-")):
+            return pm.group(0)
+        plain = _plain_text(inner)
+        if len(plain) < 110:
+            return pm.group(0)
+        has_enum = bool(re.search(r"第一[，、]|第二[，、]|一是|二是|①|②", plain))
+        semi_n = plain.count("；")
+        sent_n = plain.count("。")
+        if not (has_enum or (semi_n >= 2 and len(plain) >= 130) or (sent_n >= 3 and len(plain) >= 170)):
+            return pm.group(0)
+        # 按句号/分号拆分并保留数字上色
+        sents = [x.strip() for x in re.split(r"(?<=[。！？])", inner) if x.strip()]
+        if len(sents) < 2:
+            sents = [x.strip().rstrip("；;") for x in inner.split("；") if x.strip()]
+        if len(sents) < 2:
+            return pm.group(0)
+        lead = _colorize_html_numbers(sents[0])
+        rest = " ".join(sents[1:])
+        raw_items = []
+        for seg in re.split(r"(?<=[。！？；])", rest):
+            seg = seg.strip().rstrip("；;")
+            if not seg:
+                continue
+            for sub in re.split(r"(?=(?:第一[，、]|第二[，、]|第三[，、]|一是|二是|三是|①|②|③))", seg):
+                sub = sub.strip().rstrip("；;")
+                if not sub:
+                    continue
+                if raw_items and len(_plain_text(sub)) < 24 and not _plain_text(raw_items[-1]).endswith(("：", ":")):
+                    raw_items[-1] = raw_items[-1].rstrip("。") + "，" + sub
+                else:
+                    raw_items.append(sub)
+        if not raw_items:
+            return pm.group(0)
+        merged_items = []
+        idx_i = 0
+        while idx_i < len(raw_items):
+            cur_it = raw_items[idx_i]
+            if _plain_text(cur_it).endswith(("：", ":")) and idx_i + 1 < len(raw_items):
+                merged_items.append(cur_it + raw_items[idx_i + 1])
+                idx_i += 2
+            else:
+                merged_items.append(cur_it)
+                idx_i += 1
+        if len(merged_items) > 6:
+            merged_items = merged_items[:5] + ["；".join(merged_items[5:])]
+        lis = "".join("<li>%s</li>" % _colorize_html_numbers(it) for it in merged_items)
+        return (
+            '<div class="rvp-prose-card">'
+            '<div class="rvp-prose-lead">%s</div>'
+            '<ul class="rvp-prose-list">%s</ul>'
+            '</div>'
+        ) % (lead, lis)
+
+    def _sec_repl(sm):
+        head, body, tail = sm.group(1), sm.group(2), sm.group(3)
+        # 仅对不在 div/article/table/details 内部的顶层 <p> 做兜底拆分
+        parts = re.split(r'(<(?:div|article|table|details|blockquote)\b[\s\S]*?</(?:div|article|table|details|blockquote)>)', body)
+        for i in range(0, len(parts), 2):
+            parts[i] = p_re.sub(_split_dense_p, parts[i])
+        return head + "".join(parts) + tail
+
+    return sec_re.sub(_sec_repl, html)

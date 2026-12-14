@@ -263,6 +263,18 @@ export default {
       const head = div('rv-card-hd');
       const vtabs = div('rv-vtabs');
       const gap = div('rv-sp-gap');
+      const btnAiReview = document.createElement('button');
+      btnAiReview.type = 'button';
+      btnAiReview.className = 'rv-btn';
+      btnAiReview.textContent = '✨ AI 复盘 / 提示词';
+      btnAiReview.title = '一键调用 API 生成今日复盘，或复制提示词与契约 Skill 给 Workbuddy 等 Agent';
+      btnAiReview.addEventListener('click', () => {
+        try {
+          document.dispatchEvent(new CustomEvent('panel:open-ai-review', {
+            detail: { source: 'review', date: (S.data && S.data.date) || '' }, bubbles: true, cancelable: true,
+          }));
+        } catch (e) { /* ignore */ }
+      });
       const btnReload = document.createElement('button');
       btnReload.type = 'button';
       btnReload.className = 'rv-btn';
@@ -271,7 +283,7 @@ export default {
         await load(true);
         try { document.dispatchEvent(new CustomEvent('panel:toast', { detail: '✓ 复盘已刷新' })); } catch (e) { /* ignore */ }
       });
-      head.append(vtabs, gap, btnReload);
+      head.append(vtabs, gap, btnAiReview, btnReload);
 
       const status = div('rv-err');
       status.hidden = true;
@@ -280,9 +292,7 @@ export default {
       const ledgerBar = div('rv-ledger-bar');
       ledgerBar.hidden = true;
       const body = div('rv-card-body');
-      const foot = div('rv-src-foot', '数据源：/api/review.md?paper=1（纸面）· '
-        + '/api/review.md?theme=（文档 v6）· /api/review_six.json（六格）· /api/review_ledger.json（台账）。'
-        + '本卡只读，零写盘；个股名透传复盘日分时直连 K 线。');
+      const foot = div('rv-src-foot', '数据源：本地复盘纸面版 · 文档版 · 板块六格 · 判断台账。本卡只读，零写盘；点击个股名可直达当日历史分时与 K 线。');
 
       wrap.append(head, status, note, ledgerBar, body, foot);
       root.append(wrap);
@@ -357,7 +367,8 @@ export default {
           setHtml(S.el.body, guideHtml(st === 404 ? '复盘 MD 缺失' : '复盘暂不可用',
             payload.detail || errText(e),
             '面板只读夏天-activity/每日复盘/，不会自己造文件；补齐后点右上「刷新」即可。'
-            + (st ? '（HTTP ' + st + '）' : '')), 'doc-miss');
+            + (st ? '（HTTP ' + st + '）' : ''),
+            st === 404 ? '<button type="button" class="rv-btn" data-rv-open-ai="1">✨ 打开 AI 复盘与契约提示词工坊</button>' : ''), 'doc-miss');
           return { ok: true };
         }
         if (!d) return { ok: false, why: '文档数据为空' };
@@ -370,7 +381,7 @@ export default {
           ? '<div class="warning"><p>⚠ 复盘渲染降级：' + esc(d.error || '渲染失败')
             + '（显示上一份成功内容）</p></div>'
           : '';
-        setHtml(S.el.body, topline(d, '文档 v6') + degradedHtml
+        setHtml(S.el.body, topline(d, '文档') + degradedHtml
           + '<div class="rv-md">' + html + chartsHtml(d.charts) + '</div>', 'doc');
         setNote('');
         return { ok: true };
@@ -416,8 +427,8 @@ export default {
         // 并明标「非 AMV 口径」——阈值是按 AMV 校准的，不说清楚会被当成我们的结论。
         // 没带就是生产默认口径，原样保留旧文案，不加戏。
         const caliberText = meta.caliber_note
-          ? String(meta.caliber_note) + '（非 AMV 口径）'
-          : 'd1/d5 = 份额Δ（pp）· pct = 板块指数涨跌（%）';
+          ? String(meta.caliber_note) + '（非活跃市值口径）'
+          : '1日/5日份额变动（百分点）· 板块指数涨跌（%）';
         const top = '<div class="src rv-topline">六格产物: ' + esc(meta.target_date || '—')
           + ' ｜ 生成: ' + esc(meta.generated_at || '—')
           + ' ｜ 口径: ' + esc(caliberText)
@@ -460,7 +471,7 @@ export default {
         const showSim = Boolean(lg.has_miss || (curIso && lg.asof && curIso !== lg.asof));
         const headHtml = '<div class="rv-lg-hd">'
           + '<button type="button" class="rv-lg-toggle" data-rvlg-toggle="1" aria-expanded="' + (S.ledgerOpen ? 'true' : 'false') + '">'
-          + '🎯 判断台账兑现带 · 近30d命中率 <b>' + esc(rateTxt) + '</b> · 待验 <b>' + pendN + '</b> · 当日核销 <b>' + verN + '</b>'
+          + '🎯 判断台账兑现带 · 近30日命中率 <b>' + esc(rateTxt) + '</b> · 待验 <b>' + pendN + '</b> · 当日核销 <b>' + verN + '</b>'
           + (S.ledgerOpen ? ' ▴' : ' ▾') + '</button>'
           + '<div class="rv-lg-ops">'
           + '<button type="button" class="rv-lg-btn" data-rvopen="alert.main">🔔 预警台</button>'
@@ -559,11 +570,28 @@ export default {
         window.addEventListener('click', onWinCaptureClick, true);
         S.winClick = onWinCaptureClick;
       }
+      const onAiGenerated = () => {
+        if (!S.alive) return;
+        S.view = 'paper';
+        S.html = Object.create(null);
+        load(true);
+      };
+      document.addEventListener('panel:review-generated', onAiGenerated);
+      S.onAiGenerated = onAiGenerated;
 
       // 事件委托：视图切换（按钮随数据重绘，监听挂稳定的 wrap 上）
       wrap.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        const openAi = t.closest('[data-rv-open-ai]');
+        if (openAi) {
+          try {
+            document.dispatchEvent(new CustomEvent('panel:open-ai-review', {
+              detail: { source: 'review-empty', date: S.sixDate || '' }, bubbles: true, cancelable: true,
+            }));
+          } catch (e) { /* ignore */ }
+          return;
+        }
         const lgTgl = t.closest('[data-rvlg-toggle]');
         if (lgTgl) {
           S.ledgerOpen = !S.ledgerOpen;
@@ -635,6 +663,9 @@ export default {
       S.alive = false;
       if (S.winClick && typeof window !== 'undefined') {
         try { window.removeEventListener('click', S.winClick, true); } catch (e) { /* ignore */ }
+      }
+      if (S.onAiGenerated) {
+        try { document.removeEventListener('panel:review-generated', S.onAiGenerated); } catch (e) { /* ignore */ }
       }
       if (S.themeObs) { try { S.themeObs.disconnect(); } catch (e) { /* ignore */ } }
       S.html = Object.create(null);

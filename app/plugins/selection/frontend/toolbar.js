@@ -27,6 +27,9 @@ export function buildCardShell(root, S, div, btn) {
   poolCount.className = 'sel-cnt';
   poolCount.textContent = '0';
   btnPool.append(poolCount);
+  const btnAiReview = btn('sel-btn sel-ai-btn', '✨ AI 复盘', {
+    'data-act': 'open-ai-review', title: '一键通过 API 直接生成今日复盘，或复制提示词与契约 Skill 给 Workbuddy 等 Agent',
+  });
   const liveSplit = div('sel-split-btn');
   const btnLive = btn('sel-btn sel-split-main', '盘中现算', { 'data-act': 'live' });
   btnLive.title = '按当前行情重算全市场选股（含今日实时 bar），约 2~3 分钟；点击右侧 ▾ 可选择现算分组范围';
@@ -35,7 +38,7 @@ export function buildCardShell(root, S, div, btn) {
   });
   liveSplit.append(btnLive, btnLiveCfg);
   const btnRefresh = btn('sel-btn', '刷新', { 'data-act': 'refresh' });
-  topActs.append(viewWrap, btnPool, liveSplit, btnRefresh);
+  topActs.append(viewWrap, btnPool, btnAiReview, liveSplit, btnRefresh);
   top.append(title, modeWrap, badgeFresh, sub, grow, topActs);
 
   const status = div('sel-err'); status.hidden = true;

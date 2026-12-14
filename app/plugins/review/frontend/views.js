@@ -5,7 +5,7 @@ import { esc } from '/web/shared/format.js';
 const PAPER_CSS_ID = 'review-paper-css';
 
 const GUIDE_LABELS = ['原因', '缺文件', '缺产物', '放这里', '怎么生成', '怎么产', '兜底'];
-export function guideHtml(title, detail, foot) {
+export function guideHtml(title, detail, foot, actionHtml) {
   const lines = String(detail == null ? '' : detail)
     .split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   const rows = lines.map((txt) => {
@@ -15,6 +15,7 @@ export function guideHtml(title, detail, foot) {
 + '<span class="rv-guide-v">' + esc(txt.slice(lb.length + 1)) + '</span></div>';
   }).join('');
   return '<div class="rv-guide"><h2 class="rv-guide-h">' + esc(title) + '</h2>' + rows
+    + (actionHtml ? '<div class="rv-guide-act">' + actionHtml + '</div>' : '')
     + (foot ? '<div class="rv-guide-foot">' + esc(foot) + '</div>' : '') + '</div>';
 }
 
@@ -44,9 +45,10 @@ export function chartsHtml(charts) {
 export function toplineHtml(d, kind) {
   const upd = fmtMtime(d.mtime_ns);
   const date = d.date || ((d.meta || {}).trade_date) || '—';
+  const cacheCn = d.cache === 'hit' ? '命中' : (d.cache === 'miss' ? '新绘' : (d.cache || '—'));
   return '<div class="src rv-topline">复盘文件: ' + esc(d.file || '') + ' ｜ 归属交易日: '
     + esc(date) + ' ｜ 最后更新时间: ' + (upd ? esc(upd) : '不可用')
-    + ' ｜ 渲染: ' + kind + ' ｜ 缓存: ' + esc(d.cache || '—') + '</div>';
+    + ' ｜ 渲染: ' + kind + ' ｜ 缓存: ' + esc(cacheCn) + '</div>';
 }
 
 export function injectPaperCss(css) {
@@ -90,8 +92,8 @@ const linkAttrs = (code, name) => (code
 
 const sixTbl = (rows) => {
   if (!rows || !rows.length) return '<div class="rv-miss">无明细</div>';
-  return '<table class="rv-six-tbl"><thead><tr><th>板块</th><th>价%</th><th>d1 pp</th>'
-    + '<th>d5 pp</th><th>状态</th><th>涨停</th><th>份额%</th></tr></thead><tbody>'
+  return '<table class="rv-six-tbl"><thead><tr><th>板块</th><th>涨跌%</th><th>1日份额</th>'
+    + '<th>5日份额</th><th>状态</th><th>涨停</th><th>份额%</th></tr></thead><tbody>'
     + rows.map((r) => '<tr><td class="nm"' + linkAttrs(r.code, r.name) + '>' + esc(r.name) + '</td>'
       + '<td class="' + clsOf(r.pct) + '">' + sgn(r.pct, 2) + '</td>'
       + '<td class="' + clsOf(r.d1) + '">' + sgn(r.d1, 3) + '</td>'
@@ -104,8 +106,8 @@ const sixTbl = (rows) => {
 
 const sixHhiTbl = (rows, total) => {
   if (!rows || !rows.length) return '<div class="rv-miss">无明细</div>';
-  return '<table class="rv-six-tbl"><thead><tr><th>L2 板块</th><th>涨停家数</th><th>n/N</th>'
-    + '<th>(n/N)²</th></tr></thead><tbody>'
+  return '<table class="rv-six-tbl"><thead><tr><th>行业板块</th><th>涨停家数</th><th>占比</th>'
+    + '<th>集中度分量</th></tr></thead><tbody>'
     + rows.map((r) => '<tr><td class="nm">' + esc(r.name) + '</td><td>' + r.n + '</td>'
       + '<td>' + fixed(r.n / (total || 1), 4) + '</td><td>' + fixed(r.hhi_part, 6) + '</td></tr>').join('')
     + '</tbody></table>';
@@ -113,7 +115,7 @@ const sixHhiTbl = (rows, total) => {
 
 const sixDetail = (cell) => {
   if (cell.key === 'limitup_concentration') {
-    return '<details class="rv-six-d"><summary>各 L2 涨停家数与 HHI 分量</summary>'
+    return '<details class="rv-six-d"><summary>各行业板块涨停家数与集中度分量</summary>'
       + sixHhiTbl(cell.rows || [], cell.total_limitup) + '</details>';
   }
   const matched = cell.matched || cell.rows || [];
@@ -195,7 +197,7 @@ export const sixTempBar = (d) => {
     [(vs.position === 'below' ? '低于 MA10' : '高于 MA10'),
       ex.value == null ? '—' : Math.abs(ex.value).toFixed(2) + ' 亿（' + sgn(ex.pct, 2) + '%）',
       ex.value == null ? null : (ex.value < 0 ? 'down' : 'up')],
-    ['state', (t.state == null ? '—' : t.state) + (vs.unconfirmed ? ' · 单轨未确认' : '')
+    ['多空状态', (t.state == null ? '—' : t.state) + (vs.unconfirmed ? ' · 单轨未确认' : '')
       + (sw.date ? ' · 第 ' + (t.day_n == null ? '—' : t.day_n) + ' 天' : ''),
       vs.unconfirmed ? 'warn' : null],
     ['闸门', (gate.pct == null ? '—' : gate.pct + '%')
