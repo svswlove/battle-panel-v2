@@ -128,6 +128,8 @@ test('三闸门 Hero 条、仓位上限进度尺与脉动呼吸点渲染契约',
   const { ledger, dash, gates } = sampleData();
   const m = computePositionMetrics(ledger, dash, gates);
   assert.equal(m.actualPosPct, 45);
+  assert.equal(m.frozenPosPct, 3);
+  assert.equal(m.availPosPct, 52);
   assert.equal(m.capPct, 60);
   assert.equal(m.capSource, '环境系数');
   assert.equal(m.zone, 'safe');
@@ -147,7 +149,15 @@ test('三闸门 Hero 条、仓位上限进度尺与脉动呼吸点渲染契约',
   assert.ok(html.includes('仓位上限 · 持仓门'));
   assert.ok(html.includes('风控闸门 · 选股门'));
   assert.ok(html.includes('db-cap-ruler'));
+  assert.ok(html.includes('db-ruler-segs'));
   assert.ok(html.includes('width:45.0%'));
+  assert.ok(html.includes('db-ruler-frozen'));
+  assert.ok(html.includes('width:3.0%'));
+  assert.ok(html.includes('db-ruler-avail'));
+  assert.ok(html.includes('width:52.0%'));
+  assert.ok(html.includes('已有 <b>45.0%</b>'));
+  assert.ok(html.includes('冻结 <b>3.0%</b>'));
+  assert.ok(html.includes('可用 <b>52.0%</b>'));
   assert.ok(html.includes('left:60.0%'));
 
   // 缺省数据时不编造

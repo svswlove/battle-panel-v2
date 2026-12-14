@@ -90,6 +90,11 @@ export const DASHBOARD_CSS = [
   '.db-cap-title{font-weight:600;color:var(--fg-strong)}',
   '.db-cap-nums{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-variant-numeric:tabular-nums;color:var(--dim)}',
   '.db-cap-nums b{color:var(--fg-strong);font-weight:600}',
+  '.db-pos-it{display:inline-flex;align-items:center;gap:4px}',
+  '.db-pos-dot{display:inline-block;width:8px;height:8px;border-radius:2px;flex:0 0 auto}',
+  '.db-pos-dot.is-held{background:var(--accent-solid)}',
+  '.db-pos-dot.is-frozen{background:repeating-linear-gradient(135deg,var(--warn-solid) 0 3px,color-mix(in srgb,var(--warn-solid) 36%,var(--card2)) 3px 6px)}',
+  '.db-pos-dot.is-avail{background:color-mix(in srgb,var(--cyan-300) 38%,var(--card3));border:1px solid color-mix(in srgb,var(--cyan-300) 50%,var(--line))}',
   '.db-cap-badge{padding:1px 7px;border-radius:var(--radius-pill);font-size:0.68rem;font-weight:600}',
   '.db-cap-badge.is-safe{background:var(--accent-bg);color:var(--accent-ink)}',
   '.db-cap-badge.is-near{background:var(--warn-bg);color:var(--warn-ink)}',
@@ -99,11 +104,18 @@ export const DASHBOARD_CSS = [
     + 'background:var(--card3);border:1px solid var(--line-soft);overflow:visible}',
   '.db-ruler-safe{position:absolute;left:0;top:0;bottom:0;border-radius:var(--radius-pill);'
     + 'background:color-mix(in srgb,var(--down) 14%,transparent);pointer-events:none}',
-  '.db-ruler-fill{position:relative;height:100%;border-radius:var(--radius-pill);min-width:0;'
+  '.db-ruler-segs{position:relative;display:flex;width:100%;height:100%;border-radius:var(--radius-pill);overflow:hidden}',
+  '.db-ruler-fill{position:relative;height:100%;min-width:0;flex:0 0 auto;'
     + 'transition:width var(--fx-base) var(--ease-out)}',
   '.db-ruler-fill.is-safe{background:linear-gradient(90deg,var(--accent-solid),var(--down-solid))}',
   '.db-ruler-fill.is-near{background:linear-gradient(90deg,var(--accent-solid),var(--warn-solid))}',
   '.db-ruler-fill.is-over{background:linear-gradient(90deg,var(--warn-solid),var(--danger-solid))}',
+  '.db-ruler-frozen{position:relative;height:100%;min-width:0;flex:0 0 auto;'
+    + 'background:repeating-linear-gradient(135deg,var(--warn-solid) 0 3px,color-mix(in srgb,var(--warn-solid) 36%,var(--card2)) 3px 6px);'
+    + 'transition:width var(--fx-base) var(--ease-out)}',
+  '.db-ruler-avail{position:relative;height:100%;min-width:0;flex:0 0 auto;'
+    + 'background:color-mix(in srgb,var(--cyan-300) 38%,var(--card3));'
+    + 'transition:width var(--fx-base) var(--ease-out)}',
   '.db-ruler-cap{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--fg-strong);'
     + 'border-radius:2px;pointer-events:none;transform:translateX(-1px)}',
   '.db-ruler-ticks{display:flex;justify-content:space-between;font-size:0.64rem;color:var(--dim);font-variant-numeric:tabular-nums}',
@@ -218,8 +230,8 @@ export const DASHBOARD_CSS = [
   '@media (max-width:860px){.gates-strip{grid-template-columns:minmax(0,1fr)}}',
   '@media (max-width:640px){.lg-sum{grid-template-columns:repeat(2,minmax(0,1fr))}}',
   'html[data-userfx="off"] .db-pulse-dot::after{animation:none;opacity:0}',
-  'html[data-userfx="off"] .db-ruler-fill,html[data-userfx="off"] .db-tab{transition:none}',
-  '@media (prefers-reduced-motion:reduce){.db-pulse-dot::after{animation:none;opacity:0}.db-ruler-fill,.db-tab{transition:none}}',
+  'html[data-userfx="off"] .db-ruler-fill,html[data-userfx="off"] .db-ruler-frozen,html[data-userfx="off"] .db-ruler-avail,html[data-userfx="off"] .db-tab{transition:none}',
+  '@media (prefers-reduced-motion:reduce){.db-pulse-dot::after{animation:none;opacity:0}.db-ruler-fill,.db-ruler-frozen,.db-ruler-avail,.db-tab{transition:none}}',
 ].join('\n');
 
 export function ensureDashboardCss() {

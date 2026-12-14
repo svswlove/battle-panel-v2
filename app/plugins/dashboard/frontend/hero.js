@@ -76,6 +76,15 @@ export function computePositionMetrics(ledger, dash, gates) {
   } else if (cashRatio !== null) {
     actualPosPct = clampPct(100 - cashRatio);
   }
+  const frozenPosPct = (totalAsset !== null && totalAsset > 0 && frozenCash !== null)
+    ? clampPct((frozenCash / totalAsset) * 100)
+    : null;
+  let availPosPct = null;
+  if (totalAsset !== null && totalAsset > 0 && availableCash !== null) {
+    availPosPct = clampPct((availableCash / totalAsset) * 100);
+  } else if (actualPosPct !== null) {
+    availPosPct = clampPct(100 - actualPosPct - (frozenPosPct || 0));
+  }
 
   const d = dash || {};
   const g = gates || {};
@@ -103,7 +112,7 @@ export function computePositionMetrics(ledger, dash, gates) {
   const headroomPct = (actualPosPct !== null && capPct !== null) ? (capPct - actualPosPct) : null;
 
   return {
-    actualPosPct, capPct, capSource, availableCash, frozenCash,
+    actualPosPct, frozenPosPct, availPosPct, capPct, capSource, availableCash, frozenCash,
     marketValue, totalAsset, cashRatio, headroomPct, zone,
   };
 }
@@ -197,6 +206,8 @@ export function gatesHtml(gates, dash, ledger) {
 export function capRulerHtml(metrics) {
   const m = metrics || {};
   const actualW = m.actualPosPct === null ? 0 : m.actualPosPct;
+  const frozenW = m.frozenPosPct === null ? 0 : Math.min(m.frozenPosPct, Math.max(0, 100 - actualW));
+  const availW = m.availPosPct === null ? 0 : Math.min(m.availPosPct, Math.max(0, 100 - actualW - frozenW));
   const hasCap = m.capPct !== null;
   const zoneLabel = m.zone === 'over'
     ? '超仓位上限'
@@ -205,11 +216,14 @@ export function capRulerHtml(metrics) {
   const headroomText = m.headroomPct === null
     ? ''
     : (m.headroomPct >= 0 ? '余量 ' + num(m.headroomPct) + '%' : '超出 ' + num(Math.abs(m.headroomPct)) + '%');
+  const fmtP = (v) => (v === null || v === undefined ? '—' : v.toFixed(1) + '%');
 
   return '<div class="db-cap-ruler">'
-    + '<div class="db-cap-head"><span class="db-cap-title">实际仓位 vs 上限进度尺</span>'
+    + '<div class="db-cap-head"><span class="db-cap-title">仓位分布 vs 上限</span>'
     + '<div class="db-cap-nums">'
-    + '<span>实际 <b>' + (m.actualPosPct === null ? '—' : num(m.actualPosPct) + '%') + '</b></span>'
+    + '<span class="db-pos-it"><i class="db-pos-dot is-held" aria-hidden="true"></i>已有 <b>' + fmtP(m.actualPosPct) + '</b></span>'
+    + '<span class="db-pos-it"><i class="db-pos-dot is-frozen" aria-hidden="true"></i>冻结 <b>' + fmtP(m.frozenPosPct) + '</b></span>'
+    + '<span class="db-pos-it"><i class="db-pos-dot is-avail" aria-hidden="true"></i>可用 <b>' + fmtP(m.availPosPct) + '</b></span>'
     + '<span>上限 <b>' + capSummary + '</b></span>'
     + (headroomText ? '<span>' + esc(headroomText) + '</span>' : '')
     + '<span class="db-cap-badge is-' + esc(m.zone || 'empty') + '">' + esc(zoneLabel) + '</span>'
@@ -217,8 +231,14 @@ export function capRulerHtml(metrics) {
     + '<div class="db-ruler-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'
     + actualW.toFixed(1) + '">'
     + (hasCap ? '<div class="db-ruler-safe" style="width:' + m.capPct.toFixed(1) + '%"></div>' : '')
+    + '<div class="db-ruler-segs">'
     + '<div class="db-ruler-fill is-' + esc(m.zone === 'empty' ? 'safe' : m.zone) + '" style="width:'
-    + actualW.toFixed(1) + '%"></div>'
+    + actualW.toFixed(1) + '%" title="已有仓位 ' + fmtP(m.actualPosPct) + '"></div>'
+    + '<div class="db-ruler-frozen" style="width:' + frozenW.toFixed(1) + '%" title="冻结仓位 '
+    + fmtP(m.frozenPosPct) + '"></div>'
+    + '<div class="db-ruler-avail" style="width:' + availW.toFixed(1) + '%" title="剩余可用 '
+    + fmtP(m.availPosPct) + '"></div>'
+    + '</div>'
     + (hasCap ? '<div class="db-ruler-cap" style="left:' + m.capPct.toFixed(1) + '%" title="仓位上限 '
       + num(m.capPct, 0) + '%"></div>' : '')
     + '</div>'
