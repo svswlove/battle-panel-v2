@@ -1,101 +1,57 @@
 // ============================================================================
-// 估值卡 · 前端（只读托管 PEG 估值选股仪表盘 + 三主题皮肤桥 + K 线联动转发）
+// 估值卡 · 原生四页前端（总览与成长池 / 行业与交叉透视 / 预期修正 / 事件资讯）
 // ----------------------------------------------------------------------------
-// 契约边界：
-//   · 严守只读托管，不解析/不复制/不修改 peg_dashboard.html 原产物；
-//   · 产物内点击股票/行业/右键 via postMessage 上报，校验后转发至壳既有事件
-//     （`panel:open-kline` 带入当前 PEG 筛选列表、`panel:open-card`、`contextmenu`）；
-//   · 监听 dark / light / eyecare 及 data-theme-base / data-fs / 社区主题包切换，
-//     实时经 skin.js 将全部语义变量与字体/圆角/阴影参数同步注入 iframe。
+// 架构边界：
+//   · 只读消费 `/meta` 与 `/data`（后端读 peg_latest.json / cache / HTML 兜底）；
+//   · 零 iframe、零 DOM 手术、100% 语义 token，原生跟随三主题与开源主题包；
+//   · 股票点击走 `panel:open-kline`（携带当前筛选列表），行业点击走 `panel:open-card`；
+//   · 右键直接复用壳 `data-ctx="stock"` 全局菜单；刷新走 core `/api/shell/run-script`。
 // ============================================================================
 
-import { applySkin } from './frontend/skin.js';
+import { STYLE_ID_CSS, VALUATION_CSS } from './frontend/css.js';
 import {
+  TABS,
   buildIndustryOpenDetail,
+  buildMarketLineText,
   collectFrameStockList,
+  computeDerived,
   describeArtifactStatus,
-  resolvePanelMode,
+  esc,
 } from './frontend/helpers.js';
+import { renderPoolPage, renderScatterSvg } from './frontend/view_pool.js';
+import { drawCrossCharts, renderIndustryPage } from './frontend/view_industry.js';
+import {
+  buildStockListTableHtml,
+  openCalcModal,
+  openKpiModal,
+  renderNewsPage,
+  renderRevisionPage,
+} from './frontend/view_rev_news.js';
 
-const STYLE_ID_CSS = 'valuation-card-css';
 const REFRESH_TIMEOUT_S = 300;
-const CARD_KEY = 'valuation::valuation.main';
-
-const MSG_STOCK = 'peg:open-stock';
-const MSG_INDUSTRY = 'peg:open-sector';
-const MSG_CONTEXT = 'peg:context-menu';
-
-const CSS = [
-  '.val-root{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}',
-  '.val-bar.card.pv-card{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding:9px 14px;border-radius:var(--radius-lg);background:var(--card);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-card),var(--card-hairline);font-size:0.74rem;color:var(--dim);flex:0 0 auto;min-width:0}',
-  '.val-bar-left{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0}',
-  '.val-bar-right{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-left:auto}',
-  '.val-title{font-size:0.88rem;font-weight:700;color:var(--fg-strong);letter-spacing:0.01em;white-space:nowrap}',
-  '.val-source{display:inline-flex;align-items:center;padding:2px 8px;border-radius:var(--radius-pill);background:var(--card2);border:1px solid var(--line-soft);color:var(--dim);font-size:0.68rem;white-space:nowrap}',
-  '.val-fresh-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:var(--radius-pill);background:var(--card2);border:1px solid var(--line);font-size:0.72rem;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}',
-  '.val-fresh-pill b{font-weight:600;color:var(--fg-strong)}',
-  '.val-fresh-pill[data-fresh="fresh"]{background:var(--down-bg);border-color:color-mix(in srgb,var(--down) 36%,var(--line));color:var(--down-ink)}',
-  '.val-fresh-pill[data-fresh="fresh"] b{color:var(--down-ink)}',
-  '.val-fresh-pill[data-fresh="stale"]{background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn) 48%,var(--line));color:var(--warn-ink)}',
-  '.val-fresh-pill[data-fresh="stale"] b{color:var(--warn-ink)}',
-  '.val-fresh-pill[data-fresh="missing"],.val-fresh-pill[data-fresh="error"]{background:var(--danger-bg);border-color:color-mix(in srgb,var(--danger) 44%,var(--line));color:var(--danger-ink)}',
-  '.val-fresh-pill[data-fresh="missing"] b,.val-fresh-pill[data-fresh="error"] b{color:var(--danger-ink)}',
-  '.val-dot{position:relative;width:7px;height:7px;border-radius:50%;flex:0 0 auto;background:var(--dim)}',
-  '.val-fresh-pill[data-fresh="fresh"] .val-dot{background:var(--down-solid)}',
-  '.val-fresh-pill[data-fresh="stale"] .val-dot{background:var(--warn-solid)}',
-  '.val-fresh-pill[data-fresh="stale"] .val-dot::after{content:"";position:absolute;inset:-3px;border-radius:50%;border:1.5px solid var(--warn-solid);opacity:0;animation:valWarnPulse 2.2s var(--ease-out) infinite}',
-  '.val-fresh-pill[data-fresh="missing"] .val-dot,.val-fresh-pill[data-fresh="error"] .val-dot{background:var(--danger-solid)}',
-  '@keyframes valWarnPulse{0%{transform:scale(.75);opacity:.72}70%{transform:scale(1.85);opacity:0}100%{transform:scale(1.85);opacity:0}}',
-  '.val-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;border:var(--border-w) var(--border-style) var(--border-color);background:var(--card2);color:var(--fg);border-radius:var(--radius-pill);padding:0 11px;font-size:0.73rem;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
-  '.val-btn:hover:not(:disabled){background:var(--card3);border-color:color-mix(in srgb,var(--accent) 48%,var(--line));color:var(--fg-strong)}',
-  '.val-btn:active:not(:disabled){transform:scale(.97)}',
-  '.val-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}',
-  '.val-btn:disabled{opacity:0.65;cursor:not-allowed}',
-  '.val-refresh.is-primary{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 48%,var(--line));color:var(--accent-ink);font-weight:600}',
-  '.val-refresh.is-primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 22%,var(--card2));border-color:var(--accent)}',
-  '.val-btn.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-ink);font-weight:600}',
-  '.val-btn[data-state="running"]{cursor:progress;border-color:var(--accent);color:var(--accent-ink);background:var(--accent-bg);opacity:0.92}',
-  '.val-btn[data-state="failed"]{border-color:var(--danger);background:var(--danger-bg);color:var(--danger-ink)}',
-  '.val-frame-box.card.pv-card{position:relative;flex:1 1 auto;min-height:0;display:flex;border-radius:var(--radius-lg);overflow:hidden;border:var(--border-w) var(--border-style) var(--border-color);background:var(--bg);box-shadow:var(--shadow-card),var(--card-hairline)}',
-  '.val-frame{flex:1 1 auto;width:100%;height:100%;border:0;display:block;background:var(--bg)}',
-  '.val-loading{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:color-mix(in srgb,var(--bg) 90%,transparent);color:var(--dim);font-size:0.78rem;transition:opacity var(--fx-fast) var(--ease-standard)}',
-  '.val-loading.is-gone{opacity:0;pointer-events:none}',
-  '.val-spin{width:22px;height:22px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 26%,transparent);border-top-color:var(--accent);animation:valSpin 760ms linear infinite}',
-  '@keyframes valSpin{to{transform:rotate(360deg)}}',
-  'html[data-userfx="off"] .val-loading,html[data-userfx="off"] .val-btn{transition:none}',
-  'html[data-userfx="off"] .val-fresh-pill[data-fresh="stale"] .val-dot::after{animation:none;opacity:0}',
-  '@media (prefers-reduced-motion: reduce){.val-loading,.val-btn{transition:none}.val-spin{animation:none;opacity:.75}.val-fresh-pill[data-fresh="stale"] .val-dot::after{animation:none;opacity:0}}',
-  '.val-msg{margin:14px;padding:14px 16px;font-size:0.8rem;line-height:1.6;color:var(--fg);background:var(--danger-bg);border:var(--border-w) var(--border-style) var(--danger);border-radius:var(--radius-md);white-space:pre-wrap;word-break:break-word;align-self:flex-start;width:calc(100% - 28px)}',
-  '.val-msg code{font-family:var(--font-mono);font-size:0.75rem;color:var(--fg-strong)}',
-];
+const STOCK_CODE_RE = /^\d{6}$/;
 
 function injectStyle() {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID_CSS)) return;
   const s = document.createElement('style');
   s.id = STYLE_ID_CSS;
-  s.textContent = CSS.join('\n');
+  s.textContent = VALUATION_CSS;
   document.head.append(s);
 }
 
-// 高度对齐主区域可用内容盒（不抵边距，避免卡片越界切边）
 function fitToStage(root, stage) {
   if (!stage) return;
   const cs = getComputedStyle(stage);
   const pt = parseFloat(cs.paddingTop) || 0;
   const pb = parseFloat(cs.paddingBottom) || 0;
   root.style.margin = '0';
-  root.style.height = Math.max(320, stage.clientHeight - pt - pb) + 'px';
+  root.style.height = Math.max(360, stage.clientHeight - pt - pb) + 'px';
 }
 
-// 判定父页当前明暗档，供 iframe ?mode=light|dark 对齐首帧底色
-function panelMode() {
+function notify(text) {
   try {
-    const themeBase = document.documentElement.getAttribute('data-theme-base');
-    const bg = getComputedStyle(document.body).backgroundColor || '';
-    return resolvePanelMode(themeBase, bg);
-  } catch (err) {
-    return 'dark';
-  }
+    document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text } }));
+  } catch (err) { /* ignore */ }
 }
 
 let activeCleanup = null;
@@ -106,12 +62,14 @@ export default {
     title: '估值',
     slot: 'main',
     order: 75,
+
     async mount(el, ctx) {
       injectStyle();
 
       const root = document.createElement('div');
       root.className = 'val-root';
 
+      // 顶部工具条（标题 + 新鲜度胶囊 + 四页切换 + 刷新/重载）
       const bar = document.createElement('div');
       bar.className = 'val-bar card pv-card';
 
@@ -120,7 +78,7 @@ export default {
 
       const title = document.createElement('span');
       title.className = 'val-title';
-      title.textContent = 'PEG 估值雷达';
+      title.textContent = '估值雷达';
 
       const stamp = document.createElement('span');
       stamp.className = 'val-fresh-pill';
@@ -131,14 +89,14 @@ export default {
       const stampBadge = document.createElement('b');
       stampBadge.textContent = '产物状态';
       const stampText = document.createElement('span');
-      stampText.textContent = '读取中…';
+      stampText.textContent = ' · 读取中…';
       stamp.append(stampDot, stampBadge, stampText);
 
-      const hint = document.createElement('span');
-      hint.className = 'val-source';
-      hint.textContent = '只读托管 · peg_dashboard';
+      const tabsNav = document.createElement('div');
+      tabsNav.className = 'val-tabs';
+      tabsNav.setAttribute('role', 'tablist');
 
-      barLeft.append(title, stamp, hint);
+      barLeft.append(title, stamp, tabsNav);
 
       const barRight = document.createElement('div');
       barRight.className = 'val-bar-right';
@@ -147,236 +105,311 @@ export default {
       refreshBtn.type = 'button';
       refreshBtn.className = 'val-btn val-refresh is-primary';
       refreshBtn.textContent = '刷新数据';
-      refreshBtn.title = '重新生成估值仪表盘（约 2 分钟，会联网）';
+      refreshBtn.title = '调用 ELTDX 重新生成最新估值数据（约 30~50 秒）';
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'val-btn';
-      btn.textContent = '重新载入';
-      btn.title = '重新载入只读估值页面';
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'val-btn';
+      reloadBtn.textContent = '重新载入';
+      reloadBtn.title = '重新读取最新估值快照';
 
-      const noteBtn = document.createElement('button');
-      noteBtn.type = 'button';
-      noteBtn.className = 'val-btn';
-      noteBtn.textContent = '标注';
-      noteBtn.title = '点估值页上任意元素写标注（再点一次退出）';
-
-      barRight.append(refreshBtn, btn, noteBtn);
+      barRight.append(refreshBtn, reloadBtn);
       bar.append(barLeft, barRight);
 
+      // 主舞台容器（保持 .val-frame-box 与 .val-loading 兼容延迟遮蔽契约）
       const box = document.createElement('div');
       box.className = 'val-frame-box card pv-card';
 
-      root.append(bar, box);
+      const stageBody = document.createElement('div');
+      stageBody.className = 'val-stage';
+
+      const marketBar = document.createElement('div');
+      marketBar.className = 'val-market-bar';
+      marketBar.hidden = true;
+
+      const viewHost = document.createElement('div');
+      viewHost.className = 'val-view-host';
+      viewHost.style.display = 'flex';
+      viewHost.style.flexDirection = 'column';
+      viewHost.style.gap = '10px';
+
+      stageBody.append(marketBar, viewHost);
+
+      const veil = document.createElement('div');
+      veil.className = 'val-loading';
+      const spin = document.createElement('i');
+      spin.className = 'val-spin';
+      spin.setAttribute('aria-hidden', 'true');
+      const veilLabel = document.createElement('span');
+      veilLabel.textContent = '正在加载估值雷达数据…';
+      veil.append(spin, veilLabel);
+
+      box.append(stageBody, veil);
+
+      // 共用悬浮提示与明细弹窗
+      const tipEl = document.createElement('div');
+      tipEl.className = 'val-tip';
+      const modalMask = document.createElement('div');
+      modalMask.className = 'val-modal-mask';
+      modalMask.innerHTML = (
+        '<div class="val-modal" role="dialog" aria-modal="true">' +
+          '<div class="val-modal-hd"><div><div class="val-title" data-m="title"></div><div class="val-tone-dim" style="font-size:0.7rem" data-m="sub"></div></div>' +
+          '<button type="button" class="val-btn" data-m="close">关闭 ✕</button></div>' +
+          '<div class="val-modal-body" data-m="body"></div>' +
+          '<div class="val-modal-ft" data-m="foot"></div>' +
+        '</div>'
+      );
+
+      root.append(bar, box, tipEl, modalMask);
       el.append(root);
 
-      const stage = el.parentElement;
-      fitToStage(root, stage);
-      let ro = null;
-      if (stage && typeof ResizeObserver === 'function') {
-        ro = new ResizeObserver(function () { fitToStage(root, stage); });
-        ro.observe(stage);
-      }
+      const state = {
+        tab: 'pool',
+        search: '',
+        quickFilter: 'all',
+        indFilter: null,
+        sortKey: 'peg',
+        sortAsc: true,
+        selectedCodes: [],
+        scColorMode: 'peg',
+        scLogAxis: false,
+        scCollapsed: false,
+        pinned: {},
+        corrMinN: 3,
+        corrSort: 'med',
+        evCat: 'all',
+        evCode: '',
+        evSearch: '',
+      };
 
-      let current = null;
-      let frame = null;
-      let menuCleanup = null;
+      let currentMeta = null;
+      let currentData = null;
+      let currentDerived = null;
 
-      function setFreshPill(state, badge, detail, tipText) {
-        stamp.dataset.fresh = state;
+      const tipApi = {
+        show(x, y, html) {
+          tipEl.innerHTML = html;
+          tipEl.style.display = 'block';
+          const rect = tipEl.getBoundingClientRect();
+          let px = x + 14;
+          let py = y + 14;
+          if (px + rect.width > window.innerWidth - 8) px = x - rect.width - 12;
+          if (py + rect.height > window.innerHeight - 8) py = y - rect.height - 12;
+          tipEl.style.transform = `translate3d(${Math.max(6, Math.round(px))}px,${Math.max(6, Math.round(py))}px,0)`;
+        },
+        hide() { tipEl.style.display = 'none'; },
+      };
+
+      const modalApi = {
+        open(mTitle, mSub, html, foot) {
+          modalMask.querySelector('[data-m="title"]').textContent = mTitle || '';
+          modalMask.querySelector('[data-m="sub"]').textContent = mSub || '';
+          modalMask.querySelector('[data-m="body"]').innerHTML = html || '';
+          modalMask.querySelector('[data-m="foot"]').textContent = foot || 'ELTDX 与本地权威源只读统计 · 仅作估值研究，不构成投资建议';
+          modalMask.classList.add('show');
+        },
+        close() { modalMask.classList.remove('show'); },
+      };
+
+      modalMask.addEventListener('click', (ev) => {
+        if (ev.target === modalMask || (ev.target && ev.target.closest && ev.target.closest('[data-m="close"]'))) {
+          modalApi.close();
+        }
+      });
+
+      function setFreshPill(st, badge, detail, tipText) {
+        stamp.dataset.fresh = st;
         stamp.title = tipText || '';
         stampBadge.textContent = badge;
         stampText.textContent = detail ? ' · ' + detail : '';
       }
 
-      function closePanelMenu() {
-        document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      function renderTabs() {
+        tabsNav.innerHTML = TABS.map((t) => (
+          `<button type="button" role="tab" aria-selected="${state.tab === t.id}" class="val-tab${state.tab === t.id ? ' on' : ''}" data-val-tab="${t.id}">${t.label}</button>`
+        )).join('');
       }
 
-      function disarmMenuDismiss() {
-        if (typeof menuCleanup === 'function') menuCleanup();
-        menuCleanup = null;
+      function renderMarketBar() {
+        if (!currentData) { marketBar.hidden = true; return; }
+        marketBar.hidden = false;
+        const mText = buildMarketLineText(currentData.market);
+        const indChip = state.indFilter
+          ? `<button type="button" class="val-ind-pill" data-clear-ind="1">行业过滤：${esc(state.indFilter)} ✕</button>`
+          : '';
+        marketBar.innerHTML = `<span><b>市场背景</b> · ${esc(mText)}</span>${indChip}`;
       }
 
-      function armMenuDismiss() {
-        disarmMenuDismiss();
-        const win = frame && frame.contentWindow;
-        const doc = frame && frame.contentDocument;
-        if (!win || !doc) return;
-        const onPointer = function () { disarmMenuDismiss(); closePanelMenu(); };
-        const onKey = function (e) { if (e.key === 'Escape') { disarmMenuDismiss(); closePanelMenu(); } };
-        const onScroll = function () { disarmMenuDismiss(); closePanelMenu(); };
-        doc.addEventListener('pointerdown', onPointer, true);
-        doc.addEventListener('mousedown', onPointer, true);
-        doc.addEventListener('keydown', onKey, true);
-        win.addEventListener('scroll', onScroll, true);
-        menuCleanup = function () {
-          doc.removeEventListener('pointerdown', onPointer, true);
-          doc.removeEventListener('mousedown', onPointer, true);
-          doc.removeEventListener('keydown', onKey, true);
-          win.removeEventListener('scroll', onScroll, true);
+      function renderActiveView() {
+        tipApi.hide();
+        renderTabs();
+        renderMarketBar();
+        if (!currentData) return;
+        currentDerived = computeDerived(currentData, state.indFilter);
+
+        const viewCtx = {
+          data: currentData,
+          derived: currentDerived,
+          state,
+          tipApi,
+          onStateChange: () => renderActiveView(),
+          onOpenKpi: (id) => openKpiModal(modalApi, id, currentDerived, currentData),
+          onOpenCalc: (code) => {
+            const hit = (currentData.pool || []).find((x) => x.code === code);
+            if (hit) openCalcModal(modalApi, hit, currentData);
+          },
+          onOpenStockList: (t, sub, list, foot) => {
+            modalApi.open(t, sub, buildStockListTableHtml(list), foot);
+          },
         };
+
+        // 重建容器前保留搜索框焦点与光标位置，避免输入时失焦
+        const actEl = document.activeElement;
+        let savedFocus = null;
+        if (actEl && viewHostRef.contains(actEl) && (actEl.id === 'valSearchInput' || actEl.id === 'valEvSearch')) {
+          savedFocus = {
+            id: actEl.id,
+            start: typeof actEl.selectionStart === 'number' ? actEl.selectionStart : null,
+            end: typeof actEl.selectionEnd === 'number' ? actEl.selectionEnd : null,
+          };
+        }
+
+        // 重建容器以清除旧视图的事件监听，防止重复绑定
+        const nextHost = document.createElement('div');
+        nextHost.className = 'val-view-host';
+        nextHost.dataset.activeTab = state.tab;
+        nextHost.style.display = 'flex';
+        nextHost.style.flexDirection = 'column';
+        nextHost.style.gap = '10px';
+        viewHostRef.replaceWith(nextHost);
+        viewHostRef = nextHost;
+
+        if (state.tab === 'pool') renderPoolPage(nextHost, viewCtx);
+        else if (state.tab === 'industry') renderIndustryPage(nextHost, viewCtx);
+        else if (state.tab === 'revision') renderRevisionPage(nextHost, viewCtx);
+        else if (state.tab === 'news') renderNewsPage(nextHost, viewCtx);
+
+        if (savedFocus) {
+          const nextInput = nextHost.querySelector('#' + savedFocus.id);
+          if (nextInput && typeof nextInput.focus === 'function') {
+            nextInput.focus({ preventScroll: true });
+            if (savedFocus.start != null && typeof nextInput.setSelectionRange === 'function') {
+              try { nextInput.setSelectionRange(savedFocus.start, savedFocus.end ?? savedFocus.start); } catch (err) { /* ignore */ }
+            }
+          }
+        }
       }
 
-      function openPanelContextMenu(payload, frameRect) {
-        const code = String(payload.code == null ? '' : payload.code).trim();
-        if (!/^\d{6}$/.test(code)) return;
-        const name = String(payload.name == null ? '' : payload.name).trim().slice(0, 24);
-        const px = Math.round(frameRect.left + (Number(payload.x) || 0));
-        const py = Math.round(frameRect.top + (Number(payload.y) || 0));
-        const proxy = document.createElement('div');
-        proxy.setAttribute('data-ctx', 'stock');
-        proxy.setAttribute('data-code', code);
-        proxy.setAttribute('data-name', name);
-        const list = collectFrameStockList(frame && frame.contentDocument, code);
-        if (list) proxy._klineList = list;
-        proxy.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
-        document.body.append(proxy);
-        proxy.dispatchEvent(new MouseEvent('contextmenu', {
-          bubbles: true, cancelable: true, clientX: px, clientY: py, button: 2, buttons: 2,
-        }));
-        proxy.remove();
-        armMenuDismiss();
-      }
+      let viewHostRef = viewHost;
+      renderTabs();
 
-      const SELF_ORIGIN = window.location.origin;
+      tabsNav.addEventListener('click', (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest('[data-val-tab]') : null;
+        if (!btn) return;
+        const nextTab = btn.getAttribute('data-val-tab');
+        if (nextTab && nextTab !== state.tab) {
+          state.tab = nextTab;
+          stageBody.scrollTop = 0;
+          renderActiveView();
+        }
+      });
 
-      function onProductMessage(ev) {
-        if (!frame || ev.source !== frame.contentWindow) return;
-        if (ev.origin !== SELF_ORIGIN) return;
-        const d = ev.data;
-        if (!d || typeof d !== 'object') return;
-        const p = (d.payload && typeof d.payload === 'object') ? d.payload : {};
-        if (d.type === MSG_STOCK) {
-          const code = String(p.code == null ? '' : p.code).trim();
-          if (!/^\d{6}$/.test(code)) return;
-          const name = String(p.name == null ? '' : p.name).trim().slice(0, 24);
-          const list = collectFrameStockList(frame && frame.contentDocument, code);
+      marketBar.addEventListener('click', (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-clear-ind]')) {
+          state.indFilter = null;
+          renderActiveView();
+        }
+      });
+
+      // 全局委托：点击股票开 K 线（附带当前筛选列表）& 点击行业跳板块卡（Shift 过滤本页）
+      root.addEventListener('click', (ev) => {
+        const t = ev.target;
+        if (!t || !t.closest) return;
+        const kBtn = t.closest('[data-open-kline]');
+        if (kBtn) {
+          const code = String(kBtn.getAttribute('data-open-kline') || '').trim();
+          if (!STOCK_CODE_RE.test(code)) return;
+          const name = String(kBtn.getAttribute('data-open-name') || '').trim().slice(0, 24);
+          const list = collectFrameStockList(root, code);
+          ev.stopPropagation();
           document.dispatchEvent(new CustomEvent('panel:open-kline', {
-            detail: list ? { code: code, name: name, list: list } : { code: code, name: name },
-            bubbles: true, cancelable: true,
+            detail: list ? { code, name, list } : { code, name },
+            bubbles: true,
+            cancelable: true,
           }));
           return;
         }
-        if (d.type === MSG_INDUSTRY) {
-          const detail = buildIndustryOpenDetail(p);
-          if (!detail) return;
-          document.dispatchEvent(new CustomEvent('panel:open-card', {
-            detail, bubbles: true, cancelable: true,
-          }));
-          return;
+        const iBtn = t.closest('[data-open-industry]');
+        if (iBtn) {
+          const ind = String(iBtn.getAttribute('data-open-industry') || '').trim();
+          if (!ind) return;
+          if (ev.shiftKey || ev.ctrlKey || ev.metaKey) {
+            state.indFilter = state.indFilter === ind ? null : ind;
+            renderActiveView();
+            notify(state.indFilter ? `已按行业过滤：${state.indFilter}` : '已清除行业过滤');
+            return;
+          }
+          const detail = buildIndustryOpenDetail({ name: ind });
+          if (detail) {
+            document.dispatchEvent(new CustomEvent('panel:open-card', {
+              detail, bubbles: true, cancelable: true,
+            }));
+          }
         }
-        if (d.type === MSG_CONTEXT) {
-          openPanelContextMenu(p, frame.getBoundingClientRect());
-        }
+      });
+
+      // 右键捕获：为原生 shell_ctxmenu.js 挂载当前可见筛选列表
+      root.addEventListener('contextmenu', (ev) => {
+        const node = ev.target && ev.target.closest ? ev.target.closest('[data-ctx="stock"][data-code]') : null;
+        if (!node) return;
+        const code = String(node.getAttribute('data-code') || '').trim();
+        const list = collectFrameStockList(root, code);
+        if (list) node._klineList = list;
+      }, true);
+
+      function showMissingMessage(text) {
+        currentData = null;
+        marketBar.hidden = true;
+        viewHostRef.innerHTML = `<div class="val-msg">${esc(text)}</div>`;
       }
-      window.addEventListener('message', onProductMessage);
 
-      function showMessage(text) {
-        box.textContent = '';
-        const msg = document.createElement('div');
-        msg.className = 'val-msg';
-        msg.textContent = text;
-        box.append(msg);
-        frame = null;
-      }
-
-      const noteCardKey = function () { return CARD_KEY; };
-
-      function injectNote(frameEl) {
-        let win = null, doc = null;
-        try { win = frameEl.contentWindow; doc = frameEl.contentDocument; } catch (err) { return; }
-        if (!win || !doc) return;
+      async function loadData() {
+        veil.classList.remove('is-gone');
         try {
-          if (win.__v2Note) { win.__v2Note.init({ cardKey: noteCardKey }); return; }
-          if (doc.getElementById('v2-note-module')) return;
-          const s = doc.createElement('script');
-          s.id = 'v2-note-module';
-          s.type = 'module';
-          s.src = '/static/v2_note.js';
-          s.addEventListener('load', function () {
-            try { if (win.__v2Note) win.__v2Note.init({ cardKey: noteCardKey }); } catch (err) { /* ignore */ }
-          });
-          (doc.head || doc.documentElement).append(s);
-        } catch (err) { /* ignore */ }
-      }
+          const [meta, resp] = await Promise.all([
+            ctx.api.get('/meta').catch((err) => ({ _err: err })),
+            ctx.api.get('/data').catch((err) => ({ _err: err })),
+          ]);
+          if (meta && meta._err) {
+            setFreshPill('error', '读取失败', meta._err.message || String(meta._err), '');
+            showMissingMessage('读取产物元信息失败：' + (meta._err.message || meta._err));
+            return;
+          }
+          currentMeta = meta;
+          const st = describeArtifactStatus(meta);
+          setFreshPill(st.state, st.badge, st.detail, st.title);
 
-      function mountFrame(url, version) {
-        const veil = document.createElement('div');
-        veil.className = 'val-loading';
-        const spin = document.createElement('i');
-        spin.className = 'val-spin';
-        spin.setAttribute('aria-hidden', 'true');
-        const label = document.createElement('span');
-        label.textContent = '正在加载估值仪表盘…';
-        veil.append(spin, label);
-        let veilGone = false;
-        let veilTimer = null;
-        const hideVeil = function () {
-          if (veilGone) return;
-          veilGone = true;
-          if (veilTimer) { clearTimeout(veilTimer); veilTimer = null; }
-          if (!veil.parentNode) return;
-          veil.classList.add('is-gone');
-          setTimeout(function () { if (veil.parentNode) veil.remove(); }, 130);
-        };
-        veilTimer = setTimeout(hideVeil, 6000);
-
-        const next = document.createElement('iframe');
-        next.className = 'val-frame';
-        next.title = 'PEG 估值选股仪表盘';
-        next.setAttribute('referrerpolicy', 'no-referrer');
-        next.addEventListener('load', function () {
-          hideVeil();
-          applySkin(next);
-          injectNote(next);
-          noteBtn.classList.remove('on');
-          noteBtn.textContent = '标注';
-        });
-        const mode = panelMode();
-        next.dataset.mode = mode;
-        next.src = url + (version ? '?v=' + version : '?v=0') + '&mode=' + mode;
-        box.textContent = '';
-        box.append(next, veil);
-        frame = next;
-      }
-
-      async function load(forceReload) {
-        let meta = null;
-        try {
-          meta = await ctx.api.get('/meta');
-        } catch (err) {
-          setFreshPill('error', '读取失败', err && err.message ? err.message : String(err), '');
-          showMessage('读取产物信息失败：' + (err && err.message ? err.message : err));
-          return;
-        }
-        current = meta;
-        const status = describeArtifactStatus(meta);
-        setFreshPill(status.state, status.badge, status.detail, status.title);
-        if (!meta || !meta.available) {
-          showMessage(
-            '还没生成估值仪表盘产物。\n' +
-            '先跑：夏天-activity\\工具\\peg\\refresh_dashboard.ps1（约 140 秒，会联网）\n' +
-            '产物路径：' + ((meta && meta.dir) || '') + '\\' + ((meta && meta.file) || '')
-          );
-          return;
-        }
-        if (!frame || forceReload) mountFrame(meta.url, meta.mtime);
-      }
-
-      const notify = function (text) {
-        try { document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text } })); } catch (err) { /* ignore */ }
-      };
-
-      btn.addEventListener('click', async function () {
-        btn.disabled = true;
-        btn.textContent = '载入中…';
-        try {
-          await load(true);
-          notify('✓ 估值仪表盘已重新载入');
+          if (!meta || !meta.available || !resp || resp._err || !resp.data) {
+            const hint = (meta && meta.reason) || '请点击右上角「刷新数据」生成估值快照';
+            showMissingMessage(`尚未生成估值雷达快照。\n${hint}`);
+            return;
+          }
+          currentData = resp.data;
+          renderActiveView();
         } finally {
-          btn.disabled = false;
-          btn.textContent = '重新载入';
+          veil.classList.add('is-gone');
+        }
+      }
+
+      reloadBtn.addEventListener('click', async () => {
+        reloadBtn.disabled = true;
+        reloadBtn.textContent = '载入中…';
+        try {
+          await loadData();
+          notify('✓ 估值雷达已重新载入');
+        } finally {
+          reloadBtn.disabled = false;
+          reloadBtn.textContent = '重新载入';
         }
       });
 
@@ -386,11 +419,10 @@ export default {
       function stopPoll() {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       }
-      function setRefreshState(state, text) {
-        refreshBtn.dataset.state = state;
-        refreshBtn.textContent = text;
-        refreshBtn.disabled = state === 'running';
-        refreshBtn.classList.toggle('on', state === 'running');
+      function setRefreshState(st, txt) {
+        refreshBtn.dataset.state = st;
+        refreshBtn.textContent = txt;
+        refreshBtn.disabled = st === 'running';
       }
       async function pollRefresh() {
         const elapsed = Math.round((Date.now() - startedAt) / 1000);
@@ -399,21 +431,23 @@ export default {
         if (meta && meta.available && meta.mtime && meta.mtime !== baseMtime) {
           stopPoll();
           setRefreshState('idle', '刷新数据');
-          await load(true);
+          await loadData();
+          notify('✓ 最新 ELTDX 估值数据已就绪');
           return;
         }
         if (elapsed > REFRESH_TIMEOUT_S) {
           stopPoll();
           setRefreshState('failed', '刷新超时');
-          setFreshPill('error', '刷新超时', '生成超过 ' + REFRESH_TIMEOUT_S + 's 仍未出新产物，请查看 工具/peg 日志', '');
+          setFreshPill('error', '刷新超时', `超过 ${REFRESH_TIMEOUT_S}s 未出新产物`, '');
           return;
         }
-        setRefreshState('running', '生成中 ' + elapsed + 's');
+        setRefreshState('running', `生成中 ${elapsed}s`);
       }
-      refreshBtn.addEventListener('click', async function () {
+
+      refreshBtn.addEventListener('click', async () => {
         if (refreshBtn.disabled) return;
-        const scriptKey = (current && current.refresh_script) || 'valuation_refresh';
-        baseMtime = (current && current.mtime) || 0;
+        const scriptKey = (currentMeta && currentMeta.refresh_script) || 'valuation_refresh';
+        baseMtime = (currentMeta && currentMeta.mtime) || 0;
         startedAt = Date.now();
         setRefreshState('running', '生成中…');
         let r = null;
@@ -438,56 +472,46 @@ export default {
         pollTimer = setInterval(pollRefresh, 3000);
       });
 
-      noteBtn.addEventListener('click', function () {
-        const win = frame && frame.contentWindow;
-        const api = win && win.__v2Note;
-        if (!api) {
-          noteBtn.textContent = '标注未就绪';
-          notify('估值页标注模块尚未就绪，请稍候再试');
-          setTimeout(function () { noteBtn.textContent = '标注'; }, 1500);
-          return;
+      const onKeyDown = (ev) => {
+        if (ev.key === 'Escape') modalApi.close();
+      };
+      document.addEventListener('keydown', onKeyDown);
+
+      const redrawCharts = () => {
+        if (!currentDerived) return;
+        if (state.tab === 'pool' && !state.scCollapsed) {
+          renderScatterSvg(viewHostRef.querySelector('#valScatterBox'), currentDerived, state, tipApi);
+        } else if (state.tab === 'industry') {
+          drawCrossCharts(viewHostRef, currentDerived, tipApi);
         }
-        const next = !api.isOn();
-        api.setMode(next);
-        noteBtn.classList.toggle('on', next);
-        noteBtn.textContent = next ? '标注中…' : '标注';
-        notify(next ? '已进入估值页标注模式（点任意元素写意见）' : '已退出估值页标注模式');
-      });
+      };
 
-      await load(false);
-
-      // 主题与密度同步：监听 data-theme / data-theme-base / data-fs / data-userfx 以及 panel:theme-change
-      function syncTheme() {
-        if (!frame || !current) return;
-        applySkin(frame);
-        const packLink = document.head && document.head.querySelector('link[data-theme-pack]');
-        if (packLink && !packLink.sheet && packLink.dataset.valBound !== '1') {
-          packLink.dataset.valBound = '1';
-          packLink.addEventListener('load', function () {
-            if (frame && current) applySkin(frame);
-          }, { once: true });
-        }
-        if (frame.dataset.mode !== panelMode()) mountFrame(current.url, current.mtime);
-      }
-
-      let themeObs = null;
-      if (typeof MutationObserver === 'function') {
-        themeObs = new MutationObserver(syncTheme);
-        themeObs.observe(document.documentElement, {
-          attributes: true,
-          attributeFilter: ['data-theme', 'data-theme-base', 'data-fs', 'data-density', 'data-userfx'],
+      const stage = el.parentElement;
+      fitToStage(root, stage);
+      let resizeTimer = null;
+      let ro = null;
+      if (stage && typeof ResizeObserver === 'function') {
+        ro = new ResizeObserver(() => {
+          fitToStage(root, stage);
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(redrawCharts, 160);
         });
+        ro.observe(stage);
       }
-      document.addEventListener('panel:theme-change', syncTheme);
 
-      activeCleanup = function () {
-        disarmMenuDismiss();
+      const onThemeChange = () => redrawCharts();
+      document.addEventListener('panel:theme-change', onThemeChange);
+
+      await loadData();
+
+      activeCleanup = () => {
         stopPoll();
-        if (themeObs) { themeObs.disconnect(); themeObs = null; }
-        document.removeEventListener('panel:theme-change', syncTheme);
-        window.removeEventListener('message', onProductMessage);
+        clearTimeout(resizeTimer);
+        document.removeEventListener('keydown', onKeyDown);
+        document.removeEventListener('panel:theme-change', onThemeChange);
         if (ro) { ro.disconnect(); ro = null; }
-        if (frame) { frame.src = 'about:blank'; frame = null; }
+        tipApi.hide();
+        modalApi.close();
       };
     },
 

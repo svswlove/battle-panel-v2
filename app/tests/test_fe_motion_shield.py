@@ -67,7 +67,11 @@ MODIFIED_JS_FILES = [
     PLUGINS / "daxiao" / "frontend" / "sphere.js",
     PLUGINS / "thermometer" / "frontend.js",
     PLUGINS / "valuation" / "frontend.js",
-    PLUGINS / "valuation" / "frontend" / "skin.js",
+    PLUGINS / "valuation" / "frontend" / "css.js",
+    PLUGINS / "valuation" / "frontend" / "helpers.js",
+    PLUGINS / "valuation" / "frontend" / "view_pool.js",
+    PLUGINS / "valuation" / "frontend" / "view_industry.js",
+    PLUGINS / "valuation" / "frontend" / "view_rev_news.js",
 ]
 
 

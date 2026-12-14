@@ -101,6 +101,10 @@ _PEG_DIR = str(Path(__file__).resolve().parent)
 if _PEG_DIR not in sys.path:
     sys.path.insert(0, _PEG_DIR)
 import bs_fetch as bf   # baostock 取数的唯一实现（看门狗 + 断流自愈）
+try:
+    import eltdx_source as _eltdx_src
+except Exception:
+    _eltdx_src = None
 
 # ─────────────────────────── 配置 ───────────────────────────
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -1745,6 +1749,10 @@ def compute_peg(cands: list[dict], quotes: dict[str, dict]) -> list[dict]:
 
         rec = {
             **c,
+            "eps_q": em.get("eps_q") if em.get("eps_q") is not None else c.get("eps_q"),
+            "roe_pct": em.get("roe_pct") if em.get("roe_pct") is not None else c.get("roe_pct"),
+            "np_yoy_pct": em.get("np_yoy_pct") if em.get("np_yoy_pct") is not None else c.get("np_yoy_pct"),
+            "rev_yoy_pct": em.get("rev_yoy_pct") if em.get("rev_yoy_pct") is not None else c.get("rev_yoy_pct"),
             "price": price if price > 0 else None,
             "change_pct": q.get("change_pct"),
             "pe_ttm": q.get("pe_ttm"),
@@ -1798,6 +1806,63 @@ def compute_peg(cands: list[dict], quotes: dict[str, dict]) -> list[dict]:
         print(f"  [{i}/{len(cands)}] {code} {c['name']:<8s} PE_fwd={rec['pe_fwd']} "
               f"G={rec['g_pct']}% PEG={status}")
     _health("同花顺一致预期", ths_ok > 0, ths_ok, elapsed=time.time() - t_start)
+    return out
+
+
+def compute_peg_from_eltdx(
+    cands: list[dict],
+    quotes: dict[str, dict],
+    eltdx_map: dict[str, dict],
+) -> list[dict]:
+    """基于 ELTDX 实时行情 + F10 一致预期与估值分位计算多口径 PEG（与 compute_peg 同公式）。"""
+    out = []
+    for c in cands:
+        code = c["code"]
+        q = quotes.get(code, {})
+        em = eltdx_map.get(code, {})
+        price = q.get("price") or 0
+        mcap_yi = em.get("mcap_yi") if em.get("mcap_yi") is not None else q.get("mcap_yi")
+        rec = {
+            **c,
+            "eps_q": em.get("eps_q") if em.get("eps_q") is not None else c.get("eps_q"),
+            "roe_pct": em.get("roe_pct") if em.get("roe_pct") is not None else c.get("roe_pct"),
+            "np_yoy_pct": em.get("np_yoy_pct") if em.get("np_yoy_pct") is not None else c.get("np_yoy_pct"),
+            "rev_yoy_pct": em.get("rev_yoy_pct") if em.get("rev_yoy_pct") is not None else c.get("rev_yoy_pct"),
+            "price": price if price > 0 else None,
+            "change_pct": q.get("change_pct"),
+            "pe_ttm": em.get("pe_ttm") if em.get("pe_ttm") is not None else q.get("pe_ttm"),
+            "pb": em.get("pb") if em.get("pb") is not None else q.get("pb"),
+            "mcap_yi": mcap_yi,
+            "turnover_pct": q.get("turnover_pct"),
+            "pe3y_pct": em.get("pe3y_pct"),
+            "pb_pct": em.get("pb_pct"),
+            "eps_cur": None, "eps_next": None,
+            "eps_min": None, "eps_max": None,
+            "cagr_fwd2y_pct": None,
+            "pe_fwd": None, "g_pct": None, "peg": None,
+            "analyst_count": em.get("analyst_count"),
+            "data_ok": False,
+        }
+        e0 = em.get("eps_cur")
+        e1 = em.get("eps_next")
+        e2 = em.get("eps_y2")
+        if e0 is not None and e0 > 0:
+            rec["eps_cur"] = round(e0, 3)
+            rec["eps_min"] = round(em["eps_min"], 3) if em.get("eps_min") else None
+            rec["eps_max"] = round(em["eps_max"], 3) if em.get("eps_max") else None
+            if price > 0:
+                rec["pe_fwd"] = round(price / e0, 2)
+            if e1 is not None and e1 > 0:
+                g = e1 / e0 - 1.0
+                rec["eps_next"] = round(e1, 3)
+                rec["g_pct"] = round(g * 100.0, 1)
+                if rec["pe_fwd"] and g > 0:
+                    rec["peg"] = round(rec["pe_fwd"] / (g * 100.0), 2)
+                    rec["data_ok"] = True
+            if e2 is not None and e2 > 0:
+                cagr = (e2 / e0) ** 0.5 - 1.0
+                rec["cagr_fwd2y_pct"] = round(cagr * 100.0, 1)
+        out.append(rec)
     return out
 
 
@@ -2535,7 +2600,7 @@ def render_html(data: dict) -> str:
   .tab:hover { color: var(--text); border-color: var(--blue); }
   .tab.on { background: color-mix(in srgb, var(--blue) 14%, transparent); border-color: var(--blue); color: var(--text); }
   .tab-view { display: block; }
-  .tab-view[hidden] { display: none; }
+  .tab-view[hidden] { display: none !important; }
   .guide { background: color-mix(in srgb, var(--blue) 6%, transparent); border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; font-size: 12.5px; color: var(--sub); line-height: 1.8; margin-bottom: 14px; }
   .guide b { color: var(--cyan); }
   /* 市场环境 */
@@ -2665,29 +2730,11 @@ def render_html(data: dict) -> str:
     </div>
   </div>
 
-  <!-- 画像 12 图 · 5 组编组（F1）：榜单并排=关键诊断；分布/行业/交叉/监控按数据关系分块 -->
-  <div class="grp-head"><b>① 榜单</b><span class="grp-cnt">2 图 · 原始榜 × 中性榜并排</span><span class="grp-rule"></span><span class="grp-diag" id="overlapDiag"></span></div>
-  <div class="charts-2">
-    <div class="panel chart-box">
-      <h2>低估 TOP10<span>全池 PEG 升序最低前十（等于分位名单头部）</span></h2>
-      <div id="top10Chart"></div>
-    </div>
-    <div class="panel chart-box">
-      <h2>行业中性低估榜<span>行业分位最低 15 · 跨行业公平对比</span></h2>
-      <div id="topNeutralChart"></div>
-    </div>
-  </div>
-
-  <div class="grp-head"><b>② 分布</b><span class="grp-cnt">2 图 · 硬阈值分档 ≠ 分位名单</span><span class="grp-rule"></span></div>
-  <div class="charts-2">
-    <div class="panel chart-box">
-      <h2>PEG 分布<span>悬停看详情 · 点击柱子弹个股</span></h2>
-      <div id="pegChart"></div>
-    </div>
-    <div class="panel chart-box">
-      <h2>PEG 分层占比<span>PEG&lt;1/1.5 硬阈值分档 · 非分位名单口径 · 点击段看个股</span></h2>
-      <div id="donutChart"></div>
-    </div>
+  <!-- 画像分块（已精简：移除低估 TOP10 / 行业中性低估榜 / PEG 分布） -->
+  <div class="grp-head"><b>① 分布</b><span class="grp-cnt">硬阈值分档 ≠ 分位名单</span><span class="grp-rule"></span><span class="grp-diag" id="overlapDiag"></span></div>
+  <div class="panel chart-box">
+    <h2>PEG 分层占比<span>PEG&lt;1/1.5 硬阈值分档 · 非分位名单口径 · 点击段看个股</span></h2>
+    <div id="donutChart"></div>
   </div>
 
   <div class="grp-head"><b>③ 行业</b><span class="grp-cnt">2 图 + 走廊通栏</span><span class="grp-rule"></span></div>
@@ -3030,7 +3077,7 @@ window.__DATA__ = __PAYLOAD__;
     }
   });
   function renderAll() {
-    scatterChart(); pegDist(); donutChart(); top10Chart(); topNeutralChart();
+    scatterChart(); donutChart();
     indChart(); indPegChart(); bubbleChart(); riskTable();
     quadChart(); spreadChart(); corridorChart(); coverageChart(); render();
   }
@@ -3470,25 +3517,25 @@ window.__DATA__ = __PAYLOAD__;
     {k:"industry", t:"行业", l:true},
     {k:"price", t:"现价"},
     {k:"change_pct", t:"涨跌幅"},
-    {k:"pe_ttm", t:"PE(TTM)"},
-    {k:"pe_fwd", t:"前向PE"},
-    {k:"g_pct", t:"预期增速G"},
-    {k:"cagr_fwd2y_pct", t:"未来2年CAGR"},
     {k:"peg", t:"PEG(1年G)"},
-    {k:"peg_cagr", t:"PEG(CAGR)"},
-    {k:"peg_cons", t:"PEG(保守)"},
-    {k:"rank_spread", t:"口径一致性"},
     {k:"ind_pct", t:"行业分位%"},
-    {k:"pe3y_pct", t:"PE3Y分位%"},
-    {k:"mcap_yi", t:"总市值"},
-    {k:"roe_pct", t:"ROE%", rp:true},
-    {k:"np_yoy_pct", t:"净利同比%", rp:true},
-    {k:"spread_pct", t:"预测分歧%"},
-    {k:"analyst_count", t:"机构数"},
-    {k:"eps_cur", t:"今年EPS"},
-    {k:"score_total", t:"六维总分", noSort:true},
-    {k:"score_grade", t:"评级", noSort:true},
-    {k:"calc", t:"透视", noSort:true}
+    {k:"rank_spread", t:"口径一致性", l:true},
+    {k:"pe_ttm", t:"PE(TTM)", adv:true},
+    {k:"pe_fwd", t:"前向PE", adv:true},
+    {k:"g_pct", t:"预期增速G", adv:true},
+    {k:"cagr_fwd2y_pct", t:"未来2年CAGR", adv:true},
+    {k:"peg_cagr", t:"PEG(CAGR)", adv:true},
+    {k:"peg_cons", t:"PEG(保守)", adv:true},
+    {k:"pe3y_pct", t:"PE历史分位%", adv:true},
+    {k:"mcap_yi", t:"总市值", adv:true},
+    {k:"roe_pct", t:"ROE%", rp:true, adv:true},
+    {k:"np_yoy_pct", t:"净利同比%", rp:true, adv:true},
+    {k:"spread_pct", t:"预测分歧%", adv:true},
+    {k:"analyst_count", t:"机构数", adv:true},
+    {k:"eps_cur", t:"今年EPS", adv:true},
+    {k:"score_total", t:"六维总分", noSort:true, adv:true},
+    {k:"score_grade", t:"评级", noSort:true, adv:true},
+    {k:"calc", t:"透视", noSort:true, adv:true}
   ];
   var sortKey = "peg", sortAsc = true;
   function render() {
@@ -4673,10 +4720,7 @@ window.__DATA__ = __PAYLOAD__;
   renderMarketLine();
   renderScoreBits();
   scatterChart();
-  pegDist();
   donutChart();
-  top10Chart();
-  topNeutralChart();
   indChart();
   indPegChart();
   bubbleChart();
@@ -4700,10 +4744,22 @@ window.__DATA__ = __PAYLOAD__;
 
 
 def write_html(html: str, out_path: str) -> None:
-    """写 HTML 文件（自动建目录）。"""
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(html)
+    """写 HTML 文件（自动建目录，原子替换）。"""
+    out_p = Path(out_path).resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_p.with_suffix(out_p.suffix + ".tmp")
+    tmp.write_text(html, encoding="utf-8")
+    os.replace(tmp, out_p)
+
+
+def write_latest_json(data: dict, out_html_path: str) -> str:
+    """将结构化快照原子写入同目录 peg_latest.json（供面板 /api/p/valuation/data 直读）。"""
+    out_p = Path(out_html_path).resolve().parent / "peg_latest.json"
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, out_p)
+    return str(out_p)
 
 
 def print_health(t0: float) -> None:
@@ -4778,146 +4834,212 @@ def main():
     print("PEG 估值选股仪表盘 · 数据管道启动")
     print("=" * 60)
 
-    # 1. 全市场财务快照（主：东财 datacenter → 备：新浪全市场排行）
-    # 报告期动态化：探测最新已披露报告期（禁止硬编码日期）
-    report_period, report_label = detect_latest_report_period()
-    print(f"[1/5] 拉取全市场财务快照（报告期 {report_label}）…")
-    mode_fin = "em"
-    fin_rows = [] if args.skip_fin else fetch_em_financial(report_period)
-    if not fin_rows:
-        print("  !!! 东财业绩报表不可用，降级到新浪全市场排行（无 EPS/净利同比/ROE 字段）…")
-        t_sina = time.time()
-        universe = fetch_sina_universe()
-        _health("新浪全市场排行", bool(universe), len(universe), elapsed=time.time() - t_sina)
-        mode_fin = "sina"
-        if not universe:
-            print("  !!! 备用源也不可用，尝试缓存兜底…")
-            cached = load_latest_cache()
-            if cached and cached.get("pool"):
-                cached["meta"] = dict(cached.get("meta") or {})
-                cached["meta"]["cache_mode"] = True
-                cached["meta"]["cache_date"] = (cached.get("generated") or {}).get("date", "未知")
-                attach_scores(cached, args.score)      # 缓存兜底也挂分（同口径：asof 不匹配照样显示「—」）
-                write_html(render_html(cached), args.out)
-                print(f"  ✓ 已用缓存数据生成（缓存日期 {cached['meta']['cache_date']}）")
-                print_health(t0)
-                return
-            print("!!! 所有数据源与缓存均不可用，终止（不生成含模拟数据的文件）")
-            sys.exit(1)
-    print(f"      财务数据 {len(fin_rows) if mode_fin=='em' else len(universe)} 条（来源：{'东财业绩报表' if mode_fin=='em' else '新浪全市场（降级）'}）")
+    ws_dir = (
+        Path(os.environ["PANEL_V2_WS"]).expanduser().resolve()
+        if os.environ.get("PANEL_V2_WS")
+        else Path(__file__).resolve().parents[3]
+    )
 
-    # 2. 粗筛候选池
-    if mode_fin == "em":
-        keep_txt = "（含金融地产）" if args.keep_financials else "（已剔除金融/地产，单行业配额 8%）"
-        print(f"[2/5] 粗筛候选池（盈利+净利正增长+ROE>3%{keep_txt}，取前 {args.candidates}）…")
-        cands = build_candidates(fin_rows, args.candidates,
-                                 exclude_financial=not args.keep_financials)
-    else:
-        print(f"[2/5] 降级粗筛（PE>0 + 市值50~3000亿，取前 {args.candidates}）…")
-        cands = build_candidates_fallback(universe, args.candidates)
+    use_eltdx = (
+        not args.skip_fin
+        and _eltdx_src is not None
+        and _eltdx_src.is_eltdx_available()
+    )
+    eltdx_endpoints = None
+    mode_fin = "eltdx" if use_eltdx else "em"
+    fin_rows: list[dict] = []
+    universe: list[dict] = []
+    finance_map: dict[str, dict] = {}
+    cands: list[dict] = []
+    report_period, report_label = "", ""
+    quotes: dict[str, dict] = {}
+    market: dict = {"idx": [], "width": None}
+    pool: list[dict] = []
+    notices: list[dict] = []
+    reports: list[dict] = []
+    news: list[dict] = []
+
+    if use_eltdx:
+        print("[1/4] ELTDX 全市场财务粗筛 + F10 摘要同比复核…")
+        try:
+            eltdx_endpoints = _eltdx_src.probe_f10_endpoints()
+            cands, report_period, report_label, finance_map, f_stats = (
+                _eltdx_src.fetch_eltdx_financial_screen(
+                    ws_dir=ws_dir,
+                    max_n=args.candidates,
+                    exclude_financial=not args.keep_financials,
+                    quota_ratio=INDUSTRY_QUOTA_RATIO,
+                    quota_min=INDUSTRY_QUOTA_MIN,
+                    strategy_params=STRATEGY_PARAMS,
+                    is_excluded_fn=is_excluded,
+                    is_fin_ind_fn=is_financial_industry,
+                    endpoints=eltdx_endpoints,
+                )
+            )
+            _health("ELTDX财务与F10摘要", bool(cands), len(cands), elapsed=float(f_stats.get("elapsed") or 0))
+            if cands:
+                print(
+                    f"      报告期 {report_label} | 扫描 {f_stats.get('n_all')} 只 → 复核 {f_stats.get('n_verified')} 只 → 候选池 {len(cands)} 只 ({f_stats.get('elapsed')}s)"
+                )
+            else:
+                print("  [WARN] ELTDX 财务粗筛返回空，降级到原有东财/新浪通道…")
+                use_eltdx = False
+                mode_fin = "em"
+        except Exception as exc:
+            print(f"  [WARN] ELTDX 财务粗筛异常（{type(exc).__name__}: {exc}），降级到原有通道…")
+            _health("ELTDX财务与F10摘要", False, 0)
+            use_eltdx = False
+            mode_fin = "em"
+
+    if not use_eltdx:
+        # 1. 全市场财务快照（降级：东财 datacenter → 新浪全市场排行）
+        report_period, report_label = detect_latest_report_period()
+        print(f"[1/5] 拉取全市场财务快照（报告期 {report_label}）…")
+        mode_fin = "em"
+        fin_rows = [] if args.skip_fin else fetch_em_financial(report_period)
+        if not fin_rows:
+            print("  !!! 东财业绩报表不可用，降级到新浪全市场排行（无 EPS/净利同比/ROE 字段）…")
+            t_sina = time.time()
+            universe = fetch_sina_universe()
+            _health("新浪全市场排行", bool(universe), len(universe), elapsed=time.time() - t_sina)
+            mode_fin = "sina"
+            if not universe:
+                print("  !!! 备用源也不可用，尝试缓存兜底…")
+                cached = load_latest_cache()
+                if cached and cached.get("pool"):
+                    cached["meta"] = dict(cached.get("meta") or {})
+                    cached["meta"]["cache_mode"] = True
+                    cached["meta"]["cache_date"] = (cached.get("generated") or {}).get("date", "未知")
+                    attach_scores(cached, args.score)
+                    write_html(render_html(cached), args.out)
+                    write_latest_json(cached, args.out)
+                    print(f"  ✓ 已用缓存数据生成（缓存日期 {cached['meta']['cache_date']}）")
+                    print_health(t0)
+                    return
+                print("!!! 所有数据源与缓存均不可用，终止（不生成含模拟数据的文件）")
+                sys.exit(1)
+        print(f"      财务数据 {len(fin_rows) if mode_fin=='em' else len(universe)} 条（来源：{'东财业绩报表' if mode_fin=='em' else '新浪全市场（降级）'}）")
+
+        if mode_fin == "em":
+            keep_txt = "（含金融地产）" if args.keep_financials else "（已剔除金融/地产，单行业配额 8%）"
+            print(f"[2/5] 粗筛候选池（盈利+净利正增长+ROE>3%{keep_txt}，取前 {args.candidates}）…")
+            cands = build_candidates(fin_rows, args.candidates,
+                                     exclude_financial=not args.keep_financials)
+        else:
+            print(f"[2/5] 降级粗筛（PE>0 + 市值50~3000亿，取前 {args.candidates}）…")
+            cands = build_candidates_fallback(universe, args.candidates)
+
     if not cands:
         print("!!! 候选池为空，终止")
         sys.exit(1)
-    print(f"      候选池 {len(cands)} 只")
-    ind_top = {}
+    ind_top: dict[str, int] = {}
     for c in cands:
         ind_top[c["industry"]] = ind_top.get(c["industry"], 0) + 1
     top3 = sorted(ind_top.items(), key=lambda x: -x[1])[:3]
     print("      池内行业 Top3: " + " / ".join(f"{k} {v}只" for k, v in top3))
     codes = [c["code"] for c in cands]
 
-    # 3. 行情校准（主：腾讯 → 备：新浪 hq）
-    print("[3/5] 实时行情校准（PE/PB/市值）…")
-    t_ten = time.time()
-    quotes = tencent_quote(codes)
-    _health("腾讯行情", len(quotes) > 0, len(quotes), elapsed=time.time() - t_ten)
-    if len(quotes) < max(1, int(len(codes) * 0.5)):
-        print("  !!! 腾讯行情不可用，降级到新浪 hq（仅价格/涨跌幅，PE/PB/市值显示「—」）…")
-        t_sinaq = time.time()
-        q2 = sina_hq_quote(codes)
-        _health("新浪行情(降级)", len(q2) > 0, len(q2), elapsed=time.time() - t_sinaq)
-        for k, v in q2.items():
-            quotes.setdefault(k, v)
-    print(f"      行情 {len(quotes)}/{len(codes)} 只")
+    if use_eltdx:
+        # 2. ELTDX 实时行情 + 四大指数 + 880005/880006 宽度
+        print("[2/4] ELTDX 实时行情与市场宽度（880005/880006）…")
+        t_q = time.time()
+        quotes, market = _eltdx_src.fetch_eltdx_quotes_and_market(codes, finance_map)
+        _health("ELTDX实时行情", len(quotes) > 0, len(quotes), elapsed=time.time() - t_q)
+        w = market.get("width") or {}
+        _health("ELTDX市场宽度", bool(w.get("n")), int(w.get("n") or 0))
+        print(f"      行情 {len(quotes)}/{len(codes)} 只 | 指数 {len(market.get('idx') or [])} 个 | 涨{w.get('up', '—')}/跌{w.get('down', '—')}")
 
-    # 4-b. 行情复检：用腾讯返回的**当前**简称再筛一次 ST/退市
-    #      财务快照可能滞后——某股在快照之后才被 ST，粗筛那道过滤抓不到，这里补上。
-    drop_st = [c for c in cands
-               if is_excluded(quotes.get(c["code"], {}).get("name") or c["name"], c["code"])]
-    if drop_st:
-        names = "、".join(f"{c['name']}({c['code']})" for c in drop_st[:8])
-        print(f"      ⚠️ 行情复检剔除 {len(drop_st)} 只（ST/退市/北交所/B股）："
-              f"{names}{' …' if len(drop_st) > 8 else ''}")
-        cands = [c for c in cands if c not in drop_st]
-        codes = [c["code"] for c in cands]
-    EXCLUDED_COUNTS["st_delisted"] = len(drop_st)
+        # 停牌过滤（非交易日跳过）
+        tradable = {c: (quotes.get(c, {}).get("turnover_pct") or 0) > 0 for c in codes}
+        market_open = sum(tradable.values()) > max(1, len(codes) * 0.5)
+        EXCLUDED_COUNTS["st_delisted"] = 0
+        if market_open:
+            drop_susp = [c for c in cands if not tradable.get(c["code"], True)]
+            if drop_susp:
+                cands = [c for c in cands if c not in drop_susp]
+                codes = [c["code"] for c in cands]
+            EXCLUDED_COUNTS["suspended"] = len(drop_susp)
+        else:
+            EXCLUDED_COUNTS["suspended"] = 0
 
-    # 4-c. 停牌过滤：换手率 = 0 视为停牌。
-    #      ⚠️ 非交易日（周末/节假日）全市场换手率都是 0，此时**不能**过滤，否则整个池子被清空。
-    #      用「是否普遍为 0」反推当天有无交易，不额外依赖新的接口字段。
-    tradable = {c: (quotes.get(c, {}).get("turnover_pct") or 0) > 0 for c in codes}
-    market_open = sum(tradable.values()) > max(1, len(codes) * 0.5)
-    if market_open:
-        drop_susp = [c for c in cands if not tradable.get(c["code"], True)]
-        if drop_susp:
-            names = "、".join(f"{c['name']}({c['code']})" for c in drop_susp[:8])
-            print(f"      ⚠️ 剔除停牌 {len(drop_susp)} 只：{names}{' …' if len(drop_susp) > 8 else ''}")
-            cands = [c for c in cands if c not in drop_susp]
-            codes = [c["code"] for c in cands]
-        EXCLUDED_COUNTS["suspended"] = len(drop_susp)
+        # 3. ELTDX F10 一致预期 + 估值历史分位 + 财报同比
+        print(f"[3/4] ELTDX F10 一致预期与估值分位（{len(cands)} 只，6 并发）…")
+        t_c = time.time()
+        eltdx_map = _eltdx_src.fetch_eltdx_consensus_and_valuation(
+            codes, endpoints=eltdx_endpoints, report_period=report_period
+        )
+        pool = compute_peg_from_eltdx(cands, quotes, eltdx_map)
+        n_pf = sum(1 for p in pool if p.get("eps_cur") is not None)
+        n_pe = sum(1 for p in pool if p.get("pe3y_pct") is not None)
+        _health("ELTDX一致预期", n_pf > 0, n_pf, elapsed=time.time() - t_c)
+        _health("ELTDX估值分位", n_pe > 0, n_pe)
+        print(f"      一致预期 {n_pf}/{len(pool)} 只 | PE历史分位 {n_pe}/{len(pool)} 只 ({time.time() - t_c:.1f}s)")
     else:
-        print("      （非交易日：全市场换手率为 0，跳过停牌过滤）")
-        EXCLUDED_COUNTS["suspended"] = 0
+        # 原有降级通道：腾讯行情 + 同花顺一致预期 + Baostock PE 分位
+        print("[3/5] 实时行情校准（PE/PB/市值）…")
+        t_ten = time.time()
+        quotes = tencent_quote(codes)
+        _health("腾讯行情", len(quotes) > 0, len(quotes), elapsed=time.time() - t_ten)
+        if len(quotes) < max(1, int(len(codes) * 0.5)):
+            t_sinaq = time.time()
+            q2 = sina_hq_quote(codes)
+            _health("新浪行情(降级)", len(q2) > 0, len(q2), elapsed=time.time() - t_sinaq)
+            for k, v in q2.items():
+                quotes.setdefault(k, v)
+        drop_st = [c for c in cands
+                   if is_excluded(quotes.get(c["code"], {}).get("name") or c["name"], c["code"])]
+        if drop_st:
+            cands = [c for c in cands if c not in drop_st]
+            codes = [c["code"] for c in cands]
+        EXCLUDED_COUNTS["st_delisted"] = len(drop_st)
+        tradable = {c: (quotes.get(c, {}).get("turnover_pct") or 0) > 0 for c in codes}
+        market_open = sum(tradable.values()) > max(1, len(codes) * 0.5)
+        if market_open:
+            drop_susp = [c for c in cands if not tradable.get(c["code"], True)]
+            if drop_susp:
+                cands = [c for c in cands if c not in drop_susp]
+                codes = [c["code"] for c in cands]
+            EXCLUDED_COUNTS["suspended"] = len(drop_susp)
+        else:
+            EXCLUDED_COUNTS["suspended"] = 0
+        print(f"[4/5] 逐只拉取同花顺一致预期并计算 PEG（{len(cands)} 只）…")
+        pool = compute_peg(cands, quotes)
+        try:
+            cur_pe = {p["code"]: p["pe_ttm"] for p in pool if p.get("pe_ttm")}
+            pe3y = fetch_pe_pct([p["code"] for p in pool if p["code"] in cur_pe], cur_pe)
+            for p in pool:
+                p["pe3y_pct"] = pe3y.get(p["code"])
+        except Exception:
+            for p in pool:
+                p["pe3y_pct"] = None
 
-    # 4. 一致预期 + PEG
-    print(f"[4/5] 逐只拉取同花顺一致预期并计算 PEG（{len(cands)} 只，约 {int(len(cands)*1.3)}s）…")
-    pool = compute_peg(cands, quotes)
-
-    # 4.2 多口径 PEG + 口径一致性（P0：不把单一 G 口径当唯一真相）
+    # 多口径 PEG + 口径一致性 + 分位名单 + 行业中性化
     peg_meta = add_peg_metrics(pool)
     quant_meta = add_quantile_band(pool, args.quantile)
     neutral_meta = add_industry_neutral(pool)
     print(f"    多口径：三口径均有值 {peg_meta['n_triple']} 只 | "
           f"秩相关(PEG_1y vs PEG_cagr) {peg_meta['spearman_1y_cagr']} | "
           f"口径一致 {peg_meta['consistent_n']} 只")
-    if quant_meta["threshold"] is not None:
-        print(f"    分位口径：PEG ≤ {quant_meta['threshold']} 视为本期低估名单"
-              f"（最低 {int(args.quantile*100)}%，{quant_meta['n_selected']}/{quant_meta['n_valid']} 只）")
-    ov = neutral_meta.get("overlap")
-    if ov:
-        print(f"    行业中性：原始榜与中性榜重合 {ov['hit_n']}/{ov['k']}（{ov['hit_pct']}%）")
 
-    # 4.5 PE 历史分位（近3年，公开统计；baostock 不可用时降级显示「—」）
-    print("  计算 PE 历史分位（近3年日线 peTTM，公开统计口径）…")
-    try:
-        cur_pe = {p["code"]: p["pe_ttm"] for p in pool if p.get("pe_ttm")}
-        pe3y = fetch_pe_pct([p["code"] for p in pool if p["code"] in cur_pe], cur_pe)
-        for p in pool:
-            p["pe3y_pct"] = pe3y.get(p["code"])
-        n_have = sum(1 for p in pool if p.get("pe3y_pct") is not None)
-        print(f"    PE 历史分位完成 {n_have}/{len(pool)} 只")
-    except Exception as e:
-        print(f"  [WARN] PE 历史分位计算失败（显示「—」）: {e}")
-        for p in pool:
-            p["pe3y_pct"] = None
-
-    generated = data_asof_dt()   # 凌晨跑时回退到上一交易日（行情仍是上个收盘，不是「明天」）
+    generated = data_asof_dt()
     _rp_short, _rp_basis = _report_short_label(report_period)
+    sources_list = (
+        ["ELTDX 财务与F10摘要", "ELTDX 实时行情与880005/880006宽度", "ELTDX F10机构一致预期",
+         "ELTDX F10估值历史分位", "ths_board.db 二级行业", "ELTDX F10公告/研报/新闻"]
+        if use_eltdx else
+        ["东财数据中心业绩报表", "腾讯财经实时行情", "同花顺机构一致预期", "东财个股新闻/公告"]
+    )
     data = {
         "generated": {"date": generated.strftime("%Y-%m-%d"), "time": generated.strftime("%H:%M:%S"),
                        "weekday": "周" + "一二三四五六日"[generated.weekday()]},
         "meta": {
             "report_period": report_label,
-            # 粗筛列（净利同比/ROE/EPS）的口径随报告期变化：Q1 是「一季度累计同比」、
-            # H1 是「半年度累计同比」，两者不可直接横截面比较。口径信息必须随数据
-            # 一起下发，由前端强制渲染在列头上，而不是只在文档里写一句。
             "report_period_short": _rp_short,
             "report_basis": _rp_basis,
-            "sources": ["东财数据中心业绩报表", "腾讯财经实时行情", "同花顺机构一致预期",
-                        "东财个股新闻/公告", "腾讯K线"],
+            "sources": sources_list,
             "candidate_limit": args.candidates,
             "exclude_financial": not args.keep_financials,
-            "excluded": dict(EXCLUDED_COUNTS),   # 本次剔除了多少 ST/退市、停牌（对粉丝透明）
+            "excluded": dict(EXCLUDED_COUNTS),
             "industry_quota": max(INDUSTRY_QUOTA_MIN, int(args.candidates * INDUSTRY_QUOTA_RATIO)),
             "peg_metrics": peg_meta,
             "quantile": quant_meta,
@@ -4928,7 +5050,6 @@ def main():
         },
         "pool": pool,
     }
-    # 六维打分：生成时读一次 score 插件的 latest.json 挂到 pool（页面运行时不取数）
     try:
         attach_scores(data, args.score)
         _si = (data.get("meta") or {}).get("score") or {}
@@ -4938,55 +5059,51 @@ def main():
         print(f"  [WARN] 六维打分关联失败（显示「—」）: {e}")
         data.setdefault("meta", {})["score"] = {"ok": False, "reason": f"关联异常：{type(e).__name__}"}
 
-    # 4.7 v7 市场环境 + 资讯 + K线（全部失败降级空态，绝不造假）
     ok_pool = sorted([p for p in pool if p.get("peg") is not None], key=lambda x: x["peg"])
-    print("[5/5] 市场环境 / 资讯 / K线区间（低估池 Top10）…")
-    market: dict = {"idx": [], "width": None}
-    try:
-        market["idx"] = fetch_idx_quotes()
-        all_codes = [str(r.get("SECURITY_CODE") or r.get("code") or "")
-                     for r in (fin_rows if mode_fin == "em" else universe)]
-        all_codes = [c for c in all_codes if c]
-        market["width"] = fetch_market_width(all_codes)
-        _health("市场宽度统计", bool(market["width"] and market["width"]["n"]), market["width"]["n"])
-        print(f"      指数 {len(market['idx'])} 个 | 涨跌家数 {market['width']['n']} 只（涨{market['width']['up']}/跌{market['width']['down']}）")
-    except Exception as e:
-        print(f"  [WARN] 市场环境获取失败（空态显示）: {e}")
-        _health("市场宽度统计", False, 0)
+    if use_eltdx:
+        print("[4/4] ELTDX F10 事件资讯（低估池 Top15 公告 / 机构研报 / 新闻）…")
+        t_ev = time.time()
+        try:
+            notices, reports, news = _eltdx_src.fetch_eltdx_events_top(
+                ok_pool, ws_dir, n=15, per=3, endpoints=eltdx_endpoints
+            )
+            _health("ELTDX公告", bool(notices), len(notices), elapsed=time.time() - t_ev)
+            _health("ELTDX研报", bool(reports), len(reports))
+            _health("ELTDX新闻", bool(news), sum(len(x["items"]) for x in news))
+            print(f"      公告 {len(notices)} 条 | 研报 {len(reports)} 篇 | 新闻 {sum(len(x['items']) for x in news)} 条 ({time.time() - t_ev:.1f}s)")
+        except Exception as exc:
+            print(f"  [WARN] ELTDX 事件资讯获取失败: {exc}")
+    else:
+        print("[5/5] 市场环境 / 资讯（低估池 Top10）…")
+        try:
+            market["idx"] = fetch_idx_quotes()
+            all_codes = [str(r.get("SECURITY_CODE") or r.get("code") or "")
+                         for r in (fin_rows if mode_fin == "em" else universe)]
+            all_codes = [c for c in all_codes if c]
+            market["width"] = fetch_market_width(all_codes)
+            _health("市场宽度统计", bool(market["width"] and market["width"]["n"]), market["width"]["n"])
+        except Exception as e:
+            print(f"  [WARN] 市场环境获取失败（空态显示）: {e}")
+            _health("市场宽度统计", False, 0)
+        try:
+            news = fetch_news_top(ok_pool, 10, 3)
+            _health("个股新闻", bool(news), sum(len(x["items"]) for x in news))
+        except Exception:
+            _health("个股新闻", False, 0)
+        try:
+            notices = fetch_notices_top(ok_pool, 10, 3)
+            _health("个股公告", bool(notices), len(notices))
+        except Exception:
+            _health("个股公告", False, 0)
+
+    data["meta"]["health"] = {k: v["status"] for k, v in HEALTH.items()}
     data["market"] = market
-
-    news = []
-    try:
-        news = fetch_news_top(ok_pool, 10, 3)
-        _health("个股新闻", bool(news), sum(len(x["items"]) for x in news))
-        print(f"      新闻 {sum(len(x['items']) for x in news)} 条 / {len(news)} 只")
-    except Exception as e:
-        print(f"  [WARN] 新闻获取失败: {e}")
-        _health("个股新闻", False, 0)
     data["news"] = news
-
-    notices = []
-    try:
-        notices = fetch_notices_top(ok_pool, 10, 3)
-        _health("个股公告", bool(notices), len(notices))
-        print(f"      公告 {len(notices)} 条")
-    except Exception as e:
-        print(f"  [WARN] 公告获取失败: {e}")
-        _health("个股公告", False, 0)
     data["notices"] = notices
+    data["reports"] = reports
+    data["klines"] = {}
 
-    klines = {}
-    try:
-        klines = fetch_kline_batch(ok_pool, 10, 60)
-        _health("K线区间统计", bool(klines), len(klines))
-        print(f"      K线区间 {len(klines)} 只")
-    except Exception as e:
-        print(f"  [WARN] K线获取失败: {e}")
-        _health("K线区间统计", False, 0)
-    data["klines"] = klines
-
-    # 5. point-in-time 快照 必须先落库，再算「预期修正雷达」——
-    #    雷达的输入就是这个快照库，顺序反了会永远少掉"今天"这一期。
+    # 5. point-in-time 快照落库 -> 计算预期修正雷达
     try:
         snap = append_snapshot(data, fin_rows=fin_rows)
         if snap:
@@ -4994,7 +5111,6 @@ def main():
     except Exception as e:
         print(f"  [WARN] 快照写入失败: {e}")
 
-    # 5.5 一致预期修正雷达（描述性统计，非信号；失败则空态，绝不编数）
     try:
         rev = build_revision_radar()
         data["revision"] = rev
@@ -5008,8 +5124,13 @@ def main():
         print(f"  [WARN] 修正雷达计算失败（空态显示）: {e}")
         data["revision"] = {"ok": False, "reason": f"计算异常: {e}"}
 
-    # 6. 渲染 + 缓存
+    # 6. 渲染 HTML + 原子写 peg_latest.json + 缓存
     write_html(render_html(data), args.out)
+    try:
+        latest_json = write_latest_json(data, args.out)
+        print(f"  ✓ 已输出结构化快照: {latest_json}")
+    except Exception as e:
+        print(f"  [WARN] peg_latest.json 写入失败: {e}")
     try:
         cache_path = save_cache(data)
         print(f"  ✓ 已缓存当日数据: {cache_path}")

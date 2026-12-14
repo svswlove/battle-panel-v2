@@ -1,4 +1,4 @@
-// valuation 卡片 · 皮肤桥接、主题同步、工具条升级与 PEG 筛选列表 K 线透传离线单测
+// valuation 卡片 · 原生四页布局、零横向滚动成长池、走廊与覆盖重做、预期修正与事件资讯单测
 // 跑法：node --test app/plugins/valuation/tests/js/valuation_frontend.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,26 +10,26 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = dirname(dirname(HERE));
 
-// 1. 纯 Node（无 window / document）直接 import 全部模块，验证 import 期零 DOM 依赖与副作用
+// 1. 纯 Node（无 window / document）直接 import 全部模块，验证零 DOM 副作用
 assert.equal(typeof globalThis.document, 'undefined', 'import 前不应存在全局 document');
 
+import { STYLE_ID_CSS, VALUATION_CSS } from '../../frontend/css.js';
 import {
+  TABS,
+  buildCorridorData,
+  buildCoverageData,
   buildIndustryOpenDetail,
-  collectFrameStockList,
+  computeDerived,
   describeArtifactStatus,
+  filterAndSortPool,
   fmtAge,
   fmtSize,
+  normalizeEvents,
   resolvePanelMode,
 } from '../../frontend/helpers.js';
-import {
-  EMBED_CLASS,
-  SKIN_CSS,
-  SKIN_ID,
-  TOKEN_MAP,
-  applySkin,
-  enhance,
-  readPanelTokens,
-} from '../../frontend/skin.js';
+import { renderPoolPage } from '../../frontend/view_pool.js';
+import { renderIndustryPage } from '../../frontend/view_industry.js';
+import { renderNewsPage, renderRevisionPage } from '../../frontend/view_rev_news.js';
 import valuationMod from '../../frontend.js';
 
 function loadJsdom() {
@@ -46,141 +46,116 @@ function loadJsdom() {
   throw new Error('找不到 jsdom 模块');
 }
 
-function buildMockDashboardHtml() {
-  return `<!doctype html><html lang="zh-CN" data-mode="dark"><head><title>PEG</title></head><body>
-    <canvas id="starfield"></canvas>
-    <div class="wrap">
-      <header>
-        <div>
-          <h1>PEG 估值选股仪表盘<span class="h1-sep"> · </span>低估成长股雷达</h1>
-          <div class="sub market-line" id="marketLine">市场背景｜上证 3400</div>
-        </div>
-        <div class="badges"><span class="badge">数据时间</span></div>
-      </header>
-      <div class="tabs">
-        <button class="tab on" data-tab="scan">估值扫描</button>
-        <button class="tab" data-tab="revision">预期修正</button>
-      </div>
-      <div id="tab-scan" class="tab-view">
-        <div class="kpis" id="kpis">
-          <div class="kpi"><div class="label">候选股池</div><div class="value">120</div><div class="hint">n=池</div></div>
-        </div>
-        <div class="kpi-drawer" id="kpiDrawer">
-          <button>其余 7 项指标</button>
-          <div class="more-kpis" id="kpisMore">
-            <div class="kpi"><div class="label">PEG&lt;1 占比</div><div class="value">55.0%</div><div class="hint">66/120</div></div>
-          </div>
-        </div>
-        <details class="notice-strip"><summary>读法声明</summary><div>横截面画像</div></details>
-        <details class="meta-note" id="scoreNoteBox"><summary>六维打分</summary><div id="scoreNote">说明</div></details>
-        <details class="meta-note" id="pmNoteBox"><summary>本期口径诊断</summary><div id="pmNote">口径</div></details>
-        <div class="panel">
-          <h2>PE-G 散点象限图<span>PEG = 前向PE ÷ (G×100)</span></h2>
-          <div class="legend"><span id="scLegend"><span><i></i>PEG&lt;1 低估</span></span></div>
-          <div id="scatterChart"><svg viewBox="0 0 600 300"><line x1="0" y1="10" x2="600" y2="10" stroke="rgba(88,166,255,.06)"/><text x="10" y="20" fill="#8fa3bf">增速</text></svg></div>
-        </div>
-        <div class="panel">
-          <h2>低估成长股池<span>按 PEG 升序</span></h2>
-          <table id="poolTable">
-            <thead><tr id="thead"><th class="l fz fz0"></th><th class="l fz fz1">#</th><th class="l fz fz2">代码</th><th class="l fz fz3">名称</th><th class="l fz fz4">行业</th><th>PEG</th></tr></thead>
-            <tbody id="tbody">
-              <tr data-code="601138" data-name="工业富联"><td class="l fz fz0"></td><td class="l fz fz1">1</td><td class="l fz fz2">601138</td><td class="l fz fz3"><b class="nm-link">工业富联</b></td><td class="l fz fz4">消费电子</td><td>0.39</td></tr>
-              <tr data-code="300750" data-name="宁德时代"><td class="l fz fz0"></td><td class="l fz fz1">2</td><td class="l fz fz2">300750</td><td class="l fz fz3"><b class="nm-link">宁德时代</b></td><td class="l fz fz4">电池</td><td>0.55</td></tr>
-              <tr data-code="688825" data-name="长鑫科技"><td class="l fz fz0"></td><td class="l fz fz1">3</td><td class="l fz fz2">688825</td><td class="l fz fz3"><b class="nm-link">长鑫科技</b></td><td class="l fz fz4">半导体</td><td>0.24</td></tr>
-              <tr data-code="002475" data-name="立讯精密"><td class="l fz fz0"></td><td class="l fz fz1">4</td><td class="l fz fz2">002475</td><td class="l fz fz3"><b class="nm-link">立讯精密</b></td><td class="l fz fz4">消费电子</td><td>0.47</td></tr>
-              <tr data-code="000001" data-name="隐藏股" style="display:none"><td class="l fz fz0"></td><td class="l fz fz1">5</td><td class="l fz fz2">000001</td><td class="l fz fz3"><b class="nm-link">隐藏股</b></td><td class="l fz fz4">银行</td><td>0.90</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="charts-2"><div class="panel chart-box"><h2>低估 TOP10</h2><div id="top10Chart"></div></div><div class="panel chart-box"><h2>行业中性低估榜</h2><div id="topNeutralChart"></div></div></div>
-        <div class="charts-2"><div class="panel chart-box"><h2>PEG 分布</h2><div id="pegChart"></div></div><div class="panel chart-box"><h2>PEG 分层占比</h2><div id="donutChart"></div></div></div>
-        <div class="panel"><h2>行业估值走廊</h2><div id="corridorChart"></div></div>
-        <div class="charts-2"><div class="panel chart-box"><h2>风险标记</h2><div id="riskTable"><table><tbody><tr data-code="600519" data-name="贵州茅台"><td>贵州茅台</td></tr><tr data-code="000858" data-name="五粮液"><td>五粮液</td></tr></tbody></table></div></div><div class="panel chart-box"><h2>预测分歧度</h2><div id="spreadChart"></div></div></div>
-        <div class="panel"><h2>数据覆盖透视</h2><div id="covMcChart"></div></div>
-      </div>
-    </div>
-  </body></html>`;
+function buildMockPayload() {
+  return {
+    generated: { date: '2026-12-14', time: '16:05:00', weekday: '周一' },
+    meta: {
+      report_period: '2026-09-30（2026年 三季报）',
+      report_period_short: '2026三季报',
+      quantile: { q: 0.2, threshold: 0.55, n_valid: 5, n_selected: 2 },
+      peg_metrics: { n_triple: 5, spearman_1y_cagr: 0.92, consistent_n: 4, consistent_pct: 80.0, rank_tol: 2 },
+      neutral: { overlap: { hit_n: 3, k: 5, hit_pct: 60.0 } },
+      excluded: { st_delisted: 2, suspended: 1 },
+      health: { 'ELTDX财务与F10摘要': '正常', 'ELTDX一致预期': '正常', 'ELTDX估值分位': '正常' },
+      score: { ok: true, asof: '2026-12-14', universe: 5223, n_matched: 5, n_pool: 5 },
+    },
+    pool: [
+      { code: '601138', name: '工业富联', industry: '消费电子', price: 24.5, change_pct: 1.5, pe_ttm: 13.8, pe_fwd: 11.2, g_pct: 32.0, cagr_fwd2y_pct: 28.0, peg: 0.35, peg_cagr: 0.40, peg_cons: 0.40, peg_consistent: true, ind_pct: 10, pe3y_pct: 20.0, mcap_yi: 4800, roe_pct: 21.2, np_yoy_pct: 48.0, eps_cur: 3.06, eps_min: 2.82, eps_max: 3.27, analyst_count: 16, data_ok: true, score_total: 82.4, score_grade: 'A' },
+      { code: '002475', name: '立讯精密', industry: '消费电子', price: 38.2, change_pct: -0.6, pe_ttm: 19.4, pe_fwd: 14.5, g_pct: 30.0, cagr_fwd2y_pct: 25.0, peg: 0.48, peg_cagr: 0.58, peg_cons: 0.58, peg_consistent: true, ind_pct: 35, pe3y_pct: 13.6, mcap_yi: 2700, roe_pct: 18.5, np_yoy_pct: 22.0, eps_cur: 2.63, eps_min: 2.37, eps_max: 3.26, analyst_count: 12, data_ok: true, score_total: 74.1, score_grade: 'A' },
+      { code: '002241', name: '歌尔股份', industry: '消费电子', price: 22.0, change_pct: 0.4, pe_ttm: 26.0, pe_fwd: 21.0, g_pct: 32.0, cagr_fwd2y_pct: 18.0, peg: 1.05, peg_cagr: 1.16, peg_cons: 1.16, peg_consistent: true, ind_pct: 70, pe3y_pct: 42.0, mcap_yi: 750, roe_pct: 9.2, np_yoy_pct: 15.0, eps_cur: 1.05, eps_min: 0.90, eps_max: 1.20, analyst_count: 8, data_ok: true, score_total: 61.2, score_grade: 'B' },
+      { code: '300750', name: '宁德时代', industry: '电池', price: 207.8, change_pct: 0.8, pe_ttm: 11.0, pe_fwd: 10.7, g_pct: 19.8, cagr_fwd2y_pct: 19.9, peg: 0.54, peg_cagr: 0.54, peg_cons: 0.54, peg_consistent: true, ind_pct: 20, pe3y_pct: 0.7, mcap_yi: 9500, roe_pct: 16.7, np_yoy_pct: 31.6, eps_cur: 19.38, eps_min: 18.07, eps_max: 21.63, analyst_count: 30, data_ok: true, score_total: 88.0, score_grade: 'S' },
+      { code: '600519', name: '贵州茅台', industry: '白酒', price: 1539.8, change_pct: -0.14, pe_ttm: 23.4, pe_fwd: 23.0, g_pct: 6.1, cagr_fwd2y_pct: 5.9, peg: 3.77, peg_cagr: 3.90, peg_cons: 3.90, peg_consistent: false, ind_pct: 60, pe3y_pct: 46.0, mcap_yi: 19248, roe_pct: 23.8, np_yoy_pct: 4.5, eps_cur: 66.99, eps_min: 65.0, eps_max: 70.0, analyst_count: 38, data_ok: true, score_total: 70.5, score_grade: 'A' },
+    ],
+    market: {
+      idx: [{ name: '上证指数', price: 3632.58, chg: 0.1 }, { name: '创业板指', price: 2322.64, chg: 0.25 }],
+      width: { up: 3743, down: 1673, strong_up: 51, strong_dn: 15, n: 5416 },
+    },
+    notices: [
+      { code: '601138', name: '工业富联', title: '关于股份回购进展公告', date: '2026-12-12', typename: '回购', source: '上交所', url: 'https://example.com/a.pdf' },
+    ],
+    reports: [
+      { code: '300750', name: '宁德时代', title: '换电战略加码深度点评', date: '2026-12-11', rating: '买入', analyst: '张三', source: '机构研报', url: '' },
+    ],
+    news: [
+      { code: '601138', name: '工业富联', items: [{ title: 'AI 服务器出货持续放量', date: '2026-12-14 14:20', source: 'ELTDX资讯', url: '' }] },
+    ],
+    revision: {
+      ok: true, latest: '2026-12-14', base_date: '2026-12-03', report_period: '2026-09-30（2026年 三季报）',
+      dist: { n: 5, up: 3, flat: 1, down: 1, up_pct: 60.0, flat_pct: 20.0, down_pct: 20.0, median_pct: 1.25, move_thr_pct: 0.5 },
+      industries: [{ industry: '消费电子', n: 3, median_pct: 2.1 }],
+      up_top: [{ code: '601138', name: '工业富联', industry: '消费电子', eps_base: 2.95, eps_now: 3.06, chg_pct: 3.73, peg: 0.35 }],
+      down_top: [{ code: '600519', name: '贵州茅台', industry: '白酒', eps_base: 68.0, eps_now: 66.99, chg_pct: -1.49, peg: 3.77 }],
+      neutral: { n: 3, up: 2, flat: 1, down: 0, up_pct: 66.7, dist_matched: { n: 3, up: 2, flat: 1, down: 0, up_pct: 66.7 }, camouflage_n: 0, camouflage_list: [], revealed_n: 0, revealed_list: [] },
+    },
+  };
 }
 
-test('import 期零 DOM 副作用、单文件 <= 600 行且全目录零裸色红线达标', () => {
+test('import 期零 DOM 副作用、单文件 <= 600 行、零裸色与零私自滚动条', () => {
   assert.equal(valuationMod.cards[0].id, 'valuation.main');
-  assert.deepEqual(readPanelTokens(), []);
+  assert.equal(TABS.length, 4);
+  assert.equal(typeof renderPoolPage, 'function');
+  assert.equal(typeof renderIndustryPage, 'function');
+  assert.equal(typeof renderRevisionPage, 'function');
+  assert.equal(typeof renderNewsPage, 'function');
+  assert.ok(STYLE_ID_CSS && VALUATION_CSS.includes('.val-pool-tbl'));
+  assert.equal(VALUATION_CSS.includes('.val-pool-wrap{max-height:'), false, '成长池不应设置内部 max-height 双滚动条');
+  assert.ok(VALUATION_CSS.includes('.val-pool-wrap{overflow:visible;'), '成长池应使用单层自然展开布局');
+  assert.ok(
+    VALUATION_CSS.indexOf('.val-root .val-tone-up{color:var(--up)}') > VALUATION_CSS.indexOf('.val-cell-sub{'),
+    '.val-tone-up/down 必须位于 .val-cell-sub 之后且具更高优先级，确保现价涨跌红涨绿跌不被覆盖',
+  );
 
-  for (const rel of ['frontend.js', 'frontend/skin.js', 'frontend/helpers.js']) {
+  const files = [
+    'frontend.js',
+    'frontend/css.js',
+    'frontend/helpers.js',
+    'frontend/view_pool.js',
+    'frontend/view_industry.js',
+    'frontend/view_rev_news.js',
+  ];
+  for (const rel of files) {
     const src = readFileSync(join(PLUGIN_DIR, rel), 'utf8');
     const lines = src.split(/\r?\n/).length;
     assert.ok(lines <= 600, `${rel} 超出 600 行限制: ${lines}`);
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(src), false, `${rel} 含裸 hex 色值`);
     assert.equal(/\b(?:rgb|hsl)a?\s*\(/i.test(src), false, `${rel} 含 rgb/hsl 色值`);
+    assert.equal(src.includes('::-webkit-scrollbar'), false, `${rel} 不得私自覆写滚动条`);
   }
-
-  assert.ok(SKIN_CSS.includes('backdrop-filter:var(--pop-blur)'));
-  assert.ok(SKIN_CSS.includes('var(--row-hover)'));
-  assert.ok(SKIN_CSS.includes('::-webkit-scrollbar'));
-  assert.ok(SKIN_CSS.includes('.panel svg text:not([fill^="var("])'));
 });
 
-test('纯辅助函数：新鲜度/偏旧警示、明暗模式推导与 PEG 列表过滤', () => {
+test('纯计算辅助函数：新鲜度、筛选排序、走廊统计与事件归一', () => {
   assert.equal(fmtSize(512 * 1024), '512 KB');
-  assert.equal(fmtSize(2.5 * 1024 * 1024), '2.5 MB');
-  assert.equal(fmtAge(1800), '30 分钟前');
   assert.equal(fmtAge(7200), '2 小时前');
-  assert.equal(fmtAge(2 * 86400), '2 天前');
+  assert.equal(describeArtifactStatus({ available: true, stale: false, mtime_text: '2026-12-14 16:05', size: 240000, age_seconds: 1200 }).state, 'fresh');
+  assert.equal(describeArtifactStatus({ available: true, stale: true, mtime_text: '2026-12-03 15:55', size: 240000, age_seconds: 90000 }).state, 'stale');
+  assert.equal(resolvePanelMode('light', ''), 'light');
+  assert.deepEqual(buildIndustryOpenDetail({ name: '消费电子' }), { pluginId: 'sector', args: { industry: '消费电子' } });
 
-  const fresh = describeArtifactStatus({
-    available: true, stale: false, mtime_text: '2026-12-11 15:55', size: 240000, age_seconds: 3600,
-  });
-  assert.equal(fresh.state, 'fresh');
-  assert.equal(fresh.badge, '产物新鲜');
-  assert.ok(fresh.detail.includes('2026-12-11 15:55'));
+  const payload = buildMockPayload();
+  const derived = computeDerived(payload);
+  assert.equal(derived.pool.length, 5);
+  assert.equal(derived.ok.length, 3); // peg <= 0.55: 0.35, 0.48, 0.54
+  const onlyLow = filterAndSortPool(derived, { search: '', quickFilter: 'lt1', sortKey: 'peg', sortAsc: true });
+  assert.deepEqual(onlyLow.map((r) => r.code), ['601138', '002475', '300750']);
 
-  const stale = describeArtifactStatus({
-    available: true, stale: true, mtime_text: '2026-12-03 15:55', size: 240000, age_seconds: 86400 * 3,
-  });
-  assert.equal(stale.state, 'stale');
-  assert.equal(stale.badge, '偏旧警示');
-  assert.ok(stale.detail.includes('建议重跑'));
+  const corr = buildCorridorData(derived.valid, 3, 'med');
+  assert.equal(corr.rows.length, 1);
+  assert.equal(corr.rows[0].industry, '消费电子');
 
-  const missing = describeArtifactStatus({ available: false, reason: '未跑脚本' });
-  assert.equal(missing.state, 'missing');
-  assert.equal(missing.badge, '产物缺失');
+  const cov = buildCoverageData(derived.pool, payload.meta);
+  assert.equal(cov.total, 5);
 
-  assert.equal(resolvePanelMode('light', 'rgb(15, 18, 24)'), 'light');
-  assert.equal(resolvePanelMode('dark', 'rgb(244, 247, 251)'), 'dark');
-  assert.equal(resolvePanelMode('', 'rgb(242, 236, 224)'), 'light');
-  assert.equal(resolvePanelMode('', 'rgb(15, 18, 24)'), 'dark');
-
-  assert.deepEqual(buildIndustryOpenDetail({ name: '半导体' }), {
-    pluginId: 'sector',
-    args: { industry: '半导体' },
-  });
-  assert.equal(buildIndustryOpenDetail({ name: '   ' }), null);
+  const ev = normalizeEvents(payload);
+  assert.equal(ev.counts.all, 3);
+  assert.equal(ev.counts.notice, 1);
+  assert.equal(ev.counts.report, 1);
+  assert.equal(ev.counts.news, 1);
 });
 
-test('JSDOM：工具条升级、.card/.pv-card、三主题与 data-theme-base 联动及行跳 K 线带筛选列表', async () => {
+test('JSDOM：原生四页切换、10列零横滚成长池、行业走廊与覆盖重做、预期修正与事件资讯可用', async () => {
   const { JSDOM } = loadJsdom();
   const hostDom = new JSDOM(
-    '<!doctype html><html data-theme="light" data-theme-base="light" data-fs="md"><head><style>' +
-    ':root{' +
-      '--bg:#f4f7fb;--card:#ffffff;--card2:#eff3fa;--card3:#e4ebf5;' +
-      '--line:rgba(15,23,42,.10);--line-soft:rgba(15,23,42,.055);' +
-      '--fg:#243042;--fg-strong:#0f172a;--dim:#5e6c82;' +
-      '--accent:#2563eb;--accent-solid:#2563eb;--accent-on:#ffffff;--accent-bg:rgba(37,99,235,.10);--accent-ink:#1d4ed8;' +
-      '--up:#dc2626;--up-solid:#dc2626;--up-bg:rgba(220,38,38,.09);--up-ink:#b91c1c;' +
-      '--down:#16a34a;--down-solid:#16a34a;--down-bg:rgba(22,163,74,.10);--down-ink:#15803d;' +
-      '--warn:#b45309;--warn-solid:#f59e0b;--warn-bg:rgba(245,158,11,.14);--warn-ink:#92400e;' +
-      '--danger:#c5221f;--danger-solid:#dc2626;--danger-bg:rgba(220,38,38,.10);--danger-ink:#b91c1c;' +
-      '--purple-300:#7c3aed;--cyan-300:#0891b2;' +
-      '--row-hover:linear-gradient(90deg,rgba(37,99,235,.08),transparent);' +
-      '--page-glow:none;--shadow-card:0 4px 16px rgba(15,23,42,.06);--shadow-pop:0 14px 32px rgba(15,23,42,.12);' +
-      '--card-hairline:inset 0 1px 0 rgba(255,255,255,.95);--pop-blur:blur(10px);--card-blur:none;' +
-      '--radius-sm:7px;--radius-md:13px;--radius-lg:18px;--radius-pill:999px;' +
-      '--font-ui:"Google Sans",sans-serif;--font-num:"Roboto",sans-serif;--font-mono:"Roboto Mono",monospace;' +
-      '--border-w:1px;--border-style:solid;--border-color:var(--line);--fs-root:100%;' +
-      '--d-gap:12px;--d-pad:12px 14px;--d-pad-sm:6px 10px;--d-rowh:1.6;--d-cellpad:6px 8px;' +
-      '--fx-fast:120ms;--fx-base:170ms;--ease-out:cubic-bezier(.16,1,.3,1);--ease-standard:cubic-bezier(.4,0,.2,1);' +
-    '}' +
-    '</style></head><body><div id="stage" style="padding:12px 16px"><div id="host"></div></div></body></html>',
+    '<!doctype html><html data-theme="dark" data-theme-base="dark"><head></head><body><div id="stage" style="padding:12px 16px"><div id="host"></div></div></body></html>',
     { url: 'http://127.0.0.1:8810/' },
   );
 
@@ -189,26 +164,23 @@ test('JSDOM：工具条升级、.card/.pv-card、三主题与 data-theme-base �
   globalThis.getComputedStyle = hostDom.window.getComputedStyle.bind(hostDom.window);
   globalThis.CustomEvent = hostDom.window.CustomEvent;
   globalThis.MouseEvent = hostDom.window.MouseEvent;
-  globalThis.MutationObserver = hostDom.window.MutationObserver;
 
   try {
-    let metaIdx = 0;
-    const metas = [
-      {
-        ok: true, available: true, file: 'peg_dashboard.html', dir: 'peg/output',
-        mtime: 1797057000, mtime_text: '2026-12-11 15:55', size: 238000,
-        age_seconds: 1800, stale: false, url: '/api/p/valuation/view', refresh_script: 'valuation_refresh',
-      },
-      {
-        ok: true, available: true, file: 'peg_dashboard.html', dir: 'peg/output',
-        mtime: 1797000000, mtime_text: '2026-12-03 15:55', size: 238000,
-        age_seconds: 86400 * 3, stale: true, url: '/api/p/valuation/view', refresh_script: 'valuation_refresh',
-      },
-    ];
+    const payload = buildMockPayload();
     const postCalls = [];
     const api = {
       get(path) {
-        if (path === '/meta') return Promise.resolve(metas[Math.min(metaIdx, metas.length - 1)]);
+        if (path === '/meta') {
+          return Promise.resolve({
+            ok: true, available: true, file: 'peg_dashboard.html', dir: 'peg/output',
+            mtime: 1797250000, mtime_text: '2026-12-14 16:05', size: 220000,
+            age_seconds: 600, stale: false, url: '/api/p/valuation/view',
+            data_url: '/api/p/valuation/data', refresh_script: 'valuation_refresh',
+          });
+        }
+        if (path === '/data') {
+          return Promise.resolve({ ok: true, source: 'peg_latest.json', data: payload });
+        }
         return Promise.reject(new Error('unexpected GET ' + path));
       },
       post(path, body) {
@@ -221,169 +193,99 @@ test('JSDOM：工具条升级、.card/.pv-card、三主题与 data-theme-base �
     const host = document.getElementById('host');
     await card.mount(host, { api });
 
-    // 1. 外层工具条与 .card/.pv-card 兼容 shell_fx.js
-    const bar = host.querySelector('.val-bar');
-    const box = host.querySelector('.val-frame-box');
-    assert.ok(bar.classList.contains('card') && bar.classList.contains('pv-card'));
-    assert.ok(box.classList.contains('card') && box.classList.contains('pv-card'));
+    // 1. 顶部工具条与 4 页 Tab 就绪，无 iframe
+    assert.equal(host.querySelector('iframe'), null);
+    assert.equal(host.querySelectorAll('.val-tab').length, 4);
+    assert.ok(host.querySelector('.val-fresh-pill').textContent.includes('产物新鲜'));
 
-    const pill = host.querySelector('.val-fresh-pill');
-    assert.equal(pill.dataset.fresh, 'fresh');
-    assert.ok(pill.textContent.includes('产物新鲜'));
-    assert.ok(pill.textContent.includes('2026-12-11 15:55'));
+    // 2. Page 1：10 列紧凑成长池（无横向滚动、无双滚动条），风险标签紧跟标的之后，股票点击带筛选列表开 K 线，行业点击跳板块卡
+    const ths = host.querySelectorAll('#poolTable thead th');
+    assert.equal(ths.length, 10, '成长池应为 10 列紧凑表');
+    assert.equal(host.querySelectorAll('#poolTable tbody tr[data-code]').length, 5);
+    const mtNameCell = host.querySelector('#poolTable tbody tr[data-code="600519"] td:nth-child(2) .val-cell-main');
+    assert.ok(mtNameCell && mtNameCell.textContent.includes('防御溢价'), '第一页个股名后应展示防御溢价标签');
+    const geNameCell = host.querySelector('#poolTable tbody tr[data-code="002241"] td:nth-child(2) .val-cell-main');
+    assert.ok(geNameCell && geNameCell.textContent.includes('陡峭'), '第一页个股名后应展示陡峭风险标签');
+    // 现价涨跌维持红涨绿跌（601138 +1.5% 红，002475 -0.6% 绿）
+    const upPx = host.querySelector('#poolTable tbody tr[data-code="601138"] td:nth-child(3)');
+    assert.ok(upPx.querySelector('.val-cell-main.val-tone-up') && upPx.querySelector('.val-cell-sub.val-tone-up'), '上涨现价与涨跌幅应同时挂 val-tone-up');
+    const dnPx = host.querySelector('#poolTable tbody tr[data-code="002475"] td:nth-child(3)');
+    assert.ok(dnPx.querySelector('.val-cell-main.val-tone-down') && dnPx.querySelector('.val-cell-sub.val-tone-down'), '下跌现价与涨跌幅应同时挂 val-tone-down');
+    // PE 历史分位 / 行业分位 / 预测分歧度均叠加背景进度条
+    const row601138 = host.querySelector('#poolTable tbody tr[data-code="601138"]');
+    assert.ok(row601138.querySelector('td:nth-child(5) .val-mbar .val-mbar-fill'), 'PE 历史分位应叠加背景进度条');
+    assert.ok(row601138.querySelector('td:nth-child(7) .val-mbar.is-lg .val-mbar-fill'), '行业分位应叠加全宽背景进度条');
+    assert.ok(row601138.querySelector('td:nth-child(9) .val-mbar .val-mbar-fill'), '预测分歧度应叠加背景进度条');
 
-    // 重新载入拿到偏旧状态 → 警示胶囊切换为 stale
-    metaIdx = 1;
-    host.querySelector('.val-btn:not(.val-refresh)').click();
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(pill.dataset.fresh, 'stale');
-    assert.ok(pill.textContent.includes('偏旧警示'));
-    assert.ok(pill.textContent.includes('建议重跑'));
+    // 散点图连续点击钉住多个标的 + 再次点击取消单个钉住（回归：原第二次点击走空回调失效）
+    const clickDot = (code) => {
+      const circle = host.querySelector(`#valScatterBox svg circle[data-code="${code}"]`);
+      assert.ok(circle, `散点图应存在 ${code} 圆点`);
+      circle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    };
+    const pinnedLabels = () => Array.from(host.querySelectorAll('#valScatterBox svg text')).map((n) => n.textContent);
+    clickDot('601138');
+    clickDot('002475');
+    clickDot('300750');
+    const after3 = pinnedLabels();
+    assert.ok(after3.includes('工业富联') && after3.includes('立讯精密') && after3.includes('宁德时代'), '连续点击 3 个散点应全部钉住');
+    clickDot('601138');
+    const afterUnpin = pinnedLabels();
+    assert.equal(afterUnpin.includes('工业富联'), false, '再次点击已钉住散点应仅取消该标的');
+    assert.ok(afterUnpin.includes('立讯精密') && afterUnpin.includes('宁德时代'), '其余已钉住标的应保留');
 
-    // 2. 构造同源 iframe 文档并触发 load → applySkin + enhance 生效
-    const iframe = host.querySelector('iframe.val-frame');
-    assert.ok(iframe);
-    assert.equal(iframe.dataset.mode, 'light');
-    assert.ok(iframe.src.includes('mode=light'));
-
-    const frameDom = new JSDOM(buildMockDashboardHtml(), { url: 'http://127.0.0.1:8810/api/p/valuation/view' });
-    Object.defineProperty(iframe, 'contentDocument', { configurable: true, get: () => frameDom.window.document });
-    Object.defineProperty(iframe, 'contentWindow', { configurable: true, get: () => frameDom.window });
-
-    iframe.dispatchEvent(new hostDom.window.Event('load'));
-    const fDoc = iframe.contentDocument;
-    const fRoot = fDoc.documentElement;
-    assert.ok(fRoot.classList.contains(EMBED_CLASS));
-    assert.ok(fDoc.getElementById(SKIN_ID));
-    assert.equal(fRoot.style.getPropertyValue('--bg'), '#f4f7fb');
-    assert.equal(fRoot.style.getPropertyValue('--red'), '#dc2626');
-    assert.equal(fRoot.style.getPropertyValue('--green'), '#16a34a');
-    assert.equal(fRoot.style.getPropertyValue('--radius-lg'), '18px');
-    assert.equal(fRoot.style.getPropertyValue('--font-ui'), '"Google Sans",sans-serif');
-    assert.equal(fRoot.getAttribute('data-theme'), 'light');
-    assert.equal(fRoot.getAttribute('data-theme-base'), 'light');
-
-    // 版面手术幂等 + 三项合并
-    assert.equal(fDoc.querySelector('#tab-scan').dataset.xPatched, '1');
-    assert.ok(fDoc.querySelector('.x-kpis-more'));
-    assert.equal(fDoc.querySelector('.kpi-drawer'), null);
-    assert.ok(fDoc.querySelector('.x-meta-bundle'));
-    assert.ok(fDoc.querySelector('.x-row-tail'));
-    assert.ok(fDoc.querySelector('.x-row-dist'));
-
-    // 3. 切至 eyecare（同为 light 基座）：不重建 iframe，实时原地注入松烟暖纸全部 token 与属性
-    const styleTag = document.head.querySelector('style');
-    styleTag.textContent = styleTag.textContent
-      .replace('#f4f7fb', '#f2ece0')
-      .replace('#ffffff', '#faf6ed')
-      .replace('#2563eb', '#9a6324')
-      .replace('18px', '14px');
-    document.documentElement.setAttribute('data-theme', 'eyecare');
-    document.documentElement.setAttribute('data-theme-base', 'light');
-    document.documentElement.setAttribute('data-fs', 'lg');
-    document.dispatchEvent(new CustomEvent('panel:theme-change', { detail: { id: 'eyecare', base: 'light' } }));
-
-    assert.equal(host.querySelector('iframe.val-frame'), iframe, 'eyecare 同明暗基座应原地换肤不重挂 iframe');
-    assert.equal(fRoot.style.getPropertyValue('--bg'), '#f2ece0');
-    assert.equal(fRoot.style.getPropertyValue('--card'), '#faf6ed');
-    assert.equal(fRoot.style.getPropertyValue('--blue'), '#9a6324');
-    assert.equal(fRoot.style.getPropertyValue('--radius-lg'), '14px');
-    assert.equal(fRoot.getAttribute('data-theme'), 'eyecare');
-    assert.equal(fRoot.getAttribute('data-fs'), 'lg');
-
-    // 4. 校验行点击跳 K 线且完整带入当前 PEG 筛选列表（排除隐藏行）
     const klineEvents = [];
-    document.addEventListener('panel:open-kline', (ev) => klineEvents.push(ev.detail));
     const cardEvents = [];
+    document.addEventListener('panel:open-kline', (ev) => klineEvents.push(ev.detail));
     document.addEventListener('panel:open-card', (ev) => cardEvents.push(ev.detail));
 
-    // 4a. 未授权源被拒绝
-    window.dispatchEvent(new hostDom.window.MessageEvent('message', {
-      source: hostDom.window,
-      origin: 'http://127.0.0.1:8810',
-      data: { type: 'peg:open-stock', payload: { code: '601138', name: '工业富联' } },
-    }));
-    assert.equal(klineEvents.length, 0);
-
-    // 4b. 合法 iframe 消息 → 完整带入 #poolTable 4 只可见股，剔除 hidden 的 000001
-    window.dispatchEvent(new hostDom.window.MessageEvent('message', {
-      source: iframe.contentWindow,
-      origin: 'http://127.0.0.1:8810',
-      data: { type: 'peg:open-stock', payload: { code: '601138', name: '工业富联' } },
-    }));
+    host.querySelector('#poolTable button[data-open-kline="601138"]').click();
     assert.equal(klineEvents.length, 1);
     assert.equal(klineEvents[0].code, '601138');
-    assert.deepEqual(klineEvents[0].list, [
-      { code: '601138', name: '工业富联' },
-      { code: '300750', name: '宁德时代' },
-      { code: '688825', name: '长鑫科技' },
-      { code: '002475', name: '立讯精密' },
-    ]);
+    assert.equal(klineEvents[0].list.length, 5);
 
-    // 4c. 模拟用户按 PEG 条件收窄筛选列表后再次点击 → 仅透传新筛选后的列表
-    fDoc.querySelector('tr[data-code="300750"]').hidden = true;
-    fDoc.querySelector('tr[data-code="002475"]').style.display = 'none';
-    window.dispatchEvent(new hostDom.window.MessageEvent('message', {
-      source: iframe.contentWindow,
-      origin: 'http://127.0.0.1:8810',
-      data: { type: 'peg:open-stock', payload: { code: '688825', name: '长鑫科技' } },
-    }));
-    assert.equal(klineEvents.length, 2);
-    assert.deepEqual(klineEvents[1].list, [
-      { code: '601138', name: '工业富联' },
-      { code: '688825', name: '长鑫科技' },
-    ]);
+    host.querySelector('#poolTable button[data-open-industry="消费电子"]').click();
+    assert.deepEqual(cardEvents, [{ pluginId: 'sector', args: { industry: '消费电子' } }]);
 
-    // 4d. #riskTable 目标股回退列表 & 行业卡跳转
-    const riskList = collectFrameStockList(fDoc, '600519');
-    assert.deepEqual(riskList, [
-      { code: '600519', name: '贵州茅台' },
-      { code: '000858', name: '五粮液' },
-    ]);
-    window.dispatchEvent(new hostDom.window.MessageEvent('message', {
-      source: iframe.contentWindow,
-      origin: 'http://127.0.0.1:8810',
-      data: { type: 'peg:open-sector', payload: { name: '半导体' } },
-    }));
-    assert.deepEqual(cardEvents, [{ pluginId: 'sector', args: { industry: '半导体' } }]);
+    // 3. Page 2：切到「行业与交叉透视」——已移除 TOP10/行业中性榜/PEG分布/风险标记/预测分歧度/数据覆盖透视，保留高清走廊
+    host.querySelector('.val-tab[data-val-tab="industry"]').click();
+    const indText = host.querySelector('.val-view-host').textContent;
+    assert.equal(indText.includes('低估 TOP10'), false, '低估 TOP10 必须已移除');
+    assert.equal(indText.includes('行业中性低估榜'), false, '行业中性低估榜必须已移除');
+    assert.equal(indText.includes('PEG 分布'), false, 'PEG 分布必须已移除');
+    assert.equal(indText.includes('风险标记'), false, '第二页风险标记卡片必须已移除');
+    assert.equal(indText.includes('预测分歧度'), false, '第二页预测分歧度卡片必须已移除');
+    assert.equal(indText.includes('数据覆盖透视'), false, '第二页数据覆盖透视卡片必须已移除');
+    assert.equal(host.querySelector('.val-cov-grid'), null);
+    assert.ok(host.querySelector('.val-corr-row'), '重做后的行业估值走廊必须渲染原生行');
 
-    // 4e. 右键转发带 _klineList，且 iframe 内 Escape 触发父页 click 收起菜单
-    let ctxTarget = null;
-    let bodyClicks = 0;
-    document.body.addEventListener('contextmenu', (ev) => { ctxTarget = ev.target; });
-    document.body.addEventListener('click', () => { bodyClicks += 1; });
-    window.dispatchEvent(new hostDom.window.MessageEvent('message', {
-      source: iframe.contentWindow,
-      origin: 'http://127.0.0.1:8810',
-      data: { type: 'peg:context-menu', payload: { code: '601138', name: '工业富联', x: 50, y: 80 } },
-    }));
-    assert.ok(ctxTarget);
-    assert.equal(ctxTarget.getAttribute('data-code'), '601138');
-    assert.equal(ctxTarget._klineList.length, 2);
-    fDoc.dispatchEvent(new frameDom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    assert.equal(bodyClicks, 1);
+    // 4. Page 3：切到「预期修正」——独立可见且渲染上修/下修榜与可点个股
+    host.querySelector('.val-tab[data-val-tab="revision"]').click();
+    assert.equal(host.querySelector('#poolTable'), null, '切到预期修正后旧视图必须卸载');
+    assert.ok(host.querySelector('.val-rv-kpis'), '预期修正 KPI 必须渲染');
+    assert.ok(host.querySelector('.val-view-host button[data-open-kline="601138"]'), '预期修正个股必须可点开 K 线');
 
-    // 5. 快捷刷新走 core run-script
-    const refreshBtn = host.querySelector('.val-refresh');
-    refreshBtn.click();
+    // 5. Page 4：切到「事件资讯」——独立显眼搜索栏 + 按个股明暗交替分组 + 分类过滤
+    host.querySelector('.val-tab[data-val-tab="news"]').click();
+    assert.ok(host.querySelector('.val-ev-top .val-ev-search-wrap #valEvSearch'), '搜索框应位于顶部独立搜索栏内');
+    assert.equal(host.querySelector('.val-ev-stockbar #valEvSearch'), null, '搜索框不应混在标的筛选按钮堆里');
+    const groups = host.querySelectorAll('.val-ev-group');
+    assert.equal(groups.length, 2, '同个股消息应合并为 2 个标的分组（工业富联 2 条、宁德时代 1 条）');
+    assert.ok(groups[0].classList.contains('is-a') && groups[1].classList.contains('is-b'), '相邻标的分组应明暗交替');
+    assert.equal(groups[0].getAttribute('data-ev-group'), '601138');
+    assert.equal(groups[0].querySelectorAll('.val-ev-row').length, 2);
+    assert.equal(host.querySelectorAll('.val-ev-row').length, 3);
+    host.querySelector('button[data-ev-cat="report"]').click();
+    assert.equal(host.querySelectorAll('.val-ev-group').length, 1);
+    assert.equal(host.querySelectorAll('.val-ev-row').length, 1);
+    assert.ok(host.querySelector('.val-ev-group').textContent.includes('宁德时代'));
+
+    // 6. 刷新按钮走 core /api/shell/run-script
+    host.querySelector('.val-refresh').click();
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(postCalls.length, 1);
     assert.equal(postCalls[0].path, '/api/shell/run-script');
     assert.deepEqual(postCalls[0].body, { name: 'valuation_refresh' });
-    assert.equal(refreshBtn.dataset.state, 'running');
-
-    // 6. 明暗基座切回 dark → 自动重挂 iframe 带 &mode=dark
-    document.documentElement.setAttribute('data-theme', 'dark');
-    document.documentElement.setAttribute('data-theme-base', 'dark');
-    document.dispatchEvent(new CustomEvent('panel:theme-change', { detail: { id: 'dark', base: 'dark' } }));
-    const nextFrame = host.querySelector('iframe.val-frame');
-    assert.notEqual(nextFrame, iframe);
-    assert.equal(nextFrame.dataset.mode, 'dark');
-    assert.ok(nextFrame.src.includes('mode=dark'));
-
-    // 幂等 enhance 验证
-    enhance(iframe);
-    assert.equal(fDoc.querySelectorAll('.x-meta-bundle').length, 1);
 
     await card.unmount();
   } finally {
@@ -392,6 +294,5 @@ test('JSDOM：工具条升级、.card/.pv-card、三主题与 data-theme-base �
     delete globalThis.getComputedStyle;
     delete globalThis.CustomEvent;
     delete globalThis.MouseEvent;
-    delete globalThis.MutationObserver;
   }
 });

@@ -22,6 +22,7 @@
 | `GET /api/health/factor` | 2026-12-07 | 因子健康汇总：对账模式（LOCAL/ELTDX）、对账时间、自愈数、未解释清单、顶栏状态灯 |
 | `GET /api/p/{amv/research,thermometer/breadth_880,dashboard/{dashboard,gates},sector/{card,spark,intraday,track,track_backfill_status},kline/sparks,watchlist/{enriched,state,search}}` + `POST /api/p/watchlist/{search,add,remove,move,reorder,group/{add,rename,remove,reorder}}` | 2026-12-07 | 第三阶段 root_routes 收口（共 21 个 `/api/p/<id>/...` 路径）：内部前端主路径改调各插件自有路由 |
 | `GET /api/themes` + `POST /api/themes/import` + `DELETE /api/themes/{pack_id}` | 2026-12-12 | 主题系统 v2：多源主题包自动发现、`.zip` 主题包安全体检导入与用户主题卸载 |
+| `GET /api/p/valuation/data` | 2026-12-14 | 估值雷达结构化快照只读接口（原生四页估值面板主读口，保留 `/meta`、`/view`、`/files/{name}` 不变） |
 
 ### 已声明的退役路由（第三阶段清理，共 41 个路径）
 

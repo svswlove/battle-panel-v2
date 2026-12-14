@@ -36,7 +36,7 @@ def _load_peg_module():
     return peg_dashboard
 
 
-def _build_offline_html(ws: Path, ddir: Path, cache_dir: Path, score_path: Path) -> str:
+def _build_offline_payload_and_html(ws: Path, ddir: Path, cache_dir: Path, score_path: Path) -> tuple[Dict[str, Any], str]:
     peg = _load_peg_module()
     peg.set_cache_dir(str(cache_dir))
     cached = peg.load_latest_cache()
@@ -45,11 +45,12 @@ def _build_offline_html(ws: Path, ddir: Path, cache_dir: Path, score_path: Path)
         cached["meta"] = dict(cached.get("meta") or {})
         cached["meta"]["cache_mode"] = True
         cached["meta"]["cache_date"] = (cached.get("generated") or {}).get("date", "未知")
+        cached.setdefault("reports", [])
         try:
             peg.attach_scores(cached, str(score_path) if score_path.is_file() else None)
         except Exception:  # noqa: BLE001
             pass
-        return peg.render_html(cached)
+        return cached, peg.render_html(cached)
 
     now = dt.datetime.now(TZ_SH)
     empty_data: Dict[str, Any] = {
@@ -61,8 +62,8 @@ def _build_offline_html(ws: Path, ddir: Path, cache_dir: Path, score_path: Path)
         "meta": {
             "report_period": "待首次联网刷新",
             "report_period_short": "待刷新",
-            "report_basis": "点击顶栏「刷新数据」拉取东财业绩报表 + 腾讯行情 + 同花顺一致预期（约 140 秒）",
-            "sources": ["东财数据中心业绩报表", "腾讯财经实时行情", "同花顺机构一致预期"],
+            "report_basis": "点击顶栏「刷新数据」拉取 ELTDX 财务/行情/一致预期与估值分位",
+            "sources": ["ELTDX 财务与F10摘要", "ELTDX 实时行情", "ELTDX F10机构一致预期"],
             "candidate_limit": 120,
             "exclude_financial": True,
             "excluded": {"st_delisted": 0, "suspended": 0},
@@ -80,10 +81,16 @@ def _build_offline_html(ws: Path, ddir: Path, cache_dir: Path, score_path: Path)
         "market": {"idx": [], "width": None},
         "news": [],
         "notices": [],
+        "reports": [],
         "klines": {},
         "revision": {"ok": False, "reason": "待首次联网刷新后建立快照库"},
     }
-    return peg.render_html(empty_data)
+    return empty_data, peg.render_html(empty_data)
+
+
+def _build_offline_html(ws: Path, ddir: Path, cache_dir: Path, score_path: Path) -> str:
+    _, html_doc = _build_offline_payload_and_html(ws, ddir, cache_dir, score_path)
+    return html_doc
 
 
 def build_valuation_html(
@@ -136,12 +143,17 @@ def build_valuation_html(
         except Exception as exc:  # noqa: BLE001
             log(f"[build_valuation_peg] 联网生成异常（{type(exc).__name__}: {exc}），回退至同款模板缓存/空态渲染")
 
-    html_doc = _build_offline_html(ws, ddir, cache_dir, score_path)
+    payload, html_doc = _build_offline_payload_and_html(ws, ddir, cache_dir, score_path)
     if not dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".html.tmp")
         tmp.write_text(html_doc, encoding="utf-8")
         tmp.replace(target)
+        try:
+            peg = _load_peg_module()
+            peg.write_latest_json(payload, str(target))
+        except Exception:  # noqa: BLE001
+            pass
     log(f"[build_valuation_peg] 同源模板渲染完成 -> {target} (offline={offline}, {len(html_doc) // 1024} KB, {time.time() - t0:.2f}s)")
     return target
 

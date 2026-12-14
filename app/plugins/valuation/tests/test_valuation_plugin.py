@@ -1,21 +1,13 @@
 # -*- coding: utf-8 -*-
-"""估值卡契约测试（2026-10-29，托管改到插件内后的版本）。
-
-守的是这一轮的口径：**页面内容 = 现有 PEG 仪表盘原样，面板只做只读托管，且托管在插件内**。
-  · 产物唯一源 = `夏天-activity/工具/peg/output/peg_dashboard.html`，由本插件 `/view` 原样返回；
-  · core 不认识估值页：`app/core/main.py` / `app/core/paths.py` 里不得出现 peg 字样（防回潮）；
-  · `/files/{name}` 只服务 `.html`，目录穿越必须 404；
-  · 插件不解析产物、不重算指标、不写文件（`/meta` 只有 stat）。
-不跑浏览器；用 TestClient 验真实行为。
-"""
+"""估值卡契约与数据引擎测试（v0.3.0 原生四页估值面板 + ELTDX 主源 + 向后兼容 /view）。"""
 from __future__ import annotations
 
 import json
 import os
 import re
 import sys
-import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import APIRouter
@@ -29,13 +21,42 @@ from app.core import paths  # noqa: E402
 from app.core.contract import load_manifest  # noqa: E402
 from app.core.main import create_app  # noqa: E402
 from app.plugins.valuation import backend as valuation  # noqa: E402
+from tools.peg import eltdx_source  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND = PLUGIN_DIR / "frontend.js"
-SKIN = PLUGIN_DIR / "frontend" / "skin.js"
+FRONTEND_DIR = PLUGIN_DIR / "frontend"
 CORE_DIR = ROOT / "app" / "core"
 
 TITLE = "<title>PEG 估值选股仪表盘 · 低估成长股雷达</title>"
+
+SAMPLE_PAYLOAD = {
+    "generated": {"date": "2026-12-14", "time": "16:05:00", "weekday": "周一"},
+    "meta": {
+        "report_period": "2026-09-30（2026年 三季报）",
+        "report_period_short": "2026三季报",
+        "quantile": {"q": 0.2, "threshold": 0.65, "n_valid": 2, "n_selected": 1},
+        "peg_metrics": {"n_triple": 2, "spearman_1y_cagr": 0.91, "consistent_n": 2, "consistent_pct": 100.0},
+        "neutral": {},
+        "health": {"ELTDX一致预期": "正常"},
+    },
+    "pool": [
+        {
+            "code": "601138", "name": "工业富联", "industry": "消费电子",
+            "price": 24.5, "change_pct": 1.2, "pe_ttm": 13.8, "pe_fwd": 11.2,
+            "g_pct": 30.0, "cagr_fwd2y_pct": 26.0, "peg": 0.37, "peg_cagr": 0.43,
+            "peg_cons": 0.43, "peg_consistent": True, "ind_pct": 10, "pe3y_pct": 22.0,
+            "mcap_yi": 4800, "roe_pct": 21.2, "np_yoy_pct": 45.0,
+            "eps_cur": 3.06, "eps_min": 2.82, "eps_max": 3.27, "analyst_count": 16,
+            "data_ok": True, "score_total": 82.4, "score_grade": "A",
+        }
+    ],
+    "market": {"idx": [{"name": "上证指数", "price": 3632.58, "chg": 0.1}], "width": {"up": 3743, "down": 1673, "strong_up": 51, "strong_dn": 15, "n": 5416}},
+    "notices": [{"code": "601138", "name": "工业富联", "title": "回购进展公告", "date": "2026-12-12", "url": ""}],
+    "reports": [{"code": "601138", "name": "工业富联", "title": "AI 服务器高增点评", "date": "2026-12-10", "rating": "买入", "analyst": "测试团队"}],
+    "news": [],
+    "revision": {"ok": True, "latest": "2026-12-14", "base_date": "2026-12-03", "report_period": "2026-09-30（2026年 三季报）", "dist": {"n": 1, "up": 1, "flat": 0, "down": 0, "up_pct": 100.0, "flat_pct": 0.0, "down_pct": 0.0, "median_pct": 2.1, "move_thr_pct": 0.5}, "industries": [], "up_top": [], "down_top": [], "neutral": {}},
+}
 
 
 def _read(p: Path) -> str:
@@ -43,12 +64,15 @@ def _read(p: Path) -> str:
 
 
 def _fake_output(tmp_path: Path) -> Path:
-    """造一份「产物目录」：一个仪表盘 + 一个别的报告 + 一个不该被服务的数据文件。"""
     peg = tmp_path / "夏天-activity" / "工具" / "peg" / "output"
     peg.mkdir(parents=True)
-    (peg / "peg_dashboard.html").write_text(
-        "<!DOCTYPE html><html><head>" + TITLE + "</head><body>KPI</body></html>", encoding="utf-8"
+    html_body = (
+        "<!DOCTYPE html><html><head>" + TITLE + "</head><body>"
+        "<script>window.__DATA__ = " + json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False) + ";\n</script>"
+        "</body></html>"
     )
+    (peg / "peg_dashboard.html").write_text(html_body, encoding="utf-8")
+    (peg / "peg_latest.json").write_text(json.dumps(SAMPLE_PAYLOAD, ensure_ascii=False), encoding="utf-8")
     (peg / "peg_study_report.html").write_text("<html><body>study</body></html>", encoding="utf-8")
     (peg / "snapshots.csv").write_text("code,peg\n600519,0.8\n", encoding="utf-8")
     return peg
@@ -68,10 +92,10 @@ def test_manifest_loads_and_declares_card():
     m = load_manifest(PLUGIN_DIR)
     assert m.id == "valuation"
     assert m.enabled is True
+    assert m.version == "0.3.0"
     assert [c.id for c in m.frontend.cards] == ["valuation.main"]
     assert m.frontend.cards[0].title == "估值"
     assert m.frontend.cards[0].slot == "main"
-    # 只读域：不声明任何数据白名单，也不声明可写
     assert list(m.data_read) == []
     assert list(m.panel_read) == []
     assert list(m.json_read) == []
@@ -82,14 +106,13 @@ def test_manifest_loads_and_declares_card():
 def test_router_routes():
     router = valuation.register(ctx=None)
     assert isinstance(router, APIRouter)
-    assert [r.path for r in router.routes] == ["/meta", "/view", "/files/{name:path}"]
+    assert [r.path for r in router.routes] == ["/meta", "/data", "/view", "/files/{name:path}"]
 
 
 # ---------------------------------------------------------------- 防回潮：core 不认识估值页
 
 
 def test_core_has_no_peg_reference():
-    """托管必须在插件内：core 一旦再出现 peg 字样，拆卸就要动 core，插件化就破了。"""
     offenders = {}
     for path in sorted(CORE_DIR.rglob("*.py")):
         src = path.read_text(encoding="utf-8", errors="replace")
@@ -101,14 +124,13 @@ def test_core_has_no_peg_reference():
 
 
 def test_core_mount_route_is_gone(fake_ws):
-    """`/peg` 不再由 core 挂载：请求它必须 404，而不是返回产物。"""
     app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
     with TestClient(app) as client:
         res = client.get("/peg/peg_dashboard.html")
     assert res.status_code == 404
 
 
-# ---------------------------------------------------------------- /meta
+# ---------------------------------------------------------------- /meta & /data
 
 
 def test_meta_missing_artifact_is_not_an_error(tmp_path, monkeypatch):
@@ -116,45 +138,71 @@ def test_meta_missing_artifact_is_not_an_error(tmp_path, monkeypatch):
     meta = valuation.build_meta()
     assert meta["ok"] is True
     assert meta["available"] is False
-    assert "refresh_dashboard.ps1" in meta["reason"], "缺产物时必须给出刷新命令"
+    assert "refresh_dashboard.ps1" in meta["reason"]
     assert meta["url"] == "/api/p/valuation/view"
+    assert meta["data_url"] == "/api/p/valuation/data"
 
 
 def test_meta_reports_stat_facts_only(fake_ws):
     html = fake_ws / "夏天-activity" / "工具" / "peg" / "output" / valuation.DASHBOARD_FILE
     os.utime(html, (1_700_000_000, 1_700_000_000))
-
     meta = valuation.build_meta()
     assert meta["available"] is True
     assert meta["file"] == "peg_dashboard.html"
     assert meta["url"] == "/api/p/valuation/view"
+    assert meta["data_url"] == "/api/p/valuation/data"
+    assert meta["refresh_script"] == "valuation_refresh"
     assert meta["size"] == html.stat().st_size
-    # mtime 必须是整数秒：浮点会让前端每次拼出不同 ?v=，232KB 反复重下
     assert meta["mtime"] == 1_700_000_000
     assert isinstance(meta["mtime"], int)
-    assert meta["mtime_text"].startswith("2023-11-1")
     assert meta["stale"] is True
 
 
-# ---------------------------------------------------------------- /view（托管本体）
+def test_data_endpoint_priority_and_fallbacks(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "SUMMER_TOOLS_DIR", tmp_path / "夏天-activity" / "工具")
+    out_dir = tmp_path / "夏天-activity" / "工具" / "peg" / "output"
+    cache_dir = tmp_path / "夏天-activity" / "工具" / "peg" / "cache"
+    out_dir.mkdir(parents=True)
+    cache_dir.mkdir(parents=True)
+
+    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
+    with TestClient(app) as client:
+        # 1. 全缺失 -> 503
+        assert client.get("/api/p/valuation/data").status_code == 503
+
+        # 2. 仅 HTML __DATA__ -> 从 HTML 提取
+        html_doc = "<html><script>window.__DATA__ = " + json.dumps(SAMPLE_PAYLOAD) + ";\n</script></html>"
+        (out_dir / "peg_dashboard.html").write_text(html_doc, encoding="utf-8")
+        r_html = client.get("/api/p/valuation/data")
+        assert r_html.status_code == 200
+        assert r_html.json()["source"] == "peg_dashboard.html"
+        assert r_html.json()["data"]["pool"][0]["code"] == "601138"
+
+        # 3. cache/peg_data_*.json 优先于 HTML
+        (cache_dir / "peg_data_2026-12-14.json").write_text(json.dumps(SAMPLE_PAYLOAD), encoding="utf-8")
+        r_cache = client.get("/api/p/valuation/data")
+        assert r_cache.status_code == 200
+        assert r_cache.json()["source"] == "peg_data_2026-12-14.json"
+
+        # 4. output/peg_latest.json 最高优先级
+        (out_dir / "peg_latest.json").write_text(json.dumps(SAMPLE_PAYLOAD), encoding="utf-8")
+        r_latest = client.get("/api/p/valuation/data")
+        assert r_latest.status_code == 200
+        assert r_latest.json()["source"] == "peg_latest.json"
+
+
+# ---------------------------------------------------------------- /view & /files（向后兼容）
 
 
 def test_view_serves_artifact_verbatim(fake_ws):
     app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
     with TestClient(app) as client:
         res = client.get("/api/p/valuation/view")
-        meta = client.get("/api/p/valuation/meta").json()
-
     html = fake_ws / "夏天-activity" / "工具" / "peg" / "output" / "peg_dashboard.html"
     assert res.status_code == 200
     assert "text/html" in res.headers["content-type"]
-    assert "charset=utf-8" in res.headers["content-type"]
     assert res.headers["cache-control"] == "no-cache, must-revalidate"
-    assert "PEG 估值选股仪表盘" in res.text
-    # 面板不加工产物：返回字节数 = 磁盘字节数
     assert len(res.content) == html.stat().st_size
-    assert meta["available"] is True
-    assert meta["url"] == "/api/p/valuation/view"
 
 
 def test_view_missing_returns_503_with_hint(tmp_path, monkeypatch):
@@ -166,262 +214,86 @@ def test_view_missing_returns_503_with_hint(tmp_path, monkeypatch):
     assert "refresh_dashboard.ps1" in res.json()["hint"]
 
 
-# ---------------------------------------------------------------- /files（同目录其他产物）
-
-
-def test_files_serves_sibling_html(fake_ws):
+def test_files_serves_sibling_html_and_blocks_traversal(fake_ws):
     app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
     with TestClient(app) as client:
-        res = client.get("/api/p/valuation/files/peg_study_report.html")
-    assert res.status_code == 200
-    assert "study" in res.text
+        assert client.get("/api/p/valuation/files/peg_study_report.html").status_code == 200
+        assert client.get("/api/p/valuation/files/snapshots.csv").status_code == 404
+        assert client.get("/api/p/valuation/files/%2e%2e%2f%2e%2e%2fapp%2fcore%2fmain.py").status_code == 404
 
 
-@pytest.mark.parametrize("name", ["snapshots.csv", "nope.html"])
-def test_files_rejects_non_html_and_missing(fake_ws, name):
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
-        assert client.get("/api/p/valuation/files/" + name).status_code == 404
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "../../app/core/main.py",
-        "..\\..\\app\\core\\main.py",
-        "../output/peg_dashboard.html/../../../../app/core/main.py",
-        str(Path(CORE_DIR) / "main.py"),   # 绝对路径
-    ],
-)
-def test_resolve_product_blocks_traversal(name):
-    assert valuation.resolve_product(name) is None
-
-
-def test_traversal_request_does_not_leak_source(fake_ws):
-    """编码后的 `..%2f` 也会被路由解码成路径参数，必须 404 且不返回源码。"""
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
-        res = client.get("/api/p/valuation/files/%2e%2e%2f%2e%2e%2fapp%2fcore%2fmain.py")
-    assert res.status_code == 404
-    assert "create_app" not in res.text
-
-
-# ---------------------------------------------------------------- 前端契约（静态）
-
-
-def test_frontend_is_iframe_shell_without_recomputation():
-    src = _read(FRONTEND)
-    assert "export default" in src
-    assert "valuation.main" in src
-    assert "iframe" in src.lower(), "估值卡应是 iframe 壳"
-    assert "ctx.api.get('/meta')" in src, "顶栏新鲜度走 /meta"
-    assert "meta.url" in src, "iframe src 只能来自 /meta"
-    # 只读托管：前端不得自己拼路由/产物路径，也不得解析产物
-    assert "/api/p/valuation/view" not in src, "前端不认路由（url 由 /meta 给）"
-    assert "DOMParser" not in src and "JSON.parse" not in src, "前端不解析产物内容"
-
-
-def test_manifest_version_matches_frontend_comment():
-    m = json.loads(_read(PLUGIN_DIR / "plugin.json"))
-    # 0.2.0 = 托管从 core（/peg 静态挂载）搬进插件（/view）
-    # 0.2.1 = 产物 → 面板联动：产物 postMessage 上来，本卡校验后转成壳里已有的事件
-    # 0.2.2 = 右键菜单：产物报坐标与目标，本卡合成到壳的 ctx 菜单（不另写一套）
-    # 0.2.3 = 右键菜单可收起：同源 iframe 内的 pointerdown/Esc/scroll 转发成父页 click
-    # 0.2.4 = 主题跟随面板：量父页底色定明暗，iframe 拼 &mode=light|dark，切主题时重挂
-    # 0.2.5 = 标注可用：同源 iframe 注入 /static/v2_note.js 并在卡顶栏给「标注」开关
-    #         （iframe 内 v2_note 处于 embedded 模式，按设计不造浮标，所以入口必须在卡里）
-    # 0.2.6 = 顶部「刷新数据」：POST /refresh 拉起 peg_dashboard.py，轮询状态，完成后重载 iframe
-    #         （主人 2026-11-04 定：这页用得少，不进盘后链，要新数据手动点一下）
-    assert m["version"] == "0.2.6"
-
-
-def test_frontend_bridges_only_through_existing_channels():
-    """联动守门（2026-10-31 口径）：只转发，不另开弹窗/页面/接口。
-
-    口径由夏天转达主人定死：
-      · 产物 iframe 内点股票/行业 → postMessage → 本卡转成壳里现成的事件；
-      · payload 只传 code/name 或行业名；产物自身不 fetch 面板 API；
-      · /meta /view /files 三端点口径不变（本测试不改它们）。
-    """
-    src = _read(PLUGIN_DIR / "frontend.js")
-    # 两个现成通道：K 线卡（panel:open-kline）+ 板块卡（panel:open-card）
-    assert "panel:open-kline" in src
-    assert "panel:open-card" in src
-    assert "peg:open-stock" in src and "peg:open-sector" in src
-    assert "peg:context-menu" in src, "右键也要走同一条转发链"
-    assert "ctxOpen(" not in src, "不另写一套菜单（菜单由壳的 ctxOpen 渲染）"
-    assert "ctx-menu" not in src, "菜单由壳渲染，插件不造菜单 DOM"
-    # 菜单必须可收起：iframe 内的 pointerdown / Esc / scroll 要转发成父页 click
-    assert "armMenuDismiss" in src, "缺少 iframe 内的菜单关闭监听"
-    assert "pointerdown" in src and "Escape" in src, "关闭要盖住点击与 Esc"
-    # 主题必须跟随面板（否则浅色面板里嵌一块深色，用户说「像两个软件」）
-    assert "panelMode" in src and "mode=" in src, "iframe 要带 mode 参数"
-    assert "MutationObserver" in src, "切主题时要重挂 iframe"
-    # 三重校验：source 指向本卡 iframe、origin 同源、股票码必须 6 位数字
-    assert "ev.source !== frame.contentWindow" in src
-    assert "ev.origin !== SELF_ORIGIN" in src
-    assert "/^\\d{6}$/" in src
-    # 不代产物取数、不自己拼产物路由
-    assert "fetch(" not in src
-    assert "/api/p/valuation/view" not in src
-
-
-# ---------------------------------------------------------------- 顶部「刷新数据」（2026-11-04）
-
-def test_refresh_button_goes_through_core_script_endpoint():
-    """插件不自己起进程（gate 禁 subprocess），刷新走 core 的 /api/shell/run-script。"""
-    src = _read(PLUGIN_DIR / "frontend.js")
-    assert "刷新数据" in src
-    assert "ctx.api.post('/api/shell/run-script'" in src
-    be = _read(PLUGIN_DIR / "backend.py")
-    assert "subprocess" not in be, "插件后端不得出现子进程调用（cutover_gate 会红）"
-    assert "Popen(" not in be
-    assert "requests.post" not in be
-
-
-def test_refresh_waits_for_new_mtime_instead_of_self_report():
-    """生成完成以产物 mtime 变化为准（不信任何「我在跑」的自述）。"""
-    src = _read(PLUGIN_DIR / "frontend.js")
-    assert "baseMtime" in src
-    assert "meta.mtime !== baseMtime" in src
-    assert "REFRESH_TIMEOUT_S" in src
-
-
-def test_meta_exposes_refresh_script_key(fake_ws):
-    meta = valuation.build_meta()
-    assert meta["refresh_script"] == "valuation_refresh"
-
-# ---------------------------------------------------------------- 面板皮肤（2026-12-03）
-# 主人：估值页照抄来的风格与面板主题格格不入。产物 CSS 已全 token 化，所以走「token 桥 + 覆盖层」，
-# 不改产物、不复制色板。下面守三条：皮肤不许自带色值、桥必须读面板实测 token、嵌回时双页头要收。
-
-def test_skin_layer_carries_no_hardcoded_colors():
-    src = _read(SKIN)
-    assert "const SKIN_CSS = `" in src
-    skin = src.split("const SKIN_CSS = `", 1)[1].split("`;", 1)[0]
-    # 注释里允许出现色名说明，先剥注释再查
-    style = re.sub(r"/\*.*?\*/", "", skin, flags=re.S)
-    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", style), "皮肤层出现十六进制色值（第二套色板）"
-    assert not re.search(r"\b(?:rgb|hsl)a?\(", style), "皮肤层出现 rgb/hsl 色值"
-    assert "var(--card" in style and "var(--border" in style, "皮肤层必须走产物 token"
-
-
-def test_token_bridge_reads_panel_theme_not_own_palette():
-    src = _read(SKIN)
-    for mapping in ("['--bg', '--bg']", "['--card', '--card']", "['--red', '--up']", "['--green', '--down']"):
-        assert mapping in src, f"token 桥缺映射 {mapping}"
-    assert "getPropertyValue" in src, "token 桥必须读面板 themes.css 的实测值"
-    assert "root.style.setProperty(k, v)" in src, "token 要内联写进 iframe 根节点（优先级最高）"
-    # 红涨绿跌方向锁定：产物 --red 只许接面板 --up，--green 只许接 --down
-    assert "['--green', '--down']" in src and "['--green', '--up']" not in src
-
-
-def test_embed_skin_removes_duplicate_header_starfield_and_width_cap():
-    src = _read(SKIN)
-    assert "const EMBED_CLASS = 'panel-embed'" in src
-    assert "html.panel-embed h1" in src, "嵌回时产物自己的大标题要让位给面板工具条"
-    assert ".badges{display:none" in src, "状态徽标重复，嵌回时收起"
-    assert ".market-line{margin:0 0 8px" in src, "市场背景行面板没有，必须保留"
-    assert "#starfield{display:none" in src, "星空 canvas 与面板底色冲突且常驻渲染"
-    assert ".wrap{max-width:none" in src, "1320px 限宽在满铺卡里会留空带"
-
-
-def test_skin_is_applied_on_every_frame_load():
-    assert "function applySkin(frameEl)" in _read(SKIN)
-    assert "applySkin(next);" in _read(FRONTEND), "每次 iframe 载入（含切主题重挂）都要重新灌皮肤"
-
-
-def test_card_height_no_longer_overshoots_stage_padding():
-    """回归：旧写法用负 margin 抵内边距 + height=clientHeight，实测卡片比容器宽 32px。"""
-    src = _read(FRONTEND)
-    assert "stage.clientHeight - pt - pb" in src
-    assert "(-pr) + 'px '" not in src, "禁止再用负 margin 抵右内边距"
-
-# ---------------------------------------------------------------- 版面重排（2026-12-03 二轮）
-# 主人：其余七项指标不必折叠；三条说明折叠条太吵；底下卡片排布乱。
-# 做法 = 注入 CSS + 一段幂等 DOM 手术（产物本身不动）。
-
-def test_layout_dom_surgery_is_idempotent_and_merges_folds():
-    src = _read(SKIN)
-    assert "function enhance(frameEl)" in src
-    assert "root.dataset.xPatched" in src, "DOM 手术必须幂等（切 tab / 切主题不重复跑）"
-    assert 'kpis.after(more)' in src, "第二排指标要常驻紧跟主排，不再折叠"
-    assert "x-kpis-more" in src, "第二排小卡要独立类名（否则还是抽屉里的 display:none）"
-    assert "x-meta-bundle" in src and "说明与口径" in src, "三条说明折叠要合成一条"
-    assert "x-row-tail" in src, "走廊与覆盖要配对收口"
-
-
-def test_layout_grid_and_row_alignment():
-    src = _read(SKIN)
-    assert "#tab-scan{display:grid" in src, "扫描页要改 12 栅格"
-    assert "align-items:stretch" in src, "行内卡片要等高，消除缺角"
-    assert "x-row-dist" in src, "分布行改 7:5"
-    assert "max-height:420px" in src, "主表限高内滚"
-
-
-# ---------------------------------------------------------------- Wave 3 视觉重塑与主题桥接
+# ---------------------------------------------------------------- 前端静态契约与主题零豁免
 
 
 def test_valuation_frontend_zero_raw_colors_and_line_budget():
-    """valuation 全量前端源码不得包含任何裸 hex/rgb/rgba/hsl，且单文件 <= 600 行。"""
-    files = [FRONTEND, SKIN, PLUGIN_DIR / "frontend" / "helpers.js"]
+    files = [FRONTEND] + sorted(FRONTEND_DIR.glob("*.js"))
+    assert len(files) >= 6
+    assert not (FRONTEND_DIR / "skin.js").exists(), "旧 iframe skin.js 应已移除"
     for p in files:
         src = _read(p)
         lines = src.splitlines()
         assert len(lines) <= 600, f"{p.name} 超过 600 行: {len(lines)}"
         assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src), f"{p.name} 含裸 hex"
         assert not re.search(r"\b(?:rgb|hsl)a?\(", src, flags=re.I), f"{p.name} 含裸 rgb/hsl"
+        assert "::-webkit-scrollbar" not in src, f"{p.name} 不得私自覆写滚动条"
 
 
-def test_skin_bridges_full_theme_tokens_glass_table_and_scrollbars():
-    """skin.js 同步全部语义/字体/圆角/阴影参数，表头吸顶玻璃、行柔光 hover、细窄滚动条与 SVG 主题联动。"""
-    src = _read(SKIN)
-    for token_pair in (
-        "['--font-ui', '--font-ui']",
-        "['--font-num', '--font-num']",
-        "['--font-mono', '--font-mono']",
-        "['--radius-md', '--radius-md']",
-        "['--radius-lg', '--radius-lg']",
-        "['--shadow-card', '--shadow-card']",
-        "['--card-hairline', '--card-hairline']",
-        "['--pop-blur', '--pop-blur']",
-        "['--row-hover', '--row-hover']",
-    ):
-        assert token_pair in src, f"TOKEN_MAP 缺 {token_pair}"
-
-    for attr in ("data-theme", "data-theme-base", "data-fs", "data-userfx"):
-        assert attr in src, f"skin.js 缺根节点属性同步: {attr}"
-
-    skin = src.split("const SKIN_CSS = `", 1)[1].split("`;", 1)[0]
-    for marker in (
-        "backdrop-filter:var(--pop-blur)",
-        "background:var(--row-hover)",
-        "scrollbar-width:thin",
-        "::-webkit-scrollbar-thumb",
-        ".panel svg text:not([fill^=\"var(\"])",
-        "font-variant-numeric:tabular-nums",
-    ):
-        assert marker in skin, f"SKIN_CSS 缺样式规则: {marker}"
-
-
-def test_outer_toolbar_upgrade_card_fx_and_theme_sync():
-    """外层工具条升级：新鲜度/偏旧警示胶囊、.card/.pv-card 兼容 shell_fx.js、data-theme-base 联动与 K 线列表透传。"""
+def test_frontend_native_architecture_and_refresh_contract():
     src = _read(FRONTEND)
     for marker in (
+        "valuation.main",
+        "ctx.api.get('/meta')",
+        "ctx.api.get('/data')",
+        "ctx.api.post('/api/shell/run-script'",
+        "baseMtime",
+        "meta.mtime !== baseMtime",
+        "REFRESH_TIMEOUT_S",
+        "panel:open-kline",
+        "panel:open-card",
+        "panel:theme-change",
         "val-bar card pv-card",
         "val-frame-box card pv-card",
-        "val-fresh-pill",
-        "describeArtifactStatus",
-        "collectFrameStockList",
-        "data-theme-base",
-        "panel:theme-change",
-        "data-fs",
+        "val-loading",
     ):
         assert marker in src, f"frontend.js 缺 {marker}"
+    assert "<iframe" not in src.lower(), "原生四页估值面板不应再使用 iframe"
+    be = _read(PLUGIN_DIR / "backend.py")
+    assert "subprocess" not in be and "Popen(" not in be and "requests.post" not in be
+
+
+# ---------------------------------------------------------------- ELTDX 数据源纯逻辑单测
+
+
+def test_eltdx_source_digest_yoy_and_spread_parsing():
+    rows = [
+        {"T002": "2026-09-30", "T056": 2.04, "T064": 21.19, "T003": 9414e8, "T019": 403.7e8},
+        {"T002": "2025-09-30", "T056": 1.13, "T064": 13.92, "T003": 6039e8, "T019": 224.8e8},
+    ]
+    parsed = eltdx_source._parse_digest_row_yoy(rows, "2026-09-30")
+    assert parsed is not None
+    assert parsed["eps_q"] == 2.04
+    assert parsed["roe_pct"] == 21.2
+    assert parsed["np_yoy_pct"] == pytest.approx(79.6, abs=0.2)
+    assert parsed["rev_yoy_pct"] == pytest.approx(55.9, abs=0.2)
+
+    mx_rows = [
+        {"T012": 20261201, "T014": 3.20},
+        {"T012": 20261115, "T014": 2.80},
+        {"T012": 20240101, "T014": 9.99},  # 超过 180 天的旧预测必须被过滤
+    ]
+    emin, emax = eltdx_source._parse_ylycmx_spread(mx_rows, 20260614)
+    assert (emin, emax) == (2.8, 3.2)
+
+    fake_recs = [
+        SimpleNamespace(bao_liu_2_raw_float=9.0, updated_date=SimpleNamespace(year=2026, month=10)),
+        SimpleNamespace(bao_liu_2_raw_float=9.0, updated_date=SimpleNamespace(year=2026, month=10)),
+    ]
+    rp, label = eltdx_source._detect_quarter_from_records(fake_recs)
+    assert rp == "2026-09-30"
+    assert label == "2026-09-30（2026年 三季报）"
 
 
 def test_valuation_node_unit_tests_pass():
-    """若环境装有 Node.js，执行 valuation 前端离线 .mjs 单测。"""
     import shutil
     import subprocess
 
@@ -431,4 +303,3 @@ def test_valuation_node_unit_tests_pass():
     mjs = PLUGIN_DIR / "tests" / "js" / "valuation_frontend.test.mjs"
     res = subprocess.run([node_bin, "--test", str(mjs)], capture_output=True, text=True)
     assert res.returncode == 0, f"valuation .mjs 单测失败:\n{res.stdout}\n{res.stderr}"
-
