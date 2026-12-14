@@ -96,6 +96,7 @@ DAXIAO_PY = ROOT / "tools" / "daxiao" / "jzz_build.py"
 MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
 MAINLINE_V3_PY = ROOT / "tools" / "mainline_v3.py"
 SCORE_PY = ROOT / "tools" / "score_engine.py"
+SCORE_V6_PY = ROOT / "tools" / "stock_score_engine.py"
 SELECTION_PY = ROOT / "tools" / "selection_engine.py"
 ETF_SNAP_PY = ROOT / "tools" / "data_sources" / "build_etf_snapshot.py"
 LIVE_PY = ROOT / "tools" / "live_collector.py"
@@ -121,7 +122,7 @@ STEP_TITLE = {
     "panic": "恐慌广度（panic_breadth.json）",
     "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
     "index880008": "全 A 880008 日线序列（thermometer/index_880008_series.json）",
-    "score": "个股六维打分（开源版 score_engine.py）",
+    "score": "个股 v6 六维正交实战打分 + DNA R3（公开版 stock_score_engine.py，缺 numpy/pandas 回退轻量版）",
     "selection": "盘后选股快照（社区公开替代公式 selection_engine.py）",
     "etf_snapshot": "ETF 日度快照（etf_snapshot_latest.json）",
     "six": "六格生成器",
@@ -519,7 +520,12 @@ def _cmd_for(step: str, py: str, date: str, data_dir: Path, panel_dir: Path, poo
             )
         return [py, str(MAINLINE_PY), "--data-dir", str(data_dir), "--out", out_v3]
     if step == "score":
-        return [py, str(SCORE_PY), "--data-dir", str(data_dir), "--out", str(data_dir / "panel_v2" / "score")]
+        out_sc = str(data_dir / "panel_v2" / "score")
+        if SCORE_V6_PY.is_file() and _has_np_pd():
+            return [py, str(SCORE_V6_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir), "--out", out_sc] + (
+                ["--asof", date] if date else []
+            )
+        return [py, str(SCORE_PY), "--data-dir", str(data_dir), "--out", out_sc]
     if step == "selection":
         return [py, str(SELECTION_PY), "--data-dir", str(data_dir), "--panel-dir", str(panel_dir)] + (
             ["--date", date] if date else []
