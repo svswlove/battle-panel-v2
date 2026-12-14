@@ -211,6 +211,7 @@ print(json.dumps({"ok_count": ok_count, "bad": bad}, ensure_ascii=False))
         "PANEL_V2_PAPER_DIR": str(demo_ws / "data" / "panel_v2" / "paper"),
         "PANEL_V2_NOTIFY_DISABLE": "1",
         "PANEL_V2_PREWARM": "0",
+        "PANEL_V2_LIVE_QUOTES": "0",
     })
     p = subprocess.run(
         [sys.executable, "-c", probe_code, str(ROOT)],
