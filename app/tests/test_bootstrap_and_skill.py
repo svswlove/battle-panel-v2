@@ -275,3 +275,28 @@ def test_daily_update_blocks_when_amv_missing_and_optional_steps_do_not_call_six
     assert "boards" in ran_steps
     assert "amv" in ran_steps
     assert "six" not in ran_steps, "amv 阻断后不应继续运行 six"
+
+
+def test_peg_valuation_offline_works_without_requests_package(tmp_path: Path, monkeypatch):
+    """便携版 runtime 仅含 requirements-full.txt（不含 requests），离线估值页必须能经 httpx/urllib 兜底正常渲染。"""
+    import importlib
+    import sys
+
+    monkeypatch.setitem(sys.modules, "requests", None)
+    sys.modules.pop("tools.peg.peg_dashboard", None)
+    sys.modules.pop("tools.build_valuation_peg", None)
+
+    peg_mod = importlib.import_module("tools.peg.peg_dashboard")
+    assert peg_mod._requests is None
+    assert peg_mod.EM_SESSION is not None
+
+    bvp = importlib.import_module("tools.build_valuation_peg")
+    ws = tmp_path / "ws_no_req"
+    ddir = ws / "data"
+    ddir.mkdir(parents=True, exist_ok=True)
+    out = bvp.build_valuation_html(ws, ddir, offline=True, log=lambda *_: None)
+    assert out.is_file()
+    html = out.read_text(encoding="utf-8")
+    assert len(html) > 10_000
+    assert "PEG" in html
+

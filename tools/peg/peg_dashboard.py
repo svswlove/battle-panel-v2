@@ -39,7 +39,63 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import requests
+try:
+    import requests as _requests
+except ImportError:
+    _requests = None
+
+try:
+    import httpx as _httpx
+except ImportError:
+    _httpx = None
+
+
+class _UrllibResponse:
+    def __init__(self, status_code: int, content: bytes):
+        self.status_code = status_code
+        self.content = content
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self.text)
+
+
+class _UrllibSession:
+    def __init__(self):
+        self.headers: dict[str, str] = {}
+
+    def get(self, url: str, params: dict | None = None, headers: dict | None = None,
+            timeout: int = 20, **_kwargs):
+        full_url = url
+        if params:
+            sep = "&" if "?" in url else "?"
+            full_url = url + sep + urllib.parse.urlencode(params)
+        req_headers = dict(self.headers)
+        if headers:
+            req_headers.update(headers)
+        req = urllib.request.Request(full_url, headers=req_headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return _UrllibResponse(getattr(resp, "status", 200), resp.read())
+
+
+def _make_http_session():
+    if _requests is not None:
+        return _requests.Session()
+    if _httpx is not None:
+        return _httpx.Client(follow_redirects=True)
+    return _UrllibSession()
+
+
+def _http_get(url: str, params: dict | None = None, headers: dict | None = None,
+              timeout: int = 20):
+    if _requests is not None:
+        return _requests.get(url, params=params, headers=headers, timeout=timeout)
+    if _httpx is not None:
+        return _httpx.get(url, params=params, headers=headers, timeout=timeout, follow_redirects=True)
+    return _UrllibSession().get(url, params=params, headers=headers, timeout=timeout)
 
 _PEG_DIR = str(Path(__file__).resolve().parent)
 if _PEG_DIR not in sys.path:
@@ -142,7 +198,7 @@ def _health(source: str, ok: bool, n: int = 0, elapsed: float = 0.0):
         h["status"] = "不可用/降级"
 THS_MIN_INTERVAL = 0.5         # 同花顺请求最小间隔（秒）
 
-EM_SESSION = requests.Session()
+EM_SESSION = _make_http_session()
 EM_SESSION.headers.update({"User-Agent": UA})
 _em_last_call = [0.0]
 
@@ -166,7 +222,7 @@ def ths_get(url: str, headers: dict | None = None, timeout: int = 20):
         h.update(headers)
     for attempt in range(3):
         try:
-            r = requests.get(url, headers=h, timeout=timeout)
+            r = _http_get(url, headers=h, timeout=timeout)
             if r.status_code == 200 and len(r.content) > 500:
                 return r
             time.sleep(1.0 + attempt)
@@ -1528,10 +1584,12 @@ def fetch_news_top(pool: list[dict], n: int = 10, per: int = 3) -> list[dict]:
                      "clientType": "web", "clientVersion": "curr",
                      "param": {"cmsArticleWebOld": {"searchScope": "default", "sort": "default",
                                                     "pageIndex": 1, "pageSize": per, "preTag": "", "postTag": ""}}}
-            url = ("https://search-api-web.eastmoney.com/search/jsonp?cb=x&param="
-                   + json.dumps(param, ensure_ascii=False))
-            resp = requests.get(url, headers={"User-Agent": UA, "Referer": "https://so.eastmoney.com/"},
-                                timeout=12)
+            resp = _http_get(
+                "https://search-api-web.eastmoney.com/search/jsonp",
+                params={"cb": "x", "param": json.dumps(param, ensure_ascii=False)},
+                headers={"User-Agent": UA, "Referer": "https://so.eastmoney.com/"},
+                timeout=12,
+            )
             txt = resp.text
             if txt.startswith("x("):
                 data = json.loads(txt[2:-1])
@@ -1562,8 +1620,8 @@ def fetch_notices_top(pool: list[dict], n: int = 10, per: int = 3) -> list[dict]
     try:
         params = {"sr": "-1", "page_size": str(n * per), "page_index": "1", "ann_type": "A",
                   "client_source": "web", "stock_list": codes}
-        resp = requests.get("https://np-anotice-stock.eastmoney.com/api/security/ann",
-                            params=params, headers={"User-Agent": UA}, timeout=15)
+        resp = _http_get("https://np-anotice-stock.eastmoney.com/api/security/ann",
+                         params=params, headers={"User-Agent": UA}, timeout=15)
         for a in ((resp.json().get("data") or {}).get("list") or []):
             code = ((a.get("codes") or [{}])[0].get("stock_code")) or ""
             art = a.get("art_code") or ""
@@ -1634,7 +1692,7 @@ def fetch_qq_kline(sym: str, days: int = 60) -> tuple[list[str], list[float]]:
         f"https://web.ifzq.gtimg.cn/{path}",
     ):
         try:
-            resp = requests.get(host, headers={"User-Agent": UA}, timeout=12)
+            resp = _http_get(host, headers={"User-Agent": UA}, timeout=12)
             if resp.status_code != 200:
                 continue
             k = ((resp.json().get("data") or {}).get(sym)) or {}
