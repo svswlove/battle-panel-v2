@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -570,5 +571,43 @@ func TestResolvePortablePathsAppDirAndHotfixGuard(t *testing.T) {
 	// ApplyPatchAtomic must refuse overwriting a linked app_dir dev repo
 	if err := ApplyPatchAtomic(root, filepath.Join(root, "missing.zip"), nil, "", true, nil, nil); err == nil || !strings.Contains(err.Error(), "app_dir") {
 		t.Fatalf("expected app_dir hotfix guard error, got %v", err)
+	}
+}
+
+func TestEnsureBackendTimeoutKillsChildNoLeak(t *testing.T) {
+	pyExe, err := exec.LookPath("python")
+	if err != nil {
+		cand := filepath.Join("..", "BattlePanel_本地测试", "runtime", "python.exe")
+		if fileExistsNonEmpty(cand) {
+			pyExe, _ = filepath.Abs(cand)
+		} else {
+			t.Skip("python not available for timeout cleanup test")
+		}
+	}
+	root := t.TempDir()
+	appDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(appDir, "uvicorn.py"), []byte("import time\ntime.sleep(30)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.AppDir = appDir
+	cfg.PythonExe = pyExe
+
+	rt := NewAppRuntime(root, 8818, "tok-timeout", cfg, nil)
+	defer rt.Shutdown()
+
+	if err := rt.EnsureBackendRunning(700 * time.Millisecond); err == nil {
+		t.Fatal("expected EnsureBackendRunning to time out on dummy uvicorn sleeper")
+	}
+	if rt.State() != StateError {
+		t.Fatalf("expected StateError after timeout, got %s", rt.State())
+	}
+	rt.procMu.Lock()
+	leakedCmd := rt.pyCmd
+	leakedJob := rt.pyJob
+	rt.procMu.Unlock()
+	if leakedCmd != nil || leakedJob != nil {
+		t.Fatalf("expected timed-out backend process & job to be reaped, got cmd=%v job=%v", leakedCmd, leakedJob)
 	}
 }

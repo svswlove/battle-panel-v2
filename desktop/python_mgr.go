@@ -100,6 +100,7 @@ type AppRuntime struct {
 	procMu   sync.Mutex
 	pyCmd    *exec.Cmd
 	pyCancel context.CancelFunc
+	pyJob    *ProcessJob
 	pyDone   chan struct{}
 
 	lastActivityNano atomic.Int64
@@ -325,11 +326,30 @@ func buildPythonEnv(cfg LauncherConfig, paths PortablePaths, extra map[string]st
 	return out
 }
 
-// StartBackendAsync 异步唤醒受管 Python uvicorn 进程。
+// StartBackendAsync 异步唤醒受管 Python uvicorn 进程（45s 宽限兼容冷启 .pyc 编译）。
 func (r *AppRuntime) StartBackendAsync() {
 	go func() {
-		_ = r.EnsureBackendRunning(15 * time.Second)
+		_ = r.EnsureBackendRunning(45 * time.Second)
 	}()
+}
+
+// killBackendTree 终止受管 Python 及其整棵子进程树（兼容 uv venv 启动器 -> 孙进程 python.exe）。
+func killBackendTree(cmd *exec.Cmd, cancel context.CancelFunc, pyJob *ProcessJob, doneCh chan struct{}) {
+	if cancel != nil {
+		cancel()
+	}
+	if pyJob != nil {
+		pyJob.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-time.After(3 * time.Second):
+		}
+	}
 }
 
 // EnsureBackendRunning 确保受管 Python uvicorn 正在运行且健康（全程无嵌套锁，不阻塞托盘/HTTP）。
@@ -345,22 +365,26 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 
 	cfg, paths := r.GetConfig()
 
-	r.procMu.Lock()
-	// 持 procMu 后再次检查状态
-	curState := r.State()
-	curPort := r.GetBackendPort()
-	if curState == StateStarting && r.pyCmd != nil && r.pyCmd.Process != nil && curPort > 0 {
-		r.procMu.Unlock()
-		return waitBackendHealthy(curPort, timeout)
-	}
-	if curState == StateRunning && r.pyCmd != nil && r.pyCmd.Process != nil && curPort > 0 {
-		r.procMu.Unlock()
-		if checkBackendHealth(curPort, 1500*time.Millisecond) == nil {
-			return nil
-		}
-		// 后端失活则清理后重启
-		r.StopBackend(false)
+	for {
 		r.procMu.Lock()
+		// 持 procMu 后再次检查状态，防止并发重入或 StateError 漏杀旧进程
+		curState := r.State()
+		curPort := r.GetBackendPort()
+		if curState == StateStarting && r.pyCmd != nil && r.pyCmd.Process != nil && curPort > 0 {
+			r.procMu.Unlock()
+			return waitBackendHealthy(curPort, timeout)
+		}
+		if r.pyCmd != nil && r.pyCmd.Process != nil && curPort > 0 {
+			r.procMu.Unlock()
+			if checkBackendHealth(curPort, 1200*time.Millisecond) == nil {
+				r.setState(StateRunning, "")
+				return nil
+			}
+			// 已有后端未健康则先整树清理，再重新抢锁检查，杜绝孤儿进程堆积
+			r.StopBackend(false)
+			continue
+		}
+		break
 	}
 
 	pyExe, err := ResolvePythonExe(r.Root, cfg)
@@ -412,22 +436,30 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 		r.setState(StateError, err.Error())
 		return err
 	}
+	pyJob, _ := NewProcessJob()
 	if r.Job != nil {
 		_ = r.Job.AssignPID(cmd.Process.Pid)
+	}
+	if pyJob != nil {
+		if err := pyJob.AssignPID(cmd.Process.Pid); err != nil {
+			pyJob.Close()
+			pyJob = nil
+		}
 	}
 	doneCh := make(chan struct{})
 	r.pyCmd = cmd
 	r.pyCancel = cancel
+	r.pyJob = pyJob
 	r.pyDone = doneCh
 	r.procMu.Unlock()
 
 	r.setState(StateStarting, "")
 
-	// 与 uvicorn 启动并行执行纯本地毫秒/秒级底座自愈（零公网阻塞），确保首屏零 500/503
-	r.runBootstrapOffline(cfg, paths, pyExe)
+	// 与 uvicorn 启动真正并行执行纯本地底座自愈（不阻塞健康轮询）
+	go r.runBootstrapOffline(cfg, paths, pyExe)
 
 	// 监控子进程退出
-	go func(c *exec.Cmd, lf *os.File, dc chan struct{}) {
+	go func(c *exec.Cmd, lf *os.File, pj *ProcessJob, dc chan struct{}) {
 		_ = c.Wait()
 		if lf != nil {
 			_ = lf.Close()
@@ -438,9 +470,13 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 		if isCurrent {
 			r.pyCmd = nil
 			r.pyCancel = nil
+			r.pyJob = nil
 			r.pyDone = nil
 		}
 		r.procMu.Unlock()
+		if isCurrent && pj != nil {
+			pj.Close()
+		}
 
 		if isCurrent {
 			st := r.State()
@@ -448,9 +484,29 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 				r.setState(StateStopped, "")
 			}
 		}
-	}(cmd, logFile, doneCh)
+	}(cmd, logFile, pyJob, doneCh)
 
 	if err := waitBackendHealthy(port, timeout); err != nil {
+		// 超时未就绪必须整树清理，绝不遗留孤儿 uvicorn
+		var staleCmd *exec.Cmd
+		var staleCancel context.CancelFunc
+		var staleJob *ProcessJob
+		var staleDone chan struct{}
+		r.procMu.Lock()
+		if r.pyCmd == cmd {
+			staleCmd = r.pyCmd
+			staleCancel = r.pyCancel
+			staleJob = r.pyJob
+			staleDone = r.pyDone
+			r.pyCmd = nil
+			r.pyCancel = nil
+			r.pyJob = nil
+			r.pyDone = nil
+		}
+		r.procMu.Unlock()
+		if staleCmd != nil {
+			killBackendTree(staleCmd, staleCancel, staleJob, staleDone)
+		}
 		r.setState(StateError, err.Error())
 		return err
 	}
@@ -459,29 +515,20 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 	return nil
 }
 
-// StopBackend 优雅停止受管 Python 并等待进程退出释放目录句柄；sleeping=true 时切至休眠态图标。
+// StopBackend 优雅停止受管 Python 整棵进程树并等待退出释放目录句柄；sleeping=true 时切至休眠态图标。
 func (r *AppRuntime) StopBackend(sleeping bool) {
 	r.procMu.Lock()
 	cmd := r.pyCmd
 	cancel := r.pyCancel
+	pyJob := r.pyJob
 	doneCh := r.pyDone
 	r.pyCmd = nil
 	r.pyCancel = nil
+	r.pyJob = nil
 	r.pyDone = nil
 	r.procMu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if doneCh != nil {
-		select {
-		case <-doneCh:
-		case <-time.After(3 * time.Second):
-		}
-	}
+	killBackendTree(cmd, cancel, pyJob, doneCh)
 	if sleeping {
 		r.setState(StateSleeping, "")
 	} else {
