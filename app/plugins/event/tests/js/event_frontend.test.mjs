@@ -36,6 +36,12 @@ import {
   newsTopBarHtml,
 } from '../../frontend/news_view.js';
 import {
+  SCHEDULE_LIMITS,
+  clampScheduleDraft,
+  formatIntervalShort,
+  schedulePopoverHtml,
+} from '../../frontend/schedule_view.js';
+import {
   QUIET_HINT,
   TIMELINE_STATUSES,
   timelineDetailHtml,
@@ -328,8 +334,31 @@ test('Tab 1 与 Tab 2 纯渲染函数输出完整语义节点', () => {
   assert.equal(badUrlModal.includes('javascript:alert'), false);
 
   const topHtml = newsTopBarHtml({ meta, autoRefresh: true });
+  assert.ok(topHtml.includes('自动刷新：开'));
   assert.ok(topHtml.includes('仅读本地库'));
   assert.ok(topHtml.includes('抓取最新'));
+
+  const pausedTopHtml = newsTopBarHtml({ meta, autoRefresh: false });
+  assert.ok(pausedTopHtml.includes('自动刷新：关'));
+
+  assert.equal(formatIntervalShort(0), '关闭');
+  assert.equal(formatIntervalShort(60), '1分');
+  assert.equal(formatIntervalShort(120), '2分');
+  assert.equal(formatIntervalShort(600), '10分');
+  assert.equal(SCHEDULE_LIMITS.minTrading, 60);
+  assert.equal(SCHEDULE_LIMITS.minOffHours, 180);
+
+  const clamped = clampScheduleDraft({ enabled: true, trading_interval_s: 30, off_hours_interval_s: 90 });
+  assert.equal(clamped.payload.trading_interval_s, 60);
+  assert.equal(clamped.payload.off_hours_interval_s, 180);
+  assert.equal(clamped.warnings.length, 2);
+
+  const popHtml = schedulePopoverHtml({
+    open: true,
+    data: { ok: true, enabled: true, trading_interval_s: 120, off_hours_interval_s: 600, runtime: { phase_label: '盘中时段 (09:00-15:15)', active_interval_s: 120, next_run_in_s: 95 } },
+    draft: { enabled: true, trading_interval_s: 120, off_hours_interval_s: 600 },
+  });
+  assert.ok(popHtml.includes('快讯自动抓取设置') && popHtml.includes('防限流下限'));
 
   const errFeed = newsFeedHtml({ error: new Error('503 快讯库不可用'), rows: [] });
   assert.ok(errFeed.includes('今日快讯暂不可用') && errFeed.includes('切到事件时间轴'));
@@ -730,6 +759,101 @@ test('event 时间轴支持 args.eventId 预选与 data-open-concept 跳回概�
     btn.click();
     assert.equal(opened.length, 1);
     assert.deepEqual(opened[0], { cardId: 'concept.main', args: { slug: '物理AI' } });
+    await card.unmount();
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.localStorage;
+    delete globalThis.CustomEvent;
+  }
+});
+
+test('JSDOM 最右上方自动抓取设置浮层：回显、预设/钳位保存、toast 通知与 Esc 关闭', async () => {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div id="host"></div></body></html>', {
+    url: 'http://127.0.0.1:8810/',
+  });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  try {
+    const { meta, rowsAll } = sampleNewsFixtures();
+    const tl = sampleTimelineFixture();
+    let schedState = {
+      ok: true,
+      enabled: true,
+      trading_interval_s: 120,
+      off_hours_interval_s: 600,
+      limits: { min_trading_s: 60, max_trading_s: 3600, min_off_hours_s: 180, max_off_hours_s: 7200 },
+      runtime: { phase: 'trading', phase_label: '盘中时段 (09:00-15:15)', active_interval_s: 120, next_run_in_s: 90 },
+    };
+    const posted = [];
+    const toasts = [];
+    document.addEventListener('panel:toast', (e) => toasts.push(e.detail && e.detail.text));
+
+    const api = {
+      get(path) {
+        if (path === '/api/news/schedule') return Promise.resolve(schedState);
+        if (path.startsWith('/api/p/news/meta')) return Promise.resolve(meta);
+        if (path.startsWith('/api/p/news/list')) return Promise.resolve({ ok: true, view: 'major', date: '20261211', total: 1, offset: 0, limit: 50, rows: [rowsAll[0]] });
+        if (path === '/data') return Promise.resolve(tl);
+        return Promise.reject(new Error('unexpected GET ' + path));
+      },
+      post(path, body) {
+        posted.push({ path, body });
+        if (path === '/api/news/schedule') {
+          schedState = {
+            ...schedState,
+            enabled: body.enabled,
+            trading_interval_s: body.trading_interval_s,
+            off_hours_interval_s: body.off_hours_interval_s,
+            runtime: { ...schedState.runtime, active_interval_s: body.enabled ? body.trading_interval_s : 0 },
+          };
+          return Promise.resolve({ ...schedState, clamped: false, warnings: [] });
+        }
+        return Promise.reject(new Error('unexpected POST ' + path));
+      },
+    };
+
+    const card = eventMod.cards[0];
+    const host = document.getElementById('host');
+    await card.mount(host, { api });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const schedBtn = host.querySelector('[data-sched-act="toggle-pop"]');
+    assert.ok(schedBtn && schedBtn.textContent.includes('盘中 2分'));
+
+    // 打开设置浮层（不带 pv-card/card 类，避免被 shell_fx .is-hover-fx 覆写 position:relative 导致悬停左右闪跳）
+    schedBtn.click();
+    const schedPop = host.querySelector('.ev-sched-pop');
+    assert.ok(schedPop);
+    assert.equal(schedPop.classList.contains('pv-card'), false);
+    assert.equal(schedPop.classList.contains('card'), false);
+
+    // 输入低于盘中下限的 30s，点击保存自动钳位到 60s
+    const tInp = host.querySelector('[data-sched-input="trading"]');
+    tInp.value = '30';
+    tInp.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    host.querySelector('[data-sched-preset-off="0"]').click();
+    host.querySelector('[data-sched-act="save"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(posted.length, 1);
+    assert.deepEqual(posted[0], {
+      path: '/api/news/schedule',
+      body: { enabled: true, trading_interval_s: 60, off_hours_interval_s: 0 },
+    });
+    assert.equal(host.querySelector('.ev-sched-pop'), null, '保存成功后关闭浮层');
+    assert.ok(toasts.length === 1 && toasts[0].includes('盘中 1分'));
+
+    // 再次打开并按 Esc 关闭
+    host.querySelector('[data-sched-act="toggle-pop"]').click();
+    assert.ok(host.querySelector('.ev-sched-pop'));
+    document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(host.querySelector('.ev-sched-pop'), null);
+
     await card.unmount();
   } finally {
     delete globalThis.window;

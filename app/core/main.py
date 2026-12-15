@@ -268,11 +268,13 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        from app.core import news_scheduler as _news_scheduler  # noqa: PLC0415
         from app.core import notify as _notify  # noqa: PLC0415
         from app.core import prewarm as _prewarm  # noqa: PLC0415
 
         _notify.start()
         _prewarm.start(_app)
+        _news_scheduler.start()
         if os.environ.get("PANEL_V2_FEED", "0") == "1":
             from app.core.feed import get_feed  # noqa: PLC0415
 
@@ -293,6 +295,10 @@ def create_app(
             try:
                 yield
             finally:
+                try:
+                    _news_scheduler.stop()
+                except Exception:  # noqa: BLE001
+                    pass
                 try:
                     _prewarm.stop()
                 except Exception:  # noqa: BLE001
@@ -794,7 +800,45 @@ def create_app(
             return JSONResponse({"ok": False, "reason": "unavailable", "detail": "news.ingest 钩子未就绪"}, status_code=503)
 
         trigger = str((body or {}).get("trigger") or "manual").strip().lower()
-        return JSONResponse(fn(trigger))
+        res = fn(trigger)
+        if isinstance(res, dict) and res.get("ok"):
+            try:
+                from app.core import news_scheduler as _news_scheduler  # noqa: PLC0415
+
+                _news_scheduler.note_external_ingest(ok=True, ms=res.get("ms"))
+            except Exception:  # noqa: BLE001 - 不影响抓取结果返回
+                pass
+        return JSONResponse(res)
+
+    @app.get("/api/news/schedule")
+    def news_schedule_get() -> dict[str, Any]:
+        """快讯后台分时段自动抓取配置与运行态快照（只读）。"""
+        from app.core import news_scheduler as _news_scheduler  # noqa: PLC0415
+
+        return _news_scheduler.status_snapshot()
+
+    @app.post("/api/news/schedule")
+    async def news_schedule_save(request: Request) -> JSONResponse:
+        """更新快讯后台分时段自动抓取配置（强制执行防限流硬下限，立即唤醒调度线程）。"""
+        if sim_clock.is_replay():
+            return JSONResponse(
+                {"ok": False, "error": "sim_read_only", "detail": "回放态禁止修改快讯自动抓取配置"},
+                status_code=409,
+            )
+        from app.core import news_scheduler as _news_scheduler  # noqa: PLC0415
+
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
+        try:
+            _cfg, warnings = _news_scheduler.save_config(body)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+        snap = _news_scheduler.status_snapshot()
+        return JSONResponse({**snap, "clamped": bool(warnings), "warnings": warnings})
 
     @app.post("/api/shell/restart")
     def shell_restart() -> JSONResponse:

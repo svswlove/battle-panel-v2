@@ -29,6 +29,11 @@ import {
   syncNewsKlineLists,
 } from './frontend/news_view.js';
 import {
+  createScheduleController,
+  heroHtml,
+  schedulePopoverHtml,
+} from './frontend/schedule_view.js';
+import {
   syncTimelineKlineLists,
   timelineChipsHtml,
   timelineViewHtml,
@@ -39,47 +44,6 @@ const LS_AUTO_REFRESH = 'event_news_auto_v1';
 const LS_HIDE_NOISE = 'event_news_hide_noise_v1';
 const SS_AUTO_INGEST = 'event_news_auto_ingest_v1';
 const AUTO_INGEST_LAG_MIN = 75;
-
-function heroHtml(S) {
-  const newsMeta = S.news.meta || {};
-  const newsTotal = newsMeta.counts && newsMeta.counts.all != null
-    ? num(newsMeta.counts.all)
-    : (S.news.total != null ? num(S.news.total) : '—');
-  const tlEvents = S.tl.data && Array.isArray(S.tl.data.events) ? S.tl.data.events : null;
-  const tlTotal = tlEvents ? num(tlEvents.length) : '—';
-
-  const newsActive = S.tab === 'news';
-  const tlActive = S.tab === 'timeline';
-  const h = newsMeta.health || {};
-
-  let rightPill;
-  if (newsActive) {
-    const stale = !!h.warn;
-    rightPill = '<span class="ev-hero-pill' + (stale ? ' is-warn' : '') + '">'
-      + '<span>快讯截至</span><b>' + esc(h.as_of_hm || '--:--') + '</b>'
-      + (S.news.lastSync ? ('<span>· 同步 ' + esc(S.news.lastSync) + '</span>') : '')
-      + '</span>';
-  } else {
-    const today = (S.tl.data && S.tl.data.today) || '—';
-    const quietDays = (S.tl.data && S.tl.data.quiet_days) || 90;
-    rightPill = '<span class="ev-hero-pill">'
-      + '<span>台账基准</span><b>' + esc(today) + '</b>'
-      + '<span>· 安静 &gt;' + num(quietDays) + ' 天</span>'
-      + '</span>';
-  }
-
-  return '<div class="ev-hero-l">'
-    + '<span class="ev-hero-title">事件工作台</span>'
-    + '<div class="ev-mode-tabs" role="tablist" aria-label="事件工作台模式">'
-    + '<button type="button" class="ev-mode-tab' + (newsActive ? ' is-active' : '')
-    + '" data-ev-tab="news" role="tab" aria-selected="' + (newsActive ? 'true' : 'false') + '">'
-    + '<span>今日快讯</span><span class="ev-tab-cnt">' + esc(newsTotal) + '</span></button>'
-    + '<button type="button" class="ev-mode-tab' + (tlActive ? ' is-active' : '')
-    + '" data-ev-tab="timeline" role="tab" aria-selected="' + (tlActive ? 'true' : 'false') + '">'
-    + '<span>事件时间轴</span><span class="ev-tab-cnt">' + esc(tlTotal) + '</span></button>'
-    + '</div></div>'
-    + '<div class="ev-hero-r">' + rightPill + '</div>';
-}
 
 export default {
   cards: [{
@@ -118,6 +82,7 @@ export default {
           error: null,
           reqSeq: 0,
         },
+        sched: { data: null, open: false, saving: false, draft: null, error: '' },
       };
       this._ev = S;
 
@@ -125,7 +90,10 @@ export default {
       const root = document.createElement('div');
       root.className = 'ev-wb';
       root.innerHTML = ''
-        + '<header class="ev-hero pv-card card" data-k="hero"></header>'
+        + '<div class="ev-hero-wrap">'
+        + '  <header class="ev-hero pv-card card" data-k="hero"></header>'
+        + '  <div data-k="sched-pop"></div>'
+        + '</div>'
         + '<section class="ev-pane" data-pane="news"' + (initTab === 'news' ? '' : ' hidden') + '>'
         + '  <div class="ev-bar pv-card card">'
         + '    <div class="ev-bar-row">'
@@ -156,6 +124,7 @@ export default {
 
       const q = (sel) => root.querySelector(sel);
       const $hero = q('[data-k="hero"]');
+      const $schedPop = q('[data-k="sched-pop"]');
       const $newsPane = q('[data-pane="news"]');
       const $tlPane = q('[data-pane="timeline"]');
       const $newsTop = q('[data-k="news-top"]');
@@ -174,8 +143,17 @@ export default {
         return true;
       };
 
+      const emitToast = (text) => {
+        if (!text || typeof CustomEvent !== 'function' || typeof document === 'undefined') return;
+        document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text } }));
+      };
+
       const renderHero = () => {
         setHtml($hero, heroHtml(S), 'hero');
+      };
+
+      const renderSchedPop = () => {
+        setHtml($schedPop, schedulePopoverHtml(S.sched), 'sched-pop');
       };
 
       const renderModal = () => {
@@ -312,6 +290,15 @@ export default {
         }
       };
 
+      const schedCtl = createScheduleController({
+        S,
+        ctx,
+        renderHero,
+        renderTop: () => setHtml($newsTop, newsTopBarHtml(S.news), 'news-top'),
+        renderPop: renderSchedPop,
+        emitToast,
+      });
+
       const triggerIngest = async (trigger = 'manual') => {
         if (!S.alive || S.news.ingesting || !ctx.api || typeof ctx.api.post !== 'function') return;
         S.news.ingesting = true;
@@ -338,7 +325,7 @@ export default {
           }
         }
         if (shouldReload && S.alive) {
-          await loadNews({ background: true });
+          await Promise.allSettled([loadNews({ background: true }), schedCtl.load()]);
         }
       };
 
@@ -469,6 +456,10 @@ export default {
       root.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
+        if (schedCtl.handleClick(t)) return;
+        if (S.sched.open && !t.closest('.ev-sched-pop') && !t.closest('[data-sched-act="toggle-pop"]')) {
+          schedCtl.close();
+        }
         const tabBtn = t.closest('[data-ev-tab]');
         if (tabBtn) {
           switchTab(tabBtn.getAttribute('data-ev-tab'));
@@ -476,6 +467,10 @@ export default {
         }
         if (handleNewsClick(t)) return;
         handleTimelineClick(t);
+      });
+
+      root.addEventListener('input', (ev) => {
+        schedCtl.handleInput(ev.target);
       });
 
       root.addEventListener('keydown', (ev) => {
@@ -522,24 +517,36 @@ export default {
       });
 
       const onDocKeydown = (ev) => {
-        if (ev.key === 'Escape' && S.alive && S.news.modalRow) {
-          S.news.modalRow = null;
-          renderModal();
+        if (el.hidden) return;
+        if (ev.key === 'Escape' && S.alive) {
+          if (S.sched.open) { schedCtl.close(); return; }
+          if (S.news.modalRow) {
+            S.news.modalRow = null;
+            renderModal();
+          }
         }
       };
+      const onDocClick = (ev) => {
+        if (!S.alive || !S.sched.open || el.hidden) return;
+        const t = ev.target;
+        if (t && t.closest && (t.closest('.ev-sched-pop') || t.closest('[data-sched-act="toggle-pop"]'))) return;
+        schedCtl.close();
+      };
       document.addEventListener('keydown', onDocKeydown);
+      document.addEventListener('click', onDocClick);
       S.onDocKeydown = onDocKeydown;
+      S.onDocClick = onDocClick;
 
       S.refreshNews = async () => {
         if (!S.alive || S.tab !== 'news' || !S.news.autoRefresh || S.news.loading) return;
         const latest = S.news.meta && S.news.meta.latest_date;
         if (S.news.date && latest && S.news.date !== latest) return;
-        await loadNews({ background: true });
+        await Promise.allSettled([loadNews({ background: true }), schedCtl.load()]);
       };
 
       renderNews();
       renderTimeline();
-      await Promise.allSettled([loadNews(), loadTimeline()]);
+      await Promise.allSettled([loadNews(), loadTimeline(), schedCtl.load()]);
       const lag = S.news.meta && S.news.meta.health && S.news.meta.health.lag_collect_min;
       if (S.alive && typeof lag === 'number' && lag > AUTO_INGEST_LAG_MIN && !hasAutoIngested(SS_AUTO_INGEST)) {
         markAutoIngested(SS_AUTO_INGEST);
@@ -559,6 +566,10 @@ export default {
       if (this._ev.onDocKeydown && typeof document !== 'undefined') {
         document.removeEventListener('keydown', this._ev.onDocKeydown);
         this._ev.onDocKeydown = null;
+      }
+      if (this._ev.onDocClick && typeof document !== 'undefined') {
+        document.removeEventListener('click', this._ev.onDocClick);
+        this._ev.onDocClick = null;
       }
       if (this._ev.news && this._ev.news.qTimer) {
         clearTimeout(this._ev.news.qTimer);

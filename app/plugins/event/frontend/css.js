@@ -8,6 +8,7 @@ export const EVENT_CSS = [
   '.ev-mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}',
 
   /* ---------------- 顶部双模工作台 Hero 切换条 ---------------- */
+  '.ev-hero-wrap{position:relative;min-width:0}',
   '.ev-hero{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;'
     + 'padding:12px 15px;border-radius:var(--radius-lg);'
     + 'background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 8%,var(--card2)),var(--card) 58%);'
@@ -33,6 +34,68 @@ export const EVENT_CSS = [
   '.ev-hero-pill b{color:var(--fg-strong);font-weight:600}',
   '.ev-hero-pill.is-warn{border-color:color-mix(in srgb,var(--warn) 44%,var(--line));'
     + 'background:var(--warn-bg);color:var(--warn-ink)}',
+
+  /* ---------------- 最右上方自动抓取设置按钮与浮层 ---------------- */
+  '.ev-sched-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--radius-pill);'
+    + 'border:1px solid var(--line);background:var(--card2);color:var(--fg);font-family:inherit;'
+    + 'font-size:0.72rem;font-weight:500;cursor:pointer;white-space:nowrap;'
+    + 'transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
+  '.ev-sched-btn:hover{border-color:var(--accent);color:var(--fg-strong);background:var(--card3)}',
+  '.ev-sched-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}',
+  '.ev-sched-btn:active{transform:scale(.98)}',
+  '.ev-sched-btn.is-on{border-color:color-mix(in srgb,var(--down) 42%,var(--line));background:var(--down-bg);color:var(--down-ink)}',
+  '.ev-sched-btn.is-warn{border-color:color-mix(in srgb,var(--warn) 48%,var(--line));background:var(--warn-bg);color:var(--warn-ink)}',
+  '.ev-sched-btn.is-open{border-color:var(--accent);box-shadow:var(--focus-ring)}',
+  '.ev-sched-dot{width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:var(--dim)}',
+  '.ev-sched-btn.is-on .ev-sched-dot{background:var(--down-solid)}',
+  '.ev-sched-btn.is-warn .ev-sched-dot{background:var(--warn-solid)}',
+  '.ev-sched-gear{font-size:0.76rem;opacity:.85}',
+
+  '.ev-sched-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:180;'
+    + 'width:min(368px,calc(100vw - 32px));display:flex;flex-direction:column;gap:10px;padding:13px 15px;'
+    + 'border-radius:var(--radius-lg);background:color-mix(in srgb,var(--card) 95%,transparent);'
+    + 'backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);'
+    + 'border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 28%,var(--line));'
+    + 'box-shadow:var(--shadow-pop),var(--card-hairline);color:var(--fg)}',
+  '.ev-sched-hd{display:flex;align-items:center;gap:8px}',
+  '.ev-sched-title{font-size:0.84rem;font-weight:700;color:var(--fg-strong)}',
+  '.ev-sched-phase{margin-left:auto;padding:1px 8px;border-radius:var(--radius-pill);'
+    + 'background:var(--card2);border:1px solid var(--line-soft);font-size:0.67rem;color:var(--dim);white-space:nowrap}',
+  '.ev-sched-x{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;'
+    + 'border-radius:var(--radius-pill);border:1px solid var(--line);background:var(--card2);color:var(--dim);'
+    + 'font-size:0.9rem;line-height:1;cursor:pointer;'
+    + 'transition:border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
+  '.ev-sched-x:hover{border-color:var(--accent);color:var(--fg-strong);background:var(--card3)}',
+  '.ev-sched-x:focus-visible{outline:2px solid var(--accent);outline-offset:1px}',
+  '.ev-sched-row{display:flex;align-items:center;justify-content:space-between;gap:10px;'
+    + 'padding:8px 10px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}',
+  '.ev-sched-lbl{display:flex;flex-direction:column;gap:2px;min-width:0}',
+  '.ev-sched-lbl b{font-size:0.76rem;color:var(--fg-strong);font-weight:600}',
+  '.ev-sched-lbl small{font-size:0.67rem;color:var(--dim);line-height:1.45}',
+  '.ev-sched-sec{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:var(--radius-sm);'
+    + 'background:var(--card2);border:1px solid var(--line-soft);'
+    + 'transition:opacity var(--fx-fast) var(--ease-standard)}',
+  '.ev-sched-sec.is-dim{opacity:.55}',
+  '.ev-sched-sec-hd{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:0.74rem;font-weight:600;color:var(--fg-strong)}',
+  '.ev-sched-sec-hd small{font-size:0.66rem;font-weight:400;color:var(--dim)}',
+  '.ev-sched-presets{display:flex;align-items:center;gap:5px;flex-wrap:wrap}',
+  '.ev-sched-chip{padding:2px 8px;border-radius:var(--radius-pill);border:1px solid var(--line);'
+    + 'background:var(--card);color:var(--dim);font-family:inherit;font-size:0.69rem;cursor:pointer;white-space:nowrap;'
+    + 'transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}',
+  '.ev-sched-chip:hover{border-color:var(--accent);color:var(--fg-strong);background:var(--card3)}',
+  '.ev-sched-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}',
+  '.ev-sched-chip:active{transform:scale(.97)}',
+  '.ev-sched-chip.is-active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-ink);font-weight:600}',
+  '.ev-sched-inp-row{display:flex;align-items:center;gap:8px}',
+  '.ev-sched-inp{width:82px;padding:4px 8px;border-radius:var(--radius-sm);border:1px solid var(--line);'
+    + 'background:var(--card);color:var(--fg-strong);font-family:var(--font-mono);font-size:0.75rem;'
+    + 'font-variant-numeric:tabular-nums;outline:none}',
+  '.ev-sched-inp:focus{border-color:var(--accent);box-shadow:var(--focus-ring)}',
+  '.ev-sched-unit{font-size:0.67rem;color:var(--dim);line-height:1.4}',
+  '.ev-sched-status{font-size:0.69rem;color:var(--dim);font-variant-numeric:tabular-nums;line-height:1.45}',
+  '.ev-sched-err{padding:5px 8px;border-radius:var(--radius-sm);background:var(--warn-bg);color:var(--warn-ink);'
+    + 'border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);font-size:0.69rem;line-height:1.45}',
+  '.ev-sched-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:4px;border-top:1px solid var(--line-soft)}',
 
   /* ---------------- 通用控件与筛选条 ---------------- */
   '.ev-bar{display:flex;flex-direction:column;gap:9px;padding:11px 14px;border-radius:var(--radius-md);'
@@ -332,9 +395,10 @@ export const EVENT_CSS = [
   'html[data-userfx="off"] .ev-pulse-dot::after{animation:none;opacity:0}',
   'html[data-userfx="off"] .ev-mode-tab,html[data-userfx="off"] .ev-btn,html[data-userfx="off"] .ev-chip,'
     + 'html[data-userfx="off"] .ev-stk-pill,html[data-userfx="off"] .ev-item,html[data-userfx="off"] .ev-node,'
-    + 'html[data-userfx="off"] .ev-modal-close{transition:none}',
+    + 'html[data-userfx="off"] .ev-modal-close,html[data-userfx="off"] .ev-sched-btn,html[data-userfx="off"] .ev-sched-chip,'
+    + 'html[data-userfx="off"] .ev-sched-x,html[data-userfx="off"] .ev-sched-sec{transition:none}',
   '@media (prefers-reduced-motion:reduce){.ev-pulse-dot::after{animation:none;opacity:0}'
-    + '.ev-mode-tab,.ev-btn,.ev-chip,.ev-stk-pill,.ev-item,.ev-node,.ev-modal-close{transition:none}}',
+    + '.ev-mode-tab,.ev-btn,.ev-chip,.ev-stk-pill,.ev-item,.ev-node,.ev-modal-close,.ev-sched-btn,.ev-sched-chip,.ev-sched-x,.ev-sched-sec{transition:none}}',
 ].join('\n');
 
 export function ensureEventCss(doc = typeof document !== 'undefined' ? document : null) {

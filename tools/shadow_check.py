@@ -50,6 +50,7 @@ DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.
 # 不放进基线快照本体：那份文件是「改造前只读快照」，就地改会让后续批次失去对照点。
 DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/live_quotes/status": "统一实时行情中枢只读诊断状态（core 路由，2026-12-10）",
+    "/api/news/schedule": "快讯后台分时段自动抓取策略查询与配置（含防限流硬下限，core 路由，2026-12-15）",
     "/api/review_ledger.json": "日复盘 30 日判断台账兑现摘要（review 插件 root 路由，2026-12-14，纯只读+回放防前视）",
     "/api/health/factor": "因子健康汇总（kline 插件 root 路由，2026-12-07：对账模式/自愈数/未解释清单/状态灯）",
     "/api/ops/topology": "后台动态运维拓扑聚合与因果故障传播（ops 插件 root 路由，2026-12-10）",

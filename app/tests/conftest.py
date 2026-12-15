@@ -11,3 +11,5 @@ import os
 os.environ.setdefault("PANEL_V2_NOTIFY_DISABLE", "1")
 # 盘后预热线程（2026-11-07）：测试里不启，避免用真 OUT_DIR 的清单去请求真插件。
 os.environ.setdefault("PANEL_V2_PREWARM", "0")
+# 快讯后台分时段自动抓取线程（2026-12-15）：测试里不启，避免触发真实外网子进程。
+os.environ.setdefault("PANEL_V2_NEWS_SCHEDULER", "0")

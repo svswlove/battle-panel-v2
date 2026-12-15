@@ -48,7 +48,8 @@ export function newsTopBarHtml(newsState) {
   const whyText = h.warn ? h.warn : (h.as_of ? ('最新 ' + h.as_of) : '只读复用 news 实时流');
 
   const autoOn = s.autoRefresh !== false;
-  const autoTxt = autoOn ? '自动刷新 60s（仅读本地库）' : '自动刷新已暂停（仅读本地库）';
+  const autoTxt = autoOn ? '自动刷新：开' : '自动刷新：关';
+  const autoTitle = '每 60s 自动刷新当前页面列表（仅读本地库）；后台远程抓取频率请在右上角设置';
   const syncTxt = s.lastSync ? (' · 同步 ' + s.lastSync) : '';
   const ingestNote = s.ingestMsg
     ? '<span class="ev-ingest-note' + (s.ingestWarn ? ' is-warn' : '') + '">' + esc(s.ingestMsg) + '</span>'
@@ -69,7 +70,7 @@ export function newsTopBarHtml(newsState) {
     + ingestNote
     + '<div class="ev-spacer"></div>'
     + '<button type="button" class="ev-btn' + (autoOn ? ' is-on' : '') + '" data-news-act="toggle-auto" aria-pressed="'
-    + (autoOn ? 'true' : 'false') + '" title="60s 刷新仅读本地库，不触发远程抓取">'
+    + (autoOn ? 'true' : 'false') + '" title="' + esc(autoTitle) + '">'
     + '<span class="ev-pulse-dot" aria-hidden="true"></span><span>' + esc(autoTxt) + '</span></button>'
     + '<button type="button" class="ev-btn is-primary" data-news-act="ingest"'
     + (s.ingesting ? ' disabled' : '') + ' title="按需触发一次远程抓取（服务端自带 60s 冷却）">'
