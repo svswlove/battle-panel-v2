@@ -86,14 +86,18 @@ export function buildPrevBreadthSplit(prevBreadth) {
 
 /** 维度标尺项前日淡色对比条（缺值返 null）。 */
 export function buildPrevRulerTrack(it) {
-  if (!it || it.prevHeatPct === null || it.prevHeatPct === undefined) return null;
+  const pct = (it && it.prevBarPct !== undefined && it.prevBarPct !== null)
+    ? it.prevBarPct : (it ? it.prevHeatPct : null);
+  if (!it || pct === null || pct === undefined) return null;
   const track = el('div', 'thm-ruler-prev-track');
   const fill = el('div', 'thm-ruler-prev-fill');
-  fill.style.width = Math.max(0, Math.min(100, it.prevHeatPct)).toFixed(1) + '%';
-  fill.style.background = prevToneMix(it.prevColorVar || it.colorVar);
+  fill.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + '%';
+  fill.style.background = prevToneMix(it.prevBarColorVar || it.prevColorVar || it.colorVar);
+  const showInv = it.invertBar !== undefined ? Boolean(it.invertBar) : Boolean(it.isLowHot);
   track.title = '前日 ' + (it.prevRawText || '缺')
     + (it.prevPctText ? ' · 分位 ' + it.prevPctText : '')
-    + (it.isLowHot ? '（反向热度 ' + it.prevHeatPct.toFixed(1) + '%）' : '');
+    + (showInv && it.prevHeatPct !== null && it.prevHeatPct !== undefined
+      ? '（反向热度 ' + it.prevHeatPct.toFixed(1) + '%）' : '');
   track.append(fill);
   return track;
 }

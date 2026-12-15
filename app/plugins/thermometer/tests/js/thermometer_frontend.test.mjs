@@ -266,7 +266,9 @@ test('JSDOM 挂载：Hero 弧形仪表 + 250 日分位标尺 + 60 日趋势 SVG 
       Array.from(host.querySelectorAll('.thm-zone-chip b')).map((n) => n.textContent),
       ['冰点', '偏冷', '中性', '偏热', '过热']
     );
-    assert.ok(host.querySelector('.thm-posture.card.pv-card .thm-do-v'));
+    assert.ok(host.querySelector('.thm-overview.card.pv-card .thm-posture .thm-do-v'), '合并概览卡应包含操作姿态');
+    assert.equal(host.querySelectorAll('.thm-overview .thm-kpi-strip .thm-k').length, 3, '合并概览卡应包含 3 列核心 KPI');
+    assert.ok(host.querySelector('.thm-hero-stage .thm-hero-side .thm-sig-card .thm-sig'), '信号→动作卡片应上提至首屏右列');
 
     // 前一日淡色对比条：Hero 双条 + 右侧 3 张 KPI 卡 + 4 维拆解标尺
     assert.ok(host.querySelector('.thm-hero-cmp .thm-cmp-track.is-prev .thm-cmp-fill.is-prev'), 'Hero 应渲染前日淡色对比条');
@@ -279,6 +281,15 @@ test('JSDOM 挂载：Hero 弧形仪表 + 250 日分位标尺 + 60 日趋势 SVG 
     assert.equal(host.querySelectorAll('.thm-dim-card .thm-dim-legend').length, 4, '4 张维度卡顶部应带今日/前日图例');
     const rulers = host.querySelectorAll('.thm-ruler-row');
     assert.equal(rulers.length, 15, '4 维共 15 个子项全部展示为水平分位标尺');
+    // 广度跌停家数按实际家数分位正向展示：无「反向」徽标、条宽=实际分位 61.8%、右侧绿色警示区
+    const dtRow = host.querySelector('.thm-ruler-row[data-item-key="dt_total"]');
+    assert.equal(dtRow.querySelector('.thm-ruler-tag.is-inv'), null, '跌停家数不应显示「反向」标签');
+    assert.equal(dtRow.querySelector('.thm-ruler-fill').style.width, '61.8%', '跌停家数条宽应按实际分位 61.8% 展示');
+    assert.ok(dtRow.querySelector('.thm-ruler-zone-down-high'), '跌停家数轨道应带右侧绿色高位警示区');
+    // 接力炸板率保留反向标签与反向热度条
+    const burstRow = host.querySelector('.thm-ruler-row[data-item-key="burst"]');
+    assert.ok(burstRow.querySelector('.thm-ruler-tag.is-inv'), '炸板率仍保留反向标签');
+    assert.equal(burstRow.querySelector('.thm-ruler-fill').style.width, '68.6%', '炸板率仍按反向热度条展示');
     assert.ok(host.querySelector('.thm-ruler-row[data-item-key="promotion"] .thm-ruler-track.is-empty'));
     for (const key of ['up_ratio', 'zt_total', 'dt_total', 'median_pct', 'height', 'lb2plus', 'burst', 'amount', 'main_ratio']) {
       assert.ok(

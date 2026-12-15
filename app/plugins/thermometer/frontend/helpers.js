@@ -124,15 +124,9 @@ export function heroZoneOf(score) {
     if (s >= z.min) {
       const next = i < HERO_ZONES.length - 1 ? HERO_ZONES[i + 1].min : null;
       return {
-        key: z.key,
-        label: z.label,
-        rawLabel: z.rawLabel,
-        colorVar: z.colorVar,
-        lower: z.min,
-        upper: z.max,
-        nextEdge: next,
-        gapToNext: next === null ? null : Math.max(0, next - s),
-        desc: z.desc,
+        key: z.key, label: z.label, rawLabel: z.rawLabel, colorVar: z.colorVar,
+        lower: z.min, upper: z.max, nextEdge: next,
+        gapToNext: next === null ? null : Math.max(0, next - s), desc: z.desc,
       };
     }
   }
@@ -263,10 +257,8 @@ export function buildPrevComparisonModel(opts) {
   if (up !== null && down !== null && (up + down) > 0) {
     const upPct = Math.max(0, Math.min(100, (up / (up + down)) * 100));
     breadth = {
-      up: Math.round(up),
-      down: Math.round(down),
-      upPct: +upPct.toFixed(1),
-      downPct: +(100 - upPct).toFixed(1),
+      up: Math.round(up), down: Math.round(down),
+      upPct: +upPct.toFixed(1), downPct: +(100 - upPct).toFixed(1),
     };
   }
 
@@ -296,17 +288,7 @@ export function buildPrevComparisonModel(opts) {
   }
   const volume = volPct === null ? null : { pct: volPct, ratio: volRatio, amount: num(o.amtPrev) };
 
-  return {
-    date: prevDate,
-    score,
-    scorePct,
-    scoreZone,
-    panic,
-    panicPct,
-    panicZone,
-    breadth,
-    volume,
-  };
+  return { date: prevDate, score, scorePct, scoreZone, panic, panicPct, panicZone, breadth, volume };
 }
 
 function computePrevRulerItem(it, ctx) {
@@ -383,16 +365,15 @@ function computePrevRulerItem(it, ctx) {
     return { prevRawText, prevPct01: null, prevPctText: null, prevHeat01: null, prevHeatPct: null, prevColorVar: null };
   }
   const isLowHot = it.direction === 'low_hot';
+  const direct = it.key === 'dt_total';
   const prevHeat01 = isLowHot ? 1 - prevPct01 : prevPct01;
   const prevHeatPct = Math.round(prevHeat01 * 1000) / 10;
   const prevTone = tempTokenForRatio(prevHeat01);
+  const prevBarPct = direct ? Math.round(prevPct01 * 1000) / 10 : prevHeatPct;
   return {
-    prevRawText,
-    prevPct01,
-    prevPctText: Math.round(prevPct01 * 100) + '%',
-    prevHeat01,
-    prevHeatPct,
-    prevColorVar: prevTone.colorVar,
+    prevRawText, prevPct01, prevPctText: Math.round(prevPct01 * 100) + '%',
+    prevHeat01, prevHeatPct, prevColorVar: prevTone.colorVar,
+    prevBarPct, prevBarColorVar: direct ? '--down' : prevTone.colorVar,
   };
 }
 
@@ -426,43 +407,36 @@ export function buildDimRulerModel(dim, opts) {
   const items = Array.isArray(dim && dim.items) ? dim.items : [];
   const rulerItems = items.map((it) => {
     const pct01 = num(it.percentile);
+    const isLowHot = it.direction === 'low_hot';
+    const directDisplay = it.key === 'dt_total';
+    const invertBar = isLowHot && !directDisplay;
     const heat01 = num(it.oriented) !== null ? num(it.oriented)
-      : (pct01 === null ? null : (it.direction === 'low_hot' ? 1 - pct01 : pct01));
+      : (pct01 === null ? null : (isLowHot ? 1 - pct01 : pct01));
+    const heatPct = heat01 === null ? null : Math.round(heat01 * 1000) / 10;
+    const barPct = directDisplay ? (pct01 === null ? null : Math.round(pct01 * 1000) / 10) : heatPct;
     const tone = tempTokenForRatio(heat01);
+    const barColorVar = directDisplay ? (pct01 === null ? '--dim' : '--down') : tone.colorVar;
     const d = deltaLookup[it.key] || null;
     const rawText = itemRawText(it, it.key === 'burst' ? todayBurst : null);
     const baseText = it.base ? it.base + '日' : '';
     const pctText = pct01 === null ? '无分位' : Math.round(pct01 * 100) + '%' + (it.stale ? '·参考' : '');
     const prevMeta = computePrevRulerItem(it, prevCtx);
     return {
-      key: it.key,
-      label: DIM_ITEM_SHORT[it.key] || it.label || it.key,
-      fullLabel: it.label || it.key,
-      rawText,
-      pct01,
-      heat01,
-      heatPct: heat01 === null ? null : Math.round(heat01 * 1000) / 10,
-      pctText,
-      baseText,
-      isLowHot: it.direction === 'low_hot',
-      isStale: Boolean(it.stale),
-      isTMinus1: Boolean(it.t_minus_1),
-      used: Boolean(it.used),
-      why: it.why || '',
-      colorVar: tone.colorVar,
-      toneCls: tone.cls,
-      delta: d,
-      source: it.source || '',
-      asof: it.asof || '',
-      mainNetYi: it.main_net_yi,
-      rzNetPctAmt: num(it.rz_net_pct_amt),
-      rzBalYi: num(it.rz_bal_yi),
+      key: it.key, label: DIM_ITEM_SHORT[it.key] || it.label || it.key, fullLabel: it.label || it.key,
+      rawText, pct01, heat01, heatPct, barPct, barColorVar, pctText, baseText,
+      isLowHot, directDisplay, invertBar,
+      isStale: Boolean(it.stale), isTMinus1: Boolean(it.t_minus_1), used: Boolean(it.used),
+      why: it.why || '', colorVar: tone.colorVar, toneCls: tone.cls, delta: d,
+      source: it.source || '', asof: it.asof || '', mainNetYi: it.main_net_yi,
+      rzNetPctAmt: num(it.rz_net_pct_amt), rzBalYi: num(it.rz_bal_yi),
       prevRawText: prevMeta ? prevMeta.prevRawText : null,
       prevPct01: prevMeta ? prevMeta.prevPct01 : null,
       prevPctText: prevMeta ? prevMeta.prevPctText : null,
       prevHeat01: prevMeta ? prevMeta.prevHeat01 : null,
       prevHeatPct: prevMeta ? prevMeta.prevHeatPct : null,
       prevColorVar: prevMeta ? prevMeta.prevColorVar : null,
+      prevBarPct: prevMeta ? prevMeta.prevBarPct : null,
+      prevBarColorVar: prevMeta ? prevMeta.prevBarColorVar : null,
     };
   });
 

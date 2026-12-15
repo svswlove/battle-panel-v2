@@ -193,8 +193,12 @@ eq('档位：缺值 → null', bandOf(null), null);
   const nb = rm.items.find((x) => x.key === 'northbound');
   near('维度前日：正向项 zt_total 热度 = 分位', zt.prevHeatPct, (8.5 / 9) * 100, 0.15);
   eq('维度前日：正向项 rawText', zt.prevRawText, '60家');
-  // dt_total 在前 9 天也是最大值（分位 8.5/9），反向项低值偏热 → 热度 = 1 - 8.5/9 = 0.5/9 ≈ 5.6%
+  // dt_total 在前 9 天也是最大值（分位 8.5/9），反向项热度 = 1 - 8.5/9 ≈ 5.6%，但标尺展示按实际家数分位正向展示
   near('维度前日：反向项 dt_total 严格取 1 - 分位', dt.prevHeatPct, (0.5 / 9) * 100, 0.15);
+  eq('跌停家数正向展示：directDisplay=true 且 invertBar=false', [dt.directDisplay, dt.invertBar], [true, false]);
+  near('跌停家数正向展示：barPct 按实际分位 95%', dt.barPct, 95, 0.1);
+  eq('跌停家数正向展示：barColorVar 使用 --down', dt.barColorVar, '--down');
+  near('跌停家数正向展示：prevBarPct 按昨日实际分位', dt.prevBarPct, (8.5 / 9) * 100, 0.15);
   near('维度前日：主力资金 main_ratio 滚动分位', mf.prevHeatPct, (8.5 / 9) * 100, 0.15);
   eq('维度前日：无历史序列项返 null 不编造', nb.prevHeatPct, null);
 }

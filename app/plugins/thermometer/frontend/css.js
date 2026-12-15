@@ -40,28 +40,28 @@ export const CSS = [
   '.thm-guide-text{display:flex;align-items:center;gap:6px;flex:1 1 280px;line-height:1.45;color:var(--fg)}',
   '.thm-guide-text b{color:var(--warn-ink,var(--warn));font-weight:700}',
 
-  // ---------------- Hero 舞台：弧形玻璃温度计 + 右侧 Bento ----------------
-  '.thm-hero-stage{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1.15fr);gap:12px;align-items:stretch}',
-  '.thm-hero{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:14px 16px;'
+  // ---------------- Hero 舞台：弧形玻璃温度计 + 右侧（合并概览卡 + 信号→动作） ----------------
+  '.thm-hero-stage{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,1.22fr);gap:12px;align-items:stretch}',
+  '.thm-hero{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:8px;padding:12px 14px;'
     + 'border-radius:var(--radius-lg);background-color:var(--card);'
     + 'border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 22%,var(--line));overflow:hidden;min-width:0}',
   '.thm-hero::before{content:"";position:absolute;inset:0;pointer-events:none;'
     + 'background:radial-gradient(ellipse 80% 58% at 50% 0%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 72%)}',
   '.thm-hero>*{position:relative;z-index:1}',
   '.thm-hero-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
-  '.thm-hero-title{font-size:0.9rem;font-weight:700;color:var(--fg-strong);letter-spacing:.01em}',
-  '.thm-hero-sub{margin-left:auto;font-size:0.69rem;color:var(--dim);font-variant-numeric:tabular-nums}',
+  '.thm-hero-title{font-size:0.88rem;font-weight:700;color:var(--fg-strong);letter-spacing:.01em}',
+  '.thm-hero-sub{margin-left:auto;font-size:0.68rem;color:var(--dim);font-variant-numeric:tabular-nums}',
 
   // 弧形玻璃仪表
-  '.thm-gauge-wrap{position:relative;display:flex;flex-direction:column;align-items:center;padding:2px 4px 0}',
-  '.thm-gauge-svg{width:100%;max-width:348px;height:auto;display:block;overflow:visible}',
-  '.thm-gauge-center{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);'
-    + 'display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;pointer-events:none}',
+  '.thm-gauge-wrap{position:relative;display:flex;flex-direction:column;align-items:center;padding:0 4px}',
+  '.thm-gauge-svg{width:100%;max-width:316px;height:auto;display:block;overflow:visible}',
+  '.thm-gauge-center{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);'
+    + 'display:flex;flex-direction:column;align-items:center;gap:3px;text-align:center;pointer-events:none}',
   '.thm-gauge-val-row{display:flex;align-items:baseline;gap:4px;line-height:1}',
-  '.thm-gauge-val{font-family:var(--font-num);font-size:2.35rem;font-weight:800;color:var(--fg-strong);'
+  '.thm-gauge-val{font-family:var(--font-num);font-size:2.18rem;font-weight:800;color:var(--fg-strong);'
     + 'letter-spacing:-0.03em;font-variant-numeric:tabular-nums}',
-  '.thm-gauge-max{font-size:0.78rem;color:var(--dim);font-weight:600;font-variant-numeric:tabular-nums}',
-  '.thm-band{display:inline-flex;align-items:center;gap:5px;font-size:0.78rem;font-weight:700;padding:2px 12px;'
+  '.thm-gauge-max{font-size:0.76rem;color:var(--dim);font-weight:600;font-variant-numeric:tabular-nums}',
+  '.thm-band{display:inline-flex;align-items:center;gap:5px;font-size:0.76rem;font-weight:700;padding:2px 11px;'
     + 'border-radius:var(--radius-pill);border:1px solid currentColor;letter-spacing:.03em}',
   '.thm-band.ice{color:var(--temp-cool);background-color:color-mix(in srgb,var(--temp-cool) 14%,transparent)}',
   '.thm-band.cold{color:var(--temp-mid);background-color:color-mix(in srgb,var(--temp-mid) 14%,transparent)}',
@@ -71,9 +71,9 @@ export const CSS = [
 
   // 五档色温胶囊条 + 较昨日变化
   '.thm-zones{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}',
-  '.thm-zone-chip{display:flex;flex-direction:column;align-items:center;gap:1px;padding:4px 4px;'
+  '.thm-zone-chip{display:flex;flex-direction:column;align-items:center;gap:1px;padding:3px 4px;'
     + 'border-radius:var(--radius-sm);background-color:var(--card2);border:1px solid var(--line-soft);'
-    + 'font-size:0.65rem;color:var(--dim);transition:border-color var(--fx-fast) var(--ease-standard),background-color var(--fx-fast) var(--ease-standard)}',
+    + 'font-size:0.64rem;color:var(--dim);transition:border-color var(--fx-fast) var(--ease-standard),background-color var(--fx-fast) var(--ease-standard)}',
   '.thm-zone-chip b{font-weight:600;color:var(--fg);font-size:0.69rem}',
   '.thm-zone-chip.is-active{border-color:color-mix(in srgb,var(--accent) 48%,var(--line));background-color:color-mix(in srgb,var(--card3) 70%,var(--card2))}',
   '.thm-zone-chip.is-active b{color:var(--fg-strong)}',
@@ -116,22 +116,25 @@ export const CSS = [
   '.thm-prem-val.thm-miss{color:var(--warn-ink,var(--warn))}',
   '.thm-promo-sub{font-variant-numeric:tabular-nums;background-color:color-mix(in srgb,var(--card2) 88%,var(--bg))}',
 
-  // Hero 右侧 2×2 Bento 卡片组
-  '.thm-hero-bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}',
-  '.thm-posture,.thm-k{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:6px;'
-    + 'padding:11px 13px;border-radius:var(--radius-md);background-color:var(--card);'
-    + 'border:var(--border-w) var(--border-style) var(--border-color);min-width:0;overflow:hidden}',
-  '.thm-posture::before{content:"";position:absolute;inset:0;pointer-events:none;'
-    + 'background:radial-gradient(150px circle at 100% 0%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 72%)}',
-  '.thm-posture>*,.thm-k>*{position:relative;z-index:1}',
-  '.thm-k-t{display:flex;align-items:center;gap:6px;font-size:0.71rem;color:var(--dim);font-weight:500}',
-  '.thm-k-t .thm-src{margin-left:auto;font-size:0.64rem;padding:1px 7px;border-radius:var(--radius-pill);'
+  // Hero 右侧：4 合 1 合并概览卡 + 信号→动作
+  '.thm-hero-side{display:flex;flex-direction:column;gap:10px;min-width:0}',
+  '.thm-overview{position:relative;display:flex;flex-direction:column;border-radius:var(--radius-lg);'
+    + 'background-color:var(--card);border:var(--border-w) var(--border-style) var(--border-color);min-width:0;overflow:hidden}',
+  '.thm-overview::before{content:"";position:absolute;inset:0;pointer-events:none;'
+    + 'background:radial-gradient(220px circle at 100% 0%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 72%)}',
+  '.thm-overview>*{position:relative;z-index:1}',
+  '.thm-posture{display:flex;flex-direction:column;gap:5px;padding:10px 13px;border-bottom:1px solid var(--line-soft);min-width:0}',
+  '.thm-kpi-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));min-width:0}',
+  '.thm-k{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:5px;padding:10px 12px;min-width:0;overflow:hidden}',
+  '.thm-k+.thm-k{border-left:1px solid var(--line-soft)}',
+  '.thm-k-t{display:flex;align-items:center;gap:5px;font-size:0.69rem;color:var(--dim);font-weight:500}',
+  '.thm-k-t .thm-src{margin-left:auto;font-size:0.62rem;padding:1px 6px;border-radius:var(--radius-pill);'
     + 'background-color:var(--card2);border:1px solid var(--line-soft);color:var(--dim);white-space:nowrap}',
-  '.thm-k-v{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}',
-  '.thm-k-v b{font-family:var(--font-num);font-size:1.42rem;line-height:1.15;font-weight:700;'
+  '.thm-k-v{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}',
+  '.thm-k-v b{font-family:var(--font-num);font-size:1.22rem;line-height:1.15;font-weight:700;'
     + 'color:var(--fg-strong);font-variant-numeric:tabular-nums;letter-spacing:-0.02em}',
-  '.thm-k-v span{font-size:0.72rem;color:var(--dim)}',
-  '.thm-k-d{font-size:0.69rem;color:var(--dim);font-variant-numeric:tabular-nums;line-height:1.4}',
+  '.thm-k-v span{font-size:0.68rem;color:var(--dim)}',
+  '.thm-k-d{font-size:0.65rem;color:var(--dim);font-variant-numeric:tabular-nums;line-height:1.38}',
   '.thm-k-d b{font-weight:600}',
   '.thm-track-stack{display:flex;flex-direction:column;gap:3px;min-width:0}',
   '.thm-mini-track{position:relative;height:6px;border-radius:var(--radius-pill);background-color:var(--card3);overflow:hidden}',
@@ -146,14 +149,14 @@ export const CSS = [
   '.thm-breadth-up.is-prev{background-color:color-mix(in srgb,var(--up) 26%,var(--dim))}',
   '.thm-breadth-down.is-prev{background-color:color-mix(in srgb,var(--down) 26%,var(--dim))}',
 
-  // 操作姿态卡
+  // 操作姿态顶栏带
   '.thm-do-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
-  '.thm-do-v{display:inline-flex;align-items:center;font-size:1.08rem;font-weight:800;letter-spacing:.04em;'
-    + 'padding:3px 12px;border-radius:var(--radius-pill);border:1px solid currentColor}',
+  '.thm-do-v{display:inline-flex;align-items:center;font-size:0.96rem;font-weight:800;letter-spacing:.04em;'
+    + 'padding:2px 11px;border-radius:var(--radius-pill);border:1px solid currentColor}',
   '.thm-do-v.hold{color:var(--danger-ink,var(--danger));background-color:var(--danger-bg)}',
   '.thm-do-v.struct{color:var(--accent-ink,var(--accent));background-color:var(--accent-bg)}',
   '.thm-do-v.wait{color:var(--warn-ink,var(--warn));background-color:var(--warn-bg)}',
-  '.thm-do-why{font-size:0.71rem;color:var(--dim);line-height:1.48}',
+  '.thm-do-why{font-size:0.7rem;color:var(--dim);line-height:1.42}',
   '.thm-do-why b{color:var(--fg-strong);font-weight:600}',
 
   // ---------------- 通用玻璃容器与维度拆解 Bento ----------------
@@ -216,6 +219,8 @@ export const CSS = [
     + 'background-color:color-mix(in srgb,var(--temp-cool) 15%,transparent);pointer-events:none}',
   '.thm-ruler-zone-hot{position:absolute;right:0;width:30%;top:0;bottom:0;border-radius:0 var(--radius-pill) var(--radius-pill) 0;'
     + 'background-color:color-mix(in srgb,var(--temp-very-hot) 15%,transparent);pointer-events:none}',
+  '.thm-ruler-zone-down-high{position:absolute;right:0;width:30%;top:0;bottom:0;border-radius:0 var(--radius-pill) var(--radius-pill) 0;'
+    + 'background-color:color-mix(in srgb,var(--down) 15%,transparent);pointer-events:none}',
   '.thm-ruler-tick{position:absolute;top:1px;bottom:1px;width:1px;background-color:var(--line);pointer-events:none}',
   '.thm-ruler-fill{position:relative;height:100%;border-radius:var(--radius-pill);transition:width var(--fx-base) var(--ease-out)}',
   '.thm-ruler-dot{position:absolute;top:50%;width:10px;height:10px;border-radius:50%;transform:translate(-50%,-50%);'
@@ -255,9 +260,8 @@ export const CSS = [
   '.thm-tip-in{color:var(--up) !important}',
   '.thm-tip-out{color:var(--down) !important}',
 
-  // ---------------- 预警 + 信号→动作双栏 ----------------
-  '.thm-advisory-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:12px;align-items:stretch}',
-  '.thm-alerts{display:flex;flex-direction:column;gap:5px;padding:10px 14px}',
+  // ---------------- 预警区（全宽双列）+ 信号→动作卡 ----------------
+  '.thm-alerts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;padding:10px 14px}',
   '.thm-a{display:flex;gap:7px;font-size:0.71rem;line-height:1.45;align-items:flex-start}',
   '.thm-a em{flex:0 0 auto;font-style:normal;font-size:0.62rem;font-weight:600;padding:0 6px;border-radius:var(--radius-pill);'
     + 'border:1px solid currentColor;line-height:1.55;margin-top:1px}',
@@ -265,13 +269,16 @@ export const CSS = [
   '.thm-a.warn em{color:var(--warn-ink,var(--warn));background-color:var(--warn-bg)}',
   '.thm-a.info em{color:var(--dim);background-color:var(--card2)}',
   '.thm-a span{min-width:0;color:var(--fg)}',
+  '.thm-sig-card{flex:1 1 auto;display:flex;flex-direction:column}',
+  '.thm-sig-card .thm-sec-h{padding:7px 12px}',
   '.thm-sig{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;table-layout:fixed}',
-  '.thm-sig th:nth-child(1){width:40%}',
+  '.thm-sig th:nth-child(1){width:39%}',
   '.thm-sig th:nth-child(2){width:16%}',
-  '.thm-sig th:nth-child(3){width:44%}',
-  '.thm-sig th{font-size:0.67rem;color:var(--dim);font-weight:500;padding:6px 10px;text-align:left;border-bottom:1px solid var(--line-soft)}',
-  '.thm-sig td{font-size:0.71rem;line-height:1.42;padding:6px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle}',
+  '.thm-sig th:nth-child(3){width:45%}',
+  '.thm-sig th{font-size:0.66rem;color:var(--dim);font-weight:500;padding:5px 10px;text-align:left;border-bottom:1px solid var(--line-soft)}',
+  '.thm-sig td{font-size:0.7rem;line-height:1.38;padding:5px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle}',
   '.thm-sig tr:last-child td{border-bottom:0}',
+  '.thm-sig tbody tr.is-hit{background-color:color-mix(in srgb,var(--danger) 8%,transparent)}',
   '.thm-sig .thm-trig{color:var(--danger-ink,var(--danger));font-weight:700}',
   '.thm-sig .thm-notrig{color:var(--dim)}',
 
@@ -295,8 +302,9 @@ export const CSS = [
     + '.thm-btn,.thm-mini-fill,.thm-cmp-fill,.thm-dim-summary-fill,.thm-ruler-fill,.thm-ruler-prev-fill,.thm-ruler-prev-track,'
     + '.thm-mini-track.is-prev,.thm-breadth-split.is-prev,.thm-cmp-track.is-prev,.thm-tip{transition:none !important}}',
   '@media (max-width:1180px){.thm-hero-stage{grid-template-columns:minmax(0,1fr)}'
-    + '.thm-dims-bento{grid-template-columns:minmax(0,1fr)}.thm-advisory-row{grid-template-columns:minmax(0,1fr)}}',
-  '@media (max-width:720px){.thm-hero-bento{grid-template-columns:minmax(0,1fr)}'
+    + '.thm-dims-bento{grid-template-columns:minmax(0,1fr)}}',
+  '@media (max-width:960px){.thm-alerts{grid-template-columns:minmax(0,1fr)}}',
+  '@media (max-width:720px){.thm-kpi-strip{grid-template-columns:minmax(0,1fr)}.thm-k+.thm-k{border-left:0;border-top:1px solid var(--line-soft)}'
     + '.thm-premium-bar{align-items:flex-start}.thm-prem-metrics{gap:6px 12px}'
     + '.thm-ruler-row{grid-template-columns:minmax(78px,1fr) minmax(80px,1.1fr) auto;gap:6px}}',
 ];

@@ -102,6 +102,12 @@ parse_panic_series = _df.parse_panic_series
 parse_margin_series = _df.parse_margin_series
 load_margin_series = _df.load_margin_series
 
+def _norm_d8(val: Any) -> str:
+    """日期规整为 8 位 YYYYMMDD；非法返回空串。"""
+    s = str(val or "").replace("-", "").strip()[:8]
+    return s if len(s) == 8 and s.isdigit() else ""
+
+
 # ---------------------------------------------------------------- 三个横截面维度
 
 def _sentiment_items(rows: List[Dict[str, Any]]) -> Dict[str, List[Optional[float]]]:
@@ -330,9 +336,11 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
         bits.append(flow_src)
         flow_text = " · ".join(bits)
 
+    asof8 = _norm_d8(asof)
+    flow_d8 = _norm_d8(flow_date)
     flow_used = False
     flow_stale = bool(flow_ratio is not None and flow_pct is not None
-                      and not (flow_date and asof and str(flow_date) == str(asof)))
+                      and not (flow_d8 and asof8 and flow_d8 >= asof8))
     flow_why = ""
     if flow_ratio is None:
         flow_why = "缺分位：%s" % (((flow_series or {}).get("reason") or (index_flow or {}).get("reason")
@@ -502,17 +510,29 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
     cap_dim["margin_asof"] = mg_date
     dims.append(cap_dim)
 
-    # ---- ④ 位置（880008 全A）：序列必须新鲜到 asof，否则不拿旧点位冒充今日
+    # ---- ④ 位置（880008 全A）：序列最新日 >= 情绪侧 asof 即视为新鲜（盘后轻快照常先于全A kline 入库）
     pos_dim, pos_items, probe, pos_asof = position_block(index)
+    pos8 = _norm_d8(pos_asof)
     probe["asof"] = asof
-    probe["fresh"] = bool(pos_asof and asof and str(pos_asof) == str(asof))
-    if pos_items and pos_items[0]["used"] and not probe["fresh"]:
-        why = "位置序列最新 %s，缺至 %s（不拿旧点位冒充今日）" % (pos_asof or "缺", asof or "缺")
-        probe["reason"] = why
-        for it in pos_items:
-            it["used"] = False
-            it["why"] = why
-        pos_dim = _dim("position", "位置", pos_items, note=why)
+    probe["tail_patched"] = bool(((index or {}).get("meta") or {}).get("tail_patched"))
+    probe["fresh"] = bool(pos8 and asof8 and pos8 >= asof8)
+    if pos_items and pos_items[0]["used"]:
+        if not probe["fresh"]:
+            why = "位置序列最新 %s，缺至 %s（不拿旧点位冒充今日）" % (pos_asof or "缺", asof or "缺")
+            probe["reason"] = why
+            for it in pos_items:
+                it["used"] = False
+                it["stale"] = True
+                it["why"] = why
+            pos_dim = _dim("position", "位置", pos_items, note=why)
+        else:
+            note_bits = [pos_dim["note"]]
+            if pos8 > asof8:
+                note_bits.append("数据日 %s（情绪库 %s）" % (pos_asof, asof))
+            if probe["tail_patched"]:
+                note_bits.append("行情补尾")
+            if len(note_bits) > 1:
+                pos_dim["note"] = " · ".join(note_bits)
     dims.append(pos_dim)
 
     missing = []
@@ -553,7 +573,7 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
                           "L2 .cah × l2_mf 公式，%d 条）→ 主值 zc_pct（占成交 %%）取 250 日分位"
                           "（严格小于 + 0.5×等于，样本 <5 → 缺）；② 序列不可读 → eltdx money_flow.daily('sh880008')"
                           "（一次请求 5 条，只展示读数、标缺分位）。两套口径不可比、不互相校验、不混算分位；"
-                          "序列最新日 ≠ 情绪侧 asof → 分位只标「仅供参考」、不参与打分"
+                          "序列最新日早于情绪侧 asof → 分位只标「仅供参考」、不参与打分"
                           % (FLOW_SERIES_FILE, len(fs_rows))),
             "relay_burst": (
                 "炸板率与 emotion v2.0 沪深非 ST 同源现算（绝对值与 250 日分位口径一致）"
@@ -561,7 +581,7 @@ def build_dims(rows: List[Dict[str, Any]], index: Optional[Dict[str, Any]] = Non
                 else "炸板率只用分位、不展示绝对值（旧 sentiment 自算偏高约 7.5pp）"
             ),
             "no_composite": "四维之间不加权合成，各自独立展示；情绪总分仍由 emotion 提供",
-            "position_gate": ("位置用 880008 全A（vipdoc 历史 + eltdx 尾部补齐）；序列最新日必须等于情绪侧 "
+            "position_gate": ("位置用 880008 全A（vipdoc 历史 + eltdx 尾部补齐）；序列最新日须覆盖至（≥）情绪侧 "
                               "asof 才参与，否则整维标缺（不拿旧点位冒充今日）"),
         },
     }

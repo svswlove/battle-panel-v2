@@ -1,7 +1,7 @@
 // 情绪温度计 · v2.0 盘中实时态、因子1进度、昨涨停溢价与晋级明细渲染组件（零裸色，import 期零 DOM 副作用）
 
 import {
-  num, pctRank, burstRate, fmt, fmtPct, fmtDateDash, fmtSignedPct, normDate8, el,
+  num, pctRank, burstRate, fmt, fmtPct, fmtDateDash, fmtSignedPct, normDate8, el, sec,
 } from './helpers.js';
 
 function fmtCompactNum(v) {
@@ -272,4 +272,39 @@ export function resolveBurstState(today, live) {
     }
   }
   return { rate, participated, points };
+}
+
+/** 渲染「信号 → 动作」卡片（上提至首屏右侧，与合并概览卡上下配对）。 */
+export function renderSignalActionCard({ histN, live, score, panicVal, dtv, ztv, burst, panicItems }) {
+  const lv = live || {};
+  const pItems = panicItems || {};
+  const sigBox = sec('信号 → 动作', '历史胜率：样本不足（' + histN + ' 日）', 'thm-sig-card');
+  const sig = el('table', 'thm-sig');
+  const sHead = el('thead');
+  const sHtr = el('tr');
+  ['触发条件', '今日', '该做什么'].forEach((t) => sHtr.append(el('th', null, t)));
+  sHead.append(sHtr);
+  sig.append(sHead);
+  const sBody = el('tbody');
+  const amtPct = num(pItems.amount && pItems.amount.percentile);
+  const conds = [
+    { c: '情绪 <15 且 恐慌 <15', hit: !lv.liveEarly && score !== null && panicVal !== null && score < 15 && panicVal < 15, a: lv.liveEarly ? '早盘观察（09:45后确认）' : '等信号（不出手）' },
+    { c: '跌停 > 涨停', hit: dtv !== null && ztv !== null && dtv > ztv, a: '不加仓' },
+    { c: '炸板率 >35%', hit: Boolean(burst && burst.participated && burst.rate !== null && burst.rate > 0.35), a: '不追高，等封板率回升' },
+    { c: '恐慌 <10 且 量能分位 >60', hit: panicVal !== null && panicVal < 10 && amtPct !== null && amtPct > 60, a: '等反转确认' },
+    { c: '情绪 ≥70 且 恐慌 ≥70', hit: score !== null && panicVal !== null && score >= 70 && panicVal >= 70, a: '过热，减仓 / 不接力' },
+  ];
+  for (const item of conds) {
+    const tr = el('tr', item.hit ? 'is-hit' : '');
+    tr.append(
+      el('td', null, item.c),
+      el('td', item.hit ? 'thm-trig' : 'thm-notrig', item.hit ? '触发' : '未触发'),
+      el('td', null, item.a)
+    );
+    tr.title = item.c + ' · 历史胜率 / 次数：样本不足（' + histN + ' 日），不编数字';
+    sBody.append(tr);
+  }
+  sig.append(sBody);
+  sigBox.append(sig);
+  return sigBox;
 }

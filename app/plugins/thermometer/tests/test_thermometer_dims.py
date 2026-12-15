@@ -213,7 +213,7 @@ def test_dims_endpoint_today(client):
     if HAS_FLOW_SERIES:
         assert mr["source_kind"] == "series"
         assert mr["base"] == 250 and 0.0 <= mr["percentile"] <= 1.0
-        assert mr["used"] is (mr["asof"] == body["asof"]), "序列新鲜才参与；不新鲜只展示分位"
+        assert mr["used"] is (str(mr["asof"]) >= str(body["asof"])), "序列覆盖至 asof 即参与；早于 asof 只展示分位"
         assert "L2 序列" in (mr["text"] or "") and "5 日占成交" in (mr["text"] or "")
         assert len(mr["history"]) == 5
     else:
@@ -243,7 +243,7 @@ def test_position_dimension_uses_880008(client):
     probe = body["position_probe"]
     assert probe["code"] == "880008"
     assert probe["rows"] > 3600 and probe["first"] == "20111019"
-    assert probe["fresh"] is True and probe["last"] == body["asof"]
+    assert probe["fresh"] is True and str(probe["last"]) >= str(body["asof"])
     # vipdoc 尾部日期会随盘后补齐往前走（2026-11-06 实测 20261102），只校验形状、不锁具体日
     assert re.fullmatch(r"\d{8}", str(probe["vipdoc_last"]))
     assert probe["overlap_max_diff"] == 0.0
@@ -518,6 +518,87 @@ def test_position_stale_series_does_not_pass_as_today():
     assert pos["score"] is None and pos["n_used"] == 0
     assert "不拿旧点位冒充今日" in pos["note"]
     assert all(it["used"] is False and it["raw"] is not None for it in pos["items"])
+    assert all(it.get("stale") is True for it in pos["items"])
+
+
+def test_position_ahead_of_emotion_asof_is_fresh_not_missing():
+    """轻快照 880008 先于全A kline 更新（pos_asof > asof）→ 视为新鲜正常出分，不误判缺失。"""
+    mod = _dims()
+    rows = _synthetic_rows()
+    rows[-2]["date"] = "20261214"
+    rows[-1]["date"] = "20261215"
+    out = mod.build_dims([{"trade_date": "20261214"}], {"rows": rows, "meta": {"merged_last": "20261215"}})
+    pos = [d for d in out["dims"] if d["key"] == "position"][0]
+    assert out["position_probe"]["fresh"] is True
+    assert pos["n_used"] == 3 and pos["score"] is not None
+    assert "20261215" in pos["note"]
+    assert all(it["used"] is True for it in pos["items"])
+
+
+def test_flow_series_ahead_of_emotion_asof_is_fresh():
+    """主力资金 L2 序列先于情绪库更新（flow_date > asof）→ 不误判陈旧，正常参与打分。"""
+    mod = _dims()
+    series = _synthetic_flow_series(300)
+    series["rows"][-1]["date"] = "20261215"
+    out = mod.build_dims([{"trade_date": "20261214"}], {"rows": [], "meta": {}}, flow_series=series)
+    cap = [d for d in out["dims"] if d["key"] == "capital"][0]
+    item = [it for it in cap["items"] if it["key"] == "main_ratio"][0]
+    assert item["stale"] is False and item["used"] is True
+    assert item["percentile"] is not None
+
+
+def test_position_tail_patched_via_quotes_when_file_stale(monkeypatch):
+    """880008 本地序列滞后于 asof → 实盘经 ctx.quotes.daily_bars 内存补尾；回放态与 15:05 前未收盘日严守护栏。"""
+    import datetime as dt
+    from types import SimpleNamespace
+    from app.core import sim_clock
+    from app.plugins.thermometer import backend as thm_backend
+
+    mod = _dims()
+    base_rows = _synthetic_rows(310)
+    base_rows[-1]["date"] = "20261214"
+    stale_index = {"rows": list(base_rows), "meta": {"merged_last": "20261214"}, "reason": ""}
+
+    calls = []
+
+    class _FakeQuotes:
+        def daily_bars(self, code, count=30):
+            calls.append((code, count))
+            return [
+                SimpleNamespace(time=dt.datetime(2026, 12, 14, 15, 0), open=5000.0, high=5050.0, low=4980.0, close=5020.0, amount=1.4e12),
+                SimpleNamespace(time=dt.datetime(2026, 12, 15, 15, 0), open=5020.0, high=5080.0, low=5000.0, close=5060.0, amount=1.5e12),
+            ]
+
+    ctx = SimpleNamespace(quotes=_FakeQuotes(), sim=sim_clock)
+    thm_backend._INDEX_880008_CACHE.update(at=0.0, rows=None, ctx_id=0, count=0)
+
+    # 1) 盘后 15:10：正常补尾到 20261215
+    monkeypatch.setattr(thm_backend, "_now_dt", lambda: dt.datetime(2026, 12, 15, 15, 10))
+    patched = thm_backend._patch_index_880008(ctx, stale_index, "20261215")
+    assert calls == [("sh880008", 30)]
+    assert patched["rows"][-1]["date"] == "20261215"
+    assert patched["meta"]["tail_patched"] is True
+    out = mod.build_dims([{"trade_date": "20261215"}], patched)
+    pos = [d for d in out["dims"] if d["key"] == "position"][0]
+    assert out["position_probe"]["fresh"] is True
+    assert out["position_probe"]["tail_patched"] is True
+    assert pos["n_used"] == 3 and pos["score"] is not None
+
+    # 2) 盘中 10:30（<15:05）：未收盘今日 bar 必须丢弃
+    thm_backend._INDEX_880008_CACHE.update(at=0.0, rows=None, ctx_id=0, count=0)
+    monkeypatch.setattr(thm_backend, "_now_dt", lambda: dt.datetime(2026, 12, 15, 10, 30))
+    bars_intraday = thm_backend._fetch_880008_bars(ctx, 30)
+    assert [r["date"] for r in bars_intraday] == ["20261214"]
+
+    # 3) 回放态：严禁调 quotes 且不污染缓存
+    calls_before = len(calls)
+    thm_backend._INDEX_880008_CACHE.update(at=0.0, rows=None, ctx_id=0, count=0)
+    sc = sim_clock.SimContext(mode="replay", session_id="s1", as_of_date="20261215", as_of_time="10:30:00")
+    with sim_clock.use_sim_context(sc):
+        res_replay = thm_backend._patch_index_880008(ctx, stale_index, "20261215")
+    assert len(calls) == calls_before
+    assert res_replay is stale_index
+    assert thm_backend._INDEX_880008_CACHE["rows"] is None
 
 
 # ---------------------------------------------------------------- 量能全交易日分位 & 两融 T-1 & 回放切片

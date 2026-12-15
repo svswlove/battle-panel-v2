@@ -32,8 +32,9 @@ import importlib.util as _ilu
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query
 
@@ -80,7 +81,23 @@ INDEX_FLOW_TTL = 60.0
 #: 单次取数超时秒（请求路径上的硬上限，超时就把该项标缺，不让页面挂着）
 INDEX_FLOW_TIMEOUT = 5.0
 _INDEX_FLOW_CACHE: Dict[str, Any] = {"at": 0.0, "doc": None, "ctx_id": 0}
+#: 位置维度 880008 只读内存补尾配置（仅实盘态且本地文件缺/滞后时触发，零落盘）
+INDEX_880008_CODE = "sh880008"
+INDEX_880008_TTL = 60.0
+INDEX_880008_TIMEOUT = 5.0
+_INDEX_880008_CACHE: Dict[str, Any] = {"at": 0.0, "rows": None, "ctx_id": 0, "count": 0}
 _DEFAULT_CTX: Any = None
+
+
+def _now_dt() -> datetime:
+    """当前本地时间（独立函数，便于单测 monkeypatch）。"""
+    return datetime.now()
+
+
+def _norm_d8(val: Any) -> str:
+    """日期规整为 8 位 YYYYMMDD；非法返回空串。"""
+    s = str(val or "").replace("-", "").strip()[:8]
+    return s if len(s) == 8 and s.isdigit() else ""
 
 
 def _sim_watermark(ctx: Any = None) -> tuple[bool, str]:
@@ -140,6 +157,98 @@ def _index_flow(ctx: Any = None) -> Dict[str, Any]:
         doc = {"rows": [], "reason": "eltdx money_flow.daily(%s) 失败：%s" % (INDEX_FLOW_CODE, type(exc).__name__)}
     _INDEX_FLOW_CACHE.update(at=now, doc=doc, ctx_id=ctx_id)
     return doc
+
+
+def _fetch_880008_bars(ctx: Any, count: int) -> List[Dict[str, Any]]:
+    """只读经 `ctx.quotes.daily_bars` 拉取 880008 日线（60s 内存缓存 + 5s 超时 + 15:05 前丢弃未收盘日）。"""
+    active = ctx if ctx is not None else _DEFAULT_CTX
+    in_replay, _ = _sim_watermark(active)
+    if in_replay:
+        return []
+    ctx_id = id(active) if active is not None else 0
+    now = time.time()
+    cached = _INDEX_880008_CACHE.get("rows")
+    if (
+        isinstance(cached, list)
+        and _INDEX_880008_CACHE.get("ctx_id") == ctx_id
+        and int(_INDEX_880008_CACHE.get("count") or 0) >= count
+        and now - float(_INDEX_880008_CACHE.get("at") or 0.0) < INDEX_880008_TTL
+    ):
+        return list(cached)
+
+    qs = getattr(active, "quotes", None) if active is not None else None
+    fn = getattr(qs, "daily_bars", None) if qs is not None else None
+    if not callable(fn):
+        return []
+
+    def _fetch() -> list:
+        return list(fn(INDEX_880008_CODE, count=count) or [])
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            bars = ex.submit(_fetch).result(timeout=INDEX_880008_TIMEOUT)
+    except Exception:  # noqa: BLE001 - 取不到保持静默降级
+        return []
+
+    rows: List[Dict[str, Any]] = []
+    for b in bars:
+        t = getattr(b, "time", None)
+        d8 = _norm_d8(t.strftime("%Y%m%d") if hasattr(t, "strftime") else getattr(b, "date", ""))
+        close_v = _dims._f(getattr(b, "close", None))
+        if not d8 or close_v is None or close_v <= 0:
+            continue
+        open_v = _dims._f(getattr(b, "open", None))
+        high_v = _dims._f(getattr(b, "high", None))
+        low_v = _dims._f(getattr(b, "low", None))
+        amt_v = _dims._f(getattr(b, "amount", None))
+        rows.append({
+            "date": d8,
+            "open": open_v if open_v is not None else close_v,
+            "high": high_v if high_v is not None else close_v,
+            "low": low_v if low_v is not None else close_v,
+            "close": close_v,
+            "amount": amt_v or 0.0,
+            "source": "quotes_live_tail",
+        })
+    rows.sort(key=lambda r: r["date"])
+    now_dt = _now_dt()
+    if rows and rows[-1]["date"] == now_dt.strftime("%Y%m%d") and (now_dt.hour, now_dt.minute) < (15, 5):
+        rows = rows[:-1]
+    _INDEX_880008_CACHE.update(at=now, rows=list(rows), ctx_id=ctx_id, count=count)
+    return rows
+
+
+def _patch_index_880008(ctx: Any, index: Dict[str, Any], target_asof: str) -> Dict[str, Any]:
+    """实盘态若 880008 本地序列缺失/不足 300 根或滞后于情绪侧 asof，经 ctx.quotes 只读内存补尾。"""
+    in_replay, _ = _sim_watermark(ctx)
+    if in_replay:
+        return index
+    base_rows = list((index or {}).get("rows") or [])
+    last_d8 = _norm_d8(base_rows[-1].get("date")) if base_rows else ""
+    target8 = _norm_d8(target_asof)
+    need_full = len(base_rows) < _dims.POSITION_MIN_ROWS
+    need_tail = bool(target8 and (not last_d8 or last_d8 < target8))
+    if not need_full and not need_tail:
+        return index
+
+    fetched = _fetch_880008_bars(ctx, 400 if need_full else 30)
+    if not fetched:
+        return index
+
+    by_date: Dict[str, Dict[str, Any]] = {}
+    for r in base_rows:
+        d8 = _norm_d8(r.get("date"))
+        if d8:
+            by_date[d8] = r
+    for r in fetched:
+        by_date[r["date"]] = r
+    merged = [by_date[d] for d in sorted(by_date)]
+    meta = dict((index or {}).get("meta") or {})
+    meta["tail_patched"] = True
+    meta["merged_last"] = merged[-1]["date"]
+    prev_eltdx = _norm_d8(meta.get("eltdx_last"))
+    meta["eltdx_last"] = max(prev_eltdx, fetched[-1]["date"]) if prev_eltdx else fetched[-1]["date"]
+    return {"rows": merged, "meta": meta, "reason": ""}
 #: 断点的展示文案（图例与竖线标注共用）
 CALIBER_BREAK_LABEL = "此前三项口径 / 此后四项含量能"
 #: 位置序列文件名（880008 全A指数日线，由 tools/market_temp/index_880008_daily.py 写入）
@@ -354,6 +463,7 @@ def register(ctx) -> APIRouter:
                 dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME)
                 dragon_series = _dims.load_dragon_series_file(Path(ctx.data_dir) / DRAGON_FILE)
                 index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE)
+                index = _patch_index_880008(ctx, index, _norm_d8(rows[-1].get("trade_date")))
                 margin_series = _dims.load_margin_series(Path(ctx.data_dir) / MARGIN_FILE)
             try:
                 raw_panic = ctx.panel_json("panic_breadth")
