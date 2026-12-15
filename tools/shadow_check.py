@@ -51,6 +51,7 @@ DEFAULT_ROUTES_BASELINE = ROOT / "docs" / "baseline" / "routes_openapi_20261202.
 DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/live_quotes/status": "统一实时行情中枢只读诊断状态（core 路由，2026-12-10）",
     "/api/news/schedule": "快讯后台分时段自动抓取策略查询与配置（含防限流硬下限，core 路由，2026-12-15）",
+    "/api/p/news/latest": "快讯增量轮询与全站实时横幅只读端点（cursor 零开销短路 + S/A/mine 过滤，news 插件，2026-12-15）",
     "/api/review_ledger.json": "日复盘 30 日判断台账兑现摘要（review 插件 root 路由，2026-12-14，纯只读+回放防前视）",
     "/api/health/factor": "因子健康汇总（kline 插件 root 路由，2026-12-07：对账模式/自愈数/未解释清单/状态灯）",
     "/api/ops/topology": "后台动态运维拓扑聚合与因果故障传播（ops 插件 root 路由，2026-12-10）",
@@ -105,6 +106,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/watchlist/group/reorder": "自选池分组排序（原 /api/watchlist/group/reorder 迁入 watchlist 插件）",
     "/api/p/intraday/global-indices": "美日韩外盘分时与隔夜归一对比只读代理（intraday 插件，2026-12-11）",
     "/api/p/intraday/penetration": "多指数龙队穿透率只读视图（支持 sim 回放与复盘日裁切，intraday 插件，2026-12-15）",
+    "/api/p/intraday/penetration-intraday": "多指数龙队穿透率盘中分时追踪只读视图（7指数+19只汇金核心ETF分钟脉冲与溢价差，intraday 插件，2026-12-15）",
     "/api/p/valuation/data": "估值雷达结构化快照只读接口（valuation 插件，2026-12-14，原生四页估值面板主读口）",
     "/api/p/perfect_chart/meta": "纯量价完美图产物元信息与策略计数（perfect_chart 插件，2026-12-15）",
     "/api/p/perfect_chart/rows": "纯量价完美图按策略与阈值筛选列表（perfect_chart 插件，2026-12-15）",
@@ -118,6 +120,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/sim/universes": "多宇宙账本列表查询与新建（sim 插件，2026-12-13）",
     "/api/p/sim/universe/{uid}": "单宇宙账本详情、持仓市值、流水与行为归因（sim 插件，2026-12-13）",
     "/api/p/sim/universe/{uid}/reset": "单宇宙重置初始资金（写前备份，sim 插件，2026-12-13）",
+    "/api/p/sim/universe/{uid}/delete": "单宇宙逻辑归档删除（sim 插件，2026-12-15）",
     "/api/p/sim/universe/{uid}/order/preview": "下单前费用/仓位/1R 风险与纪律审计预演（sim 插件，2026-12-13）",
     "/api/p/sim/universe/{uid}/order": "多宇宙下单（含 3 秒纪律冷静期确认拦截与写实撮合，sim 插件，2026-12-13）",
     "/api/p/sim/universe/{uid}/order/{order_id}/cancel": "挂单撤销与冻结资金/股数释放（sim 插件，2026-12-13）",

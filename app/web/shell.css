@@ -39,6 +39,7 @@
   --z-ai-drawer:185;
   --ai-dock-w:400px;
   --z-sim-hud:202;
+  --z-news-banner:206;
   --z-toast:210;
   --z-hover-card:220;
   --z-card-sticky:5;
@@ -1327,10 +1328,10 @@ html[data-sim-mode="replay"] .sim-hud:not([hidden]){
   position:fixed;top:0;left:0;right:0;z-index:var(--z-sim-hud);
   display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;
   padding:6px 14px;min-height:42px;
-  background:linear-gradient(90deg,color-mix(in srgb,var(--warn-bg) 86%,var(--card)),var(--card) 42%,color-mix(in srgb,var(--accent-bg) 44%,var(--card)));
+  background:linear-gradient(90deg,color-mix(in srgb,var(--warn-bg) 88%,var(--card)),var(--card) 42%,color-mix(in srgb,var(--accent-bg) 44%,var(--card)));
   border-bottom:2px solid color-mix(in srgb,var(--warn) 74%,var(--border-color));
   box-shadow:var(--shadow-pop),var(--card-hairline);
-  backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);
+  contain:layout style;
   font-family:var(--font-ui);font-size:0.74rem;color:var(--fg);
 }
 html[data-sim-mode="replay"] .sim-hud.is-turbo:not([hidden]){
@@ -1489,6 +1490,12 @@ html[data-sim-mode="replay"] #klineCompare{
 }
 html[data-sim-mode="replay"] #klv2-search{top:calc(var(--sim-hud-h) + 48px)}
 html[data-sim-mode="replay"] .req-pill{top:calc(var(--sim-hud-h) + 10px)}
+html[data-sim-mode="replay"] .un-fab,
+html[data-sim-mode="replay"] .un-pin,
+html[data-sim-mode="replay"] .un-hud,
+html[data-sim-mode="replay"] .un-hi,
+html[data-sim-mode="replay"] .un-tip,
+html[data-sim-mode="replay"] .un-box{display:none !important}
 
 /* 回放态视口警戒描边与状态指示隔离 */
 html[data-sim-mode="replay"] .main{

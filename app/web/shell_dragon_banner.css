@@ -1,0 +1,120 @@
+/* ============================================================
+ * shell_dragon_banner.css · 全站跨页龙队盘中异动顶部悬浮横幅
+ * 严格遵守 themes/SPEC.md：零裸色、零硬编码时长、避让 AI 侧栏与快讯横幅
+ * ============================================================ */
+
+.db-wrap{
+  position:fixed;
+  top:calc(var(--sim-hud-h) + 10px);
+  left:calc(50% + var(--rail) / 2);
+  transform:translateX(-50%);
+  width:min(760px,calc(100vw - var(--rail) - 32px));
+  z-index:var(--z-news-banner);
+  pointer-events:auto;
+  font-family:var(--font-ui);
+  animation:dbSlideIn var(--fx-base) var(--ease-out);
+}
+.db-wrap[hidden]{display:none}
+
+@media (min-width: 1100px){
+  html[data-ai-dock="open"] .db-wrap{
+    left:calc(50% + var(--rail) / 2 - var(--ai-dock-w) / 2);
+    width:min(720px,calc(100vw - var(--rail) - var(--ai-dock-w) - 32px));
+  }
+}
+
+@keyframes dbSlideIn{
+  from{opacity:0;transform:translate(-50%,-10px)}
+  to{opacity:1;transform:translate(-50%,0)}
+}
+@keyframes dbShrink{
+  from{transform:scaleX(1)}
+  to{transform:scaleX(0)}
+}
+
+.db-bar{
+  position:relative;
+  display:flex;align-items:center;gap:10px;
+  padding:9px 12px 11px 14px;
+  border-radius:var(--radius-md);
+  background:var(--surface-glass,var(--card));
+  backdrop-filter:var(--pop-blur);
+  border:var(--border-w) var(--border-style) color-mix(in srgb,var(--warn) 45%,var(--line));
+  box-shadow:var(--shadow-pop);
+  color:var(--fg);
+  overflow:hidden;
+}
+.db-bar::before{
+  content:'';position:absolute;left:0;top:0;bottom:0;width:3px;
+  background:var(--warn-solid);
+}
+.db-bar.is-protect{
+  border-color:color-mix(in srgb,var(--up) 48%,var(--line));
+}
+.db-bar.is-protect::before{
+  background:var(--up-solid);
+}
+
+.db-meta{
+  display:flex;align-items:center;gap:6px;flex:0 0 auto;
+}
+.db-icon{font-size:0.86rem;line-height:1}
+.db-badge{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:20px;padding:0 7px;border-radius:var(--radius-pill);
+  font-size:0.68rem;font-weight:700;line-height:1;white-space:nowrap;
+  background:var(--warn-bg);color:var(--warn-ink,var(--warn));
+  border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);
+}
+.db-badge.is-protect{
+  background:var(--up-bg);color:var(--up-ink,var(--up));
+  border-color:color-mix(in srgb,var(--up) 45%,transparent);
+}
+.db-time{
+  font-family:var(--font-mono);font-size:0.74rem;color:var(--dim);
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+
+.db-main{
+  flex:1 1 auto;min-width:0;
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  background:transparent;border:0;padding:0;text-align:left;
+  color:var(--fg-strong);font-family:var(--font-num);font-size:0.78rem;
+  cursor:pointer;
+}
+.db-chip{
+  display:inline-flex;align-items:center;gap:4px;white-space:nowrap;
+}
+.db-up{color:var(--up)}
+.db-down{color:var(--down)}
+.db-dim{color:var(--dim)}
+
+.db-ops{
+  display:flex;align-items:center;gap:4px;flex:0 0 auto;
+}
+.db-act,.db-icon-btn{
+  height:24px;border-radius:var(--radius-sm);cursor:pointer;
+  border:var(--border-w) var(--border-style) var(--line-soft);
+  background:var(--card2);color:var(--fg);font-family:var(--font-ui);font-size:0.7rem;
+  display:inline-flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;
+  transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press);
+}
+.db-act{padding:0 8px}
+.db-icon-btn{width:24px;padding:0;font-size:0.78rem;color:var(--dim)}
+.db-act:hover,.db-icon-btn:hover{border-color:var(--accent);color:var(--fg-strong);background:var(--accent-bg)}
+.db-act:active,.db-icon-btn:active{transform:scale(.95)}
+.db-act.is-primary{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--accent-on);font-weight:600}
+.db-act.is-primary:hover{background:var(--accent);border-color:var(--accent);color:var(--accent-on)}
+
+.db-prog{
+  position:absolute;left:0;right:0;bottom:0;height:2px;
+  background:color-mix(in srgb,var(--line) 45%,transparent);
+  pointer-events:none;
+}
+.db-prog-bar{
+  width:100%;height:100%;transform-origin:left center;
+  background:var(--warn-solid);
+  animation-name:dbShrink;animation-timing-function:linear;animation-fill-mode:forwards;
+}
+.db-bar.is-protect .db-prog-bar{background:var(--up-solid)}
+.db-wrap.is-paused .db-prog-bar{animation-play-state:paused}

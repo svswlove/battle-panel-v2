@@ -536,7 +536,19 @@ function build() {
 
 // ---------------------------------------------------------------- 开关
 
-const { isOpen, open, close, toggle } = createPanelVisibility(st, { build, render, fetchList });
+const NOTE_LOCK_MSG = '🔒 全景模拟模式下已锁定标注功能';
+function isSimReplay() {
+  return !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
+}
+const { isOpen, open: _open, close, toggle: _toggle } = createPanelVisibility(st, { build, render, fetchList });
+function open() {
+  if (isSimReplay()) { toast(NOTE_LOCK_MSG); return; }
+  return _open();
+}
+function toggle() {
+  if (!isOpen() && isSimReplay()) { toast(NOTE_LOCK_MSG); return; }
+  return _toggle();
+}
 const { onPanelClick, onPanelInput, onPanelKey } = createPanelEventHandlers(st, {
   close, render, renderList, submitStage, submitDelete, submitPurge, locate, fetchList, toast, actionsFor, stageOf,
 });
@@ -559,6 +571,11 @@ function init(options) {
     st.inited = true;
     st.drawer.addEventListener('input', onPanelInput);
     st.drawer.addEventListener('keydown', onPanelKey);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('panel:sim-clock-change', function () {
+        if (isSimReplay() && isOpen()) close();
+      });
+    }
   }
   return api;
 }

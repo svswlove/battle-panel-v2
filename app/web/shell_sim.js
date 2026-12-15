@@ -3,10 +3,12 @@
 import { createSimHotkeyController } from './shell_sim_hotkeys.js';
 
 export const SIM_SS_KEY = 'v2.sim.replaySession';
-export const DEFAULT_LOCKED_PLUGINS = ['concept', 'valuation', 'ops', 'event', 'daxiao'];
-export const AUTOPLAY_SPEEDS = [1, 2, 4];
-export const AUTOPLAY_CFG = { 1: { minutes: 1, delayMs: 1200 }, 2: { minutes: 1, delayMs: 600 }, 4: { minutes: 1, delayMs: 250 }, turbo: { minutes: 1, delayMs: 120, fast: true } };
+export const SIM_UNIVERSE_LS_KEY = 'v2.sim.activeUniverse';
+export const DEFAULT_LOCKED_PLUGINS = ['concept', 'valuation', 'ops', 'daxiao'];
+export const AUTOPLAY_SPEEDS = [0.5, 1, 2];
+export const AUTOPLAY_CFG = { 0.5: { minutes: 1, delayMs: 2400 }, 1: { minutes: 1, delayMs: 1200 }, 2: { minutes: 1, delayMs: 600 }, turbo: { minutes: 1, delayMs: 120, fast: true } };
 const HUD_ID = 'sim-chrono-hud', ALERT_POP_ID = 'sim-alert-toast', SEP_CLS = 'rail-sim-sep', LOCK_ICO_CLS = 'rail-lock-ico';
+const NOTE_LOCK_MSG = '🔒 全景模拟模式下已锁定标注功能';
 const TIER_LABELS = { full_fidelity: '满血20日', campaign_65d: '65日战役', dojo_2y: '2年道场' };
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 const HUD_MARKUP = '<div class="sim-hud-meta"><span class="sim-hud-badge">REPLAY</span><span class="sim-hud-turbo-ind" data-sim-field="turbo" hidden>⚡ TURBO</span>'
@@ -16,7 +18,7 @@ const HUD_MARKUP = '<div class="sim-hud-meta"><span class="sim-hud-badge">REPLAY
   + '<button type="button" class="sim-hud-btn" data-sim-target="14:30:00">14:30</button><button type="button" class="sim-hud-btn" data-sim-target="15:00:00">15:00</button>'
   + '<button type="button" class="sim-hud-btn is-anomaly" data-sim-act="jump_anomaly" title="跳转至下一次异动分钟">⚡异动</button>'
   + '<span class="sim-hud-playgrp"><button type="button" class="sim-hud-btn" data-sim-act="autoplay" aria-pressed="false" title="播放/暂停（短按 Space）">▶ 自动</button>'
-  + '<button type="button" class="sim-hud-btn is-speed" data-sim-act="speed" title="切换倍速（1x / 2x / 4x）">1x</button>'
+  + '<button type="button" class="sim-hud-btn is-speed" data-sim-act="speed" title="切换倍速（0.5x / 1x / 2x）">1x</button>'
   + '<button type="button" class="sim-hud-btn is-turbo" data-sim-act="turbo" aria-pressed="false" title="极速流逝 +1m/120ms（长按 Space）">⚡</button></span></div>'
   + '<div class="sim-hud-flow"><button type="button" class="sim-hud-btn is-reveal" data-sim-act="reveal">🔓 破壁揭晓</button><button type="button" class="sim-hud-btn is-next" data-sim-act="next_day" disabled>⏭ 下一日</button></div>'
   + '<div class="sim-hud-right"><button type="button" class="sim-hud-ledger" data-sim-act="open_sim" title="前往模拟道场查看战役账本">'
@@ -37,52 +39,33 @@ export function phaseMetaOf(asOfTime, reveal, overrideLabel) {
   const t = normalizeSimTime(asOfTime), cls = t >= '15:00:00' ? 'is-close' : (t < '09:30:00' ? 'is-pre' : 'is-live');
   return { cls, label: overrideLabel ? String(overrideLabel) : (t < '09:30:00' ? '盘前' : (t < '15:00:00' ? '盘中' : '已收盘')) };
 }
-
 const finiteOrNull = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 const fmtEquity = (v) => { const n = finiteOrNull(v); return n === null ? '—' : (Math.abs(n) >= 1e5 ? ((n / 1e4).toFixed(2) + '万') : n.toFixed(Math.abs(n) >= 100 ? 0 : 3)); };
 const fmtPct = (v) => { const n = finiteOrNull(v); return n === null ? '—' : ((n > 0 ? '+' : '') + n.toFixed(2) + '%'); };
 const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
 export function normalizeSimSession(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const s = (raw.session && typeof raw.session === 'object') ? Object.assign({}, raw, raw.session) : raw;
-  const sessionId = String(s.session_id || s.id || s.uid || '').trim();
-  const asOfDate = String(s.as_of_date || s.trade_date || s.date || '').replace(/\D/g, '').slice(0, 8);
+  const sessionId = String(s.session_id || s.id || s.uid || '').trim(), asOfDate = String(s.as_of_date || s.trade_date || s.date || '').replace(/\D/g, '').slice(0, 8);
   if (!sessionId && !asOfDate) return null;
-  const asOfTime = normalizeSimTime(s.as_of_time || s.sim_time || s.time || '09:30:00');
-  const reveal = Boolean(s.reveal || s.revealed || s.is_revealed);
-  const locked = Array.isArray(s.locked_plugins)
-    ? s.locked_plugins.map((x) => String(x || '').trim()).filter(Boolean) : DEFAULT_LOCKED_PLUGINS.slice();
+  const asOfTime = normalizeSimTime(s.as_of_time || s.sim_time || s.time || '09:30:00'), reveal = Boolean(s.reveal || s.revealed || s.is_revealed);
+  const locked = Array.isArray(s.locked_plugins) ? s.locked_plugins.map((x) => String(x || '').trim()).filter(Boolean) : DEFAULT_LOCKED_PLUGINS.slice();
   const acct = (s.account && typeof s.account === 'object') ? s.account : ((s.ledger && typeof s.ledger === 'object') ? s.ledger : s);
   const equity = finiteOrNull(acct.nav ?? acct.equity ?? acct.total_equity ?? acct.total_assets ?? s.nav ?? s.equity);
   const dayPnlPct = finiteOrNull(acct.day_pnl_pct ?? acct.daily_pnl_pct ?? acct.pnl_pct ?? acct.return_pct ?? s.day_pnl_pct ?? s.pnl_pct);
   let posCount = finiteOrNull(acct.position_count ?? acct.positions_count ?? s.position_count ?? s.positions_count);
-  if (posCount === null) {
-    const pos = acct.positions ?? s.positions;
-    posCount = Array.isArray(pos) ? pos.length : (pos && typeof pos === 'object' ? Object.keys(pos).length : 0);
-  }
-  const tierKey = String(s.window_tier || s.fidelity || s.tier || '').trim();
-  const tierLabel = String(s.window_label || s.tier_label || TIER_LABELS[tierKey] || '时光回放').trim();
+  if (posCount === null) { const pos = acct.positions ?? s.positions; posCount = Array.isArray(pos) ? pos.length : (pos && typeof pos === 'object' ? Object.keys(pos).length : 0); }
+  const tierKey = String(s.window_tier || s.fidelity || s.tier || '').trim(), tierLabel = String(s.window_label || s.tier_label || TIER_LABELS[tierKey] || '时光回放').trim();
   const phase = phaseMetaOf(asOfTime, reveal, s.phase_label);
   return Object.assign({}, s, {
-    session_id: sessionId, as_of_date: asOfDate, as_of_time: asOfTime, reveal, locked_plugins: locked,
-    tier_label: tierLabel, phase_label: phase.label, phase_cls: phase.cls,
-    can_next_day: s.can_next_day != null ? Boolean(s.can_next_day) : reveal,
-    ledger_equity: equity, ledger_day_pnl_pct: dayPnlPct, ledger_positions: Math.max(0, Math.round(posCount || 0)),
+    session_id: sessionId, as_of_date: asOfDate, as_of_time: asOfTime, reveal, locked_plugins: locked, tier_label: tierLabel, phase_label: phase.label, phase_cls: phase.cls,
+    can_next_day: s.can_next_day != null ? Boolean(s.can_next_day) : reveal, ledger_equity: equity, ledger_day_pnl_pct: dayPnlPct, ledger_positions: Math.max(0, Math.round(posCount || 0)),
   });
 }
-
 export function buildClockChangeDetail(nextSess, prevSess) {
   const cur = nextSess ? Object.assign({}, nextSess) : null, prev = prevSess ? Object.assign({}, prevSess) : null;
-  const curD = cur ? cur.as_of_date : '', prevD = prev ? prev.as_of_date : '';
-  const curT = cur ? cur.as_of_time : '', prevT = prev ? prev.as_of_time : '';
-  return {
-    session: cur, prev,
-    dateChanged: curD !== prevD || (!!cur !== !!prev) || ((cur ? cur.session_id : '') !== (prev ? prev.session_id : '')),
-    timeChanged: curT !== prevT || curD !== prevD || (!!cur !== !!prev),
-    revealChanged: (cur ? !!cur.reveal : false) !== (prev ? !!prev.reveal : false),
-    silent: true,
-  };
+  const curD = cur ? cur.as_of_date : '', prevD = prev ? prev.as_of_date : '', curT = cur ? cur.as_of_time : '', prevT = prev ? prev.as_of_time : '';
+  return { session: cur, prev, dateChanged: curD !== prevD || (!!cur !== !!prev) || ((cur ? cur.session_id : '') !== (prev ? prev.session_id : '')), timeChanged: curT !== prevT || curD !== prevD || (!!cur !== !!prev), revealChanged: (cur ? !!cur.reveal : false) !== (prev ? !!prev.reveal : false), silent: true };
 }
 
 function parseSameOriginPath(input, baseOrigin) {
@@ -134,12 +117,13 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   const win = cfgEnv.win !== undefined ? cfgEnv.win : (typeof window !== 'undefined' ? window : null);
   const doc = cfgEnv.doc !== undefined ? cfgEnv.doc : (typeof document !== 'undefined' ? document : null);
   const storage = cfgEnv.storage !== undefined ? cfgEnv.storage : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+  const ls = cfgEnv.localStorage !== undefined ? cfgEnv.localStorage : ((win && win.localStorage) ? win.localStorage : (typeof localStorage !== 'undefined' ? localStorage : null));
   const loc = cfgEnv.loc !== undefined ? cfgEnv.loc : (typeof location !== 'undefined' ? location : null);
   let simEnabled = false, session = null, activeUniverse = '', railModified = false, hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
-  let busy = false, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false, flushInflight = null;
+  let busy = false, hudLocking = false, lastHudH = 0, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false, flushInflight = null;
   let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null, autoTimer = null, playGen = 0, lastClockPromises = [];
   let origFetch = null, wrappedFetch = null, railClickBound = false, utilClickBound = false, dashSlotBound = false, dashSlotLoaded = false, hotkeyCtl = null, unregHudHotkeys = null;
-  const cacheClearers = new Set(), dashSlotHandlers = new Set();
+  const cacheClearers = new Set(), dashSlotHandlers = new Set(), noteLockEls = new Set();
   const getOrigin = () => ((loc && loc.origin && loc.origin !== 'null') ? loc.origin : 'http://localhost');
   const isReplay = () => simEnabled && !!session, getSession = () => (session ? Object.assign({}, session) : null), getActiveUniverse = () => activeUniverse;
   const isCardLocked = (cardKey) => !!(isReplay() && session && cardKey && (session.locked_plugins || DEFAULT_LOCKED_PLUGINS).includes(String(cardKey).split('::')[0]));
@@ -149,9 +133,10 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (val == null) { if (typeof st.removeProperty === 'function') st.removeProperty(prop); } else if (typeof st.setProperty === 'function') st.setProperty(prop, val);
   }
   function syncHudHeight() {
-    if (!isReplay() || !hudEl || hudEl.hidden) { setRootStyle('--sim-hud-h', null); return; }
+    if (!isReplay() || !hudEl || hudEl.hidden) { if (lastHudH) { lastHudH = 0; setRootStyle('--sim-hud-h', null); } return; }
     const r = typeof hudEl.getBoundingClientRect === 'function' ? hudEl.getBoundingClientRect() : null;
-    setRootStyle('--sim-hud-h', Math.ceil((r && r.height) || hudEl.offsetHeight || 42) + 'px');
+    const h = Math.ceil((r && r.height) || hudEl.offsetHeight || 42);
+    if (h !== lastHudH) { lastHudH = h; setRootStyle('--sim-hud-h', h + 'px'); }
   }
   function rawFetchCall(input, init) {
     const fn = cfgEnv.fetch || origFetch || (win && win.fetch);
@@ -161,6 +146,8 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   const postJson = (url, body) => rawFetchCall(url, { method: 'POST', headers: JSON_HEADERS, cache: 'no-store', body: JSON.stringify(body || {}) });
   const persistSession = (sess) => { if (!storage) return; try { if (sess) storage.setItem(SIM_SS_KEY, JSON.stringify(sess)); else storage.removeItem(SIM_SS_KEY); } catch (err) { /* 忽略 */ } };
   const readStoredSession = () => { if (!storage) return null; try { const raw = storage.getItem(SIM_SS_KEY); return raw ? normalizeSimSession(JSON.parse(raw)) : null; } catch (err) { return null; } };
+  const persistUniverse = (uid) => { if (!ls) return; try { const c = String(uid || '').trim(); if (c) ls.setItem(SIM_UNIVERSE_LS_KEY, c); else ls.removeItem(SIM_UNIVERSE_LS_KEY); } catch (err) { /* 忽略 */ } };
+  const readStoredUniverse = () => { if (!ls) return ''; try { return String(ls.getItem(SIM_UNIVERSE_LS_KEY) || '').trim(); } catch (err) { return ''; } };
   async function fetchActiveSession(sid) {
     const res = await rawFetchCall('/api/p/sim/replay/active' + (sid ? ('?session_id=' + encodeURIComponent(sid)) : ''), { headers: { Accept: 'application/json' }, cache: 'no-store' });
     if (!res || !res.ok) return null;
@@ -277,25 +264,48 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (btn && btn.dataset && btn.dataset.groupKeys) { const pids = String(btn.dataset.groupKeys).split(',').map((k) => k.trim().split('::')[0]).filter(Boolean); return pids.length > 0 && pids.every((pid) => lockedSet.has(pid)); }
     const pid = ((btn && btn.dataset && btn.dataset.cardKey) || '').split('::')[0]; return !!pid && lockedSet.has(pid);
   }
-  function applyBtnLockState(btn, shouldLock) {
-    const pid = ((btn && btn.dataset && btn.dataset.cardKey) || '').split('::')[0];
+  function applyBtnLockState(btn, shouldLock, noteHint) {
+    const pid = ((btn && btn.dataset && btn.dataset.cardKey) || '').split('::')[0], ds = btn && btn.dataset;
     if (shouldLock) {
-      if (!btn.dataset.simOrigTitle) btn.dataset.simOrigTitle = btn.title || '';
-      if (!btn.dataset.simOrigLabel) btn.dataset.simOrigLabel = btn.getAttribute('aria-label') || btn.title || '';
-      const hint = '🔒 ' + (btn.dataset.simOrigLabel || pid) + '（时光机防剧透已锁定）';
-      btn.classList.add('is-sim-locked'); btn.dataset.simLocked = '1'; btn.title = hint; btn.setAttribute('aria-label', hint);
-      if (typeof btn.querySelector === 'function' && typeof btn.appendChild === 'function' && !btn.querySelector('.' + LOCK_ICO_CLS)) { const ico = buildLockIcon(); if (ico) btn.appendChild(ico); }
+      if (ds) {
+        if (ds.simOrigTitle === undefined) ds.simOrigTitle = btn.title || '';
+        if (ds.simOrigLabel === undefined) ds.simOrigLabel = (typeof btn.getAttribute === 'function' ? btn.getAttribute('aria-label') : '') || btn.title || '';
+        if (noteHint && ds.simOrigAriaDis === undefined) ds.simOrigAriaDis = (typeof btn.getAttribute === 'function' && btn.getAttribute('aria-disabled') != null) ? String(btn.getAttribute('aria-disabled')) : '';
+        ds.simLocked = '1';
+      }
+      const hint = noteHint || ('🔒 ' + ((ds && ds.simOrigLabel) || pid) + '（时光机防剧透已锁定）');
+      if (btn.classList) btn.classList.add('is-sim-locked');
+      btn.title = hint; if (typeof btn.setAttribute === 'function') { btn.setAttribute('aria-label', hint); if (noteHint) btn.setAttribute('aria-disabled', 'true'); }
+      if ((!noteHint || (btn.classList && btn.classList.contains('rail-btn'))) && typeof btn.querySelector === 'function' && typeof btn.appendChild === 'function' && !btn.querySelector('.' + LOCK_ICO_CLS)) { const ico = buildLockIcon(); if (ico) btn.appendChild(ico); }
       return;
     }
-    btn.classList.remove('is-sim-locked');
+    if (btn.classList) btn.classList.remove('is-sim-locked');
     const ico = typeof btn.querySelector === 'function' ? btn.querySelector('.' + LOCK_ICO_CLS) : null; if (ico && typeof ico.remove === 'function') ico.remove();
-    if (!btn.dataset) return; delete btn.dataset.simLocked;
-    if (btn.dataset.simOrigTitle !== undefined) { btn.title = btn.dataset.simOrigTitle; delete btn.dataset.simOrigTitle; }
-    if (btn.dataset.simOrigLabel !== undefined) { btn.setAttribute('aria-label', btn.dataset.simOrigLabel); delete btn.dataset.simOrigLabel; }
+    if (!ds) return; delete ds.simLocked;
+    if (ds.simOrigTitle !== undefined) { btn.title = ds.simOrigTitle; delete ds.simOrigTitle; }
+    if (ds.simOrigLabel !== undefined && typeof btn.setAttribute === 'function') { btn.setAttribute('aria-label', ds.simOrigLabel); delete ds.simOrigLabel; }
+    if (ds.simOrigAriaDis !== undefined) { if (ds.simOrigAriaDis) btn.setAttribute('aria-disabled', ds.simOrigAriaDis); else if (typeof btn.removeAttribute === 'function') btn.removeAttribute('aria-disabled'); delete ds.simOrigAriaDis; }
+  }
+  function onNoteLockClick(ev) {
+    if (!isReplay()) return;
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault(); if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation(); if (ev && typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    notify(NOTE_LOCK_MSG);
+  }
+  function syncNoteLocks(active) {
+    if (!active && !noteLockEls.size) return;
+    if (!active) { Array.from(noteLockEls).forEach((b) => { if (typeof b.removeEventListener === 'function') b.removeEventListener('click', onNoteLockClick, true); applyBtnLockState(b, false); }); noteLockEls.clear(); return; }
+    if (win && win.__v2NotesPanel && typeof win.__v2NotesPanel.close === 'function') { try { win.__v2NotesPanel.close(); } catch (err) { /* 忽略 */ } }
+    if (win && win.__v2Note && typeof win.__v2Note.setMode === 'function') { try { win.__v2Note.setMode(false); } catch (err) { /* 忽略 */ } }
+    const out = new Set(), add = (n) => { if (n && typeof n === 'object') out.add(n); };
+    if (el) { add(el.railNotes); add(el.railNote); add(el.railNoteBtn); }
+    if (doc && typeof doc.getElementById === 'function') { add(doc.getElementById('rail-notes')); add(doc.getElementById('rail-note-btn')); }
+    if (doc && typeof doc.querySelectorAll === 'function') ['#rail-notes', '#rail-note-btn', '.un-fab'].forEach((s) => { try { Array.from(doc.querySelectorAll(s)).forEach(add); } catch (err) { /* 忽略 */ } });
+    out.forEach((b) => { applyBtnLockState(b, true, NOTE_LOCK_MSG); if (!noteLockEls.has(b) && typeof b.addEventListener === 'function') { b.addEventListener('click', onNoteLockClick, true); noteLockEls.add(b); } });
   }
   function syncRailLocks() {
+    const active = isReplay() && !!session; syncNoteLocks(active);
     const wrap = el && el.railTabs; if (!wrap || typeof wrap.querySelectorAll !== 'function') return;
-    const active = isReplay() && !!session, oldSep = typeof wrap.querySelector === 'function' ? wrap.querySelector('.' + SEP_CLS) : null;
+    const oldSep = typeof wrap.querySelector === 'function' ? wrap.querySelector('.' + SEP_CLS) : null;
     if (!active && !railModified && !oldSep) return;
     const lockedSet = new Set(active ? (session.locked_plugins || DEFAULT_LOCKED_PLUGINS) : []);
     const btns = Array.from(wrap.querySelectorAll('.rail-btn')), unlocked = [], locked = [];
@@ -359,32 +369,33 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
 
   function renderHud() {
     const active = isReplay() && session;
-    if (doc && doc.documentElement) { if (active) doc.documentElement.setAttribute('data-sim-mode', 'replay'); else doc.documentElement.removeAttribute('data-sim-mode'); }
-    if (!active) { if (hudEl) { hudEl.hidden = true; hudEl.classList.remove('is-turbo'); } setRootStyle('--sim-hud-h', null); return; }
+    if (doc && doc.documentElement) { if (active) { if (doc.documentElement.getAttribute('data-sim-mode') !== 'replay') doc.documentElement.setAttribute('data-sim-mode', 'replay'); } else doc.documentElement.removeAttribute('data-sim-mode'); }
+    if (!active) { if (hudEl) { hudEl.hidden = true; hudEl.classList.remove('is-turbo'); } lastHudH = 0; setRootStyle('--sim-hud-h', null); return; }
     const bar = ensureHud(); if (!bar) return;
-    bar.hidden = false; bar.classList.toggle('is-turbo', turboActive);
-    const q = (sel) => bar.querySelector(sel), setTxt = (sel, txt) => { const n = q(sel); if (n) n.textContent = txt; return n; };
-    const turboInd = q('[data-sim-field="turbo"]'); if (turboInd) turboInd.hidden = !turboActive;
+    if (bar.hidden) bar.hidden = false; bar.classList.toggle('is-turbo', turboActive);
+    const q = (sel) => bar.querySelector(sel), setTxt = (sel, txt) => { const n = q(sel); if (n && n.textContent !== txt) n.textContent = txt; return n; };
+    const setCls = (n, c) => { if (n && n.className !== c) n.className = c; }, setDis = (n, d) => { if (n && Boolean(n.disabled) !== Boolean(d)) n.disabled = Boolean(d); };
+    const turboInd = q('[data-sim-field="turbo"]'); if (turboInd && turboInd.hidden !== !turboActive) turboInd.hidden = !turboActive;
     setTxt('[data-sim-field="clock"]', formatSimDate(session.as_of_date) + ' ' + session.as_of_time.slice(0, 5));
-    const phaseEl = setTxt('[data-sim-field="phase"]', session.phase_label); if (phaseEl) phaseEl.className = 'sim-hud-phase ' + (session.phase_cls || '');
+    setCls(setTxt('[data-sim-field="phase"]', session.phase_label), 'sim-hud-phase ' + (session.phase_cls || ''));
     setTxt('[data-sim-field="tier"]', session.tier_label || '时光回放'); setTxt('[data-sim-field="equity"]', fmtEquity(session.ledger_equity));
-    const pnlEl = setTxt('[data-sim-field="pnl"]', fmtPct(session.ledger_day_pnl_pct));
-    if (pnlEl) pnlEl.className = 'sim-hud-kv' + (session.ledger_day_pnl_pct > 0 ? ' is-up' : (session.ledger_day_pnl_pct < 0 ? ' is-down' : ''));
+    setCls(setTxt('[data-sim-field="pnl"]', fmtPct(session.ledger_day_pnl_pct)), 'sim-hud-kv' + (session.ledger_day_pnl_pct > 0 ? ' is-up' : (session.ledger_day_pnl_pct < 0 ? ' is-down' : '')));
     setTxt('[data-sim-field="pos"]', String(session.ledger_positions || 0));
-    const closed = session.as_of_time >= '15:00:00', playing = autoPlaying || turboActive;
-    for (const b of bar.querySelectorAll('[data-sim-step],[data-sim-target],[data-sim-act="jump_anomaly"]')) b.disabled = busy || session.reveal || closed;
+    const closed = session.as_of_time >= '15:00:00', playing = autoPlaying || turboActive, lk = hudLocking;
+    for (const b of bar.querySelectorAll('[data-sim-step],[data-sim-target],[data-sim-act="jump_anomaly"]')) setDis(b, lk || session.reveal || closed);
     const autoBtn = q('[data-sim-act="autoplay"]'), spdBtn = q('[data-sim-act="speed"]'), turboBtn = q('[data-sim-act="turbo"]'), revBtn = q('[data-sim-act="reveal"]'), nextBtn = q('[data-sim-act="next_day"]');
-    if (autoBtn) { autoBtn.disabled = (busy && !playing) || session.reveal || closed; autoBtn.classList.toggle('is-playing', playing); autoBtn.setAttribute('aria-pressed', String(playing)); autoBtn.textContent = playing ? '⏸ 暂停' : '▶ 自动'; }
-    if (spdBtn) { spdBtn.disabled = busy && !autoPlaying; spdBtn.textContent = autoSpeed + 'x'; }
-    if (turboBtn) { turboBtn.disabled = session.reveal || closed; turboBtn.classList.toggle('is-active', turboActive); turboBtn.setAttribute('aria-pressed', String(turboActive)); }
-    if (revBtn) { revBtn.disabled = busy || session.reveal; revBtn.classList.toggle('is-ready', closed && !session.reveal); revBtn.classList.toggle('is-done', session.reveal); revBtn.textContent = session.reveal ? '🔓 已揭晓' : '🔓 破壁揭晓'; }
-    if (nextBtn) { nextBtn.disabled = busy || !session.can_next_day; nextBtn.title = session.can_next_day ? '推进至下一交易日 09:25' : '请先在 15:00 后破壁揭晓当日'; }
+    if (autoBtn) { setDis(autoBtn, (lk && !playing) || session.reveal || closed); autoBtn.classList.toggle('is-playing', playing); autoBtn.setAttribute('aria-pressed', String(playing)); const at = playing ? '⏸ 暂停' : '▶ 自动'; if (autoBtn.textContent !== at) autoBtn.textContent = at; }
+    if (spdBtn) { setDis(spdBtn, lk && !autoPlaying); const st = autoSpeed + 'x'; if (spdBtn.textContent !== st) spdBtn.textContent = st; }
+    if (turboBtn) { setDis(turboBtn, session.reveal || closed); turboBtn.classList.toggle('is-active', turboActive); turboBtn.setAttribute('aria-pressed', String(turboActive)); }
+    if (revBtn) { setDis(revBtn, lk || session.reveal); revBtn.classList.toggle('is-ready', closed && !session.reveal); revBtn.classList.toggle('is-done', session.reveal); const rt = session.reveal ? '🔓 已揭晓' : '🔓 破壁揭晓'; if (revBtn.textContent !== rt) revBtn.textContent = rt; }
+    if (nextBtn) { setDis(nextBtn, lk || !session.can_next_day); const nt = session.can_next_day ? '推进至下一交易日 09:25' : '请先在 15:00 后破壁揭晓当日'; if (nextBtn.title !== nt) nextBtn.title = nt; }
     syncHudHeight();
   }
 
   async function postSimReplay(endpoint, body) {
     if (!isReplay() || !session || busy) return null;
-    busy = true; renderHud();
+    const blocking = endpoint !== 'step';
+    busy = true; if (blocking) { hudLocking = true; renderHud(); }
     try {
       if (flushInflight) await flushInflight;
       if (!isReplay() || !session) return null;
@@ -403,7 +414,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
       return data;
     } catch (err) { notify('时光机通信异常：' + (err && err.message ? err.message : String(err))); return null; }
     finally {
-      busy = false; renderHud();
+      const wasLock = hudLocking; busy = false; hudLocking = false; if (wasLock) renderHud();
       if (pendingFlush && isReplay() && session) { pendingFlush = false; flushReplay(); }
       if (pendingPlayKick && pendingPlayKick === playGen && (autoPlaying || turboActive)) { const g = pendingPlayKick; pendingPlayKick = 0; scheduleNextAutoStep(g, 0); }
     }
@@ -413,8 +424,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   const reveal = (params) => postSimReplay('reveal', params).then((d) => { if (d && !d.notice && !d.message) notify('🔓 已破壁揭晓当日复盘与后市视角'); return d; });
   const nextDay = (params) => postSimReplay('next_day', params).then((d) => { if (d && !d.notice && !d.message && session) notify('⏭ 已推进至下一交易日 ' + formatSimDate(session.as_of_date)); return d; });
   function applySession(norm, opts) {
-    const prev = getSession();
-    session = norm; persistSession(session); bindRailClick(true); renderHud(); syncRailLocks();
+    const prev = getSession(); session = norm; persistSession(session); bindRailClick(true); renderHud(); syncRailLocks();
     if (!opts || !opts.silent) emitClockChange(getSession(), prev);
     return getSession();
   }
@@ -422,7 +432,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   const updateSession = (patch, opts) => (!simEnabled ? null : (!session ? enterReplay(patch, opts)
     : ((patch = normalizeSimSession((patch && typeof patch === 'object') ? Object.assign({}, session, patch.session || patch) : session)) ? applySession(patch, opts) : null)));
   function setActiveUniverse(uid) {
-    activeUniverse = simEnabled ? String(uid || '').trim() : '';
+    activeUniverse = simEnabled ? String(uid || '').trim() : ''; if (simEnabled) persistUniverse(activeUniverse);
     if (simEnabled && win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') win.dispatchEvent(new CustomEvent('panel:sim-universe-change', { detail: { universe: activeUniverse } }));
     return activeUniverse;
   }
@@ -430,10 +440,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (exiting) return;
     const prev = getSession(), wasReplay = !!prev, notifyBackend = !opts || opts.notifyBackend !== false;
     stopAutoplay({ flush: false }); hideAlertPopup();
-    if (simEnabled && notifyBackend && wasReplay) {
-      exiting = true;
-      try { await postJson('/api/p/sim/replay/stop', prev.session_id ? { session_id: prev.session_id } : {}); } catch (err) { /* 忽略 */ } finally { exiting = false; }
-    }
+    if (simEnabled && notifyBackend && wasReplay) { exiting = true; try { await postJson('/api/p/sim/replay/stop', prev.session_id ? { session_id: prev.session_id } : {}); } catch (err) { /* 忽略 */ } finally { exiting = false; } }
     session = null; persistSession(null); renderHud(); syncRailLocks();
     if (opts && opts.hardReload && loc && typeof loc.reload === 'function') { clearFrontendCaches(buildClockChangeDetail(null, prev)); loc.reload(); return; }
     if (wasReplay) { if (!opts || opts.silent !== true) notify('✓ 已退出时光机，恢复实盘模式'); emitClockChange(null, prev); }
@@ -448,8 +455,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   }
   function lazyLoadDashSlot() {
     dashSlotLoaded = true;
-    try { const p = cfgEnv.loadDashboardSlot ? cfgEnv.loadDashboardSlot() : import('/plugins/sim/frontend/dashboard_slot.js'); Promise.resolve(p).catch(() => { dashSlotLoaded = false; }); }
-    catch (err) { dashSlotLoaded = false; }
+    try { const p = cfgEnv.loadDashboardSlot ? cfgEnv.loadDashboardSlot() : import('/plugins/sim/frontend/dashboard_slot.js'); Promise.resolve(p).catch(() => { dashSlotLoaded = false; }); } catch (err) { dashSlotLoaded = false; }
   }
   function handleDashboardSlot(evOrDetail) {
     if (!simEnabled || !evOrDetail || typeof evOrDetail !== 'object') return;
@@ -459,20 +465,16 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (detail.action !== 'unmount' && !dashSlotHandlers.size) { if (!dashSlotLoaded) lazyLoadDashSlot(); return; }
     dashSlotHandlers.forEach((fn) => { try { fn(detail); } catch (err) { /* 忽略 */ } });
   }
-  function bindDashSlot(on) {
+  const bindDashSlot = (on) => {
     if (!doc) return;
     if (on && !dashSlotBound && typeof doc.addEventListener === 'function') { doc.addEventListener('panel:dashboard-slot', handleDashboardSlot); dashSlotBound = true; }
     else if (!on && dashSlotBound && typeof doc.removeEventListener === 'function') { doc.removeEventListener('panel:dashboard-slot', handleDashboardSlot); dashSlotBound = false; }
-  }
-  function registerDashboardSlot(fn) {
-    if (!simEnabled || typeof fn !== 'function') return () => {};
-    dashSlotHandlers.add(fn); if (lastDashSlot) { try { fn(lastDashSlot); } catch (err) { /* 忽略 */ } }
-    return () => { dashSlotHandlers.delete(fn); };
-  }
+  };
+  const registerDashboardSlot = (fn) => { if (!simEnabled || typeof fn !== 'function') return () => {}; dashSlotHandlers.add(fn); if (lastDashSlot) { try { fn(lastDashSlot); } catch (err) { /* 忽略 */ } } return () => { dashSlotHandlers.delete(fn); }; };
   function teardownBridge(clearDom) {
     stopAutoplay({ flush: false }); hideAlertPopup();
     if (unregHudHotkeys) { unregHudHotkeys(); unregHudHotkeys = null; } if (hotkeyCtl) { hotkeyCtl.destroy(); hotkeyCtl = null; }
-    uninstallFetchInterceptor(); bindRailClick(false); bindDashSlot(false); setRootStyle('--sim-hud-h', null);
+    uninstallFetchInterceptor(); bindRailClick(false); bindDashSlot(false); syncNoteLocks(false); setRootStyle('--sim-hud-h', null);
     if (hudRO) { hudRO.disconnect(); hudRO = null; }
     if (clearDom) {
       const slotEl = lastDashSlot && lastDashSlot.slotEl ? lastDashSlot.slotEl : null;
@@ -488,9 +490,10 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   }
   const listUniverses = (mode = 'live_paper') => (!simEnabled ? Promise.resolve([]) : rawFetchCall('/api/p/sim/universes?mode=' + encodeURIComponent(mode), { headers: { Accept: 'application/json' }, cache: 'no-store' }).then((r) => (r && r.ok ? r.json() : null)).then((d) => (Array.isArray(d && d.universes) ? d.universes : (Array.isArray(d) ? d : []))).catch(() => []));
   const createUniverse = (body) => (!simEnabled ? Promise.reject(new Error('多账本插件未启用')) : postJson('/api/p/sim/universes', Object.assign({ mode: 'live_paper', set_active: false }, body || {})).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error((d && (d.detail || d.error)) || ('HTTP ' + r.status)); return (d && d.universe) || d; }));
+  const deleteUniverse = (uid) => { const t = String(uid || '').trim(); return (!simEnabled || !t) ? Promise.reject(new Error(simEnabled ? '缺少实验舱 ID' : '多账本插件未启用')) : postJson('/api/p/sim/universe/' + encodeURIComponent(t) + '/delete', {}).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error((d && (d.detail || d.error)) || ('HTTP ' + r.status)); if (activeUniverse === t) setActiveUniverse(''); return d; }); };
   const publicApi = {
     enterReplay, updateSession, exitReplay, isReplay, getSession, isCardLocked, step, jumpAnomaly, flush: flushReplay,
-    reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse, listUniverses, createUniverse,
+    reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse, listUniverses, createUniverse, deleteUniverse,
     registerDashboardSlot, getDashboardSlot: () => lastDashSlot,
     registerHotkeyHandler: (p, h) => (hotkeyCtl ? hotkeyCtl.registerHandler(p, h) : () => {}),
     unregisterHotkeyHandler: (h) => { if (hotkeyCtl) hotkeyCtl.unregisterHandler(h); },
@@ -498,7 +501,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   };
   async function syncPluginEnabled(plugins) {
     if (!isSimPluginEnabled(plugins)) { simEnabled = false; activeUniverse = ''; session = null; persistSession(null); teardownBridge(true); syncRailLocks(); return false; }
-    simEnabled = true; installFetchInterceptor(); installHotkeys(); bindRailClick(true); bindDashSlot(true);
+    simEnabled = true; installFetchInterceptor(); if (!activeUniverse) activeUniverse = readStoredUniverse(); installHotkeys(); bindRailClick(true); bindDashSlot(true);
     if (win) win.__v2SimShell = publicApi;
     if (session) { renderHud(); syncRailLocks(); return true; }
     const cached = readStoredSession(); if (!cached) return true;

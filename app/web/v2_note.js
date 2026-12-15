@@ -219,8 +219,17 @@ async function submit() {
 
 // ---------------------------------------------------------------- pin（本页已有标注）
 
+const NOTE_LOCK_MSG = '🔒 全景模拟模式下已锁定标注功能';
+function isSimReplay() {
+  return !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
+}
+function notifyLocked() {
+  try { document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text: NOTE_LOCK_MSG } })); } catch (err) { /* 忽略 */ }
+}
+
 function renderPins() {
   clearPins();
+  if (isSimReplay()) { setBadge(st, 0); return; }
   ensureDom(st);
   let seq = 0;
   let lost = 0;
@@ -292,6 +301,7 @@ async function refreshNotes() {
 
 function setMode(next) {
   const on = !!next;
+  if (on && isSimReplay()) { notifyLocked(); return; }
   if (st.on === on) { paintButton(st); return; }
   st.on = on;
   ensureDom(st);
@@ -381,6 +391,15 @@ function bindEvents() {
   window.addEventListener('resize', function () {
     applyFabPos(st.fabBtn);      // 窗口变小后按钮不能跑出视口
     repaint();
+  });
+  window.addEventListener('panel:sim-clock-change', function () {
+    if (isSimReplay()) {
+      if (st.on) setMode(false);
+      clearPins();
+      setBadge(st, 0);
+    } else {
+      renderPins();
+    }
   });
 }
 

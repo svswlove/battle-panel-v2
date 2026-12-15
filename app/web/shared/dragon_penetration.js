@@ -31,6 +31,17 @@ import {
   renderMatrixOverviewCard,
   pickLiveEtfForIndex,
 } from './dragon_penetration_matrix.js';
+import {
+  SURGE_THRESH_OPTIONS,
+  readIntraSettings,
+  writeIntraSettings,
+  buildIntradayTimeline,
+  buildIntradayChart,
+  formatIntradayReadout,
+  renderIntradayAlertBanner,
+  renderIntradayMatrixOverview,
+  renderIntradayEtfTable,
+} from './dragon_penetration_intraday.js';
 
 export { injectDragonPenetrationCss };
 
@@ -111,13 +122,21 @@ export function createDragonPenetration(host, opts = {}) {
     loaded: false,
     loadSeq: 0,
     mode,
+    trackMode: mode === 'intraday' ? 'live' : 'history',
     viewMode: readViewMode(),
     reviewDate: opts.reviewDate || '',
     data: null,
     error: '',
+    intraData: null,
+    intraLoaded: false,
+    intraLoading: false,
+    intraError: '',
+    intraSeq: 0,
+    intraSettings: readIntraSettings(),
+    dismissedBannerKey: '',
     order: [],
     activeId: '000300.SH',
-    rangeId: '3y',
+    rangeId: '1y',
     caliberByIdx: Object.create(null),
     showShOverlay: false,
     palette: {},
@@ -188,6 +207,13 @@ export function createDragonPenetration(host, opts = {}) {
       + '</div>';
   };
 
+  const ctxAttrsForIndex = (idxObj, fallbackId) => {
+    const code = (idxObj && idxObj.index_code) || (fallbackId === 'all_a' ? '880008.SH' : fallbackId) || '';
+    const name = (idxObj && (idxObj.short_name || idxObj.name)) || code;
+    if (!code) return '';
+    return ' data-ctx="stock" data-code="' + esc(code) + '" data-name="' + esc(name) + '"';
+  };
+
   const renderTopStrip = (order, indices) => {
     return '<div class="dp-idx-strip" role="tablist" aria-label="龙队穿透指数切换">'
       + order.map((id) => {
@@ -198,6 +224,7 @@ export function createDragonPenetration(host, opts = {}) {
         const chgCls = signCls(lt.chg_1d_pp);
         return '<button type="button" class="dp-idx-pill" role="tab"'
           + ' data-dp-idx="' + esc(id) + '"'
+          + ctxAttrsForIndex(it, id)
           + ' aria-selected="' + (selected ? 'true' : 'false') + '">'
           + '<div class="dp-idx-hd">'
           + '<span class="dp-idx-name">' + esc(it.short_name || it.name || id) + '</span>'
@@ -209,6 +236,16 @@ export function createDragonPenetration(host, opts = {}) {
           + '</div>'
           + '</button>';
       }).join('')
+      + '</div>';
+  };
+
+  const renderTrackToggle = () => {
+    const isLive = st.trackMode === 'live';
+    return '<div class="dp-seg dp-seg-mode" role="group" aria-label="追踪与历史模式切换">'
+      + '<button type="button" class="dp-btn' + (isLive ? ' is-active' : '') + '"'
+      + ' data-dp-track="live" aria-pressed="' + (isLive ? 'true' : 'false') + '">⚡ 盘中追踪</button>'
+      + '<button type="button" class="dp-btn' + (!isLive ? ' is-active' : '') + '"'
+      + ' data-dp-track="history" aria-pressed="' + (!isLive ? 'true' : 'false') + '">📈 历史穿透</button>'
       + '</div>';
   };
 
@@ -269,6 +306,7 @@ export function createDragonPenetration(host, opts = {}) {
 
     return '<div class="dp-toolbar">'
       + '<div class="dp-tb-group">'
+      + renderTrackToggle()
       + viewToggle
       + '<span class="dp-tb-lbl">区间</span>'
       + '<div class="dp-seg">' + rangeBtns + '</div>'
@@ -388,7 +426,7 @@ export function createDragonPenetration(host, opts = {}) {
       });
       builtContexts.push(built.ctx);
       const readoutHtml = formatMatrixReadout(idxObj, null, null, isGradeC, 'main');
-      return '<div class="dp-mcard' + (selected ? ' is-selected' : '') + '" data-dp-mcard="' + esc(id) + '">'
+      return '<div class="dp-mcard' + (selected ? ' is-selected' : '') + '" data-dp-mcard="' + esc(id) + '"' + ctxAttrsForIndex(idxObj, id) + '>'
         + '<div class="dp-mcard-hd" data-dp-select-idx="' + esc(id) + '" title="点击联动下方跟踪ETF明细">'
         + '<span class="dp-mcard-title">'
         + '<span class="dp-mcard-name">' + esc(idxObj.short_name || idxObj.name || id) + '</span>'
@@ -477,7 +515,7 @@ export function createDragonPenetration(host, opts = {}) {
       : '';
 
     const html = '<div class="dp-card">'
-      + '<div class="dp-card-hd">'
+      + '<div class="dp-card-hd"' + ctxAttrsForIndex(idxObj, idxId) + '>'
       + '<span class="dp-card-title">' + esc((idxObj && idxObj.name) || idxId) + ' · 穿透率与指数走势</span>'
       + '<div class="dp-legend">' + legItems.join('') + '</div>'
       + '</div>'
@@ -529,7 +567,7 @@ export function createDragonPenetration(host, opts = {}) {
       ? etfs.map((e) => {
         const code = e.code || '';
         const name = e.name || code;
-        return '<tr>'
+        return '<tr data-ctx="stock" data-code="' + esc(code) + '" data-name="' + esc(name) + '">'
           + '<td><span class="dp-klink" data-open-kline="' + esc(code) + '" data-open-name="' + esc(name) + '">'
           + esc(name) + '</span>'
           + '<span class="dp-code dp-klink" data-open-kline="' + esc(code) + '" data-open-name="' + esc(name) + '">'
@@ -694,8 +732,236 @@ export function createDragonPenetration(host, opts = {}) {
     });
   };
 
+  const renderIntradayTopStrip = (order, indices) => {
+    return '<div class="dp-idx-strip" role="tablist" aria-label="盘中龙队追踪指数切换">'
+      + order.map((id) => {
+        const it = indices[id];
+        if (!it) return '';
+        const sm = it.summary || {};
+        const selected = id === st.activeId;
+        const pCls = signCls(sm.idx_pct);
+        return '<button type="button" class="dp-idx-pill" role="tab"'
+          + ' data-dp-idx="' + esc(id) + '"'
+          + ctxAttrsForIndex(it, id)
+          + ' aria-selected="' + (selected ? 'true' : 'false') + '">'
+          + '<div class="dp-idx-hd">'
+          + '<span class="dp-idx-name">' + esc(it.short_name || it.name || id) + '</span>'
+          + '<span class="dp-grade dp-grade-a">' + esc(String(it.etf_count || 0)) + '只ETF</span>'
+          + '</div>'
+          + '<div class="dp-idx-val">'
+          + '<span class="dp-idx-pen">' + esc(fmtYi(sm.amt_yi, 1)) + '</span>'
+          + '<span class="dp-idx-chg ' + pCls + '">' + esc(pct(sm.idx_pct, 2)) + '</span>'
+          + '</div>'
+          + '</button>';
+      }).join('')
+      + '</div>';
+  };
+
+  const renderIntradayToolbar = (meta) => {
+    const isMatrix = st.viewMode === 'matrix';
+    const set = st.intraSettings;
+    const viewToggle = '<div class="dp-seg dp-seg-view" role="group" aria-label="视图模式切换">'
+      + '<button type="button" class="dp-btn' + (isMatrix ? ' is-active' : '') + '"'
+      + ' data-dp-view="matrix" aria-pressed="' + (isMatrix ? 'true' : 'false') + '">⊞ 多指数矩阵</button>'
+      + '<button type="button" class="dp-btn' + (!isMatrix ? ' is-active' : '') + '"'
+      + ' data-dp-view="single" aria-pressed="' + (!isMatrix ? 'true' : 'false') + '">◰ 单图精研</button>'
+      + '</div>';
+
+    const granBtns = ['1m', '5m'].map((g) => {
+      const act = set.granularity === g;
+      return '<button type="button" class="dp-btn dp-intra-set-btn' + (act ? ' is-active' : '') + '"'
+        + ' data-dp-intra-gran="' + g + '" aria-pressed="' + (act ? 'true' : 'false') + '">'
+        + (g === '1m' ? '1分' : '5分') + '</button>';
+    }).join('');
+
+    const threshBtns = SURGE_THRESH_OPTIONS.map((th) => {
+      const act = Number(set.surgeThresh) === th;
+      return '<button type="button" class="dp-btn dp-intra-set-btn' + (act ? ' is-active' : '') + '"'
+        + ' data-dp-intra-thresh="' + String(th) + '" aria-pressed="' + (act ? 'true' : 'false') + '">'
+        + th.toFixed(1) + 'x</button>';
+    }).join('');
+
+    const toggleSpecs = [
+      ['showPremium', '溢价差(bp)'],
+      ['showBaseline', '5日基线'],
+      ['showCumRatio', '累计量比'],
+      ['showBanner', '异动横幅'],
+    ];
+    const toggleBtns = toggleSpecs.map(([k, lbl]) => {
+      const act = Boolean(set[k]);
+      return '<button type="button" class="dp-btn dp-btn-outline dp-intra-set-btn' + (act ? ' is-active' : '') + '"'
+        + ' data-dp-intra-toggle="' + k + '" aria-pressed="' + (act ? 'true' : 'false') + '">'
+        + esc(lbl) + '</button>';
+    }).join('');
+
+    const dtStr = (meta && meta.date) || '—';
+    const asof = (meta && meta.asof) || '—';
+    const stateTag = (meta && meta.sim_replay)
+      ? '<span class="dp-meta-tag">回放 ' + esc(asof) + '</span>'
+      : ((meta && meta.is_live)
+        ? '<span class="dp-meta-tag"><span class="dp-intra-live-dot"></span>实盘 ' + esc(asof) + '</span>'
+        : '<span class="dp-meta-tag">定格 ' + esc(asof) + '</span>');
+    const baseTag = (meta && meta.baseline_source === '5d_same_min') ? '5日同分基线' : '20日U型基线';
+
+    return '<div class="dp-toolbar" data-dp-intra-toolbar="1">'
+      + '<div class="dp-tb-group">'
+      + renderTrackToggle()
+      + viewToggle
+      + '<span class="dp-tb-lbl">粒度</span><div class="dp-seg">' + granBtns + '</div>'
+      + '<span class="dp-tb-lbl">放量</span><div class="dp-seg">' + threshBtns + '</div>'
+      + '<span class="dp-tb-lbl">叠图</span>' + toggleBtns
+      + '</div>'
+      + '<div class="dp-tb-group">'
+      + '<span class="dp-meta-note">'
+      + '<span class="dp-meta-tag">' + esc(dtStr) + '</span>'
+      + stateTag
+      + '<span>' + esc(baseTag) + '</span>'
+      + '</span>'
+      + '<button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">刷新</button>'
+      + '</div>'
+      + '</div>';
+  };
+
+  const renderIntradayMatrixSection = (order, indices, times, quadrants, meta, timeline) => {
+    const builtContexts = [];
+    const set = st.intraSettings;
+
+    const renderCard = (id) => {
+      const idxObj = indices[id];
+      if (!idxObj) return '';
+      const selected = id === st.activeId;
+      const built = buildIntradayChart({
+        idxId: id,
+        idxObj,
+        times,
+        settings: set,
+        compact: true,
+      });
+      builtContexts.push(built.ctx);
+      const readoutHtml = formatIntradayReadout(idxObj, null, set);
+      return '<div class="dp-mcard' + (selected ? ' is-selected' : '') + '" data-dp-mcard="' + esc(id) + '"' + ctxAttrsForIndex(idxObj, id) + '>'
+        + '<div class="dp-mcard-hd" data-dp-select-idx="' + esc(id) + '" title="点击切换下方汇金核心ETF成交明细">'
+        + '<span class="dp-mcard-title">'
+        + '<span class="dp-mcard-name">' + esc(idxObj.short_name || idxObj.name || id) + '</span>'
+        + '<span class="dp-grade dp-grade-a">' + esc(String(idxObj.etf_count || 0)) + '只</span>'
+        + '</span>'
+        + '<button type="button" class="dp-mcard-drill" data-dp-drill="' + esc(id) + '" title="进入盘中单图精研">精研 ↗</button>'
+        + '</div>'
+        + '<div class="dp-mcard-readout" data-dp-select-idx="' + esc(id) + '" data-dp-mreadout="' + esc(id) + '">'
+        + readoutHtml
+        + '</div>'
+        + built.svgHtml
+        + '</div>';
+    };
+
+    const overviewHtml = renderIntradayMatrixOverview(quadrants, timeline, meta, set);
+    const hasAllA = order.includes('all_a') && Boolean(indices.all_a);
+    let gridInner = '';
+    if (hasAllA) {
+      order.filter((id) => id !== 'all_a').forEach((id) => { gridInner += renderCard(id); });
+      gridInner += renderCard('all_a') + overviewHtml;
+    } else {
+      order.forEach((id) => { gridInner += renderCard(id); });
+      gridInner += overviewHtml;
+    }
+    return {
+      html: '<div class="dp-matrix-grid" data-dp-matrix="1" data-dp-intra-matrix="1">' + gridInner + '</div>',
+      contexts: builtContexts,
+    };
+  };
+
+  const renderIntradaySingleSection = (idxId, idxObj, times) => {
+    const set = st.intraSettings;
+    const built = buildIntradayChart({
+      idxId,
+      idxObj,
+      times,
+      settings: set,
+      compact: false,
+    });
+    const legItems = [
+      '<span class="dp-leg-item"><span class="dp-leg-dot" style="background:var(--up)"></span>突击护盘/放量柱</span>',
+      '<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--warn)"></span>' + esc((idxObj && idxObj.short_name) || '指数') + '分时涨跌(右轴)</span>',
+    ];
+    if (set.showPremium) {
+      legItems.push('<span class="dp-leg-item"><span class="dp-leg-line" style="background:var(--accent)"></span>ETF−指数溢价差(bp,左轴)</span>');
+    }
+    if (set.showBaseline) {
+      legItems.push('<span class="dp-leg-item"><span class="dp-leg-dashed"></span>5日同分均额基线</span>');
+    }
+    const html = '<div class="dp-card">'
+      + '<div class="dp-card-hd"' + ctxAttrsForIndex(idxObj, idxId) + '>'
+      + '<span class="dp-card-title">' + esc((idxObj && idxObj.name) || idxId) + ' · 盘中宽基 ETF 放量脉冲与溢价追踪</span>'
+      + '<div class="dp-legend">' + legItems.join('') + '</div>'
+      + '</div>'
+      + built.svgHtml
+      + '</div>';
+    return { html, contexts: [built.ctx] };
+  };
+
+  const renderIntradayMode = () => {
+    if (!st.alive || !st.root) return;
+    if (st.intraError) {
+      st.chartRefs = [];
+      st.root.innerHTML = renderIntradayToolbar(null)
+        + '<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据读取失败</div>'
+        + '<div class="dp-empty-desc">' + esc(st.intraError) + '</div>'
+        + '<div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重新加载</button></div></div>';
+      return;
+    }
+    if (!st.intraData || st.intraData.available === false) {
+      st.chartRefs = [];
+      const msg = (st.intraData && st.intraData.reason) || '盘中宽基 ETF 分钟线暂不可用，可点击「历史穿透」查看 3 年官方份额走势。';
+      st.root.innerHTML = renderIntradayToolbar(st.intraData && st.intraData.meta)
+        + '<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据暂不可用</div>'
+        + '<div class="dp-empty-desc">' + esc(msg) + '</div>'
+        + '<div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重试</button>'
+        + ' <button type="button" class="dp-btn dp-btn-outline" data-dp-track="history">切至历史穿透</button></div></div>';
+      return;
+    }
+    const indices = st.intraData.indices || {};
+    const order = (Array.isArray(st.intraData.order) && st.intraData.order.length ? st.intraData.order : DEFAULT_ORDER)
+      .filter((id) => Boolean(indices[id]));
+    if (!order.length) {
+      st.chartRefs = [];
+      st.root.innerHTML = renderIntradayToolbar(st.intraData.meta)
+        + '<div class="dp-empty"><div class="dp-empty-title">盘中追踪数据为空</div></div>';
+      return;
+    }
+    st.order = order;
+    if (!indices[st.activeId]) {
+      st.activeId = indices['000300.SH'] ? '000300.SH' : order[0];
+    }
+    const idxObj = indices[st.activeId];
+    const times = st.intraData.times || [];
+    const timeline = buildIntradayTimeline(indices, order, times, st.intraSettings);
+    const bannerHtml = renderIntradayAlertBanner(timeline, st.intraData.meta, st.intraSettings, st.dismissedBannerKey);
+
+    if (st.viewMode === 'matrix') {
+      const mat = renderIntradayMatrixSection(order, indices, times, st.intraData.quadrants, st.intraData.meta, timeline);
+      st.root.innerHTML = renderIntradayTopStrip(order, indices)
+        + renderIntradayToolbar(st.intraData.meta)
+        + bannerHtml
+        + mat.html
+        + renderIntradayEtfTable(idxObj, st.intraData.meta);
+      cacheChartRefs(mat.contexts);
+    } else {
+      const single = renderIntradaySingleSection(st.activeId, idxObj, times);
+      st.root.innerHTML = renderIntradayTopStrip(order, indices)
+        + renderIntradayToolbar(st.intraData.meta)
+        + bannerHtml
+        + single.html
+        + renderIntradayEtfTable(idxObj, st.intraData.meta);
+      cacheChartRefs(single.contexts);
+    }
+  };
+
   const render = () => {
     if (!st.alive || !st.root) return;
+    if (st.trackMode === 'live') {
+      renderIntradayMode();
+      return;
+    }
     if (st.error) {
       renderFallback('龙队穿透数据读取失败', st.error + '。请确认后端已构建并重试。');
       return;
@@ -758,10 +1024,15 @@ export function createDragonPenetration(host, opts = {}) {
     const { ctx } = ref;
     const svgX = ((clientX - rect.left) / rect.width) * ctx.W;
     const frac = Math.max(0, Math.min(1, (svgX - ctx.PAD_L) / Math.max(ctx.plotW, 1)));
+    const plotPxW = (ctx.plotW / ctx.W) * rect.width;
+    if (ctx.isIntraday) {
+      const n = (ctx.slots && ctx.slots.length) || 0;
+      const li = n <= 1 ? 0 : Math.min(n - 1, Math.max(0, Math.floor(frac * n)));
+      return { frac, li, gi: li, rect, plotPxW };
+    }
     const n = ctx.dates.length;
     const li = n <= 1 ? 0 : Math.round(frac * (n - 1));
     const gi = ctx.zoomStart + li;
-    const plotPxW = (ctx.plotW / ctx.W) * rect.width;
     return { frac, li, gi, rect, plotPxW };
   };
 
@@ -769,6 +1040,73 @@ export function createDragonPenetration(host, opts = {}) {
   const syncCrosshair = (gi) => {
     if (!st.chartRefs.length || gi == null) return;
     st.hoverGi = gi;
+
+    if (st.trackMode === 'live') {
+      const slotIdx = gi;
+      st.chartRefs.forEach((ref) => {
+        const { ctx } = ref;
+        if (!ctx || !ctx.isIntraday || !ctx.slots || slotIdx < 0 || slotIdx >= ctx.slots.length) return;
+        const x = ctx.xAt(slotIdx);
+        const xStr = x.toFixed(1);
+        const bk = ctx.buckets ? ctx.buckets[slotIdx] : null;
+
+        if (ref.cross) {
+          ref.cross.setAttribute('x1', xStr);
+          ref.cross.setAttribute('x2', xStr);
+          ref.cross.removeAttribute('hidden');
+        }
+        if (ref.dotR) {
+          if (bk && bk.i !== null && Number.isFinite(bk.i)) {
+            ref.dotR.setAttribute('cx', xStr);
+            ref.dotR.setAttribute('cy', ctx.yIdx(bk.i).toFixed(1));
+            ref.dotR.removeAttribute('hidden');
+          } else {
+            ref.dotR.setAttribute('hidden', '');
+          }
+        }
+        if (ref.dotL) {
+          if (ctx.showPremium && bk && bk.p !== null && Number.isFinite(bk.p)) {
+            ref.dotL.setAttribute('cx', xStr);
+            ref.dotL.setAttribute('cy', ctx.yPrem(bk.p).toFixed(1));
+            ref.dotL.removeAttribute('hidden');
+          } else {
+            ref.dotL.setAttribute('hidden', '');
+          }
+        }
+        if (ref.readoutEl) {
+          ref.readoutEl.innerHTML = formatIntradayReadout(ctx.idxObj, bk, st.intraSettings);
+        }
+        if (ref.tipEl) {
+          if (!bk) {
+            ref.tipEl.hidden = true;
+          } else {
+            const rows = [
+              '<div class="dp-tip-row"><span class="dp-tip-k">ETF成交</span><span class="dp-tip-v">' + esc(fmtYi(bk.a, 2)) + '</span></div>',
+              '<div class="dp-tip-row"><span class="dp-tip-k">基线均额</span><span class="dp-tip-v">' + esc(fmtYi(bk.b, 2)) + '</span></div>',
+              '<div class="dp-tip-row"><span class="dp-tip-k">时段量比</span><span class="dp-tip-v">' + esc(bk.ratio.toFixed(2) + 'x') + '</span></div>',
+              '<div class="dp-tip-row"><span class="dp-tip-k">指数涨跌</span><span class="dp-tip-v">' + esc(pct(bk.i, 2)) + '</span></div>',
+            ];
+            if (bk.p !== null) {
+              rows.push('<div class="dp-tip-row"><span class="dp-tip-k">相对溢价</span><span class="dp-tip-v">' + esc((bk.p > 0 ? '+' : '') + bk.p.toFixed(1) + 'bp') + '</span></div>');
+            }
+            const tag = bk.isSurge ? (bk.tag || '突击放量') : (st.intraSettings.granularity === '1m' ? '1分钟' : '5分钟');
+            ref.tipEl.innerHTML = '<div class="dp-tip-dt"><span class="dp-tip-date">' + esc(bk.t)
+              + '</span><span class="dp-meta-tag">' + esc(tag) + '</span></div>' + rows.join('');
+            ref.tipEl.hidden = false;
+            const leftPct = (x / ctx.W) * 100;
+            if (leftPct > 62) {
+              ref.tipEl.style.left = 'auto';
+              ref.tipEl.style.right = (100 - leftPct + 2).toFixed(1) + '%';
+            } else {
+              ref.tipEl.style.right = 'auto';
+              ref.tipEl.style.left = (leftPct + 2).toFixed(1) + '%';
+            }
+          }
+        }
+      });
+      return;
+    }
+
     const hoverDate = st.masterDates[gi] || '';
     const li = gi - st.zoomStart;
 
@@ -854,7 +1192,11 @@ export function createDragonPenetration(host, opts = {}) {
       if (ref.dotR) ref.dotR.setAttribute('hidden', '');
       if (ref.tipEl) ref.tipEl.hidden = true;
       if (ref.readoutEl) {
-        ref.readoutEl.innerHTML = formatMatrixReadout(ref.ctx.idxObj, null, null, ref.ctx.isGradeC, ref.ctx.caliber);
+        if (ref.ctx && ref.ctx.isIntraday) {
+          ref.readoutEl.innerHTML = formatIntradayReadout(ref.ctx.idxObj, null, st.intraSettings);
+        } else {
+          ref.readoutEl.innerHTML = formatMatrixReadout(ref.ctx.idxObj, null, null, ref.ctx.isGradeC, ref.ctx.caliber);
+        }
       }
     });
   };
@@ -967,9 +1309,11 @@ export function createDragonPenetration(host, opts = {}) {
     if (!silent) emitToast('↺ 已恢复默认视角');
   };
 
-  const load = async (force = false) => {
+  const loadHistory = async (force = false, opts = {}) => {
     if (!st.alive) return;
-    if (!force && st.loaded && st.data) {
+    const bypassLocal = Boolean(force || (opts && opts.bypassLocal));
+    const silent = Boolean(opts && opts.silent);
+    if (!bypassLocal && st.loaded && st.data) {
       render();
       return;
     }
@@ -981,8 +1325,8 @@ export function createDragonPenetration(host, opts = {}) {
     const seq = ++st.loadSeq;
     st.loading = true;
     st.error = '';
-    if (!st.loaded && st.root) {
-      st.root.innerHTML = '<div class="dp-card dp-dim">正在加载龙队多指数穿透率…</div>';
+    if (!silent && !st.loaded && st.root && st.trackMode === 'history') {
+      st.root.innerHTML = '<div class="dp-card dp-dim">正在加载龙队多指数历史穿透率…</div>';
     }
     try {
       const q = st.reviewDate ? ('?date=' + encodeURIComponent(String(st.reviewDate).replace(/-/g, ''))) : '';
@@ -1005,14 +1349,60 @@ export function createDragonPenetration(host, opts = {}) {
         checkCustomZoomFlag();
       }
       if (st.pan || st.brush) return;
-      render();
+      if (st.trackMode === 'history') render();
     } catch (e) {
       if (!st.alive || seq !== st.loadSeq) return;
       st.error = errText(e);
-      render();
+      if (st.trackMode === 'history') render();
     } finally {
       if (seq === st.loadSeq) st.loading = false;
     }
+  };
+
+  const loadIntraday = async (force = false, opts = {}) => {
+    if (!st.alive) return;
+    const bypassLocal = Boolean(force || (opts && opts.bypassLocal));
+    const silent = Boolean(opts && opts.silent);
+    if (!bypassLocal && st.intraLoaded && st.intraData) {
+      render();
+      return;
+    }
+    if (!api || typeof api.get !== 'function') {
+      st.intraError = '缺少 api 客户端';
+      render();
+      return;
+    }
+    const seq = ++st.intraSeq;
+    st.intraLoading = true;
+    st.intraError = '';
+    if (!silent && !st.intraLoaded && st.root && st.trackMode === 'live') {
+      st.root.innerHTML = '<div class="dp-card dp-dim">正在加载盘中宽基 ETF 放量脉冲与分时追踪…</div>';
+    }
+    try {
+      const params = [];
+      if (st.reviewDate) params.push('date=' + encodeURIComponent(String(st.reviewDate).replace(/-/g, '')));
+      if (force) params.push('force=1');
+      const q = params.length ? ('?' + params.join('&')) : '';
+      const res = await api.get('/api/p/intraday/penetration-intraday' + q);
+      if (!st.alive || seq !== st.intraSeq) return;
+      st.intraData = res;
+      st.intraLoaded = true;
+      if (st.pan || st.brush) return;
+      if (st.trackMode === 'live') render();
+    } catch (e) {
+      if (!st.alive || seq !== st.intraSeq) return;
+      st.intraError = errText(e);
+      if (st.trackMode === 'live') render();
+    } finally {
+      if (seq === st.intraSeq) st.intraLoading = false;
+    }
+  };
+
+  const load = async (force = false) => {
+    if (st.trackMode === 'live') {
+      return loadIntraday(force);
+    }
+    return loadHistory(force);
   };
 
   const bindEvents = () => {
@@ -1025,6 +1415,95 @@ export function createDragonPenetration(host, opts = {}) {
     st.root.addEventListener('click', async (ev) => {
       const t = ev.target;
       if (!t || !t.closest) return;
+
+      // Top track mode toggle (盘中追踪 / 历史穿透)
+      const trackBtn = t.closest('[data-dp-track]');
+      if (trackBtn) {
+        const nextTrack = trackBtn.getAttribute('data-dp-track') === 'live' ? 'live' : 'history';
+        if (nextTrack !== st.trackMode) {
+          st.trackMode = nextTrack;
+          clearCrosshair();
+          await load(false);
+        }
+        return;
+      }
+
+      const emitIntraSettings = () => {
+        try {
+          if (win && typeof CustomEvent === 'function') {
+            win.dispatchEvent(new CustomEvent('panel:dp-settings-change', { detail: st.intraSettings }));
+          }
+        } catch (e) { /* ignore */ }
+      };
+
+      // Intraday granularity toggle (1m / 5m)
+      const granBtn = t.closest('[data-dp-intra-gran]');
+      if (granBtn) {
+        const g = granBtn.getAttribute('data-dp-intra-gran') === '1m' ? '1m' : '5m';
+        if (g !== st.intraSettings.granularity) {
+          st.intraSettings = writeIntraSettings({ ...st.intraSettings, granularity: g });
+          emitIntraSettings();
+          render();
+        }
+        return;
+      }
+
+      // Intraday surge threshold toggle
+      const thBtn = t.closest('[data-dp-intra-thresh]');
+      if (thBtn) {
+        const th = Number(thBtn.getAttribute('data-dp-intra-thresh'));
+        if (Number.isFinite(th) && th !== st.intraSettings.surgeThresh) {
+          st.intraSettings = writeIntraSettings({ ...st.intraSettings, surgeThresh: th });
+          emitIntraSettings();
+          render();
+        }
+        return;
+      }
+
+      // Intraday overlay toggles (showPremium / showBaseline / showCumRatio / showBanner)
+      const togBtn = t.closest('[data-dp-intra-toggle]');
+      if (togBtn) {
+        const k = togBtn.getAttribute('data-dp-intra-toggle');
+        if (k && Object.prototype.hasOwnProperty.call(st.intraSettings, k)) {
+          st.intraSettings = writeIntraSettings({ ...st.intraSettings, [k]: !st.intraSettings[k] });
+          emitIntraSettings();
+          render();
+        }
+        return;
+      }
+
+      // Intraday alert banner jump -> select index & lock all 7 charts crosshair to surge slot
+      const jumpBtn = t.closest('[data-dp-banner-jump]');
+      if (jumpBtn) {
+        const slotIdx = Number(jumpBtn.getAttribute('data-dp-banner-jump'));
+        const jumpIdx = jumpBtn.getAttribute('data-dp-banner-idx');
+        const curIndices = st.intraData && st.intraData.indices;
+        if (jumpIdx && curIndices && curIndices[jumpIdx] && jumpIdx !== st.activeId) {
+          st.activeId = jumpIdx;
+          st.root.querySelectorAll('[data-dp-idx]').forEach((el) => {
+            el.setAttribute('aria-selected', el.getAttribute('data-dp-idx') === jumpIdx ? 'true' : 'false');
+          });
+          st.root.querySelectorAll('[data-dp-mcard]').forEach((el) => {
+            el.classList.toggle('is-selected', el.getAttribute('data-dp-mcard') === jumpIdx);
+          });
+          const bottomEl = st.root.querySelector('[data-dp-bottom]');
+          if (bottomEl) {
+            bottomEl.outerHTML = renderIntradayEtfTable(curIndices[jumpIdx], st.intraData.meta);
+          }
+        }
+        if (Number.isFinite(slotIdx)) {
+          syncCrosshair(slotIdx);
+        }
+        return;
+      }
+
+      // Intraday alert banner dismiss for current wave
+      const disBtn = t.closest('[data-dp-banner-dismiss]');
+      if (disBtn) {
+        st.dismissedBannerKey = disBtn.getAttribute('data-dp-banner-dismiss') || '';
+        render();
+        return;
+      }
 
       // 精研 ↗ button on matrix card (switch to single while keeping zoom window!)
       const drillBtn = t.closest('[data-dp-drill]');
@@ -1043,7 +1522,10 @@ export function createDragonPenetration(host, opts = {}) {
       const selIdx = t.closest('[data-dp-select-idx]');
       if (selIdx) {
         const nextId = selIdx.getAttribute('data-dp-select-idx');
-        if (nextId && nextId !== st.activeId && st.data && st.data.indices && st.data.indices[nextId]) {
+        const curIndices = st.trackMode === 'live'
+          ? (st.intraData && st.intraData.indices)
+          : (st.data && st.data.indices);
+        if (nextId && nextId !== st.activeId && curIndices && curIndices[nextId]) {
           st.activeId = nextId;
           st.root.querySelectorAll('[data-dp-idx]').forEach((el) => {
             el.setAttribute('aria-selected', el.getAttribute('data-dp-idx') === nextId ? 'true' : 'false');
@@ -1053,7 +1535,9 @@ export function createDragonPenetration(host, opts = {}) {
           });
           const bottomEl = st.root.querySelector('[data-dp-bottom]');
           if (bottomEl) {
-            bottomEl.outerHTML = renderBottom(st.data.indices[nextId], st.data.meta, st.data.sentinel);
+            bottomEl.outerHTML = st.trackMode === 'live'
+              ? renderIntradayEtfTable(curIndices[nextId], st.intraData.meta)
+              : renderBottom(curIndices[nextId], st.data.meta, st.data.sentinel);
           }
         }
         return;
@@ -1146,23 +1630,26 @@ export function createDragonPenetration(host, opts = {}) {
     st.root.addEventListener('mouseleave', onLeave, sig);
 
     // ② 不拦截鼠标滚轮（避免滚动页面时误触缩放；缩放改由右键方向拖选完成）
-    // ③ Double-click reset view
+    // ③ Double-click reset view (historical mode only)
     st.root.addEventListener('dblclick', (ev) => {
+      if (st.trackMode === 'live') return;
       const t = ev.target;
       if (!t || !t.closest || !t.closest('.dp-svg-wrap')) return;
       resetZoom(false);
     }, sig);
 
-    // ④ Context menu suppression strictly inside .dp-svg-wrap (preserves ETF table right-click!)
+    // ④ Context menu suppression strictly inside historical .dp-svg-wrap (intraday mode & headers/tables preserve shell_ctxmenu!)
     st.root.addEventListener('contextmenu', (ev) => {
+      if (st.trackMode !== 'history') return;
       const t = ev.target;
       if (!t || !t.closest || !t.closest('.dp-svg-wrap')) return;
       ev.preventDefault();
       ev.stopPropagation();
     }, sig);
 
-    // ③ Left-click pan & ④ Right-click directional drag zoom (left→right zoom in, right→left zoom out)
+    // ③ Left-click pan & ④ Right-click directional drag zoom (historical mode only)
     st.root.addEventListener('pointerdown', (ev) => {
+      if (st.trackMode === 'live') return;
       const t = ev.target;
       const wrap = t && t.closest ? t.closest('.dp-svg-wrap') : null;
       if (!wrap || st.masterDates.length <= 1) return;
@@ -1295,7 +1782,7 @@ export function createDragonPenetration(host, opts = {}) {
   st.offTheme = subscribeTheme((_detail, pal) => {
     if (!st.alive) return;
     st.palette = pal || readThemePalette(doc);
-    if (st.loaded) render();
+    if (st.loaded || st.intraLoaded) render();
   });
 
   return {
@@ -1304,11 +1791,45 @@ export function createDragonPenetration(host, opts = {}) {
       const next = String(dateStr || '').trim();
       if (next === st.reviewDate) return Promise.resolve();
       st.reviewDate = next;
+      st.loaded = false;
+      st.intraLoaded = false;
       st.zoomInited = false;
       return load(true);
     },
     refresh() {
       return load(true);
+    },
+    async focusIntraday(idxId, slotIdx) {
+      if (!st.alive) return;
+      st.trackMode = 'live';
+      if (idxId) st.activeId = idxId;
+      await loadIntraday(false);
+      if (!st.alive || st.trackMode !== 'live') return;
+      if (idxId && st.intraData && st.intraData.indices && st.intraData.indices[idxId]) {
+        st.activeId = idxId;
+        render();
+      }
+      if (Number.isFinite(Number(slotIdx))) {
+        syncCrosshair(Number(slotIdx));
+      }
+    },
+    syncSimClock(ev = {}) {
+      const dateChanged = Boolean(ev && ev.dateChanged);
+      const revealChanged = Boolean(ev && ev.revealChanged);
+      if (dateChanged || revealChanged) {
+        if (dateChanged) st.zoomInited = false;
+        if (st.trackMode === 'live') {
+          st.loaded = false;
+          return loadIntraday(false, { bypassLocal: true, silent: true });
+        }
+        st.intraLoaded = false;
+        return loadHistory(false, { bypassLocal: true, silent: true });
+      }
+      if (st.trackMode === 'live') {
+        return loadIntraday(false, { bypassLocal: true, silent: true });
+      }
+      st.intraLoaded = false;
+      return Promise.resolve();
     },
     destroy() {
       st.alive = false;

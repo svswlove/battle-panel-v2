@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 import {
   SIM_SS_KEY,
+  SIM_UNIVERSE_LS_KEY,
   DEFAULT_LOCKED_PLUGINS,
+  AUTOPLAY_SPEEDS,
   AUTOPLAY_CFG,
   isSimPluginEnabled,
   shouldInterceptSimUrl,
@@ -480,14 +482,14 @@ test('hotkeys state machine: Space short press play/pause, Space >=280ms Turbo &
   assert.deepEqual(log.pop(), ['hud:exitTurbo', { playing: true, speed: 2 }]);
   assert.deepEqual(hudState, { playing: true, speed: 2 });
 
-  // 3) Long Space while paused -> blur restores { playing: false, speed: 4 }
-  hudState = { playing: false, speed: 4 };
+  // 3) Long Space while paused -> blur restores { playing: false, speed: 0.5 }
+  hudState = { playing: false, speed: 0.5 };
   env.doc._emit('keydown', mkKey(' '));
   fireAllTimers();
   assert.equal(ctl.getPhase(), 'TURBO');
   env.win._emit('blur', {});
   assert.equal(ctl.getPhase(), 'IDLE');
-  assert.deepEqual(log.pop(), ['hud:exitTurbo', { playing: false, speed: 4 }]);
+  assert.deepEqual(log.pop(), ['hud:exitTurbo', { playing: false, speed: 0.5 }]);
 
   // 4) Long Space -> visibilitychange(hidden) restores state
   env.doc._emit('keydown', mkKey(' '));
@@ -861,7 +863,7 @@ test('createSimFetchWrapper preserves Request headers and respects live fast-pat
   assert.equal(seen[1].init, undefined);
 });
 
-test('shell_sim.js and shell_sim_hotkeys.js obey line budgets, 1m config, 5-item lock list, and zero-raw-color rules', () => {
+test('shell_sim.js and shell_sim_hotkeys.js obey line budgets, 1m config, 4-item lock list, and zero-raw-color rules', () => {
   const simSrc = readFileSync(join(APP_DIR, 'web', 'shell_sim.js'), 'utf-8');
   const hkSrc = readFileSync(join(APP_DIR, 'web', 'shell_sim_hotkeys.js'), 'utf-8');
   assert.ok(simSrc.split(/\r?\n/).length <= 520, `shell_sim.js 行数超 520: ${simSrc.split(/\r?\n/).length}`);
@@ -871,13 +873,17 @@ test('shell_sim.js and shell_sim_hotkeys.js obey line budgets, 1m config, 5-item
     assert.equal(/\b(?:rgba?|hsla?)\(\s*\d/.test(src), false, `${name} 禁止裸 rgb/rgba/hsl`);
     assert.equal(src.includes('::-webkit-scrollbar'), false, `${name} 禁止私写 ::-webkit-scrollbar`);
   }
-  assert.deepEqual(DEFAULT_LOCKED_PLUGINS, ['concept', 'valuation', 'ops', 'event', 'daxiao']);
+  assert.deepEqual(DEFAULT_LOCKED_PLUGINS, ['concept', 'valuation', 'ops', 'daxiao']);
+  assert.deepEqual(AUTOPLAY_SPEEDS, [0.5, 1, 2]);
+  assert.equal(AUTOPLAY_CFG[0.5].minutes, 1);
+  assert.equal(AUTOPLAY_CFG[0.5].delayMs, 2400);
   assert.equal(AUTOPLAY_CFG[1].minutes, 1);
   assert.equal(AUTOPLAY_CFG[1].delayMs, 1200);
   assert.equal(AUTOPLAY_CFG[2].delayMs, 600);
-  assert.equal(AUTOPLAY_CFG[4].delayMs, 250);
+  assert.equal(AUTOPLAY_CFG[4], undefined);
   assert.equal(AUTOPLAY_CFG.turbo.delayMs, 120);
   assert.equal(AUTOPLAY_CFG.turbo.fast, true);
+  assert.match(simSrc, /切换倍速（0\.5x \/ 1x \/ 2x）/);
 
   const dSame = buildClockChangeDetail(
     { session_id: 's1', as_of_date: '20261203', as_of_time: '09:31:00', reveal: false },
@@ -1055,4 +1061,110 @@ test('composite data-group-keys locks only when all plugins locked, and railUtil
     'dashboard::dashboard.main',
   ]);
   assert.deepEqual(railUtilTabs.children.map((ch) => ch.dataset.cardKey), ['alert::alert.main', 'ops::ops.main']);
+});
+
+test('activeUniverse persists in localStorage across refresh and deleteUniverse clears it', async () => {
+  const ls = makeStorage();
+  const seenCalls = [];
+  const fetchImpl = async (url, init) => {
+    seenCalls.push({ url: String(url), method: (init && init.method) || 'GET', headers: init && init.headers });
+    return {
+      ok: true,
+      status: 200,
+      async json() { return { ok: true, archived: true }; },
+      async text() { return JSON.stringify({ ok: true, archived: true }); },
+    };
+  };
+
+  // First session: user selects universe u_exp
+  const env1 = makeMockEnv({ fetchImpl });
+  const b1 = createSimShellBridge({ env: { win: env1.win, doc: env1.doc, storage: env1.storage, localStorage: ls, loc: env1.loc } });
+  await b1.syncPluginEnabled([{ id: 'sim', enabled: true }]);
+  b1.setActiveUniverse('u_exp');
+  assert.equal(ls.getItem(SIM_UNIVERSE_LS_KEY), 'u_exp');
+  b1.destroy();
+
+  // Simulated page reload: new bridge restores u_exp synchronously before first /api/ledger request
+  const env2 = makeMockEnv({ fetchImpl });
+  const b2 = createSimShellBridge({ env: { win: env2.win, doc: env2.doc, storage: env2.storage, localStorage: ls, loc: env2.loc } });
+  await b2.syncPluginEnabled([{ id: 'sim', enabled: true }]);
+  assert.equal(b2.getActiveUniverse(), 'u_exp');
+
+  await env2.win.fetch('/api/ledger?mode=paper');
+  const ledgerCall = seenCalls.find((c) => c.url.includes('/api/ledger'));
+  assert.ok(ledgerCall && ledgerCall.headers);
+  assert.equal(new Headers(ledgerCall.headers).get('X-Sim-Universe'), 'u_exp');
+
+  // deleteUniverse posts to /delete and clears activeUniverse + localStorage
+  await b2.deleteUniverse('u_exp');
+  assert.ok(seenCalls.some((c) => c.url === '/api/p/sim/universe/u_exp/delete' && c.method === 'POST'));
+  assert.equal(b2.getActiveUniverse(), '');
+  assert.equal(ls.getItem(SIM_UNIVERSE_LS_KEY), null);
+  b2.destroy();
+});
+
+test('replay locks #rail-notes, #rail-note-btn and .un-fab, closes active notes UI, blocks clicks with toast, and restores cleanly on exit or disable', async () => {
+  const env = makeMockEnv({ fetchImpl: async () => new Response('{"ok":true}', { status: 200 }), withDom: true });
+  const railNotes = makeMockNode('button', { id: 'rail-notes', className: 'rail-btn', title: '标注清单', attrs: { 'aria-label': '标注清单' } });
+  const railNoteBtn = makeMockNode('button', { id: 'rail-note-btn', className: 'rail-btn', title: '标注模式', attrs: { 'aria-label': '标注模式' } });
+  const fabBtn = makeMockNode('button', { className: 'un-fab', title: '悬浮标注', attrs: { 'aria-label': '悬浮标注' } });
+  env.doc.body.appendChild(railNotes);
+  env.doc.body.appendChild(railNoteBtn);
+  env.doc.body.appendChild(fabBtn);
+
+  let panelClosed = 0;
+  let noteModeArgs = [];
+  env.win.__v2NotesPanel = { close: () => { panelClosed += 1; } };
+  env.win.__v2Note = { setMode: (v) => { noteModeArgs.push(v); } };
+  const toasts = [];
+  const bridge = createSimShellBridge({
+    el: { railNotes },
+    state: {},
+    toast: (m) => toasts.push(m),
+    env,
+  });
+
+  await bridge.syncPluginEnabled([{ id: 'sim', enabled: true }]);
+  bridge.enterReplay({ session_id: 's_note', as_of_date: '20261203', as_of_time: '10:00:00' });
+
+  assert.equal(panelClosed >= 1, true, '进入回放应自动关闭标注清单');
+  assert.deepEqual(noteModeArgs.slice(-1), [false], '进入回放应自动退出标注模式');
+  for (const btn of [railNotes, railNoteBtn, fabBtn]) {
+    assert.equal(btn.classList.contains('is-sim-locked'), true);
+    assert.equal(btn.getAttribute('aria-disabled'), 'true');
+  }
+  assert.equal(railNotes.querySelector('.rail-lock-ico')?.textContent, '🔒');
+  assert.equal(railNoteBtn.querySelector('.rail-lock-ico')?.textContent, '🔒');
+
+  // Capture-phase click interception blocks #rail-notes & toasts lock message
+  let prevented = false, stopped = false, immStopped = false;
+  railNotes._emit('click', {
+    target: railNotes,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+    stopImmediatePropagation: () => { immStopped = true; },
+  }, true);
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(immStopped, true);
+  assert.ok(toasts.includes('🔒 全景模拟模式下已锁定标注功能'));
+
+  // Exit replay -> 100% clean restore, zero DOM residue
+  await bridge.exitReplay({ notifyBackend: false });
+  for (const btn of [railNotes, railNoteBtn, fabBtn]) {
+    assert.equal(btn.classList.contains('is-sim-locked'), false);
+    assert.equal(btn.getAttribute('aria-disabled'), null);
+    assert.equal(btn.querySelector('.rail-lock-ico'), null);
+    assert.equal(btn._listeners.get('click:1')?.length || 0, 0);
+  }
+  assert.equal(railNotes.title, '标注清单');
+  assert.equal(railNotes.getAttribute('aria-label'), '标注清单');
+
+  // Re-enter replay then disable sim -> also cleanly restored
+  bridge.enterReplay({ session_id: 's_note2', as_of_date: '20261203', as_of_time: '10:05:00' });
+  assert.equal(railNotes.classList.contains('is-sim-locked'), true);
+  await bridge.syncPluginEnabled([{ id: 'sim', enabled: false }]);
+  assert.equal(railNotes.classList.contains('is-sim-locked'), false);
+  assert.equal(railNotes.getAttribute('aria-disabled'), null);
+  assert.equal(railNotes.querySelector('.rail-lock-ico'), null);
 });

@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="/static/shared/quad_celestial.css" />
 <link rel="stylesheet" href="/static/shell.css" />
 <link rel="stylesheet" href="/static/shell_ai_drawer.css" />
+<link rel="stylesheet" href="/static/shell_news_banner.css" />
+<link rel="stylesheet" href="/static/shell_dragon_banner.css" />
 <link rel="stylesheet" href="/static/themes/base_craft.css" />
 <!-- 首屏同步防闪烁：仅只读解析用户持久化主题/字号/动效及外部包派生色缓存，绝不覆写 localStorage。 -->
 <script>
@@ -175,6 +177,29 @@
       <div class="seg" id="hover-seg">
         <button type="button" data-hover="on">开</button><button type="button" data-hover="off">关</button>
       </div>
+    </div>
+    <div class="sec" id="sec-global-alert">
+      <details class="dr-fold" id="global-alert-fold">
+        <summary class="dr-fold-sum">
+          <span class="dr-fold-t">全局提示设置</span>
+          <span class="ai-pill" id="ga-status-pill">默认静默</span>
+          <span class="dr-fold-chev" aria-hidden="true">▾</span>
+        </summary>
+        <div class="ga-cfg">
+          <div class="ga-cfg-row">
+            <div class="ga-cfg-txt"><b>仅限浏览器在前台时弹出</b><small>切走标签或最小化时不弹窗、不响铃，切回不补弹旧条（全站提示通用）</small></div>
+            <button type="button" class="ga-tog" id="ga-fg-btn" aria-pressed="false">关</button>
+          </div>
+          <div class="ga-cfg-row">
+            <div class="ga-cfg-txt"><b>提示音</b><small>高优先级双音 / 常规轻提示（开启即试听并解锁音频）</small></div>
+            <button type="button" class="ga-tog" id="ga-sound-btn" aria-pressed="false">关</button>
+          </div>
+          <div class="ga-cfg-row">
+            <div class="ga-cfg-txt"><b>浏览器桌面通知</b><small id="ga-desk-hint">后台切去其他软件时系统弹窗提醒</small></div>
+            <button type="button" class="ga-tog" id="ga-desk-btn" aria-pressed="false">关</button>
+          </div>
+        </div>
+      </details>
     </div>
     <div class="sec" id="sec-ai-settings">
       <details class="dr-fold" id="ai-settings-fold">

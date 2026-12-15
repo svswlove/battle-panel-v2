@@ -308,7 +308,7 @@ def test_shell_css_tokens_exist() -> None:
     tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", _read(THEMES_CSS)))
     local = {"--rail", "--sim-hud-h", "--z-rail", "--z-shield", "--z-scrim", "--z-drawer", "--z-search",
              "--z-ai-drawer", "--ai-dock-w",
-             "--z-sim-hud", "--z-toast", "--z-hover-card", "--z-fx-burst",
+             "--z-sim-hud", "--z-news-banner", "--z-toast", "--z-hover-card", "--z-fx-burst",
              "--z-note", "--z-note-pop", "--z-note-fab",
              "--fx-fast", "--fx-base", "--fx-slow",
              "--ease-out", "--ease-standard", "--ease-press"}
