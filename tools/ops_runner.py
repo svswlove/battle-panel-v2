@@ -112,6 +112,17 @@ def _standalone_manual_scripts() -> dict[str, dict[str, Any]]:
             "timeout_s": 120,
             "must_exist": str(ROOT / "tools" / "market_temp" / "refresh_thermometer_snapshots.py"),
         },
+        "perfect_chart_refresh": {
+            "python": sys.executable,
+            "args": [
+                str(ROOT / "tools" / "perfect_chart_engine.py"),
+                "--data-dir", str(paths.DATA_DIR),
+                "--out-dir", str(paths.OUT_DIR / "perfect_chart"),
+            ],
+            "cwd": str(ROOT),
+            "timeout_s": 180,
+            "must_exist": str(ROOT / "tools" / "perfect_chart_engine.py"),
+        },
     }
 
 
@@ -586,6 +597,17 @@ def check_script(name: str) -> tuple[list[str], str, int]:
             "--slot", slot_id,
         ]
         return cmd, str(ROOT), 240
+    if key == "perfect_chart_refresh":
+        pc_py = ROOT / "tools" / "perfect_chart_engine.py"
+        if not pc_py.is_file():
+            raise OpsRunError("脚本不存在：%s" % pc_py)
+        cmd = [
+            sys.executable,
+            str(pc_py),
+            "--data-dir", str(paths.DATA_DIR),
+            "--out-dir", str(paths.OUT_DIR / "perfect_chart"),
+        ]
+        return cmd, str(ROOT), 180
     if _is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file():
         scripts = _standalone_manual_scripts()
     else:

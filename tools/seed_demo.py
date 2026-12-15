@@ -861,6 +861,53 @@ def write_full_demo_extras(
         "meta": {"asof": date, "generated_at": asof, "caliber": "DEMO 演示打分（非私盘实盘公式）", "demo": True, "total": len(score_rows)},
         "rows": score_rows,
     })
+    pc_demo_specs = [
+        ("B1", 89.2, "S", "白线缩量回踩B1", ["B1", "BRICK"], ["B1×砖型图共振"], 0.61, 11.4, 7.2, "", ""),
+        ("B2", 83.6, "A", "标准放量确认B2", ["B2"], ["B1→B2确认链"], 1.88, 46.5, 14.8, dates[-2] if len(dates) >= 2 else date, ""),
+        ("BRICK", 86.1, "S", "横盘起跳砖", ["BRICK"], [], 1.35, 38.0, 12.1, "", ""),
+    ]
+    pc_demo_rows = []
+    for idx_i, st in enumerate(sample_stocks[:3]):
+        b_st, b_sc, b_gr, proto, act_s, res_t, rv1, kj, brk, cb1, ab2 = pc_demo_specs[idx_i]
+        rec_i = recs[idx_i] if idx_i < len(recs) else {"pct": 1.2}
+        rulers_d = {}
+        for s_k in ("B1", "B2", "B3", "BRICK", "NEEDLE"):
+            is_a = s_k in act_s
+            sc_k = b_sc if s_k == b_st else (85.2 if is_a else (0.0 if s_k == "B3" else 22.0))
+            gr_k = "S" if sc_k >= 85 else ("A" if sc_k >= 75 else "D")
+            rulers_d[s_k] = {
+                "active": is_a,
+                "score": sc_k,
+                "grade": gr_k,
+                "sub_prototype": proto if s_k == b_st else ("横盘起跳砖" if s_k == "BRICK" else s_k),
+                "twins_top3": [{"code6": st["ticker"], "name": st["name"], "anchor_date": date, "sub_prototype": proto, "sim": 0.91}] if is_a else [],
+            }
+        pc_demo_rows.append({
+            "code6": st["ticker"], "ts_code": f"{st['ticker']}.SH", "name": st["name"], "asof": date,
+            "close": round(18.5 + idx_i * 6.2, 2), "pct_chg": round(float(rec_i.get("pct", 1.2)), 2),
+            "r_vol_1d": rv1, "kdj_j": kj, "brick": brk, "float_mv_yi": round(120.0 + idx_i * 65.0, 1),
+            "cap_tier": "中盘(80-300亿)", "best_strategy": b_st, "best_score": b_sc, "best_grade": b_gr,
+            "active_strategies": act_s, "resonance_tags": res_t,
+            "confirmed_b1_date": cb1, "anchor_b2_date": ab2,
+            "brick_sub_style": "横盘起跳砖" if "BRICK" in act_s else "", "dirty_flags": [],
+            "dims_5d": {"趋势双线": 86.0, "N型关键位": 84.0, "逐日量能呼吸": 90.0, "K线干净度": 87.0, "无出货瑕疵": 100.0},
+            "rulers": rulers_d,
+        })
+    _jwrite(data_dir / "panel_v2" / "perfect_chart" / "latest.json", {
+        "meta": {
+            "version": "pc_v5_demo", "trained_on_gpu": "DEMO", "generated_at": asof, "asof": date,
+            "elapsed_sec": 0.1, "universe_scored": len(pc_demo_rows), "demo": True,
+            "volume_anchor": "V[t]/V[t-1] (zero MA5_VOL)",
+            "strategies": ["B1", "B2", "B3", "BRICK", "NEEDLE"],
+            "strategy_counts": {
+                "B1": {"S": 1, "A": 0, "active": 1}, "B2": {"S": 0, "A": 1, "active": 1},
+                "B3": {"S": 0, "A": 0, "active": 0}, "BRICK": {"S": 2, "A": 0, "active": 2},
+                "NEEDLE": {"S": 0, "A": 0, "active": 0},
+            },
+            "resonance_candidates": 2,
+        },
+        "rows": pc_demo_rows,
+    })
     _jwrite(data_dir / "panel_v2" / "daxiao" / "daxiao_latest.json", {
         "schema": 1, "run_date": date, "generated_at": asof, "demo": True, "note": DEMO_TAG,
         "branch1": {"as_of": date, "rows": [], "summary": {"note": DEMO_TAG}},

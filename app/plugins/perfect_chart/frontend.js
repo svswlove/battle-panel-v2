@@ -62,6 +62,13 @@ const CSS = `
 .pc-dn{color:var(--down)}
 .pc-mut{color:var(--dim)}
 .pc-empty{padding:24px;text-align:center;color:var(--dim)}
+.pc-empty-box{display:flex;flex-direction:column;align-items:center;gap:10px;padding:28px 20px;border-radius:var(--radius-md);border:1px dashed var(--line);background:var(--card);text-align:center;color:var(--dim)}
+.pc-empty-title{font-size:14px;font-weight:700;color:var(--fg-strong)}
+.pc-refresh-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--accent-solid) 48%,var(--line));background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-family:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
+.pc-refresh-btn:hover:not(:disabled){border-color:var(--accent);background:color-mix(in srgb,var(--accent-solid) 20%,var(--card))}
+.pc-refresh-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pc-refresh-btn:active:not(:disabled){transform:scale(.98)}
+.pc-refresh-btn:disabled{opacity:.6;cursor:wait}
 `;
 
 function esc(s) {
@@ -140,6 +147,20 @@ function mountCard(container, ctx) {
     }
     return fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   };
+  const apiPost = (url, body) => {
+    if (ctx && ctx.api && typeof ctx.api.post === 'function') {
+      return ctx.api.post(url, body);
+    }
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    }).then((r) => r.json());
+  };
+  const emitToast = (text) => {
+    if (!text || typeof CustomEvent !== 'function' || typeof document === 'undefined') return;
+    document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text } }));
+  };
 
   const state = {
     tab: 'B1',
@@ -155,6 +176,7 @@ function mountCard(container, ctx) {
     regime: null,
     breadth: null,
     hints: null,
+    refreshing: false,
   };
 
   container.innerHTML = '<div class="pc-wrap">'
@@ -166,9 +188,87 @@ function mountCard(container, ctx) {
 
   let loadDone = false;
   let unmounted = false;
+  let pollTimer = null;
   const loadTimer = setTimeout(() => {
     if (!loadDone && !unmounted && bodyEl) bodyEl.innerHTML = '<div class="pc-empty">正在加载纯量价完美图引擎快照...</div>';
   }, 260);
+
+  function stopPoll() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function renderMissing() {
+    if (unmounted || !bodyEl) return;
+    if (metaEl) {
+      metaEl.innerHTML = `<button type="button" class="pc-refresh-btn" data-pc-refresh="1"${state.refreshing ? ' disabled' : ''}>${state.refreshing ? '计算中…' : '↻ 立即生成'}</button>`;
+    }
+    bodyEl.innerHTML = `<div class="pc-empty-box">`
+      + `<div class="pc-empty-title">纯量价完美图产物尚未生成</div>`
+      + `<div>${esc((state.meta && state.meta.reason) || '基于本地 K 线库纯 CPU 推理，约 4–5 秒即可生成全市场完美图快照')}</div>`
+      + `<button type="button" class="pc-refresh-btn" data-pc-refresh="1"${state.refreshing ? ' disabled' : ''}>${state.refreshing ? '本地计算中，请稍候…' : '✦ 立即生成完美图'}</button>`
+      + `</div>`;
+    bindRefreshButtons();
+  }
+
+  function bindRefreshButtons() {
+    container.querySelectorAll('[data-pc-refresh]').forEach((btn) => {
+      btn.addEventListener('click', () => triggerRefresh());
+    });
+  }
+
+  async function triggerRefresh() {
+    if (unmounted || state.refreshing) return;
+    const scriptKey = (state.meta && state.meta.refresh_script) || 'perfect_chart_refresh';
+    const baseMtime = (state.meta && state.meta.mtime) || 0;
+    const wasAvail = !!(state.meta && state.meta.available);
+    state.refreshing = true;
+    if (wasAvail) render();
+    else renderMissing();
+    let res = null;
+    try {
+      res = await apiPost('/api/shell/run-script', { name: scriptKey });
+    } catch (err) {
+      state.refreshing = false;
+      emitToast('完美图生成未启动：' + ((err && err.message) || String(err)));
+      if (wasAvail) render();
+      else renderMissing();
+      return;
+    }
+    if (!res || (!res.ok && res.reason !== 'busy')) {
+      state.refreshing = false;
+      emitToast('完美图生成未启动：' + ((res && (res.detail || res.message)) || '请求失败'));
+      if (wasAvail) render();
+      else renderMissing();
+      return;
+    }
+    emitToast(res.reason === 'busy' ? '完美图正在后台计算中，请稍候…' : '已启动本地完美图推理（约 4–5 秒），完成后自动刷新…');
+    stopPoll();
+    const startedAt = Date.now();
+    pollTimer = setInterval(async () => {
+      if (unmounted) { stopPoll(); return; }
+      const m = await apiGet('/api/p/perfect_chart/meta');
+      if (unmounted) { stopPoll(); return; }
+      const updated = !!(m && m.available && (!wasAvail || Number(m.mtime || 0) > Number(baseMtime || 0)));
+      if (updated) {
+        stopPoll();
+        state.refreshing = false;
+        state.meta = m;
+        emitToast(`完美图快照已更新（${m.asof || ''} · 覆盖 ${m.universe_scored || 0} 只）`);
+        await loadRows();
+        return;
+      }
+      if (Date.now() - startedAt > 90000) {
+        stopPoll();
+        state.refreshing = false;
+        emitToast('完美图计算耗时较长，请稍后手动刷新页面查看');
+        if (wasAvail) render();
+        else renderMissing();
+      }
+    }, 1200);
+  }
 
   async function loadAll() {
     try {
@@ -188,7 +288,7 @@ function mountCard(container, ctx) {
       state.breadth = breadth;
       state.hints = (hints && hints.available && hints.map) ? hints : null;
       if (!state.meta || !state.meta.available) {
-        if (bodyEl) bodyEl.innerHTML = `<div class="pc-empty">完美图产物尚未生成：${esc(state.meta && state.meta.reason)}</div>`;
+        renderMissing();
         return;
       }
       await loadRows();
@@ -355,6 +455,7 @@ function mountCard(container, ctx) {
         <span>覆盖: ${esc(m.universe_scored)} 只</span>
         <span>口径: <strong>纯量价 · 较昨量 V[t]/V[t-1]</strong></span>
         <span>模型: ${esc(m.version)} (${esc(m.trained_on_gpu)})</span>
+        <button type="button" class="pc-refresh-btn" data-pc-refresh="1"${state.refreshing ? ' disabled' : ''} title="基于本地 K 线库重新推理全市场完美图">${state.refreshing ? '计算中…' : '↻ 重新计算'}</button>
       `;
     }
     bodyEl.innerHTML = `
@@ -378,6 +479,7 @@ function mountCard(container, ctx) {
       </div>
     `;
 
+    bindRefreshButtons();
     bodyEl.querySelectorAll('.pc-tab').forEach((btn) => {
       btn.addEventListener('click', () => { state.tab = btn.getAttribute('data-tab'); loadRows(); });
     });
@@ -401,7 +503,7 @@ function mountCard(container, ctx) {
   }
 
   loadAll();
-  return { unmount() { unmounted = true; clearTimeout(loadTimer); container.innerHTML = ''; } };
+  return { unmount() { unmounted = true; clearTimeout(loadTimer); stopPoll(); container.innerHTML = ''; } };
 }
 
 export default {

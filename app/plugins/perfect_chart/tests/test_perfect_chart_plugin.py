@@ -129,7 +129,10 @@ def test_endpoints_when_missing(fake_out):
     client = TestClient(create_app())
     r_meta = client.get("/api/p/perfect_chart/meta")
     assert r_meta.status_code == 200
-    assert r_meta.json()["available"] is False
+    mb = r_meta.json()
+    assert mb["available"] is False
+    assert mb["refresh_script"] == "perfect_chart_refresh"
+    assert "夏天-activity" not in str(mb.get("reason", ""))
     assert client.get("/api/p/perfect_chart/rows").status_code == 503
     assert client.get("/api/p/perfect_chart/map").status_code == 503
 
@@ -205,3 +208,12 @@ def test_badges_and_detail_when_missing(fake_out):
     r_det = client.get("/api/p/perfect_chart/detail?code=600366")
     assert r_det.status_code == 200
     assert r_det.json()["available"] is False
+
+
+def test_ops_runner_perfect_chart_refresh_script():
+    from tools import ops_runner
+
+    cmd, cwd, timeout_s = ops_runner.check_script("perfect_chart_refresh")
+    assert any("perfect_chart_engine.py" in str(a) for a in cmd)
+    assert Path(cwd) == ROOT
+    assert timeout_s >= 120

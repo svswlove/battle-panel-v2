@@ -285,7 +285,7 @@ skip_sub = (
     "global-indices", "news/feed", "news/poll", "kline", "f10", "ticks", "minute",
     "live_quotes", "sector_intraday", "breadth_880", "ops/log", "search", "spark",
     "card", "asset", "static", "files", "download", "quote", "calendar",
-    "sector_amv", "sector_kline", "perfect_chart",
+    "sector_amv", "sector_kline",
 )
 
 bad = []

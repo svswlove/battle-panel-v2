@@ -2,7 +2,7 @@
 """perfect_chart 插件后端：纯量价「完美图」多策略初筛产物只读托管。
 
 分工（与 score 插件同一无侵入模式，core 零改动、shell.js 零改动）：
-  - 推理落盘：夏天-activity/工具/perfect_chart_engine.py → data/panel_v2/perfect_chart/latest.json
+  - 推理落盘：tools/perfect_chart_engine.py → data/panel_v2/perfect_chart/latest.json
   - 只读托管：本插件 /meta、/rows、/map（绝不直连数据库、绝不重算模型、绝不写 data/panel/*）
   - 拆卸方式：直接删除 app/plugins/perfect_chart 目录，零核心副作用。
 """
@@ -21,7 +21,8 @@ from app.core import paths
 PRODUCT_DIRNAME = "perfect_chart"
 LATEST_FILE = "latest.json"
 STALE_AFTER_S = 20 * 3600
-REFRESH_HINT = "先跑 夏天-activity\\工具\\perfect_chart_engine.py（约 4 秒，纯本地纯量价双塔推理）"
+REFRESH_SCRIPT_KEY = "perfect_chart_refresh"
+REFRESH_HINT = "点击「立即生成」按钮，或运行每日数据更新（tools/perfect_chart_engine.py，纯本地纯量价双塔推理约 4 秒）"
 STRATEGIES = ("B1", "B2", "B3", "BRICK", "NEEDLE")
 ALLOWED_VIEWS = frozenset({"ALL", "RESONANCE", *STRATEGIES})
 BADGE_FIELDS = (
@@ -103,6 +104,7 @@ def build_meta() -> Dict[str, Any]:
             "file": LATEST_FILE,
             "dir": str(product_dir()),
             "reason": REFRESH_HINT,
+            "refresh_script": REFRESH_SCRIPT_KEY,
         }
     payload = _read_latest()
     if payload is None:
@@ -111,7 +113,8 @@ def build_meta() -> Dict[str, Any]:
             "available": False,
             "file": LATEST_FILE,
             "dir": str(product_dir()),
-            "reason": "产物存在但解析失败，请重跑 perfect_chart_engine.py",
+            "reason": "产物存在但解析失败，请点击「立即生成」重跑 tools/perfect_chart_engine.py",
+            "refresh_script": REFRESH_SCRIPT_KEY,
         }
     st = path.stat()
     age = max(0.0, datetime.now().timestamp() - st.st_mtime)
@@ -134,6 +137,7 @@ def build_meta() -> Dict[str, Any]:
         "strategy_labels": meta.get("strategy_labels", {}),
         "strategy_counts": meta.get("strategy_counts", {}),
         "resonance_candidates": meta.get("resonance_candidates", 0),
+        "refresh_script": REFRESH_SCRIPT_KEY,
     }
 
 

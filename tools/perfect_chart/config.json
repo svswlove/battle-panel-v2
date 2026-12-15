@@ -1,0 +1,24 @@
+{
+  "version": "pc_v1_20261213",
+  "model_dir": "tools/perfect_chart/model_v1",
+  "out_dir": "data/panel_v2/perfect_chart",
+  "volume_anchor": "V[t]/V[t-1] (strictly zero MA5_VOL)",
+  "strategies": ["B1", "B2", "B3", "BRICK", "NEEDLE"],
+  "strategy_labels": {
+    "B1": "B1 完美候选区间",
+    "B2": "B2 放量确认大阳",
+    "B3": "B3 缩量中继小K",
+    "BRICK": "砖型图三定式",
+    "NEEDLE": "主升浪单针回调"
+  },
+  "grade_cutoffs": {
+    "S": 85.0,
+    "A": 75.0,
+    "B": 65.0,
+    "C": 50.0
+  },
+  "default_screen_min_score": 75.0,
+  "twins_top_k": 3,
+  "exclude_st": true,
+  "min_trading_days": 125
+}

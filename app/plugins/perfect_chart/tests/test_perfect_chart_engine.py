@@ -17,15 +17,13 @@ import numpy as np
 import pytest
 
 _HERE = Path(__file__).resolve()
-_DEFAULT_WS = _HERE.parents[6] if len(_HERE.parents) > 6 else _HERE.parents[-1]
-WS = Path(os.environ.get("PANEL_V2_WS") or os.environ.get("DSH_WORKSPACE") or _DEFAULT_WS).expanduser().resolve()
-TOOLS_DIR = WS / "夏天-activity" / "工具"
-if not (TOOLS_DIR / "perfect_chart_features.py").is_file():
-    pytest.skip("external perfect_chart engine scripts not present", allow_module_level=True)
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+ROOT = _HERE.parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+PC_PKG_DIR = ROOT / "tools" / "perfect_chart"
+PC_ENGINE_PATH = ROOT / "tools" / "perfect_chart_engine.py"
 
-from perfect_chart_features import (  # noqa: E402
+from tools.perfect_chart.features import (  # noqa: E402
     MACRO_FEATURE_NAMES,
     MACRO_WARMUP_DAYS,
     MIN_WARMUP,
@@ -36,7 +34,7 @@ from perfect_chart_features import (  # noqa: E402
     extract_window_geo_macro,
     strategy_rule_prior_score,
 )
-from perfect_chart_model import PerfectChartModelBundle  # noqa: E402
+from tools.perfect_chart.model import PerfectChartModelBundle  # noqa: E402
 
 
 def _synth_uptrend(n: int = 220, seed: int = 7):
@@ -66,14 +64,19 @@ def test_causal_physical_truncation_zero_leakage():
 def test_red_line_3_no_ma5_vol_in_ast():
     """AST-based static guard (excluding docstrings per 编程规范 §4.8): zero MA5_VOL usage."""
     forbidden = ("ma5_vol", "vol_ma5", "v_ma5", "vr5", "v_prev5")
-    for fname in ("perfect_chart_features.py", "perfect_chart_model.py", "perfect_chart_engine.py"):
-        src = (TOOLS_DIR / fname).read_text(encoding="utf-8-sig")
-        tree = ast.parse(src, filename=fname)
+    targets = (
+        PC_PKG_DIR / "features.py",
+        PC_PKG_DIR / "model.py",
+        PC_ENGINE_PATH,
+    )
+    for fpath in targets:
+        src = fpath.read_text(encoding="utf-8-sig")
+        tree = ast.parse(src, filename=fpath.name)
         for node in ast.walk(tree):
             if isinstance(node, ast.Name):
-                assert node.id.lower() not in forbidden, f"Forbidden MA5_VOL identifier {node.id} in {fname}"
+                assert node.id.lower() not in forbidden, f"Forbidden MA5_VOL identifier {node.id} in {fpath.name}"
             elif isinstance(node, ast.Attribute):
-                assert node.attr.lower() not in forbidden, f"Forbidden MA5_VOL attr {node.attr} in {fname}"
+                assert node.attr.lower() not in forbidden, f"Forbidden MA5_VOL attr {node.attr} in {fpath.name}"
 
 
 def test_red_line_3_day_over_day_volume_anchor():
@@ -134,7 +137,7 @@ def test_red_line_2_strategy_rulers_and_dirty_penalty():
 
 def test_real_model_e2e_inference_and_edge_cases():
     """Verify Round 2 Pure-NumPy model loads, scores finite [0,100], resists NaN/zero-vol, and drops on dirty traps."""
-    model_dir = WS / "data" / "cache" / "perfect_chart" / "perfect_chart_model_v1"
+    model_dir = PC_PKG_DIR / "model_v1"
     assert (model_dir / "encoder_and_heads_np.npz").is_file()
     bundle = PerfectChartModelBundle(model_dir)
     assert bundle.version.startswith(("pc_v2", "pc_v3", "pc_v4", "pc_v5", "pc_v20"))
@@ -385,3 +388,64 @@ def test_v2_needle_macro_rs_guard_and_dual_ctx_model(tmp_path):
     res = b_v2.predict_batch(seq_s[None], geo_s[None], ctx=mac_s[None], batch_size=2)
     for s in STRATEGIES:
         assert res[s]["scores"].shape == (1,) and np.isfinite(res[s]["scores"]).all()
+
+
+def test_portable_engine_with_bundled_model_and_sqlite(tmp_path):
+    """End-to-end portable SQLite engine smoke test with bundled open-source model_v1 weights."""
+    import json
+    import sqlite3
+    from datetime import date, timedelta
+    from tools.perfect_chart_engine import DEFAULT_MODEL_DIR, run_engine
+
+    # 1. Bundled model_v1 loads cleanly with zero PyTorch/LightGBM dependencies
+    bundle = PerfectChartModelBundle(DEFAULT_MODEL_DIR)
+    assert bundle.version
+    assert all(s in bundle.sub_labels for s in STRATEGIES)
+
+    # 2. Build portable track_pool.db (no factor table + float_anchor) & stock_names.json
+    ddir = tmp_path / "data"
+    ddir.mkdir(parents=True, exist_ok=True)
+    out_dir = ddir / "panel_v2" / "perfect_chart"
+    db = ddir / "track_pool.db"
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute(
+            "CREATE TABLE kline ("
+            "ts_code TEXT NOT NULL, trade_date TEXT NOT NULL, "
+            "open REAL, high REAL, low REAL, close REAL, vol REAL, amount REAL, "
+            "PRIMARY KEY (ts_code, trade_date))"
+        )
+        con.execute("CREATE TABLE float_anchor (code TEXT PRIMARY KEY, float_shares REAL)")
+        n = 180
+        d0 = date(2025, 1, 2)
+        dates = []
+        cur = d0
+        while len(dates) < n:
+            if cur.weekday() < 5:
+                dates.append(cur.strftime("%Y%m%d"))
+            cur += timedelta(days=1)
+        rows = []
+        for seed, ts in ((7, "600366.SH"), (13, "300308.SZ")):
+            o, h, l, c, v = _synth_uptrend(n, seed=seed)
+            for i in range(n):
+                rows.append((ts, dates[i], float(o[i]), float(h[i]), float(l[i]), float(c[i]), float(v[i]), float(c[i] * v[i])))
+        con.executemany("INSERT INTO kline VALUES (?,?,?,?,?,?,?,?)", rows)
+        con.executemany("INSERT INTO float_anchor VALUES (?,?)", [("600366.SH", 8e8), ("300308.SZ", 1.1e9)])
+        con.commit()
+    finally:
+        con.close()
+    (ddir / "stock_names.json").write_text(
+        json.dumps({"600366": "测试标的A", "300308": "测试标的B"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    # 3. Run portable engine end-to-end and verify atomic latest.json output
+    payload = run_engine(data_dir=ddir, out_dir=out_dir, write_snapshot=True)
+    assert payload["meta"]["universe_scored"] == 2
+    assert (out_dir / "latest.json").is_file()
+    saved = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+    assert len(saved["rows"]) == 2
+    for r in saved["rows"]:
+        assert 0.0 <= float(r["best_score"]) <= 100.0
+        assert r["float_mv_yi"] is not None and r["float_mv_yi"] > 0.0
+        assert set(r["rulers"].keys()) == set(STRATEGIES)

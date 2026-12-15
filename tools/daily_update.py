@@ -98,6 +98,7 @@ MAINLINE_PY = ROOT / "tools" / "mainline_engine.py"
 MAINLINE_V3_PY = ROOT / "tools" / "mainline_v3.py"
 SCORE_PY = ROOT / "tools" / "score_engine.py"
 SCORE_V6_PY = ROOT / "tools" / "stock_score_engine.py"
+PERFECT_CHART_PY = ROOT / "tools" / "perfect_chart_engine.py"
 SELECTION_PY = ROOT / "tools" / "selection_engine.py"
 ETF_SNAP_PY = ROOT / "tools" / "data_sources" / "build_etf_snapshot.py"
 LIVE_PY = ROOT / "tools" / "live_collector.py"
@@ -123,7 +124,7 @@ STEP_TITLE = {
     "panic": "恐慌广度（panic_breadth.json）",
     "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
     "index880008": "温度计轻快照（880008 日线 + 全市场两融 + 龙虎榜序列）",
-    "score": "个股 v6 六维正交实战打分 + DNA R3（公开版 stock_score_engine.py，缺 numpy/pandas 回退轻量版）",
+    "score": "个股 v6 六维正交实战打分 + DNA R3 + 纯量价完美图初筛（公开版，缺 numpy/pandas 回退轻量版）",
     "selection": "盘后选股快照（公用版经典规则选股引擎 selection_engine.py）",
     "etf_snapshot": "ETF 日度快照（etf_snapshot_latest.json）",
     "six": "六格生成器",
@@ -598,7 +599,10 @@ def _products(step: str, date: str, data_dir: Path, panel_dir: Path, pool_dir: P
     if step == "mainline":
         return [panel_dir / "amv_mainline_v3_latest.json"]
     if step == "score":
-        return [data_dir / "panel_v2" / "score" / "latest.json"]
+        prods = [data_dir / "panel_v2" / "score" / "latest.json"]
+        if PERFECT_CHART_PY.is_file():
+            prods.append(data_dir / "panel_v2" / "perfect_chart" / "latest.json")
+        return prods
     if step == "selection":
         return [panel_dir / "selection_latest.json"]
     if step == "etf_snapshot":
@@ -793,6 +797,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                            with_daxiao_full=bool(args.with_daxiao))
             print("    将要执行:")
             print("      " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
+            if name == "score" and PERFECT_CHART_PY.is_file() and _has_np_pd():
+                pc_cmd = [
+                    py, str(PERFECT_CHART_PY),
+                    "--data-dir", str(data_dir),
+                    "--out-dir", str(data_dir / "panel_v2" / "perfect_chart"),
+                ] + (["--date", date] if date else [])
+                print("      " + " ".join(f'"{c}"' if " " in c else c for c in pc_cmd) + "  # 完美图子步（失败隔离）")
             prods = _products(name, date, data_dir, panel_dir, pool_dir)
             print("    将写产物:")
             for p in prods:
@@ -928,6 +939,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     step.status = DEGRADED
                     step.note = (step.note or f"退出码 {step.exit_code}") + " · 可选步降级，主链继续"
+                if name == "score" and PERFECT_CHART_PY.is_file() and _has_np_pd():
+                    pc_cmd = [
+                        py, str(PERFECT_CHART_PY),
+                        "--data-dir", str(data_dir),
+                        "--out-dir", str(data_dir / "panel_v2" / "perfect_chart"),
+                    ] + (["--date", date] if date else [])
+                    pc_step = Step("perfect_chart", pc_cmd)
+                    print("    · 级联纯量价完美图初筛（失败隔离）…", flush=True)
+                    _run_step(pc_step, log_path, args.timeout, args.quiet)
+                    step.elapsed += pc_step.elapsed
+                    if pc_step.exit_code != 0:
+                        pc_msg = pc_step.note or f"退出码 {pc_step.exit_code}"
+                        step.note = (step.note + "；" if step.note else "") + f"完美图子步降级({pc_msg})"
 
             tag = {OK: "OK", DEGRADED: "降级", FAILED: "失败", SKIPPED: "跳过"}[step.status]
             print(f"    → {tag}  {_fmt_secs(step.elapsed)}  {step.note}\n", flush=True)

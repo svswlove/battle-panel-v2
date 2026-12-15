@@ -420,6 +420,19 @@ def bootstrap_enrich(
             ws_dir=ws, data_dir=ddir, timeout_s=45.0, log=log,
         )
 
+    pc_latest = ddir / "panel_v2" / "perfect_chart" / "latest.json"
+    if (
+        (not pc_latest.is_file() or pc_latest.stat().st_size <= 0)
+        and _table_has_rows(ddir / "track_pool.db", "kline")
+        and (ROOT / "tools" / "perfect_chart_engine.py").is_file()
+    ):
+        if _run_tool_subprocess(
+            "tools/perfect_chart_engine.py",
+            ["--data-dir", str(ddir), "--out-dir", str(ddir / "panel_v2" / "perfect_chart")],
+            ws_dir=ws, data_dir=ddir, timeout_s=120.0, log=log,
+        ):
+            actions.append("perfect_chart")
+
     if actions:
         try:
             from tools import build_ops_snapshot

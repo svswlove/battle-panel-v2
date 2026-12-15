@@ -338,3 +338,51 @@ def test_bootstrap_enrich_checks_panel_v2_thermometer_dir_and_is_idempotent(tmp_
     assert calls == []
 
 
+def test_bootstrap_enrich_runs_perfect_chart_when_kline_present_and_is_idempotent(tmp_path: Path, monkeypatch):
+    """Phase 2 --enrich 在本地已有 track_pool.db::kline 且缺 perfect_chart/latest.json 时自动补算，落盘后幂等跳过。"""
+    import sqlite3
+
+    ws = tmp_path / "enrich_pc_ws"
+    ddir = ws / "data"
+    pdir = ddir / "panel"
+    thm_dir = ddir / "panel_v2" / "thermometer"
+    pc_dir = ddir / "panel_v2" / "perfect_chart"
+    pdir.mkdir(parents=True, exist_ok=True)
+    thm_dir.mkdir(parents=True, exist_ok=True)
+
+    (ddir / "stock_names.json").write_text("{}", encoding="utf-8")
+    (pdir / "etf_snapshot_latest.json").write_text("{}", encoding="utf-8")
+    (pdir / "daxiao_latest.json").write_text("{}", encoding="utf-8")
+    for fn in ("index_880008_series.json", "margin_market_series.json", "dragon_market_series.json"):
+        (thm_dir / fn).write_text('{"meta":{},"series":[]}', encoding="utf-8")
+    monkeypatch.setattr(bootstrap_standalone, "_count_news_rows", lambda *_: 10)
+
+    con = sqlite3.connect(str(ddir / "track_pool.db"))
+    try:
+        con.execute("CREATE TABLE kline (ts_code TEXT, trade_date TEXT, close REAL)")
+        con.execute("INSERT INTO kline VALUES ('600366.SH', '20261215', 13.2)")
+        con.commit()
+    finally:
+        con.close()
+
+    calls = []
+
+    def _fake_sub(script_rel, args, **kwargs):
+        calls.append((script_rel, list(args)))
+        if script_rel == "tools/perfect_chart_engine.py":
+            pc_dir.mkdir(parents=True, exist_ok=True)
+            (pc_dir / "latest.json").write_text('{"meta":{},"rows":[]}', encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(bootstrap_standalone, "_run_tool_subprocess", _fake_sub)
+
+    r1 = bootstrap_standalone.bootstrap_enrich(ws, ddir, pdir, force_standalone=True, log=lambda *_: None)
+    assert "perfect_chart" in r1["actions"]
+    assert calls == [("tools/perfect_chart_engine.py", ["--data-dir", str(ddir), "--out-dir", str(pc_dir)])]
+
+    calls.clear()
+    r2 = bootstrap_standalone.bootstrap_enrich(ws, ddir, pdir, force_standalone=True, log=lambda *_: None)
+    assert "perfect_chart" not in r2["actions"]
+    assert calls == []
+
+
