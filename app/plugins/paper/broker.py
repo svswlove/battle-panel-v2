@@ -61,6 +61,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.plugins.paper import broker_acct as _acct_mod
 from app.plugins.paper import state
+from app.shared import ashare_matching
 
 calc_fee = _acct_mod.calc_fee
 is_non_equity_collateral = _acct_mod.is_non_equity_collateral
@@ -321,13 +322,25 @@ class PaperBroker(_BrokerAcctMixin):
             fill_qty = qty if qty < 100 else min(qty, max(100, int(qty * ratio)))
             partial = fill_qty < qty
         else:
-            liquidity = float(bar.get("volume") or 0.0) * 100.0  # 分钟量（手→股近似）
-            if liquidity >= qty:
+            bar_shares, volume_explicit = ashare_matching.bar_volume_shares(
+                bar, default_volume_unit="hands"
+            )
+            if volume_explicit and bar_shares <= 0:
+                return {
+                    "fill": False,
+                    "partial": False,
+                    "fill_qty": 0,
+                    "fill_price": None,
+                    "rule": "suspended_zero_volume",
+                    "fake_fill": False,
+                    "reason": "零成交量/停牌K线禁止成交",
+                }
+            if not volume_explicit:
+                fill_qty, partial = qty, False  # 成交量字段完全缺省时的容错全额成交
+            elif bar_shares >= qty:
                 fill_qty, partial = qty, False
-            elif liquidity > 0:
-                fill_qty, partial = int(liquidity), True
             else:
-                fill_qty, partial = qty, False  # 无量视为全额（分钟量缺失的容错）
+                fill_qty, partial = int(bar_shares), True
         return {"fill": True, "partial": partial, "fill_qty": int(fill_qty),
                 "fill_price": round(fill_price, 3), "rule": rule, "fake_fill": False}
 

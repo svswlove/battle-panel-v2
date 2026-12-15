@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.plugins.paper import state
+from app.shared import ashare_matching
 
 COMMISSION_RATE = 0.0001
 MIN_COMMISSION = 0.0
@@ -15,20 +16,17 @@ NON_EQUITY_COLLATERAL_CODES = ("888880.SH", "131990.SZ")
 NON_EQUITY_COLLATERAL_PREFIXES = ("204", "1318")
 
 
-def calc_fee(amount: float, side: str) -> float:
-    """单笔交易费用（元，四舍五入到分）。"""
-    try:
-        amt = float(amount or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    if amt <= 0:
-        return 0.0
-    fee = amt * COMMISSION_RATE + amt * TRANSFER_RATE
-    if str(side).upper() == "SELL":
-        fee += amt * STAMP_RATE
-    if fee < MIN_COMMISSION:
-        fee = MIN_COMMISSION
-    return round(fee, 2)
+def calc_fee(amount: float, side: str, ts_code: str = "") -> float:
+    """单笔交易费用（元，四舍五入到分；委托 ashare_matching.calc_fees，ETF 卖出免印花税）。"""
+    return ashare_matching.calc_fees(
+        side,
+        amount,
+        ts_code,
+        commission_rate=COMMISSION_RATE,
+        min_commission=MIN_COMMISSION,
+        transfer_fee_rate=TRANSFER_RATE,
+        stamp_duty_rate=STAMP_RATE,
+    )["total"]
 
 
 def is_non_equity_collateral(code: str) -> bool:
@@ -171,7 +169,7 @@ class _BrokerAcctMixin:
         code = record["ts_code"]
         if record["side"] == "BUY":
             amt = round(qty * price, 2)
-            fee = calc_fee(amt, "BUY")
+            fee = calc_fee(amt, "BUY", ts_code=code)
             record["fee"] = fee
             if persist_trade and record.get("paper_order_id"):
                 self._upsert_trade_locked(record)
@@ -182,7 +180,8 @@ class _BrokerAcctMixin:
                 pos["cost_price"] = round(
                     (float(pos.get("cost_price", 0)) * int(pos.get("qty", 0)) + amt + fee) / new_qty, 4)
             pos["qty"] = new_qty
-            pos["today_bought"] = int(pos.get("today_bought") or 0) + qty
+            is_etf_code = ashare_matching.is_etf(code)
+            pos["today_bought"] = 0 if is_etf_code else (int(pos.get("today_bought") or 0) + qty)
             pos["available_qty"] = max(0, new_qty - int(pos["today_bought"]))
         else:
             pos = acct["positions"].get(code)
@@ -191,7 +190,7 @@ class _BrokerAcctMixin:
             sell_qty = min(qty, pos_qty)
             if sell_qty > 0:
                 amt = round(sell_qty * price, 2)
-                fee = calc_fee(amt, "SELL")
+                fee = calc_fee(amt, "SELL", ts_code=code)
                 record["fee"] = fee
                 acct["cash"] = round(float(acct.get("cash", self.initial_cash)) + amt - fee, 2)
                 pnl = round((price - float(pos.get("cost_price", 0))) * sell_qty - fee, 2)
@@ -214,7 +213,8 @@ class _BrokerAcctMixin:
     def reconcile_fill(self, order_id: str, filled_qty: Optional[int] = None,
                        filled_price: Optional[float] = None,
                        matched_bar_ts: Optional[str] = None,
-                       note: str = "") -> Dict[str, Any]:
+                       note: str = "",
+                       enforce_t1: bool = False) -> Dict[str, Any]:
         with self._ledger_lock(self.paper_account_path):
             rec = self.get_trade(order_id)
             if rec is None:
@@ -226,8 +226,22 @@ class _BrokerAcctMixin:
             remaining = int(rec.get("qty") or 0) - prev_qty
             qty = int(remaining) if filled_qty is None else min(int(filled_qty), remaining)
             if rec.get("side") == "SELL":
-                held = int((self._load_account().get("positions") or {}).get(rec["ts_code"], {}).get("qty") or 0)
-                if held > 0:
+                pos = (self._load_account().get("positions") or {}).get(rec["ts_code"]) or {}
+                held = int(pos.get("qty") or 0)
+                if enforce_t1:
+                    today_bought = int(pos.get("today_bought") or 0)
+                    avail_t1 = max(
+                        0,
+                        held - (0 if ashare_matching.is_etf(rec["ts_code"]) else today_bought),
+                    )
+                    if avail_t1 <= 0:
+                        return {
+                            "changed": False,
+                            "status": rec.get("status"),
+                            "reason": "T+1 锁定不可卖",
+                        }
+                    qty = min(qty, avail_t1)
+                elif held > 0:
                     qty = min(qty, held)
             price = float(filled_price or rec.get("limit_price") or 0)
             if qty <= 0 or price <= 0:
@@ -236,13 +250,14 @@ class _BrokerAcctMixin:
                           "low": price, "close": price, "volume": 1.0}
             new_total = prev_qty + qty
             vwap = round((prev_qty * prev_px + qty * price) / new_total, 4) if (prev_qty > 0 and prev_px > 0) else round(price, 3)
+            new_status = "FILLED" if new_total >= int(rec.get("qty") or 0) else "PARTIAL"
             rec["filled_qty"] = new_total
             rec["filled_price"] = vwap
             rec["matched_bar"] = matched_bar_ts
-            rec["simulation"] = {"fill": True, "partial": False, "fill_qty": qty,
+            rec["simulation"] = {"fill": True, "partial": (new_status == "PARTIAL"), "fill_qty": qty,
                                  "fill_price": round(price, 3), "rule": "reconcile_fill",
                                  "fake_fill": False, "note": note[:200]}
-            rec["status"] = "FILLED"
+            rec["status"] = new_status
             book_rec = dict(rec)
             book_rec["filled_qty"] = qty
             book_rec["filled_price"] = round(price, 3)
@@ -252,7 +267,7 @@ class _BrokerAcctMixin:
             if book_rec.get("pnl") is not None:
                 rec["pnl"] = round(float(rec.get("pnl") or 0.0) + float(book_rec["pnl"]), 2)
             self._upsert_trade_locked(rec)
-            return {"changed": True, "order_id": order_id, "status": "FILLED",
+            return {"changed": True, "order_id": order_id, "status": rec["status"],
                     "filled_qty": rec["filled_qty"], "filled_price": rec["filled_price"]}
 
     @staticmethod

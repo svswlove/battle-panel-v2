@@ -39,8 +39,15 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+
+_TZ_SH = timezone(timedelta(hours=8))
+
+
+def _now_beijing() -> datetime:
+    """北京时间（UTC+8）墙钟（naive datetime，供时段与日期判定；单测可 monkeypatch）。"""
+    return datetime.now(_TZ_SH).replace(tzinfo=None)
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
@@ -237,34 +244,64 @@ def _make_session_ok(ctx: Any):
                 except Exception:  # noqa: BLE001
                     return now.date().weekday() < 5
             return now.date().weekday() < 5
-        now = datetime.now()
+        now = _now_beijing()
+        today_d = now.date()
+        if today_d.weekday() >= 5:
+            return False                      # 周末一律休市（严禁日历异常 fail-open）
         hm = now.hour * 60 + now.minute
         if not ((570 <= hm < 690) or (780 <= hm < 900)):
             return False                      # 非连续竞价时段
-        today_d = now.date()
         cached_wd = facade_holder.get("wd")
         if cached_wd is not None and cached_wd[0] == today_d:
             res = cached_wd[1]
         else:
-            try:
-                facade = facade_holder.get("q")
-                if facade is None:
-                    facade = ctx.quotes         # 只读行情门面（日历查询走同一条连接）
-                    facade_holder["q"] = facade
-                res = facade.call("workdays.is_workday", today_d)
-            except Exception:                     # noqa: BLE001 - 日历故障：fail-open（旧口径）
-                return True
+            res = None
+            tc = getattr(ctx, "trade_clock", None)
+            if tc is not None and callable(getattr(tc, "is_trading_day", None)):
+                try:
+                    res = bool(tc.is_trading_day(today_d))
+                except Exception:             # noqa: BLE001
+                    res = None
+            if res is None:
+                try:
+                    facade = facade_holder.get("q")
+                    if facade is None:
+                        facade = ctx.quotes   # 只读行情门面（日历查询走同一条连接）
+                        facade_holder["q"] = facade
+                    res = facade.call("workdays.is_workday", today_d)
+                except Exception:             # noqa: BLE001 - 日历故障仅对工作日兜底（周末已拦）
+                    return True
             if res is None:
                 res = today_d.weekday() < 5
             else:
                 try:
                     res = bool(res)
-                except Exception:                 # noqa: BLE001
+                except Exception:             # noqa: BLE001
                     res = today_d.weekday() < 5
             facade_holder["wd"] = (today_d, res)
         return res
 
     return _session_ok
+
+
+def _merged_wanted_codes(ctx: Any) -> List[str]:
+    """合并 paper 与可选 sim 实时订阅清单（零耦合：sim 拔出时钩子为 None）。"""
+    codes: set[str] = set()
+    try:
+        for c in (ctx.paper.wanted_codes() or []):
+            if c:
+                codes.add(str(c))
+    except Exception:  # noqa: BLE001 - 账本读失败不阻断合并
+        pass
+    sim_hook = get_hook("sim.live_wanted_codes")
+    if callable(sim_hook):
+        try:
+            for c in (sim_hook() or []):
+                if c:
+                    codes.add(str(c))
+        except Exception:  # noqa: BLE001 - sim 钩子异常不影响 paper 订阅
+            pass
+    return sorted(codes)
 
 
 def _wire(ctx: Any) -> None:
@@ -277,12 +314,9 @@ def _wire(ctx: Any) -> None:
     进程单例可能被测试 `reset_service()` 丢掉，捕获旧实例会让订阅清单永远读旧账本。
     """
     svc = ctx.paper
+    codes = _merged_wanted_codes(ctx)
     try:
-        codes = svc.wanted_codes()
-    except Exception:                     # noqa: BLE001 - 账本读失败 → 先不订阅
-        codes = []
-    try:
-        ctx.feed.set_interest_provider(lambda: ctx.paper.wanted_codes())
+        ctx.feed.set_interest_provider(lambda: _merged_wanted_codes(ctx))
         ctx.feed.ensure(codes)
         ctx.feed.add_listener(lambda batch: ctx.paper.on_quotes(batch))
     except Exception:                     # noqa: BLE001 - 行情层不可用不影响 HTTP 层
@@ -306,6 +340,7 @@ class OrderPlaceBody(BaseModel):
     side: str = "buy"
     qty: int
     price: Optional[float] = None
+    limit_price: Optional[float] = None
     order_type: str = "limit"
     name: str = ""
     note: str = ""
@@ -388,8 +423,9 @@ def register(ctx: Any) -> APIRouter:
         svc = ctx.paper
         code = _to_ts_code(ctx, body.code)
         quote = svc.quote_for(code) if code else {}
+        eff_price = body.price if body.price is not None else body.limit_price
         try:
-            res = svc.place(code or body.code, body.side, body.qty, price=body.price,
+            res = svc.place(code or body.code, body.side, body.qty, price=eff_price,
                             order_type=body.order_type, quote=quote,
                             source="manual", name=body.name, note=body.note)
         except PaperOrderError as exc:

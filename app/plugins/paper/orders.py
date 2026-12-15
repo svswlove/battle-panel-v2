@@ -8,12 +8,94 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+_TZ_SH = timezone(timedelta(hours=8))
+_ETF_PREFIXES = ("51", "56", "58", "159")
+
+
+def _now_beijing() -> datetime:
+    """北京时间（UTC+8）墙钟（naive datetime；单测可 monkeypatch）。"""
+    return datetime.now(_TZ_SH).replace(tzinfo=None)
+
+
+def _is_etf(code: str) -> bool:
+    """识别场内 ETF（51/56/58/159 开头 → T+0 可当日卖）。"""
+    c = str(code or "").strip().upper().split(".", 1)[0]
+    return c.startswith(_ETF_PREFIXES)
+
+
+def _book_side_empty(levels: Any) -> bool:
+    """判断一侧盘口是否为空（[] 或所有档位 price<=0 / 显式 vol<=0）。"""
+    if not isinstance(levels, list) or not levels:
+        return True
+    for lv in levels:
+        if not isinstance(lv, dict):
+            continue
+        p = _f(lv.get("price"))
+        if not p or p <= 0:
+            continue
+        v_raw = lv.get("vol")
+        if v_raw is None:
+            return False
+        v = _f(v_raw)
+        if v is not None and v > 0:
+            return False
+    return True
+
+
+def _best_book_level(levels: Any) -> Tuple[Optional[float], int]:
+    """提取盘口第一档有效 (price, vol_hand)；跳过 price<=0 或显式 vol<=0 的空档。"""
+    if not isinstance(levels, list):
+        return None, 0
+    for lv in levels:
+        if not isinstance(lv, dict):
+            continue
+        p = _f(lv.get("price"))
+        if not p or p <= 0:
+            continue
+        v_raw = lv.get("vol")
+        if v_raw is not None:
+            v = _f(v_raw)
+            if v is None or v <= 0:
+                continue
+            return p, int(v)
+        return p, 0
+    return None, 0
+
+
+def _is_limit_up_sealed(q: Dict[str, Any]) -> bool:
+    """判断涨停封死（卖盘为空且买盘存在或现价触及涨停，禁止买单成交）。"""
+    last = _f(q.get("last")) or 0.0
+    lu = _f(q.get("limit_up"))
+    if "asks" in q and _book_side_empty(q.get("asks")):
+        if not _book_side_empty(q.get("bids")) or (lu is not None and last >= lu - 1e-6):
+            return True
+    if q.get("ask1_v") is not None:
+        av = _f(q.get("ask1_v"))
+        if av is not None and av <= 0 and (lu is not None and last >= lu - 1e-6):
+            return True
+    return False
+
+
+def _is_limit_down_sealed(q: Dict[str, Any]) -> bool:
+    """判断跌停封死（买盘为空且卖盘存在或现价触及跌停，禁止卖单成交）。"""
+    last = _f(q.get("last")) or 0.0
+    ld = _f(q.get("limit_down"))
+    if "bids" in q and _book_side_empty(q.get("bids")):
+        if not _book_side_empty(q.get("asks")) or (ld is not None and last <= ld + 1e-6):
+            return True
+    if q.get("bid1_v") is not None:
+        bv = _f(q.get("bid1_v"))
+        if bv is not None and bv <= 0 and (ld is not None and last <= ld + 1e-6):
+            return True
+    return False
 
 from app.plugins.paper import broker as broker_mod
 from app.plugins.paper import cond_orders as _cond_mod
 from app.plugins.paper import state
+from app.shared import ashare_matching
 
 COND_ACTIVE = _cond_mod.COND_ACTIVE
 COND_TERMINAL = _cond_mod.COND_TERMINAL
@@ -69,8 +151,8 @@ def mark_manual_lock(code: str, order_id: str = "", path: Optional[Any] = None) 
 
 
 def _default_session_ok() -> bool:
-    """保守交易时段：工作日 09:30–11:30 / 13:00–15:00。"""
-    now = datetime.now()
+    """保守交易时段（北京时间）：工作日 09:30–11:30 / 13:00–15:00。"""
+    now = _now_beijing()
     if now.weekday() >= 5:
         return False
     hm = now.hour * 60 + now.minute
@@ -177,10 +259,11 @@ class PaperOrderService(_CondOrdersMixin):
         return total
 
     def available_qty(self, code: str) -> int:
-        """可卖量 = 持仓 − 当日买入（T+1）− 挂单冻结（统一以当日成交推算）。"""
+        """可卖量 = 持仓 − 当日买入（非 ETF 严格 T+1；ETF T+0）− 挂单冻结。"""
         pos = self.position(code)
         qty = int((pos or {}).get("qty") or 0)
-        return max(0, qty - self.bought_today(code) - self.frozen_qty(code))
+        t1_lock = 0 if _is_etf(code) else self.bought_today(code)
+        return max(0, qty - t1_lock - self.frozen_qty(code))
 
     # ------------------------------------------------------------------ 挂单冻结（2026-10-21 按上交所 3.2.10）
     def _load_freeze(self) -> Dict[str, Any]:
@@ -199,6 +282,16 @@ class PaperOrderService(_CondOrdersMixin):
         for e in self._load_freeze().values():
             if isinstance(e, dict) and e.get("kind") == "cash":
                 total += float(e.get("price") or 0) * int(e.get("remaining_qty") or 0)
+        return round(total, 2)
+
+    def frozen_fee(self) -> float:
+        """汇总当前未成交买单的预估费用（下单验资计入，严防多笔挂单同时成交导致现金变负）。"""
+        total = 0.0
+        for e in self._load_freeze().values():
+            if isinstance(e, dict) and e.get("kind") == "cash":
+                amt = float(e.get("price") or 0) * int(e.get("remaining_qty") or 0)
+                if amt > 0:
+                    total += broker_mod.calc_fee(amt, "BUY", ts_code=str(e.get("code") or ""))
         return round(total, 2)
 
     def frozen_qty(self, code: str) -> int:
@@ -338,17 +431,21 @@ class PaperOrderService(_CondOrdersMixin):
         amount = round(qty_i * px, 2)
         with self._place_lock:
             if side_u == "BUY":
-                need = round(amount + broker_mod.calc_fee(amount, "BUY"), 2)
+                need = round(amount + broker_mod.calc_fee(amount, "BUY", ts_code=ts_code), 2)
+                pending_fees = self.frozen_fee()
                 cash = self.available_cash()          # 已扣除其他挂单冻结（3.2.10）
-                if need > cash + 1e-6:
+                if need + pending_fees > cash + 1e-6:
                     raise PaperOrderError(
-                        f"可用资金不足：需 ¥{need:,.2f}（含费用），可用 ¥{cash:,.2f}（含挂单冻结）", "no_cash")
+                        f"可用资金不足：需 ¥{need:,.2f}（含费用），可用 ¥{max(0.0, cash - pending_fees):,.2f}（含挂单冻结与预估费）", "no_cash")
             else:
                 avail = self.available_qty(ts_code)
                 if qty_i > avail:
                     raise PaperOrderError(
                         f"可卖数量不足：可卖 {avail} 股（持仓 {int(self.position(ts_code).get('qty') or 0)} 股，"
                         f"当日买入不可卖），本次 {qty_i} 股", "no_position")
+                if qty_i % MIN_LOT != 0 and qty_i != avail:
+                    raise PaperOrderError(
+                        f"卖出非 {MIN_LOT} 股整数倍仅允许零股全清（可卖 {avail} 股，本次 {qty_i} 股）", "invalid")
 
             total_asset = self._total_asset()
             if total_asset > 0 and amount > total_asset * SINGLE_ORDER_CAP_RATIO + 1e-6:
@@ -356,21 +453,50 @@ class PaperOrderService(_CondOrdersMixin):
                     f"单笔 ¥{amount:,.0f} 超过纸面总资产 {int(SINGLE_ORDER_CAP_RATIO * 100)}%"
                     f"（¥{total_asset * SINGLE_ORDER_CAP_RATIO:,.0f}），手工单已放行")
 
-            fill_px = (
-                self._resolve_fill(side_u, px, q, market=(otype == "market"), allow_stale=allow_off_hours)
-                if in_session
-                else None
-            )
             bar = None
-            if fill_px is not None:
-                vol_hand = 0
-                try:
-                    levels = (q.get("asks") if side_u == "BUY" else q.get("bids")) or []
-                    vol_hand = int((levels[0] or {}).get("vol") or 0) if levels else 0
-                except (TypeError, ValueError, IndexError):
-                    vol_hand = 0
-                bar = {"ts": now_str(), "open": fill_px, "high": fill_px, "low": fill_px,
-                       "close": fill_px, "volume": float(vol_hand)}
+            if in_session:
+                book_res = ashare_matching.match_order_book(
+                    side_u,
+                    qty_i,
+                    order_type=otype,
+                    limit_price=(px if otype == "limit" else None),
+                    quote=q,
+                    ts_code=ts_code,
+                    slippage_bps=0.0,
+                    limit_up=limit_up,
+                    limit_down=limit_down,
+                    allow_stale=allow_off_hours,
+                    allow_odd_lot=(side_u == "SELL" and qty_i % MIN_LOT != 0),
+                    strict_price_cage=False,
+                    pending_mode=False,
+                )
+                b_status = str(book_res.get("status") or "")
+                b_code = str(book_res.get("code") or "")
+                if otype == "market" and b_status not in ("FILLED", "PARTIAL"):
+                    if b_code == "QUOTE_STALE":
+                        raise PaperOrderError("当前行情非实时盘口，禁止市价单成交", "stale_quote", 409)
+                    if b_code == "LIMIT_UP_SEALED":
+                        raise PaperOrderError("涨停封板无卖盘，禁止市价买入", "limit_up_sealed", 409)
+                    if b_code == "LIMIT_DOWN_SEALED":
+                        raise PaperOrderError("跌停封板无买盘，禁止市价卖出", "limit_down_sealed", 409)
+                    if b_code == "NO_LIQUIDITY":
+                        raise PaperOrderError(
+                            book_res.get("reason") or "对手盘口无可用流动性，市价单拒单",
+                            "no_liquidity",
+                            409,
+                        )
+                if b_status in ("FILLED", "PARTIAL") and int(book_res.get("filled_qty") or 0) > 0:
+                    fpx = float(book_res["filled_price"])
+                    fqty = int(book_res["filled_qty"])
+                    bar = {
+                        "ts": now_str(),
+                        "open": fpx,
+                        "high": fpx,
+                        "low": fpx,
+                        "close": fpx,
+                        "volume_shares": fqty,
+                        "volume": fqty / 100.0,
+                    }
             info = dict(meta or {})
             info.setdefault("name", name)
             info.setdefault("note", note)
@@ -388,7 +514,10 @@ class PaperOrderService(_CondOrdersMixin):
                 pass
             self._sync_freeze(rec.get("record") or rec)
 
-            if str(rec.get("status") or "") == "FILLED":
+            st = str(rec.get("status") or "")
+            if st == "PARTIAL":
+                warnings.append(f"部分成交 {rec.get('filled_qty')} 股，余量继续挂单（盘口深度不足）")
+            elif st == "FILLED":
                 sim = rec.get("simulation") or {}
                 if sim.get("partial"):
                     warnings.append(f"部分成交 {rec.get('filled_qty')} 股（当分钟流动性不足，纸面模拟）")
@@ -400,41 +529,26 @@ class PaperOrderService(_CondOrdersMixin):
 
     def _check_price_cage(self, side_u: str, px: float, quote: Dict[str, Any],
                           code: str = "") -> None:
-        """有效申报价格范围（上交所 3.3.14）：买≤基准×102% 与 基准+10 个跳动 孰高；卖对称。"""
-        q = quote or {}
-        asks = q.get("asks") or []
-        bids = q.get("bids") or []
-        last = _f(q.get("last"))
-        tick = _price_tick(code) if code else 0.01
-        if side_u == "BUY":
-            base = _f((asks[0] or {}).get("price")) if asks else None
-            base = base or (_f((bids[0] or {}).get("price")) if bids else None) or last
-            if not base:
-                return
-            hi = max(base * 1.02, base + 10 * tick)
-            if px > hi + 1e-9:
-                raise PaperOrderError(
-                    f"超价格笼子：买入价 {px:.2f} > {hi:.2f}（基准 {base:.2f}×102% 与 +0.10 孰高），"
-                    f"实盘会废单", "price_cage")
-        else:
-            base = _f((bids[0] or {}).get("price")) if bids else None
-            base = base or (_f((asks[0] or {}).get("price")) if asks else None) or last
-            if not base:
-                return
-            lo = min(base * 0.98, base - 10 * tick)
-            if px < lo - 1e-9:
-                raise PaperOrderError(
-                    f"超价格笼子：卖出价 {px:.2f} < {lo:.2f}（基准 {base:.2f}×98% 与 -0.10 孰低），"
-                    f"实盘会废单", "price_cage")
+        """有效申报价格范围（上交所 3.3.14）：委托 ashare_matching.check_price_cage。"""
+        ok, reason = ashare_matching.check_price_cage(
+            side_u,
+            px,
+            quote=quote or {},
+            ts_code=code,
+            strict=True,
+            is_call_auction=False,
+        )
+        if not ok:
+            raise PaperOrderError(f"超价格笼子：{reason}", "price_cage")
 
     def _resolve_fill(self, side_u: str, limit_px: float, quote: Dict[str, Any],
                       market: bool = False, allow_stale: bool = False) -> Optional[float]:
         """纯函数：根据盘口判能否**立即**成交，返回成交价；不能 → None（挂单等）。
 
         买：卖一价 ≤ 限价 → 吃卖一（价优）；无卖一 → 回退 last。
-        卖：买一价 ≥ 限价 → 砸买一；无买一 → 回退 last。
+        卖：买一价 ≥ 限价 → 砸买一（价优）；无买一 → 回退 last。
         行情不新鲜（非交易时段/停牌）→ 不成交（除非 allow_stale 演练）。
-        市价：有新鲜 last → 按 last 成交。
+        封板（卖盘空/买盘空，含 vol=0 空档）→ 禁止成交。
         """
         q = quote or {}
         if not allow_stale and q.get("fresh") is False:
@@ -442,38 +556,42 @@ class PaperOrderService(_CondOrdersMixin):
         last = _f(q.get("last"))
         if not last or last <= 0:
             return None
-        # 封板检测：显式给出了盘口两档且买一空/卖一空时视为涨跌停封死，禁止成交
-        if side_u == "BUY" and "asks" in q and (q.get("asks") or []) == [] and q.get("bids"):
+        if side_u == "BUY" and _is_limit_up_sealed(q):
             return None
-        if side_u == "SELL" and "bids" in q and (q.get("bids") or []) == [] and q.get("asks"):
+        if side_u == "SELL" and _is_limit_down_sealed(q):
             return None
         if market:
-            return last
+            best, _ = _best_book_level(q.get("asks") if side_u == "BUY" else q.get("bids"))
+            return best if (best and best > 0) else last
         if side_u == "BUY":
-            asks = q.get("asks") or []
-            best = _f((asks[0] or {}).get("price")) if asks else None
+            best, _ = _best_book_level(q.get("asks"))
             ref = best if (best and best > 0) else last
             return min(ref, limit_px) if ref <= limit_px + 1e-9 else None
-        bids = q.get("bids") or []
-        best = _f((bids[0] or {}).get("price")) if bids else None
+        best, _ = _best_book_level(q.get("bids"))
         ref = best if (best and best > 0) else last
         return max(ref, limit_px) if ref >= limit_px - 1e-9 else None
 
-    def cancel_order(self, order_id: str) -> Dict[str, Any]:
-        """撤单（纸面）。已成交/已撤/已拒 → 409 业务拒绝（不静默成功）。"""
+    def cancel_order(self, order_id: str, *, ignore_cancel_lock: bool = False) -> Dict[str, Any]:
+        """撤单（纸面）。已成交/已撤/已拒 → 409 业务拒绝；集合竞价不可撤期 → 409 cancel_locked。"""
         oid = str(order_id or "").strip()
         if not oid:
             raise PaperOrderError("缺少委托号", "invalid")
-        rec = self.broker.get_trade(oid)
-        if rec is None:
-            raise PaperOrderError(f"委托不存在：{oid}", "invalid", 404)
-        if str(rec.get("status") or "") in ("FILLED", "CANCELLED", "REJECTED"):
-            raise PaperOrderError(f"该委托已是终态（{rec.get('status')}），不能撤", "invalid", 409)
-        ok = self.broker.cancel(oid)
-        if not ok:
-            raise PaperOrderError("撤单失败（可能刚成交），请刷新后重试", "invalid", 409)
-        self._sync_freeze(self.broker.get_trade(oid) or {"paper_order_id": oid, "status": "CANCELLED"})
-        return {"order_id": oid, "status": "CANCELLED"}
+        if not ignore_cancel_lock:
+            now_bj = _now_beijing()
+            can_cxl, cxl_reason = ashare_matching.can_cancel_order(now_bj, now_bj.date())
+            if not can_cxl:
+                raise PaperOrderError(cxl_reason, "cancel_locked", 409)
+        with self._place_lock:
+            rec = self.broker.get_trade(oid)
+            if rec is None:
+                raise PaperOrderError(f"委托不存在：{oid}", "invalid", 404)
+            if str(rec.get("status") or "") in ("FILLED", "CANCELLED", "REJECTED"):
+                raise PaperOrderError(f"该委托已是终态（{rec.get('status')}），不能撤", "invalid", 409)
+            ok = self.broker.cancel(oid)
+            if not ok:
+                raise PaperOrderError("撤单失败（可能刚成交），请刷新后重试", "invalid", 409)
+            self._sync_freeze(self.broker.get_trade(oid) or {"paper_order_id": oid, "status": "CANCELLED"})
+            return {"order_id": oid, "status": "CANCELLED"}
 
     def _resolve_preopen_fill(self, rec: Dict[str, Any], side_u: str, limit_px: float,
                               quote: Dict[str, Any], today8: str) -> Tuple[Optional[float], Optional[str]]:
@@ -492,9 +610,9 @@ class PaperOrderService(_CondOrdersMixin):
         qt_hms = _extract_hms(quote.get("quote_time"))
         if quote.get("fresh") is False and not (qt_hms and "09:25:00" <= qt_hms < "15:00:00"):
             return None, None
-        if side_u == "BUY" and "asks" in quote and (quote.get("asks") or []) == [] and quote.get("bids"):
+        if side_u == "BUY" and _is_limit_up_sealed(quote):
             return None, None
-        if side_u == "SELL" and "bids" in quote and (quote.get("bids") or []) == [] and quote.get("asks"):
+        if side_u == "SELL" and _is_limit_down_sealed(quote):
             return None, None
         is_mkt = str(rec.get("order_type") or "").lower() == "market"
         matched = is_mkt or (
@@ -511,48 +629,114 @@ class PaperOrderService(_CondOrdersMixin):
         """挂单补成交：非交易时段不撮合；交易时段内盘前挂单先按开盘价撮合，其余按盘口走 reconcile_fill。"""
         if not self._session_ok():
             return []
-        self._maybe_expire_stale()
-        today8 = _today8()
-        today_iso = f"{today8[:4]}-{today8[4:6]}-{today8[6:8]}"
-        filled = []
-        for r in self._trades():
-            if not isinstance(r, dict):
-                continue
-            if str(r.get("status") or "") not in ("REPORTED", "PARTIAL"):
-                continue
-            src = str(r.get("source") or "")
-            if only_sources and src not in only_sources:
-                continue
-            code = str(r.get("ts_code") or "")
-            q = quotes.get(code) or {}
-            lp = _f(r.get("limit_price")) or 0.0
-            if lp <= 0:
-                continue
-            side = str(r.get("side") or "").upper()
-            px, bar_ts = self._resolve_preopen_fill(r, side, lp, q, today8)
-            note = "open_auction_match"
-            if px is None:
-                last = _f(q.get("last"))
-                if not last or last <= 0:
+        with self._place_lock:
+            self._maybe_expire_stale()
+            today8 = _today8()
+            today_iso = f"{today8[:4]}-{today8[4:6]}-{today8[6:8]}"
+            filled = []
+            for r in self._trades():
+                if not isinstance(r, dict):
                     continue
-                if str(r.get("order_type") or "") == "market":
-                    px = self._resolve_fill(side, lp, q, market=True)
-                else:
-                    px = self._resolve_fill(side, lp, q)
+                if str(r.get("status") or "") not in ("REPORTED", "PARTIAL"):
+                    continue
+                src = str(r.get("source") or "")
+                if only_sources and src not in only_sources:
+                    continue
+                code = str(r.get("ts_code") or "")
+                q = quotes.get(code) or {}
+                otype = str(r.get("order_type") or "limit").lower()
+                is_mkt = otype == "market"
+                lp = _f(r.get("limit_price")) or 0.0
+                if not is_mkt and lp <= 0:
+                    continue
+                rem_qty = max(0, int(r.get("qty") or 0) - int(r.get("filled_qty") or 0))
+                if rem_qty <= 0:
+                    continue
+                side = str(r.get("side") or "").upper()
+                px, bar_ts = self._resolve_preopen_fill(r, side, lp, q, today8)
+                note = "open_auction_match"
+                book_fill_qty = rem_qty
                 if px is None:
+                    last = _f(q.get("last"))
+                    if not last or last <= 0:
+                        continue
+                    book_res = ashare_matching.match_order_book(
+                        side,
+                        rem_qty,
+                        order_type=("market" if is_mkt else "limit"),
+                        limit_price=(None if is_mkt else lp),
+                        quote=q,
+                        ts_code=code,
+                        slippage_bps=0.0,
+                        limit_up=_f(q.get("limit_up")),
+                        limit_down=_f(q.get("limit_down")),
+                        allow_stale=False,
+                        allow_odd_lot=(side == "SELL" and rem_qty % MIN_LOT != 0),
+                        strict_price_cage=False,
+                        pending_mode=True,
+                    )
+                    if book_res.get("status") not in ("FILLED", "PARTIAL"):
+                        continue
+                    book_fill_qty = min(rem_qty, int(book_res.get("filled_qty") or 0))
+                    px = _f(book_res.get("filled_price"))
+                    if book_fill_qty <= 0 or not px or px <= 0:
+                        continue
+                    bar_ts = _normalize_match_ts(q.get("quote_time"), today_iso, floor_hms="09:30:00")
+                    note = "manual_match"
+                fill_px_r = _round_tick(px, code)
+                if side == "BUY":
+                    fill_qty = book_fill_qty
+                    need_cash = round(
+                        fill_qty * fill_px_r + broker_mod.calc_fee(fill_qty * fill_px_r, "BUY", ts_code=code),
+                        2,
+                    )
+                    if need_cash > self.cash() + 1e-6:
+                        continue
+                else:
+                    pos = self.position(code) or {}
+                    held = int(pos.get("qty") or 0)
+                    if held <= 0:
+                        continue
+                    today_bought = (
+                        int(pos.get("today_bought") or 0)
+                        if "today_bought" in pos
+                        else self.bought_today(code)
+                    )
+                    cur_oid = str(r.get("paper_order_id") or "")
+                    frozen_map = self._load_freeze()
+                    other_frozen_sell = sum(
+                        int(e.get("remaining_qty") or 0)
+                        for oid_k, e in frozen_map.items()
+                        if isinstance(e, dict)
+                        and e.get("kind") == "qty"
+                        and str(e.get("code") or "") == code
+                        and str(oid_k) != cur_oid
+                        and str(e.get("order_id") or "") != cur_oid
+                    )
+                    t1_unlocked = max(
+                        0,
+                        held - (0 if ashare_matching.is_etf(code) else today_bought) - other_frozen_sell,
+                    )
+                    if t1_unlocked <= 0:
+                        continue
+                    fill_qty = min(rem_qty, book_fill_qty, t1_unlocked)
+                    if fill_qty <= 0:
+                        continue
+                try:
+                    res = self.broker.reconcile_fill(
+                        r.get("paper_order_id"),
+                        filled_qty=fill_qty,
+                        filled_price=fill_px_r,
+                        matched_bar_ts=bar_ts,
+                        note=note,
+                        enforce_t1=(side == "SELL"),
+                    )
+                    if res.get("changed"):
+                        self._sync_freeze(self.broker.get_trade(r.get("paper_order_id")) or r)
+                        filled.append(res)
+                except Exception:  # noqa: BLE001 - 单笔补成交失败不影响其他
                     continue
-                bar_ts = _normalize_match_ts(q.get("quote_time"), today_iso, floor_hms="09:30:00")
-                note = "manual_match"
-            try:
-                res = self.broker.reconcile_fill(
-                    r.get("paper_order_id"), filled_price=_round_tick(px, code),
-                    matched_bar_ts=bar_ts, note=note)
-                if res.get("changed"):
-                    self._sync_freeze(self.broker.get_trade(r.get("paper_order_id")) or r)
-                    filled.append(res)
-            except Exception:  # noqa: BLE001 - 单笔补成交失败不影响其他
-                continue
-        return filled
+            return filled
 
     # ------------------------------------------------------------------ 内部
     def _validate_target_tol(self, mode: str, target: Any, tol: Any) -> Tuple[str, float]:
