@@ -434,12 +434,19 @@ const advance = async (ms) => {
 
 let noteOn = false;
 const fetchLog = [];
+const hintsLog = () => fetchLog.filter((x) => x.url.startsWith('/api/p/score/hints_map'));
 let nextFetchImpl = null;
+let pcFetchImpl = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ available: true, badges: { '300750': ['B1', 88.2, 'S', '白线缩量回踩B1', 1] } }),
+});
 
 const ctl = initStockHoverCard({
   noteModeOn: () => noteOn,
   fetchImpl: (url, opts) => {
     fetchLog.push({ url, opts });
+    if (url.startsWith('/api/p/perfect_chart/badges')) return pcFetchImpl(url, opts);
     return nextFetchImpl(url, opts);
   },
 });
@@ -496,11 +503,23 @@ nextFetchImpl = async () => ({
 });
 emitDoc('mouseover', { target: child1 });
 await advance(300);
-assert.equal(fetchLog.length, 1);
-assert.equal(fetchLog[0].url, '/api/p/score/hints_map?codes=300750');
+assert.equal(hintsLog().length, 1);
+assert.equal(hintsLog()[0].url, '/api/p/score/hints_map?codes=300750');
 assert.equal(cardEl.hidden, false);
 assert.ok(cardEl.textContent.includes('宁德时代'));
 assert.ok(cardEl.textContent.includes('2波鱼身'));
+assert.ok(cardEl.textContent.includes('✦ 完美图·B1'));
+
+// 6b-2. buildHoverCardModel with ortho_v7 shadow + Perfect Chart pill (including trap coexistence with bad alert)
+const mPcTrap = buildHoverCardModel(
+  '600366',
+  [0, 2, [['bad', '出货冷却期']], ['走势流畅'], '测试', 55.0, 'B', 50.0, 10, 'red'],
+  { name: '宁波韵升', ortho_v7: { score: 81.4, grade: 'S' } },
+  null, '2026-12-14', '', ['NEEDLE', 80.5, 'A', '45°单针', 0],
+);
+assert.equal(mPcTrap.v7ShadowText, 'v7影子 81.4 S');
+assert.deepEqual(mPcTrap.pcPill, { cls: 'pc-a', text: '◇ 准完美·单针' });
+assert.equal(mPcTrap.hasBad, true);
 
 // 6c. Moving pointer into card keeps it open and keeps ancestor titles suppressed
 emitDoc('mouseout', { target: anchor1, relatedTarget: body });
@@ -522,7 +541,7 @@ assert.equal(anchor1.getAttribute('title'), '锚点原生提示');
 // Second hover within 5 min hits cache (no new fetch)
 emitDoc('mouseover', { target: anchor1 });
 await advance(300);
-assert.equal(fetchLog.length, 1, 'second hover within TTL must use cache');
+assert.equal(hintsLog().length, 1, 'second hover within TTL must use cache');
 assert.equal(cardEl.hidden, false);
 
 // 6d. Immediate hide on click / contextmenu / scroll / dragstart / Escape / blur / visibilitychange
@@ -570,7 +589,7 @@ body.appendChild(anchor2);
 nextFetchImpl = async () => ({ ok: false, status: 500, json: async () => ({}) });
 emitDoc('mouseover', { target: anchor2 });
 await advance(300);
-assert.equal(fetchLog.length, 2);
+assert.equal(hintsLog().length, 2);
 assert.equal(cardEl.hidden, true);
 
 // Retry succeeds -> fetched again (proving 500 was NOT cached)
@@ -581,15 +600,16 @@ nextFetchImpl = async () => ({
     available: true,
     asof: '2026-12-09',
     map: { '600519': [3, 1, [], ['走势流畅'], '稳健', 78.0, 'A', 75.0, 2, 'core'] },
-    cards: { '600519': { name: '贵州茅台', sector_name: '白酒', rank: 50 } },
+    cards: { '600519': { name: '贵州茅台', sector_name: '白酒', rank: 50, ortho_v7: { score: 79.2, grade: 'A' } } },
     clean_caps: {},
   }),
 });
 emitDoc('mouseover', { target: anchor2 });
 await advance(300);
-assert.equal(fetchLog.length, 3, 'failed 500 response must not be cached');
+assert.equal(hintsLog().length, 3, 'failed 500 response must not be cached');
 assert.equal(cardEl.hidden, false);
 assert.ok(cardEl.textContent.includes('贵州茅台'));
+assert.ok(cardEl.textContent.includes('v7影子 79.2 A'));
 emitDoc('click', {});
 
 // 6h. Race guard (reqSeq + AbortController): slow response for A does not overwrite B
@@ -643,17 +663,17 @@ emitDoc('click', {});
 const anchor5 = new FakeEl('span');
 anchor5.setAttribute('data-open-kline', '601318.SH');
 body.appendChild(anchor5);
-const before404 = fetchLog.length;
+const before404 = hintsLog().length;
 nextFetchImpl = async () => ({ ok: false, status: 404, json: async () => ({}) });
 emitDoc('mouseover', { target: anchor5 });
 await advance(300);
-assert.equal(fetchLog.length, before404 + 1);
+assert.equal(hintsLog().length, before404 + 1);
 assert.equal(cardEl.hidden, true);
 assert.equal(ctl.isEnabled(), false);
 // Subsequent hover does not fetch at all
 emitDoc('mouseover', { target: anchor5 });
 await advance(350);
-assert.equal(fetchLog.length, before404 + 1, '404 must permanently self-disable');
+assert.equal(hintsLog().length, before404 + 1, '404 must permanently self-disable');
 
 ctl.destroy();
 Date.now = origDateNow;

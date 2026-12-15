@@ -1,23 +1,5 @@
-// 面板 v2 壳 · 全站个股悬停体检浮层（v6 排雷与打分全域透出，2026-12-09）
-//
-// 职责：
-//   在壳层挂载唯一一份 #stock-hover-card 体检浮层，委托监听全站 [data-open-kline]
-//   A 股个股节点悬停，以 5 行克制层级透出 v6 打分、板块定位、排雷红灯/亮点胶囊、
-//   大白话摘要与软封顶/战法专属分，并在设置抽屉 #hover-seg 提供默认开启的一键开关。
-//
-// 设计初心：
-//   全站 12+ 个页面均已统一挂载 [data-open-kline]，无需逐页改造业务插件即可全域透出
-//   v6 体检结论；300ms 防误触延迟 + 移入浮层保活 + 抑制原生 title 防双浮层重叠 +
-//   直连 fetch 不惊动 req-pill + 404 静默自禁用，确保高频看盘零闪屏、零污染。
-//
-// 数据源与口径：
-//   只读消费 /api/p/score/hints_map?codes=<code6>（10 字段 map + cards + clean_caps）；
-//   前端严禁重算分数或自建第二份映射。内存缓存 TTL = 5 分钟，失败响应绝不写入缓存。
-//
-// 上下游调用关系：
-//   上游：app/web/shell.js 启动时调用 initStockHoverCard({ noteModeOn, segPills, attachSegPill })；
-//   下游：只读请求 score 插件 /api/p/score/hints_map，样式由 app/web/shell.css（.hc-*）与
-//   themes.css 语义 token 驱动；导出纯函数供 app/tests/test_shell_hover_card.py 单测。
+// 面板 v2 壳 · 全站个股悬停体检浮层（v6 排雷 + v7影子对照 + 纯量价完美图稀缺印章）
+// 只读消费 /api/p/score/hints_map?codes=<code6> 与 /api/p/perfect_chart/badges（各自独立 404 自禁用、5 分钟缓存）。
 
 const CARD_ID = 'stock-hover-card';
 const SHOW_DELAY_MS = 300;
@@ -78,16 +60,20 @@ function fmtNum1(v) {
 }
 
 /** 将 hints_map 单票记录整理为 5 行克制视图模型（纯函数，便于单测）。 */
-export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackName) {
+export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackName, pcBadge) {
   const c = card && typeof card === 'object' ? card : {};
   const h = Array.isArray(hit) ? hit : [];
   const code = String(code6 || '').trim();
 
-  // Line 1: 名称 + 代码 ｜ v6 打分 + 评级 + 全A名次 + 波段阶段标
+  // Line 1: 名称 + 代码 ｜ v6 打分 + 评级 + 全A名次 + v7影子对照 + 波段阶段标
   const name = String(c.name || fallbackName || code || '—').trim();
   const score = fmtNum1(h[5]) || '—';
   const grade = h[6] ? String(h[6]).trim().toUpperCase() : '';
   const rankText = (c.rank != null && isFinite(Number(c.rank))) ? ('全A #' + Number(c.rank)) : '';
+  const v7Obj = c.ortho_v7 && typeof c.ortho_v7 === 'object' ? c.ortho_v7 : null;
+  const v7Sc = v7Obj ? fmtNum1(v7Obj.score) : '';
+  const v7Gr = v7Obj && v7Obj.grade ? String(v7Obj.grade).trim().toUpperCase() : '';
+  const v7ShadowText = v7Sc ? ('v7影子 ' + v7Sc + (v7Gr ? (' ' + v7Gr) : '')) : '';
   const waveNum = Number(h[1] || 0);
   const wavePill = (waveNum >= 1 && waveNum <= 3 && WAVE_PILL[waveNum]) ? WAVE_PILL[waveNum] : null;
 
@@ -115,35 +101,30 @@ export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackNa
   const hasSectorLine = Boolean(sectorName || mainlineBadge || assocMainlineBadge || sectorMeta || pinch);
 
   // Line 3: 大白话胶囊（红灯 > 橙警 > 绿/紫亮点，最多 4 枚；有任意红灯时不展示正向亮点）
-  const alerts = Array.isArray(h[2]) ? h[2] : [];
-  const highlights = Array.isArray(h[3]) ? h[3] : [];
-  const badAlerts = [];
-  const warnAlerts = [];
+  const alerts = Array.isArray(h[2]) ? h[2] : [], highlights = Array.isArray(h[3]) ? h[3] : [];
+  const badAlerts = [], warnAlerts = [];
   for (let i = 0; i < alerts.length; i++) {
     const a = alerts[i];
     if (!Array.isArray(a) || !a[1]) continue;
     const label = String(a[1]).trim();
-    if (!label) continue;
-    if (a[0] === 'bad') badAlerts.push(label);
-    else warnAlerts.push(label);
+    if (label) (a[0] === 'bad' ? badAlerts : warnAlerts).push(label);
   }
-  const hasBad = badAlerts.length > 0;
-  const pills = [];
-  for (let i = 0; i < badAlerts.length && pills.length < 4; i++) {
-    pills.push({ cls: 'bad', text: badAlerts[i] });
-  }
-  for (let i = 0; i < warnAlerts.length && pills.length < 4; i++) {
-    pills.push({ cls: 'warn', text: warnAlerts[i] });
-  }
+  const hasBad = badAlerts.length > 0, pills = [];
+  for (let i = 0; i < badAlerts.length && pills.length < 4; i++) pills.push({ cls: 'bad', text: badAlerts[i] });
+  for (let i = 0; i < warnAlerts.length && pills.length < 4; i++) pills.push({ cls: 'warn', text: warnAlerts[i] });
   if (!hasBad) {
     for (let i = 0; i < highlights.length && pills.length < 4; i++) {
       const hl = String(highlights[i] || '').trim();
-      if (!hl) continue;
-      pills.push({ cls: CORE_HIGHLIGHTS.has(hl) ? 'core' : 'good', text: hl });
+      if (hl) pills.push({ cls: CORE_HIGHLIGHTS.has(hl) ? 'core' : 'good', text: hl });
     }
   }
-  if (!pills.length) {
-    pills.push({ cls: 'mut', text: '平稳观察' });
+  if (!pills.length) pills.push({ cls: 'mut', text: '平稳观察' });
+  let pcPill = null;
+  if (Array.isArray(pcBadge) && isFinite(Number(pcBadge[1])) && Number(pcBadge[1]) >= 75) {
+    const pcSc = Number(pcBadge[1]);
+    const stRaw = String(pcBadge[0] || '').trim();
+    const stShort = ({ BRICK: '砖', NEEDLE: '单针' }[stRaw] || stRaw);
+    pcPill = { cls: pcSc >= 85 ? 'pc-s' : 'pc-a', text: (pcSc >= 85 ? '✦ 完美图' : '◇ 准完美') + (stShort ? ('·' + stShort) : '') };
   }
 
   // Line 4: 1 句大白话摘要（优先 detail，兜底 grade_reason）
@@ -189,24 +170,10 @@ export function buildHoverCardModel(code6, hit, card, cleanCap, asof, fallbackNa
   return {
     code6: code,
     name,
-    score,
-    grade,
-    rankText,
-    wavePill,
-    hasSectorLine,
-    sectorName,
-    mainlineBadge,
-    mainlineGrade,
-    assocMainlineBadge,
-    assocMainlineGrade,
-    sectorMeta,
-    pinch,
-    hasBad,
-    pills,
-    summary,
-    cleanCapText,
-    topStrats,
-    asofText,
+    score, grade, rankText, v7ShadowText, wavePill,
+    hasSectorLine, sectorName, mainlineBadge, mainlineGrade,
+    assocMainlineBadge, assocMainlineGrade, sectorMeta, pinch,
+    hasBad, pills, pcPill, summary, cleanCapText, topStrats, asofText,
   };
 }
 
@@ -289,6 +256,7 @@ function renderCardDom(cardEl, model) {
   addEl(scoreWrap, 'span', 'hc-score', model.score);
   if (model.grade) addEl(scoreWrap, 'span', 'hc-grade g-' + model.grade, model.grade);
   if (model.rankText) addEl(scoreWrap, 'span', 'hc-rank', model.rankText);
+  if (model.v7ShadowText) addEl(scoreWrap, 'span', 'hc-v7', model.v7ShadowText);
   if (model.wavePill) addEl(scoreWrap, 'span', 'hc-pill ' + model.wavePill.cls, model.wavePill.text);
 
   // Line 2
@@ -303,27 +271,18 @@ function renderCardDom(cardEl, model) {
 
   // Line 3
   const l3 = addEl(cardEl, 'div', 'hc-l3');
-  for (let i = 0; i < model.pills.length; i++) {
-    addEl(l3, 'span', 'hc-pill ' + model.pills[i].cls, model.pills[i].text);
+  const onlyMut = model.pcPill && model.pills.length === 1 && model.pills[0].cls === 'mut';
+  if (!onlyMut) {
+    for (let i = 0; i < model.pills.length; i++) addEl(l3, 'span', 'hc-pill ' + model.pills[i].cls, model.pills[i].text);
   }
+  if (model.pcPill) addEl(l3, 'span', 'hc-pill ' + model.pcPill.cls, model.pcPill.text);
 
-  // Line 4
-  if (model.summary) {
-    addEl(cardEl, 'div', 'hc-l4', model.summary);
-  }
-
-  // Line 5
-  const l5 = addEl(cardEl, 'div', 'hc-l5');
-  const ftLeft = addEl(l5, 'div', 'hc-ft-left');
-  if (model.cleanCapText) {
-    addEl(ftLeft, 'span', 'hc-cap', model.cleanCapText);
-  }
-  for (let i = 0; i < model.topStrats.length; i++) {
-    addEl(ftLeft, 'span', 'hc-strat', model.topStrats[i].text);
-  }
-  if (model.asofText) {
-    addEl(l5, 'span', 'hc-asof', model.asofText);
-  }
+  // Line 4 & Line 5
+  if (model.summary) addEl(cardEl, 'div', 'hc-l4', model.summary);
+  const l5 = addEl(cardEl, 'div', 'hc-l5'), ftLeft = addEl(l5, 'div', 'hc-ft-left');
+  if (model.cleanCapText) addEl(ftLeft, 'span', 'hc-cap', model.cleanCapText);
+  for (let i = 0; i < model.topStrats.length; i++) addEl(ftLeft, 'span', 'hc-strat', model.topStrats[i].text);
+  if (model.asofText) addEl(l5, 'span', 'hc-asof', model.asofText);
 }
 
 /** 初始化全站个股悬停体检浮层并接入设置抽屉开关。 */
@@ -334,10 +293,11 @@ export function initStockHoverCard(opts) {
   const showDelayMs = Number(cfg.showDelayMs) >= 0 ? Number(cfg.showDelayMs) : SHOW_DELAY_MS;
   const hideGraceMs = Number(cfg.hideGraceMs) >= 0 ? Number(cfg.hideGraceMs) : HIDE_GRACE_MS;
 
-  let enabled = readHoverPref() !== 'off', disabledBy404 = false, reqSeq = 0;
+  let enabled = readHoverPref() !== 'off', disabledBy404 = false, pcDisabledBy404 = false, reqSeq = 0;
   let activeController = null, showTimer = null, hideTimer = null;
   let currentAnchor = null, pointerInCard = false, destroyed = false;
   const cache = Object.create(null), suppressedTitles = [];
+  const pcCache = { at: 0, badges: null, inflight: null };
 
   function ensureCard() {
     let el = document.getElementById(CARD_ID);
@@ -412,13 +372,38 @@ export function initStockHoverCard(opts) {
     cardEl.style.top = pos.top + 'px';
     cardEl.dataset.flipY = pos.flipY ? '1' : '0';
   }
+  function ensurePcBadges(anchor, code6, entry) {
+    if (destroyed || pcDisabledBy404) return;
+    if (pcCache.badges && (Date.now() - pcCache.at) < CACHE_TTL_MS) return;
+    if (pcCache.inflight) return;
+    pcCache.inflight = Promise.resolve()
+      .then(function () { return fetchImpl('/api/p/perfect_chart/badges', { cache: 'no-store' }); })
+      .then(function (res) {
+        if (!res) return null;
+        if (res.status === 404) { pcDisabledBy404 = true; return null; }
+        return res.ok ? res.json() : null;
+      })
+      .then(function (d) {
+        if (d && d.available && d.badges) {
+          pcCache.at = Date.now();
+          pcCache.badges = d.badges;
+          if (!destroyed && anchor === currentAnchor && !cardEl.hidden && d.badges[code6]) {
+            showWithData(anchor, code6, entry);
+          }
+        }
+      })
+      .catch(function () { /* 完美图徽章静默降级 */ })
+      .finally(function () { pcCache.inflight = null; });
+  }
   function showWithData(anchor, code6, entry) {
     if (destroyed || !enabled || disabledBy404 || noteModeOn() || anchor !== currentAnchor) return;
     if (!entry || !entry.hit) { hide(); return; }
+    const pcBadge = (pcCache.badges && (Date.now() - pcCache.at) < CACHE_TTL_MS) ? (pcCache.badges[code6] || null) : null;
     renderCardDom(cardEl, buildHoverCardModel(
-      code6, entry.hit, entry.card, entry.cleanCap, entry.asof, fallbackNameOf(anchor),
+      code6, entry.hit, entry.card, entry.cleanCap, entry.asof, fallbackNameOf(anchor), pcBadge,
     ));
     positionCard(anchor);
+    if (!pcBadge) ensurePcBadges(anchor, code6, entry);
   }
 
   function triggerShow(anchor, code6) {

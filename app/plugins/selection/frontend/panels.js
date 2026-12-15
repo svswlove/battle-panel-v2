@@ -381,6 +381,7 @@ export function createPanelActions({
     else if (key === 'mcap') { applyMcap('', ''); return; }
     else if (key === 'mainline') P.mainline = 'off';
     else if (key === 'grade') { S.gradeFilter = ''; S.el.vp.scrollTop = 0; repaint(); return; }
+    else if (key === 'pconly') { S.pcOnly = false; S.el.vp.scrollTop = 0; repaint(); return; }
     else if (key === 'board') P.boardOn = false;
     else if (key === 'sig') delete P.sigs[S.group];
     else if (key === 'kdj') { writeMa({ kdjOn: false }); S.el.vp.scrollTop = 0; repaint(); return; }
@@ -400,7 +401,7 @@ export function createPanelActions({
     const mCur = Object.assign({}, maOf(S.group), { kdjOn: false, maOn: false });
     P.maBy = P.maBy || {}; P.maBy[S.group] = mCur;
     if (S.group === 'B1') P.ma = Object.assign({}, P.ma || {}, mCur);
-    S.query = ''; S.gradeFilter = ''; savePrefs(); S.el.vp.scrollTop = 0; repaint();
+    S.query = ''; S.gradeFilter = ''; S.pcOnly = false; savePrefs(); S.el.vp.scrollTop = 0; repaint();
     showToast('已重置当前筛选条件');
   };
 
@@ -422,6 +423,7 @@ export function createPanelActions({
     if (tog) {
       const kind = tog.getAttribute('data-toggle');
       if (kind === 'zgclean') { P.zgClean = !(P.zgClean !== false); savePrefs(); S.el.vp.scrollTop = 0; repaint(); return true; }
+      if (kind === 'pconly') { S.pcOnly = !S.pcOnly; S.el.vp.scrollTop = 0; repaint(); return true; }
       if (kind === 'ntype') { P.ntype = { on: !(P.ntype && P.ntype.on) }; savePrefs(); S.el.vp.scrollTop = 0; repaint(); return true; }
       if (kind === 'kdj' || kind === 'ma') {
         writeMa({ [kind === 'kdj' ? 'kdjOn' : 'maOn']: !maOf(S.group)[kind === 'kdj' ? 'kdjOn' : 'maOn'] });

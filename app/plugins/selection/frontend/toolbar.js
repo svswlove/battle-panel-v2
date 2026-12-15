@@ -154,12 +154,15 @@ export function createToolbarRenderer({
       return;
     }
     const baseCols = (cols || (isEtf() ? COLS_ETF : COLS)).filter((c) => !!c.key);
-    const curCol = baseCols.find((c) => c.key === S.sort.key) || null;
+    const sortCols = (!isEtf() && S.pc && S.pc.state === 'ok')
+      ? baseCols.concat([{ key: 'pc_match', label: '完美图匹配度', tip: '按纯量价完美图同战法形态匹配度降序（未命中置底）' }])
+      : baseCols;
+    const curCol = sortCols.find((c) => c.key === S.sort.key) || null;
     const curLabel = curCol ? (curCol.label + (S.sort.dir === 1 ? ' ▼' : ' ▲')) : '默认';
     const chips = ['<button type="button" class="sel-sort-chip' + (!S.sort.key ? ' on' : '')
       + '" data-sort="" title="按默认快照顺序展示">默认</button>'];
-    for (let i = 0; i < baseCols.length; i++) {
-      const c = baseCols[i];
+    for (let i = 0; i < sortCols.length; i++) {
+      const c = sortCols[i];
       const act = S.sort.key === c.key;
       const arrow = act ? (S.sort.dir === 1 ? ' ▼' : ' ▲') : '';
       chips.push('<button type="button" class="sel-sort-chip' + (act ? ' on' : '')
@@ -332,6 +335,11 @@ export function createToolbarRenderer({
       g2.push('<button type="button" class="sel-pill-tog' + (zc ? ' on' : '')
         + '" data-toggle="zgclean" title="默认开：按 Z 哥精纯公式过滤，剔除死鱼/大银行/蜈蚣图/60日翻倍/下跌废砖；点击切回全量对照">'
         + '<span class="sel-dot"></span>精纯公式</button>');
+    }
+    if (S.pc && S.pc.state === 'ok') {
+      g2.push('<button type="button" class="sel-pill-tog' + (S.pcOnly ? ' on' : '')
+        + '" data-toggle="pconly" title="仅显示纯量价完美图命中标的（同战法形态匹配度≥75%）">'
+        + '<span class="sel-dot"></span>✦ 仅看完美图</button>');
     }
     if (sigs.length > 1) {
       g2.push('<button type="button" class="sel-pill-drop' + (sigPart ? ' on' : '')

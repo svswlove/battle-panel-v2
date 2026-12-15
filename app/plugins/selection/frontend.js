@@ -15,6 +15,7 @@ import { buildCardShell, createToolbarRenderer } from './frontend/toolbar.js';
 import { createPanelRenderer, createPanelActions } from './frontend/panels.js';
 import { createEtfController } from './frontend/etf.js';
 import { LIVE_QUOTE_MS, isTradingNow, syncLiveMeta, createLiveController } from './frontend/live.js';
+import { readPerfectChart, pcStampHtml } from './frontend/perfect_chart.js';
 
 export default {
   cards: [{
@@ -40,6 +41,7 @@ export default {
         poolSet: new Set(), sort: { key: null, dir: 1 },
         score: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
         hints: { state: 'idle', map: {}, asof: null, stale: false, reason: '' },
+        pc: { state: 'idle', map: {}, protos: {}, res: {}, asof: '' }, pcOnly: false,
         stratScores: Object.create(null), zgClean: true,
         mcap: { min: '', max: '' }, panel: '', fbarOpen: false, regimeOpen: false, sortOpen: false,
         scrollTop: 0, showLpWatch: false,
@@ -113,7 +115,7 @@ export default {
           + '" data-code="' + esc(r.code) + '"' + (vetoTip ? ' title="' + esc(vetoTip) + '"' : '') + '>'
           + '<div class="c c-nm" title="' + esc([r.code, r.zg_buy_hint, vetoTip].filter(Boolean).join(' · ')) + '"><span class="sel-nm is-link" data-open-kline="'
           + esc(r.code) + '" data-open-name="' + esc(r.name || r.code) + '">' + esc(r.name || r.code)
-          + '</span>' + roleBadge(r) + hitBadges(r) + zgTags(r) + '</div>'
+          + '</span>' + roleBadge(r) + hitBadges(r) + zgTags(r) + pcStampHtml(r, S) + '</div>'
           + '<div class="c c-sec">' + sectorCell(r.sector, r.mainline, r.concept, r.true_cluster) + '</div>'
           + '<div class="c num" data-k="pct"' + (pctTip ? ' title="' + esc(pctTip) + '"' : '')
           + '>' + numCell(pctVal, 2, true) + gapWarnBadge(r, pctVal) + '</div>'
@@ -235,17 +237,17 @@ export default {
         if (!S.alive || S.loading) return;
         S.loading = true;
         try {
-          const [sel, prefs, pool, opts, sc, hm] = await Promise.all([
+          const [sel, prefs, pool, opts, sc, hm, pc] = await Promise.all([
             api.get('/api/selection').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_prefs').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_pool').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_board_options').catch((e) => ({ __error: errText(e) })),
             api.get('/api/p/score/map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
             api.get('/api/p/score/hints_map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
+            api.get('/api/p/perfect_chart/map').catch(() => null),
           ]);
           if (!S.alive) return;
-          S.score = readScore(sc);
-          S.hints = readHints(hm);
+          S.score = readScore(sc); S.hints = readHints(hm); S.pc = readPerfectChart(pc);
           S.data = sel && !sel.__error ? sel : { __error: (sel || {}).__error || '空响应', groups: [] };
           S.livePct = Object.create(null);
           if (!isEtf()) syncLiveMeta(S, S.data);

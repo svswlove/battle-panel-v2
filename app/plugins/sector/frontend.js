@@ -22,6 +22,7 @@
 import { createCompute } from './frontend/compute.js';
 import { el, nextSort, HM_CSS } from './frontend/board.js';
 import { openDetail } from './frontend/detail.js';
+import { ensurePerfectChart } from './frontend/detail_render.js';
 import { injectCardCss } from './frontend/legacy.css.js';
 import { ensureMlCss } from './frontend/mainline_view.js';
 import {
@@ -316,8 +317,9 @@ const card = {
       const mlPromise = mlStale
         ? this._api('/mainline').then((d) => { this.mainline = d; this._mlAt = Date.now(); }).catch(() => { if (!this.mainline) this.mainline = null; })
         : Promise.resolve();
+      const pcPromise = ensurePerfectChart(this.ctx.api);
       if (!this.catalog) this.catalog = await this._api('/catalog');
-      await mlPromise;
+      await Promise.all([mlPromise, pcPromise]);
       // 层级数据缓存在卡内：来回切层级时不重复拉（8002 就是这样才快），并带 TTL 避免跨日/盘中永不更新。
       // 后端也有一层缓存（键带最新交易日），两层各管一段：
       //   卡内缓存管「本次会话内来回切」；后端缓存管「别的卡/刷新也命中」。

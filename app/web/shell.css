@@ -1035,6 +1035,7 @@ body:has(.np-drawer.on) .un-pin{display:none}
 .hc-grade.g-C{color:var(--dim);background:var(--card2);border-color:var(--line-soft)}
 .hc-grade.g-D{color:var(--down-ink);background:var(--down-bg);border-color:color-mix(in srgb,var(--down-solid) 42%,transparent)}
 .hc-rank{font-size:0.68rem;color:var(--dim)}
+.hc-v7{font-size:0.64rem;color:var(--dim);font-family:var(--font-num);opacity:.85}
 
 .hc-l2{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:0.71rem;color:var(--dim)}
 .hc-sec-name{color:var(--fg);font-weight:600}
@@ -1069,6 +1070,8 @@ body:has(.np-drawer.on) .un-pin{display:none}
   border-color:color-mix(in srgb,var(--accent-solid) 42%,transparent);
 }
 .hc-pill.mut{color:var(--dim);background:transparent;border-color:var(--line-soft)}
+.hc-pill.pc-s{background:var(--warn-bg);color:var(--warn-ink);border-color:color-mix(in srgb,var(--warn-solid) 58%,transparent);font-weight:700}
+.hc-pill.pc-a{background:transparent;color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent-solid) 48%,transparent);font-weight:600}
 .hc-pinch{margin-left:auto}
 
 .hc-l4{

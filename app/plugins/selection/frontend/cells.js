@@ -1,6 +1,7 @@
 // 选股卡单元格格式化、口径判定与迷你走势 SVG（复用 /web/shared/format.js）
 import { esc, num as _toNum, fmtNum, pct as _fmtPct, errText } from '/web/shared/format.js';
 import { LS_LIVE, LS_MODE, LS_VIEW, LIVE_GROUPS } from './css.js';
+import { pcScoreOf } from './perfect_chart.js';
 
 export { esc, errText };
 
@@ -133,6 +134,7 @@ export function sortVal(r, key, S) {
     return Number(h[0]) * 1000 + base;
   }
   if (key === 'dscore') return effectiveDscore(r, S);
+  if (key === 'pc_match') return pcScoreOf(r, S);
   if (key === 'pct' && S && S.livePct && S.livePct[r.code]
       && S.livePct[r.code].pct != null) return S.livePct[r.code].pct;
   if (key === 'pct_5m') {
@@ -162,6 +164,10 @@ export function dsTip(S, code6) {
     if (sh[1] && WAVE_SHORT[sh[1]]) parts.push('波段 ' + WAVE_SHORT[sh[1]]);
     if (Array.isArray(sh[2]) && sh[2].length) parts.push('速览：' + sh[2].join(' / '));
   }
+  const v7 = (S && S.hints && S.hints.state === 'ok' && S.hints.v7Shadow) ? S.hints.v7Shadow[code6] : null;
+  if (Array.isArray(v7) && v7[0] != null) {
+    parts.push('v7分市值影子 ' + Number(v7[0]).toFixed(1) + (v7[1] ? ' (' + v7[1] + ')' : '') + '（仅对照）');
+  }
   parts.push(head);
   return parts.join(' · ');
 }
@@ -171,7 +177,14 @@ export function scoreInfo(r, S) {
   if (eff == null) return { score: null, grade: null };
   const code6 = r.code6 || String(r.code || '').split('.')[0];
   const cc = (!(S && S.zgClean === false)) ? cleanCapOf(S, code6) : null;
-  const grade = (cc && cc[1]) ? String(cc[1]) : (r._dg || null);
+  let grade = (cc && cc[1]) ? String(cc[1]) : (r._dg || null);
+  // 2026-12-15 修复：关闭精纯软封顶(zgClean===false)时，评级需与未封顶分一致，不显示陈旧封顶评级
+  if (S && S.zgClean === false && eff != null) {
+    const v = Number(eff);
+    if (grade !== 'S' && v >= 65 && (grade === 'B' || grade === 'C' || grade === 'D')) {
+      grade = 'A';
+    }
+  }
   return { score: Number(eff), grade };
 }
 
@@ -185,9 +198,10 @@ export function dsCell(r, S) {
 export function readHints(j) {
   if (j && !j.__error && j.available && j.map) {
     const cleanCaps = (j.clean_caps && typeof j.clean_caps === 'object') ? j.clean_caps : {};
-    return { state: 'ok', map: j.map, cleanCaps, asof: j.asof || null, stale: !!j.stale, reason: '' };
+    const v7Shadow = (j.v7_shadow && typeof j.v7_shadow === 'object') ? j.v7_shadow : {};
+    return { state: 'ok', map: j.map, cleanCaps, v7Shadow, asof: j.asof || null, stale: !!j.stale, reason: '' };
   }
-  return { state: 'none', map: {}, cleanCaps: {}, asof: null, stale: false, reason: (j && (j.__error || j.reason)) || '' };
+  return { state: 'none', map: {}, cleanCaps: {}, v7Shadow: {}, asof: null, stale: false, reason: (j && (j.__error || j.reason)) || '' };
 }
 
 export function readScore(j) {

@@ -18,6 +18,7 @@ import { el, esc, heatGrid } from './board.js';
 import {
   LV_TAG, SCALE_A, CARD_COLS, clsNum, fmtPctNum,
   ensureScore, attachScore, scoreNoteHtml, ensureConceptMap, conceptBadgesHtml,
+  ensurePerfectChart, attachPerfectChart, buildRoleAndPcFilterBar,
   liveBadgeHtml, sparkInner, pxZoneInner,
   secRankTip, buildThead, buildTbody, detailSkeletonHtml,
 } from './detail_render.js';
@@ -115,7 +116,8 @@ export function openDetail(o) {
       if (closed || !mask.isConnected || mySeq !== st.reqSeq) return;
       delete box.dataset.bound;      // paintCard 重建整块 DOM → 允许重绑事件
       attachScore((mem2 && mem2.rows) || []);
-      paintCard(box, oi, sr2, mem2, ct2, kl2, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all' }, close);
+      attachPerfectChart((mem2 && mem2.rows) || []);
+      paintCard(box, oi, sr2, mem2, ct2, kl2, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all', pcOnly: false }, close);
     });
   };
   oi.onPeriodIn = reloadIn;
@@ -124,7 +126,8 @@ export function openDetail(o) {
   fetchDetail(o.api, oi).then(([sr, mem, ct, kl]) => {
     if (closed || !mask.isConnected || initSeq !== st.reqSeq) return;
     attachScore((mem && mem.rows) || []);
-    paintCard(box, oi, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all' }, close);
+    attachPerfectChart((mem && mem.rows) || []);
+    paintCard(box, oi, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all', pcOnly: false }, close);
   });
 
   return { close };
@@ -148,6 +151,7 @@ function fetchDetail(api, o) {
     kl,
     ensureScore(api),          // 永不会 reject：score 插件缺失也只降级成「无打分数据」
     ensureConceptMap(api),     // 永不会 reject：concept 插件缺失也静默降级
+    ensurePerfectChart(api),   // 永不会 reject：perfect_chart 插件缺失也静默降级
   ]);
 }
 
@@ -185,7 +189,8 @@ export function mountDetail(host, o) {
   fetchDetail(o.api, o).then(([sr, mem, ct, kl]) => {
     if (dead || !box.isConnected) return;
     attachScore((mem && mem.rows) || []);
-    paintCard(box, o, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all' }, noop);
+    attachPerfectChart((mem && mem.rows) || []);
+    paintCard(box, o, sr, mem, ct, kl, { sortKey: 'd_contrib', dir: 1, roleFilter: 'all', pcOnly: false }, noop);
     // 内联场景「↻ 重算」= 原地重挂（弹卡版是关掉再开一张）；✕ 由 CSS 隐藏。
     const rf = box.querySelector('.card-refresh');
     if (rf && o.onRemount) {
@@ -333,24 +338,7 @@ function paintCard(box, o, sr, mem, ct, kl, state, close) {
       + (mlV3Tags.length ? (' · ' + esc(mlV3Tags.join(' · '))) : '')
       + ' ｜ ' + esc(secMl.reason) + '</div>'
     : '';
-  let nLead = 0, nCore = 0;
-  for (const r of rows0) {
-    const k = r.role && r.role.key;
-    if (k === 'leader') nLead++;
-    else if (k === 'core') nCore++;
-  }
-  const rfCur = state.roleFilter || 'all';
-  const roleFilterBar = (nLead + nCore > 0)
-    ? '<div class="sec-role-filter" role="group" aria-label="龙头中军筛选">'
-      + [
-        { k: 'all', t: '全部 (' + rows0.length + ')' },
-        { k: 'lc', t: '龙头/中军 (' + (nLead + nCore) + ')' },
-        { k: 'leader', t: '仅龙头 (' + nLead + ')' },
-        { k: 'core', t: '仅中军 (' + nCore + ')' },
-      ].map((f) => '<button type="button" class="sec-rf-btn' + (rfCur === f.k ? ' on' : '')
-        + '" data-rf="' + f.k + '">' + f.t + '</button>').join('')
-      + '</div>'
-    : '';
+  const roleFilterBar = buildRoleAndPcFilterBar(rows0, state);
 
   const lvCls = 'lv-' + String(level || '').toLowerCase();
   box.innerHTML = '<div class="card-hd">'
@@ -473,15 +461,23 @@ function bindCard(box, o, rows, state, close, api, memErr) {
       });
     });
 
-    box.querySelectorAll('.sec-rf-btn').forEach((b) => {
+    box.querySelectorAll('.sec-rf-btn[data-rf]').forEach((b) => {
       b.addEventListener('click', () => {
         state.roleFilter = b.dataset.rf || 'all';
-        box.querySelectorAll('.sec-rf-btn').forEach((x) => {
+        box.querySelectorAll('.sec-rf-btn[data-rf]').forEach((x) => {
           x.classList.toggle('on', x === b);
         });
         repaint(box, o, rows, state, close, api, memErr);
       });
     });
+    const pcBtn = box.querySelector('[data-pc-only]');
+    if (pcBtn) {
+      pcBtn.addEventListener('click', () => {
+        state.pcOnly = !state.pcOnly;
+        pcBtn.classList.toggle('on', !!state.pcOnly);
+        repaint(box, o, rows, state, close, api, memErr);
+      });
+    }
   }
 
   bindTable(box, o, rows, state, close, api, memErr);

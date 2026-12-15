@@ -130,6 +130,95 @@ export function scoreNoteHtml() {
   return '';
 }
 
+/* ---------------------------------------------------------------- 纯量价完美图稀缺印章（只读消费 /api/p/perfect_chart/badges，404 静默降级） */
+const PC_STATE = { state: 'idle', badges: {}, protos: {}, res: {}, asof: null, promise: null };
+
+export function ensurePerfectChart(api) {
+  if (PC_STATE.promise) return PC_STATE.promise;
+  if (!api || typeof api.get !== 'function') return Promise.resolve(PC_STATE);
+  PC_STATE.promise = api.get('/api/p/perfect_chart/badges').then((j) => {
+    if (j && j.available && j.badges) {
+      PC_STATE.state = 'ok';
+      PC_STATE.badges = j.badges;
+      PC_STATE.protos = j.protos || {};
+      PC_STATE.res = j.res || {};
+      PC_STATE.asof = j.asof || null;
+    } else {
+      PC_STATE.state = 'none';
+      PC_STATE.badges = {};
+      PC_STATE.protos = {};
+      PC_STATE.res = {};
+    }
+    return PC_STATE;
+  }).catch(() => {
+    PC_STATE.state = 'none';
+    PC_STATE.badges = {};
+    return PC_STATE;
+  });
+  return PC_STATE.promise;
+}
+
+export function getPerfectChartState() {
+  return PC_STATE;
+}
+
+export function attachPerfectChart(rows) {
+  const bMap = PC_STATE.badges || {};
+  const pMap = PC_STATE.protos || {};
+  const rMap = PC_STATE.res || {};
+  for (const r of (rows || [])) {
+    const c6 = code6Of(r.stock_code);
+    r._pc = bMap[c6] || null;
+    r._pc_protos = pMap[c6] || null;
+    r._pc_res = rMap[c6] || null;
+  }
+}
+
+export function pcStampHtml(r) {
+  const b = r && r._pc;
+  if (!Array.isArray(b) || !isFinite(Number(b[1])) || Number(b[1]) < 75) return '';
+  const sc = Number(b[1]);
+  const st = String(b[0] || '');
+  const stShort = ({ BRICK: '砖', NEEDLE: '针' }[st] || st);
+  const proto = String(b[3] || '');
+  const isS = sc >= 85;
+  const label = (isS ? '✦ ' : '◇ ') + stShort;
+  const resArr = Array.isArray(r._pc_res) ? r._pc_res : [];
+  const tip = '纯量价完美图 · ' + st + (proto ? '（' + proto + '）' : '')
+    + ' · 形态匹配度 ' + sc.toFixed(1) + '%'
+    + (resArr.length ? (' · ' + resArr.join('/')) : '');
+  return '<span class="pc-stamp ' + (isS ? 'is-s' : 'is-a') + '" title="' + esc(tip) + '">' + esc(label) + '</span>';
+}
+
+export function buildRoleAndPcFilterBar(rows0, state) {
+  let nLead = 0, nCore = 0, nPc = 0;
+  for (const r of (rows0 || [])) {
+    const k = r.role && r.role.key;
+    if (k === 'leader') nLead++;
+    else if (k === 'core') nCore++;
+    if (Array.isArray(r._pc) && Number(r._pc[1]) >= 75) nPc++;
+  }
+  if (nLead + nCore <= 0 && nPc <= 0) return '';
+  const rfCur = state.roleFilter || 'all';
+  const parts = [];
+  if (nLead + nCore > 0) {
+    [
+      { k: 'all', t: '全部 (' + rows0.length + ')' },
+      { k: 'lc', t: '龙头/中军 (' + (nLead + nCore) + ')' },
+      { k: 'leader', t: '仅龙头 (' + nLead + ')' },
+      { k: 'core', t: '仅中军 (' + nCore + ')' },
+    ].forEach((f) => {
+      parts.push('<button type="button" class="sec-rf-btn' + (rfCur === f.k ? ' on' : '')
+        + '" data-rf="' + f.k + '">' + f.t + '</button>');
+    });
+  }
+  if (nPc > 0) {
+    parts.push('<button type="button" class="sec-rf-btn sec-pc-btn' + (state.pcOnly ? ' on' : '')
+      + '" data-pc-only="1" title="仅看纯量价完美图命中成分股（形态匹配度≥75%）">✦ 仅看完美图 (' + nPc + ')</button>');
+  }
+  return '<div class="sec-role-filter" role="group" aria-label="龙头中军与完美图筛选">' + parts.join('') + '</div>';
+}
+
 /* ---------------------------------------------------------------- 概念知识库只读联动（优雅降级） */
 const CONCEPT_REF = { map: {}, promise: null };
 
@@ -432,15 +521,18 @@ export function buildThead(state) {
 
 export function buildTbody(rows, state, winN, memErr) {
   const rf = state.roleFilter || 'all';
-  const filtered = rf === 'all' ? rows : (rows || []).filter((r) => {
+  let filtered = rf === 'all' ? (rows || []) : (rows || []).filter((r) => {
     const k = (r.role && r.role.key) || '';
     if (rf === 'lc') return k === 'leader' || k === 'core';
     return k === rf;
   });
+  if (state.pcOnly) {
+    filtered = filtered.filter((r) => Array.isArray(r._pc) && Number(r._pc[1]) >= 75);
+  }
   const sorted = cardSortRows(filtered, state.sortKey, state.dir);
   if (!sorted.length) {
     const msg = memErr ? ('成分股加载失败：' + esc(memErr))
-      : ((rows && rows.length && rf !== 'all') ? '当前筛选下无匹配成分股' : '无成分股明细');
+      : ((rows && rows.length && (rf !== 'all' || state.pcOnly)) ? '当前筛选下无匹配成分股' : '无成分股明细');
     return '<tr><td colspan="' + CARD_COLS.length + '" class="rb-empty">' + msg + '</td></tr>';
   }
   return sorted.map((r, ri) => '<tr>' + CARD_COLS.map((c) => {
@@ -455,7 +547,7 @@ export function buildTbody(rows, state, winN, memErr) {
               : '<span class="dk dk-empty"></span>';   /* 空槽也占位 ⇒ 各行列名对齐 */
       const nm = '<span class="stk-click" data-open-kline="' + esc(r.stock_code)
         + '" data-open-name="' + esc(r.stock_name || '') + '">' + esc(r.stock_name || r.stock_code) + '</span>';
-      return '<td title="' + esc(r.stock_code) + '">' + dk + nm + roleBadgeHtml(r.role) + boardTag(r.stock_code) + sigBadges(r.sigs) + '</td>';
+      return '<td title="' + esc(r.stock_code) + '">' + dk + nm + roleBadgeHtml(r.role) + boardTag(r.stock_code) + sigBadges(r.sigs) + pcStampHtml(r) + '</td>';
     }
     const v = r[c.k];
     if (c.k === 'dscore') return dsCell(r);

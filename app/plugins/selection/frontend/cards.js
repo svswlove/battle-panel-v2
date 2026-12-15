@@ -3,6 +3,7 @@ import {
   esc, isNum, num, pct, numCell, dsTip, scoreInfo, priceOf, turnoverOf, valuationOf,
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, stratKeyOfGroup,
 } from './cells.js';
+import { pcStampHtml } from './perfect_chart.js';
 
 export const STOCK_CARD_H = 216;
 export const ETF_CARD_H = 196;
@@ -120,7 +121,7 @@ export function stockCardHtml(r, S, isTradingNow) {
     + '<button type="button" class="sel-star' + (inPool ? ' on' : '') + '" data-pool="'
     + esc(r.code) + '" title="' + (inPool ? '移出选股池' : '加入选股池') + '">'
     + (inPool ? '★' : '☆') + '</button></div></div>'
-    + '<div class="sel-bc-subrow"><div class="sel-bc-badges">' + hitBadges(r) + zgTags(r) + '</div>'
+    + '<div class="sel-bc-subrow"><div class="sel-bc-badges">' + hitBadges(r) + zgTags(r) + pcStampHtml(r, S) + '</div>'
     + '<div class="sel-bc-badges">' + gapWarnBadge(r, pctVal)
     + '<span class="sel-bc-p5wrap"'
     + (p5Val != null ? ' title="近5分钟涨速' + (S.liveAt ? (' · ' + esc(S.liveAt)) : '') + '"' : '')

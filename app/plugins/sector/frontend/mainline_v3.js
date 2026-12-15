@@ -4,6 +4,7 @@
  */
 
 import { el, esc } from './board.js';
+import { getPerfectChartState } from './detail_render.js';
 
 const ML_V3_STYLE_ID = 'sector-mainline-v3-css';
 
@@ -112,6 +113,21 @@ export const ML_V3_CSS = `
   color:var(--down-ink,var(--down));font-family:var(--font-ui);font-size:13px;font-weight:600;
   text-align:center;line-height:1.6}
 .sector-card .ml-bear-empty small{display:block;font-size:11.5px;font-weight:400;color:var(--dim);margin-top:4px}
+.sector-modal .pc-stamp{
+  display:inline-flex;align-items:center;height:15px;padding:0 4px;border-radius:3px;margin-left:3px;
+  font-family:var(--font-ui);font-size:9.5px;line-height:1;font-weight:700;vertical-align:middle;white-space:nowrap;border:1px solid transparent}
+.sector-modal .pc-stamp.is-s{
+  background:var(--warn-bg);color:var(--warn-ink,var(--warn));border-color:color-mix(in srgb,var(--warn-solid) 60%,transparent)}
+.sector-modal .pc-stamp.is-a{
+  background:transparent;color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent-solid) 52%,transparent);font-weight:600}
+.sector-card .ml-th-pc-chip{
+  display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-base-pill,999px);
+  background:var(--warn-bg);color:var(--warn-ink,var(--warn));
+  border:1px solid color-mix(in srgb,var(--warn-solid) 55%,transparent);
+  font-family:var(--font-ui);font-size:10px;font-weight:700;white-space:nowrap}
+.sector-card .ml-stk-pc{font-size:10px;font-weight:700;margin-left:2px}
+.sector-card .ml-stk-pc.is-s{color:var(--warn-ink,var(--warn))}
+.sector-card .ml-stk-pc.is-a{color:var(--accent-ink,var(--accent))}
 `;
 
 const LC_META = {
@@ -164,7 +180,7 @@ function matchThemeQuery(th, q) {
   return folded.some((nm) => String(nm || '').toLowerCase().includes(q));
 }
 
-function buildStockPill(x, kind) {
+function buildStockPill(x, kind, pcBadges) {
   const pctTxt = x.pct != null ? (' ' + fmtSigned(x.pct, '%')) : '';
   let badge = '<span class="role-badge role-leader">龙</span>';
   let tip = 'U40 主龙：15日' + (x.zt_15d || 0) + '涨停 / ' + (x.streak || 0) + '板';
@@ -179,6 +195,13 @@ function buildStockPill(x, kind) {
   if (x.leader_ew20 != null) tip += ' · 联动 ew20=' + Number(x.leader_ew20).toFixed(2);
   if (x.from_sector) tip += ' · 来源：' + x.from_sector;
   if (x.pct != null) tip += ' · 涨跌 ' + fmtSigned(x.pct, '%');
+  let pcMark = '';
+  const pb = pcBadges && x.code6 ? pcBadges[String(x.code6)] : null;
+  if (Array.isArray(pb) && Number(pb[1]) >= 75) {
+    const isS = Number(pb[1]) >= 85;
+    pcMark = '<span class="ml-stk-pc ' + (isS ? 'is-s' : 'is-a') + '">' + (isS ? '✦' : '◇') + '</span>';
+    tip += ' · 纯量价完美图(' + (pb[0] || '') + ' · 匹配度' + Number(pb[1]).toFixed(1) + '%)';
+  }
 
   return el('span', {
     class: 'ml-stk',
@@ -187,7 +210,7 @@ function buildStockPill(x, kind) {
     title: tip,
     html: esc(x.name || x.code6)
       + (pctTxt ? '<b class="' + clsSigned(x.pct) + '" style="font-size:10px;font-family:var(--font-mono)">' + esc(pctTxt) + '</b>' : '')
-      + badge,
+      + badge + pcMark,
   });
 }
 
@@ -220,6 +243,8 @@ function buildSubChipRow(label, items, level, c) {
 
 function buildThemeCard(th, c) {
   const lc = v3LifecycleMeta(th.lifecycle_stage);
+  const pcState = getPerfectChartState();
+  const pcBadges = (pcState && pcState.badges) || {};
   const card = el('div', { class: 'ml-th-card ' + lc.cls, 'data-theme-id': th.theme_id || '' });
 
   const hd = el('div', { class: 'ml-th-hd' });
@@ -246,6 +271,17 @@ function buildThemeCard(th, c) {
       title: '梯队健康度 ' + (th.echelon_health != null ? Number(th.echelon_health).toFixed(1) : '—')
         + '（纯描述参考，不参与排序与评分）',
     }, th.echelon_label));
+  }
+  const pcSeen = new Set();
+  [].concat(th.u40_leaders || [], th.micro_cap_leaders || [], th.core_mids || []).forEach((x) => {
+    const c6 = x && x.code6 ? String(x.code6) : '';
+    if (c6 && Array.isArray(pcBadges[c6]) && Number(pcBadges[c6][1]) >= 75) pcSeen.add(c6);
+  });
+  if (pcSeen.size > 0) {
+    hd.append(el('span', {
+      class: 'ml-th-pc-chip',
+      title: '该主线龙头/中军中命中纯量价完美图（形态匹配度≥75%）的标的数',
+    }, '✦ 完美图 ' + pcSeen.size));
   }
   const scPct = Math.max(0, Math.min(100, Number(th.theme_score || 0)));
   const scWrap = el('span', { class: 'ml-sc-wrap', title: '赛道综合强度分' });
@@ -275,19 +311,19 @@ function buildThemeCard(th, c) {
     if (u40L.length) {
       const row = el('div', { class: 'ml-th-role-row' });
       row.append(el('span', { class: 'ml-th-role-lbl' }, 'U40 主龙'));
-      u40L.forEach((x) => row.append(buildStockPill(x, 'u40')));
+      u40L.forEach((x) => row.append(buildStockPill(x, 'u40', pcBadges)));
       rolesBox.append(row);
     }
     if (micL.length) {
       const row = el('div', { class: 'ml-th-role-row' });
       row.append(el('span', { class: 'ml-th-role-lbl is-micro', title: '流通市值小于40亿，仅作情绪观察警示' }, '<40亿微盘'));
-      micL.forEach((x) => row.append(buildStockPill(x, 'micro')));
+      micL.forEach((x) => row.append(buildStockPill(x, 'micro', pcBadges)));
       rolesBox.append(row);
     }
     if (mids.length) {
       const row = el('div', { class: 'ml-th-role-row' });
       row.append(el('span', { class: 'ml-th-role-lbl' }, '容量中军'));
-      mids.forEach((x) => row.append(buildStockPill(x, 'mid')));
+      mids.forEach((x) => row.append(buildStockPill(x, 'mid', pcBadges)));
       rolesBox.append(row);
     }
     card.append(rolesBox);

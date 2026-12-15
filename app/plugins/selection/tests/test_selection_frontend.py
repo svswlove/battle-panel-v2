@@ -49,6 +49,7 @@ READ_ENDPOINTS = [
     "/api/p/score/map",
     "/api/p/score/strategy_map?strat=",  # 2026-12-09 v5：只读按战法拉取分策略分与波段速览标
     "/api/p/score/hints_map",            # 2026-12-09 v5：只读大白话要点提示投影
+    "/api/p/perfect_chart/map",          # 2026-12-15 Phase1：只读纯量价完美图稀缺印章投影（404 静默降级）
 ]
 WRITE_ENDPOINTS = [
     "/api/selection_prefs",
@@ -174,6 +175,7 @@ def test_no_cross_plugin_dependency() -> None:
         "/api/p/score/map",
         "/api/p/score/strategy_map",
         "/api/p/score/hints_map",
+        "/api/p/perfect_chart/map",
         "/api/p/watchlist/add",
         "/api/p/watchlist/remove",
     }
@@ -600,7 +602,7 @@ def test_load_guarded_against_reentry() -> None:
     assert m, "找不到 load"
     body = m.group(1)
     assert "if (!S.alive || S.loading) return;" in body
-    assert body.count("api.get(") == 6, "load() 应拉 6 个读端点（4 个自有 + score 打分与要点提示投影）"
+    assert body.count("api.get(") == 7, "load() 应拉 7 个读端点（4 个自有 + score 打分与要点提示 + perfect_chart 稀缺印章）"
     assert "api.post" not in body, "刷新路径里不得出现写请求"
 
 
@@ -816,3 +818,44 @@ def test_norm_mcap_sanitizes_zero_yi_defaults() -> None:
     )
     proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert proc.returncode == 0, f"normMcap check failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_perfect_chart_stamp_and_v7_shadow_tip_contract() -> None:
+    """Phase1 联动契约：同战法隔离印章（>=85 ✦完美图 / 75-84.9 ◇准完美 / <75 隐藏）+ dsTip 附 v7 影子。"""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node unavailable")
+    pc_url = (PLUGIN_DIR / "frontend" / "perfect_chart.js").resolve().as_uri()
+    cells_url = (PLUGIN_DIR / "frontend" / "cells.js").resolve().as_uri()
+    app_dir = PLUGIN_DIR.parents[1].resolve().as_posix()
+    script = (
+        "import assert from 'node:assert/strict';\n"
+        "import { registerHooks } from 'node:module';\n"
+        "import { join } from 'node:path';\n"
+        "import { pathToFileURL } from 'node:url';\n"
+        f"const APP_DIR = {json.dumps(app_dir)};\n"
+        "registerHooks({ resolve(spec, ctx, next) {\n"
+        "  const c = spec.split('?', 1)[0];\n"
+        "  if (c.startsWith('/web/')) return { url: pathToFileURL(join(APP_DIR, c.slice(1))).href, shortCircuit: true };\n"
+        "  return next(spec, ctx);\n"
+        "} });\n"
+        f"const {{ readPerfectChart, pcStampHtml }} = await import({json.dumps(pc_url)});\n"
+        f"const {{ readHints, dsTip }} = await import({json.dumps(cells_url)});\n"
+        "const pc = readPerfectChart({ ok: true, asof: '2026-12-14',\n"
+        "  map: { '600366': ['B1', 88.2, 'S', 88.2, 21.0, 0, 85.4, 18.0, 1, 0.62],\n"
+        "         '688799': ['B2', 81.5, 'A', 20.0, 81.5, 0, 30.0, 15.0, 0, 1.85],\n"
+        "         '000001': ['B1', 72.0, 'B', 72.0, 10.0, 0, 10.0, 10.0, 0, 0.90] },\n"
+        "  protos: { '600366': { B1: '白线缩量回踩B1' }, '688799': { B2: '标准放量确认B2' } },\n"
+        "  res: { '600366': ['B1×砖型图共振'] } });\n"
+        "const S = { group: 'B1', pc, score: { state: 'ok', asof: '2026-12-14', map: { '600366': [74.5, 'A', 120] } },\n"
+        "  hints: readHints({ available: true, map: {}, v7_shadow: { '600366': [81.2, 'S'] } }) };\n"
+        "const s1 = pcStampHtml({ code6: '600366' }, S);\n"
+        "assert.ok(s1.includes('✦ 完美图') && s1.includes('形态匹配度 88.2%') && s1.includes('白线缩量回踩B1'));\n"
+        "assert.equal(pcStampHtml({ code6: '688799' }, S), '', 'B1 tab must not cross-apply B2 ruler');\n"
+        "assert.equal(pcStampHtml({ code6: '000001' }, S), '', '<75 must be hidden');\n"
+        "const s2 = pcStampHtml({ code6: '688799' }, Object.assign({}, S, { group: 'B2' }));\n"
+        "assert.ok(s2.includes('◇ 准完美') && s2.includes('81.5%'));\n"
+        "assert.ok(dsTip(S, '600366').includes('v7分市值影子 81.2 (S)'));\n"
+    )
+    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=15)
+    assert proc.returncode == 0, f"perfect_chart selection contract failed:\n{proc.stdout}\n{proc.stderr}"
