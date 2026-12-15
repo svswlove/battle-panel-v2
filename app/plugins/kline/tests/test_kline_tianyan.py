@@ -150,3 +150,99 @@ def test_tianyan_replay_mode_blocks_intraday_and_truncates_future():
     assert lib.invocations[0]["include_intraday"] is False
     assert len(q.calls) == 0
     assert sim_clock is not None
+
+
+def _make_cah_bytes(n_days: int, start_ymd: int = 20260101, buy_slot: int = 1200, sell_slot: int = 1000) -> bytes:
+    """构造 n_days 条合法 88B .cah 字节（每日净流比 = 4*(buy_slot - sell_slot)/50000）。"""
+    import struct
+    from datetime import date, timedelta
+
+    d0 = date(start_ymd // 10000, (start_ymd // 100) % 100, start_ymd % 100)
+    chunks: List[bytes] = []
+    cur = d0
+    for _ in range(n_days):
+        while cur.weekday() >= 5:
+            cur += timedelta(days=1)
+        ymd = int(cur.strftime("%Y%m%d"))
+        buf = bytearray(88)
+        struct.pack_into("<Iff", buf, 0, ymd, 10000.0, 1e8)
+        # 4 rows x (buy=1000, sell=1000, active_buy=buy_slot, active_sell=sell_slot)
+        B = [1000, 1000, buy_slot, sell_slot] * 4
+        struct.pack_into("<16H", buf, 0x2C, *B)
+        chunks.append(bytes(buf))
+        cur += timedelta(days=1)
+    return b"".join(chunks)
+
+
+def test_portable_zhixing_tianyan_exports_and_import_hygiene():
+    from app.core import arch_guard, paths
+    from app.lib import zhixing_tianyan as zt
+
+    lib_file = ROOT / "app" / "lib" / "zhixing_tianyan.py"
+    assert lib_file.is_file()
+    assert arch_guard.find_forbidden_lib_usage(lib_file.read_text(encoding="utf-8")) == []
+    spec = paths.READABLE_LIB["zhixing_tianyan"]
+    for name in spec.exports:
+        assert hasattr(zt, name), f"missing export: {name}"
+
+
+def test_portable_zhixing_tianyan_local_cah_and_intraday_splice(tmp_path, monkeypatch):
+    from app.lib import zhixing_tianyan as zt
+
+    cah_dir = tmp_path / "l2_cah"
+    cah_dir.mkdir(parents=True)
+    (cah_dir / "sh600309.cah").write_bytes(_make_cah_bytes(65, start_ymd=20260105, buy_slot=1250, sell_slot=1000))
+    monkeypatch.setenv("PANEL_V2_CAH_DIR", str(cah_dir))
+    monkeypatch.delenv("TDX_HOME", raising=False)
+    monkeypatch.delenv("PANEL_V2_L2_CRED_FILE", raising=False)
+
+    # 每日净流比 = 4 * 250 / 50000 = 0.02；60 日窗口和 = 1.20
+    intra_rec = {
+        "date_raw": 20261215,
+        "total_amount": 2e8,
+        "buckets": [1000, 1000, 1500, 1000] * 4,
+    }
+    res = zt.build_main_position(
+        "600309.SH",
+        include_intraday=True,
+        fetch_intraday_fn=lambda m, c: [intra_rec],
+    )
+    assert res["cah_source"] == "cache"
+    assert res["intraday_patched"] is True
+    assert res["intraday_dates"] == ["20261215"]
+    assert len(res["dates"]) == 66
+    assert abs(res["values"][59] - 1.20) < 1e-6
+    assert abs(res["values"][-1] - (59 * 0.02 + 0.04)) < 1e-6
+
+
+def test_portable_zhixing_tianyan_tdx_home_offline_cah(tmp_path, monkeypatch):
+    from app.lib import zhixing_tianyan as zt
+
+    empty_cache = tmp_path / "empty_cache"
+    tdx_eday = tmp_path / "tdx" / "vipdoc" / "sz" / "eday"
+    tdx_eday.mkdir(parents=True)
+    (tdx_eday / "sz000001.cah").write_bytes(_make_cah_bytes(62, start_ymd=20260105, buy_slot=1100, sell_slot=1000))
+    monkeypatch.setenv("PANEL_V2_CAH_DIR", str(empty_cache))
+    monkeypatch.setenv("TDX_HOME", str(tmp_path / "tdx"))
+    monkeypatch.delenv("PANEL_V2_L2_CRED_FILE", raising=False)
+
+    res = zt.build_main_position("000001.SZ", include_intraday=False)
+    assert res["cah_source"] == "tdx_local"
+    assert len(res["dates"]) == 62
+    assert res["values"][-1] is not None
+    assert abs(res["values"][-1] - 60 * (4 * 100 / 50000.0)) < 1e-6
+
+
+def test_portable_zhixing_tianyan_missing_cah_and_cred_graceful(tmp_path, monkeypatch):
+    from app.lib import zhixing_tianyan as zt
+
+    monkeypatch.setenv("PANEL_V2_CAH_DIR", str(tmp_path / "no_cah"))
+    monkeypatch.setenv("PANEL_V2_DATA_DIR", str(tmp_path / "no_data"))
+    monkeypatch.delenv("TDX_HOME", raising=False)
+    monkeypatch.delenv("PANEL_V2_L2_CRED_FILE", raising=False)
+
+    ctx = _FakeCtx(_FakeQuotes(), zt)
+    out = backend.build_tianyan(ctx, "600309.SH")
+    assert out["available"] is False
+    assert out["cah_source"] == "none"
+    assert out["values"] == []
