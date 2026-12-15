@@ -8,6 +8,7 @@ export function srcNoteText(refreshMs) {
     + ' · /api/panic（冰点·恐慌广度）· /api/p/amv/live（实时活跃市值）'
     + ' · /api/p/thermometer/breadth_880（涨跌家数）· /api/p/intraday/summary（板块轨迹摘要）'
     + ' · /api/p/sector/track & /api/p/amv/research（日内演化与研究）'
+    + ' · /api/p/intraday/penetration（多指数龙队穿透率）'
     + ' · /api/intraday.json（两市成交额与行情列表）· /api/p/sector/spark?level=INDEX。'
     + ' 全卡只读：不写生产文件、不下单。'
     + ' 刷新 ' + (refreshMs / 1000) + 's（页面不可见时暂停）。';
@@ -112,11 +113,14 @@ export function buildShell(refreshMs, onReload) {
   const secEvo = div('it-sec');
   const evoBody = div('evo-body');
   const sectorBody = div('st-body');
+  const secPenetration = div('it-sec it-sec-pen');
+  const penetrationHost = div('it-pen-host');
+  secPenetration.appendChild(penetrationHost);
   const workbenchHost = div('it-wb-host');
   const src = div('it-src', srcNoteText(refreshMs));
   return {
     div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secPanic, secSector,
     secResearch, secQuotes, quotesBody, secTurnover, turnoverBody,
-    secHold, holdBody, secEvo, evoBody, sectorBody, workbenchHost, src,
+    secHold, holdBody, secEvo, evoBody, sectorBody, secPenetration, penetrationHost, workbenchHost, src,
   };
 }

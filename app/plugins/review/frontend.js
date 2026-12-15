@@ -31,6 +31,7 @@
 
 
 import { esc, errText } from '/web/shared/format.js';
+import { createDragonPenetration } from '/web/shared/dragon_penetration.js';
 import { STYLE_ID, ensureReviewCss } from './frontend/css.js';
 import { CSS_CRAFT } from './frontend/craft_css.js';
 import {
@@ -39,8 +40,8 @@ import {
 } from './frontend/views.js';
 
 const PAPER_CSS_ID = 'review-paper-css';
-// 2026-11-15（标注 N93 主人）：删「图表」视图；第三阶段整链退役旧图表模板，仅留纸面 / 文档 / 六格。
-const VIEWS = [['paper', '纸面'], ['doc', '文档'], ['six', '六格']];
+// 2026-11-15（标注 N93 主人）：删「图表」视图；2026-12-15 追加第四视图「龙队穿透」（单源复用共享组件）。
+const VIEWS = [['paper', '纸面'], ['doc', '文档'], ['six', '六格'], ['penetration', '龙队穿透']];
 
 // ---------------------------------------------------------------- 表格个股名后处理
 // 口径逐条照旧页 `kTsPlayable` + `wireReviewTableKNames`（engine/web/index.html）：
@@ -233,16 +234,17 @@ export default {
       let urlSixDate = '';
       try { urlSixDate = new URLSearchParams(location.search).get('sixdate') || ''; } catch (e) { /* ignore */ }
       const argDate = (ctx && ctx.card && ctx.card.args && ctx.card.args.date) || urlSixDate || '';
-      const initView = ['paper', 'doc', 'six'].indexOf(argView) >= 0 ? argView : 'paper';
+      const initView = ['paper', 'doc', 'six', 'penetration'].indexOf(argView) >= 0 ? argView : 'paper';
       const S = {
         alive: true,
         loading: false,
-        view: initView,           // paper | doc | six
+        view: initView,           // paper | doc | six | penetration
         sixFocus: argCell,       // 跳转定位（板块页点哪格，就在六格视图里描边哪张卡）
         sixDate: argDate,        // 六格取数日期覆盖（空 = 跟复盘卡当前归属日）
         data: null,
         ledger: null,
         ledgerOpen: false,
+        pen: null,               // 龙队穿透共享组件实例（仅 penetration 视图存活）
         html: Object.create(null),
         el: {},
         themeObs: null,
@@ -503,8 +505,28 @@ export default {
         } catch (e) { /* 台账不可用时静默降级不阻塞复盘正文 */ }
       };
 
-      const RENDER = { paper: renderPaper, doc: renderDoc, six: renderSix };
-      const CHAIN = { paper: ['paper', 'doc'], doc: ['doc'], six: ['six'] };
+      const destroyPen = () => {
+        if (S.pen) {
+          try { S.pen.destroy(); } catch (e) { /* ignore */ }
+          S.pen = null;
+        }
+      };
+
+      const renderPenetration = async () => {
+        destroyPen();
+        setStatus('');
+        setNote('');
+        S.el.body.textContent = '';
+        const host = div('rv-pen-host');
+        S.el.body.appendChild(host);
+        const reviewDate = S.sixDate || (S.data && (S.data.date || (S.data.meta || {}).trade_date)) || '';
+        S.pen = createDragonPenetration(host, { api, mode: 'review', reviewDate });
+        await S.pen.load(true);
+        return { ok: true };
+      };
+
+      const RENDER = { paper: renderPaper, doc: renderDoc, six: renderSix, penetration: renderPenetration };
+      const CHAIN = { paper: ['paper', 'doc'], doc: ['doc'], six: ['six'], penetration: ['penetration'] };
 
       const load = async (force) => {
         if (!S.alive) return;
@@ -572,6 +594,7 @@ export default {
       }
       const onAiGenerated = () => {
         if (!S.alive) return;
+        destroyPen();
         S.view = 'paper';
         S.html = Object.create(null);
         load(true);
@@ -623,6 +646,7 @@ export default {
         if (v) {
           const next = v.getAttribute('data-rvview');
           if (next === S.view) return;
+          if (S.view === 'penetration') destroyPen();
           S.view = next;
           S.html = Object.create(null);
           body.textContent = '';
@@ -668,6 +692,7 @@ export default {
         try { document.removeEventListener('panel:review-generated', S.onAiGenerated); } catch (e) { /* ignore */ }
       }
       if (S.themeObs) { try { S.themeObs.disconnect(); } catch (e) { /* ignore */ } }
+      if (S.pen) { try { S.pen.destroy(); } catch (e) { /* ignore */ } S.pen = null; }
       S.html = Object.create(null);
       const paper = document.getElementById(PAPER_CSS_ID);
       if (paper && paper.parentNode) paper.parentNode.removeChild(paper);

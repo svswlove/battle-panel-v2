@@ -28,7 +28,8 @@
   "data": {
     "read": [],
     "panel": [
-      "amv_live_sector_track"
+      "amv_live_sector_track",
+      "etf_snapshot_latest"
     ],
     "json": [],
     "lib": [],

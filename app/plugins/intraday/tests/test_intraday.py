@@ -170,7 +170,7 @@ def test_manifest_card() -> None:
 def test_manifest_panel_whitelist() -> None:
     """声明的每个 panel 名都必须真在核心白名单里（防「自己声明自己」绕过）。"""
     m = validate_manifest(_manifest(), PLUGIN_DIR)
-    assert m.panel_read == ("amv_live_sector_track",)
+    assert m.panel_read == ("amv_live_sector_track", "etf_snapshot_latest")
     for name in m.panel_read:
         assert name in core_paths.READABLE_PANEL, "data.panel 声明了白名单外的名字：%s" % name
 
@@ -192,7 +192,7 @@ def test_manifest_read_only() -> None:
 def test_register_returns_router() -> None:
     router = backend.register(FakeCtx())
     assert isinstance(router, APIRouter)
-    assert sorted(r.path for r in router.routes) == ["/global-indices", "/health", "/index-series", "/summary"]
+    assert sorted(r.path for r in router.routes) == ["/global-indices", "/health", "/index-series", "/penetration", "/summary"]
 
 
 def test_health_shape() -> None:

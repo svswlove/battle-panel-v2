@@ -53,6 +53,7 @@ from app.core.contract import get_sim_context as _core_get_sim_context, is_repla
 from app.shared.plugin_kit import load_sibling_module
 
 _GI = load_sibling_module(__file__, __package__ or "", "intraday", "global_indices")
+_PV = load_sibling_module(__file__, __package__ or "", "intraday", "penetration_view")
 
 TRACK_PANEL = "amv_live_sector_track"   # paths.READABLE_PANEL 已登记（compat_sector 同源）
 CARD_ID = "intraday.main"
@@ -68,6 +69,7 @@ DATA_SOURCES = (
     "/api/sector_intraday.json?codes=",
     "/api/p/intraday/summary",
     "/api/p/intraday/global-indices",
+    "/api/p/intraday/penetration",
 )
 
 #: 全A 指数（沪深全A 等权 880008，glob 码 sh880008）——冰点卡的背景层数据口。
@@ -486,6 +488,16 @@ def register(ctx: Any) -> APIRouter:
         取不到 → `ok:false` + reason，前端标缺，不造数。
         """
         return _all_a_series(ctx, n)
+
+    @router.get("/penetration")
+    def penetration(date: str = Query(default="")) -> Dict[str, Any]:
+        """多指数龙队穿透率只读视图（支持 sim 回放水线裁切与可选 ?date=YYYYMMDD 复盘日裁切）。"""
+        return _PV.build_penetration_response(
+            ctx,
+            date=date,
+            sim_replay=_is_sim_replay(ctx),
+            watermark8=_sim_watermark8(ctx),
+        )
 
     @router.get("/summary")
     def summary(date: str = Query(default=""), top: int = Query(default=TOP_DEFAULT)) -> Dict[str, Any]:

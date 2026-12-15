@@ -33,8 +33,8 @@ OPEN_WRITE_RE = re.compile(r"""open\s*\([^)]{0,240}?,\s*["'](?:w|a|wb|ab|x|xb)["
 
 OLD_VIEWS = [["chart", "图表"], ["paper", "纸面"], ["doc", "文档"]]
 # 2026-11-15（标注 N93 主人）：「图表」视图有效信息太少，已从 UI 删掉。
-#   渲染函数与降级链代码保留（无入口不执行），只校当前上屏的三个视图。
-CUR_VIEWS = [["paper", "纸面"], ["doc", "文档"], ["six", "六格"]]
+# 2026-12-15：追加第四视图「龙队穿透」（单源复用共享组件）。
+CUR_VIEWS = [["paper", "纸面"], ["doc", "文档"], ["six", "六格"], ["penetration", "龙队穿透"]]
 
 
 def _src() -> str:
@@ -160,6 +160,7 @@ def test_degrade_chain_matches_old() -> None:
     assert re.search(r"paper:\s*\['paper', 'doc'\]", body), "纸面视图降级链不完整"
     assert re.search(r"doc:\s*\['doc'\]", body), "文档视图只走 v6"
     assert re.search(r"six:\s*\['six'\]", body), "六格视图只走 six"
+    assert re.search(r"penetration:\s*\['penetration'\]", body), "龙队穿透视图只走 penetration"
 
 
 def test_degrade_is_visible_not_silent() -> None:
@@ -379,6 +380,7 @@ def test_unmount_cleans_up() -> None:
     body = m.group(1)
     assert "S.alive = false" in body
     assert "themeObs.disconnect()" in body, "卸载须断开主题观察"
+    assert "S.pen.destroy()" in body, "卸载须销毁龙队穿透组件实例"
     assert "this._rv = null" in body
 
 

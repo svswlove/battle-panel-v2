@@ -17,10 +17,11 @@ def test_review_on_sim_clock_change_skips_same_day_reloads_on_date_change() -> N
         pytest.skip("jsdom unavailable")
     fe_src = (ROOT / "app" / "plugins" / "review" / "frontend.js").read_text(encoding="utf-8")
     assert "async onSimClockChange(ev)" in fe_src
-    # review/frontend.js imports `/web/shared/format.js`, so test via tiny loader hook or inline Node loader
+    # review/frontend.js imports `/web/shared/*`, so test via tiny loader hook or inline Node loader
+    shared_base_uri = (ROOT / "app" / "web" / "shared").as_uri().rstrip("/") + "/"
     loader_code = (
         f"export async function resolve(spec, ctx, next) {{"
-        f" if (spec === '/web/shared/format.js') return {{ shortCircuit: true, url: {json.dumps((ROOT / 'app' / 'web' / 'shared' / 'format.js').as_uri())} }};"
+        f" if (spec.startsWith('/web/shared/')) return {{ shortCircuit: true, url: {json.dumps(shared_base_uri)} + spec.slice('/web/shared/'.length) }};"
         f" return next(spec, ctx);"
         f" }}"
     )

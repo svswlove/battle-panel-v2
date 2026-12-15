@@ -98,6 +98,44 @@ export async function run() {
         });
         return out;
       }
+      if (p.indexOf('/api/p/intraday/penetration') === 0) {
+        const order = ['all_a', '000300.SH', '000016.SH', '000905.SH', '000852.SH', '000688.SH', '399006.SZ'];
+        const names = {
+          all_a: ['全A龙队宽基', '全A', 'B'],
+          '000300.SH': ['沪深300', '沪深300', 'A'],
+          '000016.SH': ['上证50', '上证50', 'A'],
+          '000905.SH': ['中证500', '中证500', 'A'],
+          '000852.SH': ['中证1000', '中证1000', 'B'],
+          '000688.SH': ['科创50', '科创50', 'A'],
+          '399006.SZ': ['创业板指', '创业板', 'C'],
+        };
+        const indices = {};
+        order.forEach((id) => {
+          const [name, short_name, grade] = names[id];
+          indices[id] = {
+            id, name, short_name, index_code: id, precision_grade: grade,
+            etf_count: 4, sh_count: 3, sz_count: 1, sh_share_pct: 80,
+            latest: {
+              date: '2026-12-14', pen_pct: 2.35, chg_1d_pp: 0.05, chg_5d_pp: 0.12, chg_20d_pp: -0.08,
+              aum_yi: 5000, sh_aum_yi: 4000, sz_aum_yi: 1000, denom_yi: 210000, index_close: 3900,
+              max_3y: { val: 5.33, date: '2025-04-21' }, min_3y: { val: 0.91, date: '2026-07-06' }, pctile_3y: 45.2,
+            },
+            series: [
+              { d: '2026-09-30', p: 2.1, p_sh: 1.9, p_alt: 2.2, aum: 4800, idx: 3800, src: 'qreport', anchor: grade === 'C' },
+              { d: '2026-12-10', p: 2.3, p_sh: 2.0, p_alt: 2.4, aum: 4950, idx: 3880, src: 'official', anchor: false },
+              { d: '2026-12-14', p: 2.35, p_sh: 2.05, p_alt: 2.45, aum: 5000, idx: 3900, src: 'official', anchor: false },
+            ],
+            top_etfs: [{ code: '510300.SH', name: '沪深300ETF', ex: 'SH', aum_yi: 3200, shares_yi: 800, chg_1d_yi: 12.5, close: 4.0, huijin_note: '核心重仓' }],
+          };
+        });
+        return {
+          ok: true, available: true, schema: 'v1',
+          meta: { as_of: '2026-12-14', share_release_note: '盘后22:00放数', holdings_report_anchor: '2026Q3', next_audit_window: '2027-01' },
+          order, indices,
+          sentinel: { as_of: '2026-12-14', watch_indices: [{ name: '中证A500', pen_pct: 1.2, aum_yi: 800 }], anomalies: [], excluded_indices: [{ name: '中证2000', reason: '无官方持仓' }], governance_notes: ['季报审计'] },
+          live: { available: false, note: '收盘定格' },
+        };
+      }
       if (p.indexOf('/api/p/sector/intraday') === 0) return { codes: {} };
       if (p.indexOf('/api/p/kline/bars/') === 0) {
         return { code: 'x', period: 'd', adjust: 'qfq', bars: mkDailyBars(120) };
@@ -129,11 +167,19 @@ export async function run() {
 
   const wrap = root.querySelector('.it-card');
   const researchCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/amv/research') === 0).length;
+  const penetrationCallsBeforeOpen = calls.filter((x) => x.indexOf('/api/p/intraday/penetration') === 0).length;
 
   // 切换至「板块轨迹」激活两市成交额与板块轮动
   const sectorTabBtn = wrap.querySelector('[data-wb-tab="sector"]');
   if (sectorTabBtn) sectorTabBtn.click();
   const turnover = wrap.querySelector('.it-turnover-host');
+
+  // 切换至「龙队穿透」验证懒加载与 7 指数胶囊渲染
+  const penTabBtn = wrap.querySelector('[data-wb-tab="penetration"]');
+  if (penTabBtn) penTabBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  const penetrationCallsAfterOpen = calls.filter((x) => x.indexOf('/api/p/intraday/penetration') === 0).length;
+  const penetrationIdxPills = wrap.querySelectorAll('.dp-idx-pill').length;
 
   // 切回「指数与冰点」并切换矩阵至 K线模式，验证懒加载与点击带 9 指数池
   const indexTabBtn = wrap.querySelector('[data-wb-tab="index"]');
@@ -158,6 +204,10 @@ export async function run() {
     mount: {
       fetchedIntraday: calls.filter((x) => x.indexOf('/api/intraday.json') === 0).length,
       researchCallsBeforeOpen,
+      penetrationCallsBeforeOpen,
+      penetrationCallsAfterOpen,
+      penetrationIdxPills,
+      penetrationStyleInjected: !!doc.getElementById('shared-dragon-penetration-css'),
       sparkCalls: sparkCalls.length,
       quoteCards: wrap.querySelectorAll('.mq-kpi').length,
       sparkPaths: paths.length,

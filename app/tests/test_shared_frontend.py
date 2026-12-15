@@ -49,7 +49,8 @@ def test_shared_assets_have_no_raw_colors_and_use_defined_tokens() -> None:
         assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", src), f"裸 hex 出现于 {path.name}"
         assert not re.findall(r"rgba?\([^)]*\)", src), f"裸 rgb/rgba 出现于 {path.name}"
         used = {t for t, fallback in re.findall(r"var\((--[a-z0-9-]+)(\s*,)?", src) if not fallback}
-        missing = sorted(t for t in used if t not in defined_tokens)
+        local_tokens = set(re.findall(r"(--[a-z0-9-]+)\s*:", src))
+        missing = sorted(t for t in used if t not in defined_tokens and t not in local_tokens)
         assert not missing, f"{path.name} 引用未定义 token: {missing}"
 
 

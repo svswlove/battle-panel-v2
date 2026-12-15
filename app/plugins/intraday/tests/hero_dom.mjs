@@ -310,9 +310,10 @@ export async function run() {
   const pIndex = doc.createElement('div');
   const pEvo = doc.createElement('div');
   const pSector = doc.createElement('div');
+  const pPen = doc.createElement('div');
   const wb = workbench.createState(wbHost, {
     defaultTab: 'index',
-    panels: { index: pIndex, evo: pEvo, sector: pSector },
+    panels: { index: pIndex, evo: pEvo, sector: pSector, penetration: pPen },
     onActivate: (id, info) => activations.push({ id, firstMount: info.firstMount }),
   });
   workbench.bind(wb);
@@ -326,6 +327,7 @@ export async function run() {
     indexVisible: !wb.panelEls.get('index').hidden,
     evoHidden: wb.panelEls.get('evo').hidden,
     sectorHidden: wb.panelEls.get('sector').hidden,
+    penetrationHidden: wb.panelEls.get('penetration').hidden,
     selectedCount: wbHost.querySelectorAll('[role="tab"][aria-selected="true"]').length,
   };
   wbHost.querySelector('[data-wb-tab="evo"]').click();

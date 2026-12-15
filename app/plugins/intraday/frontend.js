@@ -15,6 +15,7 @@
 
 import { esc, errText } from './frontend/format.js';
 import { subscribeTheme } from '../../web/shared/theme.js';
+import { createDragonPenetration } from '../../web/shared/dragon_penetration.js';
 import { injectCardCss } from './frontend/card.css.js';
 import { injectEvoCss } from './frontend/evo.css.js';
 import { injectResearchCss } from './frontend/research.css.js';
@@ -99,7 +100,8 @@ export default {
         sparkAt: 0,
         hero: null,           // Hero Dual-Stage 实例
         grid: null,           // 核心指数 3×3 矩阵实例
-        wb: null,             // 顶部悬浮 3 分组工作台实例
+        wb: null,             // 顶部悬浮 4 分组工作台实例
+        penetration: null,    // 龙队多指数穿透率共享组件实例
         offTheme: null,       // 主题切换退订句柄
         trackAt: 0,
         simBusy: false,
@@ -118,8 +120,11 @@ export default {
       const {
         div, wrap, top, badgePanic, badgeAmv, sub, status, secHero, heroHost, secPanic, secSector,
         secResearch, secQuotes, quotesBody, secTurnover, turnoverBody,
-        secHold, holdBody, secEvo, evoBody, sectorBody, workbenchHost, src,
-      } = buildShell(REFRESH_MS, () => { load(true); });
+        secHold, holdBody, secEvo, evoBody, sectorBody, secPenetration, penetrationHost, workbenchHost, src,
+      } = buildShell(REFRESH_MS, () => {
+        load(true);
+        if (S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) S.penetration.refresh();
+      });
 
       wrap.append(top, status, workbenchHost, src);
       root.append(wrap);
@@ -127,7 +132,7 @@ export default {
         top, badgePanic, badgeAmv, sub, status, secHero, heroHost,
         secPanic, secQuotes, quotesBody,
         secTurnover, turnoverBody, secSector, secEvo, evoBody,
-        secResearch, secHold, holdBody, workbenchHost,
+        secResearch, secHold, holdBody, secPenetration, penetrationHost, workbenchHost,
       };
 
       const setHtml = (el, html, key) => {
@@ -233,6 +238,9 @@ export default {
       const sectorSplit = div('it-sector-split');
       sectorSplit.append(secTurnover, secSector);
 
+      // ---- 组 4：龙队穿透（共享组件，首次切入懒加载）
+      S.penetration = createDragonPenetration(penetrationHost, { api: api, mode: 'intraday' });
+
       const renderHead = () => paintHeadState(S, PANIC_CLS, isCloseFrozen, setText);
 
       const renderIndexPanel = () => {
@@ -273,6 +281,7 @@ export default {
           index: [secPanic, secHero, secQuotes, secHold],
           evo: [secEvo, secResearch],
           sector: [sectorSplit],
+          penetration: [secPenetration],
         },
         onActivate: (tabId, info) => {
           if (!S.alive) return;
@@ -288,6 +297,8 @@ export default {
           } else if (tabId === 'sector') {
             renderSectorPanel();
             if (!S.trackRaw) loadSector(false);
+          } else if (tabId === 'penetration') {
+            if (S.penetration) S.penetration.load(false);
           }
         },
       });
@@ -471,6 +482,9 @@ export default {
             if (cur.dateChanged && S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) {
               S.research.load(false);
             }
+            if (cur.dateChanged && S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) {
+              S.penetration.refresh();
+            }
             cur = S.simPending;
             S.simPending = null;
           }
@@ -535,6 +549,7 @@ export default {
       S.research = null;
       if (S.grid) indexgrid.unbind(S.grid);
       S.grid = null;
+      if (S.penetration) { S.penetration.destroy(); S.penetration = null; }
       S.html = Object.create(null);
       this._it = null;
     },
@@ -547,6 +562,13 @@ export default {
       await S.load(false);
       if (S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) {
         S.research.load(false);
+      }
+      if (S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) {
+        const nowMs = Date.now();
+        if (!S.penAt || (nowMs - S.penAt) >= 60000) {
+          S.penAt = nowMs;
+          S.penetration.refresh();
+        }
       }
     },
 

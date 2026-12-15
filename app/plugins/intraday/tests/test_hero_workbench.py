@@ -91,7 +91,7 @@ def test_indexgrid_3x3_matrix_and_kline(pure: dict) -> None:
 
 def test_workbench_summary_strip_and_turnover(pure: dict) -> None:
     wb = pure["workbench"]
-    assert wb["tabs"] == ["index", "sector", "evo"]
+    assert wb["tabs"] == ["index", "sector", "evo", "penetration"]
     assert wb["stripHasPanic"] is True
     assert wb["stripHasBreadth"] is True
     assert wb["stripHasTurnoverDiff"] is True
@@ -208,7 +208,7 @@ def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
     wb = dom_out["workbench"]
     b = wb["beforeTabs"]
     assert b["indexVisible"] is True
-    assert b["evoHidden"] is True and b["sectorHidden"] is True
+    assert b["evoHidden"] is True and b["sectorHidden"] is True and b["penetrationHidden"] is True
     assert b["selectedCount"] == 1
     assert wb["activeAfter"] == "evo"
     assert wb["activations"] == [
@@ -224,8 +224,12 @@ def test_workbench_dom_lazy_tabs(dom_out: dict) -> None:
 def test_full_card_mount_and_no_audit(mount_out: dict) -> None:
     m = mount_out["mount"]
     assert m["hasAuditDom"] is False
-    assert m["tabs"] == ["index", "sector", "evo"]
+    assert m["tabs"] == ["index", "sector", "evo", "penetration"]
     assert m["researchCallsBeforeOpen"] == 0
+    assert m["penetrationCallsBeforeOpen"] == 0
+    assert m["penetrationCallsAfterOpen"] == 1
+    assert m["penetrationIdxPills"] == 7
+    assert m["penetrationStyleInjected"] is True
     assert m["turnoverKV"] >= 2
     assert "intraday-turnover-css" in m["styles"]
     assert "intraday-evo-css" in m["styles"]

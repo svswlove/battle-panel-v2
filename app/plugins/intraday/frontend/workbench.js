@@ -7,6 +7,7 @@ export const WORKBENCH_TABS = [
   { id: 'index', label: '指数与冰点' },
   { id: 'sector', label: '板块轨迹' },
   { id: 'evo', label: '进化与研究' },
+  { id: 'penetration', label: '龙队穿透' },
 ];
 
 export function injectWorkbenchCss(doc) {
