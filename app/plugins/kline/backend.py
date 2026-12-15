@@ -16,6 +16,7 @@ _I = load_sibling_module(__file__, __package__ or "", "kline", "intraday")
 _Q = load_sibling_module(__file__, __package__ or "", "kline", "quote5")
 _f10 = load_sibling_module(__file__, __package__ or "", "kline", "f10")
 _DNA = load_sibling_module(__file__, __package__ or "", "kline", "dna")
+_TY = load_sibling_module(__file__, __package__ or "", "kline", "tianyan")
 _root_routes = load_sibling_module(__file__, __package__ or "", "kline", "root_routes")
 
 _sparks_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -64,6 +65,10 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: An
 
 def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any]:
     return _DNA.build_dna(ctx, ts_code, include_5m=bool(include_5m))
+
+
+def build_tianyan(ctx: Any, ts_code: str, records: int = 700, refresh: bool = False) -> Dict[str, Any]:
+    return _TY.build_tianyan(ctx, ts_code, records=records, refresh=bool(refresh))
 
 
 def register(ctx: Any) -> APIRouter:
@@ -134,6 +139,11 @@ def register(ctx: Any) -> APIRouter:
     @router.get("/dna/{ts_code}")
     def dna(ts_code: str, include_5m: int = Query(default=0)) -> Dict[str, Any]:
         return build_dna(ctx, ts_code, include_5m=bool(include_5m))
+
+    @router.get("/tianyan/{ts_code}")
+    def tianyan(ts_code: str, records: int = Query(default=700),
+                refresh: int = Query(default=0)) -> Dict[str, Any]:
+        return build_tianyan(ctx, ts_code, records=records, refresh=bool(refresh))
 
     return router
 

@@ -269,6 +269,25 @@ export function buildSubLegendRows(snap) {
         const val = ind.rsi && ind.rsi[rIdx] ? ind.rsi[rIdx][i] : null;
         parts.push({ label: l.label || ('RSI' + l.period), val: fmtFix(val, 1), color: l.color || 'var(--accent)' });
       });
+    } else if (key === 'tianyan') {
+      const ty = ind.tianyan;
+      if (ty && ty.activeKind === 'l2') {
+        const v = finite(ty.values && ty.values[i]);
+        const r = finite(ty.dailyRatio && ty.dailyRatio[i]);
+        parts.push({ label: '天眼·L2', val: v == null ? '—' : (v > 0 ? '+' + v.toFixed(2) : v.toFixed(2)), color: 'var(--purple-300)' });
+        if (r != null) parts.push({ label: '日比', val: (r >= 0 ? '+' : '') + (r * 100).toFixed(1) + '%', color: r >= 0 ? 'var(--up)' : 'var(--down)' });
+        if (ty.intradayPatched) parts.push({ label: '盘中', val: '', color: 'var(--accent)' });
+        if (ty.statusTag) parts.push({ label: ty.statusTag, val: '', color: 'var(--dim)' });
+      } else if (ty && ty.activeKind === 'kline') {
+        const v = finite(ty.values && ty.values[i]);
+        const dl = finite(ty.delta && ty.delta[i]);
+        parts.push({ label: '天眼·K线', val: fmtYi(v), color: 'var(--up)' });
+        if (dl != null) parts.push({ label: '增', val: dl === 0 ? '平' : fmtSignedYi(dl), color: dl > 0 ? 'var(--up)' : (dl < 0 ? 'var(--down)' : 'var(--dim)') });
+        if (ty.fallbackReason) parts.push({ label: ty.fallbackReason, val: '', color: 'var(--dim)' });
+        if (ty.statusTag) parts.push({ label: ty.statusTag, val: '', color: 'var(--dim)' });
+      } else {
+        parts.push({ label: '天眼·L2', val: (ty && ty.fallbackReason) || '不可用', color: 'var(--warn)' });
+      }
     }
     if (parts.length) rows.push({ key, top, solo: solo === pi, parts });
   }

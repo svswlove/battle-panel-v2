@@ -22,6 +22,7 @@ import {
   drawDailyChips, resolveColor,
 } from './primitives.js?v=0.9.72';
 import { createHelperLinesPrimitive } from './overlay_lines.js?v=0.9.72';
+import { createTianyanSubHandle, resolveTianyanSeries } from './tianyan_calc.js?v=0.9.72';
 const PANE_SOLO_MIN = 30; const RM_MIN_PX = 6;
 const getLC = () => ((typeof window !== 'undefined' && window.LightweightCharts) ? window.LightweightCharts : null);
 const paneGroupKey = (p) => (MINUTE_PERIODS.indexOf(p) >= 0 ? 'm' : (p === 'w' ? 'w' : 'd'));
@@ -55,7 +56,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   const LC = getLC();
   if (!containerEl || !LC || typeof LC.createChart !== 'function') {
     const noop = () => {};
-    return { setData: noop, setBg: noop, setChipDailyData: noop, resetTugPos: noop, setTrades: noop, setXdxr: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, setTimeFormatter: noop, setAnchorDate: noop, toggleAlertLine: noop, applyTheme: noop, fitDefaultBars: noop, resetView: noop, resize: noop, getRightAxisWidth: () => 68, getMainPaneHeight: () => 360, getIndicatorsAt: () => null, getLastPrice: () => null, priceAtY: () => null, yOfPrice: () => null, timeAtX: () => null, getLcHandle: () => ({ chart: null, candleSeries: null, bars: [], containerEl }), destroy: noop };
+    return { setData: noop, setBg: noop, setChipDailyData: noop, setTianyanData: noop, resetTugPos: noop, setTrades: noop, setXdxr: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: () => null, setTimeFormatter: noop, setAnchorDate: noop, toggleAlertLine: noop, applyTheme: noop, fitDefaultBars: noop, resetView: noop, resize: noop, getRightAxisWidth: () => 68, getMainPaneHeight: () => 360, getIndicatorsAt: () => null, getLastPrice: () => null, priceAtY: () => null, yOfPrice: () => null, timeAtX: () => null, getLcHandle: () => ({ chart: null, candleSeries: null, bars: [], containerEl }), destroy: noop };
   }
 
   let pal = readPalette(doc); let destroyed = false; let kd = [];
@@ -66,7 +67,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   let extraLinesData = []; let previewSpec = null; let hideCostPill = false; const alertOpenMap = Object.create(null);
   let curTimeFmt = typeof cb.timeFormatter === 'function' ? cb.timeFormatter : null;
   let curTickFmt = typeof cb.tickMarkFormatter === 'function' ? cb.tickMarkFormatter : null;
-  let lastChipsIdx = undefined; let activeSubKeys = []; let activeRsiCount = 0; let chipsMeta = null; let chipDailyKd = null; let chipDailyMeta = null; let chipCache = null;
+  let lastChipsIdx = undefined; let activeSubKeys = []; let activeRsiCount = 0; let chipsMeta = null; let chipDailyKd = null; let chipDailyMeta = null; let chipCache = null; let tianyanPayload = null; let tianyanLoading = false;
   const volProfileCache = new Map(); const subPool = new Map(); const mainPool = { ma: [], ma2: [], boll: [] };
   const stGet = () => (store && typeof store.get === 'function' ? store.get() : null);
   const settingsOf = () => (stGet() && stGet().settings) || { main: {}, sub: {}, tools: {}, bg: {} };
@@ -173,6 +174,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
       amountMA10: calcMA(kd, 10, 'amount'), amountMA20: calcMA(kd, 20, 'amount'),
       kdj: calcKDJ(kd, sub.kdjP), brick: calcBrick(kd), macd: calcMACD(kd, sub.macdP),
       amvPct: calcAmvPct(kd), rsiLines, rsi: rsiLines.length ? calcRSI(kd, rsiLines.map((l) => l.period)) : [],
+      tianyan: resolveTianyanSeries(kd, tianyanPayload, { code: curCode, period: curPeriod, mode: sub.tianyanP?.mode, periodN: sub.tianyanP?.period, l2Loading: tianyanLoading }),
     };
   }
 
@@ -213,7 +215,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     }).catch(() => {});
   }
 
-  const DEFAULT_SUB_ORDER = ['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi'];
+  const DEFAULT_SUB_ORDER = ['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi', 'tianyan'];
   function wantSubList(ind) {
     const sub = settingsOf().sub || {};
     const order = Array.isArray(sub.paneOrder) ? sub.paneOrder : DEFAULT_SUB_ORDER;
@@ -299,7 +301,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
         (d.rsiLines || []).forEach((l, i) => { if (series[i]) { series[i].applyOptions({ color: fancy ? 'transparent' : resolveColor(l.color, pal, doc) }); series[i].setData(lineData(d.rsi[i], kd)); } });
         if (rPr) rPr.update({ enabled: fancy, palette: pal, bars: kd, bands: [30, 70], lines: (d.rsiLines || []).map((l, i) => ({ values: d.rsi[i], color: resolveColor(l.color, pal, doc), alpha: 0.76, width: 1.25, orb: true })) });
       };
-    }
+    } else if (key === 'tianyan') { const h = createTianyanSubHandle({ LC, addSub, lineOpts, attachP, getPal: () => pal, doc, getStyle: chartStyleOf, getKd: () => kd, pi }); series.push(...h.series); prims.push(...h.prims); update = h.update; }
     safe(() => chart.priceScale('right', pi).applyOptions({ autoScale: true, scaleMargins: key === 'amount' ? { top: 0.08, bottom: 0.06 } : { top: 0.14, bottom: 0.14 } }));
     return { key, paneIndex: pi, series, prims, markersApi, update };
   }
@@ -372,7 +374,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
   function setData(payload, opts) {
     if (destroyed) return;
     const o = opts || {};
-    curCode = String(o.code != null ? o.code : ((payload && payload.code) || (stGet() && stGet().code) || curCode));
+    const nextCode = String(o.code != null ? o.code : ((payload && payload.code) || (stGet() && stGet().code) || curCode)); if (nextCode !== curCode) { tianyanPayload = null; tianyanLoading = false; } curCode = nextCode;
     curPeriod = String(o.period != null ? o.period : ((payload && payload.period) || (stGet() && stGet().period) || curPeriod));
     const raw = Array.isArray(payload) ? payload : ((payload && Array.isArray(payload.bars)) ? payload.bars : []);
     const mf = (payload && !Array.isArray(payload)) ? payload.mf : null;
@@ -571,7 +573,7 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
     setData, setExtraLines, setPreviewLine, clearPreviewLine, setHideCostPill, setHelperHover, setTimeFormatter, applyTheme, fitDefaultBars,
     resize: () => applySize(false), getRightAxisWidth, getMainPaneHeight: () => { const hs = paneHeightsNow(); return (hs && hs[0] > 24) ? hs[0] : (containerEl.clientHeight || 360); },
     setBg() {}, resetTugPos: () => tugW.resetPos(),
-    setChipDailyData(code, payload) { if (code !== curCode) return; chipDailyKd = (payload && Array.isArray(payload.bars)) ? toKLineData(payload.bars, null) : null; chipDailyMeta = (payload && payload.chips_meta) || null; chipCache = null; queueChipsRedraw(); },
+    setChipDailyData(code, payload) { if (code !== curCode) return; chipDailyKd = (payload && Array.isArray(payload.bars)) ? toKLineData(payload.bars, null) : null; chipDailyMeta = (payload && payload.chips_meta) || null; chipCache = null; queueChipsRedraw(); }, setTianyanData(code, payload, loading) { if (code !== curCode) return; tianyanPayload = payload || null; tianyanLoading = !!loading; if (kd.length && lastInd) { const s = settingsOf().sub || {}; lastInd.tianyan = resolveTianyanSeries(kd, tianyanPayload, { code: curCode, period: curPeriod, mode: s.tianyanP?.mode, periodN: s.tianyanP?.period, l2Loading: tianyanLoading }); subPool.get('tianyan')?.update(lastInd); syncSubLeg(); } },
     setTrades(trades) { rawTrades = Array.isArray(trades) ? trades : ((trades && Array.isArray(trades.points)) ? trades.points : []); refreshTradesPrim(); },
     setXdxr(events) { rawXdxr = Array.isArray(events) ? events : ((events && Array.isArray(events.events)) ? events.events : []); refreshXdxrPrim(); },
     setAnchorDate(d8) { anchorDate8 = d8 ? String(d8).replace(/\D/g, '').slice(0, 8) : null; positionAnchor(); },

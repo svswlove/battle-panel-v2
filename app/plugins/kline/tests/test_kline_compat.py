@@ -209,6 +209,16 @@ def _mk_ctx(tmp_path: Optional[Path] = None, *, quotes=None,
     """
     if libs is None:
         libs = {"l2_mf": _StubMf()}
+    elif "zhixing_tianyan" not in libs:
+        libs = dict(libs)
+    if "zhixing_tianyan" not in libs:
+        class _StubTianyan:
+            DEFAULT_PURPLE_WINDOW = 60
+
+            def build_main_position(self, code, **kw):
+                return {"code": code, "dates": [], "daily_ratio": [], "values": [], "window": 60, "cah_source": "stub", "intraday_patched": False, "intraday_dates": [], "asof_date": None}
+
+        libs["zhixing_tianyan"] = _StubTianyan()
     import sqlite3
 
     db = None
@@ -353,7 +363,7 @@ def test_manifest_mounts_at_root():
     assert m.data_write == ()
     assert m.quotes_read is True
     assert sorted(m.data_read) == ["amv_board.db", "ths_board.db", "ths_index.db", "track_pool.db"]
-    assert m.lib_read == ("amv_regime", "indicators", "l2_mf")
+    assert m.lib_read == ("amv_regime", "indicators", "l2_mf", "zhixing_tianyan")
 
 
 def test_register_exposes_nine_root_paths():

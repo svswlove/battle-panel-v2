@@ -571,7 +571,7 @@ export function createKlineHost(store, dataCache, opts) {
     const st = stNow(); if (!st.open) return Promise.resolve();
     if (force && typeof force === 'object' && force.soft) { dataCache.invalidateLive?.(st.code); return loadCurrent(Object.assign({ soft: true, softLive: true }, force)); }
     if (st.viewMode === 'compare') return compareView.refresh(!!force);
-    if (force) { ['prefetch_multi', 'step_multi'].forEach((s) => dataCache.abortScope(s)); stepInFlight = false; dataCache.invalidate(st.code); tape.clearAll(st.code); drawings.clearRange(); }
+    if (force) { ['prefetch_multi', 'step_multi'].forEach((s) => dataCache.abortScope(s)); stepInFlight = false; dataCache.invalidate(st.code); tape.clearAll(st.code); drawings.clearRange(); addons.syncTianyan?.(true); }
     if (!customDrawerCfg && (st.rightDrawerOpen || st.viewMode === 'split') && drawers[st.rightDrawerTab]) drawers[st.rightDrawerTab].refresh(!!force);
     if (st.leftListOpen) chrome.renderList(!!force);
     return loadCurrent({ force: !!force, keepDayCount: true });

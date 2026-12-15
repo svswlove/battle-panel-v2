@@ -13,6 +13,8 @@ import { mountF10Drawer } from './drawer_f10.js?v=0.9.72';
 import { mountOrderDrawer } from './drawer_order.js?v=0.9.72';
 import { mountOverviewPanel } from './split_info.js?v=0.9.72';
 import { canDragHelperLine, isHelperLineLocked } from './helper_line_drag.js?v=0.9.72';
+import { isCandlePeriod } from './store.js?v=0.9.72';
+import { canFetchTianyanL2, normalizeTianyanMode } from './tianyan_calc.js?v=0.9.72';
 
 const SPLIT_DEF = Object.freeze({ lr: 0.58, rv: 0.46, tb: 0.45 });
 const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch (e) { return null; } };
@@ -325,6 +327,7 @@ export function fetchCandleProgressive(dataCache, code, period, opts, handlers) 
 export function createHostAddons(deps) {
   const { store, chrome, candleChart, overlays, dataCache, onSyncExtraLines, initialBlindMask, skipRemoteAddons } = deps || {};
   let blindMask = !!initialBlindMask;
+  let tySeq = 0; let tyLoadedKey = ''; let tyLoadedData = null;
   const tempOv = createTempOverride(store);
   const alertsBar = createAlertsBar(store, chrome, candleChart, {
     onVisibilityChange: () => onSyncExtraLines?.(),
@@ -339,13 +342,45 @@ export function createHostAddons(deps) {
     alertsBar.setMasterVisible?.(false);
   }
 
+  function syncTianyan(force) {
+    const st = store?.get?.();
+    if (!st || !st.open || !st.code) return;
+    const sub = st.settings?.sub || {};
+    const mode = normalizeTianyanMode(sub.tianyanP?.mode);
+    const cPeriod = isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd');
+    if (!sub.tianyan || mode === 'kline' || blindMask || !canFetchTianyanL2(st.code, cPeriod) || !dataCache?.getTianyan) {
+      candleChart?.setTianyanData?.(st.code, null, false);
+      return;
+    }
+    const barsLen = candleChart?.getLcHandle?.()?.bars?.length || 0;
+    const wantRecs = barsLen > 680 ? 1400 : 700;
+    const key = st.code + '|' + wantRecs;
+    if (!force && tyLoadedKey === key && tyLoadedData) {
+      candleChart?.setTianyanData?.(st.code, tyLoadedData, false);
+      return;
+    }
+    const seq = ++tySeq;
+    const codeAt = st.code;
+    candleChart?.setTianyanData?.(codeAt, tyLoadedKey.startsWith(codeAt + '|') ? tyLoadedData : null, true);
+    dataCache.getTianyan(codeAt, { records: wantRecs, scope: 'main_aux', force: !!force }).then((res) => {
+      if (seq !== tySeq || store?.get?.()?.code !== codeAt) return;
+      tyLoadedKey = key; tyLoadedData = res || null;
+      candleChart?.setTianyanData?.(codeAt, tyLoadedData, false);
+    }).catch(() => {
+      if (seq !== tySeq || store?.get?.()?.code !== codeAt) return;
+      candleChart?.setTianyanData?.(codeAt, null, false);
+    });
+  }
+
   if (store && typeof store.on === 'function') {
     cleanups.push(store.on('stock:change', (info) => {
+      tyLoadedKey = ''; tyLoadedData = null;
       if (info && info.code && !blindMask && !skipRemoteAddons) {
         newsBulb.onStockChange(info.code);
         dnaOverlay.onStockChange(info.code);
       }
     }));
+    cleanups.push(store.on(['settings', 'period:change'], () => { syncTianyan(false); }));
   }
 
   try {
@@ -383,7 +418,9 @@ export function createHostAddons(deps) {
       alertsBar.setCandleContext(bars, ind);
       newsBulb.onCandleData(blindMask ? [] : bars);
       dnaOverlay.onCandleData(blindMask ? [] : bars);
+      syncTianyan(false);
     },
+    syncTianyan,
     onCrosshair(info) {
       if (!info || blindMask) {
         newsBulb.onCrosshairMove(null, null);

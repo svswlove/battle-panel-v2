@@ -90,6 +90,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/real_ledger/batch_watchlist": "识股标签批量一键加入指定自选/持仓/当日选股分组（core 路由，2026-12-14）",
     "/api/p/kline/sparks": "自选池批量 K 线迷你线（原 /api/kline_sparks 迁入 kline 插件）",
     "/api/p/kline/dna/{ts_code}": "个股 Stock-DNA R3 恶庄体检与案发现场标记（kline 插件，2026-12-12）",
+    "/api/p/kline/tianyan/{ts_code}": "知行主力持仓 L2 紫线时间序列（含盘中无缝拼接，kline 插件，2026-12-15）",
     "/api/p/watchlist/enriched": "自选池富列表（原 /api/watchlist.json 内部面板主读口迁入 watchlist 插件）",
     "/api/p/watchlist/state": "自选池收藏态查询（原 /api/watchlist/state 迁入 watchlist 插件）",
     "/api/p/watchlist/search": "自选池代码/拼音搜索（原 /api/watchlist/search 内部主读口迁入 watchlist 插件）",
@@ -102,6 +103,7 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/watchlist/group/remove": "自选池删除分组（原 /api/watchlist/group/remove 迁入 watchlist 插件）",
     "/api/p/watchlist/group/reorder": "自选池分组排序（原 /api/watchlist/group/reorder 迁入 watchlist 插件）",
     "/api/p/intraday/global-indices": "美日韩外盘分时与隔夜归一对比只读代理（intraday 插件，2026-12-11）",
+    "/api/p/intraday/penetration": "多指数龙队穿透率只读视图（支持 sim 回放与复盘日裁切，intraday 插件，2026-12-15）",
     "/api/p/valuation/data": "估值雷达结构化快照只读接口（valuation 插件，2026-12-14，原生四页估值面板主读口）",
     # 模拟道场三态插件（sim 插件，2026-12-13：模式一实时模拟盘 / 模式二 K 线道场 / 模式三全盘时光机 / 统一归因与错题本）
     "/api/p/sim/bootstrap": "模拟道场引导态（活跃宇宙、环境快照、可用窗口与错题统计，sim 插件，2026-12-13）",

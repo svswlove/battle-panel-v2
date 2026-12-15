@@ -5,6 +5,7 @@
 
 import { isStockCode } from './store.js?v=0.9.72';
 import { mountDnaSection } from './dna_section.js?v=0.9.72';
+import { mountPcSection } from './pc_section.js?v=0.9.72';
 
 const SCOPE_DRAWER = 'drawer_score';
 const SCOPE_HUD = 'hud_score';
@@ -123,7 +124,17 @@ export function buildScoreModel(code, res) {
     const lbl = String(a[1]).trim();
     if (lbl) (a[0] === 'bad' ? badAlerts : warnAlerts).push(lbl);
   });
-  const hasBad = badAlerts.length > 0;
+  const hasBad = badAlerts.length > 0 || pinchKey === 'red';
+  const brokenCNames = Array.isArray(card.broken_c_names) ? card.broken_c_names.filter(Boolean).map(String) : [];
+  const leftSideHigh = !!card.left_side_high_score;
+  const sr250 = {
+    flip: !!card.support_flip_hold,
+    flipPx: isNum(card.flipped_support) ? Number(card.flipped_support) : null,
+    win: isNum(card.cyq_winner) ? Number(card.cyq_winner) : null,
+    poc: isNum(card.cyq_poc) ? Number(card.cyq_poc) : null,
+    dOver: isNum(card.sr250_d_overhead) ? Number(card.sr250_d_overhead) : null,
+    overSrc: String(card.sr250_overhead_src || '').trim(),
+  };
   const tags = [];
   badAlerts.forEach((txt) => tags.push({ cls: 'bad', txt }));
   warnAlerts.forEach((txt) => tags.push({ cls: 'warn', txt }));
@@ -142,12 +153,17 @@ export function buildScoreModel(code, res) {
     return { key, label, num: val, text: val === null ? '—' : val.toFixed(1) };
   });
   const asofRaw = String(res.asof || '').trim();
+  const v7Raw = (card.ortho_v7 && typeof card.ortho_v7 === 'object') ? card.ortho_v7 : null;
+  const orthoV7 = (v7Raw && isNum(v7Raw.score)) ? {
+    score: Number(v7Raw.score).toFixed(1),
+    grade: String(v7Raw.grade || '').trim().toUpperCase(),
+  } : null;
   return {
     code: String(code || '').trim().toUpperCase(),
-    score, grade, rank, sectorCode, sectorName, sectorMainlineGrade, sectorMainlineLabel,
+    score, grade, rank, orthoV7, sectorCode, sectorName, sectorMainlineGrade, sectorMainlineLabel,
     mainlineBadge, mainlineTone, assocMainline, bestHint, mainlineVer,
     secScore, secRank, pinch, wave,
-    hasBad, badAlerts, tags, strats,
+    hasBad, badAlerts, tags, strats, brokenCNames, leftSideHigh, sr250,
     cleanCap: resolveCleanCap(hit, card, res),
     coolRem: card.v6 && isNum(card.v6.p02_s1_cool_rem) ? Number(card.v6.p02_s1_cool_rem) : 0,
     detail: hit[4] ? String(hit[4]).trim() : '',
@@ -215,6 +231,23 @@ export function renderScoreBody(doc, containerEl, m) {
   if (m.cleanCap) {
     const capWrap = addEl(doc, hero, 'div', 'klv2-sc-tags');
     addEl(doc, capWrap, 'span', 'klv2-tag warn', '精纯软封顶 ' + m.cleanCap.score + (m.cleanCap.grade ? (' ' + m.cleanCap.grade) : ''));
+  }
+  if (m.leftSideHigh) {
+    const lw = addEl(doc, hero, 'div', 'klv2-sc-tags');
+    addEl(doc, lw, 'span', 'klv2-tag warn', '左侧超跌限B（趋势全空，保留连续分排序）');
+  }
+  if (m.sr250 && (m.sr250.flip || m.sr250.win != null || m.sr250.overSrc)) {
+    const srcMap = { yellow: '黄线压制', npeak250: '250日前高', cyq_peak: '筹码密集峰' };
+    const sp = [];
+    if (m.sr250.flip) sp.push('顶底互换回踩支撑' + (m.sr250.flipPx != null ? (' ' + m.sr250.flipPx.toFixed(2)) : ''));
+    if (m.sr250.overSrc && m.sr250.dOver != null && m.sr250.dOver < 0.30) {
+      sp.push('上方' + (srcMap[m.sr250.overSrc] || m.sr250.overSrc) + ' +' + (m.sr250.dOver * 100).toFixed(1) + '%');
+    }
+    if (m.sr250.win != null) sp.push('获利盘' + Math.round(m.sr250.win * 100) + '%');
+    if (sp.length) addEl(doc, hero, 'div', 'klv2-rk', '250日结构: ' + sp.join(' · '));
+  }
+  if (m.orthoV7) {
+    addEl(doc, hero, 'div', 'klv2-rk', 'v7分市值影子: ' + m.orthoV7.score + (m.orthoV7.grade ? (' (' + m.orthoV7.grade + ')') : '') + ' · 多头/分市值AMV/冷静（仅对照）');
   }
 
   if (m.sectorName || m.assocMainline || m.secScore || m.secRank != null || m.pinch) {
@@ -323,6 +356,9 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
   }
   containerEl.textContent = '';
   const scoreSlot = addEl(doc, containerEl, 'div', 'klv2-sc-slot');
+  const pcSlot = addEl(doc, containerEl, 'div', 'klv2-pc-slot');
+  pcSlot.hidden = true;
+  const pcSec = mountPcSection(pcSlot, store, dataCache);
   const dnaSlot = addEl(doc, containerEl, 'div', 'klv2-dna-slot');
   const dnaSec = mountDnaSection(dnaSlot, store, dataCache);
 
@@ -334,8 +370,9 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
   function load(force) {
     if (unmounted || !isActive()) return Promise.resolve(null);
     const code = currentCode();
-    if (!code) { lastKey = ''; dnaSec.clear(); dnaSlot.hidden = true; showMsg('未选择标的'); return Promise.resolve(null); }
-    if (!isStockCode(code)) { lastKey = code; dnaSec.clear(); dnaSlot.hidden = true; showMsg('非 A 股个股（ETF / 指数 / 板块）暂无 v6 体检'); return Promise.resolve(null); }
+    if (!code) { lastKey = ''; pcSec.clear(); dnaSec.clear(); dnaSlot.hidden = true; showMsg('未选择标的'); return Promise.resolve(null); }
+    if (!isStockCode(code)) { lastKey = code; pcSec.clear(); dnaSec.clear(); dnaSlot.hidden = true; showMsg('非 A 股个股（ETF / 指数 / 板块）暂无 v6 体检'); return Promise.resolve(null); }
+    pcSec.load(code, { force: !!force });
     dnaSlot.hidden = false;
     dnaSec.load(code, { force: !!force });
     if (disabledBy404) { showMsg('v6 体检服务未启用'); return Promise.resolve(null); }
@@ -364,6 +401,7 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
     unmount() {
       if (unmounted) return;
       unmounted = true; seq += 1; unsub();
+      pcSec.unmount();
       dnaSec.unmount();
       if (dataCache && dataCache.abortScope) dataCache.abortScope(SCOPE_DRAWER);
     },

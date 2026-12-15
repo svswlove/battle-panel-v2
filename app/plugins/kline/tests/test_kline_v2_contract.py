@@ -55,6 +55,7 @@ EXPECTED_V2_FILES = {
     "styles_craft.js",
     "sub_legend.js",
     "theme.js",
+    "tianyan_calc.js",
 }
 
 CUTOVER_BANNED = (
@@ -232,7 +233,7 @@ def test_v2_mf_retired_ctxmenu_dedup_and_kbd_scheme_a() -> None:
     ov_src = _read(V2_DIR / "overlays.js")
 
     # 1. 主力动向(mf) 副图已下架，配置与请求归零
-    assert "SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi'])" in store_src
+    assert "SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi', 'tianyan'])" in store_src
     assert "mf: false" in store_src and "slot.sub.mf = false" in store_src
     assert "主力动向" not in ind_src
     assert "lastCandleHasMf" not in host_src and "onMf:" not in host_src and "mfLookback" not in host_src

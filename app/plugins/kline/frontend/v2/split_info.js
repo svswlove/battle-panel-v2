@@ -76,7 +76,7 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
   const sdTop = stealthBadgeHtml(b);
   if (sdTop) chips.push(sdTop);
   ind2.forEach((it) => chips.push(chipHtml(it, 'is-ind', '')));
-  ind3.forEach((it) => chips.push(chipHtml(it, 'is-ind3', '')));
+  // 2026-12-15 修复：将主属行业 L2 的主线徽章与 #secRank 紧贴在 ind2 后、ind3 前，避免视觉上误挂到 L3
   if (scoreModel && (scoreModel.mainlineBadge || scoreModel.secRank != null)) {
     const ml = [scoreModel.mainlineBadge, scoreModel.secRank != null ? ('#' + scoreModel.secRank) : ''].filter(Boolean).join(' ');
     const tagCls = scoreModel.hasBad ? 'bad' : (scoreModel.mainlineBadge ? (scoreModel.mainlineTone || 'core') : 'mut');
@@ -90,6 +90,7 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
     ].filter(Boolean);
     if (ml) chips.push(`<span class="klv2-tag ${esc(tagCls)}"${tipParts.length ? ` title="${esc(tipParts.join(' · '))}"` : ''}>${esc(ml)}</span>`);
   }
+  ind3.forEach((it) => chips.push(chipHtml(it, 'is-ind3', '')));
   if (scoreModel && scoreModel.assocMainline) {
     const am = scoreModel.assocMainline;
     const amTip = `关联主线：${am.name} · ${am.badge}${am.label ? '（' + am.label + '）' : ''} · 点击查看板块详情`;

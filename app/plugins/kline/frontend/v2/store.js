@@ -16,7 +16,7 @@ export const DRAWER_TABS = Object.freeze(['overview', 'f10', 'quote', 'score', '
 export const DEFAULT_RIGHT_TAB = 'score';
 export const VIEW_MODES = Object.freeze(['single', 'split', 'compare']);
 export const MAIN_KEYS = Object.freeze(['defaultTrend', 'ma', 'ma2', 'boll', 'supertrend', 'chanlun']);
-export const SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi']);
+export const SUB_KEYS = Object.freeze(['amount', 'amv', 'kdj', 'brick', 'macd', 'rsi', 'tianyan']);
 export const INTRA_SUB_KEYS = Object.freeze(['vol', 'macd', 'kdj']);
 const PANE_RATIO_KEYS = ['d', 'w', 't', 'm'], PERIOD_ALIAS = { intraday: 't', daily: 'd', weekly: 'w' };
 const normCode = (c) => String(c == null ? '' : c).trim().toUpperCase();
@@ -68,10 +68,11 @@ export function createDefaultMain() {
 }
 export function createDefaultSub() {
   return {
-    amount: true, amv: false, kdj: true, brick: false, macd: true, mf: false, mfLookback: 20,
+    amount: true, amv: false, kdj: true, brick: false, macd: true, tianyan: false, mf: false, mfLookback: 20,
     rsi: { enabled: false, lines: [{ label: 'RSI6', period: 6, color: 'var(--signal-main)', visible: true }, { label: 'RSI12', period: 12, color: 'var(--accent)', visible: true }, { label: 'RSI24', period: 24, color: 'var(--warn)', visible: true }] },
     kdjP: { rsv: 9, short: 3, long: 21 }, macdP: { fast: 12, slow: 26, signal: 9 },
-    amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: ['amount', 'macd', 'kdj', 'amv', 'brick', 'rsi'],
+    tianyanP: { mode: 'auto', window: 60, period: 26 },
+    amvC: { amv: 'var(--up)', ma: 'var(--warn)', white: '' }, paneOrder: ['amount', 'macd', 'kdj', 'tianyan', 'amv', 'brick', 'rsi'],
   };
 }
 export function createDefaultSettings() {
@@ -137,6 +138,9 @@ export function mergeSettingsInto(target, raw) {
       else Object.keys(tplDef[k]).forEach((f) => { if (slot.main[k][f] === undefined) slot.main[k][f] = clone(tplDef[k][f]); });
     });
     slot.sub.paneOrder = reconcileOrder(slot.sub.paneOrder, SUB_KEYS); slot.sub.mf = false;
+    const tp = (slot.sub.tianyanP && typeof slot.sub.tianyanP === 'object') ? slot.sub.tianyanP : {};
+    const tm = String(tp.mode || '').toLowerCase();
+    slot.sub.tianyanP = { mode: (tm === 'l2' || tm === 'kline') ? tm : 'auto', window: 60, period: 26 };
   });
   const active = target.tpl.saved[target.tpl.active] || target.tpl.saved[0];
   target.main = active.main; target.sub = active.sub;

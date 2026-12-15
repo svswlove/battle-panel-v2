@@ -162,6 +162,7 @@ function ttlSpec(kind, trading, immutable) {
   if (kind === 'f10' || kind === 'xdxr') return { ttl: 3600000, stale: 7200000 };
   if (kind === 'score' || kind === 'batch_scores') return { ttl: 300000, stale: 900000 };
   if (kind === 'bg' || kind === 'dna') return { ttl: 600000, stale: 1800000 };
+  if (kind === 'tianyan') return trading ? { ttl: 30000, stale: 120000 } : { ttl: 1800000, stale: 3600000 };
   if (kind === 'quote5') return trading ? { ttl: 2000, stale: 8000 } : { ttl: 300000, stale: 900000 };
   if (kind === 'intraday') return trading ? { ttl: 3000, stale: 15000 } : { ttl: 600000, stale: 1800000 };
   if (kind === 'batch_quotes') return trading ? { ttl: 5000, stale: 20000 } : { ttl: 120000, stale: 600000 };
@@ -372,6 +373,19 @@ export function createDataCache(fetchFn, cfg) {
     const c = normCodeKey(code), o = opts || {}, inc5m = (o.include5m || o.include_5m) ? 1 : 0;
     return isStockCode(c) ? runCached('dna|' + c + '|' + inc5m, c, 'dna', (sig) => fetchJson('/api/p/kline/dna/' + enc(c) + '?include_5m=' + inc5m, sig), o) : Promise.resolve(null);
   }
+  function getTianyan(code, opts) {
+    const c = normCodeKey(code), o = opts || {};
+    const rec = Math.max(700, Math.min(1400, Number(o.records) || 700));
+    const qs = ['records=' + rec];
+    if (o.force && !o.softLive) qs.push('refresh=1');
+    return runCached('tianyan|' + c + '|' + rec, c, 'tianyan', (sig) => fetchJson('/api/p/kline/tianyan/' + enc(c) + '?' + qs.join('&'), sig), o);
+  }
+  function getPerfectChart(code, opts) {
+    const c = normCodeKey(code);
+    if (!isStockCode(c)) return Promise.resolve(null);
+    const c6 = c.slice(0, 6);
+    return runCached('pc|' + c6, c, 'score', (sig) => fetchJson('/api/p/perfect_chart/detail?code=' + enc(c6), sig), opts);
+  }
   function getBatchQuotes(codes, opts) {
     const uniq = Array.from(new Set((Array.isArray(codes) ? codes : []).map(normCodeKey).filter(Boolean))).sort();
     if (!uniq.length) return Promise.resolve({});
@@ -403,7 +417,7 @@ export function createDataCache(fetchFn, cfg) {
       if (task) task.catch(() => {});
     });
   }
-  const LIVE_PREFIXES = ['intraday|', 'quote5|', 'batch_quotes|', 'vp|', 'ticks|', 'trades|'];
+  const LIVE_PREFIXES = ['intraday|', 'quote5|', 'batch_quotes|', 'vp|', 'ticks|', 'trades|', 'tianyan|'];
   function isLiveKey(k) {
     for (let i = 0; i < LIVE_PREFIXES.length; i += 1) {
       if (k.startsWith(LIVE_PREFIXES[i])) return true;
@@ -433,7 +447,7 @@ export function createDataCache(fetchFn, cfg) {
     });
   }
   function stats() { return { size: lru.size, maxEntries, inflight: inflight.size, hits, misses }; }
-  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getDna, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, invalidateLive, clearCode: invalidate, abortScope, stats };
+  return { getCandle, hasCandle, getCandleMore, getIntraday, getIntradayMulti, getVolBaseline, getQuote5, getVolumeProfile, getVolumeTicks, getF10, getScore, getDna, getTianyan, getPerfectChart, getBatchScores, getBatchQuotes, getBg, getXdxr, getTrades, prefetchNeighbors, prefetchAround: prefetchNeighbors, invalidate, invalidateLive, clearCode: invalidate, abortScope, stats };
 }
 
 export const sharedCache = createDataCache();

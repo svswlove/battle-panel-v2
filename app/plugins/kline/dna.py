@@ -778,6 +778,8 @@ def _build_verdict(
         return f"独立恶庄高危（健康分 {sc_txt}）：近半年独立A杀 {idio_akill_120} 次，{tail}拉升后极易反手闷杀，建议回避。"
     if level == "warn":
         return f"恶庄警惕（健康分 {sc_txt}）：近半年独立A杀 {idio_akill_120} 次、20日假突破 {idio_fbrk_250} 次，追高需严控节奏。"
+    if level == "mid":
+        return f"股性一般（健康分 {sc_txt}）：近半年独立A杀 {idio_akill_120} 次、20日假突破 {idio_fbrk_250} 次，虽未触及恶庄红线，仍需留意洗盘与回撤波动。"
     if level == "clean":
         if drift_alarm:
             return f"历史基因尚可（{sc_txt}），但近半年独立A杀 {idio_akill_120} 次触发漂移预警，警惕近期变脸。"
@@ -986,6 +988,8 @@ def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any
             level = "bad"
         elif r3_tox >= 0.80:
             level = "warn"
+        elif r3_tox >= 0.50:
+            level = "mid"
         else:
             level = "clean"
         sec_vol_pct = _opt_float(row.get("sec_vol_pct"), 4)
@@ -1001,6 +1005,8 @@ def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any
             badge = "吃人屠夫"
         elif level == "warn":
             badge = "恶庄警惕"
+        elif level == "mid":
+            badge = "股性一般"
         elif level == "clean":
             badge = "偶有抽风" if idio_akill_120 > 0 else "清白良民"
         else:

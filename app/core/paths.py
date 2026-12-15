@@ -484,6 +484,17 @@ READABLE_LIB: dict[str, LibSpec] = {
         path=WS / "Hubagent" / "01" / "_tools" / "l2_mf.py",
         exports=("build_mf", "DEFAULT_LOOKBACK", "LOOKBACK_MIN", "LOOKBACK_MAX"),
     ),
+    # 知行主力持仓（紫线 · L2 60 日主动净流比，2026-12-15 新增）：唯一源 = 夏天-activity/工具/zhixing_tianyan.py
+    # 依赖本地 7709 .cah 与 eltdx 盘中无缝拼接（同 l2_mf，不随公仓 vendoring）；import 期零副作用。
+    "zhixing_tianyan": LibSpec(
+        path=_TOOLS / "zhixing_tianyan.py",
+        exports=(
+            "build_main_position",
+            "calc_main_position_from_records",
+            "splice_cah_with_intraday",
+            "DEFAULT_PURPLE_WINDOW",
+        ),
+    ),
     # 恐慌广度口径库（批 3b 下沉 ops）：唯一源 = engine/collectors/panic_breadth.py
     "panic_breadth": LibSpec(
         path=WS / "engine" / "collectors" / "panic_breadth.py",

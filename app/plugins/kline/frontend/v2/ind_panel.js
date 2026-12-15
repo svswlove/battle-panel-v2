@@ -21,6 +21,7 @@ const MAIN_META = {
 const SUB_META = {
   amount: '成交额（五色）', amv: 'AMV 活跃市值',
   kdj: 'KDJ 指标', brick: '砖形图', macd: 'MACD 指标', rsi: 'RSI 指标',
+  tianyan: '天眼（主力/量价）',
 };
 const INTRA_SUB_META = { vol: '成交量', macd: 'MACD 指标', kdj: 'KDJ 指标' };
 const CHAN_FLAGS = [
@@ -168,6 +169,20 @@ export function createIndPanel(store, dataCache, callbacks) {
     }).join('');
     const subRows = sOrd.map((k, i) => {
       const on = k === 'rsi' ? !!su.rsi?.enabled : !!su[k];
+      if (k === 'tianyan') {
+        const tyMode = (su.tianyanP && su.tianyanP.mode) || 'auto';
+        const pOpen = on || openParamKey === 'tianyan';
+        const modeSeg = '<div class="klv2-seg">'
+          + [['auto', '自动'], ['l2', 'L2紫线'], ['kline', 'K线红线']].map(([v, lb]) => '<button type="button" class="klv2-seg-btn' + (tyMode === v ? ' is-on' : '') + '" data-act="ty_mode" data-v="' + v + '">' + lb + '</button>').join('')
+          + '</div>';
+        return '<div class="klv2-pop-row" draggable="true" data-drag-grp="sub" data-drag-idx="' + i + '">'
+          + '<span class="klv2-drag-handle" title="拖拽排序">⠿</span>'
+          + '<label style="flex:1;min-width:0;display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" data-act="s_on" data-k="' + k + '"' + (on ? ' checked' : '') + '><span>' + esc(SUB_META[k] || k) + '</span></label>'
+          + '<button type="button" class="klv2-mini-btn' + (openParamKey === 'tianyan' ? ' is-on' : '') + '" data-act="param" data-k="tianyan" title="版本切换">⚙</button></div>'
+          + (pOpen ? '<div style="padding:4px 6px 6px 14px;border-left:2px solid var(--line-soft);margin-bottom:4px">'
+            + '<div class="klv2-pop-row"><span>版本</span>' + modeSeg + '</div>'
+            + '<div style="font-size:11px;color:var(--dim);padding:2px 2px 0">自动：日线优先L2紫线，周线/无L2切K线红线</div></div>' : '');
+      }
       return '<div class="klv2-pop-row" draggable="true" data-drag-grp="sub" data-drag-idx="' + i + '">'
         + '<span class="klv2-drag-handle" title="拖拽排序">⠿</span>'
         + '<label style="flex:1;min-width:0;display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" data-act="s_on" data-k="' + k + '"' + (on ? ' checked' : '') + '><span>' + esc(SUB_META[k] || k) + '</span></label></div>';
@@ -271,6 +286,11 @@ export function createIndPanel(store, dataCache, callbacks) {
     if (act === 'tpl') { store?.switchTpl?.(Number(btn.dataset.v)); return render(); }
     if (act === 'pure') return togglePure();
     if (act === 'param') { openParamKey = openParamKey === btn.dataset.k ? null : btn.dataset.k; return render(); }
+    if (act === 'ty_mode') {
+      const v = (btn.dataset.v === 'l2' || btn.dataset.v === 'kline') ? btn.dataset.v : 'auto';
+      commitTpl((_m, su) => { su.tianyanP = Object.assign({ window: 60, period: 26 }, su.tianyanP || {}, { mode: v }); });
+      return render();
+    }
     if (act === 'delma') { commitTpl((m) => { m[btn.dataset.k]?.lines?.splice(Number(btn.dataset.i), 1); }); return render(); }
     if (act === 'addma') {
       const k = btn.dataset.k; const inp = pop.querySelector('input[data-addma-in="' + k + '"]');

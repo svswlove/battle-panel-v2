@@ -39,7 +39,8 @@
     "lib": [
       "amv_regime",
       "indicators",
-      "l2_mf"
+      "l2_mf",
+      "zhixing_tianyan"
     ],
     "json": [
       "stock_names"
