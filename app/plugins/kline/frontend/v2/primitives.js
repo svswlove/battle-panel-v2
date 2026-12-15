@@ -3,35 +3,16 @@
  * 所有透明叠层均经 theme.js::withCanvasAlpha 控制，绝不手拼透明色字符串。
  */
 
-import { COLOR_TOKENS, readCssToken, readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { amvStateRatio, classifyAmountSeries } from './indicators_calc.js?v=0.9.72';
 import { capBarPath, drawDualCapBar, drawHollowCapBar, drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.72';
 import { createBollCraftPrimitive, drawChanlunBackdrop, drawChanlunCraft, drawSupertrendCraft, drawSupertrendMoat } from './main_ind_render.js?v=0.9.72';
+import { paintCandleTradeMarkers, resolveColor } from './overlay_lines.js?v=0.9.72';
 
 const SUB_BAR_ALPHA = 0.70;
-const TOKEN_TO_KEY = Object.create(null);
-Object.keys(COLOR_TOKENS).forEach((k) => { TOKEN_TO_KEY[COLOR_TOKENS[k]] = k; });
-
 const getPal = (S) => (S && S.palette) || readPalette(S && S.doc);
 
-/** 将主题键名或 CSS 变量引用解析为 Canvas/LC 可直接消费的具体颜色值。 */
-export function resolveColor(raw, pal, doc) {
-  const p = pal || readPalette(doc);
-  if (!raw) return p.fg;
-  if (Object.prototype.hasOwnProperty.call(p, raw) && typeof p[raw] === 'string') return p[raw];
-  const s = String(raw).trim();
-  const m = /^var\(\s*(--[\w-]+)\s*(?:,([^)]+))?\)$/.exec(s);
-  if (!m) return s;
-  const key = TOKEN_TO_KEY[m[1]];
-  if (key && p[key]) return p[key];
-  const d = doc || (typeof document !== 'undefined' ? document : null);
-  const win = d ? (d.defaultView || (typeof window !== 'undefined' ? window : null)) : null;
-  if (d && d.documentElement && win && typeof win.getComputedStyle === 'function') {
-    const resolved = readCssToken(win.getComputedStyle(d.documentElement), m[1]);
-    if (resolved) return resolved;
-  }
-  return p.fg;
-}
+export { resolveColor };
 
 function barSpacing(ts) {
   const a = ts.logicalToCoordinate(0); const b = ts.logicalToCoordinate(1);
@@ -363,30 +344,7 @@ export function createChanlunPrimitive(opts) {
   });
 }
 
-// ---- 6. 多空博弈：强博弈锚点（呼吸云已由琉璃丝带统一承担） ----
-export function createBgBandsPrimitive(opts) {
-  return makeBasePrimitive((target, S) => {
-    const ts = S.chart.timeScale(); const bars = S.bars;
-    if (S.enabled === false || S.showAnchors === false || !ts || !Array.isArray(bars) || !bars.length || !Array.isArray(S.climaxes)) return;
-    const pal = getPal(S);
-    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize: bm }) => {
-      const r = Math.max(2.2, 2.5 * hr);
-      ctx.save();
-      for (let i = 0; i < bars.length; i += 1) {
-        const dir = S.climaxes[i]; if (!dir) continue;
-        const x = ts.logicalToCoordinate(i); if (x == null) continue;
-        const bx = x * hr; if (bx < -20 || bx > bm.width + 20) continue;
-        const py = S.series.priceToCoordinate(dir > 0 ? bars[i].low : bars[i].high); if (py == null) continue;
-        const cy = (py + (dir > 0 ? 6.5 : -6.5)) * vr; const col = dir > 0 ? pal.up : pal.down;
-        withCanvasAlpha(ctx, 0.24, () => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(bx, cy, r * 1.9, 0, Math.PI * 2); ctx.fill(); });
-        withCanvasAlpha(ctx, 0.94, () => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(bx, cy, r, 0, Math.PI * 2); ctx.fill(); });
-      }
-      ctx.restore();
-    });
-  }, opts, 'bottom');
-}
-
-// ---- 7. 动能K / 超级趋势 / 复权 / 买卖点 ----
+// ---- 6. 动能K / 超级趋势 / 复权 / 买卖点 ----
 export function createDongnengPrimitive(opts) {
   return makeBasePrimitive((target, S) => {
     const ts = S.chart.timeScale(); const bars = S.bars;
@@ -494,23 +452,13 @@ export function createBsFramePrimitive(opts) {
   return makeBasePrimitive((target, S) => {
     const ts = S.chart.timeScale(); if (S.enabled === false || !ts || !Array.isArray(S.markers) || !S.markers.length) return;
     const pal = getPal(S);
-    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
-      const bw = Math.round(18 * hr); const bh = Math.round(15 * vr);
-      ctx.save(); ctx.font = Math.max(9, Math.round(10.5 * vr)) + 'px sans-serif';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineWidth = Math.max(1, Math.round(hr));
-      S.markers.forEach((m) => {
-        const x = ts.timeToCoordinate(m.time); const bar = S.barsByTime && S.barsByTime[m.time]; if (x == null || !bar) return;
-        const yH = S.series.priceToCoordinate(bar.high); const yL = S.series.priceToCoordinate(bar.low);
-        if (yH == null || yL == null) return;
-        const isBuy = String(m.side || '').toUpperCase() === 'BUY'; const col = isBuy ? pal.up : pal.down;
-        const cx = Math.round(x * hr); const cy = isBuy ? Math.round(yL * vr) + Math.round(bh * 0.9) : Math.round(yH * vr) - Math.round(bh * 0.9);
-        ctx.setLineDash(m.mode === 'paper' ? [Math.round(3 * hr), Math.round(2 * hr)] : []);
-        ctx.strokeStyle = col; ctx.strokeRect(cx - Math.floor(bw / 2), cy - Math.floor(bh / 2), bw, bh);
-        ctx.fillStyle = col; ctx.fillText(m.text || (isBuy ? 'B' : 'S'), cx, cy + Math.round(vr * 0.5));
-      });
-      ctx.restore();
+    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize: bm }) => {
+      const hpr = hr || 1; const vpr = vr || 1;
+      const wCss = bm ? bm.width / hpr : 800; let paneH = bm ? bm.height / vpr : 360;
+      try { const p0 = S.chart.panes?.()?.[0]; if (p0 && p0.getHeight && p0.getHeight() > 0) paneH = p0.getHeight(); } catch (e) { /* 忽略 */ }
+      paintCandleTradeMarkers(ctx, { markers: S.markers, barsByTime: S.barsByTime, ts, series: S.series, palette: pal, doc: S.doc, hr: hpr, vr: vpr, wCss, paneH });
     });
-  }, opts);
+  }, opts, 'top');
 }
 
 // ---- 8. 右侧日/周筹码叠加画布与高质感主/副图图元转口 ----

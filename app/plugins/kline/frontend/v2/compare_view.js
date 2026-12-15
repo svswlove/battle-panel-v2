@@ -13,6 +13,7 @@ import { readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { buildIntradayVolSeries, computeVolDiff, isTradingHours, ratioText, sharedCache } from './data_cache.js?v=0.9.72';
 import { paintIntradayCanvas } from './chart_intraday.js?v=0.9.72';
 import { isStockCode } from './store.js?v=0.9.72';
+import { createLatestRunner } from './host_addons.js?v=0.9.72';
 
 const DEFAULT_SPAN = 60, CANDLE_LIMIT = 240, LIVE_MS = 30000;
 const MIN_PERIODS = [['m60', '60分'], ['m30', '30分'], ['m15', '15分'], ['m5', '5分']];
@@ -109,6 +110,7 @@ async function fetchFallbackPool(source) {
 export function createCompareView(stageEl, store, cacheArg, callbacks) {
   const cache = cacheArg || sharedCache, cb = callbacks || {};
   const doc = (stageEl && stageEl.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
   let mounted = false, rootEl = null, barEl = null, gridEl = null, progEl = null, popEl = null;
   let allCodes = [], orderedCodes = [], pageCodes = [], cells = [];
   let cols = readCols(), cap = readCap(), period = readPeriod(), lastCandle = period === 'intraday' ? 'd' : period;
@@ -117,8 +119,9 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
   let view = { span: DEFAULT_SPAN, offset: 0 }, cursor = null, drag = null, suppressClick = false;
   let dragCode = null, dropEl = null, activePop = '', sourceNote = '', syncText = '';
   let gate = latestGate(), baseGate = latestGate(), rafId = 0, liveTimer = 0, resizeTimer = 0;
-  let unsubTheme = null, unsubStore = null, ro = null, onKey = null, onDocDown = null;
+  let unsubTheme = null, unsubStore = null, ro = null, onKey = null, onDocDown = null, simRunner = null, onSimClock = null;
   let comboAnchor = { r: 1, c: 1 }, comboCur = { r: 2, c: 3 }, comboDrag = false;
+  const isReplayNow = () => !!(win && win.__v2SimShell && typeof win.__v2SimShell.isReplay === 'function' && win.__v2SimShell.isReplay());
 
   const stGet = () => (store && typeof store.get === 'function' ? store.get() : null);
   const isVolDiffOn = () => { const s = stGet(); return s ? s.volDiffOn !== false : localVolDiff; };
@@ -315,7 +318,11 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
   }
   function scheduleLiveTimer() {
     if (liveTimer) { clearInterval(liveTimer); liveTimer = 0; }
-    if (mounted && period === 'intraday') liveTimer = setInterval(() => { if (mounted && period === 'intraday' && !(typeof document !== 'undefined' && document.hidden) && isTradingHours()) loadCells({ silent: true, softLive: true }); }, LIVE_MS);
+    if (mounted && period === 'intraday' && !isReplayNow()) {
+      liveTimer = setInterval(() => {
+        if (mounted && period === 'intraday' && !isReplayNow() && !(doc && doc.hidden) && isTradingHours()) loadCells({ silent: true, softLive: true });
+      }, LIVE_MS);
+    }
   }
   async function loadCells(opts) {
     const o = opts || {}; if (!mounted || !cells.length) return;
@@ -332,17 +339,18 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
           const hasPts = Array.isArray(d?.points) && d.points.length > 0, hasAuc = Array.isArray(d?.auction) && d.auction.length > 0;
           if (!d || d.ok === false || (!hasPts && !hasAuc)) throw new Error((d && d.reason) || '暂无分时数据');
           const idx = buildIntradayIndex(d); if (!(idx.pre > 0)) throw new Error('缺昨收，无法定涨跌幅轴');
+          if (o.resetVolDiff) c.volDiff = null;
           c.ready = true; c.data = { kind: 'intraday', d, idx, n: idx.n }; c.n = idx.n; intradayOk.push(c);
         } else {
-          const j = await cache.getCandle(c.code, pNow, { limit: CANDLE_LIMIT, includeMf: false, scope: 'compare', force: !!o.force }); if (!mounted || !gate.isLatest(seq)) return;
+          const j = await cache.getCandle(c.code, pNow, { limit: CANDLE_LIMIT, includeMf: false, scope: 'compare', force: !!o.force, softLive: !!o.softLive }); if (!mounted || !gate.isLatest(seq)) return;
           if (j && j.period_unavailable) throw new Error(j.unavailable_reason || '该周期暂不可用');
           const bars = toChartBars(j && j.bars); if (!bars.length) throw new Error((j && (j.unavailable_reason || j.notice)) || '该周期无K线数据');
           c.ready = true; c.data = { kind: 'daily', bars, n: bars.length }; c.volDiff = null;
         }
-        setMsg(c, '', false); paintCell(c); renderReadout(c, cursor ? alignFromRight(cursor.refIdx, cursor.refN, c.n) : null); okN += 1;
+        setMsg(c, '', false); paintCell(c); if (cursor) applyCursor(); else renderReadout(c, null); okN += 1;
       } catch (err) {
         if (!mounted || !gate.isLatest(seq)) return;
-        if (!o.silent || !c.ready) { c.ready = false; c.data = null; clearCv(c.canvas); if (c.timeEl) c.timeEl.hidden = true; renderReadout(c, null); setMsg(c, (err && err.message) || '加载失败', false); }
+        if (!o.silent || o.clearOnError || !c.ready) { c.ready = false; c.data = null; clearCv(c.canvas); if (c.timeEl) c.timeEl.hidden = true; renderReadout(c, null); setMsg(c, (err && err.message) || '加载失败', false); }
         failN += 1;
       }
     });
@@ -350,6 +358,18 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
     syncText = (pNow === 'intraday' ? '分时' : pNow.toUpperCase()) + ' · 已同步 ' + okN + '/' + cells.length + (failN ? ('（' + failN + '不可用）') : '');
     setBusy(false); const rb = barEl && barEl.querySelector('[data-cmp-refresh]'); if (rb) rb.title = syncText;
     if (intradayOk.length) loadVolBaselines(bSeq, intradayOk); if (!o.silent) loadBatchScores(pageCodes);
+  }
+  async function handleSimClock(detail) {
+    if (!mounted || !cells.length) return;
+    const sameDay = !!(detail && detail.dateChanged === false && !detail.revealChanged);
+    if (sameDay) {
+      pageCodes.forEach((it) => cache.invalidateLive?.(it.code));
+      await loadCells({ silent: true, softLive: true });
+    } else {
+      quoteMap = null;
+      cache.invalidate?.();
+      await loadCells({ silent: true, softLive: true, resetVolDiff: true, clearOnError: true });
+    }
   }
   const rebuildAndLoad = async (force, focusOnMount) => { await computeOrdered(focusOnMount); buildGrid(); scheduleLiveTimer(); await loadCells({ force: !!force }); };
 
@@ -510,12 +530,26 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
     barEl = doc.createElement('div'); barEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex:0 0 auto;min-height:32px;padding:3px 8px;background:var(--card);border:1px solid var(--line-soft);border-radius:var(--radius-md);flex-wrap:wrap;user-select:none;';
     gridEl = doc.createElement('div'); gridEl.className = 'klv2-cmp-grid'; rootEl.append(progEl, barEl, gridEl); stageEl.innerHTML = ''; stageEl.appendChild(rootEl);
     bindDomEvents(); unsubTheme = watchTheme(() => redrawAll(), doc);
+    simRunner = createLatestRunner(handleSimClock);
+    if (win && typeof win.addEventListener === 'function') {
+      onSimClock = (ev) => {
+        if (!mounted) return;
+        scheduleLiveTimer();
+        if (!cells.length) return;
+        const detail = ev && ev.detail ? ev.detail : null;
+        const p = simRunner ? simRunner.trigger(detail) : null;
+        if (p && detail && typeof detail._track === 'function') detail._track(p);
+      };
+      win.addEventListener('panel:sim-clock-change', onSimClock);
+    }
     if (store?.on) unsubStore = store.on(['volDiffOn', 'volDiffBase'], () => { if (!mounted) return; renderToolbar(); if (period === 'intraday') { const bSeq = baseGate.begin(); redrawAll(); loadVolBaselines(bSeq, cells.filter((c) => c.ready)); } });
     if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(() => { if (!mounted) return; clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawAll, 80); }); ro.observe(gridEl); }
     ensureWatchSet(); await rebuildAndLoad(false, true);
   }
   function unmount() {
     mounted = false; closePopovers(); gate.invalidate(); baseGate.invalidate(); cache.abortScope('compare'); cache.abortScope('compare_base');
+    if (simRunner) { simRunner.cancel(); simRunner = null; }
+    if (win && onSimClock && typeof win.removeEventListener === 'function') { win.removeEventListener('panel:sim-clock-change', onSimClock); onSimClock = null; }
     if (liveTimer) { clearInterval(liveTimer); liveTimer = 0; } if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = 0; } rafStop(rafId); rafId = 0;
     unsubTheme?.(); unsubTheme = null; unsubStore?.(); unsubStore = null; if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
     if (doc && onDocDown) { doc.removeEventListener('pointerdown', onDocDown, true); onDocDown = null; }
@@ -539,6 +573,6 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
     loadCells({ force: false }); return true;
   }
   const setFocusCode = (code) => { focusCode = String(code || '').trim().toUpperCase(); cells.forEach((c) => c.el.classList.toggle('is-focus', !!focusCode && c.code === focusCode)); };
-  const refresh = (force) => { if (!mounted) return Promise.resolve(); if (force) quoteMap = null; return loadCells({ force: !!force }); };
+  const refresh = (arg) => { if (!mounted) return Promise.resolve(); if (arg && typeof arg === 'object') return loadCells(arg); if (arg) quoteMap = null; return loadCells({ force: !!arg }); };
   return { mount, unmount, refresh, setPeriod, toggleIntraday, pageBy, setFocusCode, isPopoverOpen, closePopovers };
 }

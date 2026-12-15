@@ -56,6 +56,7 @@ EXPECTED_V2_FILES = {
     "sub_legend.js",
     "theme.js",
     "tianyan_calc.js",
+    "tianyan_floor.js",
 }
 
 CUTOVER_BANNED = (
@@ -251,6 +252,26 @@ def test_v2_mf_retired_ctxmenu_dedup_and_kbd_scheme_a() -> None:
     assert "纯键盘精灵模式（字母直搜，功能键改用 Alt+字母）" in ind_src
     assert "createKlineKeyHandler" in host_src and "'kbdWizard'" in host_src
     assert "v2.kline.kbdWizard" in chrome_src
+
+
+def test_v2_bull_bear_and_tug_retired() -> None:
+    banned = (
+        "多空博弈",
+        "拔河",
+        "calcBullBearMetrics",
+        "createTugWidget",
+        "createBgBandsPrimitive",
+        "klv2-tug-widget",
+        "klv2-climax-tip",
+        "resetTugPos",
+    )
+    hits: dict[str, list[str]] = {}
+    for f in _v2_files():
+        src = _read(f)
+        found = [tok for tok in banned if tok in src]
+        if found:
+            hits[f.name] = found
+    assert not hits, f"已退役的多空博弈/拔河残留未清零: {hits}"
 
 
 def test_v2_host_and_index_node_runtime_smoke() -> None:

@@ -4,8 +4,29 @@
  * 视觉规范：1px 细线 + 常态 0.50~0.60 低透明度 + 悬停/拖拽 1.0 高亮 + 右缘贴边微型药丸标签。
  */
 
-import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
-import { resolveColor } from './primitives.js?v=0.9.72';
+import { COLOR_TOKENS, readCssToken, readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
+
+const TOKEN_TO_KEY = Object.create(null);
+Object.keys(COLOR_TOKENS).forEach((k) => { TOKEN_TO_KEY[COLOR_TOKENS[k]] = k; });
+
+/** 将主题键名或 CSS 变量引用解析为 Canvas/LC 可直接消费的具体颜色值。 */
+export function resolveColor(raw, pal, doc) {
+  const p = pal || readPalette(doc);
+  if (!raw) return p.fg;
+  if (Object.prototype.hasOwnProperty.call(p, raw) && typeof p[raw] === 'string') return p[raw];
+  const s = String(raw).trim();
+  const m = /^var\(\s*(--[\w-]+)\s*(?:,([^)]+))?\)$/.exec(s);
+  if (!m) return s;
+  const key = TOKEN_TO_KEY[m[1]];
+  if (key && p[key]) return p[key];
+  const d = doc || (typeof document !== 'undefined' ? document : null);
+  const win = d ? (d.defaultView || (typeof window !== 'undefined' ? window : null)) : null;
+  if (d && d.documentElement && win && typeof win.getComputedStyle === 'function') {
+    const resolved = readCssToken(win.getComputedStyle(d.documentElement), m[1]);
+    if (resolved) return resolved;
+  }
+  return p.fg;
+}
 
 export const HELPER_LINE_KINDS = Object.freeze(['cost', 'order', 'tpsl', 'cond', 'alert', 'preview']);
 
@@ -308,4 +329,239 @@ export function createHelperLinesPrimitive(initOpts) {
     },
     getState: () => S,
   };
+}
+
+// ================================================================ 买卖点小圆点与防重叠标签渲染（分时 + K线共享）
+
+const normD8 = (v) => { const s = String(v == null ? '' : v), m = /(\d{4})[-/]?(\d{2})[-/]?(\d{2})/.exec(s); if (m) return m[1] + m[2] + m[3]; const d = s.replace(/\D/g, ''); return d.length >= 8 ? d.slice(0, 8) : ''; };
+const pad2 = (n) => (n < 10 ? '0' + n : String(n));
+const validHM = (h, mi) => (h >= 0 && h <= 23 && mi >= 0 && mi <= 59) ? `${pad2(h)}:${pad2(mi)}` : '';
+const parseHM = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '').trim()); if (!m) return null; const h = Number(m[1]), mi = Number(m[2]); return (h >= 0 && h <= 23 && mi >= 0 && mi <= 59) ? (h * 60 + mi) : null; };
+const extractHHMM = (raw) => {
+  if (raw == null) return '';
+  const s = String(raw).trim(); if (!s) return '';
+  const m = /(\d{1,2}):(\d{2})/.exec(s); if (m) return validHM(Number(m[1]), Number(m[2]));
+  const d = s.replace(/\D/g, '');
+  if (d.length === 4) return validHM(Number(d.slice(0, 2)), Number(d.slice(2, 4)));
+  return d.length >= 12 ? validHM(Number(d.slice(8, 10)), Number(d.slice(10, 12))) : '';
+};
+const isoWeekKey = (d8) => {
+  if (!d8 || d8.length !== 8) return '';
+  const dt = new Date(Date.UTC(+d8.slice(0, 4), +d8.slice(4, 6) - 1, +d8.slice(6, 8)));
+  if (Number.isNaN(dt.getTime())) return '';
+  dt.setUTCDate(dt.getUTCDate() - ((dt.getUTCDay() + 6) % 7));
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+};
+const barMinutesOf = (b) => {
+  const hm = extractHHMM(b && (b.t8 || b.t)); if (hm) return parseHM(hm);
+  const sec = num(b && b.time);
+  if (sec != null && sec > 86400) { const d = new Date(sec * 1000); if (!Number.isNaN(d.getTime())) { const m = d.getUTCHours() * 60 + d.getUTCMinutes(); if (m > 0) return m; } }
+  return null;
+};
+const isBuySide = (side) => { const s = String(side || '').trim().toUpperCase(); return s === 'BUY' || s === 'B'; };
+
+/** 提取成交日期 YYYYMMDD（兼容 date / trade_date / t / time / ts / matched_bar 等字段）。 */
+export function tradeDate8(tr) {
+  if (!tr || typeof tr !== 'object') return normD8(tr);
+  for (const k of ['date', 'trade_date', 't', 'time', 'ts', 'matched_bar', 'closed_at', 'created_at']) { const d8 = normD8(tr[k]); if (d8.length === 8) return d8; }
+  return '';
+}
+
+/** 提取成交分钟 HH:MM（兼容 HH:MM / HH:MM:SS / YYYY-MM-DD HH:MM:SS / HHMM 等，不误伤 8 位纯日期）。 */
+export function tradeHHMM(tr) {
+  if (!tr || typeof tr !== 'object') return extractHHMM(tr);
+  for (const k of ['t', 'time', 'ts', 'matched_bar', 'closed_at', 'created_at']) { const hm = extractHHMM(tr[k]); if (hm) return hm; }
+  return '';
+}
+
+/** 提取有效正成交价格（兼容 price / filled_price / fill_price / exec_price）。 */
+export function tradePrice(tr) {
+  if (!tr || typeof tr !== 'object') return null;
+  for (const k of ['price', 'filled_price', 'fill_price', 'exec_price']) { const v = num(tr[k]); if (v != null && v > 0) return v; }
+  return null;
+}
+
+/** 为一组精确锚定 (dotX, dotY) 的买卖点排布不重叠、不遮挡圆点与曲线的 [B]/[S] 标签坐标。 */
+export function layoutTradeBadges(items, bounds) {
+  const arr = (Array.isArray(items) ? items : []).filter((x) => x && Number.isFinite(x.dotX) && Number.isFinite(x.dotY));
+  if (!arr.length) return [];
+  const b = bounds || {}, bw = num(b.bw) || 16, bh = num(b.bh) || 14, dotClear = 6.5;
+  const xLo = (num(b.xMin) ?? 0) + bw * 0.5 + 2, xHi = Math.max(xLo, (num(b.xMax) ?? 800) - bw * 0.5 - 2);
+  const yLo = (num(b.yMin) ?? 0) + bh * 0.5 + 2, yHi = Math.max(yLo, (num(b.yMax) ?? 400) - bh * 0.5 - 2);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), placed = [];
+  const order = arr.map((it, idx) => ({ it, idx })).sort((a, b2) => a.it.dotX - b2.it.dotX || a.it.dotY - b2.it.dotY || a.idx - b2.idx);
+  order.forEach(({ it }) => {
+    let pDir = it.isBuy ? 1 : -1;
+    if (it.curveY != null && Number.isFinite(it.curveY)) {
+      if (it.isBuy && it.curveY > it.dotY + 2 && it.curveY < it.dotY + 26) pDir = -1;
+      else if (!it.isBuy && it.curveY < it.dotY - 2 && it.curveY > it.dotY - 26) pDir = 1;
+    }
+    if (it.dotY + pDir * 18 < yLo || it.dotY + pDir * 18 > yHi) pDir = -pDir;
+    const cands = [
+      [0, pDir * 18], [0, -pDir * 18], [0, pDir * 35], [0, -pDir * 35], [0, pDir * 52], [0, -pDir * 52],
+      [18, pDir * 12], [-18, pDir * 12], [18, -pDir * 12], [-18, -pDir * 12],
+      [22, 0], [-22, 0], [22, pDir * 26], [-22, pDir * 26], [22, -pDir * 26], [-22, -pDir * 26],
+    ];
+    let best = null, bestScore = Infinity;
+    for (let ci = 0; ci < cands.length; ci += 1) {
+      const bx = clamp(it.dotX + cands[ci][0], xLo, xHi), by = clamp(it.dotY + cands[ci][1], yLo, yHi);
+      let score = ci * 0.5;
+      for (let j = 0; j < placed.length; j += 1) if (Math.abs(bx - placed[j].badgeX) < bw + 3 && Math.abs(by - placed[j].badgeY) < bh + 3) score += 1000;
+      for (let j = 0; j < arr.length; j += 1) if (Math.abs(bx - arr[j].dotX) < bw * 0.5 + dotClear && Math.abs(by - arr[j].dotY) < bh * 0.5 + dotClear) score += 500;
+      if (it.curveY != null && Number.isFinite(it.curveY) && Math.abs(bx - it.dotX) <= bw * 0.5 + 4 && Math.abs(by - it.curveY) < bh * 0.5 + 2) score += 40;
+      if (score < bestScore) { bestScore = score; best = { bx, by }; if (score < 1) break; }
+    }
+    placed.push(Object.assign({}, it, { badgeX: best ? best.bx : it.dotX, badgeY: best ? best.by : it.dotY, bw, bh }));
+  });
+  return placed;
+}
+
+/** 在任意 2D Canvas 绘制精确 (dotX, dotY) 买卖点小圆点（红买绿卖 + 对比描边环）+ 引导线 + [B]/[S] 标签。 */
+export function paintTradeMarkers(ctx, items, opts) {
+  if (!ctx || !Array.isArray(items) || !items.length) return [];
+  const o = opts || {}, pal = o.palette || readPalette(o.doc);
+  const hr = num(o.hr) > 0 ? Number(o.hr) : 1, vr = num(o.vr) > 0 ? Number(o.vr) : 1, bw = 16, bh = 14;
+  const colored = items.map((it) => Object.assign({}, it, { col: it.isBuy ? pal.up : pal.down, text: it.text || (it.isBuy ? 'B' : 'S') }));
+  const placed = layoutTradeBadges(colored, { xMin: o.xMin, xMax: o.xMax, yMin: o.yMin, yMax: o.yMax, bw, bh });
+  if (!placed.length) return [];
+
+  const s = Math.min(hr, vr), dotR = Math.max(2.6, 3.8 * s), haloR = dotR + Math.max(1.8, 2.4 * s);
+  const ringCol = pal.isDark ? pal.fgStrong : pal.card, ringW = Math.max(1.25, 1.45 * s);
+  const dashLead = [Math.max(2, Math.round(2 * hr)), Math.max(2, Math.round(2 * hr))];
+  const dashPaper = [Math.max(2, Math.round(3 * hr)), Math.max(1, Math.round(2 * hr))];
+  const pw = Math.round(bw * hr), ph = Math.round(bh * vr), rad = Math.round(3 * s);
+
+  ctx.save();
+  // 1. 短细虚引导线：精确连接成交圆点 (dotX, dotY) 与 [B]/[S] 标签
+  ctx.lineWidth = Math.max(1, Math.round(hr));
+  placed.forEach((it) => {
+    if (Math.hypot(it.badgeX - it.dotX, it.badgeY - it.dotY) <= 4) return;
+    ctx.setLineDash(dashLead);
+    withCanvasAlpha(ctx, 0.72, () => { ctx.strokeStyle = it.col; ctx.beginPath(); ctx.moveTo(it.dotX * hr, it.dotY * vr); ctx.lineTo(it.badgeX * hr, it.badgeY * vr); ctx.stroke(); });
+  });
+  ctx.setLineDash([]);
+  // 2. [B]/[S] 标签：柔和底衬 + 纸盘虚框/实盘实框 + 主题语义字色
+  ctx.font = `bold ${Math.max(9, Math.round(10 * vr))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  placed.forEach((it) => {
+    const rx = Math.round(it.badgeX * hr - pw * 0.5), ry = Math.round(it.badgeY * vr - ph * 0.5);
+    withCanvasAlpha(ctx, 0.90, () => { ctx.fillStyle = pal.card; roundRectPath(ctx, rx, ry, pw, ph, rad); ctx.fill(); });
+    ctx.setLineDash(it.mode === 'paper' ? dashPaper : []); ctx.lineWidth = Math.max(1, Math.round(hr)); ctx.strokeStyle = it.col;
+    roundRectPath(ctx, rx + 0.5, ry + 0.5, Math.max(1, pw - 1), Math.max(1, ph - 1), rad); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = it.col; ctx.fillText(it.text, it.badgeX * hr, it.badgeY * vr + 0.5 * vr);
+  });
+  // 3. 最顶层成交小圆点：外光晕 + 实心语义色圆点 + 对比描边环，严锁精确 (dotX, dotY)
+  placed.forEach((it) => {
+    const cx = it.dotX * hr, cy = it.dotY * vr;
+    withCanvasAlpha(ctx, 0.24, () => { ctx.fillStyle = it.col; ctx.beginPath(); ctx.arc(cx, cy, haloR, 0, Math.PI * 2); ctx.fill(); });
+    ctx.fillStyle = it.col; ctx.beginPath(); ctx.arc(cx, cy, dotR, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = ringCol; ctx.lineWidth = ringW; ctx.beginPath(); ctx.arc(cx, cy, dotR, 0, Math.PI * 2); ctx.stroke();
+  });
+  ctx.restore();
+  return placed;
+}
+
+/** 解析分时图成交记录为精确画布坐标点（分钟精确匹配 X 槽位 + priceToY 精确映射 Y）。 */
+export function resolveIntradayTradeMarkers(trades, layout, series) {
+  if (!Array.isArray(trades) || !trades.length || !layout || layout.compact || !series || !series.times?.length) return [];
+  const pr = layout.priceRect, sDate = normD8(series.date), out = [];
+  trades.forEach((tr) => {
+    if (!tr || typeof tr !== 'object') return;
+    const d8 = tradeDate8(tr);
+    let s0 = 0, s1 = series.times.length - 1;
+    if (series.isMulti) {
+      if (d8.length !== 8) return;
+      s0 = -1; s1 = -1;
+      for (let k = 0; k < series.totalSlots; k += 1) if (normD8(series.dates?.[k]) === d8) { if (s0 < 0) s0 = k; s1 = k; }
+      if (s0 < 0) return;
+    } else if (sDate && d8 && d8 !== sDate) return;
+    const hm = tradeHHMM(tr);
+    let idx = -1;
+    for (let k = s0; hm && k <= s1; k += 1) if (series.times[k] === hm) { idx = k; break; }
+    if (idx < 0 && hm) {
+      const tm = parseHM(hm), t0 = parseHM(series.times[s0]), t1 = parseHM(series.times[s1]);
+      if (tm != null && t0 != null && tm < t0) idx = s0;
+      else if (tm != null && t1 != null && tm > t1) idx = s1;
+      else if (tm != null) { idx = s0; for (let k = s0; k <= s1; k += 1) { const tk = parseHM(series.times[k]); if (tk != null && tk <= tm) idx = k; } }
+    }
+    if (idx < layout.viewStart || idx > layout.viewEnd) return;
+    const px = tradePrice(tr) ?? (num(series.close?.[idx]) > 0 ? Number(series.close[idx]) : null);
+    if (!(px > 0)) return;
+    const rawY = layout.priceToY(px);
+    if (rawY == null || !Number.isFinite(rawY) || rawY < pr.y - 6 || rawY > pr.y + pr.h + 6) return;
+    const dotY = (rawY >= pr.y && rawY <= pr.y + pr.h) ? rawY : Math.max(pr.y + 1, Math.min(pr.y + pr.h - 1, rawY));
+    const isBuy = isBuySide(tr.side);
+    const curveY = (series.pct && series.pct[idx] != null && typeof layout.pctToY === 'function') ? layout.pctToY(series.pct[idx]) : null;
+    out.push({ slotIdx: idx, dotX: layout.slotToX(idx), dotY, curveY, price: px, date: d8, t: hm, isBuy, side: isBuy ? 'BUY' : 'SELL', mode: tr.mode || 'paper', text: isBuy ? 'B' : 'S' });
+  });
+  return out;
+}
+
+/** 分时图买卖点完整绘制入口：精确 (时间X, 价格Y) 小圆点 + 引导线 + [B]/[S] 标签。 */
+export function paintIntradayTradeMarkers(ctx, layout, series, trades, pal) {
+  const items = resolveIntradayTradeMarkers(trades, layout, series);
+  if (!items.length) return [];
+  const mr = layout.mainRect, pr = layout.priceRect;
+  const xMin = Math.max(0, mr.x - 10), xMax = Math.min(layout.w || (mr.x + mr.w + 10), mr.x + mr.w + 10);
+  return paintTradeMarkers(ctx, items, { palette: pal, hr: 1, vr: 1, xMin, xMax, yMin: pr.y, yMax: pr.y + pr.h });
+}
+
+/** 将成交记录按周期（日K / 周K / 分钟K）映射到对应 K 线柱 time 并保留真实成交价与时间。 */
+export function resolveCandleTradeMarkers(rawTrades, bars, period) {
+  if (!Array.isArray(rawTrades) || !rawTrades.length || !Array.isArray(bars) || !bars.length) return [];
+  const p = String(period || 'd').toLowerCase();
+  const byDay = Object.create(null), byWeek = Object.create(null), byDayList = Object.create(null);
+  let hasIntradayBars = false;
+  for (let i = 0; i < bars.length; i += 1) {
+    const b = bars[i]; if (!b || b.time == null) continue;
+    const d8 = normD8(b.t8 || b.t); if (d8.length !== 8) continue;
+    byDay[d8] = b.time; const wk = isoWeekKey(d8); if (wk) byWeek[wk] = b.time;
+    const hmMin = barMinutesOf(b); if (hmMin != null) hasIntradayBars = true;
+    (byDayList[d8] || (byDayList[d8] = [])).push({ time: b.time, hmMin });
+  }
+  const isMinute = p === 'm1' || p === 'm5' || p === 'm15' || p === 'm30' || p === 'm60' || hasIntradayBars;
+  const out = [];
+  rawTrades.forEach((tr) => {
+    if (!tr || typeof tr !== 'object') return;
+    const d8 = tradeDate8(tr); if (d8.length !== 8) return;
+    const hm = tradeHHMM(tr);
+    let barTime = null;
+    if (isMinute && byDayList[d8]?.length) {
+      const list = byDayList[d8], tm = hm ? parseHM(hm) : null, valid = tm != null ? list.filter((x) => x.hmMin != null) : [];
+      if (tm != null && valid.length) {
+        const hit = valid.find((x) => x.hmMin === tm);
+        if (hit) barTime = hit.time;
+        else if (tm <= valid[0].hmMin) barTime = valid[0].time;
+        else if (tm >= valid[valid.length - 1].hmMin) barTime = valid[valid.length - 1].time;
+        else if (valid[0].hmMin > 570) { const nxt = valid.find((x) => x.hmMin >= tm); barTime = (nxt || valid[valid.length - 1]).time; }
+        else { let pick = valid[0]; for (let k = 0; k < valid.length; k += 1) { if (valid[k].hmMin <= tm) pick = valid[k]; else break; } barTime = pick.time; }
+      } else barTime = list[list.length - 1].time;
+    } else barTime = byDay[d8] != null ? byDay[d8] : (p === 'w' ? (byWeek[isoWeekKey(d8)] ?? null) : null);
+    if (barTime == null) return;
+    const isBuy = isBuySide(tr.side);
+    out.push({ time: barTime, price: tradePrice(tr), side: isBuy ? 'BUY' : 'SELL', mode: tr.mode || 'paper', text: isBuy ? 'B' : 'S', date: d8, t: hm });
+  });
+  return out;
+}
+
+/** K 线图买卖点位图绘制入口：精确按 (bar.time -> X, fillPrice -> Y) 绘制小圆点 + 引导线 + [B]/[S] 标签。 */
+export function paintCandleTradeMarkers(ctx, opts) {
+  const o = opts || {}, ts = o.ts, series = o.series, markers = o.markers;
+  if (!ctx || !ts || !series || !Array.isArray(markers) || !markers.length) return [];
+  const hr = num(o.hr) > 0 ? Number(o.hr) : 1, vr = num(o.vr) > 0 ? Number(o.vr) : 1;
+  const wCss = num(o.wCss) > 0 ? Number(o.wCss) : 800, paneH = num(o.paneH) > 0 ? Number(o.paneH) : 360;
+  const barsByTime = o.barsByTime || null, items = [];
+  markers.forEach((m) => {
+    if (!m || m.time == null) return;
+    const x = ts.timeToCoordinate(m.time); if (x == null || !Number.isFinite(x) || x < -12 || x > wCss + 12) return;
+    const bar = barsByTime ? barsByTime[m.time] : null;
+    const px = tradePrice(m) ?? (bar && num(bar.close) > 0 ? Number(bar.close) : null);
+    if (!(px > 0)) return;
+    const rawY = series.priceToCoordinate(px);
+    if (rawY == null || !Number.isFinite(rawY) || rawY < -6 || rawY > paneH + 6) return;
+    const dotY = (rawY >= 0 && rawY <= paneH) ? rawY : Math.max(2, Math.min(paneH - 2, rawY));
+    const isBuy = isBuySide(m.side);
+    items.push({ time: m.time, dotX: x, dotY, price: px, date: m.date || '', t: m.t || '', isBuy, side: isBuy ? 'BUY' : 'SELL', mode: m.mode || 'paper', text: m.text || (isBuy ? 'B' : 'S') });
+  });
+  if (!items.length) return [];
+  return paintTradeMarkers(ctx, items, { palette: o.palette, doc: o.doc, hr, vr, xMin: 2, xMax: Math.max(20, wCss - 2), yMin: 4, yMax: Math.max(24, paneH - 4) });
 }

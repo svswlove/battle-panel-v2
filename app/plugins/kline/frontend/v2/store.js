@@ -79,8 +79,7 @@ export function createDefaultSettings() {
   const saved = [{ main: createDefaultMain(), sub: createDefaultSub() }, { main: createDefaultMain(), sub: createDefaultSub() }];
   return {
     ts: 0, tpl: { active: 0, saved }, main: saved[0].main, sub: saved[0].sub,
-    tools: { chips: false, intradayChips: false, chipDecay: 1, chipBasis: 'free', chipDist: 'hybrid', adjust: true, paneRatios: { d: [], w: [], t: [], m: [] }, bs: true, cost: false, tpsl: false, tpslOp: 0.35, dn: false, dna: false, infoDensity: 'standard', canvasBg: 'horz', chartStyle: 'glass', intradaySub: ['vol'], intradaySubOrder: ['vol', 'macd', 'kdj'], splitDateLock: false },
-    bg: { on: false, anchors: true, tug: true, levels: { l2: true, l3: false, stock: false } },
+    tools: { chips: false, intradayChips: false, chipDecay: 1, chipBasis: 'free', chipDist: 'hybrid', adjust: true, paneRatios: { d: [], w: [], t: [], m: [] }, bs: true, cost: false, tpsl: false, tpslOp: 0.35, dn: false, dna: false, tianyanFloor: false, infoDensity: 'standard', canvasBg: 'horz', chartStyle: 'glass', intradaySub: ['vol'], intradaySubOrder: ['vol', 'macd', 'kdj'], splitDateLock: false },
   };
 }
 
@@ -114,22 +113,12 @@ export function mergeSettingsInto(target, raw) {
     if (typeof raw.tpl.active === 'number' && target.tpl.saved[raw.tpl.active]) target.tpl.active = raw.tpl.active;
   }
   if (raw.tools && typeof raw.tools === 'object') deepAssign(target.tools, raw.tools);
-  if (raw.bg && typeof raw.bg === 'object') deepAssign(target.bg, raw.bg);
   target.tools.paneRatios = migratePaneRatios(target.tools.paneRatios);
   target.tools.intradaySubOrder = reconcileOrder(target.tools.intradaySubOrder, INTRA_SUB_KEYS);
   target.tools.intradaySub = Array.isArray(target.tools.intradaySub) ? target.tools.intradaySub.filter((k) => INTRA_SUB_KEYS.indexOf(k) >= 0) : ['vol'];
   if (['minimal', 'standard', 'rich'].indexOf(target.tools.infoDensity) < 0) target.tools.infoDensity = 'standard';
   if (['horz', 'dots', 'none', 'grid'].indexOf(target.tools.canvasBg) < 0) target.tools.canvasBg = 'horz'; if (['glass', 'vol', 'classic'].indexOf(target.tools.chartStyle) < 0) target.tools.chartStyle = 'glass';
   if (target.tools.chipBasis !== 'total') target.tools.chipBasis = 'free'; if (['hybrid', 'triangle', 'uniform'].indexOf(target.tools.chipDist) < 0) target.tools.chipDist = 'hybrid'; const cd = Number(target.tools.chipDecay); target.tools.chipDecay = (Number.isFinite(cd) && cd >= 0.5 && cd <= 2) ? cd : 1;
-  const bgLv = (raw.bg && typeof raw.bg.mode === 'string') ? raw.bg.mode : (raw.bg && typeof raw.bg.level === 'string' ? raw.bg.level : null);
-  if (bgLv) {
-    if (bgLv === 'off') target.bg.on = false;
-    else if (bgLv === 'l2' || bgLv === 'l3' || bgLv === 'stock') {
-      if (raw.bg && typeof raw.bg.mode === 'string') target.bg.on = true;
-      target.bg.levels = { l2: bgLv === 'l2', l3: bgLv === 'l3', stock: bgLv === 'stock' };
-    }
-    delete target.bg.mode; delete target.bg.level;
-  }
   const tplDef = createDefaultMain();
   target.tpl.saved.forEach((slot) => {
     slot.main.mainOrder = reconcileOrder(slot.main.mainOrder, MAIN_KEYS);
@@ -194,7 +183,7 @@ export function createKlineStore(opts) {
     if (!changed.length) return state;
     changed.forEach((k) => emit(k, state[k])); emit('*', { keys: changed, state }); return state;
   };
-  const snapSettings = () => { state.settings.ts = Date.now(); return { ts: state.settings.ts, tpl: clone(state.settings.tpl), tools: clone(state.settings.tools), bg: clone(state.settings.bg) }; };
+  const snapSettings = () => { state.settings.ts = Date.now(); return { ts: state.settings.ts, tpl: clone(state.settings.tpl), tools: clone(state.settings.tools) }; };
   async function pushRemote(snap, annPatch, fetchFn) {
     if (!remoteSync) return false;
     const f = fetchFn || defaultFetch; if (!f) return false;

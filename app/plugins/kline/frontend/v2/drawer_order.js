@@ -319,14 +319,16 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     if (st.busy) return;
     const code = currentCode(), side = st.tab === 'sell' ? 'sell' : 'buy';
     const price = num((qEl('price') || {}).value), raw = num((qEl('qty') || {}).value) || 0, amtMode = side === 'buy' && st.qtyMode === 'amt';
-    const qty = amtMode ? clampLot(raw / (price || 1)) : Math.floor(raw);
+    const refPx = st.orderType === 'market' ? priceNow() : price;
+    const qty = amtMode ? clampLot(raw / (refPx || 1)) : Math.floor(raw);
     if (!code) return setMsg('没有选中股票', 'is-danger');
     if (priceNow() == null) return setMsg('暂无实时行情，稍后再试', 'is-danger');
     if (st.orderType === 'limit' && !(price > 0)) return setMsg('限价单请填写有效价格', 'is-danger');
     if (qty <= 0) return setMsg(amtMode ? '金额不足一手' : '数量需大于 0', 'is-danger');
     if (side === 'buy' && qty % 100) return setMsg('买入需为 100 股整数倍', 'is-danger');
     if (side === 'sell' && qty > availQty(code)) return setMsg('超过持仓可卖数量', 'is-danger');
-    if (side === 'buy' && price && price * qty > availCash() + 0.001) return setMsg('可用资金不足', 'is-danger');
+    if (side === 'sell' && qty % 100 && qty !== availQty(code)) return setMsg('非整百卖出仅支持零股全清', 'is-danger');
+    if (side === 'buy' && refPx && refPx * qty > availCash() + 0.001) return setMsg('可用资金不足', 'is-danger');
     if (amtMode) lsSet('ko_amount_last', Math.round(raw)); else lsSet('ko_qty_last', qty);
     st.busy = true;
     const btn = containerEl.querySelector('[data-act="submit"]');
@@ -334,7 +336,16 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     postOrderJson('/api/order/place', { code, side, qty, price: st.orderType === 'limit' ? price : null, order_type: st.orderType, name: currentName(), note: 'panel' })
       .then((r) => {
         const o = (r && r.order) || {}, w = (r && r.warnings || []).join('；'), ls = ledgerState(), tag = ls.isTemp ? `[${ls.activeLabel}] ` : '';
-        setMsg(tag + (o.status === 'FILLED' ? `已成交 ${money(o.filled_qty)} 股 @ ${fmt(o.filled_price)}` : `已挂单${w ? ' · ' + w : ''}`), 'is-up');
+        const stCode = String(o.status || '').toUpperCase();
+        if (stCode === 'FILLED') {
+          const fp = num(o.filled_price), lp = st.orderType === 'limit' ? price : null;
+          const imp = (fp != null && lp != null && ((side === 'buy' && fp < lp - 0.001) || (side === 'sell' && fp > lp + 0.001))) ? `（价优，限价 ${fmt(lp)}）` : '';
+          setMsg(`${tag}已成交 ${money(o.filled_qty)} 股 @ ${fmt(fp)}${imp}`, 'is-up');
+        } else if (stCode === 'PARTIAL') {
+          setMsg(`${tag}部分成交 ${money(o.filled_qty)}/${money(o.qty)} 股 @ ${fmt(o.filled_price)}${w ? ' · ' + w : ''}`, 'is-warn');
+        } else {
+          setMsg(`${tag}已挂单 ${fmt(o.limit_price ?? price)} × ${money(o.qty || qty)} 股${w ? ' · ' + w : ''}`, 'is-warn');
+        }
         clearPreview(); loadContext(true);
       })
       .catch((e) => setMsg((e && (e.detail || e.message)) || '下单失败', 'is-danger'))
@@ -389,7 +400,7 @@ export function mountOrderDrawer(containerEl, store, dataCache, callbacks) {
     const code = currentCode(), pend = st.orders.filter((o) => o && (o.status === 'REPORTED' || o.status === 'PARTIAL') && (!onlyCurrentCode || sameStock(o.ts_code || o.code, code)));
     if (!pend.length) return;
     let done = 0, fail = 0;
-    pend.reduce((p, o) => p.then(() => postOrderJson('/api/order/cancel', { order_id: o.paper_order_id }).then(() => { done += 1; }).catch(() => { fail += 1; })), Promise.resolve())
+    pend.reduce((p, o) => p.then(() => postOrderJson('/api/order/cancel', { order_id: o.paper_order_id || o.order_id || o.id }).then(() => { done += 1; }).catch(() => { fail += 1; })), Promise.resolve())
       .then(() => { setMsg(`已撤 ${done} 笔${fail ? `，失败 ${fail} 笔` : ''}`, fail ? 'is-danger' : 'is-up'); loadContext(true); });
   }
 

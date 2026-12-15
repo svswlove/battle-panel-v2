@@ -64,8 +64,7 @@ function moveOrder(arr, from, to) {
   const item = out.splice(from, 1)[0]; out.splice(to, 0, item); return out;
 }
 
-export function createIndPanel(store, dataCache, callbacks) {
-  const cb = callbacks || {};
+export function createIndPanel(store, dataCache) {
   let kind = null;
   let anchorEl = null;
   let openParamKey = null;
@@ -73,7 +72,7 @@ export function createIndPanel(store, dataCache, callbacks) {
   let dragFrom = -1;
   let docBound = false;
 
-  const stNow = () => (store?.get ? store.get() : { settings: { tpl: { active: 0, saved: [] }, main: {}, sub: {}, tools: {}, bg: { on: false, levels: {} } }, visibleBars: 60, volDiffOn: true, volDiffBase: 'prev' });
+  const stNow = () => (store?.get ? store.get() : { settings: { tpl: { active: 0, saved: [] }, main: {}, sub: {}, tools: {} }, visibleBars: 60, volDiffOn: true, volDiffBase: 'prev' });
   const curTplIdx = () => (Number(stNow().activeTpl) === 1 ? 1 : 0);
   const ensurePop = () => {
     if (typeof document === 'undefined') return null;
@@ -181,7 +180,7 @@ export function createIndPanel(store, dataCache, callbacks) {
           + '<button type="button" class="klv2-mini-btn' + (openParamKey === 'tianyan' ? ' is-on' : '') + '" data-act="param" data-k="tianyan" title="版本切换">⚙</button></div>'
           + (pOpen ? '<div style="padding:4px 6px 6px 14px;border-left:2px solid var(--line-soft);margin-bottom:4px">'
             + '<div class="klv2-pop-row"><span>版本</span>' + modeSeg + '</div>'
-            + '<div style="font-size:11px;color:var(--dim);padding:2px 2px 0">自动：日线优先L2紫线，周线/无L2切K线红线</div></div>' : '');
+            + '<div style="font-size:11px;color:var(--dim);padding:2px 2px 0">自动：日线优先L2紫线，周线/无L2切K线红线 · 图层面板可开主图底图</div></div>' : '');
       }
       return '<div class="klv2-pop-row" draggable="true" data-drag-grp="sub" data-drag-idx="' + i + '">'
         + '<span class="klv2-drag-handle" title="拖拽排序">⠿</span>'
@@ -243,7 +242,7 @@ export function createIndPanel(store, dataCache, callbacks) {
     });
   }
   function renderLayers(pop) {
-    const s = stNow(); const st = s.settings || {}; const t = st.tools || {}; const bg = st.bg || { on: false, cloud: true, anchors: true, tug: true };
+    const s = stNow(); const st = s.settings || {}; const t = st.tools || {};
     const vb = Number(s.visibleBars) || 60;
     const tpslOp = Number(t.tpslOp || 0.35); const alertsOn = t.alerts !== false;
     const kbdOn = lsGet(KBD_LS_KEY) === '1';
@@ -253,18 +252,16 @@ export function createIndPanel(store, dataCache, callbacks) {
       + '<div class="klv2-pop-sec">分时图层</div>'
       + '<div class="klv2-pop-row"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" data-act="voldiff"' + (s.volDiffOn ? ' checked' : '') + '><span>同刻量比背景</span></label>' + seg('volbase', [['prev', '较昨日'], ['ma5', '较5日均']], s.volDiffBase) + '</div>'
       + ck('tool', '分时筹码峰', !!t.intradayChips, ' data-tk="intradayChips"')
-      + '<div class="klv2-pop-sec">多空博弈（锚点 + 拔河）</div>'
-      + '<div class="klv2-pop-row"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" data-act="bg_on"' + (bg.on ? ' checked' : '') + '><span>开启多空博弈</span></label><button type="button" class="klv2-mini-btn" data-act="tug_reset">重置拔河位置</button></div>'
-      + '<div class="klv2-pop-grid">'
-      + ck('bg_part', '强博弈锚点', bg.anchors !== false, ' data-part="anchors"')
-      + ck('bg_part', '拔河微条（可拖动）', bg.tug !== false, ' data-part="tug"') + '</div>'
       + '<div class="klv2-pop-sec">主图叠加</div><div class="klv2-pop-grid">'
       + ck('tool', '复权事件', t.adjust !== false, ' data-tk="adjust"')
       + ck('tool', '买卖点', t.bs !== false, ' data-tk="bs"')
       + ck('tool', '持仓成本线', !!t.cost, ' data-tk="cost"')
       + ck('tool', '预警线', alertsOn, ' data-tk="alerts"')
       + ck('tool', '动能K染色', !!t.dn, ' data-tk="dn"')
-      + ck('tool', '恶庄案发现场', !!t.dna, ' data-tk="dna"') + '</div>'
+      + ck('tool', '恶庄案发现场', !!t.dna, ' data-tk="dna"')
+      + ck('tool', '天眼底图（主图底部）', !!t.tianyanFloor, ' data-tk="tianyanFloor"') + '</div>'
+      + (t.tianyanFloor ? '<div class="klv2-pop-row"><span>天眼底图版本</span>'
+        + seg('ty_mode', [['auto', '自动'], ['l2', 'L2紫线'], ['kline', 'K线红线']], (st.sub && st.sub.tianyanP && st.sub.tianyanP.mode) || 'auto') + '</div>' : '')
       + (t.chips ? '<div class="klv2-pop-row"><span>筹码口径</span>' + seg('chipbasis', [['free', '自由流通'], ['total', '总流通']], t.chipBasis || 'free') + '</div>'
         + '<div class="klv2-pop-row"><span>衰减 / 分布</span>' + seg('chipdecay', [[0.8, '慢'], [1, '标'], [1.2, '快']], Number(t.chipDecay) || 1)
         + seg('chipdist', [['hybrid', '混合'], ['triangle', '三角']], t.chipDist || 'hybrid') + '</div>' : '')
@@ -305,7 +302,6 @@ export function createIndPanel(store, dataCache, callbacks) {
     if (act === 'volbase') { store?.setVolDiff?.(undefined, btn.dataset.v); return render(); }
     if (act === 'cstyle') { store?.applySettings?.({ tools: { chartStyle: btn.dataset.v || 'glass' } }); return render(); }
     if (act === 'cbg') { store?.applySettings?.({ tools: { canvasBg: btn.dataset.v || 'horz' } }); return render(); }
-    if (act === 'tug_reset') { cb.onResetTugPos?.(); return; }
     if (act === 'density') { store?.applySettings?.({ tools: { infoDensity: btn.dataset.v || 'standard' } }); return render(); }
     if (act === 'tpslop') { store?.applySettings?.({ tools: { tpslOp: Number(btn.dataset.v) || 0.35 } }); return render(); }
     if (act === 'chipbasis') { store?.applySettings?.({ tools: { chipBasis: btn.dataset.v === 'total' ? 'total' : 'free' } }); return render(); }
@@ -329,18 +325,6 @@ export function createIndPanel(store, dataCache, callbacks) {
       return render();
     }
     if (act === 'voldiff') { store?.setVolDiff?.(t.checked); return render(); }
-    if (act === 'bg_on') {
-      const cur = stNow().settings?.bg || {};
-      const patch = (t.checked && cur.anchors === false && cur.tug === false)
-        ? { on: true, anchors: true, tug: true } : { on: t.checked };
-      store?.applySettings?.({ bg: patch }); return render();
-    }
-    if (act === 'bg_part') {
-      const k = t.dataset.part;
-      const cur = Object.assign({ anchors: true, tug: true }, stNow().settings?.bg || {});
-      cur[k] = t.checked;
-      store?.applySettings?.({ bg: { on: !!(cur.anchors || cur.tug), [k]: t.checked } }); return render();
-    }
     if (act === 'tool') {
       const tk = t.dataset.tk;
       store?.applySettings?.({ tools: { [tk]: t.checked } });
@@ -418,8 +402,8 @@ export function createIndPanel(store, dataCache, callbacks) {
     return !!(pop && !pop.hidden && pop.dataset.owner === 'ind_panel');
   }
   function hasActiveLayers() {
-    const st = stNow().settings || {}; const t = st.tools || {}; const bg = st.bg || {};
-    return !!(t.intradayChips || t.cost || t.tpsl || t.dn || t.dna || bg.on);
+    const st = stNow().settings || {}; const t = st.tools || {};
+    return !!(t.intradayChips || t.cost || t.tpsl || t.dn || t.dna || t.tianyanFloor);
   }
   function destroy() {
     close();

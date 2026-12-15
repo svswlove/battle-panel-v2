@@ -280,22 +280,22 @@ test('store: classifiers, .TI guards, list navigation, dual templates & remote s
   assert.equal(normalizePeriod('intraday'), 't');
   assert.equal(normalizePeriod('weekly'), 'w');
 
-  // Legacy settings migration
+  // Legacy settings migration (retired bg field ignored cleanly)
   const migrated = mergeSettingsInto(createDefaultSettings(), {
     main: { ma: { enabled: true } },
-    tools: { paneRatios: [0.5, 0.25, 0.25] },
+    tools: { paneRatios: [0.5, 0.25, 0.25], tianyanFloor: true },
     bg: { mode: 'l3' },
   });
   assert.equal(migrated.main.ma.enabled, true);
   assert.deepEqual(migrated.tools.paneRatios.d, [0.5, 0.25, 0.25]);
   assert.deepEqual(migrated.tools.paneRatios.w, [0.5, 0.25, 0.25]);
   assert.deepEqual(migrated.tools.paneRatios.t, []);
-  assert.equal(migrated.bg.on, true);
-  assert.deepEqual(migrated.bg.levels, { l2: false, l3: true, stock: false });
+  assert.equal(migrated.tools.tianyanFloor, true);
+  assert.equal('bg' in migrated, false);
 
   // Store actions + remote GET/PUT merge
   const storage = makeStorage();
-  let remoteDoc = { keepOtherKey: 42, kline_lc: { ts: 100, bg: { on: true, levels: { l2: true, l3: false, stock: false } } }, annotations: { labels: { '600519.SH': [{ text: '龙头', color: 'c', shape: 'fill' }] } } };
+  let remoteDoc = { keepOtherKey: 42, kline_lc: { ts: 100, tools: { tianyanFloor: true } }, annotations: { labels: { '600519.SH': [{ text: '龙头', color: 'c', shape: 'fill' }] } } };
   const calls = [];
   const mockFetch = async (url, init) => {
     calls.push({ url, method: (init && init.method) || 'GET' });
@@ -315,7 +315,7 @@ test('store: classifiers, .TI guards, list navigation, dual templates & remote s
   assert.equal(store.navList(1), false); // boundary clamp
 
   await store.loadRemoteSettings();
-  assert.equal(store.get().settings.bg.on, true);
+  assert.equal(store.get().settings.tools.tianyanFloor, true);
   assert.ok(JSON.parse(storage.dump()[LS_KEYS.labels])['600519.SH'].length === 1);
 
   store.switchTpl(1);

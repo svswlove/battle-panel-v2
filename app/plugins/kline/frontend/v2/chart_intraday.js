@@ -7,8 +7,8 @@ import { readPalette, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_cache.js?v=0.9.72';
 import { resolveColor } from './primitives.js?v=0.9.72';
 import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.72';
-import { hitTestPlacedLines, paintHelperLines } from './overlay_lines.js?v=0.9.72';
-import { clampZoomView, clipPlotRect, computeZoomedBounds, computeZoomedTimeTicks, drawCallAuction, drawEmptyState, drawIntradayTrades, drawSubBands, drawVolDiffBackdrop, drawZoomBadge, isZoomedView, panIntradayView, resolveIntradayTapePayload, stepWheelState, syncMultiTapeWithLive } from './intraday_zoom.js?v=0.9.72';
+import { hitTestPlacedLines, paintHelperLines, paintIntradayTradeMarkers } from './overlay_lines.js?v=0.9.72';
+import { clampZoomView, clipPlotRect, computeZoomedBounds, computeZoomedTimeTicks, drawCallAuction, drawEmptyState, drawSubBands, drawVolDiffBackdrop, drawZoomBadge, isZoomedView, panIntradayView, resolveIntradayTapePayload, stepWheelState, syncMultiTapeWithLive } from './intraday_zoom.js?v=0.9.72';
 
 const MIN_HALF_PCT = 0.5;
 const finite = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -233,6 +233,12 @@ export function paintIntradayCanvas(canvas, payload, opts) {
     ctx.restore();
   }
 
+  // 3.5 右侧筹码底层（位于分时折线、均价线与右侧涨幅标尺文字之下）
+  if (o.showChips && o.chips && !compact) {
+    const at = (o.crosshair && o.crosshair.slotIdx != null) ? o.crosshair.slotIdx : series.lastIdx;
+    drawIntradayChipsOverlay(ctx, layout, o.chips, at >= 0 ? series.close[at] : null, o.crosshair ? o.crosshair.slotIdx : null, pal);
+  }
+
   // 4. 辅助线 + 叠加对比线 + 5. 均价线（多日跨日边界自动断笔重起）+ 6. 红绿跨零双段分时折线与分钟圆点
   const placed = paintHelperLines(ctx, { lines: o.extraLines, preview: o.previewLine, hoverId: o.hoverLineId, lastPrice: series.lastIdx >= 0 ? series.close[series.lastIdx] : series.preClose, hideCostPill: !!o.hideCostPill, palette: pal, doc: o.doc, hr: 1, vr: 1, xLeft: mr.x, xRight: mr.x + mr.w, yMin: pr.y, yMax: pr.y + pr.h, priceToY: layout.priceToY });
   const i0 = isZoomed ? Math.max(0, layout.viewStart - 1) : 0, i1 = isZoomed ? Math.min(layout.totalSlots - 1, layout.viewEnd + 1) : (layout.totalSlots - 1);
@@ -273,14 +279,10 @@ export function paintIntradayCanvas(canvas, payload, opts) {
     if (hint) withCanvasAlpha(ctx, 0.72, () => { ctx.fillStyle = pal.dim; ctx.font = compact ? '10px sans-serif' : '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(hint, mr.x + mr.w * 0.5, midY - 14); });
   }
 
-  // 7. 左侧集合竞价条 + 8. 副图 + 9. 右侧筹码 + 10. 买卖点 + 11. 纵横轴、十字线与右上角状态胶囊
+  // 7. 左侧集合竞价条 + 8. 副图 + 9. 买卖点 + 10. 纵横轴、十字线与右上角状态胶囊
   if (layout.showAuction) drawCallAuction(ctx, layout, series.auction, bounds.preClose, pal);
   drawSubBands(ctx, layout, series, pal, o.crosshair && o.crosshair.slotIdx != null ? o.crosshair.slotIdx : series.lastIdx);
-  if (o.showChips && o.chips && !compact) {
-    const at = (o.crosshair && o.crosshair.slotIdx != null) ? o.crosshair.slotIdx : series.lastIdx;
-    drawIntradayChipsOverlay(ctx, layout, o.chips, at >= 0 ? series.close[at] : null, o.crosshair ? o.crosshair.slotIdx : null, pal);
-  }
-  drawIntradayTrades(ctx, layout, series, o.trades, pal);
+  paintIntradayTradeMarkers(ctx, layout, series, o.trades, pal);
   ctx.save(); ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
   (compact ? [0, 2, 4] : [0, 1, 2, 3, 4]).forEach((step) => {
     const frac = step / 4, y = pr.y + pr.h * frac, px = bounds.hi - frac * (bounds.hi - bounds.lo);

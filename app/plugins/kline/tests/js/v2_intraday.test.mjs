@@ -22,9 +22,9 @@ import { createCandleChart } from '../../frontend/v2/chart_candle.js?v=0.9.72';
 import { createIndPanel } from '../../frontend/v2/ind_panel.js?v=0.9.72';
 import { describeIntradayEmpty } from '../../frontend/v2/host_chrome.js?v=0.9.72';
 import { createKlineStore } from '../../frontend/v2/store.js?v=0.9.72';
-import { buildCandleHudIndicators, buildSubLegendRows, calcBullBearMetrics, createTugWidget, reconcileAmvMa, reconcileYellowWhite } from '../../frontend/v2/sub_legend.js?v=0.9.72';
+import { buildCandleHudIndicators, buildSubLegendRows, reconcileAmvMa, reconcileYellowWhite } from '../../frontend/v2/sub_legend.js?v=0.9.72';
 import {
-  createAmountBarsPrimitive, createAmvGradientPrimitive, createBgBandsPrimitive,
+  createAmountBarsPrimitive, createAmvGradientPrimitive,
   createBollCraftPrimitive, createBrickCraftPrimitive, createChanlunPrimitive, createDailyChipsCanvas,
   createDongnengPrimitive, createKdjCraftPrimitive, createMacdHistPrimitive,
   createSmoothLinesPrimitive, createStyledCandlesPrimitive, createSupertrendPrimitive,
@@ -270,6 +270,10 @@ test('paintIntradayCanvas: full chart Z-order, volDiff backdrop, auction, VWAP g
   assert.ok(idxPreview > idxMidline, 'preview/extra dashed line must paint above 0% midline');
   assert.ok(idxAvg > idxPreview, 'VWAP avg must paint above dashed extra lines');
   assert.ok(idxPriceUp > idxAvg, 'solid red/green price line must paint above VWAP avg');
+  const idxChipsPill = cv.ops.findIndex((o) => o.op === 'fillText' && typeof o.text === 'string' && o.text.includes('峰 '));
+  const idxPctAxis = cv.ops.findIndex((o) => o.op === 'fillText' && typeof o.text === 'string' && o.text.endsWith('%') && !o.text.includes('获利'));
+  assert.ok(idxChipsPill > idxMidline && idxChipsPill < idxPriceUp, 'intraday chips must paint beneath price curve');
+  assert.ok(idxPctAxis > idxChipsPill, 'right % axis ruler text must paint above intraday chips');
 
   const texts = cv.ops.filter((o) => o.op === 'fillText').map((o) => o.text);
   assert.ok(texts.includes('+放量') && texts.includes('-缩量'), 'expected volDiff watermarks');
@@ -462,7 +466,6 @@ test('primitives & chart hosts: Node-safe imports and bitmap smoke rendering', (
     createAmvGradientPrimitive({ palette: pal, times: [1000, 1001], amv: [50, 60], ma10: [45, 55], white: [40, 50], pct: [30, 75] }),
     createMacdHistPrimitive({ palette: pal, times: [1000, 1001], hist: [-1.2, 2.4], dif: [-0.3, 0.5] }),
     createChanlunPrimitive({ palette: pal, times: [1000, 1001], boxes: [{ s: 0, e: 1, zg: 12, zd: 10, kind: 'seg' }], pens: [{ startIdx: 0, startPrice: 9, endIdx: 1, endPrice: 13, confirmed: true }] }),
-    createBgBandsPrimitive({ palette: pal, bars, yellow: [10, 10.5], white: [11, 12], thrust: [0.6, 0.8], climaxes: [0, 1] }),
     createDongnengPrimitive({ palette: pal, bars, sig: [false, true] }),
   ];
   prims.forEach((pr) => {
@@ -471,9 +474,12 @@ test('primitives & chart hosts: Node-safe imports and bitmap smoke rendering', (
   });
   const drawn = drawDailyChips(cv, { priceBins: [10, 11, 12], chipPct: [0.2, 0.5, 0.3], close: 11, avgCost: 10.8, winner: 0.7 }, 11, (p) => 180 - p * 2, pal);
   assert.equal(drawn, true);
-  assert.equal(cv.style.right, '64px', 'daily chips must clear LC right price scale by >= 64px');
+  assert.equal(cv.style.right, '0px', 'daily chips must anchor flush right behind LC right price scale');
+  assert.equal(cv.style.zIndex, '0', 'daily chips must sit beneath LC K-lines and right price scale');
+  const wDefault = parseFloat(cv.style.width);
   drawDailyChips(cv, { priceBins: [10, 11, 12], chipPct: [0.2, 0.5, 0.3], close: 11, avgCost: 10.8, winner: 0.7 }, 11, (p) => 180 - p * 2, pal, { priceScaleW: 74, paneH: 180 });
-  assert.equal(cv.style.right, '76px', 'daily chips must adapt when LC right price scale exceeds 64px');
+  assert.equal(cv.style.right, '0px', 'daily chips remain flush right behind adaptive LC right price scale');
+  assert.ok(parseFloat(cv.style.width) > wDefault, 'daily chips width must expand with wider right price scale');
   assert.equal(cv.stackDepth(), 0);
   assert.equal(cv.finalAlpha(), 1);
 });
@@ -624,7 +630,6 @@ test('createCandleChart: persistent LC v5 singleton updates strictly in-place on
     for (let i = 9; i < 480; i += 1) assert.ok(Number.isFinite(recAmv[i]), `amvMa[${i}] must be finite after stitch`);
 
     // Extra API smoke
-    host.setBg({ l2: { items: { '20250301': '多' } } });
     host.setTrades([{ date: '20250305', side: 'BUY', mode: 'paper' }]);
     host.setXdxr([{ date: '20250306', fenhong: 10 }]);
     host.setExtraLines([{ price: 22.5, label: '成本' }, { kind: 'alert', dp_id: 'a1', price: 25 }]);
@@ -905,219 +910,11 @@ test('intraday KDJ(9,3,3) canvas rendering & sub-pane double-click solo zoom', (
   assert.equal(listeners.get('dblclick')?.size || 0, 0, 'destroy must remove dblclick listener');
 });
 
-test('calcBullBearMetrics: thrust, climax anchors, 4-dim tug & no-MF graceful reweight', () => {
-  assert.deepEqual(calcBullBearMetrics([], [], []), { thrust: [], climaxes: [], tug: [] });
-
-  // Construct bars: calm base -> bullish climax -> bearish climax
-  const bars = [
-    { open: 10.0, high: 10.2, low: 9.8, close: 10.0, amount: 1e8, mfMain: 100 },
-    { open: 10.0, high: 10.3, low: 9.9, close: 10.1, amount: 1e8, mfMain: 200 },
-    { open: 10.1, high: 10.4, low: 10.0, close: 10.2, amount: 1e8, mfMain: 300 },
-    // Bull climax: high volume (>= 1.25x avg), strong close (CLV > 0.52), positive mfMain, c >= o
-    { open: 10.2, high: 11.0, low: 10.1, close: 10.95, amount: 3.2e8, mfMain: 4200 },
-    // Neutral low-volume bar
-    { open: 10.9, high: 11.1, low: 10.8, close: 10.95, amount: 0.6e8, mfMain: 50 },
-    // Bear climax: high volume, long upper wick & weak close (CLV < -0.45), negative mfMain
-    { open: 10.95, high: 11.6, low: 10.1, close: 10.15, amount: 3.4e8, mfMain: -4800 },
-  ];
-  const yellow = [9.8, 9.9, 10.0, 10.1, 10.2, 10.6];
-  const white = [10.0, 10.1, 10.2, 10.6, 10.7, 10.3];
-
-  const m = calcBullBearMetrics(bars, yellow, white);
-  assert.equal(m.thrust.length, bars.length);
-  assert.equal(m.climaxes.length, bars.length);
-  assert.equal(m.tug.length, bars.length);
-  for (let i = 0; i < bars.length; i += 1) {
-    assert.ok(m.thrust[i] >= -1 && m.thrust[i] <= 1, `thrust[${i}] out of range`);
-    const t = m.tug[i];
-    assert.equal(t.bull + t.bear, 100, `tug[${i}] bull+bear must equal 100`);
-    assert.ok(t.bull >= 6 && t.bull <= 94, `tug[${i}].bull clamped [6,94]`);
-    assert.equal(t.hasMf, true);
-    assert.ok(Number.isFinite(t.dCandle) && Number.isFinite(t.dMf) && Number.isFinite(t.dChip) && Number.isFinite(t.dTrend));
-  }
-  assert.equal(m.climaxes[3], 1, 'high-vol bullish breakout must emit +1 climax');
-  assert.equal(m.climaxes[4], 0, 'low-vol bar must not emit climax');
-  assert.equal(m.climaxes[5], -1, 'high-vol rejection bar must emit -1 climax');
-  assert.ok(m.thrust[3] > 0.3, 'bullish climax bar should have positive thrust');
-  assert.ok(m.tug[3].bull > m.tug[5].bull, 'bullish bar must score higher tug.bull than bearish bar');
-
-  // Graceful reweight when mfMain is absent & yellow/white are null
-  const noMfBars = bars.map(({ mfMain: _drop, ...rest }) => rest);
-  const mNoMf = calcBullBearMetrics(noMfBars, null, null);
-  assert.equal(mNoMf.tug.length, bars.length);
-  for (const t of mNoMf.tug) {
-    assert.equal(t.hasMf, false);
-    assert.equal(t.dMf, null);
-    assert.equal(t.bull + t.bear, 100);
-    assert.ok(Number.isFinite(t.dCandle) && Number.isFinite(t.dChip) && Number.isFinite(t.dTrend));
-  }
-  assert.equal(mNoMf.climaxes[3], 1, 'no-MF bull climax still detected via price/vol');
-  assert.equal(mNoMf.climaxes[5], -1, 'no-MF bear climax still detected via price/vol');
-});
-
-test('createBgBandsPrimitive: whisper-soft breathing cloud polygons + climax anchors (zero ribbon rects)', () => {
-  const palDark = makePalette('dark');
-  const palLight = makePalette('light');
-  const bars = [
-    { time: 1000, low: 9.5, high: 10.5 },
-    { time: 1001, low: 10.0, high: 11.2 },
-    { time: 1002, low: 10.4, high: 11.6 },
-    { time: 1003, low: 9.2, high: 10.8 },
-  ];
-  const yellow = [10.0, 10.1, 10.6, 10.7];
-  const white = [10.4, 10.8, 10.2, 9.8]; // seg 0 bull (w>=y), seg 1 bull (21.0>=20.7), seg 2 bear (20.0<21.3)
-  const thrust = [0.8, 0.9, -0.5, -0.9];
-  const climaxes = [0, 1, 0, -1];
-  const mockChart = { timeScale: () => ({ logicalToCoordinate: (i) => 30 + i * 24 }), panes: () => [{ getHeight: () => 220 }] };
-  const mockSeries = { priceToCoordinate: (p) => 200 - p * 10 };
-
-  const runDraw = (opts) => {
-    const cv = makeMockCanvas(400, 220);
-    const prim = createBgBandsPrimitive(Object.assign({ palette: palDark, bars, yellow, white, thrust, climaxes }, opts));
-    assert.equal(prim.paneViews()[0].zOrder(), 'bottom', 'breathing cloud must paint strictly behind candles');
-    prim.attached({ chart: mockChart, series: mockSeries, requestUpdate: () => {} });
-    prim.paneViews()[0].renderer().draw({
-      useBitmapCoordinateSpace(fn) {
-        fn({ context: cv.getContext('2d'), horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: { width: 400, height: 220 } });
-      },
-    });
-    assert.equal(cv.stackDepth(), 0, 'save/restore must be balanced');
-    assert.equal(cv.finalAlpha(), 1, 'globalAlpha must restore to 1');
-    return cv;
-  };
-
-  // 1) Anchors only (breathing cloud retired to avoid colliding with glass silk ribbon): ZERO fillRects, 2 climax dots (outer halo + core = 4 arcs)
-  const cv = runDraw({ enabled: true, showAnchors: true });
-  assert.equal(cv.ops.filter((o) => o.op === 'fillRect').length, 0, 'must NEVER emit old bottom ribbon fillRects');
-  const arcs = cv.ops.filter((o) => o.op === 'arc');
-  assert.equal(arcs.length, 4, 'expected 2 climax dots x (halo + core)');
-  assert.ok(arcs[0].y > mockSeries.priceToCoordinate(bars[1].low), 'bull climax dot sits below bar low');
-  assert.ok(arcs[2].y < mockSeries.priceToCoordinate(bars[3].high), 'bear climax dot sits above bar high');
-  const fills = cv.ops.filter((o) => o.op === 'fill');
-  assert.equal(fills.length, 4);
-  assert.equal(fills[1].style, palDark.up);
-  assert.equal(fills[3].style, palDark.down);
-  assert.ok(Math.abs(fills[1].alpha - 0.94) < 1e-6);
-
-  // Anchors off / disabled -> 0 ops
-  assert.equal(runDraw({ palette: palLight, enabled: true, showAnchors: false }).ops.length, 0);
-  assert.equal(runDraw({ enabled: false }).ops.length, 0);
-});
-
-test('createTugWidget: Node-safe no-op, DOM render, drag persistence, flip-up & resetPos', () => {
-  // 1) Node-safe no-op when container is null
-  const noop = createTugWidget(null);
-  assert.equal(noop.el, null);
-  noop.update({ bull: 60, bear: 40 }, true);
-  noop.resetPos();
-  noop.reposition();
-  noop.destroy();
-
-  // 2) Mock DOM + storage for drag, persistence, flip-up, and reset
-  const storeMap = new Map();
-  const storage = {
-    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
-    setItem: (k, v) => { storeMap.set(k, String(v)); },
-    removeItem: (k) => { storeMap.delete(k); },
-  };
-  const makeMockEl = () => {
-    const cls = new Set();
-    const evs = new Map();
-    let htmlSets = 0;
-    let htmlVal = '';
-    return {
-      className: '', hidden: false, dataset: {}, style: {}, offsetWidth: 152, offsetHeight: 34, parentNode: null,
-      get innerHTML() { return htmlVal; },
-      set innerHTML(v) { htmlSets += 1; htmlVal = v; },
-      get htmlSets() { return htmlSets; },
-      setAttribute(k, v) { if (k === 'data-el') this.dataset.el = v; },
-      classList: {
-        toggle(c, on) { if (on) cls.add(c); else cls.delete(c); },
-        contains(c) { return cls.has(c); },
-      },
-      addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, new Set()); evs.get(ev).add(fn); },
-      removeEventListener(ev, fn) { evs.get(ev)?.delete(fn); },
-      fire(ev, e) { (evs.get(ev) || []).forEach((fn) => fn(e)); },
-      listenerCount(ev) { return evs.get(ev)?.size || 0; },
-      setPointerCapture() {}, releasePointerCapture() {},
-    };
-  };
-  const docEvs = new Map();
-  const fakeDoc = {
-    createElement: () => makeMockEl(),
-    addEventListener(ev, fn) { if (!docEvs.has(ev)) docEvs.set(ev, new Set()); docEvs.get(ev).add(fn); },
-    removeEventListener(ev, fn) { docEvs.get(ev)?.delete(fn); },
-  };
-  const container = {
-    clientWidth: 800, clientHeight: 400, ownerDocument: fakeDoc,
-    appendChild(el) { el.parentNode = container; },
-    removeChild(el) { el.parentNode = null; },
-  };
-
-  const w = createTugWidget(container, { storage });
-  assert.equal(w.el.className, 'klv2-tug-widget');
-  assert.equal(w.el.dataset.el, 'tugWidget');
-  assert.equal(w.el.hidden, true);
-
-  // Update renders compact pill + 4-dim breakdown, dedupes identical snapshots
-  const snap = { bull: 74, bear: 26, dCandle: 72, dMf: 84, hasMf: true, dChip: 81, dTrend: 66 };
-  w.update(snap, true);
-  assert.equal(w.el.hidden, false);
-  assert.ok(w.el.innerHTML.includes('多 <b>74</b>') && w.el.innerHTML.includes('<b>26</b> 空'));
-  assert.ok(w.el.innerHTML.includes('width:74%') && w.el.innerHTML.includes('width:26%'));
-  assert.ok(w.el.innerHTML.includes('承接') && w.el.innerHTML.includes('主力') && w.el.innerHTML.includes('81%'));
-  const setsAfter1 = w.el.htmlSets;
-  w.update(Object.assign({}, snap), true);
-  assert.equal(w.el.htmlSets, setsAfter1, 'identical tug snapshot must not thrash DOM');
-  // Without MF shows em-dash
-  w.update({ bull: 52, bear: 48, dCandle: 55, dMf: null, hasMf: false, dChip: 50, dTrend: 51 }, true);
-  assert.ok(w.el.innerHTML.includes('主力 <b>—</b>'));
-
-  // Default placement sits near top-right clear of price scale & daily chips label (cw - pw - 78 = 570, top = 44)
-  assert.equal(w.el.style.left, '570px');
-  assert.equal(w.el.style.top, '44px');
-  assert.equal(w.el.classList.contains('is-flip-up'), false);
-
-  // Simulate pointer drag down to bottom-left (triggers .is-drag, .is-flip-up & persists rx/ry)
-  let stopped = false;
-  w.el.fire('pointerdown', { button: 0, pointerId: 1, clientX: 600, clientY: 40, preventDefault() {}, stopPropagation() { stopped = true; } });
-  assert.equal(stopped, true, 'pointerdown must stopPropagation so chart does not pan');
-  assert.equal(w.el.classList.contains('is-drag'), true);
-  w.el.fire('pointermove', { pointerId: 1, clientX: 80, clientY: 320, preventDefault() {}, stopPropagation() {} });
-  assert.equal(w.el.classList.contains('is-flip-up'), true, 'near bottom edge must set .is-flip-up');
-  w.el.fire('pointerup', { pointerId: 1, stopPropagation() {} });
-  assert.equal(w.el.classList.contains('is-drag'), false);
-  const saved = JSON.parse(storage.getItem('v2.kline.tugPos'));
-  assert.ok(saved && saved.rx >= 0 && saved.rx < 0.2 && saved.ry > 0.65, 'persisted relative rx/ry position');
-
-  // New instance restores persisted position
-  const w2 = createTugWidget(container, { storage });
-  w2.update(snap, true);
-  assert.equal(w2.el.style.left, w.el.style.left);
-  assert.equal(w2.el.style.top, w.el.style.top);
-  assert.equal(w2.el.classList.contains('is-flip-up'), true);
-  w2.destroy();
-
-  // resetPos clears storage and snaps back to default position
-  w.resetPos();
-  assert.equal(storage.getItem('v2.kline.tugPos'), null);
-  assert.equal(w.el.style.left, '570px');
-  assert.equal(w.el.style.top, '44px');
-  assert.equal(w.el.classList.contains('is-flip-up'), false);
-
-  // Hide + destroy cleanup
-  w.update(null, false);
-  assert.equal(w.el.hidden, true);
-  w.destroy();
-  assert.equal(w.el.parentNode, null);
-  assert.equal(w.el.listenerCount('pointerdown'), 0);
-});
-
-test('canvasBg backdrop presets, store defaults & ind_panel 1+3 combo controls', () => {
+test('canvasBg backdrop presets, store defaults & ind_panel layers controls (bull-bear/tug retired)', () => {
   // 1) Store defaults & canvasBg sanitization
   const st = createKlineStore({ storage: { getItem: () => null, setItem: () => {} } });
   assert.equal(st.get().settings.tools.canvasBg, 'horz');
-  assert.deepEqual(st.get().settings.bg, { on: false, anchors: true, tug: true, levels: { l2: true, l3: false, stock: false } });
+  assert.equal('bg' in st.get().settings, false, 'retired settings.bg must not exist');
   st.applySettings({ tools: { canvasBg: 'invalid_val' } });
   assert.equal(st.get().settings.tools.canvasBg, 'horz');
 
@@ -1170,16 +967,13 @@ test('canvasBg backdrop presets, store defaults & ind_panel 1+3 combo controls',
     assert.equal(lastGrid.vertLines.visible, true);
     assert.equal(lastGrid.horzLines.visible, true);
 
-    assert.equal(typeof host.resetTugPos, 'function');
-    host.resetTugPos();
-    host.setBg(null);
     host.destroy();
   } finally {
     if (prevWin === undefined) delete globalThis.window;
     else globalThis.window = prevWin;
   }
 
-  // 3) ind_panel layers popover renders Bull-Bear 1+3 Combo & Canvas Backdrop controls + handlers
+  // 3) ind_panel layers popover renders Tianyan floor & Canvas Backdrop controls, zero bull-bear/tug leftovers
   const prevDoc = globalThis.document;
   const pop = {
     id: 'klv2-popover', className: 'klv2-pop', hidden: true, dataset: {}, style: {}, innerHTML: '',
@@ -1190,118 +984,34 @@ test('canvasBg backdrop presets, store defaults & ind_panel 1+3 combo controls',
     createElement: () => pop, body: { appendChild() {} }, addEventListener() {}, removeEventListener() {},
   };
   try {
-    let resetCalls = 0;
-    const panel = createIndPanel(st, null, { onResetTugPos: () => { resetCalls += 1; } });
+    const panel = createIndPanel(st, null);
     panel.openLayers(null);
-    assert.ok(pop.innerHTML.includes('多空博弈（锚点 + 拔河）'));
-    assert.ok(pop.innerHTML.includes('开启多空博弈'));
-    assert.equal(pop.innerHTML.includes('呼吸云（黄白线间）'), false, 'redundant breathing cloud control must be removed');
-    assert.ok(pop.innerHTML.includes('强博弈锚点'));
-    assert.ok(pop.innerHTML.includes('拔河微条（可拖动）'));
-    assert.ok(pop.innerHTML.includes('重置拔河位置'));
+    assert.equal(pop.innerHTML.includes('多空博弈'), false, 'bull-bear section must be removed');
+    assert.equal(pop.innerHTML.includes('拔河'), false, 'tug controls must be removed');
+    assert.ok(pop.innerHTML.includes('天眼底图（主图底部）'));
     assert.ok(pop.innerHTML.includes('画布背景') && pop.innerHTML.includes('点阵'));
-    assert.equal(pop.innerHTML.includes('多空共振灯带'), false, 'old ribbon copy must be removed');
 
-    // Clicking canvasBg preset & tug_reset button
     pop.onclick({ stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'cbg', v: 'dots' } }) } });
     assert.equal(st.get().settings.tools.canvasBg, 'dots');
-    pop.onclick({ stopPropagation() {}, target: { closest: () => ({ dataset: { act: 'tug_reset' } }) } });
-    assert.equal(resetCalls, 1);
 
-    // Toggling bg_on and bg_part updates bg & hasActiveLayers
     assert.equal(panel.hasActiveLayers(), false);
-    pop.onchange({ target: { dataset: { act: 'bg_on' }, checked: true } });
-    assert.equal(st.get().settings.bg.on, true);
+    pop.onchange({ target: { dataset: { act: 'tool', tk: 'tianyanFloor' }, checked: true } });
+    assert.equal(st.get().settings.tools.tianyanFloor, true);
     assert.equal(panel.hasActiveLayers(), true);
-    pop.onchange({ target: { dataset: { act: 'bg_part', part: 'anchors' }, checked: false } });
-    assert.equal(st.get().settings.bg.on, true);
-    pop.onchange({ target: { dataset: { act: 'bg_part', part: 'tug' }, checked: false } });
-    assert.equal(st.get().settings.bg.on, false, 'unchecking both parts auto-disables bg.on');
     panel.destroy();
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
   }
 
-  // 4) Guard against old rejected Regime Ribbon / .klv2-regime-pill leftovers & tug stacking context
+  // 4) Guard against retired Regime Ribbon & bull-bear/tug leftovers
   for (const f of ['sub_legend.js', 'primitives.js', 'chart_candle.js', 'ind_panel.js', 'host_chrome.js', 'host.js', 'styles.js']) {
     const src = fs.readFileSync(path.join(V2_DIR, f), 'utf8');
     assert.equal(src.includes('klv2-regime-pill'), false, `${f} must not retain rejected .klv2-regime-pill`);
     assert.equal(src.includes('buildRegimeReadout'), false, `${f} must not retain rejected buildRegimeReadout`);
+    assert.equal(src.includes('klv2-tug-widget'), false, `${f} must not retain retired .klv2-tug-widget`);
+    assert.equal(src.includes('klv2-climax-tip'), false, `${f} must not retain retired .klv2-climax-tip`);
   }
-  const cssSrc = fs.readFileSync(path.join(V2_DIR, 'styles.js'), 'utf8');
-  assert.ok(cssSrc.includes('#klv2CandlePane{isolation:isolate;'), '#klv2CandlePane must isolate LC z-index:50 separators');
-  assert.ok(cssSrc.includes('.klv2-tug-widget{position:absolute;z-index:60;'), '.klv2-tug-widget must sit above LC pane separators');
-  assert.ok(cssSrc.includes('.klv2-climax-tip{position:absolute;z-index:62;'), '.klv2-climax-tip must float above tug & separators');
-});
-
-test('climaxReasons & createTugWidget.setTip: pure objective facts, zero subjective narrative & tooltip clamping', () => {
-  const base = Array.from({ length: 12 }, (_, i) => ({ open: 20, high: 20.4, low: 19.8, close: 20.1, amount: 2e8, mfMain: 100 }));
-  // Bar 12: high-vol long lower wick with positive MF -> 量 + 主力 + 下影 %
-  base.push({ open: 20.0, high: 20.3, low: 18.8, close: 20.15, amount: 6e8, mfMain: 4500 });
-  // Bar 13: high-vol high close without long lower wick -> 量 + 主力 + 收位 %
-  base.push({ open: 20.2, high: 21.6, low: 20.15, close: 21.55, amount: 7e8, mfMain: 8000 });
-  // Bar 14: high-vol long upper wick with negative MF -> 量 + 主力 + 上影 %
-  base.push({ open: 21.4, high: 22.8, low: 21.2, close: 21.5, amount: 6.5e8, mfMain: -5200 });
-  // Bar 15: high-vol low close with negative MF -> 量 + 主力 + 收位 %
-  base.push({ open: 21.4, high: 21.45, low: 19.9, close: 19.95, amount: 6.5e8, mfMain: -6800 });
-
-  const y = base.map(() => 20.0), w = base.map(() => 20.2);
-  const res = calcBullBearMetrics(base, y, w);
-  assert.equal(res.climaxReasons[0], null, 'normal bar has null climaxReason');
-  assert.equal(res.tug[0].climax, null);
-  assert.equal(res.climaxReasons[12].dir, 1);
-  assert.match(res.climaxReasons[12].label, /^量 \d+\.\dx$/);
-  assert.ok(res.climaxReasons[12].meta.includes('主力 +') && res.climaxReasons[12].meta.includes('下影 '), res.climaxReasons[12].meta);
-  assert.match(res.climaxReasons[13].label, /^量 \d+\.\dx$/);
-  assert.ok(res.climaxReasons[13].meta.includes('主力 +') && res.climaxReasons[13].meta.includes('收位 '), res.climaxReasons[13].meta);
-  assert.equal(res.climaxReasons[14].dir, -1);
-  assert.ok(res.climaxReasons[14].meta.includes('主力 -') && res.climaxReasons[14].meta.includes('上影 '), res.climaxReasons[14].meta);
-  assert.equal(res.climaxReasons[15].dir, -1);
-  assert.ok(res.climaxReasons[15].meta.includes('主力 -') && res.climaxReasons[15].meta.includes('收位 '), res.climaxReasons[15].meta);
-  assert.deepEqual(res.tug[13].climax, res.climaxReasons[13]);
-
-  // Zero subjective narrative words allowed
-  const bannedWords = ['反攻', '承接', '强攻', '派发', '砸盘', '压制', '抛压'];
-  for (const r of res.climaxReasons) {
-    if (!r) continue;
-    for (const bw of bannedWords) {
-      assert.equal((r.label + ' ' + r.meta).includes(bw), false, `must not contain subjective word "${bw}"`);
-    }
-  }
-
-  // DOM tooltip & detail row check
-  const children = [];
-  const makeEl = () => {
-    const cls = new Set();
-    return {
-      className: '', dataset: {}, style: {}, hidden: false, innerHTML: '', offsetWidth: 160, offsetHeight: 26, parentNode: null,
-      setAttribute() {}, addEventListener() {}, removeEventListener() {},
-      classList: { toggle(k, on) { if (on) cls.add(k); else cls.delete(k); }, add(k) { cls.add(k); }, remove(k) { cls.delete(k); }, contains(k) { return cls.has(k); } },
-    };
-  };
-  const container = {
-    clientWidth: 800, clientHeight: 420,
-    ownerDocument: { createElement: makeEl, addEventListener() {}, removeEventListener() {} },
-    appendChild(n) { n.parentNode = container; children.push(n); },
-    removeChild(n) { n.parentNode = null; const i = children.indexOf(n); if (i >= 0) children.splice(i, 1); },
-  };
-  const tw = createTugWidget(container);
-  assert.equal(children.length, 2, 'appends tugWidget and climaxTip');
-  const tipEl = children[1];
-  assert.equal(tipEl.hidden, true);
-  tw.update(res.tug[13], true);
-  assert.ok(tw.el.innerHTML.includes('klv2-tug-climax') && tw.el.innerHTML.includes(res.climaxReasons[13].label) && tw.el.innerHTML.includes('收位 '));
-  tw.setTip({ x: 760, y: 200, dir: 1, label: '量 2.5x', meta: '主力 +0.80亿 · 收位 97%' });
-  assert.equal(tipEl.hidden, false);
-  assert.equal(tipEl.classList.contains('is-up'), true);
-  assert.ok(tipEl.innerHTML.includes('量 2.5x') && tipEl.innerHTML.includes('主力 +0.80亿 · 收位 97%'));
-  assert.ok(parseInt(tipEl.style.left, 10) <= 800 - 160 - 72, 'climax tip must clear right price scale');
-  assert.equal(tipEl.style.top, '210px');
-  tw.setTip(null);
-  assert.equal(tipEl.hidden, true);
-  tw.destroy();
-  assert.equal(children.length, 0);
 });
 
 test('chartStyle craft primitives: glass/vol candles, silk/slope MAs, KDJ single-needle backdrop & store/UI', () => {

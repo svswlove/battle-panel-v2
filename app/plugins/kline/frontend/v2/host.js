@@ -238,7 +238,7 @@ export function createKlineHost(store, dataCache, opts) {
 
   // 3. Sub-controllers
   const refreshOrderCtx = () => { if (customDrawerCfg) { syncExtraLines(); return Promise.resolve(); } const s = stNow(); if ((s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'order') return drawers?.order?.refresh?.(true); return typeof fetch === 'function' ? fetch('/api/order/list', { cache: 'no-store', headers: drawers?.order?.getOrderHeaders?.() || {} }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (!destroyed && j) { lastOrderCtx = { orders: j.orders || [], conditions: j.conditions || [], account: j.account || null }; syncExtraLines(); } }).catch(() => {}) : Promise.resolve(); }, onHelperDown = (pane, ev, hit) => (!hit || hit.locked ? false : (hit.kind === 'cost' ? (overlayDrag?.beginCostDragFromLine?.(pane, ev) || false) : (helperDrag?.beginLineDrag?.(pane, ev, hit) || false)));
-  indPanel = createIndPanel(store, dataCache, { onResetTugPos: () => { candleChart.resetTugPos?.(); chrome.showToast('已重置多空拔河微条位置', 'ok'); } });
+  indPanel = createIndPanel(store, dataCache);
   overlays = createOverlayController(store, dataCache, {
     onToast: (m, k) => chrome.showToast(m, k), onWatchChange: (on) => chrome.setWatchActive(on),
     onAlertsChange: (list) => { lastAlerts = Array.isArray(list) ? list : []; addons?.setAlerts?.(lastAlerts); syncExtraLines(); },
@@ -422,7 +422,7 @@ export function createKlineHost(store, dataCache, opts) {
     }
     if (st.viewMode === 'compare') {
       const src = st.list.length ? st.list : [{ code: st.code, name: st.name }], lk = src.map((x) => x.code).join(',');
-      if (!cmpMounted || o.force || lk !== lastCmpListKey) { cmpMounted = true; lastCmpListKey = lk; await compareView.mount(src, { focusCode: st.code, period: isIntradayPeriod(st.period) ? 'intraday' : st.period }); } else compareView.setFocusCode(st.code);
+      if (!cmpMounted || o.force || lk !== lastCmpListKey) { cmpMounted = true; lastCmpListKey = lk; await compareView.mount(src, { focusCode: st.code, period: isIntradayPeriod(st.period) ? 'intraday' : st.period }); } else { compareView.setFocusCode(st.code); if (o.soft) await compareView.refresh({ silent: true, softLive: !!o.softLive }); }
       return;
     }
     if (cmpMounted) { cmpMounted = false; lastCmpListKey = ''; compareView.unmount(); }

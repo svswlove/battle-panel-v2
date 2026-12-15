@@ -201,7 +201,50 @@ function visibleBounds(ts, n) {
     : [clamp(Math.floor(r.from) - 3, 0, n - 1), clamp(Math.ceil(r.to) + 3, 0, n - 1)];
 }
 
-/** 天眼副图高质感图元（紫线零轴双区柔光 / 红线暖色柔光 / 不可用居中提示，零裸色值）。 */
+const quadTo = (ctx, cx, cy, x, y) => { if (typeof ctx.quadraticCurveTo === 'function') ctx.quadraticCurveTo(cx, cy, x, y); else ctx.lineTo(x, y); };
+
+/** 严格在曲线下方绘制平滑贝塞尔纵向渐变遮罩（锚定至面板底边 bmH，永不向上悬垂）。 */
+function drawBelowAreaRuns(ctx, values, n, i0, i1, ts, series, hr, vr, bmH, fillCol, topAlpha) {
+  if (!n || i1 < i0 || !(topAlpha > 0.002)) return;
+  const runs = [];
+  let cur = [];
+  for (let i = i0; i <= i1 && i < n; i += 1) {
+    const v = values ? values[i] : null;
+    if (v == null || !Number.isFinite(v)) { if (cur.length >= 2) runs.push(cur); cur = []; continue; }
+    const x = ts.logicalToCoordinate(i);
+    const y = series.priceToCoordinate(v);
+    if (x == null || y == null) { if (cur.length >= 2) runs.push(cur); cur = []; continue; }
+    cur.push({ x: x * hr, y: y * vr });
+  }
+  if (cur.length >= 2) runs.push(cur);
+  for (let r = 0; r < runs.length; r += 1) {
+    const run = runs[r];
+    let yMin = bmH;
+    for (let k = 0; k < run.length; k += 1) if (run[k].y < yMin) yMin = run[k].y;
+    let fill = fillCol;
+    if (typeof ctx.createLinearGradient === 'function' && bmH > yMin + 1) {
+      const g = ctx.createLinearGradient(0, yMin, 0, bmH);
+      g.addColorStop(0, fillCol);
+      g.addColorStop(1, 'transparent');
+      fill = g;
+    }
+    withCanvasAlpha(ctx, topAlpha, () => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(run[0].x, run[0].y);
+      for (let k = 1; k < run.length - 1; k += 1) {
+        quadTo(ctx, run[k].x, run[k].y, (run[k].x + run[k + 1].x) * 0.5, (run[k].y + run[k + 1].y) * 0.5);
+      }
+      ctx.lineTo(run[run.length - 1].x, run[run.length - 1].y);
+      ctx.lineTo(run[run.length - 1].x, bmH);
+      ctx.lineTo(run[0].x, bmH);
+      ctx.closePath();
+      ctx.fill();
+    });
+  }
+}
+
+/** 天眼副图高质感图元（紫线/红线严格下方柔光渐变，无正负零轴切割，零裸色值）。 */
 export function createTianyanPrimitive(opts) {
   const S = Object.assign({
     chart: null, series: null, requestUpdate: null, palette: null, doc: null,
@@ -233,42 +276,13 @@ export function createTianyanPrimitive(opts) {
           }
           if (!n || i1 < i0) { ctx.restore(); return; }
           const fancy = S.style !== 'classic';
-          if (S.activeKind === 'l2') {
-            const y0Raw = S.series.priceToCoordinate(0);
-            const y0 = y0Raw != null ? Math.round(y0Raw * vr) + 0.5 : null;
-            if (y0 != null && y0 >= 0 && y0 <= bm.height) {
-              ctx.save();
-              ctx.setLineDash([Math.max(2, Math.round(3 * hr)), Math.max(2, Math.round(4 * hr))]);
-              withCanvasAlpha(ctx, 0.65, () => {
-                ctx.strokeStyle = pal.grid;
-                ctx.lineWidth = Math.max(1, Math.round(hr));
-                ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(bm.width, y0); ctx.stroke();
-              });
-              ctx.restore();
-            }
-            if (fancy && y0 != null) {
-              for (let i = i0; i < i1 && i < n - 1; i += 1) {
-                const v0 = vals[i]; const v1 = vals[i + 1];
-                if (v0 == null || v1 == null || !Number.isFinite(v0) || !Number.isFinite(v1)) continue;
-                const x0 = ts.logicalToCoordinate(i); const x1 = ts.logicalToCoordinate(i + 1);
-                const py0 = S.series.priceToCoordinate(v0); const py1 = S.series.priceToCoordinate(v1);
-                if (x0 == null || x1 == null || py0 == null || py1 == null) continue;
-                const pos = (v0 + v1) * 0.5 >= 0;
-                withCanvasAlpha(ctx, pos ? 0.11 : 0.06, () => {
-                  ctx.fillStyle = pos ? pal.pPurple : pal.down;
-                  ctx.beginPath();
-                  ctx.moveTo(x0 * hr, y0); ctx.lineTo(x0 * hr, py0 * vr);
-                  ctx.lineTo(x1 * hr, py1 * vr); ctx.lineTo(x1 * hr, y0);
-                  ctx.closePath(); ctx.fill();
-                });
-              }
-            }
-            if (fancy) {
-              drawSmoothLineRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, pal.purple, 0.94, 1.55, {
-                depth: true, minA: 0.56, maxW: 2.05, halo: true, orbR: 1.9, bmW: bm.width, isDark: pal.isDark,
-              });
-            }
+          if (S.activeKind === 'l2' && fancy) {
+            drawBelowAreaRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, bm.height, pal.pPurple, pal.isDark ? 0.17 : 0.13);
+            drawSmoothLineRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, pal.purple, 0.94, 1.55, {
+              depth: true, minA: 0.56, maxW: 2.05, halo: true, orbR: 1.9, bmW: bm.width, isDark: pal.isDark,
+            });
           } else if (S.activeKind === 'kline' && fancy) {
+            drawBelowAreaRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, bm.height, pal.up, pal.isDark ? 0.13 : 0.10);
             drawSmoothLineRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, pal.up, 0.92, 1.55, {
               depth: true, minA: 0.55, maxW: 2.0, halo: true, orbR: 1.9, bmW: bm.width, isDark: pal.isDark,
             });
@@ -331,3 +345,5 @@ export function createTianyanSubHandle({ LC, addSub, lineOpts, attachP, getPal: 
   };
   return { series: [sLine], prims, markersApi: null, update };
 }
+
+export { createTianyanFloorPrimitive } from './tianyan_floor.js?v=0.9.72';

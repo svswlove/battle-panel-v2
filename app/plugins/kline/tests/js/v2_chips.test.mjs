@@ -24,7 +24,7 @@ function makePalette() {
   return {
     mode: 'dark', isDark: true,
     up: 'crimson', down: 'seagreen', accent: 'royalblue', warn: 'gold',
-    purple: 'mediumpurple', fg: 'white', fgStrong: 'white', dim: 'gray',
+    purple: 'mediumpurple', signalMain: 'palevioletred', fg: 'white', fgStrong: 'white', dim: 'gray',
     card: 'slategray', lineSoft: 'dimgray', bg: 'black',
   };
 }
@@ -171,19 +171,44 @@ test('chips_render: drawDailyChips rich/legacy & drawIntradayChipsOverlay balanc
   const chips = calcDailyChips(bars);
   const ok = drawDailyChips(cv, chips, bars[59].close, (p) => 280 - (p - 9) * 25, pal, { paneH: 300, priceScaleW: 70 });
   assert.equal(ok, true);
-  assert.equal(cv.style.right, '72px');
+  assert.equal(cv.style.right, '0px', 'daily chips must anchor flush right behind price-scale text');
+  assert.equal(cv.style.zIndex, '0', 'daily chips must sit beneath LC K-lines and price-scale layer');
   assert.equal(cv.stackDepth(), 0);
   assert.equal(cv.finalAlpha(), 1);
-  const texts = cv.ops.filter((o) => o.op === 'fillText').map((o) => o.text);
+  const cvW = parseFloat(cv.style.width);
+  const textOps = cv.ops.filter((o) => o.op === 'fillText');
+  const texts = textOps.map((o) => o.text);
   assert.ok(texts.some((t) => t.includes('70%')), 'rich summary card must render 70% cost range');
   assert.ok(texts.some((t) => t.includes('峰')), 'rich summary card must render POC peak');
+  assert.ok(textOps.every((o) => o.x <= cvW - 72), 'stats card text must stay left of right price-scale ruler');
 
   // Legacy minimal chipsData compatibility
   const cv2 = makeMockCanvas(500, 200);
   assert.equal(drawDailyChips(cv2, { priceBins: [10, 11, 12], chipPct: [0.2, 0.5, 0.3], close: 11, avgCost: 10.8, winner: 0.7 }, 11, (p) => 180 - p * 10, pal), true);
-  assert.equal(cv2.style.right, '64px');
+  assert.equal(cv2.style.right, '0px');
+  assert.equal(cv2.style.zIndex, '0');
   assert.equal(cv2.stackDepth(), 0);
   assert.equal(createDailyChipsCanvas(null), null);
+
+  // createDailyChipsCanvas mounts at z-index:0 / right:0 and inserts before existing chart children
+  const prevDoc = globalThis.document;
+  const created = [];
+  globalThis.document = {
+    createElement(tag) { const el = { tag, className: '', style: { cssText: '' } }; created.push(el); return el; },
+  };
+  try {
+    const first = { tag: 'DIV', className: 'tv-lightweight-charts' };
+    const inserted = [];
+    const host = { firstChild: first, insertBefore(node, ref) { inserted.push([node, ref]); }, appendChild() { throw new Error('should insertBefore firstChild'); } };
+    const mounted = createDailyChipsCanvas(host);
+    assert.equal(inserted.length, 1);
+    assert.strictEqual(inserted[0][0], mounted);
+    assert.strictEqual(inserted[0][1], first);
+    assert.ok(mounted.style.cssText.includes('z-index:0') && mounted.style.cssText.includes('right:0'));
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
 
   // Intraday chips aggregation & overlay
   const agg = aggregateIntradayChips({
@@ -214,7 +239,7 @@ test('chips_render: Ghost Migration Ridge (glass) vs classic histogram fallback'
       createLinearGradient(x0, y0, x1, y1) { const stops = []; const g = { stops, addColorStop(t, c) { stops.push([t, c]); } }; ops.push({ op: 'grad', x0, x1, g }); return g; },
       fill() { ops.push({ op: 'fill', col: this.fillStyle, a: this.globalAlpha }); },
       stroke() { ops.push({ op: 'stroke', col: this.strokeStyle, a: this.globalAlpha }); },
-      fillRect(x, y, rw, rh) { ops.push({ op: 'fillRect', x, y, w: rw, h: rh }); },
+      fillRect(x, y, rw, rh) { ops.push({ op: 'fillRect', x, y, w: rw, h: rh, col: this.fillStyle, a: this.globalAlpha }); },
       strokeRect(x, y, rw, rh) { ops.push({ op: 'strokeRect', x, y, w: rw, h: rh }); },
       fillText(text, x, y) { ops.push({ op: 'fillText', text, x, y }); },
       measureText(s) { return { width: String(s || '').length * 6 }; },
@@ -239,6 +264,8 @@ test('chips_render: Ghost Migration Ridge (glass) vs classic histogram fallback'
   assert.equal(cvG.ops.filter((o) => o.op === 'strokeRect').length, 0, 'glass capsule must use rounded path (no strokeRect)');
   const gTexts = cvG.ops.filter((o) => o.op === 'fillText').map((o) => o.text);
   assert.ok(gTexts.some((t) => t.includes('↑+') || t.includes('↓')), 'glass capsule must display avgCost migration delta');
+  assert.ok(cvG.ops.some((o) => o.op === 'stroke' && o.col === pal.signalMain), 'profit contour must use soft signalMain distinct from candle up red');
+  assert.equal(cvG.ops.some((o) => o.op === 'stroke' && o.col === pal.up), false, 'profit contour must not reuse bullish candle up red');
 
   // Classic mode preserves original solid histogram + rectangular stats card
   const cvC = makeRichCanvas(640, 320);
@@ -247,6 +274,10 @@ test('chips_render: Ghost Migration Ridge (glass) vs classic histogram fallback'
   assert.equal(cvC.finalAlpha(), 1);
   assert.ok(cvC.ops.some((o) => o.op === 'fillRect'), 'classic mode preserves solid fillRect bars');
   assert.ok(cvC.ops.some((o) => o.op === 'strokeRect'), 'classic mode preserves rectangular stats card');
+  const classicProfitBars = cvC.ops.filter((o) => o.op === 'fillRect' && o.col === pal.signalMain);
+  assert.ok(classicProfitBars.length > 0, 'classic profit bars must use soft signalMain');
+  assert.ok(classicProfitBars.every((o) => o.a <= 0.65), 'classic profit bars must use softened translucent alpha');
+  assert.equal(cvC.ops.some((o) => o.op === 'fillRect' && o.col === pal.up), false, 'classic profit bars must not reuse bullish candle up red');
 });
 
 test('chips toggle moved out of ind_panel layers to floating top-right K-line FAB', () => {
@@ -272,6 +303,7 @@ test('chips toggle moved out of ind_panel layers to floating top-right K-line FA
   const cssSrc = fs.readFileSync(path.join(V2_DIR, 'styles.js'), 'utf8');
   assert.ok(chromeSrc.includes('class="klv2-chips-fab" data-act="toggle-chips"'), 'host_chrome must mount floating chips FAB inside #klv2CandlePane');
   assert.ok(cssSrc.includes('.klv2-chips-fab{position:absolute;top:6px;right:78px;z-index:61;'), 'floating chips FAB must float above chart layers at z-index:61');
+  assert.ok(cssSrc.includes('.klv2-candle-pane>.tv-lightweight-charts{position:relative;z-index:1}'), 'LC chart container must stack above z-index:0 daily chips');
 });
 
 test('store: independent tools.chips vs tools.intradayChips & legacy migration', () => {

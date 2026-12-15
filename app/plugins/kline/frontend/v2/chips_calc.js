@@ -1,7 +1,7 @@
 /**
  * K线 v2 筹码分布纯数学引擎（纯 ESM，零 DOM，零裸色值，Node 可直接单测）。
  * 覆盖：质量守恒 CYQ（指数换手衰减 + 自由流通倍率 + 前复权 VWAP 混合分布）、ETF 可视区间 VPVR、
- * 周线日频截面映射、多空博弈统一获利序列、分时逐笔筹码聚合与零重算快照缓存。
+ * 周线日频截面映射、前向获利比例序列、分时逐笔筹码聚合与零重算快照缓存。
  */
 
 const okNum = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -270,7 +270,7 @@ export function calcVisibleVpvr(bars, fromIdx, toIdx, opts) {
   });
 }
 
-/** 单次前向递推获利比例序列（0..100，供多空博弈 dChip 与筹码峰统一口径）。 */
+/** 单次前向递推获利比例序列（0..100，与筹码峰统一口径）。 */
 export function calcChipProfitSeries(bars, opts) {
   const arr = Array.isArray(bars) ? bars : [];
   const n = arr.length;

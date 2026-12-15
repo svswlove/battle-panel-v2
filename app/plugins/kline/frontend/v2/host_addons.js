@@ -238,7 +238,7 @@ export function bindSimClockRefresh(opts) {
   if (!win || typeof win.addEventListener !== 'function' || skip) return () => {};
   const runner = createLatestRunner(async (detail) => {
     const st = stNow();
-    if (isDestroyed() || !st.open || !st.code) return;
+    if (isDestroyed() || !st.open || !st.code || st.viewMode === 'compare') return;
     const sameDay = detail && detail.dateChanged === false && !detail.revealChanged;
     if (sameDay) dataCache.invalidateLive?.(st.code);
     else dataCache.invalidate?.(st.code);
@@ -251,7 +251,12 @@ export function bindSimClockRefresh(opts) {
   });
   const onSimClock = (ev) => {
     chrome.syncAll();
-    if (!isDestroyed() && stNow().open) runner.trigger(ev?.detail || null);
+    const st = stNow();
+    if (!isDestroyed() && st.open && st.viewMode !== 'compare') {
+      const detail = ev?.detail || null;
+      const p = runner.trigger(detail);
+      detail?._track?.(p);
+    }
   };
   win.addEventListener('panel:sim-clock-change', onSimClock);
   return () => { runner.cancel(); win.removeEventListener('panel:sim-clock-change', onSimClock); };
@@ -345,28 +350,36 @@ export function createHostAddons(deps) {
   function syncTianyan(force) {
     const st = store?.get?.();
     if (!st || !st.open || !st.code) return;
+    if (blindMask) {
+      candleChart?.setTianyanData?.(st.code, null, false);
+      return;
+    }
     const sub = st.settings?.sub || {};
+    const tools = st.settings?.tools || {};
+    const wantTianyan = Boolean(sub.tianyan || tools.tianyanFloor);
     const mode = normalizeTianyanMode(sub.tianyanP?.mode);
     const cPeriod = isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd');
-    if (!sub.tianyan || mode === 'kline' || blindMask || !canFetchTianyanL2(st.code, cPeriod) || !dataCache?.getTianyan) {
-      candleChart?.setTianyanData?.(st.code, null, false);
+    const loadedRecs = tyLoadedKey.startsWith(st.code + '|') ? (Number(tyLoadedKey.split('|')[1]) || 0) : 0;
+    if (!wantTianyan || mode === 'kline' || !canFetchTianyanL2(st.code, cPeriod) || !dataCache?.getTianyan) {
+      candleChart?.setTianyanData?.(st.code, loadedRecs > 0 ? tyLoadedData : null, false);
       return;
     }
     const barsLen = candleChart?.getLcHandle?.()?.bars?.length || 0;
     const wantRecs = barsLen > 680 ? 1400 : 700;
     const key = st.code + '|' + wantRecs;
-    if (!force && tyLoadedKey === key && tyLoadedData) {
+    if (!force && tyLoadedData && loadedRecs >= wantRecs) {
       candleChart?.setTianyanData?.(st.code, tyLoadedData, false);
       return;
     }
     const seq = ++tySeq;
     const codeAt = st.code;
-    candleChart?.setTianyanData?.(codeAt, tyLoadedKey.startsWith(codeAt + '|') ? tyLoadedData : null, true);
-    dataCache.getTianyan(codeAt, { records: wantRecs, scope: 'main_aux', force: !!force }).then((res) => {
+    candleChart?.setTianyanData?.(codeAt, loadedRecs > 0 ? tyLoadedData : null, true);
+    dataCache.getTianyan(codeAt, { records: wantRecs, scope: 'tianyan', force: !!force }).then((res) => {
       if (seq !== tySeq || store?.get?.()?.code !== codeAt) return;
       tyLoadedKey = key; tyLoadedData = res || null;
       candleChart?.setTianyanData?.(codeAt, tyLoadedData, false);
-    }).catch(() => {
+    }).catch((err) => {
+      if (err && err.name === 'AbortError') return;
       if (seq !== tySeq || store?.get?.()?.code !== codeAt) return;
       candleChart?.setTianyanData?.(codeAt, null, false);
     });
@@ -374,7 +387,8 @@ export function createHostAddons(deps) {
 
   if (store && typeof store.on === 'function') {
     cleanups.push(store.on('stock:change', (info) => {
-      tyLoadedKey = ''; tyLoadedData = null;
+      tySeq += 1; tyLoadedKey = ''; tyLoadedData = null;
+      dataCache?.abortScope?.('tianyan');
       if (info && info.code && !blindMask && !skipRemoteAddons) {
         newsBulb.onStockChange(info.code);
         dnaOverlay.onStockChange(info.code);
@@ -404,14 +418,20 @@ export function createHostAddons(deps) {
     setBlindMask(on) {
       blindMask = !!on;
       if (blindMask) {
+        tySeq += 1; tyLoadedKey = ''; tyLoadedData = null;
+        dataCache?.abortScope?.('tianyan');
+        candleChart?.setTianyanData?.(store?.get?.()?.code || '', null, false);
         alertsBar.close(); newsBulb.close(); dnaOverlay.close();
         newsBulb.setMarkersEnabled?.(false);
         alertsBar.setMasterVisible?.(false);
-      } else if (!skipRemoteAddons) {
-        newsBulb.setMarkersEnabled?.(true);
-        alertsBar.setMasterVisible?.(true);
-        const code = store?.get?.()?.code;
-        if (code) { newsBulb.onStockChange(code); dnaOverlay.onStockChange(code); }
+      } else {
+        if (!skipRemoteAddons) {
+          newsBulb.setMarkersEnabled?.(true);
+          alertsBar.setMasterVisible?.(true);
+          const code = store?.get?.()?.code;
+          if (code) { newsBulb.onStockChange(code); dnaOverlay.onStockChange(code); }
+        }
+        syncTianyan(false);
       }
     },
     onCandleData(bars, ind) {
@@ -440,9 +460,11 @@ export function createHostAddons(deps) {
       alertsBar.applyTheme(); newsBulb.applyTheme(); dnaOverlay.applyTheme();
     },
     onClose() {
+      tySeq += 1; dataCache?.abortScope?.('tianyan');
       alertsBar.close(); newsBulb.close(); dnaOverlay.close(); tempOv.onClose();
     },
     destroy() {
+      tySeq += 1; dataCache?.abortScope?.('tianyan');
       cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
       alertsBar.destroy(); newsBulb.destroy(); dnaOverlay.destroy();
     },
