@@ -35,6 +35,7 @@ export default {
       this._b4 = { q: '', filter: 'all', sort: 'score', dir: 'desc', view: 'sphere', autoSpin: true, spot: null };
       this._macro = { span: '5y', cat: 'all' };
       this._onKeyDown = (ev) => {
+        if (!this._host || this._host.hidden) return;
         if (ev.key === 'Escape') this._hideScoreModal();
       };
       this._onThemeChange = () => {
@@ -58,6 +59,14 @@ export default {
       this._meta = null;
     },
 
+    onDeactivate() {
+      if (this._sphere) this._sphere.setActive(false);
+    },
+
+    onActivate() {
+      if (this._sphere) this._sphere.setActive(this._tab === '4' && this._b4.view === 'sphere');
+    },
+
     _destroySphere() {
       if (this._sphere) {
         try { this._sphere.destroy(); } catch (err) { /* ignore */ }
@@ -67,11 +76,22 @@ export default {
 
     async _load() {
       const host = this._host;
-      host.innerHTML = '<div class="dx-loading"><i class="dx-spin" aria-hidden="true"></i><span>大霄观测加载中…</span></div>';
-      const [meta, data] = await Promise.all([
-        this._ctx.api.get('/meta').catch(() => null),
-        this._ctx.api.get('/latest').catch(() => null),
-      ]);
+      let settled = false;
+      const loadTimer = setTimeout(() => {
+        if (!settled && this._host === host && !this._data) {
+          host.innerHTML = '<div class="dx-loading"><i class="dx-spin" aria-hidden="true"></i><span>大霄观测加载中…</span></div>';
+        }
+      }, 260);
+      let meta = null, data = null;
+      try {
+        [meta, data] = await Promise.all([
+          this._ctx.api.get('/meta').catch(() => null),
+          this._ctx.api.get('/latest').catch(() => null),
+        ]);
+      } finally {
+        settled = true;
+        clearTimeout(loadTimer);
+      }
       this._meta = meta;
       if (!data || data.ok === false || !data.branch1) {
         const reason = (data && (data.reason || data.hint)) || (meta && meta.reason) || '接口无响应';

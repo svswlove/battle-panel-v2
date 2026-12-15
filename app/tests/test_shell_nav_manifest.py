@@ -112,10 +112,10 @@ def test_shell_nav_registers_tab_from_manifest_without_editing_shell_js(tmp_path
 
     keys = [it["key"] for it in items]
     assert keys == [
-        "dashboard::dashboard.main",
+        "intraday::intraday.main",
         "alert::alert.main",
         "hello_tab::hello_tab.main",
-        "intraday::intraday.main",
+        "dashboard::dashboard.main",
     ]
     by_key = {it["key"]: it for it in items}
     assert by_key["hello_tab::hello_tab.main"]["label"] == "演示页签"
@@ -125,58 +125,91 @@ def test_shell_nav_registers_tab_from_manifest_without_editing_shell_js(tmp_path
     assert "<circle" in by_key["alert::alert.main"]["svg"]
 
 
-ORIGINAL_13_NAV_KEYS = [
+EXPECTED_RAIL_KEYS = [
+    "intraday::intraday.main",
+    "thermometer::thermometer.main",
+    "sector::sector.board",
+    "daxiao::daxiao.main",
+    "watchlist::watchlist.main",
+    "selection::selection.main",
+    "review::review.main",
     "dashboard::dashboard.main",
     "alert::alert.main",
-    "intraday::intraday.main",
-    "event::event.main",
-    "sector::sector.board",
-    "concept::concept.main",
-    "review::review.main",
-    "watchlist::watchlist.main",
-    "perfect_chart::perfect_chart.main",
-    "selection::selection.main",
-    "thermometer::thermometer.main",
-    "valuation::valuation.main",
-    "daxiao::daxiao.main",
     "ops::ops.main",
 ]
+
+EXPECTED_RAIL_LABELS = [
+    "盘中",
+    "温度计",
+    "板块",
+    "估值",
+    "自选",
+    "选股",
+    "复盘",
+    "模拟道场",
+    "预警",
+    "后台",
+]
+
+EXPECTED_SUBTABS = {
+    "intraday::intraday.main": [
+        {"key": "intraday::intraday.main", "label": "盘中"},
+        {"key": "event::event.main", "label": "事件"},
+    ],
+    "sector::sector.board": [
+        {"key": "sector::sector.board", "label": "板块"},
+        {"key": "concept::concept.main", "label": "概念"},
+    ],
+    "daxiao::daxiao.main": [
+        {"key": "daxiao::daxiao.main", "label": "大霄观测台"},
+        {"key": "valuation::valuation.main", "label": "个股估值"},
+    ],
+    "selection::selection.main": [
+        {"key": "selection::selection.main", "label": "选股"},
+        {"key": "perfect_chart::perfect_chart.main", "label": "完美图"},
+    ],
+    "dashboard::dashboard.main": [
+        {"key": "dashboard::dashboard.main", "label": "仪表盘"},
+        {"key": "sim::sim.main", "label": "模拟道场"},
+    ],
+}
 
 
 @pytest.mark.skipif(not NODE_BIN, reason="node unavailable")
 def test_live_plugins_keep_exact_14_nav_tabs_in_order() -> None:
-    """现网 21 插件通过 /_plugins 传给 shell_nav.js navItems，含 sim(order=42) 与 perfect_chart(order=86) 精确 15 页签顺序。"""
+    """现网插件通过 /_plugins 传给 shell_nav.js navItems，精确输出 10 项侧栏（8 主 + 2 底部工具）与 5 组复合 subTabs。"""
     plugins = TestClient(core_main.create_app()).get("/_plugins").json()["plugins"]
     items = _run_node_nav(plugins)
-    assert [it["key"] for it in items] == [
-        "dashboard::dashboard.main",
-        "alert::alert.main",
-        "intraday::intraday.main",
-        "event::event.main",
-        "sim::sim.main",
-        "sector::sector.board",
-        "concept::concept.main",
-        "review::review.main",
-        "watchlist::watchlist.main",
-        "perfect_chart::perfect_chart.main",
-        "selection::selection.main",
-        "thermometer::thermometer.main",
-        "valuation::valuation.main",
-        "daxiao::daxiao.main",
-        "ops::ops.main",
-    ]
+    assert [it["key"] for it in items] == EXPECTED_RAIL_KEYS
+    assert [it["label"] for it in items] == EXPECTED_RAIL_LABELS
+    assert [it["section"] for it in items] == ["main"] * 8 + ["bottom"] * 2
+
     by_key = {it["key"]: it for it in items}
-    assert by_key["sim::sim.main"]["label"] == "模拟道场"
+    for parent_key, expected_subs in EXPECTED_SUBTABS.items():
+        assert by_key[parent_key].get("subTabs") == expected_subs
+    for standalone_key in (
+        "thermometer::thermometer.main",
+        "watchlist::watchlist.main",
+        "review::review.main",
+        "alert::alert.main",
+        "ops::ops.main",
+    ):
+        assert not by_key[standalone_key].get("subTabs")
 
 
 @pytest.mark.skipif(not NODE_BIN, reason="node unavailable")
 def test_unplugging_sim_restores_exact_13_nav_tabs_in_order() -> None:
-    """拔出或禁用 sim 插件后，shell_nav.js 侧栏精确恢复不含 sim 的 14 个页签顺序。"""
+    """拔出或禁用 sim 插件后，10 项侧栏结构不变，dashboard 回退为「仪表盘」且 subTabs 不再含 sim::sim.main。"""
     plugins = TestClient(core_main.create_app()).get("/_plugins").json()["plugins"]
     without_sim = [p for p in plugins if p.get("id") != "sim"]
     disabled_sim = [
         (dict(p, enabled=False) if p.get("id") == "sim" else p)
         for p in plugins
     ]
-    assert [it["key"] for it in _run_node_nav(without_sim)] == ORIGINAL_13_NAV_KEYS
-    assert [it["key"] for it in _run_node_nav(disabled_sim)] == ORIGINAL_13_NAV_KEYS
+    for variant in (without_sim, disabled_sim):
+        items = _run_node_nav(variant)
+        assert [it["key"] for it in items] == EXPECTED_RAIL_KEYS
+        dash = next(it for it in items if it["key"] == "dashboard::dashboard.main")
+        assert dash["label"] == "仪表盘"
+        sub_keys = [st["key"] for st in (dash.get("subTabs") or [])]
+        assert "sim::sim.main" not in sub_keys

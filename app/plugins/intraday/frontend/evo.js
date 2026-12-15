@@ -533,6 +533,7 @@ export function bind(st) {
 
   // ---- Esc 清除区间
   window.addEventListener('keydown', (ev) => {
+    if (st.wrap && st.wrap.closest && st.wrap.closest('[hidden]')) return;
     if (ev.key === 'Escape' && st.range) clearRange(st);
   }, opt);
 }

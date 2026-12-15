@@ -145,7 +145,7 @@ async function main() {
     check('壳启动', booted);
     if (!booted) return 1;
     const navClicked = await cdp.eval(`(() => {
-      const b = Array.from(document.querySelectorAll('button')).find((x) => x.textContent.trim() === '情绪温度计');
+      const b = Array.from(document.querySelectorAll('button')).find((x) => x.dataset.cardKey === 'thermometer::thermometer.main' || ['温度计', '情绪温度计'].includes(x.textContent.trim()));
       if (!b) return false;
       b.click();
       return true;

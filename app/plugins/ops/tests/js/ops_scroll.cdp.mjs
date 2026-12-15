@@ -135,7 +135,7 @@ const VIEWS = [{ w: 1920, h: 1080, tag: '1920' }, { w: 960, h: 900, tag: '960' }
     let clicked = null;
     for (let k = 0; k < 60; k++) {
       await sleep(250);
-      clicked = await cdp.eval(`(()=>{const b=document.querySelector('#rail-tabs .rail-btn[data-card-key="ops::ops.main"]');
+      clicked = await cdp.eval(`(()=>{const b=document.querySelector('.rail-btn[data-card-key="ops::ops.main"]');
         if(!b) return null; b.click(); return b.getAttribute('data-card-key');})()`);
       if (clicked) break;
     }

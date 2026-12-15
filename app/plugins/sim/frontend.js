@@ -70,7 +70,7 @@ export default {
 
       // 捕获阶段优先于嵌入式 kline v2 接管 Alt+1/2/3/4 与下单弹窗 Esc
       this._onKeyDown = (ev) => {
-        if (this._unmounted) return;
+        if (this._unmounted || host.hidden) return;
         if (ev.key === 'Escape' && this._orderModal && this._orderModal.isOpen()) {
           ev.preventDefault();
           ev.stopImmediatePropagation();

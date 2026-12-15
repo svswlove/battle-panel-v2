@@ -136,7 +136,7 @@ export default {
       stageBody.append(marketBar, viewHost);
 
       const veil = document.createElement('div');
-      veil.className = 'val-loading';
+      veil.className = 'val-loading is-gone';
       const spin = document.createElement('i');
       spin.className = 'val-spin';
       spin.setAttribute('aria-hidden', 'true');
@@ -374,7 +374,7 @@ export default {
       }
 
       async function loadData() {
-        veil.classList.remove('is-gone');
+        const veilTimer = setTimeout(() => { veil.classList.remove('is-gone'); }, 260);
         try {
           const [meta, resp] = await Promise.all([
             ctx.api.get('/meta').catch((err) => ({ _err: err })),
@@ -397,6 +397,7 @@ export default {
           currentData = resp.data;
           renderActiveView();
         } finally {
+          clearTimeout(veilTimer);
           veil.classList.add('is-gone');
         }
       }
@@ -473,6 +474,7 @@ export default {
       });
 
       const onKeyDown = (ev) => {
+        if (el.hidden) return;
         if (ev.key === 'Escape') modalApi.close();
       };
       document.addEventListener('keydown', onKeyDown);

@@ -492,6 +492,7 @@ export function createShellFx({ el, state }) {
     triggerPageEnter();
     const nodes = Array.from(host.querySelectorAll(ENTER_BLOCK_SEL)).filter(function (node) {
       if (!node || node.offsetParent === null) return false;
+      if (node.querySelector && node.querySelector('[data-shell-subtab-track="1"]')) return false;
       try { return getComputedStyle(node).position !== 'fixed'; } catch (err) { return true; }
     }).slice(0, 8);
     for (let i = 0; i < nodes.length; i++) {

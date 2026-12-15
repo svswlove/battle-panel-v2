@@ -84,6 +84,8 @@
   </button>
   <div class="rail-tabs" id="rail-tabs"></div>
   <div class="rail-spacer"></div>
+  <div class="rail-util-sep" aria-hidden="true"></div>
+  <div class="rail-util-tabs" id="rail-util-tabs" aria-label="工具与后台"></div>
   <!-- 标注清单（2026-10-27）：标注的**看板**——按页面分组 + 阶段流转（/api/ui_notes/stage）。
        与下面「标注模式」的分工：那个负责点选/写新标注，这个负责看全貌、推进阶段。
        节点与交互全在 /static/v2_notes_panel.js（np- 前缀），本按钮只是入口。 -->
@@ -110,6 +112,8 @@
   </span>
 
   <div class="banner" id="banner" hidden></div>
+
+  <nav class="shell-subtabs" id="shell-subtabs" aria-label="子视图切换" hidden></nav>
 
   <section class="stage" id="stage" aria-live="polite">
     <div class="empty" id="empty">正在加载插件…</div>

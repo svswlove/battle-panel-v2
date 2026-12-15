@@ -11,6 +11,7 @@ const TABS = [
 const CSS = `
 .pc-wrap{display:flex;flex-direction:column;gap:10px;padding:12px 14px;color:var(--fg);font-size:13px}
 .pc-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.pc-body{display:flex;flex-direction:column;gap:10px}
 .pc-meta{font-size:12px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .pc-meta strong{color:var(--fg-strong)}
 .pc-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:var(--radius-md);border:1px solid var(--line);background:var(--card2);font-size:12px}
@@ -156,7 +157,18 @@ function mountCard(container, ctx) {
     hints: null,
   };
 
-  container.innerHTML = '<div class="pc-wrap"><div class="pc-empty">正在加载纯量价完美图引擎快照...</div></div>';
+  container.innerHTML = '<div class="pc-wrap">'
+    + '<div class="pc-head"><div class="pc-head-title" style="font-weight:700;font-size:15px">纯量价「完美图」多策略初筛</div><div class="pc-meta"></div></div>'
+    + '<div class="pc-body"></div>'
+    + '</div>';
+  const metaEl = container.querySelector('.pc-meta');
+  const bodyEl = container.querySelector('.pc-body');
+
+  let loadDone = false;
+  let unmounted = false;
+  const loadTimer = setTimeout(() => {
+    if (!loadDone && !unmounted && bodyEl) bodyEl.innerHTML = '<div class="pc-empty">正在加载纯量价完美图引擎快照...</div>';
+  }, 260);
 
   async function loadAll() {
     try {
@@ -167,18 +179,23 @@ function mountCard(container, ctx) {
         apiGet('/api/p/amv/breadth'),
         apiGet('/api/p/score/hints_map'),
       ]);
+      loadDone = true;
+      clearTimeout(loadTimer);
+      if (unmounted) return;
       state.meta = meta;
       state.panic = panic;
       state.regime = regime;
       state.breadth = breadth;
       state.hints = (hints && hints.available && hints.map) ? hints : null;
       if (!state.meta || !state.meta.available) {
-        container.innerHTML = `<div class="pc-wrap"><div class="pc-empty">完美图产物尚未生成：${esc(state.meta && state.meta.reason)}</div></div>`;
+        if (bodyEl) bodyEl.innerHTML = `<div class="pc-empty">完美图产物尚未生成：${esc(state.meta && state.meta.reason)}</div>`;
         return;
       }
       await loadRows();
     } catch (err) {
-      container.innerHTML = `<div class="pc-wrap"><div class="pc-empty">加载失败：${esc(err)}</div></div>`;
+      loadDone = true;
+      clearTimeout(loadTimer);
+      if (!unmounted && bodyEl) bodyEl.innerHTML = `<div class="pc-empty">加载失败：${esc(err)}</div>`;
     }
   }
 
@@ -330,53 +347,51 @@ function mountCard(container, ctx) {
       </tr>`;
     }).join('');
 
+    if (unmounted || !bodyEl) return;
     const hasHints = !!state.hints;
-    container.innerHTML = `
-      <div class="pc-wrap">
-        <div class="pc-head">
-          <div style="font-weight:700;font-size:15px">纯量价「完美图」多策略初筛</div>
-          <div class="pc-meta">
-            <span>交易日: <strong>${esc(m.asof)}</strong></span>
-            <span>覆盖: ${esc(m.universe_scored)} 只</span>
-            <span>口径: <strong>纯量价 · 较昨量 V[t]/V[t-1]</strong></span>
-            <span>模型: ${esc(m.version)} (${esc(m.trained_on_gpu)})</span>
-          </div>
+    if (metaEl) {
+      metaEl.innerHTML = `
+        <span>交易日: <strong>${esc(m.asof)}</strong></span>
+        <span>覆盖: ${esc(m.universe_scored)} 只</span>
+        <span>口径: <strong>纯量价 · 较昨量 V[t]/V[t-1]</strong></span>
+        <span>模型: ${esc(m.version)} (${esc(m.trained_on_gpu)})</span>
+      `;
+    }
+    bodyEl.innerHTML = `
+      ${buildTrafficLight(state.panic, state.regime, state.breadth)}
+      <div class="pc-tabs">${tabsHtml}</div>
+      <div class="pc-ctrl">
+        <label>最低匹配度: <input id="pc-min-score" type="range" min="40" max="90" step="5" value="${state.minScore}" /> <strong>${state.minScore}%</strong></label>
+        <label><input id="pc-no-dirty" type="checkbox" ${state.excludeDirty ? 'checked' : ''} /> 排除脏图/出货瑕疵</label>
+        ${hasHints ? `<label><input id="pc-no-v6bad" type="checkbox" ${state.excludeV6Bad ? 'checked' : ''} /> 排除 v6 硬排雷红灯</label>` : ''}
+        ${hasHints ? `<label><input id="pc-ml-sa" type="checkbox" ${state.mainlineSAOnly ? 'checked' : ''} /> 仅看 S/A 主线板块</label>` : ''}
+        <input id="pc-search" type="text" placeholder="代码/名称筛选..." value="${esc(state.query)}" />
+        <span class="pc-mut">命中 ${list.length} 只（点击股票名直开 K 线）</span>
+      </div>
+      <div class="pc-grid">
+        <div class="pc-tbl-wrap">
+          ${list.length ? `<table class="pc-tbl"><thead><tr>
+            <th>标的</th><th>形态匹配度</th><th>v6综合 / 排雷</th><th>涨跌幅</th><th>较昨量比</th><th>命中定式</th><th>共振</th><th>B1/B2锚点</th>
+          </tr></thead><tbody>${rowsHtml}</tbody></table>` : '<div class="pc-empty">当前策略尺子与筛选条件下无命中标的</div>'}
         </div>
-        ${buildTrafficLight(state.panic, state.regime, state.breadth)}
-        <div class="pc-tabs">${tabsHtml}</div>
-        <div class="pc-ctrl">
-          <label>最低匹配度: <input id="pc-min-score" type="range" min="40" max="90" step="5" value="${state.minScore}" /> <strong>${state.minScore}%</strong></label>
-          <label><input id="pc-no-dirty" type="checkbox" ${state.excludeDirty ? 'checked' : ''} /> 排除脏图/出货瑕疵</label>
-          ${hasHints ? `<label><input id="pc-no-v6bad" type="checkbox" ${state.excludeV6Bad ? 'checked' : ''} /> 排除 v6 硬排雷红灯</label>` : ''}
-          ${hasHints ? `<label><input id="pc-ml-sa" type="checkbox" ${state.mainlineSAOnly ? 'checked' : ''} /> 仅看 S/A 主线板块</label>` : ''}
-          <input id="pc-search" type="text" placeholder="代码/名称筛选..." value="${esc(state.query)}" />
-          <span class="pc-mut">命中 ${list.length} 只（点击股票名直开 K 线）</span>
-        </div>
-        <div class="pc-grid">
-          <div class="pc-tbl-wrap">
-            ${list.length ? `<table class="pc-tbl"><thead><tr>
-              <th>标的</th><th>形态匹配度</th><th>v6综合 / 排雷</th><th>涨跌幅</th><th>较昨量比</th><th>命中定式</th><th>共振</th><th>B1/B2锚点</th>
-            </tr></thead><tbody>${rowsHtml}</tbody></table>` : '<div class="pc-empty">当前策略尺子与筛选条件下无命中标的</div>'}
-          </div>
-          <div class="pc-detail">${renderDetail(state.selected)}</div>
-        </div>
+        <div class="pc-detail">${renderDetail(state.selected)}</div>
       </div>
     `;
 
-    container.querySelectorAll('.pc-tab').forEach((btn) => {
+    bodyEl.querySelectorAll('.pc-tab').forEach((btn) => {
       btn.addEventListener('click', () => { state.tab = btn.getAttribute('data-tab'); loadRows(); });
     });
-    const sl = container.querySelector('#pc-min-score');
+    const sl = bodyEl.querySelector('#pc-min-score');
     if (sl) sl.addEventListener('change', (e) => { state.minScore = Number(e.target.value); loadRows(); });
-    const chk = container.querySelector('#pc-no-dirty');
+    const chk = bodyEl.querySelector('#pc-no-dirty');
     if (chk) chk.addEventListener('change', (e) => { state.excludeDirty = !!e.target.checked; loadRows(); });
-    const chkV6 = container.querySelector('#pc-no-v6bad');
+    const chkV6 = bodyEl.querySelector('#pc-no-v6bad');
     if (chkV6) chkV6.addEventListener('change', (e) => { state.excludeV6Bad = !!e.target.checked; render(); });
-    const chkMl = container.querySelector('#pc-ml-sa');
+    const chkMl = bodyEl.querySelector('#pc-ml-sa');
     if (chkMl) chkMl.addEventListener('change', (e) => { state.mainlineSAOnly = !!e.target.checked; render(); });
-    const inp = container.querySelector('#pc-search');
+    const inp = bodyEl.querySelector('#pc-search');
     if (inp) inp.addEventListener('input', (e) => { state.query = e.target.value; render(); });
-    container.querySelectorAll('tr[data-row-code]').forEach((tr) => {
+    bodyEl.querySelectorAll('tr[data-row-code]').forEach((tr) => {
       tr.addEventListener('click', () => {
         const c6 = tr.getAttribute('data-row-code');
         const found = list.find((x) => x.code6 === c6);
@@ -386,7 +401,7 @@ function mountCard(container, ctx) {
   }
 
   loadAll();
-  return { unmount() { container.innerHTML = ''; } };
+  return { unmount() { unmounted = true; clearTimeout(loadTimer); container.innerHTML = ''; } };
 }
 
 export default {

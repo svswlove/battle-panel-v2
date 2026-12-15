@@ -138,7 +138,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   let simEnabled = false, session = null, activeUniverse = '', railModified = false, hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
   let busy = false, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false, flushInflight = null;
   let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null, autoTimer = null, playGen = 0, lastClockPromises = [];
-  let origFetch = null, wrappedFetch = null, railClickBound = false, dashSlotBound = false, dashSlotLoaded = false, hotkeyCtl = null, unregHudHotkeys = null;
+  let origFetch = null, wrappedFetch = null, railClickBound = false, utilClickBound = false, dashSlotBound = false, dashSlotLoaded = false, hotkeyCtl = null, unregHudHotkeys = null;
   const cacheClearers = new Set(), dashSlotHandlers = new Set();
   const getOrigin = () => ((loc && loc.origin && loc.origin !== 'null') ? loc.origin : 'http://localhost');
   const isReplay = () => simEnabled && !!session, getSession = () => (session ? Object.assign({}, session) : null), getActiveUniverse = () => activeUniverse;
@@ -273,66 +273,58 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   }
 
   function buildLockIcon() { const ico = doc && typeof doc.createElement === 'function' ? doc.createElement('span') : null; if (ico) { ico.className = LOCK_ICO_CLS; ico.setAttribute('aria-hidden', 'true'); ico.textContent = '🔒'; } return ico; }
+  function isBtnLocked(btn, lockedSet) {
+    if (btn && btn.dataset && btn.dataset.groupKeys) { const pids = String(btn.dataset.groupKeys).split(',').map((k) => k.trim().split('::')[0]).filter(Boolean); return pids.length > 0 && pids.every((pid) => lockedSet.has(pid)); }
+    const pid = ((btn && btn.dataset && btn.dataset.cardKey) || '').split('::')[0]; return !!pid && lockedSet.has(pid);
+  }
+  function applyBtnLockState(btn, shouldLock) {
+    const pid = ((btn && btn.dataset && btn.dataset.cardKey) || '').split('::')[0];
+    if (shouldLock) {
+      if (!btn.dataset.simOrigTitle) btn.dataset.simOrigTitle = btn.title || '';
+      if (!btn.dataset.simOrigLabel) btn.dataset.simOrigLabel = btn.getAttribute('aria-label') || btn.title || '';
+      const hint = '🔒 ' + (btn.dataset.simOrigLabel || pid) + '（时光机防剧透已锁定）';
+      btn.classList.add('is-sim-locked'); btn.dataset.simLocked = '1'; btn.title = hint; btn.setAttribute('aria-label', hint);
+      if (typeof btn.querySelector === 'function' && typeof btn.appendChild === 'function' && !btn.querySelector('.' + LOCK_ICO_CLS)) { const ico = buildLockIcon(); if (ico) btn.appendChild(ico); }
+      return;
+    }
+    btn.classList.remove('is-sim-locked');
+    const ico = typeof btn.querySelector === 'function' ? btn.querySelector('.' + LOCK_ICO_CLS) : null; if (ico && typeof ico.remove === 'function') ico.remove();
+    if (!btn.dataset) return; delete btn.dataset.simLocked;
+    if (btn.dataset.simOrigTitle !== undefined) { btn.title = btn.dataset.simOrigTitle; delete btn.dataset.simOrigTitle; }
+    if (btn.dataset.simOrigLabel !== undefined) { btn.setAttribute('aria-label', btn.dataset.simOrigLabel); delete btn.dataset.simOrigLabel; }
+  }
   function syncRailLocks() {
     const wrap = el && el.railTabs; if (!wrap || typeof wrap.querySelectorAll !== 'function') return;
     const active = isReplay() && !!session, oldSep = typeof wrap.querySelector === 'function' ? wrap.querySelector('.' + SEP_CLS) : null;
     if (!active && !railModified && !oldSep) return;
     const lockedSet = new Set(active ? (session.locked_plugins || DEFAULT_LOCKED_PLUGINS) : []);
     const btns = Array.from(wrap.querySelectorAll('.rail-btn')), unlocked = [], locked = [];
-    for (let i = 0; i < btns.length; i++) {
-      const btn = btns[i], pid = ((btn.dataset && btn.dataset.cardKey) || '').split('::')[0];
-      if (btn.dataset && btn.dataset.navOrigIdx === undefined) btn.dataset.navOrigIdx = String(i);
-      if (active && !!pid && lockedSet.has(pid)) {
-        if (!btn.dataset.simOrigTitle) btn.dataset.simOrigTitle = btn.title || '';
-        if (!btn.dataset.simOrigLabel) btn.dataset.simOrigLabel = btn.getAttribute('aria-label') || btn.title || '';
-        const hint = '🔒 ' + (btn.dataset.simOrigLabel || pid) + '（时光机防剧透已锁定）';
-        btn.classList.add('is-sim-locked'); btn.dataset.simLocked = '1'; btn.title = hint; btn.setAttribute('aria-label', hint);
-        if (typeof btn.querySelector === 'function' && typeof btn.appendChild === 'function' && !btn.querySelector('.' + LOCK_ICO_CLS)) { const ico = buildLockIcon(); if (ico) btn.appendChild(ico); }
-        locked.push(btn);
-      } else {
-        btn.classList.remove('is-sim-locked');
-        const ico = typeof btn.querySelector === 'function' ? btn.querySelector('.' + LOCK_ICO_CLS) : null; if (ico && typeof ico.remove === 'function') ico.remove();
-        if (btn.dataset) {
-          delete btn.dataset.simLocked;
-          if (btn.dataset.simOrigTitle !== undefined) { btn.title = btn.dataset.simOrigTitle; delete btn.dataset.simOrigTitle; }
-          if (btn.dataset.simOrigLabel !== undefined) { btn.setAttribute('aria-label', btn.dataset.simOrigLabel); delete btn.dataset.simOrigLabel; }
-        }
-        unlocked.push(btn);
-      }
-    }
+    for (let i = 0; i < btns.length; i++) { const btn = btns[i], shouldLock = active && isBtnLocked(btn, lockedSet); if (btn.dataset && btn.dataset.navOrigIdx === undefined) btn.dataset.navOrigIdx = String(i); applyBtnLockState(btn, shouldLock); (shouldLock ? locked : unlocked).push(btn); }
+    if (el.railUtilTabs && typeof el.railUtilTabs.querySelectorAll === 'function') Array.from(el.railUtilTabs.querySelectorAll('.rail-btn')).forEach((b) => applyBtnLockState(b, active && isBtnLocked(b, lockedSet)));
     if (oldSep && typeof oldSep.remove === 'function') oldSep.remove();
     const byOrig = (a, b) => Number((a.dataset && a.dataset.navOrigIdx) || 0) - Number((b.dataset && b.dataset.navOrigIdx) || 0);
     if (typeof wrap.appendChild === 'function') {
       if (active) {
         unlocked.sort(byOrig).forEach((b) => wrap.appendChild(b));
-        if (locked.length) {
-          const sep = doc && typeof doc.createElement === 'function' ? doc.createElement('div') : null;
-          if (sep) { sep.className = SEP_CLS; sep.setAttribute('role', 'separator'); sep.setAttribute('aria-hidden', 'true'); wrap.appendChild(sep); }
-          locked.sort(byOrig).forEach((b) => wrap.appendChild(b));
-        }
+        if (locked.length) { const sep = doc && typeof doc.createElement === 'function' ? doc.createElement('div') : null; if (sep) { sep.className = SEP_CLS; sep.setAttribute('role', 'separator'); sep.setAttribute('aria-hidden', 'true'); wrap.appendChild(sep); } locked.sort(byOrig).forEach((b) => wrap.appendChild(b)); }
       } else btns.slice().sort(byOrig).forEach((b) => wrap.appendChild(b));
     }
     railModified = active;
-    if (active && state && state.active && state.active.key && isCardLocked(state.active.key) && typeof selectCard === 'function') {
-      const target = unlocked.find((b) => b.dataset && b.dataset.cardKey === 'dashboard::dashboard.main') || unlocked[0];
-      selectCard((target && target.dataset && target.dataset.cardKey) || 'dashboard::dashboard.main');
-      notify('🔒 时光机防剧透已锁定当前页，已切换至仪表盘');
-    }
+    if (active && state && state.active && state.active.key && isCardLocked(state.active.key) && typeof selectCard === 'function') { const target = unlocked.find((b) => b.dataset && b.dataset.cardKey === 'dashboard::dashboard.main') || unlocked[0]; selectCard((target && target.dataset && target.dataset.cardKey) || 'dashboard::dashboard.main'); notify('🔒 时光机防剧透已锁定当前页，已切换至仪表盘'); }
     if (typeof syncNavActive === 'function') syncNavActive(null, { immediate: true });
   }
-
   function onRailClick(ev) {
     if (!isReplay()) return;
     const btn = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.rail-btn.is-sim-locked') : null; if (!btn) return;
-    if (typeof ev.preventDefault === 'function') ev.preventDefault();
-    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-    if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    if (typeof ev.preventDefault === 'function') ev.preventDefault(); if (typeof ev.stopPropagation === 'function') ev.stopPropagation(); if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
     notify('🔒 「' + ((btn.dataset && btn.dataset.simOrigLabel) || '该页面') + '」时光机防剧透已锁定');
   }
   function bindRailClick(on) {
-    const wrap = el && el.railTabs; if (!wrap) return;
-    if (on && !railClickBound && typeof wrap.addEventListener === 'function') { wrap.addEventListener('click', onRailClick, true); railClickBound = true; }
-    else if (!on && railClickBound && typeof wrap.removeEventListener === 'function') { wrap.removeEventListener('click', onRailClick, true); railClickBound = false; }
+    const wrap = el && el.railTabs, utilWrap = el && el.railUtilTabs;
+    if (wrap && on && !railClickBound && typeof wrap.addEventListener === 'function') { wrap.addEventListener('click', onRailClick, true); railClickBound = true; }
+    else if (wrap && !on && railClickBound && typeof wrap.removeEventListener === 'function') { wrap.removeEventListener('click', onRailClick, true); railClickBound = false; }
+    if (utilWrap && on && !utilClickBound && typeof utilWrap.addEventListener === 'function') { utilWrap.addEventListener('click', onRailClick, true); utilClickBound = true; }
+    else if (utilWrap && !on && utilClickBound && typeof utilWrap.removeEventListener === 'function') { utilWrap.removeEventListener('click', onRailClick, true); utilClickBound = false; }
   }
   function openSimCard() {
     if (typeof selectCard !== 'function') return;

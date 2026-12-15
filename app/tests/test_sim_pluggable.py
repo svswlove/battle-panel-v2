@@ -44,39 +44,19 @@ NODE_BIN = shutil.which("node")
 TZ_CN = dt.timezone(dt.timedelta(hours=8))
 
 ORIGINAL_13_NAV_KEYS = [
+    "intraday::intraday.main",
+    "thermometer::thermometer.main",
+    "sector::sector.board",
+    "daxiao::daxiao.main",
+    "watchlist::watchlist.main",
+    "selection::selection.main",
+    "review::review.main",
     "dashboard::dashboard.main",
     "alert::alert.main",
-    "intraday::intraday.main",
-    "event::event.main",
-    "sector::sector.board",
-    "concept::concept.main",
-    "review::review.main",
-    "watchlist::watchlist.main",
-    "perfect_chart::perfect_chart.main",
-    "selection::selection.main",
-    "thermometer::thermometer.main",
-    "valuation::valuation.main",
-    "daxiao::daxiao.main",
     "ops::ops.main",
 ]
 
-FULL_14_NAV_KEYS = [
-    "dashboard::dashboard.main",
-    "alert::alert.main",
-    "intraday::intraday.main",
-    "event::event.main",
-    "sim::sim.main",
-    "sector::sector.board",
-    "concept::concept.main",
-    "review::review.main",
-    "watchlist::watchlist.main",
-    "perfect_chart::perfect_chart.main",
-    "selection::selection.main",
-    "thermometer::thermometer.main",
-    "valuation::valuation.main",
-    "daxiao::daxiao.main",
-    "ops::ops.main",
-]
+FULL_14_NAV_KEYS = list(ORIGINAL_13_NAV_KEYS)
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +95,7 @@ def _isolate_output_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     return out_dir
 
 
-def _run_node_nav_keys(plugins_payload: list[dict[str, Any]]) -> list[str]:
+def _run_node_nav_items(plugins_payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
     assert NODE_BIN, "需要 node 来实跑 shell_nav.js navItems/flattenCards"
     src = SHELL_NAV_JS.read_text(encoding="utf-8")
     m_nav = re.search(r"const NAV = \[[\s\S]*?\n\];", src)
@@ -134,7 +114,7 @@ def _run_node_nav_keys(plugins_payload: list[dict[str, Any]]) -> list[str]:
         f"{rt}\n"
         f"const plugins = {json.dumps(plugins_payload, ensure_ascii=False)};\n"
         "const items = navItems(flattenCards(plugins));\n"
-        "process.stdout.write(JSON.stringify(items.map(it => it.key)));\n"
+        "process.stdout.write(JSON.stringify(items));\n"
     )
     proc = subprocess.run(
         [NODE_BIN, "-e", script],
@@ -144,6 +124,10 @@ def _run_node_nav_keys(plugins_payload: list[dict[str, Any]]) -> list[str]:
         check=True,
     )
     return json.loads(proc.stdout)
+
+
+def _run_node_nav_keys(plugins_payload: list[dict[str, Any]]) -> list[str]:
+    return [it["key"] for it in _run_node_nav_items(plugins_payload)]
 
 
 def _copy_plugins_without_sim(dst_root: Path, *, include_disabled_sim: bool = False) -> Path:
@@ -263,7 +247,14 @@ def test_sim_enabled_full_20_plugins_and_routes(
     assert by_id["sim"]["nav"]["label"] == "模拟道场"
     assert by_id["sim"]["nav"]["order"] == 42
     if NODE_BIN:
-        assert _run_node_nav_keys(plugins) == FULL_14_NAV_KEYS
+        nav_items = _run_node_nav_items(plugins)
+        assert [it["key"] for it in nav_items] == FULL_14_NAV_KEYS
+        dash_nav = next(it for it in nav_items if it["key"] == "dashboard::dashboard.main")
+        assert dash_nav["label"] == "模拟道场"
+        assert [st["key"] for st in (dash_nav.get("subTabs") or [])] == [
+            "dashboard::dashboard.main",
+            "sim::sim.main",
+        ]
 
     # 3. 核心只读入口全部 200
     for ep in ("/api/p/sim/bootstrap", "/api/p/sim/dojo/scenarios", "/api/p/sim/replay/windows"):
@@ -387,10 +378,14 @@ def test_sim_unplugged_or_disabled_zero_impact(
     # 原 sim 路由自然 404（已拔出/禁用）
     assert client.get("/api/p/sim/bootstrap").status_code == 404
 
-    # 5. shell_nav 侧栏精确退回原始 13 个页签顺序
+    # 5. shell_nav 侧栏保持 10 项结构，dashboard 回退为「仪表盘」且 subTabs 不再含 sim::sim.main
     plugins = client.get("/_plugins").json()["plugins"]
     if NODE_BIN:
-        assert _run_node_nav_keys(plugins) == ORIGINAL_13_NAV_KEYS
+        nav_items = _run_node_nav_items(plugins)
+        assert [it["key"] for it in nav_items] == ORIGINAL_13_NAV_KEYS
+        dash_nav = next(it for it in nav_items if it["key"] == "dashboard::dashboard.main")
+        assert dash_nav["label"] == "仪表盘"
+        assert "sim::sim.main" not in [st["key"] for st in (dash_nav.get("subTabs") or [])]
 
 
 # ---------------------------------------------------------------- 测试 C：端到端时光机防剧透集成

@@ -1,6 +1,5 @@
 // 模拟道场 · 仪表盘顶部纸面模式无缝融合条（可插拔注册至 window.__v2SimShell.registerDashboardSlot）
 import { ensureSimCss } from './css.js';
-import { createOrderModal } from './order_modal.js';
 import {
   createSimApi, emitToast, esc, extractErrorMessage, fmtDate,
   getSimShell, openPanelCard,
@@ -16,17 +15,12 @@ function teardownActive() {
       if (st.onClock) window.removeEventListener('panel:sim-clock-change', st.onClock);
       if (st.onUniv) window.removeEventListener('panel:sim-universe-change', st.onUniv);
     }
-    if (st.orderModal) { try { st.orderModal.destroy(); } catch (e) {} }
-    if (st.scrimEl && st.scrimEl.parentNode) st.scrimEl.remove();
     if (st.slotEl) {
       st.slotEl.onchange = null;
       st.slotEl.onclick = null;
       st.slotEl.hidden = true;
       st.slotEl.innerHTML = '';
     }
-  }
-  if (typeof document !== 'undefined') {
-    document.querySelectorAll('.sim-modal-scrim[data-sim-dash-scrim]').forEach((el) => el.remove());
   }
 }
 
@@ -40,11 +34,6 @@ export function mountDashboardStrip(detail) {
   ensureSimCss();
 
   const api = createSimApi('/api/p/sim');
-  const scrimEl = document.createElement('div');
-  scrimEl.className = 'sim-modal-scrim';
-  scrimEl.dataset.simDashScrim = '1';
-  scrimEl.hidden = true;
-  document.body.appendChild(scrimEl);
 
   const refreshDash = () => {
     if (typeof detail.refresh === 'function') {
@@ -54,45 +43,21 @@ export function mountDashboardStrip(detail) {
 
   const st = {
     slotEl,
-    scrimEl,
     api,
     universes: [],
-    defaultLiveId: '',
     showCreate: false,
     loading: false,
-    orderModal: createOrderModal({ scrimEl, api, onExecuted: () => refreshDash() }),
     onClock: null,
     onUniv: null,
   };
   activeState = st;
 
-  async function ensureLiveUid() {
-    const shell = getSimShell();
-    const cur = (shell && typeof shell.getActiveUniverse === 'function') ? shell.getActiveUniverse() : '';
-    if (cur) return cur;
-    if (st.defaultLiveId) return st.defaultLiveId;
-    try {
-      const boot = await api.get('/bootstrap');
-      st.defaultLiveId = (boot && (boot.active_live_id || (boot.active_live && boot.active_live.uid))) || '';
-      if (st.defaultLiveId) return st.defaultLiveId;
-    } catch (e) {}
-    if (st.universes.length) return st.universes[0].uid;
-    const res = await api.post('/universes', { name: '纪律模拟主舱', mode: 'live_paper', initial_cash: 500000, set_active: true });
-    const uid = (res && (res.uid || (res.universe && res.universe.uid))) || '';
-    if (uid) { st.defaultLiveId = uid; await loadUniverses(); }
-    return uid;
-  }
-
   async function loadUniverses() {
     st.loading = true;
     try {
-      const [uRes, bRes] = await Promise.all([
-        api.get('/universes?mode=live_paper').catch(() => null),
-        api.get('/bootstrap').catch(() => null),
-      ]);
+      const uRes = await api.get('/universes?mode=live_paper').catch(() => null);
       const raw = (uRes && (uRes.universes || uRes.items)) || [];
       st.universes = Array.isArray(raw) ? raw.filter((u) => u && u.uid && !u.archived) : [];
-      if (bRes) st.defaultLiveId = bRes.active_live_id || (bRes.active_live && bRes.active_live.uid) || st.defaultLiveId;
     } catch (e) { /* keep current */ }
     finally {
       st.loading = false;
@@ -120,7 +85,6 @@ export function mountDashboardStrip(detail) {
         + '  <span class="sim-mono sim-muted">' + esc(clk) + ' · ' + esc(sess.phase_label || '推演中') + '</span>'
         + '</div>'
         + '<div class="sim-dash-grp">'
-        + '  <button type="button" class="sim-btn buy mini" data-ds-act="replay-order">⚡ 纪律下单</button>'
         + '  <button type="button" class="sim-btn primary mini" data-ds-act="goto-replay">⏳ 直达时光机指挥台</button>'
         + '</div></div>';
       return;
@@ -139,8 +103,6 @@ export function mountDashboardStrip(detail) {
       + '  <button type="button" class="sim-btn mini" data-ds-act="reset-univ"' + (!activeUid ? ' disabled title="切换到 sim 实验宇宙后可一键重置资金"' : '') + '>↺ 重置</button>'
       + '</div>'
       + '<div class="sim-dash-grp">'
-      + '  <button type="button" class="sim-btn buy mini" data-ds-act="live-order">⚡ 纪律下单</button>'
-      + '  <button type="button" class="sim-btn mini" data-ds-act="pass-day">🛑 记一次 PASS</button>'
       + '  <button type="button" class="sim-btn mini" data-ds-act="goto-analytics">📊 纪律归因</button>'
       + '</div>'
       + (st.showCreate
@@ -205,39 +167,6 @@ export function mountDashboardStrip(detail) {
         refreshDash();
       } catch (err) { emitToast('重置失败：' + extractErrorMessage(err)); }
       return;
-    }
-
-    if (act === 'pass-day') {
-      try {
-        const uid = await ensureLiveUid();
-        if (!uid) { emitToast('未找到可用模拟宇宙'); return; }
-        await api.post('/universe/' + encodeURIComponent(uid) + '/pass', { mood_tag: '冷静', note: '仪表盘盘中克制观望 PASS' });
-        emitToast('🛑 已记录一次「克制空仓 PASS」，Tiltmeter 上头指数降低');
-      } catch (err) { emitToast('记录 PASS 失败：' + extractErrorMessage(err)); }
-      return;
-    }
-
-    if (act === 'live-order') {
-      try {
-        const uid = await ensureLiveUid();
-        if (activeState !== st) return;
-        if (!uid) { emitToast('未找到可用模拟宇宙'); return; }
-        const uInfo = st.universes.find((u) => u.uid === uid);
-        const det = await api.get('/universe/' + encodeURIComponent(uid)).catch(() => null);
-        if (activeState !== st) return;
-        const uState = (det && (det.universe || det.state)) || {};
-        const availCash = Math.max(0, Number(uState.cash || 500000) - Number(uState.frozen_cash || 0));
-        st.orderModal.open({ uid, universeName: (uInfo && uInfo.name) || uState.name || '纪律模拟盘', side: 'BUY', availCash });
-      } catch (err) { if (activeState === st) emitToast('打开下单票失败：' + extractErrorMessage(err)); }
-      return;
-    }
-
-    if (act === 'replay-order') {
-      const sess = (shell && typeof shell.getSession === 'function') ? shell.getSession() : null;
-      const uid = sess && (sess.session_id || sess.uid);
-      if (!uid) { emitToast('未找到活跃时光战役'); return; }
-      const cash = Number((sess && (sess.cash ?? (sess.account && sess.account.cash) ?? sess.ledger_equity)) || 500000);
-      st.orderModal.open({ uid, universeName: (sess && sess.name) || '时光战役', side: 'BUY', availCash: cash });
     }
   };
 

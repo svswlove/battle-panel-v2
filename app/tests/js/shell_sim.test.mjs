@@ -161,8 +161,8 @@ function makeMockNode(tag = 'div', { id = '', className = '', dataset = {}, titl
   return node;
 }
 
-function makeMockRailBtn(cardKey, label, origIdx) {
-  const ds = { cardKey };
+function makeMockRailBtn(cardKey, label, origIdx, extraDs = {}) {
+  const ds = Object.assign({ cardKey }, extraDs);
   if (origIdx !== undefined) ds.navOrigIdx = String(origIdx);
   return makeMockNode('button', { className: 'rail-btn', dataset: ds, title: label, attrs: { 'aria-label': label } });
 }
@@ -971,4 +971,88 @@ test('V3 shell_sim teardownBridge unmounts dashSlotHandlers & cleans .sim-modal-
   await bridge.syncPluginEnabled([]);
   assert.ok(actions.includes('unmount'), 'teardownBridge(true) must notify dashSlotHandlers with unmount');
   assert.equal(env.doc.body.querySelectorAll('.sim-modal-scrim').length, 0, 'teardownBridge(true) must clean .sim-modal-scrim');
+});
+
+test('composite data-group-keys locks only when all plugins locked, and railUtilTabs locks ops in-place without moving into railTabs', async () => {
+  const env = makeMockEnv({ fetchImpl: async () => new Response('{"ok":true}', { status: 200 }), withDom: true });
+  const railTabs = makeMockNode('div', { id: 'rail-tabs' });
+  const railUtilTabs = makeMockNode('div', { id: 'rail-util-tabs' });
+
+  const bIntraday = makeMockRailBtn('intraday::intraday.main', '盘中', 0, {
+    groupKeys: 'intraday::intraday.main,event::event.main',
+  });
+  const bDaxiao = makeMockRailBtn('daxiao::daxiao.main', '估值', 1, {
+    groupKeys: 'daxiao::daxiao.main,valuation::valuation.main',
+  });
+  const bDash = makeMockRailBtn('dashboard::dashboard.main', '模拟道场', 2, {
+    groupKeys: 'dashboard::dashboard.main,sim::sim.main',
+  });
+  railTabs.appendChild(bIntraday);
+  railTabs.appendChild(bDaxiao);
+  railTabs.appendChild(bDash);
+
+  const bAlert = makeMockRailBtn('alert::alert.main', '预警', 0);
+  const bOps = makeMockRailBtn('ops::ops.main', '后台', 1);
+  railUtilTabs.appendChild(bAlert);
+  railUtilTabs.appendChild(bOps);
+
+  const toasts = [];
+  const state = { active: { key: 'intraday::intraday.main', card: null } };
+  const bridge = createSimShellBridge({
+    el: { railTabs, railUtilTabs },
+    state,
+    selectCard: (k) => { state.active = { key: k, card: null }; },
+    syncNavActive: () => {},
+    toast: (m) => toasts.push(m),
+    env,
+  });
+
+  await bridge.syncPluginEnabled([{ id: 'sim', enabled: true }]);
+  bridge.enterReplay({ session_id: 's_comp', as_of_date: '20261203', as_of_time: '10:00:00' });
+
+  // Composite group with partial lock (intraday unlocked, event locked) stays unlocked;
+  // composite group with all locked (daxiao + valuation) locks and sinks after .rail-sim-sep.
+  assert.equal(bIntraday.classList.contains('is-sim-locked'), false, 'intraday+event 复合组含未锁定成员，应保持解锁');
+  assert.equal(bDaxiao.classList.contains('is-sim-locked'), true, 'daxiao+valuation 全员锁定，应锁定');
+  assert.equal(bDaxiao.querySelector('.rail-lock-ico')?.textContent, '🔒');
+  const mainOrder = railTabs.children.map((ch) => (ch.classList.contains('rail-sim-sep') ? 'SEP' : ch.dataset.cardKey));
+  assert.deepEqual(mainOrder, [
+    'intraday::intraday.main',
+    'dashboard::dashboard.main',
+    'SEP',
+    'daxiao::daxiao.main',
+  ]);
+
+  // railUtilTabs locks ops in-place, never moves it into #rail-tabs, never inserts .rail-sim-sep
+  assert.equal(bAlert.classList.contains('is-sim-locked'), false, 'alert 保持解锁');
+  assert.equal(bOps.classList.contains('is-sim-locked'), true, 'ops 应在底部工具区原地锁定');
+  assert.equal(bOps.querySelector('.rail-lock-ico')?.textContent, '🔒');
+  assert.equal(bOps.parentNode, railUtilTabs, 'ops 不得被拉入 #rail-tabs');
+  assert.deepEqual(railUtilTabs.children.map((ch) => ch.dataset.cardKey), ['alert::alert.main', 'ops::ops.main']);
+  assert.equal(railUtilTabs.querySelector('.rail-sim-sep'), null);
+
+  // Capture-phase click on locked bottom button is blocked with toast
+  let prevented = false, stopped = false, immStopped = false;
+  railUtilTabs._emit('click', {
+    target: bOps,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+    stopImmediatePropagation: () => { immStopped = true; },
+  }, true);
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(immStopped, true);
+  assert.ok(toasts.some((t) => t.includes('时光机防剧透已锁定')));
+
+  // Exit replay restores both containers cleanly
+  await bridge.exitReplay({ notifyBackend: false });
+  assert.equal(bDaxiao.classList.contains('is-sim-locked'), false);
+  assert.equal(bOps.classList.contains('is-sim-locked'), false);
+  assert.equal(bOps.querySelector('.rail-lock-ico'), null);
+  assert.deepEqual(railTabs.children.map((ch) => ch.dataset.cardKey), [
+    'intraday::intraday.main',
+    'daxiao::daxiao.main',
+    'dashboard::dashboard.main',
+  ]);
+  assert.deepEqual(railUtilTabs.children.map((ch) => ch.dataset.cardKey), ['alert::alert.main', 'ops::ops.main']);
 });

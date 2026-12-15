@@ -14,6 +14,7 @@ import { createSimShellBridge } from './shell_sim.js';
 import { initShellAi } from './shell_ai.js';
 import { initShellAiDrawer } from './shell_ai_drawer.js';
 import { initShellLedger } from './shell_ledger.js';
+import { createKeepAlivePool, playSubtabEnter } from './shell_keepalive.js';
 
 // 两套 localStorage 键并存（panel_* 旧入口优先，写入两套同步）。
 const LS_THEMES = ['panel_theme', 'shell_theme'];
@@ -45,7 +46,7 @@ const state = {
 
 const byId = (id) => document.getElementById(id);
 const el = {
-  railTabs: byId('rail-tabs'), railInk: null, railSearch: byId('rail-search'), railNote: byId('rail-note'),
+  railTabs: byId('rail-tabs'), railUtilTabs: byId('rail-util-tabs'), subtabs: byId('shell-subtabs'), railInk: null, railSearch: byId('rail-search'), railNote: byId('rail-note'),
   railNotes: byId('rail-notes'), railGear: byId('rail-gear'), drawer: byId('drawer'), scrim: byId('scrim'),
   drawerClose: byId('drawer-close'), themeSeg: byId('theme-seg'), fsSeg: byId('fs-seg'), fxSeg: byId('fx-seg'),
   stat: byId('stat'), statLab: byId('stat-lab'), statData: byId('stat-data'), statFactor: byId('stat-factor'),
@@ -81,7 +82,7 @@ const { openSettings, closeSettings, toggleSettings, refreshStatus, doRestart } 
 function pluginBase(id) { return '/plugins/' + encodeURIComponent(id) + '/'; }
 function clearStage() {
   for (const child of Array.from(el.stage.children)) {
-    if (child !== el.empty) child.remove();
+    if (child !== el.empty && !(child.dataset && child.dataset.keepAlive === '1')) child.remove();
   }
   el.empty.hidden = false;
   el.empty.textContent = '';
@@ -251,8 +252,9 @@ async function bindNotesPanel() {
 }
 
 // ---------------------------------------------------------------- 侧边栏（rail）
-const { renderNav, syncNavActive, bindNavKeys } = createNavController({ el, state, selectCard });
+const { renderNav, syncNavActive, bindNavKeys, resolveParentKey, getSubtabDir } = createNavController({ el, state, selectCard, toast });
 const simBridge = createSimShellBridge({ el, state, selectCard, syncNavActive, toast });
+const keepAlive = createKeepAlivePool();
 
 // ---------------------------------------------------------------- 卡片挂载与自动刷新
 async function loadModule(plugin) {
@@ -272,11 +274,8 @@ function resolveCard(mod, card) {
 async function unmountActive() {
   if (!state.active) return;
   stopRefreshTimer();
-  const current = state.active;
-  state.active = null;
-  try {
-    if (current.card && typeof current.card.unmount === 'function') await current.card.unmount();
-  } catch (err) { console.warn('[shell] unmount 失败', current.key, err); }
+  const current = state.active; state.active = null;
+  try { if (current.card && typeof current.card.unmount === 'function') await current.card.unmount(); } catch (err) { console.warn('[shell] unmount 失败', current.key, err); }
   if (current.host && current.host.parentNode) current.host.remove();
 }
 
@@ -316,32 +315,34 @@ async function selectCard(key, args) {
   const meta = pool.find(function (c) { return c.key === key; });
   if (!meta) return;
 
+  const sameGrp = !silent && !!state.active && state.active.key !== meta.key && keepAlive.sameGroup(state.active.key, meta.key, resolveParentKey);
+  const sameDir = sameGrp ? getSubtabDir(state.active.key, meta.key) : 1;
+  const hasArgs = !!(args && typeof args === 'object' && Object.keys(args).length > 0);
+  if (sameGrp && !hasArgs && keepAlive.restore(meta, state, el, { resolveParentKey, getSubtabDir, fxOff, stopRefreshTimer, startRefreshTimer, syncNavActive, persistActiveCard, runSilent, isReplay: simBridge.isReplay, isOffHours: () => isOffTradingHours(state) })) return;
+  if (sameGrp && hasArgs) await keepAlive.dropKey(meta.key);
+
   const seq = ++state.selectSeq;
   pendingArgs = args || null;
-  const shieldSeq = silent ? null : stageShield.begin('正在加载「' + meta.title + '」…', '正在等待服务器返回数据');
-  if (!silent) { shellFx.pulseTopBar('busy'); syncNavActive(meta.key); }
-
-  await unmountActive();
+  const shieldSeq = (silent || sameGrp) ? null : stageShield.begin('正在加载「' + meta.title + '」…', '正在等待服务器返回数据');
+  if (!silent && !sameGrp) { shellFx.pulseTopBar('busy'); syncNavActive(meta.key); }
+  else if (sameGrp) syncNavActive(meta.key, { immediate: true });
+  if (sameGrp) { stopRefreshTimer(); keepAlive.park(state, el.stage ? el.stage.scrollTop : 0, resolveParentKey); }
+  else { await unmountActive(); await keepAlive.flushAll(); }
   if (seq !== state.selectSeq) return;
-  clearStage();
-  el.empty.hidden = true;
+  clearStage(); el.empty.hidden = true;
   if (el.stage && !silent) el.stage.scrollTop = 0;
-
   if (el.title) el.title.textContent = meta.title;
   document.title = (meta.title ? meta.title + ' · ' : '') + '作战面板 v2';
   if (el.sub) {
-    const cardTitle = String(meta.title || '').trim();
-    const pname = String(meta.pluginName || '').trim();
-    el.sub.textContent = (pname && pname !== cardTitle) ? (pname + ' · ' + String(meta.pluginId || '')) : String(meta.pluginId || '');
+    const ct = String(meta.title || '').trim(), pn = String(meta.pluginName || '').trim();
+    el.sub.textContent = (pn && pn !== ct) ? (pn + ' · ' + String(meta.pluginId || '')) : String(meta.pluginId || '');
   }
-
   const host = document.createElement('div');
-  host.className = 'card-host';
-  host.dataset.cardKey = meta.key;
+  host.className = 'card-host'; host.dataset.cardKey = meta.key;
   el.stage.append(host);
   state.active = { key: meta.key, card: null, host: host };
   if (!state.singleCard) persistActiveCard(meta.key, { historyObj: history, locationObj: location, storageObj: sessionStorage });
-  syncNavActive(silent ? null : meta.key, silent ? { immediate: true } : undefined);
+  syncNavActive(silent ? null : meta.key, (silent || sameGrp) ? { immediate: true } : undefined);
 
   let impl;
   try {
@@ -352,7 +353,7 @@ async function selectCard(key, args) {
     if (typeof impl.mount !== 'function') throw new Error('卡片 ' + meta.id + ' 缺少 mount(el, ctx)');
   } catch (err) {
     if (seq !== state.selectSeq) { host.remove(); return; }
-    if (!silent) { stageShield.end(shieldSeq); shellFx.pulseTopBar('idle'); }
+    if (!silent && !sameGrp) { stageShield.end(shieldSeq); shellFx.pulseTopBar('idle'); }
     syncNavActive(null);
     console.error('[shell] 加载卡片失败', meta.key, err);
     el.stage.append(makeErrorCard('卡片 ' + meta.title + ' 加载失败', err));
@@ -362,14 +363,17 @@ async function selectCard(key, args) {
 
   state.active.card = impl;
   try {
-    await impl.mount(host, makeCtx(meta.plugin, impl));
+    if (sameGrp) bgRefreshDepth += 1;
+    try { await impl.mount(host, makeCtx(meta.plugin, impl)); } finally { if (sameGrp) bgRefreshDepth = Math.max(0, bgRefreshDepth - 1); }
     pendingArgs = null;
     if (seq !== state.selectSeq) {
       try { if (typeof impl.unmount === 'function') await impl.unmount(); } catch (e) { /* 忽略 */ }
       if (host.parentNode) host.remove();
       return;
     }
-    if (!silent) {
+    if (sameGrp) {
+      syncNavActive(null, { immediate: true }); playSubtabEnter(host, sameDir, fxOff);
+    } else if (!silent) {
       stageShield.end(shieldSeq);
       syncNavActive(null);
       playCardEnter(host);
@@ -380,7 +384,7 @@ async function selectCard(key, args) {
     if (state.note && typeof state.note.refresh === 'function') { try { state.note.refresh(); } catch (noteErr) { /* 忽略 */ } }
   } catch (err) {
     if (seq !== state.selectSeq) { host.remove(); return; }
-    if (!silent) { stageShield.end(shieldSeq); shellFx.pulseTopBar('idle'); }
+    if (!silent && !sameGrp) { stageShield.end(shieldSeq); shellFx.pulseTopBar('idle'); }
     syncNavActive(null);
     console.error('[shell] mount 失败', meta.key, err);
     host.textContent = '';
@@ -436,11 +440,8 @@ const { bindKlineBridge, bindCardJump, bindCtxMenu, ctxOpenKline } = initOverlay
 
 // ---------------------------------------------------------------- 启动
 async function boot() {
-  showBanner('');
-  state.modules.clear();
-  state.cards = [];
-  state.allCards = [];
-  state.plugins = [];
+  showBanner(''); await keepAlive.flushAll();
+  state.modules.clear(); state.cards = []; state.allCards = []; state.plugins = [];
   const bootShieldSeq = stageShield.begin('正在初始化工作台…', '正在加载插件清单', true);
 
   let payload;
@@ -453,6 +454,8 @@ async function boot() {
     console.error('[shell] 读取插件清单失败', err);
     showBanner('读取插件清单失败：' + err.message);
     if (el.railTabs) el.railTabs.textContent = '';
+    if (el.railUtilTabs) el.railUtilTabs.textContent = '';
+    if (el.subtabs) { el.subtabs.hidden = true; el.subtabs.textContent = ''; }
     el.empty.hidden = false;
     el.empty.textContent = '核心未就绪。';
     return;
@@ -551,6 +554,7 @@ async function flushSimClock() {
       hoverCardCtl.hide();
       const cur = state.active;
       if (!cur || !cur.key) continue;
+      if (!d || d.dateChanged || d.revealChanged) await keepAlive.flushAll();
       try {
         if (cur.card && typeof cur.card.onSimClockChange === 'function') {
           await runSilent(function () { return cur.card.onSimClockChange(d); });
@@ -587,7 +591,7 @@ window.addEventListener('load', function () {
 });
 startStatusLoop({ state, refreshStatus });
 window.addEventListener('beforeunload', function () {
-  stopRefreshTimer(); evaBattle.destroy(); shellFx.destroy();
+  stopRefreshTimer(); keepAlive.flushAll(); evaBattle.destroy(); shellFx.destroy();
   hoverCardCtl.destroy(); shellAiCtl.destroy(); if (shellAiDrawerCtl) shellAiDrawerCtl.destroy(); shellLedgerCtl.destroy(); simBridge.destroy(); stopStatusLoop(state);
 });
 loadCaliber().catch(function (err) { console.warn('[shell] 口径状态读取失败', err); });

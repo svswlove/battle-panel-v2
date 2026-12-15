@@ -461,7 +461,7 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
     };
   }
   function onCaptureKeyDown(ev) {
-    if (destroyed || !tabActive || !session || isSeatMode(session) || isTypingTarget(ev) || hasBlockingPop() || isChartInteracting() || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (destroyed || !tabActive || !session || (container && container.closest && container.closest('[hidden]')) || isSeatMode(session) || isTypingTarget(ev) || hasBlockingPop() || isChartInteracting() || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const k = String(ev.key || '').toLowerCase();
     const stop = () => { ev.preventDefault(); ev.stopImmediatePropagation(); };
     if (k === 'r') { stop(); startSession({ scenario: 'random_blind' }); return; }

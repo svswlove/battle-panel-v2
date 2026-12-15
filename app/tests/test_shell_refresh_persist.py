@@ -204,17 +204,42 @@ def test_node_resolve_initial_card_key_precedence_and_fallback() -> None:
           persistedKey: '',
         });
 
+        const mergedCards = [
+          { key: 'intraday::intraday.main', id: 'intraday.main', pluginId: 'intraday', slot: 'main' },
+          { key: 'event::event.main', id: 'event.main', pluginId: 'event', slot: 'main' },
+          { key: 'dashboard::dashboard.main', id: 'dashboard.main', pluginId: 'dashboard', slot: 'main' },
+          { key: 'sim::sim.main', id: 'sim.main', pluginId: 'sim', slot: 'main' },
+        ];
+        const store = new Map([[nav.CARD_SS_KEY, 'sim::sim.main']]);
+        const ss = { getItem: (k) => (store.has(k) ? store.get(k) : null) };
+        const resMergedFromHash = nav.resolveInitialCardKey({
+          wantCard: '',
+          cards: mergedCards,
+          allCards: mergedCards,
+          persistedKey: nav.readPersistedCard({ hash: '#card=event%3A%3Aevent.main' }, ss),
+        });
+        const resMergedFromSs = nav.resolveInitialCardKey({
+          wantCard: '',
+          cards: mergedCards,
+          allCards: mergedCards,
+          persistedKey: nav.readPersistedCard({ hash: '' }, ss),
+        });
+
         process.stdout.write(JSON.stringify({
           resSingle,
           resPersistedByKey,
           resPersistedById,
           resStaleFallback,
           resEmptyFallback,
+          resMergedFromHash,
+          resMergedFromSs,
         }));
         """
     )
     assert out["resSingle"] == "ops::ops.main"
     assert out["resPersistedByKey"] == "sector::sector.board"
     assert out["resPersistedById"] == "ops::ops.main"
-    assert out["resStaleFallback"] == "dashboard::dashboard.main"
-    assert out["resEmptyFallback"] == "dashboard::dashboard.main"
+    assert out["resStaleFallback"] == "sector::sector.board"
+    assert out["resEmptyFallback"] == "sector::sector.board"
+    assert out["resMergedFromHash"] == "event::event.main"
+    assert out["resMergedFromSs"] == "sim::sim.main"

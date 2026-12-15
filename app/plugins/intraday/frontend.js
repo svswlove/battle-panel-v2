@@ -493,7 +493,7 @@ export default {
         }
       };
 
-      const visible = () => !(typeof document !== 'undefined' && document.hidden);
+      const visible = () => !(typeof document !== 'undefined' && document.hidden) && !root.hidden;
       const amvRefresh = amvrefresh.createRefresher({
         api: api,
         now: () => new Date(),
