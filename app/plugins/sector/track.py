@@ -291,9 +291,17 @@ def build_sector_intraday(ctx: Any, codes: Any) -> Dict[str, Any]:
 def _track_skeleton(ctx: Any, date: Any = "") -> Dict[str, Any]:
     weights: Dict[str, float] = {}
     wdate = None
+    in_replay = _store._is_sim_replay(ctx)
     d = str(date or "") or None
     dk = _dkey(d) if d else ""
     dash = f"{dk[:4]}-{dk[4:6]}-{dk[6:]}" if (len(dk) == 8 and dk.isdigit()) else d
+    if in_replay:
+        sim_dt = _store._sim_now(ctx)
+        sim_iso = sim_dt.strftime("%Y-%m-%d")
+        if not dash or dash > sim_iso:
+            dash = sim_iso
+        if not d or _dkey(d) > sim_dt.strftime("%Y%m%d"):
+            d = sim_dt.strftime("%Y%m%d")
     if dash:
         with _cards._conn_opt(ctx) as conn:
             if conn is not None:
@@ -302,6 +310,15 @@ def _track_skeleton(ctx: Any, date: Any = "") -> Dict[str, Any]:
             "weights": weights, "weights_date": wdate,
             "stale": False, "stale_reason": "",
             "last_ts": None, "meta": {}}
+
+
+def _latest_nonempty_boards(snaps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    for s in reversed(snaps):
+        if isinstance(s, dict):
+            b = s.get("boards")
+            if isinstance(b, dict) and b:
+                return b
+    return {}
 
 
 def build_sector_track(ctx: Any, date: Any, owner: Any = None) -> Dict[str, Any]:
@@ -323,24 +340,35 @@ def build_sector_track(ctx: Any, date: Any, owner: Any = None) -> Dict[str, Any]
     snaps = data["dates"].get(d) or []
     fill_fn = getattr(owner, "fill_idx_chg", None) if owner is not None else None
     snaps = fill_fn(ctx, snaps, _dkey(d)) if callable(fill_fn) else fill_idx_chg(ctx, snaps, _dkey(d), owner=owner)
-    boards = (snaps[-1].get("boards") if snaps else {}) or {}
+    boards = _latest_nonempty_boards(snaps) if snaps else {}
 
     weights: Dict[str, float] = {}
     wdate = None
     dk = _dkey(d)
     dash = f"{dk[:4]}-{dk[4:6]}-{dk[6:]}" if (len(dk) == 8 and dk.isdigit()) else str(d)
+    if in_replay:
+        sim_iso = _store._sim_now(ctx).strftime("%Y-%m-%d")
+        if dash and dash > sim_iso:
+            dash = sim_iso
     with _cards._conn_opt(ctx) as conn:
         if conn is not None:
             weights, wdate = _track_weights(conn, dash)
 
     last_ts = (snaps[-1].get("ts") if snaps else "")
-    stale_fn = getattr(owner, "_track_stale", None) if owner is not None else None
-    stale, stale_reason = stale_fn(last_ts) if callable(stale_fn) else _track_stale(last_ts)
+    meta_doc = data.get("meta") or {}
+    if in_replay and (meta_doc.get("synthesized") or meta_doc.get("boards_synthesized")):
+        stale, stale_reason = False, ""
+    else:
+        stale_fn = getattr(owner, "_track_stale", None) if owner is not None else None
+        if callable(stale_fn):
+            stale, stale_reason = stale_fn(last_ts)
+        else:
+            stale, stale_reason = _track_stale(last_ts, now=_store._sim_now(ctx) if in_replay else None)
     return {"date": d, "snapshots": snaps, "boards": boards,
             "weights": weights, "weights_date": wdate,
             "stale": stale, "stale_reason": stale_reason,
             "last_ts": last_ts or None,
-            "meta": data.get("meta") or {}}
+            "meta": meta_doc}
 
 
 def build_backfill_status(ctx: Any) -> Dict[str, Any]:

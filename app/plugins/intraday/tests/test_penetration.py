@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import arch_guard  # noqa: E402
-from app.plugins.intraday import backend, penetration_view  # noqa: E402
+from app.plugins.intraday import backend, penetration_intraday, penetration_view  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
@@ -426,12 +426,155 @@ def test_real_artifact_dual_exchange_official_daily_integrity() -> None:
 
 
 def test_arch_guard_zero_violations_for_penetration() -> None:
-    """penetration_view.py 与 backend.py 必须严格零 R1–R6 架构违规。"""
+    """penetration_view.py、penetration_intraday.py 与 backend.py 必须严格零 R1–R6 架构违规。"""
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     declared = arch_guard._extract_declared_targets(manifest)
-    for fname in ("penetration_view.py", "backend.py"):
+    for fname in ("penetration_view.py", "penetration_intraday.py", "backend.py"):
         src = (PLUGIN_DIR / fname).read_text(encoding="utf-8")
         hits = arch_guard.scan_plugin_source(
             src, f"app/plugins/intraday/{fname}", "intraday", declared, {"intraday", "thermometer"}
         )
         assert not hits, f"{fname} 命中 arch_guard 违规：{hits}"
+
+
+class _FakeBarObj:
+    def __init__(self, d8: str, hhmm: str, close: float, amount: float) -> None:
+        self.time = dt.datetime.strptime(f"{d8} {hhmm}", "%Y%m%d %H:%M")
+        self.close = close
+        self.amount = amount
+
+
+class _FakeMinuteQuotes(_FakeQuotes):
+    def __init__(self, days_map: Optional[Dict[str, Dict[str, Any]]] = None, hist_map: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__()
+        self._days_map = days_map or {}
+        self._hist_map = hist_map or {}
+
+    def minute_bars(self, glb: str, count: int = 241):
+        dmap = self._days_map.get(glb) or {}
+        if not dmap:
+            return []
+        latest = sorted(dmap.keys())[-1]
+        return list(dmap[latest])
+
+    def minute_bars_days(self, glb: str, days: int = 5):
+        dmap = self._days_map.get(glb) or {}
+        keep = sorted(dmap.keys())[-days:]
+        return {k: list(dmap[k]) for k in keep}
+
+    def minute_bars_history(self, glb: str, date8: str):
+        return list((self._hist_map.get(glb) or {}).get(date8) or [])
+
+
+def _make_fake_intraday_days() -> Dict[str, Dict[str, Any]]:
+    times = ["09:31", "09:32", "09:33", "09:34", "09:35"]
+    days_map: Dict[str, Dict[str, Any]] = {}
+    for glb in ("sh000300", "sh000016", "sh000905", "sh000852", "sh000688", "sz399006", "sh880008"):
+        days_map[glb] = {
+            "20261214": [_FakeBarObj("20261214", "15:00", 4000.0, 1e8)],
+            "20261215": [_FakeBarObj("20261215", t, 3980.0 if t == "09:33" else 4004.0, 2e8) for t in times],
+        }
+    for glb in ("sh510300", "sh510050", "sh510500", "sh512100", "sh588000", "sz159915"):
+        # 5 日基线：每分钟 0.20 亿；今日 09:33 突击放量 0.80 亿（4.0x）且相对指数正溢价
+        days_map[glb] = {
+            "20261211": [_FakeBarObj("20261211", t, 4.00, 0.20e8) for t in times],
+            "20261214": [_FakeBarObj("20261214", t, 4.00, 0.20e8) for t in times],
+            "20261215": [
+                _FakeBarObj("20261215", t, 3.992 if t == "09:33" else 4.008, 0.80e8 if t == "09:33" else 0.20e8)
+                for t in times
+            ],
+        }
+    return days_map
+
+
+def test_penetration_intraday_live_5d_baseline_and_surge(tmp_path: Path) -> None:
+    """盘中追踪实盘路由返回 7 指数分时、严格剔除当日的 5 日同分基线、溢价差(bp)、四象限与时间轴。"""
+    penetration_view.clear_cache()
+    penetration_intraday.clear_cache()
+    (tmp_path / penetration_view.ARTIFACT).write_text(
+        json.dumps(_sample_artifact(), ensure_ascii=False), encoding="utf-8"
+    )
+    ctx = _FakeCtx(tmp_path, postclose=False, quotes=_FakeMinuteQuotes(_make_fake_intraday_days()))
+    body = _client(ctx).get("/api/p/intraday/penetration-intraday").json()
+    assert body["ok"] is True and body["available"] is True
+    assert body["meta"]["date"] == "2026-12-15"
+    assert body["meta"]["baseline_source"] == "5d_same_min"
+    assert body["times"] == ["09:31", "09:32", "09:33", "09:34", "09:35"]
+    assert set(body["order"]) == {"all_a", "000300.SH", "000016.SH", "000905.SH", "000852.SH", "000688.SH", "399006.SZ"}
+    hs300 = body["indices"]["000300.SH"]
+    bar_933 = hs300["bars"][2]
+    assert bar_933["a"] == pytest.approx(0.8, abs=1e-3)
+    # 5 日同分基线严格排除当日 0.80 亿，保持 0.20 亿 + 其余未给分钟线的默认 U 型基线之和
+    assert bar_933["b"] < bar_933["a"]
+    # 指数 3980/4000 = -0.50%，ETF 3.992/4.00 = -0.20% -> 相对正溢价 +30.0 bp
+    assert bar_933["i"] == pytest.approx(-0.5, abs=0.02)
+    assert bar_933["p"] == pytest.approx(30.0, abs=0.5)
+    assert len(body["quadrants"]) == 4
+    assert any(ev["t"] == "09:33" and ev["tag"] == "急跌护盘" for ev in body["timeline"])
+
+
+def test_penetration_intraday_history_and_sim_replay_cutoff(tmp_path: Path) -> None:
+    """历史复盘日走 minute_bars_history + U型基线；sim_replay 严格按 as_of_time 截断零前视。"""
+    penetration_view.clear_cache()
+    penetration_intraday.clear_cache()
+    hist_map: Dict[str, Any] = {}
+    for glb in ("sh000300", "sh000016", "sh000905", "sh000852", "sh000688", "sz399006", "sh880008", "sh510300"):
+        hist_map[glb] = {
+            "20261211": [
+                {"t": "20261211 09:31", "c": 4.00, "amount": 0.5e8, "pc": 4.00},
+                {"t": "20261211 09:32", "c": 4.02, "amount": 0.6e8, "pc": 4.00},
+                {"t": "20261211 14:55", "c": 4.10, "amount": 2.5e8, "pc": 4.00},
+            ]
+        }
+
+    class _ReplaySim(_FakeSim):
+        def current(self):
+            return SimpleNamespace(as_of_date="20261211", as_of_time="09:32:00")
+
+    ctx = _FakeCtx(tmp_path, postclose=True, quotes=_FakeMinuteQuotes(hist_map=hist_map))
+    ctx.sim = _ReplaySim(replay=True, watermark8="20261211")
+    body = _client(ctx).get("/api/p/intraday/penetration-intraday?date=20261211").json()
+    assert body["ok"] is True and body["available"] is True
+    assert body["meta"]["sim_replay"] is True
+    assert body["meta"]["baseline_source"] == "u_curve_avg20"
+    assert body["times"][-1] == "09:32"
+    assert "14:55" not in body["times"], "回放态严禁泄露截断时刻之后的分钟线"
+
+    # 缺行情时优雅降级不 500
+    penetration_intraday.clear_cache()
+    ctx_empty = _FakeCtx(tmp_path, postclose=True, quotes=_FakeMinuteQuotes())
+    body_empty = _client(ctx_empty).get("/api/p/intraday/penetration-intraday").json()
+    assert body_empty["ok"] is True and body_empty["available"] is False
+
+
+def test_penetration_intraday_preopen_reason_and_cache_cap(tmp_path: Path) -> None:
+    """回放态开盘前（<09:31）返回友好提示，且 _RESP_CACHE 严格受 _RESP_CACHE_MAX 上限淘汰。"""
+    penetration_view.clear_cache()
+    penetration_intraday.clear_cache()
+
+    class _PreOpenSim(_FakeSim):
+        def current(self):
+            return SimpleNamespace(as_of_date="20261211", as_of_time="09:20:00")
+
+    ctx_pre = _FakeCtx(tmp_path, postclose=True, quotes=_FakeMinuteQuotes())
+    ctx_pre.sim = _PreOpenSim(replay=True, watermark8="20261211")
+    body_pre = _client(ctx_pre).get("/api/p/intraday/penetration-intraday").json()
+    assert body_pre["ok"] is True and body_pre["available"] is False
+    assert "尚未开盘" in body_pre["reason"] and "09:20" in body_pre["reason"]
+
+    # 预填满 _RESP_CACHE，再写入 1 条时必须淘汰最旧项，总量不超 _RESP_CACHE_MAX
+    penetration_intraday.clear_cache()
+    for i in range(penetration_intraday._RESP_CACHE_MAX):
+        penetration_intraday._RESP_CACHE[f"old_{i}"] = (1000.0 + i, {"ok": True})
+    hist_map = {
+        glb: {"20261211": [{"t": "20261211 09:31", "c": 4.0, "amount": 0.5e8, "pc": 4.0}]}
+        for glb in ("sh000300", "sh000016", "sh000905", "sh000852", "sh000688", "sz399006", "sh880008", "sh510300")
+    }
+    ctx_ok = _FakeCtx(tmp_path, postclose=True, quotes=_FakeMinuteQuotes(hist_map=hist_map))
+    res = penetration_intraday.build_penetration_intraday_response(
+        ctx_ok, sim_replay=True, as_of_date="20261211", as_of_time="09:31:00"
+    )
+    assert res["ok"] is True and res["available"] is True
+    assert len(penetration_intraday._RESP_CACHE) <= penetration_intraday._RESP_CACHE_MAX
+    assert "old_0" not in penetration_intraday._RESP_CACHE
+

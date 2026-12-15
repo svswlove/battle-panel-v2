@@ -36,6 +36,9 @@ HTTP_TIMEOUT_S = 5.0
 OVERNIGHT_SLOTS = 241
 
 YAHOO_URL_TPL = "https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=1m&range={rng}"
+YAHOO_HIST_URL_TPL = "https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?period1={p1}&period2={p2}&interval={iv}"
+REPLAY_DISK_PREFIX = "global_indices_replay_v1_"
+REPLAY_CACHE_MAX_DAYS = 16
 SINA_URL = "https://hq.sinajs.cn/list=gb_ixic,gb_inx,gb_dji,b_NKY,b_KOSPI,znb_KOSPI,hf_NQ"
 SINA_HEADERS = {"Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"}
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
@@ -60,14 +63,18 @@ OVERNIGHT_CODES: Tuple[str, ...] = ("^IXIC", "^GSPC", "^DJI", "^N225", "^KS11")
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: Dict[str, Any] = {"at": 0.0, "doc": None, "bg_refreshing": False}
+_REPLAY_LOCK = threading.Lock()
+_REPLAY_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 def clear_cache() -> None:
-    """清空进程内外盘 TTL 缓存与盘中实时滚动缓存（供单测隔离使用）。"""
+    """清空进程内外盘 TTL 缓存、历史回放缓存与盘中实时滚动缓存（供单测隔离使用）。"""
     with _CACHE_LOCK:
         _CACHE["at"] = 0.0
         _CACHE["doc"] = None
         _CACHE["bg_refreshing"] = False
+    with _REPLAY_LOCK:
+        _REPLAY_CACHE.clear()
     _GS.clear_rolling()
 
 
@@ -920,3 +927,579 @@ def fetch_global_indices(
         prefer_domestic=prefer_domestic, now_dt=now_dt,
         mono=mono, eff_ttl=eff_ttl,
     )
+
+
+# ---------------------------------------------------------------- 历史回放外盘（严格因果 + 双级缓存）
+
+def _norm_d8(raw: Any) -> str:
+    s = "".join(ch for ch in str(raw or "").strip() if ch.isdigit())
+    return s[:8] if len(s) >= 8 else ""
+
+
+def _d8_to_iso(d8: str) -> str:
+    return f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}" if len(d8) == 8 else ""
+
+
+def _norm_hms(raw: Any, default: str = "15:00:00") -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return default
+    parts = s.split(":")
+    try:
+        hh = max(0, min(23, int(parts[0])))
+        mm = max(0, min(59, int(parts[1]))) if len(parts) > 1 else 0
+        ss = max(0, min(59, int(parts[2]))) if len(parts) > 2 else 0
+        return f"{hh:02d}:{mm:02d}:{ss:02d}"
+    except ValueError:
+        return default
+
+
+def _replay_disk_read(ctx: Any, d8: str) -> Optional[Dict[str, Any]]:
+    reader = getattr(ctx, "cache_read", None) if ctx is not None else None
+    if not callable(reader):
+        return None
+    try:
+        raw = reader(REPLAY_DISK_PREFIX + d8)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(raw, dict) or raw.get("v") != 1 or raw.get("date") != _d8_to_iso(d8):
+        return None
+    return raw
+
+
+def _replay_disk_write(ctx: Any, d8: str, bundle: Dict[str, Any]) -> None:
+    writer = getattr(ctx, "cache_write", None) if ctx is not None else None
+    if not callable(writer):
+        return
+    try:
+        writer(REPLAY_DISK_PREFIX + d8, bundle)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fetch_one_yahoo_hist(
+    spec: Dict[str, Any],
+    p1: int,
+    p2: int,
+    iv: str,
+    http_get: Callable[..., Tuple[int, str]],
+) -> Dict[str, Any]:
+    code = spec["code"]
+    url = YAHOO_HIST_URL_TPL.format(encoded=spec["encoded"], p1=int(p1), p2=int(p2), iv=iv)
+    try:
+        status, body = http_get(
+            url, headers=YAHOO_HEADERS, timeout=HTTP_TIMEOUT_S + 2.0, use_proxy=True, encoding="utf-8",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "code": code, "error": f"{type(exc).__name__}: {exc}"}
+    if int(status or 0) != 200:
+        return {"ok": False, "code": code, "error": f"http_{status}", "http_status": int(status or 0)}
+    return parse_yahoo_chart(code, body, spec)
+
+
+def _split_sessions(bars: Sequence[Tuple[int, float]], gap_s: int = 6 * 3600) -> List[List[Tuple[int, float]]]:
+    if not bars:
+        return []
+    sessions: List[List[Tuple[int, float]]] = [[bars[0]]]
+    for item in bars[1:]:
+        if item[0] - sessions[-1][-1][0] > gap_s:
+            sessions.append([item])
+        else:
+            sessions[-1].append(item)
+    return sessions
+
+
+def _select_replay_session(
+    code: str,
+    parsed: Dict[str, Any],
+    target_iso: str,
+    is_us: bool,
+) -> Dict[str, Any]:
+    """从多日历史 bars 中提取目标回放日严格因果交易段与昨收基线。"""
+    bars: List[Tuple[int, float]] = list(parsed.get("bars") or [])
+    if not bars:
+        return {"ok": False, "code": code, "error": parsed.get("error") or "no_bars"}
+    target_day = datetime.strptime(target_iso, "%Y-%m-%d").replace(tzinfo=TZ_BJT)
+    spec = SYMBOL_BY_CODE.get(code, {"code": code, "name": code, "lunch_gap_min": 0})
+
+    if is_us:
+        # 隔夜美股：严格取 target_iso 08:30 BJT 之前已收盘的最近一场美股常规交易
+        us_cutoff = int((target_day + timedelta(hours=8, minutes=30)).timestamp())
+        causal = [b for b in bars if b[0] <= us_cutoff]
+        if not causal:
+            return {"ok": False, "code": code, "error": "no_overnight_us_bars"}
+        sessions = _split_sessions(causal, gap_s=6 * 3600)
+        picked = sessions[-1]
+        pre_close = sessions[-2][-1][1] if len(sessions) >= 2 else parsed.get("pre_close")
+        if pre_close is None or pre_close <= 0:
+            pre_close = picked[0][1]
+        return {
+            "ok": True,
+            "code": code,
+            "name": spec["name"],
+            "source": str(parsed.get("source") or "yahoo"),
+            "degraded_daily": False,
+            "pre_close": float(pre_close),
+            "bars": [[int(t), float(c)] for t, c in picked],
+            "sess_start": int(picked[0][0]),
+            "sess_end": int(picked[0][0]) + 390 * 60,
+            "lunch_gap_min": 0,
+            "sym_date": _bjt_dt(picked[-1][0]).strftime("%Y-%m-%d"),
+            "error": "",
+        }
+
+    if code == "NQ=F":
+        day_bars = [
+            b for b in bars
+            if _bjt_dt(b[0]).strftime("%Y-%m-%d") == target_iso
+            and "08:00" <= _bjt_dt(b[0]).strftime("%H:%M") <= "15:00"
+        ]
+        if not day_bars:
+            return {"ok": False, "code": code, "error": "no_asian_nq_bars"}
+        pre_cands = [
+            c for ts, c in bars
+            if _bjt_dt(ts).strftime("%Y-%m-%d") == target_iso
+            and "04:50" <= _bjt_dt(ts).strftime("%H:%M") <= "05:59"
+        ]
+        if not pre_cands:
+            day0_ts = int((target_day + timedelta(hours=6)).timestamp())
+            pre_cands = [c for ts, c in bars if ts < day0_ts]
+        pre_close = pre_cands[-1] if pre_cands else (parsed.get("pre_close") or day_bars[0][1])
+        return {
+            "ok": True,
+            "code": code,
+            "name": spec["name"],
+            "source": str(parsed.get("source") or "yahoo"),
+            "degraded_daily": False,
+            "pre_close": float(pre_close),
+            "bars": [[int(t), float(c)] for t, c in day_bars],
+            "sess_start": int((target_day + timedelta(hours=8)).timestamp()),
+            "sess_end": int((target_day + timedelta(hours=15)).timestamp()),
+            "lunch_gap_min": 0,
+            "sym_date": target_iso,
+            "error": "",
+        }
+
+    # 日经225 / 韩国KOSPI：取 target_iso 当日 BJT 分时；昨收取严格 < target_iso 的最后一根 bar
+    day_bars = [b for b in bars if _bjt_dt(b[0]).strftime("%Y-%m-%d") == target_iso]
+    if not day_bars:
+        return {"ok": False, "code": code, "error": f"no_asian_bars_{target_iso}"}
+    prev_bars = [b for b in bars if _bjt_dt(b[0]).strftime("%Y-%m-%d") < target_iso]
+    pre_close = prev_bars[-1][1] if prev_bars else (parsed.get("pre_close") or day_bars[0][1])
+    sess_start = int((target_day + timedelta(hours=8)).timestamp())
+    sess_end = int((target_day + timedelta(hours=14, minutes=30)).timestamp())
+    return {
+        "ok": True,
+        "code": code,
+        "name": spec["name"],
+        "source": str(parsed.get("source") or "yahoo"),
+        "degraded_daily": False,
+        "pre_close": float(pre_close),
+        "bars": [[int(t), float(c)] for t, c in day_bars],
+        "sess_start": sess_start,
+        "sess_end": sess_end,
+        "lunch_gap_min": int(spec.get("lunch_gap_min") or 0),
+        "sym_date": target_iso,
+        "error": "",
+    }
+
+
+def _select_replay_daily_fallback(
+    code: str,
+    parsed_1d: Dict[str, Any],
+    target_iso: str,
+    is_us: bool,
+) -> Dict[str, Any]:
+    """超过 Yahoo 60 日分钟线保留窗口时，降级为日线收盘涨跌幅（绝不编造分时曲线）。"""
+    bars: List[Tuple[int, float]] = list(parsed_1d.get("bars") or [])
+    if not bars:
+        return {"ok": False, "code": code, "error": parsed_1d.get("error") or "no_daily_bars"}
+    spec = SYMBOL_BY_CODE.get(code, {"code": code, "name": code, "lunch_gap_min": 0})
+    dated = [(_bjt_dt(ts).strftime("%Y-%m-%d"), ts, c) for ts, c in bars]
+    if is_us:
+        # 隔夜美股：取严格早于 target_iso 的最近一日日线（或前夜美东日）
+        cand = [x for x in dated if x[0] < target_iso]
+        if not cand:
+            return {"ok": False, "code": code, "error": "no_us_daily_bar"}
+        picked = cand[-1]
+        pre = cand[-2][2] if len(cand) >= 2 else parsed_1d.get("pre_close")
+    else:
+        exact = [x for x in dated if x[0] == target_iso]
+        prev = [x for x in dated if x[0] < target_iso]
+        if not exact:
+            return {"ok": False, "code": code, "error": f"no_asian_daily_bar_{target_iso}"}
+        picked = exact[-1]
+        pre = prev[-1][2] if prev else parsed_1d.get("pre_close")
+    if pre is None or pre <= 0:
+        return {"ok": False, "code": code, "error": "no_daily_pre_close"}
+    return {
+        "ok": True,
+        "code": code,
+        "name": spec["name"],
+        "source": "yahoo_1d",
+        "degraded_daily": True,
+        "pre_close": float(pre),
+        "bars": [[int(picked[1]), float(picked[2])]],
+        "sess_start": None,
+        "sess_end": None,
+        "lunch_gap_min": 0,
+        "sym_date": picked[0],
+        "error": "",
+    }
+
+
+def _fetch_replay_symbol(
+    spec: Dict[str, Any],
+    d8: str,
+    http_get: Optional[Callable[..., Tuple[int, str]]],
+    ex_kline: Optional[Callable[..., Dict[str, Any]]],
+) -> Tuple[str, Dict[str, Any]]:
+    code = spec["code"]
+    is_us = spec.get("group") == "us"
+    iso = _d8_to_iso(d8)
+    target_day = datetime.strptime(iso, "%Y-%m-%d").replace(tzinfo=TZ_BJT)
+    p1 = int((target_day - timedelta(days=5)).timestamp())
+    p2 = int((target_day + timedelta(days=1, hours=2)).timestamp())
+
+    last_err = "http_get_unavailable"
+    # 1) 主源：Yahoo v8 历史 5m（覆盖近 60 日，速度与精度最佳）
+    if callable(http_get):
+        res_5m = _fetch_one_yahoo_hist(spec, p1, p2, "5m", http_get)
+        if res_5m.get("ok"):
+            picked = _select_replay_session(code, res_5m, iso, is_us=is_us)
+            if picked.get("ok"):
+                return code, picked
+            last_err = picked.get("error") or "session_not_found"
+        else:
+            last_err = res_5m.get("error") or "yahoo_5m_failed"
+
+    # 2) 兜底 1：eltdx 7727 global_ex_kline（若可用且覆盖该日）
+    if callable(ex_kline):
+        for ex_cd in _GS.ELTDX_KLINE_CANDIDATES.get(code, ()):
+            try:
+                raw_kl = ex_kline(ex_cd, period="5m", count=400)
+            except Exception:  # noqa: BLE001
+                continue
+            parsed_kl = _GS.parse_eltdx_kline_bars(code, raw_kl, spec)
+            if parsed_kl.get("ok"):
+                picked = _select_replay_session(code, parsed_kl, iso, is_us=is_us)
+                if picked.get("ok"):
+                    return code, picked
+
+    # 3) 兜底 2：超过分钟保留窗口的早期日期，降级 Yahoo 1d 日线（绝不造假分时曲线）
+    if callable(http_get):
+        p1_d = int((target_day - timedelta(days=12)).timestamp())
+        res_1d = _fetch_one_yahoo_hist(spec, p1_d, p2, "1d", http_get)
+        if res_1d.get("ok"):
+            fb = _select_replay_daily_fallback(code, res_1d, iso, is_us=is_us)
+            if fb.get("ok"):
+                return code, fb
+            last_err = fb.get("error") or last_err
+
+    return code, {
+        "ok": False,
+        "code": code,
+        "name": spec["name"],
+        "source": "none",
+        "degraded_daily": False,
+        "pre_close": None,
+        "bars": [],
+        "sess_start": None,
+        "sess_end": None,
+        "lunch_gap_min": int(spec.get("lunch_gap_min") or 0),
+        "sym_date": "",
+        "error": last_err,
+    }
+
+
+def _get_replay_bundle(
+    d8: str,
+    ctx: Any = None,
+    *,
+    http_get: Optional[Callable[..., Tuple[int, str]]] = None,
+    ex_kline: Optional[Callable[..., Dict[str, Any]]] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    d8_n = _norm_d8(d8)
+    iso = _d8_to_iso(d8_n)
+    if not d8_n:
+        return {"v": 1, "date": "", "symbols": {}}
+
+    if not force:
+        with _REPLAY_LOCK:
+            hit = _REPLAY_CACHE.get(d8_n)
+            if hit is not None:
+                return hit
+        if http_get is None and ex_kline is None:
+            disk = _replay_disk_read(ctx, d8_n)
+            if disk is not None:
+                with _REPLAY_LOCK:
+                    _REPLAY_CACHE[d8_n] = disk
+                return disk
+
+    quotes = getattr(ctx, "quotes", None) if ctx is not None else None
+    getter = http_get if http_get is not None else (getattr(quotes, "http_get_text", None) if quotes is not None else None)
+    ex_kl = ex_kline if ex_kline is not None else (getattr(quotes, "global_ex_kline", None) if quotes is not None else None)
+
+    sym_map: Dict[str, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=len(SYMBOLS)) as pool:
+        futs = [pool.submit(_fetch_replay_symbol, spec, d8_n, getter, ex_kl) for spec in SYMBOLS]
+        for fut in futs:
+            try:
+                code, rec = fut.result(timeout=HTTP_TIMEOUT_S + 4.0)
+                sym_map[code] = rec
+            except Exception:  # noqa: BLE001
+                pass
+    for spec in SYMBOLS:
+        if spec["code"] not in sym_map:
+            sym_map[spec["code"]] = {
+                "ok": False, "code": spec["code"], "name": spec["name"],
+                "source": "none", "degraded_daily": False, "pre_close": None,
+                "bars": [], "sess_start": None, "sess_end": None,
+                "lunch_gap_min": int(spec.get("lunch_gap_min") or 0),
+                "sym_date": "", "error": "timeout",
+            }
+
+    bundle: Dict[str, Any] = {"v": 1, "date": iso, "symbols": sym_map}
+    if any(r.get("ok") for r in sym_map.values()):
+        with _REPLAY_LOCK:
+            if len(_REPLAY_CACHE) >= REPLAY_CACHE_MAX_DAYS:
+                _REPLAY_CACHE.pop(next(iter(_REPLAY_CACHE)), None)
+            _REPLAY_CACHE[d8_n] = bundle
+        if http_get is None and ex_kline is None:
+            _replay_disk_write(ctx, d8_n, bundle)
+    return bundle
+
+
+def preload_replay_global_indices(
+    d8: str,
+    ctx: Any = None,
+    *,
+    http_get: Optional[Callable[..., Tuple[int, str]]] = None,
+    ex_kline: Optional[Callable[..., Dict[str, Any]]] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """预热并缓存指定回放日的历史外盘全天原始序列（供 replay_preload 并行调用）。"""
+    d8_n = _norm_d8(d8)
+    if not d8_n:
+        return {"ok": False, "date": "", "symbols_ok": 0}
+    with _REPLAY_LOCK:
+        was_cached = (not force) and (d8_n in _REPLAY_CACHE)
+    bundle = _get_replay_bundle(d8_n, ctx=ctx, http_get=http_get, ex_kline=ex_kline, force=force)
+    syms = bundle.get("symbols") or {}
+    ok_cnt = sum(1 for r in syms.values() if isinstance(r, dict) and r.get("ok"))
+    return {"ok": ok_cnt > 0, "date": d8_n, "cached": was_cached, "symbols_ok": ok_cnt}
+
+
+def slice_replay_global_indices(
+    bundle: Dict[str, Any],
+    as_of_date: str,
+    as_of_time: str = "15:00:00",
+) -> Dict[str, Any]:
+    """按回放时钟 (as_of_date, as_of_time) 对全天外盘缓存做 O(1) 严格因果截断。"""
+    d8 = _norm_d8(as_of_date) or _norm_d8(bundle.get("date"))
+    iso = _d8_to_iso(d8)
+    hms = _norm_hms(as_of_time, "15:00:00")
+    cutoff_dt = datetime.strptime(f"{iso} {hms}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ_BJT)
+    cutoff_ts = int(cutoff_dt.timestamp())
+
+    syms_raw = bundle.get("symbols") or {}
+    asian_series: Dict[str, Dict[str, Any]] = {}
+    overnight_series: Dict[str, Dict[str, Any]] = {}
+    meta_map: Dict[str, Dict[str, Any]] = {}
+
+    # 1) 亚盘同轴（^N225 / ^KS11 / NQ=F）：严格截断 ts <= cutoff_ts
+    for code in ASIAN_CODES:
+        spec = SYMBOL_BY_CODE[code]
+        rec = syms_raw.get(code) or {}
+        if rec.get("ok") and rec.get("degraded_daily"):
+            pre = _pos_num(rec.get("pre_close"))
+            raw_bars = rec.get("bars") or []
+            px = _pos_num(raw_bars[-1][1]) if raw_bars else None
+            # 早期日线降级：盘中未收盘时不泄露当日收盘涨跌幅，14:30 后展示日线收盘
+            if hms < "14:30:00":
+                entry = {
+                    "code": code, "name": spec["name"], "status": "stale",
+                    "source": str(rec.get("source") or "yahoo_1d"),
+                    "snapshot_only": True, "date": rec.get("sym_date") or iso,
+                    "asof": hms[:5], "pre_close": round(pre, 4) if pre else None,
+                    "last_price": None, "last_pct": None,
+                    "stale_reason": "早期日期超出分钟线保留窗口（收盘后可见日线）",
+                    "error": "", "points": [],
+                }
+            else:
+                entry = {
+                    "code": code, "name": spec["name"], "status": "stale",
+                    "source": str(rec.get("source") or "yahoo_1d"),
+                    "snapshot_only": True, "date": rec.get("sym_date") or iso,
+                    "asof": "15:00", "pre_close": round(pre, 4) if pre else None,
+                    "last_price": round(px, 4) if px else None,
+                    "last_pct": _pct(px, pre),
+                    "stale_reason": "早期日期超出分钟线保留窗口，展示日线收盘涨跌幅",
+                    "error": "", "points": [],
+                }
+            asian_series[code] = entry
+            meta_map[code] = {k: v for k, v in entry.items() if k != "points"}
+        elif rec.get("ok") and rec.get("bars"):
+            pre = _pos_num(rec.get("pre_close"))
+            bars_cut = [(int(t), float(c)) for t, c in rec["bars"] if int(t) <= cutoff_ts]
+            points: List[Dict[str, Any]] = []
+            by_hm: Dict[str, float] = {}
+            for ts, c in bars_cut:
+                hm = _bjt_dt(ts).strftime("%H:%M")
+                if "08:00" <= hm <= "15:00":
+                    by_hm[hm] = c
+            for hm in sorted(by_hm):
+                pv = _pct(by_hm[hm], pre)
+                if pv is not None:
+                    points.append({"t": hm, "pct": pv})
+            if bars_cut:
+                last_px = bars_cut[-1][1]
+                last_pct = _pct(last_px, pre)
+                asof_hm = _bjt_dt(bars_cut[-1][0]).strftime("%H:%M")
+                status = "ok"
+                stale_reason = ""
+            else:
+                last_px = None
+                last_pct = None
+                asof_hm = hms[:5]
+                status = "stale"
+                stale_reason = "尚未开盘"
+            entry = {
+                "code": code, "name": spec["name"], "status": status,
+                "source": str(rec.get("source") or "yahoo"),
+                "snapshot_only": False, "date": rec.get("sym_date") or iso,
+                "asof": asof_hm, "pre_close": round(pre, 4) if pre else None,
+                "last_price": round(last_px, 4) if last_px else None,
+                "last_pct": last_pct, "stale_reason": stale_reason,
+                "error": "", "points": points,
+            }
+            asian_series[code] = entry
+            meta_map[code] = {k: v for k, v in entry.items() if k != "points"}
+        else:
+            entry = {
+                "code": code, "name": spec["name"], "status": "error",
+                "source": "none", "snapshot_only": False, "date": "", "asof": "",
+                "pre_close": None, "last_price": None, "last_pct": None,
+                "stale_reason": "", "error": rec.get("error") or "fetch_failed",
+                "points": [],
+            }
+            asian_series[code] = entry
+            meta_map[code] = {k: v for k, v in entry.items() if k != "points"}
+
+    # 2) 归一化序列（^IXIC / ^GSPC / ^DJI 取前夜已收盘走势；^N225 / ^KS11 严格截断 <= cutoff_ts）
+    progress_pct = [round(i * 100.0 / float(OVERNIGHT_SLOTS - 1), 2) for i in range(OVERNIGHT_SLOTS)]
+    for code in OVERNIGHT_CODES:
+        spec = SYMBOL_BY_CODE[code]
+        rec = syms_raw.get(code) or {}
+        is_us = spec.get("group") == "us"
+        if rec.get("ok") and rec.get("degraded_daily"):
+            pre = _pos_num(rec.get("pre_close"))
+            raw_bars = rec.get("bars") or []
+            px = _pos_num(raw_bars[-1][1]) if raw_bars else None
+            hide_asian = (not is_us) and hms < "14:30:00"
+            entry = {
+                "code": code, "name": spec["name"], "status": "stale",
+                "source": str(rec.get("source") or "yahoo_1d"),
+                "snapshot_only": True, "date": rec.get("sym_date") or iso,
+                "asof": hms[:5] if hide_asian else "收盘",
+                "pre_close": round(pre, 4) if pre else None,
+                "last_price": None if hide_asian else (round(px, 4) if px else None),
+                "last_pct": None if hide_asian else _pct(px, pre),
+                "stale_reason": (
+                    "早期日期超出分钟线保留窗口（收盘后可见日线）" if hide_asian
+                    else "早期日期超出分钟线保留窗口，展示日线收盘涨跌幅"
+                ),
+                "error": "", "pcts": [None] * OVERNIGHT_SLOTS,
+            }
+            overnight_series[code] = entry
+            if code not in meta_map:
+                meta_map[code] = {k: v for k, v in entry.items() if k != "pcts"}
+        elif rec.get("ok") and rec.get("bars"):
+            pre = _pos_num(rec.get("pre_close"))
+            raw_bars = [(int(t), float(c)) for t, c in rec["bars"]]
+            bars_use = raw_bars if is_us else [b for b in raw_bars if b[0] <= cutoff_ts]
+            if bars_use:
+                last_px = bars_use[-1][1]
+                last_pct = _pct(last_px, pre)
+                asof_hm = _bjt_dt(bars_use[-1][0]).strftime("%H:%M")
+                pcts = _resample_session_to_241(
+                    bars_use, pre, rec.get("sess_start"), rec.get("sess_end"),
+                    int(rec.get("lunch_gap_min") or 0),
+                )
+                status = "ok"
+                stale_reason = ""
+            else:
+                last_px = None
+                last_pct = None
+                asof_hm = hms[:5]
+                pcts = [None] * OVERNIGHT_SLOTS
+                status = "stale"
+                stale_reason = "尚未开盘"
+            entry = {
+                "code": code, "name": spec["name"], "status": status,
+                "source": str(rec.get("source") or "yahoo"),
+                "snapshot_only": False, "date": rec.get("sym_date") or iso,
+                "asof": asof_hm, "pre_close": round(pre, 4) if pre else None,
+                "last_price": round(last_px, 4) if last_px else None,
+                "last_pct": last_pct, "stale_reason": stale_reason,
+                "error": "", "pcts": pcts,
+            }
+            overnight_series[code] = entry
+            if code not in meta_map:
+                meta_map[code] = {k: v for k, v in entry.items() if k != "pcts"}
+        else:
+            entry = {
+                "code": code, "name": spec["name"], "status": "error",
+                "source": "none", "snapshot_only": False, "date": "", "asof": "",
+                "pre_close": None, "last_price": None, "last_pct": None,
+                "stale_reason": "", "error": rec.get("error") or "fetch_failed",
+                "pcts": [None] * OVERNIGHT_SLOTS,
+            }
+            overnight_series[code] = entry
+            if code not in meta_map:
+                meta_map[code] = {k: v for k, v in entry.items() if k != "pcts"}
+
+    any_ok = any(m.get("status") in ("ok", "stale") for m in meta_map.values())
+    return {
+        "ok": any_ok,
+        "replay": True,
+        "replay_date": iso,
+        "asof": f"{iso} {hms}",
+        "cache_ttl_s": 0,
+        "cached": True,
+        "symbols": meta_map,
+        "asian_beijing": {
+            "start": "08:00",
+            "end": "15:00",
+            "a_share_start": "09:30",
+            "a_share_end": "15:00",
+            "lunch_start": "11:30",
+            "lunch_end": "13:00",
+            "date": iso,
+            "slots": _asian_slots(),
+            "series": asian_series,
+        },
+        "overnight_norm": {
+            "slot_count": OVERNIGHT_SLOTS,
+            "progress_pct": progress_pct,
+            "series": overnight_series,
+        },
+    }
+
+
+def fetch_replay_global_indices(
+    ctx: Any,
+    as_of_date: str,
+    as_of_time: str = "15:00:00",
+    *,
+    force: bool = False,
+    http_get: Optional[Callable[..., Tuple[int, str]]] = None,
+    ex_kline: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """回放态外盘历史分时入口：按回放日读/拉缓存 + 严格因果切片。"""
+    d8 = _norm_d8(as_of_date)
+    if not d8:
+        return {"ok": False, "replay": True, "error": "invalid_replay_date", "symbols": {}}
+    bundle = _get_replay_bundle(d8, ctx=ctx, http_get=http_get, ex_kline=ex_kline, force=force)
+    return slice_replay_global_indices(bundle, d8, as_of_time)

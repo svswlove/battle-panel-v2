@@ -345,6 +345,17 @@ export function renderMain(c) {
   if (c.view === 'mainline') {
     paintStFilter(c, null);
     syncTopAux(c);
+    const inReplay = !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
+    const mlEmpty = !c.mainline || !c.mainline.available || !Array.isArray(c.mainline.sectors) || !c.mainline.sectors.length;
+    if (inReplay && mlEmpty) {
+      const box = el('div', { class: 'rb-empty' });
+      box.append(el('div', null, '全景模拟回放态下当日主线作战快照暂缺，建议在「资金异动」查看当日实时活跃市值排行与资金流向。'));
+      const btn = el('button', { type: 'button', class: 'sec-qbtn on', style: 'margin-top:8px' }, '前往「资金异动」');
+      btn.addEventListener('click', () => { c.view = 'table'; c._paintControls(); c._render(); });
+      box.append(btn);
+      c.body.append(box);
+      return;
+    }
     c.body.append(renderMainlineView(c));
     return;
   }

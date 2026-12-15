@@ -75,6 +75,10 @@ function normBoardName(s) {
     .replace(/[\u2160-\u216b]+$/, '');
 }
 
+function isSimReplay() {
+  return !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
+}
+
 const card = {
   id: 'sector.board',
   title: '板块',
@@ -88,6 +92,7 @@ const card = {
     this.destroyed = false;
     this.level = 'L2';
     this.view = 'mainline';
+    if (isSimReplay()) this.view = 'table';
     this.sortKey = 'd';
     this.sortDir = -1;
     this.winN = 3;
@@ -164,6 +169,11 @@ const card = {
 
   async onSimClockChange(ev) {
     if (this.destroyed) return;
+    const enteringReplay = !!(ev && ev.session && !ev.prev) || (isSimReplay() && ev && ev.dateChanged && !this.mainline);
+    if (enteringReplay && this.view === 'mainline') {
+      this.view = 'table';
+      this._paintControls();
+    }
     const next = {
       dateChanged: !!(ev && ev.dateChanged),
       revealChanged: !!(ev && ev.revealChanged),

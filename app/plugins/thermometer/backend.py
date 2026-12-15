@@ -28,9 +28,12 @@
 """
 from __future__ import annotations
 
+import copy
 import importlib.util as _ilu
 import sys
+import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -87,6 +90,19 @@ INDEX_880008_TTL = 60.0
 INDEX_880008_TIMEOUT = 5.0
 _INDEX_880008_CACHE: Dict[str, Any] = {"at": 0.0, "rows": None, "ctx_id": 0, "count": 0}
 _DEFAULT_CTX: Any = None
+
+#: 回放态专用只读内存缓存（按 watermark_d8 隔离，绝不污染实盘缓存）
+_REPLAY_CACHE_LOCK = threading.RLock()
+_REPLAY_CACHE_MAX = 8
+_REPLAY_META_CACHE: "OrderedDict[tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+_REPLAY_DIMS_SRC_CACHE: "OrderedDict[tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+
+
+def clear_replay_cache() -> None:
+    """清空温度计回放态只读内存缓存（供停止回放或单测调用）。"""
+    with _REPLAY_CACHE_LOCK:
+        _REPLAY_META_CACHE.clear()
+        _REPLAY_DIMS_SRC_CACHE.clear()
 
 
 def _now_dt() -> datetime:
@@ -390,6 +406,13 @@ def register(ctx) -> APIRouter:
     def meta() -> Dict[str, Any]:
         """口径元信息：断点日期、序列库行数、三项/四项计数与轻快照状态。只读白名单文件。"""
         in_replay, wm8 = _sim_watermark(ctx)
+        meta_key = (id(ctx), str(getattr(ctx, "data_dir", "") or ""), wm8) if (in_replay and wm8) else None
+        if meta_key is not None:
+            with _REPLAY_CACHE_LOCK:
+                cached_meta = _REPLAY_META_CACHE.get(meta_key)
+                if cached_meta is not None:
+                    _REPLAY_META_CACHE.move_to_end(meta_key)
+                    return copy.deepcopy(cached_meta)
         snaps = _snapshot_status(getattr(ctx, "data_dir", None))
         try:
             doc = ctx.panel_json("panic_breadth")
@@ -415,6 +438,12 @@ def register(ctx) -> APIRouter:
         out = caliber(doc)
         out["refresh_script"] = REFRESH_SCRIPT_KEY
         out["snapshots"] = snaps
+        if meta_key is not None:
+            with _REPLAY_CACHE_LOCK:
+                _REPLAY_META_CACHE[meta_key] = copy.deepcopy(out)
+                _REPLAY_META_CACHE.move_to_end(meta_key)
+                while len(_REPLAY_META_CACHE) > _REPLAY_CACHE_MAX:
+                    _REPLAY_META_CACHE.popitem(last=False)
         return out
 
     @router.get("/dims")
@@ -445,15 +474,38 @@ def register(ctx) -> APIRouter:
             except Exception:  # noqa: BLE001 - 钩子异常回退 sentiment
                 rows, row_source = [], "sentiment"
 
-        conn = ctx.db_read("track_pool.db")
-        try:
-            if not rows:
+        if not rows:
+            conn = ctx.db_read("track_pool.db")
+            try:
                 rows = _dims.load_sentiment(conn)
                 row_source = "sentiment"
-            if not rows:
-                return {"ok": False, "reason": "track_pool.db 里既无 emotion v2.0 日线也无 sentiment ts='close' 行",
-                        "dims": [], "missing": []}
-            # 只读序列：龙虎榜（hithink 缓存 + 东财免费日汇总回退）+ 位置（880008）+ 两融（全市场汇总）+ 恐慌广度量能序列 + 主力资金（L2）
+            finally:
+                conn.close()
+        if not rows:
+            return {"ok": False, "reason": "track_pool.db 里既无 emotion v2.0 日线也无 sentiment ts='close' 行",
+                    "dims": [], "missing": []}
+
+        # 只读序列：龙虎榜（hithink 缓存 + 东财免费日汇总回退）+ 位置（880008）+ 两融（全市场汇总）+ 恐慌广度量能序列 + 主力资金（L2）
+        src_key = (
+            (id(ctx), str(getattr(ctx, "data_dir", "") or ""), str(paths.SUMMER_TOOLS_DIR), wm8)
+            if (in_replay and wm8)
+            else None
+        )
+        cached_src: Optional[Dict[str, Any]] = None
+        if src_key is not None:
+            with _REPLAY_CACHE_LOCK:
+                cached_src = _REPLAY_DIMS_SRC_CACHE.get(src_key)
+                if cached_src is not None:
+                    _REPLAY_DIMS_SRC_CACHE.move_to_end(src_key)
+
+        if cached_src is not None:
+            dragon = cached_src["dragon"]
+            dragon_series = cached_src["dragon_series"]
+            index = cached_src["index"]
+            margin_series = cached_src["margin_series"]
+            panic_series = cached_src["panic_series"]
+            flow_series = cached_src["flow_series"]
+        else:
             if in_replay:
                 dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME, max_date8=wm8)
                 dragon_series = _dims.load_dragon_series_file(Path(ctx.data_dir) / DRAGON_FILE, max_date8=wm8)
@@ -486,26 +538,128 @@ def register(ctx) -> APIRouter:
                 # 白名单未登记 / 文件缺失 / 顶层不是对象 → 降级，不抛到页面
                 flow_series = {"rows": [], "meta": {}, "latest": {},
                                "reason": "主力资金序列不可读（%s: %s）" % (type(exc).__name__, exc)}
-            index_flow = None if (flow_series["rows"] or in_replay) else _index_flow(ctx)
-            return _dims.build_dims(
-                rows, index,
-                promo_rate=promo_rate,
-                promo_base=promo_base,
-                promo_label=promo_label,
-                panic_median_q=panic_median_q,
-                panic_amount_q=panic_amount_q,
-                panic_median=panic_median,
-                panic_amount=panic_amount,
-                flow_series=flow_series,
-                index_flow=index_flow,
-                dragon=dragon,
-                row_source=row_source,
-                panic_series=panic_series,
-                margin_series=margin_series,
-                dragon_series=dragon_series,
-            )
-        finally:
-            conn.close()
+            if src_key is not None:
+                with _REPLAY_CACHE_LOCK:
+                    _REPLAY_DIMS_SRC_CACHE[src_key] = {
+                        "dragon": dragon,
+                        "dragon_series": dragon_series,
+                        "index": index,
+                        "margin_series": margin_series,
+                        "panic_series": panic_series,
+                        "flow_series": flow_series,
+                    }
+                    _REPLAY_DIMS_SRC_CACHE.move_to_end(src_key)
+                    while len(_REPLAY_DIMS_SRC_CACHE) > _REPLAY_CACHE_MAX:
+                        _REPLAY_DIMS_SRC_CACHE.popitem(last=False)
+
+        index_flow = None if (flow_series["rows"] or in_replay) else _index_flow(ctx)
+        return _dims.build_dims(
+            rows, index,
+            promo_rate=promo_rate,
+            promo_base=promo_base,
+            promo_label=promo_label,
+            panic_median_q=panic_median_q,
+            panic_amount_q=panic_amount_q,
+            panic_median=panic_median,
+            panic_amount=panic_amount,
+            flow_series=flow_series,
+            index_flow=index_flow,
+            dragon=dragon,
+            row_source=row_source,
+            panic_series=panic_series,
+            margin_series=margin_series,
+            dragon_series=dragon_series,
+        )
+
+    def _build_replay_meta_for_wm(wm8: str) -> Optional[Dict[str, Any]]:
+        w8 = _norm_d8(wm8)
+        if not w8:
+            return None
+        meta_key = (id(ctx), str(getattr(ctx, "data_dir", "") or ""), w8)
+        with _REPLAY_CACHE_LOCK:
+            cached = _REPLAY_META_CACHE.get(meta_key)
+            if cached is not None:
+                _REPLAY_META_CACHE.move_to_end(meta_key)
+                return copy.deepcopy(cached)
+        snaps = _snapshot_status(getattr(ctx, "data_dir", None))
+        try:
+            doc = ctx.panel_json("panic_breadth")
+        except (PermissionError, FileNotFoundError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        raw_series = doc.get("series") or []
+        sliced = [
+            r for r in raw_series
+            if isinstance(r, dict)
+            and str(r.get("date") or "").replace("-", "")[:8] <= w8
+        ]
+        out = caliber(dict(doc, series=sliced))
+        out["refresh_script"] = REFRESH_SCRIPT_KEY
+        out["snapshots"] = snaps
+        with _REPLAY_CACHE_LOCK:
+            _REPLAY_META_CACHE[meta_key] = copy.deepcopy(out)
+            _REPLAY_META_CACHE.move_to_end(meta_key)
+            while len(_REPLAY_META_CACHE) > _REPLAY_CACHE_MAX:
+                _REPLAY_META_CACHE.popitem(last=False)
+        return out
+
+    def _build_replay_dims_src_for_wm(wm8: str) -> Dict[str, Any]:
+        w8 = _norm_d8(wm8)
+        src_key = (id(ctx), str(getattr(ctx, "data_dir", "") or ""), str(paths.SUMMER_TOOLS_DIR), w8)
+        with _REPLAY_CACHE_LOCK:
+            cached = _REPLAY_DIMS_SRC_CACHE.get(src_key)
+            if cached is not None:
+                _REPLAY_DIMS_SRC_CACHE.move_to_end(src_key)
+                return cached
+        dragon = _dims.load_dragon_series(Path(paths.SUMMER_TOOLS_DIR) / DRAGON_CACHE_DIRNAME, max_date8=w8)
+        dragon_series = _dims.load_dragon_series_file(Path(ctx.data_dir) / DRAGON_FILE, max_date8=w8)
+        index = _dims.load_index_series(Path(ctx.data_dir) / INDEX_FILE, max_date8=w8)
+        margin_series = _dims.load_margin_series(Path(ctx.data_dir) / MARGIN_FILE, max_date8=w8)
+        try:
+            raw_panic = ctx.panel_json("panic_breadth")
+            panic_series = _dims.parse_panic_series(raw_panic, max_date8=w8)
+        except (FileNotFoundError, PermissionError, ValueError) as exc:
+            panic_series = {"rows": [], "reason": "%s: %s" % (type(exc).__name__, exc)}
+        try:
+            raw_flow = ctx.panel_json(FLOW_SERIES_NAME)
+            flow_series = _dims.parse_index_flow_series(raw_flow, max_date8=w8)
+        except (FileNotFoundError, PermissionError, ValueError) as exc:
+            flow_series = {"rows": [], "meta": {}, "latest": {},
+                           "reason": "主力资金序列不可读（%s: %s）" % (type(exc).__name__, exc)}
+        bundle = {
+            "dragon": dragon,
+            "dragon_series": dragon_series,
+            "index": index,
+            "margin_series": margin_series,
+            "panic_series": panic_series,
+            "flow_series": flow_series,
+        }
+        if w8:
+            with _REPLAY_CACHE_LOCK:
+                _REPLAY_DIMS_SRC_CACHE[src_key] = bundle
+                _REPLAY_DIMS_SRC_CACHE.move_to_end(src_key)
+                while len(_REPLAY_DIMS_SRC_CACHE) > _REPLAY_CACHE_MAX:
+                    _REPLAY_DIMS_SRC_CACHE.popitem(last=False)
+        return bundle
+
+    def _prewarm_replay(wm8: str) -> Dict[str, Any]:
+        w8 = _norm_d8(wm8)
+        if not w8:
+            return {"ok": False, "reason": "invalid_wm8"}
+        meta_doc = _build_replay_meta_for_wm(w8)
+        src_doc = _build_replay_dims_src_for_wm(w8)
+        return {
+            "ok": True,
+            "wm8": w8,
+            "meta_ready": meta_doc is not None,
+            "dims_src_ready": bool(src_doc),
+        }
+
+    reg_hook = getattr(ctx, "register_hook", None)
+    if callable(reg_hook):
+        reg_hook("thermometer.prewarm_replay", _prewarm_replay)
+        reg_hook("thermometer.clear_replay_cache", clear_replay_cache)
 
     @router.get("/breadth_880")
     def breadth_880() -> Dict[str, Any]:

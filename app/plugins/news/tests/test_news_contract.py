@@ -706,3 +706,74 @@ def test_semantic_dedup_ruixinwei_and_guardrails_and_hide_noise(tmp_path):
     assert len(clean_rows) == 4
     assert "cls:ad" not in {r["uid"] for r in clean_rows}
     assert "cls:u5" not in {r["uid"] for r in clean_rows}
+
+
+# ---------------------------------------------------------------- /latest 增量横幅端点
+
+def test_latest_default_sa_cursor_short_circuit_and_filters(tmp_path):
+    """/latest 默认只返回 S/A、支持 cursor 零开销短路、新增入库后游标失效、支持 grades/mine_only 与空库/缺库边界。"""
+    db = tmp_path / "news_latest.db"
+    _mk_db(db)
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, FOCUS, STOCK_NAMES)), prefix="/api/p/news")
+    c = TestClient(app)
+
+    # 1. 默认 grades=S,A：只含 S/A（排除 B/C），返回 cursor / server_ts / cluster_uids / snippet
+    r1 = c.get("/api/p/news/latest").json()
+    assert r1["ok"] is True and r1["changed"] is True
+    assert r1["date"] == "20261121"
+    assert r1["cursor"].startswith("20261121:")
+    assert isinstance(r1["server_ts"], int) and r1["server_ts"] > 0
+    assert r1["total"] == 10  # 9 S + 1 A (em:8)
+    assert all(row["grade"] in ("S", "A") for row in r1["rows"])
+    assert all("cluster_uids" in row and "snippet" in row and "content" not in row for row in r1["rows"])
+
+    # 2. 原样带回 cursor：零开销短路返回 changed=False & rows=[]
+    r2 = c.get("/api/p/news/latest", params={"cursor": r1["cursor"]}).json()
+    assert r2["ok"] is True and r2["changed"] is False
+    assert r2["cursor"] == r1["cursor"]
+    assert r2["rows"] == []
+
+    # 3. grades=S 仅返回 S；mine_only=true 仅返回 mine=True
+    rs = c.get("/api/p/news/latest", params={"grades": "S"}).json()
+    assert rs["total"] == 9 and all(row["grade"] == "S" for row in rs["rows"])
+    rm = c.get("/api/p/news/latest", params={"mine_only": "true"}).json()
+    assert rm["total"] == 2 and all(row["mine"] is True for row in rm["rows"])
+
+    # 4. 库内新增一条 S 级快讯后，旧 cursor 立即失效并返回新条目
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,source_level,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cls:999", "cls", "999", T0 + 120, "20261121", "", "2026-11-21T12:02:00+08:00",
+         "央行宣布全面降准0.5个百分点", "央行宣布全面降准0.5个百分点，释放长期流动性",
+         "https://cls.cn/999", "A", "", ""),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('cls:999','U2','u3.0')")
+    conn.commit()
+    conn.close()
+
+    r3 = c.get("/api/p/news/latest", params={"cursor": r1["cursor"]}).json()
+    assert r3["ok"] is True and r3["changed"] is True
+    assert r3["cursor"] != r1["cursor"]
+    assert r3["rows"][0]["uid"] == "cls:999" and r3["rows"][0]["grade"] == "S"
+
+    # 5. 空表返回 changed=False & rows=[]
+    empty_db = tmp_path / "news_empty.db"
+    conn = sqlite3.connect(empty_db)
+    conn.executescript(SCHEMA)
+    conn.commit()
+    conn.close()
+    app_empty = FastAPI()
+    app_empty.include_router(backend.register(FakeCtx(empty_db, FOCUS, STOCK_NAMES)), prefix="/api/p/news")
+    re_res = TestClient(app_empty).get("/api/p/news/latest").json()
+    assert re_res["ok"] is True and re_res["changed"] is False and re_res["rows"] == []
+
+    # 6. 缺库返回 503
+    class NoDbCtx:
+        def db_read(self, name):
+            raise FileNotFoundError(name)
+
+    app_missing = FastAPI()
+    app_missing.include_router(backend.register(NoDbCtx()), prefix="/api/p/news")
+    assert TestClient(app_missing).get("/api/p/news/latest").status_code == 503

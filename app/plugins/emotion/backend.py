@@ -61,9 +61,18 @@ def register(ctx) -> APIRouter:
         finally:
             conn.close()
 
+    def _prewarm_replay(wm8: str, history_days: int = 200) -> Dict[str, Any]:
+        conn = ctx.db_read("track_pool.db")
+        try:
+            return source.prewarm_replay(conn, wm8=wm8, history_days=history_days, ctx=ctx)
+        finally:
+            conn.close()
+
     reg_hook = getattr(ctx, "register_hook", None)
     if callable(reg_hook):
         reg_hook("emotion.daily_history", _daily_history)
+        reg_hook("emotion.prewarm_replay", _prewarm_replay)
+        reg_hook("emotion.clear_replay_cache", source.clear_cache)
 
     @router.get("/meta")
     def meta() -> Dict[str, Any]:

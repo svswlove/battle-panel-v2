@@ -351,3 +351,58 @@ def stitch_sina_realtime(
             if e_rec.get("source") == "yahoo":
                 e_rec["source"] = "yahoo+sina"
             meta_map[code] = {k: v for k, v in e_rec.items() if k != "points"}
+
+
+ELTDX_KLINE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
+    "^DJI": ("A_DJI",),
+    "^GSPC": ("A_SPX",),
+    "^IXIC": ("A_IXIC",),
+    "^N225": ("NK0Y", "C_NQJP"),
+    "^KS11": ("D_NQKR",),
+}
+
+
+def parse_eltdx_kline_bars(
+    sym: str,
+    raw_kl: Optional[Dict[str, Any]],
+    spec: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """将 eltdx global_ex_kline 返回的 5m K 线转为标准 bars 列表（用于 Yahoo 不可用时的历史兜底）。"""
+    name = (spec or {}).get("name") or sym
+    if not isinstance(raw_kl, dict) or not raw_kl.get("ok"):
+        return {"ok": False, "code": sym, "error": "eltdx_kline_empty"}
+    raw_bars = raw_kl.get("bars") or []
+    bars: List[Tuple[int, float]] = []
+    for item in raw_bars:
+        if not isinstance(item, dict):
+            continue
+        t_raw = str(item.get("t") or item.get("datetime") or "").strip()
+        px = _pos_num(item.get("c") if item.get("c") is not None else item.get("close"))
+        if not t_raw or px is None:
+            continue
+        dt_parsed: Optional[datetime] = None
+        for fmt in ("%Y%m%d %H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y%m%d %H:%M:%S"):
+            try:
+                dt_parsed = datetime.strptime(t_raw[:19], fmt).replace(tzinfo=TZ_BJT)
+                break
+            except ValueError:
+                continue
+        if dt_parsed is not None:
+            bars.append((int(dt_parsed.timestamp()), px))
+    if not bars:
+        return {"ok": False, "code": sym, "error": "eltdx_kline_no_bars"}
+    bars.sort(key=lambda x: x[0])
+    return {
+        "ok": True,
+        "code": sym,
+        "name": name,
+        "source": "eltdx",
+        "pre_close": None,
+        "last_price": bars[-1][1],
+        "last_ts": bars[-1][0],
+        "bars": bars,
+        "sess_start": None,
+        "sess_end": None,
+        "lunch_gap_min": int((spec or {}).get("lunch_gap_min") or 0),
+    }
+

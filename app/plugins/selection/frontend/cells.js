@@ -311,11 +311,12 @@ export function conceptTip(con) {
 }
 
 export function sectorCell(sec, ml, con, tc) {
-  const hasSec = !!(sec && sec.name);
-  const hasTc = !!(tc && tc.name && tc.name !== (sec && sec.name));
+  const secObj = (typeof sec === 'string' && sec.trim()) ? { name: sec.trim() } : sec;
+  const hasSec = !!(secObj && secObj.name);
+  const hasTc = !!(tc && tc.name && tc.name !== (secObj && secObj.name));
   const hasCon = !!(con && con.n);
   if (!hasSec && !hasCon && !hasTc) return '<span class="mut">—</span>';
-  const c = hasSec ? (REGIME_CLS[sec.regime] || 'cool') : 'cool';
+  const c = hasSec ? (REGIME_CLS[secObj.regime] || 'cool') : 'cool';
   let mlTag = '';
   if (ml) {
     const lb = ml.lb || ml.label || (ml.c ? '走坏' : '');
@@ -330,11 +331,11 @@ export function sectorCell(sec, ml, con, tc) {
   }
   const mlOnCon = !hasTc && hasCon && con.src === 'ml' && !!mlTag;
   const topHtml = '<div class="sel-sec-top">'
-    + '<span class="sel-sec-nm" title="' + esc((sec && sec.code) || '') + '">'
-    + esc(hasSec ? sec.name : '—') + '</span>'
+    + '<span class="sel-sec-nm" title="' + esc((secObj && secObj.code) || '') + '">'
+    + esc(hasSec ? secObj.name : '—') + '</span>'
     + (mlOnCon ? '' : mlTag)
-    + (hasSec && sec.regime ? '<span class="sel-dk ' + c + '" title="板块多空（0AMV 工作台双轨口径）">'
-      + esc(sec.regime) + '</span>' : '')
+    + (hasSec && secObj.regime ? '<span class="sel-dk ' + c + '" title="板块多空（0AMV 工作台双轨口径）">'
+      + esc(secObj.regime) + '</span>' : '')
     + '</div>';
   if (hasTc) {
     const pre = tc.is_implicit ? '隐性·' : '实跟·';

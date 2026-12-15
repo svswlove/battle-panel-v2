@@ -37,6 +37,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 
+from app.core.contract import get_sim_context, is_replay
+
 TZ = timezone(timedelta(hours=8))
 TEXT_DIR_NAME = "event_ledger"     # manifest.data.text 里声明的只读文本目录名
 QUIET_DAYS = 90                    # 安静超过这个天数 → 沉底 + 标灰（任务书 §3.2）
@@ -48,7 +50,15 @@ _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
 
 def _today() -> date:
-    """今天的自然日（Asia/Shanghai）。抽成函数便于测试注入。"""
+    """今天的自然日（Asia/Shanghai）。回放态返回模拟交易日。"""
+    if is_replay():
+        sc = get_sim_context()
+        d8 = str(getattr(sc, "as_of_date", "") or "").replace("-", "")[:8]
+        if len(d8) == 8 and d8.isdigit():
+            try:
+                return datetime.strptime(d8, "%Y%m%d").date()
+            except ValueError:
+                pass
     return datetime.now(TZ).date()
 
 
@@ -174,6 +184,22 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
         return None
 
     today = _today()
+    in_rep = is_replay()
+    if in_rep:
+        today_iso = today.isoformat()
+        had_nodes = bool(nodes)
+        nodes = [n for n in nodes if str(n.get("date_iso") or "") <= today_iso]
+        if start_d is not None and start_d > today:
+            return None
+        if had_nodes and not nodes:
+            return None
+        if last_d is not None and last_d > today:
+            if nodes:
+                last_d = datetime.strptime(nodes[-1]["date_iso"], "%Y-%m-%d").date()
+                last_p = nodes[-1]["precision"]
+                last_raw = _display(last_d, last_p)
+            else:
+                return None
     days_ago = (today - last_d).days
     return {
         "id": _text(doc.get("id")) or path.stem,

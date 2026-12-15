@@ -66,7 +66,7 @@ function genDates(count) {
 }
 
 function makePayload() {
-  const dates = genDates(80); // ends around 2026-11-20; let's append 2026-12-10..2026-12-14
+  const dates = genDates(297); // 297 + 3 = 300 交易日，用于验证默认「近1年」= 250 日窗口
   dates.push('2026-12-10', '2026-12-11', '2026-12-14');
 
   const mkSeries = (basePen, baseIdx, isC = false) => {
@@ -211,6 +211,87 @@ function makePayload() {
   };
 }
 
+function makeIntradayPayload() {
+  const times = [];
+  for (let m = 31; m <= 59; m += 1) times.push('09:' + String(m).padStart(2, '0'));
+  for (let m = 0; m <= 10; m += 1) times.push('10:' + String(m).padStart(2, '0'));
+  const defs = [
+    ['all_a', '全A龙队宽基', '全A', '880008.SH', '四象限汇总', 19, '510300', '沪深300ETF'],
+    ['000300.SH', '沪深300', '沪深300', '000300.SH', '大盘蓝筹', 4, '510300', '沪深300ETF'],
+    ['000016.SH', '上证50', '上证50', '000016.SH', '大盘蓝筹', 2, '510050', '上证50ETF'],
+    ['000905.SH', '中证500', '中证500', '000905.SH', '中盘500', 3, '510500', '中证500ETF'],
+    ['000852.SH', '中证1000', '中证1000', '000852.SH', '小盘1000', 4, '512100', '中证1000ETF'],
+    ['000688.SH', '科创50', '科创50', '000688.SH', '双创成长', 3, '588000', '科创50ETF'],
+    ['399006.SZ', '创业板指', '创业板', '399006.SZ', '双创成长', 3, '159915', '创业板ETF'],
+  ];
+  const indices = {};
+  defs.forEach(([id, name, short_name, index_code, style, etf_count, code, etfName]) => {
+    const isAll = id === 'all_a';
+    const bars = times.map((t, k) => {
+      // 在 09:41–09:45 制造 2.4x 放量（5m 柱达 2.4x），在 09:50 制造 3.5x 强突击
+      const base = isAll ? 2.0 : 0.4;
+      let mult = 1.0;
+      if (k >= 10 && k <= 14) mult = 2.4;
+      if (k === 19) mult = 3.6;
+      const a = Number((base * mult).toFixed(3));
+      const idxPct = Number((k >= 10 && k <= 14 ? -0.45 : (0.15 + k * 0.01)).toFixed(2));
+      const premBp = Number((k >= 10 && k <= 14 ? 14.5 : 3.2).toFixed(1));
+      return { a, b: base, i: idxPct, e: Number((idxPct + premBp / 100).toFixed(2)), p: premBp };
+    });
+    indices[id] = {
+      id,
+      name,
+      short_name,
+      index_code,
+      style,
+      etf_count,
+      etfs: [
+        { code, ts_code: code + '.SH', name: etfName, index_name: short_name, amt_yi: 42.5, avg20_yi: 65.0, ratio: 2.1, pct: -0.35, prem_bp: 12.0 },
+      ],
+      summary: {
+        amt_yi: isAll ? 186.4 : 42.5,
+        base_cum_yi: isAll ? 120.0 : 25.0,
+        avg20_yi: isAll ? 650.0 : 120.0,
+        cum_ratio: 1.7,
+        idx_pct: -0.35,
+        basket_pct: -0.23,
+        prem_bp: 12.0,
+        peak_min_t: '09:50',
+        peak_min_amt_yi: isAll ? 7.2 : 1.44,
+        peak_min_ratio: 3.6,
+        surge_bars_2x: 6,
+      },
+      bars,
+    };
+  });
+  return {
+    ok: true,
+    available: true,
+    schema: 1,
+    meta: {
+      date: '2026-12-15',
+      asof: '10:10',
+      is_live: true,
+      is_postclose: false,
+      sim_replay: false,
+      baseline_source: '5d_same_min',
+      bars_count: times.length,
+      total_slots: 240,
+      note: '盘中测试',
+    },
+    times,
+    order: defs.map((d) => d[0]),
+    indices,
+    quadrants: [
+      { name: '大盘蓝筹', amt_yi: 85.0, share_pct: 45.6, cum_ratio: 1.6, idx_pct: -0.3 },
+      { name: '中盘500', amt_yi: 32.0, share_pct: 17.2, cum_ratio: 1.9, idx_pct: 0.4 },
+      { name: '小盘1000', amt_yi: 28.0, share_pct: 15.0, cum_ratio: 1.5, idx_pct: 0.2 },
+      { name: '双创成长', amt_yi: 41.4, share_pct: 22.2, cum_ratio: 1.8, idx_pct: 0.6 },
+    ],
+    timeline: [],
+  };
+}
+
 function patchSvgRects(root, width = 420, height = 156) {
   root.querySelectorAll('.dp-svg').forEach((svg) => {
     svg.getBoundingClientRect = () => ({ left: 100, top: 50, width, height, right: 100 + width, bottom: 50 + height });
@@ -236,13 +317,114 @@ async function run() {
   doc.addEventListener('contextmenu', () => { docCtxMenuCount += 1; });
 
   const payload = makePayload();
-  const api = { async get() { return payload; } };
+  const intraPayload = makeIntradayPayload();
+  const apiUrls = [];
+  const api = {
+    async get(url) {
+      apiUrls.push(String(url));
+      if (String(url).includes('/penetration-intraday')) return intraPayload;
+      return payload;
+    },
+  };
   const host = doc.getElementById('host');
   const inst = mod.createDragonPenetration(host, { api, mode: 'intraday' });
   await inst.load(true);
   patchSvgRects(host);
 
   const out = {};
+
+  // 0. Intraday mode (default for mode='intraday') & all configurable settings
+  const iGrid = host.querySelector('[data-dp-intra-matrix="1"]');
+  const iChildren = Array.from(iGrid.children);
+  const iCards = Array.from(host.querySelectorAll('[data-dp-mcard]'));
+  const iViewBoxes = iCards.map((c) => c.querySelector('.dp-svg').getAttribute('viewBox'));
+  const iStyleText = (doc.getElementById('shared-dragon-penetration-css') || {}).textContent || '';
+  const iOverviewEl = iChildren[7];
+  const iBannerVisible = Boolean(host.querySelector('[data-dp-intra-banner="1"]'));
+
+  // Banner jump locks crosshair across all 7 intraday charts
+  const jumpBtn = host.querySelector('[data-dp-banner-jump]');
+  if (jumpBtn) jumpBtn.click();
+  const bannerJumpCrossCount = Array.from(host.querySelectorAll('.dp-cross-x')).filter((el) => !el.hasAttribute('hidden')).length;
+
+  // Banner dismiss hides current wave
+  const disBtn = host.querySelector('[data-dp-banner-dismiss]');
+  if (disBtn) disBtn.click();
+  const bannerHiddenAfterDismiss = !host.querySelector('[data-dp-intra-banner="1"]');
+  patchSvgRects(host);
+
+  // Right-click on intraday chart card MUST bubble cleanly to document (for shell_ctxmenu!)
+  const ctxCountBeforeIntra = docCtxMenuCount;
+  const iChartCard = host.querySelector('[data-dp-mcard="000300.SH"]');
+  const iChartWrap = host.querySelector('[data-dp-chart-id="000300.SH"]');
+  const iCtxEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  iChartWrap.dispatchEvent(iCtxEv);
+  const intraRightClickBubbled = !iCtxEv.defaultPrevented && (docCtxMenuCount === ctxCountBeforeIntra + 1);
+  docCtxMenuCount = 0; // reset counter for historical contextmenu test below
+
+  const iFirstWrap = host.querySelector('[data-dp-chart-id="000300.SH"]');
+  iFirstWrap.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 165, clientY: 100 }));
+  const iCrossVis = Array.from(host.querySelectorAll('.dp-cross-x')).filter((el) => !el.hasAttribute('hidden'));
+  const iCrossXSet = new Set(iCrossVis.map((el) => el.getAttribute('x1')));
+  iFirstWrap.dispatchEvent(new dom.window.MouseEvent('pointerleave', { bubbles: true }));
+
+  const barsCount5m = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar').length;
+  const apiCountBeforeSettings = apiUrls.length;
+  host.querySelector('[data-dp-intra-gran="1m"]').click();
+  patchSvgRects(host);
+  const barsCount1m = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar').length;
+  const surgeAt2x = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar.is-surge').length;
+
+  host.querySelector('[data-dp-intra-toggle="showPremium"]').click();
+  const premRemovedWhenOff = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-prem').length === 0;
+  host.querySelector('[data-dp-intra-toggle="showBaseline"]').click();
+  const baseRemovedWhenOff = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-base').length === 0;
+  host.querySelector('[data-dp-intra-toggle="showBanner"]').click();
+  host.querySelector('[data-dp-intra-thresh="3"]').click();
+  const surgeAt3x = host.querySelectorAll('[data-dp-chart-id="000300.SH"] .dp-intra-bar.is-surge').length;
+  const extraApiCallsOnSettings = apiUrls.length - apiCountBeforeSettings;
+  const storedIntra = JSON.parse(dom.window.localStorage.getItem('v2.dp.intraSettings') || '{}');
+
+  // Test single drill-down in intraday mode then return to matrix
+  host.querySelector('[data-dp-drill="000300.SH"]').click();
+  const singleDrillHasLegend = Boolean(host.querySelector('.dp-legend') && host.querySelector('[data-dp-chart-id="000300.SH"]'));
+  host.querySelector('[data-dp-view="matrix"]').click();
+
+  out.intradayMode = {
+    trackLivePressed: host.querySelector('[data-dp-track="live"]').getAttribute('aria-pressed'),
+    cardCount: iCards.length,
+    gridChildCount: iChildren.length,
+    topSixIds: iChildren.slice(0, 6).map((el) => el.getAttribute('data-dp-mcard')),
+    seventhIsAllA: Boolean(iChildren[6] && iChildren[6].getAttribute('data-dp-mcard') === 'all_a'),
+    eighthIsOverview: Boolean(iOverviewEl && iOverviewEl.hasAttribute('data-dp-intra-overview')),
+    overviewHasMcardOverviewClass: Boolean(iOverviewEl && iOverviewEl.classList.contains('dp-mcard-overview')),
+    cssHasSvgAxisAndCross: ['.dp-axis-lbl', '.dp-grid-line', '.dp-cross-x', '.dp-cross-dot-l', '.dp-cross-dot-r', '.dp-intra-banner']
+      .every((tok) => iStyleText.includes(tok)),
+    intraCardsHaveDataCtx: iCards.every((c) => c.getAttribute('data-ctx') === 'stock' && Boolean(c.getAttribute('data-code'))),
+    intraCard300Code: iChartCard.getAttribute('data-code'),
+    intraRightClickBubbled,
+    bannerVisible: iBannerVisible,
+    bannerJumpCrossCount,
+    bannerHiddenAfterDismiss,
+    storedShowBanner: storedIntra.showBanner,
+    allSameViewBox: new Set(iViewBoxes).size === 1,
+    hoverCrossCount: iCrossVis.length,
+    hoverAlignedX: iCrossXSet.size === 1,
+    barsCount5m,
+    barsCount1m,
+    extraApiCallsOnSettings,
+    premRemovedWhenOff,
+    baseRemovedWhenOff,
+    surgeReducedAt3x: surgeAt3x < surgeAt2x,
+    storedGranularity: storedIntra.granularity,
+    storedThresh: storedIntra.surgeThresh,
+    singleDrillHasLegend,
+  };
+
+  // Switch to historical penetration mode (default range = 1Y / 250 days)
+  host.querySelector('[data-dp-track="history"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+  patchSvgRects(host);
 
   // 1. Default matrix layout check: Row 1 = 全A + 四象限速览 (span 2), Rows 2-3 = 6 core indices (3x2)
   const grid = host.querySelector('[data-dp-matrix="1"]');
@@ -285,6 +467,8 @@ async function run() {
     bottomSurgeCount: host.querySelectorAll('[data-dp-bottom] [data-dp-surge-item]').length,
     gradeCDots,
     zoomPillVisible: Boolean(host.querySelector('[data-dp-zoom-pill]')),
+    defaultRange1yPressed: host.querySelector('[data-dp-range="1y"]').getAttribute('aria-pressed') === 'true',
+    defaultWindowDays: (host.querySelector('[data-dp-chart-id="000300.SH"] path').getAttribute('d').match(/[ML]/g) || []).length,
   };
 
   // 2. Synchronized hover crosshair across all 7 charts
@@ -316,11 +500,16 @@ async function run() {
     hasZoomPill: Boolean(host.querySelector('[data-dp-zoom-pill]')),
   };
 
-  // 4. Contextmenu suppression in .dp-svg-wrap vs preserved in ETF table
+  // 4. Contextmenu suppression in historical .dp-svg-wrap vs preserved on card header & ETF table
   const chartWrap = host.querySelector('[data-dp-chart-id="000300.SH"]');
   const ctxChartEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
   chartWrap.dispatchEvent(ctxChartEv);
   const docCountAfterChartCtx = docCtxMenuCount;
+
+  const cardHd = host.querySelector('[data-dp-mcard="000300.SH"] .dp-mcard-hd');
+  const ctxHdEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  cardHd.dispatchEvent(ctxHdEv);
+  const docCountAfterHdCtx = docCtxMenuCount;
 
   const etfCell = host.querySelector('.dp-tbl td');
   const ctxTblEv = new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
@@ -330,7 +519,9 @@ async function run() {
   out.contextmenu = {
     chartPrevented: ctxChartEv.defaultPrevented,
     chartStoppedBeforeDoc: docCountAfterChartCtx === 0,
-    tableBubbledToDoc: docCountAfterTblCtx === 1,
+    headerBubbledToDoc: !ctxHdEv.defaultPrevented && docCountAfterHdCtx === 1,
+    tableBubbledToDoc: docCountAfterTblCtx === 2,
+    histCardHasDataCtx: host.querySelector('[data-dp-mcard="000300.SH"]').getAttribute('data-ctx') === 'stock',
   };
 
   // 5. Right-click drag Left->Right zooms IN across all 7 charts & keeps left-edge alignment
@@ -447,6 +638,27 @@ async function run() {
   out.destroy = {
     hostEmpty: host.children.length === 0,
   };
+
+  // 11. Review mode defaults to history (1Y) and passes ?date= when switching to live tracking
+  const revHost = doc.createElement('div');
+  doc.body.appendChild(revHost);
+  const revUrls = [];
+  const revApi = {
+    async get(url) {
+      revUrls.push(String(url));
+      if (String(url).includes('/penetration-intraday')) return intraPayload;
+      return payload;
+    },
+  };
+  const revInst = mod.createDragonPenetration(revHost, { api: revApi, mode: 'review', reviewDate: '2026-12-14' });
+  await revInst.load(true);
+  const defaultTrackHistory = revHost.querySelector('[data-dp-track="history"]').getAttribute('aria-pressed') === 'true';
+  const defaultRange1yPressed = revHost.querySelector('[data-dp-range="1y"]').getAttribute('aria-pressed') === 'true';
+  revHost.querySelector('[data-dp-track="live"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+  const reviewIntradayUrlHasDate = revUrls.some((u) => u.includes('/penetration-intraday') && u.includes('date=20261214'));
+  revInst.destroy();
+  out.reviewMode = { defaultTrackHistory, defaultRange1yPressed, reviewIntradayUrlHasDate };
 
   console.log(JSON.stringify(out));
 }

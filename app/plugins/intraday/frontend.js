@@ -1,16 +1,6 @@
 // ============================================================================
-// 盘中卡 · v0.2.0（顶部悬浮 3 分组导航 + 冰点置顶 + Hero 非对称双大窗 + 3×3 实时/K线双模）
-// ----------------------------------------------------------------------------
-// 架构：
-//   · 顶部吸顶悬浮玻璃胶囊栏：切换 3 大组（指数与冰点 / 板块轨迹 / 进化与研究）+ 实时 KPI 胶囊
-//   · 组 1「指数与冰点」（默认）：冰点监控置顶 → A股/美日韩非对称双大窗 → 核心指数 3×3 实时/K线双模 → 持仓
-//   · 组 2「板块轨迹」：左窄侧栏「两市成交额」单列堆叠 + 右主舞台 2+2 紧凑玻璃「板块轮动」
-//   · 组 3「进化与研究」：日内演化（KPI 胶囊+广度条+双向贡献柱状图）+ 板块与个股研究
-//
-// 契约：
-//   1. 原生 ES module，零裸 hex/rgba，import 期零 DOM 副作用。
-//   2. A 股分时与日 K 只读 /api/p/kline/*；外盘联动只读 /global-indices；不写生产文件。
-//   3. refreshEvery 20s（页面不可见时 core 跳过 tick；09:30 前 / 16:10 后 / 周末停止自动轮询）。
+// 盘中卡 · v0.2.0（顶部悬浮 4 分组导航：指数与冰点 / 板块轨迹 / 进化与研究 / 龙队穿透）
+// 契约：原生 ES module，零裸色，只读不写生产，refreshEvery 20s（非交易时段/回放态停轮询）。
 // ============================================================================
 
 import { esc, errText } from './frontend/format.js';
@@ -41,15 +31,19 @@ const REFRESH_MS = 20000;
 const TRACK_TTL_MS = 60000;
 const SHARED_HERO_CODES = ['000016.SH', '000300.SH', '000905.SH', '399006.SZ', '000688.SH'];
 
-const isReplayNow = () => {
+const readSimState = () => {
   try {
-    return !!(typeof window !== 'undefined'
-      && window.__v2SimShell
-      && typeof window.__v2SimShell.isReplay === 'function'
-      && window.__v2SimShell.isReplay());
-  } catch (e) {
-    return false;
-  }
+    const sh = typeof window !== 'undefined' ? window.__v2SimShell : null;
+    if (!sh || typeof sh.isReplay !== 'function' || !sh.isReplay()) return { key: '', date: '', reveal: false };
+    const s = typeof sh.getSession === 'function' ? sh.getSession() : null;
+    if (!s) return { key: '', date: '', reveal: false };
+    const d = String(s.as_of_date || ''), t = String(s.as_of_time || ''), rev = !!s.reveal;
+    return { key: d + '|' + t + '|' + (rev ? 1 : 0), date: d, reveal: rev };
+  } catch (e) { return { key: '', date: '', reveal: false }; }
+};
+const isReplayNow = () => {
+  try { return !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay()); }
+  catch (e) { return false; }
 };
 
 const AUTO_FROM_MIN = 9 * 60 + 30;    // 09:30
@@ -84,30 +78,14 @@ export default {
       root.textContent = '';
       const api = ctx.api;
       const S = {
-        ctx: ctx,
-        root: root,
-        api: api,
-        alive: true,
-        loading: false,
-        amv: null,
-        panic: null,
-        breadth: null,
-        track: null,
-        trackRaw: null,
-        intraday: null,       // /api/intraday.json 原样
-        allA: null,           // /index-series
-        spark: null,          // /api/p/sector/spark
-        sparkAt: 0,
-        hero: null,           // Hero Dual-Stage 实例
-        grid: null,           // 核心指数 3×3 矩阵实例
-        wb: null,             // 顶部悬浮 4 分组工作台实例
-        penetration: null,    // 龙队多指数穿透率共享组件实例
-        offTheme: null,       // 主题切换退订句柄
-        trackAt: 0,
-        simBusy: false,
-        simPending: null,
-        html: Object.create(null),
-        el: {},
+        ctx, root, api, alive: true, loading: false,
+        amv: null, panic: null, breadth: null, track: null, trackRaw: null,
+        intraday: null, allA: null, spark: null, sparkAt: 0, trackAt: 0,
+        hero: null, grid: null, wb: null, penetration: null, offTheme: null,
+        simBusy: false, simPending: null,
+        penDirty: false, penDirtyDate: false, penDirtyReveal: false,
+        lastSimKey: '', lastSimDate: '', lastSimReveal: false,
+        html: Object.create(null), el: {},
       };
       this._it = S;
       injectCardCss(document);
@@ -275,8 +253,9 @@ export default {
         }
       };
 
+      const penJump = (ctx && ctx.args && ctx.args.tab === 'penetration') ? ctx.args : null;
       S.wb = workbench.createState(workbenchHost, {
-        defaultTab: 'index',
+        defaultTab: penJump ? 'penetration' : 'index',
         panels: {
           index: [secPanic, secHero, secQuotes, secHold],
           evo: [secEvo, secResearch],
@@ -297,12 +276,25 @@ export default {
           } else if (tabId === 'sector') {
             renderSectorPanel();
             if (!S.trackRaw) loadSector(false);
-          } else if (tabId === 'penetration') {
-            if (S.penetration) S.penetration.load(false);
+          } else if (tabId === 'penetration' && S.penetration) {
+            if (penJump && !S.penJumpDone && typeof S.penetration.focusIntraday === 'function') {
+              S.penJumpDone = true;
+              S.penetration.focusIntraday(penJump.jumpIdx || '', penJump.jumpSlot);
+            } else if (S.penDirty || S.penDirtyDate || S.penDirtyReveal) {
+              const ev = { dateChanged: !!S.penDirtyDate, revealChanged: !!S.penDirtyReveal };
+              S.penDirty = S.penDirtyDate = S.penDirtyReveal = false;
+              S.penetration.syncSimClock(ev);
+            } else S.penetration.load(false);
           }
         },
       });
       workbench.bind(S.wb);
+      S.onDpFocus = (ev) => {
+        if (!S.alive || !S.wb) return;
+        const d = (ev && ev.detail) || {}; workbench.activateTab(S.wb, 'penetration');
+        if (S.penetration && typeof S.penetration.focusIntraday === 'function') S.penetration.focusIntraday(d.idxId || '', d.slotIdx);
+      };
+      if (typeof window !== 'undefined') window.addEventListener('panel:dp-focus', S.onDpFocus);
 
       // 主题切换（如切入/切出星河巡礼）：仅在已激活板块轨迹且处于四象视图时重渲，保留 st.pins 与当前 Tab
       S.offTheme = subscribeTheme(() => {
@@ -416,17 +408,18 @@ export default {
           S.bgBusy = true;
           const bgRun = (async () => {
             try {
-              const pSummary = sameDayTick
+              const inReplay = isReplayNow();
+              const pSummary = (sameDayTick && !inReplay)
                 ? Promise.resolve(undefined)
                 : api.get('/summary').catch((e) => ({ __error: errText(e) }));
-              const pSector = needSector ? loadSector(force || !!o.dateChanged) : Promise.resolve();
+              const pSector = needSector ? loadSector(force || (simTick && inReplay) || !!o.dateChanged) : Promise.resolve();
               await indexgrid.load(S.grid, S.intraday && S.intraday.market_quotes);
               if (!S.alive || myBg !== bgSeq) return;
               syncHeroShared();
               const pHero = hero.load(S.hero, {
                 force,
                 sharedSeries: S.grid && S.grid.today,
-                skipGlobal: sameDayTick,
+                skipGlobal: sameDayTick && !inReplay,
               });
               const [tr] = await Promise.all([pSummary, pHero, pSector]);
               if (!S.alive || myBg !== bgSeq) return;
@@ -474,16 +467,24 @@ export default {
         let cur = next;
         try {
           while (cur && S.alive) {
-            await S.load(false, {
-              simTick: true,
-              dateChanged: cur.dateChanged,
-              revealChanged: cur.revealChanged,
-            });
+            const ss = readSimState();
+            if (ss.key) { S.lastSimKey = ss.key; S.lastSimDate = ss.date; S.lastSimReveal = ss.reveal; }
+            const penActive = !!(S.penetration && S.wb && workbench.isTabActive(S.wb, 'penetration'));
+            let pPen = Promise.resolve();
+            if (penActive) {
+              S.penDirty = S.penDirtyDate = S.penDirtyReveal = false;
+              pPen = Promise.resolve(S.penetration.syncSimClock(cur)).catch(() => {});
+            } else if (S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) {
+              S.penDirty = true;
+              if (cur.dateChanged) S.penDirtyDate = true;
+              if (cur.revealChanged) S.penDirtyReveal = true;
+            }
+            await Promise.all([
+              S.load(false, { simTick: true, dateChanged: cur.dateChanged, revealChanged: cur.revealChanged }),
+              pPen,
+            ]);
             if (cur.dateChanged && S.research && S.wb && workbench.hasActivated(S.wb, 'evo')) {
               S.research.load(false);
-            }
-            if (cur.dateChanged && S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) {
-              S.penetration.refresh();
             }
             cur = S.simPending;
             S.simPending = null;
@@ -527,6 +528,8 @@ export default {
       if (S.amvTimer && typeof S.amvTimer.unref === 'function') S.amvTimer.unref();
 
       await load(false);
+      const ss0 = readSimState();
+      S.lastSimKey = ss0.key; S.lastSimDate = ss0.date; S.lastSimReveal = ss0.reveal;
       amvRefresh.tick();
     },
 
@@ -535,20 +538,15 @@ export default {
       if (!S) return;
       S.alive = false;
       if (S.offTheme) { try { S.offTheme(); } catch (e) { /* 忽略退订异常 */ } S.offTheme = null; }
+      if (S.onDpFocus && typeof window !== 'undefined') { window.removeEventListener('panel:dp-focus', S.onDpFocus); S.onDpFocus = null; }
       if (S.amvTimer) { clearInterval(S.amvTimer); S.amvTimer = null; }
       S.amvRefresh = null;
-      if (S.hero) hero.unbind(S.hero);
-      S.hero = null;
-      if (S.wb) workbench.unbind(S.wb);
-      S.wb = null;
-      if (S.sector) sector.unbind(S.sector);
-      S.sector = null;
-      if (S.evo) evo.unbind(S.evo);
-      S.evo = null;
-      if (S.research) research.unbind(S.research);
-      S.research = null;
-      if (S.grid) indexgrid.unbind(S.grid);
-      S.grid = null;
+      if (S.hero) { hero.unbind(S.hero); S.hero = null; }
+      if (S.wb) { workbench.unbind(S.wb); S.wb = null; }
+      if (S.sector) { sector.unbind(S.sector); S.sector = null; }
+      if (S.evo) { evo.unbind(S.evo); S.evo = null; }
+      if (S.research) { research.unbind(S.research); S.research = null; }
+      if (S.grid) { indexgrid.unbind(S.grid); S.grid = null; }
       if (S.penetration) { S.penetration.destroy(); S.penetration = null; }
       S.html = Object.create(null);
       this._it = null;
@@ -565,7 +563,7 @@ export default {
       }
       if (S.penetration && S.wb && workbench.hasActivated(S.wb, 'penetration')) {
         const nowMs = Date.now();
-        if (!S.penAt || (nowMs - S.penAt) >= 60000) {
+        if (!S.penAt || (nowMs - S.penAt) >= 30000) {
           S.penAt = nowMs;
           S.penetration.refresh();
         }
@@ -576,6 +574,17 @@ export default {
       const S = this._it;
       if (!S || !S.alive || !S.onSimClockChange) return;
       await S.onSimClockChange(ev);
+    },
+
+    onActivate() {
+      const S = this._it;
+      if (!S || !S.alive || !isReplayNow() || !S.onSimClockChange) return;
+      const ss = readSimState();
+      if (!ss.key || ss.key === S.lastSimKey) return;
+      S.onSimClockChange({
+        dateChanged: !!(S.lastSimDate && ss.date && ss.date !== S.lastSimDate),
+        revealChanged: ss.reveal !== S.lastSimReveal,
+      });
     },
   }],
 };

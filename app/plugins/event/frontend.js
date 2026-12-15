@@ -19,25 +19,12 @@ import {
   formatClockTime, hasAutoIngested, ingestResultText, markAutoIngested, num, readLs, writeLs,
 } from './frontend/helpers.js';
 import {
-  AUTO_REFRESH_MS,
-  NEWS_PAGE_SIZE,
-  NEWS_VIEWS,
-  newsChipsHtml,
-  newsFeedHtml,
-  newsModalHtml,
-  newsTopBarHtml,
-  syncNewsKlineLists,
+  AUTO_REFRESH_MS, NEWS_PAGE_SIZE, NEWS_VIEWS,
+  newsChipsHtml, newsFeedHtml, newsModalHtml, newsTopBarHtml, syncNewsKlineLists,
 } from './frontend/news_view.js';
-import {
-  createScheduleController,
-  heroHtml,
-  schedulePopoverHtml,
-} from './frontend/schedule_view.js';
-import {
-  syncTimelineKlineLists,
-  timelineChipsHtml,
-  timelineViewHtml,
-} from './frontend/timeline_view.js';
+import { createBannerSettingsController, newsBannerPopoverHtml, readBannerSnapshot } from './frontend/banner_view.js';
+import { createScheduleController, heroHtml, schedulePopoverHtml } from './frontend/schedule_view.js';
+import { syncTimelineKlineLists, timelineChipsHtml, timelineViewHtml } from './frontend/timeline_view.js';
 
 const LS_NEWS_VIEW = 'event_news_view_v1';
 const LS_AUTO_REFRESH = 'event_news_auto_v1';
@@ -72,17 +59,11 @@ export default {
           ingesting: false, ingestMsg: '', ingestWarn: false, error: null, reqSeq: 0, qTimer: null,
         },
         tl: {
-          status: '全部',
-          q: '',
-          data: null,
-          selId: args.eventId ? String(args.eventId).trim() : null,
-          openNodeIdx: null,
-          quietExpanded: false,
-          loading: false,
-          error: null,
-          reqSeq: 0,
+          status: '全部', q: '', data: null, selId: args.eventId ? String(args.eventId).trim() : null,
+          openNodeIdx: null, quietExpanded: false, loading: false, error: null, reqSeq: 0,
         },
         sched: { data: null, open: false, saving: false, draft: null, error: '' },
+        banner: Object.assign(readBannerSnapshot(), { open: Boolean(args.openBannerPop) }),
       };
       this._ev = S;
 
@@ -95,7 +76,7 @@ export default {
         + '  <div data-k="sched-pop"></div>'
         + '</div>'
         + '<section class="ev-pane" data-pane="news"' + (initTab === 'news' ? '' : ' hidden') + '>'
-        + '  <div class="ev-bar pv-card card">'
+        + '  <div class="ev-bar-wrap"><div class="ev-bar pv-card card">'
         + '    <div class="ev-bar-row">'
         + '      <div class="ev-bar-grow" data-k="news-top"></div>'
         + '      <div class="ev-search">'
@@ -104,7 +85,7 @@ export default {
         + '      </div>'
         + '    </div>'
         + '    <div class="ev-bar-row ev-chips" data-k="news-chips"></div>'
-        + '  </div>'
+        + '  </div><div data-k="banner-pop"></div></div>'
         + '  <div data-k="news-feed"></div>'
         + '</section>'
         + '<section class="ev-pane" data-pane="timeline"' + (initTab === 'timeline' ? '' : ' hidden') + '>'
@@ -127,7 +108,7 @@ export default {
       const $schedPop = q('[data-k="sched-pop"]');
       const $newsPane = q('[data-pane="news"]');
       const $tlPane = q('[data-pane="timeline"]');
-      const $newsTop = q('[data-k="news-top"]');
+      const $newsTop = q('[data-k="news-top"]'), $bannerPop = q('[data-k="banner-pop"]');
       const $newsChips = q('[data-k="news-chips"]');
       const $newsFeed = q('[data-k="news-feed"]');
       const $newsModal = q('[data-k="news-modal"]');
@@ -148,13 +129,10 @@ export default {
         document.dispatchEvent(new CustomEvent('panel:toast', { detail: { text } }));
       };
 
-      const renderHero = () => {
-        setHtml($hero, heroHtml(S), 'hero');
-      };
-
-      const renderSchedPop = () => {
-        setHtml($schedPop, schedulePopoverHtml(S.sched), 'sched-pop');
-      };
+      const renderHero = () => { setHtml($hero, heroHtml(S), 'hero'); };
+      const renderSchedPop = () => { setHtml($schedPop, schedulePopoverHtml(S.sched), 'sched-pop'); };
+      const renderBannerPop = () => { setHtml($bannerPop, newsBannerPopoverHtml(S.banner), 'banner-pop'); };
+      const renderNewsTop = () => { setHtml($newsTop, newsTopBarHtml(S.news, S.banner), 'news-top'); };
 
       const renderModal = () => {
         if (setHtml($newsModal, newsModalHtml(S.news.modalRow, S.news.modalMembers), 'news-modal')) {
@@ -164,7 +142,8 @@ export default {
 
       const renderNews = () => {
         renderHero();
-        setHtml($newsTop, newsTopBarHtml(S.news), 'news-top');
+        renderNewsTop();
+        renderBannerPop();
         setHtml($newsChips, newsChipsHtml(S.news), 'news-chips');
         if (setHtml($newsFeed, newsFeedHtml(S.news), 'news-feed')) {
           syncNewsKlineLists($newsFeed);
@@ -290,14 +269,8 @@ export default {
         }
       };
 
-      const schedCtl = createScheduleController({
-        S,
-        ctx,
-        renderHero,
-        renderTop: () => setHtml($newsTop, newsTopBarHtml(S.news), 'news-top'),
-        renderPop: renderSchedPop,
-        emitToast,
-      });
+      const schedCtl = createScheduleController({ S, ctx, renderHero, renderTop: renderNewsTop, renderPop: renderSchedPop, emitToast });
+      const bannerCtl = createBannerSettingsController({ S, renderTop: renderNewsTop, renderPop: renderBannerPop, closeOther: () => schedCtl.close() });
 
       const triggerIngest = async (trigger = 'manual') => {
         if (!S.alive || S.news.ingesting || !ctx.api || typeof ctx.api.post !== 'function') return;
@@ -456,10 +429,10 @@ export default {
       root.addEventListener('click', (ev) => {
         const t = ev.target;
         if (!t || !t.closest) return;
-        if (schedCtl.handleClick(t)) return;
-        if (S.sched.open && !t.closest('.ev-sched-pop') && !t.closest('[data-sched-act="toggle-pop"]')) {
-          schedCtl.close();
-        }
+        if (schedCtl.handleClick(t)) { if (S.sched.open) bannerCtl.close(); return; }
+        if (bannerCtl.handleClick(t)) return;
+        if (S.sched.open && !t.closest('.ev-sched-pop') && !t.closest('[data-sched-act="toggle-pop"]')) schedCtl.close();
+        if (S.banner.open && !t.closest('.ev-nb-pop') && !t.closest('[data-nb-ev="toggle-pop"]')) bannerCtl.close();
         const tabBtn = t.closest('[data-ev-tab]');
         if (tabBtn) {
           switchTab(tabBtn.getAttribute('data-ev-tab'));
@@ -519,38 +492,55 @@ export default {
       const onDocKeydown = (ev) => {
         if (el.hidden) return;
         if (ev.key === 'Escape' && S.alive) {
+          if (S.banner.open) { bannerCtl.close(); return; }
           if (S.sched.open) { schedCtl.close(); return; }
-          if (S.news.modalRow) {
-            S.news.modalRow = null;
-            renderModal();
-          }
+          if (S.news.modalRow) { S.news.modalRow = null; renderModal(); }
         }
       };
       const onDocClick = (ev) => {
-        if (!S.alive || !S.sched.open || el.hidden) return;
+        if (!S.alive || el.hidden) return;
         const t = ev.target;
-        if (t && t.closest && (t.closest('.ev-sched-pop') || t.closest('[data-sched-act="toggle-pop"]'))) return;
-        schedCtl.close();
+        if (S.sched.open && !(t && t.closest && (t.closest('.ev-sched-pop') || t.closest('[data-sched-act="toggle-pop"]')))) schedCtl.close();
+        if (S.banner.open && !(t && t.closest && (t.closest('.ev-nb-pop') || t.closest('[data-nb-ev="toggle-pop"]')))) bannerCtl.close();
       };
+      const onBannerState = (ev) => { if (S.alive) bannerCtl.sync(ev && ev.detail); };
       document.addEventListener('keydown', onDocKeydown);
       document.addEventListener('click', onDocClick);
+      document.addEventListener('panel:news-banner-state', onBannerState);
       S.onDocKeydown = onDocKeydown;
       S.onDocClick = onDocClick;
+      S.onBannerState = onBannerState;
 
+      const isSimReplay = () => Boolean(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
       S.refreshNews = async () => {
         if (!S.alive || S.tab !== 'news' || !S.news.autoRefresh || S.news.loading) return;
         const latest = S.news.meta && S.news.meta.latest_date;
         if (S.news.date && latest && S.news.date !== latest) return;
-        await Promise.allSettled([loadNews({ background: true }), schedCtl.load()]);
+        await Promise.allSettled(isSimReplay() ? [loadNews({ background: true })] : [loadNews({ background: true }), schedCtl.load()]);
+      };
+      S.onSimClock = async (detail) => {
+        if (!S.alive) return;
+        if (S.tab === 'news') {
+          if (detail && (detail.dateChanged || detail.revealChanged)) S.news.date = '';
+          if (!S.news.loading) await loadNews({ background: true });
+        } else if (S.tab === 'timeline' && detail && detail.dateChanged) {
+          await loadTimeline({ force: true });
+        }
       };
 
       renderNews();
       renderTimeline();
-      await Promise.allSettled([loadNews(), loadTimeline(), schedCtl.load()]);
+      await Promise.allSettled(isSimReplay() ? [loadNews(), loadTimeline()] : [loadNews(), loadTimeline(), schedCtl.load()]);
       const lag = S.news.meta && S.news.meta.health && S.news.meta.health.lag_collect_min;
-      if (S.alive && typeof lag === 'number' && lag > AUTO_INGEST_LAG_MIN && !hasAutoIngested(SS_AUTO_INGEST)) {
+      if (S.alive && !isSimReplay() && typeof lag === 'number' && lag > AUTO_INGEST_LAG_MIN && !hasAutoIngested(SS_AUTO_INGEST)) {
         markAutoIngested(SS_AUTO_INGEST);
         void triggerIngest('page');
+      }
+    },
+
+    async onSimClockChange(detail) {
+      if (this._ev && typeof this._ev.onSimClock === 'function') {
+        await this._ev.onSimClock(detail);
       }
     },
 
@@ -570,6 +560,10 @@ export default {
       if (this._ev.onDocClick && typeof document !== 'undefined') {
         document.removeEventListener('click', this._ev.onDocClick);
         this._ev.onDocClick = null;
+      }
+      if (this._ev.onBannerState && typeof document !== 'undefined') {
+        document.removeEventListener('panel:news-banner-state', this._ev.onBannerState);
+        this._ev.onBannerState = null;
       }
       if (this._ev.news && this._ev.news.qTimer) {
         clearTimeout(this._ev.news.qTimer);

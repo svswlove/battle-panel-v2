@@ -862,3 +862,79 @@ test('JSDOM 最右上方自动抓取设置浮层：回显、预设/钳位保存�
     delete globalThis.CustomEvent;
   }
 });
+
+
+test('Tab 1 今日快讯：内置快讯横幅设置浮层（范围/预览/静音/全局提示入口/状态同步）', async () => {
+  const { JSDOM } = loadJsdom();
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', { url: 'http://localhost/' });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  try {
+    const { meta, rowsAll, tl } = sampleNewsFixtures();
+    const api = {
+      get(path) {
+        if (path.startsWith('/api/p/news/meta')) return Promise.resolve(meta);
+        if (path.startsWith('/api/p/news/list')) return Promise.resolve({ ok: true, view: 'major', date: '20261211', total: 1, offset: 0, limit: 50, rows: [rowsAll[0]] });
+        if (path === '/data') return Promise.resolve(tl);
+        if (path === '/api/news/schedule') return Promise.resolve({ ok: true, enabled: true, trading_interval_s: 120, off_hours_interval_s: 600, runtime: { phase: 'trading', active_interval_s: 120 } });
+        return Promise.reject(new Error('unexpected GET ' + path));
+      },
+      post: () => Promise.resolve({ ok: true }),
+    };
+
+    const configEvents = [];
+    let openGlobalCount = 0;
+    document.addEventListener('panel:news-banner-config', (ev) => configEvents.push(ev.detail));
+    document.addEventListener('panel:open-global-alert-settings', () => { openGlobalCount += 1; });
+
+    const card = eventMod.cards[0];
+    const host = document.getElementById('host');
+    await card.mount(host, { api, card: { id: 'event.main', args: { tab: 'news', openBannerPop: true } } });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 1. args.openBannerPop=true 自动展开快讯横幅设置浮层
+    const btn = host.querySelector('[data-nb-ev="toggle-pop"]');
+    assert.ok(btn && btn.textContent.includes('横幅：S+A'));
+    assert.ok(host.querySelector('.ev-nb-pop'), 'openBannerPop 应自动打开浮层');
+
+    // 2. 切换范围为「仅 S 必看」
+    host.querySelector('[data-nb-ev-scope="s"]').click();
+    assert.deepEqual(configEvents[configEvents.length - 1], { scope: 's' });
+    assert.ok(host.querySelector('[data-nb-ev="toggle-pop"]').textContent.includes('横幅：仅 S'));
+    assert.equal(JSON.parse(localStorage.getItem('panel_news_banner_prefs_v1')).scope, 's');
+
+    // 3. 点击预览横幅 & 静音 30 分钟
+    host.querySelector('[data-nb-ev="preview"]').click();
+    assert.deepEqual(configEvents[configEvents.length - 1], { action: 'preview' });
+    host.querySelector('[data-nb-ev="mute"]').click();
+    assert.deepEqual(configEvents[configEvents.length - 1], { action: 'mute' });
+    assert.ok(host.querySelector('[data-nb-ev="toggle-pop"]').textContent.includes('静音中'));
+
+    // 4. 接收壳层 panel:news-banner-state 同步全局通道摘要
+    document.dispatchEvent(new dom.window.CustomEvent('panel:news-banner-state', {
+      detail: {
+        scope: 'sa',
+        muted: false,
+        mutedUntil: 0,
+        global: { foregroundOnly: true, sound: true, desktopNotify: false, desktopPermission: 'default' },
+      },
+    }));
+    const popTxt = host.querySelector('.ev-nb-pop').textContent;
+    assert.ok(popTxt.includes('仅前台 开') && popTxt.includes('提示音 开'));
+
+    // 5. 点击「全局提示设置 ⚙」关闭浮层并派发全局事件
+    host.querySelector('[data-nb-ev="open-global"]').click();
+    assert.equal(openGlobalCount, 1);
+    assert.equal(host.querySelector('.ev-nb-pop'), null);
+
+    await card.unmount();
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.localStorage;
+    delete globalThis.CustomEvent;
+  }
+});

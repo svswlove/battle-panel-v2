@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.core.contract import get_sim_context, is_replay
+
 
 def _load_sibling(name: str):
     pkg = __package__
@@ -57,6 +59,25 @@ _rule_cache = _grading._rule_cache
 STALE_MINUTES = 90
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
+
+
+def _sim_replay_clock() -> Tuple[bool, int, Optional[datetime]]:
+    """回放态返回 (True, as_of_epoch, as_of_dt)；实盘返回 (False, 0, None)。"""
+    if not is_replay():
+        return False, 0, None
+    sc = get_sim_context()
+    epoch = int(getattr(sc, "as_of_epoch", 0) or 0)
+    if epoch > 0:
+        return True, epoch, datetime.fromtimestamp(epoch, TZ)
+    d8 = str(getattr(sc, "as_of_date", "") or "").replace("-", "")[:8]
+    hms = str(getattr(sc, "as_of_time", "") or "15:00:00").strip()
+    if len(d8) == 8 and d8.isdigit():
+        try:
+            dt = datetime.strptime(f"{d8} {hms[:8]}", "%Y%m%d %H:%M:%S").replace(tzinfo=TZ)
+            return True, int(dt.timestamp()), dt
+        except ValueError:
+            pass
+    return True, 0, None
 
 
 def _iso_min(ts: Optional[int]) -> str:
@@ -304,10 +325,12 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         focus: Optional[set] = None,
         focus_names: Optional[Dict[str, str]] = None,
     ) -> List[Dict[str, Any]]:
+        in_rep, _rep_ep, _rep_dt = _sim_replay_clock()
+        group_n_expr = "1 AS group_n" if in_rep else "COALESCE(g.member_count, 1) AS group_n"
         sql = (
             "SELECT r.uid, r.source, r.source_ts, r.trade_date, r.title, r.content, r.url, "
             "       r.stock_codes, r.stock_names, r.stocks_json, r.source_level, r.parse_warn, "
-            "       t.usability, m.group_id, COALESCE(g.member_count, 1) AS group_n, "
+            f"       t.usability, m.group_id, {group_n_expr}, "
             "       COALESCE((SELECT COUNT(DISTINCT r2.source) FROM news_group_member m2 "
             "                 JOIN news_raw r2 ON r2.uid = m2.uid "
             "                 WHERE m2.group_id = g.group_id), 1) AS group_sources "
@@ -475,6 +498,21 @@ def register(ctx):  # noqa: ANN001 - 契约签名
         finally:
             conn.close()
         as_of_ts = (as_of["ts"] if as_of else None) or None
+        in_rep, _rep_ep, rep_dt = _sim_replay_clock()
+        if in_rep:
+            now = rep_dt or datetime.now(TZ)
+            return {
+                "as_of_ts": as_of_ts,
+                "as_of": _iso_min(as_of_ts),
+                "as_of_hm": _hm(as_of_ts),
+                "last_success_at": now.strftime("%Y-%m-%d %H:%M"),
+                "lag_collect_min": 0,
+                "lag_data_min": int((now.timestamp() - as_of_ts) // 60) if as_of_ts else None,
+                "warn": "",
+                "schedule_mode": "replay",
+                "replay": True,
+                "sources": states,
+            }
         now = datetime.now(TZ)
         candidates: List[Optional[str]] = [s.get("last_success_at") for s in states]
         candidates.extend([run_log_ok_at, fetched_max_at])
@@ -567,6 +605,116 @@ def register(ctx):  # noqa: ANN001 - 契约签名
             "rows": page,
             "focus_ok": focus is not None,
             "focus_reason": focus_reason,
+        }
+
+    @router.get("/latest")
+    def latest(
+        cursor: str = Query("", description="客户端游标（date:max_ts:raw_count），未变时零开销短路"),
+        grades: str = Query("S,A", description="逗号分隔分级白名单（S/A/B/C），默认 S,A"),
+        mine_only: bool = Query(False, description="为 true 时仅返回命中关注池/持仓条目"),
+        limit: int = Query(40, ge=1, le=100),
+    ) -> Dict[str, Any]:
+        wanted_grades = {
+            g.strip().upper()
+            for g in (grades or "").split(",")
+            if g.strip().upper() in ("S", "A", "B", "C")
+        }
+        if not wanted_grades:
+            wanted_grades = {"S", "A"}
+
+        conn = _conn_or_503()
+        try:
+            st = conn.execute(
+                "SELECT MAX(trade_date) AS latest_date, MAX(source_ts) AS max_ts, COUNT(*) AS raw_count "
+                "FROM news_raw WHERE trade_date <> ''"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        latest_date = (st["latest_date"] if st else "") or ""
+        max_ts = int((st["max_ts"] if st else 0) or 0)
+        raw_count = int((st["raw_count"] if st else 0) or 0)
+        in_rep, rep_ep, _rep_dt = _sim_replay_clock()
+        server_ts = rep_ep if (in_rep and rep_ep > 0) else int(datetime.now(TZ).timestamp())
+        if not latest_date:
+            return {
+                "ok": True,
+                "changed": False,
+                "date": "",
+                "cursor": "",
+                "max_ts": 0,
+                "raw_count": 0,
+                "server_ts": server_ts,
+                "rows": [],
+            }
+
+        cur_cursor = f"{latest_date}:{max_ts}:{raw_count}"
+        if cursor and cursor.strip() == cur_cursor:
+            return {
+                "ok": True,
+                "changed": False,
+                "date": latest_date,
+                "cursor": cur_cursor,
+                "max_ts": max_ts,
+                "raw_count": raw_count,
+                "server_ts": server_ts,
+                "rows": [],
+            }
+
+        focus, focus_names, _focus_reason = _focus_info(ctx)
+        clusters, _raw_total = _load_day_clusters(latest_date, "", focus, focus_names)
+        rows = [
+            r for r in clusters
+            if str(r.get("grade") or "B").upper() in wanted_grades
+            and (not mine_only or bool(r.get("mine")))
+        ]
+        rows.sort(key=lambda r: (
+            -(r.get("source_ts") or 0),
+            -int(r.get("importance") or 1),
+            r["uid"],
+        ))
+        compact_rows: List[Dict[str, Any]] = []
+        for r in rows[:limit]:
+            uid = str(r.get("uid") or "")
+            cuids = r.get("cluster_uids")
+            compact_rows.append({
+                "uid": uid,
+                "cluster_uids": list(cuids) if isinstance(cuids, list) and cuids else ([uid] if uid else []),
+                "group_id": r.get("group_id"),
+                "source": r.get("source") or "",
+                "source_ts": r.get("source_ts"),
+                "trade_date": r.get("trade_date") or latest_date,
+                "time": r.get("time") or "--:--",
+                "title_show": r.get("title_show") or "",
+                "snippet": _cleaning.clean_body_lead(r.get("title"), r.get("content"), 140),
+                "grade": r.get("grade") or "B",
+                "grade_label": r.get("grade_label") or "",
+                "grade_why": r.get("grade_why") or "",
+                "category": r.get("category") or "",
+                "importance": int(r.get("importance") or 1),
+                "importance_why": r.get("importance_why") or "",
+                "major": int(r.get("major") or 0),
+                "major_why": r.get("major_why") or "",
+                "mine": bool(r.get("mine")),
+                "usability": r.get("usability") or "U0",
+                "codes": list(r.get("codes") or []),
+                "names": list(r.get("names") or []),
+                "codes_more": int(r.get("codes_more") or 0),
+                "group_n": int(r.get("group_n") or 1),
+                "group_sources": int(r.get("group_sources") or 1),
+                "sources_list": list(r.get("sources_list") or []),
+                "url": r.get("url") or "",
+            })
+        return {
+            "ok": True,
+            "changed": True,
+            "date": latest_date,
+            "cursor": cur_cursor,
+            "max_ts": max_ts,
+            "raw_count": raw_count,
+            "server_ts": server_ts,
+            "total": len(rows),
+            "rows": compact_rows,
         }
 
     @router.get("/home")

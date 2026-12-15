@@ -98,6 +98,12 @@ export const EVENT_CSS = [
   '.ev-sched-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:4px;border-top:1px solid var(--line-soft)}',
 
   /* ---------------- 通用控件与筛选条 ---------------- */
+  '.ev-bar-wrap{position:relative;min-width:0}',
+  '.ev-nb-btn.is-warn{border-color:color-mix(in srgb,var(--warn) 48%,var(--line));background:var(--warn-bg);color:var(--warn-ink)}',
+  '.ev-nb-btn.is-open{border-color:var(--accent);box-shadow:var(--focus-ring)}',
+  '.ev-nb-ops{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+  '.ev-nb-global{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;'
+    + 'padding-top:6px;border-top:1px solid var(--line-soft);font-size:0.68rem;color:var(--dim)}',
   '.ev-bar{display:flex;flex-direction:column;gap:9px;padding:11px 14px;border-radius:var(--radius-md);'
     + 'background:var(--card);border:var(--border-w) var(--border-style) var(--border-color);min-width:0}',
   '.ev-bar-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}',

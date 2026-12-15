@@ -479,3 +479,159 @@ def test_postclose_disk_cache_swr_and_force_bypass() -> None:
     )
     assert r4["cached"] is False
     assert len(calls) > n_before
+
+
+def test_replay_global_indices_causal_truncation_and_cache() -> None:
+    """回放态外盘历史分时：隔夜美股完整 + 亚盘严格截断 <= as_of_time + 内存/磁盘缓存零重复拉取。"""
+    global_indices.clear_cache()
+    calls: List[str] = []
+    disk: Dict[str, Any] = {}
+
+    # 构造 2026-12-09 (前日) + 2026-12-10 (回放日) 5m 序列
+    n225_bars = [(_ts("2026-12-09", "14:25"), 39000.0)] + [
+        (_ts("2026-12-10", f"{8 + (m // 60):02d}:{m % 60:02d}"), 39200.0 + m * 2.0)
+        for m in range(0, 391, 5)
+    ]
+    ks11_bars = [(_ts("2026-12-09", "14:30"), 2500.0)] + [
+        (_ts("2026-12-10", f"{8 + (m // 60):02d}:{m % 60:02d}"), 2510.0 + m * 0.2)
+        for m in range(0, 391, 5)
+    ]
+    nq_bars = [(_ts("2026-12-10", "05:30"), 21000.0)] + [
+        (_ts("2026-12-10", f"{8 + (m // 60):02d}:{m % 60:02d}"), 21100.0 + m * 0.5)
+        for m in range(0, 421, 5)
+    ]
+    # 隔夜美股：2026-12-08 22:30..05:00（前前夜）+ 2026-12-09 22:30..2026-12-10 05:00（前夜）
+    us_prev = [(_ts("2026-12-08", "22:30") + i * 300, 19800.0 + i) for i in range(0, 79)]
+    us_night = [(_ts("2026-12-09", "22:30") + i * 300, 20000.0 + i * 2.0) for i in range(0, 79)]
+    # 再掺入 2026-12-10 22:30 未来美股夜盘，验证绝不泄露！
+    us_future = [(_ts("2026-12-10", "22:30") + i * 300, 25000.0) for i in range(0, 10)]
+
+    by_enc = {
+        "%5EN225": _yahoo_json("^N225", 39000.0, n225_bars),
+        "%5EKS11": _yahoo_json("^KS11", 2500.0, ks11_bars),
+        "NQ%3DF": _yahoo_json("NQ=F", 21000.0, nq_bars),
+        "%5EIXIC": _yahoo_json("^IXIC", 19800.0, us_prev + us_night + us_future),
+        "%5EGSPC": _yahoo_json("^GSPC", 5900.0, us_prev + us_night + us_future),
+        "%5EDJI": _yahoo_json("^DJI", 43000.0, us_prev + us_night + us_future),
+    }
+
+    def fake_get(url: str, **kwargs: Any) -> Tuple[int, str]:
+        calls.append(url)
+        for enc, payload in by_enc.items():
+            if enc in url:
+                return 200, payload
+        return 404, ""
+
+    class _Ctx:
+        class quotes:  # noqa: N801
+            http_get_text = staticmethod(fake_get)
+            global_ex_kline = None
+
+        @staticmethod
+        def cache_read(name: str) -> Any:
+            return disk.get(name)
+
+        @staticmethod
+        def cache_write(name: str, payload: Any) -> None:
+            disk[name] = payload
+
+    # 1) 预热 20261210
+    pre_res = global_indices.preload_replay_global_indices("20261210", ctx=_Ctx())
+    assert pre_res["ok"] is True and pre_res["symbols_ok"] == 6
+    assert len(calls) == 6
+    assert (global_indices.REPLAY_DISK_PREFIX + "20261210") in disk
+
+    # 2) 回放 10:30：亚盘严格截断 <= 10:30，零重复网络请求；隔夜美股不含 2026-12-10 22:30 未来点
+    doc_1030 = global_indices.fetch_replay_global_indices(_Ctx(), "20261210", "10:30:00")
+    assert len(calls) == 6
+    assert doc_1030["ok"] is True and doc_1030["replay"] is True
+    n225_pts = doc_1030["asian_beijing"]["series"]["^N225"]["points"]
+    assert n225_pts and all(p["t"] <= "10:30" for p in n225_pts)
+    assert n225_pts[-1]["t"] == "10:30"
+    assert doc_1030["asian_beijing"]["series"]["^N225"]["last_price"] == 39500.0
+    ixic_1030 = doc_1030["overnight_norm"]["series"]["^IXIC"]
+    assert ixic_1030["status"] == "ok" and ixic_1030["last_price"] < 21000.0  # 绝非 25000 未来夜盘
+
+    # 3) 推进到 14:00：从缓存 O(1) 切片，露出午后走势且 last_price 推进
+    doc_1400 = global_indices.fetch_replay_global_indices(_Ctx(), "20261210", "14:00:00")
+    assert len(calls) == 6
+    n225_1400 = doc_1400["asian_beijing"]["series"]["^N225"]
+    assert n225_1400["points"][-1]["t"] == "14:00"
+    assert n225_1400["last_price"] > doc_1030["asian_beijing"]["series"]["^N225"]["last_price"]
+
+
+def test_replay_global_indices_old_date_daily_fallback() -> None:
+    """超过分钟保留窗口的早期日期：5m 返回 422 时降级为日线快照，绝不造假分时曲线且盘中不泄露亚盘收盘。"""
+    global_indices.clear_cache()
+
+    daily_bars = [
+        (_ts("2026-09-14", "15:00"), 38000.0),
+        (_ts("2026-09-15", "15:00"), 38380.0),
+        (_ts("2026-09-16", "15:00"), 39000.0),
+    ]
+
+    def fake_get(url: str, **kwargs: Any) -> Tuple[int, str]:
+        if "interval=5m" in url:
+            return 422, '{"chart":{"result":null,"error":{"code":"Unprocessable Entity"}}}'
+        if "interval=1d" in url:
+            return 200, _yahoo_json("^N225", 38000.0, daily_bars)
+        return 404, ""
+
+    doc_am = global_indices.fetch_replay_global_indices(None, "20260916", "10:30:00", http_get=fake_get)
+    assert doc_am["ok"] is True
+    n225_am = doc_am["asian_beijing"]["series"]["^N225"]
+    assert n225_am["snapshot_only"] is True and n225_am["points"] == []
+    assert n225_am["last_pct"] is None  # 盘中绝不泄露当日亚盘收盘
+    ixic_am = doc_am["overnight_norm"]["series"]["^IXIC"]
+    assert ixic_am["snapshot_only"] is True and all(v is None for v in ixic_am["pcts"])
+    assert ixic_am["last_pct"] == 1.0  # 38380 / 38000 - 1 = +1.0%（隔夜美股已收盘可见）
+
+    doc_close = global_indices.fetch_replay_global_indices(None, "20260916", "15:00:00", http_get=fake_get)
+    n225_close = doc_close["asian_beijing"]["series"]["^N225"]
+    assert n225_close["snapshot_only"] is True and n225_close["points"] == []
+    assert n225_close["last_pct"] is not None  # 15:00 收盘后展示日线涨跌幅
+
+
+def test_replay_route_unblocked_and_hook_registered() -> None:
+    """GET /global-indices 在回放态不再硬封禁，且 register(ctx) 注册预热钩子。"""
+    global_indices.clear_cache()
+    hooks: Dict[str, Any] = {}
+    n225_bars = [(_ts("2026-12-09", "14:25"), 39000.0), (_ts("2026-12-10", "09:30"), 39390.0)]
+
+    def fake_get(url: str, **kwargs: Any) -> Tuple[int, str]:
+        return 200, _yahoo_json("^N225", 39000.0, n225_bars)
+
+    class _SimCtx:
+        mode = "replay"
+        as_of_date = "20261210"
+        as_of_time = "10:00:00"
+
+    class _Ctx:
+        class quotes:  # noqa: N801
+            http_get_text = staticmethod(fake_get)
+            global_ex_kline = None
+
+        class sim:  # noqa: N801
+            @staticmethod
+            def is_replay() -> bool:
+                return True
+
+            @staticmethod
+            def current() -> Any:
+                return _SimCtx()
+
+        @staticmethod
+        def register_hook(name: str, fn: Any) -> None:
+            hooks[name] = fn
+
+    app = FastAPI()
+    app.include_router(backend.register(_Ctx()))
+    assert "intraday.preload_replay_global_indices" in hooks
+
+    client = TestClient(app)
+    resp = client.get("/global-indices")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True and body["replay"] is True and not body.get("sim_sealed")
+    assert body["asian_beijing"]["series"]["^N225"]["last_pct"] == 1.0
+

@@ -13,6 +13,7 @@ import {
   sourceInfo,
   usabilityInfo,
 } from './helpers.js';
+import { newsBannerButtonHtml } from './banner_view.js';
 
 export const NEWS_PAGE_SIZE = 50;
 export const AUTO_REFRESH_MS = 60000;
@@ -31,7 +32,7 @@ const EMPTY_MSG = {
   all: '当前交易日暂无快讯条目。',
 };
 
-export function newsTopBarHtml(newsState) {
+export function newsTopBarHtml(newsState, bannerState) {
   const s = newsState || {};
   const m = s.meta || {};
   const dates = Array.isArray(m.dates) ? m.dates : [];
@@ -69,6 +70,7 @@ export function newsTopBarHtml(newsState) {
     + '</div>'
     + ingestNote
     + '<div class="ev-spacer"></div>'
+    + newsBannerButtonHtml(bannerState)
     + '<button type="button" class="ev-btn' + (autoOn ? ' is-on' : '') + '" data-news-act="toggle-auto" aria-pressed="'
     + (autoOn ? 'true' : 'false') + '" title="' + esc(autoTitle) + '">'
     + '<span class="ev-pulse-dot" aria-hidden="true"></span><span>' + esc(autoTxt) + '</span></button>'

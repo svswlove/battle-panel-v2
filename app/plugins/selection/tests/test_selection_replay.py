@@ -329,3 +329,44 @@ console.log('SEL_LIVE_V3_OK');
     assert proc.returncode == 0, proc.stderr
     assert "SEL_LIVE_V3_OK" in proc.stdout
 
+
+def test_selection_sector_cell_renders_structured_and_string_fallback() -> None:
+    cells_url = (ROOT / "app" / "plugins" / "selection" / "frontend" / "cells.js").as_uri()
+    cards_url = (ROOT / "app" / "plugins" / "selection" / "frontend" / "cards.js").as_uri()
+    loader_code = (
+        f"export async function resolve(spec, ctx, next) {{"
+        f" if (spec === '/web/shared/format.js') return {{ shortCircuit: true, url: {json.dumps((ROOT / 'app' / 'web' / 'shared' / 'format.js').as_uri())} }};"
+        f" return next(spec, ctx);"
+        f" }}"
+    )
+    loader_url = "data:text/javascript," + loader_code
+    script = f"""
+import assert from 'node:assert/strict';
+import {{ register }} from 'node:module';
+register({json.dumps(loader_url)});
+const {{ sectorCell }} = await import({json.dumps(cells_url)});
+const {{ stockCardHtml }} = await import({json.dumps(cards_url)});
+
+const hObj = sectorCell({{ code: '881129.TI', name: '通信设备', regime: '多' }}, null, {{ n: '光模块', src: 'hot', d5: 1.5, m: 42 }}, null);
+assert.ok(hObj.includes('通信设备') && hObj.includes('多') && hObj.includes('光模块'));
+assert.ok(!hObj.includes('<span class="mut">—</span>'));
+
+const hStr = sectorCell('电力', null, null, null);
+assert.ok(hStr.includes('电力'));
+assert.ok(!hStr.includes('<span class="mut">—</span>'));
+
+const S = {{ poolSet: new Set(), livePct: {{}}, score: {{ state: 'none', map: {{}} }}, hints: {{ state: 'none', map: {{}} }}, pc: {{ state: 'idle', map: {{}} }}, zgClean: true }};
+const card = stockCardHtml({{
+  code: '300308.SZ', code6: '300308', name: '中际旭创', pct: 2.5, price: 150.0, vol_ratio: 1.8, mcap_yi: 1800,
+  sector: {{ code: '881129.TI', name: '通信设备', regime: '多' }},
+  concept: {{ n: '光模块', src: 'hot', d5: 1.2, m: 40 }},
+  badges: [{{ label: '多头', cls: 'r', desc: '趋势多头' }}],
+}}, S, () => true);
+assert.ok(card.includes('通信设备') && card.includes('光模块') && card.includes('多头'));
+console.log('SEL_SECTOR_CELL_OK');
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert "SEL_SECTOR_CELL_OK" in proc.stdout
+
+

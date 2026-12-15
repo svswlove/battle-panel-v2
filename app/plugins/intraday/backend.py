@@ -54,6 +54,7 @@ from app.shared.plugin_kit import load_sibling_module
 
 _GI = load_sibling_module(__file__, __package__ or "", "intraday", "global_indices")
 _PV = load_sibling_module(__file__, __package__ or "", "intraday", "penetration_view")
+_PI = load_sibling_module(__file__, __package__ or "", "intraday", "penetration_intraday")
 
 TRACK_PANEL = "amv_live_sector_track"   # paths.READABLE_PANEL 已登记（compat_sector 同源）
 CARD_ID = "intraday.main"
@@ -70,6 +71,7 @@ DATA_SOURCES = (
     "/api/p/intraday/summary",
     "/api/p/intraday/global-indices",
     "/api/p/intraday/penetration",
+    "/api/p/intraday/penetration-intraday",
 )
 
 #: 全A 指数（沪深全A 等权 880008，glob 码 sh880008）——冰点卡的背景层数据口。
@@ -462,20 +464,34 @@ def register(ctx: Any) -> APIRouter:
     """入口：`/health` + `/summary` + `/index-series` + `/global-indices`。"""
     router = APIRouter()
 
+    reg_hook = getattr(ctx, "register_hook", None)
+    if callable(reg_hook):
+        reg_hook(
+            "intraday.preload_replay_global_indices",
+            lambda d8, force=False: _GI.preload_replay_global_indices(d8, ctx=ctx, force=bool(force)),
+        )
+
     @router.get("/health")
     def health() -> Dict[str, Any]:
         return build_health()
 
     @router.get("/global-indices")
     def global_indices(force: bool = Query(default=False)) -> Dict[str, Any]:
-        """美日韩外盘分时代理（Yahoo v8 主源 + Sina 快照兜底，30s 内存 TTL 缓存）。"""
+        """美日韩外盘分时代理（实盘 30s TTL；回放态按回放日历史分时缓存 + 严格因果截断）。"""
         if _is_sim_replay(ctx):
-            return {
-                "ok": False,
-                "sim_sealed": True,
-                "items": [],
-                "reason": "回放态已关闭外盘实时代理",
-            }
+            sim_ctx = _sim_context(ctx)
+            as_of_date = getattr(sim_ctx, "as_of_date", "") if sim_ctx is not None else ""
+            as_of_time = getattr(sim_ctx, "as_of_time", "15:00:00") if sim_ctx is not None else "15:00:00"
+            if not as_of_date:
+                return {
+                    "ok": False,
+                    "sim_sealed": True,
+                    "items": [],
+                    "reason": "回放时钟未就绪",
+                }
+            return _GI.fetch_replay_global_indices(
+                ctx, str(as_of_date), str(as_of_time or "15:00:00"), force=bool(force),
+            )
         return _GI.fetch_global_indices(ctx, force=bool(force))
 
     @router.get("/index-series")
@@ -497,6 +513,24 @@ def register(ctx: Any) -> APIRouter:
             date=date,
             sim_replay=_is_sim_replay(ctx),
             watermark8=_sim_watermark8(ctx),
+        )
+
+    @router.get("/penetration-intraday")
+    def penetration_intraday(
+        date: str = Query(default=""),
+        force: bool = Query(default=False),
+    ) -> Dict[str, Any]:
+        """多指数龙队穿透率盘中分时追踪（7 指数 + 19 只汇金核心 ETF 分钟级成交脉冲与溢价差）。"""
+        replay = _is_sim_replay(ctx)
+        sim_ctx = _sim_context(ctx) if replay else None
+        return _PI.build_penetration_intraday_response(
+            ctx,
+            date=date,
+            force=bool(force),
+            sim_replay=replay,
+            watermark8=_sim_watermark8(ctx),
+            as_of_date=str(getattr(sim_ctx, "as_of_date", "") or "") if sim_ctx is not None else "",
+            as_of_time=str(getattr(sim_ctx, "as_of_time", "15:00:00") or "15:00:00") if sim_ctx is not None else "",
         )
 
     @router.get("/summary")

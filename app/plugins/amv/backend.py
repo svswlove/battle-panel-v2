@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.live_overlay import lookup_quote, should_overlay
 from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import as_float, is_postclose as _shared_is_postclose
@@ -149,14 +150,51 @@ def build_caliber(ctx: Any) -> Dict[str, Any]:
     return out
 
 
+def _sim_watermark_iso(ctx: Any) -> Optional[str]:
+    """回放态下返回严格日频水线 ISO 日期（YYYY-MM-DD）；实盘返回 None。"""
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    sim_ctx = None
+    if sim is not None:
+        fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        if callable(fn):
+            try:
+                sim_ctx = fn()
+            except Exception:  # noqa: BLE001
+                sim_ctx = None
+    if sim_ctx is None:
+        try:
+            sim_ctx = _core_get_sim_context()
+        except Exception:  # noqa: BLE001
+            sim_ctx = None
+    in_rep = bool(sim_ctx and getattr(sim_ctx, "mode", None) == "replay")
+    if not in_rep:
+        try:
+            in_rep = bool(_core_is_replay())
+        except Exception:  # noqa: BLE001
+            in_rep = False
+    if not in_rep or sim_ctx is None:
+        return None
+    w8 = _norm_date8(getattr(sim_ctx, "daily_watermark", None)) or _norm_date8(getattr(sim_ctx, "as_of_date", None))
+    if not w8:
+        return None
+    return f"{w8[:4]}-{w8[4:6]}-{w8[6:8]}"
+
+
 def build_daily(ctx: Any, days: int) -> Dict[str, Any]:
-    """GET /daily：daily_total 的最近 N 日 + MA10（只读，不重算 AMV）。"""
+    """GET /daily：daily_total 的最近 N 日 + MA10（只读，不重算 AMV；回放态按水线严格截断）。"""
     days = max(1, min(2000, int(days or 250)))
+    w_iso = _sim_watermark_iso(ctx)
     conn = _db_read(ctx)
     try:
-        cur = conn.execute(
-            "SELECT date, total FROM daily_total ORDER BY date DESC LIMIT ?", (days,)
-        )
+        if w_iso:
+            cur = conn.execute(
+                "SELECT date, total FROM daily_total WHERE date <= ? ORDER BY date DESC LIMIT ?",
+                (w_iso, days),
+            )
+        else:
+            cur = conn.execute(
+                "SELECT date, total FROM daily_total ORDER BY date DESC LIMIT ?", (days,)
+            )
         rows = [dict(zip([d[0] for d in cur.description], row)) for row in cur.fetchall()]
     finally:
         with contextlib.suppress(Exception):

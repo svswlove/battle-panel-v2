@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
+from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.codes import suffix_of as _suffix_of
 from app.shared.live_overlay import should_overlay
 from app.shared.panel_io import name_index as _name_index
@@ -75,8 +76,41 @@ def _owner_ttl(owner: Any, name: str, default: float) -> float:
     return float(getattr(owner, name, default) if owner is not None else default)
 
 
+def _replay_info(ctx: Any) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
+    """返回 (in_replay, watermark_iso, as_of_iso, as_of_hm)；实盘返回 (False, None, None, None)。"""
+    sim = getattr(ctx, "sim", None) if ctx is not None else None
+    sim_ctx = None
+    if sim is not None:
+        fn = getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)
+        if callable(fn):
+            try:
+                sim_ctx = fn()
+            except Exception:  # noqa: BLE001
+                sim_ctx = None
+    if sim_ctx is None:
+        try:
+            sim_ctx = _core_get_sim_context()
+        except Exception:  # noqa: BLE001
+            sim_ctx = None
+    in_rep = bool(sim_ctx and getattr(sim_ctx, "mode", None) == "replay")
+    if not in_rep:
+        try:
+            in_rep = bool(_core_is_replay())
+        except Exception:  # noqa: BLE001
+            in_rep = False
+    if not in_rep or sim_ctx is None:
+        return False, None, None, None
+    d8 = _norm_date8(getattr(sim_ctx, "as_of_date", None))
+    w8 = _norm_date8(getattr(sim_ctx, "daily_watermark", None)) or d8
+    w_iso = f"{w8[:4]}-{w8[4:6]}-{w8[6:8]}" if w8 else None
+    d_iso = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}" if d8 else w_iso
+    t_raw = str(getattr(sim_ctx, "as_of_time", None) or "15:00:00").strip()
+    return True, w_iso, d_iso, t_raw[:5]
+
+
 def _rs_base(ctx: Any, level: str, days: int, owner: Any = None) -> Dict[str, Any]:
-    ck = ("_base", level, days)
+    in_rep, w_iso, _d_iso, _t_hm = _replay_info(ctx)
+    ck = ("_base", level, days, w_iso) if in_rep else ("_base", level, days)
     ttl = _owner_ttl(owner, "RS_TTL", _rc.RS_TTL)
     hit = _rc._rs_cache_get(ck, ttl, owner=owner)
     if hit is not None:
@@ -84,7 +118,10 @@ def _rs_base(ctx: Any, level: str, days: int, owner: Any = None) -> Dict[str, An
     names_s, members_s, label = _rc._rs_pool(ctx, level)
     conn = ctx.db_read("amv_board.db")
     try:
-        row = conn.execute("SELECT MAX(date) FROM stock_amv").fetchone()
+        if in_rep and w_iso:
+            row = conn.execute("SELECT MAX(date) FROM stock_amv WHERE date <= ?", (w_iso,)).fetchone()
+        else:
+            row = conn.execute("SELECT MAX(date) FROM stock_amv").fetchone()
         d1 = row[0] if row else None
         if not d1:
             return {"ok": False, "detail": "stock_amv 无数据"}
@@ -300,18 +337,23 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
         want_live = False
     sel_code = str(code or "").strip()
     scope = "all" if str(scope or "").lower() == "all" else "board"
+    in_rep, w_iso, d_iso, t_hm = _replay_info(ctx)
 
-    if want_live:
+    if want_live and not in_rep:
         db_d1 = _rc._rs_db_latest(ctx)
         want_live = _should_keep_live(ctx, db_d1, owner=owner)
-    key = (lvl, sel_code, days_n, 1 if want_live else 0, scope)
+    key = (
+        (lvl, sel_code, days_n, 1 if want_live else 0, scope, "sim", w_iso, d_iso, t_hm)
+        if in_rep
+        else (lvl, sel_code, days_n, 1 if want_live else 0, scope)
+    )
     ttl = _owner_ttl(owner, "RS_TTL_LIVE", _rc.RS_TTL_LIVE) if want_live else _owner_ttl(owner, "RS_TTL", _rc.RS_TTL)
     hit = _rc._rs_cache_get(key, ttl, owner=owner)
     if hit is not None:
         return hit
 
-    disk_ver = _rc._rs_disk_version(ctx)
-    if not want_live:
+    disk_ver = "" if in_rep else _rc._rs_disk_version(ctx)
+    if not want_live and not in_rep:
         disk_hit = _rc._rs_disk_get(ctx, key, disk_ver)
         if disk_hit is not None:
             _rc._rs_cache_put(key, disk_hit, owner=owner)
@@ -335,7 +377,7 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
 
     names_s, label = base["names"], base["label"]
     d0, d1, t0, t1, nd = base["d0"], base["d1"], base["T0"], base["T1"], base["nD"]
-    if want_live and d1 and not _should_keep_live(ctx, str(d1), owner=owner):
+    if want_live and not in_rep and d1 and not _should_keep_live(ctx, str(d1), owner=owner):
         want_live = False
         key = (lvl, sel_code, days_n, 0, scope)
     ser, st, pools, bser = base["ser"], base["st"], base["pools"], base["bser"]
@@ -440,6 +482,6 @@ def build_amv_research(ctx: Any, level: Any = "L2", code: Any = "", days: Any = 
     if all_parts is not None:
         payload["all_parts"] = all_parts
     _rc._rs_cache_put(key, payload, owner=owner)
-    if not want_live and payload.get("boards") and str(payload.get("asof") or ""):
+    if not in_rep and not want_live and payload.get("boards") and str(payload.get("asof") or ""):
         _rc._rs_disk_put(ctx, key, disk_ver, payload)
     return payload

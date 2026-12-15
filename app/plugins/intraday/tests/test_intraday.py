@@ -192,7 +192,7 @@ def test_manifest_read_only() -> None:
 def test_register_returns_router() -> None:
     router = backend.register(FakeCtx())
     assert isinstance(router, APIRouter)
-    assert sorted(r.path for r in router.routes) == ["/global-indices", "/health", "/index-series", "/penetration", "/summary"]
+    assert sorted(r.path for r in router.routes) == ["/global-indices", "/health", "/index-series", "/penetration", "/penetration-intraday", "/summary"]
 
 
 def test_health_shape() -> None:

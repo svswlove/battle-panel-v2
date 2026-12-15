@@ -204,7 +204,7 @@ export function createPrefsAndFilter(S) {
     if (!q) return true;
     const hay = [
       r.code, r.code6, r.name,
-      r.sector && r.sector.name,
+      typeof r.sector === 'string' ? r.sector : (r.sector && r.sector.name),
       r.concept && r.concept.n,
     ];
     const bm = ((S.data || {}).board_map || {})[r.code6];

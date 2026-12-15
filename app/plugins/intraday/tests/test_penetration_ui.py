@@ -36,14 +36,49 @@ def dom_out() -> dict:
 
 
 def test_penetration_shared_theme_guard_zero_violations() -> None:
-    """共享组件三文件必须 100% 通过 T1–T8 主题合规守门（零裸色、零硬编码时长、零滚动条覆写）。"""
+    """共享组件四文件必须 100% 通过 T1–T8 主题合规守门（零裸色、零硬编码时长、零滚动条覆写）。"""
     official = load_official_tokens(PANEL)
-    for fname in ("dragon_penetration.js", "dragon_penetration_matrix.js", "dragon_penetration.css.js"):
+    for fname in (
+        "dragon_penetration.js",
+        "dragon_penetration_matrix.js",
+        "dragon_penetration_intraday.js",
+        "dragon_penetration.css.js",
+    ):
         fpath = SHARED / fname
         assert fpath.is_file(), f"缺少文件: {fpath}"
         code = fpath.read_text(encoding="utf-8")
         hits = scan_frontend_source(code, f"app/web/shared/{fname}", "shared", official_tokens=official)
         assert not hits, f"{fname} 命中主题违规: {hits}"
+
+
+def test_intraday_default_mode_settings_and_review_mode(dom_out: dict) -> None:
+    """盘中页默认进「盘中追踪」+ 全项设置即时生效并持久化 + 复盘页默认「历史穿透(1年)」且可切分时。"""
+    iv = dom_out["intradayMode"]
+    assert iv["trackLivePressed"] == "true", "盘中页默认必须进入「盘中追踪」模式"
+    assert iv["cardCount"] == 7 and iv["gridChildCount"] == 8
+    assert iv["topSixIds"] == [
+        "000300.SH", "000016.SH", "000905.SH", "000852.SH", "000688.SH", "399006.SZ"
+    ]
+    assert iv["seventhIsAllA"] is True and iv["eighthIsOverview"] is True
+    assert iv["overviewHasMcardOverviewClass"] is True, "盘中底行右侧看板必须使用 .dp-mcard-overview 占满两列"
+    assert iv["cssHasSvgAxisAndCross"] is True, "必须声明 .dp-axis-lbl/.dp-grid-line/.dp-cross-x 等 SVG 语义样式"
+    assert iv["intraCardsHaveDataCtx"] is True and iv["intraCard300Code"] == "000300.SH"
+    assert iv["intraRightClickBubbled"] is True, "盘中追踪卡片右键必须冒泡触发全局 shell_ctxmenu"
+    assert iv["bannerVisible"] is True and iv["bannerJumpCrossCount"] == 7
+    assert iv["bannerHiddenAfterDismiss"] is True and iv["storedShowBanner"] is False
+    assert iv["allSameViewBox"] is True
+    assert iv["hoverCrossCount"] == 7 and iv["hoverAlignedX"] is True
+    assert iv["barsCount5m"] < iv["barsCount1m"], "切换 5分→1分 粒度应即时增加柱体数量且不重复请求接口"
+    assert iv["extraApiCallsOnSettings"] == 0, "修改盘中设置必须零网络即时重绘"
+    assert iv["premRemovedWhenOff"] is True and iv["baseRemovedWhenOff"] is True
+    assert iv["surgeReducedAt3x"] is True, "放量阈值调高至 3.0x 应动态减少标红柱数量"
+    assert iv["storedGranularity"] == "1m" and iv["storedThresh"] == 3.0
+    assert iv["singleDrillHasLegend"] is True
+
+    rv = dom_out["reviewMode"]
+    assert rv["defaultTrackHistory"] is True, "复盘页默认应进入「历史穿透」模式"
+    assert rv["defaultRange1yPressed"] is True, "历史穿透默认周期必须为「近1年」"
+    assert rv["reviewIntradayUrlHasDate"] is True, "复盘页切至「盘中追踪」必须携带 ?date= 请求对应复盘日"
 
 
 def test_matrix_initial_layout_and_left_edge_alignment(dom_out: dict) -> None:
@@ -67,6 +102,8 @@ def test_matrix_initial_layout_and_left_edge_alignment(dom_out: dict) -> None:
     assert init["bottomSurgeCount"] == 2, "底部「新目标异动哨兵雷达」必须展示完整集中放量列表"
     assert init["gradeCDots"] >= 3, "Grade C 回退渲染仍须保留诚实锚点支持"
     assert init["zoomPillVisible"] is False
+    assert init["defaultRange1yPressed"] is True, "历史穿透默认周期必须为「近1年」"
+    assert init["defaultWindowDays"] == 250, "近1年默认窗口应为 250 个交易日而非全3年"
 
 
 def test_sync_hover_crosshair_all_7_charts(dom_out: dict) -> None:
@@ -93,7 +130,8 @@ def test_wheel_does_not_hijack_scroll_and_left_drag_pan(dom_out: dict) -> None:
 def test_contextmenu_isolation_and_right_drag_directional_zoom(dom_out: dict) -> None:
     cm = dom_out["contextmenu"]
     assert cm["chartPrevented"] is True
-    assert cm["chartStoppedBeforeDoc"] is True, "图表内右键不得冒泡触发全局 shell_ctxmenu"
+    assert cm["chartStoppedBeforeDoc"] is True, "历史图表内右键不得冒泡触发全局 shell_ctxmenu"
+    assert cm["headerBubbledToDoc"] is True and cm["histCardHasDataCtx"] is True, "历史模式指数卡头右键必须冒泡触发全局菜单"
     assert cm["tableBubbledToDoc"] is True, "下方 ETF 明细表右键菜单必须保留不受影响"
 
     br = dom_out["brush"]
@@ -134,3 +172,29 @@ def test_dblclick_reset_and_destroy_cleanup(dom_out: dict) -> None:
     assert dom_out["dblclickReset"]["zoomPillGone"] is True
     assert dom_out["dblclickReset"]["resetToastEmitted"] is True
     assert dom_out["destroy"]["hostEmpty"] is True
+
+
+def test_shell_dragon_banner_cross_page_and_theme_guard() -> None:
+    """跨页龙队异动横幅必须通过主题守门、shell.js <= 600 行，并在 JSDOM 中完成跨页弹出/去重/避让/跳转/静音验证。"""
+    official = load_official_tokens(PANEL)
+    web_dir = PANEL / "app" / "web"
+    for fname in ("shell_dragon_banner.js", "shell_dragon_banner.css"):
+        fpath = web_dir / fname
+        assert fpath.is_file(), f"缺少文件: {fpath}"
+        hits = scan_frontend_source(fpath.read_text(encoding="utf-8"), f"app/web/{fname}", "shell", official_tokens=official)
+        assert not hits, f"{fname} 命中主题违规: {hits}"
+
+    shell_lines = (web_dir / "shell.js").read_text(encoding="utf-8").splitlines()
+    assert len(shell_lines) <= 600, f"shell.js 超过 600 行红线: {len(shell_lines)}"
+
+    out = _run_node(TESTS / "dragon_banner_dom.mjs")
+    assert out["postcloseIgnored"] is True
+    assert out["staleIgnored"] is True
+    assert out["freshPicked"] is True
+    assert out["shownOnOtherPage"] is True
+    assert out["offsetWithNews"] == "60px", f"应自动下移避让快讯横幅，实测: {out['offsetWithNews']}"
+    assert out["dedupSameWave"] is True
+    assert out["jumpCalled"] is True and out["hiddenAfterJump"] is True
+    assert out["shownOnNewWave"] is True and out["hiddenOnSettingsOff"] is True
+    assert out["suppressedOnDragonPage"] is True
+    assert out["mutePersisted"] is True and out["destroyedClean"] is True

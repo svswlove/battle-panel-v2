@@ -26,8 +26,10 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import zlib
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -91,6 +93,12 @@ CACHE_TTL_S = 180.0
 _FILE_CACHE: Dict[str, Any] = {}
 _DAILY_MEM_CACHE: Dict[str, Any] = {}
 _NAMES_MEM_CACHE: Dict[str, Any] = {}
+
+#: 回放态专用只读内存缓存（按 watermark_d8 隔离，绝不读写实盘缓存/磁盘，零未来泄露）
+_REPLAY_CACHE_LOCK = threading.RLock()
+_REPLAY_MEM_MAX = 16
+_REPLAY_MEM_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+_REPLAY_FILE_CACHE: "OrderedDict[Tuple[Any, ...], Any]" = OrderedDict()
 
 
 def cache_dir() -> Path:
@@ -666,6 +674,46 @@ def _write_daily_cache(ctx: Any, doc: Dict[str, Any], db_sig: Optional[Tuple[str
                 pass
 
 
+def _read_replay_daily_cache(
+    *,
+    wm8: str,
+    names_sig: str,
+    db_sig: Optional[Tuple[str, int, int]],
+    need_days: int,
+) -> Optional[Dict[str, Any]]:
+    if not wm8 or db_sig is None:
+        return None
+    key = (wm8, names_sig, db_sig)
+    with _REPLAY_CACHE_LOCK:
+        doc = _REPLAY_MEM_CACHE.get(key)
+        if (
+            isinstance(doc, dict)
+            and doc.get("schema") == CACHE_SCHEMA_VERSION
+            and int(doc.get("need_days") or 0) >= need_days
+            and isinstance(doc.get("days"), list)
+        ):
+            _REPLAY_MEM_CACHE.move_to_end(key)
+            return doc
+    return None
+
+
+def _write_replay_daily_cache(
+    *,
+    wm8: str,
+    names_sig: str,
+    db_sig: Optional[Tuple[str, int, int]],
+    doc: Dict[str, Any],
+) -> None:
+    if not wm8 or db_sig is None:
+        return
+    key = (wm8, names_sig, db_sig)
+    with _REPLAY_CACHE_LOCK:
+        _REPLAY_MEM_CACHE[key] = doc
+        _REPLAY_MEM_CACHE.move_to_end(key)
+        while len(_REPLAY_MEM_CACHE) > _REPLAY_MEM_MAX:
+            _REPLAY_MEM_CACHE.popitem(last=False)
+
+
 def _compute_or_load_kline_history(
     conn,
     *,
@@ -682,7 +730,18 @@ def _compute_or_load_kline_history(
     """计算（或命中缓存读取）基于 `kline` 的收盘历史每日指标包。"""
     req_days = int(history_days) if history_days and history_days > 0 else 60
     need_days = max(req_days + 60, 260)
-    db_sig = None if in_replay else _db_file_sig(conn)
+    db_sig = _db_file_sig(conn)
+
+    # 回放态：按 (watermark_d8, names_sig, db_sig) 复用当日不可变 T-1 静态计算结果（与实盘缓存完全隔离）
+    if in_replay and wm8 and db_sig is not None:
+        r_hit = _read_replay_daily_cache(
+            wm8=wm8,
+            names_sig=names_sig,
+            db_sig=db_sig,
+            need_days=need_days,
+        )
+        if r_hit is not None:
+            return r_hit
 
     # 实盘态先用 <0.3ms 极速探针校验内存/磁盘缓存（命中直接跳过全量日历与 kline 查询）
     if not in_replay and db_sig is not None:
@@ -782,7 +841,9 @@ def _compute_or_load_kline_history(
         "last_zt_streaks": last_zt_streaks,
         "recent_ipo_counts": recent_ipo_counts,
     }
-    if not in_replay:
+    if in_replay:
+        _write_replay_daily_cache(wm8=wm8, names_sig=names_sig, db_sig=db_sig, doc=doc)
+    else:
         _write_daily_cache(ctx, doc, db_sig)
     return doc
 
@@ -1158,6 +1219,13 @@ def sector_ladder_totals() -> Dict[str, float]:
     if in_replay:
         if not wm8:
             return {}
+        sig_r = _dir_signature(base, SECTOR_LADDER_RE)
+        r_key = ("ladder_totals", str(base), wm8, sig_r)
+        with _REPLAY_CACHE_LOCK:
+            hit_r = _REPLAY_FILE_CACHE.get(r_key)
+            if hit_r is not None:
+                _REPLAY_FILE_CACHE.move_to_end(r_key)
+                return dict(hit_r)
         out_r: Dict[str, float] = {}
         if base.is_dir():
             for name in os.listdir(base):
@@ -1170,6 +1238,11 @@ def sector_ladder_totals() -> Dict[str, float]:
                         out_r[m.group(1)] = float(payload["limitup_total"])
                     except (TypeError, ValueError):
                         continue
+        with _REPLAY_CACHE_LOCK:
+            _REPLAY_FILE_CACHE[r_key] = dict(out_r)
+            _REPLAY_FILE_CACHE.move_to_end(r_key)
+            while len(_REPLAY_FILE_CACHE) > _REPLAY_MEM_MAX:
+                _REPLAY_FILE_CACHE.popitem(last=False)
         return out_r
 
     cached = _FILE_CACHE.get("ladder_totals")
@@ -1591,8 +1664,45 @@ def load_daily_history(
     return out, "emotion_v2"
 
 
+def prewarm_replay(
+    conn,
+    *,
+    wm8: str,
+    history_days: int = 200,
+    ctx: Any = None,
+) -> Dict[str, Any]:
+    """显式按回放水位线 `wm8` 预热回放态只读内存缓存（绝不读写实盘缓存，零未来泄露）。"""
+    w8 = calc.normalize_date8(wm8)
+    if not w8:
+        return {"ok": False, "reason": "invalid_wm8"}
+    tables = _existing_tables(conn)
+    if "kline" not in tables:
+        return {"ok": False, "reason": "no_kline_table"}
+    names_map, names_sig, eligible_names, eligible_codes = _load_stock_names_bundle(ctx)
+    hist_pkg = _compute_or_load_kline_history(
+        conn,
+        history_days=max(int(history_days or 200), 200),
+        ctx=ctx,
+        tables=tables,
+        names_map=names_map,
+        names_sig=names_sig,
+        eligible_names=eligible_names,
+        eligible_codes=eligible_codes,
+        in_replay=True,
+        wm8=w8,
+    )
+    return {
+        "ok": bool(hist_pkg and hist_pkg.get("days")),
+        "wm8": w8,
+        "days": len((hist_pkg or {}).get("days") or []),
+    }
+
+
 def clear_cache() -> None:
-    """测试与离线脚本用：丢掉进程内文件缓存与现算内存缓存。"""
+    """测试与离线脚本用：丢掉进程内文件缓存、现算内存缓存与回放态只读缓存。"""
     _FILE_CACHE.clear()
     _DAILY_MEM_CACHE.clear()
     _NAMES_MEM_CACHE.clear()
+    with _REPLAY_CACHE_LOCK:
+        _REPLAY_MEM_CACHE.clear()
+        _REPLAY_FILE_CACHE.clear()
