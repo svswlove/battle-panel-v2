@@ -105,6 +105,11 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/intraday/global-indices": "美日韩外盘分时与隔夜归一对比只读代理（intraday 插件，2026-12-11）",
     "/api/p/intraday/penetration": "多指数龙队穿透率只读视图（支持 sim 回放与复盘日裁切，intraday 插件，2026-12-15）",
     "/api/p/valuation/data": "估值雷达结构化快照只读接口（valuation 插件，2026-12-14，原生四页估值面板主读口）",
+    "/api/p/perfect_chart/meta": "纯量价完美图产物元信息与策略计数（perfect_chart 插件，2026-12-15）",
+    "/api/p/perfect_chart/rows": "纯量价完美图按策略与阈值筛选列表（perfect_chart 插件，2026-12-15）",
+    "/api/p/perfect_chart/map": "纯量价完美图全市场紧凑评分映射（perfect_chart 插件，2026-12-15）",
+    "/api/p/perfect_chart/badges": "纯量价完美图高分印章映射（perfect_chart 插件，2026-12-15）",
+    "/api/p/perfect_chart/detail": "纯量价完美图单股五尺子与历史金标孪生详情（perfect_chart 插件，2026-12-15）",
     # 模拟道场三态插件（sim 插件，2026-12-13：模式一实时模拟盘 / 模式二 K 线道场 / 模式三全盘时光机 / 统一归因与错题本）
     "/api/p/sim/bootstrap": "模拟道场引导态（活跃宇宙、环境快照、可用窗口与错题统计，sim 插件，2026-12-13）",
     "/api/p/sim/universes": "多宇宙账本列表查询与新建（sim 插件，2026-12-13）",

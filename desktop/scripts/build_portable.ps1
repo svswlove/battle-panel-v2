@@ -91,7 +91,7 @@ $sysoPath = Join-Path $desktopDir "rsrc_windows_amd64.syso"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $excludedDirNames = @("tests", "__pycache__", ".pytest_cache", "data", "_tmp", ".git")
-$excludedRelPrefixes = @("tools/data_sources/_out", "app/plugins/perfect_chart")
+$excludedRelPrefixes = @("tools/data_sources/_out")
 $excludedExtensions = @(".pyc", ".pyo", ".bak", ".db", ".db-wal", ".db-shm")
 
 function Test-ShouldIncludeRelPath {

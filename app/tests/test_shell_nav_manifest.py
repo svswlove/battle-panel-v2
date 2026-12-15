@@ -134,6 +134,7 @@ ORIGINAL_13_NAV_KEYS = [
     "concept::concept.main",
     "review::review.main",
     "watchlist::watchlist.main",
+    "perfect_chart::perfect_chart.main",
     "selection::selection.main",
     "thermometer::thermometer.main",
     "valuation::valuation.main",
@@ -144,7 +145,7 @@ ORIGINAL_13_NAV_KEYS = [
 
 @pytest.mark.skipif(not NODE_BIN, reason="node unavailable")
 def test_live_plugins_keep_exact_14_nav_tabs_in_order() -> None:
-    """现网 20 插件通过 /_plugins 传给 shell_nav.js navItems，含 sim(order=42) 精确 14 页签顺序。"""
+    """现网 21 插件通过 /_plugins 传给 shell_nav.js navItems，含 sim(order=42) 与 perfect_chart(order=86) 精确 15 页签顺序。"""
     plugins = TestClient(core_main.create_app()).get("/_plugins").json()["plugins"]
     items = _run_node_nav(plugins)
     assert [it["key"] for it in items] == [
@@ -157,6 +158,7 @@ def test_live_plugins_keep_exact_14_nav_tabs_in_order() -> None:
         "concept::concept.main",
         "review::review.main",
         "watchlist::watchlist.main",
+        "perfect_chart::perfect_chart.main",
         "selection::selection.main",
         "thermometer::thermometer.main",
         "valuation::valuation.main",
@@ -169,7 +171,7 @@ def test_live_plugins_keep_exact_14_nav_tabs_in_order() -> None:
 
 @pytest.mark.skipif(not NODE_BIN, reason="node unavailable")
 def test_unplugging_sim_restores_exact_13_nav_tabs_in_order() -> None:
-    """拔出或禁用 sim 插件后，shell_nav.js 侧栏精确恢复原有 13 个页签顺序。"""
+    """拔出或禁用 sim 插件后，shell_nav.js 侧栏精确恢复不含 sim 的 14 个页签顺序。"""
     plugins = TestClient(core_main.create_app()).get("/_plugins").json()["plugins"]
     without_sim = [p for p in plugins if p.get("id") != "sim"]
     disabled_sim = [

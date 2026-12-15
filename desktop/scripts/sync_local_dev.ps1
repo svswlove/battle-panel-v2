@@ -6,7 +6,7 @@
     职责：
       1. 在 desktop/ 目录重新生成图标清单 .syso 并编译零黑框 BattlePanel.exe；
       2. 将干净的 app/ 代码层与 PORTABLE_GUIDE.md 镜像同步至目标目录（自动剔除
-         tests/、__pycache__/、data/、app/plugins/perfect_chart 等），保留目标目录的
+         tests/、__pycache__/、data/ 等），保留目标目录的
          runtime/、data/、state/、夏天-activity/、projects/ 不被覆盖；
       3. 可选传入 -InitRuntime 时，自动下载官方便携 Python（默认 3.12.9）并安装
          requirements-full.txt 至 <TargetDir>\runtime\，与 GitHub Release 绿色整合包保持一致。
@@ -94,7 +94,7 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $sysoPath = Join-Path $desktopDir "rsrc_windows_amd64.syso"
 
 $excludedDirNames = @("tests", "__pycache__", ".pytest_cache", "data", "_tmp", ".git")
-$excludedRelPrefixes = @("tools/data_sources/_out", "app/plugins/perfect_chart")
+$excludedRelPrefixes = @("tools/data_sources/_out")
 $excludedExtensions = @(".pyc", ".pyo", ".bak", ".db", ".db-wal", ".db-shm")
 
 function Test-ShouldIncludeRelPath {

@@ -1,0 +1,41 @@
+{
+  "manifest_version": 1,
+  "id": "perfect_chart",
+  "name": "完美图",
+  "version": "0.1.0",
+  "min_core_version": "0.3.1",
+  "enabled": true,
+  "kind": "domain",
+  "nav": {
+    "label": "完美图",
+    "order": 86,
+    "icon": "<path d=\"M3 17l5-5 4 4 8-9\"/><circle cx=\"20\" cy=\"7\" r=\"2\"/>"
+  },
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 8000,
+    "permissions": []
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": [
+      {
+        "id": "perfect_chart.main",
+        "title": "完美图初筛",
+        "slot": "main",
+        "order": 56
+      }
+    ]
+  },
+  "data": {
+    "read": [],
+    "panel": [],
+    "json": [],
+    "lib": [],
+    "quotes": false,
+    "write": []
+  },
+  "config": {},
+  "depends": []
+}
