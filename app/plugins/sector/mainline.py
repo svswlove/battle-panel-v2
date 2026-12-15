@@ -32,6 +32,8 @@ _V3_SEC_KEYS = (
     "echelon_label",
     "macro_theme_id",
     "macro_theme_name",
+    "sr250_d_overhead",
+    "sr250_near_ceiling",
 )
 
 

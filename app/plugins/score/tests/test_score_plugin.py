@@ -773,3 +773,81 @@ def test_dna_missing_backward_compat(fake_out):
     assert "dna" not in hm["cards"]["600519"]
     assert hm["map"]["600519"][2] == []
 
+
+def test_ortho_v7_shadow_and_mainline_grades_in_hints_map(fake_out):
+    """v7 影子列与主线等级以只增不改方式透出在 /hints_map，绝不破坏 /map 3 字段与 HINTS_MAP_FIELDS 10 字段契约。"""
+    payload = _fake_payload()
+    payload["rows"][0].update({
+        "mainline_grade": "S",
+        "score_ortho_v7": 82.34,
+        "grade_ortho_v7": "S",
+        "dim_ywl_bull_gated": 76.2,
+        "dim_amv_cs_ols20_mcap": 84.1,
+        "dim_calm_v7_mcap": 81.9,
+    })
+    payload["rows"][1].update({
+        "mainline_grade": "D",
+        "score_ortho_v7": 41.22,
+        "grade_ortho_v7": "C",
+    })
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8",
+    )
+    client = TestClient(create_app())
+
+    mp = client.get("/api/p/score/map").json()
+    assert mp["fields"] == ["score", "grade", "rank"]
+    assert all(len(v) == 3 for v in mp["map"].values())
+
+    hm_all = client.get("/api/p/score/hints_map").json()
+    assert len(hm_all["fields"]) == 10
+    assert hm_all["v7_shadow"] == {"600519": [82.3, "S"], "000001": [41.2, "C"]}
+    assert hm_all["mainline_grades"] == {"600519": "S"}
+
+    hm_one = client.get("/api/p/score/hints_map?codes=600519").json()
+    assert hm_one["v7_shadow"] == {"600519": [82.3, "S"]}
+    assert hm_one["mainline_grades"] == {"600519": "S"}
+    assert hm_one["cards"]["600519"]["ortho_v7"] == {
+        "score": 82.3, "grade": "S", "d_bull": 76.2, "d_amv": 84.1, "d_calm": 81.9,
+    }
+
+
+def test_p02_s2_s3_s1_fallback_and_v1_warn_in_hints_map(fake_out):
+    """P02 S2 硬红(次高点巨阴)、S3 橙警(阶梯放量跌)、S1 15日兜底与 V1巨阴未复降级 warn 回归测试。"""
+    payload = _fake_payload()
+    payload["rows"][0].update({
+        "p02_s1_cool_20d": True,
+        "p02_days_since_s1": 5,
+        "p02_s1_cool_rem": None,
+        "p02_s2_cool_10d": True,
+        "p02_hard_red": True,
+    })
+    payload["rows"][1].update({
+        "score": 72.0,
+        "grade": "A",
+        "sector_pinch": "core",
+        "sector_tags": ["流畅拉升中军"],
+        "above_lt": True,
+        "dim_ywl_trend": 100.0,
+        "p02_s3_step_down": True,
+        "p02_hard_red": False,
+        "risk_flags": ["V1巨阴未复"],
+    })
+    (fake_out / "score" / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8",
+    )
+    client = TestClient(create_app())
+    hm = client.get("/api/p/score/hints_map").json()["map"]
+    e0 = hm["600519"]
+    assert e0[0] == 0
+    assert ["bad", "出货冷却期"] in e0[2]
+    assert ["bad", "次高点巨阴"] in e0[2]
+    assert "剩10日" in e0[4]
+
+    e1 = hm["000001"]
+    assert e1[0] == 1  # warn tier, NOT bad (0)
+    assert ["warn", "巨阴未复"] in e1[2]
+    assert ["warn", "阶梯放量跌"] in e1[2]
+    assert "流畅中军" in e1[3]
+
+

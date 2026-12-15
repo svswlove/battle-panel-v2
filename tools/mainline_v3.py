@@ -118,9 +118,12 @@ def _load_track_panel_df(track_db: Path, start_ymd: str, end_ymd: str, codes: Li
         tbls = {r[0] for r in c_tp.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         fmap: Dict[str, float] = {}
         if "float_anchor" in tbls:
-            for c, sh in c_tp.execute("SELECT code, float_shares FROM float_anchor"):
-                if sh is not None and float(sh) > 0:
-                    fmap[str(c).split(".")[0].zfill(6)] = float(sh)
+            fa_cols = {r[1] for r in c_tp.execute("PRAGMA table_info(float_anchor)")}
+            code_col = "ts_code" if "ts_code" in fa_cols else ("code" if "code" in fa_cols else "")
+            if code_col and "float_shares" in fa_cols:
+                for c, sh in c_tp.execute(f"SELECT {code_col}, float_shares FROM float_anchor"):
+                    if sh is not None and float(sh) > 0:
+                        fmap[str(c).split(".")[0].zfill(6)] = float(sh)
         df["float_shares"] = df["ts_code"].str[:6].map(fmap).astype(float)
         return df
     finally:
@@ -156,7 +159,8 @@ ECH_ID_TO_CN = {0: "无梯队", 1: "孤龙独舞", 2: "中军带队", 3: "梯队
 # FROZEN INTEGRATED PARAMETERS (Red-Team 6/6 Verified Production Config)
 # ==============================================================================
 INTEGRATED_FROZEN_CFG: Dict[str, Any] = {
-    "version": "ml_v3_prod_1.0",
+    "version": "ml_v3.1_prod",
+    "v31_patch": "20261215-h1-h3-h5-h7-h8",
     "track1": {
         "l1a": {
             "name": "L1A_Balanced",
@@ -203,7 +207,10 @@ INTEGRATED_FROZEN_CFG: Dict[str, Any] = {
             "A_bear": 83.0,
         },
         "u40_concept_min": 5,
-        "u40_l23_min": 2,
+        "u40_l23_min": 4,
+        "l23_zt_shrink_m": 10.0,
+        "zombie_b_score_floor": 40.0,
+        "zombie_b_amv_neg_floor": 45.0,
         "em": {
             "em_ex3_min": 0.3,
             "em_ex5_min": 0.3,
@@ -232,10 +239,13 @@ INTEGRATED_FROZEN_CFG: Dict[str, Any] = {
             "brk_bias_min": 5.0,
             "brk_vr_min": 1.15,
             "cool_days": 5,
+            "cool_days_sys": 2,
+            "sys_mkt_ret_th": -1.5,
         },
     },
     "track3": {
         "link_ew20_min": 0.40,
+        "role_redline_veto": True,
         "mid_mode": "M5_calm_dilutefree",
         "mid_bias_cap": 20.0,
         "mid_ret15_cap": 45.0,
@@ -883,6 +893,17 @@ def load_panel_from_readonly_dbs(asof: Optional[str], lookback_days: int) -> Tup
 
     lim_th = np.where(is_20cm, 19.5, 9.8)[None, :]
     is_zt_p = (~is_st[None, :]) & np.isfinite(close_p) & np.isfinite(high_p) & (close_p >= high_p - 1e-6) & (ret1_p >= lim_th)
+    # H3 实证排雷红线（跌停锁死 | 近3日炸板 | 短期A杀），用于龙头/中军角色纯化
+    is_dt_p = (~is_st[None, :]) & np.isfinite(close_p) & np.isfinite(low_p) & (close_p <= low_p + 1e-6) & (ret1_p <= -lim_th)
+    c_prev_p = _ref_k(close_p, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rh_p = np.where(np.isfinite(c_prev_p) & (c_prev_p > 0.0), (high_p / c_prev_p - 1.0) * 100.0, np.nan)
+    is_zb_p = (~is_st[None, :]) & np.isfinite(rh_p) & np.isfinite(ret1_p) & (rh_p >= lim_th) & (ret1_p < lim_th - 1.5)
+    zb3_p = is_zb_p | _ref_k(is_zb_p, 1, False) | _ref_k(is_zb_p, 2, False)
+    hh20_stk_p = _rolling_max_2d(high_p, 20)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        akill_stk_p = np.isfinite(hh20_stk_p) & (hh20_stk_p > 0.0) & ((close_p / hh20_stk_p - 1.0) <= -0.20) & np.isfinite(ret5_p) & (ret5_p <= -10.0)
+    role_redline_p = is_dt_p | zb3_p | akill_stk_p
     zt15_p = _count_bool_2d(is_zt_p, 15).astype(np.int16)
     consec_p = _streak_true_2d(is_zt_p)
     mc15_p = _rolling_max_2d(consec_p.astype(np.float64), 15)
@@ -924,6 +945,7 @@ def load_panel_from_readonly_dbs(asof: Optional[str], lookback_days: int) -> Tup
     amt_20d = amt20_p[g_rows].astype(np.float32)
     clv_amt = clv_amt_p[g_rows].astype(np.float32)
     is_zt = is_zt_p[g_rows]
+    role_redline = role_redline_p[g_rows]
     zt_15d = zt15_p[g_rows]
     max_consec_15d = mc15_p[g_rows]
     first_zt_age_15d = fage_p[g_rows]
@@ -1113,6 +1135,7 @@ def load_panel_from_readonly_dbs(asof: Optional[str], lookback_days: int) -> Tup
         "above_ma20": above_ma20,
         "amt_5d": amt_5d,
         "amt_20d": amt_20d,
+        "role_redline": role_redline,
         "zt_15d": zt_15d,
         "max_consec_15d": max_consec_15d,
         "first_zt_age_15d": first_zt_age_15d,
@@ -1224,11 +1247,12 @@ def compute_track1_l1a_and_track2_v3(panel: Dict[str, Any], cfg: Dict[str, Any])
     t3_share = panel["top3_ret_contrib_share"].astype(np.float64)
     ex_topK_ex5 = ex_r5 - all_r5
     ws5 = panel["ws_5d"].astype(np.float64)
-    zt_ratio_5d = panel["zt_cnt_5d"].astype(np.float64) / (5.0 * n_val)
-
     # --- Track 1 Layer 1A (L1A_Balanced) ---
     l1a_c = cfg["track1"]["l1a"]
     is_c = (levels == "CONCEPT")[None, :]
+    shrink_m = float(cfg["track2"].get("l23_zt_shrink_m", 10.0))
+    zt_den = np.where(is_c, 5.0 * n_val, 5.0 * (n_val + shrink_m))
+    zt_ratio_5d = panel["zt_cnt_5d"].astype(np.float64) / zt_den
     r5_eff = np.where(
         is_c & np.isfinite(u40_ex_r5) & (u40_n >= 4),
         u40_ex_r5 - all_r5,
@@ -1385,6 +1409,14 @@ def compute_track1_l1a_and_track2_v3(panel: Dict[str, Any], cfg: Dict[str, Any])
     calm_floor = cr_c["calm_floor"]
     crowd_thr = float(cr_c["crowd_thr"])
     cool_days = int(ex_c["cool_days"])
+    cool_days_sys = int(ex_c.get("cool_days_sys", cool_days))
+    sys_mkt_ret_th = ex_c.get("sys_mkt_ret_th", None)
+    mkt_u40 = panel.get("mkt_ret_ew_u40", None)
+    if sys_mkt_ret_th is not None and mkt_u40 is not None:
+        mkt_u40_f64 = np.asarray(mkt_u40, dtype=np.float64)
+        sys_crash_day = np.isfinite(mkt_u40_f64) & (mkt_u40_f64 <= float(sys_mkt_ret_th))
+    else:
+        sys_crash_day = np.zeros(D, dtype=bool)
     em_max_days = int(em_c["em_max_days"])
 
     lc_id = np.zeros((D, S), dtype=np.int8)
@@ -1475,11 +1507,12 @@ def compute_track1_l1a_and_track2_v3(panel: Dict[str, Any], cfg: Dict[str, Any])
                     is_tb = bool(true_brk_cond[t, j]) or (was_crowded_recent > 0 and bool(is_dist[t, j]))
                     was_crowded_recent = 0
                     if is_tb:
+                        cd = cool_days_sys if bool(sys_crash_day[t]) else cool_days
                         lc_id[t, j] = 5
                         c_type[t, j] = 1
                         exit_day0[t, j] = True
-                        cool_arr[t, j] = cool_days
-                        cool_rem = max(cool_days - 1, 0)
+                        cool_arr[t, j] = cd
+                        cool_rem = max(cd - 1, 0)
                     else:
                         lc_id[t, j] = 0
                         c_type[t, j] = 2
@@ -1531,6 +1564,27 @@ def compute_track1_l1a_and_track2_v3(panel: Dict[str, Any], cfg: Dict[str, Any])
     grade[cond_a] = 3
     grade[cond_s] = 4
 
+    z_thr = float(t2.get("zombie_b_score_floor", 40.0))
+    z_neg = float(t2.get("zombie_b_amv_neg_floor", 45.0))
+    if z_thr > 0.0:
+        low_sc = np.isfinite(score) & (score < z_thr)
+        low_sc_prev = np.vstack([np.zeros((1, S), dtype=bool), low_sc[:-1]])
+        zombie_b = (grade == 2) & ((low_sc & low_sc_prev) | ((amv_st == -1) & (ex5 < 0.0) & np.isfinite(score) & (score < z_neg)))
+        grade = np.where(zombie_b, 0, grade)
+        lc_id = np.where(zombie_b, 0, lc_id)
+        crowd_w_arr = np.where(zombie_b, False, crowd_w_arr)
+
+    # H7 实证只读观测：板块指数 250 日因果前高压力距离（不改打分，供良性回调/看盘排压参考）
+    sr250_d_over = np.full((D, S), 0.50, dtype=np.float32)
+    for t_sr in range(60, D):
+        s0_sr = max(0, t_sr - 250)
+        sl_sr = close[s0_sr : max(s0_sr + 1, t_sr - 2)]
+        with np.errstate(all="ignore"):
+            h250_sr = np.nanmax(sl_sr, axis=0)
+        cur_sr = close[t_sr]
+        ov_sr = np.where(np.isfinite(cur_sr) & (cur_sr > 0.0) & np.isfinite(h250_sr) & (h250_sr > cur_sr * 1.005), (h250_sr - cur_sr) / cur_sr, 0.50)
+        sr250_d_over[t_sr] = ov_sr.astype(np.float32)
+
     return {
         "v3_grade_id": grade,
         "v3_lifecycle_id": lc_id,
@@ -1543,6 +1597,7 @@ def compute_track1_l1a_and_track2_v3(panel: Dict[str, Any], cfg: Dict[str, Any])
         "v3_cool": cool_arr,
         "ex_topK_pass": ex_topK_pass,
         "l1a_parasite_concept": l1a_parasite_concept,
+        "sr250_d_overhead": sr250_d_over,
     }
 
 
@@ -1632,6 +1687,9 @@ def compute_day_track3_roles(
         if len(mems) == 0:
             continue
         valid_m = (~is_st[mems]) & np.isfinite(c_t[mems])
+        if t3.get("role_redline_veto", True) and "role_redline" in panel:
+            rr_m = panel["role_redline"][t, mems]
+            valid_m = valid_m & (~rr_m)
         v_idx = mems[valid_m]
         nv = len(v_idx)
         if nv == 0:
@@ -2045,6 +2103,16 @@ def compute_day_track1_l1b_and_l1c(
         E_l2 = _market_neutral_excess(R_l2.astype(np.float64), mkt_w)
         corr_l2 = np.clip(_unweighted_corr_sym(E_l2[-20:], min_obs=10), 0.0, 1.0)
         sim_l2 = w1 * corr_l2 + w2 * _cosine_sim_cols(D_l2) + w3 * _cosine_sim_cols(U_l2) + w4 * (P_l2.T @ P_l2)
+        if n_l1 > 0 and n_ind > 0:
+            mem_bin_l2 = np.zeros((N_stk, M2), dtype=np.float32)
+            for k_m, secs_m in enumerate(item_secs):
+                mem_bin_l2[:, k_m] = (Mem[:, secs_m].sum(axis=1) > 0).astype(np.float32)
+            shared_cnt = mem_bin_l2.T @ mem_bin_l2
+            for a_i in range(n_l1):
+                for b_i in range(n_l1, M2):
+                    if shared_cnt[a_i, b_i] < 1.0:
+                        sim_l2[a_i, b_i] = 0.0
+                        sim_l2[b_i, a_i] = 0.0
         m_cls = _avg_linkage_clusters(sim_l2, threshold=float(l1c_c["tau_l2"]))
 
         qual_raw: List[Tuple[float, np.ndarray, List[int]]] = []
@@ -2315,10 +2383,22 @@ def compute_day_track1_l1b_and_l1c(
 # ==============================================================================
 # Build 100% Backward-Compatible Snapshot JSON (Mode 1: --asof --lookback --out)
 # ==============================================================================
-def _badge_for_v3(grade: str, lc_id: int, cool: int, days_in: int, crowd_sc: float) -> Tuple[str, str, str, str]:
+def _badge_for_v3(
+    grade: str,
+    lc_id: int,
+    cool: int,
+    days_in: int,
+    crowd_sc: float,
+    exit_day0: Optional[bool] = None,
+) -> Tuple[str, str, str, str]:
     """Return (label, badge_key, legacy_state, reason) preserving full v2 badge compatibility."""
     if grade == "C" or lc_id == 5:
-        leg = "BROKEN_EXIT" if cool == INTEGRATED_FROZEN_CFG["track2"]["exit"]["cool_days"] else "NON_MAINLINE"
+        if exit_day0 is not None:
+            is_day0 = bool(exit_day0)
+        else:
+            ex_c = INTEGRATED_FROZEN_CFG["track2"]["exit"]
+            is_day0 = cool in (int(ex_c["cool_days"]), int(ex_c.get("cool_days_sys", ex_c["cool_days"])))
+        leg = "BROKEN_EXIT" if is_day0 else "NON_MAINLINE"
         rs = f"高位放量派发真退潮（精准C级，避坑冷却剩{cool}日）"
         return "走坏", "broken", leg, rs
     if grade in ("S", "A"):
@@ -2371,6 +2451,7 @@ def build_v3_snapshot_json(
     v3_ct = v3_base["c_type"][t]
     v3_di = v3_base["v3_days_in"][t]
     v3_cl = v3_base["v3_cool"][t]
+    v3_ed0 = v3_base["exit_day0"][t]
     ex_pass_t = v3_base["ex_topK_pass"][t]
     is_para_t = t1_day["is_parasite"]
     attr_pur_t = t1_day["attr_purity"]
@@ -2428,7 +2509,9 @@ def build_v3_snapshot_json(
         days_j = int(v3_di[j])
         sc_score = float(v3_sc[j]) if np.isfinite(v3_sc[j]) else 0.0
         cw_sc = float(v3_cr[j]) if np.isfinite(v3_cr[j]) else 0.0
-        lbl, bkey, leg_state, reason = _badge_for_v3(sc_grade, lc_id_j, cool_j, days_j, cw_sc)
+        lbl, bkey, leg_state, reason = _badge_for_v3(
+            sc_grade, lc_id_j, cool_j, days_j, cw_sc, exit_day0=bool(v3_ed0[j])
+        )
 
         counts[sc_grade] += 1
         if sc_lv in by_level:
@@ -2492,6 +2575,8 @@ def build_v3_snapshot_json(
             "echelon_label": ECH_ID_TO_CN[int(t3_day["ech_label"][j])],
             "macro_theme_id": th_tid,
             "macro_theme_name": th_tnm,
+            "sr250_d_overhead": _f(float(v3_base["sr250_d_overhead"][t, j]), 4) if "sr250_d_overhead" in v3_base else None,
+            "sr250_near_ceiling": bool(float(v3_base["sr250_d_overhead"][t, j]) < 0.05) if "sr250_d_overhead" in v3_base else False,
         }
         prev_by = by_code.get(sc_code)
         if prev_by is None or g_num > GRADE_NAME_TO_ID.get(prev_by["grade"], 0):

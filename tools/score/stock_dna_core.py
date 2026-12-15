@@ -467,15 +467,26 @@ def compute_dna_r3(
         & np.isfinite(O_s)
         & ((min_c_last5 <= O_s) | ((C_s - C) / imp_gain >= 0.70))
     )
+    # 2026-12-15 Exp5 深度回测修复（DNA_FIX_08）：
+    #   1) 超额跌幅 <= -8% 即使大盘/板块走弱也强制记独立A杀，禁一刀切免责；
+    #   2) victim_akill_r 必须大盘(<= -3%)或板块(<= -4%)真大跌才免责，禁把绿盘/无大跌归咎大盘；
+    #   3) 免责事件移出 imp_cnt_250 分母（imp_eval_250），防止免责反向拉高健康分。
+    base_non_crash = (l2_ret5_at_r > -0.04) & (mkt_ret5_at_r[:, None] > -0.03)
+    ex_ret5_at_r = ret5_at_r - l2_ret5_at_r
     idio_akill_r = (
         raw_akill_r
         & np.isfinite(ret5_at_r)
         & np.isfinite(l2_ret5_at_r)
-        & ((ret5_at_r - l2_ret5_at_r) <= -0.04)
-        & (l2_ret5_at_r > -0.04)
-        & (mkt_ret5_at_r[:, None] > -0.03)
+        & (
+            ((ex_ret5_at_r <= -0.04) & base_non_crash)
+            | (ex_ret5_at_r <= -0.08)
+        )
     )
-    victim_akill_r = raw_akill_r & (~idio_akill_r)
+    victim_akill_r = (
+        raw_akill_r
+        & (~idio_akill_r)
+        & ((l2_ret5_at_r <= -0.04) | (mkt_ret5_at_r[:, None] <= -0.03))
+    )
 
     # 5. Idiosyncratic 20d Fake Breakout (realization r = s + 5)
     hhv20_prev = _shift(_roll_max_2d(H, 20, min_p=12), 1, np.nan)
@@ -520,7 +531,7 @@ def compute_dna_r3(
     ifd_cnt_250 = _roll_sum_bool(idio_fade_day, 250)[last].astype(np.float32)
     vb_cnt_250 = np.maximum(_roll_sum_bool(valid_bar, 250)[last].astype(np.float32), 1.0)
     ify_cnt_250 = _roll_sum_bool(idio_fake_yin, 250)[last].astype(np.float32)
-    imp_cnt_250 = _roll_sum_bool(imp_r, 250)[last].astype(np.float32)
+    imp_eval_250 = _roll_sum_bool(imp_r & (~victim_akill_r), 250)[last].astype(np.float32)
     iak_cnt_250 = _roll_sum_bool(idio_akill_r, 250)[last].astype(np.float32)
     brk_cnt_250 = _roll_sum_bool(brk_r, 250)[last].astype(np.float32)
     ifb_cnt_250 = _roll_sum_bool(idio_fbrk_r, 250)[last].astype(np.float32)
@@ -530,7 +541,7 @@ def compute_dna_r3(
     feats_last: Dict[str, np.ndarray] = {
         "idio_fade_rate_250": ((ifd_cnt_250 + 1.5) / (sp_cnt_250 + 3.0)).astype(np.float32),
         "idio_fade_giveback_250": _roll_mean(ex_gb_on_spike, 250, min_p=5)[last],
-        "idio_a_kill_rate_250": ((iak_cnt_250 + 1.5) / (imp_cnt_250 + 3.0)).astype(np.float32),
+        "idio_a_kill_rate_250": ((iak_cnt_250 + 1.5) / (imp_eval_250 + 3.0)).astype(np.float32),
         "idio_vol_top_rate_250": ((ivt_cnt_250 + 1.5) / (vs_cnt_250 + 3.0)).astype(np.float32),
         "idio_fake_brk20_rate_250": ((ifb_cnt_250 + 1.5) / (brk_cnt_250 + 3.0)).astype(np.float32),
         "idio_t_friction_250": _roll_mean(ex_t_fric, 250, min_p=20)[last],

@@ -153,7 +153,10 @@ STRAT_ALIASES: Dict[str, str] = {
 #: 扁平映射的进程内缓存：键 = (路径, mtime_ns, size)。产物一天一换，重复请求不再解析 3.6MB。
 _MAP_CACHE: Dict[str, Any] = {"key": None, "payload": None}
 _PAYLOAD_CACHE: Dict[str, Any] = {"key": None, "doc": None}
-_HINTS_CACHE: Dict[str, Any] = {"key": None, "map": None, "cards": None, "clean_caps": None, "meta": None}
+_HINTS_CACHE: Dict[str, Any] = {
+    "key": None, "map": None, "cards": None, "clean_caps": None,
+    "v7_shadow": None, "mainline_grades": None, "meta": None,
+}
 
 V6_BRICK_TYPE_BADGES: Dict[int, str] = {
     1: "砖形N型起跳",
@@ -416,15 +419,17 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
         if rem_val is None:
             ds1 = _fnum(row.get("p02_days_since_s1"))
             if ds1 is not None and ds1 >= 0:
-                rem_val = max(0, 20 - int(ds1))
+                rem_val = max(0, 15 - int(ds1))
         dt_s1 = str(row.get("p02_s1_trigger_date") or "").strip()
         if dt_s1 and rem_val is not None:
-            s1_det = f"高位天量大阴出货({dt_s1}触发，20日冷却期剩{rem_val}日)"
+            s1_det = f"加速高位天量大阴出货({dt_s1}触发，冷却期剩{rem_val}日)"
         elif rem_val is not None:
-            s1_det = f"高位天量大阴出货冷却期(剩{rem_val}日)"
+            s1_det = f"加速高位天量大阴出货冷却期(剩{rem_val}日)"
         else:
-            s1_det = "高位天量大阴出货20日冷却期"
+            s1_det = "加速高位天量大阴出货冷却期"
         _add_alert("bad", "出货冷却期", s1_det)
+    if row.get("p02_s2_cool_10d") or row.get("p02_s2_subpeak_yin"):
+        _add_alert("bad", "次高点巨阴", "加速后次高点巨量长阴派发(10日冷却)")
     if row.get("p02_s4_double_top_yin"):
         _add_alert("bad", "双头巨量阴", "近40日高位双头双巨量长阴出货")
     dna_tox = _fnum(row.get("dna_r3_tox"))
@@ -447,18 +452,46 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
         _add_alert("bad", "低波死鱼", "长期低波动死鱼(资金不活跃)")
     if "高位放量长阴" in risk_flags:
         _add_alert("bad", "高位长阴", "高位放量长阴出货风险")
+    if "高位放量滞涨" in risk_flags:
+        _add_alert("bad", "放量滞涨", "高位放量滞涨/长上影3日未收复(硬封顶64.9)")
+    if "弱板孤立暴涨" in risk_flags:
+        _add_alert("bad", "弱板孤拉", "弱板块孤立暴涨诱多风险(硬封顶64.9)")
+    if "面值退市红线" in risk_flags:
+        _add_alert("bad", "面值退市", "股价低于1.05元面值退市红线(D封顶34.9)")
+    if "低价面值风险" in risk_flags:
+        _add_alert("bad", "低价风险", "股价低于1.50元低价面值风险(C封顶49.9)")
+    if "流动性枯竭" in risk_flags:
+        _add_alert("bad", "流动性枯竭", "近5日均额低于1000万流动性枯竭(C封顶49.9)")
+    if "跌停锁死" in risk_flags or row.get("is_limit_down"):
+        _add_alert("bad", "跌停锁死", "封跌停/一字跌停流动性锁死(D封顶34.9)")
+    if "天量换手派发" in risk_flags:
+        _add_alert("bad", "天量派发", "单日换手>=20%或10日>=150%派发风险(硬封顶64.9)")
+    if "近5日炸板" in risk_flags:
+        _add_alert("bad", "近5日炸板", "近5日出现涨停炸板大面风险(硬封顶64.9)")
+    if "连板妖股防A杀" in risk_flags:
+        _add_alert("bad", "连板防A杀", "高位连板妖股防A杀(硬封顶64.9)")
+    if "短期A杀中" in risk_flags:
+        _add_alert("bad", "短期A杀中", "20日回撤>=20%且5日大跌>=10%(硬封顶64.9)")
+    if "次新样本不足" in risk_flags:
+        _add_alert("bad", "次新不足", "上市不足119根K线黄线样本不足(硬封顶64.9)")
     if "60日翻倍高位" in risk_flags:
         _add_alert("bad", "60日翻倍", "近60日低点已翻倍，高位慎追")
-    if "V1巨阴未复" in risk_flags:
-        _add_alert("bad", "巨阴未复", "前期放量巨阴尚未收复")
     if atag == "O" or ptag == "O":
         _add_alert("bad", "过热封顶", "乖离过热/高位红线(硬封顶64.9)")
-    if atag == "X" and not ({"假突破阴", "蜈蚣图", "高位长阴"} & alert_seen):
+    if atag == "X" and not ({"出货冷却期", "次高点巨阴", "双头巨量阴", "假突破阴", "蜈蚣图", "高位长阴", "放量滞涨", "弱板孤拉", "跌停锁死", "面值退市"} & alert_seen):
         _add_alert("bad", "出货风控", "高位出货/弱板孤拉风控(硬封顶64.9)")
+    # 主行业走坏(C级)与硬排雷红灯统一为 bad，避免红灯下照常亮绿标签
+    broken_c_names = row.get("broken_c_names") if isinstance(row.get("broken_c_names"), list) else []
+    if row.get("broken_primary") or ("所属行业走坏" in grade_reason):
+        _add_alert("bad", "行业走坏", "所属主行业走坏(C级)，逆风降级封顶")
+    elif "所属板块走坏" in grade_reason:
+        _add_alert("bad", "板块走坏", "所属板块走坏(C级)，逆风降级封顶")
 
     # 2) 橙色警示
     if row.get("p02_s5_top_green_fat"):
         _add_alert("warn", "顶部绿肥红瘦", "高位顶部阴量大于阳量(绿肥红瘦警惕)")
+    if "V1巨阴未复" in risk_flags:
+        _add_alert("warn", "巨阴未复", "近60日存在未收复放量巨阴(提示，不封顶)")
     if dna_tox is not None and 0.80 <= dna_tox < 0.90:
         dna_sc_tmp = _fnum(row.get("dna_r3_score"))
         dna_det = (
@@ -486,12 +519,27 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
         _add_alert("warn", "突破慎追", "突破次日追高胜率偏低，等回踩")
     if bias_w is not None and float(bias_w) >= 12.0 and "过热封顶" not in alert_seen:
         _add_alert("warn", "偏离白线", f"距白线偏离+{float(bias_w):.1f}%，注意追高回撤")
-    if "所属板块走坏" in grade_reason:
-        _add_alert("warn", "板块走坏", "所属板块走坏(C级)，逆风降权")
-    if pinch == "tail" and not has_bad and "板块走坏" not in alert_seen:
+    adv_flags = row.get("advisory_flags") if isinstance(row.get("advisory_flags"), list) else []
+    if row.get("broken_concept_soft") or ("关联概念走坏" in grade_reason):
+        c_lbl = "、".join(str(x) for x in broken_c_names[:2]) if broken_c_names else "部分概念"
+        _add_alert("warn", "概念逆风", f"关联概念走坏(C级: {c_lbl})，柔和扣分")
+    for _af, _at, _ad in (
+        ("低价警惕", "低价警惕", "股价低于2.0元，注意低价波动风险"),
+        ("低流动性提示", "低流动性", "近5日均额1000-3000万，注意冲击成本"),
+        ("一字不可买", "一字涨停", "一字涨停板买不进(禁入S/A)"),
+        ("涨停慎追", "涨停慎追", "封涨停次日追高回撤大，慎追"),
+        ("换手过热", "换手过热", "单日换手15%-20%偏热，注意筹码松动"),
+    ):
+        if _af in adv_flags:
+            _add_alert("warn", _at, _ad)
+    if row.get("p02_s3_step_down"):
+        _add_alert("warn", "阶梯放量跌", "加速新高后阶梯放量下跌(谨慎接刀，不盲目割肉)")
+    if row.get("left_side_high_score") or ("左侧超跌分高" in grade_reason):
+        _add_alert("warn", "左侧超跌", "趋势未入多头但超跌分高，限B级观察")
+    if pinch == "tail" and not has_bad and "板块走坏" not in alert_seen and "行业走坏" not in alert_seen:
         _add_alert("warn", "板块后排", "板块内靠后跟风/弱势股")
 
-    # 3) 正向亮点（仅在无硬排雷红灯时展示）
+    # 3) 正向亮点（2026-12-15 深度回测门控：无硬排雷红灯 & 非 pinch=red；右侧亮点须在黄线之上/趋势非全空；取消防线舒服<2逆向补位）
     highlights: list[str] = []
     hl_seen: set[str] = set()
 
@@ -502,47 +550,61 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
 
     sec_rank = row.get("rank_in_sector_v5")
     sv5_val = row.get("score_in_sector_v5")
-    if not has_bad:
+    above_lt_row = row.get("above_lt")
+    ywl_row = _fnum(row.get("dim_ywl_trend"))
+    # 向后兼容旧测试行（若旧行未提供 above_lt/dim_ywl_trend 则默认放行，新行严格门控）
+    right_bull_ok = (
+        (above_lt_row is None or bool(above_lt_row))
+        and (ywl_row is None or ywl_row > 0.0)
+    )
+    if not has_bad and pinch != "red":
+        if bool(row.get("support_flip_hold")) and right_bull_ok:
+            _add_hl("顶底互换")
         if pinch == "core" and "流畅拉升中军" in sec_tags:
             _add_hl("流畅中军")
         elif pinch == "core":
             _add_hl("板块核心")
-        if "板块挨打抗跌" in sec_tags:
+        if "板块挨打抗跌" in sec_tags and right_bull_ok:
             _add_hl("板块抗跌")
-        if "上方阻力薄" in sec_tags or "上方阻力薄" in all_strat_tags:
+        if ("上方阻力薄" in sec_tags or "上方阻力薄" in all_strat_tags) and right_bull_ok:
             _add_hl("阻力较薄")
         if bool(row.get("f14_left_signal")) and wave == 0:
             _add_hl("左侧底背离")
-        # v6 6 项人眼完美图形徽章（仅在无硬排雷红灯时展示）
-        p05_v = _fnum(row.get("p05_b1_peak_shrink_doji"))
-        if p05_v is not None and p05_v >= 70.0:
-            _add_hl("B1极致地量")
-        p13_t = int(row.get("p13_brick_pattern_type") or 0)
-        if p13_t in V6_BRICK_TYPE_BADGES:
-            _add_hl(V6_BRICK_TYPE_BADGES[p13_t])
-        p14_v = _fnum(row.get("p14_brick_health"))
-        if p14_v is not None and p14_v >= 80.0:
-            _add_hl("健康砖形图")
-        p15_v = _fnum(row.get("p15_needle_slope_wash"))
-        if p15_v is not None and p15_v >= 65.0:
-            _add_hl("主升单针洗")
-        if bool(row.get("p03_pit_rim_hold")):
-            _add_hl("守住关键K")
-        p04_v = _fnum(row.get("p04_smoothness"))
-        if p04_v is not None and p04_v >= 65.0:
-            _add_hl("走势流畅")
-        if "红肥绿瘦呼吸顺" in all_strat_tags or "红肥绿瘦" in all_strat_tags:
-            _add_hl("红肥绿瘦")
-        if "守住点火大阳" in all_strat_tags:
-            _add_hl("守住点火阳")
-        if "下影暗接强" in all_strat_tags:
-            _add_hl("下影承接强")
-        if "蓄势过前高" in all_strat_tags:
-            _add_hl("蓄势过前高")
-        if atag == "P" or ptag == "P":
-            _add_hl("缩量回踩")
-        if atag == "S" or ptag == "S":
-            _add_hl("贴白线支撑")
+        # v6 6 项人眼完美图形徽章（仅在无硬排雷红灯且多头门控通过时展示）
+        if right_bull_ok:
+            p05_v = _fnum(row.get("p05_b1_peak_shrink_doji"))
+            if p05_v is not None and p05_v >= 70.0:
+                _add_hl("B1极致地量")
+            p13_t = int(row.get("p13_brick_pattern_type") or 0)
+            if p13_t in V6_BRICK_TYPE_BADGES:
+                _add_hl(V6_BRICK_TYPE_BADGES[p13_t])
+            p14_v = _fnum(row.get("p14_brick_health"))
+            if p14_v is not None and p14_v >= 80.0:
+                _add_hl("健康砖形图")
+            p15_v = _fnum(row.get("p15_needle_slope_wash"))
+            if p15_v is not None and p15_v >= 65.0:
+                _add_hl("主升单针洗")
+            if bool(row.get("p03_pit_rim_hold")):
+                _add_hl("守住关键K")
+            p04_v = _fnum(row.get("p04_smoothness"))
+            if p04_v is not None and p04_v >= 65.0:
+                _add_hl("走势流畅")
+            if "红肥绿瘦呼吸顺" in all_strat_tags or "红肥绿瘦" in all_strat_tags:
+                _add_hl("红肥绿瘦")
+            if "守住点火大阳" in all_strat_tags:
+                _add_hl("守住点火阳")
+            if "下影暗接强" in all_strat_tags:
+                _add_hl("下影承接强")
+            f04_ok = bool(row.get("f04_break_qual_v61")) if ("f04_break_qual_v61" in row) else ("蓄势过前高" in all_strat_tags)
+            if f04_ok:
+                _add_hl("蓄势过前高")
+            f07_ok = bool(row.get("f07_stop_sweet_v61")) if ("f07_stop_sweet_v61" in row) else ("止损防线舒服" in all_strat_tags)
+            if f07_ok:
+                _add_hl("防线舒服")
+            if atag == "P" or ptag == "P":
+                _add_hl("缩量回踩")
+            if atag == "S" or ptag == "S":
+                _add_hl("贴白线支撑")
         if (
             isinstance(sec_rank, int)
             and 1 <= sec_rank <= 5
@@ -551,10 +613,6 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
             and not ({"流畅中军", "板块核心"} & hl_seen)
         ):
             _add_hl("板块前排")
-        if len(highlights) < 2 and "止损防线舒服" in all_strat_tags:
-            _add_hl("防线舒服")
-        if len(highlights) < 2 and "距前高空间足" in all_strat_tags:
-            _add_hl("前高空间足")
 
     # 4) 排序档位（越高越清爽/优质）
     if has_bad:
@@ -607,6 +665,14 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
         "mainline_grade": str(row.get("mainline_grade") or ""),
         "grade_reason": grade_reason,
         "strat_scores": {k: round(float(v), 1) for k, v in ss.items() if v is not None},
+        "broken_c_names": broken_c_names[:4],
+        "left_side_high_score": bool(row.get("left_side_high_score")),
+        "support_flip_hold": bool(row.get("support_flip_hold")),
+        "flipped_support": _fnum(row.get("flipped_support")),
+        "cyq_winner": _fnum(row.get("cyq_winner")),
+        "cyq_poc": _fnum(row.get("cyq_poc")),
+        "sr250_d_overhead": _fnum(row.get("sr250_d_overhead")),
+        "sr250_overhead_src": str(row.get("sr250_overhead_src") or ""),
     }
     v6_card: Dict[str, Any] = {}
     for k_src, k_dst, nd in (
@@ -626,6 +692,21 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
             v6_card["p02_s1_trigger_date"] = str(row["p02_s1_trigger_date"])
     if v6_card:
         card["v6"] = v6_card
+    v7_sc = _fnum(row.get("score_ortho_v7"))
+    if v7_sc is not None:
+        v7_obj: Dict[str, Any] = {
+            "score": round(v7_sc, 1),
+            "grade": str(row.get("grade_ortho_v7") or ""),
+        }
+        for k_src, k_dst in (
+            ("dim_ywl_bull_gated", "d_bull"),
+            ("dim_amv_cs_ols20_mcap", "d_amv"),
+            ("dim_calm_v7_mcap", "d_calm"),
+        ):
+            fv = _fnum(row.get(k_src))
+            if fv is not None:
+                v7_obj[k_dst] = round(fv, 1)
+        card["ortho_v7"] = v7_obj
     if dna_tox is not None:
         dna_r1 = _fnum(row.get("dna_r1_pct"))
         dna_r2 = _fnum(row.get("dna_r2_pct"))
@@ -721,6 +802,8 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
         full_map = _HINTS_CACHE["map"]
         full_cards = _HINTS_CACHE["cards"]
         full_clean_caps = _HINTS_CACHE["clean_caps"] or {}
+        full_v7_shadow = _HINTS_CACHE["v7_shadow"] or {}
+        full_ml_grades = _HINTS_CACHE["mainline_grades"] or {}
         meta_info = _HINTS_CACHE["meta"]
     else:
         doc = _read_latest_cached()
@@ -732,6 +815,8 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
         full_map = {}
         full_cards = {}
         full_clean_caps = {}
+        full_v7_shadow = {}
+        full_ml_grades = {}
         for row in doc.get("rows") or []:
             c6 = row.get("code6")
             if not c6:
@@ -747,6 +832,15 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
                     round(sc_cln, 1),
                     row.get("grade_clean_v6") or row.get("grade"),
                 ]
+            v7_sc = _fnum(row.get("score_ortho_v7"))
+            if v7_sc is not None:
+                full_v7_shadow[c6_s] = [
+                    round(v7_sc, 1),
+                    str(row.get("grade_ortho_v7") or ""),
+                ]
+            mg = str(row.get("mainline_grade") or "").strip().upper()
+            if mg in {"S", "A", "B", "C"}:
+                full_ml_grades[c6_s] = mg
         meta = doc.get("meta") or {}
         meta_info = {
             "asof": meta.get("asof"),
@@ -756,6 +850,8 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
         _HINTS_CACHE["map"] = full_map
         _HINTS_CACHE["cards"] = full_cards
         _HINTS_CACHE["clean_caps"] = full_clean_caps
+        _HINTS_CACHE["v7_shadow"] = full_v7_shadow
+        _HINTS_CACHE["mainline_grades"] = full_ml_grades
         _HINTS_CACHE["meta"] = meta_info
 
     st = path.stat()
@@ -766,9 +862,17 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
         ml_doc, ml_ver = _load_mainline_doc(ctx)
         if ml_doc:
             sub_cards = {c: _enrich_card_mainline(full_cards[c], c, ml_doc, ml_ver) for c in sub_map}
+            # 统一 mainline_grades：优先保持与 latest.json（v3 同源）及全量 /hints_map 一致，缺失时回退 v3 cards
+            sub_ml_grades = {}
+            for c in sub_map:
+                mg_u = str(full_ml_grades.get(c) or sub_cards[c].get("best_mainline_grade") or sub_cards[c].get("mainline_grade") or "").strip().upper()
+                if mg_u in {"S", "A", "B", "C"}:
+                    sub_ml_grades[c] = mg_u
         else:
             sub_cards = {c: full_cards[c] for c in sub_map}
+            sub_ml_grades = {c: full_ml_grades[c] for c in sub_map if c in full_ml_grades}
         sub_clean_caps = {c: full_clean_caps[c] for c in sub_map if c in full_clean_caps}
+        sub_v7_shadow = {c: full_v7_shadow[c] for c in sub_map if c in full_v7_shadow}
         return {
             "ok": True,
             "available": True,
@@ -780,6 +884,8 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
             "map": sub_map,
             "cards": sub_cards,
             "clean_caps": sub_clean_caps,
+            "v7_shadow": sub_v7_shadow,
+            "mainline_grades": sub_ml_grades,
         }
     return {
         "ok": True,
@@ -791,6 +897,8 @@ def build_hints_map(codes: str = "", ctx: Any = None) -> Dict[str, Any]:
         "n": len(full_map),
         "map": full_map,
         "clean_caps": full_clean_caps,
+        "v7_shadow": full_v7_shadow,
+        "mainline_grades": full_ml_grades,
     }
 
 

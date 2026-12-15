@@ -17,8 +17,9 @@
     "max_pen": -12.0
   },
   "caps": {
+    "d_hard": 34.9,
     "broken": 49.9,
-    "st": 49.9,
+    "st": 34.9,
     "risk": 64.9,
     "dead_fish": 69.9,
     "no_s": 77.9
@@ -136,15 +137,37 @@
   },
   "v6": {
     "enabled": true,
-    "spec_version": "v6.0-frozen-IS-p2",
+    "spec_version": "v6.1-deep-bt-20261215",
     "kline_lookback_days": 350,
-    "p02_s1_cool_days": 20,
+    "p02_version": "v6.1-accel-costexit",
+    "p02_s1_cool_days": 15,
+    "p02_s2_cool_days": 10,
     "sector_p02_enabled": true,
     "sector_p02_penalty": -20.0,
     "sector_p02_cap": 44.9,
-    "old5_p02_soft_cap_enabled": false,
+    "old5_p02_soft_cap_enabled": true,
     "new5_p02_soft_cap_enabled": true,
     "new5_p02_soft_cap": 64.9,
+    "promote_ortho_v7_core": true,
+    "grade_a_requires_ywl_pos": true,
+    "sr250": {
+      "cyq_bins": 64,
+      "cyq_winner_min": 0.50,
+      "cyq_heavy_wall_win": 0.45,
+      "cyq_heavy_wall_ov15": 0.35,
+      "rr_min": 1.0
+    },
+    "redlines": {
+      "price_d_cap": 1.05,
+      "price_c_cap": 1.50,
+      "price_warn": 2.00,
+      "amt5d_c_cap_wan": 1000.0,
+      "amt5d_warn_wan": 3000.0,
+      "turn1d_cap": 0.20,
+      "turn1d_warn": 0.15,
+      "turn10d_cap": 1.50,
+      "ipo_min_bars": 119
+    },
     "p14_in_score": false,
     "p16_in_sector_core": false,
     "v7_badges_spec": "v7-redteam-p14-p15-parity",
@@ -153,6 +176,23 @@
       "p04_min": 65.0,
       "p14_min": 80.0,
       "p15_min": 65.0
+    },
+    "ortho_v7": {
+      "enabled": true,
+      "shadow_only": true,
+      "spec_version": "ortho-v7-mcap-k1-20-40-40",
+      "inner_weights": {
+        "bull_gated": 0.20,
+        "amv_cs_ols20_mcap": 0.40,
+        "calm_v7_mcap": 0.40
+      },
+      "mainline_weight": 0.25,
+      "tau_lo": 4.0,
+      "tau_hi": 12.0,
+      "s_bear": 30.0,
+      "calm_alpha": 0.45,
+      "mcap_group_min_n": 15,
+      "p02_soft_cap": 64.9
     }
   },
   "grade_thresholds": {
