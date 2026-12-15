@@ -198,3 +198,15 @@ node app/plugins/selection/tests/harness_virtualscroll.mjs   # 需 8810 实服�
    - 依据后端 `live_phase` / `frozen_close` / `live_pct_applied` 展示统一状态标：`盘中实时 HH:MM`、`收盘实时(待固化)`、`盘后固化`。
    - 当后端上报 `frozen_close === true` 或 `live_phase === 'post_close_solidified'`（以及 `pre_open` / `non_trading`）时自动降频至 `LIVE_IDLE_MS`（120s），且滚动不触发 `kickLive`，避免对已定格数据每 10s 轮询。
    - `liveQuotes` 同步更新 `[data-k="pct"]`、`[data-k="pct_5m"]`、`[data-k="vr"]`；在 `post_close_solidified` 阶段绝不覆盖固化 `pct`。
+
+---
+
+## 7. 选股公式插槽（2026-12-15 新增）
+
+- 新增端点（全部位于 selection 域 root 挂载，绝不触碰生产 `data/panel/`）：
+  - `GET /api/selection?slot=<id>`：按插槽切换读取（缺省/`default` 行为不变；`public_classic` 或自定义 ID 读取 `data/panel_v2/selection/slot_<id>.json`，元信息写入 `meta.slot_id` / `meta.slot_name` / `meta.slot_kind`，不增删顶层键）。
+  - `GET /api/selection_slots`：列出内置默认、内置公用版公式（`public_classic`）及 `data/panel_v2/selection/formulas/*.py` 自动发现/已登记的自定义 Python 插槽，并返回 `agent_prompt`（外部 Agent 提示词）与 `template`。
+  - `POST /api/selection_slots`：AST 校验并保存自定义 Python 公式（`ctx.data_write_text` + `ctx.output_write`）。
+  - `POST /api/selection_slots/delete`：删除自定义插槽（内置保留插槽禁止删除）。
+- 后台重算复用既有 `POST /api/shell/run-script`（`{"name": "selection_slot:<id>"}` → `tools/ops_runner.py` → `tools/selection_engine.py --slot <id>`）。
+- 详见 `docs/SELECTION_SLOT_GUIDE.md`。

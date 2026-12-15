@@ -9,13 +9,14 @@ import {
   readLiveScope, readMode, readViewMode, dsTip, dsCell, readScore, readHints, attachScoreRows, stratKeyOfGroup,
   hitBadges, roleBadge, zgTags, gapWarnBadge, sectorCell, hintCell, hintTip, numCell, sparkSvg,
 } from './frontend/cells.js';
-import { paintCardGrid, syncKlinePools, buildKlinePool, stockCardHtml, etfCardHtml } from './frontend/cards.js';
+import { paintCardGrid, syncKlinePools, stockCardHtml, etfCardHtml } from './frontend/cards.js';
 import { createPrefsAndFilter, normMcap } from './frontend/prefs.js';
 import { buildCardShell, createToolbarRenderer } from './frontend/toolbar.js';
 import { createPanelRenderer, createPanelActions } from './frontend/panels.js';
 import { createEtfController } from './frontend/etf.js';
 import { LIVE_QUOTE_MS, isTradingNow, syncLiveMeta, createLiveController } from './frontend/live.js';
 import { readPerfectChart, pcStampHtml } from './frontend/perfect_chart.js';
+import { readActiveSlot, createSlotsController } from './frontend/slots.js';
 
 export default {
   cards: [{
@@ -31,7 +32,7 @@ export default {
       const api = ctx.api;
       const S = {
         ctx, root, api,
-        alive: true, loading: false, mode: readMode(), viewMode: readViewMode(),
+        alive: true, loading: false, mode: readMode(), viewMode: readViewMode(), slot: readActiveSlot(),
         liveScope: readLiveScope(), liveMenu: null, liveOutside: null,
         etf: null, etfLoading: false, etfCat: '全部', etfMin: 0.5, etfSigOnly: '', etfQuery: '',
         saving: false, submitting: false,
@@ -49,19 +50,10 @@ export default {
       };
       this._sel = S;
 
-      const div = (cls, text) => {
-        const d = document.createElement('div');
-        if (cls) d.className = cls;
-        if (text != null) d.textContent = text;
-        return d;
-      };
+      const div = (cls, text) => { const d = document.createElement('div'); if (cls) d.className = cls; if (text != null) d.textContent = text; return d; };
       const btn = (cls, text, attrs) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        if (cls) b.className = cls;
-        b.textContent = text;
-        if (attrs) Object.keys(attrs).forEach((k) => b.setAttribute(k, attrs[k]));
-        return b;
+        const b = document.createElement('button'); b.type = 'button'; if (cls) b.className = cls; b.textContent = text;
+        if (attrs) Object.keys(attrs).forEach((k) => b.setAttribute(k, attrs[k])); return b;
       };
       const { wrap, vp, setSrc } = buildCardShell(root, S, div, btn);
 
@@ -237,16 +229,21 @@ export default {
         if (!S.alive || S.loading) return;
         S.loading = true;
         try {
-          const [sel, prefs, pool, opts, sc, hm, pc] = await Promise.all([
-            api.get('/api/selection').catch((e) => ({ __error: errText(e) })),
+          const selReq = (S.slot && S.slot !== 'default')
+            ? api.get('/api/selection?slot=' + encodeURIComponent(S.slot))
+            : api.get('/api/selection');
+          const [sel, prefs, pool, opts, sc, hm, pc, sl] = await Promise.all([
+            selReq.catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_prefs').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_pool').catch((e) => ({ __error: errText(e) })),
             api.get('/api/selection_board_options').catch((e) => ({ __error: errText(e) })),
             api.get('/api/p/score/map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
             api.get('/api/p/score/hints_map').catch((e) => ({ __error: errText(e), __status: e && e.status })),
             api.get('/api/p/perfect_chart/map').catch(() => null),
+            api.get('/api/selection_slots').catch((e) => ({ __error: errText(e) })),
           ]);
           if (!S.alive) return;
+          if (S.slotsCtl && sl) S.slotsCtl.applySlotsPayload(sl);
           S.score = readScore(sc); S.hints = readHints(hm); S.pc = readPerfectChart(pc);
           S.data = sel && !sel.__error ? sel : { __error: (sel || {}).__error || '空响应', groups: [] };
           S.livePct = Object.create(null);
@@ -397,6 +394,8 @@ export default {
       S.kickLive = liveCtl.kickLive;
       S.syncLiveBtn = liveCtl.syncLiveBtn;
       S.onSimClockChange = liveCtl.onSimClockChange;
+      const slotsCtl = createSlotsController({ S, api, div, showToast, setStatus, load, armAction, pr, tb });
+      S.slotsCtl = slotsCtl; S.syncSlotBtn = slotsCtl.syncSlotBtn;
 
       const pa = createPanelActions({
         S, P, maOf, pr, tb, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel,
@@ -426,14 +425,8 @@ export default {
           if (next !== S.viewMode) {
             S.viewMode = next;
             try { localStorage.setItem(LS_VIEW, next); } catch (e) { /* 忽略 */ }
-            S.el.vp.scrollTop = 0;
-            S.html.range = null;
-            S.html.rowsH = null;
-            S.html.head = null;
-            S.html.sortBar = null;
-            S.html.stat = null;
-            if (isEtf()) etfCtl.renderAllEtf();
-            else renderAll();
+            S.el.vp.scrollTop = 0; S.html.range = S.html.rowsH = S.html.head = S.html.sortBar = S.html.stat = null;
+            if (isEtf()) etfCtl.renderAllEtf(); else renderAll();
           }
           return;
         }
@@ -467,19 +460,12 @@ export default {
           armAction(pb, idle, inPool ? '确认移出？' : '确认入池？', 'sel-star' + (inPool ? ' on' : ''), () => { poolToggle(code, pb); });
           return;
         }
+        if (slotsCtl.handleSlotClick(t)) return;
         if (pa.handleFilterClick(t)) return;
         const act = t.closest('[data-act]');
         if (act) {
           const a = act.getAttribute('data-act');
           if (a === 'refresh') { if (isEtf()) etfCtl.loadEtf(true); else load(); return; }
-          if (a === 'open-ai-review') {
-            if (typeof CustomEvent === 'function') {
-              document.dispatchEvent(new CustomEvent('panel:open-ai-review', {
-                detail: { source: 'selection', date: (S.data && S.data.date) || '' }, bubbles: true, cancelable: true,
-              }));
-            }
-            return;
-          }
           if (a === 'live') { liveCtl.liveRefresh(); return; }
           if (a === 'live-menu') { liveCtl.openLiveMenu(act); return; }
           if (a === 'toggle-fbar') {
@@ -490,17 +476,6 @@ export default {
           }
           if (a === 'toggle-regime') { S.regimeOpen = !S.regimeOpen; tb.paintRegimeBanner(); return; }
           if (a === 'toggle-sort') { S.sortOpen = !S.sortOpen; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); return; }
-          if (a === 'open-kline-pool') {
-            const list = buildKlinePool(S);
-            if (list.length && typeof CustomEvent === 'function') {
-              document.dispatchEvent(new CustomEvent('panel:open-kline', {
-                detail: { code: list[0].code, name: list[0].name, list: list.length >= 2 ? list : null },
-                bubbles: true,
-                cancelable: true,
-              }));
-            }
-            return;
-          }
         }
         const slot = t.closest('[data-slot]');
         if (slot) {
@@ -539,8 +514,9 @@ export default {
 
       S.onResize = () => { if (S.alive) { S.html.range = null; paintRows(); } };
       S.onKeydown = (ev) => {
-        if (!S.alive || ev.key !== 'Escape') return;
+        if (!S.alive || root.hidden || ev.key !== 'Escape') return;
         if (S.liveMenu) liveCtl.closeLiveMenu();
+        if (S.slotsCtl) S.slotsCtl.closeMenu();
         if (S.sortOpen) { S.sortOpen = false; tb.paintSortBar(isEtf() ? COLS_ETF : undefined); }
         if (S.regimeOpen) { S.regimeOpen = false; tb.paintRegimeBanner(); }
         if (S.panel) {
@@ -555,7 +531,7 @@ export default {
 
       await load();
       if (S.liveTimer) clearInterval(S.liveTimer);
-      S.liveTimer = setInterval(() => { if (S.alive) liveCtl.liveQuotes(); }, LIVE_QUOTE_MS);
+      S.liveTimer = setInterval(() => { if (S.alive && !root.hidden) liveCtl.liveQuotes(); }, LIVE_QUOTE_MS);
       if (S.alive && S.livePhase !== 'post_close_solidified' && !(S.liveApplied && S.liveFrozen)) {
         liveCtl.liveQuotes(true);
       }
@@ -566,6 +542,7 @@ export default {
       if (!S) return;
       S.alive = false;
       if (S.closeLiveMenu) S.closeLiveMenu();
+      if (S.slotsCtl) S.slotsCtl.destroy();
       if (S.liveTimer) { clearInterval(S.liveTimer); S.liveTimer = null; }
       if (S.toastTimer) clearTimeout(S.toastTimer);
       if (S.armTimer) clearTimeout(S.armTimer);

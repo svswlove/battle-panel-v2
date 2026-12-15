@@ -18,8 +18,10 @@ from tools.mainline_v3 import _validate_out_path, run_mainline_v3
 from tools.selection_engine import (
     DISCLAIMER,
     build_selection_snapshot,
+    compute_brick_series,
     evaluate_stock_signals,
 )
+from tools import selection_public_core as pub_core
 from tools.start_panel import (
     is_cn_trading_window,
     main as start_panel_main,
@@ -57,13 +59,13 @@ def test_mainline_v3_guard_and_engine(tmp_path: Path) -> None:
     assert len(doc["by_code"]) >= 2
 
 
-# ---------------------------------------------------------------- 2. 社区公开替代选股公式 & selection 插件消费
+# ---------------------------------------------------------------- 2. 公用版经典规则选股引擎 & selection 插件消费
 def test_selection_engine_community_formulas_and_plugin(tmp_path: Path) -> None:
-    # 构造 130 根满足 白线 > 黄线 的多头序列，并在末日制造缩量超卖 B1 + 长下影单针
-    start = dt.date(2025, 6, 2)
+    # 构造 150 根满足公用版经典 B1 的多头序列（缩量回踩、J<16、阳线转强）
+    start = dt.date(2025, 5, 1)
     dates8: List[str] = []
     cur = start
-    while len(dates8) < 130:
+    while len(dates8) < 150:
         if cur.weekday() < 5:
             dates8.append(cur.strftime("%Y%m%d"))
         cur += dt.timedelta(days=1)
@@ -71,22 +73,27 @@ def test_selection_engine_community_formulas_and_plugin(tmp_path: Path) -> None:
     bars_b1: List[Tuple[str, float, float, float, float, float]] = []
     p = 10.0
     for i, d8 in enumerate(dates8):
-        if i < 123:
-            p = round(p * 1.003, 4)
-            bars_b1.append((d8, p * 0.995, p * 1.01, p * 0.99, p, 2.0e6))
-        elif i < 129:
-            # 连续温和回落压低 KDJ.J
-            p = round(p * 0.985, 4)
-            bars_b1.append((d8, p * 1.005, p * 1.01, p * 0.99, p, 1.8e6))
+        if i < 130:
+            p = round(p * 1.0035, 4)
+            bars_b1.append((d8, p * 0.992, p * 1.022, p * 0.985, p, 8.0e6))
+        elif i < 142:
+            # 放量温和推高，使近 20 日 ATR/振幅与换手均通过非死鱼门
+            p = round(p * 1.012, 4)
+            bars_b1.append((d8, p * 0.988, p * 1.028, p * 0.982, p, 10.0e6))
+        elif i < 149:
+            # 缩量温和回踩压低 J，无砸盘长阴
+            p = round(p * 0.986, 4)
+            bars_b1.append((d8, p * 1.006, p * 1.018, p * 0.986, p, 4.5e6))
         else:
-            # 末日缩量小阴，触发社区公开 B1
-            p = round(p * 0.992, 4)
-            bars_b1.append((d8, p * 1.002, p * 1.005, p * 0.995, p, 0.9e6))
+            # 末日缩量小阳转强，触发 v7 B1_Y（且 B1 三形态严格互斥）
+            p = round(p * 1.005, 4)
+            bars_b1.append((d8, p * 0.994, p * 1.012, p * 0.990, p, 3.8e6))
 
-    ev = evaluate_stock_signals(bars_b1)
+    ev = evaluate_stock_signals(bars_b1, code="600001.SH", float_shares=500_000_000.0)
     assert ev is not None
-    assert "B1" in ev["sigs"]
-    assert ev["j"] <= 12.0
+    b1_hits = [s for s in ev["sigs"] if s in ("B1_Y", "B1_W", "TOP_RES", "B1_Q")]
+    assert len(b1_hits) == 1, f"B1 四形态须严格互斥且命中 1 项，实际：{ev['sigs']}"
+    assert ev["j"] is not None and ev["j"] < 16.0
     assert ev["zg_clean"] is True
 
     # 端到端写库 + build_selection_snapshot + selection 插件读取
@@ -107,16 +114,40 @@ def test_selection_engine_community_formulas_and_plugin(tmp_path: Path) -> None:
             "INSERT INTO kline VALUES(?,?,?,?,?,?,?,?)",
             [("600001.SH", d8, o, h, l, c, v, c * v) for (d8, o, h, l, c, v) in bars_b1],
         )
-        con.execute("INSERT INTO float_anchor VALUES('600001', 100000000.0)")
+        con.execute("INSERT INTO float_anchor VALUES('600001', 500000000.0)")
         con.commit()
     finally:
         con.close()
 
     doc = build_selection_snapshot(data_dir, panel_dir, log=lambda _m: None)
     assert (panel_dir / "selection_latest.json").is_file()
-    assert doc["meta"]["formula_tier"] == "community_public"
+    assert doc["meta"]["formula_tier"] == "public_classic"
     assert doc["meta"]["disclaimer"] == DISCLAIMER
     assert doc["stats"]["hits"] >= 1
+
+    # 验证 --slot public_classic 独立落盘到 out_dir/selection/slot_public_classic.json，不碰 selection_latest.json
+    out_dir = tmp_path / "panel_v2"
+    doc_pub = build_selection_snapshot(data_dir, panel_dir, out_dir=out_dir, slot="public_classic", log=lambda _m: None)
+    assert (out_dir / "selection" / "slot_public_classic.json").is_file()
+    assert doc_pub["meta"]["slot_id"] == "public_classic"
+    assert doc_pub["stats"]["hits"] >= 1
+
+    # 验证自定义 Python 插槽：写入 formulas/my_custom.py 并通过 --slot my_custom 运行
+    fdir = out_dir / "selection" / "formulas"
+    fdir.mkdir(parents=True, exist_ok=True)
+    (fdir / "my_custom.py").write_text(
+        'SLOT_META = {"name": "测试自定义", "desc": "单测公式", "groups": [("自定义组", ("CUST_BUY",))], "sig_meta": {"CUST_BUY": ("自", "y", "测试命中")}}\n'
+        'def evaluate(bars, ctx):\n'
+        '    return {"sigs": ["CUST_BUY"], "hint": "单测触发"} if len(bars) >= 30 else []\n',
+        encoding="utf-8",
+    )
+    doc_cust = build_selection_snapshot(data_dir, panel_dir, out_dir=out_dir, slot="my_custom", log=lambda _m: None)
+    assert (out_dir / "selection" / "slot_my_custom.json").is_file()
+    assert doc_cust["meta"]["formula_tier"] == "custom_python:my_custom"
+    assert doc_cust["meta"]["slot_name"] == "测试自定义"
+    assert doc_cust["stats"]["hits"] == 1
+    assert doc_cust["groups"][0]["key"] == "自定义组"
+    assert doc_cust["groups"][0]["rows"][0]["sig"] == "CUST_BUY"
 
     # 验证 selection 插件正常读取
     from app.plugins.selection import etf as sel_etf
@@ -135,9 +166,70 @@ def test_selection_engine_community_formulas_and_plugin(tmp_path: Path) -> None:
     assert res["date"] == doc["date"]
     assert res["stats"]["hits"] >= 1
 
-    # 确认源码绝不引用私有 buy_signal
-    src_text = (ROOT / "tools" / "selection_engine.py").read_text(encoding="utf-8")
-    assert "buy_signal" not in src_text
+    # 确认公开源码绝不引用私有外部模块名
+    for rel in ("selection_engine.py", "selection_public_core.py"):
+        src_text = (ROOT / "tools" / rel).read_text(encoding="utf-8")
+        assert "buy_signal" not in src_text
+        assert "perfect_chart" not in src_text
+
+
+def test_selection_public_brick_matches_frontend_no_green_brick() -> None:
+    """回归锁：砖形图使用标准 VAR1A..VAR6A 公式，杜绝绿砖误选，且 B1/单针/砖形图严格同日互斥。"""
+    # 1. 手算验证 SMA(4,1) 与标准砖型图单调性
+    got_sma = pub_core.SMA([10.0, 20.0, 30.0, 40.0], 4, 1)
+    assert [round(x, 6) for x in got_sma] == [10.0, 12.5, 16.875, 22.65625]
+
+    # 2. 复现「连跌弱反抽」场景（旧 MA3 代理会误判翻红，标准砖型图仍为绿砖，绝不触发 ZHU_P）
+    n = 140
+    start = dt.date(2025, 6, 2)
+    dates8: List[str] = []
+    cur = start
+    while len(dates8) < n:
+        if cur.weekday() < 5:
+            dates8.append(cur.strftime("%Y%m%d"))
+        cur += dt.timedelta(days=1)
+
+    bars_green: List[Tuple[str, float, float, float, float, float]] = []
+    p = 12.0
+    for i, d8 in enumerate(dates8):
+        if i < n - 6:
+            p = round(p * 1.004, 4)
+            bars_green.append((d8, p * 0.995, p * 1.015, p * 0.99, p, 2.0e6))
+        else:
+            # 末 6 日阶梯下行（模拟 300721 / 002638 / 300613 绿砖下行段）
+            drops = [0.985, 0.975, 0.965, 0.965, 0.960, 0.995]
+            p = round(p * drops[i - (n - 6)], 4)
+            bars_green.append((d8, p * 1.005, p * 1.015, p * 0.985, p, 1.5e6))
+
+    hs = [b[2] for b in bars_green]
+    ls = [b[3] for b in bars_green]
+    cs = [b[4] for b in bars_green]
+    bk = compute_brick_series(hs, ls, cs)
+    assert bk[-1] < bk[-2], f"末日应为绿砖，实际 bk[-2]={bk[-2]:.2f}, bk[-1]={bk[-1]:.2f}"
+    ev_g = evaluate_stock_signals(bars_green, code="300721.SZ", float_shares=200_000_000.0)
+    assert ev_g is None or not any(s in ev_g["sigs"] for s in ("ZHU_P", "ZHU_O", "ZHU_W"))
+
+    # 3. 随机序列验证同日去重（B1<=1、单针<=1、砖形图<=1）与全三档砖形图 0 绿砖
+    import random
+    rnd = random.Random(7)
+    o, h, l, c, v = [], [], [], [], []
+    px = 10.0
+    for i in range(180):
+        px *= (1.0 + rnd.uniform(-0.03, 0.035) + 0.002 * ((i % 21) - 10) / 10.0)
+        op = px * (1.0 + rnd.uniform(-0.01, 0.01))
+        cl = px
+        hi = max(op, cl) * (1.0 + rnd.uniform(0.002, 0.018))
+        lo = min(op, cl) * (1.0 - rnd.uniform(0.002, 0.018))
+        o.append(op); h.append(hi); l.append(lo); c.append(cl); v.append(1e6 * (1.0 + rnd.random()))
+    B = pub_core.base_vars(o, h, l, c, v)
+    zhu = pub_core.compute_brick(o, h, l, c, v, B)
+    for i in range(4, len(c)):
+        if zhu["ZHU_P"][i] or zhu["ZHU_O"][i] or zhu["ZHU_W"][i]:
+            assert zhu["BRICK"][i] > zhu["BRICK"][i - 1], "砖形图任何一档触发时必为真红砖"
+    sigs, _ns, _nl, _B = pub_core.eval_stock_last(o, h, l, c, v, [100.0] * len(c))
+    assert sum(1 for k in ("B1_Y", "B1_W", "TOP_RES", "B1_Q") if k in sigs) <= 1
+    assert sum(1 for k in ("A_GOLD", "B_WHITE") if k in sigs) <= 1
+    assert sum(1 for k in ("ZHU_P", "ZHU_O", "ZHU_W") if k in sigs) <= 1
 
 
 # ---------------------------------------------------------------- 3. 一键开箱启动器 start_panel.py
@@ -170,6 +262,7 @@ def test_phase4_pure_stdlib_top_level_imports() -> None:
     targets = [
         ROOT / "tools" / "mainline_v3.py",
         ROOT / "tools" / "selection_engine.py",
+        ROOT / "tools" / "selection_public_core.py",
         ROOT / "tools" / "start_panel.py",
         ROOT / "tools" / "daily_update.py",
     ]

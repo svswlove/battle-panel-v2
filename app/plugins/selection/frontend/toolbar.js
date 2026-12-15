@@ -3,6 +3,7 @@ import { POOLS, COLS, COLS_ETF } from './css.js';
 import { esc } from './cells.js';
 import { ZG_CLEAN_GROUPS, ML_FILTER_OPTS, mcapLabel } from './prefs.js';
 import { liveBadgeHtml } from './live.js';
+import { buildSlotTopControl } from './slots.js';
 
 export function buildCardShell(root, S, div, btn) {
   const wrap = div('sel-card');
@@ -27,9 +28,6 @@ export function buildCardShell(root, S, div, btn) {
   poolCount.className = 'sel-cnt';
   poolCount.textContent = '0';
   btnPool.append(poolCount);
-  const btnAiReview = btn('sel-btn sel-ai-btn', '✨ AI 复盘', {
-    'data-act': 'open-ai-review', title: '一键通过 API 直接生成今日复盘，或复制提示词与契约 Skill 给 Workbuddy 等 Agent',
-  });
   const liveSplit = div('sel-split-btn');
   const btnLive = btn('sel-btn sel-split-main', '盘中现算', { 'data-act': 'live' });
   btnLive.title = '按当前行情重算全市场选股（含今日实时 bar），约 2~3 分钟；点击右侧 ▾ 可选择现算分组范围';
@@ -37,8 +35,9 @@ export function buildCardShell(root, S, div, btn) {
     'data-act': 'live-menu', title: '设置盘中现算范围', 'aria-label': '设置盘中现算范围',
   });
   liveSplit.append(btnLive, btnLiveCfg);
+  const { slotCtrl, btnSlot, btnSlotCfg } = buildSlotTopControl(div, btn);
   const btnRefresh = btn('sel-btn', '刷新', { 'data-act': 'refresh' });
-  topActs.append(viewWrap, btnPool, btnAiReview, liveSplit, btnRefresh);
+  topActs.append(viewWrap, btnPool, liveSplit, slotCtrl, btnRefresh);
   top.append(title, modeWrap, badgeFresh, sub, grow, topActs);
 
   const status = div('sel-err'); status.hidden = true;
@@ -46,7 +45,7 @@ export function buildCardShell(root, S, div, btn) {
   const toast = div('sel-toast', ''); toast.hidden = true;
   const tabs = div('sel-tabs');
 
-  // 第 3 行：合并控制条（搜索 + 筛选抽屉开关 + 纪律气泡 + 活跃条件/统计 + 排序下拉 + 多股并列K线）
+  // 第 3 行：合并控制条（搜索 + 筛选抽屉开关 + 纪律气泡 + 活跃条件/统计 + 排序下拉）
   const ctrlbar = div('sel-ctrlbar');
   const searchWrap = document.createElement('span');
   searchWrap.className = 'sel-search-wrap';
@@ -80,13 +79,14 @@ export function buildCardShell(root, S, div, btn) {
     + ' · GET|POST /api/selection_prefs（筛选偏好）· GET /api/selection_pool（选股池）'
     + ' · POST /api/p/watchlist/add|remove · GET /api/selection_board_options。'
     + '口径：信号=selectionsnap · 价=EOD 收盘 · 要点提示=排雷与波段亮点(/api/p/score/hints_map) · 多空与净额=amv_board.db · 归属=ths_board.db'
-    + ' · 说明：自有核心选股公式不开源，公开版默认采用经典公开替代规则计算（B1/B2/B3/砖型图/单针），仅供参考。');
+    + ' · 说明：公用版选股公式采用经典规则引擎（B1/B2/B3/B4/单针/砖形图三档/动能/周B1，0 绿砖、0 重叠）；右上角可切换或接入自定义公式插槽，仅供研究参考。');
 
   wrap.append(top, status, note, tabs, ctrlbar, fbar, panels, regime, tableWrap, legend, toast, src);
   root.append(wrap);
   S.el = {
     top, title, modeWrap, btnModeStock, btnModeEtf, badgeFresh,
     sub, viewWrap, btnViewCard, btnViewList, btnPool, poolCount, liveSplit, btnLive, btnLiveCfg,
+    slotCtrl, btnSlot, btnSlotCfg,
     status, note, toast, tabs, ctrlbar, searchWrap, btnFilter, btnRegime, fbar, panels, regime,
     stat, sortBar, head, rows, vp, tableWrap, legend, src,
   };
@@ -139,20 +139,15 @@ export function createToolbarRenderer({
     const isCard = S.viewMode === 'card';
     if (S.el.tableWrap) S.el.tableWrap.classList.toggle('is-card-view', isCard);
     if (!S.el.sortBar) return;
-    S.el.sortBar.hidden = false;
-    const cnt = (S.view || []).length;
-    const poolBtn = '<button type="button" class="sel-kline-pool" data-act="open-kline-pool"'
-      + (cnt ? '' : ' disabled')
-      + ' title="直达 K 线工作台并透传当前筛选后的全部标的（支持连续切换与多股并列）">'
-      + (cnt >= 2 ? ('多股并列 K线 (' + cnt + ')') : ('打开 K线 (' + cnt + ')')) + '</button>';
     if (!isCard) {
-      const html = cnt >= 2 ? poolBtn : '';
-      if (S.html.sortBar !== html) {
-        S.html.sortBar = html;
-        S.el.sortBar.innerHTML = html;
+      S.el.sortBar.hidden = true;
+      if (S.html.sortBar !== '') {
+        S.html.sortBar = '';
+        S.el.sortBar.innerHTML = '';
       }
       return;
     }
+    S.el.sortBar.hidden = false;
     const baseCols = (cols || (isEtf() ? COLS_ETF : COLS)).filter((c) => !!c.key);
     const sortCols = (!isEtf() && S.pc && S.pc.state === 'ok')
       ? baseCols.concat([{ key: 'pc_match', label: '完美图匹配度', tip: '按纯量价完美图同战法形态匹配度降序（未命中置底）' }])
@@ -175,7 +170,7 @@ export function createToolbarRenderer({
       + (S.sortOpen ? 'true' : 'false') + '" title="切换卡片排序维度">排序 · <b>'
       + esc(curLabel) + '</b><span class="sel-caret">▾</span></button>'
       + '<div class="sel-sort-pop' + (S.sortOpen ? ' open' : '') + '" role="menu">'
-      + chips.join('') + '</div></div>' + poolBtn;
+      + chips.join('') + '</div></div>';
     if (S.html.sortBar !== html) {
       S.html.sortBar = html;
       S.el.sortBar.innerHTML = html;
@@ -205,6 +200,7 @@ export function createToolbarRenderer({
       S.el.btnPool.style.display = 'none';
       S.el.btnPool.hidden = true;
       if (S.el.liveSplit) { S.el.liveSplit.style.display = 'none'; S.el.liveSplit.hidden = true; }
+      if (S.el.slotCtrl) { S.el.slotCtrl.style.display = 'none'; S.el.slotCtrl.hidden = true; }
       if (S.el.btnLive) S.el.btnLive.style.display = 'none';
       if (S.el.btnRegime) S.el.btnRegime.hidden = true;
       setSrc('etf');
@@ -221,6 +217,7 @@ export function createToolbarRenderer({
     S.el.btnPool.hidden = false;
     S.el.btnPool.style.display = '';
     if (S.el.liveSplit) { S.el.liveSplit.style.display = ''; S.el.liveSplit.hidden = false; }
+    if (S.el.slotCtrl) { S.el.slotCtrl.style.display = ''; S.el.slotCtrl.hidden = false; }
     if (S.el.btnLive) S.el.btnLive.style.display = '';
     S.el.legend.style.display = isCard ? 'none' : '';
     S.el.legend.hidden = isCard;
@@ -263,6 +260,7 @@ export function createToolbarRenderer({
     S.el.poolCount.textContent = String(n);
     S.el.btnPool.className = 'sel-btn sel-pool-btn' + (n ? ' on' : '') + (S.panel === 'poolview' ? ' open' : '');
     if (S.syncLiveBtn) S.syncLiveBtn();
+    if (S.syncSlotBtn) S.syncSlotBtn();
   };
 
   const paintTabs = () => {

@@ -124,7 +124,7 @@ STEP_TITLE = {
     "hcl": "HCL 高切低行业离散度（hcl_latest.json）",
     "index880008": "温度计轻快照（880008 日线 + 全市场两融 + 龙虎榜序列）",
     "score": "个股 v6 六维正交实战打分 + DNA R3（公开版 stock_score_engine.py，缺 numpy/pandas 回退轻量版）",
-    "selection": "盘后选股快照（社区公开替代公式 selection_engine.py）",
+    "selection": "盘后选股快照（公用版经典规则选股引擎 selection_engine.py）",
     "etf_snapshot": "ETF 日度快照（etf_snapshot_latest.json）",
     "six": "六格生成器",
     "live": "盘中指数/广度/板块轨迹快照（live_collector.py --once）",

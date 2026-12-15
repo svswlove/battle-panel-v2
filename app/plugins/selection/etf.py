@@ -19,6 +19,7 @@ from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import as_float as _as_float, is_finite as _finite, now_str as _now
 
 _pool = load_sibling_module(__file__, __package__ or "", "selection", "pool")
+_slots = load_sibling_module(__file__, __package__ or "", "selection", "slots")
 
 _DATE8_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:\b|T|\s|$)")
 SELECTION_PRODUCE_BY = "18:00"
@@ -469,16 +470,62 @@ def _attach_true_clusters(ctx: Any, out: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -> Dict[str, Any]:
+def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None, slot: str = "") -> Dict[str, Any]:
     replay = _is_replay_ctx(ctx)
     cur_now = _effective_now(ctx, now_fn)
     eff_now_fn = (lambda: cur_now) if replay else now_fn
+    slot_key = str(slot or "").strip()
+    if slot_key and slot_key != _slots.BUILTIN_DEFAULT_ID:
+        if not _slots.SLOT_ID_RE.fullmatch(slot_key):
+            out = copy.deepcopy(SELECTION_SKELETON)
+            out["meta"]["generated_at"] = _effective_now_str(ctx, now_fn)
+            out["meta"]["source"] = "server:selection:invalid_slot"
+            out["meta"]["slot_id"] = slot_key
+            out["error"] = f"非法选股插槽 ID：{slot_key}"
+            out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=eff_now_fn)
+            out["freshness"] = _freshness({}, now=cur_now)
+            return out
+        info = _slots.slot_info(ctx, slot_key) or {"id": slot_key, "name": slot_key, "kind": "custom_python"}
+        snap_slot = _slots.read_slot_snapshot(ctx, slot_key)
+        if not isinstance(snap_slot, dict) or not snap_slot.get("groups"):
+            out = copy.deepcopy(SELECTION_SKELETON)
+            out["meta"]["generated_at"] = _effective_now_str(ctx, now_fn)
+            out["meta"]["source"] = f"server:selection:slot_missing:{slot_key}"
+            out["meta"]["slot_id"] = slot_key
+            out["meta"]["slot_name"] = str(info.get("name") or slot_key)
+            out["meta"]["slot_kind"] = str(info.get("kind") or "custom_python")
+            out["error"] = (
+                f"插槽「{info.get('name') or slot_key}」尚未生成快照。"
+                "请点击右上角 ⚙ 插槽设置中的「重算」生成，或运行 python tools/selection_engine.py --slot "
+                + slot_key
+            )
+            out["warnings"] = ["slot_snapshot_missing"]
+            out["pool"] = _pool.build_selection_pool(ctx, "", now_fn=eff_now_fn)
+            out["freshness"] = _freshness({}, now=cur_now)
+            return out
+        out = dict(snap_slot)
+        meta_s = dict(out.get("meta") or {})
+        meta_s["slot_id"] = slot_key
+        meta_s["slot_name"] = str(info.get("name") or meta_s.get("slot_name") or slot_key)
+        meta_s["slot_kind"] = str(info.get("kind") or meta_s.get("slot_kind") or "custom_python")
+        out["meta"] = meta_s
+        snap_signal = meta_s.get("signal_date") or snap_slot.get("date") or ""
+        out["pool"] = _pool.build_selection_pool(ctx, "", today=snap_signal, now_fn=eff_now_fn)
+        out["freshness"] = _freshness(snap_slot, now=cur_now)
+        out["mode"] = "postclose"
+        doc_date = snap_slot.get("date") or meta_s.get("trade_date") or ""
+        return _attach_true_clusters(ctx, _overlay_stock_rows(ctx, out, doc_date=doc_date, cur_now=cur_now))
+
     snap = _panel(ctx, "selection_latest")
     live = _live_doc(ctx, now_fn=eff_now_fn)
     snap_date0 = _pool._dash_date(str((snap or {}).get("date") or ""), now_fn=eff_now_fn) if isinstance(snap, dict) else ""
     today0 = cur_now.strftime("%Y-%m-%d")
     if live is not None and snap_date0 < today0:
         out = dict(live)
+        meta_l = dict(out.get("meta") or {})
+        meta_l.setdefault("slot_id", _slots.BUILTIN_DEFAULT_ID)
+        meta_l.setdefault("slot_name", "本机私有")
+        out["meta"] = meta_l
         sig = str((live.get("meta") or {}).get("signal_date")
                   or (live.get("asof") or {}).get("signal_date") or live.get("date") or "")
         out["pool"] = _pool.build_selection_pool(ctx, "", today=sig, now_fn=eff_now_fn)
@@ -498,6 +545,10 @@ def build_selection(ctx: Any, now_fn: Optional[Callable[[], datetime]] = None) -
         out["freshness"] = _freshness(snap if isinstance(snap, dict) else {}, now=cur_now)
         return out
     out = dict(snap)
+    meta_d = dict(out.get("meta") or {})
+    meta_d.setdefault("slot_id", _slots.BUILTIN_DEFAULT_ID)
+    meta_d.setdefault("slot_name", "本机私有")
+    out["meta"] = meta_d
     snap_signal = (snap.get("meta") or {}).get("signal_date") or snap.get("date") or ""
     out["pool"] = _pool.build_selection_pool(ctx, "", today=snap_signal, now_fn=eff_now_fn)
     out["freshness"] = _freshness(snap, now=cur_now)

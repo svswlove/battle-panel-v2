@@ -110,6 +110,8 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
     "/api/p/perfect_chart/map": "纯量价完美图全市场紧凑评分映射（perfect_chart 插件，2026-12-15）",
     "/api/p/perfect_chart/badges": "纯量价完美图高分印章映射（perfect_chart 插件，2026-12-15）",
     "/api/p/perfect_chart/detail": "纯量价完美图单股五尺子与历史金标孪生详情（perfect_chart 插件，2026-12-15）",
+    "/api/selection_slots": "选股公式插槽清单查询与自定义 Python 公式保存（selection 插件，2026-12-15）",
+    "/api/selection_slots/delete": "删除自定义选股公式插槽（selection 插件，2026-12-15）",
     # 模拟道场三态插件（sim 插件，2026-12-13：模式一实时模拟盘 / 模式二 K 线道场 / 模式三全盘时光机 / 统一归因与错题本）
     "/api/p/sim/bootstrap": "模拟道场引导态（活跃宇宙、环境快照、可用窗口与错题统计，sim 插件，2026-12-13）",
     "/api/p/sim/universes": "多宇宙账本列表查询与新建（sim 插件，2026-12-13）",

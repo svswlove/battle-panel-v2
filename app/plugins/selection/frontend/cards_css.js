@@ -9,7 +9,7 @@ export const CARDS_CSS = [
   '.sel-tab:hover{color:var(--fg-strong);background:var(--card)}',
   '.sel-tab.on{color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:var(--accent-bg);font-weight:600}',
   '.sel-tab.part{border-style:dashed;border-color:color-mix(in srgb,var(--accent) 52%,transparent)}',
-  /* 合并控制条右侧：排序下拉浮层与并列 K 线入口 */
+  /* 合并控制条右侧：排序下拉浮层 */
   '.sel-sortbar{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;position:relative}',
   '.sel-sortbar[hidden]{display:none}',
   '.sel-sort-drop{position:relative;display:inline-flex;align-items:center}',
@@ -18,9 +18,6 @@ export const CARDS_CSS = [
   '.sel-sort-chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 10px;border-radius:var(--radius-pill);border:var(--border-w) var(--border-style) var(--border-color);background:var(--card);color:var(--dim);font-family:inherit;font-size:0.7rem;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
   '.sel-sort-chip:hover{color:var(--fg-strong);border-color:color-mix(in srgb,var(--accent) 52%,var(--border-color))}',
   '.sel-sort-chip.on{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 58%,var(--border-color));font-weight:600}',
-  '.sel-kline-pool{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 11px;border-radius:var(--radius-pill);border:1px solid color-mix(in srgb,var(--accent) 48%,var(--border-color));background:var(--accent-bg);color:var(--accent-ink,var(--accent));font-family:inherit;font-size:0.7rem;font-weight:600;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
-  '.sel-kline-pool:hover:not(:disabled){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 22%,var(--card))}',
-  '.sel-kline-pool:disabled{opacity:.45;cursor:not-allowed}',
   /* 卡片模式容器去框线，避免二重边框 */
   '.sel-tablewrap.is-card-view{overflow-x:visible;border:0;border-radius:0;background:transparent}',
   '.sel-tablewrap.is-card-view .sel-vp{max-height:64vh;min-height:240px;padding:2px}',
@@ -84,8 +81,8 @@ export const CARDS_CSS = [
   '.sel-etf-mom span{font-size:0.61rem;color:var(--dim)}',
   '.sel-etf-mom b{font-family:var(--font-num);font-size:0.75rem;font-weight:600;font-variant-numeric:tabular-nums}',
   /* 悬浮动效与减动效尊重 */
-  'html[data-userfx="off"] .sel-bcard.pv-card,html[data-userfx="off"] .sel-sort-chip,html[data-userfx="off"] .sel-kline-pool,html[data-userfx="off"] .sel-score-fill{transition:none}',
+  'html[data-userfx="off"] .sel-bcard.pv-card,html[data-userfx="off"] .sel-sort-chip,html[data-userfx="off"] .sel-score-fill{transition:none}',
   'html[data-userfx="off"] .sel-bcard.pv-card:hover{transform:none}',
-  '@media (prefers-reduced-motion: reduce){.sel-bcard.pv-card,.sel-sort-chip,.sel-kline-pool,.sel-score-fill{transition:none}.sel-bcard.pv-card:hover{transform:none}}',
+  '@media (prefers-reduced-motion: reduce){.sel-bcard.pv-card,.sel-sort-chip,.sel-score-fill{transition:none}.sel-bcard.pv-card:hover{transform:none}}',
   '@media (max-width:720px){.sel-tablewrap.is-card-view .sel-vp{max-height:58vh}}',
 ].join('\n');

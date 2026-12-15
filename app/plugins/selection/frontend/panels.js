@@ -321,6 +321,7 @@ export function createPanelRenderer({ S, P, maOf, groupOf }) {
           : '这是当日精筛名单；结果表行尾 ☆ 可随时加票。')
         + '</div><div class="sel-plist">' + list + '</div></div>';
     }
+    if (S.panel === 'slots' && S.slotsCtl) return S.slotsCtl.panelHtml();
     return '';
   };
 

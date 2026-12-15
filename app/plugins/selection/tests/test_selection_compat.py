@@ -53,6 +53,7 @@ EXPECTED_PATHS = {
     "/selection_pool", "/selection_prefs",
     "/selection_etf",       # 2026-11-11 选股页 ETF 模式（只读 etf_snapshot_latest）
     "/selection_quotes",    # 2026-11-12 标注 N89：选股表实时涨幅（core 的 eltdx 快照，不重算选股）
+    "/selection_slots",     # 2026-12-15 选股公式插槽清单与外部 Agent 提示词
 }
 # 2026-11-04：`/selection_live` 是选股页「盘中现算」的产物端点（只读原样下发，
 #   不参与 build_selection 的自动选源；源文件 selection_live.json 已在 READABLE_PANEL 登记）。
@@ -289,8 +290,10 @@ def test_routes_complete_and_no_post(tmp_path: Path) -> None:
     assert gets == EXPECTED_PATHS
     posts = {r.path for r in router.routes
              if getattr(r, "methods", set()) - {"GET", "HEAD"}}
-    assert posts == {"/selection_prefs", "/selection_pool/add", "/selection_pool/remove"}, (
-        "本插件只允许选股页三个写路由（4.7）；其余仍只读")
+    assert posts == {
+        "/selection_prefs", "/selection_pool/add", "/selection_pool/remove",
+        "/selection_slots", "/selection_slots/delete",
+    }, "本插件只允许受控选股写路由；其余仍只读"
 
 
 def test_paths_have_no_api_prefix(tmp_path: Path) -> None:
@@ -1406,3 +1409,91 @@ def test_selection_quotes_uses_live_snapshot_zero_storm(tmp_path: Path, monkeypa
     assert q1["pct_5m"] == 0.45 and q1["vr"] == 2.0
     q2 = body["quotes"]["510300.SH"]
     assert q2["pct"] == 2.5 and q2["pct_5m"] is None and q2["vr"] is None
+
+
+def test_selection_slots_crud_autodiscover_and_route(tmp_path: Path) -> None:
+    """2026-12-15 选股公式插槽：内置双槽 + 外部 Agent 提示词 + 自动扫描 AST 元信息 + 保存校验 + 删除 + ?slot= 切换。"""
+    out_dir = tmp_path / "selection_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    class _SlotCtx(FakeCtx):
+        @property
+        def data_dir(self) -> Path:
+            return out_dir
+
+        def output_read(self, plugin_id: str, name: str, default: Any = None) -> Any:
+            assert plugin_id == "selection"
+            p = out_dir / f"{name}.json"
+            if not p.is_file():
+                return default
+            return json.loads(p.read_text(encoding="utf-8"))
+
+        def output_write(self, name: str, payload: Any) -> Path:
+            p = out_dir / f"{name}.json"
+            p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            return p
+
+        def data_write_text(self, rel_path: str, content: str) -> Path:
+            p = out_dir / rel_path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+            return p
+
+    ctx = _SlotCtx(tmp_path, panels={"selection_latest": {"date": "2026-12-15", "stats": {"hits": 51}, "groups": [{"key": "B1", "rows": []}]}})
+    client = _client(ctx)
+
+    # 1. 列出内置双插槽与外部 Agent 提示词
+    r0 = client.get("/api/selection_slots")
+    assert r0.status_code == 200
+    d0 = r0.json()
+    assert [s["id"] for s in d0["slots"]] == ["default", "public_classic"]
+    assert "evaluate(bars, ctx)" in d0["agent_prompt"]
+    assert str(out_dir / "formulas") in d0["agent_prompt"]
+
+    # 2. 外部 Agent 直接写入 formulas/ext_agent.py -> 自动发现并静态提取 SLOT_META 中文名
+    fdir = out_dir / "formulas"
+    fdir.mkdir(parents=True, exist_ok=True)
+    (fdir / "ext_agent.py").write_text(
+        'SLOT_META = {"name": "外部Agent公式", "desc": "自动扫描识别"}\n'
+        'def evaluate(bars, ctx):\n    return []\n',
+        encoding="utf-8",
+    )
+    d1 = client.get("/api/selection_slots").json()
+    ext = next(s for s in d1["slots"] if s["id"] == "ext_agent")
+    assert ext["name"] == "外部Agent公式" and ext["desc"] == "自动扫描识别" and ext["discovered"] is True
+
+    # 3. 保存校验：保留 ID / 语法错误 / 缺 evaluate 均返回 400
+    assert client.post("/api/selection_slots", json={"id": "public_classic", "name": "x", "code": "def evaluate(b,c): return []"}).status_code == 400
+    assert client.post("/api/selection_slots", json={"id": "bad_syn", "name": "x", "code": "def evaluate(:\n"}).status_code == 400
+    assert client.post("/api/selection_slots", json={"id": "no_fn", "name": "x", "code": "X = 1\n"}).status_code == 400
+
+    # 4. 正常保存自定义公式
+    r_save = client.post("/api/selection_slots", json={
+        "id": "my_low", "name": "我的低吸", "desc": "测试",
+        "code": "def evaluate(bars, ctx):\n    return ['MY']\n",
+    })
+    assert r_save.status_code == 200
+    assert (out_dir / "formulas" / "my_low.py").is_file()
+
+    # 5. ?slot=public_classic 缺快照降级 & 有快照正常返回且 meta.slot_id 正确
+    miss = client.get("/api/selection?slot=public_classic").json()
+    assert miss["meta"]["slot_id"] == "public_classic"
+    assert "尚未生成快照" in (miss["error"] or "")
+
+    (out_dir / "slot_public_classic.json").write_text(json.dumps({
+        "date": "2026-12-15", "meta": {"generated_at": "2026-12-15 19:30:00"},
+        "stats": {"hits": 445, "groups": 1, "scored": 1},
+        "groups": [{"key": "砖形图", "name": "砖形图", "count": 1, "rows": []}],
+    }, ensure_ascii=False), encoding="utf-8")
+    hit = client.get("/api/selection?slot=public_classic").json()
+    assert hit.get("error") is None
+    assert hit["meta"]["slot_id"] == "public_classic"
+    assert hit["stats"]["hits"] == 445
+
+    # 6. 内置插槽不可删除，自定义插槽可删除
+    assert client.post("/api/selection_slots/delete", json={"id": "default"}).status_code == 400
+    assert client.post("/api/selection_slots/delete", json={"id": "public_classic"}).status_code == 400
+    assert client.post("/api/selection_slots/delete", json={"id": "my_low"}).status_code == 200
+    ids_after = [s["id"] for s in client.get("/api/selection_slots").json()["slots"]]
+    assert "my_low" not in ids_after
+

@@ -566,6 +566,26 @@ def check_script(name: str) -> tuple[list[str], str, int]:
     if not isinstance(name, str) or not name.strip():
         raise ValueError("脚本名必须是非空字符串")
     key = name.strip()
+    if key.startswith("selection_slot:"):
+        slot_id = key.split(":", 1)[1].strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", slot_id) or slot_id == "default":
+            raise ValueError("非法选股插槽名：%s" % key)
+        engine_py = ROOT / "tools" / "selection_engine.py"
+        if not engine_py.is_file():
+            raise OpsRunError("脚本不存在：%s" % engine_py)
+        if slot_id != "public_classic":
+            formula_py = paths.OUT_DIR / "selection" / "formulas" / ("%s.py" % slot_id)
+            if not formula_py.is_file():
+                raise OpsRunError("自定义公式脚本不存在：%s" % formula_py)
+        cmd = [
+            sys.executable,
+            str(engine_py),
+            "--data-dir", str(paths.DATA_DIR),
+            "--panel-dir", str(paths.PANEL_DIR),
+            "--out-dir", str(paths.OUT_DIR),
+            "--slot", slot_id,
+        ]
+        return cmd, str(ROOT), 240
     if _is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file():
         scripts = _standalone_manual_scripts()
     else:

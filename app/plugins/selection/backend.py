@@ -16,6 +16,7 @@ from app.shared.plugin_kit import load_sibling_module
 
 _pool = load_sibling_module(__file__, __package__ or "", "selection", "pool")
 _etf = load_sibling_module(__file__, __package__ or "", "selection", "etf")
+_slots = load_sibling_module(__file__, __package__ or "", "selection", "slots")
 
 AMV_DB = _pool.AMV_DB
 THS_DB = _pool.THS_DB
@@ -63,6 +64,17 @@ class SelectionPoolRemoveBody(BaseModel):
     code: str
 
 
+class SelectionSlotSaveBody(BaseModel):
+    id: str
+    name: str = ""
+    desc: str = ""
+    code: str
+
+
+class SelectionSlotDeleteBody(BaseModel):
+    id: str
+
+
 _vol_avg20 = _etf._vol_avg20
 _live_vol_ratio = _etf._live_vol_ratio
 _is_custom_board = _pool._is_custom_board
@@ -106,8 +118,8 @@ def build_selection_pool(ctx: Any, date: Any = "", today: Any = None) -> Dict[st
     return _pool.build_selection_pool(ctx, date=date, today=today, now_fn=lambda: _ctx_now(ctx))
 
 
-def build_selection(ctx: Any) -> Dict[str, Any]:
-    return _etf.build_selection(ctx, now_fn=lambda: _ctx_now(ctx))
+def build_selection(ctx: Any, slot: str = "") -> Dict[str, Any]:
+    return _etf.build_selection(ctx, now_fn=lambda: _ctx_now(ctx), slot=slot)
 
 
 def build_selection_etf(ctx: Any) -> Dict[str, Any]:
@@ -127,8 +139,20 @@ def register(ctx: Any) -> APIRouter:
     router = APIRouter()
 
     @router.get("/selection")
-    def selection() -> Dict[str, Any]:
-        return build_selection(ctx)
+    def selection(slot: str = Query(default="")) -> Dict[str, Any]:
+        return build_selection(ctx, slot=slot)
+
+    @router.get("/selection_slots")
+    def selection_slots() -> Dict[str, Any]:
+        return _slots.list_slots(ctx)
+
+    @router.post("/selection_slots")
+    def selection_slots_save(body: SelectionSlotSaveBody) -> Dict[str, Any]:
+        return _slots.save_slot(ctx, slot_id=body.id, name=body.name, desc=body.desc, code=body.code)
+
+    @router.post("/selection_slots/delete")
+    def selection_slots_delete(body: SelectionSlotDeleteBody) -> Dict[str, Any]:
+        return _slots.delete_slot(ctx, body.id)
 
     @router.get("/selection_live")
     def selection_live() -> Dict[str, Any]:

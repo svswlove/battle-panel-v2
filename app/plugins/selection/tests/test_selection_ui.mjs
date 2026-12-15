@@ -309,11 +309,31 @@ function createMockEnv(opts = {}) {
     ok: true, asof: '15:00', trade_date: '20261210', phase: 'post_close', frozen_close: true, quotes: {},
   }));
 
+  const slotsList = [
+    { id: 'default', name: '本机私有', kind: 'default', desc: '本机主力快照', builtin: true, runnable: false, editable: false, has_snapshot: true, snapshot_date: '2026-12-10', generated_at: '2026-12-10 18:05:00', hits: 9 },
+    { id: 'public_classic', name: '通用选股', kind: 'builtin_public', desc: '通用经典公式', builtin: true, runnable: true, editable: false, has_snapshot: true, snapshot_date: '2026-12-10', generated_at: '2026-12-10 19:00:00', hits: 465 },
+  ];
+
   const api = {
     base: '/api/p/selection',
     async get(path) {
       calls.get.push(path);
       if (path === '/api/selection') return JSON.parse(JSON.stringify(selectionData));
+      if (path.startsWith('/api/selection?slot=')) {
+        const sid = decodeURIComponent(path.split('slot=')[1] || '');
+        const doc = JSON.parse(JSON.stringify(selectionData));
+        doc.meta = Object.assign({}, doc.meta, { slot_id: sid, slot_name: sid === 'public_classic' ? '通用选股' : sid });
+        return doc;
+      }
+      if (path === '/api/selection_slots') {
+        return {
+          ok: true,
+          formulas_dir: 'data/panel_v2/selection/formulas',
+          template: 'def evaluate(bars, ctx):\n    return []\n',
+          agent_prompt: '请转换为 battle-panel-v2 选股插槽脚本 def evaluate(bars, ctx):',
+          slots: JSON.parse(JSON.stringify(slotsList)),
+        };
+      }
       if (path === '/api/selection_prefs') {
         const doc = JSON.parse(JSON.stringify(serverPrefs));
         return prefsReadbackTamper ? prefsReadbackTamper(doc) : doc;
@@ -363,6 +383,20 @@ function createMockEnv(opts = {}) {
         if (prefsPostFail) throw new Error(prefsPostFail);
         serverPrefs = Object.assign({}, serverPrefs, body);
         return { ok: true };
+      }
+      if (path === '/api/selection_slots') {
+        const rec = {
+          id: body.id, name: body.name || body.id, desc: body.desc || '', kind: 'custom_python',
+          builtin: false, runnable: true, editable: true, has_snapshot: false, code: body.code || '',
+        };
+        const idx = slotsList.findIndex((x) => x.id === body.id);
+        if (idx >= 0) slotsList[idx] = rec; else slotsList.push(rec);
+        return { ok: true, slot: rec, slots: JSON.parse(JSON.stringify(slotsList)) };
+      }
+      if (path === '/api/selection_slots/delete') {
+        const idx = slotsList.findIndex((x) => x.id === body.id);
+        if (idx >= 0) slotsList.splice(idx, 1);
+        return { ok: true, deleted: body.id, slots: JSON.parse(JSON.stringify(slotsList)) };
       }
       if (path === '/api/p/watchlist/add') {
         if (!poolItems.some((x) => x.code === body.code)) {
@@ -1025,14 +1059,8 @@ try {
     assert.equal(domCards[0]._klineList.length, 25, '卡片视图节点 _klineList 完整透传筛选后全部 25 只');
     assert.equal(domCards[0]._klineList[24].code, '600125.SH');
 
-    // 验证显式「多股并列 K线」按钮发出 panel:open-kline 携带完整 25 只列表
-    let capturedDetail = null;
-    const onOpenKline = (ev) => { capturedDetail = ev.detail; };
-    document.addEventListener('panel:open-kline', onOpenKline);
-    click(root.querySelector('[data-act="open-kline-pool"]'));
-    document.removeEventListener('panel:open-kline', onOpenKline);
-    assert.ok(capturedDetail && Array.isArray(capturedDetail.list) && capturedDetail.list.length === 25,
-      'panel:open-kline 必须透传完整筛选池 25 只');
+    // 验证已彻底移除「多股并列 K线」按钮
+    assert.equal(root.querySelector('[data-act="open-kline-pool"]'), null, '已移除多股并列 K线按钮');
 
     // 切至紧凑列表视图同样完整透传 25 只
     click(root.querySelector('[data-viewmode="list"]'));
@@ -1072,6 +1100,61 @@ try {
 
   await test('22. import 期零 DOM 副作用（未 mount 前不注入 style 节点）', async () => {
     assert.equal(importDomClean, true, 'import frontend.js 期间不得触碰 document.head 注入样式');
+  });
+
+  await test('23. 顶栏公式插槽切换（default 本机私有 ↔ public_classic 通用选股 持久化并按 ?slot= 重载）', async () => {
+    window.localStorage.clear();
+    const env23 = createMockEnv();
+    await card.mount(root, { api: env23.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    assert.equal(root.querySelector('[data-act="open-ai-review"]'), null, '选股页不渲染 AI 复盘按钮');
+    assert.equal(root.querySelector('[data-act="open-kline-pool"]'), null, '选股页不渲染多股并列按钮');
+    const slotBtn = root.querySelector('[data-act="slot-menu"]');
+    assert.ok(slotBtn && slotBtn.textContent.includes('本机私有'), '顶栏默认显示本机私有插槽');
+    click(slotBtn);
+    const pubItem = document.body.querySelector('[data-slot-pick="public_classic"]');
+    assert.ok(pubItem && pubItem.textContent.includes('通用选股'), '插槽下拉菜单列出通用选股');
+    click(pubItem);
+    await sleep(30);
+    assert.equal(window.localStorage.getItem('sel_slot_v1'), 'public_classic');
+    assert.ok(env23.calls.get.includes('/api/selection?slot=public_classic'), '切换插槽后请求 /api/selection?slot=public_classic');
+    assert.ok(root.querySelector('[data-act="slot-menu"]').textContent.includes('通用选股'));
+    await card.unmount();
+  });
+
+  await test('24. ⚙ 插槽设置面板：复制外部 Agent 提示词 + 新建自定义公式 + 重算 + 行内二次确认删除（零 confirm）', async () => {
+    window.localStorage.clear();
+    const env24 = createMockEnv();
+    await card.mount(root, { api: env24.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    click(root.querySelector('[data-panel="slots"]'));
+    assert.ok(root.querySelector('[data-act="slot-copy-prompt"]'), '设置面板提供复制外部 Agent 提示词按钮');
+    // 剪贴板不可用时应优雅展开提示词文本框
+    click(root.querySelector('[data-act="slot-copy-prompt"]'));
+    await sleep(10);
+    assert.ok(root.querySelector('.sel-slot-prompt'), '剪贴板降级展开外部 Agent 提示词文本框');
+
+    // 新建自定义公式并仅保存
+    click(root.querySelector('[data-act="slot-new"]'));
+    root.querySelector('[data-slot-f="id"]').value = 'my_test_slot';
+    root.querySelector('[data-slot-f="name"]').value = '我的测试策略';
+    root.querySelector('[data-slot-f="code"]').value = 'def evaluate(bars, ctx):\n    return ["OK"]\n';
+    click(root.querySelector('[data-act="slot-save"]'));
+    await sleep(20);
+    assert.ok(env24.calls.post.some((c) => c.path === '/api/selection_slots' && c.body.id === 'my_test_slot'));
+
+    // 触发重算 -> POST /api/shell/run-script {name: 'selection_slot:my_test_slot'}
+    click(root.querySelector('[data-slot-run="my_test_slot"]'));
+    await sleep(20);
+    assert.ok(env24.calls.post.some((c) => c.path === '/api/shell/run-script' && c.body.name === 'selection_slot:my_test_slot'));
+
+    // 行内二次确认删除（零 window.confirm）
+    const delBtn = root.querySelector('[data-slot-del="my_test_slot"]');
+    click(delBtn);
+    assert.equal(delBtn.getAttribute('data-arm'), '1');
+    click(delBtn);
+    await sleep(20);
+    assert.ok(env24.calls.post.some((c) => c.path === '/api/selection_slots/delete' && c.body.id === 'my_test_slot'));
+    assert.equal(confirmCalls, 0, '全程零 window.confirm() 调用');
+    await card.unmount();
   });
 } finally {
   if (card._sel) await card.unmount();

@@ -1,5 +1,6 @@
 // 选股卡样式与常量表（Material 3 三主题原生：dark / light / eyecare，零裸 hex / rgba）
 import { CARDS_CSS } from './cards_css.js';
+import { SLOTS_CSS } from './slots.js';
 
 export const STYLE_ID = 'selection-card-css';
 export const ROW_H = 42;
@@ -354,6 +355,7 @@ export const CSS = [
   '@media (prefers-reduced-motion: reduce){.sel-btn.is-live,.sel-panel,.sel-menu,.sel-sort-pop{animation:none}.sel-modebtn,.sel-btn,.sel-tab,.sel-pill-tog,.sel-pill-drop,.sel-chip,.sel-seg-btn,.sel-split,.sel-split-l,.sel-split-r,.sel-caret,.sel-search-wrap,.sel-preset,.sel-mini,.sel-bsug-item,.sel-menu-i{transition:none}}',
   '@media (max-width:720px){.sel-vp{max-height:48vh}.sel-fgrp-end{margin-left:0}}',
   CARDS_CSS,
+  SLOTS_CSS,
 ].join('\n');
 
 export function ensureStyle() {

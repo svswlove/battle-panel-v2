@@ -39,6 +39,8 @@ OPEN_WRITE_RE = re.compile(r"""open\s*\([^)]{0,240}?,\s*["'](?:w|a|wb|ab|x|xb)["
 # 2026-10-29 加 `/api/p/score/map`：唯一个跨插件**只读**依赖（score 插件的打分投影）。
 READ_ENDPOINTS = [
     "/api/selection",
+    "/api/selection?slot=",      # 2026-12-15 选股公式插槽切换读取
+    "/api/selection_slots",      # 2026-12-15 选股公式插槽清单与外部 Agent 提示词
     "/api/selection_live",       # 2026-11-04 盘中刷新：轮询产物 generated_at（只读）
     "/api/selection_prefs",
     "/api/selection_pool",
@@ -53,6 +55,8 @@ READ_ENDPOINTS = [
 ]
 WRITE_ENDPOINTS = [
     "/api/selection_prefs",
+    "/api/selection_slots",
+    "/api/selection_slots/delete",
     # 2026-11-13：选股池 = 自选池的 MMDD 组 → 写口走 watchlist 插件（2026-12-07 迁至 /api/p/watchlist/...）
     #   （watchlist.json 的唯一写入者；本插件不写，避免双写锁）
     "/api/p/watchlist/add",
@@ -602,7 +606,7 @@ def test_load_guarded_against_reentry() -> None:
     assert m, "找不到 load"
     body = m.group(1)
     assert "if (!S.alive || S.loading) return;" in body
-    assert body.count("api.get(") == 7, "load() 应拉 7 个读端点（4 个自有 + score 打分与要点提示 + perfect_chart 稀缺印章）"
+    assert body.count("api.get(") == 9, "load() 应含 9 处 api.get（含默认/插槽双分支、slots 清单、score 与 perfect_chart）"
     assert "api.post" not in body, "刷新路径里不得出现写请求"
 
 
@@ -731,7 +735,8 @@ def test_card_first_default_and_kline_pool_contract() -> None:
     assert "@media (prefers-reduced-motion: reduce)" in cards_css
     assert "buildKlinePool" in cards_src and "syncKlinePools(S)" in cards_src
     assert "syncKlinePools(S);" in FRONTEND_JS.read_text(encoding="utf-8")
-    assert "_klineList" in cards_src and "panel:open-kline" in src
+    assert "_klineList" in cards_src
+    assert "open-kline-pool" not in src and "sel-kline-pool" not in src
     assert 'data-grade="' in toolbar_src and "sel-score-fill" in cards_src and "sel-grade-pill" in cards_src
 
 
@@ -768,7 +773,7 @@ def test_selection_ui_offline_jsdom_suite() -> None:
         timeout=30,
     )
     assert proc.returncode == 0, f"test_selection_ui.mjs failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    assert "PASS 22/22" in proc.stdout
+    assert "PASS 24/24" in proc.stdout
 
 
 def test_selection_cards_no_duplicate_why_and_suppress_hover() -> None:
@@ -859,3 +864,10 @@ def test_perfect_chart_stamp_and_v7_shadow_tip_contract() -> None:
     )
     proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert proc.returncode == 0, f"perfect_chart selection contract failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_no_ai_review_button_on_selection_page() -> None:
+    """选股页顶栏不挂载 AI 复盘按钮，也不派发 panel:open-ai-review。"""
+    src = _src()
+    for forbidden in ("open-ai-review", "sel-ai-btn", "panel:open-ai-review"):
+        assert forbidden not in src, f"选股页不应包含 {forbidden}"

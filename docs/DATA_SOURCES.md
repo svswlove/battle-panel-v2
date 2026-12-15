@@ -29,7 +29,7 @@
 | **活跃市值引擎（AMV v9 本体）** | `data/amv_board.db`、`sector_temp_latest.json`、`amv_regime_latest.json`、`amv_breadth_latest.json`、`position_cap_latest.json`、`all_a_latest.json` | 板块「钱」维度、六格 1/2/4/5 格、大盘双轨多空、广度与仓位闸门 | ✅ **已开源**（`tools/amv_engine.py` + `tools/amv/*`，纯标准库零 numpy，见 §3） |
 | **0AMV 主线雷达 v3** | `data/panel/amv_mainline_v3_latest.json` | 主题赛道聚合、五段生命周期、拥挤灯、U40 主龙/中军纯化 | ✅ **已完整开源**（`tools/mainline_v3.py`，需 `requirements-full.txt`；缺 numpy/pandas 时自动回退纯标准库 `tools/mainline_engine.py`） |
 | **个股六维打分** | `data/panel_v2/score/latest.json` | 全 A 资金/板块/趋势/量价/估值/质量六维打分 | ✅ 自带开源版（`tools/score_engine.py`） |
-| **盘后选股快照（B1/B2/B3/砖型图/单针/Z哥精纯）** | `data/panel/selection_latest.json` | 选股页分组与 Z哥精纯筛选 | ✅ **社区公开替代版**（`tools/selection_engine.py`，自有核心优化公式不开源，页面底部已注明） |
+| **盘后选股快照（B1/B2/B3/B4/砖形图三档/单针/动能/周B1）** | `data/panel/selection_latest.json`（及插槽快照 `data/panel_v2/selection/slot_*.json`） | 选股页分组、公用版对照与自定义公式插槽 | ✅ **公用版经典规则选股引擎**（`tools/selection_engine.py` + `tools/selection_public_core.py`，纯标准库，同日互斥去重、标准砖形图 0 绿砖，支持外部 Agent 导入自定义公式插槽） |
 | 个股日线 / 快照 | 引擎内存 + `data/panel/*.json` | K 线、自选富化 | ✅ 通达信行情（`eltdx`），抓法见 `engine/collectors/eltdx_adapter.py` |
 | 涨停池 + 连板高度 | `hithink_{date}_limitup.json`、`sector_ladder_{date}.json` | 六格第 6 格、情绪 | ✅ 自带脚本（`tools/data_sources/build_sentiment.py`） |
 | 情绪读数（涨停/跌停家数） | `data/track_pool.db::sentiment` | 情绪档、复盘首屏 | ✅ 自带脚本（同上） |
@@ -43,7 +43,7 @@
 | 概念知识库 | `夏天-activity/概念追踪/` | 概念页 | ✍️ 自己写，格式见 `docs/CONTENT_SPEC.md` |
 | 每日复盘正文 | `夏天-activity/每日复盘/` | 复盘页 | ✍️ 自己写，模板在 `examples/templates/` |
 | 自选池 / 作战表 / 持仓 | `data/panel/watchlist.json` 等 | 自选页、纪律页 | ✍️ 你自己的账户与计划 |
-| **私有策略边界（自有核心选股公式 / 第三方 L2 主力动向）** | `index_flow_series_880008.json` 等 | 实盘精调策略与第三方闭源公式 | 🧠 不公开；选股由 `tools/selection_engine.py`（社区公开替代公式）替代，L2 主力动向待独立自研替代 |
+| **私有策略边界（私有主力模型 / 第三方 L2 主力动向）** | `index_flow_series_880008.json` 等 | 私有主力策略与第三方闭源公式 | 🧠 不公开；公开规则选股由 `tools/selection_engine.py`（经典徽标去重版 + 自定义公式插槽）提供，L2 主力动向待独立自研替代 |
 | **个股筹码（L2 逐笔）** | 由 `.cah` 解析 | K 线筹码峰 | 🔧 取数客户端已给（§4），解析与聚合由 K 线插件完成 |
 
 ---
