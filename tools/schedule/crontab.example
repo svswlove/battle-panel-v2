@@ -23,6 +23,9 @@ CRON_TZ=Asia/Shanghai
 # 结尾的 echo 把退出码也记一行：0=全成功或仅降级，1=必需步失败（看日志头部的汇总表）
 30 17 * * 1-5 cd /opt/panel-v2 && /opt/panel-v2/.venv/bin/python tools/daily_update.py >> /var/log/panel-v2/daily_update.log 2>&1; echo "[$(date '+\%F \%T')] exit=$?" >> /var/log/panel-v2/daily_update.log
 
+# 周一到周五 22:15 跑多指数龙队穿透率日更（沪深官方份额于 21:45–22:50 放数，--wait-retry 自动间隔 10 分钟最多重试 4 次，未放数不造假）
+15 22 * * 1-5 cd /opt/panel-v2 && /opt/panel-v2/.venv/bin/python -X utf8 tools/dragon_penetration_build.py --update-today --wait-retry >> /var/log/panel-v2/dragon_penetration.log 2>&1; echo "[$(date '+\%F \%T')] exit=$?" >> /var/log/panel-v2/dragon_penetration.log
+
 # ---- 变体 -------------------------------------------------------------------
 
 # 变体 A：加 flock 防重入（上一趟还没跑完就别叠着跑；6 分钟的量，网络差时可能拖长）

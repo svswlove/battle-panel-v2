@@ -33,8 +33,10 @@ type LauncherConfig struct {
 	AutoOpenWindow     bool     `json:"auto_open_window"`
 	Autostart          bool     `json:"autostart"`
 	DailyUpdateTime    string   `json:"daily_update_time"` // "16:15"
+	DragonUpdateTime   string   `json:"dragon_update_time,omitempty"` // "22:15"
 	FirstTrayTipShown  bool     `json:"first_tray_tip_shown"`
 	LastDailyDate      string   `json:"last_daily_date,omitempty"`
+	LastDragonDate     string   `json:"last_dragon_date,omitempty"`
 	CurrentAppVersion  string   `json:"current_app_version,omitempty"`
 	UpdateSources      []string `json:"update_sources,omitempty"`
 	TrustedPublicKey   string   `json:"trusted_public_key,omitempty"`
@@ -44,13 +46,14 @@ type LauncherConfig struct {
 func DefaultLauncherConfig() LauncherConfig {
 	return LauncherConfig{
 		Mode:             "",
-		IdleSleepEnabled: true,
+		IdleSleepEnabled: false,
 		AutoCheckUpdate:  true,
 		AutoUpdateOnStart: false,
 		AutoDailyUpdate:  true,
 		AutoOpenWindow:   true,
 		Autostart:        false,
 		DailyUpdateTime:  "16:15",
+		DragonUpdateTime: "22:15",
 		UpdateSources: []string{
 			"https://svswlove.github.io/battle-panel-v2/hotfix/version.json",
 			"https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/version.json",
@@ -157,6 +160,9 @@ func LoadLauncherConfig(root string) (LauncherConfig, error) {
 	}
 	if strings.TrimSpace(cfg.DailyUpdateTime) == "" {
 		cfg.DailyUpdateTime = "16:15"
+	}
+	if strings.TrimSpace(cfg.DragonUpdateTime) == "" {
+		cfg.DragonUpdateTime = "22:15"
 	}
 	if strings.TrimSpace(cfg.TrustedPublicKey) == "" {
 		cfg.TrustedPublicKey = DefaultLauncherConfig().TrustedPublicKey

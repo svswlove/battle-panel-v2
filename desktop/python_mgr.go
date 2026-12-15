@@ -11,6 +11,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -103,12 +104,14 @@ type AppRuntime struct {
 	pyJob    *ProcessJob
 	pyDone   chan struct{}
 
-	lastActivityNano     atomic.Int64
-	activeConns          atomic.Int64
-	liveRefreshBusy      atomic.Bool
-	lastLiveNano         atomic.Int64
-	lastDailyAttemptNano atomic.Int64
-	bootstrapBusy        atomic.Bool
+	lastActivityNano      atomic.Int64
+	activeConns           atomic.Int64
+	liveRefreshBusy       atomic.Bool
+	lastLiveNano          atomic.Int64
+	lastDailyAttemptNano  atomic.Int64
+	lastDragonAttemptNano atomic.Int64
+	dragonUpdateBusy      atomic.Bool
+	bootstrapBusy         atomic.Bool
 
 	webviewMu   sync.Mutex
 	webviewCmd  *exec.Cmd
@@ -926,6 +929,7 @@ func (r *AppRuntime) StartBackgroundLoops() {
 				r.tickIdleSleep()
 				r.tickLiveRefresh()
 				r.tickDailySchedule()
+				r.tickDragonSchedule()
 			}
 		}
 	}()
@@ -1098,6 +1102,86 @@ func (r *AppRuntime) tickDailySchedule() {
 		r.lastDailyAttemptNano.Store(time.Now().UnixNano())
 		_, _ = r.RunDailyUpdate(false, true, false, false)
 	}
+}
+
+func readDragonAsOf(dataDir string) string {
+	p := filepath.Join(dataDir, "panel_v2", "intraday", "dragon_penetration_latest.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Meta struct {
+			AsOf string `json:"as_of"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.Meta.AsOf)
+}
+
+// tickDragonSchedule 在非 DEMO、非生产主工作区模式下，交易日 >= 22:15 静默执行龙队穿透官档日更（30 分钟冷却）。
+func (r *AppRuntime) tickDragonSchedule() {
+	cfg, paths := r.GetConfig()
+	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") || IsProductionWorkspace(paths.WorkspaceDir) {
+		return
+	}
+	if !dirExists(paths.DataDir) || r.isTaskRunning() {
+		return
+	}
+	if last := r.lastDragonAttemptNano.Load(); last > 0 && time.Since(time.Unix(0, last)) < 30*time.Minute {
+		return
+	}
+	now := NowCST()
+	if now.Weekday() == time.Saturday || now.Weekday() == time.Sunday {
+		return
+	}
+	today := now.Format("2006-01-02")
+	if cfg.LastDragonDate == today {
+		return
+	}
+	hh, mm := 22, 15
+	if strings.TrimSpace(cfg.DragonUpdateTime) != "" {
+		_, _ = fmt.Sscanf(cfg.DragonUpdateTime, "%d:%d", &hh, &mm)
+	}
+	if now.Hour()*60+now.Minute() < hh*60+mm {
+		return
+	}
+	script := filepath.Join(paths.AppDir, "tools", "dragon_penetration_build.py")
+	if !fileExistsNonEmpty(script) {
+		return
+	}
+	pyExe, err := ResolvePythonExe(r.Root, cfg)
+	if err != nil {
+		return
+	}
+	if !r.dragonUpdateBusy.CompareAndSwap(false, true) {
+		return
+	}
+	r.lastDragonAttemptNano.Store(time.Now().UnixNano())
+	go func() {
+		defer r.dragonUpdateBusy.Store(false)
+		cmd := exec.Command(pyExe, "-X", "utf8", script, "--update-today", "--data-dir", paths.DataDir)
+		cmd.Dir = paths.AppDir
+		cmd.Env = buildPythonEnv(cfg, paths, nil)
+		ApplyNoWindow(cmd)
+		if err := cmd.Start(); err != nil {
+			return
+		}
+		if r.Job != nil {
+			_ = r.Job.AssignPID(cmd.Process.Pid)
+		}
+		if err := cmd.Wait(); err != nil {
+			return
+		}
+		asOf := readDragonAsOf(paths.DataDir)
+		if asOf >= today || NowCST().Hour() >= 23 {
+			_ = r.UpdateConfig(func(c *LauncherConfig) {
+				c.LastDragonDate = today
+			})
+		}
+	}()
 }
 
 // BuildDiagSnapshot 构造脱敏诊断快照。

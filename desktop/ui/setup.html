@@ -153,7 +153,7 @@
     <div class="grid2">
       <label class="pref-tile">
         <input type="checkbox" id="prefIdleSleep" onchange="savePref('idle_sleep_enabled', this.checked)">
-        <span><strong>闲时自动休眠省内存（推荐默认开启）</strong><small>非交易时段关闭窗口闲置 15 分钟自动释放 Python 内核内存，再次打开秒醒。</small></span>
+        <span><strong>闲时自动休眠省内存（默认关闭）</strong><small>仅低内存电脑按需开启：非交易时段关窗闲置 15 分钟会停掉 Python 内核，再次打开需唤醒 2–4 秒，可能影响首屏与快讯即时刷新。</small></span>
       </label>
       <label class="pref-tile">
         <input type="checkbox" id="prefAutoDaily" onchange="savePref('auto_daily_update', this.checked)">

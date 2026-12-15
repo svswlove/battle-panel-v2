@@ -43,6 +43,7 @@ TZ_SH = dt.timezone(dt.timedelta(hours=8))
 SEED_DEMO_PY = ROOT / "tools" / "seed_demo.py"
 LIVE_COLLECTOR_PY = ROOT / "tools" / "live_collector.py"
 DAILY_UPDATE_PY = ROOT / "tools" / "daily_update.py"
+DRAGON_BUILD_PY = ROOT / "tools" / "dragon_penetration_build.py"
 BOOTSTRAP_PY = ROOT / "tools" / "bootstrap_standalone.py"
 
 
@@ -157,6 +158,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--live-interval", type=float, default=60.0, help="盘中采集间隔秒数（默认 60）")
     ap.add_argument("--no-daily", action="store_true", help="禁用盘后定时自动日更")
     ap.add_argument("--daily-at", default="16:15", help="交易日盘后自动日更触发时刻 HH:MM（默认 16:15）")
+    ap.add_argument("--no-dragon", action="store_true", help="禁用交易日 22:15 龙队穿透日更")
+    ap.add_argument("--dragon-at", default="22:15", help="交易日龙队穿透自动日更触发时刻 HH:MM（默认 22:15）")
     ap.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     ap.add_argument("--dry-run", action="store_true", help="只打印启动计划，不启动进程、不写盘")
     args = ap.parse_args(argv)
@@ -167,6 +170,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         data_dir = ws_dir / "data"
         enable_live = False
         enable_daily = False
+        enable_dragon = False
     else:
         ws_dir = Path(args.ws).expanduser().resolve() if args.ws else (
             Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else ROOT.resolve()
@@ -174,6 +178,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         data_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else (ws_dir / "data")
         enable_live = not args.no_live
         enable_daily = not args.no_daily
+        enable_dragon = enable_daily and (not args.no_dragon)
 
     panel_dir = data_dir / "panel"
     url = f"http://{args.host}:{args.port}/v2/"
@@ -185,6 +190,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"  访问地址 : {url}", flush=True)
     print(f"  盘中刷新 : {'开启（交易日 09:25-15:05 每 %.0fs）' % args.live_interval if enable_live else '关闭'}", flush=True)
     print(f"  盘后日更 : {'开启（交易日 %s 自动跑 daily_update.py）' % args.daily_at if enable_daily else '关闭'}", flush=True)
+    print(f"  龙队穿透 : {'开启（交易日 %s 自动跑 dragon_penetration_build.py --update-today）' % args.dragon_at if enable_dragon else '关闭'}", flush=True)
     print("============================================================", flush=True)
 
     if args.dry_run:
@@ -273,7 +279,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         threading.Thread(target=_daily_worker, daemon=True, name="panel_daily_worker").start()
 
-    # 4. 前台托管 Web 面板（uvicorn）
+    # 4. 龙队穿透 22:15 自动日更线程（交易所 21:45–22:50 放数窗口；首次未放数则 30 分钟后静默补检一次）
+    if enable_dragon and DRAGON_BUILD_PY.is_file():
+        def _read_dragon_as_of() -> str:
+            p = data_dir / "panel_v2" / "intraday" / "dragon_penetration_latest.json"
+            if not p.is_file():
+                return ""
+            try:
+                return str((json.loads(p.read_text(encoding="utf-8")).get("meta") or {}).get("as_of") or "")
+            except Exception:  # noqa: BLE001
+                return ""
+
+        def _dragon_worker() -> None:
+            last_done = ""
+            retry_date = ""
+            retry_after = 0.0
+            while not stop_event.is_set():
+                now = _now_sh()
+                today = now.strftime("%Y-%m-%d")
+                now_ts = time.time()
+                trigger_first = should_trigger_daily(now, args.dragon_at, last_done) and retry_date != today
+                trigger_retry = (retry_date == today) and (last_done != today) and (now_ts >= retry_after)
+                if trigger_first or trigger_retry:
+                    tag = "补检" if trigger_retry else f"到达 {args.dragon_at}"
+                    print(f"[start_panel][dragon] {tag}，执行 dragon_penetration_build.py --update-today（{today}）...", flush=True)
+                    rc = _run_managed([py, "-X", "utf8", str(DRAGON_BUILD_PY), "--update-today", "--data-dir", str(data_dir)])
+                    as_of = _read_dragon_as_of()
+                    if rc == 0 and as_of >= today:
+                        last_done = today
+                        retry_date = ""
+                        print(f"[start_panel][dragon] 完成（exit={rc}, as_of={as_of}）", flush=True)
+                    elif trigger_first:
+                        retry_date = today
+                        retry_after = now_ts + 1800.0
+                        print(f"[start_panel][dragon] 当日尚未放数（exit={rc}, as_of={as_of or 'none'}），30 分钟后静默补检一次", flush=True)
+                    else:
+                        last_done = today
+                        retry_date = ""
+                        print(f"[start_panel][dragon] 补检仍未放数（exit={rc}, as_of={as_of or 'none'}），今日保留旧官档不造假", flush=True)
+                stop_event.wait(30.0)
+
+        threading.Thread(target=_dragon_worker, daemon=True, name="panel_dragon_worker").start()
+
+    # 5. 前台托管 Web 面板（uvicorn）
     if not args.no_browser:
         _open_browser_later(url, delay_s=2.0)
 

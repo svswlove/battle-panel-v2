@@ -34,22 +34,22 @@ python tools\daily_update.py --data-dir D:\panel\data --panel-dir D:\panel\data\
 
 ## 2. 挂每日任务
 
-### Windows（schtasks，工作日 17:30）
+### Windows（schtasks，工作日 17:30 盘后主链 + 22:15 龙队穿透）
 
 ```powershell
-# 先看一眼要执行的命令（默认就是 dry-run，不会真注册）
+# 先看一眼要执行的命令（默认就是 dry-run，不会真注册；默认同时包含 17:30 主链与 22:15 龙队穿透）
 powershell -File tools\schedule\register_windows.ps1 -DryRun
 
-# 确认无误再真注册
-powershell -File tools\schedule\register_windows.ps1 -Apply -Time 17:30
+# 确认无误再真注册（可自定义 -Time / -DragonTime / -DragonTaskName，或用 -SkipDragon 仅注册主链）
+powershell -File tools\schedule\register_windows.ps1 -Apply -Time 17:30 -DragonTime 22:15
 
 # 卸载
 powershell -File tools\schedule\register_windows.ps1 -Unregister -Apply
 ```
 
-可选参数：`-PythonPath <python.exe>`（默认取 `$env:PANEL_V2_PYTHON`，再退到 PATH 上的 python）、`-WorkDir <仓库路径>`（默认按脚本位置推断）、`-TaskName <名字>`。
+可选参数：`-PythonPath <python.exe>`（默认取 `$env:PANEL_V2_PYTHON`，再退到 PATH 上的 python）、`-WorkDir <仓库路径>`（默认按脚本位置推断）、`-TaskName <主链任务名>`、`-DragonTaskName <龙队穿透任务名，默认 PanelV2_DragonPenetration>`、`-DragonTime <HH:mm，默认 22:15>`、`-IncludeDragon` / `-SkipDragon`。
 
-注册出来的是「当前用户 + 仅当登录时运行 + 普通权限」，不存密码。日志写 `<仓库>\_logs\scheduled_daily_update.log`（追加）。
+注册出来的是「当前用户 + 仅当登录时运行 + 普通权限」，不存密码。日志写 `<仓库>\_logs\scheduled_daily_update.log` 与 `<仓库>\_logs\scheduled_dragon_penetration.log`（追加）。
 
 ### Linux / macOS（cron）
 
@@ -58,6 +58,10 @@ crontab -e
 # 抄 tools/schedule/crontab.example 里的实际条目，把路径改成自己的：
 30 17 * * 1-5 cd /opt/panel-v2 && /opt/panel-v2/.venv/bin/python tools/daily_update.py \
     >> /var/log/panel-v2/daily_update.log 2>&1; echo "[$(date '+\%F \%T')] exit=$?" >> /var/log/panel-v2/daily_update.log
+
+# 交易日 22:15 龙队多指数穿透率官档日更（--wait-retry 应对 21:45–22:50 放数窗口）
+15 22 * * 1-5 cd /opt/panel-v2 && /opt/panel-v2/.venv/bin/python -X utf8 tools/dragon_penetration_build.py --update-today --wait-retry \
+    >> /var/log/panel-v2/dragon_penetration.log 2>&1; echo "[$(date '+\%F \%T')] exit=$?" >> /var/log/panel-v2/dragon_penetration.log
 ```
 
 三个坑写在 `crontab.example` 里了：cron 的 PATH 极简（一律绝对路径）、cron 用系统时区（不是 `Asia/Shanghai` 就先改时区）、crontab 里 `%` 要转义。

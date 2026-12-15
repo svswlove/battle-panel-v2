@@ -399,12 +399,12 @@ func TestSkillPromptEndpointAndSetupHTML(t *testing.T) {
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("/setup status=%d", rec4.Code)
 	}
-	for _, bad := range []string{`class="panel"`, `var(--dim)`, `0 / 11`, `11 步`} {
+	for _, bad := range []string{`class="panel"`, `var(--dim)`, `0 / 11`, `11 步`, `闲时自动休眠省内存（推荐默认开启）`} {
 		if strings.Contains(html, bad) {
 			t.Fatalf("/setup HTML still contains legacy/broken token %q", bad)
 		}
 	}
-	for _, want := range []string{"0 / 19", "/api/launcher/skill-prompt", "copyMigrateDataPrompt", "prefIdleSleep", "prefAutoDaily"} {
+	for _, want := range []string{"0 / 19", "/api/launcher/skill-prompt", "copyMigrateDataPrompt", "prefIdleSleep", "prefAutoDaily", "闲时自动休眠省内存（默认关闭）"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("/setup HTML missing expected token %q", want)
 		}
@@ -663,5 +663,87 @@ func TestProductionWorkspaceGuardsDailyUpdateAndProxyWhileUpdating(t *testing.T)
 	gw.srv.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("expected proxy to forward during StateUpdating, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDragonScheduleConfigDefaultsAndGuards(t *testing.T) {
+	tmp := t.TempDir()
+	// 1. 兼容旧 launcher.json 缺 dragon_update_time 字段自动补默认 "22:15"
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON := `{"mode":"REAL","auto_daily_update":true,"daily_update_time":"16:15"}`
+	if err := os.WriteFile(filepath.Join(stateDir, "launcher.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadLauncherConfig(tmp)
+	if err != nil {
+		t.Fatalf("LoadLauncherConfig failed: %v", err)
+	}
+	if loaded.DragonUpdateTime != "22:15" {
+		t.Fatalf("expected legacy config DragonUpdateTime=22:15, got %q", loaded.DragonUpdateTime)
+	}
+
+	// 2. 生产主工作区必须被 tickDragonSchedule 守门跳过（不与本机 T48 撞车）
+	prodWs := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(prodWs, "engine"), 0o755)
+	_ = os.MkdirAll(filepath.Join(prodWs, "data"), 0o755)
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.WorkspaceDir = prodWs
+	cfg.DataDir = filepath.Join(prodWs, "data")
+	cfg.DragonUpdateTime = "00:00"
+	rt := NewAppRuntime(tmp, 8820, "tok-dragon", cfg, nil)
+	rt.tickDragonSchedule()
+	if rt.lastDragonAttemptNano.Load() != 0 {
+		t.Fatal("tickDragonSchedule must skip production workspace")
+	}
+
+	// 3. DEMO 模式必须被跳过
+	demoCfg := DefaultLauncherConfig()
+	demoCfg.Mode = "DEMO"
+	demoCfg.DragonUpdateTime = "00:00"
+	rtDemo := NewAppRuntime(tmp, 8821, "tok-dragon-demo", demoCfg, nil)
+	rtDemo.tickDragonSchedule()
+	if rtDemo.lastDragonAttemptNano.Load() != 0 {
+		t.Fatal("tickDragonSchedule must skip DEMO mode")
+	}
+}
+
+func TestDefaultIdleSleepDisabled(t *testing.T) {
+	// 1. 默认配置必须关闭闲时休眠
+	defCfg := DefaultLauncherConfig()
+	if defCfg.IdleSleepEnabled {
+		t.Fatal("DefaultLauncherConfig().IdleSleepEnabled must be false")
+	}
+
+	// 2. 旧 launcher.json 缺省 idle_sleep_enabled 时，加载结果也必须为 false
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON := `{"mode":"REAL","auto_daily_update":true,"daily_update_time":"16:15"}`
+	if err := os.WriteFile(filepath.Join(stateDir, "launcher.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadLauncherConfig(tmp)
+	if err != nil {
+		t.Fatalf("LoadLauncherConfig failed: %v", err)
+	}
+	if loaded.IdleSleepEnabled {
+		t.Fatal("legacy launcher.json omitting idle_sleep_enabled must default to false")
+	}
+
+	// 3. IdleSleepEnabled == false 时，即使处于 StateRunning 且闲置超 1 小时，tickIdleSleep 也不得休眠
+	rt := NewAppRuntime(tmp, 8822, "tok-idle", defCfg, nil)
+	rt.stateMu.Lock()
+	rt.state = StateRunning
+	rt.stateMu.Unlock()
+	rt.lastActivityNano.Store(time.Now().Add(-1 * time.Hour).UnixNano())
+	rt.tickIdleSleep()
+	if got := rt.State(); got != StateRunning {
+		t.Fatalf("tickIdleSleep should keep StateRunning when IdleSleepEnabled=false, got %s", got)
 	}
 }
