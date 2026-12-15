@@ -38,6 +38,7 @@ jobs:
       PANEL_V2_PAPER_DIR: ${{ github.workspace }}/data/panel_v2/paper
       PANEL_V2_NOTIFY_DISABLE: "1"
       PANEL_V2_PREWARM: "0"
+      PANEL_V2_NEWS_SCHEDULER: "0"
 
     steps:
       - name: Checkout repository

@@ -224,10 +224,10 @@ def test_create_app_full_20_plugins_and_41_artifacts(tmp_path: Path, monkeypatch
     # 四泳道完整有序
     assert [ln["id"] for ln in body["lanes"]] == ["entry", "runtime", "data", "plugins"]
 
-    # 20 个插件全部出现且元信息准确
+    # 21 个插件全部出现且元信息准确
     plugin_nodes = {n["name"]: n for n in body["nodes"] if n["lane"] == "plugins"}
-    assert len(plugin_nodes) == 20
-    assert body["summary"]["plugins_total"] == 20
+    assert len(plugin_nodes) == 21
+    assert body["summary"]["plugins_total"] == 21
     assert plugin_nodes["sector"]["card_key"] == "sector::sector.board"
     assert plugin_nodes["dashboard"]["card_key"] == "dashboard::dashboard.main"
     assert plugin_nodes["sim"]["card_key"] == "sim::sim.main"
@@ -245,9 +245,9 @@ def test_create_app_full_20_plugins_and_41_artifacts(tmp_path: Path, monkeypatch
     assert expected_hubs.issubset(data_nodes.keys())
     assert {"core:quotes", "core:notify", "core:prewarm"}.issubset(data_nodes.keys())
 
-    # 42 份契约产物 100% 归入 7 个 hub 的 metrics.children
+    # 44 份契约产物 100% 归入 7 个 hub 的 metrics.children
     contract_keys = set(core_paths.load_artifacts_contract().keys())
-    assert len(contract_keys) == 42
+    assert len(contract_keys) == 44
     mapped_keys: set[str] = set()
     for hid in expected_hubs:
         for ch in data_nodes[hid]["metrics"]["children"]:

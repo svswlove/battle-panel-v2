@@ -950,50 +950,52 @@ def write_full_demo_extras(
         ],
     })
 
-    # 9. 估值页 DEMO HTML（复用完整版 peg_dashboard.render_html，与正式/本地版 UI 100% 一致）
+    # 9. 估值页 DEMO 数据与 HTML（同时写 peg_latest.json 与完整版 peg_dashboard.html）
     peg_html = out / "夏天-activity" / "工具" / "peg" / "output" / "peg_dashboard.html"
     peg_html.parent.mkdir(parents=True, exist_ok=True)
+    _demo_pool = []
+    for idx_i, st in enumerate(sample_stocks[:3]):
+        _rec = recs[idx_i] if idx_i < len(recs) else {}
+        _pe_fwd = round(14.0 + idx_i * 4.5, 2)
+        _g_pct = round(26.0 - idx_i * 3.0, 1)
+        _peg_val = round(_pe_fwd / _g_pct, 2)
+        _demo_pool.append({
+            "code": st["ticker"], "name": st["name"], "industry": _rec.get("name", f"示例行业 {idx_i + 1:02d}"),
+            "eps_q": round(1.2 + idx_i * 0.3, 2), "np_yoy_pct": _g_pct, "rev_yoy_pct": round(_g_pct * 0.8, 1),
+            "roe_pct": round(14.5 + idx_i * 2.0, 1), "revenue": 120.0 + idx_i * 40.0,
+            "price": round(18.5 + idx_i * 6.2, 2), "change_pct": round(float(_rec.get("pct", 1.2)), 2),
+            "pe_ttm": round(_pe_fwd * 1.15, 2), "pb": round(2.6 + idx_i * 0.4, 2),
+            "mcap_yi": round(180.0 + idx_i * 75.0, 1), "turnover_pct": 1.8,
+            "eps_cur": 1.5, "eps_next": round(1.5 * (1.0 + _g_pct / 100.0), 2),
+            "eps_min": 1.4, "eps_max": 1.7, "cagr_fwd2y_pct": _g_pct, "pe_fwd": _pe_fwd,
+            "g_pct": _g_pct, "peg": _peg_val, "analyst_count": 12 + idx_i * 3, "data_ok": True,
+            "peg_1y": _peg_val, "peg_cagr": _peg_val, "peg_cons": _peg_val, "rank_spread": 0,
+            "peg_consistent": True, "ind_pct": round(18.0 + idx_i * 15.0, 1), "pe3y_pct": round(25.0 + idx_i * 12.0, 1),
+            "score_total": round(82.0 - idx_i * 4.0, 1), "score_grade": "A" if idx_i == 0 else "B",
+        })
+    _demo_peg_data = {
+        "generated": {"date": date, "time": "15:00:00", "weekday": "DEMO"},
+        "meta": {
+            "report_period": f"DEMO 演示数据（{date}）", "report_period_short": "DEMO",
+            "report_basis": "3秒体验合成样本；切换到真实模式并点击右上角「刷新数据」即可拉取全市场 120 只实时 PEG 雷达",
+            "sources": ["DEMO 演示样本"], "candidate_limit": len(_demo_pool),
+            "exclude_financial": True, "excluded": {"st_delisted": 0, "suspended": 0},
+            "industry_quota": 4,
+            "peg_metrics": {"n_triple": len(_demo_pool), "spearman_1y_cagr": 1.0, "consistent_n": len(_demo_pool)},
+            "quantile": {"threshold": 0.9, "n_selected": 1, "n_valid": len(_demo_pool), "quantile": 0.20},
+            "neutral": {}, "cache_mode": True, "cache_date": date, "degraded": False,
+            "health": {"DEMO 演示": "正常（示例样本）"}, "score": {"ok": True, "asof": date, "n_matched": len(_demo_pool), "n_pool": len(_demo_pool)},
+        },
+        "pool": _demo_pool, "market": {"idx": [], "width": None},
+        "news": [], "notices": [], "klines": {},
+        "revision": {"ok": False, "reason": "DEMO 演示模式无历史快照库"},
+    }
+    _jwrite(peg_html.parent / "peg_latest.json", _demo_peg_data)
     _peg_written = False
     try:
         if str(REPO) not in sys.path:
             sys.path.insert(0, str(REPO))
         from tools.peg import peg_dashboard as _peg_mod  # noqa: PLC0415
-
-        _demo_pool = []
-        for idx_i, st in enumerate(sample_stocks[:3]):
-            _pe_fwd = round(14.0 + idx_i * 4.5, 2)
-            _g_pct = round(26.0 - idx_i * 3.0, 1)
-            _peg_val = round(_pe_fwd / _g_pct, 2)
-            _demo_pool.append({
-                "code": st["code"], "name": st["name"], "industry": st["board_name"],
-                "eps_q": round(1.2 + idx_i * 0.3, 2), "np_yoy_pct": _g_pct, "rev_yoy_pct": round(_g_pct * 0.8, 1),
-                "roe_pct": round(14.5 + idx_i * 2.0, 1), "revenue": 120.0 + idx_i * 40.0,
-                "price": st["close"], "change_pct": round(st["pct"], 2), "pe_ttm": round(_pe_fwd * 1.15, 2),
-                "pb": round(2.6 + idx_i * 0.4, 2), "mcap_yi": round(180.0 + idx_i * 75.0, 1),
-                "turnover_pct": 1.8, "eps_cur": 1.5, "eps_next": round(1.5 * (1.0 + _g_pct / 100.0), 2),
-                "eps_min": 1.4, "eps_max": 1.7, "cagr_fwd2y_pct": _g_pct, "pe_fwd": _pe_fwd,
-                "g_pct": _g_pct, "peg": _peg_val, "analyst_count": 12 + idx_i * 3, "data_ok": True,
-                "peg_1y": _peg_val, "peg_cagr": _peg_val, "peg_cons": _peg_val, "rank_spread": 0,
-                "peg_consistent": True, "ind_pct": round(18.0 + idx_i * 15.0, 1), "pe3y_pct": round(25.0 + idx_i * 12.0, 1),
-                "score_total": round(82.0 - idx_i * 4.0, 1), "score_grade": "A" if idx_i == 0 else "B",
-            })
-        _demo_peg_data = {
-            "generated": {"date": date, "time": "15:00:00", "weekday": "DEMO"},
-            "meta": {
-                "report_period": f"DEMO 演示数据（{date}）", "report_period_short": "DEMO",
-                "report_basis": "3秒体验合成样本；切换到真实模式并点击右上角「刷新数据」即可拉取全市场 120 只实时 PEG 雷达",
-                "sources": ["DEMO 演示样本"], "candidate_limit": len(_demo_pool),
-                "exclude_financial": True, "excluded": {"st_delisted": 0, "suspended": 0},
-                "industry_quota": 4,
-                "peg_metrics": {"n_triple": len(_demo_pool), "spearman_1y_cagr": 1.0, "consistent_n": len(_demo_pool)},
-                "quantile": {"threshold": 0.9, "n_selected": 1, "n_valid": len(_demo_pool), "quantile": 0.20},
-                "neutral": {}, "cache_mode": True, "cache_date": date, "degraded": False,
-                "health": {"DEMO 演示": "正常（示例样本）"}, "score": {"ok": True, "asof": date, "n_matched": len(_demo_pool), "n_pool": len(_demo_pool)},
-            },
-            "pool": _demo_pool, "market": {"idx": [], "width": None},
-            "news": [], "notices": [], "klines": {},
-            "revision": {"ok": False, "reason": "DEMO 演示模式无历史快照库"},
-        }
         peg_html.write_text(_peg_mod.render_html(_demo_peg_data), encoding="utf-8")
         _peg_written = True
     except Exception:  # noqa: BLE001
