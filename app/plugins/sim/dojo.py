@@ -80,7 +80,8 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "情绪博弈",
         "difficulty": "中级",
         "summary": "情绪冰点或连续退潮后捕捉资金回流反核买点，练先手与止损边界。",
-        "default_days": 120,
+        "default_days": 0,
+        "unlimited": True,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -90,7 +91,8 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "龙头承接",
         "difficulty": "进阶",
         "summary": "强势主线板块加速后的首次大分歧窗口，检验弱转强识别与仓位节奏。",
-        "default_days": 120,
+        "default_days": 0,
+        "unlimited": True,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -100,7 +102,8 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "防卖飞",
         "difficulty": "进阶",
         "summary": "趋势主升段震荡洗盘训练，克服盈利焦虑、用 MA5/结构止盈提升 MFE 捕获率。",
-        "default_days": 120,
+        "default_days": 0,
+        "unlimited": True,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -110,7 +113,8 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "空仓大师",
         "difficulty": "地狱",
         "summary": "高位加速后遇退潮拐点；学会 PASS 空仓观望或果断止损，本场空仓避险可拿 S/A 高分！",
-        "default_days": 120,
+        "default_days": 0,
+        "unlimited": True,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -120,7 +124,8 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "精准纠偏",
         "difficulty": "定制",
         "summary": "从个人错题本抽取真实亏损股并彻底双盲脱敏，和当年的自己正面复考对决！",
-        "default_days": 120,
+        "default_days": 0,
+        "unlimited": True,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -130,7 +135,8 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "badge": "全周期实战",
         "difficulty": "通用",
         "summary": "从历史行情库或在线 eltdx 随机抽取活跃标的与交易窗口，纯盘面与环境盲考。",
-        "default_days": 120,
+        "default_days": 0,
+        "unlimited": True,
         "multi_stock": False,
         "supports_intraday": True,
     },
@@ -141,6 +147,7 @@ DOJO_SCENARIOS: tuple[dict[str, Any], ...] = (
         "difficulty": "旗舰",
         "summary": "强势板块启动日同屏盲选 4~6 只匿名候选股分配仓位，一键快进 5 日验真龙头与跟风分化！",
         "default_days": 5,
+        "unlimited": False,
         "multi_stock": True,
         "supports_intraday": False,
     },
@@ -152,6 +159,7 @@ _DEFAULT_DAILY_DAYS = 120
 _DEFAULT_INTRADAY_DAYS = 20
 _POST_REVEAL_BARS = 15
 _SYNTH_BASE_DATE = _dt.date(2020, 1, 1)
+_SYNTH_BASE_IDX = 1000
 _VALID_MODES: frozenset[str] = frozenset({"free", "blind", "intraday", "kline"})
 _INTRADAY_RECENT_DAYS = 85
 
@@ -219,16 +227,62 @@ def _avail_5m_codes(md: SimMarketData) -> set[str]:
     return out
 
 
+def _annotate_exec_pnl(execs: list[dict[str, Any]]) -> list[tuple[float | None, float | None]]:
+    """为成交列表补齐单笔已实现盈亏（优先复用落盘字段，旧记录按轻量 FIFO 实时补算）。"""
+    queues: dict[str, list[list[float]]] = {}
+    out: list[tuple[float | None, float | None]] = []
+    for ex in execs:
+        side = str(ex.get("side") or "").upper()
+        code = str(ex.get("ts_code") or "")
+        qty = int(ex.get("qty") or 0)
+        amt = float(ex.get("amount") or 0.0)
+        fee = float(ex.get("fee") or 0.0)
+        q = queues.setdefault(code, [])
+        if side == "BUY":
+            if qty > 0:
+                unit_c = (amt + fee) / qty if amt > 0 else float(ex.get("price") or 0.0)
+                q.append([float(qty), unit_c])
+            out.append((None, None))
+            continue
+        rem = float(max(0, qty))
+        cost_closed = 0.0
+        while rem > 0 and q:
+            head = q[0]
+            take = min(head[0], rem)
+            cost_closed += take * head[1]
+            head[0] -= take
+            rem -= take
+            if head[0] <= 1e-6:
+                q.pop(0)
+        saved_pnl = ex.get("realized_pnl")
+        saved_pct = ex.get("realized_pnl_pct")
+        if saved_pnl is not None:
+            rpnl = round(float(saved_pnl), 2)
+            if saved_pct is not None:
+                rpct = round(float(saved_pct), 2)
+            else:
+                cb = float(ex.get("cost_basis") or cost_closed or 0.0)
+                rpct = round((rpnl / cb) * 100.0, 2) if cb > 0 else 0.0
+            out.append((rpnl, rpct))
+        elif cost_closed > 0:
+            rpnl = round((amt - fee) - cost_closed, 2)
+            rpct = round((rpnl / cost_closed) * 100.0, 2)
+            out.append((rpnl, rpct))
+        else:
+            out.append((None, None))
+    return out
+
+
 def _get_stock_kline_window(
     md: SimMarketData,
     ts_code: str,
     start_date: str,
     *,
     warmup: int = _WARMUP_BARS,
-    forward: int = _DEFAULT_DAILY_DAYS + _POST_REVEAL_BARS,
+    forward: int | None = _DEFAULT_DAILY_DAYS + _POST_REVEAL_BARS,
     session_id: str = "dojo_sample",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """返回 (<= start_date 历史日线, > start_date 未来日线)，本地 DB 优先 + eltdx 在线全覆盖。"""
+    """返回 (<= start_date 历史日线, > start_date 未来日线)，本地 DB 优先 + eltdx 在线全覆盖；forward=None 拉取全量后续历史。"""
     code = normalize_ts_code(ts_code)
     s8 = norm_date8(start_date)
     hist = md.get_daily_bars(code, s8, limit=warmup, adjust="raw", strict_before=False, session_id=session_id)
@@ -237,11 +291,18 @@ def _get_stock_kline_window(
     if conn is not None:
         try:
             with contextlib.closing(conn):
-                rows = conn.execute(
-                    "SELECT trade_date, open, high, low, close, vol, amount FROM kline "
-                    "WHERE ts_code = ? AND trade_date > ? ORDER BY trade_date ASC LIMIT ?",
-                    (code, s8, max(1, int(forward))),
-                ).fetchall()
+                if forward is None:
+                    rows = conn.execute(
+                        "SELECT trade_date, open, high, low, close, vol, amount FROM kline "
+                        "WHERE ts_code = ? AND trade_date > ? ORDER BY trade_date ASC",
+                        (code, s8),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT trade_date, open, high, low, close, vol, amount FROM kline "
+                        "WHERE ts_code = ? AND trade_date > ? ORDER BY trade_date ASC LIMIT ?",
+                        (code, s8, max(1, int(forward))),
+                    ).fetchall()
                 for td, o, h, l, c, vol, amt in rows:
                     if None in (o, h, l, c):
                         continue
@@ -259,7 +320,7 @@ def _get_stock_kline_window(
     # 纯在线 eltdx 补齐（零本地库或指定任意标的/起始日均可开箱即用）
     if (not hist or not fut) and md.mem_cache.has_hist_call():
         gap = md.mem_cache.trading_days_gap(s8)
-        need_count = min(2000, max(540, gap + warmup + forward + 20))
+        need_count = 2000 if forward is None else min(2000, max(540, gap + warmup + int(forward) + 20))
         all_online = md.mem_cache.get_daily_pit(
             session_id, code, "20991231", limit=need_count, adjust="raw"
         )
@@ -267,7 +328,8 @@ def _get_stock_kline_window(
             if not hist:
                 hist = [b for b in all_online if b["trade_date"] <= s8][-warmup:]
             if not fut:
-                fut = [b for b in all_online if b["trade_date"] > s8][: max(1, int(forward))]
+                all_fut = [b for b in all_online if b["trade_date"] > s8]
+                fut = all_fut if forward is None else all_fut[: max(1, int(forward))]
     return hist, fut
 
 
@@ -568,19 +630,23 @@ def _build_explicit_stock_case(
     *,
     target_days: int = _DEFAULT_DAILY_DAYS,
     prefer_recent_days: int | None = None,
+    unlimited: bool = False,
 ) -> dict[str, Any]:
-    """根据用户自由指定的 ts_code + start_date 构建训练样本（纯在线 eltdx 零库可用，支持长达 120 日波段训练）。"""
+    """根据用户自由指定的 ts_code + start_date 构建训练样本（纯在线 eltdx 零库可用；unlimited=True 不截断后续历史）。"""
     code = normalize_ts_code(ts_code)
     if not code:
         raise ValueError(f"非法证券代码: {ts_code!r}")
     s8 = norm_date8(start_date) if start_date else ""
     if not s8:
-        # 未指定日期时从该标的可用历史日线中随机选一个有足够 warmup(>=60) + forward(<=120) 的起点（分时优先近 ~85 日）
-        all_bars = md.get_daily_bars(code, "20991231", limit=540, adjust="raw")
+        # 未指定日期时从该标的可用历史日线中随机选一个有足够 warmup(>=60) + 后续可玩空间的起点（分时优先近 ~85 日）
+        all_bars = md.get_daily_bars(code, "20991231", limit=2000 if unlimited else 540, adjust="raw")
         if not all_bars:
             raise ValueError(f"无法获取标的 {code} 的历史日线数据")
         n_bars = len(all_bars)
-        eff_fwd = target_days if n_bars >= _WARMUP_BARS + target_days else min(target_days, max(2, n_bars // 2))
+        if unlimited:
+            eff_fwd = min(60, max(10, n_bars // 3))
+        else:
+            eff_fwd = target_days if n_bars >= _WARMUP_BARS + target_days else min(target_days, max(2, n_bars // 2))
         hi_idx = max(0, n_bars - max(2, min(eff_fwd, max(1, n_bars - 1))))
         warm_need = _WARMUP_BARS if n_bars >= _WARMUP_BARS + 20 else min(30, n_bars // 3)
         lo_idx = min(hi_idx, max(0, warm_need))
@@ -592,13 +658,17 @@ def _build_explicit_stock_case(
         s8 = norm_date8(all_bars[pick_idx]["trade_date"])
 
     hist, fut = _get_stock_kline_window(
-        md, code, s8, warmup=_WARMUP_BARS, forward=target_days + _POST_REVEAL_BARS
+        md,
+        code,
+        s8,
+        warmup=_WARMUP_BARS,
+        forward=None if unlimited else (target_days + _POST_REVEAL_BARS),
     )
     if not hist:
         raise ValueError(f"标的 {code} 在 {s8} 及之前无可用历史 K 线")
     actual_start = hist[-1]["trade_date"]
     fut_dates = [b["trade_date"] for b in fut]
-    run_dates = [actual_start] + fut_dates[: max(0, target_days - 1)]
+    run_dates = ([actual_start] + fut_dates) if unlimited else ([actual_start] + fut_dates[: max(0, target_days - 1)])
     return {
         "ts_code": code,
         "name": md.get_stock_name(code) or code,
@@ -626,6 +696,7 @@ def _sample_single_stock_case(
     target_days: int = _DEFAULT_DAILY_DAYS,
     filter_flat: bool = False,
     prefer_recent_days: int | None = None,
+    unlimited: bool = False,
 ) -> dict[str, Any]:
     """为单票道场抽题：返回 {ts_code, name, sector_code, sector_name, start_date, dates, ...}。"""
     if scenario == "mistake_retest":
@@ -638,11 +709,17 @@ def _sample_single_stock_case(
         if picked and picked.get("ts_code") and picked.get("entry_date"):
             code = normalize_ts_code(str(picked["ts_code"]))
             d8 = norm_date8(picked["entry_date"])
-            hist, fut = _get_stock_kline_window(md, code, d8, warmup=_WARMUP_BARS, forward=target_days + _POST_REVEAL_BARS)
+            hist, fut = _get_stock_kline_window(
+                md,
+                code,
+                d8,
+                warmup=_WARMUP_BARS,
+                forward=None if unlimited else (target_days + _POST_REVEAL_BARS),
+            )
             if hist:
                 actual_start = hist[-1]["trade_date"]
                 fut_dates = [b["trade_date"] for b in fut]
-                run_dates = [actual_start] + fut_dates[: max(1, target_days - 1)]
+                run_dates = ([actual_start] + fut_dates) if unlimited else ([actual_start] + fut_dates[: max(1, target_days - 1)])
                 return {
                     "ts_code": code,
                     "name": str(picked.get("name") or md.get_stock_name(code) or code),
@@ -666,12 +743,13 @@ def _sample_single_stock_case(
             target_days=target_days,
             filter_flat=filter_flat,
             prefer_recent_days=prefer_recent_days,
+            unlimited=unlimited,
         )
         fallback["fallback_note"] = "错题本暂无可重考记录，已自动切换为随机双盲题"
         return fallback
 
     codes_5m = _avail_5m_codes(md)
-    min_fwd = 2 if (prefer_recent_days and prefer_recent_days > 0) else max(2, int(target_days))
+    min_fwd = 2 if (prefer_recent_days and prefer_recent_days > 0) else (30 if unlimited else max(2, int(target_days)))
     date_cands = _pick_dates_for_scenario(
         md,
         scenario,
@@ -691,13 +769,17 @@ def _sample_single_stock_case(
         for st in stocks[:8]:
             code = st["ts_code"]
             hist, fut = _get_stock_kline_window(
-                md, code, d8, warmup=_WARMUP_BARS, forward=target_days + _POST_REVEAL_BARS
+                md,
+                code,
+                d8,
+                warmup=_WARMUP_BARS,
+                forward=None if unlimited else (target_days + _POST_REVEAL_BARS),
             )
             if not hist or not fut:
                 continue
             actual_start = hist[-1]["trade_date"]
             fut_dates = [b["trade_date"] for b in fut]
-            run_dates = [actual_start] + fut_dates[: max(1, target_days - 1)]
+            run_dates = ([actual_start] + fut_dates) if unlimited else ([actual_start] + fut_dates[: max(1, target_days - 1)])
             sec_c = sec_code or st.get("sector_code") or ""
             sec_n = sec_name or _sector_name_lookup(md, sec_c, actual_start)
             case = {
@@ -1193,11 +1275,12 @@ def start_session(
         eff_view = "intraday"
     is_intraday_mode = (eff_mode == "intraday") or (eff_view == "intraday")
     t_plus_zero = bool(is_intraday_mode)
-    default_days = _DEFAULT_INTRADAY_DAYS if (is_intraday_mode and sc != "mainline_seat") else int(spec["default_days"])
-    days_n = int(target_days or default_days)
+    is_unlimited = (not is_intraday_mode) and (sc != "mainline_seat") and (target_days is None)
+    default_days = _DEFAULT_INTRADAY_DAYS if (is_intraday_mode and sc != "mainline_seat") else (int(spec["default_days"]) or _DEFAULT_DAILY_DAYS)
+    days_n = 0 if is_unlimited else max(1 if is_intraday_mode else 5, int(target_days or default_days))
 
     if sc == "mainline_seat" and not ts_code:
-        pack = _sample_mainline_seat_case(md, rng, forward_days=max(2, min(10, days_n)))
+        pack = _sample_mainline_seat_case(md, rng, forward_days=max(2, min(10, int(target_days or spec["default_days"] or 5))))
         dojo_meta: dict[str, Any] = {
             "scenario": sc,
             "scenario_name": spec["name"],
@@ -1240,8 +1323,9 @@ def start_session(
             str(ts_code).strip(),
             start_date,
             rng,
-            target_days=max(1 if is_intraday_mode else 5, min(120, days_n)),
+            target_days=days_n or 60,
             prefer_recent_days=prefer_recent,
+            unlimited=is_unlimited,
         )
     else:
         case = _sample_single_stock_case(
@@ -1250,9 +1334,10 @@ def start_session(
             sc,
             rng,
             mistake_id=mistake_id,
-            target_days=max(1 if is_intraday_mode else 5, min(120, days_n)),
+            target_days=days_n or 60,
             filter_flat=bool(filter_flat),
             prefer_recent_days=prefer_recent,
+            unlimited=is_unlimited,
         )
 
     alias_code = _make_alias(rng)
@@ -1267,6 +1352,7 @@ def start_session(
         "train_mode": eff_mode,
         "train_view": eff_view,
         "t_plus_zero": t_plus_zero,
+        "unlimited": bool(is_unlimited),
         "filter_flat": bool(filter_flat),
         "multi_stock": False,
         "blind": eff_blind,
@@ -1539,6 +1625,7 @@ def build_dojo_view(
             "qty": qty,
             "available_qty": avail,
             "t1_locked_qty": max(0, qty - avail),
+            "frozen_qty": int(pos_raw.get("frozen_qty") or 0),
             "avg_cost": _scale_px(avg_cost, scale, blind_active),
             "last_price": _scale_px(last_raw, scale, blind_active),
             "stop_loss_1r": _scale_px(pos_raw.get("stop_loss_1r"), scale, blind_active),
@@ -1547,13 +1634,17 @@ def build_dojo_view(
             "pnl_pct": pnl_pct,
         }
 
+    exec_pnls = _annotate_exec_pnl(execs)
     markers: list[dict[str, Any]] = []
     execs_view: list[dict[str, Any]] = []
-    for ex in execs:
+    for idx_ex, ex in enumerate(execs):
         d8 = str(ex.get("trade_date") or "")
         didx = date_to_day_idx.get(d8, len(disp_bars))
         t_axis = _synth_day_str(max(0, didx - 1)) if blind_active else date8_to_iso(d8)
         px_disp = _scale_px(ex.get("price"), scale, blind_active)
+        rpnl, rpnl_pct = exec_pnls[idx_ex]
+        sim_t = str(ex.get("sim_time") or "")
+        time_lbl = sim_t[:5] if (t_plus_zero and len(sim_t) >= 5) else f"Day {didx}"
         markers.append({
             "time": t_axis,
             "day_index": didx,
@@ -1570,6 +1661,10 @@ def build_dojo_view(
             "price": px_disp,
             "amount": ex.get("amount"),
             "fee": ex.get("fee"),
+            "realized_pnl": rpnl,
+            "realized_pnl_pct": rpnl_pct,
+            "sim_time": sim_t,
+            "time_label": time_lbl,
             "day_label": f"Day {didx}",
             "logic_tag": ex.get("logic_tag") or ex.get("tag") or "",
             "discipline_flags": ex.get("discipline_flags") or [],
@@ -1603,6 +1698,7 @@ def build_dojo_view(
         "train_mode": norm_tm,
         "train_view": norm_tv,
         "t_plus_zero": t_plus_zero,
+        "unlimited": bool(dojo.get("unlimited", False)),
         "scenario": dojo.get("scenario"),
         "scenario_name": dojo.get("scenario_name"),
         "multi_stock": False,
@@ -1640,6 +1736,8 @@ def build_dojo_view(
         "account": {
             "initial_cash": round(init_cash, 2),
             "cash": eq["cash"],
+            "frozen_cash": round(float(state.get("frozen_cash") or 0.0), 2),
+            "available_cash": round(max(0.0, float(eq["cash"]) - float(state.get("frozen_cash") or 0.0)), 2),
             "market_value": eq["market_value"],
             "equity": eq["equity"],
             "return_pct": ret_pct,
@@ -1814,11 +1912,36 @@ def build_dojo_kline(
             y_all = y_all[-lim:]
             w_all = w_all[-lim:]
 
+        # 双盲态稳定时间轴锚点：每根历史 K 线的合成日期恒定，推进新一天仅在右端追加，彻底杜绝全屏错位红绿跳闪
+        cur_day_idx = int(dojo.get("day_index") or 0)
+        n_wb = len(work_bars)
+        start_monday: _dt.date | None = None
+        if blind_active and p == "w":
+            sd8 = norm_date8(str(dojo.get("start_date") or ""))
+            if len(sd8) == 8:
+                try:
+                    sd_dt = _dt.date(int(sd8[:4]), int(sd8[4:6]), int(sd8[6:8]))
+                    start_monday = sd_dt - _dt.timedelta(days=sd_dt.weekday())
+                except ValueError:
+                    start_monday = None
+
         date_to_t: dict[str, str] = {}
         out_bars: list[dict[str, Any]] = []
         for i, b in enumerate(work_bars):
             d8 = str(b.get("trade_date") or "")
-            t_str = _synth_day8(i) if blind_active else d8
+            if blind_active:
+                if p == "w" and start_monday is not None and len(d8) == 8:
+                    try:
+                        bd_dt = _dt.date(int(d8[:4]), int(d8[4:6]), int(d8[6:8]))
+                        b_mon = bd_dt - _dt.timedelta(days=bd_dt.weekday())
+                        abs_idx = max(0, _SYNTH_BASE_IDX + ((b_mon - start_monday).days // 7))
+                    except ValueError:
+                        abs_idx = max(0, _SYNTH_BASE_IDX - (n_wb - 1 - i))
+                else:
+                    abs_idx = max(0, _SYNTH_BASE_IDX + cur_day_idx - (n_wb - 1 - i))
+                t_str = _synth_day8(abs_idx)
+            else:
+                t_str = d8
             date_to_t[d8] = t_str
             o1 = _scale_px(b["open"], scale, blind_active) or 0.0
             h1 = _scale_px(b["high"], scale, blind_active) or 0.0

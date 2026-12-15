@@ -2,6 +2,7 @@
 """app/plugins/sim/tests/test_api.py · /api/p/sim/* 全端点 API、paper.service 双态路由与合规守门测试。"""
 from __future__ import annotations
 
+import datetime as _dt
 import json
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,13 @@ from app.core import sim_clock
 from app.core.arch_guard import scan_plugin_source
 from app.core.contract import SimContext, get_hook, register_hook
 from app.plugins.sim import backend as sim_backend
+from app.plugins.sim import matching as sim_matching
 from app.plugins.sim import paper_bridge
 from app.plugins.sim.tests.test_dojo import _build_dojo_env
 from app.plugins.sim.tests.test_replay import _build_replay_fixture
+
+_TZ_SH = _dt.timezone(_dt.timedelta(hours=8))
+_TRADING_DT = _dt.datetime(2026, 12, 15, 10, 30, 0, tzinfo=_TZ_SH)
 
 
 class _StubQuotes:
@@ -44,6 +49,7 @@ def _make_api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[T
 
 
 def test_all_live_universe_and_discipline_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sim_matching, "now_beijing", lambda: _TRADING_DT)
     client, ctx = _make_api_client(tmp_path, monkeypatch)
 
     # 1. GET /bootstrap & /universes & POST /universes
@@ -144,6 +150,23 @@ def test_all_live_universe_and_discipline_api_endpoints(tmp_path: Path, monkeypa
     ov = client.get("/api/p/sim/analytics/overview")
     assert ov.status_code == 200 and "postmortem_markdown" in ov.json()
 
+    # 7. 删除（逻辑归档）实验舱：支持 POST /delete 与 DELETE 两种调用，删除后从默认列表消失，不存在返回 404
+    c_del1 = client.post("/api/p/sim/universes", json={"name": "临时实验舱A", "mode": "live_paper", "initial_cash": 100000})
+    assert c_del1.status_code == 200
+    uid_del1 = c_del1.json()["universe"]["uid"]
+    d_post = client.post(f"/api/p/sim/universe/{uid_del1}/delete")
+    assert d_post.status_code == 200 and d_post.json()["ok"] is True and d_post.json()["archived"] is True
+
+    c_del2 = client.post("/api/p/sim/universes", json={"name": "临时实验舱B", "mode": "live_paper", "initial_cash": 100000})
+    assert c_del2.status_code == 200
+    uid_del2 = c_del2.json()["universe"]["uid"]
+    d_verb = client.delete(f"/api/p/sim/universe/{uid_del2}")
+    assert d_verb.status_code == 200 and d_verb.json()["ok"] is True and d_verb.json()["archived"] is True
+
+    rem_uids = [u["uid"] for u in client.get("/api/p/sim/universes?mode=live_paper").json()["universes"]]
+    assert uid_del1 not in rem_uids and uid_del2 not in rem_uids
+    assert client.post("/api/p/sim/universe/nonexistent_uid_404/delete").status_code == 404
+
 
 def test_dojo_and_replay_api_endpoints_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 1. Dojo API（使用 45 日 6 票丰富夹具）
@@ -188,6 +211,7 @@ def test_dojo_and_replay_api_endpoints_end_to_end(tmp_path: Path, monkeypatch: p
 
 
 def test_paper_service_dual_mode_bridge_and_legacy_import(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sim_matching, "now_beijing", lambda: _TRADING_DT)
     ctx, store, md = _build_replay_fixture(tmp_path, monkeypatch)
     ctx.quotes = _StubQuotes()
 
@@ -310,6 +334,7 @@ def test_frozen_paper_routes_work_through_sim_adapter(tmp_path: Path, monkeypatc
     2) 回放态无需环境变量即自动接管至活跃 tm_campaign 战役宇宙；
     3) 显式 PANEL_V2_SIM_TAKEOVER_PAPER=1（未设 PANEL_V2_PAPER_DIR）接管实盘至 live_default。
     """
+    monkeypatch.setattr(sim_matching, "now_beijing", lambda: _TRADING_DT)
     from app.plugins.paper import backend as paper_backend
     from app.plugins.sim import replay as _rep
 

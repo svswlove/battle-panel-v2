@@ -1286,15 +1286,196 @@ class SimMarketData:
 
     # ------------------------------------------------------------ 选股页（个股 + ETF）回放动态构建
 
+    _GENERIC_CONCEPT_NAMES: frozenset[str] = frozenset({
+        "融资融券", "深股通", "沪股通", "转融券标的", "标普道琼斯A股",
+        "MSCI概念", "富时罗素概念", "同花顺漂亮100", "证金持股",
+        "央企国企改革", "国企改革",
+    })
+    _REPLAY_BADGE_META: dict[str, dict[str, str]] = {
+        "B1": {"code": "B1", "label": "B1", "cls": "y", "desc": "KDJ低位（J<20）"},
+        "多头": {"code": "BULL", "label": "多头", "cls": "r", "desc": "收盘>白线>黄线（趋势多头）"},
+        "放量": {"code": "VOL", "label": "放量", "cls": "q", "desc": "量比≥1.8且收红"},
+        "强势": {"code": "STRONG", "label": "强势", "cls": "sd-e", "desc": "单日涨幅≥5%"},
+    }
+
+    def _load_replay_board_meta(
+        self,
+        w_iso: str,
+        c6_list: list[str],
+        session_id: str,
+    ) -> dict[str, Any]:
+        """严格只读、严格因果（<= w_iso）加载候选股 L2/L3 行业、多空 regime、热门概念与 board_map。"""
+        c6_uniq = list(dict.fromkeys(str(c or "").strip() for c in c6_list if str(c or "").strip()))
+        l2_by_c6: dict[str, list[tuple[str, str]]] = {}
+        l3_by_c6: dict[str, list[tuple[str, str]]] = {}
+        con_by_c6: dict[str, list[tuple[str, str, int | None]]] = {}
+        board_map: dict[str, dict[str, list[str]]] = {}
+
+        if c6_uniq:
+            conn_t = self._open_db("ths_board.db")
+            if conn_t is not None:
+                try:
+                    with contextlib.closing(conn_t):
+                        ph = ",".join("?" for _ in c6_uniq)
+                        try:
+                            for b_code, b_name, sw_lv, st_c in conn_t.execute(
+                                f"SELECT b.code, b.name, b.sw_level, m.stock "
+                                f"FROM board b JOIN board_member m ON m.board_code = b.code "
+                                f"WHERE b.sw_level IN (2, 3) AND m.stock IN ({ph})",
+                                c6_uniq,
+                            ).fetchall():
+                                c6 = str(st_c or "").strip()
+                                bc = str(b_code or "").strip()
+                                bn = str(b_name or "").strip()
+                                if not c6 or not bn:
+                                    continue
+                                if int(sw_lv or 0) == 2:
+                                    l2_by_c6.setdefault(c6, []).append((bc, bn))
+                                elif int(sw_lv or 0) == 3:
+                                    l3_by_c6.setdefault(c6, []).append((bc, bn))
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
+                            for c_code, c_name, n_mem, st_c in conn_t.execute(
+                                f"SELECT c.code, c.name, c.n_members, m.stock "
+                                f"FROM concept c JOIN concept_member m ON m.concept_code = c.code "
+                                f"WHERE m.stock IN ({ph})",
+                                c6_uniq,
+                            ).fetchall():
+                                c6 = str(st_c or "").strip()
+                                cc = str(c_code or "").strip()
+                                cn = str(c_name or "").strip()
+                                if not c6 or not cn:
+                                    continue
+                                nm_i = int(n_mem) if n_mem is not None else None
+                                con_by_c6.setdefault(c6, []).append((cc, cn, nm_i))
+                        except Exception:  # noqa: BLE001
+                            pass
+                except Exception:  # noqa: BLE001
+                    pass
+
+        l2_regime_key = f"sel_l2_regime:{w_iso}"
+        l2_regime_map: dict[str, str] | None = self.mem_cache.get_kv(session_id, l2_regime_key)
+        con_d5_map: dict[str, float | None] = {}
+
+        conn_a = self._open_db("amv_board.db")
+        if conn_a is not None:
+            try:
+                with contextlib.closing(conn_a):
+                    if l2_regime_map is None:
+                        l2_regime_map = {}
+                        reg_lib = self._get_lib("amv_regime")
+                        compute_fn = getattr(reg_lib, "compute_regime", None) if reg_lib is not None else None
+                        if callable(compute_fn):
+                            try:
+                                dts = [
+                                    str(r[0])
+                                    for r in conn_a.execute(
+                                        "SELECT date FROM daily_total WHERE date <= ? ORDER BY date DESC LIMIT 120",
+                                        (w_iso,),
+                                    ).fetchall()
+                                    if r and r[0]
+                                ]
+                                lo_iso = dts[-1] if dts else w_iso
+                                by_code: dict[str, tuple[list[str], list[float]]] = {}
+                                for sc, dt_s, amv_v in conn_a.execute(
+                                    "SELECT code, date, amv FROM sector_daily "
+                                    "WHERE date >= ? AND date <= ? AND level = 'L2' ORDER BY date ASC",
+                                    (lo_iso, w_iso),
+                                ).fetchall():
+                                    if amv_v is None:
+                                        continue
+                                    ent = by_code.setdefault(str(sc), ([], []))
+                                    ent[0].append(str(dt_s))
+                                    ent[1].append(float(amv_v))
+                                for sc, (ds_l, vs_l) in by_code.items():
+                                    if len(vs_l) < 5:
+                                        continue
+                                    try:
+                                        st_arr = (compute_fn(ds_l, vs_l) or {}).get("state") or []
+                                        if st_arr and st_arr[-1]:
+                                            l2_regime_map[sc] = str(st_arr[-1])
+                                    except Exception:  # noqa: BLE001
+                                        continue
+                            except Exception:  # noqa: BLE001
+                                pass
+                        self.mem_cache.put_kv(session_id, l2_regime_key, l2_regime_map)
+
+                    try:
+                        for cc, _cn, d5_v in conn_a.execute(
+                            "SELECT code, name, d5 FROM sector_daily WHERE date = ? AND level = 'CONCEPT'",
+                            (w_iso,),
+                        ).fetchall():
+                            con_d5_map[str(cc)] = float(d5_v) if d5_v is not None else None
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception:  # noqa: BLE001
+                if l2_regime_map is None:
+                    l2_regime_map = {}
+
+        if l2_regime_map is None:
+            l2_regime_map = {}
+
+        primary_l2: dict[str, tuple[str, str]] = {}
+        concept_by_c6: dict[str, dict[str, Any]] = {}
+        for c6 in c6_uniq:
+            l2s = l2_by_c6.get(c6) or []
+            l3s = l3_by_c6.get(c6) or []
+            cons = con_by_c6.get(c6) or []
+            if l2s:
+                primary_l2[c6] = l2s[0]
+            if l2s or l3s or cons:
+                board_map[c6] = {
+                    "ind": [n for _, n in l2s],
+                    "ind3": [n for _, n in l3s],
+                    "con": [n for _, n, _ in cons],
+                    "ind_codes": [c for c, _ in l2s if c],
+                    "ind3_codes": [c for c, _ in l3s if c],
+                    "con_codes": [c for c, _, _ in cons if c],
+                }
+            # 过滤泛概念，按当日因果 5 日份额变动 d5 排序选出 Top1 热门概念
+            specific = [
+                (cc, cn, nm_i, con_d5_map.get(cc))
+                for cc, cn, nm_i in cons
+                if cn not in self._GENERIC_CONCEPT_NAMES and (nm_i is None or nm_i <= 600)
+            ]
+            if specific:
+                specific.sort(
+                    key=lambda x: (
+                        x[3] is not None,
+                        x[3] if x[3] is not None else -999.0,
+                        -(x[2] if x[2] is not None else 9999),
+                    ),
+                    reverse=True,
+                )
+                top_cc, top_cn, top_nm, top_d5 = specific[0]
+                more_names = [x[1] for x in specific[1:5] if x[1] != top_cn]
+                concept_by_c6[c6] = {
+                    "code": top_cc,
+                    "n": top_cn,
+                    "src": "hot",
+                    "d5": round(float(top_d5) * 100.0, 2) if top_d5 is not None else None,
+                    "m": top_nm,
+                    "more": more_names,
+                }
+
+        return {
+            "primary_l2": primary_l2,
+            "l2_regime": l2_regime_map,
+            "concept_by_c6": concept_by_c6,
+            "board_map": board_map,
+        }
+
     def _compute_stock_selection_row(
         self,
         ts_code: str,
         name: str,
-        sector: str,
+        sector: dict[str, Any] | str | None,
         bars: list[dict[str, Any]],
         *,
         mcap_yi: float | None = None,
         flow_yi: float | None = None,
+        concept: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if len(bars) < 2:
             return None
@@ -1315,15 +1496,15 @@ class SimMarketData:
         avg20 = sum(vols[-21:-1]) / len(vols[-21:-1]) if len(vols) >= 6 else (vols[-1] or 1.0)
         vol_ratio = round(vols[-1] / avg20, 2) if avg20 > 0 else 1.0
 
-        badges: list[str] = []
+        badges: list[dict[str, str]] = []
         if j_val is not None and j_val < 20.0:
-            badges.append("B1")
+            badges.append(dict(self._REPLAY_BADGE_META["B1"]))
         if w_last is not None and y_last is not None and c_last > w_last and w_last > y_last:
-            badges.append("多头")
+            badges.append(dict(self._REPLAY_BADGE_META["多头"]))
         if vol_ratio >= 1.8 and pct > 0:
-            badges.append("放量")
+            badges.append(dict(self._REPLAY_BADGE_META["放量"]))
         if pct >= 5.0:
-            badges.append("强势")
+            badges.append(dict(self._REPLAY_BADGE_META["强势"]))
 
         tail_n = min(30, len(closes))
         spark = {
@@ -1345,12 +1526,22 @@ class SimMarketData:
             else:
                 mcap_yi = 150.0
         c6 = _code6(ts_code)
+        sector_obj: dict[str, Any] | None = None
+        if isinstance(sector, dict) and str(sector.get("name") or "").strip():
+            sector_obj = {
+                "code": str(sector.get("code") or ""),
+                "name": str(sector.get("name") or "").strip(),
+                "regime": str(sector.get("regime") or ""),
+            }
+        elif isinstance(sector, str) and sector.strip():
+            sector_obj = {"code": "", "name": sector.strip(), "regime": ""}
         return {
             "code": ts_code,
             "code6": c6,
             "name": name or self.get_stock_name(ts_code) or ts_code,
             "badges": badges,
-            "sector": sector,
+            "sector": sector_obj,
+            "concept": concept if isinstance(concept, dict) and concept.get("n") else None,
             "pct": pct,
             "pct_5m": None,
             "vol_ratio": vol_ratio,
@@ -1393,7 +1584,7 @@ class SimMarketData:
                 base_doc = arch
             else:
                 rows_all: list[dict[str, Any]] = []
-                cand_list: list[tuple[str, str, str, float | None]] = []
+                cand_list: list[tuple[str, str, str, str, float | None]] = []
                 seen: set[str] = set()
                 float_shares_map: dict[str, float] = {}
                 amv_yi_map: dict[str, float] = {}
@@ -1428,8 +1619,9 @@ class SimMarketData:
                                 if not ts or ts in seen or is_index_code(ts):
                                     continue
                                 seen.add(ts)
+                                secc_s = str(secc or "").strip()
                                 flow_yi = round(float(amt or 0.0) / 1e8, 2) if amt else None
-                                cand_list.append((ts, str(sn or ""), sec_names.get(str(secc or ""), ""), flow_yi))
+                                cand_list.append((ts, str(sn or ""), secc_s, sec_names.get(secc_s, ""), flow_yi))
 
                             # 批量读取当日 stock_state(sh=流通股本) 与 stock_amv(amv=活跃市值)
                             c6_probe = [_code6(c[0]) for c in cand_list]
@@ -1466,7 +1658,7 @@ class SimMarketData:
                     ts = glb_to_ts(wc)
                     if ts and ts not in seen and not is_index_code(ts):
                         seen.add(ts)
-                        cand_list.append((ts, self.get_stock_name(ts), "自选关注", None))
+                        cand_list.append((ts, self.get_stock_name(ts), "", "自选关注", None))
 
                 # 3. 纯开源无本地库（或候选不足 40 只）：补齐 HS300 成分 + 高流动核心股至 80 只
                 if len(cand_list) < 40:
@@ -1476,13 +1668,13 @@ class SimMarketData:
                             break
                         if ts not in seen and not is_index_code(ts):
                             seen.add(ts)
-                            cand_list.append((ts, nm, "沪深300", None))
+                            cand_list.append((ts, nm, "", "沪深300", None))
                     for ts, nm, sec in CURATED_LIQUID_STOCKS:
                         if len(cand_list) >= 80:
                             break
                         if ts not in seen:
                             seen.add(ts)
-                            cand_list.append((ts, nm, sec, None))
+                            cand_list.append((ts, nm, "", sec, None))
 
                 # 本地库批量读取日线 + PIT 流通股本（float_shares_events <= w_daily）
                 local_bars_map: dict[str, list[dict[str, Any]]] = {}
@@ -1548,7 +1740,15 @@ class SimMarketData:
                         session_id, missing_for_online, count=min(800, max(65, gap + 65))
                     )
 
-                for ts, nm, sec, flow_yi in cand_list[:80]:
+                board_meta = self._load_replay_board_meta(
+                    w_iso, [_code6(c[0]) for c in cand_list[:80]], session_id
+                )
+                primary_l2 = board_meta["primary_l2"]
+                l2_regime_map = board_meta["l2_regime"]
+                concept_by_c6 = board_meta["concept_by_c6"]
+                board_map = board_meta["board_map"]
+
+                for ts, nm, fb_sec_code, fb_sec_name, flow_yi in cand_list[:80]:
                     bars = local_bars_map.get(ts)
                     if not bars and self.mem_cache.has_hist_call():
                         bars = self.mem_cache.get_daily_pit(
@@ -1564,8 +1764,40 @@ class SimMarketData:
                         mcap_val = round(sh_val * last_c / 1e8, 1)
                     elif c6 in amv_yi_map:
                         mcap_val = amv_yi_map[c6]
+                    if c6 in primary_l2:
+                        s_code, s_name = primary_l2[c6]
+                    elif fb_sec_name:
+                        s_code, s_name = fb_sec_code, fb_sec_name
+                    else:
+                        s_code, s_name = "", ""
+                    sector_obj = (
+                        {"code": s_code, "name": s_name, "regime": l2_regime_map.get(s_code, "")}
+                        if s_name
+                        else None
+                    )
+                    if sector_obj and c6 not in board_map:
+                        board_map[c6] = {
+                            "ind": [s_name],
+                            "ind3": [],
+                            "con": [],
+                            "ind_codes": [s_code] if s_code else [],
+                            "ind3_codes": [],
+                            "con_codes": [],
+                        }
+                    con_raw = concept_by_c6.get(c6)
+                    con_obj = (
+                        {
+                            "n": con_raw["n"],
+                            "src": con_raw["src"],
+                            "d5": con_raw["d5"],
+                            "m": con_raw["m"],
+                            "more": con_raw["more"],
+                        }
+                        if con_raw
+                        else None
+                    )
                     row = self._compute_stock_selection_row(
-                        ts, nm, sec, bars, mcap_yi=mcap_val, flow_yi=flow_yi
+                        ts, nm, sector_obj, bars, mcap_yi=mcap_val, flow_yi=flow_yi, concept=con_obj
                     )
                     if row is not None:
                         rows_all.append(row)
@@ -1574,7 +1806,10 @@ class SimMarketData:
                 watch_set = {glb_to_ts(c) for c in (watch_codes or ()) if glb_to_ts(c)}
                 g_active = rows_all[:80]
                 g_b1 = [r for r in rows_all if r.get("j") is not None and float(r["j"]) < 20.0][:40]
-                g_bull = [r for r in rows_all if "多头" in (r.get("badges") or [])][:40]
+                g_bull = [
+                    r for r in rows_all
+                    if any((b.get("label") == "多头" if isinstance(b, dict) else b == "多头") for b in (r.get("badges") or []))
+                ][:40]
                 g_vol = [r for r in rows_all if float(r.get("vol_ratio") or 0.0) >= 1.5][:40]
                 g_watch = [r for r in rows_all if r["code"] in watch_set]
 
@@ -1586,6 +1821,29 @@ class SimMarketData:
                 ]
                 if g_watch:
                     groups.append({"key": "watchlist", "label": "自选池", "rows": g_watch})
+
+                ind_opts_map: dict[tuple[str, str], dict[str, str]] = {}
+                con_opts_map: dict[tuple[str, str], dict[str, str]] = {}
+                sec_names_set: set[str] = set()
+                for r in rows_all:
+                    sec_d = r.get("sector")
+                    if isinstance(sec_d, dict) and sec_d.get("name"):
+                        sn = str(sec_d["name"])
+                        sc = str(sec_d.get("code") or "")
+                        sec_names_set.add(sn)
+                        ind_opts_map[(sc, sn)] = {"code": sc, "name": sn}
+                    c6_r = str(r.get("code6") or "")
+                    cr = concept_by_c6.get(c6_r)
+                    if cr and cr.get("n"):
+                        cn = str(cr["n"])
+                        cc = str(cr.get("code") or "")
+                        con_opts_map[(cc, cn)] = {"code": cc, "name": cn}
+                sig_defs = [
+                    dict(self._REPLAY_BADGE_META["B1"]),
+                    dict(self._REPLAY_BADGE_META["多头"]),
+                    dict(self._REPLAY_BADGE_META["放量"]),
+                    dict(self._REPLAY_BADGE_META["强势"]),
+                ]
 
                 base_doc = {
                     "meta": {
@@ -1600,10 +1858,14 @@ class SimMarketData:
                     "error": None,
                     "asof": {"signal_date": w_iso, "replay_time": hms},
                     "filters": {},
-                    "filter_options": {"sectors": sorted({r["sector"] for r in rows_all if r.get("sector")})},
-                    "group_sigs": {g["key"]: ["B1", "多头", "放量"] for g in groups},
+                    "filter_options": {
+                        "sectors": sorted(sec_names_set),
+                        "industries": sorted(ind_opts_map.values(), key=lambda x: (x["name"], x["code"])),
+                        "concepts": sorted(con_opts_map.values(), key=lambda x: (x["name"], x["code"])),
+                    },
+                    "group_sigs": {g["key"]: list(sig_defs) for g in groups},
                     "group_filters": {},
-                    "board_map": {},
+                    "board_map": board_map,
                     "hot_concepts": {},
                     "stats": {"hits": len(rows_all), "groups": len(groups), "scored": len(rows_all)},
                     "warnings": [],

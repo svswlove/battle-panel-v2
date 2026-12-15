@@ -6,30 +6,56 @@
 from __future__ import annotations
 
 import copy
-import math
+import datetime as _dt
 import threading
 import uuid
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Any
+from typing import Any, Callable
 
 from app.plugins.sim.store import DEFAULT_CONFIG, now_str
+from app.shared import ashare_matching as _am
+from app.shared.ashare_matching import (
+    calc_limit_prices,
+    can_cancel_order,
+    check_price_cage,
+    is_bar_in_trading_session,
+    is_etf,
+    is_trading_session,
+    normalize_ts_code,
+    price_decimals,
+    price_limit_ratio,
+    round_price,
+    tick_size,
+)
+
+_TZ_SH = _am.TZ_SH
 
 __all__ = [
     "apply_fill_to_state",
     "audit_discipline",
+    "build_spot_bar_from_pack",
     "calc_fees",
     "calc_limit_prices",
+    "calc_pending_buy_fees",
+    "can_cancel_order",
+    "check_price_cage",
     "compute_available_qty",
     "compute_equity",
+    "ensure_live_date_rolled",
     "evaluate_cond_orders",
     "execute_order",
+    "is_bar_in_trading_session",
     "is_etf",
+    "is_trading_session",
+    "live_can_cancel_status",
+    "live_session_status",
     "match_order",
     "normalize_ts_code",
+    "now_beijing",
     "price_decimals",
     "price_limit_ratio",
     "roll_to_date",
     "round_price",
+    "sync_frozen_fields",
     "sync_position_fields",
     "tick_size",
     "universe_lock",
@@ -49,84 +75,6 @@ def universe_lock(uid: str) -> threading.RLock:
             _UNIVERSE_LOCKS[key] = lk
         return lk
 
-_ETF_PREFIXES: tuple[str, ...] = ("51", "56", "58", "159")
-_CHINEXT_STAR_PREFIXES: tuple[str, ...] = ("300", "301", "688", "689")
-_BJ_PREFIXES: tuple[str, ...] = ("8", "4", "920")
-
-
-def _split_code(ts_code: str) -> tuple[str, str]:
-    raw = str(ts_code or "").strip().upper()
-    if "." in raw:
-        body, _, sfx = raw.partition(".")
-        return body.strip(), sfx.strip()
-    return raw, ""
-
-
-def normalize_ts_code(code: str) -> str:
-    """将 6 位代码或带后缀代码规范化为 XXXXXX.SH/.SZ/.BJ。"""
-    body, sfx = _split_code(code)
-    if sfx in ("SH", "SZ", "BJ"):
-        return f"{body}.{sfx}"
-    if len(body) == 6 and body.isdigit():
-        if body.startswith(("6", "5", "9")):
-            if body.startswith("920"):
-                return f"{body}.BJ"
-            return f"{body}.SH"
-        if body.startswith(("0", "1", "2", "3")):
-            return f"{body}.SZ"
-        if body.startswith(("4", "8")):
-            return f"{body}.BJ"
-    return f"{body}.{sfx}" if sfx else body
-
-
-def is_etf(ts_code: str) -> bool:
-    """识别场内 ETF（51/56/58/159 开头 → T+0 且免印花税）。"""
-    body, _ = _split_code(ts_code)
-    return body.startswith(_ETF_PREFIXES)
-
-
-def price_decimals(ts_code: str) -> int:
-    """价格精度：ETF 3 位（厘），股票 2 位（分）。"""
-    return 3 if is_etf(ts_code) else 2
-
-
-def tick_size(ts_code: str) -> float:
-    """最小变动价位：ETF 0.001，股票 0.01。"""
-    return 0.001 if is_etf(ts_code) else 0.01
-
-
-def round_price(value: float, ts_code: str = "", *, decimals: int | None = None) -> float:
-    """A 股四舍五入（ROUND_HALF_UP，避免银行家舍入误差）。"""
-    dec = price_decimals(ts_code) if decimals is None else int(decimals)
-    q = Decimal("1") if dec <= 0 else Decimal("0." + "0" * (dec - 1) + "1")
-    return float(Decimal(str(float(value))).quantize(q, rounding=ROUND_HALF_UP))
-
-
-def price_limit_ratio(ts_code: str, name: str = "") -> float:
-    """A 股涨跌停幅度：北交所 30%，创/科 20%，ST/退市 5%，主板 10%。"""
-    body, sfx = _split_code(ts_code)
-    if sfx == "BJ" or body.startswith(_BJ_PREFIXES):
-        return 0.30
-    if body.startswith(_CHINEXT_STAR_PREFIXES) or body.startswith("588"):
-        return 0.20
-    uname = str(name or "").upper()
-    if "ST" in uname or "退" in uname:
-        return 0.05
-    return 0.10
-
-
-def calc_limit_prices(prev_close: float, ts_code: str, name: str = "") -> tuple[float, float]:
-    """按昨收与板块规则精确计算 (涨停价, 跌停价)。"""
-    pc = float(prev_close)
-    if pc <= 0:
-        raise ValueError("prev_close 必须大于 0")
-    ratio = price_limit_ratio(ts_code, name)
-    dec = price_decimals(ts_code)
-    up = round_price(pc * (1.0 + ratio), ts_code, decimals=dec)
-    dn = round_price(pc * (1.0 - ratio), ts_code, decimals=dec)
-    return up, max(tick_size(ts_code), dn)
-
-
 def _cfg(config: dict[str, Any] | None = None, state: dict[str, Any] | None = None) -> dict[str, Any]:
     out = dict(DEFAULT_CONFIG)
     if isinstance(state, dict) and isinstance(state.get("config"), dict):
@@ -142,28 +90,216 @@ def calc_fees(
     ts_code: str,
     config: dict[str, Any] | None = None,
 ) -> dict[str, float]:
-    """精确核算佣金、过户费与印花税（ETF 印花税恒为 0）。"""
+    """精确核算佣金、过户费与印花税（委托统一内核 ashare_matching.calc_fees，ETF 印花税恒为 0）。"""
     cfg = _cfg(config)
-    amt = max(0.0, float(amount))
-    side_u = str(side or "").upper()
-    comm_rate = float(cfg.get("commission_rate", 0.0001))
-    min_comm = float(cfg.get("min_commission", 0.0))
-    transfer_rate = float(cfg.get("transfer_fee_rate", 0.00001))
-    stamp_rate = float(cfg.get("stamp_duty_rate", 0.0005))
+    return _am.calc_fees(
+        side,
+        amount,
+        ts_code,
+        commission_rate=float(cfg.get("commission_rate", 0.0001)),
+        min_commission=float(cfg.get("min_commission", 0.0)),
+        transfer_fee_rate=float(cfg.get("transfer_fee_rate", 0.00001)),
+        stamp_duty_rate=float(cfg.get("stamp_duty_rate", 0.0005)),
+    )
 
-    commission = round(max(min_comm, amt * comm_rate), 2) if amt > 0 else 0.0
-    transfer_fee = round(amt * transfer_rate, 2) if amt > 0 else 0.0
-    if side_u == "SELL" and not is_etf(ts_code):
-        stamp_duty = round(amt * stamp_rate, 2) if amt > 0 else 0.0
-    else:
-        stamp_duty = 0.0
-    total = round(commission + transfer_fee + stamp_duty, 2)
-    return {
-        "commission": commission,
-        "stamp_duty": stamp_duty,
-        "transfer_fee": transfer_fee,
-        "total": total,
+
+def now_beijing() -> _dt.datetime:
+    """返回当前北京时间（Asia/Shanghai, UTC+8）；单测可 monkeypatch 本函数控制时钟。"""
+    return _am.now_beijing()
+
+
+def _make_trading_day_checker(ctx: Any = None) -> Callable[[_dt.date], bool]:
+    def _check_day(d: _dt.date) -> bool:
+        if d.weekday() >= 5:
+            return False
+        tc = getattr(ctx, "trade_clock", None) if ctx is not None else None
+        if tc is not None and callable(getattr(tc, "is_trading_day", None)):
+            try:
+                return bool(tc.is_trading_day(d))
+            except Exception:  # noqa: BLE001
+                pass
+        quotes = getattr(ctx, "quotes", None) if ctx is not None else None
+        call_fn = getattr(quotes, "call", None) if quotes is not None else None
+        if callable(call_fn):
+            try:
+                res = call_fn("workdays.is_workday", d)
+                if res is not None:
+                    return bool(res)
+            except Exception:  # noqa: BLE001
+                pass
+        return d.weekday() < 5
+
+    return _check_day
+
+
+def live_session_status(
+    ctx: Any = None,
+    *,
+    now: _dt.datetime | None = None,
+) -> tuple[bool, str]:
+    """实盘态北京时间与交易日历硬门禁判定（先判周末与时段，再问 trade_clock / workdays）。"""
+    cur = now if isinstance(now, _dt.datetime) else now_beijing()
+    hms = cur.strftime("%H:%M:%S")
+    d8 = cur.strftime("%Y%m%d")
+    return is_trading_session(hms, d8, trading_day_checker=_make_trading_day_checker(ctx))
+
+
+def live_can_cancel_status(
+    ctx: Any = None,
+    *,
+    now: _dt.datetime | None = None,
+    ts_code: str = "",
+) -> tuple[bool, str]:
+    """实盘态撤单锁判定（09:20–09:25 与 14:57–15:00 不可撤）。"""
+    cur = now if isinstance(now, _dt.datetime) else now_beijing()
+    hms = cur.strftime("%H:%M:%S")
+    d8 = cur.strftime("%Y%m%d")
+    return can_cancel_order(
+        hms,
+        d8,
+        ts_code=ts_code,
+        trading_day_checker=_make_trading_day_checker(ctx),
+    )
+
+
+def calc_pending_buy_fees(
+    state: dict[str, Any] | None,
+    *,
+    exclude_order_id: str | None = None,
+    config: dict[str, Any] | None = None,
+) -> float:
+    """汇总当前所有未成交买单的预估费用（用于严格防穿仓，确保现金恒非负）。"""
+    if not isinstance(state, dict):
+        return 0.0
+    cfg = _cfg(config, state)
+    ex_id = str(exclude_order_id or "").strip()
+    total = 0.0
+    for po in (state.get("pending_orders") or []):
+        if not isinstance(po, dict):
+            continue
+        if str(po.get("side") or "").upper() != "BUY":
+            continue
+        if ex_id and str(po.get("order_id") or "").strip() == ex_id:
+            continue
+        rem = max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
+        px = float(po.get("price") or po.get("limit_price") or 0.0)
+        if rem > 0 and px > 0:
+            code = normalize_ts_code(str(po.get("ts_code") or ""))
+            total += calc_fees("BUY", rem * px, code, cfg)["total"]
+    return round(total, 2)
+
+
+def sync_frozen_fields(state: dict[str, Any]) -> None:
+    """根据 pending_orders 原子重算 frozen_cash / frozen_fee 与各持仓 frozen_qty / available_qty。"""
+    pend = [po for po in (state.get("pending_orders") or []) if isinstance(po, dict)]
+    state["frozen_cash"] = round(
+        sum(
+            float(po.get("price") or po.get("limit_price") or 0.0)
+            * max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
+            for po in pend
+            if str(po.get("side") or "").upper() == "BUY"
+        ),
+        2,
+    )
+    state["frozen_fee"] = calc_pending_buy_fees(state)
+    d8 = str(state.get("trade_date") or "")
+    for code, pos in (state.get("positions") or {}).items():
+        if not isinstance(pos, dict):
+            continue
+        norm_c = normalize_ts_code(str(code))
+        pos["frozen_qty"] = sum(
+            max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
+            for po in pend
+            if str(po.get("side") or "").upper() == "SELL"
+            and normalize_ts_code(str(po.get("ts_code") or "")) == norm_c
+        )
+        if d8:
+            pos["available_qty"] = compute_available_qty(pos, d8, norm_c, state=state)
+
+
+def build_spot_bar_from_pack(
+    pack: dict[str, Any],
+    hms: str,
+    *,
+    prev_close: float | None = None,
+    ts_code: str = "",
+    name: str = "",
+) -> dict[str, Any] | None:
+    """为回放态「当前时刻即时下单」构造严格锚定现价的瞬时 Bar（严禁使用历史累计 today_bar 或当前分钟早先高低点倒流撮合）。"""
+    if not isinstance(pack, dict):
+        return None
+    intra_bars = pack.get("intraday_bars") or []
+    today_bar = pack.get("today_bar") or (pack["bars"][-1] if pack.get("bars") else None)
+    code = normalize_ts_code(str(ts_code or pack.get("ts_code") or pack.get("code") or ""))
+    nm = str(name or pack.get("name") or "")
+
+    ref_bar: dict[str, Any] | None = None
+    if intra_bars and isinstance(intra_bars[-1], dict):
+        ref_bar = intra_bars[-1]
+    elif isinstance(today_bar, dict):
+        ref_bar = today_bar
+
+    spot_px = float(pack.get("last_price") or 0.0)
+    if spot_px <= 0 and isinstance(ref_bar, dict):
+        spot_px = float(ref_bar.get("raw_close") or ref_bar.get("close") or 0.0)
+    if spot_px <= 0:
+        return None
+
+    pc = prev_close if (prev_close is not None and float(prev_close) > 0) else pack.get("prev_close")
+    limit_up: float | None = None
+    limit_down: float | None = None
+    if pc is not None and float(pc) > 0:
+        limit_up, limit_down = calc_limit_prices(float(pc), code, nm)
+    eps = tick_size(code) * 0.5
+
+    sealed_up = False
+    sealed_down = False
+    if isinstance(ref_bar, dict):
+        ro = float(ref_bar.get("raw_open") if ref_bar.get("raw_open") is not None else ref_bar.get("open", spot_px))
+        rh = float(ref_bar.get("raw_high") if ref_bar.get("raw_high") is not None else ref_bar.get("high", spot_px))
+        rl = float(ref_bar.get("raw_low") if ref_bar.get("raw_low") is not None else ref_bar.get("low", spot_px))
+        rc = float(ref_bar.get("raw_close") if ref_bar.get("raw_close") is not None else ref_bar.get("close", spot_px))
+        if limit_up is not None and spot_px >= limit_up - eps and rl >= limit_up - eps:
+            sealed_up = True
+        if limit_down is not None and spot_px <= limit_down + eps and rh <= limit_down + eps:
+            sealed_down = True
+        if limit_up is not None and abs(ro - rh) <= eps and abs(rh - rl) <= eps and abs(rl - rc) <= eps and rc >= limit_up - eps:
+            sealed_up = True
+        if limit_down is not None and abs(ro - rh) <= eps and abs(rh - rl) <= eps and abs(rl - rc) <= eps and rc <= limit_down + eps:
+            sealed_down = True
+
+    sec = _am.parse_hms_seconds(hms)
+    hhmm = ((sec // 3600) * 100 + ((sec % 3600) // 60)) if sec is not None else 0
+    hhmm_str = f"{hhmm // 100:02d}:{hhmm % 100:02d}" if hhmm > 0 else str(hms or "")[:5]
+    spot_bar: dict[str, Any] = {
+        "trade_date": (ref_bar or {}).get("trade_date") if isinstance(ref_bar, dict) else None,
+        "hhmm": hhmm,
+        "time": hhmm_str,
+        "open": spot_px,
+        "high": spot_px,
+        "low": spot_px,
+        "close": spot_px,
+        "raw_open": spot_px,
+        "raw_high": spot_px,
+        "raw_low": spot_px,
+        "raw_close": spot_px,
+        "amount": float((ref_bar or {}).get("amount") or 0.0) if isinstance(ref_bar, dict) else 0.0,
+        "is_spot": True,
+        "sealed_up": sealed_up,
+        "sealed_down": sealed_down,
     }
+    if isinstance(ref_bar, dict):
+        if ref_bar.get("volume_shares") is not None:
+            spot_bar["volume_shares"] = float(ref_bar["volume_shares"])
+        elif ref_bar.get("vol_lots") is not None:
+            vl = float(ref_bar["vol_lots"])
+            spot_bar["vol_lots"] = vl
+            spot_bar["volume"] = vl * 100.0
+        elif ref_bar.get("volume") is not None:
+            spot_bar["volume"] = float(ref_bar["volume"])
+        elif ref_bar.get("vol") is not None:
+            spot_bar["vol"] = float(ref_bar["vol"])
+    return spot_bar
 
 
 # ------------------------------------------------------------ T+1 / T+0 与持仓滚动
@@ -368,10 +504,7 @@ def roll_to_date(
                 continue
             remaining_pending.append(ord_item)
         state["pending_orders"] = remaining_pending
-        state["frozen_cash"] = 0.0
-        for pos in (state.get("positions") or {}).values():
-            if isinstance(pos, dict):
-                pos["frozen_qty"] = 0
+        sync_frozen_fields(state)
 
     state["trade_date"] = new_d8
     state["sim_time"] = "09:30:00"
@@ -471,31 +604,23 @@ def roll_to_date(
     }
 
 
-# ------------------------------------------------------------ 确定性写实撮合
+def ensure_live_date_rolled(
+    state: dict[str, Any],
+    d8: str,
+    hms: str,
+) -> dict[str, Any] | None:
+    """实时模拟盘跨日滚动：当 d8 > state['trade_date'] 时调用 roll_to_date 作废昨日 DAY 挂单、解冻并解锁 T+1。"""
+    cur_d8 = str(d8 or "").replace("-", "")[:8]
+    prev_d8 = str(state.get("trade_date") or "").replace("-", "")[:8]
+    if len(cur_d8) == 8 and cur_d8.isdigit() and cur_d8 > prev_d8:
+        info = roll_to_date(state, cur_d8)
+        if hms:
+            state["sim_time"] = str(hms)
+        return info
+    return None
 
 
-def _bar_volume_shares(bar: dict[str, Any]) -> float:
-    if bar.get("volume_shares") is not None:
-        return max(0.0, float(bar["volume_shares"]))
-    if bar.get("vol_lots") is not None:
-        return max(0.0, float(bar["vol_lots"]) * 100.0)
-    if bar.get("volume") is not None:
-        return max(0.0, float(bar["volume"]))
-    if bar.get("vol") is not None:
-        return max(0.0, float(bar["vol"]))
-    return 0.0
-
-
-def _vol_cap_qty(qty: int, bar_shares: float, max_vol_ratio: float, *, allow_odd: bool = False) -> int:
-    if bar_shares <= 0 or max_vol_ratio <= 0:
-        return qty
-    raw_cap = bar_shares * max_vol_ratio
-    if allow_odd and qty < 100:
-        return qty if raw_cap >= qty else 0
-    cap_lots = int(math.floor(raw_cap / 100.0)) * 100
-    if cap_lots <= 0:
-        return 0
-    return min(qty, cap_lots)
+# ------------------------------------------------------------ 确定性写实撮合（委托 ashare_matching）
 
 
 def _reject(code: str, reason: str, order: dict[str, Any]) -> dict[str, Any]:
@@ -562,8 +687,14 @@ def match_order(
     prev_close: float | None = None,
     config: dict[str, Any] | None = None,
     t_plus_zero: bool | None = None,
+    as_of_time: str | None = None,
+    as_of_date: str | None = None,
+    enforce_session: bool = False,
+    session_ok: bool | None = None,
+    session_reason: str = "",
+    allow_off_hours: bool = False,
 ) -> dict[str, Any]:
-    """确定性写实撮合（同时支持实时五档 quote5 与历史 bar 两种模式，及 T+0 规则）。"""
+    """确定性写实撮合（同时支持实时五档 quote5 与历史 bar 两种模式、交易时段硬门禁、价格优先及 T+0 规则）。"""
     cfg = _cfg(config, state)
     t0 = _resolve_t_plus_zero(state, t_plus_zero=t_plus_zero, config=config)
     side = str(order.get("side") or "").upper()
@@ -573,11 +704,13 @@ def match_order(
     ts_code = normalize_ts_code(str(order.get("ts_code") or ""))
     name = str(order.get("name") or "")
     otype = str(order.get("order_type") or "limit").lower()
+    if otype not in ("limit", "market", "auction"):
+        return _reject("INVALID_ORDER_TYPE", f"非法委托方式: {otype!r}", order)
     qty = int(order.get("qty") or 0)
     if qty <= 0:
         return _reject("INVALID_QTY", "委托股数必须大于 0", order)
 
-    trade_date = str(order.get("trade_date") or (state.get("trade_date") if state else "") or "")
+    trade_date = str(as_of_date or order.get("trade_date") or (state.get("trade_date") if state else "") or "")
     avail_qty: int | None = None
     if state is not None and side == "SELL":
         pos = (state.get("positions") or {}).get(ts_code)
@@ -619,6 +752,7 @@ def match_order(
     if otype == "limit":
         if limit_price <= 0:
             return _reject("INVALID_PRICE", "限价单必须指定正委托价", order)
+        limit_price = round_price(limit_price, ts_code)
         if limit_up is not None and limit_price > limit_up + eps:
             return _reject("PRICE_OUT_OF_LIMIT", f"委托价 {limit_price} 超过涨停价 {limit_up}", order)
         if limit_down is not None and limit_price < limit_down - eps:
@@ -626,153 +760,151 @@ def match_order(
 
     slip_bps = float(order.get("slippage_bps") if order.get("slippage_bps") is not None else cfg.get("slippage_bps", 5.0))
     max_vol_ratio = float(cfg.get("max_vol_ratio", 0.25))
+    exclude_oid = str(order.get("order_id") or "").strip() or None
 
     def _check_cash(est_px: float, fill_q: int) -> dict[str, Any] | None:
         if state is None or side != "BUY":
             return None
-        avail_cash = float(state.get("cash") or 0.0) - float(state.get("frozen_cash") or 0.0)
-        est_amt = fill_q * est_px
+        pending_fees = calc_pending_buy_fees(state, exclude_order_id=exclude_oid, config=cfg)
+        avail_cash = float(state.get("cash") or 0.0) - float(state.get("frozen_cash") or 0.0) - pending_fees
+        est_amt = round(fill_q * est_px, 2)
         est_fee = calc_fees("BUY", est_amt, ts_code, cfg)["total"]
         if est_amt + est_fee > avail_cash + 1e-6:
             return _reject(
                 "INSUFFICIENT_CASH",
-                f"可用资金不足（需 {est_amt + est_fee:.2f} > 可用 {avail_cash:.2f}）",
+                f"可用资金不足（需 {est_amt + est_fee:.2f} > 可用 {max(0.0, avail_cash):.2f}）",
                 order,
             )
         return None
 
-    # ---- 模式 A：实时五档盘口撮合 ----
+    # ---- 交易时段硬门禁（非交易时段严禁立刻成交：市价单拒单、限价单冻结挂单等待开盘撮合） ----
+    check_sess = (not allow_off_hours) and (
+        session_ok is not None or enforce_session or as_of_time is not None
+    )
+    if check_sess:
+        if session_ok is not None:
+            in_sess = bool(session_ok)
+            sess_msg = session_reason or ("交易时段" if in_sess else "非交易时段")
+        else:
+            eff_hms = as_of_time or (state.get("sim_time") if isinstance(state, dict) else None)
+            in_sess, sess_msg = is_trading_session(
+                eff_hms,
+                trade_date,
+                allow_call_auction=(otype == "auction"),
+            )
+        if not in_sess:
+            if otype in ("market", "auction"):
+                return _reject(
+                    "OFF_HOURS_MARKET_REJECTED",
+                    f"当前处于{sess_msg}，非交易时段禁止市价单（无对手盘），请改用限价挂单或开盘后再试",
+                    order,
+                )
+            err = _check_cash(limit_price, qty)
+            if err is not None:
+                return err
+            return _pending(
+                "OFF_HOURS_PENDING",
+                f"当前处于{sess_msg}，限价委托已挂单（等待进入交易时段后按盘口撮合）",
+                order,
+            )
+
+    # ---- 模式 A：实时五档盘口撮合（委托 ashare_matching.match_order_book） ----
     if isinstance(quote5, dict):
-        last = float(quote5.get("last") or quote5.get("price") or 0.0)
-        ask1_p = float(quote5.get("ask1_p") or quote5.get("ask1") or quote5.get("a1_p") or last)
-        ask1_v = float(quote5.get("ask1_v") if quote5.get("ask1_v") is not None else (
-            quote5.get("ask1_vol") if quote5.get("ask1_vol") is not None else quote5.get("a1_v", 1e9)
-        ))
-        bid1_p = float(quote5.get("bid1_p") or quote5.get("bid1") or quote5.get("b1_p") or last)
-        bid1_v = float(quote5.get("bid1_v") if quote5.get("bid1_v") is not None else (
-            quote5.get("bid1_vol") if quote5.get("bid1_vol") is not None else quote5.get("b1_v", 1e9)
-        ))
+        strict_cage = bool(cfg.get("strict_price_cage", True))
+        pending_mode = bool(order.get("_pending_recheck", False))
+        book_res = _am.match_order_book(
+            side,
+            qty,
+            order_type=otype,
+            limit_price=limit_price if otype == "limit" else None,
+            quote=quote5,
+            ts_code=ts_code,
+            slippage_bps=slip_bps if otype in ("market", "auction") else 0.0,
+            limit_up=limit_up,
+            limit_down=limit_down,
+            allow_stale=allow_off_hours,
+            allow_odd_lot=odd_clear,
+            strict_price_cage=strict_cage,
+            is_call_auction=(otype == "auction"),
+            pending_mode=pending_mode,
+        )
+        b_status = str(book_res.get("status") or "REJECTED")
+        if b_status == "REJECTED":
+            return _reject(str(book_res.get("code") or "REJECTED"), str(book_res.get("reason") or "委托被拒"), order)
+        if b_status == "PENDING":
+            if otype == "limit" and side == "BUY":
+                err = _check_cash(limit_price, qty)
+                if err is not None:
+                    return err
+            return _pending(str(book_res.get("code") or "PENDING"), str(book_res.get("reason") or "挂单等待"), order)
 
-        if side == "BUY" and limit_up is not None and ask1_v <= 0 and max(last, bid1_p) >= limit_up - eps:
-            return _reject("LIMIT_UP_SEALED", f"卖一量为 0 且已封涨停 ({limit_up})，禁止买入", order)
-        if side == "SELL" and limit_down is not None and bid1_v <= 0 and min(p for p in (last, ask1_p) if p > 0) <= limit_down + eps:
-            return _reject("LIMIT_DOWN_SEALED", f"买一量为 0 且已封跌停 ({limit_down})，无法卖出", order)
+        fill_q = int(book_res.get("filled_qty") or 0)
+        fill_px = float(book_res.get("filled_price") or 0.0)
+        err = _check_cash(fill_px, fill_q)
+        if err is not None:
+            return err
+        return _make_fill(
+            side,
+            ts_code,
+            qty,
+            fill_q,
+            fill_px,
+            float(book_res.get("slippage_bps") or 0.0),
+            str(book_res.get("reason") or "quote5"),
+            cfg,
+        )
 
-        if otype in ("market", "auction"):
-            base = ask1_p if side == "BUY" else bid1_p
-            if base <= 0:
-                base = last
-            if base <= 0:
-                return _reject("NO_QUOTE", "缺少有效盘口价", order)
-            adj = base * (1.0 + slip_bps / 10000.0) if side == "BUY" else base * (1.0 - slip_bps / 10000.0)
-            if limit_up is not None:
-                adj = min(limit_up, adj)
-            if limit_down is not None:
-                adj = max(limit_down, adj)
-            err = _check_cash(round_price(adj, ts_code), qty)
-            if err is not None:
-                return err
-            return _make_fill(side, ts_code, qty, qty, adj, slip_bps, "quote5_market", cfg)
-
-        # 限价单
-        if side == "BUY":
-            ref = ask1_p if ask1_p > 0 else last
-            if ref <= 0 or limit_price < ref - 1e-9:
-                return _pending("LIMIT_NOT_CROSSED", f"买限价 {limit_price} < 卖一价 {ref}", order)
-            fill_px = min(limit_price, ref)
-            err = _check_cash(round_price(fill_px, ts_code), qty)
-            if err is not None:
-                return err
-            return _make_fill(side, ts_code, qty, qty, fill_px, 0.0, "quote5_limit_buy", cfg)
-        ref = bid1_p if bid1_p > 0 else last
-        if ref <= 0 or limit_price > ref + 1e-9:
-            return _pending("LIMIT_NOT_CROSSED", f"卖限价 {limit_price} > 买一价 {ref}", order)
-        fill_px = max(limit_price, ref)
-        return _make_fill(side, ts_code, qty, qty, fill_px, 0.0, "quote5_limit_sell", cfg)
-
-    # ---- 模式 B：历史 Bar 确定性撮合 ----
+    # ---- 模式 B：历史 Bar 确定性撮合（委托 ashare_matching.match_historical_bar） ----
     if not isinstance(bar, dict):
         return _reject("NO_MARKET_DATA", "缺少 quote5 或 bar 行情输入", order)
 
-    o = float(bar.get("raw_open") if bar.get("raw_open") is not None else bar.get("open", 0.0))
-    h = float(bar.get("raw_high") if bar.get("raw_high") is not None else bar.get("high", 0.0))
-    l = float(bar.get("raw_low") if bar.get("raw_low") is not None else bar.get("low", 0.0))
-    c = float(bar.get("raw_close") if bar.get("raw_close") is not None else bar.get("close", 0.0))
-    if min(o, h, l, c) <= 0:
-        return _reject("INVALID_BAR", "无效历史 K 线 OHLC", order)
-
-    bar_shares = _bar_volume_shares(bar)
-
-    # 一字涨停 / 一字跌停严格拒单
-    one_word_up = (
-        limit_up is not None
-        and abs(o - h) <= eps
-        and abs(h - l) <= eps
-        and abs(l - c) <= eps
-        and c >= limit_up - eps
+    is_spot = bool(bar.get("is_spot", False))
+    pending_mode = bool(order.get("_pending_recheck", False))
+    strict_cage = bool(cfg.get("strict_price_cage", True)) and is_spot and (not pending_mode)
+    strict_lim_fill = bool(cfg.get("strict_limit_fill", False))
+    bar_res = _am.match_historical_bar(
+        side,
+        qty,
+        order_type=otype,
+        limit_price=limit_price if otype == "limit" else None,
+        bar=bar,
+        ts_code=ts_code,
+        slippage_bps=slip_bps,
+        max_vol_ratio=max_vol_ratio,
+        limit_up=limit_up,
+        limit_down=limit_down,
+        allow_odd_lot=odd_clear,
+        strict_limit_fill=strict_lim_fill,
+        strict_price_cage=strict_cage,
+        is_call_auction=(otype == "auction"),
+        market_price_mode=str(order.get("market_price_mode") or "close"),
+        default_volume_unit="shares",
     )
-    one_word_dn = (
-        limit_down is not None
-        and abs(o - h) <= eps
-        and abs(h - l) <= eps
-        and abs(l - c) <= eps
-        and c <= limit_down + eps
-    )
-    if side == "BUY" and one_word_up:
-        return _reject("ONE_WORD_LIMIT_UP", f"一字涨停板 ({limit_up}) 严格拒单", order)
-    if side == "SELL" and one_word_dn:
-        return _reject("ONE_WORD_LIMIT_DOWN", f"一字跌停板 ({limit_down}) 严格拒单", order)
+    b_status = str(bar_res.get("status") or "REJECTED")
+    if b_status == "REJECTED":
+        return _reject(str(bar_res.get("code") or "REJECTED"), str(bar_res.get("reason") or "委托被拒"), order)
+    if b_status == "PENDING":
+        if otype == "limit" and side == "BUY":
+            err = _check_cash(limit_price, qty)
+            if err is not None:
+                return err
+        return _pending(str(bar_res.get("code") or "PENDING"), str(bar_res.get("reason") or "挂单等待"), order)
 
-    # 非一字但整根 Bar 封死涨停/跌停 → 挂单排队
-    if side == "BUY" and limit_up is not None and l >= limit_up - eps:
-        return _pending("LIMIT_UP_SEALED_QUEUE", f"整根 Bar 封死涨停 ({limit_up})，排队等待开板", order)
-    if side == "SELL" and limit_down is not None and h <= limit_down + eps:
-        return _pending("LIMIT_DOWN_SEALED_QUEUE", f"整根 Bar 封死跌停 ({limit_down})，排队等待撬板", order)
-
-    if otype == "auction":
-        base_px = o
-        used_slip = 0.0
-        reason = "bar_open_auction"
-    elif otype == "market":
-        use_open = str(order.get("market_price_mode") or "close").lower() == "open"
-        base = o if use_open else c
-        base_px = base * (1.0 + slip_bps / 10000.0) if side == "BUY" else base * (1.0 - slip_bps / 10000.0)
-        if limit_up is not None:
-            base_px = min(limit_up, base_px)
-        if limit_down is not None:
-            base_px = max(limit_down, base_px)
-        used_slip = slip_bps
-        reason = "bar_market_open" if use_open else "bar_market_close"
-    else:
-        # 普通限价单（不给占便宜）
-        if side == "BUY":
-            if l > limit_price + 1e-9:
-                return _pending("LIMIT_NOT_CROSSED", f"Bar 最低价 {l} 未触及买限价 {limit_price}", order)
-            base = min(limit_price, o) if o <= limit_price else limit_price
-            base_px = min(limit_price, base * (1.0 + slip_bps / 10000.0))
-            if limit_up is not None:
-                base_px = min(limit_up, base_px)
-            used_slip = slip_bps if base_px > base else 0.0
-            reason = "bar_limit_buy"
-        else:
-            if h < limit_price - 1e-9:
-                return _pending("LIMIT_NOT_CROSSED", f"Bar 最高价 {h} 未触及卖限价 {limit_price}", order)
-            base = max(limit_price, o) if o >= limit_price else limit_price
-            base_px = max(limit_price, base * (1.0 - slip_bps / 10000.0))
-            if limit_down is not None:
-                base_px = max(limit_down, base_px)
-            used_slip = slip_bps if base_px < base else 0.0
-            reason = "bar_limit_sell"
-
-    fill_qty = _vol_cap_qty(qty, bar_shares, max_vol_ratio, allow_odd=odd_clear)
-    if fill_qty <= 0:
-        return _pending("VOLUME_CAP_ZERO", "单 Bar 流动性占比上限不足一手，挂单等待", order)
-
-    px = round_price(base_px, ts_code)
-    err = _check_cash(px, fill_qty)
+    fill_q = int(bar_res.get("filled_qty") or 0)
+    fill_px = float(bar_res.get("filled_price") or 0.0)
+    err = _check_cash(fill_px, fill_q)
     if err is not None:
         return err
-    return _make_fill(side, ts_code, qty, fill_qty, px, used_slip, reason, cfg)
+    return _make_fill(
+        side,
+        ts_code,
+        qty,
+        fill_q,
+        fill_px,
+        float(bar_res.get("slippage_bps") or 0.0),
+        str(bar_res.get("reason") or "bar"),
+        cfg,
+    )
 
 
 def apply_fill_to_state(
@@ -832,6 +964,9 @@ def apply_fill_to_state(
             "stop_loss_1r": float(stop_loss) if stop_loss is not None else None,
         })
         sync_position_fields(pos, trade_date, mark_price=px, t_plus_zero=t0, state=state)
+        realized_out: float | None = None
+        cost_basis_out: float | None = None
+        realized_pct_out: float | None = None
     else:
         pos = positions.get(ts_code)
         if not isinstance(pos, dict):
@@ -861,6 +996,9 @@ def apply_fill_to_state(
                 new_lots.append(dict(lot))
         pos["lots"] = new_lots
         realized = round((amt - total_fee) - cost_closed, 2)
+        realized_out = realized
+        cost_basis_out = round(cost_closed, 2)
+        realized_pct_out = round((realized / cost_closed) * 100.0, 2) if cost_closed > 0 else 0.0
         state["realized_pnl"] = round(float(state.get("realized_pnl") or 0.0) + realized, 2)
         sync_position_fields(pos, trade_date, mark_price=px, t_plus_zero=t0, state=state)
         if int(pos.get("qty") or 0) <= 0:
@@ -878,6 +1016,9 @@ def apply_fill_to_state(
         "price": px,
         "amount": amt,
         "fee": total_fee,
+        "realized_pnl": realized_out,
+        "cost_basis": cost_basis_out,
+        "realized_pnl_pct": realized_pct_out,
         "stamp_duty": float(fees.get("stamp_duty") or 0.0),
         "commission": float(fees.get("commission") or 0.0),
         "transfer_fee": float(fees.get("transfer_fee") or 0.0),
@@ -900,6 +1041,12 @@ def execute_order(
     prev_close: float | None = None,
     config: dict[str, Any] | None = None,
     t_plus_zero: bool | None = None,
+    as_of_time: str | None = None,
+    as_of_date: str | None = None,
+    enforce_session: bool = False,
+    session_ok: bool | None = None,
+    session_reason: str = "",
+    allow_off_hours: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """一站式撮合并落入账本 state（成交返回 (execution, match_result)，否则 (None, match_result)）。"""
     res = match_order(
@@ -910,6 +1057,12 @@ def execute_order(
         prev_close=prev_close,
         config=config,
         t_plus_zero=t_plus_zero,
+        as_of_time=as_of_time,
+        as_of_date=as_of_date,
+        enforce_session=enforce_session,
+        session_ok=session_ok,
+        session_reason=session_reason,
+        allow_off_hours=allow_off_hours,
     )
     if res["status"] in ("FILLED", "PARTIAL") and res["filled_qty"] > 0:
         execution = apply_fill_to_state(state, order, res, t_plus_zero=t_plus_zero)
@@ -940,6 +1093,14 @@ def evaluate_cond_orders(
             continue
         if str(cond.get("status") or "ACTIVE").upper() != "ACTIVE":
             continue
+        vu_raw = cond.get("valid_until")
+        if vu_raw and trade_date:
+            vu_d8 = "".join(ch for ch in str(vu_raw) if ch.isdigit())[:8]
+            td_d8 = "".join(ch for ch in str(trade_date) if ch.isdigit())[:8]
+            if len(vu_d8) == 8 and len(td_d8) == 8 and vu_d8 < td_d8:
+                cond["status"] = "EXPIRED"
+                cond.setdefault("closed_at", now_str())
+                continue
         code = normalize_ts_code(str(cond.get("ts_code") or ""))
         snap = market_by_code.get(code) or market_by_code.get(str(cond.get("ts_code") or ""))
         if not isinstance(snap, dict):
@@ -1013,12 +1174,20 @@ def evaluate_cond_orders(
             if avail <= 0:
                 t1_blocked = True
 
+        c_otype = str(cond.get("order_type") or "market").strip().lower()
+        if c_otype not in ("limit", "market"):
+            c_otype = "market"
+        c_lp_raw = cond.get("limit_price")
+        c_lp = round_price(float(c_lp_raw), code) if (c_lp_raw is not None and float(c_lp_raw) > 0) else None
+
         triggered.append({
             "cond_id": str(cond.get("cond_id") or cond.get("id") or ""),
             "ts_code": code,
             "type": ctype,
             "side": side,
             "qty": int(cond.get("qty") or 0),
+            "order_type": c_otype,
+            "limit_price": c_lp,
             "trigger_price": round_price(fire_price, code),
             "detail": detail,
             "t1_blocked": t1_blocked,

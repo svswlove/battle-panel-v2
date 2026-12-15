@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.plugins.sim import analytics as _analytics
 from app.plugins.sim import dojo as _dojo
+from app.plugins.sim import matching as _matching
 from app.plugins.sim import paper_bridge as _paper_bridge
 from app.plugins.sim import replay as _replay
 from app.plugins.sim.market_data import (
@@ -26,13 +27,20 @@ from app.plugins.sim.market_data import (
 )
 from app.plugins.sim.matching import (
     audit_discipline,
+    build_spot_bar_from_pack,
     calc_fees,
+    can_cancel_order,
     compute_available_qty,
     compute_equity,
+    ensure_live_date_rolled,
     execute_order,
+    is_trading_session,
+    live_can_cancel_status,
+    live_session_status,
     match_order,
     normalize_ts_code,
     round_price,
+    sync_frozen_fields,
     sync_position_fields,
     universe_lock,
 )
@@ -82,6 +90,7 @@ class OrderBody(BaseModel):
     force_override: bool = False
     override_reason: str = ""
     quote: Optional[dict[str, Any]] = None
+    allow_duplicate: bool = False
 
 
 class CondOrderBody(BaseModel):
@@ -94,6 +103,9 @@ class CondOrderBody(BaseModel):
     trigger_price: Optional[float] = None
     trail_pct: Optional[float] = None
     pct: Optional[float] = None
+    order_type: str = "market"
+    limit_price: Optional[float] = None
+    valid_until: Optional[str] = None
     note: str = ""
 
 
@@ -248,11 +260,15 @@ def _resolve_order_market(
         hms = str(state.get("sim_time") or "15:00:00")
         sid = str(state.get("uid") or "default")
         pack = md.get_bars_with_intraday_synthesis(ts_code, d8, hms, limit=5, adjust="raw", session_id=sid)
-        bar = build_instant_exec_bar(pack, hms)
         pc = pack.get("prev_close")
+        nm = pack.get("name") or md.get_stock_name(ts_code) or ts_code
+        if mode == "tm_campaign":
+            bar = build_spot_bar_from_pack(pack, hms, prev_close=pc, ts_code=ts_code, name=nm)
+        else:
+            bar = build_instant_exec_bar(pack, hms)
         summary = {
             "ts_code": ts_code,
-            "name": pack.get("name") or md.get_stock_name(ts_code) or ts_code,
+            "name": nm,
             "last": pack.get("last_price"),
             "prev_close": pc,
             "limit_up": pack.get("limit_up"),
@@ -261,7 +277,7 @@ def _resolve_order_market(
         }
         return None, bar, pc, summary
 
-    # 实时模拟盘模式：优先显式 quote → ctx.quotes.order_quote → 本地最近日线兜底（盘外/离线可演示）
+    # 实时模拟盘模式：优先显式 quote → ctx.quotes.order_quote → 本地最近日线只读参考价（标 fresh=False，绝不盘外成交）
     raw_q: dict[str, Any] = {}
     if isinstance(explicit_quote, dict) and explicit_quote.get("last"):
         raw_q = dict(explicit_quote)
@@ -285,45 +301,41 @@ def _resolve_order_market(
             "prev_close": pc,
             "limit_up": raw_q.get("limit_up"),
             "limit_down": raw_q.get("limit_down"),
+            "fresh": q5.get("fresh", True),
             "source": str(raw_q.get("source") or raw_q.get("src") or "ctx.quotes"),
         }
         return q5, None, pc, summary
 
-    # 离线/收盘兜底：取本地最近两根日线
+    # 离线/收盘兜底：仅作参考价与涨跌停校验，标 fresh=False 严禁立刻成交
     bars = md.get_daily_bars(ts_code, today8(), limit=2, adjust="raw")
     if bars:
         last_bar = bars[-1]
         pc = float(bars[-2]["raw_close"]) if len(bars) >= 2 else float(last_bar["raw_open"])
+        last_px = float(last_bar["raw_close"])
+        q5_stale = {
+            "last": last_px,
+            "prev_close": pc,
+            "ask1_p": last_px,
+            "ask1_v": 0.0,
+            "bid1_p": last_px,
+            "bid1_v": 0.0,
+            "fresh": False,
+        }
         summary = {
             "ts_code": ts_code,
             "name": md.get_stock_name(ts_code) or ts_code,
-            "last": last_bar["raw_close"],
+            "last": last_px,
             "prev_close": pc,
+            "fresh": False,
             "source": "local_daily_fallback",
         }
-        return None, last_bar, pc, summary
+        return q5_stale, None, pc, summary
 
     return None, None, None, {"ts_code": ts_code, "name": md.get_stock_name(ts_code) or ts_code, "last": None, "source": "unavailable"}
 
 
 def _sync_frozen_on_state(st: dict[str, Any]) -> None:
-    st["frozen_cash"] = round(
-        sum(
-            float(po.get("price") or 0.0) * max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
-            for po in (st.get("pending_orders") or [])
-            if isinstance(po, dict) and str(po.get("side") or "").upper() == "BUY"
-        ),
-        2,
-    )
-    for code, pos in (st.get("positions") or {}).items():
-        if isinstance(pos, dict):
-            pos["frozen_qty"] = sum(
-                max(0, int(po.get("qty") or 0) - int(po.get("filled_qty") or 0))
-                for po in (st.get("pending_orders") or [])
-                if isinstance(po, dict)
-                and str(po.get("side") or "").upper() == "SELL"
-                and normalize_ts_code(str(po.get("ts_code") or "")) == code
-            )
+    sync_frozen_fields(st)
 
 
 def _resolve_order_qty(
@@ -492,6 +504,16 @@ def register(ctx: Any) -> APIRouter:
         st = store.get_universe(uid)
         if st is None:
             raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+        if st.get("mode") == "live_paper":
+            with universe_lock(uid):
+                st_cur = store.get_universe(uid)
+                if st_cur is None:
+                    raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+                cur_bj = _matching.now_beijing()
+                if ensure_live_date_rolled(st_cur, cur_bj.strftime("%Y%m%d"), cur_bj.strftime("%H:%M:%S")) is not None:
+                    st_cur = store.save_universe(st_cur)
+                    _paper_bridge.sync_paper_account_mirror(store, st_cur)
+                st = st_cur
         return _build_universe_detail(ctx, store, md, st)
 
     @router.post("/universe/{uid}/reset")
@@ -518,6 +540,27 @@ def register(ctx: Any) -> APIRouter:
                 _paper_bridge.sync_paper_account_mirror(store, saved)
             return {"ok": True, "universe": saved}
 
+    def _delete_universe_impl(uid: str) -> dict[str, Any]:
+        with universe_lock(uid):
+            _replay.sync_fast_state_to_disk(store, uid)
+            st = store.get_universe(uid)
+            if st is None:
+                raise HTTPException(status_code=404, detail=f"宇宙不存在: {uid}")
+            idx = store.get_index()
+            if st.get("mode") == "tm_campaign" and idx.get("active_replay_id") == uid:
+                raise HTTPException(status_code=400, detail="请先退出当前正在运行的时光机战役后再删除该实验舱")
+            ok = store.delete_universe(uid)
+            _replay.invalidate_fast_state(uid)
+            return {"ok": bool(ok), "uid": uid, "archived": True}
+
+    @router.delete("/universe/{uid}")
+    def delete_universe(uid: str) -> dict[str, Any]:
+        return _delete_universe_impl(uid)
+
+    @router.post("/universe/{uid}/delete")
+    def delete_universe_post(uid: str) -> dict[str, Any]:
+        return _delete_universe_impl(uid)
+
     @router.post("/universe/{uid}/order/preview")
     def preview_order(uid: str, body: OrderBody) -> dict[str, Any]:
         st = store.get_universe(uid)
@@ -530,8 +573,17 @@ def register(ctx: Any) -> APIRouter:
         q5, bar, pc, qsum = _resolve_order_market(ctx, md, st, ts, explicit_quote=body.quote)
         ref_px = body.price or body.limit_price or qsum.get("last")
         qty = _resolve_order_qty(st, ts, side, body.qty, body.position_pct, float(ref_px) if ref_px else None)
-        d8 = today8() if st["mode"] == "live_paper" else str(st.get("trade_date") or today8())
-        hms = now_str()[11:19] if st["mode"] == "live_paper" else str(st.get("sim_time") or "15:00:00")
+        is_live = st["mode"] == "live_paper"
+        cur_bj = _matching.now_beijing()
+        d8 = cur_bj.strftime("%Y%m%d") if is_live else str(st.get("trade_date") or today8())
+        hms = cur_bj.strftime("%H:%M:%S") if is_live else str(st.get("sim_time") or "15:00:00")
+        enforce_sess = st["mode"] in ("live_paper", "tm_campaign")
+        if is_live:
+            in_sess, sess_msg = live_session_status(ctx, now=cur_bj)
+        elif st["mode"] == "tm_campaign":
+            in_sess, sess_msg = is_trading_session(hms, d8)
+        else:
+            in_sess, sess_msg = True, "dojo"
         order_req = {
             "ts_code": ts,
             "name": body.name or qsum.get("name") or ts,
@@ -545,7 +597,18 @@ def register(ctx: Any) -> APIRouter:
             "mood_tag": body.mood_tag,
             "in_plan": body.in_plan,
         }
-        match_preview = match_order(order_req, state=st, quote5=q5, bar=bar, prev_close=pc)
+        match_preview = match_order(
+            order_req,
+            state=st,
+            quote5=q5,
+            bar=bar,
+            prev_close=pc,
+            as_of_time=hms,
+            as_of_date=d8,
+            enforce_session=enforce_sess,
+            session_ok=in_sess if enforce_sess else None,
+            session_reason=sess_msg,
+        )
         env_snap = md.build_env_snapshot(d8, hms, is_live=(st["mode"] == "live_paper"), focus_ts_code=ts)
         q_or_bar = dict(q5 or bar or {})
         if pc is not None:
@@ -594,13 +657,27 @@ def register(ctx: Any) -> APIRouter:
                 raise HTTPException(status_code=400, detail="缺少合法证券代码 ts_code")
             side = str(body.side or "BUY").upper()
             is_live = st["mode"] == "live_paper"
-            d8 = today8() if is_live else str(st.get("trade_date") or today8())
-            hms = now_str()[11:19] if is_live else str(st.get("sim_time") or "15:00:00")
-            if is_live and d8 > str(st.get("trade_date") or ""):
-                st["trade_date"] = d8
-                for pos in (st.get("positions") or {}).values():
-                    if isinstance(pos, dict):
-                        sync_position_fields(pos, d8, state=st)
+            cur_bj = _matching.now_beijing()
+            d8 = cur_bj.strftime("%Y%m%d") if is_live else str(st.get("trade_date") or today8())
+            hms = cur_bj.strftime("%H:%M:%S") if is_live else str(st.get("sim_time") or "15:00:00")
+            enforce_sess = st["mode"] in ("live_paper", "tm_campaign")
+            if is_live:
+                in_sess, sess_msg = live_session_status(ctx, now=cur_bj)
+            elif st["mode"] == "tm_campaign":
+                in_sess, sess_msg = is_trading_session(hms, d8)
+            else:
+                in_sess, sess_msg = True, "dojo"
+            if is_live and ensure_live_date_rolled(st, d8, hms) is not None:
+                st = store.save_universe(st)
+                _paper_bridge.sync_paper_account_mirror(store, st)
+
+            eff_otype = str(body.order_type or "limit").lower()
+            eff_px = body.price if body.price is not None else body.limit_price
+            if not body.allow_duplicate and _paper_bridge.has_duplicate_active_order(st, ts, side, eff_otype, eff_px):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"duplicate_active_order: 已存在相同标的({ts})、方向({side})与委托价({eff_px})的活跃挂单",
+                )
 
             q5, bar, pc, qsum = _resolve_order_market(ctx, md, st, ts, explicit_quote=body.quote)
             ref_px = body.price if body.price is not None else (body.limit_price if body.limit_price is not None else qsum.get("last"))
@@ -638,7 +715,18 @@ def register(ctx: Any) -> APIRouter:
                 }
 
             order_req["discipline_flags"] = list(disc["flag_codes"])
-            execution, match_res = execute_order(st, order_req, quote5=q5, bar=bar, prev_close=pc)
+            execution, match_res = execute_order(
+                st,
+                order_req,
+                quote5=q5,
+                bar=bar,
+                prev_close=pc,
+                as_of_time=hms,
+                as_of_date=d8,
+                enforce_session=enforce_sess,
+                session_ok=in_sess if enforce_sess else None,
+                session_reason=sess_msg,
+            )
             status = str(match_res.get("status") or "REJECTED")
 
             dec_rec = store.append_decision(uid, {
@@ -662,6 +750,28 @@ def register(ctx: Any) -> APIRouter:
             pending_rec = None
             if execution is not None:
                 store.append_execution(uid, execution)
+                rem_qty = int(match_res.get("remaining_qty") or 0)
+                if status == "PARTIAL" and order_req["order_type"] == "limit" and rem_qty > 0:
+                    pending_rec = {
+                        "order_id": oid,
+                        "ts_code": ts,
+                        "name": order_req["name"],
+                        "side": side,
+                        "qty": qty,
+                        "filled_qty": int(execution["qty"]),
+                        "filled_price": float(execution["price"]),
+                        "price": round_price(float(order_req["price"] or execution["price"]), ts),
+                        "order_type": order_req["order_type"],
+                        "trade_date": d8,
+                        "created_at": ts_str,
+                        "status": "PARTIAL",
+                        "tif": "DAY",
+                        "logic_tag": body.logic_tag,
+                        "stop_loss_1r": body.stop_loss_1r,
+                        "note": body.note,
+                    }
+                    st.setdefault("pending_orders", []).append(pending_rec)
+                    _sync_frozen_on_state(st)
             elif status == "PENDING":
                 pending_rec = {
                     "order_id": oid,
@@ -697,6 +807,8 @@ def register(ctx: Any) -> APIRouter:
             _replay.invalidate_fast_state(uid)
             if st["mode"] in ("live_paper", "tm_campaign"):
                 _paper_bridge.sync_paper_account_mirror(store, st)
+            if is_live:
+                _paper_bridge._ensure_feed_codes(ctx, [ts])  # noqa: SLF001
 
             return {
                 "ok": status in ("FILLED", "PARTIAL", "PENDING"),
@@ -721,6 +833,23 @@ def register(ctx: Any) -> APIRouter:
             idx = next((i for i, o in enumerate(pend) if isinstance(o, dict) and str(o.get("order_id") or "") == order_id), None)
             if idx is None:
                 raise HTTPException(status_code=404, detail=f"挂单不存在或已终态: {order_id}")
+            target_ord = pend[idx]
+            mode_str = str(st.get("mode") or "live_paper")
+            if mode_str in ("live_paper", "tm_campaign"):
+                t_code = str(target_ord.get("ts_code") or "")
+                if mode_str == "live_paper":
+                    ok_c, c_reason = live_can_cancel_status(ctx, ts_code=t_code)
+                else:
+                    ok_c, c_reason = can_cancel_order(
+                        str(st.get("sim_time") or "15:00:00"),
+                        str(st.get("trade_date") or today8()),
+                        ts_code=t_code,
+                    )
+                if not ok_c:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"cancel_locked: {c_reason or '集合竞价不可撤期（09:20–09:25 / 14:57–15:00），禁止撤单'}",
+                    )
             removed = pend.pop(idx)
             st["pending_orders"] = pend
             _sync_frozen_on_state(st)
@@ -762,6 +891,9 @@ def register(ctx: Any) -> APIRouter:
                 "qty": int(body.qty or 0),
                 "trigger_price": body.trigger_price,
                 "trail_pct": body.trail_pct if body.trail_pct is not None else body.pct,
+                "order_type": str(body.order_type or "market"),
+                "limit_price": float(body.limit_price) if body.limit_price is not None else None,
+                "valid_until": norm_date8(body.valid_until) if body.valid_until else None,
                 "status": "ACTIVE",
                 "created_at": f"{date8_to_iso(d8)} {hms}",
                 "note": body.note,
@@ -769,6 +901,8 @@ def register(ctx: Any) -> APIRouter:
             st.setdefault("cond_orders", []).append(rec)
             st = store.save_universe(st)
             _replay.invalidate_fast_state(uid)
+            if st.get("mode") == "live_paper":
+                _paper_bridge._ensure_feed_codes(ctx, [ts])  # noqa: SLF001
             return {"ok": True, "cond_order": rec, "universe": st}
 
     @router.post("/universe/{uid}/cond_order/{cond_id}/cancel")

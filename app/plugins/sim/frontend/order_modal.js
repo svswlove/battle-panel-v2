@@ -269,8 +269,8 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       if (btn.dataset.act === 'force-submit') { submitOrder(true); return; }
       if (btn.dataset.side) { state.side = btn.dataset.side; render(); return; }
       if (btn.dataset.ratio) { applyRatio(Number(btn.dataset.ratio)); return; }
-      if (btn.dataset.logic) { state.logicTag = btn.dataset.logic; render(); return; }
-      if (btn.dataset.mood) { state.moodTag = btn.dataset.mood; render(); return; }
+      if (btn.dataset.logic) { state.logicTag = (state.logicTag === btn.dataset.logic) ? '' : btn.dataset.logic; render(); return; }
+      if (btn.dataset.mood) { state.moodTag = (state.moodTag === btn.dataset.mood) ? '' : btn.dataset.mood; render(); return; }
       if (btn.dataset.oreason) { state.overrideReason = btn.dataset.oreason; render(); syncCooldownUi(); return; }
     };
     scrimEl.querySelectorAll('[data-f]').forEach((inp) => {
@@ -298,8 +298,8 @@ export function createOrderModal({ scrimEl, api, onExecuted }) {
       qty: o.qty != null && o.qty > 0 ? Math.floor(Number(o.qty)) : 100,
       availCash: numOrNull(o.availCash) || 0,
       availQty: Math.max(0, Math.floor(Number(o.availQty) || 0)),
-      logicTag: o.logicTag || LOGIC_TAGS[0].id,
-      moodTag: o.moodTag || MOOD_TAGS[0].id,
+      logicTag: o.logicTag ? String(o.logicTag) : '',
+      moodTag: o.moodTag ? String(o.moodTag) : '',
       note: String(o.note || ''),
       step: 'form',
       discipline: null,

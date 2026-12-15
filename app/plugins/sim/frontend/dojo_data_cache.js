@@ -46,7 +46,9 @@ export function buildDojoOverlays(session, blindActive) {
   const badge = blindActive
     ? (isIntra
       ? ('双盲分时 · T+0 · ' + tStr)
-      : ('双盲 · Day ' + (session.day_index || 1) + '/' + (session.total_days || 120)))
+      : (session.unlimited
+        ? ('双盲 · Day ' + (session.day_index || 1))
+        : ('双盲 · Day ' + (session.day_index || 1) + '/' + (session.total_days || 120))))
     : ((session.revealed ? '已揭晓 · ' : (isIntra ? '分时 T+0 · ' : '自由 · ')) + fmtDate(realDate) + (isIntra ? (' ' + tStr) : ''));
   const meta = {
     name: session.display_name || '盲测标的',

@@ -644,4 +644,94 @@ def test_v3_auction_anti_lookahead_index_minutes_amount_and_breadth_fixes(tmp_pa
     assert br["today"]["limit_down"] is None  # 绝不假填 0！
 
 
+def test_replay_selection_sector_concept_board_map_and_causal_regime(tmp_path: Path) -> None:
+    """验证回放态选股输出结构化 sector/concept/board_map/badges，严格因果 <= w_iso 防未来泄露。"""
+    import types as _types
+
+    dbs, pdirs, rdir = _build_fixtures(tmp_path)
+
+    # 补充 ths_board.db（含泛概念 融资融券 + 真实概念 固态电池）
+    ths_path = tmp_path / "ths_board.db"
+    con_t = sqlite3.connect(str(ths_path))
+    con_t.execute("CREATE TABLE board (code TEXT, name TEXT, sw_level INTEGER)")
+    con_t.execute("CREATE TABLE board_member (board_code TEXT, stock TEXT)")
+    con_t.execute("CREATE TABLE concept (code TEXT, name TEXT, n_members INTEGER)")
+    con_t.execute("CREATE TABLE concept_member (concept_code TEXT, stock TEXT)")
+    con_t.execute("INSERT INTO board VALUES ('881173.TI', '白酒', 2)")
+    con_t.execute("INSERT INTO board VALUES ('884073.TI', '高端白酒', 3)")
+    con_t.execute("INSERT INTO board_member VALUES ('881173.TI', '000858')")
+    con_t.execute("INSERT INTO board_member VALUES ('884073.TI', '000858')")
+    con_t.execute("INSERT INTO concept VALUES ('885338.TI', '融资融券', 3500)")
+    con_t.execute("INSERT INTO concept VALUES ('885901.TI', '消费复苏', 80)")
+    con_t.execute("INSERT INTO concept_member VALUES ('885338.TI', '000858')")
+    con_t.execute("INSERT INTO concept_member VALUES ('885901.TI', '000858')")
+    con_t.commit()
+    con_t.close()
+    dbs["ths_board.db"] = ths_path
+
+    # 补充 amv_board.db：写入 <= 2025-01-22 因果 L2 多头序列 + 2025-01-25 未来脏数据（绝不能被读取）
+    con_a = sqlite3.connect(dbs["amv_board.db"])
+    for idx_d, d_iso in enumerate(("2025-01-16", "2025-01-17", "2025-01-20", "2025-01-21", "2025-01-22")):
+        con_a.execute(
+            "INSERT OR IGNORE INTO daily_total (date, total) VALUES (?, ?)",
+            (d_iso, 1e12 + idx_d * 1e10),
+        )
+        con_a.execute(
+            "INSERT OR REPLACE INTO sector_daily (date, level, code, name, amv, share, rank, d1, d5, d20) "
+            "VALUES (?, 'L2', '881173.TI', '白酒', ?, 0.05, 1, 0.01, 0.02, 0.03)",
+            (d_iso, 100.0 + idx_d * 10.0),
+        )
+    con_a.execute(
+        "INSERT OR REPLACE INTO sector_daily (date, level, code, name, amv, share, rank, d1, d5, d20) "
+        "VALUES ('2025-01-22', 'CONCEPT', '885901.TI', '消费复苏', 50.0, 0.02, 5, 0.004, 0.0125, 0.02)"
+    )
+    # 未来日期 2025-01-25 注入崩盘脏数据
+    con_a.execute("INSERT OR IGNORE INTO daily_total (date, total) VALUES ('2025-01-25', 1e10)")
+    con_a.execute(
+        "INSERT OR REPLACE INTO sector_daily (date, level, code, name, amv, share, rank, d1, d5, d20) "
+        "VALUES ('2025-01-25', 'L2', '881173.TI', '白酒', 1.0, 0.001, 99, -0.5, -0.5, -0.5)"
+    )
+    con_a.commit()
+    con_a.close()
+
+    def _fake_compute_regime(dates: list[str], values: list[float]) -> dict[str, Any]:
+        # 严格断言未泄露 2025-01-25 未来数据
+        assert max(dates) <= "2025-01-22"
+        state = "多" if values[-1] > values[0] else "空"
+        return {"state": [state for _ in values]}
+
+    ctx = _FakeCtx(dbs=dbs, parquet_dirs=pdirs, text_dirs={"daily_review": rdir})
+    ctx.lib = lambda name: _types.SimpleNamespace(compute_regime=_fake_compute_regime) if name == "amv_regime" else None  # type: ignore[method-assign]
+    md = SimMarketData(ctx)
+    doc = md.build_replay_selection_stocks("20250123", "10:30:00", session_id="s_sec")
+    rows = doc["groups"][0]["rows"]
+    wly = next(r for r in rows if r["code"] == "000858.SZ")
+    assert isinstance(wly["sector"], dict)
+    assert wly["sector"]["code"] == "881173.TI"
+    assert wly["sector"]["name"] == "白酒"
+    assert wly["sector"]["regime"] == "多"
+    assert isinstance(wly["concept"], dict)
+    assert wly["concept"]["n"] == "消费复苏"
+    assert wly["concept"]["d5"] == pytest.approx(1.25, abs=0.01)
+    assert "000858" in doc["board_map"]
+    assert "白酒" in doc["board_map"]["000858"]["ind"]
+    assert "高端白酒" in doc["board_map"]["000858"]["ind3"]
+    assert "白酒" in doc["filter_options"]["sectors"]
+    assert all(isinstance(b, dict) and "label" in b and "cls" in b for b in (wly.get("badges") or []))
+    assert all(isinstance(s, dict) and "code" in s and "label" in s for s in doc["group_sigs"]["active"])
+
+    # 纯在线字符串兜底也应自动归一为 dict（不再返回纯 str）
+    row_fb = md._compute_stock_selection_row(
+        "600519.SH",
+        "贵州茅台",
+        "食品饮料",
+        [{"close": 100.0, "high": 101.0, "low": 99.0, "volume": 1000.0},
+         {"close": 106.0, "high": 107.0, "low": 100.0, "volume": 2500.0}],
+    )
+    assert row_fb is not None
+    assert row_fb["sector"] == {"code": "", "name": "食品饮料", "regime": ""}
+    assert any(b["label"] == "强势" for b in row_fb["badges"])
+
+
+
 

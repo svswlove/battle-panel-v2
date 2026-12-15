@@ -15,7 +15,10 @@
     "module": "backend",
     "entry": "register",
     "timeout_ms": 15000,
-    "permissions": []
+    "permissions": [
+      "feed:read",
+      "quotes:read"
+    ]
   },
   "frontend": {
     "module": "frontend.js",
@@ -63,7 +66,7 @@
       "indicators"
     ],
     "quotes": true,
-    "feed": false,
+    "feed": true,
     "paper": false,
     "outputs": [
       "thermometer"

@@ -416,7 +416,7 @@ def test_v2_replay_unlock_panel_synthesis_alerts_turbo_and_jump_anomaly(
     # 1. 解封校验
     assert "alert" in replay.ACTIVE_REPLAY_PLUGINS
     assert "selection" in replay.ACTIVE_REPLAY_PLUGINS
-    assert replay.DEFAULT_LOCKED_PLUGINS == ["concept", "valuation", "ops", "event", "daxiao"]
+    assert replay.DEFAULT_LOCKED_PLUGINS == ["concept", "valuation", "ops", "daxiao"]
 
     sess, _ = replay.start_campaign(store, md, start_date="20250122", watchlist=["000858.SZ"])
     uid = sess["session_id"]

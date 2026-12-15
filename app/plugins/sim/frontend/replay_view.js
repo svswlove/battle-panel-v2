@@ -4,8 +4,8 @@ import {
   getSimShell, normalizeCode, numOrNull, openPanelCard, renderMarkdownSafe, signCls, stockLinkHtml,
 } from './helpers.js';
 
-const ACTIVE_PANELS = ['仪表盘', 'K线', '盘中', '板块', '选股', '预警', '情绪', '温度计', '复盘', '自选', '消息', '模拟道场'];
-const LOCKED_PANELS = ['概念', '估值', '运维', '事件', '大霄'];
+const ACTIVE_PANELS = ['仪表盘', 'K线', '盘中', '事件', '板块', '选股', '预警', '情绪', '温度计', '复盘', '自选', '消息', '模拟道场'];
+const LOCKED_PANELS = ['概念', '估值', '运维', '大霄'];
 const QUICK_JUMPS = [
   { id: 'intraday', label: '📈 盘中' },
   { id: 'selection', label: '🔍 选股' },
@@ -17,13 +17,31 @@ const ACTS = ['第一幕 · 08:30 晨读', '第二幕 · 09:25 开盘', '第三�
 const isoToDate8 = (s) => String(s || '').replace(/\D/g, '').slice(0, 8);
 const date8ToIso = (d8) => { const s = isoToDate8(d8); return s.length === 8 ? (s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8)) : ''; };
 const setTxt = (node, txt) => { if (node && node.textContent !== txt) node.textContent = txt; };
+function calcSessionProgressPct(hms) {
+  const parts = String(hms || '08:30:00').split(':');
+  const mins = (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+  if (mins <= 570) return 0;
+  if (mins <= 690) return Math.round(((mins - 570) / 240) * 100);
+  if (mins <= 780) return 50;
+  if (mins >= 900) return 100;
+  return Math.round(((120 + (mins - 780)) / 240) * 100);
+}
 
 export function createReplayView({ container, api, orderModal, onReplayChange }) {
   let windowsData = null, activeSession = null, revealPayload = null, eventFeed = [];
   let customForm = { startDate: '', days: 5, initialCash: 500000, name: '' };
   let noteLines = ['', '', ''], watchInput = '', autoPause = true;
-  let busy = false, loading = false, loadSeq = 0, destroyed = false;
+  let busy = false, loading = false, loadSeq = 0, destroyed = false, preloadingText = '';
   let rwSlotCache = Object.create(null);
+
+  function formatPreloadBadge(pl) {
+    if (!pl || typeof pl !== 'object' || !pl.status || pl.status === 'idle') return { text: '', title: '', cls: '' };
+    const ms = Number.isFinite(Number(pl.elapsed_ms)) ? (Math.round(Number(pl.elapsed_ms)) + 'ms') : '';
+    const tasks = pl.tasks && typeof pl.tasks === 'object' ? Object.entries(pl.tasks).map(([k, v]) => k + ':' + v).join(' · ') : '';
+    if (pl.status === 'loading') return { text: '⏳ 预加载中…', title: tasks || '正在预加载当日全景数据', cls: 'sim-pill warn' };
+    if (pl.status === 'partial') return { text: '⚡ 部分预热' + (ms ? (' ' + ms) : ''), title: tasks || '部分模块已预热', cls: 'sim-pill warn' };
+    return { text: '⚡ 全景已预热' + (ms ? (' ' + ms) : ''), title: tasks || '当日全景数据已预热就绪', cls: 'sim-pill down' };
+  }
 
   function setRwSlot(name, html) {
     if (!container || rwSlotCache[name] === html) return;
@@ -96,7 +114,9 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
     if (destroyed || busy) return;
     const start8 = isoToDate8(opts.start_date || customForm.startDate);
     if (start8.length !== 8) { emitToast('请先选择合法的历史起始交易日'); return; }
-    busy = true; render();
+    busy = true;
+    preloadingText = '⏳ 正在预加载 ' + fmtDate(start8) + ' 当日全景数据…';
+    render();
     try {
       const res = await api.post('/replay/start', {
         start_date: start8, campaign_days: Number(opts.campaign_days || customForm.days || 5),
@@ -109,10 +129,14 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       syncNoteFromSession(activeSession);
       const shell = getSimShell();
       if (shell && typeof shell.enterReplay === 'function') shell.enterReplay(activeSession);
-      emitToast('🚀 时空穿越已激活！顶部 Chrono HUD 已点亮，全站进入防剧透回放态');
+      const pl = activeSession && activeSession.preload;
+      const ms = pl && Number.isFinite(Number(pl.elapsed_ms)) ? ('（' + Math.round(Number(pl.elapsed_ms)) + 'ms）') : '';
+      emitToast(pl && pl.status === 'partial'
+        ? ('🚀 时空穿越已激活！当日全景数据部分预加载完成' + ms)
+        : ('🚀 时空穿越已激活！当日全景数据预加载完成' + ms));
       if (typeof onReplayChange === 'function') onReplayChange(activeSession);
     } catch (err) { if (!destroyed) emitToast('开启时光机失败：' + extractErrorMessage(err)); }
-    finally { busy = false; if (!destroyed) render(); }
+    finally { busy = false; preloadingText = ''; if (!destroyed) render(); }
   }
 
   async function doStep(params) {
@@ -173,6 +197,7 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
   async function doNextDay() {
     if (destroyed || !activeSession || busy) return;
     busy = true;
+    preloadingText = '⏳ 正在预加载当日全景数据…';
     patchWarRoom();
     try {
       const shell = getSimShell();
@@ -182,9 +207,12 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       if (destroyed) return;
       if (res && res.session) activeSession = res.session;
       revealPayload = null;
+      const pl = activeSession && activeSession.preload;
+      const ms = pl && Number.isFinite(Number(pl.elapsed_ms)) ? ('（' + Math.round(Number(pl.elapsed_ms)) + 'ms）') : '';
+      if (activeSession) emitToast('⏭ 已切换至 ' + fmtDate(activeSession.as_of_date) + '，当日全景数据预加载完成' + ms);
       await load({ silent: true });
     } catch (err) { if (!destroyed) emitToast('推进次日失败：' + extractErrorMessage(err)); }
-    finally { busy = false; if (!destroyed) render(); }
+    finally { busy = false; preloadingText = ''; if (!destroyed) render(); }
   }
 
   async function doStop() {
@@ -223,14 +251,17 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       + '<div class="sim-muted" style="font-size:0.68rem">本地复盘与 AMV 板块环境自动叠加上限</div></div>'
       + '</div>'
       + '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:0.71rem">'
-      + '<div><span class="sim-pill down">全站 12 模块联动</span> ' + ACTIVE_PANELS.join(' · ') + '</div>'
-      + '<div><span class="sim-pill warn">防剧透沉底锁定 (5)</span> ' + LOCKED_PANELS.join(' · ') + '</div></div></section>';
+      + '<div><span class="sim-pill down">全站 13 模块联动</span> ' + ACTIVE_PANELS.join(' · ') + '</div>'
+      + '<div><span class="sim-pill warn">防剧透沉底锁定 (4)</span> ' + LOCKED_PANELS.join(' · ') + '</div></div></section>';
   }
 
   function renderLaunchpad() {
     rwSlotCache = Object.create(null);
     const presets = (windowsData && windowsData.presets) || [];
-    container.innerHTML = renderWindowsBar()
+    const preloadBanner = preloadingText
+      ? '<div class="sim-loading" role="status" aria-live="polite"><i class="sim-spin"></i><span>' + esc(preloadingText) + '</span></div>'
+      : '';
+    container.innerHTML = preloadBanner + renderWindowsBar()
       + '<section class="sim-card"><div class="sim-card-hd"><h3>🎬 精选经典历史战役（一键穿越）</h3>'
       + '<span class="sim-muted">从本地真实行情与《日复盘》自动精选</span></div>'
       + (presets.length ? '<div class="sim-scen-grid">' + presets.map((p, i) => '<article class="sim-scen-card">'
@@ -249,7 +280,7 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       + '<label class="sim-muted">战役天数 <input class="sim-inp sim-mono" type="number" min="1" max="15" data-rf="days" value="' + esc(customForm.days) + '" style="width:66px" /></label>'
       + '<label class="sim-muted">初始资金 <input class="sim-inp sim-mono" type="number" step="50000" min="10000" data-rf="initialCash" value="' + esc(customForm.initialCash) + '" style="width:108px" /></label>'
       + '<input class="sim-inp" data-rf="name" value="' + esc(customForm.name) + '" placeholder="战役代号（选填）" style="flex:1;min-width:130px" />'
-      + '<button type="button" class="sim-btn primary" data-act="start-custom"' + (busy ? ' disabled' : '') + '>🚀 开启全盘时空穿越</button></div></section>';
+      + '<button type="button" class="sim-btn primary" data-act="start-custom"' + (busy ? ' disabled' : '') + '>' + (busy ? '⏳ 预加载中…' : '🚀 开启全盘时空穿越') + '</button></div></section>';
 
     container.querySelectorAll('[data-rf]').forEach((inp) => inp.addEventListener('input', () => { customForm[inp.dataset.rf] = inp.value; }));
     container.onclick = (ev) => {
@@ -349,6 +380,30 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
     const nxtBtn = root.querySelector('[data-act="next-day"]');
     if (nxtBtn) nxtBtn.disabled = busy || !s.can_next_day;
 
+    const stStrip = root.querySelector('[data-rw-val="status-strip"]');
+    if (stStrip) {
+      const isLoad = Boolean(preloadingText);
+      stStrip.classList.toggle('is-loading', isLoad);
+      const sp = root.querySelector('[data-rw-val="status-spin"]');
+      if (sp) sp.hidden = !isLoad;
+      const pct = rev ? 100 : calcSessionProgressPct(t);
+      const lbl = isLoad
+        ? preloadingText
+        : (rev ? '🔓 当日已破壁揭晓' : (closed ? '🏁 已收盘 · 等待破壁揭晓' : (t < '09:30:00' ? '🌅 盘前晨读 · 准备开盘' : '⚔️ 战役进行中')));
+      const meta = isLoad
+        ? '预热中…'
+        : ('第 ' + (s.day_index || 1) + ' / ' + (s.campaign_days || 5) + ' 日 · 盘中进度 ' + pct + '% (' + t.slice(0, 5) + ' / 15:00)');
+      setTxt(root.querySelector('[data-rw-val="status-lbl"]'), lbl);
+      setTxt(root.querySelector('[data-rw-val="status-meta"]'), meta);
+      const fill = root.querySelector('[data-rw-val="status-fill"]');
+      if (fill) fill.style.width = pct + '%';
+    }
+    const plPill = root.querySelector('[data-rw-val="preload-pill"]');
+    if (plPill) {
+      const bm = formatPreloadBadge(s.preload);
+      plPill.hidden = !bm.text;
+      if (bm.text) { plPill.className = bm.cls; setTxt(plPill, bm.text); plPill.title = bm.title; }
+    }
     setRwSlot('positions', buildPositionsHtml(posList));
     setRwSlot('watch', buildWatchHtml(watch));
     setRwSlot('events', buildEventsHtml());
@@ -368,6 +423,7 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       + '<div class="sim-toolbar"><span class="sim-pill warn" data-rw-val="tier"></span>'
       + '<b class="sim-mono" data-rw-val="clock"></b>'
       + '<span class="sim-pill accent" data-rw-val="day"></span>'
+      + '<span class="sim-pill down" data-rw-val="preload-pill" hidden></span>'
       + '<span class="sim-mono">净值 <b data-rw-val="equity"></b> (<b data-rw-val="ret"></b>)</span>'
       + '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">'
       + '<button type="button" class="sim-btn mini" data-rstep="1">+1m</button>'
@@ -379,6 +435,13 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
       + '<button type="button" class="sim-btn warn mini" data-act="reveal">🔓 破壁揭晓</button>'
       + '<button type="button" class="sim-btn primary mini" data-act="next-day">⏭ 下一日</button>'
       + '<button type="button" class="sim-btn danger mini" data-act="stop">⏏ 结束</button></div></div>'
+      + '<div class="sim-rw-status" data-rw-val="status-strip" role="status" aria-live="polite">'
+      + '  <div class="sim-rw-status-hd">'
+      + '    <span class="sim-rw-status-l"><i class="sim-spin is-sm" data-rw-val="status-spin" hidden></i><span data-rw-val="status-lbl">⚔️ 战役进行中</span></span>'
+      + '    <span class="sim-rw-status-r" data-rw-val="status-meta"></span>'
+      + '  </div>'
+      + '  <div class="sim-rw-prog-track"><div class="sim-rw-prog-fill" data-rw-val="status-fill" style="width:0%"></div></div>'
+      + '</div>'
       + '<div class="sim-grid-2"><div style="display:flex;flex-direction:column;gap:11px">'
       + '<section class="sim-card"><div class="sim-card-hd"><h3>📝 盘前 3 行预判卡（15:00 破壁验真）</h3>'
       + '<button type="button" class="sim-btn primary mini" data-act="save-note">🔒 锁定保存</button></div>'

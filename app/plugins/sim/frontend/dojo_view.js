@@ -31,7 +31,7 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
 
   let scenarios = FALLBACK_SCENARIOS.slice(), session = null, revealData = null;
   let blindMode = true, filterFlat = true, basePosPct = 0, initCash = 500000;
-  let selectedLogic = LOGIC_TAGS[0].id, seatAlloc = {};
+  let selectedLogic = '', seatAlloc = {};
   let autoPlay = false, autoSpeed = 1, turboActive = false, turboPrev = null, playTimer = null, playGen = 0;
   let stepping = false, stepPromise = null, ordering = false, starting = false;
   let tabActive = false, destroyed = false, sessionGen = 0;
@@ -78,7 +78,6 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
         lastIntraTrades = Array.isArray(data.trades) ? data.trades : [];
         lastIntraDate = String(data.date || '').replace(/\D/g, '').slice(0, 8);
       }
-      if (klineHost) klineHost.setTrades(mergeDojoTrades(lastKlineTrades, lastIntraTrades, lastIntraDate));
     },
   }), api);
 
@@ -114,7 +113,7 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
       onRestore: restoreCheckpoint,
       onReveal: revealDojo,
       onPass: () => { if (!isIntraday) { stopAuto(); stepDojo({ step: '1d', pass_action: true }); } },
-      onSelectLogic: (id) => { selectedLogic = id; dojoConsole.render(); },
+      onSelectLogic: (id) => { selectedLogic = (selectedLogic === id) ? '' : id; dojoConsole.render(); },
       onOrder: (side, ratio) => submitDojoOrder({ side, position_pct: ratio, order_type: 'market' }),
       onCancelCond: cancelCondOrder,
       onSaveMistake: saveToMistakeBook,
@@ -237,9 +236,9 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
         if (stepSpec.pass_action) emitToast('🛑 已记录克制空仓 PASS');
         const ended = evs.some((e) => e && e.type === 'end_of_session') || session.can_step === false;
         dataCache.invalidateLive();
-        syncHostVisuals();
         if (klineHost) await klineHost.refresh({ soft: true });
         if (destroyed || myGen !== sessionGen) return false;
+        syncHostVisuals();
         dojoConsole.render();
         if (ended && !getRv()) {
           stepping = false;
@@ -337,8 +336,9 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
       const sideTxt = String(body.side || 'BUY').toUpperCase() === 'BUY' ? '买入' : '卖出';
       emitToast(status === 'PENDING' ? ('✓ 限价' + sideTxt + '已挂单排队') : ('✓ ' + sideTxt + '已成交'));
       dataCache.invalidateLive();
-      syncHostVisuals();
       if (klineHost) await klineHost.refresh({ soft: true });
+      if (destroyed || myGen !== sessionGen) return false;
+      syncHostVisuals();
       return true;
     } catch (err) {
       if (!destroyed) emitToast('道场下单失败：' + extractErrorMessage(err));
@@ -381,8 +381,9 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
       if (destroyed || myGen !== sessionGen) return null;
       if (res && res.session) session = res.session;
       if (fullReload) { revealData = null; dataCache.invalidate(); }
-      syncHostVisuals({ forceBlind: !!fullReload });
       if (fullReload && klineHost) await klineHost.refresh(false);
+      if (destroyed || myGen !== sessionGen) return null;
+      syncHostVisuals({ forceBlind: !!fullReload });
       if (!destroyed && myGen === sessionGen) {
         dojoConsole.render();
         emitToast(typeof okMsg === 'function' ? okMsg(res) : okMsg);
@@ -429,6 +430,7 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
         if (klineHost && session.display_code) klineHost.setCode(session.display_code, session.display_name || session.display_code);
         syncHostVisuals({ forceBlind: true });
         if (klineHost) await klineHost.refresh(false);
+        if (!destroyed && myGen === sessionGen) syncHostVisuals();
       }
       if (!destroyed && myGen === sessionGen) emitToast('🔓 真相已揭晓！后续真实走势已解锁至图表');
     } catch (err) {
@@ -470,7 +472,7 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
     else if (k === 's') { stop(); submitDojoOrder({ side: 'SELL', position_pct: 0.5, order_type: 'market' }); }
     else if (k === 'f') { stop(); submitDojoOrder({ side: 'SELL', position_pct: 1, order_type: 'market' }); }
     else if (k === 'p') { stop(); saveCheckpoint(); }
-    else if (/^[1-5]$/.test(k)) { const tag = LOGIC_TAGS[Number(k) - 1]; if (tag) { stop(); selectedLogic = tag.id; dojoConsole.render(); } }
+    else if (/^[1-5]$/.test(k)) { const tag = LOGIC_TAGS[Number(k) - 1]; if (tag) { stop(); selectedLogic = (selectedLogic === tag.id) ? '' : tag.id; dojoConsole.render(); } }
   }
   if (typeof document !== 'undefined') document.addEventListener('keydown', onCaptureKeyDown, true);
   const shell = getSimShell();

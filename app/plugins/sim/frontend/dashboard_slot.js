@@ -54,14 +54,29 @@ export function mountDashboardStrip(detail) {
 
   async function loadUniverses() {
     st.loading = true;
+    let needFallback = false;
     try {
       const uRes = await api.get('/universes?mode=live_paper').catch(() => null);
-      const raw = (uRes && (uRes.universes || uRes.items)) || [];
-      st.universes = Array.isArray(raw) ? raw.filter((u) => u && u.uid && !u.archived) : [];
+      if (uRes && (Array.isArray(uRes.universes) || Array.isArray(uRes.items))) {
+        const raw = uRes.universes || uRes.items;
+        st.universes = raw.filter((u) => u && u.uid && !u.archived);
+        const shell = getSimShell();
+        const activeUid = (shell && typeof shell.getActiveUniverse === 'function') ? String(shell.getActiveUniverse() || '') : '';
+        if (activeUid && !st.universes.some((u) => u.uid === activeUid)) {
+          if (shell && typeof shell.setActiveUniverse === 'function') shell.setActiveUniverse('');
+          needFallback = true;
+        }
+      }
     } catch (e) { /* keep current */ }
     finally {
       st.loading = false;
-      if (activeState === st) render();
+      if (activeState === st) {
+        render();
+        if (needFallback) {
+          emitToast('原实验舱已不存在，已切回默认主纸面盘');
+          refreshDash();
+        }
+      }
     }
   }
 
@@ -101,6 +116,7 @@ export function mountDashboardStrip(detail) {
       + '  <select class="sim-sel" data-ds="uid" aria-label="切换纸面盘与模拟实验宇宙">' + optsHtml + '</select>'
       + '  <button type="button" class="sim-btn mini" data-ds-act="toggle-create">+ 新建实验舱</button>'
       + '  <button type="button" class="sim-btn mini" data-ds-act="reset-univ"' + (!activeUid ? ' disabled title="切换到 sim 实验宇宙后可一键重置资金"' : '') + '>↺ 重置</button>'
+      + '  <button type="button" class="sim-btn danger mini" data-ds-act="delete-univ"' + (!activeUid ? ' disabled title="默认主纸面盘不可删除，请先选择实验舱"' : ' title="删除当前实验舱（安全归档，不影响主纸面盘）"') + '>🗑 删除</button>'
       + '</div>'
       + '<div class="sim-dash-grp">'
       + '  <button type="button" class="sim-btn mini" data-ds-act="goto-analytics">📊 纪律归因</button>'
@@ -166,6 +182,26 @@ export function mountDashboardStrip(detail) {
         emitToast('✓ 实验宇宙资金已重置');
         refreshDash();
       } catch (err) { emitToast('重置失败：' + extractErrorMessage(err)); }
+      return;
+    }
+
+    if (act === 'delete-univ') {
+      const uid = (shell && typeof shell.getActiveUniverse === 'function') ? String(shell.getActiveUniverse() || '') : '';
+      if (!uid) return;
+      const curObj = st.universes.find((u) => u.uid === uid);
+      const label = (curObj && curObj.name) ? curObj.name : uid;
+      const ok = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+        ? window.confirm('确认删除实验舱「' + label + '」？删除后将从列表移除并切回默认主纸面盘。')
+        : true;
+      if (!ok) return;
+      try {
+        await api.post('/universe/' + encodeURIComponent(uid) + '/delete', {});
+        if (shell && typeof shell.setActiveUniverse === 'function') shell.setActiveUniverse('');
+        await loadUniverses();
+        emitToast('✓ 已删除实验舱：' + label);
+        render();
+        refreshDash();
+      } catch (err) { emitToast('删除实验舱失败：' + extractErrorMessage(err)); }
       return;
     }
   };

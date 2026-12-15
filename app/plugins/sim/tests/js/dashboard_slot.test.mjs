@@ -189,4 +189,58 @@ describe('sim dashboard_slot strip cleanup', () => {
     assert.deepEqual(openEvents[0].detail, { pluginId: 'sim', args: { tab: 'analytics' } });
     assert.deepEqual(openEvents[1].detail, { pluginId: 'sim', args: { tab: 'replay' } });
   });
+
+  it('delete-univ button is disabled on default paper and deletes active universe on confirm', async () => {
+    const postCalls = [];
+    let currentList = [{ uid: 'u1', name: '主线实验舱', archived: false }];
+    const env = createMockEnv({ replay: false, activeUid: 'u1', universes: currentList });
+    env.win.confirm = () => true;
+    globalThis.window = env.win;
+    globalThis.document = env.doc;
+    globalThis.fetch = async (url, init) => {
+      const m = (init && init.method) || 'GET';
+      if (m === 'POST' && String(url).includes('/universe/u1/delete')) {
+        postCalls.push(String(url));
+        currentList = [];
+        return { ok: true, status: 200, statusText: 'OK', async text() { return JSON.stringify({ ok: true, archived: true }); } };
+      }
+      return { ok: true, status: 200, statusText: 'OK', async text() { return JSON.stringify({ universes: currentList }); } };
+    };
+
+    let refreshCount = 0;
+    const slotEl = env.createSlotEl();
+    mountDashboardStrip({ slotEl, refresh: () => { refreshCount += 1; } });
+    await flushAsync();
+
+    assert.match(slotEl.innerHTML, /data-ds-act="delete-univ"/);
+    assert.doesNotMatch(slotEl.innerHTML, /data-ds-act="delete-univ"[^>]*disabled/);
+
+    await slotEl.onclick(makeClickEvent('delete-univ'));
+    await flushAsync();
+
+    assert.equal(postCalls.length, 1);
+    assert.equal(env.win.__v2SimShell.getActiveUniverse(), '');
+    assert.ok(refreshCount >= 1);
+    assert.match(slotEl.innerHTML, /data-ds-act="delete-univ"[^>]*disabled/);
+  });
+
+  it('auto-falls back to default paper when persisted activeUid no longer exists', async () => {
+    const env = createMockEnv({
+      replay: false,
+      activeUid: 'u_deleted',
+      universes: [{ uid: 'u_other', name: '其他实验舱', archived: false }],
+    });
+    globalThis.window = env.win;
+    globalThis.document = env.doc;
+    globalThis.fetch = env.mockFetch;
+
+    let refreshCount = 0;
+    const slotEl = env.createSlotEl();
+    mountDashboardStrip({ slotEl, refresh: () => { refreshCount += 1; } });
+    await flushAsync();
+
+    assert.equal(env.win.__v2SimShell.getActiveUniverse(), '');
+    assert.equal(refreshCount, 1);
+    assert.ok(env.dispatchedEvents.some((ev) => ev.type === 'panel:toast' && String(ev.detail && ev.detail.text).includes('已切回默认主纸面盘')));
+  });
 });

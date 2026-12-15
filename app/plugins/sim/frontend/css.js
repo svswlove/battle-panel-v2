@@ -144,8 +144,18 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
 .sim-tbl th.c,.sim-tbl td.c{text-align:center}
 .sim-quick-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 10px;border-radius:var(--radius-md);background:var(--card2);border:1px solid var(--line)}
 .sim-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;min-height:220px;color:var(--dim)}
+.sim-loading[hidden]{display:none}
 .sim-spin{width:22px;height:22px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 26%,transparent);border-top-color:var(--accent);animation:simSpin 760ms linear infinite}
+.sim-spin.is-sm{width:14px;height:14px;border-width:2px;flex:none}
+.sim-spin[hidden]{display:none}
 @keyframes simSpin{to{transform:rotate(360deg)}}
+.sim-rw-status{display:flex;flex-direction:column;gap:6px;padding:8px 11px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line)}
+.sim-rw-status.is-loading{border-color:color-mix(in srgb,var(--warn) 55%,var(--line))}
+.sim-rw-status-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.74rem}
+.sim-rw-status-l{display:inline-flex;align-items:center;gap:6px;font-weight:700;color:var(--fg-strong)}
+.sim-rw-status-r{font-family:var(--font-mono);font-size:0.71rem;color:var(--dim)}
+.sim-rw-prog-track{width:100%;height:6px;border-radius:var(--radius-pill);background:var(--card2);border:1px solid var(--line-soft);overflow:hidden}
+.sim-rw-prog-fill{height:100%;width:0;border-radius:var(--radius-pill);background:linear-gradient(90deg,var(--accent-solid,var(--accent)),var(--up-solid,var(--up)));transition:width var(--fx-fast) var(--ease-standard)}
 .sim-empty-inline{padding:16px 12px;text-align:center;color:var(--dim);font-size:0.75rem}
 
 /* 模式二：嵌入式原生 K线 v2 训练道场 + 右侧极简零滚动控制台 */
@@ -154,7 +164,7 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
   position:relative;width:100%;height:calc(100vh - var(--sim-hud-h,0px) - 116px);min-height:540px;
   border-radius:var(--radius-md);overflow:hidden;background:var(--bg);
 }
-.sim-dc{display:flex;flex-direction:column;gap:6px;padding:7px;font-size:0.73rem;color:var(--fg)}
+.sim-dc{display:flex;flex-direction:column;gap:6px;padding:7px;font-size:0.73rem;color:var(--fg);min-height:100%}
 .sim-dc-sec{display:flex;flex-direction:column;gap:5px;padding:6px 8px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line)}
 .sim-dc-top{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:nowrap;min-width:0}
 .sim-dc-top-l{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
@@ -187,6 +197,24 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
 .sim-dc-tbox[hidden]{display:none}
 .sim-dc-kpi{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px;padding:6px 7px;border-radius:var(--radius-sm);background:var(--card2);font-size:0.7rem;line-height:1.35}
 .sim-dc-kpi-lbl{font-size:0.65rem;color:var(--dim)}
+.sim-dc-posbar{display:flex;flex-direction:column;gap:4px;padding:4px 6px;border-radius:var(--radius-sm);background:var(--card2)}
+.sim-dc-posbar-nums{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:0.67rem;color:var(--dim)}
+.sim-dc-posbar-nums b{color:var(--fg-strong);font-weight:700}
+.sim-dc-posbar-track{display:flex;width:100%;height:7px;border-radius:var(--radius-pill);overflow:hidden;background:var(--line-soft)}
+.sim-dc-posbar-seg{height:100%;min-width:0;transition:width var(--fx-fast) var(--ease-standard)}
+.sim-dc-posbar-seg.is-sellable{background:var(--up)}
+.sim-dc-posbar-seg.is-frozen{background:var(--warn-solid,var(--warn))}
+.sim-dc-posbar-seg.is-avail{background:color-mix(in srgb,var(--down) 36%,var(--card))}
+.sim-dc-trades-sec{flex:1;min-height:110px;display:flex;flex-direction:column}
+.sim-dc-trades-list{display:flex;flex-direction:column;gap:3px;flex:1;min-height:0;max-height:240px;overflow:auto}
+.sim-dc-trades-empty{padding:14px 6px;text-align:center;color:var(--dim);font-size:0.7rem}
+.sim-dc-tr-row{display:flex;align-items:center;gap:5px;padding:3px 5px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.67rem;line-height:1.3}
+.sim-dc-tr-side{flex:none;padding:0 4px;border-radius:3px;font-weight:700;font-size:0.64rem}
+.sim-dc-tr-side.is-buy{background:var(--up-bg);color:var(--up-ink,var(--up))}
+.sim-dc-tr-side.is-sell{background:var(--down-bg);color:var(--down-ink,var(--down))}
+.sim-dc-tr-mid{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
+.sim-dc-tr-tm{color:var(--dim);font-size:0.63rem}
+.sim-dc-tr-pnl{flex:none;text-align:right;font-weight:650;white-space:nowrap}
 .sim-dc-conds{display:flex;flex-direction:column;gap:3px}
 .sim-dc-cond{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:3px 6px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft);font-size:0.69rem}
 .sim-dc-hint{font-size:0.66rem;color:var(--dim);line-height:1.35}
@@ -310,11 +338,11 @@ html[data-theme-base="dark"] .sim-root,html[data-theme-base="dark"] .sim-dash-st
   .sim-kpi-grid,.sim-kpi-grid.cols-6,.sim-field-grid,.sim-win-grid,.sim-acts{grid-template-columns:1fr}
 }
 html[data-userfx="off"] .sim-pane.on,html[data-userfx="off"] .sim-modal-scrim{animation:none}
-html[data-userfx="off"] .sim-btn,html[data-userfx="off"] .sim-tab,html[data-userfx="off"] .sim-chip,html[data-userfx="off"] .sim-scen-card,html[data-userfx="off"] .sim-bar-fill{transition:none}
+html[data-userfx="off"] .sim-btn,html[data-userfx="off"] .sim-tab,html[data-userfx="off"] .sim-chip,html[data-userfx="off"] .sim-scen-card,html[data-userfx="off"] .sim-bar-fill,html[data-userfx="off"] .sim-dc-posbar-seg,html[data-userfx="off"] .sim-rw-prog-fill{transition:none}
 @media (prefers-reduced-motion: reduce){
   .sim-pane.on,.sim-modal-scrim{animation:none}
   .sim-spin{animation:none;opacity:.75}
-  .sim-btn,.sim-tab,.sim-chip,.sim-scen-card,.sim-bar-fill{transition:none}
+  .sim-btn,.sim-tab,.sim-chip,.sim-scen-card,.sim-bar-fill,.sim-dc-posbar-seg,.sim-rw-prog-fill{transition:none}
 }
 `;
 

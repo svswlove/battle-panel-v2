@@ -631,11 +631,11 @@ def test_v3_dojo_t0_auction_blind_pending_and_time_clamp(tmp_path: Path) -> None
 
 def test_v3_dojo_120_day_daily_window_and_natural_truncation(tmp_path: Path) -> None:
     """验证日线道场放开至 120 日波段窗口、近端自然截断、反复波段交易与提前揭晓，同时保持分时/多票卡位默认不变。"""
-    # 1. 场景元数据：6 大单票日线场景均为 120 日，mainline_seat 保持 5 日
+    # 1. 场景元数据：6 大单票日线场景均为无上限（default_days=0, unlimited=True），mainline_seat 保持 5 日
     sc_map = {s["id"]: s for s in dojo.list_scenarios()}
     for sid in ("random_blind", "ice_rebound", "mainline_divergence", "trend_hold", "high_fade", "mistake_retest"):
-        assert sc_map[sid]["default_days"] == 120
-    assert sc_map["mainline_seat"]["default_days"] == 5
+        assert sc_map[sid]["default_days"] == 0 and sc_map[sid]["unlimited"] is True
+    assert sc_map["mainline_seat"]["default_days"] == 5 and sc_map["mainline_seat"]["unlimited"] is False
 
     # 2. 构造 260 个连续交易日的历史环境（支持 warmup>=60 + forward=120）
     dates: list[str] = []
@@ -686,32 +686,77 @@ def test_v3_dojo_120_day_daily_window_and_natural_truncation(tmp_path: Path) -> 
     store = SimStore(ctx=ctx)
     md = SimMarketData(ctx=ctx)
 
-    # 3. 日线随机抽题与指定标的均放开至 120 日
+    # 3. 日线随机抽题与指定标的默认无上限（unlimited=True，按全部可用历史不截断）
     s_rand = dojo.start_session(store, md, scenario="random_blind", mode="kline", blind=True, seed=7)
-    assert s_rand["total_days"] == 120
+    assert s_rand["unlimited"] is True
+    assert s_rand["total_days"] >= 100
 
     s_exp = dojo.start_session(
         store, md, scenario="random_blind", mode="free", blind=False, ts_code=ts_code, start_date=dates[80], initial_cash=500000.0
     )
-    assert s_exp["total_days"] == 120
+    assert s_exp["unlimited"] is True
+    assert s_exp["total_days"] == 180
     uid = s_exp["uid"]
 
-    # 连续做两轮波段并突破旧 20 日限制（推进至第 30 天仍可继续，且可随时提前揭晓）
+    # 显式传入 target_days=30 仍支持按指定天数限长
+    s_fixed = dojo.start_session(
+        store, md, scenario="random_blind", mode="free", blind=False, ts_code=ts_code, start_date=dates[80], target_days=30
+    )
+    assert s_fixed["unlimited"] is False and s_fixed["total_days"] == 30
+
+    # 连续做两轮波段并检验仓位冻结口径 + 卖出单笔盈亏明细
     b1 = dojo.place_dojo_order(uid, store, md, {"side": "BUY", "qty": 200, "order_type": "market"})
     assert b1["ok"] is True
+    assert b1["session"]["position"]["t1_locked_qty"] == 200
+    assert b1["session"]["position"]["available_qty"] == 0
+    assert b1["session"]["position"]["frozen_qty"] == 0
+    assert b1["session"]["account"]["frozen_cash"] == 0.0
+    assert b1["session"]["account"]["available_cash"] == pytest.approx(b1["session"]["account"]["cash"], abs=0.01)
     for _ in range(10):
         dojo.step_session(uid, store, md, step="1d")
     s1 = dojo.place_dojo_order(uid, store, md, {"side": "SELL", "qty": 200, "order_type": "market"})
     assert s1["ok"] is True and s1["session"]["position"] is None
+    execs = s1["session"]["executions"]
+    assert len(execs) == 2
+    assert execs[0]["side"] == "BUY" and execs[0]["realized_pnl"] is None
+    assert execs[1]["side"] == "SELL" and execs[1]["realized_pnl"] is not None and execs[1]["realized_pnl_pct"] is not None
+
     for _ in range(15):
         dojo.step_session(uid, store, md, step="1d")
     b2 = dojo.place_dojo_order(uid, store, md, {"side": "BUY", "qty": 200, "order_type": "market"})
     assert b2["ok"] is True and b2["session"]["day_index"] == 26
-    assert b2["session"]["total_days"] == 120
+    assert b2["session"]["total_days"] == 180
     rev = dojo.reveal_session(uid, store, md)
     assert rev["session"]["revealed"] is True and rev["reveal"]["grade"] in ("S", "A", "B", "C", "D")
 
-    # 4. 手动指定较近 start_date（仅剩 12 个交易日 < 120）：自然截断为 12 天，不报错
+    # 双盲模式步进后，历史 K 线的脱敏时间戳保持绝对锚定（零漂移）
+    s_bl = dojo.start_session(
+        store, md, scenario="random_blind", mode="blind", blind=True, ts_code=ts_code, start_date=dates[80]
+    )
+    bl_uid = s_bl["uid"]
+    st_bl0 = store.get_universe(bl_uid)
+    assert st_bl0 is not None
+    k0 = dojo.build_dojo_kline(st_bl0, store, md, period="d", limit=60)
+    t_last_0 = k0["bars"][-1]["t"]
+    t_prev_0 = k0["bars"][-2]["t"]
+    dojo.step_session(bl_uid, store, md, step="1d")
+    st_bl1 = store.get_universe(bl_uid)
+    assert st_bl1 is not None
+    k1 = dojo.build_dojo_kline(st_bl1, store, md, period="d", limit=60)
+    assert k1["bars"][-2]["t"] == t_last_0
+    assert k1["bars"][-3]["t"] == t_prev_0
+    assert k1["bars"][-1]["t"] > t_last_0
+
+    # 旧成交记录缺失 realized_pnl 时由 _annotate_exec_pnl 按 FIFO 补算
+    fifo_rows = dojo._annotate_exec_pnl([
+        {"side": "BUY", "qty": 100, "price": 10.0, "amount": 1000.0, "fee": 5.0},
+        {"side": "SELL", "qty": 100, "price": 11.0, "amount": 1100.0, "fee": 5.0},
+    ])
+    assert fifo_rows[0] == (None, None)
+    assert fifo_rows[1][0] == pytest.approx(90.0, abs=0.01)
+    assert fifo_rows[1][1] == pytest.approx(8.96, abs=0.05)
+
+    # 4. 手动指定较近 start_date（仅剩 12 个交易日）：自然截断为 12 天，不报错
     s_near = dojo.start_session(
         store, md, mode="free", blind=False, ts_code=ts_code, start_date=dates[-12]
     )
@@ -721,7 +766,7 @@ def test_v3_dojo_120_day_daily_window_and_natural_truncation(tmp_path: Path) -> 
     s_intra = dojo.start_session(
         store, md, mode="intraday", blind=False, ts_code=ts_code, start_date=dates[100]
     )
-    assert s_intra["total_days"] == 20 and s_intra["t_plus_zero"] is True
+    assert s_intra["total_days"] == 20 and s_intra["t_plus_zero"] is True and s_intra["unlimited"] is False
 
 
 

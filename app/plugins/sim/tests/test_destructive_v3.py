@@ -472,7 +472,14 @@ def test_v3_no_stop_loss_buy_fills_immediately(tmp_path: Path, monkeypatch: pyte
     assert body_d["status"] == "FILLED"
     assert "NO_STOP_LOSS" not in (body_d.get("discipline") or {}).get("flag_codes", [])
 
-    # B. 普通模拟盘宇宙 HTTP 路由（不填 stop_loss_1r，正常仓位 20% 秒成交）
+    # B. 普通模拟盘宇宙 HTTP 路由（不填 stop_loss_1r，交易时段正常仓位 20% 秒成交）
+    from app.plugins.sim import matching as sim_matching  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        sim_matching,
+        "now_beijing",
+        lambda: dt.datetime(2026, 12, 15, 10, 30, 0, tzinfo=dt.timezone(dt.timedelta(hours=8))),
+    )
     univ_dir = tmp_path / "univ_nosl"
     univ_dir.mkdir(parents=True, exist_ok=True)
     ctx_u, _st_u, _md_u = _build_replay_fixture(univ_dir, monkeypatch)

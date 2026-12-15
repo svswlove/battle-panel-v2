@@ -1,8 +1,14 @@
 // 模拟道场 · 嵌入式 K线 v2 右侧极简零滚动训练控制台（静态 DOM 骨架 + 原地 Patch，零事前止损阻断）
 import {
-  LOGIC_TAGS, buildSparklineSvg, esc, fmtDate, fmtMoney, fmtNum, fmtPct,
-  normalizeCode, numOrNull, renderMarkdownSafe, signCls, stockLinkHtml,
+  LOGIC_TAGS, esc, fmtMoney, fmtNum, fmtPct,
+  normalizeCode, numOrNull, signCls,
 } from './helpers.js';
+import {
+  computePositionBarModel, renderCondsHtml, renderRevealHtml,
+  renderScenariosHtml, renderSeatArenaHtml, renderTradesHtml,
+} from './dojo_console_widgets.js';
+
+export { renderSeatArenaHtml };
 
 export const FALLBACK_SCENARIOS = Object.freeze([
   { id: 'random_blind', icon: '🎲', title: '随机双盲', desc: '全周期高流动标的盲考' },
@@ -13,45 +19,6 @@ export const FALLBACK_SCENARIOS = Object.freeze([
   { id: 'mistake_retest', icon: '📓', title: '错题重考', desc: '历史错题双盲再战' },
   { id: 'mainline_seat', icon: '👑', title: '多票卡位', desc: '同屏选真龙快进5日' },
 ]);
-
-export function renderSeatArenaHtml(session, seatAlloc, rv) {
-  const cands = Array.isArray(session && session.candidates) ? session.candidates : [];
-  const totalPct = Object.values(seatAlloc || {}).reduce((a, b) => a + Number(b || 0), 0);
-  const rankMap = new Map();
-  if (rv && Array.isArray(rv.ranking)) rv.ranking.forEach((r) => rankMap.set(r.candidate_id, r));
-  return '<div class="sim-toolbar"><span class="sim-pill up">👑 主线多票卡位</span>'
-    + '<b>' + esc((session && session.display_sector) || (rv && rv.sector_name) || '匿名主线启动日') + '</b>'
-    + '<span class="sim-muted">已分配 <b class="sim-mono">' + totalPct + '%</b> / 100%</span>'
-    + '<div style="margin-left:auto;display:flex;gap:6px">'
-    + (!rv
-      ? '<button type="button" class="sim-btn primary mini" data-seat-act="submit">⚡ 确认选龙，快进5日验真</button>'
-      : '<button type="button" class="sim-btn warn mini" data-seat-act="mistake">📥 收入错题本</button><button type="button" class="sim-btn primary mini" data-seat-act="again">🔁 再战卡位</button>')
-    + '<button type="button" class="sim-btn mini" data-seat-act="back">← 返回单票 K 线训练</button></div></div>'
-    + '<div class="sim-seat-grid">' + cands.map((c) => {
-      const cid = c.candidate_id || c.alias;
-      const alloc = Number((seatAlloc && seatAlloc[cid]) || 0);
-      const rk = rankMap.get(cid);
-      const isWin = Boolean(rk && rk.is_dragon);
-      const fwd = rk ? rk.forward_5d_pct : c.forward_5d_pct;
-      return '<div class="sim-seat-card' + (isWin ? ' winner' : (alloc > 0 ? ' picked' : '')) + '">'
-        + '<div style="display:flex;justify-content:space-between;gap:6px"><b>'
-        + (rv && (rk || c).ts_code ? stockLinkHtml((rk || c).ts_code, (rk || c).name || cid) : esc(c.display_name || c.alias)) + '</b>'
-        + (isWin ? '<span class="sim-pill up">🐉 真龙</span>' : '<span class="sim-pill accent">第' + esc(c.sector_rank ?? '—') + '</span>') + '</div>'
-        + buildSparklineSvg((c.mini_bars || []).map((b) => Number(b.c ?? b.close ?? 0)), { height: 50 })
-        + '<div class="sim-mono" style="display:flex;justify-content:space-between;font-size:0.7rem"><span>当日 <b class="' + signCls(c.day_pct) + '">' + fmtPct(c.day_pct, 1) + '</b></span><span>量比 <b>' + fmtNum(c.vol_ratio, 2) + '</b></span></div>'
-        + (rv ? '<div class="sim-mono" style="font-size:0.72rem">5日 <b class="' + signCls(fwd) + '">' + fmtPct(fwd) + '</b></div>'
-          : '<div class="sim-chips-wrap">' + [0, 25, 50, 100].map((p) => '<button type="button" class="sim-chip' + (alloc === p ? ' on' : '') + '" data-seat="' + esc(cid) + '" data-pct="' + p + '">' + (p ? (p + '%') : '弃权') + '</button>').join('') + '</div>')
-        + '</div>';
-    }).join('') + '</div>';
-}
-
-function condLabel(type) {
-  const map = {
-    take_profit: '止盈', stop_loss: '止损', trailing_sell: '移动止盈',
-    breakout_buy: '突破买', ma5_break: '破MA5',
-  };
-  return map[type] || type || '条件';
-}
 
 function setTxt(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
@@ -127,74 +94,6 @@ export function createDojoConsole({ getModel, actions }) {
     }
   }
 
-  function renderRevealHtml(m) {
-    const rv = m.revealData;
-    const s = m.session;
-    if (!rv || !s || !s.revealed) return '';
-    const grade = String(rv.grade || 'B').toUpperCase();
-    const b = rv.benchmarks || {};
-    const userPct = numOrNull(b.user_return_pct ?? rv.return_pct) ?? 0;
-    const rows = [
-      { label: '你的操作收益', val: userPct },
-      b.buy_and_hold_pct != null ? { label: '买入持有 B&H', val: Number(b.buy_and_hold_pct) } : null,
-      b.ma5_stop_pct != null ? { label: '破MA5 基准', val: Number(b.ma5_stop_pct) } : null,
-      b.mistake_orig_pnl_pct != null ? { label: '错题原操作', val: Number(b.mistake_orig_pnl_pct) } : null,
-    ].filter(Boolean);
-    const maxAbs = Math.max(5, ...rows.map((r) => Math.abs(r.val || 0)));
-    const alphaBh = numOrNull(b.alpha_vs_bh_pct);
-    const sum = rv.summary || {};
-    const excerpt = (rv.daily_review && rv.daily_review.excerpt) || '';
-
-    return '<section class="sim-dc-rev">'
-      + '<div style="display:flex;align-items:center;gap:9px">'
-      + '  <div class="sim-grade-badge grade-' + esc(grade) + '">' + esc(grade) + '</div>'
-      + '  <div style="min-width:0;flex:1">'
-      + '    <div style="font-weight:750;color:var(--fg-strong);display:flex;align-items:center;gap:5px;flex-wrap:wrap">'
-      + (rv.ts_code ? stockLinkHtml(rv.ts_code, (rv.name || rv.ts_code) + ' ' + rv.ts_code) : esc(rv.name || '揭晓'))
-      + (rv.quadrant ? ('<span class="sim-pill accent">' + esc(rv.quadrant) + '</span>') : '')
-      + '    </div>'
-      + '    <div class="sim-mono sim-muted" style="font-size:0.67rem">' + fmtDate(rv.start_date) + ' → ' + fmtDate(rv.current_date || rv.end_date)
-      + (rv.score != null ? (' · ' + fmtNum(rv.score, 1) + '分') : '') + '</div>'
-      + '  </div></div>'
-      + '<div class="sim-bench-bars">'
-      + rows.map((r) => '<div class="sim-bench-row"><span>' + esc(r.label) + '</span>'
-        + '<div class="sim-bar-track"><div class="sim-bar-fill ' + (r.val >= 0 ? 'is-up' : 'is-ok') + '" style="width:'
-        + Math.min(100, Math.round((Math.abs(r.val) / maxAbs) * 100)) + '%"></div></div>'
-        + '<b class="sim-mono ' + signCls(r.val) + '" style="text-align:right">' + fmtPct(r.val) + '</b></div>').join('')
-      + '</div>'
-      + '<div class="sim-dc-row" style="font-size:0.68rem">'
-      + (alphaBh != null ? ('<span class="sim-pill ' + (alphaBh >= 0 ? 'up' : 'down') + '">较B&H ' + fmtPct(alphaBh) + '</span>') : '')
-      + (sum.avg_mae_pct != null ? ('<span class="sim-pill">MAE ' + fmtPct(sum.avg_mae_pct, 1) + '</span>') : '')
-      + (sum.avg_mfe_pct != null ? ('<span class="sim-pill">MFE ' + fmtPct(sum.avg_mfe_pct, 1) + '</span>') : '')
-      + '</div>'
-      + (rv.diagnosis ? ('<div class="sim-muted" style="font-size:0.71rem;line-height:1.45">' + esc(rv.diagnosis) + '</div>') : '')
-      + (excerpt ? ('<details class="sim-dc-det"><summary>📝 历史《日复盘》摘录</summary>' + renderMarkdownSafe(excerpt) + '</details>') : '')
-      + '<div class="sim-dc-grid2">'
-      + '  <button type="button" class="sim-btn warn mini" data-dc-act="save-mistake">📥 收入错题本</button>'
-      + '  <button type="button" class="sim-btn primary mini" data-dc-act="next-random">🎲 下一题 (R)</button>'
-      + '</div></section>';
-  }
-
-  function renderCondsHtml(s) {
-    const conds = (s && Array.isArray(s.cond_orders))
-      ? s.cond_orders.filter((c) => String(c.status || 'ACTIVE').toUpperCase() === 'ACTIVE')
-      : [];
-    if (!conds.length) return '';
-    return conds.map((c) => '<div class="sim-dc-cond"><span><b class="' + (c.type === 'take_profit' ? 'sim-up' : 'sim-down') + '">'
-      + esc(condLabel(c.type)) + '</b> <span class="sim-mono">' + fmtNum(c.trigger_price, 2) + ' × ' + (c.qty || 0) + '</span></span>'
-      + '<button type="button" class="sim-btn danger mini" data-dc-cancel-cond="' + esc(c.cond_id) + '" title="撤销条件单">✕</button></div>').join('');
-  }
-
-  function renderScenariosHtml(m) {
-    const isIntra = m.fixedMode === 'intraday';
-    const list = (Array.isArray(m.scenarios) ? m.scenarios : []).filter((sc) => !(isIntra && sc.id === 'mainline_seat'));
-    return '<div class="sim-chips-wrap">'
-      + list.map((sc) => '<button type="button" class="sim-chip' + (m.session && m.session.scenario === sc.id ? ' on' : '')
-        + '" data-dc-scen="' + esc(sc.id) + '" title="' + esc(sc.desc || '') + '">'
-        + esc(sc.icon || '🥋') + ' ' + esc(sc.title) + '</button>').join('')
-      + '</div>';
-  }
-
   function render() {
     if (!rootEl || !refs) return;
     const m = getModel();
@@ -217,7 +116,7 @@ export function createDojoConsole({ getModel, actions }) {
 
     // 1. 顶行进度（原地 patch）
     if (isIntra) setTxt(refs.progress, s ? tStr : '09:31');
-    else setTxt(refs.progress, s ? ('Day ' + (s.day_index || 1) + '/' + (s.total_days || 120)) : '就绪');
+    else setTxt(refs.progress, s ? (s.unlimited ? ('Day ' + (s.day_index || 1)) : ('Day ' + (s.day_index || 1) + '/' + (s.total_days || 120))) : '就绪');
     if (refs.blindCk) refs.blindCk.checked = !!m.blindMode;
     if (refs.flatCk) refs.flatCk.checked = !!m.filterFlat;
 
@@ -282,6 +181,13 @@ export function createDojoConsole({ getModel, actions }) {
       setCls(refs.pnlPct, 'sim-muted');
       setTxt(refs.pnlAmt, '');
     }
+    const pb = computePositionBarModel(s, m.initCash);
+    setTxt(refs.pbTotal, Math.round(pb.totalPct) + '%');
+    setTxt(refs.pbFrozen, Math.round(pb.frozenPct) + '%');
+    setTxt(refs.pbAvail, Math.round(pb.availPct) + '%');
+    if (refs.pbSegSell) refs.pbSegSell.style.width = pb.sellablePct + '%';
+    if (refs.pbSegFrozen) refs.pbSegFrozen.style.width = pb.frozenPct + '%';
+    if (refs.pbSegAvail) refs.pbSegAvail.style.width = pb.availPct + '%';
 
     // 5. 闪电买卖按钮（静态按钮，stepping 期间绝不禁用！）
     refs.buyBtns.forEach((b) => { b.disabled = lockTrade; });
@@ -316,10 +222,13 @@ export function createDojoConsole({ getModel, actions }) {
       setTxt(refs.revealBtn, done ? '🔓 已揭晓' : '🔓 揭晓');
     }
 
-    // 7. 底部选填标签与场景芯片（原地 patch）
-    setTxt(refs.logicCur, m.selectedLogic || LOGIC_TAGS[0].id);
+    // 7. 底部选填标签、场景芯片与成交明细（原地 patch）
+    setTxt(refs.logicCur, m.selectedLogic || '未填');
     refs.logicBtns.forEach((b) => b.classList.toggle('on', b.dataset.dcLogic === m.selectedLogic));
     setSlotHtml('scenarios', renderScenariosHtml(m));
+    const execCount = (s && Array.isArray(s.executions)) ? s.executions.length : 0;
+    setTxt(refs.tradesCnt, execCount + '笔');
+    setSlotHtml('trades', renderTradesHtml(s));
   }
 
   function startPickedStock() {
@@ -345,7 +254,7 @@ export function createDojoConsole({ getModel, actions }) {
       + '<section class="sim-dc-sec">'
       + '  <div class="sim-dc-top">'
       + '    <div class="sim-dc-top-l">'
-      + '      <span class="sim-mono" style="font-weight:750;color:var(--fg-strong)" data-dc-val="progress">' + (isIntra ? '09:31' : 'Day 1/120') + '</span>'
+      + '      <span class="sim-mono" style="font-weight:750;color:var(--fg-strong)" data-dc-val="progress">' + (isIntra ? '09:31' : 'Day 1') + '</span>'
       + (isIntra ? '<span class="sim-pill up">T+0 自由买卖</span>' : '')
       + '    </div>'
       + '    <div class="sim-dc-top-r">'
@@ -393,6 +302,18 @@ export function createDojoConsole({ getModel, actions }) {
       + '    <div><div class="sim-dc-kpi-lbl">' + (isIntra ? '持仓 / T+0可卖' : '持仓 / 可卖') + '</div><div class="sim-mono"><b data-dc-val="pos-qty">空仓</b><span data-dc-val="pos-sep" hidden> / </span><span data-dc-val="pos-avail" hidden></span></div></div>'
       + '    <div><div class="sim-dc-kpi-lbl">均价 / 现价</div><div class="sim-mono" data-dc-val="avg-last">— / —</div></div>'
       + '    <div><div class="sim-dc-kpi-lbl">持仓浮盈</div><div class="sim-mono"><b data-dc-val="pos-pnl-pct">—</b> <span data-dc-val="pos-pnl-amt"></span></div></div>'
+      + '  </div>'
+      + '  <div class="sim-dc-posbar">'
+      + '    <div class="sim-dc-posbar-nums sim-mono">'
+      + '      <span>总仓 <b data-dc-val="pb-total">0%</b></span>'
+      + '      <span>冻结 <b data-dc-val="pb-frozen">0%</b></span>'
+      + '      <span>可用 <b data-dc-val="pb-avail">100%</b></span>'
+      + '    </div>'
+      + '    <div class="sim-dc-posbar-track">'
+      + '      <div class="sim-dc-posbar-seg is-sellable" data-dc-val="pb-seg-sell" style="width:0%"></div>'
+      + '      <div class="sim-dc-posbar-seg is-frozen" data-dc-val="pb-seg-frozen" style="width:0%"></div>'
+      + '      <div class="sim-dc-posbar-seg is-avail" data-dc-val="pb-seg-avail" style="width:100%"></div>'
+      + '    </div>'
       + '  </div>'
       + '</section>'
       // 4. ⚡ 闪电买卖区（置顶免滚动，静态按钮永不重建）
@@ -443,11 +364,16 @@ export function createDojoConsole({ getModel, actions }) {
       + '</section>'
       // 6. 底部轻折叠选填标签
       + '<details class="sim-dc-det">'
-      + '  <summary>🏷 选填标签 · <span data-dc-val="logic-cur">' + esc(m.selectedLogic || LOGIC_TAGS[0].id) + '</span></summary>'
+      + '  <summary>🏷 选填标签 · <span data-dc-val="logic-cur">' + esc(m.selectedLogic || '未填') + '</span></summary>'
       + '  <div class="sim-chips-wrap">'
       + LOGIC_TAGS.map((t) => '<button type="button" class="sim-chip" data-dc-logic="' + esc(t.id) + '" title="' + esc(t.hint) + '">' + esc(t.label) + '</button>').join('')
       + '  </div>'
       + '</details>'
+      // 7. 底部成交明细（利用剩余空间展示单笔盈亏）
+      + '<section class="sim-dc-sec sim-dc-trades-sec">'
+      + '  <div class="sim-dc-hd"><span>📋 成交明细</span><span class="sim-mono sim-muted" data-dc-val="trades-cnt">0笔</span></div>'
+      + '  <div class="sim-dc-trades-list" data-dc-slot="trades"><div class="sim-dc-trades-empty">暂无成交</div></div>'
+      + '</section>'
       + '</div>';
 
     const q = (sel) => el.querySelector(sel);
@@ -476,6 +402,12 @@ export function createDojoConsole({ getModel, actions }) {
       avgLast: q('[data-dc-val="avg-last"]'),
       pnlPct: q('[data-dc-val="pos-pnl-pct"]'),
       pnlAmt: q('[data-dc-val="pos-pnl-amt"]'),
+      pbTotal: q('[data-dc-val="pb-total"]'),
+      pbFrozen: q('[data-dc-val="pb-frozen"]'),
+      pbAvail: q('[data-dc-val="pb-avail"]'),
+      pbSegSell: q('[data-dc-val="pb-seg-sell"]'),
+      pbSegFrozen: q('[data-dc-val="pb-seg-frozen"]'),
+      pbSegAvail: q('[data-dc-val="pb-seg-avail"]'),
       buyBtns: Array.from(el.querySelectorAll('[data-dc-ord^="BUY:"]')),
       sellBtns: Array.from(el.querySelectorAll('[data-dc-ord^="SELL:"]')),
       passBtn: q('[data-dc-act="pass"]'),
@@ -491,6 +423,7 @@ export function createDojoConsole({ getModel, actions }) {
       revealBtn: q('[data-dc-act="reveal"]'),
       logicCur: q('[data-dc-val="logic-cur"]'),
       logicBtns: Array.from(el.querySelectorAll('[data-dc-logic]')),
+      tradesCnt: q('[data-dc-val="trades-cnt"]'),
     };
 
     const onSearchInput = () => {
