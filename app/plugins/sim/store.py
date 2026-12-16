@@ -1,13 +1,6 @@
 # -*- coding: utf-8 -*-
 """app/plugins/sim/store.py · 多宇宙隔离账本与个人错题本存储。
 
-存储布局（默认在 ctx.data_dir，即 data/panel_v2/sim/）：
-  index.json                   宇宙清单 + active_live_id / active_replay_id
-  mistake_book.json            个人错题本
-  universes/<uid>/state.json   单宇宙当前账户、持仓分批 lots、挂单、条件单、净值曲线
-  universes/<uid>/executions.jsonl  不可变原子成交流水
-  universes/<uid>/decisions.jsonl   不可变决策上下文快照
-
 所有写盘与互斥锁严格走 app.core.contract 转口原语（零直写、零删除、零第三方库）。
 """
 from __future__ import annotations
@@ -30,31 +23,24 @@ from app.core.contract import (
 )
 
 __all__ = [
-    "DEFAULT_CONFIG",
-    "DEFAULT_INITIAL_CASH",
-    "VALID_ACTIONS",
-    "VALID_MODES",
-    "SimStore",
-    "default_universe_state",
-    "now_str",
-    "today8",
+    "DEFAULT_CONFIG", "DEFAULT_INITIAL_CASH", "VALID_ACTIONS", "VALID_MODES",
+    "SimStore", "default_universe_state", "now_str", "today8",
 ]
 
 DEFAULT_INITIAL_CASH: float = 500000.0
 VALID_MODES: tuple[str, ...] = ("live_paper", "dojo_run", "tm_campaign")
 VALID_ACTIONS: tuple[str, ...] = ("BUY", "SELL", "PASS", "CANCEL")
 _UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SLOT_KEY = {"live": "active_live_id", "replay": "active_replay_id"}
+_MISTAKE_PATCH_ALLOWED = frozenset({
+    "note", "mistake_tags", "retest_count", "best_retest_pnl_pct",
+    "pnl_pct", "r_multiple", "name",
+})
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "slippage_bps": 5.0,
-    "max_vol_ratio": 0.25,
-    "commission_rate": 0.0001,
-    "min_commission": 0.0,
-    "stamp_duty_rate": 0.0005,
-    "transfer_fee_rate": 0.00001,
-    "max_single_pos_pct": 0.35,
-    "chasing_pct_threshold": 7.0,
-    "cooldown_sec": 3,
+    "slippage_bps": 5.0, "max_vol_ratio": 0.25, "commission_rate": 0.0001,
+    "min_commission": 0.0, "stamp_duty_rate": 0.0005, "transfer_fee_rate": 0.00001,
+    "max_single_pos_pct": 0.35, "chasing_pct_threshold": 7.0, "cooldown_sec": 3,
 }
 
 
@@ -85,9 +71,7 @@ def _read_json_safe(path: Path, default: Any = None) -> Any:
         if not path.is_file():
             return copy.deepcopy(default)
         text = path.read_text(encoding="utf-8")
-        if not text.strip():
-            return copy.deepcopy(default)
-        return json.loads(text)
+        return json.loads(text) if text.strip() else copy.deepcopy(default)
     except (OSError, ValueError):
         return copy.deepcopy(default)
 
@@ -132,67 +116,37 @@ def default_universe_state(
         raise ValueError("initial_cash 必须大于 0")
     ts = now_str()
     d8 = _norm_date8(trade_date) or today8()
-    merged_cfg = dict(DEFAULT_CONFIG)
-    if isinstance(config, dict):
-        merged_cfg.update(config)
+    st_time = str(sim_time or "09:30:00")
+    merged_cfg = {**DEFAULT_CONFIG, **(config if isinstance(config, dict) else {})}
     return {
-        "schema_version": 1,
-        "uid": _validate_uid(uid),
-        "name": str(name or uid).strip() or uid,
-        "mode": mode,
-        "archived": False,
-        "created_at": ts,
-        "updated_at": ts,
-        "initial_cash": cash_val,
-        "cash": cash_val,
-        "frozen_cash": 0.0,
-        "realized_pnl": 0.0,
-        "trade_date": d8,
-        "sim_time": str(sim_time or "09:30:00"),
-        "positions": {},
-        "pending_orders": [],
-        "cond_orders": [],
-        "equity_curve": [
-            {
-                "date": d8,
-                "time": str(sim_time or "09:30:00"),
-                "equity": cash_val,
-                "cash": cash_val,
-                "market_value": 0.0,
-                "return_pct": 0.0,
-            }
-        ],
-        "watchlist": [],
-        "premarket_notes": {},
-        "config": merged_cfg,
+        "schema_version": 1, "uid": _validate_uid(uid), "name": str(name or uid).strip() or uid,
+        "mode": mode, "archived": False, "created_at": ts, "updated_at": ts,
+        "initial_cash": cash_val, "cash": cash_val, "frozen_cash": 0.0, "realized_pnl": 0.0,
+        "trade_date": d8, "sim_time": st_time, "positions": {}, "pending_orders": [], "cond_orders": [],
+        "equity_curve": [{"date": d8, "time": st_time, "equity": cash_val, "cash": cash_val, "market_value": 0.0, "return_pct": 0.0}],
+        "watchlist": [], "premarket_notes": {}, "config": merged_cfg,
         "meta": copy.deepcopy(meta) if isinstance(meta, dict) else {},
     }
 
 
 def _summary_from_state(state: dict[str, Any]) -> dict[str, Any]:
     positions = state.get("positions") or {}
+    active_pos = [p for p in positions.values() if isinstance(p, dict) and int(p.get("qty") or 0) > 0]
     pos_mv = sum(
         float(p.get("market_value") or (float(p.get("qty") or 0) * float(p.get("last_price") or p.get("avg_cost") or 0)))
-        for p in positions.values()
-        if isinstance(p, dict) and int(p.get("qty") or 0) > 0
+        for p in active_pos
     )
     cash = float(state.get("cash") or 0.0)
     init_cash = float(state.get("initial_cash") or DEFAULT_INITIAL_CASH)
     equity = round(cash + pos_mv, 2)
-    ret_pct = round((equity / init_cash - 1.0) * 100.0, 2) if init_cash > 0 else 0.0
     return {
-        "uid": str(state.get("uid") or ""),
-        "name": str(state.get("name") or ""),
-        "mode": str(state.get("mode") or "live_paper"),
-        "archived": bool(state.get("archived", False)),
-        "created_at": str(state.get("created_at") or ""),
-        "updated_at": str(state.get("updated_at") or ""),
-        "trade_date": str(state.get("trade_date") or ""),
-        "sim_time": str(state.get("sim_time") or "09:30:00"),
-        "initial_cash": round(init_cash, 2),
-        "equity": equity,
-        "return_pct": ret_pct,
-        "position_count": sum(1 for p in positions.values() if isinstance(p, dict) and int(p.get("qty") or 0) > 0),
+        "uid": str(state.get("uid") or ""), "name": str(state.get("name") or ""),
+        "mode": str(state.get("mode") or "live_paper"), "archived": bool(state.get("archived", False)),
+        "created_at": str(state.get("created_at") or ""), "updated_at": str(state.get("updated_at") or ""),
+        "trade_date": str(state.get("trade_date") or ""), "sim_time": str(state.get("sim_time") or "09:30:00"),
+        "initial_cash": round(init_cash, 2), "equity": equity,
+        "return_pct": round((equity / init_cash - 1.0) * 100.0, 2) if init_cash > 0 else 0.0,
+        "position_count": len(active_pos),
     }
 
 
@@ -207,8 +161,6 @@ class SimStore:
         else:
             self.base_dir = _paths.plugin_out_dir("sim").resolve()
         self._tlock = threading.RLock()
-
-    # ------------------------------------------------------------ 路径定位
 
     @property
     def index_path(self) -> Path:
@@ -237,13 +189,7 @@ class SimStore:
     # ------------------------------------------------------------ 索引管理
 
     def _empty_index(self) -> dict[str, Any]:
-        return {
-            "schema_version": 1,
-            "updated_at": now_str(),
-            "active_live_id": None,
-            "active_replay_id": None,
-            "universes": {},
-        }
+        return {"schema_version": 1, "updated_at": now_str(), "active_live_id": None, "active_replay_id": None, "universes": {}}
 
     def _load_index_unlocked(self) -> dict[str, Any]:
         doc = _read_json_safe(self.index_path, None)
@@ -261,15 +207,17 @@ class SimStore:
         atomic_write_json_file(self.index_path, doc, indent=2)
 
     def get_index(self) -> dict[str, Any]:
-        """读取宇宙清单索引。"""
         with self._tlock:
             return self._load_index_unlocked()
 
-    def set_active_universe(self, slot: str, uid: str | None) -> dict[str, Any]:
-        """设置活跃宇宙（slot='live' 或 'replay'）。"""
-        key = "active_live_id" if slot == "live" else ("active_replay_id" if slot == "replay" else "")
+    def _slot_key(self, slot: str) -> str:
+        key = _SLOT_KEY.get(slot)
         if not key:
             raise ValueError(f"slot 必须是 'live' 或 'replay'，实际: {slot!r}")
+        return key
+
+    def set_active_universe(self, slot: str, uid: str | None) -> dict[str, Any]:
+        key = self._slot_key(slot)
         clean_uid = _validate_uid(uid) if uid is not None else None
         with self._tlock, exclusive_lock(self.index_path):
             idx = self._load_index_unlocked()
@@ -280,18 +228,11 @@ class SimStore:
             return copy.deepcopy(idx)
 
     def get_active_universe(self, slot: str) -> dict[str, Any] | None:
-        """读取当前活跃宇宙完整状态。"""
-        key = "active_live_id" if slot == "live" else ("active_replay_id" if slot == "replay" else "")
-        if not key:
-            raise ValueError(f"slot 必须是 'live' 或 'replay'，实际: {slot!r}")
-        idx = self.get_index()
-        uid = idx.get(key)
+        uid = self.get_index().get(self._slot_key(slot))
         if not uid:
             return None
         st = self.get_universe(uid)
-        if st is None or st.get("archived"):
-            return None
-        return st
+        return None if (st is None or st.get("archived")) else st
 
     # ------------------------------------------------------------ 宇宙 CRUD
 
@@ -308,20 +249,13 @@ class SimStore:
         meta: dict[str, Any] | None = None,
         set_active: bool = False,
     ) -> dict[str, Any]:
-        """新建一个隔离模拟宇宙并登记进 index.json。"""
         if uid is None:
             prefix = {"live_paper": "live", "dojo_run": "dojo", "tm_campaign": "tm"}.get(mode, "sim")
             uid = f"{prefix}_{today8()}_{uuid.uuid4().hex[:8]}"
         clean_uid = _validate_uid(uid)
         state = default_universe_state(
-            clean_uid,
-            name,
-            mode,
-            initial_cash=initial_cash,
-            trade_date=trade_date,
-            sim_time=sim_time,
-            config=config,
-            meta=meta,
+            clean_uid, name, mode, initial_cash=initial_cash,
+            trade_date=trade_date, sim_time=sim_time, config=config, meta=meta,
         )
         with self._tlock, exclusive_lock(self.index_path):
             idx = self._load_index_unlocked()
@@ -329,54 +263,38 @@ class SimStore:
                 raise ValueError(f"宇宙 ID 已存在: {clean_uid}")
             atomic_write_json_file(self.state_path(clean_uid), state, indent=2)
             idx["universes"][clean_uid] = _summary_from_state(state)
-            if set_active:
-                if mode == "live_paper":
-                    idx["active_live_id"] = clean_uid
-                elif mode == "tm_campaign":
-                    idx["active_replay_id"] = clean_uid
+            if set_active and mode in ("live_paper", "tm_campaign"):
+                idx["active_live_id" if mode == "live_paper" else "active_replay_id"] = clean_uid
             self._save_index_unlocked(idx)
         return copy.deepcopy(state)
 
     def get_universe(self, uid: str) -> dict[str, Any] | None:
-        """按 uid 读取完整宇宙状态；不存在返回 None。"""
         clean_uid = _validate_uid(uid)
         with self._tlock:
             doc = _read_json_safe(self.state_path(clean_uid), None)
             return doc if isinstance(doc, dict) else None
 
-    def list_universes(
-        self,
-        *,
-        mode: str | None = None,
-        include_archived: bool = False,
-    ) -> list[dict[str, Any]]:
-        """列出宇宙摘要（按 updated_at 倒序）。"""
-        idx = self.get_index()
-        rows: list[dict[str, Any]] = []
-        for item in (idx.get("universes") or {}).values():
-            if not isinstance(item, dict):
-                continue
-            if not include_archived and item.get("archived"):
-                continue
-            if mode is not None and item.get("mode") != mode:
-                continue
-            rows.append(copy.deepcopy(item))
+    def list_universes(self, *, mode: str | None = None, include_archived: bool = False) -> list[dict[str, Any]]:
+        rows = [
+            copy.deepcopy(item)
+            for item in (self.get_index().get("universes") or {}).values()
+            if isinstance(item, dict)
+            and (include_archived or not item.get("archived"))
+            and (mode is None or item.get("mode") == mode)
+        ]
         rows.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
         return rows
 
     def save_universe(self, state: dict[str, Any], *, backup: bool = False) -> dict[str, Any]:
-        """原子保存宇宙状态并同步刷新 index.json 摘要。"""
         if not isinstance(state, dict) or not state.get("uid"):
             raise ValueError("state 必须是包含 uid 的 dict")
         clean_uid = _validate_uid(str(state["uid"]))
         to_save = copy.deepcopy(state)
-        to_save["uid"] = clean_uid
-        to_save["updated_at"] = now_str()
+        to_save["uid"], to_save["updated_at"] = clean_uid, now_str()
         sp = self.state_path(clean_uid)
         with self._tlock, exclusive_lock(self.index_path):
             if backup and sp.is_file():
-                stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-                backup_file_to_dir(sp, self.backups_dir / clean_uid, "state", stamp, keep=50)
+                backup_file_to_dir(sp, self.backups_dir / clean_uid, "state", time.strftime("%Y%m%d-%H%M%S", time.localtime()), keep=50)
             atomic_write_json_file(sp, to_save, indent=2)
             idx = self._load_index_unlocked()
             idx["universes"][clean_uid] = _summary_from_state(to_save)
@@ -384,7 +302,7 @@ class SimStore:
         return to_save
 
     def delete_universe(self, uid: str) -> bool:
-        """逻辑归档宇宙（标记 archived=True，物理文件完整留存，永不删文件）。"""
+        """逻辑归档宇宙（标记 archived=True，物理文件完整留存）。"""
         clean_uid = _validate_uid(uid)
         sp = self.state_path(clean_uid)
         with self._tlock, exclusive_lock(self.index_path):
@@ -393,22 +311,19 @@ class SimStore:
             if not isinstance(state, dict) and clean_uid not in idx["universes"]:
                 return False
             if isinstance(state, dict):
-                state["archived"] = True
-                state["updated_at"] = now_str()
+                state["archived"], state["updated_at"] = True, now_str()
                 atomic_write_json_file(sp, state, indent=2)
                 idx["universes"][clean_uid] = _summary_from_state(state)
             elif clean_uid in idx["universes"]:
                 idx["universes"][clean_uid]["archived"] = True
                 idx["universes"][clean_uid]["updated_at"] = now_str()
-            if idx.get("active_live_id") == clean_uid:
-                idx["active_live_id"] = None
-            if idx.get("active_replay_id") == clean_uid:
-                idx["active_replay_id"] = None
+            for slot_k in ("active_live_id", "active_replay_id"):
+                if idx.get(slot_k) == clean_uid:
+                    idx[slot_k] = None
             self._save_index_unlocked(idx)
             return True
 
     def save_premarket_note(self, uid: str, trade_date: str, note: Any) -> dict[str, Any]:
-        """写入指定交易日的盘前 3 行预判卡。"""
         clean_uid = _validate_uid(uid)
         d8 = _norm_date8(trade_date)
         if not d8:
@@ -416,46 +331,29 @@ class SimStore:
         state = self.get_universe(clean_uid)
         if state is None:
             raise KeyError(f"宇宙不存在: {clean_uid}")
-        notes = state.setdefault("premarket_notes", {})
+        notes = state.get("premarket_notes")
         if not isinstance(notes, dict):
-            notes = {}
-            state["premarket_notes"] = notes
-        notes[d8] = {
-            "trade_date": d8,
-            "updated_at": now_str(),
-            "content": note,
-        }
+            notes = state["premarket_notes"] = {}
+        notes[d8] = {"trade_date": d8, "updated_at": now_str(), "content": note}
         return self.save_universe(state)
 
     def fork_universe(
-        self,
-        source_uid: str,
-        new_name: str,
-        *,
-        new_uid: str | None = None,
-        mode: str | None = None,
+        self, source_uid: str, new_name: str, *, new_uid: str | None = None, mode: str | None = None,
     ) -> dict[str, Any]:
-        """时空分叉：完整复制源宇宙状态与流水到新分支宇宙。"""
         src = self.get_universe(source_uid)
         if src is None:
             raise KeyError(f"源宇宙不存在: {source_uid}")
-        target_mode = mode or str(src.get("mode") or "tm_campaign")
-        if new_uid is None:
-            new_uid = f"fork_{today8()}_{uuid.uuid4().hex[:8]}"
-        clean_new = _validate_uid(new_uid)
+        clean_new = _validate_uid(new_uid or f"fork_{today8()}_{uuid.uuid4().hex[:8]}")
+        ts = now_str()
         cloned = copy.deepcopy(src)
-        cloned["uid"] = clean_new
-        cloned["name"] = str(new_name or f"{src.get('name')}-分支").strip()
-        cloned["mode"] = target_mode
-        cloned["archived"] = False
-        cloned["created_at"] = now_str()
-        cloned["updated_at"] = now_str()
-        meta = cloned.setdefault("meta", {})
-        if isinstance(meta, dict):
-            meta["forked_from"] = source_uid
-            meta["forked_at"] = cloned["created_at"]
-        execs = self.load_executions(source_uid)
-        decs = self.load_decisions(source_uid)
+        cloned.update({
+            "uid": clean_new, "name": str(new_name or f"{src.get('name')}-分支").strip(),
+            "mode": mode or str(src.get("mode") or "tm_campaign"), "archived": False,
+            "created_at": ts, "updated_at": ts,
+        })
+        if isinstance(cloned.setdefault("meta", {}), dict):
+            cloned["meta"].update({"forked_from": source_uid, "forked_at": ts})
+        execs, decs = self.load_executions(source_uid), self.load_decisions(source_uid)
         with self._tlock, exclusive_lock(self.index_path):
             idx = self._load_index_unlocked()
             atomic_write_json_file(self.state_path(clean_new), cloned, indent=2)
@@ -469,8 +367,13 @@ class SimStore:
 
     # ------------------------------------------------------------ 不可变流水
 
+    def _append_jsonl_locked(self, path: Path, row: dict[str, Any]) -> dict[str, Any]:
+        line = json.dumps(row, ensure_ascii=False)
+        with self._tlock, exclusive_lock(path):
+            append_jsonl_line(path, line)
+        return row
+
     def append_execution(self, uid: str, record: dict[str, Any]) -> dict[str, Any]:
-        """追加一条不可变成交记录到 executions.jsonl。"""
         clean_uid = _validate_uid(uid)
         if not isinstance(record, dict):
             raise ValueError("execution record 必须是 dict")
@@ -485,43 +388,25 @@ class SimStore:
         row["qty"] = int(row.get("qty") or 0)
         row["price"] = round(float(row.get("price") or 0.0), 4)
         row["amount"] = round(float(row.get("amount") or (row["qty"] * row["price"])), 2)
-        row["commission"] = round(float(row.get("commission") or 0.0), 2)
-        row["stamp_duty"] = round(float(row.get("stamp_duty") or 0.0), 2)
-        row["transfer_fee"] = round(float(row.get("transfer_fee") or 0.0), 2)
+        for fk in ("commission", "stamp_duty", "transfer_fee"):
+            row[fk] = round(float(row.get(fk) or 0.0), 2)
         fee_default = round(row["commission"] + row["stamp_duty"] + row["transfer_fee"], 2)
-        row["fee"] = round(float(row.get("fee") if row.get("fee") is not None else fee_default), 2)
+        row["fee"] = round(float(fee_default if row.get("fee") is None else row["fee"]), 2)
         row["slippage_bps"] = float(row.get("slippage_bps") or 0.0)
-        row.setdefault("tag", "")
-        row.setdefault("stop_loss_1r", None)
-        row.setdefault("discipline_flags", [])
-        row.setdefault("reason", "")
+        for k, v in (("tag", ""), ("stop_loss_1r", None), ("discipline_flags", []), ("reason", "")):
+            row.setdefault(k, v)
+        return self._append_jsonl_locked(self.executions_path(clean_uid), row)
 
-        ep = self.executions_path(clean_uid)
-        line = json.dumps(row, ensure_ascii=False)
-        with self._tlock, exclusive_lock(ep):
-            append_jsonl_line(ep, line)
-        return row
-
-    def load_executions(
-        self,
-        uid: str,
-        *,
-        ts_code: str | None = None,
-        limit: int | None = None,
-    ) -> list[dict[str, Any]]:
-        """读取宇宙成交流水（按写入顺序；支持按 ts_code 与 limit 截取末尾 N 条）。"""
+    def load_executions(self, uid: str, *, ts_code: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
         clean_uid = _validate_uid(uid)
         with self._tlock:
             rows = _read_jsonl_safe(self.executions_path(clean_uid))
         if ts_code:
-            code_u = str(ts_code).strip().upper()
-            rows = [r for r in rows if str(r.get("ts_code") or "").upper() == code_u]
-        if limit is not None and limit > 0:
-            rows = rows[-int(limit):]
-        return rows
+            cu = str(ts_code).strip().upper()
+            rows = [r for r in rows if str(r.get("ts_code") or "").upper() == cu]
+        return rows[-int(limit):] if (limit is not None and limit > 0) else rows
 
     def append_decision(self, uid: str, record: dict[str, Any]) -> dict[str, Any]:
-        """追加一条不可变决策上下文快照到 decisions.jsonl。"""
         clean_uid = _validate_uid(uid)
         if not isinstance(record, dict):
             raise ValueError("decision record 必须是 dict")
@@ -533,41 +418,23 @@ class SimStore:
         if action not in VALID_ACTIONS:
             raise ValueError(f"非法决策 action: {action!r}（允许 {VALID_ACTIONS}）")
         row["action"] = action
-        row.setdefault("ts_code", "")
-        row.setdefault("logic_tag", "")
-        row.setdefault("mood_tag", "")
-        row.setdefault("stop_loss_1r", None)
-        row.setdefault("note", "")
-        row.setdefault("discipline_flags", [])
-        row.setdefault("env_snapshot", {})
-
-        dp = self.decisions_path(clean_uid)
-        line = json.dumps(row, ensure_ascii=False)
-        with self._tlock, exclusive_lock(dp):
-            append_jsonl_line(dp, line)
-        return row
+        for k, v in (("ts_code", ""), ("logic_tag", ""), ("mood_tag", ""), ("stop_loss_1r", None), ("note", ""), ("discipline_flags", []), ("env_snapshot", {})):
+            row.setdefault(k, v)
+        return self._append_jsonl_locked(self.decisions_path(clean_uid), row)
 
     def load_decisions(
-        self,
-        uid: str,
-        *,
-        ts_code: str | None = None,
-        action: str | None = None,
-        limit: int | None = None,
+        self, uid: str, *, ts_code: str | None = None, action: str | None = None, limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """读取宇宙决策快照流水。"""
         clean_uid = _validate_uid(uid)
         with self._tlock:
             rows = _read_jsonl_safe(self.decisions_path(clean_uid))
         if ts_code:
-            code_u = str(ts_code).strip().upper()
-            rows = [r for r in rows if str(r.get("ts_code") or "").upper() == code_u]
+            cu = str(ts_code).strip().upper()
+            rows = [r for r in rows if str(r.get("ts_code") or "").upper() == cu]
         if action:
-            act_u = str(action).strip().upper()
-            rows = [r for r in rows if str(r.get("action") or "").upper() == act_u]
-        if limit is not None and limit > 0:
-            rows = rows[-int(limit):]
-        return rows
+            au = str(action).strip().upper()
+            rows = [r for r in rows if str(r.get("action") or "").upper() == au]
+        return rows[-int(limit):] if (limit is not None and limit > 0) else rows
 
     # ------------------------------------------------------------ 个人错题本
 
@@ -578,32 +445,19 @@ class SimStore:
         return doc
 
     def add_mistake(self, item: dict[str, Any]) -> dict[str, Any]:
-        """向个人错题本新增一条错题。"""
         if not isinstance(item, dict):
             raise ValueError("mistake item 必须是 dict")
         row = {
             "id": str(item.get("id") or f"mst_{uuid.uuid4().hex[:10]}"),
-            "source_uid": str(item.get("source_uid") or ""),
-            "source_mode": str(item.get("source_mode") or ""),
-            "ts_code": str(item.get("ts_code") or "").upper(),
-            "name": str(item.get("name") or ""),
-            "entry_date": _norm_date8(item.get("entry_date")),
-            "exit_date": _norm_date8(item.get("exit_date")),
+            "source_uid": str(item.get("source_uid") or ""), "source_mode": str(item.get("source_mode") or ""),
+            "ts_code": str(item.get("ts_code") or "").upper(), "name": str(item.get("name") or ""),
+            "entry_date": _norm_date8(item.get("entry_date")), "exit_date": _norm_date8(item.get("exit_date")),
             "pnl_pct": round(float(item.get("pnl_pct") or 0.0), 2),
-            "r_multiple": (
-                round(float(item["r_multiple"]), 2)
-                if item.get("r_multiple") is not None
-                else None
-            ),
+            "r_multiple": round(float(item["r_multiple"]), 2) if item.get("r_multiple") is not None else None,
             "mistake_tags": [str(t) for t in (item.get("mistake_tags") or []) if str(t).strip()],
-            "note": str(item.get("note") or ""),
-            "created_at": str(item.get("created_at") or now_str()),
+            "note": str(item.get("note") or ""), "created_at": str(item.get("created_at") or now_str()),
             "retest_count": int(item.get("retest_count") or 0),
-            "best_retest_pnl_pct": (
-                round(float(item["best_retest_pnl_pct"]), 2)
-                if item.get("best_retest_pnl_pct") is not None
-                else None
-            ),
+            "best_retest_pnl_pct": round(float(item["best_retest_pnl_pct"]), 2) if item.get("best_retest_pnl_pct") is not None else None,
         }
         with self._tlock, exclusive_lock(self.mistake_book_path):
             doc = self._load_mistakes_unlocked()
@@ -612,16 +466,9 @@ class SimStore:
             atomic_write_json_file(self.mistake_book_path, doc, indent=2)
         return copy.deepcopy(row)
 
-    def list_mistakes(
-        self,
-        *,
-        ts_code: str | None = None,
-        tag: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """查询错题本（按 created_at 倒序）。"""
+    def list_mistakes(self, *, ts_code: str | None = None, tag: str | None = None) -> list[dict[str, Any]]:
         with self._tlock:
-            doc = self._load_mistakes_unlocked()
-            items = [copy.deepcopy(x) for x in doc.get("items", []) if isinstance(x, dict)]
+            items = [copy.deepcopy(x) for x in self._load_mistakes_unlocked().get("items", []) if isinstance(x, dict)]
         if ts_code:
             cu = str(ts_code).strip().upper()
             items = [x for x in items if str(x.get("ts_code") or "").upper() == cu]
@@ -630,45 +477,30 @@ class SimStore:
         items.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
         return items
 
+    def _mutate_mistake(self, mistake_id: str, mutator: Any) -> dict[str, Any] | None:
+        with self._tlock, exclusive_lock(self.mistake_book_path):
+            doc = self._load_mistakes_unlocked()
+            for row in doc["items"]:
+                if isinstance(row, dict) and row.get("id") == mistake_id:
+                    mutator(row)
+                    doc["updated_at"] = now_str()
+                    atomic_write_json_file(self.mistake_book_path, doc, indent=2)
+                    return copy.deepcopy(row)
+            return None
+
     def update_mistake(self, mistake_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
-        """更新错题本条目（重考次数、最佳重考收益、备注、标签等）。"""
         if not isinstance(patch, dict):
             raise ValueError("patch 必须是 dict")
-        allowed = {
-            "note", "mistake_tags", "retest_count", "best_retest_pnl_pct",
-            "pnl_pct", "r_multiple", "name",
-        }
-        with self._tlock, exclusive_lock(self.mistake_book_path):
-            doc = self._load_mistakes_unlocked()
-            target = None
-            for row in doc["items"]:
-                if isinstance(row, dict) and row.get("id") == mistake_id:
-                    for k, v in patch.items():
-                        if k in allowed:
-                            row[k] = copy.deepcopy(v)
-                    target = copy.deepcopy(row)
-                    break
-            if target is None:
-                return None
-            doc["updated_at"] = now_str()
-            atomic_write_json_file(self.mistake_book_path, doc, indent=2)
-            return target
+        def _apply(row: dict[str, Any]) -> None:
+            for k, v in patch.items():
+                if k in _MISTAKE_PATCH_ALLOWED:
+                    row[k] = copy.deepcopy(v)
+        return self._mutate_mistake(mistake_id, _apply)
 
     def record_retest_result(self, mistake_id: str, pnl_pct: float) -> dict[str, Any] | None:
-        """记录一次错题重考成绩，自动递增 retest_count 并刷新 best_retest_pnl_pct。"""
         val = round(float(pnl_pct), 2)
-        with self._tlock, exclusive_lock(self.mistake_book_path):
-            doc = self._load_mistakes_unlocked()
-            target = None
-            for row in doc["items"]:
-                if isinstance(row, dict) and row.get("id") == mistake_id:
-                    row["retest_count"] = int(row.get("retest_count") or 0) + 1
-                    prev = row.get("best_retest_pnl_pct")
-                    row["best_retest_pnl_pct"] = val if prev is None else max(float(prev), val)
-                    target = copy.deepcopy(row)
-                    break
-            if target is None:
-                return None
-            doc["updated_at"] = now_str()
-            atomic_write_json_file(self.mistake_book_path, doc, indent=2)
-            return target
+        def _apply(row: dict[str, Any]) -> None:
+            row["retest_count"] = int(row.get("retest_count") or 0) + 1
+            prev = row.get("best_retest_pnl_pct")
+            row["best_retest_pnl_pct"] = val if prev is None else max(float(prev), val)
+        return self._mutate_mistake(mistake_id, _apply)
