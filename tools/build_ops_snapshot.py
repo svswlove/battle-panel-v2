@@ -4,37 +4,24 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
-import os
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
-WS_DEFAULT = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else ROOT.parent.parent
-DATA_DIR_DEFAULT = Path(os.environ["PANEL_V2_DATA_DIR"]).expanduser().resolve() if os.environ.get("PANEL_V2_DATA_DIR") else (WS_DEFAULT / "data")
-TZ_SH = dt.timezone(dt.timedelta(hours=8))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools._common import TZ_SH, default_data_dir, default_ws, now_sh, read_json, utf8_stdout, write_json_atomic  # noqa: E402
+
+WS_DEFAULT, DATA_DIR_DEFAULT = default_ws(), default_data_dir()
 PRODUCER = "tools/build_ops_snapshot.py"
 
 
-def _now_sh() -> dt.datetime:
-    return dt.datetime.now(TZ_SH)
-
-
-def _atomic_write_json(path: Path, doc: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _read_json_opt(path: Path) -> Dict[str, Any]:
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        return doc if isinstance(doc, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
+def _read_dict(path: Path) -> Dict[str, Any]:
+    doc = read_json(path, {})
+    return doc if isinstance(doc, dict) else {}
 
 
 def _is_trading(now: dt.datetime) -> bool:
@@ -42,10 +29,9 @@ def _is_trading(now: dt.datetime) -> bool:
 
 
 def ensure_light_base_files(panel_dir: Path, *, now: Optional[dt.datetime] = None) -> None:
-    t = now or _now_sh()
+    t = now or now_sh()
     date_s, asof = t.strftime("%Y-%m-%d"), t.strftime("%Y-%m-%d %H:%M:%S")
     meta = lambda dt_, **kw: {"schema_version": "1.0.0", "document_type": dt_, **kw}
-
     defaults = {
         "watchlist.json": {"meta": meta("watchlist", generated_at=asof, producer=PRODUCER), "groups": [{"id": "default", "name": "默认自选"}], "items": []},
         "selection_pool.json": {"meta": meta("selection_pool", generated_at=asof), "date": date_s, "items": []},
@@ -54,20 +40,18 @@ def ensure_light_base_files(panel_dir: Path, *, now: Optional[dt.datetime] = Non
     }
     for fn, payload in defaults.items():
         if not (panel_dir / fn).is_file():
-            _atomic_write_json(panel_dir / fn, payload)
-
-    wl_items = _read_json_opt(panel_dir / "watchlist.json").get("items") or []
+            write_json_atomic(panel_dir / fn, payload)
+    wl_items = _read_dict(panel_dir / "watchlist.json").get("items") or []
     focus_items = [{"code": str(it["code"]), "name": str(it.get("name") or it["code"]), "source": "watchlist"} for it in wl_items if isinstance(it, dict) and it.get("code")]
     if not (panel_dir / "focus_levels.json").is_file() or focus_items:
-        _atomic_write_json(panel_dir / "focus_levels.json", {"meta": meta("focus_levels", generated_at=asof, producer=PRODUCER), "date": date_s, "items": focus_items})
-
-    _atomic_write_json(panel_dir / "dashboard.json", {
+        write_json_atomic(panel_dir / "focus_levels.json", {"meta": meta("focus_levels", generated_at=asof, producer=PRODUCER), "date": date_s, "items": focus_items})
+    write_json_atomic(panel_dir / "dashboard.json", {
         "meta": meta("dashboard", trade_date=date_s, generated_at=asof, producer=PRODUCER),
         "engine": {"status": "running", "mode": "standalone"}, "account": {"total_asset": 0.0, "cash": 0.0, "market_value": 0.0},
         "positions": [], "orders_today": [], "environment": {}, "alerts": [], "risk_locks": [],
         "executor": {"status": "paper"}, "watchdog": {"ok": True},
     })
-    _atomic_write_json(panel_dir / "alert_todo.json", {
+    write_json_atomic(panel_dir / "alert_todo.json", {
         "meta": meta("alert_todo", trade_date=date_s, generated_at=asof, producer=PRODUCER),
         "date": date_s, "updated_at": asof, "mode": "snapshot", "phase": "TRADING" if _is_trading(t) else "CLOSED", "alerts": [], "todos": [],
     })
@@ -78,12 +62,11 @@ def build_ops_snapshot(
 ) -> Dict[str, Any]:
     ws, ddir = Path(ws_dir).expanduser().resolve(), Path(data_dir).expanduser().resolve()
     pdir = Path(panel_dir).expanduser().resolve() if panel_dir else (ddir / "panel")
-    now = _now_sh()
+    now = now_sh()
     date_s, asof, now_ts = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%d %H:%M:%S"), time.time()
     if not dry_run:
         ensure_light_base_files(pdir, now=now)
-
-    arts = _read_json_opt(ROOT / "config" / "panel_artifacts.json").get("artifacts") or {}
+    arts = _read_dict(ROOT / "config" / "panel_artifacts.json").get("artifacts") or {}
     freshness: List[Dict[str, Any]] = []
     ok_n = missing_n = 0
     for key in sorted(arts):
@@ -102,7 +85,6 @@ def build_ops_snapshot(
         else:
             missing_n += 1
             freshness.append({**base, "state": "待更新" if tier == "critical" else "未知", "latest": None, "exists": False, "status": "missing", "mtime": None, "age_s": None, "size": 0})
-
     doc: Dict[str, Any] = {
         "meta": {"schema_version": "1.0.0", "document_type": "ops_status", "trade_date": date_s, "generated_at": asof, "updated_at": asof, "producer": PRODUCER, "mode": "standalone", "registry_ok": True, "in_session": _is_trading(now)},
         "summary": {"ok": True, "mode": "standalone", "artifacts_ok": ok_n, "artifacts_missing": missing_n, "note": f"便携独立模式托管中（已就绪 {ok_n} 项契约产物，缺失 {missing_n} 项）"},
@@ -111,16 +93,13 @@ def build_ops_snapshot(
         "freshness": freshness,
     }
     if not dry_run:
-        _atomic_write_json(pdir / "ops_status.json", doc)
+        write_json_atomic(pdir / "ops_status.json", doc)
     log(f"[ops_snap] 已写 {pdir / 'ops_status.json'}（产物就绪 {ok_n} / 缺失 {missing_n}）")
     return doc
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_stdout()
     ap = argparse.ArgumentParser(description="独立便携版后台状态快照生成器")
     ap.add_argument("--ws", default=str(WS_DEFAULT))
     ap.add_argument("--data-dir", default=str(DATA_DIR_DEFAULT))

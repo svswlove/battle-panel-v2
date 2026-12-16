@@ -5,20 +5,16 @@ from __future__ import annotations
 import math
 from typing import Dict, Iterable, List, Optional, Sequence
 
-Number = Optional[float]
-MIN_XS = 30
-
+Number, MIN_XS = Optional[float], 30
 
 def is_num(v: object) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
-
 def pct_rank(values: Sequence[Number]) -> List[Number]:
-    pairs = [(i, float(v)) for i, v in enumerate(values) if is_num(v)]
+    pairs = sorted(((i, float(v)) for i, v in enumerate(values) if is_num(v)), key=lambda t: t[1])
     out: List[Number] = [None] * len(values)
     if len(pairs) < MIN_XS:
         return out
-    pairs.sort(key=lambda t: t[1])
     denom, i = float(len(pairs) - 1), 0
     while i < len(pairs):
         j = i
@@ -30,32 +26,20 @@ def pct_rank(values: Sequence[Number]) -> List[Number]:
         i = j + 1
     return out
 
-
 def neg_pct(values: Sequence[Number]) -> List[Number]:
     return [None if p is None else 100.0 - p for p in pct_rank(values)]
 
-
 def weighted_mean(values: Sequence[Number], weights: Sequence[float]) -> Number:
-    num = wsum = 0.0
-    for v, w in zip(values, weights):
-        if is_num(v) and w > 0:
-            num += float(v) * w
-            wsum += w
-    return (num / wsum) if wsum > 0 else None
-
+    items = [(float(v), w) for v, w in zip(values, weights) if is_num(v) and w > 0]
+    wsum = sum(w for _, w in items)
+    return (sum(v * w for v, w in items) / wsum) if wsum > 0 else None
 
 def quantile(sorted_values: Sequence[float], q: float) -> Optional[float]:
-    n = len(sorted_values)
-    if n == 0:
+    if not (n := len(sorted_values)):
         return None
-    if n == 1:
-        return float(sorted_values[0])
     pos = (n - 1) * (q / 100.0)
-    lo = int(math.floor(pos))
-    hi = min(lo + 1, n - 1)
-    frac = pos - lo
-    return float(sorted_values[lo]) * (1.0 - frac) + float(sorted_values[hi]) * frac
-
+    lo, hi = int(math.floor(pos)), min(int(math.floor(pos)) + 1, n - 1)
+    return float(sorted_values[lo]) * (1.0 - (pos - lo)) + float(sorted_values[hi]) * (pos - lo)
 
 def _assign_desc_ranks(pairs: List[tuple[int, float]], out: List[Optional[int]]) -> None:
     pairs.sort(key=lambda x: -x[1])
@@ -66,14 +50,11 @@ def _assign_desc_ranks(pairs: List[tuple[int, float]], out: List[Optional[int]])
             last_rank, last_val = pos, v
         out[i] = last_rank
 
-
 def rank_desc(values: Sequence[Number]) -> List[Optional[int]]:
     out: List[Optional[int]] = [None] * len(values)
-    valid = [(i, float(v)) for i, v in enumerate(values) if is_num(v)]
-    if valid:
+    if (valid := [(i, float(v)) for i, v in enumerate(values) if is_num(v)]):
         _assign_desc_ranks(valid, out)
     return out
-
 
 def rank_desc_by_group(keys: Sequence[str], values: Sequence[Number]) -> List[Optional[int]]:
     out: List[Optional[int]] = [None] * len(values)
@@ -84,7 +65,6 @@ def rank_desc_by_group(keys: Sequence[str], values: Sequence[Number]) -> List[Op
     for pairs in groups.values():
         _assign_desc_ranks(pairs, out)
     return out
-
 
 def mean(values: Iterable[Number]) -> Optional[float]:
     vals = [float(v) for v in values if is_num(v)]

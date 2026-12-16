@@ -7,18 +7,19 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-except Exception:  # pragma: no cover
-    pass
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+from tools._common import default_ws, now_str, utf8_stdout  # noqa: E402
+
+utf8_stdout()
 TOOL_DIR = Path(__file__).resolve().parent
-ROOT, DOCS_DIR = TOOL_DIR.parent, TOOL_DIR.parent / "docs"
-WS_DEFAULT = ROOT.parents[1] if len(ROOT.parents) >= 2 else ROOT.parent
+DOCS_DIR = ROOT / "docs"
+WS_DEFAULT = default_ws()
 TOL = 1e-6
 PASS, FAIL, UNPARSED, SKIP, INFO = "PASS", "FAIL", "UNPARSED", "SKIP", "INFO"
 EXIT_OK, EXIT_FAIL, EXIT_UNPARSED = 0, 1, 2
@@ -29,7 +30,7 @@ def _env_path(name: str) -> Path | None:
     return Path(raw).expanduser().resolve() if raw else None
 
 
-DEFAULT_JSON = (_env_path("PANEL_V2_OUT_DIR") or ((_env_path("PANEL_V2_WS") or WS_DEFAULT) / "data" / "panel_v2")) / "consistency_result.json"
+DEFAULT_JSON = (_env_path("PANEL_V2_OUT_DIR") or (WS_DEFAULT / "data" / "panel_v2")) / "consistency_result.json"
 DEFAULT_MD = DOCS_DIR / "consistency_report.md"
 
 
@@ -38,7 +39,7 @@ def resolve_panel_dir(explicit: str | None = None) -> Path:
         p = Path(explicit).expanduser().resolve()
         return p if p.name == "panel" else p / "panel"
     data_dir = _env_path("PANEL_V2_DATA_DIR")
-    return (data_dir / "panel") if data_dir else ((_env_path("PANEL_V2_WS") or WS_DEFAULT) / "data" / "panel")
+    return (data_dir / "panel") if data_dir else (WS_DEFAULT / "data" / "panel")
 
 
 def load_json(panel_dir: Path, name: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -64,7 +65,9 @@ def check_cap_and_dates(
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     add = items.append
-    skip = lambda iid, name, reason: add(make_item(iid, name, SKIP, "", None, "", None, reason))
+
+    def skip(iid: str, name: str, reason: str) -> None:
+        add(make_item(iid, name, SKIP, "", None, "", None, reason))
 
     b1 = "position_cap.regime ↔ regime.state"
     if cap is None:
@@ -140,10 +143,8 @@ def render_md(payload: dict[str, Any]) -> str:
     lines = [
         "# 面板产物一致性审计报告", "",
         f"**结论：{payload['verdict']}**（PASS {c[PASS]} / FAIL {c[FAIL]} / UNPARSED {c[UNPARSED]}{f' / SKIP {c[SKIP]}' if c[SKIP] else ''}）", "",
-        f"- 运行时间：{payload['generated_at']}",
-        f"- 数据目录（只读）：`{payload['panel_dir']}`",
-        f"- 原始结果：`{payload.get('json_path', str(DEFAULT_JSON))}`",
-        f"- 退出码：{payload['exit_code']}", "",
+        f"- 运行时间：{payload['generated_at']}", f"- 数据目录（只读）：`{payload['panel_dir']}`",
+        f"- 原始结果：`{payload.get('json_path', str(DEFAULT_JSON))}`", f"- 退出码：{payload['exit_code']}", "",
     ]
     fails = [it for it in items if it["status"] == FAIL]
     if fails:
@@ -187,8 +188,7 @@ def run(panel_dir: Path, *, json_path: str | None = None) -> dict[str, Any]:
         "derived": {"amv_div_ma10": round(amv_v / ma10_v, 6) if ratio_ok else None, "gap_pct": round((amv_v / ma10_v - 1) * 100, 2) if ratio_ok else None},
     }
     return {
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "panel_dir": str(panel_dir), "json_path": json_path or str(DEFAULT_JSON),
+        "generated_at": now_str(), "panel_dir": str(panel_dir), "json_path": json_path or str(DEFAULT_JSON),
         "verdict": verdict_for(counts), "counts": counts, "exit_code": exit_code_for(counts),
         "missing": missing, "items": items, "evidence": evidence,
     }
@@ -201,7 +201,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--md", default=str(DEFAULT_MD))
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
-
     panel_dir = resolve_panel_dir(args.data_dir)
     if not panel_dir.is_dir():
         print(f"数据目录不存在：{panel_dir}", file=sys.stderr)

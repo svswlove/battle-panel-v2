@@ -2,17 +2,23 @@
 """全市场两融（沪深北汇总）日序列 · 温度计资金维度（eltdx F10 market_margin_summary）。"""
 from __future__ import annotations
 
-import argparse, json, os, sys
+import argparse
+import math
+import os
+import sys
 from collections import defaultdict
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 PANEL_DIR = Path(__file__).resolve().parents[2]
-_ep = lambda k, d: Path(os.environ[k]).expanduser().resolve() if os.environ.get(k) else d
-WS = _ep("PANEL_V2_WS", PANEL_DIR.parents[1])
-DATA_DIR = _ep("PANEL_V2_DATA_DIR", WS / "data")
-_OUT_ROOT = _ep("PANEL_V2_OUT_DIR", DATA_DIR / "panel_v2")
+if str(PANEL_DIR) not in sys.path:
+    sys.path.insert(0, str(PANEL_DIR))
+
+from tools._common import default_data_dir, default_ws, norm_d8, now_str, read_json, safe_float, write_json_atomic  # noqa: E402
+
+WS = default_ws()
+DATA_DIR = default_data_dir()
+_OUT_ROOT = Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve() if os.environ.get("PANEL_V2_OUT_DIR") else (DATA_DIR / "panel_v2")
 OUT_DIR = _OUT_ROOT / "thermometer"
 SERIES_FILE = OUT_DIR / "margin_market_series.json"
 
@@ -33,11 +39,10 @@ def _ensure_no_proxy() -> None:
 
 
 def _as_float(v: Any) -> float | None:
-    try:
-        out = None if (v is None or v == "" or isinstance(v, bool)) else float(v)
-    except (TypeError, ValueError):
+    if isinstance(v, bool):
         return None
-    return None if (out is None or out != out or out in (float("inf"), float("-inf"))) else out
+    out = safe_float(v)
+    return None if (out is None or math.isinf(out)) else out
 
 
 def fetch_margin_rows(timeout: float = 12.0) -> tuple[list[dict[str, Any]], str]:
@@ -57,27 +62,21 @@ def fetch_margin_rows(timeout: float = 12.0) -> tuple[list[dict[str, Any]], str]
 def load_amount_map(data_dir: Path, out_root: Path) -> dict[str, float]:
     amt_map: dict[str, float] = {}
     for p in (out_root / "thermometer" / "index_880008_series.json", data_dir / "panel" / "panic_breadth.json"):
-        if not p.is_file():
+        doc = read_json(p)
+        if not isinstance(doc, dict):
             continue
-        try:
-            for r in json.loads(p.read_text(encoding="utf-8")).get("series") or []:
-                d, a = str(r.get("date") or "").replace("-", "")[:8], _as_float(r.get("amount"))
-                if len(d) == 8 and a is not None and a > 0:
-                    amt_map[d] = a / 1e8
-        except (OSError, ValueError):
-            pass
+        for r in doc.get("series") or []:
+            d, a = norm_d8(r.get("date")), _as_float(r.get("amount"))
+            if d and a is not None and a > 0:
+                amt_map[d] = a / 1e8
     return amt_map
 
 
 def aggregate_margin_series(raw_rows: list[dict[str, Any]], amount_map: dict[str, float] | None = None, *, since: str = DEFAULT_SINCE) -> list[dict[str, Any]]:
     by_date: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     for r in raw_rows:
-        if not isinstance(r, dict):
-            continue
-        d, mkt = str(r.get("N001") or "").replace("-", "")[:8], str(r.get("N010") or "").strip()
-        if len(d) == 8 and d.isdigit() and mkt:
+        if isinstance(r, dict) and (d := norm_d8(r.get("N001"))) and (mkt := str(r.get("N010") or "").strip()):
             by_date[d][mkt] = r
-
     daily = []
     for d in sorted(by_date):
         mkts = by_date[d]
@@ -87,7 +86,7 @@ def aggregate_margin_series(raw_rows: list[dict[str, Any]], amount_map: dict[str
         if vals["rz_bal_yi"] > 0:
             daily.append({"date": d, **{k: round(v, 4) for k, v in vals.items()}})
 
-    amap, since8, out = amount_map or {}, str(since or "").replace("-", "")[:8], []
+    amap, since8, out = amount_map or {}, norm_d8(since), []
     for i in range(1, len(daily)):
         cur, prev = daily[i], daily[i - 1]
         d = cur["date"]
@@ -127,25 +126,18 @@ def main() -> int:
     if args.dry_run:
         print("dry-run：不写文件")
         return 0
-
     doc = {
         "meta": {
             "source": "eltdx F10 market_margin_summary (012001+012002+012046 沪深北全市场汇总)", "mirror": mirror,
             "caliber": "rz_net_yi = 当日融资余额 - 上一交易日融资余额（亿元）；rz_net_pct_amt = 融资净买入 / 全A成交额 × 100%",
-            "t_plus_1": "交易所 T+1 晨间披露，盘后最新通常为 T-1",
-            "first": series[0]["date"], "last": last["date"], "rows": len(series),
-            "with_amount_rows": sum(1 for r in series if r.get("rz_net_pct_amt") is not None),
-            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "t_plus_1": "交易所 T+1 晨间披露，盘后最新通常为 T-1", "first": series[0]["date"], "last": last["date"],
+            "rows": len(series), "with_amount_rows": sum(1 for r in series if r.get("rz_net_pct_amt") is not None), "updated_at": now_str(),
         },
         "series": series,
     }
     primary = out_root / "thermometer" / "margin_market_series.json"
-    payload = json.dumps(doc, ensure_ascii=False)
     for tgt in dict.fromkeys([primary] + ([Path(args.out).expanduser().resolve()] if args.out else [])):
-        tgt.parent.mkdir(parents=True, exist_ok=True)
-        tmp = tgt.with_suffix(".json.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, tgt)
+        write_json_atomic(tgt, doc, compact=True)
         print(f"已写 {tgt}（{len(series)} 日，最新 {last['date']}）")
     return 0
 

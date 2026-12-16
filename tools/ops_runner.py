@@ -2,32 +2,23 @@
 """运维旧仓桥接执行器（经 ops 插件白名单子进程调用）。"""
 from __future__ import annotations
 
-import importlib.util
-import json
-import os
-import re
-import subprocess
-import sys
-import threading
-import time
+import importlib.util, json, os, re, subprocess, sys, threading, time
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
 from app.core import paths  # noqa: E402
 from app.core._file_io import FileLockTimeout, atomic_write_json_file, exclusive_lock  # noqa: E402
+from tools._common import now_str, read_json, safe_float  # noqa: E402
 
 SENTINEL = "__OPS_RUNNER_JSON__:"
-LEGACY_OPS_STATUS = paths.WS / "engine" / "ops" / "ops_status.py"
-LEGACY_AMV_LIVE = paths.WS / "engine" / "executor" / "amv_live.py"
-LEGACY_SECTOR_BACKFILL = paths.WS / "engine" / "tools" / "backfill_sector_track.py"
-REGISTRY_PATH = paths.WS / "OH-Works" / "自动化治理" / "登记册" / "automation_registry.json"
-
+LEGACY_OPS_STATUS, LEGACY_AMV_LIVE = paths.WS / "engine/ops/ops_status.py", paths.WS / "engine/executor/amv_live.py"
+LEGACY_SECTOR_BACKFILL, REGISTRY_PATH = paths.WS / "engine/tools/backfill_sector_track.py", paths.WS / "OH-Works/自动化治理/登记册/automation_registry.json"
 SAFE_MAINTENANCE_TASKS: dict[str, str] = {
     "OH_WsLint_Daily": "每日工作区结构守门（ws_lint.py --baseline --json，幂等巡检）",
     "OH_LogRotate_Daily": "每日定时日志轮转（log_rotate.ps1，自动跳过活跃日志）",
@@ -35,41 +26,41 @@ SAFE_MAINTENANCE_TASKS: dict[str, str] = {
     "OH-TempCleanup-Weekly": "每周临时区与 %TEMP% 清理（活引用保护，幂等）",
     "HanaTrack_Daily18_Resume": "睡眠唤醒自动补库（track_daily_18.py，内置时段与当日幂等闸）",
 }
-FALLBACK_COOLDOWN_S, FALLBACK_LOCK_TIMEOUT_S = 20.0, 0.5
-_TASK_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
-_REDLINE_NAME_RE = re.compile(
-    r"(?:^qmt[_-]|autobuy|auto_buy|exit_executor|cond_?watch|kill_?switch|order_?exec|trade_?(?:bot|exec|auto)|manual_?buy|manual_?sell)",
-    re.IGNORECASE,
-)
 OPS_ACTIONS: dict[str, str] = {
     "amv_refresh": "按需刷新实时活跃市值（amv_live.run_once(publish=True)，锁+20s 超时）",
     "sector_backfill": "板块轨迹缺口补齐（backfill_sector_track.run，纯函数；有缺口转后台线程 apply）",
     "ops_snapshot": "重算后台监控快照 ops_status.json（ops_status.build(force=True, write=True)）",
 }
-
-_MODULE_NAME = "_panel_v2_legacy_ops_status"
-_CACHE: dict[str, Any] = {}
-AMV_REFRESH_TIMEOUT_S, SCRIPT_TIMEOUT_S = 20.0, 300
+FALLBACK_COOLDOWN_S, FALLBACK_LOCK_TIMEOUT_S, AMV_REFRESH_TIMEOUT_S, SCRIPT_TIMEOUT_S = 20.0, 0.5, 20.0, 300
+_TASK_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_REDLINE_NAME_RE = re.compile(r"(?:^qmt[_-]|autobuy|auto_buy|exit_executor|cond_?watch|kill_?switch|order_?exec|trade_?(?:bot|exec|auto)|manual_?buy|manual_?sell)", re.IGNORECASE)
+_MODULE_NAME, _CACHE, _NO_WIN = "_panel_v2_legacy_ops_status", {}, getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _ACTION_LOCKS: dict[str, threading.Lock] = {"amv_refresh": threading.Lock(), "sector_backfill": threading.Lock()}
-_ACTION_LOCKS_GUARD, _SCRIPT_GUARD = threading.Lock(), threading.Lock()
-_SCRIPT_LOCKS: dict[str, threading.Lock] = {}
-SCRIPT_LOG = (
-    (paths.WS / "OH-Works" / "定时日志" / "ops_script.log")
-    if (paths.WS / "OH-Works" / "定时日志").is_dir()
-    else (paths.OUT_DIR / "logs" / "ops_script.log")
-)
-
+_ACTION_LOCKS_GUARD, _SCRIPT_GUARD, _SCRIPT_LOCKS = threading.Lock(), threading.Lock(), {}
+SCRIPT_LOG = (paths.WS / "OH-Works/定时日志/ops_script.log") if (paths.WS / "OH-Works/定时日志").is_dir() else (paths.OUT_DIR / "logs/ops_script.log")
 
 class OpsRunError(RuntimeError):
     """旧仓聚合器不可用（文件缺失 / 导入失败）。"""
 
-
+def _nonempty(val: Any, label: str) -> str:
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{label}必须是非空字符串")
+    return val.strip()
+def _fail(reason: str, task: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "reason": reason, "task": task, "message": message}
+def _require_file(path: Path | str, label: str = "脚本不存在") -> Path:
+    if not (p := Path(path)).is_file():
+        raise OpsRunError(f"{label}：{p}")
+    return p
+def _append_log(path: Path, text: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        pass
 def _is_standalone_ws() -> bool:
-    if os.environ.get("PANEL_V2_FORCE_STANDALONE") == "1":
-        return True
-    return False if "PYTEST_CURRENT_TEST" in os.environ else not (paths.WS / "engine").is_dir()
-
-
+    return True if os.environ.get("PANEL_V2_FORCE_STANDALONE") == "1" else (False if "PYTEST_CURRENT_TEST" in os.environ else not (paths.WS / "engine").is_dir())
 def _standalone_manual_scripts() -> dict[str, dict[str, Any]]:
     specs = {
         "valuation_refresh": ("tools/build_valuation_peg.py", ["--ws", str(paths.WS), "--data-dir", str(paths.DATA_DIR)], 300),
@@ -77,27 +68,41 @@ def _standalone_manual_scripts() -> dict[str, dict[str, Any]]:
         "thermometer_refresh": ("tools/market_temp/refresh_thermometer_snapshots.py", ["--data-dir", str(paths.DATA_DIR)], 120),
         "perfect_chart_refresh": ("tools/perfect_chart_engine.py", ["--data-dir", str(paths.DATA_DIR), "--out-dir", str(paths.OUT_DIR / "perfect_chart")], 180),
     }
-    return {
-        k: {"python": sys.executable, "args": [str(ROOT / rel), *extra], "cwd": str(ROOT), "timeout_s": t, "must_exist": str(ROOT / rel)}
-        for k, (rel, extra, t) in specs.items()
-    }
-
-
+    return {k: {"python": sys.executable, "args": [str(ROOT / rel), *extra], "cwd": str(ROOT), "timeout_s": t, "must_exist": str(ROOT / rel)} for k, (rel, extra, t) in specs.items()}
 def reset_cache() -> None:
     _CACHE.pop("module", None)
     sys.modules.pop(_MODULE_NAME, None)
-
-
 def _action_lock(name: str) -> threading.Lock:
     with _ACTION_LOCKS_GUARD:
         return _ACTION_LOCKS.setdefault(name, threading.Lock())
-
+def _ensure_legacy_path() -> list[str]:
+    roots = (str(paths.WS / "engine/executor"), str(paths.WS / "engine"), str(paths.WS / "夏天-activity/工具"), str(paths.WS / "envs/qmt312/Lib/site-packages"))
+    added = [d for d in roots if d not in sys.path]
+    sys.path.extend(added)
+    return added
+def _collect_live() -> None:
+    from tools import live_collector as _lc  # noqa: PLC0415
+    _lc.collect_once(paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
+def _read_panel_json(name: str) -> dict[str, Any] | None:
+    p = paths.panel_path(name)
+    return doc if (p is not None and isinstance(doc := read_json(p), dict)) else None
+def _is_redline_or_trade_task(name: str) -> bool:
+    clean = str(name or "").strip()
+    if not clean or not _TASK_NAME_RE.fullmatch(clean) or _REDLINE_NAME_RE.search(clean):
+        return True
+    reg = read_json(REGISTRY_PATH)
+    return isinstance(reg, dict) and any(isinstance(e, dict) and str(e.get("name") or "").strip() == clean and bool(e.get("redline")) for e in reg.get("entries", []))
+def _backfill_status_running() -> bool:
+    st = read_json(paths.STATE_DIR / "sector_track_backfill_status.json")
+    try:
+        return isinstance(st, dict) and st.get("status") == "running" and (datetime.now() - datetime.strptime(str(st.get("ts", "")), "%Y-%m-%d %H:%M:%S")).total_seconds() < 1800
+    except (ValueError, TypeError):
+        return False
 
 @contextmanager
 def _with_engine_path() -> Iterator[None]:
     engine_dir = str(paths.WS / "engine")
-    inserted = engine_dir not in sys.path
-    if inserted:
+    if inserted := (engine_dir not in sys.path):
         sys.path.append(engine_dir)
     try:
         yield
@@ -105,21 +110,9 @@ def _with_engine_path() -> Iterator[None]:
         if inserted:
             sys.path[:] = [p for p in sys.path if p != engine_dir]
 
-
-def _ensure_legacy_path() -> list[str]:
-    roots = (
-        str(paths.WS / "engine" / "executor"), str(paths.WS / "engine"),
-        str(paths.WS / "夏天-activity" / "工具"), str(paths.WS / "envs" / "qmt312" / "Lib" / "site-packages"),
-    )
-    added = [d for d in roots if d not in sys.path]
-    sys.path.extend(added)
-    return added
-
-
 def _load_module(path: Path, module_name: str, required: tuple[str, ...], cache_key: str | None = None,
                  add_legacy_paths: bool = True, missing_msg: str = "旧仓模块不存在：%s") -> Any:
-    ck = cache_key or module_name
-    if ck in _CACHE:
+    if (ck := cache_key or module_name) in _CACHE:
         return _CACHE[ck]
     if not Path(path).is_file():
         raise OpsRunError(missing_msg % path)
@@ -127,140 +120,73 @@ def _load_module(path: Path, module_name: str, required: tuple[str, ...], cache_
         _ensure_legacy_path()
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
-        raise OpsRunError("无法为 %s 建立 import spec" % path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
+        raise OpsRunError(f"无法为 {path} 建立 import spec")
+    sys.modules[module_name] = module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
+        if missing := next((s for s in required if not callable(getattr(module, s, None))), None):
+            raise OpsRunError(f"旧仓模块缺少 {missing}()：{path}")
     except Exception as exc:  # noqa: BLE001
         sys.modules.pop(module_name, None)
-        raise OpsRunError("旧仓模块导入失败（%s）：%s: %s" % (Path(path).name, type(exc).__name__, exc)) from exc
-    for sym in required:
-        if not callable(getattr(module, sym, None)):
-            sys.modules.pop(module_name, None)
-            raise OpsRunError("旧仓模块缺少 %s()：%s" % (sym, path))
+        raise (exc if isinstance(exc, OpsRunError) else OpsRunError(f"旧仓模块导入失败（{Path(path).name}）：{type(exc).__name__}: {exc}")) from exc
     _CACHE[ck] = module
     return module
-
 
 def _load_legacy() -> Any:
     return _load_module(LEGACY_OPS_STATUS, _MODULE_NAME, ("run_manual",), cache_key="module",
                         add_legacy_paths=False, missing_msg="旧仓聚合器不存在：%s（手动触发依赖它，未降级）")
 
-
-def _in_thread(fn: Any, timeout_s: float, thread_name: str) -> tuple[bool, dict[str, Any]]:
+def _in_thread(fn: Callable[[], Any], timeout_s: float, thread_name: str) -> tuple[bool, dict[str, Any]]:
     box: dict[str, Any] = {}
-
     def _call() -> None:
         try:
             box["result"] = fn()
         except Exception as exc:  # noqa: BLE001
             box["error"] = exc
-
     worker = threading.Thread(target=_call, name=thread_name, daemon=True)
     worker.start()
     worker.join(timeout_s)
     return worker.is_alive(), box
 
-
-def _read_panel_json(name: str) -> dict[str, Any] | None:
-    path = paths.panel_path(name)
-    if path is None or not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _is_redline_or_trade_task(name: str) -> bool:
-    clean = str(name or "").strip()
-    if not clean or not _TASK_NAME_RE.fullmatch(clean) or _REDLINE_NAME_RE.search(clean):
-        return True
-    try:
-        if REGISTRY_PATH.is_file():
-            for ent in json.loads(REGISTRY_PATH.read_text(encoding="utf-8")).get("entries", []):
-                if isinstance(ent, dict) and str(ent.get("name") or "").strip() == clean and bool(ent.get("redline")):
-                    return True
-    except (OSError, ValueError):
-        pass
-    return False
-
-
 def _run_whitelisted_schtask(name: str) -> dict[str, Any]:
     if _is_redline_or_trade_task(name) or name not in SAFE_MAINTENANCE_TASKS:
-        return {"ok": False, "reason": "redline_forbidden", "task": name,
-                "message": "不可手动触发：%s（不在安全维护白名单或属红线任务）" % name}
-    tlock = _action_lock("manual_task:%s" % name)
-    if not tlock.acquire(blocking=False):
-        return {"ok": False, "reason": "locked", "task": name, "message": "另一手动更新正在进行，请稍候"}
-    ops_out = paths.OUT_DIR / "ops"
-    state_file, lock_target = ops_out / "ops_manual_fallback_state.json", ops_out / ("ops_manual_%s" % name)
-    log_file = paths.OUT_DIR / "logs" / "ops_manual_fallback.log"
-    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return _fail("redline_forbidden", name, f"不可手动触发：{name}（不在安全维护白名单或属红线任务）")
+    if not (tlock := _action_lock(f"manual_task:{name}")).acquire(blocking=False):
+        return _fail("locked", name, "另一手动更新正在进行，请稍候")
+    def _sch(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["schtasks", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, shell=False, creationflags=_NO_WIN)
+    state_file = paths.OUT_DIR / "ops/ops_manual_fallback_state.json"
     try:
-        with exclusive_lock(lock_target, timeout_s=FALLBACK_LOCK_TIMEOUT_S):
+        with exclusive_lock(paths.OUT_DIR / f"ops/ops_manual_{name}", timeout_s=FALLBACK_LOCK_TIMEOUT_S):
             now_epoch = time.time()
-            st: dict[str, Any] = {}
-            try:
-                if state_file.is_file():
-                    loaded = json.loads(state_file.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        st = loaded
-            except (OSError, ValueError):
-                pass
-            if (last := st.get(name)) is not None:
-                try:
-                    age = now_epoch - float(last)
-                except (TypeError, ValueError):
-                    age = 1e9
-                if age < FALLBACK_COOLDOWN_S:
-                    return {"ok": False, "reason": "cooldown", "task": name,
-                            "message": "刚触发过 %s（%ds 前），请等 %ds 再试（防连点）" % (name, int(age), int(FALLBACK_COOLDOWN_S - age) + 1)}
-            q = subprocess.run(["schtasks", "/query", "/tn", name, "/fo", "LIST"], capture_output=True,
-                               text=True, encoding="utf-8", errors="replace", timeout=15, shell=False, creationflags=cflags)
-            if q.returncode == 0:
-                for ln in (q.stdout or "").splitlines():
-                    m = re.match(r"^\s*(?:Status|状态)\s*:\s*(.+)$", ln, re.IGNORECASE)
-                    if m:
-                        st_val = m.group(1).strip().lower()
-                        if st_val in ("running", "正在运行"):
-                            return {"ok": False, "reason": "running", "task": name, "message": "%s 正在运行，请稍候" % name}
-                        if st_val in ("disabled", "禁用", "已禁用"):
-                            return {"ok": False, "reason": "disabled", "task": name, "message": "%s 已停用，无法手动触发" % name}
-                        break
-            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            r = subprocess.run(["schtasks", "/run", "/tn", name], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=25, shell=False, creationflags=cflags)
+            st = loaded if isinstance(loaded := read_json(state_file), dict) else {}
+            if (last := safe_float(st.get(name))) is not None and (age := now_epoch - last) < FALLBACK_COOLDOWN_S:
+                return _fail("cooldown", name, f"刚触发过 {name}（{int(age)}s 前），请等 {int(FALLBACK_COOLDOWN_S - age) + 1}s 再试（防连点）")
+            q = _sch(["/query", "/tn", name, "/fo", "LIST"], 15)
+            if q.returncode == 0 and (m := re.search(r"^\s*(?:Status|状态)\s*:\s*(.+)$", q.stdout or "", re.IGNORECASE | re.MULTILINE)):
+                if (sv := m.group(1).strip().lower()) in ("running", "正在运行"):
+                    return _fail("running", name, f"{name} 正在运行，请稍候")
+                if sv in ("disabled", "禁用", "已禁用"):
+                    return _fail("disabled", name, f"{name} 已停用，无法手动触发")
+            ts, r = now_str(), _sch(["/run", "/tn", name], 25)
             ok = r.returncode == 0
-            msg = ("已触发 %s（白名单维护任务已提交，稍后刷新看状态）" % name if ok
-                   else (r.stdout or r.stderr or "schtasks 失败").strip()[:200])
+            msg = f"已触发 {name}（白名单维护任务已提交，稍后刷新看状态）" if ok else (r.stdout or r.stderr or "schtasks 失败").strip()[:200]
             if ok:
                 st[name] = now_epoch
                 atomic_write_json_file(state_file, st, indent=2)
-            try:
-                log_file.parent.mkdir(parents=True, exist_ok=True)
-                with open(log_file, "a", encoding="utf-8") as f:
-                    f.write("[%s] fallback-run %s rc=%s %s\n" % (ts, name, r.returncode, msg[:160]))
-            except OSError:
-                pass
+            _append_log(paths.OUT_DIR / "logs/ops_manual_fallback.log", f"[{ts}] fallback-run {name} rc={r.returncode} {msg[:160]}\n")
             return {"ok": ok, "reason": "ok" if ok else "rc", "task": name, "ts": ts, "message": msg}
     except FileLockTimeout:
-        return {"ok": False, "reason": "locked", "task": name, "message": "另一手动更新正在进行，请稍候"}
+        return _fail("locked", name, "另一手动更新正在进行，请稍候")
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "reason": "error", "task": name, "message": "%s: %s" % (type(exc).__name__, exc)}
+        return _fail("error", name, f"{type(exc).__name__}: {exc}")
     finally:
         tlock.release()
 
-
 def run(name: str, timeout_s: float = 30.0) -> dict[str, Any]:
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("ops_run 的任务名必须是非空字符串")
-    name = name.strip()
+    name = _nonempty(name, "ops_run 的任务名")
     if _is_redline_or_trade_task(name):
-        return {"ok": False, "reason": "redline_forbidden", "task": name,
-                "message": "红线安全拦截：禁止手动触发交易/下单/退出或红线任务（%s）" % name}
+        return _fail("redline_forbidden", name, f"红线安全拦截：禁止手动触发交易/下单/退出或红线任务（{name}）")
     try:
         module = _load_legacy()
     except OpsRunError:
@@ -270,173 +196,110 @@ def run(name: str, timeout_s: float = 30.0) -> dict[str, Any]:
     with _with_engine_path():
         alive, box = _in_thread(lambda: module.run_manual(name), timeout_s, "panel-v2-ops-run")
     if alive:
-        return {"ok": False, "reason": "timeout", "task": name,
-                "message": "手动触发超过 %gs 未返回（底层调用可能仍在进行，稍后看任务状态）" % float(timeout_s)}
+        return _fail("timeout", name, f"手动触发超过 {float(timeout_s):g}s 未返回（底层调用可能仍在进行，稍后看任务状态）")
     if "error" in box:
-        exc = box["error"]
-        return {"ok": False, "reason": "error", "task": name, "message": "%s: %s" % (type(exc).__name__, exc)}
-    result = box.get("result")
-    if not isinstance(result, dict):
-        return {"ok": False, "reason": "bad_response", "task": name,
-                "message": "旧仓 run_manual 返回了 %s（预期 dict）" % type(result).__name__}
-    if result.get("ok") is False and result.get("reason") == "not_whitelisted" and name in SAFE_MAINTENANCE_TASKS:
-        return _run_whitelisted_schtask(name)
-    return result
+        return _fail("error", name, f"{type(box['error']).__name__}: {box['error']}")
+    if not isinstance(result := box.get("result"), dict):
+        return _fail("bad_response", name, f"旧仓 run_manual 返回了 {type(result).__name__}（预期 dict）")
+    return _run_whitelisted_schtask(name) if (result.get("ok") is False and result.get("reason") == "not_whitelisted" and name in SAFE_MAINTENANCE_TASKS) else result
 
+def _run_locked_action(name: str, busy_resp: dict[str, Any], fn: Callable[[], dict[str, Any]], *, http_errors: bool = False) -> dict[str, Any]:
+    if not (lock := _action_lock(name)).acquire(blocking=False):
+        return busy_resp
+    try:
+        return fn()
+    except OpsRunError as exc:
+        return {"ok": False, "status": "error", **({"http": 503} if http_errors else {}), "detail": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "error", **({"http": 500} if http_errors else {}), "detail": f"{type(exc).__name__}: {exc}"}
+    finally:
+        lock.release()
 
 def _amv_refresh() -> dict[str, Any]:
-    lock = _action_lock("amv_refresh")
-    if not lock.acquire(blocking=False):
+    if not (lock := _action_lock("amv_refresh")).acquire(blocking=False):
         return {"ok": False, "status": "busy", "http": 429, "detail": "上一次刷新仍在进行，请稍候"}
-
     def _job() -> Any:
         try:
             if _is_standalone_ws() and not Path(LEGACY_AMV_LIVE).is_file():
-                from tools import live_collector as _lc  # noqa: PLC0415
-                _lc.collect_once(paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
+                _collect_live()
                 return _read_panel_json("amv_live")
             return _load_module(LEGACY_AMV_LIVE, "_panel_v2_legacy_amv_live", ("run_once",)).run_once(publish=True)
         finally:
             lock.release()
-
     alive, box = _in_thread(_job, AMV_REFRESH_TIMEOUT_S, "panel-v2-amv-refresh")
     if alive:
-        return {"ok": False, "status": "timeout", "http": 504, "detail": "刷新超时（>%.0fs），后台仍在跑" % AMV_REFRESH_TIMEOUT_S}
+        return {"ok": False, "status": "timeout", "http": 504, "detail": f"刷新超时（>{AMV_REFRESH_TIMEOUT_S:.0f}s），后台仍在跑"}
     if "error" in box:
         exc = box["error"]
-        if isinstance(exc, OpsRunError):
-            return {"ok": False, "status": "unavailable", "http": 503, "detail": str(exc)}
-        return {"ok": False, "status": "error", "http": 500, "detail": "刷新失败：%s: %s" % (type(exc).__name__, exc)}
+        return ({"ok": False, "status": "unavailable", "http": 503, "detail": str(exc)} if isinstance(exc, OpsRunError)
+                else {"ok": False, "status": "error", "http": 500, "detail": f"刷新失败：{type(exc).__name__}: {exc}"})
     p = box.get("result")
-    if not isinstance(p, dict):
-        cur = _read_panel_json("amv_live") or {}
-        return {"ok": False, "reason": "无新数据（非交易时段/行情陈旧/闸门未过）",
-                "asof": cur.get("asof"), "all": cur.get("all"), "coverage": cur.get("coverage"), "stale": cur.get("stale", False)}
-    return {"ok": True, "asof": p.get("asof"), "all": p.get("all"), "coverage": p.get("coverage"),
-            "stale": p.get("stale", False), "indices": len(p.get("indices") or [])}
-
-
-def _backfill_status_running() -> bool:
-    try:
-        st = json.loads((paths.STATE_DIR / "sector_track_backfill_status.json").read_text(encoding="utf-8"))
-        if not isinstance(st, dict) or st.get("status") != "running":
-            return False
-        ts = datetime.strptime(str(st.get("ts", "")), "%Y-%m-%d %H:%M:%S")
-        return (datetime.now() - ts).total_seconds() < 1800
-    except (OSError, ValueError, TypeError):
-        return False
-
+    src = p if isinstance(p, dict) else (_read_panel_json("amv_live") or {})
+    base = {**{k: src.get(k) for k in ("asof", "all", "coverage")}, "stale": src.get("stale", False)}
+    return {"ok": True, **base, "indices": len(p.get("indices") or [])} if isinstance(p, dict) else {"ok": False, "reason": "无新数据（非交易时段/行情陈旧/闸门未过）", **base}
 
 def _sector_backfill() -> dict[str, Any]:
-    lock = _action_lock("sector_backfill")
     if _backfill_status_running():
         return {"ok": True, "status": "busy", "detail": "上一次补齐仍在进行"}
-    if not lock.acquire(blocking=False):
-        return {"ok": False, "status": "busy", "detail": "检查进行中，请稍后"}
-    try:
+    def _body() -> dict[str, Any]:
         if _is_standalone_ws() and not Path(LEGACY_SECTOR_BACKFILL).is_file():
-            from tools import live_collector as _lc  # noqa: PLC0415
-            _lc.collect_once(paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
+            _collect_live()
             return {"ok": True, "status": "ok", "gaps": [], "points": 1}
         module = _load_module(LEGACY_SECTOR_BACKFILL, "_panel_v2_legacy_backfill", ("run",))
-        res = module.run(check_only=True) or {}
-        gaps = res.get("gaps") or []
-        if not gaps:
+        if not (gaps := (res := module.run(check_only=True) or {}).get("gaps") or []):
             return {"ok": True, "status": "ok", "gaps": [], "points": res.get("points_before")}
-
         def _apply() -> None:
             try:
                 module.run(apply=True)
             except Exception:  # noqa: BLE001
                 pass
-
         threading.Thread(target=_apply, name="panel-v2-sector-backfill", daemon=True).start()
         return {"ok": True, "status": "started", "gaps": gaps}
-    except OpsRunError as exc:
-        return {"ok": False, "status": "error", "detail": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "status": "error", "detail": "%s: %s" % (type(exc).__name__, exc)}
-    finally:
-        lock.release()
-
+    return _run_locked_action("sector_backfill", {"ok": False, "status": "busy", "detail": "检查进行中，请稍后"}, _body)
 
 def _ops_snapshot() -> dict[str, Any]:
-    lock = _action_lock("ops_snapshot")
-    if not lock.acquire(blocking=False):
-        return {"ok": False, "status": "busy", "http": 429, "detail": "上一次重算仍在进行，请稍候"}
-    try:
+    def _body() -> dict[str, Any]:
         if _is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file():
             from tools import build_ops_snapshot as _bos  # noqa: PLC0415
             data = _bos.build_ops_snapshot(paths.WS, paths.DATA_DIR, paths.PANEL_DIR, log=lambda _m: None)
         else:
             with _with_engine_path():
-                build = getattr(_load_legacy(), "build", None)
-                if not callable(build):
-                    return {"ok": False, "status": "error", "http": 503, "detail": "旧仓聚合器缺少 build()：%s" % LEGACY_OPS_STATUS}
+                if not callable(build := getattr(_load_legacy(), "build", None)):
+                    return {"ok": False, "status": "error", "http": 503, "detail": f"旧仓聚合器缺少 build()：{LEGACY_OPS_STATUS}"}
                 data = build(force=True, write=True)
-        meta = (data or {}).get("meta") or {}
-        return {"ok": True, "status": "ok", "updated_at": meta.get("updated_at"), "summary": (data or {}).get("summary")}
-    except OpsRunError as exc:
-        return {"ok": False, "status": "error", "http": 503, "detail": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "status": "error", "http": 500, "detail": "%s: %s" % (type(exc).__name__, exc)}
-    finally:
-        lock.release()
-
+        return {"ok": True, "status": "ok", "updated_at": ((data or {}).get("meta") or {}).get("updated_at"), "summary": (data or {}).get("summary")}
+    return _run_locked_action("ops_snapshot", {"ok": False, "status": "busy", "http": 429, "detail": "上一次重算仍在进行，请稍候"}, _body, http_errors=True)
 
 _ACTION_IMPL = {"amv_refresh": _amv_refresh, "sector_backfill": _sector_backfill, "ops_snapshot": _ops_snapshot}
-
-
 def run_action(name: str) -> dict[str, Any]:
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("ops 动作名必须是非空字符串")
-    key = name.strip()
-    if key not in _ACTION_IMPL:
-        raise ValueError("未登记的 ops 动作：%s（可选 %s）" % (key, "/".join(sorted(_ACTION_IMPL))))
+    if (key := _nonempty(name, "ops 动作名")) not in _ACTION_IMPL:
+        raise ValueError(f"未登记的 ops 动作：{key}（可选 {'/'.join(sorted(_ACTION_IMPL))}）")
     return _ACTION_IMPL[key]()
 
-
 def check_script(name: str) -> tuple[list[str], str, int]:
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("脚本名必须是非空字符串")
-    key = name.strip()
+    key = _nonempty(name, "脚本名")
     if key.startswith("selection_slot:"):
         slot_id = key.split(":", 1)[1].strip()
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", slot_id) or slot_id == "default":
-            raise ValueError("非法选股插槽名：%s" % key)
-        engine_py = ROOT / "tools" / "selection_engine.py"
-        if not engine_py.is_file():
-            raise OpsRunError("脚本不存在：%s" % engine_py)
+            raise ValueError(f"非法选股插槽名：{key}")
+        engine_py = _require_file(ROOT / "tools/selection_engine.py")
         if slot_id != "public_classic":
-            formula_py = paths.OUT_DIR / "selection" / "formulas" / ("%s.py" % slot_id)
-            if not formula_py.is_file():
-                raise OpsRunError("自定义公式脚本不存在：%s" % formula_py)
-        return [sys.executable, str(engine_py), "--data-dir", str(paths.DATA_DIR),
-                "--panel-dir", str(paths.PANEL_DIR), "--out-dir", str(paths.OUT_DIR), "--slot", slot_id], str(ROOT), 240
+            _require_file(paths.OUT_DIR / f"selection/formulas/{slot_id}.py", "自定义公式脚本不存在")
+        return [sys.executable, str(engine_py), "--data-dir", str(paths.DATA_DIR), "--panel-dir", str(paths.PANEL_DIR), "--out-dir", str(paths.OUT_DIR), "--slot", slot_id], str(ROOT), 240
     if key == "perfect_chart_refresh":
-        pc_py = ROOT / "tools" / "perfect_chart_engine.py"
-        if not pc_py.is_file():
-            raise OpsRunError("脚本不存在：%s" % pc_py)
-        return [sys.executable, str(pc_py), "--data-dir", str(paths.DATA_DIR),
-                "--out-dir", str(paths.OUT_DIR / "perfect_chart")], str(ROOT), 180
-    scripts = (_standalone_manual_scripts() if (_is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file())
-               else (getattr(_load_legacy(), "MANUAL_SCRIPTS", None) or {}))
-    spec_raw = scripts.get(key)
-    if not spec_raw:
-        raise ValueError("未登记的按需脚本：%s（可选 %s）" % (key, "/".join(sorted(scripts))))
+        return [sys.executable, str(_require_file(ROOT / "tools/perfect_chart_engine.py")), "--data-dir", str(paths.DATA_DIR), "--out-dir", str(paths.OUT_DIR / "perfect_chart")], str(ROOT), 180
+    scripts = _standalone_manual_scripts() if (_is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file()) else (getattr(_load_legacy(), "MANUAL_SCRIPTS", None) or {})
+    if not (spec_raw := scripts.get(key)):
+        raise ValueError(f"未登记的按需脚本：{key}（可选 {'/'.join(sorted(scripts))}）")
     if isinstance(spec_raw, str):
         cmd, cwd, timeout_s, must_exist = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", spec_raw], str(paths.WS), SCRIPT_TIMEOUT_S, spec_raw
     else:
         args = list(spec_raw.get("args") or [])
-        cmd = [spec_raw.get("python") or sys.executable, *args]
-        cwd = str(spec_raw.get("cwd") or paths.WS)
-        timeout_s = int(spec_raw.get("timeout_s") or SCRIPT_TIMEOUT_S)
+        cmd, cwd, timeout_s = [spec_raw.get("python") or sys.executable, *args], str(spec_raw.get("cwd") or paths.WS), int(spec_raw.get("timeout_s") or SCRIPT_TIMEOUT_S)
         must_exist = str(spec_raw.get("must_exist") or (os.path.join(cwd, args[-1]) if args else ""))
-    if must_exist and not Path(must_exist).is_file():
-        raise OpsRunError("脚本不存在：%s" % must_exist)
+    if must_exist:
+        _require_file(must_exist)
     return cmd, cwd, timeout_s
-
-
 def run_script(name: str, *, synchronous: bool = False) -> dict[str, Any]:
     key = str(name or "").strip()
     cmd, cwd, timeout_s = check_script(key)
@@ -444,80 +307,41 @@ def run_script(name: str, *, synchronous: bool = False) -> dict[str, Any]:
         lock = _SCRIPT_LOCKS.setdefault(key, threading.Lock())
     if not lock.acquire(blocking=False):
         return {"ok": False, "name": key, "reason": "busy", "detail": "上一次还没跑完"}
-
     def _worker() -> Any:
-        head = "[%s] %s -> %s (cwd=%s)" % (time.strftime("%Y-%m-%d %H:%M:%S"), key, " ".join(cmd[-2:]), cwd)
-        tail: list[str] = []
-        code: Any = None
+        head, tail, code, proc = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {key} -> {' '.join(cmd[-2:])} (cwd={cwd})", deque(maxlen=200), None, None
         try:
-            proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", creationflags=0x08000000)
-
-            def _drain() -> None:
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    tail.append(line.rstrip())
-                    if len(tail) > 200:
-                        del tail[0]
-
-            reader = threading.Thread(target=_drain, daemon=True, name=f"ops-drain-{key}")
+            proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WIN)
+            reader = threading.Thread(target=lambda: tail.extend(ln.rstrip() for ln in (proc.stdout or ())), daemon=True, name=f"ops-drain-{key}")
             reader.start()
-            try:
-                code = proc.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                code = "timeout"
+            code = proc.wait(timeout=timeout_s)
             reader.join(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill() if proc else None
+            code = "timeout"
         except Exception as exc:  # noqa: BLE001
-            code = "EXC %r" % (exc,)
+            code = f"EXC {exc!r}"
         finally:
-            try:
-                SCRIPT_LOG.parent.mkdir(parents=True, exist_ok=True)
-                with SCRIPT_LOG.open("a", encoding="utf-8") as f:
-                    f.write("%s exit=%s\n%s\n\n" % (head, code, "\n".join(tail[-30:]) or "(no output)"))
-            except Exception:  # noqa: BLE001
-                pass
+            _append_log(SCRIPT_LOG, f"{head} exit={code}\n{chr(10).join(list(tail)[-30:]) or '(no output)'}\n\n")
             lock.release()
         return code
-
     if synchronous:
-        rc = _worker()
-        return {"ok": rc == 0, "name": key, "returncode": rc}
+        return {"ok": (rc := _worker()) == 0, "name": key, "returncode": rc}
     threading.Thread(target=_worker, daemon=True).start()
     return {"ok": True, "name": key, "started": True}
-
-
 def dispatch(argv: Sequence[str]) -> dict[str, Any]:
     args = list(argv)
     if not args:
         return {"ok": False, "error_type": "ValueError", "detail": "缺少操作指令"}
     op = args[0]
+    handlers = {"manual": lambda: run(args[1], timeout_s=float(args[3]) if (len(args) >= 4 and args[2] == "--timeout") else 30.0),
+                "action": lambda: run_action(args[1]), "script-check": lambda: (check_script(args[1]), {"ok": True, "name": args[1].strip()})[1],
+                "script": lambda: run_script(args[1], synchronous=True)}
     try:
-        if op == "manual":
-            if len(args) < 2:
-                raise ValueError("manual 缺少任务名")
-            timeout_s = float(args[3]) if (len(args) >= 4 and args[2] == "--timeout") else 30.0
-            return {"ok": True, "result": run(args[1], timeout_s=timeout_s)}
-        if op == "action":
-            if len(args) < 2:
-                raise ValueError("action 缺少动作名")
-            return {"ok": True, "result": run_action(args[1])}
-        if op == "script-check":
-            if len(args) < 2:
-                raise ValueError("script-check 缺少脚本名")
-            check_script(args[1])
-            return {"ok": True, "result": {"ok": True, "name": args[1].strip()}}
-        if op == "script":
-            if len(args) < 2:
-                raise ValueError("script 缺少脚本名")
-            return {"ok": True, "result": run_script(args[1], synchronous=True)}
-        raise ValueError("未知操作指令：%s" % op)
-    except OpsRunError as exc:
-        return {"ok": False, "error_type": "OpsRunError", "detail": str(exc)}
-    except ValueError as exc:
-        return {"ok": False, "error_type": "ValueError", "detail": str(exc)}
-
-
+        if op not in handlers or len(args) < 2:
+            raise ValueError(f"未知操作指令：{op}" if op not in handlers else f"{op} 缺少参数")
+        return {"ok": True, "result": handlers[op]()}
+    except (OpsRunError, ValueError) as exc:
+        return {"ok": False, "error_type": type(exc).__name__, "detail": str(exc)}
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help"):
         print("Usage: ops_runner.py {manual <task> [--timeout N] | action <name> | script-check <name> | script <name>}")

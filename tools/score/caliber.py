@@ -7,11 +7,8 @@ from typing import Dict, List, Optional, Sequence
 
 from .config import FACTOR_KEYS, FACTOR_LABELS
 
-MODE_PRIMARY = "primary"
-MODE_SUBSTITUTE = "substitute"
-MODE_MISSING = "missing"
+MODE_PRIMARY, MODE_SUBSTITUTE, MODE_MISSING = "primary", "substitute", "missing"
 _MODE_CN = {MODE_PRIMARY: "原生", MODE_SUBSTITUTE: "替代", MODE_MISSING: "缺"}
-
 
 @dataclass
 class FactorStatus:
@@ -28,10 +25,7 @@ class FactorStatus:
         if self.mode == MODE_PRIMARY:
             return None
         head = "%s（%s）" % (FACTOR_LABELS.get(self.key, self.key), self.key)
-        if self.mode == MODE_MISSING:
-            return "%s：缺 → 整因子不参与（%s）" % (head, self.reason or "无可用数据源")
-        return "%s：%s → %s 替代" % (head, self.reason or "原生源不可用", self.use)
-
+        return "%s：缺 → 整因子不参与（%s）" % (head, self.reason or "无可用数据源") if self.mode == MODE_MISSING else "%s：%s → %s 替代" % (head, self.reason or "原生源不可用", self.use)
 
 @dataclass
 class Ledger:
@@ -50,37 +44,32 @@ class Ledger:
     def ordered(self) -> List[FactorStatus]:
         return [self.statuses[k] for k in FACTOR_KEYS if k in self.statuses]
 
+    def _by_mode(self, mode: str, invert: bool = False) -> List[str]:
+        return [k for k in FACTOR_KEYS if k in self.statuses and ((self.statuses[k].mode != mode) if invert else (self.statuses[k].mode == mode))]
+
     def available(self) -> List[str]:
-        return [k for k in FACTOR_KEYS if k in self.statuses and self.statuses[k].mode != MODE_MISSING]
+        return self._by_mode(MODE_MISSING, True)
 
     def missing(self) -> List[str]:
-        return [k for k in FACTOR_KEYS if k in self.statuses and self.statuses[k].mode == MODE_MISSING]
+        return self._by_mode(MODE_MISSING)
 
     def substituted(self) -> List[str]:
-        return [k for k in FACTOR_KEYS if k in self.statuses and self.statuses[k].mode == MODE_SUBSTITUTE]
+        return self._by_mode(MODE_SUBSTITUTE)
 
     def degraded(self) -> List[str]:
         return [t for k in FACTOR_KEYS if k in self.statuses and (t := self.statuses[k].degraded_text())]
 
     def line(self) -> str:
-        weight_tag = "weights=重归一化" if self.renormalized else "weights=原权重"
-        if not self.substituted() and not self.missing():
-            return "六维全原生口径；" + weight_tag
-        return "；".join([s.short() for s in self.ordered()] + [weight_tag])
+        wtag = "weights=重归一化" if self.renormalized else "weights=原权重"
+        return "六维全原生口径；" + wtag if (not self.substituted() and not self.missing()) else "；".join([s.short() for s in self.ordered()] + [wtag])
 
     def signature(self) -> str:
         parts = ["%s:%s:%s" % (k, self.statuses[k].mode, self.statuses[k].use) for k in FACTOR_KEYS if k in self.statuses]
-        w = ";".join("%s=%.4f" % (k, self.weights_effective.get(k, 0.0)) for k in FACTOR_KEYS)
-        return "|".join(parts) + "|w:" + w
+        return "|".join(parts) + "|w:" + ";".join("%s=%.4f" % (k, self.weights_effective.get(k, 0.0)) for k in FACTOR_KEYS)
 
     def summary(self) -> str:
-        n_p = sum(1 for k in FACTOR_KEYS if k in self.statuses and self.statuses[k].mode == MODE_PRIMARY)
-        return "原生%d 替代%d 缺%d · %s" % (n_p, len(self.substituted()), len(self.missing()), "权重重归一化" if self.renormalized else "权重未改")
+        return "原生%d 替代%d 缺%d · %s" % (len(self._by_mode(MODE_PRIMARY)), len(self.substituted()), len(self.missing()), "权重重归一化" if self.renormalized else "权重未改")
 
-
-def make_status(key: str, mode: str, use: str, detail: str = "", reason: str = "") -> FactorStatus:
-    return FactorStatus(key=key, mode=mode, use=use, detail=detail, reason=reason)
-
-
+make_status = FactorStatus
 def missing_all(keys: Sequence[str], reason: str) -> List[FactorStatus]:
-    return [make_status(k, MODE_MISSING, "无", reason=reason) for k in keys]
+    return [FactorStatus(k, MODE_MISSING, "无", reason=reason) for k in keys]

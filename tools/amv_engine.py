@@ -3,31 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import os
-import re
 import sys
 import time
 from pathlib import Path
 from typing import Any, Sequence
 
-ROOT = Path(__file__).resolve().parents[1]
-WS = Path(os.environ.get("PANEL_V2_WS") or ROOT.parent.parent)
-DATA_DIR_DEFAULT = WS / "data"
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools._common import default_data_dir, fmt_d10, resolve_path, utf8_stdout  # noqa: E402
 from tools.amv.exports import export_all_a_880008, export_amv_breadth, export_amv_regime, export_position_cap  # noqa: E402
 from tools.amv.store import build_amv_db  # noqa: E402
 
-
-def _norm_date(raw: str | None) -> str | None:
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    m = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})$", s)
-    if not m:
-        raise ValueError(f"日期格式不合法：{raw!r}（需要 YYYY-MM-DD 或 YYYYMMDD）")
-    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+DATA_DIR_DEFAULT = default_data_dir()
 
 
 def run_amv_pipeline(
@@ -36,8 +24,7 @@ def run_amv_pipeline(
     with_all_a: bool = True, total_asset: float = 0.0, dry_run: bool = False, log=print,
 ) -> dict[str, Any]:
     """执行 AMV v9 全链路（建库/续算 + 三件套 + 可选 880008）。"""
-    t0 = time.time()
-    p_dir, amv_db = panel_dir or (data_dir / "panel"), data_dir / "amv_board.db"
+    t0, p_dir, amv_db = time.time(), panel_dir or (data_dir / "panel"), data_dir / "amv_board.db"
     summary: dict[str, Any] = {"ok": True, "dry_run": dry_run, "steps": {}}
     summary["steps"]["store"] = build_amv_db(data_dir, p_dir, full=full, force_full=force_full, asof=asof, dry_run=dry_run, log=log)
     if dry_run:
@@ -71,10 +58,7 @@ def run_amv_pipeline(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_stdout()
     ap = argparse.ArgumentParser(description="AMV v9 活跃市值统一引擎（开源版）")
     for opts, kw in (
         (("--data-dir",), {"default": str(DATA_DIR_DEFAULT)}), (("--panel-dir", "--out-dir"), {"dest": "panel_dir", "default": None}),
@@ -83,19 +67,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         ap.add_argument(*opts, **kw)
     args = ap.parse_args(argv)
-    try:
-        asof = _norm_date(args.date)
-    except ValueError as exc:
-        print(f"[amv_engine] {exc}", file=sys.stderr)
+    asof = fmt_d10(args.date) if args.date else None
+    if args.date and not asof:
+        print(f"[amv_engine] 日期格式不合法：{args.date!r}（需要 YYYY-MM-DD 或 YYYYMMDD）", file=sys.stderr)
         return 2
-
-    data_dir = Path(args.data_dir).expanduser().resolve()
-    panel_dir = Path(args.panel_dir).expanduser().resolve() if args.panel_dir else (data_dir / "panel")
+    data_dir = resolve_path(args.data_dir, DATA_DIR_DEFAULT)
+    panel_dir = resolve_path(args.panel_dir, data_dir / "panel")
     try:
-        res = run_amv_pipeline(
-            data_dir, panel_dir, asof=asof, full=args.full, force_full=args.force_full,
-            with_all_a=not args.no_all_a, total_asset=args.total_asset, dry_run=args.dry_run,
-        )
+        res = run_amv_pipeline(data_dir, panel_dir, asof=asof, full=args.full, force_full=args.force_full,
+                               with_all_a=not args.no_all_a, total_asset=args.total_asset, dry_run=args.dry_run)
     except Exception as exc:  # noqa: BLE001
         print(f"[amv_engine] 失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

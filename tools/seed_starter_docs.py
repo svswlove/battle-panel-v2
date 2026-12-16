@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import os
 import re
 import sys
@@ -12,20 +11,20 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
-WS_DEFAULT = Path(os.environ["PANEL_V2_WS"]).expanduser().resolve() if os.environ.get("PANEL_V2_WS") else ROOT.parent.parent
-DATA_DIR_DEFAULT = Path(os.environ["PANEL_V2_DATA_DIR"]).expanduser().resolve() if os.environ.get("PANEL_V2_DATA_DIR") else (WS_DEFAULT / "data")
-TZ_SH = dt.timezone(dt.timedelta(hours=8))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools._common import default_data_dir, default_ws, now_sh, read_json, utf8_stdout  # noqa: E402
+
+WS_DEFAULT, DATA_DIR_DEFAULT = default_ws(), default_data_dir()
 REVIEW_FNAME_RE = re.compile(r"^日复盘 (\d{4})-(\d{2})-(\d{2})\.md$")
 UNSAFE_SLUG_RE = re.compile(r'[/\\:*?"<>|]+')
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
-def _read_json_opt(path: Path) -> Dict[str, Any]:
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        return doc if isinstance(doc, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
+def _read_dict(path: Path) -> Dict[str, Any]:
+    doc = read_json(path, {})
+    return doc if isinstance(doc, dict) else {}
 
 
 def _safe_slug(name: str) -> str:
@@ -40,7 +39,7 @@ def _weekday_cn(date_iso: str) -> str:
 
 
 def _extract_top_sectors(panel_dir: Path, names_map: Dict[str, str]) -> Tuple[str, List[Dict[str, Any]]]:
-    ml = _read_json_opt(panel_dir / "amv_mainline_v3_latest.json")
+    ml = _read_dict(panel_dir / "amv_mainline_v3_latest.json")
     asof = str((ml.get("meta") or {}).get("asof") or "")
     boards: List[Dict[str, Any]] = []
     by_code = ml.get("by_code") if isinstance(ml.get("by_code"), dict) else {}
@@ -58,13 +57,13 @@ def _extract_top_sectors(panel_dir: Path, names_map: Dict[str, str]) -> Tuple[st
                        "score": float(rec.get("total_score") or rec.get("score") or 0.0), "pct": rec.get("pct"), "targets": targets})
     boards.sort(key=lambda x: -x["score"])
     if not boards:
-        st = _read_json_opt(panel_dir / "sector_temp_latest.json")
+        st = _read_dict(panel_dir / "sector_temp_latest.json")
         asof = asof or str(st.get("date") or "")
         for rec in (st.get("sectors") or st.get("rows") or [])[:10]:
             if isinstance(rec, dict) and rec.get("name"):
                 boards.append({"code": str(rec.get("code") or ""), "name": str(rec["name"]), "grade": "A",
                                "score": float(rec.get("temp") or rec.get("score") or 60.0), "pct": rec.get("pct"), "targets": []})
-    return (asof or dt.datetime.now(TZ_SH).strftime("%Y-%m-%d"))[:10], boards
+    return (asof or now_sh().strftime("%Y-%m-%d"))[:10], boards
 
 
 def seed_concept_docs(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: bool = False, log=print) -> bool:
@@ -72,7 +71,7 @@ def seed_concept_docs(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run:
     master = cdir / "概念与催化总表.md"
     if master.is_file():
         return False
-    names_raw = _read_json_opt(data_dir / "stock_names.json")
+    names_raw = _read_dict(data_dir / "stock_names.json")
     asof, boards = _extract_top_sectors(panel_dir, names_raw.get("names") if isinstance(names_raw.get("names"), dict) else {})
     active = boards[:4] or [{"code": "", "name": "首日主线待Agent梳理", "grade": "A", "score": 70.0, "pct": None, "targets": []}]
     watch = boards[4:8] if len(boards) > 4 else active[:2]
@@ -85,8 +84,7 @@ def seed_concept_docs(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run:
         chain_rows.append(f"| {b['name']} | 上游材料/设备（待补充） | {'核心标的（' + tgt + '）' if b['targets'] else '待Agent补充中游标的'} | 下游应用场景（待补充） |")
         details.append((slug, b))
     watch_rows = [
-        f"| {b['name']} | {(b['name'] + ' ' + b['code']).strip()} | "
-        f"多{('（' + format(float(b['pct']), '+.2f') + '%）') if b.get('pct') is not None else ''} | 等待 AI Agent 补充催化评估 |"
+        f"| {b['name']} | {(b['name'] + ' ' + b['code']).strip()} | 多{('（' + format(float(b['pct']), '+.2f') + '%）') if b.get('pct') is not None else ''} | 等待 AI Agent 补充催化评估 |"
         for b in watch
     ]
     master_md = (
@@ -121,12 +119,12 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
     rdir = ws_dir / "夏天-activity" / "每日复盘"
     if rdir.is_dir() and any(REVIEW_FNAME_RE.match(fn) for fn in os.listdir(rdir)):
         return False
-    names_raw = _read_json_opt(data_dir / "stock_names.json")
-    regime, cap, sel = (_read_json_opt(panel_dir / f) for f in ("amv_regime_latest.json", "position_cap_latest.json", "selection_latest.json"))
+    names_raw = _read_dict(data_dir / "stock_names.json")
+    regime, cap, sel = (_read_dict(panel_dir / f) for f in ("amv_regime_latest.json", "position_cap_latest.json", "selection_latest.json"))
     asof, boards = _extract_top_sectors(panel_dir, names_raw.get("names") if isinstance(names_raw.get("names"), dict) else {})
-    trade_date = str(regime.get("date") or sel.get("date") or asof or dt.datetime.now(TZ_SH).strftime("%Y-%m-%d"))[:10]
+    trade_date = str(regime.get("date") or sel.get("date") or asof or now_sh().strftime("%Y-%m-%d"))[:10]
     state = str(regime.get("state") or "观察")
-    cap_v = cap.get("final_pct") if cap.get("final_pct") is not None else (cap.get("cap_pct") if cap.get("cap_pct") is not None else cap.get("position_cap"))
+    cap_v = next((cap[k] for k in ("final_pct", "cap_pct", "position_cap") if cap.get(k) is not None), None)
     cap_pct = f"{float(cap_v):.0f}%" if isinstance(cap_v, (int, float)) else (cap_v or "—")
     hits_n = ((sel.get("stats") or {}).get("hits")) or 0
     sec_table = "\n".join(
@@ -156,10 +154,7 @@ def seed_review_doc(ws_dir: Path, data_dir: Path, panel_dir: Path, *, dry_run: b
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_stdout()
     ap = argparse.ArgumentParser(description="概念追踪与每日复盘首跑引导文档生成器")
     ap.add_argument("--ws", default=str(WS_DEFAULT))
     ap.add_argument("--data-dir", default=str(DATA_DIR_DEFAULT))

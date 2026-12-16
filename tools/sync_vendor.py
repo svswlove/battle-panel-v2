@@ -9,7 +9,12 @@ import shutil
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools._common import read_json  # noqa: E402
+
 WS = ROOT.parents[1]
 LIB_DIR = ROOT / "app" / "lib"
 MANIFEST = LIB_DIR / "VENDOR.json"
@@ -46,30 +51,22 @@ LIB_PATCHES: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 
-def _read_text_bytes(p: Path) -> tuple[str, str]:
-    raw = p.read_bytes()
-    return raw.decode("utf-8"), ("\r\n" if b"\r\n" in raw else "\n")
-
-
-def _apply_patches(text: str, patches: tuple, nl: str, tag: str, applied: list[str]) -> str:
-    for old, new in patches:
-        o, n = old.replace("\n", nl), new.replace("\n", nl)
-        if n.split(nl)[-1] in text and o not in text:
-            continue
-        if o in text:
-            text = text.replace(o, n, 1)
-            applied.append(f"{tag} {o.strip()[:40]}")
-    return text
-
-
 def apply_lib_patches() -> list[str]:
     applied: list[str] = []
     for name, patches in LIB_PATCHES.items():
         dst = LIB_DIR / f"{name}.py"
-        if dst.is_file():
-            src, nl = _read_text_bytes(dst)
-            if (new_src := _apply_patches(src, patches, nl, f"lib:{name}", applied)) != src:
-                dst.write_bytes(new_src.encode("utf-8"))
+        if not dst.is_file():
+            continue
+        raw = dst.read_bytes()
+        src, nl = raw.decode("utf-8"), ("\r\n" if b"\r\n" in raw else "\n")
+        new_src = src
+        for old, new in patches:
+            o, n = old.replace("\n", nl), new.replace("\n", nl)
+            if o in new_src and not (n.split(nl)[-1] in new_src and o not in new_src):
+                new_src = new_src.replace(o, n, 1)
+                applied.append(f"lib:{name} {o.strip()[:40]}")
+        if new_src != src:
+            dst.write_bytes(new_src.encode("utf-8"))
     return applied
 
 
@@ -82,21 +79,14 @@ def sha256(path: Path) -> str:
 
 
 def load_manifest() -> dict:
-    try:
-        return json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.is_file() else {"libs": {}, "web": {}}
-    except Exception:
-        return {"libs": {}, "web": {}}
+    return read_json(MANIFEST, {"libs": {}, "web": {}}) or {"libs": {}, "web": {}}
 
 
 def plan() -> tuple[list[tuple[str, Path, Path]], list[str]]:
     jobs, missing = [], []
     for name, src in LIBS.items():
-        if name in LIBS_FROZEN:
-            continue
-        if src.is_file():
-            jobs.append((f"lib:{name}", src, LIB_DIR / f"{name}.py"))
-        else:
-            missing.append(f"lib:{name} <- {src}")
+        if name not in LIBS_FROZEN:
+            (jobs.append((f"lib:{name}", src, LIB_DIR / f"{name}.py")) if src.is_file() else missing.append(f"lib:{name} <- {src}"))
     return jobs, missing
 
 
@@ -134,7 +124,6 @@ def do_sync() -> int:
             "source": str(src.relative_to(WS)).replace("\\", "/"),
             "source_sha256": sha256(src), "bytes": src.stat().st_size,
         }
-    MANIFEST.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     apply_lib_patches()
     for key, _src, dst in jobs:
         if dst.is_file():

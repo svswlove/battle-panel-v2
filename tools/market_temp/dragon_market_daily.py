@@ -2,7 +2,14 @@
 """全市场龙虎榜日汇总序列 · 温度计资金维度免费回退源（东财公开数据中心，免 Key）。"""
 from __future__ import annotations
 
-import argparse, json, math, os, sys, time, urllib.parse, urllib.request
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
@@ -10,10 +17,14 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 PANEL_DIR = Path(__file__).resolve().parents[2]
-_ep = lambda k, d: Path(os.environ[k]).expanduser().resolve() if os.environ.get(k) else d
-WS = _ep("PANEL_V2_WS", PANEL_DIR.parents[1])
-DATA_DIR = _ep("PANEL_V2_DATA_DIR", WS / "data")
-_OUT_ROOT = _ep("PANEL_V2_OUT_DIR", DATA_DIR / "panel_v2")
+if str(PANEL_DIR) not in sys.path:
+    sys.path.insert(0, str(PANEL_DIR))
+
+from tools._common import default_data_dir, default_ws, norm_d8, now_str, read_json, safe_float, utf8_stdout, write_json_atomic  # noqa: E402
+
+WS = default_ws()
+DATA_DIR = default_data_dir()
+_OUT_ROOT = Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve() if os.environ.get("PANEL_V2_OUT_DIR") else (DATA_DIR / "panel_v2")
 OUT_DIR = _OUT_ROOT / "thermometer"
 SERIES_FILE = OUT_DIR / "dragon_market_series.json"
 
@@ -26,25 +37,10 @@ MULTI_DAY_TOKENS = ("连续三个交易日", "三个交易日", "3个交易日")
 
 
 def _as_float(v: Any) -> float | None:
-    try:
-        out = None if (v is None or v == "" or isinstance(v, bool)) else float(v)
-    except (TypeError, ValueError):
+    if isinstance(v, bool):
         return None
-    return None if (out is None or math.isnan(out) or math.isinf(out)) else out
-
-
-def _norm_date8(raw: Any) -> str:
-    s = str(raw or "").strip()[:10].replace("-", "").replace("/", "")
-    return s if len(s) == 8 and s.isdigit() else ""
-
-
-def _date8_to_iso(d8: str) -> str:
-    return f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}"
-
-
-def _is_multi_day_reason(explanation: Any) -> bool:
-    txt = str(explanation or "")
-    return any(tok in txt for tok in MULTI_DAY_TOKENS)
+    out = safe_float(v)
+    return None if (out is None or math.isinf(out)) else out
 
 
 def aggregate_dragon_rows(raw_rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -53,9 +49,10 @@ def aggregate_dragon_rows(raw_rows: Iterable[dict[str, Any]]) -> list[dict[str, 
     for r in raw_rows:
         if not isinstance(r, dict):
             continue
-        d8, code = _norm_date8(r.get("TRADE_DATE") or r.get("date")), str(r.get("SECURITY_CODE") or r.get("code") or "").strip()
+        d8, code = norm_d8(r.get("TRADE_DATE") or r.get("date")), str(r.get("SECURITY_CODE") or r.get("code") or "").strip()
         if d8 and code:
-            grouped[d8][code]["multi" if _is_multi_day_reason(r.get("EXPLANATION")) else "one"].append(r)
+            is_multi = any(tok in str(r.get("EXPLANATION") or "") for tok in MULTI_DAY_TOKENS)
+            grouped[d8][code]["multi" if is_multi else "one"].append(r)
 
     out = []
     for d8 in sorted(grouped):
@@ -84,14 +81,10 @@ def merge_series(existing: Sequence[dict[str, Any]], incoming: Sequence[dict[str
     by_date: dict[str, dict[str, Any]] = {}
     for seq in (existing, incoming):
         for row in seq:
-            if isinstance(row, dict) and (d8 := _norm_date8(row.get("date"))):
+            if isinstance(row, dict) and (d8 := norm_d8(row.get("date"))):
                 by_date[d8] = {**row, "date": d8}
     merged = [by_date[d] for d in sorted(by_date)]
     return merged[-keep_max:] if keep_max > 0 and len(merged) > keep_max else merged
-
-
-def _build_opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _fetch_page(since_iso: str, page: int, *, page_size: int = PAGE_SIZE, timeout: float = DEFAULT_TIMEOUT, retries: int = 2) -> tuple[list[dict[str, Any]], int]:
@@ -99,7 +92,7 @@ def _fetch_page(since_iso: str, page: int, *, page_size: int = PAGE_SIZE, timeou
         "reportName": REPORT_NAME, "columns": COLUMNS, "filter": f"(TRADE_DATE>='{since_iso}')",
         "pageNumber": str(page), "pageSize": str(page_size), "sortTypes": "-1,1", "sortColumns": "TRADE_DATE,SECURITY_CODE",
     })
-    url, opener, last_err = f"{EASTMONEY_URL}?{params}", _build_opener(), None
+    url, opener, last_err = f"{EASTMONEY_URL}?{params}", urllib.request.build_opener(urllib.request.ProxyHandler({})), None
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Referer": "https://data.eastmoney.com/"})
@@ -124,21 +117,10 @@ def fetch_eastmoney_dragon(since_iso: str, *, page_size: int = PAGE_SIZE, timeou
     return all_rows
 
 
-def _load_existing(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        rows = doc.get("series") if isinstance(doc, dict) else []
-        return [r for r in (rows or []) if isinstance(r, dict) and _norm_date8(r.get("date"))]
-    except (OSError, ValueError):
-        return []
-
-
 def _choose_since_iso(existing: Sequence[dict[str, Any]], *, force_full: bool = False) -> tuple[str, str]:
     if not force_full and len(existing) >= MIN_FULL_ROWS:
         try:
-            last_dt = datetime.strptime(max(_norm_date8(r.get("date")) for r in existing), "%Y%m%d").date()
+            last_dt = datetime.strptime(max(norm_d8(r.get("date")) for r in existing), "%Y%m%d").date()
             return (last_dt - timedelta(days=INCR_OVERLAP_DAYS)).isoformat(), "incremental"
         except ValueError:
             pass
@@ -146,17 +128,15 @@ def _choose_since_iso(existing: Sequence[dict[str, Any]], *, force_full: bool = 
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_stdout()
     ap = argparse.ArgumentParser(description="全市场龙虎榜日汇总（东财公开数据中心，免 Key）")
     for opt, kw in (("--data-dir", {"default": None}), ("--out", {"default": None}), ("--full", {"action": "store_true"}), ("--dry-run", {"action": "store_true"}), ("--timeout", {"type": float, "default": DEFAULT_TIMEOUT})):
         ap.add_argument(opt, **kw)
     args = ap.parse_args(argv)
 
     primary = Path(args.data_dir).expanduser().resolve() / "panel_v2" / "thermometer" / "dragon_market_series.json" if args.data_dir else SERIES_FILE
-    existing = _load_existing(primary)
+    doc_old = read_json(primary)
+    existing = [r for r in ((doc_old.get("series") if isinstance(doc_old, dict) else []) or []) if isinstance(r, dict) and norm_d8(r.get("date"))]
     since_iso, mode = _choose_since_iso(existing, force_full=bool(args.full))
     t0 = time.perf_counter()
     raw_rows = fetch_eastmoney_dragon(since_iso, timeout=float(args.timeout))
@@ -170,22 +150,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         print("dry-run：不写文件")
         return 0
-
     doc = {
         "meta": {
             "source": f"eastmoney:{REPORT_NAME}（公开免 Key，按日去重汇总）",
             "caliber": "按 (trade_date, SECURITY_CODE) 去重，优先 1 日上榜行、无 1 日行时回退 3 日行；net_sum 为当日全市场去重后龙虎榜净买额合计（元），net_yi = net_sum / 1e8",
-            "mode": mode, "rows": len(series), "first": series[0]["date"], "last": last["date"],
-            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "mode": mode, "rows": len(series), "first": series[0]["date"], "last": last["date"], "updated_at": now_str(),
         },
         "series": series,
     }
-    payload = json.dumps(doc, ensure_ascii=False)
     for tgt in dict.fromkeys([primary] + ([Path(args.out).expanduser().resolve()] if args.out else [])):
-        tgt.parent.mkdir(parents=True, exist_ok=True)
-        tmp = tgt.with_suffix(".json.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, tgt)
+        write_json_atomic(tgt, doc, compact=True)
         print(f"已写 {tgt}（{len(series)} 日，最新 {last['date']}）")
     return 0
 

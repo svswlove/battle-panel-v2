@@ -2,15 +2,22 @@
 """全A指数 880008 日线 · 位置维度底座（vipdoc 历史 + eltdx 补当日）。"""
 from __future__ import annotations
 
-import argparse, json, os, struct, sys
+import argparse
+import os
+import struct
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 PANEL_DIR = Path(__file__).resolve().parents[2]
-_ep = lambda k, d: Path(os.environ[k]).expanduser().resolve() if os.environ.get(k) else d
-WS = _ep("PANEL_V2_WS", PANEL_DIR.parents[1])
-_OUT_ROOT = _ep("PANEL_V2_OUT_DIR", WS / "data" / "panel_v2")
+if str(PANEL_DIR) not in sys.path:
+    sys.path.insert(0, str(PANEL_DIR))
+
+from tools._common import default_ws, now_str, write_json_atomic  # noqa: E402
+
+WS = default_ws()
+_OUT_ROOT = Path(os.environ["PANEL_V2_OUT_DIR"]).expanduser().resolve() if os.environ.get("PANEL_V2_OUT_DIR") else (WS / "data" / "panel_v2")
 OUT_DIR = _OUT_ROOT / "thermometer"
 SERIES_FILE = OUT_DIR / "index_880008_series.json"
 CODE, ELTDX_COUNT = "880008", 800
@@ -74,7 +81,6 @@ def main() -> int:
     path = Path(args.vipdoc) / "sh" / "lday" / f"sh{CODE}.day"
     vip = parse_day(path) if path.is_file() else []
     print(f"vipdoc {len(vip)} 根  {vip[0]['date']}..{vip[-1]['date']}  末收 {vip[-1]['close']:.2f}" if vip else f"vipdoc 不存在（{path}），自动改用纯 eltdx 800 根")
-
     tail: list[dict[str, Any]] = []
     try:
         tail = fetch_eltdx()
@@ -88,28 +94,22 @@ def main() -> int:
     if not series:
         raise SystemExit("vipdoc 与 eltdx 均未取到 880008 日线，无法落盘")
     print(f"合并   {len(series)} 根  {series[0]['date']}..{series[-1]['date']}  重叠 {got['overlap_n']} 日 收盘最大差 {got['overlap_max_diff']}")
-    print(f"尾部来源分布：eltdx {sum(1 for r in series if r['source'] == 'eltdx')} / vipdoc {sum(1 for r in series if r['source'] == 'vipdoc')}")
     if args.dry_run:
         print("dry-run：不写文件")
         return 0
-
     doc = {
         "meta": {
             "source": "vipdoc sh880008.day（历史）+ eltdx bars.get('sh880008')（尾部）" if vip else "eltdx bars.get('sh880008', 800)（独立部署无 vipdoc 模式）",
             "caliber": "880008 = 全A指数（与 880005 同日 amount 一致，同源）；价格×100 存于 vipdoc，已 ÷100；eltdx 点位直接用",
             "vipdoc_last": vip[-1]["date"] if vip else None, "eltdx_last": tail[-1]["date"] if tail else None,
             "merged_last": series[-1]["date"], "rows": len(series), "overlap_n": got["overlap_n"],
-            "overlap_max_diff": got["overlap_max_diff"], "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "overlap_max_diff": got["overlap_max_diff"], "updated_at": now_str(),
         },
         "series": series,
     }
     primary = Path(args.data_dir).expanduser().resolve() / "panel_v2" / "thermometer" / "index_880008_series.json" if args.data_dir else SERIES_FILE
-    payload = json.dumps(doc, ensure_ascii=False)
     for tgt in dict.fromkeys([primary] + ([Path(args.out).expanduser().resolve()] if args.out else [])):
-        tgt.parent.mkdir(parents=True, exist_ok=True)
-        tmp = tgt.with_suffix(".json.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, tgt)
+        write_json_atomic(tgt, doc, compact=True)
         print(f"已写 {tgt}（{len(series)} 根，最新 {doc['meta']['merged_last']}）")
     return 0
 

@@ -23,11 +23,6 @@
       "z-index:9999"
     ],
     [
-      "app/plugins/concept/frontend/css.js",
-      "T3_CUSTOM_SCROLLBAR",
-      "::-webkit-scrollbar"
-    ],
-    [
       "app/plugins/event/frontend/css.js",
       "T8_HIGH_ZINDEX",
       "z-index:1200"

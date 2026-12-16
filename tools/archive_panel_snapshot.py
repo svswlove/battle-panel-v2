@@ -15,9 +15,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core import paths, trade_clock  # noqa: E402
 
@@ -84,12 +83,10 @@ def extract_artifact_date8(name: str, doc: Any) -> str | None:
     for kp in _ARTIFACT_DATE_PATHS.get(name, ()) + _FALLBACK_DATE_PATHS:
         cur: Any = doc
         for k in kp:
-            if not isinstance(cur, dict) or k not in cur:
-                cur = None
+            cur = cur[k] if isinstance(cur, dict) and k in cur else None
+            if cur is None:
                 break
-            cur = cur[k]
-        d8 = normalize_date8(cur)
-        if d8:
+        if d8 := normalize_date8(cur):
             return d8
     return None
 
@@ -135,14 +132,12 @@ def _atomic_write_bytes(target: Path, payload: bytes) -> None:
 def _resolve_snapshot_date(explicit_date: str | None, parsed_dates: dict[str, str | None], now: _dt.datetime) -> tuple[str, str]:
     if explicit_date is not None:
         return parse_cli_date8(explicit_date), "explicit"
-    preferred = [parsed_dates[k] for k in _DATE_INFER_ARTIFACTS if parsed_dates.get(k)] or [d for d in parsed_dates.values() if d]
-    if preferred:
+    if preferred := ([parsed_dates[k] for k in _DATE_INFER_ARTIFACTS if parsed_dates.get(k)] or [d for d in parsed_dates.values() if d]):
         return max(Counter(preferred).items(), key=lambda kv: (kv[1], kv[0]))[0], "inferred_from_artifacts"
     try:
-        expected = trade_clock.expected_data_date8(now)
-        if normalize_date8(expected):
+        if normalize_date8(expected := trade_clock.expected_data_date8(now)):
             return expected, "trade_clock"
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     return now.strftime("%Y%m%d"), "system_today"
 
@@ -154,17 +149,14 @@ def archive_panel_snapshot(
 ) -> dict[str, Any]:
     if not (1 <= int(compress_level) <= 9):
         raise ValueError(f"compress_level 必须在 1..9 之间，收到 {compress_level!r}")
-    src_dir = Path(panel_dir) if panel_dir is not None else paths.PANEL_DIR
-    out_root = Path(history_dir) if history_dir is not None else default_history_dir()
-    cur_now = now or _dt.datetime.now()
+    src_dir, out_root, cur_now = (Path(panel_dir) if panel_dir is not None else paths.PANEL_DIR), (Path(history_dir) if history_dir is not None else default_history_dir()), now or _dt.datetime.now()
 
     staged: dict[str, dict[str, Any]] = {}
     parsed_dates: dict[str, str | None] = {}
     for name in artifacts:
         src_path = src_dir / f"{name}.json"
         if not src_path.is_file():
-            staged[name] = {"status": "missing", "source_file": src_path.name, "archive_file": None, "data_date": None, "raw_bytes": 0, "gzip_bytes": 0}
-            parsed_dates[name] = None
+            staged[name], parsed_dates[name] = {"status": "missing", "source_file": src_path.name, "archive_file": None, "data_date": None, "raw_bytes": 0, "gzip_bytes": 0}, None
             continue
         stat = src_path.stat()
         mtime_str = _dt.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
@@ -172,11 +164,9 @@ def archive_panel_snapshot(
             raw_bytes = src_path.read_bytes()
             doc = json.loads(raw_bytes.decode("utf-8"))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
-            staged[name] = {"status": "invalid_json", "source_file": src_path.name, "archive_file": None, "data_date": None, "raw_bytes": stat.st_size, "gzip_bytes": 0, "source_mtime": mtime_str, "error": f"{type(exc).__name__}: {exc}"}
-            parsed_dates[name] = None
+            staged[name], parsed_dates[name] = {"status": "invalid_json", "source_file": src_path.name, "archive_file": None, "data_date": None, "raw_bytes": stat.st_size, "gzip_bytes": 0, "source_mtime": mtime_str, "error": f"{type(exc).__name__}: {exc}"}, None
             continue
-        data_date = extract_artifact_date8(name, doc)
-        parsed_dates[name] = data_date
+        parsed_dates[name] = data_date = extract_artifact_date8(name, doc)
         gz_bytes = gzip.compress(raw_bytes, compresslevel=int(compress_level), mtime=0)
         staged[name] = {
             "status": "archived", "source_file": src_path.name, "archive_file": f"{name}.json.gz",
@@ -198,9 +188,7 @@ def archive_panel_snapshot(
         rel = "unknown" if not dd else ("match" if dd == snapshot_date else ("older" if dd < snapshot_date else "newer"))
         item["date_relation"], item["stale_vs_snapshot"] = rel, (rel == "older")
         if item["status"] == "archived":
-            n_archived += 1
-            total_raw += item["raw_bytes"]
-            total_gz += item["gzip_bytes"]
+            n_archived, total_raw, total_gz = n_archived + 1, total_raw + item["raw_bytes"], total_gz + item["gzip_bytes"]
             if not dry_run and gz_payload is not None:
                 _atomic_write_bytes(dest_dir / item["archive_file"], gz_payload)
         elif item["status"] == "missing":
@@ -211,15 +199,11 @@ def archive_panel_snapshot(
 
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION, "document_type": "panel_snapshot_manifest",
-        "snapshot_date": snapshot_date, "date_source": date_source,
-        "archived_at": cur_now.strftime("%Y-%m-%d %H:%M:%S"), "dry_run": bool(dry_run),
-        "panel_dir": _rel_display(src_dir), "output_dir": _rel_display(dest_dir),
+        "snapshot_date": snapshot_date, "date_source": date_source, "archived_at": cur_now.strftime("%Y-%m-%d %H:%M:%S"),
+        "dry_run": bool(dry_run), "panel_dir": _rel_display(src_dir), "output_dir": _rel_display(dest_dir),
         "compress_level": int(compress_level),
-        "summary": {
-            "requested": len(artifacts), "archived": n_archived, "missing": n_missing, "invalid": n_invalid,
-            "total_raw_bytes": total_raw, "total_gzip_bytes": total_gz,
-            "compression_ratio": round(total_gz / total_raw, 4) if total_raw > 0 else 0.0,
-        },
+        "summary": {"requested": len(artifacts), "archived": n_archived, "missing": n_missing, "invalid": n_invalid,
+                    "total_raw_bytes": total_raw, "total_gzip_bytes": total_gz, "compression_ratio": round(total_gz / total_raw, 4) if total_raw > 0 else 0.0},
         "artifacts": manifest_artifacts,
     }
     if not dry_run:
@@ -240,42 +224,35 @@ def read_snapshot_artifact(date8: str, name: str, history_dir: Path | None = Non
     return json.loads(gzip.decompress((root / clean_date / f"{name}.json.gz").read_bytes()).decode("utf-8"))
 
 
-def _format_bytes(n: int) -> str:
+def _fmt_bytes(n: int) -> str:
     return f"{n / 1048576:.2f} MB" if n >= 1048576 else (f"{n / 1024:.1f} KB" if n >= 1024 else f"{n} B")
 
 
 def _print_summary(manifest: dict[str, Any]) -> None:
     s = manifest["summary"]
     print(f"{'[DRY-RUN] ' if manifest.get('dry_run') else ''}panel_snapshot {manifest['snapshot_date']} (date_source={manifest['date_source']}) -> {manifest['output_dir']}")
-    print(f"  archived={s['archived']}/{s['requested']} missing={s['missing']} invalid={s['invalid']} raw={_format_bytes(s['total_raw_bytes'])} gz={_format_bytes(s['total_gzip_bytes'])} (ratio={s['compression_ratio']:.2%})")
+    print(f"  archived={s['archived']}/{s['requested']} missing={s['missing']} invalid={s['invalid']} raw={_fmt_bytes(s['total_raw_bytes'])} gz={_fmt_bytes(s['total_gzip_bytes'])} (ratio={s['compression_ratio']:.2%})")
     for name, info in manifest["artifacts"].items():
         if info["status"] == "archived":
             flag = "" if info["date_relation"] == "match" else f" [{info['date_relation']}:{info['data_date']}]"
-            print(f"  - {name}: {_format_bytes(info['raw_bytes'])} -> {_format_bytes(info['gzip_bytes'])} (date={info['data_date']}){flag}")
+            print(f"  - {name}: {_fmt_bytes(info['raw_bytes'])} -> {_fmt_bytes(info['gzip_bytes'])} (date={info['data_date']}){flag}")
         else:
             print(f"  - {name}: {'MISSING' if info['status'] == 'missing' else 'INVALID (' + info.get('error', '') + ')'}")
 
 
-def build_parser() -> argparse.ArgumentParser:
+def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="archive_panel_snapshot", description="只读归档 data/panel/*.json 到 panel_history/<YYYYMMDD>/")
     for flag, kw in (
-        ("--once", {"action": "store_true"}), ("--date", {"default": None}),
-        ("--dry-run", {"action": "store_true"}), ("--strict", {"action": "store_true"}),
-        ("--panel-dir", {"default": None}), ("--out-dir", {"default": None}),
+        ("--once", {"action": "store_true"}), ("--date", {"default": None}), ("--dry-run", {"action": "store_true"}),
+        ("--strict", {"action": "store_true"}), ("--panel-dir", {"default": None}), ("--out-dir", {"default": None}),
         ("--compress-level", {"type": int, "default": 6}), ("--json", {"action": "store_true"}),
     ):
         ap.add_argument(flag, **kw)
-    return ap
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = ap.parse_args(argv)
     try:
         manifest = archive_panel_snapshot(
-            date8=args.date, dry_run=args.dry_run,
-            panel_dir=Path(args.panel_dir) if args.panel_dir else None,
-            history_dir=Path(args.out_dir) if args.out_dir else None,
-            compress_level=args.compress_level,
+            date8=args.date, dry_run=args.dry_run, panel_dir=Path(args.panel_dir) if args.panel_dir else None,
+            history_dir=Path(args.out_dir) if args.out_dir else None, compress_level=args.compress_level,
         )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
