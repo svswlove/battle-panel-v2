@@ -111,7 +111,7 @@ export function mountScoreDrawer(containerEl, store, dataCache) {
   const pcSec = mountPcSection(pcSlot, store, dataCache), dnaSec = mountDnaSection(dnaSlot, store, dataCache);
   let seq = 0, lastKey = '', unmounted = false;
   const sGet = () => store?.get?.() || null, isActive = () => { const s = sGet(); return !!(s?.open && (s.rightDrawerOpen || s.viewMode === 'split') && s.rightDrawerTab === 'score'); };
-  const currentCode = () => String(sGet()?.code || '').trim().toUpperCase(), showMsg = (txt) => { scoreSlot.textContent = ''; scoreSlot.children && (scoreSlot.children.length = 0); addEl(doc, scoreSlot, 'div', 'klv2-empty', txt); };
+  const currentCode = () => String(sGet()?.code || '').trim().toUpperCase(), showMsg = (txt) => { scoreSlot.textContent = ''; if (Array.isArray(scoreSlot.children)) scoreSlot.children.length = 0; addEl(doc, scoreSlot, 'div', 'klv2-empty', txt); };
 
   function load(force) {
     if (unmounted || !isActive()) return Promise.resolve(null);

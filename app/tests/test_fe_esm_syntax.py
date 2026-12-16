@@ -556,3 +556,30 @@ def test_all_prod_js_files_have_no_undeclared_identifiers() -> None:
             rel = p.relative_to(ROOT).as_posix()
             bad[rel] = [f"L{ln}:{name}" for ln, name in hits]
     assert bad == {}, f"Undeclared identifiers found in production JS: {bad}"
+
+
+def test_fe_no_dom_collection_mutation() -> None:
+    """Guard against real-browser HTMLCollection/NodeList mutations (e.g. el.children.length = 0)."""
+    import re
+
+    pats = (
+        ("readonly_length_assign", re.compile(r"\b(?:children|childNodes|classList|attributes|options|rows|cells)\s*\.\s*length\s*=(?!=)")),
+        ("readonly_prop_assign", re.compile(r"\.(?:children|childNodes|classList|dataset|attributes)\s*=(?!=)")),
+        ("collection_array_method", re.compile(r"\.(?:children|childNodes)\s*\.\s*(?:forEach|map|filter|find|some|every|reduce|push|pop|splice|slice|indexOf)\s*\(")),
+        ("classlist_array_method", re.compile(r"\.classList\s*\.\s*(?:map|filter|push|pop|splice|indexOf)\s*\(")),
+    )
+    bad: list[str] = []
+    for base in (APP_DIR, ROOT / "themes"):
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*.js")):
+            if "vendor" in p.parts or "tests" in p.parts:
+                continue
+            rel = p.relative_to(ROOT).as_posix()
+            for idx, ln in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                for kind, pat in pats:
+                    if pat.search(ln):
+                        if kind == "readonly_length_assign" and "Array.isArray(" in ln:
+                            continue
+                        bad.append(f"{rel}:{idx} [{kind}]: {ln.strip()[:120]}")
+    assert bad == [], "DOM collection mutations fail in real browsers:\n" + "\n".join(bad)
