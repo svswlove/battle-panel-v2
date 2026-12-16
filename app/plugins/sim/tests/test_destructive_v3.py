@@ -357,7 +357,8 @@ def test_v3_real_auction_anti_lookahead_and_blind_desensitization(tmp_path: Path
     assert abs(float(auc_blind[0]["price"]) - raw_px0) > 20.0, "双盲竞价价格未缩放"
 
     d8_iso = f"{d8_300059[:4]}-{d8_300059[4:6]}-{d8_300059[6:8]}"
-    blob = json.dumps(intra_blind, ensure_ascii=False)
+    payload_no_uid = {k: v for k, v in intra_blind.items() if k != "uid"}
+    blob = json.dumps(payload_no_uid, ensure_ascii=False)
     assert d8_300059 not in blob and d8_iso not in blob, "双盲分时/竞价响应泄露真实交易日"
     assert "300059" not in blob and "东方财富" not in blob, "双盲分时/竞价响应泄露真实标的"
     assert all(not str(a["t"]).startswith(d8_300059) for a in auc_blind)

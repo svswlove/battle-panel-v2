@@ -443,6 +443,8 @@ def test_bar_volume_shares_priority_and_explicit_zero() -> None:
     assert am.bar_volume_shares({"volume": 200}, default_volume_unit="shares") == (200.0, True)
     assert am.bar_volume_shares({"volume": 2}, default_volume_unit="hands") == (200.0, True)
     assert am.bar_volume_shares({"vol": 0}) == (0.0, True)
+    assert am.bar_volume_shares({"vol_lots": 0.0, "volume": 2000}) == (2000.0, True)
+    assert am.bar_volume_shares({"vol_lots": 0.0, "volume": 0.0}) == (0.0, True)
     assert am.bar_volume_shares({"open": 10.0, "close": 10.0}) == (0.0, False)
 
 

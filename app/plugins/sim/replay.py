@@ -911,7 +911,7 @@ def start_campaign(
 
     # 并行预热当日/半日全景数据（1m 行情 + 恐慌度表 + T-1 情绪/温度计 + 0AMV + 外盘，容错降级）
     try:
-        _preload.preload_replay_day(store, md, uid, d8, half=preload_half, watch_codes=wl_codes)
+        _preload.preload_replay_day(store, md, uid, d8, half=preload_half, watch_codes=wl_codes, wait_budget_s=5.0)
     except Exception:  # noqa: BLE001
         try:
             md.prewarm_day(uid, d8, watch_codes=wl_codes)
@@ -2225,7 +2225,7 @@ def next_day_campaign(
 
     try:
         watch = list(dict.fromkeys(held_codes + list(st.get("watchlist") or [])))
-        _preload.preload_replay_day(store, md, uid, nxt_d8, half=preload_half, watch_codes=watch)
+        _preload.preload_replay_day(store, md, uid, nxt_d8, half=preload_half, watch_codes=watch, wait_budget_s=5.0)
     except Exception:  # noqa: BLE001
         try:
             md.prewarm_day(uid, nxt_d8, watch_codes=watch)

@@ -20,7 +20,7 @@ import gzip
 import json
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as _cf_wait
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,8 @@ __all__ = [
 _PRELOAD_LOCK = threading.RLock()
 # sid -> compact status dict (exposed as session["preload"])
 _SESSION_PRELOAD_STATUS: dict[str, dict[str, Any]] = {}
+# sid -> cooperative cancel event for background preload tasks
+_SESSION_CANCEL: dict[str, threading.Event] = {}
 # (sid, d8) -> precomputed panic day table
 _PANIC_DAY_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _PANIC_CACHE_MAX = 12
@@ -502,6 +504,7 @@ def preload_replay_day(
     watch_codes: list[str] | None = None,
     legacy: Any = None,
     store_doc: dict[str, Any] | None = None,
+    wait_budget_s: float | None = None,
 ) -> dict[str, Any]:
     """并行预热回放当日（或半日）全景数据：1m 行情 + 恐慌度表 + T-1 情绪/温度计 + 0AMV + 外盘。"""
     t0 = time.perf_counter()
@@ -510,9 +513,14 @@ def preload_replay_day(
     half_n = _norm_half(half)
     cap_hm = 1130 if half_n == "am" else 1500
 
+    cancel_ev = threading.Event()
     with _PRELOAD_LOCK:
         prev_st = dict(_SESSION_PRELOAD_STATUS.get(sid_s) or {})
         same_day = prev_st.get("date") == date8
+        prev_ev = _SESSION_CANCEL.get(sid_s)
+        if prev_ev is not None and not same_day:
+            prev_ev.set()
+        _SESSION_CANCEL[sid_s] = cancel_ev
         prev_am = bool(prev_st.get("am_ready")) if same_day else False
         prev_pm = bool(prev_st.get("pm_ready")) if same_day else False
         _SESSION_PRELOAD_STATUS[sid_s] = {
@@ -610,6 +618,8 @@ def preload_replay_day(
         return "ok" if had_ok else "skipped"
 
     def _task_amv() -> str:
+        if cancel_ev.is_set():
+            return "skipped"
         try:
             from app.plugins.sim import replay_amv as _replay_amv  # noqa: PLC0415
         except ImportError:
@@ -618,7 +628,12 @@ def preload_replay_day(
         if not callable(fn):
             return "skipped"
         try:
-            res = fn(md, sid_s, date8, half=half_n)
+            try:
+                res = fn(md, sid_s, date8, half=half_n, cancel_event=cancel_ev)
+            except TypeError:
+                res = fn(md, sid_s, date8, half=half_n)
+            if isinstance(res, dict) and res.get("cancelled"):
+                return "skipped"
             if isinstance(res, dict) and res.get("ok") is False:
                 return "error"
             return "ok"
@@ -626,6 +641,8 @@ def preload_replay_day(
             return "error"
 
     def _task_global_indices() -> str:
+        if cancel_ev.is_set():
+            return "skipped"
         fn = get_hook("intraday.preload_replay_global_indices")
         if not callable(fn):
             return "skipped"
@@ -637,41 +654,105 @@ def preload_replay_day(
         except Exception:  # noqa: BLE001
             return "error"
 
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="sim-preload") as pool:
+    def _compute_status(tmap: dict[str, str]) -> str:
+        vals = list(tmap.values())
+        if "loading" in vals:
+            return "loading"
+        if "error" in vals:
+            return "partial" if "ok" in vals else "error"
+        if "ok" in vals:
+            return "ready"
+        return "idle"
+
+    if wait_budget_s is None:
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="sim-preload") as pool:
+            f_mp = pool.submit(_task_market_and_panic)
+            f_emo = pool.submit(_task_emotion_t1)
+            f_amv = pool.submit(_task_amv)
+            f_glb = pool.submit(_task_global_indices)
+
+            try:
+                tasks["market_1m"], tasks["panic"] = f_mp.result()
+            except Exception:  # noqa: BLE001
+                tasks["market_1m"], tasks["panic"] = "error", "error"
+            try:
+                tasks["emotion_t1"] = f_emo.result()
+            except Exception:  # noqa: BLE001
+                tasks["emotion_t1"] = "error"
+            try:
+                tasks["amv"] = f_amv.result()
+            except Exception:  # noqa: BLE001
+                tasks["amv"] = "error"
+            try:
+                tasks["global_indices"] = f_glb.result()
+            except Exception:  # noqa: BLE001
+                tasks["global_indices"] = "error"
+    else:
+        budget = max(0.2, float(wait_budget_s))
+        pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sim-preload")
         f_mp = pool.submit(_task_market_and_panic)
         f_emo = pool.submit(_task_emotion_t1)
         f_amv = pool.submit(_task_amv)
         f_glb = pool.submit(_task_global_indices)
+        all_futs = [f_mp, f_emo, f_amv, f_glb]
+        _cf_wait(all_futs, timeout=budget)
+        if not f_mp.done():
+            _cf_wait([f_mp], timeout=min(2.0, budget))
 
-        try:
-            tasks["market_1m"], tasks["panic"] = f_mp.result()
-        except Exception:  # noqa: BLE001
-            tasks["market_1m"], tasks["panic"] = "error", "error"
-        try:
-            tasks["emotion_t1"] = f_emo.result()
-        except Exception:  # noqa: BLE001
-            tasks["emotion_t1"] = "error"
-        try:
-            tasks["amv"] = f_amv.result()
-        except Exception:  # noqa: BLE001
-            tasks["amv"] = "error"
-        try:
-            tasks["global_indices"] = f_glb.result()
-        except Exception:  # noqa: BLE001
-            tasks["global_indices"] = "error"
+        pending: list[tuple[str, Any]] = []
+        if f_mp.done():
+            try:
+                tasks["market_1m"], tasks["panic"] = f_mp.result()
+            except Exception:  # noqa: BLE001
+                tasks["market_1m"], tasks["panic"] = "error", "error"
+        else:
+            tasks["market_1m"], tasks["panic"] = "loading", "loading"
+            pending.append(("mp", f_mp))
+        for key_name, fut in (("emotion_t1", f_emo), ("amv", f_amv), ("global_indices", f_glb)):
+            if fut.done():
+                try:
+                    tasks[key_name] = fut.result()
+                except Exception:  # noqa: BLE001
+                    tasks[key_name] = "error"
+            else:
+                tasks[key_name] = "loading"
+                pending.append((key_name, fut))
+        pool.shutdown(wait=False)
+
+        if pending:
+            def _on_done(kname: str, fut: Any) -> None:
+                if cancel_ev.is_set():
+                    return
+                with _PRELOAD_LOCK:
+                    if cancel_ev.is_set() or _SESSION_CANCEL.get(sid_s) is not cancel_ev:
+                        return
+                    cur = _SESSION_PRELOAD_STATUS.get(sid_s)
+                    if not isinstance(cur, dict) or cur.get("date") != date8:
+                        return
+                    tmap = dict(cur.get("tasks") or {})
+                    if kname == "mp":
+                        try:
+                            tmap["market_1m"], tmap["panic"] = fut.result()
+                        except Exception:  # noqa: BLE001
+                            tmap["market_1m"], tmap["panic"] = "error", "error"
+                    else:
+                        try:
+                            tmap[kname] = fut.result()
+                        except Exception:  # noqa: BLE001
+                            tmap[kname] = "error"
+                    cur["tasks"] = tmap
+                    cur["status"] = _compute_status(tmap)
+                    cur["elapsed_ms"] = int(round((time.perf_counter() - t0) * 1000.0))
+
+            for kname, fut in pending:
+                fut.add_done_callback(lambda f, _k=kname: _on_done(_k, f))
 
     elapsed_ms = int(round((time.perf_counter() - t0) * 1000.0))
     am_ready = True if half_n in ("am", "full") else (prev_am or True)
     pm_ready = True if half_n in ("pm", "full") else prev_pm
     eff_half = "full" if (am_ready and pm_ready) else half_n
 
-    vals = list(tasks.values())
-    if "error" in vals:
-        status = "partial" if "ok" in vals else "error"
-    elif "ok" in vals:
-        status = "ready"
-    else:
-        status = "idle"
+    status = _compute_status(tasks)
 
     summary: dict[str, Any] = {
         "status": status,
@@ -732,9 +813,15 @@ def clear_session_preload(sid: str | None = None) -> None:
     sid_s = str(sid).strip() if sid is not None else None
     with _PRELOAD_LOCK:
         if sid_s is None:
+            for ev in _SESSION_CANCEL.values():
+                ev.set()
+            _SESSION_CANCEL.clear()
             _SESSION_PRELOAD_STATUS.clear()
             _PANIC_DAY_CACHE.clear()
         else:
+            ev = _SESSION_CANCEL.pop(sid_s, None)
+            if ev is not None:
+                ev.set()
             _SESSION_PRELOAD_STATUS.pop(sid_s, None)
             drop_keys = [k for k in _PANIC_DAY_CACHE if k[0] == sid_s]
             for k in drop_keys:

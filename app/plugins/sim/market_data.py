@@ -142,6 +142,17 @@ def build_instant_exec_bar(
     if not isinstance(today_bar, dict):
         return None
     cur_hm = parse_hhmm(cur_time) if cur_time is not None else parse_hhmm(pack.get("as_of_time"))
+    def _attach_vol(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
+        is_placeholder = bool(src.get("intraday_unavailable"))
+        for k in ("volume_shares", "vol_lots", "volume", "vol"):
+            if k in src and src[k] is not None:
+                val = float(src[k])
+                if is_placeholder and val <= 0.0:
+                    continue
+                dst[k] = val
+        dst["amount"] = float(src.get("amount") or 0.0)
+        return dst
+
     if intra_bars:
         last_m = intra_bars[-1]
         if isinstance(last_m, dict) and int(last_m.get("hhmm") or 0) == cur_hm:
@@ -149,7 +160,7 @@ def build_instant_exec_bar(
         if isinstance(last_m, dict):
             px = float(last_m.get("close") or 0.0)
             if px > 0:
-                return {
+                return _attach_vol({
                     "trade_date": today_bar.get("trade_date"),
                     "hhmm": cur_hm,
                     "time": _fmt_hhmm(cur_hm),
@@ -161,14 +172,11 @@ def build_instant_exec_bar(
                     "raw_high": px,
                     "raw_low": px,
                     "raw_close": px,
-                    "vol_lots": float(last_m.get("vol_lots") or 0.0),
-                    "volume": float(last_m.get("volume") or 0.0),
-                    "amount": float(last_m.get("amount") or 0.0),
-                }
+                }, last_m)
     px = float(pack.get("last_price") or today_bar.get("raw_close") or today_bar.get("close") or 0.0)
     if px <= 0:
         return None
-    return {
+    return _attach_vol({
         "trade_date": today_bar.get("trade_date"),
         "hhmm": cur_hm,
         "time": _fmt_hhmm(cur_hm),
@@ -180,10 +188,7 @@ def build_instant_exec_bar(
         "raw_high": px,
         "raw_low": px,
         "raw_close": px,
-        "vol_lots": float(today_bar.get("vol_lots") or 0.0),
-        "volume": float(today_bar.get("volume") or 0.0),
-        "amount": float(today_bar.get("amount") or 0.0),
-    }
+    }, today_bar)
 
 
 def _code6(ts_code: str) -> str:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from app.plugins.sim.market_data import date8_to_iso, norm_date8, parse_hhmm
@@ -45,6 +46,8 @@ _CACHE_MAX_DAYS = 16
 _LOCK = threading.RLock()
 # key = (sid, d8) -> day_bundle dict
 _DAY_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+# key = (sid, d8) -> in-flight build completion event (prevents duplicate 539-stock builds)
+_INFLIGHT: dict[tuple[str, str], threading.Event] = {}
 
 
 def _slots_3m_max() -> list[int]:
@@ -251,14 +254,24 @@ def _fetch_stock_5m_grid(
     d8: str,
     prev_d8: str,
     sid: str,
+    *,
+    skip_5m: bool = False,
+    miss_5m_counter: list[int] | None = None,
 ) -> tuple[dict[int, float], dict[int, float]] | None:
     """提取单股/单指数当日 5 分钟槽位 (pct_by_slot, cum_amt_by_slot)，严格仅用当日及之前数据。"""
     pack = None
-    try:
-        pack = md.get_intraday_bars(ts_code, d8, as_of_time="15:00:00", freq="5m", session_id=sid)
-    except Exception:  # noqa: BLE001
-        pack = None
-    bars = (pack or {}).get("bars") or []
+    bars: list[Any] = []
+    if not skip_5m:
+        try:
+            pack = md.get_intraday_bars(ts_code, d8, as_of_time="15:00:00", freq="5m", session_id=sid)
+        except Exception:  # noqa: BLE001
+            pack = None
+        bars = (pack or {}).get("bars") or []
+        if miss_5m_counter is not None:
+            if bars:
+                miss_5m_counter[0] = 0
+            else:
+                miss_5m_counter[0] += 1
     if not bars:
         try:
             pack = md.get_intraday_bars(ts_code, d8, as_of_time="15:00:00", freq="auto", session_id=sid)
@@ -325,9 +338,17 @@ def _fetch_stock_5m_grid(
     return pct_by_slot, cum_amt_by_slot
 
 
-def _synthesize_day_bundle(md: Any, sid: str, d8: str) -> dict[str, Any]:
+def _synthesize_day_bundle(
+    md: Any,
+    sid: str,
+    d8: str,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any] | None:
     """基于 T-1 amv_board.db + md 当日历史分钟线，因果合成全天 5m 帧与逐股回报矩阵。"""
     iso = date8_to_iso(d8)
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     base = _load_t1_baseline(md, d8)
     if not base:
         return {
@@ -345,22 +366,69 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str) -> dict[str, Any]:
         }
 
     prev_d8 = norm_date8(base["base_date"])
-    # 1. 拉取核心成分股 5m 网格
+    # 1. 拉取核心成分股 5m 网格（实盘 SimMarketData 先探测 5 只判 5m 覆盖，再并发读取加速）
     stock_pcts: dict[str, dict[int, float]] = {}
     stock_amts: dict[str, dict[int, float]] = {}
-    for s6 in base["core_stocks"]:
+    has_real_mc = hasattr(md, "mem_cache")
+    core_list = list(base["core_stocks"])
+    miss_5m = [0]
+    probe_n = min(5, len(core_list)) if has_real_mc else len(core_list)
+    for s6 in core_list[:probe_n]:
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         ts = _stock6_to_ts(s6)
         if not ts:
             continue
-        grid = _fetch_stock_5m_grid(md, ts, d8, prev_d8, sid)
+        grid = _fetch_stock_5m_grid(
+            md,
+            ts,
+            d8,
+            prev_d8,
+            sid,
+            skip_5m=False,
+            miss_5m_counter=miss_5m if has_real_mc else None,
+        )
         if grid is not None:
             stock_pcts[s6] = grid[0]
             stock_amts[s6] = grid[1]
 
+    rest_stocks = core_list[probe_n:]
+    if rest_stocks:
+        skip_5m_rest = has_real_mc and miss_5m[0] >= probe_n
+        if has_real_mc and len(rest_stocks) >= 16:
+            def _fetch_one(s6_item: str) -> tuple[str, tuple[dict[int, float], dict[int, float]] | None]:
+                if cancel_event is not None and cancel_event.is_set():
+                    return s6_item, None
+                ts_item = _stock6_to_ts(s6_item)
+                if not ts_item:
+                    return s6_item, None
+                return s6_item, _fetch_stock_5m_grid(md, ts_item, d8, prev_d8, sid, skip_5m=skip_5m_rest)
+
+            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="sim-amv") as pool:
+                for s6_item, grid in pool.map(_fetch_one, rest_stocks):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return None
+                    if grid is not None:
+                        stock_pcts[s6_item] = grid[0]
+                        stock_amts[s6_item] = grid[1]
+        else:
+            for s6 in rest_stocks:
+                if cancel_event is not None and cancel_event.is_set():
+                    return None
+                ts = _stock6_to_ts(s6)
+                if not ts:
+                    continue
+                grid = _fetch_stock_5m_grid(md, ts, d8, prev_d8, sid, skip_5m=skip_5m_rest)
+                if grid is not None:
+                    stock_pcts[s6] = grid[0]
+                    stock_amts[s6] = grid[1]
+
     # 2. 拉取 6 大核心指数 + 全A 880008.SH 的 5m 涨跌网格
     idx_grids: dict[str, dict[int, float]] = {}
     for ic in (*IDX_CODES_6, "880008.SH"):
-        grid = _fetch_stock_5m_grid(md, ic, d8, prev_d8, sid)
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        grid = _fetch_stock_5m_grid(md, ic, d8, prev_d8, sid, skip_5m=has_real_mc)
         if grid is not None:
             idx_grids[ic] = grid[0]
 
@@ -479,28 +547,67 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str) -> dict[str, Any]:
     }
 
 
-def _get_or_build_day(md: Any, sid: str, d8: str) -> dict[str, Any]:
+def _get_or_build_day(
+    md: Any,
+    sid: str,
+    d8: str,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
     key = (str(sid or "default"), norm_date8(d8))
-    with _LOCK:
-        hit = _DAY_CACHE.get(key)
-        if hit is not None:
-            return hit
-    bundle = _synthesize_day_bundle(md, key[0], key[1])
-    with _LOCK:
-        if len(_DAY_CACHE) >= _CACHE_MAX_DAYS:
-            oldest = next(iter(_DAY_CACHE))
-            _DAY_CACHE.pop(oldest, None)
-        _DAY_CACHE[key] = bundle
-    return bundle
+    while True:
+        with _LOCK:
+            hit = _DAY_CACHE.get(key)
+            if hit is not None:
+                return hit
+            inflight = _INFLIGHT.get(key)
+            if inflight is None:
+                inflight = threading.Event()
+                _INFLIGHT[key] = inflight
+                is_owner = True
+            else:
+                is_owner = False
+        if not is_owner:
+            inflight.wait(timeout=12.0)
+            with _LOCK:
+                hit = _DAY_CACHE.get(key)
+                if hit is not None:
+                    return hit
+            if cancel_event is not None and cancel_event.is_set():
+                return {"ok": False, "cancelled": True, "date": key[1], "frames": []}
+            continue
+        try:
+            bundle = _synthesize_day_bundle(md, key[0], key[1], cancel_event=cancel_event)
+            if bundle is None:
+                return {"ok": False, "cancelled": True, "date": key[1], "frames": []}
+            with _LOCK:
+                if len(_DAY_CACHE) >= _CACHE_MAX_DAYS:
+                    oldest = next(iter(_DAY_CACHE))
+                    _DAY_CACHE.pop(oldest, None)
+                _DAY_CACHE[key] = bundle
+            return bundle
+        finally:
+            with _LOCK:
+                _INFLIGHT.pop(key, None)
+            inflight.set()
 
 
-def preload_day(md: Any, sid: str, d8: str, half: str = "full") -> dict[str, Any]:
+def preload_day(
+    md: Any,
+    sid: str,
+    d8: str,
+    half: str = "full",
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
     """预热指定回放日的 0AMV 板块轨迹与逐股快照缓存（供 replay_preload 并行调用）。"""
     d8_n = norm_date8(d8)
     if not d8_n or md is None:
         return {"ok": False, "date": d8_n, "source": "none", "frames": 0, "boards": 0, "stocks": 0}
     try:
-        bundle = _get_or_build_day(md, str(sid or "default"), d8_n)
+        bundle = _get_or_build_day(md, str(sid or "default"), d8_n, cancel_event=cancel_event)
+        if bundle.get("cancelled"):
+            return {"ok": False, "cancelled": True, "date": d8_n, "half": str(half or "full"), "source": "cancelled", "frames": 0, "boards": 0, "stocks": 0}
         frames = bundle.get("frames") or []
         boards = len(frames[-1].get("boards") or {}) if frames else 0
         return {

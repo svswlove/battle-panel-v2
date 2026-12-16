@@ -361,3 +361,43 @@ def test_emotion_replay_cache_isolated_and_watermark_safe(tmp_path: Path) -> Non
     finally:
         conn.close()
         emotion_source.clear_cache()
+
+
+def test_preload_wait_budget_and_cancel_on_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP 启动路径传入 wait_budget_s 时，慢 AMV 不阻塞主响应，clear_session_preload 协同取消且不复活状态。"""
+    import threading
+    from app.plugins.sim import replay_amv as _replay_amv
+
+    sid = "t_budget_sid"
+    d8 = "20261210"
+    md = _FakeMD(d8=d8)
+    store_doc = _make_store_doc(260, d8=d8)
+    _preload.clear_session_preload(sid)
+
+    started = threading.Event()
+    saw_cancel = threading.Event()
+
+    def _slow_amv(_md: Any, _sid: str, _d8: str, half: str = "full", *, cancel_event: Any = None) -> dict[str, Any]:
+        started.set()
+        if cancel_event is not None and cancel_event.wait(timeout=3.0):
+            saw_cancel.set()
+            return {"ok": False, "cancelled": True, "date": _d8}
+        return {"ok": True, "date": _d8}
+
+    monkeypatch.setattr(_replay_amv, "preload_day", _slow_amv)
+    try:
+        t0 = time.perf_counter()
+        st = _preload.preload_replay_day(None, md, sid, d8, half="full", store_doc=store_doc, wait_budget_s=0.3)
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 1.5, f"wait_budget_s 未生效，耗时 {elapsed:.2f}s"
+        assert st["tasks"]["market_1m"] == "ok"
+        assert st["tasks"]["panic"] == "ok"
+        assert st["tasks"]["amv"] == "loading"
+        assert st["status"] == "loading"
+        assert started.wait(timeout=1.0)
+
+        _preload.clear_session_preload(sid)
+        assert saw_cancel.wait(timeout=1.0)
+        assert _preload.get_preload_status(sid)["status"] == "idle"
+    finally:
+        _preload.clear_session_preload(sid)

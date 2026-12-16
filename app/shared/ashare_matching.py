@@ -965,20 +965,21 @@ def bar_volume_shares(
     """
     if not isinstance(bar, dict):
         return 0.0, False
-    if "volume_shares" in bar and bar["volume_shares"] is not None:
-        v = _safe_float(bar["volume_shares"])
-        return max(0.0, v or 0.0), True
-    if "vol_lots" in bar and bar["vol_lots"] is not None:
-        v = _safe_float(bar["vol_lots"])
-        return max(0.0, (v or 0.0) * 100.0), True
     mult = 100.0 if str(default_volume_unit or "shares").strip().lower() == "hands" else 1.0
-    if "volume" in bar and bar["volume"] is not None:
-        v = _safe_float(bar["volume"])
-        return max(0.0, (v or 0.0) * mult), True
-    if "vol" in bar and bar["vol"] is not None:
-        v = _safe_float(bar["vol"])
-        return max(0.0, (v or 0.0) * mult), True
-    return 0.0, False
+    seen = False
+    for key, factor in (
+        ("volume_shares", 1.0),
+        ("vol_lots", 100.0),
+        ("volume", mult),
+        ("vol", mult),
+    ):
+        if key in bar and bar[key] is not None:
+            seen = True
+            v = _safe_float(bar[key])
+            shares = max(0.0, (v or 0.0) * factor)
+            if shares > 0.0:
+                return shares, True
+    return (0.0, True) if seen else (0.0, False)
 
 
 def _vol_cap_qty(qty: int, bar_shares: float, max_vol_ratio: float, *, allow_odd: bool = False) -> int:
