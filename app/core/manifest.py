@@ -2,14 +2,16 @@
 """插件清单校验与版本契约（docs/CONTRACT.md，manifest_version=1）。"""
 from __future__ import annotations
 
-import copy
-import json
-import re
+import copy, json, os, re, threading, time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.core import paths
+
+_MANIFEST_CACHE_LOCK = threading.Lock()
+_MANIFEST_CACHE: dict[tuple[str, int, int, str], Manifest] = {}
+_MANIFEST_RECENT_NS = 2_000_000_000
 
 CORE_VERSION = "0.5.0"
 MANIFEST_VERSION = 1
@@ -423,34 +425,19 @@ def validate_manifest(
 
     unknown_write = [n for n in data_write if n not in paths.WRITABLE_PANEL]
     if unknown_write:
-        raise ContractError(
-            f"data.write 含白名单外的文件: {unknown_write}（允许 {sorted(paths.WRITABLE_PANEL)}）"
-        )
-    unknown_state = [
-        n for n in state_write
-        if n not in paths.WRITABLE_STATE and n not in paths.READABLE_STATE
-    ]
+        raise ContractError(f"data.write 含白名单外的文件: {unknown_write}（允许 {sorted(paths.WRITABLE_PANEL)}）")
+    unknown_state = [n for n in state_write if n not in paths.WRITABLE_STATE and n not in paths.READABLE_STATE]
     if unknown_state:
-        raise ContractError(
-            f"data.state 含白名单外的状态文件: {unknown_state}"
-            f"（允许 {sorted(set(paths.WRITABLE_STATE) | set(paths.READABLE_STATE))}）"
-        )
+        raise ContractError(f"data.state 含白名单外的状态文件: {unknown_state}（允许 {sorted(set(paths.WRITABLE_STATE) | set(paths.READABLE_STATE))}）")
     unknown_misc = [n for n in misc_write if n not in paths.WRITABLE_MISC]
     if unknown_misc:
-        raise ContractError(
-            f"data.misc 含白名单外的缓存文件: {unknown_misc}（允许 {sorted(paths.WRITABLE_MISC)}）"
-        )
+        raise ContractError(f"data.misc 含白名单外的缓存文件: {unknown_misc}（允许 {sorted(paths.WRITABLE_MISC)}）")
     unknown_jsonl = [n for n in jsonl_write if n not in paths.WRITABLE_JSONL]
     if unknown_jsonl:
-        raise ContractError(
-            f"data.jsonl 含白名单外的流水文件: {unknown_jsonl}（允许 {sorted(paths.WRITABLE_JSONL)}）"
-        )
+        raise ContractError(f"data.jsonl 含白名单外的流水文件: {unknown_jsonl}（允许 {sorted(paths.WRITABLE_JSONL)}）")
     unknown_subproc = [n for n in subprocesses if n not in paths.ALLOWED_SUBPROCESSES]
     if unknown_subproc:
-        raise ContractError(
-            f"data.subprocesses 含白名单外的命令: {unknown_subproc}"
-            f"（允许 {sorted(paths.ALLOWED_SUBPROCESSES)}）"
-        )
+        raise ContractError(f"data.subprocesses 含白名单外的命令: {unknown_subproc}（允许 {sorted(paths.ALLOWED_SUBPROCESSES)}）")
     for out_id in outputs_read:
         if not PLUGIN_ID_RE.match(out_id):
             raise ContractError(f"data.outputs 插件 id 非法: {out_id}")
@@ -459,31 +446,19 @@ def validate_manifest(
         raise ContractError(f"data.read 含白名单外的库: {unknown}（允许 {sorted(paths.READABLE_DB)}）")
     unknown_panel = [n for n in panel_read if n not in paths.READABLE_PANEL]
     if unknown_panel:
-        raise ContractError(
-            f"data.panel 含白名单外的 JSON: {unknown_panel}（允许 {sorted(paths.READABLE_PANEL)}）"
-        )
+        raise ContractError(f"data.panel 含白名单外的 JSON: {unknown_panel}（允许 {sorted(paths.READABLE_PANEL)}）")
     unknown_json = [n for n in json_read if n not in paths.READABLE_JSON]
     if unknown_json:
-        raise ContractError(
-            f"data.json 含白名单外的 JSON: {unknown_json}（允许 {sorted(paths.READABLE_JSON)}）"
-        )
+        raise ContractError(f"data.json 含白名单外的 JSON: {unknown_json}（允许 {sorted(paths.READABLE_JSON)}）")
     unknown_lib = [n for n in lib_read if n not in paths.READABLE_LIB]
     if unknown_lib:
-        raise ContractError(
-            f"data.lib 含白名单外的口径库: {unknown_lib}（允许 {sorted(paths.READABLE_LIB)}）"
-        )
+        raise ContractError(f"data.lib 含白名单外的口径库: {unknown_lib}（允许 {sorted(paths.READABLE_LIB)}）")
     unknown_text = [n for n in text_read if n not in paths.READABLE_TEXT_DIR]
     if unknown_text:
-        raise ContractError(
-            f"data.text 含白名单外的文本目录: {unknown_text}"
-            f"（允许 {sorted(paths.READABLE_TEXT_DIR)}）"
-        )
+        raise ContractError(f"data.text 含白名单外的文本目录: {unknown_text}（允许 {sorted(paths.READABLE_TEXT_DIR)}）")
     unknown_parquet = [n for n in parquet_read if n not in paths.READABLE_PARQUET_DIR]
     if unknown_parquet:
-        raise ContractError(
-            f"data.parquet 含白名单外的 Parquet 目录: {unknown_parquet}"
-            f"（允许 {sorted(paths.READABLE_PARQUET_DIR)}）"
-        )
+        raise ContractError(f"data.parquet 含白名单外的 Parquet 目录: {unknown_parquet}（允许 {sorted(paths.READABLE_PARQUET_DIR)}）")
 
     nav = _parse_nav(data.get("nav"))
 
@@ -538,13 +513,27 @@ def validate_manifest(
 
 
 def load_manifest(plugin_dir: Path, core_version: str = CORE_VERSION) -> Manifest:
-    """读并校验 <plugin_dir>/plugin.json。"""
+    """读并校验 <plugin_dir>/plugin.json（稳定文件按 mtime/size 缓存，近 2s 改写自动绕过）。"""
     plugin_dir = Path(plugin_dir)
     manifest_path = plugin_dir / MANIFEST_FILENAME
-    if not manifest_path.is_file():
+    try:
+        st = os.stat(manifest_path)
+    except OSError:
         raise ContractError(f"缺少 {MANIFEST_FILENAME}: {manifest_path}")
+    fresh = (time.time_ns() - st.st_mtime_ns) >= _MANIFEST_RECENT_NS
+    cache_key = (os.path.abspath(str(plugin_dir)), st.st_mtime_ns, st.st_size, core_version)
+    if fresh:
+        with _MANIFEST_CACHE_LOCK:
+            if (cached := _MANIFEST_CACHE.get(cache_key)) is not None:
+                return cached
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ContractError(f"plugin.json 不是合法 JSON: {exc}") from exc
-    return validate_manifest(raw, plugin_dir, core_version=core_version)
+    manifest = validate_manifest(raw, plugin_dir, core_version=core_version)
+    if fresh:
+        with _MANIFEST_CACHE_LOCK:
+            if len(_MANIFEST_CACHE) >= 256:
+                _MANIFEST_CACHE.clear()
+            _MANIFEST_CACHE[cache_key] = manifest
+    return manifest

@@ -4,78 +4,41 @@
 """
 from __future__ import annotations
 
-import importlib.util
-import sys
-import time
+import importlib.util, os, sys, threading, time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
 
+from app.core import paths as _core_paths
 from app.core._file_io import (
-    FileLockTimeout,
-    append_jsonl_line,
-    atomic_write_json_file,
-    backup_file_to_dir,
-    copy_file_to_dir,
-    exclusive_lock,
-    lock_path_for,
-    prune_backups,
+    FileLockTimeout, append_jsonl_line, atomic_write_json_file, backup_file_to_dir,
+    copy_file_to_dir, exclusive_lock, lock_path_for, prune_backups,
 )
 from app.core.arch_guard import (
-    ALLOWED_CORE_MODULES,
-    KNOWN_RULES,
-    find_forbidden_db_usage,
-    find_forbidden_lib_usage,
-    find_forbidden_quote_usage,
-    scan_all_plugins,
-    scan_plugin_file,
-    scan_plugin_source,
+    ALLOWED_CORE_MODULES, KNOWN_RULES, find_forbidden_db_usage, find_forbidden_lib_usage,
+    find_forbidden_quote_usage, scan_all_plugins, scan_plugin_dir, scan_plugin_file, scan_plugin_source,
 )
 from app.core.context import (
-    _JSON_CACHE_LOCK,
-    _JSON_READ_CACHE,
-    _LIB_IMPORT_LOCK,
-    PluginContext,
-    _loads_json_bytes,
-    _read_json_file,
-    invalidate_json_cache,
+    _JSON_CACHE_LOCK, _JSON_READ_CACHE, _LIB_IMPORT_LOCK, PluginContext,
+    _loads_json_bytes, _read_json_file, invalidate_json_cache,
 )
 from app.core.manifest import (
-    CARD_ID_RE,
-    CORE_VERSION,
-    FORBIDDEN_LIB_IMPORT_PATTERNS,
-    KNOWN_PLUGIN_KINDS,
-    KNOWN_PROVIDER_CAPABILITIES,
-    MANIFEST_FILENAME,
-    MANIFEST_VERSION,
-    MODULE_RE,
-    PLUGIN_ID_RE,
-    SENSITIVE_KEY_RE,
-    BackendSpec,
-    CardSpec,
-    ContractError,
-    FrontendSpec,
-    LockTimeoutError,
-    Manifest,
-    NavSpec,
-    _as_list,
-    _as_str,
-    _parse_backend,
-    _parse_frontend,
-    _parse_nav,
-    _require,
-    _ver_tuple,
-    load_manifest,
-    scrub,
-    validate_manifest,
-    version_cmp,
+    CARD_ID_RE, CORE_VERSION, FORBIDDEN_LIB_IMPORT_PATTERNS, KNOWN_PLUGIN_KINDS,
+    KNOWN_PROVIDER_CAPABILITIES, MANIFEST_FILENAME, MANIFEST_VERSION, MODULE_RE,
+    PLUGIN_ID_RE, SENSITIVE_KEY_RE, BackendSpec, CardSpec, ContractError, FrontendSpec,
+    LockTimeoutError, Manifest, NavSpec, _as_list, _as_str, _parse_backend, _parse_frontend,
+    _parse_nav, _require, _ver_tuple, load_manifest, scrub, validate_manifest, version_cmp,
 )
 from app.core.sim_clock import SimContext, get_sim_context, is_replay
 
-# 核心钩子注册表：供插件向 core 控制面注册可调用入口。
 _HOOKS: dict[str, Any] = {}
+_LOADER_CACHE_LOCK = threading.Lock()
+_KNOWN_IDS_CACHE: dict[tuple[str, int], frozenset[str]] = {}
+_BACKEND_MOD_CACHE: dict[tuple[str, int, int], Any] = {}
+_RECENT_NS = 2_000_000_000
+_STABLE_PLUGINS_PREFIX = os.path.normcase(os.path.abspath(str(_core_paths.PLUGINS_DIR))) + os.sep
 
 
 def register_hook(name: str, fn: Any) -> None:
@@ -173,49 +136,62 @@ def check_depends_graph(manifests: dict[str, Manifest]) -> dict[str, str]:
     return errors
 
 
+def _known_plugin_ids(parent: Path) -> frozenset[str]:
+    p_str = os.path.abspath(str(parent))
+    try:
+        st = os.stat(p_str)
+    except OSError:
+        return frozenset()
+    fresh = (time.time_ns() - st.st_mtime_ns) >= _RECENT_NS
+    ckey = (p_str, st.st_mtime_ns)
+    if fresh:
+        with _LOADER_CACHE_LOCK:
+            if (cached := _KNOWN_IDS_CACHE.get(ckey)) is not None:
+                return cached
+    ids: list[str] = []
+    with os.scandir(p_str) as it:
+        for d in it:
+            if d.is_dir(follow_symlinks=False) and os.path.isfile(os.path.join(d.path, MANIFEST_FILENAME)):
+                ids.append(d.name)
+    res = frozenset(ids)
+    if fresh:
+        with _LOADER_CACHE_LOCK:
+            if len(_KNOWN_IDS_CACHE) >= 64:
+                _KNOWN_IDS_CACHE.clear()
+            _KNOWN_IDS_CACHE[ckey] = res
+    return res
+
+
 def _enforce_plugin_arch_guard(plugin_dir: Path, manifest: Manifest) -> None:
     """加载期运行前静态架构守门：发现任一 AST 违规直接拒绝加载。"""
-    declared = set(manifest.depends) | set(manifest.outputs_read)
-    parent = plugin_dir.parent
-    known_ids = (
-        {d.name for d in parent.iterdir() if d.is_dir() and (d / MANIFEST_FILENAME).is_file()}
-        if parent.is_dir()
-        else set()
-    ) | {manifest.id}
-    hits: set[tuple[str, str, str]] = set()
-    for py_file in sorted(plugin_dir.rglob("*.py")):
-        if "tests" in py_file.parts or "__pycache__" in py_file.parts:
-            continue
-        rel = f"app/plugins/{manifest.id}/{py_file.relative_to(plugin_dir).as_posix()}"
-        hits.update(
-            scan_plugin_file(
-                py_file,
-                rel,
-                manifest.id,
-                declared,
-                known_ids,
-                plugin_kind=manifest.kind,
-                provides=set(manifest.provides),
-            )
-        )
+    declared = frozenset(manifest.depends) | frozenset(manifest.outputs_read)
+    known_ids = _known_plugin_ids(plugin_dir.parent) | {manifest.id}
+    hits = scan_plugin_dir(
+        plugin_dir, manifest.id, declared, known_ids,
+        plugin_kind=manifest.kind, provides_key=frozenset(manifest.provides),
+    )
     if hits:
         detail = "; ".join(f"{r}:{s}@{f}" for f, r, s in sorted(hits)[:5])
         raise ContractError(f"架构守门拒载 ({manifest.id}): {detail}")
 
 
-def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlugin:
-    """validate → arch_guard → import backend → register(ctx) → APIRouter 校验。"""
-    plugin_dir = Path(plugin_dir).resolve()
-    started = time.perf_counter()
-    manifest = load_manifest(plugin_dir, core_version=core_version)
-
-    backend_path = plugin_dir / f"{manifest.backend.module}.py"
-    if not backend_path.is_file():
+def _load_backend_module(module_name: str, backend_path: Path) -> Any:
+    bp_str = os.path.abspath(str(backend_path))
+    try:
+        st = os.stat(bp_str)
+    except OSError:
         raise ContractError(f"缺少后端模块: {backend_path.name}")
-
-    _enforce_plugin_arch_guard(plugin_dir, manifest)
-
-    module_name = f"_panel_v2_plugin_{manifest.id}_{manifest.backend.module}"
+    stable = (
+        os.path.normcase(bp_str).startswith(_STABLE_PLUGINS_PREFIX)
+        and (time.time_ns() - st.st_mtime_ns) >= _RECENT_NS
+    )
+    ckey = (bp_str, st.st_mtime_ns, st.st_size)
+    if stable:
+        with _LOADER_CACHE_LOCK:
+            cached = _BACKEND_MOD_CACHE.get(ckey)
+        if cached is not None:
+            sys.modules[module_name] = cached
+            return cached
     spec = importlib.util.spec_from_file_location(module_name, backend_path)
     if spec is None or spec.loader is None:
         raise ContractError(f"无法为 {backend_path} 建立 import spec")
@@ -226,6 +202,28 @@ def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlu
     except Exception as exc:
         sys.modules.pop(module_name, None)
         raise ContractError(f"backend 导入失败: {type(exc).__name__}: {exc}") from exc
+    if stable:
+        with _LOADER_CACHE_LOCK:
+            if len(_BACKEND_MOD_CACHE) >= 128:
+                _BACKEND_MOD_CACHE.clear()
+            _BACKEND_MOD_CACHE[ckey] = module
+    return module
+
+
+def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlugin:
+    """validate → arch_guard → import backend → register(ctx) → APIRouter 校验。"""
+    plugin_dir = Path(os.path.abspath(str(plugin_dir)))
+    started = time.perf_counter()
+    manifest = load_manifest(plugin_dir, core_version=core_version)
+
+    backend_path = plugin_dir / f"{manifest.backend.module}.py"
+    if not os.path.isfile(backend_path):
+        raise ContractError(f"缺少后端模块: {backend_path.name}")
+
+    _enforce_plugin_arch_guard(plugin_dir, manifest)
+
+    module_name = f"_panel_v2_plugin_{manifest.id}_{manifest.backend.module}"
+    module = _load_backend_module(module_name, backend_path)
 
     entry = getattr(module, manifest.backend.entry, None)
     if not callable(entry):
@@ -274,52 +272,15 @@ def load_plugin(plugin_dir: Path, core_version: str = CORE_VERSION) -> LoadedPlu
 
 
 __all__ = [
-    "ALLOWED_CORE_MODULES",
-    "BackendSpec",
-    "CARD_ID_RE",
-    "CORE_VERSION",
-    "CardSpec",
-    "ContractError",
-    "FORBIDDEN_LIB_IMPORT_PATTERNS",
-    "FileLockTimeout",
-    "FrontendSpec",
-    "KNOWN_PLUGIN_KINDS",
-    "KNOWN_PROVIDER_CAPABILITIES",
-    "KNOWN_RULES",
-    "LoadedPlugin",
-    "LockTimeoutError",
-    "MANIFEST_FILENAME",
-    "MANIFEST_VERSION",
-    "MODULE_RE",
-    "Manifest",
-    "NavSpec",
-    "PLUGIN_ID_RE",
-    "PluginContext",
-    "SENSITIVE_KEY_RE",
-    "SimContext",
-    "append_jsonl_line",
-    "atomic_write_json_file",
-    "backup_file_to_dir",
-    "check_depends_graph",
-    "copy_file_to_dir",
-    "exclusive_lock",
-    "find_forbidden_db_usage",
-    "find_forbidden_lib_usage",
-    "find_forbidden_quote_usage",
-    "get_hook",
-    "get_sim_context",
-    "invalidate_json_cache",
-    "is_replay",
-    "load_manifest",
-    "load_plugin",
-    "lock_path_for",
-    "prune_backups",
-    "register_hook",
-    "resolve_plugin_order",
-    "scan_all_plugins",
-    "scan_plugin_file",
-    "scan_plugin_source",
-    "scrub",
-    "validate_manifest",
-    "version_cmp",
+    "ALLOWED_CORE_MODULES", "BackendSpec", "CARD_ID_RE", "CORE_VERSION", "CardSpec",
+    "ContractError", "FORBIDDEN_LIB_IMPORT_PATTERNS", "FileLockTimeout", "FrontendSpec",
+    "KNOWN_PLUGIN_KINDS", "KNOWN_PROVIDER_CAPABILITIES", "KNOWN_RULES", "LoadedPlugin",
+    "LockTimeoutError", "MANIFEST_FILENAME", "MANIFEST_VERSION", "MODULE_RE", "Manifest",
+    "NavSpec", "PLUGIN_ID_RE", "PluginContext", "SENSITIVE_KEY_RE", "SimContext",
+    "append_jsonl_line", "atomic_write_json_file", "backup_file_to_dir", "check_depends_graph",
+    "copy_file_to_dir", "exclusive_lock", "find_forbidden_db_usage", "find_forbidden_lib_usage",
+    "find_forbidden_quote_usage", "get_hook", "get_sim_context", "invalidate_json_cache",
+    "is_replay", "load_manifest", "load_plugin", "lock_path_for", "prune_backups",
+    "register_hook", "resolve_plugin_order", "scan_all_plugins", "scan_plugin_file",
+    "scan_plugin_source", "scrub", "validate_manifest", "version_cmp",
 ]

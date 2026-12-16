@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core import ai_service, paths, real_ledger, sim_clock, stock_extract
@@ -112,11 +113,15 @@ def _make_fake_paper_ctx():
     )
 
 
-def test_real_ledger_parse_text_tsv_and_ai_json(tmp_path: Path, monkeypatch) -> None:
-    _seed_isolated_ws(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
+@pytest.fixture(scope="module")
+def _empty_app(tmp_path_factory: pytest.TempPathFactory):
+    return create_app(plugins_dir=tmp_path_factory.mktemp("empty_plugins"), web_dir=paths.WEB_DIR)
 
-    with TestClient(app) as client:
+
+def test_real_ledger_parse_text_tsv_and_ai_json(tmp_path: Path, monkeypatch, _empty_app) -> None:
+    _seed_isolated_ws(tmp_path, monkeypatch)
+
+    with TestClient(_empty_app) as client:
         # 1) 大段含噪声文字：按顺序去重、识别 A 股与 ETF、剔除国债逆回购（888880 / 204001 / 131810）
         noisy_text = (
             "今日复盘关注：先看宁德时代，还有超颖电子(603175.SH)，"
@@ -185,9 +190,8 @@ def test_real_ledger_parse_text_tsv_and_ai_json(tmp_path: Path, monkeypatch) -> 
         assert d_js["trades"][0]["side"] == "BUY"
 
 
-def test_real_ledger_import_idempotent_isolated_and_syncs_holdings(tmp_path: Path, monkeypatch) -> None:
+def test_real_ledger_import_idempotent_isolated_and_syncs_holdings(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _ws, data, out = _seed_isolated_ws(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
 
     payload = {
         "positions": [
@@ -218,7 +222,7 @@ def test_real_ledger_import_idempotent_isolated_and_syncs_holdings(tmp_path: Pat
         "sync_holdings": True,
     }
 
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         r1 = client.post("/api/real_ledger/import", json=payload)
         assert r1.status_code == 200
         d1 = r1.json()
@@ -326,11 +330,10 @@ def test_trades_endpoint_merges_real_ledger_and_blocks_replay_future_leak(tmp_pa
             sim_clock.reset_sim_context(tok)
 
 
-def test_real_ledger_batch_watchlist(tmp_path: Path, monkeypatch) -> None:
+def test_real_ledger_batch_watchlist(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _ws, data, _out = _seed_isolated_ws(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
 
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         r1 = client.post(
             "/api/real_ledger/batch_watchlist",
             json={
@@ -364,7 +367,7 @@ def test_real_ledger_batch_watchlist(tmp_path: Path, monkeypatch) -> None:
     assert by_code["510300.SH"] == "stock_default"
 
 
-def test_ai_recognize_cleans_hallucinated_codes(tmp_path: Path, monkeypatch) -> None:
+def test_ai_recognize_cleans_hallucinated_codes(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_isolated_ws(tmp_path, monkeypatch)
     ai_service.save_config(
         {
@@ -420,9 +423,8 @@ def test_ai_recognize_cleans_hallucinated_codes(tmp_path: Path, monkeypatch) -> 
 
     monkeypatch.setattr(ai_service, "chat_completion", _fake_chat)
 
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
     tiny_png_data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         r = client.post(
             "/api/ai/recognize",
             json={"text": "识别这张持仓截图", "image_data_url": tiny_png_data_url, "mode": "auto"},
@@ -476,7 +478,7 @@ def test_trade_clock_selection_mmdd_0900_rule() -> None:
     assert trade_clock.selection_date8(dt.datetime(2026, 12, 12, 14, 0)) == "20261211"
 
 
-def test_real_ledger_local_ocr_and_non_exclusive_groups(tmp_path: Path, monkeypatch) -> None:
+def test_real_ledger_local_ocr_and_non_exclusive_groups(tmp_path: Path, monkeypatch, _empty_app) -> None:
     import base64
     import io
     from app.core import local_ocr
@@ -491,8 +493,7 @@ def test_real_ledger_local_ocr_and_non_exclusive_groups(tmp_path: Path, monkeypa
     ])
     wl_path.write_text(json.dumps(wl_doc, ensure_ascii=False), encoding="utf-8")
 
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         if local_ocr.is_available():
             from PIL import Image, ImageDraw, ImageFont
 

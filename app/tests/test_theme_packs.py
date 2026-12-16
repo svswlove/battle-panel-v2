@@ -103,10 +103,14 @@ def _valid_l1_theme(pack_id: str = "cyber_mint", base: str = "dark") -> dict:
 # ---------------------------------------------------------------- 发现、校验与静态契约
 
 
-def test_api_themes_discovery_and_order() -> None:
+@pytest.fixture(scope="module")
+def _theme_app():
+    return create_app(plugins_dir=ROOT / "app" / "plugins", web_dir=WEB)
+
+
+def test_api_themes_discovery_and_order(_theme_app) -> None:
     """GET /api/themes 自动发现 themes/packs 内置三套主题并排除模板目录。"""
-    app = create_app(plugins_dir=ROOT / "app" / "plugins", web_dir=WEB)
-    client = TestClient(app)
+    client = TestClient(_theme_app)
     res = client.get("/api/themes")
     assert res.status_code == 200
     body = res.json()
@@ -225,7 +229,7 @@ def test_derive_tokens_js_python_parity() -> None:
 # ---------------------------------------------------------------- 多源发现、受控静态、热插拔与 .zip 导入
 
 
-def test_env_hotplug_invalid_list_and_controlled_asset_serving(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_env_hotplug_invalid_list_and_controlled_asset_serving(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _theme_app) -> None:
     """PANEL_V2_THEMES_DIR 热插拔、损坏包进 invalid 列表、/themes/{id}/{path} 拦截越界与符号链接。"""
     ext_dir = tmp_path / "ext_themes"
     ext_dir.mkdir()
@@ -246,8 +250,7 @@ def test_env_hotplug_invalid_list_and_controlled_asset_serving(tmp_path: Path, m
     monkeypatch.setenv("PANEL_V2_THEMES_DIR", str(ext_dir))
     monkeypatch.setenv("PANEL_V2_OUT_DIR", str(tmp_path))
 
-    app = create_app(plugins_dir=ROOT / "app" / "plugins", web_dir=WEB)
-    client = TestClient(app)
+    client = TestClient(_theme_app)
 
     res = client.get("/api/themes")
     assert res.status_code == 200
@@ -268,14 +271,13 @@ def test_env_hotplug_invalid_list_and_controlled_asset_serving(tmp_path: Path, m
     assert client.get("/themes/neon_test/secret.py").status_code in (403, 404)
 
 
-def test_zip_import_l1_l2_confirm_security_and_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_zip_import_l1_l2_confirm_security_and_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _theme_app) -> None:
     """POST /api/themes/import 覆盖 L1、L2 二次确认、Zip Slip、坏色值、内置保护与 DELETE 卸载。"""
     user_dir = tmp_path / "themes"
     monkeypatch.setenv("PANEL_V2_OUT_DIR", str(tmp_path))
     monkeypatch.delenv("PANEL_V2_THEMES_DIR", raising=False)
 
-    app = create_app(plugins_dir=ROOT / "app" / "plugins", web_dir=WEB)
-    client = TestClient(app)
+    client = TestClient(_theme_app)
 
     # 1. L1 单文件 .zip 一键导入
     l1_zip = _make_zip({"cyber_mint/theme.json": json.dumps(_valid_l1_theme("cyber_mint", "dark"))})
@@ -326,10 +328,9 @@ def test_zip_import_l1_l2_confirm_security_and_delete(tmp_path: Path, monkeypatc
     assert client.delete("/api/themes/dark").status_code == 403
 
 
-def test_galaxy_flagship_pack_discovery_zip_and_engine_caps(tmp_path: Path) -> None:
+def test_galaxy_flagship_pack_discovery_zip_and_engine_caps(tmp_path: Path, _theme_app) -> None:
     """星河巡礼旗舰包（galaxy）自动发现、字段契约、.zip 打包体检与 engine 能力属性守门。"""
-    app = create_app(plugins_dir=ROOT / "app" / "plugins", web_dir=WEB)
-    client = TestClient(app)
+    client = TestClient(_theme_app)
     res = client.get("/api/themes")
     assert res.status_code == 200
     body = res.json()

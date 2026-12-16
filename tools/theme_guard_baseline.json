@@ -48,11 +48,6 @@
       "15s"
     ],
     [
-      "app/plugins/intraday/frontend/card.css.js",
-      "T6_UNDEFINED_TOKEN",
-      "--mono"
-    ],
-    [
       "app/plugins/intraday/frontend/evo.css.js",
       "T4_HARDCODED_MOTION",
       "140ms"
@@ -163,11 +158,6 @@
       "rgb(...)"
     ],
     [
-      "app/plugins/kline/frontend/compare.css.js",
-      "T4_HARDCODED_MOTION",
-      "120ms"
-    ],
-    [
       "app/plugins/kline/frontend/labels.js",
       "T1_RAW_HEX",
       "#35c97f"
@@ -234,51 +224,6 @@
     ],
     [
       "app/plugins/kline/frontend/v2/styles.js",
-      "T3_CUSTOM_SCROLLBAR",
-      "::-webkit-scrollbar"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "100ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "110ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "120ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "130ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "140ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "150ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "160ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
-      "T4_HARDCODED_MOTION",
-      "220ms"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/styles.js",
       "T5_HARDCODED_THEME_NAME",
       "[data-theme=\"eyecare\"]"
     ],
@@ -311,11 +256,6 @@
       "app/plugins/kline/frontend/v2/styles.js",
       "T8_HIGH_ZINDEX",
       "z-index:215"
-    ],
-    [
-      "app/plugins/kline/frontend/v2/theme.js",
-      "T5_HARDCODED_THEME_NAME",
-      "=== 'eyecare'"
     ],
     [
       "app/plugins/ops/frontend/css.js",

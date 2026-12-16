@@ -115,10 +115,14 @@ def _seed_workspace(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path]:
     return ws, data, out
 
 
-def test_ask_prompts_and_zero_key_prompt_render(tmp_path: Path, monkeypatch) -> None:
+@pytest.fixture(scope="module")
+def _empty_app(tmp_path_factory: pytest.TempPathFactory):
+    return create_app(plugins_dir=tmp_path_factory.mktemp("empty_plugins"), web_dir=paths.WEB_DIR)
+
+
+def test_ask_prompts_and_zero_key_prompt_render(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_workspace(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         r = client.get("/api/ai/ask/prompts")
         assert r.status_code == 200
         body = r.json()
@@ -150,12 +154,11 @@ def test_ask_prompts_and_zero_key_prompt_render(tmp_path: Path, monkeypatch) -> 
         assert "hit_holdings" in j_news["prompt_text"]
 
 
-def test_ask_stream_sse_and_unconfigured_error(tmp_path: Path, monkeypatch) -> None:
+def test_ask_stream_sse_and_unconfigured_error(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_workspace(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
 
     # 1) 未配置 API Key 时返回友好 error 帧（非 500）
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         r_err = client.post("/api/ai/ask/stream", json={"scope": "stock", "code": "603175.SH"})
         assert r_err.status_code == 200
         assert "event: meta" in r_err.text
@@ -170,7 +173,7 @@ def test_ask_stream_sse_and_unconfigured_error(tmp_path: Path, monkeypatch) -> N
         yield {"event": "done", "data": {"model": "mock-chat", "usage": {}, "latency_ms": 88}}
 
     monkeypatch.setattr(ai_ask, "stream_chat_completion", _fake_stream)
-    with TestClient(app) as client:
+    with TestClient(_empty_app) as client:
         long_hist = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i}"} for i in range(12)]
         r_ok = client.post(
             "/api/ai/ask/stream",
@@ -182,14 +185,13 @@ def test_ask_stream_sse_and_unconfigured_error(tmp_path: Path, monkeypatch) -> N
         assert "603175.SH" in txt
 
 
-def test_blind_replay_blocks_ask_and_mcp(tmp_path: Path, monkeypatch) -> None:
+def test_blind_replay_blocks_ask_and_mcp(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_workspace(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
     tok = sim_clock.set_sim_context(
         sim_clock.SimContext(mode="replay", as_of_date="20261214", as_of_time="10:30:00", blind=True)
     )
     try:
-        with TestClient(app) as client:
+        with TestClient(_empty_app) as client:
             r1 = client.post("/api/ai/ask/prompt", json={"scope": "stock", "code": "603175.SH"})
             assert r1.status_code == 409
             assert r1.json()["error"] == "sim_blind_blocked"
@@ -211,12 +213,11 @@ def test_blind_replay_blocks_ask_and_mcp(tmp_path: Path, monkeypatch) -> None:
 
 
 @pytest.mark.skipif(ai_mcp.FastMCP is None, reason="可选依赖 fastmcp 未安装，跳过 /mcp 挂载测试")
-def test_mcp_streamable_http_all_six_tools_no_redirect(tmp_path: Path, monkeypatch) -> None:
+def test_mcp_streamable_http_all_six_tools_no_redirect(tmp_path: Path, monkeypatch, _empty_app) -> None:
     _seed_workspace(tmp_path, monkeypatch)
-    app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
     hdrs = {"Accept": "application/json, text/event-stream"}
 
-    with TestClient(app, follow_redirects=False) as client:
+    with TestClient(_empty_app, follow_redirects=False) as client:
         # 确认不污染 OpenAPI
         oas = client.get("/openapi.json").json()
         assert "/mcp" not in (oas.get("paths") or {})

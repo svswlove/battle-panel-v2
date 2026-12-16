@@ -56,6 +56,7 @@ def bench_arch_guard() -> dict[str, Any]:
     def _uncached() -> dict[str, Any]:
         with arch_guard._AST_SCAN_LOCK:
             arch_guard._AST_SCAN_CACHE.clear()
+            arch_guard._MANIFEST_META_CACHE.clear()
         hits = arch_guard.scan_all_plugins(ROOT)
         return {"hits": len(hits)}
 
@@ -225,7 +226,7 @@ def bench_pure_kernels() -> dict[str, Any]:
         repeats=3, warmup=1,
     )
 
-    # 2. sector._copy_macro_themes x 500 iterations (10 themes each)
+    # 2. sector._copy_dict_lists x 500 iterations (10 themes each)
     raw_themes = [
         {
             "id": f"T{i}", "name": f"主线{i}",
@@ -236,8 +237,9 @@ def bench_pure_kernels() -> dict[str, Any]:
         }
         for i in range(10)
     ]
+    copy_keys = ("l2_sectors", "core_concepts", "u40_leaders")
     sector_res = _time_ms(
-        lambda: {"n": sum(len(sector_mainline._copy_macro_themes(raw_themes)) for _ in range(500))},
+        lambda: {"n": sum(1 for _ in range(500) for th in raw_themes if sector_mainline._copy_dict_lists(th, copy_keys))},
         repeats=3, warmup=1,
     )
 
@@ -259,6 +261,55 @@ def bench_pure_kernels() -> dict[str, Any]:
     }
 
 
+def bench_sim_replay(n_steps: int = 200) -> dict[str, Any]:
+    from app.plugins.sim import matching as sm
+
+    def _run() -> dict[str, Any]:
+        state = {
+            "id": "bench_u1", "cash": 500000.0, "initial_cash": 500000.0,
+            "trade_date": "20260105", "positions": {}, "trades": [],
+            "equity_curve": [], "cond_orders": [], "meta": {},
+        }
+        rng = random.Random(42)
+        px = 20.0
+        fills = 0
+        for i in range(n_steps):
+            d8 = f"2026{(i // 20) + 1:02d}{(i % 20) + 1:02d}"
+            sm.roll_to_date(state, d8)
+            px = round(max(5.0, px * (1.0 + rng.uniform(-0.03, 0.03))), 2)
+            bar = {
+                "open": round(px * 0.995, 2), "high": round(px * 1.02, 2),
+                "low": round(px * 0.98, 2), "close": px,
+                "volume": 500000, "prev_close": px,
+                "limit_up": round(px * 1.1, 2), "limit_down": round(px * 0.9, 2),
+            }
+            if i % 3 == 0:
+                order = {
+                    "ts_code": "000001.SZ", "side": "BUY", "qty": 200,
+                    "order_type": "limit", "limit_price": round(px * 1.005, 2), "trade_date": d8,
+                }
+                trade, _ = sm.execute_order(state, order, bar=bar, prev_close=px)
+                if trade is not None:
+                    fills += 1
+            elif i % 3 == 2:
+                pos = state["positions"].get("000001.SZ")
+                av = sm.compute_available_qty(pos, d8) if isinstance(pos, dict) else 0
+                if av >= 100:
+                    order = {
+                        "ts_code": "000001.SZ", "side": "SELL", "qty": 100,
+                        "order_type": "limit", "limit_price": round(px * 0.995, 2), "trade_date": d8,
+                    }
+                    trade, _ = sm.execute_order(state, order, bar=bar, prev_close=px)
+                    if trade is not None:
+                        fills += 1
+            sm.compute_equity(state, {"000001.SZ": px})
+        return {"steps": n_steps, "fills": fills}
+
+    out = _time_ms(_run, repeats=3, warmup=1)
+    out["steps_per_sec"] = round(n_steps / max(out["median_ms"] / 1000.0, 1e-9), 1)
+    return out
+
+
 def run_all() -> dict[str, Any]:
     return {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -268,6 +319,7 @@ def run_all() -> dict[str, Any]:
         "test_single_source": bench_single_source(),
         "ashare_matching_2000x5": bench_ashare_matching(2000),
         "paper_stress_250": bench_paper_stress(250),
+        "sim_replay_200": bench_sim_replay(200),
         "pure_kernels": bench_pure_kernels(),
     }
 
@@ -288,9 +340,11 @@ def _print_table(data: dict[str, Any]) -> None:
     print(f"{'ashare_matching (2000x5 ops)':<42} {am['median_ms']:>12.2f} {am['min_ms']:>10.2f} {am['ops_per_sec']:>9.0f}/s")
     pp = data["paper_stress_250"]
     print(f"{'paper matching stress (250 orders)':<42} {pp['median_ms']:>12.2f} {pp['min_ms']:>10.2f} {pp['orders_per_sec']:>9.1f}/s")
+    sr = data["sim_replay_200"]
+    print(f"{'sim replay/dojo (200 steps)':<42} {sr['median_ms']:>12.2f} {sr['min_ms']:>10.2f} {sr['steps_per_sec']:>9.0f}/s")
     pk = data["pure_kernels"]
     print(f"{'score._row_to_hint (1000 rows)':<42} {pk['score_row_to_hint_1000']['median_ms']:>12.2f} {pk['score_row_to_hint_1000']['min_ms']:>10.2f} {'read-only':>12}")
-    print(f"{'sector._copy_macro_themes (500x10)':<42} {pk['sector_copy_macro_themes_500x10']['median_ms']:>12.2f} {pk['sector_copy_macro_themes_500x10']['min_ms']:>10.2f} {'read-only':>12}")
+    print(f"{'sector._copy_dict_lists (500x10)':<42} {pk['sector_copy_macro_themes_500x10']['median_ms']:>12.2f} {pk['sector_copy_macro_themes_500x10']['min_ms']:>10.2f} {'read-only':>12}")
     print(f"{'kline._slots(200)+_hhmm_t(2000)':<42} {pk['kline_slots_hhmm']['median_ms']:>12.2f} {pk['kline_slots_hhmm']['min_ms']:>10.2f} {'read-only':>12}")
     print("-" * 78)
 

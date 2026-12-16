@@ -2,31 +2,18 @@
 """AST 架构边界静态守门（R1–R6）与口径库 import 副作用扫描。"""
 from __future__ import annotations
 
-import ast
-import hashlib
-import json
-import threading
-import time
+import ast, hashlib, json, os, threading, time
 from pathlib import Path
 
 from app.core.manifest import FORBIDDEN_LIB_IMPORT_PATTERNS
 
 ALLOWED_CORE_MODULES = frozenset({"contract", "paths"})
 KNOWN_RULES = frozenset({
-    "R1_CORE_IMPORT",
-    "R2_SYS_PATH",
-    "R3_CROSS_PLUGIN_OUTPUT",
-    "R4_TRACKED_DATA_OR_VIS",
-    "R5_FORBIDDEN_DB",
-    "R6_FORBIDDEN_QUOTE",
+    "R1_CORE_IMPORT", "R2_SYS_PATH", "R3_CROSS_PLUGIN_OUTPUT",
+    "R4_TRACKED_DATA_OR_VIS", "R5_FORBIDDEN_DB", "R6_FORBIDDEN_QUOTE",
 })
-
-_OUT_INFRA_DIRS = frozenset({
-    "_cache", "_tests", "backups", "baseline", "logs", "paper", "shadow",
-})
-_SYS_PATH_MUTATION_METHODS = frozenset({
-    "insert", "append", "extend", "clear", "pop", "remove", "reverse", "sort",
-})
+_OUT_INFRA_DIRS = frozenset({"_cache", "_tests", "backups", "baseline", "logs", "paper", "shadow"})
+_SYS_PATH_MUTATION_METHODS = frozenset({"insert", "append", "extend", "clear", "pop", "remove", "reverse", "sort"})
 _DB_ROOT_MODULES = frozenset({
     "sqlite3", "duckdb", "pymysql", "psycopg", "psycopg2", "psycopg3",
     "sqlalchemy", "pyodbc", "cx_Oracle", "oracledb", "aiosqlite", "asyncpg",
@@ -35,14 +22,12 @@ _DB_DOTTED_MODULES = frozenset({"mysql.connector"})
 _DB_CALL_ATTRS = frozenset({"connect", "Connection", "create_engine"})
 _DB_BARE_CALLS = frozenset({"create_engine"})
 _PANDAS_SQL_FUNCS = frozenset({"read_sql", "read_sql_query", "read_sql_table"})
-
 _QUOTE_ROOT_MODULES = frozenset({
     "eltdx", "xtquant", "pytdx", "akshare", "tushare", "baostock",
     "efinance", "adata", "jqdatasdk", "requests", "httpx", "aiohttp", "curl_cffi",
 })
 _QUOTE_DOTTED_MODULES = frozenset({"urllib.request", "http.client"})
 _QUOTE_SYMBOL_NAMES = frozenset({"TdxClient", "xtdata", "urlopen"})
-
 _PROVIDER_R6_ALLOW: dict[str, frozenset[str]] = {
     "quotes": frozenset({"eltdx", "TdxClient"}),
     "quotes_ex": frozenset({"eltdx", "TdxClient"}),
@@ -54,8 +39,10 @@ _PROVIDER_R6_ALLOW: dict[str, frozenset[str]] = {
 
 _AST_SCAN_LOCK = threading.Lock()
 _AST_SCAN_CACHE: dict[tuple, frozenset[tuple[str, str, str]]] = {}
+_MANIFEST_META_CACHE: dict[tuple[str, int, int], tuple[frozenset[str], str, frozenset[str]]] = {}
 _AST_SCAN_CACHE_MAX = 4096
 _RECENT_MTIME_WINDOW_NS = 2_000_000_000
+_SKIP_SCAN_DIRS = frozenset({"tests", "__pycache__"})
 
 
 def _provider_r6_allowed_symbols(plugin_kind: str, provides: set[str] | None) -> frozenset[str]:
@@ -445,137 +432,145 @@ def scan_plugin_source(
     return hits
 
 
-def scan_plugin_file(
-    py_path: Path,
-    rel_path: str,
-    plugin_id: str,
-    declared_targets: set[str] | None = None,
-    all_plugin_ids: set[str] | None = None,
-    *,
-    plugin_kind: str = "domain",
-    provides: set[str] | None = None,
-) -> set[tuple[str, str, str]]:
-    """线程安全带缓存的插件文件 AST 扫描；近 2s 修改文件改用 blake2b 内容摘要作键防粗粒度时钟命中旧值。"""
-    resolved = Path(py_path).resolve()
-    declared_key = frozenset(declared_targets or ())
-    known_key = frozenset(all_plugin_ids or ())
-    provides_key = frozenset(provides or ())
-    st = resolved.stat()
-    now_ns = time.time_ns()
-
-    if now_ns - st.st_mtime_ns < _RECENT_MTIME_WINDOW_NS:
-        raw = resolved.read_bytes()
-        digest = hashlib.blake2b(raw, digest_size=16).digest()
-        cache_key: tuple = (
-            "hash", str(resolved), rel_path, digest,
-            plugin_id, declared_key, known_key, plugin_kind, provides_key,
-        )
+def _scan_py_entry(
+    path_str: str, rel_path: str, mtime_ns: int, size: int, now_ns: int,
+    plugin_id: str, declared_key: frozenset[str], known_key: frozenset[str],
+    plugin_kind: str, provides_key: frozenset[str],
+) -> frozenset[tuple[str, str, str]]:
+    if now_ns - mtime_ns < _RECENT_MTIME_WINDOW_NS:
+        with open(path_str, "rb") as fp:
+            raw = fp.read()
+        cache_key: tuple = ("hash", path_str, rel_path, hashlib.blake2b(raw, digest_size=16).digest(), plugin_id, declared_key, known_key, plugin_kind, provides_key)
         with _AST_SCAN_LOCK:
-            cached = _AST_SCAN_CACHE.get(cache_key)
-        if cached is not None:
-            return set(cached)
+            if (cached := _AST_SCAN_CACHE.get(cache_key)) is not None:
+                return cached
         src = raw.decode("utf-8", errors="replace")
     else:
-        cache_key = (
-            "stat", str(resolved), rel_path, st.st_mtime_ns, st.st_size,
-            plugin_id, declared_key, known_key, plugin_kind, provides_key,
-        )
+        cache_key = ("stat", path_str, rel_path, mtime_ns, size, plugin_id, declared_key, known_key, plugin_kind, provides_key)
         with _AST_SCAN_LOCK:
-            cached = _AST_SCAN_CACHE.get(cache_key)
-        if cached is not None:
-            return set(cached)
-        src = resolved.read_text(encoding="utf-8", errors="replace")
-
-    hits = frozenset(
-        scan_plugin_source(
-            src,
-            rel_path,
-            plugin_id,
-            set(declared_key),
-            set(known_key),
-            plugin_kind=plugin_kind,
-            provides=set(provides_key),
-        )
-    )
+            if (cached := _AST_SCAN_CACHE.get(cache_key)) is not None:
+                return cached
+        with open(path_str, "r", encoding="utf-8", errors="replace") as fp:
+            src = fp.read()
+    hits = frozenset(scan_plugin_source(src, rel_path, plugin_id, set(declared_key), set(known_key), plugin_kind=plugin_kind, provides=set(provides_key)))
     with _AST_SCAN_LOCK:
         if len(_AST_SCAN_CACHE) >= _AST_SCAN_CACHE_MAX:
             _AST_SCAN_CACHE.clear()
         _AST_SCAN_CACHE[cache_key] = hits
-    return set(hits)
+    return hits
+
+
+def scan_plugin_file(
+    py_path: Path, rel_path: str, plugin_id: str,
+    declared_targets: set[str] | None = None, all_plugin_ids: set[str] | None = None,
+    *, plugin_kind: str = "domain", provides: set[str] | None = None,
+) -> set[tuple[str, str, str]]:
+    """线程安全带缓存的插件文件 AST 扫描；近 2s 修改文件改用 blake2b 内容摘要作键防粗粒度时钟命中旧值。"""
+    path_str = os.path.abspath(str(py_path))
+    st = os.stat(path_str)
+    return set(_scan_py_entry(
+        path_str, rel_path, st.st_mtime_ns, st.st_size, time.time_ns(),
+        plugin_id, frozenset(declared_targets or ()), frozenset(all_plugin_ids or ()),
+        plugin_kind, frozenset(provides or ()),
+    ))
+
+
+def _iter_plugin_py(pdir_str: str, rel_prefix: str) -> list[tuple[str, str, int, int]]:
+    out: list[tuple[str, str, int, int]] = []
+    stack: list[tuple[str, str]] = [(pdir_str, rel_prefix)]
+    while stack:
+        cur_dir, cur_rel = stack.pop()
+        with os.scandir(cur_dir) as it:
+            for e in it:
+                name = e.name
+                if e.is_dir(follow_symlinks=False):
+                    if name not in _SKIP_SCAN_DIRS:
+                        stack.append((e.path, f"{cur_rel}/{name}"))
+                elif name.endswith(".py"):
+                    st = e.stat(follow_symlinks=False)
+                    out.append((e.path, f"{cur_rel}/{name}", st.st_mtime_ns, st.st_size))
+    return out
+
+
+def _read_manifest_meta(pjson_str: str, now_ns: int) -> tuple[frozenset[str], str, frozenset[str]] | None:
+    try:
+        st = os.stat(pjson_str)
+    except OSError:
+        return None
+    fresh = (now_ns - st.st_mtime_ns) >= _RECENT_MTIME_WINDOW_NS
+    mkey = (pjson_str, st.st_mtime_ns, st.st_size)
+    if fresh:
+        with _AST_SCAN_LOCK:
+            if (cached := _MANIFEST_META_CACHE.get(mkey)) is not None:
+                return cached
+    with open(pjson_str, "r", encoding="utf-8") as fp:
+        data = json.load(fp)
+    meta = (frozenset(_extract_declared_targets(data)), str(data.get("kind", "domain")), frozenset(data.get("provides") or ()))
+    if fresh:
+        with _AST_SCAN_LOCK:
+            if len(_MANIFEST_META_CACHE) >= 256:
+                _MANIFEST_META_CACHE.clear()
+            _MANIFEST_META_CACHE[mkey] = meta
+    return meta
+
+
+def scan_plugin_dir(
+    plugin_dir: Path | str, plugin_id: str, declared_key: frozenset[str],
+    known_key: frozenset[str], plugin_kind: str = "domain", provides_key: frozenset[str] = frozenset(),
+) -> set[tuple[str, str, str]]:
+    """快速扫描单个插件目录下所有非测试 .py 文件（使用 os.scandir 零额外 stat）。"""
+    pdir_str, now_ns = os.path.abspath(str(plugin_dir)), time.time_ns()
+    hits: set[tuple[str, str, str]] = set()
+    for path_str, rel, mtime_ns, size in _iter_plugin_py(pdir_str, f"app/plugins/{plugin_id}"):
+        hits.update(_scan_py_entry(path_str, rel, mtime_ns, size, now_ns, plugin_id, declared_key, known_key, plugin_kind, provides_key))
+    return hits
 
 
 def scan_all_plugins(root: Path | None = None) -> set[tuple[str, str, str]]:
     """扫描 app/plugins/<id>/**/*.py（排除 tests/ 与 __pycache__/）。"""
-    base = Path(root) if root is not None else Path(__file__).resolve().parents[2]
-    plugins_dir = base / "app" / "plugins"
-    if not plugins_dir.is_dir():
+    base = os.path.abspath(str(root)) if root is not None else str(Path(__file__).resolve().parents[2])
+    plugins_dir = os.path.join(base, "app", "plugins")
+    if not os.path.isdir(plugins_dir):
         return set()
-    plugin_dirs = [d for d in sorted(plugins_dir.iterdir()) if d.is_dir() and (d / "plugin.json").is_file()]
-    all_ids = {d.name for d in plugin_dirs}
+    now_ns = time.time_ns()
+    entries: list[tuple[str, str, tuple[frozenset[str], str, frozenset[str]]]] = []
+    with os.scandir(plugins_dir) as it:
+        for d in it:
+            if d.is_dir(follow_symlinks=False) and (meta := _read_manifest_meta(os.path.join(d.path, "plugin.json"), now_ns)) is not None:
+                entries.append((d.name, d.path, meta))
+    known_key = frozenset(name for name, _, _ in entries)
     all_hits: set[tuple[str, str, str]] = set()
-    for pdir in plugin_dirs:
-        manifest_data = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
-        declared = _extract_declared_targets(manifest_data)
-        p_kind = str(manifest_data.get("kind", "domain"))
-        p_provides = set(manifest_data.get("provides") or [])
-        for py in sorted(pdir.rglob("*.py")):
-            if "tests" in py.parts or "__pycache__" in py.parts:
-                continue
-            rel = py.relative_to(base).as_posix()
-            all_hits.update(
-                scan_plugin_file(
-                    py,
-                    rel,
-                    pdir.name,
-                    declared,
-                    all_ids,
-                    plugin_kind=p_kind,
-                    provides=p_provides,
-                )
-            )
+    for pid, pdir_str, (declared_key, p_kind, provides_key) in entries:
+        for path_str, rel, mtime_ns, size in _iter_plugin_py(pdir_str, f"app/plugins/{pid}"):
+            all_hits.update(_scan_py_entry(path_str, rel, mtime_ns, size, now_ns, pid, declared_key, known_key, p_kind, provides_key))
     return all_hits
 
 
 def find_forbidden_db_usage(source: str) -> list[str]:
     """静态扫描插件源码里的直连数据库写法（单源 AST 扫描器薄封装）。"""
-    hits = scan_plugin_source(source, "<snippet>", "__snippet__")
-    return sorted({sym for _, rule, sym in hits if rule == "R5_FORBIDDEN_DB"})
+    return sorted({sym for _, rule, sym in scan_plugin_source(source, "<snippet>", "__snippet__") if rule == "R5_FORBIDDEN_DB"})
 
 
 def find_forbidden_quote_usage(source: str) -> list[str]:
     """静态扫描插件源码里自己连行情源/外网 HTTP 的写法（单源 AST 扫描器薄封装）。"""
-    hits = scan_plugin_source(source, "<snippet>", "__snippet__")
-    return sorted({sym for _, rule, sym in hits if rule == "R6_FORBIDDEN_QUOTE"})
+    return sorted({sym for _, rule, sym in scan_plugin_source(source, "<snippet>", "__snippet__") if rule == "R6_FORBIDDEN_QUOTE"})
 
 
 def find_forbidden_lib_usage(source: str) -> list[str]:
     """静态扫描口径库的 import 期副作用（CONTRACT §8.1）。"""
-
-    def dotted(node: ast.AST) -> str:
-        parts: list[str] = []
-        while isinstance(node, ast.Attribute):
-            parts.append(node.attr)
-            node = node.value
-        if isinstance(node, ast.Name):
-            parts.append(node.id)
-        return ".".join(reversed(parts))
-
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return [pat for pat in FORBIDDEN_LIB_IMPORT_PATTERNS if pat in source]
-
     hits: list[str] = []
     for stmt in tree.body:
-        if isinstance(stmt, ast.If):
-            test = stmt.test
-            if isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "__name__":
-                continue
+        if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Compare) and isinstance(stmt.test.left, ast.Name) and stmt.test.left.id == "__name__":
+            continue
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         for node in ast.walk(stmt):
             if isinstance(node, ast.Call):
-                name = dotted(node.func)
+                name = _dotted_name(node.func) or ""
                 if name in FORBIDDEN_LIB_IMPORT_PATTERNS and name not in hits:
                     hits.append(name)
     return hits

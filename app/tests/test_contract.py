@@ -122,10 +122,23 @@ def web_dir(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------- 健康/清单
 
 
-def test_health_ok_with_empty_plugins(empty_plugins: Path, web_dir: Path):
-    app = create_app(plugins_dir=empty_plugins, web_dir=web_dir)
+@pytest.fixture(scope="module")
+def _empty_ro_client(tmp_path_factory: pytest.TempPathFactory):
+    base = tmp_path_factory.mktemp("contract_empty_ro")
+    pdir = base / "plugins"
+    pdir.mkdir()
+    wdir = base / "web"
+    wdir.mkdir()
+    (wdir / "shell.html").write_text("<!doctype html><title>t</title>", encoding="utf-8")
+    (wdir / "shell.js").write_text("// stub", encoding="utf-8")
+    (wdir / "shell.css").write_text("/* stub */", encoding="utf-8")
+    app = create_app(plugins_dir=pdir, web_dir=wdir)
     with TestClient(app) as client:
-        res = client.get("/api/health")
+        yield client
+
+
+def test_health_ok_with_empty_plugins(_empty_ro_client: TestClient):
+    res = _empty_ro_client.get("/api/health")
     assert res.status_code == 200
     body = res.json()
     assert body["ok"] is True
@@ -133,11 +146,9 @@ def test_health_ok_with_empty_plugins(empty_plugins: Path, web_dir: Path):
     assert body["plugins"] == []
 
 
-def test_plugins_listing_empty(empty_plugins: Path, web_dir: Path):
-    app = create_app(plugins_dir=empty_plugins, web_dir=web_dir)
-    with TestClient(app) as client:
-        res = client.get("/_plugins")
-        health = client.get("/_plugins/health")
+def test_plugins_listing_empty(_empty_ro_client: TestClient):
+    res = _empty_ro_client.get("/_plugins")
+    health = _empty_ro_client.get("/_plugins/health")
     assert res.status_code == 200
     assert res.json()["plugins"] == []
     assert health.status_code == 200
@@ -145,11 +156,9 @@ def test_plugins_listing_empty(empty_plugins: Path, web_dir: Path):
     assert health.json()["plugins"] == []
 
 
-def test_root_serves_shell(empty_plugins: Path, web_dir: Path):
-    app = create_app(plugins_dir=empty_plugins, web_dir=web_dir)
-    with TestClient(app) as client:
-        res = client.get("/")
-        static = client.get("/static/shell.js")
+def test_root_serves_shell(_empty_ro_client: TestClient):
+    res = _empty_ro_client.get("/")
+    static = _empty_ro_client.get("/static/shell.js")
     assert res.status_code == 200
     assert "text/html" in res.headers["content-type"]
     assert static.status_code == 200
