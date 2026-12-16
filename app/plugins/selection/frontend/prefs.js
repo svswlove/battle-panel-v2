@@ -5,11 +5,13 @@ import { pcHitForRow } from './perfect_chart.js';
 
 export const MA_DEFAULTS = { kdjOn: false, maOn: false, jMax: 13, shortOverLong: 0.995, closeOverLong: 0.995 };
 export const ZG_CLEAN_GROUPS = new Set(['B1', 'B2', 'B3', '单针', '砖形图']);
+export const TOP30_META_GROUPS = new Set(['精选Top30', '池内买点', '共振']);
+export const TOP30_DEFAULT_STRATS = ['B1', 'B2', 'B3', '砖形图', '单针'];
 export const ML_FILTER_OPTS = [
   { key: 'off', label: '全部', tip: '不过滤主线或个股角色' }, { key: 'sa', label: 'S/A主线', tip: '只看所属最强活跃主线为 S 或 A 级的标的' },
   { key: 'noc', label: '剔C走坏', tip: '剔除归属走坏出池（C级）主线的标的' }, { key: 'lc', label: '龙/军', tip: '只看具有「龙」或「军」角色的个股' },
 ];
-const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot', 'maBy', 'ntype', 'liveGroups', 'mcap', 'mainline', 'zgClean'];
+const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot', 'maBy', 'ntype', 'liveGroups', 'mcap', 'mainline', 'zgClean', 'top30Strats'];
 export const maDefaultJ = (g) => (g === '周B1' ? 0 : 13);
 const maUpgrade = (v, oldDefault) => (Math.abs(Number(v) - oldDefault) < 1e-9 ? 0.995 : Number(v));
 
@@ -38,7 +40,7 @@ export function createPrefsAndFilter(S) {
   const P = {
     pools: POOLS.map((p) => p.key), ma: { on: false, ...MA_DEFAULTS }, maBy: {}, ntype: { on: false },
     pin: { on: false, longMin: 80, shortMax: 30 }, boards: [], boardOn: false, sigs: {},
-    inds: [], cons: [], hot: { on: false }, mcap: null, mainline: 'off', zgClean: true,
+    inds: [], cons: [], hot: { on: false }, mcap: null, mainline: 'off', zgClean: true, top30Strats: null,
   };
   const maOf = (g) => maNorm((P.maBy || {})[g] || (g === 'B1' ? P.ma : null), true, g);
 
@@ -61,6 +63,9 @@ export function createPrefsAndFilter(S) {
     if (s.boardOn !== undefined) P.boardOn = !!s.boardOn;
     if (['off', 'sa', 'noc', 'lc'].includes(s.mainline)) P.mainline = s.mainline;
     if (typeof s.zgClean === 'boolean') P.zgClean = s.zgClean;
+    P.top30Strats = Array.isArray(s.top30Strats)
+      ? Array.from(new Set(s.top30Strats.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())))
+      : null;
     if (s.sigs && typeof s.sigs === 'object' && !Array.isArray(s.sigs)) P.sigs = Object.fromEntries(Object.entries(s.sigs).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.filter((x) => typeof x === 'string')]));
     if (Array.isArray(s.liveGroups)) { const keep = s.liveGroups.filter((x) => LIVE_GROUPS.includes(x)); if (keep.length) S.liveScope = keep; }
   };
@@ -68,6 +73,125 @@ export function createPrefsAndFilter(S) {
   const pickPrefs = (s) => Object.fromEntries(PREF_KEYS.map((k) => [k, s && s[k] !== undefined ? s[k] : null]));
   const sigOn = (key, sig) => { const arr = P.sigs && P.sigs[key]; return !Array.isArray(arr) || arr.includes(sig); };
   const groupOf = (key) => ((S.data && S.data.groups) || []).find((x) => x.key === key) || null;
+  const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+
+  const top30StrategyOptions = () => {
+    const gs = (S.data && S.data.groups) || [], orig = groupOf('精选Top30'), inMap = Object.create(null);
+    ((orig && orig.rows) || []).forEach((r) => {
+      const arr = Array.isArray(r.zg_strats) && r.zg_strats.length ? r.zg_strats : [];
+      arr.forEach((k) => { inMap[k] = (inMap[k] || 0) + 1; });
+    });
+    return gs.filter((g) => g && g.key && !TOP30_META_GROUPS.has(g.key)).map((g) => {
+      const rawCnt = g.count != null ? g.count : (g.rows || []).length;
+      const cnt = (ZG_CLEAN_GROUPS.has(g.key) && g.clean_count != null) ? g.clean_count : rawCnt;
+      return { key: g.key, name: g.name || g.key, count: cnt, rawCount: rawCnt, isCore: TOP30_DEFAULT_STRATS.includes(g.key), inTop30: inMap[g.key] || 0 };
+    });
+  };
+  const top30DefaultStrats = () => {
+    const opts = top30StrategyOptions(), core = opts.filter((o) => o.isCore || o.inTop30 > 0).map((o) => o.key);
+    return core.length ? core : opts.map((o) => o.key);
+  };
+  const top30SelectedStrats = () => {
+    const opts = top30StrategyOptions(), valid = new Set(opts.map((o) => o.key));
+    if (!Array.isArray(P.top30Strats)) return top30DefaultStrats();
+    return opts.length ? P.top30Strats.filter((k) => valid.has(k)) : P.top30Strats.slice();
+  };
+  const isTop30Custom = () => Array.isArray(P.top30Strats) && !sameSet(top30SelectedStrats(), top30DefaultStrats());
+
+  const rankKeyOf = (r, stratCnt) => {
+    const si = scoreInfo(r, S);
+    const sc = si.score != null ? si.score : (isNum(r.score && r.score.base) ? Number(r.score.base) : -1);
+    const isSA = si.grade === 'S' || si.grade === 'A' || (r.score && ['S', 'A'].includes(r.score.grade));
+    const mlG = r.mainline && (r.mainline.g || r.mainline.grade);
+    return sc + (isSA ? 100 : 0) + ((mlG === 'S' || mlG === 'A') ? 5 : 0) + (stratCnt >= 2 ? 3 : 0);
+  };
+  const buyHintOf = (primary) => (primary === 'B1'
+    ? 'B1低吸：开盘先买或70%开盘+30%低挂1.5%，勿全死等低价'
+    : '右侧买点：开盘涨跌超±4%一律放弃；0%~+4%温和红开直接买，勿死等回踩踏空龙头');
+
+  const resolveTop30Meta = () => {
+    const orig = groupOf('精选Top30') || { rows: [] }, origRows = orig.rows || [], tm = orig.top30_meta || {};
+    const cap = Number(tm.cap) || 30, mcapMin = tm.mcap_min != null ? Number(tm.mcap_min) : 40;
+    const defaults = top30DefaultStrats(), selected = top30SelectedStrats();
+    if (!isTop30Custom()) {
+      const n1 = tm.tier1 != null ? tm.tier1 : origRows.length, n2 = tm.tier2 || 0;
+      return { rows: origRows, tier1: n1, tier2: n2, custom: false, selected, defaults, cap };
+    }
+    const selSet = new Set(selected);
+    if (!selSet.size) return { rows: [], tier1: 0, tier2: 0, custom: true, selected, defaults, cap };
+    const gs = ((S.data && S.data.groups) || []).filter((g) => g && selSet.has(g.key) && !TOP30_META_GROUPS.has(g.key));
+    const extraByCode = new Map();
+    gs.forEach((g) => {
+      if (ZG_CLEAN_GROUPS.has(g.key)) return;
+      (g.rows || []).forEach((r) => {
+        if (!r || !r.code) return;
+        if (!extraByCode.has(r.code)) extraByCode.set(r.code, []);
+        const arr = extraByCode.get(r.code);
+        if (!arr.includes(g.key)) arr.push(g.key);
+      });
+    });
+    const seen = new Set(), origT1 = [], origT2 = [];
+    origRows.forEach((r, idx) => {
+      if (!r || !r.code) return;
+      const baseStrats = Array.isArray(r.zg_strats) && r.zg_strats.length ? r.zg_strats : [];
+      const matched = Array.from(new Set([...baseStrats.filter((s) => selSet.has(s)), ...(extraByCode.get(r.code) || [])]));
+      if (!matched.length) return;
+      seen.add(r.code);
+      const copy = { ...r, group: '精选Top30', zg_strats: matched };
+      const item = { row: copy, rk: rankKeyOf(copy, matched.length), origIdx: idx };
+      if (r.zg_tier === 2) origT2.push(item); else origT1.push(item);
+    });
+    const wasCapped = origRows.length >= cap, candMap = new Map();
+    const passGate = (r) => {
+      if (!r || !r.code || String(r.code).toUpperCase().endsWith('.BJ') || isST(r.name)) return false;
+      if (mcapMin > 0 && (!isNum(r.mcap_yi) || Number(r.mcap_yi) < mcapMin)) return false;
+      if (r.zg && typeof r.zg === 'object' && r.zg.ok === false) return false;
+      if (r._dp === 'O' || r._dp === 'X') return false;
+      if (((r.score || {}).veto_reason || []).some((x) => /^(V1|V2)/.test(String(x)))) return false;
+      if (r.mainline && (r.mainline.g || r.mainline.grade) === 'C') return false;
+      return true;
+    };
+    gs.forEach((g) => {
+      const isZg = ZG_CLEAN_GROUPS.has(g.key);
+      (g.rows || []).forEach((r) => {
+        if (!r || !r.code || seen.has(r.code) || !passGate(r)) return;
+        let isT1 = false, isT2 = false;
+        if (isZg) {
+          const zg = r.zg || {}, t1 = Array.isArray(zg.t1) && zg.t1.includes(g.key), t2 = Array.isArray(zg.t2) && zg.t2.includes(g.key);
+          if (t1 && r.rs_u40_ok !== false && r.zg_clean !== false && wasCapped) isT1 = true;
+          else if (t2 || (t1 && r.rs_u40_ok === false)) isT2 = true;
+        } else {
+          if (r.rs_u40_ok !== false) isT1 = true; else isT2 = true;
+        }
+        if (!isT1 && !isT2) return;
+        let c = candMap.get(r.code);
+        if (!c) { c = { row: r, t1: [], t2: [] }; candMap.set(r.code, c); }
+        if (isT1 && !c.t1.includes(g.key)) c.t1.push(g.key);
+        if (isT2 && !c.t2.includes(g.key)) c.t2.push(g.key);
+      });
+    });
+    const newT1 = [], newT2 = [];
+    candMap.forEach((c) => {
+      const tier = c.t1.length ? 1 : 2, strats = tier === 1 ? c.t1 : c.t2;
+      const copy = { ...c.row, group: '精选Top30', zg_tier: tier, zg_clean: tier === 1, zg_strats: strats, zg_buy_hint: c.row.zg_buy_hint || buyHintOf(strats[0]) };
+      const item = { row: copy, rk: rankKeyOf(copy, strats.length), origIdx: 1e9 };
+      if (tier === 1) newT1.push(item); else newT2.push(item);
+    });
+    const cmpItem = (a, b) => (b.rk - a.rk) || (a.origIdx - b.origIdx) || String(a.row.code || '').localeCompare(String(b.row.code || ''));
+    const allT1 = newT1.length ? [...origT1, ...newT1].sort(cmpItem) : origT1;
+    const pickedT1 = allT1.slice(0, cap);
+    let pickedT2 = [];
+    if (pickedT1.length < 15) {
+      const allT2 = [...origT2, ...newT2].sort(cmpItem);
+      const isStrong = (it) => { const si = scoreInfo(it.row, S); return ['S', 'A', 'B'].includes(si.grade) || (si.score != null && si.score >= 60); };
+      const strong = allT2.filter(isStrong), rest = allT2.filter((it) => !isStrong(it));
+      const takeStrong = strong.slice(0, Math.max(0, Math.min(20, cap) - pickedT1.length));
+      const needMore = Math.max(0, 15 - (pickedT1.length + takeStrong.length));
+      pickedT2 = [...takeStrong, ...rest.slice(0, needMore)].slice(0, Math.max(0, cap - pickedT1.length));
+    }
+    const rows = [...pickedT1, ...pickedT2].slice(0, cap).map((it, i) => ({ ...it.row, zg_rank: i + 1 }));
+    return { rows, tier1: pickedT1.length, tier2: pickedT2.length, custom: true, selected, defaults, cap };
+  };
 
   const passFilter = (r) => {
     const pools = new Set(P.pools), bd = boardOf(r.code6), g = S.group || '';
@@ -122,6 +246,12 @@ export function createPrefsAndFilter(S) {
 
   const activeFilterItems = () => {
     const out = [], g = S.group || '', mAct = maOf(g), add = (key, label) => out.push({ key, label });
+    if (g === '精选Top30' && isTop30Custom()) {
+      const sel = top30SelectedStrats(), def = top30DefaultStrats();
+      const missing = def.filter((k) => !sel.includes(k)), added = sel.filter((k) => !def.includes(k));
+      const txt = !sel.length ? '未选' : (missing.length === 1 && !added.length ? `不含${missing[0]}` : `${sel.length}项(${sel.slice(0, 3).join('/')}${sel.length > 3 ? '…' : ''})`);
+      add('top30strats', `精选策略: ${txt}`);
+    }
     if ((P.pools || []).length !== POOLS.length) add('pool', `股票池: ${P.pools.length ? P.pools.map((k) => (POOLS.find((p) => p.key === k) || {}).short || k).join('') : '无'}`);
     if (S.mcap.min !== '' || S.mcap.max !== '') add('mcap', `市值: ${mcapLabel(S.mcap)}`);
     if (P.mainline && P.mainline !== 'off') add('mainline', `主线: ${(ML_FILTER_OPTS.find((x) => x.key === P.mainline) || {}).label || P.mainline}`);
@@ -142,9 +272,9 @@ export function createPrefsAndFilter(S) {
 
   const computeView = () => {
     const g = groupOf(S.group) || { key: S.group, rows: [] }, watchOn = S.group === '龙头回调' && S.showLpWatch;
-    const rawRows = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []) : (g.rows || []);
+    const rawRows = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []) : (S.group === '精选Top30' ? resolveTop30Meta().rows : (g.rows || []));
     S.view = sortRows(rawRows.filter((r) => (watchOn || sigOn(g.key, r.sig)) && passFilter(r) && mcapOk(r) && queryOk(r)), S);
   };
 
-  return { P, maOf, applyPrefs, pickPrefs, groupOf, activeFilterItems, computeView };
+  return { P, maOf, applyPrefs, pickPrefs, groupOf, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta, activeFilterItems, computeView };
 }

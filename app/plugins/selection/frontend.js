@@ -37,10 +37,15 @@ export default {
       const { wrap, vp, setSrc } = buildCardShell(root, S, div, btn);
       const showToast = (text) => { if (!S.el.toast) return; S.el.toast.textContent = text; S.el.toast.hidden = false; if (S.toastTimer) clearTimeout(S.toastTimer); S.toastTimer = setTimeout(() => { if (S.el.toast) S.el.toast.hidden = true; }, TOAST_MS); };
       const setStatus = (text, kind) => { const el = S.el.status; if (!el) return; el.hidden = !text; el.textContent = text || ''; if (text) el.className = kind === 'err' ? 'sel-err' : 'sel-okbar'; };
-      const { P, maOf, applyPrefs, pickPrefs, groupOf, activeFilterItems, computeView } = createPrefsAndFilter(S);
-      const prefsPayload = () => ({ pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: !!P.boardOn, sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false }, maBy: P.maBy || {}, ntype: P.ntype || { on: false }, mcap: P.mcap || null, mainline: P.mainline || 'off', zgClean: P.zgClean !== false, liveGroups: (S.liveScope || []).slice() });
+      const {
+        P, maOf, applyPrefs, pickPrefs, groupOf,
+        top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta,
+        activeFilterItems, computeView,
+      } = createPrefsAndFilter(S);
+      const prefsPayload = () => ({ pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: !!P.boardOn, sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false }, maBy: P.maBy || {}, ntype: P.ntype || { on: false }, mcap: P.mcap || null, mainline: P.mainline || 'off', zgClean: P.zgClean !== false, top30Strats: Array.isArray(P.top30Strats) ? P.top30Strats.slice() : null, liveGroups: (S.liveScope || []).slice() });
       let etfCtl = null;
-      const isEtf = () => S.mode === 'etf', tb = createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow }), pr = createPanelRenderer({ S, P, maOf, groupOf });
+      const top30Api = { top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta };
+      const isEtf = () => S.mode === 'etf', tb = createToolbarRenderer({ S, P, maOf, groupOf, ...top30Api, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow }), pr = createPanelRenderer({ S, P, maOf, groupOf, ...top30Api });
 
       const rowHtmlStock = (r, top) => {
         const inPool = S.poolSet.has(r.code), vetoList = ((r.score || {}).veto_reason || []).filter((x) => /^(V1|V2)/.test(String(x)));
@@ -209,7 +214,7 @@ export default {
       Object.assign(S, { openLiveMenu: liveCtl.openLiveMenu, closeLiveMenu: liveCtl.closeLiveMenu, liveRefresh: liveCtl.liveRefresh, liveQuotes: liveCtl.liveQuotes, kickLive: liveCtl.kickLive, syncLiveBtn: liveCtl.syncLiveBtn, onSimClockChange: liveCtl.onSimClockChange });
       const slotsCtl = createSlotsController({ S, api, div, showToast, setStatus, load, armAction, pr, tb });
       S.slotsCtl = slotsCtl; S.syncSlotBtn = slotsCtl.syncSlotBtn;
-      const pa = createPanelActions({ S, P, maOf, pr, tb, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel });
+      const pa = createPanelActions({ S, P, maOf, pr, tb, ...top30Api, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel });
 
       const onScroll = () => {
         if (S.alive && S.kickLive) S.kickLive();

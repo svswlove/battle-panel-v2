@@ -34,9 +34,10 @@ export function buildCardShell(root, S, div, btn) {
     innerHTML: '<input type="text" class="sel-search-inp" data-search placeholder="搜代码/名称/板块" value="" aria-label="搜代码/名称/板块"><button type="button" class="sel-search-clr" data-act="search-clear" title="清空搜索" aria-label="清空搜索" hidden>×</button>',
   });
   const btnFilter = Object.assign(btn('sel-pill-drop sel-fbar-tog', '', { 'data-act': 'toggle-fbar', title: '展开或收起多维筛选抽屉', 'aria-expanded': 'false' }), { innerHTML: '筛选<span class="sel-caret">▾</span>' });
+  const btnTop30Strats = Object.assign(btn('sel-pill-drop sel-top30-btn', '', { 'data-panel': 'top30strats', title: '自由勾选参与精选Top30的策略战法', 'aria-expanded': 'false' }), { hidden: true, innerHTML: '精选策略<span class="sel-caret">▾</span>' });
   const btnRegime = Object.assign(btn('sel-pill-tog sel-regime-btn', '纪律 ⓘ', { 'data-act': 'toggle-regime', title: '查看当前分组纪律与大盘防御说明', 'aria-expanded': 'false' }), { hidden: true });
   const stat = div('sel-stat', ''), sortBar = div('sel-sortbar'), fbar = div('sel-fbar is-collapsed'), panels = div('sel-panels'), regime = div('sel-regime-bar');
-  ctrlbar.append(searchWrap, btnFilter, btnRegime, stat, sortBar);
+  ctrlbar.append(searchWrap, btnFilter, btnTop30Strats, btnRegime, stat, sortBar);
   panels.hidden = regime.hidden = true;
   const head = div('sel-grid sel-head'), rows = div('sel-rows'), vp = div('sel-vp'), tableWrap = div('sel-tablewrap');
   vp.append(rows); tableWrap.append(head, vp);
@@ -46,12 +47,20 @@ export function buildCardShell(root, S, div, btn) {
   S.el = {
     top, title, modeWrap, btnModeStock, btnModeEtf, badgeFresh, sub, viewWrap, btnViewCard, btnViewList,
     btnPool, poolCount, liveSplit, btnLive, btnLiveCfg, slotCtrl, btnSlot, btnSlotCfg, status, note, toast,
-    tabs, ctrlbar, searchWrap, btnFilter, btnRegime, fbar, panels, regime, stat, sortBar, head, rows, vp, tableWrap, legend, src,
+    tabs, ctrlbar, searchWrap, btnFilter, btnTop30Strats, btnRegime, fbar, panels, regime, stat, sortBar, head, rows, vp, tableWrap, legend, src,
   };
   return { wrap, vp, setSrc: (mode) => { src.textContent = mode === 'etf' ? ETF_SRC : STOCK_SRC; } };
 }
 
-export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, setStatus, setSrc, isEtf }) {
+export function createToolbarRenderer({ S, P, maOf, groupOf, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta, activeFilterItems, setStatus, setSrc, isEtf }) {
+  const top30Summary = () => {
+    const sel = top30SelectedStrats(), def = top30DefaultStrats();
+    if (!isTop30Custom()) return `默认${def.length}项`;
+    if (!sel.length) return '未选';
+    const missing = def.filter((k) => !sel.includes(k)), added = sel.filter((k) => !def.includes(k));
+    if (missing.length === 1 && !added.length) return `不含${missing[0]}`;
+    return `${sel.length}项`;
+  };
   const poolSummary = () => {
     const on = POOLS.filter((p) => (P.pools || []).includes(p.key));
     return on.length === POOLS.length ? '全' : (on.length ? on.map((p) => p.short).join('') : '无');
@@ -97,6 +106,7 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
       const dnum = Number(String(e.date || '').replace(/-/g, '')), stale = !!(dnum && dnum < ymd), st = e.stats || {}, catsN = (e.cats || []).length || '—';
       [S.el.legend, S.el.btnPool, S.el.liveSplit, S.el.slotCtrl].forEach((el) => setVis(el, false));
       if (S.el.btnLive) S.el.btnLive.style.display = 'none';
+      if (S.el.btnTop30Strats) S.el.btnTop30Strats.hidden = true;
       if (S.el.btnRegime) S.el.btnRegime.hidden = true;
       setSrc('etf');
       Object.assign(S.el.badgeFresh, { textContent: e.ok ? `ETF快照 · ${e.date || '—'}` : 'ETF不可用', className: `sel-badge${!e.ok ? ' bad' : (stale ? '' : ' ok')}`, title: `ETF 快照（etf_snapshot 每日 16:50 前后覆盖）· 生成 ${e.generated_at || '—'}` });
@@ -124,8 +134,13 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
   };
 
   const paintTabs = () => {
-    const d = S.data || {}, gs = d.groups || [];
+    const d = S.data || {}, gs = d.groups || [], t30 = resolveTop30Meta();
     const html = gs.map((x) => {
+      if (x.key === '精选Top30') {
+        const cnt = t30.rows.length, custom = t30.custom;
+        const tip = custom ? `精选Top30（自定义策略：${t30.selected.length ? t30.selected.join(' / ') : '未选'} · 当前 ${cnt} 只）` : '点击切换精选Top30；可在下方「精选策略」自由勾选参与战法';
+        return `<button type="button" class="sel-tab${x.key === S.group ? ' on' : ''}${custom ? ' part' : ''}" data-g="${esc(x.key)}" title="${esc(tip)}">${esc(x.name || x.key)}<span class="n">${cnt}</span>${custom ? `<span class="n">${t30.selected.length}策</span>` : ''}</button>`;
+      }
       const sigs = (d.group_sigs || {})[x.key] || [], sel = P.sigs && P.sigs[x.key], part = Array.isArray(sel) && sigs.length > 1 && sel.length < sigs.length;
       const zgOn = ZG_CLEAN_GROUPS.has(x.key) && P.zgClean !== false && x.clean_count != null, rawCnt = x.count != null ? x.count : (x.rows || []).length;
       const tip = `${zgOn ? `精纯 ${x.clean_count} / 原始 ${rawCnt} · ` : ''}${sigs.length > 1 ? '点击切换分组；筛「类型」可只显示部分形态' : '点击切换分组'}`;
@@ -151,6 +166,7 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
       `<div class="sel-split${P.boardOn && boardsOn > 0 ? ' on' : ''}${S.panel === 'board' ? ' open' : ''}"><button type="button" class="sel-split-l" data-toggle="board" title="${boardsAll ? '一键开关自选板块筛选（二级/三级/概念取并集）' : '清单为空，点击打开自选板块设置'}">自选板块${bCnt ? ` <b>${esc(bCnt)}</b>` : ''}</button><button type="button" class="sel-split-r" data-panel="board" title="配置自选板块与目录搜索" aria-label="配置自选板块">⚙</button></div>`,
     ];
     const g2 = [
+      S.group === '精选Top30' ? dropPill(isTop30Custom(), 'top30strats', '精选策略', top30Summary(), '自由勾选哪些策略参与精选Top30（取消勾选后自动按打分重排补位）') : '',
       ZG_CLEAN_GROUPS.has(S.group) ? `<button type="button" class="sel-pill-tog${P.zgClean !== false ? ' on' : ''}" data-toggle="zgclean" title="默认开：按 Z 哥精纯公式过滤，剔除死鱼/大银行/蜈蚣图/60日翻倍/下跌废砖；点击切回全量对照"><span class="sel-dot"></span>精纯公式</button>` : '',
       (S.pc && S.pc.state === 'ok') ? togPill(S.pcOnly, 'pconly', '✦ 仅看完美图', '仅显示纯量价完美图命中标的（同战法形态匹配度≥75%）') : '',
       sigs.length > 1 ? dropPill(sigPart, 'sig', '类型', sigPart ? `${sigSel.length}/${sigs.length}` : '全', '筛选本组的子形态/类型') : '',
@@ -162,6 +178,16 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
     const g3 = `<button type="button" class="sel-pill-drop sel-all-btn${S.panel === 'all' ? ' open' : ''}${actCnt ? ' on' : ''}" data-panel="all" title="展开全部筛选面板，统一查看与编辑所有条件">全部筛选${actCnt ? `<b class="sel-cnt">${actCnt}</b>` : ''}<span class="sel-caret">▾</span></button>`;
     const html = `<div class="sel-fgrp">${g1.join('')}</div><span class="sel-fsep" aria-hidden="true"></span><div class="sel-fgrp">${g2.join('')}</div><div class="sel-fgrp-end">${g3}</div>`;
     if (S.html.fbar !== html) { S.html.fbar = html; S.el.fbar.innerHTML = html; }
+    if (S.el.btnTop30Strats) {
+      const showT30 = !isEtf() && S.group === '精选Top30';
+      S.el.btnTop30Strats.hidden = !showT30;
+      if (showT30) {
+        const custom = isTop30Custom(), open = S.panel === 'top30strats', tHtml = `精选策略 · <b>${esc(top30Summary())}</b><span class="sel-caret">▾</span>`;
+        S.el.btnTop30Strats.classList.toggle('on', custom); S.el.btnTop30Strats.classList.toggle('open', open);
+        S.el.btnTop30Strats.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (S.html.btnTop30Strats !== tHtml) { S.html.btnTop30Strats = tHtml; S.el.btnTop30Strats.innerHTML = tHtml; }
+      }
+    }
     S.el.fbar.classList.toggle('is-collapsed', !S.fbarOpen); syncSearchClear();
   };
 
@@ -195,9 +221,10 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
     const w = d.leader_pullback_watch || {}, wCnt = w.count != null ? w.count : (w.rows || []).length;
     let cfg = null;
     if (S.group === '精选Top30') {
-      const tm = (groupOf('精选Top30') || {}).top30_meta || {}, n1 = tm.tier1 || 0, n2 = tm.tier2 || 0;
+      const tm = resolveTop30Meta(), n1 = tm.tier1 || 0, n2 = tm.tier2 || 0;
+      const stratNote = tm.custom ? ` · 已选策略：<b>${esc(tm.selected.length ? tm.selected.join(' / ') : '未选')}</b>` : '';
       cfg = ['watch', '纪律 ⓘ', `每日精选观察池（精纯 ${n1}${n2 > 0 ? ` + 补位 ${n2}` : ''}）与次日开盘纪律 · 点击展开`,
-        `<span><b>每日精选观察池（≤30只）</b> · 精纯 <b>${n1}</b> 只${n2 > 0 ? ` + 防空池补位 <b>${n2}</b> 只` : ''} · 已剔除慢银行/死鱼/蜈蚣图/60日翻倍/下跌废砖 · 按现网打分降序<br>次日开盘纪律：右侧(B2/B3/砖/单针)涨跌超 ±4% 一律放弃，0%~+4% 温和红开直接买勿死等回踩；B1 可开盘买或 70% 开盘 + 30% 低挂 1.5%。</span>`];
+        `<span><b>每日精选观察池（≤${tm.cap || 30}只）</b>${stratNote} · 精纯 <b>${n1}</b> 只${n2 > 0 ? ` + 防空池补位 <b>${n2}</b> 只` : ''} · 已剔除慢银行/死鱼/蜈蚣图/60日翻倍/下跌废砖 · 按现网打分降序<br>次日开盘纪律：右侧(B2/B3/砖/单针)涨跌超 ±4% 一律放弃，0%~+4% 温和红开直接买勿死等回踩；B1 可开盘买或 70% 开盘 + 30% 低挂 1.5%。</span>`];
     } else if (S.group === '龙头回调' && bear) {
       cfg = [S.showLpWatch ? 'watch' : 'bear', S.showLpWatch ? `观察池 ${wCnt} ⓘ` : '空头防御 ⓘ', `全A 活跃市值空头防御中 · 观察池命中 ${wCnt} 只 · 点击展开切换`,
         (S.showLpWatch ? `<span><b>盘后复盘观察池已展开</b> · 以下 ${wCnt} 只仅作技术形态复盘（跳过全A多头门控），非实盘信号（基准日 ${asof}）</span>`
@@ -226,7 +253,7 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
   };
   const paintStat = () => {
     const g = groupOf(S.group) || { rows: [], count: 0 }, watchOn = S.group === '龙头回调' && S.showLpWatch;
-    const raw = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []).length : (g.rows || []).length, shown = S.view.length, items = activeFilterItems(), sc = S.score || {}, lb = liveBadgeHtml(S);
+    const raw = watchOn ? (((S.data || {}).leader_pullback_watch || {}).rows || []).length : (S.group === '精选Top30' ? resolveTop30Meta().rows.length : (g.rows || []).length), shown = S.view.length, items = activeFilterItems(), sc = S.score || {}, lb = liveBadgeHtml(S);
     const statTip = `分组 ${g.name || g.key || '—'}${watchOn ? '（观察池）' : ''} · 原始 ${raw} → 显示 ${shown}${shown !== raw ? `（滤除 ${raw - shown}）` : ''}${sc.state === 'ok' ? ` · 打分 ${sc.asof || '—'} 收盘口径${sc.stale ? '（偏旧）' : ''}` : ''}`;
     const tags = items.length ? `<span class="sel-atags">${items.map((it) => `<span class="sel-atag">${esc(it.label)}<button type="button" class="sel-atag-x" data-clear-filter="${esc(it.key)}" title="清除此筛选条件" aria-label="清除 ${esc(it.label)}">×</button></span>`).join('')}</span>` : '';
     const meta = [...(sc.state === 'none' ? [`<b class="sel-off" title="${esc(sc.reason || '')}">无打分</b>`] : []), ...(lb ? [lb] : [])];
@@ -236,8 +263,14 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, activeFilterItems, 
   const emptyHtml = () => {
     const g = groupOf(S.group) || { rows: [] }, reg = (S.data || {}).amv_regime || {};
     if (S.group === '龙头回调' && reg.state === '空' && !S.showLpWatch) return `<div class="sel-empty-box"><span>大盘活跃市值空头防御中（${esc(reg.asof || (S.data || {}).date || '—')}），龙头回调实盘列表默认锁定 0 只；当前跳过大盘观察池有 ${((S.data || {}).leader_pullback_watch || {}).count || 0} 只，可在上方展开复盘。</span></div>`;
-    const raw = (S.group === '龙头回调' && S.showLpWatch) ? (((S.data || {}).leader_pullback_watch || {}).rows || []).length : (g.rows || []).length;
-    if (!raw) return '<div class="sel-empty-box"><span>该战法今日无命中（占位分组，数据源见 docs/selection_contract.md §2）。</span></div>';
+    const raw = (S.group === '龙头回调' && S.showLpWatch) ? (((S.data || {}).leader_pullback_watch || {}).rows || []).length : (S.group === '精选Top30' ? resolveTop30Meta().rows.length : (g.rows || []).length);
+    if (!raw) {
+      if (S.group === '精选Top30' && isTop30Custom()) {
+        const msg = top30SelectedStrats().length ? '当前所选策略今日无符合精选条件的标的（需流通市值≥40亿且通过体检门）。' : '未勾选任何参与策略（请在上方「精选策略」勾选战法，或恢复默认5战法）。';
+        return `<div class="sel-empty-box"><span>${esc(msg)}</span><button type="button" class="sel-mini" data-act="top30-reset">恢复默认5战法</button></div>`;
+      }
+      return '<div class="sel-empty-box"><span>该战法今日无命中（占位分组，数据源见 docs/selection_contract.md §2）。</span></div>';
+    }
     const items = activeFilterItems();
     const why = `当前筛选条件下无标的（本组共 ${raw} 只）。${items.length ? `生效条件：${items.map((x) => x.label).join(' ｜ ')}。` : '没有检测到生效的筛选条件 —— 可能是这批票缺关键字段（市值/归属/信号），请上报。'}`;
     return `<div class="sel-empty-box"><span>${esc(why)}</span>${items.length ? '<button type="button" class="sel-mini" data-act="reset-all">重置筛选</button>' : ''}</div>`;
