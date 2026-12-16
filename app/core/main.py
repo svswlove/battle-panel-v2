@@ -23,7 +23,7 @@ ASSET_PREFIXES: tuple[str, ...] = ("frontend/", "assets/")
 _SIM_BLOCKED_CONTROL_PATHS: frozenset[str] = frozenset({
     "/api/notify/enqueue", "/api/notify/test", "/api/news/ingest",
     "/api/shell/run-script", "/api/shell/restart",
-    "/api/ai/test", "/api/ai/models", "/api/ai/review/generate",
+    "/api/ai/test", "/api/ai/models", "/api/ai/review/generate", "/api/themes/import",
 })
 QMT312_DIR = paths.WS / "envs" / "qmt312"
 
@@ -110,12 +110,8 @@ def _load_all(plugins_dir: Path) -> list[PluginRecord]:
     return sorted(records, key=lambda r: r.id)
 
 
-def _sim_ro_resp(detail: str) -> JSONResponse:
-    return JSONResponse({"ok": False, "error": "sim_read_only", "detail": detail}, status_code=409)
-
-
-def _err_resp(detail: str, status_code: int = 400, **extra: Any) -> JSONResponse:
-    return JSONResponse({"ok": False, "detail": detail, **extra}, status_code=status_code)
+def _sim_ro_resp(detail: str) -> JSONResponse: return JSONResponse({"ok": False, "error": "sim_read_only", "detail": detail}, status_code=409)
+def _err_resp(detail: str, status_code: int = 400, **extra: Any) -> JSONResponse: return JSONResponse({"ok": False, "detail": detail, **extra}, status_code=status_code)
 
 
 async def _json_dict(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -192,7 +188,7 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
                 if urlparse(origin).hostname not in allowed:
                     return JSONResponse({"error": "csrf_origin_rejected", "origin": origin[:120]}, status_code=403)
             elif (referer := request.headers.get("referer")) is not None:
-                if (host := urlparse(referer).hostname) is not None and host not in allowed:
+                if urlparse(referer).hostname not in allowed:
                     return JSONResponse({"error": "csrf_referer_rejected", "referer": referer[:120]}, status_code=403)
         return await call_next(request)
 
@@ -250,11 +246,13 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
 
     @app.post("/api/themes/import")
     async def import_theme_pack(request: Request, allow_js: bool = False) -> JSONResponse:
+        if sim_clock.is_replay(): return _sim_ro_resp("回放态禁止导入主题包")
         status, body = theme_store.import_theme_zip(await request.body(), wdir, allow_js=allow_js)
         return JSONResponse(body, status_code=status)
 
     @app.delete("/api/themes/{pack_id}")
     def delete_theme_pack(pack_id: str) -> JSONResponse:
+        if sim_clock.is_replay(): return _sim_ro_resp("回放态禁止删除主题包")
         status, body = theme_store.remove_user_theme(pack_id)
         return JSONResponse(body, status_code=status)
 
@@ -450,11 +448,12 @@ def create_app(plugins_dir: Path | str | None = None, web_dir: Path | str | None
         record = by_id.get(plugin_id)
         if record is None or record.manifest is None or not record.enabled:
             raise StarletteHTTPException(status_code=404, detail=f"plugin not found: {plugin_id}")
-        if not (asset_path == record.manifest.frontend.module or asset_path.startswith(ASSET_PREFIXES)):
+        mod_rel = record.manifest.frontend.module
+        if "\x00" in asset_path or "\\" in asset_path or ".." in asset_path.split("/") or not (asset_path == mod_rel or asset_path.startswith(ASSET_PREFIXES)):
             raise StarletteHTTPException(status_code=404, detail="asset not exposed")
         base = record.manifest.directory.resolve()
-        target = (base / asset_path).resolve()
-        if (base not in target.parents and target != base) or not target.is_file():
+        target, mod_t = (base / asset_path).resolve(), ((base / mod_rel).resolve() if mod_rel else None)
+        if not (((mod_t is not None and target == mod_t and base in target.parents) or any((base / p.rstrip("/")).resolve() in target.parents for p in ASSET_PREFIXES)) and target.is_file()):
             raise StarletteHTTPException(status_code=404, detail="asset not found")
         media_type, _ = mimetypes.guess_type(target.name)
         return FileResponse(target, media_type=media_type or "application/octet-stream", headers={"Cache-Control": "no-cache, must-revalidate"})

@@ -2,6 +2,7 @@
 """review/render.py · 复盘 MD → 面板正文 HTML（v6 默认路径，零写盘）。"""
 from __future__ import annotations
 
+import html as _html
 import os
 import re
 from typing import Optional
@@ -12,10 +13,17 @@ _MD2HTML = _MDCHART = None
 _SANITIZE_SUBS = (
     (re.compile(r'<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>', re.I), ''),
     (re.compile(r'<\s*iframe\b[^>]*>[\s\S]*?<\s*/\s*iframe\s*>', re.I), ''),
-    (re.compile(r'<\s*(?:script|iframe)\b[^>]*>', re.I), ''),
-    (re.compile(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I), ''),
-    (re.compile(r'(href|src)\s*=\s*(["\']?)\s*(?:javascript|vbscript):[^"\'\s>]*', re.I), r'\1=\2#'),
+    (re.compile(r'<\s*/?\s*(?:script|iframe|object|embed)\b[^>]*>', re.I), ''),
+    (re.compile(r'[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s/>]+)', re.I), ''),
 )
+_URI_ATTR_RE = re.compile(r'(href|src|xlink:href)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))', re.I)
+_CTRL_WS_RE = re.compile(r'[\x00-\x20]+')
+
+
+def _neutralize_uri(m: re.Match[str]) -> str:
+    val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(4))
+    norm = _CTRL_WS_RE.sub('', _html.unescape(_html.unescape(val or ''))).lower()
+    return f'{m.group(1)}="#"' if norm.startswith(('javascript:', 'vbscript:', 'data:')) else m.group(0)
 
 
 def _mdchart():
@@ -54,8 +62,13 @@ def _safe_svg_path(md_dir: str, src: str) -> Optional[str]:
 
 
 def _sanitize_html(html: str) -> str:
-    for pat, repl in _SANITIZE_SUBS:
-        html = pat.sub(repl, html)
+    for _ in range(10):
+        prev = html
+        for pat, repl in _SANITIZE_SUBS:
+            html = pat.sub(repl, html)
+        html = _URI_ATTR_RE.sub(_neutralize_uri, html)
+        if html == prev:
+            break
     return html
 
 

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Unified Formal Invariants, Proofs & Counterexample Hunter Test Suite (6 Domains).
+"""Unified Formal Invariants, Proofs & Counterexample Hunter Test Suite (10 Domains).
 
 Companion formal catalog: docs/INVARIANTS.md.
 Confirmed-open production bugs discovered by the counterexample hunter are marked
-with `@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE #<id>: ...")`.
+with `@pytest.mark.xfail(strict=True, reason="CE #<id>: ...")`.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.tests import inv_accounting, inv_bus_security, inv_microstructure, inv_numerical, inv_pit_blind
+from app.tests import inv_accounting, inv_bus_security, inv_microstructure, inv_numerical, inv_pit_blind, inv_round2
 from themes.tools import validate_theme as vt
 
 PANEL_V2_ROOT = Path(__file__).resolve().parents[2]
@@ -168,3 +168,75 @@ def test_domain6_contrast_ratio_algebra_and_pick_on_color() -> None:
         on_c = vt._pick_on_color(c1)
         assert on_c in ("#0b111c", "#ffffff")
         assert vt.contrast_ratio(c1, on_c) >= 4.0
+
+
+# ============================================================ Domain 7: Sim Replay / Dojo PIT & Corporate Actions
+
+
+def test_domain7_timestamp_and_daily_watermark_boundaries() -> None:
+    inv_round2.check_domain7_timestamp_watermark_boundaries()
+
+
+def test_domain7_corp_action_conservation_and_idempotence_fuzz() -> None:
+    inv_round2.check_domain7_corp_action_conservation_fuzz()
+
+
+def test_domain7_dojo_blind_kline_intraday_view_zero_leak() -> None:
+    inv_round2.check_domain7_dojo_blind_kline_intraday_view_zero_leak()
+
+
+def test_domain7_ce6_dojo_blind_pending_order_id_date_leak() -> None:
+    inv_round2.check_domain7_ce6_dojo_blind_pending_order_id_date_leak()
+
+
+# ============================================================ Domain 8: Pluggable Quotes/Feed Security & Symbol Algebra
+
+
+def test_domain8_hist_allowed_methods_whitelist_fuzz() -> None:
+    inv_round2.check_domain8_hist_allowed_methods_whitelist_fuzz()
+
+
+def test_domain8_global_symbol_algebra_valid_cases() -> None:
+    inv_round2.check_domain8_global_symbol_algebra_valid_cases()
+
+
+def test_domain8_ce7_quotes_normalize_unvalidated_prefix() -> None:
+    inv_round2.check_domain8_ce7_quotes_normalize_unvalidated_prefix()
+
+
+def test_domain8_replay_fail_closed_all_facades() -> None:
+    inv_round2.check_domain8_replay_fail_closed_all_facades()
+
+
+# ============================================================ Domain 9: Core HTTP Security & Control-Plane Isolation
+
+
+def test_domain9_csrf_origin_and_sim_blocked_paths() -> None:
+    inv_round2.check_domain9_csrf_origin_and_sim_blocked_paths()
+
+
+def test_domain9_ce8_csrf_schemeless_null_referer_bypass() -> None:
+    inv_round2.check_domain9_ce8_csrf_schemeless_null_referer_bypass()
+
+
+def test_domain9_ce9_plugin_asset_intra_plugin_traversal() -> None:
+    inv_round2.check_domain9_ce9_plugin_asset_intra_plugin_traversal()
+
+
+def test_domain9_ce10_themes_write_missing_replay_guard() -> None:
+    inv_round2.check_domain9_ce10_themes_write_missing_replay_guard()
+
+
+# ============================================================ Domain 10: Domain Plugin Numerical & XSS Robustness
+
+
+def test_domain10_valid_numerical_and_news_cleaning() -> None:
+    inv_round2.check_domain10_valid_numerical_and_news_cleaning()
+
+
+def test_domain10_ce11_numerical_nan_inf_zero_crashes() -> None:
+    inv_round2.check_domain10_ce11_numerical_nan_inf_zero_crashes()
+
+
+def test_domain10_ce12_xss_sanitizer_bypasses() -> None:
+    inv_round2.check_domain10_ce12_xss_sanitizer_bypasses()

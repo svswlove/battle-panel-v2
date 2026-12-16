@@ -28,7 +28,7 @@
       "source": "engine/common/indicators.py",
       "source_sha256": "dc42e495a471bbc31763f97e9200a0020abddf64731b56529c565769795aa50e",
       "bytes": 3560,
-      "local_sha256": "dc42e495a471bbc31763f97e9200a0020abddf64731b56529c565769795aa50e"
+      "local_sha256": "39077d35084e2934ab1ff6d9392a486fca1d0ac53f5bedb481c94b27547f5fa6"
     },
     "panic_breadth": {
       "source": "engine/collectors/panic_breadth.py",

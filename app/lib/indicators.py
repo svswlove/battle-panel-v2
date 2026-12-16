@@ -21,6 +21,7 @@
 
 纯函数、零 IO、零第三方依赖（标准库实现，供端点服务端算好下发，前端零计算守铁律）。
 """
+import math
 from typing import List, Optional, Sequence, Tuple
 
 # 黄线四线周期（唯一源，勿在他处复写）
@@ -46,12 +47,24 @@ def ma_series(series: Sequence[float], n: int) -> List[Optional[float]]:
     if n <= 0:
         raise ValueError(f"MA 周期须为正整数，收到 n={n!r}")
     out: List[Optional[float]] = []
+    vals = [float(v) for v in series]
     s = 0.0
-    for i, v in enumerate(series):
-        s += float(v)
+    non_finite = 0
+    for i, fv in enumerate(vals):
+        if math.isfinite(fv):
+            s += fv
+        else:
+            non_finite += 1
         if i >= n:
-            s -= float(series[i - n])
-        out.append(s / n if i >= n - 1 else None)
+            old = vals[i - n]
+            if math.isfinite(old):
+                s -= old
+            else:
+                non_finite -= 1
+        if i < n - 1 or non_finite > 0 or not math.isfinite(s):
+            out.append(None)
+        else:
+            out.append(s / n)
     return out
 
 

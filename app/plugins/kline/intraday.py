@@ -83,13 +83,13 @@ def _intraday_points(bars: List[Dict[str, Any]], slots: List[str], prev_close: O
     cum_amt = cum_vol = cum_pv = 0.0
     points, last_avg = [], None
     for hhmm in slots:
-        if (b := by_hhmm.get(hhmm)) is None:
+        if (b := by_hhmm.get(hhmm)) is None or (c0 := _C._f(b.get("c"))) is None:
             continue
-        amount, volume, c0 = float(b.get("amount") or 0.0), float(b.get("v") or 0.0), _C._f(b.get("c"))
-        cum_amt, cum_vol, cum_pv = cum_amt + amount, cum_vol + volume, cum_pv + ((c0 * volume) if c0 is not None else 0.0)
+        amount, volume = _C._f(b.get("amount")) or 0.0, _C._f(b.get("v")) or 0.0
+        cum_amt, cum_vol, cum_pv = cum_amt + amount, cum_vol + volume, cum_pv + c0 * volume
         if cum_vol > 0:
             last_avg = _avg_price(cum_amt, cum_vol, cum_pv, c0)
-        points.append({"t": hhmm, "open": _C._r(b.get("o"), 3), "high": _C._r(b.get("h"), 3), "low": _C._r(b.get("l"), 3), "close": round(float(b["c"]), 3), "avg": _C._r(last_avg, 3), "volume": round(volume, 2), "amount": round(amount, 2), "cum_volume": round(cum_vol, 2)})
+        points.append({"t": hhmm, "open": _C._r(b.get("o"), 3), "high": _C._r(b.get("h"), 3), "low": _C._r(b.get("l"), 3), "close": round(c0, 3), "avg": _C._r(last_avg, 3), "volume": round(volume, 2), "amount": round(amount, 2), "cum_volume": round(cum_vol, 2)})
     if points and points[0]["t"] == "09:31" and (o := _C._f((by_hhmm.get("09:31") or {}).get("o"))) is not None and o > 0:
         r0 = round(o, 3)
         points.insert(0, {"t": _C.SESSION_START, "open": r0, "high": r0, "low": r0, "close": r0, "avg": r0, "volume": 0.0, "amount": 0.0, "cum_volume": 0.0})

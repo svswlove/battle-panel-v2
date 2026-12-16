@@ -964,7 +964,7 @@ def place_dojo_order(uid: str, store: SimStore, md: SimMarketData, payload: dict
     prev_close, side, otype = pack.get("prev_close"), str(payload.get("side") or "BUY").upper(), str(payload.get("order_type") or "market").lower()
     raw_price, raw_sl = _unscale_px(payload.get("price"), ts_code, scale, blind_active), _unscale_px(payload.get("stop_loss_1r"), ts_code, scale, blind_active)
     qty = resolve_order_qty_core(state, ts_code, side, payload.get("qty"), payload.get("position_pct"), raw_price or raw_last, lambda: compute_available_qty((state.get("positions") or {}).get(ts_code), cur_date, ts_code, state=state))
-    oid, ts_str = f"dord_{cur_date}_{uuid.uuid4().hex[:8]}", f"{date8_to_iso(cur_date)} {cur_time}"
+    oid, ts_str = (f"dord_{uuid.uuid4().hex[:12]}" if dojo.get("blind") else f"dord_{cur_date}_{uuid.uuid4().hex[:8]}"), f"{date8_to_iso(cur_date)} {cur_time}"
     order_req: dict[str, Any] = {"order_id": oid, "ts": ts_str, "ts_code": ts_code, "name": str(dojo.get("real_name") or ""), "side": side, "qty": qty, "order_type": otype, "price": raw_price, "trade_date": cur_date, "stop_loss_1r": raw_sl, "logic_tag": str(payload.get("logic_tag") or ""), "mood_tag": str(payload.get("mood_tag") or ""), "in_plan": bool(payload.get("in_plan", False))}
     env_snap = md.build_env_snapshot(cur_date, cur_time, is_live=False, focus_ts_code=ts_code)
     disc = audit_discipline(order_req, state, env_snap, quote_or_bar={**exec_bar, "prev_close": prev_close})

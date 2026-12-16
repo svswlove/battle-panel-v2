@@ -11,7 +11,7 @@ from app.shared.codes import suffix_of
 def normalize(code: str) -> str | None:
     if not (raw := str(code or "").strip()):
         return None
-    if (low := raw.lower())[:2] in ("sh", "sz", "bj") and len(low) >= 8:
+    if (low := raw.lower())[:2] in ("sh", "sz", "bj") and len(low) == 8 and low[2:].isascii() and low[2:].isdigit():
         return low
     body, _, suffix = raw.partition(".")
     body, sfx = body.strip(), suffix.upper()

@@ -28,6 +28,16 @@ def linkify_stock_names(html: str, name_to_code: NameResolver | None = None) -> 
         return html
     return "".join(_linkify_seg(seg, name_to_code) if seg and not seg.startswith("<") and seg.strip() else seg for seg in re.split(r"(<[^>]*>)", html))
 
+_URI_ATTR_RE = re.compile(r'(href|src|xlink:href)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))', re.I)
+_CTRL_WS_RE = re.compile(r"[\x00-\x20]+")
+
+
+def _clean_uri_attr(m: re.Match[str]) -> str:
+    val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(4))
+    norm = _CTRL_WS_RE.sub("", _html.unescape(_html.unescape(val or ""))).lower()
+    return f'{m.group(1)}="#"' if norm.startswith(("javascript:", "vbscript:", "data:")) else m.group(0)
+
+
 def md_to_html(md_text: str, name_to_code: NameResolver | None = None) -> str:
     """概念概况 MD → 正文 HTML（包裹 .md-table-wrap、XSS 过滤与个股名 linkify）。"""
     import markdown  # noqa: PLC0415
@@ -35,8 +45,13 @@ def md_to_html(md_text: str, name_to_code: NameResolver | None = None) -> str:
     html = markdown.markdown(md_text or "", extensions=["tables", "fenced_code", "sane_lists"], output_format="html5")
     html = re.sub(r"(<table>)", r'<div class="md-table-wrap">\1', html)
     html = re.sub(r"(</table>)", r"\1</div>", html)
-    html = re.sub(r"<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>", "", html, flags=re.I)
-    html = re.sub(r"<\s*(?:script|iframe)\b[^>]*>", "", html, flags=re.I)
-    html = re.sub(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', "", html, flags=re.I)
-    html = re.sub(r'(href|src)\s*=\s*(["\']?)\s*(?:javascript|vbscript):[^"\'\s>]*', r"\1=\2#", html, flags=re.I)
+    for _ in range(10):
+        prev = html
+        html = re.sub(r"<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>", "", html, flags=re.I)
+        html = re.sub(r"<\s*iframe\b[^>]*>[\s\S]*?<\s*/\s*iframe\s*>", "", html, flags=re.I)
+        html = re.sub(r"<\s*/?\s*(?:script|iframe|object|embed)\b[^>]*>", "", html, flags=re.I)
+        html = re.sub(r'[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s/>]+)', "", html, flags=re.I)
+        html = _URI_ATTR_RE.sub(_clean_uri_attr, html)
+        if html == prev:
+            break
     return linkify_stock_names(html, name_to_code)

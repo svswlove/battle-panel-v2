@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ZONES = ((25.0, "钻石底区", "买入·重仓播种"), (45.0, "婴儿底区", "买入·分批接筹"), (65.0, "合理区", "观望·持有不追"))
@@ -20,7 +21,11 @@ def one_liner(temp: Optional[float]) -> Optional[str]: return None if temp is No
 def temp_of(pe_pct: Optional[float], emo: Optional[float], cap: Optional[float]) -> Optional[float]:
     if pe_pct is None or emo is None or cap is None:
         return None
+    if not (math.isfinite(pe_pct) and math.isfinite(emo) and math.isfinite(cap)):
+        return None
     raw = 0.5 * pe_pct + 0.3 * emo + 0.2 * cap
+    if not math.isfinite(raw):
+        return None
     return int(raw * 10 + 0.5) / 10.0 if raw >= 0 else -int(-raw * 10 + 0.5) / 10.0
 
 def entry_signals_from_pct(pct: Optional[float]) -> Tuple[str, str, str, str]:
@@ -164,7 +169,7 @@ def build_branch1(dates: Sequence[str], closes: Sequence[float], amounts: Sequen
     pe_now = pe_aligned[-1]
     return {
         "as_of": dates[-1], "index_close": round(closes[-1], 2),
-        "index_chg_20d": round((closes[-1] / closes[-21] - 1.0) * 100.0, 2) if n > 21 else None,
+        "index_chg_20d": round((closes[-1] / closes[-21] - 1.0) * 100.0, 2) if (n > 21 and math.isfinite(closes[-1]) and math.isfinite(closes[-21]) and closes[-21] > 0) else None,
         "temp": _at(0), "temp_prev": _at(1), "temp_20d_ago": _at(20), "factors": factors,
         "series": {"dates": [dates[i] for i in idx], "temp": [None if totals[i - start] is None else round(totals[i - start], 1) for i in idx], "close": [round(closes[i], 2) for i in idx]},
         "valuation": {"pe": None if pe_now is None else round(pe_now, 2), "pct": None if last_scores.get("val") is None else round(last_scores["val"], 2),
