@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-import numpy as np
+import pytest
 
 from app.lib import panel_scores as ps
 from app.plugins.daxiao import calc as dx
@@ -28,7 +28,6 @@ from app.tests._prop import (
     tuples,
 )
 from tools.amv import store as amv_store
-from tools.score import stock_dna_core as dna
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -101,6 +100,9 @@ def prop_panel_scores_average_rank_ties_and_weight_norm() -> None:
 def prop_stock_dna_cs_pct_rank_bounds() -> None:
     """9c8ef06: stock_dna_core._cs_pct_rank_1d handles NaNs, ties, and constant arrays;
     all finite outputs stay strictly within [0, 1]."""
+    np = pytest.importorskip("numpy")
+    from tools.score import stock_dna_core as dna
+
     gen = lists(floats(-1e4, 1e4, allow_nan=True), min_len=1, max_len=32)
 
     def _inv(vals: list[float]) -> None:
