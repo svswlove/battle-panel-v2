@@ -217,21 +217,22 @@ def test_sim_enabled_full_20_plugins_and_routes(
     app = core_main.create_app()
     client = TestClient(app)
 
-    # 1. /api/health & /_plugins/health 全绿，21 插件全部 ok=True
+    # 1. /api/health & /_plugins/health 全绿，全量现役插件全部 ok=True
+    expected_total = len(core_main.discover_plugin_dirs(paths.PLUGINS_DIR))
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
     health_body = r_health.json()
     assert health_body["ok"] is True
-    assert health_body["version"] == CORE_VERSION == "0.4.0"
-    assert len(health_body["plugins"]) == 21
+    assert health_body["version"] == CORE_VERSION
+    assert len(health_body["plugins"]) == expected_total and expected_total >= 21
     assert "sim" in health_body["plugins"]
 
     r_phealth = client.get("/_plugins/health")
     assert r_phealth.status_code == 200
     phealth = r_phealth.json()
     assert phealth["ok"] is True
-    assert phealth["core_version"] == "0.4.0"
-    assert len(phealth["plugins"]) == 21
+    assert phealth["core_version"] == CORE_VERSION
+    assert len(phealth["plugins"]) == expected_total
     bad = [(p["id"], p["error"]) for p in phealth["plugins"] if not p["ok"]]
     assert not bad, f"存在加载失败插件: {bad}"
 
@@ -288,20 +289,21 @@ def test_sim_unplugged_or_disabled_zero_impact(
     assert contract.get_hook("sim.panel_json") is None
     assert contract.get_hook("sim.quotes") is None
 
-    # 2. /api/health 与 /_plugins/health 全绿，其余 20 插件全部 ok=True
+    # 2. /api/health 与 /_plugins/health 全绿，其余全部插件 ok=True
+    expected_without_sim = len(core_main.discover_plugin_dirs(paths.PLUGINS_DIR)) - 1
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
     hbody = r_health.json()
     assert hbody["ok"] is True
     assert "sim" not in hbody["plugins"]
-    assert len(hbody["plugins"]) == 20
+    assert len(hbody["plugins"]) == expected_without_sim
 
     r_phealth = client.get("/_plugins/health")
     assert r_phealth.status_code == 200
     ph = r_phealth.json()
     assert ph["ok"] is True
     enabled_recs = [p for p in ph["plugins"] if p["enabled"]]
-    assert len(enabled_recs) == 20
+    assert len(enabled_recs) == expected_without_sim
     assert all(p["ok"] is True for p in ph["plugins"])
     if mode == "disabled":
         sim_rec = next(p for p in ph["plugins"] if p["id"] == "sim")

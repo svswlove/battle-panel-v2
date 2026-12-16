@@ -745,8 +745,8 @@ def test_overnight_minute_bars_monotonic_alignment() -> None:
 
 
 def test_fallback_specs_parity_with_core_quotes_ex() -> None:
-    """兜底映射表与 core/quotes_ex.py::GLOBAL_INDEX_SPECS 逐项对齐（含新增 HZ5017 / B_DAX）。"""
-    from app.core import quotes_ex
+    """兜底映射表与 core/quotes.py::GLOBAL_INDEX_SPECS 逐项对齐（含新增 HZ5017 / B_DAX）。"""
+    from app.core import quotes as quotes_ex
 
     assert {"HZ5017", "B_DAX"} <= set(global_bars._FALLBACK_SPECS)
     assert set(global_bars._FALLBACK_SPECS) == set(quotes_ex.GLOBAL_INDEX_SPECS)

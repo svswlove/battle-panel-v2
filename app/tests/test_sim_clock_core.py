@@ -41,6 +41,7 @@ from app.core.contract import (  # noqa: E402
     is_replay,
     register_hook,
     validate_manifest,
+    version_cmp,
 )
 from app.core.main import create_app  # noqa: E402
 
@@ -131,7 +132,7 @@ def _make_ctx(
 
 
 def test_paths_parquet_and_panel_history_constants() -> None:
-    assert CORE_VERSION == "0.4.0"
+    assert version_cmp(CORE_VERSION, "0.4.0") >= 0
     assert set(paths.READABLE_PARQUET_DIR) == {"tdx_5m", "tdx_1m"}
     assert paths.parquet_dir("tdx_5m") == paths.DATA_DIR / "cache" / "tdx_5m"
     assert paths.parquet_dir("tdx_1m") == paths.DATA_DIR / "cache" / "tdx_1m"
@@ -593,8 +594,11 @@ def test_quotes_live_quotes_and_amvlive_never_connect_in_replay(
     def _boom(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("回放态绝不允许触发底层实时连接!")
 
-    monkeypatch.setattr(quotes, "_client", _boom)
-    monkeypatch.setattr(amvlive, "_import_target", _boom)
+    from app.plugins.quotes_tdx import client as quotes_tdx_client  # noqa: PLC0415
+
+    monkeypatch.setattr(quotes_tdx_client, "_client", _boom)
+    monkeypatch.setattr(quotes, "_provider", _boom)
+    monkeypatch.setattr(amvlive, "_provider", _boom)
     live_quotes.live_reset()
 
     sim_ctx = SimContext(mode="replay", session_id="s1", as_of_date="20261203", as_of_time="10:30:00")
@@ -851,7 +855,11 @@ def test_quotes_hist_call_whitelist_and_live_block(monkeypatch: pytest.MonkeyPat
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(quotes, "_HIST_CLIENT", _FakeHistClient())
+    from app.plugins.quotes_tdx import backend as quotes_tdx_backend  # noqa: PLC0415
+    from app.plugins.quotes_tdx import client as quotes_tdx_client  # noqa: PLC0415
+
+    register_hook("quotes.provider", quotes_tdx_backend.get_quotes_provider)
+    monkeypatch.setattr(quotes_tdx_client, "_HIST_CLIENT", _FakeHistClient())
     try:
         r1 = quotes.hist_call("bars.get", ["sh000001"], period="1m", count=10)
         assert r1["called"] == "bars.get"
@@ -876,7 +884,7 @@ def test_quotes_hist_call_whitelist_and_live_block(monkeypatch: pytest.MonkeyPat
             with pytest.raises(PermissionError, match="hist_call"):
                 quotes.hist_call(forbidden, "sh600519")
     finally:
-        monkeypatch.setattr(quotes, "_HIST_CLIENT", None)
+        monkeypatch.setattr(quotes_tdx_client, "_HIST_CLIENT", None)
 
 
 def test_middleware_x_sim_universe_live_passthrough(

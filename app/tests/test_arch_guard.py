@@ -290,12 +290,14 @@ def test_load_plugin_rejects_arch_violations_at_runtime(tmp_path: Path) -> None:
 
 
 def test_all_real_plugins_pass_runtime_load() -> None:
-    """运行期门禁接入后，全量 21 个现役插件全部通过加载（含 sim 与 perfect_chart）。"""
+    """运行期门禁接入后，全量现役插件（含 domain / provider / extension）全部通过加载。"""
     from app.core import main as core_main
 
-    recs = core_main._load_all(ROOT / "app" / "plugins")
+    pdir = ROOT / "app" / "plugins"
+    expected = len(core_main.discover_plugin_dirs(pdir))
+    recs = core_main._load_all(pdir)
     bad = [(r.id, r.error) for r in recs if not r.ok]
-    assert len(recs) == 21 and not bad, (len(recs), bad)
+    assert len(recs) == expected and expected >= 21 and not bad, (len(recs), expected, bad)
 
 
 # ---------------------------------------------------------------- Stage 0: Provider 契约 + AST 缓存

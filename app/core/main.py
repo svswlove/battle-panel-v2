@@ -276,19 +276,19 @@ def create_app(
         _prewarm.start(_app)
         _news_scheduler.start()
         if os.environ.get("PANEL_V2_FEED", "0") == "1":
-            from app.core.feed import get_feed  # noqa: PLC0415
-
-            get_feed().start()
-            logger.info("PANEL_V2_FEED=1，QMT feed 已启动")
+            fn_feed_start = get_hook("feed.start")
+            if callable(fn_feed_start):
+                fn_feed_start()
+                logger.info("PANEL_V2_FEED=1，feed provider 已启动")
         _lq_env = os.environ.get("PANEL_V2_LIVE_QUOTES")
         _start_lq = (_lq_env == "1") or (
             _lq_env != "0" and os.environ.get("PANEL_V2_FEED", "0") == "1"
         )
         if _start_lq:
-            from app.core import live_quotes as _live_quotes  # noqa: PLC0415
-
-            _live_quotes.start_hub()
-            logger.info("LiveQuoteHub 后台行情中枢已启动")
+            fn_lq_start = get_hook("live_quotes.start")
+            if callable(fn_lq_start):
+                fn_lq_start()
+                logger.info("live_quotes provider 后台行情中枢已启动")
         async with contextlib.AsyncExitStack() as _exit_stack:
             if mcp_holder[0] is not None:
                 await _exit_stack.enter_async_context(mcp_holder[0].lifespan(_app))
@@ -303,24 +303,18 @@ def create_app(
                     _prewarm.stop()
                 except Exception:  # noqa: BLE001
                     pass
-                if _start_lq or "app.core.live_quotes" in sys.modules:
-                    try:
-                        mod_lq = sys.modules.get("app.core.live_quotes")
-                        if mod_lq is not None:
-                            mod_lq.stop_hub()
-                    except Exception:  # noqa: BLE001
-                        pass
-                if os.environ.get("PANEL_V2_FEED", "0") == "1" or "app.core.feed" in sys.modules:
-                    try:
-                        mod = sys.modules.get("app.core.feed")
-                        if mod is not None:
-                            mod.get_feed().stop()
-                        elif os.environ.get("PANEL_V2_FEED", "0") == "1":
-                            from app.core.feed import get_feed  # noqa: PLC0415
-
-                            get_feed().stop()
-                    except Exception:  # noqa: BLE001
-                        pass
+                try:
+                    fn_lq_stop = get_hook("live_quotes.stop")
+                    if callable(fn_lq_stop):
+                        fn_lq_stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    fn_feed_stop = get_hook("feed.stop")
+                    if callable(fn_feed_stop):
+                        fn_feed_stop()
+                except Exception:  # noqa: BLE001
+                    pass
 
     app = FastAPI(
         title="作战面板 v2",
@@ -353,7 +347,11 @@ def create_app(
                         )
         return await call_next(request)
 
+    from app.core import contract as _contract  # noqa: PLC0415
+    from app.core import quotes_protocol as _quotes_protocol  # noqa: PLC0415
     from app.core import real_ledger  # noqa: PLC0415
+
+    _quotes_protocol.clear_provider_hooks(_contract._HOOKS)
 
     register_hook("real_ledger.for_code", real_ledger.get_code_snapshot)
 
@@ -461,6 +459,10 @@ def create_app(
     @app.get("/api/live_quotes/status")
     def live_quotes_status() -> dict[str, Any]:
         """统一实时行情中枢状态（只读）：采集轮次、收盘定格、环形缓存深度、最近错误。"""
+        if not sim_clock.is_replay():
+            fn = get_hook("live_quotes.status")
+            if callable(fn):
+                return {"ok": True, **fn()}
         from app.core import live_quotes as _live_quotes  # noqa: PLC0415
 
         return {"ok": True, **_live_quotes.live_status()}

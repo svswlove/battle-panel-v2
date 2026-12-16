@@ -20,9 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import feed as F  # noqa: E402
-from app.core import quotes as Q  # noqa: E402
-from app.core.contract import ContractError, PluginContext, validate_manifest  # noqa: E402
+from app.core import contract, feed as CORE_F, quotes as Q  # noqa: E402
+from app.core.contract import ContractError, PluginContext, load_manifest, validate_manifest  # noqa: E402
+from app.plugins.feed_qmt import backend as feed_backend, helpers as FH, quote_feed as F  # noqa: E402
+from app.plugins.quotes_tdx import backend as tdx_backend, live_hub as TDX_HUB  # noqa: E402
 
 
 # ---------------------------------------------------------------- 假 QMT
@@ -105,11 +106,21 @@ def _tick(last: float = 1688.0, pre: float = 1670.0, ms: int | None = None) -> d
 @pytest.fixture(autouse=True)
 def _reset_feed():
     """每个用例前后都丢掉单例 + 清 quotes 缓存，避免串味。"""
+    saved = dict(contract._HOOKS)
+    saved_ctx = F.get_context()
+    ctx = PluginContext(load_manifest(ROOT / "app" / "plugins" / "feed_qmt"))
+    feed_backend.register(ctx)
+    contract.register_hook("quotes.provider", tdx_backend.get_quotes_provider)
     F.reset_feed()
     Q.reset()
-    yield
-    F.reset_feed()
-    Q.reset()
+    try:
+        yield
+    finally:
+        F.reset_feed()
+        Q.reset()
+        F.set_context(saved_ctx)
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved)
 
 
 def wait_until(fn, timeout: float = 3.0, interval: float = 0.01) -> bool:
@@ -518,7 +529,7 @@ def test_stale_tick_returns_none() -> None:
     feed._on_quote({"600519.SH": _tick()})
     assert feed.quote("600519.SH") is not None
     with feed._lock:
-        feed._quotes["600519.SH"]["ts"] = time.time() - (F.TICK_MAX_AGE_S + 1)
+        feed._quotes["600519.SH"]["ts"] = time.time() - (FH.TICK_MAX_AGE_S + 1)
     assert feed.quote("600519.SH") is None
 
 
@@ -600,7 +611,7 @@ def test_ctx_feed_permission(tmp_path: Path) -> None:
 
     root = tmp_path / "demo"
     allowed = PluginContext(validate_manifest(_manifest_data(True), root))
-    assert allowed.feed is F.get_feed()
+    assert allowed.feed is CORE_F.get_feed()
 
 
 def test_in_session_calendar() -> None:
@@ -614,9 +625,9 @@ def test_in_session_calendar() -> None:
     assert F._in_session(datetime(2026, 10, 31, 10, 0)) is False   # 周六
     # fresh 口径（120s）：刚过去的时间为 True，1 小时前为 False
     now = datetime.now()
-    assert F._fresh_from_time(now.strftime("%H:%M:%S")) is True
+    assert FH._fresh_from_time(now.strftime("%H:%M:%S")) is True
     old = (now - timedelta(hours=1)).strftime("%H:%M:%S")
-    assert F._fresh_from_time(old) is False
+    assert FH._fresh_from_time(old) is False
 
 
 def test_no_files_written(monkeypatch) -> None:
@@ -636,7 +647,7 @@ def test_no_files_written(monkeypatch) -> None:
 
 def test_empty_subscribed_does_not_reconnect_storm(monkeypatch) -> None:
     """无订阅标的时，即使处于交易时段且长时间无 tick，也绝不触发 _hard_reconnect() 风暴。"""
-    monkeypatch.setattr(F, "_in_session", lambda now=None: True)
+    monkeypatch.setattr(F, "_in_session", lambda now=None, trade_clock=None: True)
     xt = FakeXt()
     feed = make_threadless_feed(xt, stale_s=1.0, reconnect_throttle_s=0.0)
     feed._last_tick_mono = None
@@ -670,7 +681,7 @@ def test_order_quote_calls_self_quote_once(monkeypatch) -> None:
 
 def test_poll_loop_sleeps_5s_when_idle(monkeypatch) -> None:
     """非交易时段或空订阅时 _poll_loop 不调 _poll_once 且走 5.0s 休眠。"""
-    monkeypatch.setattr(F, "_in_session", lambda now=None: False)
+    monkeypatch.setattr(F, "_in_session", lambda now=None, trade_clock=None: False)
     xt = FakeXt()
     feed = make_threadless_feed(xt)
     feed._subscribed = {"600519.SH"}
@@ -695,8 +706,8 @@ def test_poll_loop_sleeps_5s_when_idle(monkeypatch) -> None:
 
 def test_session_gate_idle_off_hours(monkeypatch) -> None:
     """生产模式（session_gate=True）在盘外进入 IDLE，不连接、不读 interest、轮询休眠 60s。"""
-    monkeypatch.setattr(F, "_in_active_window", lambda now=None: False)
-    monkeypatch.setattr(F, "_in_session", lambda now=None: False)
+    monkeypatch.setattr(F, "_in_active_window", lambda now=None, trade_clock=None: False)
+    monkeypatch.setattr(F, "_in_session", lambda now=None, trade_clock=None: False)
     xt = FakeXt()
     feed = F.QuoteFeed(xtdata_module=xt, retry=1, retry_interval_s=0.01, session_gate=True)
     interest_calls = {"n": 0}
@@ -730,22 +741,25 @@ def test_session_gate_idle_off_hours(monkeypatch) -> None:
 
 def test_live_quotes_next_loop_wait_off_hours(monkeypatch) -> None:
     """LiveQuoteHub 在非交易日、早盘 09:23 前、盘后三组全定格时降频至 60s；盘中保持 5s。"""
-    from app.core import live_quotes as LQ
     from app.core import trade_clock as TC
 
-    hub = LQ.LiveQuoteHub()
-    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "non_trading")
-    assert hub._next_loop_wait_s(datetime(2026, 12, 12, 2, 0)) == LQ.OFFSESSION_TICK_S
+    hub = TDX_HUB.LiveQuoteHub()
+    TDX_HUB.set_trade_clock(TC)
+    try:
+        monkeypatch.setattr(TC, "market_phase", lambda cur=None: "non_trading")
+        assert hub._next_loop_wait_s(datetime(2026, 12, 12, 2, 0)) == TDX_HUB.OFFSESSION_TICK_S
 
-    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "pre_open")
-    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 8, 30)) == LQ.OFFSESSION_TICK_S
-    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 9, 24)) == LQ.LOOP_TICK_S
+        monkeypatch.setattr(TC, "market_phase", lambda cur=None: "pre_open")
+        assert hub._next_loop_wait_s(datetime(2026, 12, 14, 8, 30)) == TDX_HUB.OFFSESSION_TICK_S
+        assert hub._next_loop_wait_s(datetime(2026, 12, 14, 9, 24)) == TDX_HUB.LOOP_TICK_S
 
-    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "intraday")
-    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 10, 0)) == LQ.LOOP_TICK_S
+        monkeypatch.setattr(TC, "market_phase", lambda cur=None: "intraday")
+        assert hub._next_loop_wait_s(datetime(2026, 12, 14, 10, 0)) == TDX_HUB.LOOP_TICK_S
 
-    monkeypatch.setattr(TC, "market_phase", lambda cur=None: "post_close")
-    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 15, 1)) == LQ.LOOP_TICK_S
-    for g in ("ashares", "etfs", "indices"):
-        hub._groups[g].frozen_close = True
-    assert hub._next_loop_wait_s(datetime(2026, 12, 14, 15, 2)) == LQ.OFFSESSION_TICK_S
+        monkeypatch.setattr(TC, "market_phase", lambda cur=None: "post_close")
+        assert hub._next_loop_wait_s(datetime(2026, 12, 14, 15, 1)) == TDX_HUB.LOOP_TICK_S
+        for g in ("ashares", "etfs", "indices"):
+            hub._groups[g].frozen_close = True
+        assert hub._next_loop_wait_s(datetime(2026, 12, 14, 15, 2)) == TDX_HUB.OFFSESSION_TICK_S
+    finally:
+        TDX_HUB.set_trade_clock(None)

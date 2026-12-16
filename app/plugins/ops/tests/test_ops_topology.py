@@ -224,10 +224,11 @@ def test_create_app_full_20_plugins_and_41_artifacts(tmp_path: Path, monkeypatch
     # 四泳道完整有序
     assert [ln["id"] for ln in body["lanes"]] == ["entry", "runtime", "data", "plugins"]
 
-    # 21 个插件全部出现且元信息准确
+    # 全量现役插件全部出现且元信息准确（含 provider 插件）
+    expected_plugins = len(core_main.discover_plugin_dirs(core_paths.PLUGINS_DIR))
     plugin_nodes = {n["name"]: n for n in body["nodes"] if n["lane"] == "plugins"}
-    assert len(plugin_nodes) == 21
-    assert body["summary"]["plugins_total"] == 21
+    assert len(plugin_nodes) == expected_plugins and expected_plugins >= 21
+    assert body["summary"]["plugins_total"] == expected_plugins
     assert plugin_nodes["sector"]["card_key"] == "sector::sector.board"
     assert plugin_nodes["dashboard"]["card_key"] == "dashboard::dashboard.main"
     assert plugin_nodes["sim"]["card_key"] == "sim::sim.main"

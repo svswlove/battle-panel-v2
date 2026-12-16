@@ -1,20 +1,20 @@
 # -*- coding: utf-8 -*-
-"""F10 HTTP 传输原语（7615 TQLEX）、B1 资金流/股东户数缓存与 THS 指数原生周线。"""
+"""F10 HTTP 传输原语（7615 TQLEX）、B1 资金流/股东户数缓存与 THS 指数原生周线（quotes_tdx）。"""
 from __future__ import annotations
 
 import contextlib
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from .paths import WS
+from app.core.paths import WS, plugin_cache_path
+from app.plugins.quotes_tdx import client as _cli
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("panel_v2.plugin.quotes_tdx.f10")
 
 F10_HTTP_TIMEOUT = 2.5
 F10_ENDPOINTS = [
@@ -22,7 +22,6 @@ F10_ENDPOINTS = [
     ("http://static.tdx.com.cn:7615/TQLEX", "static.tdx.com.cn", "static.tdx 域名（兜底）"),
 ]
 F10_PROBE_TTL = 900.0
-F10_ENDPOINT_STATE = WS / "data" / "cache" / "f10_endpoint.json"
 F10_PROBE_TIMEOUT = 2.0
 F10_PROBE_PREFER_MS = 200.0
 F10_B1_TTL = 300.0
@@ -73,26 +72,23 @@ _f10_no_proxy = f10_no_proxy
 
 def _f10_build_client(base_url: str, host: str) -> Any:
     """按 endpoint 建一个 F10Client；失败 → None。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     try:
-        eltdx_dir = str(_q.ELTDX_DIR)
-        if eltdx_dir not in sys.path:
-            sys.path.insert(0, eltdx_dir)
-        from eltdx import F10Client  # noqa: PLC0415
-
+        mod = _cli.import_eltdx()
         kwargs: dict[str, Any] = {"timeout": F10_HTTP_TIMEOUT}
         if host:
             kwargs["headers"] = {"Host": host}
-        return F10Client(base_url=base_url, **kwargs)
+        return mod.F10Client(base_url=base_url, **kwargs)
     except Exception:  # noqa: BLE001
         return None
 
 
 def _f10_endpoint_load() -> dict[str, Any] | None:
-    """从磁盘读上次的探测结果；TTL 内有效才返回。"""
+    """从插件缓存读上次探测结果；TTL 内有效才返回。"""
     try:
-        raw = json.loads(F10_ENDPOINT_STATE.read_text(encoding="utf-8"))
+        path = plugin_cache_path("quotes_tdx", "f10_endpoint")
+        if not path.is_file():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(raw, dict) or not raw.get("base_url"):
@@ -105,24 +101,24 @@ def _f10_endpoint_load() -> dict[str, Any] | None:
 
 
 def _f10_endpoint_save(ep: dict[str, Any]) -> None:
-    """探测结果落盘（失败不影响功能）。"""
+    """探测结果经 ctx.cache_write 落盘（零裸写，失败不影响功能）。"""
+    ctx = _cli.get_context()
+    if ctx is None:
+        return
     try:
-        F10_ENDPOINT_STATE.parent.mkdir(parents=True, exist_ok=True)
         payload = {k: v for k, v in ep.items() if k != "probed_at"}
         payload["probed_at_epoch"] = time.time()
-        F10_ENDPOINT_STATE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        ctx.cache_write("f10_endpoint", payload)
     except Exception:  # noqa: BLE001
         logger.debug("F10 endpoint 落盘失败", exc_info=True)
 
 
 def _f10_probe_endpoints() -> dict[str, Any]:
     """逐个候选发一次轻量 valuation，按能取到值选最优 endpoint。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     results: list[tuple[int, str, str, float, str]] = []
     tried: list[str] = []
     for idx, (base_url, host, label) in enumerate(F10_ENDPOINTS):
-        cli = _q._f10_build_client(base_url, host)
+        cli = _f10_build_client(base_url, host)
         if cli is None:
             tried.append("%s: client_unavailable" % label)
             continue
@@ -171,8 +167,6 @@ def _f10_probe_endpoints() -> dict[str, Any]:
 
 def _f10_endpoint() -> dict[str, Any]:
     """取当前 endpoint；过期或从未探测 → 先探一次。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     cur = _F10_ENDPOINT
     if cur and (time.monotonic() - float(cur.get("probed_at") or 0)) < F10_PROBE_TTL:
         return cur
@@ -185,25 +179,23 @@ def _f10_endpoint() -> dict[str, Any]:
             _F10_ENDPOINT.clear()
             _F10_ENDPOINT.update(disk)
             return disk
-        return _q._f10_probe_endpoints()
+        return _f10_probe_endpoints()
 
 
 def _f10_client() -> Any:
     """懒建单例 F10 HTTP 客户端（不可用 → None，调用方降级）。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
-    ep = _q._f10_endpoint()
+    ep = _f10_endpoint()
     cli = _F10_CLIENT.get("cli")
     if cli is not None and _F10_CLIENT.get("base_url") == ep.get("base_url"):
         return cli
     with _F10_LOCK:
         ep = _F10_ENDPOINT
         if not ep or (time.monotonic() - float(ep.get("probed_at") or 0)) >= F10_PROBE_TTL:
-            ep = _q._f10_probe_endpoints()
+            ep = _f10_probe_endpoints()
         cli = _F10_CLIENT.get("cli")
         if cli is not None and _F10_CLIENT.get("base_url") == ep.get("base_url"):
             return cli
-        cli = _q._f10_build_client(ep.get("base_url") or "", ep.get("host") or "")
+        cli = _f10_build_client(ep.get("base_url") or "", ep.get("host") or "")
         _F10_CLIENT["cli"] = cli
         _F10_CLIENT["base_url"] = ep.get("base_url")
         return cli
@@ -211,9 +203,7 @@ def _f10_client() -> Any:
 
 def f10_call(fn_name: str, *args: Any, **kwargs: Any) -> Any:
     """调 F10Client 方法/Entry，失败重试 1 次；仍失败抛异常。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
-    cli = _q._f10_client()
+    cli = _f10_client()
     if cli is None:
         raise RuntimeError("F10Client 不可用")
     last: Exception | None = None
@@ -233,15 +223,13 @@ _f10_call = f10_call
 
 def f10_b1_flow(glb: str) -> dict[str, Any]:
     """资金流三件（5min TTL）。不可用 → 空 dict。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     key = str(glb or "")
     if not key:
         return {}
-    hit = _q._B1_FLOW_CACHE.get(key, F10_B1_TTL)
+    hit = _cli._B1_FLOW_CACHE.get(key, F10_B1_TTL)
     if hit is not None:
         return dict(hit)
-    res = _q.call("money_flow.daily", key)
+    res = _cli.call("money_flow.daily", key)
     recs = list(getattr(res, "records", None) or ())
     if not recs:
         return {}
@@ -257,18 +245,16 @@ def f10_b1_flow(glb: str) -> dict[str, Any]:
     if five:
         out["main_net_5d"] = round(sum(five), 2)
     if out:
-        _q._B1_FLOW_CACHE.put(key, dict(out))
+        _cli._B1_FLOW_CACHE.put(key, dict(out))
     return out
 
 
 def money_flow_daily(code: str) -> list[dict[str, Any]]:
     """取单只标的/指数最近 5 日资金流记录（eltdx `money_flow.daily`）。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     key = str(code or "").strip()
     if not key:
         return []
-    blk = _q.call("money_flow.daily", key)
+    blk = _cli.call("money_flow.daily", key)
     out: list[dict[str, Any]] = []
     for r in getattr(blk, "records", ()) or ():
         d = getattr(r, "date", None)
@@ -291,16 +277,14 @@ def _today_str() -> str:
 
 def f10_b1_finance(glb: str) -> dict[str, Any]:
     """股东户数 / 户数报告期 / 上市日（交易日 TTL，进程内）。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     key = str(glb or "")
     if not key:
         return {}
-    day_key = "%s@%s" % (key, _q._today_str())
-    hit = _q._B1_FIN_CACHE.get(day_key, 86400.0)
+    day_key = "%s@%s" % (key, _today_str())
+    hit = _cli._B1_FIN_CACHE.get(day_key, 86400.0)
     if hit is not None:
         return dict(hit)
-    res = _q.call("corporate.finance_batch", [key])
+    res = _cli.call("corporate.finance_batch", [key])
     recs = list(getattr(res, "records", None) or ())
     if not recs:
         return {}
@@ -316,16 +300,14 @@ def f10_b1_finance(glb: str) -> dict[str, Any]:
     if ipo is not None:
         out["ipo_date"] = str(ipo)[:10]
     if out:
-        _q._B1_FIN_CACHE.put(day_key, dict(out))
+        _cli._B1_FIN_CACHE.put(day_key, dict(out))
     return out
 
 
 def _ths_api_key() -> str | None:
     """THS API Key（读用户配置文件）→ str | None。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
     try:
-        with open(_q.THS_CFG_FILE, encoding="utf-8") as f:
+        with open(THS_CFG_FILE, encoding="utf-8") as f:
             c = json.load(f)
         k = (c.get("headers") or {}).get("X-api-key") or c.get("api_key")
         return str(k) if k else None
@@ -358,10 +340,9 @@ def _ths_parse_body(raw: str) -> dict[str, Any] | None:
 
 def ths_index_weekly(code: str, start8: Any, end8: Any = None) -> list[dict[str, Any]] | None:
     """THS 指数原生周线（interval=1w）；升序 bars 或 None。"""
-    import app.core.quotes as _q  # noqa: PLC0415
     import urllib.request  # noqa: PLC0415
 
-    key = _q._ths_api_key()
+    key = _ths_api_key()
     if not key:
         return None
     try:
@@ -462,3 +443,10 @@ def http_get_text(
     except urllib.error.HTTPError as exc:
         raw = exc.read()
         return int(exc.code), raw.decode(encoding, "replace")
+
+
+def reset_f10() -> None:
+    with _F10_LOCK:
+        _F10_CLIENT["cli"] = None
+        _F10_CLIENT["base_url"] = None
+        _F10_ENDPOINT.clear()

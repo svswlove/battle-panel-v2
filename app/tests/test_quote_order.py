@@ -16,15 +16,21 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import quotes as Q  # noqa: E402
+from app.core import contract, quotes as Q  # noqa: E402
+from app.plugins.quotes_tdx import backend as tdx_backend, client as tdx_client, order as tdx_order  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def _reset():
-    # 清 depth/ticks/bars/aux/指标缓存，避免用例互相串味
+    saved = dict(contract._HOOKS)
+    contract.register_hook("quotes.provider", tdx_backend.get_quotes_provider)
     Q.reset()
-    yield
-    Q.reset()
+    try:
+        yield
+    finally:
+        Q.reset()
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved)
 
 
 # ---------------------------------------------------------------- 假对象
@@ -118,7 +124,7 @@ def test_build_payload_none_rec_keeps_shape() -> None:
 
 def test_order_metric_fallback(monkeypatch) -> None:
     """日线取不到 → 两个指标都 None（条件单评估时自己跳过，不编造）。"""
-    monkeypatch.setattr(Q, "daily_bars", lambda *a, **k: [])
+    monkeypatch.setattr(tdx_client, "daily_bars", lambda *a, **k: [])
     assert Q.order_metrics("sh600519") == {"atr14": None, "ma5": None}
 
 
@@ -127,12 +133,12 @@ def test_order_metric_fallback(monkeypatch) -> None:
 
 def test_order_quote_fresh_false_on_stale_time(monkeypatch) -> None:
     """quote_time 落后 1 小时 → fresh False；字段齐全。"""
-    monkeypatch.setattr(Q, "depth", lambda glb: _Rec(update_time_raw=_stale_hhmmss()))
-    monkeypatch.setattr(Q, "stock_aux", lambda glb: {"avg5": 1000.0, "circ": 1.0e9,
+    monkeypatch.setattr(tdx_client, "depth", lambda glb: _Rec(update_time_raw=_stale_hhmmss()))
+    monkeypatch.setattr(tdx_client, "stock_aux", lambda glb: {"avg5": 1000.0, "circ": 1.0e9,
                                                      "limit_up": 1837.0,
                                                      "limit_down": 1503.0})
-    monkeypatch.setattr(Q, "today_ticks", lambda glb, **k: [])
-    monkeypatch.setattr(Q, "daily_bars", lambda *a, **k: [])
+    monkeypatch.setattr(tdx_client, "today_ticks", lambda glb, **k: [])
+    monkeypatch.setattr(tdx_client, "daily_bars", lambda *a, **k: [])
 
     q = Q.order_quote("600519.SH")
 
@@ -159,20 +165,20 @@ def test_order_quote_fresh_true_on_recent_time(monkeypatch) -> None:
         # 这是口径本身的跨零点行为，不是被测逻辑的问题——跳过这一分钟
         pytest.skip("跨零点窗口，fresh 口径不可判定")
     raw = now.hour * 10000 + now.minute * 100 + now.second
-    monkeypatch.setattr(Q, "depth", lambda glb: _Rec(update_time_raw=raw))
-    monkeypatch.setattr(Q, "stock_aux", lambda glb: {})
-    monkeypatch.setattr(Q, "today_ticks", lambda glb, **k: [])
-    monkeypatch.setattr(Q, "daily_bars", lambda *a, **k: [])
+    monkeypatch.setattr(tdx_client, "depth", lambda glb: _Rec(update_time_raw=raw))
+    monkeypatch.setattr(tdx_client, "stock_aux", lambda glb: {})
+    monkeypatch.setattr(tdx_client, "today_ticks", lambda glb, **k: [])
+    monkeypatch.setattr(tdx_client, "daily_bars", lambda *a, **k: [])
 
     assert Q.order_quote("600519.SH")["fresh"] is True
 
 
 def test_order_quote_depth_unavailable(monkeypatch) -> None:
     """eltdx 不可用（rec None）→ 返回骨架、fresh False，不抛。"""
-    monkeypatch.setattr(Q, "depth", lambda glb: None)
-    monkeypatch.setattr(Q, "stock_aux", lambda glb: {})
-    monkeypatch.setattr(Q, "today_ticks", lambda glb, **k: [])
-    monkeypatch.setattr(Q, "daily_bars", lambda *a, **k: [])
+    monkeypatch.setattr(tdx_client, "depth", lambda glb: None)
+    monkeypatch.setattr(tdx_client, "stock_aux", lambda glb: {})
+    monkeypatch.setattr(tdx_client, "today_ticks", lambda glb, **k: [])
+    monkeypatch.setattr(tdx_client, "daily_bars", lambda *a, **k: [])
 
     q = Q.order_quote("600519.SH")
     assert q["last"] is None
@@ -204,15 +210,15 @@ def _flat_bars(n: int = 20) -> list[dict[str, float]]:
 def test_compute_atr14_and_ma5_pure() -> None:
     """纯函数口径：不足根数 → None；正常 20 根 → 有值。"""
     flat = _flat_bars()
-    assert Q.compute_atr14(flat) == 1.5
-    assert Q.compute_ma5(flat) == round(sum(b["close"] for b in flat[-5:]) / 5, 3)
+    assert tdx_order.compute_atr14(flat) == 1.5
+    assert tdx_order.compute_ma5(flat) == round(sum(b["close"] for b in flat[-5:]) / 5, 3)
     # 不足根数：ATR 要 15 根（凑 14 个完整 TR）、MA5 要 5 根
-    assert Q.compute_atr14(flat[:14]) is None
-    assert Q.compute_ma5(flat[:4]) is None
+    assert tdx_order.compute_atr14(flat[:14]) is None
+    assert tdx_order.compute_ma5(flat[:4]) is None
     # 非法价（≤0）→ 整票放弃（脏 ATR 比缺失更危险）
     bad = [dict(b) for b in flat]
     bad[0]["low"] = 0.0
-    assert Q.compute_atr14(bad) is None
+    assert tdx_order.compute_atr14(bad) is None
 
 
 def test_order_metrics_uses_bar_fields(monkeypatch) -> None:
@@ -243,14 +249,14 @@ def test_order_metrics_uses_bar_fields(monkeypatch) -> None:
         seen["count"] = count
         return [_Bar(i) for i in range(20)]
 
-    monkeypatch.setattr(Q, "daily_bars", fake_bars)
+    monkeypatch.setattr(tdx_client, "daily_bars", fake_bars)
     out = Q.order_metrics("sh600519")
     assert seen["count"] == 40          # 任务书：daily_bars(glb, 40)
     assert out["atr14"] == 1.5
     assert out["ma5"] == round(sum(9.5 + i for i in range(15, 20)) / 5, 3)
 
     # 只给短名的对象也能算（getattr(b,"high") 兜底）
-    monkeypatch.setattr(Q, "daily_bars", lambda *a, **k: [_ShortBar(i) for i in range(20)])
+    monkeypatch.setattr(tdx_client, "daily_bars", lambda *a, **k: [_ShortBar(i) for i in range(20)])
     Q.reset()
     out2 = Q.order_metrics("sh600519")
     assert out2["atr14"] == 1.5

@@ -10,12 +10,14 @@ import threading
 
 import pytest
 
-import app.core.quotes as Q
+import time
+
+import app.plugins.quotes_tdx.f10 as F10
 
 
 def test_f10_lock_is_reentrant():
     """锁必须可重入：外层持锁时，内层再获取不得死锁。"""
-    assert isinstance(Q._F10_LOCK, type(threading.RLock())), (
+    assert isinstance(F10._F10_LOCK, type(threading.RLock())), (
         "F10 锁必须是可重入锁。普通 Lock 会在 _f10_no_proxy → _f10_call → _f10_client "
         "的嵌套调用上自锁死（2026-10-27 事故）"
     )
@@ -26,8 +28,8 @@ def test_f10_lock_nesting_does_not_hang():
     got = {"depth": 0}
 
     def body():
-        with Q._F10_LOCK:
-            with Q._F10_LOCK:
+        with F10._F10_LOCK:
+            with F10._F10_LOCK:
                 got["depth"] = 2
 
     t = threading.Thread(target=body, daemon=True)
@@ -39,20 +41,19 @@ def test_f10_lock_nesting_does_not_hang():
 
 def test_f10_client_does_not_hang(monkeypatch):
     """`_f10_client()` 全链路（含 endpoint 探测与 no_proxy）不得挂住。"""
-    # 把探测要求的真实网络请求替掉：只验锁路径，不验网络
-    monkeypatch.setattr(Q, "_f10_build_client", lambda url, host: object())
-    monkeypatch.setattr(Q, "_f10_probe_endpoints",
+    monkeypatch.setattr(F10, "_f10_build_client", lambda url, host: object())
+    monkeypatch.setattr(F10, "_f10_probe_endpoints",
                         lambda: {"base_url": "http://stub", "host": "",
                                  "label": "stub", "probe_ms": 1,
-                                 "probed_at": Q.time.monotonic()})
-    Q._F10_ENDPOINT.clear()
-    Q._F10_CLIENT["cli"] = None
-    Q._F10_CLIENT["base_url"] = None
+                                 "probed_at": time.monotonic()})
+    F10._F10_ENDPOINT.clear()
+    F10._F10_CLIENT["cli"] = None
+    F10._F10_CLIENT["base_url"] = None
 
     box = {}
 
     def body():
-        box["cli"] = Q._f10_client()
+        box["cli"] = F10._f10_client()
 
     t = threading.Thread(target=body, daemon=True)
     t.start()

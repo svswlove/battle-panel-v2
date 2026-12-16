@@ -24,6 +24,8 @@ from app.plugins.kline import daily as D  # noqa: E402
 from app.plugins.kline import intraday as I  # noqa: E402
 from app.plugins.kline import local_daily as LD  # noqa: E402
 from app.plugins.kline import root_routes as rr  # noqa: E402
+from app.plugins.quotes_tdx import client as TDX_CLI  # noqa: E402
+from app.plugins.quotes_tdx.client_cache import _Cache  # noqa: E402
 
 
 # ---------------------------------------------------------------- 1. _Cache.get_or_load 单飞
@@ -31,7 +33,7 @@ from app.plugins.kline import root_routes as rr  # noqa: E402
 
 def test_cache_get_or_load_singleflight_dedups_concurrent_threads() -> None:
     """并发两线程读同一 key：loader 只执行一次，两线程拿到同一值。"""
-    c = Q._Cache(keep=8)
+    c = _Cache(keep=8)
     started = threading.Event()
     release = threading.Event()
     calls = {"n": 0}
@@ -72,7 +74,7 @@ def test_cache_get_or_load_singleflight_dedups_concurrent_threads() -> None:
 
 def test_cache_get_or_load_exception_wakes_waiter() -> None:
     """领跑线程 loader 抛异常必须清理 inflight 并唤醒等待线程，绝不死锁。"""
-    c = Q._Cache(keep=8)
+    c = _Cache(keep=8)
     started = threading.Event()
     release = threading.Event()
     calls = {"n": 0}
@@ -117,7 +119,7 @@ def test_cache_get_or_load_exception_wakes_waiter() -> None:
 
 
 def test_cache_get_or_load_cache_none_flag() -> None:
-    c = Q._Cache(keep=4)
+    c = _Cache(keep=4)
     n = {"v": 0}
 
     def load_none() -> None:
@@ -134,8 +136,8 @@ def test_cache_get_or_load_cache_none_flag() -> None:
 
 
 def test_quotes_today_ticks_concurrent_singleflight(monkeypatch) -> None:
-    """并发调用 quotes.today_ticks 共享单次 eltdx 拉取。"""
-    Q.reset()
+    """并发调用 quotes_tdx.client.today_ticks 共享单次 eltdx 拉取。"""
+    TDX_CLI.reset_client_caches()
     started = threading.Event()
     release = threading.Event()
     calls = {"n": 0}
@@ -146,10 +148,10 @@ def test_quotes_today_ticks_concurrent_singleflight(monkeypatch) -> None:
         assert release.wait(timeout=5.0)
         return SimpleNamespace(ticks=[SimpleNamespace(price=10.0)], count=1)
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(TDX_CLI, "call", fake_call)
     out: List[Any] = [None, None]
-    t1 = threading.Thread(target=lambda: out.__setitem__(0, Q.today_ticks("sh600519")))
-    t2 = threading.Thread(target=lambda: out.__setitem__(1, Q.today_ticks("sh600519")))
+    t1 = threading.Thread(target=lambda: out.__setitem__(0, TDX_CLI.today_ticks("sh600519")))
+    t2 = threading.Thread(target=lambda: out.__setitem__(1, TDX_CLI.today_ticks("sh600519")))
     t1.start()
     assert started.wait(timeout=5.0)
     t2.start()
@@ -160,7 +162,7 @@ def test_quotes_today_ticks_concurrent_singleflight(monkeypatch) -> None:
 
     assert calls["n"] == 1
     assert len(out[0]) == 1 and len(out[1]) == 1
-    Q.reset()
+    TDX_CLI.reset_client_caches()
 
 
 # ---------------------------------------------------------------- 2. _AUCTION_MEMO
@@ -460,8 +462,8 @@ def test_build_intraday_refresh_bypasses_disk_cache() -> None:
 
 
 def test_quotes_free_float_caches_and_circuit_breaks_resource_format_error(monkeypatch) -> None:
-    """quotes.free_float 缓存正值；遇到 ResourceFormatError 不丢连接不重试并熔断后续调用。"""
-    Q.reset()
+    """quotes_tdx.client.free_float 缓存正值；遇到 ResourceFormatError 不丢连接不重试并熔断后续调用。"""
+    TDX_CLI.reset_client_caches()
     drops: List[int] = []
     calls: List[List[str]] = []
 
@@ -479,22 +481,22 @@ def test_quotes_free_float_caches_and_circuit_breaks_resource_format_error(monke
             raise ResourceFormatError("duplicate security keys: 0:301272")
 
     cli_box = [SimpleNamespace(helpers=_HelpersOk(), close=lambda: None)]
-    monkeypatch.setattr(Q, "_client", lambda: cli_box[0])
-    monkeypatch.setattr(Q, "_drop_client", lambda: drops.append(1))
+    monkeypatch.setattr(TDX_CLI, "_client", lambda: cli_box[0])
+    monkeypatch.setattr(TDX_CLI, "_drop_client", lambda: drops.append(1))
 
     # 1) 正常值命中 12h 缓存
-    assert Q.free_float("600519.SH") == 1256197800.0
-    assert Q.free_float("sh600519") == 1256197800.0
+    assert TDX_CLI.free_float("600519.SH") == 1256197800.0
+    assert TDX_CLI.free_float("sh600519") == 1256197800.0
     assert len(calls) == 1
 
     # 2) ResourceFormatError 立即熔断：只调 1 次、不 _drop_client、后续 0 次调用直返 None
     cli_box[0] = SimpleNamespace(helpers=_HelpersBroken(), close=lambda: None)
-    assert Q.free_float("000858.SZ") is None
+    assert TDX_CLI.free_float("000858.SZ") is None
     assert len(calls) == 2
     assert len(drops) == 0
-    assert Q.free_float("300750.SZ") is None
+    assert TDX_CLI.free_float("300750.SZ") is None
     assert len(calls) == 2
-    Q.reset()
+    TDX_CLI.reset_client_caches()
 
 
 def test_daily_build_mf_injects_shares_fn_and_memoizes() -> None:

@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import quotes  # noqa: E402
+from app.core import contract, quotes  # noqa: E402
+from app.plugins.quotes_tdx import backend as tdx_backend, client as tdx_client  # noqa: E402
 
 
 class _Rec:
@@ -45,9 +46,15 @@ class _Block:
 
 @pytest.fixture(autouse=True)
 def _clean_cache() -> None:
-    quotes._xdxr_cache.clear()
-    yield
-    quotes._xdxr_cache.clear()
+    saved = dict(contract._HOOKS)
+    contract.register_hook("quotes.provider", tdx_backend.get_quotes_provider)
+    tdx_client._xdxr_cache.clear()
+    try:
+        yield
+    finally:
+        tdx_client._xdxr_cache.clear()
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved)
 
 
 def _patch_call(monkeypatch: pytest.MonkeyPatch, block: Any,
@@ -57,7 +64,7 @@ def _patch_call(monkeypatch: pytest.MonkeyPatch, block: Any,
             calls.append("%s%s" % (fn_name, list(args)))
         return block
 
-    monkeypatch.setattr(quotes, "call", _call)
+    monkeypatch.setattr(tdx_client, "call", _call)
 
 
 # ---------------------------------------------------------------- 字段映射
@@ -138,7 +145,7 @@ def test_market_routing_matches_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
                          ("300750.SZ", "sz300750"),
                          ("688981.SH", "sh688981"), ("510300.SH", "sh510300")):
         calls.clear()
-        quotes._xdxr_cache.clear()
+        tdx_client._xdxr_cache.clear()
         quotes.xdxr(code)
         assert calls == ["corporate.capital_changes['%s']" % expect], (code, calls)
 
@@ -166,7 +173,7 @@ def test_index_detection_requires_suffix(monkeypatch: pytest.MonkeyPatch) -> Non
     assert quotes.xdxr("000001.SZ") != [], "000001.SZ 是个股，不能当指数"
     assert calls == ["corporate.capital_changes['sz000001']"]
     calls.clear()
-    quotes._xdxr_cache.clear()
+    tdx_client._xdxr_cache.clear()
     assert quotes.xdxr("600000.SH") != [], "沪市个股不受影响"
     assert calls == ["corporate.capital_changes['sh600000']"]
 
@@ -210,7 +217,7 @@ def test_cache_key_is_per_code(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_source_unavailable_returns_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(quotes, "call", lambda *a, **k: None)
+    monkeypatch.setattr(tdx_client, "call", lambda *a, **k: None)
     assert quotes.xdxr("600519.SH") == [], "行情源不可用 → 空表（不编造）"
 
 

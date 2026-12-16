@@ -1,0 +1,28 @@
+{
+  "manifest_version": 1,
+  "id": "feed_qmt",
+  "name": "QMT 整推行情与 AMV 实时快照提供方",
+  "version": "1.0.0",
+  "min_core_version": "0.5.0",
+  "enabled": true,
+  "kind": "provider",
+  "provides": ["feed", "amv_live"],
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 5000,
+    "permissions": []
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": []
+  },
+  "data": {
+    "read": [],
+    "panel": [],
+    "write": [],
+    "quotes": true
+  },
+  "config": {},
+  "depends": []
+}

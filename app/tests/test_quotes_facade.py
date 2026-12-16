@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import quotes as Q  # noqa: E402
+from app.core import contract, quotes as Q  # noqa: E402
+from app.plugins.quotes_tdx import backend as tdx_backend, client as tdx_client  # noqa: E402
 
 
 # ---------------------------------------------------------------- 1. 代码归一化
@@ -52,7 +53,7 @@ def test_to_ts_code_roundtrip() -> None:
 
 
 def test_cache_ttl_and_eviction() -> None:
-    c = Q._Cache(keep=2)
+    c = tdx_client._Cache(keep=2)
     c.put("a", 1)
     assert c.get("a", 10) == 1
     assert c.get("a", 0) == None  # noqa: E711 - TTL=0 视为立即过期
@@ -111,14 +112,20 @@ class _FakeCli:
 
 @pytest.fixture(autouse=True)
 def _reset():
+    saved = dict(contract._HOOKS)
+    contract.register_hook("quotes.provider", tdx_backend.get_quotes_provider)
     Q.reset()
-    yield
-    Q.reset()
+    try:
+        yield
+    finally:
+        Q.reset()
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved)
 
 
 def test_depth_returns_record(monkeypatch) -> None:
     fake = _FakeCli()
-    monkeypatch.setattr(Q, "_client", lambda: fake)
+    monkeypatch.setattr(tdx_client, "_client", lambda: fake)
     assert Q.depth("sh600519") is not None
     # 第二次命中缓存，不再调上游
     n = fake.calls
@@ -129,7 +136,7 @@ def test_depth_returns_record(monkeypatch) -> None:
 def test_depth_reconnects_once_then_gives_up(monkeypatch) -> None:
     """首次失败 → 丢弃连接重建一次；仍失败返回 None（不抛）。"""
     fake = _FakeCli(fail_depth=5)
-    monkeypatch.setattr(Q, "_client", lambda: fake)
+    monkeypatch.setattr(tdx_client, "_client", lambda: fake)
     assert Q.depth("sh600519") is None
 
 
@@ -144,12 +151,12 @@ def test_depth_survives_single_failure(monkeypatch) -> None:
                 raise RuntimeError("first fail")
             return _FakeDepth()
 
-    monkeypatch.setattr(Q, "_client", lambda: Flaky())
+    monkeypatch.setattr(tdx_client, "_client", lambda: Flaky())
     assert Q.depth("sh600519") is not None
 
 
 def test_client_unavailable_returns_none(monkeypatch) -> None:
-    monkeypatch.setattr(Q, "_client", lambda: None)
+    monkeypatch.setattr(tdx_client, "_client", lambda: None)
     assert Q.depth("sh600519") is None
     assert Q.today_ticks("sh600519") == []
     assert Q.minute_bars("sh600519") == []
@@ -180,7 +187,7 @@ def test_minute_bars_filters_to_last_trading_day(monkeypatch) -> None:
             bars = rows
         return R()
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     out = Q.minute_bars("sh600519", 241)
     assert out, "应返回最后一日的根"
     days = {b.time.strftime("%Y%m%d") for b in out}
@@ -202,22 +209,22 @@ def test_today_ticks_paginates_until_short_page(monkeypatch) -> None:
         R.count = n
         return R()
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     ticks = Q.today_ticks("sh600519", pages=6, page_size=1800)
     assert len(ticks) == 1800 + 1800 + 100
     assert calls == [0, 1800, 3600]
 
 
 def test_quotes_exports_backward_compat_and_live_hub() -> None:
-    """确认全部旧导出/单测接缝与新统一 LiveQuoteHub 门面均完整存在。"""
+    """确认核心门面公开符号与统一 LiveQuoteHub 门面均完整存在。"""
     legacy_symbols = (
-        "normalize", "to_ts_code", "call", "depth", "today_ticks",
+        "normalize", "to_ts_code", "call", "hist_call", "depth", "today_ticks",
         "minute_bars", "daily_bars", "index_daily_bars", "stock_aux",
         "minute_bars_history", "minute_bars_days", "xdxr", "free_float", "reset",
-        "_client", "_drop_client", "_LOCK", "_Cache", "DEFAULT_TTL", "TICKS_TTL",
-        "ELTDX_DIR", "_depth_cache", "_bars_cache",
         "order_quote", "order_metrics", "build_quote5_payload",
         "f10_call", "f10_b1_flow", "f10_b1_finance", "money_flow_daily", "ths_index_weekly",
+        "resolve_global_index", "global_ex_ticks", "global_ex_kline",
+        "global_ex_intraday", "global_ex_quote", "warm_global_catalog", "search_global_symbols",
     )
     live_symbols = (
         "live_snapshot", "live_quotes_map", "live_quote",

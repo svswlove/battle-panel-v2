@@ -25,12 +25,14 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import amvlive  # noqa: E402
+from app.core import amvlive, contract, paths  # noqa: E402
 from app.core.contract import (  # noqa: E402
     ContractError,
     PluginContext,
+    load_manifest,
     validate_manifest,
 )
+from app.plugins.feed_qmt import amv_live as drv, backend as feed_backend  # noqa: E402
 
 SNAP = {
     "date": "2026-10-26",
@@ -73,10 +75,19 @@ def pdir(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    """每个用例前后清门面缓存（模块级 _STATE 跨用例残留会让断言读到上一条结果）。"""
+    """每个用例前后清门面缓存并注册 feed_qmt provider。"""
+    saved = dict(contract._HOOKS)
+    saved_ctx = drv._CTX
+    ctx = PluginContext(load_manifest(paths.PLUGINS_DIR / "feed_qmt"))
+    feed_backend.register(ctx)
     amvlive.reset_cache()
-    yield
-    amvlive.reset_cache()
+    try:
+        yield
+    finally:
+        amvlive.reset_cache()
+        drv.set_context(saved_ctx)
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved)
 
 
 class FakeModule(types.SimpleNamespace):
@@ -99,8 +110,8 @@ class FakeModule(types.SimpleNamespace):
 
 
 def _use_module(monkeypatch: pytest.MonkeyPatch, module) -> None:
-    """把门面的懒加载换成假模块（不碰真 `executor.amv_live`、不碰 QMT）。"""
-    monkeypatch.setattr(amvlive, "_import_target", lambda: module)
+    """把驱动的懒加载换成假模块（不碰真 `engine.executor.amv_live`、不碰 QMT）。"""
+    monkeypatch.setattr(drv, "_import_target", lambda: module)
 
 
 # ---------------------------------------------------------------- manifest 解析
@@ -193,7 +204,7 @@ def test_snapshot_exception_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_snapshot_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     """超时 → None + `"timeout"`；**不 kill** 后台线程（旧端同范式）。"""
-    monkeypatch.setattr(amvlive, "JOIN_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(drv, "JOIN_TIMEOUT_S", 0.05)
     _use_module(monkeypatch, FakeModule(doc=SNAP, delay=0.4))
     t0 = time.time()
     assert amvlive.snapshot() is None
@@ -227,136 +238,105 @@ def test_success_cached_within_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
     amvlive.snapshot()
     amvlive.snapshot()
     assert mod.calls == 1
-    # 手动把缓存时间往前推过 TTL → 重算
-    amvlive._STATE["ts"] = time.time() - 10_000.0
+    drv._STATE["ts"] = time.time() - 10_000.0
     amvlive.snapshot()
     assert mod.calls == 2
 
 
 def test_ttl_two_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """盘中 60s / 盘外 300s（2026-11-19 主人：盘中改 60s 与 tick_feed 快照同频，避免双取数相撞）。"""
-    assert amvlive.TTL_IN_SESSION == 60.0
-    assert amvlive.TTL_OFF_SESSION == 300.0
-    assert amvlive.JOIN_TIMEOUT_S == 6.0
+    """盘中 60s / 盘外 300s。"""
+    assert drv.TTL_IN_SESSION == 60.0
+    assert drv.TTL_OFF_SESSION == 300.0
+    assert drv.JOIN_TIMEOUT_S == 6.0
 
     mod = FakeModule(doc=SNAP)
     _use_module(monkeypatch, mod)
 
-    monkeypatch.setattr(amvlive, "in_session", lambda: True)
+    monkeypatch.setattr(drv, "in_session", lambda: True)
     amvlive.snapshot()
-    amvlive._STATE["ts"] = time.time() - 70.0     # 超过 60s → 盘中重算
+    drv._STATE["ts"] = time.time() - 70.0
     amvlive.snapshot()
     assert mod.calls == 2
 
-    monkeypatch.setattr(amvlive, "in_session", lambda: False)
-    amvlive._STATE["ts"] = time.time() - 30.0     # 不到 300s → 盘外沿用旧帧
+    monkeypatch.setattr(drv, "in_session", lambda: False)
+    drv._STATE["ts"] = time.time() - 30.0
     amvlive.snapshot()
     assert mod.calls == 2
 
 
 def test_in_session_falls_back_to_weekday_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    """日历不可用 → 工作日 09:30–15:00 兜底（任务书指定口径），不抛。"""
-
     def _boom() -> bool:
         raise RuntimeError("日历炸了")
 
-    monkeypatch.setattr(amvlive, "_probe_in_session", _boom)
-    # 兜底值取决于当前时刻，只断言「返回 bool 且不抛」
+    monkeypatch.setattr(drv, "_probe_in_session", _boom)
     assert isinstance(amvlive.in_session(), bool)
 
-    monkeypatch.setattr(amvlive, "_fallback_in_session", lambda: True)
-    monkeypatch.setattr(amvlive, "SESSION_TTL_S", 0.0)   # 禁用 20s 缓存，强制重新探测
+    monkeypatch.setattr(drv, "_fallback_in_session", lambda: True)
+    monkeypatch.setattr(drv, "SESSION_TTL_S", 0.0)
     assert amvlive.in_session() is True
 
-    monkeypatch.setattr(amvlive, "_fallback_in_session", lambda: False)
+    monkeypatch.setattr(drv, "_fallback_in_session", lambda: False)
     assert amvlive.in_session() is False
 
 
 def test_session_probe_timeout_uses_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """日历探测超过上限 → 按兜底口径立刻给答案，不把请求线程卡在 eltdx 上。"""
-    engine = tmp_path / "engine"
-    (engine / "common").mkdir(parents=True)
-    (engine / "common" / "__init__.py").write_text("", encoding="utf-8")
-    (engine / "common" / "trading_calendar.py").write_text(
-        "import time\n"
-        "def in_trading_session(now=None):\n"
-        "    time.sleep(0.5)\n"
-        "    return True\n",
-        encoding="utf-8")
-    monkeypatch.setattr(amvlive.paths, "WS", tmp_path)
-    monkeypatch.setattr(amvlive, "SESSION_PROBE_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(amvlive, "_fallback_in_session", lambda: False)
-    for name in list(sys.modules):
-        if name == "common" or name.startswith("common."):
-            monkeypatch.delitem(sys.modules, name, raising=False)
+    from app.core import trade_clock as TC
+
+    def _slow(*a, **kw):
+        time.sleep(0.5)
+        return True
+
+    monkeypatch.setattr(TC, "in_continuous_session", _slow)
+    monkeypatch.setattr(drv, "SESSION_PROBE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(drv, "_fallback_in_session", lambda: False)
 
     t0 = time.time()
-    assert amvlive._probe_in_session() is False, "超时 → 走兜底，不能等到日历返回 True"
+    assert drv._probe_in_session() is False
     assert time.time() - t0 < 0.4
 
 
 def test_session_probe_uses_calendar(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """日历可用 → 采信日历结果（不是恒用兜底）。"""
-    engine = tmp_path / "engine"
-    (engine / "common").mkdir(parents=True)
-    (engine / "common" / "__init__.py").write_text("", encoding="utf-8")
-    (engine / "common" / "trading_calendar.py").write_text(
-        "def in_trading_session(now=None):\n"
-        "    return True\n",
-        encoding="utf-8")
-    monkeypatch.setattr(amvlive.paths, "WS", tmp_path)
-    monkeypatch.setattr(amvlive, "_fallback_in_session", lambda: False)
-    for name in list(sys.modules):
-        if name == "common" or name.startswith("common."):
-            monkeypatch.delitem(sys.modules, name, raising=False)
+    from app.core import trade_clock as TC
+
+    monkeypatch.setattr(TC, "in_continuous_session", lambda *a, **kw: True)
+    monkeypatch.setattr(drv, "_fallback_in_session", lambda: False)
     before = list(sys.path)
-    assert amvlive._probe_in_session() is True
-    assert sys.path == before, "探测也要还原 sys.path"
+    assert drv._probe_in_session() is True
+    assert sys.path == before
 
 
 def test_sys_path_restored_after_import(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """真实 import 路径：临时插 `<WS>/engine`，用完**只删本次新增条目**（含旧仓自己插的）。"""
+    import importlib
+
     engine = tmp_path / "engine"
     (engine / "executor").mkdir(parents=True)
+    (engine / "__init__.py").write_text("", encoding="utf-8")
     (engine / "executor" / "__init__.py").write_text("", encoding="utf-8")
     (engine / "executor" / "amv_live.py").write_text(
-        "import sys\n"
-        "sys.path.insert(0, 'C:/definitely/not/here')\n"
         "def stocks_snapshot():\n"
         "    return {'date': '2026-10-26', 'asof': 'x', 'all_amv': 1.0, 'stocks': {}}\n",
         encoding="utf-8")
-    monkeypatch.setattr(amvlive.paths, "WS", tmp_path)
+    filtered = [p for p in sys.path if not (Path(p or ".") / "engine").is_dir()]
+    monkeypatch.setattr(sys, "path", filtered)
+    monkeypatch.setattr(paths, "WS", tmp_path)
     for name in list(sys.modules):
-        if name == "executor" or name.startswith("executor."):
+        if name in ("engine", "executor") or name.startswith(("engine.", "executor.")):
             monkeypatch.delitem(sys.modules, name, raising=False)
+    importlib.invalidate_caches()
 
     before = list(sys.path)
     doc = amvlive.snapshot()
     assert doc and doc["date"] == "2026-10-26"
-    assert sys.path == before, "sys.path 必须还原成原样（含旧仓模块自己插的条目）"
-    assert "C:/definitely/not/here" not in sys.path
+    assert sys.path == before
     assert str(engine) not in sys.path
 
 
 def test_import_target_reports_import_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """旧仓不可 import（目录不存在）→ 门面照样不抛，`last_error()` 里能看到原因。
-
-    2026-11-09：本测试在**全量**跑时才红（单跑绿）——前序测试把真实 engine 目录
-    留在了 sys.path，于是 worker 真去 import 旧仓并卡到 6s 超时，错误变成 "timeout"。
-    这里显式把「真实 engine 目录」从 sys.path 摘掉（monkeypatch 负责还原），
-    让本测试稳定处于「旧仓不存在」的状态，不被测试顺序影响。
-    """
-    try:
-        engine_dir = (Path(amvlive.paths.WS) / "engine").resolve()
-    except Exception:  # noqa: BLE001 - WS 不可解析就不做这项清理
-        engine_dir = None
-    if engine_dir is not None:
-        filtered = [p for p in sys.path
-                    if Path(p or ".").resolve() != engine_dir]
-        monkeypatch.setattr(sys, "path", filtered)
-    monkeypatch.setattr(amvlive.paths, "WS", tmp_path)   # tmp 下没有 engine/executor
+    filtered = [p for p in sys.path if not (Path(p or ".") / "engine").is_dir()]
+    monkeypatch.setattr(sys, "path", filtered)
+    monkeypatch.setattr(paths, "WS", tmp_path)
     for name in list(sys.modules):
-        if name == "executor" or name.startswith("executor."):
+        if name in ("engine", "executor") or name.startswith(("engine.", "executor.")):
             monkeypatch.delitem(sys.modules, name, raising=False)
     assert amvlive.snapshot() is None
     err = amvlive.last_error()
@@ -364,74 +344,61 @@ def test_import_target_reports_import_error(monkeypatch: pytest.MonkeyPatch, tmp
 
 
 def test_concurrent_callers_use_stale_frame(monkeypatch: pytest.MonkeyPatch) -> None:
-    """上一轮还在算（inflight）→ 直接返回旧帧，不排队、不重复打旧仓。
-
-    2026-11-16：以前用 `_LOCK.acquire()` 表达“在飞”，但 join 超时后锁被立即还回去，
-    而后台 worker 还在跑 → 下一拍又起一个（N 个并发全量快照互抢，盘初全超时）。
-    现改为独立的 `inflight` 标记，本用例直接置位模拟“还在算”。
-    """
     mod = FakeModule(doc=SNAP)
     _use_module(monkeypatch, mod)
-    amvlive._STATE["inflight"] = True
-    amvlive._STATE["inflight_at"] = time.time()
+    drv._STATE["inflight"] = True
+    drv._STATE["inflight_at"] = time.time()
     try:
-        assert amvlive.snapshot() is None      # 旧帧为空
+        assert amvlive.snapshot() is None
         assert mod.calls == 0
     finally:
-        amvlive._STATE["inflight"] = False
+        drv._STATE["inflight"] = False
 
 
 def test_snapshot_timeout_keeps_stale_frame(monkeypatch: pytest.MonkeyPatch) -> None:
-    """超时**不清**已有实时帧，且后台算完自己落到缓存（2026-11-16 根因固定）。
-
-    旧行为：join 超时后 `_STATE["doc"] = None`，把上一帧成功的实时快照一起冲掉——
-    盘初数据源一慢（>6s），面板就从实时掉回收盘口径，且下一拍从零重来，爬不回来。
-    """
     _use_module(monkeypatch, FakeModule(doc=SNAP))
     assert amvlive.snapshot() == SNAP
-    amvlive._STATE["ts"] = time.time() - 10_000.0        # 越过 TTL
+    drv._STATE["ts"] = time.time() - 10_000.0
 
     fresh = dict(SNAP, asof="2026-10-26 10:32:00")
     slow = FakeModule(doc=fresh, delay=0.5)
     _use_module(monkeypatch, slow)
-    monkeypatch.setattr(amvlive, "JOIN_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(drv, "JOIN_TIMEOUT_S", 0.05)
 
     t0 = time.time()
-    assert amvlive.snapshot() is SNAP, "超时只能返回旧帧，不能清空"
-    assert time.time() - t0 < 0.4, "join 上限必须真的生效"
+    assert amvlive.snapshot() is SNAP
+    assert time.time() - t0 < 0.4
     assert amvlive.last_error() == "timeout"
 
-    deadline = time.time() + 3.0                          # 等后台跑完
-    while amvlive._STATE["inflight"] and time.time() < deadline:
+    deadline = time.time() + 3.0
+    while drv._STATE["inflight"] and time.time() < deadline:
         time.sleep(0.02)
-    assert amvlive._STATE["inflight"] is False
+    assert drv._STATE["inflight"] is False
     assert slow.calls == 1
-    assert amvlive.snapshot() is fresh, "后台结果已在缓存里，下一拍直接命中"
-    assert slow.calls == 1, "命中缓存，不该再打一次旧仓"
+    assert amvlive.snapshot() is fresh
+    assert slow.calls == 1
     assert amvlive.last_error() is None
 
 
 def test_timeout_does_not_stack_workers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """超时后 worker 仍在跑 → 下一拍不能再起一个（防并发叠乘）。"""
     mod = FakeModule(doc=SNAP, delay=0.4)
     _use_module(monkeypatch, mod)
-    monkeypatch.setattr(amvlive, "JOIN_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(drv, "JOIN_TIMEOUT_S", 0.05)
     assert amvlive.snapshot() is None
     assert mod.calls == 1
-    assert amvlive.snapshot() is None                     # 仍在飞 → 旧帧，不再起 worker
+    assert amvlive.snapshot() is None
     assert mod.calls == 1
     deadline = time.time() + 3.0
-    while amvlive._STATE["inflight"] and time.time() < deadline:
+    while drv._STATE["inflight"] and time.time() < deadline:
         time.sleep(0.02)
     assert amvlive.snapshot() == SNAP
     assert mod.calls == 1
 
 
 def test_inflight_stale_released(monkeypatch: pytest.MonkeyPatch) -> None:
-    """inflight 超上限（worker 卡死）→ 允许重起，不把面板永久冻在旧帧上。"""
     mod = FakeModule(doc=SNAP)
     _use_module(monkeypatch, mod)
-    amvlive._STATE["inflight"] = True
-    amvlive._STATE["inflight_at"] = time.time() - (amvlive.INFLIGHT_MAX_S + 1.0)
+    drv._STATE["inflight"] = True
+    drv._STATE["inflight_at"] = time.time() - (drv.INFLIGHT_MAX_S + 1.0)
     assert amvlive.snapshot() == SNAP
     assert mod.calls == 1

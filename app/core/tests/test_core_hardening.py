@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.core import contract, main, paths, quotes
-from app.core.feed import QuoteFeed
+from app.plugins.feed_qmt.quote_feed import QuoteFeed
 
 
 def test_normalize_bj_920() -> None:

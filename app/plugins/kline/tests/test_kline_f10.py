@@ -18,6 +18,8 @@ from app.core import paths as core_paths  # noqa: E402
 from app.core import quotes as Q  # noqa: E402
 from app.core.contract import PluginContext, load_manifest, scan_plugin_source  # noqa: E402
 from app.plugins.kline import f10 as K_F10  # noqa: E402
+from app.plugins.quotes_tdx import client as TDX_CLI  # noqa: E402
+from app.plugins.quotes_tdx import f10 as TDX_F10  # noqa: E402
 from tools.cutover_gate import _check_no_write_code  # noqa: E402
 
 KLINE_DIR = ROOT / "app" / "plugins" / "kline"
@@ -138,7 +140,7 @@ def _make_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: _FakeF10 | 
         return target(*args, **kwargs)
 
     transport = SimpleNamespace(
-        f10_no_proxy=Q.f10_no_proxy,
+        f10_no_proxy=TDX_F10.f10_no_proxy,
         f10_call=_fake_call,
     )
     return SimpleNamespace(
@@ -154,9 +156,13 @@ def _make_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: _FakeF10 | 
 def _reset():
     K_F10.reset()
     Q.reset()
+    TDX_CLI.reset_client_caches()
+    TDX_F10.reset_f10()
     yield
     K_F10.reset()
     Q.reset()
+    TDX_CLI.reset_client_caches()
+    TDX_F10.reset_f10()
 
 
 def test_f10_brief_fills_all_segments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -265,12 +271,12 @@ def test_retries_once_then_gives_up(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             cur = getattr(cur, part)
         return cur(*args, **kwargs)
 
-    # 验证传输层在 1 次失败后可被 retries 或 fallback；此处测传输层真实的 Q._f10_client 重试次数
-    monkeypatch.setattr(Q, "_f10_client", lambda: flaky)
+    # 验证传输层在 1 次失败后可被 retries 或 fallback；此处测传输层真实的 TDX_F10._f10_client 重试次数
+    monkeypatch.setattr(TDX_F10, "_f10_client", lambda: flaky)
     ctx_real_transport = SimpleNamespace(
         id=real_ctx.id, manifest=real_ctx.manifest,
         cache_read=real_ctx.cache_read, cache_write=real_ctx.cache_write,
-        quotes=SimpleNamespace(f10_no_proxy=Q.f10_no_proxy, f10_call=Q.f10_call),
+        quotes=SimpleNamespace(f10_no_proxy=TDX_F10.f10_no_proxy, f10_call=TDX_F10.f10_call),
     )
     out = K_F10.f10_brief(ctx_real_transport, "sh600519")
     assert state["n"] == 2
@@ -285,7 +291,7 @@ def test_retries_once_then_gives_up(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             state["m"] += 1
             raise RuntimeError("always 502")
 
-    monkeypatch.setattr(Q, "_f10_client", lambda: _Always())
+    monkeypatch.setattr(TDX_F10, "_f10_client", lambda: _Always())
     out2 = K_F10.f10_brief(ctx_real_transport, "sh600519")
     assert out2["val"] == {}
     assert state["m"] == 2
@@ -340,7 +346,7 @@ def test_quotes_core_no_longer_hosts_f10_domain_parsers() -> None:
     for removed in ("f10_brief", "f10_valuation_only", "_f10_parse_valuation", "_f10_b2_load"):
         assert not hasattr(Q, removed), f"app.core.quotes 不应保留 {removed}"
     assert callable(getattr(Q, "f10_call", None))
-    assert callable(getattr(Q, "f10_no_proxy", None))
+    assert callable(getattr(TDX_F10, "f10_no_proxy", None))
 
 
 def test_kline_f10_passes_arch_guard_and_no_write_scan() -> None:
@@ -362,16 +368,16 @@ def test_quotes_f10_b1_finance_uses_today_str(monkeypatch: pytest.MonkeyPatch) -
         updated_date="2026-09-30",
         ipo_date="2001-08-27",
     )
-    Q._B1_FIN_CACHE.clear()
+    TDX_CLI._B1_FIN_CACHE.clear()
 
     def _fake_call(op: str, codes, **_kw):
         calls.append((op, list(codes)))
         return types.SimpleNamespace(records=[rec])
 
-    monkeypatch.setattr(Q, "call", _fake_call)
+    monkeypatch.setattr(TDX_CLI, "call", _fake_call)
     expected = {"holders": 123456, "holder_report": "2026-09-30", "ipo_date": "2001-08-27"}
-    assert Q.f10_b1_finance("sh600519") == expected
-    assert Q.f10_b1_finance("sh600519") == expected
+    assert TDX_F10.f10_b1_finance("sh600519") == expected
+    assert TDX_F10.f10_b1_finance("sh600519") == expected
     assert calls == [("corporate.finance_batch", ["sh600519"])]
 
 

@@ -28,7 +28,19 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import quotes  # noqa: E402
+from app.core import contract, quotes  # noqa: E402
+from app.plugins.quotes_tdx import backend as tdx_backend, f10 as tdx_f10  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _bind_tdx_provider():
+    saved = dict(contract._HOOKS)
+    contract.register_hook("quotes.provider", tdx_backend.get_quotes_provider)
+    try:
+        yield
+    finally:
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved)
 
 # 测试夹具用的假 key：只用于构造配置、断言不泄漏，**不是任何真实凭证**。
 # 2026-11-15 公开前改造：原值是真实形状的串，换掉。
@@ -81,7 +93,7 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """凭据文件指到 tmp（默认含有效 key）。"""
     p = tmp_path / "hithink_config.json"
     p.write_text(json.dumps({"headers": {"X-api-key": API_KEY}}), encoding="utf-8")
-    monkeypatch.setattr(quotes, "THS_CFG_FILE", p)
+    monkeypatch.setattr(tdx_f10, "THS_CFG_FILE", p)
     return p
 
 
@@ -116,10 +128,10 @@ def _header(req: Any, name: str) -> str | None:
 
 def test_missing_cfg_file_returns_none(tmp_path, monkeypatch):
     """凭据文件不存在 → None，且**不发请求**（零出站）。"""
-    monkeypatch.setattr(quotes, "THS_CFG_FILE", tmp_path / "nope.json")
+    monkeypatch.setattr(tdx_f10, "THS_CFG_FILE", tmp_path / "nope.json")
     seen: List[Any] = []
     _patch_urlopen(monkeypatch, None, seen=seen)
-    assert quotes._ths_api_key() is None
+    assert tdx_f10._ths_api_key() is None
     assert quotes.ths_index_weekly(CODE, "20260101") is None
     assert seen == [], "凭据缺失时不应发出任何请求"
 
@@ -128,8 +140,8 @@ def test_broken_cfg_file_returns_none(tmp_path, monkeypatch):
     """凭据文件损坏（非 JSON）→ None（不抛）。"""
     p = tmp_path / "bad.json"
     p.write_text("{not json", encoding="utf-8")
-    monkeypatch.setattr(quotes, "THS_CFG_FILE", p)
-    assert quotes._ths_api_key() is None
+    monkeypatch.setattr(tdx_f10, "THS_CFG_FILE", p)
+    assert tdx_f10._ths_api_key() is None
 
 
 def test_empty_key_returns_none(cfg, monkeypatch):
@@ -144,7 +156,7 @@ def test_empty_key_returns_none(cfg, monkeypatch):
 def test_api_key_fallback_field(cfg, monkeypatch):
     """`headers.X-api-key` 缺失时退到顶层 `api_key`（旧配置写法）。"""
     cfg.write_text(json.dumps({"api_key": API_KEY}), encoding="utf-8")
-    assert quotes._ths_api_key() == API_KEY
+    assert tdx_f10._ths_api_key() == API_KEY
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +241,7 @@ def test_parse_plain_json_body(cfg, monkeypatch):
     assert [b["t"] for b in bars] == sorted(b["t"] for b in bars)
     # 请求侧：URL / 头 / 参数一次钉死，防“能解析但对错了源”
     req = seen[0]
-    assert req.full_url == quotes.THS_INDEX_MCP_URL
+    assert req.full_url == tdx_f10.THS_INDEX_MCP_URL
     assert _header(req, "X-api-key") == API_KEY
     sent = json.loads(req.data.decode())
     assert sent["method"] == "tools/call"
@@ -279,14 +291,14 @@ def test_no_proxy_hosts_adds_and_restores(monkeypatch):
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("NO_PROXY", raising=False)
 
-    with quotes._no_proxy_hosts((quotes.THS_INDEX_MCP_HOST,)):
+    with tdx_f10._no_proxy_hosts((tdx_f10.THS_INDEX_MCP_HOST,)):
         live = os.environ.get("no_proxy") or ""
-        assert quotes.THS_INDEX_MCP_HOST in live
+        assert tdx_f10.THS_INDEX_MCP_HOST in live
     assert not os.environ.get("no_proxy")
 
-    with quotes._f10_no_proxy():
+    with tdx_f10._f10_no_proxy():
         live = os.environ.get("no_proxy") or ""
-        for h in quotes._F10_HOSTS:
+        for h in tdx_f10._F10_HOSTS:
             assert h in live
     assert not os.environ.get("no_proxy")
 
@@ -307,7 +319,7 @@ def test_weekly_call_sets_no_proxy_for_ths_host(cfg, monkeypatch):
 
     monkeypatch.setattr(_u, "urlopen", _fake)
     quotes.ths_index_weekly(CODE, "20260101", "20261024")
-    assert seen_env and quotes.THS_INDEX_MCP_HOST in seen_env[0]
+    assert seen_env and tdx_f10.THS_INDEX_MCP_HOST in seen_env[0]
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +331,7 @@ def test_credential_not_leaked_on_failure(cfg, monkeypatch, caplog, capsys):
     import urllib.error
 
     _patch_urlopen(monkeypatch, None, exc=urllib.error.HTTPError(
-        quotes.THS_INDEX_MCP_URL, 401, "Unauthorized", {}, None))  # type: ignore[arg-type]
+        tdx_f10.THS_INDEX_MCP_URL, 401, "Unauthorized", {}, None))  # type: ignore[arg-type]
     assert quotes.ths_index_weekly(CODE, "20260101") is None
     out = capsys.readouterr()
     logged = "\n".join(r.getMessage() for r in caplog.records)

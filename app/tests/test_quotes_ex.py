@@ -20,22 +20,33 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import contract, quotes as Q, quotes_ex as QX, sim_clock  # noqa: E402
-from app.core.contract import SimContext, register_hook  # noqa: E402
+from app.core import contract, paths, quotes as Q, sim_clock  # noqa: E402
+from app.core.contract import PluginContext, SimContext, load_manifest, register_hook  # noqa: E402
+from app.plugins.quotes_tdx import (  # noqa: E402
+    backend as tdx_backend,
+    client as tdx_client,
+    ex_catalog as QX_CAT,
+    ex_client as QX,
+    ex_specs as QX_SPECS,
+)
 
 
 @pytest.fixture(autouse=True)
 def _reset_ex_caches():
     QX.reset_ex_cache()
     saved_hooks = dict(contract._HOOKS)
+    saved_ctx = tdx_client.get_context()
     for k in [k for k in contract._HOOKS if k.startswith("sim.")]:
         contract._HOOKS.pop(k, None)
+    tdx_ctx = PluginContext(load_manifest(ROOT / "app" / "plugins" / "quotes_tdx"))
+    tdx_backend.register(tdx_ctx)
     tok = sim_clock.set_sim_context(sim_clock.LIVE_CONTEXT)
     try:
         yield
     finally:
         QX.reset_ex_cache()
         sim_clock.reset_sim_context(tok)
+        tdx_client.set_context(saved_ctx)
         contract._HOOKS.clear()
         contract._HOOKS.update(saved_hooks)
 
@@ -88,14 +99,14 @@ class _FakeMacExClient:
 
 def test_global_ex_ticks_normalizes_and_isolates_ashare_client() -> None:
     sentinel = object()
-    old_client = Q._CLIENT
-    Q._CLIENT = sentinel
+    old_client = tdx_client._CLIENT
+    tdx_client._CLIENT = sentinel
     try:
         res = Q.global_ex_ticks(("A_DJI", "A_IXIC", "BAD"), client_factory=_FakeMacExClient)
-        assert Q._CLIENT is sentinel, "扩展行情绝不可触碰 A 股 7709 单例客户端"
-        assert QX._EX_LOCK is not Q._LOCK
+        assert tdx_client._CLIENT is sentinel, "扩展行情绝不可触碰 A 股 7709 单例客户端"
+        assert QX._EX_LOCK is not tdx_client._LOCK
     finally:
-        Q._CLIENT = old_client
+        tdx_client._CLIENT = old_client
 
     assert "A_DJI" in res
     assert res["A_DJI"]["ok"] is True
@@ -384,8 +395,8 @@ def test_global_ex_kline_preserves_cross_midnight_minute_chronology() -> None:
 
     # 未知代码 / 非法周期 / 网络异常安全降级且不碰 A 股 _CLIENT
     sentinel = object()
-    old_client = Q._CLIENT
-    Q._CLIENT = sentinel
+    old_client = tdx_client._CLIENT
+    tdx_client._CLIENT = sentinel
     try:
         assert Q.global_ex_kline("600519.SH")["ok"] is False
         assert Q.global_ex_kline("^IXIC", period="bad_p")["ok"] is False
@@ -395,9 +406,9 @@ def test_global_ex_kline_preserves_cross_midnight_minute_chronology() -> None:
 
         err = Q.global_ex_kline("^DJI", client_factory=_boom)
         assert err["ok"] is False and err["bars"] == [] and err["code"] == "^DJI"
-        assert Q._CLIENT is sentinel
+        assert tdx_client._CLIENT is sentinel
     finally:
-        Q._CLIENT = old_client
+        tdx_client._CLIENT = old_client
 
 
 # ---------------------------------------------------------------- 4. global_ex_intraday
@@ -707,14 +718,14 @@ def test_global_ex_kline_us_hk_volume_scaling_and_float_shares() -> None:
 
 def test_tier0_seed_search_zero_network_and_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Tier 0 内置 100+ 热词表：冷启动无磁盘缓存且不触网时 0ms 瞬时命中。"""
-    monkeypatch.setattr(QX, "_CATALOG_CACHE_PATH", tmp_path / "no_cache_yet.json")
-    assert len(QX._SEED_LIST) >= 100
+    monkeypatch.setattr(QX_CAT, "_CATALOG_CACHE_PATH", tmp_path / "no_cache_yet.json")
+    assert len(QX_SPECS._SEED_LIST) >= 100
 
     # PYTEST_CURRENT_TEST 环境下未传 client_factory 绝不发起真实网络请求
     def _forbid_net(timeout: float) -> object:
         raise AssertionError("Tier 0 搜索在 pytest 无缓存下绝不允许发起真实网络连接!")
 
-    monkeypatch.setattr(QX, "_default_mac_ex_client", _forbid_net)
+    monkeypatch.setattr(QX_CAT, "default_mac_ex_client", _forbid_net)
 
     expect_top1 = [
         ("英伟达", "NVDA.US", "美股", 74, "NVDA", True),
@@ -754,9 +765,10 @@ def test_tier1_catalog_disk_cache_ranking_over_leveraged_etfs_and_multiword(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tier 1 全量目录：清理控制字符、原子落盘缓存、正股排第 1 压过 2x/3x 杠杆 ETF、多词分词。"""
-    cache_file = tmp_path / "cache" / "global_ex_catalog_v1.json"
-    monkeypatch.setattr(QX, "_CATALOG_CACHE_PATH", cache_file)
-    monkeypatch.setattr(QX, "_CATALOG_FETCH_PAGE", 3)  # 同时验证小页多次 start 翻页
+    monkeypatch.setattr(paths, "OUT_DIR", tmp_path)
+    cache_file = paths.plugin_cache_path("quotes_tdx", "global_ex_catalog_v1")
+    monkeypatch.setattr(QX_CAT, "_CATALOG_CACHE_PATH", None)
+    monkeypatch.setattr(QX_CAT, "_CATALOG_FETCH_PAGE", 3)  # 同时验证小页多次 start 翻页
 
     inst_calls: list[tuple[int, int, int]] = []
     mock_data: dict[int, list[SimpleNamespace]] = {
@@ -859,7 +871,7 @@ def test_tier1_catalog_disk_cache_ranking_over_leveraged_etfs_and_multiword(
 
     # 5) 非阻塞后台单飞热身验证（缓存过期后异步线程刷新）
     doc = json.loads(cache_file.read_text(encoding="utf-8"))
-    doc["updated_at"] = time.time() - QX.EX_CATALOG_TTL_S - 100
+    doc["updated_at"] = time.time() - QX_CAT.EX_CATALOG_TTL_S - 100
     cache_file.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     QX.reset_ex_cache()
 

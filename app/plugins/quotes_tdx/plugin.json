@@ -1,0 +1,27 @@
+{
+  "manifest_version": 1,
+  "id": "quotes_tdx",
+  "name": "通达信行情提供方 (eltdx)",
+  "version": "1.0.0",
+  "min_core_version": "0.5.0",
+  "enabled": true,
+  "kind": "provider",
+  "provides": ["quotes", "quotes_ex", "quotes_f10", "live_quotes"],
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 5000,
+    "permissions": []
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": []
+  },
+  "data": {
+    "read": [],
+    "panel": [],
+    "write": []
+  },
+  "config": {},
+  "depends": []
+}

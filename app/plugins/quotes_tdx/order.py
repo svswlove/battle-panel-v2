@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""下单行情快照、五档盘口 payload 与 ATR14 / MA5 纯指标计算。"""
+"""下单行情快照、五档盘口 payload 与 ATR14 / MA5 纯指标计算（quotes_tdx）。"""
 from __future__ import annotations
 
-import time
 from datetime import datetime
 from typing import Any
 
+from app.plugins.quotes_tdx import client as _cli
 from app.shared.values import is_finite as _finite, now_str as _now_str
 
 QUOTE5_MAX_LEVELS = 5
@@ -166,7 +166,6 @@ def _fresh_from_time(qt: str | None, max_lag: int = 120) -> bool:
 
 
 def _bar_triplet(b: Any) -> dict[str, Any]:
-    """日线对象 → {"high","low","close"}。"""
     out: dict[str, Any] = {}
     for key, primary in (("high", "high_price"), ("low", "low_price"), ("close", "close_price")):
         v = getattr(b, primary, None)
@@ -218,33 +217,29 @@ def compute_ma5(bars: list[dict[str, Any]]) -> float | None:
 
 def order_metrics(glb: str) -> dict[str, float | None]:
     """日线 ATR14 / MA5（保本止损、破五日线条件单用）→ {"atr14","ma5"}。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
-    hit = _q._order_metrics_cache.get(glb, METRICS_TTL)
+    hit = _cli._order_metrics_cache.get(glb, METRICS_TTL)
     if hit is not None:
         return dict(hit)
     out: dict[str, float | None] = {"atr14": None, "ma5": None}
     try:
-        rows = _q.daily_bars(glb, METRICS_BARS, adjust="qfq") or []
+        rows = _cli.daily_bars(glb, METRICS_BARS, adjust="qfq") or []
         bars = [_bar_triplet(b) for b in rows][-METRICS_USE:]
         out["atr14"] = compute_atr14(bars)
         out["ma5"] = compute_ma5(bars)
     except Exception:  # noqa: BLE001
         pass
-    _q._order_metrics_cache.put(glb, dict(out))
+    _cli._order_metrics_cache.put(glb, dict(out))
     return dict(out)
 
 
 def order_quote(ts_code: str) -> dict[str, Any]:
     """下单用行情快照（eltdx 打底 + fresh + ATR14/MA5）。"""
-    import app.core.quotes as _q  # noqa: PLC0415
-
-    glb = _q.normalize(ts_code)
+    glb = _cli.normalize(ts_code)
     if not glb:
         return {}
-    rec = _q.depth(glb)
-    aux = _q.stock_aux(glb)
-    q = _q.build_quote5_payload(ts_code, rec, ticks=[], aux=aux)
+    rec = _cli.depth(glb)
+    aux = _cli.stock_aux(glb)
+    q = build_quote5_payload(ts_code, rec, ticks=[], aux=aux)
     q["fresh"] = _fresh_from_time(q.get("quote_time"))
-    q.update(_q.order_metrics(glb))
+    q.update(order_metrics(glb))
     return q

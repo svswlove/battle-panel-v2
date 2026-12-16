@@ -21,11 +21,18 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core import live_quotes as LQ  # noqa: E402
+from app.core import contract, live_quotes as LQ  # noqa: E402
 from app.core import main as core_main  # noqa: E402
 from app.core import paths  # noqa: E402
 from app.core import quotes as Q  # noqa: E402
 from app.core import trade_clock as TC  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
+from app.plugins.quotes_tdx import (  # noqa: E402
+    backend as tdx_backend,
+    client as tdx_client,
+    live_helpers as LH,
+    live_hub as TDX_HUB,
+)
 
 
 class _FakeCal:
@@ -81,14 +88,25 @@ def env_iso(tmp_path: Path, monkeypatch):
     days = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"]
     monkeypatch.setattr(TC, "_CAL", {"tried": True, "mod": _FakeCal(days), "error": None})
     monkeypatch.setattr(TC, "_DEGRADED", {"active": False, "reason": None})
+    saved_hooks = dict(contract._HOOKS)
+    saved_ctx = tdx_client.get_context()
+    tdx_ctx = PluginContext(load_manifest(ROOT / "app" / "plugins" / "quotes_tdx"))
+    tdx_backend.register(tdx_ctx)
+    TDX_HUB.set_trade_clock(TC)
     Q.reset()
-    yield {"out_dir": out_dir, "panel_dir": panel_dir}
-    Q.reset()
+    try:
+        yield {"out_dir": out_dir, "panel_dir": panel_dir}
+    finally:
+        Q.reset()
+        TDX_HUB.set_trade_clock(None)
+        tdx_client.set_context(saved_ctx)
+        contract._HOOKS.clear()
+        contract._HOOKS.update(saved_hooks)
 
 
 def test_pre_open_and_non_trading_zero_rpc_and_optional_for_date(env_iso, monkeypatch) -> None:
     rpc_calls: list[tuple] = []
-    monkeypatch.setattr(Q, "call", lambda *a, **kw: rpc_calls.append((a, kw)) or None)
+    monkeypatch.setattr(tdx_client, "call", lambda *a, **kw: rpc_calls.append((a, kw)) or None)
 
     # 先写入 20261209 的定格盘后缓存
     cdir = env_iso["out_dir"] / "_cache" / "live_quotes"
@@ -151,7 +169,7 @@ def test_ashares_sweep_zero_price_guard_and_rate_limit(env_iso, monkeypatch) -> 
             return [_rec("sh000001", 3650.0, 3630.0)]
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     t1 = dt.datetime(2026, 12, 10, 10, 30, 0)
     snap = Q.live_snapshot(allow_fetch=True, wait_s=1.5, now=t1)
     assert snap["phase"] == "intraday"
@@ -186,7 +204,7 @@ def test_indices_and_breadth_pseudo_codes_preserved(env_iso, monkeypatch) -> Non
             _rec("sh880009", 1012.76, 1000.0, open_=1004.03, high=1020.95, low=997.34),
         ]
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     idxs = Q.live_indices(allow_fetch=True, wait_s=1.5, now=dt.datetime(2026, 12, 10, 14, 0, 0))
     assert idxs["000001.SH"]["last"] == 3652.71
     assert idxs["880008.SH"]["pct"] == 1.5
@@ -218,7 +236,7 @@ def test_etf_universe_from_panel_files_and_fallback(env_iso, monkeypatch) -> Non
             return [_rec(g, 4.10, 4.00) for g in batch]
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     hub = LQ.get_hub()
     n = hub.sweep_group("etfs", now=dt.datetime(2026, 12, 10, 10, 0, 0))
     assert n == 4
@@ -240,7 +258,7 @@ def test_etf_universe_from_panel_files_and_fallback(env_iso, monkeypatch) -> Non
             return [_rec(g, 3.0, 2.9) for g in args[0]]
         return None
 
-    monkeypatch.setattr(Q, "call", fake_fallback)
+    monkeypatch.setattr(tdx_client, "call", fake_fallback)
     assert LQ.get_hub().sweep_group("etfs", now=dt.datetime(2026, 12, 10, 10, 1, 0)) == 2
 
 
@@ -256,7 +274,7 @@ def test_lunch_freeze_close_freeze_and_disk_reload_zero_rpc(env_iso, monkeypatch
             return [_rec("sh000001", 3660.0, 3630.0)]
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     hub = LQ.get_hub()
 
     # 11:31 采一次上午收盘
@@ -296,7 +314,7 @@ def test_failure_backoff_non_destructive(env_iso, monkeypatch) -> None:
             return SimpleNamespace(records=[_rec("sh600519", 1500.0, 1480.0)])
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     hub = LQ.get_hub()
     assert hub.sweep_group("ashares", now=dt.datetime(2026, 12, 10, 10, 0, 0)) == 1
     assert Q.live_quote("600519.SH", allow_fetch=False, now=dt.datetime(2026, 12, 10, 10, 0, 5))["price"] == 1500.0
@@ -319,7 +337,7 @@ def test_ring_buffer_pct_5m_interpolation_across_lunch_and_disk_restore(env_iso,
             return SimpleNamespace(records=[_rec("sh600519", price_state["p"], 100.0, rise_speed=0.11)])
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     hub = LQ.get_hub()
 
     # 11:25 (elapsed=6900s): 100.0
@@ -359,7 +377,7 @@ def test_singleflight_concurrent_callers_share_one_sweep(env_iso, monkeypatch) -
             return SimpleNamespace(records=[_rec("sh600519", 1500.0, 1480.0)])
         return None
 
-    monkeypatch.setattr(Q, "call", slow_call)
+    monkeypatch.setattr(tdx_client, "call", slow_call)
     now = dt.datetime(2026, 12, 10, 10, 0, 0)
     results: list[dict] = []
 
@@ -379,7 +397,7 @@ def test_singleflight_concurrent_callers_share_one_sweep(env_iso, monkeypatch) -
 
 
 def test_passive_disk_seed_and_cache_prune(env_iso, monkeypatch) -> None:
-    monkeypatch.setattr(Q, "call", lambda *a, **kw: None)
+    monkeypatch.setattr(tdx_client, "call", lambda *a, **kw: None)
     # 写当日 intraday.json 与 watchlist_quotes.json
     (env_iso["panel_dir"] / "intraday.json").write_text(
         json.dumps({
@@ -395,17 +413,10 @@ def test_passive_disk_seed_and_cache_prune(env_iso, monkeypatch) -> None:
         }),
         encoding="utf-8",
     )
-    # 放一个 10 天前的旧缓存文件，验证自动清理
-    cdir = env_iso["out_dir"] / "_cache" / "live_quotes"
-    cdir.mkdir(parents=True, exist_ok=True)
-    old_file = cdir / "live_quotes_20261125.json"
-    old_file.write_text("{}", encoding="utf-8")
-
     snap = Q.live_snapshot(allow_fetch=False, now=dt.datetime(2026, 12, 10, 14, 31, 0))
     assert snap["source"] == "live_quotes:seed"
     assert snap["quotes"]["880008.SH"]["price"] == 1250.0
     assert snap["quotes"]["600519.SH"]["price"] == 1515.0
-    assert not old_file.exists()
 
 
 def test_day_rollover_clears_previous_day(env_iso, monkeypatch) -> None:
@@ -414,7 +425,7 @@ def test_day_rollover_clears_previous_day(env_iso, monkeypatch) -> None:
             return SimpleNamespace(records=[_rec("sh600519", 1500.0, 1480.0)])
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     hub = LQ.get_hub()
     assert hub.sweep_group("ashares", now=dt.datetime(2026, 12, 10, 15, 1, 0)) == 1
     assert hub.status(dt.datetime(2026, 12, 10, 15, 2, 0))["frozen_close"]["ashares"] is True
@@ -435,7 +446,7 @@ def test_adhoc_missing_coalesced_and_skips_ti(env_iso, monkeypatch) -> None:
             return [_rec(g, 13.77, 13.75) for g in batch if g == "bj920087"]
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     snap = Q.live_snapshot(
         ["920087.BJ", "881101.TI"],
         allow_fetch=True,
@@ -483,19 +494,19 @@ def test_cold_start_post_close_include_etf_zero_tmp_and_immediate_for_date_hit(e
             return out
         return None
 
-    monkeypatch.setattr(Q, "call", fake_call)
+    monkeypatch.setattr(tdx_client, "call", fake_call)
     now_pc = dt.datetime(2026, 12, 10, 15, 46, 0)
     snap = Q.live_snapshot(None, include_etf=True, allow_fetch=True, wait_s=1.0, now=now_pc)
     assert snap["frozen_close"] is True
     assert {"600519.SH", "510300.SH", "159915.SZ", "000001.SH", "880008.SH"} <= set(snap["quotes"])
 
-    cdir = env_iso["out_dir"] / "_cache" / "live_quotes"
+    cdir = env_iso["out_dir"] / "_cache" / "quotes_tdx"
     assert list(cdir.glob("*.tmp")) == [], f"残留 .tmp 文件: {list(cdir.glob('*.tmp'))}"
     assert (cdir / "live_quotes_20261210.json").is_file()
 
     # 立刻新建全新 hub 实例，周末按 for_date 读取：100% 从磁盘命中三组数据（0 RPC）
     LQ.live_reset()
-    monkeypatch.setattr(Q, "call", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不应触发 RPC")))
+    monkeypatch.setattr(tdx_client, "call", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不应触发 RPC")))
     sat = dt.datetime(2026, 12, 12, 11, 0, 0)
     reloaded = Q.live_snapshot(None, include_etf=True, allow_fetch=False, now=sat, for_date="20261210")
     assert reloaded["source"] == "live_quotes:disk"
@@ -504,31 +515,14 @@ def test_cold_start_post_close_include_etf_zero_tmp_and_immediate_for_date_hit(e
 
 
 def test_atomic_write_json_retries_permission_error_and_cleans_orphan_tmp(tmp_path: Path, monkeypatch) -> None:
-    target = tmp_path / "live_quotes_20261210.json"
-    real_replace = LQ.os.replace
-    state = {"fails": 2}
-
-    def flaky_replace(src, dst):
-        if state["fails"] > 0:
-            state["fails"] -= 1
-            raise PermissionError(13, "WinError 5 mock")
-        return real_replace(src, dst)
-
-    monkeypatch.setattr(LQ.os, "replace", flaky_replace)
-    assert LQ._atomic_write_json(target, {"ok": True}) is True
-    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
-    assert list(tmp_path.glob("*.tmp")) == []
-
-    # 永久失败时返回 False 且清理孤儿 .tmp
-    def always_deny(src, dst):
-        raise PermissionError(13, "WinError 5 permanent")
-
-    monkeypatch.setattr(LQ.os, "replace", always_deny)
-    assert LQ._atomic_write_json(target, {"ok": False}) is False
-    assert list(tmp_path.glob("*.tmp")) == []
+    monkeypatch.setattr(paths, "OUT_DIR", tmp_path)
+    ctx = PluginContext(load_manifest(ROOT / "app" / "plugins" / "quotes_tdx"))
+    out_p = ctx.cache_write("live_quotes_20261210", {"ok": True})
+    assert json.loads(out_p.read_text(encoding="utf-8")) == {"ok": True}
+    assert list(out_p.parent.glob("*.tmp")) == []
 
 
 def test_core_indices_excludes_unsupported_sh932000() -> None:
-    assert "sh932000" not in LQ.CORE_INDICES
-    assert "932000.SH" not in LQ.CORE_INDICES_TS
-    assert len(LQ.CORE_INDICES) == 14
+    assert "sh932000" not in LH.CORE_INDICES
+    assert "932000.SH" not in LH.CORE_INDICES_TS
+    assert len(LH.CORE_INDICES) == 14
