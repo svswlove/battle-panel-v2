@@ -296,3 +296,194 @@ def test_all_real_plugins_pass_runtime_load() -> None:
     recs = core_main._load_all(ROOT / "app" / "plugins")
     bad = [(r.id, r.error) for r in recs if not r.ok]
     assert len(recs) == 21 and not bad, (len(recs), bad)
+
+
+# ---------------------------------------------------------------- Stage 0: Provider 契约 + AST 缓存
+
+
+def _make_manifest(
+    tmp_path: Path,
+    pid: str,
+    *,
+    kind: str = "domain",
+    provides: list[str] | None = None,
+    depends: list[str] | None = None,
+) -> contract.Manifest:
+    doc = {
+        "manifest_version": 1,
+        "id": pid,
+        "name": pid,
+        "version": "0.1.0",
+        "min_core_version": "0.5.0",
+        "enabled": True,
+        "kind": kind,
+        "backend": {"module": "backend", "entry": "register", "timeout_ms": 5000, "permissions": []},
+        "frontend": {"module": "frontend.js", "cards": []},
+        "data": {"read": [], "write": []},
+        "config": {},
+        "depends": depends or [],
+    }
+    if provides is not None:
+        doc["provides"] = provides
+    return contract.validate_manifest(doc, tmp_path / pid)
+
+
+def test_provider_manifest_validation_and_public(tmp_path: Path) -> None:
+    assert contract.CORE_VERSION == "0.5.0"
+
+    # 非法 kind 拒载
+    with pytest.raises(contract.ContractError, match="kind 非法"):
+        _make_manifest(tmp_path, "bad_kind", kind="unknown")
+
+    # domain 声明 provides 拒载
+    with pytest.raises(contract.ContractError, match="kind='provider'"):
+        _make_manifest(tmp_path, "dom_prov", kind="domain", provides=["quotes"])
+
+    # 未知 capability 拒载
+    with pytest.raises(contract.ContractError, match="未知能力"):
+        _make_manifest(tmp_path, "bad_cap", kind="provider", provides=["magic_cap"])
+
+    # 合法 provider 去重保序，且 public() 包含 provides；domain 的 public() 不含 provides
+    m_prov = _make_manifest(tmp_path, "prov_q", kind="provider", provides=["quotes", "quotes_ex", "quotes"])
+    assert m_prov.provides == ("quotes", "quotes_ex")
+    assert m_prov.public()["provides"] == ["quotes", "quotes_ex"]
+
+    m_dom = _make_manifest(tmp_path, "dom_ok", kind="domain")
+    assert m_dom.provides == ()
+    assert "provides" not in m_dom.public()
+
+
+def test_provider_r6_exemption_and_strict_r1_r2_r3_r5() -> None:
+    # domain 插件仍严格拦截 R6
+    dom_hits = scan_plugin_source(
+        "from eltdx import TdxClient\nTdxClient()\n",
+        "app/plugins/dom/backend.py",
+        "dom",
+        plugin_kind="domain",
+        provides=None,
+    )
+    assert any(rule == "R6_FORBIDDEN_QUOTE" for _, rule, _ in dom_hits)
+
+    # provider(provides={"quotes"}) 仅放行 eltdx / TdxClient，不放行 xtquant / urllib / requests
+    ok_q = scan_plugin_source(
+        "import eltdx\nfrom eltdx import TdxClient\nc = TdxClient()\n",
+        "app/plugins/pq/backend.py",
+        "pq",
+        plugin_kind="provider",
+        provides={"quotes"},
+    )
+    assert ok_q == set()
+
+    bad_q = scan_plugin_source(
+        "import xtquant\nfrom urllib.request import urlopen\nimport requests\n",
+        "app/plugins/pq/backend.py",
+        "pq",
+        plugin_kind="provider",
+        provides={"quotes"},
+    )
+    bad_syms = {sym for _, rule, sym in bad_q if rule == "R6_FORBIDDEN_QUOTE"}
+    assert {"xtquant", "urllib.request.urlopen", "requests"} <= bad_syms
+
+    # provider(provides={"quotes_f10"}) 仅放行 urllib.request / http.client / httpx / urlopen
+    ok_f10 = scan_plugin_source(
+        "import urllib.request\nfrom urllib.request import urlopen\nimport http.client\nimport httpx\nhttpx.get('http://x')\n",
+        "app/plugins/pf10/backend.py",
+        "pf10",
+        plugin_kind="provider",
+        provides={"quotes_f10"},
+    )
+    assert ok_f10 == set()
+
+    bad_f10 = scan_plugin_source(
+        "from eltdx import TdxClient\nimport requests\n",
+        "app/plugins/pf10/backend.py",
+        "pf10",
+        plugin_kind="provider",
+        provides={"quotes_f10"},
+    )
+    assert any(rule == "R6_FORBIDDEN_QUOTE" and "eltdx" in sym for _, rule, sym in bad_f10)
+    assert any(rule == "R6_FORBIDDEN_QUOTE" and sym == "requests" for _, rule, sym in bad_f10)
+
+    # provider(provides={"feed"}) 放行 xtquant / xtdata / eltdx / TdxClient
+    ok_feed = scan_plugin_source(
+        "from xtquant import xtdata\nfrom eltdx import TdxClient\nxtdata.get_full_tick(['000001.SZ'])\n",
+        "app/plugins/pfeed/backend.py",
+        "pfeed",
+        plugin_kind="provider",
+        provides={"feed"},
+    )
+    assert ok_feed == set()
+
+    # provider 依然 100% 强制 R1 / R2 / R3 / R5
+    prov_violations = scan_plugin_source(
+        "from app.core import quotes\n"
+        "import sys\nsys.path.append('/x')\n"
+        "from app.plugins.sector import backend\n"
+        "import sqlite3\nsqlite3.connect('a.db')\n",
+        "app/plugins/pq/backend.py",
+        "pq",
+        set(),
+        {"pq", "sector"},
+        plugin_kind="provider",
+        provides={"quotes", "quotes_f10", "feed"},
+    )
+    rules = {rule for _, rule, _ in prov_violations}
+    assert {"R1_CORE_IMPORT", "R2_SYS_PATH", "R3_CROSS_PLUGIN_OUTPUT", "R5_FORBIDDEN_DB"} <= rules
+
+
+def test_resolve_plugin_order_provider_first_and_duplicate_capability(tmp_path: Path) -> None:
+    m_dom_a = _make_manifest(tmp_path, "aaa_dom", kind="domain")
+    m_prov_z = _make_manifest(tmp_path, "zzz_prov", kind="provider", provides=["quotes"])
+    m_prov_b = _make_manifest(tmp_path, "bbb_prov", kind="provider", provides=["feed"])
+
+    ordered, errors = contract.resolve_plugin_order([m_dom_a, m_prov_z, m_prov_b])
+    assert errors == {}
+    assert [m.id for m in ordered] == ["bbb_prov", "zzz_prov", "aaa_dom"]
+
+    # 能力冲突：按 id 排序后，后者报错
+    m_p1 = _make_manifest(tmp_path, "prov_a", kind="provider", provides=["quotes"])
+    m_p2 = _make_manifest(tmp_path, "prov_b", kind="provider", provides=["quotes", "feed"])
+    m_dep = _make_manifest(tmp_path, "dom_use_b", kind="domain", depends=["prov_b"])
+    ordered2, errors2 = contract.resolve_plugin_order([m_p2, m_p1, m_dep])
+    assert [m.id for m in ordered2] == ["prov_a"]
+    assert "能力冲突" in errors2.get("prov_b", "")
+    assert "prov_b" in errors2.get("dom_use_b", "")
+
+
+def test_scan_plugin_file_cache_invalidation_on_fast_rewrite(tmp_path: Path) -> None:
+    py_file = tmp_path / "backend.py"
+    py_file.write_text("x = 1\n", encoding="utf-8")
+    hits1 = contract.scan_plugin_file(py_file, "app/plugins/demo/backend.py", "demo")
+    assert hits1 == set()
+
+    # 同秒内快速改写为同长度/不同内容的违规代码，blake2b 内容键必须立即失效命中
+    py_file.write_text("import requests\n", encoding="utf-8")
+    hits2 = contract.scan_plugin_file(py_file, "app/plugins/demo/backend.py", "demo")
+    assert any(rule == "R6_FORBIDDEN_QUOTE" and sym == "requests" for _, rule, sym in hits2)
+
+    # 再改回干净代码
+    py_file.write_text("x = 2\n", encoding="utf-8")
+    hits3 = contract.scan_plugin_file(py_file, "app/plugins/demo/backend.py", "demo")
+    assert hits3 == set()
+
+
+def test_import_provider_sdk_permissions_and_sys_path_restore(tmp_path: Path) -> None:
+    import sys
+
+    dom_ctx = contract.PluginContext(_make_manifest(tmp_path, "dom_a", kind="domain"))
+    with pytest.raises(PermissionError, match="非 provider"):
+        dom_ctx.import_provider_sdk("eltdx")
+
+    prov_f10 = contract.PluginContext(_make_manifest(tmp_path, "prov_f10", kind="provider", provides=["quotes_f10"]))
+    with pytest.raises(PermissionError, match="manifest.provides"):
+        prov_f10.import_provider_sdk("eltdx")
+    with pytest.raises(PermissionError, match="白名单"):
+        prov_f10.import_provider_sdk("os")
+
+    prov_q = contract.PluginContext(_make_manifest(tmp_path, "prov_q", kind="provider", provides=["quotes"]))
+    path_before = list(sys.path)
+    try:
+        prov_q.import_provider_sdk("eltdx")
+    except ModuleNotFoundError:
+        pass
+    assert sys.path == path_before

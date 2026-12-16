@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
+import threading
+import time
 from pathlib import Path
 
 from app.core.manifest import FORBIDDEN_LIB_IMPORT_PATTERNS
@@ -39,6 +42,40 @@ _QUOTE_ROOT_MODULES = frozenset({
 })
 _QUOTE_DOTTED_MODULES = frozenset({"urllib.request", "http.client"})
 _QUOTE_SYMBOL_NAMES = frozenset({"TdxClient", "xtdata", "urlopen"})
+
+_PROVIDER_R6_ALLOW: dict[str, frozenset[str]] = {
+    "quotes": frozenset({"eltdx", "TdxClient"}),
+    "quotes_ex": frozenset({"eltdx", "TdxClient"}),
+    "live_quotes": frozenset({"eltdx", "TdxClient"}),
+    "quotes_f10": frozenset({"urllib.request", "http.client", "httpx", "urlopen"}),
+    "feed": frozenset({"xtquant", "xtdata", "eltdx", "TdxClient"}),
+    "amv_live": frozenset({"xtquant", "xtdata", "eltdx", "TdxClient"}),
+}
+
+_AST_SCAN_LOCK = threading.Lock()
+_AST_SCAN_CACHE: dict[tuple, frozenset[tuple[str, str, str]]] = {}
+_AST_SCAN_CACHE_MAX = 4096
+_RECENT_MTIME_WINDOW_NS = 2_000_000_000
+
+
+def _provider_r6_allowed_symbols(plugin_kind: str, provides: set[str] | None) -> frozenset[str]:
+    if plugin_kind != "provider" or not provides:
+        return frozenset()
+    allowed: set[str] = set()
+    for cap in provides:
+        allowed.update(_PROVIDER_R6_ALLOW.get(cap, ()))
+    return frozenset(allowed)
+
+
+def _is_provider_r6_exempt(sym: str, allowed: frozenset[str]) -> bool:
+    if not allowed:
+        return False
+    if sym in allowed:
+        return True
+    for prefix in allowed:
+        if sym.startswith(prefix + "."):
+            return True
+    return False
 
 
 def _dotted_name(node: ast.AST) -> str | None:
@@ -128,10 +165,14 @@ def scan_plugin_source(
     plugin_id: str,
     declared_targets: set[str] | None = None,
     all_plugin_ids: set[str] | None = None,
+    *,
+    plugin_kind: str = "domain",
+    provides: set[str] | None = None,
 ) -> set[tuple[str, str, str]]:
     """对单个插件 Python 源码做 AST 架构边界扫描，返回 (rel_path, rule_id, symbol) 集合。"""
     declared = declared_targets or set()
     known_plugins = all_plugin_ids or set()
+    r6_allowed = _provider_r6_allowed_symbols(plugin_kind, provides)
     hits: set[tuple[str, str, str]] = set()
 
     try:
@@ -158,6 +199,8 @@ def scan_plugin_source(
     quote_symbol_aliases: dict[str, str] = {}
 
     def add(rule: str, sym: str) -> None:
+        if rule == "R6_FORBIDDEN_QUOTE" and _is_provider_r6_exempt(sym, r6_allowed):
+            return
         hits.add((rel_path, rule, sym))
 
     def check_module_name(mod_name: str, check_plugin_id: bool = True) -> None:
@@ -402,6 +445,65 @@ def scan_plugin_source(
     return hits
 
 
+def scan_plugin_file(
+    py_path: Path,
+    rel_path: str,
+    plugin_id: str,
+    declared_targets: set[str] | None = None,
+    all_plugin_ids: set[str] | None = None,
+    *,
+    plugin_kind: str = "domain",
+    provides: set[str] | None = None,
+) -> set[tuple[str, str, str]]:
+    """线程安全带缓存的插件文件 AST 扫描；近 2s 修改文件改用 blake2b 内容摘要作键防粗粒度时钟命中旧值。"""
+    resolved = Path(py_path).resolve()
+    declared_key = frozenset(declared_targets or ())
+    known_key = frozenset(all_plugin_ids or ())
+    provides_key = frozenset(provides or ())
+    st = resolved.stat()
+    now_ns = time.time_ns()
+
+    if now_ns - st.st_mtime_ns < _RECENT_MTIME_WINDOW_NS:
+        raw = resolved.read_bytes()
+        digest = hashlib.blake2b(raw, digest_size=16).digest()
+        cache_key: tuple = (
+            "hash", str(resolved), rel_path, digest,
+            plugin_id, declared_key, known_key, plugin_kind, provides_key,
+        )
+        with _AST_SCAN_LOCK:
+            cached = _AST_SCAN_CACHE.get(cache_key)
+        if cached is not None:
+            return set(cached)
+        src = raw.decode("utf-8", errors="replace")
+    else:
+        cache_key = (
+            "stat", str(resolved), rel_path, st.st_mtime_ns, st.st_size,
+            plugin_id, declared_key, known_key, plugin_kind, provides_key,
+        )
+        with _AST_SCAN_LOCK:
+            cached = _AST_SCAN_CACHE.get(cache_key)
+        if cached is not None:
+            return set(cached)
+        src = resolved.read_text(encoding="utf-8", errors="replace")
+
+    hits = frozenset(
+        scan_plugin_source(
+            src,
+            rel_path,
+            plugin_id,
+            set(declared_key),
+            set(known_key),
+            plugin_kind=plugin_kind,
+            provides=set(provides_key),
+        )
+    )
+    with _AST_SCAN_LOCK:
+        if len(_AST_SCAN_CACHE) >= _AST_SCAN_CACHE_MAX:
+            _AST_SCAN_CACHE.clear()
+        _AST_SCAN_CACHE[cache_key] = hits
+    return set(hits)
+
+
 def scan_all_plugins(root: Path | None = None) -> set[tuple[str, str, str]]:
     """扫描 app/plugins/<id>/**/*.py（排除 tests/ 与 __pycache__/）。"""
     base = Path(root) if root is not None else Path(__file__).resolve().parents[2]
@@ -414,12 +516,23 @@ def scan_all_plugins(root: Path | None = None) -> set[tuple[str, str, str]]:
     for pdir in plugin_dirs:
         manifest_data = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
         declared = _extract_declared_targets(manifest_data)
+        p_kind = str(manifest_data.get("kind", "domain"))
+        p_provides = set(manifest_data.get("provides") or [])
         for py in sorted(pdir.rglob("*.py")):
             if "tests" in py.parts or "__pycache__" in py.parts:
                 continue
             rel = py.relative_to(base).as_posix()
-            src = py.read_text(encoding="utf-8", errors="replace")
-            all_hits.update(scan_plugin_source(src, rel, pdir.name, declared, all_ids))
+            all_hits.update(
+                scan_plugin_file(
+                    py,
+                    rel,
+                    pdir.name,
+                    declared,
+                    all_ids,
+                    plugin_kind=p_kind,
+                    provides=p_provides,
+                )
+            )
     return all_hits
 
 

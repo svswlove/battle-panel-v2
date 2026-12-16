@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import importlib
 import importlib.util
 import json
 import logging
@@ -638,6 +639,53 @@ class PluginContext:
             "stderr": stderr,
             "timed_out": timed_out,
         }
+
+    _PROVIDER_SDK_RULES: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
+        "eltdx": (
+            frozenset({"quotes", "quotes_ex", "live_quotes", "feed", "amv_live"}),
+            ("envs/qmt312",),
+        ),
+        "xtquant": (
+            frozenset({"feed", "amv_live"}),
+            (),
+        ),
+        "xtquant.xtdata": (
+            frozenset({"feed", "amv_live"}),
+            (),
+        ),
+        "engine.executor.amv_live": (
+            frozenset({"amv_live"}),
+            ("", "engine"),
+        ),
+    }
+
+    def import_provider_sdk(self, module_name: str) -> Any:
+        """受控导入 provider 专用外部 SDK（隔离 sys.path 改动，严禁非 provider 调用）。"""
+        if self.manifest.kind != "provider":
+            raise PermissionError(
+                f"插件 {self.id} 非 provider（kind={self.manifest.kind}），禁止调用 import_provider_sdk"
+            )
+        rule = self._PROVIDER_SDK_RULES.get(module_name)
+        if rule is None:
+            raise PermissionError(f"模块 {module_name!r} 不在 provider SDK 白名单内")
+        req_caps, rel_dirs = rule
+        if not (set(self.manifest.provides) & req_caps):
+            raise PermissionError(
+                f"插件 {self.id} 未在 manifest.provides 声明所需能力 {sorted(req_caps)}，禁止导入 {module_name}"
+            )
+        extra_paths = [
+            str(paths.WS / rel if rel else paths.WS)
+            for rel in rel_dirs
+        ]
+        with _LIB_IMPORT_LOCK:
+            path_before = list(sys.path)
+            try:
+                for p in extra_paths:
+                    if p not in sys.path:
+                        sys.path.append(p)
+                return importlib.import_module(module_name)
+            finally:
+                sys.path[:] = path_before
 
     def lib(self, name: str) -> Any:
         """加载白名单口径库（纯函数模块），只返回声明的 exports 符号。"""

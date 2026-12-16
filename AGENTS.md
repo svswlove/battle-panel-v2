@@ -1,13 +1,15 @@
 # panel-v2 协作规则（给人类与子 Agent）
 
+> **最高架构约束**：先读 **`docs/ARCHITECTURE.md`**（项目架构宪法：微内核冻结、4 层边界、决策树、6 大反模式与双向棘轮纪律）。
+
 本文件只写“不会变”的边界；具体任务、接口细节看 `docs/CONTRACT.md` 和对应插件 README/测试。
-AI-Agent 快速定位与拆装导航：总览看 `docs/PROJECT_MAP.md`，全量插件表看 `docs/PLUGIN_INDEX.md`，插件启用/拆卸/新增清单看 `docs/DISASSEMBLY_GUIDE.md`。
+AI-Agent 快速定位与拆装导航：宪法看 `docs/ARCHITECTURE.md`，总览看 `docs/PROJECT_MAP.md`，全量插件表看 `docs/PLUGIN_INDEX.md`，插件启用/拆卸/新增与 Provider 替换清单看 `docs/DISASSEMBLY_GUIDE.md`。
 团队通用协作规则、禁自建 `.bak` 副本及改动登记（`OH-Works/文件修改日志/{YYYY-MM-DD}.md`）见上层 `OH-WorkSpace/AGENTS.md`。
 
 ## 1. 目录所有权
 
-- `app/core/`：只由 core owner 改。任何 manifest 契约变更必须先改 `docs/CONTRACT.md` 并升 `CORE_VERSION`。
-- `app/plugins/<id>/`：一个插件一个 owner；owner 只改自己的目录与自己的 `docs/<id>_contract.md`。
+- `app/core/`：**FROZEN（微内核冻结）**，只由 core owner 改，受 `tools/core_freeze_baseline.json` 双向棘轮守门。任何 manifest 契约变更必须先改 `docs/CONTRACT.md` 并升 `CORE_VERSION`。
+- `app/plugins/<id>/`：一个插件一个 owner（`domain` / `provider` / `extension`）；owner 只改自己的目录与自己的 `docs/<id>_contract.md`。
 - `themes/`：独立主题子项目（规范 `themes/SPEC.md`、JSON Schema、内置/社区主题包、校验与打包 CLI），严禁 `import app.*`，保持未来可独立拆仓。
 - `docs/`：任务相关文档可改；不要覆盖别人的报告，新增文件用清晰前缀。
 - `data/panel_v2/`：插件输出，随项目走；不得写生产 `data/panel/`。
@@ -38,17 +40,26 @@ AI-Agent 快速定位与拆装导航：总览看 `docs/PROJECT_MAP.md`，全量�
   7. 含 Canvas / 图表绘制的插件必须订阅主题切换（`subscribeTheme()` / `panel:theme-change`）并在 `unmount()` 清理；
   8. 卡片内部 `z-index <= 200`（高层浮层使用 `var(--z-*)`），所有按钮/操作需有 `:focus-visible`、`:active` 按压反馈与 `panel:toast` 状态提示。
 
-## 5. 测试与提交
+## 5. 测试与提交（T0 / T1 / T2 三层金字塔）
 
 ```powershell
 cd <panel-v2>
+
+# T0 (<5s): 单插件快速闭环（零 create_app()）
+python -m pytest app/plugins/<id>/tests -q
+
+# T1 (<20s): 宪法 / 架构 / 契约 / 主题全套守门
 python themes/tools/validate_theme.py --all --strict
-python -m pytest app/tests/test_theme_guard.py app/tests/test_theme_packs.py -q
-python -m pytest app/tests app/plugins/sector/tests app/plugins/kline/tests app/plugins/amv/tests app/plugins/battle_plan/tests app/plugins/watchlist/tests -q
+python -m pytest app/tests/test_core_freeze_guard.py app/tests/test_arch_guard.py app/tests/test_contract.py app/tests/test_contract_v2.py app/tests/test_mount_contract.py app/tests/test_theme_guard.py app/tests/test_theme_packs.py -q
+
+# T2 (<60s 目标): 全量回归 + 前端 Node 单测 + 活体门禁
+python -m pytest app tools -q
+node --test app/tests/js/*.test.mjs
 python tools\shadow_check.py --once
 python tools\cutover_gate.py
 ```
 
-- 改插件必须跑该插件测试；改 core 必须跑全套 + 契约测试。
+- 改单插件必跑 **T0 + T1**；改 `app/core/` 或壳层必跑 **T1 + T2**。
+- `tools/*_baseline.json`（含 `core_freeze_baseline.json`、`file_budget_baseline.json`、`test_isolation_baseline.json`）遵循双向棘轮：只缩不增，清零债务后须同步运行 `python -m app.core.core_guard --write-baseline` 收紧。
 - 每个提交只包含一个域；提交信息用 `feat(panel-v2): ...` / `fix(panel-v2): ...`。
 - 不提交 `data/`、`__pycache__`、`.pytest_cache`、密钥。

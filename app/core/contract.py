@@ -30,6 +30,7 @@ from app.core.arch_guard import (
     find_forbidden_lib_usage,
     find_forbidden_quote_usage,
     scan_all_plugins,
+    scan_plugin_file,
     scan_plugin_source,
 )
 from app.core.context import (
@@ -45,6 +46,8 @@ from app.core.manifest import (
     CARD_ID_RE,
     CORE_VERSION,
     FORBIDDEN_LIB_IMPORT_PATTERNS,
+    KNOWN_PLUGIN_KINDS,
+    KNOWN_PROVIDER_CAPABILITIES,
     MANIFEST_FILENAME,
     MANIFEST_VERSION,
     MODULE_RE,
@@ -104,6 +107,19 @@ def resolve_plugin_order(
     by_id: dict[str, Manifest] = {m.id: m for m in manifests}
     errors: dict[str, str] = {}
 
+    cap_owner: dict[str, str] = {}
+    for m in sorted(manifests, key=lambda item: item.id):
+        if not m.provides:
+            continue
+        for cap in m.provides:
+            owner = cap_owner.get(cap)
+            if owner is not None and owner != m.id:
+                errors[m.id] = f"能力冲突: 能力 {cap} 已被插件 {owner} 声明"
+                break
+        if m.id not in errors:
+            for cap in m.provides:
+                cap_owner[cap] = m.id
+
     changed = True
     while changed:
         changed = False
@@ -130,7 +146,10 @@ def resolve_plugin_order(
                 indegree[pid] += 1
                 dependents[dep].append(pid)
 
-    ready = sorted(pid for pid, deg in indegree.items() if deg == 0)
+    def _order_key(pid: str) -> tuple[int, str]:
+        return (0 if by_id[pid].kind == "provider" else 1, pid)
+
+    ready = sorted((pid for pid, deg in indegree.items() if deg == 0), key=_order_key)
     ordered: list[Manifest] = []
     while ready:
         cur = ready.pop(0)
@@ -139,7 +158,7 @@ def resolve_plugin_order(
             indegree[nxt] -= 1
             if indegree[nxt] == 0:
                 ready.append(nxt)
-        ready.sort()
+        ready.sort(key=_order_key)
 
     for pid in valid_ids:
         if by_id[pid] not in ordered:
@@ -168,8 +187,17 @@ def _enforce_plugin_arch_guard(plugin_dir: Path, manifest: Manifest) -> None:
         if "tests" in py_file.parts or "__pycache__" in py_file.parts:
             continue
         rel = f"app/plugins/{manifest.id}/{py_file.relative_to(plugin_dir).as_posix()}"
-        src = py_file.read_text(encoding="utf-8", errors="replace")
-        hits.update(scan_plugin_source(src, rel, manifest.id, declared, known_ids))
+        hits.update(
+            scan_plugin_file(
+                py_file,
+                rel,
+                manifest.id,
+                declared,
+                known_ids,
+                plugin_kind=manifest.kind,
+                provides=set(manifest.provides),
+            )
+        )
     if hits:
         detail = "; ".join(f"{r}:{s}@{f}" for f, r, s in sorted(hits)[:5])
         raise ContractError(f"架构守门拒载 ({manifest.id}): {detail}")
@@ -255,6 +283,8 @@ __all__ = [
     "FORBIDDEN_LIB_IMPORT_PATTERNS",
     "FileLockTimeout",
     "FrontendSpec",
+    "KNOWN_PLUGIN_KINDS",
+    "KNOWN_PROVIDER_CAPABILITIES",
     "KNOWN_RULES",
     "LoadedPlugin",
     "LockTimeoutError",
@@ -287,6 +317,7 @@ __all__ = [
     "register_hook",
     "resolve_plugin_order",
     "scan_all_plugins",
+    "scan_plugin_file",
     "scan_plugin_source",
     "scrub",
     "validate_manifest",

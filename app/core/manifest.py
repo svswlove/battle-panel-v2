@@ -11,8 +11,14 @@ from typing import Any
 
 from app.core import paths
 
-CORE_VERSION = "0.4.0"
+CORE_VERSION = "0.5.0"
 MANIFEST_VERSION = 1
+
+KNOWN_PLUGIN_KINDS: frozenset[str] = frozenset({"domain", "provider", "extension"})
+_LEGACY_PLUGIN_KINDS: frozenset[str] = frozenset({"compat", "panel"})
+KNOWN_PROVIDER_CAPABILITIES: frozenset[str] = frozenset({
+    "quotes", "quotes_ex", "quotes_f10", "live_quotes", "feed", "amv_live",
+})
 
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 CARD_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]*$")
@@ -134,6 +140,7 @@ class Manifest:
     outputs_read: tuple[str, ...] = ()
     nav: NavSpec | None = None
     parquet_read: tuple[str, ...] = ()
+    provides: tuple[str, ...] = ()
 
     @property
     def panel_write(self) -> tuple[str, ...]:
@@ -184,6 +191,8 @@ class Manifest:
             "config": scrub(self.config),
             "depends": list(self.depends),
         }
+        if self.provides:
+            out["provides"] = list(self.provides)
         if self.nav is not None:
             nav_doc: dict[str, Any] = {
                 "label": self.nav.label,
@@ -349,6 +358,26 @@ def validate_manifest(
     kind = data.get("kind", "domain")
     if not isinstance(kind, str) or not kind.strip():
         raise ContractError("manifest 字段 kind 必须是非空字符串")
+    kind = kind.strip()
+    if kind not in KNOWN_PLUGIN_KINDS and kind not in _LEGACY_PLUGIN_KINDS:
+        raise ContractError(
+            f"manifest 字段 kind 非法: {kind!r}（允许 {sorted(KNOWN_PLUGIN_KINDS)}）"
+        )
+
+    provides_raw = _as_list(data.get("provides", []), "provides")
+    provides: list[str] = []
+    for item in provides_raw:
+        cap = _as_str(item, "provides[]")
+        if cap not in KNOWN_PROVIDER_CAPABILITIES:
+            raise ContractError(
+                f"provides 含未知能力: {cap!r}（允许 {sorted(KNOWN_PROVIDER_CAPABILITIES)}）"
+            )
+        if cap not in provides:
+            provides.append(cap)
+    if provides and kind != "provider":
+        raise ContractError(
+            f"只有 kind='provider' 的插件可以声明 provides（当前 kind={kind!r}）"
+        )
 
     backend = _parse_backend(_require(data, "backend"))
     frontend = _parse_frontend(data.get("frontend"))
@@ -479,7 +508,7 @@ def validate_manifest(
         version=version,
         min_core_version=min_core,
         enabled=enabled,
-        kind=kind.strip(),
+        kind=kind,
         backend=backend,
         frontend=frontend,
         data_read=tuple(data_read),
@@ -504,6 +533,7 @@ def validate_manifest(
         outputs_read=tuple(outputs_read),
         nav=nav,
         parquet_read=tuple(parquet_read),
+        provides=tuple(provides),
     )
 
 

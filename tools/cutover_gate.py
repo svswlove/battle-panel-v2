@@ -161,14 +161,32 @@ def _check_no_write_code(rows: list[dict]) -> None:
         p for p in list(plugins_root.glob("*/**/*.py")) + list(plugins_root.glob("*/**/*.js"))
         if "tests" not in p.parts and "__pycache__" not in p.parts
     )
+    plugin_meta: dict[str, tuple[str, set[str]]] = {}
+    if plugins_root.is_dir():
+        for pdir in plugins_root.iterdir():
+            mf = pdir / "plugin.json"
+            if pdir.is_dir() and mf.is_file():
+                try:
+                    mdoc = json.loads(mf.read_text(encoding="utf-8"))
+                    plugin_meta[pdir.name] = (
+                        str(mdoc.get("kind", "domain")),
+                        set(mdoc.get("provides") or []),
+                    )
+                except Exception:  # noqa: BLE001
+                    plugin_meta[pdir.name] = ("domain", set())
     for path in files:
+        pid = path.relative_to(plugins_root).parts[0]
+        p_kind, p_provides = plugin_meta.get(pid, ("domain", set()))
+        allow_urlopen = p_kind == "provider" and "quotes_f10" in p_provides
         text = path.read_text(encoding="utf-8", errors="replace")
         for token in banned:
+            if allow_urlopen and token == "urllib.request.urlopen":
+                continue
             if token in text:
-                hits.append(f"{path.parent.name}/{path.name}:{token.strip()}")
+                hits.append(f"{pid}/{path.name}:{token.strip()}")
         if open_write_re.search(text) or open_kw_write_re.search(text):
             m = (open_write_re.search(text) or open_kw_write_re.search(text))
-            hits.append(f"{path.parent.name}/{path.name}:open-write:{m.group(0)[:40]}")
+            hits.append(f"{pid}/{path.name}:open-write:{m.group(0)[:40]}")
     rows.append({"item": "插件无写代码", "ok": not hits,
                  "detail": "clean (%d files)" % len(files) if not hits else "; ".join(hits[:6])})
 

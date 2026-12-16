@@ -1,7 +1,9 @@
 # 面板 v2 插件总线契约（唯一权威）
 
-**版本**：2.3（2026-12-13，只读 Parquet 目录白名单与可插拔时光机底座）｜ **core**：0.4.0
-**原则**：manifest 是纯数据；核心只做加载/路由/生命周期/健康；插件按域，不按小卡片拆。
+**版本**：2.4（2026-12-16，可插拔 Provider 插件协议与微内核冻结契约）｜ **core**：0.5.0
+**原则**：manifest 是纯数据；核心只做加载/路由/生命周期/健康；插件按域，不按小卡片拆；架构总纲见 `docs/ARCHITECTURE.md`。
+
+> 2.4 变更（2026-12-16，core `0.4.0 -> 0.5.0`）：正式确立三类插件 `kind`（`domain` / `provider` / `extension`）、`provider` 能力声明字段 `provides` 与重复能力冲突校验、确定性 `provider`-before-`domain` 加载顺序、Core 回放门面到 `*.provider` 钩子分派及 `NullProvider` 降级，以及受控 SDK 导入 `ctx.import_provider_sdk(module_name)`（§4.14）。现有 `domain` 插件零改动、100% 向后兼容。
 
 > 2.3 变更（2026-12-13，core `0.3.2 -> 0.4.0`）：新增只读 Parquet 目录白名单 `data.parquet` / `ctx.parquet_dir(name)`（§4.12）与极薄可插拔时光机底座 `app/core/sim_clock.py` / `ctx.sim`（§4.13）。`sim` 插件完全可插拔：禁用或删除（无 `sim.*` 钩子注册）时 Core 100% 退回原实盘行为，零报错、零副作用、旧插件零改动。
 
@@ -361,6 +363,49 @@ v9 递推，与 tick_feed 同一条算路）。这是**重模块 + 读 QMT** 的
 | `ths_index.db` | `index_daily` | `date <= '<W_daily>'`（实盘为 `TEXT YYYYMMDD`） |
 | `news.db` | `news_raw` / `news_group` | `source_ts <= <stream_ts>` / `first_source_ts <= <stream_ts>`（`INTEGER` 秒级时间戳） |
 | `buy_signal.db` | 全部业务表（`stock_signal` / `etf_signal`） | `WHERE 1=0`（空视图屏蔽单日覆写剧透） |
+
+### 4.14 可插拔 Provider 插件协议（`kind` / `provides` / `ctx.import_provider_sdk`，v2.4 / core 0.5.0 新增）
+
+**背景**：为贯彻 `docs/ARCHITECTURE.md`「微内核冻结 + 一切数据源可插拔替换」原则，行情、实时推送与活跃市值快照驱动不再焊死在 `app/core/`，而是通过标准 `kind: "provider"` 插件挂载；卸载或替换任意数据源插件无需改动核心代码或任何域插件。
+
+**1. 插件类型（`kind`）与能力声明（`provides`）**：
+
+- `manifest.kind` 必须属于 `KNOWN_PLUGIN_KINDS = {"domain", "provider", "extension"}`（默认 `"domain"`，未知值抛 `ContractError`）：
+  - `"domain"`：自包含业务域插件（默认，严格 R1–R6 零豁免）。
+  - `"provider"`：可替换数据源/行情/推送驱动插件。
+  - `"extension"`：可选壳级 UI 扩展插件（挂入壳标准插槽或根路由，可随时拆卸）。
+- 可选字段 `manifest.provides: list[str]`：
+  - **仅当 `kind == "provider"` 时允许非空**；`domain` / `extension` 若声明非空 `provides`，加载期直接抛 `ContractError`。
+  - 允许的能力白名单 `KNOWN_PROVIDER_CAPABILITIES`（自动去重保序，未知能力抛 `ContractError`）：
+    `quotes`、`quotes_ex`、`quotes_f10`、`live_quotes`、`feed`、`amv_live`。
+  - `Manifest.public()` 仅在 `provides` 非空时包含 `"provides": [...]`，确保既有 `domain` 插件 `public()` 输出 100% 向后兼容。
+- **能力冲突拦截**：在 `resolve_plugin_order()` 中对所有已启用插件做能力唯一性校验；若两个已启用 `provider` 声明同一能力 `cap`，按插件 `id` 字典序拒绝后者并在 `errors[m.id]` 记入 `"能力冲突: ..."`，阻止冲突插件加载。
+
+**2. 确定性 Provider-Before-Domain 加载顺序**：
+
+- `resolve_plugin_order()` 在 Kahn 拓扑排序的就绪队列中按 `(0 if kind == "provider" else 1, id)` 排序：
+  - 在完整满足所有显式 `depends` 依赖的前提下，所有 `kind == "provider"` 插件**严格先于** `domain` / `extension` 插件完成 `register(ctx)` 与钩子注册。
+
+**3. Core 薄门面、钩子分派与 `NullProvider` 降级**：
+
+- `ctx.quotes` / `ctx.feed` / `ctx.amv_live` 经由 Core 的回放态 Fail-Closed 门面，分派至已注册的 provider 钩子：
+  - `quotes.provider`（覆盖 `quotes` / `quotes_ex` / `quotes_f10`）
+  - `live_quotes.provider`（覆盖 `live_quotes`）
+  - `feed.provider`（覆盖 `feed`）
+  - `amv_live.provider`（覆盖 `amv_live`）
+- **安全降级（`NullProvider`）**：若无对应 `provider` 启用、钩子未注册或底层驱动不可用，Core 门面自动退化为 `NullProvider`（返回 `None` / 空列表 / 空字典 / 空快照），绝不抛错、不阻塞宿主启动、不造假数据；在时光机回放态下，Core 门面先于 provider 执行 Fail-Closed 拦截。
+
+**4. 受控 SDK 导入（`ctx.import_provider_sdk(module_name)`）与沙箱边界**：
+
+- `provider` 插件**严禁**修改 `sys.path`（R2 维持零豁免）；导入环境/工作区底层 SDK 必须统一调用 `ctx.import_provider_sdk(module_name)`：
+  - 仅 `manifest.kind == "provider"` 且声明了匹配能力时放行，否则抛 `PermissionError`：
+    - `"eltdx"` → 需在 `provides` 中声明 `quotes` / `quotes_ex` / `live_quotes` / `feed` / `amv_live` 之一；
+    - `"xtquant"` / `"xtquant.xtdata"` → 需声明 `feed` / `amv_live` 之一；
+    - `"engine.executor.amv_live"` → 需声明 `amv_live`。
+  - Core 在 `_LIB_IMPORT_LOCK` 锁内临时追加所需路径、`importlib.import_module(module_name)` 并在 `finally` 中恢复 `sys.path`，零残留。
+- **静态守门边界**：
+  - `app/core/arch_guard.py` 仅对 `kind == "provider"` 且声明了对应 `provides` 的插件豁免 `R6_FORBIDDEN_QUOTE` 对应驱动符号（`eltdx`/`TdxClient`、`xtquant`/`xtdata`、`quotes_f10` 的 `urllib.request`/`http.client`/`httpx`/`urlopen`）；**R1、R2、R3、R4、R5 维持 100% 强制拦截**。
+  - `tools/cutover_gate.py` 仅对 `kind == "provider"` 且声明 `"quotes_f10"` 的插件豁免 `urllib.request.urlopen`；所有文件写操作、SQL 写、HTTP 写方法与 `subprocess` 仍全局严禁。
 
 ## 5. 前端卡片
 
