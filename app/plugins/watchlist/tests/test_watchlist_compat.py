@@ -1060,7 +1060,7 @@ def test_add_auto_mmdd_at_9_creates_today_group(tmp_path, monkeypatch) -> None:
 
 
 def test_three_category_non_exclusive_and_custom_exclusive(tmp_path, monkeypatch) -> None:
-    """三类非互斥（持仓 / 自选+自建 / 每日选股），仅自建分组之间互斥；按组移出互不误伤。"""
+    """自选与自建分组独立不互斥、自建分组不自动归入自选；按组移出互不误伤。"""
     doc = _base_doc()
     doc["groups"].append({"id": "g_trend", "name": "趋势", "kind": "stock", "order": 2})
     ctx = _ctx(tmp_path, doc=doc)
@@ -1068,7 +1068,7 @@ def test_three_category_non_exclusive_and_custom_exclusive(tmp_path, monkeypatch
     _set_trading(ctx, True)
     client = _client(ctx)
 
-    # 1) 同一只票同时加入：持仓 + 追踪(自建) + 每日选股(1214) → 全部共存
+    # 1) 同一只票同时加入：持仓 + 追踪(自建) + 每日选股(1214) → 全部共存，且不自动归入「自选」
     client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "stock_holdings"})
     client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "3169210f"})
     client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "autoMmdd": True})
@@ -1076,33 +1076,35 @@ def test_three_category_non_exclusive_and_custom_exclusive(tmp_path, monkeypatch
     st = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
     assert set(st["groups"]) == {"stock_holdings", "3169210f", "sel_1214"}
     assert st["in_holdings"] is True
-    assert st["in_watchlist"] is True
+    assert st["in_watchlist"] is False
     assert st["in_mmdd"] is True
     assert st["mmdd_group"] == "sel_1214"
 
-    # 2) 再加入另一自建分组「趋势」→ 仅替换原自建组「追踪」，持仓与每日选股完好无损
+    # 2) 再加入另一自建分组「趋势」替换原自建「追踪」，再加入「自选」→ 与自建独立共存不互斥
     client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "g_trend"})
+    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "stock_default"})
     st2 = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
-    assert set(st2["groups"]) == {"stock_holdings", "g_trend", "sel_1214"}
+    assert set(st2["groups"]) == {"stock_holdings", "g_trend", "sel_1214", "stock_default"}
+    assert st2["in_watchlist"] is True
 
-    # 3) 自选组计数包含：未分组自选(603629) + 追踪(300750) + 趋势(600519) = 3 只
+    # 3) 自选组计数仅包含明确加入 stock_default 的票：603629 + 600519 = 2 只（不含只在追踪的 300750）
     en = client.get("/api/p/watchlist/enriched").json()
     gcounts = {g["id"]: g["count"] for g in en["groups"]}
-    assert gcounts["stock_default"] == 3
+    assert gcounts["stock_default"] == 2
     assert gcounts["stock_holdings"] == 1
     assert gcounts["g_trend"] == 1
     assert gcounts["sel_1214"] == 1
 
-    # 4) 按组移出：从「趋势」移出 → 离开自选/趋势，但仍保留在持仓与 1214 选股中
-    rm1 = client.post("/api/p/watchlist/remove", json={"code": "600519.SH", "group": "g_trend"}).json()
-    assert rm1["removed"] == 1
+    # 4) 从「自选」移出 → 仅移出 stock_default，不误伤趋势/持仓/1214
+    rm0 = client.post("/api/p/watchlist/remove", json={"code": "600519.SH", "group": "stock_default"}).json()
+    assert rm0["removed"] == 1
     st3 = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
-    assert set(st3["groups"]) == {"stock_holdings", "sel_1214"}
+    assert set(st3["groups"]) == {"stock_holdings", "g_trend", "sel_1214"}
     assert st3["in_watchlist"] is False and st3["in_holdings"] is True and st3["in_mmdd"] is True
 
-    # 5) 再加入「趋势」后从「自选(stock_default)」移出 → 一键移出整个自选大类，保留持仓与 1214
-    client.post("/api/p/watchlist/add", json={"code": "600519", "name": "贵州茅台", "group": "g_trend"})
-    client.post("/api/p/watchlist/remove", json={"code": "600519.SH", "group": "stock_default"})
+    # 5) 从「趋势」移出 → 仅移出 g_trend，其余分组完好
+    rm1 = client.post("/api/p/watchlist/remove", json={"code": "600519.SH", "group": "g_trend"}).json()
+    assert rm1["removed"] == 1
     st4 = client.get("/api/p/watchlist/state?kind=stock&code=600519").json()
     assert set(st4["groups"]) == {"stock_holdings", "sel_1214"}
 

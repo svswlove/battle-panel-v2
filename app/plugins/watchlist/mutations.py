@@ -90,7 +90,7 @@ def build_state(ctx: Any, kind: str = "stock", code: str = "", owner: Any = None
     return {
         "ok": True, "kind": k, "code": norm, "watched": watched, "groups": matched,
         "in_holdings": is_stk and (HOLDINGS_GROUP_ID in matched),
-        "in_watchlist": is_stk and (DEFAULT_STOCK_GROUP_ID in matched or any(group_category(g, gmap, "stock") == "custom" for g in matched)),
+        "in_watchlist": is_stk and (DEFAULT_STOCK_GROUP_ID in matched),
         "in_mmdd": is_stk and (mmdd_gid in matched), "mmdd_group": mmdd_gid, "mmdd_name": mmdd_name, "ts": _store._sim_now_str(ctx),
     }
 

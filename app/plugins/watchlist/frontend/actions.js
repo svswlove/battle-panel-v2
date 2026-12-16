@@ -1,9 +1,11 @@
 // 自选池写操作（/api/p/watchlist/*）、搜索下拉、分组管理、聚焦筛选、排序与拖拽
 import { esc, errText, LONGPRESS_MS, writeFont } from './css.js';
+import { openGroupContextMenu, closeGroupMenu } from './group_menu.js';
+import { isMmddGroup } from './render.js';
 
 const LOCKED = new Set(['stock_default', 'sector_default', 'stock_holdings']);
 
-export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups, summary, body, fontBox, findGroup, loadAll, showMsg, render, renderGroupsOnly, renderFontToggle, emit }) {
+export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups, mmdd, summary, body, fontBox, findGroup, itemsForGroup, loadAll, showMsg, render, renderGroupsOnly, renderFontToggle, emit }) {
   const closeDrop = () => { S.el.drop.hidden = true; S.el.drop.textContent = ''; };
   const closest = (ev, sel) => (ev.target && ev.target.closest ? ev.target.closest(sel) : null);
 
@@ -20,14 +22,15 @@ export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups
     const cur = findGroup(S.group), wantSec = kind === 'sector', targetGroup = (cur && (cur.kind === 'sector') === wantSec) ? S.group : (wantSec ? 'sector_default' : 'stock_default');
     await postAct('/api/p/watchlist/add', { kind: wantSec ? 'sector' : 'stock', code, name: name || '', group: targetGroup }, '加入失败', () => {
       if (cur && (cur.kind === 'sector') !== wantSec) { S.group = targetGroup; S.filter = ''; }
+      if (!wantSec) emit('panel:watchlist-changed', { action: 'add', group: targetGroup, code });
       return '已加入自选池：' + (name || code);
     });
   };
   const removeItem = async (code) => {
     const gname = (findGroup(S.group) || {}).name || '当前分组';
-    if (confirm('从「' + gname + '」移出 ' + code + '？')) await postAct('/api/p/watchlist/remove', { code, group: S.group || '' }, '移除失败', () => { S.eod.delete(code); S.live.delete(code); return '已从「' + gname + '」移出：' + code; });
+    if (confirm('从「' + gname + '」移出 ' + code + '？')) await postAct('/api/p/watchlist/remove', { code, group: S.group || '' }, '移除失败', () => { S.eod.delete(code); S.live.delete(code); emit('panel:watchlist-changed', { action: 'remove', group: S.group || '', code }); return '已从「' + gname + '」移出：' + code; });
   };
-  const moveCard = (code, gid) => postAct('/api/p/watchlist/move', { code, group: gid, from_group: S.group || '' }, '移动失败', () => { S.group = gid; S.filter = ''; }, { reloadOnErr: true });
+  const moveCard = (code, gid) => { const fromGid = S.group || ''; return postAct('/api/p/watchlist/move', { code, group: gid, from_group: fromGid }, '移动失败', () => { S.group = gid; S.filter = ''; emit('panel:watchlist-changed', { action: 'move', group: gid, from_group: fromGid, code }); }, { reloadOnErr: true }); };
   const reorderGroup = (codes, gid) => (codes.length ? postAct('/api/p/watchlist/reorder', { codes, group: gid }, '排序失败', null, { reloadOnErr: true }) : Promise.resolve());
   const addGroup = async () => {
     let raw = '';
@@ -88,13 +91,36 @@ export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups
   for (const e of ['pointerup', 'pointerleave', 'pointercancel']) groups.addEventListener(e, cancelPress);
   groups.addEventListener('click', (ev) => {
     if (closest(ev, '[data-act="gadd"]')) { ev.stopPropagation(); addGroup(); return; }
-    const del = closest(ev, '[data-act="gdel"]');
-    if (del) { ev.stopPropagation(); const p = del.closest('.wl-group'); if (p) deleteGroup(p.dataset.gid); return; }
     const pill = closest(ev, '.wl-group');
     if (pill && !S.editing && pill.dataset.gid !== S.group) { S.group = pill.dataset.gid; S.filter = ''; render(); }
   });
+  const moveGroupFirst = (gid) => {
+    if (!S.el.groups || LOCKED.has(gid)) return;
+    const ids = [...new Set([...S.el.groups.querySelectorAll('.wl-group')].map((el) => el.getAttribute('data-gid')).filter(Boolean))];
+    if (!ids.includes(gid)) return;
+    const rest = ids.filter((x) => x !== gid);
+    const insertAt = rest.findIndex((x) => !LOCKED.has(x));
+    if (insertAt < 0) return;
+    rest.splice(insertAt, 0, gid);
+    postAct('/api/p/watchlist/group/reorder', { ids: rest }, '分组排序失败', () => '已移到自定义分组最前', { reloadOnErr: true, clearData: true });
+  };
+  const onGroupContext = (ev) => {
+    const p = closest(ev, '.wl-group');
+    if (!p || !p.dataset.gid) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancelPress();
+    const g = findGroup(p.dataset.gid);
+    if (!g) return;
+    openGroupContextMenu({
+      ev, pill: p, group: g, locked: LOCKED.has(g.id), isMmdd: isMmddGroup(g),
+      itemsOfGroup: itemsForGroup, startRename, deleteGroup, moveGroupFirst, emit, showMsg,
+    });
+  };
   groups.addEventListener('dblclick', (ev) => { const p = closest(ev, '.wl-group'); if (p && p.dataset.gdefault !== '1') { ev.preventDefault(); cancelPress(); startRename(p); } });
-  groups.addEventListener('contextmenu', (ev) => { const p = closest(ev, '.wl-group'); if (p && p.dataset.gdefault !== '1') { ev.preventDefault(); cancelPress(); deleteGroup(p.dataset.gid); } });
+  groups.addEventListener('contextmenu', onGroupContext);
+  if (mmdd) mmdd.addEventListener('contextmenu', onGroupContext);
+  S.closeGroupMenu = closeGroupMenu;
   if (fontBox) fontBox.addEventListener('click', (ev) => {
     const btn = closest(ev, '[data-wl-font]'), f = btn && btn.dataset.wlFont;
     if (f && S.font !== f) { S.font = f; writeFont(f); if (wrap) wrap.dataset.wlFont = f; if (renderFontToggle) renderFontToggle(); }

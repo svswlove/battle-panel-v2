@@ -176,11 +176,11 @@ export function sectorCardHtml(it) {
 export function groupBarHtml(S, groupsOf) {
   const mk = (g) => {
     const isDefault = g.id === 'stock_default' || g.id === 'sector_default', isHoldings = g.id === 'stock_holdings', isLocked = isDefault || isHoldings;
-    const tip = isHoldings ? '内置持仓池（不可改名/删除）· 直连真实账本、K 线 B/S 点与每日复盘'
-      : (isDefault ? '默认自选（包含所有自建分组及未分组自选，不可改名/删除）· 拖卡片到此处移出当前自建组' : '双击改名 · 右键或长按删除 · 拖卡片到此处换组 · 拖动标签可调顺序');
+    const tip = isHoldings ? '内置持仓池（右键可设置同花顺只读同步 / 复制代码）· 直连真实账本与 K 线 B/S 点'
+      : (isDefault ? '默认自选（与自建分组独立、互不自动归入）· 右键可复制代码 / 同步 · 拖卡片到此处换入自选' : '右键管理（改名 / 同花顺同步 / 复制 / 删除）· 双击改名 · 拖卡片换组 · 拖动标签调序');
     return '<span class="wl-group' + (g.id === S.group ? ' is-on' : '') + '" data-gid="' + esc(g.id) + '" draggable="true" data-gkind="' + esc(g.kind)
       + '" data-gname="' + esc(g.name) + '" data-gdefault="' + (isLocked ? '1' : '0') + '" title="' + esc(tip) + '">'
-      + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span>' + (isLocked ? '' : '<span class="wl-gx" data-act="gdel" title="删除分组">✕</span>') + '</span>';
+      + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span></span>';
   };
   const gs = groupsOf();
   return gs.filter((g) => g.kind === 'stock' && !isMmddGroup(g)).map(mk).join('')

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自选池三类非互斥分组纯逻辑（持仓 / 自选+自建唯一互斥 / 每日选股，零 IO）。"""
+"""自选池独立非互斥分组纯逻辑（持仓 / 自选 / 自建分组 / 每日选股均独立共存，零 IO）。"""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -75,12 +75,9 @@ def item_in_group(item: Dict[str, Any], gid: str, gmap: Dict[str, Dict[str, Any]
     target = str(gid or "").strip()
     if not target:
         return False
-    gs = item_groups(item)
-    if target == DEFAULT_STOCK_GROUP_ID:
-        if str(item.get("kind") or "stock") != "stock":
-            return False
-        return DEFAULT_STOCK_GROUP_ID in gs or any(group_category(g, gmap, "stock") == "custom" for g in gs)
-    return target in gs
+    if target == DEFAULT_STOCK_GROUP_ID and str(item.get("kind") or "stock") != "stock":
+        return False
+    return target in item_groups(item)
 
 
 def has_holdings(item: Dict[str, Any], hold_gids: Optional[Set[str]] = None) -> bool:
@@ -97,44 +94,42 @@ def add_group_membership(
     if kind == "sector" or group_category(tgt, gmap, kind) == "sector":
         return [tgt], (cur != [tgt]), False
     cat = group_category(tgt, gmap, "stock")
-    if cat in ("holdings", "mmdd"):
-        return (cur, False, False) if tgt in cur else (cur + [tgt], True, False)
     if cat == "custom":
         prev_customs = [g for g in cur if group_category(g, gmap, "stock") == "custom"]
-        if tgt in cur and len(prev_customs) == 1 and DEFAULT_STOCK_GROUP_ID not in cur:
+        if tgt in cur and len(prev_customs) == 1:
             return cur, False, False
-        nxt = _dedupe(_drop_watchlist(cur, gmap) + [tgt])
+        kept = [g for g in cur if group_category(g, gmap, "stock") != "custom"]
+        nxt = _dedupe(kept + [tgt])
         return nxt, (nxt != cur), bool(prev_customs and any(g != tgt for g in prev_customs))
-    if DEFAULT_STOCK_GROUP_ID in cur or any(group_category(g, gmap, "stock") == "custom" for g in cur):
+    if tgt in cur:
         return cur, False, False
-    return cur + [DEFAULT_STOCK_GROUP_ID], True, False
+    return cur + [tgt], True, False
 
 
 def move_group_membership(
     cur_groups: Sequence[str], target_gid: str, gmap: Dict[str, Dict[str, Any]],
     kind: str = "stock", from_gid: str = "",
 ) -> List[str]:
-    _ = from_gid
-    cur, tgt = _dedupe(cur_groups), str(target_gid or "").strip()
+    cur, tgt, src = _dedupe(cur_groups), str(target_gid or "").strip(), str(from_gid or "").strip()
     if not tgt:
         return cur
     if kind == "sector" or group_category(tgt, gmap, kind) == "sector":
         return [tgt]
     cat = group_category(tgt, gmap, "stock")
     if cat == "custom":
-        return add_group_membership(cur, tgt, gmap, kind="stock")[0]
+        base = [g for g in cur if g != src] if (src and src == DEFAULT_STOCK_GROUP_ID) else cur
+        return add_group_membership(base, tgt, gmap, kind="stock")[0]
     if cat == "default":
-        return _dedupe(_drop_watchlist(cur, gmap) + [DEFAULT_STOCK_GROUP_ID])
+        base = [g for g in cur if g != src] if (src and src != tgt and src in cur) else cur
+        return _dedupe(base + [DEFAULT_STOCK_GROUP_ID])
     return _dedupe(cur + [tgt])
 
 
 def remove_group_membership(
     cur_groups: Sequence[str], target_gid: str, gmap: Dict[str, Dict[str, Any]], kind: str = "stock",
 ) -> List[str]:
+    _ = (gmap, kind)
     tgt = str(target_gid or "").strip()
     if not tgt:
         return []
-    cur = _dedupe(cur_groups)
-    if kind == "stock" and tgt == DEFAULT_STOCK_GROUP_ID:
-        return _drop_watchlist(cur, gmap)
-    return [g for g in cur if g != tgt]
+    return [g for g in _dedupe(cur_groups) if g != tgt]

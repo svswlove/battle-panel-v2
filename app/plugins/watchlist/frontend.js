@@ -3,8 +3,10 @@ import { EOD_TTL, MOD, PAYLOAD_CACHE_MS, LEVELS_CACHE_MS, HINTS_CACHE_MS, esc, c
 import { fresh, createSparkHydrator } from './frontend/spark.js';
 import { FILTER_LABELS, isStealthDist, isCoreHit, filterGroupItems, sortedGroupItems, summaryBarHtml, buildLevelIndex, listTableHtml, stockRowMeta, sectorLinksHtml, sectorCardHtml, isMmddGroup, groupBarHtml } from './frontend/render.js';
 import { bindWatchlistActions } from './frontend/actions.js';
+import { ensureMenuStyle } from './frontend/group_menu.js';
 
 ensureStyle();
+ensureMenuStyle();
 
 const mkEl = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const syncToggle = (box, sel, key, val) => { if (box) box.querySelectorAll(sel).forEach((b) => { const on = b.dataset[key] === val; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); }); };
@@ -57,13 +59,21 @@ export default {
       wrap.dataset.wlFont = S.font;
       const search = div('wl-search'), input = Object.assign(mkEl('input'), { type: 'text', placeholder: '搜股票 / 板块 / 代码…', autocomplete: 'off', spellcheck: false }), drop = div('wl-drop');
       drop.hidden = true; input.setAttribute('aria-label', '搜索后加入自选池'); search.append(input, drop);
-      const mmdd = div('wl-groups wl-mmdd'), viewBox = mkSeg('wl-view-seg', [['list', '列表'], ['card', '卡片']], 'wlView', 'wl-view-btn');
+      const mmddWrap = div('wl-mmdd-wrap'), mmddLbl = mkEl('span', 'wl-mmdd-lbl', '选股'), mmdd = div('wl-groups wl-mmdd');
+      mmddWrap.append(mmddLbl, mmdd);
+      const viewBox = mkSeg('wl-view-seg', [['list', '列表'], ['card', '卡片']], 'wlView', 'wl-view-btn');
       const fontBox = mkSeg('wl-font-seg', [['sm', '小'], ['md', '中'], ['lg', '大']], 'wlFont', 'wl-font-btn', mkEl('span', 'wl-font-lbl', '字号'));
-      const ledgerBtn = Object.assign(mkEl('button', 'wl-view-btn', '📥 识股 / 交割单'), { type: 'button', title: '文本/截图批量识股入池 · 导入券商交割单与真实持仓（直连 K 线 B/S 点）' });
+      const dispWrap = div('wl-pop-wrap'), dispBtn = Object.assign(mkEl('button', 'wl-tool-pill', 'Aa'), { type: 'button', title: '显示设置（字号：小 / 中 / 大）' });
+      const dispPop = div('wl-pop'); dispPop.hidden = true;
+      const dispRow = div('wl-pop-row'); dispRow.append(mkEl('span', '', '卡片字号'), fontBox); dispPop.append(dispRow);
+      dispBtn.addEventListener('click', (ev) => { ev.stopPropagation(); dispPop.hidden = !dispPop.hidden; });
+      dispWrap.append(dispBtn, dispPop);
+      const ledgerBtn = Object.assign(mkEl('button', 'wl-tool-pill', '📥 识股'), { type: 'button', title: '文本/截图批量识股入池 · 导入券商交割单与真实持仓（直连 K 线 B/S 点）' });
       ledgerBtn.addEventListener('click', () => emit('panel:open-real-ledger', { group: S.group }));
-      const modeBox = div('wl-mode'), bar = div('wl-bar'), groups = div('wl-groups'), summary = div('wl-summary'), msg = div('wl-msg', ''), body = div('wl-body');
-      head.append(meta, div('wl-gap'), ledgerBtn, viewBox, fontBox, modeBox, mmdd);
-      bar.append(groups); summary.hidden = true;
+      const modeBox = div('wl-mode'), toolbar = div('wl-toolbar'), bar = div('wl-bar'), groups = div('wl-groups'), summary = div('wl-summary'), msg = div('wl-msg', ''), body = div('wl-body');
+      toolbar.append(ledgerBtn, viewBox, modeBox, dispWrap);
+      head.append(meta, div('wl-gap'), toolbar);
+      bar.append(groups, mmddWrap); summary.hidden = true;
       const src = div('wl-src', '列表视图为 6 列高信号排布（点击表头排序，点 # 恢复拖拽序）；点击上方体检摘要胶囊可就地聚焦筛选；支持列表/卡片切换、拖拽改序与拖入分组标签换组。v6 打分与体检提示直连 score 插件唯一源（收盘口径），防线取自 focus_levels，买点徽标取自 buy_signal.db。');
       const ld = div('wl-loading'); ld.append(div('wl-spin'), div('wl-loading-txt', '正在加载自选池…')); body.append(ld);
       wrap.append(head, bar, summary, msg, body, src); root.append(wrap);
@@ -71,22 +81,21 @@ export default {
 
       const groupsOf = () => (S.data && S.data.groups) || [];
       const itemGroupsOf = (x) => (Array.isArray(x.groups) && x.groups.length ? x.groups : (x.group ? [x.group] : []));
-      const groupItems = () => {
-        const customIds = new Set(groupsOf().filter((g) => g && g.kind === 'stock' && g.id !== 'stock_holdings' && g.id !== 'stock_default' && !isMmddGroup(g)).map((g) => g.id));
-        return ((S.data && S.data.items) || []).filter((x) => {
-          const igs = itemGroupsOf(x);
-          return S.group === 'stock_default' ? (x.kind === 'stock' && igs.some((gid) => gid === 'stock_default' || customIds.has(gid))) : igs.includes(S.group);
-        });
-      };
+      const itemsForGroup = (gid) => ((S.data && S.data.items) || []).filter((x) => {
+        const igs = itemGroupsOf(x);
+        return igs.includes(gid) && (gid !== 'stock_default' || x.kind === 'stock');
+      });
+      const groupItems = () => itemsForGroup(S.group);
       const findGroup = (gid) => groupsOf().find((g) => g.id === gid) || null;
       const { hydrate } = createSparkHydrator({ S, api, groupItems });
 
       const renderMmdd = () => {
         if (!S.el.mmdd) return;
         const gs = groupsOf().filter(isMmddGroup).sort((a, b) => String(b.name).localeCompare(String(a.name)));
+        mmddWrap.hidden = !gs.length;
         S.el.mmdd.innerHTML = gs.length
-          ? gs.map((g) => '<span class="wl-group' + (g.id === S.group ? ' is-on' : '') + '" data-gid="' + esc(g.id) + '" data-gkind="stock" data-gname="' + esc(g.name) + '" title="' + esc(String(g.name) + ' 当日选股 · ' + (Number(g.count) || 0) + ' 只') + '">' + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span></span>').join('')
-          : '<span class="wl-mmdd-empty">还没有日期分组</span>';
+          ? gs.map((g) => '<span class="wl-group' + (g.id === S.group ? ' is-on' : '') + '" data-gid="' + esc(g.id) + '" data-gkind="stock" data-gname="' + esc(g.name) + '" title="' + esc(String(g.name) + ' 每日选股 · ' + (Number(g.count) || 0) + ' 只 · 右键管理/同步') + '">' + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span></span>').join('')
+          : '';
       };
       mmdd.addEventListener('click', (ev) => { const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null; if (pill && pill.dataset.gid && pill.dataset.gid !== S.group) { S.group = pill.dataset.gid; S.filter = ''; render(); } });
       const renderFontToggle = () => { if (S.el.wrap) S.el.wrap.dataset.wlFont = S.font; syncToggle(S.el.font, '.wl-font-btn', 'wlFont', S.font); };
@@ -149,7 +158,7 @@ export default {
         const d = S.data || {}, st = d.stats || {};
         S.el.meta.textContent = (st.total ?? (d.items || []).length) + ' 只 · 股 ' + (st.stocks ?? 0) + ' / 板 ' + (st.sectors ?? 0) + ' · 行情 ' + relTime(d.quote_asof);
         setHtml('_groupsHtml', S.el.groups, groupBarHtml(S, groupsOf));
-        renderMmdd(); syncToggle(S.el.view, '.wl-view-btn', 'wlView', S.view); renderFontToggle();
+        renderMmdd(); emit('panel:watchlist-rendered'); syncToggle(S.el.view, '.wl-view-btn', 'wlView', S.view); renderFontToggle();
         if (!(opts && opts.patchPrices) || S._modePainted !== S.mode) { S._modePainted = S.mode; renderMode(); }
         const sumHtml = summaryBarHtml(S, groupItems(), (findGroup(S.group) || { kind: 'stock' }).kind === 'sector');
         setHtml('_sumHtml', S.el.summary, sumHtml); S.el.summary.hidden = !sumHtml;
@@ -238,9 +247,25 @@ export default {
         loadAll();
       };
 
-      bindWatchlistActions({ S, api, wrap, input, drop, search, groups, summary, body, fontBox, findGroup, loadAll, showMsg, render, renderGroupsOnly: () => { S.el.groups.innerHTML = groupBarHtml(S, groupsOf); renderMmdd(); }, renderFontToggle, emit });
+      S.onDispDown = (ev) => { if (!dispPop.hidden && !dispWrap.contains(ev.target)) dispPop.hidden = true; };
+      document.addEventListener('mousedown', S.onDispDown, true);
+      bindWatchlistActions({ S, api, wrap, input, drop, search, groups, mmdd, summary, body, fontBox, findGroup, itemsForGroup, loadAll, showMsg, render, renderGroupsOnly: () => { S.el.groups.innerHTML = groupBarHtml(S, groupsOf); renderMmdd(); emit('panel:watchlist-rendered'); }, renderFontToggle, emit });
       S.onWlUpdated = () => { if (S.alive) { MOD.payload = { at: 0, data: null }; loadAll(); } };
       document.addEventListener('panel:watchlist-updated', S.onWlUpdated);
+      S.extDetachers = [];
+      (async () => {
+        try {
+          const h = await api.get('/api/health');
+          if (!S.alive || !h || !Array.isArray(h.plugins)) return;
+          if (h.plugins.includes('ths_sync')) {
+            const mod = await import('/plugins/ths_sync/frontend.js');
+            if (S.alive && mod && typeof mod.attachWatchlist === 'function') {
+              const det = mod.attachWatchlist({ api, mountBefore: ledgerBtn, getGroup: () => findGroup(S.group), getGroupBars: () => [S.el.groups, S.el.mmdd], reload: () => { MOD.payload = { at: 0, data: null }; return loadAll(); }, emit });
+              if (typeof det === 'function') S.extDetachers.push(det);
+            }
+          }
+        } catch (e) {}
+      })();
 
       const pc = MOD.payload;
       if (pc && pc.data && (Date.now() - pc.at) < PAYLOAD_CACHE_MS) {
@@ -254,7 +279,10 @@ export default {
       if (!S) return;
       S.alive = false; clearTimeout(S.searchTimer);
       if (S.onDocDown) document.removeEventListener('mousedown', S.onDocDown, true);
+      if (S.onDispDown) document.removeEventListener('mousedown', S.onDispDown, true);
       if (S.onWlUpdated) document.removeEventListener('panel:watchlist-updated', S.onWlUpdated);
+      if (S.closeGroupMenu) S.closeGroupMenu();
+      (S.extDetachers || []).forEach((fn) => { try { fn(); } catch (e) {} });
       S.els.clear(); this._wl = null;
     },
     async refresh() {
