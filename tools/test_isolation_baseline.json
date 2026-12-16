@@ -1,18 +1,7 @@
 {
   "version": 1,
   "files": {
-    "app/plugins/emotion/tests/test_emotion_contract.py": 1,
-    "app/plugins/news/tests/test_news_ingest.py": 1,
     "app/plugins/ops/tests/test_ops_topology.py": 2,
-    "app/plugins/paper/tests/test_paper_api.py": 1,
-    "app/plugins/perfect_chart/tests/test_perfect_chart_plugin.py": 3,
-    "app/plugins/score/tests/test_score_plugin.py": 21,
-    "app/plugins/sector/tests/test_sector_compat_routes.py": 1,
-    "app/plugins/sector/tests/test_sector_contract.py": 1,
-    "app/plugins/sim/tests/test_destructive_v3.py": 1,
-    "app/plugins/thermometer/tests/test_breadth_temperature.py": 1,
-    "app/plugins/thermometer/tests/test_thermometer_contract.py": 1,
-    "app/plugins/thermometer/tests/test_thermometer_dims.py": 1,
-    "app/plugins/valuation/tests/test_valuation_plugin.py": 5
+    "app/plugins/sim/tests/test_destructive_v3.py": 1
   }
 }
