@@ -37,10 +37,8 @@
     var meta = null;
     try { var parsed = JSON.parse(localStorage.getItem('panel_theme_meta') || 'null'); if (parsed && parsed.id === theme) meta = parsed; } catch (e) {}
     var base = (theme === 'light' || theme === 'eyecare') ? 'light' : (theme === 'dark' ? 'dark' : (meta && meta.base === 'light' ? 'light' : 'dark'));
-    root.setAttribute('data-theme', theme); root.setAttribute('data-theme-base', base);
-    root.setAttribute('data-fs', fs); root.setAttribute('data-userfx', fx);
-    if (meta && typeof meta.derivedCss === 'string' && meta.derivedCss && meta.derivedCss.indexOf('[data-theme="' + theme + '"]') === 0
-        && meta.derivedCss.indexOf('</') < 0 && meta.derivedCss.indexOf('@import') < 0 && meta.derivedCss.indexOf('url(') < 0) {
+    root.setAttribute('data-theme', theme); root.setAttribute('data-theme-base', base); root.setAttribute('data-fs', fs); root.setAttribute('data-userfx', fx);
+    if (meta && typeof meta.derivedCss === 'string' && meta.derivedCss && meta.derivedCss.indexOf('[data-theme="' + theme + '"]') === 0 && meta.derivedCss.indexOf('</') < 0 && meta.derivedCss.indexOf('@import') < 0 && meta.derivedCss.indexOf('url(') < 0) {
       var st = document.createElement('style'); st.setAttribute('data-theme-pack-derived', theme); st.textContent = meta.derivedCss; document.head.appendChild(st);
     }
   } catch (e) {}
@@ -49,24 +47,14 @@
 </head>
 <body>
 <aside class="rail" id="rail">
-  <button type="button" class="rail-btn" id="rail-search" aria-label="搜索" title="搜索（股票 / ETF / 板块）">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.6"/><path d="M20 20l-4.2-4.2"/></svg>
-    <span class="tip">搜索</span>
-  </button>
+  <button type="button" class="rail-btn" id="rail-search" aria-label="搜索" title="搜索（股票 / ETF / 板块）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.6"/><path d="M20 20l-4.2-4.2"/></svg><span class="tip">搜索</span></button>
   <div class="rail-tabs" id="rail-tabs"></div>
   <div class="rail-spacer"></div>
   <div class="rail-util-sep" aria-hidden="true"></div>
   <div class="rail-util-tabs" id="rail-util-tabs" aria-label="工具与后台"></div>
-  <button type="button" class="rail-btn" id="rail-notes" aria-label="标注清单" aria-pressed="false" title="标注清单：按页面看全部标注并推进阶段">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7.2L7 20.5v-4H5A1.5 1.5 0 0 1 3.5 15V6A1.5 1.5 0 0 1 5 4.5z"/><path d="M7.5 8.5h9M7.5 11.8h5.5"/></svg>
-    <span class="tip">标注清单</span>
-  </button>
-  <button type="button" class="rail-btn" id="rail-gear" aria-label="设置" title="设置">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.2 5.2l1.9 1.9M16.9 16.9l1.9 1.9M18.8 5.2l-1.9 1.9M7.1 16.9l-1.9 1.9"/></svg>
-    <span class="lamp" id="gear-lamp"></span><span class="tip">设置</span>
-  </button>
+  <button type="button" class="rail-btn" id="rail-notes" aria-label="标注清单" aria-pressed="false" title="标注清单：按页面看全部标注并推进阶段"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7.2L7 20.5v-4H5A1.5 1.5 0 0 1 3.5 15V6A1.5 1.5 0 0 1 5 4.5z"/><path d="M7.5 8.5h9M7.5 11.8h5.5"/></svg><span class="tip">标注清单</span></button>
+  <button type="button" class="rail-btn" id="rail-gear" aria-label="设置" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.2 5.2l1.9 1.9M16.9 16.9l1.9 1.9M18.8 5.2l-1.9 1.9M7.1 16.9l-1.9 1.9"/></svg><span class="lamp" id="gear-lamp"></span><span class="tip">设置</span></button>
 </aside>
-
 <main class="main" id="main">
   <h1 class="sr-only" id="main-title">面板</h1><span class="sr-only" id="main-sub"></span>
   <span class="req-pill" id="req-pill" data-un="1" hidden aria-live="polite"><i class="req-spin" aria-hidden="true"></i><span id="req-pill-text">读取数据中…</span></span>
@@ -74,34 +62,18 @@
   <nav class="shell-subtabs" id="shell-subtabs" aria-label="子视图切换" hidden></nav>
   <section class="stage" id="stage" aria-live="polite"><div class="empty" id="empty">正在加载插件…</div></section>
   <div class="stage-shield" id="stage-shield" data-un="1" hidden aria-hidden="true">
-    <div class="sh-wire" aria-hidden="true">
-      <div class="sh-kpis"><i></i><i></i><i></i><i></i></div>
-      <div class="sh-cols"><div class="sh-box"><span></span><span></span><span></span><span></span></div><div class="sh-box"><span></span><span></span><span></span></div></div>
-    </div>
-    <div class="sh-card" role="status" aria-live="polite">
-      <i class="sh-spin" aria-hidden="true"></i>
-      <div class="sh-txt"><div class="sh-title" id="sh-title">正在加载页面…</div><div class="sh-sub" id="sh-sub">正在等待服务器返回数据</div></div>
-    </div>
+    <div class="sh-wire" aria-hidden="true"><div class="sh-kpis"><i></i><i></i><i></i><i></i></div><div class="sh-cols"><div class="sh-box"><span></span><span></span><span></span><span></span></div><div class="sh-box"><span></span><span></span><span></span></div></div></div>
+    <div class="sh-card" role="status" aria-live="polite"><i class="sh-spin" aria-hidden="true"></i><div class="sh-txt"><div class="sh-title" id="sh-title">正在加载页面…</div><div class="sh-sub" id="sh-sub">正在等待服务器返回数据</div></div></div>
   </div>
 </main>
-
 <div class="scrim" id="scrim"></div>
-
 <aside class="drawer" id="drawer" aria-label="设置">
   <div class="dr-hd"><span class="dr-t">设置</span><button type="button" class="dr-x" id="drawer-close" aria-label="关闭">✕</button></div>
   <div class="dr-body">
-    <div class="sec">
-      <div class="sec-t">工作台状态</div>
-      <div class="stat s-running" id="stat"><span class="dot"></span><span class="lab" id="stat-lab">加载中…</span><span class="dd" id="stat-data"></span><span class="dd" id="stat-factor"></span><span class="ts" id="stat-ts"></span></div>
-      <div class="hint" id="stat-hint"></div>
-    </div>
+    <div class="sec"><div class="sec-t">工作台状态</div><div class="stat s-running" id="stat"><span class="dot"></span><span class="lab" id="stat-lab">加载中…</span><span class="dd" id="stat-data"></span><span class="dd" id="stat-factor"></span><span class="ts" id="stat-ts"></span></div><div class="hint" id="stat-hint"></div></div>
     <div class="sec">
       <div class="sec-t">主题风格</div>
-      <div class="ts-bar">
-        <button type="button" class="ts-act is-primary" id="btn-theme-import">📦 导入主题包 (.zip)</button>
-        <button type="button" class="ts-act" id="btn-theme-reload" title="重新扫描本地主题包">↻ 重载</button>
-        <input type="file" id="theme-zip-input" accept=".zip,.paneltheme.zip" hidden />
-      </div>
+      <div class="ts-bar"><button type="button" class="ts-act is-primary" id="btn-theme-import">📦 导入主题包 (.zip)</button><button type="button" class="ts-act" id="btn-theme-reload" title="重新扫描本地主题包">↻ 重载</button><input type="file" id="theme-zip-input" accept=".zip,.paneltheme.zip" hidden /></div>
       <div class="seg" id="theme-seg" role="radiogroup" aria-label="主题"></div>
       <div class="ts-invalid" id="theme-invalid" hidden></div>
     </div>
@@ -132,35 +104,20 @@
           <select id="ai-model-select" class="ai-sel" aria-label="已检测到的可用模型" hidden></select>
           <input type="text" id="ai-model" class="ai-inp" placeholder="模型名称（或点上方检测自动读取）" autocomplete="off" spellcheck="false" />
           <div class="ai-think-hd"><span class="ai-step-lbl">③ 思考强度</span><span class="ai-think-badge" id="ai-think-badge">⚡ 标准快答</span></div>
-          <div class="ai-effort-seg" id="ai-effort-seg" role="group" aria-label="思考强度">
-            <button type="button" data-effort="auto" class="is-on" aria-pressed="true">默认</button><button type="button" data-effort="off" aria-pressed="false">关闭</button><button type="button" data-effort="low" aria-pressed="false">轻度</button><button type="button" data-effort="medium" aria-pressed="false">标准</button><button type="button" data-effort="high" aria-pressed="false">深度</button>
-          </div>
+          <div class="ai-effort-seg" id="ai-effort-seg" role="group" aria-label="思考强度"><button type="button" data-effort="auto" class="is-on" aria-pressed="true">默认</button><button type="button" data-effort="off" aria-pressed="false">关闭</button><button type="button" data-effort="low" aria-pressed="false">轻度</button><button type="button" data-effort="medium" aria-pressed="false">标准</button><button type="button" data-effort="high" aria-pressed="false">深度</button></div>
           <div class="ai-think-hint" id="ai-think-hint">常规快速对话模型，响应快、无独立思考强度档位。</div>
           <div class="row"><button type="button" class="btn primary" id="btn-ai-save">💾 保存</button><button type="button" class="btn" id="btn-ai-test">⚡ 测试</button><button type="button" class="btn danger" id="btn-ai-clear">清除</button></div>
         </div>
         <div class="msg" id="ai-msg"></div>
-        <div class="ai-mcp-box" id="ai-mcp-box">
-          <div class="ai-mcp-hd">🔌 外部 AI 接入（MCP · Cherry Studio / Claude）</div>
-          <div class="ai-mcp-url" id="ai-mcp-url">http://127.0.0.1:8810/mcp</div>
-          <div class="row"><button type="button" class="btn" id="btn-mcp-copy-url">📋 复制地址</button><button type="button" class="btn" id="btn-mcp-copy-cfg">🧩 复制配置 JSON</button></div>
-        </div>
+        <div class="ai-mcp-box" id="ai-mcp-box"><div class="ai-mcp-hd">🔌 外部 AI 接入（MCP · Cherry Studio / Claude）</div><div class="ai-mcp-url" id="ai-mcp-url">http://127.0.0.1:8810/mcp</div><div class="row"><button type="button" class="btn" id="btn-mcp-copy-url">📋 复制地址</button><button type="button" class="btn" id="btn-mcp-copy-cfg">🧩 复制配置 JSON</button></div></div>
       </details>
     </div>
-    <div class="sec">
-      <div class="sec-t">服务与插件</div>
-      <div class="row dr-ops-row"><button type="button" class="btn" id="btn-reload">↻ 重新加载插件</button><button type="button" class="btn" id="btn-restart">⚡ 重启面板</button></div>
-      <div class="msg" id="svc-msg"></div><div class="msg" id="core-version"></div>
-    </div>
+    <div class="sec"><div class="sec-t">服务与插件</div><div class="row dr-ops-row"><button type="button" class="btn" id="btn-reload">↻ 重新加载插件</button><button type="button" class="btn" id="btn-restart">⚡ 重启面板</button></div><div class="msg" id="svc-msg"></div><div class="msg" id="core-version"></div></div>
   </div>
   <div class="dr-ft">作战面板 v2 · 开源主题包体系</div>
 </aside>
-
-<div class="s-panel" id="s-panel" hidden>
-  <div class="sp-hd"><input id="s-input" type="text" placeholder="代码 / 名称 / 拼音首字母" autocomplete="off" spellcheck="false" /><button type="button" id="s-close" aria-label="关闭">✕</button></div>
-  <div id="s-body" class="sp-body"></div>
-</div>
+<div class="s-panel" id="s-panel" hidden><div class="sp-hd"><input id="s-input" type="text" placeholder="代码 / 名称 / 拼音首字母" autocomplete="off" spellcheck="false" /><button type="button" id="s-close" aria-label="关闭">✕</button></div><div id="s-body" class="sp-body"></div></div>
 <div class="toast" id="toast" hidden></div>
-
 <script type="module" src="/static/shell.js"></script>
 <script type="module" src="/static/v2_note.js"></script>
 </body>

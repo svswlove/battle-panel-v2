@@ -5,177 +5,130 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>作战面板 v2 · 开箱引导与控制中心</title>
 <style>
-  :root{
-    --bg:#0f1218;--panel:rgba(22,27,38,0.88);--panel-2:rgba(30,37,52,0.75);
-    --border:rgba(138,180,248,0.18);--border-hi:rgba(138,180,248,0.45);
-    --text:#e8eef8;--muted:#93a3bd;--accent:#8ab4f8;--ok:#46c97e;--warn:#fdd663;--err:#ff6b66;
+  :root {
+    --bg: #0f1218; --panel: rgba(22,27,38,.88); --panel-2: rgba(30,37,52,.75);
+    --border: rgba(138,180,248,.18); --border-hi: rgba(138,180,248,.45);
+    --text: #e8eef8; --muted: #93a3bd; --accent: #8ab4f8; --ok: #46c97e; --warn: #fdd663; --err: #ff6b66;
   }
-  *{box-sizing:border-box}
-  html,body{margin:0;min-height:100%;background:radial-gradient(circle at 18% 0%,#1a2234 0%,#0f1218 58%);color:var(--text);font-family:"Microsoft YaHei UI","Segoe UI",sans-serif}
-  .wrap{max-width:1040px;margin:0 auto;padding:24px 24px 48px}
-  .hero{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin-bottom:16px;padding:18px 22px;border-radius:18px;background:var(--panel);border:1px solid var(--border);backdrop-filter:blur(14px)}
-  .hero h1{margin:0 0 6px;font-size:21px;font-weight:700;letter-spacing:.3px}
-  .hero p{margin:0;font-size:13px;color:var(--muted)}
-  .badge{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:12px;background:rgba(138,180,248,0.12);border:1px solid var(--border);color:var(--accent)}
-  .step-tag{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(138,180,248,0.16);color:var(--accent);margin-right:8px}
-  .ready-banner{display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;padding:14px 18px;border-radius:14px;background:rgba(70,201,126,0.12);border:1px solid rgba(70,201,126,0.42);color:#b7f7d0;font-size:13px}
-  .ready-banner.show{display:flex}
-  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:12px}
-  @media(max-width:860px){.grid3{grid-template-columns:1fr}}
-  .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:12px}
-  @media(max-width:720px){.grid2{grid-template-columns:1fr}}
-  .card{display:flex;flex-direction:column;justify-content:space-between;padding:18px;border-radius:14px;background:rgba(15,19,28,0.68);border:1px solid var(--border);transition:border-color .18s,transform .18s}
-  .card:hover{border-color:var(--border-hi);transform:translateY(-2px)}
-  .card h2{margin:0 0 8px;font-size:15px}
-  .card p{margin:0 0 12px;font-size:12.5px;line-height:1.6;color:var(--muted)}
-  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;border-radius:10px;border:1px solid var(--border);background:var(--panel-2);color:var(--text);font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;transition:all .15s}
-  .btn:hover{border-color:var(--accent);background:rgba(138,180,248,0.16)}
-  .btn-primary{background:linear-gradient(135deg,#3b82f6,#6366f1);border-color:transparent;color:#fff}
-  .btn-primary:hover{filter:brightness(1.1)}
-  .btn-ok{background:rgba(70,201,126,0.16);border-color:rgba(70,201,126,0.4);color:#8af0b4}
-  .btn-warn{background:rgba(253,214,99,0.14);border-color:rgba(253,214,99,0.38);color:#fde68a}
-  .btn-danger{background:rgba(255,107,102,0.12);border-color:rgba(255,107,102,0.35);color:#fca5a5}
-  .btn:disabled{opacity:.55;cursor:not-allowed}
-  .section{padding:18px 22px;border-radius:16px;background:var(--panel);border:1px solid var(--border);margin-bottom:16px}
-  .section h3{margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-  input[type=password],input[type=text]{flex:1;min-width:220px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(11,15,23,0.85);color:var(--text);font-size:13px;outline:none}
-  input:focus{border-color:var(--accent)}
-  .hint{font-size:12px;color:var(--muted);line-height:1.65;margin-top:8px}
-  .status-line{margin-bottom:14px;padding:12px 14px;border-radius:12px;font-size:13px;background:rgba(22,27,38,0.92);border:1px solid var(--border);display:none}
-  .status-line.show{display:block}
-  .status-line.ok{border-color:rgba(70,201,126,0.5);color:#8af0b4}
-  .status-line.err{border-color:rgba(255,107,102,0.55);color:#fca5a5}
-  .progress-wrap{margin-bottom:16px;padding:16px 18px;border-radius:14px;background:var(--panel);border:1px solid var(--border-hi);display:none}
-  .progress-wrap.show{display:block}
-  .bar-bg{height:9px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin:8px 0}
-  .bar-fill{height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#46c97e);transition:width .25s}
-  pre.logbox{margin:8px 0 0;padding:10px 12px;max-height:160px;overflow:auto;border-radius:10px;background:#090c12;border:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:#b8c7df;white-space:pre-wrap;line-height:1.55}
-  .checkline{display:flex;align-items:flex-start;gap:8px;margin-top:8px;font-size:12px;color:#cbd5e1;cursor:pointer}
-  .pref-tile{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:12px;background:rgba(15,19,28,0.62);border:1px solid var(--border);cursor:pointer;font-size:12.5px;line-height:1.5}
-  .pref-tile:hover{border-color:var(--border-hi)}
-  .pref-tile input{margin-top:3px;accent-color:#3b82f6}
-  .pref-tile small{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
-  details.disclosure{margin-top:12px;border-radius:12px;background:rgba(11,15,23,0.65);border:1px solid var(--border);padding:10px 14px}
-  details.disclosure summary{cursor:pointer;font-size:12.5px;color:var(--accent);font-weight:600;user-select:none}
-  details.disclosure[open] summary{margin-bottom:10px}
-  .dropzone{border:1px dashed var(--border-hi);border-radius:12px;padding:14px;text-align:center;font-size:12px;color:var(--muted);cursor:pointer;background:rgba(15,18,24,0.45)}
-  .dropzone.drag{background:rgba(138,180,248,0.14);color:var(--text)}
-  code{padding:1px 5px;border-radius:5px;background:rgba(138,180,248,0.12);color:#c7dcff;font-size:12px}
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: radial-gradient(circle at 18% 0%, #1a2234 0%, #0f1218 58%); color: var(--text); font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 24px 24px 48px; }
+  .hero, .section { padding: 18px 22px; background: var(--panel); border: 1px solid var(--border); margin-bottom: 16px; border-radius: 16px; }
+  .hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; border-radius: 18px; backdrop-filter: blur(14px); }
+  .hero h1 { margin: 0 0 6px; font-size: 21px; font-weight: 700; letter-spacing: .3px; }
+  .hero p { margin: 0; font-size: 13px; color: var(--muted); }
+  .section h3 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .badge, .step-tag { display: inline-flex; align-items: center; border-radius: 999px; color: var(--accent); }
+  .badge { gap: 6px; padding: 6px 12px; font-size: 12px; background: rgba(138,180,248,.12); border: 1px solid var(--border); }
+  .step-tag { padding: 3px 9px; font-size: 11px; font-weight: 700; background: rgba(138,180,248,.16); margin-right: 8px; }
+  .ready-banner { display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; padding: 14px 18px; border-radius: 14px; background: rgba(70,201,126,.12); border: 1px solid rgba(70,201,126,.42); color: #b7f7d0; font-size: 13px; }
+  .ready-banner.show { display: flex; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 12px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px; }
+  @media (max-width: 860px) { .grid3 { grid-template-columns: 1fr; } }
+  @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+  .card { display: flex; flex-direction: column; justify-content: space-between; padding: 18px; border-radius: 14px; background: rgba(15,19,28,.68); border: 1px solid var(--border); transition: border-color .18s, transform .18s; }
+  .card:hover { border-color: var(--border-hi); transform: translateY(-2px); }
+  .card h2 { margin: 0 0 8px; font-size: 15px; }
+  .card p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; transition: all .15s; }
+  .btn:hover { border-color: var(--accent); background: rgba(138,180,248,.16); }
+  .btn-primary { background: linear-gradient(135deg, #3b82f6, #6366f1); border-color: transparent; color: #fff; }
+  .btn-primary:hover { filter: brightness(1.1); }
+  .btn-ok { background: rgba(70,201,126,.16); border-color: rgba(70,201,126,.4); color: #8af0b4; }
+  .btn-warn { background: rgba(253,214,99,.14); border-color: rgba(253,214,99,.38); color: #fde68a; }
+  .btn-danger { background: rgba(255,107,102,.12); border-color: rgba(255,107,102,.35); color: #fca5a5; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  input[type=password], input[type=text] { flex: 1; min-width: 220px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: rgba(11,15,23,.85); color: var(--text); font-size: 13px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.65; margin-top: 8px; }
+  .status-line, .progress-wrap { display: none; }
+  .status-line.show, .progress-wrap.show { display: block; }
+  .status-line { margin-bottom: 14px; padding: 12px 14px; border-radius: 12px; font-size: 13px; background: rgba(22,27,38,.92); border: 1px solid var(--border); }
+  .status-line.ok { border-color: rgba(70,201,126,.5); color: #8af0b4; }
+  .status-line.err { border-color: rgba(255,107,102,.55); color: #fca5a5; }
+  .progress-wrap { margin-bottom: 16px; padding: 16px 18px; border-radius: 14px; background: var(--panel); border: 1px solid var(--border-hi); }
+  .bar-bg { height: 9px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; margin: 8px 0; }
+  .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #46c97e); transition: width .25s; }
+  pre.logbox { margin: 8px 0 0; padding: 10px 12px; max-height: 160px; overflow: auto; border-radius: 10px; background: #090c12; border: 1px solid rgba(255,255,255,.08); font-size: 11.5px; color: #b8c7df; white-space: pre-wrap; line-height: 1.55; }
+  .checkline { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-size: 12px; color: #cbd5e1; cursor: pointer; }
+  .pref-tile { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 12px; background: rgba(15,19,28,.62); border: 1px solid var(--border); cursor: pointer; font-size: 12.5px; line-height: 1.5; }
+  .pref-tile:hover { border-color: var(--border-hi); }
+  .pref-tile input { margin-top: 3px; accent-color: #3b82f6; }
+  .pref-tile small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+  details.disclosure { margin-top: 12px; border-radius: 12px; background: rgba(11,15,23,.65); border: 1px solid var(--border); padding: 10px 14px; }
+  details.disclosure summary { cursor: pointer; font-size: 12.5px; color: var(--accent); font-weight: 600; user-select: none; }
+  details.disclosure[open] summary { margin-bottom: 10px; }
+  .dropzone { border: 1px dashed var(--border-hi); border-radius: 12px; padding: 14px; text-align: center; font-size: 12px; color: var(--muted); cursor: pointer; background: rgba(15,18,24,.45); }
+  .dropzone.drag { background: rgba(138,180,248,.14); color: var(--text); }
+  code { padding: 1px 5px; border-radius: 5px; background: rgba(138,180,248,.12); color: #c7dcff; font-size: 12px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="hero">
-    <div>
-      <h1>作战面板 v2 · 开箱引导与控制中心</h1>
-      <p id="heroSub">正在检测本地数据包与运行环境…</p>
-    </div>
+    <div><h1>作战面板 v2 · 开箱引导与控制中心</h1><p id="heroSub">正在检测本地数据包与运行环境…</p></div>
     <div class="row">
       <span class="badge" id="stateBadge">检测中</span>
       <button class="btn btn-warn" id="btnDaily" onclick="runDaily()">📊 立即执行盘后日更</button>
       <button class="btn btn-ok" id="btnEnterPanel" style="display:none" onclick="enterPanel()">进入作战面板 →</button>
     </div>
   </div>
-
-  <!-- 首屏置顶反馈区 -->
   <div id="readyBanner" class="ready-banner">
     <span id="readyBannerText">✅ 已识别本地就绪数据包，底座自愈将在进入时自动完成。</span>
     <button class="btn btn-ok" type="button" onclick="enterPanel()">🚀 完成引导，进入作战面板 →</button>
   </div>
   <div id="globalStatus" class="status-line"></div>
   <div id="progWrap" class="progress-wrap">
-    <div class="row" style="justify-content:space-between;font-size:13px">
-      <strong id="progTitle">等待任务…</strong>
-      <span id="progCount" style="color:var(--muted)">0 / 19</span>
-    </div>
+    <div class="row" style="justify-content:space-between;font-size:13px"><strong id="progTitle">等待任务…</strong><span id="progCount" style="color:var(--muted)">0 / 19</span></div>
     <div class="bar-bg"><div class="bar-fill" id="progBar"></div></div>
     <div id="progMsg" style="font-size:12px;color:var(--muted)"></div>
     <pre id="progLogs" class="logbox"></pre>
   </div>
-
-  <!-- Step 1: 数据开箱三选一 -->
   <div class="section">
-    <h3>
-      <span><span class="step-tag">第 1 步</span>选择数据开箱方式（首次必选 · 全 19 插件开箱即用）</span>
-    </h3>
+    <h3><span><span class="step-tag">第 1 步</span>选择数据开箱方式（首次必选 · 全 19 插件开箱即用）</span></h3>
     <div class="grid3">
       <div class="card">
-        <div>
-          <h2>✨ 3 秒体验内置 DEMO</h2>
-          <p>无需准备任何数据或 API Key，立即在隔离目录 <code>state/demo_ws</code> 生成全 19 插件合成演示数据并打开面板。</p>
-        </div>
+        <div><h2>✨ 3 秒体验内置 DEMO</h2><p>无需准备任何数据或 API Key，立即在隔离目录 <code>state/demo_ws</code> 生成全 19 插件合成演示数据并打开面板。</p></div>
         <button class="btn btn-primary" id="btnDemo" onclick="runDemo()">立即 3 秒体验 DEMO</button>
       </div>
-
       <div class="card">
-        <div>
-          <h2>📂 绑定已有数据包目录</h2>
-          <p>之前用 AI Agent 部署过、<strong>找不到旧数据落在哪个文件夹</strong>？一键复制提示词让 AI 自动全盘找回并升级底座；或直接手动选 <code>data/</code> 目录。</p>
-        </div>
+        <div><h2>📂 绑定已有数据包目录</h2><p>之前用 AI Agent 部署过、<strong>找不到旧数据落在哪个文件夹</strong>？一键复制提示词让 AI 自动全盘找回并升级底座；或直接手动选 <code>data/</code> 目录。</p></div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <button class="btn btn-primary" id="btnMigrateAI" onclick="copyMigrateDataPrompt()">🤖 复制提示词让 AI 自动找回绑定</button>
           <button class="btn" id="btnPickDir" onclick="pickDir()">📂 手动选择本地文件夹…</button>
         </div>
       </div>
-
       <div class="card">
         <div>
           <h2>🌐 19 步联网全量初始化 (--init)</h2>
           <p>从零联网拉取中文名称表、板块、全 A 日线、AMV、主线雷达、选股、快讯、估值与六格 <strong>19 步完整数据链</strong>（约 5–8 分钟）。</p>
-          <label class="checkline">
-            <input type="checkbox" id="chkAllow128">
-            <span>暂未填同花顺 Key 时，使用免 Key 开源 eltdx 128 板块口径（与 90 板块不混用）</span>
-          </label>
+          <label class="checkline"><input type="checkbox" id="chkAllow128"><span>暂未填同花顺 Key 时，使用免 Key 开源 eltdx 128 板块口径（与 90 板块不混用）</span></label>
         </div>
         <button class="btn btn-warn" id="btnInit" onclick="runInit()" style="margin-top:12px">开始 19 步联网初始化</button>
       </div>
     </div>
   </div>
-
-  <!-- Step 2: 口径密钥与后台自动化偏好 -->
   <div class="section" id="thsSection">
-    <h3>
-      <span><span class="step-tag">第 2 步</span>同花顺 API Key（可选）与后台自动化设置</span>
-      <span class="badge" id="thsKeyBadge">检测中</span>
-    </h3>
+    <h3><span><span class="step-tag">第 2 步</span>同花顺 API Key（可选）与后台自动化设置</span><span class="badge" id="thsKeyBadge">检测中</span></h3>
     <div class="row" style="margin-bottom:8px">
       <button class="btn" type="button" onclick="openExternal('https://fuyao.aicubes.cn')">🌐 前往 fuyao.aicubes.cn 注册获取 Key</button>
       <input type="password" id="thsKeyInput" placeholder="粘贴同花顺扶摇 API Key（仅 90 板块+390 概念盘后日更需要；DPAPI 本机加密）" autocomplete="off">
       <button class="btn btn-primary" id="btnVerifyTHS" onclick="verifyTHSKey()">⚡ 验证并加密保存</button>
       <button class="btn btn-danger" onclick="clearTHSKey()">清除</button>
     </div>
-    <div class="hint">
-      安全说明：Key 经 Windows <code>CryptProtectData</code> 绑定当前系统用户加密保存到 <code>state/secrets.dpapi</code>（发给他人无法解密）；仅日更时内存注入，绝不进日志或排障卡。已有 90 板块库时自动防串味锁定。
-    </div>
+    <div class="hint">安全说明：Key 经 Windows <code>CryptProtectData</code> 绑定当前系统用户加密保存到 <code>state/secrets.dpapi</code>（发给他人无法解密）；仅日更时内存注入，绝不进日志或排障卡。已有 90 板块库时自动防串味锁定。</div>
     <div id="thsStatus" class="status-line" style="margin-top:10px;margin-bottom:0"></div>
-
     <div class="grid2">
-      <label class="pref-tile">
-        <input type="checkbox" id="prefIdleSleep" onchange="savePref('idle_sleep_enabled', this.checked)">
-        <span><strong>闲时自动休眠省内存（默认关闭）</strong><small>仅低内存电脑按需开启：非交易时段关窗闲置 15 分钟会停掉 Python 内核，再次打开需唤醒 2–4 秒，可能影响首屏与快讯即时刷新。</small></span>
-      </label>
-      <label class="pref-tile">
-        <input type="checkbox" id="prefAutoDaily" onchange="savePref('auto_daily_update', this.checked)">
-        <span><strong>交易日 16:15 自动盘后日更（推荐默认开启）</strong><small>挂在右下角托盘即可每日盘后自动跑完 19 步全量数据链。</small></span>
-      </label>
-      <label class="pref-tile">
-        <input type="checkbox" id="prefAutoCheck" onchange="savePref('auto_check_update', this.checked)">
-        <span><strong>启动时自动检查 1.5MB 热更新</strong><small>发现新补丁时提醒，只换 app/ 代码层、绝不碰你的数据。</small></span>
-      </label>
-      <label class="pref-tile">
-        <input type="checkbox" id="prefAutostart" onchange="savePref('autostart', this.checked)">
-        <span><strong>开机自动静默驻留托盘</strong><small>随 Windows 启动并最小化到右下角托盘，不弹窗打扰。</small></span>
-      </label>
+      <label class="pref-tile"><input type="checkbox" id="prefIdleSleep" onchange="savePref('idle_sleep_enabled',this.checked)"><span><strong>闲时自动休眠省内存（默认关闭）</strong><small>仅低内存电脑按需开启：非交易时段关窗闲置 15 分钟会停掉 Python 内核，再次打开需唤醒 2–4 秒，可能影响首屏与快讯即时刷新。</small></span></label>
+      <label class="pref-tile"><input type="checkbox" id="prefAutoDaily" onchange="savePref('auto_daily_update',this.checked)"><span><strong>交易日 16:15 自动盘后日更（推荐默认开启）</strong><small>挂在右下角托盘即可每日盘后自动跑完 19 步全量数据链。</small></span></label>
+      <label class="pref-tile"><input type="checkbox" id="prefAutoCheck" onchange="savePref('auto_check_update',this.checked)"><span><strong>启动时自动检查 1.5MB 热更新</strong><small>发现新补丁时提醒，只换 app/ 代码层、绝不碰你的数据。</small></span></label>
+      <label class="pref-tile"><input type="checkbox" id="prefAutostart" onchange="savePref('autostart',this.checked)"><span><strong>开机自动静默驻留托盘</strong><small>随 Windows 启动并最小化到右下角托盘，不弹窗打扰。</small></span></label>
     </div>
   </div>
-
-  <!-- Step 3: 渐进式 AI Agent Skill 一键自安装 -->
   <div class="section">
-    <h3>
-      <span><span class="step-tag">第 3 步</span>AI Agent 技能一键自安装（每日复盘 &amp; 概念追踪 · 渐进式披露）</span>
-      <button class="btn btn-primary" id="btnCopySkill" type="button" onclick="copyAgentSkillPrompt()">📋 一键复制 AI 自动安装提示词</button>
-    </h3>
+    <h3><span><span class="step-tag">第 3 步</span>AI Agent 技能一键自安装（每日复盘 &amp; 概念追踪 · 渐进式披露）</span><button class="btn btn-primary" id="btnCopySkill" type="button" onclick="copyAgentSkillPrompt()">📋 一键复制 AI 自动安装提示词</button></h3>
     <div class="hint" style="margin-top:0">
       已将复盘与概念追踪合并为单一渐进式披露技能包 <code>battle-panel</code>：<strong>直接点击右侧按钮复制专属提示词（已自动填入你的真实本地目录），粘贴发给 Claude Code / Cursor / Antigravity / Codex，AI 会自己把技能安装到本地并绑定面板数据！</strong>
       <br>进入面板后，也可随时在「选股」或「复盘」页右上角点击 <code>✨ AI 复盘 / 提示词</code> 一键复制当日最新提示词与契约（给 Workbuddy 等任意 AI 使用），或在面板左侧边栏 <code>⚙ 设置 → AI 模型接口</code> 填入 API Key 一键直出复盘。
@@ -193,8 +146,6 @@
       <pre id="skillPromptPreview" class="logbox">正在读取当前工作区真实路径…</pre>
     </details>
   </div>
-
-  <!-- 底部维护区 -->
   <div class="section">
     <h3>
       <span>📦 离线热更新补丁与排障工具</span>
@@ -203,7 +154,7 @@
         <button class="btn" type="button" onclick="copyDiag()">🩺 复制脱敏排障卡</button>
       </div>
     </h3>
-    <div id="dropzone" class="dropzone" onclick="document.getElementById('patchFile').click()">
+    <div id="dropzone" class="dropzone" onclick="$('patchFile').click()">
       📦 拖入离线热更新补丁 <code>patch-*.zip</code> 到此处，或点击选择文件（自动原子替换 + 10 秒健康检查回滚）
       <input type="file" id="patchFile" accept=".zip" style="display:none" onchange="uploadPatch(this.files[0])">
     </div>
@@ -212,370 +163,191 @@
 
 <script>
 const LAUNCHER_TOKEN = "__LAUNCHER_TOKEN__";
-let pollTimer = null;
-let lastDiag = null;
-let cachedSkillPrompt = "";
+const $ = (id) => document.getElementById(id);
+const IDLE_LABELS = { btnDemo: "立即 3 秒体验 DEMO", btnInit: "开始 19 步联网初始化", btnDaily: "📊 立即执行盘后日更" };
+let pollTimer = null, lastDiag = null, cachedSkillPrompt = "";
 
 async function api(path, opts = {}) {
-  const headers = Object.assign({ "X-Launcher-Token": LAUNCHER_TOKEN }, opts.headers || {});
-  if (opts.body && !(opts.body instanceof FormData)) {
-    headers["Content-Type"] = "application/json";
+  const headers = { "X-Launcher-Token": LAUNCHER_TOKEN, ...(opts.headers || {}) };
+  if (opts.body && !(opts.body instanceof FormData)) headers["Content-Type"] = "application/json";
+  return (await fetch(path, { ...opts, headers })).json();
+}
+const post = (path, data = {}) => api(path, { method: "POST", body: data instanceof FormData ? data : JSON.stringify(data) });
+const showMsg = (id, text, isErr) => { const el = $(id); el.textContent = text; el.className = "status-line show " + (isErr ? "err" : "ok"); };
+const setBtnBusy = (id, busy, busyLabel, idleLabel = IDLE_LABELS[id] || "") => { const b = $(id); if (b) { b.disabled = busy; b.textContent = busy ? busyLabel : idleLabel; } };
+
+async function safe(statusId, errPrefix, fn) {
+  try { return await fn(); }
+  catch (e) { showMsg(statusId, errPrefix + ((e && e.message) || e), true); }
+}
+
+async function withBusy(btnId, busyText, idleText, statusId, errPrefix, fn) {
+  setBtnBusy(btnId, true, busyText, idleText);
+  try { return await safe(statusId, errPrefix, fn); }
+  finally { setBtnBusy(btnId, false, "", idleText); }
+}
+
+const refreshStatus = () => safe("globalStatus", "连接桌面管家网关失败：", async () => {
+  const res = await api("/api/launcher/status");
+  if (!res.ok) return;
+  const d = (lastDiag = res.diag), ready = d.data_state === "healthy";
+  $("thsKeyBadge").textContent = "THS_KEY: " + (d.ths_key || "NOT_SET");
+  $("btnEnterPanel").style.display = ready ? "inline-flex" : "none";
+  $("readyBanner").className = ready ? "ready-banner show" : "ready-banner";
+  if (ready) {
+    $("stateBadge").textContent = `${d.mode} · 数据就绪 (${d.latest_trade_day || "最新"})`;
+    $("heroSub").textContent = `本地数据包健康，端口 :${d.gateway_port}，随时可进入作战面板。`;
+    $("readyBannerText").textContent = `✅ 已识别本地就绪数据包（最新交易日 ${d.latest_trade_day || "最新"}），核对下方可选配置与 AI 技能后即可一键进入面板。`;
+  } else if (d.data_state === "incomplete") {
+    $("stateBadge").textContent = `${d.mode} · 缺少核心库`;
+    $("heroSub").textContent = `检测到缺少：${(d.missing_items || []).join("、")}。首次使用请先点击下方「立即 3 秒体验 DEMO」或「开始 19 步联网初始化」生成核心数据库后再进入面板。`;
+  } else {
+    $("stateBadge").textContent = "首次启动 · 未检测到数据包";
+    $("heroSub").textContent = "请按第 1 步三选一开箱：3 秒体验 DEMO、绑定已有数据包，或 19 步联网全量初始化。";
   }
-  const resp = await fetch(path, Object.assign({}, opts, { headers }));
-  return await resp.json();
-}
-
-function showMsg(id, text, isErr) {
-  const el = document.getElementById(id);
-  el.textContent = text;
-  el.className = "status-line show " + (isErr ? "err" : "ok");
-}
-
-function setBtnBusy(id, busy, busyLabel, idleLabel) {
-  const b = document.getElementById(id);
-  if (!b) return;
-  b.disabled = busy;
-  b.textContent = busy ? busyLabel : idleLabel;
-}
-
-async function refreshStatus() {
-  try {
-    const res = await api("/api/launcher/status");
-    if (!res.ok) return;
-    const d = res.diag;
-    lastDiag = d;
-    const badge = document.getElementById("stateBadge");
-    const sub = document.getElementById("heroSub");
-    const enterBtn = document.getElementById("btnEnterPanel");
-    const readyBanner = document.getElementById("readyBanner");
-    const readyBannerText = document.getElementById("readyBannerText");
-    const thsBadge = document.getElementById("thsKeyBadge");
-
-    thsBadge.textContent = "THS_KEY: " + (d.ths_key || "NOT_SET");
-    if (d.data_state === "healthy") {
-      badge.textContent = d.mode + " · 数据就绪 (" + (d.latest_trade_day || "最新") + ")";
-      sub.textContent = "本地数据包健康，端口 :" + d.gateway_port + "，随时可进入作战面板。";
-      enterBtn.style.display = "inline-flex";
-      readyBanner.className = "ready-banner show";
-      readyBannerText.textContent = "✅ 已识别本地就绪数据包（最新交易日 " + (d.latest_trade_day || "最新") + "），核对下方可选配置与 AI 技能后即可一键进入面板。";
-    } else if (d.data_state === "incomplete") {
-      badge.textContent = d.mode + " · 缺少核心库";
-      sub.textContent = "检测到缺少：" + (d.missing_items || []).join("、") + "。首次使用请先点击下方「立即 3 秒体验 DEMO」或「开始 19 步联网初始化」生成核心数据库后再进入面板。";
-      enterBtn.style.display = "none";
-      readyBanner.className = "ready-banner";
-    } else {
-      badge.textContent = "首次启动 · 未检测到数据包";
-      sub.textContent = "请按第 1 步三选一开箱：3 秒体验 DEMO、绑定已有数据包，或 19 步联网全量初始化。";
-      enterBtn.style.display = "none";
-      readyBanner.className = "ready-banner";
-    }
-
-    if (res.prefs) {
-      document.getElementById("prefIdleSleep").checked = !!res.prefs.idle_sleep_enabled;
-      document.getElementById("prefAutoDaily").checked = !!res.prefs.auto_daily_update;
-      document.getElementById("prefAutoCheck").checked = !!res.prefs.auto_check_update;
-      document.getElementById("prefAutostart").checked = !!res.prefs.autostart;
-    }
-
-    if (res.progress && (res.progress.running || res.progress.done)) {
-      renderProgress(res.progress);
-      if (res.progress.running && !pollTimer) startPoll();
-    }
-    if (!cachedSkillPrompt) loadSkillPromptPreview();
-  } catch (e) {
-    showMsg("globalStatus", "连接桌面管家网关失败：" + (e && e.message ? e.message : e), true);
+  if (res.prefs) [["prefIdleSleep", "idle_sleep_enabled"], ["prefAutoDaily", "auto_daily_update"], ["prefAutoCheck", "auto_check_update"], ["prefAutostart", "autostart"]].forEach(([id, k]) => { $(id).checked = !!res.prefs[k]; });
+  if (res.progress && (res.progress.running || res.progress.done)) {
+    renderProgress(res.progress);
+    if (res.progress.running && !pollTimer) startPoll();
   }
-}
+  if (!cachedSkillPrompt) loadSkillPromptPreview();
+});
 
-async function savePref(key, val) {
-  try {
-    const body = {};
-    body[key] = !!val;
-    const res = await api("/api/launcher/prefs", { method: "POST", body: JSON.stringify(body) });
-    if (res.ok) {
-      showMsg("globalStatus", "✅ 偏好设置已实时保存（与右下角托盘菜单同步）。", false);
-    } else {
-      showMsg("globalStatus", res.error || "保存偏好失败", true);
-    }
-  } catch (e) {
-    showMsg("globalStatus", "保存偏好异常：" + (e && e.message ? e.message : e), true);
-  }
-}
+const savePref = (key, val) => safe("globalStatus", "保存偏好异常：", async () => {
+  const res = await post("/api/launcher/prefs", { [key]: !!val });
+  showMsg("globalStatus", res.ok ? "✅ 偏好设置已实时保存（与右下角托盘菜单同步）。" : (res.error || "保存偏好失败"), !res.ok);
+});
 
 function renderProgress(p) {
-  const wrap = document.getElementById("progWrap");
-  wrap.className = "progress-wrap show";
-  document.getElementById("progTitle").textContent = p.step_name || "执行中…";
-  const total = p.total_steps || 19;
-  const cur = p.current_step || 0;
-  document.getElementById("progCount").textContent = cur + " / " + total;
-  document.getElementById("progBar").style.width = Math.min(100, Math.round((cur / total) * 100)) + "%";
-  document.getElementById("progMsg").textContent = p.error ? ("错误：" + p.error) : (p.message || "");
-  document.getElementById("progLogs").textContent = (p.logs || []).join("\n");
+  const total = p.total_steps || 19, cur = p.current_step || 0;
+  $("progWrap").className = "progress-wrap show";
+  $("progTitle").textContent = p.step_name || "执行中…";
+  $("progCount").textContent = `${cur} / ${total}`;
+  $("progBar").style.width = Math.min(100, Math.round((cur / total) * 100)) + "%";
+  $("progMsg").textContent = p.error ? "错误：" + p.error : (p.message || "");
+  $("progLogs").textContent = (p.logs || []).join("\n");
 }
 
 function startPoll() {
   if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
-    try {
-      const res = await api("/api/launcher/progress");
-      if (!res.ok) return;
-      renderProgress(res.progress);
-      if (!res.progress.running) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        setBtnBusy("btnDemo", false, "", "立即 3 秒体验 DEMO");
-        setBtnBusy("btnInit", false, "", "开始 19 步联网初始化");
-        setBtnBusy("btnDaily", false, "", "📊 立即执行盘后日更");
-        await refreshStatus();
-        if (!res.progress.error && res.progress.done) {
-          showMsg("globalStatus", res.progress.message || "任务完成！正在进入作战面板…", false);
-          setTimeout(() => { location.href = "/v2/"; }, 1200);
-        } else if (res.progress.error) {
-          showMsg("globalStatus", res.progress.error, true);
-        }
-      }
-    } catch (e) {
-      showMsg("globalStatus", "轮询任务进度失败：" + (e && e.message ? e.message : e), true);
+  pollTimer = setInterval(() => safe("globalStatus", "轮询任务进度失败：", async () => {
+    const res = await api("/api/launcher/progress");
+    if (!res.ok) return;
+    renderProgress(res.progress);
+    if (!res.progress.running) {
+      clearInterval(pollTimer); pollTimer = null;
+      Object.keys(IDLE_LABELS).forEach((id) => setBtnBusy(id, false, ""));
+      await refreshStatus();
+      if (!res.progress.error && res.progress.done) {
+        showMsg("globalStatus", res.progress.message || "任务完成！正在进入作战面板…", false);
+        setTimeout(() => { location.href = "/v2/"; }, 1200);
+      } else if (res.progress.error) showMsg("globalStatus", res.progress.error, true);
     }
-  }, 1000);
+  }), 1000);
 }
 
-async function runDemo() {
-  setBtnBusy("btnDemo", true, "⏳ 执行中…", "立即 3 秒体验 DEMO");
-  showMsg("globalStatus", "⏳ 正在构建 3 秒内置 DEMO 工作区并唤醒面板内核，请稍候…", false);
-  try {
-    const res = await api("/api/launcher/demo", { method: "POST", body: "{}" });
-    if (!res.ok) {
-      setBtnBusy("btnDemo", false, "", "立即 3 秒体验 DEMO");
-      showMsg("globalStatus", res.error || "启动 DEMO 失败", true);
-      return;
-    }
-    startPoll();
-  } catch (e) {
-    setBtnBusy("btnDemo", false, "", "立即 3 秒体验 DEMO");
-    showMsg("globalStatus", "网络请求失败：" + (e && e.message ? e.message : e), true);
+async function startBgTask(btnId, path, body, startMsg, failDefault, errPrefix) {
+  setBtnBusy(btnId, true, "⏳ 执行中…");
+  showMsg("globalStatus", startMsg, false);
+  const res = await safe("globalStatus", errPrefix, () => post(path, body));
+  if (!res || !res.ok) {
+    setBtnBusy(btnId, false, "");
+    if (res) showMsg("globalStatus", res.error || failDefault, true);
+    return;
   }
+  startPoll();
 }
 
-async function copyMigrateDataPrompt() {
-  setBtnBusy("btnMigrateAI", true, "⏳ 正在复制…", "🤖 复制提示词让 AI 自动找回绑定");
-  try {
-    const res = await api("/api/launcher/skill-prompt", {
-      method: "POST",
-      body: JSON.stringify({ kind: "migrate_data", copy: true })
-    });
-    const prompt = res && res.ok ? res.prompt : "";
-    if (prompt) {
-      if (!res.copied) {
-        try { await navigator.clipboard.writeText(prompt); } catch (_) {}
-      }
-      showMsg("globalStatus", "✅ 已复制『AI 自动找回老数据并绑定』提示词！直接粘贴给你的 Claude Code / Cursor / Antigravity / Codex，AI 完成迁移后本页面会自动检测并点亮绿色进入按钮。", false);
-    } else {
-      showMsg("globalStatus", (res && res.error) || "生成迁移提示词失败", true);
-    }
-  } catch (e) {
-    showMsg("globalStatus", "复制失败：" + (e && e.message ? e.message : e), true);
-  } finally {
-    setBtnBusy("btnMigrateAI", false, "", "🤖 复制提示词让 AI 自动找回绑定");
-  }
-}
-
-async function pickDir() {
-  setBtnBusy("btnPickDir", true, "⏳ 等待选择文件夹…", "📂 手动选择本地文件夹…");
-  try {
-    const res = await api("/api/launcher/pick-dir", { method: "POST", body: "{}" });
-    if (res.cancelled) return;
-    if (!res.ok) { showMsg("globalStatus", res.error || "选择目录失败", true); return; }
-    showMsg("globalStatus", res.message || "已绑定数据包目录并启动底座自愈，正在进入面板…", false);
-    setTimeout(() => { location.href = "/v2/"; }, 1200);
-  } catch (e) {
-    showMsg("globalStatus", "打开文件夹选择器失败：" + (e && e.message ? e.message : e), true);
-  } finally {
-    setBtnBusy("btnPickDir", false, "", "📂 手动选择本地文件夹…");
-  }
-}
+const runDemo = () => startBgTask("btnDemo", "/api/launcher/demo", {}, "⏳ 正在构建 3 秒内置 DEMO 工作区并唤醒面板内核，请稍候…", "启动 DEMO 失败", "网络请求失败：");
+const runDaily = () => startBgTask("btnDaily", "/api/launcher/daily", {}, "⏳ 正在校验 90/128 口径锁并启动盘后日更…", "盘后日更未启动", "盘后日更请求失败：");
 
 async function runInit() {
-  const chk = document.getElementById("chkAllow128");
+  const chk = $("chkAllow128");
   const hasKey = lastDiag && lastDiag.ths_key && lastDiag.ths_key !== "NOT_SET" && !lastDiag.ths_key.startsWith("INVALID");
   if (!hasKey && !chk.checked) {
-    const ok = confirm("尚未检测到同花顺扶摇 API Key。\n\n• 点击「确定」：自动勾选并采用开源 eltdx 128 板块口径立即开始 19 步联网初始化（无需 Key）。\n• 点击「取消」：跳转至下方同花顺 API Key 输入框，先配置 90 板块口径。");
-    if (ok) {
+    if (confirm("尚未检测到同花顺扶摇 API Key。\n\n• 点击「确定」：自动勾选并采用开源 eltdx 128 板块口径立即开始 19 步联网初始化（无需 Key）。\n• 点击「取消」：跳转至下方同花顺 API Key 输入框，先配置 90 板块口径。")) {
       chk.checked = true;
     } else {
-      const inp = document.getElementById("thsKeyInput");
-      inp.scrollIntoView({ behavior: "smooth", block: "center" });
-      inp.focus();
+      const inp = $("thsKeyInput");
+      inp.scrollIntoView({ behavior: "smooth", block: "center" }); inp.focus();
       showMsg("globalStatus", "请先在下方配置同花顺扶摇 API Key，或勾选 128 板块知情确认框后再初始化。", true);
       return;
     }
   }
-  setBtnBusy("btnInit", true, "⏳ 执行中…", "开始 19 步联网初始化");
-  showMsg("globalStatus", "⏳ 正在启动 19 步联网全量初始化，请保持网络畅通…", false);
-  try {
-    const res = await api("/api/launcher/init", {
-      method: "POST",
-      body: JSON.stringify({ allow_eltdx_128: chk.checked })
-    });
-    if (!res.ok) {
-      setBtnBusy("btnInit", false, "", "开始 19 步联网初始化");
-      showMsg("globalStatus", res.error || "初始化未启动", true);
-      return;
-    }
-    startPoll();
-  } catch (e) {
-    setBtnBusy("btnInit", false, "", "开始 19 步联网初始化");
-    showMsg("globalStatus", "联网初始化请求失败：" + (e && e.message ? e.message : e), true);
-  }
+  await startBgTask("btnInit", "/api/launcher/init", { allow_eltdx_128: chk.checked }, "⏳ 正在启动 19 步联网全量初始化，请保持网络畅通…", "初始化未启动", "联网初始化请求失败：");
 }
 
-async function runDaily() {
-  setBtnBusy("btnDaily", true, "⏳ 执行中…", "📊 立即执行盘后日更");
-  showMsg("globalStatus", "⏳ 正在校验 90/128 口径锁并启动盘后日更…", false);
-  try {
-    const res = await api("/api/launcher/daily", { method: "POST", body: "{}" });
-    if (!res.ok) {
-      setBtnBusy("btnDaily", false, "", "📊 立即执行盘后日更");
-      showMsg("globalStatus", res.error || "盘后日更未启动", true);
-      return;
-    }
-    startPoll();
-  } catch (e) {
-    setBtnBusy("btnDaily", false, "", "📊 立即执行盘后日更");
-    showMsg("globalStatus", "盘后日更请求失败：" + (e && e.message ? e.message : e), true);
-  }
-}
+const copyPromptTask = ({ btnId, idleText, body, statusId, okMsg, failMsg, fallback = "", updatePreview = false }) =>
+  withBusy(btnId, "⏳ 正在复制…", idleText, statusId, "复制失败：", async () => {
+    const res = await post("/api/launcher/skill-prompt", body);
+    const prompt = (res && res.ok && res.prompt) ? res.prompt : fallback;
+    if (!prompt) { showMsg(statusId, (res && res.error) || failMsg, true); return; }
+    if (updatePreview && $("skillPromptPreview")) $("skillPromptPreview").textContent = prompt;
+    if (!res || !res.copied) { try { await navigator.clipboard.writeText(prompt); } catch (_) {} }
+    showMsg(statusId, okMsg, false);
+  });
 
-async function verifyTHSKey() {
-  const inp = document.getElementById("thsKeyInput");
-  const key = (inp.value || "").trim();
-  if (!key) { showMsg("thsStatus", "请先粘贴同花顺扶摇 API Key", true); return; }
-  setBtnBusy("btnVerifyTHS", true, "⏳ 验证中…", "⚡ 验证并加密保存");
-  try {
-    const res = await api("/api/launcher/ths-key/verify", {
-      method: "POST",
-      body: JSON.stringify({ api_key: key })
-    });
-    inp.value = "";
-    const msg = (res.result && res.result.message) || res.error || "验证完成";
-    showMsg("thsStatus", msg + (res.saved ? "（已通过 DPAPI 加密落盘）" : ""), !res.ok);
-    await refreshStatus();
-  } catch (e) {
-    showMsg("thsStatus", "验证请求异常：" + (e && e.message ? e.message : e), true);
-  } finally {
-    setBtnBusy("btnVerifyTHS", false, "", "⚡ 验证并加密保存");
-  }
-}
-
-async function clearTHSKey() {
-  try {
-    const res = await api("/api/launcher/ths-key/clear", { method: "POST", body: "{}" });
-    showMsg("thsStatus", res.message || res.error || "已清除", !res.ok);
-    await refreshStatus();
-  } catch (e) {
-    showMsg("thsStatus", "清除失败：" + (e && e.message ? e.message : e), true);
-  }
-}
-
-async function openExternal(url) {
-  try {
-    const res = await api("/api/launcher/open-external", {
-      method: "POST",
-      body: JSON.stringify({ url })
-    });
-    if (!res.ok) showMsg("globalStatus", res.error || "打开外部链接失败", true);
-  } catch (e) {
-    showMsg("globalStatus", "打开外部链接失败：" + (e && e.message ? e.message : e), true);
-  }
-}
-
-async function copyDiag() {
-  try {
-    const res = await api("/api/launcher/diag", { method: "POST", body: "{}" });
-    if (res.ok) showMsg("globalStatus", "已复制脱敏排障卡到剪贴板，可直接粘贴发群里排障。", false);
-  } catch (e) {
-    showMsg("globalStatus", "复制排障卡失败：" + (e && e.message ? e.message : e), true);
-  }
-}
-
-async function enterPanel() {
-  try {
-    const res = await api("/api/launcher/open-panel", { method: "POST", body: "{}" });
-    if (!res || !res.ok) {
-      showMsg("globalStatus", (res && res.error) || "核心数据库尚未就绪，请先完成开箱初始化或体验 DEMO。", true);
-      return;
-    }
-    location.href = "/v2/";
-  } catch (e) {
-    showMsg("globalStatus", "进入面板失败：" + (e && e.message ? e.message : e), true);
-  }
-}
-
-async function uploadPatch(file) {
-  if (!file) return;
-  const fd = new FormData();
-  fd.append("patch", file);
-  showMsg("globalStatus", "⏳ 正在校验并原子应用离线补丁包…", false);
-  try {
-    const res = await api("/api/launcher/update/upload", { method: "POST", body: fd });
-    showMsg("globalStatus", res.ok ? res.message : (res.error || "补丁应用失败"), !res.ok);
-  } catch (e) {
-    showMsg("globalStatus", "补丁上传异常：" + (e && e.message ? e.message : e), true);
-  }
-}
-
-const dz = document.getElementById("dropzone");
-dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag"); });
-dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
-dz.addEventListener("drop", e => {
-  e.preventDefault(); dz.classList.remove("drag");
-  if (e.dataTransfer.files && e.dataTransfer.files[0]) uploadPatch(e.dataTransfer.files[0]);
+const copyMigrateDataPrompt = () => copyPromptTask({
+  btnId: "btnMigrateAI", idleText: "🤖 复制提示词让 AI 自动找回绑定", body: { kind: "migrate_data", copy: true }, statusId: "globalStatus",
+  okMsg: "✅ 已复制『AI 自动找回老数据并绑定』提示词！直接粘贴给你的 Claude Code / Cursor / Antigravity / Codex，AI 完成迁移后本页面会自动检测并点亮绿色进入按钮。",
+  failMsg: "生成迁移提示词失败",
 });
+const copyAgentSkillPrompt = () => copyPromptTask({
+  btnId: "btnCopySkill", idleText: "📋 一键复制 AI 自动安装提示词", body: { copy: true }, statusId: "agentSkillStatus",
+  okMsg: "✅ 已复制带真实本地路径的 AI 自动安装提示词！直接粘贴发给你的 Claude Code / Cursor / Antigravity / Codex，它就会自动安装好 battle-panel 技能。",
+  failMsg: "获取技能提示词失败，请查看 app/docs/AI_AGENT_SKILLS_GUIDE.md。", fallback: cachedSkillPrompt, updatePreview: true,
+});
+
+const pickDir = () => withBusy("btnPickDir", "⏳ 等待选择文件夹…", "📂 手动选择本地文件夹…", "globalStatus", "打开文件夹选择器失败：", async () => {
+  const res = await post("/api/launcher/pick-dir");
+  if (res.cancelled) return;
+  if (!res.ok) { showMsg("globalStatus", res.error || "选择目录失败", true); return; }
+  showMsg("globalStatus", res.message || "已绑定数据包目录并启动底座自愈，正在进入面板…", false);
+  setTimeout(() => { location.href = "/v2/"; }, 1200);
+});
+
+const verifyTHSKey = () => {
+  const inp = $("thsKeyInput"), key = (inp.value || "").trim();
+  if (!key) { showMsg("thsStatus", "请先粘贴同花顺扶摇 API Key", true); return; }
+  return withBusy("btnVerifyTHS", "⏳ 验证中…", "⚡ 验证并加密保存", "thsStatus", "验证请求异常：", async () => {
+    const res = await post("/api/launcher/ths-key/verify", { api_key: key });
+    inp.value = "";
+    showMsg("thsStatus", ((res.result && res.result.message) || res.error || "验证完成") + (res.saved ? "（已通过 DPAPI 加密落盘）" : ""), !res.ok);
+    await refreshStatus();
+  });
+};
+
+const clearTHSKey = () => safe("thsStatus", "清除失败：", async () => { const r = await post("/api/launcher/ths-key/clear"); showMsg("thsStatus", r.message || r.error || "已清除", !r.ok); await refreshStatus(); });
+const openExternal = (url) => safe("globalStatus", "打开外部链接失败：", async () => { const r = await post("/api/launcher/open-external", { url }); if (!r.ok) showMsg("globalStatus", r.error || "打开外部链接失败", true); });
+const copyDiag = () => safe("globalStatus", "复制排障卡失败：", async () => { if ((await post("/api/launcher/diag")).ok) showMsg("globalStatus", "已复制脱敏排障卡到剪贴板，可直接粘贴发群里排障。", false); });
+const enterPanel = () => safe("globalStatus", "进入面板失败：", async () => {
+  const r = await post("/api/launcher/open-panel");
+  if (!r || !r.ok) showMsg("globalStatus", (r && r.error) || "核心数据库尚未就绪，请先完成开箱初始化或体验 DEMO。", true); else location.href = "/v2/";
+});
+const uploadPatch = (file) => file && safe("globalStatus", "补丁上传异常：", async () => {
+  const fd = new FormData(); fd.append("patch", file);
+  showMsg("globalStatus", "⏳ 正在校验并原子应用离线补丁包…", false);
+  const r = await post("/api/launcher/update/upload", fd);
+  showMsg("globalStatus", r.ok ? r.message : (r.error || "补丁应用失败"), !r.ok);
+});
+
+const dz = $("dropzone");
+dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag"); });
+dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+dz.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("drag"); if (e.dataTransfer.files && e.dataTransfer.files[0]) uploadPatch(e.dataTransfer.files[0]); });
 
 async function loadSkillPromptPreview() {
   try {
-    const res = await api("/api/launcher/skill-prompt", { method: "POST", body: JSON.stringify({ copy: false }) });
-    if (res.ok && res.prompt) {
-      cachedSkillPrompt = res.prompt;
-      const el = document.getElementById("skillPromptPreview");
-      if (el) el.textContent = res.prompt;
-    }
+    const res = await post("/api/launcher/skill-prompt", { copy: false });
+    if (res.ok && res.prompt) { cachedSkillPrompt = res.prompt; if ($("skillPromptPreview")) $("skillPromptPreview").textContent = res.prompt; }
   } catch (_) {}
-}
-
-async function copyAgentSkillPrompt() {
-  setBtnBusy("btnCopySkill", true, "⏳ 正在复制…", "📋 一键复制 AI 自动安装提示词");
-  try {
-    const res = await api("/api/launcher/skill-prompt", { method: "POST", body: JSON.stringify({ copy: true }) });
-    const prompt = (res && res.ok && res.prompt) ? res.prompt : cachedSkillPrompt;
-    if (prompt) {
-      const el = document.getElementById("skillPromptPreview");
-      if (el) el.textContent = prompt;
-      if (!res || !res.copied) {
-        try { await navigator.clipboard.writeText(prompt); } catch (_) {}
-      }
-      showMsg("agentSkillStatus", "✅ 已复制带真实本地路径的 AI 自动安装提示词！直接粘贴发给你的 Claude Code / Cursor / Antigravity / Codex，它就会自动安装好 battle-panel 技能。", false);
-    } else {
-      showMsg("agentSkillStatus", "获取技能提示词失败，请查看 app/docs/AI_AGENT_SKILLS_GUIDE.md。", true);
-    }
-  } catch (e) {
-    showMsg("agentSkillStatus", "复制失败：" + (e && e.message ? e.message : e), true);
-  } finally {
-    setBtnBusy("btnCopySkill", false, "", "📋 一键复制 AI 自动安装提示词");
-  }
 }
 
 if (new URLSearchParams(location.search).get("reason") === "missing_amv") {
   showMsg("globalStatus", "⚠️ 当前真实数据目录尚未生成核心数据库（amv_board.db），已为您返回开箱引导页；请先在下方选择「立即 3 秒体验 DEMO」、「绑定已有数据包」或「开始 19 步联网初始化」。", true);
 }
 refreshStatus();
-// 轻量可见态状态轮询：当用户的 AI Agent 在外部自动迁移/绑定老数据完成后，页面自动变绿就绪
-setInterval(() => {
-  if (document.visibilityState === "visible" && !pollTimer) {
-    refreshStatus();
-  }
-}, 3500);
+setInterval(() => { if (document.visibilityState === "visible" && !pollTimer) refreshStatus(); }, 3500);
 </script>
 </body>
 </html>

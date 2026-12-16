@@ -8,19 +8,14 @@ const ENTER_BLOCK_SEL = '.card, .pv-card, [class*="-card"], section';
 const SUPPRESS_CURSOR_SEL = 'input, textarea, select, [contenteditable="true"], iframe';
 
 export const normalizeFx = (raw) => { const k = String(raw || '').trim().toLowerCase(); return FX_LEVELS.has(k) ? k : 'mid'; };
-const prefersReduced = () => { try { return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; } };
+const prefersReduced = () => { try { return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches; } catch { return false; } };
 const readToken = (cs, name, fb) => (cs ? String(cs.getPropertyValue(name) || '').trim() : '') || fb || 'currentColor';
-const makeLayer = (tag, id, cls) => {
-  const n = document.createElement(tag);
-  n.id = id; n.className = cls; n.setAttribute('data-un', '1'); n.setAttribute('aria-hidden', 'true');
-  return n;
-};
+const makeLayer = (tag, id, cls) => { const n = Object.assign(document.createElement(tag), { id, className: cls }); n.setAttribute('data-un', '1'); n.setAttribute('aria-hidden', 'true'); return n; };
 
 export function createShellFx({ el, state }) {
   const mainEl = el?.main || document.getElementById('main'), stageEl = el?.stage || document.getElementById('stage');
   let fx = normalizeFx(state?.fx), width = 0, height = 0, bw = 0, bh = 0, dpr = 1, rafId = 0, destroyed = false;
-  let lastFrameMs = 0, lastDrawMs = 0, lastSparkMs = 0, pulseTimer = 0, hoveredCard = null;
-  let warpUntilMs = 0, perfScale = 1, slowFrames = 0, smoothFrames = 0;
+  let lastFrameMs = 0, lastDrawMs = 0, lastSparkMs = 0, pulseTimer = 0, hoveredCard = null, warpUntilMs = 0, perfScale = 1, slowFrames = 0, smoothFrames = 0;
   let motes = [], sparks = [], bursts = [], waves = [], palette = null, packDriver = null, driverErrCount = 0, onDriverError = null;
   const pointer = { inside: false, x: -9999, y: -9999, sx: -9999, sy: -9999, lastMs: 0, vx: -9999, vy: -9999, vInside: false, interactive: false, onChart: false, suppress: false, vMoveMs: 0 };
 
@@ -29,10 +24,8 @@ export function createShellFx({ el, state }) {
   const effectiveFx = () => (prefersReduced() ? 'off' : fx);
   const particlesActive = () => { const m = effectiveFx(); return m === 'mid' || m === 'vivid'; };
 
-  const bgCanvas = mainEl ? makeLayer('canvas', 'fx-bg', 'fx-canvas fx-bg') : null;
-  const bgCtx = bgCanvas?.getContext('2d', { alpha: true }) || null;
-  const burstCanvas = mainEl ? makeLayer('canvas', 'fx-burst', 'fx-canvas fx-burst') : null;
-  const burstCtx = burstCanvas?.getContext('2d', { alpha: true }) || null;
+  const bgCanvas = mainEl ? makeLayer('canvas', 'fx-bg', 'fx-canvas fx-bg') : null, bgCtx = bgCanvas?.getContext('2d', { alpha: true }) || null;
+  const burstCanvas = mainEl ? makeLayer('canvas', 'fx-burst', 'fx-canvas fx-burst') : null, burstCtx = burstCanvas?.getContext('2d', { alpha: true }) || null;
   const pulseEl = mainEl ? makeLayer('div', 'main-pulse', 'main-pulse') : null;
   if (mainEl) { mainEl.insertBefore(bgCanvas, mainEl.firstChild); mainEl.append(pulseEl); (document.body || mainEl).append(burstCanvas); }
 
@@ -82,8 +75,8 @@ export function createShellFx({ el, state }) {
             if (g > 0.14) color = isVivid ? palette.vividColors[Math.floor(((Math.atan2(dy, dx) + Math.PI) / (Math.PI * 2)) * palette.vividColors.length) % palette.vividColors.length] : palette.accent;
           }
         }
-        for (let w = 0; w < waves.length; w++) {
-          const wv = waves[w], wdx = x0 - wv.x, wdy = y0 - wv.y, wd = Math.sqrt(wdx * wdx + wdy * wdy) || 1, band = Math.abs(wd - wv.r);
+        for (const wv of waves) {
+          const wdx = x0 - wv.x, wdy = y0 - wv.y, wd = Math.sqrt(wdx * wdx + wdy * wdy) || 1, band = Math.abs(wd - wv.r);
           if (band < 28) { const k = (1 - band / 28) * wv.life; px += (wdx / wd) * k * 8; py += (wdy / wd) * k * 8; size += k * 1.4; alpha = Math.min(0.9, alpha + k * 0.45); color = palette.accent; }
         }
         bgCtx.globalAlpha = alpha; bgCtx.fillStyle = color; bgCtx.fillRect(Math.round(px - size * 0.5), Math.round(py - size * 0.5), size, size);
@@ -97,12 +90,9 @@ export function createShellFx({ el, state }) {
     const mainR = mainEl ? mainEl.getBoundingClientRect() : { left: 0, top: 0 };
     burstCtx.setTransform(dpr, 0, 0, dpr, 0, 0); burstCtx.clearRect(0, 0, bw || width, bh || height);
     const ptrOn = pointer.inside && pointer.sx > -500, moteColors = isVivid ? palette.vividColors : palette.midColors, lightMul = palette.isLight ? 0.85 : 1;
-    for (let i = 0; i < motes.length; i++) {
-      const m = motes[i]; m.x += m.vx * dt; m.y += m.vy * dt;
-      if (ptrOn) {
-        const dx = m.x - pointer.sx, dy = m.y - pointer.sy, d2 = dx * dx + dy * dy;
-        if (d2 < 9025 && d2 > 1) { const d = Math.sqrt(d2), f = (1 - d / 95) * 48 * dt; m.x += (dx / d) * f; m.y += (dy / d) * f; }
-      }
+    for (const m of motes) {
+      m.x += m.vx * dt; m.y += m.vy * dt;
+      if (ptrOn) { const dx = m.x - pointer.sx, dy = m.y - pointer.sy, d2 = dx * dx + dy * dy; if (d2 < 9025 && d2 > 1) { const d = Math.sqrt(d2), f = (1 - d / 95) * 48 * dt; m.x += (dx / d) * f; m.y += (dy / d) * f; } }
       if (m.x > width + 8) m.x = -8; else if (m.x < -8) m.x = width + 8;
       if (m.y < -8) m.y = height + 8; else if (m.y > height + 8) m.y = -8;
       burstCtx.globalAlpha = ((isVivid ? 0.20 : 0.14) + (0.5 + 0.5 * Math.sin(t * m.speed + m.phase)) * (isVivid ? 0.26 : 0.20)) * lightMul;
@@ -169,7 +159,7 @@ export function createShellFx({ el, state }) {
     if (!mainEl || !particlesActive() || document.visibilityState !== 'visible') return;
     if (!palette) readPalette();
     const isVivid = effectiveFx() === 'vivid';
-    if (packDriver?.onClick) { warpUntilMs = performance.now() + 650; try { packDriver.onClick({ x: clientX, y: clientY, isVivid, palette, perfScale }); } catch (_) {} startLoop(); return; }
+    if (packDriver?.onClick) { warpUntilMs = performance.now() + 650; try { packDriver.onClick({ x: clientX, y: clientY, isVivid, palette, perfScale }); } catch {} return startLoop(); }
     const r = mainEl.getBoundingClientRect(), lx = clientX - r.left, ly = clientY - r.top, count = isVivid ? 12 : 7, colors = isVivid ? palette.vividColors : [palette.accent, palette.midColors[1]];
     for (let i = 0; i < count; i++) {
       const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45, spd = 65 + Math.random() * (isVivid ? 115 : 85);
@@ -203,9 +193,9 @@ export function createShellFx({ el, state }) {
   const onDocPointerLeave = () => { pointer.vInside = pointer.interactive = pointer.onChart = false; syncCometClass(false); };
   const onWindowBlur = () => { onDocPointerLeave(); notifyInteract('blur'); };
   function onStagePointerMove(e) {
-    if (!particlesActive()) { clearHoverCard(); return; }
+    if (!particlesActive()) return clearHoverCard();
     const card = e.target?.closest?.(HOVER_CARD_SEL) || null;
-    if (!card || (stageEl && !stageEl.contains(card))) { clearHoverCard(); return; }
+    if (!card || (stageEl && !stageEl.contains(card))) return clearHoverCard();
     if (hoveredCard && hoveredCard !== card) clearHoverCard();
     hoveredCard = card;
     if (!card.classList.contains('is-error')) {
@@ -217,7 +207,7 @@ export function createShellFx({ el, state }) {
   const onDocumentClick = (e) => { if (!particlesActive() || e.target?.tagName === 'CANVAS') return; const hit = e.target?.closest?.(CLICK_BURST_SEL); if (hit) (e.clientX === 0 && e.clientY === 0) ? burstEl(hit) : burstAt(e.clientX, e.clientY); };
   const onVisibilityChange = () => { if (document.visibilityState === 'visible') { if (particlesActive()) startLoop(); } else { notifyInteract('blur'); stopLoop(); } };
 
-  const ro = (mainEl && typeof ResizeObserver === 'function') ? new ResizeObserver(resizeCanvases) : null; ro?.observe(mainEl);
+  const ro = mainEl && typeof ResizeObserver === 'function' ? new ResizeObserver(resizeCanvases) : null; ro?.observe(mainEl);
   const mo = typeof MutationObserver === 'function' ? new MutationObserver(readPalette) : null; mo?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   const listeners = [
     mainEl && [mainEl, 'pointermove', onMainPointerMove], mainEl && [mainEl, 'pointerleave', () => { pointer.inside = false; pointer.lastMs = 0; }],
@@ -230,9 +220,9 @@ export function createShellFx({ el, state }) {
   readPalette(); resizeCanvases(); if (particlesActive()) startLoop();
 
   function setPackDriver(factory, errCb) {
-    try { packDriver?.destroy?.(); } catch (_) {}
+    try { packDriver?.destroy?.(); } catch {}
     packDriver = null; driverErrCount = 0; onDriverError = typeof errCb === 'function' ? errCb : null; readPalette();
-    if (typeof factory === 'function') { try { packDriver = factory({ width, height, dpr, palette, getAnchors: () => sampleStageAnchors(stageEl), onCruiseEnd: emitCruiseRecord }); } catch (_) { packDriver = null; } }
+    if (typeof factory === 'function') { try { packDriver = factory({ width, height, dpr, palette, getAnchors: () => sampleStageAnchors(stageEl), onCruiseEnd: emitCruiseRecord }); } catch { packDriver = null; } }
     if (!packDriver) syncCometClass(false); clearCanvases(); if (particlesActive()) startLoop();
   }
   function setFx(mode) {
@@ -242,23 +232,23 @@ export function createShellFx({ el, state }) {
   }
   function pulseTopBar(mode) {
     if (!pulseEl) return; if (pulseTimer) { clearTimeout(pulseTimer); pulseTimer = 0; }
-    if (effectiveFx() === 'off' || (mode !== 'busy' && mode !== 'flash')) { pulseEl.classList.remove('is-busy', 'is-flash'); return; }
+    if (effectiveFx() === 'off' || (mode !== 'busy' && mode !== 'flash')) return pulseEl.classList.remove('is-busy', 'is-flash');
     pulseEl.classList.toggle('is-busy', mode === 'busy'); pulseEl.classList.toggle('is-flash', mode === 'flash');
     if (mode === 'flash') pulseTimer = setTimeout(() => { pulseEl?.classList.remove('is-flash'); pulseTimer = 0; }, 320);
   }
   function triggerPageEnter() {
     if (!particlesActive() || document.visibilityState !== 'visible' || !packDriver?.onEnter) return;
     if (!palette) readPalette(); warpUntilMs = performance.now() + 700;
-    try { packDriver.onEnter({ width, height, bw, bh, isVivid: effectiveFx() === 'vivid', palette, perfScale }); } catch (_) {} startLoop();
+    try { packDriver.onEnter({ width, height, bw, bh, isVivid: effectiveFx() === 'vivid', palette, perfScale }); } catch {} startLoop();
   }
   function animateStageEntrance(host) {
     if (!host || !particlesActive()) return; triggerPageEnter();
-    Array.from(host.querySelectorAll(ENTER_BLOCK_SEL)).filter((n) => { if (!n || n.offsetParent === null || n.querySelector?.('[data-shell-subtab-track="1"]')) return false; try { return getComputedStyle(n).position !== 'fixed'; } catch (_) { return true; } }).slice(0, 8).forEach((n, i) => n.animate?.([{ opacity: 0.62, transform: 'translateY(6px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 175, delay: i * 24, easing: 'cubic-bezier(.16,1,.3,1)' }));
+    [...host.querySelectorAll(ENTER_BLOCK_SEL)].filter((n) => { if (!n || n.offsetParent === null || n.querySelector?.('[data-shell-subtab-track="1"]')) return false; try { return getComputedStyle(n).position !== 'fixed'; } catch { return true; } }).slice(0, 8).forEach((n, i) => n.animate?.([{ opacity: 0.62, transform: 'translateY(6px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 175, delay: i * 24, easing: 'cubic-bezier(.16,1,.3,1)' }));
   }
   function attachSegPill(seg) {
     if (!seg) return { update() {}, destroy() {} };
     let pill = seg.querySelector(':scope > .seg-pill');
-    if (!pill) { pill = document.createElement('span'); pill.className = 'seg-pill'; pill.setAttribute('aria-hidden', 'true'); seg.prepend(pill); }
+    if (!pill) { pill = Object.assign(document.createElement('span'), { className: 'seg-pill' }); pill.setAttribute('aria-hidden', 'true'); seg.prepend(pill); }
     seg.classList.add('has-pill');
     let prevLeft = null, stretchAnim = null;
     function update({ immediate = false } = {}) {
@@ -284,16 +274,15 @@ export function createShellFx({ el, state }) {
     const lx = Number.isFinite(cx) ? cx : (bw * 0.5), ly = Number.isFinite(cy) ? cy : (bh * 0.5);
     Object.assign(pointer, { vx: lx, vy: ly, vInside: true, suppress: false, onChart: false, vMoveMs: performance.now() });
     syncCometClass(document.documentElement.getAttribute('data-cursor-fx') === 'comet'); warpUntilMs = performance.now() + 700;
-    try { packDriver.launchCruise({ x: lx, y: ly, bw, bh, isVivid: effectiveFx() === 'vivid', palette, perfScale }); } catch (_) { return false; }
+    try { packDriver.launchCruise({ x: lx, y: ly, bw, bh, isVivid: effectiveFx() === 'vivid', palette, perfScale }); } catch { return false; }
     startLoop(); return true;
   }
   function destroy() {
-    destroyed = true; stopLoop(); try { packDriver?.destroy?.(); } catch (_) {} packDriver = null;
+    destroyed = true; stopLoop(); try { packDriver?.destroy?.(); } catch {} packDriver = null;
     if (pulseTimer) { clearTimeout(pulseTimer); pulseTimer = 0; }
     ro?.disconnect(); mo?.disconnect(); listeners.forEach(([t, ev, fn, opt]) => t.removeEventListener(ev, fn, opt === true));
     unbindInteract(); syncCometClass(false); clearHoverCard(); [bgCanvas, burstCanvas, pulseEl].forEach((n) => n?.remove?.());
   }
-
   const api = { syncTheme: readPalette, setPackDriver, setFx, pulseTopBar, burstAt, burstEl, triggerPageEnter, animateStageEntrance, attachSegPill, launchCruise, destroy };
   if (typeof window !== 'undefined') window.__PANEL_SHELL_FX = api;
   return api;

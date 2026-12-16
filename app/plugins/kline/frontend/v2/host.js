@@ -1,6 +1,6 @@
 /** K线 v2 全视口工作台主控与零卡顿数据管线。 */
 import { injectV2Css } from './styles.js?v=0.9.72';
-import { watchTheme } from './theme.js?v=0.9.72';
+import { d8Of as normD8, lsGet, num, watchTheme } from './theme.js?v=0.9.72';
 import { isCandlePeriod, isGlobalIndex, isIntradayPeriod, isTiIndex, MINUTE_PERIODS } from './store.js?v=0.9.72';
 import { buildIntradayVolSeries, computeVolDiff, isTradingHours } from './data_cache.js?v=0.9.72';
 import { createCandleChart } from './chart_candle.js?v=0.9.72';
@@ -19,8 +19,6 @@ import { createHelperLineDragController, isHelperLineLocked } from './helper_lin
 
 const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']), ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' }), KBD_LS_KEY = 'v2.kline.kbdWizard';
 const todayStr8 = () => { const d = new Date(), p = (n) => (n < 10 ? '0' + n : String(n)); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`; };
-const normD8 = (v) => String(v || '').replace(/\D/g, '').slice(0, 8), num = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
-const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch (e) { return null; } };
 const isEditable = (el) => !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '') || el.closest?.('input,textarea,select,[contenteditable],[contenteditable="true"]')));
 const isElHidden = (el, doc) => !!(el && (el.isConnected === false || el.hidden || el.style?.display === 'none' || el.closest?.('[hidden]') || (typeof el.getClientRects === 'function' && el.getClientRects().length === 0 && (Object.prototype.hasOwnProperty.call(el, 'getClientRects') || !doc?.body?.getClientRects || doc.body.getClientRects().length > 0))));
 const candleSig = (p) => { const a = p?.bars || [], l = a[a.length - 1]; return [a.length, l?.t || l?.date, l?.c, l?.v, p?.mf?.['主力资金']?.length || p?.mf?.main?.length || 0].join('|'); };

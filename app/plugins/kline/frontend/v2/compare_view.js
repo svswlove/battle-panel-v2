@@ -1,22 +1,17 @@
 /** K线 v2 · 多股并列对比视图 + 高分屏迷你蜡烛画布。 */
 import { CMP_PAD, CONCURRENCY, GRID_MAX_COLS, GRID_MAX_ROWS, SORTS, alignFromRight, buildIntradayIndex, candlePct, comboCellAt, comboLabel, comboOf, comboRect, dedupCodes, esc, finite, formatDateLabel, indexFromX, latestGate, normalizeCombo, normalizePeriod, pool, readCap, readCols, readPeriod, readSort, sortCodes, tiUnsupportedReason, toChartBars, writeCap, writeCols, writePeriod, writeSort, xForIndex, zoomView } from '../compare_model.js?v=0.9.72';
-import { readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { fmt as fmtNum, fmtPct, rafRun, rafStop, readPalette, watchTheme, withCanvasAlpha } from './theme.js?v=0.9.72';
 import { buildIntradayVolSeries, computeVolDiff, isTradingHours, ratioText, sharedCache } from './data_cache.js?v=0.9.72';
 import { paintIntradayCanvas } from './chart_intraday.js?v=0.9.72';
 import { isStockCode } from './store.js?v=0.9.72';
 import { createLatestRunner } from './host_addons.js?v=0.9.72';
 
-const DEFAULT_SPAN = 60, CANDLE_LIMIT = 240, LIVE_MS = 30000;
-const MIN_PERIODS = [['m60', '60分'], ['m30', '30分'], ['m15', '15分'], ['m5', '5分']];
+const DEFAULT_SPAN = 60, CANDLE_LIMIT = 240, LIVE_MS = 30000, MIN_PERIODS = [['m60', '60分'], ['m30', '30分'], ['m15', '15分'], ['m5', '5分']];
 const PRESETS = [[2, 2], [2, 3], [3, 3], [3, 4], [4, 4]], V2_SORTS = [...SORTS, { key: 'score_desc', label: 'v6打分↓' }];
-const fmtNum = (v, d = 2) => { const n = finite(v); return n === null ? '—' : n.toFixed(d); };
-const fmtPct = (v) => { const n = finite(v); return n === null ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(2)}%`; };
 const toneCls = (v) => { const n = finite(v); return (!n) ? '' : (n > 0 ? 'is-up' : 'is-down'); };
 const shortCode = (c) => { const s = String(c || '').trim().toUpperCase(); return /^\d{6}\.(SH|SZ|BJ)$/.test(s) ? s.slice(0, 6) : s; };
 const validAvg = (c, a) => { const v = finite(a); return (v > 0 && c > 0 && v >= c * 0.5 && v <= c * 2) ? v : null; };
 const normCmpPeriod = (p, fb) => normalizePeriod(p === 't5' ? 'intraday' : (p === 'm1' ? 'm5' : p), fb);
-const rafRun = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
-const rafStop = (id) => { if (id) (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(id); };
 const clearCv = (cv) => { const g = cv?.getContext?.('2d'); if (g) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); } };
 const hline = (ctx, x1, x2, y) => { ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke(); };
 

@@ -11,7 +11,6 @@ const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
   let packs = FALLBACK_PACKS.slice(), invalidPacks = [], activeId = null, pendingId = null;
   let catalogLoaded = false, lastCatalogOk = false, seq = 0;
-
   const byId = (id) => packs.find((p) => p.id === id) || null;
   const notify = (msg) => { if (typeof onNotice === 'function' && msg) { try { onNotice(msg); } catch {} } };
 
@@ -69,11 +68,9 @@ export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
     if (!pack) return null;
     const mySeq = ++seq, base = pack.base === 'light' ? 'light' : 'dark';
     activeId = pack.id; pendingId = null;
-
     ensureDerivedStyle(pack);
     await ensureTokensLink(pack);
     if (mySeq !== seq) return pack;
-
     if (typeof document !== 'undefined' && document.documentElement) {
       const root = document.documentElement;
       const setAttr = (k, v) => { const s = v ? String(v).trim() : ''; if (s) root.setAttribute(k, s); else root.removeAttribute(k); };
@@ -83,7 +80,6 @@ export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
       setAttr('data-kline-cloud', pack.kline?.trends?.cloud); setAttr('data-kline-cloud-motion', pack.kline?.trends?.cloudMotion);
       setAttr('data-kline-bg', pack.kline?.canvas?.bg);
     }
-
     if (typeof shellFx?.setPackDriver === 'function') {
       if (pack.fxUrl) {
         try {
@@ -93,40 +89,29 @@ export function createThemeEngine({ shellFx, onPacksLoaded, onNotice } = {}) {
             shellFx.setPackDriver(mod.createThemeFx, (errMsg) => notify(`主题「${pack.name}」特效异常已自动降级：${errMsg}`));
             if (pack.motion?.pageTransition === 'starfield-warp') shellFx.triggerPageEnter?.();
           } else { shellFx.setPackDriver(null); notify(`主题「${pack.name}」缺少 createThemeFx，已退回默认动效`); }
-        } catch {
-          if (mySeq === seq) { shellFx.setPackDriver(null); notify(`主题「${pack.name}」特效脚本加载失败，已退回默认动效`); }
-        }
+        } catch { if (mySeq === seq) { shellFx.setPackDriver(null); notify(`主题「${pack.name}」特效脚本加载失败，已退回默认动效`); } }
       } else shellFx.setPackDriver(null);
     }
     if (typeof document !== 'undefined') { try { document.dispatchEvent(new CustomEvent('panel:theme-change', { detail: { id: pack.id, base, pack } })); } catch {} }
     return pack;
   }
 
-  async function importZip(file, { allowJs = false } = {}) {
-    if (typeof fetch !== 'function' || !file) return { ok: false, detail: '当前环境不支持文件导入' };
-    const res = await fetch('/api/themes/import' + (allowJs ? '?allow_js=1' : ''), {
-      method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-Theme-Filename': encodeURIComponent(file.name || 'theme.zip') }, body: file,
-    });
-    let data = null;
-    try { data = await res.json(); } catch { data = { ok: false, detail: '服务器返回非 JSON 响应' }; }
+  async function reqPack(url, opts, failDetail, parseErr) {
+    if (typeof fetch !== 'function') return { ok: false, detail: failDetail };
+    const res = await fetch(url, opts);
+    let data = null; try { data = await res.json(); } catch { data = { ok: false, detail: parseErr }; }
     if (!res.ok && data && data.ok !== false) data.ok = false;
     if (data?.ok) await loadCatalog();
-    return data || { ok: false, detail: '导入失败' };
+    return data || { ok: false, detail: failDetail };
   }
 
-  async function removePack(packId) {
-    if (typeof fetch !== 'function') return { ok: false, detail: '当前环境不支持移除主题' };
-    const res = await fetch('/api/themes/' + encodeURIComponent(String(packId || '')), { method: 'DELETE' });
-    let data = null;
-    try { data = await res.json(); } catch { data = { ok: false, detail: '服务器返回异常' }; }
-    if (data?.ok) await loadCatalog();
-    return data || { ok: false, detail: '移除失败' };
-  }
+  const importZip = (file, { allowJs = false } = {}) => (!file ? Promise.resolve({ ok: false, detail: '当前环境不支持文件导入' })
+    : reqPack('/api/themes/import' + (allowJs ? '?allow_js=1' : ''), { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-Theme-Filename': encodeURIComponent(file.name || 'theme.zip') }, body: file }, '导入失败', '服务器返回非 JSON 响应'));
+  const removePack = (packId) => reqPack('/api/themes/' + encodeURIComponent(String(packId || '')), { method: 'DELETE' }, '移除失败', '服务器返回异常');
 
   const engine = {
     getPacks: () => packs.slice(), getInvalidPacks: () => invalidPacks.slice(), getPack: byId,
-    getActiveId: () => activeId, getPendingId: () => pendingId,
-    isCatalogLoaded: () => catalogLoaded, wasLastCatalogOk: () => lastCatalogOk,
+    getActiveId: () => activeId, getPendingId: () => pendingId, isCatalogLoaded: () => catalogLoaded, wasLastCatalogOk: () => lastCatalogOk,
     getActiveTheme: () => byId(activeId) || (pendingId ? { id: pendingId, base: (typeof document !== 'undefined' && document.documentElement?.getAttribute('data-theme-base') === 'light') ? 'light' : 'dark', kline: {} } : (byId('dark') || packs[0] || null)),
     getActiveKlinePreset: () => { const cur = byId(activeId); return (cur?.kline && typeof cur.kline === 'object') ? cur.kline : {}; },
     loadCatalog, activate, importZip, removePack,

@@ -5,22 +5,14 @@ import { buildDerivedCss } from './themes/derive.js';
 export const THEME_META_KEY = 'panel_theme_meta';
 let cruiseReportModal = null;
 const getCruiseReportModal = () => (cruiseReportModal ||= createCruiseReportModal());
-
 const DEFAULT_THEMES = [
   { id: 'dark', name: '琉璃暗夜', badge: '主力深色', description: '深黑曜石底与冷蓝微光' },
   { id: 'light', name: '晴雪丝绸', badge: '通透浅色', description: '清透瓷白与水波涟漪' },
   { id: 'eyecare', name: '松烟暖纸', badge: '低蓝光护眼', description: '温润宣纸与静谧墨韵' },
 ];
-const THEME_ALIASES = {
-  dark: 'dark', nightsail: 'dark', acrylic: 'dark', frostnight: 'dark',
-  light: 'light', moonwhite: 'light', frostglass: 'light', comic: 'light',
-  eyecare: 'eyecare', warmpaper: 'eyecare',
-};
+const THEME_ALIASES = { dark: 'dark', nightsail: 'dark', acrylic: 'dark', frostnight: 'dark', light: 'light', moonwhite: 'light', frostglass: 'light', comic: 'light', eyecare: 'eyecare', warmpaper: 'eyecare' };
 const AUTO_REASONS = new Set(['self_destruct', 'blackhole_boom', 'leverage_wipeout', 'a_kill', 'diban_fail', 'storm_drain']);
-const REASON_PREFIX = {
-  leverage_wipeout: '💥 高杠杆穿仓归零：', a_kill: '📉 遭遇妖股 A 杀核按钮：',
-  diban_fail: '💀 翘板失败连吃跌停闷杀：', storm_drain: '🩸 股灾退潮赖在村委会扣血自毁：', self_destruct: '💥 星舰能量耗尽自毁：',
-};
+const REASON_PREFIX = { leverage_wipeout: '💥 高杠杆穿仓归零：', a_kill: '📉 遭遇妖股 A 杀核按钮：', diban_fail: '💀 翘板失败连吃跌停闷杀：', storm_drain: '🩸 股灾退潮赖在村委会扣血自毁：', self_destruct: '💥 星舰能量耗尽自毁：' };
 
 const mk = (tag, cls, txt, attrs) => {
   const e = document.createElement(tag);
@@ -30,20 +22,13 @@ const mk = (tag, cls, txt, attrs) => {
   return e;
 };
 const syncThemeBtns = (seg, theme, onSync) => {
-  if (!seg?.querySelectorAll) return;
-  for (const b of seg.querySelectorAll('button[data-theme]')) {
-    const on = b.dataset.theme === theme;
-    b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on));
-  }
+  for (const b of seg?.querySelectorAll?.('button[data-theme]') || []) { const on = b.dataset.theme === theme; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); }
   onSync?.();
 };
 export function readManifest() {
   try {
     const raw = (getComputedStyle(document.documentElement).getPropertyValue('--theme-manifest') || '').trim().replace(/^["']|["']$/g, '').trim();
-    return raw ? raw.split(';').map((entry) => {
-      const [c, n, b, d] = entry.split('|').map((s) => (s || '').trim());
-      return c ? { id: c, code: c, name: n || c, badge: b || '', description: d || '' } : null;
-    }).filter(Boolean) : [];
+    return raw ? raw.split(';').map((entry) => { const [c, n, b, d] = entry.split('|').map((s) => (s || '').trim()); return c ? { id: c, code: c, name: n || c, badge: b || '', description: d || '' } : null; }).filter(Boolean) : [];
   } catch { return []; }
 }
 export function renderInvalidPacks(box, invalidPacks) {
@@ -52,22 +37,19 @@ export function renderInvalidPacks(box, invalidPacks) {
   box.hidden = !list.length; box.textContent = '';
   if (!list.length) return;
   box.append(mk('div', '', `⚠ 发现 ${list.length} 个未通过体检的主题包（已隔离）：`));
-  for (const it of list.slice(0, 4)) box.append(mk('div', '', `· ${it.dir || 'unknown'}：${(Array.isArray(it.errors) && it.errors[0]) || '格式校验失败'}`));
+  for (const it of list.slice(0, 4)) box.append(mk('div', '', `· ${it.dir || 'unknown'}：${it.errors?.[0] || '格式校验失败'}`));
 }
 export function buildThemeSel({ seg, state, packs, normalizeTheme: normFn, onSelect, onRemove, onPillSync }) {
   if (!seg) return;
-  const manifest = readManifest();
-  const list = (Array.isArray(packs) && packs.length) ? packs : (manifest.length ? manifest : DEFAULT_THEMES);
+  const manifest = readManifest(), list = Array.isArray(packs) && packs.length ? packs : (manifest.length ? manifest : DEFAULT_THEMES);
   state.theme = (typeof normFn === 'function' ? normFn : (x) => String(x || 'dark'))(state.theme);
   const pill = seg.querySelector(':scope > .seg-pill');
   seg.classList.add('is-theme-studio'); seg.textContent = '';
   if (pill) seg.append(pill);
-  const mark = () => syncThemeBtns(seg, state.theme, onPillSync);
-  const win = typeof window !== 'undefined' ? window : null;
+  const mark = () => syncThemeBtns(seg, state.theme, onPillSync), win = typeof window !== 'undefined' ? window : null;
 
   for (const raw of list) {
-    const t = { code: raw.id || raw.code, ...raw };
-    const btn = mk('button', '', null, { type: 'button', role: 'radio', title: t.description ? `${t.name} · ${t.description}` : t.name });
+    const t = { code: raw.id || raw.code, ...raw }, btn = mk('button', '', null, { type: 'button', role: 'radio', title: t.description ? `${t.name} · ${t.description}` : t.name });
     btn.dataset.theme = t.code;
     const row = mk('span', 'ts-row'), badges = mk('span', 'ts-badges');
     if (t.badge) badges.append(mk('span', 'ts-badge', t.badge));
@@ -76,8 +58,7 @@ export function buildThemeSel({ seg, state, packs, normalizeTheme: normFn, onSel
       del.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); onRemove(t); });
       badges.append(del);
     }
-    row.append(mk('span', 'ts-name', t.name), badges);
-    btn.append(row);
+    row.append(mk('span', 'ts-name', t.name), badges); btn.append(row);
     if (t.description) btn.append(mk('span', 'ts-desc', t.description));
     const sws = Array.isArray(t.swatches) ? t.swatches.slice(0, 5) : [];
     if (sws.length || t.fxLabel) {
@@ -101,12 +82,11 @@ export function buildThemeSel({ seg, state, packs, normalizeTheme: normFn, onSel
 export function normalizeTheme(raw, fallback) {
   const k = String(raw || '').trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(THEME_ALIASES, k)) return THEME_ALIASES[k];
-  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : (fallback == null ? 'dark' : fallback);
+  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(k) ? k : (fallback ?? 'dark');
 }
 export function readPersistedTheme(storage, keys, fallback) {
   for (const key of (Array.isArray(keys) && keys.length ? keys : ['panel_theme', 'shell_theme'])) {
-    let raw = '';
-    try { raw = storage?.getItem ? String(storage.getItem(key) || '').trim() : ''; } catch { raw = ''; }
+    let raw = ''; try { raw = storage?.getItem ? String(storage.getItem(key) || '').trim() : ''; } catch {}
     const norm = raw && normalizeTheme(raw, '');
     if (norm) return norm;
   }
@@ -125,14 +105,13 @@ export function readThemeMeta(storage, expectedId) {
 export function writeThemeMeta(storage, pack) {
   const id = pack?.id ? normalizeTheme(pack.id, '') : '';
   if (!storage || !id) return;
-  if (pack.builtin) { clearThemeMeta(storage); return; }
+  if (pack.builtin) return clearThemeMeta(storage);
   if (!storage.setItem) return;
-  const payload = { id, base: pack.base === 'light' ? 'light' : 'dark' };
-  const css = pack.colors && typeof pack.colors === 'object' ? buildDerivedCss(pack) : '';
+  const payload = { id, base: pack.base === 'light' ? 'light' : 'dark' }, css = pack.colors && typeof pack.colors === 'object' ? buildDerivedCss(pack) : '';
   if (css) payload.derivedCss = css;
-  try { storage.setItem(THEME_META_KEY, JSON.stringify(payload)); } catch { /* ignore */ }
+  try { storage.setItem(THEME_META_KEY, JSON.stringify(payload)); } catch {}
 }
-export function clearThemeMeta(storage) { try { storage?.removeItem?.(THEME_META_KEY); } catch { /* ignore */ } }
+export const clearThemeMeta = (storage) => { try { storage?.removeItem?.(THEME_META_KEY); } catch {} };
 export function inferThemeBase(themeId, { pack, meta } = {}) {
   if (pack?.base === 'light' || pack?.base === 'dark') return pack.base;
   const id = normalizeTheme(themeId, '');
@@ -154,7 +133,7 @@ export function bindThemeZipTools({ btnImport, fileInput, btnReload, invalidEl, 
         try {
           let res = await themeEngine.importZip(file, { allowJs: false });
           if (res?.needs_js_confirm) {
-            if (typeof confirm !== 'function' || !confirm(res.detail || '该主题包含自定义交互脚本，确认信任并导入吗？')) { showMsg('已取消导入含脚本主题'); return; }
+            if (typeof confirm !== 'function' || !confirm(res.detail || '该主题包含自定义交互脚本，确认信任并导入吗？')) return showMsg('已取消导入含脚本主题');
             res = await themeEngine.importZip(file, { allowJs: true });
           }
           if (res?.ok) {
@@ -167,24 +146,22 @@ export function bindThemeZipTools({ btnImport, fileInput, btnReload, invalidEl, 
       });
     });
   }
-  if (btnReload) {
-    btnReload.addEventListener('click', () => withBusyBtn(btnReload, '扫描中…', async () => {
-      try {
-        const list = await themeEngine.loadCatalog();
-        await (onReloadCatalog || onReloaded)?.();
-        renderInvalidPacks(invalidEl, themeEngine.getInvalidPacks());
-        showMsg(themeEngine.wasLastCatalogOk?.() === false ? '✗ 主题清单刷新失败，已保留当前主题偏好' : `✓ 已刷新主题清单（共 ${list.length} 套）`);
-      } catch (err) { showMsg('✗ 刷新主题失败：' + (err?.message || String(err))); }
-    }));
-  }
+  btnReload?.addEventListener('click', () => withBusyBtn(btnReload, '扫描中…', async () => {
+    try {
+      const list = await themeEngine.loadCatalog();
+      await (onReloadCatalog || onReloaded)?.();
+      renderInvalidPacks(invalidEl, themeEngine.getInvalidPacks());
+      showMsg(themeEngine.wasLastCatalogOk?.() === false ? '✗ 主题清单刷新失败，已保留当前主题偏好' : `✓ 已刷新主题清单（共 ${list.length} 套）`);
+    } catch (err) { showMsg('✗ 刷新主题失败：' + (err?.message || String(err))); }
+  }));
 }
 function bindSeg(seg, key, getActive, onSelect, onPillSync) {
-  const buttons = Array.from(seg.querySelectorAll('button'));
+  const buttons = [...seg.querySelectorAll('button')];
   const mark = () => { const cur = getActive(buttons); for (const b of buttons) b.classList.toggle('active', b.dataset[key] === cur); onPillSync?.(); };
   for (const b of buttons) b.onclick = () => onSelect(b.dataset[key], mark);
   mark();
 }
-export function buildFsSeg({ seg, state, onSelect, onPillSync }) { if (seg) bindSeg(seg, 'fs', () => state.fs, onSelect, onPillSync); }
+export const buildFsSeg = ({ seg, state, onSelect, onPillSync }) => { if (seg) bindSeg(seg, 'fs', () => state.fs, onSelect, onPillSync); };
 export function buildFxSeg({ seg, state, defaultFx, onSelect, onPillSync }) {
   if (!seg) return;
   if (!seg.querySelector('button[data-fx="vivid"]')) { const vb = mk('button', '', '粒子+', { type: 'button' }); vb.dataset.fx = 'vivid'; seg.append(vb); }
@@ -200,10 +177,7 @@ export function bindCruiseRecord({ onRecord, toast }) {
     const prev = window.__PANEL_CRUISE_BEST, isBest = score > 0 && (!prev || rec.score > (Number(prev.score) || 0));
     window.__PANEL_CRUISE_LAST = rec;
     if (isBest) window.__PANEL_CRUISE_BEST = rec;
-    if (typeof toast === 'function') {
-      const prefix = reason === 'blackhole_boom' ? `💥 被「${d.bhName || '吸金主线'}」黑洞吞噬爆仓：` : (REASON_PREFIX[reason] || '🚀 巡航结算：');
-      toast(`${prefix}${rec.score} 分 · 最高 ${rec.maxCombo} 连击 · ${rec.tierName}${isBest ? ' 🏆新纪录' : ''}`);
-    }
+    if (typeof toast === 'function') toast(`${reason === 'blackhole_boom' ? `💥 被「${d.bhName || '吸金主线'}」黑洞吞噬爆仓：` : (REASON_PREFIX[reason] || '🚀 巡航结算：')}${rec.score} 分 · 最高 ${rec.maxCombo} 连击 · ${rec.tierName}${isBest ? ' 🏆新纪录' : ''}`);
     if (AUTO_REASONS.has(reason) && (rec.durationSec >= 3 || peakScore > 0 || score > 0)) modal.open(rec, { isBest });
     onRecord?.();
   });
@@ -278,13 +252,9 @@ export function createThemeStudio({ seg, state, themeEngine, defaultFx, themeMsg
     if (!matched && pack && pack.id !== desired) toast?.(`原主题「${desired}」不可用，已回落至「${pack.name}」`);
     return pack;
   }
-  bindThemeZipTools({
-    btnImport: byId('btn-theme-import'), fileInput: byId('theme-zip-input'), btnReload: byId('btn-theme-reload'), invalidEl: byId('theme-invalid'),
-    themeEngine, onReloaded: render, onReloadCatalog: syncAfterCatalog, onActivate: async (id) => { await switchTheme(id, { silent: true }); render(); }, toast,
-  });
+  bindThemeZipTools({ btnImport: byId('btn-theme-import'), fileInput: byId('theme-zip-input'), btnReload: byId('btn-theme-reload'), invalidEl: byId('theme-invalid'), themeEngine, onReloaded: render, onReloadCatalog: syncAfterCatalog, onActivate: async (id) => { await switchTheme(id, { silent: true }); render(); }, toast });
   return { switchTheme, syncAfterCatalog, render };
 }
 export function pushThemeToFrames(state, themeMsg) {
-  if (typeof document === 'undefined' || !document.querySelectorAll) return;
-  for (const f of document.querySelectorAll('iframe')) try { f.contentWindow?.postMessage({ type: themeMsg, theme: state.theme, fs: state.fs }, '*'); } catch { /* ignore */ }
+  for (const f of (typeof document !== 'undefined' ? document.querySelectorAll?.('iframe') : []) || []) try { f.contentWindow?.postMessage({ type: themeMsg, theme: state.theme, fs: state.fs }, '*'); } catch {}
 }

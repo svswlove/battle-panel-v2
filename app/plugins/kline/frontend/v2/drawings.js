@@ -1,7 +1,5 @@
-/**
- * K线 v2 划线桥接、1m 区间成交量、锁射线、对称线持久化、撤回重做与右键测距（纯 ESM，零裸色值）。
- */
-import { readPalette, watchTheme } from './theme.js?v=0.9.72';
+/** K线 v2 划线桥接、1m 区间成交量、锁射线、对称线持久化、撤回重做与右键测距（纯 ESM，零裸色值）。 */
+import { d8Of, rafStop, readPalette, watchTheme } from './theme.js?v=0.9.72';
 import { lcTime, toTs } from './indicators_calc.js?v=0.9.72';
 import { vpReadStat } from './chanlun_calc.js?v=0.9.72';
 import { DRAW_ACT_SVGS, DRAW_TOOL_SVGS, arrowLineStyle, buildFibLevels, buildRangeInfoHtml, calcVpProfile, openDrawingPopover, paintRangeVpGlass, pctLineStyle, vpStyleConfig } from './drawings_ui.js?v=0.9.72';
@@ -28,7 +26,6 @@ const clearPend = (m) => { if (m) { m.pending = []; m.cursor = null; } };
 const vpTimes = (d) => [Math.min(Number(d.points[0].time), Number(d.points[1].time)), Math.max(Number(d.points[0].time), Number(d.points[1].time))];
 
 let _hooked = false, _styleOwner = null;
-const d8Of = (raw) => String(raw ?? '').replace(/\D/g, '').slice(0, 8);
 const secToD8 = (sec) => { if (sec == null) return null; const d = new Date(sec * 1000); return Number.isNaN(d.getTime()) ? null : '' + d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0'); };
 const fmtVol = (sh) => { const l = (sh || 0) / 100; return l >= 1e4 ? (l / 1e4).toFixed(2) + ' 万手' : Math.round(l) + ' 手'; };
 const fmtAmt = (y) => (!(y > 0) ? '—' : y >= 1e8 ? (y / 1e8).toFixed(2) + ' 亿' : y >= 1e4 ? (y / 1e4).toFixed(1) + ' 万' : Math.round(y) + ' 元');
@@ -278,8 +275,7 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     return [{ time: pL.time, price: midP }, { time: pR.time, price: midP }];
   }
   const hideLock = () => { clrT('vpLT'); s.vpLock?.classList.remove('is-open'); s.vpCtx = null; };
-  const cancelRaf = (id) => { if (id) (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(id); return 0; };
-  const cancelVpAnim = () => { s.vpAnimRaf = cancelRaf(s.vpAnimRaf); s.rSyncRaf = cancelRaf(s.rSyncRaf); };
+  const cancelVpAnim = () => { rafStop(s.vpAnimRaf); rafStop(s.rSyncRaf); s.vpAnimRaf = s.rSyncRaf = 0; };
   function hideRangeInfo(immediate) {
     clrT('rInfoT'); const fn = () => { s.hoverInfoKey = ''; s.rInfo?.classList.remove('is-open'); s.rBox?.classList.remove('is-hover'); };
     if (immediate) fn(); else s.rInfoT = setTimeout(() => { s.rInfoT = 0; fn(); }, 110);

@@ -1,7 +1,8 @@
 // 标注清单 + 生命周期面板 · DOM 渲染、定位与剪贴板视图层（顶层不访问 DOM）。
-const OWN_ATTR = 'data-un';
-const STYLE_ID = 'v2-notes-panel-craft-css';
+import { ensureCss, copyText as sharedCopy } from './shared/dom.js';
+import { esc } from './shared/format.js';
 
+const OWN_ATTR = 'data-un', STYLE_ID = 'v2-notes-panel-craft-css';
 const PANEL_CRAFT_CSS = `
 @keyframes npExpandIn{from{opacity:.6;transform:translateY(-3px)}to{opacity:1;transform:none}}
 aside.np-drawer{width:440px;max-width:92vw;z-index:var(--z-drawer);background:color-mix(in srgb,var(--card) 90%,transparent);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);border-left:1px solid color-mix(in srgb,var(--line) 82%,transparent);box-shadow:var(--shadow-pop),var(--card-hairline);transition:transform var(--fx-slow) var(--ease-out)}
@@ -58,18 +59,12 @@ html[data-userfx="off"] aside.np-drawer,html[data-userfx="off"] .np-x,html[data-
 @media (prefers-reduced-motion:reduce){aside.np-drawer,.np-x,.np-chip,.np-q,.np-note,.np-note-hd,.np-note-body,.np-in,.np-act{animation:none !important;transition:none !important}}
 `;
 
-function ensurePanelStyle() {
-  const host = typeof document !== 'undefined' && (document.head || document.documentElement);
-  if (!host || document.getElementById(STYLE_ID)) return;
-  const style = Object.assign(document.createElement('style'), { id: STYLE_ID, textContent: PANEL_CRAFT_CSS });
-  style.setAttribute(OWN_ATTR, '1');
-  host.appendChild(style);
-}
-
+function ensurePanelStyle() { ensureCss(STYLE_ID, PANEL_CRAFT_CSS)?.setAttribute(OWN_ATTR, '1'); }
 const mk = (tag, cls) => { const n = document.createElement(tag); if (cls) n.className = cls; n.setAttribute(OWN_ATTR, '1'); return n; };
-const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 const noteId = (note) => String(note?.id || '');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const confirmDelete = (title, detail) => { try { return window.confirm(`确定${title}？${detail ? '\n\n' + detail : ''}\n\n删掉后不可撤销（只能从文件历史里找回）。`); } catch { return false; } };
+const copyText = (text, toast) => sharedCopy(text).then((ok) => toast((ok ? '已复制：' : '复制失败：') + text));
 
 function buildDrawerDom(st, handlers) {
   ensurePanelStyle();
@@ -116,7 +111,6 @@ function renderNoteView(st, deps, note) {
   const head = `<div class="np-note-hd" data-np-act="toggle" data-id="${eid}"><span class="np-badge is-${stage}">${esc(deps.stageLabel(stage))}</span><span class="np-text">${esc(note.text || '(空)')}</span>`
     + `<span class="np-meta"><span class="np-elem">${esc(note.elem || '')}</span><span class="np-time">${esc(deps.fmtTime(note.created_at))}</span>${note.owner ? `<span class="np-owner">${esc(note.owner)}</span>` : ''}</span></div>`;
   if (!st.expanded.has(id)) return `<div class="np-note" data-id="${eid}">${head}</div>`;
-
   const dis = st.pending.has(id) ? ' disabled' : '', err = st.errs[id] || '', draft = st.drafts[id] || { note: '', ref: '' };
   const seg = deps.progressOf(stage).map((p) => `<span class="np-seg is-${p.state}"><i></i>${esc(p.label)}</span>`).join('');
   const his = deps.fmtHistory(note.history);
@@ -126,12 +120,10 @@ function renderNoteView(st, deps, note) {
       : (h.ref ? `<span class="np-his-note">${esc(h.ref)}</span>` : '');
     return `<div class="np-his-row"><span class="np-his-at">${esc(h.at)}</span><span class="np-his-by">${esc(h.by)}</span><span class="np-his-flow">${esc(h.from)}→${esc(h.to)}</span>${h.note ? `<span class="np-his-note">${esc(h.note)}</span>` : ''}${refHtml}</div>`;
   }).join('') : '<div class="np-his-empty">还没有流转记录</div>';
-
   const acts = deps.actionsFor(stage).map((a) => `<button type="button" class="np-act is-${a.kind}" data-np-act="stage" data-id="${eid}" data-to="${esc(a.to)}"${dis}>${esc(a.label)}</button>`).join('');
   const locateBtn = deps.pageInfo(note.page, deps.titleOf).locate
     ? `<button type="button" class="np-act is-plain" data-np-act="locate" data-id="${eid}">定位</button>`
     : `<span class="np-nolocate" title="${esc(note.page || '')}">旧页已退役 · 不可定位</span>`;
-
   return `<div class="np-note is-open" data-id="${eid}">${head}<div class="np-note-body">`
     + `<div class="np-kv"><span class="np-k">selector</span><code class="np-sel">${esc(note.selector || '(无)')}</code></div>`
     + `<div class="np-prog">${seg}</div><div class="np-his">${hisHtml}</div>`
@@ -149,10 +141,7 @@ function renderListView(st, deps) {
       : (st.loading ? '<div class="np-empty">读取中…</div>' : '<div class="np-empty">还没有标注。点侧栏「标注」后点页面元素写第一条。</div>');
     return;
   }
-  if (!rows.length) {
-    st.listEl.innerHTML = `<div class="np-empty">${st.filter.query ? `没有匹配「${esc(st.filter.query)}」的标注` : '这个阶段还没有标注'}</div>`;
-    return;
-  }
+  if (!rows.length) { st.listEl.innerHTML = `<div class="np-empty">${st.filter.query ? `没有匹配「${esc(st.filter.query)}」的标注` : '这个阶段还没有标注'}</div>`; return; }
   st.listEl.innerHTML = deps.groupNotes(rows, deps.titleOf).map((g) => {
     const retired = g.kind === 'retired';
     return `<section class="np-group${retired ? ' is-retired' : ''}"><div class="np-group-hd"><span class="np-group-t">${esc(g.label)}</span>${retired ? '<span class="np-tag">旧页已退役</span>' : ''}<span class="np-group-n">${g.notes.length}</span></div>`
@@ -187,11 +176,6 @@ function flash(el) {
   el.classList.remove('np-hit'); void el.offsetWidth; el.classList.add('np-hit');
   setTimeout(() => el.classList.remove('np-hit'), 1200);
 }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const confirmDelete = (title, detail) => {
-  try { return window.confirm(`确定${title}？${detail ? '\n\n' + detail : ''}\n\n删掉后不可撤销（只能从文件历史里找回）。`); }
-  catch { return false; }
-};
 
 function createPanelEventHandlers(st, deps) {
   function onPanelClick(event) {
@@ -233,34 +217,13 @@ function createPanelEventHandlers(st, deps) {
   return { onPanelClick, onPanelInput, onPanelKey };
 }
 
-function copyFallback(text, done, toast) {
-  try {
-    const ta = Object.assign(document.createElement('textarea'), { value: text });
-    ta.setAttribute('readonly', ''); Object.assign(ta.style, { position: 'fixed', left: '-9999px' });
-    document.body.append(ta); ta.select();
-    const ok = document.execCommand?.('copy');
-    ta.remove();
-    if (ok) done(); else toast('复制失败：' + text);
-  } catch { toast('复制失败：' + text); }
-}
-
-function copyText(text, toast) {
-  const done = () => toast('已复制：' + text);
-  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => copyFallback(text, done, toast));
-  else copyFallback(text, done, toast);
-}
-
 function createPanelVisibility(st, deps) {
   const isOpen = () => !!st.drawer?.classList.contains('on');
   const setOpen = (on) => {
     st.drawer?.classList.toggle('on', on); st.scrim?.classList.toggle('on', on);
     if (st.btn) { st.btn.classList.toggle('is-on', on); st.btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
   };
-  const open = () => {
-    if (deps.isLocked?.()) { deps.onLocked?.(); return; }
-    deps.build(); try { st.opts.onOpen?.(); } catch {}
-    setOpen(true); deps.render(); deps.fetchList();
-  };
+  const open = () => { if (deps.isLocked?.()) { deps.onLocked?.(); return; } deps.build(); try { st.opts.onOpen?.(); } catch {} setOpen(true); deps.render(); deps.fetchList(); };
   const close = () => setOpen(false);
   return { isOpen, open, close, toggle: () => (isOpen() ? close() : open()) };
 }

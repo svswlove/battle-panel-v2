@@ -1,21 +1,9 @@
 // 面板 v2 壳 · 侧边栏通用 AI API 设置 + 全局「AI 复盘与契约提示词工坊」弹窗（纯 ESM，零裸色）
 import { esc } from './shared/format.js';
+import { copyText } from './shared/dom.js';
 import { initShellAiSettings } from './shell_ai_settings.js';
 
 const TIMEOUT_FAST_MS = 12000, TIMEOUT_GEN_MS = 255000;
-
-async function copyText(text) {
-  const s = String(text || '');
-  if (!s) return false;
-  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(s); return true; } } catch {}
-  try {
-    const ta = Object.assign(document.createElement('textarea'), { value: s });
-    ta.setAttribute('readonly', ''); Object.assign(ta.style, { position: 'fixed', left: '-9999px' });
-    document.body.append(ta); ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove(); return !!ok;
-  } catch { return false; }
-}
 
 async function reqJson(method, url, body, { timeoutMs = TIMEOUT_FAST_MS, signal } = {}) {
   const ctrl = new AbortController();
@@ -34,17 +22,14 @@ async function reqJson(method, url, body, { timeoutMs = TIMEOUT_FAST_MS, signal 
     let data = null, isJson = false;
     try { data = txt ? JSON.parse(txt) : null; isJson = data !== null && typeof data === 'object'; } catch {}
     const looksHtml = /^\s*<!doctype\s+html|^\s*<html/i.test(txt || '');
-    if (!isJson) throw Object.assign(new Error(looksHtml ? '作战面板内核正在唤醒或重启，返回了非 JSON 页面，请稍候重试' : (txt || ('HTTP ' + res.status))), { status: res.status, waking: looksHtml || res.status === 503, nonJson: true });
-    if (!res.ok || data.ok === false) throw Object.assign(new Error(data.detail || data.error || ('HTTP ' + res.status)), { status: res.status, payload: data, waking: !!(res.status === 503 || data.waking) });
+    if (!isJson) throw Object.assign(new Error(looksHtml ? '作战面板内核正在唤醒或重启，返回了非 JSON 页面，请稍候重试' : (txt || `HTTP ${res.status}`)), { status: res.status, waking: looksHtml || res.status === 503, nonJson: true });
+    if (!res.ok || data.ok === false) throw Object.assign(new Error(data.detail || data.error || `HTTP ${res.status}`), { status: res.status, payload: data, waking: !!(res.status === 503 || data.waking) });
     return data;
   } catch (e) {
     if (extAborted) throw Object.assign(new Error('请求已取消'), { aborted: true });
     if (timedOut || e?.name === 'AbortError') throw Object.assign(new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s），后端可能繁忙或尚未就绪`), { timeout: true });
     throw e;
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onExtAbort);
-  }
+  } finally { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', onExtAbort); }
 }
 
 export function initShellAi({ openSettings, closeSettings, selectCard, findCardByPlugin, doRestart, toast }) {
@@ -54,8 +39,7 @@ export function initShellAi({ openSettings, closeSettings, selectCard, findCardB
 
   const settingsCtl = initShellAiSettings({ reqJson, copyText, toast, onConfigChange: (next) => { cfg = next || cfg; if (modal && !modal.hidden) paintModal(); } });
   const loadConfig = (opts) => settingsCtl.loadConfig(opts);
-  const say = (m) => { if (typeof toast === 'function') toast(m); };
-  const jumpToApiSettings = () => { closeModal(); openSettings?.(); settingsCtl.focusApiKey(); };
+  const say = (m) => toast?.(m), jumpToApiSettings = () => { closeModal(); openSettings?.(); settingsCtl.focusApiKey(); };
   const resolveExistingKind = (b) => (!b ? 'none' : (b.existing_kind ? String(b.existing_kind) : (!b.exists ? 'none' : (b.existing_is_starter ? 'starter' : 'formal'))));
 
   const renderErrorState = (err) => {
@@ -65,22 +49,15 @@ export function initShellAi({ openSettings, closeSettings, selectCard, findCardB
       : (st === 503 || err?.waking)
         ? ['作战面板内核正在唤醒或重启中（HTTP 503）', '请等待 2–5 秒后点击「↻ 重试」；若长时间未恢复，可点击「⚡ 一键重启面板」。']
         : err?.timeout
-          ? ['请求超时，后端响应过慢', (err.message || '读取盘后数据包超过 12 秒未返回') + '。请重试，若仍卡住请一键重启面板。']
+          ? ['请求超时，后端响应过慢', `${err.message || '读取盘后数据包超过 12 秒未返回'}。请重试，若仍卡住请一键重启面板。`]
           : ['读取今日复盘数据包失败', err?.message || String(err || '未知错误')];
-    const restartBtn = typeof doRestart === 'function' ? '<button type="button" class="btn" data-air="restart">⚡ 一键重启面板</button>' : '';
-    return `<div class="air-pane"><div class="air-warn"><b>${esc(title)}</b><div class="air-err-desc">${esc(desc)}</div></div><div class="air-ops"><button type="button" class="btn primary" data-air="retry">↻ 重试</button>${restartBtn}<button type="button" class="btn" data-air="open-settings">⚙ 侧边栏设置</button></div></div>`;
+    return `<div class="air-pane"><div class="air-warn"><b>${esc(title)}</b><div class="air-err-desc">${esc(desc)}</div></div><div class="air-ops"><button type="button" class="btn primary" data-air="retry">↻ 重试</button>${typeof doRestart === 'function' ? '<button type="button" class="btn" data-air="restart">⚡ 一键重启面板</button>' : ''}<button type="button" class="btn" data-air="open-settings">⚙ 侧边栏设置</button></div></div>`;
   };
 
   const ensureModal = () => {
     if (modal) return modal;
     const el = Object.assign(document.createElement('div'), { id: 'ai-review-modal', className: 'air-mask', hidden: true });
-    el.innerHTML =
-      '<div class="air-dlg" role="dialog" aria-modal="true" aria-label="AI 每日复盘与契约提示词工坊">'
-      + '<div class="air-hd"><div class="air-hd-l"><span class="air-title">✨ AI 每日复盘与契约提示词工坊</span><span class="air-sub" id="air-sub">正在读取今日盘后数据与持仓/选股池…</span></div><button type="button" class="air-x" data-air="close" aria-label="关闭">✕</button></div>'
-      + '<div class="air-meta" id="air-meta"></div><div class="air-tabs" role="tablist">'
-      + '<button type="button" class="air-tab" data-airtab="api" role="tab">⚡ API 一键生成复盘</button>'
-      + '<button type="button" class="air-tab" data-airtab="prompt" role="tab">📋 复制提示词（Workbuddy / Agent）</button>'
-      + '<button type="button" class="air-tab" data-airtab="skill" role="tab">🧩 契约 Skill（battle-panel）</button></div><div class="air-bd" id="air-bd"></div></div>';
+    el.innerHTML = '<div class="air-dlg" role="dialog" aria-modal="true" aria-label="AI 每日复盘与契约提示词工坊"><div class="air-hd"><div class="air-hd-l"><span class="air-title">✨ AI 每日复盘与契约提示词工坊</span><span class="air-sub" id="air-sub">正在读取今日盘后数据与持仓/选股池…</span></div><button type="button" class="air-x" data-air="close" aria-label="关闭">✕</button></div><div class="air-meta" id="air-meta"></div><div class="air-tabs" role="tablist"><button type="button" class="air-tab" data-airtab="api" role="tab">⚡ API 一键生成复盘</button><button type="button" class="air-tab" data-airtab="prompt" role="tab">📋 复制提示词（Workbuddy / Agent）</button><button type="button" class="air-tab" data-airtab="skill" role="tab">🧩 契约 Skill（battle-panel）</button></div><div class="air-bd" id="air-bd"></div></div>';
     document.body.append(el);
     el.addEventListener('input', (ev) => { if (ev.target?.id === 'air-extra') extraNote = ev.target.value; });
     el.addEventListener('change', (ev) => {
@@ -90,11 +67,11 @@ export function initShellAi({ openSettings, closeSettings, selectCard, findCardB
       if (btn && resolveExistingKind(bundle) === 'formal') btn.disabled = busyGen || !cfg.configured || !confirmOverwrite;
     });
     el.addEventListener('click', async (ev) => {
-      if (ev.target === el) { closeModal(); return; }
+      if (ev.target === el) return closeModal();
       const btn = ev.target?.closest?.('[data-air], [data-airtab], [data-pmode]');
       if (!btn) return;
-      if (btn.hasAttribute('data-airtab')) { activeTab = btn.getAttribute('data-airtab') || 'api'; paintModal(); return; }
-      if (btn.hasAttribute('data-pmode')) { promptMode = btn.getAttribute('data-pmode') || 'agent'; paintModal(); return; }
+      if (btn.hasAttribute('data-airtab')) { activeTab = btn.getAttribute('data-airtab') || 'api'; return paintModal(); }
+      if (btn.hasAttribute('data-pmode')) { promptMode = btn.getAttribute('data-pmode') || 'agent'; return paintModal(); }
       const act = btn.getAttribute('data-air');
       if (act === 'close') closeModal();
       else if (act === 'open-settings') jumpToApiSettings();
@@ -111,10 +88,8 @@ export function initShellAi({ openSettings, closeSettings, selectCard, findCardB
 
   const renderApiTab = (kind) => {
     const dt = esc(bundle.date), isPlaceholder = kind === 'starter' || kind === 'demo';
-    const statusBlock = kind === 'formal'
-      ? `<div class="air-ok-bar">✓ 今日正式复盘已生成（<code>日复盘 ${dt}.md</code>），为防误触覆盖默认锁定重生成。</div>`
-      : isPlaceholder
-        ? `<div class="air-hint">当前 <code>日复盘 ${dt}.md</code> 为${kind === 'demo' ? ' DEMO 演示样例' : '首日自动引导占位稿'}，可直接一键替换为今日正式复盘。</div>`
+    const statusBlock = kind === 'formal' ? `<div class="air-ok-bar">✓ 今日正式复盘已生成（<code>日复盘 ${dt}.md</code>），为防误触覆盖默认锁定重生成。</div>`
+      : isPlaceholder ? `<div class="air-hint">当前 <code>日复盘 ${dt}.md</code> 为${kind === 'demo' ? ' DEMO 演示样例' : '首日自动引导占位稿'}，可直接一键替换为今日正式复盘。</div>`
         : `<div class="air-hint">今日尚未生成复盘，生成后自动写入 <code>夏天-activity/每日复盘/日复盘 ${dt}.md</code> 并即时点亮复盘页。</div>`;
     const opsBlock = kind === 'formal'
       ? `<div class="air-ops"><button type="button" class="btn primary" data-air="open-review">📖 直接查看今日复盘</button></div><div class="air-regen-box"><label class="air-chk"><input type="checkbox" id="air-overwrite"${confirmOverwrite ? ' checked' : ''} /> 确认覆盖今日已有正式复盘（<code>日复盘 ${dt}.md</code>）</label><div class="air-ops"><button type="button" class="btn danger" data-air="generate"${busyGen || !cfg.configured || !confirmOverwrite ? ' disabled' : ''}>${busyGen ? '⏳ 正在重新生成并覆盖…' : '↻ 重新生成并覆盖'}</button></div></div>`
@@ -125,22 +100,19 @@ export function initShellAi({ openSettings, closeSettings, selectCard, findCardB
   const paintModal = () => {
     if (!modal) return;
     const sub = modal.querySelector('#air-sub'), meta = modal.querySelector('#air-meta'), bd = modal.querySelector('#air-bd');
-    modal.querySelectorAll('.air-tab').forEach((t) => { const on = t.getAttribute('data-airtab') === activeTab; t.classList.toggle('active', on); t.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    modal.querySelectorAll('.air-tab').forEach((t) => { const on = t.getAttribute('data-airtab') === activeTab; t.classList.toggle('active', on); t.setAttribute('aria-selected', String(on)); });
     if (loadState === 'error') { if (sub) sub.textContent = '加载失败，请重试或重启面板'; if (meta) meta.innerHTML = ''; if (bd) bd.innerHTML = renderErrorState(loadError); return; }
     if (loadState !== 'ready' || !bundle) { if (sub) sub.textContent = '正在读取今日盘后数据与持仓/选股池…'; if (meta) meta.innerHTML = ''; if (bd) bd.innerHTML = '<div class="air-empty">正在加载今日盘后事实包与预制提示词…</div>'; return; }
-    const ps = bundle.pools_summary || {}, kind = resolveExistingKind(bundle);
-    const fmtNames = (arr) => (arr || []).map((x) => `${x.name}(${x.code6})`).slice(0, 4).join('、');
+    const ps = bundle.pools_summary || {}, kind = resolveExistingKind(bundle), fmtNames = (arr) => (arr || []).map((x) => `${x.name}(${x.code6})`).slice(0, 4).join('、');
     const hNames = fmtNames(ps.holdings), pNames = fmtNames(ps.today_pool);
     if (sub) sub.textContent = `目标交易日 ${bundle.date}（${bundle.weekday || ''}）· 仅检持仓池 + 当日选股池，杜绝大段文字墙`;
-    if (meta) meta.innerHTML = `<div class="air-chip"><b>持仓池</b> ${ps.holdings_count || 0} 只${hNames ? '：' + esc(hNames) : '（空仓）'}</div><div class="air-chip"><b>当日选股池(${esc(ps.mmdd || '')})</b> ${ps.today_pool_count || 0} 只${pNames ? '：' + esc(pNames) : '（空）'}</div><div class="air-chip air-chip-api${cfg.configured ? ' is-ok' : ''}">${cfg.configured ? ('⚡ API 就绪：' + esc(cfg.model || cfg.provider)) : '⚠ 尚未配置 API'} <button type="button" class="air-link" data-air="open-settings">⚙ 侧边栏设置</button></div>`;
+    if (meta) meta.innerHTML = `<div class="air-chip"><b>持仓池</b> ${ps.holdings_count || 0} 只${hNames ? `：${esc(hNames)}` : '（空仓）'}</div><div class="air-chip"><b>当日选股池(${esc(ps.mmdd || '')})</b> ${ps.today_pool_count || 0} 只${pNames ? `：${esc(pNames)}` : '（空）'}</div><div class="air-chip air-chip-api${cfg.configured ? ' is-ok' : ''}">${cfg.configured ? `⚡ API 就绪：${esc(cfg.model || cfg.provider)}` : '⚠ 尚未配置 API'} <button type="button" class="air-link" data-air="open-settings">⚙ 侧边栏设置</button></div>`;
     if (!bd) return;
     if (activeTab === 'api') bd.innerHTML = renderApiTab(kind);
     else if (activeTab === 'prompt') {
       const txt = promptMode === 'standalone' ? (bundle.standalone_prompt || '') : (bundle.agent_prompt || '');
       bd.innerHTML = `<div class="air-pane">${kind === 'formal' ? `<div class="air-warn">提示：今日正式复盘（<code>日复盘 ${esc(bundle.date)}.md</code>）已存在，提示词已自动附加防覆盖提醒。</div>` : ''}<div class="air-subbar"><div class="air-seg"><button type="button" class="air-seg-b${promptMode === 'agent' ? ' active' : ''}" data-pmode="agent">🤖 本地 Agent（Workbuddy / Cursor / Claude）</button><button type="button" class="air-seg-b${promptMode === 'standalone' ? ' active' : ''}" data-pmode="standalone">🌐 含今日数据包（网页版 AI 通用）</button></div><button type="button" class="btn primary" data-air="copy-prompt">📋 一键复制提示词</button></div><div class="air-hint">${promptMode === 'agent' ? '适合 Workbuddy / Cursor / Claude Code / Antigravity 等可读写本地文件的 Agent：已自动填入你的真实本地路径、今日持仓池与选股池名单。' : `适合没有本地文件权限的网页聊天窗口：已内嵌今日全部盘后真实数据与报纸卡片契约，生成后另存为 <code>日复盘 ${esc(bundle.date)}.md</code> 即可。`}</div><pre class="air-pre">${esc(txt)}</pre></div>`;
-    } else {
-      bd.innerHTML = `<div class="air-pane">${bundle.is_demo ? '<div class="air-warn">当前处于 DEMO 演示模式：请先在桌面启动器切回真实模式（REAL）后再将 Skill 绑定到外部 Agent，避免误绑演示目录。</div>' : ''}<div class="air-hint">无 API 用户只需把 <code>battle-panel</code> 渐进式 Skill 交给 Workbuddy / Claude Code / Cursor / Antigravity 安装一次，以后每天说一句「写今天复盘」即可自动按报纸级卡片契约落盘。</div><div class="air-ops"><button type="button" class="btn primary" data-air="copy-skill-install">🤖 复制 AI 自动安装 Skill 提示词</button><button type="button" class="btn" data-air="copy-skill-contract">📄 复制每日复盘契约全文</button></div><pre class="air-pre">${esc(bundle.skill_install_prompt || '')}\n\n==============================\n\n${esc(bundle.skill_contract_md || '')}</pre></div>`;
-    }
+    } else bd.innerHTML = `<div class="air-pane">${bundle.is_demo ? '<div class="air-warn">当前处于 DEMO 演示模式：请先在桌面启动器切回真实模式（REAL）后再将 Skill 绑定到外部 Agent，避免误绑演示目录。</div>' : ''}<div class="air-hint">无 API 用户只需把 <code>battle-panel</code> 渐进式 Skill 交给 Workbuddy / Claude Code / Cursor / Antigravity 安装一次，以后每天说一句「写今天复盘」即可自动按报纸级卡片契约落盘。</div><div class="air-ops"><button type="button" class="btn primary" data-air="copy-skill-install">🤖 复制 AI 自动安装 Skill 提示词</button><button type="button" class="btn" data-air="copy-skill-contract">📄 复制每日复盘契约全文</button></div><pre class="air-pre">${esc(bundle.skill_install_prompt || '')}\n\n==============================\n\n${esc(bundle.skill_contract_md || '')}</pre></div>`;
   };
 
   const runGenerate = async () => {
@@ -160,47 +132,33 @@ export function initShellAi({ openSettings, closeSettings, selectCard, findCardB
       Object.assign(bundle, { exists: true, existing_is_starter: false, existing_kind: 'formal' });
       confirmOverwrite = busyGen = false; genMsgKind = 'ok';
       genMsg = `✓ 已生成 ${res.file}（${res.model} · ${res.elapsed_s}s），点击「直接查看今日复盘」即可阅读！`;
-      paintModal(); say('✓ 已生成 ' + res.file);
+      paintModal(); say(`✓ 已生成 ${res.file}`);
       try { document.dispatchEvent(new CustomEvent('panel:review-generated', { detail: res })); } catch {}
-    } catch (e) { busyGen = false; genMsgKind = 'err'; genMsg = '✗ 生成失败：' + (e?.message || String(e)); paintModal(); }
+    } catch (e) { busyGen = false; genMsgKind = 'err'; genMsg = `✗ 生成失败：${e?.message || String(e)}`; paintModal(); }
   };
 
   const openModal = async (detail) => {
     ensureModal(); closeSettings?.();
-    if (busyGen && bundle) { modal.hidden = false; if (detail?.tab) activeTab = detail.tab; paintModal(); return; }
+    if (busyGen && bundle) { modal.hidden = false; if (detail?.tab) activeTab = detail.tab; return paintModal(); }
     try { loadAbortCtrl?.abort(); } catch {}
     loadAbortCtrl = new AbortController();
     const { signal } = loadAbortCtrl, seq = ++openSeq;
     lastDetail = detail || null; bundle = null; loadState = 'loading'; loadError = null;
     confirmOverwrite = false; genMsg = ''; genMsgKind = ''; modal.hidden = false;
-    activeTab = detail?.tab || (cfg.configured ? 'api' : 'prompt');
-    paintModal();
-    const d = detail?.date ? ('?date=' + encodeURIComponent(detail.date)) : '';
-    const [, promptRes] = await Promise.allSettled([loadConfig({ signal }), reqJson('GET', '/api/ai/review/prompt' + d, null, { timeoutMs: TIMEOUT_FAST_MS, signal })]);
+    activeTab = detail?.tab || (cfg.configured ? 'api' : 'prompt'); paintModal();
+    const d = detail?.date ? `?date=${encodeURIComponent(detail.date)}` : '';
+    const [, promptRes] = await Promise.allSettled([loadConfig({ signal }), reqJson('GET', `/api/ai/review/prompt${d}`, null, { timeoutMs: TIMEOUT_FAST_MS, signal })]);
     if (seq !== openSeq || signal.aborted) return;
-    if (promptRes.status === 'fulfilled') {
-      bundle = promptRes.value; loadState = 'ready'; loadError = null;
-      if (cfg.configured && activeTab === 'prompt' && !detail?.tab) activeTab = 'api';
-    } else { bundle = null; loadState = 'error'; loadError = promptRes.reason || new Error('读取失败'); }
+    if (promptRes.status === 'fulfilled') { bundle = promptRes.value; loadState = 'ready'; loadError = null; if (cfg.configured && activeTab === 'prompt' && !detail?.tab) activeTab = 'api'; }
+    else { bundle = null; loadState = 'error'; loadError = promptRes.reason || new Error('读取失败'); }
     paintModal();
   };
 
   const closeModal = () => { try { loadAbortCtrl?.abort(); } catch {} loadAbortCtrl = null; if (modal) modal.hidden = true; };
   const onOpenEvent = (ev) => openModal(ev?.detail), onSettingsEvent = () => jumpToApiSettings();
   const onKeydown = (ev) => { if (ev.key === 'Escape' && modal && !modal.hidden) closeModal(); };
-  document.addEventListener('panel:open-ai-review', onOpenEvent);
-  document.addEventListener('panel:open-ai-settings', onSettingsEvent);
-  document.addEventListener('keydown', onKeydown);
+  const docEvs = [['panel:open-ai-review', onOpenEvent], ['panel:open-ai-settings', onSettingsEvent], ['keydown', onKeydown]];
+  docEvs.forEach(([e, fn]) => document.addEventListener(e, fn));
   loadConfig();
-
-  return {
-    loadConfig, openModal, closeModal, openSettings: jumpToApiSettings,
-    destroy() {
-      closeModal();
-      document.removeEventListener('panel:open-ai-review', onOpenEvent);
-      document.removeEventListener('panel:open-ai-settings', onSettingsEvent);
-      document.removeEventListener('keydown', onKeydown);
-      modal?.remove(); modal = null;
-    },
-  };
+  return { loadConfig, openModal, closeModal, openSettings: jumpToApiSettings, destroy() { closeModal(); docEvs.forEach(([e, fn]) => document.removeEventListener(e, fn)); modal?.remove(); modal = null; } };
 }

@@ -13,18 +13,11 @@ const NAV = [
   { key: 'alert::alert.main', label: '预警', section: 'bottom', icon: '<path d="M12 3.5a5.5 5.5 0 0 0-5.5 5.5c0 4-1.5 5.5-1.5 5.5h14s-1.5-1.5-1.5-5.5A5.5 5.5 0 0 0 12 3.5z"/><path d="M9.6 18.4a2.6 2.6 0 0 0 4.8 0"/>' },
   { key: 'ops::ops.main', label: '后台', section: 'bottom', icon: '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
 ];
-const SUBTAB_DOCKS = { intraday: '.it-top', event: '.ev-hero-l', sector: '.sec-top-l', concept: '.cp-hero-l', daxiao: '.dx-banner-title-row',
-  valuation: '.val-bar-left', selection: '.sel-top', perfect_chart: '.pc-head', dashboard: '.sim-dash-strip .sim-dash-grp', sim: '.sim-topbar-l' };
+const SUBTAB_DOCKS = { intraday: '.it-top', event: '.ev-hero-l', sector: '.sec-top-l', concept: '.cp-hero-l', daxiao: '.dx-banner-title-row', valuation: '.val-bar-left', selection: '.sel-top', perfect_chart: '.pc-head', dashboard: '.sim-dash-strip .sim-dash-grp', sim: '.sim-topbar-l' };
 const DEFAULT_NAV_ICON = '<circle cx="12" cy="12" r="7"/>';
-function railIcon(paths) {
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${paths || DEFAULT_NAV_ICON}</svg>`;
-}
-const mk = (tag, cls, attrs) => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (attrs) for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-  return e;
-};
+function railIcon(paths) { return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${paths || DEFAULT_NAV_ICON}</svg>`; }
+const mk = (tag, cls, attrs) => { const e = document.createElement(tag); if (cls) e.className = cls; if (attrs) for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+
 function navItems(pool) {
   const byKey = new Map(), firstMain = new Map(), seenPlugins = [], seenPid = new Set();
   for (const c of pool) {
@@ -37,16 +30,11 @@ function navItems(pool) {
   for (const p of seenPlugins) {
     if (!p?.nav?.label) continue;
     const key = (p.nav.key && byKey.has(p.nav.key)) ? p.nav.key : (firstMain.get(p.id)?.key || '');
-    if (key && byKey.has(key)) manifestNav.set(key, {
-      key, label: String(p.nav.label), icon: p.nav.icon || DEFAULT_NAV_ICON,
-      section: p.nav.section === 'bottom' ? 'bottom' : 'main',
-      order: typeof p.nav.order === 'number' ? p.nav.order : 100, _src: 0, _idx: manifestNav.size,
-    });
+    if (key && byKey.has(key)) manifestNav.set(key, { key, label: String(p.nav.label), icon: p.nav.icon || DEFAULT_NAV_ICON, section: p.nav.section === 'bottom' ? 'bottom' : 'main', order: typeof p.nav.order === 'number' ? p.nav.order : 100, _src: 0, _idx: manifestNav.size });
   }
   const merged = [], absorbed = new Set();
   NAV.forEach((nav, i) => {
-    const subs = Array.isArray(nav.subTabs) ? nav.subTabs.filter((st) => byKey.has(st.key)) : [];
-    const hasMain = byKey.has(nav.key);
+    const subs = Array.isArray(nav.subTabs) ? nav.subTabs.filter((st) => byKey.has(st.key)) : [], hasMain = byKey.has(nav.key);
     if (!hasMain && !subs.length) return;
     const key = hasMain ? nav.key : subs[0].key;
     if ((hasMain || subs.length === 1) && manifestNav.has(key)) return;
@@ -72,8 +60,7 @@ function flattenCards(plugins) {
 }
 export const CARD_SS_KEY = 'v2.shell.activeCard';
 export function readHashCard(hashStr) {
-  if (typeof hashStr !== 'string' || !hashStr) return '';
-  const m = (hashStr[0] === '#' ? hashStr.slice(1) : hashStr).match(/(?:^|&)card=([^&]+)/);
+  const m = typeof hashStr === 'string' && hashStr ? (hashStr[0] === '#' ? hashStr.slice(1) : hashStr).match(/(?:^|&)card=([^&]+)/) : null;
   if (!m) return '';
   try { return decodeURIComponent(m[1]).trim(); } catch { return ''; }
 }
@@ -85,8 +72,8 @@ export function readPersistedCard(loc, ss) {
 export function persistActiveCard(key, { historyObj, locationObj, storageObj } = {}) {
   const k = String(key || '').trim();
   if (!k) return;
-  try { storageObj?.setItem?.(CARD_SS_KEY, k); } catch { /* ignore */ }
-  try { if (historyObj?.replaceState) { const loc = locationObj || {}; historyObj.replaceState(null, '', `${loc.pathname || '/'}${loc.search || ''}#card=${encodeURIComponent(k)}`); } } catch { /* ignore */ }
+  try { storageObj?.setItem?.(CARD_SS_KEY, k); } catch {}
+  try { if (historyObj?.replaceState) { const loc = locationObj || {}; historyObj.replaceState(null, '', `${loc.pathname || '/'}${loc.search || ''}#card=${encodeURIComponent(k)}`); } } catch {}
 }
 export function resolveInitialCardKey({ wantCard, cards, allCards, persistedKey } = {}) {
   const list = Array.isArray(cards) ? cards : [], all = Array.isArray(allCards) ? allCards : [];
@@ -95,20 +82,12 @@ export function resolveInitialCardKey({ wantCard, cards, allCards, persistedKey 
   return hit ? hit.key : (navItems(all.length ? all : list)[0]?.key || list[0]?.key || '');
 }
 export function createNavController({ el, state, selectCard, toast }) {
-  let lastInkTop = null, inkStretchAnim = null, subToParentMap = new Map();
-  let dockObs = null, dockHost = null, isDocking = false, fallbackTimer = null, lastSubtabAnim = null;
+  let lastInkTop = null, inkStretchAnim = null, subToParentMap = new Map(), dockObs = null, dockHost = null, isDocking = false, fallbackTimer = null, lastSubtabAnim = null;
   const notify = typeof toast === 'function' ? toast : () => {};
   const isLockedCard = (k) => !!(typeof window !== 'undefined' && window.__v2SimShell?.isCardLocked?.(k));
   const resolveParentKey = (k) => (k ? (subToParentMap.get(k)?.key || k) : null);
-  const isMotionReduced = () => {
-    if (state.fx === 'off') return true;
-    try { return !!(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches); } catch { return false; }
-  };
-  const stopDockObs = () => {
-    if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
-    if (dockObs) { dockObs.disconnect(); dockObs = null; }
-    dockHost = null;
-  };
+  const isMotionReduced = () => { if (state.fx === 'off') return true; try { return !!window?.matchMedia?.('(prefers-reduced-motion: reduce)').matches; } catch { return false; } };
+  const stopDockObs = () => { if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; } dockObs?.disconnect(); dockObs = null; dockHost = null; };
   function getSubtabDir(fromKey, toKey) {
     if (!fromKey || !toKey || fromKey === toKey) return 1;
     const subs = subToParentMap.get(toKey)?.subTabs || subToParentMap.get(fromKey)?.subTabs || [];
@@ -116,54 +95,43 @@ export function createNavController({ el, state, selectCard, toast }) {
     return (i1 >= 0 && i2 >= 0 && i2 < i1) ? -1 : 1;
   }
   (function initRailTip() {
-    if (typeof document === 'undefined' || !document.body) return;
-    const rail = document.getElementById('rail');
+    const rail = typeof document !== 'undefined' && document.body ? document.getElementById('rail') : null;
     if (!rail || document.getElementById('rail-tip')) return;
     const tip = mk('div', 'rail-tip', { id: 'rail-tip', 'data-un': '1', 'aria-hidden': 'true' });
     tip.hidden = true; document.body.append(tip); document.body.classList.add('has-rail-tip');
     const hide = () => { tip.hidden = true; };
     const onEnter = (ev) => {
       const btn = ev.target?.closest?.('.rail-btn'), label = btn && (btn.getAttribute('aria-label') || btn.title || '');
-      if (!label) { hide(); return; }
+      if (!label) return hide();
       const r = btn.getBoundingClientRect();
-      tip.textContent = label; tip.style.left = `${Math.round(r.right + 10)}px`;
-      tip.style.top = `${Math.round(r.top + r.height * 0.5)}px`; tip.hidden = false;
+      tip.textContent = label; tip.style.left = `${Math.round(r.right + 10)}px`; tip.style.top = `${Math.round(r.top + r.height * 0.5)}px`; tip.hidden = false;
     };
-    rail.addEventListener('pointerover', onEnter); rail.addEventListener('focusin', onEnter);
-    rail.addEventListener('pointerleave', hide); rail.addEventListener('focusout', hide); rail.addEventListener('click', hide);
+    ['pointerover', 'focusin'].forEach((e) => rail.addEventListener(e, onEnter));
+    ['pointerleave', 'focusout', 'click'].forEach((e) => rail.addEventListener(e, hide));
   })();
   function positionSubtabInk(track, groupKey, activeKey, isHold) {
     const ink = track?.querySelector?.('.shell-subtab-ink'), actBtn = track?.querySelector?.('.shell-subtab.is-active');
-    if (!ink || !actBtn) { ink?.classList.remove('on'); return; }
+    if (!ink || !actBtn) return ink?.classList.remove('on');
     const toL = actBtn.offsetLeft, toW = actBtn.offsetWidth;
     if (toW <= 0) { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => positionSubtabInk(track, groupKey, activeKey, isHold)); return; }
     ink.style.width = `${toW}px`; ink.style.transform = `translateX(${toL}px)`; ink.classList.add('on');
     const a = lastSubtabAnim;
     if (!a || a.groupKey !== groupKey || a.fromKey === activeKey || (Date.now() - a.at) >= 900) return;
-    const dur = state.fx === 'light' ? 120 : 220;
-    const canAnim = !isMotionReduced() && typeof ink.animate === 'function' && a.fromWidth > 0 && Math.abs(toL - a.fromLeft) >= 4;
+    const dur = state.fx === 'light' ? 120 : 220, canAnim = !isMotionReduced() && typeof ink.animate === 'function' && a.fromWidth > 0 && Math.abs(toL - a.fromLeft) >= 4;
     let kf = null, animDur = dur;
     if (a.startedAt > 0) {
       if (!isHold) lastSubtabAnim = null;
       const elapsed = Date.now() - a.startedAt; animDur = dur - elapsed;
-      if (animDur > 24 && canAnim) {
-        const u = 1 - Math.pow(1 - Math.max(0, Math.min(1, elapsed / dur)), 3);
-        kf = [{ transform: `translateX(${a.fromLeft + (toL - a.fromLeft) * u}px)`, width: `${a.fromWidth + (toW - a.fromWidth) * u}px` }, { transform: `translateX(${toL}px)`, width: `${toW}px` }];
-      }
+      if (animDur > 24 && canAnim) { const u = 1 - Math.pow(1 - Math.max(0, Math.min(1, elapsed / dur)), 3); kf = [{ transform: `translateX(${a.fromLeft + (toL - a.fromLeft) * u}px)`, width: `${a.fromWidth + (toW - a.fromWidth) * u}px` }, { transform: `translateX(${toL}px)`, width: `${toW}px` }]; }
     } else {
       if (isHold) a.startedAt = Date.now(); else lastSubtabAnim = null;
-      if (canAnim) kf = [
-        { transform: `translateX(${a.fromLeft}px) scaleY(1)`, width: `${a.fromWidth}px` },
-        { transform: `translateX(${(a.fromLeft + toL) * 0.5}px) scaleY(0.94)`, width: `${Math.max(a.fromWidth, toW) + 6}px`, offset: 0.45 },
-        { transform: `translateX(${toL}px) scaleY(1)`, width: `${toW}px` },
-      ];
+      if (canAnim) kf = [{ transform: `translateX(${a.fromLeft}px) scaleY(1)`, width: `${a.fromWidth}px` }, { transform: `translateX(${(a.fromLeft + toL) * 0.5}px) scaleY(0.94)`, width: `${Math.max(a.fromWidth, toW) + 6}px`, offset: 0.45 }, { transform: `translateX(${toL}px) scaleY(1)`, width: `${toW}px` }];
     }
-    if (kf) try { ink.animate(kf, { duration: animDur, easing: 'cubic-bezier(.22,1,.36,1)' }); } catch { /* ignore */ }
+    if (kf) try { ink.animate(kf, { duration: animDur, easing: 'cubic-bezier(.22,1,.36,1)' }); } catch {}
   }
   function buildSubTabsTrack(subs, activeKey, docked, sig) {
     const track = mk('div', `shell-subtabs-track has-ink${docked ? ' is-docked' : ''}`, { role: 'tablist', 'data-shell-subtab-track': '1', 'data-un': '1' });
-    track.dataset.sig = sig;
-    track.append(mk('span', 'shell-subtab-ink', { 'aria-hidden': 'true' }));
+    track.dataset.sig = sig; track.append(mk('span', 'shell-subtab-ink', { 'aria-hidden': 'true' }));
     for (const st of subs) {
       const isAct = st.key === activeKey, isLocked = isLockedCard(st.key);
       const btn = mk('button', 'shell-subtab', { type: 'button', role: 'tab', 'aria-selected': String(isAct) });
@@ -171,10 +139,10 @@ export function createNavController({ el, state, selectCard, toast }) {
       if (isLocked) { btn.title = `🔒 「${st.label}」时光机防剧透已锁定`; btn.innerHTML = `${escapeHtml(st.label)}<span class="shell-subtab-lock" aria-hidden="true">🔒</span>`; }
       else btn.textContent = st.label;
       btn.addEventListener('click', () => {
-        if (isLockedCard(st.key)) { notify(`🔒 「${st.label}」时光机防剧透已锁定`); return; }
+        if (isLockedCard(st.key)) return notify(`🔒 「${st.label}」时光机防剧透已锁定`);
         if (state.active?.key === st.key) return;
         const curAct = track.querySelector('.shell-subtab.is-active');
-        if (curAct && curAct.offsetWidth > 0) lastSubtabAnim = { groupKey: resolveParentKey(st.key), fromKey: state.active?.key || '', fromLeft: curAct.offsetLeft, fromWidth: curAct.offsetWidth, at: Date.now(), startedAt: 0 };
+        if (curAct?.offsetWidth > 0) lastSubtabAnim = { groupKey: resolveParentKey(st.key), fromKey: state.active?.key || '', fromLeft: curAct.offsetLeft, fromWidth: curAct.offsetWidth, at: Date.now(), startedAt: 0 };
         selectCard(st.key);
       });
       track.append(btn);
@@ -184,17 +152,13 @@ export function createNavController({ el, state, selectCard, toast }) {
   function renderSubTabs(loadingKey) {
     const bar = el.subtabs;
     if (!bar) return;
-    const host = state.active?.host || null;
+    const host = state.active?.host || null, curKey = state.active?.key || loadingKey || null;
     const clearBar = () => { bar.classList?.remove('is-dock-hold'); if (bar.style) bar.style.top = ''; bar.hidden = true; bar.textContent = ''; };
-    const curKey = state.active?.key || loadingKey || null;
     const subs = (!state.singleCard && curKey && Array.isArray(subToParentMap.get(curKey)?.subTabs)) ? subToParentMap.get(curKey).subTabs : [];
     if (subs.length < 2) {
       stopDockObs();
-      if (host) {
-        if (!state.singleCard) for (const old of Array.from(host.querySelectorAll('[data-shell-subtab-track="1"]'))) old.remove();
-        if (host.dataset) delete host.dataset.shellSubtabDocked;
-      }
-      clearBar(); return;
+      if (host) { if (!state.singleCard) host.querySelectorAll('[data-shell-subtab-track="1"]').forEach((old) => old.remove()); if (host.dataset) delete host.dataset.shellSubtabDocked; }
+      return clearBar();
     }
     const activeKey = state.active?.key || null, groupKey = resolveParentKey(activeKey);
     const sig = `${activeKey || ''}|${subs.map((st) => `${st.key}:${isLockedCard(st.key) ? '1' : '0'}`).join(',')}`;
@@ -204,7 +168,7 @@ export function createNavController({ el, state, selectCard, toast }) {
       bar.classList?.toggle('is-dock-hold', isHold);
       if (bar.style) bar.style.top = isHold ? `${(el.stage?.offsetTop > 0 ? el.stage.offsetTop : 0) + 12}px` : '';
       const first = bar.firstElementChild;
-      if (first?.dataset?.shellSubtabTrack === '1' && first.dataset.sig === sig && !bar.hidden) { positionSubtabInk(first, groupKey, activeKey, isHold); return; }
+      if (first?.dataset?.shellSubtabTrack === '1' && first.dataset.sig === sig && !bar.hidden) return positionSubtabInk(first, groupKey, activeKey, isHold);
       bar.hidden = false; bar.textContent = '';
       const tr = buildSubTabsTrack(subs, activeKey, isHold, sig);
       bar.append(tr); positionSubtabInk(tr, groupKey, activeKey, isHold);
@@ -213,24 +177,19 @@ export function createNavController({ el, state, selectCard, toast }) {
       if (isDocking) return;
       isDocking = true;
       try {
-        const slotEl = (host && dockSel) ? host.querySelector?.(dockSel) : null;
+        const slotEl = host && dockSel ? host.querySelector?.(dockSel) : null;
         if (slotEl) {
           if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
           const first = slotEl.firstElementChild;
-          if (first?.dataset?.shellSubtabTrack === '1' && first.dataset.sig === sig) {
-            if (host.dataset) host.dataset.shellSubtabDocked = '1';
-            clearBar(); positionSubtabInk(first, groupKey, activeKey, false); return;
-          }
-          for (const old of Array.from(host.querySelectorAll('[data-shell-subtab-track="1"]'))) old.remove();
+          if (first?.dataset?.shellSubtabTrack === '1' && first.dataset.sig === sig) { if (host.dataset) host.dataset.shellSubtabDocked = '1'; clearBar(); return positionSubtabInk(first, groupKey, activeKey, false); }
+          host.querySelectorAll('[data-shell-subtab-track="1"]').forEach((old) => old.remove());
           const tr = buildSubTabsTrack(subs, activeKey, true, sig);
-          slotEl.prepend(tr);
-          if (host.dataset) host.dataset.shellSubtabDocked = '1';
-          clearBar(); positionSubtabInk(tr, groupKey, activeKey, false); return;
+          slotEl.prepend(tr); if (host.dataset) host.dataset.shellSubtabDocked = '1'; clearBar(); return positionSubtabInk(tr, groupKey, activeKey, false);
         }
         if (dockSel) {
-          if (host?.querySelector?.('.is-error, .dx-empty')) { if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; } paintBar(false); return; }
-          if (el.stageShield && !el.stageShield.hidden) { if (host?.dataset) host.dataset.shellSubtabDocked = '1'; clearBar(); return; }
-          paintBar(true); return;
+          if (host?.querySelector?.('.is-error, .dx-empty')) { if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; } return paintBar(false); }
+          if (el.stageShield && !el.stageShield.hidden) { if (host?.dataset) host.dataset.shellSubtabDocked = '1'; return clearBar(); }
+          return paintBar(true);
         }
         paintBar(false);
       } finally { isDocking = false; }
@@ -257,8 +216,7 @@ export function createNavController({ el, state, selectCard, toast }) {
       }
       return activeBtn;
     };
-    const activeMainBtn = syncBtns(el.railTabs);
-    syncBtns(el.railUtilTabs);
+    const activeMainBtn = syncBtns(el.railTabs); syncBtns(el.railUtilTabs);
     if (el.railInk) {
       if (activeMainBtn) {
         const nextTop = activeMainBtn.offsetTop;
@@ -270,11 +228,7 @@ export function createNavController({ el, state, selectCard, toast }) {
           el.railInk.style.transform = `translateY(${nextTop}px)`; el.railInk.classList.add('on');
           if (lastInkTop !== null && Math.abs(nextTop - lastInkTop) >= 44 && !isMotionReduced() && typeof el.railInk.animate === 'function') {
             inkStretchAnim?.cancel();
-            inkStretchAnim = el.railInk.animate([
-              { transform: `translateY(${lastInkTop}px) scaleX(1) scaleY(1)` },
-              { transform: `translateY(${(lastInkTop + nextTop) * 0.5}px) scaleX(0.92) scaleY(1.14)`, offset: 0.45 },
-              { transform: `translateY(${nextTop}px) scaleX(1) scaleY(1)` },
-            ], { duration: 180, easing: 'cubic-bezier(.22,1,.36,1)' });
+            inkStretchAnim = el.railInk.animate([{ transform: `translateY(${lastInkTop}px) scaleX(1) scaleY(1)` }, { transform: `translateY(${(lastInkTop + nextTop) * 0.5}px) scaleX(0.92) scaleY(1.14)`, offset: 0.45 }, { transform: `translateY(${nextTop}px) scaleX(1) scaleY(1)` }], { duration: 180, easing: 'cubic-bezier(.22,1,.36,1)' });
           }
         }
         lastInkTop = nextTop;
@@ -294,8 +248,7 @@ export function createNavController({ el, state, selectCard, toast }) {
     lastInkTop = null; subToParentMap = new Map();
     const wrap = el.railTabs;
     if (!wrap) return;
-    wrap.textContent = '';
-    if (el.railUtilTabs) el.railUtilTabs.textContent = '';
+    wrap.textContent = ''; if (el.railUtilTabs) el.railUtilTabs.textContent = '';
     const items = navItems(state.allCards.length ? state.allCards : state.cards);
     if (!items.length) {
       el.railInk = null;
@@ -312,24 +265,19 @@ export function createNavController({ el, state, selectCard, toast }) {
   }
   function bindNavKeys() {
     document.addEventListener('keydown', (event) => {
-      if (event.defaultPrevented || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-      if (window.__v2Overlay?.top?.() || (document.getElementById('ctx-menu') && !document.getElementById('ctx-menu').hidden)) return;
-      if (el.sPanel && !el.sPanel.hidden) return;
-      const q = (box) => Array.from(box?.querySelectorAll?.('.rail-btn:not(.is-sim-locked)') || []);
+      if (event.defaultPrevented || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]') || window.__v2Overlay?.top?.() || (document.getElementById('ctx-menu') && !document.getElementById('ctx-menu').hidden) || (el.sPanel && !el.sPanel.hidden)) return;
+      const q = (box) => [...(box?.querySelectorAll?.('.rail-btn:not(.is-sim-locked)') || [])];
       const domBtns = [...q(el.railTabs), ...q(el.railUtilTabs)];
       const keys = domBtns.length ? domBtns.map((b) => b.dataset?.cardKey || '').filter(Boolean) : navItems(state.allCards.length ? state.allCards : state.cards).map((x) => x.key);
       if (keys.length < 2) return;
       const rawCur = state.active?.key || '', curKey = resolveParentKey(rawCur) || rawCur;
       const nextKey = keys[(Math.max(0, keys.indexOf(curKey)) + (event.key === 'ArrowDown' ? 1 : -1) + keys.length) % keys.length];
-      if (!nextKey || nextKey === curKey) return;
-      event.preventDefault(); selectCard(nextKey);
+      if (nextKey && nextKey !== curKey) { event.preventDefault(); selectCard(nextKey); }
     });
     window.addEventListener('hashchange', () => {
       if (state.singleCard) return;
-      const key = readHashCard(location.hash);
-      const target = key && (state.allCards.length ? state.allCards : state.cards).find((c) => c.key === key || c.id === key);
+      const key = readHashCard(location.hash), target = key && (state.allCards.length ? state.allCards : state.cards).find((c) => c.key === key || c.id === key);
       if (target && state.active?.key !== target.key) selectCard(target.key);
     });
   }

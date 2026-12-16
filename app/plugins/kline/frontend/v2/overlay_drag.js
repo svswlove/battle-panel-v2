@@ -1,24 +1,18 @@
-/**
- * K线 v2 旗舰画布拖线交互引擎（纯 ESM，零裸色值，零 sim 耦合，Node 可单测；联动 preview / auxLock 由 helper_line_drag 守护）。
- */
-
+/** K线 v2 旗舰画布拖线交互引擎（纯 ESM，零裸色值，零 sim 耦合，Node 可单测；联动 preview / auxLock 由 helper_line_drag 守护）。 */
 import { formatDeltaPct } from './overlay_lines.js?v=0.9.72';
 import { attachDocDrag, isLinkedPreviewLocked, panePriceAtY, postJsonApi } from './helper_line_drag.js?v=0.9.72';
+import { esc, num } from './theme.js?v=0.9.72';
 
-const num = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 const round2 = (v) => Math.max(0.01, Math.round(Number(v) * 100) / 100);
 const clampLot = (n) => { const k = Math.floor(Number(n) || 0); return k >= 100 ? Math.floor(k / 100) * 100 : 0; };
 const moneyFmt = (v) => { const n = num(v); if (n == null) return '—'; const a = Math.abs(n); return (n > 0 ? '+' : (n < 0 ? '-' : '')) + '¥' + (a >= 1e4 ? (a / 1e4).toFixed(2) + '万' : Math.round(a).toLocaleString('zh-CN')); };
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const isTpCond = (ct) => /take_profit|breakout_buy|rebound_buy/.test(ct || '');
 const postJson = (url, body, hdr) => postJsonApi(fetch, url, body, hdr);
 
 export function classifyCostDrag(dragPrice, costPrice) {
-  const dp = num(dragPrice), cp = num(costPrice);
-  if (!(dp > 0) || !(cp > 0)) return { kind: 'none', condType: '', side: '', pct: 0 };
+  const dp = num(dragPrice), cp = num(costPrice); if (!(dp > 0) || !(cp > 0)) return { kind: 'none', condType: '', side: '', pct: 0 };
   const pct = ((dp - cp) / cp) * 100;
-  return dp > cp + 0.004 ? { kind: 'tp', condType: 'take_profit', side: 'tp', pct }
-    : (dp < cp - 0.004 ? { kind: 'sl', condType: 'stop_loss', side: 'sl', pct } : { kind: 'none', condType: '', side: '', pct: 0 });
+  return dp > cp + 0.004 ? { kind: 'tp', condType: 'take_profit', side: 'tp', pct } : (dp < cp - 0.004 ? { kind: 'sl', condType: 'stop_loss', side: 'sl', pct } : { kind: 'none', condType: '', side: '', pct: 0 });
 }
 export function computeTpSlMetrics(triggerPrice, costPrice, qty) {
   const tp = num(triggerPrice), cp = num(costPrice), q = Math.max(0, Math.floor(Number(qty) || 0));
@@ -32,17 +26,14 @@ export function computeRightEdgeOffset(paneKey, axisWidth) {
 }
 export function computeDragQty(baseQty, ratio, minFallback = 100) {
   const b = Math.max(0, Math.floor(Number(baseQty) || 0)), r = Number(ratio) || 0;
-  if (!(b > 0)) return minFallback;
-  if (r >= 0.999) return b;
+  if (!(b > 0)) return minFallback; if (r >= 0.999) return b;
   const raw = clampLot(b * r); return raw >= 100 ? raw : Math.min(b, minFallback);
 }
 export function computeDockTop(lineY, cardH, paneH, gap = 18) {
   const h = Math.max(80, Number(paneH) || 360), ch = Math.max(24, Number(cardH) || 36), g = Math.max(18, Number(gap) || 18);
   if (lineY == null || !Number.isFinite(Number(lineY))) return Math.max(8, Math.min(h - ch - 8, 44));
-  const y = Number(lineY), below = Math.round(y + g);
-  if (below + ch <= h - 8) return Math.max(8, below);
-  const above = Math.round(y - ch - g);
-  return above >= 8 ? Math.min(h - ch - 8, above) : Math.max(8, Math.min(h - ch - 8, (h - y >= y) ? below : above));
+  const y = Number(lineY), below = Math.round(y + g); if (below + ch <= h - 8) return Math.max(8, below);
+  const above = Math.round(y - ch - g); return above >= 8 ? Math.min(h - ch - 8, above) : Math.max(8, Math.min(h - ch - 8, (h - y >= y) ? below : above));
 }
 
 export function createOverlayDragController(deps) {
@@ -51,14 +42,11 @@ export function createOverlayDragController(deps) {
     const noop = () => {}, no = () => false;
     return { startDragAdjust: noop, syncLinkedPreview: noop, clearLinkedPreview: noop, restoreLinkedPreview: no, hasLinkedPreview: no, cancelAll: noop, syncCostHandles: noop, reposition: noop, isActive: no, hasCostHandle: no, setCostHover: noop, beginCostDragFromLine: no, destroy: noop };
   }
-
-  let destroyed = false, inReposition = false, costHover = false, activeDragOff = null;
-  let adjust = null, tpsl = null, linked = null, costInfo = null;
+  let destroyed = false, inReposition = false, costHover = false, activeDragOff = null, adjust = null, tpsl = null, linked = null, costInfo = null;
   const handles = Object.create(null), cleanups = [];
   const clearActiveDrag = () => { if (activeDragOff) { activeDragOff(); activeDragOff = null; } };
   const startDocDrag = (onMove, onEnd) => { clearActiveDrag(); activeDragOff = attachDocDrag(doc, onMove, (e) => { activeDragOff = null; onEnd(e); }); };
   const bindDragOn = (el, onDown) => { el.onpointerdown = (ev) => { if (ev.button === 0) { ev.preventDefault(); ev.stopPropagation(); onDown(ev); } }; };
-
   const getPaneInfo = (k) => (k === 'intraday' && d.intradayPane && d.intradayChart ? { key: 'intraday', el: d.intradayPane, chart: d.intradayChart } : { key: 'candle', el: d.candlePane, chart: d.candleChart });
   const paneHeight = (el, chart) => (num(chart?.getMainPaneHeight?.()) || el?.clientHeight || 360);
   const priceAt = (el, chart, y) => panePriceAtY(el, chart, y, paneHeight(el, chart));
@@ -70,42 +58,30 @@ export function createOverlayDragController(deps) {
 
   const placeStrip = (el, paneKey, paneEl, chart, price, toneCls, dragging, clampEdge = false) => {
     if (!el) return null;
-    const rawY = yOf(chart, price), h = paneHeight(paneEl, chart), rOff = rightOffOf(paneKey, chart);
-    const axisW = num(chart?.getRightAxisWidth?.()) || (paneKey === 'intraday' ? 56 : 68);
+    const rawY = yOf(chart, price), h = paneHeight(paneEl, chart), rOff = rightOffOf(paneKey, chart), axisW = num(chart?.getRightAxisWidth?.()) || (paneKey === 'intraday' ? 56 : 68);
     const y = (rawY != null && clampEdge) ? Math.max(8, Math.min(Math.max(8, h - 8), rawY)) : rawY;
     el.className = 'klv2-drag-strip' + (toneCls ? ' ' + toneCls : '') + (dragging ? ' is-dragging' : '');
-    el.hidden = y == null || (!clampEdge && (y < 4 || y > h - 4));
-    el.style.right = Math.max(0, Math.ceil(axisW)) + 'px';
+    el.hidden = y == null || (!clampEdge && (y < 4 || y > h - 4)); el.style.right = Math.max(0, Math.ceil(axisW)) + 'px';
     if (y != null) el.style.top = Math.round(y) + 'px';
     return { y, h, rOff };
   };
   const submitCond = async (code, type, triggerPrice, qty, cp, note) => {
     const m = cp > 0 ? computeTpSlMetrics(triggerPrice, cp, qty) : { pnl: null, pct: null };
-    if (typeof d.onSubmitCondOrder === 'function') {
-      const res = await d.onSubmitCondOrder({ code, name: currentName(), type, trigger_price: triggerPrice, qty, cost_price: cp || null, est_pnl: m.pnl, est_pct: m.pct });
-      return !(res === false || res?.ok === false);
-    }
-    await postJson('/api/condition/add', { code, name: currentName(), type, qty, trigger_price: triggerPrice, order_type: 'market', confirm_count: 1, note }, orderHeaders());
-    return true;
+    if (typeof d.onSubmitCondOrder === 'function') { const res = await d.onSubmitCondOrder({ code, name: currentName(), type, trigger_price: triggerPrice, qty, cost_price: cp || null, est_pnl: m.pnl, est_pct: m.pct }); return !(res === false || res?.ok === false); }
+    await postJson('/api/condition/add', { code, name: currentName(), type, qty, trigger_price: triggerPrice, order_type: 'market', confirm_count: 1, note }, orderHeaders()); return true;
   };
   const isFrozenEl = (el, hovered) => {
-    if (!el) return false; if (hovered) return true;
-    try { if (el.matches?.(':hover')) return true; } catch {}
+    if (!el) return false; if (hovered) return true; try { if (el.matches?.(':hover')) return true; } catch {}
     const ae = doc.activeElement; return !!(ae && el.contains?.(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName || ''));
   };
 
-  // ---- 0. 标准 K 线预览线双向直拖 ----
   function clearLinkedPreview(notifyClear) {
     if (!linked) return; if (linked.dragging) clearActiveDrag();
-    Object.values(linked.strips).forEach((el) => { try { el.remove(); } catch {} });
-    linked = null; if (notifyClear) d.onClearPreview?.();
+    Object.values(linked.strips).forEach((el) => { try { el.remove(); } catch {} }); linked = null; if (notifyClear) d.onClearPreview?.();
   }
   function positionLinkedStrips() {
     if (!linked) return;
-    if (isLinkedPreviewLocked(d.getState?.(), linked.side)) {
-      if (linked.dragging) { clearActiveDrag(); linked.dragging = false; }
-      Object.values(linked.strips).forEach((el) => { if (el) el.hidden = true; }); return;
-    }
+    if (isLinkedPreviewLocked(d.getState?.(), linked.side)) { if (linked.dragging) { clearActiveDrag(); linked.dragging = false; } Object.values(linked.strips).forEach((el) => { if (el) el.hidden = true; }); return; }
     const tone = (linked.side === 'buy' || linked.side === 'tp') ? 'is-up' : ((linked.side === 'sell' || linked.side === 'sl') ? 'is-down' : '');
     ['candle', 'intraday'].forEach((k) => {
       const info = getPaneInfo(k); let strip = linked.strips[k];
@@ -115,10 +91,8 @@ export function createOverlayDragController(deps) {
         bindDragOn(strip, () => {
           if (!linked) return; linked.dragging = true; strip.classList.add('is-dragging');
           startDocDrag((me) => {
-            if (!linked?.dragging) return;
-            const np = priceAt(info.el, info.chart, me.clientY); if (np == null || np === linked.price) return;
-            linked.price = np; const lp = lastPrice(), dt = lp ? formatDeltaPct(np, lp) : '';
-            linked.label = `${linked.prefix} ${np.toFixed(2)}${dt ? ' ' + dt : ''}`;
+            if (!linked?.dragging) return; const np = priceAt(info.el, info.chart, me.clientY); if (np == null || np === linked.price) return;
+            linked.price = np; const lp = lastPrice(), dt = lp ? formatDeltaPct(np, lp) : ''; linked.label = `${linked.prefix} ${np.toFixed(2)}${dt ? ' ' + dt : ''}`;
             d.onPreviewLine?.(np, linked.side, linked.label); positionLinkedStrips(); d.onLinkedPriceChange?.(np, linked.side);
           }, () => { if (linked) { linked.dragging = false; positionLinkedStrips(); } });
         });
@@ -137,30 +111,25 @@ export function createOverlayDragController(deps) {
   }
   const restoreLinkedPreview = () => (!linked ? false : (d.onPreviewLine?.(linked.price, linked.side, linked.label), positionLinkedStrips(), true));
 
-  // ---- 1. 在线拖线微调（挂单 / 条件单 / 预警） ----
   const closeAdjust = () => { if (!adjust) return; if (adjust.dragging) clearActiveDrag(); adjust.stripEl?.remove?.(); adjust.barEl?.remove?.(); adjust = null; d.onClearPreview?.(); };
   function positionAdjustDom(freezeBar) {
     if (!adjust) return;
     const { mode, side, condType, paneKey, paneEl, chart, price } = adjust;
     const tone = mode === 'order' ? (side === 'sell' ? 'is-down' : 'is-up') : (mode === 'cond' ? (isTpCond(condType) ? 'is-up' : 'is-down') : '');
     const { y, h, rOff } = placeStrip(adjust.stripEl, paneKey, paneEl, chart, price, tone, adjust.dragging) || { y: yOf(chart, price), h: paneHeight(paneEl, chart), rOff: rightOffOf(paneKey, chart) };
-    if (!adjust.barEl) return;
-    if (adjust.dragging) { adjust.barEl.hidden = true; return; }
-    adjust.barEl.hidden = false;
-    if (!freezeBar) { adjust.barEl.style.right = rOff + 'px'; adjust.barEl.style.top = computeDockTop(y, adjust.barEl.offsetHeight || 34, h, 18) + 'px'; }
+    if (!adjust.barEl) return; if (adjust.dragging) { adjust.barEl.hidden = true; return; }
+    adjust.barEl.hidden = false; if (!freezeBar) { adjust.barEl.style.right = rOff + 'px'; adjust.barEl.style.top = computeDockTop(y, adjust.barEl.offsetHeight || 34, h, 18) + 'px'; }
   }
   function syncAdjustVisual() {
     if (!adjust) return;
-    const { mode, price, side, alertDir, condType } = adjust, lp = lastPrice(), dt = lp ? formatDeltaPct(price, lp) : '';
-    const isOrder = mode === 'order', isCond = mode === 'cond', isTp = isTpCond(condType);
+    const { mode, price, side, alertDir, condType } = adjust, lp = lastPrice(), dt = lp ? formatDeltaPct(price, lp) : '', isOrder = mode === 'order', isCond = mode === 'cond', isTp = isTpCond(condType);
     const pfx = isOrder ? (side === 'sell' ? '微调卖' : '微调买') : (isCond ? (condType === 'take_profit' ? '微调止盈' : (condType === 'stop_loss' ? '微调止损' : '微调条件')) : (alertDir === 'PRICE_ABOVE' ? '微调突破' : '微调跌破'));
     d.onPreviewLine?.(price, isOrder ? side : (isCond ? (isTp ? 'tp' : 'sl') : 'alert'), `${pfx} ${price.toFixed(2)}${dt ? ' ' + dt : ''}`);
     positionAdjustDom(false); if (!adjust.barEl) return;
     adjust.barEl.className = 'klv2-drag-bar ' + (isOrder ? (side === 'sell' ? 'is-down' : 'is-up') : (isCond ? (isTp ? 'is-up' : 'is-down') : 'is-warn'));
-    const q = (k) => adjust.barEl.querySelector(`[data-da="${k}"]`);
-    const pxEl = q('px'); if (pxEl) pxEl.textContent = '¥' + price.toFixed(2);
-    const dtEl = q('dt'); if (dtEl) { dtEl.textContent = dt || '—'; dtEl.className = 'klv2-drag-delta' + (lp ? (price >= lp ? ' is-up' : ' is-down') : ''); }
-    const pnlEl = q('pnl');
+    const q = (k) => adjust.barEl.querySelector(`[data-da="${k}"]`), pxEl = q('px'), dtEl = q('dt'), pnlEl = q('pnl');
+    if (pxEl) pxEl.textContent = '¥' + price.toFixed(2);
+    if (dtEl) { dtEl.textContent = dt || '—'; dtEl.className = 'klv2-drag-delta' + (lp ? (price >= lp ? ' is-up' : ' is-down') : ''); }
     if (pnlEl && (isOrder || isCond)) {
       const cp = costInfo?.price, isSell = isOrder ? side === 'sell' : !/buy/.test(condType || '');
       if (isSell && cp > 0) { const m = computeTpSlMetrics(price, cp, adjust.qty); pnlEl.textContent = m.pnlText ? `估盈 ${m.pnlText}` : ''; pnlEl.className = 'klv2-drag-delta ' + (m.pct >= 0 ? 'is-up' : 'is-down'); }
@@ -215,8 +184,7 @@ export function createOverlayDragController(deps) {
         syncAdjustVisual();
       }, () => { if (!adjust) return; adjust.dragging = false; adjust.stripEl.classList.remove('is-dragging'); if (adjust.barEl) adjust.barEl.hidden = false; positionAdjustDom(false); });
     });
-    bindDrag(stripEl);
-    barEl.onpointerenter = () => { if (adjust) adjust.hovered = true; }; barEl.onpointerleave = () => { if (adjust) adjust.hovered = false; };
+    bindDrag(stripEl); barEl.onpointerenter = () => { if (adjust) adjust.hovered = true; }; barEl.onpointerleave = () => { if (adjust) adjust.hovered = false; };
     barEl.onclick = (ev) => {
       const btn = adjust && ev.target?.closest?.('[data-da]'); if (!btn) return;
       ev.stopPropagation(); const act = btn.dataset.da;
@@ -232,7 +200,6 @@ export function createOverlayDragController(deps) {
     renderAdjustBar(bindDrag);
   }
 
-  // ---- 2. 成本线拖拽止盈止损 ----
   function closeTpSl() {
     if (!tpsl) return; if (tpsl.dragging) clearActiveDrag();
     tpsl.stripEl?.remove?.(); tpsl.cardEl?.remove?.(); tpsl = null;
@@ -241,8 +208,7 @@ export function createOverlayDragController(deps) {
   const positionTpSlStrip = () => { if (tpsl?.stripEl) placeStrip(tpsl.stripEl, tpsl.paneKey, tpsl.paneEl, tpsl.chart, tpsl.price, tpsl.kind === 'tp' ? 'is-up' : 'is-down', tpsl.dragging); };
   const updateTpSlPreview = () => { if (!tpsl) return; const isTp = tpsl.kind === 'tp', m = computeTpSlMetrics(tpsl.price, tpsl.costPrice, tpsl.qty); d.onPreviewLine?.(tpsl.price, isTp ? 'tp' : 'sl', `${isTp ? '止盈' : '止损'} ${tpsl.price.toFixed(2)} ${m.pctText}${m.pnlText ? ' ' + m.pnlText : ''}`); };
   function positionTpSlCard() {
-    if (!tpsl?.cardEl) return;
-    if (tpsl.dragging) { tpsl.cardEl.hidden = true; return; }
+    if (!tpsl?.cardEl) return; if (tpsl.dragging) { tpsl.cardEl.hidden = true; return; }
     tpsl.cardEl.hidden = false; tpsl.cardEl.style.right = rightOffOf(tpsl.paneKey, tpsl.chart) + 'px';
     tpsl.cardEl.style.top = computeDockTop(yOf(tpsl.chart, tpsl.price), tpsl.cardEl.offsetHeight || 152, paneHeight(tpsl.paneEl, tpsl.chart), 18) + 'px';
   }
@@ -267,11 +233,7 @@ export function createOverlayDragController(deps) {
     };
     bindDragOn(strip, () => {
       if (!tpsl) return; tpsl.dragging = true; if (tpsl.cardEl) tpsl.cardEl.hidden = true; positionTpSlStrip();
-      startDocDrag((me) => {
-        if (!tpsl?.dragging) return; const np = priceAt(tpsl.paneEl, tpsl.chart, me.clientY); if (np == null || np === tpsl.price) return;
-        tpsl.price = np; const cl = classifyCostDrag(np, tpsl.costPrice); if (cl.kind !== 'none') tpsl.kind = cl.kind;
-        updateTpSlPreview(); positionTpSlStrip();
-      }, () => { if (tpsl) { tpsl.dragging = false; if (tpsl.cardEl) tpsl.cardEl.hidden = false; paintCard(); } });
+      startDocDrag((me) => { if (!tpsl?.dragging) return; const np = priceAt(tpsl.paneEl, tpsl.chart, me.clientY); if (np == null || np === tpsl.price) return; tpsl.price = np; const cl = classifyCostDrag(np, tpsl.costPrice); if (cl.kind !== 'none') tpsl.kind = cl.kind; updateTpSlPreview(); positionTpSlStrip(); }, () => { if (tpsl) { tpsl.dragging = false; if (tpsl.cardEl) tpsl.cardEl.hidden = false; paintCard(); } });
     });
     card.onclick = async (ev) => {
       const btn = tpsl && ev.target?.closest?.('[data-ts]'); if (!btn) return;
@@ -296,8 +258,7 @@ export function createOverlayDragController(deps) {
     if (!costInfo || !(costInfo.price > 0) || d.isCostLocked?.()) return false;
     closeAdjust(); closeTpSl(); clearLinkedPreview(false);
     const info = getPaneInfo(paneKey); if (!info.el) return false;
-    const h = handles[paneKey], startY = ev.clientY, baseQty = costInfo.availableQty > 0 ? costInfo.availableQty : (costInfo.qty > 0 ? costInfo.qty : 100);
-    let moved = false;
+    const h = handles[paneKey], startY = ev.clientY, baseQty = costInfo.availableQty > 0 ? costInfo.availableQty : (costInfo.qty > 0 ? costInfo.qty : 100); let moved = false;
     tpsl = { paneKey, paneEl: info.el, chart: info.chart, costPrice: round2(costInfo.price), price: round2(costInfo.price), kind: 'tp', qty: baseQty, availQty: baseQty, dragging: true, cardEl: null, stripEl: null };
     h?.el.classList.add('is-drag');
     startDocDrag((me) => {
@@ -306,12 +267,7 @@ export function createOverlayDragController(deps) {
       const cl = classifyCostDrag(np, tpsl.costPrice); tpsl.price = np;
       if (cl.kind === 'none') { d.onClearPreview?.(); h?.el.classList.remove('is-tp', 'is-sl'); return; }
       tpsl.kind = cl.kind; h?.el.classList.toggle('is-tp', cl.kind === 'tp'); h?.el.classList.toggle('is-sl', cl.kind === 'sl'); updateTpSlPreview();
-    }, () => {
-      h?.el.classList.remove('is-drag', 'is-tp', 'is-sl'); if (!tpsl) return;
-      tpsl.dragging = false; const cl = classifyCostDrag(tpsl.price, tpsl.costPrice);
-      if (!moved || cl.kind === 'none') return closeTpSl();
-      tpsl.kind = cl.kind; openTpSlCard();
-    });
+    }, () => { h?.el.classList.remove('is-drag', 'is-tp', 'is-sl'); if (!tpsl) return; tpsl.dragging = false; const cl = classifyCostDrag(tpsl.price, tpsl.costPrice); if (!moved || cl.kind === 'none') return closeTpSl(); tpsl.kind = cl.kind; openTpSlCard(); });
     return true;
   }
   function ensureCostHandle(paneKey) {
@@ -337,23 +293,14 @@ export function createOverlayDragController(deps) {
   }
   function reposition() {
     if (destroyed || inReposition) return; inReposition = true;
-    try {
-      if (costInfo) syncCostHandles(costInfo, true);
-      if (adjust) positionAdjustDom(isFrozenEl(adjust.barEl, adjust.hovered));
-      if (tpsl) { positionTpSlStrip(); if (tpsl.cardEl && !tpsl.dragging && !isFrozenEl(tpsl.cardEl, tpsl.hovered)) positionTpSlCard(); }
-      if (linked) positionLinkedStrips();
-    } finally { inReposition = false; }
+    try { if (costInfo) syncCostHandles(costInfo, true); if (adjust) positionAdjustDom(isFrozenEl(adjust.barEl, adjust.hovered)); if (tpsl) { positionTpSlStrip(); if (tpsl.cardEl && !tpsl.dragging && !isFrozenEl(tpsl.cardEl, tpsl.hovered)) positionTpSlCard(); } if (linked) positionLinkedStrips(); } finally { inReposition = false; }
   }
   const cancelAll = () => { closeAdjust(); closeTpSl(); clearLinkedPreview(true); };
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
   const isElHidden = (el) => !!(el && (el.isConnected === false || el.hidden || el.style?.display === 'none' || el.closest?.('[hidden]') || (typeof el.getClientRects === 'function' && el.getClientRects().length === 0 && (Object.prototype.hasOwnProperty.call(el, 'getClientRects') || !doc?.body || typeof doc.body.getClientRects !== 'function' || doc.body.getClientRects().length > 0))));
   const activePaneEl = () => adjust?.paneEl || tpsl?.paneEl || (linked && Object.values(linked.strips).find((s) => s && !s.hidden)?.parentNode) || (d.candlePane && !d.candlePane.hidden ? d.candlePane : d.intradayPane) || d.candlePane;
-  const onKey = (ev) => {
-    if (ev.key !== 'Escape' || !(adjust || tpsl || linked) || (typeof d.isActive === 'function' && !d.isActive()) || (d.embedded && win?.__v2Overlay?.top?.()) || isElHidden(activePaneEl())) return;
-    ev.preventDefault(); ev.stopPropagation(); cancelAll();
-  };
+  const onKey = (ev) => { if (ev.key !== 'Escape' || !(adjust || tpsl || linked) || (typeof d.isActive === 'function' && !d.isActive()) || (d.embedded && win?.__v2Overlay?.top?.()) || isElHidden(activePaneEl())) return; ev.preventDefault(); ev.stopPropagation(); cancelAll(); };
   doc.addEventListener('keydown', onKey, true); cleanups.push(() => doc.removeEventListener('keydown', onKey, true));
-
   return {
     startDragAdjust, syncLinkedPreview, clearLinkedPreview, restoreLinkedPreview, hasLinkedPreview: () => !!linked,
     cancelAll, syncCostHandles, reposition, setCostHover, beginCostDragFromLine: (k, ev) => startCostDrag(k, ev),

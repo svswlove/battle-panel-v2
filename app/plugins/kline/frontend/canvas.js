@@ -2,6 +2,7 @@
 import { dailyAxis, intradayAxis, overlayExtent } from './marks.js?v=0.9.72';
 
 const tok = (name, fb) => { try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb; } catch { return fb; } };
+const fmtVol = (v) => { const n = Number(v); return (!Number.isFinite(n) || n <= 0) ? '0' : n >= 1e8 ? (n / 1e8).toFixed(2) + '亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + '万' : String(Math.round(n)); };
 
 export function palette() {
   return {
@@ -26,6 +27,7 @@ function drawRule(c, x1, y1, x2, y2, stroke, width = 1, alpha = 1, dash = []) {
   c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
   c.setLineDash([]); c.globalAlpha = 1;
 }
+
 function drawPath(c, count, xAt, yAt, stroke, width, alpha = 1) {
   let started = false;
   c.strokeStyle = stroke; c.lineWidth = width; c.globalAlpha = alpha; c.setLineDash([]);
@@ -55,7 +57,6 @@ export function drawDaily(canvas, bars, states, opts) {
       c.fillRect(Math.max(pad, n === 1 ? pad : X(i) - step / 2), pad, Math.max(1, step), h - pad * 2);
     }
   }
-
   const yField = (key) => (i) => { const v = bars[i][key]; return (v == null || !Number.isFinite(Number(v))) ? null : Y(Number(v)); };
   drawPath(c, n, X, yField('white'), P.fg, 1.0);
   drawPath(c, n, X, yField('yellow'), P.warn, 1.2);
@@ -66,17 +67,14 @@ export function drawDaily(canvas, bars, states, opts) {
     if (![o, cl, hi, lo2].every(Number.isFinite)) return;
     const col = cl >= o ? P.up : P.down, x = X(i), yO = Y(o), yC = Y(cl);
     drawRule(c, x, Y(hi), x, Y(lo2), col, 1);
-    c.fillStyle = col;
-    c.fillRect(x - bw / 2, Math.min(yO, yC), bw, Math.max(1, Math.abs(yC - yO)));
+    c.fillStyle = col; c.fillRect(x - bw / 2, Math.min(yO, yC), bw, Math.max(1, Math.abs(yC - yO)));
   });
-
   drawPath(c, n, X, yField('close'), P.accent, 1, 0.55);
 
-  const dn = opts?.dn;
-  if (dn?.sig?.length === n) {
+  if (opts?.dn?.sig?.length === n) {
     const wMark = Math.max(bw + 2, Math.min(bw * 1.8, 12));
     bars.forEach((b, i) => {
-      if (!dn.sig[i]) return;
+      if (!opts.dn.sig[i]) return;
       const o = Number(b.open), cl = Number(b.close);
       if (!Number.isFinite(o) || !Number.isFinite(cl)) return;
       const yO = Y(o), yC = Y(cl);
@@ -84,35 +82,26 @@ export function drawDaily(canvas, bars, states, opts) {
       c.fillRect(X(i) - wMark / 2, Math.min(yO, yC), wMark, Math.max(2, Math.abs(yC - yO)));
     });
   }
-
   if (opts?.labels !== false) {
     c.fillStyle = P.dim; c.font = '11px sans-serif';
-    const minText = min.toFixed(2);
+    const minText = min.toFixed(2), mw = typeof c.measureText === 'function' ? Math.ceil(c.measureText(minText).width) : minText.length * 6;
     c.fillText(max.toFixed(2), pad, 14); c.fillText(minText, pad, h - 6);
-    const mw = typeof c.measureText === 'function' ? Math.ceil(c.measureText(minText).width) : minText.length * 6;
-    c.fillText(bars[0].date, pad + mw + 8, h - 6);
-    c.fillText(bars[n - 1].date, w - 86, h - 6);
+    c.fillText(bars[0].date, pad + mw + 8, h - 6); c.fillText(bars[n - 1].date, w - 86, h - 6);
   }
-  if (opts?.legend !== false) {
-    c.fillStyle = P.warn; c.fillText('黄线', pad + 2, 26);
-    c.fillStyle = P.fg; c.fillText('白线', pad + 34, 26);
-  }
+  if (opts?.legend !== false) { c.fillStyle = P.warn; c.fillText('黄线', pad + 2, 26); c.fillStyle = P.fg; c.fillText('白线', pad + 34, 26); }
 }
 
 // ---------------------------------------------------------------- 分时
-
 export function drawIntraday(canvas, d, overlay, opts) {
   const { c, w, h } = setup(canvas), P = palette(), pts = d.points || [];
   if (!pts.length) return drawEmpty(c, P, '无分时数据');
   const series = (overlay?.series || []).filter((s) => s?.pct?.length).slice(0, 3);
   const volH = opts?.volume ? Math.max(26, Math.min(56, Math.round(h * 0.20))) : 0;
-  const priceH = Math.max(40, h - (volH ? volH + 6 : 0));
-  const AX = intradayAxis(d, w, priceH, overlayExtent(series));
+  const priceH = Math.max(40, h - (volH ? volH + 6 : 0)), AX = intradayAxis(d, w, priceH, overlayExtent(series));
   if (!AX) return drawEmpty(c, P, '缺昨收，无法定涨跌幅轴');
 
   const { pre, slots, lo, hi, n: nSlots, plotH, yOf: Y } = AX;
   const padL = AX.rect.l, padR = w - AX.rect.r, padT = AX.rect.t, X = (i) => AX.xAt(i, nSlots);
-
   for (let i = 0; i <= 4; i++) drawRule(c, padL, padT + plotH * i / 4, w - padR, padT + plotH * i / 4, P.grid);
   if (Number.isFinite(pre)) {
     drawRule(c, padL, Y(pre), w - padR, Y(pre), P.dim, 1, 0.5, [4, 4]);
@@ -124,18 +113,13 @@ export function drawIntraday(canvas, d, overlay, opts) {
     }
     c.textAlign = 'left';
   }
-
-  const noonIdx = slots.indexOf('11:30');
+  const noonIdx = slots.indexOf('11:30'), marks = ['09:30', '10:30', '11:30', '14:00', '15:00'];
   if (noonIdx >= 0) drawRule(c, X(noonIdx), padT, X(noonIdx), padT + plotH, P.line, 1, 0.6);
-
-  const marks = ['09:30', '10:30', '11:30', '14:00', '15:00'];
   marks.forEach((m) => { const i = slots.indexOf(m); if (i >= 0) drawRule(c, X(i), padT, X(i), padT + plotH, P.grid, 1, 0.55); });
 
   const ptX = (k) => X(pts[k].i != null ? pts[k].i : k);
   drawPath(c, pts.length, ptX, (k) => Y(Number(pts[k].close)), P.fg, 1.6);
-  if (pts.every((p) => p.avg != null && Number.isFinite(Number(p.avg)) && Number(p.avg) > 0)) {
-    drawPath(c, pts.length, ptX, (k) => Y(Number(pts[k].avg)), P.warn, 1.1);
-  }
+  if (pts.every((p) => p.avg != null && Number.isFinite(Number(p.avg)) && Number(p.avg) > 0)) drawPath(c, pts.length, ptX, (k) => Y(Number(pts[k].avg)), P.warn, 1.1);
 
   c.fillStyle = P.dim; c.font = '10px sans-serif';
   const timeY = volH > 0 ? priceH - 3 : h - 5;
@@ -151,42 +135,27 @@ export function drawIntraday(canvas, d, overlay, opts) {
     });
     c.textAlign = 'left';
   }
-
   const last = pts[pts.length - 1], yLast = Y(Number(last.close));
   drawRule(c, padL, yLast, w - padR, yLast, P.dim, 1, 0.7, [4, 3]);
-  if (opts?.lastLabel !== false) {
-    c.textAlign = 'left'; c.font = '11px ' + P.mono;
-    c.fillText(String(last.close.toFixed(2)), w - padR - 44, Math.max(10, yLast - 4));
-  }
+  if (opts?.lastLabel !== false) { c.textAlign = 'left'; c.font = '11px ' + P.mono; c.fillText(String(last.close.toFixed(2)), w - padR - 44, Math.max(10, yLast - 4)); }
 
   if (volH > 0) {
     const bandTop = priceH + 6, bandH = Math.max(8, h - bandTop - 3);
-    const vols = pts.map((p) => Number(p.volume) || 0), sorted = vols.slice().sort((a, b) => a - b);
-    const maxVol = sorted[sorted.length - 1] || 0;
+    const vols = pts.map((p) => Number(p.volume) || 0), sorted = vols.slice().sort((a, b) => a - b), maxVol = sorted[sorted.length - 1] || 0;
     const norm = Math.max(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] || 0, maxVol * 0.25) || 1;
     const bw = Math.max(1, ((w - padL - padR) / Math.max(nSlots, 1)) * 0.6);
     drawRule(c, padL, bandTop - 3, w - padR, bandTop - 3, P.line, 1, 0.9);
     c.globalAlpha = 0.85;
     pts.forEach((p, k) => {
       if (!(vols[k] > 0)) return;
-      const prevClose = k > 0 ? Number(pts[k - 1].close) : pre;
+      const prevClose = k > 0 ? Number(pts[k - 1].close) : pre, hgt = Math.max(1, bandH * (vols[k] / norm));
       c.fillStyle = (!Number.isFinite(prevClose) || Number(p.close) >= prevClose) ? P.up : P.down;
-      const hgt = Math.max(1, bandH * (vols[k] / norm));
       c.fillRect(ptX(k) - bw / 2, bandTop + bandH - hgt, bw, hgt);
     });
     c.globalAlpha = 1;
-    if (w >= 900) {
-      c.fillStyle = P.dim; c.font = '9px ' + P.mono; c.textAlign = 'right';
-      c.fillText(fmtVol(maxVol) + (d.vol_unit ? String(d.vol_unit) : ''), w - padR, bandTop + 9);
-      c.textAlign = 'left';
-    }
+    if (w >= 900) { c.fillStyle = P.dim; c.font = '9px ' + P.mono; c.textAlign = 'right'; c.fillText(fmtVol(maxVol) + (d.vol_unit ? String(d.vol_unit) : ''), w - padR, bandTop + 9); c.textAlign = 'left'; }
   }
 }
-
-const fmtVol = (v) => {
-  const n = Number(v);
-  return (!Number.isFinite(n) || n <= 0) ? '0' : n >= 1e8 ? (n / 1e8).toFixed(2) + '亿' : n >= 1e4 ? (n / 1e4).toFixed(1) + '万' : String(Math.round(n));
-};
 
 export function drawChips(canvas, vp, d) {
   const { c, w, h } = setup(canvas), P = palette(), buckets = vp.buckets || [];
@@ -195,7 +164,6 @@ export function drawChips(canvas, vp, d) {
   const lo = Math.min(...prices), hi = Math.max(...prices), maxV = Math.max(...buckets.map((b) => Number(b.v)), 1);
   const padL = 8, padR = 52, padT = 10, padB = 16, plotW = w - padL - padR, plotH = h - padT - padB;
   const Y = (p) => padT + plotH * (1 - (p - lo) / ((hi - lo) || 1));
-
   c.globalAlpha = 0.55;
   for (const b of buckets) {
     const p = Number(b.p);
@@ -203,11 +171,6 @@ export function drawChips(canvas, vp, d) {
     c.fillRect(padL, Y(p) - 1, Math.max(1, plotW * (Number(b.v) / maxV)), 2);
   }
   c.globalAlpha = 1;
-  if (Number.isFinite(pre)) {
-    const y = Y(pre);
-    drawRule(c, padL, y, w - padR, y, P.dim, 1, 0.5, [4, 4]);
-    c.fillStyle = P.dim; c.font = '10px ' + P.mono; c.fillText('昨收', w - padR + 4, y + 3);
-  }
-  c.fillStyle = P.dim; c.font = '10px sans-serif';
-  c.fillText(hi.toFixed(2), padL, padT + 8); c.fillText(lo.toFixed(2), padL, h - 5);
+  if (Number.isFinite(pre)) { const y = Y(pre); drawRule(c, padL, y, w - padR, y, P.dim, 1, 0.5, [4, 4]); c.fillStyle = P.dim; c.font = '10px ' + P.mono; c.fillText('昨收', w - padR + 4, y + 3); }
+  c.fillStyle = P.dim; c.font = '10px sans-serif'; c.fillText(hi.toFixed(2), padL, padT + 8); c.fillText(lo.toFixed(2), padL, h - 5);
 }

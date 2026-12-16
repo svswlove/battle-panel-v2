@@ -1,12 +1,10 @@
-/**
- * K线 v2 预警线/交易线防误触双层锁定状态机 & 画布直拖改价引擎（纯 ESM，零裸色值，Node 可单测）。
- */
+/** K线 v2 预警线/交易线防误触双层锁定状态机 & 画布直拖改价引擎（纯 ESM，零裸色值，Node 可单测）。 */
 import { formatDeltaPct } from './overlay_lines.js?v=0.9.72';
+import { num } from './theme.js?v=0.9.72';
 
 export const AUX_LOCK_BUCKETS = Object.freeze(['alert', 'cost', 'order', 'tpsl']);
 const NON_PRICE_CONDS = new Set(['time_order', 'trailing_sell', 'rebound_buy', 'signal_buy', 'breakeven_stop', 'ma5_break']);
 const BUCKET_RE = { alert: /^alert:/i, cost: /^cost:/i, order: /^ord(er)?:/i, tpsl: /^(d?cond|tpsl):/i };
-const num = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 const round2 = (v) => Math.max(0.01, Math.round(Number(v) * 100) / 100);
 const baseLock = (src, ids) => ({ all: !!src?.all, alert: !!src?.alert, cost: !!src?.cost, order: !!src?.order, tpsl: !!src?.tpsl, ids });
 
@@ -24,11 +22,9 @@ export function attachDocDrag(doc, onMove, onEnd, onCancel) {
 }
 export async function postJsonApi(fetchFn, url, body, extraHeaders) {
   const res = await fetchFn(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) }, body: JSON.stringify(body) });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.detail || data?.error || ('HTTP ' + res.status));
+  const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(data?.detail || data?.error || ('HTTP ' + res.status));
   return data;
 }
-
 export const auxBucketOf = (kind) => { const k = String(kind || '').trim().toLowerCase(); return (k === 'cond' || k === 'tpsl') ? 'tpsl' : ((k === 'alert' || k === 'cost' || k === 'order') ? k : ''); };
 export const isLinkedPreviewLocked = () => false;
 
@@ -40,29 +36,20 @@ export function readAuxLock(state) {
   }
   return baseLock(raw, ids);
 }
-function packAuxLock(lock) {
-  const ids = {};
-  if (lock?.ids && typeof lock.ids === 'object') Object.keys(lock.ids).forEach((k) => { if (lock.ids[k] === true) ids[k] = true; });
-  return { ...baseLock(lock, ids), lockedIds: Object.keys(ids) };
-}
+function packAuxLock(lock) { const ids = {}; if (lock?.ids && typeof lock.ids === 'object') Object.keys(lock.ids).forEach((k) => { if (lock.ids[k] === true) ids[k] = true; }); return { ...baseLock(lock, ids), lockedIds: Object.keys(ids) }; }
 export function isHelperLineLocked(state, line) {
   const lock = readAuxLock(state); if (lock.all) return true;
-  const isObj = line && typeof line === 'object', bucket = auxBucketOf(isObj ? line.kind : line);
-  if (bucket && lock[bucket]) return true;
-  const id = isObj && line.id != null ? String(line.id).trim() : '';
-  return !!(id && lock.ids[id]);
+  const isObj = line && typeof line === 'object', bucket = auxBucketOf(isObj ? line.kind : line); if (bucket && lock[bucket]) return true;
+  const id = isObj && line.id != null ? String(line.id).trim() : ''; return !!(id && lock.ids[id]);
 }
 export function describeAuxLockHint(state) {
-  const lock = readAuxLock(state);
-  if (lock.all || AUX_LOCK_BUCKETS.every((k) => lock[k])) return '🔒已锁';
+  const lock = readAuxLock(state); if (lock.all || AUX_LOCK_BUCKETS.every((k) => lock[k])) return '🔒已锁';
   return (AUX_LOCK_BUCKETS.some((k) => lock[k]) || Object.keys(lock.ids).length > 0) ? '部分锁' : '';
 }
 export function canDragHelperLine(ln) {
   if (!ln || typeof ln !== 'object' || !(num(ln.price) > 0)) return false;
   const k = String(ln.kind || '').trim().toLowerCase();
-  if (k === 'cost') return true;
-  if (k === 'alert') return Boolean(ln.dp_id);
-  if (k === 'order') return Boolean(ln.order_id);
+  if (k === 'cost') return true; if (k === 'alert') return Boolean(ln.dp_id); if (k === 'order') return Boolean(ln.order_id);
   return (k === 'tpsl' || k === 'cond') && Boolean(ln.cond_id) && !NON_PRICE_CONDS.has(String(ln.condType || ''));
 }
 function lineBelongsToBucket(lineId, bucket, activeLines) {
@@ -70,10 +57,7 @@ function lineBelongsToBucket(lineId, bucket, activeLines) {
   const hit = (Array.isArray(activeLines) ? activeLines : []).find((x) => x && String(x.id || '') === id);
   return hit ? auxBucketOf(hit.kind) === bucket : !!BUCKET_RE[bucket]?.test(id);
 }
-export function setAllAuxLock(state, force) {
-  const cur = readAuxLock(state), want = typeof force === 'boolean' ? force : !cur.all;
-  return packAuxLock(want ? { ...cur, all: true } : { ids: {} });
-}
+export const setAllAuxLock = (state, force) => { const cur = readAuxLock(state), want = typeof force === 'boolean' ? force : !cur.all; return packAuxLock(want ? { ...cur, all: true } : { ids: {} }); };
 export function toggleAuxBucketLock(state, bucket, activeLines, force) {
   const b = auxBucketOf(bucket), cur = readAuxLock(state); if (!b) return packAuxLock(cur);
   const want = typeof force === 'boolean' ? force : !(cur.all || cur[b]), next = baseLock(cur, { ...cur.ids });
@@ -97,8 +81,7 @@ export function toggleSingleLineLock(state, line, activeLines, force) {
 }
 export function applyAuxLock(store, nextLock) {
   if (typeof store?.applySettings !== 'function') return null;
-  const st = store.get?.();
-  if (st?.settings?.tools && Object.prototype.hasOwnProperty.call(st.settings.tools, 'auxLock')) delete st.settings.tools.auxLock;
+  const st = store.get?.(); if (st?.settings?.tools && Object.prototype.hasOwnProperty.call(st.settings.tools, 'auxLock')) delete st.settings.tools.auxLock;
   return store.applySettings({ tools: { auxLock: nextLock } });
 }
 export function resolveDraggedAlertType(origTypeOrOp, newPrice, lastPrice, alerts, selfDpId) {
@@ -122,15 +105,9 @@ export function createHelperLineDragController(deps) {
 
   function updateDragPreview(session) {
     const { raw, curPrice } = session, lp = lastPrice(), dt = lp ? formatDeltaPct(curPrice, lp) : '', suf = `${curPrice.toFixed(2)}${dt ? ' ' + dt : ''}`;
-    if (session.kind === 'alert') {
-      const nextT = resolveDraggedAlertType(raw.raw_kind || (raw.op === '>' ? 'PRICE_ABOVE' : 'PRICE_BELOW'), curPrice, lp, d.getAlerts?.(), raw.dp_id);
-      session.alertType = nextT; d.onPreviewLine?.(curPrice, 'alert', `${nextT === 'PRICE_ABOVE' ? '突破' : '跌破'} ${suf}`);
-    } else if (session.kind === 'order') {
-      const isBuy = raw.side !== 'sell'; d.onPreviewLine?.(curPrice, isBuy ? 'buy' : 'sell', `${isBuy ? '委买' : '委卖'} ${suf}`);
-    } else {
-      const ct = String(raw.condType || 'stop_loss'), isTp = /take_profit|breakout_buy|rebound_buy/.test(ct);
-      d.onPreviewLine?.(curPrice, isTp ? 'tp' : 'sl', `${ct === 'take_profit' ? '止盈' : (ct === 'stop_loss' ? '止损' : '条件')} ${suf}`);
-    }
+    if (session.kind === 'alert') { const nextT = resolveDraggedAlertType(raw.raw_kind || (raw.op === '>' ? 'PRICE_ABOVE' : 'PRICE_BELOW'), curPrice, lp, d.getAlerts?.(), raw.dp_id); session.alertType = nextT; d.onPreviewLine?.(curPrice, 'alert', `${nextT === 'PRICE_ABOVE' ? '突破' : '跌破'} ${suf}`); }
+    else if (session.kind === 'order') { const isBuy = raw.side !== 'sell'; d.onPreviewLine?.(curPrice, isBuy ? 'buy' : 'sell', `${isBuy ? '委买' : '委卖'} ${suf}`); }
+    else { const ct = String(raw.condType || 'stop_loss'), isTp = /take_profit|breakout_buy|rebound_buy/.test(ct); d.onPreviewLine?.(curPrice, isTp ? 'tp' : 'sl', `${ct === 'take_profit' ? '止盈' : (ct === 'stop_loss' ? '止损' : '条件')} ${suf}`); }
   }
   async function commitAlertDrag(session, code, name) {
     const { raw, origPrice, curPrice } = session, oldDpId = raw.dp_id, origType = (raw.raw_kind === 'PRICE_ABOVE' || raw.op === '>') ? 'PRICE_ABOVE' : 'PRICE_BELOW';
@@ -149,21 +126,14 @@ export function createHelperLineDragController(deps) {
   }
   async function runSwapDrag({ optUpdate, cancelUrl, cancelBody, addUrl, makeBody, origPrice, curPrice, okMsg, errPrefix }) {
     optUpdate?.(curPrice); d.onSyncLines?.(); let cancelled = false;
-    try {
-      await postJson(cancelUrl, cancelBody, true); cancelled = true;
-      await postJson(addUrl, makeBody(curPrice, false), true);
-      d.onToast?.(okMsg, 'ok'); await d.onRefreshOrders?.(); return true;
-    } catch (err) {
-      if (cancelled) await postJson(addUrl, makeBody(origPrice, true), true).catch(() => {});
-      optUpdate?.(origPrice); d.onSyncLines?.(); d.onToast?.(errPrefix + (err?.message || err), 'err'); await d.onRefreshOrders?.(); return false;
-    }
+    try { await postJson(cancelUrl, cancelBody, true); cancelled = true; await postJson(addUrl, makeBody(curPrice, false), true); d.onToast?.(okMsg, 'ok'); await d.onRefreshOrders?.(); return true; }
+    catch (err) { if (cancelled) await postJson(addUrl, makeBody(origPrice, true), true).catch(() => {}); optUpdate?.(origPrice); d.onSyncLines?.(); d.onToast?.(errPrefix + (err?.message || err), 'err'); await d.onRefreshOrders?.(); return false; }
   }
   function finishDrag(cancelled) {
     clearListeners(); if (!active) return;
     const session = active; active = null; d.onClearPreview?.();
     if (cancelled || !session.moved || round2(session.curPrice) === round2(session.origPrice)) { if (session.moved) d.onSyncLines?.(); return; }
-    const st = d.getState?.(), code = String(st?.code || '').trim().toUpperCase(), name = String(st?.name || '');
-    if (!code) { d.onSyncLines?.(); return; }
+    const st = d.getState?.(), code = String(st?.code || '').trim().toUpperCase(), name = String(st?.name || ''); if (!code) { d.onSyncLines?.(); return; }
     const { raw, origPrice, curPrice } = session;
     if (session.kind === 'alert') { commitAlertDrag(session, code, name); return; }
     const qty = Math.max(100, Math.floor(Number(raw.qty) || 100));
@@ -177,30 +147,21 @@ export function createHelperLineDragController(deps) {
   }
   function beginLineDrag(paneKey, ev, hit) {
     if (destroyed || !hit || hit.locked) return false;
-    const raw = hit.raw || hit;
-    if (isHelperLineLocked(d.getState?.(), raw) || !canDragHelperLine(raw) || raw.kind === 'cost') return false;
+    const raw = hit.raw || hit; if (isHelperLineLocked(d.getState?.(), raw) || !canDragHelperLine(raw) || raw.kind === 'cost') return false;
     const info = getPaneInfo(paneKey); if (!info.el || !info.chart) return false;
     const origPrice = round2(hit.price || raw.price); clearListeners();
     active = { paneKey: info.key, paneEl: info.el, chart: info.chart, id: String(hit.id || raw.id || ''), kind: raw.kind === 'cond' ? 'tpsl' : raw.kind, raw, startY: Number(ev?.clientY) || 0, origPrice, curPrice: origPrice, moved: false, alertType: null };
     dragOff = attachDocDrag(doc, (me) => {
       if (!active) return;
       if (!active.moved) { if (Math.abs((Number(me?.clientY) || 0) - active.startY) < 3) return; active.moved = true; d.onBeforeDrag?.(); d.onSyncLines?.(); }
-      const np = panePriceAtY(active.paneEl, active.chart, me.clientY);
-      if (np != null) { active.curPrice = np; updateDragPreview(active); }
+      const np = panePriceAtY(active.paneEl, active.chart, me.clientY); if (np != null) { active.curPrice = np; updateDragPreview(active); }
     }, () => finishDrag(false), () => finishDrag(true));
     return true;
   }
-  const runCancel = async (url, body, okMsg, errPrefix) => {
-    try { await postJson(url, body, true); d.onToast?.(okMsg, 'ok'); await d.onRefreshOrders?.(); return true; }
-    catch (e) { d.onToast?.(errPrefix + (e?.message || e), 'err'); return false; }
-  };
+  const runCancel = async (url, body, okMsg, errPrefix) => { try { await postJson(url, body, true); d.onToast?.(okMsg, 'ok'); await d.onRefreshOrders?.(); return true; } catch (e) { d.onToast?.(errPrefix + (e?.message || e), 'err'); return false; } };
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
-  const onKey = (ev) => {
-    if (ev.key !== 'Escape' || !active || (typeof d.isActive === 'function' && !d.isActive()) || (d.embedded && win?.__v2Overlay?.top?.())) return;
-    ev.preventDefault(); ev.stopPropagation(); finishDrag(true);
-  };
+  const onKey = (ev) => { if (ev.key !== 'Escape' || !active || (typeof d.isActive === 'function' && !d.isActive()) || (d.embedded && win?.__v2Overlay?.top?.())) return; ev.preventDefault(); ev.stopPropagation(); finishDrag(true); };
   doc.addEventListener('keydown', onKey, true);
-
   return {
     beginLineDrag, cancel: () => finishDrag(true), isActive: () => !!active, getDraggingId: () => (active?.moved ? active.id : null),
     cancelOrder: (id) => (id ? runCancel('/api/order/cancel', { order_id: id }, '已撤挂单', '撤单失败：') : Promise.resolve(false)),

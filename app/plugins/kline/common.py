@@ -2,8 +2,8 @@
 """kline 插件共用基础工具与只读边界助手。"""
 from __future__ import annotations
 
-from datetime import datetime
 import copy, threading, time, weakref
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from fastapi import HTTPException
 from app.core.contract import get_hook as _get_hook, get_sim_context, is_replay
@@ -20,38 +20,29 @@ SESSION_START, SESSION_END, AUCTION_START, AUCTION_END = "09:30", "15:00", "09:1
 INTRADAY_MULTI_DEFAULT_DAYS, INTRADAY_MULTI_MAX_DAYS = 5, 10
 QUOTE5_MAX_LEVELS, QUOTE5_TICKS, KLINE_BG_MAX_DAYS, REGIME_LIB = 5, 30, 800, "amv_regime"
 _SUFFIX = {"sh": "SH", "sz": "SZ", "bj": "BJ"}
-
+_EMPTY_BOARDS: Dict[str, Any] = {k: [] for k in ("industry", "concepts", "industry_detail", "concept_detail", "industry3", "industry3_detail")}
 _f, _now_str, _is_postclose, _db_conn = as_float, now_str, is_postclose, db_conn_503
+
+def _safe_call(obj: Any, attr: str, *args: Any, default: Any = None, **kw: Any) -> Any:
+    if not callable(fn := getattr(obj, attr, None)):
+        return default
+    try:
+        return fn(*args, **kw)
+    except Exception:  # noqa: BLE001
+        return default
 
 def _is_sim_replay(ctx: Any) -> bool:
     sim = getattr(ctx, "sim", None)
-    if sim is not None and callable(getattr(sim, "is_replay", None)):
-        try:
-            return bool(sim.is_replay())
-        except Exception:  # noqa: BLE001
-            return False
-    return bool(is_replay())
-
+    return bool(_safe_call(sim, "is_replay", default=False)) if (sim is not None and callable(getattr(sim, "is_replay", None))) else bool(is_replay())
 def _sim_context(ctx: Any) -> Any:
     sim = getattr(ctx, "sim", None)
-    fn = (getattr(sim, "current", None) or getattr(sim, "get_sim_context", None)) if sim is not None else None
-    if callable(fn):
-        try:
-            return fn()
-        except Exception:  # noqa: BLE001
-            pass
-    return get_sim_context()
+    return _safe_call(sim, "current") or _safe_call(sim, "get_sim_context") or get_sim_context()
 
 def _sim_scope(ctx: Any, granularity: str = "stream") -> str:
     if not _is_sim_replay(ctx):
         return ""
-    fn = getattr(getattr(ctx, "sim", None), "cache_scope", None)
-    if callable(fn):
-        try:
-            sc = str(fn(granularity) or "")
-            return "" if sc == "live" else sc
-        except Exception:  # noqa: BLE001
-            pass
+    if (sc := _safe_call(getattr(ctx, "sim", None), "cache_scope", granularity)) is not None:
+        return "" if (s := str(sc or "")) == "live" else s
     c = _sim_context(ctx)
     r = int(bool(getattr(c, "reveal", False)))
     if granularity == "daily":
@@ -61,13 +52,8 @@ def _sim_scope(ctx: Any, granularity: str = "stream") -> str:
 def _sim_now(ctx: Any) -> datetime:
     if not _is_sim_replay(ctx):
         return datetime.now()
-    fn = getattr(getattr(ctx, "sim", None), "effective_now", None)
-    if callable(fn):
-        try:
-            if isinstance(dt := fn(), datetime):
-                return dt
-        except Exception:  # noqa: BLE001
-            pass
+    if isinstance(dt := _safe_call(getattr(ctx, "sim", None), "effective_now"), datetime):
+        return dt
     c = _sim_context(ctx)
     d8, hms = str(getattr(c, "as_of_date", "") or ""), str(getattr(c, "as_of_time", "") or "") or "15:00:00"
     if len(d8) == 8 and d8.isdigit():
@@ -83,30 +69,46 @@ def _sim_now_str(ctx: Any) -> str:
 def _sim_kline_intraday_bar(ctx: Any, ts_code: str) -> Optional[Dict[str, Any]]:
     if not _is_sim_replay(ctx) or not callable(hook := _get_hook("sim.kline_intraday_bar")):
         return None
-    try:
-        res = hook(ts_code, _sim_context(ctx))
-    except TypeError:
+    for args in ((ts_code, _sim_context(ctx)), (ts_code,)):
         try:
-            res = hook(ts_code)
+            res = hook(*args)
+            return res if isinstance(res, dict) else None
+        except TypeError:
+            continue
         except Exception:  # noqa: BLE001
             return None
-    except Exception:  # noqa: BLE001
-        return None
-    return res if isinstance(res, dict) else None
+    return None
 
+def _d8(raw: Any) -> str:
+    s = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    return s[:8] if len(s) >= 8 else ""
+def _d8_dash(raw: Any) -> str:
+    return f"{s[:4]}-{s[4:6]}-{s[6:8]}" if (s := _d8(raw)) else str(raw or "").strip()
 def _cache_date8(ctx: Any) -> str:
-    fn = getattr(getattr(ctx, "trade_clock", None), "expected_data_date8", None)
-    if callable(fn):
-        try:
-            v = str(fn() or "").replace("-", "")[:8]
-            if len(v) == 8 and v.isdigit():
-                return v
-        except Exception:  # noqa: BLE001
-            pass
-    return datetime.now().strftime("%Y%m%d")
-
+    return v if len(v := _d8(_safe_call(getattr(ctx, "trade_clock", None), "expected_data_date8"))) == 8 else datetime.now().strftime("%Y%m%d")
 def _r(v: Any, dec: int = 3) -> Optional[float]:
     return round(f, dec) if (f := _f(v)) is not None else None
+def _glb_to_ts(glb: str) -> str:
+    return glb[2:] + "." + _SUFFIX.get(glb[:2], "SZ")
+def _hhmm_t(t: Any) -> str:
+    d = "".join(ch for ch in str(t or "") if ch.isdigit())
+    return f"{d[8:10]}:{d[10:12]}" if len(d) >= 12 else ""
+def _decimals(code: str) -> int:
+    s = str(code)
+    return 3 if (s.startswith("399") or s[:3] in ("510", "511", "512", "513", "515", "516", "518", "159", "501", "502")) else 2
+
+def _opt_d8(v: Optional[str], field: str, *, strict: bool = False) -> Optional[str]:
+    if not str(v or "").strip():
+        return None
+    s = _d8(v)
+    try:
+        if len(s) != 8:
+            raise ValueError
+        if strict:
+            datetime.strptime(s, "%Y%m%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="非法 %s：%r（需 YYYYMMDD）" % (field, v))
+    return s
 
 def _qs(ctx: Any) -> Any:
     if (q := getattr(ctx, "quotes", None)) is None:
@@ -127,69 +129,108 @@ def _to_ts(ctx: Any, code: str) -> Optional[str]:
     glb = _qs(ctx).normalize(code)
     return (glb[2:] + "." + _SUFFIX[glb[:2]]) if glb else None
 
-def _glb_to_ts(glb: str) -> str:
-    return glb[2:] + "." + _SUFFIX.get(glb[:2], "SZ")
+def _req_ts(ctx: Any, ts_code: str) -> str:
+    if not (code := _to_ts(ctx, ts_code)):
+        raise HTTPException(status_code=400, detail="非法 ts_code：%r（需 6 位代码.SH/SZ/BJ）" % (ts_code,))
+    return code
+
+def _clamp_int(val: Any, lo: int, hi: int, field: str, default: Optional[int] = None) -> int:
+    try:
+        v = default if (default is not None and val in (None, "")) else int(val)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="非法 %s：%r（需整数）" % (field, val))
+    return max(int(lo), min(int(hi), v))
 
 def _rows(conn: Any, sql: str, params: Sequence[Any] = ()) -> List[Tuple[Any, ...]]:
     cur = conn.execute(sql, tuple(params))
     return [] if cur.description is None else [tuple(r) for r in cur.fetchall()]
 
-def _fetch_dicts(conn: Any, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
-    cur = conn.execute(sql, params)
-    if cur.description is None:
+def _db_rows(ctx: Any, db: str, sql: str, params: Sequence[Any] = ()) -> List[Tuple[Any, ...]]:
+    try:
+        with _db_conn(ctx, db) as conn:
+            return _rows(conn, sql, params)
+    except Exception:  # noqa: BLE001
         return []
-    names = [d[0] for d in cur.description]
-    return [dict(zip(names, row)) for row in cur.fetchall()]
-
-def _decimals(code: str) -> int:
-    s = str(code)
-    return 3 if (s.startswith("399") or s[:3] in ("510", "511", "512", "513", "515", "516", "518", "159", "501", "502")) else 2
 
 def _yellow_white(ctx: Any, values: List[float]) -> Optional[Tuple[List[Any], List[Any]]]:
-    if not callable(getter := getattr(ctx, "lib", None)):
-        return None
     try:
-        y, w = getter("indicators").yellow_white_lines(values)
+        y, w = ctx.lib("indicators").yellow_white_lines(values)
         return list(y), list(w)
     except Exception:  # noqa: BLE001
         return None
 
+def _trim_yw(ctx: Any, bars: List[Dict[str, Any]], lim: int, warm: Any = True) -> Tuple[List[Dict[str, Any]], Any]:
+    yw = (list(full[0][-lim:]), list(full[1][-lim:])) if (warm and len(bars) > lim and (full := _yellow_white(ctx, [float(b["c"]) for b in bars])) is not None) else None
+    return (bars[-lim:] if len(bars) > lim else bars), yw
+
 def _is_broad_index(ctx: Any, ts_code: str) -> bool:
     full = str(ts_code or "").strip().upper()
-    if "." not in full:
-        return False
-    try:
-        with _db_conn(ctx, THS_DB) as conn:
-            return bool(_rows(conn, "SELECT 1 FROM broad_index WHERE code=? LIMIT 1", (full,)))
-    except Exception:  # noqa: BLE001
-        return False
+    return ("." in full) and bool(_db_rows(ctx, THS_DB, "SELECT 1 FROM broad_index WHERE code=? LIMIT 1", (full,)))
 
 def _slots() -> List[str]:
     am = [f"{h:02d}:{m:02d}" for h in (9, 10, 11) for m in range(60) if SESSION_START <= f"{h:02d}:{m:02d}" <= "11:30"]
     pm = [f"{h:02d}:{m:02d}" for h in (13, 14) for m in range(60) if f"{h:02d}:{m:02d}" >= "13:01"]
     return am + pm + ["15:00"]
 
-def _hhmm_t(t: Any) -> str:
-    d = "".join(ch for ch in str(t or "") if ch.isdigit())
-    return f"{d[8:10]}:{d[10:12]}" if len(d) >= 12 else ""
+def _session_obj(slots: List[str], *, fixed: bool = False) -> Dict[str, Any]:
+    return {"start": SESSION_START if fixed else (slots[0] if slots else ""), "end": SESSION_END if fixed else (slots[-1] if slots else ""), "slots": slots, "slot_count": len(slots)}
+
+def _date_window(available: List[str], days: int, end: Optional[str], before: Optional[str], after: Optional[str]) -> List[str]:
+    ds = sorted(set(available))
+    return [d for d in ds if d < before][-days:] if before else ([d for d in ds if d > after][:days] if after else ([d for d in ds if d <= end][-days:] if end else ds[-days:]))
 
 def _bar_dict(it: Any, minute: bool) -> Optional[Dict[str, Any]]:
-    t = getattr(it, "time", None)
-    if not hasattr(t, "strftime"):
+    if not hasattr(t := getattr(it, "time", None), "strftime"):
         return None
     d8 = t.strftime("%Y%m%d")
     try:
-        out: Dict[str, Any] = {
-            "t": f"{d8} {t.strftime('%H:%M')}" if minute else d8,
-            "o": float(it.open), "h": float(it.high), "l": float(it.low), "c": float(it.close),
-            "v": float(getattr(it, "volume_lots", 0.0) or 0.0) * 100.0,
-        }
+        out: Dict[str, Any] = {"t": f"{d8} {t.strftime('%H:%M')}" if minute else d8, "o": float(it.open), "h": float(it.high), "l": float(it.low), "c": float(it.close), "v": float(getattr(it, "volume_lots", 0.0) or 0.0) * 100.0}
     except (TypeError, ValueError):
         return None
     if (amt := getattr(it, "amount", None)) is not None and (f := _f(amt)) is not None:
         out["amount"] = f
     return out
 
+def _ohlcv(raw: Dict[str, Any], t_val: str, *, round_px: bool = False, keep_zero_amt: bool = True) -> Optional[Dict[str, Any]]:
+    o, h, l, c = (_f(raw[k] if k in raw else raw.get(k[0])) for k in ("open", "high", "low", "close"))
+    if None in (o, h, l, c) or min(o, h, l, c) <= 0:  # type: ignore[type-var]
+        return None
+    v = _f(raw["volume"] if "volume" in raw else raw.get("v"))
+    if v is None and raw.get("vol_lots") is not None:
+        v = (vl * 100.0) if (vl := _f(raw.get("vol_lots"))) is not None else 0.0
+    px = (lambda x: round(float(x), 3)) if round_px else float
+    out: Dict[str, Any] = {"t": t_val, "o": px(o), "h": px(h), "l": px(l), "c": px(c), "v": float(v) if (v is not None and v >= 0.0) else 0.0}
+    if (amt := _f(raw.get("amount"))) is not None and (amt >= 0.0 or not keep_zero_amt):
+        out["amount"] = float(amt)
+    elif keep_zero_amt:
+        out["amount"] = 0.0
+    return out
+
+def _rollup_weekly(bars: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    wbars, cur_wk, cur_b = [], None, None
+    for b in bars:
+        t8 = str(b["t"])[:8]
+        try:
+            wk = datetime(int(t8[:4]), int(t8[4:6]), int(t8[6:8])).isocalendar()[:2]
+        except (TypeError, ValueError):
+            continue
+        if wk != cur_wk:
+            if cur_b is not None:
+                wbars.append(cur_b)
+            cur_wk, cur_b = wk, dict(b)
+        else:
+            assert cur_b is not None
+            cur_b.update(h=max(float(cur_b["h"]), float(b["h"])), l=min(float(cur_b["l"]), float(b["l"])), c=b["c"], t=t8, v=float(cur_b.get("v") or 0.0) + float(b.get("v") or 0.0))
+            if "amount" in cur_b or "amount" in b:
+                cur_b["amount"] = float(cur_b.get("amount") or 0.0) + float(b.get("amount") or 0.0)
+    return wbars + ([cur_b] if cur_b is not None else [])
+
+def _disk_read(ctx: Any, name: str, ver: int, d8: str) -> Optional[Dict[str, Any]]:
+    hit = _safe_call(ctx, "cache_read", name) if name else None
+    return hit["payload"] if (isinstance(hit, dict) and hit.get("v") == ver and hit.get("date8") == d8 and isinstance(hit.get("payload"), dict)) else None
+def _disk_write(ctx: Any, name: str, ver: int, d8: str, payload: Dict[str, Any]) -> None:
+    if name:
+        _safe_call(ctx, "cache_write", name, {"v": ver, "date8": d8, "payload": payload})
 def _weak(obj: Any) -> Any:
     try:
         return None if obj is None else weakref.ref(obj)
@@ -199,8 +240,7 @@ def _weak(obj: Any) -> Any:
 def _ttl_get(store: Dict[Any, Any], lock: threading.Lock, key: Any, ctx: Any, q: Any = None, *, deepcopy: bool = True) -> Any:
     now_m = time.monotonic()
     with lock:
-        hit = store.get(key)
-        if hit is not None:
+        if (hit := store.get(key)) is not None:
             if now_m < hit[0] and (hit[2] is None or hit[2]() is ctx) and (hit[3] is None or hit[3]() is q):
                 return copy.deepcopy(hit[4]) if deepcopy else hit[4]
             store.pop(key, None)

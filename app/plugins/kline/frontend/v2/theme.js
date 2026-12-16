@@ -70,3 +70,24 @@ export function watchTheme(cb, doc) {
   win?.addEventListener?.('storage', onStorage);
   return () => { if (closed) return; closed = true; try { mo.disconnect(); } catch (e) {} try { win?.removeEventListener?.('storage', onStorage); } catch (e) {} };
 }
+
+const _ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => _ESC[c]);
+export const num = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+export const fmt = (v, d = 2) => { const n = num(v); return n == null ? '—' : n.toFixed(d); };
+export const fmtPct = (v, d = 2) => { const n = num(v); return n == null ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(d)}%`; };
+export const d8Of = (v) => String(v ?? '').replace(/\D/g, '').slice(0, 8);
+export const lsGet = (k) => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch { return null; } };
+export const lsSet = (k, v) => { try { if (typeof localStorage !== 'undefined') localStorage.setItem(k, String(v)); } catch {} };
+export const rafRun = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
+export const rafStop = (id) => { if (id) (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(id); };
+export const mkEl = (tag, cls, text, doc) => { const n = resolveDoc(doc).createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+export const fetchJson = (url, opt) => (typeof fetch !== 'function' ? Promise.reject(new Error('fetch unavailable')) : fetch(url, opt || { cache: 'no-store' }).then((r) => (r.ok ? r.json() : r.json().catch(() => ({})).then((j) => { throw j; }))));
+export function clampPop(pop, anchor, win) {
+  const w = win || (typeof window !== 'undefined' ? window : null); if (!pop || !w) return;
+  const r = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: 160, bottom: 44 };
+  let minY = 8; try { const hv = parseFloat(w.getComputedStyle?.(w.document?.documentElement)?.getPropertyValue('--sim-hud-h')); if (Number.isFinite(hv) && hv > 0) minY = hv + 8; } catch {}
+  pop.style.left = pop.style.top = '0px'; const pr = pop.getBoundingClientRect();
+  pop.style.left = `${Math.min(Math.max(8, r.left), Math.max(8, (w.innerWidth || 1280) - pr.width - 8))}px`;
+  pop.style.top = `${Math.min(Math.max(minY, r.bottom + 6), Math.max(minY, (w.innerHeight || 800) - pr.height - 8))}px`;
+}
