@@ -1,16 +1,12 @@
 # -*- coding: utf-8 -*-
 """event 插件后端：只读扫描 `event_ledger`，提供 `GET /api/p/event/data`。"""
-
 from __future__ import annotations
 
-import json
-import re
+import json, re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-
 from fastapi import APIRouter, HTTPException
-
 from app.core.contract import get_sim_context, is_replay
 
 TZ, TEXT_DIR_NAME, QUIET_DAYS = timezone(timedelta(hours=8)), "event_ledger", 90
@@ -38,17 +34,11 @@ def _parse_date(raw: Any) -> Tuple[Optional[date], str]:
         pass
     return None, ""
 
-def _text(v: Any) -> str:
-    return "" if v is None else str(v).strip()
-
-def _display(d: date, precision: str) -> str:
-    return d.strftime("%Y-%m") if precision == "month" else d.isoformat()
-
+def _text(v: Any) -> str: return "" if v is None else str(v).strip()
+def _display(d: date, precision: str) -> str: return d.strftime("%Y-%m") if precision == "month" else d.isoformat()
 def _targets(raw: Any) -> List[Dict[str, str]]:
-    return [
-        {"code": _text(it.get("code")), "name": _text(it.get("name")), "role": _text(it.get("角色"))}
-        for it in (raw if isinstance(raw, list) else []) if isinstance(it, dict)
-    ]
+    return [{"code": _text(it.get("code")), "name": _text(it.get("name")), "role": _text(it.get("角色"))}
+            for it in (raw if isinstance(raw, list) else []) if isinstance(it, dict)]
 
 def _nodes(raw: Any, warnings: List[str], label: str) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
@@ -65,9 +55,9 @@ def _nodes(raw: Any, warnings: List[str], label: str) -> List[Dict[str, Any]]:
         if (kind := _text(it.get("类型"))) not in NODE_TYPES:
             warnings.append(f"{label} 节点 {it.get('date')} 的类型 {kind!r} 不在四值内")
         rows.append({
-            "date": _text(it.get("date")), "date_iso": d.isoformat(), "precision": precision,
-            "type": kind, "title": _text(it.get("标题")), "fact": _text(it.get("事实")),
-            "impact": _text(it.get("影响")), "source": _text(it.get("来源")), "note": _text(it.get("备注")), "_d": d,
+            "date": _text(it.get("date")), "date_iso": d.isoformat(), "precision": precision, "type": kind,
+            "title": _text(it.get("标题")), "fact": _text(it.get("事实")), "impact": _text(it.get("影响")),
+            "source": _text(it.get("来源")), "note": _text(it.get("备注")), "_d": d,
         })
     rows.sort(key=lambda n: (n["_d"], n["precision"] != "month"))
     prev: Optional[Dict[str, Any]] = None
@@ -93,11 +83,9 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
     if not isinstance(doc, dict):
         warnings.append(f"{label} 顶层不是对象，已跳过")
         return None
-
     nodes = _nodes(doc.get("节点"), warnings, label)
     if (status := _text(doc.get("状态"))) not in STATUSES:
         warnings.append(f"{label} 的状态 {status!r} 不在四值内")
-
     start_raw, last_raw = _text(doc.get("起始日")), _text(doc.get("最近进展日"))
     start_d, start_p = _parse_date(start_raw)
     last_d, last_p = _parse_date(last_raw)
@@ -112,7 +100,6 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
     if last_d is None:
         warnings.append(f"{label} 没有任何可用日期，已跳过")
         return None
-
     today = _today()
     if is_replay():
         today_iso, had_nodes = today.isoformat(), bool(nodes)
@@ -123,16 +110,13 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
             if not nodes:
                 return None
             last_d, last_p, last_raw = _node_date(nodes[-1])
-
     days_ago = (today - last_d).days
     return {
         "id": _text(doc.get("id")) or path.stem, "name": _text(doc.get("名称")) or path.stem,
-        "topic": _text(doc.get("主题")), "concept_slug": _text(doc.get("concept_slug")),
-        "status": status, "start": start_raw, "start_precision": start_p,
-        "last": last_raw, "last_precision": last_p,
-        "span_days": (last_d - start_d).days if start_d else None,
-        "days_ago": days_ago, "quiet": days_ago > QUIET_DAYS, "node_count": len(nodes),
-        "conclusion": _text(doc.get("一句话结论")), "targets": _targets(doc.get("关联标的")), "nodes": nodes,
+        "topic": _text(doc.get("主题")), "concept_slug": _text(doc.get("concept_slug")), "status": status,
+        "start": start_raw, "start_precision": start_p, "last": last_raw, "last_precision": last_p,
+        "span_days": (last_d - start_d).days if start_d else None, "days_ago": days_ago, "quiet": days_ago > QUIET_DAYS,
+        "node_count": len(nodes), "conclusion": _text(doc.get("一句话结论")), "targets": _targets(doc.get("关联标的")), "nodes": nodes,
     }
 
 def _sort_key(ev: Dict[str, Any]):
@@ -143,18 +127,11 @@ def load_events(root: Path) -> Dict[str, Any]:
     if not root.is_dir():
         raise FileNotFoundError(f"事件台账目录不存在: {root}")
     warnings: List[str] = []
-    events = sorted(
-        (ev for p in sorted(root.glob("*.json")) if not p.name.startswith("_") and (ev := _load_one(p, warnings)) is not None),
-        key=_sort_key,
-    )
-    return {
-        "ok": True, "today": _today().isoformat(), "dir": str(root), "quiet_days": QUIET_DAYS,
-        "count": len(events), "quiet_count": sum(1 for e in events if e["quiet"]),
-        "events": events, "warnings": warnings,
-    }
+    events = sorted((ev for p in sorted(root.glob("*.json")) if not p.name.startswith("_") and (ev := _load_one(p, warnings)) is not None), key=_sort_key)
+    return {"ok": True, "today": _today().isoformat(), "dir": str(root), "quiet_days": QUIET_DAYS,
+            "count": len(events), "quiet_count": sum(1 for e in events if e["quiet"]), "events": events, "warnings": warnings}
 
-def build_payload(ctx: Any) -> Dict[str, Any]:
-    return load_events(ctx.text_dir(TEXT_DIR_NAME))
+def build_payload(ctx: Any) -> Dict[str, Any]: return load_events(ctx.text_dir(TEXT_DIR_NAME))
 
 def register(ctx: Any) -> APIRouter:
     router = APIRouter()

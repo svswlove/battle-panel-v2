@@ -19,14 +19,10 @@ _MEMBER_TBL = {"L2": ("board_member", "board_code"), "L3": ("board_member", "boa
 
 
 def _member_codes(ctx: Any, level: str, code: str, owner: Any = None) -> List[str]:
-    if not (tbl := _MEMBER_TBL.get(level)):
-        return []
-    try:
-        with _store._db_conn(ctx, _store.POOL_DB, owner=owner) as conn:
-            return [r["stock"] for r in _store._fetch(conn, f"SELECT stock FROM {tbl[0]} WHERE {tbl[1]}=?", (code,), owner=owner)]
-    except Exception:  # noqa: BLE001
-        return []
-
+    if not (tbl := _MEMBER_TBL.get(level)): return []
+    with contextlib.suppress(Exception), _store._db_conn(ctx, _store.POOL_DB, owner=owner) as conn:
+        return [r["stock"] for r in _store._fetch(conn, f"SELECT stock FROM {tbl[0]} WHERE {tbl[1]}=?", (code,), owner=owner)]
+    return []
 
 def _stock_names(ctx: Any, ds: str, owner: Any = None) -> Dict[str, str]:
     out: Dict[str, str] = {}
@@ -34,33 +30,26 @@ def _stock_names(ctx: Any, ds: str, owner: Any = None) -> Dict[str, str]:
         with contextlib.suppress(Exception):
             if isinstance((payload := getter(_store.NAMES_JSON)), dict) and isinstance(payload.get("names"), dict):
                 out.update({str(k): str(v) for k, v in payload["names"].items() if v})
-    with contextlib.suppress(Exception):
-        with _store._db_conn(ctx, "track_pool.db", owner=owner) as conn:
-            for r in _store._fetch(conn, "SELECT ts_code, name FROM pool", owner=owner):
-                out.setdefault(r["ts_code"], r["name"])
-                out.setdefault(str(r["ts_code"]).split(".")[0], r["name"])
-    with contextlib.suppress(Exception):
-        with _store._db_conn(ctx, _store.AMV_DB, owner=owner) as conn:
-            for r in _store._fetch(conn, "SELECT stock_code, stock_name FROM stock_top WHERE date=?", (ds,), owner=owner):
-                out.setdefault(r["stock_code"], r["stock_name"])
+    with contextlib.suppress(Exception), _store._db_conn(ctx, "track_pool.db", owner=owner) as conn:
+        for r in _store._fetch(conn, "SELECT ts_code, name FROM pool", owner=owner):
+            out.setdefault(r["ts_code"], r["name"]); out.setdefault(str(r["ts_code"]).split(".")[0], r["name"])
+    with contextlib.suppress(Exception), _store._db_conn(ctx, _store.AMV_DB, owner=owner) as conn:
+        for r in _store._fetch(conn, "SELECT stock_code, stock_name FROM stock_top WHERE date=?", (ds,), owner=owner):
+            out.setdefault(r["stock_code"], r["stock_name"])
     return out
-
 
 def _signal_map(ctx: Any, owner: Any = None) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
-    with contextlib.suppress(Exception):
-        with _store._db_conn(ctx, _store.SIG_DB, owner=owner) as conn:
-            for r in _store._fetch(conn, "SELECT stock, daily_date, daily_sigs, weekly_date, weekly_sigs FROM stock_signal", owner=owner):
-                if (sigs := [s for k in ("daily_sigs", "weekly_sigs") for s in str(r.get(k) or "").split(",") if s]):
-                    dates = [str(d) for d in (r.get("daily_date"), r.get("weekly_date")) if d]
-                    out[str(r["stock"]).split(".")[0]] = {"sigs": sigs, "date": max(dates) if dates else None}
+    with contextlib.suppress(Exception), _store._db_conn(ctx, _store.SIG_DB, owner=owner) as conn:
+        for r in _store._fetch(conn, "SELECT stock, daily_date, daily_sigs, weekly_date, weekly_sigs FROM stock_signal", owner=owner):
+            if (sigs := [s for k in ("daily_sigs", "weekly_sigs") for s in str(r.get(k) or "").split(",") if s]):
+                dates = [str(d) for d in (r.get("daily_date"), r.get("weekly_date")) if d]
+                out[str(r["stock"]).split(".")[0]] = {"sigs": sigs, "date": max(dates) if dates else None}
     return out
-
 
 def _guess_ts_code(code: str) -> str:
     c = str(code)
     return c + (".BJ" if (c[:3] == "920" or c[:1] in ("4", "8")) else ".SH" if c[:1] in ("6", "5", "9") else ".SZ")
-
 
 def _kline_closes(ctx: Any, ds: str, base: str, codes: List[str], owner: Any = None) -> Dict[str, Dict[str, float]]:
     out: Dict[str, Dict[str, float]] = {}
@@ -70,91 +59,58 @@ def _kline_closes(ctx: Any, ds: str, base: str, codes: List[str], owner: Any = N
             rows = _store._chunked_fetch(conn, "SELECT ts_code, trade_date, close FROM kline WHERE ts_code IN (%s) AND trade_date IN (?,?)",
                                          [ts_map.get(c) or _guess_ts_code(c) for c in codes], (ds.replace("-", ""), base.replace("-", "")), owner=owner)
         for r in rows:
-            if r.get("close") is not None:
-                out.setdefault(str(r["ts_code"]).split(".")[0], {})[str(r["trade_date"])] = float(r["close"])
+            if r.get("close") is not None: out.setdefault(str(r["ts_code"]).split(".")[0], {})[str(r["trade_date"])] = float(r["close"])
     return out
-
 
 def _stock_bull_map(ctx: Any, ds: str, codes: List[str], owner: Any = None) -> Dict[str, Optional[str]]:
-    if not codes:
-        return {}
+    if not codes: return {}
     lib = ctx.lib(_store.REGIME_LIB)
     with _store._db_conn(ctx, _store.AMV_DB, owner=owner) as conn:
-        if not (window := list(reversed(_store._window_dates(conn, ds, _store.STOCK_STATE_WIN, owner=owner)))):
-            return {}
+        if not (window := list(reversed(_store._window_dates(conn, ds, _store.STOCK_STATE_WIN, owner=owner)))): return {}
         series: Dict[str, List[float]] = {}
-        for r in _store._chunked_fetch(conn, "SELECT date, stock, amv FROM stock_amv WHERE stock IN (%s) AND date>=? AND date<=? ORDER BY date",
-                                       codes, (window[0], ds), owner=owner):
-            if r["amv"] is not None:
-                series.setdefault(str(r["stock"]), []).append(float(r["amv"]))
+        for r in _store._chunked_fetch(conn, "SELECT date, stock, amv FROM stock_amv WHERE stock IN (%s) AND date>=? AND date<=? ORDER BY date", codes, (window[0], ds), owner=owner):
+            if r["amv"] is not None: series.setdefault(str(r["stock"]), []).append(float(r["amv"]))
     out: Dict[str, Optional[str]] = {}
     for code in codes:
-        vals = series.get(code) or []
-        try:
-            out[code] = lib.stock_state(vals) if len(vals) >= 12 else None
-        except Exception:  # noqa: BLE001
-            out[code] = None
+        vals, out[code] = series.get(code) or [], None
+        if len(vals) >= 12:
+            with contextlib.suppress(Exception): out[code] = lib.stock_state(vals)
     return out
 
-
 def _scores_lib(ctx: Any, owner: Any = None) -> Optional[Any]:
-    fn = getattr(owner, "_scores_lib", None) if owner is not None else None
-    return fn(ctx) if callable(fn) else None
-
-
-def _members_key(codes: List[str]) -> tuple:
-    return (tuple(sorted(codes))[:3], len(codes))
-
+    return fn(ctx) if callable(fn := getattr(owner, "_scores_lib", None)) else None
 
 def _load_amv_totals(conn: Any, dates: List[str], owner: Any = None, zero_fill: bool = False) -> tuple:
-    ph = ",".join("?" * len(dates))
-    amv: Dict[str, Dict[str, Any]] = {} if zero_fill else {d: {} for d in dates}
+    ph, amv = ",".join("?" * len(dates)), ({} if zero_fill else {d: {} for d in dates})
     for r in _store._fetch(conn, f"SELECT date, stock, amv FROM stock_amv WHERE date IN ({ph})", dates, owner=owner):
         amv.setdefault(r["date"], {})[r["stock"]] = (r["amv"] or 0.0) if zero_fill else r["amv"]
-    totals = {r["date"]: r["total"] for r in _store._fetch(conn, f"SELECT date, total FROM daily_total WHERE date IN ({ph})", dates, owner=owner)}
-    return amv, totals
-
+    return amv, {r["date"]: r["total"] for r in _store._fetch(conn, f"SELECT date, total FROM daily_total WHERE date IN ({ph})", dates, owner=owner)}
 
 def _stock_score_map(ctx: Any, conn: Any, ds: str, owner: Any = None) -> Dict[str, Dict[str, float]]:
-    if (lib := _scores_lib(ctx, owner=owner)) is None or not (days := _store._window_dates(conn, ds, 21, owner=owner)):
-        return {}
-    need = [days[0]] + [days[n] for n, _w in lib.SCORE_W if n < len(days)]
-    amv_by_date, totals = _load_amv_totals(conn, need, owner=owner)
-    return lib.score_map(days, amv_by_date, totals)
-
+    if (lib := _scores_lib(ctx, owner=owner)) is None or not (days := _store._window_dates(conn, ds, 21, owner=owner)): return {}
+    return lib.score_map(days, *_load_amv_totals(conn, [days[0]] + [days[n] for n, _w in lib.SCORE_W if n < len(days)], owner=owner))
 
 def _sec_rank_trail(ctx: Any, conn: Any, ds: str, codes: List[str], period: int, owner: Any = None) -> Dict[str, Dict[str, Any]]:
-    if (lib := _scores_lib(ctx, owner=owner)) is None:
-        return {}
+    if (lib := _scores_lib(ctx, owner=owner)) is None: return {}
     cache, lock = _store._owner_attr(owner, "_SEC_RANK_CACHE", _SEC_RANK_CACHE), _store._cache_lock(owner)
-    ck = _store._cache_key(ctx, (_members_key(codes), ds, period))
-    if (hit := _store._cache_get(cache, ck, lock)) is not None:
-        return hit
+    ck = _store._cache_key(ctx, ((tuple(sorted(codes))[:3], len(codes)), ds, period))
+    if (hit := _store._cache_get(cache, ck, lock)) is not None: return hit
     dates = _store._window_dates(conn, ds, _store.SCORE_TRAIL_DAYS + period, owner=owner)
-    if len(dates) < period + 1:
-        _store._cache_put(cache, ck, {}, lock, 33)
-        return {}
-    amv, totals = _load_amv_totals(conn, dates, owner=owner, zero_fill=True)
-    out = lib.rank_trail(dates, amv, totals, list(codes), period, _store.SCORE_TRAIL_DAYS)
+    out = {} if len(dates) < period + 1 else lib.rank_trail(dates, *_load_amv_totals(conn, dates, owner=owner, zero_fill=True), list(codes), period, _store.SCORE_TRAIL_DAYS)
     _store._cache_put(cache, ck, out, lock, 33)
     return out
 
-
 def _stock_struct(ctx: Any, conn: Any, codes: List[str], d0: str, d1: str, ds: str, owner: Any = None) -> Dict[str, Dict[str, Any]]:
-    if not codes:
-        return {}
+    if not codes: return {}
     lib, out = ctx.lib(_store.STRUCT_LIB), {}
     with contextlib.suppress(Exception):
         closes, want, d1_k, d0_k = _kline_closes(ctx, ds, d0, list(codes), owner=owner), set(codes), ds.replace("-", ""), d0.replace("-", "")
-        for s, v1, v0 in conn.execute("SELECT a.stock, a.amv, b.amv FROM stock_amv a JOIN stock_amv b ON b.stock=a.stock AND b.date=? "
-                                      "WHERE a.date=? AND a.amv IS NOT NULL AND b.amv IS NOT NULL", (d0, ds)).fetchall():
-            if s not in want:
-                continue
+        for s, v1, v0 in conn.execute("SELECT a.stock, a.amv, b.amv FROM stock_amv a JOIN stock_amv b ON b.stock=a.stock AND b.date=? WHERE a.date=? AND a.amv IS NOT NULL AND b.amv IS NOT NULL", (d0, ds)).fetchall():
+            if s not in want: continue
             ap = ((v1 / v0 - 1) * 100) if (v0 and v0 > 0) else None
             c1, c0 = (closes.get(s) or {}).get(d1_k), (closes.get(s) or {}).get(d0_k)
             pp = ((c1 / c0 - 1) * 100) if (c0 and c1 and c0 > 0) else None
-            if ap is not None or pp is not None:
-                out[s] = lib.compute_row(ap, pp)
+            if ap is not None or pp is not None: out[s] = lib.compute_row(ap, pp)
     return out
 
 
@@ -196,9 +152,9 @@ def _build_members_full(ctx: Any, code: str, date: Optional[str], period: int, l
         contrib = _store._weight_int(val / total) if (val is not None and total) else None
         b_contrib = _store._weight_int(prev / base_total) if (prev is not None and base_total) else None
         rows.append({
-            "stock_code": stock, "stock_name": names.get(stock) or stock, "amv": val,
-            "amt": _store._amv_int(val), "amt_avg": _store._amv_int(sum(win) / len(win) if win else None),
-            "contrib": contrib, "d_contrib": (contrib - b_contrib) if (contrib is not None and b_contrib is not None) else None,
+            "stock_code": stock, "stock_name": names.get(stock) or stock, "amv": val, "amt": _store._amv_int(val),
+            "amt_avg": _store._amv_int(sum(win) / len(win) if win else None), "contrib": contrib,
+            "d_contrib": (contrib - b_contrib) if (contrib is not None and b_contrib is not None) else None,
             "amv_pct": ap, "real_pct": rp, "diverge": round(ap - rp, 2) if (ap is not None and rp is not None) else None,
             "main_flow": flow.get(stock), "sigs": sig.get("sigs") or [], "sigs_date": sig.get("date"),
         })
@@ -216,8 +172,8 @@ def _build_members_full(ctx: Any, code: str, date: Optional[str], period: int, l
             smap, strail = _stock_score_map(ctx, conn, ds, owner=owner), _sec_rank_trail(ctx, conn, ds, [r["stock_code"] for r in rows], period, owner=owner)
     for row in shown:
         sc, st = smap.get(row["stock_code"]) or {}, strail.get(row["stock_code"]) or {}
-        row.update(st=stk_st.get(row["stock_code"]), bull=bulls.get(row["stock_code"]),
-                   score=sc.get("score"), mkt_rank=sc.get("mkt_rank"), sec_rank=st.get("sec_rank"), trail=st.get("trail") or [], sec_total=len(codes))
+        row.update(st=stk_st.get(row["stock_code"]), bull=bulls.get(row["stock_code"]), score=sc.get("score"),
+                   mkt_rank=sc.get("mkt_rank"), sec_rank=st.get("sec_rank"), trail=st.get("trail") or [], sec_total=len(codes))
     ml_mod = getattr(owner, "_mainline", None)
     sec_ml = ml_mod.enrich_members(ctx, code, shown) if ml_mod is not None else None
     out: Dict[str, Any] = {"code": code, "level": lv, "date": ds, "base_date": base, "period": period,
@@ -276,9 +232,8 @@ def build_members(ctx: Any, code: str, date: Optional[str], limit: int, full: bo
     with _store._db_conn(ctx, _store.AMV_DB, owner=owner) as conn:
         if not (ds := _store._resolve_date(conn, date, owner=owner)):
             raise HTTPException(status_code=404, detail="no data")
-        rows = _store._fetch(conn, "SELECT date, sector_code, stock_code, stock_name, amt, contrib, rank "
-                             "FROM stock_top WHERE sector_code=? AND date=? ORDER BY rank LIMIT ?", (code, ds, limit), owner=owner)
+        rows = _store._fetch(conn, "SELECT date, sector_code, stock_code, stock_name, amt, contrib, rank FROM stock_top WHERE sector_code=? AND date=? ORDER BY rank LIMIT ?",
+                             (code, ds, limit), owner=owner)
     if not rows:
         raise HTTPException(status_code=404, detail=f"no members for {code} at {ds}")
-    return {"code": code, "date": ds, "n": len(rows), "source": "stock_top",
-            "full": False, "note": "stock_top TOP-N 子集；full=1 走全量现算", "rows": rows}
+    return {"code": code, "date": ds, "n": len(rows), "source": "stock_top", "full": False, "note": "stock_top TOP-N 子集；full=1 走全量现算", "rows": rows}

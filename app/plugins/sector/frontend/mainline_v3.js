@@ -1,10 +1,8 @@
 // 板块卡片 · 0AMV 主线雷达 v3 主题赛道视图（零裸色，全部走 themes.css token）
-
 import { el, esc } from './board.js';
 import { getPerfectChartState } from './detail_render.js';
 
 const ML_V3_STYLE_ID = 'sector-mainline-v3-css';
-
 export const ML_V3_CSS = `
 .sector-card .ml-regime.trans,.sector-card .sec-regime-pill.trans,.sector-card .ml-cw-inline.is-warn,.sector-card .ml-lc-pill.lc-benign_pullback,.sector-modal .pc-stamp.is-s,.sector-card .ml-th-pc-chip{background:var(--warn-bg);color:var(--warn-ink,var(--warn));border-color:color-mix(in srgb,var(--warn-solid) 52%,transparent)}
 .sector-card .ml-v3-tag,.sector-card .ml-para-stat,.sector-card .ml-th-pc-chip{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:var(--r-base-pill,999px);font-family:var(--font-ui);font-size:10.5px;white-space:nowrap}
@@ -17,26 +15,20 @@ export const ML_V3_CSS = `
 .sector-card .ml-ech-chip,.sector-card .ml-cw-inline{display:inline-flex;align-items:center;gap:2px;height:16px;padding:0 5px;border-radius:3px;background:var(--card2);border:1px solid var(--line-soft);color:var(--dim);font-family:var(--font-ui);font-size:10px;white-space:nowrap}
 .sector-card .ml-cw-inline{font-family:var(--font-mono)}.sector-card .ml-cw-inline.is-warn{font-weight:600}
 .sector-card .ml-th-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:10px}
-.sector-card .ml-th-card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent-solid);border-radius:var(--r-base-md,12px);padding:11px 13px;display:flex;flex-direction:column;gap:8px;transition:border-color .12s ease,background .12s ease}
+.sector-card .ml-th-card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent-solid);border-radius:var(--r-base-md,12px);padding:11px 13px;display:flex;flex-direction:column;gap:8px;transition:border-color .12s,background .12s}
 .sector-card .ml-th-card:hover{border-color:var(--accent)}
 .sector-card .ml-th-card.lc-main_up{border-left-color:var(--up-solid)}.sector-card .ml-th-card.lc-emerging{border-left-color:var(--accent-solid)}.sector-card .ml-th-card.lc-benign_pullback{border-left-color:var(--warn-solid)}.sector-card .ml-th-card.lc-crowded_warn{border-left-color:var(--warn-solid);border-left-style:dashed}.sector-card .ml-th-card.lc-true_broken{border-left-color:var(--down-solid)}
-.sector-card .ml-th-hd,.sector-card .ml-th-role-row,.sector-card .ml-th-drawer-bar,.sector-card .ml-th-subrow{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.sector-card .ml-th-hd,.sector-card .ml-th-drawer-bar{gap:6px}
+.sector-card .ml-th-hd,.sector-card .ml-th-role-row,.sector-card .ml-th-drawer-bar,.sector-card .ml-th-subrow{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.sector-card .ml-th-hd,.sector-card .ml-th-drawer-bar{gap:6px}
 .sector-card .ml-th-rank{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--card3);color:var(--fg-strong);font-family:var(--font-mono);font-size:11px;font-weight:700;flex:none}
 .sector-card .ml-th-nm{font-family:var(--font-ui);font-size:14px;font-weight:700;color:var(--fg-strong)}
 .sector-card .ml-lc-pill{display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 7px;border-radius:var(--r-base-pill,999px);font-family:var(--font-ui);font-size:10.5px;font-weight:600;border:1px solid transparent;white-space:nowrap}
 .sector-card .ml-lc-pill.lc-main_up{background:var(--up-bg);color:var(--up-ink,var(--up));border-color:color-mix(in srgb,var(--up-solid) 45%,transparent)}
 .sector-card .ml-lc-pill.lc-true_broken{background:var(--down-bg);color:var(--down-ink,var(--down));border-color:color-mix(in srgb,var(--down-solid) 48%,transparent)}
-.sector-card .ml-th-metrics{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-family:var(--font-ui);font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}
-.sector-card .ml-th-metrics b{color:var(--fg)}.sector-card .ml-th-metrics b.up{color:var(--up)}.sector-card .ml-th-metrics b.dn{color:var(--down)}
-.sector-card .ml-th-roles{display:flex;flex-direction:column;gap:5px;padding-top:5px;border-top:1px dashed var(--line-soft)}
-.sector-card .ml-th-role-lbl{font-family:var(--font-ui);font-size:10.5px;color:var(--dim);min-width:58px;white-space:nowrap}
-.sector-card .ml-th-role-lbl.is-micro{color:var(--warn-ink,var(--warn))}
-.sector-card .ml-th-drawer-bar{padding-top:3px}
-.sector-card .ml-th-drawer-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--r-base-pill,999px);border:1px solid var(--line);background:var(--card2);color:var(--dim);font-family:var(--font-ui);font-size:10.5px;cursor:pointer;white-space:nowrap}
-.sector-card .ml-th-drawer-btn:hover{border-color:var(--accent);color:var(--fg)}
-.sector-card .ml-th-drawer{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:8px;background:var(--card2);border:1px dashed var(--line-soft)}
-.sector-card .ml-th-drawer[hidden]{display:none}
+.sector-card .ml-th-metrics{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-family:var(--font-ui);font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}.sector-card .ml-th-metrics b{color:var(--fg)}.sector-card .ml-th-metrics b.up{color:var(--up)}.sector-card .ml-th-metrics b.dn{color:var(--down)}
+.sector-card .ml-th-roles{display:flex;flex-direction:column;gap:5px;padding-top:5px;border-top:1px dashed var(--line-soft)}.sector-card .ml-th-role-lbl{font-family:var(--font-ui);font-size:10.5px;color:var(--dim);min-width:58px;white-space:nowrap}
+.sector-card .ml-th-role-lbl.is-micro{color:var(--warn-ink,var(--warn))}.sector-card .ml-th-drawer-bar{padding-top:3px}
+.sector-card .ml-th-drawer-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--r-base-pill,999px);border:1px solid var(--line);background:var(--card2);color:var(--dim);font-family:var(--font-ui);font-size:10.5px;cursor:pointer;white-space:nowrap}.sector-card .ml-th-drawer-btn:hover{border-color:var(--accent);color:var(--fg)}
+.sector-card .ml-th-drawer{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:8px;background:var(--card2);border:1px dashed var(--line-soft)}.sector-card .ml-th-drawer[hidden]{display:none}
 .sector-card .ml-th-sublbl{font-family:var(--font-ui);font-size:10px;color:var(--dim);min-width:52px;white-space:nowrap}
 .sector-card .ml-th-para-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;border:1px dashed var(--line);background:transparent;color:var(--dim);font-family:var(--font-ui);font-size:10px;opacity:.82;white-space:nowrap}
 .sector-card .ml-bear-empty{padding:20px 16px;border-radius:var(--r-base-md,12px);background:var(--down-bg);border:1px dashed color-mix(in srgb,var(--down-solid) 48%,transparent);color:var(--down-ink,var(--down));font-family:var(--font-ui);font-size:13px;font-weight:600;text-align:center;line-height:1.6}
@@ -44,8 +36,7 @@ export const ML_V3_CSS = `
 .sector-modal .pc-stamp{display:inline-flex;align-items:center;height:15px;padding:0 4px;border-radius:3px;margin-left:3px;font-family:var(--font-ui);font-size:9.5px;line-height:1;font-weight:700;vertical-align:middle;white-space:nowrap;border:1px solid transparent}
 .sector-modal .pc-stamp.is-a{background:transparent;color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent-solid) 52%,transparent);font-weight:600}
 .sector-card .ml-th-pc-chip{padding:0 6px;font-size:10px;font-weight:700;border:1px solid color-mix(in srgb,var(--warn-solid) 55%,transparent)}
-.sector-card .ml-stk-pc{font-size:10px;font-weight:700;margin-left:2px}
-.sector-card .ml-stk-pc.is-s{color:var(--warn-ink,var(--warn))}.sector-card .ml-stk-pc.is-a{color:var(--accent-ink,var(--accent))}
+.sector-card .ml-stk-pc{font-size:10px;font-weight:700;margin-left:2px}.sector-card .ml-stk-pc.is-s{color:var(--warn-ink,var(--warn))}.sector-card .ml-stk-pc.is-a{color:var(--accent-ink,var(--accent))}
 `;
 
 const LC_META = {
@@ -55,9 +46,8 @@ const LC_META = {
 };
 const fmtSigned = (v, unit) => (v == null ? '—' : `${v > 0 ? '+' : ''}${Number(v).toFixed(2)}${unit || ''}`);
 const clsSigned = (v) => (v == null ? '' : (v > 0 ? 'up' : (v < 0 ? 'dn' : '')));
-
 export const v3LifecycleMeta = (stage) => LC_META[String(stage || '').toUpperCase()] || LC_META.MAIN_UP;
-export const isV3Doc = (ml) => !!(ml && ml.available && (ml.version === 'v3' || ml.v3_engine_version || (Array.isArray(ml.macro_themes) && (ml.macro_themes.length > 0 || ml.mkt_state3))));
+export const isV3Doc = (ml) => !!(ml?.available && (ml.version === 'v3' || ml.v3_engine_version || (Array.isArray(ml.macro_themes) && (ml.macro_themes.length > 0 || ml.mkt_state3))));
 
 export function ensureMlV3Css(doc) {
   const d = doc || (typeof document !== 'undefined' ? document : null);
@@ -77,8 +67,7 @@ function matchThemeQuery(th, q) {
 
 function buildStockPill(x, kind, pcBadges) {
   const pctTxt = x.pct != null ? ' ' + fmtSigned(x.pct, '%') : '';
-  const badge = kind === 'micro' ? '<span class="role-badge role-leader role-micro">微</span>'
-    : (kind === 'mid' ? '<span class="role-badge role-core">军</span>' : '<span class="role-badge role-leader">龙</span>');
+  const badge = kind === 'micro' ? '<span class="role-badge role-leader role-micro">微</span>' : (kind === 'mid' ? '<span class="role-badge role-core">军</span>' : '<span class="role-badge role-leader">龙</span>');
   let tip = kind === 'mid'
     ? `容量趋势中军：板块占比 ${x.rel_w_pct != null ? Number(x.rel_w_pct).toFixed(2) + '%' : '—'}${x.bias_ma20 != null ? ` · MA20乖离 ${Number(x.bias_ma20).toFixed(1)}%` : ''}`
     : `${kind === 'micro' ? '小于40亿微盘警示龙（流动性弱、谨慎参与）' : 'U40 主龙'}：15日${x.zt_15d || 0}涨停 / ${x.streak || 0}板`;
@@ -92,22 +81,18 @@ function buildStockPill(x, kind, pcBadges) {
     pcMark = `<span class="ml-stk-pc ${isS ? 'is-s' : 'is-a'}">${isS ? '✦' : '◇'}</span>`;
     tip += ` · 纯量价完美图(${pb[0] || ''} · 匹配度${Number(pb[1]).toFixed(1)}%)`;
   }
-  return el('span', {
-    class: 'ml-stk', 'data-open-kline': x.code6, 'data-open-name': x.name || x.code6, title: tip,
-    html: esc(x.name || x.code6) + (pctTxt ? `<b class="${clsSigned(x.pct)}" style="font-size:10px;font-family:var(--font-mono)">${esc(pctTxt)}</b>` : '') + badge + pcMark,
-  });
+  return el('span', { class: 'ml-stk', 'data-open-kline': x.code6, 'data-open-name': x.name || x.code6, title: tip,
+    html: esc(x.name || x.code6) + (pctTxt ? `<b class="${clsSigned(x.pct)}" style="font-size:10px;font-family:var(--font-mono)">${esc(pctTxt)}</b>` : '') + badge + pcMark });
 }
 
 function buildSubChipRow(label, items, level, c) {
-  if (!items || !items.length) return null;
+  if (!items?.length) return null;
   const row = el('div', { class: 'ml-th-subrow' });
   row.append(el('span', { class: 'ml-th-sublbl' }, label));
   for (const s of items) {
-    const chip = el('button', {
-      type: 'button', class: 'ml-cl-chip', 'data-open-sector': s.code,
+    const chip = el('button', { type: 'button', class: 'ml-cl-chip', 'data-open-sector': s.code,
       title: `${s.grade ? s.grade + '级 · ' : ''}强度 ${s.score != null ? Number(s.score).toFixed(1) : '—'}${s.ex_topK_breadth != null ? ` · 去头广度 ${(Number(s.ex_topK_breadth) * 100).toFixed(0)}%` : ''} · 点击打开板块详情`,
-      onclick: (ev) => { ev.stopPropagation(); c._openDetail(s.code, s.name || s.code, level); },
-    });
+      onclick: (ev) => { ev.stopPropagation(); c._openDetail(s.code, s.name || s.code, level); } });
     chip.append(document.createTextNode((s.name || s.code) + (s.grade ? ' ' + s.grade : '')));
     if (s.pct != null) chip.append(el('b', { class: clsSigned(s.pct) }, fmtSigned(s.pct, '%')));
     row.append(chip);
@@ -116,70 +101,41 @@ function buildSubChipRow(label, items, level, c) {
 }
 
 function buildThemeCard(th, c) {
-  const lc = v3LifecycleMeta(th.lifecycle_stage), pcBadges = (getPerfectChartState() || {}).badges || {};
-  const card = el('div', { class: 'ml-th-card ' + lc.cls, 'data-theme-id': th.theme_id || '' });
-  const hd = el('div', { class: 'ml-th-hd' });
-  hd.append(
-    el('span', { class: 'ml-th-rank' }, String(th.rank || '')),
-    el('span', { class: 'ml-th-nm' }, th.theme_name || th.theme_id || '未命名赛道'),
-    el('span', { class: 'ml-gr' }, (th.theme_grade || 'B') + '级'),
-    el('span', { class: 'ml-lc-pill ' + lc.cls, title: '五段因果生命周期：' + (th.lifecycle_cn || lc.cn) }, th.lifecycle_cn || lc.cn),
-  );
+  const lc = v3LifecycleMeta(th.lifecycle_stage), pcBadges = getPerfectChartState()?.badges || {};
+  const card = el('div', { class: 'ml-th-card ' + lc.cls, 'data-theme-id': th.theme_id || '' }), hd = el('div', { class: 'ml-th-hd' });
+  hd.append(el('span', { class: 'ml-th-rank' }, String(th.rank || '')), el('span', { class: 'ml-th-nm' }, th.theme_name || th.theme_id || '未命名赛道'),
+    el('span', { class: 'ml-gr' }, (th.theme_grade || 'B') + '级'), el('span', { class: 'ml-lc-pill ' + lc.cls, title: '五段因果生命周期：' + (th.lifecycle_cn || lc.cn) }, th.lifecycle_cn || lc.cn));
   if (th.crowd_score != null) {
     const cs = Number(th.crowd_score);
-    hd.append(el('span', {
-      class: 'ml-cw-inline' + (th.crowd_warn ? ' is-warn' : ''),
-      title: th.crowd_warn ? `4因子拥挤灯已亮（拥挤分 ${cs.toFixed(1)}）：高位拥挤切忌追高` : `4因子拥挤分 ${cs.toFixed(1)}（处于健康区间）`,
-    }, (th.crowd_warn ? '拥挤预警 ' : '拥挤 ') + cs.toFixed(0)));
+    hd.append(el('span', { class: 'ml-cw-inline' + (th.crowd_warn ? ' is-warn' : ''), title: th.crowd_warn ? `4因子拥挤灯已亮（拥挤分 ${cs.toFixed(1)}）：高位拥挤切忌追高` : `4因子拥挤分 ${cs.toFixed(1)}（处于健康区间）` }, (th.crowd_warn ? '拥挤预警 ' : '拥挤 ') + cs.toFixed(0)));
   }
-  if (th.echelon_label && th.echelon_label !== '无梯队') {
-    hd.append(el('span', { class: 'ml-ech-chip', title: `梯队健康度 ${th.echelon_health != null ? Number(th.echelon_health).toFixed(1) : '—'}（纯描述参考，不参与排序与评分）` }, th.echelon_label));
-  }
-  const pcSeen = new Set([...(th.u40_leaders || []), ...(th.micro_cap_leaders || []), ...(th.core_mids || [])]
-    .map((x) => (x && x.code6 ? String(x.code6) : '')).filter((c6) => c6 && Array.isArray(pcBadges[c6]) && Number(pcBadges[c6][1]) >= 75));
+  if (th.echelon_label && th.echelon_label !== '无梯队') hd.append(el('span', { class: 'ml-ech-chip', title: `梯队健康度 ${th.echelon_health != null ? Number(th.echelon_health).toFixed(1) : '—'}（纯描述参考，不参与排序与评分）` }, th.echelon_label));
+  const pcSeen = new Set([...(th.u40_leaders || []), ...(th.micro_cap_leaders || []), ...(th.core_mids || [])].map((x) => (x?.code6 ? String(x.code6) : '')).filter((c6) => c6 && Array.isArray(pcBadges[c6]) && Number(pcBadges[c6][1]) >= 75));
   if (pcSeen.size > 0) hd.append(el('span', { class: 'ml-th-pc-chip', title: '该主线龙头/中军中命中纯量价完美图（形态匹配度≥75%）的标的数' }, '✦ 完美图 ' + pcSeen.size));
   const scWrap = el('span', { class: 'ml-sc-wrap', title: '赛道综合强度分' });
   scWrap.append(el('span', { class: 'ml-sc' }, th.theme_score != null ? Number(th.theme_score).toFixed(1) : '—'), el('span', { class: 'ml-sbar', html: `<i style="width:${Math.max(0, Math.min(100, Number(th.theme_score || 0))).toFixed(0)}%"></i>` }));
   hd.append(scWrap);
-
   card.append(hd, el('div', {
     class: 'ml-th-metrics',
     html: (th.theme_pct != null ? `<span>今日均值 <b class="${clsSigned(th.theme_pct)}">${fmtSigned(th.theme_pct, '%')}</b></span>` : '')
       + `<span>去头广度 <b>${th.ex_topK_breadth != null ? (Number(th.ex_topK_breadth) * 100).toFixed(0) + '%' : '—'}</b></span>`
       + `<span>Top3 5日超额 <b class="${clsSigned(th.top3_ex_ret_5d)}">${fmtSigned(th.top3_ex_ret_5d, 'pp')}</b></span><span>关联板块 <b>${th.n_sectors || 0}</b></span>`,
   }));
-
-  const roleDefs = [
-    ['U40 主龙', 'u40', (th.u40_leaders || []).slice(0, 6), '', null],
-    ['<40亿微盘', 'micro', (th.micro_cap_leaders || []).slice(0, 4), ' is-micro', '流通市值小于40亿，仅作情绪观察警示'],
-    ['容量中军', 'mid', (th.core_mids || []).slice(0, 6), '', null],
-  ].filter((d) => d[2].length);
+  const roleDefs = [['U40 主龙', 'u40', (th.u40_leaders || []).slice(0, 6), '', null], ['<40亿微盘', 'micro', (th.micro_cap_leaders || []).slice(0, 4), ' is-micro', '流通市值小于40亿，仅作情绪观察警示'], ['容量中军', 'mid', (th.core_mids || []).slice(0, 6), '', null]].filter((d) => d[2].length);
   if (roleDefs.length) {
     const rolesBox = el('div', { class: 'ml-th-roles' });
-    for (const [lbl, kind, arr, cls, tip] of roleDefs) {
-      const row = el('div', { class: 'ml-th-role-row' });
-      row.append(el('span', { class: 'ml-th-role-lbl' + cls, title: tip }, lbl));
-      arr.forEach((x) => row.append(buildStockPill(x, kind, pcBadges)));
-      rolesBox.append(row);
-    }
+    for (const [lbl, kind, arr, cls, tip] of roleDefs) { const row = el('div', { class: 'ml-th-role-row' }); row.append(el('span', { class: 'ml-th-role-lbl' + cls, title: tip }, lbl)); arr.forEach((x) => row.append(buildStockPill(x, kind, pcBadges))); rolesBox.append(row); }
     card.append(rolesBox);
   }
-
   const l2s = th.l2_sectors || [], l3s = th.l3_sectors || [], cons = th.core_concepts || [], paras = th.folded_parasite_concepts || [];
   if (l2s.length || l3s.length || cons.length || paras.length) {
     const summary = `行业与细分概念 (L2 ${l2s.length} · L3 ${l3s.length} · 概念 ${cons.length})${paras.length ? ` · 已折 ${paras.length} 寄生` : ''}`;
     const drawer = el('div', { class: 'ml-th-drawer', hidden: true });
     [['L2 行业', l2s, 'L2'], ['L3 行业', l3s, 'L3'], ['核心概念', cons, 'CONCEPT']].forEach(([lbl, arr, lv]) => { const r = buildSubChipRow(lbl, arr, lv, c); if (r) drawer.append(r); });
-    if (paras.length) {
-      const pRow = el('div', { class: 'ml-th-subrow' });
-      pRow.append(el('span', { class: 'ml-th-sublbl', title: '被 Track 1 反寄生/归因竞争折叠的衍生蹭热度概念' }, '已折寄生'));
-      paras.forEach((nm) => pRow.append(el('span', { class: 'ml-th-para-chip' }, nm)));
-      drawer.append(pRow);
-    }
+    if (paras.length) { const pRow = el('div', { class: 'ml-th-subrow' }); pRow.append(el('span', { class: 'ml-th-sublbl', title: '被 Track 1 反寄生/归因竞争折叠的衍生蹭热度概念' }, '已折寄生')); paras.forEach((nm) => pRow.append(el('span', { class: 'ml-th-para-chip' }, nm))); drawer.append(pRow); }
     const bar = el('div', { class: 'ml-th-drawer-bar' });
     const btn = el('button', { type: 'button', class: 'ml-th-drawer-btn', 'data-theme-drawer-toggle': '1', onclick: (ev) => { ev.stopPropagation(); drawer.hidden = !drawer.hidden; btn.textContent = summary + (drawer.hidden ? ' ▾' : ' ▴'); } }, summary + ' ▾');
-    bar.append(btn);
-    card.append(bar, drawer);
+    bar.append(btn); card.append(bar, drawer);
   }
   return card;
 }
@@ -188,15 +144,10 @@ export function renderMacroThemesSection(ml, c, q) {
   const raw = Array.isArray(ml.macro_themes) ? ml.macro_themes : [];
   if (!raw.length && !q) {
     const isBear = ml.mkt_state3 === '空' || ml.amv_regime?.state === '空';
-    return el('div', {
-      class: 'ml-bear-empty',
-      html: esc(isBear ? '空头防御日 · 零合格主线赛道（v3 自动空仓收口，严控回撤）' : '今日暂无满足门槛的主线赛道')
-        + `<small>${esc(isBear ? '可切换上方「活跃板块」或「精准避坑C」查看全市场明细' : '可切换上方「活跃板块」查看全市场 L2/L3 与概念明细')}</small>`,
-    });
+    return el('div', { class: 'ml-bear-empty', html: esc(isBear ? '空头防御日 · 零合格主线赛道（v3 自动空仓收口，严控回撤）' : '今日暂无满足门槛的主线赛道') + `<small>${esc(isBear ? '可切换上方「活跃板块」或「精准避坑C」查看全市场明细' : '可切换上方「活跃板块」查看全市场 L2/L3 与概念明细')}</small>` });
   }
   const filtered = raw.filter((th) => matchThemeQuery(th, q));
   if (!filtered.length) return el('div', { class: 'rb-empty' }, `未找到匹配「${q}」的主线赛道或核心个股`);
-  const grid = el('div', { class: 'ml-th-grid' });
-  filtered.forEach((th) => grid.append(buildThemeCard(th, c)));
+  const grid = el('div', { class: 'ml-th-grid' }); filtered.forEach((th) => grid.append(buildThemeCard(th, c)));
   return grid;
 }

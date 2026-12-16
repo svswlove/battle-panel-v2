@@ -1,4 +1,5 @@
 /** intraday 卡 · 指数同屏对比（分时网格）样式；零裸色值，全部 .it-card 作用域。 */
+import { injectCss } from './css.js';
 
 const CSS = `
 .it-card .ig-host { margin-top:4px; }
@@ -16,9 +17,7 @@ const CSS = `
 .it-card .ig-grid[data-cols="1"] { grid-template-columns:minmax(0,1fr); }
 .it-card .ig-grid[data-cols="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(4,minmax(0,1fr)); }
-@media (max-width:760px) {
-  .it-card .ig-grid[data-cols="3"], .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
-}
+@media (max-width:760px) { .it-card .ig-grid[data-cols="3"], .it-card .ig-grid[data-cols="4"] { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .it-card .ig-cell { background:var(--card); border:var(--border-w) var(--border-style) var(--border-color); border-radius:var(--radius-md); padding:8px 10px 4px; min-width:0; box-shadow:var(--shadow-card),var(--card-hairline); transition:border-color 160ms ease, box-shadow 160ms ease; }
 .it-card .ig-cell:hover { border-color:color-mix(in srgb,var(--accent) 44%,var(--line)); }
 .it-card .ig-cell.ig-on { border-color:color-mix(in srgb,var(--accent) 52%,var(--line)); }
@@ -68,11 +67,4 @@ const CSS = `
 `;
 
 export const INDEXGRID_CSS = CSS;
-
-export function injectIndexGridCss(doc) {
-  const ID = 'intraday-indexgrid-css';
-  const d = doc || (typeof document !== 'undefined' ? document : null);
-  if (!d || d.getElementById(ID)) return;
-  const s = d.createElement('style');
-  s.id = ID; s.textContent = CSS; d.head.appendChild(s);
-}
+export const injectIndexGridCss = (doc) => injectCss('intraday-indexgrid-css', CSS, doc);

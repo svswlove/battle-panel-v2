@@ -5,16 +5,11 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.core.contract import PluginContext
-from app.plugins.feed_qmt import amv_live as _amv
-from app.plugins.feed_qmt import quote_feed as _qf
-
+from app.plugins.feed_qmt import amv_live as _amv, quote_feed as _qf
 
 def register(ctx: PluginContext) -> APIRouter:
-    """绑定运行上下文并向核心注册 feed / amv_live 钩子；返回空 APIRouter。"""
     _qf.set_context(ctx)
     _amv.set_context(ctx)
-    ctx.register_hook("feed.provider", _qf.get_feed)
-    ctx.register_hook("feed.start", _qf.start_feed)
-    ctx.register_hook("feed.stop", _qf.stop_feed)
-    ctx.register_hook("amv_live.provider", _amv.get_amv_live_provider)
+    for k, fn in (("feed.provider", _qf.get_feed), ("feed.start", _qf.start_feed), ("feed.stop", _qf.stop_feed), ("amv_live.provider", _amv.get_amv_live_provider)):
+        ctx.register_hook(k, fn)
     return APIRouter()

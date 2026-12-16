@@ -1,546 +1,154 @@
-/* ============================================================
-   report-builder v2 — 版面纸感 · 数据日报（Paper Broadsheet）
-   ------------------------------------------------------------
-   视觉语言（三件套，别混搭）：
-     1) 纸：暖白纸面 + 墨黑细线 + 双线分隔（报纸版面）
-     2) 数：等宽数字 + 朱红/墨绿涨跌幅芯片（交易台数据感）
-     3) 节：〇~七 八节分「重/轻」两级节奏（实心/空心序号 + 双线/单线）
-   硬约束：离线零依赖（无 CDN / 无外链字体 / 无 JS），中文字体走系统栈。
-   ============================================================ */
-
+/* report-builder v2 — 版面纸感 · 数据日报（Paper Broadsheet，离线零依赖） */
 :root{
-  /* —— 纸与墨 —— */
-  --desk:      #E8E5DF;   /* 桌面底（纸外） */
-  --paper:     #FAF8F4;   /* 纸面 */
-  --paper-2:   #FFFFFF;   /* 卡片/重节底 */
-  --paper-3:   #F6F4F0;   /* 浅底块 */
-  --ink:       #14181D;   /* 主墨（报头/表头/标题） */
-  --ink-2:     #39414A;   /* 正文 */
-  --ink-3:     #6E767F;   /* 次要信息 */
-  --ink-4:     #A29E96;   /* 辅助/标点 */
-  --rule:      #E3DED5;   /* 细线 */
-  --rule-2:    #C9C2B6;   /* 中线 */
-
-  /* —— 语义色（只给数据用，别拿去做装饰） —— */
-  --up:        #C0392B;   /* 涨（A股红涨） */
-  --down:      #1E7A52;   /* 跌（A股绿跌） */
-  --gold:      #8A6A00;   /* 金（高亮/中档） */
-  --blue:      #1B3A5C;   /* 墨蓝（结构/口径） */
-  --accent:    #B3322A;   /* 朱红（品牌/警示） */
-  --up-bg:     #FBEFEC;
-  --down-bg:   #EAF4EF;
-
-  /* —— 节色调默认（.tone-* 覆盖；h3 标记 / ol 序号 / 节注记 都吃这个变量） —— */
-  --tone:      #6E767F;
-
-  /* —— 字体：系统栈，Windows 无空心方块 —— */
-  --font: "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
-  --mono: "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
-
-  /* ============================================================
-     宽度体系 v2.3（2026-09-16）：纸面流式，栏宽以「字」为尺，不写死 px
-     ------------------------------------------------------------
-     旧版 .sheet{max-width:940px} 在宽屏上把两侧灰底留白推到 51%(1080P)/63%(2K)。
-     现改为三层相对宽度：
-       --gutter  纸外灰底留白（vw）  → 屏越宽纸越宽，占比恒定
-       --pad-x   纸内页边距（clamp） → 跟随视口，但留最小/最大手感边界
-       --read    正文行长上限（em）  → em = 汉字字宽，65em ≈ 65 字/行，随字号自适应；
-                 只约束「读的文字」，表格/图表/报头通栏不受限（数据件越宽越好读）
-       --chart-min 图表可读下限（em）→ v2.4 图表改「无 viewBox 流式」后不再需要容器上限；
-                   52em(≈780px) 是**下限**：窄于此赛道名会被挤爆，改由容器内部横滚兜底
-                   （旧版是整图等比缩小 → 390px 屏上字号只剩 4px，等于没有）
-     ============================================================ */
-  --gutter:  4vw;                     /* 两侧各 4vw（灰底） */
-  --pad-x:   clamp(20px, 2.6vw, 64px);  /* 纸内页边距 */
-  /* 46em ≈ 46 汉字/行。实测（混合中英数，15px）：改造前 870px 栏 = 64~79 字/行；
-     46em(690px) 收敛到 51~63 字/行，落在主人给的 65 字上限内；无保护时宽屏会到 100+ */
-  --read:    46em;
-  --chart-min: 52em;
+  --desk:#E8E5DF; --paper:#FAF8F4; --paper-2:#FFFFFF; --paper-3:#F6F4F0;
+  --ink:#14181D; --ink-2:#39414A; --ink-3:#6E767F; --ink-4:#A29E96;
+  --rule:#E3DED5; --rule-2:#C9C2B6;
+  --up:#C0392B; --down:#1E7A52; --gold:#8A6A00; --blue:#1B3A5C; --accent:#B3322A;
+  --up-bg:#FBEFEC; --down-bg:#EAF4EF; --tone:#6E767F;
+  --font:"Microsoft YaHei","微软雅黑","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+  --mono:"Cascadia Mono",Consolas,"Liberation Mono",Menlo,monospace;
+  --gutter:4vw; --pad-x:clamp(20px,2.6vw,64px); --read:46em; --chart-min:52em;
 }
-
 *{ margin:0; padding:0; box-sizing:border-box; }
-
 html{ -webkit-text-size-adjust:100%; }
+body{ font-family:var(--font); font-size:15px; line-height:1.78; color:var(--ink-2); background:var(--desk); padding:26px var(--gutter) 56px; -webkit-font-smoothing:antialiased; counter-reset:fig; }
 
-body{
-  font-family: var(--font);
-  font-size: 15px;
-  line-height: 1.78;
-  color: var(--ink-2);
-  background: var(--desk);
-  padding: 26px var(--gutter) 56px;   /* v2.3：灰底留白随视口，不再是固定 16px + 940px 纸面 */
-  -webkit-font-smoothing: antialiased;
-  counter-reset: fig;
-}
+/* 纸面、报头与速览带 */
+.sheet{ width:100%; margin:0 auto; background:var(--paper); border:1px solid var(--rule-2); box-shadow:0 1px 2px rgba(20,24,29,.05), 0 8px 26px rgba(20,24,29,.07); }
+.mh-band{ background:var(--ink); color:#F2EFE9; padding:22px var(--pad-x) 20px; }
+.mh-band:last-child{ padding-bottom:22px; }
+.mh-bar{ display:flex; align-items:baseline; justify-content:space-between; gap:16px; flex-wrap:wrap; padding-bottom:12px; border-bottom:1px solid rgba(242,239,233,.22); }
+.mh-brand{ font-size:13px; font-weight:700; letter-spacing:.34em; color:#F2EFE9; }
+.mh-brand i{ font-style:normal; font-weight:400; font-size:10.5px; letter-spacing:.22em; color:rgba(242,239,233,.55); margin-left:8px; }
+.mh-date{ font-family:var(--mono); font-size:12.5px; letter-spacing:.08em; color:rgba(242,239,233,.8); font-variant-numeric:tabular-nums; }
+.mh-title{ margin:14px 0 0; font-size:27px; line-height:1.35; font-weight:700; letter-spacing:.01em; color:#FFFFFF; }
+.mh-title i{ font-style:normal; color:#E0715F; margin:0 .3em; font-weight:700; }
+.mh-foot{ margin-top:12px; font-size:12px; color:rgba(242,239,233,.62); letter-spacing:.04em; }
+.masthead.mh-simple .mh-title{ font-size:24px; }
+.brief{ display:grid; grid-template-columns:200px 1fr; gap:0 26px; padding:18px var(--pad-x) 20px; background:var(--paper-3); border-bottom:3px double var(--rule-2); }
+.brief.is-solo{ grid-template-columns:1fr; }
+.temp{ align-self:start; padding:12px 14px 11px; background:var(--paper); border:1px solid var(--rule-2); border-left:3px solid var(--tone-c, #2C6E8F); }
+.temp-val{ font-family:var(--mono); font-size:34px; line-height:1; font-weight:700; color:var(--tone-c, #2C6E8F); font-variant-numeric:tabular-nums; letter-spacing:-.02em; }
+.temp-val i{ font-style:normal; font-size:15px; margin-left:2px; }
+.temp-lab{ margin-top:4px; font-size:13px; font-weight:700; color:var(--ink); letter-spacing:.06em; }
+.temp-meta{ margin-top:3px; font-size:11.5px; line-height:1.5; color:var(--ink-3); font-family:var(--mono); word-break:break-all; }
+.temp[data-band="cold"]{ --tone-c:#2C6E8F; }
+.temp[data-band="cool"]{ --tone-c:#3F7A7A; }
+.temp[data-band="mid"]{ --tone-c:#6E767F; }
+.temp[data-band="warm"]{ --tone-c:#B07A1E; }
+.temp[data-band="hot"]{ --tone-c:#B3322A; }
+.bi{ display:grid; grid-template-columns:62px 1fr; gap:10px; padding:7px 0; border-top:1px dotted var(--rule-2); }
+.bi:first-child{ border-top:none; padding-top:0; }
+.bi dt{ font-size:11.5px; font-weight:700; letter-spacing:.12em; color:var(--ink); padding-top:2px; }
+.bi dd{ font-size:12.5px; line-height:1.62; color:var(--ink-2); }
+.bi dd strong, strong, .quote strong, .takeaway strong, .highlight strong{ color:var(--ink); }
+.doc{ padding:4px var(--pad-x) 8px; }
+.doc p, .doc li, .doc dd, blockquote, .quote, .takeaway, .alert, .keycard, .warning, .highlight, .bi dd{ max-width:var(--read); }
+.sec{ padding:24px 0 8px; border-top:1px solid var(--rule); }
+.sec:first-of-type, .sec.sec--major:first-of-type{ border-top:none; }
+.sec.sec--major{ background:var(--paper-2); border-top:3px double var(--rule-2); margin:0 -22px; padding:26px 22px 12px; box-shadow:0 0 0 1px var(--rule); }
+.sec-h{ display:flex; align-items:flex-start; gap:12px; margin:0 0 14px; flex-wrap:wrap; }
+.s-num{ flex:none; width:34px; height:34px; display:flex; align-items:center; justify-content:center; font-size:17px; font-weight:700; line-height:1; color:var(--tone); border:1px solid var(--rule-2); background:var(--paper); }
+.sec--major .s-num{ background:var(--ink); color:#fff; border-color:var(--ink); font-size:18px; width:38px; height:38px; box-shadow:inset 0 -4px 0 var(--tone); }
+.s-t{ font-size:19px; font-weight:700; color:var(--ink); letter-spacing:.06em; line-height:1.3; padding-top:3px; }
+.sec--major .s-t{ font-size:20px; }
+.s-note{ font-size:11.5px; line-height:1.5; color:var(--tone); border:1px solid var(--rule-2); border-left:3px solid var(--tone); padding:2px 7px; margin-top:8px; background:var(--paper); max-width:330px; }
+.s-rule{ flex:1; min-width:24px; height:0; margin-top:18px; border-top:1px dotted var(--rule-2); }
+.sec--major .s-rule{ margin-top:20px; border-top:1px solid var(--rule-2); }
+.sec--major{ --mk-fill:var(--tone); --mk-ring:none; }
+.sec--minor{ --mk-fill:transparent; --mk-ring:inset 0 0 0 2px var(--tone); }
+.tone-temp    { --tone:#1F6F8B; --mk-wb:4px;  --mk-hb:16px; --mk-r:1px; }
+.tone-news    { --tone:#3A4C99; --mk-wb:4px;  --mk-hb:16px; --mk-r:1px; }
+.tone-sector  { --tone:#B3322A; --mk-wb:9px;  --mk-hb:9px;  --mk-r:1px; }
+.tone-pick    { --tone:#0E7A4E; --mk-wb:9px;  --mk-hb:9px;  --mk-r:1px; }
+.tone-mood    { --tone:#7C3D9B; --mk-wb:8px;  --mk-hb:8px;  --mk-r:1px; --mk-rot:rotate(45deg); }
+.tone-pool    { --tone:#99690F; --mk-wb:8px;  --mk-hb:8px;  --mk-r:1px; --mk-rot:rotate(45deg); }
+.tone-hold    { --tone:#0F7979; --mk-wb:9px;  --mk-hb:9px;  --mk-r:50%; }
+.tone-signal  { --tone:#A03268; --mk-wb:9px;  --mk-hb:9px;  --mk-r:50%; }
+.tone-scenario{ --tone:#C25E0F; --mk-wb:5px;  --mk-hb:14px; --mk-r:3px; }
+.tone-watch   { --tone:#6B7A29; --mk-wb:5px;  --mk-hb:14px; --mk-r:3px; }
+.tone-check   { --tone:#5A6470; --mk-wb:15px; --mk-hb:3px;  --mk-r:1px; --mk-fill:var(--tone); --mk-ring:none; }
+.tone-note    { --tone:#7A6E5A; --mk-wb:15px; --mk-hb:3px;  --mk-r:1px; --mk-fill:var(--tone); --mk-ring:none; }
+h3{ display:flex; align-items:center; gap:9px; font-size:15.5px; font-weight:700; color:var(--ink); margin:24px 0 9px; letter-spacing:.03em; }
+h3::before{ content:""; flex:none; width:var(--mk-wb,8px); height:var(--mk-hb,8px); border-radius:var(--mk-r,1px); background:var(--mk-fill,var(--tone)); box-shadow:var(--mk-ring,none); transform:var(--mk-rot,none); }
+.sec--major h3{ padding-bottom:5px; border-bottom:1px solid var(--rule); }
+h4{ font-size:14px; font-weight:700; color:var(--ink-2); margin:16px 0 6px; letter-spacing:.03em; }
+h4::before{ content:""; display:inline-block; width:5px; height:5px; border:1px solid var(--ink-4); margin-right:7px; vertical-align:2px; }
+p{ margin:9px 0; }
+strong, .sw{ font-weight:700; }
+em{ color:var(--ink-3); }
+a, .keycard strong, .warning strong{ color:var(--blue); }
+.table-wrapper, .tbl{ margin:14px 0 20px; border:1px solid var(--rule-2); background:var(--paper-2); overflow-x:auto; -webkit-overflow-scrolling:touch; }
+table{ width:100%; border-collapse:collapse; font-size:13.5px; min-width:480px; }
+thead th{ background:var(--ink); color:#F2EFE9; font-size:12.5px; font-weight:600; letter-spacing:.08em; padding:9px 11px; text-align:left; white-space:nowrap; }
+tbody td{ padding:8px 11px; border-bottom:1px solid var(--rule); vertical-align:top; line-height:1.62; }
+tbody tr:last-child td{ border-bottom:none; }
+tbody tr:nth-child(even){ background:#FBF9F5; }
+tbody tr:hover{ background:#F4EFE4; }
+td.lbl{ color:var(--ink); font-weight:600; }
+td.num, th.num, thead th.num{ text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.pct{ font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:.01em; }
+.pct--up{ color:var(--up); }
+.pct--down{ color:var(--down); }
+.pct.chip{ display:inline-block; min-width:68px; text-align:right; padding:0 6px; border-radius:2px; font-size:13px; line-height:1.65; }
+.pct.chip.pct--up{ background:var(--up-bg); }
+.pct.chip.pct--down{ background:var(--down-bg); }
+blockquote{ background:var(--paper-3); border-left:3px solid var(--ink-4); padding:11px 16px; margin:14px 0; font-size:13.5px; line-height:1.7; color:var(--ink-2); }
+.quote{ background:var(--paper-3); border:1px solid var(--rule); border-left:3px double var(--rule-2); padding:10px 15px; margin:13px 0; font-size:12.8px; line-height:1.7; color:var(--ink-2); }
+.quote p + p{ margin-top:6px; }
+.takeaway{ background:#FDF6F4; border:1px solid #EBD3CD; border-left:3px solid var(--accent); padding:13px 18px; margin:16px 0 18px; font-size:15px; line-height:1.8; color:var(--ink); }
+.alert{ background:#FDF1EE; border:1px solid #E8C6BF; border-left:3px solid var(--accent); padding:12px 16px; margin:14px 0; font-size:14.5px; line-height:1.72; color:#7E2119; }
+.keycard{ background:#F6F9FC; border:1px solid #D3DDE6; border-left:3px solid var(--blue); padding:12px 16px; margin:14px 0; font-size:14px; line-height:1.75; }
+.warning{ background:var(--paper-3); border-left:3px dashed var(--ink-4); padding:10px 15px; margin:13px 0; font-size:12.8px; line-height:1.68; color:var(--ink-2); }
+.highlight{ background:#FBF5E6; border-left:3px solid var(--gold); padding:12px 16px; margin:14px 0; font-size:14px; line-height:1.75; }
+blockquote p, .quote p, .takeaway p, .alert p, .keycard p, .warning p, .highlight p{ margin:0; }
+.alert strong{ color:var(--accent); }
+ul, ol{ margin:9px 0 9px 2px; list-style:none; }
+ul > li{ position:relative; padding-left:17px; margin:5px 0; }
+ul > li::before{ content:""; position:absolute; left:2px; top:.72em; width:5px; height:5px; background:var(--ink-4); }
+ul ul{ margin:4px 0 4px 8px; }
+ol{ counter-reset:item; }
+ol > li{ position:relative; padding-left:32px; margin:7px 0; counter-increment:item; }
+ol > li::before{ content:counter(item, decimal-leading-zero); position:absolute; left:0; top:0; font-family:var(--mono); font-size:12px; font-weight:700; line-height:2.3; color:var(--tone, var(--accent)); letter-spacing:.04em; }
+li > ul, li > ol{ margin-left:0; }
 
-/* ============ 纸面 ============ */
-.sheet{
-  width: 100%;          /* v2.3：去掉 max-width:940px —— 纸面随视口展开（屏越宽纸越宽） */
-  margin: 0 auto;
-  background: var(--paper);
-  border: 1px solid var(--rule-2);
-  box-shadow: 0 1px 2px rgba(20,24,29,.05), 0 8px 26px rgba(20,24,29,.07);
+/* 图表、分隔线与报尾 */
+figure.chart{ margin:18px 0 20px; padding:14px 14px 10px; background:var(--paper-2); border:1px solid var(--rule-2); text-align:center; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+figure.chart img{ display:block; width:100%; min-width:var(--chart-min); max-width:100%; height:auto; margin:0 auto; }
+figure.chart figcaption{ counter-increment:fig; margin-top:9px; font-size:12px; color:var(--ink-3); letter-spacing:.06em; }
+figure.chart figcaption::before{ content:"图 " counter(fig) " · "; color:var(--accent); font-weight:700; font-family:var(--mono); }
+img{ max-width:100%; height:auto; }
+hr{ border:none; height:1px; margin:30px 0; background:linear-gradient(90deg, transparent, var(--rule-2) 18%, var(--rule-2) 82%, transparent); }
+footer.colophon{ margin:34px var(--pad-x) 0; padding:14px 0 26px; border-top:3px double var(--rule-2); display:flex; align-items:flex-start; justify-content:space-between; gap:18px; flex-wrap:wrap; font-size:11.5px; line-height:1.72; color:var(--ink-3); }
+footer.colophon .disc{ max-width:660px; }
+footer.colophon .mark{ font-family:var(--mono); font-size:10.5px; letter-spacing:.16em; color:var(--ink-4); white-space:nowrap; padding-top:2px; }
+@media (max-width:760px){ .brief{ grid-template-columns:1fr; gap:16px; } .temp{ max-width:280px; } }
+@media (max-width:600px){
+  body{ padding:10px 8px 30px; font-size:14px; }
+  .doc{ padding:4px 16px 8px; }
+  .mh-band{ padding:16px 16px 14px; }
+  .mh-brand{ font-size:11px; letter-spacing:.22em; }
+  .mh-title{ font-size:19px; }
+  .brief{ padding:14px 16px 16px; }
+  .bi{ grid-template-columns:54px 1fr; }
+  .temp-val{ font-size:28px; }
+  .sec.sec--major{ margin:0 -10px; padding:20px 10px 10px; }
+  .s-num{ width:28px; height:28px; font-size:14px; }
+  .sec--major .s-num{ width:30px; height:30px; font-size:15px; }
+  .s-t{ font-size:16.5px; }
+  .s-note{ display:none; }
+  h3{ font-size:14.5px; }
+  table{ font-size:12.5px; min-width:430px; }
+  thead th, tbody td{ padding:7px 8px; }
+  .pct.chip{ min-width:58px; font-size:12px; }
+  footer.colophon{ margin:26px 16px 0; }
 }
-
-/* ============ 报头（墨底通栏 + 速览带，整体包在 <header> 内） ============ */
-.masthead{ /* 仅作容器，不设底色/内边距 */ }
-.mh-band{
-  background: var(--ink);
-  color: #F2EFE9;
-  padding: 22px var(--pad-x) 20px;
-}
-.mh-bar{
-  display: flex; align-items: baseline; justify-content: space-between;
-  gap: 16px; flex-wrap: wrap;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(242,239,233,.22);
-}
-.mh-brand{
-  font-size: 13px; font-weight: 700; letter-spacing: .34em;
-  color: #F2EFE9;
-}
-.mh-brand i{
-  font-style: normal; font-weight: 400; font-size: 10.5px;
-  letter-spacing: .22em; color: rgba(242,239,233,.55); margin-left: 8px;
-}
-.mh-date{
-  font-family: var(--mono); font-size: 12.5px; letter-spacing: .08em;
-  color: rgba(242,239,233,.8);
-  font-variant-numeric: tabular-nums;
-}
-.mh-title{
-  margin: 14px 0 0;
-  font-size: 27px; line-height: 1.35; font-weight: 700;
-  letter-spacing: .01em; color: #FFFFFF;
-}
-.mh-title i{
-  font-style: normal; color: #E0715F;
-  margin: 0 .3em; font-weight: 700;
-}
-.mh-foot{
-  margin-top: 12px;
-  font-size: 12px; color: rgba(242,239,233,.62);
-  letter-spacing: .04em;
-}
-.masthead.mh-simple .mh-title{ font-size: 24px; }
-/* 无速览带时（旧 MD / 非日复盘）墨底通栏底部收口 */
-.mh-band:last-child{ padding-bottom: 22px; }
-
-/* ============ 速览带（数据时点 / 口径 / 备注 + 温度表盘） ============ */
-.brief{
-  display: grid;
-  grid-template-columns: 200px 1fr;
-  gap: 0 26px;
-  padding: 18px var(--pad-x) 20px;
-  background: var(--paper-3);
-  border-bottom: 3px double var(--rule-2);
-}
-.brief.is-solo{ grid-template-columns: 1fr; }
-
-.temp{
-  align-self: start;
-  padding: 12px 14px 11px;
-  background: var(--paper);
-  border: 1px solid var(--rule-2);
-  border-left: 3px solid var(--tone-c, #2C6E8F);
-}
-.temp-val{
-  font-family: var(--mono);
-  font-size: 34px; line-height: 1; font-weight: 700;
-  color: var(--tone-c, #2C6E8F);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -.02em;
-}
-.temp-val i{ font-style: normal; font-size: 15px; margin-left: 2px; }
-.temp-lab{
-  margin-top: 4px; font-size: 13px; font-weight: 700; color: var(--ink);
-  letter-spacing: .06em;
-}
-.temp-meta{
-  margin-top: 3px; font-size: 11.5px; line-height: 1.5;
-  color: var(--ink-3); font-family: var(--mono);
-  word-break: break-all;
-}
-/* 温度分档色（越热越红，越冷越蓝） */
-.temp[data-band="cold"]  { --tone-c:#2C6E8F; }
-.temp[data-band="cool"]  { --tone-c:#3F7A7A; }
-.temp[data-band="mid"]   { --tone-c:#6E767F; }
-.temp[data-band="warm"]  { --tone-c:#B07A1E; }
-.temp[data-band="hot"]   { --tone-c:#B3322A; }
-
-.bi{
-  display: grid; grid-template-columns: 62px 1fr; gap: 10px;
-  padding: 7px 0;
-  border-top: 1px dotted var(--rule-2);
-}
-.bi:first-child{ border-top: none; padding-top: 0; }
-.bi dt{
-  font-size: 11.5px; font-weight: 700; letter-spacing: .12em;
-  color: var(--ink); padding-top: 2px;
-}
-.bi dd{
-  font-size: 12.5px; line-height: 1.62; color: var(--ink-2);
-}
-.bi dd strong{ color: var(--ink); }
-
-/* ============ 正文容器 ============ */
-.doc{ padding: 4px var(--pad-x) 8px; }
-
-/* ============ 行长保护（v2.3）============
-   纸面变宽后，只有「读的文字」需要收敛行长；表格/图表通栏不受限。
-   用 em 而非 px：CJK 字宽 ≈ 1em，65em ≈ 65 字/行，改字号也保持同样行长。 */
-.doc p, .doc li, .doc dd,
-blockquote, .quote, .takeaway, .alert, .keycard, .warning, .highlight,
-.bi dd{
-  max-width: var(--read);
-}
-
-/* ============ 八节节奏 ============ */
-.sec{
-  padding: 24px 0 8px;
-  border-top: 1px solid var(--rule);
-}
-.sec:first-of-type{ border-top: none; }
-
-.sec.sec--major{
-  background: var(--paper-2);
-  border-top: 3px double var(--rule-2);
-  margin: 0 -22px;
-  padding: 26px 22px 12px;
-  box-shadow: 0 0 0 1px var(--rule);
-}
-.sec.sec--major:first-of-type{ border-top: none; }
-
-.sec-h{
-  display: flex; align-items: flex-start; gap: 12px;
-  margin: 0 0 14px; flex-wrap: wrap;
-}
-.s-num{
-  flex: none;
-  width: 34px; height: 34px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 17px; font-weight: 700; line-height: 1;
-  color: var(--tone);
-  border: 1px solid var(--rule-2);
-  background: var(--paper);
-}
-/* 重节：墨底实心 + 底部 3px tone 色条（tone 在节头就能看到） */
-.sec--major .s-num{
-  background: var(--ink); color: #fff; border-color: var(--ink);
-  font-size: 18px; width: 38px; height: 38px;
-  box-shadow: inset 0 -4px 0 var(--tone);
-}
-.s-t{
-  font-size: 19px; font-weight: 700; color: var(--ink);
-  letter-spacing: .06em; line-height: 1.3; padding-top: 3px;
-}
-.sec--major .s-t{ font-size: 20px; }
-.s-note{
-  font-size: 11.5px; line-height: 1.5; color: var(--tone);
-  border: 1px solid var(--rule-2);
-  border-left: 3px solid var(--tone);   /* 节注记也吃 --tone，改色别破坏这条联动 */
-  padding: 2px 7px; margin-top: 8px;
-  background: var(--paper);
-  max-width: 330px;
-}
-.s-rule{
-  flex: 1; min-width: 24px; height: 0;
-  margin-top: 18px;
-  border-top: 1px dotted var(--rule-2);
-}
-.sec--major .s-rule{
-  margin-top: 20px;
-  border-top: 1px solid var(--rule-2);
-}
-
-/* 形态开关：重节实心 / 轻节空心描边。
-   必须写在 .tone-* 表之前 —— .tone-check/.tone-note 要能覆盖它（同特异性，后者胜）。 */
-.sec--major{ --mk-fill: var(--tone); --mk-ring: none; }
-.sec--minor{ --mk-fill: transparent; --mk-ring: inset 0 0 0 2px var(--tone); }
-
-/* ============================================================
-   节色调 v2.1：颜色 + 形态 双维度区分（11 节互不相同）
-   ------------------------------------------------------------
-   维度一 颜色：11 个 tone 色值两两不同（旧版 6 色且撞车，等于没区分）
-   维度二 形态：h3 标记的形状由 tone 决定（竖条/方块/菱形/圆点/胶囊/短横线），
-                填充方式由 重节/轻节 决定（重节实心，轻节空心描边）
-   → 同一个形状只会在「一重一轻」两节出现，颜色又不同，八节绝不会撞脸。
-   变量：--mk-wb/--mk-hb 尺寸 · --mk-r 圆角 · --mk-rot 旋转 · --mk-fill 填充 · --mk-ring 描边
-   ============================================================ */
-.tone-temp     { --tone:#1F6F8B; --mk-wb:4px;  --mk-hb:16px; --mk-r:1px; }                                  /* 竖条 · 重 */
-.tone-news     { --tone:#3A4C99; --mk-wb:4px;  --mk-hb:16px; --mk-r:1px; }                                  /* 竖条 · 轻 */
-.tone-sector   { --tone:#B3322A; --mk-wb:9px;  --mk-hb:9px;  --mk-r:1px; }                                  /* 方块 · 重 */
-.tone-pick     { --tone:#0E7A4E; --mk-wb:9px;  --mk-hb:9px;  --mk-r:1px; }                                  /* 方块 · 轻 */
-.tone-mood     { --tone:#7C3D9B; --mk-wb:8px;  --mk-hb:8px;  --mk-r:1px; --mk-rot:rotate(45deg); }          /* 菱形 · 重 */
-.tone-pool     { --tone:#99690F; --mk-wb:8px;  --mk-hb:8px;  --mk-r:1px; --mk-rot:rotate(45deg); }          /* 菱形 · 轻 */
-.tone-hold     { --tone:#0F7979; --mk-wb:9px;  --mk-hb:9px;  --mk-r:50%; }                                  /* 圆点 · 重 */
-.tone-signal   { --tone:#A03268; --mk-wb:9px;  --mk-hb:9px;  --mk-r:50%; }                                  /* 圆点 · 轻 */
-.tone-scenario { --tone:#C25E0F; --mk-wb:5px;  --mk-hb:14px; --mk-r:3px; }                                  /* 胶囊 · 重 */
-.tone-watch    { --tone:#6B7A29; --mk-wb:5px;  --mk-hb:14px; --mk-r:3px; }                                  /* 胶囊 · 轻 */
-.tone-check    { --tone:#5A6470; --mk-wb:15px; --mk-hb:3px;  --mk-r:1px;
-                 --mk-fill:var(--tone); --mk-ring:none; }                                                   /* 短横线 · 恒实心 */
-.tone-note     { --tone:#7A6E5A; --mk-wb:15px; --mk-hb:3px;  --mk-r:1px;
-                 --mk-fill:var(--tone); --mk-ring:none; }                                                   /* 短横线 · 恒实心 */
-
-/* ============ 标题 ============ */
-/* h3 标记：形状由 tone 定，填充由 重/轻节 定（见上方 tone 变量表） */
-h3{
-  display: flex; align-items: center; gap: 9px;
-  font-size: 15.5px; font-weight: 700; color: var(--ink);
-  margin: 24px 0 9px; letter-spacing: .03em;
-}
-h3::before{
-  content:""; flex: none;
-  width: var(--mk-wb, 8px);
-  height: var(--mk-hb, 8px);
-  border-radius: var(--mk-r, 1px);
-  background: var(--mk-fill, var(--tone));
-  box-shadow: var(--mk-ring, none);
-  transform: var(--mk-rot, none);
-}
-/* 重节 h3 再加一条通栏细线，与轻节拉开距离 */
-.sec--major h3{
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--rule);
-}
-h4{
-  font-size: 14px; font-weight: 700; color: var(--ink-2);
-  margin: 16px 0 6px; letter-spacing: .03em;
-}
-h4::before{
-  content:""; display:inline-block; width:5px; height:5px;
-  border:1px solid var(--ink-4); margin-right:7px; vertical-align: 2px;
-}
-p{ margin: 9px 0; }
-strong{ color: var(--ink); font-weight: 700; }
-em{ color: var(--ink-3); }
-a{ color: var(--blue); }
-
-/* ============ 表格（本报告主载体） ============ */
-.table-wrapper, .tbl{
-  margin: 14px 0 20px;
-  border: 1px solid var(--rule-2);
-  background: var(--paper-2);
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-table{
-  width: 100%; border-collapse: collapse;
-  font-size: 13.5px; min-width: 480px;
-}
-thead th{
-  background: var(--ink);
-  color: #F2EFE9;
-  font-size: 12.5px; font-weight: 600; letter-spacing: .08em;
-  padding: 9px 11px; text-align: left; white-space: nowrap;
-}
-thead th.num{ text-align: right; }
-tbody td{
-  padding: 8px 11px;
-  border-bottom: 1px solid var(--rule);
-  vertical-align: top; line-height: 1.62;
-}
-tbody tr:last-child td{ border-bottom: none; }
-tbody tr:nth-child(even){ background: #FBF9F5; }
-tbody tr:hover{ background: #F4EFE4; }
-td.lbl{ color: var(--ink); font-weight: 600; }
-td.num, th.num{
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-/* —— 涨跌幅：本报告视觉主角 —— */
-.pct{
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .01em;
-}
-.pct--up{ color: var(--up); }
-.pct--down{ color: var(--down); }
-.pct.chip{
-  display: inline-block;
-  min-width: 68px; text-align: right;
-  padding: 0 6px; border-radius: 2px;
-  font-size: 13px; line-height: 1.65;
-}
-.pct.chip.pct--up  { background: var(--up-bg); }
-.pct.chip.pct--down{ background: var(--down-bg); }
-
-/* 状态符号（表格内） */
-.sw{ font-weight: 700; }
-
-/* ============ 语义卡（blockquote 首字符分块） ============ */
-blockquote{
-  background: var(--paper-3);
-  border-left: 3px solid var(--ink-4);
-  padding: 11px 16px; margin: 14px 0;
-  font-size: 13.5px; line-height: 1.7; color: var(--ink-2);
-}
-blockquote p{ margin: 0; }
-
-/* —— 默认引用 .quote（v2.2 新增）：未命中 🎯🚨📌⚠💡📊 的引用 ——
-   复盘 MD 里这类引用量最大：口径脚注 / 梯队结构 / 替代观察 / 指令说明。
-   定位 = 正文的支撑注记，比语义卡更「安静」：浅纸底 + 四边细线 + 左侧**双线**
-   （呼应版面双线分隔语言），不抢语义卡（实心色条）与注记卡（虚线）的视觉位。 */
-.quote{
-  background: var(--paper-3);
-  border: 1px solid var(--rule);
-  border-left: 3px double var(--rule-2);
-  padding: 10px 15px; margin: 13px 0;
-  font-size: 12.8px; line-height: 1.7; color: var(--ink-2);
-}
-.quote p{ margin: 0; }
-.quote p + p{ margin-top: 6px; }
-.quote strong{ color: var(--ink); }
-
-.takeaway{                       /* 🎯 结论 */
-  background: #FDF6F4;
-  border: 1px solid #EBD3CD;
-  border-left: 3px solid var(--accent);
-  padding: 13px 18px; margin: 16px 0 18px;
-  font-size: 15px; line-height: 1.8; color: var(--ink);
-}
-.alert{                          /* 🚨 警示 */
-  background: #FDF1EE;
-  border: 1px solid #E8C6BF;
-  border-left: 3px solid var(--accent);
-  padding: 12px 16px; margin: 14px 0;
-  font-size: 14.5px; line-height: 1.72; color: #7E2119;
-}
-.keycard{                        /* 📌 重点 */
-  background: #F6F9FC;
-  border: 1px solid #D3DDE6;
-  border-left: 3px solid var(--blue);
-  padding: 12px 16px; margin: 14px 0;
-  font-size: 14px; line-height: 1.75;
-}
-.warning{                        /* ⚠ 注记（技术备注/口径，不用红） */
-  background: var(--paper-3);
-  border-left: 3px dashed var(--ink-4);
-  padding: 10px 15px; margin: 13px 0;
-  font-size: 12.8px; line-height: 1.68; color: var(--ink-2);
-}
-.highlight{                      /* 💡📊 高亮 */
-  background: #FBF5E6;
-  border-left: 3px solid var(--gold);
-  padding: 12px 16px; margin: 14px 0;
-  font-size: 14px; line-height: 1.75;
-}
-.takeaway p, .alert p, .keycard p, .warning p, .highlight p{ margin: 0; }
-.takeaway strong, .highlight strong{ color: var(--ink); }
-.alert strong{ color: var(--accent); }
-.keycard strong, .warning strong{ color: var(--blue); }
-
-/* ============ 列表 ============ */
-ul, ol{ margin: 9px 0 9px 2px; }
-ul{ list-style: none; }
-ul > li{
-  position: relative; padding-left: 17px; margin: 5px 0;
-}
-ul > li::before{
-  content:""; position: absolute; left: 2px; top: .72em;
-  width: 5px; height: 5px; background: var(--ink-4);
-}
-ul ul{ margin: 4px 0 4px 8px; }
-
-ol{ list-style: none; counter-reset: item; }
-ol > li{
-  position: relative; padding-left: 32px; margin: 7px 0;
-  counter-increment: item;
-}
-ol > li::before{
-  content: counter(item, decimal-leading-zero);
-  position: absolute; left: 0; top: 0;
-  font-family: var(--mono); font-size: 12px; font-weight: 700;
-  line-height: 2.3; color: var(--tone, var(--accent));
-  letter-spacing: .04em;
-}
-li > ul, li > ol{ margin-left: 0; }
-
-/* ============ 图表 ============ */
-figure.chart{
-  /* v2.4：图表已是「无 viewBox 流式」——横向百分比、纵向 px、字号 px，
-     容器多宽就铺多宽，不会像 viewBox 那样被等比放大。上限取消，纸面不再有图表留白。 */
-  margin: 18px 0 20px;
-  padding: 14px 14px 10px;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-2);
-  text-align: center;
-  overflow-x: auto;                /* 窄屏兜底：图在容器内部横滚，绝不撑破页面（页面无横向滚动条） */
-  -webkit-overflow-scrolling: touch;
-}
-figure.chart img{
-  /* 无 viewBox 时 img 没有固有宽高比（naturalWidth 回落 300px），必须显式 width:100%；
-     高度仍由 SVG 的 height 属性给出。min-width = 可读下限。 */
-  display: block; width: 100%; min-width: var(--chart-min);
-  max-width: 100%; height: auto; margin: 0 auto;
-}
-figure.chart figcaption{
-  counter-increment: fig;
-  margin-top: 9px; font-size: 12px; color: var(--ink-3);
-  letter-spacing: .06em;
-}
-figure.chart figcaption::before{
-  content: "图 " counter(fig) " · ";
-  color: var(--accent); font-weight: 700; font-family: var(--mono);
-}
-img{ max-width: 100%; height: auto; }
-
-/* ============ 分隔线 ============ */
-hr{
-  border: none; height: 1px; margin: 30px 0;
-  background: linear-gradient(90deg, transparent, var(--rule-2) 18%, var(--rule-2) 82%, transparent);
-}
-
-/* ============ 报尾 ============ */
-footer.colophon{
-  margin: 34px var(--pad-x) 0;
-  padding: 14px 0 26px;
-  border-top: 3px double var(--rule-2);
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: 18px; flex-wrap: wrap;
-  font-size: 11.5px; line-height: 1.72; color: var(--ink-3);
-}
-footer.colophon .disc{ max-width: 660px; }
-footer.colophon .mark{
-  font-family: var(--mono); font-size: 10.5px; letter-spacing: .16em;
-  color: var(--ink-4); white-space: nowrap; padding-top: 2px;
-}
-
-/* ============ 响应式 ============ */
-@media (max-width: 760px){
-  .brief{ grid-template-columns: 1fr; gap: 16px; }
-  .temp{ max-width: 280px; }
-}
-@media (max-width: 600px){
-  body{ padding: 10px 8px 30px; font-size: 14px; }
-  .doc{ padding: 4px 16px 8px; }
-  .mh-band{ padding: 16px 16px 14px; }
-  .mh-brand{ font-size: 11px; letter-spacing: .22em; }
-  .mh-title{ font-size: 19px; }
-  .brief{ padding: 14px 16px 16px; }
-  .bi{ grid-template-columns: 54px 1fr; }
-  .temp-val{ font-size: 28px; }
-  .sec.sec--major{ margin: 0 -10px; padding: 20px 10px 10px; }
-  .s-num{ width: 28px; height: 28px; font-size: 14px; }
-  .sec--major .s-num{ width: 30px; height: 30px; font-size: 15px; }
-  .s-t{ font-size: 16.5px; }
-  .s-note{ display: none; }
-  h3{ font-size: 14.5px; }
-  table{ font-size: 12.5px; min-width: 430px; }
-  thead th, tbody td{ padding: 7px 8px; }
-  .pct.chip{ min-width: 58px; font-size: 12px; }
-  footer.colophon{ margin: 26px 16px 0; }
-}
-
-/* ============ 打印（Ctrl+P 导出 PDF） ============ */
 @media print{
-  @page{ size: A4; margin: 13mm; }
-  body{ background: #fff; padding: 0; }
-  .sheet{ max-width: none; border: none; box-shadow: none; }
-  .sec.sec--major{ box-shadow: none; }
-  table, figure.chart{ break-inside: avoid; }
-  h2, h3{ break-after: avoid; }
-  *{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @page{ size:A4; margin:13mm; }
+  body{ background:#fff; padding:0; }
+  .sheet, .sec.sec--major{ box-shadow:none; }
+  .sheet{ max-width:none; border:none; }
+  table, figure.chart{ break-inside:avoid; }
+  h2, h3{ break-after:avoid; }
+  *{ -webkit-print-color-adjust:exact; print-color-adjust:exact; }
 }

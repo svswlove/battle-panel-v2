@@ -1,4 +1,6 @@
 // intraday 卡 · 实时行情 KPI 样式（.it-card 作用域，零裸色）
+import { injectCss } from './css.js';
+
 export const QUOTES_CSS = `
 .it-card .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:var(--d-gap); }
 .it-card .kpi { background:var(--card2); border-radius:var(--radius-md); padding:9px 11px; min-width:0; }
@@ -11,11 +13,4 @@ export const QUOTES_CSS = `
 .it-card .mq-spark-ma { fill:none; stroke:var(--dim); stroke-width:0.9; stroke-dasharray:3 2; vector-effect:non-scaling-stroke; }
 `;
 
-export function injectQuotesCss(doc) {
-  const ID = 'intraday-quotes-css';
-  if (doc.getElementById(ID)) return;
-  const s = doc.createElement('style');
-  s.id = ID;
-  s.textContent = QUOTES_CSS;
-  doc.head.appendChild(s);
-}
+export const injectQuotesCss = (doc) => injectCss('intraday-quotes-css', QUOTES_CSS, doc);

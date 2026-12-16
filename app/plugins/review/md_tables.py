@@ -4,56 +4,44 @@ import re
 from html import escape as esc, unescape as unesc
 
 strip_tags = lambda s: unesc(re.sub(r"<[^>]+>", "", s or ""))
-
 _TONES = (
-    ("三问", "q3"), ("情景", "scenario"), ("应对", "scenario"),
-    ("温度", "temp"), ("AMV", "temp"), ("基准与操作", "temp"),
-    ("消息", "news"), ("主线预警", "sector"), ("板块", "sector"), ("复板块", "sector"),
-    ("情绪", "mood"), ("选股", "pick"), ("冷门潜伏", "pool"), ("池内", "pool"), ("买点", "pool"),
-    ("持仓", "hold"), ("纪律", "hold"), ("五日线", "signal"), ("信号", "signal"),
-    ("盯盘", "watch"), ("明日", "watch"),
-    ("自查", "check"), ("收尾", "check"), ("缺口", "check"), ("存疑", "check"),
+    ("三问", "q3"), ("情景", "scenario"), ("应对", "scenario"), ("温度", "temp"), ("AMV", "temp"), ("基准与操作", "temp"),
+    ("消息", "news"), ("主线预警", "sector"), ("板块", "sector"), ("复板块", "sector"), ("情绪", "mood"), ("选股", "pick"),
+    ("冷门潜伏", "pool"), ("池内", "pool"), ("买点", "pool"), ("持仓", "hold"), ("纪律", "hold"), ("五日线", "signal"),
+    ("信号", "signal"), ("盯盘", "watch"), ("明日", "watch"), ("自查", "check"), ("收尾", "check"), ("缺口", "check"), ("存疑", "check"),
 )
 _MAJOR_TONES = ("q3", "temp", "sector", "mood", "hold", "scenario")
 _SEC_NUM = re.compile(r'^\s*([〇零一二三四五六七八九十\d]{1,3})\s*[、\.．]\s*(.+)$')
 _SEC_NOTE = re.compile(r'[（(]([^）)]*)[）)]\s*$')
 _PCT_KEYS = ("涨跌", "当日", "3日", "5日", "距锚", "涨幅", "跌幅")
 _NUM_KEYS = ("家数", "收盘", "成交额", "得分", "量", "成本", "价格", "股数", "板")
-
-_SEMANTIC_BLOCKS = (("🎯", "takeaway"), ("🚨", "alert"), ("📌", "keycard"),
-                    ("⚠", "warning"), ("💡", "highlight"), ("📊", "highlight"))
-_DEFAULT_QUOTE_CLASS = "quote"
-_CONCLUSION_CLASSES = ("takeaway", "keycard", "alert")
+_SEMANTIC_BLOCKS = (("🎯", "takeaway"), ("🚨", "alert"), ("📌", "keycard"), ("⚠", "warning"), ("💡", "highlight"), ("📊", "highlight"))
+_DEFAULT_QUOTE_CLASS, _CONCLUSION_CLASSES = "quote", ("takeaway", "keycard", "alert")
 _MARK_CLASS = dict(_SEMANTIC_BLOCKS)
 _MARK_LINE = re.compile(r"\n[ \t]*(?=(?:%s))" % "|".join(re.escape(m) for m, _ in _SEMANTIC_BLOCKS))
 _TAG_TOKEN = re.compile(r"<(/?)([a-zA-Z][\w-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*?)(/?)>")
 _VOID_TAGS = frozenset(("br", "img", "hr", "input", "meta", "link", "col", "area", "base", "source", "wbr"))
 _META_HEAD = re.compile(r'\A\s*(?:<div class="meta">[\s\S]*?</div>\s*)+')
-
-
-def _tone_of(text):
-    return next((tone for key, tone in _TONES if key in text), "note")
+_tone_of = lambda text: next((tone for key, tone in _TONES if key in text), "note")
+_mark_class = lambda seg: next((cls for mark, cls in _SEMANTIC_BLOCKS if strip_tags(seg).strip().startswith(mark)), None)
 
 
 def decorate_sections(html):
     out = []
     for p in re.split(r'(?=<h2>)', html):
-        m = re.match(r'<h2>(.*?)</h2>', p, re.S)
-        if not m:
+        if not (m := re.match(r'<h2>(.*?)</h2>', p, re.S)):
             out.append(p)
             continue
         raw = strip_tags(m.group(1))
-        num, title, note = "", raw, ""
-        if mn := _SEC_NUM.match(raw):
+        mn, (num, title) = _SEC_NUM.match(raw), ("", raw)
+        if mn:
             num, title = mn.group(1), mn.group(2).strip()
-        if mnote := _SEC_NOTE.search(title):
+        mnote, note = _SEC_NOTE.search(title), ""
+        if mnote:
             note, title = mnote.group(1).strip(), title[:mnote.start()].strip()
-        tone = _tone_of(title)
-        if tone == "note":
-            tone = _tone_of(raw)
+        tone = _tone_of(title) if _tone_of(title) != "note" else _tone_of(raw)
         cls = f'sec sec--{"major" if tone in _MAJOR_TONES else "minor"} tone-{tone}'
-        head = (f'<h2 class="sec-h">{f"<span class=\"s-num\">{esc(num)}</span>" if num else ""}'
-                f'<span class="s-t">{esc(title)}</span>'
+        head = (f'<h2 class="sec-h">{f"<span class=\"s-num\">{esc(num)}</span>" if num else ""}<span class="s-t">{esc(title)}</span>'
                 f'{f"<span class=\"s-note\">{esc(note)}</span>" if note else ""}<span class="s-rule"></span></h2>')
         out.append(f'<section class="{cls}">{head}{p[m.end():]}</section>')
     return "".join(out)
@@ -61,40 +49,29 @@ def decorate_sections(html):
 
 def _col_kind(text, idx):
     t = (text or "").strip()
-    if idx == 0:
-        return "lbl"
-    if any(k in t for k in _PCT_KEYS):
-        return "num pctcol"
-    return "num" if (any(k in t for k in _NUM_KEYS) or re.fullmatch(r'[\d\.,]+', t)) else ""
+    return "lbl" if idx == 0 else ("num pctcol" if any(k in t for k in _PCT_KEYS) else ("num" if (any(k in t for k in _NUM_KEYS) or re.fullmatch(r'[\d\.,]+', t)) else ""))
 
 
 def _add_classes(block, tag, kinds):
     idx = [0]
-
     def _r(m):
         i, idx[0] = idx[0], idx[0] + 1
         k, t = (kinds[i] if i < len(kinds) else ""), m.group(0)
-        if not k:
-            return t
-        return re.sub(r'class="', f'class="{k} ', t, count=1) if 'class="' in t else f'{t[:-1]} class="{k}">'
-
+        return t if not k else (re.sub(r'class="', f'class="{k} ', t, count=1) if 'class="' in t else f'{t[:-1]} class="{k}">')
     return re.sub(rf'<{tag}\b[^>]*>', _r, block)
 
 
 def _mark_chips(block):
-    def td_sub(m):
-        cell = m.group(0)
-        if ("pct " in cell or 'pct"' in cell) and re.fullmatch(r'[+＋\-−－–]\d+(?:\.\d+)?[%％]', strip_tags(cell).strip()):
-            return cell.replace('class="pct ', 'class="pct chip ')
-        return cell
-    return re.sub(r'<td\b[^>]*>.*?</td>', td_sub, block, flags=re.S)
+    return re.sub(r'<td\b[^>]*>.*?</td>',
+                  lambda m: m.group(0).replace('class="pct ', 'class="pct chip ')
+                  if (("pct " in m.group(0) or 'pct"' in m.group(0)) and re.fullmatch(r'[+＋\-−－–]\d+(?:\.\d+)?[%％]', strip_tags(m.group(0)).strip()))
+                  else m.group(0), block, flags=re.S)
 
 
 def enhance_tables(html):
     def repl(m):
         tbl = m.group(0)
-        hm = re.search(r'<thead[^>]*>.*?</thead>', tbl, re.S)
-        if not hm:
+        if not (hm := re.search(r'<thead[^>]*>.*?</thead>', tbl, re.S)):
             return _mark_chips(tbl)
         kinds = [_col_kind(strip_tags(t), i) for i, t in enumerate(re.findall(r'<th[^>]*>(.*?)</th>', hm.group(0), re.S))]
         tbl = tbl[:hm.start()] + _add_classes(hm.group(0), "th", kinds) + tbl[hm.end():]
@@ -104,8 +81,7 @@ def enhance_tables(html):
 
 def enhance_figures(html):
     def repl(m):
-        attrs = m.group(1)
-        src, alt = re.search(r'src="([^"]+)"', attrs), re.search(r'alt="([^"]*)"', attrs)
+        src, alt = re.search(r'src="([^"]+)"', m.group(1)), re.search(r'alt="([^"]*)"', m.group(1))
         if not src:
             return m.group(0)
         cap = esc(unesc(alt.group(1))) if alt else ""
@@ -122,16 +98,13 @@ def _quote_units(inner):
                 if m.start() > pos:
                     units.append(("raw", inner[pos:m.start()]))
                 p_start = m.start()
-            if name not in _VOID_TAGS and not selfclose:
-                depth += 1
+            depth += 0 if (name in _VOID_TAGS or selfclose) else 1
         else:
             depth = max(0, depth - 1)
             if name == "p" and depth == 0 and p_start is not None:
                 units.append(("p", inner[p_start:m.end()]))
                 p_start, pos = None, m.end()
-    if pos < len(inner):
-        units.append(("raw", inner[pos:]))
-    return units
+    return units + ([("raw", inner[pos:])] if pos < len(inner) else [])
 
 
 def _split_at_mark_lines(html):
@@ -139,10 +112,7 @@ def _split_at_mark_lines(html):
     for tok in re.findall(r"<[^>]+>|[^<]+", html):
         if tok.startswith("<"):
             if m := _TAG_TOKEN.match(tok):
-                if m.group(1):
-                    depth = max(0, depth - 1)
-                elif not m.group(4) and m.group(2).lower() not in _VOID_TAGS:
-                    depth += 1
+                depth = max(0, depth - 1) if m.group(1) else (depth + (0 if m.group(4) or m.group(2).lower() in _VOID_TAGS else 1))
             buf.append(tok)
             continue
         segs = _MARK_LINE.split(tok)
@@ -157,35 +127,24 @@ def _split_at_mark_lines(html):
     return [s for s in out if s.strip() and strip_tags(s).strip()]
 
 
-def _mark_class(html_seg):
-    text = strip_tags(html_seg).strip()
-    return next((cls for mark, cls in _SEMANTIC_BLOCKS if text.startswith(mark)), None)
-
-
 def _quote_to_blocks(inner):
     parts = []
     for kind, chunk in _quote_units(inner):
         if kind == "p":
-            body = re.sub(r"^<p(?:\s[^>]*)?>", "", chunk)
-            body = body[:-4] if body.endswith("</p>") else body
+            body = re.sub(r"^<p(?:\s[^>]*)?>", "", chunk).removesuffix("</p>")
             parts.extend([_mark_class(seg), f"<p>{seg}</p>"] for seg in _split_at_mark_lines(body))
         elif chunk.strip():
             parts.append([None, chunk])
     if not parts:
         return ""
     first_conc = next((i for i, p in enumerate(parts) if p[0] in _CONCLUSION_CLASSES), None)
-    has_ledger_before = first_conc is not None and any(
-        any(k in strip_tags(p[1]) for k in ("今日新挂", "昨日核销", "今天真正学到的")) for p in parts[:first_conc]
-    )
+    has_ledger = first_conc is not None and any(any(k in strip_tags(p[1]) for k in ("今日新挂", "昨日核销", "今天真正学到的")) for p in parts[:first_conc])
     groups = []
     for i, (cls, h) in enumerate(parts):
-        if first_conc is not None and i < first_conc and not has_ledger_before:
+        if first_conc is not None and i < first_conc and not has_ledger:
             cls = "meta"
         if cls is None:
-            if groups:
-                groups[-1][1].append(h)
-            else:
-                groups.append([_DEFAULT_QUOTE_CLASS, [h]])
+            groups[-1][1].append(h) if groups else groups.append([_DEFAULT_QUOTE_CLASS, [h]])
         elif groups and groups[-1][0] == cls == "meta":
             groups[-1][1].append(h)
         else:
@@ -195,9 +154,7 @@ def _quote_to_blocks(inner):
 
 def _take_leading_meta(html):
     m = _META_HEAD.match(html or "")
-    if not m:
-        return html, ""
-    return html[m.end():], "".join(re.findall(r'<div class="meta">([\s\S]*?)</div>', m.group(0)))
+    return (html[m.end():], "".join(re.findall(r'<div class="meta">([\s\S]*?)</div>', m.group(0)))) if m else (html, "")
 
 
 def apply_semantic_blocks(html):

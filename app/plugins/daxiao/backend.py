@@ -2,12 +2,10 @@
 """daxiao 插件后端：只读托管生成脚本产物与新鲜度元信息。"""
 from __future__ import annotations
 
-import json
-import time
+import json, time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
-
+from typing import Any, Dict, Optional
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
@@ -15,21 +13,17 @@ ARTIFACT = "daxiao_latest.json"
 REFRESH_HINT = "收盘链 daxiao_obs 步骤（tools/daxiao/jzz_build.py）生成；约 15–18 分钟，含 eltdx 全量取数；当天重跑走缓存约 1 分钟"
 _CACHE: Dict[str, Any] = {"key": None, "doc": None}
 
-
 def _path(ctx) -> Path:
     base = Path(ctx.data_dir)
-    path = base / ARTIFACT
-    if not path.is_file() and (base / "latest.json").is_file():
-        return base / "latest.json"
-    return path
-
+    p = base / ARTIFACT
+    return base / "latest.json" if not p.is_file() and (base / "latest.json").is_file() else p
 
 def load_artifact(ctx) -> Optional[Dict[str, Any]]:
     path = _path(ctx)
     if not path.is_file():
         return None
     st = path.stat()
-    key: Tuple[str, int, int] = (str(path), st.st_mtime_ns, st.st_size)
+    key = (str(path), st.st_mtime_ns, st.st_size)
     if _CACHE["key"] != key:
         doc = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(doc, dict) or doc.get("schema") != 1:
@@ -37,13 +31,9 @@ def load_artifact(ctx) -> Optional[Dict[str, Any]]:
         _CACHE.update(key=key, doc=doc)
     return _CACHE["doc"]
 
-
 def _d8(s: Optional[str]) -> Optional[str]:
-    if not s:
-        return None
-    t = str(s).strip()[:10].replace("-", "")
+    t = str(s).strip()[:10].replace("-", "") if s else ""
     return t if len(t) == 8 and t.isdigit() else None
-
 
 def _gap_days(a: Optional[str], b: Optional[str]) -> Optional[int]:
     da, db = _d8(a), _d8(b)
@@ -54,15 +44,9 @@ def _gap_days(a: Optional[str], b: Optional[str]) -> Optional[int]:
     except ValueError:
         return None
 
-
-def _branch_meta(as_of: Optional[str], expected: Optional[str], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _branch_meta(as_of: Optional[str], expected: Optional[str], **extra: Any) -> Dict[str, Any]:
     a8 = _d8(as_of)
-    out: Dict[str, Any] = {"as_of": as_of, "as_of8": a8, "expected8": expected,
-                           "stale": bool(a8 and expected and a8 < expected), "gap_days": _gap_days(as_of, expected)}
-    if extra:
-        out.update(extra)
-    return out
-
+    return {"as_of": as_of, "as_of8": a8, "expected8": expected, "stale": bool(a8 and expected and a8 < expected), "gap_days": _gap_days(as_of, expected), **extra}
 
 def build_meta(ctx) -> Dict[str, Any]:
     path = _path(ctx)
@@ -90,35 +74,21 @@ def build_meta(ctx) -> Dict[str, Any]:
                   "count": macro.get("count", len(macro.get("indicators") or [])),
                   "source": macro.get("source") or "国家统计局 (data.stats.gov.cn)", "stale_cache": bool(macro.get("stale_cache"))},
         "branches": {
-            "branch1": _branch_meta(b1.get("as_of"), expected, {
-                "label": "底部区间看板", "source": "东财沪深300日线 + 中证 PE（2012 起）",
-                "pe_as_of": b1.get("pe_as_of"), "pe_stale": bool(b1.get("pe_stale")),
-                "pe_gap_days": _gap_days(b1.get("pe_as_of"), b1.get("as_of")),
-                "data_note": f"点位日 {b1.get('as_of')}，PE 数据日 {b1.get('pe_as_of')}；中证当日 PE 未发布" if b1.get("pe_stale") else None,
-            }),
-            "branch2": _branch_meta(b2.get("as_of"), expected, {
-                "label": "指数相对位置", "source": "中证指数 + 深市指数日线/估值序列",
-                "pe_as_of": b2.get("pe_as_of"), "source_note": b2.get("source_note"),
-                "reason": "source_not_published" if b2.get("source_note") else None,
-            }),
-            "branch3": _branch_meta(b3.get("as_of") or b3.get("quote_date"), expected, {
-                "label": "全市场好股票", "source": "腾讯行情 + eltdx PE/PB 5Y + eltdx 分红 TTM",
-                "div_as_of": div_as_of, "div_gap_days": div_gap,
-                "div_stale": bool(div_as_of and expected and (div_gap or 0) > 7),
-                "value_window": b3.get("value_window"), "value_as_of": b3.get("value_as_of"),
-                "value_errors": b3.get("value_errors"), "count": b3.get("count"),
-            }),
-            "branch4": _branch_meta(b4.get("as_of"), expected, {
-                "label": "股票评分卡", "source": "腾讯行情 + eltdx（PE/PB 5Y / 财报 / 分红 / 银行专项）+ 本地库",
-                "report_latest": b4.get("report_latest"), "report_max": b4.get("report_max"), "count": b4.get("count"),
-            }),
+            "branch1": _branch_meta(b1.get("as_of"), expected, label="底部区间看板", source="东财沪深300日线 + 中证 PE（2012 起）",
+                                    pe_as_of=b1.get("pe_as_of"), pe_stale=bool(b1.get("pe_stale")), pe_gap_days=_gap_days(b1.get("pe_as_of"), b1.get("as_of")),
+                                    data_note=f"点位日 {b1.get('as_of')}，PE 数据日 {b1.get('pe_as_of')}；中证当日 PE 未发布" if b1.get("pe_stale") else None),
+            "branch2": _branch_meta(b2.get("as_of"), expected, label="指数相对位置", source="中证指数 + 深市指数日线/估值序列",
+                                    pe_as_of=b2.get("pe_as_of"), source_note=b2.get("source_note"), reason="source_not_published" if b2.get("source_note") else None),
+            "branch3": _branch_meta(b3.get("as_of") or b3.get("quote_date"), expected, label="全市场好股票", source="腾讯行情 + eltdx PE/PB 5Y + eltdx 分红 TTM",
+                                    div_as_of=div_as_of, div_gap_days=div_gap, div_stale=bool(div_as_of and expected and (div_gap or 0) > 7),
+                                    value_window=b3.get("value_window"), value_as_of=b3.get("value_as_of"), value_errors=b3.get("value_errors"), count=b3.get("count")),
+            "branch4": _branch_meta(b4.get("as_of"), expected, label="股票评分卡", source="腾讯行情 + eltdx（PE/PB 5Y / 财报 / 分红 / 银行专项）+ 本地库",
+                                    report_latest=b4.get("report_latest"), report_max=b4.get("report_max"), count=b4.get("count")),
         },
     }
 
-
 def register(ctx) -> APIRouter:
     router = APIRouter()
-
     @router.get("/latest")
     def latest():
         try:
@@ -128,9 +98,7 @@ def register(ctx) -> APIRouter:
         if doc is None:
             return JSONResponse({"ok": False, "available": False, "reason": "还没有产物", "hint": REFRESH_HINT})
         return JSONResponse(doc, headers={"Cache-Control": "no-cache, must-revalidate"})
-
     @router.get("/meta")
     def meta() -> Dict[str, Any]:
         return build_meta(ctx)
-
     return router

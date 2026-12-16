@@ -8,14 +8,13 @@ const GRID_K = 12;
 const CAL_NAMES = { rel: '超额强度（板块−沪深全A amv_pct）', abs: '绝对 amv_pct', contrib: '增量贡献（Δ占比，‰）', amt: '成交额占比' };
 const sgn = (v, d) => (v == null ? '—' : `${v > 0 ? '+' : ''}${num(v, d)}`);
 const clearHover = (st) => { st.hover = null; applyHl(st); hideTip(st); };
-const btn = (on, act, k, v, label) =>
-  `<button class="${on ? 'on' : ''}" data-act="${act}" data-k="${esc(k)}" data-v="${esc(v)}" aria-pressed="${on}">${esc(label)}</button>`;
+const btn = (on, act, k, v, label) => `<button class="${on ? 'on' : ''}" data-act="${act}" data-k="${esc(k)}" data-v="${esc(v)}" aria-pressed="${on}">${esc(label)}</button>`;
 
 export function createState(cardEl, bodyEl, hooks) {
   const st = {
     uid: 'i' + Math.random().toString(36).slice(2, 8), el: cardEl, body: bodyEl, hooks: hooks || {},
-    tip: null, track: null, view: 'quad', cal: 'rel', chg: 'e',
-    pins: [], hover: null, celestials: null, mouse: { x: 0, y: 0 }, ac: new AbortController(),
+    tip: null, track: null, view: 'quad', cal: 'rel', chg: 'e', pins: [], hover: null, celestials: null,
+    mouse: { x: 0, y: 0 }, ac: new AbortController(),
   };
   try {
     const q = new URLSearchParams(location.search), v = q.get('stview'), c = q.get('stchg'), cal = q.get('stcal');
@@ -50,25 +49,20 @@ function html(st) {
   const wt = st.chg === 'w' ? '加权' : '等权', tail = ` ｜ 归属日 ${esc(track.date || '—')} ｜ ${snaps.length} 点`;
   const srcTxt = st.view === 'quad' ? `口径：x=流通市值${wt}真实涨幅 · y=超额${tail}` : `榜：真实涨幅（流通市值${wt}，剔新）· 前10%降序 / 后10%升序${tail}`;
   const staleWarn = track.stale ? `<span class="stale-warn" title="${esc(track.stale_reason || '')}">⚠ 轨迹断更 ${esc(track.stale_reason || '')}</span>` : '';
-  const bar = `<div class="st-bar">${staleWarn}`
-    + `<span class="st-grp">${btn(st.view === 'quad', 'st-set', 'view', 'quad', '四象')}${btn(st.view === 'grid', 'st-set', 'view', 'grid', '网格')}</span>`
-    + `<span class="st-grp"><span class="st-k">涨幅</span>${btn(st.chg === 'w', 'st-set', 'chg', 'w', '加权')}${btn(st.chg === 'e', 'st-set', 'chg', 'e', '等权')}</span>`
-    + `<span class="src">${srcTxt}</span></div>`;
-  const body = st.view === 'quad'
-    ? quadHtml(st)
-    : ((st.celestials = null), gridHtml(st) + (snaps.length < 2
-      ? `<div class="src">当天仅 1 点（${esc(CAL_NAMES[st.cal] || CAL_NAMES.amt)}）——盘中 60s 采样累积后走势更完整</div>` : ''));
+  const bar = `<div class="st-bar">${staleWarn}<span class="st-grp">${btn(st.view === 'quad', 'st-set', 'view', 'quad', '四象')}${btn(st.view === 'grid', 'st-set', 'view', 'grid', '网格')}</span>`
+    + `<span class="st-grp"><span class="st-k">涨幅</span>${btn(st.chg === 'w', 'st-set', 'chg', 'w', '加权')}${btn(st.chg === 'e', 'st-set', 'chg', 'e', '等权')}</span><span class="src">${srcTxt}</span></div>`;
+  const body = st.view === 'quad' ? quadHtml(st)
+    : ((st.celestials = null), gridHtml(st) + (snaps.length < 2 ? `<div class="src">当天仅 1 点（${esc(CAL_NAMES[st.cal] || CAL_NAMES.amt)}）——盘中 60s 采样累积后走势更完整</div>` : ''));
   return bar + body;
 }
 
 function gridHtml(st) {
   const track = st.track, latest = latestOf(track), snaps = snapsOf(track);
   if (!latest) return '<p class="muted">网格：暂无数据</p>';
-  const wmap = (track && track.weights) || {}, boards = latest.boards || {};
+  const wmap = track?.weights || {}, boards = latest.boards || {};
   const rankOf = (snap) => {
     const m = {};
-    Object.keys(boards).map((c) => ({ c, v: chgValOf(snap, c, st.chg) })).filter((x) => x.v != null)
-      .sort((a, b) => b.v - a.v).forEach((x, i) => { m[x.c] = i + 1; });
+    Object.keys(boards).map((c) => ({ c, v: chgValOf(snap, c, st.chg) })).filter((x) => x.v != null).sort((a, b) => b.v - a.v).forEach((x, i) => { m[x.c] = i + 1; });
     return m;
   };
   const all = Object.keys(boards).map((c) => {
@@ -94,33 +88,23 @@ function gridHtml(st) {
       const pts = seg.trim().match(/[ML]([\d.-]+),([\d.-]+)/g);
       return (!pts || pts.length < 2) ? '' : `${seg.trim()} L${pts[pts.length - 1].slice(1).split(',')[0]},${baseY} L${pts[0].slice(1).split(',')[0]},${baseY} Z`;
     }).filter(Boolean).join(' ') : '';
-    return `<svg class="st-cell-sp" viewBox="0 0 100 42" preserveAspectRatio="none">`
-      + (crossZero ? `<line x1="0" y1="${y0.toFixed(1)}" x2="100" y2="${y0.toFixed(1)}" stroke="var(--dim)" stroke-width="0.7" stroke-dasharray="2.5 2.5" opacity="0.35"/>` : '')
-      + (areaD ? `<path d="${areaD}" fill="${stroke}" fill-opacity="0.12" stroke="none"/>` : '')
+    return `<svg class="st-cell-sp" viewBox="0 0 100 42" preserveAspectRatio="none">${crossZero ? `<line x1="0" y1="${y0.toFixed(1)}" x2="100" y2="${y0.toFixed(1)}" stroke="var(--dim)" stroke-width="0.7" stroke-dasharray="2.5 2.5" opacity="0.35"/>` : ''}`
+      + `${areaD ? `<path d="${areaD}" fill="${stroke}" fill-opacity="0.12" stroke="none"/>` : ''}`
       + `<path d="${dm}" fill="none" stroke="${stroke}" stroke-width="0.9" stroke-dasharray="2 1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>`
       + `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   };
 
   const cell = (x) => `<div class="st-cell" data-act="st-goto" data-code="${esc(x.code)}" data-ctx="sector" data-name="${esc(x.name)}"`
     + ` title="${esc(x.name)} ｜ 涨幅 ${sgn(x.chg, 2)}% ｜ 权重变化 ${sgn(x.dw, 4)}pp ｜ 活跃涨跌 ${sgn(x.amv, 2)}% ｜ 涨幅名次 ${x.rk ?? '—'}${x.rkDelta ? `（当天 ${x.rkDelta}）` : ''} ｜ 点击看工作台详情">`
-    + `<div class="st-cell-h"><span class="st-cell-n">${esc(x.name)}</span>`
-    + `<span class="st-cell-rk">#${x.rk ?? '—'}${x.rkDelta ? `<b class="${x.rkDelta > 0 ? 'up' : 'down'}">${x.rkDelta > 0 ? '▲' + x.rkDelta : '↓' + (-x.rkDelta)}</b>` : ''}</span></div>`
-    + spark(x.series)
-    + `<div class="st-cell-f"><span class="st-cell-v ${clsUp(x.chg)}">${sgn(x.chg, 2)}%</span><span class="st-cell-dw">${sgn(x.dw, 2)}pp</span><span class="st-cell-v ${clsUp(x.amv)}">${sgn(x.amv, 2)}%</span></div></div>`;
+    + `<div class="st-cell-h"><span class="st-cell-n">${esc(x.name)}</span><span class="st-cell-rk">#${x.rk ?? '—'}${x.rkDelta ? `<b class="${x.rkDelta > 0 ? 'up' : 'down'}">${x.rkDelta > 0 ? '▲' + x.rkDelta : '↓' + (-x.rkDelta)}</b>` : ''}</span></div>`
+    + `${spark(x.series)}<div class="st-cell-f"><span class="st-cell-v ${clsUp(x.chg)}">${sgn(x.chg, 2)}%</span><span class="st-cell-dw">${sgn(x.dw, 2)}pp</span><span class="st-cell-v ${clsUp(x.amv)}">${sgn(x.amv, 2)}%</span></div></div>`;
 
-  const panels = [
-    ['前 10% 榜 · 涨幅降序', desc.slice(0, GRID_K)],
-    ['后 10% 榜 · 涨幅升序', desc.slice(-GRID_K).reverse()],
-  ].map(([title, list]) => `<div class="st-panel"><div class="st-col-hd">${title}（${list.length}）</div><div class="st-cells">${list.map(cell).join('')}</div></div>`).join('');
-
-  return `<div class="st-grids">${panels}</div>`
-    + `<div class="src">工作台样式：榜按<b>真实涨幅（流通市值${st.chg === 'w' ? '加权' : '等权'}，剔新）</b>排序 · 前 10% 降序（最强左上）/ 后 10% 升序（最弱左上）｜ 每格=板块名 · #涨幅名次（▲N/↓N=当天名次变化）· 涨幅当天走势（虚线=MA10）· 真实涨幅 % ｜ Δ占比 pp ｜ 活跃涨跌 % ｜ 二级 ${all.length} → 各 ${GRID_K} 格</div>`;
+  const panels = [['前 10% 榜 · 涨幅降序', desc.slice(0, GRID_K)], ['后 10% 榜 · 涨幅升序', desc.slice(-GRID_K).reverse()]]
+    .map(([title, list]) => `<div class="st-panel"><div class="st-col-hd">${title}（${list.length}）</div><div class="st-cells">${list.map(cell).join('')}</div></div>`).join('');
+  return `<div class="st-grids">${panels}</div><div class="src">工作台样式：榜按<b>真实涨幅（流通市值${st.chg === 'w' ? '加权' : '等权'}，剔新）</b>排序 · 前 10% 降序（最强左上）/ 后 10% 升序（最弱左上）｜ 每格=板块名 · #涨幅名次（▲N/↓N=当天名次变化）· 涨幅当天走势（虚线=MA10）· 真实涨幅 % ｜ Δ占比 pp ｜ 活跃涨跌 % ｜ 二级 ${all.length} → 各 ${GRID_K} 格</div>`;
 }
 
-export function hitCode(t) {
-  const g = t && t.closest && t.closest('.st-bub, .st-line, .st-line-lab, .st-ql');
-  return (g && g.dataset.code) || null;
-}
+export const hitCode = (t) => t?.closest?.('.st-bub, .st-line, .st-line-lab, .st-ql')?.dataset.code || null;
 
 export function applyHl(st) {
   if (!st.body) return;
@@ -138,19 +122,16 @@ export function applyHl(st) {
 }
 
 function tipEl(st) {
-  if (st.tip && st.tip.isConnected) return st.tip;
-  const t = document.createElement('div');
-  t.className = 'st-tip'; t.hidden = true;
-  st.el.appendChild(t);
+  if (st.tip?.isConnected) return st.tip;
+  const t = document.createElement('div'); t.className = 'st-tip'; t.hidden = true; st.el.appendChild(t);
   return (st.tip = t);
 }
-
-export function hideTip(st) { if (st.tip) st.tip.hidden = true; }
+export const hideTip = (st) => { if (st.tip) st.tip.hidden = true; };
 
 export function showTip(st, code, clientX, clientY) {
   const snap = latestOf(st.track);
   if (!snap || !code) return;
-  const b = (snap.boards || {})[code] || {}, w = ((st.track && st.track.weights) || {})[code];
+  const b = (snap.boards || {})[code] || {}, w = st.track?.weights?.[code];
   const chg = chgValOf(snap, code, st.chg), val = valOf(st.track, snap, code, st.cal);
   const cel = st.celestials?.map?.get(code) || null;
   const celTip = cel ? formatCelestialTip(cel, st.celestials.items?.get(code) || {}, st.celestials.ctx) : null;
@@ -158,17 +139,14 @@ export function showTip(st, code, clientX, clientY) {
   t.innerHTML = `<b>${esc(b.name || code)}</b> <span style="color:var(--dim)">${esc(code)}</span>`
     + `<br>真实涨幅 <b class="${clsUp(chg)}" style="font-family:var(--font-mono)">${sgn(chg, 2)}%</b>`
     + `<br>超额 <b class="${clsUp(val)}" style="font-family:var(--font-mono)">${sgn(val, 2)}pp</b>`
-    + `<br>权重 ${w == null ? '—' : num(w, 2) + '%'} ｜ 活跃涨跌 <b class="${clsUp(b.amv_pct)}" style="font-family:var(--font-mono)">${sgn(b.amv_pct, 2)}%</b>`
-    + (celTip ? celTip.html : '');
-  t.hidden = false;
-  moveTip(st, clientX, clientY);
+    + `<br>权重 ${w == null ? '—' : num(w, 2) + '%'} ｜ 活跃涨跌 <b class="${clsUp(b.amv_pct)}" style="font-family:var(--font-mono)">${sgn(b.amv_pct, 2)}%</b>${celTip ? celTip.html : ''}`;
+  t.hidden = false; moveTip(st, clientX, clientY);
 }
 
 export function moveTip(st, clientX, clientY) {
   const t = tipEl(st);
   if (t.hidden) return;
-  const cx = clientX ?? st.mouse.x, cy = clientY ?? st.mouse.y, pad = 12;
-  const cr = st.el.getBoundingClientRect(), r = t.getBoundingClientRect();
+  const cx = clientX ?? st.mouse.x, cy = clientY ?? st.mouse.y, pad = 12, cr = st.el.getBoundingClientRect(), r = t.getBoundingClientRect();
   const x = (cx + pad + r.width > window.innerWidth - 8) ? cx - cr.left - r.width - pad : cx - cr.left + pad;
   const y = (cy + pad + r.height > window.innerHeight - 8) ? cy - cr.top - r.height - pad : cy - cr.top + pad;
   t.style.left = `${Math.max(4, Math.min(x, Math.max(4, st.el.clientWidth - r.width - 4))).toFixed(0)}px`;
@@ -176,9 +154,7 @@ export function moveTip(st, clientX, clientY) {
 }
 
 export function bind(st) {
-  const host = st.el, opt = { signal: st.ac.signal };
-  const inBody = (t) => Boolean(t && t.closest && t.closest('.st-body'));
-
+  const host = st.el, opt = { signal: st.ac.signal }, inBody = (t) => Boolean(t?.closest?.('.st-body'));
   host.addEventListener('mouseover', (ev) => {
     if (!inBody(ev.target)) return;
     st.mouse = { x: ev.clientX, y: ev.clientY };
@@ -187,45 +163,23 @@ export function bind(st) {
     if (k === st.hover) { moveTip(st, ev.clientX, ev.clientY); return; }
     st.hover = k; applyHl(st); showTip(st, k, ev.clientX, ev.clientY);
   }, opt);
-
-  host.addEventListener('mousemove', (ev) => {
-    if (!inBody(ev.target)) return;
-    st.mouse = { x: ev.clientX, y: ev.clientY };
-    if (st.hover) moveTip(st, ev.clientX, ev.clientY);
-  }, opt);
-
-  host.addEventListener('mouseout', (ev) => {
-    if (!inBody(ev.target)) return;
-    const k = hitCode(ev.target);
-    if (k && hitCode(ev.relatedTarget) !== k && st.hover === k) clearHover(st);
-  }, opt);
-
+  host.addEventListener('mousemove', (ev) => { if (!inBody(ev.target)) return; st.mouse = { x: ev.clientX, y: ev.clientY }; if (st.hover) moveTip(st, ev.clientX, ev.clientY); }, opt);
+  host.addEventListener('mouseout', (ev) => { if (!inBody(ev.target)) return; const k = hitCode(ev.target); if (k && hitCode(ev.relatedTarget) !== k && st.hover === k) clearHover(st); }, opt);
   host.addEventListener('mouseleave', () => { if (st.hover || (st.tip && !st.tip.hidden)) clearHover(st); }, opt);
-
   host.addEventListener('click', (ev) => {
     if (!inBody(ev.target)) return;
     const setBtn = ev.target.closest('[data-act="st-set"]');
     if (setBtn) { stSet(st, setBtn.dataset.k, setBtn.dataset.v); return; }
     const go = ev.target.closest('[data-act="st-goto"]');
-    if (go && go.dataset.code) {
-      ev.preventDefault();
-      const fn = st.hooks && st.hooks.pickBoard;
-      if (typeof fn === 'function') fn(go.dataset.code);
-      return;
-    }
+    if (go?.dataset.code) { ev.preventDefault(); const fn = st.hooks && st.hooks.pickBoard; if (typeof fn === 'function') fn(go.dataset.code); return; }
     const g = ev.target.closest('.st-bub, .st-line');
-    if (!g || !g.dataset.code) return;
+    if (!g?.dataset.code) return;
     const c = g.dataset.code, i = st.pins.indexOf(c);
     if (i >= 0) st.pins.splice(i, 1); else st.pins.push(c);
     paint(st);
   }, opt);
-
-  window.addEventListener('scroll', () => { if (st.tip && !st.tip.hidden) moveTip(st, null, null); },
-    { passive: true, capture: true, signal: st.ac.signal });
+  window.addEventListener('scroll', () => { if (st.tip && !st.tip.hidden) moveTip(st, null, null); }, { passive: true, capture: true, signal: st.ac.signal });
   window.addEventListener('blur', () => clearHover(st), { passive: true, signal: st.ac.signal });
 }
 
-export function unbind(st) {
-  try { st.ac.abort(); } catch (e) {}
-  st.tip = null; st.hover = null;
-}
+export function unbind(st) { try { st.ac.abort(); } catch (e) {} st.tip = null; st.hover = null; }

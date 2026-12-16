@@ -1,34 +1,33 @@
 // 自选池卡片前端入口（状态管理、v6 体检只读集成、3 层卡片视图与生命周期；透传 data-role="kline" / data-role="sector" / data-open-kline / data-open-amv）
-import {
-  EOD_TTL, MOD, PAYLOAD_CACHE_MS, LEVELS_CACHE_MS, HINTS_CACHE_MS,
-  esc, code6, num, pct, signCls, errText, relTime,
-  readMode, writeMode, readView, writeView, readFont, ensureStyle,
-} from './frontend/css.js';
+import { EOD_TTL, MOD, PAYLOAD_CACHE_MS, LEVELS_CACHE_MS, HINTS_CACHE_MS, esc, code6, num, pct, signCls, errText, relTime, readMode, writeMode, readView, writeView, readFont, ensureStyle } from './frontend/css.js';
 import { fresh, createSparkHydrator } from './frontend/spark.js';
-import {
-  FILTER_LABELS, hintOf, isCoreHit, isStealthDist, stealthTip, buildHintChips, hintTip,
-  klineAttrs, sectorLinksHtml, filterGroupItems, sortedGroupItems, summaryBarHtml,
-  buildLevelIndex, listTableHtml, sectorCardHtml, isMmddGroup, groupBarHtml,
-} from './frontend/render.js';
+import { FILTER_LABELS, isStealthDist, isCoreHit, filterGroupItems, sortedGroupItems, summaryBarHtml, buildLevelIndex, listTableHtml, stockRowMeta, sectorLinksHtml, sectorCardHtml, isMmddGroup, groupBarHtml } from './frontend/render.js';
 import { bindWatchlistActions } from './frontend/actions.js';
 
 ensureStyle();
 
-const mkEl = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-};
-const syncToggle = (box, sel, key, val) => {
-  if (!box) return;
-  box.querySelectorAll(sel).forEach((b) => { const on = b.dataset[key] === val; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); });
-};
+const mkEl = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const syncToggle = (box, sel, key, val) => { if (box) box.querySelectorAll(sel).forEach((b) => { const on = b.dataset[key] === val; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); }); };
 const mkSeg = (cls, items, attr, btnCls, lead) => {
   const box = mkEl('div', cls);
   if (lead) box.append(lead);
   for (const [k, label] of items) { const b = mkEl('button', btnCls, label); b.type = 'button'; b.dataset[attr] = k; box.append(b); }
   return box;
+};
+
+const stockCardHtml = (S, it) => {
+  const { q, sec, hit, rowHasBad, scVal, scGrade, tipStr, allChips, c6, ka, qsrc } = stockRowMeta(S, it, 2);
+  const isCore = !rowHasBad && isCoreHit(hit), fullTip = tipStr || '暂无 v6 体检数据', firstBuy = (it.badges || [])[0];
+  const scBadge = scVal ? '<span class="wl-card-sc" title="v6 通用打分"><b>' + esc(scVal) + '</b>' + (scGrade ? '<i class="wl-dsg g-' + esc(scGrade) + '">' + esc(scGrade) + '</i>' : '') + '</span>' : '';
+  const cornerBadge = rowHasBad ? '<span class="wl-htag bad" title="' + esc(fullTip) + '">红灯</span>' : (firstBuy ? '<span class="wl-bd" title="' + esc(firstBuy.desc || '') + '">' + esc(firstBuy.label) + '</span>' : '');
+  return '<div class="wl-wc' + (rowHasBad ? ' is-risk' : (isCore ? ' is-core' : '')) + '" draggable="true" data-code="' + esc(it.code) + '" data-kind="stock" data-group="' + esc(it.group || '') + '" title="拖拽可改顺序 / 拖到其它同类型分组换组"><div class="wl-chart-box is-stock">'
+    + '<div class="wl-ov-tl"><span class="wl-nm is-link" ' + ka + ' title="点名称看 K 线（' + esc(c6) + '）">' + esc(it.name || c6) + '</span><span class="wl-cd is-link" ' + ka + ' title="点代码看 K 线">' + esc(c6) + '</span></div>'
+    + '<div class="wl-ov-tr" title="' + qsrc + '"><span class="wl-price">' + num(q.price, 2) + '</span><span class="wl-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></div>'
+    + '<div class="wl-ov-act"><span class="wl-grip" aria-hidden="true" title="拖拽可改顺序 / 拖到分组换组">⋮⋮</span><button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="从当前分组移出">✕</button></div>'
+    + '<svg class="wl-main" viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"></svg><svg class="wl-sub" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true"></svg></div>'
+    + '<div class="wl-wc-ft"><div class="wl-wc-hints" title="' + esc(fullTip) + '">' + scBadge + cornerBadge
+    + (allChips.map((c) => '<span class="wl-htag ' + c.cls + '">' + esc(c.txt) + '</span>').join('') || '<span class="wl-hint-calm">' + (hit ? '平稳观察' : '—') + '</span>')
+    + sectorLinksHtml(sec.l2, sec.true_cluster) + '</div></div></div>';
 };
 
 export default {
@@ -54,26 +53,20 @@ export default {
         if (!handled) console.debug('[watchlist] 无监听方：', name, detail);
       };
 
-      const wrap = div('wl-root'); wrap.dataset.wlFont = S.font;
-      const head = div('wl-head'), title = mkEl('h2', 'wl-title', '自选池'), meta = div('wl-meta', '');
-      const search = div('wl-search'), input = mkEl('input'), drop = div('wl-drop'); drop.hidden = true;
-      Object.assign(input, { type: 'text', placeholder: '搜股票 / 板块 / 代码…', autocomplete: 'off', spellcheck: false });
-      input.setAttribute('aria-label', '搜索后加入自选池'); search.append(input, drop);
-      const mmdd = div('wl-groups wl-mmdd');
-      const viewBox = mkSeg('wl-view-seg', [['list', '列表'], ['card', '卡片']], 'wlView', 'wl-view-btn');
+      const wrap = div('wl-root'), head = div('wl-head'), title = mkEl('h2', 'wl-title', '自选池'), meta = div('wl-meta', '');
+      wrap.dataset.wlFont = S.font;
+      const search = div('wl-search'), input = Object.assign(mkEl('input'), { type: 'text', placeholder: '搜股票 / 板块 / 代码…', autocomplete: 'off', spellcheck: false }), drop = div('wl-drop');
+      drop.hidden = true; input.setAttribute('aria-label', '搜索后加入自选池'); search.append(input, drop);
+      const mmdd = div('wl-groups wl-mmdd'), viewBox = mkSeg('wl-view-seg', [['list', '列表'], ['card', '卡片']], 'wlView', 'wl-view-btn');
       const fontBox = mkSeg('wl-font-seg', [['sm', '小'], ['md', '中'], ['lg', '大']], 'wlFont', 'wl-font-btn', mkEl('span', 'wl-font-lbl', '字号'));
-      const ledgerBtn = mkEl('button', 'wl-view-btn', '📥 识股 / 交割单');
-      ledgerBtn.type = 'button'; ledgerBtn.title = '文本/截图批量识股入池 · 导入券商交割单与真实持仓（直连 K 线 B/S 点）';
+      const ledgerBtn = Object.assign(mkEl('button', 'wl-view-btn', '📥 识股 / 交割单'), { type: 'button', title: '文本/截图批量识股入池 · 导入券商交割单与真实持仓（直连 K 线 B/S 点）' });
       ledgerBtn.addEventListener('click', () => emit('panel:open-real-ledger', { group: S.group }));
-      const modeBox = div('wl-mode');
+      const modeBox = div('wl-mode'), bar = div('wl-bar'), groups = div('wl-groups'), summary = div('wl-summary'), msg = div('wl-msg', ''), body = div('wl-body');
       head.append(meta, div('wl-gap'), ledgerBtn, viewBox, fontBox, modeBox, mmdd);
-
-      const bar = div('wl-bar'), groups = div('wl-groups'), summary = div('wl-summary'), msg = div('wl-msg', ''), body = div('wl-body');
       bar.append(groups); summary.hidden = true;
-      const src = div('wl-src', '列表视图为 6 列高信号排布（点击表头排序，点 # 恢复拖拽序）；点击上方体检摘要胶囊可就地聚焦筛选；'
-        + '支持列表/卡片切换、拖拽改序与拖入分组标签换组。v6 打分与体检提示直连 score 插件唯一源（收盘口径），防线取自 focus_levels，买点徽标取自 buy_signal.db。');
-      wrap.append(head, bar, summary, msg, body, src); root.append(wrap);
+      const src = div('wl-src', '列表视图为 6 列高信号排布（点击表头排序，点 # 恢复拖拽序）；点击上方体检摘要胶囊可就地聚焦筛选；支持列表/卡片切换、拖拽改序与拖入分组标签换组。v6 打分与体检提示直连 score 插件唯一源（收盘口径），防线取自 focus_levels，买点徽标取自 buy_signal.db。');
       const ld = div('wl-loading'); ld.append(div('wl-spin'), div('wl-loading-txt', '正在加载自选池…')); body.append(ld);
+      wrap.append(head, bar, summary, msg, body, src); root.append(wrap);
       S.el = { wrap, head, title, meta, input, drop, mmdd, view: viewBox, font: fontBox, bar, groups, summary, mode: modeBox, msg, body, src };
 
       const groupsOf = () => (S.data && S.data.groups) || [];
@@ -88,53 +81,20 @@ export default {
       const findGroup = (gid) => groupsOf().find((g) => g.id === gid) || null;
       const { hydrate } = createSparkHydrator({ S, api, groupItems });
 
-      const stockCardHtml = (it) => {
-        const q = it.quote || {}, sec = it.sector || {}, hit = hintOf(it.code), { hasBad, chips } = buildHintChips(hit, 2);
-        const stealth = isStealthDist(it), rowHasBad = hasBad || stealth, isCore = !rowHasBad && isCoreHit(hit);
-        const fullTip = [stealth ? stealthTip(it) : '', hit ? hintTip(hit) : ''].filter(Boolean).join('｜') || '暂无 v6 体检数据';
-        const cardChips = stealth ? [{ cls: 'bad', txt: '5m暗中派发' }].concat(chips.slice(0, 1)) : chips;
-        const scVal = (hit && hit[5] != null && isFinite(Number(hit[5]))) ? Number(hit[5]).toFixed(1) : '';
-        const scBadge = scVal ? '<span class="wl-card-sc" title="v6 通用打分"><b>' + esc(scVal) + '</b>' + (hit[6] ? '<i class="wl-dsg g-' + esc(String(hit[6])) + '">' + esc(String(hit[6])) + '</i>' : '') + '</span>' : '';
-        const firstBuy = (it.badges || [])[0];
-        const cornerBadge = rowHasBad ? '<span class="wl-htag bad" title="' + esc(fullTip) + '">红灯</span>'
-          : (firstBuy ? '<span class="wl-bd" title="' + esc(firstBuy.desc || '') + '">' + esc(firstBuy.label) + '</span>' : '');
-        const c6 = code6(it.code), ka = klineAttrs(it), qsrc = (S.mode === 'live' && it.quote_source === 'live') ? '实时（tick_feed）' : '收盘';
-        return '<div class="wl-wc' + (rowHasBad ? ' is-risk' : (isCore ? ' is-core' : '')) + '" draggable="true" data-code="' + esc(it.code)
-          + '" data-kind="stock" data-group="' + esc(it.group || '') + '" title="拖拽可改顺序 / 拖到其它同类型分组换组"><div class="wl-chart-box is-stock">'
-          + '<div class="wl-ov-tl"><span class="wl-nm is-link" ' + ka + ' title="点名称看 K 线（' + esc(c6) + '）">' + esc(it.name || c6)
-          + '</span><span class="wl-cd is-link" ' + ka + ' title="点代码看 K 线">' + esc(c6) + '</span></div>'
-          + '<div class="wl-ov-tr" title="' + qsrc + '"><span class="wl-price">' + num(q.price, 2) + '</span><span class="wl-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></div>'
-          + '<div class="wl-ov-act"><span class="wl-grip" aria-hidden="true" title="拖拽可改顺序 / 拖到分组换组">⋮⋮</span>'
-          + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="从当前分组移出">✕</button></div>'
-          + '<svg class="wl-main" viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"></svg>'
-          + '<svg class="wl-sub" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true"></svg></div>'
-          + '<div class="wl-wc-ft"><div class="wl-wc-hints" title="' + esc(fullTip) + '">' + scBadge + cornerBadge
-          + (cardChips.map((c) => '<span class="wl-htag ' + c.cls + '">' + esc(c.txt) + '</span>').join('') || '<span class="wl-hint-calm">' + (hit ? '平稳观察' : '—') + '</span>')
-          + sectorLinksHtml(sec.l2, sec.true_cluster) + '</div></div></div>';
-      };
-
       const renderMmdd = () => {
         if (!S.el.mmdd) return;
         const gs = groupsOf().filter(isMmddGroup).sort((a, b) => String(b.name).localeCompare(String(a.name)));
         S.el.mmdd.innerHTML = gs.length
-          ? gs.map((g) => '<span class="wl-group' + (g.id === S.group ? ' is-on' : '') + '" data-gid="' + esc(g.id) + '" data-gkind="stock" data-gname="' + esc(g.name)
-            + '" title="' + esc(String(g.name) + ' 当日选股 · ' + (Number(g.count) || 0) + ' 只') + '">' + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span></span>').join('')
+          ? gs.map((g) => '<span class="wl-group' + (g.id === S.group ? ' is-on' : '') + '" data-gid="' + esc(g.id) + '" data-gkind="stock" data-gname="' + esc(g.name) + '" title="' + esc(String(g.name) + ' 当日选股 · ' + (Number(g.count) || 0) + ' 只') + '">' + esc(g.name) + '<span class="wl-gn">' + (Number(g.count) || 0) + '</span></span>').join('')
           : '<span class="wl-mmdd-empty">还没有日期分组</span>';
       };
-      mmdd.addEventListener('click', (ev) => {
-        const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null;
-        if (pill && pill.dataset.gid && pill.dataset.gid !== S.group) { S.group = pill.dataset.gid; S.filter = ''; render(); }
-      });
+      mmdd.addEventListener('click', (ev) => { const pill = ev.target && ev.target.closest ? ev.target.closest('.wl-group') : null; if (pill && pill.dataset.gid && pill.dataset.gid !== S.group) { S.group = pill.dataset.gid; S.filter = ''; render(); } });
       const renderFontToggle = () => { if (S.el.wrap) S.el.wrap.dataset.wlFont = S.font; syncToggle(S.el.font, '.wl-font-btn', 'wlFont', S.font); };
-      viewBox.addEventListener('click', (ev) => {
-        const k = ev.target && ev.target.closest && ev.target.closest('[data-wl-view]') && ev.target.closest('[data-wl-view]').dataset.wlView;
-        if (k && S.view !== k) { S.view = k; writeView(k); lastSig = ''; render(); }
-      });
+      viewBox.addEventListener('click', (ev) => { const btn = ev.target && ev.target.closest ? ev.target.closest('[data-wl-view]') : null; const k = btn && btn.dataset.wlView; if (k && S.view !== k) { S.view = k; writeView(k); lastSig = ''; render(); } });
 
       const renderMode = () => {
         S.el.mode.textContent = '';
-        const sw = mkEl('button', 'wl-sw' + (S.mode === 'live' ? ' is-live' : ''));
-        sw.type = 'button'; sw.title = '盘后=收盘数据 · 实时=当日分时';
+        const sw = Object.assign(mkEl('button', 'wl-sw' + (S.mode === 'live' ? ' is-live' : '')), { type: 'button', title: '盘后=收盘数据 · 实时=当日分时' });
         sw.setAttribute('aria-label', '盘后/实时切换'); sw.setAttribute('aria-pressed', String(S.mode === 'live'));
         sw.append(document.createElement('i'));
         sw.addEventListener('click', () => switchMode(S.mode === 'live' ? 'eod' : 'live'));
@@ -146,10 +106,7 @@ export default {
       const dataSig = (d) => {
         const items = (d && d.items) || [];
         return [d && d.quote_asof || '', S.mode, S.view, S.sort ? S.sort.key + ':' + S.sort.dir : '', S.group, S.filter || '', items.length].join('#')
-          + items.map((it) => {
-            const q = it.quote || {};
-            return '|' + [it.code, itemGroupsOf(it).join('+'), it.order, q.price, q.change_pct, it.regime, it.level, it.pct, (it.badges || []).map((b) => (b && b.label) || '').join('+'), isStealthDist(it) ? '1' : '0'].join(',');
-          }).join('');
+          + items.map((it) => { const q = it.quote || {}; return '|' + [it.code, itemGroupsOf(it).join('+'), it.order, q.price, q.change_pct, it.regime, it.level, it.pct, (it.badges || []).map((b) => (b && b.label) || '').join('+'), isStealthDist(it) ? '1' : '0'].join(','); }).join('');
       };
 
       const tryPatchPriceCells = (visible, isSec, nextBodyKey, effectiveLive) => {
@@ -160,15 +117,13 @@ export default {
         list.forEach((it, i) => {
           const el = nodes[i], q = it.quote || {};
           if (isSec) {
-            const cEl = isList ? (el.children[4] && el.children[4].querySelector('span')) : el.querySelector('[data-kv="0"] b');
+            const cEl = isList ? (el.children[4] && el.children[4].querySelector('span')) : el.querySelector('[data-kv="0"] b'), dEl = isList && el.children[5] && el.children[5].querySelector('.wl-list-lv');
             if (cEl) { cEl.className = signCls(it.pct); cEl.textContent = pct(it.pct); }
-            const dEl = isList && el.children[5] && el.children[5].querySelector('.wl-list-lv');
             if (dEl) dEl.textContent = it.quote_date || '—';
           } else {
-            const pEl = el.querySelector(isList ? '.wl-px-main' : '.wl-price'), cEl = el.querySelector(isList ? '.wl-px-chg' : '.wl-chg');
+            const pEl = el.querySelector(isList ? '.wl-px-main' : '.wl-price'), cEl = el.querySelector(isList ? '.wl-px-chg' : '.wl-chg'), box = isList && el.querySelector('.wl-px-cell');
             if (pEl) pEl.textContent = num(q.price, 2);
             if (cEl) { cEl.className = (isList ? 'wl-px-chg ' : 'wl-chg ') + signCls(q.change_pct); cEl.textContent = pct(q.change_pct); }
-            const box = isList && el.querySelector('.wl-px-cell');
             if (box) box.title = (effectiveLive && it.quote_source === 'live') ? '实时（tick_feed）' : '收盘';
           }
         });
@@ -176,42 +131,28 @@ export default {
       };
 
       const renderBody = (opts) => {
-        const items = groupItems(), isSec = (findGroup(S.group) || { kind: 'stock' }).kind === 'sector';
-        if (!items.length) {
-          S.bodyKey = ''; S.els = new Map(); S.el.body.textContent = '';
-          S.el.body.append(div('wl-empty-hint', '「' + ((findGroup(S.group) || {}).name || '该分组') + '」暂无条目。用顶部搜索框加入，或把其它分组的条目拖到上方同类型分组标签。'));
-          return;
-        }
+        const items = groupItems(), isSec = (findGroup(S.group) || { kind: 'stock' }).kind === 'sector', clearBody = () => { S.bodyKey = ''; S.els = new Map(); S.el.body.textContent = ''; };
+        if (!items.length) { clearBody(); S.el.body.append(div('wl-empty-hint', '「' + ((findGroup(S.group) || {}).name || '该分组') + '」暂无条目。用顶部搜索框加入，或把其它分组的条目拖到上方同类型分组标签。')); return; }
         const visible = filterGroupItems(S, items, isSec);
-        if (!visible.length) {
-          S.bodyKey = ''; S.els = new Map();
-          S.el.body.innerHTML = '<div class="wl-filter-empty"><span>当前筛选「' + esc(FILTER_LABELS[S.filter] || S.filter) + '」下暂无标的</span><button type="button" class="wl-reset-btn" data-act="reset-filter">查看全组</button></div>';
-          return;
-        }
+        if (!visible.length) { clearBody(); S.el.body.innerHTML = '<div class="wl-filter-empty"><span>当前筛选「' + esc(FILTER_LABELS[S.filter] || S.filter) + '」下暂无标的</span><button type="button" class="wl-reset-btn" data-act="reset-filter">查看全组</button></div>'; return; }
         const nextBodyKey = [S.group, S.view, isSec ? '1' : '0', S.filter || '', S.sort ? S.sort.key + ':' + S.sort.dir : '', MOD.levels.at || 0, MOD.hints.at || 0].join('#');
         if (opts && opts.patchPrices && tryPatchPriceCells(visible, isSec, nextBodyKey, (opts && opts.forceLive) || S.mode === 'live')) return;
-        S.bodyKey = nextBodyKey; S.els = new Map(); S.el.body.textContent = '';
-        if (S.view !== 'card') {
-          S.el.body.innerHTML = listTableHtml(S, visible, isSec);
-          S.el.body.querySelectorAll('.wl-tr').forEach((r) => S.els.set(r.dataset.code, r));
-          return;
-        }
+        clearBody(); S.bodyKey = nextBodyKey;
+        if (S.view !== 'card') { S.el.body.innerHTML = listTableHtml(S, visible, isSec); S.el.body.querySelectorAll('.wl-tr').forEach((r) => S.els.set(r.dataset.code, r)); return; }
         const grid = div('wl-grid' + (isSec ? ' is-sec' : ''));
-        grid.innerHTML = visible.map((it) => (it.kind === 'sector' ? sectorCardHtml(it) : stockCardHtml(it))).join('');
-        S.el.body.append(grid);
-        grid.querySelectorAll('.wl-wc').forEach((c) => S.els.set(c.dataset.code, c));
+        grid.innerHTML = visible.map((it) => (it.kind === 'sector' ? sectorCardHtml(it) : stockCardHtml(S, it))).join('');
+        S.el.body.append(grid); grid.querySelectorAll('.wl-wc').forEach((c) => S.els.set(c.dataset.code, c));
       };
 
+      const setHtml = (prop, el, html) => { if (S[prop] !== html) { S[prop] = html; el.innerHTML = html; } };
       const render = (opts) => {
         const d = S.data || {}, st = d.stats || {};
         S.el.meta.textContent = (st.total ?? (d.items || []).length) + ' 只 · 股 ' + (st.stocks ?? 0) + ' / 板 ' + (st.sectors ?? 0) + ' · 行情 ' + relTime(d.quote_asof);
-        const gHtml = groupBarHtml(S, groupsOf);
-        if (S._groupsHtml !== gHtml) { S._groupsHtml = gHtml; S.el.groups.innerHTML = gHtml; }
+        setHtml('_groupsHtml', S.el.groups, groupBarHtml(S, groupsOf));
         renderMmdd(); syncToggle(S.el.view, '.wl-view-btn', 'wlView', S.view); renderFontToggle();
         if (!(opts && opts.patchPrices) || S._modePainted !== S.mode) { S._modePainted = S.mode; renderMode(); }
         const sumHtml = summaryBarHtml(S, groupItems(), (findGroup(S.group) || { kind: 'stock' }).kind === 'sector');
-        if (S._sumHtml !== sumHtml) { S._sumHtml = sumHtml; S.el.summary.innerHTML = sumHtml; }
-        S.el.summary.hidden = !sumHtml;
+        setHtml('_sumHtml', S.el.summary, sumHtml); S.el.summary.hidden = !sumHtml;
         const sig = dataSig(d) + '#' + (MOD.levels.at || 0) + '#' + (MOD.hints.at || 0);
         if (!(opts && opts.patchPrices) && S.mode === 'eod' && sig === lastSig && !eodStale()) return;
         lastSig = sig; renderBody(opts);
@@ -219,8 +160,8 @@ export default {
       };
 
       const loadHintsForItems = async (items) => {
-        if (!S.alive || MOD.hints.disabled) return;
         const hc = MOD.hints;
+        if (!S.alive || hc.disabled) return;
         if (hc.at && (Date.now() - hc.at) >= HINTS_CACHE_MS) hc.fetched.clear();
         const uniq = [...new Set((items || []).filter((it) => it && it.kind === 'stock').map((it) => code6(it.code)).filter((c6) => /^\d{6}$/.test(c6) && !hc.fetched.has(c6)))];
         if (!uniq.length) return;
@@ -266,8 +207,8 @@ export default {
           });
         let d = null;
         try {
-          const r = await Promise.all([api.get('/api/p/watchlist/enriched' + (o.forceLive || S.mode === 'live' ? '?mode=live' : '')), Promise.race([levelsP, new Promise((res) => setTimeout(() => res(null), 180))])]);
-          d = r[0]; if (r[1]) S.levels = r[1];
+          const [ed, lv] = await Promise.all([api.get('/api/p/watchlist/enriched' + (o.forceLive || S.mode === 'live' ? '?mode=live' : '')), Promise.race([levelsP, new Promise((res) => setTimeout(() => res(null), 180))])]);
+          d = ed; if (lv) S.levels = lv;
         } catch (e) { if (!o.silent) { body.textContent = ''; showMsg('加载失败：' + errText(e), true); } return; }
         if (!S.alive) return;
         MOD.payload = { at: Date.now(), data: d || {} };
@@ -289,12 +230,11 @@ export default {
           }
         } finally { S.simBusy = false; }
       };
-
       const switchMode = (mode) => {
         const next = mode === 'live' ? 'live' : 'eod';
         if (next === S.mode) return;
         S.mode = next; writeMode(next);
-        if (next === 'live') { S.live.clear(); S.secLive.clear(); } else { S.eod.clear(); S.secEod.clear(); }
+        (next === 'live' ? [S.live, S.secLive] : [S.eod, S.secEod]).forEach((m) => m.clear());
         loadAll();
       };
 
@@ -303,13 +243,12 @@ export default {
       document.addEventListener('panel:watchlist-updated', S.onWlUpdated);
 
       const pc = MOD.payload;
-      if (pc.data && (Date.now() - pc.at) < PAYLOAD_CACHE_MS) {
+      if (pc && pc.data && (Date.now() - pc.at) < PAYLOAD_CACHE_MS) {
         if (MOD.levels.data && (Date.now() - MOD.levels.at) < LEVELS_CACHE_MS) S.levels = MOD.levels.data;
         applyData(pc.data);
       }
       loadAll();
     },
-
     async unmount() {
       const S = this._wl;
       if (!S) return;
@@ -318,18 +257,10 @@ export default {
       if (S.onWlUpdated) document.removeEventListener('panel:watchlist-updated', S.onWlUpdated);
       S.els.clear(); this._wl = null;
     },
-
     async refresh() {
-      const S = this._wl;
-      if (!S || !S.alive || S.drag || S.editing) return;
-      const input = S.el.input;
-      if (input && (document.activeElement === input || String(input.value || '').trim())) return;
-      await S.reload();
+      const S = this._wl, input = S && S.el.input;
+      if (S && S.alive && !S.drag && !S.editing && !(input && (document.activeElement === input || String(input.value || '').trim()))) await S.reload();
     },
-
-    async onSimClockChange(ev) {
-      const S = this._wl;
-      if (S && S.alive && S.onSimClockChange) await S.onSimClockChange(ev);
-    },
+    async onSimClockChange(ev) { if (this._wl && this._wl.alive && this._wl.onSimClockChange) await this._wl.onSimClockChange(ev); },
   }],
 };

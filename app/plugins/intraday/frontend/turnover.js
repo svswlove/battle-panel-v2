@@ -1,81 +1,53 @@
 // intraday 卡 · 两市成交额（成交额分时 + 对比 + 涨跌家数）
 import { esc, num, pct, clsUp as cls, fmtAmount } from './format.js';
 
-export const br880AmountTxt = (breadth) => {
-  const a = breadth && breadth.today ? breadth.today.amount : null;
-  return a != null ? fmtAmount(a) : '<span class="muted">无数据</span>';
-};
-
-export const isClosed = (t) => t != null && t.progress != null && Number(t.progress) >= 1;
+export const br880AmountTxt = (breadth) => { const a = breadth?.today?.amount; return a != null ? fmtAmount(a) : '<span class="muted">无数据</span>'; };
+export const isClosed = (t) => t?.progress != null && Number(t.progress) >= 1;
 
 export function forecastRowHtml(t) {
-  const o = t || {};
-  const prog = o.progress == null ? null : Number(o.progress);
-  const total = o.total_amount == null ? null : Number(o.total_amount);
-  const fc = o.forecast_full_day_amount == null ? null : Number(o.forecast_full_day_amount);
+  const o = t || {}, prog = o.progress == null ? null : Number(o.progress);
+  const total = o.total_amount == null ? null : Number(o.total_amount), fc = o.forecast_full_day_amount == null ? null : Number(o.forecast_full_day_amount);
   let denom = '';
   if (prog != null) {
     const w = (o.estimate_method === 'profile' && total > 0 && fc > 0) ? (total / fc) : null;
     denom = (w != null && w >= 0.005 && w <= 1.05)
-      ? ' <span class="src" title="预估 = 今日累计 ÷ 量能进度；量能进度 = 近 20 日同刻累计占全天中位数">量能 ' + num(w * 100, 0) + '%</span>'
-      : ' <span class="src" title="预估 = 今日累计 ÷ 时间进度">时间 ' + num(prog * 100, 0) + '%</span>';
+      ? ` <span class="src" title="预估 = 今日累计 ÷ 量能进度；量能进度 = 近 20 日同刻累计占全天中位数">量能 ${num(w * 100, 0)}%</span>`
+      : ` <span class="src" title="预估 = 今日累计 ÷ 时间进度">时间 ${num(prog * 100, 0)}%</span>`;
   }
-  return '<div class="to-kv"><span class="to-lab">预估今日全天'
-    + (o.estimated ? ' <span class="src">(估算)</span>' : '') + '</span><span class="to-val">'
-    + fmtAmount(o.forecast_full_day_amount) + denom + '</span></div>';
+  return `<div class="to-kv"><span class="to-lab">预估今日全天${o.estimated ? ' <span class="src">(估算)</span>' : ''}</span><span class="to-val">${fmtAmount(o.forecast_full_day_amount)}${denom}</span></div>`;
 }
 
 export function turnoverKvHtml(to, breadth) {
-  const t = to || {};
-  const prevReal = t.prev_time_source === 'qmt-1m' && t.prev_same_time_amount != null;
-  const diff = (prevReal && t.prev_same_time_diff_pct != null)
-    ? ' <span class="' + cls(t.prev_same_time_diff_pct) + '">' + pct(t.prev_same_time_diff_pct) + '</span>' : '';
-  const closed = isClosed(t);
-  return '<div class="to-kv"><span class="to-lab">' + (closed ? '今日全天' : '当前累计')
-    + ' <span class="src">880005</span></span><span class="to-val">' + br880AmountTxt(breadth) + '</span></div>'
-    + '<div class="to-kv"><span class="to-lab">' + (closed ? '昨日全天' : '昨日同时刻') + '</span><span class="to-val">'
-    + (prevReal ? fmtAmount(t.prev_same_time_amount) : '<span class="muted">无数据</span>') + diff + '</span></div>'
-    + (closed ? '' : forecastRowHtml(t))
-    + '<div class="src">' + esc(t.source || '') + '</div>';
+  const t = to || {}, prevReal = t.prev_time_source === 'qmt-1m' && t.prev_same_time_amount != null, closed = isClosed(t);
+  const diff = (prevReal && t.prev_same_time_diff_pct != null) ? ` <span class="${cls(t.prev_same_time_diff_pct)}">${pct(t.prev_same_time_diff_pct)}</span>` : '';
+  return `<div class="to-kv"><span class="to-lab">${closed ? '今日全天' : '当前累计'} <span class="src">880005</span></span><span class="to-val">${br880AmountTxt(breadth)}</span></div>`
+    + `<div class="to-kv"><span class="to-lab">${closed ? '昨日全天' : '昨日同时刻'}</span><span class="to-val">${prevReal ? fmtAmount(t.prev_same_time_amount) : '<span class="muted">无数据</span>'}${diff}</span></div>`
+    + (closed ? '' : forecastRowHtml(t)) + `<div class="src">${esc(t.source || '')}</div>`;
 }
 
-export const turnoverCompareHtml = (to, breadth) =>
-  '<div class="it-to-card"><div class="it-to-h">成交额对比</div>' + turnoverKvHtml(to, breadth) + '</div>';
+export const turnoverCompareHtml = (to, breadth) => `<div class="it-to-card"><div class="it-to-h">成交额对比</div>${turnoverKvHtml(to, breadth)}</div>`;
+export const turnoverFootHtml = (to) => `<div class="src">${esc(to?.asof || '')}</div>`;
 
-export const turnoverFootHtml = (to) => '<div class="src">' + esc((to && to.asof) || '') + '</div>';
-
-function hm2m(t) {
-  const p = String(t == null ? '' : t).split(':');
-  const h = +p[0], m = +p[1];
-  return (isNaN(h) || isNaN(m)) ? null : h * 60 + m;
-}
+const hm2m = (t) => { const p = String(t == null ? '' : t).split(':'), h = +p[0], m = +p[1]; return (isNaN(h) || isNaN(m)) ? null : h * 60 + m; };
 
 export function turnoverChart(to) {
-  const t = to || {};
-  const pick = (arr) => (arr || []).filter((p) => {
-    const m = hm2m(p.t);
-    return m != null && ((m >= 570 && m <= 690) || (m >= 780 && m <= 900));
-  });
+  const t = to || {}, pick = (arr) => (arr || []).filter((p) => { const m = hm2m(p.t); return m != null && ((m >= 570 && m <= 690) || (m >= 780 && m <= 900)); });
   const st = pick(t.series_today), sp = pick(t.series_prev);
   if (!st.length && !sp.length) return '<p class="muted">成交额分时：暂无数据（盘中累积后显示）</p>';
-  const W = 240, H = 56, pad = 3, m0 = 570, m1 = 900;
-  const X = (m) => pad + ((m - m0) / (m1 - m0)) * (W - 2 * pad);
-  const maxY = Math.max(1, ...st.map((p) => p.a), ...sp.map((p) => p.a));
-  const Y = (a) => H - pad - (a / maxY) * (H - 2 * pad);
-  const path = (arr) => arr.map((p, i) => (i ? 'L' : 'M') + num(X(hm2m(p.t)), 1) + ',' + num(Y(p.a), 1)).join(' ');
-  const midX = X(m0 + 120);
-  return '<svg class="to-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'
-    + '<line x1="' + midX + '" y1="' + pad + '" x2="' + midX + '" y2="' + (H - pad) + '" class="to-mid"/>'
-    + '<path class="to-prev" d="' + (sp.length ? path(sp) : '') + '"/><path class="to-today" d="' + path(st) + '"/></svg>'
-    + '<div class="src">纵轴峰值 ' + fmtAmount(maxY) + '（归一）' + (sp.length ? '' : '｜昨日分时不可得（无数据）') + '</div>';
+  const W = 240, H = 56, pad = 3, m0 = 570, m1 = 900, X = (m) => pad + ((m - m0) / (m1 - m0)) * (W - 2 * pad);
+  const maxY = Math.max(1, ...st.map((p) => p.a), ...sp.map((p) => p.a)), Y = (a) => H - pad - (a / maxY) * (H - 2 * pad);
+  const path = (arr) => arr.map((p, i) => `${i ? 'L' : 'M'}${num(X(hm2m(p.t)), 1)},${num(Y(p.a), 1)}`).join(' '), midX = X(m0 + 120);
+  return `<svg class="to-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><line x1="${midX}" y1="${pad}" x2="${midX}" y2="${H - pad}" class="to-mid"/>`
+    + `<path class="to-prev" d="${sp.length ? path(sp) : ''}"/><path class="to-today" d="${path(st)}"/></svg>`
+    + `<div class="src">纵轴峰值 ${fmtAmount(maxY)}（归一）${sp.length ? '' : '｜昨日分时不可得（无数据）'}</div>`;
 }
 
 export function turnoverHtml(to, breadth, opts) {
   const o = opts || {};
   if (o.chart == null && o.breadth == null) return turnoverCompareHtml(to, breadth) + turnoverFootHtml(to);
   const cards = [];
-  if (o.chart != null) cards.push('<div class="it-to-card to-c-chart"><div class="it-to-h">成交额分时</div>' + o.chart + '</div>');
+  if (o.chart != null) cards.push(`<div class="it-to-card to-c-chart"><div class="it-to-h">成交额分时</div>${o.chart}</div>`);
   cards.push(turnoverCompareHtml(to, breadth));
-  if (o.breadth != null) cards.push('<div class="it-to-card"><div class="it-to-h">涨跌家数 · 涨跌停（今日 ｜ 昨日）</div>' + o.breadth + '</div>');
-  return '<div class="to-cards">' + cards.join('') + '</div>' + turnoverFootHtml(to);
+  if (o.breadth != null) cards.push(`<div class="it-to-card"><div class="it-to-h">涨跌家数 · 涨跌停（今日 ｜ 昨日）</div>${o.breadth}</div>`);
+  return `<div class="to-cards">${cards.join('')}</div>${turnoverFootHtml(to)}`;
 }

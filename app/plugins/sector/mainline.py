@@ -2,6 +2,7 @@
 """sector 插件 · 0AMV 主线池（v3 优先 + v2 回退）与个股龙头/中军角色读取助手（严格只读）。"""
 from __future__ import annotations
 
+import contextlib
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.shared.live_overlay import lookup_quote
@@ -16,40 +17,26 @@ _V3_SEC_KEYS = ("lifecycle_stage", "lifecycle_cn", "crowd_score", "crowd_warn", 
                 "sr250_d_overhead", "sr250_near_ceiling")
 _THEME_SUB_KEYS, _THEME_STK_KEYS = ("l2_sectors", "l3_sectors", "core_concepts"), ("u40_leaders", "micro_cap_leaders", "core_mids")
 
-
 def _read_panel_key(ctx: Any, key: str) -> Dict[str, Any]:
     if callable(fn := getattr(ctx, "panel_json", None)):
-        try:
-            doc = fn(key)
-            return doc if isinstance(doc, dict) else {}
-        except Exception:  # noqa: BLE001
-            pass
+        with contextlib.suppress(Exception):
+            if isinstance((doc := fn(key)), dict): return doc
     return {}
-
 
 def _load_doc(ctx: Any, ver: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
     v = str(ver or "auto").strip().lower()
-    if v in ("v2", "v3"):
-        return _read_panel_key(ctx, PANEL_KEY_V3 if v == "v3" else PANEL_KEY_V2), v
+    if v in ("v2", "v3"): return _read_panel_key(ctx, PANEL_KEY_V3 if v == "v3" else PANEL_KEY_V2), v
     doc_v3 = _read_panel_key(ctx, PANEL_KEY_V3)
     return (doc_v3, "v3") if (doc_v3 and isinstance(doc_v3.get("meta"), dict)) else (_read_panel_key(ctx, PANEL_KEY_V2), "v2")
 
-
 def _copy_dict_lists(d: Dict[str, Any], list_keys: Iterable[str]) -> Dict[str, Any]:
-    out = dict(d)
-    for k in list_keys:
-        if isinstance(out.get(k), list):
-            out[k] = [dict(x) if isinstance(x, dict) else x for x in out[k]]
-    return out
-
+    return {**d, **{k: [dict(x) if isinstance(x, dict) else x for x in d[k]] for k in list_keys if isinstance(d.get(k), list)}}
 
 def _pick_sec(src: Dict[str, Any], extra: Tuple[str, ...] = (), code: Optional[str] = None) -> Dict[str, Any]:
     item = {k: src.get(k) for k in _BASE_SEC_KEYS + extra}
-    if code is not None:
-        item["code"] = code
+    if code is not None: item["code"] = code
     item.update({vk: src[vk] for vk in _V3_SEC_KEYS if src.get(vk) is not None})
     return item
-
 
 def _overlay_stocks(obj: Dict[str, Any], keys: Iterable[str], q_idx: Dict[str, Any]) -> bool:
     hit = False
@@ -58,7 +45,6 @@ def _overlay_stocks(obj: Dict[str, Any], keys: Iterable[str], q_idx: Dict[str, A
             if isinstance(x, dict) and (spct := _live_pct.quote_pct(lookup_quote(q_idx, x.get("code6") or x.get("code")))) is not None:
                 x["pct"], hit = round(spct, 2), True
     return hit
-
 
 def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = None) -> Dict[str, Any]:
     doc, active_ver = _load_doc(ctx, ver=ver)
@@ -69,8 +55,8 @@ def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = N
             "reason": ("回放态已封存现态 0AMV 主线（防未来函数剧透；无历史归档时自动降级）" if in_replay
                        else "0AMV 主线产物尚未生成（请跑 夏天-activity\\工具\\amv_mainline_v3.py 或 amv_mainline.py）"),
             "asof": "", "amv_regime": {}, "mkt_state3": "", "counts": {}, "by_level_counts": {}, "lifecycle_counts": {},
-            "macro_theme_count": 0, "parasite_blocked_concepts": 0,
-            "macro_themes": [], "sectors": [], "by_code": {}, "concept_clusters": [], "concept_to_cluster": {},
+            "macro_theme_count": 0, "parasite_blocked_concepts": 0, "macro_themes": [], "sectors": [], "by_code": {},
+            "concept_clusters": [], "concept_to_cluster": {},
         }
         return {**res, "sim_sealed": True} if in_replay else res
 
@@ -140,21 +126,18 @@ def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = N
 
     out: Dict[str, Any] = {
         "available": True, "version": active_ver, "v3_engine_version": meta.get("v3_engine_version") or "",
-        "asof": meta_asof, "generated_at": meta.get("generated_at") or "",
-        "amv_regime": meta.get("amv_regime") or {}, "mkt_state3": meta.get("mkt_state3") or "",
-        "counts": meta.get("counts") or {}, "by_level_counts": meta.get("by_level_counts") or {},
-        "lifecycle_counts": meta.get("lifecycle_counts") or {}, "macro_theme_count": len(macro_themes),
-        "parasite_blocked_concepts": int(meta.get("parasite_blocked_concepts") or 0),
-        "caliber": meta.get("caliber") or "", "level": lv,
-        "macro_themes": macro_themes, "sectors": sectors, "by_code": by_code,
-        "concept_clusters": concept_clusters, "concept_to_cluster": concept_to_cluster,
+        "asof": meta_asof, "generated_at": meta.get("generated_at") or "", "amv_regime": meta.get("amv_regime") or {},
+        "mkt_state3": meta.get("mkt_state3") or "", "counts": meta.get("counts") or {},
+        "by_level_counts": meta.get("by_level_counts") or {}, "lifecycle_counts": meta.get("lifecycle_counts") or {},
+        "macro_theme_count": len(macro_themes), "parasite_blocked_concepts": int(meta.get("parasite_blocked_concepts") or 0),
+        "caliber": meta.get("caliber") or "", "level": lv, "macro_themes": macro_themes, "sectors": sectors,
+        "by_code": by_code, "concept_clusters": concept_clusters, "concept_to_cluster": concept_to_cluster,
     }
     if applied and live_meta:
         la = live_meta.get("asof")
         out.update(meta={**meta, "live_phase": phase, "live_asof": la, "live_pct_applied": True},
                    live_phase=phase, live_asof=la, live_date=live_meta.get("date"), live_pct_applied=True)
     return out
-
 
 def enrich_members(ctx: Any, code: str, rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     doc, _ = _load_doc(ctx, ver="auto")
@@ -164,13 +147,10 @@ def enrich_members(ctx: Any, code: str, rows: List[Dict[str, Any]]) -> Optional[
     for row in rows:
         c6 = str(row.get("stock_code") or "").split(".")[0]
         st = ssum.get(c6) or {}
-        if sec_roles.get(c6):
-            row["role"] = sec_roles[c6]
-        elif st.get("role_key") == "weak":
-            row["role"] = {"tier": "TIER3_WEAK_LAGGARD", "label": "弱", "key": "weak",
-                           "reason": st.get("role_reason") or "弱势掉队（跌破MA20且AMV非多头）"}
-        else:
-            row["role"] = None
+        row["role"] = sec_roles.get(c6) or (
+            {"tier": "TIER3_WEAK_LAGGARD", "label": "弱", "key": "weak", "reason": st.get("role_reason") or "弱势掉队（跌破MA20且AMV非多头）"}
+            if st.get("role_key") == "weak" else None
+        )
         if isinstance(st.get("true_cluster"), dict):
             row["true_cluster"] = st["true_cluster"]
     return _pick_sec(sec_info, ("amv_state", "ex_ret_5d", "dd_20h")) if isinstance(sec_info, dict) else None

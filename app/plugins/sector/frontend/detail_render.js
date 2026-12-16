@@ -1,5 +1,4 @@
 // 板块详情卡 · 常量、打分只读映射、走势 SVG 与成分股表格渲染
-
 import { esc, heatGrid } from './board.js';
 import { roleBadgeHtml } from './mainline_view.js';
 
@@ -7,14 +6,10 @@ const SIG_META = {
   B1_W: { t: 'B1', c: 'b1', d: 'B1·低位整理（ENV_OK + J<16，尚未出现阳线转强确认）' },
   B1_Y: { t: 'B1', c: 'y', d: 'B1·阳线转强（J<16 + RSI6 上行 + 收阳）' },
   TOP_RES: { t: 'B1', c: 'r', d: 'B1·砖首转强（砖型图首根走强 + J 低位）' },
-  B2: { t: 'B2', c: 'b2', d: 'B2 放量突破' },
-  B3: { t: 'B3', c: 'b3', d: 'B3' },
-  A_GOLD: { t: '针', c: 'y', d: '黄金针（仅日线）' },
-  B_WHITE: { t: '针', c: 'w', d: '白金针' },
-  MOM: { t: '动', c: 'mo', d: '动能选股' },
-  WEEK_B1: { t: '周', c: 'wk', d: '周线B1（每周五更新）' },
-  '周': { t: '周', c: 'wk', d: '周线B1（每周五更新）' },
-  ZHU_P: { t: '砖', c: 'zhu-p', d: '砖形图·终极起爆（个股）' },
+  B2: { t: 'B2', c: 'b2', d: 'B2 放量突破' }, B3: { t: 'B3', c: 'b3', d: 'B3' },
+  A_GOLD: { t: '针', c: 'y', d: '黄金针（仅日线）' }, B_WHITE: { t: '针', c: 'w', d: '白金针' },
+  MOM: { t: '动', c: 'mo', d: '动能选股' }, WEEK_B1: { t: '周', c: 'wk', d: '周线B1（每周五更新）' },
+  '周': { t: '周', c: 'wk', d: '周线B1（每周五更新）' }, ZHU_P: { t: '砖', c: 'zhu-p', d: '砖形图·终极起爆（个股）' },
   LP_EMO: { t: '龙', c: 'lp', d: '龙头回调·情绪龙头缩量回踩（S/A主线 + 龙头角色 + 大盘多头）' },
   LP_TREND: { t: '强', c: 'lp', d: '龙头回调·趋势强龙缩量回踩（非走坏C + 大盘多头）' },
   DB_TECH: { t: '底', c: 'db', d: '深跌二次探底（120日回撤≥20% + 日线MACD金叉底背离 + 周线结构未破）' },
@@ -22,7 +17,6 @@ const SIG_META = {
 
 export const LV_TAG = { L1: '一级', L2: '二级', L3: '三级', CONCEPT: '概念', INDEX: '指数' };
 export const SCALE_A = 10;
-
 const fmtAmt = (v) => (v == null ? '—' : (v / SCALE_A).toFixed(1));
 const fmtPp = (v) => (v == null ? '—' : (v / 1e6 * 100 >= 0 ? '+' : '') + (v / 1e6 * 100).toFixed(2));
 export const fmtPctNum = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%');
@@ -45,19 +39,11 @@ const code6Of = (code) => String(code ?? '').split('.')[0];
 
 export function ensureScore(api) {
   if (SCORE.promise) return SCORE.promise;
-  return (SCORE.promise = Promise.all([
-    api.get('/api/p/score/map').catch((err) => ({ __err: err })),
-    api.get('/api/p/score/sector_map').catch(() => null),
-  ]).then(([j, sm]) => {
-    SCORE.secOk = !!(sm && sm.available && sm.map);
-    SCORE.secMap = SCORE.secOk ? sm.map : {};
+  return (SCORE.promise = Promise.all([api.get('/api/p/score/map').catch((err) => ({ __err: err })), api.get('/api/p/score/sector_map').catch(() => null)]).then(([j, sm]) => {
+    SCORE.secOk = !!(sm?.available && sm.map); SCORE.secMap = SCORE.secOk ? sm.map : {};
     if (!j || j.__err || !j.available || !j.map) {
-      const err = j && j.__err;
-      Object.assign(SCORE, {
-        state: 'none', map: {},
-        reason: err ? (err.status === 404 ? '未装载 score 插件（/api/p/score/map 404）' : `打分读取失败：${err.message || err}`) : ((j && j.reason) || '打分数据不可用'),
-      });
-      return SCORE;
+      const err = j?.__err;
+      return Object.assign(SCORE, { state: 'none', map: {}, reason: err ? (err.status === 404 ? '未装载 score 插件（/api/p/score/map 404）' : `打分读取失败：${err.message || err}`) : (j?.reason || '打分数据不可用') });
     }
     return Object.assign(SCORE, { state: 'ok', map: j.map, asof: j.asof || null, stale: !!j.stale });
   }));
@@ -66,67 +52,43 @@ export function ensureScore(api) {
 export function attachScore(rows) {
   for (const r of (rows || [])) {
     const c6 = code6Of(r.stock_code), hit = SCORE.map[c6], sm = SCORE.secOk ? SCORE.secMap[c6] : null;
-    r._ds_base = (hit && hit[0] != null) ? hit[0] : (sm && sm[4] != null ? sm[4] : null);
-    r._ds = (sm && sm[0] != null) ? sm[0] : r._ds_base;
-    r._dg = (hit && hit[1]) || (sm && sm[5]) || null;
-    r._dpinch = (sm && sm[2]) || '';
-    r._dtags = (sm && Array.isArray(sm[3])) ? sm[3] : [];
+    r._ds_base = hit?.[0] ?? sm?.[4] ?? null; r._ds = sm?.[0] ?? r._ds_base; r._dg = hit?.[1] || sm?.[5] || null;
+    r._dpinch = sm?.[2] || ''; r._dtags = Array.isArray(sm?.[3]) ? sm[3] : [];
   }
 }
 
-const scoreCaliberTip = () => (SCORE.state !== 'ok'
-  ? `无打分数据${SCORE.reason ? '：' + SCORE.reason : ''}`
-  : `打分 ${SCORE.asof || '—'} 收盘口径（日频，盘中不更新）${SCORE.stale ? '，产物偏旧建议重跑' : ''}`);
-
-export function scoreNoteHtml() {
-  if (SCORE.state === 'ok') return `<span class="card-sub-score${SCORE.stale ? ' is-stale' : ''}" title="${esc(scoreCaliberTip())}">打分 ${esc(SCORE.asof || '—')} 收盘口径${SCORE.stale ? '（偏旧）' : ''}</span>`;
-  return SCORE.state === 'none' ? `<span class="card-sub-score is-off" title="${esc(scoreCaliberTip())}">无打分数据</span>` : '';
-}
+const scoreCaliberTip = () => (SCORE.state !== 'ok' ? `无打分数据${SCORE.reason ? '：' + SCORE.reason : ''}` : `打分 ${SCORE.asof || '—'} 收盘口径（日频，盘中不更新）${SCORE.stale ? '，产物偏旧建议重跑' : ''}`);
+export const scoreNoteHtml = () => SCORE.state === 'ok'
+  ? `<span class="card-sub-score${SCORE.stale ? ' is-stale' : ''}" title="${esc(scoreCaliberTip())}">打分 ${esc(SCORE.asof || '—')} 收盘口径${SCORE.stale ? '（偏旧）' : ''}</span>`
+  : (SCORE.state === 'none' ? `<span class="card-sub-score is-off" title="${esc(scoreCaliberTip())}">无打分数据</span>` : '');
 
 export function ensurePerfectChart(api) {
   if (PC_STATE.promise) return PC_STATE.promise;
   if (!api || typeof api.get !== 'function') return Promise.resolve(PC_STATE);
   return (PC_STATE.promise = api.get('/api/p/perfect_chart/badges').then((j) => Object.assign(PC_STATE,
-    (j && j.available && j.badges)
-      ? { state: 'ok', badges: j.badges, protos: j.protos || {}, res: j.res || {}, asof: j.asof || null }
-      : { state: 'none', badges: {}, protos: {}, res: {} },
+    (j?.available && j.badges) ? { state: 'ok', badges: j.badges, protos: j.protos || {}, res: j.res || {}, asof: j.asof || null } : { state: 'none', badges: {}, protos: {}, res: {} },
   )).catch(() => Object.assign(PC_STATE, { state: 'none', badges: {} })));
 }
-
 export const getPerfectChartState = () => PC_STATE;
 
 export function attachPerfectChart(rows) {
   const { badges: bMap = {}, protos: pMap = {}, res: rMap = {} } = PC_STATE;
-  for (const r of (rows || [])) {
-    const c6 = code6Of(r.stock_code);
-    r._pc = bMap[c6] || null;
-    r._pc_protos = pMap[c6] || null;
-    r._pc_res = rMap[c6] || null;
-  }
+  for (const r of (rows || [])) { const c6 = code6Of(r.stock_code); r._pc = bMap[c6] || null; r._pc_protos = pMap[c6] || null; r._pc_res = rMap[c6] || null; }
 }
 
 export function pcStampHtml(r) {
-  const b = r && r._pc;
+  const b = r?._pc;
   if (!Array.isArray(b) || !isFinite(Number(b[1])) || Number(b[1]) < 75) return '';
-  const sc = Number(b[1]), st = String(b[0] || ''), proto = String(b[3] || ''), isS = sc >= 85;
-  const resArr = Array.isArray(r._pc_res) ? r._pc_res : [];
-  const tip = `纯量价完美图 · ${st}${proto ? `（${proto}）` : ''} · 形态匹配度 ${sc.toFixed(1)}%${resArr.length ? ` · ${resArr.join('/')}` : ''}`;
-  return `<span class="pc-stamp ${isS ? 'is-s' : 'is-a'}" title="${esc(tip)}">${esc((isS ? '✦ ' : '◇ ') + ({ BRICK: '砖', NEEDLE: '针' }[st] || st))}</span>`;
+  const sc = Number(b[1]), st = String(b[0] || ''), proto = String(b[3] || ''), isS = sc >= 85, resArr = Array.isArray(r._pc_res) ? r._pc_res : [];
+  return `<span class="pc-stamp ${isS ? 'is-s' : 'is-a'}" title="${esc(`纯量价完美图 · ${st}${proto ? `（${proto}）` : ''} · 形态匹配度 ${sc.toFixed(1)}%${resArr.length ? ` · ${resArr.join('/')}` : ''}`)}">${esc((isS ? '✦ ' : '◇ ') + ({ BRICK: '砖', NEEDLE: '针' }[st] || st))}</span>`;
 }
 
 export function buildRoleAndPcFilterBar(rows0, state) {
   let nLead = 0, nCore = 0, nPc = 0;
-  for (const r of (rows0 || [])) {
-    const k = r.role && r.role.key;
-    if (k === 'leader') nLead++; else if (k === 'core') nCore++;
-    if (Array.isArray(r._pc) && Number(r._pc[1]) >= 75) nPc++;
-  }
+  for (const r of (rows0 || [])) { if (r.role?.key === 'leader') nLead++; else if (r.role?.key === 'core') nCore++; if (Array.isArray(r._pc) && Number(r._pc[1]) >= 75) nPc++; }
   if (nLead + nCore <= 0 && nPc <= 0) return '';
   const rfCur = state.roleFilter || 'all', parts = [];
-  if (nLead + nCore > 0) {
-    [['all', `全部 (${rows0.length})`], ['lc', `龙头/中军 (${nLead + nCore})`], ['leader', `仅龙头 (${nLead})`], ['core', `仅中军 (${nCore})`]]
-      .forEach(([k, t]) => parts.push(`<button type="button" class="sec-rf-btn${rfCur === k ? ' on' : ''}" data-rf="${k}">${t}</button>`));
-  }
+  if (nLead + nCore > 0) [['all', `全部 (${rows0.length})`], ['lc', `龙头/中军 (${nLead + nCore})`], ['leader', `仅龙头 (${nLead})`], ['core', `仅中军 (${nCore})`]].forEach(([k, t]) => parts.push(`<button type="button" class="sec-rf-btn${rfCur === k ? ' on' : ''}" data-rf="${k}">${t}</button>`));
   if (nPc > 0) parts.push(`<button type="button" class="sec-rf-btn sec-pc-btn${state.pcOnly ? ' on' : ''}" data-pc-only="1" title="仅看纯量价完美图命中成分股（形态匹配度≥75%）">✦ 仅看完美图 (${nPc})</button>`);
   return `<div class="sec-role-filter" role="group" aria-label="龙头中军与完美图筛选">${parts.join('')}</div>`;
 }
@@ -134,21 +96,12 @@ export function buildRoleAndPcFilterBar(rows0, state) {
 export function ensureConceptMap(api) {
   if (CONCEPT_REF.promise) return CONCEPT_REF.promise;
   return (CONCEPT_REF.promise = api.get('/api/concept.json').then((d) => {
-    const out = {};
-    const add = (code, item) => {
-      if (!code || !item || !item.slug) return;
-      const arr = out[code] || (out[code] = []);
-      if (!arr.some((x) => x.slug === item.slug)) arr.push(item);
-    };
+    const out = {}, add = (code, item) => { if (!code || !item?.slug) return; const arr = out[code] || (out[code] = []); if (!arr.some((x) => x.slug === item.slug)) arr.push(item); };
     if (d && d.ok !== false) {
-      for (const a of (d.active || [])) {
-        const meta = { name: a.name, slug: a.slug, stage: a.stage_short || a.stage || '' };
-        for (const s of (a.sectors_list || [])) add(s && s.code, meta);
-      }
-      for (const x of (d.archived || [])) if (x && x.mainline && x.mainline.code) add(x.mainline.code, { name: x.name, slug: x.slug, stage: '已归档' });
+      for (const a of (d.active || [])) { const meta = { name: a.name, slug: a.slug, stage: a.stage_short || a.stage || '' }; for (const s of (a.sectors_list || [])) add(s?.code, meta); }
+      for (const x of (d.archived || [])) if (x?.mainline?.code) add(x.mainline.code, { name: x.name, slug: x.slug, stage: '已归档' });
     }
-    CONCEPT_REF.map = out;
-    return CONCEPT_REF;
+    CONCEPT_REF.map = out; return CONCEPT_REF;
   }).catch(() => CONCEPT_REF));
 }
 
@@ -163,7 +116,6 @@ export function liveBadgeHtml(live, phase, date, asof, prefix) {
   return `<span class="sec-live-badge${isClose ? ' is-close' : ''}" title="${esc(tip)}">${esc((prefix || '') + (isClose ? '收盘实时' : '实时'))}</span>`;
 }
 
-// 走势 SVG 公共坐标、折线与带状填充
 function mkChartEnv(n, allVals, W0) {
   const W = Math.max(120, Math.round(W0 || 320)), H = 96, padL = 6, padR = 6, padT = 12, padB = 14;
   const lo = Math.min(...allVals), hi = Math.max(...allVals), span = (hi - lo) || 1;
@@ -174,8 +126,7 @@ function mkChartEnv(n, allVals, W0) {
     for (let i = 0; i < arr.length; i++) {
       const v = arr[i];
       if (v == null || !isFinite(v)) { on = false; continue; }
-      p += `${on ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)} `;
-      on = true;
+      p += `${on ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)} `; on = true;
     }
     return p;
   };
@@ -188,17 +139,13 @@ function mkChartEnv(n, allVals, W0) {
     let out = '';
     for (let i = 0; i < n;) {
       if (!valid(i) || !pred(i)) { i++; continue; }
-      const tag = pred(i);
-      let j = i;
+      const tag = pred(i); let j = i;
       while (j + 1 < n && valid(j + 1) && pred(j + 1) === tag) j++;
       const A = [], B = [];
       if (i > 0 && valid(i - 1)) { const p = crossP(i - 1, i); A.push(p); B.push(p); }
       for (let k = i; k <= j; k++) { A.push([x(k), y(aArr[k])]); B.push([x(k), y(bArr[k])]); }
       if (j + 1 < n && valid(j + 1)) { const p = crossP(j, j + 1); A.push(p); B.push(p); }
-      if (A.length >= 2) {
-        const d = `M${A.map((q) => `${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join('L')}L${B.slice().reverse().map((q) => `${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join('L')}Z`;
-        out += render(d, tag);
-      }
+      if (A.length >= 2) out += render(`M${A.map((q) => `${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join('L')}L${B.slice().reverse().map((q) => `${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join('L')}Z`, tag);
       i = j + 1;
     }
     return out;
@@ -209,18 +156,15 @@ function mkChartEnv(n, allVals, W0) {
 export function sparkInner(vals, mas, W0) {
   const clean = vals.filter((v) => v != null);
   if (!clean.length) return null;
-  const n = vals.length;
-  const { W, H, padL, padR, padT, lo, hi, x, y, pathOf, bandPolys } = mkChartEnv(n, [...clean, ...mas.filter((v) => v != null)], W0);
+  const n = vals.length, { W, H, padL, padR, padT, lo, hi, x, y, pathOf, bandPolys } = mkChartEnv(n, [...clean, ...mas.filter((v) => v != null)], W0);
   const pBand = bandPolys(vals, mas, (k) => (vals[k] >= mas[k] ? 'up' : 'dn'),
     (d, tag) => `<path class="spark-band" d="${d}" fill="${tag === 'up' ? 'var(--up-solid)' : 'var(--down-solid)'}"/>`);
   const pLine = pathOf(vals), pMa = pathOf(mas), lastV = vals[n - 1], lastM = mas[n - 1];
-  const lastUp = (lastV != null && lastM != null) ? lastV >= lastM : null;
   const bias = (lastV == null || lastM == null || !lastM) ? null : (lastV / lastM - 1) * 100;
   const biasTxt = bias == null ? '' : `${bias >= 0 ? '高于 MA10 +' : '低于 MA10 '}${bias.toFixed(1)}%`;
-  return pBand
-    + `<path d="${pLine}" fill="none" stroke="var(--fg-strong)" stroke-width="1.4" stroke-linejoin="round"/>`
+  return pBand + `<path d="${pLine}" fill="none" stroke="var(--fg-strong)" stroke-width="1.4" stroke-linejoin="round"/>`
     + (pMa ? `<path d="${pMa}" fill="none" stroke="var(--warn-solid)" stroke-width="1.1" stroke-dasharray="3 2"/>` : '')
-    + (lastV == null ? '' : `<circle cx="${x(n - 1).toFixed(1)}" cy="${y(lastV).toFixed(1)}" r="2.6" fill="${lastUp === false ? 'var(--down-solid)' : 'var(--up-solid)'}"/>`)
+    + (lastV == null ? '' : `<circle cx="${x(n - 1).toFixed(1)}" cy="${y(lastV).toFixed(1)}" r="2.6" fill="${(lastM != null && lastV < lastM) ? 'var(--down-solid)' : 'var(--up-solid)'}"/>`)
     + `<text x="${padL}" y="${padT - 3}" font-size="10" fill="var(--dim)" font-family="var(--font-mono)">${hi.toFixed(0)} 亿</text>`
     + `<text x="${padL}" y="${H - 3}" font-size="10" fill="var(--dim)" font-family="var(--font-mono)">${lo.toFixed(0)} 亿</text>`
     + (biasTxt ? `<text x="${W - padR}" y="${padT - 3}" text-anchor="end" font-size="10" font-family="var(--font-mono)" fill="${bias >= 0 ? 'var(--up-solid)' : 'var(--down-solid)'}">${biasTxt}</text>` : '');
@@ -229,22 +173,15 @@ export function sparkInner(vals, mas, W0) {
 export function pxZoneInner(close, yellow, white, W0) {
   const all = [].concat(close, yellow, white).filter((v) => v != null && isFinite(v));
   if (all.length < 6) return null;
-  const n = close.length;
-  const { H, padL, padT, lo, hi, pathOf, bandPolys } = mkChartEnv(n, all, W0);
+  const n = close.length, { H, padL, padT, lo, hi, pathOf, bandPolys } = mkChartEnv(n, all, W0);
   const at = (arr, i) => (arr && arr[i] != null && isFinite(arr[i])) ? arr[i] : null;
   const up = [], dn = [];
-  for (let i = 0; i < n; i++) {
-    const a = at(yellow, i), b = at(white, i);
-    up.push(a == null || b == null ? null : Math.max(a, b));
-    dn.push(a == null || b == null ? null : Math.min(a, b));
-  }
-  const zPath = (d) => `<path d="${d}"/>`;
-  const line = (arr, color, w) => { const p = pathOf(arr); return p ? `<path d="${p}" fill="none" stroke="${color}" stroke-width="${w}"/>` : ''; };
+  for (let i = 0; i < n; i++) { const a = at(yellow, i), b = at(white, i); up.push(a == null || b == null ? null : Math.max(a, b)); dn.push(a == null || b == null ? null : Math.min(a, b)); }
+  const zPath = (d) => `<path d="${d}"/>`, line = (arr, color, w) => { const p = pathOf(arr); return p ? `<path d="${p}" fill="none" stroke="${color}" stroke-width="${w}"/>` : ''; };
   const lab = (t, ty) => `<text x="${padL}" y="${ty}" font-size="10" fill="var(--dim)" font-family="var(--font-mono)">${t}</text>`;
   return `<g class="pz-r">${bandPolys(close, up, (k) => (close[k] > up[k] ? 1 : 0), zPath)}</g>`
     + `<g class="pz-g">${bandPolys(close, dn, (k) => (close[k] < dn[k] ? 1 : 0), zPath)}</g>`
-    + line(close, 'var(--fg)', 1.5) + line(yellow, 'var(--warn-solid)', 1.1) + line(white, 'var(--dim)', 1.1)
-    + lab(hi.toFixed(2), padT - 3) + lab(lo.toFixed(2), H - 3);
+    + line(close, 'var(--fg)', 1.5) + line(yellow, 'var(--warn-solid)', 1.1) + line(white, 'var(--dim)', 1.1) + lab(hi.toFixed(2), padT - 3) + lab(lo.toFixed(2), H - 3);
 }
 
 export function secRankTip(cell) {
@@ -259,81 +196,65 @@ function boardTag(code) {
   const c = String(code ?? '');
   if (/^(688|689)/.test(c)) return `<span class="bd" title="科创板 ${c}（非主板）">科</span>`;
   if (/^(300|301)/.test(c)) return `<span class="bd" title="创业板 ${c}（非主板）">创</span>`;
-  if (/^(43|83|87|88|92)/.test(c)) return `<span class="bd" title="北交所 ${c}（非主板）">北</span>`;
-  return '';
+  return /^(43|83|87|88|92)/.test(c) ? `<span class="bd" title="北交所 ${c}（非主板）">北</span>` : '';
 }
 
-const sigBadges = (sigs) => (!sigs || !sigs.length ? '' : sigs.map((s) => (SIG_META[s] ? `<span class="sg sg-${SIG_META[s].c}" title="${esc(SIG_META[s].d)}">${SIG_META[s].t}</span>` : '')).join(''));
-const sortValue = (row, k) => (k === 'dscore' ? (row._ds ?? null) : row[k]);
+const sigBadges = (sigs) => (!sigs?.length ? '' : sigs.map((s) => (SIG_META[s] ? `<span class="sg sg-${SIG_META[s].c}" title="${esc(SIG_META[s].d)}">${SIG_META[s].t}</span>` : '')).join(''));
+const PINCH_BADGE = { core: ['核心', 'p-core'], head: ['防A杀', 'p-head'], tail: ['杂毛', 'p-tail'], red: ['排雷', 'p-red'] };
 
 function cardSortRows(rows, sortKey, dir) {
   const col = CARD_COLS.find((c) => c.k === sortKey) || CARD_COLS.find((c) => c.k === 'd_contrib') || CARD_COLS[0];
   return rows.slice().sort((a, b) => {
     if (col.k === 'name') {
-      const sa = (a.sigs && a.sigs.length) ? 1 : 0, sb = (b.sigs && b.sigs.length) ? 1 : 0;
+      const sa = a.sigs?.length ? 1 : 0, sb = b.sigs?.length ? 1 : 0;
       return sa !== sb ? dir * (sb - sa) : (a.rank || 0) - (b.rank || 0);
     }
-    const va = sortValue(a, col.k), vb = sortValue(b, col.k);
+    const va = col.k === 'dscore' ? (a._ds ?? null) : a[col.k], vb = col.k === 'dscore' ? (b._ds ?? null) : b[col.k];
     return va == null && vb == null ? 0 : (va == null ? 1 : (vb == null ? -1 : dir * (vb - va)));
   });
 }
 
-const PINCH_BADGE = { core: ['核心', 'p-core'], head: ['防A杀', 'p-head'], tail: ['杂毛', 'p-tail'], red: ['排雷', 'p-red'] };
-
 function dsCell(r) {
   if (r._ds == null) return '<td class="num ds-score" title="不在打分池（score 产物里没有这只票）">—</td>';
   const g = r._dg, pb = r._dpinch && PINCH_BADGE[r._dpinch];
-  const tipParts = [
-    `${SCORE.secOk ? 'v6板块核心分 ' : '个股打分 '}${Number(r._ds).toFixed(1)}`,
-    (SCORE.secOk && r._ds_base != null) ? `通用底座 ${Number(r._ds_base).toFixed(1)}` : '',
-    g ? `评级 ${g}` : '', (r._dtags && r._dtags.length) ? r._dtags.join(' / ') : '', scoreCaliberTip(),
-  ].filter(Boolean);
-  return `<td class="num ds-score" title="${esc(tipParts.join(' · '))}"><b>${Number(r._ds).toFixed(1)}</b>`
-    + (g ? `<i class="ds-g g-${esc(g)}">${esc(g)}</i>` : '') + (pb ? `<span class="ds-ptag ${pb[1]}">${pb[0]}</span>` : '') + '</td>';
+  const tipParts = [`${SCORE.secOk ? 'v6板块核心分 ' : '个股打分 '}${Number(r._ds).toFixed(1)}`, (SCORE.secOk && r._ds_base != null) ? `通用底座 ${Number(r._ds_base).toFixed(1)}` : '', g ? `评级 ${g}` : '', r._dtags?.length ? r._dtags.join(' / ') : '', scoreCaliberTip()].filter(Boolean);
+  return `<td class="num ds-score" title="${esc(tipParts.join(' · '))}"><b>${Number(r._ds).toFixed(1)}</b>${g ? `<i class="ds-g g-${esc(g)}">${esc(g)}</i>` : ''}${pb ? `<span class="ds-ptag ${pb[1]}">${pb[0]}</span>` : ''}</td>`;
 }
 
-export function buildThead(state) {
-  return CARD_COLS.map((c) => {
-    const lab = c.k === 'name' ? '<span class="dkslot"></span>' + c.t : c.t;
-    if (!c.sortable) return `<th>${lab}</th>`;
-    const on = state.sortKey === c.k;
-    return `<th class="sortable${on ? ' on' : ''}" data-k="${c.k}" role="button" tabindex="0" title="${esc(c.tip || `点此按「${c.t}」排序`)}">${lab}${on ? (state.dir === 1 ? ' ▾' : ' ▴') : ''}</th>`;
-  }).join('');
-}
+export const buildThead = (state) => CARD_COLS.map((c) => {
+  const lab = c.k === 'name' ? '<span class="dkslot"></span>' + c.t : c.t;
+  if (!c.sortable) return `<th>${lab}</th>`;
+  const on = state.sortKey === c.k;
+  return `<th class="sortable${on ? ' on' : ''}" data-k="${c.k}" role="button" tabindex="0" title="${esc(c.tip || `点此按「${c.t}」排序`)}">${lab}${on ? (state.dir === 1 ? ' ▾' : ' ▴') : ''}</th>`;
+}).join('');
 
 const DK_TIP = '双线制四态：金叉(MA10>白线) 价格在两线之上=多｜夹两线中间=偏多｜跌破两线=空；死叉(白线>MA10) 价格在两线之下=空｜夹两线中间=偏空｜站上两线=多。白线=活跃市值 EMA(EMA(amv,10),10)';
 const DK_MAP = { 多: ['bull', '多'], 偏多: ['bull-half', '多'], 空: ['bear', '空'], 偏空: ['bear-half', '空'] };
 
 export function buildTbody(rows, state, winN, memErr) {
   const rf = state.roleFilter || 'all';
-  let filtered = rf === 'all' ? (rows || []) : (rows || []).filter((r) => { const k = (r.role && r.role.key) || ''; return rf === 'lc' ? (k === 'leader' || k === 'core') : k === rf; });
+  let filtered = rf === 'all' ? (rows || []) : (rows || []).filter((r) => { const k = r.role?.key || ''; return rf === 'lc' ? (k === 'leader' || k === 'core') : k === rf; });
   if (state.pcOnly) filtered = filtered.filter((r) => Array.isArray(r._pc) && Number(r._pc[1]) >= 75);
   const sorted = cardSortRows(filtered, state.sortKey, state.dir);
   if (!sorted.length) {
-    const msg = memErr ? `成分股加载失败：${esc(memErr)}` : ((rows && rows.length && (rf !== 'all' || state.pcOnly)) ? '当前筛选下无匹配成分股' : '无成分股明细');
+    const msg = memErr ? `成分股加载失败：${esc(memErr)}` : ((rows?.length && (rf !== 'all' || state.pcOnly)) ? '当前筛选下无匹配成分股' : '无成分股明细');
     return `<tr><td colspan="${CARD_COLS.length}" class="rb-empty">${msg}</td></tr>`;
   }
   return sorted.map((r, ri) => '<tr>' + CARD_COLS.map((c) => {
     if (c.k === 'seq') return `<td class="seq">${ri + 1}</td>`;
     if (c.k === 'name') {
-      const dm = DK_MAP[r.bull];
-      const dk = dm ? `<span class="dk ${dm[0]}" title="${DK_TIP}">${dm[1]}</span>` : '<span class="dk dk-empty"></span>';
-      const nm = `<span class="stk-click" data-open-kline="${esc(r.stock_code)}" data-open-name="${esc(r.stock_name || '')}">${esc(r.stock_name || r.stock_code)}</span>`;
-      return `<td title="${esc(r.stock_code)}">${dk}${nm}${roleBadgeHtml(r.role)}${boardTag(r.stock_code)}${sigBadges(r.sigs)}${pcStampHtml(r)}</td>`;
+      const dm = DK_MAP[r.bull], dk = dm ? `<span class="dk ${dm[0]}" title="${DK_TIP}">${dm[1]}</span>` : '<span class="dk dk-empty"></span>';
+      return `<td title="${esc(r.stock_code)}">${dk}<span class="stk-click" data-open-kline="${esc(r.stock_code)}" data-open-name="${esc(r.stock_name || '')}">${esc(r.stock_name || r.stock_code)}</span>${roleBadgeHtml(r.role)}${boardTag(r.stock_code)}${sigBadges(r.sigs)}${pcStampHtml(r)}</td>`;
     }
     if (c.k === 'dscore') return dsCell(r);
     const v = r[c.k];
     if (c.k === 'score') return `<td class="num score-cell" data-code="${esc(r.stock_code)}" title="悬停看近 30 日评分轨迹">${c.fmt(v, r)}</td>`;
-    if (c.k === 'sec_rank') {
-      const tra = (r.trail || []).map((x) => `${String(x[0]).slice(5).replace('-', '')}#${x[1]}`).join(',');
-      return `<td class="num sec-rank" data-trail="${esc(tra)}" data-total="${r.sec_total || 0}" data-period="${winN}">${c.fmt(v, r)}</td>`;
-    }
+    if (c.k === 'sec_rank') return `<td class="num sec-rank" data-trail="${esc((r.trail || []).map((x) => `${String(x[0]).slice(5).replace('-', '')}#${x[1]}`).join(','))}" data-total="${r.sec_total || 0}" data-period="${winN}">${c.fmt(v, r)}</td>`;
     return `<td class="num ${c.cls ? c.cls(v) : ''}">${c.fmt(v, r)}</td>`;
   }).join('') + '</tr>').join('');
 }
 
 export const detailSkeletonHtml = (title) => '<div class="sec-skel-wrap"><div class="card-body"><div class="card-left">'
-  + '<div class="card-block"><h4>板块走势</h4><div class="sec-skel-spark"></div></div>'
-  + '<div class="card-block"><h4>板块指数</h4><div class="sec-skel-spark"></div></div></div>'
+  + '<div class="card-block"><h4>板块走势</h4><div class="sec-skel-spark"></div></div><div class="card-block"><h4>板块指数</h4><div class="sec-skel-spark"></div></div></div>'
   + `<div class="card-right card-block"><h4>成分股加载中</h4><div class="sec-skel-rows">${'<div class="sec-skel-row"></div>'.repeat(10)}</div></div></div>`
   + `<div class="sec-body-veil"><div class="sec-veil-pill"><i class="sec-spin" aria-hidden="true"></i><span>${esc(title || '正在加载板块详情…')}</span></div></div></div>`;

@@ -7,20 +7,16 @@ import re
 
 _TABLE_BLOCK_RE = re.compile(r'<div class="table-wrapper"><table>[\s\S]*?</table></div>')
 _EVID_NUM_RE = re.compile(r"(?<![\d.,%％])([+＋]|[-−－–])(\d[\d,]*(?:\.\d+)?(?:\s*(?:[%％]|pp|亿))?)")
+_FULL_NUM_RE = re.compile(r"(?<![\d.,%％])([+＋]|[-−－–])(\d[\d,]*(?:\.\d+)?(?:\s*(?:[%％]|pp|亿份|亿))?)")
+_TRANS_SIGN = str.maketrans("\u2212\uff0d\u2013\uff0b,", "---+ ")
 
-
-def _plain_text(fragment):
-    return _html_mod.unescape(re.sub(r"<[^>]+>", "", fragment or "")).strip()
+_plain_text = lambda frag: _html_mod.unescape(re.sub(r"<[^>]+>", "", frag or "")).strip()
+_signed_cls = lambda val: "" if (val is None or abs(val) < 1e-12) else ("rvp-up" if val > 0 else "rvp-dn")
 
 
 def _parse_float(text):
-    s = (text or "").replace("\u2212", "-").replace("\uff0d", "-").replace("\u2013", "-").replace("\uff0b", "+").replace(",", "")
-    m = re.search(r"([+-]?\d+(?:\.\d+)?)", s)
+    m = re.search(r"([+-]?\d+(?:\.\d+)?)", (text or "").translate(_TRANS_SIGN).replace(" ", ""))
     return float(m.group(1)) if m else None
-
-
-def _signed_cls(val):
-    return "" if (val is None or abs(val) < 1e-12) else ("rvp-up" if val > 0 else "rvp-dn")
 
 
 def _add_tag_cls(tag_html, tag_name, cls):
@@ -33,13 +29,28 @@ def _add_tag_cls(tag_html, tag_name, cls):
 
 
 def _colorize_signed_span(text):
-    esc_s = re.sub(r"(\d[\d,]*↑)", r'<span class="rvp-up">\1</span>', _html_mod.escape(text))
-    esc_s = re.sub(r"(\d[\d,]*↓)", r'<span class="rvp-dn">\1</span>', esc_s)
+    s = re.sub(r"(\d[\d,]*↓)", r'<span class="rvp-dn">\1</span>',
+               re.sub(r"(\d[\d,]*↑)", r'<span class="rvp-up">\1</span>', _html_mod.escape(text)))
     return re.sub(
         r"(?<![\d.,])([+＋]|[-−－–])(\d[\d,]*(?:\.\d+)?\s*(?:[%％]|pp|亿))",
         lambda m: f'<span class="{"rvp-up" if m.group(1) in ("+", "\uff0b") else "rvp-dn"}">{m.group(1)}{m.group(2)}</span>',
-        esc_s,
+        s,
     )
+
+
+def _colorize_html_numbers(frag, num_re=_FULL_NUM_RE, unit_chars="%％p亿份"):
+    if not frag:
+        return frag
+    out, skip = [], 0
+    for pt in re.split(r"(<[^>]+>)", frag):
+        if pt.startswith("<"):
+            skip += 1 if re.match(r"<span[^>]*\b(?:pct|rvp-up|rvp-dn)\b", pt) else (-1 if (pt.startswith("</span") and skip > 0) else 0)
+            out.append(pt)
+        else:
+            out.append(num_re.sub(
+                lambda m: f'<span class="{"rvp-up" if m.group(1) in ("+", "\uff0b") else "rvp-dn"}">{m.group(1)}{m.group(2)}</span>'
+                if (m.group(2)[-1] in unit_chars or "." in m.group(2)) else m.group(0), pt) if skip == 0 else pt)
+    return "".join(out)
 
 
 def _extract_table_block(html, start):
@@ -47,13 +58,11 @@ def _extract_table_block(html, start):
     end = html.find("</table></div>", tw) if tw >= 0 else -1
     if end < 0:
         return None
-    end += len("</table></div>")
+    end += 14
     block = html[tw:end]
     ths, tb = re.findall(r"<th(?=[\s>])[\s\S]*?</th>", block), re.search(r"<tbody>([\s\S]*?)</tbody>", block)
-    if not ths or not tb:
-        return None
     rows = [tds for tr in re.findall(r"<tr(?=[\s>])([\s\S]*?)</tr>", tb.group(1))
-            if (tds := re.findall(r"<td(?=[\s>])[\s\S]*?</td>", tr))]
+            if (tds := re.findall(r"<td(?=[\s>])[\s\S]*?</td>", tr))] if (ths and tb) else []
     if not rows:
         return None
     pre = html[max(0, tw - 160):tw]
@@ -63,45 +72,30 @@ def _extract_table_block(html, start):
 
 def _parse_html_table(wrapper_html):
     hm, bm = re.search(r"<thead[^>]*>([\s\S]*?)</thead>", wrapper_html), re.search(r"<tbody[^>]*>([\s\S]*?)</tbody>", wrapper_html)
-    if not hm or not bm:
+    if not (ths := [_plain_text(x) for x in re.findall(r"<th(?=[\s>])[\s\S]*?</th>", hm.group(1))] if (hm and bm) else []):
         return None
-    ths = [_plain_text(x) for x in re.findall(r"<th(?=[\s>])[\s\S]*?</th>", hm.group(1))]
-    if not ths:
-        return None
-    rows_plain, rows_raw = [], []
-    for tr in re.findall(r"<tr(?=[\s>])([\s\S]*?)</tr>", bm.group(1)):
-        tds = re.findall(r"<td(?=[\s>])[\s\S]*?</td>", tr)
-        if len(tds) == len(ths):
-            rows_plain.append([_plain_text(x) for x in tds])
-            rows_raw.append(tds)
-    return ths, rows_plain, rows_raw
+    rows_raw = [tds for tr in re.findall(r"<tr(?=[\s>])([\s\S]*?)</tr>", bm.group(1))
+                if len(tds := re.findall(r"<td(?=[\s>])[\s\S]*?</td>", tr)) == len(ths)]
+    return ths, [[_plain_text(x) for x in r] for r in rows_raw], rows_raw
 
 
 def _merge_sector_front_back(html):
     fi, bi = html.find("领涨 TOP10"), html.find("领跌 BOTTOM10")
-    if fi < 0 or bi <= fi:
-        return html
-    front, back = _extract_table_block(html, fi), _extract_table_block(html, bi)
+    front, back = (_extract_table_block(html, fi), _extract_table_block(html, bi)) if (0 <= fi < bi) else (None, None)
     if not front or not back:
         return html
     f_ths, f_rows, _, f_cap, f_end = front
     b_ths, b_rows, _, b_cap, b_end = back
     ncol = len(f_ths)
-    if ncol != len(b_ths) or ncol < 2 or abs(len(f_rows) - len(b_rows)) > 3:
+    if ncol != len(b_ths) or ncol < 2 or abs(len(f_rows) - len(b_rows)) > 3 or any(len(r) != ncol for r in f_rows + b_rows):
         return html
-    if any(len(r) != ncol for r in f_rows) or any(len(r) != ncol for r in b_rows):
-        return html
-
-    def _div(cell, first):
-        if not first:
-            return cell
-        return _add_tag_cls(cell, "th" if cell.startswith("<th") else "td", "tb-divide") if cell.startswith(("<th", "<td")) else cell
-
+    div = lambda cell, first: _add_tag_cls(cell, cell[1:3], "tb-divide") if (first and cell.startswith(("<th", "<td"))) else cell
     grp = f'<tr class="tb-grp"><th class="tb-front" colspan="{ncol}">前排·领涨 TOP10（价格 pct）</th><th class="tb-back tb-divide" colspan="{ncol}">退潮·领跌 BOTTOM10</th></tr>'
-    hdr = "<tr>" + "".join(f_ths + [_div(b_ths[k], k == 0) for k in range(ncol)]) + "</tr>"
+    hdr = "<tr>" + "".join(f_ths + [div(b_ths[k], k == 0) for k in range(ncol)]) + "</tr>"
+    pad = ["<td>—</td>"] * ncol
     body_rows = [
-        "<tr>" + "".join(f_rows[r] if r < len(f_rows) else ["<td>—</td>"] * ncol)
-        + "".join(_div((b_rows[r] if r < len(b_rows) else ["<td>—</td>"] * ncol)[k], k == 0) for k in range(ncol)) + "</tr>"
+        "<tr>" + "".join(f_rows[r] if r < len(f_rows) else pad)
+        + "".join(div((b_rows[r] if r < len(b_rows) else pad)[k], k == 0) for k in range(ncol)) + "</tr>"
         for r in range(max(len(f_rows), len(b_rows)))
     ]
     merged = f'<div class="table-wrapper"><table class="rv-tb-merge">\n<thead>\n{grp}\n{hdr}\n</thead>\n<tbody>\n' + "\n".join(body_rows) + "\n</tbody>\n</table></div>"
@@ -116,35 +110,28 @@ def _transform_kv_tables(html):
         parsed = _parse_html_table(m.group(0))
         if not parsed or parsed[0] != ["项", "值"] or not (2 <= len(parsed[1]) <= 6):
             return m.group(0)
-        cells = "".join(
-            f'<div class="rvp-kv-cell"><div class="rvp-kv-k">{_html_mod.escape(rp[0])}</div><div class="rvp-kv-v">{re.sub(r"^<td[^>]*>|</td>$", "", rr[1]).strip()}</div></div>'
-            for rp, rr in zip(parsed[1], parsed[2])
-        )
+        cells = "".join(f'<div class="rvp-kv-cell"><div class="rvp-kv-k">{_html_mod.escape(rp[0])}</div>'
+                        f'<div class="rvp-kv-v">{re.sub(r"^<td[^>]*>|</td>$", "", rr[1]).strip()}</div></div>'
+                        for rp, rr in zip(parsed[1], parsed[2]))
         return f'<div class="rvp-kv-strip">{cells}</div>'
     return _TABLE_BLOCK_RE.sub(_repl, html)
 
 
 def _enhance_semantic_tables(html):
     pill_map = {"撤出": "rvp-pill-red", "收紧": "rvp-pill-gold", "保持": "rvp-pill-green"}
-
     def _repl(m):
         block = m.group(0)
         hm, bm = re.search(r"<thead[^>]*>([\s\S]*?)</thead>", block), re.search(r"<tbody[^>]*>([\s\S]*?)</tbody>", block)
-        if not hm or not bm:
+        if not (ths := [_plain_text(x) for x in re.findall(r"<th(?=[\s>])[\s\S]*?</th>", hm.group(1))] if (hm and bm) else []):
             return block
-        ths = [_plain_text(x) for x in re.findall(r"<th(?=[\s>])[\s\S]*?</th>", hm.group(1))]
-        if not ths:
-            return block
-        verdict_i = next((i for i, h in enumerate(ths) if h == "裁决"), None)
-        ledger_i = next((i for i, h in enumerate(ths) if h == "台账"), None)
-        evid_i = next((i for i, h in enumerate(ths) if "证据" in h), None)
+        verdict_i, ledger_i, evid_i = (next((i for i, h in enumerate(ths) if h == "裁决"), None),
+                                       next((i for i, h in enumerate(ths) if h == "台账"), None),
+                                       next((i for i, h in enumerate(ths) if "证据" in h), None))
         is_q3, is_scenario = (ledger_i is not None and any("问题" in h for h in ths)), (ths[0] == "情景")
         if verdict_i is None and ledger_i is None and not is_scenario:
             return block
-
         def _row_sub(rm):
             tr, idx = rm.group(0), [0]
-
             def _td_sub(tm):
                 i, idx[0], cell = idx[0], idx[0] + 1, tm.group(0)
                 if i == verdict_i:
@@ -154,32 +141,16 @@ def _enhance_semantic_tables(html):
                     if mp := re.match(r"^(<td[^>]*>)\s*(?:<strong>)?(撤出|收紧|保持)(?:</strong>)?(\s*[—\-·：:][\s\S]*)(</td>)$", cell):
                         return f'{mp.group(1)}<span class="rvp-pill {pill_map[mp.group(2)]}">{_html_mod.escape(mp.group(2))}</span>{mp.group(3)}{mp.group(4)}'
                 elif i == ledger_i:
-                    cell = re.sub(r"<strong>\s*未命中", '<strong><span class="rvp-pill rvp-pill-red">未命中</span>', cell)
-                    cell = re.sub(r"<strong>\s*命中\s*</strong>", '<span class="rvp-pill rvp-pill-green">命中</span>', cell)
-                    cell = re.sub(r"<strong>\s*解除\s*</strong>", '<span class="rvp-pill rvp-pill-gray">解除</span>', cell)
-                    cell = re.sub(r"(H\d{6,8}-\d+\s*→\s*<span class=\"rvp-pill[^\"]*\">[^<]+</span>)", r'<span class="rvp-q3-ref">\1</span>', cell)
+                    for pat, rep in ((r"<strong>\s*未命中", '<strong><span class="rvp-pill rvp-pill-red">未命中</span>'),
+                                     (r"<strong>\s*命中\s*</strong>", '<span class="rvp-pill rvp-pill-green">命中</span>'),
+                                     (r"<strong>\s*解除\s*</strong>", '<span class="rvp-pill rvp-pill-gray">解除</span>'),
+                                     (r"(H\d{6,8}-\d+\s*→\s*<span class=\"rvp-pill[^\"]*\">[^<]+</span>)", r'<span class="rvp-q3-ref">\1</span>')):
+                        cell = re.sub(pat, rep, cell)
                 elif is_q3 and i == evid_i:
-                    out_p, skip = [], 0
-                    for pt in re.split(r"(<[^>]+>)", cell):
-                        if pt.startswith("<"):
-                            if re.match(r"<span[^>]*\b(?:pct|rvp-up|rvp-dn)\b", pt):
-                                skip += 1
-                            elif pt.startswith("</span") and skip > 0:
-                                skip -= 1
-                            out_p.append(pt)
-                        elif skip == 0:
-                            out_p.append(_EVID_NUM_RE.sub(
-                                lambda sm: (f'<span class="{"rvp-up" if sm.group(1) in ("+", "\uff0b") else "rvp-dn"}">{sm.group(1)}{sm.group(2)}</span>')
-                                if (sm.group(2)[-1] in "%％p亿" or "." in sm.group(2)) else sm.group(0), pt))
-                        else:
-                            out_p.append(pt)
-                    cell = "".join(out_p)
+                    cell = _colorize_html_numbers(cell, _EVID_NUM_RE, "%％p亿")
                 return cell
-
             new_tr = re.sub(r"<td(?=[\s>])[\s\S]*?</td>", _td_sub, tr)
             return _add_tag_cls(new_tr, "tr", "rvp-row-base") if (is_scenario and "基准" in _plain_text(tr)) else new_tr
-
         out_blk = block[:bm.start(1)] + re.sub(r"<tr(?=[\s>])[\s\S]*?</tr>", _row_sub, bm.group(1)) + block[bm.end(1):]
         return out_blk.replace("<table>", '<table class="rvp-q3-tbl">', 1) if is_q3 else out_blk
-
     return _TABLE_BLOCK_RE.sub(_repl, html)

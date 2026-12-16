@@ -21,15 +21,13 @@ const COLS = [
 
 export function el(tag, attrs, text) {
   const node = document.createElement(tag);
-  if (attrs) {
-    for (const [k, v] of Object.entries(attrs)) {
-      if (v == null) continue;
-      if (k === 'class') node.className = v;
-      else if (k === 'style') node.style.cssText = v;
-      else if (k === 'html') node.innerHTML = v;
-      else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
-      else node.setAttribute(k, v);
-    }
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'style') node.style.cssText = v;
+    else if (k === 'html') node.innerHTML = v;
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
   }
   if (text != null) node.textContent = text;
   return node;
@@ -40,35 +38,25 @@ export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ESC_MAP[c]);
 
 export function seg(items, cur, onPick) {
   const box = el('div', { class: 'seg', role: 'tablist' });
-  for (const it of items) {
-    const on = it.v === cur;
-    box.append(el('button', { type: 'button', class: 'seg-btn' + (on ? ' active' : ''), role: 'tab', 'aria-selected': String(on), onclick: () => onPick(it.v) }, it.t));
-  }
+  items.forEach((it) => box.append(el('button', { type: 'button', class: 'seg-btn' + (it.v === cur ? ' active' : ''), role: 'tab', 'aria-selected': String(it.v === cur), onclick: () => onPick(it.v) }, it.t)));
   return box;
 }
 
 export const HM_CSS = `.sector-card-tip{--hm-b1:color-mix(in srgb,var(--up-solid) 55%,transparent);--hm-b2:color-mix(in srgb,var(--warn-solid) 40%,transparent);--hm-b3:color-mix(in srgb,var(--warn-solid) 24%,transparent);--hm-b4:color-mix(in srgb,var(--fg) 14%,transparent);--hm-b5:color-mix(in srgb,var(--down-solid) 20%,transparent);--hm-b6:color-mix(in srgb,var(--down-solid) 34%,transparent);--hm-fg-strong:color-mix(in srgb,white 92%,var(--fg))}`;
-const HM_TH = [0.10, 0.22, 0.35, 0.55, 0.75];
-const HM_BGS = ['var(--hm-b1)', 'var(--hm-b2)', 'var(--hm-b3)', 'var(--hm-b4)', 'var(--hm-b5)', 'var(--hm-b6)'];
-export const HM_BG = (p) => { if (p == null || !isFinite(p)) return 'transparent'; const i = HM_TH.findIndex((t) => p <= t); return HM_BGS[i < 0 ? 5 : i]; };
+const HM_TH = [0.10, 0.22, 0.35, 0.55, 0.75], HM_BGS = ['var(--hm-b1)', 'var(--hm-b2)', 'var(--hm-b3)', 'var(--hm-b4)', 'var(--hm-b5)', 'var(--hm-b6)'];
+export const HM_BG = (p) => (p == null || !isFinite(p) ? 'transparent' : HM_BGS[(HM_TH.findIndex((t) => p <= t) + 6) % 6 || (p <= 0.10 ? 0 : 5)]);
 export const HM_FG = (p) => (p == null || !isFinite(p) ? 'var(--dim)' : (p <= 0.22 ? 'var(--hm-fg-strong)' : 'var(--fg)'));
 
-export function heatGrid(head, cells, foot) {
-  const body = cells.map((c) => `<i class="hm-c${c.on ? ' on' : ''}" style="background:${HM_BG(c.p)};color:${HM_FG(c.p)}"><s>${c.ds}</s><b>${c.txt}</b></i>`).join('');
-  return `<div class="hm-hd">${head}</div><div class="hm-grid">${body}</div><div class="hm-ft">${foot}</div>`;
-}
+export const heatGrid = (head, cells, foot) => `<div class="hm-hd">${head}</div><div class="hm-grid">${cells.map((c) => `<i class="hm-c${c.on ? ' on' : ''}" style="background:${HM_BG(c.p)};color:${HM_FG(c.p)}"><s>${c.ds}</s><b>${c.txt}</b></i>`).join('')}</div><div class="hm-ft">${foot}</div>`;
 
-export function hitMapHtml(h, sortKey, winN) {
-  const n = h.nRank || 1;
-  return heatGrid(
-    `近 ${h.total} 交易日 · 在榜 <b>${h.hits}</b> 天 · ${winN}日${SORT_CN[sortKey] || sortKey}榜（周期改动后整条轨迹同步重算）`,
-    h.cells.map((c) => ({ ds: c.ds, txt: c.rank ? String(c.rank) : '—', p: c.rank ? c.rank / n : null, on: c.on })),
-    '格子=当日排名（左→右、上→下由早到晚）· 红=靠前 · 描边=在该侧榜内',
-  );
-}
+export const hitMapHtml = (h, sortKey, winN) => heatGrid(
+  `近 ${h.total} 交易日 · 在榜 <b>${h.hits}</b> 天 · ${winN}日${SORT_CN[sortKey] || sortKey}榜（周期改动后整条轨迹同步重算）`,
+  h.cells.map((c) => ({ ds: c.ds, txt: c.rank ? String(c.rank) : '—', p: c.rank ? c.rank / (h.nRank || 1) : null, on: c.on })),
+  '格子=当日排名（左→右、上→下由早到晚）· 红=靠前 · 描边=在该侧榜内',
+);
 
 export function scoreTip(rows) {
-  if (!rows || !rows.length) return '暂无轨迹';
+  if (!rows?.length) return '暂无轨迹';
   const vs = rows.map((t) => Number(t[1]));
   return heatGrid(
     `近 ${rows.length} 交易日 · 迁移强度（0-100）`,
@@ -80,25 +68,18 @@ export function scoreTip(rows) {
 export function boardScoreTip(C, j, dayB, drillL1) {
   const rows = [];
   for (let k = 29; k >= 0; k--) {
-    const di = dayB - k;
-    if (di >= 0) { const m = C.scoreMapOf(di, drillL1); if (m && m.has(j)) rows.push([C.dates[di], m.get(j)]); }
+    const di = dayB - k, m = di >= 0 ? C.scoreMapOf(di, drillL1) : null;
+    if (m?.has(j)) rows.push([C.dates[di], m.get(j)]);
   }
   return scoreTip(rows);
 }
 
-export function mvHtml(cur, prev) {
-  if (cur == null) return '';
-  if (prev == null) return '<span class="rank-mv up">NEW</span>';
-  return prev > cur ? `<span class="rank-mv up">⬆${prev - cur}</span>` : (prev < cur ? `<span class="rank-mv dn">⬇${cur - prev}</span>` : '<span class="rank-mv flat">—</span>');
-}
+export const mvHtml = (cur, prev) => cur == null ? '' : prev == null ? '<span class="rank-mv up">NEW</span>'
+  : prev > cur ? `<span class="rank-mv up">⬆${prev - cur}</span>` : prev < cur ? `<span class="rank-mv dn">⬇${cur - prev}</span>` : '<span class="rank-mv flat">—</span>';
 
 export function hitOf(hitDays, nRank, j, dates) {
   let hits = 0;
-  const cells = hitDays.map((hd) => {
-    const on = hd.set.has(j);
-    if (on) hits++;
-    return { ds: dates[hd.d] ? dates[hd.d].slice(5).replace('-', '') : String(hd.d), rank: hd.rk[j], on };
-  }).reverse();
+  const cells = hitDays.map((hd) => { const on = hd.set.has(j); if (on) hits++; return { ds: dates[hd.d] ? dates[hd.d].slice(5).replace('-', '') : String(hd.d), rank: hd.rk[j], on }; }).reverse();
   return { hits, total: hitDays.length, cells, nRank };
 }
 

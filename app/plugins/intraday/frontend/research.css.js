@@ -1,4 +1,6 @@
 /** intraday 卡 · 板块与个股研究样式（themes.css token，.it-card 作用域）。 */
+import { injectCss, scopeCss } from './css.js';
+
 const OLD_RULES = `
 .rs-split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); gap:var(--d-gap); align-items:stretch; }
 @media(max-width:900px){ .rs-split { grid-template-columns:minmax(0,1fr); } }
@@ -10,7 +12,7 @@ const OLD_RULES = `
 .rs-back:hover { color:var(--fg); background:var(--card2); }
 .rs-back.busy { cursor:progress; color:var(--accent); border-color:var(--accent); background:var(--card); }
 .rs-back.busy::before { content:""; display:inline-block; width:6px; height:6px; margin-right:5px; border-radius:50%; background:var(--accent); vertical-align:1px; animation:rs-pulse .9s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .it-card .rs-back.busy::before { animation:none; opacity:1; transform:none; } }
+@media (prefers-reduced-motion: reduce) { .rs-back.busy::before { animation:none; opacity:1; transform:none; } }
 .rs-scroll { flex:1 1 auto; min-height:0; overflow:auto; border-radius:var(--radius-sm); }
 table.rs-tbl { width:100%; border-collapse:collapse; font-size:0.72rem; }
 .rs-tbl thead th { position:sticky; top:0; z-index:1; background:var(--card); color:var(--dim); font-weight:400; padding:2px 5px; border-bottom:1px solid var(--line-soft); white-space:nowrap; }
@@ -58,32 +60,5 @@ table.rs-tbl { width:100%; border-collapse:collapse; font-size:0.72rem; }
 .k-nolink { cursor:default; opacity:0.75; }
 `;
 
-function scopeSel(head) {
-  const h = head.trim();
-  if (!h || h.startsWith('--')) return head;
-  return h.split(',').map((s) => (s.trim() ? `.it-card ${s.trim()}` : '')).join(', ');
-}
-
-function scope(root) {
-  return root.split('\n').map((line) => {
-    const t = line.trim();
-    if (!t || t.startsWith('/*') || t.startsWith('*') || t.startsWith('}')) return line;
-    if (t.startsWith('@')) {
-      const m = /^(@[^{]+\{)([\s\S]*?)(\{[^{}]*\})([^{}]*)\}\s*$/.exec(t);
-      return m ? `  ${m[1]} ${scopeSel(m[2])} ${m[3]}${m[4]}}` : line;
-    }
-    const i = t.indexOf('{');
-    return i < 0 ? line : `  ${scopeSel(t.slice(0, i))} ${t.slice(i)}`;
-  }).join('\n');
-}
-
-export const RESEARCH_CSS = scope(OLD_RULES);
-
-export function injectResearchCss(doc) {
-  const ID = 'intraday-research-css';
-  if (doc.getElementById(ID)) return;
-  const s = doc.createElement('style');
-  s.id = ID;
-  s.textContent = RESEARCH_CSS;
-  doc.head.appendChild(s);
-}
+export const RESEARCH_CSS = scopeCss(OLD_RULES);
+export const injectResearchCss = (doc) => injectCss('intraday-research-css', RESEARCH_CSS, doc);

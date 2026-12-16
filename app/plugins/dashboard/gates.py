@@ -2,9 +2,10 @@
 """dashboard 持仓口径、三道门与实盘持仓快照构建器。"""
 from __future__ import annotations
 
+import contextlib
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from app.core.contract import get_sim_context as _core_get_sim_context, is_replay as _core_is_replay
 from app.shared.holdings import (
@@ -25,40 +26,31 @@ ALERT_PNL_STOP_YELLOW_PCT, ALERT_PNL_STOP_RED_PCT, ALERT_FUTURE_TOLERANCE_SECOND
 def _sim_call(ctx: Any, *names: str) -> Any:
     sim = getattr(ctx, "sim", None) if ctx is not None else None
     for n in (names if sim is not None else ()):
-        fn = getattr(sim, n, None)
-        if callable(fn):
-            try:
+        if callable(fn := getattr(sim, n, None)):
+            with contextlib.suppress(Exception):
                 return fn()
-            except Exception:  # noqa: BLE001
-                pass
     return None
 
 
 def _sim_context(ctx: Any = None) -> Any:
-    cur = _sim_call(ctx, "current", "get_sim_context")
-    return cur if cur is not None else _core_get_sim_context()
+    return _sim_call(ctx, "current", "get_sim_context") or _core_get_sim_context()
 
 
 def _is_sim_replay(ctx: Any = None) -> bool:
-    val = _sim_call(ctx, "is_replay")
-    return bool(val) if val is not None else bool(_core_is_replay())
+    return bool(val) if (val := _sim_call(ctx, "is_replay")) is not None else bool(_core_is_replay())
 
 
 def _sim_now(ctx: Any = None) -> datetime:
     if not _is_sim_replay(ctx):
         return datetime.now()
-    dt = _sim_call(ctx, "effective_now")
-    if isinstance(dt, datetime):
+    if isinstance(dt := _sim_call(ctx, "effective_now"), datetime):
         return dt
     sc = _sim_context(ctx)
     d8 = str(getattr(sc, "as_of_date", "") or "").replace("-", "")[:8]
     hms = str(getattr(sc, "as_of_time", "") or "15:00:00")
-    hms = f"{hms}:00" if len(hms) == 5 else hms
     if len(d8) == 8 and d8.isdigit():
-        try:
-            return datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S")
-        except ValueError:
-            pass
+        with contextlib.suppress(ValueError):
+            return datetime.strptime(f"{d8} {f'{hms}:00' if len(hms) == 5 else hms}", "%Y%m%d %H:%M:%S")
     return datetime.now()
 
 
@@ -77,9 +69,8 @@ def build_replay_dashboard(ctx: Any) -> Dict[str, Any]:
         "ok": True, "sim_replay": True, "sim_sealed": True,
         "meta": {"producer": "sim:replay", "generated_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "source": "sim_replay", "trade_date": now_dt.strftime("%Y-%m-%d")},
         "engine": {"state": "ARMED", "mode": "REPLAY", "kill_switch": {"active": False, "triggered_at": None, "reason": None}, "battle_plan_signed": False},
-        "watchdog": {"present": False, "overall": "OK", "alerts_today": 0},
-        "environment": env, "position_cap": cap_doc if isinstance(cap_doc, dict) else {},
-        "regime": regime_doc if isinstance(regime_doc, dict) else {},
+        "watchdog": {"present": False, "overall": "OK", "alerts_today": 0}, "environment": env,
+        "position_cap": cap_doc if isinstance(cap_doc, dict) else {}, "regime": regime_doc if isinstance(regime_doc, dict) else {},
         "risk_locks": {"kill_switch_off": True, "single_order_cap_ok": True},
         "account": {}, "positions": [], "orders_today": [], "alerts": [],
     }
@@ -88,14 +79,12 @@ def build_replay_dashboard(ctx: Any) -> Dict[str, Any]:
 def _holdings_view_rows(pairs: Sequence[Any], quotes: Dict[str, Dict[str, Any]], name_index: Dict[str, str]) -> tuple:
     rows, mv_total = [], 0.0
     for code, p in pairs:
-        qty = int(p.get("qty") or 0)
+        qty, cost = int(p.get("qty") or 0), float(p.get("cost_price") or 0)
         avail = int(p["available_qty"]) if p.get("available_qty") is not None else qty
-        cost = float(p.get("cost_price") or 0)
         q = _quote_of(quotes, code)
         live = _finite(q.get("price")) and float(q.get("price") or 0) > 0
         last = float(q["price"]) if live else cost
-        mv = round(qty * last, 2)
-        prev = q.get("prev_close")
+        mv, prev = round(qty * last, 2), q.get("prev_close")
         has_prev = live and _finite(prev) and float(prev) > 0
         mv_total += mv
         rows.append({
@@ -105,8 +94,7 @@ def _holdings_view_rows(pairs: Sequence[Any], quotes: Dict[str, Dict[str, Any]],
             "pnl_amount": round((last - cost) * qty, 2), "pnl_pct": round((last / cost - 1) * 100, 4) if cost else 0.0,
             "day_pnl_amount": round((last - float(prev)) * qty, 2) if has_prev else None,
             "day_pnl_pct": round((last / float(prev) - 1) * 100, 4) if has_prev else None,
-            "market_value": mv, "weight_pct": None,
-            "opened_at": p.get("opened_at") or p.get("created_at") or p.get("open_date"),
+            "market_value": mv, "weight_pct": None, "opened_at": p.get("opened_at") or p.get("created_at") or p.get("open_date"),
         })
     for r in rows:
         r["weight_pct"] = round(r["market_value"] / mv_total * 100, 2) if mv_total > 0 else None
@@ -114,8 +102,7 @@ def _holdings_view_rows(pairs: Sequence[Any], quotes: Dict[str, Dict[str, Any]],
 
 
 def _data_stale(asof: Any, now_dt: Optional[datetime] = None) -> bool:
-    ts = _parse_ts(asof)
-    if ts is None:
+    if (ts := _parse_ts(asof)) is None:
         return True
     age = ((now_dt or datetime.now()) - ts).total_seconds()
     return age > GATE_DATA_STALE_SECONDS or age < -ALERT_FUTURE_TOLERANCE_SECONDS
@@ -161,22 +148,17 @@ def _selection_source(ctx: Any) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:  # noqa: BLE001
-            pass
-
     best = max((d for _s, dd, _ds, wd, _ws in rows for d in (str(dd or ""), str(wd or ""))), default="")
     hits: Dict[str, Dict[str, Any]] = {}
     for stock, dd, ds, wd, ws in rows:
-        daily = [x.strip() for x in str(ds or "").split(",") if x.strip()]
-        weekly = [x.strip() for x in str(ws or "").split(",") if x.strip()]
-        if (not daily and not weekly) or (str(dd or "") != best and str(wd or "") != best):
+        daily = [x.strip() for x in str(ds or "").split(",") if x.strip()] if str(dd or "") == best else []
+        weekly = [x.strip() for x in str(ws or "").split(",") if x.strip()] if str(wd or "") == best else []
+        if not (tags := list(dict.fromkeys(daily + weekly))):
             continue
         rec = hits.setdefault(str(stock), {"ts_code": str(stock), "name": str(stock), "badges": []})
-        for tag in (daily if str(dd or "") == best else []) + (weekly if str(wd or "") == best else []):
-            if tag not in rec["badges"]:
-                rec["badges"].append(tag)
+        rec["badges"].extend(t for t in tags if t not in rec["badges"])
     if hits:
         idx = _name_index(ctx)
         for code, rec in hits.items():
@@ -197,8 +179,7 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
 
     holdings = view.get("items") or []
     need = [h.get("ts_code") for h in holdings if isinstance(h.get("exit_watch"), dict) and h["exit_watch"].get("active") and h.get("ts_code")]
-    quotes = quotes_fn(need) if need else {}
-    items, tri = [], []
+    quotes, items, tri = (quotes_fn(need) if need else {}), [], []
     for h in holdings:
         q = _quote_of(quotes, h.get("ts_code"))
         price = float(q["price"]) if _finite(q.get("price")) else None
@@ -214,8 +195,7 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
             "state": state, "trigger_levels": levels,
         })
 
-    g2_asof, g2_basis = view.get("source_updated_at"), "updated_at"
-    g2_stale = _data_stale(g2_asof, now_dt=now_dt)
+    g2_asof, g2_basis, g2_stale = view.get("source_updated_at"), "updated_at", _data_stale(view.get("source_updated_at"), now_dt=now_dt)
     if view.get("trade_mode") == "paper" and view.get("source_trade_date"):
         g2_stale, g2_basis = str(view["source_trade_date"]).replace("-", "") != (now_dt or datetime.now()).strftime("%Y%m%d"), "trade_date"
     g2 = {
@@ -226,16 +206,12 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
 
     sel = _selection_source(ctx)
     sel_date, sel_codes, g3_asof = str(sel.get("date") or ""), sel.get("codes") or [], sel.get("asof")
-    today8 = (now_dt or datetime.now()).strftime("%Y%m%d")
-    if not sel_date or sel_date != today8:
+    if not sel_date or sel_date != (now_dt or datetime.now()).strftime("%Y%m%d"):
         reason = f"selection 当日产物未产出（库内最新 {sel_date}）" if sel_date else "selection 当日产物未产出（无信号库可读）"
         g3 = {"state": "UNKNOWN", "reason": reason, "pool_size": 0, "signals": [], "data_asof": g3_asof, "data_stale": True}
     else:
-        g3 = {
-            "state": "YELLOW" if sel_codes else "GREEN",
-            "reason": f"当日选股命中 {len(sel_codes)} 只" if sel_codes else "当日选股无命中",
-            "pool_size": len(sel_codes), "signals": sel_codes, "data_asof": g3_asof, "data_stale": _data_stale(g3_asof, now_dt=now_dt),
-        }
+        g3 = {"state": "YELLOW" if sel_codes else "GREEN", "reason": f"当日选股命中 {len(sel_codes)} 只" if sel_codes else "当日选股无命中",
+              "pool_size": len(sel_codes), "signals": sel_codes, "data_asof": g3_asof, "data_stale": _data_stale(g3_asof, now_dt=now_dt)}
 
     out: Dict[str, Any] = {
         "version": GATES_VERSION, "updated_at": _sim_now_str(ctx) if replay else _now(),
@@ -243,16 +219,14 @@ def build_gates(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
     }
     if replay:
         out["sim_replay"] = True
-        cap_doc = _panel(ctx, "position_cap_latest") or {}
-        if isinstance(cap_doc, dict) and cap_doc.get("final_pct") is not None:
-            out["position_cap_pct"] = cap_doc.get("final_pct")
+        if isinstance(cap_doc := _panel(ctx, "position_cap_latest"), dict) and cap_doc.get("final_pct") is not None:
+            out["position_cap_pct"] = cap_doc["final_pct"]
     return out
 
 
 def build_real_positions(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
     if _is_sim_replay(ctx):
-        data = _panel(ctx, "real_positions")
-        if data is None:
+        if (data := _panel(ctx, "real_positions")) is None:
             return {"positions": [], "positions_list": [], "market_value_total": 0.0, "sim_replay": True, "sim_sealed": True}
     else:
         data = _panel_or_404(ctx, "real_positions")
@@ -261,8 +235,8 @@ def build_real_positions(ctx: Any, quotes_fn=None) -> Dict[str, Any]:
     if raw:
         pairs = [(p.get("code"), {"name": p.get("name"), "qty": p.get("qty"), "available_qty": p.get("available_qty"),
                                   "cost_price": p.get("cost_price"), "opened_at": p.get("opened_at") or p.get("open_date")}) for p in raw]
-        rows, agg = _holdings_view_rows(pairs, quotes_fn([p.get("code") for p in raw]), _name_index(ctx))
-        out["positions_list"], out["market_value_total"] = rows, agg["market_value"]
+        out["positions_list"], agg = _holdings_view_rows(pairs, quotes_fn([p.get("code") for p in raw]), _name_index(ctx))
+        out["market_value_total"] = agg["market_value"]
     else:
         out["positions_list"] = []
     return out

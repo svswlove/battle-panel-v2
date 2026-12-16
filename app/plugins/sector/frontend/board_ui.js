@@ -1,5 +1,4 @@
 // sector 卡片 · 工具条、筛选条、双滑块、搜索下拉、主画布与悬浮提示
-
 import { el, seg, buildPanel, renderDirectory, esc } from './board.js';
 import { LEVEL_NAME } from './compute.js';
 import { vizRows, renderGrid, renderQuad } from './views.js';
@@ -13,77 +12,44 @@ const GROUP_ORDER = ['题材', '风格', '政策区域', '自建'];
 export function buildCardDom(c) {
   const root = (c.root = el('div', { class: 'sector-card' }));
   c.controls = el('div', { class: 'controls' });
-  const row1 = el('div', { class: 'ctrl-row sec-topbar' });
-  const topL = el('div', { class: 'sec-top-l' });
+  const row1 = el('div', { class: 'ctrl-row sec-topbar' }), topL = el('div', { class: 'sec-top-l' });
   topL.append((c.viewSeg = el('span')), (c.levelSeg = el('span')));
-
-  c.boardCtrls = el('div', { class: 'sec-board-ctrls' });
-  c.searchBox = el('div', { class: 'searchbox' });
+  c.boardCtrls = el('div', { class: 'sec-board-ctrls' }); c.searchBox = el('div', { class: 'searchbox' });
   c.searchInput = el('input', {
     type: 'search', placeholder: '搜索板块 / 概念…', 'aria-label': '搜索板块或概念', autocomplete: 'off',
-    oninput: () => c._onSearch(), onfocus: () => c._onSearch(),
-    onblur: () => setTimeout(() => { if (c.searchDrop) c.searchDrop.hidden = true; }, 140),
+    oninput: () => c._onSearch(), onfocus: () => c._onSearch(), onblur: () => setTimeout(() => { if (c.searchDrop) c.searchDrop.hidden = true; }, 140),
   });
   c.searchBox.append(c.searchInput, (c.searchDrop = el('div', { class: 'search-drop', hidden: '' })));
-
   c.advOpen = false;
   c.boardCtrls.append(
     c.searchBox, (c.periodSeg = el('span')),
     (c.btnPrev = el('button', { type: 'button', class: 'step', 'aria-label': '前一交易日', title: '前一交易日', onclick: () => c._stepDay(-1) }, '◀')),
-    (c.dateAEl = el('span', { class: 'rr-date' }, '—')),
-    (c.dateArrow = el('span', { class: 'rr-arrow' }, '→')),
-    (c.dateBEl = el('span', { class: 'rr-date cur' }, '—')),
+    (c.dateAEl = el('span', { class: 'rr-date' }, '—')), (c.dateArrow = el('span', { class: 'rr-arrow' }, '→')), (c.dateBEl = el('span', { class: 'rr-date cur' }, '—')),
     (c.btnNext = el('button', { type: 'button', class: 'step', 'aria-label': '后一交易日', title: '后一交易日', onclick: () => c._stepDay(1) }, '▶')),
-    (c.btnAdv = el('button', {
-      type: 'button', class: 'sec-qbtn', title: '展开或收起双滑块日期区间微调',
-      onclick: () => { c.advOpen = !c.advOpen; if (c.adv) c.adv.hidden = !c.advOpen; c.btnAdv.classList.toggle('on', c.advOpen); },
-    }, '微调')),
+    (c.btnAdv = el('button', { type: 'button', class: 'sec-qbtn', title: '展开或收起双滑块日期区间微调', onclick: () => { c.advOpen = !c.advOpen; if (c.adv) c.adv.hidden = !c.advOpen; c.btnAdv.classList.toggle('on', c.advOpen); } }, '微调')),
   );
-
   const topR = el('div', { class: 'sec-top-r' });
-  topR.append(
-    (c.metaInline = el('span', { class: 'sec-meta-inline', hidden: '' }, '')),
-    (c.topRegimeBtn = el('button', {
-      type: 'button', class: 'sec-regime-pill', hidden: '', title: '点击进入 0AMV 主线作战台查看主升/回调与龙头中军',
-      onclick: () => { c.view = 'mainline'; c._paintControls(); c._render(); },
-    })),
-  );
+  topR.append((c.metaInline = el('span', { class: 'sec-meta-inline', hidden: '' }, '')),
+    (c.topRegimeBtn = el('button', { type: 'button', class: 'sec-regime-pill', hidden: '', title: '点击进入 0AMV 主线作战台查看主升/回调与龙头中军', onclick: () => { c.view = 'mainline'; c._paintControls(); c._render(); } })));
   row1.append(topL, c.boardCtrls, topR);
 
   c.adv = el('div', { class: 'advbox', hidden: '' });
   const advRow = el('div', { class: 'adv-body' }), dual = el('div', { class: 'dual' });
-  dual.append(
-    (c.dualTrack = el('div', { class: 'track' })), (c.dualFill = el('div', { class: 'fill' })),
+  dual.append((c.dualTrack = el('div', { class: 'track' })), (c.dualFill = el('div', { class: 'fill' })),
     (c.dualGrab = el('div', { class: 'grab', role: 'slider', tabindex: '0' })),
     (c.rangeA = el('input', { type: 'range', 'aria-label': '基准日（区间起点）', oninput: () => c._onRange('A') })),
-    (c.rangeB = el('input', { type: 'range', 'aria-label': '当前日（区间终点）', oninput: () => c._onRange('B') })),
-  );
-  advRow.append(
-    (c.btnFirst = el('button', { type: 'button', class: 'step', title: '最早交易日', onclick: () => c._jumpEdge(false) }, '⏮')),
-    dual,
-    (c.btnLast = el('button', { type: 'button', class: 'step', title: '最新交易日', onclick: () => c._jumpEdge(true) }, '⏭')),
-  );
-  c.adv.append(advRow);
-  c.controls.append(row1, c.adv);
+    (c.rangeB = el('input', { type: 'range', 'aria-label': '当前日（区间终点）', oninput: () => c._onRange('B') })));
+  advRow.append((c.btnFirst = el('button', { type: 'button', class: 'step', title: '最早交易日', onclick: () => c._jumpEdge(false) }, '⏮')),
+    dual, (c.btnLast = el('button', { type: 'button', class: 'step', title: '最新交易日', onclick: () => c._jumpEdge(true) }, '⏭')));
+  c.adv.append(advRow); c.controls.append(row1, c.adv);
 
-  c.mlTableFilter = 'all';
-  c.stSeg = el('span', { class: 'st-seg' });
-  c.l1Box = el('div', { class: 'l1box' });
-  const l1Body = el('div', { class: 'l1-body' });
-  l1Body.append((c.l1Dir = el('div', { class: 'dir' })));
-  c.l1Box.append(l1Body);
-  c.subBar = el('div', { class: 'sec-subbar', hidden: '' });
-  c.subBar.append(c.stSeg, c.l1Box);
-
-  c.status = el('div', { class: 'meta' }, '加载中…');
-  c.body = el('div', { class: 'sec-stage' });
-  c.note = el('div', { class: 'foot', html: FOOT_HTML });
-  c.noteFold = el('details', { class: 'sec-foot-fold' });
+  c.mlTableFilter = 'all'; c.stSeg = el('span', { class: 'st-seg' }); c.l1Box = el('div', { class: 'l1box' });
+  const l1Body = el('div', { class: 'l1-body' }); l1Body.append((c.l1Dir = el('div', { class: 'dir' }))); c.l1Box.append(l1Body);
+  c.subBar = el('div', { class: 'sec-subbar', hidden: '' }); c.subBar.append(c.stSeg, c.l1Box);
+  c.status = el('div', { class: 'meta' }, '加载中…'); c.body = el('div', { class: 'sec-stage' });
+  c.note = el('div', { class: 'foot', html: FOOT_HTML }); c.noteFold = el('details', { class: 'sec-foot-fold' });
   c.noteFold.append(el('summary', null, '口径与主线徽标说明'), c.note);
-
-  root.append(c.controls, c.subBar, c.status, c.body, c.noteFold);
-  c.host.append(root);
-  c._paintControls();
+  root.append(c.controls, c.subBar, c.status, c.body, c.noteFold); c.host.append(root); c._paintControls();
 }
 
 function syncTopAux(c) {
@@ -95,9 +61,9 @@ function syncTopAux(c) {
   if (c.l1Box) c.l1Box.hidden = isMl || !c._hasL1();
   if (c.topRegimeBtn) {
     const ml = c.mainline;
-    if (isMl || !ml || !ml.available) c.topRegimeBtn.hidden = true;
+    if (isMl || !ml?.available) c.topRegimeBtn.hidden = true;
     else {
-      const mkt3 = ml.mkt_state3 || '', bull = mkt3 ? mkt3 === '多' : ((ml.amv_regime || {}).state === '多'), trans = mkt3 === '转换';
+      const mkt3 = ml.mkt_state3 || '', bull = mkt3 ? mkt3 === '多' : (ml.amv_regime?.state === '多'), trans = mkt3 === '转换';
       const hasThemes = ml.version === 'v3' || (Array.isArray(ml.macro_themes) && (ml.macro_themes.length > 0 || !!mkt3));
       const tail = hasThemes ? `主线${(ml.macro_themes || []).length}条` : `主升${(ml.sectors || []).filter((s) => s.badge_key === 'accel').length}`;
       c.topRegimeBtn.hidden = false;
@@ -110,73 +76,49 @@ function syncTopAux(c) {
 
 export function paintControls(c, { LEVEL_IDS, LEVEL_SHORT, PERIODS, VIEWS }) {
   const mountSeg = (slot, items, cur, onPick) => { slot.textContent = ''; slot.append(seg(items, cur, onPick)); };
-  mountSeg(c.levelSeg, LEVEL_IDS.map((id) => ({ v: id, t: LEVEL_SHORT[id] })), c.level, (v) => {
-    c.level = v; c.drillL1 = null;
-    if (v === 'INDEX' && c.view === 'mainline') c.view = 'table';
-    c._paintControls(); c._loadAll();
-  });
+  mountSeg(c.levelSeg, LEVEL_IDS.map((id) => ({ v: id, t: LEVEL_SHORT[id] })), c.level, (v) => { c.level = v; c.drillL1 = null; if (v === 'INDEX' && c.view === 'mainline') c.view = 'table'; c._paintControls(); c._loadAll(); });
   mountSeg(c.periodSeg, PERIODS.map((n) => ({ v: n, t: n + '天' })), c.winN, (v) => c._setWindow(v));
-  mountSeg(c.viewSeg, VIEWS, c.view, (v) => {
-    c.view = v; c._paintControls(); c._render();
-    if (c.body) { c.body.classList.remove('is-enter'); void c.body.offsetWidth; c.body.classList.add('is-enter'); }
-  });
-  c._paintStFilter();
-  syncTopAux(c);
+  mountSeg(c.viewSeg, VIEWS, c.view, (v) => { c.view = v; c._paintControls(); c._render(); if (c.body) { c.body.classList.remove('is-enter'); void c.body.offsetWidth; c.body.classList.add('is-enter'); } });
+  c._paintStFilter(); syncTopAux(c);
 }
 
 export function paintStFilter(c, lists) {
   if (!c.stSeg) return;
-  const mlMap = (c.mainline && c.mainline.by_code) || {};
-  const hidden = c.level === 'INDEX' || c.view !== 'table' || !(c.mainline && c.mainline.available);
-  c.stSeg.hidden = hidden;
-  c.stSeg.textContent = '';
-  if (hidden) return;
+  const mlMap = c.mainline?.by_code || {}, hidden = c.level === 'INDEX' || c.view !== 'table' || !c.mainline?.available;
+  c.stSeg.hidden = hidden; c.stSeg.textContent = ''; if (hidden) return;
   let nActive = 0, nBroken = 0;
   for (const r of (lists ? [...(lists.topIn || []), ...(lists.topOut || [])] : [])) {
-    const bk = mlMap[r.code] && mlMap[r.code].badge_key;
-    if (bk === 'accel' || bk === 'pullback' || bk === 'watch') nActive++;
-    else if (bk === 'broken') nBroken++;
+    const bk = mlMap[r.code]?.badge_key;
+    if (bk === 'accel' || bk === 'pullback' || bk === 'watch') nActive++; else if (bk === 'broken') nBroken++;
   }
   const mkBtn = (label, cntTxt, active, onCls, tip, key) => {
-    const b = el('button', {
-      type: 'button', class: 'sec-qbtn' + (active ? ' ' + onCls : ''), 'aria-pressed': String(active), title: tip,
-      onclick: () => { c.mlTableFilter = c.mlTableFilter === key ? 'all' : key; c._render(); },
-    });
-    b.append(document.createTextNode(label));
-    if (cntTxt !== '') b.append(el('span', { class: 'qn' }, cntTxt));
-    return b;
+    const b = el('button', { type: 'button', class: 'sec-qbtn' + (active ? ' ' + onCls : ''), 'aria-pressed': String(active), title: tip, onclick: () => { c.mlTableFilter = c.mlTableFilter === key ? 'all' : key; c._render(); } });
+    b.append(document.createTextNode(label)); if (cntTxt !== '') b.append(el('span', { class: 'qn' }, cntTxt)); return b;
   };
   c.stSeg.append(
     mkBtn('仅主线', lists ? String(nActive) : '', c.mlTableFilter === 'active', 'on-ml', '只看 S/A/B 活跃主线板块（主升/回调/观察），隐藏非主线与走坏', 'active'),
     mkBtn('剔走坏', lists && nBroken ? `-${nBroken}` : '', c.mlTableFilter === 'no_broken', 'on-warn', '剔除 C 级走坏出池板块，保留活跃主线与新轮动方向', 'no_broken'),
   );
-  if (c.mlTableFilter !== 'all') {
-    c.stSeg.append(el('button', { type: 'button', class: 'sec-qbtn is-reset', title: '清空当前表格筛选，恢复全榜单', onclick: () => { c.mlTableFilter = 'all'; c._render(); } }, '× 重置'));
-  }
+  if (c.mlTableFilter !== 'all') c.stSeg.append(el('button', { type: 'button', class: 'sec-qbtn is-reset', title: '清空当前表格筛选，恢复全榜单', onclick: () => { c.mlTableFilter = 'all'; c._render(); } }, '× 重置'));
 }
 
 export function syncSliders(c) {
-  const rr = c.rankRecent;
-  if (!rr) return;
-  const lo = 0, hi = rr.dates.length - 1;
-  c.rangeA.min = c.rangeB.min = String(lo);
-  c.rangeA.max = c.rangeB.max = String(hi);
+  const rr = c.rankRecent; if (!rr) return;
+  const lo = 0, hi = rr.dates.length - 1, pct = (v) => ((v - lo) / (hi - lo)) * 100, l = pct(c.dayA), r = pct(c.dayB);
+  c.rangeA.min = c.rangeB.min = String(lo); c.rangeA.max = c.rangeB.max = String(hi);
   c.rangeA.value = String(c.dayA); c.rangeB.value = String(c.dayB);
   c.dateAEl.textContent = rr.dates[c.dayA] || '—'; c.dateBEl.textContent = rr.dates[c.dayB] || '—';
-  const pct = (v) => ((v - lo) / (hi - lo)) * 100, l = pct(c.dayA), r = pct(c.dayB);
   c.dualFill.style.left = l + '%'; c.dualFill.style.width = Math.max(0, r - l) + '%';
-  c.dualGrab.style.left = (r - l < 1.2) ? `calc(${l}% - 6px)` : `${l}%`;
-  c.dualGrab.style.width = (r - l < 1.2) ? '12px' : `${r - l}%`;
+  c.dualGrab.style.left = (r - l < 1.2) ? `calc(${l}% - 6px)` : `${l}%`; c.dualGrab.style.width = (r - l < 1.2) ? '12px' : `${r - l}%`;
   c.dualGrab.setAttribute('aria-valuemin', String(lo)); c.dualGrab.setAttribute('aria-valuemax', String(hi)); c.dualGrab.setAttribute('aria-valuenow', String(c.dayA));
-  c.btnPrev.disabled = c.dayB <= lo; c.btnNext.disabled = c.dayB >= hi;
-  c.btnFirst.disabled = c.dayB === lo && c.dayA === lo; c.btnLast.disabled = c.dayB === hi;
+  c.btnPrev.disabled = c.dayB <= lo; c.btnNext.disabled = c.dayB >= hi; c.btnFirst.disabled = c.dayB === lo && c.dayA === lo; c.btnLast.disabled = c.dayB === hi;
 }
 
 export function renderDir(c) {
   if (!c._hasL1()) { c.l1Box.hidden = true; return; }
   c.l1Box.hidden = false;
   const isConcept = c.level === 'CONCEPT';
-  const l1s = [...new Set(((c.catalog && c.catalog[c._catKey()]) || []).filter((m) => m && m.l1 && !m.exclude).map((m) => m.l1))]
+  const l1s = [...new Set((c.catalog?.[c._catKey()] || []).filter((m) => m?.l1 && !m.exclude).map((m) => m.l1))]
     .sort((a, b) => (isConcept ? (GROUP_ORDER.indexOf(a) + 1 || 99) - (GROUP_ORDER.indexOf(b) + 1 || 99) : a.localeCompare(b, 'zh')));
   renderDirectory(c.l1Dir, l1s, c.drillL1, (val) => { c.drillL1 = val; c._renderDir(); c._setStatus(); c._render(); });
 }
@@ -188,9 +130,7 @@ export function onSearch(c) {
   const hit = [].concat(cat.l2 || [], cat.l3 || [], cat.concept || [], cat.index || [])
     .filter((m) => m && (String(m.name || '').includes(kw) || String(m.code || '').includes(kw))).slice(0, 12);
   c.searchDrop.innerHTML = hit.length ? hit.map((x) =>
-    `<button class="sd-item" data-lv="${esc(x.level)}" data-code="${esc(x.code)}" data-name="${esc(x.name)}">`
-    + `<span class="sd-lv lv-${esc(String(x.level).toLowerCase())}">${LV_TAG[x.level] || x.level}</span>`
-    + `<span class="sd-nm">${esc(x.name)}</span><span class="sd-extra">${x.l1 ? esc(x.l1) : ''}${x.n_members != null ? ` · ${x.n_members}只` : ''}</span></button>`,
+    `<button class="sd-item" data-lv="${esc(x.level)}" data-code="${esc(x.code)}" data-name="${esc(x.name)}"><span class="sd-lv lv-${esc(String(x.level).toLowerCase())}">${LV_TAG[x.level] || x.level}</span><span class="sd-nm">${esc(x.name)}</span><span class="sd-extra">${x.l1 ? esc(x.l1) : ''}${x.n_members != null ? ` · ${x.n_members}只` : ''}</span></button>`,
   ).join('') : '<div class="sd-empty">无匹配板块</div>';
   c.searchDrop.querySelectorAll('.sd-item').forEach((b) => {
     b.addEventListener('mousedown', (ev) => ev.preventDefault());
@@ -210,31 +150,23 @@ export function renderMain(c) {
   c.body.textContent = '';
   if (c.view === 'mainline') {
     paintStFilter(c, null); syncTopAux(c);
-    const inReplay = !!(typeof window !== 'undefined' && window.__v2SimShell?.isReplay?.());
-    if (inReplay && (!c.mainline?.available || !Array.isArray(c.mainline.sectors) || !c.mainline.sectors.length)) {
+    if (typeof window !== 'undefined' && window.__v2SimShell?.isReplay?.() && (!c.mainline?.available || !c.mainline.sectors?.length)) {
       const box = el('div', { class: 'rb-empty' });
-      box.append(
-        el('div', null, '全景模拟回放态下当日主线作战快照暂缺，建议在「资金异动」查看当日实时活跃市值排行与资金流向。'),
-        el('button', { type: 'button', class: 'sec-qbtn on', style: 'margin-top:8px', onclick: () => { c.view = 'table'; c._paintControls(); c._render(); } }, '前往「资金异动」'),
-      );
-      c.body.append(box);
-      return;
+      box.append(el('div', null, '全景模拟回放态下当日主线作战快照暂缺，建议在「资金异动」查看当日实时活跃市值排行与资金流向。'),
+        el('button', { type: 'button', class: 'sec-qbtn on', style: 'margin-top:8px', onclick: () => { c.view = 'table'; c._paintControls(); c._render(); } }, '前往「资金异动」'));
+      c.body.append(box); return;
     }
-    c.body.append(renderMainlineView(c));
-    return;
+    c.body.append(renderMainlineView(c)); return;
   }
   const C = c._buildCompute(), name = LEVEL_NAME[c.level] || c.level, idxMode = c.level === 'INDEX', lists = C.computeBoardLists(c.dayB);
-
   if (c.view === 'table') {
     if (idxMode) { paintStFilter(c, null); syncTopAux(c); c._renderIdx(); return; }
     paintStFilter(c, lists); syncTopAux(c);
     const wrap = el('div', { class: 'panels' });
     const common = panelBase(c, C, { idxMode, mainlineMap: c.mainline?.by_code || {}, onOpen: (code, nm) => c._openDetail(code, nm, c.level), mlTableFilter: c.mlTableFilter });
     wrap.append(buildPanel({ ...common, side: 'in', title: name + ' · 活跃市值变化 前10%' }), buildPanel({ ...common, side: 'out', title: name + ' · 活跃市值变化 后10%' }));
-    c.body.append(wrap);
-    return;
+    c.body.append(wrap); return;
   }
-
   if (lists.warmup) { c.body.append(el('div', { class: 'rb-empty' }, `该日历史不足 ${c._effectiveWin()} 天（窗口未填满），请往后选日期`)); return; }
   const idxRows = idxMode ? C.computeAllRows(c.dayB).rows.map((r) => ({ ...r, side: 'in' })) : null;
   let scope = lists;
@@ -293,8 +225,7 @@ export function tipEnsure(c) {
 export function tipShow(c, payload, ev, moveOnly, hitTip) {
   const t = c._tip();
   if (!moveOnly && payload) {
-    t.classList.toggle('hit-tip', !!hitTip);
-    t.textContent = '';
+    t.classList.toggle('hit-tip', !!hitTip); t.textContent = '';
     if (payload instanceof Node) t.append(payload); else t.innerHTML = String(payload);
     t.hidden = false;
   }

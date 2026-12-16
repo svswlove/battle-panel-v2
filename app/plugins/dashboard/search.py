@@ -2,6 +2,7 @@
 """dashboard 全局股票/ETF/板块搜索构建器。"""
 from __future__ import annotations
 
+import contextlib
 import re
 import unicodedata
 from typing import Any, Dict, List, Tuple
@@ -16,24 +17,14 @@ SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX = 20, 50
 
 
 def _is_sim_replay(ctx: Any) -> bool:
-    sim = getattr(ctx, "sim", None) if ctx is not None else None
-    fn = getattr(sim, "is_replay", None) if sim is not None else None
-    if callable(fn):
-        try:
+    if callable(fn := getattr(getattr(ctx, "sim", None), "is_replay", None) if ctx is not None else None):
+        with contextlib.suppress(Exception):
             return bool(fn())
-        except Exception:  # noqa: BLE001
-            pass
     return bool(_core_is_replay())
 
 
 def _search_global(ctx: Any, keyword: str, limit: int) -> List[Dict[str, Any]]:
-    if _is_sim_replay(ctx):
-        return []
-    try:
-        fn = getattr(getattr(ctx, "quotes", None), "search_global_symbols", None)
-    except Exception:  # noqa: BLE001
-        return []
-    if not callable(fn):
+    if _is_sim_replay(ctx) or not callable(fn := getattr(getattr(ctx, "quotes", None), "search_global_symbols", None)):
         return []
     try:
         rows = fn(keyword, limit=limit)
@@ -53,23 +44,13 @@ def _base_code_low(code: str) -> str:
 
 
 def _json_subdict(ctx: Any, doc_name: str, key: str) -> Dict[str, Any]:
-    reader = getattr(ctx, "json_read", None)
-    if not callable(reader):
+    if not callable(reader := getattr(ctx, "json_read", None)):
         return {}
     try:
         data = reader(doc_name)
     except Exception:  # noqa: BLE001
         return {}
-    sub = data.get(key) if isinstance(data, dict) else None
-    return sub if isinstance(sub, dict) else {}
-
-
-def _etf_index(ctx: Any) -> Dict[str, str]:
-    return _json_subdict(ctx, "stock_names", "etfs")
-
-
-def _pinyin_map(ctx: Any) -> Dict[str, Dict[str, str]]:
-    return _json_subdict(ctx, "pinyin_index", "items")
+    return sub if isinstance(data, dict) and isinstance(sub := data.get(key), dict) else {}
 
 
 def _code_hit(token: str, code6: str, full: str) -> bool:
@@ -77,19 +58,11 @@ def _code_hit(token: str, code6: str, full: str) -> bool:
 
 
 def _text_hit(token: str, low: str, pf: str, pi: str) -> bool:
-    return len(token) >= 2 and not token.isdigit() and ((token in low) or (token in pf) or (token in pi))
+    return len(token) >= 2 and not token.isdigit() and (token in low or token in pf or token in pi)
 
 
 def _norm_text(s: Any) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(s or ""))).lower()
-
-
-def _is_etf(code6: str, suffix: str) -> bool:
-    return (suffix == "SH" and code6[:1] == "5") or (suffix == "SZ" and code6[:1] == "1")
-
-
-def _is_board(code6: str, suffix: str) -> bool:
-    return suffix == "SH" and code6[:3] in ("880", "881", "884", "885")
 
 
 def _search_sectors(ctx: Any, keyword: str, keyword_lower: str, limit: int) -> List[Dict[str, Any]]:
@@ -98,7 +71,7 @@ def _search_sectors(ctx: Any, keyword: str, keyword_lower: str, limit: int) -> L
         conn = ctx.db_read("amv_board.db")
     except Exception:  # noqa: BLE001
         return out
-    py, kw_norm = _pinyin_map(ctx), _norm_text(keyword)
+    py, kw_norm = _json_subdict(ctx, "pinyin_index", "items"), _norm_text(keyword)
     try:
         for level, code, name in conn.execute("SELECT level, code, name FROM sector_meta"):
             if not name:
@@ -109,10 +82,8 @@ def _search_sectors(ctx: Any, keyword: str, keyword_lower: str, limit: int) -> L
     except Exception:  # noqa: BLE001
         out = []
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:  # noqa: BLE001
-            pass
     out.sort(key=lambda x: (0 if (str(x["name"]).lower().startswith(keyword_lower) or str(x["code"]).lower().startswith(keyword_lower)) else 1, len(str(x["name"]))))
     return out[:limit]
 
@@ -121,49 +92,40 @@ def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
     keyword = str(q or "").strip().replace("　", " ")
     if not keyword:
         return {"q": "", "stocks": [], "sectors": []}
-    keyword_lower = keyword.lower()
+    keyword_lower, kw_norm = keyword.lower(), _norm_text(keyword)
     tokens = [_norm_text(t) for t in keyword.split() if t.strip()]
     try:
         limit_n = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
     except (TypeError, ValueError):
         limit_n = SEARCH_LIMIT_DEFAULT
-
-    kw_norm = _norm_text(keyword)
-    head = tokens[0] if tokens else kw_norm
-    stocks: List[Dict[str, Any]] = []
-    seen_codes: set[str] = set()
-    names = {**_etf_index(ctx), **_name_index(ctx)}
-    py = _pinyin_map(ctx)
+    head, stocks, seen_codes = (tokens[0] if tokens else kw_norm), [], set()
+    names = {**_json_subdict(ctx, "stock_names", "etfs"), **_name_index(ctx)}
+    py = _json_subdict(ctx, "pinyin_index", "items")
     for code6, nm in names.items():
-        suffix = _suffix_of(str(code6))
-        if suffix is None:
+        c6 = str(code6)
+        if (suffix := _suffix_of(c6)) is None:
             continue
-        label, full_code = str(nm or ""), f"{code6}.{suffix}"
-        full, low = full_code.lower(), _norm_text(label)
+        label, full_code = str(nm or ""), f"{c6}.{suffix}"
         p = py.get(label) or _PY_FALLBACK.pinyin_of(label)
-        pf, pi = str(p.get("f") or ""), str(p.get("i") or "")
-        if not all(_code_hit(t, str(code6), full) or _text_hit(t, low, pf, pi) for t in tokens):
+        pf, pi, full, low = str(p.get("f") or ""), str(p.get("i") or ""), full_code.lower(), _norm_text(label)
+        if not all(_code_hit(t, c6, full) or _text_hit(t, low, pf, pi) for t in tokens):
             continue
-        kind = "板块" if _is_board(str(code6), suffix) else ("ETF" if _is_etf(str(code6), suffix) else "股票")
+        kind = ("板块" if (suffix == "SH" and c6[:3] in ("880", "881", "884", "885")) else
+                "ETF" if ((suffix == "SH" and c6[:1] == "5") or (suffix == "SZ" and c6[:1] == "1")) else "股票")
         seen_codes.add(full_code.upper())
         stocks.append({"code": full_code, "name": label, "kind": kind})
 
     global_meta: Dict[str, Tuple[int, bool, str]] = {}
     for g_idx, raw in enumerate(_search_global(ctx, keyword, limit_n)):
-        if not isinstance(raw, dict):
-            continue
-        g_code = str(raw.get("code") or "").strip()
-        if not g_code or g_code.upper() in seen_codes:
-            continue
-        seen_codes.add(g_code.upper())
-        global_meta[g_code] = (g_idx, bool(raw.get("exact")), _norm_text(raw.get("ex_code") or ""))
-        stocks.append({"code": g_code, "name": str(raw.get("name") or g_code).strip(), "kind": str(raw.get("kind") or "外盘").strip() or "外盘"})
+        if isinstance(raw, dict) and (g_code := str(raw.get("code") or "").strip()) and g_code.upper() not in seen_codes:
+            seen_codes.add(g_code.upper())
+            global_meta[g_code] = (g_idx, bool(raw.get("exact")), _norm_text(raw.get("ex_code") or ""))
+            stocks.append({"code": g_code, "name": str(raw.get("name") or g_code).strip(), "kind": str(raw.get("kind") or "外盘").strip() or "外盘"})
 
     def _rank(x: Dict[str, Any]):
         code, nm2, kind_val = x["code"], x["name"], x.get("kind") or ""
         code_low, base_low, nm2_low = code.lower(), _base_code_low(code), _norm_text(nm2)
-        g_info = global_meta.get(code)
-        if g_info is not None:
+        if (g_info := global_meta.get(code)) is not None:
             g_idx, g_exact, g_ex = g_info
             hk_exact = kind_val == "港股" and kw_norm.isdigit() and 4 <= len(kw_norm) <= 5 and base_low.isdigit() and base_low.lstrip("0") == kw_norm.lstrip("0")
             is_exact = g_exact or base_low == kw_norm or code_low == kw_norm or (bool(g_ex) and g_ex == kw_norm) or nm2_low == kw_norm or hk_exact
@@ -175,9 +137,7 @@ def build_search(ctx: Any, q: Any = "", limit: Any = None) -> Dict[str, Any]:
         code_pref = 0 if (head.isdigit() and len(head) >= 3 and base_low.endswith(head)) else 1
         is_pref = code_pref == 0 or base_low.startswith(head) or nm2_low.startswith(head)
         is_py = str(p2.get("i") or "").startswith(head) or str(p2.get("f") or "").startswith(head)
-        tier = 0 if is_exact else (1 if is_pref else (2 if is_py else 3))
-        kind_rank = 0 if kind_val == "股票" else (1 if kind_val == "ETF" else 2)
-        return (tier, kind_rank, code_pref, 0 if kind_val == "ETF" else len(nm2), code)
+        return (0 if is_exact else (1 if is_pref else (2 if is_py else 3)), 0 if kind_val == "股票" else (1 if kind_val == "ETF" else 2), code_pref, 0 if kind_val == "ETF" else len(nm2), code)
 
     stocks.sort(key=_rank)
     return {"q": keyword, "stocks": stocks[:limit_n], "sectors": _search_sectors(ctx, keyword, keyword_lower, limit_n)}

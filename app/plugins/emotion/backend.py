@@ -2,29 +2,16 @@
 """emotion 插件后端：情绪连续打分 v2.0（只读，不写生产数据源）。"""
 from __future__ import annotations
 
-import importlib.util as _ilu
-import sys
-from pathlib import Path
 from typing import Any, Callable, Dict
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-try:
-    from . import source  # type: ignore
-except ImportError:  # pragma: no cover
-    try:
-        from app.plugins.emotion import source  # type: ignore
-    except ImportError:
-        _spec = _ilu.spec_from_file_location("_panel_v2_emotion_source", Path(__file__).resolve().parent / "source.py")
-        if _spec is None or _spec.loader is None:
-            raise ImportError("无法加载 emotion 插件的 source 模块")
-        source = _ilu.module_from_spec(_spec)  # type: ignore
-        sys.modules[_spec.name] = source
-        _spec.loader.exec_module(source)
+from app.shared.plugin_kit import load_sibling_module
+
+source = load_sibling_module(__file__, __package__ or "", "emotion", "source")
 
 REFRESH_HINT = "检查 data/track_pool.db::kline 日线与 data/stock_names.json（或旧库 sentiment ts='close' 行）是否已就位"
-
 _META_PAYLOAD_KEYS = (
     "asof", "n_trade_dates", "window", "is_live", "live_phase", "live_time",
     "live_progress", "live_early", "premium", "preopen_premium", "promotion", "checks", "caliber",
@@ -52,12 +39,11 @@ def register(ctx) -> APIRouter:
     def meta() -> Dict[str, Any]:
         p = _with_db(source.build_payload, history_days=0)
         today = p.get("today") or {}
-        out: Dict[str, Any] = {"ok": True, "hint": REFRESH_HINT}
-        for k in _META_PAYLOAD_KEYS:
-            out[k] = p.get(k)
-        for k in _META_TODAY_KEYS:
-            out[k] = today.get(k)
-        return out
+        return {
+            "ok": True, "hint": REFRESH_HINT,
+            **{k: p.get(k) for k in _META_PAYLOAD_KEYS},
+            **{k: today.get(k) for k in _META_TODAY_KEYS},
+        }
 
     @router.get("/payload")
     def payload(history_days: int = Query(60, ge=1, le=400)) -> Any:

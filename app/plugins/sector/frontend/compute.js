@@ -6,14 +6,10 @@ export const TOP_PCT = 0.10;
 export const TOP_MIN = 10;
 export const TOP_MAX = 30;
 export const REIN_N = 3;
-export const SCORE_WINS = [1, 3, 5, 10, 20];
-export const SCORE_W = [0.15, 0.20, 0.25, 0.25, 0.15];
 export const HIT_WIN = 30;
+export const SCORE_WINS = [1, 3, 5, 10, 20], SCORE_W = [0.15, 0.20, 0.25, 0.25, 0.15];
 export const BADGE_SORT_KEYS = new Set(['d', 'weight', 'rank', 'amv_pct', 'score']);
-
-export function topCount(n) {
-  return Math.max(1, Math.min(Math.min(TOP_MAX, Math.max(TOP_MIN, Math.round(n * TOP_PCT))), Math.floor(n / 2)));
-}
+export function topCount(n) { return Math.max(1, Math.min(Math.min(TOP_MAX, Math.max(TOP_MIN, Math.round(n * TOP_PCT))), Math.floor(n / 2))); }
 
 export function createCompute(opts) {
   const o = opts || {}, catalog = o.catalog || {}, rr = o.rankRecent || { dates: [], total: [], codes: [], weight: [] };
@@ -134,13 +130,10 @@ export function createCompute(opts) {
   }
 
   function sortValOf(r, k) {
-    if (k === 'rank') return (r.rank == null || r.rankPrev == null) ? null : r.rankPrev - r.rank;
-    if (k === 'weight') return r.weight;
-    if (k === 'amv_pct') return flowMap[r.code]?.amv_pct ?? divMap[r.code]?.amv_pct;
-    if (k === 'real_pct') return divMap[r.code]?.real_pct;
-    if (k === 'main') return flowMap[r.code] == null ? null : flowMap[r.code].main;
-    if (k === 'score') return r.score ?? null;
-    return r.d;
+    return k === 'rank' ? ((r.rank == null || r.rankPrev == null) ? null : r.rankPrev - r.rank)
+      : k === 'weight' ? r.weight : k === 'amv_pct' ? (flowMap[r.code]?.amv_pct ?? divMap[r.code]?.amv_pct)
+      : k === 'real_pct' ? divMap[r.code]?.real_pct : k === 'main' ? (flowMap[r.code]?.main ?? null)
+      : k === 'score' ? (r.score ?? null) : r.d;
   }
 
   const sortByKey = (pool, k) => pool.sort((a, b) => {
@@ -151,20 +144,11 @@ export function createCompute(opts) {
 
   function enrichPool(pool, dayIndex) {
     const scNow = scoreMapOf(dayIndex, drillL1), rkNow = rankMapBy(dayIndex, winN, drillL1), rkPre = rankMapBy(dayIndex - 1, winN, drillL1);
-    for (const r of pool) {
-      r.score = scNow.has(r.j) ? Math.round(scNow.get(r.j)) : null;
-      if (rkNow[r.j] != null) r.rank = rkNow[r.j];
-      if (rkPre[r.j] != null) r.rankPrev = rkPre[r.j];
-    }
+    for (const r of pool) { r.score = scNow.has(r.j) ? Math.round(scNow.get(r.j)) : null; if (rkNow[r.j] != null) r.rank = rkNow[r.j]; if (rkPre[r.j] != null) r.rankPrev = rkPre[r.j]; }
     return scNow;
   }
 
-  function prevBoard(dayIndex) {
-    const pool = poolAt(dayIndex - 1, winN, drillL1);
-    if (!pool) return null;
-    sortPool(pool);
-    return splitTop(pool, (x) => x.j);
-  }
+  function prevBoard(dayIndex) { const pool = poolAt(dayIndex - 1, winN, drillL1); return pool ? (sortPool(pool), splitTop(pool, (x) => x.j)) : null; }
 
   function computeBoardLists(dayIndex) {
     const pool = poolAt(dayIndex, winN, drillL1);

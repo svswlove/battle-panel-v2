@@ -1,38 +1,33 @@
 // 后台经典明细表 + 告警红卡 + 已退役折叠区 + 口径脚注。
 import {
-  KNOWN_LOG_TASK_NAMES, SAFE_MAINTENANCE_TASKS, getPostCloseFailedSteps,
-  isDaemonIdleAfterHours, isRedlineTask,
+  KNOWN_LOG_TASK_NAMES, SAFE_MAINTENANCE_TASKS, dash, esc,
+  getPostCloseFailedSteps, isDaemonIdleAfterHours, isRedlineTask,
 } from './pulse.js';
 
 export const TASK_CLS = { '成功': 'ops-ok', '失败': 'ops-bad', '未跑': 'ops-warn', '运行中': 'ops-run', '停用': 'ops-idle', '已退役': 'ops-idle', '未知': 'ops-idle' };
 export const DAEMON_CLS = { '活': 'ops-ok', '停': 'ops-bad', '已停': 'ops-bad', '窗口外': 'ops-idle', '休市待机': 'ops-idle', '已退役': 'ops-idle', '未知': 'ops-idle' };
 export const FRESH_CLS = { '新鲜': 'ops-ok', '陈旧': 'ops-bad', '待更新': 'ops-warn', '未知': 'ops-idle' };
 
-const ESC_M = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ESC_M[c]);
-const dash = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
 const pill = (text, cls) => `<span class="ops-pill ${esc(cls || 'ops-idle')}">${esc(text == null || text === '' ? '—' : text)}</span>`;
-const redPill = (row) => (row && row.redline ? ' <span class="ops-pill ops-red" title="交易链红线：只显示状态，严禁手动触发">红线</span>' : '');
+const redPill = (row) => (row?.redline ? ' <span class="ops-pill ops-red" title="交易链红线：只显示状态，严禁手动触发">红线</span>' : '');
 const desc = (text) => (text ? `<div class="ops-desc" title="${esc(text)}">${esc(text)}</div>` : '');
 
 function buildEffectiveManual(opsMeta, topoNodes, topoMeta) {
-  const manual = Object.assign({}, SAFE_MAINTENANCE_TASKS, (opsMeta && opsMeta.manual && opsMeta.manual.enabled) || {}, (topoMeta && topoMeta.manual_enabled) || {});
+  const manual = Object.assign({}, SAFE_MAINTENANCE_TASKS, opsMeta?.manual?.enabled || {}, topoMeta?.manual_enabled || {});
   for (const key of Object.keys(manual)) if (isRedlineTask(key)) delete manual[key];
-  for (const n of topoNodes || []) if (n && n.kind === 'task' && n.name && n.redline) delete manual[n.name];
+  for (const n of topoNodes || []) if (n?.kind === 'task' && n.name && n.redline) delete manual[n.name];
   return manual;
 }
 
 function buildNodeLookup(nodes) {
   const byId = new Map(), byName = new Map(), nodeById = new Map(), artifactToHub = new Map();
   for (const n of nodes || []) {
-    if (!n || !n.id) continue;
+    if (!n?.id) continue;
     nodeById.set(n.id, n); byId.set(n.id, n.id);
     if (n.name) byName.set(n.name, n.id);
     if (n.title) byName.set(n.title, n.id);
     if (n.reg_id) byId.set(n.reg_id, n.id);
-    for (const ch of (n.metrics && Array.isArray(n.metrics.children)) ? n.metrics.children : []) {
-      if (ch && ch.key) artifactToHub.set(ch.key, n.id);
-    }
+    for (const ch of Array.isArray(n.metrics?.children) ? n.metrics.children : []) if (ch?.key) artifactToHub.set(ch.key, n.id);
   }
   return { byId, byName, nodeById, artifactToHub };
 }
@@ -48,20 +43,12 @@ function resolveRowNodeId(lookup, item, kind) {
 
 function makeTable(title, headers, rows, wrapClass) {
   const sec = Object.assign(document.createElement('div'), { className: 'ops-sec' });
-  const t = Object.assign(document.createElement('div'), { className: 'ops-sec-t', innerHTML: `<span>${esc(title)}</span><span class="ops-pill">${esc(rows.length)} 项</span>` });
-  const wrap = Object.assign(document.createElement('div'), { className: wrapClass || 'ops-wrap' });
-  const table = Object.assign(document.createElement('table'), { className: 'ops-table' });
-  const thead = document.createElement('thead'), htr = document.createElement('tr');
-  for (const h of headers) { const th = document.createElement('th'); th.textContent = h; htr.append(th); }
-  thead.append(htr);
-  const tbody = document.createElement('tbody');
-  for (const row of rows) {
-    const tr = document.createElement('tr');
-    if (row.focusId) tr.setAttribute('data-focus-node', row.focusId);
-    for (const c of row.cells) { const td = document.createElement('td'); td.innerHTML = c == null ? '—' : String(c); tr.append(td); }
-    tbody.append(tr);
-  }
-  table.append(thead, tbody); wrap.append(table); sec.append(t, wrap);
+  const ths = headers.map((h) => `<th>${esc(h)}</th>`).join('');
+  const trs = rows.map((r) =>
+    `<tr${r.focusId ? ` data-focus-node="${esc(r.focusId)}"` : ''}>${r.cells.map((c) => `<td>${c == null ? '—' : String(c)}</td>`).join('')}</tr>`
+  ).join('');
+  sec.innerHTML = `<div class="ops-sec-t"><span>${esc(title)}</span><span class="ops-pill">${esc(rows.length)} 项</span></div>`
+    + `<div class="${esc(wrapClass || 'ops-wrap')}"><table class="ops-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
   return sec;
 }
 
@@ -88,7 +75,7 @@ export function renderAlerts(opsDoc, opts = {}) {
   for (const x of tasks.filter((r) => r.active !== false)) {
     if (x.status !== '失败' && x.status !== '未知') continue;
     const nodeId = 'task:' + x.name, node = lookup.nodeById.get(nodeId);
-    const redline = isRedlineTask(x) || Boolean(node && node.redline);
+    const redline = isRedlineTask(x) || Boolean(node?.redline);
     let detail = x.status === '失败' ? `结果码 ${dash(x.last_result)}，最后运行 ${dash(x.last_run)}` : (x.reg_status || '');
     if (x.name === 'OH_PostCloseChain' && pcFailedSteps.length) {
       detail += ` · 失败步：${pcFailedSteps.slice(0, 3).join('、')}${pcFailedSteps.length > 3 ? ` 等 ${pcFailedSteps.length} 步` : ''}`;
@@ -96,8 +83,8 @@ export function renderAlerts(opsDoc, opts = {}) {
     attn.push({
       k: x.status === '失败' ? '任务失败' : '任务判不了状态', t: x.name, title: x.title || x.name, v: detail, nodeId,
       canRun: x.status === '失败' && !redline && Object.prototype.hasOwnProperty.call(manual, x.name),
-      runKey: x.name, isRunning: x.status === '运行中' || String(x.state || '').toLowerCase() === 'running' || Boolean(runningKeys && runningKeys.has(x.name)),
-      redline, hasLog: Boolean((node && node.metrics && node.metrics.has_log === true) || KNOWN_LOG_TASK_NAMES.has(x.name) || x.log_path),
+      runKey: x.name, isRunning: x.status === '运行中' || String(x.state || '').toLowerCase() === 'running' || Boolean(runningKeys?.has(x.name)),
+      redline, hasLog: Boolean(node?.metrics?.has_log === true || KNOWN_LOG_TASK_NAMES.has(x.name) || x.log_path),
     });
   }
   for (const x of daemons.filter((r) => r.active !== false)) {
@@ -107,8 +94,7 @@ export function renderAlerts(opsDoc, opts = {}) {
     if (!isDown && x.status !== '未知') continue;
     attn.push({
       k: isDown ? '常驻已停' : '常驻判不了状态', t: x.name, title: x.title || x.name, v: isDown ? (x.reg_status || '') : '',
-      nodeId, redline: Boolean(x.redline || (node && node.redline)),
-      hasLog: Boolean((node && node.metrics && node.metrics.has_log === true) || x.log_path),
+      nodeId, redline: Boolean(x.redline || node?.redline), hasLog: Boolean(node?.metrics?.has_log === true || x.log_path),
     });
   }
   for (const x of fresh) {
@@ -117,7 +103,6 @@ export function renderAlerts(opsDoc, opts = {}) {
     }
   }
   if (attn.length) {
-    const box = Object.assign(document.createElement('div'), { className: 'ops-red-card ops-attn pv-card' });
     const rowsHtml = attn.slice(0, 12).map((a) => {
       const runBtn = a.canRun && !a.redline ? (a.isRunning
         ? '<button type="button" class="ops-btn is-rerun" disabled title="重跑中">重跑中…</button>'
@@ -127,22 +112,26 @@ export function renderAlerts(opsDoc, opts = {}) {
       const redTag = a.redline ? '<span class="ops-pill ops-red" title="交易链红线：只显示状态，严禁手动触发">红线</span>' : '';
       return `<div class="ops-attn-row"><div class="ops-attn-info"><span class="ops-pill ops-bad">${esc(a.k)}</span><button type="button" class="ops-attn-title"${a.nodeId ? ` data-select-node="${esc(a.nodeId)}"` : ''}>${esc(a.t)}</button>${a.v ? `<span class="ops-src">${esc(a.v)}</span>` : ''}</div><div class="ops-attn-acts">${redTag}${runBtn}${logBtn}</div></div>`;
     }).join('');
-    box.innerHTML = `<h3>要处理（${attn.length}）</h3><div class="ops-attn-list">${rowsHtml}${attn.length > 12 ? `<div class="ops-src">…共 ${attn.length} 项，余下见下表</div>` : ''}</div>`;
-    frag.append(box);
+    frag.append(Object.assign(document.createElement('div'), {
+      className: 'ops-red-card ops-attn pv-card',
+      innerHTML: `<h3>要处理（${attn.length}）</h3><div class="ops-attn-list">${rowsHtml}${attn.length > 12 ? `<div class="ops-src">…共 ${attn.length} 项，余下见下表</div>` : ''}</div>`,
+    }));
   }
   if (m.registry_ok === false) {
-    const box = Object.assign(document.createElement('div'), { className: 'ops-red-card pv-card' });
-    box.innerHTML = `<h3>⚠ 登记册解析失败（监控对象清单唯一源不可用）</h3><div class="kv"><b>错误</b>${esc(dash(m.registry_error))}</div><div class="kv">清单唯一源 = OH-Works/自动化治理/登记册（automation_registry.json / A0/A1/A2）；解析失败时不返回清单，请先修复登记册格式。</div>`;
-    frag.append(box);
+    frag.append(Object.assign(document.createElement('div'), {
+      className: 'ops-red-card pv-card',
+      innerHTML: `<h3>⚠ 登记册解析失败（监控对象清单唯一源不可用）</h3><div class="kv"><b>错误</b>${esc(dash(m.registry_error))}</div><div class="kv">清单唯一源 = OH-Works/自动化治理/登记册（automation_registry.json / A0/A1/A2）；解析失败时不返回清单，请先修复登记册格式。</div>`,
+    }));
   }
   const covMsgs = [
-    (cov.tasks_unknown || []).length ? '计划任务判不了状态：' + cov.tasks_unknown.join('、') : '',
-    (cov.daemons_unknown || []).length ? '常驻判不了状态：' + cov.daemons_unknown.join('、') : '',
-    (cov.daemons_unregistered || []).length ? 'run_daemons.DAEMONS 有而登记册未登（漏登）：' + cov.daemons_unregistered.join('、') : '',
+    cov.tasks_unknown?.length && '计划任务判不了状态：' + cov.tasks_unknown.join('、'),
+    cov.daemons_unknown?.length && '常驻判不了状态：' + cov.daemons_unknown.join('、'),
+    cov.daemons_unregistered?.length && 'run_daemons.DAEMONS 有而登记册未登（漏登）：' + cov.daemons_unregistered.join('、'),
   ].filter(Boolean);
   if (covMsgs.length) {
-    const box = Object.assign(document.createElement('div'), { className: 'ops-red-card pv-card', innerHTML: `<h3>覆盖度告警</h3><div class="kv">${esc(covMsgs.join('；'))}</div>` });
-    frag.append(box);
+    frag.append(Object.assign(document.createElement('div'), {
+      className: 'ops-red-card pv-card', innerHTML: `<h3>覆盖度告警</h3><div class="kv">${esc(covMsgs.join('；'))}</div>`,
+    }));
   }
   return frag;
 }
@@ -161,12 +150,12 @@ export function renderClassicTables(opsDoc, topoNodes, opts = {}) {
     const canRun = !x.redline && Object.prototype.hasOwnProperty.call(manual, x.name);
     if (canRun && !isRedlineTask(x)) {
       const running = x.status === '运行中' || String(x.state || '').toLowerCase() === 'running';
-      if (runningKeys && runningKeys.has(x.name)) acts.push('<button class="ops-btn is-rerun" type="button" disabled title="重跑请求已提交">重跑中…</button>');
-      else if (running) acts.push('<button class="ops-btn" type="button" disabled title="任务运行中，按钮不可用">运行中…</button>');
-      else if (x.status === '失败') acts.push(`<button class="ops-btn is-rerun" type="button" data-run="${esc(x.name)}" title="一键重跑该失败任务（幂等）">重跑</button>`);
-      else acts.push(`<button class="ops-btn" type="button" data-run="${esc(x.name)}" title="${esc(manual[x.name] || '手动更新')}（幂等）">手动更新</button>`);
+      acts.push(runningKeys?.has(x.name) ? '<button class="ops-btn is-rerun" type="button" disabled title="重跑请求已提交">重跑中…</button>'
+        : (running ? '<button class="ops-btn" type="button" disabled title="任务运行中，按钮不可用">运行中…</button>'
+          : (x.status === '失败' ? `<button class="ops-btn is-rerun" type="button" data-run="${esc(x.name)}" title="一键重跑该失败任务（幂等）">重跑</button>`
+            : `<button class="ops-btn" type="button" data-run="${esc(x.name)}" title="${esc(manual[x.name] || '手动更新')}（幂等）">手动更新</button>`)));
     }
-    if ((taskNode && taskNode.metrics && taskNode.metrics.has_log === true) || KNOWN_LOG_TASK_NAMES.has(x.name)) {
+    if (taskNode?.metrics?.has_log === true || KNOWN_LOG_TASK_NAMES.has(x.name)) {
       acts.push(`<button class="ops-btn subtle${activeLogNodeId === focusId ? ' active' : ''}" type="button" data-open-log="${esc(focusId)}" data-log-title="${esc(x.title || x.name)}">查看日志</button>`);
     }
     return {
@@ -210,18 +199,16 @@ export function renderClassicTables(opsDoc, topoNodes, opts = {}) {
 
   if (tRetired.length || dRetired.length) {
     const det = Object.assign(document.createElement('details'), { className: 'ops-retired' });
-    const sm = Object.assign(document.createElement('summary'), { textContent: `已停用 / 已退役（${tRetired.length + dRetired.length}）· 只留痕，不探活、不计入告警` });
-    det.append(sm);
+    det.append(Object.assign(document.createElement('summary'), { textContent: `已停用 / 已退役（${tRetired.length + dRetired.length}）· 只留痕，不探活、不计入告警` }));
     const mkRet = (arr, kindLbl) => arr.map((x) => ({
       focusId: '', cells: [pill('已退役', 'ops-idle'), `<div class="ops-name">${esc(x.name)}${redPill(x)}</div><div class="ops-src">${esc(dash(x.id))} · ${kindLbl} · 登记：${esc(dash(x.reg_status))}</div>`],
     }));
     det.append(makeTable('退役对象（登记册状态列非现役）', ['状态', '对象'], [...mkRet(tRetired, '计划任务'), ...mkRet(dRetired, '常驻进程')], 'ops-retired-wrap'));
     frag.append(det);
   }
-  const foot = Object.assign(document.createElement('div'), {
+  frag.append(Object.assign(document.createElement('div'), {
     className: 'ops-foot',
     textContent: '口径：现役/退役以自动化登记册（automation_registry.json / A1/A2）「状态」列为唯一源（停用/退役/已删/历史 → 折叠区，不探活）；任务状态取 Windows 计划任务（运行中 / 成功 / 失败 / 未跑 / 未知），结果码 267009=正在跑、不计失败；常驻按 WMI 命令行匹配登记册路径片段 + watchdog 快照交叉印证 + 端口兜底；盘中专用常驻在非交易时段（或 watchdog=IDLE）停机归一为「休市待机」/「窗口外」正常态；数据新鲜度＝数据日 vs 最近交易日（周更源允许 7 天滞后），交易日 17:00 前滞后一天标「待更新」。红线任务只显示、不可手动触发；「一键重跑 / 手动更新」仅对非红线数据与维护白名单开放（schtasks /run，幂等 + 锁与冷却保护）。',
-  });
-  frag.append(foot);
+  }));
   return frag;
 }

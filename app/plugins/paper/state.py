@@ -6,10 +6,9 @@ import json
 import os
 import threading
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Optional
 
 from app.core import paths as _paths
 from app.core.contract import (
@@ -22,23 +21,11 @@ __all__ = [
     "backup_file", "get_paths", "locked", "now_str", "read_json", "reset_to_initial",
 ]
 
-ACCOUNT_NAME = "paper_account.json"
-TRADES_NAME = "paper_trades.json"
-CONDITIONS_NAME = "conditional_orders.json"
-FREEZE_NAME = "manual_orders_state.json"
-MANUAL_LOCK_NAME = "manual_lock.json"
-ENGINE_STATE_NAME = "engine_state.json"
-KILL_SWITCH_NAME = "kill_switch.json"
-AUDIT_NAME = "audit.log"
-BACKUPS_NAME = "backups"
-
-INITIAL_CASH = 500000.0
-BACKUP_THROTTLE_S = 60.0
-BACKUP_KEEP = 200
-
-_AUDIT_LOCK = threading.Lock()
-_BACKUP_TS: Dict[str, float] = {}
-_BACKUP_LOCK = threading.Lock()
+ACCOUNT_NAME, TRADES_NAME, CONDITIONS_NAME = "paper_account.json", "paper_trades.json", "conditional_orders.json"
+FREEZE_NAME, MANUAL_LOCK_NAME, ENGINE_STATE_NAME = "manual_orders_state.json", "manual_lock.json", "engine_state.json"
+KILL_SWITCH_NAME, AUDIT_NAME, BACKUPS_NAME = "kill_switch.json", "audit.log", "backups"
+INITIAL_CASH, BACKUP_THROTTLE_S, BACKUP_KEEP = 500000.0, 60.0, 200
+_AUDIT_LOCK, _BACKUP_LOCK, _BACKUP_TS = threading.Lock(), threading.Lock(), {}
 
 
 @dataclass(frozen=True)
@@ -55,25 +42,20 @@ class PaperPaths:
     backups: Path
 
 
-def _paper_root(root: Optional[Any] = None) -> Path:
-    if root is not None:
-        return Path(root).expanduser()
-    env = os.environ.get("PANEL_V2_PAPER_DIR")
-    return Path(env).expanduser() if env else Path(_paths.PAPER_STATE_DIR)
-
-
 def get_paths(root: Optional[Any] = None) -> PaperPaths:
-    r = _paper_root(root)
-    return PaperPaths(
-        root=r, account=r / ACCOUNT_NAME, trades=r / TRADES_NAME,
-        conditions=r / CONDITIONS_NAME, freeze=r / FREEZE_NAME,
-        manual_lock=r / MANUAL_LOCK_NAME, engine_state=r / ENGINE_STATE_NAME,
-        kill_switch=r / KILL_SWITCH_NAME, audit=r / AUDIT_NAME, backups=r / BACKUPS_NAME,
-    )
+    env = os.environ.get("PANEL_V2_PAPER_DIR")
+    r = Path(root).expanduser() if root is not None else (Path(env).expanduser() if env else Path(_paths.PAPER_STATE_DIR))
+    return PaperPaths(r, r / ACCOUNT_NAME, r / TRADES_NAME, r / CONDITIONS_NAME, r / FREEZE_NAME,
+                      r / MANUAL_LOCK_NAME, r / ENGINE_STATE_NAME, r / KILL_SWITCH_NAME, r / AUDIT_NAME, r / BACKUPS_NAME)
 
 
 def now_str(ts: Optional[float] = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() if ts is None else ts))
+
+
+def _stamp(now: Optional[float] = None) -> str:
+    t = time.time() if now is None else now
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(t)) + (".%06d" % (int(t * 1e6) % 1000000))
 
 
 def read_json(path: Any, default: Any = None) -> Any:
@@ -107,8 +89,7 @@ def backup_file(path: Any, tag: str = "write", *, throttle: bool = True) -> Opti
         if throttle and (last := _BACKUP_TS.get(key)) is not None and (now - last) < BACKUP_THROTTLE_S:
             return None
         _BACKUP_TS[key] = now
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + (".%06d" % (int(now * 1e6) % 1000000))
-    return backup_file_to_dir(src, src.parent / BACKUPS_NAME, tag, stamp, keep=BACKUP_KEEP)
+    return backup_file_to_dir(src, src.parent / BACKUPS_NAME, tag, _stamp(now), keep=BACKUP_KEEP)
 
 
 def atomic_write_json(path: Any, doc: Any, *, audit_event: str = "", detail: str = "") -> None:
@@ -116,34 +97,27 @@ def atomic_write_json(path: Any, doc: Any, *, audit_event: str = "", detail: str
     backup_file(p)
     payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
     atomic_write_json_file(p, payload)
-    audit(audit_event or "write", detail or ("%s %dB" % (p.name, len(payload.encode("utf-8")))), root=p.parent)
+    audit(audit_event or "write", detail or f"{p.name} {len(payload.encode('utf-8'))}B", root=p.parent)
 
 
 def locked(path: Any, timeout_s: float = 10.0):
     return exclusive_lock(path, timeout_s=timeout_s)
 
 
-@contextmanager
-def _noop_lock() -> Iterator[None]:
-    yield
-
-
 def reset_to_initial(root: Optional[Any] = None, initial_cash: float = INITIAL_CASH) -> Dict[str, Any]:
     pp = get_paths(root)
-    ts = time.strftime("%Y%m%d-%H%M%S", time.localtime()) + (".%06d" % (int(time.time() * 1e6) % 1000000))
-    dest = pp.backups / f"reset_{ts}"
+    dest = pp.backups / f"reset_{_stamp()}"
     archived = [src.name for src in (pp.account, pp.trades, pp.conditions, pp.freeze, pp.manual_lock, pp.kill_switch)
                 if copy_file_to_dir(src, dest)]
     day, cash = now_str()[:10], float(initial_cash)
     acct = {
         "initial_cash": cash, "cash": cash, "positions": {}, "realized_pnl": 0.0,
-        "equity_curve": [{"date": day, "total": round(cash, 2), "mtm": True,
-                          "mtm_source": "close", "missing": [], "marks": {}}],
+        "equity_curve": [{"date": day, "total": round(cash, 2), "mtm": True, "mtm_source": "close", "missing": [], "marks": {}}],
         "stats": {"win_rate": 0.0, "closed_trades": 0, "wins": 0},
         "updated_at": now_str(), "trade_date": day, "source": "paper_reset_to_initial",
     }
     atomic_write_json(pp.account, acct, audit_event="reset.account",
-                      detail="reset_to_initial 初始资金 %.2f（旧账本归档 %d 个文件）" % (cash, len(archived)))
+                      detail=f"reset_to_initial 初始资金 {cash:.2f}（旧账本归档 {len(archived)} 个文件）")
     atomic_write_json(pp.trades, {"schema_version": "1.0.0", "updated_at": now_str(), "trades": []},
                       audit_event="reset.trades", detail="reset_to_initial 清空成交流水")
     return {"root": str(pp.root), "backup_dir": str(dest) if archived else "",

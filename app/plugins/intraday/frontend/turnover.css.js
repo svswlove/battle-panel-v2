@@ -1,5 +1,5 @@
 // intraday 卡 · 板块轨迹左窄侧栏（两市成交额单列 3 卡）+ 左右分栏样式
-const STYLE_ID = 'intraday-turnover-css';
+import { injectCss } from './css.js';
 
 export const TURNOVER_CSS = `
 .it-card .it-sector-split{display:grid;grid-template-columns:minmax(275px,315px) minmax(0,1fr);gap:12px;align-items:start}
@@ -26,11 +26,4 @@ export const TURNOVER_CSS = `
 @media (max-width:1024px){.it-card .it-sector-split{grid-template-columns:minmax(0,1fr)}}
 `;
 
-export function injectTurnoverCss(doc) {
-  const d = doc || (typeof document !== 'undefined' ? document : null);
-  if (!d || d.getElementById(STYLE_ID)) return;
-  const s = d.createElement('style');
-  s.id = STYLE_ID;
-  s.textContent = TURNOVER_CSS;
-  d.head.appendChild(s);
-}
+export const injectTurnoverCss = (doc) => injectCss('intraday-turnover-css', TURNOVER_CSS, doc);

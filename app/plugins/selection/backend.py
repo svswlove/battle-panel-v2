@@ -17,6 +17,11 @@ _slots = load_sibling_module(__file__, __package__ or "", "selection", "slots")
 AMV_DB, THS_DB, SEL_POOL_KEEP = _pool.AMV_DB, _pool.THS_DB, _pool.SEL_POOL_KEEP
 SELECTION_PRODUCE_BY, SELECTION_SKELETON = _etf.SELECTION_PRODUCE_BY, _etf.SELECTION_SKELETON
 ETF_SNAP, ETF_ROW_FIELDS, _VOL20_CACHE = _etf.ETF_SNAP, _etf.ETF_ROW_FIELDS, _etf._VOL20_CACHE
+_vol_avg20, _live_vol_ratio, _freshness, _etf_code = _etf._vol_avg20, _etf._live_vol_ratio, _etf._freshness, _etf._etf_code
+_is_custom_board, _dash_date, _code_norm = _pool._is_custom_board, _pool._dash_date, _pool._code_norm
+build_selection_prefs, build_selection_prefs_save = _etf.build_selection_prefs, _etf.build_selection_prefs_save
+build_selection_pool_add, build_selection_pool_remove = _pool.build_selection_pool_add, _pool.build_selection_pool_remove
+build_selection_board_options = _pool.build_selection_board_options
 
 DATA_CONTRACT: dict[str, str] = {
     "selection": "GET /api/selection —— 盘后选股快照（selection 域 root 挂载）",
@@ -25,135 +30,57 @@ DATA_CONTRACT: dict[str, str] = {
     "selection_board_options": "GET /api/selection_board_options —— 板块筛选候选（selection 域）",
 }
 
-
 class SelectionPrefsBody(BaseModel):
-    pools: Optional[List[str]] = None
-    ma: Optional[Dict[str, Any]] = None
-    pin: Optional[Dict[str, Any]] = None
-    inds: Optional[List[str]] = None
-    cons: Optional[List[str]] = None
-    boards: Optional[List[Dict[str, Any]]] = None
-    sigs: Optional[Dict[str, Any]] = None
-    boardOn: Optional[bool] = None
-    hot: Optional[Dict[str, Any]] = None
-    maBy: Optional[Dict[str, Any]] = None
-    ntype: Optional[Dict[str, Any]] = None
-    mcap: Optional[Dict[str, Any]] = None
-    liveGroups: Optional[List[str]] = None
-    mainline: Optional[str] = None
-    zgClean: Optional[bool] = None
-
+    pools: Optional[List[str]] = None; ma: Optional[Dict[str, Any]] = None; pin: Optional[Dict[str, Any]] = None
+    inds: Optional[List[str]] = None; cons: Optional[List[str]] = None; boards: Optional[List[Dict[str, Any]]] = None
+    sigs: Optional[Dict[str, Any]] = None; boardOn: Optional[bool] = None; hot: Optional[Dict[str, Any]] = None
+    maBy: Optional[Dict[str, Any]] = None; ntype: Optional[Dict[str, Any]] = None; mcap: Optional[Dict[str, Any]] = None
+    liveGroups: Optional[List[str]] = None; mainline: Optional[str] = None; zgClean: Optional[bool] = None
 
 class SelectionPoolAddBody(BaseModel):
-    code: str
-    name: str = ""
-    group: str = ""
-    sig: str = ""
-
+    code: str; name: str = ""; group: str = ""; sig: str = ""
 
 class SelectionPoolRemoveBody(BaseModel):
     code: str
 
-
 class SelectionSlotSaveBody(BaseModel):
-    id: str
-    name: str = ""
-    desc: str = ""
-    code: str
-
+    id: str; name: str = ""; desc: str = ""; code: str
 
 class SelectionSlotDeleteBody(BaseModel):
     id: str
 
-
-_vol_avg20, _live_vol_ratio, _freshness, _etf_code = (
-    _etf._vol_avg20, _etf._live_vol_ratio, _etf._freshness, _etf._etf_code,
-)
-_is_custom_board, _dash_date, _code_norm = _pool._is_custom_board, _pool._dash_date, _pool._code_norm
-build_selection_prefs = _etf.build_selection_prefs
-build_selection_prefs_save = _etf.build_selection_prefs_save
-build_selection_pool_add = _pool.build_selection_pool_add
-build_selection_pool_remove = _pool.build_selection_pool_remove
-build_selection_board_options = _pool.build_selection_board_options
-
-
-def _now_dt() -> datetime:
-    return datetime.now()
-
-
-def _ctx_now(ctx: Any) -> datetime:
-    return _pool._ctx_now(ctx, now_fn=_now_dt)
-
-
-def _mmdd_groups(wl: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return _pool._mmdd_groups(wl, now_fn=_now_dt)
-
-
-def _mmdd_to_date(nm: str) -> str:
-    return _pool._mmdd_to_date(nm, now_fn=_now_dt)
-
-
-def build_selection_pool(ctx: Any, date: Any = "", today: Any = None) -> Dict[str, Any]:
-    return _pool.build_selection_pool(ctx, date=date, today=today, now_fn=lambda: _ctx_now(ctx))
-
-
-def build_selection(ctx: Any, slot: str = "") -> Dict[str, Any]:
-    return _etf.build_selection(ctx, now_fn=lambda: _ctx_now(ctx), slot=slot)
-
-
-def build_selection_etf(ctx: Any) -> Dict[str, Any]:
-    return _etf.build_selection_etf(ctx, now_fn=lambda: _ctx_now(ctx))
-
-
-def build_selection_live(ctx: Any) -> Dict[str, Any]:
-    return _etf.build_selection_live(ctx, now_fn=lambda: _ctx_now(ctx))
-
-
-def build_selection_quotes(ctx: Any, codes: str) -> Dict[str, Any]:
-    return _etf.build_selection_quotes(ctx, codes, now_fn=lambda: _ctx_now(ctx))
-
+def _now_dt() -> datetime: return datetime.now()
+def _ctx_now(ctx: Any) -> datetime: return _pool._ctx_now(ctx, now_fn=_now_dt)
+def _mmdd_groups(wl: Dict[str, Any]) -> List[Dict[str, Any]]: return _pool._mmdd_groups(wl, now_fn=_now_dt)
+def _mmdd_to_date(nm: str) -> str: return _pool._mmdd_to_date(nm, now_fn=_now_dt)
+def build_selection_pool(ctx: Any, date: Any = "", today: Any = None) -> Dict[str, Any]: return _pool.build_selection_pool(ctx, date=date, today=today, now_fn=lambda: _ctx_now(ctx))
+def build_selection(ctx: Any, slot: str = "") -> Dict[str, Any]: return _etf.build_selection(ctx, now_fn=lambda: _ctx_now(ctx), slot=slot)
+def build_selection_etf(ctx: Any) -> Dict[str, Any]: return _etf.build_selection_etf(ctx, now_fn=lambda: _ctx_now(ctx))
+def build_selection_live(ctx: Any) -> Dict[str, Any]: return _etf.build_selection_live(ctx, now_fn=lambda: _ctx_now(ctx))
+def build_selection_quotes(ctx: Any, codes: str) -> Dict[str, Any]: return _etf.build_selection_quotes(ctx, codes, now_fn=lambda: _ctx_now(ctx))
 
 def register(ctx: Any) -> APIRouter:
     router = APIRouter()
-
     @router.get("/selection")
     def selection(slot: str = Query(default="")) -> Dict[str, Any]: return build_selection(ctx, slot=slot)
-
-    @router.get("/selection_slots")
-    def selection_slots() -> Dict[str, Any]: return _slots.list_slots(ctx)
-
     @router.post("/selection_slots")
-    def selection_slots_save(body: SelectionSlotSaveBody) -> Dict[str, Any]:
-        return _slots.save_slot(ctx, slot_id=body.id, name=body.name, desc=body.desc, code=body.code)
-
-    @router.post("/selection_slots/delete")
+    def selection_slots_save(body: SelectionSlotSaveBody) -> Dict[str, Any]: return _slots.save_slot(ctx, slot_id=body.id, name=body.name, desc=body.desc, code=body.code)
     def selection_slots_delete(body: SelectionSlotDeleteBody) -> Dict[str, Any]: return _slots.delete_slot(ctx, body.id)
-
-    @router.get("/selection_live")
-    def selection_live() -> Dict[str, Any]: return build_selection_live(ctx)
-
-    @router.get("/selection_quotes")
-    def selection_quotes(codes: str = Query(default="")) -> Dict[str, Any]: return build_selection_quotes(ctx, codes)
-
-    @router.get("/selection_board_options")
-    def selection_board_options() -> Dict[str, Any]: return build_selection_board_options(ctx)
-
-    @router.get("/selection_etf")
-    def selection_etf() -> Dict[str, Any]: return build_selection_etf(ctx)
-
-    @router.get("/selection_pool")
-    def selection_pool(date: str = Query(default="")) -> Dict[str, Any]: return build_selection_pool(ctx, date)
-
-    @router.get("/selection_prefs")
-    def selection_prefs() -> Dict[str, Any]: return build_selection_prefs(ctx)
-
-    @router.post("/selection_prefs")
     def selection_prefs_save(body: SelectionPrefsBody) -> Dict[str, Any]: return build_selection_prefs_save(ctx, body)
-
-    @router.post("/selection_pool/add")
     def selection_pool_add(body: SelectionPoolAddBody) -> Dict[str, Any]: return build_selection_pool_add(ctx, body)
-
-    @router.post("/selection_pool/remove")
     def selection_pool_remove(body: SelectionPoolRemoveBody) -> Dict[str, Any]: return build_selection_pool_remove(ctx, body)
-
+    for path, fn, methods in (
+        ("/selection_slots", lambda: _slots.list_slots(ctx), ["GET"]),
+        ("/selection_slots/delete", selection_slots_delete, ["POST"]),
+        ("/selection_live", lambda: build_selection_live(ctx), ["GET"]),
+        ("/selection_quotes", lambda codes=Query(default=""): build_selection_quotes(ctx, codes), ["GET"]),
+        ("/selection_board_options", lambda: build_selection_board_options(ctx), ["GET"]),
+        ("/selection_etf", lambda: build_selection_etf(ctx), ["GET"]),
+        ("/selection_pool", lambda date=Query(default=""): build_selection_pool(ctx, date), ["GET"]),
+        ("/selection_prefs", lambda: build_selection_prefs(ctx), ["GET"]),
+        ("/selection_prefs", selection_prefs_save, ["POST"]),
+        ("/selection_pool/add", selection_pool_add, ["POST"]),
+        ("/selection_pool/remove", selection_pool_remove, ["POST"]),
+    ):
+        router.add_api_route(path, fn, methods=methods)
     return router

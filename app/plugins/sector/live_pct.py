@@ -25,120 +25,75 @@ _MEMBERS_CACHE: Dict[str, Any] = {"key": None, "data": {}}
 _DAILY_BARS_CACHE: Dict[tuple, Tuple[float, List[Any], bool, Any]] = {}
 _DAILY_BARS_TTL_INTRADAY, _DAILY_BARS_TTL_FROZEN = 60.0, 12 * 3600.0
 
-
 def clear_caches() -> None:
-    with _LIVE_LOCK:
-        _MEMBERS_CACHE.update(key=None, data={})
-        _DAILY_BARS_CACHE.clear()
-
+    with _LIVE_LOCK: _MEMBERS_CACHE.update(key=None, data={}); _DAILY_BARS_CACHE.clear()
 
 def norm_date8(value: Any) -> Optional[str]:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (_dt.datetime, _dt.date)):
-        return value.strftime("%Y%m%d")
-    if not (m := _DATE8_RE.match(str(value).strip())):
-        return None
+    if value is None or isinstance(value, bool): return None
+    if isinstance(value, (_dt.datetime, _dt.date)): return value.strftime("%Y%m%d")
+    if not (m := _DATE8_RE.match(str(value).strip())): return None
     d8 = "".join(m.groups())
-    with contextlib.suppress(ValueError):
-        _dt.datetime.strptime(d8, "%Y%m%d")
-        return d8
+    with contextlib.suppress(ValueError): _dt.datetime.strptime(d8, "%Y%m%d"); return d8
     return None
-
 
 def fmt_date_dash(d8: Optional[str]) -> Optional[str]:
     return f"{d8[:4]}-{d8[4:6]}-{d8[6:]}" if (d8 and len(d8) == 8 and d8.isdigit()) else None
 
-
 def quote_pct(rec: Optional[Dict[str, Any]]) -> Optional[float]:
-    if not isinstance(rec, dict):
-        return None
+    if not isinstance(rec, dict): return None
     return val if (val := as_float(rec.get("pct"))) is not None else as_float(rec.get("change_pct"))
 
-
 def live_indices_safe(ctx: Any, *, allow_fetch: bool = True, wait_s: float = 1.0) -> Dict[str, Dict[str, Any]]:
-    if not callable(fn := getattr(getattr(ctx, "quotes", None), "live_indices", None)):
-        return {}
-    try:
-        res = fn(allow_fetch=allow_fetch, wait_s=wait_s)
-    except TypeError:
-        try:
-            res = fn()
-        except Exception:  # noqa: BLE001
-            return {}
-    except Exception:  # noqa: BLE001
-        return {}
+    if not callable(fn := getattr(getattr(ctx, "quotes", None), "live_indices", None)): return {}
+    res = None
+    with contextlib.suppress(Exception):
+        try: res = fn(allow_fetch=allow_fetch, wait_s=wait_s)
+        except TypeError: res = fn()
     return res if isinstance(res, dict) else {}
-
 
 def _iter_sources(snap: Dict[str, Any], idx_quotes: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [snap, *(r for r in (idx_quotes or {}).values() if isinstance(r, dict))]
-
-
 def _snap_date8(snap: Dict[str, Any], idx_quotes: Dict[str, Dict[str, Any]]) -> Optional[str]:
-    for src in _iter_sources(snap, idx_quotes):
-        for k in ("trade_date", "asof"):
-            if (d8 := norm_date8(src.get(k))):
-                return d8
-    return None
-
-
+    return next((d8 for src in _iter_sources(snap, idx_quotes) for k in ("trade_date", "asof") if (d8 := norm_date8(src.get(k)))), None)
 def _snap_asof(snap: Dict[str, Any], idx_quotes: Dict[str, Dict[str, Any]]) -> Optional[str]:
     return next((str(s["asof"]) for s in _iter_sources(snap, idx_quotes) if s.get("asof")), None)
 
-
 def _is_live_date_fresh(snap_d8: Optional[str], eod_d8: Optional[str], ctx: Any) -> bool:
-    if not snap_d8 or (eod_d8 and snap_d8 <= eod_d8):
-        return False
+    if not snap_d8 or (eod_d8 and snap_d8 <= eod_d8): return False
     tc_today = None
     if callable(fn := getattr(getattr(ctx, "trade_clock", None), "status", None)):
         with contextlib.suppress(Exception):
-            if isinstance((st := fn()), dict):
-                tc_today = norm_date8(st.get("today"))
+            if isinstance((st := fn()), dict): tc_today = norm_date8(st.get("today"))
     return not (tc_today and snap_d8 != tc_today)
 
-
 def _load_members_by_board(ctx: Any, owner: Any = None) -> Dict[str, List[str]]:
-    try:
-        with _store._db_conn(ctx, _store.POOL_DB, owner=owner) as conn:
-            cache_key: Optional[tuple] = None
+    with contextlib.suppress(Exception), _store._db_conn(ctx, _store.POOL_DB, owner=owner) as conn:
+        cache_key: Optional[tuple] = None
+        with contextlib.suppress(Exception):
+            rows = conn.execute("PRAGMA database_list").fetchall()
+            if rows and len(rows[0]) >= 3 and (p := str(rows[0][2])):
+                st = os.stat(p); cache_key = (p, st.st_mtime_ns, st.st_size)
+        if cache_key is not None:
+            with _LIVE_LOCK:
+                if _MEMBERS_CACHE["key"] == cache_key: return _MEMBERS_CACHE["data"]
+        mapping: Dict[str, List[str]] = {}
+        for tbl, col in (("board_member", "board_code"), ("concept_member", "concept_code"), ("broad_index_member", "index_code")):
             with contextlib.suppress(Exception):
-                rows = conn.execute("PRAGMA database_list").fetchall()
-                if rows and len(rows[0]) >= 3 and (p := str(rows[0][2])):
-                    st = os.stat(p)
-                    cache_key = (p, st.st_mtime_ns, st.st_size)
-            if cache_key is not None:
-                with _LIVE_LOCK:
-                    if _MEMBERS_CACHE["key"] == cache_key:
-                        return _MEMBERS_CACHE["data"]
-            mapping: Dict[str, List[str]] = {}
-            for tbl, col in (("board_member", "board_code"), ("concept_member", "concept_code"), ("broad_index_member", "index_code")):
-                with contextlib.suppress(Exception):
-                    for bc, stk in conn.execute(f"SELECT {col}, stock FROM {tbl}").fetchall():
-                        if (bc_s := str(bc or "").strip()) and (stk_s := str(stk or "").strip()):
-                            mapping.setdefault(bc_s, []).append(stk_s)
-            if cache_key is not None:
-                with _LIVE_LOCK:
-                    _MEMBERS_CACHE.update(key=cache_key, data=mapping)
-            return mapping
-    except Exception:  # noqa: BLE001
-        return {}
-
+                for bc, stk in conn.execute(f"SELECT {col}, stock FROM {tbl}").fetchall():
+                    if (bc_s := str(bc or "").strip()) and (stk_s := str(stk or "").strip()): mapping.setdefault(bc_s, []).append(stk_s)
+        if cache_key is not None:
+            with _LIVE_LOCK: _MEMBERS_CACHE.update(key=cache_key, data=mapping)
+        return mapping
+    return {}
 
 def _live_base(ctx: Any, eod_date: Any, with_indices: bool = False) -> Tuple[Optional[tuple], str]:
     use_live, phase = should_overlay(ctx, eod_date)
-    if not use_live:
-        return None, phase
+    if not use_live: return None, phase
     snap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=1.0)
     idx_q = live_indices_safe(ctx, allow_fetch=True, wait_s=1.0) if with_indices else {}
     quotes = snap.get("quotes") if isinstance(snap.get("quotes"), dict) else {}
-    if not quotes and not idx_q:
-        return None, phase
-    snap_d8 = _snap_date8(snap, idx_q)
-    if not _is_live_date_fresh(snap_d8, norm_date8(eod_date), ctx):
-        return None, phase
+    if (not quotes and not idx_q) or not _is_live_date_fresh(snap_d8 := _snap_date8(snap, idx_q), norm_date8(eod_date), ctx): return None, phase
     return (snap, quotes, idx_q, snap_d8), phase
-
 
 def get_board_live_pct(ctx: Any, eod_date: Any, *, extra_codes: Optional[Iterable[str]] = None,
                        owner: Any = None) -> Tuple[Dict[str, float], str, Optional[Dict[str, Any]]]:
@@ -152,10 +107,8 @@ def get_board_live_pct(ctx: Any, eod_date: Any, *, extra_codes: Optional[Iterabl
         query_map.setdefault(k, ())
     q_idx = build_quote_index(quotes)
     board_pct = aggregate_board_pct(query_map, q_idx, l2_track_pct=l2_track, index_quotes=idx_q)
-    meta = {"trade_date": snap_d8, "date": fmt_date_dash(snap_d8), "asof": _snap_asof(snap, idx_q),
-            "phase": phase, "snap": snap, "quote_index": q_idx, "index_quotes": idx_q}
-    return board_pct, phase, meta
-
+    return board_pct, phase, {"trade_date": snap_d8, "date": fmt_date_dash(snap_d8), "asof": _snap_asof(snap, idx_q),
+                              "phase": phase, "snap": snap, "quote_index": q_idx, "index_quotes": idx_q}
 
 def get_stock_live_quotes(ctx: Any, eod_date: Any) -> Tuple[Dict[str, Dict[str, Any]], str, Optional[Dict[str, Any]]]:
     base, phase = _live_base(ctx, eod_date, with_indices=False)
@@ -163,7 +116,6 @@ def get_stock_live_quotes(ctx: Any, eod_date: Any) -> Tuple[Dict[str, Dict[str, 
         return {}, phase, None
     snap, quotes, _, snap_d8 = base
     return build_quote_index(quotes), phase, {"trade_date": snap_d8, "date": fmt_date_dash(snap_d8), "asof": _snap_asof(snap, {}), "phase": phase}
-
 
 def overlay_board_flow(ctx: Any, base_out: Dict[str, Any], ds: str, *, is_latest: bool, owner: Any = None) -> Tuple[Dict[str, Any], bool]:
     if not is_latest or not isinstance(base_out, dict) or "error" in base_out or base_out.get("period") != 1:
@@ -185,7 +137,6 @@ def overlay_board_flow(ctx: Any, base_out: Dict[str, Any], ds: str, *, is_latest
     return {**base_out, "real_pct": new_real, "diverge": new_div, "real_pct_date": meta["date"],
             "real_pct_asof": meta["asof"], "live_phase": phase, "real_pct_live": True}, True
 
-
 def live_all_a_pct(ctx: Any, eod_date: Any) -> Optional[float]:
     if not should_overlay(ctx, eod_date)[0]:
         return None
@@ -195,7 +146,6 @@ def live_all_a_pct(ctx: Any, eod_date: Any) -> Optional[float]:
     if not _is_live_date_fresh(snap_d8, norm_date8(eod_date), ctx):
         return None
     return round(pct, 2) if (pct := quote_pct(rec)) is not None else None
-
 
 def daily_bars_cached(ctx: Any, q: Any, glb: str, count: int) -> List[Any]:
     if _store._is_sim_replay(ctx):

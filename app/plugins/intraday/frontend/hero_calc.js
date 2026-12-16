@@ -1,5 +1,4 @@
 /** intraday 卡 · Hero 双大窗纯计算与 SVG 路径层（无 DOM / 无 fetch / 零裸色）。 */
-
 import { finite } from './indexgrid_calc.js';
 
 export const HERO_W = 600, HERO_H = 196, HERO_ML = 48, HERO_MR = 12, HERO_MT = 12, HERO_MB = 22, HERO_VOL_H = 38;
@@ -8,23 +7,12 @@ export const MIN_RANGE_SPAN = 0.4, RANGE_PAD_RATIO = 0.10, ASHARE_SLOTS = 241;
 export const ASIAN_START_MIN = 480, ASIAN_END_MIN = 900, ASIAN_SPAN_MIN = 420, ASHARE_OPEN_MIN = 570;
 
 export const HERO_ASHARE_SPECS = [
-  { ts: '880008.SH', name: '全A', tone: 'var(--accent)', defaultOn: true },
-  { ts: '000016.SH', name: '上证50', tone: 'var(--mf-orange)', defaultOn: false },
-  { ts: '000300.SH', name: '沪深300', tone: 'var(--cyan-300)', defaultOn: true },
-  { ts: '000905.SH', name: '中证500', tone: 'var(--purple-300)', defaultOn: false },
-  { ts: '399006.SZ', name: '创业板', tone: 'var(--up)', defaultOn: false },
-  { ts: '000688.SH', name: '科创板', tone: 'var(--warn)', defaultOn: false },
-];
-export const ASIAN_SPECS = [
-  { code: '^N225', name: '日本', tone: 'var(--up)' },
-  { code: '^KS11', name: '韩国', tone: 'var(--cyan-300)' },
-  { code: 'NQ=F', name: '纳指期货', tone: 'var(--mf-orange)' },
-];
-export const US_SPECS = [
-  { code: '^IXIC', name: '纳斯达克', tone: 'var(--accent)' },
-  { code: '^GSPC', name: '标普500', tone: 'var(--cyan-300)' },
-  { code: '^DJI', name: '道琼斯', tone: 'var(--purple-300)' },
-];
+  ['880008.SH', '全A', 'var(--accent)', true], ['000016.SH', '上证50', 'var(--mf-orange)', false],
+  ['000300.SH', '沪深300', 'var(--cyan-300)', true], ['000905.SH', '中证500', 'var(--purple-300)', false],
+  ['399006.SZ', '创业板', 'var(--up)', false], ['000688.SH', '科创板', 'var(--warn)', false],
+].map(([ts, name, tone, defaultOn]) => ({ ts, name, tone, defaultOn }));
+export const ASIAN_SPECS = [['^N225', '日本', 'var(--up)'], ['^KS11', '韩国', 'var(--cyan-300)'], ['NQ=F', '纳指期货', 'var(--mf-orange)']].map(([code, name, tone]) => ({ code, name, tone }));
+export const US_SPECS = [['^IXIC', '纳斯达克', 'var(--accent)'], ['^GSPC', '标普500', 'var(--cyan-300)'], ['^DJI', '道琼斯', 'var(--purple-300)']].map(([code, name, tone]) => ({ code, name, tone }));
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const pad2 = (n) => (n < 10 ? '0' : '') + n;
@@ -35,14 +23,8 @@ export function hmToMin(hhmm) {
   const hh = Number(m[1]), mm = Number(m[2]);
   return (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) ? hh * 60 + mm : null;
 }
-export function minToHm(mins) {
-  const m = Math.max(0, Math.min(1439, Math.round(mins)));
-  return `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
-}
-export function asianX(hhmm, plotL, plotW) {
-  const m = hmToMin(hhmm);
-  return m == null ? null : plotL + clamp01((m - ASIAN_START_MIN) / ASIAN_SPAN_MIN) * plotW;
-}
+export const minToHm = (mins) => { const m = Math.max(0, Math.min(1439, Math.round(mins))); return `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`; };
+export const asianX = (hhmm, plotL, plotW) => { const m = hmToMin(hhmm); return m == null ? null : plotL + clamp01((m - ASIAN_START_MIN) / ASIAN_SPAN_MIN) * plotW; };
 export const slotX = (idx, count, plotL, plotW) => plotL + clamp01(idx / (Math.max(2, count || ASHARE_SLOTS) - 1)) * plotW;
 export const asianTimeAtX = (vbX, plotL, plotW) => minToHm(ASIAN_START_MIN + clamp01((vbX - plotL) / (plotW || 1)) * ASIAN_SPAN_MIN);
 export const slotAtX = (vbX, plotL, plotW, count) => Math.round(clamp01((vbX - plotL) / (plotW || 1)) * (Math.max(2, count || ASHARE_SLOTS) - 1));
@@ -56,23 +38,16 @@ export function aShareSlotToTime(slotIdx, slots) {
 export function timeToAShareSlot(hhmm, slots) {
   const m = hmToMin(hhmm);
   if (m == null) return { slot: 0, phase: 'pre' };
-  if (Array.isArray(slots) && slots.length) {
-    const exact = slots.indexOf(minToHm(m));
-    if (exact >= 0) return { slot: exact, phase: 'live' };
-  }
+  if (Array.isArray(slots) && slots.length) { const exact = slots.indexOf(minToHm(m)); if (exact >= 0) return { slot: exact, phase: 'live' }; }
   if (m < 570) return { slot: 0, phase: 'pre' };
   if (m <= 690) return { slot: m - 570, phase: 'live' };
   if (m < 780) return { slot: 120, phase: 'lunch' };
-  if (m <= 900) return { slot: 120 + (m - 780), phase: 'live' };
-  return { slot: ASHARE_SLOTS - 1, phase: 'post' };
+  return m <= 900 ? { slot: 120 + (m - 780), phase: 'live' } : { slot: ASHARE_SLOTS - 1, phase: 'post' };
 }
 
 export function tightRange(arrays, minSpan = MIN_RANGE_SPAN, padRatio = RANGE_PAD_RATIO) {
   let minV = Infinity, maxV = -Infinity;
-  (arrays || []).forEach((arr) => (arr || []).forEach((v) => {
-    const n = finite(v);
-    if (n != null) { if (n < minV) minV = n; if (n > maxV) maxV = n; }
-  }));
+  (arrays || []).forEach((arr) => (arr || []).forEach((v) => { const n = finite(v); if (n != null) { if (n < minV) minV = n; if (n > maxV) maxV = n; } }));
   const floorSpan = minSpan > 0 ? minSpan : MIN_RANGE_SPAN, ratio = padRatio >= 0 ? padRatio : RANGE_PAD_RATIO;
   if (!isFinite(minV) || !isFinite(maxV)) { const h = Math.ceil((floorSpan / 2) * 100) / 100; return { lo: -h, hi: h }; }
   let baseLo = minV, baseHi = maxV;
@@ -127,19 +102,17 @@ export function lookupPointAtTime(points, hhmm, maxDiffMin = 3) {
 }
 
 export function heroVolBars(primarySeries, secondarySeries, basePrimary, plotL, plotW, volTop, volH) {
-  const pick = (x) => (x && x.ok && x.maxAmt > 0 ? x : null);
-  const s = pick(primarySeries) || pick(secondarySeries), top = s ? finite(s.maxAmt) : null, amts = s ? (s.amt || []) : [], n = amts.length;
+  const pick = (x) => (x?.ok && x.maxAmt > 0 ? x : null);
+  const s = pick(primarySeries) || pick(secondarySeries), top = s ? finite(s.maxAmt) : null, amts = s?.amt || [], n = amts.length;
   if (!s || !(top > 0) || !n) return { up: '', down: '', ratio: null };
-  const cum = s.cum || [], closes = s.close || [], base = Array.isArray(basePrimary) ? basePrimary : null;
-  const up = [], down = [], bottomY = volTop + volH;
+  const cum = s.cum || [], closes = s.close || [], base = Array.isArray(basePrimary) ? basePrimary : null, up = [], down = [], bottomY = volTop + volH;
   for (let i = 0; i < n; i += 1) {
     const a = finite(amts[i]);
     if (a == null || a <= 0) continue;
-    const barH = Math.max(0.8, (a / top) * volH);
     let isUp = true;
     if (base && finite(cum[i]) != null && finite(base[i]) > 0) isUp = cum[i] >= base[i];
     else if (i > 0 && finite(closes[i]) != null && finite(closes[i - 1]) != null) isUp = closes[i] >= closes[i - 1];
-    (isUp ? up : down).push(`M${slotX(i, n, plotL, plotW).toFixed(1)} ${bottomY.toFixed(1)}V${(bottomY - barH).toFixed(1)}`);
+    (isUp ? up : down).push(`M${slotX(i, n, plotL, plotW).toFixed(1)} ${bottomY.toFixed(1)}V${(bottomY - Math.max(0.8, (a / top) * volH)).toFixed(1)}`);
   }
   const curCum = finite(s.lastCum), bVal = base ? finite(base[s.filled > 0 ? s.filled - 1 : 0]) : null;
   return { up: up.join(' '), down: down.join(' '), ratio: (curCum != null && bVal != null && bVal > 0) ? Math.round((curCum / bVal) * 100) / 100 : null };

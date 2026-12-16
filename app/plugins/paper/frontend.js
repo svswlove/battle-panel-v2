@@ -2,86 +2,62 @@
 import { ensurePaperCss } from './frontend/css.js';
 import {
   esc, code6, errText, COND_LABEL, STATUS_CN, isNum, num, money, toNum, cn, pad2,
-  clampLot, condTriggerText, secHtml, ordersHtml, condsHtml, feedHtml,
+  clampLot, condTriggerText, secHtml, codeCell, tblHtml, ordersHtml, condsHtml, feedHtml,
 } from './frontend/sections.js';
 import { makeDomHelpers, buildPaperForms, createModalController, bindPaperEvents } from './frontend/forms.js';
 
 ensurePaperCss();
-const TOAST_MS = 3200;
-const NOTE_TAG = 'panel';
-const TRADE_MODE = 'paper';
+const TOAST_MS = 3200, NOTE_TAG = 'panel', TRADE_MODE = 'paper';
 
 function accountHtml(S) {
   const A = S.account;
   if (!A) return '<p class="pp-muted">账户读取中…（/api/paper_account）</p>';
-  if (A.__error) {
-    return A.__status === 404
-      ? '<p class="pp-muted">纸面账本未生成（尚无纸面成交）——首次纸面成交后自动出现。</p>'
-      : '<p class="pp-err">账户读取失败：' + esc(A.__error) + '</p>';
-  }
+  if (A.__error) return A.__status === 404
+    ? '<p class="pp-muted">纸面账本未生成（尚无纸面成交）——首次纸面成交后自动出现。</p>'
+    : `<p class="pp-err">账户读取失败：${esc(A.__error)}</p>`;
   const a = A.account || {}, rows = A.positions_list || [], frozen = S.frozen || {};
-  const kpis = [
-    ['总资产', a.total_asset], ['可用', a.available_cash], ['持仓市值', a.market_value],
-    ['浮动盈亏', a.unrealized_pnl], ['挂单冻结', a.frozen_cash], ['单笔上限(10%)', a.single_order_cap],
-  ].map(([k, v]) => `<div class="pp-kpi"><div class="k">${esc(k)}</div><div class="v">${esc(money(v))}</div></div>`).join('');
-  let html = `<div class="pp-kv">${kpis}</div>`;
+  const kpis = [['总资产', a.total_asset], ['可用', a.available_cash], ['持仓市值', a.market_value],
+    ['浮动盈亏', a.unrealized_pnl], ['挂单冻结', a.frozen_cash], ['单笔上限(10%)', a.single_order_cap]]
+    .map(([k, v]) => `<div class="pp-kpi"><div class="k">${esc(k)}</div><div class="v">${esc(money(v))}</div></div>`).join('');
+  const html = `<div class="pp-kv">${kpis}</div>`;
   if (!rows.length) return html + '<p class="pp-muted" style="margin-top:6px">无纸面持仓（账本已生成，当前空仓）</p>';
-  const heads = ['代码 / 名称', '数量', '可卖', '成本', '现价', '市值', '盈亏', '冻结'];
   const body = rows.map((p) => {
     const stale = p.price_source === 'cost_fallback', fz = frozen[p.ts_code];
     const pnlCls = Number(p.pnl_amount) > 0 ? 'up' : (Number(p.pnl_amount) < 0 ? 'down' : '');
-    return `<tr><td data-open-kline="${esc(p.ts_code || '')}" data-open-name="${esc(p.name || '')}">`
-      + `${esc(p.name || code6(p.ts_code))}<span class="pp-code">${esc(code6(p.ts_code))}</span></td>`
-      + `<td class="n">${num(p.qty, 0)}</td><td class="n">${num(p.available_qty, 0)}</td>`
-      + `<td class="n">${num(p.cost_price, 3)}</td>`
-      + `<td class="n"${stale ? ' title="无实时行情，回退成本价（不编造）"' : ''}>${num(p.last_price, 3)}${stale ? '<span class="pp-code">成本</span>' : ''}</td>`
-      + `<td class="n">${money(p.market_value)}</td><td class="n ${pnlCls}">${money(p.pnl_amount)}</td>`
-      + `<td class="n">${fz == null ? '—' : num(fz, 0)}</td></tr>`;
+    return `<tr><td data-open-kline="${esc(code6(p.ts_code))}" data-open-name="${esc(p.name || '')}"><span class="pp-code">${esc(code6(p.ts_code))}</span>${esc(p.name || '')}</td><td class="n">${num(p.qty, 0)}</td><td class="n">${num(p.available_qty, 0)}</td>`
+      + `<td class="n">${num(p.cost_price, 3)}</td><td class="n"${stale ? ' title="无实时行情，回退成本价（不编造）"' : ''}>`
+      + `${num(p.last_price, 3)}${stale ? '<span class="pp-code">成本</span>' : ''}</td><td class="n">${money(p.market_value)}</td>`
+      + `<td class="n ${pnlCls}">${money(p.pnl_amount)}</td><td class="n">${fz == null ? '—' : num(fz, 0)}</td></tr>`;
   }).join('');
-  return html + '<table class="pp-tbl" style="margin-top:6px"><thead><tr>'
-    + heads.map((h, i) => `<th${i ? ' class="n"' : ''}>${esc(h)}</th>`).join('')
-    + `</tr></thead><tbody>${body}</tbody></table>`
+  return html + tblHtml(['代码 / 名称', '数量', '可卖', '成本', '现价', '市值', '盈亏', '冻结'], [1, 2, 3, 4, 5, 6, 7], body, ' style="margin-top:6px"')
     + `<p class="pp-src" style="margin-top:4px">纸面口径：${esc(a.updated_at || '—')} ｜ 现价缺失项回退成本价并标「成本」（不编造） ｜ 冻结股数取自 /api/ledger 的 frozen_by_code</p>`;
 }
 
 export default {
   cards: [{
-    id: 'paper.main',
-    title: '纸面交易',
-    slot: 'main',
-    order: 45,
+    id: 'paper.main', title: '纸面交易', slot: 'main', order: 45,
     refreshEvery: 20000,
 
     async mount(root, ctx) {
       root.textContent = '';
       const api = ctx.api;
       const S = {
-        ctx, root, api, alive: true, loading: false, submitting: false,
-        account: null, list: null, ledger: null, feed: null, frozen: {},
-        html: Object.create(null), toastTimer: null, armTimer: null, modal: null,
-        condType: 'stop_loss', el: {},
+        ctx, root, api, alive: true, loading: false, submitting: false, account: null, list: null,
+        ledger: null, feed: null, frozen: {}, html: Object.create(null), toastTimer: null, armTimer: null,
+        modal: null, condType: 'stop_loss', el: {},
       };
       this._pp = S;
-
-      const wrap = document.createElement('div');
-      wrap.className = 'pp-card';
+      const wrap = Object.assign(document.createElement('div'), { className: 'pp-card' });
       const { div, btn, input, seg, segVal } = makeDomHelpers(wrap);
-
-      const top = div('pp-top');
-      const badgePaper = div('pp-badge paper', '纸面');
-      badgePaper.title = '本卡只做纸面交易：账本 mode=paper，无实盘下单通道';
-      const badgeMode = div('pp-badge', 'mode ' + TRADE_MODE);
-      const sub = div('pp-sub', '');
+      const top = div('pp-top'), badgePaper = Object.assign(div('pp-badge paper', '纸面'), { title: '本卡只做纸面交易：账本 mode=paper，无实盘下单通道' });
+      const badgeMode = div('pp-badge', 'mode ' + TRADE_MODE), sub = div('pp-sub', '');
       top.append(div('pp-title', '纸面交易'), badgePaper, badgeMode, sub, btn('pp-btn', '刷新', { 'data-refresh': '1' }));
-
-      const status = div('pp-err'); status.hidden = true;
-      const toast = div('pp-toast', ''); toast.hidden = true;
+      const status = Object.assign(div('pp-err'), { hidden: true }), toast = Object.assign(div('pp-toast', ''), { hidden: true });
       const [secAcc, secForm, secOrders, secConds, secCondForm] = Array.from({ length: 5 }, () => div('pp-sec'));
       const feedBar = div('pp-feed');
       const src = div('pp-src', '数据源：/api/paper_account（账户）· /api/order/list（当日委托 + 条件单 + 指标）'
         + '· /api/ledger?mode=paper（冻结股数）· /api/paper/feed/status（行情诊断）。'
-        + '写端点一律 POST：/api/order/place · /api/order/cancel · /api/condition/add'
-        + ' · /api/condition/cancel · /api/condition/evaluate（force=1）。'
+        + '写端点一律 POST：/api/order/place · /api/order/cancel · /api/condition/add · /api/condition/cancel · /api/condition/evaluate（force=1）。'
         + '本卡不写任何文件，账本写入全在 core 的纸面服务；实盘通道不存在。');
       wrap.append(top, status, secAcc, secForm, secOrders, secConds, secCondForm, feedBar, toast, src);
       root.append(wrap);
@@ -90,128 +66,97 @@ export default {
       const setHtml = (el, html, key) => {
         if (!el) return;
         if (S.html[key] === html) return;
-        S.html[key] = html;
-        el.innerHTML = html;
+        S.html[key] = html; el.innerHTML = html;
       };
       const showToast = (text) => {
         if (!S.el.toast) return;
-        S.el.toast.textContent = text;
-        S.el.toast.hidden = false;
+        S.el.toast.textContent = text; S.el.toast.hidden = false;
         if (S.toastTimer) clearTimeout(S.toastTimer);
         S.toastTimer = setTimeout(() => { if (S.el.toast) S.el.toast.hidden = true; }, TOAST_MS);
       };
       const setStatus = (text, isErr) => {
         const el = S.el.status;
-        if (!el) return;
-        el.hidden = !text;
-        el.className = isErr ? 'pp-err' : 'pp-okbar';
-        el.textContent = text || '';
+        if (el) { el.hidden = !text; el.className = isErr ? 'pp-err' : 'pp-okbar'; el.textContent = text || ''; }
       };
 
       const helpers = { div, btn, input, seg };
-      const {
-        inpCode, nameEcho, inpPrice, rowPrice, labPrice, priceUnit, inpQty, btnLock, chips, inpName,
-        infoLine, btnSubmit, cCount, cBody, selCType, cHint, cFields, cQtyHint, inpCQty,
-        selCValid, inpOco, buildCondFields,
-      } = buildPaperForms({ secForm, secCondForm, S, helpers });
+      const F = buildPaperForms({ secForm, secCondForm, S, helpers });
       const { openModal } = createModalController({ root, S, helpers });
 
       const positionsOf = (raw) => {
-        const pos = (S.list && S.list.account && S.list.account.positions) || {};
-        const key = Object.keys(pos).find((k) => code6(k) === code6(raw));
+        const pos = S.list?.account?.positions || {}, key = Object.keys(pos).find((k) => code6(k) === code6(raw));
         return key ? pos[key] : null;
       };
       const resolveName = (raw) => {
-        const c = String(raw || '').trim();
-        if (!c) return '';
-        const p = positionsOf(c);
-        if (p && p.name) return String(p.name);
-        const cs = ((S.list && S.list.conditions) || []).find((x) => code6(x.code) === code6(c) && x.name);
-        return cs ? String(cs.name) : '';
+        const c = String(raw || '').trim(); if (!c) return '';
+        const p = positionsOf(c); if (p?.name) return String(p.name);
+        return String((S.list?.conditions || []).find((x) => code6(x.code) === code6(c) && x.name)?.name || '');
       };
       const lineCondText = () => {
-        const t = S.condType, m = (S.list && S.list.metrics) || {}, code = String(inpCode.value || '').trim();
+        const m = S.list?.metrics || {}, code = String(F.inpCode.value || '').trim();
         if (!code) return '先填代码（指标 ATR14 / MA5 与持仓成本按代码取）';
-        const key = Object.keys(m).find((k) => code6(k) === code6(code));
-        const mm = (key && m[key]) || {}, atr = toNum(mm.atr14), ma5 = toNum(mm.ma5);
-        const pos = positionsOf(code), cost = pos ? toNum(pos.cost_price) : null;
-        if (t === 'breakeven_stop') {
+        const mm = m[Object.keys(m).find((k) => code6(k) === code6(code))] || {};
+        const atr = toNum(mm.atr14), ma5 = toNum(mm.ma5), cost = toNum(positionsOf(code)?.cost_price);
+        if (S.condType === 'breakeven_stop') {
           return !atr ? 'ATR14 取不到，暂不能设（需 14 根日线）'
             : `成本 ${num(cost, 3)} · ATR14 ${num(atr, 3)} → 浮盈达 ${num(atr * 1.5, 3)} 后跌回 ${num(cost, 3)} 卖出`;
         }
         return (ma5 == null || !atr) ? 'MA5 / ATR 取不到（需 5~14 根日线），暂不能设'
           : `MA5 ${num(ma5, 3)} · ATR14 ${num(atr, 3)} → 盘中跌破 ${num(ma5 - 0.3 * atr, 3)}｜14:57 后跌破 ${num(ma5, 3)} 卖出`;
       };
-
       const syncNameEcho = () => {
-        const c = String(inpCode.value || '').trim(), nm = resolveName(c);
-        nameEcho.textContent = !c ? '' : (nm || '（无名称记录，按代码提交）');
+        const c = String(F.inpCode.value || '').trim();
+        F.nameEcho.textContent = !c ? '' : (resolveName(c) || '（无名称记录，按代码提交）');
       };
-      inpCode.addEventListener('input', syncNameEcho);
+      F.inpCode.addEventListener('input', syncNameEcho);
 
       const syncPriceRow = () => {
         const market = segVal('otype') === 'market';
-        rowPrice.hidden = market;
-        labPrice.hidden = market;
-        inpPrice.hidden = market;
-        priceUnit.hidden = market;
-        if (market) inpPrice.value = '';
+        F.rowPrice.hidden = market; F.labPrice.hidden = market; F.inpPrice.hidden = market; F.priceUnit.hidden = market;
+        if (market) F.inpPrice.value = '';
       };
-
       let qtyLocked = false;
       const syncLock = () => {
         const buy = segVal('side') === 'buy', locked = buy && qtyLocked;
-        inpQty.readOnly = locked;
-        inpQty.className = locked ? 'pp-w is-locked' : 'pp-w';
-        if (btnSubmit) btnSubmit.className = 'pp-btn submit' + (buy ? '' : ' sell');
-        btnLock.textContent = '数量锁：' + (locked ? '开' : '关');
-        btnLock.className = 'pp-btn' + (locked ? ' danger' : '');
-        chips.className = 'pp-chips' + (locked ? ' is-dis' : '');
+        F.inpQty.readOnly = locked; F.inpQty.className = locked ? 'pp-w is-locked' : 'pp-w';
+        if (F.btnSubmit) F.btnSubmit.className = 'pp-btn submit' + (buy ? '' : ' sell');
+        F.btnLock.textContent = '数量锁：' + (locked ? '开' : '关');
+        F.btnLock.className = 'pp-btn' + (locked ? ' danger' : '');
+        F.chips.className = 'pp-chips' + (locked ? ' is-dis' : '');
       };
-
       const applyQuick = (r) => {
         const ratio = Number(r) || 0;
         if (segVal('side') === 'buy') {
-          const cash = toNum(((S.list || {}).account || {}).available_cash), px = toNum(inpPrice.value);
-          if (cash == null || !px || px <= 0) { showToast('先填价格（买入快捷档按可用资金 ÷ 价格算）'); return; }
-          const n = clampLot(cash / px * ratio);
-          inpQty.value = String(n > 0 ? n : 100);
+          const cash = toNum(S.list?.account?.available_cash), px = toNum(F.inpPrice.value);
+          if (cash == null || !px || px <= 0) return showToast('先填价格（买入快捷档按可用资金 ÷ 价格算）');
+          F.inpQty.value = String(clampLot(cash / px * ratio) || 100);
         } else {
-          const p = positionsOf(inpCode.value), avail = p ? Number(p.available_qty || 0) : 0;
-          if (!avail) { showToast('该代码无可用持仓'); return; }
-          const n = ratio >= 1 ? avail : Math.floor(avail * ratio / 100) * 100;
-          inpQty.value = String(n > 0 ? n : 100);
+          const avail = Number(positionsOf(F.inpCode.value)?.available_qty || 0);
+          if (!avail) return showToast('该代码无可用持仓');
+          F.inpQty.value = String((ratio >= 1 ? avail : Math.floor(avail * ratio / 100) * 100) || 100);
         }
       };
 
       const render = () => {
-        const L = S.list || {}, a = (S.account && S.account.account) || {};
+        const L = S.list || {}, a = S.account?.account || {};
         S.el.badgeMode.textContent = 'mode ' + (L.mode || TRADE_MODE);
-        S.el.sub.textContent = [L.date ? ('委托日 ' + L.date) : '',
-          (S.ledger && S.ledger.asof) ? ('账本 ' + S.ledger.asof) : ''].filter(Boolean).join(' · ');
-
-        const posN = ((S.account && S.account.positions_list) || []).length;
-        setHtml(S.el.secAcc, secHtml('账户（纸面账本）', posN ? (posN + ' 只持仓') : '空仓', accountHtml(S)), 'acc');
-        setHtml(S.el.secOrders, secHtml('当日委托', ((L.orders || []).length) + ' 笔', ordersHtml(S)), 'orders');
-        const condAll = L.conditions || [];
+        S.el.sub.textContent = [L.date && ('委托日 ' + L.date), S.ledger?.asof && ('账本 ' + S.ledger.asof)].filter(Boolean).join(' · ');
+        const posN = (S.account?.positions_list || []).length, condAll = L.conditions || [];
         const condActive = condAll.filter((c) => String(c.status) === 'ACTIVE').length;
+        setHtml(S.el.secAcc, secHtml('账户（纸面账本）', posN ? `${posN} 只持仓` : '空仓', accountHtml(S)), 'acc');
+        setHtml(S.el.secOrders, secHtml('当日委托', `${(L.orders || []).length} 笔`, ordersHtml(S)), 'orders');
         setHtml(S.el.secConds, secHtml('条件单', `监控中 ${condActive} / 共 ${condAll.length} 条`, condsHtml(S)), 'conds');
         setHtml(S.el.feedBar, feedHtml(S.feed), 'feed');
 
-        const cash = a.available_cash, p = positionsOf(inpCode.value);
-        infoLine.textContent = '可用 ' + money(cash)
-          + (isNum(a.frozen_cash) && Number(a.frozen_cash) > 0 ? '（挂单冻结 ' + money(a.frozen_cash) + '）' : '')
+        const cash = a.available_cash, p = positionsOf(F.inpCode.value);
+        F.infoLine.textContent = `可用 ${money(cash)}`
+          + (isNum(a.frozen_cash) && Number(a.frozen_cash) > 0 ? `（挂单冻结 ${money(a.frozen_cash)}）` : '')
           + (p ? ` ｜ 该票持仓 ${num(p.qty, 0)} 股 · 可卖 ${num(p.available_qty, 0)} 股` : '');
-        const t = S.condType, isBuy = ['breakout_buy', 'rebound_buy', 'signal_buy'].includes(t)
-          || (t === 'time_order' && (segVal('cside') || 'buy') === 'buy');
-        if (isBuy) {
-          cQtyHint.textContent = '可用资金 ' + money(cash);
-        } else {
-          const held = p ? Number(p.qty || 0) : 0, av = p ? Number(p.available_qty || 0) : 0, lock = Math.max(0, held - av);
-          cQtyHint.textContent = `持有 ${held} 股 · 可卖 ${av} 股` + (lock ? `（其中 ${lock} 股今日买入，T+1 未解锁）` : '');
-        }
-        cCount.textContent = (S.account && S.account.account) ? '可用 ' + money(a.available_cash) : '';
-        const lineHint = cFields.querySelector('[data-cond="linehint"]');
+        const t = S.condType, isBuy = ['breakout_buy', 'rebound_buy', 'signal_buy'].includes(t) || (t === 'time_order' && (segVal('cside') || 'buy') === 'buy');
+        const held = Number(p?.qty || 0), av = Number(p?.available_qty || 0), lock = Math.max(0, held - av);
+        F.cQtyHint.textContent = isBuy ? ('可用资金 ' + money(cash)) : `持有 ${held} 股 · 可卖 ${av} 股${lock ? `（其中 ${lock} 股今日买入，T+1 未解锁）` : ''}`;
+        F.cCount.textContent = S.account?.account ? '可用 ' + money(a.available_cash) : '';
+        const lineHint = F.cFields.querySelector('[data-cond="linehint"]');
         if (lineHint) lineHint.textContent = lineCondText();
       };
 
@@ -219,40 +164,32 @@ export default {
         if (!S.alive || S.loading) return;
         S.loading = true;
         try {
-          const [acct, list, ledger, feed] = await Promise.all([
-            api.get('/api/paper_account').catch((e) => ({ __error: errText(e), __status: e && e.status })),
+          const [account, list, ledger, feed] = await Promise.all([
+            api.get('/api/paper_account').catch((e) => ({ __error: errText(e), __status: e?.status })),
             api.get('/api/order/list').catch((e) => ({ __error: errText(e) })),
             api.get('/api/ledger?mode=paper').catch((e) => ({ __error: errText(e) })),
             api.get('/api/paper/feed/status').catch((e) => ({ __error: errText(e) })),
           ]);
           if (!S.alive) return;
-          Object.assign(S, { account: acct, list, ledger, feed });
           const frozen = {};
-          ((ledger && ledger.positions) || []).forEach((r) => { if (r && r.code) frozen[r.code] = r.frozen_qty; });
-          S.frozen = frozen;
-          syncNameEcho();
-          render();
-        } finally {
-          S.loading = false;
-        }
+          (ledger?.positions || []).forEach((r) => { if (r?.code) frozen[r.code] = r.frozen_qty; });
+          Object.assign(S, { account, list, ledger, feed, frozen });
+          syncNameEcho(); render();
+        } finally { S.loading = false; }
       };
       S.load = load;
 
       const orderSubmit = async () => {
-        const side = segVal('side') === 'buy' ? 'buy' : 'sell';
-        const otype = segVal('otype') === 'limit' ? 'limit' : 'market';
-        const code = String(inpCode.value || '').trim();
-        const qty = Math.floor(toNum(inpQty.value) || 0);
-        const price = toNum(inpPrice.value);
-        const name = String(inpName.value || '').trim() || resolveName(code);
+        const side = segVal('side') === 'buy' ? 'buy' : 'sell', otype = segVal('otype') === 'limit' ? 'limit' : 'market';
+        const code = String(F.inpCode.value || '').trim();
         setStatus('', false);
         try {
           const res = await api.post('/api/order/place', {
-            code: code, side: side, qty: qty,
-            price: otype === 'limit' ? price : null,
-            order_type: otype, name: name, note: NOTE_TAG,
+            code: code, side: side, qty: Math.floor(toNum(F.inpQty.value) || 0),
+            price: otype === 'limit' ? toNum(F.inpPrice.value) : null,
+            order_type: otype, name: String(F.inpName.value || '').trim() || resolveName(code), note: NOTE_TAG,
           });
-          const o = (res && res.order) || {}, w = ((res && res.warnings) || []).join('；');
+          const o = res?.order || {}, w = (res?.warnings || []).join('；');
           if (String(o.status) === 'FILLED') {
             const m = `已成交 ${num(o.filled_qty, 0)} 股 @ ${num(o.filled_price, 3)}`;
             setStatus(m, false); showToast(m);
@@ -260,140 +197,91 @@ export default {
             setStatus(`委托已受理：${o.paper_order_id || '—'}（${cn(STATUS_CN, o.status)}）${w ? ' · ' + w : ''}`, false);
             showToast('委托已受理 ' + (o.paper_order_id || ''));
           }
-          S.html = Object.create(null);
-          await load();
-        } catch (e) {
-          setStatus('下单失败：' + errText(e), true);
-          showToast('下单失败');
-        }
+          S.html = Object.create(null); await load();
+        } catch (e) { setStatus('下单失败：' + errText(e), true); showToast('下单失败'); }
       };
 
       const condSubmit = async () => {
-        const t = S.condType, code = String(inpCode.value || '').trim();
+        const t = S.condType, code = String(F.inpCode.value || '').trim();
         const payload = {
-          code, type: t, qty: Math.floor(toNum(inpCQty.value) || 0),
-          name: String(inpName.value || '').trim() || resolveName(code),
+          code, type: t, qty: Math.floor(toNum(F.inpCQty.value) || 0),
+          name: String(F.inpName.value || '').trim() || resolveName(code),
           order_type: segVal('cotype') || 'market', confirm_count: Number(segVal('cconf') || 1), note: NOTE_TAG,
         };
-        const vd = Number(selCValid.value || 0);
+        const vd = Number(F.selCValid.value || 0);
         if (vd > 0) {
           const d = new Date(Date.now() + vd * 86400000);
-          payload.valid_until = '' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
+          payload.valid_until = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
         }
-        const qv = (k) => cFields.querySelector('[data-cond="' + k + '"]');
-        if (t === 'time_order') {
-          const atEl = cFields.querySelector('[data-cond="at"]');
-          payload.at = (atEl && atEl.value) || '14:55';
-          payload.side = segVal('cside') || 'buy';
-        } else if (t === 'signal_buy') {
-          const sigEl = cFields.querySelector('[data-cond="sig"]');
-          payload.signal = (sigEl && sigEl.value) || 'BREAKOUT';
-        } else if (t === 'breakeven_stop' || t === 'ma5_break') {
-          payload.buffer_atr = 0.3;
-        } else {
-          if (t === 'trailing_sell' || t === 'rebound_buy') {
-            const pctEl = cFields.querySelector('[data-cond="pct"]');
-            payload.pct = toNum(pctEl && pctEl.value);
-          }
-          const bufv = segVal('cbuf');
-          if (bufv && Number(bufv) > 0) payload.buffer_atr = Number(bufv);
-          const trigEl = cFields.querySelector('[data-cond="trig"]');
-          payload.trigger_price = toNum(trigEl && trigEl.value);
+        if (t === 'time_order') { payload.at = F.cFields.querySelector('[data-cond="at"]')?.value || '14:55'; payload.side = segVal('cside') || 'buy'; }
+        else if (t === 'signal_buy') { payload.signal = F.cFields.querySelector('[data-cond="sig"]')?.value || 'BREAKOUT'; }
+        else if (t === 'breakeven_stop' || t === 'ma5_break') { payload.buffer_atr = 0.3; }
+        else {
+          if (t === 'trailing_sell' || t === 'rebound_buy') payload.pct = toNum(F.cFields.querySelector('[data-cond="pct"]')?.value);
+          if (Number(segVal('cbuf') || 0) > 0) payload.buffer_atr = Number(segVal('cbuf'));
+          payload.trigger_price = toNum(F.cFields.querySelector('[data-cond="trig"]')?.value);
         }
-        if (inpOco.checked) payload.group = 'OCO-' + code + '-' + Date.now();
+        if (F.inpOco.checked) payload.group = 'OCO-' + code + '-' + Date.now();
         setStatus('', false);
         try {
-          const res = await api.post('/api/condition/add', payload);
-          const c = (res && res.condition) || {};
+          const c = (await api.post('/api/condition/add', payload))?.condition || {};
           setStatus(`条件单已挂 ${c.cond_id || ''}（${cn(COND_LABEL, c.type)} · ${condTriggerText(c)}）`, false);
-          showToast('条件单已挂 ' + (c.cond_id || ''));
-          S.html = Object.create(null);
-          await load();
-        } catch (e) {
-          setStatus('条件单提交失败：' + errText(e), true);
-          showToast('条件单提交失败');
-        }
+          showToast('条件单已挂 ' + (c.cond_id || '')); S.html = Object.create(null); await load();
+        } catch (e) { setStatus('条件单提交失败：' + errText(e), true); showToast('条件单提交失败'); }
       };
 
       const cancelOrder = async (oid) => {
         setStatus('', false);
         try {
           const res = await api.post('/api/order/cancel', { order_id: oid });
-          setStatus('已撤单 ' + ((res && res.order_id) || oid) + '（' + cn(STATUS_CN, (res || {}).status) + '）', false);
-          showToast('已撤单 ' + oid);
-          S.html = Object.create(null);
-          await load();
-        } catch (e) {
-          setStatus('撤单失败（' + oid + '）：' + errText(e), true);
-          showToast('撤单失败');
-        }
+          setStatus(`已撤单 ${res?.order_id || oid}（${cn(STATUS_CN, res?.status)}）`, false);
+          showToast('已撤单 ' + oid); S.html = Object.create(null); await load();
+        } catch (e) { setStatus('撤单失败（' + oid + '）：' + errText(e), true); showToast('撤单失败'); }
       };
 
       const cancelCond = async (cid) => {
         setStatus('', false);
         try {
           const res = await api.post('/api/condition/cancel', { cond_id: cid });
-          setStatus('已撤条件单 ' + ((res && res.condition && res.condition.cond_id) || cid), false);
-          showToast('已撤条件单 ' + cid);
-          S.html = Object.create(null);
-          await load();
-        } catch (e) {
-          setStatus('撤条件单失败（' + cid + '）：' + errText(e), true);
-          showToast('撤条件单失败');
-        }
+          setStatus('已撤条件单 ' + (res?.condition?.cond_id || cid), false);
+          showToast('已撤条件单 ' + cid); S.html = Object.create(null); await load();
+        } catch (e) { setStatus('撤条件单失败（' + cid + '）：' + errText(e), true); showToast('撤条件单失败'); }
       };
 
       const runEvaluate = async () => {
         setStatus('', false);
         try {
           const res = await api.post('/api/condition/evaluate?force=1', {});
-          const n = (k) => ((res && res[k]) || []).length;
-          const qn = Object.keys((res && res.quotes) || {}).length;
-          setStatus('评估完成：触发 ' + n('triggered') + ' · 撤销 ' + n('cancelled')
-            + ' · 过期 ' + n('expired') + ' · 补成交 ' + n('filled') + ' · 行情 ' + qn + ' 只'
-            + (qn === 0 ? '（无 feed 时行情为空属正常：行情源未启动）' : ''), false);
-          showToast('已评估一轮');
-          S.html = Object.create(null);
-          await load();
-        } catch (e) {
-          setStatus('评估失败：' + errText(e), true);
-        }
+          const n = (k) => (res?.[k] || []).length, qn = Object.keys(res?.quotes || {}).length;
+          setStatus('评估完成：触发 ' + n('triggered') + ' · 撤销 ' + n('cancelled') + ' · 过期 ' + n('expired')
+            + ' · 补成交 ' + n('filled') + ' · 行情 ' + qn + ' 只' + (qn === 0 ? '（无 feed 时行情为空属正常：行情源未启动）' : ''), false);
+          showToast('已评估一轮'); S.html = Object.create(null); await load();
+        } catch (e) { setStatus('评估失败：' + errText(e), true); }
       };
 
       bindPaperEvents({
-        wrap, S,
-        els: { inpCode, inpPrice, inpQty, inpCQty, cBody, cFields, cHint, selCType, selCValid },
+        wrap, S, els: F,
         fns: {
-          segVal, syncPriceRow, syncLock, render, load, showToast, setStatus,
-          applyQuick, resolveName, openModal, orderSubmit, condSubmit, lineCondText,
-          cancelOrder, cancelCond, runEvaluate, buildCondFields,
-          getQtyLocked: () => qtyLocked, setQtyLocked: (v) => { qtyLocked = v; },
+          segVal, syncPriceRow, syncLock, render, load, showToast, setStatus, applyQuick, resolveName,
+          openModal, orderSubmit, condSubmit, lineCondText, cancelOrder, cancelCond, runEvaluate,
+          buildCondFields: F.buildCondFields, getQtyLocked: () => qtyLocked, setQtyLocked: (v) => { qtyLocked = v; },
         },
       });
-      syncPriceRow();
-      syncLock();
-      await load();
+      syncPriceRow(); syncLock(); await load();
     },
 
     async unmount() {
-      const S = this._pp;
-      if (!S) return;
+      const S = this._pp; if (!S) return;
       S.alive = false;
       if (S.toastTimer) clearTimeout(S.toastTimer);
       if (S.armTimer) clearTimeout(S.armTimer);
-      if (S.modal) {
-        document.removeEventListener('keydown', S.modalKey, true);
-        if (S.modal.parentNode) S.modal.parentNode.removeChild(S.modal);
-        S.modal = null;
-      }
-      S.html = Object.create(null);
-      this._pp = null;
+      if (S.modal) { document.removeEventListener('keydown', S.modalKey, true); S.modal.remove(); S.modal = null; }
+      S.html = Object.create(null); this._pp = null;
     },
 
     async refresh() {
       const S = this._pp;
-      if (!S || !S.alive || S.loading || S.submitting || S.modal) return;
-      await S.load();
+      if (S && S.alive && !S.loading && !S.submitting && !S.modal) await S.load();
     },
   }],
 };

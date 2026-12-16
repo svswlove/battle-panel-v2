@@ -10,11 +10,7 @@ from pydantic import BaseModel
 HTML_MAX, STYLE_MAX = 800, 400
 STAGES = ("open", "doing", "fixed", "verified", "rejected")
 CLOSED_STAGES = ("verified", "rejected")
-
-
-def _now() -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S")
-
+def _now() -> str: return time.strftime("%Y-%m-%d %H:%M:%S")
 
 class UiNoteBody(BaseModel):
     selector: str = ""
@@ -25,100 +21,46 @@ class UiNoteBody(BaseModel):
     style: str = ""
     x: float = 0
     y: float = 0
-
-
 class UiNoteResolve(BaseModel):
-    id: str = ""
-    note: str = ""
-    by: str = "01"
-
-
+    id: str = ""; note: str = ""; by: str = "01"
 class UiNoteUpdate(BaseModel):
-    id: str = ""
-    text: str = ""
-
-
+    id: str = ""; text: str = ""
 class UiNoteStage(BaseModel):
-    id: str = ""
-    to: str = ""
-    note: str = ""
-    ref: str = ""
-    by: str = "01"
-    expected: str = ""
-
-
+    id: str = ""; to: str = ""; note: str = ""; ref: str = ""; by: str = "01"; expected: str = ""
 class UiNoteDelete(BaseModel):
-    id: str = ""
-    expected: str = ""
-
-
+    id: str = ""; expected: str = ""
 class UiNotePurge(BaseModel):
-    stage: str = ""
-    expect_count: int = -1
-
-
+    stage: str = ""; expect_count: int = -1
 class OpsRunBody(BaseModel):
-    key: str = ""
-    task: str = ""
-
-
+    key: str = ""; task: str = ""
 class AlertPlanToggleBody(BaseModel):
-    dp_id: str
-    enabled: bool = True
-    signer: str = "主人"
-
-
+    dp_id: str; enabled: bool = True; signer: str = "主人"
 class AlertPlanDeleteBody(BaseModel):
-    dp_id: str
-    signer: str = "主人"
-
-
+    dp_id: str; signer: str = "主人"
 class TradeModeBody(BaseModel):
-    trade_mode: str = "live"
-    signer: str = "主人"
-
+    trade_mode: str = "live"; signer: str = "主人"
 
 def _open_count(notes: List[Dict[str, Any]]) -> int:
     return sum(1 for n in notes if isinstance(n, dict) and n.get("status") == "open")
-
-
 def _stage_of(n: Dict[str, Any]) -> str:
-    st = str(n.get("stage") or "").strip()
-    return st if st in STAGES else ("verified" if n.get("status") == "resolved" else "open")
-
-
+    return st if (st := str(n.get("stage") or "").strip()) in STAGES else ("verified" if n.get("status") == "resolved" else "open")
 def _history_of(n: Dict[str, Any]) -> List[Dict[str, Any]]:
-    h = n.get("history")
-    return [x for x in h if isinstance(x, dict)] if isinstance(h, list) else []
-
-
+    return [x for x in n.get("history") if isinstance(x, dict)] if isinstance(n.get("history"), list) else []
 def _norm_note(n: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        **n,
-        "stage": _stage_of(n), "history": _history_of(n),
-        "owner": str(n.get("owner") or ""),
-        "stage_at": str(n.get("stage_at") or n.get("resolved_at") or n.get("created_at") or ""),
-    }
-
+    return {**n, "stage": _stage_of(n), "history": _history_of(n), "owner": str(n.get("owner") or ""),
+            "stage_at": str(n.get("stage_at") or n.get("resolved_at") or n.get("created_at") or "")}
 
 def _apply_stage(n: Dict[str, Any], to: str, note: str, ref: str, by: str, at: str) -> Dict[str, Any]:
     frm = _stage_of(n)
     n["stage"], n["stage_at"] = to, at
-    if by:
-        n["owner"] = by
-    h = _history_of(n)
-    h.append({"at": at, "by": by or "", "from": frm, "to": to, "note": note or "", "ref": ref or ""})
-    n["history"] = h
+    if by: n["owner"] = by
+    n["history"] = [*_history_of(n), {"at": at, "by": by or "", "from": frm, "to": to, "note": note or "", "ref": ref or ""}]
     closed = to in CLOSED_STAGES
-    n["status"] = "resolved" if closed else "open"
-    n["resolved_at"] = at if closed else ""
-    n["resolve_note"] = (note or "") if closed else ""
+    n["status"], n["resolved_at"], n["resolve_note"] = ("resolved" if closed else "open"), (at if closed else ""), ((note or "") if closed else "")
     return n
 
-
 def _stats(notes: List[Dict[str, Any]]) -> Dict[str, Any]:
-    by_stage = {s: 0 for s in STAGES}
-    by_page: Dict[str, int] = {}
+    by_stage, by_page = {s: 0 for s in STAGES}, {}
     valid = [n for n in notes if isinstance(n, dict)]
     for n in valid:
         by_stage[_stage_of(n)] += 1
