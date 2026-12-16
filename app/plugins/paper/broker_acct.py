@@ -161,7 +161,8 @@ class _BrokerAcctMixin:
     def reconcile_fill(self, order_id: str, filled_qty: Optional[int] = None, filled_price: Optional[float] = None,
                        matched_bar_ts: Optional[str] = None, note: str = "", enforce_t1: bool = False) -> Dict[str, Any]:
         with self._ledger_lock(self.paper_account_path):
-            if (rec := self.get_trade(order_id)) is None:
+            trades = self.load_trades()
+            if (rec := next((t for t in trades if t.get("paper_order_id") == order_id), None)) is None:
                 raise ValueError(f"纸面单不存在：{order_id}")
             if rec.get("status") not in ("REPORTED", "PARTIAL"):
                 return {"changed": False, "status": rec.get("status"), "reason": "终态，不重复补账"}
@@ -187,11 +188,11 @@ class _BrokerAcctMixin:
                        simulation={"fill": True, "partial": (new_status == "PARTIAL"), "fill_qty": qty,
                                    "fill_price": round(price, 3), "rule": "reconcile_fill", "fake_fill": False, "note": note[:200]})
             book_rec = {**rec, "filled_qty": qty, "filled_price": round(price, 3), "pnl": None}
-            self._bookkeeping_locked(book_rec, {"ts": matched_bar_ts, "open": price, "high": price, "low": price, "close": price, "volume": 1.0}, persist_trade=False)
+            self._bookkeeping_locked(book_rec, {"ts": matched_bar_ts, "open": price, "high": price, "low": price, "close": price, "volume": 1.0}, persist_trade=False, trades=trades)
             rec["fee"] = round(float(rec.get("fee") or 0.0) + float(book_rec.get("fee") or 0.0), 4)
             if book_rec.get("pnl") is not None:
                 rec["pnl"] = round(float(rec.get("pnl") or 0.0) + float(book_rec["pnl"]), 2)
-            self._upsert_trade_locked(rec)
+            self._upsert_trade_locked(rec, trades=trades)
             return {"changed": True, "order_id": order_id, "status": rec["status"], "filled_qty": rec["filled_qty"], "filled_price": rec["filled_price"]}
 
     @staticmethod
@@ -204,9 +205,7 @@ class _BrokerAcctMixin:
         wins = sum(1 for t in sells if float(t.get("pnl") or 0) > 0)
         return {"win_rate": round(wins / len(sells) * 100, 1) if sells else 0.0, "closed_trades": len(sells), "wins": wins}
 
-    def load_account(self) -> Dict[str, Any]:
-        return self._load_account()
-
+    def load_account(self) -> Dict[str, Any]: return self._load_account()
     def mark_to_market(self, close_prices: Optional[Dict[str, float]] = None, date: Optional[str] = None) -> Dict[str, Any]:
         with self._ledger_lock(self.paper_account_path):
             return self._mark_to_market_locked(close_prices, date)

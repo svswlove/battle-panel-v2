@@ -20,6 +20,12 @@ SESSION_START, SESSION_END, AUCTION_START, AUCTION_END = "09:30", "15:00", "09:1
 INTRADAY_MULTI_DEFAULT_DAYS, INTRADAY_MULTI_MAX_DAYS = 5, 10
 QUOTE5_MAX_LEVELS, QUOTE5_TICKS, KLINE_BG_MAX_DAYS, REGIME_LIB = 5, 30, 800, "amv_regime"
 _SUFFIX = {"sh": "SH", "sz": "SZ", "bj": "BJ"}
+_SLOTS_TUPLE: Tuple[str, ...] = tuple(
+    [f"{h:02d}:{m:02d}" for h in (9, 10, 11) for m in range(60) if SESSION_START <= f"{h:02d}:{m:02d}" <= "11:30"]
+    + [f"{h:02d}:{m:02d}" for h in (13, 14) for m in range(60) if f"{h:02d}:{m:02d}" >= "13:01"]
+    + ["15:00"]
+)
+_HHMM_CACHE: Dict[str, str] = {}
 _EMPTY_BOARDS: Dict[str, Any] = {k: [] for k in ("industry", "concepts", "industry_detail", "concept_detail", "industry3", "industry3_detail")}
 _f, _now_str, _is_postclose, _db_conn = as_float, now_str, is_postclose, db_conn_503
 
@@ -79,18 +85,25 @@ def _sim_kline_intraday_bar(ctx: Any, ts_code: str) -> Optional[Dict[str, Any]]:
             return None
     return None
 
-def _d8(raw: Any) -> str:
-    s = "".join(ch for ch in str(raw or "") if ch.isdigit())
-    return s[:8] if len(s) >= 8 else ""
-def _d8_dash(raw: Any) -> str:
-    return f"{s[:4]}-{s[4:6]}-{s[6:8]}" if (s := _d8(raw)) else str(raw or "").strip()
-def _cache_date8(ctx: Any) -> str:
-    return v if len(v := _d8(_safe_call(getattr(ctx, "trade_clock", None), "expected_data_date8"))) == 8 else datetime.now().strftime("%Y%m%d")
-def _r(v: Any, dec: int = 3) -> Optional[float]:
-    return round(f, dec) if (f := _f(v)) is not None else None
-def _glb_to_ts(glb: str) -> str:
-    return glb[2:] + "." + _SUFFIX.get(glb[:2], "SZ")
+def _d8(raw: Any) -> str: return s[:8] if len(s := "".join(ch for ch in str(raw or "") if ch.isdigit())) >= 8 else ""
+def _d8_dash(raw: Any) -> str: return f"{s[:4]}-{s[4:6]}-{s[6:8]}" if (s := _d8(raw)) else str(raw or "").strip()
+def _cache_date8(ctx: Any) -> str: return v if len(v := _d8(_safe_call(getattr(ctx, "trade_clock", None), "expected_data_date8"))) == 8 else datetime.now().strftime("%Y%m%d")
+def _r(v: Any, dec: int = 3) -> Optional[float]: return round(f, dec) if (f := _f(v)) is not None else None
+def _glb_to_ts(glb: str) -> str: return glb[2:] + "." + _SUFFIX.get(glb[:2], "SZ")
 def _hhmm_t(t: Any) -> str:
+    if type(t) is str:
+        if (hit := _HHMM_CACHE.get(t)) is not None: return hit
+        n = len(t)
+        if n >= 16 and t[13] == ":" and t[4] == "-" and t[7] == "-" and t[10] in (" ", "T") and t[11:13].isdigit() and t[14:16].isdigit() and t[0:4].isdigit() and t[5:7].isdigit() and t[8:10].isdigit():
+            res = t[11:16]
+        elif n >= 14 and t[11] == ":" and t[8] == " " and t[0:8].isdigit() and t[9:11].isdigit() and t[12:14].isdigit():
+            res = t[9:14]
+        else:
+            d = "".join(ch for ch in t if ch.isdigit())
+            res = f"{d[8:10]}:{d[10:12]}" if len(d) >= 12 else ""
+        if len(_HHMM_CACHE) >= 4096: _HHMM_CACHE.clear()
+        _HHMM_CACHE[t] = res
+        return res
     d = "".join(ch for ch in str(t or "") if ch.isdigit())
     return f"{d[8:10]}:{d[10:12]}" if len(d) >= 12 else ""
 def _decimals(code: str) -> int:
@@ -167,14 +180,6 @@ def _is_broad_index(ctx: Any, ts_code: str) -> bool:
     full = str(ts_code or "").strip().upper()
     return ("." in full) and bool(_db_rows(ctx, THS_DB, "SELECT 1 FROM broad_index WHERE code=? LIMIT 1", (full,)))
 
-def _slots() -> List[str]:
-    am = [f"{h:02d}:{m:02d}" for h in (9, 10, 11) for m in range(60) if SESSION_START <= f"{h:02d}:{m:02d}" <= "11:30"]
-    pm = [f"{h:02d}:{m:02d}" for h in (13, 14) for m in range(60) if f"{h:02d}:{m:02d}" >= "13:01"]
-    return am + pm + ["15:00"]
-
-def _session_obj(slots: List[str], *, fixed: bool = False) -> Dict[str, Any]:
-    return {"start": SESSION_START if fixed else (slots[0] if slots else ""), "end": SESSION_END if fixed else (slots[-1] if slots else ""), "slots": slots, "slot_count": len(slots)}
-
 def _date_window(available: List[str], days: int, end: Optional[str], before: Optional[str], after: Optional[str]) -> List[str]:
     ds = sorted(set(available))
     return [d for d in ds if d < before][-days:] if before else ([d for d in ds if d > after][:days] if after else ([d for d in ds if d <= end][-days:] if end else ds[-days:]))
@@ -229,13 +234,13 @@ def _disk_read(ctx: Any, name: str, ver: int, d8: str) -> Optional[Dict[str, Any
     hit = _safe_call(ctx, "cache_read", name) if name else None
     return hit["payload"] if (isinstance(hit, dict) and hit.get("v") == ver and hit.get("date8") == d8 and isinstance(hit.get("payload"), dict)) else None
 def _disk_write(ctx: Any, name: str, ver: int, d8: str, payload: Dict[str, Any]) -> None:
-    if name:
-        _safe_call(ctx, "cache_write", name, {"v": ver, "date8": d8, "payload": payload})
+    if name: _safe_call(ctx, "cache_write", name, {"v": ver, "date8": d8, "payload": payload})
 def _weak(obj: Any) -> Any:
-    try:
-        return None if obj is None else weakref.ref(obj)
-    except TypeError:
-        return None
+    try: return None if obj is None else weakref.ref(obj)
+    except TypeError: return None
+def _slots() -> List[str]: return list(_SLOTS_TUPLE)
+def _session_obj(slots: List[str], *, fixed: bool = False) -> Dict[str, Any]:
+    return {"start": SESSION_START if fixed else (slots[0] if slots else ""), "end": SESSION_END if fixed else (slots[-1] if slots else ""), "slots": slots, "slot_count": len(slots)}
 
 def _ttl_get(store: Dict[Any, Any], lock: threading.Lock, key: Any, ctx: Any, q: Any = None, *, deepcopy: bool = True) -> Any:
     now_m = time.monotonic()

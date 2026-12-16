@@ -8,7 +8,7 @@
     "app/plugins/sim/market_data.py": 845,
     "app/plugins/sim/paper_bridge.py": 703,
     "app/plugins/sim/replay.py": 1208,
-    "app/shared/ashare_matching.py": 798,
+    "app/shared/ashare_matching.py": 795,
     "tools/daxiao/jzz_build.py": 639,
     "tools/dragon_penetration_build.py": 729,
     "tools/mainline_v3.py": 919,

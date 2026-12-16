@@ -15,7 +15,7 @@
     "app/core/feed.py": 20,
     "app/core/live_quotes.py": 105,
     "app/core/local_ocr.py": 80,
-    "app/core/main.py": 531,
+    "app/core/main.py": 530,
     "app/core/manifest.py": 399,
     "app/core/news_scheduler.py": 292,
     "app/core/notify.py": 334,

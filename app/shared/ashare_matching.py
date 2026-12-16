@@ -39,6 +39,7 @@ _T_1130, _T_1300, _T_1457, _T_1500 = 11 * 3600 + 30 * 60, 13 * 3600, 14 * 3600 +
 
 _CODE_CACHE: dict[str, tuple[str, str, bool, int, float, float]] = {}
 _DATE8_CACHE: dict[str, date | None] = {}
+_HMS_CACHE: dict[str, int | None] = {}
 _CACHE_MAX = 4096
 
 _ASK_FLAT_KEYS = tuple(
@@ -54,7 +55,7 @@ _BID_FLAT_KEYS = tuple(
 def _safe_float(val: Any) -> float | None:
     t = type(val)
     if t is float:
-        return val if math.isfinite(val) else None
+        return val if -1e308 < val < 1e308 else (val if math.isfinite(val) else None)
     if t is int:
         return float(val)
     if val is None or t is bool:
@@ -68,8 +69,7 @@ def _safe_float(val: Any) -> float | None:
 
 def _code_meta(ts_code: str) -> tuple[str, str, bool, int, float, float]:
     key = ts_code if type(ts_code) is str else str(ts_code or "")
-    cached = _CODE_CACHE.get(key)
-    if cached is not None:
+    if (cached := _CODE_CACHE.get(key)) is not None:
         return cached
     raw = key.strip().upper()
     if "." in raw:
@@ -81,61 +81,46 @@ def _code_meta(ts_code: str) -> tuple[str, str, bool, int, float, float]:
         body, sfx = raw, ""
     etf = body.startswith(ETF_PREFIXES)
     dec, tick = (3, 0.001) if etf else (2, 0.01)
-    if sfx == "BJ" or body.startswith(BJ_PREFIXES):
-        ratio = 0.30
-    elif body.startswith(CHINEXT_STAR_PREFIXES) or body.startswith("588"):
-        ratio = 0.20
-    else:
-        ratio = 0.10
+    ratio = 0.30 if (sfx == "BJ" or body.startswith(BJ_PREFIXES)) else (0.20 if (body.startswith(CHINEXT_STAR_PREFIXES) or body.startswith("588")) else 0.10)
     res = (body, sfx, etf, dec, tick, ratio)
     if len(_CODE_CACHE) >= _CACHE_MAX:
         _CODE_CACHE.clear()
     _CODE_CACHE[key] = res
     return res
 
-
-def _split_code(ts_code: str) -> tuple[str, str]:
-    return _code_meta(ts_code)[:2]
-
+def _split_code(ts_code: str) -> tuple[str, str]: return _code_meta(ts_code)[:2]
+def is_etf(ts_code: str) -> bool: return _code_meta(ts_code)[2]
+def price_decimals(ts_code: str) -> int: return _code_meta(ts_code)[3]
+def tick_size(ts_code: str, *, broad_fund: bool = False) -> float:
+    m = _code_meta(ts_code)
+    return 0.001 if (m[2] or (broad_fund and m[0].startswith(("5", "1")))) else 0.01
 
 def normalize_ts_code(code: str) -> str:
     body, sfx, _, _, _, _ = _code_meta(code)
     if sfx in ("SH", "SZ", "BJ"):
         return f"{body}.{sfx}"
     if len(body) == 6 and body.isdigit():
-        if body.startswith(("920", "4", "8")):
-            return f"{body}.BJ"
-        if body.startswith(("6", "5", "9")):
-            return f"{body}.SH"
-        if body.startswith(("0", "1", "2", "3")):
-            return f"{body}.SZ"
+        if body.startswith(("920", "4", "8")): return f"{body}.BJ"
+        if body.startswith(("6", "5", "9")): return f"{body}.SH"
+        if body.startswith(("0", "1", "2", "3")): return f"{body}.SZ"
     return f"{body}.{sfx}" if sfx else body
 
 
-def is_etf(ts_code: str) -> bool:
-    return _code_meta(ts_code)[2]
-
-
-def price_decimals(ts_code: str) -> int:
-    return _code_meta(ts_code)[3]
-
-
-def tick_size(ts_code: str, *, broad_fund: bool = False) -> float:
-    m = _code_meta(ts_code)
-    return 0.001 if (m[2] or (broad_fund and m[0].startswith(("5", "1")))) else 0.01
+def _round_dec(v: float, dec: int) -> float:
+    if 0.0 <= v < 1e7 and 1 <= dec <= 4:
+        scale = _SCALE_TABLE[dec]
+        sc = v * scale
+        d = (sc - int(sc)) - 0.5
+        if d > 1e-7 or d < -1e-7:
+            return int(sc + 0.5) / scale
+    q = _QUANT_TABLE[0] if dec <= 0 else (_QUANT_TABLE[dec] if dec <= 4 else Decimal("0." + "0" * (dec - 1) + "1"))
+    return float(Decimal(str(v)).quantize(q, rounding=ROUND_HALF_UP))
 
 
 def round_price(value: float, ts_code: str = "", *, decimals: int | None = None) -> float:
     """A 股四舍五入（ROUND_HALF_UP，避免银行家舍入误差）。"""
     dec = _code_meta(ts_code)[3] if decimals is None else int(decimals)
-    v = float(value)
-    if 0.0 <= v < 1e7 and 1 <= dec <= 4:
-        scale = _SCALE_TABLE[dec]
-        sc = v * scale
-        if abs((sc - math.floor(sc)) - 0.5) > 1e-7:
-            return round(math.floor(sc + 0.5) / scale, dec)
-    q = _QUANT_TABLE[0] if dec <= 0 else (_QUANT_TABLE[dec] if dec <= 4 else Decimal("0." + "0" * (dec - 1) + "1"))
-    return float(Decimal(str(v)).quantize(q, rounding=ROUND_HALF_UP))
+    return _round_dec(value if type(value) is float else float(value), dec)
 
 
 def price_limit_ratio(ts_code: str, name: str = "") -> float:
@@ -159,9 +144,10 @@ def calc_limit_prices(prev_close: float, ts_code: str, name: str = "") -> tuple[
     if pc < 1e7 and 1 <= dec <= 4:
         scale = _SCALE_TABLE[dec]
         sc_u, sc_d = pc * (1.0 + ratio) * scale, pc * (1.0 - ratio) * scale
-        if abs((sc_u - math.floor(sc_u)) - 0.5) > 1e-6 and abs((sc_d - math.floor(sc_d)) - 0.5) > 1e-6:
-            up = round(math.floor(sc_u + 0.5) / scale, dec)
-            dn = round(math.floor(sc_d + 0.5) / scale, dec)
+        du, dd = (sc_u - int(sc_u)) - 0.5, (sc_d - int(sc_d)) - 0.5
+        if (du > 1e-6 or du < -1e-6) and (dd > 1e-6 or dd < -1e-6):
+            up = int(sc_u + 0.5) / scale
+            dn = int(sc_d + 0.5) / scale
             return up, (tick if dn < tick else dn)
     up_m, dn_m = _LIMIT_MULTS[ratio]
     q, pc_d = _QUANT_TABLE[dec], Decimal(str(pc))
@@ -190,10 +176,7 @@ def calc_fees(
     }
 
 
-def now_beijing() -> datetime:
-    return datetime.now(TZ_SH)
-
-
+def now_beijing() -> datetime: return datetime.now(TZ_SH)
 def _hms_sec(hh: int, mm: int, ss: int = 0) -> int | None:
     return hh * 3600 + mm * 60 + ss if (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59) else None
 
@@ -202,29 +185,29 @@ def parse_hms_seconds(hms: Any) -> int | None:
     """将 'HH:MM:SS' / 'HH:MM' / 'YYYY-MM-DD HH:MM:SS' / 整数 HHMM 解析为当日秒数 [0, 86399]。"""
     t = type(hms)
     if t is str:
+        cached = _HMS_CACHE.get(hms)
+        if cached is not None or hms in _HMS_CACHE:
+            return cached
+        res: int | None = None
         if len(hms) == 8 and hms[2] == ":" and hms[5] == ":":
             try:
-                return _hms_sec(int(hms[0:2]), int(hms[3:5]), int(hms[6:8]))
+                res = _hms_sec(int(hms[0:2]), int(hms[3:5]), int(hms[6:8]))
             except ValueError:
-                pass
-        s = hms.strip()
-        if not s:
-            return None
-        for sep in (" ", "T"):
-            if sep in s:
-                s = s.rsplit(sep, 1)[-1].strip()
-        parts = s.split(":")
-        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-            ss = int(parts[2][:2]) if len(parts) >= 3 and parts[2][:2].isdigit() else 0
-            return _hms_sec(int(parts[0]), int(parts[1]), ss)
-        digits = "".join(ch for ch in s if ch.isdigit())
-        if len(digits) == 3:
-            return _hms_sec(int(digits[0]), int(digits[1:3]))
-        if len(digits) == 4:
-            return _hms_sec(int(digits[:2]), int(digits[2:4]))
-        if len(digits) >= 6:
-            return _hms_sec(int(digits[:2]), int(digits[2:4]), int(digits[4:6]))
-        return None
+                res = None
+        if res is None and (s := hms.strip()):
+            for sep in (" ", "T"):
+                if sep in s:
+                    s = s.rsplit(sep, 1)[-1].strip()
+            parts = s.split(":")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                res = _hms_sec(int(parts[0]), int(parts[1]), int(parts[2][:2]) if len(parts) >= 3 and parts[2][:2].isdigit() else 0)
+            else:
+                d = "".join(ch for ch in s if ch.isdigit())
+                res = _hms_sec(int(d[0]), int(d[1:3])) if len(d) == 3 else (_hms_sec(int(d[:2]), int(d[2:4])) if len(d) == 4 else (_hms_sec(int(d[:2]), int(d[2:4]), int(d[4:6])) if len(d) >= 6 else None))
+        if len(_HMS_CACHE) >= _CACHE_MAX:
+            _HMS_CACHE.clear()
+        _HMS_CACHE[hms] = res
+        return res
     if hms is None or t is bool:
         return None
     if isinstance(hms, (datetime, time)):
@@ -294,40 +277,36 @@ def classify_session(
     sec = parse_hms_seconds(hms)
     if sec is None:
         return _sess("INVALID_TIME", False, False, True, False, "缺少有效时间，禁止非交易时段成交")
-    for bound, row in (
-        (_T_0915, ("PRE_OPEN", False, False, True, False, "盘前非交易时段（<09:15）")),
-        (_T_0920, ("OPEN_AUCTION_CANCELABLE", False, False, True, True, "开盘集合竞价可撤期（09:15–09:20）")),
-        (_T_0925, ("OPEN_AUCTION_LOCKED", False, False, False, True, "开盘集合竞价不可撤期（09:20–09:25），禁止撤单")),
-        (_T_0930, ("OPEN_AUCTION_SETTLED", False, True, True, True, "开盘集合竞价撮合完成/等待连续竞价（09:25–09:30）")),
-        (_T_1130, ("CONTINUOUS_AM", True, False, True, False, "morning_session")),
-        (_T_1300, ("MIDDAY_BREAK", False, False, True, False, "午间休市时段（11:30–13:00）")),
-        (_T_1457, ("CONTINUOUS_PM", True, False, True, False, "afternoon_session")),
-        (_T_1500, ("CLOSE_AUCTION_LOCKED", True, False, False, True, "收盘集合竞价不可撤期（14:57–15:00），禁止撤单")),
-    ):
-        if sec < bound:
-            return _sess(*row)
+    if _T_0930 <= sec < _T_1130:
+        return _sess("CONTINUOUS_AM", True, False, True, False, "morning_session")
+    if _T_1300 <= sec < _T_1457:
+        return _sess("CONTINUOUS_PM", True, False, True, False, "afternoon_session")
+    if sec < _T_0930:
+        if sec < _T_0915:
+            return _sess("PRE_OPEN", False, False, True, False, "盘前非交易时段（<09:15）")
+        if sec < _T_0920:
+            return _sess("OPEN_AUCTION_CANCELABLE", False, False, True, True, "开盘集合竞价可撤期（09:15–09:20）")
+        if sec < _T_0925:
+            return _sess("OPEN_AUCTION_LOCKED", False, False, False, True, "开盘集合竞价不可撤期（09:20–09:25），禁止撤单")
+        return _sess("OPEN_AUCTION_SETTLED", False, True, True, True, "开盘集合竞价撮合完成/等待连续竞价（09:25–09:30）")
+    if sec < _T_1300:
+        return _sess("MIDDAY_BREAK", False, False, True, False, "午间休市时段（11:30–13:00）")
+    if sec < _T_1500:
+        return _sess("CLOSE_AUCTION_LOCKED", True, False, False, True, "收盘集合竞价不可撤期（14:57–15:00），禁止撤单")
     return _sess("POST_CLOSE", False, False, True, False, "盘后/夜间非交易时段（>=15:00）")
 
 
-def is_trading_session(
-    hms: Any, trade_date: Any = None, *, allow_call_auction: bool = False,
-    trading_day_checker: Callable[[date], bool] | None = None,
-) -> tuple[bool, str]:
+def is_trading_session(hms: Any, trade_date: Any = None, *, allow_call_auction: bool = False,
+                       trading_day_checker: Callable[[date], bool] | None = None) -> tuple[bool, str]:
     info = classify_session(hms, trade_date, trading_day_checker=trading_day_checker)
-    if info["can_match_continuous"]:
-        return True, str(info["reason"])
-    if allow_call_auction and info["can_match_open_auction"]:
-        return True, "open_auction"
+    if info["can_match_continuous"]: return True, str(info["reason"])
+    if allow_call_auction and info["can_match_open_auction"]: return True, "open_auction"
     return False, str(info["reason"])
 
-
-def can_cancel_order(
-    hms: Any, trade_date: Any = None, *, ts_code: str = "",
-    trading_day_checker: Callable[[date], bool] | None = None,
-) -> tuple[bool, str]:
+def can_cancel_order(hms: Any, trade_date: Any = None, *, ts_code: str = "",
+                     trading_day_checker: Callable[[date], bool] | None = None) -> tuple[bool, str]:
     info = classify_session(hms, trade_date, ts_code=ts_code, trading_day_checker=trading_day_checker)
     return bool(info["can_cancel"]), str(info["reason"])
-
 
 def is_bar_in_trading_session(hm: int) -> bool:
     iv = int(hm)
@@ -335,57 +314,67 @@ def is_bar_in_trading_session(hm: int) -> bool:
 
 
 def _parse_structured_side(raw_levels: list[Any], mult: float) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+    out, mult_i = [], (100 if mult == 100.0 else 1)
     for lv in raw_levels[:5]:
-        if not isinstance(lv, dict):
+        if type(lv) is not dict and not isinstance(lv, dict):
             continue
-        px = _safe_float(lv.get("price") if "price" in lv else lv.get("p"))
-        if px is None or px <= 0:
+        px_raw = lv.get("price")
+        if px_raw is None and "price" not in lv:
+            px_raw = lv.get("p")
+        px = px_raw if (type(px_raw) is float and 0.0 < px_raw < 1e308) else _safe_float(px_raw)
+        if px is None or px <= 0.0:
             continue
-        if "vol_shares" in lv:
-            raw, m = lv.get("vol_shares"), 1.0
-        elif "vol" in lv or "volume" in lv or "v" in lv:
-            raw, m = (lv.get("vol") if "vol" in lv else (lv.get("volume") if "volume" in lv else lv.get("v"))), mult
+        if "vol" in lv:
+            raw, m, is_h = lv["vol"], mult, True
+        elif "vol_shares" in lv:
+            raw, m, is_h = lv["vol_shares"], 1.0, False
+        elif "volume" in lv:
+            raw, m, is_h = lv["volume"], mult, True
+        elif "v" in lv:
+            raw, m, is_h = lv["v"], mult, True
         else:
-            raw, m = None, 1.0
-        if raw is None:
-            out.append({"price": float(px), "vol_shares": None})
+            out.append({"price": px, "vol_shares": None})
             continue
-        v = _safe_float(raw)
-        vs = int(round(v * m)) if (v is not None and v > 0) else 0
+        if raw is None:
+            out.append({"price": px, "vol_shares": None})
+            continue
+        vs = (raw * (mult_i if is_h else 1) if raw > 0 else 0) if type(raw) is int else (int(round(v * m)) if ((v := _safe_float(raw)) is not None and v > 0.0) else 0)
         if vs > 0:
-            out.append({"price": float(px), "vol_shares": vs})
+            out.append({"price": px, "vol_shares": vs})
     return out
 
 
 def _parse_flat_side(quote: dict[str, Any], flat_keys: tuple, mult: float) -> tuple[list[dict[str, Any]], bool]:
-    levels: list[dict[str, Any]] = []
-    any_present = False
+    levels, any_present, mult_i, _g = [], False, (100 if mult == 100.0 else 1), quote.get
     for (pk0, pk1, pk2), (vk0, vk1, vk2), s_key in flat_keys:
-        has_s = s_key in quote
-        has_v = (vk0 in quote) or (vk1 in quote) or (vk2 in quote)
+        px_raw = _g(pk0)
+        if px_raw is not None and vk0 in quote:
+            any_present = True
+            px = px_raw if (type(px_raw) is float and 0.0 < px_raw < 1e308) else _safe_float(px_raw)
+            if px is None or px <= 0.0:
+                continue
+            raw = quote[vk0]
+            if raw is None:
+                levels.append({"price": px, "vol_shares": None})
+            elif type(raw) is int:
+                if raw > 0:
+                    levels.append({"price": px, "vol_shares": raw * mult_i})
+            elif (v := _safe_float(raw)) is not None and v > 0.0 and (vs := int(round(v * mult))) > 0:
+                levels.append({"price": px, "vol_shares": vs})
+            continue
+        has_s, has_v = (s_key in quote), ((vk0 in quote) or (vk1 in quote) or (vk2 in quote))
         if not (has_s or has_v or (pk0 in quote) or (pk1 in quote) or (pk2 in quote)):
             continue
         any_present = True
-        px_raw = quote.get(pk0)
         if px_raw is None:
-            px_raw = quote.get(pk1) if quote.get(pk1) is not None else quote.get(pk2)
-        px = _safe_float(px_raw)
-        if px is None or px <= 0:
+            px_raw = _g(pk1) if _g(pk1) is not None else _g(pk2)
+        if (px_c := _safe_float(px_raw)) is None or px_c <= 0.0:
             continue
-        if has_s:
-            raw, m = quote[s_key], 1.0
-        elif has_v:
-            raw, m = (quote[vk0] if vk0 in quote else (quote[vk1] if vk1 in quote else quote[vk2])), mult
-        else:
-            raw, m = None, 1.0
+        raw, m = (quote[s_key], 1.0) if has_s else (((quote[vk0] if vk0 in quote else (quote[vk1] if vk1 in quote else quote[vk2])), mult) if has_v else (None, 1.0))
         if raw is None:
-            levels.append({"price": px, "vol_shares": None})
-            continue
-        v = _safe_float(raw)
-        vs = int(round(v * m)) if (v is not None and v > 0) else 0
-        if vs > 0:
-            levels.append({"price": px, "vol_shares": vs})
+            levels.append({"price": px_c, "vol_shares": None})
+        elif (v := _safe_float(raw)) is not None and v > 0.0 and (vs := int(round(v * m))) > 0:
+            levels.append({"price": px_c, "vol_shares": vs})
     return levels, any_present
 
 
@@ -440,32 +429,21 @@ def normalize_order_book(quote: dict[str, Any], *, default_vol_unit: str = "hand
 
 
 def _as_book(book_or_quote: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(book_or_quote, dict):
-        return normalize_order_book({})
-    if "asks_explicit_empty" in book_or_quote and "bids_explicit_empty" in book_or_quote:
-        return book_or_quote
+    if not isinstance(book_or_quote, dict): return normalize_order_book({})
+    if "asks_explicit_empty" in book_or_quote and "bids_explicit_empty" in book_or_quote: return book_or_quote
     return normalize_order_book(book_or_quote)
-
 
 def _is_sealed(book_or_quote: dict[str, Any], is_up: bool) -> bool:
     book = _as_book(book_or_quote)
-    empty_k, side_k, opp_k, lim_k = (
-        ("asks_explicit_empty", "asks", "bids", "limit_up") if is_up else ("bids_explicit_empty", "bids", "asks", "limit_down")
-    )
-    if not (book.get(empty_k) and not book.get(side_k)):
-        return False
-    if book.get(opp_k):
-        return True
+    empty_k, side_k, opp_k, lim_k = (("asks_explicit_empty", "asks", "bids", "limit_up") if is_up else ("bids_explicit_empty", "bids", "asks", "limit_down"))
+    if not (book.get(empty_k) and not book.get(side_k)): return False
+    if book.get(opp_k): return True
     lim, last = _safe_float(book.get(lim_k)), _safe_float(book.get("last")) or 0.0
     return lim is not None and last > 0 and ((last >= lim - 1e-6) if is_up else (last <= lim + 1e-6))
 
 
-def is_limit_up_sealed(book_or_quote: dict[str, Any]) -> bool:
-    return _is_sealed(book_or_quote, True)
-
-
-def is_limit_down_sealed(book_or_quote: dict[str, Any]) -> bool:
-    return _is_sealed(book_or_quote, False)
+def is_limit_up_sealed(book_or_quote: dict[str, Any]) -> bool: return _is_sealed(book_or_quote, True)
+def is_limit_down_sealed(book_or_quote: dict[str, Any]) -> bool: return _is_sealed(book_or_quote, False)
 
 
 def check_price_cage(
@@ -556,28 +534,38 @@ def match_order_book(
             return _book_result("PENDING", "NO_QUOTE", "缺少实时盘口，继续挂单等待", remaining_qty=req_qty)
         return _book_result("REJECTED", "NO_QUOTE", "缺少实时盘口行情", remaining_qty=req_qty)
 
-    book = _as_book(quote)
-    lu = _safe_float(limit_up) if limit_up is not None else book["limit_up"]
-    ld = _safe_float(limit_down) if limit_down is not None else book["limit_down"]
-    if lu != book["limit_up"] or ld != book["limit_down"]:
-        book = dict(book, limit_up=lu, limit_down=ld)
-
-    if not allow_stale and book["fresh"] is False:
+    is_buy = side_u == "BUY"
+    if not allow_stale and quote.get("fresh") is False:
         st, msg = ("PENDING", "当前行情非实时盘口，限价委托挂单等待实时盘口") if otype == "limit" else ("REJECTED", "当前行情非实时盘口，禁止市价单成交")
         return _book_result(st, "QUOTE_STALE", msg, remaining_qty=req_qty)
 
-    if side_u == "BUY" and is_limit_up_sealed(book):
-        return _book_result("PENDING" if pending_mode else "REJECTED", "LIMIT_UP_SEALED",
-                            "涨停封板无卖盘，买单排队等待" if pending_mode else "涨停封板无卖盘，禁止买入", remaining_qty=req_qty)
-    if side_u == "SELL" and is_limit_down_sealed(book):
-        return _book_result("PENDING" if pending_mode else "REJECTED", "LIMIT_DOWN_SEALED",
-                            "跌停封板无买盘，卖单排队等待" if pending_mode else "跌停封板无买盘，无法卖出", remaining_qty=req_qty)
-    if otype == "limit" and not pending_mode and strict_price_cage and not is_call_auction and lp is not None:
-        cage_ok, cage_reason = check_price_cage(side_u, lp, quote=book, ts_code=ts_code, strict=True, is_call_auction=False)
-        if not cage_ok:
-            return _book_result("REJECTED", "PRICE_CAGE_VIOLATION", cage_reason, remaining_qty=req_qty)
-    levels, has_book = (book["asks"], book["has_asks_book"]) if side_u == "BUY" else (book["bids"], book["has_bids_book"])
+    is_norm = "asks_explicit_empty" in quote and "bids_explicit_empty" in quote
+    if is_norm:
+        levels, has_book = (quote["asks"], quote["has_asks_book"]) if is_buy else (quote["bids"], quote["has_bids_book"])
+        lu = _safe_float(limit_up) if limit_up is not None else quote["limit_up"]
+        ld = _safe_float(limit_down) if limit_down is not None else quote["limit_down"]
+    else:
+        unit_src = quote.get("vol_unit") or "hands"
+        mult = 100.0 if unit_src == "hands" else (1.0 if unit_src == "shares" or str(unit_src).strip().lower() == "shares" else 100.0)
+        levels, explicit_empty = _parse_book_side(quote, "asks" if is_buy else "bids", _ASK_FLAT_KEYS if is_buy else _BID_FLAT_KEYS, mult, not is_buy)
+        has_book = bool(levels) or explicit_empty
+        lu = _safe_float(limit_up) if limit_up is not None else _safe_float(quote.get("limit_up"))
+        ld = _safe_float(limit_down) if limit_down is not None else _safe_float(quote.get("limit_down"))
+
     if not levels:
+        book = quote if is_norm else normalize_order_book(quote)
+        if lu != book["limit_up"] or ld != book["limit_down"]:
+            book = dict(book, limit_up=lu, limit_down=ld)
+        if is_buy and is_limit_up_sealed(book):
+            return _book_result("PENDING" if pending_mode else "REJECTED", "LIMIT_UP_SEALED",
+                                "涨停封板无卖盘，买单排队等待" if pending_mode else "涨停封板无卖盘，禁止买入", remaining_qty=req_qty)
+        if not is_buy and is_limit_down_sealed(book):
+            return _book_result("PENDING" if pending_mode else "REJECTED", "LIMIT_DOWN_SEALED",
+                                "跌停封板无买盘，卖单排队等待" if pending_mode else "跌停封板无买盘，无法卖出", remaining_qty=req_qty)
+        if otype == "limit" and not pending_mode and strict_price_cage and not is_call_auction and lp is not None:
+            cage_ok, cage_reason = check_price_cage(side_u, lp, quote=book, ts_code=ts_code, strict=True, is_call_auction=False)
+            if not cage_ok:
+                return _book_result("REJECTED", "PRICE_CAGE_VIOLATION", cage_reason, remaining_qty=req_qty)
         if has_book:
             return _book_result("PENDING" if (otype == "limit" or pending_mode) else "REJECTED", "NO_LIQUIDITY",
                                 "对手盘口无可用档位，继续挂单" if (otype == "limit" or pending_mode) else "对手盘口无可用档位", remaining_qty=req_qty)
@@ -585,39 +573,53 @@ def match_order_book(
             return _book_result("REJECTED", "NO_PRICE", "盘口与最新价均缺失，无法撮合", remaining_qty=req_qty)
         levels = [{"price": book["last"], "vol_shares": None}]
 
-    dec = _code_meta(ts_code)[3]
+    meta = _code_meta(ts_code)
+    dec, tick = meta[3], meta[4]
+    if otype == "limit" and not pending_mode and strict_price_cage and not is_call_auction and lp is not None:
+        base = levels[0]["price"]
+        if base > 0:
+            if is_buy:
+                upper = _round_dec(max(base * 1.02, base + 10.0 * tick), dec)
+                if lp > upper + _EPS:
+                    return _book_result("REJECTED", "PRICE_CAGE_VIOLATION", f"买入委托价 {lp} 超出连续竞价2%价格笼子上限 {upper}（基准价 {base}）", remaining_qty=req_qty)
+            else:
+                lower = max(tick, _round_dec(min(base * 0.98, base - 10.0 * tick), dec))
+                if lp < lower - _EPS:
+                    return _book_result("REJECTED", "PRICE_CAGE_VIOLATION", f"卖出委托价 {lp} 低于连续竞价2%价格笼子下限 {lower}（基准价 {base}）", remaining_qty=req_qty)
+
     slip_val = float(slippage_bps) if slippage_bps and slippage_bps > 0 else 0.0
-    slip_mult = (1.0 + slip_val / 10000.0) if side_u == "BUY" else (1.0 - slip_val / 10000.0)
-    lu_r = round_price(lu, decimals=dec) if (slip_val > 0 and lu is not None) else None
-    ld_r = round_price(ld, decimals=dec) if (slip_val > 0 and ld is not None) else None
+    slip_mult = (1.0 + slip_val / 10000.0) if is_buy else (1.0 - slip_val / 10000.0)
+    lu_r = _round_dec(lu, dec) if (slip_val > 0 and lu is not None) else None
+    ld_r = _round_dec(ld, dec) if (slip_val > 0 and ld is not None) else None
 
     filled_qty, notional, consumed = 0, 0.0, []
+    is_limit = otype == "limit" and lp is not None
+    cap_px = lu_r if is_buy else ld_r
     for lv in levels:
         rem = req_qty - filled_qty
         if rem <= 0:
             break
         lv_px = lv["price"]
-        if otype == "limit" and lp is not None:
-            if (side_u == "BUY" and lv_px > lp + _EPS) or (side_u == "SELL" and lv_px < lp - _EPS):
+        if is_limit:
+            if (is_buy and lv_px > lp + _EPS) or (not is_buy and lv_px < lp - _EPS):
                 break
         avail = lv["vol_shares"]
         if avail is None:
             take = rem
         else:
-            avail_i = int(avail)
+            avail_i = avail if type(avail) is int else int(avail)
             cap = avail_i if allow_odd_lot else (avail_i // 100) * 100
             if cap <= 0:
                 continue
             take = rem if rem < cap else cap
         if slip_val > 0:
-            eff_px = round_price(lv_px * slip_mult, decimals=dec)
-            cap_px = lu_r if side_u == "BUY" else ld_r
+            eff_px = _round_dec(lv_px * slip_mult, dec)
             if cap_px is not None:
-                eff_px = min(eff_px, cap_px) if side_u == "BUY" else max(eff_px, cap_px)
-            if otype == "limit" and lp is not None:
-                eff_px = min(eff_px, lp) if side_u == "BUY" else max(eff_px, lp)
+                eff_px = (eff_px if eff_px < cap_px else cap_px) if is_buy else (eff_px if eff_px > cap_px else cap_px)
+            if is_limit:
+                eff_px = (eff_px if eff_px < lp else lp) if is_buy else (eff_px if eff_px > lp else lp)
         else:
-            eff_px = round_price(lv_px, decimals=dec)
+            eff_px = _round_dec(lv_px, dec)
         filled_qty += take
         notional += take * eff_px
         consumed.append({"price": eff_px, "qty": take, "level_price": lv_px})
@@ -626,12 +628,12 @@ def match_order_book(
         if otype == "limit" or pending_mode:
             return _book_result("PENDING", "LIMIT_NOT_CROSSED", "委托价未触及对手盘口或可用整手量不足，继续挂单", remaining_qty=req_qty)
         return _book_result("REJECTED", "NO_LIQUIDITY", "对手盘口可用流动性不足一手，市价单拒单", remaining_qty=req_qty)
-    vwap = round_price(notional / filled_qty, decimals=dec)
-    ref_lv_px = float(levels[0]["price"])
-    realized_bps = ((((vwap - ref_lv_px) if side_u == "BUY" else (ref_lv_px - vwap)) / ref_lv_px) * 10000.0) if ref_lv_px > 0 else 0.0
+    vwap = _round_dec(notional / filled_qty, dec)
+    ref_lv_px = levels[0]["price"]
+    realized_bps = ((((vwap - ref_lv_px) if is_buy else (ref_lv_px - vwap)) / ref_lv_px) * 10000.0) if ref_lv_px > 0 else 0.0
     remaining = req_qty - filled_qty
     status = "FILLED" if remaining == 0 else "PARTIAL"
-    return _book_result(status, status, f"order_book_{otype}_{side_u.lower()}", filled_qty=filled_qty,
+    return _book_result(status, status, f"order_book_{otype}_{'buy' if is_buy else 'sell'}", filled_qty=filled_qty,
                         remaining_qty=remaining, filled_price=vwap, slippage_bps=realized_bps, levels_consumed=consumed)
 
 
@@ -673,30 +675,25 @@ def match_historical_bar(
         return err
     if not isinstance(bar, dict):
         return _book_result("REJECTED", "NO_BAR", "缺少有效历史 K 线输入", remaining_qty=req_qty)
-
-    o, h, l, c = (
-        _safe_float(bar.get(f"raw_{k}") if bar.get(f"raw_{k}") is not None else bar.get(k))
-        for k in ("open", "high", "low", "close")
-    )
-    c = c if (c is not None and c > 0) else _safe_float(bar.get("last"))
+    _bg = bar.get
+    ro, rh, rl, rc = _bg("raw_open"), _bg("raw_high"), _bg("raw_low"), _bg("raw_close")
+    o, h = _safe_float(ro if ro is not None else _bg("open")), _safe_float(rh if rh is not None else _bg("high"))
+    l, c = _safe_float(rl if rl is not None else _bg("low")), _safe_float(rc if rc is not None else _bg("close"))
+    c = c if (c is not None and c > 0) else _safe_float(_bg("last"))
     o = o if (o is not None and o > 0) else c
-    h = h if (h is not None and h > 0) else max(o or 0.0, c or 0.0)
-    l = l if (l is not None and l > 0) else min(o or 0.0, c or 0.0)
-    if min(o or 0.0, h or 0.0, l or 0.0, c or 0.0) <= 0:
+    h, l = (h if (h is not None and h > 0) else max(o or 0.0, c or 0.0)), (l if (l is not None and l > 0) else min(o or 0.0, c or 0.0))
+    if o is None or h is None or l is None or c is None or o <= 0 or h <= 0 or l <= 0 or c <= 0:
         return _book_result("REJECTED", "INVALID_BAR", "无效 K 线 OHLC", remaining_qty=req_qty)
-    assert o is not None and h is not None and l is not None and c is not None
-
-    lu = _safe_float(limit_up) if limit_up is not None else _safe_float(bar.get("limit_up"))
-    ld = _safe_float(limit_down) if limit_down is not None else _safe_float(bar.get("limit_down"))
-    is_spot = bool(bar.get("is_spot", False))
-
-    bar_shares, vol_explicit = bar_volume_shares(bar, default_volume_unit=default_volume_unit)
+    lu = _safe_float(limit_up) if limit_up is not None else _safe_float(_bg("limit_up"))
+    ld = _safe_float(limit_down) if limit_down is not None else _safe_float(_bg("limit_down"))
+    is_spot = bool(_bg("is_spot", False))
+    vs_fast = _bg("volume_shares")
+    bar_shares, vol_explicit = (float(vs_fast), True) if ((type(vs_fast) is int or type(vs_fast) is float) and 0 < vs_fast < 1e300) else bar_volume_shares(bar, default_volume_unit=default_volume_unit)
     if vol_explicit and bar_shares <= 0:
-        if otype in ("market", "auction"):
-            return _book_result("REJECTED", "SUSPENDED_ZERO_VOLUME", "当前 K 线成交量为 0（停牌/无成交），市价单拒单", remaining_qty=req_qty)
-        return _book_result("PENDING", "SUSPENDED_ZERO_VOLUME", "当前 K 线成交量为 0（停牌/无成交），限价单挂单等待", remaining_qty=req_qty)
-
-    eps = tick_size(ts_code) * 0.5
+        return _book_result("REJECTED" if otype in ("market", "auction") else "PENDING", "SUSPENDED_ZERO_VOLUME",
+                            "当前 K 线成交量为 0（停牌/无成交），市价单拒单" if otype in ("market", "auction") else "当前 K 线成交量为 0（停牌/无成交），限价单挂单等待", remaining_qty=req_qty)
+    meta = _code_meta(ts_code)
+    dec, eps = meta[3], meta[4] * 0.5
     if is_spot:
         if side_u == "BUY" and (bool(bar.get("sealed_up", False)) or is_limit_up_sealed(bar)):
             return _book_result("REJECTED", "ONE_WORD_LIMIT_UP", f"涨停封板 ({lu or c}) 禁止买入", remaining_qty=req_qty)
@@ -751,7 +748,7 @@ def match_historical_bar(
     fill_qty = _vol_cap_qty(req_qty, bar_shares, float(max_vol_ratio or 0.0), allow_odd=allow_odd_lot)
     if fill_qty <= 0:
         return _book_result("PENDING", "VOLUME_CAP_ZERO", "单 Bar 流动性占比上限不足一手，挂单等待", remaining_qty=req_qty)
-    px = round_price(base_px, ts_code)
+    px = _round_dec(base_px, dec)
     remaining = req_qty - fill_qty
     status = "FILLED" if remaining == 0 else "PARTIAL"
     return _book_result(status, status, reason, filled_qty=fill_qty, remaining_qty=remaining, filled_price=px,

@@ -315,7 +315,7 @@ class PaperOrderService(_CondOrdersMixin):
             _req((rec := self.broker.get_trade(oid)) is not None, f"委托不存在：{oid}", "invalid", 404)
             _req(str(rec.get("status") or "") not in ("FILLED", "CANCELLED", "REJECTED"), f"该委托已是终态（{rec.get('status')}），不能撤", "invalid", 409)
             _req(self.broker.cancel(oid), "撤单失败（可能刚成交），请刷新后重试", "invalid", 409)
-            self._sync_freeze(self.broker.get_trade(oid) or {"paper_order_id": oid, "status": "CANCELLED"})
+            self._sync_freeze({"paper_order_id": oid, "status": "CANCELLED"})
             return {"order_id": oid, "status": "CANCELLED"}
 
     def _resolve_preopen_fill(self, rec: Dict[str, Any], side_u: str, limit_px: float,

@@ -26,21 +26,13 @@ FREEZE_NAME, MANUAL_LOCK_NAME, ENGINE_STATE_NAME = "manual_orders_state.json", "
 KILL_SWITCH_NAME, AUDIT_NAME, BACKUPS_NAME = "kill_switch.json", "audit.log", "backups"
 INITIAL_CASH, BACKUP_THROTTLE_S, BACKUP_KEEP = 500000.0, 60.0, 200
 _AUDIT_LOCK, _BACKUP_LOCK, _BACKUP_TS = threading.Lock(), threading.Lock(), {}
+_JSON_CACHE_LOCK, _JSON_CACHE, _JSON_CACHE_MAX = threading.Lock(), {}, 512
 
 
 @dataclass(frozen=True)
 class PaperPaths:
-    root: Path
-    account: Path
-    trades: Path
-    conditions: Path
-    freeze: Path
-    manual_lock: Path
-    engine_state: Path
-    kill_switch: Path
-    audit: Path
-    backups: Path
-
+    root: Path; account: Path; trades: Path; conditions: Path; freeze: Path
+    manual_lock: Path; engine_state: Path; kill_switch: Path; audit: Path; backups: Path
 
 def get_paths(root: Optional[Any] = None) -> PaperPaths:
     env = os.environ.get("PANEL_V2_PAPER_DIR")
@@ -48,55 +40,66 @@ def get_paths(root: Optional[Any] = None) -> PaperPaths:
     return PaperPaths(r, r / ACCOUNT_NAME, r / TRADES_NAME, r / CONDITIONS_NAME, r / FREEZE_NAME,
                       r / MANUAL_LOCK_NAME, r / ENGINE_STATE_NAME, r / KILL_SWITCH_NAME, r / AUDIT_NAME, r / BACKUPS_NAME)
 
-
 def now_str(ts: Optional[float] = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() if ts is None else ts))
-
 
 def _stamp(now: Optional[float] = None) -> str:
     t = time.time() if now is None else now
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(t)) + (".%06d" % (int(t * 1e6) % 1000000))
 
 
+def _cache_put(key: str, mtime_ns: int, size: int, text: str) -> None:
+    with _JSON_CACHE_LOCK:
+        if len(_JSON_CACHE) >= _JSON_CACHE_MAX: _JSON_CACHE.clear()
+        _JSON_CACHE[key] = (mtime_ns, size, text)
+
 def read_json(path: Any, default: Any = None) -> Any:
+    key = os.path.abspath(str(path))
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
+        st = os.stat(key)
+        with _JSON_CACHE_LOCK:
+            hit = _JSON_CACHE.get(key)
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return json.loads(hit[2])
+        with open(key, encoding="utf-8") as f:
+            text = f.read()
+        val = json.loads(text)
+        _cache_put(key, st.st_mtime_ns, st.st_size, text)
+        return val
     except (OSError, ValueError):
         return default
-
 
 def audit(event: str, detail: str = "", root: Optional[Any] = None) -> None:
     try:
         folder = Path(root) if root is not None else get_paths().root
         line = json.dumps({"ts": now_str(), "event": str(event or ""), "detail": str(detail or "")}, ensure_ascii=False)
-        with _AUDIT_LOCK:
-            append_jsonl_line(folder / AUDIT_NAME, line)
+        with _AUDIT_LOCK: append_jsonl_line(folder / AUDIT_NAME, line)
     except Exception:
         pass
 
-
 def backup_file(path: Any, tag: str = "write", *, throttle: bool = True) -> Optional[Path]:
-    src = Path(path)
+    key, now = os.path.abspath(str(path)), time.time()
+    if throttle:
+        with _BACKUP_LOCK:
+            if (last := _BACKUP_TS.get(key)) is not None and (now - last) < BACKUP_THROTTLE_S: return None
+    src = Path(key)
     try:
-        if not src.is_file():
-            return None
-        key = str(src.resolve())
-    except OSError:
-        return None
-    now = time.time()
+        if not src.is_file(): return None
+    except OSError: return None
     with _BACKUP_LOCK:
-        if throttle and (last := _BACKUP_TS.get(key)) is not None and (now - last) < BACKUP_THROTTLE_S:
-            return None
+        if throttle and (last := _BACKUP_TS.get(key)) is not None and (now - last) < BACKUP_THROTTLE_S: return None
         _BACKUP_TS[key] = now
     return backup_file_to_dir(src, src.parent / BACKUPS_NAME, tag, _stamp(now), keep=BACKUP_KEEP)
 
-
 def atomic_write_json(path: Any, doc: Any, *, audit_event: str = "", detail: str = "") -> None:
-    p = Path(path)
+    p, key = Path(path), os.path.abspath(str(path))
     backup_file(p)
     payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
     atomic_write_json_file(p, payload)
+    try:
+        st = os.stat(key)
+        _cache_put(key, st.st_mtime_ns, st.st_size, payload)
+    except OSError: pass
     audit(audit_event or "write", detail or f"{p.name} {len(payload.encode('utf-8'))}B", root=p.parent)
 
 

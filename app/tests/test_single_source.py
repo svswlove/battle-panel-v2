@@ -22,6 +22,7 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+import re
 import warnings
 from pathlib import Path
 
@@ -43,7 +44,8 @@ TOMBSTONES = [
 SKIP_DIR_NAMES = {
     ".git", "__pycache__", ".pytest_cache", ".venv", ".hana", "venv",
     "envs", "site-packages", "worktrees", "_libs", "msys64",
-    "fingerprint-chromium", "_work_apk",
+    "fingerprint-chromium", "_work_apk", "dartsdk", "third_party",
+    "vendor_py", "xiaoshi_cache", "p3-batch-backups",
     "backup", "backups", "_vendor_src", "node_modules", "dist", "build",
     "downloads", "资料库", "oh-媒体库", "归档", "_归档", "attic",
     "_tmp", "tmp", "临时", "临时文件", "battlepanel_本地测试",
@@ -118,39 +120,22 @@ def _canon_hashes() -> dict[str, tuple[str, str, int]]:
 
 def _should_skip_dir(name: str) -> bool:
     low = name.lower()
-    if low in SKIP_DIR_NAMES:
-        return True
-    if low.startswith((".", "_backup", "_tmp")) or low.endswith(("-venv", "_venv")):
-        return True
-    return False
+    return low in SKIP_DIR_NAMES or low.startswith((".", "_backup", "_tmp")) or low.endswith(("-venv", "_venv"))
 
 
 def _walk_dir_py(start_dir: str) -> list[Path]:
-    out: list[Path] = []
-    stack = [start_dir]
-    canon_norm = _CANON_NORM
+    out, stack, canon_norm = [], [start_dir], _CANON_NORM
     while stack:
-        cur = stack.pop()
         try:
-            with os.scandir(cur) as it:
+            with os.scandir(stack.pop()) as it:
                 for entry in it:
-                    name = entry.name
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if not _should_skip_dir(name):
-                                stack.append(entry.path)
-                            continue
-                        if not name.endswith(".py"):
-                            continue
-                        if os.path.normcase(entry.path) in canon_norm:
-                            continue
-                        if entry.stat(follow_symlinks=False).st_size > 300_000:
-                            continue
-                        out.append(Path(entry.path))
-                    except OSError:
-                        continue
-        except OSError:
-            continue
+                            if not _should_skip_dir(entry.name): stack.append(entry.path)
+                        elif entry.name.endswith(".py") and os.path.normcase(entry.path) not in canon_norm and entry.stat(follow_symlinks=False).st_size <= 300_000:
+                            out.append(Path(entry.path))
+                    except OSError: continue
+        except OSError: continue
     return out
 
 
@@ -181,16 +166,24 @@ def _iter_py_files():
             yield from batch
 
 
+def _build_def_regex(canon_name_bytes: tuple[bytes, ...]) -> re.Pattern[bytes]:
+    all_names = sorted({n.encode("utf-8") for names in MARKER_GROUPS.values() for n in names} | set(canon_name_bytes))
+    return re.compile(rb"def\s+(?:" + b"|".join(re.escape(x) for x in all_names) + rb")\s*\(")
+
+
 def _scan_raw(
     path_str: str,
     canon: dict[str, tuple[str, str, int]],
     canon_names: frozenset[str],
     canon_name_bytes: tuple[bytes, ...],
+    def_re: re.Pattern[bytes] | None = None,
 ) -> dict | None:
     try:
         with open(path_str, "rb") as f:
             raw = f.read()
     except OSError:
+        return None
+    if def_re is not None and def_re.search(raw) is None:
         return None
     # a. 标记函数组（bytes 级零解码快筛）
     for group, names, pat_bytes in _MARKER_BYTES:
@@ -251,47 +244,41 @@ def scan() -> list[dict]:
     canon = _canon_hashes()
     canon_names = frozenset(v[1] for v in canon.values())
     canon_name_bytes = tuple(n.encode("utf-8") for n in canon_names)
+    def_re = _build_def_regex(canon_name_bytes)
     canon_norm = _CANON_NORM
     wl = WHITELIST
 
-    # 展开 2 层目录作为并行任务，边 scandir 边扫描（避免二次遍历与大量 Path 构造）
+    # 展开 3 层目录作为并行任务，先并行 scandir 收集，再均衡分片并行扫描
     seed_dirs: list[str] = []
-    root_files: list[str] = []
-    try:
-        with os.scandir(str(WS)) as it:
-            for e1 in it:
-                try:
-                    if e1.is_dir(follow_symlinks=False):
-                        if _should_skip_dir(e1.name):
-                            continue
-                        try:
-                            with os.scandir(e1.path) as it2:
-                                for e2 in it2:
-                                    try:
-                                        if e2.is_dir(follow_symlinks=False):
-                                            if not _should_skip_dir(e2.name):
-                                                seed_dirs.append(e2.path)
-                                        elif e2.name.endswith(".py"):
-                                            if (os.path.normcase(e2.path) not in canon_norm
-                                                    and e2.path not in wl
-                                                    and e2.stat(follow_symlinks=False).st_size <= 300_000):
-                                                root_files.append(e2.path)
-                                    except OSError:
-                                        continue
-                        except OSError:
-                            continue
-                    elif e1.name.endswith(".py"):
-                        if (os.path.normcase(e1.path) not in canon_norm
-                                and e1.path not in wl
-                                and e1.stat(follow_symlinks=False).st_size <= 300_000):
-                            root_files.append(e1.path)
-                except OSError:
-                    continue
-    except OSError:
-        return []
+    py_files: list[str] = []
 
-    def _walk_and_scan(start_dir: str) -> list[dict]:
-        hits_local: list[dict] = []
+    def _expand(cur_dir: str, depth: int) -> None:
+        try:
+            with os.scandir(cur_dir) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            if _should_skip_dir(e.name):
+                                continue
+                            if depth > 1:
+                                _expand(e.path, depth - 1)
+                            else:
+                                seed_dirs.append(e.path)
+                        elif e.name.endswith(".py"):
+                            ep = e.path
+                            if (os.path.normcase(ep) not in canon_norm
+                                    and ep not in wl
+                                    and e.stat(follow_symlinks=False).st_size <= 300_000):
+                                py_files.append(ep)
+                    except OSError:
+                        continue
+        except OSError:
+            return
+
+    _expand(str(WS), 3)
+
+    def _walk_only(start_dir: str) -> list[str]:
+        out: list[str] = []
         stack = [start_dir]
         while stack:
             cur = stack.pop()
@@ -311,24 +298,28 @@ def scan() -> list[dict]:
                                 continue
                             if entry.stat(follow_symlinks=False).st_size > 300_000:
                                 continue
-                            hit = _scan_raw(ep, canon, canon_names, canon_name_bytes)
-                            if hit:
-                                hits_local.append(hit)
+                            out.append(ep)
                         except OSError:
                             continue
             except OSError:
                 continue
-        return hits_local
+        return out
+
+    def _scan_batch(paths: list[str]) -> list[dict]:
+        out: list[dict] = []
+        for p in paths:
+            if (hit := _scan_raw(p, canon, canon_names, canon_name_bytes, def_re)) is not None:
+                out.append(hit)
+        return out
 
     hits: list[dict] = []
-    for rf in root_files:
-        hit = _scan_raw(rf, canon, canon_names, canon_name_bytes)
-        if hit:
-            hits.append(hit)
-    if not seed_dirs:
-        return hits
-    with ThreadPoolExecutor(max_workers=min(12, len(seed_dirs))) as pool:
-        for part in pool.map(_walk_and_scan, seed_dirs):
+    workers = min(16, max(1, (os.cpu_count() or 8)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        if seed_dirs:
+            for batch in pool.map(_walk_only, seed_dirs):
+                py_files.extend(batch)
+        chunks = [py_files[i:i + 32] for i in range(0, len(py_files), 32)]
+        for part in pool.map(_scan_batch, chunks):
             hits.extend(part)
     return hits
 
