@@ -3,187 +3,126 @@ import { sparkPath, extentOf, intradayPath } from '/web/shared/svg.js';
 import { EOD_TTL, LIVE_TTL, SECTOR_TTL, signCls } from './css.js';
 
 export const fresh = (rec, ttl) => !!rec && (Date.now() - rec.at) < ttl;
-
-const MAIN_H = 64;
-const SUB_H = 22;
+const MAIN_H = 64, SUB_H = 22;
+const fmtVal = (v, u) => (v == null || !isFinite(Number(v)) ? '—' : ((Number(v) > 0 ? '+' : '') + Number(v).toFixed(2) + u));
 
 const alignedLinePath = (arr, lo, hi, h, n) => {
-  const rg = (hi - lo) || 1;
-  const step = n > 0 ? 100 / n : 100;
-  let d = '';
-  let first = true;
+  const rg = (hi - lo) || 1, step = n > 0 ? 100 / n : 100;
+  let d = '', first = true;
   for (let i = 0; i < n; i += 1) {
     const v = arr && arr[i];
     if (v == null || !Number.isFinite(Number(v))) continue;
-    const x = (i + 0.5) * step;
-    const y = (1 - (Number(v) - lo) / rg) * h;
-    d += (first ? 'M' : ' L') + x.toFixed(2) + ' ' + y.toFixed(2);
+    d += (first ? 'M' : ' L') + ((i + 0.5) * step).toFixed(2) + ' ' + ((1 - (Number(v) - lo) / rg) * h).toFixed(2);
     first = false;
   }
   return d;
 };
 
 export function createSparkHydrator({ S, api, groupItems }) {
-  const sectorCodesOf = (level) => groupItems()
-    .filter((x) => x.kind === 'sector' && (x.level || 'L2') === level)
-    .map((x) => x.code);
+  const sectorCodesOf = (level) => groupItems().filter((x) => x.kind === 'sector' && (x.level || 'L2') === level).map((x) => x.code);
+  const svgEls = (code) => { const el = S.els.get(code); return el ? { el, main: el.querySelector('.wl-main'), sub: el.querySelector('.wl-sub') } : null; };
+  const emptySvg = (y, txt = '—') => '<text x="50" y="' + y + '" text-anchor="middle" class="wl-empty">' + txt + '</text>';
+
+  const runQueue = (items, isValid, work, skipFn) => {
+    let i = 0, running = 0;
+    const next = () => {
+      if (!isValid() || (i >= items.length && running === 0)) return;
+      while (running < 8 && i < items.length) {
+        const item = items[i++];
+        if (skipFn && skipFn(item)) continue;
+        running += 1;
+        work(item).then(() => { running -= 1; next(); }).catch(() => { running -= 1; next(); });
+      }
+    };
+    next();
+  };
 
   const paintStockEod = (code) => {
-    const el = S.els.get(code);
-    const s = S.eod.get(code);
-    if (!el || !s) return;
-    const main = el.querySelector('.wl-main');
-    const sub = el.querySelector('.wl-sub');
-    if (s.empty || !s.mainHtml) {
-      if (main) main.innerHTML = '<text x="50" y="36" text-anchor="middle" class="wl-empty">—</text>';
-      if (sub) sub.innerHTML = '';
-      return;
-    }
-    if (main) main.innerHTML = s.mainHtml;
-    if (sub) sub.innerHTML = s.subHtml || '';
+    const n = svgEls(code), s = S.eod.get(code);
+    if (!n || !s) return;
+    if (n.main) n.main.innerHTML = (s.empty || !s.mainHtml) ? emptySvg(36) : s.mainHtml;
+    if (n.sub) n.sub.innerHTML = (s.empty || !s.mainHtml) ? '' : (s.subHtml || '');
   };
 
   const paintStockLive = (code) => {
-    const el = S.els.get(code);
-    if (!el) return;
-    const main = el.querySelector('.wl-main');
-    const sub = el.querySelector('.wl-sub');
-    const rec = S.live.get(code);
+    const n = svgEls(code), rec = S.live.get(code);
+    if (!n) return;
     if (!rec || !rec.ok || !rec.points || !rec.points.length) {
-      if (main) main.innerHTML = '<text x="50" y="36" text-anchor="middle" class="wl-empty">—</text>';
-      if (sub) sub.innerHTML = '';
+      if (n.main) n.main.innerHTML = emptySvg(36);
+      if (n.sub) n.sub.innerHTML = '';
       return;
     }
     const pts = rec.points;
-    const cl = pts.map((p) => p.close).filter((v) => v != null);
-    const av = pts.map((p) => p.avg).filter((v) => v != null);
-    const rawExt = extentOf([cl, av], 0.08, 0.01);
+    const rawExt = extentOf([pts.map((p) => p.close).filter((v) => v != null), pts.map((p) => p.avg).filter((v) => v != null)], 0.08, 0.01);
     const ext = rawExt ? { lo: rawExt.lo, hi: rawExt.hi + (rawExt.hi - rawExt.lo) * 0.22 } : null;
-    if (main) {
-      main.innerHTML = ext
-        ? '<path class="wl-live-px" d="' + intradayPath(pts, 'close', ext.lo, ext.hi, MAIN_H) + '"/>'
-          + '<path class="wl-live-avg" d="' + intradayPath(pts, 'avg', ext.lo, ext.hi, MAIN_H) + '"/>'
-        : '<text x="50" y="36" text-anchor="middle" class="wl-empty">—</text>';
+    if (n.main) {
+      n.main.innerHTML = ext
+        ? '<path class="wl-live-px" d="' + intradayPath(pts, 'close', ext.lo, ext.hi, MAIN_H) + '"/><path class="wl-live-avg" d="' + intradayPath(pts, 'avg', ext.lo, ext.hi, MAIN_H) + '"/>'
+        : emptySvg(36);
     }
-    const vols = pts.map((p) => Number(p.volume) || 0);
-    let vmax = 1;
-    for (const v of vols) if (v > vmax) vmax = v;
-    const n = pts.length;
-    const bw = n > 1 ? 100 / n : 100;
+    const vols = pts.map((p) => Number(p.volume) || 0), vmax = Math.max(1, ...vols), len = pts.length, bw = len > 1 ? 100 / len : 100;
     let bars = '';
-    for (let i = 0; i < n; i += 1) {
-      const vh = (vols[i] / vmax) * (SUB_H - 2);
-      const curC = Number(pts[i].close);
-      const prevC = i > 0 ? Number(pts[i - 1].close) : Number(rec.prev_close != null ? rec.prev_close : curC);
+    for (let i = 0; i < len; i += 1) {
+      const vh = (vols[i] / vmax) * (SUB_H - 2), curC = Number(pts[i].close), prevC = i > 0 ? Number(pts[i - 1].close) : Number(rec.prev_close ?? curC);
       const dir = (Number.isFinite(curC) && Number.isFinite(prevC)) ? (curC >= prevC ? ' is-up' : ' is-dn') : '';
-      bars += '<rect x="' + ((i / n) * 100).toFixed(2) + '" y="' + (SUB_H - vh).toFixed(2)
-        + '" width="' + Math.max(0.3, bw * 0.7).toFixed(2) + '" height="' + vh.toFixed(2)
-        + '" class="wl-live-vol' + dir + '"/>';
+      bars += '<rect x="' + ((i / len) * 100).toFixed(2) + '" y="' + (SUB_H - vh).toFixed(2) + '" width="' + Math.max(0.3, bw * 0.7).toFixed(2) + '" height="' + vh.toFixed(2) + '" class="wl-live-vol' + dir + '"/>';
     }
-    if (sub) sub.innerHTML = bars;
+    if (n.sub) n.sub.innerHTML = bars;
   };
 
   const paintSectorEod = (code) => {
-    const el = S.els.get(code);
-    if (!el) return;
-    const lvl = el.dataset.level || 'L2';
+    const n = svgEls(code);
+    if (!n) return;
+    const lvl = n.el.dataset.level || 'L2';
     const bucket = S.secEod.get('L:' + lvl + ':' + sectorCodesOf(lvl).slice().sort().join(','));
     const s = bucket && bucket.map && bucket.map[code];
     if (!s) return;
-    const main = el.querySelector('.wl-main');
-    const sub = el.querySelector('.wl-sub');
-    const cl = s.close || {};
-    const am = s.amv || {};
-    if (main) {
-      main.innerHTML = '<path class="wl-close" d="' + (cl.c || '') + '"/><path class="wl-yl" d="'
-        + (cl.yl || '') + '"/><path class="wl-wh" d="' + (cl.wh || '') + '"/>';
-    }
-    if (sub) sub.innerHTML = '<path class="wl-amv2" d="' + (am.a || '') + '"/><path class="wl-ma10" d="'
-      + (am.ma || '') + '"/>';
-    const kvs = el.querySelectorAll('.wl-kv2');
-    const f = (v, u) => (v == null || !isFinite(Number(v)) ? '—' : ((Number(v) > 0 ? '+' : '') + Number(v).toFixed(2) + u));
-    if (kvs[0]) {
-      kvs[0].innerHTML = '涨幅 <b class="' + signCls(s.real_pct) + '">' + f(s.real_pct, '%') + '</b>'
-        + '<span class="wl-sep">·</span>主力 <b class="' + signCls(s.main_net) + '">' + f(s.main_net, '亿') + '</b>';
-    }
-    if (kvs[1]) {
-      kvs[1].innerHTML = 'AMV <b class="' + signCls(s.amv_pct) + '">' + f(s.amv_pct, '%') + '</b>'
-        + '<span class="wl-sep">·</span>权重 <b class="' + signCls(s.w_delta) + '">' + f(s.w_delta, 'pp') + '</b>';
-    }
+    const cl = s.close || {}, am = s.amv || {}, kvs = n.el.querySelectorAll('.wl-kv2');
+    if (n.main) n.main.innerHTML = '<path class="wl-close" d="' + (cl.c || '') + '"/><path class="wl-yl" d="' + (cl.yl || '') + '"/><path class="wl-wh" d="' + (cl.wh || '') + '"/>';
+    if (n.sub) n.sub.innerHTML = '<path class="wl-amv2" d="' + (am.a || '') + '"/><path class="wl-ma10" d="' + (am.ma || '') + '"/>';
+    if (kvs[0]) kvs[0].innerHTML = '涨幅 <b class="' + signCls(s.real_pct) + '">' + fmtVal(s.real_pct, '%') + '</b><span class="wl-sep">·</span>主力 <b class="' + signCls(s.main_net) + '">' + fmtVal(s.main_net, '亿') + '</b>';
+    if (kvs[1]) kvs[1].innerHTML = 'AMV <b class="' + signCls(s.amv_pct) + '">' + fmtVal(s.amv_pct, '%') + '</b><span class="wl-sep">·</span>权重 <b class="' + signCls(s.w_delta) + '">' + fmtVal(s.w_delta, 'pp') + '</b>';
   };
 
   const paintSectorLive = (code) => {
-    const el = S.els.get(code);
-    if (!el) return;
-    const main = el.querySelector('.wl-main');
-    const sub = el.querySelector('.wl-sub');
-    const kvs = el.querySelectorAll('.wl-kv2');
-    const rec = S.secLive.get(code);
-    const f = (v, u) => (v == null || !isFinite(Number(v)) ? '—' : ((Number(v) > 0 ? '+' : '') + Number(v).toFixed(2) + u));
+    const n = svgEls(code);
+    if (!n) return;
+    const kvs = n.el.querySelectorAll('.wl-kv2'), rec = S.secLive.get(code);
     if (!rec || !rec.ok || !rec.points || !rec.points.length) {
-      if (main) main.innerHTML = '<text x="50" y="24" text-anchor="middle" class="wl-empty">—（无当日轨迹）</text>';
-      if (sub) sub.innerHTML = '';
+      if (n.main) n.main.innerHTML = emptySvg(24, '—（无当日轨迹）');
+      if (n.sub) n.sub.innerHTML = '';
       if (kvs[0]) kvs[0].innerHTML = '涨幅 <b>—</b>';
       if (kvs[1]) kvs[1].innerHTML = 'AMV <b>—</b>';
       return;
     }
-    const pts = rec.points;
-    const ap = pts.map((p) => p.amv_pct).filter((v) => v != null);
+    const pts = rec.points, avg = [];
     let acc = 0, cnt = 0;
-    const avg = [];
-    for (const p of pts) {
-      if (p.amv_pct != null) { acc += Number(p.amv_pct); cnt += 1; }
-      avg.push(cnt ? acc / cnt : null);
+    for (const p of pts) { if (p.amv_pct != null) { acc += Number(p.amv_pct); cnt += 1; } avg.push(cnt ? acc / cnt : null); }
+    const ext = extentOf([pts.map((p) => p.amv_pct).filter((v) => v != null), avg.filter((v) => v != null)], 0.08, 0.05);
+    if (n.main) {
+      n.main.innerHTML = ext
+        ? '<path class="wl-live-px" d="' + intradayPath(pts, 'amv_pct', ext.lo, ext.hi, 40) + '"/><path class="wl-live-avg" d="' + intradayPath(avg.map((v) => ({ amv_pct: v })), 'amv_pct', ext.lo, ext.hi, 40) + '"/>'
+        : emptySvg(24, '—（无当日轨迹）');
     }
-    const ext = extentOf([ap, avg.filter((v) => v != null)], 0.08, 0.05);
-    if (main) {
-      main.innerHTML = ext
-        ? '<path class="wl-live-px" d="' + intradayPath(pts, 'amv_pct', ext.lo, ext.hi, 40) + '"/>'
-          + '<path class="wl-live-avg" d="'
-          + intradayPath(avg.map((v) => ({ amv_pct: v })), 'amv_pct', ext.lo, ext.hi, 40) + '"/>'
-        : '<text x="50" y="24" text-anchor="middle" class="wl-empty">—（无当日轨迹）</text>';
-    }
-    if (sub) sub.innerHTML = '';
+    if (n.sub) n.sub.innerHTML = '';
     const last = pts[pts.length - 1] || {};
-    if (kvs[0]) kvs[0].innerHTML = '涨幅 <b class="' + signCls(last.change_pct) + '">' + f(last.change_pct, '%') + '</b>';
-    if (kvs[1]) kvs[1].innerHTML = 'AMV <b class="' + signCls(last.amv_pct) + '">' + f(last.amv_pct, '%') + '</b>';
-  };
-
-  const paintCached = () => {
-    for (const it of groupItems()) {
-      if (it.kind === 'sector') {
-        if (S.mode === 'live') paintSectorLive(it.code);
-        else paintSectorEod(it.code);
-      } else if (S.mode === 'live') paintStockLive(it.code);
-      else paintStockEod(it.code);
-    }
+    if (kvs[0]) kvs[0].innerHTML = '涨幅 <b class="' + signCls(last.change_pct) + '">' + fmtVal(last.change_pct, '%') + '</b>';
+    if (kvs[1]) kvs[1].innerHTML = 'AMV <b class="' + signCls(last.amv_pct) + '">' + fmtVal(last.amv_pct, '%') + '</b>';
   };
 
   const buildEodRec = (s) => {
     const rec = { at: Date.now(), empty: true };
     if (!s || !Array.isArray(s.c) || s.c.length < 2) return rec;
-    const C = s.c;
-    const n = C.length;
-    const O = Array.isArray(s.o) && s.o.length === n ? s.o : null;
-    const H = Array.isArray(s.h) && s.h.length === n ? s.h : null;
-    const L = Array.isArray(s.l) && s.l.length === n ? s.l : null;
-    const V = Array.isArray(s.v) && s.v.length === n ? s.v : [];
-    const YL = s.y || s.yl || [];
-    const WH = s.w || s.wh || [];
+    const C = s.c, n = C.length;
+    const O = Array.isArray(s.o) && s.o.length === n ? s.o : null, H = Array.isArray(s.h) && s.h.length === n ? s.h : null, L = Array.isArray(s.l) && s.l.length === n ? s.l : null;
+    const V = Array.isArray(s.v) && s.v.length === n ? s.v : [], YL = s.y || s.yl || [], WH = s.w || s.wh || [];
     const priceGroups = O && H && L ? [O, H, L, C] : [C];
     const rawExt = extentOf(priceGroups, 0.06, 0.01);
     if (!rawExt) return rec;
-    // 顶部预留 18% 空间给压在 K 线图上方的名称/价格毛玻璃角标；超出主图区的均线由 .wl-main overflow:hidden 裁切
-    const lo = rawExt.lo;
-    const hi = rawExt.hi + (rawExt.hi - rawExt.lo) * 0.18;
-    const rg = (hi - lo) || 1;
+    const lo = rawExt.lo, hi = rawExt.hi + (rawExt.hi - rawExt.lo) * 0.18, rg = (hi - lo) || 1;
     const yOf = (val) => (1 - (Number(val) - lo) / rg) * MAIN_H;
-
-    const step = 100 / n;
-    const bw = Math.max(0.6, step * 0.66);
+    const step = 100 / n, bw = Math.max(0.6, step * 0.66), dirs = new Array(n).fill(true);
     let mainHtml = '';
-    const dirs = new Array(n).fill(true);
-
     if (O && H && L) {
       let candles = '';
       for (let i = 0; i < n; i += 1) {
@@ -193,60 +132,27 @@ export function createSparkHydrator({ S, api, groupItems }) {
         const h = Number.isFinite(Number(H[i])) ? Number(H[i]) : Math.max(o, c);
         const l = Number.isFinite(Number(L[i])) ? Number(L[i]) : Math.min(o, c);
         const prevC = i > 0 && Number.isFinite(Number(C[i - 1])) ? Number(C[i - 1]) : o;
-        const isUp = c > o || (c === o && c >= prevC);
-        dirs[i] = isUp;
-        const cls = isUp ? 'is-up' : 'is-dn';
-        const cx = (i + 0.5) * step;
-        const bx = cx - bw / 2;
-        const yH = yOf(h);
-        const yL = yOf(l);
-        const yO = yOf(o);
-        const yC = yOf(c);
-        const yTop = Math.min(yO, yC);
-        const bh = Math.max(0.7, Math.abs(yO - yC));
-        candles += '<line x1="' + cx.toFixed(2) + '" y1="' + yH.toFixed(2)
-          + '" x2="' + cx.toFixed(2) + '" y2="' + yL.toFixed(2) + '" class="wl-wick ' + cls + '"/>'
-          + '<rect x="' + bx.toFixed(2) + '" y="' + yTop.toFixed(2)
-          + '" width="' + bw.toFixed(2) + '" height="' + bh.toFixed(2) + '" class="wl-body ' + cls + '"/>';
+        dirs[i] = c > o || (c === o && c >= prevC);
+        const cls = dirs[i] ? 'is-up' : 'is-dn', cx = (i + 0.5) * step, yO = yOf(o), yC = yOf(c);
+        candles += '<line x1="' + cx.toFixed(2) + '" y1="' + yOf(h).toFixed(2) + '" x2="' + cx.toFixed(2) + '" y2="' + yOf(l).toFixed(2) + '" class="wl-wick ' + cls + '"/>'
+          + '<rect x="' + (cx - bw / 2).toFixed(2) + '" y="' + Math.min(yO, yC).toFixed(2) + '" width="' + bw.toFixed(2) + '" height="' + Math.max(0.7, Math.abs(yO - yC)).toFixed(2) + '" class="wl-body ' + cls + '"/>';
       }
-      mainHtml = candles
-        + '<path class="wl-yl" d="' + alignedLinePath(YL, lo, hi, MAIN_H, n) + '"/>'
-        + '<path class="wl-wh" d="' + alignedLinePath(WH, lo, hi, MAIN_H, n) + '"/>';
+      mainHtml = candles + '<path class="wl-yl" d="' + alignedLinePath(YL, lo, hi, MAIN_H, n) + '"/><path class="wl-wh" d="' + alignedLinePath(WH, lo, hi, MAIN_H, n) + '"/>';
     } else {
-      for (let i = 0; i < n; i += 1) {
-        const c = Number(C[i]);
-        const prevC = i > 0 ? Number(C[i - 1]) : c;
-        dirs[i] = !Number.isFinite(c) || !Number.isFinite(prevC) || c >= prevC;
-      }
-      mainHtml = '<path class="wl-close" d="' + sparkPath(C, lo, hi, MAIN_H) + '"/>'
-        + '<path class="wl-yl" d="' + sparkPath(YL, lo, hi, MAIN_H) + '"/>'
-        + '<path class="wl-wh" d="' + sparkPath(WH, lo, hi, MAIN_H) + '"/>';
+      for (let i = 0; i < n; i += 1) dirs[i] = !Number.isFinite(Number(C[i])) || !Number.isFinite(Number(C[i > 0 ? i - 1 : i])) || Number(C[i]) >= Number(C[i > 0 ? i - 1 : i]);
+      mainHtml = '<path class="wl-close" d="' + sparkPath(C, lo, hi, MAIN_H) + '"/><path class="wl-yl" d="' + sparkPath(YL, lo, hi, MAIN_H) + '"/><path class="wl-wh" d="' + sparkPath(WH, lo, hi, MAIN_H) + '"/>';
     }
-
-    let vmax = 0;
-    for (let i = 0; i < n; i += 1) {
-      const vv = Number(V[i]);
-      if (Number.isFinite(vv) && vv > vmax) vmax = vv;
-    }
+    const vmax = V.reduce((m, v) => (Number.isFinite(Number(v)) && Number(v) > m ? Number(v) : m), 0);
     let subHtml = '';
     if (vmax > 0) {
       for (let i = 0; i < n; i += 1) {
         const vv = Number(V[i]);
         if (!Number.isFinite(vv) || vv <= 0) continue;
         const vh = Math.max(0.5, (vv / vmax) * (SUB_H - 2));
-        const bx = (i + 0.5) * step - bw / 2;
-        subHtml += '<rect x="' + bx.toFixed(2) + '" y="' + (SUB_H - vh).toFixed(2)
-          + '" width="' + bw.toFixed(2) + '" height="' + vh.toFixed(2)
-          + '" class="wl-vol ' + (dirs[i] ? 'is-up' : 'is-dn') + '"/>';
+        subHtml += '<rect x="' + ((i + 0.5) * step - bw / 2).toFixed(2) + '" y="' + (SUB_H - vh).toFixed(2) + '" width="' + bw.toFixed(2) + '" height="' + vh.toFixed(2) + '" class="wl-vol ' + (dirs[i] ? 'is-up' : 'is-dn') + '"/>';
       }
     }
-
-    rec.at = Date.now();
-    rec.empty = false;
-    rec.date = s.t;
-    rec.mainHtml = mainHtml;
-    rec.subHtml = subHtml;
-    return rec;
+    return { at: Date.now(), empty: false, date: s.t, mainHtml, subHtml };
   };
 
   const loadStockEod = async (code) => {
@@ -255,169 +161,86 @@ export function createSparkHydrator({ S, api, groupItems }) {
       const k = await api.get('/api/kline/' + encodeURIComponent(code) + '?period=d&limit=160');
       if (k && Array.isArray(k.bars) && k.bars.length >= 2) {
         const bars = k.bars.slice(-45);
-        rec = buildEodRec({
-          t: bars[bars.length - 1].t,
-          o: bars.map((b) => b.o), h: bars.map((b) => b.h), l: bars.map((b) => b.l),
-          c: bars.map((b) => b.c), v: bars.map((b) => b.v),
-          y: bars.map((b) => b.yellow), w: bars.map((b) => b.white),
-        });
+        rec = buildEodRec({ t: bars[bars.length - 1].t, o: bars.map((b) => b.o), h: bars.map((b) => b.h), l: bars.map((b) => b.l), c: bars.map((b) => b.c), v: bars.map((b) => b.v), y: bars.map((b) => b.yellow), w: bars.map((b) => b.white) });
       }
-    } catch (e) { rec.empty = true; }
+    } catch (e) {}
     S.eod.set(code, rec);
     return rec;
   };
-
   const loadStockSparks = async (codes) => {
     const uniq = [...new Set(codes.filter(Boolean))];
     if (!uniq.length) return new Map();
     try {
       const r = await api.get('/api/p/kline/sparks?codes=' + encodeURIComponent(uniq.join(',')) + '&tail=45&limit=160&ohlcv=1');
-      const items = (r && r.items) || null;
-      if (!items) return null;
-      const out = new Map();
-      for (const code of uniq) out.set(code, buildEodRec(items[code]));
-      return out;
+      if (!r || !r.items) return null;
+      return new Map(uniq.map((c) => [c, buildEodRec(r.items[c])]));
     } catch (e) { return null; }
   };
-
   const loadStockLive = async (code) => {
     let rec = { at: Date.now(), ok: false };
     try {
       const k = await api.get('/api/intraday/' + encodeURIComponent(code));
-      if (k && Array.isArray(k.points) && k.points.length) {
-        rec = { at: rec.at, ok: true, points: k.points, date: k.date, prev_close: k.prev_close };
-      }
-    } catch (e) { rec = { at: rec.at, ok: false }; }
+      if (k && Array.isArray(k.points) && k.points.length) rec = { at: rec.at, ok: true, points: k.points, date: k.date, prev_close: k.prev_close };
+    } catch (e) {}
     S.live.set(code, rec);
     return rec;
   };
-
   const loadSectorEod = async (level, codes) => {
-    const key = 'L:' + level + ':' + codes.slice().sort().join(',');
     let map = {};
-    try {
-      map = (await api.get('/api/p/sector/card?level=' + encodeURIComponent(level)
-        + '&days=60&win=5&codes=' + encodeURIComponent(codes.join(',')))) || {};
-    } catch (e) { map = {}; }
-    S.secEod.set(key, { at: Date.now(), map });
-    return map;
+    try { map = (await api.get('/api/p/sector/card?level=' + encodeURIComponent(level) + '&days=60&win=5&codes=' + encodeURIComponent(codes.join(',')))) || {}; } catch (e) {}
+    S.secEod.set('L:' + level + ':' + codes.slice().sort().join(','), { at: Date.now(), map });
   };
-
   const loadSectorLive = async (codes) => {
-    const key = 'S:' + codes.slice().sort().join(',');
     let map = {};
-    try {
-      const d = await api.get('/api/p/sector/intraday?codes=' + encodeURIComponent(codes.join(',')));
-      map = (d && d.codes) || {};
-    } catch (e) { map = {}; }
+    try { map = ((await api.get('/api/p/sector/intraday?codes=' + encodeURIComponent(codes.join(',')))) || {}).codes || {}; } catch (e) {}
     for (const code of codes) {
       const v = map[code];
-      S.secLive.set(code, (v && Array.isArray(v.points) && v.points.length)
-        ? { at: Date.now(), ok: true, points: v.points } : { at: Date.now(), ok: false });
+      S.secLive.set(code, (v && Array.isArray(v.points) && v.points.length) ? { at: Date.now(), ok: true, points: v.points } : { at: Date.now(), ok: false });
     }
-    S.secLive.set(key, { at: Date.now(), map });
-    return map;
+    S.secLive.set('S:' + codes.slice().sort().join(','), { at: Date.now(), map });
   };
 
   const hydrateLiveStocks = (stocks) => {
     const seq = ++S.liveSeq;
-    for (const it of stocks) {
-      if (fresh(S.live.get(it.code), LIVE_TTL)) paintStockLive(it.code);
-    }
+    for (const it of stocks) if (fresh(S.live.get(it.code), LIVE_TTL)) paintStockLive(it.code);
     const codes = stocks.filter((x) => !fresh(S.live.get(x.code), LIVE_TTL)).map((x) => x.code);
-    if (!codes.length) return;
-    let i = 0, running = 0;
-    const next = () => {
-      if (!S.alive || seq !== S.liveSeq || (i >= codes.length && running === 0)) return;
-      while (running < 8 && i < codes.length) {
-        const code = codes[i++];
-        if (fresh(S.live.get(code), LIVE_TTL)) continue;
-        running += 1;
-        loadStockLive(code).then(() => {
-          running -= 1;
-          if (S.alive && seq === S.liveSeq) paintStockLive(code);
-          next();
-        }).catch(() => { running -= 1; next(); });
-      }
-    };
-    next();
+    runQueue(codes, () => S.alive && seq === S.liveSeq, (code) => loadStockLive(code).then(() => { if (S.alive && seq === S.liveSeq) paintStockLive(code); }), (code) => fresh(S.live.get(code), LIVE_TTL));
   };
-
-  const hydrateEodOneByOne = (todo, seq) => {
-    let i = 0, running = 0;
-    const next = () => {
-      if (!S.alive || seq !== S.eodSeq || (i >= todo.length && running === 0)) return;
-      while (running < 8 && i < todo.length) {
-        const code = todo[i++].code;
-        running += 1;
-        loadStockEod(code).then(() => {
-          running -= 1;
-          if (S.alive && seq === S.eodSeq) paintStockEod(code);
-          next();
-        }).catch(() => { running -= 1; next(); });
-      }
-    };
-    next();
-  };
+  const hydrateEodOneByOne = (todo, seq) => runQueue(todo, () => S.alive && seq === S.eodSeq, (it) => loadStockEod(it.code).then(() => { if (S.alive && seq === S.eodSeq) paintStockEod(it.code); }));
 
       const hydrateEodStocks = (stocks) => {
         const seq = ++S.eodSeq;
-        for (const it of stocks) {
-          if (fresh(S.eod.get(it.code), EOD_TTL)) paintStockEod(it.code);
-        }
+        for (const it of stocks) if (fresh(S.eod.get(it.code), EOD_TTL)) paintStockEod(it.code);
         const todo = stocks.filter((it) => !fresh(S.eod.get(it.code), EOD_TTL));
         if (!todo.length) return;
         loadStockSparks(todo.map((it) => it.code)).then((recs) => {
           if (!S.alive || seq !== S.eodSeq) return;
           if (!recs) { hydrateEodOneByOne(todo, seq); return; }
-          for (const it of todo) {
-            const rec = recs.get(it.code) || { at: Date.now(), empty: true };
-            S.eod.set(it.code, rec);
-            paintStockEod(it.code);
-          }
-        }).catch(() => {
-          if (S.alive && seq === S.eodSeq) hydrateEodOneByOne(todo, seq);
-        });
+          for (const it of todo) { S.eod.set(it.code, recs.get(it.code) || { at: Date.now(), empty: true }); paintStockEod(it.code); }
+        }).catch(() => { if (S.alive && seq === S.eodSeq) hydrateEodOneByOne(todo, seq); });
       };
 
   const hydrate = () => {
     if (!S.alive) return;
-    paintCached();
     const items = groupItems();
+    for (const it of items) (it.kind === 'sector' ? (S.mode === 'live' ? paintSectorLive : paintSectorEod) : (S.mode === 'live' ? paintStockLive : paintStockEod))(it.code);
     if (!items.length) return;
-    const stocks = items.filter((x) => x.kind === 'stock');
-    const sectors = items.filter((x) => x.kind === 'sector');
+    const stocks = items.filter((x) => x.kind === 'stock'), sectors = items.filter((x) => x.kind === 'sector');
     if (S.mode === 'live') {
       if (stocks.length) hydrateLiveStocks(stocks);
       if (sectors.length) {
         const codes = sectors.map((x) => x.code);
-        const key = 'S:' + codes.slice().sort().join(',');
-        if (fresh(S.secLive.get(key), LIVE_TTL)) {
-          for (const code of codes) paintSectorLive(code);
-        } else {
-          loadSectorLive(codes).then(() => {
-            if (!S.alive) return;
-            for (const code of codes) paintSectorLive(code);
-          }).catch(() => {});
-        }
+        if (fresh(S.secLive.get('S:' + codes.slice().sort().join(',')), LIVE_TTL)) codes.forEach(paintSectorLive);
+        else loadSectorLive(codes).then(() => { if (S.alive) codes.forEach(paintSectorLive); }).catch(() => {});
       }
       return;
     }
     hydrateEodStocks(stocks);
-    if (!sectors.length) return;
     const byLevel = new Map();
-    for (const it of sectors) {
-      const lvl = it.level || 'L2';
-      if (!byLevel.has(lvl)) byLevel.set(lvl, []);
-      byLevel.get(lvl).push(it.code);
-    }
+    for (const it of sectors) { const l = it.level || 'L2'; if (!byLevel.has(l)) byLevel.set(l, []); byLevel.get(l).push(it.code); }
     byLevel.forEach((codes, lvl) => {
-      const cached = S.secEod.get('L:' + lvl + ':' + codes.slice().sort().join(','));
-      if (fresh(cached, SECTOR_TTL)) { for (const c of codes) paintSectorEod(c); return; }
-      loadSectorEod(lvl, codes).then(() => {
-        if (!S.alive) return;
-        for (const c of codes) paintSectorEod(c);
-      }).catch(() => {});
+      if (fresh(S.secEod.get('L:' + lvl + ':' + codes.slice().sort().join(',')), SECTOR_TTL)) codes.forEach(paintSectorEod);
+      else loadSectorEod(lvl, codes).then(() => { if (S.alive) codes.forEach(paintSectorEod); }).catch(() => {});
     });
   };
 

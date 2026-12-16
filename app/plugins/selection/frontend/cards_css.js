@@ -1,15 +1,11 @@
-// 选股卡 · 玻璃 Bento 卡片网格、排序条与三主题视觉收口样式（零裸 hex / rgb / rgba，100% themes.css 语义变量）
-
+// 选股卡 · 玻璃 Bento 卡片网格、排序条与三主题视觉收口样式
 export const CARDS_CSS = [
-  /* 顶栏视图切换（卡片 / 紧凑列表） */
   '.sel-viewwrap{display:inline-flex;padding:2px;gap:2px;background:var(--card2);border:var(--border-w) var(--border-style) var(--border-color);border-radius:var(--radius-pill)}',
-  /* 工具条与标签玻璃感统一 */
   '.sel-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:3px 6px;border-radius:var(--radius-md);background:color-mix(in srgb,var(--card2) 72%,var(--card));border:1px solid var(--line-soft)}',
   '.sel-tab{display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;background:transparent;color:var(--dim);font-family:inherit;font-size:0.75rem;padding:4px 10px;border-radius:var(--radius-pill);cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard)}',
   '.sel-tab:hover{color:var(--fg-strong);background:var(--card)}',
   '.sel-tab.on{color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:var(--accent-bg);font-weight:600}',
   '.sel-tab.part{border-style:dashed;border-color:color-mix(in srgb,var(--accent) 52%,transparent)}',
-  /* 合并控制条右侧：排序下拉浮层 */
   '.sel-sortbar{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;position:relative}',
   '.sel-sortbar[hidden]{display:none}',
   '.sel-sort-drop{position:relative;display:inline-flex;align-items:center}',
@@ -18,10 +14,8 @@ export const CARDS_CSS = [
   '.sel-sort-chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 10px;border-radius:var(--radius-pill);border:var(--border-w) var(--border-style) var(--border-color);background:var(--card);color:var(--dim);font-family:inherit;font-size:0.7rem;cursor:pointer;white-space:nowrap;transition:background var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),color var(--fx-fast) var(--ease-standard)}',
   '.sel-sort-chip:hover{color:var(--fg-strong);border-color:color-mix(in srgb,var(--accent) 52%,var(--border-color))}',
   '.sel-sort-chip.on{background:var(--accent-bg);color:var(--accent-ink,var(--accent));border-color:color-mix(in srgb,var(--accent) 58%,var(--border-color));font-weight:600}',
-  /* 卡片模式容器去框线，避免二重边框 */
   '.sel-tablewrap.is-card-view{overflow-x:visible;border:0;border-radius:0;background:transparent}',
   '.sel-tablewrap.is-card-view .sel-vp{max-height:64vh;min-height:240px;padding:2px}',
-  /* 响应式 3–4 列玻璃 Bento 网格 */
   '.sel-cgrid{display:grid;grid-template-columns:repeat(var(--sel-cols,3),minmax(0,1fr));gap:12px;padding:2px}',
   '.sel-bcard.pv-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:7px;height:216px;padding:12px 14px;border-radius:var(--radius-md);background-color:var(--card);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-card),var(--card-hairline);cursor:pointer;min-width:0;overflow:hidden;transition:transform var(--fx-fast) var(--ease-standard),border-color var(--fx-fast) var(--ease-standard),box-shadow var(--fx-fast) var(--ease-standard)}',
   '.sel-bcard.pv-card.is-etf{height:196px;gap:8px}',
@@ -30,9 +24,9 @@ export const CARDS_CSS = [
   '.sel-bcard.pv-card.is-gA{border-color:color-mix(in srgb,var(--accent) 34%,var(--border-color))}',
   '.sel-bcard.pv-card.veto{opacity:.58}',
   '.sel-bcard.pv-card.veto::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--danger)}',
-  /* 卡片顶栏 */
-  '.sel-bc-top{display:flex;flex-direction:column;gap:4px;min-width:0}',
-  '.sel-bc-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}',
+  '.sel-bc-top,.sel-bc-mid,.sel-bc-sec,.sel-bc-kv,.sel-etf-mom{display:flex;flex-direction:column;min-width:0}',
+  '.sel-bc-top{gap:4px}.sel-bc-mid{gap:5px;flex:1 1 auto;min-height:0;overflow:hidden}.sel-bc-sec{gap:2px;flex:0 0 auto;font-size:0.71rem}',
+  '.sel-bc-head,.sel-bc-subrow,.sel-bc-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}',
   '.sel-bc-id{display:flex;align-items:baseline;gap:5px;min-width:0;overflow:hidden}',
   '.sel-bc-name{font-size:0.9rem;font-weight:700;color:var(--fg-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em}',
   '.sel-bcard:hover .sel-bc-name{color:var(--accent-ink,var(--accent))}',
@@ -46,41 +40,30 @@ export const CARDS_CSS = [
   '.sel-grade-pill.g-D{background:var(--down-bg);color:var(--down-ink,var(--down));border-color:color-mix(in srgb,var(--down-solid) 38%,transparent)}',
   '.sel-bc-pctbox{display:inline-flex;align-items:baseline;font-family:var(--font-num);font-size:0.88rem;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}',
   '.sel-bc-unit{font-size:0.68rem;font-weight:600;color:var(--dim);margin-left:1px}',
-  '.sel-bc-subrow{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:17px;overflow:hidden}',
+  '.sel-bc-subrow{min-height:17px;overflow:hidden}',
   '.sel-bc-badges{display:inline-flex;align-items:center;gap:3px;min-width:0;overflow:hidden;flex-wrap:nowrap}',
   '.sel-bc-badges .sel-sg,.sel-bc-badges .sel-zg{margin-left:0;flex:0 0 auto}',
   '.sel-bc-p5wrap{display:inline-flex;align-items:center;gap:3px;font-size:0.65rem;color:var(--dim);font-variant-numeric:tabular-nums;flex:0 0 auto;white-space:nowrap}',
   '.sel-bc-p5wrap [data-k="pct_5m"]{font-weight:600}',
-  /* 卡片中段 */
-  '.sel-bc-mid{display:flex;flex-direction:column;gap:5px;flex:1 1 auto;min-height:0;overflow:hidden}',
-  '.sel-bc-sec{display:flex;flex-direction:column;gap:2px;min-width:0;flex:0 0 auto;font-size:0.71rem}',
   '.sel-bc-score{display:flex;align-items:center;gap:7px;min-width:0;flex:0 0 auto}',
   '.sel-score-lbl{font-size:0.64rem;color:var(--dim);flex:0 0 auto;white-space:nowrap}',
   '.sel-score-track{flex:1 1 auto;height:5px;border-radius:var(--radius-pill);background:var(--card3);border:1px solid var(--line-soft);overflow:hidden;min-width:48px}',
   '.sel-score-fill{height:100%;border-radius:var(--radius-pill);background:var(--accent-solid);transition:width var(--fx-base) var(--ease-out)}',
-  '.sel-score-fill.g-S{background:var(--up-solid)}',
-  '.sel-score-fill.g-A{background:var(--accent-solid)}',
-  '.sel-score-fill.g-B{background:var(--warn-solid)}',
-  '.sel-score-fill.g-C{background:var(--dim)}',
-  '.sel-score-fill.g-D{background:var(--down-solid)}',
+  '.sel-score-fill.g-S{background:var(--up-solid)}.sel-score-fill.g-A{background:var(--accent-solid)}.sel-score-fill.g-B{background:var(--warn-solid)}.sel-score-fill.g-C{background:var(--dim)}.sel-score-fill.g-D{background:var(--down-solid)}',
   '.sel-score-num{font-family:var(--font-num);font-size:0.72rem;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums;flex:0 0 auto}',
   '.sel-bcard-reasons{min-width:0;overflow:hidden;min-height:20px;flex:0 0 auto;display:flex;align-items:center}',
   '.sel-bcard-reasons .sel-hints{width:100%}',
-  /* 卡片底栏 */
-  '.sel-bc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--line-soft);min-width:0}',
+  '.sel-bc-foot{gap:8px;padding-top:7px;border-top:1px solid var(--line-soft)}',
   '.sel-bc-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;flex:1 1 auto;min-width:0}',
-  '.sel-bc-kv{display:flex;flex-direction:column;gap:1px;min-width:0}',
+  '.sel-bc-kv,.sel-etf-mom{gap:1px}',
   '.sel-bc-kv span{font-size:0.6rem;color:var(--dim);line-height:1.15;white-space:nowrap}',
   '.sel-bc-kv b{font-family:var(--font-num);font-size:0.72rem;font-weight:600;color:var(--fg-strong);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
   '.sel-bc-kline{font-size:0.67rem;font-weight:600;color:var(--accent-ink,var(--accent));padding:2px 7px;border-radius:var(--radius-pill);background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 32%,transparent);white-space:nowrap;flex:0 0 auto}',
   '.sel-bcard:hover .sel-bc-kline{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 24%,transparent)}',
-  /* ETF 卡片专项 */
   '.sel-etf-cat{display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--radius-pill);background:var(--card2);border:1px solid var(--line-soft);font-size:0.63rem;color:var(--dim);white-space:nowrap;flex:0 0 auto}',
   '.sel-etf-moms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:6px 8px;border-radius:var(--radius-sm);background:var(--card2);border:1px solid var(--line-soft)}',
-  '.sel-etf-mom{display:flex;flex-direction:column;gap:1px;min-width:0}',
   '.sel-etf-mom span{font-size:0.61rem;color:var(--dim)}',
   '.sel-etf-mom b{font-family:var(--font-num);font-size:0.75rem;font-weight:600;font-variant-numeric:tabular-nums}',
-  /* 悬浮动效与减动效尊重 */
   'html[data-userfx="off"] .sel-bcard.pv-card,html[data-userfx="off"] .sel-sort-chip,html[data-userfx="off"] .sel-score-fill{transition:none}',
   'html[data-userfx="off"] .sel-bcard.pv-card:hover{transform:none}',
   '@media (prefers-reduced-motion: reduce){.sel-bcard.pv-card,.sel-sort-chip,.sel-score-fill{transition:none}.sel-bcard.pv-card:hover{transform:none}}',

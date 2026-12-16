@@ -1,50 +1,28 @@
-/**
- * 板块卡片 · 表与工具条
- *
- * **DOM 逐字照抄 8002 工作台**（`夏天-activity/工具/dashboard/web/app.js`）：
- *   · `renderList`      app.js:1003（164 行）→ buildPanel / addRow
- *   · `heatGrid`        app.js:558  → heatGrid()
- *   · `hitMapHtml`      app.js:567  → hitMapHtml()
- *   · `HM_BG` / `HM_FG` app.js:547 / 556 → 同名（色值改走 token，见下）
- *   · `mvHtml`          app.js:995  → mvHtml()
- *   · `scoreTip`        app.js:1532 → scoreTip()
- *   · `boardScoreTip`   app.js:1546 → boardScoreTip()
- *   · `renderDirectory` app.js:916  → renderDirectory()
- *   · `renderCrumb`     app.js:895  → renderCrumb()
- *
- * 为什么必须照抄：样式表（legacy.css.js）是从 8002 style.css 搬来的，类名与嵌套层级
- * 就是它的选择器契约。上一版把「在榜」格写成圆点，`.hm-grid` / `.hm-c>s` / `.hm-c>b`
- * 三组规则整批失效——同一份样式渲出另一个东西。所以本文件不自造类名、不合并层级。
- *
- * 分工：compute.js 算（纯函数，可单测）；本文件只管 DOM 与交互，不重算口径。
- */
+// 板块卡片 · 表与工具条（DOM 与类名对齐 8002 / legacy.css.js）
 
 import { LEVEL_NAME } from './compute.js';
 import { mlBadgeEl } from './mainline_view.js';
 
 const HIT_WIN = 30;
-
-/** 表头列。**严格照 8002 index.html 的 col-hd**：10 个元素对 11 条 grid 轨道——
- *  没有独立的序号表头（`.ch-nm` 用 `grid-column:2/4` 跨掉序号列），
- *  早先多加一个 `.ch-rk` 占位会把后续列整体错位一轨。 */
+const SCORE_TIP = '迁移强度 = 1/3/5/10/20 日权重变化的横截面排名百分位加权（0.15/0.20/0.25/0.25/0.15），数值越高＝份额迁移越强；越高≠越好，不能当买入排序，正确用法是剔末档';
+const SORT_CN = { rank: '名次变化', weight: '权重', d: '权重变化', amv_pct: '活跃涨跌', real_pct: '真实涨跌', main: '主力净流入' };
 const COLS = [
-  { k: 'rank', t: '↕', cls: 'ch-mv', tip: '按名次变化排序' },
-  { k: null, t: '板块', cls: 'ch-nm' },
-  { k: 'score', t: '迁移强度', cls: 'ch-sc', tip: '迁移强度 = 1/3/5/10/20 日权重变化的横截面排名百分位加权（0.15/0.20/0.25/0.25/0.15）。数值越高＝份额迁移越强。前瞻检验（2026-10-26）：5/10/20 日 Q5−Q1 超额 −0.451/−0.773/−0.918 pp，方向越长越负 ⇒ 不能当买入排序，正确用法是剔末档。点此排序' },
-  { k: 'weight', t: '权重', cls: 'ch-wt', tip: '权重 = 板块活跃市值 ÷ 大盘活跃市值（%）—— 该板块在全市场活跃市值里的权重；点此排序' },
-  { k: 'd', t: '权重变化', cls: 'ch-dl', tip: '权重变化 = 当前日权重 − 基准日权重（单位 pp=百分点，不是 %）—— 资金在板块间的相对迁移；点此排序' },
-  { k: 'amv_pct', t: '活跃涨跌', cls: 'ch-ap', tip: '活跃涨跌 = 活跃市值区间涨跌幅（%）；点此排序' },
-  { k: 'real_pct', t: '真实涨跌', cls: 'ch-rl', tip: '点此按真实涨跌排序' },
-  { k: 'main', t: '主力净流入', cls: 'ch-mn', tip: '主力动向（eltdx L2_AMO复刻，period累加，亿元）' },
-  { k: null, t: '在榜', cls: 'th-hits', tip: '在榜 = 近 30 个交易日里，进入「当前周期 + 当前排序键」同侧榜（前10% / 后10%）的天数；悬停看逐日排名与在榜日（描边）。换周期或换排序，整条统计会按新口径重算' },
-  { k: null, t: '', cls: '' },
+  ['rank', '↕', 'ch-mv', '按名次变化排序'],
+  [null, '板块', 'ch-nm', null],
+  ['score', '迁移强度', 'ch-sc', '迁移强度 = 1/3/5/10/20 日权重变化的横截面排名百分位加权（0.15/0.20/0.25/0.25/0.15）。数值越高＝份额迁移越强。前瞻检验（2026-10-26）：5/10/20 日 Q5−Q1 超额 −0.451/−0.773/−0.918 pp，方向越长越负 ⇒ 不能当买入排序，正确用法是剔末档。点此排序'],
+  ['weight', '权重', 'ch-wt', '权重 = 板块活跃市值 ÷ 大盘活跃市值（%）—— 该板块在全市场活跃市值里的权重；点此排序'],
+  ['d', '权重变化', 'ch-dl', '权重变化 = 当前日权重 − 基准日权重（单位 pp=百分点，不是 %）—— 资金在板块间的相对迁移；点此排序'],
+  ['amv_pct', '活跃涨跌', 'ch-ap', '活跃涨跌 = 活跃市值区间涨跌幅（%）；点此排序'],
+  ['real_pct', '真实涨跌', 'ch-rl', '点此按真实涨跌排序'],
+  ['main', '主力净流入', 'ch-mn', '主力动向（eltdx L2_AMO复刻，period累加，亿元）'],
+  [null, '在榜', 'th-hits', '在榜 = 近 30 个交易日里，进入「当前周期 + 当前排序键」同侧榜（前10% / 后10%）的天数；悬停看逐日排名与在榜日（描边）。换周期或换排序，整条统计会按新口径重算'],
+  [null, '', '', null],
 ];
 
 export function el(tag, attrs, text) {
   const node = document.createElement(tag);
   if (attrs) {
-    for (const k of Object.keys(attrs)) {
-      const v = attrs[k];
+    for (const [k, v] of Object.entries(attrs)) {
       if (v == null) continue;
       if (k === 'class') node.className = v;
       else if (k === 'style') node.style.cssText = v;
@@ -57,416 +35,193 @@ export function el(tag, attrs, text) {
   return node;
 }
 
-/** 8002 `esc()`（app.js:372）—— 逐字同款 5 个字符转义。 */
-export function esc(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ESC_MAP[c]);
 
-/** 分段控件（8002 `.seg > .seg-btn`，激活态是实心 accent 底）。 */
 export function seg(items, cur, onPick) {
   const box = el('div', { class: 'seg', role: 'tablist' });
   for (const it of items) {
     const on = it.v === cur;
-    const b = el('button', {
-      type: 'button',
-      class: 'seg-btn' + (on ? ' active' : ''),
-      role: 'tab',
-      'aria-selected': String(on),
-    }, it.t);
-    b.addEventListener('click', () => onPick(it.v));
-    box.append(b);
+    box.append(el('button', { type: 'button', class: 'seg-btn' + (on ? ' active' : ''), role: 'tab', 'aria-selected': String(on), onclick: () => onPick(it.v) }, it.t));
   }
   return box;
 }
 
-/* ---------------------------------------------------------------- 色格图（8002 heatGrid 原样）
+export const HM_CSS = `.sector-card-tip{--hm-b1:color-mix(in srgb,var(--up-solid) 55%,transparent);--hm-b2:color-mix(in srgb,var(--warn-solid) 40%,transparent);--hm-b3:color-mix(in srgb,var(--warn-solid) 24%,transparent);--hm-b4:color-mix(in srgb,var(--fg) 14%,transparent);--hm-b5:color-mix(in srgb,var(--down-solid) 20%,transparent);--hm-b6:color-mix(in srgb,var(--down-solid) 34%,transparent);--hm-fg-strong:color-mix(in srgb,white 92%,var(--fg))}`;
+const HM_TH = [0.10, 0.22, 0.35, 0.55, 0.75];
+const HM_BGS = ['var(--hm-b1)', 'var(--hm-b2)', 'var(--hm-b3)', 'var(--hm-b4)', 'var(--hm-b5)', 'var(--hm-b6)'];
+export const HM_BG = (p) => { if (p == null || !isFinite(p)) return 'transparent'; const i = HM_TH.findIndex((t) => p <= t); return HM_BGS[i < 0 ? 5 : i]; };
+export const HM_FG = (p) => (p == null || !isFinite(p) ? 'var(--dim)' : (p <= 0.22 ? 'var(--hm-fg-strong)' : 'var(--fg)'));
 
-   2026-10-18 主人：色格图全站只留一套——「在榜 / 板块内名次 / 评分」共用本渲染器与同一套红绿色阶，
-   禁再各写一份。p = 0~1 的分位（越小越红），null = 当日无值（空格）。
-
-   色阶的 6 档阈值逐字照 8002（.10/.22/.35/.55/.75），色值改写成本文件声明的 token：
-   8002 写死 rgba(139,44,31,.55) 这类在浅色主题下正确、在夜航主题下会失真
-   （这正是它自己注释里提到的同类问题）；改 token 后三套主题都跟随。
-   仓库守门测试也要求卡片前端颜色一律走 token，不走裸色值。 */
-export const HM_CSS = `
-.sector-card-tip{
-  --hm-b1:color-mix(in srgb,var(--up-solid) 55%,transparent);
-  --hm-b2:color-mix(in srgb,var(--warn-solid) 40%,transparent);
-  --hm-b3:color-mix(in srgb,var(--warn-solid) 24%,transparent);
-  --hm-b4:color-mix(in srgb,var(--fg) 14%,transparent);
-  --hm-b5:color-mix(in srgb,var(--down-solid) 20%,transparent);
-  --hm-b6:color-mix(in srgb,var(--down-solid) 34%,transparent);
-  --hm-fg-strong:color-mix(in srgb,white 92%,var(--fg));
-}
-`;
-
-export const HM_BG = (p) => {
-  if (p == null || !isFinite(p)) return 'transparent';
-  if (p <= 0.10) return 'var(--hm-b1)';
-  if (p <= 0.22) return 'var(--hm-b2)';
-  if (p <= 0.35) return 'var(--hm-b3)';
-  if (p <= 0.55) return 'var(--hm-b4)';
-  if (p <= 0.75) return 'var(--hm-b5)';
-  return 'var(--hm-b6)';
-};
-export const HM_FG = (p) => ((p == null || !isFinite(p)) ? 'var(--dim)' : (p <= 0.22 ? 'var(--hm-fg-strong)' : 'var(--fg)'));
-
-/**
- * 色格图渲染器（8002 `heatGrid` app.js:558 逐字）。
- *
- * 注意 `<i class="hm-c">` 是 i 元素，里面 `<s>` 放日期、`<b>` 放数值。
- * 上一版用 span + 圆点，`.hm-c>s` / `.hm-c>b` 全部不命中——这就是「在榜」格失效的根因。
- */
 export function heatGrid(head, cells, foot) {
-  const body = cells.map((c) => '<i class="hm-c' + (c.on ? ' on' : '') + '" style="background:'
-    + HM_BG(c.p) + ';color:' + HM_FG(c.p) + '"><s>' + c.ds + '</s><b>' + c.txt + '</b></i>').join('');
-  return '<div class="hm-hd">' + head + '</div><div class="hm-grid">' + body + '</div>'
-    + '<div class="hm-ft">' + foot + '</div>';
+  const body = cells.map((c) => `<i class="hm-c${c.on ? ' on' : ''}" style="background:${HM_BG(c.p)};color:${HM_FG(c.p)}"><s>${c.ds}</s><b>${c.txt}</b></i>`).join('');
+  return `<div class="hm-hd">${head}</div><div class="hm-grid">${body}</div><div class="hm-ft">${foot}</div>`;
 }
 
-/* 在榜悬浮：近 30 交易日排名矩阵（色条深浅=当日排名，越靠前越红；描边=当日在该侧榜内）。
-   8002 `hitMapHtml` app.js:567 逐字；唯一差别是 sortKey / winN 从入参来（8002 读全局 state）。 */
 export function hitMapHtml(h, sortKey, winN) {
   const n = h.nRank || 1;
-  const cells = h.cells.map((c) => ({
-    ds: c.ds, txt: c.rank ? String(c.rank) : '—', p: c.rank ? c.rank / n : null, on: c.on,
-  }));
-  const SORT_CN = { rank: '名次变化', weight: '权重', d: '权重变化', amv_pct: '活跃涨跌', real_pct: '真实涨跌', main: '主力净流入' };
-  const sortTxt = SORT_CN[sortKey] || sortKey;
-  return heatGrid('近 ' + h.total + ' 交易日 · 在榜 <b>' + h.hits + '</b> 天 · '
-    + winN + '日' + sortTxt + '榜（周期改动后整条轨迹同步重算）', cells,
-  '格子=当日排名（左→右、上→下由早到晚）· 红=靠前 · 描边=在该侧榜内');
+  return heatGrid(
+    `近 ${h.total} 交易日 · 在榜 <b>${h.hits}</b> 天 · ${winN}日${SORT_CN[sortKey] || sortKey}榜（周期改动后整条轨迹同步重算）`,
+    h.cells.map((c) => ({ ds: c.ds, txt: c.rank ? String(c.rank) : '—', p: c.rank ? c.rank / n : null, on: c.on })),
+    '格子=当日排名（左→右、上→下由早到晚）· 红=靠前 · 描边=在该侧榜内',
+  );
 }
 
-/** 评分轨迹色格图（8002 `scoreTip` app.js:1532 逐字）。
- *  分母固定 100 ⇒ p = 1 − 分/100（高分=红），与其他两张图同读法。 */
 export function scoreTip(rows) {
   if (!rows || !rows.length) return '暂无轨迹';
-  const cells = rows.map((t) => {
-    const v = Number(t[1]);
-    return { ds: String(t[0]).slice(5).replace('-', ''), txt: v.toFixed(0), p: 1 - v / 100 };
-  });
   const vs = rows.map((t) => Number(t[1]));
-  return heatGrid('近 ' + rows.length + ' 交易日 · 迁移强度（0-100）', cells,
-    '格子=当日迁移强度（左→右由上到下）· 红=高迁移 · 高迁移档前瞻更差 · 最低 ' + Math.min.apply(null, vs).toFixed(1)
-    + ' / 最高 ' + Math.max.apply(null, vs).toFixed(1));
+  return heatGrid(
+    `近 ${rows.length} 交易日 · 迁移强度（0-100）`,
+    rows.map((t, i) => ({ ds: String(t[0]).slice(5).replace('-', ''), txt: vs[i].toFixed(0), p: 1 - vs[i] / 100 })),
+    `格子=当日迁移强度（左→右由上到下）· 红=高迁移 · 高迁移档前瞻更差 · 最低 ${Math.min(...vs).toFixed(1)} / 最高 ${Math.max(...vs).toFixed(1)}`,
+  );
 }
 
-/** 板块评分轨迹：逐日走同一个 scoreMapOf，再交给 scoreTip（8002 `boardScoreTip` 逐字）。 */
 export function boardScoreTip(C, j, dayB, drillL1) {
   const rows = [];
   for (let k = 29; k >= 0; k--) {
     const di = dayB - k;
-    if (di < 0) continue;
-    const m = C.scoreMapOf(di, drillL1);
-    if (!m || !m.has(j)) continue;
-    rows.push([C.dates[di], m.get(j)]);
+    if (di >= 0) { const m = C.scoreMapOf(di, drillL1); if (m && m.has(j)) rows.push([C.dates[di], m.get(j)]); }
   }
   return scoreTip(rows);
 }
 
-/** 名次变化徽标（8002 `mvHtml` app.js:995 逐字：类名 .rank-mv、箭头 ⬆⬇、前值缺失时 NEW）。 */
 export function mvHtml(cur, prev) {
   if (cur == null) return '';
   if (prev == null) return '<span class="rank-mv up">NEW</span>';
-  if (prev > cur) return '<span class="rank-mv up">⬆' + (prev - cur) + '</span>';
-  if (prev < cur) return '<span class="rank-mv dn">⬇' + (cur - prev) + '</span>';
-  return '<span class="rank-mv flat">—</span>';
+  return prev > cur ? `<span class="rank-mv up">⬆${prev - cur}</span>` : (prev < cur ? `<span class="rank-mv dn">⬇${cur - prev}</span>` : '<span class="rank-mv flat">—</span>');
 }
 
-/** 8002 `renderList` 内的 `hitOf()`（app.js:1017-1040 逐字搬出）。 */
 export function hitOf(hitDays, nRank, j, dates) {
   let hits = 0;
-  const cells = [];
-  for (const hd of hitDays) {
+  const cells = hitDays.map((hd) => {
     const on = hd.set.has(j);
     if (on) hits++;
-    const rk = hd.rk[j];
-    cells.push({ ds: dates[hd.d] ? dates[hd.d].slice(5).replace('-', '') : String(hd.d), rank: rk, on: on });
-  }
-  cells.reverse();   // 展示顺序：旧→新（最新一天排在最后，2026-10-18 主人要求）
-  return { hits: hits, total: hitDays.length, cells: cells, nRank: nRank };
+    return { ds: dates[hd.d] ? dates[hd.d].slice(5).replace('-', '') : String(hd.d), rank: hd.rk[j], on };
+  }).reverse();
+  return { hits, total: hitDays.length, cells, nRank };
 }
 
-/** 取近 30 日的榜位集合与排名（8002 `renderList` 顶部同款：一次取齐，避免逐行重算卡顿）。 */
 export function collectHitDays(C, side, dayB, winN, drillL1) {
   const hitDays = [];
   for (let hd = dayB; hd >= Math.max(0, dayB - HIT_WIN + 1); hd--) {
     const hs = C.boardSets(hd, winN, drillL1);
-    if (!hs) continue;
-    hitDays.push({ d: hd, set: (side === 'in' ? hs.inSet : hs.outSet), rk: C.rankMapBy(hd, winN, drillL1) });
+    if (hs) hitDays.push({ d: hd, set: side === 'in' ? hs.inSet : hs.outSet, rk: C.rankMapBy(hd, winN, drillL1) });
   }
-  let nRank = 0;
-  if (hitDays.length) {
-    // compute.js 的 rankMapBy 返回 { j -> 名次 }（8002 返回数组，取值语义等价）。
-    // 色阶分母 = 当日 rankMap 里非空项数，两种形状都要能数。
-    const rk0 = hitDays[0].rk || {};
-    if (Array.isArray(rk0)) {
-      for (const v of rk0) if (v != null) nRank++;
-    } else {
-      for (const k of Object.keys(rk0)) if (rk0[k] != null) nRank++;
-    }
-  }
-  return { hitDays, nRank };
+  return { hitDays, nRank: hitDays.length ? Object.values(hitDays[0].rk || {}).filter((v) => v != null).length : 0 };
 }
 
-/* ---------------------------------------------------------------- 榜单 */
+function bindHoverTip(node, getHtml, tipShow, tipHide) {
+  if (!tipShow) return;
+  node.addEventListener('mouseenter', (ev) => { const h = getHtml(); if (h) tipShow(h, ev, false, true); });
+  node.addEventListener('mousemove', (ev) => tipShow(null, ev, true));
+  node.addEventListener('mouseleave', () => tipHide?.());
+}
 
-/**
- * 建一张榜（8002 `renderList` 的 DOM 结构逐字）。
- *
- * @param {object} o
- * @param {string} o.side      in | out
- * @param {string} o.title     面板标题（8002 是 lvName + ' · 活跃市值变化 前10%'）
- * @param {object} o.C         compute 实例
- * @param {object} o.state     {dayB, winN, drillL1, sortKey, sortDir}
- * @param {object} o.flowMap   code -> {main, amv_pct, real_pct, diverge, bull, main_days}
- * @param {boolean} o.idxMode  指数层：CSS 会隐藏评分/在榜/权重/变化/活跃涨跌列（.panels.idx）
- * @param {Array} [o.rowsAll]  指数层全量行（给了就整列全显，不切 10%；compute.computeAllRows）
- * @param {string} [o.selCode] 指数层当前选中项（行加 .sel，8002 renderIdxDetail 同口径）
- * @param {function} [o.onSelect] 指数层点行 = 选右侧详情（不弹卡）
- * @param {function} o.onSort / o.onOpen / o.tipShow / o.tipHide
- */
 export function buildPanel(o) {
   const { side, title, C, state, flowMap, idxMode, onSort, onOpen, tipShow, tipHide } = o;
-  const flowMeta = o.flowMeta || null;
-  const mainlineMap = o.mainlineMap || {};
-  const rowsAll = Array.isArray(o.rowsAll) ? o.rowsAll : null;
-  const selCode = o.selCode || null;
-  const mlTableFilter = o.mlTableFilter || 'all';
+  const flowMeta = o.flowMeta || null, mainlineMap = o.mainlineMap || {};
+  const rowsAll = Array.isArray(o.rowsAll) ? o.rowsAll : null, selCode = o.selCode || null, mlTableFilter = o.mlTableFilter || 'all';
   const inSide = side === 'in';
-  const panel = el('div', {
-    class: 'panel ' + (inSide ? 'panel-in' : 'panel-out') + ' side-' + (idxMode ? 'idx' : side),
-  });
+  const panel = el('div', { class: `panel ${inSide ? 'panel-in' : 'panel-out'} side-${idxMode ? 'idx' : side}` });
 
   const hd = el('div', { class: 'panel-hd' });
-  hd.append(el('span', { class: 'sw ' + (inSide ? 'sw-in' : 'sw-out') }), el('span', null, title));
+  hd.append(el('span', { class: `sw ${inSide ? 'sw-in' : 'sw-out'}` }), el('span', null, title));
   if (flowMeta && flowMeta.live) {
     const isClose = flowMeta.phase === 'post_close_transition';
-    const lbl = isClose ? '涨跌收盘实时' : '涨跌实时';
-    const tip = '真实涨跌已叠加当日' + (isClose ? '收盘定格行情' : '盘中实时行情')
-      + (flowMeta.date ? '（' + flowMeta.date + (flowMeta.asof ? ' ' + String(flowMeta.asof).slice(11, 16) : '') + '）' : '')
-      + '；活跃涨跌仍为 AMV 口径';
-    hd.append(el('span', { class: 'sec-live-badge' + (isClose ? ' is-close' : ''), title: tip }, lbl));
+    const tip = `真实涨跌已叠加当日${isClose ? '收盘定格行情' : '盘中实时行情'}${flowMeta.date ? `（${flowMeta.date}${flowMeta.asof ? ' ' + String(flowMeta.asof).slice(11, 16) : ''}）` : ''}；活跃涨跌仍为 AMV 口径`;
+    hd.append(el('span', { class: 'sec-live-badge' + (isClose ? ' is-close' : ''), title: tip }, isClose ? '涨跌收盘实时' : '涨跌实时'));
   }
-  panel.append(hd);
 
-  // 表头：当前排序键高亮 + 方向（8002 index.html 的 col-hd：可排序列是 button，其余是 span）
   const colHd = el('div', { class: 'col-hd' });
-  for (const c of COLS) {
-    const sortable = !!c.k;
-    if (!sortable) {
-      colHd.append(el('span', { class: 'th ' + c.cls, title: c.tip || null }, c.t));
-      continue;
-    }
-    const on = state.sortKey === c.k;
-    const colTip = (c.k === 'real_pct' && flowMeta && flowMeta.live)
-      ? (c.tip + '（当前展示当日' + (flowMeta.phase === 'post_close_transition' ? '收盘实时' : '实时') + '涨跌）')
-      : c.tip;
-    const b = el('button', {
-      type: 'button',
-      class: 'th ' + c.cls + (on ? ' on' : ''),
-      'data-k': c.k,
-      title: colTip || null,
-    });
-    b.append(document.createTextNode(c.t));
+  for (const [k, t, cls, tip] of COLS) {
+    if (!k) { colHd.append(el('span', { class: 'th ' + cls, title: tip }, t)); continue; }
+    const on = state.sortKey === k;
+    const colTip = (k === 'real_pct' && flowMeta?.live) ? `${tip}（当前展示当日${flowMeta.phase === 'post_close_transition' ? '收盘实时' : '实时'}涨跌）` : tip;
+    const b = el('button', { type: 'button', class: `th ${cls}${on ? ' on' : ''}`, 'data-k': k, title: colTip, onclick: () => onSort(k) });
+    b.append(document.createTextNode(t));
     if (on) b.append(el('i', { class: 'arr' }));
-    b.addEventListener('click', () => onSort(c.k));
     colHd.append(b);
   }
-  panel.append(colHd);
+  panel.append(hd, colHd);
 
-  const list = el('ol', { class: 'list', 'data-side': side });
-  const lists = C.computeBoardLists(state.dayB);
+  const list = el('ol', { class: 'list', 'data-side': side }), lists = C.computeBoardLists(state.dayB);
   let rows = rowsAll || (inSide ? lists.topIn : lists.topOut);
   let exits = rowsAll ? [] : (inSide ? lists.exitsIn : lists.exitsOut);
-
-  /* 表格主线筛选（2026-12-08）：只过滤显示，不改榜单口径。 */
   const nBefore = rows.length;
-  const hasFilter = !idxMode && mlTableFilter !== 'all';
-  if (hasFilter) {
-    const passFilters = (r) => {
-      const ml = mainlineMap[r.code];
-      const bk = ml && ml.badge_key;
+  if (!idxMode && mlTableFilter !== 'all') {
+    const pass = (r) => {
+      const bk = mainlineMap[r.code]?.badge_key;
       if (mlTableFilter === 'active') return bk === 'accel' || bk === 'pullback' || bk === 'watch';
       if (mlTableFilter === 'no_broken') return bk !== 'broken';
       return true;
     };
-    rows = rows.filter(passFilters);
-    exits = exits.filter(passFilters);
+    rows = rows.filter(pass); exits = exits.filter(pass);
   }
-
   if (!rows.length && !exits.length) {
-    const win = state.winN + '天';
     const label = mlTableFilter === 'active' ? '仅主线' : (mlTableFilter === 'no_broken' ? '剔走坏' : '');
-    list.append(el('li', { class: 'rb-empty' },
-      label
-        ? '当前筛选（' + label + '）下无板块（筛选前 ' + nBefore + ' 个）'
-        : (lists.warmup ? '该日历史不足 ' + win + '（窗口未填满）' : '该窗口无有效板块')));
+    list.append(el('li', { class: 'rb-empty' }, label ? `当前筛选（${label}）下无板块（筛选前 ${nBefore} 个）` : (lists.warmup ? `该日历史不足 ${state.winN}天（窗口未填满）` : '该窗口无有效板块')));
     panel.append(list);
     return panel;
   }
 
-  // 在榜：一次取齐近 30 交易日（8002 同款；逐行重算 90 行 × 30 日会卡）
-  // 指数层该列被 CSS 隐藏 ⇒ 不算（点行换选中会重画整表，30 日 × boardSets 是白花的时间）
-  const { hitDays, nRank } = idxMode
-    ? { hitDays: [], nRank: 0 }
-    : collectHitDays(C, inSide ? 'in' : 'out', state.dayB, state.winN, state.drillL1);
-
+  const { hitDays, nRank } = idxMode ? { hitDays: [], nRank: 0 } : collectHitDays(C, inSide ? 'in' : 'out', state.dayB, state.winN, state.drillL1);
   const addRow = (r, i, isExit) => {
     const li = el('li', { class: 'row' + (isExit ? ' is-exit' : '') + (selCode && r.code === selCode ? ' sel' : '') });
-    li.dataset.code = r.code;
-    li.dataset.j = String(r.j);
-    const row = el('button', { type: 'button', class: 'row-hd', 'aria-expanded': 'false' });
+    li.dataset.code = r.code; li.dataset.j = String(r.j);
+    const row = el('button', { type: 'button', class: 'row-hd', 'aria-expanded': 'false', onclick: () => (idxMode && o.onSelect ? o.onSelect(r.code, r.name) : onOpen(r.code, r.name)) });
+    const fm = flowMap[r.code] || {}, nm = el('span', { class: 'nm' });
+    if (fm.bull != null) nm.append(el('span', { class: 'dk ' + (fm.bull ? 'bull' : 'bear'), title: fm.bull ? '双轨确认多头（AMV 站上 MA10 / 共振或二次确认）' : '双轨确认空头（AMV 跌破 MA10 / 共振或二次确认）' }, fm.bull ? '多' : '空'));
+    const nmT = el('span', { class: 'nm-t', title: idxMode ? `${r.code} · 点击开详情卡` : r.code }, r.name || r.code);
+    if (idxMode) { nmT.style.cursor = 'pointer'; nmT.addEventListener('click', (ev) => { ev.stopPropagation(); onOpen(r.code, r.name); }); }
+    nm.append(nmT);
+    if (!idxMode) { const mlEl = mlBadgeEl(mainlineMap[r.code]); if (mlEl) nm.append(mlEl); }
 
-    // 名次变化（8002: .mv 内是 mvHtml 的 span）
-    const mvEl = el('span', { class: 'mv' });
-    mvEl.innerHTML = isExit ? '' : mvHtml(r.rank, r.rankPrev);
-    row.append(mvEl);
-
-    // 序号
-    row.append(el('span', { class: 'rk' }, isExit ? '退出' : String(i + 1)));
-
-    // 名称 + 多空 + 徽标（顺序照 8002：.nm > .dk + .nm-t + .streak + .badge）
-    const nm = el('span', { class: 'nm' });
-    const fm0 = flowMap[r.code] || {};
-    const bl0 = (fm0.bull != null) ? fm0.bull : null;
-    if (bl0 != null) {
-      nm.append(el('span', {
-        class: 'dk ' + (bl0 ? 'bull' : 'bear'),
-        title: bl0 ? '双轨确认多头（AMV 站上 MA10 / 共振或二次确认）' : '双轨确认空头（AMV 跌破 MA10 / 共振或二次确认）',
-      }, bl0 ? '多' : '空'));
-    }
-    nm.append(el('span', { class: 'nm-t', title: r.code }, r.name || r.code));
-    if (!idxMode) {
-      const mlEl = mlBadgeEl(mainlineMap[r.code]);
-      if (mlEl) nm.append(mlEl);
-    }
-    /* 指数层（2026-11-05 标注 81）：点行只换右栏，**点名称**弹详情卡——
-       两种打开方式互不覆盖，名字额外给个提示。 */
-    if (idxMode) {
-      const nmT = nm.querySelector('.nm-t');
-      nmT.style.cursor = 'pointer';
-      nmT.title = r.code + ' · 点击开详情卡';
-      nmT.addEventListener('click', (ev) => { ev.stopPropagation(); onOpen(r.code, r.name); });
-    }
-
-    /* 徽标三态取一（8002 app.js:1075-1095 逐字）：
-     *   前一日在榜（streak≥2）      → 连N（≥3 日红框）
-     *   前一日不在榜且 3 日内跌出过 → 赭色「重入」
-     *   前一日不在榜且 3 日外无记录 → gold「NEW」
-     *   streak<=1 且非重入/非NEW（含「换边」）→ 不渲染任何徽标
-     * 两个槽位都建出来（DOM 与 8002 一致），只写其中一个。 */
-    const st = el('span', { class: 'streak' });
-    const bd = el('span', { class: 'badge' });
-    let state3 = 'none';
+    const st = el('span', { class: 'streak' }), bd = el('span', { class: 'badge' });
     if (!isExit && !r.noBadge) {
-      if (r.streak >= 2) state3 = r.streak >= 3 ? 'streakHot' : 'streak';
-      else if (r.isReentry) state3 = 're';
-      else if (r.isNew) state3 = 'new';
-      else state3 = 'none';
-    }
-    if (state3 === 'streak' || state3 === 'streakHot') {
-      st.textContent = '连' + r.streak;
-      st.classList.add('on');
-      if (state3 === 'streakHot') st.classList.add('hot');
-    } else if (state3 === 're') {
-      bd.textContent = '重入';
-      bd.classList.add('is-re');
-    } else if (state3 === 'new') {
-      bd.textContent = 'NEW';
-      bd.classList.add('is-new');
+      if (r.streak >= 2) { st.textContent = '连' + r.streak; st.classList.add('on'); if (r.streak >= 3) st.classList.add('hot'); }
+      else if (r.isReentry) { bd.textContent = '重入'; bd.classList.add('is-re'); }
+      else if (r.isNew) { bd.textContent = 'NEW'; bd.classList.add('is-new'); }
     }
     nm.append(st, bd);
-    row.append(nm);
 
-    // 评分（8002：悬停看近 30 日评分轨迹，同一张色格图）
-    const scCls = r.score == null ? ' fl' : (r.score >= 70 ? ' hot' : (r.score <= 30 ? ' cold' : ''));
-    const scEl = el('span', { class: 'score' + scCls }, r.score == null ? '—' : String(r.score));
-    scEl.title = '迁移强度 = 1/3/5/10/20 日权重变化的横截面排名百分位加权（0.15/0.20/0.25/0.25/0.15），数值越高＝份额迁移越强；越高≠越好，不能当买入排序，正确用法是剔末档';
-    if (!idxMode && tipShow) {
-      scEl.addEventListener('mouseenter', (ev) => {
-        const html = boardScoreTip(C, r.j, state.dayB, state.drillL1);
-        if (!html) return;
-        tipShow(html, ev, false, true);
-      });
-      scEl.addEventListener('mousemove', (ev) => tipShow(null, ev, true));
-      scEl.addEventListener('mouseleave', () => tipHide && tipHide());
-    }
-    row.append(scEl);
-
-    // 权重
-    row.append(el('span', { class: 'weight' }, (r.weight / 1e6 * 100).toFixed(2) + '%'));
-    // 权重变化
-    row.append(el('span', { class: 'delta ' + (isExit ? 'flat' : clsNum(r.d)) },
-      (r.d / 1e6 * 100 >= 0 ? '+' : '') + (r.d / 1e6 * 100).toFixed(2)));
-    // 活跃涨跌 / 真实涨跌 / 主力
-    const fm = flowMap[r.code] || {};
-    const ap = (fm.amv_pct != null) ? fm.amv_pct : null;
-    row.append(el('span', { class: 'amvp ' + clsNum(ap) }, ap == null ? '—' : fmtPctNum(ap)));
-    const rp = (fm.real_pct != null) ? fm.real_pct : null;
-    row.append(el('span', { class: 'realp ' + clsNum(rp) }, rp == null ? '—' : fmtPctNum(rp)));
-    const mn = fm.main;
-    const nd = fm.main_days || 0;
-    row.append(el('span', {
-      class: 'mainp ' + (mn == null ? 'flat' : (mn > 0 ? 'flow-pos' : (mn < 0 ? 'flow-neg' : 'flat'))),
-      title: '主力动向（L2_AMO复刻，' + state.winN + '日累加，' + nd + '日有效，亿元）',
-    }, mn == null ? '—' : (mn > 0 ? '+' : '') + (mn / 10000).toFixed(2) + '亿'));
-
-    // 在榜（8002：.hits + heatGrid 浮层；指数模式该列被 CSS 隐藏）
+    const scEl = el('span', { class: 'score' + (r.score == null ? ' fl' : (r.score >= 70 ? ' hot' : (r.score <= 30 ? ' cold' : ''))), title: SCORE_TIP }, r.score == null ? '—' : String(r.score));
+    if (!idxMode) bindHoverTip(scEl, () => boardScoreTip(C, r.j, state.dayB, state.drillL1), tipShow, tipHide);
+    const ap = fm.amv_pct ?? null, rp = fm.real_pct ?? null, mn = fm.main;
     const h = hitOf(hitDays, nRank, r.j, C.dates);
-    const htEl = el('span', {
-      class: 'hits' + (h.hits >= 15 ? ' hot' : (h.hits >= 8 ? ' warm' : '')),
-    }, h.total ? (h.hits + '/' + h.total) : '—');
-    if (tipShow) {
-      htEl.addEventListener('mouseenter', (ev) => tipShow(hitMapHtml(h, state.sortKey, state.winN), ev, false, true));
-      htEl.addEventListener('mousemove', (ev) => tipShow(null, ev, true));
-      htEl.addEventListener('mouseleave', () => tipHide && tipHide());
-    }
-    row.append(htEl);
+    const htEl = el('span', { class: 'hits' + (h.hits >= 15 ? ' hot' : (h.hits >= 8 ? ' warm' : '')) }, h.total ? `${h.hits}/${h.total}` : '—');
+    bindHoverTip(htEl, () => hitMapHtml(h, state.sortKey, state.winN), tipShow, tipHide);
 
-    row.append(el('span', { class: 'chev' }, '›'));
-    row.addEventListener('click', () => {
-      if (idxMode && o.onSelect) { o.onSelect(r.code, r.name); return; }
-      onOpen(r.code, r.name);
-    });
-    li.append(row);
-    li.append(el('div', { class: 'row-body' }));   // 8002 rowTpl 里也有这一层（行内展开已退役，保留结构）
+    row.append(
+      el('span', { class: 'mv', html: isExit ? '' : mvHtml(r.rank, r.rankPrev) }),
+      el('span', { class: 'rk' }, isExit ? '退出' : String(i + 1)),
+      nm, scEl,
+      el('span', { class: 'weight' }, fmtPct(r.weight)),
+      el('span', { class: 'delta ' + (isExit ? 'flat' : clsNum(r.d)) }, fmtPp(r.d)),
+      el('span', { class: 'amvp ' + clsNum(ap) }, fmtPctNum(ap)),
+      el('span', { class: 'realp ' + clsNum(rp) }, fmtPctNum(rp)),
+      el('span', { class: 'mainp ' + (mn == null ? 'flat' : (mn > 0 ? 'flow-pos' : (mn < 0 ? 'flow-neg' : 'flat'))), title: `主力动向（L2_AMO复刻，${state.winN}日累加，${fm.main_days || 0}日有效，亿元）` }, mn == null ? '—' : `${mn > 0 ? '+' : ''}${(mn / 10000).toFixed(2)}亿`),
+      htEl, el('span', { class: 'chev' }, '›'),
+    );
+    li.append(row, el('div', { class: 'row-body' }));
     return li;
   };
-
   rows.forEach((r, i) => list.append(addRow(r, i, false)));
   exits.forEach((r) => list.append(addRow(r, 0, true)));
   panel.append(list);
   return panel;
 }
 
-/** 数值格式化（8002 app.js:357-361 逐字）。 */
 export const fmtPct = (v) => (v == null ? '—' : (v / 1e6 * 100).toFixed(2) + '%');
 export const fmtPp = (v) => (v == null ? '—' : (v / 1e6 * 100 >= 0 ? '+' : '') + (v / 1e6 * 100).toFixed(2));
 export const fmtAmt = (v) => (v == null ? '—' : (v / 10).toFixed(1));
 export const fmtPctNum = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%');
 export const clsNum = (v) => (v == null ? 'flat' : (v > 0 ? 'pos' : (v < 0 ? 'neg' : 'flat')));
 
-/* ---------------------------------------------------------------- 分类目录
-
-   8002 `renderDirectory` app.js:916 的结构逐字。
-   结构：.dir > button.chip（.on 为当前）。
-   v2 里没有 L1 层（8002 也已废），所以目录来自 catalog 的 l1 字段去重。
-   2026-11-15 主人定：不折叠、不渲染标题与面包屑，「全部」排在最后。 */
 export function renderDirectory(host, l1s, drillL1, onPick) {
-  // 「全部」排在最后（2026-11-15 主人定）：它是兜底项，跟在具体分类之后更顺手。
-  host.innerHTML = l1s.map((n) => '<button class="chip' + (drillL1 === n ? ' on' : '') + '" data-l1="' + esc(n) + '">' + esc(n) + '</button>').join('')
-    + '<button class="chip' + (drillL1 ? '' : ' on') + '" data-l1="">全部</button>';
-  host.querySelectorAll('.chip').forEach((b) => {
-    b.addEventListener('click', () => onPick(b.dataset.l1 || null));
-  });
+  host.innerHTML = l1s.map((n) => `<button class="chip${drillL1 === n ? ' on' : ''}" data-l1="${esc(n)}">${esc(n)}</button>`).join('') + `<button class="chip${drillL1 ? '' : ' on'}" data-l1="">全部</button>`;
+  host.querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => onPick(b.dataset.l1 || null)));
 }
 
-/** 表头排序用的下一状态：同键翻转方向，异键切过去并回到默认降序。 */
-export function nextSort(cur, dir, key) {
-  if (cur === key) return { key: key, dir: -dir };
-  return { key: key, dir: -1 };
-}
-
+export const nextSort = (cur, dir, key) => ({ key, dir: cur === key ? -dir : -1 });
 export { LEVEL_NAME };

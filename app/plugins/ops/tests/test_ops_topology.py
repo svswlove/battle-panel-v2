@@ -2,7 +2,7 @@
 """ops 插件动态拓扑聚合接口契约测试（GET /api/ops/topology）。
 
 覆盖点：
-1. `create_app()` 全量 20 插件端到端请求与 41 份产物 100% 归属 7 大数据域；
+1. 全量 20+ 插件端到端请求与 44 份产物 100% 归属 7 大数据域；
 2. 故障传播与降级：critical 产物陈旧 → hub error → 下游消费插件 degraded + stale_upstream；
 3. 根因聚类与前向 BFS：`OH_PostCloseChain` 失败归并下游 hub，无上游任务解释的 critical 陈旧 hub 独立报 incident，error 优先排序；
 4. 插件加载失败（ok=False）与禁用（enabled=False）状态及跨插件依赖降级；
@@ -205,14 +205,9 @@ def _mount_ops_app(
 # ---------------------------------------------------------------- 1. 全量 20 插件 + 41 产物
 
 
-def test_create_app_full_20_plugins_and_41_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_full_plugins_and_44_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ops_doc = _sample_ops_doc()
-    ops_file = tmp_path / "ops_status.json"
-    ops_file.write_text(json.dumps(ops_doc, ensure_ascii=False), encoding="utf-8")
-    monkeypatch.setitem(core_paths.READABLE_PANEL, "ops", ops_file)
-
-    app = core_main.create_app()
-    client = TestClient(app)
+    _, client, _ = _mount_ops_app(tmp_path, monkeypatch, ops_doc)
     res = client.get("/api/ops/topology")
     assert res.status_code == 200
     body = res.json()

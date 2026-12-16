@@ -1,81 +1,39 @@
 # -*- coding: utf-8 -*-
-"""sector 插件根路径兼容路由入口（mount via backend.root_entry）。
-
-数据只经 `ctx.db_read` / `ctx.panel_json` / `ctx.lib` / `ctx.quotes` 取得；
-卡片/指数图表见 `cards.py`，盘中轨迹/健康/ETF 映射见 `track.py`。
-"""
+"""sector 插件根路径兼容路由入口（mount via backend.root_entry）。"""
 from __future__ import annotations
 
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 
 from app.shared.plugin_kit import load_sibling_module
 
-_cards = load_sibling_module(__file__, __package__ or "", "sector", "cards")
-_track = load_sibling_module(__file__, __package__ or "", "sector", "track")
+_cards, _track = (load_sibling_module(__file__, __package__ or "", "sector", n) for n in ("cards", "track"))
 
-AMV_DB = _cards._store.AMV_DB
-SMA_LIB = _cards.SMA_LIB
-INDICATOR_LIB = _cards.INDICATOR_LIB
-TRACK_PANEL = _track.TRACK_PANEL
-ETF_PANEL = _track.ETF_PANEL
-TEMPERATURE_JSON = _track.TEMPERATURE_JSON
-LEVELS = _cards._store.LEVELS
-CARD_TOP_W, CARD_TOP_H = _cards.CARD_TOP_W, _cards.CARD_TOP_H
-CARD_BOT_W, CARD_BOT_H = _cards.CARD_BOT_W, _cards.CARD_BOT_H
+AMV_DB, LEVELS = _cards._store.AMV_DB, _cards._store.LEVELS
+SMA_LIB, INDICATOR_LIB, MA_N = _cards.SMA_LIB, _cards.INDICATOR_LIB, _cards.MA_N
+CARD_TOP_W, CARD_TOP_H, CARD_BOT_W, CARD_BOT_H = _cards.CARD_TOP_W, _cards.CARD_TOP_H, _cards.CARD_BOT_W, _cards.CARD_BOT_H
 SPARK_W, SPARK_H = _cards.SPARK_W, _cards.SPARK_H
-AUCTION = _track.AUCTION
-STALE_SECONDS = _track.STALE_SECONDS
-IDX_CODES = _track.IDX_CODES
-IDX_CACHE_TTL = _track.IDX_CACHE_TTL
-_IDX_LOCK = _track._IDX_LOCK
-_IDX_CACHE = _track._IDX_CACHE
-ETF_SKELETON = _track.ETF_SKELETON
-MA_N = _cards.MA_N
+TRACK_PANEL, ETF_PANEL, TEMPERATURE_JSON = _track.TRACK_PANEL, _track.ETF_PANEL, _track.TEMPERATURE_JSON
+AUCTION, STALE_SECONDS, IDX_CODES, IDX_CACHE_TTL = _track.AUCTION, _track.STALE_SECONDS, _track.IDX_CODES, _track.IDX_CACHE_TTL
+_IDX_LOCK, _IDX_CACHE, ETF_SKELETON = _track._IDX_LOCK, _track._IDX_CACHE, _track.ETF_SKELETON
 
-_mk = _cards._mk
-_finite = _cards.is_finite
-_digits = _cards.digits6
-_rolling_ma = _cards._rolling_ma
-build_sector_card = _cards.build_sector_card
-build_sector_spark = _cards.build_sector_spark
-build_sector_amv = _cards.build_sector_amv
-build_sector_kline = _cards.build_sector_kline
-build_sector_intraday = _track.build_sector_intraday
-build_backfill_status = _track.build_backfill_status
-build_health = _track.build_health
-build_etf_sector_map = _track.build_etf_sector_map
+_mk, _finite, _digits, _rolling_ma = _cards._mk, _cards.is_finite, _cards.digits6, _cards._rolling_ma
+build_sector_card, build_sector_spark = _cards.build_sector_card, _cards.build_sector_spark
+build_sector_amv, build_sector_kline = _cards.build_sector_amv, _cards.build_sector_kline
+build_sector_intraday, build_backfill_status = _track.build_sector_intraday, _track.build_backfill_status
+build_health, build_etf_sector_map, _track_stale = _track.build_health, _track.build_etf_sector_map, _track._track_stale
 
 
-def _owner() -> Any:
-    return sys.modules[__name__]
+def _bind(fn: Callable[..., Any]) -> Callable[..., Any]:
+    return lambda *a, **k: fn(*a, owner=sys.modules[__name__], **k)
 
 
-def _track_stale(last_ts: Any, now: Optional[Any] = None) -> tuple:
-    return _track._track_stale(last_ts, now=now)
-
-
-def idx_series_map(ctx: Any, date8: str) -> Dict[str, List[tuple]]:
-    return _track.idx_series_map(ctx, date8, owner=_owner())
-
-
-def fill_idx_chg(ctx: Any, snaps: Any, date8: str,
-                 today8: Optional[str] = None) -> List[Dict[str, Any]]:
-    return _track.fill_idx_chg(ctx, snaps, date8, today8=today8, owner=_owner())
-
-
-def build_sector_track(ctx: Any, date: Any) -> Dict[str, Any]:
-    return _track.build_sector_track(ctx, date, owner=_owner())
+idx_series_map, fill_idx_chg, build_sector_track = _bind(_track.idx_series_map), _bind(_track.fill_idx_chg), _bind(_track.build_sector_track)
 
 
 def register_root(ctx: Any) -> APIRouter:
-    """根路径兼容入口（manifest backend.root_entry='register_root' ⇒ 挂到 /api）。"""
     router = APIRouter()
-
-    @router.get("/etf_sector_map.json")
-    def etf_sector_map() -> Dict[str, Any]:
-        return build_etf_sector_map(ctx)
-
+    router.add_api_route("/etf_sector_map.json", lambda: build_etf_sector_map(ctx), methods=["GET"])
     return router

@@ -1,16 +1,10 @@
-/**
- * K线 v2 TradingView 级悬停自动展开级联右键菜单（纯 ESM，零裸色值，Node 可单测）。
- * 按高频交易动线 3 分组排序，支持辅助线药丸标签专属右键锁/删菜单、~90ms 防抖走廊与视口自动翻转。
- */
-
+/** K线 v2 悬停自动展开级联右键菜单（3 分组高频交易动线 + 辅助线标签菜单）。 */
 import { COLORS as LAB_COLORS, SHAPES as LAB_SHAPES, SHAPE_LABEL } from '../labels.js?v=0.9.72';
 import { isIntradayPeriod } from './store.js?v=0.9.72';
 import { formatDeltaPct } from './overlay_lines.js?v=0.9.72';
 import { isHelperLineLocked, readAuxLock } from './helper_line_drag.js?v=0.9.72';
 
-const CTX_ID = 'klv2-ctxmenu';
-const HOVER_OPEN_MS = 88;
-const HOVER_CLOSE_MS = 110;
+const CTX_ID = 'klv2-ctxmenu', HOVER_OPEN_MS = 88, HOVER_CLOSE_MS = 110, SEP = { sep: true };
 
 export const COND_TYPES = Object.freeze([
   ['stop_loss', '止损卖出', '跌到触发价卖'], ['take_profit', '止盈卖出', '涨到触发价卖'],
@@ -20,305 +14,135 @@ export const COND_TYPES = Object.freeze([
   ['signal_buy', '信号买入', '分钟信号买'],
 ]);
 
-const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtP = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v).toFixed(2) : null);
 
-/** 计算级联子菜单坐标：视口右侧不足自动向左翻转，底部不足自动向上抬升并避让顶栏 HUD（纯函数，Node 可单测）。 */
 export function computeFlyoutPosition(parentRect, subW, subH, vw, vh, minY = 8) {
   const pr = parentRect || { left: 100, right: 300, top: 100, bottom: 130 };
-  const W = Math.max(200, Number(vw) || 1280);
-  const H = Math.max(200, Number(vh) || 800);
-  const sw = Math.max(80, Number(subW) || 200);
-  const sh = Math.max(40, Number(subH) || 160);
-  const topFloor = Math.max(8, Number(minY) || 8);
-
-  const canRight = (pr.right - 2 + sw) <= (W - 8);
-  const canLeft = (pr.left + 2 - sw) >= 8;
-  let left;
-  let flippedX = false;
-  if (canRight) {
-    left = pr.right - 2;
-  } else if (canLeft) {
-    left = pr.left - sw + 2;
-    flippedX = true;
-  } else {
-    left = Math.max(8, W - sw - 8);
-    flippedX = true;
-  }
-
-  let top = pr.top - 5;
-  let flippedY = false;
-  if (top + sh > H - 8) {
-    top = Math.max(topFloor, H - sh - 8);
-    flippedY = true;
-  }
-  if (top < topFloor) top = topFloor;
-  return { left: Math.round(left), top: Math.round(top), flippedX, flippedY };
+  const W = Math.max(200, Number(vw) || 1280), H = Math.max(200, Number(vh) || 800);
+  const sw = Math.max(80, Number(subW) || 200), sh = Math.max(40, Number(subH) || 160), topFloor = Math.max(8, Number(minY) || 8);
+  const canRight = (pr.right - 2 + sw) <= (W - 8), canLeft = (pr.left + 2 - sw) >= 8;
+  const left = canRight ? (pr.right - 2) : (canLeft ? (pr.left - sw + 2) : Math.max(8, W - sw - 8));
+  let top = pr.top - 5, flippedY = false;
+  if (top + sh > H - 8) { top = Math.max(topFloor, H - sh - 8); flippedY = true; }
+  return { left: Math.round(left), top: Math.round(Math.max(topFloor, top)), flippedX: !canRight, flippedY };
 }
 
-/** 读取当前 5 项交易/辅助线显隐态及是否处于极简纯 K 线模式（纯函数，Node 可单测）。 */
 export function readAuxFlags(state) {
-  const s = state || {};
-  const t = (s.settings && s.settings.tools) || {};
-  const m = s.marks || {};
-  const cost = !!(t.cost || m.cost);
-  const order = m.order !== false;
-  const tpsl = !!(t.tpsl || m.cond);
-  const alerts = t.alerts !== false;
-  const bs = t.bs !== false && m.bs !== false;
-  const pure = !cost && !order && !tpsl && !alerts && !bs;
-  return { cost, order, tpsl, alerts, bs, pure };
+  const s = state || {}, t = s.settings?.tools || {}, m = s.marks || {};
+  const cost = !!(t.cost || m.cost), order = m.order !== false, tpsl = !!(t.tpsl || m.cond), alerts = t.alerts !== false, bs = t.bs !== false && m.bs !== false;
+  return { cost, order, tpsl, alerts, bs, pure: !cost && !order && !tpsl && !alerts && !bs };
 }
 
-/** 计算「极简纯 K 线模式」一键隐藏/恢复后的目标状态（纯函数，Node 可单测）。 */
 export function togglePureAuxState(curFlags, prevSnap) {
   const f = curFlags || { cost: true, order: true, tpsl: true, alerts: true, bs: true, pure: false };
-  if (!f.pure) {
-    return {
-      next: { cost: false, order: false, tpsl: false, alerts: false, bs: false },
-      snapshot: { cost: f.cost, order: f.order, tpsl: f.tpsl, alerts: f.alerts, bs: f.bs },
-      enteringPure: true,
-    };
-  }
-  const rest = prevSnap && (prevSnap.cost || prevSnap.order || prevSnap.tpsl || prevSnap.alerts || prevSnap.bs)
-    ? prevSnap
-    : { cost: true, order: true, tpsl: true, alerts: true, bs: true };
-  return {
-    next: Object.assign({}, rest),
-    snapshot: null,
-    enteringPure: false,
-  };
+  if (!f.pure) return { next: { cost: false, order: false, tpsl: false, alerts: false, bs: false }, snapshot: { cost: f.cost, order: f.order, tpsl: f.tpsl, alerts: f.alerts, bs: f.bs }, enteringPure: true };
+  const rest = prevSnap && (prevSnap.cost || prevSnap.order || prevSnap.tpsl || prevSnap.alerts || prevSnap.bs) ? prevSnap : { cost: true, order: true, tpsl: true, alerts: true, bs: true };
+  return { next: { ...rest }, snapshot: null, enteringPure: false };
 }
 
-/** 构建辅助线右缘药丸标签专属右键菜单树（锁定/解锁/删除撤单，纯函数，Node 可单测）。 */
 export function buildLineTagMenuTree(snap) {
-  const c = snap || {};
-  const s = c.state || {};
-  const hitLine = (c.hitLine && typeof c.hitLine === 'object') ? c.hitLine : null;
+  const c = snap || {}, s = c.state || {}, hitLine = (c.hitLine && typeof c.hitLine === 'object') ? c.hitLine : null;
   if (!hitLine) return null;
-  const lock = readAuxLock(s);
-  const hRaw = hitLine.raw || hitLine;
-  const hId = String(hitLine.id || hRaw.id || '');
-  const hKind = String(hitLine.kind || hRaw.kind || '');
-  const kindCn = hKind === 'alert' ? '预警' : (hKind === 'cost' ? '成本' : (hKind === 'order' ? '挂单' : ((hKind === 'tpsl' || hKind === 'cond') ? '条件单' : '辅助线')));
+  const lock = readAuxLock(s), hRaw = hitLine.raw || hitLine, hId = String(hitLine.id || hRaw.id || ''), hKind = String(hitLine.kind || hRaw.kind || '');
+  const kindCn = { alert: '预警', cost: '成本', order: '挂单', tpsl: '条件单', cond: '条件单' }[hKind] || '辅助线';
   const cleanLbl = String(hitLine.cleanLabel || hRaw.label || hitLine.pillText || '').replace(/^🔒\s*/, '').trim() || kindCn;
-  const items = [];
-  if (hitLine.dynamicNoDrag) {
-    items.push(
-      { act: 'noop', label: '动态均线预警（自动跟随均线）', disabled: true },
-      { act: 'aux_lock_all', label: lock.all ? '🔓 解锁全部辅助线' : '🔒 锁定全部辅助线', hint: lock.all ? '一键全解' : '防误触' },
-    );
-  } else {
-    const hLocked = isHelperLineLocked(s, { id: hId, kind: hKind });
-    items.push(
-      { act: 'aux_lock_line', label: hLocked ? '🔓 解锁此线（允许拖动）' : '🔒 锁定此线（防误触）', hint: hLocked ? '已锁' : '可拖', data: { lid: hId, lkind: hKind } },
-      { act: 'aux_lock_all', label: lock.all ? '🔓 解锁全部辅助线' : '🔒 锁定全部辅助线', hint: lock.all ? '一键全解' : '防误触' },
-    );
-  }
-  if (hKind === 'alert' && hRaw.dp_id) {
-    items.push({ sep: true }, { act: 'alert_del', label: '删除此预警', hint: '✕', cls: 'is-danger', data: { dp: hRaw.dp_id, close: '1' } });
-  } else if (hKind === 'order' && hRaw.order_id) {
-    items.push({ sep: true }, { act: 'order_cancel_line', label: '撤销此挂单', hint: '✕', cls: 'is-danger', data: { oid: hRaw.order_id } });
-  } else if ((hKind === 'tpsl' || hKind === 'cond') && hRaw.cond_id) {
-    items.push({ sep: true }, { act: 'cond_cancel_line', label: '撤销此条件单', hint: '✕', cls: 'is-danger', data: { cid: hRaw.cond_id } });
-  }
-  return {
-    header: { name: `${kindCn}标签 · ${cleanLbl}`, priceText: '', deltaText: '' },
-    items,
-  };
+  const lockAllItem = { act: 'aux_lock_all', label: lock.all ? '🔓 解锁全部辅助线' : '🔒 锁定全部辅助线', hint: lock.all ? '一键全解' : '防误触' };
+  const hLocked = !hitLine.dynamicNoDrag && isHelperLineLocked(s, { id: hId, kind: hKind });
+  const items = hitLine.dynamicNoDrag
+    ? [{ act: 'noop', label: '动态均线预警（自动跟随均线）', disabled: true }, lockAllItem]
+    : [{ act: 'aux_lock_line', label: hLocked ? '🔓 解锁此线（允许拖动）' : '🔒 锁定此线（防误触）', hint: hLocked ? '已锁' : '可拖', data: { lid: hId, lkind: hKind } }, lockAllItem];
+  if (hKind === 'alert' && hRaw.dp_id) items.push(SEP, { act: 'alert_del', label: '删除此预警', hint: '✕', cls: 'is-danger', data: { dp: hRaw.dp_id, close: '1' } });
+  else if (hKind === 'order' && hRaw.order_id) items.push(SEP, { act: 'order_cancel_line', label: '撤销此挂单', hint: '✕', cls: 'is-danger', data: { oid: hRaw.order_id } });
+  else if ((hKind === 'tpsl' || hKind === 'cond') && hRaw.cond_id) items.push(SEP, { act: 'cond_cancel_line', label: '撤销此条件单', hint: '✕', cls: 'is-danger', data: { cid: hRaw.cond_id } });
+  return { header: { name: `${kindCn}标签 · ${cleanLbl}`, priceText: '', deltaText: '' }, items };
 }
 
-/** 构建 3 分组高频交易动线菜单树（纯函数，Node 可单测）。 */
 export function buildContextMenuTree(ctx) {
-  const s = ctx.state || {};
-  const pv = fmtP(ctx.price);
-  const pText = pv ? ('¥' + pv) : '—';
-  const intra = isIntradayPeriod(ctx.period || s.period);
-  const lastPx = Number(ctx.lastPrice) > 0 ? Number(ctx.lastPrice) : null;
-  const deltaTxt = (pv && lastPx) ? formatDeltaPct(Number(pv), lastPx) : '';
-  const alerts = Array.isArray(ctx.alerts) ? ctx.alerts : [];
-  const aux = readAuxFlags(s);
-  const policy = ctx.chromePolicy || {};
-  const hideWatch = !!(policy.hideWatch || policy.blindMask);
-  const inWatch = !!(s.code && ctx.watchSet && ctx.watchSet.has(s.code));
-  const curGroup = (s.code && ctx.watchGroupOf && ctx.watchGroupOf[s.code]) || '';
-  const rawGset = s.code && ctx.watchGroupsOf && ctx.watchGroupsOf[s.code];
+  const s = ctx.state || {}, pv = fmtP(ctx.price), pText = pv ? `¥${pv}` : '—', intra = isIntradayPeriod(ctx.period || s.period);
+  const lastPx = Number(ctx.lastPrice) > 0 ? Number(ctx.lastPrice) : null, deltaTxt = (pv && lastPx) ? formatDeltaPct(Number(pv), lastPx) : '';
+  const alerts = Array.isArray(ctx.alerts) ? ctx.alerts : [], aux = readAuxFlags(s), policy = ctx.chromePolicy || {};
+  const hideWatch = !!(policy.hideWatch || policy.blindMask), inWatch = !!(s.code && ctx.watchSet?.has(s.code));
+  const curGroup = (s.code && ctx.watchGroupOf?.[s.code]) || '', rawGset = s.code && ctx.watchGroupsOf?.[s.code];
   const curSet = rawGset ? new Set(rawGset) : new Set(inWatch && curGroup ? [curGroup] : []);
-  const labels = Array.isArray(ctx.labels) ? ctx.labels : [];
-  const labelsOn = ctx.labelsOn !== false;
-  const titleName = policy.blindMask ? (ctx.headerName || '盲测标的') : (s.name || s.code || '—');
-
-  // 第 1 组 · 交易与预警（最高频）
-  const tradeChildren = [
-    { act: 'buy', label: '以此价买入 ' + pText, hint: deltaTxt || '限价', cls: 'is-up', disabled: !pv },
-    { act: 'sell', label: '以此价卖出 ' + pText, hint: deltaTxt || '限价', cls: 'is-down', disabled: !pv },
-    { sep: true },
-    {
-      id: 'cond', label: '设条件单', hint: '',
-      children: COND_TYPES.map(([k, lb, ht]) => ({ act: 'cond_pick', label: lb, hint: ht, data: { ctype: k } })),
-    },
-    { sep: true },
-    { act: 'order_list', label: '委托与记录', hint: '' },
-  ];
-
-  const alertListChildren = alerts.length
-    ? alerts.map((a) => ({
-      act: 'alert_del',
-      label: a.kind === 'line' ? ('跌破' + (a.tag || a.line) + '（动态）') : ((a.op === '>' ? '突破 ' : '跌破 ') + (fmtP(a.price) || '—')),
-      hint: a.enabled ? '删除' : '已停',
-      cls: 'is-danger',
-      data: { dp: a.dp_id },
-      keepOpen: true,
-    }))
-    : [{ act: 'noop', label: '暂无预警', disabled: true }];
-
-  const alertChildren = [
-    { act: 'alert_add', label: '突破 ' + pText, hint: '涨到提醒', data: { type: 'PRICE_ABOVE', price: pv || '' }, disabled: !pv },
-    { act: 'alert_add', label: '跌破 ' + pText, hint: '跌到提醒', data: { type: 'PRICE_BELOW', price: pv || '' }, disabled: !pv },
-  ];
-  if (!intra) {
-    alertChildren.push(
-      { sep: true },
-      {
-        id: 'alert_line', label: '白黄线预警',
-        children: [
-          { act: 'alert_add', label: '跌破白线', hint: '动态', data: { type: 'LINE_BELOW', line: 'white' } },
-          { act: 'alert_add', label: '跌破黄线', hint: '动态', data: { type: 'LINE_BELOW', line: 'yellow' } },
-        ],
-      },
-      {
-        id: 'alert_ma', label: '移动均线预警',
-        children: [['ma5', 'MA5'], ['ma10', 'MA10'], ['ma20', 'MA20'], ['ma60', 'MA60']].map(([k, lb]) => ({
-          act: 'alert_add', label: '跌破 ' + lb, hint: '动态', data: { type: 'MA_BELOW', ma: k },
-        })),
-      },
-    );
-  }
-  alertChildren.push(
-    { sep: true },
-    { id: 'alert_list', label: `本票预警 (${alerts.length}条)`, children: alertListChildren },
-  );
-
-  // 第 2 组 · 自选与标签（三类非互斥：持仓 / 自选+自建 / 每日选股；移出直接点二级菜单 ★）
-  const isMmddGrp = (g) => !!g && /^\d{4}$/.test(String(g.name || '').trim());
-  const menuGroups = (Array.isArray(ctx.watchGroups) ? ctx.watchGroups : []).filter((g) => !isMmddGrp(g));
+  const labels = Array.isArray(ctx.labels) ? ctx.labels : [], labelsOn = ctx.labelsOn !== false;
+  const menuGroups = (Array.isArray(ctx.watchGroups) ? ctx.watchGroups : []).filter((g) => g && !/^\d{4}$/.test(String(g.name || '').trim()));
   const customIds = new Set(menuGroups.filter((g) => g.id !== 'stock_holdings' && g.id !== 'stock_default').map((g) => g.id));
   const inWatchlist = curSet.has('stock_default') || [...curSet].some((gid) => customIds.has(gid));
-  const mmddGid = String(ctx.mmddGroup || '');
-  const mmddName = String(ctx.mmddName || '');
-  const inMmdd = !!(mmddGid && curSet.has(mmddGid));
-  const watchChildren = menuGroups.map((g) => {
-    const on = g.id === 'stock_default' ? inWatchlist : curSet.has(g.id);
-    return { act: 'watch_grp', label: g.name, star: on, data: { gid: g.id, gname: g.name, on: on ? '1' : '0' } };
-  });
-  if (!watchChildren.length) watchChildren.push({ act: 'noop', label: ctx.watchGroups ? '无自选分组' : '分组加载中…', disabled: true });
-  watchChildren.push({ sep: true }, { act: 'watch_newgrp', label: '新建分组…', hint: '＋' });
+  const mmddGid = String(ctx.mmddGroup || ''), mmddName = String(ctx.mmddName || ''), inMmdd = !!(mmddGid && curSet.has(mmddGid));
 
+  const tradeChildren = [
+    { act: 'buy', label: `以此价买入 ${pText}`, hint: deltaTxt || '限价', cls: 'is-up', disabled: !pv },
+    { act: 'sell', label: `以此价卖出 ${pText}`, hint: deltaTxt || '限价', cls: 'is-down', disabled: !pv },
+    SEP, { id: 'cond', label: '设条件单', hint: '', children: COND_TYPES.map(([k, lb, ht]) => ({ act: 'cond_pick', label: lb, hint: ht, data: { ctype: k } })) },
+    SEP, { act: 'order_list', label: '委托与记录', hint: '' },
+  ];
+  const alertChildren = [
+    { act: 'alert_add', label: `突破 ${pText}`, hint: '涨到提醒', data: { type: 'PRICE_ABOVE', price: pv || '' }, disabled: !pv },
+    { act: 'alert_add', label: `跌破 ${pText}`, hint: '跌到提醒', data: { type: 'PRICE_BELOW', price: pv || '' }, disabled: !pv },
+    ...(intra ? [] : [SEP,
+      { id: 'alert_line', label: '白黄线预警', children: [['white', '跌破白线'], ['yellow', '跌破黄线']].map(([line, label]) => ({ act: 'alert_add', label, hint: '动态', data: { type: 'LINE_BELOW', line } })) },
+      { id: 'alert_ma', label: '移动均线预警', children: [['ma5', 'MA5'], ['ma10', 'MA10'], ['ma20', 'MA20'], ['ma60', 'MA60']].map(([ma, lb]) => ({ act: 'alert_add', label: `跌破 ${lb}`, hint: '动态', data: { type: 'MA_BELOW', ma } })) },
+    ]),
+    SEP, { id: 'alert_list', label: `本票预警 (${alerts.length}条)`, children: alerts.length
+      ? alerts.map((a) => ({ act: 'alert_del', label: a.kind === 'line' ? `跌破${a.tag || a.line}（动态）` : `${a.op === '>' ? '突破 ' : '跌破 '}${fmtP(a.price) || '—'}`, hint: a.enabled ? '删除' : '已停', cls: 'is-danger', data: { dp: a.dp_id }, keepOpen: true }))
+      : [{ act: 'noop', label: '暂无预警', disabled: true }] },
+  ];
+  const watchChildren = [
+    ...(menuGroups.length
+      ? menuGroups.map((g) => { const on = g.id === 'stock_default' ? inWatchlist : curSet.has(g.id); return { act: 'watch_grp', label: g.name, star: on, data: { gid: g.id, gname: g.name, on: on ? '1' : '0' } }; })
+      : [{ act: 'noop', label: ctx.watchGroups ? '无自选分组' : '分组加载中…', disabled: true }]),
+    SEP, { act: 'watch_newgrp', label: '新建分组…', hint: '＋' },
+  ];
   const labelChildren = [
     { act: 'lab_new', label: '新建标签…', hint: '＋' },
     { act: 'lab_show', label: '显示本票标签', checked: labelsOn, keepOpen: true },
-    { sep: true },
-    { act: 'lab_clear', label: '清空本票标签', hint: labels.length ? (labels.length + '条') : '', disabled: !labels.length, cls: 'is-danger' },
+    SEP, { act: 'lab_clear', label: '清空本票标签', hint: labels.length ? `${labels.length}条` : '', disabled: !labels.length, cls: 'is-danger' },
   ];
-
-  // 第 3 组 · 交易与辅助线（高频显隐开关 + 极简纯 K 线模式）
   const auxChildren = [
-    { act: 'aux_toggle', label: '持仓成本线', checked: aux.cost, data: { aux: 'cost' }, keepOpen: true },
-    { act: 'aux_toggle', label: '委托挂单线', checked: aux.order, data: { aux: 'order' }, keepOpen: true },
-    { act: 'aux_toggle', label: '止盈止损线', checked: aux.tpsl, data: { aux: 'tpsl' }, keepOpen: true },
-    { act: 'aux_toggle', label: '价格预警线', checked: aux.alerts, data: { aux: 'alerts' }, keepOpen: true },
-    { act: 'aux_toggle', label: '历史买卖标记', checked: aux.bs, data: { aux: 'bs' }, keepOpen: true },
-    { sep: true },
-    {
-      act: 'aux_pure',
-      label: aux.pure ? '✨ 恢复交易辅助线' : '✨ 极简纯 K 线模式',
-      hint: aux.pure ? '已隐藏' : '一键全隐',
-      cls: aux.pure ? 'is-pure-on' : '',
-      keepOpen: true,
-    },
-  ];
-
-  const items = [
-    { group: '交易与预警' },
-    { id: 'trade', label: pv ? `以此价买卖 (${pText})` : '以此价买卖', children: tradeChildren },
-    { id: 'alert', label: pv ? `设价格预警 (${pText})` : '设价格预警', hint: alerts.length ? (alerts.length + '条') : '', children: alertChildren },
-    { sep: true },
-    { group: '自选与标签' },
-  ];
-  if (!hideWatch) {
-    items.push(
-      { id: 'watch', label: (inWatchlist || curSet.has('stock_holdings')) ? '加入自选 ★' : '加入自选', children: watchChildren },
-      { act: 'watch_sel', label: (inMmdd ? '已入选股' : '加入选股') + (mmddName ? ` (${mmddName})` : ''), star: inMmdd, data: { on: inMmdd ? '1' : '0', gid: mmddGid, gname: mmddName } },
-    );
-  }
-  items.push(
-    { id: 'label', label: '本票标签', hint: labels.length ? (labels.length + '条') : '', children: labelChildren },
-    { sep: true },
-    { group: '交易与辅助线' },
-    { id: 'aux', label: '交易与辅助线', hint: aux.pure ? '极简' : '', children: auxChildren },
-  );
-
-  return {
-    header: { name: titleName, priceText: pText, deltaText: deltaTxt, deltaUp: pv && lastPx ? Number(pv) >= lastPx : null },
-    items,
-  };
-}
-
-/** 构造标签芯片右键菜单树（纯函数）。 */
-export function buildChipMenuTree(lb, idx) {
-  if (!lb) return null;
-  const styleChildren = [
-    { swatches: LAB_COLORS, activeColor: lb.color, idx },
-    { sep: true },
-    ...LAB_SHAPES.map((sh) => ({
-      act: 'chip_shp', label: SHAPE_LABEL[sh] || sh, checked: sh === lb.shape, data: { idx, sh }, keepOpen: true,
-    })),
+    ...[['cost', '持仓成本线'], ['order', '委托挂单线'], ['tpsl', '止盈止损线'], ['alerts', '价格预警线'], ['bs', '历史买卖标记']].map(([k, label]) => ({ act: 'aux_toggle', label, checked: aux[k], data: { aux: k }, keepOpen: true })),
+    SEP, { act: 'aux_pure', label: aux.pure ? '✨ 恢复交易辅助线' : '✨ 极简纯 K 线模式', hint: aux.pure ? '已隐藏' : '一键全隐', cls: aux.pure ? 'is-pure-on' : '', keepOpen: true },
   ];
   return {
-    header: { name: '标签 · ' + lb.text, priceText: '', deltaText: '' },
+    header: { name: policy.blindMask ? (ctx.headerName || '盲测标的') : (s.name || s.code || '—'), priceText: pText, deltaText: deltaTxt, deltaUp: pv && lastPx ? Number(pv) >= lastPx : null },
     items: [
-      { act: 'chip_edit', label: '修改文字…', hint: '双击', data: { idx } },
-      { id: 'chip_style', label: '更改颜色 / 形态', children: styleChildren },
-      { sep: true },
-      { act: 'chip_del', label: '删除标签', cls: 'is-danger', data: { idx } },
+      { group: '交易与预警' },
+      { id: 'trade', label: pv ? `以此价买卖 (${pText})` : '以此价买卖', children: tradeChildren },
+      { id: 'alert', label: pv ? `设价格预警 (${pText})` : '设价格预警', hint: alerts.length ? `${alerts.length}条` : '', children: alertChildren },
+      SEP, { group: '自选与标签' },
+      ...(hideWatch ? [] : [
+        { id: 'watch', label: (inWatchlist || curSet.has('stock_holdings')) ? '加入自选 ★' : '加入自选', children: watchChildren },
+        { act: 'watch_sel', label: (inMmdd ? '已入选股' : '加入选股') + (mmddName ? ` (${mmddName})` : ''), star: inMmdd, data: { on: inMmdd ? '1' : '0', gid: mmddGid, gname: mmddName } },
+      ]),
+      { id: 'label', label: '本票标签', hint: labels.length ? `${labels.length}条` : '', children: labelChildren },
+      SEP, { group: '交易与辅助线' },
+      { id: 'aux', label: '交易与辅助线', hint: aux.pure ? '极简' : '', children: auxChildren },
     ],
   };
 }
 
-/** 悬停自动展开级联右键菜单控制器。 */
-export function createCtxMenu(deps) {
-  const d = deps || {};
-  let rootEl = null;
-  let flyouts = []; // [{ level, el, key, parentItemEl }]
-  let openTimer = 0;
-  let closeTimer = 0;
-  let curCtx = null;
-  let curTree = null;
-  let curMode = 'root'; // 'root' | 'chip'
-  let chipIdx = -1;
-  let openPath = []; // active submenu ids per level
-  let pureSnap = null;
-  let globalBound = false;
-  const cleanups = [];
+export function buildChipMenuTree(lb, idx) {
+  if (!lb) return null;
+  return {
+    header: { name: `标签 · ${lb.text}`, priceText: '', deltaText: '' },
+    items: [
+      { act: 'chip_edit', label: '修改文字…', hint: '双击', data: { idx } },
+      { id: 'chip_style', label: '更改颜色 / 形态', children: [{ swatches: LAB_COLORS, activeColor: lb.color, idx }, SEP, ...LAB_SHAPES.map((sh) => ({ act: 'chip_shp', label: SHAPE_LABEL[sh] || sh, checked: sh === lb.shape, data: { idx, sh }, keepOpen: true }))] },
+      SEP, { act: 'chip_del', label: '删除标签', cls: 'is-danger', data: { idx } },
+    ],
+  };
+}
 
-  const getMinY = () => {
-    try {
-      const v = getComputedStyle(document.documentElement).getPropertyValue('--sim-hud-h');
-      const n = parseFloat(v);
-      return (Number.isFinite(n) && n > 0 ? n : 0) + 8;
-    } catch (e) { return 8; }
-  };
-  const clearTimers = () => {
-    if (openTimer) { clearTimeout(openTimer); openTimer = 0; }
-    if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
-  };
+export function createCtxMenu(deps) {
+  const d = deps || {}, cleanups = [];
+  let rootEl = null, flyouts = [], openTimer = 0, closeTimer = 0, curCtx = null, curMode = 'root', chipIdx = -1, openPath = [], pureSnap = null, globalBound = false;
+  const getMinY = () => { try { const n = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sim-hud-h')); return (Number.isFinite(n) && n > 0 ? n : 0) + 8; } catch (e) { return 8; } };
+  const clearTimers = () => { if (openTimer) { clearTimeout(openTimer); openTimer = 0; } if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; } };
   const closeFromLevel = (lvl) => {
-    for (let i = flyouts.length - 1; i >= 0; i -= 1) {
-      if (flyouts[i].level >= lvl) {
-        try { flyouts[i].parentItemEl?.classList?.remove('is-sub-open'); } catch (e) {}
-        try { flyouts[i].el.remove(); } catch (e) {}
-        flyouts.splice(i, 1);
-      }
+    for (let i = flyouts.length - 1; i >= 0; i -= 1) if (flyouts[i].level >= lvl) {
+      try { flyouts[i].parentItemEl?.classList?.remove('is-sub-open'); } catch (e) {}
+      try { flyouts[i].el.remove(); } catch (e) {}
+      flyouts.splice(i, 1);
     }
     openPath = openPath.slice(0, Math.max(0, lvl - 1));
   };
@@ -327,127 +151,65 @@ export function createCtxMenu(deps) {
     const parts = [];
     if (header) {
       const pctCls = header.deltaUp == null ? '' : (header.deltaUp ? ' is-up' : ' is-down');
-      parts.push('<div class="klv2-ctx-hd"><b>' + esc(header.name) + '</b>'
-        + (header.priceText ? '<span><span class="klv2-ctx-hd-px">' + esc(header.priceText) + '</span>'
-          + (header.deltaText ? '<span class="klv2-ctx-hd-pct' + pctCls + '">' + esc(header.deltaText) + '</span>' : '') + '</span>' : '')
-        + '</div>');
+      parts.push(`<div class="klv2-ctx-hd"><b>${esc(header.name)}</b>${header.priceText ? `<span><span class="klv2-ctx-hd-px">${esc(header.priceText)}</span>${header.deltaText ? `<span class="klv2-ctx-hd-pct${pctCls}">${esc(header.deltaText)}</span>` : ''}</span>` : ''}</div>`);
     }
     items.forEach((it, idx) => {
-      if (it.sep) { parts.push('<div class="klv2-ctx-sep"></div>'); return; }
-      if (it.group) { parts.push('<div class="klv2-ctx-grp">' + esc(it.group) + '</div>'); return; }
-      if (it.swatches) {
-        parts.push('<div class="klv2-pop-sws" style="padding:4px 6px">'
-          + it.swatches.map((col) => `<button type="button" class="klv2-pop-sw${col === it.activeColor ? ' is-on' : ''}" data-act="chip_col" data-idx="${it.idx}" data-c="${esc(col)}" style="background:${esc(col)}"></button>`).join('')
-          + '</div>');
-        return;
-      }
-      const hasSub = Array.isArray(it.children);
-      const cls = 'klv2-ctx-item' + (it.cls ? ' ' + it.cls : '') + (it.disabled ? ' is-disabled' : '');
-      const attrs = Object.keys(it.data || {}).map((k) => ` data-${k}="${esc(it.data[k])}"`).join('');
+      if (it.sep) return parts.push('<div class="klv2-ctx-sep"></div>');
+      if (it.group) return parts.push(`<div class="klv2-ctx-grp">${esc(it.group)}</div>`);
+      if (it.swatches) return parts.push(`<div class="klv2-pop-sws" style="padding:4px 6px">${it.swatches.map((col) => `<button type="button" class="klv2-pop-sw${col === it.activeColor ? ' is-on' : ''}" data-act="chip_col" data-idx="${it.idx}" data-c="${esc(col)}" style="background:${esc(col)}"></button>`).join('')}</div>`);
+      const hasSub = Array.isArray(it.children), attrs = Object.keys(it.data || {}).map((k) => ` data-${k}="${esc(it.data[k])}"`).join('');
       const ckHtml = typeof it.checked === 'boolean' ? `<i class="klv2-ctx-ck${it.checked ? ' is-on' : ''}">${it.checked ? '✓' : ''}</i>` : '';
-      const rightHtml = it.star !== undefined
-        ? `<span class="klv2-ctx-star${it.star ? ' is-on' : ''}">${it.star ? '★' : '☆'}</span>`
-        : ((it.hint ? `<span class="klv2-ctx-hint">${esc(it.hint)}</span>` : '') + (hasSub ? '<span class="klv2-ctx-arrow">▸</span>' : ''));
-      parts.push(`<div class="${cls}" role="menuitem" tabindex="-1" data-lvl="${level}" data-idx="${idx}"`
-        + (hasSub ? ` data-sub="${esc(it.id || ('s' + idx))}"` : ` data-act="${esc(it.act || 'noop')}"`)
-        + (it.keepOpen ? ' data-keep="1"' : '') + attrs
-        + `><span class="klv2-ctx-lbl">${ckHtml}<span>${esc(it.label)}</span></span><span class="klv2-ctx-lbl">${rightHtml}</span></div>`);
+      const rightHtml = it.star !== undefined ? `<span class="klv2-ctx-star${it.star ? ' is-on' : ''}">${it.star ? '★' : '☆'}</span>` : `${it.hint ? `<span class="klv2-ctx-hint">${esc(it.hint)}</span>` : ''}${hasSub ? '<span class="klv2-ctx-arrow">▸</span>' : ''}`;
+      parts.push(`<div class="klv2-ctx-item${it.cls ? ` ${it.cls}` : ''}${it.disabled ? ' is-disabled' : ''}" role="menuitem" tabindex="-1" data-lvl="${level}" data-idx="${idx}"${hasSub ? ` data-sub="${esc(it.id || `s${idx}`)}"` : ` data-act="${esc(it.act || 'noop')}"`}${it.keepOpen ? ' data-keep="1"' : ''}${attrs}><span class="klv2-ctx-lbl">${ckHtml}<span>${esc(it.label)}</span></span><span class="klv2-ctx-lbl">${rightHtml}</span></div>`);
     });
-    panelEl.innerHTML = parts.join('');
-    panelEl._items = items;
-    panelEl._level = level;
+    panelEl.innerHTML = parts.join(''); panelEl._items = items; panelEl._level = level;
+  }
+
+  function placeFlyout(el, parentItemEl) {
+    const pr = parentItemEl.getBoundingClientRect(); if (!pr || !(pr.width > 0 || pr.height > 0)) return;
+    const sr = el.getBoundingClientRect(), pos = computeFlyoutPosition(pr, sr.width, sr.height, window.innerWidth, window.innerHeight, getMinY());
+    el.style.left = `${pos.left}px`; el.style.top = `${pos.top}px`;
   }
 
   function openFlyout(parentItemEl, subItem, level) {
-    if (!parentItemEl || !subItem || !Array.isArray(subItem.children)) return;
-    if (parentItemEl.isConnected === false) return;
+    if (!parentItemEl || !Array.isArray(subItem?.children) || parentItemEl.isConnected === false) return;
     const existing = flyouts.find((f) => f.level === level);
     if (existing && existing.key === subItem.id) {
-      if (existing.parentItemEl && existing.parentItemEl !== parentItemEl) {
-        try { existing.parentItemEl.classList?.remove('is-sub-open'); } catch (e) {}
-      }
-      existing.parentItemEl = parentItemEl;
-      parentItemEl.classList.add('is-sub-open');
-      renderPanelItems(existing.el, subItem.children, level, null);
-      const pr = parentItemEl.getBoundingClientRect();
-      if (pr && (pr.width > 0 || pr.height > 0)) {
-        const sr = existing.el.getBoundingClientRect();
-        const pos = computeFlyoutPosition(pr, sr.width, sr.height, window.innerWidth, window.innerHeight, getMinY());
-        existing.el.style.left = pos.left + 'px';
-        existing.el.style.top = pos.top + 'px';
-      }
-      return;
+      if (existing.parentItemEl && existing.parentItemEl !== parentItemEl) try { existing.parentItemEl.classList?.remove('is-sub-open'); } catch (e) {}
+      existing.parentItemEl = parentItemEl; parentItemEl.classList.add('is-sub-open');
+      renderPanelItems(existing.el, subItem.children, level, null); placeFlyout(existing.el, parentItemEl); return;
     }
     closeFromLevel(level);
-    const subEl = document.createElement('div');
-    subEl.className = 'klv2-ctxmenu klv2-ctx-flyout notranslate';
-    subEl.setAttribute('translate', 'no');
-    subEl.setAttribute('role', 'menu');
-    subEl.dataset.lvl = String(level);
-    renderPanelItems(subEl, subItem.children, level, null);
-    bindPanelEvents(subEl, level);
-    document.body.appendChild(subEl);
-
-    const pr = parentItemEl.getBoundingClientRect();
-    const sr = subEl.getBoundingClientRect();
-    const pos = computeFlyoutPosition(pr, sr.width, sr.height, window.innerWidth, window.innerHeight, getMinY());
-    subEl.style.left = pos.left + 'px';
-    subEl.style.top = pos.top + 'px';
-    parentItemEl.classList.add('is-sub-open');
-    flyouts.push({ level, el: subEl, key: subItem.id || '', parentItemEl });
-    openPath[level - 1] = subItem.id || '';
+    const subEl = Object.assign(document.createElement('div'), { className: 'klv2-ctxmenu klv2-ctx-flyout notranslate' });
+    subEl.setAttribute('translate', 'no'); subEl.setAttribute('role', 'menu'); subEl.dataset.lvl = String(level);
+    renderPanelItems(subEl, subItem.children, level, null); bindPanelEvents(subEl, level); document.body.appendChild(subEl);
+    placeFlyout(subEl, parentItemEl); parentItemEl.classList.add('is-sub-open');
+    flyouts.push({ level, el: subEl, key: subItem.id || '', parentItemEl }); openPath[level - 1] = subItem.id || '';
   }
 
   function bindPanelEvents(panelEl, level) {
-    panelEl.onpointerenter = () => {
-      if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
-    };
+    panelEl.onpointerenter = () => { if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; } };
     panelEl.onpointermove = (ev) => {
-      const row = ev.target?.closest?.('.klv2-ctx-item');
-      if (!row || !panelEl.contains(row)) return;
+      const row = ev.target?.closest?.('.klv2-ctx-item'); if (!row || !panelEl.contains(row)) return;
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
-      const subId = row.dataset.sub;
-      const item = panelEl._items?.[Number(row.dataset.idx)];
-      if (subId && item && Array.isArray(item.children)) {
-        const curAt = flyouts.find((f) => f.level === level + 1);
-        if (curAt && curAt.key === subId) return;
+      const subId = row.dataset.sub, item = panelEl._items?.[Number(row.dataset.idx)];
+      if (subId && Array.isArray(item?.children)) {
+        if (flyouts.find((f) => f.level === level + 1)?.key === subId) return;
         if (openTimer) clearTimeout(openTimer);
-        openTimer = setTimeout(() => {
-          openTimer = 0;
-          if (row.isConnected === false || !panelEl.contains(row)) return;
-          openFlyout(row, item, level + 1);
-        }, HOVER_OPEN_MS);
+        openTimer = setTimeout(() => { openTimer = 0; if (row.isConnected !== false && panelEl.contains(row)) openFlyout(row, item, level + 1); }, HOVER_OPEN_MS);
       } else {
         if (openTimer) { clearTimeout(openTimer); openTimer = 0; }
-        if (flyouts.some((f) => f.level > level) && !closeTimer) {
-          closeTimer = setTimeout(() => { closeTimer = 0; closeFromLevel(level + 1); }, HOVER_CLOSE_MS);
-        }
+        if (flyouts.some((f) => f.level > level) && !closeTimer) closeTimer = setTimeout(() => { closeTimer = 0; closeFromLevel(level + 1); }, HOVER_CLOSE_MS);
       }
     };
     panelEl.onclick = (ev) => {
-      const target = ev.target?.closest?.('[data-act],[data-sub]');
-      if (!target || !panelEl.contains(target)) return;
+      const target = ev.target?.closest?.('[data-act],[data-sub]'); if (!target || !panelEl.contains(target)) return;
       ev.preventDefault(); ev.stopPropagation();
-      if (target.dataset.sub) {
-        clearTimers();
-        const item = panelEl._items?.[Number(target.dataset.idx)];
-        if (item) openFlyout(target, item, level + 1);
-        return;
-      }
-      const act = target.dataset.act;
-      const keepOpen = target.dataset.keep === '1' || act === 'chip_col';
-      if (act === 'aux_pure') {
-        const cur = readAuxFlags(d.getState?.());
-        const res = togglePureAuxState(cur, pureSnap);
-        pureSnap = res.snapshot;
-        d.onAction?.('aux_set_all', { flags: res.next, enteringPure: res.enteringPure, ctx: curCtx });
-        refresh();
-        return;
-      }
+      if (target.dataset.sub) { clearTimers(); const item = panelEl._items?.[Number(target.dataset.idx)]; if (item) openFlyout(target, item, level + 1); return; }
+      const act = target.dataset.act, keepOpen = target.dataset.keep === '1' || act === 'chip_col';
+      if (act === 'aux_pure') { const res = togglePureAuxState(readAuxFlags(d.getState?.()), pureSnap); pureSnap = res.snapshot; d.onAction?.('aux_set_all', { flags: res.next, enteringPure: res.enteringPure, ctx: curCtx }); refresh(); return; }
       const res = d.onAction?.(act, { dataset: target.dataset, ctx: curCtx });
-      if (res === 'keep' || keepOpen) refresh();
-      else if (res === 'keep_preview') close({ keepPreview: true });
-      else close();
+      if (res === 'keep' || keepOpen) refresh(); else if (res === 'keep_preview') close({ keepPreview: true }); else close();
     };
   }
 
@@ -463,51 +225,32 @@ export function createCtxMenu(deps) {
     if (typeof document === 'undefined') return null;
     bindGlobal();
     if (!rootEl || !document.body.contains(rootEl)) {
-      rootEl = document.getElementById(CTX_ID);
-      if (!rootEl) {
-        rootEl = document.createElement('div');
-        rootEl.id = CTX_ID;
-        rootEl.className = 'klv2-ctxmenu notranslate';
-        rootEl.setAttribute('translate', 'no');
-        rootEl.setAttribute('role', 'menu');
-        rootEl.hidden = true;
-        document.body.appendChild(rootEl);
-      }
+      rootEl = document.getElementById(CTX_ID) || Object.assign(document.createElement('div'), { id: CTX_ID, className: 'klv2-ctxmenu notranslate', hidden: true });
+      if (!rootEl.parentNode) { rootEl.setAttribute('translate', 'no'); rootEl.setAttribute('role', 'menu'); document.body.appendChild(rootEl); }
       bindPanelEvents(rootEl, 0);
     }
     return rootEl;
   }
 
   function renderTree(tree, reposition) {
-    const el = ensureRoot();
-    if (!el || !tree) return;
-    clearTimers();
-    curTree = tree;
-    renderPanelItems(el, tree.items, 0, tree.header);
-    el.hidden = false;
+    const el = ensureRoot(); if (!el || !tree) return;
+    clearTimers(); renderPanelItems(el, tree.items, 0, tree.header); el.hidden = false;
     if (reposition) {
-      el.style.left = '0px'; el.style.top = '0px';
-      const r = el.getBoundingClientRect();
-      const minY = getMinY();
-      const x = curCtx?.x ?? 120; const y = curCtx?.y ?? 120;
-      el.style.left = Math.min(Math.max(8, x), Math.max(8, window.innerWidth - r.width - 8)) + 'px';
-      el.style.top = Math.min(Math.max(minY, y), Math.max(minY, window.innerHeight - r.height - 8)) + 'px';
+      el.style.left = el.style.top = '0px';
+      const r = el.getBoundingClientRect(), minY = getMinY();
+      el.style.left = `${Math.min(Math.max(8, curCtx?.x ?? 120), Math.max(8, window.innerWidth - r.width - 8))}px`;
+      el.style.top = `${Math.min(Math.max(minY, curCtx?.y ?? 120), Math.max(minY, window.innerHeight - r.height - 8))}px`;
     }
-    // Re-sync currently open flyout chain so live toggles / async data refresh smoothly
     const prevPath = openPath.slice();
     if (prevPath.length) {
-      let curEl = el;
-      let curItems = tree.items;
+      let curEl = el, curItems = tree.items;
       for (let lvl = 1; lvl <= prevPath.length; lvl += 1) {
-        const key = prevPath[lvl - 1];
-        const idx = curItems.findIndex((x) => x.id === key && Array.isArray(x.children));
+        const key = prevPath[lvl - 1], idx = curItems.findIndex((x) => x.id === key && Array.isArray(x.children));
         const row = idx >= 0 ? curEl.querySelector(`.klv2-ctx-item[data-sub="${key}"]`) : null;
         if (idx < 0 || !row) { closeFromLevel(lvl); break; }
         openFlyout(row, curItems[idx], lvl);
-        const f = flyouts.find((x) => x.level === lvl);
-        if (!f) break;
-        curEl = f.el;
-        curItems = curItems[idx].children;
+        const f = flyouts.find((x) => x.level === lvl); if (!f) break;
+        curEl = f.el; curItems = curItems[idx].children;
       }
     }
   }
@@ -515,74 +258,39 @@ export function createCtxMenu(deps) {
   function refresh() {
     if (!rootEl || rootEl.hidden || !curCtx) return;
     clearTimers();
-    if (curMode === 'chip') {
-      const lb = d.getChipLabel?.(chipIdx);
-      if (!lb) return close();
-      renderTree(buildChipMenuTree(lb, chipIdx), false);
-      return;
-    }
-    const snap = d.buildSnapshot?.(curCtx);
-    if (!snap) return;
-    if (curMode === 'tag') {
-      const tagTree = buildLineTagMenuTree(snap);
-      if (!tagTree) return close();
-      renderTree(tagTree, false);
-      return;
-    }
+    if (curMode === 'chip') { const lb = d.getChipLabel?.(chipIdx); return lb ? renderTree(buildChipMenuTree(lb, chipIdx), false) : close(); }
+    const snap = d.buildSnapshot?.(curCtx); if (!snap) return;
+    if (curMode === 'tag') { const t = buildLineTagMenuTree(snap); return t ? renderTree(t, false) : close(); }
     renderTree(buildContextMenuTree(snap), false);
   }
 
   function open(ev, ctx) {
-    close({ keepPreview: true });
-    chipIdx = -1;
-    curCtx = Object.assign({ x: ev?.clientX ?? 120, y: ev?.clientY ?? 120, price: null }, ctx || {});
+    close({ keepPreview: true }); chipIdx = -1;
+    curCtx = { x: ev?.clientX ?? 120, y: ev?.clientY ?? 120, price: null, ...(ctx || {}) };
     if (ev?.clientX != null) { curCtx.x = ev.clientX; curCtx.y = ev.clientY; }
-    const isTag = !!(curCtx.hitLine && curCtx.hitLine.inPill);
-    curMode = isTag ? 'tag' : 'root';
-    const pv = fmtP(curCtx.price);
-    if (!isTag && pv) {
-      const lastPx = Number(d.getLastPrice?.()) || null;
-      const dt = lastPx ? formatDeltaPct(Number(pv), lastPx) : '';
-      d.onPreviewLine?.(Number(pv), 'preview', `参考 ${pv}${dt ? ' ' + dt : ''}`);
-    } else {
-      d.onClearPreview?.();
-    }
+    const isTag = !!curCtx.hitLine?.inPill, pv = fmtP(curCtx.price); curMode = isTag ? 'tag' : 'root';
+    if (!isTag && pv) { const lastPx = Number(d.getLastPrice?.()) || null, dt = lastPx ? formatDeltaPct(Number(pv), lastPx) : ''; d.onPreviewLine?.(Number(pv), 'preview', `参考 ${pv}${dt ? ` ${dt}` : ''}`); }
+    else d.onClearPreview?.();
     const snap = d.buildSnapshot?.(curCtx);
     if (snap) renderTree(isTag ? buildLineTagMenuTree(snap) : buildContextMenuTree(snap), true);
   }
 
   function openForChip(ev, idx) {
-    close();
-    const lb = d.getChipLabel?.(idx);
-    if (!lb) return;
-    curMode = 'chip'; chipIdx = idx;
-    curCtx = { x: ev?.clientX ?? 120, y: ev?.clientY ?? 120, price: null };
+    close(); const lb = d.getChipLabel?.(idx); if (!lb) return;
+    curMode = 'chip'; chipIdx = idx; curCtx = { x: ev?.clientX ?? 120, y: ev?.clientY ?? 120, price: null };
     renderTree(buildChipMenuTree(lb, idx), true);
   }
 
   function close(opts) {
-    clearTimers();
-    closeFromLevel(1);
+    clearTimers(); closeFromLevel(1);
     const wasOpen = !!(rootEl && !rootEl.hidden);
     if (rootEl) { rootEl.hidden = true; rootEl.innerHTML = ''; }
-    curCtx = null; curTree = null; openPath = [];
-    if (wasOpen && !(opts && opts.keepPreview)) d.onClearPreview?.();
+    curCtx = null; openPath = [];
+    if (wasOpen && !opts?.keepPreview) d.onClearPreview?.();
   }
 
-  const contains = (node) => {
-    if (!node) return false;
-    if (rootEl && !rootEl.hidden && rootEl.contains(node)) return true;
-    return flyouts.some((f) => f.el && f.el.contains(node));
-  };
+  const contains = (node) => !!node && ((rootEl && !rootEl.hidden && rootEl.contains(node)) || flyouts.some((f) => f.el?.contains(node)));
   const isOpen = () => !!(rootEl && !rootEl.hidden);
-
   bindGlobal();
-
-  function destroy() {
-    close();
-    cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} });
-    globalBound = false;
-  }
-
-  return { open, openForChip, refresh, close, isOpen, contains, destroy };
+  return { open, openForChip, refresh, close, isOpen, contains, destroy: () => { close(); cleanups.splice(0).forEach((fn) => { try { fn(); } catch (e) {} }); globalBound = false; } };
 }

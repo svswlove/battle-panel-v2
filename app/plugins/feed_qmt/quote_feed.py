@@ -19,16 +19,7 @@ from app.plugins.feed_qmt.helpers import (
     _in_session,
     apply_order_overlay,
     build_quote_view,
-    code_keys,
-    collect_new_codes,
-    compute_new_subscriptions,
-    dispatch_listeners,
-    drain_batch,
-    enqueue_latest,
-    format_status,
-    join_threads,
     parse_tick,
-    probe_xt_ready,
     to_ts_code_pure,
 )
 
@@ -50,61 +41,34 @@ class QuoteFeed:
     """整推/轮询行情：单例订阅 + 内存快照 + 队列派发。"""
 
     def __init__(
-        self,
-        host: str = "127.0.0.1",
-        port: int = 58610,
-        xtdata_module: Any = None,
-        retry: int = 3,
-        retry_interval_s: float = 30.0,
-        stale_s: float = 60.0,
-        reconnect_throttle_s: float = 60.0,
-        dispatch_interval_s: float = 0.05,
-        session_gate: bool | None = None,
-        order_quote_fn: Callable[[str], dict[str, Any]] | None = None,
+        self, host: str = "127.0.0.1", port: int = 58610, xtdata_module: Any = None,
+        retry: int = 3, retry_interval_s: float = 30.0, stale_s: float = 60.0,
+        reconnect_throttle_s: float = 60.0, dispatch_interval_s: float = 0.05,
+        session_gate: bool | None = None, order_quote_fn: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
-        self._host = host
-        self._port = int(port)
-        self._xt_module = xtdata_module
-        self._order_quote_fn = order_quote_fn
+        self._host, self._port, self._xt_module, self._order_quote_fn = host, int(port), xtdata_module, order_quote_fn
         self._session_gate = (xtdata_module is None) if session_gate is None else bool(session_gate)
-        self._retry = max(1, int(retry))
-        self._retry_interval_s = float(retry_interval_s)
-        self._stale_s = float(stale_s)
-        self._reconnect_throttle_s = float(reconnect_throttle_s)
-        self._dispatch_interval_s = float(dispatch_interval_s)
-        self._patrol_s = SUPERVISOR_INTERVAL_S
+        self._retry, self._retry_interval_s = max(1, int(retry)), float(retry_interval_s)
+        self._stale_s, self._reconnect_throttle_s = float(stale_s), float(reconnect_throttle_s)
+        self._dispatch_interval_s, self._patrol_s = float(dispatch_interval_s), SUPERVISOR_INTERVAL_S
 
-        self._lock = threading.Lock()
-        self._listener_lock = threading.Lock()
+        self._lock, self._listener_lock = threading.Lock(), threading.Lock()
         self._queue: queue.Queue = queue.Queue(maxsize=QUEUE_MAXSIZE)
-
         self._quotes: dict[str, dict[str, Any]] = {}
         self._codes: set[str] = set()
         self._subscribed: set[str] = set()
         self._listeners: list[Callable[[dict[str, dict]], None]] = []
 
         self._state = "DISABLED"
-        self._connected = False
-        self._seq = 0
-        self._seqs: list[int] = []
+        self._connected = self._ever_connected = self._started = self._poll_started = False
         self._error: str | None = None
-        self._ever_connected = False
-        self._reconnects = 0
-        self._tick_count = 0
-        self._dropped = 0
-        self._listener_errors = 0
+        self._reconnects = self._tick_count = self._dropped = self._listener_errors = self._interest_errors = 0
         self._last_tick_mono: float | None = None
         self._last_tick_at: str | None = None
-        self._last_connect_mono = 0.0
-        self._last_stale_mono = 0.0
+        self._last_connect_mono = self._last_stale_mono = self._last_interest_mono = 0.0
         self._interest_fn: Callable[[], Iterable[str]] | None = None
-        self._last_interest_mono = 0.0
-        self._interest_errors = 0
-
-        self._started = False
         self._stop_evt: threading.Event | None = None
         self._threads: list[threading.Thread] = []
-        self._poll_started = False
         self._poll_thread: threading.Thread | None = None
 
     def _trade_clock(self) -> Any:
@@ -114,66 +78,57 @@ class QuoteFeed:
         with self._lock:
             if self._started:
                 return
-            self._started = True
-            self._stop_evt = threading.Event()
-            self._state = "CONNECTING"
-            self._error = None
-        evt = self._stop_evt
-        sup = threading.Thread(target=self._supervise_loop, args=(evt,), name="panel-v2-feed-supervisor", daemon=True)
-        con = threading.Thread(target=self._consume_loop, args=(evt,), name="panel-v2-feed-dispatch", daemon=True)
-        self._threads = [sup, con]
-        sup.start()
-        con.start()
-        logger.info("QuoteFeed 启动（%s:%s）", self._host, self._port)
+            self._started, self._stop_evt, self._state, self._error = True, threading.Event(), "CONNECTING", None
+            evt = self._stop_evt
+        self._threads = [
+            threading.Thread(target=self._supervise_loop, args=(evt,), name="panel-v2-feed-supervisor", daemon=True),
+            threading.Thread(target=self._consume_loop, args=(evt,), name="panel-v2-feed-dispatch", daemon=True),
+        ]
+        for th in self._threads:
+            th.start()
 
     def stop(self) -> None:
         with self._lock:
             if not self._started:
                 return
-            self._started = False
-            evt = self._stop_evt
+            self._started, evt = False, self._stop_evt
         if evt is not None:
             evt.set()
         try:
             self._queue.put_nowait(None)
         except queue.Full:
             pass
-        self._unsubscribe_quiet()
         self._disconnect_quiet()
         with self._lock:
-            self._connected = False
-            self._subscribed = set()
-            self._seq = 0
-            self._seqs = []
-            self._poll_started = False
-            poll_th = self._poll_thread
-            self._poll_thread = None
-        threads_to_join = list(self._threads)
-        if poll_th is not None:
-            threads_to_join.append(poll_th)
-        join_threads(threads_to_join, threading.current_thread())
+            self._connected, self._subscribed, self._poll_started = False, set(), False
+            poll_th, self._poll_thread = self._poll_thread, None
+        cur = threading.current_thread()
+        for th in [*self._threads, *([poll_th] if poll_th is not None else [])]:
+            if th is not cur:
+                try:
+                    th.join(timeout=2.0)
+                except Exception:  # noqa: BLE001
+                    pass
         self._threads = []
         with self._lock:
             self._state = "STOPPED"
-        logger.info("QuoteFeed 已停止")
 
     def ensure(self, codes: Iterable[str]) -> None:
+        items = [codes] if isinstance(codes, str) else (codes or ())
         with self._lock:
-            add = collect_new_codes(codes, self._codes, to_ts_code_pure)
-        if add:
-            logger.debug("QuoteFeed 登记待订阅: %s", sorted(add))
+            for raw in items:
+                if key := str(raw or "").strip():
+                    self._codes.add(to_ts_code_pure(key) or key)
 
     def add_listener(self, fn: Callable[[dict[str, dict]], None]) -> None:
-        if not callable(fn):
-            return
-        with self._listener_lock:
-            if fn not in self._listeners:
-                self._listeners.append(fn)
+        if callable(fn):
+            with self._listener_lock:
+                if fn not in self._listeners:
+                    self._listeners.append(fn)
 
     def set_interest_provider(self, fn: Callable[[], Iterable[str]] | None) -> None:
         with self._lock:
-            self._interest_fn = fn if callable(fn) else None
-            self._last_interest_mono = 0.0
+            self._interest_fn, self._last_interest_mono = (fn if callable(fn) else None), 0.0
 
     def _refresh_interest(self) -> None:
         with self._lock:
@@ -182,116 +137,86 @@ class QuoteFeed:
             return
         try:
             codes = fn()
+            self.ensure([codes] if isinstance(codes, str) else (codes or ()))
         except Exception:  # noqa: BLE001
             with self._lock:
                 self._interest_errors += 1
-            logger.warning("QuoteFeed interest provider 异常（已计数，不中断）", exc_info=True)
-            return
-        if isinstance(codes, str):
-            codes = [codes]
-        try:
-            self.ensure(codes or ())
-        except Exception:  # noqa: BLE001
-            with self._lock:
-                self._interest_errors += 1
-            logger.warning("QuoteFeed interest ensure 异常（已计数，不中断）", exc_info=True)
-
-    def _keys(self, code: str) -> list[str]:
-        return code_keys(code, to_ts_code_pure)
 
     def quote(self, code: str) -> dict | None:
-        tick = None
-        with self._lock:
-            for key in self._keys(code):
-                hit = self._quotes.get(key)
-                if hit is not None:
-                    tick = hit
-                    break
-        if tick is None:
+        raw = str(code or "").strip()
+        if not raw:
             return None
-        return build_quote_view(tick, time.monotonic(), time.time())
+        keys = list(dict.fromkeys(c for c in (raw, to_ts_code_pure(raw), raw.upper(), raw.lower()) if c))
+        with self._lock:
+            tick = next((self._quotes[k] for k in keys if k in self._quotes), None)
+        return None if tick is None else build_quote_view(tick, time.monotonic(), time.time())
 
     def snapshot(self, codes: Iterable[str]) -> dict[str, dict]:
-        if isinstance(codes, str):
-            codes = [codes]
-        out: dict[str, dict] = {}
-        for code in codes or ():
-            q = self.quote(code)
-            if q is not None:
-                out[str(code)] = q
-        return out
-
-    def _fetch_base_order_quote(self, ts_code: str) -> dict[str, Any]:
-        if callable(self._order_quote_fn):
-            return self._order_quote_fn(ts_code)
-        if _CTX is not None:
-            return _CTX.quotes.order_quote(ts_code)
-        from app.core.contract import get_hook  # noqa: PLC0415
-
-        hook = get_hook("quotes.provider")
-        if callable(hook):
-            prov = hook()
-            if prov is not None:
-                return prov.order_quote(ts_code)
-        return {}
+        items = [codes] if isinstance(codes, str) else (codes or ())
+        return {str(c): q for c in items if (q := self.quote(c)) is not None}
 
     def order_quote(self, ts_code: str) -> dict[str, Any]:
         try:
-            base = self._fetch_base_order_quote(ts_code)
+            if callable(self._order_quote_fn):
+                base = self._order_quote_fn(ts_code)
+            elif _CTX is not None:
+                base = _CTX.quotes.order_quote(ts_code)
+            else:
+                from app.core.contract import get_hook  # noqa: PLC0415
+
+                hook = get_hook("quotes.provider")
+                prov = hook() if callable(hook) else None
+                base = prov.order_quote(ts_code) if prov is not None else {}
         except Exception as exc:  # noqa: BLE001
             logger.warning("order_quote 取底稿失败: %s: %s", type(exc).__name__, exc)
             return {}
-        if not isinstance(base, dict) or not base:
-            return {}
-        qm = self.quote(ts_code)
-        return apply_order_overlay(base, qm)
+        return apply_order_overlay(base, self.quote(ts_code)) if isinstance(base, dict) and base else {}
 
     def status(self) -> dict[str, Any]:
         with self._lock:
-            snap = dict(
-                state=self._state, connected=bool(self._connected),
-                subs=sorted(self._subscribed), codes=sorted(self._codes),
-                tick_count=self._tick_count, last_mono=self._last_tick_mono,
-                last_str=self._last_tick_at, recon=self._reconnects,
-                err=self._error, dropped=self._dropped,
-                listener_errors=self._listener_errors,
-                interest_errors=self._interest_errors,
-                has_interest=self._interest_fn is not None,
-            )
-        return format_status(
-            **snap, queue_len=self._queue.qsize(), host=self._host, port=self._port,
-            now_mono=time.monotonic(),
-        )
+            subs, codes, last_mono = sorted(self._subscribed), sorted(self._codes), self._last_tick_mono
+            return {
+                "state": self._state, "connected": bool(self._connected),
+                "subscribed": subs, "subscribed_count": len(subs),
+                "codes": codes, "codes_count": len(codes),
+                "tick_count": self._tick_count, "last_tick_at": self._last_tick_at,
+                "last_tick_age_s": None if last_mono is None else round(max(0.0, time.monotonic() - last_mono), 1),
+                "reconnect_count": self._reconnects, "error": self._error,
+                "queue_len": self._queue.qsize(), "dropped": self._dropped,
+                "listener_errors": self._listener_errors, "interest_provider": self._interest_fn is not None,
+                "interest_errors": self._interest_errors, "host": f"{self._host}:{self._port}",
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+
+    def _parse_tick(self, code: str, payload: Any, now: float) -> dict[str, Any] | None:
+        return parse_tick(code, payload, now, time.monotonic())
 
     def _on_quote(self, datas: Any) -> None:
-        evt = self._stop_evt
-        if evt is not None and evt.is_set():
-            return
-        if not self._connected or not isinstance(datas, dict):
+        if (self._stop_evt is not None and self._stop_evt.is_set()) or not self._connected or not isinstance(datas, dict):
             return
         now = time.time()
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
         for raw_code, payload in datas.items():
             code = str(raw_code or "").strip()
-            if not code:
-                continue
-            tick = self._parse_tick(code, payload, now)
+            tick = self._parse_tick(code, payload, now) if code else None
             if tick is None:
                 continue
             with self._lock:
-                self._quotes[code] = tick
-                self._tick_count += 1
-                self._last_tick_mono = time.monotonic()
-                self._last_tick_at = stamp
-            self._push(tick)
-
-    def _parse_tick(self, code: str, payload: Any, now: float) -> dict[str, Any] | None:
-        return parse_tick(code, payload, now, time.monotonic())
-
-    def _push(self, tick: dict[str, Any]) -> None:
-        if enqueue_latest(self._queue, tick):
-            with self._lock:
-                self._dropped += 1
+                self._quotes[code], self._tick_count = tick, self._tick_count + 1
+                self._last_tick_mono, self._last_tick_at = time.monotonic(), stamp
+            try:
+                self._queue.put_nowait(tick)
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._queue.put_nowait(tick)
+                except queue.Full:
+                    pass
+                with self._lock:
+                    self._dropped += 1
 
     def _consume_loop(self, evt: threading.Event) -> None:
         while not evt.is_set():
@@ -314,31 +239,37 @@ class QuoteFeed:
         evt = self._stop_evt
         if evt is not None and evt.is_set():
             return 0
-        batch = drain_batch(self._queue, first)
+        batch: dict[str, dict[str, Any]] = {}
+        if isinstance(first, dict):
+            batch[str(first.get("code") or "")] = first
+        while True:
+            try:
+                tick = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            batch[str(tick.get("code") or "")] = tick
+        batch.pop("", None)
         if not batch:
             return 0
         with self._listener_lock:
             listeners = list(self._listeners)
-
-        def _on_err() -> None:
-            with self._lock:
-                self._listener_errors += 1
-            logger.warning("QuoteFeed listener 异常（已计数，不中断）", exc_info=True)
-
-        dispatch_listeners(listeners, evt, batch, _on_err)
+        for fn in listeners:
+            if evt is not None and evt.is_set():
+                break
+            try:
+                fn(batch)
+            except Exception:  # noqa: BLE001
+                with self._lock:
+                    self._listener_errors += 1
         return len(batch)
 
     def _enter_idle_off_session(self) -> None:
         with self._lock:
             was_connected = self._connected
         if was_connected:
-            self._unsubscribe_quiet()
             self._disconnect_quiet()
         with self._lock:
-            self._connected = False
-            self._subscribed = set()
-            self._state = "IDLE"
-            self._error = None
+            self._connected, self._subscribed, self._state, self._error = False, set(), "IDLE", None
 
     def _supervise_loop(self, evt: threading.Event) -> None:
         self._connect_with_retry(evt)
@@ -359,10 +290,7 @@ class QuoteFeed:
             self._last_interest_mono = now
             self._refresh_interest()
         with self._lock:
-            connected = self._connected
-            codes = set(self._codes)
-            subscribed = set(self._subscribed)
-            last_tick = self._last_tick_mono
+            connected, codes, subscribed, last_tick = self._connected, set(self._codes), set(self._subscribed), self._last_tick_mono
         if not connected:
             if now - self._last_connect_mono >= self._reconnect_throttle_s:
                 self._connect_once()
@@ -373,35 +301,27 @@ class QuoteFeed:
             ref = last_tick if last_tick is not None else self._last_connect_mono
             if ref and (now - ref) > self._stale_s and (now - self._last_stale_mono) >= self._reconnect_throttle_s:
                 self._last_stale_mono = now
-                logger.warning("QuoteFeed 交易时段 %.0fs 无 tick，重连", now - ref)
                 self._hard_reconnect()
         return self._connected
 
     def _xt(self) -> Any:
-        """取行情模块（通过 ctx.import_provider_sdk 受控导入，零 sys.path 改动）。"""
         if self._xt_module is not None:
             return self._xt_module
-        if _CTX is not None:
-            try:
-                mod = _CTX.import_provider_sdk("xtquant.xtdata")
-                self._xt_module = mod
-                return mod
-            except Exception as exc:  # noqa: BLE001
-                self._set_error(f"行情 SDK 不可用: {type(exc).__name__}: {exc}")
-                return None
         try:
-            import xtquant.xtdata as _xtdata  # noqa: PLC0415
+            if _CTX is not None:
+                self._xt_module = _CTX.import_provider_sdk("xtquant.xtdata")
+            else:
+                import xtquant.xtdata as _mod  # noqa: PLC0415
 
-            self._xt_module = _xtdata
-            return _xtdata
+                self._xt_module = _mod
+            return self._xt_module
         except Exception as exc:  # noqa: BLE001
             self._set_error(f"行情 SDK 不可用: {type(exc).__name__}: {exc}")
             return None
 
     def _set_error(self, text: str) -> None:
         with self._lock:
-            self._error = text
-            self._state = "ERROR"
+            self._error, self._state = text, "ERROR"
 
     def _connect_with_retry(self, evt: threading.Event) -> bool:
         if self._session_gate and not _in_active_window(trade_clock=self._trade_clock()):
@@ -414,31 +334,26 @@ class QuoteFeed:
                 return True
             if attempt < self._retry:
                 evt.wait(self._retry_interval_s)
-        logger.warning("QuoteFeed 启动连接失败（%d 次），转入每 %.0fs 重连", self._retry, self._reconnect_throttle_s)
         return False
 
     def _connect_once(self) -> bool:
         with self._lock:
             self._state = "CONNECTING"
         self._last_connect_mono = time.monotonic()
-        xt = self._xt()
-        if xt is None:
+        if (xt := self._xt()) is None:
             return False
         try:
-            probe_xt_ready(xt)
+            probe = getattr(xt, "qmt_port_open", None)
+            if not (probe() if callable(probe) else xt.connect()):
+                raise RuntimeError("行情源不可达")
         except Exception as exc:  # noqa: BLE001
             self._set_error(f"探活失败: {type(exc).__name__}: {exc}")
             return False
         with self._lock:
-            self._connected = True
-            self._error = None
-            self._state = "CONNECTED"
-            if self._ever_connected:
-                self._reconnects += 1
+            self._connected, self._error, self._state = True, None, "CONNECTED"
+            self._reconnects += int(self._ever_connected)
             self._ever_connected = True
-            need_start = not self._poll_started
-            self._poll_started = True
-            stop_evt = self._stop_evt
+            need_start, self._poll_started, stop_evt = not self._poll_started, True, self._stop_evt
         self._subscribe_all()
         if need_start:
             poll_th = threading.Thread(target=self._poll_loop, args=(stop_evt,), daemon=True, name="quote-feed-poll")
@@ -449,27 +364,18 @@ class QuoteFeed:
 
     def _subscribe_all(self) -> bool:
         with self._lock:
-            new_codes = compute_new_subscriptions(self._codes, self._subscribed)
-        if not new_codes:
-            return True
-        with self._lock:
-            self._subscribed |= set(new_codes)
-            self._error = None
-            if self._connected:
-                self._state = "CONNECTED"
-        logger.info("QuoteFeed 登记 %d 只（累计 %d）", len(new_codes), len(self._subscribed))
+            if new_codes := self._codes - self._subscribed:
+                self._subscribed |= new_codes
+                self._error = None
+                if self._connected:
+                    self._state = "CONNECTED"
         return True
 
     def _poll_once(self) -> bool:
         with self._lock:
             codes = sorted(self._subscribed)
-        if not codes:
-            return False
-        xt = self._xt()
-        if xt is None:
-            return False
-        datas = xt.get_full_tick(codes)
-        if not datas:
+        xt = self._xt() if codes else None
+        if not (datas := (xt.get_full_tick(codes) if xt is not None else None)):
             return False
         self._on_quote(datas)
         return True
@@ -496,29 +402,18 @@ class QuoteFeed:
             else:
                 time.sleep(wait_s)
 
-    def _unsubscribe_quiet(self) -> None:
-        with self._lock:
-            self._seqs = []
-            self._seq = 0
-
     def _disconnect_quiet(self) -> None:
         xt = self._xt()
-        fn = getattr(xt, "disconnect", None) if xt is not None else None
-        if not callable(fn):
-            return
-        try:
-            fn()
-        except Exception:  # noqa: BLE001
-            pass
+        if callable(fn := getattr(xt, "disconnect", None) if xt is not None else None):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _hard_reconnect(self) -> bool:
-        self._unsubscribe_quiet()
         self._disconnect_quiet()
         with self._lock:
-            self._connected = False
-            self._subscribed = set()
-            self._seq = 0
-            self._seqs = []
+            self._connected, self._subscribed = False, set()
         return self._connect_once()
 
 
@@ -540,23 +435,22 @@ def start_feed() -> QuoteFeed:
     return f
 
 
-def stop_feed() -> None:
-    with _FEED_LOCK:
-        f = _FEED
-    if f is not None:
-        try:
-            f.stop()
-        except Exception:  # noqa: BLE001
-            pass
-
-
-def reset_feed() -> None:
-    global _FEED
-    with _FEED_LOCK:
-        feed = _FEED
-        _FEED = None
+def _stop_quiet(feed: QuoteFeed | None) -> None:
     if feed is not None:
         try:
             feed.stop()
         except Exception:  # noqa: BLE001
             pass
+
+
+def stop_feed() -> None:
+    with _FEED_LOCK:
+        f = _FEED
+    _stop_quiet(f)
+
+
+def reset_feed() -> None:
+    global _FEED
+    with _FEED_LOCK:
+        feed, _FEED = _FEED, None
+    _stop_quiet(feed)
