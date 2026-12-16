@@ -26,76 +26,13 @@ def _is_etf(code: str) -> bool:
     return c.startswith(_ETF_PREFIXES)
 
 
-def _book_side_empty(levels: Any) -> bool:
-    """判断一侧盘口是否为空（[] 或所有档位 price<=0 / 显式 vol<=0）。"""
-    if not isinstance(levels, list) or not levels:
-        return True
-    for lv in levels:
-        if not isinstance(lv, dict):
-            continue
-        p = _f(lv.get("price"))
-        if not p or p <= 0:
-            continue
-        v_raw = lv.get("vol")
-        if v_raw is None:
-            return False
-        v = _f(v_raw)
-        if v is not None and v > 0:
-            return False
-    return True
-
-
-def _best_book_level(levels: Any) -> Tuple[Optional[float], int]:
-    """提取盘口第一档有效 (price, vol_hand)；跳过 price<=0 或显式 vol<=0 的空档。"""
-    if not isinstance(levels, list):
-        return None, 0
-    for lv in levels:
-        if not isinstance(lv, dict):
-            continue
-        p = _f(lv.get("price"))
-        if not p or p <= 0:
-            continue
-        v_raw = lv.get("vol")
-        if v_raw is not None:
-            v = _f(v_raw)
-            if v is None or v <= 0:
-                continue
-            return p, int(v)
-        return p, 0
-    return None, 0
-
-
-def _is_limit_up_sealed(q: Dict[str, Any]) -> bool:
-    """判断涨停封死（卖盘为空且买盘存在或现价触及涨停，禁止买单成交）。"""
-    last = _f(q.get("last")) or 0.0
-    lu = _f(q.get("limit_up"))
-    if "asks" in q and _book_side_empty(q.get("asks")):
-        if not _book_side_empty(q.get("bids")) or (lu is not None and last >= lu - 1e-6):
-            return True
-    if q.get("ask1_v") is not None:
-        av = _f(q.get("ask1_v"))
-        if av is not None and av <= 0 and (lu is not None and last >= lu - 1e-6):
-            return True
-    return False
-
-
-def _is_limit_down_sealed(q: Dict[str, Any]) -> bool:
-    """判断跌停封死（买盘为空且卖盘存在或现价触及跌停，禁止卖单成交）。"""
-    last = _f(q.get("last")) or 0.0
-    ld = _f(q.get("limit_down"))
-    if "bids" in q and _book_side_empty(q.get("bids")):
-        if not _book_side_empty(q.get("asks")) or (ld is not None and last <= ld + 1e-6):
-            return True
-    if q.get("bid1_v") is not None:
-        bv = _f(q.get("bid1_v"))
-        if bv is not None and bv <= 0 and (ld is not None and last <= ld + 1e-6):
-            return True
-    return False
-
 from app.plugins.paper import broker as broker_mod
 from app.plugins.paper import cond_orders as _cond_mod
 from app.plugins.paper import state
 from app.shared import ashare_matching
+
+_is_limit_up_sealed = ashare_matching.is_limit_up_sealed
+_is_limit_down_sealed = ashare_matching.is_limit_down_sealed
 
 COND_ACTIVE = _cond_mod.COND_ACTIVE
 COND_TERMINAL = _cond_mod.COND_TERMINAL
@@ -141,11 +78,21 @@ def manual_locked(code: str, day: Optional[str] = None, path: Optional[Any] = No
 
 
 def mark_manual_lock(code: str, order_id: str = "", path: Optional[Any] = None) -> None:
-    """落手工锁（2026-10-21 主人：手工优先，自动引擎让开）。"""
+    """落手工锁（2026-10-21 主人：手工优先，自动引擎让开）。当日已锁则跳过冗余落盘。"""
     p = _manual_lock_path(path)
+    code_s = str(code)
+    today = _today8()
+    doc0 = state.read_json(p, None)
+    if isinstance(doc0, dict):
+        cur = doc0.get(code_s)
+        if isinstance(cur, dict) and str(cur.get("date") or "") == today:
+            return
     with state.locked(p):
         doc = state.read_json(p, {}) or {}
-        doc[str(code)] = {"date": _today8(), "ts": now_str(), "order_id": str(order_id or "")}
+        cur = doc.get(code_s)
+        if isinstance(cur, dict) and str(cur.get("date") or "") == today:
+            return
+        doc[code_s] = {"date": today, "ts": now_str(), "order_id": str(order_id or "")}
         state.atomic_write_json(p, doc, audit_event="manual_lock.mark",
                                 detail="%s %s" % (code, order_id))
 
@@ -305,22 +252,32 @@ class PaperOrderService(_CondOrdersMixin):
         return round(max(0.0, self.cash() - self.frozen_cash()), 2)
 
     def _sync_freeze(self, rec: Dict[str, Any]) -> None:
-        """按委托当前状态重算冻结量（幂等）：未成交剩余继续冻，成交/撤单/废单释放。"""
+        """按委托当前状态重算冻结量（幂等）：未成交剩余继续冻，成交/撤单/废单释放。无变更跳过落盘。"""
         oid = str(rec.get("paper_order_id") or rec.get("order_id") or "")
         if not oid:
             return
+        status = str(rec.get("status") or "")
+        qty = int(rec.get("qty") or 0)
+        filled = int(rec.get("filled_qty") or 0)
+        remain = max(0, qty - filled)
+        need_freeze = status in ("REPORTED", "PARTIAL") and remain > 0
+        if not need_freeze:
+            # 即时成交单从未冻结过：快检无该 oid 直接返回，省去加锁与 fsync
+            if oid not in self._load_freeze():
+                return
         with state.locked(self.freeze_path):
             frozen = self._load_freeze()
-            status = str(rec.get("status") or "")
-            qty = int(rec.get("qty") or 0)
-            filled = int(rec.get("filled_qty") or 0)
-            remain = max(0, qty - filled)
-            if status in ("REPORTED", "PARTIAL") and remain > 0:
-                frozen[oid] = {"order_id": oid, "code": rec.get("ts_code"),
-                               "kind": "cash" if str(rec.get("side")).upper() == "BUY" else "qty",
-                               "price": float(rec.get("limit_price") or 0),
-                               "qty": qty, "remaining_qty": remain}
+            if need_freeze:
+                entry = {"order_id": oid, "code": rec.get("ts_code"),
+                         "kind": "cash" if str(rec.get("side")).upper() == "BUY" else "qty",
+                         "price": float(rec.get("limit_price") or 0),
+                         "qty": qty, "remaining_qty": remain}
+                if frozen.get(oid) == entry:
+                    return
+                frozen[oid] = entry
             else:
+                if oid not in frozen:
+                    return
                 frozen.pop(oid, None)
             self._save_freeze(frozen)
 
@@ -430,24 +387,49 @@ class PaperOrderService(_CondOrdersMixin):
         warnings: List[str] = []
         amount = round(qty_i * px, 2)
         with self._place_lock:
+            acct_pre = self.account()
+            frozen_pre = self._load_freeze()
+            cash_pre = float(acct_pre.get("cash") or 0.0)
             if side_u == "BUY":
                 need = round(amount + broker_mod.calc_fee(amount, "BUY", ts_code=ts_code), 2)
-                pending_fees = self.frozen_fee()
-                cash = self.available_cash()          # 已扣除其他挂单冻结（3.2.10）
+                f_cash = 0.0
+                f_fee = 0.0
+                for e in frozen_pre.values():
+                    if isinstance(e, dict) and e.get("kind") == "cash":
+                        amt_e = float(e.get("price") or 0) * int(e.get("remaining_qty") or 0)
+                        f_cash += amt_e
+                        if amt_e > 0:
+                            f_fee += broker_mod.calc_fee(amt_e, "BUY", ts_code=str(e.get("code") or ""))
+                f_cash = round(f_cash, 2)
+                pending_fees = round(f_fee, 2)
+                cash = round(max(0.0, cash_pre - f_cash), 2)  # 已扣除其他挂单冻结（3.2.10）
                 if need + pending_fees > cash + 1e-6:
                     raise PaperOrderError(
                         f"可用资金不足：需 ¥{need:,.2f}（含费用），可用 ¥{max(0.0, cash - pending_fees):,.2f}（含挂单冻结与预估费）", "no_cash")
             else:
-                avail = self.available_qty(ts_code)
+                pos_pre = (acct_pre.get("positions") or {}).get(ts_code) or {}
+                qty_held = int(pos_pre.get("qty") or 0)
+                if _is_etf(ts_code):
+                    t1_lock = 0
+                elif "today_bought" in pos_pre:
+                    t1_lock = int(pos_pre.get("today_bought") or 0)
+                else:
+                    t1_lock = self.bought_today(ts_code)
+                f_qty = sum(
+                    int(e.get("remaining_qty") or 0)
+                    for e in frozen_pre.values()
+                    if isinstance(e, dict) and e.get("kind") == "qty" and e.get("code") == ts_code
+                )
+                avail = max(0, qty_held - t1_lock - f_qty)
                 if qty_i > avail:
                     raise PaperOrderError(
-                        f"可卖数量不足：可卖 {avail} 股（持仓 {int(self.position(ts_code).get('qty') or 0)} 股，"
+                        f"可卖数量不足：可卖 {avail} 股（持仓 {qty_held} 股，"
                         f"当日买入不可卖），本次 {qty_i} 股", "no_position")
                 if qty_i % MIN_LOT != 0 and qty_i != avail:
                     raise PaperOrderError(
                         f"卖出非 {MIN_LOT} 股整数倍仅允许零股全清（可卖 {avail} 股，本次 {qty_i} 股）", "invalid")
 
-            total_asset = self._total_asset()
+            total_asset = self._total_asset(acct_pre)
             if total_asset > 0 and amount > total_asset * SINGLE_ORDER_CAP_RATIO + 1e-6:
                 warnings.append(
                     f"单笔 ¥{amount:,.0f} 超过纸面总资产 {int(SINGLE_ORDER_CAP_RATIO * 100)}%"
@@ -540,36 +522,6 @@ class PaperOrderService(_CondOrdersMixin):
         )
         if not ok:
             raise PaperOrderError(f"超价格笼子：{reason}", "price_cage")
-
-    def _resolve_fill(self, side_u: str, limit_px: float, quote: Dict[str, Any],
-                      market: bool = False, allow_stale: bool = False) -> Optional[float]:
-        """纯函数：根据盘口判能否**立即**成交，返回成交价；不能 → None（挂单等）。
-
-        买：卖一价 ≤ 限价 → 吃卖一（价优）；无卖一 → 回退 last。
-        卖：买一价 ≥ 限价 → 砸买一（价优）；无买一 → 回退 last。
-        行情不新鲜（非交易时段/停牌）→ 不成交（除非 allow_stale 演练）。
-        封板（卖盘空/买盘空，含 vol=0 空档）→ 禁止成交。
-        """
-        q = quote or {}
-        if not allow_stale and q.get("fresh") is False:
-            return None
-        last = _f(q.get("last"))
-        if not last or last <= 0:
-            return None
-        if side_u == "BUY" and _is_limit_up_sealed(q):
-            return None
-        if side_u == "SELL" and _is_limit_down_sealed(q):
-            return None
-        if market:
-            best, _ = _best_book_level(q.get("asks") if side_u == "BUY" else q.get("bids"))
-            return best if (best and best > 0) else last
-        if side_u == "BUY":
-            best, _ = _best_book_level(q.get("asks"))
-            ref = best if (best and best > 0) else last
-            return min(ref, limit_px) if ref <= limit_px + 1e-9 else None
-        best, _ = _best_book_level(q.get("bids"))
-        ref = best if (best and best > 0) else last
-        return max(ref, limit_px) if ref >= limit_px - 1e-9 else None
 
     def cancel_order(self, order_id: str, *, ignore_cancel_lock: bool = False) -> Dict[str, Any]:
         """撤单（纸面）。已成交/已撤/已拒 → 409 业务拒绝；集合竞价不可撤期 → 409 cancel_locked。"""
@@ -754,10 +706,11 @@ class PaperOrderService(_CondOrdersMixin):
             raise PaperOrderError("容差需在 0–5% 之间（默认 0.5%）", "invalid")
         return t, round(tl, 4)
 
-    def _total_asset(self) -> float:
-        cash = self.cash()
+    def _total_asset(self, acct: Optional[Dict[str, Any]] = None) -> float:
+        a = acct if acct is not None else self.account()
+        cash = float(a.get("cash") or 0.0)
         mv = 0.0
-        for _code, p in (self.account().get("positions") or {}).items():
+        for _code, p in (a.get("positions") or {}).items():
             try:
                 mv += float(p.get("qty") or 0) * float(p.get("cost_price") or 0)
             except (TypeError, ValueError):
@@ -767,14 +720,47 @@ class PaperOrderService(_CondOrdersMixin):
     def _account_view(self) -> Dict[str, Any]:
         """账户摘要（纸面口径），持仓附上可卖量 available_qty。"""
         acct = self.account()
-        total = self._total_asset()
+        frozen = self._load_freeze()
+        cash = float(acct.get("cash") or 0.0)
+        f_cash = 0.0
+        f_qty_by_code: Dict[str, int] = {}
+        for e in frozen.values():
+            if not isinstance(e, dict):
+                continue
+            kind = e.get("kind")
+            if kind == "cash":
+                f_cash += float(e.get("price") or 0) * int(e.get("remaining_qty") or 0)
+            elif kind == "qty":
+                c_k = str(e.get("code") or "")
+                f_qty_by_code[c_k] = f_qty_by_code.get(c_k, 0) + int(e.get("remaining_qty") or 0)
+        f_cash = round(f_cash, 2)
+        total = self._total_asset(acct)
         pos = {}
+        trades_cache: Optional[List[Dict[str, Any]]] = None
+        today8 = _today8()
         for code, p in (acct.get("positions") or {}).items():
             row = dict(p) if isinstance(p, dict) else {}
-            row["available_qty"] = self.available_qty(code)
+            qty = int(row.get("qty") or 0)
+            if _is_etf(code):
+                t1_lock = 0
+            elif "today_bought" in row:
+                t1_lock = int(row.get("today_bought") or 0)
+            else:
+                if trades_cache is None:
+                    trades_cache = self._trades()
+                t1_lock = sum(
+                    int(r.get("filled_qty") or 0)
+                    for r in trades_cache
+                    if isinstance(r, dict)
+                    and str(r.get("ts_code") or "") == code
+                    and str(r.get("side") or "").upper() == "BUY"
+                    and str(r.get("status") or "") in ("FILLED", "PARTIAL")
+                    and str(r.get("created_at") or "")[:10].replace("-", "") == today8
+                )
+            row["available_qty"] = max(0, qty - t1_lock - f_qty_by_code.get(code, 0))
             pos[code] = row
-        return {"available_cash": self.available_cash(), "total_asset": total,
-                "frozen_cash": self.frozen_cash(),
+        return {"available_cash": round(max(0.0, cash - f_cash), 2), "total_asset": total,
+                "frozen_cash": f_cash,
                 "positions": pos,
                 "updated_at": acct.get("updated_at") or now_str()}
 

@@ -218,7 +218,8 @@ class PaperBroker(_BrokerAcctMixin):
             "created_at": self._now_str(),
         }
         with self._ledger_lock(self.paper_trades_path):
-            order_id = self._next_order_id(kind)  # 惰性扫盘定地板（锁内，跨进程互斥）
+            trades = self.load_trades()
+            order_id = self._next_order_id(kind, trades=trades)  # 惰性扫盘定地板（锁内，跨进程互斥）
             record["paper_order_id"] = order_id
             # T6：name 缺失 → name_resolver 回填（不编造，解析失败保持空、落盘侧兜底 ts_code）
             if not record["name"]:
@@ -238,11 +239,11 @@ class PaperBroker(_BrokerAcctMixin):
             else:
                 record["status"] = "REPORTED"  # 挂单未成交（等状态机/后续分钟）
             # P4③ 重复单检测（锁内读）：同票同向同价活跃单已存在 → 后入挂起（REJECTED+留痕），不接撮合不入账
-            dup = self._find_duplicate_active(record)
+            dup = self._find_duplicate_active(record, trades=trades)
             if dup is not None:
                 record["status"] = "REJECTED"
                 record["reject_reason"] = f"duplicate_active_order: {dup.get('paper_order_id')}（同票同向同价活跃单已存在，后入挂起）"
-                self._upsert_trade_locked(record)
+                self._upsert_trade_locked(record, trades=trades)
                 self._alert("warn", "ORDER_REJECTED", f"重复单挂起：{record['ts_code']}",
                             f"新单 {order_id} 与活跃单 {dup.get('paper_order_id')} 同票同向同价"
                             f"（{record['ts_code']} {side_u} @{record['limit_price']}），已挂起不入撮合")
@@ -255,13 +256,13 @@ class PaperBroker(_BrokerAcctMixin):
             # 不入撮合不入账。在统一账本锁内原子判——两实例同 tick 并发下单在此串行化，
             # 后到者必命中先到者的 FILLED 记录（调用方前置预查为快检，本处为权威终闸）。
             if record.get("idem_key"):
-                dup_fill = self._find_duplicate_filled_today(record)
+                dup_fill = self._find_duplicate_filled_today(record, trades=trades)
                 if dup_fill is not None:
                     record["status"] = "REJECTED"
                     record["reject_reason"] = (
                         f"duplicate_filled_today: {dup_fill.get('paper_order_id')}"
                         f"（同票同通道当日已成交，幂等终闸）")
-                    self._upsert_trade_locked(record)
+                    self._upsert_trade_locked(record, trades=trades)
                     self._alert("warn", "ORDER_REJECTED", f"幂等终闸拒单：{record['ts_code']}",
                                 f"新单 {order_id} 与当日成交 {dup_fill.get('paper_order_id')} 同票同通道"
                                 f"（idem_key={record['idem_key']}），已拒绝不入撮合不入账（P4 幂等终闸）")
@@ -271,8 +272,8 @@ class PaperBroker(_BrokerAcctMixin):
                                            "fill_price": None, "rule": "duplicate_filled_today",
                                            "fake_fill": False},
                             "record": record, "rejected": True}
-            if not self._upsert_trade_locked(record):
-                # P4② 保护单防覆盖：写入被拒（旧保护单原样保留），本单不入账
+            # 先判保护单覆盖，再记账并一次性落盘 paper_trades.json（省去 FILLED 单双写 fsync）
+            if not self._check_protected_overwrite(record, trades):
                 record["status"] = "REJECTED"
                 record["reject_reason"] = "protected_order_overwrite_denied"
                 return {"order_id": order_id, "status": record["status"],
@@ -280,7 +281,17 @@ class PaperBroker(_BrokerAcctMixin):
                         "simulation": {"fill": False, "partial": False, "fill_qty": 0,
                                        "fill_price": None, "rule": "protected_overwrite_denied", "fake_fill": False},
                         "record": record, "rejected": True}
-            self._bookkeeping_locked(record, bar)  # 第5件：成交记账（FILLED/PARTIAL 才动账；已在统一锁内）
+            # 先把 record 放进内存 trades（让 _bookkeeping_locked -> _win_stats 立即看到本笔 pnl）
+            replaced = False
+            for i, t in enumerate(trades):
+                if t.get("paper_order_id") == order_id:
+                    trades[i] = record
+                    replaced = True
+                    break
+            if not replaced:
+                trades.append(record)
+            self._bookkeeping_locked(record, bar, persist_trade=False, trades=trades)
+            self._upsert_trade_locked(record, trades=trades, skip_protected_check=True)
         # 旧版此处调 write_intraday_signal 双写 data/panel/intraday.json；
         # 4.1.2 起**删除**（纸面模块不写生产 panel，信号流水归 4.1.3 的 core feed + paper 插件）。
         return {"order_id": order_id, "status": record["status"],
@@ -350,7 +361,12 @@ class PaperBroker(_BrokerAcctMixin):
         """撤单模拟（持账本排他锁）。retry_market=True 时模拟市价单成交（对手方最优，§14.4）。
         返回 True=撤单成功；False=失败（触发状态机市价重试/告警路径）。"""
         with self._ledger_lock(self.paper_account_path):
-            rec = self.get_trade(order_id)
+            trades = self.load_trades()
+            rec = None
+            for t in trades:
+                if t.get("paper_order_id") == order_id:
+                    rec = t
+                    break
             if rec is None:
                 return False
             if rec.get("status") == "FILLED":
@@ -364,12 +380,12 @@ class PaperBroker(_BrokerAcctMixin):
                                          "fake_fill": False}
                 rec["status"] = "CANCELLED"  # 市价重试后按已了结处理（纸面口径：撤单成功）
                 rec["closed_at"] = self._now_str()
-                self._upsert_trade_locked(rec)
-                self._bookkeeping_locked(rec, bar)
+                self._bookkeeping_locked(rec, bar, persist_trade=False)
+                self._upsert_trade_locked(rec, trades=trades)
                 return True
             rec["status"] = "CANCELLED"
             rec["closed_at"] = self._now_str()
-            self._upsert_trade_locked(rec)
+            self._upsert_trade_locked(rec, trades=trades)
             return True
 
     # ---------------- 超时对齐（§4：以柜台查询结果为准） ----------------
@@ -384,14 +400,14 @@ class PaperBroker(_BrokerAcctMixin):
                 "reject_reason": rec.get("reject_reason")}
 
     # ---------------- 记录读写 ----------------
-    def _next_order_id(self, kind: str = "BUY") -> str:
+    def _next_order_id(self, kind: str = "BUY", trades: Optional[List[Dict[str, Any]]] = None) -> str:
         """P4① 单号分命名空间 + 旧号永不复用：STOP→PS / TAKE_PROFIT→PT / 其余→PP。
         各前缀独立序号，首次使用时扫盘定地板（现存同前缀最大序号，重启/多实例不重号——
         事故根因：止盈/止损单 seq 重置后与旧单同号，被 _upsert_trade 按 paper_order_id 覆盖）。"""
         now = time.localtime(self.clock())
         stamp = time.strftime("%Y%m%d", now)
         prefix = KIND_ORDER_PREFIX.get(kind, DEFAULT_ORDER_PREFIX)
-        disk_max = self._max_seq_on_disk(prefix)
+        disk_max = self._max_seq_on_disk(prefix, trades=trades)
         base = max(
             self._seqs.get(prefix, 0),
             disk_max,
@@ -403,40 +419,57 @@ class PaperBroker(_BrokerAcctMixin):
             self._seq = self._seqs[prefix]
         return f"{prefix}{stamp}-{self._seqs[prefix]:04d}"
 
-    def _max_seq_on_disk(self, prefix: str) -> int:
+    def _max_seq_on_disk(self, prefix: str, trades: Optional[List[Dict[str, Any]]] = None) -> int:
         """现存 trades 中同前缀单号的最大序号（无 → 0）。保证旧号永不复用。"""
-        pat = re.compile(rf"^{prefix}\d{{8}}-(\d+)$")
+        plen = len(prefix)
+        dash_pos = plen + 8
         best = 0
-        for t in self.load_trades():
-            m = pat.match(str(t.get("paper_order_id") or ""))
-            if m:
-                best = max(best, int(m.group(1)))
+        for t in (self.load_trades() if trades is None else trades):
+            oid = t.get("paper_order_id")
+            if (isinstance(oid, str) and len(oid) > dash_pos + 1
+                    and oid.startswith(prefix) and oid[dash_pos] == "-"
+                    and oid[plen:dash_pos].isdigit()):
+                tail = oid[dash_pos + 1:]
+                if tail.isdigit():
+                    v = int(tail)
+                    if v > best:
+                        best = v
         return best
 
-    def _find_duplicate_active(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _find_duplicate_active(
+        self, record: Dict[str, Any], trades: Optional[List[Dict[str, Any]]] = None
+    ) -> Optional[Dict[str, Any]]:
         """P4③：同 ts_code+同 side+同价（精确相等）活跃单（未终态）→ 返回旧单，无 → None。"""
-        for t in self.load_trades():
-            if t.get("paper_order_id") == record.get("paper_order_id"):
-                continue
+        rec_oid = record.get("paper_order_id")
+        rec_code = record.get("ts_code")
+        rec_side = record.get("side")
+        rec_px = float(record.get("limit_price"))
+        for t in (self.load_trades() if trades is None else trades):
             if t.get("status") not in ACTIVE_ORDER_STATUSES:
                 continue
-            if (t.get("ts_code") == record.get("ts_code")
-                    and t.get("side") == record.get("side")
+            if t.get("paper_order_id") == rec_oid:
+                continue
+            if (t.get("ts_code") == rec_code
+                    and t.get("side") == rec_side
                     and t.get("limit_price") is not None
-                    and float(t.get("limit_price")) == float(record.get("limit_price"))):
+                    and float(t.get("limit_price")) == rec_px):
                 return t
         return None
 
-    def _find_duplicate_filled_today(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _find_duplicate_filled_today(
+        self, record: Dict[str, Any], trades: Optional[List[Dict[str, Any]]] = None
+    ) -> Optional[Dict[str, Any]]:
         """P4 幂等终闸（2026-09-19）：同 idem_key 当日已成交（FILLED/PARTIAL）→ 返回旧单，无 → None。
         判重键=通道/批次粒度 idem_key（禁止价格判重——低吸/量比分批同票多笔合法，价格判重会误伤）；
         仅比对 created_at 为当日（跨日自动放行，与 vol_ratio bought 跨日重置语义一致）。
         调用点在 order() 统一账本锁内（锁内读，与 _find_duplicate_active 同纪律）。"""
         today = self._now_str()[:10]
-        for t in self.load_trades():
-            if t.get("paper_order_id") == record.get("paper_order_id"):
+        rec_oid = record.get("paper_order_id")
+        rec_ik = record.get("idem_key")
+        for t in (self.load_trades() if trades is None else trades):
+            if t.get("idem_key") != rec_ik:
                 continue
-            if t.get("idem_key") != record.get("idem_key"):
+            if t.get("paper_order_id") == rec_oid:
                 continue
             if t.get("status") not in ("FILLED", "PARTIAL"):
                 continue
@@ -518,12 +551,11 @@ class PaperBroker(_BrokerAcctMixin):
         with self._ledger_lock(self.paper_trades_path):
             return self._upsert_trade_locked(record)
 
-    def _upsert_trade_locked(self, record: Dict[str, Any]) -> bool:
-        """（锁内实现，P2-3 拆出保持缩进可读）落盘走 state.atomic_write_json。"""
-        trades = self.load_trades()
-        replaced = False
-        for i, t in enumerate(trades):
-            if t.get("paper_order_id") == record["paper_order_id"]:
+    def _check_protected_overwrite(self, record: Dict[str, Any], trades: List[Dict[str, Any]]) -> bool:
+        """P4②：保护单防覆盖检查；允许写入返回 True，拒绝返回 False 并告警。"""
+        oid = record["paper_order_id"]
+        for t in trades:
+            if t.get("paper_order_id") == oid:
                 if self._is_protected(t):
                     mutated = (t.get("side") != record.get("side")
                                or float(t.get("limit_price") or 0) != float(record.get("limit_price") or 0)
@@ -537,14 +569,31 @@ class PaperBroker(_BrokerAcctMixin):
                                     f"（kind={record.get('kind')} {record.get('side')} "
                                     f"@{record.get('limit_price')} ×{record.get('qty')}），原单保留")
                         return False
-                trades[i] = record
-                replaced = True
                 break
-        if not replaced:
+        return True
+
+    def _upsert_trade_locked(
+        self,
+        record: Dict[str, Any],
+        trades: Optional[List[Dict[str, Any]]] = None,
+        *,
+        skip_protected_check: bool = False,
+    ) -> bool:
+        """（锁内实现，P2-3 拆出保持缩进可读）落盘走 state.atomic_write_json。"""
+        if trades is None:
+            trades = self.load_trades()
+        if not skip_protected_check and not self._check_protected_overwrite(record, trades):
+            return False
+        oid = record["paper_order_id"]
+        for i, t in enumerate(trades):
+            if t.get("paper_order_id") == oid:
+                trades[i] = record
+                break
+        else:
             trades.append(record)
         doc = {"schema_version": "1.0.0", "updated_at": self._now_str(), "trades": trades}
         state.atomic_write_json(self.paper_trades_path, doc,
                                 audit_event="trades.upsert",
-                                detail="%s %s %s" % (record["paper_order_id"], record.get("status"),
+                                detail="%s %s %s" % (oid, record.get("status"),
                                                      record.get("ts_code")))
         return True

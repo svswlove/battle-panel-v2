@@ -13,9 +13,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import contract as core_contract  # noqa: E402
-from app.core import main as core_main  # noqa: E402
 from app.core import paths as core_paths  # noqa: E402
 from app.core.contract import PluginContext, load_manifest, scan_plugin_source  # noqa: E402
+from app.plugins.news import backend as news_backend  # noqa: E402
 from app.plugins.news import ingest as ni  # noqa: E402
 from tools.cutover_gate import _check_no_write_code  # noqa: E402
 
@@ -91,15 +91,17 @@ def test_missing_ingest_entry_returns_missing(tmp_path: Path, monkeypatch: pytes
 def test_news_ingest_http_endpoint_via_hook(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = []
 
-    def _fake_hook(trigger="manual"):
+    def _fake_run(trigger="manual", ctx=None):
         seen.append(trigger)
         return {"ok": True, "trigger": trigger, "returncode": 0, "ms": 1}
 
-    app_inst = core_main.create_app()
-    monkeypatch.setitem(core_contract._HOOKS, "news.ingest", _fake_hook)
-    res2 = TestClient(app_inst).post("/api/news/ingest", json={"trigger": "page"})
-    assert res2.status_code == 200
-    assert res2.json()["trigger"] == "page" and seen[-1] == "page"
+    monkeypatch.setattr(ni, "run", _fake_run)
+    ctx = PluginContext(load_manifest(NEWS_DIR))
+    news_backend.register(ctx)
+    hook = core_contract.get_hook("news.ingest")
+    assert callable(hook)
+    res2 = hook(trigger="page")
+    assert res2["ok"] is True and res2["trigger"] == "page" and seen[-1] == "page"
 
 
 def test_news_ingest_no_forbidden_subprocess_or_write_tokens() -> None:

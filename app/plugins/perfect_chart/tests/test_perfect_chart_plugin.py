@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -15,11 +16,18 @@ if str(ROOT) not in sys.path:
 
 from app.core import paths  # noqa: E402
 from app.core.arch_guard import scan_plugin_source  # noqa: E402
-from app.core.contract import load_manifest  # noqa: E402
-from app.core.main import create_app  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
+from app.plugins.perfect_chart import backend as pc_backend  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 BACKEND = PLUGIN_DIR / "backend.py"
+
+
+def _pc_client() -> TestClient:
+    app = FastAPI()
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app.include_router(pc_backend.register(ctx), prefix="/api/p/perfect_chart")
+    return TestClient(app)
 
 
 def _fake_payload() -> dict:
@@ -126,7 +134,7 @@ def test_manifest_and_arch_guard():
 
 
 def test_endpoints_when_missing(fake_out):
-    client = TestClient(create_app())
+    client = _pc_client()
     r_meta = client.get("/api/p/perfect_chart/meta")
     assert r_meta.status_code == 200
     mb = r_meta.json()
@@ -141,7 +149,7 @@ def test_endpoints_when_present(fake_out):
     (fake_out / "perfect_chart" / "latest.json").write_text(
         json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8"
     )
-    client = TestClient(create_app())
+    client = _pc_client()
 
     r_meta = client.get("/api/p/perfect_chart/meta")
     assert r_meta.status_code == 200
@@ -201,7 +209,7 @@ def test_endpoints_when_present(fake_out):
 
 
 def test_badges_and_detail_when_missing(fake_out):
-    client = TestClient(create_app())
+    client = _pc_client()
     r_bg = client.get("/api/p/perfect_chart/badges")
     assert r_bg.status_code == 200
     assert r_bg.json()["available"] is False

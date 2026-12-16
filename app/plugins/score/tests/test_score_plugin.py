@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -25,12 +26,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths  # noqa: E402
-from app.core.contract import load_manifest  # noqa: E402
-from app.core.main import create_app  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
 from app.plugins.score import backend as score  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 BACKEND = PLUGIN_DIR / "backend.py"
+
+
+def _score_client() -> TestClient:
+    app = FastAPI()
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app.include_router(score.register(ctx), prefix="/api/p/score")
+    return TestClient(app)
 
 
 def _read(p: Path) -> str:
@@ -108,7 +115,7 @@ def test_standalone_frontend_card_retired():
 
 
 def test_meta_when_product_missing(fake_out):
-    client = TestClient(create_app())
+    client = _score_client()
     r = client.get("/api/p/score/meta")
     assert r.status_code == 200
     body = r.json()
@@ -117,7 +124,7 @@ def test_meta_when_product_missing(fake_out):
 
 
 def test_rows_when_product_missing_is_503(fake_out):
-    client = TestClient(create_app())
+    client = _score_client()
     r = client.get("/api/p/score/rows")
     assert r.status_code == 503
     assert r.json()["error"] == "score product missing"
@@ -127,7 +134,7 @@ def test_meta_and_rows_passthrough(fake_out):
     payload = _fake_payload()
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    client = TestClient(create_app())
+    client = _score_client()
 
     meta = client.get("/api/p/score/meta").json()
     assert meta["available"] is True
@@ -143,7 +150,7 @@ def test_meta_and_rows_passthrough(fake_out):
 
 def test_broken_product_reports_unavailable(fake_out):
     (fake_out / "score" / "latest.json").write_text("{not json", encoding="utf-8")
-    client = TestClient(create_app())
+    client = _score_client()
     body = client.get("/api/p/score/meta").json()
     assert body["available"] is False
     assert "解析失败" in body["reason"]
@@ -156,7 +163,7 @@ def test_map_projects_flat_fields(fake_out):
     """`/map` 只投影 score/grade/rank，字段顺序由 `fields` 显式声明（前端不靠位置猜）。"""
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8")
-    body = TestClient(create_app()).get("/api/p/score/map").json()
+    body = _score_client().get("/api/p/score/map").json()
     assert body["ok"] is True and body["available"] is True
     assert body["fields"] == ["score", "grade", "rank"]
     assert body["asof"] == "2026-10-29"
@@ -175,7 +182,7 @@ def test_map_sparse_action_tags_stay_compact(fake_out):
     payload["rows"][1]["action_tag"] = ""
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    body = TestClient(create_app()).get("/api/p/score/map").json()
+    body = _score_client().get("/api/p/score/map").json()
     assert body["fields"] == ["score", "grade", "rank"]
     assert all(len(v) == 3 for v in body["map"].values())
     assert body["tags"] == {"600519": "P"}
@@ -186,13 +193,13 @@ def test_map_rounds_score_to_one_decimal(fake_out):
     payload["rows"][0]["score"] = 90.4567
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    body = TestClient(create_app()).get("/api/p/score/map").json()
+    body = _score_client().get("/api/p/score/map").json()
     assert body["map"]["600519"][0] == 90.5
 
 
 def test_map_when_product_missing_is_200_available_false(fake_out):
     """缺产物不报错：消费方是别的插件的列表页，只该让那一列变「—」。"""
-    body = TestClient(create_app()).get("/api/p/score/map").json()
+    body = _score_client().get("/api/p/score/map").json()
     assert body["ok"] is True and body["available"] is False
     assert body["map"] == {}
     assert "stock_score_engine.py" in body["reason"]
@@ -208,7 +215,7 @@ def test_map_stays_under_200kb_on_full_universe(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps({"meta": {"asof": "2026-10-29"}, "rows": rows}, ensure_ascii=False),
         encoding="utf-8")
-    body = TestClient(create_app()).get("/api/p/score/map").json()
+    body = _score_client().get("/api/p/score/map").json()
     assert body["n"] == 5577
     size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
     assert size < 200 * 1024, "map 体积 %d 字节超 200KB —— 字段又变宽了？" % size
@@ -218,7 +225,7 @@ def test_map_picks_up_new_product(fake_out, monkeypatch):
     """产物重跑后 `/map` 必须重新读盘（不能把旧缓存当时的新数据）。"""
     path = fake_out / "score" / "latest.json"
     path.write_text(json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8")
-    client = TestClient(create_app())
+    client = _score_client()
     assert client.get("/api/p/score/map").json()["n"] == 2
 
     payload = _fake_payload()
@@ -232,10 +239,11 @@ def test_map_picks_up_new_product(fake_out, monkeypatch):
 
 
 def test_plugin_health_ok():
-    client = TestClient(create_app())
-    health = client.get("/_plugins/health").json()
-    rec = [p for p in health["plugins"] if p["id"] == "score"]
-    assert rec and rec[0]["ok"] is True
+    router = score.register(PluginContext(load_manifest(PLUGIN_DIR)))
+    paths_set = {r.path for r in router.routes}
+    assert {"/meta", "/rows", "/map", "/hints_map"}.issubset(paths_set)
+    r = _score_client().get("/api/p/score/meta")
+    assert r.status_code == 200 and r.json()["ok"] is True
 
 
 def test_map_v4_rows_keep_3_fields_and_allowed_sparse_tags(fake_out):
@@ -247,7 +255,7 @@ def test_map_v4_rows_keep_3_fields_and_allowed_sparse_tags(fake_out):
     payload["rows"][1].update({"action_tag": "", "zg_flags": ["慢"], "is_dead_fish": True, "is_centipede": False})
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    body = TestClient(create_app()).get("/api/p/score/map").json()
+    body = _score_client().get("/api/p/score/map").json()
     assert body["fields"] == ["score", "grade", "rank"]
     assert all(len(v) == 3 for v in body["map"].values())
     assert set(body["tags"].values()).issubset({"O", "X", "B", "P", "R", "S"})
@@ -287,7 +295,7 @@ def test_v5_strategy_sector_and_left_div_endpoints(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8"
     )
-    client = TestClient(create_app())
+    client = _score_client()
 
     # /map 严守 3 字段
     mp = client.get("/api/p/score/map").json()
@@ -322,7 +330,7 @@ def test_v5_endpoints_graceful_fallback_on_v4_product(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8"
     )
-    client = TestClient(create_app())
+    client = _score_client()
     assert client.get("/api/p/score/strategy_map?strat=B1").json()["available"] is False
     assert client.get("/api/p/score/sector_map").json()["available"] is False
     assert client.get("/api/p/score/left_div").json()["n"] == 0
@@ -330,7 +338,7 @@ def test_v5_endpoints_graceful_fallback_on_v4_product(fake_out):
 
 def test_v5_hints_map_endpoint_and_codes_cards(fake_out):
     """v5 /hints_map：大白话风险排雷、档位排序、codes=单票cards与缺失降级。"""
-    client = TestClient(create_app())
+    client = _score_client()
     # 缺失产物 → 200 available=False
     miss = client.get("/api/p/score/hints_map").json()
     assert miss["ok"] is True and miss["available"] is False and miss["map"] == {}
@@ -458,7 +466,7 @@ def test_v6_hints_map_badges_and_clean_caps_preserve_contracts(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8"
     )
-    client = TestClient(create_app())
+    client = _score_client()
 
     full = client.get("/api/p/score/hints_map").json()
     assert full["fields"] == [
@@ -582,7 +590,7 @@ def test_hints_map_mainline_v3_primary_vs_best_and_v2_fallback(fake_out, tmp_pat
     panel_map["amv_mainline_latest"] = p_v2
     monkeypatch.setattr(paths, "READABLE_PANEL", panel_map)
 
-    client = TestClient(create_app())
+    client = _score_client()
 
     # 1) v3 优先：常山北明主属 IT服务=B、数据安全=B；泸州老窖主属 白酒=D、啤酒概念=S
     res = client.get("/api/p/score/hints_map?codes=000158.SZ,000568.SZ").json()
@@ -700,7 +708,7 @@ def test_dna_meta_and_hints_map_passthrough_and_map_invariance(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8",
     )
-    client = TestClient(create_app())
+    client = _score_client()
 
     # /meta 透传 dna 摘要
     meta = client.get("/api/p/score/meta").json()
@@ -762,7 +770,7 @@ def test_dna_missing_backward_compat(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(_fake_payload(), ensure_ascii=False), encoding="utf-8",
     )
-    client = TestClient(create_app())
+    client = _score_client()
 
     meta = client.get("/api/p/score/meta").json()
     assert meta["available"] is True
@@ -793,7 +801,7 @@ def test_ortho_v7_shadow_and_mainline_grades_in_hints_map(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8",
     )
-    client = TestClient(create_app())
+    client = _score_client()
 
     mp = client.get("/api/p/score/map").json()
     assert mp["fields"] == ["score", "grade", "rank"]
@@ -836,7 +844,7 @@ def test_p02_s2_s3_s1_fallback_and_v1_warn_in_hints_map(fake_out):
     (fake_out / "score" / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8",
     )
-    client = TestClient(create_app())
+    client = _score_client()
     hm = client.get("/api/p/score/hints_map").json()["map"]
     e0 = hm["600519"]
     assert e0[0] == 0

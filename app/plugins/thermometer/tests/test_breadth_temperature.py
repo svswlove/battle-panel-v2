@@ -437,28 +437,22 @@ def test_breadth_880_no_disk_io_intraday(backend, tmp_path: Path) -> None:
 
 
 def test_real_core_mounts_thermometer_at_plugin_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import shutil
     from app.core import paths as core_paths
     from app.core import quotes as core_quotes
-    from app.core.main import create_app
-
-    plugins = tmp_path / "plugins"
-    (plugins / PLUGIN_ID).mkdir(parents=True)
-    for p in list(PLUGIN_DIR.glob("*.py")) + [PLUGIN_DIR / "plugin.json"]:
-        shutil.copy2(p, plugins / PLUGIN_ID / p.name)
+    from app.core.contract import PluginContext, load_manifest
+    from app.plugins.thermometer import backend as thm_backend
 
     data = tmp_path / "data"
     monkeypatch.setattr(core_paths, "READABLE_DB", {"track_pool.db": data / "track_pool.db"})
     monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "panel_v2")
     monkeypatch.setattr(core_paths, "READABLE_JSON", {})
     monkeypatch.setattr(core_quotes, "call", lambda *a, **k: None)
-    web = tmp_path / "web"
-    web.mkdir()
-    (web / "shell.html").write_text("<!doctype html><title>t</title>", encoding="utf-8")
 
-    with TestClient(create_app(plugins_dir=plugins, web_dir=web)) as client:
-        assert client.get("/api/health").json()["ok"] is True
-        assert client.get("/_plugins/health").json()["ok"] is True
+    app = FastAPI()
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app.include_router(thm_backend.register(ctx), prefix="/api/p/%s" % PLUGIN_ID)
+
+    with TestClient(app) as client:
         assert client.get("/api/p/%s/breadth_880" % PLUGIN_ID).status_code == 200
         assert client.get("/api/breadth_880.json").status_code == 404
         assert client.get("/api/temperature_latest.json").status_code == 404

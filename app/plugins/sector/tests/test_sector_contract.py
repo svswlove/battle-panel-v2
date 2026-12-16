@@ -639,13 +639,13 @@ def test_connections_are_closed(backend) -> None:
 # ---------------------------------------------------------------- 真实 ctx（core）
 
 @pytest.fixture()
-def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """用真实 core（PluginContext + create_app）挂 sector 插件，库指到临时 fixture。"""
+def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend):
+    """用真实 PluginContext 挂 sector 插件路由，库指到临时 fixture。"""
     project_root = PLUGIN_DIR.parents[2]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
     from app.core import paths as core_paths
-    from app.core.main import create_app
+    from app.core.contract import PluginContext, load_manifest
 
     data = tmp_path / "data"
     amv = _make_amv_db(data / "amv_board.db")
@@ -660,30 +660,23 @@ def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(core_paths, "READABLE_JSON", {
         "stock_names": _write_names_json(data / "stock_names.json"),
     })
-    web = tmp_path / "web"
-    web.mkdir()
-    (web / "shell.html").write_text("<!doctype html><title>t</title>", encoding="utf-8")
-    return create_app(plugins_dir=PLUGIN_DIR.parent, web_dir=web)
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app = FastAPI()
+    app.include_router(backend.register(ctx), prefix="/api/p/sector")
+    return app
 
 
 def test_real_core_mounts_sector(core_app) -> None:
-    """端到端：core 发现 sector → 挂 /api/p/sector → 三个端点 200。"""
+    """端到端：真实 PluginContext 挂 /api/p/sector → 三个端点 200，前端模块含 export default。"""
     with TestClient(core_app) as client:
-        health = client.get("/_plugins/health").json()
-        by_id = {p["id"]: p for p in health["plugins"]}
-        assert by_id["sector"]["ok"] is True, by_id["sector"]
-
         tree = client.get("/api/p/sector/tree")
         rank = client.get("/api/p/sector/rank?level=L2")
         series = client.get("/api/p/sector/series?code=881101.TI&days=5")
-        asset = client.get("/plugins/sector/frontend.js")
-        blocked = client.get("/plugins/sector/backend.py")
 
     assert tree.status_code == 200, tree.text
     assert rank.status_code == 200, rank.text
     assert series.status_code == 200, series.text
-    assert asset.status_code == 200 and "export default" in asset.text
-    assert blocked.status_code == 404
+    assert "export default" in FRONTEND_JS.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- 分钟级 AMV

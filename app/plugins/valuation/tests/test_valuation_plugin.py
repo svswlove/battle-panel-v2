@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -19,7 +19,6 @@ if str(ROOT) not in sys.path:
 
 from app.core import paths  # noqa: E402
 from app.core.contract import load_manifest  # noqa: E402
-from app.core.main import create_app  # noqa: E402
 from app.plugins.valuation import backend as valuation  # noqa: E402
 from tools.peg import eltdx_source  # noqa: E402
 
@@ -27,6 +26,12 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND = PLUGIN_DIR / "frontend.js"
 FRONTEND_DIR = PLUGIN_DIR / "frontend"
 CORE_DIR = ROOT / "app" / "core"
+
+
+def _valuation_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(valuation.register(ctx=None), prefix="/api/p/valuation")
+    return app
 
 TITLE = "<title>PEG 估值选股仪表盘 · 低估成长股雷达</title>"
 
@@ -124,7 +129,7 @@ def test_core_has_no_peg_reference():
 
 
 def test_core_mount_route_is_gone(fake_ws):
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
+    app = _valuation_app()
     with TestClient(app) as client:
         res = client.get("/peg/peg_dashboard.html")
     assert res.status_code == 404
@@ -165,7 +170,7 @@ def test_data_endpoint_priority_and_fallbacks(tmp_path, monkeypatch):
     out_dir.mkdir(parents=True)
     cache_dir.mkdir(parents=True)
 
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
+    app = _valuation_app()
     with TestClient(app) as client:
         # 1. 全缺失 -> 503
         assert client.get("/api/p/valuation/data").status_code == 503
@@ -195,7 +200,7 @@ def test_data_endpoint_priority_and_fallbacks(tmp_path, monkeypatch):
 
 
 def test_view_serves_artifact_verbatim(fake_ws):
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
+    app = _valuation_app()
     with TestClient(app) as client:
         res = client.get("/api/p/valuation/view")
     html = fake_ws / "夏天-activity" / "工具" / "peg" / "output" / "peg_dashboard.html"
@@ -207,7 +212,7 @@ def test_view_serves_artifact_verbatim(fake_ws):
 
 def test_view_missing_returns_503_with_hint(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "SUMMER_TOOLS_DIR", tmp_path / "missing")
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
+    app = _valuation_app()
     with TestClient(app) as client:
         res = client.get("/api/p/valuation/view")
     assert res.status_code == 503
@@ -215,7 +220,7 @@ def test_view_missing_returns_503_with_hint(tmp_path, monkeypatch):
 
 
 def test_files_serves_sibling_html_and_blocks_traversal(fake_ws):
-    app = create_app(plugins_dir=paths.PLUGINS_DIR, web_dir=paths.WEB_DIR)
+    app = _valuation_app()
     with TestClient(app) as client:
         assert client.get("/api/p/valuation/files/peg_study_report.html").status_code == 200
         assert client.get("/api/p/valuation/files/snapshots.csv").status_code == 404

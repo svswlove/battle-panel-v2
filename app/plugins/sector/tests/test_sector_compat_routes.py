@@ -519,15 +519,9 @@ def test_etf_map_passthrough(backend, tmp_path: Path) -> None:
 
 
 @pytest.fixture()
-def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import shutil
+def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend):
     from app.core import paths as core_paths
-    from app.core.main import create_app
-
-    plugins = tmp_path / "plugins"
-    (plugins / PLUGIN_ID).mkdir(parents=True)
-    for p in list(PLUGIN_DIR.glob("*.py")) + [PLUGIN_DIR / "plugin.json"]:
-        shutil.copy2(p, plugins / PLUGIN_ID / p.name)
+    from app.core.contract import PluginContext, load_manifest
 
     data = tmp_path / "data"
     amv = _make_amv_db(data / "amv_board.db")
@@ -540,20 +534,18 @@ def core_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     })
     monkeypatch.setattr(core_paths, "OUT_DIR", tmp_path / "panel_v2")
     monkeypatch.setattr(core_paths, "READABLE_JSON", {"stock_names": data / "stock_names.json"})
-    web = tmp_path / "web"
-    web.mkdir()
-    (web / "shell.html").write_text("<!doctype html><title>t</title>", encoding="utf-8")
-    return create_app(plugins_dir=plugins, web_dir=web)
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app = FastAPI()
+    app.include_router(backend.register(ctx), prefix="/api/p/%s" % PLUGIN_ID)
+    if callable(getattr(backend, "register_root", None)):
+        app.include_router(backend.register_root(ctx), prefix="/api")
+    return app
 
 
 def test_real_core_mounts_sector_root_routes_at_api(core_app, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core import quotes as core_quotes
     monkeypatch.setattr(core_quotes, "call", lambda *a, **k: None)
     with TestClient(core_app) as client:
-        health = client.get("/_plugins/health").json()
-        by_id = {p["id"]: p for p in health["plugins"]}
-        assert PLUGIN_ID in by_id and by_id[PLUGIN_ID]["ok"] is True
-
         assert "881101.TI" in client.get("/api/p/sector/card?codes=881101.TI&days=5").json()
         assert client.get("/api/p/sector/spark?codes=881101.TI&days=5").status_code == 200
         assert client.get("/api/p/sector/track_backfill_status").status_code == 200

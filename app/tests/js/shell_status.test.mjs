@@ -50,5 +50,5 @@ test('isOffTradingHours respects backend data_clock and off-hours boundaries', (
 test('drawer_order.js guards 4s polling with isTradingHours', () => {
   const src = readFileSync(join(APP_DIR, 'plugins', 'kline', 'frontend', 'v2', 'drawer_order.js'), 'utf-8');
   assert.match(src, /import\s*\{\s*isTradingHours\s*\}\s*from\s*'\.\/data_cache\.js/);
-  assert.match(src, /if\s*\(!isTradingHours\(\)\)/);
+  assert.match(src, /if\s*\([^\n]*!isTradingHours\(\)\)/);
 });

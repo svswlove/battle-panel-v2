@@ -178,7 +178,7 @@ def atomic_write_json(path: Any, doc: Any, *, audit_event: str = "",
     """原子写 JSON：经 core 原子写原语落盘并记一条账本审计。"""
     p = Path(path)
     backup_file(p)
-    payload = json.dumps(doc, ensure_ascii=False, indent=2)
+    payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
     atomic_write_json_file(p, payload)
     audit(audit_event or "write",
           detail or ("%s %dB" % (p.name, len(payload.encode("utf-8")))),

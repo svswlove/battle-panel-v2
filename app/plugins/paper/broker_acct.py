@@ -78,8 +78,8 @@ class _BrokerAcctMixin:
         self._roll_day(acct)
         return acct
 
-    def _save_account(self, acct: Dict[str, Any]) -> None:
-        acct["stats"] = self._win_stats()
+    def _save_account(self, acct: Dict[str, Any], trades: Optional[List[Dict[str, Any]]] = None) -> None:
+        acct["stats"] = self._win_stats(trades=trades)
         state.atomic_write_json(
             self.paper_account_path, acct, audit_event="account.save",
             detail="cash=%.2f positions=%d"
@@ -157,6 +157,7 @@ class _BrokerAcctMixin:
         bar: Optional[Dict[str, Any]] = None,
         *,
         persist_trade: bool = True,
+        trades: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         if record.get("status") not in ("FILLED", "PARTIAL"):
             return
@@ -208,7 +209,7 @@ class _BrokerAcctMixin:
         acct["equity_curve"] = self._append_curve(
             acct.get("equity_curve") or [], self._now_str()[:10], total, meta=meta)
         acct["updated_at"] = self._now_str()
-        self._save_account(acct)
+        self._save_account(acct, trades=trades)
 
     def reconcile_fill(self, order_id: str, filled_qty: Optional[int] = None,
                        filled_price: Optional[float] = None,
@@ -280,8 +281,8 @@ class _BrokerAcctMixin:
         out.append(entry)
         return sorted(out, key=lambda c: c["date"])[-120:]
 
-    def _win_stats(self) -> Dict[str, Any]:
-        sells = [t for t in self.load_trades()
+    def _win_stats(self, trades: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        sells = [t for t in (self.load_trades() if trades is None else trades)
                  if t.get("side") == "SELL" and t.get("pnl") is not None]
         wins = sum(1 for t in sells if float(t.get("pnl") or 0) > 0)
         return {"win_rate": round(wins / len(sells) * 100, 1) if sells else 0.0,

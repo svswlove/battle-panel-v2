@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from starlette.routing import Mount
 
@@ -66,7 +67,14 @@ def test_no_legacy_copies_under_app_web() -> None:
         assert found == [], f"app/web 下发现多余副本: {found}"
 
 
-def test_kline_vendored_assets_single_source_and_served() -> None:
+@pytest.fixture(scope="module")
+def full_client():
+    app = create_app(web_dir=paths.WEB_DIR)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_kline_vendored_assets_single_source_and_served(full_client: TestClient) -> None:
     """K 线 2 个现役 LC 运行时库全部在插件目录内单源托管，且 HTTP 200 可取。"""
     expected_urls = [
         "/plugins/kline/frontend/vendor/lightweight-charts.standalone.production.js",
@@ -82,15 +90,13 @@ def test_kline_vendored_assets_single_source_and_served() -> None:
         assert (KLINE_FE / rel).is_file(), f"缺少插件静态文件: {rel}"
         assert url in loader_src, f"v2/index.js 未引用: {url}"
 
-    app = create_app(web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
-        for url in expected_urls:
-            resp = client.get(url)
-            assert resp.status_code == 200, f"{url} 返回 {resp.status_code}"
-            assert len(resp.content) > 1000, f"{url} 内容异常过短"
+    for url in expected_urls:
+        resp = full_client.get(url)
+        assert resp.status_code == 200, f"{url} 返回 {resp.status_code}"
+        assert len(resp.content) > 1000, f"{url} 内容异常过短"
 
 
-def test_kline_legacy_engine_retired() -> None:
+def test_kline_legacy_engine_retired(full_client: TestClient) -> None:
     """旧版 K 线引擎（HQChart / jQuery / legacy/* / legacy_modal）已于 2026-12-11 退役，不再托管。"""
     for dead in (
         KLINE_FE / "legacy",
@@ -102,25 +108,21 @@ def test_kline_legacy_engine_retired() -> None:
         KLINE_FE / "vendor" / "hqchart.umychart.min.js",
     ):
         assert not dead.exists(), f"已退役旧版资产应已删除: {dead}"
-    app = create_app(web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
-        for dead_url in (
-            "/plugins/kline/frontend/vendor/jquery.min.js",
-            "/plugins/kline/frontend/vendor/hqchart.umychart.min.js",
-            "/plugins/kline/frontend/legacy/kline_lc.js",
-            "/plugins/kline/frontend/legacy_modal.js",
-        ):
-            assert client.get(dead_url).status_code == 404, f"{dead_url} 应已下线（返回 404）"
+    for dead_url in (
+        "/plugins/kline/frontend/vendor/jquery.min.js",
+        "/plugins/kline/frontend/vendor/hqchart.umychart.min.js",
+        "/plugins/kline/frontend/legacy/kline_lc.js",
+        "/plugins/kline/frontend/legacy_modal.js",
+    ):
+        assert full_client.get(dead_url).status_code == 404, f"{dead_url} 应已下线（返回 404）"
 
 
-def test_review_chart_retired() -> None:
+def test_review_chart_retired(full_client: TestClient) -> None:
     """复盘旧图表组件 review_chart.js 已于第三阶段退役，不再托管或返回 200。"""
     assert not (REVIEW_FE / "vendor").exists(), "review/frontend/vendor 应已清理"
     src = (REVIEW_FE.parent / "frontend.js").read_text(encoding="utf-8")
     assert "review_chart" not in src
-    app = create_app(web_dir=paths.WEB_DIR)
-    with TestClient(app) as client:
-        assert client.get("/plugins/review/frontend/vendor/review_chart.js").status_code == 404
+    assert full_client.get("/plugins/review/frontend/vendor/review_chart.js").status_code == 404
 
 
 def test_vendor_libs_manifest_matches_disk() -> None:

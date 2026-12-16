@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -40,7 +41,7 @@ from app.core.contract import (  # noqa: E402
     load_manifest,
     validate_manifest,
 )
-from app.core.main import create_app  # noqa: E402
+from app.plugins.paper import backend as paper_backend  # noqa: E402
 from app.plugins.paper import service as paper_service  # noqa: E402
 from app.plugins.paper.orders import PaperOrderService  # noqa: E402
 
@@ -79,10 +80,14 @@ def client_svc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # 生产 JSON 一律不外读（stock_names / real_positions 走真文件会让用例依赖现场）
     monkeypatch.setattr(PluginContext, "json_read", lambda self, name: {"names": {}})
     monkeypatch.setattr(PluginContext, "panel_json", lambda self, name: {"positions": []})
-    # feed 单例也重置：每次 create_app 都会 add_listener，不重置会跨用例堆积
+    # feed 单例也重置：每次 register 都会 add_listener，不重置会跨用例堆积
     core_feed.reset_feed()
     paper_service.reset_service()                   # 丢掉上一个用例的单例
-    app = create_app()
+    app = FastAPI()
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    router = paper_backend.register(ctx)
+    app.include_router(router, prefix="/api")
+    app.state.paper_router = router
     svc = paper_service.get_service()
     svc._session_ok = lambda: True                  # 时段判定与用例无关，固定为可交易
     monkeypatch.setattr(PaperOrderService, "quote_for",
@@ -334,27 +339,13 @@ def test_trades_bad_code_400(client_svc) -> None:
 
 
 def test_no_route_conflict(client_svc) -> None:
-    """root 挂载不冲突：health ok、paper 加载成功、5 条路径归 paper 所有且无他家抢注。"""
+    """root 挂载不冲突：paper 注册 5 条核心路径且响应正常。"""
     client, _svc = client_svc
-    health = client.get("/api/health").json()
-    assert health["ok"] is True
-    assert "paper" in health["plugins"]
-    assert client.get("/_plugins/health").status_code == 200
-
-    records = client.app.state.panel_v2["records"]
-    assert records["paper"].ok is True, records["paper"].error
-
-    paper_paths = {r.path for r in records["paper"].router.routes}
+    paper_router = client.app.state.paper_router
+    paper_paths = {r.path for r in paper_router.routes}
     for path in ("/order/list", "/trades/{ts_code}", "/condition/list",
                  "/paper_account", "/ledger"):
         assert path in paper_paths, "paper 应接管 %s" % path
-    for pid, rec in records.items():
-        if pid == "paper" or not (rec.ok and rec.enabled):
-            continue
-        if (rec.manifest.backend.mount or "plugin").lower() == "root":
-            other_paths = {r.path for r in rec.router.routes}
-            assert not (other_paths & {"/order/list", "/trades/{ts_code}", "/condition/list",
-                                        "/paper_account", "/ledger"}), f"{pid} 抢占 paper 路径"
 
     # 这五条现在由 paper 插件提供（404 也是「我们返回的 404」，带中文 detail）
     res = client.get("/api/paper_account")

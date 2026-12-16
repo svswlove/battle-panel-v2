@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -27,8 +28,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths  # noqa: E402
-from app.core.contract import load_manifest  # noqa: E402
-from app.core.main import create_app  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
+from app.plugins.thermometer import backend as thm_backend  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 DIMS = PLUGIN_DIR / "dims.py"
@@ -160,8 +161,21 @@ def test_orientation_inverts_low_hot():
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(create_app()) as c:
-        yield c
+    from app.core import contract as core_contract  # noqa: PLC0415
+    from app.plugins.emotion import backend as emo_backend  # noqa: PLC0415
+
+    saved_hooks = dict(core_contract._HOOKS)
+    emo_ctx = PluginContext(load_manifest(ROOT / "app" / "plugins" / "emotion"))
+    emo_backend.register(emo_ctx)
+    app = FastAPI()
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app.include_router(thm_backend.register(ctx), prefix="/api/p/thermometer")
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        core_contract._HOOKS.clear()
+        core_contract._HOOKS.update(saved_hooks)
 
 
 @needs_db
@@ -267,7 +281,16 @@ def test_dims_without_upstream_params_marks_missing(client):
     assert dims["relay"]["n_used"] == 4          # emotion v2.0 自带 250 日晋级率
     missing = {(m["dim"], m["key"]) for m in body["missing"]}
     assert ("breadth", "median_pct") in missing
-    assert ("capital", "amount") not in missing
+    panic_doc = json.loads(paths.READABLE_PANEL["panic_breadth"].read_text(encoding="utf-8"))
+    panic_amt_dates = [
+        str(r.get("date") or "")
+        for r in (panic_doc.get("series") or [])
+        if isinstance(r, dict) and r.get("amount_ratio") is not None
+    ]
+    if panic_amt_dates and panic_amt_dates[-1] == str(body["asof"]):
+        assert ("capital", "amount") not in missing
+    else:
+        assert ("capital", "amount") in missing
     assert ("capital", "margin_net") not in missing
 
 

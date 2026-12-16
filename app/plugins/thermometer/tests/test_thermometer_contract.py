@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -24,8 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths  # noqa: E402
-from app.core.contract import load_manifest  # noqa: E402
-from app.core.main import create_app  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND = PLUGIN_DIR / "frontend.js"
@@ -222,8 +222,37 @@ def _app_with(module, ctx):
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(create_app()) as c:
-        yield c
+    from app.core.contract import get_hook
+    from app.plugins.emotion import backend as emotion_backend
+    from app.plugins.ops import backend as ops_backend
+    from app.plugins.quotes_tdx import backend as quotes_tdx_backend
+    from app.plugins.thermometer import backend as thm_backend
+
+    app = FastAPI()
+    plugins_root = PLUGIN_DIR.parent
+    quotes_tdx_backend.register(PluginContext(load_manifest(plugins_root / "quotes_tdx")))
+    app.include_router(
+        thm_backend.register(PluginContext(load_manifest(PLUGIN_DIR))),
+        prefix="/api/p/thermometer",
+    )
+    app.include_router(
+        emotion_backend.register(PluginContext(load_manifest(plugins_root / "emotion"))),
+        prefix="/api/p/emotion",
+    )
+    app.include_router(
+        ops_backend.register(PluginContext(load_manifest(plugins_root / "ops"))),
+        prefix="/api",
+    )
+    start_fn = get_hook("live_quotes.start")
+    stop_fn = get_hook("live_quotes.stop")
+    if callable(start_fn):
+        start_fn()
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        if callable(stop_fn):
+            stop_fn()
 
 
 @needs_store

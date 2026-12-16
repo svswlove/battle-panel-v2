@@ -19,8 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.core import paths, sim_clock  # noqa: E402
-from app.core.contract import load_manifest  # noqa: E402
-from app.core.main import create_app  # noqa: E402
+from app.core.contract import PluginContext, load_manifest  # noqa: E402
 from app.plugins.emotion import backend, engine, source  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -617,7 +616,9 @@ def test_legacy_sentiment_only_db_fallback(tmp_path: Path):
 
 @pytest.fixture(scope="module")
 def client():
-    app = create_app()
+    app = FastAPI()
+    ctx = PluginContext(load_manifest(PLUGIN_DIR))
+    app.include_router(backend.register(ctx), prefix="/api/p/emotion")
     with TestClient(app) as c:
         yield c
 
