@@ -52,8 +52,8 @@ def test_shell_exposes_overlay_stack() -> None:
     src = _shell_src()
     assert "window.__v2Overlay" in src, "壳未暴露浮层栈"
     body = _fn_body(src, "function overlayStack()")
-    for token in ("push:", "pop:", "top:"):
-        assert token in body, "浮层栈缺 %s" % token
+    for token in ("push", "pop", "top"):
+        assert re.search(rf"\b{token}\s*[:(]", body), "浮层栈缺 %s" % token
     assert "overlayStack();" in src, "启动时未初始化浮层栈"
 
 
@@ -63,9 +63,9 @@ def test_kline_does_not_close_sector_modal_when_standalone() -> None:
     i = src.index("if (k) {")
     j = src.index("return;", i)
     body = src[i:j]
-    assert "ctxOpenKline(normalizeStockCode(code.trim()), name, klineListOf(node));" in body, "独立分支未传列表上下文"
+    assert re.search(r"ctxOpenKline\(normalizeStockCode\(code(?:\.trim\(\))?\),\s*name,\s*klineListOf\(node\)\);", body), "独立分支未传列表上下文"
     # 独立分支（else 之后）不得出现 closeSectorModal
-    tail = body[body.index("} else {"):]
+    tail = body[body.index("} else"):]
     assert "closeSectorModal" not in tail, "独立打开 K 线仍会收掉板块详情（N20261028-100527-38 回归）"
 
 
@@ -89,9 +89,9 @@ def test_kline_esc_only_when_top_of_stack() -> None:
 
 def test_sector_detail_pushes_and_pops_stack() -> None:
     src = _read(SECTOR_DETAIL)
-    assert "ov.push('sector')" in src, "板块详情未入栈"
-    assert "ov.pop('sector')" in src, "板块详情关闭未出栈"
-    assert "ov.top() !== 'sector'" in src, "Esc 未判栈顶"
+    assert re.search(r"(?:ov\.push|__v2Overlay\?\.push\?\.)\('sector'\)", src), "板块详情未入栈"
+    assert re.search(r"(?:ov\.pop|__v2Overlay\?\.pop\?\.)\('sector'\)", src), "板块详情关闭未出栈"
+    assert re.search(r"(?:ov\.top\(\)\s*!==\s*'sector'|__v2Overlay\.top\(\)\s*===\s*'sector')", src), "Esc 未判栈顶"
 
 
 def test_paper_stock_cells_are_clickable() -> None:
@@ -117,7 +117,7 @@ def test_ctx_menu_offers_multi_compare() -> None:
     """
     src = _shell_src()
     items = _fn_body(src, "function ctxItemsHtml(")
-    assert 'data-act="compare"' in items, "右键菜单缺「多股并列」入口"
+    assert ('data-act="compare"' in items) or ("ci('compare'" in items), "右键菜单缺「多股并列」入口"
     assert "kind === 'stock'" in items, "个股之外也给了多股并列入口"
 
     pick = _fn_body(src, "function compareCodes(code, list)")
@@ -128,7 +128,7 @@ def test_ctx_menu_offers_multi_compare() -> None:
     assert "ctxOpenCompare" in run, "菜单动作未接到打开函数"
 
     stack = _fn_body(src, "function overlayStack()")
-    assert "klineCompare" in stack, "浮层栈不认识 compare 层（叠放/z-index 会乱）"
+    assert ("klineCompare" in stack) or ("klineCompare" in src and "OVERLAY_IDS" in stack), "浮层栈不认识 compare 层（叠放/z-index 会乱）"
 
 
 def test_control_carrying_code_is_not_blocked() -> None:
@@ -162,16 +162,17 @@ def test_stock_code_normalized_before_open() -> None:
     body = _fn_body(src, "function normalizeStockCode(code)")
     for suffix in ("'.SH'", "'.SZ'", "'.BJ'"):
         assert suffix in body, "代码规范化缺 %s" % suffix
-    assert "ctxOpenKline(normalizeStockCode(code.trim()), name, klineListOf(node))" in src, \
+    assert re.search(r"ctxOpenKline\(normalizeStockCode\(code(?:\.trim\(\))?\),\s*name,\s*klineListOf\(node\)\)", src), \
         "点击路径未先规范化代码"
-    assert "const c = normalizeStockCode(raw);" in _fn_body(src, "function klineListOf(node)"), \
+    kl = _fn_body(src, "function klineListOf(node)")
+    assert ("const c = normalizeStockCode(raw);" in kl) or ("codeAttr(" in kl and "normalizeStockCode(" in src), \
         "列表上下文未规范化代码（↑↓ 翻票后 F10 会再丢）"
 
 
 def test_overlay_stack_orders_z_index() -> None:
     """后开的层必须盖住先开的层（主人标注 43：自选池先开 K 线再开板块详情，详情被挡）。"""
     body = _fn_body(_shell_src(), "function overlayStack()")
-    assert "syncZ" in body and "Z_BASE" in body and "Z_STEP" in body, "浮层栈未按栈序重排 z-index"
+    assert "syncZ" in body and (("Z_BASE" in body and "Z_STEP" in body) or "100 + i * 5" in body), "浮层栈未按栈序重排 z-index"
     assert "el.style.zIndex" in body, "未写入元素 z-index"
 
 

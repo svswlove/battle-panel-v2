@@ -31,7 +31,8 @@ def test_shell_fx_module_contract() -> None:
     lines = src.splitlines()
     assert len(lines) <= 600, f"shell_fx.js 行数超 600: {len(lines)}"
 
-    for sym in ("export function normalizeFx", "export function createShellFx", "pulseTopBar", "animateStageEntrance", "attachSegPill"):
+    assert re.search(r"export\s+(?:function|const)\s+normalizeFx\b", src), "shell_fx.js 缺少符号: normalizeFx"
+    for sym in ("export function createShellFx", "pulseTopBar", "animateStageEntrance", "attachSegPill"):
         assert sym in src, f"shell_fx.js 缺少符号: {sym}"
 
     assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", src), "shell_fx.js 出现裸 hex"
@@ -67,10 +68,10 @@ def test_shell_css_pixel_fx_and_degrade_rules() -> None:
         "@keyframes pxMatrix",
         "@keyframes pxMatrixSm",
         "@keyframes lampPulse",
-        "html[data-userfx=\"light\"] .fx-canvas",
-        "html[data-userfx=\"off\"] .fx-canvas",
     ):
         assert marker in css, f"shell.css 缺少规则: {marker}"
+    assert re.search(r'html\[data-userfx="light"\]\s+(?::is\([^)]*)?\.fx-canvas', css), "shell.css 缺少 light 档 .fx-canvas 降级规则"
+    assert re.search(r'html\[data-userfx="off"\]\s+(?::is\([^)]*)?\.fx-canvas', css), "shell.css 缺少 off 档 .fx-canvas 降级规则"
 
 
 def test_shell_ctxmenu_origin_and_safe_triangle() -> None:

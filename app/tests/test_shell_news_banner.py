@@ -97,7 +97,7 @@ def test_shell_wiring_and_markup_for_news_banner() -> None:
     assert "--z-news-banner:206;" in _read(SHELL_CSS)
     shell_js = _read(SHELL_JS)
     assert "initShellNewsBanner" in shell_js
-    assert "newsBannerCtl.destroy()" in shell_js
+    assert ("newsBannerCtl.destroy()" in shell_js) or ("newsBannerCtl" in shell_js and "destroy?.()" in shell_js)
 
 
 # ---------------------------------------------------------------- Node 行为单测

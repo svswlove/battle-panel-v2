@@ -84,8 +84,8 @@ def test_shell_wiring_and_markup_contract() -> None:
 
     css = _read(SHELL_CSS)
     assert "--z-hover-card:220;" in css, "shell.css 缺少 --z-hover-card:220"
-    assert 'html[data-userfx="off"] .hc-card:not([hidden]){animation:none}' in css
-    assert ".hc-card:not([hidden]){animation:none}" in css
+    assert re.search(r'html\[data-userfx="off"\][^{]*\.hc-card:not\(\[hidden\]\)[^{]*\{animation:none\}', css)
+    assert re.search(r'@media\s*\(prefers-reduced-motion:reduce\)[\s\S]*?\.hc-card:not\(\[hidden\]\)[^{]*\{animation:none\}', css)
 
     hc_section = css.split(".hc-card{", 1)[1]
     assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", hc_section), "shell.css .hc-card 段出现裸 hex"

@@ -7,117 +7,85 @@ const SEARCH_LIMIT = 12;
 const RECENT_MAX = 8;
 
 export function searchKindOf(item) {
-  const code = String((item && item.code) || '');
-  const isSector = (item && item.kind === '板块') || code.slice(0, 3) === '880' || code.slice(0, 3) === '881';
-  return isSector ? 'sector' : 'stock';
+  const code = String(item?.code || '');
+  return (item?.kind === '板块' || code.startsWith('880') || code.startsWith('881')) ? 'sector' : 'stock';
 }
 
 export function bindSearchController({ el, onPickItem, closeSettings, onBattleQuery, onBattleLaunch }) {
-  const searchState = { timer: null, seq: 0, showingRecent: false, inFlight: false };
+  const st = { timer: null, seq: 0, showingRecent: false, inFlight: false };
   const doc = typeof document !== 'undefined' ? document : null;
+  const clearTimer = () => { if (st.timer) { clearTimeout(st.timer); st.timer = null; } };
 
-  function recentSearches() {
-    try { return JSON.parse(localStorage.getItem(LS_RECENT) || '[]') || []; } catch (err) { return []; }
-  }
-
-  function pushRecent(item) {
-    const list = recentSearches().filter(function (x) { return x.code !== item.code; });
-    list.unshift(item);
-    try { localStorage.setItem(LS_RECENT, JSON.stringify(list.slice(0, RECENT_MAX))); } catch (err) { /* 忽略 */ }
-  }
-
-  function searchRow(item) {
-    return '<div class="sp-i" data-ctx="' + searchKindOf(item) + '" data-code="' + esc(item.code) + '" data-name="' + esc(item.name)
-      + '" data-kind="' + esc(item.kind || '') + '">'
-      + '<span class="sp-n">' + esc(item.name) + '</span>'
-      + '<span class="sp-c">' + esc(item.code) + '</span>'
-      + '<span class="sp-k">' + esc(item.kind || '') + '</span></div>';
-  }
+  const recentSearches = () => { try { return JSON.parse(localStorage.getItem(LS_RECENT) || '[]') || []; } catch { return []; } };
+  const pushRecent = (item) => {
+    const list = [item, ...recentSearches().filter((x) => x.code !== item.code)].slice(0, RECENT_MAX);
+    try { localStorage.setItem(LS_RECENT, JSON.stringify(list)); } catch {}
+  };
+  const searchRow = (it) =>
+    `<div class="sp-i" data-ctx="${searchKindOf(it)}" data-code="${esc(it.code)}" data-name="${esc(it.name)}" data-kind="${esc(it.kind || '')}">`
+    + `<span class="sp-n">${esc(it.name)}</span><span class="sp-c">${esc(it.code)}</span><span class="sp-k">${esc(it.kind || '')}</span></div>`;
 
   function firstNonBattleRow() {
     if (!el.sBody) return null;
     if (typeof el.sBody.querySelectorAll === 'function') {
-      const rows = el.sBody.querySelectorAll('.sp-i');
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
-        if (r && typeof r.getAttribute === 'function' && r.getAttribute('data-battle') !== '1') return r;
+      for (const r of el.sBody.querySelectorAll('.sp-i')) {
+        if (r?.getAttribute?.('data-battle') !== '1') return r;
       }
       return null;
     }
-    if (typeof el.sBody.querySelector === 'function') {
-      const r = el.sBody.querySelector('.sp-i:not([data-battle="1"])');
-      if (r && typeof r.getAttribute === 'function' && r.getAttribute('data-battle') !== '1') return r;
-    }
-    return null;
+    const r = el.sBody.querySelector?.('.sp-i:not([data-battle="1"])');
+    return r?.getAttribute?.('data-battle') !== '1' ? (r || null) : null;
   }
 
   function selectRow(row) {
     if (!row) return false;
-    if (row.getAttribute('data-battle') === '1') {
-      closeSearch();
-      if (typeof onBattleLaunch === 'function') onBattleLaunch();
-      return true;
-    }
-    onPickItem({
-      code: row.getAttribute('data-code'),
-      name: row.getAttribute('data-name'),
-      kind: row.getAttribute('data-kind'),
-    }, { pushRecent, closeSearch });
+    if (row.getAttribute('data-battle') === '1') { closeSearch(); onBattleLaunch?.(); return true; }
+    onPickItem({ code: row.getAttribute('data-code'), name: row.getAttribute('data-name'), kind: row.getAttribute('data-kind') }, { pushRecent, closeSearch });
     return true;
   }
 
   function renderSearchRecent() {
     if (!el.sBody) return;
-    searchState.showingRecent = true;
+    st.showingRecent = true;
     const list = recentSearches();
-    el.sBody.innerHTML = list.length
-      ? ('<div class="sp-sec">最近搜索</div>' + list.map(searchRow).join(''))
-      : '<p class="sp-empty">输入代码、名称或拼音首字母</p>';
+    el.sBody.innerHTML = list.length ? `<div class="sp-sec">最近搜索</div>${list.map(searchRow).join('')}` : '<p class="sp-empty">输入代码、名称或拼音首字母</p>';
   }
 
   function renderSearchResult(payload) {
     if (!el.sBody) return;
-    searchState.showingRecent = false;
-    const stocks = (payload && payload.stocks) || [];
-    const sectors = (payload && payload.sectors) || [];
-    if (!stocks.length && !sectors.length) {
-      el.sBody.innerHTML = '<p class="sp-empty">没有匹配结果</p>';
-      return;
-    }
-    let html = '';
-    if (stocks.length) html += '<div class="sp-sec">股票 / ETF / 外盘</div>' + stocks.map(searchRow).join('');
-    if (sectors.length) html += '<div class="sp-sec">板块</div>' + sectors.map(searchRow).join('');
-    el.sBody.innerHTML = html;
+    st.showingRecent = false;
+    const stocks = payload?.stocks || [], sectors = payload?.sectors || [];
+    if (!stocks.length && !sectors.length) { el.sBody.innerHTML = '<p class="sp-empty">没有匹配结果</p>'; return; }
+    el.sBody.innerHTML = (stocks.length ? `<div class="sp-sec">股票 / ETF / 外盘</div>${stocks.map(searchRow).join('')}` : '')
+      + (sectors.length ? `<div class="sp-sec">板块</div>${sectors.map(searchRow).join('')}` : '');
   }
 
   async function runSearch(q) {
-    const seq = ++searchState.seq;
-    if (!q) { searchState.inFlight = false; renderSearchRecent(); return; }
-    searchState.inFlight = true;
-    const loadTimer = setTimeout(function () {
-      if (seq === searchState.seq && el.sBody) {
-        searchState.showingRecent = false;
-        el.sBody.innerHTML = '<div class="sp-loading"><i></i><span>正在搜索…</span></div>';
-      }
+    const seq = ++st.seq;
+    if (!q) { st.inFlight = false; renderSearchRecent(); return; }
+    st.inFlight = true;
+    const loadTimer = setTimeout(() => {
+      if (seq === st.seq && el.sBody) { st.showingRecent = false; el.sBody.innerHTML = '<div class="sp-loading"><i></i><span>正在搜索…</span></div>'; }
     }, 150);
     try {
-      const res = await fetch('/api/shell/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ q: q, limit: SEARCH_LIMIT }),
-      });
+      const res = await fetch('/api/shell/search', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q, limit: SEARCH_LIMIT }) });
       const data = await res.json();
       clearTimeout(loadTimer);
-      if (seq !== searchState.seq) return;
-      searchState.inFlight = false;
+      if (seq !== st.seq) return;
+      st.inFlight = false;
       renderSearchResult(data);
     } catch (err) {
       clearTimeout(loadTimer);
-      if (seq !== searchState.seq) return;
-      searchState.inFlight = false;
-      searchState.showingRecent = false;
-      if (el.sBody) el.sBody.innerHTML = '<p class="sp-empty">搜索失败：' + esc(err.message) + '</p>';
+      if (seq !== st.seq) return;
+      st.inFlight = st.showingRecent = false;
+      if (el.sBody) el.sBody.innerHTML = `<p class="sp-empty">搜索失败：${esc(err.message)}</p>`;
     }
+  }
+
+  function onSearchOutside(e) {
+    if (!el.sPanel || el.sPanel.hidden || el.sPanel.contains(e.target)) return;
+    if (e.target?.closest?.('#rail-search') || e.target?.closest?.('#eva-battle-overlay')) return;
+    closeSearch();
   }
 
   function openSearch() {
@@ -125,93 +93,53 @@ export function bindSearchController({ el, onPickItem, closeSettings, onBattleQu
     el.sPanel.hidden = false;
     if (el.sInput) { el.sInput.value = ''; el.sInput.focus(); }
     renderSearchRecent();
-    if (doc) doc.addEventListener('mousedown', onSearchOutside, true);
+    doc?.addEventListener('mousedown', onSearchOutside, true);
   }
 
   function closeSearch() {
-    if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
-    searchState.inFlight = false;
+    clearTimer();
+    st.inFlight = false;
     if (el.sPanel) el.sPanel.hidden = true;
-    if (doc) doc.removeEventListener('mousedown', onSearchOutside, true);
-    if (typeof onBattleQuery === 'function') onBattleQuery(false);
+    doc?.removeEventListener('mousedown', onSearchOutside, true);
+    onBattleQuery?.(false);
   }
 
-  function onSearchOutside(event) {
-    if (!el.sPanel || el.sPanel.hidden) return;
-    if (el.sPanel.contains(event.target)) return;
-    const target = event.target;
-    if (target && typeof target.closest === 'function' && (target.closest('#rail-search') || target.closest('#eva-battle-overlay'))) return;
-    closeSearch();
-  }
+  const toggleSearch = () => (el.sPanel && !el.sPanel.hidden ? closeSearch() : openSearch());
 
-  function toggleSearch() {
-    if (el.sPanel && !el.sPanel.hidden) closeSearch(); else openSearch();
-  }
-
-  if (el.railSearch) el.railSearch.addEventListener('click', toggleSearch);
-  if (el.sClose) el.sClose.addEventListener('click', closeSearch);
+  el.railSearch?.addEventListener('click', toggleSearch);
+  el.sClose?.addEventListener('click', closeSearch);
   if (el.sInput) {
-    el.sInput.addEventListener('input', function () {
-      if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
+    el.sInput.addEventListener('input', () => {
+      clearTimer();
       const q = el.sInput.value.trim();
       if (isBattleQuery(q)) {
-        searchState.seq += 1;
-        searchState.inFlight = false;
-        searchState.showingRecent = false;
+        st.seq += 1; st.inFlight = st.showingRecent = false;
         if (el.sBody) {
           el.sBody.innerHTML = '<div class="sp-sec">⚠ EMERGENCY PROTOCOL</div>'
-            + '<div class="sp-i sp-battle" data-battle="1">'
-            + '<span class="sp-n">🚀 BATTLE · 星河巡航紧急启航</span>'
-            + '<span class="sp-c">EVA-01</span>'
-            + '<span class="sp-k">按 Enter 出击</span></div>';
+            + '<div class="sp-i sp-battle" data-battle="1"><span class="sp-n">🚀 BATTLE · 星河巡航紧急启航</span><span class="sp-c">EVA-01</span><span class="sp-k">按 Enter 出击</span></div>';
         }
-        if (typeof onBattleQuery === 'function') onBattleQuery(true);
+        onBattleQuery?.(true);
         return;
       }
-      if (typeof onBattleQuery === 'function') onBattleQuery(false);
-      searchState.timer = setTimeout(function () { searchState.timer = null; runSearch(q); }, 180);
+      onBattleQuery?.(false);
+      st.timer = setTimeout(() => { st.timer = null; runSearch(q); }, 180);
     });
-    el.sInput.addEventListener('keydown', function (event) {
-      if (event.key !== 'Enter' || event.isComposing) return;
-      if (isBattleQuery(el.sInput.value)) {
-        event.preventDefault();
-        closeSearch();
-        if (typeof onBattleLaunch === 'function') onBattleLaunch();
-        return;
-      }
+    el.sInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      if (isBattleQuery(el.sInput.value)) { e.preventDefault(); closeSearch(); onBattleLaunch?.(); return; }
       const q = String(el.sInput.value || '').trim();
       const firstRow = firstNonBattleRow();
-      if (firstRow && !(searchState.showingRecent && q)) {
-        event.preventDefault();
-        if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
-        selectRow(firstRow);
-        return;
-      }
-      if (q && (searchState.showingRecent || searchState.timer || searchState.inFlight)) {
-        event.preventDefault();
-        if (searchState.timer) { clearTimeout(searchState.timer); searchState.timer = null; }
-        runSearch(q).then(function () {
-          if (el.sPanel && el.sPanel.hidden) return;
-          const hit = firstNonBattleRow();
-          if (hit) selectRow(hit);
-        });
+      if (firstRow && !(st.showingRecent && q)) { e.preventDefault(); clearTimer(); selectRow(firstRow); return; }
+      if (q && (st.showingRecent || st.timer || st.inFlight)) {
+        e.preventDefault(); clearTimer();
+        runSearch(q).then(() => { if (!el.sPanel?.hidden) { const hit = firstNonBattleRow(); if (hit) selectRow(hit); } });
       }
     });
   }
-  if (el.sBody) {
-    el.sBody.addEventListener('click', function (event) {
-      const row = event.target && event.target.closest ? event.target.closest('.sp-i') : null;
-      selectRow(row);
-    });
-  }
-  if (doc) {
-    doc.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        if (el.sPanel && !el.sPanel.hidden) closeSearch();
-        else closeSettings();
-      }
-    });
-  }
+  el.sBody?.addEventListener('click', (e) => selectRow(e.target?.closest?.('.sp-i') || null));
+  doc?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { if (el.sPanel && !el.sPanel.hidden) closeSearch(); else closeSettings(); }
+  });
 
   return { openSearch, closeSearch, toggleSearch };
 }

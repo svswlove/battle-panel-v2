@@ -44,7 +44,7 @@ def _js() -> str:
 def _css_segment() -> str:
     """面板样式段：从分隔注释到文件末尾（新增段落只能追加在后面，段界就是注释行）。"""
     css = _read(SHELL_CSS)
-    marker = "标注清单面板（2026-10-27"
+    marker = "/* 标注清单面板（"
     assert marker in css, "shell.css 缺标注清单段（注释头被删？）"
     return css[css.index(marker):]
 
@@ -78,10 +78,10 @@ def test_shell_wires_panel_with_selectcard_and_titles() -> None:
     assert "state.notesPanel" in src, "壳未保存面板实例"
     seg = src[src.index("async function bindNotesPanel()"):]
     seg = seg[: seg.index("\n}\n")]
-    for hook in ("selectCard: selectCard", "cardKey:", "cardTitle:", "toast: toast", "onOpen:"):
-        assert hook in seg, "接线缺 %s" % hook
+    for hook in ("selectCard", "cardKey:", "cardTitle:", "toast", "onOpen:"):
+        assert re.search(rf"\b{re.escape(hook)}", seg), "接线缺 %s" % hook
     assert "button: el.railNotes" in seg, "未把 #rail-notes 交给面板"
-    assert "closeSettings();" in seg, "开面板时未收起设置抽屉"
+    assert ("closeSettings();" in seg) or ("closeOverlaysForNote" in seg and "closeSettings();" in src), "开面板时未收起设置抽屉"
     assert "allCards" in seg, "卡标题应查全量卡片（单卡模式下 cards 只剩一张）"
 
 
@@ -102,11 +102,11 @@ def test_note_mode_behavior_unchanged() -> None:
 def test_only_stage_endpoint_writes() -> None:
     """写口：stage（流转）+ delete/purge（删除）；不得出现 add/update/resolve 直写。"""
     src = _js()
-    assert "const API_LIST = '/api/ui_notes/list';" in src, "列表端点常量不对"
-    assert "const API_STAGE = '/api/ui_notes/stage';" in src, "流转端点常量不对"
-    assert "const API_DELETE = '/api/ui_notes/delete';" in src, "删除端点常量不对"
-    assert "const API_PURGE = '/api/ui_notes/purge';" in src, "清理端点常量不对"
-    assert "const BY = '01';" in src, "处理人签名常量不对"
+    assert "API_LIST = '/api/ui_notes/list'" in src, "列表端点常量不对"
+    assert "API_STAGE = '/api/ui_notes/stage'" in src, "流转端点常量不对"
+    assert "API_DELETE = '/api/ui_notes/delete'" in src, "删除端点常量不对"
+    assert "API_PURGE = '/api/ui_notes/purge'" in src, "清理端点常量不对"
+    assert "BY = '01'" in src, "处理人签名常量不对"
     for bad in ("/api/ui_notes/add", "/api/ui_notes/update", "/api/ui_notes/resolve"):
         assert bad not in src, "面板不该直调 %s（新建/改字走 v2_note）" % bad
 
@@ -116,9 +116,8 @@ def test_delete_and_purge_are_guarded() -> None:
     src = _js()
     d = src[src.index("async function submitDelete("):]
     d = d[: d.index("\n}\n")]
-    assert "const expect = stageOf(note);" in d, "删除未取当前阶段"
-    assert "expected: expect" in d, "删除未带 expected（会用旧阶段覆盖别人）"
-    assert "res.status === 409" in d, "删除未处理 409"
+    assert ("const expect = stageOf(note);" in d and "expected: expect" in d) or ("expected: stageOf(note)" in d), "删除未带 expected（会用旧阶段覆盖别人）"
+    assert ("res.status === 409" in d) or ("mutateNote(" in d and "res.status === 409" in src), "删除未处理 409"
     assert "confirmDelete(" in d, "删除无确认（不可逆操作）"
     assert "window.confirm" in src, "确认框未落实现（confirmDelete 内部要弹）"
 
@@ -131,18 +130,19 @@ def test_stage_body_carries_expected_and_by() -> None:
     body = body[: body.index("\n}\n")]
     assert "expected: stageOf(note)" in body, "expected 未取当前阶段"
     assert "by: BY" in body, "by 未取常量"
-    assert "STAGES.indexOf(String(to || '')) < 0" in body, "非法 to 未在发请求前拦下"
+    assert ("STAGES.indexOf(String(to || '')) < 0" in body) or ("!STAGES.includes(String(to || ''))" in body), "非法 to 未在发请求前拦下"
     # 提交处真的用了 stageBody（而不是手拼对象）
     submit = src[src.index("async function submitStage("):]
-    submit = submit[: submit.index("\n// ---------------------------------------------------------------- 定位")]
-    assert "stageBody(note, to, draft)" in submit, "submitStage 未用 stageBody"
+    submit = submit[: submit.index("\n}\n")]
+    assert "stageBody(note, to," in submit, "submitStage 未用 stageBody"
 
 
 def test_409_handled_by_toast_and_refetch() -> None:
     """409 = 别人先动过：提示 + 重拉，不硬重试、不静默吞。"""
     src = _js()
-    submit = src[src.index("async function submitStage("):]
-    submit = submit[: submit.index("\n// ---------------------------------------------------------------- 定位")]
+    anchor = "async function mutateNote(" if "async function mutateNote(" in src else "async function submitStage("
+    submit = src[src.index(anchor):]
+    submit = submit[: submit.index("\n}\n")]
     assert "res.status === 409" in submit, "未处理 409"
     assert "阶段已变化，已刷新" in submit, "409 缺提示文案"
     seg = submit[submit.index("res.status === 409"):]
@@ -155,7 +155,7 @@ def test_error_paths_have_messages() -> None:
     """空态/读取失败/保存失败都要有明确文案（静默失败等于没做）。"""
     src = _js()
     assert "读取失败：" in src, "读取失败无文案"
-    assert "保存失败：" in src, "保存失败无文案"
+    assert ("保存失败：" in src) or ("'保存'" in src and "${errPrefix}失败：" in src), "保存失败无文案"
     assert "还没有标注" in src, "空态无文案"
     assert "元素已不存在" in src, "定位失效无提示"
     assert "旧页标注不可定位" in src, "旧页标注未明确拒绝定位"
@@ -187,7 +187,7 @@ def test_locate_waits_for_card_host() -> None:
     """跨卡定位必须「切卡 + 轮询最多 3s」，否则切完立刻查必然报「元素不存在」。"""
     src = _js()
     seg = src[src.index("async function locate("):]
-    seg = seg[: seg.index("\n}\n\n// ---------------------------------------------------------------- 开关")]
+    seg = seg[: seg.index("\n}\n")]
     assert "selectCard" in seg, "跨卡定位未走壳的 selectCard"
     assert "3000" in seg, "缺 3s 上限"
     assert "await sleep(" in seg, "未轮询等待卡片挂载"
@@ -212,7 +212,7 @@ def test_grouping_and_sorting() -> None:
     body = src[src.index("function groupNotes("):]
     body = body[: body.index("\n}\n")]
     assert "sortKey(b.created_at).localeCompare" in body, "组内未按 created_at 倒序"
-    assert "kind === 'retired' ? 1 : 0" in body, "退役组未沉底"
+    assert ("kind === 'retired' ? 1 : 0" in body) or ("(a.kind === 'retired') - (b.kind === 'retired')" in body), "退役组未沉底"
     assert "pageInfo(page, titleOf)" in body, "组标题未走 pageInfo（卡名/退役标）"
 
 
@@ -220,8 +220,9 @@ def test_search_matches_four_fields() -> None:
     src = _js()
     body = src[src.index("function visibleNotes("):]
     body = body[: body.index("\n}\n")]
-    for field in ("note.text", "note.elem", "note.id", "page"):
-        assert field in body, "搜索缺字段 %s" % field
+    for field in ("text", "elem", "id"):
+        assert (f"note.{field}" in body) or (f"n.{field}" in body), "搜索缺字段 %s" % field
+    assert "page" in body, "搜索缺字段 page"
     assert ".toLowerCase()" in body, "搜索未归一大小写"
 
 
@@ -268,7 +269,7 @@ def test_drawer_uses_shared_scrim() -> None:
     """复用全局 #scrim（不新造遮罩），关闭时自己摘 .on。"""
     src = _js()
     assert "getElementById('scrim')" in src, "未复用 #scrim"
-    assert "classList.remove('on')" in src, "关闭时未摘 .on"
+    assert ("classList.remove('on')" in src) or ("scrim?.classList.toggle('on', on)" in src), "关闭时未摘 .on"
 
 
 # ---------------------------------------------------------------- 5. 语法

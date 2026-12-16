@@ -86,5 +86,6 @@ def test_920_not_swallowed_by_9_to_sh():
     """顺序回归：920 判定必须在 `9 → SH` 之前，否则 920xxx 又变沪市。"""
     body = _extract_fn(SHELL_JS.read_text(encoding="utf-8"))
     i920 = body.index("92")
-    i9 = body.index("head === '9'")
-    assert i920 < i9, "920 分支被挪到 9→SH 之后（920xxx 会重新误判成沪市）"
+    m9 = re.search(r"\b(?:head|h)\s*===\s*'9'", body)
+    assert m9, "找不到 9 → SH 判定分支"
+    assert i920 < m9.start(), "920 分支被挪到 9→SH 之后（920xxx 会重新误判成沪市）"
