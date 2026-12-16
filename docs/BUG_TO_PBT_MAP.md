@@ -14,10 +14,11 @@ Complete 100% traceability matrix mapping all **75 historical commits** matching
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 75/75 Commit Matrix
+## Complete 76/76 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `6e26882` | 2026-12-16 | Formal invariant CE #1–#5: paper market BUY overdraft, cancel retry_market ledger desync, injected-clock T+1 bypass, `panel_scores` NaN poisoning, review SVG NUL/XSS | All 5 counterexamples fixed & locked by `test_invariants_formal.py` (`26/26` pass) + PBT matching/sanitization guards | `test_pbt_pre_open_auction_matching_and_intraday_pnl` |
 | `4cd372a` | 2026-12-16 | `cutover_gate.py` pytest timeout too low for full T2 suite | `cutover_gate.py` retains `>= 900s` pytest timeout | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `519216c` | 2026-12-16 | `v2_notes_panel.js` exceeded 600-line budget; frontend/optional-dep test guard regressions | `v2_notes_panel.js <= 600` lines and ESM/card-event guards intact | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `208623a` | 2026-12-16 | Zero-volume bar filled in matching; replay preload hung without wait budget; blind uid date assertion leaked | Zero-volume bars never fill; replay preload supports `wait_budget_s` & cooperative cancel; blind synth dates/aliases never leak real dates/codes | `test_pbt_zero_volume_bar_fallback` |
