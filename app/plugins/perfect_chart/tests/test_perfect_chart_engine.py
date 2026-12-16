@@ -13,8 +13,9 @@ import os
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
+
+np = pytest.importorskip("numpy")
 
 _HERE = Path(__file__).resolve()
 ROOT = _HERE.parents[4]

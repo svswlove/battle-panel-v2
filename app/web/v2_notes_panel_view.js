@@ -417,6 +417,10 @@ function createPanelVisibility(st, deps) {
   }
 
   function open() {
+    if (typeof deps.isLocked === 'function' && deps.isLocked()) {
+      if (typeof deps.onLocked === 'function') deps.onLocked();
+      return;
+    }
     deps.build();
     const hook = st.opts.onOpen;
     if (typeof hook === 'function') { try { hook(); } catch (err) { /* 忽略 */ } }

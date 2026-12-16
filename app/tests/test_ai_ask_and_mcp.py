@@ -7,6 +7,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core import ai_ask, ai_mcp, ai_service, paths, sim_clock
@@ -124,7 +125,7 @@ def test_ask_prompts_and_zero_key_prompt_render(tmp_path: Path, monkeypatch) -> 
         assert body["ok"] is True
         assert "603175" in body["holding_codes"]
         assert "600519" in body["holding_codes"]
-        assert body["mcp"]["enabled"] is True
+        assert body["mcp"]["enabled"] is (ai_mcp.FastMCP is not None)
         assert any(p["id"] == "stock_quick" for p in body["prompts"])
 
         # 个股无 Key 渲染提示词
@@ -197,17 +198,19 @@ def test_blind_replay_blocks_ask_and_mcp(tmp_path: Path, monkeypatch) -> None:
             assert r2.status_code == 409
             assert r2.json()["error"] == "sim_blind_blocked"
 
-            r_mcp = client.post(
-                "/mcp",
-                headers={"Accept": "application/json, text/event-stream"},
-                json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "get_market_overview", "arguments": {}}},
-            )
-            assert r_mcp.status_code == 200
-            assert "sim_blind_blocked" in r_mcp.text
+            if ai_mcp.FastMCP is not None:
+                r_mcp = client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "get_market_overview", "arguments": {}}},
+                )
+                assert r_mcp.status_code == 200
+                assert "sim_blind_blocked" in r_mcp.text
     finally:
         sim_clock.reset_sim_context(tok)
 
 
+@pytest.mark.skipif(ai_mcp.FastMCP is None, reason="可选依赖 fastmcp 未安装，跳过 /mcp 挂载测试")
 def test_mcp_streamable_http_all_six_tools_no_redirect(tmp_path: Path, monkeypatch) -> None:
     _seed_workspace(tmp_path, monkeypatch)
     app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)

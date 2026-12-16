@@ -485,11 +485,11 @@ def _find_undeclared(code: str) -> list[tuple[int, str]]:
             if v == ";" or (k == "str" and idx > 0 and toks[idx - 1][1] == "from"):
                 in_import = False
             continue
-        if k == "kw" and v == "export":
+        if k == "kw" and v == "export" and idx + 1 < n and toks[idx + 1][1] in ("*", "{"):
             j = idx + 1
-            while j < n and toks[j][1] not in (";", "from") and j - idx < 40:
+            while j < n and toks[j][1] not in (";", "=", "(", "from") and j - idx < 40:
                 j += 1
-            if j < n and toks[j][1] == "from":
+            if j < n and toks[j][1] == "from" and toks[j - 1][1] not in (".", "?."):
                 in_export_from = True
         if in_export_from:
             if v == ";" or (k == "str" and idx > 0 and toks[idx - 1][1] == "from"):

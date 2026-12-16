@@ -60,7 +60,17 @@ def _emitted_by_cards() -> dict:
 
 
 def _listened_by_shell() -> set:
-    src = _read(SHELL) + "\n" + _read(SHELL_OVERLAYS)
+    shell_src = _read(SHELL)
+    parts = [shell_src, _read(SHELL_OVERLAYS)]
+    seen = {SHELL.name, SHELL_OVERLAYS.name}
+    for mod_name in re.findall(r"""from\s+['"]\./(shell_[\w-]+\.js)['"]""", shell_src):
+        if mod_name in seen:
+            continue
+        p = WEB / mod_name
+        if p.is_file():
+            seen.add(mod_name)
+            parts.append(_read(p))
+    src = "\n".join(parts)
     return set(re.findall(r"""addEventListener\s*\(\s*['"](panel:[\w-]+)['"]""", src))
 
 

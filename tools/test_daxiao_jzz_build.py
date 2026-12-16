@@ -12,6 +12,9 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "tools" / "daxiao") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools" / "daxiao"))
 
+import pytest
+
+pytest.importorskip("eltdx")
 from tools.daxiao import jzz_build as jb  # noqa: E402
 
 

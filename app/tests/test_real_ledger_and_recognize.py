@@ -479,7 +479,7 @@ def test_trade_clock_selection_mmdd_0900_rule() -> None:
 def test_real_ledger_local_ocr_and_non_exclusive_groups(tmp_path: Path, monkeypatch) -> None:
     import base64
     import io
-    from PIL import Image, ImageDraw, ImageFont
+    from app.core import local_ocr
 
     _ws, data, _out = _seed_isolated_ws(tmp_path, monkeypatch)
     # 预置两个自建分组用于测试三类非互斥 + 自建组唯一互斥
@@ -491,33 +491,36 @@ def test_real_ledger_local_ocr_and_non_exclusive_groups(tmp_path: Path, monkeypa
     ])
     wl_path.write_text(json.dumps(wl_doc, ensure_ascii=False), encoding="utf-8")
 
-    # 构造一张清晰白底黑字的股票代码测试图（零 AI Key 场景验证本地离线 OCR）
-    img = Image.new("RGB", (320, 120), color=(255, 255, 255))
-    draw = ImageDraw.Draw(img)
-    font = None
-    for fp in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\arial.ttf"):
-        if os.path.isfile(fp):
-            font = ImageFont.truetype(fp, 28)
-            break
-    draw.text((20, 20), "603175  300750", fill=(0, 0, 0), font=font)
-    draw.text((20, 68), "600519", fill=(0, 0, 0), font=font)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-
     app = create_app(plugins_dir=tmp_path / "empty_plugins", web_dir=paths.WEB_DIR)
     with TestClient(app) as client:
-        r_ocr = client.post(
-            "/api/real_ledger/parse",
-            json={"text": "", "image_data_url": data_url, "mode": "stocks"},
-        )
-        assert r_ocr.status_code == 200
-        d_ocr = r_ocr.json()
-        assert d_ocr["ok"] is True
-        assert d_ocr["ocr_used"] is True
-        assert len(d_ocr["today_mmdd"]) == 4 and d_ocr["today_mmdd"].isdigit()
-        got_c6s = {s["code6"] for s in d_ocr["stocks"]}
-        assert {"603175", "300750", "600519"} <= got_c6s
+        if local_ocr.is_available():
+            from PIL import Image, ImageDraw, ImageFont
+
+            # 构造一张清晰白底黑字的股票代码测试图（零 AI Key 场景验证本地离线 OCR）
+            img = Image.new("RGB", (320, 120), color=(255, 255, 255))
+            draw = ImageDraw.Draw(img)
+            font = None
+            for fp in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\arial.ttf"):
+                if os.path.isfile(fp):
+                    font = ImageFont.truetype(fp, 28)
+                    break
+            draw.text((20, 20), "603175  300750", fill=(0, 0, 0), font=font)
+            draw.text((20, 68), "600519", fill=(0, 0, 0), font=font)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+            r_ocr = client.post(
+                "/api/real_ledger/parse",
+                json={"text": "", "image_data_url": data_url, "mode": "stocks"},
+            )
+            assert r_ocr.status_code == 200
+            d_ocr = r_ocr.json()
+            assert d_ocr["ok"] is True
+            assert d_ocr["ocr_used"] is True
+            assert len(d_ocr["today_mmdd"]) == 4 and d_ocr["today_mmdd"].isdigit()
+            got_c6s = {s["code6"] for s in d_ocr["stocks"]}
+            assert {"603175", "300750", "600519"} <= got_c6s
 
         # 三类非互斥：先入「趋势」，再入「持仓」，再入「选股」→ 三类全保留
         client.post("/api/real_ledger/batch_watchlist", json={"group": "g_alpha", "items": [{"code": "603175.SH", "name": "超颖电子"}]})

@@ -537,18 +537,10 @@ function build() {
 // ---------------------------------------------------------------- 开关
 
 const NOTE_LOCK_MSG = '🔒 全景模拟模式下已锁定标注功能';
-function isSimReplay() {
-  return !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
-}
-const { isOpen, open: _open, close, toggle: _toggle } = createPanelVisibility(st, { build, render, fetchList });
-function open() {
-  if (isSimReplay()) { toast(NOTE_LOCK_MSG); return; }
-  return _open();
-}
-function toggle() {
-  if (!isOpen() && isSimReplay()) { toast(NOTE_LOCK_MSG); return; }
-  return _toggle();
-}
+const isSimReplay = () => !!(typeof window !== 'undefined' && window.__v2SimShell && typeof window.__v2SimShell.isReplay === 'function' && window.__v2SimShell.isReplay());
+const { isOpen, open, close, toggle } = createPanelVisibility(st, {
+  build, render, fetchList, isLocked: isSimReplay, onLocked: () => toast(NOTE_LOCK_MSG),
+});
 const { onPanelClick, onPanelInput, onPanelKey } = createPanelEventHandlers(st, {
   close, render, renderList, submitStage, submitDelete, submitPurge, locate, fetchList, toast, actionsFor, stageOf,
 });
@@ -581,31 +573,11 @@ function init(options) {
 }
 
 const api = {
-  init: init,
-  open: open,
-  close: close,
-  toggle: toggle,
-  isOpen: isOpen,
-  refresh: fetchList,
+  init, open, close, toggle, isOpen, refresh: fetchList,
   // 纯函数（单测 + 壳侧复用）
-  STAGES: STAGES,
-  BY: BY,
-  API_LIST: API_LIST,
-  API_STAGE: API_STAGE,
-  stageOf: stageOf,
-  stageLabel: stageLabel,
-  isClosed: isClosed,
-  pageCardKey: pageCardKey,
-  pageInfo: pageInfo,
-  groupNotes: groupNotes,
-  visibleNotes: visibleNotes,
-  countStats: countStats,
-  actionsFor: actionsFor,
-  progressOf: progressOf,
-  fmtTime: fmtTime,
-  fmtHistory: fmtHistory,
-  refKind: refKind,
-  stageBody: stageBody,
+  STAGES, BY, API_LIST, API_STAGE,
+  stageOf, stageLabel, isClosed, pageCardKey, pageInfo, groupNotes, visibleNotes,
+  countStats, actionsFor, progressOf, fmtTime, fmtHistory, refKind, stageBody,
 };
 
 // 双出口：动态 import 拿 default；模块先执行完的时序走 window 兜底。
