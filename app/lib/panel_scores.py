@@ -28,6 +28,7 @@ r"""panel_scores.py · 个股评分与板块内名次轨迹（口径唯一源，
 
 from __future__ import annotations
 
+import math
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 # 评分窗口与权重（旧 8002 `_SCORE_W` 同值，禁改）
@@ -63,12 +64,12 @@ def score_map(
             continue
         ds, base = dates_desc[0], dates_desc[window]
         tc, tb = total_by_date.get(ds), total_by_date.get(base)
-        if not tc or not tb:
+        if not tc or not tb or not (math.isfinite(tc) and math.isfinite(tb)):
             continue
         cur_raw = amv_by_date.get(ds) or {}
         bse_raw = amv_by_date.get(base) or {}
-        cur = {s: v / tc for s, v in cur_raw.items() if v}
-        bse = {s: v / tb for s, v in bse_raw.items() if v}
+        cur = {s: v / tc for s, v in cur_raw.items() if v is not None and math.isfinite(v) and v != 0}
+        bse = {s: v / tb for s, v in bse_raw.items() if v is not None and math.isfinite(v) and v != 0}
         diffs = [(s, cur[s] - bse[s]) for s in cur if s in bse]
         if len(diffs) < min_samples:
             continue
@@ -150,14 +151,14 @@ def rank_trail(
     for i in range(span):
         d, base = dates[i], dates[i + period]
         tc, tb = total_by_date.get(d), total_by_date.get(base)
-        if not tc or not tb:
+        if not tc or not tb or not (math.isfinite(tc) and math.isfinite(tb)):
             continue
         cur = amv_by_date.get(d) or {}
         bse = amv_by_date.get(base) or {}
         rows: List[Tuple[str, float]] = []
         for c in ordered:
             a1, a0 = cur.get(c), bse.get(c)
-            if a1 is None or a0 is None:
+            if a1 is None or a0 is None or not (math.isfinite(a1) and math.isfinite(a0)):
                 continue
             rows.append((c, a1 / tc - a0 / tb))
         if not rows:

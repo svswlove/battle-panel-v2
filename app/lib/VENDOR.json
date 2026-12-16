@@ -22,7 +22,7 @@
       "source": "夏天-activity/工具/panel_scores.py",
       "source_sha256": "bcbc218f1405cafdc7e241934356062ae22e1af7985d7e8c6fe322bea66f5526",
       "bytes": 8866,
-      "local_sha256": "bcbc218f1405cafdc7e241934356062ae22e1af7985d7e8c6fe322bea66f5526"
+      "local_sha256": "2e99cf930d19069b73de5186b277cbb3b7731afb0d4df314bf8d6871b06c384c"
     },
     "indicators": {
       "source": "engine/common/indicators.py",

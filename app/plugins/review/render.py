@@ -117,7 +117,7 @@ def _md2html():
 
 
 def _safe_svg_path(md_dir: str, src: str) -> Optional[str]:
-    if not md_dir or not src or os.path.isabs(src):
+    if not md_dir or not src or "\x00" in md_dir or "\x00" in src or os.path.isabs(src):
         return None
     base = os.path.realpath(md_dir)
     resolved = os.path.realpath(os.path.join(base, src))

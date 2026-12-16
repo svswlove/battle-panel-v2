@@ -2,7 +2,7 @@
 
 > **Executable companion suite**: `app/tests/test_invariants_formal.py` (with domain helpers `app/tests/inv_accounting.py`, `app/tests/inv_microstructure.py`, `app/tests/inv_pit_blind.py`, `app/tests/inv_numerical.py`, `app/tests/inv_bus_security.py`).
 >
-> **Summary**: **26 formal invariants** specified across **6 domains** — **21 proved & fuzz-verified (`PASSED`)**, **5 genuine production counterexamples uncovered (`COUNTEREXAMPLE FOUND — pending fix`, tracked via `@pytest.mark.xfail(strict=True)`)**.
+> **Summary**: **26 formal invariants** specified across **6 domains** — **26/26 proved, fixed & verified (`PASSED`, 0 xfailed)** (including all 5 genuine production counterexamples CE #1–#5 fixed & verified in Wave 2B).
 
 ---
 
@@ -38,7 +38,7 @@
 - **Formal Specification**: $C_t \ge 0$, $F_t \ge 0$, and $F_t \le C_t$ at every quiescent state.
 - **Proof (`sim/matching.py`)**: Every `BUY` order is gated by `_check_cash(fill_px, fill_q)` *after* computing `fill_px` and `fill_q` (lines 843, 895), verifying `est_amt + est_fee <= cash - frozen_cash - pending_fees`. Hence $C_{t+1} \ge F_t \ge 0$. $\blacksquare$
 - **Status (`sim/matching.py`)**: **PROVED & FUZZ-VERIFIED**.
-- **Status (`paper/orders.py`)**: **COUNTEREXAMPLE FOUND — pending fix** (see **Counterexample #1** below).
+- **Status (`paper/orders.py`)**: **FIXED & VERIFIED** (see **Counterexample #1** below).
 
 ### Invariant 1.3 — Sellability & T+1 vs ETF T+0 Discipline
 
@@ -48,7 +48,7 @@
   - If $\text{is\_etf}(k)$: $\text{available\_qty}(k) = \text{qty}(k) - \text{frozen\_qty}(k)$ (T+0).
   - Otherwise: $\text{available\_qty}(k) = \max\bigl(0, \sum_{\text{buy\_date} < D} q_{k,i} - \text{frozen\_qty}(k)\bigr)$ (T+1).
 - **Status (`sim/matching.py`)**: **PROVED & FUZZ-VERIFIED**.
-- **Status (`paper/orders.py`)**: **COUNTEREXAMPLE FOUND — pending fix** (see **Counterexample #3** below).
+- **Status (`paper/orders.py`)**: **FIXED & VERIFIED** (see **Counterexample #3** below).
 
 ### Invariant 1.4 — Zero Ghost Freezes
 
@@ -59,7 +59,7 @@
 ### Invariant 1.5 — Trade-Log / Account-Ledger Reconciliation
 
 - **Formal Specification**: In `PaperBroker`, any trade record in `paper_trades.json` reporting `filled_qty > 0` must have its fill reflected in `paper_account.json` (`cash` and `positions`).
-- **Status**: **COUNTEREXAMPLE FOUND — pending fix** (see **Counterexample #2** below).
+- **Status**: **FIXED & VERIFIED** (see **Counterexample #2** below).
 
 ---
 
@@ -168,7 +168,7 @@
 ### Invariant 4.3 — NaN / Inf Freedom & Rank Integrity in `panel_scores`
 
 - **Formal Specification**: Non-finite (`NaN`/`Inf`) AMV inputs must be excluded from ranking and must never pollute finite stocks' ranks or receive a finite score.
-- **Status**: **COUNTEREXAMPLE FOUND — pending fix** (see **Counterexample #4** below).
+- **Status**: **FIXED & VERIFIED** (see **Counterexample #4** below).
 
 ### Invariant 4.4 — AMV Regime State-Machine Equivalence
 
@@ -207,7 +207,7 @@
   1. `PluginContext._resolve_data_file(rel_path)` rejects empty strings, NUL bytes, absolute paths, and any path whose resolved target is not strictly inside `self.data_dir.resolve()`.
   2. `review.render._safe_svg_path`, `review.paper_css._inline_svg_paper`, and `concept.source.load_detail` reject path traversal (`..`, absolute paths, NUL bytes) and strip active `<script>` / `on*=` payloads before HTML embedding.
 - **Status (`PluginContext._resolve_data_file`, `concept.load_detail`)**: **PROVED & FUZZ-VERIFIED** (`test_domain5_path_traversal_containment`).
-- **Status (`review._safe_svg_path` & `review._inline_svg_paper`)**: **COUNTEREXAMPLE FOUND — pending fix** (see **Counterexample #5** below).
+- **Status (`review._safe_svg_path` & `review._inline_svg_paper`)**: **FIXED & VERIFIED** (see **Counterexample #5** below).
 
 ### Invariant 5.3 — Recursive Secret Redaction Completeness (`scrub`)
 
@@ -240,12 +240,12 @@
 
 ---
 
-## Counterexamples Found (Open Production Bugs — Pending Wave 2B Fix)
+## Counterexamples Found (All 5 Fixed & Verified in Wave 2B)
 
-Every counterexample below is reproduced by a deterministic `@pytest.mark.xfail(strict=True)` test in `app/tests/test_invariants_formal.py`.
+Every counterexample below is verified by a deterministic passing regression test in `app/tests/test_invariants_formal.py` (0 xfailed).
 
 ### COUNTEREXAMPLE #1 — `PaperOrderService.place()` Market BUY Negative-Cash Overdraft
-- **Status**: `COUNTEREXAMPLE FOUND — pending fix`
+- **Status**: `FIXED & VERIFIED`
 - **Invariant Violated**: Domain 1, Invariant 1.2 (`cash >= 0`).
 - **Location**: `app/plugins/paper/orders.py` lines 425–439 & 458–506.
 - **Minimal Reproducing Input**:
@@ -257,7 +257,7 @@ Every counterexample below is reproduced by a deterministic `@pytest.mark.xfail(
 - **Tracked Test**: `test_domain1_ce1_paper_market_buy_negative_cash`.
 
 ### COUNTEREXAMPLE #2 — `PaperBroker.cancel(retry_market=True, bar=...)` Trade-Log / Account-Ledger Desync
-- **Status**: `COUNTEREXAMPLE FOUND — pending fix`
+- **Status**: `FIXED & VERIFIED`
 - **Invariant Violated**: Domain 1, Invariant 1.5 (Trade-Log / Ledger Reconciliation).
 - **Location**: `app/plugins/paper/broker.py` lines 358–369 vs `app/plugins/paper/broker_acct.py` line 161.
 - **Minimal Reproducing Input**:
@@ -268,7 +268,7 @@ Every counterexample below is reproduced by a deterministic `@pytest.mark.xfail(
 - **Tracked Test**: `test_domain1_ce2_paper_cancel_retry_market_desync`.
 
 ### COUNTEREXAMPLE #3 — `PaperOrderService.available_qty()` T+1 Bypass Under Injected Clock
-- **Status**: `COUNTEREXAMPLE FOUND — pending fix`
+- **Status**: `FIXED & VERIFIED`
 - **Invariant Violated**: Domain 1, Invariant 1.3 (T+1 Sellability Discipline).
 - **Location**: `app/plugins/paper/orders.py` lines 243–266 (`bought_today()` compares `created_at` against wall-clock `_today8()` instead of `broker.clock()` or `pos["today_bought"]`); also `app/plugins/paper/broker_acct.py` lines 57–65 (`roll_day(date=...)` accepts `date` parameter but ignores it).
 - **Minimal Reproducing Input**:
@@ -281,7 +281,7 @@ Every counterexample below is reproduced by a deterministic `@pytest.mark.xfail(
 - **Tracked Test**: `test_domain1_ce3_paper_t1_injected_clock_bypass`.
 
 ### COUNTEREXAMPLE #4 — `panel_scores.score_map` & `rank_trail` NaN Poisoning (NaN Ranked #1 / Score 100.0)
-- **Status**: `COUNTEREXAMPLE FOUND — pending fix`
+- **Status**: `FIXED & VERIFIED`
 - **Invariant Violated**: Domain 4, Invariant 4.3 (NaN/Inf-Freedom & Rank Integrity).
 - **Location**: `app/lib/panel_scores.py` lines 70–71 (`score_map`) and lines 160–162 (`rank_trail`).
 - **Minimal Reproducing Input**:
@@ -292,7 +292,7 @@ Every counterexample below is reproduced by a deterministic `@pytest.mark.xfail(
 - **Tracked Test**: `test_domain4_ce4_panel_scores_nan_poisoning`.
 
 ### COUNTEREXAMPLE #5 — `review` SVG Guard: Unsanitized `<script>` in `_inline_svg_paper` & NUL Byte Accepted in `_safe_svg_path`
-- **Status**: `COUNTEREXAMPLE FOUND — pending fix`
+- **Status**: `FIXED & VERIFIED`
 - **Invariant Violated**: Domain 5, Invariant 5.2 (Sandbox Path-Traversal Containment & SVG Sanitization).
 - **Location**: `app/plugins/review/render.py` lines 119–130 (`_safe_svg_path`) and `app/plugins/review/paper_css.py` lines 537–561 (`_inline_svg_paper`).
 - **Minimal Reproducing Input**:

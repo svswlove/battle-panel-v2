@@ -32,26 +32,14 @@ def test_domain1_paper_ledger_conservation_fuzz() -> None:
     inv_accounting.run_paper_ledger_conservation_fuzz(seed=20261217, steps=40)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE #1: PaperOrderService.place() market BUY checks cash against last instead of filled_price(ask1..5), causing cash < 0",
-)
 def test_domain1_ce1_paper_market_buy_negative_cash() -> None:
     inv_accounting.check_counterexample_paper_market_buy_overdraft()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE #2: PaperBroker.cancel(retry_market=True, bar=...) sets status='CANCELLED' before _bookkeeping_locked, desyncing trades vs account",
-)
 def test_domain1_ce2_paper_cancel_retry_market_desync() -> None:
     inv_accounting.check_counterexample_paper_cancel_retry_market_desync()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE #3: PaperOrderService.available_qty() uses wall-clock _today8() instead of broker.clock()/pos.today_bought, bypassing T+1 under injected clock",
-)
 def test_domain1_ce3_paper_t1_injected_clock_bypass() -> None:
     inv_accounting.check_counterexample_paper_t1_injected_clock_bypass()
 
@@ -106,10 +94,6 @@ def test_domain4_panel_scores_permutation_tie_and_bounds() -> None:
     inv_numerical.check_panel_scores_invariants()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE #4: panel_scores.score_map/rank_trail fail to filter float('nan'), ranking NaN stock #1 with score 100.0",
-)
 def test_domain4_ce4_panel_scores_nan_poisoning() -> None:
     inv_numerical.check_counterexample_panel_scores_nan_poisoning()
 
@@ -133,10 +117,6 @@ def test_domain5_path_traversal_containment() -> None:
     inv_bus_security.check_path_traversal_containment()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE #5: review._safe_svg_path accepts NUL byte and review._inline_svg_paper embeds unsanitized <script> tags",
-)
 def test_domain5_ce5_review_svg_paper_xss_and_nul() -> None:
     inv_bus_security.check_counterexample_review_svg_paper_xss_and_nul()
 

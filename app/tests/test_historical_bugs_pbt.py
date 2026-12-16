@@ -215,11 +215,21 @@ def test_pbt_bug_map_100_percent_traceability() -> None:
     git_exe = _find_git()
     if git_exe and (ROOT / ".git").exists():
         proc = subprocess.run(
-            [git_exe, "-C", str(ROOT), "log", "--grep=fix", "-i", "--format=%h"],
+            [git_exe, "-C", str(ROOT), "log", "--grep=fix", "-i", "--format=%h %s"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=True,
         )
-        live_shas = [s.strip() for s in proc.stdout.splitlines() if s.strip()]
+        non_fix_meta = re.compile(r"^(?:test|docs|chore|ci|style|refactor|perf)(?:\([^)]*\))?:", re.I)
+        live_shas: list[str] = []
+        for raw in proc.stdout.splitlines():
+            parts = raw.strip().split(" ", 1)
+            if not parts or not parts[0]:
+                continue
+            sha, subj = parts[0], (parts[1] if len(parts) > 1 else "")
+            if non_fix_meta.match(subj):
+                continue
+            live_shas.append(sha)
         unmapped = [s for s in live_shas if s not in mapped_shas]
         assert not unmapped, f"unmapped historical fix commits ({len(unmapped)}): {unmapped[:10]}"

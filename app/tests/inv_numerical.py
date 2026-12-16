@@ -13,8 +13,11 @@ from __future__ import annotations
 import math
 import random
 import sqlite3
+import sys
 
+_sys_path_before = list(sys.path)
 from app.lib import amv_contrib, amv_regime, indicators, panel_scores
+sys.path[:] = _sys_path_before
 from app.plugins.daxiao import calc as dx
 
 

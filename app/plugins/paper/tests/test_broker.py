@@ -237,14 +237,16 @@ class TestCancelAndAlign(BrokerTestBase):
         assert self.broker.get_trade(r["order_id"])["status"] == "FILLED"
 
     def test_cancel_market_retry(self):
-        # Q1 2026-09-12：同上，市价重试路径也撤 REPORTED 挂单（retry_market 按当分钟 open 成交）
+        # CE #2 修复：retry_market=True 且传入 bar 时按当分钟 open 成交并记账，status 为 FILLED
         r = self.broker.order("601985.SH", 1000, 10.05, side="buy")
         oid = r["order_id"]
         assert r["status"] == "REPORTED"
         assert self.broker.cancel(oid, retry_market=True, bar=BAR) is True
         rec = self.broker.get_trade(oid)
-        assert rec["status"] == "CANCELLED"
+        assert rec["status"] == "FILLED"
         assert rec["simulation"]["rule"] == "market_retry"
+        acct = self.broker.load_account()
+        assert acct["positions"]["601985.SH"]["qty"] == 1000
 
     def test_query_align(self):
         r = self.broker.order("601985.SH", 1000, 10.05, side="buy", bar=BAR)
