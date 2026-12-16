@@ -1,0 +1,40 @@
+{
+  "manifest_version": 1,
+  "id": "ths_sync",
+  "name": "同花顺同步",
+  "version": "1.0.0",
+  "min_core_version": "0.5.0",
+  "enabled": true,
+  "kind": "extension",
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 180000,
+    "permissions": [
+      "read:panel"
+    ]
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": []
+  },
+  "data": {
+    "read": [],
+    "panel": [
+      "watchlist"
+    ],
+    "json": [
+      "stock_names"
+    ],
+    "lib": [],
+    "quotes": false,
+    "write": [
+      "watchlist"
+    ],
+    "subprocesses": [
+      "ops_runner"
+    ]
+  },
+  "config": {},
+  "depends": []
+}

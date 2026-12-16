@@ -335,7 +335,8 @@ def dispatch(argv: Sequence[str]) -> dict[str, Any]:
     op = args[0]
     handlers = {"manual": lambda: run(args[1], timeout_s=float(args[3]) if (len(args) >= 4 and args[2] == "--timeout") else 30.0),
                 "action": lambda: run_action(args[1]), "script-check": lambda: (check_script(args[1]), {"ok": True, "name": args[1].strip()})[1],
-                "script": lambda: run_script(args[1], synchronous=True)}
+                "script": lambda: run_script(args[1], synchronous=True),
+                "ths": lambda: __import__("tools.ths_sync.cli", fromlist=["cli_dispatch"]).cli_dispatch(args[1:])}
     try:
         if op not in handlers or len(args) < 2:
             raise ValueError(f"未知操作指令：{op}" if op not in handlers else f"{op} 缺少参数")
@@ -346,4 +347,4 @@ if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help"):
         print("Usage: ops_runner.py {manual <task> [--timeout N] | action <name> | script-check <name> | script <name>}")
         sys.exit(0)
-    print(SENTINEL + json.dumps(dispatch(sys.argv[1:]), ensure_ascii=False))
+    print(SENTINEL + json.dumps(dispatch(sys.argv[1:]), ensure_ascii=True))
