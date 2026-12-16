@@ -181,8 +181,9 @@ def _check_pytest(rows: list[dict]) -> None:
     # —— 此前 compat_kline(68) / selection(81) / intraday / core/paper(111) 四个目录
     # 全都在清单外，门禁一直打印「pytest 全套=OK」却少跑 260+ 例。与其每周补一个名字，
     # 不如让覆盖范围自然跟随目录结构；将来加插件不需要再改这里。
+    # 2026-12-16：全量用例已由最初 721 例增长至 2827+ 例（单进程串行约 9 分钟），420s 上限已不足，放宽至 900s。
     code, out = _run([PY, "-m", "pytest", "app", "tools", "-q"],
-                     timeout=420)
+                     timeout=900)
     rows.append({"item": "pytest 全套", "ok": code == 0, "detail": f"exit={code} {out[-300:]}"})
 
 
