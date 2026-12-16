@@ -2,13 +2,11 @@
 """作战面板 v2 本地只读 MCP 外挂服务（FastMCP，挂载 `/mcp` 或 stdio）。"""
 from __future__ import annotations
 
-import json
-import sqlite3
-import tempfile
+import json, sqlite3, tempfile
 from pathlib import Path
 from typing import Any
 
-from app.core import ai_ask, real_ledger, stock_extract, themes as theme_store
+from app.core import ai_ask, real_ledger, themes as theme_store
 
 try:
     from fastmcp import FastMCP
@@ -34,27 +32,18 @@ def mcp_status() -> dict[str, Any]:
 
 
 def _blind_error() -> dict[str, Any] | None:
-    if ai_ask.is_blind_replay():
-        return {"ok": False, "error": "sim_blind_blocked", "detail": "双盲训练模式禁止调用 MCP 工具，防剧透历史走势"}
-    return None
+    return {"ok": False, "error": "sim_blind_blocked", "detail": "双盲训练模式禁止调用 MCP 工具，防剧透历史走势"} if ai_ask.is_blind_replay() else None
 
 
 def _search_news(keyword: str = "", limit: int = 10) -> dict[str, Any]:
     lim, kw = min(max(int(limit or 10), 1), 20), str(keyword or "").strip()
-    conn = ai_ask._ro_sqlite(ai_ask._news_db_path())
-    if conn is None:
+    if (conn := ai_ask._ro_sqlite(ai_ask._news_db_path())) is None:
         return {"ok": True, "count": 0, "items": [], "detail": "news.db 不可用"}
-    base_sql = (
-        "SELECT r.uid, r.source, r.time_text, r.trade_date, r.title, r.stock_codes, t.usability "
-        "FROM news_raw r LEFT JOIN news_tag t ON t.uid = r.uid "
-    )
+    base_sql = "SELECT r.uid, r.source, r.time_text, r.trade_date, r.title, r.stock_codes, t.usability FROM news_raw r LEFT JOIN news_tag t ON t.uid = r.uid "
     try:
         if kw:
             like = f"%{kw}%"
-            rows = conn.execute(
-                base_sql + "WHERE r.title LIKE ? OR r.content LIKE ? OR r.stock_codes LIKE ? OR r.stock_names LIKE ? "
-                "ORDER BY r.source_ts DESC LIMIT ?", (like, like, like, like, lim)
-            ).fetchall()
+            rows = conn.execute(base_sql + "WHERE r.title LIKE ? OR r.content LIKE ? OR r.stock_codes LIKE ? OR r.stock_names LIKE ? ORDER BY r.source_ts DESC LIMIT ?", (like, like, like, like, lim)).fetchall()
         else:
             rows = conn.execute(base_sql + "ORDER BY r.source_ts DESC LIMIT ?", (lim,)).fetchall()
     except sqlite3.Error as exc:
@@ -62,16 +51,14 @@ def _search_news(keyword: str = "", limit: int = 10) -> dict[str, Any]:
     finally:
         conn.close()
 
-    holdings, wl_map = set(ai_ask.get_holding_code6s()), ai_ask._watchlist_map()
-    items = []
+    holdings, wl_map, items = set(ai_ask.get_holding_code6s()), ai_ask._watchlist_map(), []
     for r in rows:
         codes = [c for c in str(r[5] or "").split() if c]
         c6s = [c6 for c in codes if (c6 := ai_ask._code6(c))]
         items.append({
             "uid": r[0], "source": r[1] or "", "time": r[2] or r[3] or "",
             "title": str(r[4] or "")[:140], "usability": r[6] or "", "codes": codes[:6],
-            "hits_holding": any(c in holdings for c in c6s),
-            "hits_watchlist": any(c in wl_map for c in c6s),
+            "hits_holding": any(c in holdings for c in c6s), "hits_watchlist": any(c in wl_map for c in c6s),
         })
     return {"ok": True, "keyword": kw, "count": len(items), "items": items}
 
@@ -101,8 +88,7 @@ def build_mcp_server() -> Any:
         """查询单条快讯全文（传 uid）或按关键词检索最新快讯（传 keyword），并自动标注是否命中用户持仓/自选。"""
         if blocked := _blind_error():
             return blocked
-        u = str(uid or "").strip()
-        return ai_ask.build_news_context(uid=u) if u else _search_news(keyword=keyword, limit=limit)
+        return ai_ask.build_news_context(uid=u) if (u := str(uid or "").strip()) else _search_news(keyword=keyword, limit=limit)
 
     @mcp.tool()
     def get_user_pools() -> dict[str, Any]:
@@ -110,18 +96,13 @@ def build_mcp_server() -> Any:
         if blocked := _blind_error():
             return blocked
         groups, items = ai_ask._read_watchlist()
-        ledger = real_ledger.get_ledger()
-        ld = ledger if isinstance(ledger, dict) else {}
-        return {
-            "ok": True, "watchlist_groups": groups, "watchlist_items": items[:200],
-            "real_positions": ld.get("positions") or [], "recent_trades": (ld.get("trades") or [])[:30],
-        }
+        ld = ledger if isinstance(ledger := real_ledger.get_ledger(), dict) else {}
+        return {"ok": True, "watchlist_groups": groups, "watchlist_items": items[:200], "real_positions": ld.get("positions") or [], "recent_trades": (ld.get("trades") or [])[:30]}
 
     @mcp.tool()
     def validate_panel_theme(theme_json: str = "") -> dict[str, Any]:
         """留空返回 Theme v2 L1 模板与规范；传入 theme.json 文本则按官方 validate_theme 严格校验 WCAG 4.5:1 与红涨绿跌合规性。"""
-        raw = str(theme_json or "").strip()
-        if not raw:
+        if not (raw := str(theme_json or "").strip()):
             return {"ok": True, "mode": "template", "rules": _THEME_RULES, "template": _THEME_L1_TEMPLATE}
         try:
             parsed = json.loads(raw)
@@ -130,8 +111,7 @@ def build_mcp_server() -> Any:
         if not isinstance(parsed, dict):
             return {"ok": True, "valid": False, "errors": ["theme.json 顶层必须是 JSON 对象"], "warnings": []}
 
-        validator = theme_store._get_validator()
-        raw_id = str(parsed.get("id") or "").strip()
+        validator, raw_id = theme_store._get_validator(), str(parsed.get("id") or "").strip()
         dir_name = raw_id if theme_store.THEME_SLUG_RE.match(raw_id) else "pack"
         with tempfile.TemporaryDirectory(prefix="panel_theme_val_") as td:
             pack_dir = Path(td) / dir_name
@@ -141,16 +121,13 @@ def build_mcp_server() -> Any:
             g = (lambda k, d=None: rep.get(k, d)) if isinstance(rep, dict) else (lambda k, d=None: getattr(rep, k, d))
             return {
                 "ok": True, "valid": bool(g("ok", False)), "errors": list(g("errors") or []),
-                "warnings": list(g("warnings") or []), "contrast": rep.get("contrast") if isinstance(rep, dict) else None,
-                "pack_id": raw_id,
+                "warnings": list(g("warnings") or []), "contrast": rep.get("contrast") if isinstance(rep, dict) else None, "pack_id": raw_id,
             }
-
     return mcp
 
 
 def mount_mcp(app: Any) -> Any | None:
-    mcp = build_mcp_server()
-    if mcp is None:
+    if (mcp := build_mcp_server()) is None:
         return None
     mcp_app = mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
     app.router.routes.extend(mcp_app.routes)

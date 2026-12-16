@@ -2,12 +2,7 @@
 """核心每日复盘 AI 提示词工坊与 API 直出引擎。"""
 from __future__ import annotations
 
-import datetime as dt
-import json
-import os
-import re
-import sqlite3
-import time
+import contextlib, datetime as dt, json, os, re, sqlite3, time
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +23,7 @@ _FALLBACK_CANONICAL_SPEC = (
 
 
 def _extract_canonical_review_spec(daily_md: str) -> str:
-    text = str(daily_md or "").strip()
-    if not text:
+    if not (text := str(daily_md or "").strip()):
         return _FALLBACK_CANONICAL_SPEC
     parts: list[str] = []
     for start_pat, end_pat in ((r"^##\s+0\.", r"^##\s+1\."), (r"^##\s+2\.", r"^##\s+6\.")):
@@ -42,7 +36,6 @@ def _extract_canonical_review_spec(daily_md: str) -> str:
 
 
 def _build_system_prompt(daily_md: str) -> str:
-    spec = _extract_canonical_review_spec(daily_md)
     return (
         "你是买方实战首席 A 股盘后复盘分析师，严格遵循下方 BattlePanel 作战面板唯一每日复盘契约。\n"
         "【5 条不可变硬边界】\n"
@@ -51,29 +44,21 @@ def _build_system_prompt(daily_md: str) -> str:
         "3. 直接输出纯 Markdown 正文，不要在最外层包裹 ```markdown 代码围栏。\n"
         "4. 严禁在 `🎯 一句话`、`📌 三件事`、`🚨 次日方向` 或正文中写半截话与 `...`/`…` 省略号，每条结论都必须精炼完整成句。\n"
         "5. 全文面向人类阅读，严禁输出任何英文代码枚举或内部缩写（如 `NON_MAINLINE`、`BROKEN`、`INDEX_PRICE_BELOW`、`PRICE_BELOW`、`TTL`、`mkt_state3`、`stealth_dist`、`pp`），一律写成自然中文术语（仅 `**关键数**：AMV ...` 首段前缀保留 `AMV` 以点亮顶部 KPI 条）。\n\n"
-        f"【唯一复盘契约规范（自动同步自 references/daily-review.md）】\n{spec}"
+        f"【唯一复盘契约规范（自动同步自 references/daily-review.md）】\n{_extract_canonical_review_spec(daily_md)}"
     )
 
 
 def _env_path(key: str, default: Path) -> Path:
-    v = os.environ.get(key)
-    return Path(v).expanduser().resolve() if v else default
+    return Path(v).expanduser().resolve() if (v := os.environ.get(key)) else default
 
 
-def _ws_dir() -> Path:
-    return _env_path("PANEL_V2_WS", paths.WS)
-
-
-def _data_dir() -> Path:
-    return _env_path("PANEL_V2_DATA_DIR", paths.DATA_DIR)
-
-
-def _out_dir() -> Path:
-    return _env_path("PANEL_V2_OUT_DIR", paths.OUT_DIR)
-
-
-def _review_dir() -> Path:
-    return _ws_dir() / "夏天-activity" / "每日复盘"
+def _ws_dir() -> Path: return _env_path("PANEL_V2_WS", paths.WS)
+def _data_dir() -> Path: return _env_path("PANEL_V2_DATA_DIR", paths.DATA_DIR)
+def _out_dir() -> Path: return _env_path("PANEL_V2_OUT_DIR", paths.OUT_DIR)
+def _review_dir() -> Path: return _ws_dir() / "夏天-activity" / "每日复盘"
+def _is_demo_workspace() -> bool: return (_ws_dir() / ".panel_demo_marker.json").is_file() or (_data_dir() / ".panel_demo_marker.json").is_file()
+def _code6(raw: Any) -> str: return m.group(1) if (m := re.search(r"(\d{6})", str(raw or ""))) else ""
+def _is_repo(c6: str) -> bool: return bool(c6) and (c6 == "888880" or c6.startswith(_REPO_PREFIXES))
 
 
 def _read_json(path: Path) -> Any:
@@ -88,25 +73,17 @@ def _read_json(path: Path) -> Any:
 def _ro_sqlite(path: Path) -> sqlite3.Connection | None:
     if not path.is_file():
         return None
-    try:
-        return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=6)
-    except sqlite3.Error:
-        try:
-            return sqlite3.connect(str(path), timeout=6)
-        except sqlite3.Error:
-            return None
-
-
-def _is_demo_workspace() -> bool:
-    return (_ws_dir() / ".panel_demo_marker.json").is_file() or (_data_dir() / ".panel_demo_marker.json").is_file()
+    for args, kw in (((f"{path.resolve().as_uri()}?mode=ro",), {"uri": True, "timeout": 6}), ((str(path),), {"timeout": 6})):
+        with contextlib.suppress(sqlite3.Error):
+            return sqlite3.connect(*args, **kw)
+    return None
 
 
 def _inspect_existing_review(out_file: Path) -> tuple[bool, bool, str]:
     if not out_file.is_file():
         return False, False, "none"
     try:
-        with out_file.open("r", encoding="utf-8", errors="replace") as fh:
-            head = fh.read(1200)
+        head = out_file.open("r", encoding="utf-8", errors="replace").read(1200)
     except OSError:
         return True, False, "formal"
     if any(tok in head for tok in ("DEMO 数据", "DEMO 演示", "示例行业", "非真实行情")):
@@ -114,15 +91,6 @@ def _inspect_existing_review(out_file: Path) -> tuple[bool, bool, str]:
     if any(tok in head for tok in ("首日真实数据简报", "首日自动引导版", "首日根据你的本地真实数据自动生成", "中性引导档")):
         return True, True, "starter"
     return True, False, "formal"
-
-
-def _code6(raw: Any) -> str:
-    m = re.search(r"(\d{6})", str(raw or ""))
-    return m.group(1) if m else ""
-
-
-def _is_repo(c6: str) -> bool:
-    return bool(c6) and (c6 == "888880" or c6.startswith(_REPO_PREFIXES))
 
 
 def _norm_date(raw: str | None) -> tuple[str, str]:
@@ -134,8 +102,7 @@ def _norm_date(raw: str | None) -> tuple[str, str]:
     for fn in ("amv_regime_latest.json", "sector_temp_latest.json", "selection_latest.json"):
         if isinstance(doc := _read_json(panel / fn), dict):
             cand = str(doc.get("date") or doc.get("trade_date") or (doc.get("meta") or {}).get("asof") or "").strip()
-            cd = "".join(ch for ch in cand if ch.isdigit())
-            if len(cd) == 8:
+            if len(cd := "".join(ch for ch in cand if ch.isdigit())) == 8:
                 return f"{cd[:4]}-{cd[4:6]}-{cd[6:8]}", cd
     today = dt.date.today()
     return today.strftime("%Y-%m-%d"), today.strftime("%Y%m%d")
@@ -145,38 +112,29 @@ def _opt_pos_float(val: Any) -> float | None:
     if val is None or val == "":
         return None
     try:
-        f = float(val)
-        return round(f, 4) if f > 0 else None
+        return round(f, 4) if (f := float(val)) > 0 else None
     except (TypeError, ValueError):
         return None
 
 
 def collect_user_pools(target_dash: str) -> dict[str, Any]:
     from app.shared.watchlist_groups import item_groups as _wl_item_groups
-
-    panel, out_dir = _data_dir() / "panel", _out_dir()
-    mmdd = target_dash.replace("-", "")[4:8]
+    panel, out_dir, mmdd = _data_dir() / "panel", _out_dir(), target_dash.replace("-", "")[4:8]
     wl = _read_json(panel / "watchlist.json") or {}
     real_ledger = _read_json(out_dir / "real_ledger" / "ledger.json") or {}
-    real_acct = _read_json(panel / "real_account.json") or {}
-    real_pos = _read_json(panel / "real_positions.json") or {}
-    sel_pool = _read_json(panel / "selection_pool.json") or {}
-    sel_doc = _read_json(panel / "selection_latest.json") or {}
-    v3_doc = _read_json(panel / "amv_mainline_v3_latest.json") or {}
-    score_doc = _read_json(out_dir / "score" / "latest.json") or {}
+    real_acct, real_pos = _read_json(panel / "real_account.json") or {}, _read_json(panel / "real_positions.json") or {}
+    sel_pool, sel_doc = _read_json(panel / "selection_pool.json") or {}, _read_json(panel / "selection_latest.json") or {}
+    v3_doc, score_doc = _read_json(panel / "amv_mainline_v3_latest.json") or {}, _read_json(out_dir / "score" / "latest.json") or {}
     risk_doc = _read_json(panel / "risk_badges_latest.json") or {}
 
     sel_by_c6: dict[str, dict[str, Any]] = {}
-    for g in (sel_doc.get("groups") or []) if isinstance(sel_doc, dict) else ():
+    for g in (sel_doc.get("groups") or ()) if isinstance(sel_doc, dict) else ():
         if isinstance(g, dict):
             for r in g.get("rows") or ():
                 if isinstance(r, dict) and (c6 := _code6(r.get("code6") or r.get("code"))) and c6 not in sel_by_c6:
                     sel_by_c6[c6] = r
 
-    v3_by_name = {
-        str(v["name"]): v for v in ((v3_doc.get("by_code") or {}).values() if isinstance(v3_doc, dict) else ())
-        if isinstance(v, dict) and v.get("name")
-    }
+    v3_by_name = {str(v["name"]): v for v in ((v3_doc.get("by_code") or {}).values() if isinstance(v3_doc, dict) else ()) if isinstance(v, dict) and v.get("name")}
     v3_stock = (v3_doc.get("stock_summary") or {}) if isinstance(v3_doc, dict) else {}
 
     score_by_c6: dict[str, dict[str, Any]] = {}
@@ -190,24 +148,21 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
     m5_fresh = isinstance(risk_doc, dict) and str((risk_doc.get("meta") or {}).get("m5_asof") or "") == target_dash
     risk_by_c6 = (risk_doc.get("by_code") or {}) if m5_fresh else {}
 
-    # 汇总三类实盘持仓源
     pos_rows: list[tuple[Any, Any, Any, Any]] = []
-    for h in (real_ledger.get("positions") or []) if isinstance(real_ledger, dict) else ():
-        if isinstance(h, dict) and (h.get("qty") is None or float(h.get("qty") or 0) > 0):
-            pos_rows.append((h.get("code") or h.get("code6") or h.get("ts_code"), h.get("name"), h.get("qty"), h.get("cost_price")))
-    for h in (real_acct.get("positions") or real_acct.get("holdings") or []) if isinstance(real_acct, dict) else ():
-        if isinstance(h, dict) and (h.get("qty") is None or float(h.get("qty") or 0) > 0):
-            pos_rows.append((h.get("code") or h.get("ts_code"), h.get("name"), h.get("qty"), h.get("cost_price") or h.get("cost")))
-    if isinstance(real_pos, dict) and str(real_pos.get("status") or "").upper() != "DISCONNECTED":
-        if str((real_pos.get("meta") or {}).get("trade_date") or real_pos.get("trade_date") or "") == target_dash:
-            for h in real_pos.get("positions") or ():
-                if isinstance(h, dict) and float(h.get("qty") or 0) > 0:
-                    pos_rows.append((h.get("code") or h.get("ts_code"), h.get("name"), h.get("qty"), h.get("cost_price") or h.get("cost")))
+    pos_sources = [
+        ((real_ledger.get("positions") or ()) if isinstance(real_ledger, dict) else (), True),
+        ((real_acct.get("positions") or real_acct.get("holdings") or ()) if isinstance(real_acct, dict) else (), True),
+    ]
+    if isinstance(real_pos, dict) and str(real_pos.get("status") or "").upper() != "DISCONNECTED" and str((real_pos.get("meta") or {}).get("trade_date") or real_pos.get("trade_date") or "") == target_dash:
+        pos_sources.append((real_pos.get("positions") or (), False))
+    for seq, allow_none_qty in pos_sources:
+        for h in seq:
+            if isinstance(h, dict) and ((allow_none_qty and h.get("qty") is None) or float(h.get("qty") or 0) > 0):
+                pos_rows.append((h.get("code") or h.get("code6") or h.get("ts_code"), h.get("name"), h.get("qty"), h.get("cost_price") or h.get("cost")))
 
     pos_meta: dict[str, dict[str, Any]] = {}
     for rc, _, qv, cv in pos_rows:
-        c6 = _code6(rc)
-        if c6 and len(c6) == 6 and not _is_repo(c6):
+        if (c6 := _code6(rc)) and len(c6) == 6 and not _is_repo(c6):
             cur = pos_meta.setdefault(c6, {"qty": None, "cost_price": None})
             if cur["qty"] is None and (q := _opt_pos_float(qv)) is not None:
                 cur["qty"] = q
@@ -223,13 +178,8 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
         v2_sn, v2_g = str(ml.get("sn") or ""), str(ml.get("g") or "")
         v3_sec = (v3_by_name.get(v2_sn) if v2_sn else None) or v3_by_name.get(str((v3_stock.get(c6) or {}).get("role_sector_name") or ""))
         v3_g = str((v3_sec or {}).get("grade") or "D") if v3_doc else v2_g
-        r3 = (score_by_c6.get(c6) or {}).get("dna_r3_tox")
-        stealth = bool((risk_by_c6.get(c6) or {}).get("stealth_dist"))
-        tags: list[str] = []
-        if v2_g and v3_g and v2_g != v3_g:
-            tags.append(f"v2:{v2_g}→v3:{v3_g}")
-        elif v3_g:
-            tags.append(f"v3:{v3_g}")
+        r3, stealth = (score_by_c6.get(c6) or {}).get("dna_r3_tox"), bool((risk_by_c6.get(c6) or {}).get("stealth_dist"))
+        tags = ([f"v2:{v2_g}→v3:{v3_g}"] if (v2_g and v3_g and v2_g != v3_g) else ([f"v3:{v3_g}"] if v3_g else []))
         if r3 is not None and float(r3) >= 0.80:
             tags.append(f"R3高危{float(r3):.2f}")
         if stealth:
@@ -254,14 +204,14 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
             seen.add(rec["code6"])
             target.append(rec)
 
-    wl_groups = [g for g in (wl.get("groups") or []) if isinstance(g, dict)] if isinstance(wl, dict) else []
-    wl_items = [it for it in (wl.get("items") or []) if isinstance(it, dict)] if isinstance(wl, dict) else []
+    wl_groups = [g for g in (wl.get("groups") or ()) if isinstance(g, dict)] if isinstance(wl, dict) else []
+    wl_items = [it for it in (wl.get("items") or ()) if isinstance(it, dict)] if isinstance(wl, dict) else []
     hold_gids = {"stock_holdings"} | {
         str(g.get("id") or "") for g in wl_groups
         if str(g.get("kind") or "stock") == "stock" and (str(g.get("id") or "") == "stock_holdings" or str(g.get("name") or "").strip() == "持仓")
     }
     for it in wl_items:
-        if str(it.get("kind") or "stock") == "stock" and bool(set(_wl_item_groups(it)) & hold_gids):
+        if str(it.get("kind") or "stock") == "stock" and (set(_wl_item_groups(it)) & hold_gids):
             _add(holdings, seen_h, _enrich(it.get("code"), it.get("name"), "持仓"))
     for rc, rn, qv, cv in pos_rows:
         _add(holdings, seen_h, _enrich(rc, rn, "持仓", cost_price=_opt_pos_float(cv), qty=_opt_pos_float(qv)))
@@ -275,18 +225,14 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
         for it in ((sel_pool.get("pools") or {}).get(target_dash) or {}).get("items") or ():
             if isinstance(it, dict):
                 _add(today_pool, seen_p, _enrich(it.get("code"), it.get("name"), "选股池"))
-
     return {"mmdd": mmdd, "holdings_count": len(holdings), "today_pool_count": len(today_pool), "holdings": holdings, "today_pool": today_pool}
 
 
 def _build_data_digest(target_dash: str, d8: str, pools: dict[str, Any]) -> str:
-    data_dir = _data_dir()
-    panel = data_dir / "panel"
+    data_dir, panel = _data_dir(), _data_dir() / "panel"
     lines: list[str] = [f"# {target_dash} 盘后真实数据包（BattlePanel 本地直读）", ""]
 
-    reg = _read_json(panel / "amv_regime_latest.json") or {}
-    brd = _read_json(panel / "amv_breadth_latest.json") or {}
-    cap = _read_json(panel / "position_cap_latest.json") or {}
+    reg, brd, cap = _read_json(panel / "amv_regime_latest.json") or {}, _read_json(panel / "amv_breadth_latest.json") or {}, _read_json(panel / "position_cap_latest.json") or {}
     mkt_b = (brd.get("market") or {}) if isinstance(brd, dict) else {}
     ratio_s = f"{float(mkt_b['ratio'])*100:.1f}%" if mkt_b.get("ratio") is not None else "—"
     lines += [
@@ -300,9 +246,7 @@ def _build_data_digest(target_dash: str, d8: str, pools: dict[str, Any]) -> str:
             con_tr.row_factory = sqlite3.Row
             s_cols = {r[1] for r in con_tr.execute("PRAGMA table_info(sentiment)").fetchall()}
             lb_col = "lb_all" if "lb_all" in s_cols else ("lb2plus" if "lb2plus" in s_cols else None)
-            want = [c for c in ("zt_total", "zt_ever", "dt_total", "height", "up_cnt", "down_cnt", "reseal_rate", "stage") if c in s_cols]
-            if lb_col:
-                want.append(lb_col)
+            want = [c for c in ("zt_total", "zt_ever", "dt_total", "height", "up_cnt", "down_cnt", "reseal_rate", "stage") if c in s_cols] + ([lb_col] if lb_col else [])
             if want and (row := con_tr.execute(f"SELECT {', '.join(want)} FROM sentiment WHERE trade_date=? AND ts='close'", (d8,)).fetchone()):
                 rd = dict(row)
                 fi = lambda v: str(int(round(float(v)))) if v is not None else "—"
@@ -319,7 +263,7 @@ def _build_data_digest(target_dash: str, d8: str, pools: dict[str, Any]) -> str:
             con_tr.close()
 
     pb = _read_json(panel / "panic_breadth.json") or {}
-    if p_row := next((r for r in reversed(pb.get("series") or []) if isinstance(r, dict) and str(r.get("date") or "").replace("-", "") == d8), None):
+    if p_row := next((r for r in reversed(pb.get("series") or ()) if isinstance(r, dict) and str(r.get("date") or "").replace("-", "") == d8), None):
         lines.append(
             f"- 250日分位: 恐慌={p_row.get('panic', '—')}({p_row.get('state', '—')})"
             f" · 中位数={float(p_row.get('median_pct') or 0):+.2f}%（分位 {p_row.get('q_median', '—')}%）"
@@ -333,44 +277,39 @@ def _build_data_digest(target_dash: str, d8: str, pools: dict[str, Any]) -> str:
             pick = lambda a, b: a if a in icols else (b if b in icols else "")
             d_col, c_col, cl_col = pick("date", "trade_date"), pick("code", "ts_code"), pick("c", "close")
             o_col, h_col, l_col, tv_col = pick("o", "open") or "NULL", pick("h", "high") or "NULL", pick("l", "low") or "NULL", pick("turnover", "amount") or "NULL"
-            if d_col and c_col and cl_col:
-                dates = [r[0] for r in con_idx.execute(f"SELECT DISTINCT {d_col} FROM index_daily WHERE {d_col}<=? ORDER BY {d_col} DESC LIMIT 2", (d8,)).fetchall()]
-                if dates:
-                    codes_in = tuple(_INDEX_NAMES.keys())
-                    q_ph = ",".join("?" for _ in codes_in)
-                    cur_rows = {r[0]: r[1:] for r in con_idx.execute(f"SELECT {c_col}, {o_col}, {h_col}, {l_col}, {cl_col}, {tv_col} FROM index_daily WHERE {d_col}=? AND {c_col} IN ({q_ph})", (dates[0], *codes_in)).fetchall()}
-                    prev_rows = {r[0]: r[1:] for r in con_idx.execute(f"SELECT {c_col}, {cl_col}, {tv_col} FROM index_daily WHERE {d_col}=? AND {c_col} IN ({q_ph})", (dates[1], *codes_in)).fetchall()} if len(dates) > 1 else {}
-                    if cur_rows:
-                        amt_cur = sum(float(cur_rows[c][4] or 0) for c in ("000001.SH", "399001.SZ") if c in cur_rows) / 1e8
-                        amt_prev = sum(float(prev_rows[c][1] or 0) for c in ("000001.SH", "399001.SZ") if c in prev_rows) / 1e8
-                        if amt_cur > 0:
-                            lines.append(f"- 两市成交: {amt_cur:,.0f} 亿（较前日 {f'{(amt_cur / amt_prev - 1) * 100:+.1f}%' if amt_prev > 0 else '—'}）")
-                        lines += ["", "## 2. 七大宽基指数", "| 指数 | 昨收 | 开盘 | 最高 | 最低 | 收盘 | 涨跌幅 | 振幅 |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
-                        f2 = lambda v: f"{float(v):.2f}" if v is not None else "—"
-                        for code, name in _INDEX_NAMES.items():
-                            if code not in cur_rows:
-                                continue
-                            o, h, l, c, _ = cur_rows[code]
-                            pc = prev_rows[code][0] if code in prev_rows else None
-                            chg = (c - pc) / pc * 100 if (pc and c is not None) else None
-                            amp = (h - l) / pc * 100 if (pc and h is not None and l is not None) else None
-                            lines.append(f"| {name} | {f2(pc)} | {f2(o)} | {f2(h)} | {f2(l)} | {f2(c)} | {f'{chg:+.2f}%' if chg is not None else '—'} | {f'{amp:.2f}%' if amp is not None else '—'} |")
-                        idx_rendered = True
+            if d_col and c_col and cl_col and (dates := [r[0] for r in con_idx.execute(f"SELECT DISTINCT {d_col} FROM index_daily WHERE {d_col}<=? ORDER BY {d_col} DESC LIMIT 2", (d8,)).fetchall()]):
+                codes_in = tuple(_INDEX_NAMES.keys())
+                q_ph = ",".join("?" for _ in codes_in)
+                cur_rows = {r[0]: r[1:] for r in con_idx.execute(f"SELECT {c_col}, {o_col}, {h_col}, {l_col}, {cl_col}, {tv_col} FROM index_daily WHERE {d_col}=? AND {c_col} IN ({q_ph})", (dates[0], *codes_in)).fetchall()}
+                prev_rows = {r[0]: r[1:] for r in con_idx.execute(f"SELECT {c_col}, {cl_col}, {tv_col} FROM index_daily WHERE {d_col}=? AND {c_col} IN ({q_ph})", (dates[1], *codes_in)).fetchall()} if len(dates) > 1 else {}
+                if cur_rows:
+                    amt_cur = sum(float(cur_rows[c][4] or 0) for c in ("000001.SH", "399001.SZ") if c in cur_rows) / 1e8
+                    amt_prev = sum(float(prev_rows[c][1] or 0) for c in ("000001.SH", "399001.SZ") if c in prev_rows) / 1e8
+                    if amt_cur > 0:
+                        lines.append(f"- 两市成交: {amt_cur:,.0f} 亿（较前日 {f'{(amt_cur / amt_prev - 1) * 100:+.1f}%' if amt_prev > 0 else '—'}）")
+                    lines += ["", "## 2. 七大宽基指数", "| 指数 | 昨收 | 开盘 | 最高 | 最低 | 收盘 | 涨跌幅 | 振幅 |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+                    f2 = lambda v: f"{float(v):.2f}" if v is not None else "—"
+                    for code, name in _INDEX_NAMES.items():
+                        if code not in cur_rows:
+                            continue
+                        o, h, l, c, _ = cur_rows[code]
+                        pc = prev_rows[code][0] if code in prev_rows else None
+                        chg = (c - pc) / pc * 100 if (pc and c is not None) else None
+                        amp = (h - l) / pc * 100 if (pc and h is not None and l is not None) else None
+                        lines.append(f"| {name} | {f2(pc)} | {f2(o)} | {f2(h)} | {f2(l)} | {f2(c)} | {f'{chg:+.2f}%' if chg is not None else '—'} | {f'{amp:.2f}%' if amp is not None else '—'} |")
+                    idx_rendered = True
         except sqlite3.Error:
             pass
         finally:
             con_idx.close()
 
-    if not idx_rendered:
-        mq = (_read_json(panel / "intraday.json") or {}).get("market_quotes")
-        if isinstance(mq, list) and mq:
-            q_by = {str(x.get("code") or ""): x for x in mq if isinstance(x, dict) and x.get("code")}
-            rows_fb = [
-                f"| {q.get('name') or name} | — | — | — | — | {f'{float(p):.2f}' if (p := q.get('price')) is not None else '—'} | {f'{float(cp):+.2f}%' if (cp := q.get('change_pct')) is not None else '—'} | — |"
-                for code, name in _INDEX_NAMES.items() if (q := q_by.get(code))
-            ]
-            if rows_fb:
-                lines += ["", "## 2. 七大宽基指数（intraday.json 快照兜底）", "| 指数 | 昨收 | 开盘 | 最高 | 最低 | 收盘 | 涨跌幅 | 振幅 |", "|---|---:|---:|---:|---:|---:|---:|---:|", *rows_fb]
+    if not idx_rendered and isinstance(mq := (_read_json(panel / "intraday.json") or {}).get("market_quotes"), list) and mq:
+        q_by = {str(x.get("code") or ""): x for x in mq if isinstance(x, dict) and x.get("code")}
+        if rows_fb := [
+            f"| {q.get('name') or name} | — | — | — | — | {f'{float(p):.2f}' if (p := q.get('price')) is not None else '—'} | {f'{float(cp):+.2f}%' if (cp := q.get('change_pct')) is not None else '—'} | — |"
+            for code, name in _INDEX_NAMES.items() if (q := q_by.get(code))
+        ]:
+            lines += ["", "## 2. 七大宽基指数（intraday.json 快照兜底）", "| 指数 | 昨收 | 开盘 | 最高 | 最低 | 收盘 | 涨跌幅 | 振幅 |", "|---|---:|---:|---:|---:|---:|---:|---:|", *rows_fb]
 
     lines += ["", "## 3. 资金主体三层"]
     fs, etfm = _read_json(panel / f"fund_subject_{d8}.json") or {}, _read_json(panel / f"etf_minute_flow_{d8}.json") or {}
@@ -386,28 +325,22 @@ def _build_data_digest(target_dash: str, d8: str, pools: dict[str, Any]) -> str:
         ]
 
     lines += ["", "## 4. 主线周期雷达与当日板块攻防"]
-    for mt in ((_read_json(panel / "amv_mainline_v3_latest.json") or {}).get("macro_themes") or [])[:4]:
+    for mt in ((_read_json(panel / "amv_mainline_v3_latest.json") or {}).get("macro_themes") or ())[:4]:
         if isinstance(mt, dict):
             lines.append(f"- 主线宏主题: {mt.get('theme_name')}（{mt.get('theme_grade')}级 · {mt.get('lifecycle_cn') or mt.get('lifecycle_stage')} · {mt.get('theme_pct', '—')}%）")
-    st_doc = _read_json(panel / "sector_temp_latest.json") or {}
-    flow_map, d1_map = {}, {}
+    st_doc, flow_map, d1_map = _read_json(panel / "sector_temp_latest.json") or {}, {}, {}
     if (con_amv := _ro_sqlite(data_dir / "amv_board.db")) is not None:
         try:
-            try:
-                bf_cols = {r[1] for r in con_amv.execute("PRAGMA table_info(board_flow)").fetchall()}
-                if {"board_code", "flow_main"} <= bf_cols:
+            with contextlib.suppress(sqlite3.Error):
+                if {"board_code", "flow_main"} <= {r[1] for r in con_amv.execute("PRAGMA table_info(board_flow)").fetchall()}:
                     flow_map = {str(c): round(float(v) / 1e4, 2) for c, v in con_amv.execute("SELECT board_code, flow_main FROM board_flow WHERE date=? AND flow_main IS NOT NULL", (target_dash,)).fetchall()}
-            except sqlite3.Error:
-                pass
-            try:
+            with contextlib.suppress(sqlite3.Error):
                 if cols := {r[1] for r in con_amv.execute("PRAGMA table_info(sector_daily)").fetchall()}:
                     ccol = "code" if "code" in cols else "board_code"
                     d1_map = {str(c): round(float(v) * 100.0, 3) for c, v in con_amv.execute(f"SELECT {ccol}, d1 FROM sector_daily WHERE date=? AND d1 IS NOT NULL", (target_dash,)).fetchall()}
-            except sqlite3.Error:
-                pass
         finally:
             con_amv.close()
-    if l2s := [b for b in (st_doc.get("boards") or []) if isinstance(b, dict) and b.get("level") == "L2"]:
+    if l2s := [b for b in (st_doc.get("boards") or ()) if isinstance(b, dict) and b.get("level") == "L2"]:
         traps = [b["name"] for b in l2s if float(b.get("pct") or 0) < 0 and d1_map.get(str(b.get("code")), 0.0) > 0][:6]
         if flow_map:
             key_fn = lambda b: flow_map.get(str(b.get("code")), 0.0)
@@ -462,9 +395,7 @@ def build_review_prompt_bundle(date: str | None = None) -> dict[str, Any]:
     wd = _WEEKDAYS[dt.datetime.strptime(d8, "%Y%m%d").weekday()]
     ws_dir, data_dir, out_file = _ws_dir(), _data_dir(), _review_dir() / f"日复盘 {target_dash}.md"
     pools = collect_user_pools(target_dash)
-    digest = _build_data_digest(target_dash, d8, pools)
-    skill_md, daily_md = _load_skill_docs()
-
+    digest, (skill_md, daily_md) = _build_data_digest(target_dash, d8, pools), _load_skill_docs()
     hold_str = "、".join(f"{x['name']}({x['code6']})" for x in pools["holdings"]) or "无（空仓）"
     pool_str = "、".join(f"{x['name']}({x['code6']})" for x in pools["today_pool"]) or "无"
     skill_path = paths.PANEL_V2_DIR / "examples" / "agent_skills" / "battle-panel" / "SKILL.md"
@@ -511,8 +442,7 @@ def _clean_generated_md(raw: str, target_dash: str, wd: str) -> str:
 
 
 def generate_review_via_api(*, date: str | None = None, extra_note: str = "", overwrite: bool = False) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    bundle = build_review_prompt_bundle(date)
+    t0, bundle = time.perf_counter(), build_review_prompt_bundle(date)
     target_dash, wd, out_file = bundle["date"], bundle["weekday"], Path(bundle["output_file"])
     if bundle.get("existing_kind") == "formal" and not overwrite:
         raise FileExistsError(f"{out_file.name} 为同日已有正式复盘，请勾选「覆盖今日已有复盘」后再生成。")
@@ -523,10 +453,8 @@ def generate_review_via_api(*, date: str | None = None, extra_note: str = "", ov
         f"请生成 {target_dash}（{wd}）的 BattlePanel 每日复盘 Markdown 正文：\n"
         f"- 今日个股体检范围：仅点评「用户持仓池（{hold_str}）」与「当日选股池 {pools['mmdd']}（{pool_str}）」，绝不自行扩写其他股票。\n"
         f"- 严格遵守系统提示词中的唯一复盘契约与 3 条硬边界；直接输出纯 Markdown 正文。\n\n---\n{bundle['data_digest']}"
+        + (f"\n\n【用户补充关注点】\n{extra}\n" if (extra := str(extra_note or "").strip()) else "")
     )
-    if extra := str(extra_note or "").strip():
-        user_msg += f"\n\n【用户补充关注点】\n{extra}\n"
-
     _, daily_md = _load_skill_docs()
     cfg_model = str((ai_service.get_public_config() or {}).get("model") or "").lower()
     is_r = any(k in cfg_model for k in ("r1", "reasoner", "qwq", "o1", "o3"))
@@ -539,14 +467,11 @@ def generate_review_via_api(*, date: str | None = None, extra_note: str = "", ov
     tmp = out_file.with_suffix(".md.tmp")
     tmp.write_text(md, encoding="utf-8")
     os.replace(tmp, out_file)
-
     if callable(inv := get_hook("review.invalidate_scan")):
-        try:
+        with contextlib.suppress(Exception):
             inv()
-        except Exception:  # noqa: BLE001
-            pass
     return {
         "ok": True, "date": target_dash, "file": out_file.name, "path": str(out_file),
         "bytes": len(md.encode("utf-8")), "model": res["model"],
-        "elapsed_s": round(time.perf_counter() - t0, 2), "pools_summary": bundle["pools_summary"],
+        "elapsed_s": round(time.perf_counter() - t0, 2), "pools_summary": pools,
     }

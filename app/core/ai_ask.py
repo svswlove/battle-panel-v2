@@ -2,12 +2,7 @@
 """核心极简 AI 随手问引擎：单源只读上下文装配 + SSE 流式转发 + 内置提示词。"""
 from __future__ import annotations
 
-import asyncio
-import json
-import os
-import re
-import sqlite3
-import time
+import asyncio, json, os, re, sqlite3, time
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -49,24 +44,13 @@ _PROMPT_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in BUILTIN_PROMPTS}
 
 
 def _env_path(key: str, default: Path) -> Path:
-    v = os.environ.get(key)
-    return Path(v).expanduser().resolve() if v else default
+    return Path(v).expanduser().resolve() if (v := os.environ.get(key)) else default
 
 
-def _data_dir() -> Path:
-    return _env_path("PANEL_V2_DATA_DIR", paths.DATA_DIR)
-
-
-def _out_dir() -> Path:
-    return _env_path("PANEL_V2_OUT_DIR", paths.OUT_DIR)
-
-
-def _panel_dir() -> Path:
-    return _data_dir() / "panel"
-
-
-def _news_db_path() -> Path:
-    return _data_dir() / "news" / "news.db"
+def _data_dir() -> Path: return _env_path("PANEL_V2_DATA_DIR", paths.DATA_DIR)
+def _out_dir() -> Path: return _env_path("PANEL_V2_OUT_DIR", paths.OUT_DIR)
+def _panel_dir() -> Path: return _data_dir() / "panel"
+def _news_db_path() -> Path: return _data_dir() / "news" / "news.db"
 
 
 def _read_json(path: Path) -> Any:
@@ -97,20 +81,17 @@ def is_blind_replay() -> bool:
 
 
 def _code6(raw: Any) -> str:
-    m = re.search(r"(\d{6})", str(raw or ""))
-    return m.group(1) if m else ""
+    return m.group(1) if (m := re.search(r"(\d{6})", str(raw or ""))) else ""
 
 
 def _read_watchlist() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    wl = _read_json(_panel_dir() / "watchlist.json")
-    if not isinstance(wl, dict):
+    if not isinstance(wl := _read_json(_panel_dir() / "watchlist.json"), dict):
         return [], []
-    return [g for g in (wl.get("groups") or []) if isinstance(g, dict)], [it for it in (wl.get("items") or []) if isinstance(it, dict)]
+    return [g for g in (wl.get("groups") or ()) if isinstance(g, dict)], [it for it in (wl.get("items") or ()) if isinstance(it, dict)]
 
 
 def get_holding_code6s() -> list[str]:
     from app.shared.watchlist_groups import item_groups as _wl_item_groups
-
     out: set[str] = set()
     groups, items = _read_watchlist()
     hold_gids = {"stock_holdings"} | {
@@ -118,12 +99,12 @@ def get_holding_code6s() -> list[str]:
         if str(g.get("kind") or "stock") == "stock" and (str(g.get("id") or "") == "stock_holdings" or str(g.get("name") or "").strip() == "持仓")
     }
     for it in items:
-        if str(it.get("kind") or "stock") == "stock" and bool(set(_wl_item_groups(it)) & hold_gids):
+        if str(it.get("kind") or "stock") == "stock" and (set(_wl_item_groups(it)) & hold_gids):
             if (c6 := _code6(it.get("code"))) and not stock_extract.is_repo_code(c6):
                 out.add(c6)
     try:
         ledger = real_ledger.get_ledger()
-        for pos in (ledger.get("positions") or []) if isinstance(ledger, dict) else ():
+        for pos in (ledger.get("positions") or ()) if isinstance(ledger, dict) else ():
             if isinstance(pos, dict) and float(pos.get("qty") or 0) > 0:
                 if (c6 := _code6(pos.get("code6") or pos.get("code"))) and not stock_extract.is_repo_code(c6):
                     out.add(c6)
@@ -134,7 +115,6 @@ def get_holding_code6s() -> list[str]:
 
 def _watchlist_map() -> dict[str, dict[str, str]]:
     from app.shared.watchlist_groups import item_groups as _wl_item_groups
-
     groups, items = _read_watchlist()
     gname = {str(g.get("id") or ""): str(g.get("name") or g.get("id") or "") for g in groups}
     res: dict[str, dict[str, str]] = {}
@@ -169,8 +149,7 @@ def build_market_context() -> dict[str, Any]:
         for code, info in v3["by_code"].items():
             if isinstance(info, dict) and (grade := str(info.get("grade") or "")) in ("S", "A", "B"):
                 top_sectors.append({"code": str(code), "name": str(info.get("name") or code), "grade": grade, "pct": info.get("pct"), "d1": info.get("d1")})
-        order = {"S": 0, "A": 1, "B": 2}
-        top_sectors.sort(key=lambda x: (order.get(x["grade"], 9), -(float(x.get("pct") or 0))))
+        top_sectors.sort(key=lambda x: ({"S": 0, "A": 1, "B": 2}.get(x["grade"], 9), -(float(x.get("pct") or 0))))
     return {
         "ok": True, "trade_date": str(amv.get("date") or amv.get("trade_date") or cap.get("date") or ""),
         "amv_regime": {"state": amv.get("state") or amv.get("regime"), "amv": amv.get("amv"), "ma10": amv.get("ma10"), "pct": amv.get("pct")} if isinstance(amv, dict) else {},
@@ -200,8 +179,7 @@ def _summarize_bars(bars: list[dict[str, Any]]) -> dict[str, Any]:
     if not valid:
         return {}
     closes = [float(b["c"]) for b in valid]
-    highs = [float(b.get("h") or b["c"]) for b in valid]
-    lows = [float(b.get("l") or b["c"]) for b in valid]
+    highs, lows = [float(b.get("h") or b["c"]) for b in valid], [float(b.get("l") or b["c"]) for b in valid]
     last, prev_c = valid[-1], closes[-2] if len(closes) >= 2 else None
     return {
         "last_date": last.get("t") or last.get("date") or "", "close": round(closes[-1], 3),
@@ -213,12 +191,18 @@ def _summarize_bars(bars: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _pack_ctx(scope: str, label: str, facts: dict[str, Any], entities: list[dict[str, Any]], degraded: list[str]) -> dict[str, Any]:
+    return {
+        "ok": True, "scope": scope, "target_label": label, "facts": facts,
+        "summary_text": json.dumps(facts, ensure_ascii=False)[:_MAX_STOCK_CTX_CHARS],
+        "entities": entities, "degraded_sources": degraded,
+    }
+
+
 def build_stock_context(code: str, name: str = "") -> dict[str, Any]:
     resolved = stock_extract.resolve_stock_item(code, name, require_in_catalog=False) or {}
     ts_code = str(resolved.get("code") or code or "").strip().upper()
-    c6 = str(resolved.get("code6") or _code6(ts_code))
-    stk_name = str(resolved.get("name") or name or ts_code)
-    degraded: list[str] = []
+    c6, stk_name, degraded = str(resolved.get("code6") or _code6(ts_code)), str(resolved.get("name") or name or ts_code), []
 
     pdir = _panel_dir()
     amv, cap = _read_json(pdir / "amv_regime_latest.json") or {}, _read_json(pdir / "position_cap_latest.json") or {}
@@ -274,11 +258,7 @@ def build_stock_context(code: str, name: str = "") -> dict[str, Any]:
         },
         "recent_news": _recent_news_for_code(c6, limit=5) if c6 else [],
     }
-    return {
-        "ok": True, "scope": "stock", "target_label": f"{stk_name} · {ts_code}" if stk_name != ts_code else ts_code,
-        "facts": facts, "summary_text": json.dumps(facts, ensure_ascii=False)[:_MAX_STOCK_CTX_CHARS],
-        "entities": [{"code": ts_code, "code6": c6, "name": stk_name}] if c6 else [], "degraded_sources": degraded,
-    }
+    return _pack_ctx("stock", f"{stk_name} · {ts_code}" if stk_name != ts_code else ts_code, facts, [{"code": ts_code, "code6": c6, "name": stk_name}] if c6 else [], degraded)
 
 
 def build_sector_context(code: str, name: str = "") -> dict[str, Any]:
@@ -289,7 +269,7 @@ def build_sector_context(code: str, name: str = "") -> dict[str, Any]:
         sec_info = v3["by_code"].get(code) or next((dict(v, code=k) for k, v in v3["by_code"].items() if name and isinstance(v, dict) and str(v.get("name") or "") == name), {})
     sec_name = str(sec_info.get("name") or name or code)
     facts = {"code": code, "name": sec_name, "mainline_v3": sec_info, "market_amv": {"date": amv.get("date") or amv.get("trade_date") or "", "state": amv.get("state") or amv.get("regime"), "pct": amv.get("pct")}}
-    return {"ok": True, "scope": "sector", "target_label": f"{sec_name} · {code}" if sec_name != code else code, "facts": facts, "summary_text": json.dumps(facts, ensure_ascii=False)[:_MAX_STOCK_CTX_CHARS], "entities": [], "degraded_sources": []}
+    return _pack_ctx("sector", f"{sec_name} · {code}" if sec_name != code else code, facts, [], [])
 
 
 def build_news_context(uid: str = "", fallback_title: str = "", fallback_text: str = "") -> dict[str, Any]:
@@ -337,16 +317,12 @@ def build_news_context(uid: str = "", fallback_title: str = "", fallback_text: s
         "hit_watchlist": [e for e in entities if e["code6"] in wl_map and e["code6"] not in holdings],
         "market": build_market_context().get("amv_regime") or {},
     }
-    return {
-        "ok": True, "scope": "news", "target_label": str(item.get("title") or item.get("content") or "快讯分析")[:32],
-        "facts": facts, "summary_text": json.dumps(facts, ensure_ascii=False)[:_MAX_STOCK_CTX_CHARS],
-        "entities": entities[:12], "degraded_sources": degraded,
-    }
+    return _pack_ctx("news", str(item.get("title") or item.get("content") or "快讯分析")[:32], facts, entities[:12], degraded)
 
 
 def build_compare_context(codes: list[str]) -> dict[str, Any]:
     rows = []
-    for c in [str(c or "").strip() for c in (codes or []) if str(c or "").strip()][:8]:
+    for c in [str(c or "").strip() for c in (codes or ()) if str(c or "").strip()][:8]:
         f = build_stock_context(c)["facts"]
         rows.append({
             "code": f["code"], "name": f["name"], "kline": f["kline"], "sector_mainline": f["sector_mainline"],
@@ -358,15 +334,11 @@ def build_compare_context(codes: list[str]) -> dict[str, Any]:
 
 
 def _pick_prompt(scope: str, prompt_id: str) -> dict[str, Any]:
-    if prompt_id in _PROMPT_BY_ID:
-        return _PROMPT_BY_ID[prompt_id]
-    return next((p for p in BUILTIN_PROMPTS if p["scope"] == scope and p.get("default")), BUILTIN_PROMPTS[0])
+    return _PROMPT_BY_ID.get(prompt_id) or next((p for p in BUILTIN_PROMPTS if p["scope"] == scope and p.get("default")), BUILTIN_PROMPTS[0])
 
 
 def build_ask_bundle(body: dict[str, Any]) -> tuple[list[dict[str, str]], dict[str, Any]]:
-    scope = str(body.get("scope") or "stock").strip().lower()
-    if scope not in ("stock", "sector", "news"):
-        scope = "stock"
+    scope = s if (s := str(body.get("scope") or "stock").strip().lower()) in ("stock", "sector", "news") else "stock"
     prompt_spec = _pick_prompt(scope, str(body.get("prompt_id") or "").strip())
     if scope == "news":
         ctx = build_news_context(str(body.get("uid") or body.get("news_uid") or ""), str(body.get("fallback_title") or body.get("name") or ""), str(body.get("fallback_text") or ""))
@@ -391,10 +363,7 @@ def build_ask_bundle(body: dict[str, Any]) -> tuple[list[dict[str, str]], dict[s
         messages.append({"role": "user", "content": first_user})
         used = 0
         for item in history_raw[-_MAX_HISTORY_MSGS:]:
-            if not isinstance(item, dict):
-                continue
-            role, content = str(item.get("role") or "").strip(), str(item.get("content") or "").strip()
-            if role in ("user", "assistant") and content and (remain := _MAX_HISTORY_CHARS - used) > 0:
+            if isinstance(item, dict) and (role := str(item.get("role") or "").strip()) in ("user", "assistant") and (content := str(item.get("content") or "").strip()) and (remain := _MAX_HISTORY_CHARS - used) > 0:
                 chunk = content[:remain]
                 messages.append({"role": role, "content": chunk})
                 used += len(chunk)
@@ -403,14 +372,12 @@ def build_ask_bundle(body: dict[str, Any]) -> tuple[list[dict[str, str]], dict[s
     else:
         messages.append({"role": "user", "content": first_user + (f"\n\n【用户补充提问】\n{user_query[:1000]}" if user_query else "\n\n请直接按任务要求输出分析。")})
 
-    meta = {
+    return messages, {
         "scope": scope, "prompt_id": prompt_spec["id"], "prompt_title": prompt_spec["title"],
         "max_tokens": int(prompt_spec.get("max_tokens") or 1600), "target_label": ctx["target_label"],
-        "entities": ctx["entities"], "degraded_sources": ctx["degraded_sources"],
-        "context_chars": len(ctx["summary_text"]),
+        "entities": ctx["entities"], "degraded_sources": ctx["degraded_sources"], "context_chars": len(ctx["summary_text"]),
         "copy_prompt": f"{sys_prompt}\n\n---\n\n{first_user}" + (f"\n\n补充问题：{user_query}" if user_query else ""),
     }
-    return messages, meta
 
 
 async def stream_chat_completion(
@@ -430,56 +397,50 @@ async def stream_chat_completion(
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json", "User-Agent": "BattlePanel-v2/1.0", "Authorization": f"Bearer {api_key or 'EMPTY'}"}
 
     t0, usage, eff_model = time.perf_counter(), {}, model
-    async with _STREAM_SEM:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
-            for attempt, cur_payload in enumerate(payloads):
-                async with client.stream("POST", url, json=cur_payload, headers=headers) as resp:
-                    if resp.status_code >= 400:
-                        err_txt = (await resp.aread()).decode("utf-8", errors="replace")[:300]
-                        if attempt == 0 and len(payloads) > 1 and resp.status_code in (400, 422) and any(h in err_txt.lower() for h in ai_service._REASONING_ERR_HINTS):
-                            continue
-                        if resp.status_code == 401:
-                            raise RuntimeError(f"upstream:API Key 认证失败（HTTP 401）：{err_txt}")
-                        if resp.status_code == 429:
-                            raise RuntimeError(f"rate_limit:接口触发限流或余额不足（HTTP 429）：{err_txt}")
-                        raise RuntimeError(f"upstream:模型接口返回 HTTP {resp.status_code}：{err_txt}")
+    async with _STREAM_SEM, httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
+        for attempt, cur_payload in enumerate(payloads):
+            async with client.stream("POST", url, json=cur_payload, headers=headers) as resp:
+                if resp.status_code >= 400:
+                    err_txt = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                    if attempt == 0 and len(payloads) > 1 and resp.status_code in (400, 422) and any(h in err_txt.lower() for h in ai_service._REASONING_ERR_HINTS):
+                        continue
+                    err_map = {401: f"upstream:API Key 认证失败（HTTP 401）：{err_txt}", 429: f"rate_limit:接口触发限流或余额不足（HTTP 429）：{err_txt}"}
+                    raise RuntimeError(err_map.get(resp.status_code, f"upstream:模型接口返回 HTTP {resp.status_code}：{err_txt}"))
 
-                    ctype = (resp.headers.get("content-type") or "").lower()
-                    if "application/json" in ctype and "text/event-stream" not in ctype:
-                        data = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
-                        choices = data.get("choices") or []
-                        msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
-                        if rc := str(msg.get("reasoning_content") or ""):
-                            yield {"event": "reasoning", "data": {"delta": rc}}
-                        if ct := str(msg.get("content") or ""):
-                            yield {"event": "delta", "data": {"delta": ct}}
-                        eff_model, usage = str(data.get("model") or eff_model), data.get("usage") or {}
-                    else:
-                        async for line in resp.aiter_lines():
-                            if request is not None and await request.is_disconnected():
-                                return
-                            s = line.strip()
-                            if not s.startswith("data:"):
-                                continue
-                            data_str = s[5:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data_str)
-                            except json.JSONDecodeError:
-                                continue
-                            if isinstance(chunk.get("model"), str) and chunk["model"]:
-                                eff_model = chunk["model"]
-                            if isinstance(chunk.get("usage"), dict):
-                                usage = chunk["usage"]
-                            choices = chunk.get("choices") or []
-                            delta = (choices[0].get("delta") or {}) if choices and isinstance(choices[0], dict) else None
-                            if isinstance(delta, dict):
-                                if rc := delta.get("reasoning_content"):
-                                    yield {"event": "reasoning", "data": {"delta": str(rc)}}
-                                if ct := delta.get("content"):
-                                    yield {"event": "delta", "data": {"delta": str(ct)}}
-                    break
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "application/json" in ctype and "text/event-stream" not in ctype:
+                    data = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
+                    choices = data.get("choices") or []
+                    msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+                    if rc := str(msg.get("reasoning_content") or ""):
+                        yield {"event": "reasoning", "data": {"delta": rc}}
+                    if ct := str(msg.get("content") or ""):
+                        yield {"event": "delta", "data": {"delta": ct}}
+                    eff_model, usage = str(data.get("model") or eff_model), data.get("usage") or {}
+                else:
+                    async for line in resp.aiter_lines():
+                        if request is not None and await request.is_disconnected():
+                            return
+                        if not (s := line.strip()).startswith("data:"):
+                            continue
+                        if (data_str := s[5:].strip()) == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(chunk.get("model"), str) and chunk["model"]:
+                            eff_model = chunk["model"]
+                        if isinstance(chunk.get("usage"), dict):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        delta = (choices[0].get("delta") or {}) if choices and isinstance(choices[0], dict) else None
+                        if isinstance(delta, dict):
+                            if rc := delta.get("reasoning_content"):
+                                yield {"event": "reasoning", "data": {"delta": str(rc)}}
+                            if ct := delta.get("content"):
+                                yield {"event": "delta", "data": {"delta": str(ct)}}
+                break
     yield {"event": "done", "data": {"model": eff_model, "usage": usage, "latency_ms": int(round((time.perf_counter() - t0) * 1000))}}
 
 
@@ -494,9 +455,7 @@ async def _parse_ask_request(request: Request) -> tuple[dict[str, Any] | None, J
         body = await request.json()
     except Exception:  # noqa: BLE001
         return None, JSONResponse({"ok": False, "detail": "需要 JSON 体"}, status_code=400)
-    if not isinstance(body, dict):
-        return None, JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400)
-    return body, None
+    return (body, None) if isinstance(body, dict) else (None, JSONResponse({"ok": False, "detail": "需要 JSON 对象"}, status_code=400))
 
 
 router = APIRouter(prefix="/api/ai", tags=["ai-ask"])
@@ -505,7 +464,6 @@ router = APIRouter(prefix="/api/ai", tags=["ai-ask"])
 @router.get("/ask/prompts")
 def ai_ask_prompts() -> dict[str, Any]:
     from app.core import ai_mcp  # noqa: PLC0415
-
     pub = ai_service.get_public_config()
     return {
         "ok": True,
@@ -537,7 +495,6 @@ async def ai_ask_stream(request: Request):
         messages, meta = await asyncio.to_thread(build_ask_bundle, body)
     except ValueError as exc:
         return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
-
     meta_pub, req_effort = {k: v for k, v in meta.items() if k != "copy_prompt"}, body.get("reasoning_effort")
 
     async def _gen() -> AsyncIterator[str]:

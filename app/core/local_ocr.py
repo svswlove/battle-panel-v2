@@ -2,15 +2,11 @@
 """本地离线 OCR（RapidOCR ONNX，懒加载线程安全单例）。"""
 from __future__ import annotations
 
-import base64
-import io
-import re
-import threading
+import base64, io, re, threading
 from typing import Any
 
 _DATA_URL_RE = re.compile(r"^data:image/(png|jpe?g|webp|bmp|gif);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
-_MAX_IMAGE_BYTES = 6 * 1024 * 1024
-_MIN_SCORE = 0.45
+_MAX_IMAGE_BYTES, _MIN_SCORE = 6 * 1024 * 1024, 0.45
 _ENGINE_LOCK = threading.Lock()
 _ENGINE: Any = None
 
@@ -40,8 +36,7 @@ def _get_engine() -> Any:
 
 
 def _decode_image_data_url(image_data_url: str) -> bytes:
-    m = _DATA_URL_RE.match(str(image_data_url or "").strip())
-    if not m:
+    if not (m := _DATA_URL_RE.match(str(image_data_url or "").strip())):
         raise ValueError("图片格式非法：仅支持 data:image/(png|jpg|webp|bmp|gif);base64,... 格式")
     try:
         data = base64.b64decode(re.sub(r"\s+", "", m.group(2)), validate=True)
@@ -75,13 +70,11 @@ def extract_text_from_image_data_url(image_data_url: str) -> tuple[str, dict[str
     result, _ = _get_engine()(np.asarray(img))
     lines: list[str] = []
     for item in result if isinstance(result, list) else ():
-        if not isinstance(item, (list, tuple)) or len(item) < 2:
-            continue
-        txt = str(item[1] or "").strip()
-        try:
-            score = float(item[2]) if len(item) >= 3 else 1.0
-        except (TypeError, ValueError):
-            score = 1.0
-        if txt and score >= _MIN_SCORE:
-            lines.append(txt)
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and (txt := str(item[1] or "").strip()):
+            try:
+                score = float(item[2]) if len(item) >= 3 else 1.0
+            except (TypeError, ValueError):
+                score = 1.0
+            if score >= _MIN_SCORE:
+                lines.append(txt)
     return "\n".join(lines), {"engine": "rapidocr", "lines": len(lines), "width": w, "height": h, "upscaled": scaled}

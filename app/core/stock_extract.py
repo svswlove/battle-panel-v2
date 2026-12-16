@@ -2,6 +2,7 @@
 """股票代码/名称文本提取 + 券商交割单/持仓表格/外部 AI JSON 统一解析器（纯标准库）。"""
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
@@ -61,27 +62,20 @@ def infer_exchange(code6: str) -> str:
     c = str(code6 or "").strip()
     if len(c) != 6 or not c.isdigit():
         return ""
-    if c.startswith(_SH_PREFIXES):
-        return "SH"
-    if c.startswith(_SZ_PREFIXES):
-        return "SZ"
-    return "BJ" if c.startswith(_BJ_PREFIXES) else ""
+    return "SH" if c.startswith(_SH_PREFIXES) else ("SZ" if c.startswith(_SZ_PREFIXES) else ("BJ" if c.startswith(_BJ_PREFIXES) else ""))
 
 
 def normalize_ts_code(raw: Any) -> tuple[str, str]:
     s = str(raw or "").strip().upper()
-    m = _ANY_6DIGIT_RE.search(s) if s else None
-    if not m:
+    if not (m := _ANY_6DIGIT_RE.search(s) if s else None):
         return "", ""
     c6 = m.group(1)
     if is_repo_code(c6) or not c6.startswith(_VALID_PREFIXES):
         return "", ""
     suf = (m.group(2) or "").upper()
-    if not suf:
-        m_pre = re.search(r"(SH|SZ|BJ)\s*" + re.escape(c6), s)
-        suf = m_pre.group(1).upper() if m_pre else ""
-    if suf not in ("SH", "SZ", "BJ"):
-        suf = infer_exchange(c6)
+    if not suf and (m_pre := re.search(r"(SH|SZ|BJ)\s*" + re.escape(c6), s)):
+        suf = m_pre.group(1).upper()
+    suf = suf if suf in ("SH", "SZ", "BJ") else infer_exchange(c6)
     return (f"{c6}.{suf}", c6) if suf else ("", "")
 
 
@@ -106,8 +100,7 @@ def load_stock_catalog(data_dir: Path | None = None) -> dict[str, Any]:
     code_to_ts: dict[str, str] = {}
     name_to_code: dict[str, str] = {}
     if isinstance(doc, dict):
-        sources = [doc[k] for k in ("names", "etfs") if isinstance(doc.get(k), dict)] or [doc]
-        for src in sources:
+        for src in ([doc[k] for k in ("names", "etfs") if isinstance(doc.get(k), dict)] or [doc]):
             for raw_k, raw_v in src.items():
                 if not isinstance(raw_v, str) or not (nm := raw_v.strip()):
                     continue
@@ -128,15 +121,14 @@ def load_stock_catalog(data_dir: Path | None = None) -> dict[str, Any]:
 
 
 def resolve_stock_item(
-    code: Any = None, name: Any = None, *, catalog: dict[str, Any] | None = None, require_in_catalog: bool = False
+    code: Any = None, name: Any = None, *, catalog: dict[str, Any] | None = None, require_in_catalog: bool = False,
 ) -> dict[str, str] | None:
     cat = catalog if catalog is not None else load_stock_catalog()
     c2n, c2ts, n2c = cat.get("code_to_name") or {}, cat.get("code_to_ts") or {}, cat.get("name_to_code") or {}
     raw_code, raw_name = str(code or "").strip(), str(name or "").strip()
 
     def _by_name() -> dict[str, str] | None:
-        if raw_name and raw_name in n2c:
-            rc6 = n2c[raw_name]
+        if raw_name and (rc6 := n2c.get(raw_name)):
             return {"code": c2ts.get(rc6, f"{rc6}.{infer_exchange(rc6)}"), "code6": rc6, "name": c2n.get(rc6, raw_name)}
         return None
 
@@ -144,11 +136,7 @@ def resolve_stock_item(
     if c6:
         if c2n and c6 in c2n:
             return {"code": ts_code if "." in raw_code.upper() else c2ts.get(c6, ts_code), "code6": c6, "name": c2n[c6]}
-        if hit := _by_name():
-            return hit
-        if require_in_catalog and c2n:
-            return None
-        return {"code": ts_code, "code6": c6, "name": raw_name}
+        return _by_name() or (None if (require_in_catalog and c2n) else {"code": ts_code, "code6": c6, "name": raw_name})
     return _by_name()
 
 
@@ -163,23 +151,18 @@ def extract_stocks_from_text(text: str, data_dir: Path | None = None) -> list[di
         c6 = m.group("code6")
         if is_repo_code(c6):
             continue
-        suf = (m.group("suf") or m.group("pre") or "").upper()
-        if suf not in ("SH", "SZ", "BJ"):
-            suf = infer_exchange(c6)
-        if not suf:
-            continue
-        ts_code = f"{c6}.{suf}" if (m.group("suf") or m.group("pre")) else c2ts.get(c6, f"{c6}.{suf}")
-        hits.append((m.start(), 0, ts_code, c6, c2n.get(c6, "")))
+        raw_s = (m.group("suf") or m.group("pre") or "").upper()
+        suf = raw_s if raw_s in ("SH", "SZ", "BJ") else infer_exchange(c6)
+        if suf:
+            ts_code = f"{c6}.{suf}" if raw_s else c2ts.get(c6, f"{c6}.{suf}")
+            hits.append((m.start(), 0, ts_code, c6, c2n.get(c6, "")))
     if name_pat is not None:
         for m in name_pat.finditer(src):
             nm = m.group(0)
-            c6 = n2c.get(nm)
-            if c6 and not is_repo_code(c6):
+            if (c6 := n2c.get(nm)) and not is_repo_code(c6):
                 hits.append((m.start(), 1, c2ts.get(c6, f"{c6}.{infer_exchange(c6)}"), c6, c2n.get(c6, nm)))
-    hits.sort(key=lambda x: (x[0], x[1]))
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for _, _, ts_code, c6, nm in hits:
+    out, seen = [], set()
+    for _, _, ts_code, c6, nm in sorted(hits, key=lambda x: (x[0], x[1])):
         if c6 not in seen:
             seen.add(c6)
             out.append({"code": ts_code, "code6": c6, "name": nm})
@@ -203,8 +186,7 @@ def _to_float(val: Any) -> float | None:
 
 
 def _to_int_qty(val: Any) -> int:
-    f = _to_float(val)
-    return 0 if f is None else abs(int(round(f)))
+    return 0 if (f := _to_float(val)) is None else abs(int(round(f)))
 
 
 def normalize_date8(raw: Any) -> str:
@@ -213,8 +195,7 @@ def normalize_date8(raw: Any) -> str:
         return ""
     if m := re.search(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})", s):
         return f"{int(m.group(1)):04d}{int(m.group(2)):02d}{int(m.group(3)):02d}"
-    m8 = re.search(r"(?<!\d)(\d{8})(?!\d)", s)
-    return m8.group(1) if m8 else ""
+    return m8.group(1) if (m8 := re.search(r"(?<!\d)(\d{8})(?!\d)", s)) else ""
 
 
 def normalize_time_hm(raw: Any) -> str:
@@ -247,52 +228,40 @@ def make_trade_id(date: str, time_hm: str, code6: str, side: str, price: float, 
 
 
 def _pick(raw: dict[str, Any], *keys: str) -> Any:
-    for k in keys:
-        if raw.get(k) is not None:
-            return raw.get(k)
-    return None
+    return next((raw[k] for k in keys if raw.get(k) is not None), None)
 
 
-def _normalize_position_dict(raw: dict[str, Any], catalog: dict[str, Any], *, require_in_catalog: bool = False) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    stk = resolve_stock_item(
+def _resolve_raw_stock(raw: dict[str, Any], catalog: dict[str, Any], require_in_catalog: bool) -> dict[str, str] | None:
+    return resolve_stock_item(
         raw.get("code") or raw.get("ts_code") or raw.get("code6") or raw.get("证券代码") or raw.get("股票代码"),
         raw.get("name") or raw.get("证券名称") or raw.get("股票名称"),
         catalog=catalog, require_in_catalog=require_in_catalog,
     )
-    if not stk:
+
+
+def _normalize_position_dict(raw: dict[str, Any], catalog: dict[str, Any], *, require_in_catalog: bool = False) -> dict[str, Any] | None:
+    if not isinstance(raw, dict) or not (stk := _resolve_raw_stock(raw, catalog, require_in_catalog)):
         return None
-    qty = _to_int_qty(_pick(raw, "qty", "shares", "volume"))
-    cost = _to_float(_pick(raw, "cost_price", "avg_cost", "price"))
+    qty, cost = _to_int_qty(_pick(raw, "qty", "shares", "volume")), _to_float(_pick(raw, "cost_price", "avg_cost", "price"))
     if qty <= 0 and (cost is None or cost <= 0):
         return None
     out: dict[str, Any] = {
         "code": stk["code"], "code6": stk["code6"], "name": stk["name"],
         "qty": qty, "cost_price": round(cost, 4) if cost is not None and cost > 0 else None,
     }
-    mp = _to_float(_pick(raw, "market_price", "last_price"))
-    if mp is not None and mp > 0:
+    if (mp := _to_float(_pick(raw, "market_price", "last_price"))) is not None and mp > 0:
         out["market_price"] = round(mp, 4)
     return out
 
 
 def _normalize_trade_dict(raw: dict[str, Any], catalog: dict[str, Any], *, require_in_catalog: bool = False) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or not (stk := _resolve_raw_stock(raw, catalog, require_in_catalog)):
         return None
-    stk = resolve_stock_item(
-        raw.get("code") or raw.get("ts_code") or raw.get("code6") or raw.get("证券代码") or raw.get("股票代码"),
-        raw.get("name") or raw.get("证券名称") or raw.get("股票名称"),
-        catalog=catalog, require_in_catalog=require_in_catalog,
-    )
-    side = normalize_side(raw.get("side") or raw.get("action") or raw.get("direction") or raw.get("操作") or raw.get("买卖标志")) if stk else ""
-    if not stk or not side:
+    if not (side := normalize_side(raw.get("side") or raw.get("action") or raw.get("direction") or raw.get("操作") or raw.get("买卖标志"))):
         return None
     date8 = normalize_date8(raw.get("date") or raw.get("trade_date") or raw.get("成交日期") or raw.get("发生日期"))
     time_hm = normalize_time_hm(raw.get("time") or raw.get("trade_time") or raw.get("成交时间"))
-    price = _to_float(_pick(raw, "price", "成交均价"))
-    qty = _to_int_qty(_pick(raw, "qty", "shares", "volume"))
-    amount = _to_float(_pick(raw, "amount", "成交金额"))
+    price, qty, amount = _to_float(_pick(raw, "price", "成交均价")), _to_int_qty(_pick(raw, "qty", "shares", "volume")), _to_float(_pick(raw, "amount", "成交金额"))
 
     if price is None or price <= 0:
         price = (amount / qty) if (amount is not None and amount > 0 and qty > 0) else 0.0
@@ -300,8 +269,8 @@ def _normalize_trade_dict(raw: dict[str, Any], catalog: dict[str, Any], *, requi
         qty = int(round(abs(amount) / price))
     if qty <= 0:
         return None
-    amount = abs(price * qty) if (amount is None or amount <= 0) else abs(amount)
-    price_r, amount_r = round(price, 4), round(amount, 2)
+    amount_r = round(abs(price * qty) if (amount is None or amount <= 0) else abs(amount), 2)
+    price_r = round(price, 4)
     cno = str(raw.get("contract_no") or raw.get("合同编号") or raw.get("成交编号") or "").strip()
     tid = str(raw.get("trade_id") or "").strip() or make_trade_id(date8, time_hm, stk["code6"], side, price_r, qty, amount_r, cno)
     return {
@@ -314,21 +283,17 @@ def _extract_json_objects(text: str) -> list[dict[str, Any]]:
     objs: list[dict[str, Any]] = []
     for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE):
         if body := m.group(1).strip():
-            try:
+            with contextlib.suppress(Exception):
                 if isinstance(parsed := json.loads(body), dict):
                     objs.append(parsed)
-            except Exception:  # noqa: BLE001
-                pass
     if objs:
         return objs
     stripped = text.strip()
     first, last = stripped.find("{"), stripped.rfind("}")
     if first != -1 and last > first:
-        try:
+        with contextlib.suppress(Exception):
             if isinstance(parsed := json.loads(stripped[first : last + 1]), dict):
                 return [parsed]
-        except Exception:  # noqa: BLE001
-            pass
     return []
 
 
@@ -353,18 +318,15 @@ def _split_row(line: str, delim: str) -> list[str]:
             return [c.strip() for c in line.split(",")]
     if delim == "|":
         return [c.strip() for c in line.strip().strip("|").split("|")]
-    pat = r"\s{2,}" if delim == "  " else r"\s+"
-    return [c.strip() for c in re.split(pat, line.strip()) if c.strip()]
+    return [c.strip() for c in re.split(r"\s{2,}" if delim == "  " else r"\s+", line.strip()) if c.strip()]
 
 
 def _detect_header(line: str) -> tuple[str, dict[str, int]] | None:
     raw = line.strip()
     if not raw:
         return None
-    candidates = [d for d, ok in (("\t", "\t" in raw), (",", "," in raw), ("|", "|" in raw), ("  ", bool(re.search(r"\s{2,}", raw))), (" ", " " in raw)) if ok]
-    for delim in candidates:
-        cells = _split_row(raw, delim)
-        if len(cells) < 2:
+    for delim, ok in (("\t", "\t" in raw), (",", "," in raw), ("|", "|" in raw), ("  ", bool(re.search(r"\s{2,}", raw))), (" ", " " in raw)):
+        if not ok or len(cells := _split_row(raw, delim)) < 2:
             continue
         col_map: dict[str, int] = {}
         for idx, cell in enumerate(cells):
@@ -384,8 +346,7 @@ def _parse_broker_tables(text: str, catalog: dict[str, Any]) -> tuple[list[dict[
     positions, trades, lines = [], [], text.splitlines()
     i, n = 0, len(lines)
     while i < n:
-        hdr = _detect_header(lines[i])
-        if hdr is None:
+        if (hdr := _detect_header(lines[i])) is None:
             i += 1
             continue
         delim, col_map = hdr
@@ -401,25 +362,20 @@ def _parse_broker_tables(text: str, catalog: dict[str, Any]) -> tuple[list[dict[
                 continue
             if _detect_header(line) is not None:
                 break
-            cells = _split_row(line, delim)
-            if len(cells) >= 2:
+            if len(cells := _split_row(line, delim)) >= 2:
                 g = lambda f: cells[col_map[f]].strip() if f in col_map and col_map[f] < len(cells) else ""
                 if is_trade:
-                    if side := normalize_side(g("side")):
-                        tr = _normalize_trade_dict({
-                            "code": g("code"), "name": g("name"), "date": g("date"), "time": g("time"),
-                            "side": side, "price": g("price") or g("cost_price"), "qty": g("qty"),
-                            "amount": g("amount"), "contract_no": g("trade_id"),
-                        }, catalog)
-                        if tr is not None:
-                            trades.append(tr)
-                else:
-                    pos = _normalize_position_dict({
-                        "code": g("code"), "name": g("name"), "qty": g("qty"),
-                        "cost_price": g("cost_price") or g("price"), "market_price": g("market_price"),
-                    }, catalog)
-                    if pos is not None:
-                        positions.append(pos)
+                    if (side := normalize_side(g("side"))) and (tr := _normalize_trade_dict({
+                        "code": g("code"), "name": g("name"), "date": g("date"), "time": g("time"),
+                        "side": side, "price": g("price") or g("cost_price"), "qty": g("qty"),
+                        "amount": g("amount"), "contract_no": g("trade_id"),
+                    }, catalog)):
+                        trades.append(tr)
+                elif pos := _normalize_position_dict({
+                    "code": g("code"), "name": g("name"), "qty": g("qty"),
+                    "cost_price": g("cost_price") or g("price"), "market_price": g("market_price"),
+                }, catalog):
+                    positions.append(pos)
             i += 1
     return positions, trades
 
@@ -432,8 +388,7 @@ def parse_broker_records(text: str, data_dir: Path | None = None) -> dict[str, A
     trades, stocks_order, seen_c6, seen_tid, pos_by_c6 = [], [], set(), set(), {}
 
     def _add_stock(item: dict[str, Any]) -> None:
-        c6 = str(item.get("code6") or "")
-        if c6 and c6 not in seen_c6 and not is_repo_code(c6):
+        if (c6 := str(item.get("code6") or "")) and c6 not in seen_c6 and not is_repo_code(c6):
             seen_c6.add(c6)
             stocks_order.append({"code": str(item.get("code") or ""), "code6": c6, "name": str(item.get("name") or "")})
 

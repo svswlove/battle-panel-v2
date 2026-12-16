@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import bisect
 import contextlib
-import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from app.plugins.sim.market_data import date8_to_iso, norm_date8, parse_hhmm
+from app.plugins.sim._helpers import date8_to_iso, finite_float as _finite, glb_to_ts as _stock6_to_ts, norm_date8, norm_hms as _norm_hms, open_db, parse_hhmm
 
 __all__ = ["build_amv_live_sectors", "build_amv_stocks_snapshot", "build_sector_track_doc", "clear_cache", "preload_day"]
 
 IDX_CODES_6: tuple[str, ...] = ("000001.SH", "399006.SZ", "000688.SH", "000300.SH", "000852.SH", "399303.SZ")
-MAX_STOCKS_PER_SECTOR = 6
-_CACHE_MAX_DAYS = 16
+MAX_STOCKS_PER_SECTOR, _CACHE_MAX_DAYS = 6, 16
 _LOCK = threading.RLock()
 _DAY_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _INFLIGHT: dict[tuple[str, str], threading.Event] = {}
-
 
 def _slots_3m_max() -> tuple[int, ...]:
     out: list[int] = []
@@ -32,33 +29,7 @@ def _slots_3m_max() -> tuple[int, ...]:
             m = min(end_m, m + (3 if (m - start_m) % 5 == 0 else 2))
     return tuple(out)
 
-
 _SLOTS_5M: tuple[int, ...] = _slots_3m_max()
-
-
-def _norm_hms(raw: Any, default: str = "15:00:00") -> str:
-    if not (s := str(raw or "").strip()):
-        return default
-    hm = parse_hhmm(s)
-    hh, mm = max(0, min(23, hm // 100)), max(0, min(59, hm % 100))
-    ss = max(0, min(59, int(s[6:8]))) if (len(s) >= 8 and s[2] == ":" and s[5] == ":" and s[6:8].isdigit()) else 0
-    return f"{hh:02d}:{mm:02d}:{ss:02d}"
-
-
-def _stock6_to_ts(code: str) -> str:
-    s = str(code or "").strip().upper()
-    if not s or "." in s or len(s) != 6 or not s.isdigit():
-        return s
-    return f"{s}.SH" if s.startswith(("6", "9")) else (f"{s}.BJ" if s.startswith(("8", "4", "92")) else f"{s}.SZ")
-
-
-def _finite(v: Any) -> float | None:
-    try:
-        f = float(v)
-        return f if math.isfinite(f) else None
-    except (TypeError, ValueError):
-        return None
-
 
 def clear_cache(sid: str | None = None) -> None:
     with _LOCK:
@@ -69,18 +40,9 @@ def clear_cache(sid: str | None = None) -> None:
         for k in [k for k in _DAY_CACHE if k[0] == sid_s]:
             _DAY_CACHE.pop(k, None)
 
-
 def _load_t1_baseline(md: Any, d8: str) -> dict[str, Any] | None:
     """从 amv_board.db 严格读取 date < d8 的 T-1 基线（零未来泄露）。"""
-    iso = date8_to_iso(d8)
-    fn = getattr(getattr(md, "ctx", None), "db_read", None)
-    if not iso or not callable(fn):
-        return None
-    try:
-        conn = fn("amv_board.db")
-    except Exception:  # noqa: BLE001
-        return None
-    if conn is None:
+    if not (iso := date8_to_iso(d8)) or (conn := open_db(md, "amv_board.db")) is None:
         return None
     try:
         with contextlib.closing(conn):
@@ -99,28 +61,20 @@ def _load_t1_baseline(md: Any, d8: str) -> dict[str, Any] | None:
             if sectors:
                 for sec_code, stk_code, amt, _rk in conn.execute("SELECT sector_code, stock_code, amt, rank FROM stock_top WHERE date = ? ORDER BY sector_code, rank ASC", (base_date,)):
                     sc = str(sec_code or "")
-                    if sc not in sectors or len(lst := sector_stocks.setdefault(sc, [])) >= MAX_STOCKS_PER_SECTOR:
-                        continue
-                    if s6 := str(stk_code or "").strip().upper().split(".", 1)[0]:
+                    if sc in sectors and len(lst := sector_stocks.setdefault(sc, [])) < MAX_STOCKS_PER_SECTOR and (s6 := str(stk_code or "").strip().upper().split(".", 1)[0]):
                         lst.append((s6, max(_finite(amt) or 1.0, 1.0)))
                         core_stocks.add(s6)
                         stock_to_sector.setdefault(s6, sc)
-            stock_amv = {
-                str(s): af for s, a in conn.execute("SELECT stock, amv FROM stock_amv WHERE date = ? AND amv IS NOT NULL AND amv > 0", (base_date,))
-                if (af := _finite(a)) and af > 0
-            }
+            stock_amv = {str(s): af for s, a in conn.execute("SELECT stock, amv FROM stock_amv WHERE date = ? AND amv IS NOT NULL AND amv > 0", (base_date,)) if (af := _finite(a)) and af > 0}
             stock_state: dict[str, tuple[float | None, float | None]] = {}
-            try:
+            with contextlib.suppress(Exception):
                 stock_state = {str(s): (_finite(al), _finite(sh)) for s, al, sh in conn.execute("SELECT stock, alive, sh FROM stock_state WHERE date = ?", (base_date,))}
-            except Exception:  # noqa: BLE001
-                pass
             return {
                 "base_date": base_date, "base_total": base_total, "sectors": sectors, "sector_stocks": sector_stocks,
                 "stock_to_sector": stock_to_sector, "core_stocks": sorted(core_stocks), "stock_amv": stock_amv, "stock_state": stock_state,
             }
     except Exception:  # noqa: BLE001
         return None
-
 
 def _extract_bar_hhmm(bar: dict[str, Any]) -> int:
     for key in ("t", "time", "datetime", "hhmm"):
@@ -132,10 +86,7 @@ def _extract_bar_hhmm(bar: dict[str, Any]) -> int:
                 return hm
     return 0
 
-
-def _fetch_stock_5m_grid(
-    md: Any, ts_code: str, d8: str, prev_d8: str, sid: str, *, skip_5m: bool = False, miss_5m_counter: list[int] | None = None,
-) -> tuple[dict[int, float], dict[int, float]] | None:
+def _fetch_stock_5m_grid(md: Any, ts_code: str, d8: str, prev_d8: str, sid: str, *, skip_5m: bool = False, miss_5m_counter: list[int] | None = None) -> tuple[dict[int, float], dict[int, float]] | None:
     pack, bars = None, []
     for freq in (("auto",) if skip_5m else ("5m", "auto")):
         try:
@@ -149,46 +100,36 @@ def _fetch_stock_5m_grid(
             break
     if not bars:
         return None
-
     pre_close = _finite((pack or {}).get("prev_close"))
     if (pre_close is None or pre_close <= 0) and prev_d8:
-        try:
+        with contextlib.suppress(Exception):
             for db in reversed(md.get_daily_bars(ts_code, prev_d8, limit=3, adjust="raw") or []):
                 if (bd := norm_date8(db.get("date") or db.get("trade_date"))) and bd < d8 and (c := _finite(db.get("close"))) and c > 0:
                     pre_close = c
                     break
-        except Exception:  # noqa: BLE001
-            pass
-    if pre_close is None or pre_close <= 0:
-        if not (pre_close := _finite(bars[0].get("open")) or _finite(bars[0].get("close"))) or pre_close <= 0:
-            return None
-
+    if (pre_close is None or pre_close <= 0) and not ((pre_close := _finite(bars[0].get("open")) or _finite(bars[0].get("close"))) and pre_close > 0):
+        return None
     pts: list[tuple[int, float, float]] = []
     first_open_pt: tuple[int, float] | None = None
     for b in bars:
         hm, c = _extract_bar_hhmm(b), _finite(b.get("close"))
-        if hm < 925 or hm > 1505 or c is None or c <= 0:
-            continue
-        if 925 <= hm <= 935 and (o := _finite(b.get("open"))) and o > 0 and (first_open_pt is None or hm < first_open_pt[0]):
-            first_open_pt = (hm, o)
-        pts.append((hm, c, max(0.0, _finite(b.get("amount")) or 0.0)))
+        if 925 <= hm <= 1505 and c is not None and c > 0:
+            if 925 <= hm <= 935 and (o := _finite(b.get("open"))) and o > 0 and (first_open_pt is None or hm < first_open_pt[0]):
+                first_open_pt = (hm, o)
+            pts.append((hm, c, max(0.0, _finite(b.get("amount")) or 0.0)))
     if not pts:
         return None
     pts.sort(key=lambda x: x[0])
     if first_open_pt is not None and pts[0][0] > 930:
         pts.insert(0, (930, first_open_pt[1], 0.0))
-
-    pct_by_slot, cum_amt_by_slot = {}, {}
-    idx, n, last_c, cum_amt = 0, len(pts), None, 0.0
+    pct_by_slot, cum_amt_by_slot, idx, n, last_c, cum_amt = {}, {}, 0, len(pts), None, 0.0
     for slot in _SLOTS_5M:
         while idx < n and pts[idx][0] <= slot:
             last_c, cum_amt = pts[idx][1], cum_amt + pts[idx][2]
             idx += 1
         if last_c is not None:
-            pct_by_slot[slot] = round((last_c / pre_close - 1.0) * 100.0, 4)
-            cum_amt_by_slot[slot] = cum_amt
+            pct_by_slot[slot], cum_amt_by_slot[slot] = round((last_c / pre_close - 1.0) * 100.0, 4), cum_amt
     return pct_by_slot, cum_amt_by_slot
-
 
 def _synthesize_day_bundle(md: Any, sid: str, d8: str, *, cancel_event: threading.Event | None = None) -> dict[str, Any] | None:
     """基于 T-1 amv_board.db + md 当日历史分钟线，因果合成全天 5m 帧与逐股回报矩阵。"""
@@ -198,56 +139,43 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str, *, cancel_event: threadin
         return None
     if not (base := _load_t1_baseline(md, d8)):
         return {"ok": False, "date": d8, "iso": iso, "base_date": "", "base_total": 0.0, "frames": [], "frame_ts": []}
-
     prev_d8, has_real_mc = norm_date8(base["base_date"]), hasattr(md, "mem_cache")
-    stock_pcts: dict[str, dict[int, float]] = {}
-    stock_amts: dict[str, dict[int, float]] = {}
-    core_list, miss_5m = list(base["core_stocks"]), [0]
+    stock_pcts, stock_amts, core_list, miss_5m = {}, {}, list(base["core_stocks"]), [0]
     probe_n = min(5, len(core_list)) if has_real_mc else len(core_list)
 
     def _fetch_one(s6_item: str, *, skip_5m: bool, counter: list[int] | None = None) -> tuple[str, Any]:
         if cancelled() or not (ts_item := _stock6_to_ts(s6_item)):
             return s6_item, None
         return s6_item, _fetch_stock_5m_grid(md, ts_item, d8, prev_d8, sid, skip_5m=skip_5m, miss_5m_counter=counter)
-
     for s6 in core_list[:probe_n]:
         if cancelled():
             return None
         if (grid := _fetch_one(s6, skip_5m=False, counter=miss_5m if has_real_mc else None)[1]) is not None:
             stock_pcts[s6], stock_amts[s6] = grid
-
     if rest := core_list[probe_n:]:
         skip_rest = has_real_mc and miss_5m[0] >= probe_n
         with contextlib.ExitStack() as stack:
-            if has_real_mc and len(rest) >= 16:
-                pool = stack.enter_context(ThreadPoolExecutor(max_workers=6, thread_name_prefix="sim-amv"))
-                results = pool.map(lambda x: _fetch_one(x, skip_5m=skip_rest), rest)
-            else:
-                results = (_fetch_one(x, skip_5m=skip_rest) for x in rest)
+            results = (
+                stack.enter_context(ThreadPoolExecutor(max_workers=6, thread_name_prefix="sim-amv")).map(lambda x: _fetch_one(x, skip_5m=skip_rest), rest)
+                if (has_real_mc and len(rest) >= 16)
+                else (_fetch_one(x, skip_5m=skip_rest) for x in rest)
+            )
             for s6_item, grid in results:
                 if cancelled():
                     return None
                 if grid is not None:
                     stock_pcts[s6_item], stock_amts[s6_item] = grid
-
     idx_grids: dict[str, dict[int, float]] = {}
     for ic in (*IDX_CODES_6, "880008.SH"):
         if cancelled():
             return None
         if (grid := _fetch_stock_5m_grid(md, ic, d8, prev_d8, sid, skip_5m=has_real_mc)) is not None:
             idx_grids[ic] = grid[0]
-
-    all_a_grid = idx_grids.get("880008.SH") or {}
-    sectors_meta, sector_stocks, base_total = base["sectors"], base["sector_stocks"], float(base["base_total"])
+    all_a_grid, sectors_meta, sector_stocks, base_total = idx_grids.get("880008.SH") or {}, base["sectors"], base["sector_stocks"], float(base["base_total"])
     frames, frame_ts = [], []
-
     for slot in _SLOTS_5M:
         ts_str = f"{iso} {slot // 100:02d}:{slot % 100:02d}:00"
-        boards_frame: dict[str, dict[str, Any]] = {}
-        sec_meta_slot: dict[str, tuple[float, float, float]] = {}
-        total_amt_slot = sum_cur_amv = sum_base_amv = 0.0
-        any_real_stock = False
-
+        boards_frame, sec_meta_slot, total_amt_slot, sum_cur_amv, sum_base_amv, any_real = {}, {}, 0.0, 0.0, 0.0, False
         for sc, smeta in sectors_meta.items():
             eq_vals, w_num, w_den, sec_amt = [], 0.0, 0.0, 0.0
             for s6, w_amv in (sector_stocks.get(sc) or ()):
@@ -256,7 +184,7 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str, *, cancel_event: threadin
                     eq_vals.append(pv)
                     w_num += w_amv * pv
                     w_den += w_amv
-                    any_real_stock = True
+                    any_real = True
                 if (a_map := stock_amts.get(s6)) is not None and slot in a_map:
                     sec_amt += a_map[slot]
             if eq_vals and w_den > 0:
@@ -272,32 +200,24 @@ def _synthesize_day_bundle(md: Any, sid: str, d8: str, *, cancel_event: threadin
             sum_cur_amv += cur_amv
             total_amt_slot += sec_amt
             sec_meta_slot[sc] = (sec_amt, cur_amv, b_amv)
-            boards_frame[sc] = {
-                "name": smeta["name"], "amv_pct": round(amv_pct, 4),
-                "change_pct": round(chg_e, 4), "chg_e": round(chg_e, 4), "chg_w": round(chg_w, 4), "amt_share": 0.0,
-            }
-
+            boards_frame[sc] = {"name": smeta["name"], "amv_pct": round(amv_pct, 4), "change_pct": round(chg_e, 4), "chg_e": round(chg_e, 4), "chg_w": round(chg_w, 4), "amt_share": 0.0}
         if not boards_frame and slot not in all_a_grid:
             continue
-        all_pct = (sum_cur_amv / sum_base_amv - 1.0) * 100.0 if (sum_base_amv > 0 and any_real_stock) else (all_a_grid[slot] if slot in all_a_grid else 0.0)
+        all_pct = (sum_cur_amv / sum_base_amv - 1.0) * 100.0 if (sum_base_amv > 0 and any_real) else all_a_grid.get(slot, 0.0)
         all_cur_total = base_total * (1.0 + all_pct / 100.0)
         for sc, bd in boards_frame.items():
             sec_amt, cur_amv, b_amv = sec_meta_slot[sc]
             bd["amt_share"] = round((sec_amt / total_amt_slot if total_amt_slot > 0 else float(sectors_meta[sc]["share"])) * 100.0, 4)
             if all_cur_total > 0 and base_total > 0:
                 bd["contrib"] = round((cur_amv / all_cur_total - b_amv / base_total) * 1000.0, 3)
-
         idx_chg = {ic: round(g[slot], 3) for ic in IDX_CODES_6 if (g := idx_grids.get(ic)) is not None and slot in g}
-        frame: dict[str, Any] = {"ts": ts_str, "all": round(all_pct, 4), "boards": boards_frame, **({"idx_chg": idx_chg} if idx_chg else {})}
-        frames.append(frame)
+        frames.append({"ts": ts_str, "all": round(all_pct, 4), "boards": boards_frame, **({"idx_chg": idx_chg} if idx_chg else {})})
         frame_ts.append(ts_str)
-
     return {
         "ok": bool(frames), "date": d8, "iso": iso, "base_date": base["base_date"], "base_total": base_total,
         "frames": frames, "frame_ts": frame_ts, "stock_pcts": stock_pcts, "stock_amv": base["stock_amv"],
         "stock_state": base["stock_state"], "stock_to_sector": base["stock_to_sector"], "sectors_meta": sectors_meta,
     }
-
 
 def _get_or_build_day(md: Any, sid: str, d8: str, *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     key = (str(sid or "default"), norm_date8(d8))
@@ -305,12 +225,13 @@ def _get_or_build_day(md: Any, sid: str, d8: str, *, cancel_event: threading.Eve
         with _LOCK:
             if (hit := _DAY_CACHE.get(key)) is not None:
                 return hit
-            inflight = _INFLIGHT.get(key)
-            is_owner = inflight is None
-            if is_owner:
+            if (inflight := _INFLIGHT.get(key)) is None:
                 inflight = _INFLIGHT[key] = threading.Event()
+                is_owner = True
+            else:
+                is_owner = False
         if not is_owner:
-            inflight.wait(timeout=12.0)  # type: ignore[union-attr]
+            inflight.wait(timeout=12.0)
             with _LOCK:
                 if (hit := _DAY_CACHE.get(key)) is not None:
                     return hit
@@ -328,8 +249,7 @@ def _get_or_build_day(md: Any, sid: str, d8: str, *, cancel_event: threading.Eve
         finally:
             with _LOCK:
                 _INFLIGHT.pop(key, None)
-            inflight.set()  # type: ignore[union-attr]
-
+            inflight.set()
 
 def preload_day(md: Any, sid: str, d8: str, half: str = "full", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     d8_n, half_s = norm_date8(d8), str(half or "full")
@@ -341,49 +261,22 @@ def preload_day(md: Any, sid: str, d8: str, half: str = "full", *, cancel_event:
         if bundle.get("cancelled"):
             return {**base, "ok": False, "cancelled": True, "source": "cancelled"}
         frames = bundle.get("frames") or []
-        return {
-            **base, "ok": bool(bundle.get("ok")), "source": "synth" if frames else "empty",
-            "frames": len(frames), "boards": len(frames[-1].get("boards") or {}) if frames else 0,
-            "stocks": len(bundle.get("stock_pcts") or {}),
-        }
+        return {**base, "ok": bool(bundle.get("ok")), "source": "synth" if frames else "empty", "frames": len(frames), "boards": len(frames[-1].get("boards") or {}) if frames else 0, "stocks": len(bundle.get("stock_pcts") or {})}
     except Exception as exc:  # noqa: BLE001
         return {**base, "ok": False, "source": "error", "error": f"{type(exc).__name__}: {exc}"}
 
-
-def _latest_slot_at(hms: str) -> int:
-    idx = bisect.bisect_right(_SLOTS_5M, parse_hhmm(hms)) - 1
-    return _SLOTS_5M[idx] if idx >= 0 else 0
-
-
 def _latest_frame_at(bundle: dict[str, Any], cutoff_ts: str) -> dict[str, Any] | None:
-    frames = bundle.get("frames") or []
-    if not frames:
+    if not (frames := bundle.get("frames") or []):
         return None
     if (ts_list := bundle.get("frame_ts")) and len(ts_list) == len(frames):
-        idx = bisect.bisect_right(ts_list, cutoff_ts) - 1
-        return frames[idx] if idx >= 0 else None
+        return frames[idx] if (idx := bisect.bisect_right(ts_list, cutoff_ts) - 1) >= 0 else None
     return next((fr for fr in reversed(frames) if str(fr.get("ts") or "") <= cutoff_ts), None)
-
 
 def _resolve_ctx(sim_ctx: Any) -> tuple[str, str, str, str, str] | None:
     if not (d8 := norm_date8(getattr(sim_ctx, "as_of_date", ""))):
         return None
     hms, sid, iso = _norm_hms(getattr(sim_ctx, "as_of_time", ""), "15:00:00"), str(getattr(sim_ctx, "session_id", None) or "default"), date8_to_iso(d8)
     return d8, hms, sid, iso, f"{iso} {hms}"
-
-
-def _align_boards_to_all(sfr_boards: dict[str, dict[str, Any]], synth_all: float | None, real_all: float | None) -> dict[str, dict[str, Any]]:
-    use_ratio = real_all is not None and synth_all is not None and (100.0 + synth_all) > 1e-6
-    ratio = ((100.0 + real_all) / (100.0 + synth_all)) if use_ratio else 1.0  # type: ignore[operator]
-    out: dict[str, dict[str, Any]] = {}
-    for sc, bd in sfr_boards.items():
-        if isinstance(bd, dict):
-            item = dict(bd)
-            if use_ratio and (raw_amv := _finite(bd.get("amv_pct"))) is not None:
-                item["amv_pct"] = round((100.0 + raw_amv) * ratio - 100.0, 4)
-            out[sc] = item
-    return out
-
 
 def _hydrate_real_frames(cut_real: list[dict[str, Any]], synth_frames: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
     if not cut_real or not synth_frames:
@@ -399,11 +292,15 @@ def _hydrate_real_frames(cut_real: list[dict[str, Any]], synth_frames: list[dict
                 real_all, synth_all = _finite(fr_out.get("all")), _finite(sfr.get("all"))
                 if real_all is None and synth_all is not None:
                     fr_out["all"] = real_all = synth_all
-                fr_out["boards"] = _align_boards_to_all(sfr_boards, synth_all, real_all)
+                use_ratio = real_all is not None and synth_all is not None and (100.0 + synth_all) > 1e-6
+                ratio = ((100.0 + real_all) / (100.0 + synth_all)) if use_ratio else 1.0  # type: ignore[operator]
+                fr_out["boards"] = {
+                    sc: ({**bd, "amv_pct": round((100.0 + raw_amv) * ratio - 100.0, 4)} if (use_ratio and (raw_amv := _finite(bd.get("amv_pct"))) is not None) else dict(bd))
+                    for sc, bd in sfr_boards.items() if isinstance(bd, dict)
+                }
                 hydrated_any = True
         out.append(fr_out)
     return out, hydrated_any
-
 
 def build_sector_track_doc(md: Any, sim_ctx: Any, raw_panel_doc: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """构建回放态 `amv_live_sector_track` 文档（完整实盘帧直切；剥离 boards 的历史帧因果回填；缺失日因果合成）。"""
@@ -421,13 +318,10 @@ def build_sector_track_doc(md: Any, sim_ctx: Any, raw_panel_doc: dict[str, Any] 
                     sliced[dk] = frames
                 elif isinstance(frames, list) and frames:
                     today_key = dk
-                    cut_real = [fr for fr in frames if isinstance(fr, dict) and str(fr.get("ts") or "") <= cutoff_ts]
-                    sliced[dk] = cut_real
-
+                    sliced[dk] = cut_real = [fr for fr in frames if isinstance(fr, dict) and str(fr.get("ts") or "") <= cutoff_ts]
     in_session_real = [fr for fr in cut_real if len(hh := str(fr.get("ts") or "")[11:16]) == 5 and "09:30" <= hh <= "15:00"]
     synthesized = boards_synthesized = False
     source_tag = str(meta_base.get("source") or "sim:replay_track")
-
     if parse_hhmm(hms) >= 930 and not (in_session_real and all(isinstance(fr.get("boards"), dict) and bool(fr.get("boards")) for fr in in_session_real)):
         if all_frames := (_get_or_build_day(md, sid, d8).get("frames") or []):
             if in_session_real and today_key is not None:
@@ -439,17 +333,9 @@ def build_sector_track_doc(md: Any, sim_ctx: Any, raw_panel_doc: dict[str, Any] 
                 sliced[today_key or d8] = [fr for fr in all_frames if str(fr.get("ts") or "") <= cutoff_ts]
                 synthesized = boards_synthesized = True
                 source_tag = "sim:replay_amv_synth"
-
-    if not sliced:
-        return None
-    return {
-        "meta": {**meta_base, "replay": True, "as_of": cutoff_ts, "generated_at": cutoff_ts, "synthesized": synthesized, "boards_synthesized": boards_synthesized, "source": source_tag},
-        "dates": sliced,
-    }
-
+    return {"meta": {**meta_base, "replay": True, "as_of": cutoff_ts, "generated_at": cutoff_ts, "synthesized": synthesized, "boards_synthesized": boards_synthesized, "source": source_tag}, "dates": sliced} if sliced else None
 
 def build_amv_live_sectors(md: Any, sim_ctx: Any) -> dict[str, Any]:
-    """返回当前回放时点的全A AMV 与 L2 板块实时快照。"""
     if md is None or (resolved := _resolve_ctx(sim_ctx)) is None:
         return {}
     d8, _hms, sid, _iso, cutoff_ts = resolved
@@ -457,13 +343,7 @@ def build_amv_live_sectors(md: Any, sim_ctx: Any) -> dict[str, Any]:
     if (latest := _latest_frame_at(bundle, cutoff_ts)) is None:
         return {}
     all_pct, base_total = _finite(latest.get("all")), float(bundle.get("base_total") or 0.0)
-    return {
-        "all_amv": round(base_total * (1.0 + (all_pct or 0.0) / 100.0), 2) if base_total > 0 else None,
-        "amv_pct": round(all_pct, 2) if all_pct is not None else None,
-        "base_amv": round(base_total, 2) if base_total > 0 else None,
-        "sectors": dict(latest.get("boards") or {}),
-    }
-
+    return {"all_amv": round(base_total * (1.0 + (all_pct or 0.0) / 100.0), 2) if base_total > 0 else None, "amv_pct": round(all_pct, 2) if all_pct is not None else None, "base_amv": round(base_total, 2) if base_total > 0 else None, "sectors": dict(latest.get("boards") or {})}
 
 def build_amv_stocks_snapshot(md: Any, sim_ctx: Any) -> dict[str, Any] | None:
     """构建因果逐股 AMV 快照（供 `sim_amv_live` / `/api/p/amv/research` 消费）。"""
@@ -474,10 +354,10 @@ def build_amv_stocks_snapshot(md: Any, sim_ctx: Any) -> dict[str, Any] | None:
     if not (stock_amv := bundle.get("stock_amv") or {}):
         return None
     stock_state, stock_pcts, stock_to_sector = bundle.get("stock_state") or {}, bundle.get("stock_pcts") or {}, bundle.get("stock_to_sector") or {}
-    latest_frame, slot = _latest_frame_at(bundle, cutoff_ts), _latest_slot_at(hms)
+    latest_frame = _latest_frame_at(bundle, cutoff_ts)
+    slot = _SLOTS_5M[idx] if (idx := bisect.bisect_right(_SLOTS_5M, parse_hhmm(hms)) - 1) >= 0 else 0
     boards_now = (latest_frame.get("boards") or {}) if latest_frame else {}
     all_pct_now = (_finite(latest_frame.get("all")) if latest_frame else None) or 0.0
-
     stocks_out: dict[str, tuple[float, float | None, float | None]] = {}
     total_amv = 0.0
     for s6, b_amv in stock_amv.items():

@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
-"""app/plugins/sim/analytics.py · 账本行为归因、MAE/MFE、Tiltmeter 与毒舌复盘单生成器。
-
-纯内存分析，零文件 IO、零数据库直连。
-"""
+"""app/plugins/sim/analytics.py · 账本行为归因、MAE/MFE、Tiltmeter 与毒舌复盘单生成器。"""
 from __future__ import annotations
 
 import datetime as _dt
@@ -10,21 +7,13 @@ import math
 from collections import defaultdict, deque
 from typing import Any, Callable
 
+from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, calc_return_pct, norm_date8 as _d8
 from app.plugins.sim.matching import compute_equity
 
-__all__ = [
-    "build_round_trips", "compute_benchmarks", "compute_summary",
-    "compute_tiltmeter", "generate_postmortem_markdown",
-]
+__all__ = ["build_round_trips", "compute_benchmarks", "compute_summary", "compute_tiltmeter", "generate_postmortem_markdown"]
 
 _VIOLATION_CODES: frozenset[str] = frozenset({"RED_GATE", "OVER_CAP", "NO_STOP_LOSS", "OVER_CONCENTRATED"})
 _TILT_MOOD_KEYWORDS: tuple[str, ...] = ("上头", "FOMO", "不甘", "恐慌", "报复", "急躁", "冲动", "赌")
-
-
-def _d8(val: Any) -> str:
-    s = "".join(ch for ch in str(val or "") if ch.isdigit())
-    return s[:8] if len(s) >= 8 else ""
-
 
 def _calendar_days(d1: str, d2: str) -> int:
     a, b = _d8(d1), _d8(d2)
@@ -35,21 +24,8 @@ def _calendar_days(d1: str, d2: str) -> int:
     except ValueError:
         return 0
 
-
 def _extract_flag_codes(raw_flags: Any) -> list[str]:
-    if not isinstance(raw_flags, list):
-        return []
-    out: list[str] = []
-    for item in raw_flags:
-        code = item.strip() if isinstance(item, str) else (str(item.get("code") or "").strip() if isinstance(item, dict) else "")
-        if code:
-            out.append(code)
-    return out
-
-
-def _is_violation_flags(flag_codes: list[str]) -> bool:
-    return any(code in _VIOLATION_CODES for code in flag_codes)
-
+    return [c for item in raw_flags if (c := item.strip() if isinstance(item, str) else (str(item.get("code") or "").strip() if isinstance(item, dict) else ""))] if isinstance(raw_flags, list) else []
 
 def _index_decisions(decisions: list[dict[str, Any]] | None) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str, str], list[dict[str, Any]]]]:
     by_order: dict[str, dict[str, Any]] = {}
@@ -62,21 +38,15 @@ def _index_decisions(decisions: list[dict[str, Any]] | None) -> tuple[dict[str, 
         by_key[(_d8(dec.get("trade_date")), str(dec.get("ts_code") or "").upper(), str(dec.get("action") or "").upper())].append(dec)
     return by_order, by_key
 
-
 def _extract_env_regime(env: Any) -> tuple[str, str]:
     if not isinstance(env, dict):
         return "未知", "未知"
     rb, sb = env.get("regime"), env.get("sentiment")
-    regime = str(rb.get("state") or "") if isinstance(rb, dict) else (rb if isinstance(rb, str) else "")
-    stage = str(sb.get("stage") or "") if isinstance(sb, dict) else (sb if isinstance(sb, str) else "")
-    return regime or "未知", stage or "未知"
+    reg = str(rb.get("state") or "") if isinstance(rb, dict) else (rb if isinstance(rb, str) else "")
+    stg = str(sb.get("stage") or "") if isinstance(sb, dict) else (sb if isinstance(sb, str) else "")
+    return reg or "未知", stg or "未知"
 
-
-def _compute_excursion(
-    ts_code: str, entry_date: str, exit_date: str, entry_price: float, exit_price: float,
-    price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None,
-) -> tuple[float | None, float | None, float | None, int | None]:
-    """用外部日线价源算 MAE%、MFE%、卖后 5 日最高再涨% 与交易日持有天数。"""
+def _compute_excursion(ts_code: str, entry_date: str, exit_date: str, entry_price: float, exit_price: float, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None) -> tuple[float | None, float | None, float | None, int | None]:
     if not callable(price_series_fn) or entry_price <= 0 or exit_price <= 0 or not entry_date or not exit_date:
         return None, None, None, None
     try:
@@ -84,58 +54,31 @@ def _compute_excursion(
         bars = price_series_fn(ts_code, entry_date, end_probe) or []
     except Exception:  # noqa: BLE001
         return None, None, None, None
-
     hold_bars, post_bars = [], []
     for b in bars:
-        if not isinstance(b, dict):
-            continue
-        bd = _d8(b.get("trade_date") or b.get("date") or b.get("t"))
-        if not bd:
-            continue
-        if entry_date <= bd <= exit_date:
-            hold_bars.append(b)
-        elif bd > exit_date:
-            post_bars.append(b)
-
-    mae_pct = mfe_pct = hold_tdays = post_exit_mfe = None
+        if isinstance(b, dict) and (bd := _d8(b.get("trade_date") or b.get("date") or b.get("t"))):
+            if entry_date <= bd <= exit_date:
+                hold_bars.append(b)
+            elif bd > exit_date:
+                post_bars.append(b)
+    mae = mfe = post_mfe = hold_tdays = None
     if hold_bars:
         min_lo = min(float(b.get("raw_low") or b.get("low") or b.get("l") or entry_price) for b in hold_bars)
         max_hi = max(float(b.get("raw_high") or b.get("high") or b.get("h") or entry_price) for b in hold_bars)
-        mae_pct = round(min(0.0, (min_lo / entry_price - 1.0) * 100.0), 2)
-        mfe_pct = round(max(0.0, (max_hi / entry_price - 1.0) * 100.0), 2)
-        hold_tdays = max(0, len(hold_bars) - 1)
-    if post_bars[:5]:
-        max_after = max(float(b.get("raw_high") or b.get("high") or b.get("h") or 0.0) for b in post_bars[:5])
-        if max_after > 0:
-            post_exit_mfe = round(max(0.0, (max_after / exit_price - 1.0) * 100.0), 2)
-    return mae_pct, mfe_pct, post_exit_mfe, hold_tdays
+        mae, mfe, hold_tdays = round(min(0.0, (min_lo / entry_price - 1.0) * 100.0), 2), round(max(0.0, (max_hi / entry_price - 1.0) * 100.0), 2), max(0, len(hold_bars) - 1)
+    if post_bars[:5] and (max_after := max(float(b.get("raw_high") or b.get("high") or b.get("h") or 0.0) for b in post_bars[:5])) > 0:
+        post_mfe = round(max(0.0, (max_after / exit_price - 1.0) * 100.0), 2)
+    return mae, mfe, post_mfe, hold_tdays
 
-
-def build_round_trips(
-    executions: list[dict[str, Any]],
-    decisions: list[dict[str, Any]] | None = None,
-    price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None,
-) -> list[dict[str, Any]]:
-    """从不可变 Execution 流水经 FIFO 匹配聚合成 RoundTrip 列表。"""
+def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str, Any]] | None = None, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
     by_order, by_key = _index_decisions(decisions)
-    ordered = sorted(
-        [e for e in (executions or []) if isinstance(e, dict)],
-        key=lambda e: (_d8(e.get("trade_date")), str(e.get("ts") or ""), str(e.get("exec_id") or "")),
-    )
+    ordered = sorted([e for e in (executions or []) if isinstance(e, dict)], key=lambda e: (_d8(e.get("trade_date")), str(e.get("ts") or ""), str(e.get("exec_id") or "")))
     open_lots: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
     acc: dict[str, dict[str, Any]] = {}
     trips: list[dict[str, Any]] = []
 
-    def _find_decision(ex: dict[str, Any]) -> dict[str, Any] | None:
-        oid = str(ex.get("order_id") or "")
-        if oid and oid in by_order:
-            return by_order[oid]
-        cands = by_key.get((_d8(ex.get("trade_date")), str(ex.get("ts_code") or "").upper(), str(ex.get("side") or "").upper()))
-        return cands[0] if cands else None
-
     def _finalize(code: str, status: str) -> None:
-        cur = acc.pop(code, None)
-        if not cur or cur["closed_qty"] <= 0:
+        if not (cur := acc.pop(code, None)) or cur["closed_qty"] <= 0:
             return
         qty = cur["closed_qty"]
         entry_px, exit_px = round(cur["buy_notional"] / qty, 4), round(cur["sell_notional"] / qty, 4)
@@ -144,9 +87,7 @@ def build_round_trips(
         cost_base = cur["buy_notional"] + cur["buy_fees"]
         pnl_pct = round((pnl / cost_base) * 100.0, 2) if cost_base > 0 else 0.0
         r_mult = round(pnl / cur["risk_1r_total"], 2) if cur["risk_1r_total"] > 1e-6 else None
-        mae, mfe, post_mfe, hold_tdays = _compute_excursion(
-            code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn
-        )
+        mae, mfe, post_mfe, hold_tdays = _compute_excursion(code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn)
         flags = sorted(cur["flags"])
         trips.append({
             "round_trip_id": f"rt_{len(trips) + 1:04d}", "ts_code": code, "name": cur["name"], "status": status,
@@ -157,25 +98,22 @@ def build_round_trips(
             "mae_pct": mae, "mfe_pct": mfe, "post_exit_mfe_pct": post_mfe,
             "capture_ratio": round(pnl_pct / mfe, 3) if (mfe is not None and mfe > 0.1) else None,
             "is_sold_too_early": bool(post_mfe is not None and post_mfe >= 5.0),
-            "discipline_flags": flags, "discipline_status": "violation" if _is_violation_flags(flags) else "plan",
+            "discipline_flags": flags, "discipline_status": "violation" if any(c in _VIOLATION_CODES for c in flags) else "plan",
             "logic_tag": cur["logic_tag"] or "未标记", "mood_tag": cur["mood_tag"] or "",
             "env_regime": cur["env_regime"] or "未知", "sentiment_stage": cur["sentiment_stage"] or "未知",
         })
-
     for ex in ordered:
         code, side = str(ex.get("ts_code") or "").upper(), str(ex.get("side") or "").upper()
         qty, px, fee, d8 = int(ex.get("qty") or 0), float(ex.get("price") or 0.0), float(ex.get("fee") or 0.0), _d8(ex.get("trade_date"))
         if not code or qty <= 0 or px <= 0:
             continue
-        dec = _find_decision(ex)
-        flags = set(_extract_flag_codes(ex.get("discipline_flags")))
-        if dec:
-            flags.update(_extract_flag_codes(dec.get("discipline_flags")))
+        oid = str(ex.get("order_id") or "")
+        dec = by_order.get(oid) if (oid and oid in by_order) else ((cands := by_key.get((d8, code, side))) and cands[0] or None)
+        flags = set(_extract_flag_codes(ex.get("discipline_flags"))) | (set(_extract_flag_codes(dec.get("discipline_flags"))) if dec else set())
         logic_tag = str(ex.get("logic_tag") or ex.get("tag") or (dec.get("logic_tag") if dec else "") or "")
         mood_tag = str(ex.get("mood_tag") or (dec.get("mood_tag") if dec else "") or "")
         sl = ex.get("stop_loss_1r") if ex.get("stop_loss_1r") is not None else (dec.get("stop_loss_1r") if dec else None)
         env_regime, sent_stage = _extract_env_regime(dec.get("env_snapshot") if dec else ex.get("env_snapshot"))
-
         if side == "BUY":
             open_lots[code].append({
                 "qty": qty, "price": px, "fee_per_share": fee / qty, "trade_date": d8,
@@ -184,7 +122,7 @@ def build_round_trips(
                 "env_regime": env_regime, "sentiment_stage": sent_stage,
             })
         elif side == "SELL" and open_lots[code]:
-            lots_q, rem, sell_fee_per_sh = open_lots[code], qty, fee / qty
+            lots_q, rem, sell_fps = open_lots[code], qty, fee / qty
             cur = acc.setdefault(code, {
                 "name": str(ex.get("name") or ""), "entry_date": d8, "exit_date": d8,
                 "closed_qty": 0, "buy_notional": 0.0, "sell_notional": 0.0, "buy_fees": 0.0, "fees": 0.0,
@@ -203,11 +141,10 @@ def build_round_trips(
                 cur["sell_notional"] += take * px
                 bf = take * lot["fee_per_share"]
                 cur["buy_fees"] += bf
-                cur["fees"] += bf + take * sell_fee_per_sh
+                cur["fees"] += bf + take * sell_fps
                 if lot["stop_loss_1r"] is not None and lot["stop_loss_1r"] < lot["price"]:
                     cur["risk_1r_total"] += take * (lot["price"] - lot["stop_loss_1r"])
-                    if cur["first_stop_loss"] is None:
-                        cur["first_stop_loss"] = lot["stop_loss_1r"]
+                    cur["first_stop_loss"] = cur["first_stop_loss"] if cur["first_stop_loss"] is not None else lot["stop_loss_1r"]
                 cur["flags"].update(lot["flags"], flags)
                 cur["logic_tag"] = cur["logic_tag"] or lot["logic_tag"]
                 cur["mood_tag"] = cur["mood_tag"] or lot["mood_tag"]
@@ -221,33 +158,22 @@ def build_round_trips(
                     lots_q.popleft()
             if not lots_q:
                 _finalize(code, "closed")
-
-    for code in list(acc.keys()):
+    for code in list(acc):
         _finalize(code, "partial_closed")
     trips.sort(key=lambda r: (r["exit_date"], r["entry_date"], r["round_trip_id"]))
     return trips
 
-
-# ------------------------------------------------------------ Tiltmeter & 基准对比
-
-
-def compute_tiltmeter(
-    decisions: list[dict[str, Any]] | None,
-    round_trips: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """计算交易员上头指数（Tiltmeter 0~100 序列）。"""
+def compute_tiltmeter(decisions: list[dict[str, Any]] | None, round_trips: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     score, loss_streak, series = 0.0, 0, []
     rt_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for rt in (round_trips or []):
         rt_by_date[_d8(rt.get("exit_date"))].append(rt)
-
     for d in (decisions or []):
         if not isinstance(d, dict):
             continue
-        action, flags, mood, d8 = str(d.get("action") or "PASS").upper(), _extract_flag_codes(d.get("discipline_flags")), str(d.get("mood_tag") or ""), _d8(d.get("trade_date"))
-        delta = sum(25.0 if c in _VIOLATION_CODES else 10.0 for c in flags)
-        if any(kw in mood for kw in _TILT_MOOD_KEYWORDS):
-            delta += 20.0
+        action, flags = str(d.get("action") or "PASS").upper(), _extract_flag_codes(d.get("discipline_flags"))
+        mood, d8 = str(d.get("mood_tag") or ""), _d8(d.get("trade_date"))
+        delta = sum(25.0 if c in _VIOLATION_CODES else 10.0 for c in flags) + (20.0 if any(kw in mood for kw in _TILT_MOOD_KEYWORDS) else 0.0)
         if action == "PASS" and not flags:
             delta -= 12.0
         elif not flags and delta == 0.0:
@@ -255,8 +181,7 @@ def compute_tiltmeter(
         for rt in rt_by_date.get(d8, []):
             if float(rt.get("pnl") or 0.0) < 0:
                 loss_streak += 1
-                if loss_streak >= 2:
-                    delta += 10.0
+                delta += 10.0 if loss_streak >= 2 else 0.0
             else:
                 loss_streak = 0
         score = max(0.0, min(100.0, score + delta))
@@ -264,14 +189,8 @@ def compute_tiltmeter(
             "ts": str(d.get("ts") or ""), "trade_date": d8, "action": action,
             "ts_code": str(d.get("ts_code") or ""), "mood_tag": mood, "flags": flags, "score": round(score, 1),
         })
-
     level = "overheated" if score >= 75 else ("tilted" if score >= 45 else ("warm" if score >= 20 else "calm"))
-    return {
-        "current_score": round(score, 1),
-        "max_score": round(max((x["score"] for x in series), default=0.0), 1),
-        "level": level, "series": series,
-    }
-
+    return {"current_score": round(score, 1), "max_score": round(max((x["score"] for x in series), default=0.0), 1), "level": level, "series": series}
 
 def compute_benchmarks(benchmark_bars: list[dict[str, Any]] | None, total_return_pct: float) -> dict[str, Any]:
     """计算 Buy & Hold 与 MA5 机械止损基准对比。"""
@@ -283,15 +202,12 @@ def compute_benchmarks(benchmark_bars: list[dict[str, Any]] | None, total_return
     first_px, last_px = float(bars[0].get("open") or bars[0].get("raw_open") or closes[0]), closes[-1]
     if first_px <= 0 or last_px <= 0:
         return empty
-
-    bh_pct = round((last_px / first_px - 1.0) * 100.0, 2)
-    holding, entry, nav = True, first_px, 1.0
+    bh_pct, holding, entry, nav = round((last_px / first_px - 1.0) * 100.0, 2), True, first_px, 1.0
     for i, c in enumerate(closes):
         if i >= 4:
             ma5 = sum(closes[i - 4:i + 1]) / 5.0
             if holding and c < ma5:
-                nav *= c / entry
-                holding = False
+                nav, holding = nav * (c / entry), False
             elif not holding and c > ma5:
                 entry, holding = c, True
     if holding and entry > 0:
@@ -302,88 +218,62 @@ def compute_benchmarks(benchmark_bars: list[dict[str, Any]] | None, total_return
         "alpha_vs_bh_pct": round(total_return_pct - bh_pct, 2), "alpha_vs_ma5_pct": round(total_return_pct - ma5_pct, 2),
     }
 
-
-# ------------------------------------------------------------ 综合汇总与矩阵
-
-
 def _avg(vals: list[float], digits: int = 2) -> float | None:
     return round(sum(vals) / len(vals), digits) if vals else None
 
-
 def _bucket_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(rows)
-    if n == 0:
+    if not (n := len(rows)):
         return {"count": 0, "win_rate": 0.0, "total_pnl": 0.0, "avg_pnl_pct": 0.0, "avg_r": None}
-    wins = sum(1 for r in rows if float(r.get("pnl") or 0.0) > 0)
-    r_vals = [float(r["r_multiple"]) for r in rows if r.get("r_multiple") is not None]
     return {
-        "count": n, "win_rate": round(wins / n * 100.0, 2),
+        "count": n, "win_rate": round(sum(1 for r in rows if float(r.get("pnl") or 0.0) > 0) / n * 100.0, 2),
         "total_pnl": round(sum(float(r.get("pnl") or 0.0) for r in rows), 2),
         "avg_pnl_pct": round(sum(float(r.get("pnl_pct") or 0.0) for r in rows) / n, 2),
-        "avg_r": _avg(r_vals),
+        "avg_r": _avg([float(r["r_multiple"]) for r in rows if r.get("r_multiple") is not None]),
     }
 
-
 def _curve_risk_metrics(curve: list[dict[str, Any]]) -> tuple[float, float | None]:
-    vals = [float(pt.get("equity") or 0.0) for pt in curve if isinstance(pt, dict) and float(pt.get("equity") or 0.0) > 0]
+    vals = [v for pt in curve if isinstance(pt, dict) and (v := float(pt.get("equity") or 0.0)) > 0]
     if not vals:
         return 0.0, None
     peak, max_dd = vals[0], 0.0
     for v in vals:
         peak = max(peak, v)
-        if peak > 0:
-            max_dd = max(max_dd, (peak - v) / peak * 100.0)
-    rets = [(vals[i] / vals[i - 1] - 1.0) for i in range(1, len(vals)) if vals[i - 1] > 0]
+        max_dd = max(max_dd, (peak - v) / peak * 100.0)
+    rets = [vals[i] / vals[i - 1] - 1.0 for i in range(1, len(vals)) if vals[i - 1] > 0]
     if len(rets) < 2:
         return round(max_dd, 2), None
     mean_r = sum(rets) / len(rets)
     std = math.sqrt(sum((r - mean_r) ** 2 for r in rets) / (len(rets) - 1))
     return round(max_dd, 2), (round((mean_r / std) * math.sqrt(252.0), 2) if std > 1e-12 else None)
 
-
-def compute_summary(
-    state: dict[str, Any],
-    executions: list[dict[str, Any]],
-    decisions: list[dict[str, Any]],
-    round_trips: list[dict[str, Any]],
-    *,
-    benchmark_bars: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """计算模拟宇宙全维绩效与行为归因摘要。"""
-    eq = compute_equity(state)
-    init_cash = float(state.get("initial_cash") or 500000.0)
-    total_ret = round((eq["equity"] / init_cash - 1.0) * 100.0, 2) if init_cash > 0 else 0.0
-    total_fees = round(sum(float(e.get("fee") or 0.0) for e in (executions or []) if isinstance(e, dict)), 2)
-
+def compute_summary(state: dict[str, Any], executions: list[dict[str, Any]], decisions: list[dict[str, Any]], round_trips: list[dict[str, Any]], *, benchmark_bars: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    eq, init_cash = compute_equity(state), float(state.get("initial_cash") or DEFAULT_INITIAL_CASH)
+    total_ret = calc_return_pct(eq["equity"], init_cash)
     rts = list(round_trips or [])
     n = len(rts)
-    wins = [r for r in rts if float(r.get("pnl") or 0.0) > 0]
-    losses = [r for r in rts if float(r.get("pnl") or 0.0) <= 0]
-    avg_win_pct = round(sum(float(r["pnl_pct"]) for r in wins) / len(wins), 2) if wins else 0.0
-    avg_loss_pct = round(sum(float(r["pnl_pct"]) for r in losses) / len(losses), 2) if losses else 0.0
-    gross_win, gross_loss = sum(float(r["pnl"]) for r in wins), abs(sum(float(r["pnl"]) for r in losses))
-    p_win = len(wins) / n if n > 0 else 0.0
+    wins, losses = [r for r in rts if float(r.get("pnl") or 0.0) > 0], [r for r in rts if float(r.get("pnl") or 0.0) <= 0]
+    avg_win = round(sum(float(r["pnl_pct"]) for r in wins) / len(wins), 2) if wins else 0.0
+    avg_loss = round(sum(float(r["pnl_pct"]) for r in losses) / len(losses), 2) if losses else 0.0
+    gross_win, gross_loss, p_win = sum(float(r["pnl"]) for r in wins), abs(sum(float(r["pnl"]) for r in losses)), (len(wins) / n if n > 0 else 0.0)
     max_dd, sharpe = _curve_risk_metrics(state.get("equity_curve") or [])
-
     plan_stats = _bucket_stats([r for r in rts if r.get("discipline_status") != "violation"])
     viol_stats = _bucket_stats([r for r in rts if r.get("discipline_status") == "violation"])
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in rts:
         grouped[(str(r.get("env_regime") or "未知"), str(r.get("logic_tag") or "未标记"))].append(r)
-    matrix = [{"env_regime": reg, "logic_tag": tag, **_bucket_stats(grp)} for (reg, tag), grp in sorted(grouped.items())]
-
     realized = round(float(state.get("realized_pnl") or 0.0), 2)
     return {
         "initial_cash": round(init_cash, 2), "equity": eq["equity"], "cash": eq["cash"],
         "market_value": eq["market_value"], "position_ratio": eq["position_ratio"],
         "total_return_pct": total_ret, "realized_pnl": realized,
-        "unrealized_pnl": round(eq["equity"] - init_cash - realized, 2), "total_fees": total_fees,
+        "unrealized_pnl": round(eq["equity"] - init_cash - realized, 2),
+        "total_fees": round(sum(float(e.get("fee") or 0.0) for e in (executions or []) if isinstance(e, dict)), 2),
         "trade_count": n, "exec_count": len(executions or []), "decision_count": len(decisions or []),
         "win_count": len(wins), "loss_count": len(losses), "win_rate": round(p_win * 100.0, 2),
-        "avg_win_pct": avg_win_pct, "avg_loss_pct": avg_loss_pct,
-        "payoff_ratio": round(avg_win_pct / abs(avg_loss_pct), 2) if abs(avg_loss_pct) > 1e-6 else None,
+        "avg_win_pct": avg_win, "avg_loss_pct": avg_loss,
+        "payoff_ratio": round(avg_win / abs(avg_loss), 2) if abs(avg_loss) > 1e-6 else None,
         "profit_factor": round(gross_win / gross_loss, 2) if gross_loss > 1e-6 else (None if gross_win == 0 else 99.0),
-        "expectancy_pct": round(p_win * avg_win_pct + (1.0 - p_win) * avg_loss_pct, 2) if n > 0 else 0.0,
+        "expectancy_pct": round(p_win * avg_win + (1.0 - p_win) * avg_loss, 2) if n > 0 else 0.0,
         "avg_r": _avg([float(r["r_multiple"]) for r in rts if r.get("r_multiple") is not None]),
         "max_drawdown_pct": max_dd, "sharpe_approx": sharpe,
         "avg_mae_pct": _avg([float(r["mae_pct"]) for r in rts if r.get("mae_pct") is not None]),
@@ -392,13 +282,10 @@ def compute_summary(
         "avg_post_exit_mfe_pct": _avg([float(r["post_exit_mfe_pct"]) for r in rts if r.get("post_exit_mfe_pct") is not None]),
         "sold_too_early_count": sum(1 for r in rts if r.get("is_sold_too_early")),
         "discipline_breakdown": {"plan": plan_stats, "violation": viol_stats, "violation_cost_pnl": viol_stats["total_pnl"]},
-        "tiltmeter": compute_tiltmeter(decisions, rts), "regime_logic_matrix": matrix,
+        "tiltmeter": compute_tiltmeter(decisions, rts),
+        "regime_logic_matrix": [{"env_regime": reg, "logic_tag": tag, **_bucket_stats(grp)} for (reg, tag), grp in sorted(grouped.items())],
         "benchmarks": compute_benchmarks(benchmark_bars, total_ret),
     }
-
-
-# ------------------------------------------------------------ 毒舌纪律手术刀复盘单
-
 
 def _fmt(val: Any, suffix: str = "", digits: int = 2) -> str:
     if val is None:
@@ -408,15 +295,10 @@ def _fmt(val: Any, suffix: str = "", digits: int = 2) -> str:
     except (TypeError, ValueError):
         return str(val)
 
-
-def generate_postmortem_markdown(
-    universe: dict[str, Any], summary: dict[str, Any], round_trips: list[dict[str, Any]], premarket_note: str = "",
-) -> str:
-    """生成「毒舌纪律手术刀复盘单」Markdown。"""
+def generate_postmortem_markdown(universe: dict[str, Any], summary: dict[str, Any], round_trips: list[dict[str, Any]], premarket_note: str = "") -> str:
     name = str(universe.get("name") or universe.get("uid") or "未命名宇宙")
     disc, tilt, bench = summary.get("discipline_breakdown") or {}, summary.get("tiltmeter") or {}, summary.get("benchmarks") or {}
     plan, viol = disc.get("plan") or {}, disc.get("violation") or {}
-
     lines = [
         f"# 🔪 毒舌纪律手术刀复盘单 · {name}", "",
         f"- **模式 / 日期**：`{universe.get('mode') or ''}` / `{universe.get('trade_date') or ''}`",
@@ -426,13 +308,9 @@ def generate_postmortem_markdown(
         f"- **上头指数（Tiltmeter）**：当前 `{_fmt(tilt.get('current_score'), '', 1)}` / 峰值 `{_fmt(tilt.get('max_score'), '', 1)}`（状态：`{tilt.get('level', 'calm')}`）",
     ]
     if bench.get("available"):
-        lines.append(
-            f"- **基准对照**：Buy&Hold `{_fmt(bench.get('buy_and_hold_pct'), '%')}`（超额 `{_fmt(bench.get('alpha_vs_bh_pct'), '%')}`）"
-            f" ｜ 机械 MA5 `{_fmt(bench.get('ma5_stop_pct'), '%')}`（超额 `{_fmt(bench.get('alpha_vs_ma5_pct'), '%')}`）"
-        )
+        lines.append(f"- **基准对照**：Buy&Hold `{_fmt(bench.get('buy_and_hold_pct'), '%')}`（超额 `{_fmt(bench.get('alpha_vs_bh_pct'), '%')}`） ｜ 机械 MA5 `{_fmt(bench.get('ma5_stop_pct'), '%')}`（超额 `{_fmt(bench.get('alpha_vs_ma5_pct'), '%')}`）")
     if premarket_note and str(premarket_note).strip():
         lines.extend(["", "## 1. 盘前预判对照", "", str(premarket_note).strip()])
-
     lines.extend([
         "", "## 2. 纪律解剖（计划内 vs 违纪冲动）", "",
         "| 类别 | 回合数 | 胜率 | 累计盈亏(元) | 平均收益率 | 平均 R |", "|---|---:|---:|---:|---:|---:|",
@@ -448,31 +326,21 @@ def generate_postmortem_markdown(
         )
     if int(summary.get("sold_too_early_count") or 0) > 0:
         verdicts.append(f"**卖飞 `{summary['sold_too_early_count']}` 笔**（卖后 5 日最高平均再涨 `{_fmt(summary.get('avg_post_exit_mfe_pct'), '%')}`），盈利单拿不住、稍微震荡就吓跑。")
-    cap_ratio = summary.get("avg_capture_ratio")
-    if cap_ratio is not None and float(cap_ratio) < 0.45:
+    if (cap_ratio := summary.get("avg_capture_ratio")) is not None and float(cap_ratio) < 0.45:
         verdicts.append(f"**MFE 捕获率仅 `{float(cap_ratio) * 100:.1f}%`**：做对方向却吐回大半利润，止盈退出机制亟待打磨。")
     lines.append("")
     lines.extend(f"> 🩺 {v}" for v in (verdicts or ["本轮整体执行纪律干净，继续保持「计划内开仓 + 事前设 1R 止损」的节奏。"]))
-
     lines.extend(["", "## 3. 逐回合解剖表（含 MAE/MFE 效率尺）", ""])
     if round_trips:
         lines.extend(["| 标的 | 进→出日 | 收益% | R倍数 | MAE% | MFE% | 捕获率 | 卖后5日+ | 逻辑 | 纪律 |", "|---|---|---:|---:|---:|---:|---:|---:|---|---|"])
         for rt in round_trips:
-            tag_flag = "🚨" + ",".join(rt.get("discipline_flags") or []) if rt.get("discipline_status") == "violation" else "✅计划"
-            lines.append(
-                f"| {rt.get('ts_code')} {rt.get('name', '')} | {rt.get('entry_date')}→{rt.get('exit_date')} | "
-                f"{_fmt(rt.get('pnl_pct'), '%')} | {_fmt(rt.get('r_multiple'), 'R')} | {_fmt(rt.get('mae_pct'), '%')} | "
-                f"{_fmt(rt.get('mfe_pct'), '%')} | {_fmt(rt.get('capture_ratio'))} | {_fmt(rt.get('post_exit_mfe_pct'), '%')} | "
-                f"{rt.get('logic_tag', '未标记')} | {tag_flag} |"
-            )
+            tf = "🚨" + ",".join(rt.get("discipline_flags") or []) if rt.get("discipline_status") == "violation" else "✅计划"
+            lines.append(f"| {rt.get('ts_code')} {rt.get('name', '')} | {rt.get('entry_date')}→{rt.get('exit_date')} | {_fmt(rt.get('pnl_pct'), '%')} | {_fmt(rt.get('r_multiple'), 'R')} | {_fmt(rt.get('mae_pct'), '%')} | {_fmt(rt.get('mfe_pct'), '%')} | {_fmt(rt.get('capture_ratio'))} | {_fmt(rt.get('post_exit_mfe_pct'), '%')} | {rt.get('logic_tag', '未标记')} | {tf} |")
     else:
         lines.append("_本轮暂无已结案回合。_")
-
     if matrix := (summary.get("regime_logic_matrix") or []):
         lines.extend(["", "## 4. 市场 Regime × 买点逻辑归因矩阵", "", "| AMV Regime | 逻辑标签 | 回合数 | 胜率 | 累计盈亏(元) | 平均收益% |", "|---|---|---:|---:|---:|---:|"])
-        for row in matrix:
-            lines.append(f"| {row['env_regime']} | {row['logic_tag']} | {row['count']} | {_fmt(row['win_rate'], '%')} | {_fmt(row['total_pnl'])} | {_fmt(row['avg_pnl_pct'], '%')} |")
-
+        lines.extend(f"| {r['env_regime']} | {r['logic_tag']} | {r['count']} | {_fmt(r['win_rate'], '%')} | {_fmt(r['total_pnl'])} | {_fmt(r['avg_pnl_pct'], '%')} |" for r in matrix)
     lines.extend([
         "", "## 5. 给 AI 复盘教练的三个拷问",
         "1. 对比上表中的违纪单与计划单，我当下最大的执行漏洞是「逆势硬干」「无止损裸奔」还是「盈利拿不住卖飞」？",

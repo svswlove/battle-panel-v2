@@ -4,7 +4,6 @@ from __future__ import annotations
 
 __all__ = ["CURATED_ACTIVE_ETFS", "CURATED_LIQUID_STOCKS", "ETF_NAME_MAP"]
 
-
 def _parse_table(raw: str) -> tuple[tuple[str, ...], ...]:
     return tuple(
         tuple(p.strip() for p in item.split("|"))
@@ -13,7 +12,6 @@ def _parse_table(raw: str) -> tuple[tuple[str, ...], ...]:
         for item in body.split(";")
         if item.strip()
     )
-
 
 # (ts_code, name, cat, sub)
 _ETF_RAW = """

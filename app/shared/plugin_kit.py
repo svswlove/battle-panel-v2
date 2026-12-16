@@ -15,15 +15,12 @@ from typing import Any
 
 def load_sibling_module(anchor_file: str | Path, pkg_name: str, plugin_id: str, mod_name: str) -> Any:
     """三层回退加载同目录兄弟模块，兼容包导入与直接文件路径加载。"""
-    if pkg_name:
-        try:
-            return importlib.import_module(f".{mod_name}", package=pkg_name)
-        except Exception:
-            pass
-    try:
-        return importlib.import_module(f"app.plugins.{plugin_id}.{mod_name}")
-    except Exception:
-        pass
+    for mod, pkg in ((f".{mod_name}", pkg_name), (f"app.plugins.{plugin_id}.{mod_name}", None)):
+        if pkg is None or pkg_name:
+            try:
+                return importlib.import_module(mod, package=pkg)
+            except Exception:
+                pass
     mod_path = Path(anchor_file).resolve().parent / f"{mod_name}.py"
     alias = f"_panel_v2_{plugin_id}_{mod_name}"
     spec = importlib.util.spec_from_file_location(alias, mod_path)
@@ -65,14 +62,12 @@ class TTLCache:
         now = time.monotonic()
         with self._lock:
             hit = self._data.get(key)
-            if hit is None:
-                return None
-            ts, val = hit
-            if now - ts > ttl:
-                self._data.pop(key, None)
+            if hit is None or now - hit[0] > ttl:
+                if hit is not None:
+                    self._data.pop(key, None)
                 return None
             self._data.move_to_end(key)
-            return val
+            return hit[1]
 
     def set(self, key: Any, val: Any) -> None:
         with self._lock:

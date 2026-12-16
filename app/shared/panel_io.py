@@ -8,9 +8,8 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from fastapi import HTTPException
 
 
-def read_panel(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
-    """读 panel JSON；缺失/未声明/不可读 → None（不抛穿）。"""
-    getter = getattr(ctx, "panel_json", None)
+def _read_dict(ctx: Any, attr: str, name: str) -> Optional[Dict[str, Any]]:
+    getter = getattr(ctx, attr, None)
     if not callable(getter):
         return None
     try:
@@ -20,48 +19,35 @@ def read_panel(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def read_panel(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
+    return _read_dict(ctx, "panel_json", name)
+
+
 def read_panel_or_404(ctx: Any, name: str) -> Dict[str, Any]:
-    """透传类端点：文件缺失 → 404，未声明/读取失败 → 500。"""
     getter = getattr(ctx, "panel_json", None)
     if not callable(getter):
         raise HTTPException(status_code=500, detail="ctx.panel_json 不可用")
     try:
         return getter(name)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="%s.json 不存在：%s" % (name, exc))
+        raise HTTPException(status_code=404, detail=f"{name}.json 不存在：{exc}")
     except PermissionError as exc:
-        raise HTTPException(status_code=500, detail="%s 未在插件清单声明：%s" % (name, exc))
+        raise HTTPException(status_code=500, detail=f"{name} 未在插件清单声明：{exc}")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail="%s 读取失败：%s" % (name, exc))
+        raise HTTPException(status_code=500, detail=f"{name} 读取失败：{exc}")
 
 
 def read_state(ctx: Any, name: str) -> Optional[Dict[str, Any]]:
-    """读引擎状态文件（仅走 ctx.state_json）；缺失/不可读 → None。"""
-    getter = getattr(ctx, "state_json", None)
-    if not callable(getter):
-        return None
-    try:
-        data = getter(name)
-    except Exception:  # noqa: BLE001
-        return None
-    return data if isinstance(data, dict) else None
+    return _read_dict(ctx, "state_json", name)
 
 
 def name_index(ctx: Any) -> Dict[str, str]:
-    """代码→名称（ctx.json_read("stock_names") 的 names 段）。"""
-    reader = getattr(ctx, "json_read", None)
-    if not callable(reader):
-        return {}
-    try:
-        data = reader("stock_names")
-    except Exception:  # noqa: BLE001
-        return {}
-    names = data.get("names") if isinstance(data, dict) else None
+    data = _read_dict(ctx, "json_read", "stock_names")
+    names = data.get("names") if data else None
     return names if isinstance(names, dict) else {}
 
 
 def name_of(raw_name: Any, code: Any, names: Dict[str, str]) -> str:
-    """名称统一出口：显式名 → 名表 → 代码。"""
     if raw_name:
         return str(raw_name)
     key = str(code or "")
@@ -71,14 +57,11 @@ def name_of(raw_name: Any, code: Any, names: Dict[str, str]) -> str:
 
 @contextlib.contextmanager
 def db_conn_opt(ctx: Any, name: str) -> Iterator[Optional[Any]]:
-    """取只读数据库连接；缺失/未声明 → yield None，退出必关闭。"""
     conn = None
     getter = getattr(ctx, "db_read", None)
     if callable(getter):
-        try:
+        with contextlib.suppress(Exception):
             conn = getter(name)
-        except Exception:  # noqa: BLE001
-            conn = None
     try:
         yield conn
     finally:
@@ -89,14 +72,13 @@ def db_conn_opt(ctx: Any, name: str) -> Iterator[Optional[Any]]:
 
 @contextlib.contextmanager
 def db_conn_503(ctx: Any, name: str) -> Iterator[Any]:
-    """取只读数据库连接；不可用直接抛 500/503，退出必关闭。"""
     getter = getattr(ctx, "db_read", None)
     if not callable(getter):
         raise HTTPException(status_code=500, detail="ctx.db_read 不可用")
     try:
         conn = getter(name)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=503, detail="%s 不可读: %s" % (name, exc))
+        raise HTTPException(status_code=503, detail=f"{name} 不可读: {exc}")
     try:
         yield conn
     finally:
@@ -105,7 +87,6 @@ def db_conn_503(ctx: Any, name: str) -> Iterator[Any]:
 
 
 def db_rows_safe(conn: Any, sql: str, params: Sequence[Any] = ()) -> List[Tuple[Any, ...]]:
-    """安全查询，表/列差异返回空列表。"""
     try:
         return [tuple(r) for r in conn.execute(sql, tuple(params))]
     except Exception:  # noqa: BLE001

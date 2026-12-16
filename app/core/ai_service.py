@@ -2,13 +2,7 @@
 """核心通用 AI 模型网关（OpenAI 兼容 · 本机 DPAPI 加密落盘 · 供复盘/快讯/个股问 AI 共用）。"""
 from __future__ import annotations
 
-import base64
-import ctypes
-import json
-import os
-import time
-import urllib.error
-import urllib.request
+import base64, ctypes, json, os, time, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -43,8 +37,7 @@ _PRESET_MAP: dict[str, dict[str, Any]] = {p["id"]: p for p in PROVIDER_PRESETS}
 
 
 def _normalize_effort(raw: Any) -> str:
-    val = str(raw or "auto").strip().lower()
-    return val if val in REASONING_EFFORTS else "auto"
+    return val if (val := str(raw or "auto").strip().lower()) in REASONING_EFFORTS else "auto"
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -62,8 +55,7 @@ def _is_reasoning_model(model: str) -> bool:
 
 def inspect_model_capabilities(model: str, *, base_url: str = "", raw_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     mid = str(model or "").strip()
-    ml = mid.lower()
-    meta = raw_meta if isinstance(raw_meta, dict) else {}
+    ml, meta = mid.lower(), raw_meta if isinstance(raw_meta, dict) else {}
     sup_params, caps_obj = meta.get("supported_parameters"), meta.get("capabilities")
     meta_has_reasoning = (
         isinstance(sup_params, list)
@@ -76,19 +68,15 @@ def inspect_model_capabilities(model: str, *, base_url: str = "", raw_meta: dict
     no_off = any(tok in ml for tok in ("gemini-2.5-pro", "o1", "o3", "o4"))
 
     if any(tok in ml for tok in effort_tokens) or meta_has_reasoning:
-        mode = "effort"
+        mode, label = "effort", "🧠 可调思考"
         levels = ["auto", "low", "medium", "high"] if no_off else ["auto", "off", "low", "medium", "high"]
-        label = "🧠 可调思考"
         hint = "支持按档位调节思考强度（该模型不可完全关闭思考；盘中速问建议选轻度，深度分析选标准/深度）。" if no_off else "支持自由调节思考强度（盘中速问建议选关闭/轻度，复盘与深度分析选标准/深度）。"
     elif any(tok in ml for tok in toggle_tokens):
-        mode, levels, label = "toggle", ["auto", "off", "low", "medium", "high"], "🧠 可开关思考"
-        hint = "支持开启/关闭深度思考（盘中速问建议关闭，复杂分析可开标准/深度）。"
+        mode, levels, label, hint = "toggle", ["auto", "off", "low", "medium", "high"], "🧠 可开关思考", "支持开启/关闭深度思考（盘中速问建议关闭，复杂分析可开标准/深度）。"
     elif any(tok in ml for tok in fixed_tokens):
-        mode, levels, label = "fixed", ["auto"], "🧠 固定深度思考"
-        hint = "该模型内置固定深度思考，开箱即推理，无需手动调档。"
+        mode, levels, label, hint = "fixed", ["auto"], "🧠 固定深度思考", "该模型内置固定深度思考，开箱即推理，无需手动调档。"
     else:
-        mode, levels, label = "none", ["auto"], "⚡ 标准快答"
-        hint = "常规快速对话模型，响应快、无独立思考强度档位。"
+        mode, levels, label, hint = "none", ["auto"], "⚡ 标准快答", "常规快速对话模型，响应快、无独立思考强度档位。"
 
     vision_tokens = ("gpt-4o", "gpt-5", "gemini-2", "gemini-3", "gemini-4", "claude-3", "claude-4", "-vl", "vision", "glm-4v", "qwen-vl", "pixtral", "llava")
     arch = meta.get("architecture")
@@ -98,24 +86,16 @@ def inspect_model_capabilities(model: str, *, base_url: str = "", raw_meta: dict
             or (isinstance(arch.get("input_modalities"), list) and "image" in [str(x).lower() for x in arch["input_modalities"]])
         )
     )
-    return {
-        "id": mid, "thinking_mode": mode, "thinking_levels": levels,
-        "thinking_label": label, "thinking_hint": hint,
-        "vision": bool(meta_vision or any(tok in ml for tok in vision_tokens)),
-    }
+    return {"id": mid, "thinking_mode": mode, "thinking_levels": levels, "thinking_label": label, "thinking_hint": hint, "vision": bool(meta_vision or any(tok in ml for tok in vision_tokens))}
 
 
 def build_reasoning_params(model: str, base_url: str, reasoning_effort: str) -> dict[str, Any]:
-    eff = _normalize_effort(reasoning_effort)
-    if eff == "auto":
+    if (eff := _normalize_effort(reasoning_effort)) == "auto":
         return {}
     caps = inspect_model_capabilities(model, base_url=base_url)
-    mode = caps["thinking_mode"]
-    if mode == "effort":
-        if eff == "off":
-            return {"reasoning_effort": "none" if "off" in caps["thinking_levels"] else "low"}
-        return {"reasoning_effort": eff}
-    if mode == "toggle":
+    if caps["thinking_mode"] == "effort":
+        return {"reasoning_effort": ("none" if "off" in caps["thinking_levels"] else "low") if eff == "off" else eff}
+    if caps["thinking_mode"] == "toggle":
         if eff == "off":
             return {"enable_thinking": False}
         out: dict[str, Any] = {"enable_thinking": True}
@@ -126,8 +106,7 @@ def build_reasoning_params(model: str, base_url: str, reasoning_effort: str) -> 
 
 
 def _settings_path() -> Path:
-    env_out = os.environ.get("PANEL_V2_OUT_DIR")
-    return (Path(env_out).expanduser().resolve() if env_out else paths.OUT_DIR) / "state" / "ai_settings.json"
+    return (Path(env_out).expanduser().resolve() if (env_out := os.environ.get("PANEL_V2_OUT_DIR")) else paths.OUT_DIR) / "state" / "ai_settings.json"
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -150,12 +129,8 @@ def _dpapi_call(data: bytes, protect: bool) -> bytes | None:
         return None
 
 
-def _dpapi_protect(raw: bytes) -> bytes | None:
-    return _dpapi_call(raw, True)
-
-
-def _dpapi_unprotect(enc: bytes) -> bytes | None:
-    return _dpapi_call(enc, False)
+def _dpapi_protect(raw: bytes) -> bytes | None: return _dpapi_call(raw, True)
+def _dpapi_unprotect(enc: bytes) -> bytes | None: return _dpapi_call(enc, False)
 
 
 def _encrypt_secret(secret: str) -> str:
@@ -167,13 +142,11 @@ def _encrypt_secret(secret: str) -> str:
 
 
 def _decrypt_secret(token: str) -> str:
-    s = str(token or "").strip()
-    if not s:
+    if not (s := str(token or "").strip()):
         return ""
     try:
         if s.startswith("dpapi:"):
-            dec = _dpapi_unprotect(base64.b64decode(s[6:]))
-            return dec.decode("utf-8") if dec is not None else ""
+            return dec.decode("utf-8") if (dec := _dpapi_unprotect(base64.b64decode(s[6:]))) is not None else ""
         return base64.b64decode(s[4:]).decode("utf-8") if s.startswith("b64:") else s
     except Exception:  # noqa: BLE001
         return ""
@@ -192,12 +165,10 @@ def _is_local_url(url: str) -> bool:
 
 
 def _load_raw() -> dict[str, Any]:
-    p = _settings_path()
-    if not p.is_file():
+    if not (p := _settings_path()).is_file():
         return {}
     try:
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        return doc if isinstance(doc, dict) else {}
+        return doc if isinstance(doc := json.loads(p.read_text(encoding="utf-8")), dict) else {}
     except Exception:  # noqa: BLE001
         return {}
 
@@ -260,12 +231,9 @@ def save_config(body: dict[str, Any]) -> dict[str, Any]:
     return get_public_config()
 
 
-def _build_chat_url(base_url: str) -> str:
-    return _normalize_base_url(base_url) + "/chat/completions"
-
-
-def _build_models_url(base_url: str) -> str:
-    return _normalize_base_url(base_url) + "/models"
+def _build_chat_url(base_url: str) -> str: return _normalize_base_url(base_url) + "/chat/completions"
+def _build_models_url(base_url: str) -> str: return _normalize_base_url(base_url) + "/models"
+def _is_non_chat_model(model_id: str) -> bool: return any(tok in model_id.lower() for tok in _NON_CHAT_MODEL_TOKENS)
 
 
 def _read_http_err(exc: urllib.error.HTTPError) -> str:
@@ -282,11 +250,8 @@ def _http_get_json(url: str, api_key: str, timeout_s: float = 20.0) -> Any:
             raw_txt = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         eb = _read_http_err(exc)
-        if exc.code == 401:
-            raise RuntimeError(f"API Key 认证失败（HTTP 401）：请核对密钥是否正确。{eb}") from exc
-        if exc.code == 404:
-            raise RuntimeError(f"该接口未开放模型列表端点（HTTP 404）：可选择「手动输入模型名」。{eb}") from exc
-        raise RuntimeError(f"获取模型列表返回 HTTP {exc.code}：{eb or exc.reason}") from exc
+        msgs = {401: f"API Key 认证失败（HTTP 401）：请核对密钥是否正确。{eb}", 404: f"该接口未开放模型列表端点（HTTP 404）：可选择「手动输入模型名」。{eb}"}
+        raise RuntimeError(msgs.get(exc.code, f"获取模型列表返回 HTTP {exc.code}：{eb or exc.reason}")) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"无法连接到 {url}：{exc.reason}") from exc
     except TimeoutError as exc:
@@ -295,10 +260,6 @@ def _http_get_json(url: str, api_key: str, timeout_s: float = 20.0) -> Any:
         return json.loads(raw_txt)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"模型列表返回非 JSON 响应：{raw_txt[:200]}") from exc
-
-
-def _is_non_chat_model(model_id: str) -> bool:
-    return any(tok in model_id.lower() for tok in _NON_CHAT_MODEL_TOKENS)
 
 
 def detect_models(override: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -328,7 +289,7 @@ def detect_models(override: dict[str, Any] | None = None) -> dict[str, Any]:
     if not raw_items and _is_local_url(base_url):
         try:
             ollama_doc = _http_get_json(f"{parsed.scheme}://{parsed.netloc}/api/tags", api_key, timeout_s=10.0)
-            for item in (ollama_doc.get("models") or []) if isinstance(ollama_doc, dict) else ():
+            for item in (ollama_doc.get("models") or ()) if isinstance(ollama_doc, dict) else ():
                 if isinstance(item, dict) and (mid := str(item.get("name") or item.get("model") or "").strip()):
                     raw_items.append((mid, item))
         except Exception:  # noqa: BLE001
@@ -339,9 +300,7 @@ def detect_models(override: dict[str, Any] | None = None) -> dict[str, Any]:
             raise RuntimeError(str(primary_err)) from primary_err
         raise RuntimeError("接口连接成功，但未返回任何模型，请在下方选择「手动输入模型名」。")
 
-    is_gemini = "generativelanguage.googleapis.com" in base_url.lower()
-    seen: set[str] = set()
-    all_parsed = []
+    is_gemini, seen, all_parsed = "generativelanguage.googleapis.com" in base_url.lower(), set(), []
     for raw_id, meta in raw_items:
         mid = raw_id[7:] if (is_gemini and raw_id.startswith("models/")) else raw_id
         if mid and mid not in seen:
@@ -356,11 +315,11 @@ def detect_models(override: dict[str, Any] | None = None) -> dict[str, Any]:
     final_models.sort(key=lambda m: (0 if (cur_model and m["id"] == cur_model) else 1, 0 if any(t in m["id"].lower() for t in prio_toks) else 1, m["id"].lower()))
     thinking_count = sum(1 for m in final_models if m["thinking_mode"] != "none")
     cur_caps = next((m for m in final_models if m["id"] == cur_model), None) or (final_models[0] if final_models else inspect_model_capabilities(cur_model, base_url=base_url))
-    filt_note = f"（已自动过滤 {filtered_out} 个非对话模型）" if filtered_out else ""
     return {
         "ok": True, "base_url": base_url, "models": final_models, "total": len(final_models),
         "filtered_out": filtered_out, "thinking_count": thinking_count, "current_model": cur_model,
-        "current_capabilities": cur_caps, "detail": f"检测到 {len(final_models)} 个可用模型（其中 {thinking_count} 个支持思考）{filt_note}",
+        "current_capabilities": cur_caps,
+        "detail": f"检测到 {len(final_models)} 个可用模型（其中 {thinking_count} 个支持思考）" + (f"（已自动过滤 {filtered_out} 个非对话模型）" if filtered_out else ""),
     }
 
 
@@ -380,38 +339,30 @@ def chat_completion(
     url = _build_chat_url(base_url)
     base_payload = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max(max_tokens, 4096) if eff_effort in ("medium", "high") else max_tokens}
     extra_reasoning = build_reasoning_params(model, base_url, eff_effort)
+    payloads = [{**base_payload, **extra_reasoning}, base_payload] if extra_reasoning else [base_payload]
     headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "BattlePanel-v2/1.0", "Authorization": f"Bearer {api_key or 'EMPTY'}"}
 
-    def _do_post(body_obj: dict[str, Any]) -> str:
+    t0, raw_txt = time.perf_counter(), ""
+    for attempt, body_obj in enumerate(payloads):
         req = urllib.request.Request(url, data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            return resp.read().decode("utf-8", errors="replace")
-
-    t0 = time.perf_counter()
-    try:
-        raw_txt = _do_post({**base_payload, **extra_reasoning})
-    except urllib.error.HTTPError as exc:
-        eb = _read_http_err(exc)
-        if extra_reasoning and exc.code in (400, 422) and any(h in eb.lower() for h in _REASONING_ERR_HINTS):
-            try:
-                raw_txt = _do_post(base_payload)
-            except urllib.error.HTTPError as e2:
-                raise RuntimeError(f"模型接口返回 HTTP {e2.code}：{_read_http_err(e2) or e2.reason}") from e2
-            except urllib.error.URLError as e2:
-                raise RuntimeError(f"无法连接到 {url}：{e2.reason}") from e2
-            except TimeoutError as e2:
-                raise RuntimeError(f"模型接口请求超时（>{int(timeout_s)}s），请稍后重试。") from e2
-        else:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw_txt = resp.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as exc:
+            eb = _read_http_err(exc)
+            if attempt == 0 and len(payloads) > 1 and exc.code in (400, 422) and any(h in eb.lower() for h in _REASONING_ERR_HINTS):
+                continue
             code_msg = {
                 401: f"API Key 认证失败（HTTP 401）：请核对密钥是否正确。{eb}",
                 404: f"接口或模型不存在（HTTP 404）：请检查 Base URL 与模型名 `{model}`。{eb}",
                 429: f"接口触发限流或余额不足（HTTP 429）。{eb}",
             }.get(exc.code, f"模型接口返回 HTTP {exc.code}：{eb or exc.reason}")
             raise RuntimeError(code_msg) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"无法连接到 {url}：{exc.reason}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError(f"模型接口请求超时（>{int(timeout_s)}s），请稍后重试。") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"无法连接到 {url}：{exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"模型接口请求超时（>{int(timeout_s)}s），请稍后重试。") from exc
 
     elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
     try:
@@ -434,8 +385,7 @@ def test_connection(override: dict[str, Any] | None = None) -> dict[str, Any]:
     rt = _resolve_runtime(override)
     caps, is_r = inspect_model_capabilities(rt["model"], base_url=rt["base_url"]), _is_reasoning_model(rt["model"])
     res = chat_completion([{"role": "user", "content": "请仅回复 OK"}], temperature=0.0, max_tokens=256 if is_r else 16, timeout_s=45.0, override=override, allow_reasoning_only=is_r)
-    reply_txt = (res.get("content") or res.get("reasoning_content") or "").strip()
-    has_r = bool(res.get("reasoning_content"))
+    reply_txt, has_r = (res.get("content") or res.get("reasoning_content") or "").strip(), bool(res.get("reasoning_content"))
     return {
         "ok": True, "model": res["model"], "latency_ms": res["latency_ms"], "reply": reply_txt[:40],
         "has_reasoning": has_r, "capabilities": caps,
@@ -444,8 +394,7 @@ def test_connection(override: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def _validate_image_data_url(image_data_url: str) -> str:
-    url = str(image_data_url or "").strip()
-    if not url:
+    if not (url := str(image_data_url or "").strip()):
         return ""
     if url.startswith("data:"):
         if not url.lower().startswith("data:image/"):
@@ -471,8 +420,7 @@ def _validate_image_data_url(image_data_url: str) -> str:
 def recognize_stocks_and_ledger(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise ValueError("识别参数必须是 JSON 对象。")
-    text = str(body.get("text") or "").strip()
-    image_data_url = _validate_image_data_url(str(body.get("image_data_url") or ""))
+    text, image_data_url = str(body.get("text") or "").strip(), _validate_image_data_url(str(body.get("image_data_url") or ""))
     mode = str(body.get("mode") or "auto").strip().lower()
     if not text and not image_data_url:
         raise ValueError("请先提供待识别的文本、表格或截图。")
@@ -501,13 +449,11 @@ def recognize_stocks_and_ledger(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(msg) from exc
 
     raw_reply = str(res.get("content") or "")
-    json_objs = stock_extract._extract_json_objects(raw_reply)
-    cat = stock_extract.load_stock_catalog()
+    json_objs, cat = stock_extract._extract_json_objects(raw_reply), stock_extract.load_stock_catalog()
     stocks, trades, seen_c6, seen_tid, pos_by_c6 = [], [], set(), set(), {}
 
     def _add_stock(item: dict[str, Any]) -> None:
-        c6 = str(item.get("code6") or "")
-        if c6 and c6 not in seen_c6 and not stock_extract.is_repo_code(c6):
+        if (c6 := str(item.get("code6") or "")) and c6 not in seen_c6 and not stock_extract.is_repo_code(c6):
             seen_c6.add(c6)
             stocks.append({"code": str(item.get("code") or ""), "code6": c6, "name": str(item.get("name") or "")})
 
