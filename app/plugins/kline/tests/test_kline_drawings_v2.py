@@ -240,6 +240,24 @@ assert.ok(toasts.some((t) => t.includes('主图')), '副图点击区间成交量
 const popAfter = document.getElementById('klv2-popover');
 assert.ok(!popAfter || popAfter.hidden);
 
+// K线左上角 HUD 板块筹码芯片（.klv2-hud / [data-ctx]）右键不得被画线控制器拦截，应正常冒泡到 document
+const hudEl = document.createElement('div');
+hudEl.className = 'klv2-hud';
+const bchip = document.createElement('button');
+bchip.className = 'klv2-bchip';
+bchip.setAttribute('data-ctx', 'sector');
+bchip.setAttribute('data-code', '881118.TI');
+hudEl.appendChild(bchip);
+chartEl.appendChild(hudEl);
+let bubbledToDoc = false;
+const onDocCtx = (e) => {{ if (e.target === bchip) bubbledToDoc = true; }};
+document.addEventListener('contextmenu', onDocCtx);
+const ctxEv = new MouseEvent('contextmenu', {{ bubbles: true, cancelable: true, clientX: 120, clientY: 50 }});
+bchip.dispatchEvent(ctxEv);
+document.removeEventListener('contextmenu', onDocCtx);
+assert.equal(ctxEv.defaultPrevented, false, 'HUD 板块芯片右键不应被 drawings 阻止默认事件');
+assert.equal(bubbledToDoc, true, 'HUD 板块芯片右键应正常冒泡至 document 触发全局右键菜单');
+
 ctrl2.destroy();
 assert.equal(subSeries._prims.length, 0, 'destroy 须清理全部副图 DrawingManager');
 console.log('KLINE_DRAWINGS_V2_OK');

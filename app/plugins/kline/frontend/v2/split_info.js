@@ -49,7 +49,7 @@ export function renderBoardStrip(el, boards, scoreModel, density, opts) {
   }
   ind3.forEach((it) => chips.push(chipHtml(it, 'is-ind3', '')));
   if (scoreModel?.assocMainline) {
-    const am = scoreModel.assocMainline, amTip = `关联主线：${am.name} · ${am.badge}${am.label ? `（${am.label}）` : ''} · 点击查看板块详情`;
+    const am = scoreModel.assocMainline, amTip = `关联主线：${am.name} · ${am.badge}${am.label ? `（${am.label}）` : ''} · 左键查看板块详情 · 右键更多操作`;
     chips.push(am.code ? `<button type="button" class="klv2-bchip is-assoc" data-bcode="${esc(am.code)}" data-bname="${esc(am.name)}" data-ctx="sector" data-code="${esc(am.code)}" data-name="${esc(am.name)}" title="${esc(amTip)}">${esc(am.chipText)}</button>` : `<span class="klv2-tag ${esc(am.cls || 'core')}" title="${esc(amTip)}">${esc(am.chipText)}</span>`);
   }
   conc.slice(0, maxConc).forEach((it) => chips.push(chipHtml(it, '', '')));

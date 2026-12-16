@@ -441,8 +441,9 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
       const onRangeSync = () => { if (!s.rmCommit || !s.rAnchor || s.rSyncRaf) return; hideRangeInfo(true); const run = () => { s.rSyncRaf = 0; repositionRange(); }; s.rSyncRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (run(), 0); };
       ts0.subscribeVisibleLogicalRangeChange(onRangeSync); s.offs.push(() => { try { ts0.unsubscribeVisibleLogicalRangeChange?.(onRangeSync); } catch {} });
     }
+    const HUD_IGNORE = '#kVpLock, .klv2-hud, [data-ctx], .klv2-chips-fab';
     on(s.host, 'pointerdown', (e) => {
-      if (e.target?.closest?.('#kVpLock, .klv2-drag-strip, .klv2-drag-bar, .klv2-cost-handle, .klv2-tpsl-card')) return;
+      if (e.target?.closest?.(`${HUD_IGNORE}, .klv2-drag-strip, .klv2-drag-bar, .klv2-cost-handle, .klv2-tpsl-card`)) return;
       if (e.button === 2) { if (!isIntradayP() && !hitAny(e) && !s.sub?.paneAtEvent(e)) { s.rmDown = relPt(e); s.rmDrag = false; } return; }
       if (e.button !== 0 || !s.dm) return;
       if (!s.tool) {
@@ -476,13 +477,13 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     on(s.host, 'pointermove', (e) => {
       if (s.rmDown) { const pt = relPt(e); if (!s.rmDrag && Math.hypot(pt.x - s.rmDown.x, pt.y - s.rmDown.y) > 4) { s.rmDrag = true; s.rmCommit = false; s.rAnchor = null; s.rA = { ...s.rmDown }; } if (s.rmDrag) { s.rB = pt; renderRange(); } return; }
       if (s.drag) { const dm = s.drag.dm || s.dm, px = dm?.panePoint(e); if (!px) return; s.drag.curPx = { x: px.x, y: px.y }; if (!s.drag.moved && Math.hypot(px.x - s.drag.aPx.x, px.y - s.drag.aPx.y) >= 3) s.drag.moved = true; if (dm === s.dm && s.drag.kind !== 'hsegment') setMag((e.shiftKey || s.mag) ? 'weak' : 'off'); return setPrev(); }
-      if (e.target?.closest?.('#kVpLock')) return clrT('vpLT');
+      if (e.target?.closest?.(HUD_IGNORE)) return clrT('vpLT');
       if (Object.keys(s.sym).length) syncSym();
       if (!e.buttons && !isIntradayP()) { const pt = relPt(e); hoverVpLock(pt.x, pt.y); if (!s.tool && !s.drag && !s.rmDown) updateHoverRangeInfo(pt.x, pt.y); }
     }, true);
     on(s.host, 'pointerleave', () => hideRangeInfo(false));
     on(s.host, 'pointerup', (e) => {
-      if (e.target?.closest?.('#kVpLock')) return;
+      if (!s.drag && !s.rmDown && e.target?.closest?.(HUD_IGNORE)) return;
       if (s.magSaved != null && s.dm) { setMag(s.magSaved); s.magSaved = null; }
       if (s.rmDown) { const was = s.rmDrag; s.rmDown = null; s.rmDrag = false; s.rmLastDrag = was; s.rmLastAt = Date.now(); if (was) { s.rB = relPt(e); s.rmCommit = true; renderRange(); } return; }
       if (s.drag) {
@@ -499,7 +500,7 @@ export function createDrawingController(store, dataCache, getCandleChart, callba
     }, true);
     on(s.host, 'pointercancel', () => { const dDm = s.drag?.dm; Object.assign(s, { drag: null, rmDown: null, rmDrag: false, click: null, rmClick: null }); hideSymPrev(); clearPend(s.dm); clearPend(dDm); redraw(); }, true);
     on(s.host, 'contextmenu', (e) => {
-      if (e.target?.closest?.('#kVpLock')) return; stopEv(e);
+      if (e.target?.closest?.(HUD_IGNORE)) return; stopEv(e);
       if (s.rmLastDrag && Date.now() - s.rmLastAt < 600) return;
       const found = hitAny(e); if (found?.hit?.drawing) return openPop(e, found.hit.drawing.id, found.dm);
       const { x, y } = relPt(e), h = liveH(), bars = getBars();
