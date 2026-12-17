@@ -52,6 +52,7 @@ ORIGINAL_13_NAV_KEYS = [
     "selection::selection.main",
     "review::review.main",
     "dashboard::dashboard.main",
+    "agent_arena::agent_arena.main",
     "alert::alert.main",
     "ops::ops.main",
 ]

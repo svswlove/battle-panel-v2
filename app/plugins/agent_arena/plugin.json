@@ -1,0 +1,39 @@
+{
+  "manifest_version": 1,
+  "id": "agent_arena",
+  "name": "Agent竞技场",
+  "version": "0.3.1",
+  "min_core_version": "0.5.0",
+  "enabled": true,
+  "kind": "domain",
+  "nav": {
+    "label": "竞技场",
+    "icon": "<path d='M12 3l2.4 4.8 5.3.8-3.8 3.7.9 5.2L12 15l-4.8 2.5.9-5.2-3.8-3.7 5.3-.8z'/><circle cx='12' cy='12' r='2'/>",
+    "order": 85
+  },
+  "backend": {
+    "module": "backend",
+    "entry": "register",
+    "timeout_ms": 8000,
+    "permissions": ["quotes:read"]
+  },
+  "frontend": {
+    "module": "frontend.js",
+    "cards": [
+      {"id": "agent_arena.main", "title": "Agent 竞技场", "slot": "main", "order": 85}
+    ]
+  },
+  "data": {
+    "read": ["track_pool.db"],
+    "panel": [],
+    "json": ["stock_names"],
+    "lib": [],
+    "quotes": true,
+    "write": [],
+    "outputs": ["sim"]
+  },
+  "config": {
+    "mcp_port": 8819
+  },
+  "depends": []
+}

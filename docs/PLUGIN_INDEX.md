@@ -1,6 +1,6 @@
 # panel-v2 Plugin Index (`PLUGIN_INDEX`)
 
-All 20 enabled domain plugins under `app/plugins/`, verified against each `plugin.json` and directory layout.
+All 21 enabled domain plugins under `app/plugins/`, verified against each `plugin.json` and directory layout.
 
 > Phase 3 status notes:
 > - `state_tree` retired (along with `kline/overlay.js` unused fallback and `review` old chart chain `review_chart.py` / `chart_*.py`).
@@ -15,6 +15,7 @@ All 20 enabled domain plugins under `app/plugins/`, verified against each `plugi
 
 | ID | Ver | Mount | Root Routes | Card(s) `[slot:order]` | Shell NAV | Backend Modules (entry: `backend.py`) | Frontend Modules (entry: `frontend.js`) | Declared `write` / `state` / `feed` / `ops_run` | Tests Path |
 |---|---|---|---|---|---|---|---|---|---|
+| `agent_arena` | 0.3.1 | `None` | No | `agent_arena.main` `[main:85]` | Yes (`manifest.nav`) | `backend.py`, `store.py`, `pick_alpha.py`, `campaigns.py`, `discipline.py`, `performance.py`, `sentinel_style.py` | `frontend.js`, `frontend/{css,pet_view,funnel,homework,ghost_pill,campaign_view,stamps,perf_chart,performance_view}.js` | `read-only` (`read:[track_pool.db]`, `json:[stock_names]`, `quotes:true`, `outputs:[sim]`, `write:[]`) | `app/plugins/agent_arena/tests` |
 | `alert` | 0.3.1 | `None` | No | `alert.main` `[main:40]` | Yes | `backend.py`, `builder.py`, `decisions.py`, `schema.py`, `store.py`, `views.py`, `wake_switch.py` | `frontend.js`, `frontend/{css,decision,form}.js` | `write:[alert_plan]`, `state:[wake_switch,engine_state]`, `paper:true`, `quotes:true` | `app/plugins/alert/tests` |
 | `amv` | 0.4.0 | `None` | No | `amv.main` `[main:30]`, `amv.hcl` `[main:35]` | — | `backend.py`, `research.py`, `research_cache.py` | `frontend.js` | `read-only` (`amv_live:true`, `quotes:true`, `read:[amv_board,ths_board]`) | `app/plugins/amv/tests` |
 | `concept` | 0.2.0 | `None` | No | `concept.main` `[main:55]` | Yes | `backend.py`, `md_parse.py`, `render.py`, `source.py` | `frontend.js` | `read-only` (`read:[ths_board]`, `text:[concept_tracking]`) | `app/plugins/concept/tests` |

@@ -26,7 +26,7 @@ _OptS = Optional[str]
 _OptD = Optional[dict[str, Any]]
 _OptAlloc = Optional[dict[str, float]]
 
-CreateUniverseBody = create_model("CreateUniverseBody", name=(str, ...), mode=(str, "live_paper"), initial_cash=(float, DEFAULT_INITIAL_CASH), trade_date=(str, ""), sim_time=(str, "09:30:00"), config=(_OptD, None), set_active=(bool, True))
+CreateUniverseBody = create_model("CreateUniverseBody", name=(str, ...), mode=(str, "live_paper"), uid=(_OptS, None), initial_cash=(float, DEFAULT_INITIAL_CASH), trade_date=(str, ""), sim_time=(str, "09:30:00"), config=(_OptD, None), meta=(_OptD, None), set_active=(bool, True))
 ResetUniverseBody = create_model("ResetUniverseBody", initial_cash=(_OptF, None))
 PassBody = create_model("PassBody", ts_code=(str, ""), logic_tag=(str, "空仓观望"), mood_tag=(str, "冷静"), note=(str, ""))
 ImportLegacyBody = create_model("ImportLegacyBody", uid=(_OptS, None), create_new=(bool, False))
@@ -34,8 +34,9 @@ DojoCheckpointBody = create_model("DojoCheckpointBody", label=(str, ""))
 DojoRestoreBody = create_model("DojoRestoreBody", checkpoint_id=(_OptS, None))
 DojoStepBody = create_model("DojoStepBody", step=(str, "1d"), minutes=(_OptI, None), target_time=(_OptS, None), pass_action=(bool, False), allocations=(_OptAlloc, None))
 DojoRevealBody = create_model("DojoRevealBody", allocations=(_OptAlloc, None))
-ReplayStartBody = create_model("ReplayStartBody", start_date=(str, ...), campaign_days=(int, 5), initial_cash=(float, DEFAULT_INITIAL_CASH), name=(_OptS, None), preset_id=(_OptS, None), watchlist=(Optional[list[str]], None))
+ReplayStartBody = create_model("ReplayStartBody", start_date=(str, ...), campaign_days=(int, 5), initial_cash=(float, DEFAULT_INITIAL_CASH), name=(_OptS, None), preset_id=(_OptS, None), watchlist=(Optional[list[str]], None), set_active=(bool, True), uid=(_OptS, None), meta=(_OptD, None))
 ReplaySessionBody = create_model("ReplaySessionBody", session_id=(_OptS, None))
+ReplayStopBody = create_model("ReplayStopBody", __base__=ReplaySessionBody, set_active=(bool, True))
 ReplayStepBody = create_model("ReplayStepBody", __base__=ReplaySessionBody, minutes=(_OptI, None), delta_min=(_OptI, None), target_time=(_OptS, None), step=(_OptS, None), ignore_breakpoints=(bool, False), fast=(bool, False), auto_pause=(Optional[bool], None))
 ReplayJumpAnomalyBody = create_model("ReplayJumpAnomalyBody", __base__=ReplaySessionBody, amp_pct=(float, 1.5), vol_mult=(float, 3.0))
 ReplayPremarketNoteBody = create_model("ReplayPremarketNoteBody", __base__=ReplaySessionBody, lines=(Optional[list[str]], None), note=(_OptS, None), content=(Optional[Any], None))
@@ -174,7 +175,7 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/universes")
     def create_universe(body: CreateUniverseBody) -> dict[str, Any]:  # type: ignore[valid-type]
-        st = _call(store.create_universe, name=body.name, mode=body.mode, initial_cash=body.initial_cash, trade_date=body.trade_date, sim_time=body.sim_time, config=body.config, set_active=body.set_active)
+        st = _call(store.create_universe, name=body.name, mode=body.mode, uid=body.uid, initial_cash=body.initial_cash, trade_date=body.trade_date, sim_time=body.sim_time, config=body.config, meta=body.meta, set_active=body.set_active)
         if st["mode"] in ("live_paper", "tm_campaign"):
             _paper_bridge.sync_paper_account_mirror(store, st)
         return {"ok": True, "universe": st}
@@ -361,7 +362,7 @@ def register(ctx: Any) -> APIRouter:
 
     @router.post("/replay/start")
     def replay_start(body: ReplayStartBody) -> dict[str, Any]:  # type: ignore[valid-type]
-        session, state = _call(_replay.start_campaign, store, md, start_date=body.start_date, campaign_days=body.campaign_days, initial_cash=body.initial_cash, name=body.name, watchlist=body.watchlist)
+        session, state = _call(_replay.start_campaign, store, md, start_date=body.start_date, campaign_days=body.campaign_days, initial_cash=body.initial_cash, name=body.name, watchlist=body.watchlist, set_active=body.set_active, uid=body.uid, meta=body.meta)
         _paper_bridge.sync_paper_account_mirror(store, state)
         return {"ok": True, "session": session, "universe": state}
 
@@ -385,7 +386,9 @@ def register(ctx: Any) -> APIRouter:
     def replay_next_day(body: Optional[ReplaySessionBody] = None) -> dict[str, Any]: return {"ok": True, **_call(_replay.next_day_campaign, store, md, session_id=(body or ReplaySessionBody()).session_id)}  # type: ignore[valid-type]
 
     @router.post("/replay/stop")
-    def replay_stop(body: Optional[ReplaySessionBody] = None) -> dict[str, Any]: return {"ok": True, **_replay.stop_campaign(store, session_id=(body or ReplaySessionBody()).session_id, md=md)}  # type: ignore[valid-type]
+    def replay_stop(body: Optional[ReplayStopBody] = None) -> dict[str, Any]:  # type: ignore[valid-type]
+        b = body or ReplayStopBody()
+        return {"ok": True, **_replay.stop_campaign(store, session_id=b.session_id, md=md, set_active=b.set_active)}
 
     @router.post("/replay/premarket_note")
     def replay_premarket_note(body: ReplayPremarketNoteBody) -> dict[str, Any]: return {"ok": True, **_call(_replay.save_premarket_note, store, md, session_id=body.session_id, lines=body.lines, note=body.note, content=body.content)}  # type: ignore[valid-type]

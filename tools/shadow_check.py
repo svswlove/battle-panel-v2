@@ -81,6 +81,11 @@ DECLARED_NEW_ROUTES: dict[str, str] = {
         ),
         "模拟道场三态插件（sim，2026-12-13）",
     ),
+    **_prefixed(
+        "/api/p/agent_arena/",
+        ("state", "seats", "seats/{agent_id}/token", "seats/{agent_id}/resume_prompt", "seats/{agent_id}/wake_inbox/{item_id}/ack", "seats/{agent_id}/homework", "seats/{agent_id}/coach", "seats/{agent_id}/lifeline", "seats/{agent_id}/campaigns", "seats/{agent_id}/campaign_prompt", "seats/{agent_id}/campaigns/{replay_uid}/archive", "seats/{agent_id}/performance", "seats/{agent_id}/discipline"),
+        "Agent Arena 单宠观战插件（agent_arena，2026-12-17）",
+    ),
 }
 
 DECLARED_RETIRED_ROUTES: dict[str, str] = {

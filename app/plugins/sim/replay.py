@@ -315,10 +315,10 @@ def _prewarm_day_best_effort(store: SimStore, md: SimMarketData, uid: str, d8: s
         with contextlib.suppress(Exception):
             md.prewarm_day(uid, d8, watch_codes=watch_codes)
 
-def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campaign_days: int = 5, initial_cash: float = DEFAULT_INITIAL_CASH, name: str | None = None, watchlist: list[str] | None = None, preload_half: str = "full") -> tuple[dict[str, Any], dict[str, Any]]:
+def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campaign_days: int = 5, initial_cash: float = DEFAULT_INITIAL_CASH, name: str | None = None, watchlist: list[str] | None = None, preload_half: str = "full", set_active: bool = True, uid: str | None = None, meta: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     if not (d8 := norm_date8(start_date)):
         raise ValueError(f"非法起始日期: {start_date!r}（需 YYYYMMDD）")
-    if (prev_active := store.get_active_universe("replay")) is not None:
+    if set_active and (prev_active := store.get_active_universe("replay")) is not None:
         prev_uid = str(prev_active.get("uid") or "")
         with universe_lock(prev_uid):
             _invalidate_fast_state(prev_uid)
@@ -330,7 +330,7 @@ def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campa
         with contextlib.suppress(Exception), contextlib.closing(conn_amv):
             wl_codes = list(dict.fromkeys(ts for (sc,) in conn_amv.execute("SELECT stock_code FROM stock_top WHERE date = ? ORDER BY amt DESC LIMIT 5", (date8_to_iso(prev_d8),)).fetchall() if (ts := normalize_ts_code(str(sc or "")))))
     replay_meta = {"start_date": d8, "campaign_days": max(1, min(30, int(campaign_days or 5))), "day_index": 1, "revealed": False, "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev, "locked_plugins": list(DEFAULT_LOCKED_PLUGINS), "day_start_equity": round(float(initial_cash), 2), "breakpoints": [], "day_history": [], "reveal_data": None}
-    state = store.create_universe(name=str(name or f"时光战役 {date8_to_iso(d8)}").strip(), mode="tm_campaign", initial_cash=initial_cash, trade_date=d8, sim_time="08:30:00", meta={"replay": replay_meta}, set_active=True)
+    state = store.create_universe(name=str(name or f"时光战役 {date8_to_iso(d8)}").strip(), mode="tm_campaign", uid=uid, initial_cash=initial_cash, trade_date=d8, sim_time="08:30:00", meta={**(meta if isinstance(meta, dict) else {}), "replay": replay_meta}, set_active=bool(set_active))
     state["watchlist"] = wl_codes
     state = store.save_universe(state)
     uid = str(state["uid"])
@@ -774,8 +774,8 @@ def next_day_campaign(store: SimStore, md: SimMarketData, *, session_id: str | N
     return {"session": build_replay_session_payload(st, store, md, refresh_marks=True), "roll_result": roll_res, "notice": f"⏭ 已推进至第 {rm['day_index']} 日 {date8_to_iso(nxt_d8)} 08:30 盘前晨读"}
 
 @_locked_replay_uid
-def stop_campaign(store: SimStore, *, session_id: str | None = None, md: SimMarketData | None = None) -> dict[str, Any]:
-    st = _resolve_replay_state(store, session_id=session_id)
+def stop_campaign(store: SimStore, *, session_id: str | None = None, md: SimMarketData | None = None, set_active: bool = True) -> dict[str, Any]:
+    st = _resolve_replay_state(store, session_id=session_id) if (set_active or (session_id and session_id != "active")) else None
     if stopped_uid := (str(st["uid"]) if st else None):
         with _FAST_LOCK:
             if stopped_uid in _FAST_STATE_CACHE:
@@ -785,7 +785,7 @@ def stop_campaign(store: SimStore, *, session_id: str | None = None, md: SimMark
         if md is not None:
             md.clear_mem_cache(stopped_uid)
         _preload.clear_session_preload(stopped_uid)
-    store.set_active_universe("replay", None)
+    if set_active: store.set_active_universe("replay", None)
     return {"stopped_uid": stopped_uid, "active": False}
 
 @_locked_replay_uid
