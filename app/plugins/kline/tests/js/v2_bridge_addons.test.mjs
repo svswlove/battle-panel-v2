@@ -98,6 +98,7 @@ test('news_bulb: filters important news, builds markers, hitTests, and fetches /
   assert.equal(isImportantNews({ importance: 3, major: 0 }), true);
   assert.equal(isImportantNews({ importance: 1, major: 1 }), true);
   assert.equal(isImportantNews({ importance: 2, major: 0 }), false);
+  assert.equal(isImportantNews({ importance: 2, major: 0, stock_important: true }), true);
   assert.equal(extractNewsDate8({ trade_date: '2026-12-10' }), '20261210');
 
   const rows = [
@@ -136,7 +137,7 @@ test('news_bulb: filters important news, builds markers, hitTests, and fetches /
   const res = await bulb.onStockChange('600519.SH');
   assert.equal(res.length, 3);
   assert.equal(called.length, 1);
-  assert.equal(called[0], '/api/p/news/list?code=600519.SH&days=30&view=all&limit=40');
+  assert.equal(called[0], '/api/p/news/list?code=600519.SH&days=30&view=all&hide_noise=true&limit=40');
   assert.equal(bulb.getNewsPrimitive().getState().points.length, 1);
 });
 

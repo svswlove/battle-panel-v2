@@ -347,7 +347,7 @@ def test_db_missing_returns_503(tmp_path):
 # ---------------------------------------------------------------- 静态禁令
 
 def test_plugin_has_no_direct_sqlite(tmp_path):
-    for name in ("backend.py", "cleaning.py", "grading.py"):
+    for name in ("backend.py", "cleaning.py", "grading.py", "stock_filter.py"):
         src = (PLUGIN_DIR / name).read_text(encoding="utf-8")
         assert "sqlite3.connect" not in src
         assert "subprocess" not in src
@@ -777,3 +777,125 @@ def test_latest_default_sa_cursor_short_circuit_and_filters(tmp_path):
     app_missing = FastAPI()
     app_missing.include_router(backend.register(NoDbCtx()), prefix="/api/p/news")
     assert TestClient(app_missing).get("/api/p/news/latest").status_code == 503
+
+
+# ---------------------------------------------------------------- 个股 K 线强清洗（strict）
+
+def test_list_by_code_strict_stock_cleaning(tmp_path):
+    """按 code 查询默认 strict=true：剔除板块拉升/涨停播报/复盘汇总/ETF软文/付费专栏/券商研报/子串误撞/被动客户陪衬/U5，保留个股重要实质信息。"""
+    db = tmp_path / "news_stock_clean.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(SCHEMA)
+    t0 = T0
+    sample = [
+        # --- 必须剔除 ---
+        ("em:sec1", "em", t0, "半导体板块短线拉升 上海贝岭涨停",
+         "半导体板块短线拉升，上海贝岭涨停，大港股份等跟涨。", "002077 600171", "", "U1"),
+        ("cls:lim1", "cls", t0 - 60, "北方华创触及涨停",
+         "北方华创触及涨停，成交额超30亿元。", "002371", "", "U1"),
+        ("cls:rec1", "cls", t0 - 120, "午评：科创50指数半日涨0.63% 人形机器人概念股集体走强",
+         "午评：科创50涨0.63%，大港股份、恒玄科技等走强。", "002077", "", "U1"),
+        ("cls:rec2", "cls", t0 - 180, "12月15日连板股分析：高位股退潮 市场连板高度降至3板",
+         "12月15日连板股分析，北方华创、大港股份表现活跃。", "002371 002077", "", "U1"),
+        ("cls:dig1", "cls", t0 - 240, "财联社12月15日早间新闻精选",
+         "1、央行开展逆回购；2、大港股份拟投资6.7亿元。", "002077", "", "U2"),
+        ("cls:dig2", "cls", t0 - 300, "12月16日股市避雷针",
+         "今日避雷针：大港股份等提示风险。", "002077", "", "U0"),
+        ("em:etf1", "em", t0 - 360, "端侧AI终端密集落地！科创芯片设计ETF永赢（589420）盘中涨超2.7%",
+         "科创芯片设计ETF永赢盘中涨超2.7%，成分股恒玄科技涨超6%。", "688608 589420", "", "U3"),
+        ("cls:ad1", "cls", t0 - 420, "【公告全知道】华为昇腾+算力租赁！这家公司累计签订大单",
+         "①这家公司业务推进；②存储芯片+恒玄科技！", "688608", "", "U2"),
+        ("cls:ad2", "cls", t0 - 480, "【点金互动易】半导体设备+液冷，这家公司深度配套北方华创",
+         "【点金互动易】这家公司深度配套北方华创等头部客户。", "002371", "", "U2"),
+        ("cls:ad3", "cls", t0 - 540, "【大佬持仓跟踪】半导体+陶瓷载板，这家公司客户包括北方华创",
+         "【大佬持仓跟踪】这家公司客户包括北方华创。", "002371", "", "U2"),
+        ("em:sub1", "em", t0 - 600, "AI眼镜热度升温 深圳华强北商户尝甜头",
+         "AI眼镜热度升温，深圳华强北商户出货量增长。", "000062", "", "U0"),
+        ("em:sub2", "em", t0 - 660, "雅创电子：并购重组事项拟近期上会审核",
+         "雅创电子公告称，拟购买深圳市怡海能达45%股权。", "002583 301099", "", "U1"),
+        ("cls:brk1", "cls", t0 - 720, "中信建投：看好明年黄金珠宝板块机遇",
+         "中信建投研报称，金价回调短空长多，看好黄金珠宝板块。", "601066", "", "U1"),
+        ("cls:brk2", "cls", t0 - 780, "中信建投：国产白蛋白批签发占比提升 多家企业布局重组白蛋白研发",
+         "中信建投指出，多家药企布局重组白蛋白研发。", "601066", "", "U1"),
+        ("em:pas1", "em", t0 - 840, "星源材质旗下邦瓷电子MFC业务单季净利2000万，订单终端客户包括北方华创、新凯来等",
+         "星源材质旗下邦瓷电子订单终端客户包括北方华创等。", "002371", "", "U2"),
+        ("cls:u5", "cls", t0 - 900, "深圳华强：刘慧军辞任公司副总裁职务",
+         "深圳华强公告称，刘慧军辞任公司副总裁职务。", "000062", "", "U5"),
+        # --- 必须保留且 stock_important=True ---
+        ("cls:ok_dg", "cls", t0 - 1000, "大港股份：子公司拟投资6.7亿元实施集成电路先进测试产能建设项目",
+         "大港股份(002077.SZ)公告称，子公司拟投资6.7亿元实施先进测试产能建设项目。", "002077", "", "U1"),
+        ("cls:ok_vk", "cls", t0 - 1060, "万科A：召开中期票据持有人会议审议展期事项",
+         "万科A公告称，召开中期票据持有人会议审议展期事项。", "", "", "U0"),
+        ("cls:ok_xs", "cls", t0 - 1120, "4天3板兴森科技：股票交易异常波动 公司经营未发生重大变化",
+         "兴森科技(002436.SZ)公告称，股票交易异常波动，公司经营未发生重大变化。", "002436", "", "U1"),
+        ("cls:ok_hq", "cls", t0 - 1180, "股价7个交易日5板 深圳华强提示风险",
+         "深圳华强公告称，股价短期涨幅较大，敬请广大投资者注意二级市场交易风险。", "000062", "", "U0"),
+        ("cls:ok_df", "cls", t0 - 1240, "东方证券：收购上海证券100%股权完成过户",
+         "东方证券公告称，收购上海证券100%股权已完成过户登记。", "600958", "", "U4"),
+        ("cls:ok_zy", "cls", t0 - 1300, "中银证券：公开发行不超20亿元短期公司债券获证监会同意注册批复",
+         "中银证券公告称，公开发行不超20亿元短期公司债券获证监会同意注册批复。", "601696", "", "U2"),
+    ]
+    for uid, src, ts, title, content, codes, lvl, use in sample:
+        conn.execute(
+            "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+            "title,content,url,source_level,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid, src, uid.split(":")[1], ts, "20261215", "", "2026-12-15T15:00:00+08:00",
+             title, content, "https://example.test/" + uid, lvl, codes, ""),
+        )
+        conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES(?,?,?)", (uid, use, "u3.0"))
+    conn.execute("INSERT INTO source_state(source,status,last_success_at,last_nonempty_at) "
+                 "VALUES('cls','ok','2026-12-15 15:00:00','2026-12-15 15:00:00')")
+    conn.commit()
+    conn.close()
+
+    names_doc = {
+        "names": {
+            "002077": "大港股份", "002371": "北方华创", "688608": "恒玄科技",
+            "000062": "深圳华强", "002583": "海能达", "601066": "中信建投",
+            "000002": "万 科Ａ", "002436": "兴森科技", "600958": "东方证券", "601696": "中银证券",
+        },
+        "etfs": {"589420": "科创芯片设计ETF永赢"},
+    }
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, {"meta": {}, "items": []}, names_doc)), prefix="/api/p/news")
+    c = TestClient(app)
+
+    # 1. 大港股份：只留 6.7 亿投资公告，剔除板块拉升/午评/连板/精选/避雷针
+    dg = c.get("/api/p/news/list?code=002077.SZ&days=30&view=all&hide_noise=true").json()
+    assert [r["uid"] for r in dg["rows"]] == ["cls:ok_dg"]
+    assert dg["rows"][0]["stock_important"] is True
+    assert dg["strict"] is True and dg["filtered_out"] >= 4
+
+    # 2. 北方华创：触及涨停/连板/付费专栏/被动客户陪衬全部剔除 -> 0 条
+    bh = c.get("/api/p/news/list?code=002371.SZ&days=30&view=all&hide_noise=true").json()
+    assert bh["rows"] == []
+
+    # 3. 恒玄科技：ETF软文 + 公告全知道全部剔除 -> 0 条
+    assert c.get("/api/p/news/list?code=688608.SH&days=30&view=all&hide_noise=true").json()["rows"] == []
+
+    # 4. 深圳华强：挡掉「深圳华强北」与 U5 辞任，保留「提示风险」且 stock_important=True
+    hq = c.get("/api/p/news/list?code=000062.SZ&days=30&view=all&hide_noise=true").json()
+    assert [r["uid"] for r in hq["rows"]] == ["cls:ok_hq"]
+    assert hq["rows"][0]["stock_important"] is True
+
+    # 5. 海能达：挡掉「深圳市怡海能达」子串误撞 -> 0 条
+    assert c.get("/api/p/news/list?code=002583.SZ&days=30&view=all&hide_noise=true").json()["rows"] == []
+
+    # 6. 中信建投：挡掉券商卖方研报（含「重组白蛋白研发」）-> 0 条
+    assert c.get("/api/p/news/list?code=601066.SH&days=30&view=all&hide_noise=true").json()["rows"] == []
+
+    # 7. 万科A（表内「万 科Ａ」全角+空格）：NFKC+去空格归一命中展期公告且 stock_important=True
+    vk = c.get("/api/p/news/list?code=000002.SZ&days=30&view=all&hide_noise=true").json()
+    assert [r["uid"] for r in vk["rows"]] == ["cls:ok_vk"]
+    assert vk["rows"][0]["stock_important"] is True
+
+    # 8. 兴森科技异常波动、东方证券收购过户、中银证券公司债批复均保留且 stock_important=True
+    for code, expected_uid in (("002436.SZ", "cls:ok_xs"), ("600958.SH", "cls:ok_df"), ("601696.SH", "cls:ok_zy")):
+        res = c.get(f"/api/p/news/list?code={code}&days=30&view=all&hide_noise=true").json()
+        assert [r["uid"] for r in res["rows"]] == [expected_uid]
+        assert res["rows"][0]["stock_important"] is True
+
+    # 9. strict=false 回退：大港股份返回未过滤的板块拉升/午评等条目
+    dg_raw = c.get("/api/p/news/list?code=002077.SZ&days=30&view=all&strict=false").json()
+    assert dg_raw["strict"] is False
+    assert dg_raw["total"] >= 5 and "em:sec1" in {r["uid"] for r in dg_raw["rows"]}

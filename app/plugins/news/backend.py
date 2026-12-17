@@ -12,8 +12,8 @@ from fastapi import APIRouter, HTTPException, Query
 from app.core.contract import get_sim_context, is_replay
 from app.shared.plugin_kit import load_sibling_module
 
-_ingest, _cleaning, _grading = (
-    load_sibling_module(__file__, __package__ or "", "news", m) for m in ("ingest", "cleaning", "grading")
+_ingest, _cleaning, _grading, _stock_filter = (
+    load_sibling_module(__file__, __package__ or "", "news", m) for m in ("ingest", "cleaning", "grading", "stock_filter")
 )
 TZ = timezone(timedelta(hours=8))
 USABILITY_ORDER, TRADEABLE, DEFAULT_VIEW = ("U0", "U1", "U2", "U3", "U4", "U5"), ("U1", "U2"), "home"
@@ -77,10 +77,8 @@ def _parse_stocks_json(raw: str | None) -> dict[str, str]:
 def _code_in_text(code: str, text: str, names: dict | None, extra: dict | None = None) -> bool:
     if not code or not text:
         return False
-    if re.search(r"(?<!\d)" + re.escape(code) + r"(?!\d)", text):
-        return True
-    name = (names or {}).get(code) or (extra or {}).get(code)
-    return bool(name) and name in text
+    name = (names or {}).get(code) or (extra or {}).get(code) or ""
+    return _stock_filter.has_entity_mention(text, code, name)
 
 def _focus_info(ctx) -> tuple[set | None, dict[str, str], str]:
     try:
@@ -223,21 +221,49 @@ def register(ctx):  # noqa: ANN001
         return {"ok": True, "date": date8, "dates": dates, "latest_date": dates[0] if dates else "", "counts": {v: len(_slice_view(clusters, v)) for v in VIEWS}, "cleaning": cleaning, "health": _health(), "focus": {"ok": focus is not None, "count": len(focus or ()), "reason": focus_reason}, "cooldown": _ingest.cooldown_left()}
 
     @router.get("/list")
-    def list_rows(view: str = Query("major"), date: str = Query(""), q: str = Query(""), code: str = Query(""), days: int = Query(0, ge=0, le=365), hide_noise: bool = Query(False), limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT), offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    def list_rows(view: str = Query("major"), date: str = Query(""), q: str = Query(""), code: str = Query(""), days: int = Query(0, ge=0, le=365), hide_noise: bool = Query(False), strict: bool = Query(True), limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT), offset: int = Query(0, ge=0)) -> dict[str, Any]:
         if view not in VIEWS:
             raise HTTPException(400, f"view 只支持 {'/'.join(VIEWS)}")
         date8, (focus, fnames, focus_reason), extra = _resolve_date8(date), _focus_info(ctx), {}
         if code_raw := (code or "").strip():
             code6, span = _normalize_code6(code_raw), (days if days > 0 else 30)
-            extra, rows = {"code": code6, "days": span}, []
+            extra, rows = {"code": code6, "days": span, "strict": strict, "filtered_out": 0}, []
             if code6:
                 sname = (_load_names().get(code6) or fnames.get(code6) or "").strip()
                 try:
                     start8 = (datetime.strptime(date8, "%Y%m%d") - timedelta(days=max(1, span) - 1)).strftime("%Y%m%d")
                 except ValueError:
                     start8 = date8
-                raw = _fetch_news("r.trade_date >= ? AND r.trade_date <= ? AND (r.stock_codes LIKE ? OR r.title LIKE ? OR r.content LIKE ?)", [start8, date8, f"%{code6}%", f"%{sname or code6}%", f"%{sname or code6}%"], "COALESCE(g.member_count, 1) AS group_n", (q or "").strip(), focus, fnames, code6, sname)
-                rows = sorted([r for r in _fold_and_grade(raw) if not (hide_noise and r.get("is_noise"))], key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
+                variants = list(_stock_filter.name_variants(sname))
+                if sname and sname not in variants:
+                    variants.insert(0, sname)
+                if not variants:
+                    variants = [code6]
+                like_clauses = ["r.stock_codes LIKE ?"]
+                sql_args: list[Any] = [start8, date8, f"%{code6}%"]
+                for v in variants:
+                    like_clauses.append("r.title LIKE ? OR r.content LIKE ?")
+                    sql_args.extend([f"%{v}%", f"%{v}%"])
+                raw = _fetch_news(f"r.trade_date >= ? AND r.trade_date <= ? AND ({' OR '.join(like_clauses)})", sql_args, "COALESCE(g.member_count, 1) AS group_n", (q or "").strip(), focus, fnames, code6, sname)
+                graded = _fold_and_grade(raw)
+                if strict:
+                    kept, dropped = [], 0
+                    for r in graded:
+                        if hide_noise and r.get("is_noise"):
+                            dropped += 1
+                            continue
+                        tshow = r.get("title_show") or _cleaning.clean_title_show(r.get("title"), r.get("content"))
+                        lead = _cleaning.clean_body_lead(r.get("title"), r.get("content"), 140)
+                        ok_stk, _ = _stock_filter.is_stock_relevant_important(r, code6, sname, tshow, lead)
+                        if ok_stk:
+                            r["stock_important"] = _stock_filter.is_stock_important_marker(r, tshow)
+                            kept.append(r)
+                        else:
+                            dropped += 1
+                    extra["filtered_out"] = dropped
+                    rows = sorted(kept, key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
+                else:
+                    rows = sorted([r for r in graded if not (hide_noise and r.get("is_noise"))], key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
         else:
             rows = _slice_view(_load_day_clusters(date8, q, focus, fnames)[0], view, hide_noise=hide_noise)
         return {"ok": True, "view": view, "date": date8, **extra, "total": len(rows), "offset": offset, "limit": limit, "rows": rows[offset: offset + limit], "focus_ok": focus is not None, "focus_reason": focus_reason}

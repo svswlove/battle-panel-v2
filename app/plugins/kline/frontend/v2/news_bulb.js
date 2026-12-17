@@ -22,7 +22,7 @@ const NEWS_CSS = `
 .klv2-nr-ttl{font-size:14px;font-weight:600;color:var(--fg-strong);line-height:1.4;} .klv2-nr-meta{padding:8px 14px;font-size:11px;color:var(--dim);border-bottom:1px solid var(--line-soft);} .klv2-nr-body{padding:14px;overflow-y:auto;font-size:13px;line-height:1.65;color:var(--fg);white-space:pre-wrap;word-break:break-word;}
 `;
 
-export const isImportantNews = (item) => !!(item && typeof item === 'object' && (Number(item.importance || 0) >= 3 || Number(item.major || 0) === 1 || item.major === true));
+export const isImportantNews = (item) => !!(item && typeof item === 'object' && (Number(item.importance || 0) >= 3 || Number(item.major || 0) === 1 || item.major === true || item.stock_important === true));
 export function extractNewsDate8(item) {
   if (!item || typeof item !== 'object') return '';
   const digits = d8Of(item.trade_date || item.date || item.pub_date || item.pub_time);
@@ -103,7 +103,7 @@ export function createNewsBulb(store, chrome, candleChart, opts) {
     if (!c || isTiIndex(c) || !fetchFn) { allNews = []; impGroups = []; syncUi(); return []; }
     try {
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null; abortCtl = ctl;
-      const res = await fetchFn(`/api/p/news/list?code=${encodeURIComponent(c)}&days=30&view=all&limit=40`, ctl ? { cache: 'no-store', signal: ctl.signal } : { cache: 'no-store' });
+      const res = await fetchFn(`/api/p/news/list?code=${encodeURIComponent(c)}&days=30&view=all&hide_noise=true&limit=40`, ctl ? { cache: 'no-store', signal: ctl.signal } : { cache: 'no-store' });
       if (!res?.ok) throw new Error(`HTTP ${res?.status || 0}`);
       const data = await res.json().catch(() => null); if (seq !== fetchSeq) return allNews;
       allNews = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data?.items) ? data.items : []);
@@ -115,7 +115,7 @@ export function createNewsBulb(store, chrome, candleChart, opts) {
     const impCount = allNews.filter(isImportantNews).length, badge = bulbBtn.querySelector('.klv2-news-badge');
     bulbBtn.classList.toggle('is-lit', impCount > 0); bulbBtn.classList.toggle('is-open', isOpen());
     if (badge) { badge.textContent = impCount > 0 ? String(impCount) : ''; badge.hidden = impCount <= 0; }
-    bulbBtn.title = impCount > 0 ? `近30日有 ${impCount} 条重要关联快讯` : '关联快讯（近30日）';
+    bulbBtn.title = impCount > 0 ? `近30日有 ${impCount} 条重要个股快讯` : '重要关联快讯（近30日）';
     if (isOpen()) renderDrawer();
   }
   function locateDate(date8) {
@@ -142,9 +142,9 @@ export function createNewsBulb(store, chrome, candleChart, opts) {
     const list = filterDate8 ? allNews.filter((it) => extractNewsDate8(it) === filterDate8) : allNews;
     const rowsHtml = list.length ? list.map((it, i) => {
       const imp = isImportantNews(it), d8 = extractNewsDate8(it), ttl = it.title_show || it.title || it.summary || '（无标题）';
-      return `<div class="klv2-nd-item${imp ? ' is-imp' : ''}" data-nd-idx="${i}"><div class="klv2-nd-meta"><span>${esc(fmtDate8(d8))}${it.time ? ` ${esc(it.time)}` : ''}</span>${imp ? `<span class="klv2-nd-imp">${Number(it.major) === 1 ? '必看' : `重要 ★${it.importance || 3}`}</span>` : ''}</div><div class="klv2-nd-ttl">${esc(ttl)}</div><div class="klv2-nd-ft"><span>${esc(it.source || '')}</span>${d8 ? `<button type="button" class="klv2-nd-loc" data-nd-loc="${esc(d8)}">定位K线</button>` : ''}</div></div>`;
-    }).join('') : '<div class="klv2-nd-empty">近 30 日暂无关联快讯</div>';
-    drawerEl.innerHTML = `<div class="klv2-nd-hd"><span class="klv2-nd-title">关联快讯 (${list.length})</span><div class="klv2-nd-acts"><label class="klv2-nd-sw" title="在K线下方显示重要消息灯泡标记"><input type="checkbox" data-nd-marks="1"${markersEnabled ? ' checked' : ''}><span>K线标记</span></label><button type="button" class="klv2-mini-btn" data-nd-close="1">✕</button></div></div><div class="klv2-nd-list">${rowsHtml}</div>`;
+      return `<div class="klv2-nd-item${imp ? ' is-imp' : ''}" data-nd-idx="${i}"><div class="klv2-nd-meta"><span>${esc(fmtDate8(d8))}${it.time ? ` ${esc(it.time)}` : ''}</span>${imp ? `<span class="klv2-nd-imp">${Number(it.major) === 1 ? '必看' : (Number(it.importance || 0) >= 3 ? `重要 ★${it.importance}` : '重要')}</span>` : ''}</div><div class="klv2-nd-ttl">${esc(ttl)}</div><div class="klv2-nd-ft"><span>${esc(it.source || '')}</span>${d8 ? `<button type="button" class="klv2-nd-loc" data-nd-loc="${esc(d8)}">定位K线</button>` : ''}</div></div>`;
+    }).join('') : '<div class="klv2-nd-empty">近 30 日暂无重要个股快讯</div>';
+    drawerEl.innerHTML = `<div class="klv2-nd-hd"><span class="klv2-nd-title">重要快讯 (${list.length})</span><div class="klv2-nd-acts"><label class="klv2-nd-sw" title="在K线下方显示重要消息灯泡标记"><input type="checkbox" data-nd-marks="1"${markersEnabled ? ' checked' : ''}><span>K线标记</span></label><button type="button" class="klv2-mini-btn" data-nd-close="1">✕</button></div></div><div class="klv2-nd-list">${rowsHtml}</div>`;
     drawerEl._shownList = list;
   }
   const open = (filterDate8) => { if (!drawerEl) return; renderDrawer(filterDate8); drawerEl.hidden = false; bulbBtn?.classList.add('is-open'); };
