@@ -275,6 +275,13 @@ sys.path.insert(0, str(root))
 from app.core import quotes as _core_quotes
 _core_quotes._client = lambda: None
 _core_quotes._hist_client = lambda: None
+# quotes_tdx was extracted into a provider plugin with its own client: stub it too so the offline DEMO probe never dials eltdx in CI (5s plugin timeout => 504)
+try:
+    from app.plugins.quotes_tdx import client as _qtdx_client
+    _qtdx_client._client = lambda: None
+    _qtdx_client._hist_client = lambda: None
+except Exception:
+    pass
 from app.core.main import create_app
 
 app = create_app(plugins_dir=root / "app" / "plugins", web_dir=root / "app" / "web")
