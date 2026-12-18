@@ -5,12 +5,13 @@ from __future__ import annotations
 import inspect
 import os
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from fastmcp import FastMCP
-from fastmcp.server.dependencies import get_http_headers
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+if TYPE_CHECKING:
+    from fastmcp import FastMCP
 
 from tools.agent_arena.auth import ArenaAuthError, ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.mcp_replay_tools import REPLAY_TOOL_NAMES, register_replay_tools
@@ -65,6 +66,8 @@ def _resolve_token(explicit_token: str | None, default_token: str | None) -> str
     if explicit_token and str(explicit_token).strip():
         return str(explicit_token).strip()
     try:
+        from fastmcp.server.dependencies import get_http_headers  # noqa: PLC0415
+
         hdrs = get_http_headers(include_all=True) or {}
         if tok := _extract_bearer(hdrs):
             return tok
@@ -109,8 +112,10 @@ def dispatch_tool_call(service: ArenaService, tool_name: str, token: str, kwargs
         ) from None
 
 
-def build_mcp_server(service: ArenaService, *, default_token: str | None = None) -> FastMCP:
+def build_mcp_server(service: ArenaService, *, default_token: str | None = None) -> "FastMCP":
     """构造挂载全部 18 个 V1 MCP 工具与 /arena/* 本机回退路由的 FastMCP 实例。"""
+    from fastmcp import FastMCP  # noqa: PLC0415
+
     mcp = FastMCP(
         name="agent-arena",
         instructions="panel-v2 Agent Arena 外置独立白盒竞技场网关（仅限 127.0.0.1 本机访问）。",
