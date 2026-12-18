@@ -26,7 +26,6 @@ const (
 	swShow                = 5
 	swMaximize            = 3
 	swRestore             = 9
-	hwndBroadcast         = 0xFFFF
 )
 
 var (
@@ -51,6 +50,7 @@ var (
 	procLookupIconIdFromDirEx    = user32DLL.NewProc("LookupIconIdFromDirectoryEx")
 	procMessageBoxW              = user32DLL.NewProc("MessageBoxW")
 	procFindWindowW              = user32DLL.NewProc("FindWindowW")
+	procFindWindowExW            = user32DLL.NewProc("FindWindowExW")
 	procIsIconic                 = user32DLL.NewProc("IsIconic")
 	procGetCurrentThreadId       = kernel32DLL.NewProc("GetCurrentThreadId")
 )
@@ -215,21 +215,39 @@ func BringWindowToFront(hwnd uintptr) {
 	}
 }
 
-func BroadcastActivateWindow() {
-	ptr, _ := syscall.UTF16PtrFromString(activateWindowMsgName)
-	msg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(ptr)))
-	if msg != 0 {
-		_, _, _ = procPostMessageW.Call(hwndBroadcast, msg, 0, 0)
-	}
-	// 同时按标题查找已打开窗口并尝试置顶
+// bringWebviewToFront 只把已存在的 WebView2 面板窗口置顶（绝不发广播消息，避免唤醒消息自激循环）。
+func bringWebviewToFront() bool {
 	for _, title := range []string{"作战面板 v2 · Battle Panel", "作战面板 v2 · 引导设置"} {
 		tPtr, _ := syscall.UTF16PtrFromString(title)
 		hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(tPtr)))
 		if hwnd != 0 {
 			BringWindowToFront(hwnd)
-			break
+			return true
 		}
 	}
+	return false
+}
+
+// BroadcastActivateWindow 唤醒已运行的托盘主管家：精准投递 activateMsg 给托盘窗口类（class）的所有顶层窗口，
+// 再按标题把已打开的面板窗口置顶。
+// 严禁改回 HWND_BROADCAST：那会把唤醒消息广播给全系统每个顶层窗口（包括托盘窗口自己 + 另一个实例的托盘），
+// 托盘收到又回广播 → 自激回环（窗口不断被重新拉起、点 × 秒复活、全系统消息队列被灌满卡死）。
+func BroadcastActivateWindow() {
+	ptr, _ := syscall.UTF16PtrFromString(activateWindowMsgName)
+	msg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(ptr)))
+	if msg != 0 {
+		cls, _ := syscall.UTF16PtrFromString(trayWindowClassName)
+		var after uintptr
+		for {
+			hwnd, _, _ := procFindWindowExW.Call(0, after, uintptr(unsafe.Pointer(cls)), 0)
+			if hwnd == 0 {
+				break
+			}
+			_, _, _ = procPostMessageW.Call(hwnd, msg, 0, 0)
+			after = hwnd
+		}
+	}
+	bringWebviewToFront()
 }
 
 func resolveWebViewDataDir(root string) string {
@@ -386,7 +404,8 @@ func (r *AppRuntime) OpenOrActivateWindow(path string, title string) {
 		oldCmd := r.webviewCmd
 		if samePath {
 			r.webviewMu.Unlock()
-			BroadcastActivateWindow()
+			// 同路径只置顶已有窗口，绝不再发唤醒广播（否则会与托盘 activateMsg 互相触发形成无限循环）
+			bringWebviewToFront()
 			return
 		}
 		// 目标路径变化（如 /v2/ ↔ /setup）：关闭旧窗口进程并切换到新页面

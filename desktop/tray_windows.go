@@ -11,10 +11,17 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
 	"unsafe"
+)
+
+// 托盘主管家的隐藏顶层窗口标识（BroadcastActivateWindow 靠 class 名精准投递唤醒消息）。
+const (
+	trayWindowClassName = "BattlePanelV2TrayWindowClass"
+	trayWindowTitle     = "BattlePanelV2Tray"
 )
 
 const (
@@ -146,6 +153,7 @@ type trayManager struct {
 	balloonMu    sync.Mutex
 	balloonTitle string
 	balloonBody  string
+	lastActNano  atomic.Int64 // activateMsg 唤醒节流：防消息风暴
 }
 
 var globalTray *trayManager
@@ -491,7 +499,11 @@ func (tm *trayManager) handleMenuCommand(id int) {
 func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	tm := globalTray
 	if tm != nil && msg == tm.activateMsg && tm.activateMsg != 0 {
-		tm.openMainOrSetup()
+		// 唤醒消息节流（300ms 内只认一次）：即使外部反复发/多实例互唤，也不会把消息队列打爆
+		now := time.Now().UnixNano()
+		if prev := tm.lastActNano.Swap(now); prev == 0 || now-prev > int64(300*time.Millisecond) {
+			tm.openMainOrSetup()
+		}
 		return 0
 	}
 	switch msg {
@@ -549,8 +561,8 @@ func RunTrayLoop(rt *AppRuntime, openInitialWindow bool) error {
 	defer runtime.UnlockOSThread()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	clsName, _ := syscall.UTF16PtrFromString("BattlePanelV2TrayWindowClass")
-	winTitle, _ := syscall.UTF16PtrFromString("BattlePanelV2Tray")
+	clsName, _ := syscall.UTF16PtrFromString(trayWindowClassName)
+	winTitle, _ := syscall.UTF16PtrFromString(trayWindowTitle)
 
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
