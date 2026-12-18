@@ -53,7 +53,7 @@ def build_mainline(ctx: Any, level: Optional[str] = None, ver: Optional[str] = N
         res: Dict[str, Any] = {
             "available": False, "version": active_ver, "v3_engine_version": "",
             "reason": ("回放态已封存现态 0AMV 主线（防未来函数剧透；无历史归档时自动降级）" if in_replay
-                       else "0AMV 主线产物尚未生成（请跑 夏天-activity\\工具\\amv_mainline_v3.py 或 amv_mainline.py）"),
+                       else "0AMV 主线产物尚未生成（请运行 python tools/mainline_v3.py 或 python tools/daily_update.py；无 numpy/pandas 环境可用 tools/mainline_engine.py）"),
             "asof": "", "amv_regime": {}, "mkt_state3": "", "counts": {}, "by_level_counts": {}, "lifecycle_counts": {},
             "macro_theme_count": 0, "parasite_blocked_concepts": 0, "macro_themes": [], "sectors": [], "by_code": {},
             "concept_clusters": [], "concept_to_cluster": {},

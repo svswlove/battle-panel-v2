@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0AMV 主线雷达 v3 · 通用开源降级计算引擎（`--data-dir` 模式，纯标准库）。"""
+"""0AMV 主线雷达 v3 · 纯标准库轻量兜底引擎（`--data-dir` 模式，供无 numpy/pandas 环境回退；完整生产版见 `tools/mainline_v3.py`）。"""
 from __future__ import annotations
 
 import sqlite3
@@ -14,7 +14,7 @@ except ImportError:
 from .demo import _mk_cluster, _mk_envelope, _mk_sector_record, _mk_stock_summary_item, _mk_sub_chip, _register_sector_roles
 
 OPEN_ENGINE_VERSION = "ml_v3_open_degraded_1.0"
-OPEN_CALIBER = "开源通用降级口径（仅基础 AMV 份额 + 普通 OHLCV 等权横截面百分位；不含私有 track_data 与生产精调阈值，不可与生产版直接混比）"
+OPEN_CALIBER = "开源通用降级口径（无 numpy/pandas 时的纯标准库轻量兜底版：仅基础 AMV 份额 + 普通 OHLCV 等权横截面百分位；完整生产公式与精调阈值已随仓开源于 tools/mainline_v3.py，两者口径不同请勿混比）"
 _cols = lambda con, tbl: set(_C.table_cols(con, tbl)) if _C.table_exists(con, tbl) else set()
 _norm_d = lambda raw: _C.fmt_d10(raw) or str(raw or "").strip()
 _fmt_d = lambda nd, dashed: nd if dashed else nd.replace("-", "")
@@ -306,7 +306,7 @@ def _classify_sector(score: float, crowd_warn: bool, r: Dict[str, Any]) -> Tuple
     return "D", "NON", "平淡", "watch", "PASSIVE_FADED_D", 0, 0, "", "开源降级口径：强度低于主线门槛"
 
 def build_degraded_payload(data_dir: Path, asof: Optional[str] = None) -> Dict[str, Any]:
-    """基于 `--data-dir` 公开/基础 AMV + OHLCV 指标生成开源降级版 v3 JSON。"""
+    """基于 `--data-dir` 基础 AMV + OHLCV 指标生成纯标准库兜底版 v3 JSON（完整生产版请用 `tools/mainline_v3.py`）。"""
     if not (ddir := data_dir.expanduser().resolve()).is_dir():
         raise FileNotFoundError(f"数据目录不存在：{ddir}")
     day, warnings = _resolve_asof(ddir, asof)

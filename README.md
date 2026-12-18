@@ -89,7 +89,7 @@ app/
   lib/           随包口径纯函数库（amv_contrib / amv_regime / amv_struct_tag / panel_scores / indicators / panic_breadth）
 config/          panel_artifacts.json（41 份数据产物契约清单）
 docs/            契约文档、架构图与 DEMO 截图（docs/images/）
-tools/           公开仓工具链（amv_engine.py / live_collector.py / daily_update.py / seed_demo.py / mainline_engine.py / score_engine.py / data_sources/*）
+tools/           公开仓工具链（amv_engine.py / mainline_v3.py / mainline_engine.py / live_collector.py / daily_update.py / seed_demo.py / score_engine.py / data_sources/*）
 ```
 
 ### 19 个业务插件一览
@@ -165,9 +165,13 @@ python -m uvicorn app.core.main:app --host 127.0.0.1 --port 8810
 # Windows 也可直接运行 .\run.ps1
 ```
 
-若已具备符合 [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) 结构的本地 SQLite 基础库，可运行开源降级版主线引擎：
+若已具备符合 [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) 结构的本地 SQLite 基础库，可直接运行随仓开源的完整生产版主线引擎（需 `numpy` + `pandas`；极简纯标准库环境可改用兜底版 `tools/mainline_engine.py`）：
 
 ```bash
+# 完整生产口径（推荐，默认写入 <data_dir>/panel/amv_mainline_v3_latest.json，可用 --out 指定路径）
+python tools/mainline_v3.py --data-dir /path/to/your_data
+
+# 无 numpy/pandas 时的纯标准库轻量兜底版
 python tools/mainline_engine.py --data-dir /path/to/your_data --out /path/to/output_dir
 ```
 
