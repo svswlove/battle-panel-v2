@@ -583,3 +583,290 @@ def test_fe_no_dom_collection_mutation() -> None:
                             continue
                         bad.append(f"{rel}:{idx} [{kind}]: {ln.strip()[:120]}")
     assert bad == [], "DOM collection mutations fail in real browsers:\n" + "\n".join(bad)
+
+
+def _find_eager_tdz(code: str) -> list[tuple[int, str, int]]:
+    """Detect `const`/`let`/`class` bindings referenced eagerly in the same function activation before initialization."""
+    toks = _tokenize_js(code)
+    n = len(toks)
+
+    def match_paren(open_idx: int) -> int:
+        depth, j = 1, open_idx + 1
+        while j < n and depth > 0:
+            depth += (toks[j][1] == "(") - (toks[j][1] == ")")
+            j += 1
+        return j - 1
+
+    def match_brace(open_idx: int) -> int:
+        depth, j = 1, open_idx + 1
+        while j < n and depth > 0:
+            depth += (toks[j][1] in ("{", "${")) - (toks[j][1] == "}")
+            j += 1
+        return j - 1
+
+    def collect_pat(idx: int, stop: tuple[str, ...]) -> tuple[int, list[tuple[str, int, int]]]:
+        out: list[tuple[str, int, int]] = []
+        depth = 0
+        while idx < n:
+            k, v, ln = toks[idx]
+            if depth == 0 and v in stop:
+                break
+            if v in ("(", "[", "{"):
+                depth += 1
+                idx += 1
+                continue
+            if v in (")", "]", "}"):
+                depth -= 1
+                if depth < 0:
+                    break
+                idx += 1
+                continue
+            if k == "id":
+                if idx + 1 < n and toks[idx + 1][1] == ":":
+                    idx += 2
+                    continue
+                out.append((v, idx, ln))
+                idx += 1
+                if idx < n and toks[idx][1] == "=":
+                    d2, idx = 0, idx + 1
+                    while idx < n:
+                        v2 = toks[idx][1]
+                        if d2 == 0 and (v2 in (",", ")", "]", "}") or v2 in stop):
+                            break
+                        d2 += (v2 in ("(", "[", "{", "${")) - (v2 in (")", "]", "}"))
+                        idx += 1
+                continue
+            idx += 1
+        return idx, out
+
+    fn_spans: list[tuple[int, int]] = []
+    for_spans: list[tuple[int, int, set[str]]] = []
+    tdz_decls: dict[int, dict[str, tuple[int, int]]] = {}
+    hoisted_decls: dict[int, set[str]] = {-1: set(_BROWSER_GLOBALS)}
+    lhs_idxs: set[int] = set()
+    bstack = [-1]
+    i = 0
+
+    def end_of_stmt(start_idx: int) -> int:
+        k_ = start_idx
+        d_s = 0
+        while k_ < n:
+            tv = toks[k_][1]
+            if d_s == 0 and tv in (";", "}"):
+                return k_
+            if tv in ("(", "[", "{", "${"):
+                d_s += 1
+            elif tv in (")", "]", "}"):
+                d_s -= 1
+                if d_s == 0 and tv == "}":
+                    return k_
+            k_ += 1
+        return n - 1
+
+    while i < n:
+        k, v, ln = toks[i]
+        cur = bstack[-1]
+        if v == "{":
+            bstack.append(i)
+            i += 1
+            continue
+        if v == "${":
+            bstack.append(cur)
+            i += 1
+            continue
+        if v == "}":
+            if len(bstack) > 1:
+                bstack.pop()
+            i += 1
+            continue
+        if k == "kw" and v == "import" and (i + 1 >= n or toks[i + 1][1] != "("):
+            j = i + 1
+            while j < n and not (toks[j][0] == "kw" and toks[j][1] == "from") and toks[j][1] != ";":
+                if toks[j][0] == "id":
+                    if j + 2 < n and toks[j + 1][1] == "as":
+                        hoisted_decls.setdefault(cur, set()).add(toks[j + 2][1])
+                        j += 3
+                        continue
+                    hoisted_decls.setdefault(cur, set()).add(toks[j][1])
+                j += 1
+            i = j
+            continue
+        if k == "kw" and v in ("const", "let", "var"):
+            is_tdz = v in ("const", "let")
+            in_for_hdr = i > 0 and toks[i - 1][1] == "("
+            for_scope: int | None = None
+            cp_for = -1
+            if in_for_hdr and is_tdz:
+                cp_for = match_paren(i - 1)
+                if cp_for + 1 < n and toks[cp_for + 1][1] == "{":
+                    for_scope = cp_for + 1
+            j = i + 1
+            for_names: set[str] = set()
+            while j < n:
+                j, items = collect_pat(j, (",", ";", "=", "in", "of", ")"))
+                end_init = j
+                if j < n and toks[j][1] == "=":
+                    d2, j = 0, j + 1
+                    while j < n:
+                        v2 = toks[j][1]
+                        if d2 == 0 and v2 in (",", ";", ")"):
+                            break
+                        d2 += (v2 in ("(", "[", "{", "${")) - (v2 in (")", "]", "}"))
+                        j += 1
+                    end_init = j
+                for nm, nidx, nln in items:
+                    lhs_idxs.add(nidx)
+                    if not is_tdz:
+                        hoisted_decls.setdefault(cur, set()).add(nm)
+                    elif in_for_hdr:
+                        for_names.add(nm)
+                        if for_scope is not None:
+                            tdz_decls.setdefault(for_scope, {})[nm] = (nln, end_init)
+                    else:
+                        tdz_decls.setdefault(cur, {}).setdefault(nm, (nln, end_init))
+                if j < n and toks[j][1] == ",":
+                    j += 1
+                    continue
+                break
+            if in_for_hdr and is_tdz and for_scope is None and cp_for >= 0 and for_names:
+                for_spans.append((cp_for + 1, end_of_stmt(cp_for + 1), for_names))
+            i += 1
+            continue
+        if k == "kw" and v == "class":
+            if i + 1 < n and toks[i + 1][0] == "id":
+                nm = toks[i + 1][1]
+                lhs_idxs.add(i + 1)
+                j = i + 2
+                while j < n and toks[j][1] != "{":
+                    j += 1
+                end_cls = match_brace(j) if j < n else j
+                tdz_decls.setdefault(cur, {}).setdefault(nm, (ln, end_cls))
+            i += 1
+            continue
+        if k == "kw" and v == "function":
+            j = i + 2 if i + 1 < n and toks[i + 1][1] == "*" else i + 1
+            ps: set[str] = set()
+            if j < n and toks[j][0] == "id":
+                hoisted_decls.setdefault(cur, set()).add(toks[j][1])
+                ps.add(toks[j][1])
+                j += 1
+            if j < n and toks[j][1] == "(":
+                cp = match_paren(j)
+                _, pi = collect_pat(j + 1, (")",))
+                ps.update(x[0] for x in pi)
+                if cp + 1 < n and toks[cp + 1][1] == "{":
+                    cb = match_brace(cp + 1)
+                    fn_spans.append((j, cb))
+                    hoisted_decls.setdefault(cp + 1, set()).update(ps)
+            i += 1
+            continue
+        if k == "id" and i + 1 < n and toks[i + 1][1] == "=>":
+            if i + 2 < n and toks[i + 2][1] == "{":
+                cb = match_brace(i + 2)
+                fn_spans.append((i, cb))
+                hoisted_decls.setdefault(i + 2, set()).add(v)
+            else:
+                d2, j = 0, i + 2
+                while j < n:
+                    v2 = toks[j][1]
+                    if d2 == 0 and v2 in (",", ";", ")", "]", "}"):
+                        break
+                    d2 += (v2 in ("(", "[", "{", "${")) - (v2 in (")", "]", "}"))
+                    j += 1
+                fn_spans.append((i, j - 1))
+            i += 1
+            continue
+        if v == "(":
+            cp = match_paren(i)
+            if cp + 1 < n and toks[cp + 1][1] == "=>":
+                _, pi = collect_pat(i + 1, (")",))
+                ps = {x[0] for x in pi}
+                if cp + 2 < n and toks[cp + 2][1] == "{":
+                    cb = match_brace(cp + 2)
+                    fn_spans.append((i, cb))
+                    hoisted_decls.setdefault(cp + 2, set()).update(ps)
+                else:
+                    d2, j = 0, cp + 2
+                    while j < n:
+                        v2 = toks[j][1]
+                        if d2 == 0 and v2 in (",", ";", ")", "]", "}"):
+                            break
+                        d2 += (v2 in ("(", "[", "{", "${")) - (v2 in (")", "]", "}"))
+                        j += 1
+                    fn_spans.append((i, j - 1))
+            elif (
+                i > 0
+                and (toks[i - 1][0] == "id" or (toks[i - 1][0] == "kw" and toks[i - 1][1] in _CONTEXTUAL_METHOD_KW))
+                and cp + 1 < n
+                and toks[cp + 1][1] == "{"
+            ):
+                prev2 = toks[i - 2][1] if i >= 2 else ""
+                if prev2 not in ("if", "while", "for", "switch", "with", "catch", "=>", "="):
+                    _, pi = collect_pat(i + 1, (")",))
+                    cb = match_brace(cp + 1)
+                    fn_spans.append((i, cb))
+                    hoisted_decls.setdefault(cp + 1, set()).update(x[0] for x in pi)
+        i += 1
+
+    fn_spans.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+
+    def inner_fn(idx: int) -> tuple[int, int]:
+        best = (-1, n + 1)
+        for a, b in fn_spans:
+            if a <= idx <= b and (b - a) < (best[1] - best[0]):
+                best = (a, b)
+            elif a > idx:
+                break
+        return best
+
+    hits: list[tuple[int, str, int]] = []
+    bstack = [-1]
+    in_imp = False
+    for idx, (k, v, ln) in enumerate(toks):
+        if k == "kw" and v == "import" and (idx + 1 >= n or toks[idx + 1][1] != "("):
+            in_imp = True
+        if in_imp:
+            if v == ";" or (k == "str" and idx > 0 and toks[idx - 1][1] == "from"):
+                in_imp = False
+            continue
+        if v == "{":
+            bstack.append(idx)
+            continue
+        if v == "${":
+            bstack.append(bstack[-1])
+            continue
+        if v == "}":
+            if len(bstack) > 1:
+                bstack.pop()
+            continue
+        if k != "id" or idx in lhs_idxs:
+            continue
+        pv = toks[idx - 1][1] if idx > 0 else ""
+        nx = toks[idx + 1][1] if idx + 1 < n else ""
+        if pv in (".", "?.", "function", "class", "as", "break", "continue") or nx in ("as", "=>") or (nx == ":" and pv != "?"):
+            continue
+        if any(a <= idx <= b and v in fns for a, b, fns in for_spans):
+            continue
+        for s in reversed(bstack):
+            if v in hoisted_decls.get(s, ()):
+                break
+            if v in tdz_decls.get(s, {}):
+                decl_ln, ready_idx = tdz_decls[s][v]
+                if idx < ready_idx and inner_fn(idx) == inner_fn(s if s >= 0 else 0):
+                    hits.append((ln, v, decl_ln))
+                break
+    return hits
+
+
+def test_all_prod_js_files_have_no_eager_tdz_references() -> None:
+    """Guard against Temporal Dead Zone (`ReferenceError: Cannot access 'X' before initialization`), e.g. passing `const fn` by value before its declaration."""
+    sample_bug = "export function mk() {\n  const ctl = init({ onRestore: restoreCp });\n  const restoreCp = () => 1;\n  return ctl;\n}\n"
+    assert _find_eager_tdz(sample_bug) == [(2, "restoreCp", 3)]
+
+    bad: dict[str, list[str]] = {}
+    for p in _prod_js_files():
+        hits = _find_eager_tdz(p.read_text(encoding="utf-8"))
+        if hits:
+            rel = p.relative_to(ROOT).as_posix()
+            bad[rel] = [f"L{ln}:{nm}(declared@L{dln})" for ln, nm, dln in hits]
+    assert bad == {}, f"Temporal Dead Zone (TDZ) references found in production JS: {bad}"

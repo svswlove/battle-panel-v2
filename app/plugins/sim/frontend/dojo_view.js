@@ -68,14 +68,14 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
         const ri = (!blindMode && session && !session.blind && session.real_info) || null;
         startSession({ scenario: 'random_blind', blind: blindMode, ts_code: ri?.ts_code, start_date: ri?.start_date, base_pos_pct: basePosPct });
       },
-      onStep: (mult) => { stopAuto(); stepByMode(mult); }, onTogglePlay: toggleAutoPlay,
+      onStep: (mult) => { stopAuto(); stepByMode(mult); }, onTogglePlay: () => toggleAutoPlay(),
       onCycleSpeed: () => { autoSpeed = SPEEDS[(SPEEDS.indexOf(autoSpeed) + 1) % SPEEDS.length]; dojoConsole.render(); },
       onToggleTurbo: () => (turboActive ? exitTurbo(turboPrev) : enterTurbo()),
-      onCheckpoint: saveCheckpoint, onRestore: restoreCheckpoint, onReveal: revealDojo,
+      onCheckpoint: () => saveCheckpoint(), onRestore: () => restoreCheckpoint(), onReveal: (a) => revealDojo(a),
       onPass: () => { if (!isIntraday) { stopAuto(); stepDojo({ step: '1d', pass_action: true }); } },
       onSelectLogic: (id) => { selectedLogic = selectedLogic === id ? '' : id; dojoConsole.render(); },
       onOrder: (side, ratio) => submitDojoOrder({ side, position_pct: ratio, order_type: 'market' }),
-      onCancelCond: cancelCondOrder, onSaveMistake: saveToMistakeBook,
+      onCancelCond: (cid) => cancelCondOrder(cid), onSaveMistake: () => saveToMistakeBook(),
     },
   });
 
@@ -253,31 +253,37 @@ export function createDojoView({ container, api, fixedMode = 'kline', storageKey
     } catch (err) { if (!destroyed) emitToast(errPrefix + extractErrorMessage(err)); return null; }
   }
 
-  const cancelCondOrder = (cid) => cid && runSimplePost(`/cond_order/${encodeURIComponent(cid)}/cancel`, '✓ 已撤销条件单', '撤单失败：', false);
+  function cancelCondOrder(cid) {
+    return cid && runSimplePost(`/cond_order/${encodeURIComponent(cid)}/cancel`, '✓ 已撤销条件单', '撤单失败：', false);
+  }
   async function saveCheckpoint() {
     if (destroyed || starting || ordering || !session || session.revealed) return null;
     await waitStep();
     return (!destroyed && session && !session.revealed) ? runSimplePost('/checkpoint', (r) => '💾 已存档：' + (r?.checkpoint?.label || '快照已保存'), '存档失败：', false) : null;
   }
-  const restoreCheckpoint = () => !ordering && getUid() && withStartLock(false, () => runSimplePost('/restore', (r) => '↩ 已回档至：' + (r?.restored?.label || '最近存档点'), '回档失败：', true));
-  const revealDojo = (allocations) => getUid() && withStartLock(false, async (myGen) => {
-    try {
-      const res = await postDojo('/reveal', allocations ? { allocations } : {});
-      if (stale(myGen)) return;
-      revealData = res?.reveal || res?.reveal_report || res;
-      session = res?.session || Object.assign({}, session, { revealed: true });
-      saveLastUid('');
-      if (isSeatMode(session)) renderSeatArena();
-      else {
-        dataCache.invalidate();
-        if (klineHost && session.display_code) klineHost.setCode(session.display_code, session.display_name || session.display_code);
-        syncHostVisuals({ forceBlind: true });
-        if (klineHost) await klineHost.refresh(false);
-        if (!stale(myGen)) syncHostVisuals();
-      }
-      if (!stale(myGen)) emitToast('🔓 真相已揭晓！后续真实走势已解锁至图表');
-    } catch (err) { if (!destroyed) emitToast('揭晓失败：' + extractErrorMessage(err)); }
-  });
+  function restoreCheckpoint() {
+    return !ordering && getUid() && withStartLock(false, () => runSimplePost('/restore', (r) => '↩ 已回档至：' + (r?.restored?.label || '最近存档点'), '回档失败：', true));
+  }
+  function revealDojo(allocations) {
+    return getUid() && withStartLock(false, async (myGen) => {
+      try {
+        const res = await postDojo('/reveal', allocations ? { allocations } : {});
+        if (stale(myGen)) return;
+        revealData = res?.reveal || res?.reveal_report || res;
+        session = res?.session || Object.assign({}, session, { revealed: true });
+        saveLastUid('');
+        if (isSeatMode(session)) renderSeatArena();
+        else {
+          dataCache.invalidate();
+          if (klineHost && session.display_code) klineHost.setCode(session.display_code, session.display_name || session.display_code);
+          syncHostVisuals({ forceBlind: true });
+          if (klineHost) await klineHost.refresh(false);
+          if (!stale(myGen)) syncHostVisuals();
+        }
+        if (!stale(myGen)) emitToast('🔓 真相已揭晓！后续真实走势已解锁至图表');
+      } catch (err) { if (!destroyed) emitToast('揭晓失败：' + extractErrorMessage(err)); }
+    });
+  }
 
   async function saveToMistakeBook() {
     const body = buildDojoMistakePayload(getUid(), getRv());

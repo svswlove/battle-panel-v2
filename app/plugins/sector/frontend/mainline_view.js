@@ -18,7 +18,7 @@ export const ML_CSS = `
 .sector-card .sec-subbar{margin:0 0 8px}.sector-card .sec-top-l,.sector-card .sec-top-r,.sector-card .sec-board-ctrls{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.sector-card .sec-top-r{margin-left:auto}
 .sector-card .sec-meta-inline,.sector-card .ml-hero-sub,.sector-card .ml-reason{font-family:var(--font-ui);font-size:11px;color:var(--dim)}.sector-card .sec-meta-inline{white-space:nowrap}.sector-card .ml-reason{line-height:1.4}
 .sector-card .sec-regime-pill,.sector-card .ml-regime{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:var(--r-base-pill,999px);font-family:var(--font-ui);font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap}
-.sector-card .sec-regime-pill{cursor:pointer}.sector-card .ml-regime{gap:6px;padding:4px 10px;font-size:12px}
+.sector-card .sec-regime-pill{cursor:pointer;background:var(--card2);color:var(--dim)}.sector-card .ml-regime{gap:6px;padding:4px 10px;font-size:12px}
 .sector-card .sec-regime-pill i,.sector-card .ml-regime i{width:6px;height:6px;border-radius:50%;background:currentColor}.sector-card .ml-regime i{width:7px;height:7px}
 .sector-card .sec-subbar[hidden],.sector-card .sec-board-ctrls[hidden],.sector-card .st-seg[hidden],.sector-card .sec-regime-pill[hidden],.sector-card .ml-cl-chips[hidden]{display:none}
 .sector-card .st-seg,.sector-card .ml-role-row,.sector-card .ml-cl-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.sector-card .st-seg{display:inline-flex}
