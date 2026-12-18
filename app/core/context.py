@@ -425,7 +425,7 @@ class PluginContext:
         "eltdx": (frozenset({"quotes", "quotes_ex", "live_quotes", "feed", "amv_live"}), ("envs/qmt312",)),
         "xtquant": (frozenset({"feed", "amv_live"}), ()),
         "xtquant.xtdata": (frozenset({"feed", "amv_live"}), ()),
-        "engine.executor.amv_live": (frozenset({"amv_live"}), ("", "engine")),
+        "engine.executor.amv_live": (frozenset({"amv_live"}), ("engine",)),
     }
 
     def import_provider_sdk(self, module_name: str) -> Any:
@@ -436,14 +436,14 @@ class PluginContext:
         req_caps, rel_dirs = rule
         if not (set(self.manifest.provides) & req_caps):
             raise PermissionError(f"插件 {self.id} 未在 manifest.provides 声明所需能力 {sorted(req_caps)}，禁止导入 {module_name}")
-        extra_paths = [str(paths.WS / rel if rel else paths.WS) for rel in rel_dirs]
+        target = "executor.amv_live" if module_name == "engine.executor.amv_live" else module_name
+        if target != module_name and not (paths.WS / "engine" / "executor" / "amv_live.py").is_file():
+            raise ModuleNotFoundError(f"No module named {module_name!r}")
         with _LIB_IMPORT_LOCK:
             path_before = list(sys.path)
             try:
-                for p in extra_paths:
-                    if p not in sys.path:
-                        sys.path.append(p)
-                return importlib.import_module(module_name)
+                sys.path[:0] = [str(paths.WS / rel if rel else paths.WS) for rel in rel_dirs]
+                return importlib.import_module(target)
             finally:
                 sys.path[:] = path_before
 

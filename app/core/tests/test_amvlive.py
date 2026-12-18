@@ -331,6 +331,42 @@ def test_sys_path_restored_after_import(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert str(engine) not in sys.path
 
 
+def test_namespace_ws_engine_not_shadowed_by_venv_engine_pkg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """回归：venv 下存在常规包 `engine/__init__.py`、而 `WS/engine` 无 `__init__.py` 时不得报 No module named 'engine.executor'。"""
+    import importlib
+
+    venv_root = tmp_path / "venv"
+    (venv_root / "engine").mkdir(parents=True)
+    (venv_root / "engine" / "__init__.py").write_text("SHADOW = True\n", encoding="utf-8")
+
+    ws_root = tmp_path / "ws"
+    (ws_root / "engine" / "executor").mkdir(parents=True)
+    # 注意：故意不建 ws_root/engine/__init__.py，贴合真实 OH-WorkSpace/engine 目录结构
+    (ws_root / "engine" / "executor" / "__init__.py").write_text("", encoding="utf-8")
+    (ws_root / "engine" / "executor" / "amv_live.py").write_text(
+        "def stocks_snapshot():\n"
+        "    return {'date': '2026-12-18', 'asof': '2026-12-18 13:25:00', 'all_amv': 1.35e13, 'stocks': {'000001': [1,2,3,4,5]}}\n",
+        encoding="utf-8",
+    )
+
+    filtered = [str(venv_root), *[p for p in sys.path if not (Path(p or ".") / "engine").is_dir()]]
+    monkeypatch.setattr(sys, "path", filtered)
+    monkeypatch.setattr(paths, "WS", ws_root)
+    for name in list(sys.modules):
+        if name in ("engine", "executor") or name.startswith(("engine.", "executor.")):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+    importlib.invalidate_caches()
+    # 预先导入干扰包 engine，确认不会劫持 executor.amv_live
+    shadow_mod = importlib.import_module("engine")
+    assert getattr(shadow_mod, "SHADOW", False) is True
+
+    before = list(sys.path)
+    doc = amvlive.snapshot()
+    assert doc is not None and doc["date"] == "2026-12-18"
+    assert amvlive.last_error() is None
+    assert sys.path == before
+
+
 def test_import_target_reports_import_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     filtered = [p for p in sys.path if not (Path(p or ".") / "engine").is_dir()]
     monkeypatch.setattr(sys, "path", filtered)
