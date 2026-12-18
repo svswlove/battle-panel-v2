@@ -28,11 +28,11 @@ export function timelineChipsHtml(tlState) {
 }
 
 function eventItemHtml(ev, selId) {
-  const st = statusInfo(ev.status);
+  const st = statusInfo(ev.status), stText = ev.causal_masked ? '推演中（防剧透）' : (ev.status || '—');
   return `<button type="button" class="ev-item${ev.id === selId ? ' on' : ''}${ev.quiet ? ' quiet' : ''}" data-tl-id="${esc(ev.id)}">`
-    + `<span class="ev-item-top"><span class="ev-item-name">${esc(ev.name)}</span><i class="ev-sdot ${st.cls}" title="${esc(st.label)}"></i></span>`
+    + `<span class="ev-item-top"><span class="ev-item-name">${esc(ev.name)}</span><i class="ev-sdot ${st.cls}" title="${esc(ev.causal_masked ? stText : st.label)}"></i></span>`
     + `<span class="ev-item-sub">最近 ${esc(ev.last || '—')} · ${esc(agoText(ev.days_ago))} · ${num(ev.node_count)} 节点</span>`
-    + `<span class="ev-item-sub">${ev.quiet ? `<span title="${esc(QUIET_HINT)}">安静</span> · ` : ''}${esc(ev.status || '—')}${ev.topic ? ` · ${esc(ev.topic)}` : ''}</span></button>`;
+    + `<span class="ev-item-sub">${ev.quiet ? `<span title="${esc(QUIET_HINT)}">安静</span> · ` : ''}${esc(stText)}${ev.topic ? ` · ${esc(ev.topic)}` : ''}</span></button>`;
 }
 
 export function timelineSideHtml(filtered, tlState) {
@@ -63,10 +63,12 @@ export function timelineDetailHtml(ev, data, openIdx) {
   if (!ev) return '<div class="ev-empty">当前筛选暂无事件，可在左侧选择或清空筛选条件。</div>';
   const st = statusInfo(ev.status), warnings = Array.isArray(data?.warnings) ? data.warnings : [], evTargets = targetsHtml(ev), nodes = Array.isArray(ev.nodes) ? ev.nodes : [];
   const flowHtml = nodes.length ? nodes.map((n, i) => (i === 0 ? '' : `<div class="ev-gap"><span class="ev-gap-line"></span><span class="ev-gap-txt">${esc(gapText(n))}</span></div>`) + nodeHtml(n, i, evTargets, openIdx)).join('') : '<div class="ev-empty">这条事件还没有节点。</div>';
-  const todayStr = data?.today || '今天';
-  return `<div class="ev-head"><div class="ev-head-top"><span class="ev-name">${esc(ev.name)}</span>${ev.topic ? `<span class="ev-topic">${esc(ev.topic)}</span>` : ''}<span class="ev-st-pill ${st.cls}">${esc(st.label)}</span>${ev.quiet ? `<span class="ev-topic" title="${esc(QUIET_HINT)}">安静沉底</span>` : ''}${ev.concept_slug ? `<button type="button" class="ev-cp-link" data-open-concept="${esc(ev.concept_slug)}" title="跳转到概念追踪：${esc(ev.concept_slug)}">概念概况 →</button>` : ''}</div>`
+  const todayStr = data?.today || '今天', masked = Boolean(ev.causal_masked || (data?.replay && data?.revealed === false));
+  const conclHtml = ev.conclusion ? `<div class="ev-concl">${esc(ev.conclusion)}</div>`
+    : (masked ? `<div class="ev-warn">⏳ 时光机因果防剧透：仅展示截至 ${esc(todayStr)} 的历史节点，事后终局状态与一句话结论将在「破壁揭晓」后自动恢复。</div>` : '');
+  return `<div class="ev-head"><div class="ev-head-top"><span class="ev-name">${esc(ev.name)}</span>${ev.topic ? `<span class="ev-topic">${esc(ev.topic)}</span>` : ''}<span class="ev-st-pill ${st.cls}">${esc(masked ? '推演中 · 防剧透' : st.label)}</span>${ev.quiet ? `<span class="ev-topic" title="${esc(QUIET_HINT)}">安静沉底</span>` : ''}${ev.concept_slug ? `<button type="button" class="ev-cp-link" data-open-concept="${esc(ev.concept_slug)}" title="跳转到概念追踪：${esc(ev.concept_slug)}">概念概况 →</button>` : ''}</div>`
     + `<div class="ev-meta">${dateHtml(ev.start, ev.start_precision)} → ${dateHtml(ev.last, ev.last_precision)} · ${esc(spanText(ev))} · ${num(ev.node_count)} 节点 · ${esc(agoText(ev.days_ago))}（按 ${esc(todayStr)} 计）</div>`
-    + (ev.conclusion ? `<div class="ev-concl">${esc(ev.conclusion)}</div>` : '') + `<div class="ev-stk-row">${evTargets}</div>`
+    + conclHtml + `<div class="ev-stk-row">${evTargets}</div>`
     + (warnings.length ? `<div class="ev-warn">台账校验：${warnings.length} 条提示 —— ${esc(warnings.slice(0, 3).join('；'))}</div>` : '')
     + `</div><div class="ev-flow">${flowHtml}</div><div class="ev-foot">节点圆点类型：● 政策 / ◐ 产业 / ○ 公司 / · 盘面。间隔 = 相邻节点日历天差（月精度节点按当月 1 日相减并标「约」）。「距今」按 ${esc(todayStr)} 现场计算，不取台账录入日期。</div>`;
 }

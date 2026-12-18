@@ -56,9 +56,10 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
     noteLines = [0, 1, 2].map((i) => String(arr[i] || ''));
   }
 
-  function pushEvents(evs, alerts) {
+  function pushEvents(evs, alerts, news) {
     const next = [];
     if (Array.isArray(alerts)) alerts.forEach((a) => next.push({ time: a?.hit_time || a?.time || '', detail: `🔔 预警命中：${a?.name || a?.ts_code || ''} ${a?.message || a?.reason || a?.rule_type || ''}` }));
+    if (Array.isArray(news)) news.forEach((n) => next.push({ time: n?.time || '', detail: `📰 [${n?.grade || 'A'}] ${n?.title_show || ''}` }));
     if (Array.isArray(evs)) evs.forEach((e) => { if (e) next.push(e); });
     if (next.length) eventFeed = next.concat(eventFeed).slice(0, 40);
   }
@@ -116,12 +117,12 @@ export function createReplayView({ container, api, orderModal, onReplayChange })
     finally { busy = false; preloadingText = ''; if (!destroyed) render(); }
   }
 
-  const doStep = (params) => runWarAction({ shellMethod: 'step', apiPath: '/replay/step', body: Object.assign({ auto_pause: autoPause }, params), errPrefix: '时光推进失败：', onRes: (res) => res && pushEvents(res.events, res.triggered_alerts) });
+  const doStep = (params) => runWarAction({ shellMethod: 'step', apiPath: '/replay/step', body: Object.assign({ auto_pause: autoPause }, params), errPrefix: '时光推进失败：', onRes: (res) => res && pushEvents(res.events, res.triggered_alerts, res.triggered_news) });
   const doJumpAnomaly = () => runWarAction({
     shellMethod: 'jumpAnomaly', apiPath: '/replay/jump_anomaly', errPrefix: '异动跳转失败：',
     onRes: (res, shell) => {
       if (!res) return;
-      pushEvents(res.events, res.triggered_alerts);
+      pushEvents(res.events, res.triggered_alerts, res.triggered_news);
       if (res.anomaly) pushEvents([{ time: res.anomaly.time || '', detail: '⚡ 异动跳转：' + (res.anomaly.detail || res.anomaly.reason || res.notice || '命中显著脉冲') }]);
       if (!shell && res.notice) emitToast(res.notice);
     },

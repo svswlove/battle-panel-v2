@@ -65,8 +65,8 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   let simEnabled = false, session = null, activeUniverse = '', railModified = false, hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
   let busy = false, hudLocking = false, lastHudH = 0, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false, flushInflight = null;
   let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null, autoTimer = null, playGen = 0, lastClockPromises = [];
-  let origFetch = null, wrappedFetch = null, railClickBound = false, utilClickBound = false, dashSlotBound = false, dashSlotLoaded = false, hotkeyCtl = null, unregHudHotkeys = null;
-  const cacheClearers = new Set(), dashSlotHandlers = new Set(), noteLockEls = new Set();
+  let origFetch = null, wrappedFetch = null, railClickBound = false, utilClickBound = false, dashSlotBound = false, dashSlotLoaded = false, newsPopLoaded = false, pendingNewsPop = null, hotkeyCtl = null, unregHudHotkeys = null;
+  const cacheClearers = new Set(), dashSlotHandlers = new Set(), newsPopHandlers = new Set(), noteLockEls = new Set();
 
   const getOrigin = () => ((loc?.origin && loc.origin !== 'null') ? loc.origin : 'http://localhost');
   const isReplay = () => simEnabled && !!session, getSession = () => (session ? { ...session } : null), getActiveUniverse = () => activeUniverse;
@@ -200,35 +200,36 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     syncHudHeight();
   }
 
+  const readNewsPrefs = () => { const r = stGet(ls, 'v2.sim.newsPopupPrefs'); try { const d = r ? JSON.parse(r) : null; return { pm: d?.popupMode || 'mine_s_plus', ap: d?.autoPause || 'mine_s' }; } catch (_) { return { pm: 'mine_s_plus', ap: 'mine_s' }; } }, lazyLoadNewsPop = () => { if (newsPopLoaded) return; newsPopLoaded = true; try { const p = cfgEnv.loadNewsPopup ? cfgEnv.loadNewsPopup() : import('/plugins/sim/frontend/replay_news_pop.js'); Promise.resolve(p).catch(() => { newsPopLoaded = false; }); } catch (_) { newsPopLoaded = false; } };
+  const dispatchNewsPop = (p) => { if (!simEnabled) return; if (p?.action === 'show') pendingNewsPop = p; else if (p?.action === 'clear' || p?.action === 'destroy') pendingNewsPop = null; if (p?.action === 'show' && !newsPopHandlers.size) lazyLoadNewsPop(); safeEach(newsPopHandlers, (fn) => fn(p)); }, registerNewsPopup = (fn) => { if (!simEnabled || typeof fn !== 'function') return () => {}; newsPopHandlers.add(fn); if (pendingNewsPop) { try { fn(pendingNewsPop); } catch (_) {} } return () => newsPopHandlers.delete(fn); };
   async function postSimReplay(endpoint, body) {
     if (!isReplay() || !session || busy) return null;
     busy = true; if (endpoint !== 'step') { hudLocking = true; renderHud(); }
     try {
       if (flushInflight) await flushInflight; if (!isReplay() || !session) return null;
-      const res = await postJson(`/api/p/sim/replay/${endpoint}`, { session_id: session.session_id, ...(body || {}) }), text = await res.text();
+      const np = endpoint === 'step' ? readNewsPrefs() : null, reqBody = np ? { news_popup_mode: np.pm, news_auto_pause: np.ap, ...(body || {}) } : (body || {});
+      const res = await postJson(`/api/p/sim/replay/${endpoint}`, { session_id: session.session_id, ...reqBody }), text = await res.text();
       let data = null; try { data = text ? JSON.parse(text) : null; } catch (_) {}
       if (!res.ok) { notify('时光机请求失败：' + (data?.detail || data?.error || text || ('HTTP ' + res.status))); return null; }
       const next = normalizeSimSession(data?.session || data); if (next) updateSession(next);
       if (Array.isArray(data?.triggered_alerts) && data.triggered_alerts.length) { const p = data.auto_pause === true || (data.auto_pause !== false && session?.auto_pause !== false); if (p) stopAutoplay({ flush: true }); showTriggeredAlerts(data.triggered_alerts, p); }
+      if (data?.news_auto_paused === true) stopAutoplay({ flush: true }); if (Array.isArray(data?.triggered_news) && data.triggered_news.length) dispatchNewsPop({ action: 'show', items: data.triggered_news, paused: Boolean(data.news_auto_paused), fast: Boolean(reqBody?.fast || turboActive) });
       if (data && (data.notice || data.breakpoint_msg || data.message)) notify(String(data.notice || data.breakpoint_msg || data.message));
       return data;
     } catch (err) { notify('时光机通信异常：' + (err?.message || String(err))); return null; }
     finally { const wasLock = hudLocking; busy = hudLocking = false; if (wasLock) renderHud(); if (pendingFlush && isReplay() && session) { pendingFlush = false; flushReplay(); } if (pendingPlayKick && pendingPlayKick === playGen && (autoPlaying || turboActive)) { const g = pendingPlayKick; pendingPlayKick = 0; scheduleNextAutoStep(g, 0); } }
   }
-  const step = (p) => postSimReplay('step', p), jumpAnomaly = (p) => postSimReplay('jump_anomaly', p), reveal = (p) => postSimReplay('reveal', p).then((d) => { if (d && !d.notice && !d.message) notify('🔓 已破壁揭晓当日复盘与后市视角'); return d; });
-  const nextDay = (p) => postSimReplay('next_day', p).then((d) => { if (d && !d.notice && !d.message && session) notify(`⏭ 已推进至下一交易日 ${formatSimDate(session.as_of_date)}`); return d; });
-  const applySession = (norm, opts) => { const prev = getSession(); session = norm; persistSession(session); bindRailClick(true); renderHud(); syncRailLocks(); if (!opts?.silent) emitClockChange(getSession(), prev); return getSession(); };
-  const enterReplay = (raw, opts) => (!simEnabled ? null : ((raw = normalizeSimSession(raw)) ? applySession(raw, opts) : null));
-  const updateSession = (patch, opts) => (!simEnabled ? null : (!session ? enterReplay(patch, opts) : ((patch = normalizeSimSession((patch && typeof patch === 'object') ? { ...session, ...(patch.session || patch) } : session)) ? applySession(patch, opts) : null)));
-  const setActiveUniverse = (uid) => { activeUniverse = simEnabled ? String(uid || '').trim() : ''; if (simEnabled) { stSet(ls, SIM_UNIVERSE_LS_KEY, activeUniverse); emitWin('panel:sim-universe-change', { universe: activeUniverse }); } return activeUniverse; };
+  const step = (p) => postSimReplay('step', p), jumpAnomaly = (p) => postSimReplay('jump_anomaly', p), reveal = (p) => postSimReplay('reveal', p).then((d) => { if (d && !d.notice && !d.message) notify('🔓 已破壁揭晓当日复盘与后市视角'); return d; }), nextDay = (p) => { dispatchNewsPop({ action: 'clear' }); return postSimReplay('next_day', p).then((d) => { if (d && !d.notice && !d.message && session) notify(`⏭ 已推进至下一交易日 ${formatSimDate(session.as_of_date)}`); return d; }); };
+  const applySession = (norm, opts) => { const prev = getSession(); session = norm; persistSession(session); bindRailClick(true); renderHud(); syncRailLocks(); if (!opts?.silent) emitClockChange(getSession(), prev); return getSession(); }, enterReplay = (raw, opts) => (!simEnabled ? null : ((raw = normalizeSimSession(raw)) ? applySession(raw, opts) : null));
+  const updateSession = (patch, opts) => (!simEnabled ? null : (!session ? enterReplay(patch, opts) : ((patch = normalizeSimSession((patch && typeof patch === 'object') ? { ...session, ...(patch.session || patch) } : session)) ? applySession(patch, opts) : null))), setActiveUniverse = (uid) => { activeUniverse = simEnabled ? String(uid || '').trim() : ''; if (simEnabled) { stSet(ls, SIM_UNIVERSE_LS_KEY, activeUniverse); emitWin('panel:sim-universe-change', { universe: activeUniverse }); } return activeUniverse; };
   async function exitReplay(opts) {
-    if (exiting) return; const prev = getSession(), wasReplay = !!prev; stopAutoplay({ flush: false }); hideAlertPopup();
+    if (exiting) return; const prev = getSession(), wasReplay = !!prev; stopAutoplay({ flush: false }); hideAlertPopup(); dispatchNewsPop({ action: 'clear' });
     if (simEnabled && opts?.notifyBackend !== false && wasReplay) { exiting = true; try { await postJson('/api/p/sim/replay/stop', prev.session_id ? { session_id: prev.session_id } : {}); } catch (_) {} finally { exiting = false; } }
     session = null; persistSession(null); renderHud(); syncRailLocks();
     if (opts?.hardReload && typeof loc?.reload === 'function') { clearFrontendCaches(buildClockChangeDetail(null, prev)); loc.reload(); return; }
     if (wasReplay) { if (opts?.silent !== true) notify('✓ 已退出时光机，恢复实盘模式'); emitClockChange(null, prev); }
   }
-  const lazyLoadDashSlot = () => { dashSlotLoaded = true; try { const p = cfgEnv.loadDashboardSlot ? cfgEnv.loadDashboardSlot() : import('/plugins/sim/frontend/dashboard_slot.js'); Promise.resolve(p).catch(() => { dashSlotLoaded = false; }); } catch (_) { dashSlotLoaded = false; } };
+  const lazyLoadDashSlot = () => { dashSlotLoaded = true; try { const p = cfgEnv.loadDashboardSlot ? cfgEnv.loadDashboardSlot() : import('/plugins/sim/frontend/dashboard_slot.js'); Promise.resolve(p).catch(() => { dashSlotLoaded = false; }); } catch (_) { dashSlotLoaded = false; } }, registerDashboardSlot = (fn) => { if (!simEnabled || typeof fn !== 'function') return () => {}; dashSlotHandlers.add(fn); if (lastDashSlot) { try { fn(lastDashSlot); } catch (_) {} } return () => dashSlotHandlers.delete(fn); };
   function handleDashboardSlot(evOrDetail) {
     if (!simEnabled || !evOrDetail || typeof evOrDetail !== 'object') return;
     const isEv = evOrDetail.detail !== undefined; if (isEv) { if (evOrDetail._v2DashHandled) return; evOrDetail._v2DashHandled = true; }
@@ -237,9 +238,8 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (detail.action !== 'unmount' && !dashSlotHandlers.size) { if (!dashSlotLoaded) lazyLoadDashSlot(); return; }
     safeEach(dashSlotHandlers, (fn) => fn(detail));
   }
-  const registerDashboardSlot = (fn) => { if (!simEnabled || typeof fn !== 'function') return () => {}; dashSlotHandlers.add(fn); if (lastDashSlot) { try { fn(lastDashSlot); } catch (_) {} } return () => dashSlotHandlers.delete(fn); };
   function teardownBridge(clearDom) {
-    stopAutoplay({ flush: false }); hideAlertPopup(); unregHudHotkeys?.(); unregHudHotkeys = null; hotkeyCtl?.destroy(); hotkeyCtl = null;
+    stopAutoplay({ flush: false }); hideAlertPopup(); dispatchNewsPop({ action: clearDom ? 'destroy' : 'clear' }); unregHudHotkeys?.(); unregHudHotkeys = null; hotkeyCtl?.destroy(); hotkeyCtl = null;
     if (win && wrappedFetch && win.fetch === wrappedFetch && origFetch) win.fetch = origFetch; wrappedFetch = origFetch = null;
     bindRailClick(false); dashSlotBound = toggleEv(doc, 'panel:dashboard-slot', handleDashboardSlot, false, dashSlotBound, false); syncNoteLocks(false); setRootStyle('--sim-hud-h', null); hudRO?.disconnect(); hudRO = null;
     if (clearDom) {
@@ -247,14 +247,13 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
       safeEach(dashSlotHandlers, (fn) => fn({ action: 'unmount', slotEl }));
       if (root) { try { Array.from(root.querySelectorAll('.sim-modal-scrim')).forEach((n) => n?.remove?.()); } catch (_) {} }
       doc?.documentElement?.removeAttribute?.('data-sim-mode'); hudEl?.remove?.(); alertEl?.remove?.(); if (slotEl) { slotEl.hidden = true; slotEl.textContent = ''; }
-      hudEl = alertEl = lastDashSlot = null; dashSlotLoaded = false; dashSlotHandlers.clear();
+      hudEl = alertEl = lastDashSlot = pendingNewsPop = null; dashSlotLoaded = newsPopLoaded = false; dashSlotHandlers.clear(); newsPopHandlers.clear();
     }
     if (win?.__v2SimShell === publicApi) delete win.__v2SimShell;
   }
-  const listUniverses = (mode = 'live_paper') => (!simEnabled ? Promise.resolve([]) : rawFetchCall(`/api/p/sim/universes?mode=${encodeURIComponent(mode)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' }).then((r) => (r?.ok ? r.json() : null)).then((d) => (Array.isArray(d?.universes) ? d.universes : (Array.isArray(d) ? d : []))).catch(() => []));
-  const createUniverse = (body) => (!simEnabled ? Promise.reject(new Error('多账本插件未启用')) : postJsonChecked('/api/p/sim/universes', { mode: 'live_paper', set_active: false, ...(body || {}) }).then((d) => d?.universe || d));
+  const listUniverses = (mode = 'live_paper') => (!simEnabled ? Promise.resolve([]) : rawFetchCall(`/api/p/sim/universes?mode=${encodeURIComponent(mode)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' }).then((r) => (r?.ok ? r.json() : null)).then((d) => (Array.isArray(d?.universes) ? d.universes : (Array.isArray(d) ? d : []))).catch(() => [])), createUniverse = (body) => (!simEnabled ? Promise.reject(new Error('多账本插件未启用')) : postJsonChecked('/api/p/sim/universes', { mode: 'live_paper', set_active: false, ...(body || {}) }).then((d) => d?.universe || d));
   const deleteUniverse = (uid) => { const t = String(uid || '').trim(); return (!simEnabled || !t) ? Promise.reject(new Error(simEnabled ? '缺少实验舱 ID' : '多账本插件未启用')) : postJsonChecked(`/api/p/sim/universe/${encodeURIComponent(t)}/delete`, {}).then((d) => { if (activeUniverse === t) setActiveUniverse(''); return d; }); };
-  const publicApi = { enterReplay, updateSession, exitReplay, isReplay, getSession, isCardLocked, step, jumpAnomaly, flush: flushReplay, reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse, listUniverses, createUniverse, deleteUniverse, registerDashboardSlot, getDashboardSlot: () => lastDashSlot, registerHotkeyHandler: (p, h) => (hotkeyCtl ? hotkeyCtl.registerHandler(p, h) : () => {}), unregisterHotkeyHandler: (h) => hotkeyCtl?.unregisterHandler(h), registerCacheClearer: (fn) => { if (typeof fn === 'function') cacheClearers.add(fn); } };
+  const publicApi = { enterReplay, updateSession, exitReplay, isReplay, getSession, isCardLocked, step, jumpAnomaly, flush: flushReplay, reveal, nextDay, toggleAutoplay, stopAutoplay, isTurbo: () => turboActive, setActiveUniverse, getActiveUniverse, listUniverses, createUniverse, deleteUniverse, registerDashboardSlot, getDashboardSlot: () => lastDashSlot, registerNewsPopup, registerHotkeyHandler: (p, h) => (hotkeyCtl ? hotkeyCtl.registerHandler(p, h) : () => {}), unregisterHotkeyHandler: (h) => hotkeyCtl?.unregisterHandler(h), registerCacheClearer: (fn) => { if (typeof fn === 'function') cacheClearers.add(fn); } };
   async function syncPluginEnabled(plugins) {
     if (!isSimPluginEnabled(plugins)) { simEnabled = false; activeUniverse = ''; session = null; persistSession(null); teardownBridge(true); syncRailLocks(); return false; }
     simEnabled = true; installFetchInterceptor(); if (!activeUniverse) activeUniverse = String(stGet(ls, SIM_UNIVERSE_LS_KEY) || '').trim();

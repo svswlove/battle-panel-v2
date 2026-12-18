@@ -99,9 +99,7 @@ def _focus_info(ctx) -> tuple[set | None, dict[str, str], str]:
 
 def register(ctx):  # noqa: ANN001
     _ingest.bind_ctx(ctx)
-    if callable(reg := getattr(ctx, "register_hook", None)):
-        reg("news.ingest", lambda trigger="manual": _ingest.run(trigger=trigger, ctx=ctx))
-    router, _names_cache = APIRouter(), {}
+    router, _names_cache, _delta_cache = APIRouter(), {}, {}
 
     def _conn_or_503():
         try:
@@ -167,6 +165,80 @@ def register(ctx):  # noqa: ANN001
     def _fold_and_grade(rows: list[dict]) -> list[dict]:
         rules = _grading.load_grading_rules(RULE_FILE)
         return [_strip_internal({**rep, **_grading.grade_row(rep, rules)}) for rep in (_cleaning.merge_cluster(m) for m in _cleaning.cluster_rows(rows))]
+
+    def _replay_delta(date8: str, prev_ts: int, curr_ts: int, focus_codes: Any = None, *, db_read_fn: Any = None) -> list[dict[str, Any]]:
+        d8, p_ts, c_ts = str(date8 or "").strip(), int(prev_ts or 0), int(curr_ts or 0)
+        if not d8 or c_ts <= 0 or c_ts < p_ts:
+            return []
+        if focus_codes is None:
+            foc, fnames, _ = _focus_info(ctx)
+        else:
+            foc, fnames = {c6 for x in focus_codes if (c6 := _normalize_code6(str(x or "")))}, {}
+        grp_src_sql = "COALESCE((SELECT COUNT(DISTINCT r2.source) FROM news_group_member m2 JOIN news_raw r2 ON r2.uid = m2.uid WHERE m2.group_id = g.group_id AND r2.source_ts <= ?), 1) AS group_sources"
+        sql = f"SELECT {_NEWS_COLS}, 1 AS group_n, {grp_src_sql} {_NEWS_JOIN} WHERE r.trade_date = ? AND r.source_ts <= ? ORDER BY r.source_ts DESC, r.uid"
+        reader = db_read_fn if callable(db_read_fn) else ctx.db_read
+        try:
+            conn = reader("news.db")
+        except (FileNotFoundError, PermissionError):
+            return []
+        if conn is None:
+            return []
+        try:
+            cur = conn.execute(sql, [c_ts, d8, c_ts])
+            cols = [d[0] for d in (cur.description or ())]
+            qrows = [dict(zip(cols, tuple(r))) for r in cur.fetchall()]
+        finally:
+            conn.close()
+        if not qrows:
+            return []
+        owner = getattr(reader, "__self__", reader)
+        foc_key = None if foc is None else tuple(sorted(foc))
+        ckey = (id(owner), str(getattr(owner, "db_path", "")), d8, c_ts, len(qrows), str(qrows[0].get("uid") or ""), foc_key)
+        if (cached := _delta_cache.get(ckey)) is None:
+            raw = _enrich_raw_rows(qrows, foc, fnames)
+            rules = _grading.load_grading_rules(RULE_FILE)
+            built: list[dict[str, Any]] = []
+            for members in _cleaning.cluster_rows(raw):
+                rep = _cleaning.merge_cluster(members)
+                graded = {**rep, **_grading.grade_row(rep, rules)}
+                graded["_member_ts"] = sorted({int(m.get("source_ts") or 0) for m in members if int(m.get("source_ts") or 0) > 0})
+                built.append(graded)
+            if len(_delta_cache) >= 32:
+                _delta_cache.clear()
+            _delta_cache[ckey] = built
+            cached = built
+        out: list[dict[str, Any]] = []
+        for r in cached:
+            if not (win_ts := [ts for ts in (r.get("_member_ts") or ()) if p_ts < ts <= c_ts]):
+                continue
+            uid, trig_ts = str(r.get("uid") or ""), win_ts[0]
+            out.append({
+                "cluster_key": uid, "uid": uid,
+                "cluster_uids": list(cu) if isinstance(cu := r.get("cluster_uids"), list) and cu else ([uid] if uid else []),
+                "source": str(r.get("source") or ""), "source_ts": int(r.get("source_ts") or 0),
+                "trigger_ts": trig_ts, "window_ts_list": win_ts,
+                "time": _fmt_ts(trig_ts, "%H:%M", str(r.get("time") or "--:--")),
+                "rep_time": str(r.get("time") or "--:--"), "trade_date": d8,
+                "title_show": str(r.get("title_show") or ""),
+                "snippet": _cleaning.clean_body_lead(r.get("title"), r.get("content"), 140),
+                "grade": str(r.get("grade") or "B"), "grade_label": str(r.get("grade_label") or ""),
+                "grade_why": str(r.get("grade_why") or ""), "category": str(r.get("category") or ""),
+                "is_noise": bool(r.get("is_noise")), "major": int(r.get("major") or 0),
+                "major_why": str(r.get("major_why") or ""), "major_subject": str(r.get("major_subject") or ""),
+                "importance": int(r.get("importance") or 1), "usability": str(r.get("usability") or "U0"),
+                "mine": bool(r.get("mine")),
+                "codes": list(r.get("codes") or []), "names": list(r.get("names") or []),
+                "codes_all": list(r.get("_codes_all") or r.get("codes") or []),
+                "names_all": list(r.get("_names_all") or r.get("names") or []),
+                "codes_more": int(r.get("codes_more") or 0), "group_n": int(r.get("group_n") or 1),
+                "group_sources": int(r.get("group_sources") or 1), "merged_count": int(r.get("merged_count") or 0),
+                "sources_list": list(r.get("sources_list") or []), "url": str(r.get("url") or ""),
+            })
+        return out
+
+    if callable(reg := getattr(ctx, "register_hook", None)):
+        reg("news.ingest", lambda trigger="manual": _ingest.run(trigger=trigger, ctx=ctx))
+        reg("news.replay_delta", _replay_delta)
 
     def _fetch_news(where: str, args: list, group_expr: str, kw: str, focus: set | None, fnames: dict[str, str], tc: str = "", tn: str = "") -> list[dict]:
         sql = f"SELECT {_NEWS_COLS}, {group_expr}, {_GROUP_SOURCES_EXPR} {_NEWS_JOIN} WHERE {where}"

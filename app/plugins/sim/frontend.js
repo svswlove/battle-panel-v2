@@ -1,11 +1,12 @@
 // 模拟道场 · 主卡片 sim.main 入口（4 大独立工作区：K线训练 · 分时训练 · 整面板时光机 · 归因&错题本）
-import { ensureSimCss } from './frontend/css.js';
-import './frontend/dashboard_slot.js';
-import { WORKSPACE_TABS, emitToast, esc, fmtDate, getSimShell, isTypingTarget } from './frontend/helpers.js';
-import { createOrderModal } from './frontend/order_modal.js';
-import { createDojoView } from './frontend/dojo_view.js';
-import { createReplayView } from './frontend/replay_view.js';
-import { createAnalyticsView } from './frontend/analytics_view.js';
+import { ensureSimCss } from './frontend/css.js?v=1.0.1';
+import './frontend/dashboard_slot.js?v=1.0.1';
+import './frontend/replay_news_pop.js?v=1.0.1';
+import { WORKSPACE_TABS, emitToast, esc, fmtDate, getSimShell, isTypingTarget } from './frontend/helpers.js?v=1.0.1';
+import { createOrderModal } from './frontend/order_modal.js?v=1.0.1';
+import { createDojoView } from './frontend/dojo_view.js?v=1.0.1';
+import { createReplayView } from './frontend/replay_view.js?v=1.0.1';
+import { createAnalyticsView } from './frontend/analytics_view.js?v=1.0.1';
 
 const ALT_TAB = { '1': 'dojo_kline', '2': 'dojo_intraday', '3': 'replay', '4': 'analytics' };
 const normalizeTab = (raw) => (raw === 'dojo' ? 'dojo_kline' : (WORKSPACE_TABS.some((t) => t.id === raw) ? raw : ''));

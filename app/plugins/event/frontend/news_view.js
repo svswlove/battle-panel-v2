@@ -15,19 +15,25 @@ const EMPTY_MSG = {
   tradeable: '今日暂无标记为可直交易 / 可催化（U1 / U2）的快讯。', all: '当前交易日暂无快讯条目。',
 };
 
-export function newsTopBarHtml(newsState, bannerState) {
+export function newsTopBarHtml(newsState, bannerState, simState) {
   const s = newsState || {}, m = s.meta || {}, dates = Array.isArray(m.dates) ? m.dates : [], curDate = s.date || m.date || '';
-  const idx = dates.indexOf(curDate), h = m.health || {}, autoOn = s.autoRefresh !== false;
+  const idx = dates.indexOf(curDate), h = m.health || {}, autoOn = s.autoRefresh !== false, inReplay = Boolean(simState?.replay || h.replay);
+  const repHm = simState?.timeHm || h.as_of_hm || '--:--';
   const whyText = h.warn || (h.as_of ? `最新 ${h.as_of}` : '只读复用 news 实时流');
+  const nextBtn = (inReplay && idx <= 0) ? '' : `<button type="button" class="ev-icon-btn" data-news-nav="next" title="后一日"${idx > 0 ? '' : ' disabled'}>›</button>`;
+  const asofHtml = inReplay
+    ? `<div class="ev-asof is-stale" title="时光机时间帷幕已生效，仅展示不晚于当前回放分钟的历史快讯"><span>REPLAY · 截至</span><b>${esc(repHm)}</b><span>· 时光机因果截断</span></div>`
+    : `<div class="ev-asof${h.warn ? ' is-stale' : ''}" title="${esc(h.last_success_at ? `最后成功抓取 ${h.last_success_at}` : '等待快讯元数据')}"><span>数据截至</span><b>${esc(h.as_of_hm || '--:--')}</b><span>· ${esc(whyText)}${esc(s.lastSync ? ` · 同步 ${s.lastSync}` : '')}</span></div>`;
+  const rightBtns = inReplay
+    ? `<button type="button" class="ev-btn" data-news-act="refresh"${s.loading ? ' disabled' : ''}>${s.loading ? '刷新中…' : '立即刷新'}</button>`
+    : `${newsBannerButtonHtml(bannerState)}<button type="button" class="ev-btn${autoOn ? ' is-on' : ''}" data-news-act="toggle-auto" aria-pressed="${autoOn}" title="每 60s 自动刷新当前页面列表（仅读本地库）；后台远程抓取频率请在右上角设置"><span class="ev-pulse-dot" aria-hidden="true"></span><span>${autoOn ? '自动刷新：开' : '自动刷新：关'}</span></button>`
+      + `<button type="button" class="ev-btn is-primary" data-news-act="ingest"${s.ingesting ? ' disabled' : ''} title="按需触发一次远程抓取（服务端自带 60s 冷却）">${s.ingesting ? '抓取中…' : '抓取最新'}</button>`
+      + `<button type="button" class="ev-btn" data-news-act="refresh"${s.loading ? ' disabled' : ''}>${s.loading ? '刷新中…' : '立即刷新'}</button>`;
   return `<div class="ev-date-nav"><button type="button" class="ev-icon-btn" data-news-nav="prev" title="前一日"${idx >= 0 && idx < dates.length - 1 ? '' : ' disabled'}>‹</button>`
-    + `<b title="${esc(curDate || '—')}">${esc(formatNewsDate(curDate))}</b>${curDate && curDate === m.latest_date ? '<span class="ev-latest-tag">最新</span>' : ''}`
-    + `<button type="button" class="ev-icon-btn" data-news-nav="next" title="后一日"${idx > 0 ? '' : ' disabled'}>›</button></div>`
-    + `<div class="ev-asof${h.warn ? ' is-stale' : ''}" title="${esc(h.last_success_at ? `最后成功抓取 ${h.last_success_at}` : '等待快讯元数据')}"><span>数据截至</span><b>${esc(h.as_of_hm || '--:--')}</b><span>· ${esc(whyText)}${esc(s.lastSync ? ` · 同步 ${s.lastSync}` : '')}</span></div>`
-    + (s.ingestMsg ? `<span class="ev-ingest-note${s.ingestWarn ? ' is-warn' : ''}">${esc(s.ingestMsg)}</span>` : '')
-    + '<div class="ev-spacer"></div>' + newsBannerButtonHtml(bannerState)
-    + `<button type="button" class="ev-btn${autoOn ? ' is-on' : ''}" data-news-act="toggle-auto" aria-pressed="${autoOn}" title="每 60s 自动刷新当前页面列表（仅读本地库）；后台远程抓取频率请在右上角设置"><span class="ev-pulse-dot" aria-hidden="true"></span><span>${autoOn ? '自动刷新：开' : '自动刷新：关'}</span></button>`
-    + `<button type="button" class="ev-btn is-primary" data-news-act="ingest"${s.ingesting ? ' disabled' : ''} title="按需触发一次远程抓取（服务端自带 60s 冷却）">${s.ingesting ? '抓取中…' : '抓取最新'}</button>`
-    + `<button type="button" class="ev-btn" data-news-act="refresh"${s.loading ? ' disabled' : ''}>${s.loading ? '刷新中…' : '立即刷新'}</button>`;
+    + `<b title="${esc(curDate || '—')}">${esc(formatNewsDate(curDate))}</b>${curDate && curDate === m.latest_date ? `<span class="ev-latest-tag">${inReplay ? '回放日' : '最新'}</span>` : ''}`
+    + `${nextBtn}</div>${asofHtml}`
+    + (!inReplay && s.ingestMsg ? `<span class="ev-ingest-note${s.ingestWarn ? ' is-warn' : ''}">${esc(s.ingestMsg)}</span>` : '')
+    + `<div class="ev-spacer"></div>${rightBtns}`;
 }
 
 export function newsChipsHtml(newsState) {

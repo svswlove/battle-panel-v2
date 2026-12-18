@@ -57,16 +57,21 @@ export function scheduleButtonHtml(schedState) {
 }
 
 export function heroHtml(S) {
-  const nm = S.news?.meta || {}, h = nm.health || {}, newsActive = S.tab === 'news';
+  const nm = S.news?.meta || {}, h = nm.health || {}, newsActive = S.tab === 'news', inReplay = Boolean(S.sim?.replay || h.replay || S.tl?.data?.replay);
   const newsTotal = nm.counts?.all != null ? num(nm.counts.all) : (S.news?.total != null ? num(S.news.total) : '—');
   const tlTotal = Array.isArray(S.tl?.data?.events) ? num(S.tl.data.events.length) : '—';
-  const rightPill = newsActive
-    ? `<span class="ev-hero-pill${h.warn ? ' is-warn' : ''}"><span>快讯截至</span><b>${esc(h.as_of_hm || '--:--')}</b>${S.news?.lastSync ? `<span>· 同步 ${esc(S.news.lastSync)}</span>` : ''}</span>`
-    : `<span class="ev-hero-pill"><span>台账基准</span><b>${esc(S.tl?.data?.today || '—')}</b><span>· 安静 &gt;${num(S.tl?.data?.quiet_days || 90)} 天</span></span>`;
+  const repHm = S.sim?.timeHm || h.as_of_hm || '--:--';
+  const rightPill = inReplay
+    ? (newsActive
+      ? `<span class="ev-hero-pill is-warn"><span>REPLAY · 截至</span><b>${esc(repHm)}</b></span>`
+      : `<span class="ev-hero-pill is-warn"><span>REPLAY · 台账基准</span><b>${esc(S.tl?.data?.today || '—')}</b><span>· ${S.tl?.data?.revealed ? '已破壁揭晓' : '因果防剧透'}</span></span>`)
+    : (newsActive
+      ? `<span class="ev-hero-pill${h.warn ? ' is-warn' : ''}"><span>快讯截至</span><b>${esc(h.as_of_hm || '--:--')}</b>${S.news?.lastSync ? `<span>· 同步 ${esc(S.news.lastSync)}</span>` : ''}</span>`
+      : `<span class="ev-hero-pill"><span>台账基准</span><b>${esc(S.tl?.data?.today || '—')}</b><span>· 安静 &gt;${num(S.tl?.data?.quiet_days || 90)} 天</span></span>`);
   return `<div class="ev-hero-l"><span class="ev-hero-title">事件工作台</span><div class="ev-mode-tabs" role="tablist" aria-label="事件工作台模式">`
     + `<button type="button" class="ev-mode-tab${newsActive ? ' is-active' : ''}" data-ev-tab="news" role="tab" aria-selected="${newsActive}"><span>今日快讯</span><span class="ev-tab-cnt">${esc(newsTotal)}</span></button>`
     + `<button type="button" class="ev-mode-tab${!newsActive ? ' is-active' : ''}" data-ev-tab="timeline" role="tab" aria-selected="${!newsActive}"><span>事件时间轴</span><span class="ev-tab-cnt">${esc(tlTotal)}</span></button>`
-    + `</div></div><div class="ev-hero-r">${rightPill}${scheduleButtonHtml(S.sched)}</div>`;
+    + `</div></div><div class="ev-hero-r">${rightPill}${inReplay ? '' : scheduleButtonHtml(S.sched)}</div>`;
 }
 
 export function schedulePopoverHtml(schedState) {

@@ -27,9 +27,15 @@ export default {
 
     async mount(el, ctx) {
       ensureEventCss();
+      const readSimInfo = () => {
+        const sh = typeof window !== 'undefined' ? window.__v2SimShell : null;
+        if (!sh?.isReplay?.()) return { replay: false, revealed: true, timeHm: '', date8: '' };
+        const s = sh.getSession?.() || {};
+        return { replay: true, revealed: Boolean(s.reveal || s.revealed), timeHm: String(s.as_of_time || '').slice(0, 5), date8: String(s.as_of_date || '') };
+      };
       const savedView = readLs(LS_NEWS_VIEW, 'major'), args = ctx?.card?.args || {}, initTab = args.tab === 'timeline' ? 'timeline' : 'news';
       const S = {
-        alive: true, tab: initTab, html: Object.create(null),
+        alive: true, tab: initTab, html: Object.create(null), sim: readSimInfo(),
         news: {
           view: NEWS_VIEWS.some((v) => v.id === savedView) ? savedView : 'major', date: '', q: '', hideNoise: readLs(LS_HIDE_NOISE, '0') === '1',
           meta: null, rows: [], total: null, modalRow: null, modalMembers: null, autoRefresh: readLs(LS_AUTO_REFRESH, '1') !== '0',
@@ -55,7 +61,7 @@ export default {
       const renderHero = () => setHtml($hero, heroHtml(S), 'hero');
       const renderSchedPop = () => setHtml($schedPop, schedulePopoverHtml(S.sched), 'sched-pop');
       const renderBannerPop = () => setHtml($bannerPop, newsBannerPopoverHtml(S.banner), 'banner-pop');
-      const renderNewsTop = () => setHtml($newsTop, newsTopBarHtml(S.news, S.banner), 'news-top');
+      const renderNewsTop = () => setHtml($newsTop, newsTopBarHtml(S.news, S.banner, S.sim), 'news-top');
       const renderModal = () => { if (setHtml($newsModal, newsModalHtml(S.news.modalRow, S.news.modalMembers), 'news-modal')) syncNewsKlineLists($newsModal); };
       const renderNews = () => {
         renderHero(); renderNewsTop(); renderBannerPop(); setHtml($newsChips, newsChipsHtml(S.news), 'news-chips');
@@ -126,7 +132,7 @@ export default {
       const bannerCtl = createBannerSettingsController({ S, renderTop: renderNewsTop, renderPop: renderBannerPop, closeOther: () => schedCtl.close() });
 
       const triggerIngest = async (trigger = 'manual') => {
-        if (!S.alive || S.news.ingesting || typeof ctx.api?.post !== 'function') return;
+        if (!S.alive || S.sim.replay || S.news.meta?.health?.replay || S.news.ingesting || typeof ctx.api?.post !== 'function') return;
         S.news.ingesting = true; S.news.ingestMsg = ''; S.news.ingestWarn = false; renderNews();
         let ok = false;
         try {
@@ -230,7 +236,23 @@ export default {
       ];
       for (const [evName, fn] of S.docListeners) document.addEventListener(evName, fn);
 
-      const isSimReplay = () => Boolean(typeof window !== 'undefined' && window.__v2SimShell?.isReplay?.());
+      const openNewsModalByUid = async (uid) => {
+        const target = String(uid || '').trim();
+        if (!target || !S.alive) return;
+        let hit = S.news.rows.find((r) => String(r.uid || '') === target) || null;
+        if (hit) { S.news.modalRow = hit; S.news.modalMembers = null; renderModal(); }
+        if (typeof ctx.api?.get === 'function' && (!hit || Number(hit.group_n || hit.group_sources || 1) > 1)) {
+          try {
+            const res = await ctx.api.get(buildNewsItemPath(target));
+            if (!S.alive) return;
+            if (!hit && res?.item) { hit = res.item; S.news.modalRow = hit; }
+            if (S.news.modalRow && String(S.news.modalRow.uid || '') === target && Array.isArray(res?.members) && res.members.length > 1) S.news.modalMembers = res.members;
+            renderModal();
+          } catch { /* ignore */ }
+        }
+      };
+
+      const isSimReplay = () => { S.sim = readSimInfo(); return Boolean(S.sim.replay || S.news.meta?.health?.replay); };
       S.refreshNews = async () => {
         if (!S.alive || S.tab !== 'news' || !S.news.autoRefresh || S.news.loading) return;
         const latest = S.news.meta?.latest_date;
@@ -239,12 +261,24 @@ export default {
       };
       S.onSimClock = async (detail) => {
         if (!S.alive) return;
-        if (S.tab === 'news') { if (detail && (detail.dateChanged || detail.revealChanged)) S.news.date = ''; if (!S.news.loading) await loadNews({ background: true }); }
-        else if (S.tab === 'timeline' && detail?.dateChanged) await loadTimeline({ force: true });
+        const wasReplay = S.sim.replay;
+        S.sim = readSimInfo();
+        if (S.sim.replay && S.sched.open) schedCtl.close();
+        const modeFlipped = wasReplay !== S.sim.replay, needTl = Boolean(detail?.dateChanged || detail?.revealChanged || modeFlipped);
+        const tasks = [];
+        if (S.tab === 'news' || modeFlipped || detail?.dateChanged || detail?.revealChanged) {
+          if (modeFlipped || detail?.dateChanged || detail?.revealChanged) S.news.date = '';
+          if (!S.news.loading) tasks.push(loadNews({ background: true }));
+        }
+        if (needTl && (S.tab === 'timeline' || S.tl.data)) tasks.push(loadTimeline({ force: true }));
+        if (!S.sim.replay && modeFlipped) tasks.push(schedCtl.load());
+        renderHero(); renderNewsTop();
+        if (tasks.length) await Promise.allSettled(tasks);
       };
 
       renderNews(); renderTimeline();
       await Promise.allSettled(isSimReplay() ? [loadNews(), loadTimeline()] : [loadNews(), loadTimeline(), schedCtl.load()]);
+      if (args.openNewsUid) void openNewsModalByUid(args.openNewsUid);
       const lag = S.news.meta?.health?.lag_collect_min;
       if (S.alive && !isSimReplay() && typeof lag === 'number' && lag > AUTO_INGEST_LAG_MIN && !hasAutoIngested(SS_AUTO_INGEST)) { markAutoIngested(SS_AUTO_INGEST); void triggerIngest('page'); }
     },

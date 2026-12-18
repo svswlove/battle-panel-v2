@@ -101,7 +101,9 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
         warnings.append(f"{label} 没有任何可用日期，已跳过")
         return None
     today = _today()
-    if is_replay():
+    in_rep = is_replay()
+    revealed = (not in_rep) or bool(getattr(get_sim_context(), "reveal", False))
+    if in_rep:
         today_iso, had_nodes = today.isoformat(), bool(nodes)
         nodes = [n for n in nodes if str(n.get("date_iso") or "") <= today_iso]
         if (start_d is not None and start_d > today) or (had_nodes and not nodes):
@@ -110,13 +112,16 @@ def _load_one(path: Path, warnings: List[str]) -> Optional[Dict[str, Any]]:
             if not nodes:
                 return None
             last_d, last_p, last_raw = _node_date(nodes[-1])
+    eff_status = status if revealed else "待观察"
+    eff_conclusion = _text(doc.get("一句话结论")) if revealed else ""
     days_ago = (today - last_d).days
     return {
         "id": _text(doc.get("id")) or path.stem, "name": _text(doc.get("名称")) or path.stem,
-        "topic": _text(doc.get("主题")), "concept_slug": _text(doc.get("concept_slug")), "status": status,
+        "topic": _text(doc.get("主题")), "concept_slug": _text(doc.get("concept_slug")), "status": eff_status,
         "start": start_raw, "start_precision": start_p, "last": last_raw, "last_precision": last_p,
         "span_days": (last_d - start_d).days if start_d else None, "days_ago": days_ago, "quiet": days_ago > QUIET_DAYS,
-        "node_count": len(nodes), "conclusion": _text(doc.get("一句话结论")), "targets": _targets(doc.get("关联标的")), "nodes": nodes,
+        "node_count": len(nodes), "conclusion": eff_conclusion, "causal_masked": not revealed,
+        "targets": _targets(doc.get("关联标的")), "nodes": nodes,
     }
 
 def _sort_key(ev: Dict[str, Any]):
@@ -127,8 +132,11 @@ def load_events(root: Path) -> Dict[str, Any]:
     if not root.is_dir():
         raise FileNotFoundError(f"事件台账目录不存在: {root}")
     warnings: List[str] = []
+    in_rep = is_replay()
+    revealed = (not in_rep) or bool(getattr(get_sim_context(), "reveal", False))
     events = sorted((ev for p in sorted(root.glob("*.json")) if not p.name.startswith("_") and (ev := _load_one(p, warnings)) is not None), key=_sort_key)
     return {"ok": True, "today": _today().isoformat(), "dir": str(root), "quiet_days": QUIET_DAYS,
+            "replay": in_rep, "revealed": revealed,
             "count": len(events), "quiet_count": sum(1 for e in events if e["quiet"]), "events": events, "warnings": warnings}
 
 def build_payload(ctx: Any) -> Dict[str, Any]: return load_events(ctx.text_dir(TEXT_DIR_NAME))

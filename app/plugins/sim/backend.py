@@ -37,7 +37,7 @@ DojoRevealBody = create_model("DojoRevealBody", allocations=(_OptAlloc, None))
 ReplayStartBody = create_model("ReplayStartBody", start_date=(str, ...), campaign_days=(int, 5), initial_cash=(float, DEFAULT_INITIAL_CASH), name=(_OptS, None), preset_id=(_OptS, None), watchlist=(Optional[list[str]], None), set_active=(bool, True), uid=(_OptS, None), meta=(_OptD, None))
 ReplaySessionBody = create_model("ReplaySessionBody", session_id=(_OptS, None))
 ReplayStopBody = create_model("ReplayStopBody", __base__=ReplaySessionBody, set_active=(bool, True))
-ReplayStepBody = create_model("ReplayStepBody", __base__=ReplaySessionBody, minutes=(_OptI, None), delta_min=(_OptI, None), target_time=(_OptS, None), step=(_OptS, None), ignore_breakpoints=(bool, False), fast=(bool, False), auto_pause=(Optional[bool], None))
+ReplayStepBody = create_model("ReplayStepBody", __base__=ReplaySessionBody, minutes=(_OptI, None), delta_min=(_OptI, None), target_time=(_OptS, None), step=(_OptS, None), ignore_breakpoints=(bool, False), fast=(bool, False), auto_pause=(Optional[bool | str], None), news_popup_mode=(_OptS, None), news_auto_pause=(Optional[str | bool], None))
 ReplayJumpAnomalyBody = create_model("ReplayJumpAnomalyBody", __base__=ReplaySessionBody, amp_pct=(float, 1.5), vol_mult=(float, 3.0))
 ReplayPremarketNoteBody = create_model("ReplayPremarketNoteBody", __base__=ReplaySessionBody, lines=(Optional[list[str]], None), note=(_OptS, None), content=(Optional[Any], None))
 ReplayWatchlistBody = create_model("ReplayWatchlistBody", __base__=ReplaySessionBody, action=(str, "add"), ts_code=(_OptS, None), code=(_OptS, None), codes=(Optional[list[str]], None))
@@ -369,7 +369,7 @@ def register(ctx: Any) -> APIRouter:
     @router.post("/replay/step")
     def replay_step(body: Optional[ReplayStepBody] = None) -> dict[str, Any]:  # type: ignore[valid-type]
         b = body or ReplayStepBody()
-        return {"ok": True, **_call(_replay.step_campaign, store, md, session_id=b.session_id, minutes=b.minutes, delta_min=b.delta_min, target_time=b.target_time, step=b.step, ignore_breakpoints=b.ignore_breakpoints, fast=b.fast, auto_pause=b.auto_pause)}
+        return {"ok": True, **_call(_replay.step_campaign, store, md, session_id=b.session_id, minutes=b.minutes, delta_min=b.delta_min, target_time=b.target_time, step=b.step, ignore_breakpoints=b.ignore_breakpoints, fast=b.fast, auto_pause=b.auto_pause, news_popup_mode=b.news_popup_mode, news_auto_pause=b.news_auto_pause)}
 
     @router.post("/replay/jump_anomaly")
     def replay_jump_anomaly(body: Optional[ReplayJumpAnomalyBody] = None) -> dict[str, Any]:  # type: ignore[valid-type]
