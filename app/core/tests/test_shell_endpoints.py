@@ -183,4 +183,6 @@ def test_shell_document_forbids_cache_and_ships_critical_boot_style(tmp_path: Pa
             cc = res.headers.get("cache-control", "").lower()
             assert ("no-store" in cc) or ("no-cache" in cc), (path, cc)
             assert '<style id="shell-critical-boot">' in res.text, path
-            assert ".drawer:not(.on)" in res.text, path
+            assert ":where(.drawer)" in res.text, path
+            assert "translateX(-120%)" in res.text, path
+            assert ".drawer:not(.on)" not in res.text, path
