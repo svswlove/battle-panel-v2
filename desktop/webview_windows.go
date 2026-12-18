@@ -352,6 +352,18 @@ document.addEventListener('DOMContentLoaded', function(){
   box.appendChild(go);
   box.appendChild(hide);
   document.body.appendChild(box);
+});
+window.addEventListener('load', function(){
+  if (!location.pathname.startsWith('/v2')) return;
+  var dr = document.getElementById('drawer');
+  if (!dr) return;
+  try {
+    if (window.getComputedStyle(dr).position !== 'fixed') {
+      if (sessionStorage.getItem('bp_css_auto_heal') !== '1') { sessionStorage.setItem('bp_css_auto_heal', '1'); location.reload(); }
+    } else {
+      sessionStorage.removeItem('bp_css_auto_heal');
+    }
+  } catch (e) {}
 });`)
 	w.Navigate(targetURL)
 	w.Run()

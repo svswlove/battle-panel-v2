@@ -164,3 +164,23 @@ def test_routes_mounted_on_real_app() -> None:
     assert ("/api/sign", ("POST",)) not in paths
     assert ("/api/kill", ("POST",)) not in paths
     assert ("/api/shell/restart", ("POST",)) in paths
+
+
+# ---------------------------------------------------------------- 壳文档禁缓存 + 首屏兜底样式
+
+def test_shell_document_forbids_cache_and_ships_critical_boot_style(tmp_path: Path) -> None:
+    """壳文档（/、/v2/、/v2）必须带 no-cache/no-store，避免 WebView2 复读旧 HTML 撞上失效资源；
+    shell.html 首屏必须内联 critical-boot 样式，挡住外链 CSS 未到时抽屉内容裸奔。"""
+    from app.core.main import create_app
+
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    web_dir = Path(__file__).resolve().parents[2] / "web"  # .../app/web
+    with TestClient(create_app(plugins_dir=plugins, web_dir=web_dir)) as client:
+        for path in ("/v2/", "/v2", "/"):
+            res = client.get(path)
+            assert res.status_code == 200, (path, res.status_code)
+            cc = res.headers.get("cache-control", "").lower()
+            assert ("no-store" in cc) or ("no-cache" in cc), (path, cc)
+            assert '<style id="shell-critical-boot">' in res.text, path
+            assert ".drawer:not(.on)" in res.text, path

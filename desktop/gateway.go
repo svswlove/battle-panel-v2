@@ -25,7 +25,7 @@ const wakingPageHTML = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="refresh" content="2">
+<meta http-equiv="refresh" content="3">
 <title>正在唤醒作战面板内核…</title>
 <style>
   html,body{margin:0;height:100%;background:#0f1218;color:#e6edf7;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center}
@@ -42,8 +42,103 @@ const wakingPageHTML = `<!doctype html>
     <h1>正在唤醒作战面板内核…</h1>
     <p>闲时休眠已为您节省内存，正在秒级拉起本地分析引擎，通常需要 2–4 秒，页面将自动进入。</p>
   </div>
+<script>
+(function(){
+  var target = location.pathname + location.search + location.hash;
+  function probe(){
+    fetch('/api/health', { cache: 'no-store' }).then(function(r){
+      if (!r.ok) return null;
+      return r.json();
+    }).then(function(d){
+      if (d && d.ok === true) location.replace(target);
+    }).catch(function(){});
+  }
+  setInterval(probe, 250);
+  probe();
+})();
+</script>
 </body>
 </html>`
+
+// isShellDocumentRequest 判定是否为顶层壳文档导航（仅 GET/HEAD 的 /、/v2、/v2/）。
+func isShellDocumentRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	switch r.URL.Path {
+	case "/", "/v2", "/v2/":
+		return true
+	}
+	return false
+}
+
+// isStaticAssetRequest 判定是否为壳层静态资源（.css/.js/主题/插件静态/favicon）。
+func isStaticAssetRequest(path string) bool {
+	for _, prefix := range []string{"/static/", "/web/", "/plugins/", "/themes/"} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return path == "/favicon.ico"
+}
+
+// gatewayWakingWaitTimeout 冷启/休眠时静态子资源请求的最长挂起等待（测试可改短）。
+var gatewayWakingWaitTimeout = 12 * time.Second
+
+// writeWakingPage 返回唤醒过渡页（仅供顶层壳文档导航）。
+func writeWakingPage(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, wakingPageHTML)
+}
+
+// writeWakingUnavailable 后端未就绪时给非文档请求的 503（绝不返回 200 HTML）。
+func writeWakingUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, "waking: 正在唤醒作战面板内核，请稍候…")
+}
+
+// writeWakingJSON 后端未就绪时给 /api /_plugins 的 503 JSON。
+func writeWakingJSON(w http.ResponseWriter) {
+	writeJSONResp(w, http.StatusServiceUnavailable, map[string]any{
+		"ok":     false,
+		"waking": true,
+		"detail": "正在唤醒作战面板内核，请稍候…",
+	})
+}
+
+func backendReady(state BackendState, port int) bool {
+	return (state == StateRunning || state == StateUpdating) && port > 0
+}
+
+// waitForBackendReady 冷启/休眠时短挂起等待后端就绪（80ms 轮询，同时监听请求取消）。
+func (g *GatewayServer) waitForBackendReady(ctx context.Context, timeout time.Duration) (BackendState, int) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		st := g.rt.State()
+		if port := g.rt.GetBackendPort(); backendReady(st, port) {
+			return st, port
+		}
+		select {
+		case <-ctx.Done():
+			return g.rt.State(), 0
+		case <-deadline.C:
+			return g.rt.State(), 0
+		case <-ticker.C:
+		}
+	}
+}
 
 func GenerateSessionToken() string {
 	b := make([]byte, 24)
@@ -694,39 +789,50 @@ func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	state := g.rt.State()
 	backendPort := g.rt.GetBackendPort()
 
-	if (state != StateRunning && state != StateUpdating) || backendPort <= 0 {
+	if !backendReady(state, backendPort) {
 		g.rt.StartBackendAsync()
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_plugins/") {
-			writeJSONResp(w, http.StatusServiceUnavailable, map[string]any{
-				"ok":     false,
-				"waking": true,
-				"detail": "正在唤醒作战面板内核，请稍候…",
-			})
+		switch {
+		case isStaticAssetRequest(r.URL.Path):
+			// 冷启/休眠时旧壳文档可能已被 WebView2 缓存，它立刻发出的 .css/.js 请求在此短挂起等后端就绪，
+			// 避免把 wakingPageHTML 塞给样式/脚本请求（那会让页面裸奔成白底无样式 HTML）。
+			st, port := g.waitForBackendReady(r.Context(), gatewayWakingWaitTimeout)
+			if !backendReady(st, port) {
+				writeWakingUnavailable(w)
+				return
+			}
+			state, backendPort = st, port
+		case strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_plugins/"):
+			writeWakingJSON(w)
+			return
+		case isShellDocumentRequest(r):
+			writeWakingPage(w)
+			return
+		default:
+			writeWakingUnavailable(w)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, wakingPageHTML)
-		return
 	}
 
 	target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", backendPort))
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		// 壳文档（/、/v2、/v2/）禁止 WebView2 启发式缓存，避免复读旧 HTML 撞上已失效的资源引用
+		if resp != nil && resp.StatusCode == http.StatusOK && isShellDocumentRequest(resp.Request) {
+			resp.Header.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			resp.Header.Set("Pragma", "no-cache")
+		}
+		return nil
+	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
 		g.rt.StartBackendAsync()
-		if strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/_plugins/") {
-			writeJSONResp(rw, http.StatusServiceUnavailable, map[string]any{
-				"ok":     false,
-				"waking": true,
-				"detail": "正在唤醒作战面板内核，请稍候…",
-			})
-			return
+		switch {
+		case strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/_plugins/"):
+			writeWakingJSON(rw)
+		case isShellDocumentRequest(req):
+			writeWakingPage(rw)
+		default:
+			writeWakingUnavailable(rw)
 		}
-		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-		rw.Header().Set("Cache-Control", "no-store")
-		rw.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(rw, wakingPageHTML)
 	}
 	proxy.ServeHTTP(w, r)
 }

@@ -144,7 +144,7 @@ def _mount_static_and_shell(app: FastAPI, wdir: Path) -> None:
     app.mount("/static", _RevalidateStatic(directory=str(wdir)), name="static")
     if (shared_dir := wdir / "shared").is_dir():
         app.mount("/web/shared", _RevalidateStatic(directory=str(shared_dir)), name="web_shared")
-    shell_resp = lambda: FileResponse(wdir / "shell.html", media_type="text/html; charset=utf-8")
+    shell_resp = lambda: FileResponse(wdir / "shell.html", media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     for p in ("/", "/v2/", "/v2"):
         app.add_api_route(p, shell_resp, methods=["GET"], include_in_schema=False)
 

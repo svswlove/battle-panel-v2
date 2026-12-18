@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1160,5 +1161,223 @@ func TestUpdateApplyWebModeFailureWritesProgress(t *testing.T) {
 	}
 	if rt.updateBusy.Load() {
 		t.Fatal("updateBusy must be released after failed hotfix")
+	}
+}
+
+// ===== 冷启动/休眠唤醒打开 /v2/ 防裸奔（壳文档 vs 子资源分道）测试 =====
+
+// newColdStartGateway 造一个数据健康（可通过 /v2/ 守门）但后端尚未就绪的网关。
+func newColdStartGateway(t *testing.T, port int) (*AppRuntime, *GatewayServer) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data", "panel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", "amv_board.db"), []byte("SQLite format 3\x00ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.PythonExe = filepath.Join(root, "nonexistent_python.exe") // 让后台唤醒快速失败，不拖慢测试
+	rt := NewAppRuntime(root, port, "tok-wake", cfg, nil)
+	return rt, NewGatewayServer(rt)
+}
+
+func portOfTestServer(t *testing.T, rawURL string) int {
+	t.Helper()
+	u := mustParseTestURL(t, rawURL)
+	p, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("bad port in %q: %v", rawURL, err)
+	}
+	return p
+}
+
+func TestColdStartV2DocumentReturnsWakingPageNoStore(t *testing.T) {
+	rt, gw := newColdStartGateway(t, 8825)
+	if rt.State() == StateRunning {
+		t.Fatal("precondition: backend must not be running")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8825/v2/", nil)
+	req.Host = "127.0.0.1:8825"
+	rec := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/v2/ during cold start should be 200 waking page, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "正在唤醒作战面板内核") || !strings.Contains(body, "location.replace") {
+		t.Fatalf("/v2/ should return upgrading wakingPageHTML with fast redirect script")
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("waking page content-type wrong: %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("waking page must be no-store, got Cache-Control=%q", cc)
+	}
+	if rec.Header().Get("Pragma") != "no-cache" {
+		t.Fatalf("waking page must set Pragma: no-cache, got %q", rec.Header().Get("Pragma"))
+	}
+}
+
+func TestColdStartStaticAssetNeverGetsHTML(t *testing.T) {
+	old := gatewayWakingWaitTimeout
+	gatewayWakingWaitTimeout = 180 * time.Millisecond
+	defer func() { gatewayWakingWaitTimeout = old }()
+
+	rt, gw := newColdStartGateway(t, 8826)
+	if rt.State() == StateRunning {
+		t.Fatal("precondition: backend must not be running")
+	}
+
+	// 1. 冷启超时：/static/shell.css 必须 503 纯文本，不得是 200/text-html
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8826/static/shell.css", nil)
+	req.Host = "127.0.0.1:8826"
+	rec := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("timed-out static asset must be 503, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); strings.Contains(ct, "text/html") {
+		t.Fatalf("static asset must never get text/html, got %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("503 static asset must be no-store, got %q", cc)
+	}
+	if ra := rec.Header().Get("Retry-After"); ra != "1" {
+		t.Fatalf("503 static asset must carry Retry-After: 1, got %q", ra)
+	}
+	if strings.Contains(rec.Body.String(), "<html") {
+		t.Fatalf("static asset 503 body must not be HTML: %q", rec.Body.String())
+	}
+
+	// 2. 反代 ErrorHandler 路径：/static/shell.js 同样 503 + no-store，绝不塞 HTML
+	rt2, gw2 := newColdStartGateway(t, 8827)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close() // 端口已关 → 反代拨号必失败 → ErrorHandler
+	rt2.stateMu.Lock()
+	rt2.state = StateRunning
+	rt2.BackendPort = deadPort
+	rt2.stateMu.Unlock()
+
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8827/static/shell.js", nil)
+	req2.Host = "127.0.0.1:8827"
+	rec2 := httptest.NewRecorder()
+	gw2.srv.Handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ErrorHandler static asset must be 503, got %d", rec2.Code)
+	}
+	if ct := rec2.Header().Get("Content-Type"); strings.Contains(ct, "text/html") {
+		t.Fatalf("ErrorHandler static asset must never get text/html, got %q", ct)
+	}
+	if cc := rec2.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("ErrorHandler static asset must be no-store, got %q", cc)
+	}
+
+	// 3. 同路径下 /api/* 仍然是 503 JSON（waking: true）
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8827/api/health", nil)
+	req3.Host = "127.0.0.1:8827"
+	rec3 := httptest.NewRecorder()
+	gw2.srv.Handler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusServiceUnavailable || !strings.Contains(rec3.Body.String(), `"waking":true`) {
+		t.Fatalf("/api/* during wake must stay 503 JSON, got %d body=%s", rec3.Code, rec3.Body.String())
+	}
+	if ct := rec3.Header().Get("Content-Type"); strings.Contains(ct, "text/html") {
+		t.Fatalf("/api/* must not be text/html on 503, got %q", ct)
+	}
+}
+
+func TestColdStartStaticAssetWaitsForBackendAndSucceeds(t *testing.T) {
+	jsBody := `console.log("panel shell js ok");`
+	mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/static/shell.js" {
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			_, _ = w.Write([]byte(jsBody))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockBackend.Close()
+
+	rt, gw := newColdStartGateway(t, 8828)
+	rt.stateMu.Lock()
+	rt.state = StateStarting
+	rt.BackendPort = 0
+	rt.stateMu.Unlock()
+
+	// 约 200ms 后后端才就绪，并发的 /static/shell.js 应挂起等而不是当场回 503
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		rt.stateMu.Lock()
+		rt.state = StateRunning
+		rt.BackendPort = portOfTestServer(t, mockBackend.URL)
+		rt.stateMu.Unlock()
+	}()
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8828/static/shell.js", nil)
+	req.Host = "127.0.0.1:8828"
+	rec := httptest.NewRecorder()
+	started := time.Now()
+	gw.srv.Handler.ServeHTTP(rec, req)
+	elapsed := time.Since(started)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("static asset should wait and pass through once backend is up, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Body.String(); got != jsBody {
+		t.Fatalf("static asset body mismatch: got %q want %q", got, jsBody)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("static asset content-type wrong: %q", ct)
+	}
+	if elapsed < 150*time.Millisecond {
+		t.Fatalf("static asset should have waited for backend readiness, elapsed=%v", elapsed)
+	}
+}
+
+func TestProxiedV2DocumentForcesNoCacheHeaders(t *testing.T) {
+	const page = "<!doctype html><html><body>v2 shell ok</body></html>"
+	mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer mockBackend.Close()
+
+	rt, gw := newColdStartGateway(t, 8829)
+	rt.stateMu.Lock()
+	rt.state = StateRunning
+	rt.BackendPort = portOfTestServer(t, mockBackend.URL)
+	rt.stateMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8829/v2/", nil)
+	req.Host = "127.0.0.1:8829"
+	rec := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != page {
+		t.Fatalf("proxied /v2/ failed: %d body=%q", rec.Code, rec.Body.String())
+	}
+	cc := rec.Header().Get("Cache-Control")
+	if !strings.Contains(cc, "no-cache") || !strings.Contains(cc, "no-store") || !strings.Contains(cc, "must-revalidate") {
+		t.Fatalf("proxied /v2/ must force no-cache/no-store/must-revalidate, got %q", cc)
+	}
+	if rec.Header().Get("Pragma") != "no-cache" {
+		t.Fatalf("proxied /v2/ must set Pragma: no-cache, got %q", rec.Header().Get("Pragma"))
+	}
+
+	// 同一次反代下，普通 API 响应头不应被强改
+	reqAPI := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8829/api/p/some", nil)
+	reqAPI.Host = "127.0.0.1:8829"
+	recAPI := httptest.NewRecorder()
+	gw.srv.Handler.ServeHTTP(recAPI, reqAPI)
+	if ccAPI := recAPI.Header().Get("Cache-Control"); strings.Contains(ccAPI, "must-revalidate") {
+		t.Fatalf("non-document API must not inherit shell no-cache policy, got %q", ccAPI)
 	}
 }
