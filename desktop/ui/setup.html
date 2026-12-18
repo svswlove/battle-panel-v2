@@ -150,6 +150,7 @@
     <h3>
       <span>📦 离线热更新补丁与排障工具</span>
       <div class="row">
+        <button class="btn btn-primary" type="button" id="btnOnlineUpdate" onclick="applyOnlineHotfix()">🔄 在线检查并一键热更</button>
         <button class="btn" type="button" onclick="openExternal('https://github.com/svswlove/battle-panel-v2')">📖 项目主页</button>
         <button class="btn" type="button" onclick="copyDiag()">🩺 复制脱敏排障卡</button>
       </div>
@@ -164,7 +165,7 @@
 <script>
 const LAUNCHER_TOKEN = "__LAUNCHER_TOKEN__";
 const $ = (id) => document.getElementById(id);
-const IDLE_LABELS = { btnDemo: "立即 3 秒体验 DEMO", btnInit: "开始 19 步联网初始化", btnDaily: "📊 立即执行盘后日更" };
+const IDLE_LABELS = { btnDemo: "立即 3 秒体验 DEMO", btnInit: "开始 19 步联网初始化", btnDaily: "📊 立即执行盘后日更", btnOnlineUpdate: "🔄 在线检查并一键热更" };
 let pollTimer = null, lastDiag = null, cachedSkillPrompt = "";
 
 async function api(path, opts = {}) {
@@ -240,7 +241,8 @@ function startPoll() {
       await refreshStatus();
       if (!res.progress.error && res.progress.done) {
         showMsg("globalStatus", res.progress.message || "任务完成！正在进入作战面板…", false);
-        setTimeout(() => { location.href = "/v2/"; }, 1200);
+        // 在线热更完成不自动跳转（内核刚重启），只留状态提示；其余后台任务照旧进入面板
+        if (res.progress.kind !== "hotfix") setTimeout(() => { location.href = "/v2/"; }, 1200);
       } else if (res.progress.error) showMsg("globalStatus", res.progress.error, true);
     }
   }), 1000);
@@ -324,6 +326,19 @@ const enterPanel = () => safe("globalStatus", "进入面板失败：", async () 
   const r = await post("/api/launcher/open-panel");
   if (!r || !r.ok) showMsg("globalStatus", (r && r.error) || "核心数据库尚未就绪，请先完成开箱初始化或体验 DEMO。", true); else location.href = "/v2/";
 });
+// 在线检查并一键热更：POST /api/launcher/update/apply，复用 startPoll()/renderProgress() 展示 4 步进度与最终结果
+async function applyOnlineHotfix() {
+  setBtnBusy("btnOnlineUpdate", true, "⏳ 正在热更新…");
+  showMsg("globalStatus", "⏳ 正在连接更新源检查版本并执行在线热更，请保持网络畅通（约 10–30 秒）…", false);
+  const res = await safe("globalStatus", "在线热更请求失败：", () => post("/api/launcher/update/apply"));
+  if (!res || !res.ok) {
+    setBtnBusy("btnOnlineUpdate", false, "");
+    if (res) showMsg("globalStatus", res.error || "在线热更新启动失败", true);
+    return;
+  }
+  startPoll();
+}
+
 const uploadPatch = (file) => file && safe("globalStatus", "补丁上传异常：", async () => {
   const fd = new FormData(); fd.append("patch", file);
   showMsg("globalStatus", "⏳ 正在校验并原子应用离线补丁包…", false);

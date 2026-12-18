@@ -112,6 +112,7 @@ type AppRuntime struct {
 	lastDragonAttemptNano atomic.Int64
 	dragonUpdateBusy      atomic.Bool
 	bootstrapBusy         atomic.Bool
+	updateBusy            atomic.Bool // 在线热更单飞锁：防托盘/网页/启动静默查更重入
 
 	webviewMu   sync.Mutex
 	webviewCmd  *exec.Cmd
@@ -1182,6 +1183,236 @@ func (r *AppRuntime) tickDragonSchedule() {
 			})
 		}
 	}()
+}
+
+// ===== 在线热更统一状态机（与 updater.go 配合）=====
+
+// 热更调用来源：决定反馈通道（托盘=置顶弹窗 / 网页=TaskProgress 轮询 / 静默=仅气泡）。
+const (
+	HotfixModeSilent = "silent"
+	HotfixModeTray   = "tray"
+	HotfixModeWeb    = "web"
+)
+
+// hotfixOutcome 汇总一次在线热更的结果，用于退出后按调用来源选择反馈通道。
+type hotfixOutcome struct {
+	status  string // "uptodate" | "available" | "applied" | "failed"
+	version string
+	summary string
+	err     error
+}
+
+// StartOnlineHotfix 占用热更单飞槽并在后台执行在线热更（mode: silent | tray | web）。
+// 返回 false 表示已有热更正在检查或执行，本次不重复启动（由调用方自己决定提示或 409）。
+func (r *AppRuntime) StartOnlineHotfix(mode string) bool {
+	if !r.updateBusy.CompareAndSwap(false, true) {
+		return false
+	}
+	go r.runOnlineHotfix(mode)
+	return true
+}
+
+// setHotfixProgress 写入热更 4 步进度（Running=true 阶段）；切换到热更时重置任务槽。
+func (r *AppRuntime) setHotfixProgress(step int, stepName, message string) {
+	r.setTask(func(p *TaskProgress) {
+		if p.Kind != "hotfix" {
+			*p = TaskProgress{Kind: "hotfix", TotalSteps: 4}
+		}
+		p.Running = true
+		p.Done = false
+		p.Error = ""
+		p.CurrentStep = step
+		p.TotalSteps = 4
+		p.StepName = stepName
+		p.Message = message
+	})
+}
+
+// appendHotfixLog 给热更进度追加一行日志（最多保留最近 20 行）。
+func (r *AppRuntime) appendHotfixLog(line string) {
+	r.setTask(func(p *TaskProgress) {
+		if p.Kind != "hotfix" {
+			p.Kind = "hotfix"
+			p.TotalSteps = 4
+		}
+		if len(p.Logs) > 20 {
+			p.Logs = p.Logs[len(p.Logs)-15:]
+		}
+		p.Logs = append(p.Logs, truncateLogLine(line))
+	})
+}
+
+// finishHotfixProgress 写入热更终态进度（供 /setup 页面轮询渲染）。
+func (r *AppRuntime) finishHotfixProgress(step int, stepName, message, errMsg string) {
+	r.setTask(func(p *TaskProgress) {
+		if p.Kind != "hotfix" {
+			p.Kind = "hotfix"
+		}
+		p.Running = false
+		p.Done = true
+		if p.TotalSteps <= 0 {
+			p.TotalSteps = 4
+		}
+		if step > 0 {
+			p.CurrentStep = step
+		}
+		p.StepName = stepName
+		p.Message = message
+		p.Error = errMsg
+	})
+}
+
+// formatHotfixDownloadProgress 组装第 2 步下载进度文案（KB + 百分比）。
+func formatHotfixDownloadProgress(version string, readBytes, totalBytes int64) string {
+	kb := float64(readBytes) / 1024
+	if totalBytes > 0 {
+		pct := int(float64(readBytes) * 100 / float64(totalBytes))
+		if pct > 100 {
+			pct = 100
+		}
+		return fmt.Sprintf("发现新版本 %s，正在下载补丁 %.0f / %.0f KB（%d%%）…", version, kb, float64(totalBytes)/1024, pct)
+	}
+	return fmt.Sprintf("发现新版本 %s，正在下载补丁 已下载 %.0f KB…", version, kb)
+}
+
+// restoreHotfixState 热更退出后恢复内核状态：绝不把托盘停留在黄灯 StateUpdating；
+// 未发生替换（已是最新/检查或下载报错）时，后端端口存活则恢复 StateRunning，否则恢复进入前状态。
+func (r *AppRuntime) restoreHotfixState(prevState BackendState) {
+	if r.State() != StateUpdating {
+		return
+	}
+	if port := r.GetBackendPort(); port > 0 && checkBackendHealth(port, 1200*time.Millisecond) == nil {
+		r.setState(StateRunning, "")
+		return
+	}
+	if prevState == "" || prevState == StateUpdating {
+		prevState = StateStopped
+	}
+	r.setState(prevState, "")
+}
+
+// deliverHotfixOutcome 按调用来源选择反馈通道（严格区分，不混用）：
+//   - silent：静默，只在发现新版本或自动更新完成时发托盘气泡（r.notify → wmTrayBalloon 消息线程）；
+//   - tray：一律置顶 ShowMessageBox（已是最新 / 完成 / 失败都给明确弹窗）；
+//   - web：绝不调阻塞式 Win32 ShowMessageBox，结果全部写在 TaskProgress 里给 /setup 轮询。
+func (r *AppRuntime) deliverHotfixOutcome(mode string, out hotfixOutcome) {
+	switch mode {
+	case HotfixModeSilent:
+		switch out.status {
+		case "available":
+			r.notify("发现新版本 "+out.version, out.summary+"（右键托盘 → 检查热更新 即可一键热更新）")
+		case "applied":
+			r.notify("热更新完成 · "+out.version, out.summary)
+		}
+	case HotfixModeTray:
+		switch out.status {
+		case "uptodate":
+			ShowMessageBox("已是最新版本", "当前版本："+out.version, 0x40)
+		case "applied":
+			ShowMessageBox("热更新完成 · "+out.version, "已更新至 "+out.version+"\n\n"+out.summary+"\n\n新版本已通过 10 秒健康检查。", 0x40)
+		default:
+			detail := "未知错误"
+			if out.err != nil {
+				detail = out.err.Error()
+			}
+			ShowMessageBox("热更新失败（当前版本未受影响）", detail+"\n\n您也可以使用「导入本地离线补丁 (.zip)」升级。", 0x30)
+		}
+	}
+}
+
+// runOnlineHotfix 统一在线热更编排（调用前必须已由 StartOnlineHotfix 占用 updateBusy）：
+// 1/4 拉取版本清单 → 2/4 下载补丁（镜像优先自动回退）→ 3/4 Ed25519 验签 + 原子替换 app/ → 4/4 重启内核 + 10 秒健康检查。
+// 全程托盘切黄灯（StateUpdating）；退出时恢复状态、释放单飞锁，再按 mode 走对应反馈通道。
+func (r *AppRuntime) runOnlineHotfix(mode string) {
+	prevState := r.State()
+	out := hotfixOutcome{status: "failed"}
+	r.setState(StateUpdating, "")
+	r.setHotfixProgress(1, "1/4 正在连接更新源", "正在连接更新源获取版本清单…")
+
+	defer func() {
+		r.restoreHotfixState(prevState)
+		r.updateBusy.Store(false)
+		r.deliverHotfixOutcome(mode, out)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	cfg, _ := r.GetConfig()
+	m, src, err := FetchLatestManifest(ctx, cfg.UpdateSources)
+	if err != nil {
+		out.err = fmt.Errorf("暂无法连接更新源：%v", err)
+		r.finishHotfixProgress(1, "检查热更新失败", "暂无法连接更新源，可改用离线补丁 (.zip) 导入", out.err.Error())
+		return
+	}
+	r.appendHotfixLog("命中清单源：" + src)
+	if m.Version == cfg.CurrentAppVersion {
+		out.status = "uptodate"
+		out.version = m.Version
+		r.finishHotfixProgress(1, "已是最新版本", "当前已是最新版本（"+m.Version+"）", "")
+		return
+	}
+	out.version, out.summary = m.Version, m.Summary
+
+	// 启动静默查更且未开启「启动自动热更」：只提示不下载
+	if mode == HotfixModeSilent && !cfg.AutoUpdateOnStart {
+		out.status = "available"
+		r.finishHotfixProgress(2, "发现新版本 "+m.Version, m.Summary, "")
+		return
+	}
+
+	// 2/4 下载补丁：镜像优先，多源自动回退
+	r.setHotfixProgress(2, "2/4 正在下载补丁", fmt.Sprintf("发现新版本 %s，正在下载补丁…", m.Version))
+	candidates := BuildPatchCandidateURLs(m, src, cfg.UpdateSources)
+	dlPath, usedURL, err := DownloadPatchWithFallback(ctx, candidates, r.Root, func(readBytes, totalBytes int64) {
+		msg := formatHotfixDownloadProgress(m.Version, readBytes, totalBytes)
+		r.setTask(func(p *TaskProgress) {
+			if p.Kind != "hotfix" || !p.Running {
+				return
+			}
+			p.CurrentStep = 2
+			p.StepName = "2/4 正在下载补丁"
+			p.Message = msg
+		})
+	})
+	if err != nil {
+		out.err = fmt.Errorf("下载热更新失败：%v", err)
+		r.finishHotfixProgress(2, "下载热更新失败", "补丁下载失败，已中止（当前版本未受影响）", out.err.Error())
+		return
+	}
+	defer os.Remove(dlPath)
+	r.appendHotfixLog("补丁下载完成：" + usedURL)
+
+	// 3/4 校验签名 + 原子替换；4/4 重启内核 + 10 秒健康检查（失败自动回滚）
+	r.setHotfixProgress(3, "3/4 正在校验签名与原子替换", "正在校验 Ed25519 数字签名与原子替换 app/…")
+	checkCalls := 0
+	err = ApplyPatchAtomic(
+		r.Root, dlPath, m, cfg.TrustedPublicKey, cfg.AllowUnsignedLocal,
+		func() { r.StopBackend(false) },
+		func(t time.Duration) error {
+			checkCalls++
+			if checkCalls == 1 {
+				r.setHotfixProgress(4, "4/4 正在重启内核并健康检查", "正在重启内核并执行 10 秒健康检查…")
+			} else {
+				r.setHotfixProgress(4, "4/4 健康检查未通过，正在回滚", "新版本健康检查未通过，正在自动回滚至上一版本…")
+			}
+			return r.EnsureBackendRunning(t)
+		},
+	)
+	if err != nil {
+		doneStep := 3
+		if checkCalls > 0 {
+			doneStep = 4
+		}
+		out.err = err
+		r.finishHotfixProgress(doneStep, "热更新未应用", "热更新未应用（已保护当前版本）", err.Error())
+		return
+	}
+
+	_ = r.UpdateConfig(func(c *LauncherConfig) { c.CurrentAppVersion = m.Version })
+	out.status = "applied"
+	r.appendHotfixLog("已更新至 " + m.Version)
+	r.finishHotfixProgress(4, "热更新完成 · "+m.Version, fmt.Sprintf("已更新至 %s：%s", m.Version, m.Summary), "")
 }
 
 // BuildDiagSnapshot 构造脱敏诊断快照。

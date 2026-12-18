@@ -4,15 +4,21 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -404,7 +410,7 @@ func TestSkillPromptEndpointAndSetupHTML(t *testing.T) {
 			t.Fatalf("/setup HTML still contains legacy/broken token %q", bad)
 		}
 	}
-	for _, want := range []string{"0 / 19", "/api/launcher/skill-prompt", "copyMigrateDataPrompt", "prefIdleSleep", "prefAutoDaily", "闲时自动休眠省内存（默认关闭）"} {
+	for _, want := range []string{"0 / 19", "/api/launcher/skill-prompt", "copyMigrateDataPrompt", "prefIdleSleep", "prefAutoDaily", "闲时自动休眠省内存（默认关闭）", "btnOnlineUpdate", "applyOnlineHotfix", "/api/launcher/update/apply", "在线检查并一键热更"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("/setup HTML missing expected token %q", want)
 		}
@@ -745,5 +751,414 @@ func TestDefaultIdleSleepDisabled(t *testing.T) {
 	rt.tickIdleSleep()
 	if got := rt.State(); got != StateRunning {
 		t.Fatalf("tickIdleSleep should keep StateRunning when IdleSleepEnabled=false, got %s", got)
+	}
+}
+
+// ===== 系统代理感知 / 镜像回退 / 统一热更状态机测试 =====
+
+func mustParseTestURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("bad url %q: %v", raw, err)
+	}
+	return u
+}
+
+func TestWindowsProxyServerParsing(t *testing.T) {
+	ghHTTPS := mustParseTestURL(t, "https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/patch-latest.zip")
+	ghHTTP := mustParseTestURL(t, "http://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/patch-latest.zip")
+
+	// 1. 裸 host:port + ProxyEnable=1 → 自动补 http://
+	u := parseSystemProxy("127.0.0.1:10808", true, ghHTTPS)
+	if u == nil || u.Scheme != "http" || u.Host != "127.0.0.1:10808" {
+		t.Fatalf("bare host:port should become http://127.0.0.1:10808, got %v", u)
+	}
+
+	// 2. http=...;https=... 按请求 scheme 匹配
+	mixed := "http=10.0.0.1:8080;https=10.0.0.2:8443"
+	if u := parseSystemProxy(mixed, true, ghHTTPS); u == nil || u.String() != "http://10.0.0.2:8443" {
+		t.Fatalf("https request should pick https entry, got %v", u)
+	}
+	if u := parseSystemProxy(mixed, true, ghHTTP); u == nil || u.String() != "http://10.0.0.1:8080" {
+		t.Fatalf("http request should pick http entry, got %v", u)
+	}
+	// 2b. 只有 http= 时 https 请求次选 http
+	if u := parseSystemProxy("http=10.0.0.1:8080", true, ghHTTPS); u == nil || u.String() != "http://10.0.0.1:8080" {
+		t.Fatalf("https request should fall back to http entry, got %v", u)
+	}
+	// 2c. socks= 自动补 socks5://
+	if u := parseSystemProxy("socks=127.0.0.1:1080", true, ghHTTPS); u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("socks entry should become socks5://127.0.0.1:1080, got %v", u)
+	}
+	// 2d. 已带 scheme 的代理地址原样保留
+	if u := parseSystemProxy("http=http://127.0.0.1:7890", true, ghHTTPS); u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("already-schemed proxy should be kept, got %v", u)
+	}
+
+	// 3. ProxyEnable=0 → 直连
+	if u := parseSystemProxy("127.0.0.1:10808", false, ghHTTPS); u != nil {
+		t.Fatalf("ProxyEnable=0 must bypass proxy, got %v", u)
+	}
+
+	// 4. 回环 / localhost / 内网地址一律直连
+	for _, target := range []string{
+		"http://127.0.0.1:8815/api/health",
+		"http://localhost:8815/setup",
+		"http://[::1]:8815/setup",
+		"http://192.168.1.20:8810/x",
+		"http://10.1.2.3:8810/x",
+	} {
+		if u := parseSystemProxy("127.0.0.1:10808", true, mustParseTestURL(t, target)); u != nil {
+			t.Fatalf("loopback/LAN target %s must bypass proxy, got %v", target, u)
+		}
+	}
+
+	// 5. 环境变量优先：命中后不再读注册表
+	req := httptest.NewRequest(http.MethodGet, "https://github.com/svswlove/battle-panel-v2", nil)
+	sysCalled := false
+	sys := func() (string, bool) { sysCalled = true; return "127.0.0.1:10808", true }
+	envHit := func(*http.Request) (*url.URL, error) { return url.Parse("http://env-proxy:7890") }
+	got, err := resolveProxyForRequest(req, envHit, sys)
+	if err != nil || got == nil || got.Host != "env-proxy:7890" || sysCalled {
+		t.Fatalf("env proxy should win without touching registry, got=%v err=%v sysCalled=%v", got, err, sysCalled)
+	}
+	// 6. 环境变量未命中 → 回退 Windows 注册表系统代理
+	got, err = resolveProxyForRequest(req, func(*http.Request) (*url.URL, error) { return nil, nil }, sys)
+	if err != nil || got == nil || got.Host != "127.0.0.1:10808" || got.Scheme != "http" {
+		t.Fatalf("registry system proxy should be used as fallback, got=%v err=%v", got, err)
+	}
+	// 7. 回环目标不受注册表代理影响
+	reqLocal := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8815/api/health", nil)
+	if got, _ := resolveProxyForRequest(reqLocal, func(*http.Request) (*url.URL, error) { return nil, nil }, sys); got != nil {
+		t.Fatalf("loopback request must stay direct, got %v", got)
+	}
+}
+
+func TestHotfixTransportFastFailTimeouts(t *testing.T) {
+	if patchDialTimeout != 8*time.Second || patchTLSHandshakeTimeout != 8*time.Second ||
+		patchRespHeaderTimeout != 10*time.Second || patchDownloadTotalTimeout != 90*time.Second {
+		t.Fatalf("hotfix download timeouts drifted: dial=%v tls=%v header=%v total=%v", patchDialTimeout, patchTLSHandshakeTimeout, patchRespHeaderTimeout, patchDownloadTotalTimeout)
+	}
+	tr := newHotfixTransport(patchDialTimeout, patchTLSHandshakeTimeout, patchRespHeaderTimeout)
+	if tr.Proxy == nil || tr.DialContext == nil || tr.TLSHandshakeTimeout != 8*time.Second || tr.ResponseHeaderTimeout != 10*time.Second {
+		t.Fatalf("hotfix transport must carry system proxy + fast-fail timeouts, got proxy=%v dial=%v tls=%v header=%v",
+			tr.Proxy != nil, tr.DialContext != nil, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+	}
+}
+
+func TestBuildPatchCandidateURLsPriorityAndDedup(t *testing.T) {
+	orig := "https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/patch-latest.zip"
+	m := &VersionManifest{URL: orig}
+	staticSrc := "https://svswlove.github.io/battle-panel-v2/hotfix/version.json"
+	mirrorSrc := "https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/version.json"
+	directSrc := "https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/version.json"
+	sources := []string{staticSrc, mirrorSrc, directSrc}
+	mirrorPatch := "https://ghfast.top/" + orig
+
+	assertNoDup := func(name string, got []string) {
+		t.Helper()
+		seen := map[string]bool{}
+		for _, u := range got {
+			if seen[u] {
+				t.Fatalf("%s: duplicate candidate %s in %v", name, u, got)
+			}
+			seen[u] = true
+		}
+	}
+
+	// 1. 清单从 ghfast 加速镜像胜出 → 镜像补丁排第一，直连 GitHub 最后
+	got := BuildPatchCandidateURLs(m, mirrorSrc, sources)
+	assertNoDup("ghfast", got)
+	if len(got) < 2 || got[0] != mirrorPatch || got[len(got)-1] != orig {
+		t.Fatalf("ghfast manifest source should yield mirror patch first and direct github last, got %v", got)
+	}
+
+	// 2. 清单从静态镜像（.../version.json）胜出 → 同目录 patch-latest.zip 排第一
+	got = BuildPatchCandidateURLs(m, staticSrc, sources)
+	assertNoDup("static", got)
+	wantStaticPatch := "https://svswlove.github.io/battle-panel-v2/hotfix/patch-latest.zip"
+	if len(got) < 2 || got[0] != wantStaticPatch {
+		t.Fatalf("static mirror source should map to same-dir patch-latest.zip first, got %v", got)
+	}
+	if got[len(got)-1] != orig {
+		t.Fatalf("direct github url must remain last fallback, got %v", got)
+	}
+	// 配置里的 ghfast 镜像仍要排在直连 GitHub 之前
+	mirrorIdx, directIdx := -1, -1
+	for i, u := range got {
+		if u == mirrorPatch {
+			mirrorIdx = i
+		}
+		if u == orig {
+			directIdx = i
+		}
+	}
+	if mirrorIdx < 0 || directIdx < 0 || mirrorIdx > directIdx {
+		t.Fatalf("configured ghfast mirror must precede direct github download, got %v", got)
+	}
+
+	// 3. 清单直连 github 胜出，但 cfg 里配了镜像前缀 → 镜像仍排直连之前
+	got = BuildPatchCandidateURLs(m, directSrc, sources)
+	assertNoDup("direct", got)
+	if len(got) != 2 || got[0] != mirrorPatch || got[1] != orig {
+		t.Fatalf("expected [mirror, direct], got %v", got)
+	}
+
+	// 4. 没配任何镜像 → 只剩原始 manifest.URL 兜底
+	got = BuildPatchCandidateURLs(m, directSrc, []string{directSrc})
+	if len(got) != 1 || got[0] != orig {
+		t.Fatalf("without mirrors expected only manifest.URL, got %v", got)
+	}
+}
+
+func buildTestPatchZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestPatchDownloadFallbackAndEd25519Apply(t *testing.T) {
+	zipBytes := buildTestPatchZip(t, map[string]string{
+		"app/core/main.py":       "# new hotfix kernel\n",
+		"app/core/__init__.py":   "\n",
+		"app/version_marker.txt": "hotfix-test-1\n",
+	})
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	sum := sha256.Sum256(zipBytes)
+	shaHex := hex.EncodeToString(sum[:])
+	size := int64(len(zipBytes))
+	ver, commit := "hotfix-test-1", "abc1234"
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, CanonicalPatchPayload(ver, commit, size, shaHex)))
+
+	// 源 1：连接被拒（服务已关闭）
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := dead.URL + "/patch-latest.zip"
+	dead.Close()
+
+	// 源 2：响应头正确但中途断流（Content-Length 注满、只写一半就 abort）
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(zipBytes)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(zipBytes[:len(zipBytes)/2])
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	defer broken.Close()
+
+	// 源 3：HTTP 503
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusServiceUnavailable)
+	}))
+	defer bad.Close()
+
+	// 源 4：第二镜像源，正常返回完整补丁
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(zipBytes)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(zipBytes)
+	}))
+	defer good.Close()
+
+	root := t.TempDir()
+	// 旧版 app/（用于验证原子替换后的 app.prev 备份）；便携布局：<root>/app/app/core/main.py
+	if err := os.MkdirAll(filepath.Join(root, "app", "app", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "app", "app", "core", "main.py"), []byte("# OLD kernel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	urls := []string{
+		deadURL,
+		broken.URL + "/patch-latest.zip",
+		bad.URL + "/patch-latest.zip",
+		good.URL + "/patch-latest.zip",
+	}
+	var progressCalls int
+	var lastRead, lastTotal int64
+	gotPath, usedURL, err := DownloadPatchWithFallback(context.Background(), urls, root, func(read, total int64) {
+		progressCalls++
+		lastRead, lastTotal = read, total
+	})
+	if err != nil {
+		t.Fatalf("fallback download should succeed on 4th mirror source: %v", err)
+	}
+	if usedURL != urls[3] {
+		t.Fatalf("expected fallback to land on 4th source %q, got %q", urls[3], usedURL)
+	}
+	if progressCalls == 0 || lastRead != size || lastTotal != size {
+		t.Fatalf("progress callback not reported correctly: calls=%d read=%d total=%d want=%d", progressCalls, lastRead, lastTotal, size)
+	}
+	// 失败源不得残留临时文件
+	entries, err := os.ReadDir(filepath.Join(root, "state", "downloads"))
+	if err != nil {
+		t.Fatalf("read downloads dir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("failed attempts must clean their temp files, want 1 leftover, got %d", len(entries))
+	}
+
+	m := &VersionManifest{
+		Version: ver, Commit: commit, Summary: "fallback test",
+		URL: urls[3], Size: size, SHA256: shaHex, Signature: sigB64, PublicKey: pubB64,
+	}
+	if err := ApplyPatchAtomic(root, gotPath, m, pubB64, false, nil, nil); err != nil {
+		t.Fatalf("ApplyPatchAtomic with Ed25519 signature should succeed: %v", err)
+	}
+	newMain, err := os.ReadFile(filepath.Join(root, "app", "app", "core", "main.py"))
+	if err != nil || !strings.Contains(string(newMain), "new hotfix kernel") {
+		t.Fatalf("app/ was not replaced by patch: %q err=%v", string(newMain), err)
+	}
+	prevMain, err := os.ReadFile(filepath.Join(root, "state", "app.prev", "app", "core", "main.py"))
+	if err != nil || !strings.Contains(string(prevMain), "OLD kernel") {
+		t.Fatalf("old app/ should be kept as state/app.prev backup: %q err=%v", string(prevMain), err)
+	}
+
+	// 篡改签名必须被拒，且不破坏当前 app/
+	tampered := *m
+	tampered.Signature = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	if err := ApplyPatchAtomic(root, gotPath, &tampered, pubB64, false, nil, nil); err == nil {
+		t.Fatal("tampered Ed25519 signature must be rejected")
+	}
+	stillNew, _ := os.ReadFile(filepath.Join(root, "app", "app", "core", "main.py"))
+	if !strings.Contains(string(stillNew), "new hotfix kernel") {
+		t.Fatalf("rejected patch must not touch current app/: %q", string(stillNew))
+	}
+}
+
+func TestUpdateApplyEndpointCSRFAndReentry(t *testing.T) {
+	manifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"v-current","commit":"abc1234","summary":"same","sha256":"` + strings.Repeat("a", 64) + `","url":"https://example.invalid/patch-latest.zip","signature":"x"}`))
+	}))
+	defer manifestSrv.Close()
+
+	tmp := t.TempDir()
+	cfg := DefaultLauncherConfig()
+	cfg.CurrentAppVersion = "v-current"
+	cfg.UpdateSources = []string{manifestSrv.URL + "/hotfix/version.json"}
+	rt := NewAppRuntime(tmp, 8823, "tok-apply", cfg, nil)
+	gw := NewGatewayServer(rt)
+
+	postApply := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8823/api/launcher/update/apply", nil)
+		req.Host = "127.0.0.1:8823"
+		if token != "" {
+			req.Header.Set("X-Launcher-Token", token)
+		}
+		rec := httptest.NewRecorder()
+		gw.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 缺 X-Launcher-Token → 403
+	if rec := postApply(""); rec.Code != http.StatusForbidden {
+		t.Fatalf("missing launcher token should be 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	// 2. 错误 token → 403
+	if rec := postApply("wrong-token"); rec.Code != http.StatusForbidden {
+		t.Fatalf("wrong launcher token should be 403, got %d", rec.Code)
+	}
+	// 3. 并发防重入：槽被占住时返回 409 Conflict
+	if !rt.updateBusy.CompareAndSwap(false, true) {
+		t.Fatal("failed to seed updateBusy for reentry test")
+	}
+	rec := postApply("tok-apply")
+	rt.updateBusy.Store(false)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("busy hotfix slot should return 409, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. 正常触发 → 200 {"ok":true}，后台跑完后进度为「已是最新版本」且不留 StateUpdating
+	rec = postApply("tok-apply")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("apply should return 200 ok, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var prog TaskProgress
+	for time.Now().Before(deadline) {
+		prog = rt.GetTaskProgress()
+		if prog.Kind == "hotfix" && prog.Done && !prog.Running {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if prog.Kind != "hotfix" || !prog.Done || prog.Running || prog.TotalSteps != 4 {
+		t.Fatalf("web hotfix progress not finalized correctly: %+v", prog)
+	}
+	if prog.Error != "" || !strings.Contains(prog.Message, "已是最新版本") {
+		t.Fatalf("up-to-date hotfix should report message without error, got %+v", prog)
+	}
+	if rt.State() == StateUpdating {
+		t.Fatal("runtime state must not stick on StateUpdating after hotfix exits")
+	}
+	if rt.updateBusy.Load() {
+		t.Fatal("updateBusy must be released after hotfix exits")
+	}
+}
+
+func TestUpdateApplyWebModeFailureWritesProgress(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+
+	tmp := t.TempDir()
+	cfg := DefaultLauncherConfig()
+	cfg.CurrentAppVersion = "v-current"
+	cfg.UpdateSources = []string{failing.URL + "/version.json"}
+	rt := NewAppRuntime(tmp, 8824, "tok-apply-fail", cfg, nil)
+	rt.stateMu.Lock()
+	rt.state = StateRunning
+	rt.BackendPort = 0
+	rt.stateMu.Unlock()
+
+	if !rt.StartOnlineHotfix(HotfixModeWeb) {
+		t.Fatal("first StartOnlineHotfix must claim the slot")
+	}
+	if rt.StartOnlineHotfix(HotfixModeWeb) {
+		t.Fatal("second StartOnlineHotfix must be rejected while busy")
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var prog TaskProgress
+	for time.Now().Before(deadline) {
+		prog = rt.GetTaskProgress()
+		if prog.Kind == "hotfix" && prog.Done && !prog.Running {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !prog.Done || prog.Running {
+		t.Fatalf("failed web hotfix must still finalize progress: %+v", prog)
+	}
+	if prog.Error == "" {
+		t.Fatalf("failed web hotfix must write Error into TaskProgress: %+v", prog)
+	}
+	if rt.State() == StateUpdating {
+		t.Fatal("state must be restored after failed hotfix")
+	}
+	if rt.updateBusy.Load() {
+		t.Fatal("updateBusy must be released after failed hotfix")
 	}
 }

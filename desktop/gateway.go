@@ -73,6 +73,7 @@ func NewGatewayServer(rt *AppRuntime) *GatewayServer {
 	mux.HandleFunc("/api/launcher/ths-key/clear", g.handleTHSKeyClear)
 	mux.HandleFunc("/api/launcher/prefs", g.handlePrefs)
 	mux.HandleFunc("/api/launcher/update/check", g.handleUpdateCheck)
+	mux.HandleFunc("/api/launcher/update/apply", g.handleUpdateApply)
 	mux.HandleFunc("/api/launcher/update/upload", g.handleUpdateUpload)
 	mux.HandleFunc("/api/launcher/update/rollback", g.handleUpdateRollback)
 	mux.HandleFunc("/api/launcher/open-panel", g.handleOpenPanel)
@@ -430,6 +431,20 @@ func (g *GatewayServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request
 		"source":   src,
 		"manifest": m,
 	})
+}
+
+// handleUpdateApply /setup 引导页「在线检查并一键热更」：异步启动 web 模式的统一在线热更，
+// 立即返回 {"ok": true}，进度由 /api/launcher/progress 轮询渲染；绝不在此调阻塞式 Win32 弹窗。
+func (g *GatewayServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if !g.requireLauncherToken(w, r) {
+		return
+	}
+	drainSmallBody(r)
+	if !g.rt.StartOnlineHotfix(HotfixModeWeb) {
+		writeJSONResp(w, http.StatusConflict, map[string]any{"ok": false, "error": "正在检查或执行热更新，请稍候…"})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (g *GatewayServer) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {

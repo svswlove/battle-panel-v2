@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -118,11 +120,12 @@ func FetchLatestManifest(ctx context.Context, sources []string) (*VersionManifes
 		err error
 	}
 	ch := make(chan res, len(cleanSources))
+	// 复用支持 Windows 系统代理 + 快速失败超时的 Transport（裸连 GitHub 不再黑洞傻等）
+	tr := newHotfixTransport(5*time.Second, 5*time.Second, 7*time.Second)
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 8 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		},
+		Timeout:   8 * time.Second,
+		Transport: tr,
 	}
 
 	var wg sync.WaitGroup
@@ -379,46 +382,216 @@ func RollbackToPrevApp(root string, stopBackend func(), startAndCheck func(time.
 	return nil
 }
 
-// DownloadToTempFile 下载更新包到 state/downloads/ 临时文件。
-func DownloadToTempFile(ctx context.Context, urlStr, root string) (string, error) {
-	dlDir := filepath.Join(root, "state", "downloads")
-	if err := os.MkdirAll(dlDir, 0o755); err != nil {
-		return "", err
+// 下载阶段分离开的超时（连接快失败 + 响应头限时 + 总下载封顶），避免裸连 GitHub 挂死。
+const (
+	patchDialTimeout          = 8 * time.Second
+	patchTLSHandshakeTimeout  = 8 * time.Second
+	patchRespHeaderTimeout    = 10 * time.Second
+	patchDownloadTotalTimeout = 90 * time.Second
+)
+
+// extractMirrorPrefix 判断 source 是否为「镜像加速前缀 + 原始 URL」形态
+// （如 https://ghfast.top/https://github.com/.../version.json），是则返回前缀（含结尾 /）。
+func extractMirrorPrefix(source string) string {
+	s := strings.TrimSpace(source)
+	if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
+		return ""
 	}
-	outPath := filepath.Join(dlDir, fmt.Sprintf("patch_%d.zip", time.Now().UnixNano()))
+	rest := strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
+	idx := strings.Index(rest, "http://")
+	if j := strings.Index(rest, "https://"); j >= 0 && (idx < 0 || j < idx) {
+		idx = j
+	}
+	if idx <= 0 {
+		return ""
+	}
+	return s[:len(s)-len(rest)+idx]
+}
+
+// staticMirrorPatchURL 把自定义静态镜像的清单地址（.../xxx.json）映射为同目录的补丁地址（如 .../patch-latest.zip）。
+// GitHub 官方域名本身不是镜像，不参与此映射（避免把直连地址提到镜像前面）。
+func staticMirrorPatchURL(source, fileName string) string {
+	src := strings.TrimSpace(source)
+	if src == "" || extractMirrorPrefix(src) != "" {
+		return ""
+	}
+	u, err := url.Parse(src)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "github.com" || strings.HasSuffix(host, ".github.com") || host == "githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com") {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(u.Path), ".json") {
+		return ""
+	}
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "patch-latest.zip"
+	}
+	dir := path.Dir(u.Path)
+	if dir == "/" || dir == "." {
+		u.Path = "/" + fileName
+	} else {
+		u.Path = dir + "/" + fileName
+	}
+	u.RawQuery = ""
+	return u.String()
+}
+
+func isAbsHTTPURL(s string) bool {
+	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
+}
+
+// BuildPatchCandidateURLs 生成补丁下载候选 URL（按优先级去重）。
+// CanonicalPatchPayload 不绑定 URL，镜像地址下载的补丁仍按原 manifest 验 SHA256 与 Ed25519 签名，安全。
+// 优先级：① 本次 FetchLatestManifest 胜出 manifestSource 对应的镜像补丁（加速前缀 + manifest.URL，或静态镜像同目录 patch）；
+// ② cfg.UpdateSources 中配置的其他加速镜像前缀 + manifest.URL（即使清单不是从镜像拿到）；③ 原始 manifest.URL 直连兜底。
+func BuildPatchCandidateURLs(manifest *VersionManifest, manifestSource string, updateSources []string) []string {
+	if manifest == nil {
+		return nil
+	}
+	origURL := strings.TrimSpace(manifest.URL)
+	if origURL == "" {
+		return nil
+	}
+	fileName := path.Base(origURL)
+	if fileName == "" || fileName == "." || fileName == "/" {
+		fileName = "patch-latest.zip"
+	}
+
+	var out []string
+	seen := map[string]bool{}
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+
+	// ① 胜出的清单源
+	if prefix := extractMirrorPrefix(manifestSource); prefix != "" {
+		if isAbsHTTPURL(origURL) {
+			add(prefix + origURL)
+		}
+	} else {
+		add(staticMirrorPatchURL(manifestSource, fileName))
+	}
+
+	// ② cfg.UpdateSources 里的加速镜像前缀（即使清单未从镜像拿到，也把镜像排在直连 GitHub 之前）
+	for _, src := range updateSources {
+		prefix := extractMirrorPrefix(src)
+		if prefix == "" || !isAbsHTTPURL(origURL) {
+			continue
+		}
+		add(prefix + origURL)
+	}
+
+	// ③ 原始地址兜底
+	add(origURL)
+	return out
+}
+
+// progressWriter 统计已下载字节并节流回调（约 200ms 一次或收尾时）。
+type progressWriter struct {
+	onProgress func(readBytes, totalBytes int64)
+	total      int64
+	written    int64
+	lastNano   int64
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	w.written += int64(len(p))
+	if w.onProgress != nil {
+		now := time.Now().UnixNano()
+		if w.written == w.total || now-w.lastNano >= int64(200*time.Millisecond) {
+			w.lastNano = now
+			w.onProgress(w.written, w.total)
+		}
+	}
+	return len(p), nil
+}
+
+// downloadOnePatch 从单个 URL 下载补丁到 outPath（失败时由调用方清理残留文件）。
+func downloadOnePatch(parent context.Context, urlStr, outPath string, onProgress func(readBytes, totalBytes int64)) error {
+	ctx, cancel := context.WithTimeout(parent, patchDownloadTotalTimeout)
+	defer cancel()
+	tr := newHotfixTransport(patchDialTimeout, patchTLSHandshakeTimeout, patchRespHeaderTimeout)
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: patchDownloadTotalTimeout, Transport: tr}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	req.Header.Set("User-Agent", "BattlePanel-Desktop/2.0")
-	client := &http.Client{
-		Timeout: 120 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		},
-	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载补丁失败: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+
 	f, err := os.Create(outPath)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		_ = os.Remove(outPath)
-		return "", err
+	pw := &progressWriter{onProgress: onProgress, total: resp.ContentLength}
+	_, copyErr := io.Copy(io.MultiWriter(f, pw), resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		return copyErr
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(outPath)
-		return "", err
+	if closeErr != nil {
+		return closeErr
 	}
-	return outPath, nil
+	if pw.total > 0 && pw.written != pw.total {
+		return fmt.Errorf("下载不完整（期望 %d 字节，实际 %d 字节）", pw.total, pw.written)
+	}
+	if pw.written == 0 {
+		return errors.New("下载内容为空")
+	}
+	if onProgress != nil {
+		onProgress(pw.written, pw.total)
+	}
+	return nil
+}
+
+// DownloadPatchWithFallback 依次尝试候选 URL 下载补丁到 state/downloads/ 临时文件，返回（本地路径, 命中 URL, 错误）。
+// 任一源连接失败、HTTP 非 200、中途断流或超时，都会清理临时文件并自动切下一个源。
+func DownloadPatchWithFallback(ctx context.Context, urls []string, root string, onProgress func(readBytes, totalBytes int64)) (string, string, error) {
+	if len(urls) == 0 {
+		return "", "", errors.New("未配置有效的补丁下载源")
+	}
+	dlDir := filepath.Join(root, "state", "downloads")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		return "", "", err
+	}
+	var errs []string
+	for i, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		outPath := filepath.Join(dlDir, fmt.Sprintf("patch_%d_%d.zip", time.Now().UnixNano(), i))
+		if err := downloadOnePatch(ctx, u, outPath, onProgress); err != nil {
+			_ = os.Remove(outPath)
+			errs = append(errs, fmt.Sprintf("[%d] %s → %v", i+1, u, err))
+			continue
+		}
+		return outPath, u, nil
+	}
+	return "", "", fmt.Errorf("所有下载源均失败: %s", strings.Join(errs, "；"))
+}
+
+// DownloadToTempFile 单 URL 下载（保留旧签名），内部走带系统代理与快速失败超时的热更 Transport。
+func DownloadToTempFile(ctx context.Context, urlStr, root string) (string, error) {
+	p, _, err := DownloadPatchWithFallback(ctx, []string{urlStr}, root, nil)
+	return p, err
 }
 
 // CleanupOldSelfBinary 启动时清理上次自替换遗留的 BattlePanel.old.exe。

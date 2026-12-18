@@ -250,10 +250,16 @@ func resolveWebViewDataDir(root string) string {
 	return fb
 }
 
+// ShowMessageBox 弹出 Win32 消息框；默认附加 MB_SETFOREGROUND | MB_TOPMOST，
+// 避免弹窗被置顶的 WebView2 窗口盖在背后看不见。
 func ShowMessageBox(title, body string, flags uintptr) int {
+	const (
+		mbSetForeground = 0x00010000
+		mbTopMost       = 0x00040000
+	)
 	tPtr, _ := syscall.UTF16PtrFromString(title)
 	bPtr, _ := syscall.UTF16PtrFromString(body)
-	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(bPtr)), uintptr(unsafe.Pointer(tPtr)), flags)
+	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(bPtr)), uintptr(unsafe.Pointer(tPtr)), flags|mbSetForeground|mbTopMost)
 	return int(r)
 }
 

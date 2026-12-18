@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -357,7 +356,7 @@ func (tm *trayManager) handleMenuCommand(id int) {
 	case cmdDataSwitchDemo:
 		go func() {
 			if err := tm.rt.RunSeedDemo(); err != nil {
-				tm.showBalloon("切换 DEMO 失败", err.Error())
+				tm.rt.notify("切换 DEMO 失败", err.Error())
 				return
 			}
 			tm.rt.OpenOrActivateWindow("/setup", "作战面板 v2 · 引导设置")
@@ -370,7 +369,12 @@ func (tm *trayManager) handleMenuCommand(id int) {
 		tm.openMainOrSetup()
 
 	case cmdUpdateCheckNow:
-		go tm.checkAndApplyUpdate(false)
+		// 托盘手动点击：统一走在线热更单飞锁；结果一律置顶弹窗反馈
+		go func() {
+			if !tm.rt.StartOnlineHotfix(HotfixModeTray) {
+				ShowMessageBox("热更新进行中", "正在检查或执行热更新，请稍候…", 0x40)
+			}
+		}()
 
 	case cmdUpdateOfflineZip:
 		go func() {
@@ -388,7 +392,7 @@ func (tm *trayManager) handleMenuCommand(id int) {
 				ShowMessageBox("离线补丁导入失败", err.Error(), 0x10)
 				return
 			}
-			tm.showBalloon("离线热更新成功", "补丁已原子替换并通过 10 秒健康检查")
+			tm.rt.notify("离线热更新成功", "补丁已原子替换并通过 10 秒健康检查")
 		}()
 
 	case cmdUpdateRollback:
@@ -402,7 +406,7 @@ func (tm *trayManager) handleMenuCommand(id int) {
 				ShowMessageBox("回退失败", err.Error(), 0x30)
 				return
 			}
-			tm.showBalloon("已回退上一版本", "作战面板已安全切回 state/app.prev 快照")
+			tm.rt.notify("已回退上一版本", "作战面板已安全切回 state/app.prev 快照")
 		}()
 
 	case cmdDailyNow:
@@ -417,7 +421,7 @@ func (tm *trayManager) handleMenuCommand(id int) {
 				tm.rt.OpenOrActivateWindow("/setup", "作战面板 v2 · 引导设置")
 				return
 			}
-			tm.showBalloon("盘后日更已启动", dec.Reason)
+			tm.rt.notify("盘后日更已启动", dec.Reason)
 		}()
 
 	case cmdPrefIdleSleep:
@@ -482,51 +486,6 @@ func (tm *trayManager) handleMenuCommand(id int) {
 		}()
 		_, _, _ = procDestroyWindow.Call(tm.hwnd)
 	}
-}
-
-func (tm *trayManager) checkAndApplyUpdate(silent bool) {
-	cfg, _ := tm.rt.GetConfig()
-	m, _, err := FetchLatestManifest(context.Background(), cfg.UpdateSources)
-	if err != nil {
-		if !silent {
-			ShowMessageBox("检查热更新失败", "暂无法连接更新源："+err.Error()+"\n\n您也可以使用「导入本地离线补丁 (.zip)」升级。", 0x30)
-		}
-		return
-	}
-	if m.Version == cfg.CurrentAppVersion {
-		if !silent {
-			tm.showBalloon("已是最新版本", "当前版本："+m.Version)
-		}
-		return
-	}
-	if silent && !cfg.AutoUpdateOnStart {
-		tm.showBalloon("发现新版本 "+m.Version, m.Summary+"（右键托盘即可一键 1.5MB 热更新）")
-		return
-	}
-	dlPath, err := DownloadToTempFile(context.Background(), m.URL, tm.rt.Root)
-	if err != nil {
-		if !silent {
-			ShowMessageBox("下载热更新失败", err.Error(), 0x30)
-		}
-		return
-	}
-	defer os.Remove(dlPath)
-
-	err = ApplyPatchAtomic(
-		tm.rt.Root, dlPath, m, cfg.TrustedPublicKey, cfg.AllowUnsignedLocal,
-		func() { tm.rt.StopBackend(false) },
-		func(t time.Duration) error { return tm.rt.EnsureBackendRunning(t) },
-	)
-	if err != nil {
-		if !silent {
-			ShowMessageBox("热更新未应用（已保护当前版本）", err.Error(), 0x30)
-		}
-		return
-	}
-	_ = tm.rt.UpdateConfig(func(c *LauncherConfig) {
-		c.CurrentAppVersion = m.Version
-	})
-	tm.showBalloon("热更新完成 · "+m.Version, m.Summary)
 }
 
 func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -643,12 +602,12 @@ func RunTrayLoop(rt *AppRuntime, openInitialWindow bool) error {
 		},
 	)
 
-	// 启动后检查是否需要自动查更或开窗
+	// 启动后检查是否需要自动查更或开窗（静默查更走统一热更状态机，不重入则直接跳过后台）
 	cfg, _ := rt.GetConfig()
 	if cfg.AutoCheckUpdate || cfg.AutoUpdateOnStart {
 		go func() {
 			time.Sleep(3 * time.Second)
-			tm.checkAndApplyUpdate(true)
+			rt.StartOnlineHotfix(HotfixModeSilent)
 		}()
 	}
 	if openInitialWindow {
