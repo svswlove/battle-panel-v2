@@ -241,13 +241,13 @@ func ExtractPatchZipSafe(zipPath, destDir string) error {
 
 func renameWithRetry(src, dst string) error {
 	var lastErr error
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 25; i++ {
 		if err := os.Rename(src, dst); err == nil {
 			return nil
 		} else {
 			lastErr = err
 		}
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(160 * time.Millisecond)
 	}
 	return lastErr
 }
@@ -310,7 +310,9 @@ func ApplyPatchAtomic(
 	_ = os.RemoveAll(prevBackupTmp)
 
 	if dirExists(prevDir) {
-		_ = renameWithRetry(prevDir, prevBackupTmp)
+		if err := renameWithRetry(prevDir, prevBackupTmp); err != nil {
+			_ = os.RemoveAll(prevDir)
+		}
 	}
 	hadOldApp := dirExists(appDir)
 	if hadOldApp {

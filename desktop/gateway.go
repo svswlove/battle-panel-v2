@@ -535,6 +535,10 @@ func (g *GatewayServer) handleUpdateApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	drainSmallBody(r)
+	if g.rt.hasBlockingDataTask() {
+		writeJSONResp(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前正在执行盘后日更或初始化任务，请等待完成后再执行热更新"})
+		return
+	}
 	if !g.rt.StartOnlineHotfix(HotfixModeWeb) {
 		writeJSONResp(w, http.StatusConflict, map[string]any{"ok": false, "error": "正在检查或执行热更新，请稍候…"})
 		return
@@ -573,13 +577,7 @@ func (g *GatewayServer) handleUpdateUpload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	cfg, _ := g.rt.GetConfig()
-	err = ApplyPatchAtomic(
-		g.rt.Root, tmpZip, nil, cfg.TrustedPublicKey, true,
-		func() { g.rt.StopBackend(false) },
-		func(t time.Duration) error { return g.rt.EnsureBackendRunning(t) },
-	)
-	if err != nil {
+	if err := g.rt.ApplyOfflinePatch(tmpZip); err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -591,12 +589,7 @@ func (g *GatewayServer) handleUpdateRollback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	drainSmallBody(r)
-	err := RollbackToPrevApp(
-		g.rt.Root,
-		func() { g.rt.StopBackend(false) },
-		func(t time.Duration) error { return g.rt.EnsureBackendRunning(t) },
-	)
-	if err != nil {
+	if err := g.rt.RollbackPrevPatch(); err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -754,8 +747,18 @@ func (g *GatewayServer) handleShellRestartIntercept(w http.ResponseWriter, r *ht
 		return
 	}
 	drainSmallBody(r)
+	if g.rt.IsBackendFrozen() {
+		writeJSONResp(w, http.StatusConflict, map[string]any{
+			"ok":      false,
+			"managed": "battlepanel-desktop",
+			"error":   "正在执行热更新目录替换，完成后将自动重启内核",
+		})
+		return
+	}
 	go func() {
-		_ = g.rt.RestartBackend(15 * time.Second)
+		if !g.rt.IsBackendFrozen() {
+			_ = g.rt.RestartBackend(15 * time.Second)
+		}
 	}()
 	writeJSONResp(w, http.StatusOK, map[string]any{
 		"ok":      true,
@@ -790,7 +793,9 @@ func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	backendPort := g.rt.GetBackendPort()
 
 	if !backendReady(state, backendPort) {
-		g.rt.StartBackendAsync()
+		if !g.rt.IsBackendFrozen() {
+			g.rt.StartBackendAsync()
+		}
 		switch {
 		case isStaticAssetRequest(r.URL.Path):
 			// 冷启/休眠时旧壳文档可能已被 WebView2 缓存，它立刻发出的 .css/.js 请求在此短挂起等后端就绪，
@@ -824,7 +829,9 @@ func (g *GatewayServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
-		g.rt.StartBackendAsync()
+		if !g.rt.IsBackendFrozen() {
+			g.rt.StartBackendAsync()
+		}
 		switch {
 		case strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/_plugins/"):
 			writeWakingJSON(rw)

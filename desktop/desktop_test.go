@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1379,5 +1380,223 @@ func TestProxiedV2DocumentForcesNoCacheHeaders(t *testing.T) {
 	gw.srv.Handler.ServeHTTP(recAPI, reqAPI)
 	if ccAPI := recAPI.Header().Get("Cache-Control"); strings.Contains(ccAPI, "must-revalidate") {
 		t.Fatalf("non-document API must not inherit shell no-cache policy, got %q", ccAPI)
+	}
+}
+
+func findStandardPythonForTest(t *testing.T) string {
+	t.Helper()
+	qmtPy := filepath.Join("..", "..", "..", "envs", "qmt312", "Scripts", "python.exe")
+	if fileExistsNonEmpty(qmtPy) {
+		abs, err := filepath.Abs(qmtPy)
+		if err == nil {
+			return abs
+		}
+	}
+	if p, err := exec.LookPath("python"); err == nil && p != "" {
+		return p
+	}
+	t.Skip("standard python interpreter not available for live hotfix process-lock test")
+	return ""
+}
+
+// TestOnlineHotfixWithLiveGatewayPollingDoesNotLockAppDir 复现并验证 Windows 开窗热更竞态修复：
+// 真实受管 python.exe + 旁路长耗时脚本 + 4 个并发前端轮询协程狂打网关（触发 ErrorHandler 与 handleProxy）时，
+// 在线热更与版本回退均不得发生 app -> state/app.prev 目录占用报错。
+func TestOnlineHotfixWithLiveGatewayPollingDoesNotLockAppDir(t *testing.T) {
+	pyExe := findStandardPythonForTest(t)
+
+	const fakeUvicornPy = `import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from app.core import main as app_main
+
+port = int(sys.argv[sys.argv.index("--port") + 1])
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        body = json.dumps({"ok": True, "ver": app_main.VERSION}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+`
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data", "panel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", "amv_board.db"), []byte("SQLite format 3\x00ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{
+		filepath.Join(root, "app", "app", "core"),
+		filepath.Join(root, "app", "tools"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initialFiles := map[string]string{
+		filepath.Join(root, "app", "uvicorn.py"):                       fakeUvicornPy,
+		filepath.Join(root, "app", "app", "__init__.py"):               "\n",
+		filepath.Join(root, "app", "app", "core", "__init__.py"):       "\n",
+		filepath.Join(root, "app", "app", "core", "main.py"):           "VERSION = 'v1-old'\napp = object()\n",
+		filepath.Join(root, "app", "app_version.txt"):                  "v1-old\n",
+		filepath.Join(root, "app", "tools", "bootstrap_standalone.py"): "import time\ntime.sleep(2.5)\n",
+	}
+	for p, content := range initialFiles {
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 构造带 Ed25519 签名的热更补丁包与清单服务
+	zipBytes := buildTestPatchZip(t, map[string]string{
+		"uvicorn.py":           fakeUvicornPy,
+		"app/__init__.py":      "\n",
+		"app/core/__init__.py": "\n",
+		"app/core/main.py":     "VERSION = 'v2-hotfixed'\napp = object()\n",
+		"app_version.txt":      "v2-hotfixed\n",
+	})
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	sum := sha256.Sum256(zipBytes)
+	shaHex := hex.EncodeToString(sum[:])
+	size := int64(len(zipBytes))
+	ver, commit := "v2-hotfixed", "fixlock1"
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, CanonicalPatchPayload(ver, commit, size, shaHex)))
+
+	var hotfixSrv *httptest.Server
+	hotfixSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hotfix/version.json":
+			m := VersionManifest{
+				Version:   ver,
+				Commit:    commit,
+				Summary:   "fix windows app rename lock",
+				URL:       hotfixSrv.URL + "/hotfix/patch-latest.zip",
+				Size:      size,
+				SHA256:    shaHex,
+				Signature: sigB64,
+				PublicKey: pubB64,
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(m)
+		case "/hotfix/patch-latest.zip":
+			w.Header().Set("Content-Length", strconv.Itoa(len(zipBytes)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hotfixSrv.Close()
+
+	cfg := DefaultLauncherConfig()
+	cfg.Mode = "REAL"
+	cfg.PythonExe = pyExe
+	cfg.CurrentAppVersion = "v1-old"
+	cfg.TrustedPublicKey = pubB64
+	cfg.UpdateSources = []string{hotfixSrv.URL + "/hotfix/version.json"}
+
+	job, _ := NewProcessJob()
+	rt := NewAppRuntime(root, 8830, "tok-live-hotfix", cfg, job)
+	defer rt.Shutdown()
+	gw := NewGatewayServer(rt)
+
+	if err := rt.EnsureBackendRunning(10 * time.Second); err != nil {
+		t.Fatalf("initial backend failed to start: %v", err)
+	}
+
+	queryPoll := func() (int, string) {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8830/api/p/poll", nil)
+		req.Host = "127.0.0.1:8830"
+		rec := httptest.NewRecorder()
+		gw.srv.Handler.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := queryPoll(); code != http.StatusOK || !strings.Contains(body, "v1-old") {
+		t.Fatalf("expected v1-old before hotfix, got code=%d body=%s", code, body)
+	}
+
+	// 同时启动一个长耗时旁路 Python 子进程，验证 StopBackendForSwap 会一并终止回收它
+	auxExited := make(chan struct{})
+	go func() {
+		defer close(auxExited)
+		curCfg, curPaths := rt.GetConfig()
+		_ = rt.runAuxPython(15*time.Second, pyExe, []string{"-c", "import time; time.sleep(15)"}, curCfg, curPaths)
+	}()
+	time.Sleep(120 * time.Millisecond)
+
+	// 启动 4 个高频轮询协程模拟面板主窗口持续请求网关
+	stopPoll := make(chan struct{})
+	var pollWg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		pollWg.Add(1)
+		go func(worker int) {
+			defer pollWg.Done()
+			for {
+				select {
+				case <-stopPoll:
+					return
+				default:
+				}
+				path := "/api/p/poll"
+				if worker == 0 {
+					path = "/v2/"
+				}
+				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8830"+path, nil)
+				req.Host = "127.0.0.1:8830"
+				rec := httptest.NewRecorder()
+				gw.srv.Handler.ServeHTTP(rec, req)
+				time.Sleep(4 * time.Millisecond)
+			}
+		}(i)
+	}
+	defer func() {
+		close(stopPoll)
+		pollWg.Wait()
+	}()
+
+	if !rt.StartOnlineHotfix(HotfixModeWeb) {
+		t.Fatal("StartOnlineHotfix should claim updateBusy slot")
+	}
+
+	deadline := time.Now().Add(25 * time.Second)
+	var prog TaskProgress
+	for time.Now().Before(deadline) {
+		prog = rt.GetTaskProgress()
+		if prog.Kind == "hotfix" && prog.Done && !prog.Running {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !prog.Done || prog.Running || prog.Error != "" {
+		t.Fatalf("live-window online hotfix must succeed without file-lock race, got %+v", prog)
+	}
+
+	select {
+	case <-auxExited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected auxiliary python process to be terminated during StopBackendForSwap")
+	}
+
+	if code, body := queryPoll(); code != http.StatusOK || !strings.Contains(body, "v2-hotfixed") {
+		t.Fatalf("expected v2-hotfixed after hotfix, got code=%d body=%s", code, body)
+	}
+
+	// 继续在高频轮询下执行手动回退 state/app.prev，同样不能锁目录
+	if err := rt.RollbackPrevPatch(); err != nil {
+		t.Fatalf("RollbackPrevPatch under live gateway polling failed: %v", err)
+	}
+	if code, body := queryPoll(); code != http.StatusOK || !strings.Contains(body, "v1-old") {
+		t.Fatalf("expected v1-old after rollback, got code=%d body=%s", code, body)
 	}
 }

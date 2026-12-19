@@ -112,7 +112,13 @@ type AppRuntime struct {
 	lastDragonAttemptNano atomic.Int64
 	dragonUpdateBusy      atomic.Bool
 	bootstrapBusy         atomic.Bool
-	updateBusy            atomic.Bool // 在线热更单飞锁：防托盘/网页/启动静默查更重入
+	updateBusy            atomic.Bool // 热更/离线导入/版本回退统一单飞锁：防重入
+	swapFrozen            atomic.Bool // app/ 目录原子替换冻结锁：期间禁止网关/定时器自动唤醒 Python
+
+	auxMu      sync.Mutex
+	auxSeq     uint64
+	auxCancels map[uint64]context.CancelFunc
+	auxWg      sync.WaitGroup
 
 	webviewMu   sync.Mutex
 	webviewCmd  *exec.Cmd
@@ -145,6 +151,7 @@ func NewAppRuntime(root string, gatewayPort int, token string, cfg LauncherConfi
 		state:          StateStopped,
 		thsLastEnum:    thsEnum,
 		cfgModUnixNano: initMod,
+		auxCancels:     make(map[uint64]context.CancelFunc),
 		stopCh:         make(chan struct{}),
 	}
 	rt.lastActivityNano.Store(time.Now().UnixNano())
@@ -232,7 +239,7 @@ func (r *AppRuntime) UpdateConfig(fn func(*LauncherConfig)) error {
 // SyncExternalConfigIfChanged 检测外部（例如用户的 AI Agent）是否更新了 state/launcher.json，
 // 若检测到新绑定数据目录或模式切换，无锁读盘后原子刷新内存配置，必要时异步重启后端。
 func (r *AppRuntime) SyncExternalConfigIfChanged() bool {
-	if r.isTaskRunning() {
+	if r.isTaskRunning() || r.IsBackendFrozen() {
 		return false
 	}
 	cfgPath := ConfigFilePath(r.Root)
@@ -270,9 +277,11 @@ func (r *AppRuntime) SyncExternalConfigIfChanged() bool {
 	r.cfgModUnixNano = modNano
 	r.cfgMu.Unlock()
 
-	if changedBinding && r.State() == StateRunning {
+	if changedBinding && r.State() == StateRunning && !r.IsBackendFrozen() {
 		go func() {
-			_ = r.RestartBackend(15 * time.Second)
+			if !r.IsBackendFrozen() {
+				_ = r.RestartBackend(15 * time.Second)
+			}
 		}()
 	}
 	return changedBinding
@@ -331,9 +340,167 @@ func buildPythonEnv(cfg LauncherConfig, paths PortablePaths, extra map[string]st
 	return out
 }
 
-// StartBackendAsync 异步唤醒受管 Python uvicorn 进程（45s 宽限兼容冷启 .pyc 编译）。
-func (r *AppRuntime) StartBackendAsync() {
+var errBackendFrozen = errors.New("正在执行版本热更新，暂停唤醒内核")
+
+// pythonWorkDir 返回受管 Python 子进程的安全工作目录（state/）。
+// 严禁将 cmd.Dir 设为 paths.AppDir（Windows 下进程 CWD 会持有 app/ 目录句柄，导致热更 os.Rename 报占用），
+// 也避免设为 Root（Root 下存在同名 app/ 子目录，可能干扰 Python namespace package 解析）。
+func pythonWorkDir(paths PortablePaths) string {
+	dir := strings.TrimSpace(paths.StateDir)
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+// IsBackendFrozen 判断当前是否处于 app/ 目录原子替换/回滚冻结窗口。
+func (r *AppRuntime) IsBackendFrozen() bool {
+	return r.swapFrozen.Load()
+}
+
+// BeginAppSwap 开启 app/ 目录替换冻结窗口，返回幂等的解冻回调。
+func (r *AppRuntime) BeginAppSwap() func() {
+	r.swapFrozen.Store(true)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.swapFrozen.Store(false)
+		})
+	}
+}
+
+// StopBackendForSwap 冻结网关自唤醒、终止所有旁路 Python 短任务，并停止受管 uvicorn 释放句柄。
+func (r *AppRuntime) StopBackendForSwap() {
+	r.swapFrozen.Store(true)
+	r.stopAllAuxPython(3 * time.Second)
+	r.stopBackend(false, true)
+}
+
+// EnsureBackendRunningForSwap 仅供热更/离线补丁/版本回退的第 4/4 步健康检查与自动回滚调用。
+func (r *AppRuntime) EnsureBackendRunningForSwap(timeout time.Duration) error {
+	return r.ensureBackendRunning(timeout, true)
+}
+
+// hasBlockingDataTask 判断是否有非热更的数据重任务（init / daily / demo）正在运行。
+func (r *AppRuntime) hasBlockingDataTask() bool {
+	r.taskMu.RLock()
+	busy := r.taskProg.Running && r.taskProg.Kind != "hotfix"
+	r.taskMu.RUnlock()
+	return busy
+}
+
+// runAuxPython 运行受监管的旁路短生命周期 Python 脚本（bootstrap / live_collector / dragon 等），
+// 统一使用 state/ 作为工作目录并纳入 auxCancels + Job Object，确保热更前可被立即终止并等待退出。
+func (r *AppRuntime) runAuxPython(timeout time.Duration, pyExe string, args []string, cfg LauncherConfig, paths PortablePaths) error {
+	if r.IsBackendFrozen() {
+		return errBackendFrozen
+	}
+	var (
+		ctx    context.Context
+		cancel context.CancelFunc
+	)
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
+
+	r.auxMu.Lock()
+	if r.IsBackendFrozen() {
+		r.auxMu.Unlock()
+		cancel()
+		return errBackendFrozen
+	}
+	r.auxSeq++
+	id := r.auxSeq
+	if r.auxCancels == nil {
+		r.auxCancels = make(map[uint64]context.CancelFunc)
+	}
+	r.auxCancels[id] = cancel
+	r.auxWg.Add(1)
+	r.auxMu.Unlock()
+
+	defer func() {
+		cancel()
+		r.auxMu.Lock()
+		delete(r.auxCancels, id)
+		r.auxMu.Unlock()
+		r.auxWg.Done()
+	}()
+
+	cmd := exec.CommandContext(ctx, pyExe, args...)
+	cmd.Dir = pythonWorkDir(paths)
+	cmd.Env = buildPythonEnv(cfg, paths, nil)
+	ApplyNoWindow(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	auxJob, _ := NewProcessJob()
+	if r.Job != nil {
+		_ = r.Job.AssignPID(cmd.Process.Pid)
+	}
+	if auxJob != nil {
+		if err := auxJob.AssignPID(cmd.Process.Pid); err != nil {
+			auxJob.Close()
+			auxJob = nil
+		}
+	}
+	doneWait := make(chan struct{})
 	go func() {
+		select {
+		case <-ctx.Done():
+			if auxJob != nil {
+				auxJob.Close()
+			}
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		case <-doneWait:
+		}
+	}()
+	err := cmd.Wait()
+	close(doneWait)
+	if auxJob != nil {
+		auxJob.Close()
+	}
+	return err
+}
+
+// stopAllAuxPython 取消并等待全部旁路 Python 短任务退出释放文件句柄。
+func (r *AppRuntime) stopAllAuxPython(timeout time.Duration) {
+	r.auxMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(r.auxCancels))
+	for _, fn := range r.auxCancels {
+		if fn != nil {
+			cancels = append(cancels, fn)
+		}
+	}
+	r.auxMu.Unlock()
+
+	for _, fn := range cancels {
+		fn()
+	}
+	done := make(chan struct{})
+	go func() {
+		r.auxWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
+// StartBackendAsync 异步唤醒受管 Python uvicorn 进程（45s 宽限兼容冷启 .pyc 编译；热更冻结期间自动跳过）。
+func (r *AppRuntime) StartBackendAsync() {
+	if r.IsBackendFrozen() {
+		return
+	}
+	go func() {
+		if r.IsBackendFrozen() {
+			return
+		}
 		_ = r.EnsureBackendRunning(45 * time.Second)
 	}()
 }
@@ -359,7 +526,14 @@ func killBackendTree(cmd *exec.Cmd, cancel context.CancelFunc, pyJob *ProcessJob
 
 // EnsureBackendRunning 确保受管 Python uvicorn 正在运行且健康（全程无嵌套锁，不阻塞托盘/HTTP）。
 func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
+	return r.ensureBackendRunning(timeout, false)
+}
+
+func (r *AppRuntime) ensureBackendRunning(timeout time.Duration, allowDuringSwap bool) error {
 	r.TouchActivity()
+	if !allowDuringSwap && r.IsBackendFrozen() {
+		return errBackendFrozen
+	}
 
 	// 快速路径：已在运行且健康
 	if r.State() == StateRunning {
@@ -372,6 +546,10 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 
 	for {
 		r.procMu.Lock()
+		if !allowDuringSwap && r.IsBackendFrozen() {
+			r.procMu.Unlock()
+			return errBackendFrozen
+		}
 		// 持 procMu 后再次检查状态，防止并发重入或 StateError 漏杀旧进程
 		curState := r.State()
 		curPort := r.GetBackendPort()
@@ -386,7 +564,7 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 				return nil
 			}
 			// 已有后端未健康则先整树清理，再重新抢锁检查，杜绝孤儿进程堆积
-			r.StopBackend(false)
+			r.stopBackend(false, allowDuringSwap)
 			continue
 		}
 		break
@@ -424,7 +602,7 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 		"--port", fmt.Sprintf("%d", port),
 		"--log-level", "warning",
 	)
-	cmd.Dir = paths.AppDir
+	cmd.Dir = pythonWorkDir(paths)
 	cmd.Env = buildPythonEnv(cfg, paths, nil)
 	ApplyNoWindow(cmd)
 	if logFile != nil {
@@ -460,11 +638,13 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 
 	r.setState(StateStarting, "")
 
-	// 与 uvicorn 启动真正并行执行纯本地底座自愈（不阻塞健康轮询）
-	go r.runBootstrapOffline(cfg, paths, pyExe)
+	// 与 uvicorn 启动真正并行执行纯本地底座自愈（热更替换健康检查阶段跳过，避免干扰原子回滚）
+	if !allowDuringSwap {
+		go r.runBootstrapOffline(cfg, paths, pyExe)
+	}
 
 	// 监控子进程退出
-	go func(c *exec.Cmd, lf *os.File, pj *ProcessJob, dc chan struct{}) {
+	go func(c *exec.Cmd, lf *os.File, pj *ProcessJob, dc chan struct{}, boundPort int) {
 		_ = c.Wait()
 		if lf != nil {
 			_ = lf.Close()
@@ -484,12 +664,17 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 		}
 
 		if isCurrent {
-			st := r.State()
+			r.stateMu.Lock()
+			if r.BackendPort == boundPort {
+				r.BackendPort = 0
+			}
+			st := r.state
+			r.stateMu.Unlock()
 			if st == StateRunning || st == StateStarting {
 				r.setState(StateStopped, "")
 			}
 		}
-	}(cmd, logFile, pyJob, doneCh)
+	}(cmd, logFile, pyJob, doneCh, port)
 
 	if err := waitBackendHealthy(port, timeout); err != nil {
 		// 超时未就绪必须整树清理，绝不遗留孤儿 uvicorn
@@ -509,6 +694,11 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 			r.pyDone = nil
 		}
 		r.procMu.Unlock()
+		r.stateMu.Lock()
+		if r.BackendPort == port {
+			r.BackendPort = 0
+		}
+		r.stateMu.Unlock()
 		if staleCmd != nil {
 			killBackendTree(staleCmd, staleCancel, staleJob, staleDone)
 		}
@@ -516,12 +706,18 @@ func (r *AppRuntime) EnsureBackendRunning(timeout time.Duration) error {
 		return err
 	}
 	r.setState(StateRunning, "")
-	go r.ensureStandaloneSnapshotsAsync()
+	if !allowDuringSwap {
+		go r.ensureStandaloneSnapshotsAsync()
+	}
 	return nil
 }
 
 // StopBackend 优雅停止受管 Python 整棵进程树并等待退出释放目录句柄；sleeping=true 时切至休眠态图标。
 func (r *AppRuntime) StopBackend(sleeping bool) {
+	r.stopBackend(sleeping, false)
+}
+
+func (r *AppRuntime) stopBackend(sleeping bool, preserveUpdating bool) {
 	r.procMu.Lock()
 	cmd := r.pyCmd
 	cancel := r.pyCancel
@@ -533,7 +729,15 @@ func (r *AppRuntime) StopBackend(sleeping bool) {
 	r.pyDone = nil
 	r.procMu.Unlock()
 
+	r.stateMu.Lock()
+	r.BackendPort = 0
+	curState := r.state
+	r.stateMu.Unlock()
+
 	killBackendTree(cmd, cancel, pyJob, doneCh)
+	if preserveUpdating && curState == StateUpdating {
+		return
+	}
 	if sleeping {
 		r.setState(StateSleeping, "")
 	} else {
@@ -645,7 +849,7 @@ func (r *AppRuntime) RunSeedDemo() error {
 
 	go func() {
 		cmd := exec.Command(pyExe, "-X", "utf8", seedPy, "--out", paths.DemoWSDir)
-		cmd.Dir = paths.AppDir
+		cmd.Dir = pythonWorkDir(paths)
 		cmd.Env = buildPythonEnv(cfg, paths, nil)
 		ApplyNoWindow(cmd)
 		var outBuf strings.Builder
@@ -787,7 +991,7 @@ func (r *AppRuntime) RunDailyUpdate(isInit, unattended, allowSkipBoards, allowEL
 		}
 
 		cmd := exec.Command(pyExe, args...)
-		cmd.Dir = paths.AppDir
+		cmd.Dir = pythonWorkDir(paths)
 		cmd.Env = buildPythonEnv(cfg, paths, extraEnv)
 		delete(extraEnv, "HITHINK_KEY")
 		ApplyNoWindow(cmd)
@@ -938,7 +1142,7 @@ func (r *AppRuntime) StartBackgroundLoops() {
 
 // runBootstrapOffline 在后端启动窗口内并行执行本地毫秒/秒级自愈（老库迁移/快讯垫片/离线估值/引导文档/ops 快照）。
 func (r *AppRuntime) runBootstrapOffline(cfg LauncherConfig, paths PortablePaths, pyExe string) {
-	if strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) || IsProductionWorkspace(paths.WorkspaceDir) {
+	if r.IsBackendFrozen() || strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	script := filepath.Join(paths.AppDir, "tools", "bootstrap_standalone.py")
@@ -946,24 +1150,19 @@ func (r *AppRuntime) runBootstrapOffline(cfg LauncherConfig, paths PortablePaths
 		return
 	}
 	panelDir := filepath.Join(paths.DataDir, "panel")
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, pyExe, "-X", "utf8", script,
+	_ = r.runAuxPython(12*time.Second, pyExe, []string{
+		"-X", "utf8", script,
 		"--ws", paths.WorkspaceDir,
 		"--data-dir", paths.DataDir,
 		"--panel-dir", panelDir,
 		"--offline",
-	)
-	cmd.Dir = paths.AppDir
-	cmd.Env = buildPythonEnv(cfg, paths, nil)
-	ApplyNoWindow(cmd)
-	_ = cmd.Run()
+	}, cfg, paths)
 }
 
 // ensureStandaloneSnapshotsAsync 后端首次唤醒后异步补齐缺失的联网快照（单飞防重入）。
 func (r *AppRuntime) ensureStandaloneSnapshotsAsync() {
 	cfg, paths := r.GetConfig()
-	if strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) || IsProductionWorkspace(paths.WorkspaceDir) {
+	if r.IsBackendFrozen() || strings.EqualFold(cfg.Mode, "DEMO") || !dirExists(paths.DataDir) || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	if !r.bootstrapBusy.CompareAndSwap(false, true) {
@@ -978,30 +1177,26 @@ func (r *AppRuntime) ensureStandaloneSnapshotsAsync() {
 	panelDir := filepath.Join(paths.DataDir, "panel")
 	bootstrapPy := filepath.Join(paths.AppDir, "tools", "bootstrap_standalone.py")
 	if fileExistsNonEmpty(bootstrapPy) {
-		cmd := exec.Command(pyExe, "-X", "utf8", bootstrapPy,
+		_ = r.runAuxPython(60*time.Second, pyExe, []string{
+			"-X", "utf8", bootstrapPy,
 			"--ws", paths.WorkspaceDir,
 			"--data-dir", paths.DataDir,
 			"--panel-dir", panelDir,
 			"--enrich",
-		)
-		cmd.Dir = paths.AppDir
-		cmd.Env = buildPythonEnv(cfg, paths, nil)
-		ApplyNoWindow(cmd)
-		_ = cmd.Run()
+		}, cfg, paths)
 		return
 	}
 	// 兜底：旧版补丁目录若不含 bootstrap_standalone.py，沿用原三项补齐
 	runOne := func(scriptRel string, extraArgs ...string) {
+		if r.IsBackendFrozen() {
+			return
+		}
 		script := filepath.Join(paths.AppDir, scriptRel)
 		if !fileExistsNonEmpty(script) {
 			return
 		}
 		args := append([]string{"-X", "utf8", script}, extraArgs...)
-		cmd := exec.Command(pyExe, args...)
-		cmd.Dir = paths.AppDir
-		cmd.Env = buildPythonEnv(cfg, paths, nil)
-		ApplyNoWindow(cmd)
-		_ = cmd.Run()
+		_ = r.runAuxPython(45*time.Second, pyExe, args, cfg, paths)
 	}
 	if !fileExistsNonEmpty(filepath.Join(panelDir, "ops_status.json")) {
 		runOne(filepath.Join("tools", "build_ops_snapshot.py"), "--ws", paths.WorkspaceDir, "--data-dir", paths.DataDir, "--panel-dir", panelDir)
@@ -1020,7 +1215,7 @@ func (r *AppRuntime) ensureStandaloneSnapshotsAsync() {
 // tickLiveRefresh 交易时段每 60 秒单飞静默刷新一次盘中指数与 AMV 实时快照。
 func (r *AppRuntime) tickLiveRefresh() {
 	cfg, paths := r.GetConfig()
-	if strings.EqualFold(cfg.Mode, "DEMO") || r.State() != StateRunning || r.isTaskRunning() || IsProductionWorkspace(paths.WorkspaceDir) {
+	if r.IsBackendFrozen() || strings.EqualFold(cfg.Mode, "DEMO") || r.State() != StateRunning || r.isTaskRunning() || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
 	if !IsCNTradingWindow(NowCST()) {
@@ -1047,12 +1242,9 @@ func (r *AppRuntime) tickLiveRefresh() {
 			return
 		}
 		panelDir := filepath.Join(paths.DataDir, "panel")
-		cmd := exec.Command(pyExe, "-X", "utf8", script, "--data-dir", paths.DataDir, "--panel-dir", panelDir, "--once")
-		cmd.Dir = paths.AppDir
-		cmd.Env = buildPythonEnv(cfg, paths, nil)
-		ApplyNoWindow(cmd)
-		_ = cmd.Run()
-		r.lastLiveNano.Store(time.Now().UnixNano())
+		if err := r.runAuxPython(30*time.Second, pyExe, []string{"-X", "utf8", script, "--data-dir", paths.DataDir, "--panel-dir", panelDir, "--once"}, cfg, paths); err == nil {
+			r.lastLiveNano.Store(time.Now().UnixNano())
+		}
 	}()
 }
 
@@ -1082,7 +1274,7 @@ func (r *AppRuntime) tickDailySchedule() {
 	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
-	if !dirExists(paths.DataDir) || r.isTaskRunning() {
+	if !dirExists(paths.DataDir) || r.isTaskRunning() || r.IsBackendFrozen() {
 		return
 	}
 	// 失败或已尝试后冷却 30 分钟，避免 30s ticker 无限重试轰炸并中断正常浏览
@@ -1128,7 +1320,7 @@ func (r *AppRuntime) tickDragonSchedule() {
 	if !cfg.AutoDailyUpdate || strings.EqualFold(cfg.Mode, "DEMO") || IsProductionWorkspace(paths.WorkspaceDir) {
 		return
 	}
-	if !dirExists(paths.DataDir) || r.isTaskRunning() {
+	if !dirExists(paths.DataDir) || r.isTaskRunning() || r.IsBackendFrozen() {
 		return
 	}
 	if last := r.lastDragonAttemptNano.Load(); last > 0 && time.Since(time.Unix(0, last)) < 30*time.Minute {
@@ -1163,17 +1355,7 @@ func (r *AppRuntime) tickDragonSchedule() {
 	r.lastDragonAttemptNano.Store(time.Now().UnixNano())
 	go func() {
 		defer r.dragonUpdateBusy.Store(false)
-		cmd := exec.Command(pyExe, "-X", "utf8", script, "--update-today", "--data-dir", paths.DataDir)
-		cmd.Dir = paths.AppDir
-		cmd.Env = buildPythonEnv(cfg, paths, nil)
-		ApplyNoWindow(cmd)
-		if err := cmd.Start(); err != nil {
-			return
-		}
-		if r.Job != nil {
-			_ = r.Job.AssignPID(cmd.Process.Pid)
-		}
-		if err := cmd.Wait(); err != nil {
+		if err := r.runAuxPython(120*time.Second, pyExe, []string{"-X", "utf8", script, "--update-today", "--data-dir", paths.DataDir}, cfg, paths); err != nil {
 			return
 		}
 		asOf := readDragonAsOf(paths.DataDir)
@@ -1324,6 +1506,15 @@ func (r *AppRuntime) deliverHotfixOutcome(mode string, out hotfixOutcome) {
 // 1/4 拉取版本清单 → 2/4 下载补丁（镜像优先自动回退）→ 3/4 Ed25519 验签 + 原子替换 app/ → 4/4 重启内核 + 10 秒健康检查。
 // 全程托盘切黄灯（StateUpdating）；退出时恢复状态、释放单飞锁，再按 mode 走对应反馈通道。
 func (r *AppRuntime) runOnlineHotfix(mode string) {
+	if r.hasBlockingDataTask() {
+		r.updateBusy.Store(false)
+		r.deliverHotfixOutcome(mode, hotfixOutcome{
+			status: "failed",
+			err:    errors.New("当前正在执行盘后日更或初始化任务，请等待完成后再执行热更新"),
+		})
+		return
+	}
+
 	prevState := r.State()
 	out := hotfixOutcome{status: "failed"}
 	r.setState(StateUpdating, "")
@@ -1386,9 +1577,15 @@ func (r *AppRuntime) runOnlineHotfix(mode string) {
 	// 3/4 校验签名 + 原子替换；4/4 重启内核 + 10 秒健康检查（失败自动回滚）
 	r.setHotfixProgress(3, "3/4 正在校验签名与原子替换", "正在校验 Ed25519 数字签名与原子替换 app/…")
 	checkCalls := 0
+	swappedStop := false
+	endSwap := r.BeginAppSwap()
+	defer endSwap()
 	err = ApplyPatchAtomic(
 		r.Root, dlPath, m, cfg.TrustedPublicKey, cfg.AllowUnsignedLocal,
-		func() { r.StopBackend(false) },
+		func() {
+			swappedStop = true
+			r.StopBackendForSwap()
+		},
 		func(t time.Duration) error {
 			checkCalls++
 			if checkCalls == 1 {
@@ -1396,10 +1593,15 @@ func (r *AppRuntime) runOnlineHotfix(mode string) {
 			} else {
 				r.setHotfixProgress(4, "4/4 健康检查未通过，正在回滚", "新版本健康检查未通过，正在自动回滚至上一版本…")
 			}
-			return r.EnsureBackendRunning(t)
+			return r.EnsureBackendRunningForSwap(t)
 		},
 	)
+	endSwap()
 	if err != nil {
+		if swappedStop && prevState == StateRunning && r.GetBackendPort() == 0 {
+			r.setState(StateStopped, "")
+			r.StartBackendAsync()
+		}
 		doneStep := 3
 		if checkCalls > 0 {
 			doneStep = 4
@@ -1413,6 +1615,96 @@ func (r *AppRuntime) runOnlineHotfix(mode string) {
 	out.status = "applied"
 	r.appendHotfixLog("已更新至 " + m.Version)
 	r.finishHotfixProgress(4, "热更新完成 · "+m.Version, fmt.Sprintf("已更新至 %s：%s", m.Version, m.Summary), "")
+	go r.ensureStandaloneSnapshotsAsync()
+}
+
+// ApplyOfflinePatch 统一走热更单飞锁与目录替换冻结锁导入本地离线 .zip 补丁。
+func (r *AppRuntime) ApplyOfflinePatch(zipPath string) error {
+	if r.hasBlockingDataTask() {
+		return errors.New("当前正在执行盘后日更或初始化任务，请等待完成后再导入离线补丁")
+	}
+	if !r.updateBusy.CompareAndSwap(false, true) {
+		return errors.New("正在检查或执行热更新，请稍候…")
+	}
+	defer r.updateBusy.Store(false)
+
+	prevState := r.State()
+	r.setState(StateUpdating, "")
+	defer r.restoreHotfixState(prevState)
+
+	cfg, _ := r.GetConfig()
+	swappedStop := false
+	endSwap := r.BeginAppSwap()
+	defer endSwap()
+	err := ApplyPatchAtomic(
+		r.Root, zipPath, nil, cfg.TrustedPublicKey, true,
+		func() {
+			swappedStop = true
+			r.StopBackendForSwap()
+		},
+		func(t time.Duration) error {
+			return r.EnsureBackendRunningForSwap(t)
+		},
+	)
+	endSwap()
+	if err != nil {
+		if swappedStop && prevState == StateRunning && r.GetBackendPort() == 0 {
+			r.setState(StateStopped, "")
+			r.StartBackendAsync()
+		}
+		return err
+	}
+	if vb, verr := os.ReadFile(filepath.Join(r.Root, "app", "app_version.txt")); verr == nil {
+		if ver := strings.TrimSpace(string(vb)); ver != "" {
+			_ = r.UpdateConfig(func(c *LauncherConfig) { c.CurrentAppVersion = ver })
+		}
+	}
+	go r.ensureStandaloneSnapshotsAsync()
+	return nil
+}
+
+// RollbackPrevPatch 统一走热更单飞锁与目录替换冻结锁回退至 state/app.prev。
+func (r *AppRuntime) RollbackPrevPatch() error {
+	if r.hasBlockingDataTask() {
+		return errors.New("当前正在执行盘后日更或初始化任务，请等待完成后再回退版本")
+	}
+	if !r.updateBusy.CompareAndSwap(false, true) {
+		return errors.New("正在检查或执行热更新，请稍候…")
+	}
+	defer r.updateBusy.Store(false)
+
+	prevState := r.State()
+	r.setState(StateUpdating, "")
+	defer r.restoreHotfixState(prevState)
+
+	swappedStop := false
+	endSwap := r.BeginAppSwap()
+	defer endSwap()
+	err := RollbackToPrevApp(
+		r.Root,
+		func() {
+			swappedStop = true
+			r.StopBackendForSwap()
+		},
+		func(t time.Duration) error {
+			return r.EnsureBackendRunningForSwap(t)
+		},
+	)
+	endSwap()
+	if err != nil {
+		if swappedStop && prevState == StateRunning && r.GetBackendPort() == 0 {
+			r.setState(StateStopped, "")
+			r.StartBackendAsync()
+		}
+		return err
+	}
+	if vb, verr := os.ReadFile(filepath.Join(r.Root, "app", "app_version.txt")); verr == nil {
+		if ver := strings.TrimSpace(string(vb)); ver != "" {
+			_ = r.UpdateConfig(func(c *LauncherConfig) { c.CurrentAppVersion = ver })
+		}
+	}
+	go r.ensureStandaloneSnapshotsAsync()
+	return nil
 }
 
 // BuildDiagSnapshot 构造脱敏诊断快照。
@@ -1452,10 +1744,12 @@ func (r *AppRuntime) BuildDiagSnapshot() DiagSnapshot {
 }
 
 func (r *AppRuntime) Shutdown() {
+	r.swapFrozen.Store(true)
 	r.stopOnce.Do(func() {
 		close(r.stopCh)
 	})
 	r.CloseWebView()
+	r.stopAllAuxPython(2 * time.Second)
 	r.StopBackend(false)
 	if r.Job != nil {
 		r.Job.Close()

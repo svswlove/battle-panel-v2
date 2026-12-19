@@ -7,12 +7,30 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-const createNoWindowFlag = 0x08000000
+const (
+	createNoWindowFlag                  = 0x08000000
+	jobObjectBasicAccountingInformation = 1
+)
+
+var procQueryInformationJobObject = kernel32DLL.NewProc("QueryInformationJobObject")
+
+// jobBasicAccountingInfo 对应 Win32 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION（48 字节）。
+type jobBasicAccountingInfo struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
 
 // ProcessJob 封装 Windows Job Object 句柄。
 type ProcessJob struct {
@@ -56,11 +74,37 @@ func (j *ProcessJob) AssignPID(pid int) error {
 	return windows.AssignProcessToJobObject(j.handle, ph)
 }
 
-// Close 关闭 Job Object 句柄（触发内核终止所有绑定子进程）。
+// waitJobZeroProcesses 轮询等待 Job Object 内全部进程（含孙进程）彻底退出并释放内核句柄。
+func waitJobZeroProcesses(h windows.Handle, timeout time.Duration) {
+	if h == 0 {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		var info jobBasicAccountingInfo
+		var retLen uint32
+		r1, _, _ := procQueryInformationJobObject.Call(
+			uintptr(h),
+			jobObjectBasicAccountingInformation,
+			uintptr(unsafe.Pointer(&info)),
+			unsafe.Sizeof(info),
+			uintptr(unsafe.Pointer(&retLen)),
+		)
+		if r1 == 0 || info.ActiveProcesses == 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+// Close 主动终止并关闭 Job Object 句柄（等待整棵绑定子进程树归零后再释放句柄）。
 func (j *ProcessJob) Close() {
 	if j != nil && j.handle != 0 {
-		_ = windows.CloseHandle(j.handle)
+		h := j.handle
 		j.handle = 0
+		_ = windows.TerminateJobObject(h, 1)
+		waitJobZeroProcesses(h, 2500*time.Millisecond)
+		_ = windows.CloseHandle(h)
 	}
 }
 

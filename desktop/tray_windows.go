@@ -390,13 +390,7 @@ func (tm *trayManager) handleMenuCommand(id int) {
 			if err != nil || zipPath == "" {
 				return
 			}
-			cfg, _ := tm.rt.GetConfig()
-			err = ApplyPatchAtomic(
-				tm.rt.Root, zipPath, nil, cfg.TrustedPublicKey, true,
-				func() { tm.rt.StopBackend(false) },
-				func(t time.Duration) error { return tm.rt.EnsureBackendRunning(t) },
-			)
-			if err != nil {
+			if err := tm.rt.ApplyOfflinePatch(zipPath); err != nil {
 				ShowMessageBox("离线补丁导入失败", err.Error(), 0x10)
 				return
 			}
@@ -405,12 +399,7 @@ func (tm *trayManager) handleMenuCommand(id int) {
 
 	case cmdUpdateRollback:
 		go func() {
-			err := RollbackToPrevApp(
-				tm.rt.Root,
-				func() { tm.rt.StopBackend(false) },
-				func(t time.Duration) error { return tm.rt.EnsureBackendRunning(t) },
-			)
-			if err != nil {
+			if err := tm.rt.RollbackPrevPatch(); err != nil {
 				ShowMessageBox("回退失败", err.Error(), 0x30)
 				return
 			}
