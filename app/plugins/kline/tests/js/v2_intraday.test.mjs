@@ -666,7 +666,8 @@ test('createIndPanel: separates K-line indicators and Intraday indicators comple
     const panel = createIndPanel(st, null, {});
     assert.equal(typeof panel.openIntradayIndicators, 'function');
     panel.openIndicators(null);
-    assert.ok(pop.innerHTML.includes('K线指标') && pop.innerHTML.includes('模板①') && pop.innerHTML.includes('主图指标'));
+    assert.ok(pop.innerHTML.includes('K线指标') && pop.innerHTML.includes('模板①') && pop.innerHTML.includes('模板②') && pop.innerHTML.includes('模板③') && pop.innerHTML.includes('主图指标'));
+    assert.ok(!pop.innerHTML.includes('data-act="pure"') && !pop.innerHTML.includes('>纯净<'), 'K-line indicator templates must not include pure mode button');
     assert.ok(!pop.innerHTML.includes('分时副图'), 'K-line popover must not mix intraday sub-panes');
     panel.openIntradayIndicators(null);
     assert.ok(pop.innerHTML.includes('分时指标') && pop.innerHTML.includes('分时副图') && pop.innerHTML.includes('同刻量比背景'));

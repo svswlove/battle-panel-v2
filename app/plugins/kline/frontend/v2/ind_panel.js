@@ -37,11 +37,9 @@ const PARAM_SETTERS = {
 
 export function createIndPanel(store) {
   let kind = null, anchorEl = null, openParamKey = null, dragFrom = -1, docBound = false;
-  const pureBackup = Object.create(null);
   const getPop = () => (typeof document !== 'undefined' ? document.getElementById(POP_ID) : null);
   const stNow = () => (store?.get?.() || { settings: { tpl: { active: 0, saved: [] }, main: {}, sub: {}, tools: {} }, visibleBars: 60, volDiffOn: true, volDiffBase: 'prev' });
   const curTplIdx = () => { const n = Number(stNow().activeTpl); return Number.isInteger(n) && n >= 0 && n < TPL_COUNT ? n : 0; };
-  const isPureMode = () => { const st = stNow().settings || {}, m = st.main || {}, su = st.sub || {}; return !MAIN_KEYS.some((k) => m[k]?.enabled) && !SUB_KEYS.some((k) => (k === 'rsi' ? !!su.rsi?.enabled : !!su[k])); };
   const commitTpl = (mutator) => { const st = stNow().settings, idx = curTplIdx(), saved = clone(st.tpl.saved); mutator(saved[idx].main, saved[idx].sub); store?.applySettings?.({ tpl: { active: idx, saved } }); };
 
   function paramHtml(k, cfg) {
@@ -82,9 +80,9 @@ export function createIndPanel(store) {
   }
   const RENDERERS = {
     indicators(pop) {
-      const st = stNow().settings || {}, m = st.main || {}, su = st.sub || {}, idx = curTplIdx(), pure = isPureMode();
+      const st = stNow().settings || {}, m = st.main || {}, su = st.sub || {}, idx = curTplIdx();
       const mOrd = Array.isArray(m.mainOrder) ? m.mainOrder : MAIN_KEYS, sOrd = Array.isArray(su.paneOrder) ? su.paneOrder : SUB_KEYS;
-      const tplSeg = `<div class="klv2-seg"><button type="button" class="klv2-seg-btn${!pure && idx === 0 ? ' is-on' : ''}" data-act="tpl" data-v="0">模板①</button><button type="button" class="klv2-seg-btn${!pure && idx === 1 ? ' is-on' : ''}" data-act="tpl" data-v="1">模板②</button><button type="button" class="klv2-seg-btn${!pure && idx === 2 ? ' is-on' : ''}" data-act="tpl" data-v="2">模板③</button><button type="button" class="klv2-seg-btn${pure ? ' is-on' : ''}" data-act="pure">纯净</button></div>`;
+      const tplSeg = `<div class="klv2-seg"><button type="button" class="klv2-seg-btn${idx === 0 ? ' is-on' : ''}" data-act="tpl" data-v="0">模板①</button><button type="button" class="klv2-seg-btn${idx === 1 ? ' is-on' : ''}" data-act="tpl" data-v="1">模板②</button><button type="button" class="klv2-seg-btn${idx === 2 ? ' is-on' : ''}" data-act="tpl" data-v="2">模板③</button></div>`;
       const subBox = (body) => `<div style="padding:4px 6px 6px 14px;border-left:2px solid var(--line-soft);margin-bottom:4px">${body}</div>`;
       const mainRows = mOrd.map((k, i) => { const cfg = m[k]; if (!cfg) return ''; const pOpen = openParamKey === k; return dragRow('main', i, 'm_on', k, !!cfg.enabled, MAIN_META[k] || k, `<button type="button" class="klv2-mini-btn${pOpen ? ' is-on' : ''}" data-act="param" data-k="${k}" title="参数设置">⚙</button>`) + (pOpen ? subBox(paramHtml(k, cfg)) : ''); }).join('');
       const subRows = sOrd.map((k, i) => {
@@ -117,11 +115,7 @@ export function createIndPanel(store) {
     e.stopPropagation(); const act = btn.dataset.act, v = btn.dataset.v;
     if (act === 'close') return close();
     if (act === 'tpl') store?.switchTpl?.(Number(v));
-    else if (act === 'pure') {
-      const idx = curTplIdx();
-      if (!isPureMode()) { const s = stNow().settings.tpl.saved[idx]; pureBackup[idx] = clone({ main: s.main, sub: s.sub }); commitTpl((m, su) => { MAIN_KEYS.forEach((k) => { if (m[k]) m[k].enabled = false; }); SUB_KEYS.forEach((k) => { if (k === 'rsi') su.rsi.enabled = false; else su[k] = false; }); }); }
-      else if (pureBackup[idx]) { const snap = pureBackup[idx]; delete pureBackup[idx]; commitTpl((m, su) => { Object.assign(m, snap.main); Object.assign(su, snap.sub); }); }
-    } else if (act === 'param') openParamKey = openParamKey === btn.dataset.k ? null : btn.dataset.k;
+    else if (act === 'param') openParamKey = openParamKey === btn.dataset.k ? null : btn.dataset.k;
     else if (act === 'ty_mode') commitTpl((_m, su) => { su.tianyanP = Object.assign({ window: 60, period: 26 }, su.tianyanP || {}, { mode: (v === 'l2' || v === 'kline') ? v : 'auto' }); });
     else if (act === 'delma') commitTpl((m) => { m[btn.dataset.k]?.lines?.splice(Number(btn.dataset.i), 1); });
     else if (act === 'addma') { const k = btn.dataset.k, inp = pop.querySelector(`input[data-addma-in="${k}"]`), p = Math.round(Number(inp?.value)); if (!(p >= 1 && p <= 250)) { inp?.focus(); return; } commitTpl((m) => { const ls = m[k]?.lines; if (ls && !ls.some((l) => Number(l.period) === p)) ls.push({ label: 'MA' + p, period: p, color: MA_TOKENS[ls.length % MA_TOKENS.length], width: 1, visible: true }); }); }
