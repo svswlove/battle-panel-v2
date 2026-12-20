@@ -1,7 +1,7 @@
 /** K线 v2 知行天眼副图计算、模式解析与高质感图元（纯 ESM，零裸色值，Node 可导入）。 */
-import { d8Of, num } from './theme.js?v=0.9.72';
-import { aText, collectRuns, makeBmPrimitive, visibleBounds } from './candle_trend_render.js?v=0.9.72';
-import { drawSmoothLineRuns } from './sub_render.js?v=0.9.72';
+import { d8Of, num, withCanvasAlpha } from './theme.js?v=0.9.72';
+import { aText, barSpacing, collectRuns, makeBmPrimitive, visibleBounds } from './candle_trend_render.js?v=0.9.72';
+import { drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.72';
 import { fillBelowRun } from './tianyan_floor.js?v=0.9.72';
 import { isEtfCode, isGlobalIndex, isMarketIndex, isStockCode, isTiIndex } from './store.js?v=0.9.72';
 
@@ -56,6 +56,27 @@ export function resolveTianyanSeries(bars, l2Payload, opts) {
   }
   return (period === 'd' && l2?.covered > 0) ? mkL2() : mkRed(period === 'w' ? '周线自动' : (period !== 'd' ? '非日线自动' : (l2Loading ? 'L2加载中' : '无L2自动')));
 }
+function drawTianyanFlowBars(ctx, barVals, n, i0, i1, ts, hr, bm, pal, style) {
+  if (!Array.isArray(barVals) || !n || i1 < i0 || !(bm.height > 0) || !ts) return;
+  const end = Math.min(i1, n - 1, barVals.length - 1);
+  let maxA = 0;
+  for (let i = Math.max(0, i0); i <= end; i += 1) {
+    const v = num(barVals[i]);
+    if (v != null && v !== 0) { const a = Math.abs(v); if (a > maxA) maxA = a; }
+  }
+  if (!(maxA > 0)) return;
+  const fancy = style !== 'classic', maxH = bm.height * 0.34;
+  const bw = Math.max(1, Math.floor(barSpacing(ts) * hr * (fancy ? 0.56 : 0.44))), half = Math.floor(bw / 2);
+  const rad = Math.min(1.6 * hr, bw * 0.4), hiA = pal.isDark ? 0.48 : 0.42, loA = pal.isDark ? 0.14 : 0.12;
+  for (let i = Math.max(0, i0); i <= end; i += 1) {
+    const v = num(barVals[i]); if (v == null || v === 0) continue;
+    const lx = ts.logicalToCoordinate(i); if (lx == null) continue;
+    const bx = Math.round(lx * hr) - half; if (bx < -bw || bx > bm.width + bw) continue;
+    const bh = Math.max(1, Math.round((Math.abs(v) / maxA) * maxH)), y = bm.height - bh, col = v > 0 ? pal.up : pal.down;
+    if (fancy) fillCapGrad(ctx, bx, y, bw, bh, rad, true, col, hiA, loA);
+    else withCanvasAlpha(ctx, 0.38, () => { ctx.fillStyle = col; ctx.fillRect(bx, y, bw, bh); });
+  }
+}
 export function createTianyanPrimitive(opts) {
   return makeBmPrimitive((ctx, S, pal, hr, vr, bm, ts) => {
     if (!S.enabled) return;
@@ -64,13 +85,16 @@ export function createTianyanPrimitive(opts) {
     if (S.activeKind === 'unavailable') {
       ctx.font = `${Math.max(11, Math.round(12 * vr))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       aText(ctx, 0.78, pal.dim, `天眼·L2 不可用（${S.fallbackReason || '暂无数据'}）· 可在指标设置切自动或K线版`, bm.width * 0.5, bm.height * 0.5);
-    } else if (n && i1 >= i0 && S.style !== 'classic' && (S.activeKind === 'l2' || S.activeKind === 'kline')) {
-      const isL2 = S.activeKind === 'l2', areaA = isL2 ? (pal.isDark ? 0.17 : 0.13) : (pal.isDark ? 0.13 : 0.10);
-      collectRuns(vals, n, i0, i1, ts, S.series, hr, vr).forEach((run) => fillBelowRun(ctx, run, bm.height, isL2 ? pal.pPurple : pal.up, areaA));
-      drawSmoothLineRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, isL2 ? pal.purple : pal.up, isL2 ? 0.94 : 0.92, 1.55, { depth: true, minA: isL2 ? 0.56 : 0.55, maxW: isL2 ? 2.05 : 2.0, halo: true, orbR: 1.9, bmW: bm.width, isDark: pal.isDark });
+    } else if (n && i1 >= i0 && (S.activeKind === 'l2' || S.activeKind === 'kline')) {
+      drawTianyanFlowBars(ctx, S.bars, n, i0, i1, ts, hr, bm, pal, S.style);
+      if (S.style !== 'classic') {
+        const isL2 = S.activeKind === 'l2', areaA = isL2 ? (pal.isDark ? 0.17 : 0.13) : (pal.isDark ? 0.13 : 0.10);
+        collectRuns(vals, n, i0, i1, ts, S.series, hr, vr).forEach((run) => fillBelowRun(ctx, run, bm.height, isL2 ? pal.pPurple : pal.up, areaA));
+        drawSmoothLineRuns(ctx, vals, n, i0, i1, ts, S.series, hr, vr, isL2 ? pal.purple : pal.up, isL2 ? 0.94 : 0.92, 1.55, { depth: true, minA: isL2 ? 0.56 : 0.55, maxW: isL2 ? 2.05 : 2.0, halo: true, orbR: 1.9, bmW: bm.width, isDark: pal.isDark });
+      }
     }
     ctx.restore();
-  }, { enabled: true, style: 'glass', activeKind: 'kline', values: [], fallbackReason: '', ...(opts || {}) });
+  }, { enabled: true, style: 'glass', activeKind: 'kline', values: [], bars: [], fallbackReason: '', ...(opts || {}) });
 }
 const fmtRedAxis = (v) => { const n = num(v); if (n == null) return ''; const a = Math.abs(n); return a >= 1e8 ? (n / 1e8).toFixed(2) + '亿' : (a >= 1e4 ? (n / 1e4).toFixed(1) + '万' : n.toFixed(0)); };
 export function createTianyanSubHandle({ LC, addSub, lineOpts, attachP, getPal: readPal, doc, getStyle, getKd, pi }) {
@@ -83,7 +107,8 @@ export function createTianyanSubHandle({ LC, addSub, lineOpts, attachP, getPal: 
     if (lastFmtKind !== ty.activeKind) { lastFmtKind = ty.activeKind; patch.priceFormat = { type: 'custom', formatter: isL2 ? (v) => (num(v) != null ? num(v).toFixed(2) : '') : fmtRedAxis }; }
     sLine.applyOptions(patch);
     sLine.setData(kd.map((b, i) => (Number.isFinite(ty.values?.[i]) ? { time: b.time, value: ty.values[i] } : { time: b.time })));
-    pr.update({ enabled: true, palette: pal, style: cs, activeKind: ty.activeKind, values: ty.values || [], fallbackReason: ty.fallbackReason || '' });
+    const flowBars = ty.activeKind === 'l2' ? (ty.dailyRatio || []) : (ty.activeKind === 'kline' ? (ty.delta || []) : []);
+    pr.update({ enabled: true, palette: pal, style: cs, activeKind: ty.activeKind, values: ty.values || [], bars: flowBars, fallbackReason: ty.fallbackReason || '' });
   };
   return { series: [sLine], prims, markersApi: null, update };
 }

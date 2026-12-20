@@ -362,6 +362,91 @@ test('createTianyanPrimitive draws shading strictly below negative curve down to
   assert.ok(Math.min(...ys) >= 50, 'area fill must never extend above the curve toward y=0 (10)');
 });
 
+test('createTianyanPrimitive draws bottom single-sided red/green flow bars for L2, K-line, classic, and skips unavailable/zero', () => {
+  const pal = { isDark: true, purple: 'var(--purple-300)', pPurple: 'var(--p-purple-300)', up: 'var(--up)', down: 'var(--down)', dim: 'var(--dim)', grid: 'var(--line-soft)' };
+  const runDraw = (spec, bmH = 100) => {
+    const fills = [];
+    const rects = [];
+    const gradStops = [];
+    let curPath = [];
+    let lastGrad = null;
+    const ctx = {
+      globalAlpha: 1,
+      fillStyle: null,
+      save() {}, restore() {},
+      setLineDash() {},
+      beginPath() { curPath = []; },
+      moveTo(x, y) { curPath.push({ op: 'M', x, y }); },
+      lineTo(x, y) { curPath.push({ op: 'L', x, y }); },
+      quadraticCurveTo(cx, cy, x, y) { curPath.push({ op: 'Q', x, y }); },
+      rect(x, y, w, h) { curPath.push({ op: 'R', x, y, w, h }); },
+      closePath() { curPath.push({ op: 'Z' }); },
+      fill() { fills.push({ style: this.fillStyle, alpha: this.globalAlpha, path: curPath.slice(), stops: lastGrad ? lastGrad.stops.slice() : null }); lastGrad = null; },
+      fillRect(x, y, w, h) { rects.push({ style: this.fillStyle, alpha: this.globalAlpha, x, y, w, h }); },
+      stroke() {},
+      arc() {},
+      fillText() {},
+      createLinearGradient(x0, y0, x1, y1) {
+        const g = { x0, y0, x1, y1, stops: [], addColorStop(off, col) { this.stops.push({ off, col }); gradStops.push({ off, col }); } };
+        lastGrad = g;
+        return g;
+      },
+    };
+    const pr = createTianyanPrimitive({ palette: pal, enabled: true, ...spec });
+    const count = Math.max(1, (spec.values || []).length);
+    const chart = { timeScale: () => ({ getVisibleLogicalRange: () => ({ from: 0, to: count - 1 }), logicalToCoordinate: (i) => 20 + i * 24 }) };
+    const series = { priceToCoordinate: (v) => 50 - v * 10 };
+    pr.attached({ chart, series, requestUpdate: () => {} });
+    const target = { useBitmapCoordinateSpace: (fn) => fn({ context: ctx, horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: { width: 200, height: bmH } }) };
+    pr.paneViews()[0].renderer().draw(target);
+    return { fills, rects, gradStops };
+  };
+
+  // 1. L2 glass mode: positive (pal.up) & negative (pal.down) single-sided bars anchored to bm.height (100), <= 38% height
+  const l2Res = runDraw({ style: 'glass', activeKind: 'l2', values: [-1.0, -0.5, 0.2, 0.4], bars: [0.05, -0.10, 0, null] });
+  const barFills = l2Res.fills.filter((f) => f.stops && f.stops.some((s) => s.col === pal.up || s.col === pal.down));
+  assert.equal(barFills.length, 2, 'must draw exactly 2 bars (skipping 0 and null)');
+  assert.ok(barFills[0].stops.some((s) => s.col === pal.up), 'positive dailyRatio must use pal.up');
+  assert.ok(barFills[1].stops.some((s) => s.col === pal.down), 'negative dailyRatio must use pal.down');
+  // Bars must be drawn BEFORE the area fill (behind the line)
+  const areaIdx = l2Res.fills.findIndex((f) => f.stops && f.stops.some((s) => s.col === pal.pPurple));
+  assert.ok(areaIdx > 1, 'bars must be drawn behind the L2 area fill and line');
+  // Heights strictly anchored to bottom=100 and capped within 38% band (y >= 62)
+  barFills.forEach((bf) => {
+    const ys = bf.path.filter((p) => p.y != null).map((p) => p.y);
+    assert.equal(Math.max(...ys), 100, 'bar must anchor at bottom edge bm.height');
+    assert.ok(Math.min(...ys) >= 62, 'bar height must stay within lower <=38% band');
+  });
+
+  // 2. K-line vol mode: delta bars drawn with pal.up / pal.down
+  const kRes = runDraw({ style: 'vol', activeKind: 'kline', values: [100, 50, 80], bars: [1000, -500, 200] });
+  const kBars = kRes.fills.filter((f) => f.stops && (f.stops[0].col === pal.up || f.stops[0].col === pal.down));
+  // Note: the area fill also uses pal.up, so check the first 3 fills which are the bars
+  assert.ok(kBars.length >= 3, 'K-line mode must draw delta bars');
+  assert.ok(kBars[0].stops.some((s) => s.col === pal.up));
+  assert.ok(kBars[1].stops.some((s) => s.col === pal.down));
+
+  // 3. Classic mode fallback: uses fillRect anchored at bm.height
+  const cRes = runDraw({ style: 'classic', activeKind: 'l2', values: [0.1, 0.2], bars: [0.04, -0.02] });
+  assert.equal(cRes.rects.length, 2, 'classic mode must draw bars via fillRect');
+  assert.equal(cRes.rects[0].style, pal.up);
+  assert.equal(cRes.rects[0].y + cRes.rects[0].h, 100);
+  assert.equal(cRes.rects[1].style, pal.down);
+  assert.equal(cRes.rects[1].y + cRes.rects[1].h, 100);
+
+  // 4. Unavailable mode skips bar drawing completely
+  const unRes = runDraw({ style: 'glass', activeKind: 'unavailable', values: [1, 2], bars: [0.5, -0.5] });
+  assert.equal(unRes.fills.length, 0);
+  assert.equal(unRes.rects.length, 0);
+
+  // 5. Empty / all-zero / single-bar edge cases
+  const zeroRes = runDraw({ style: 'classic', activeKind: 'l2', values: [1, 2], bars: [0, null] });
+  assert.equal(zeroRes.rects.length, 0, 'all-zero/null bars must draw nothing');
+  const oneRes = runDraw({ style: 'classic', activeKind: 'l2', values: [1], bars: [-0.03] });
+  assert.equal(oneRes.rects.length, 1, 'single bar must render cleanly');
+  assert.equal(oneRes.rects[0].h, 34, 'single non-zero bar fills max 34% band');
+});
+
 test('tianyan_floor pure helpers, L2-only divergence detection, bottom zOrder & store persistence', () => {
   const def = createDefaultSettings();
   assert.equal(def.tools.tianyanFloor, false);
