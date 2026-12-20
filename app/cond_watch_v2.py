@@ -35,7 +35,7 @@ def write_heartbeat(ok: bool = True, round_ms: int = 0, *, rounds: int = 0,
                     state_name: str = "running", path: Optional[Any] = None) -> bool:
     target = Path(path or HEARTBEAT_FILE)
     doc = {
-        "ts": round(time.time(), 3), "pid": os.getpid(), "ok": bool(ok),
+        "ts": int(time.time() * 1000) / 1000.0, "pid": os.getpid(), "ok": bool(ok),
         "round_ms": int(round_ms or 0), "rounds": int(rounds or 0), "skipped": skipped,
         "last_error": str(last_error)[:300] if last_error else None,
         "state": state_name, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
