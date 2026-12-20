@@ -87,3 +87,18 @@ def test_shell_js_within_600_lines_and_wired() -> None:
     lines = src.splitlines()
     assert len(lines) <= 600, f"shell.js 行数超 600: {len(lines)}"
     assert "createShellFx" in src and "normalizeFx" in src
+
+
+def test_fx_burst_layer_above_context_menus() -> None:
+    """自定义彗星光标画布 #fx-burst 必须高于全局右键菜单与告警右键菜单，且保持点击穿透。"""
+    shell_css = _read(WEB / "shell.css")
+    craft_css = _read(WEB / "themes" / "base_craft.css")
+    alert_css = _read(WEB.parent / "plugins" / "alert" / "frontend" / "css.js")
+    m_burst = re.search(r"--z-fx-burst\s*:\s*(\d+)", shell_css)
+    m_ctx = re.search(r"\.ctx-menu\{[^}]*z-index\s*:\s*(\d+)", shell_css)
+    m_al = re.search(r"\.al-menu\{[^}]*z-index\s*:\s*(\d+)", alert_css)
+    assert m_burst and m_ctx and m_al, "未找到 --z-fx-burst / .ctx-menu / .al-menu 的 z-index 定义"
+    z_burst, z_ctx, z_al = int(m_burst.group(1)), int(m_ctx.group(1)), int(m_al.group(1))
+    assert z_burst > z_ctx, f"--z-fx-burst ({z_burst}) 必须大于 .ctx-menu ({z_ctx})"
+    assert z_burst > z_al, f"--z-fx-burst ({z_burst}) 必须大于 .al-menu ({z_al})"
+    assert "pointer-events:none" in craft_css.split(".fx-canvas.fx-burst{")[1].split("}")[0]

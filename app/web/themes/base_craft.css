@@ -7,7 +7,7 @@
 ::-webkit-scrollbar-corner{background:transparent}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}
 .main{background-color:var(--bg);background-image:var(--page-glow);background-repeat:no-repeat;background-attachment:local}
-.fx-canvas.fx-burst{position:fixed;inset:0;width:100vw;height:100vh;z-index:var(--z-fx-burst,9998);pointer-events:none}
+.fx-canvas.fx-burst{position:fixed;inset:0;width:100vw;height:100vh;z-index:var(--z-fx-burst,10000);pointer-events:none}
 .rail-tip{position:fixed;z-index:var(--z-rail-tip,9990);padding:4px 10px;border-radius:var(--radius-sm);background:var(--surface-glass,var(--card2));color:var(--fg-strong);border:var(--border-w) var(--border-style) var(--border-color);box-shadow:var(--shadow-pop),var(--card-hairline);backdrop-filter:var(--pop-blur);-webkit-backdrop-filter:var(--pop-blur);font-size:0.74rem;font-weight:500;white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
 .rail-tip[hidden],.ts-invalid[hidden],body.has-rail-tip .rail-btn .tip{display:none}
 .rail{box-shadow:var(--card-hairline)}
