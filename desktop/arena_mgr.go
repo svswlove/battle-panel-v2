@@ -158,11 +158,11 @@ func (r *AppRuntime) EnsureArenaGatewayRunning(force bool) error {
 	cmd := exec.CommandContext(ctx, pyExe,
 		"-X", "utf8",
 		"-m", "tools.agent_arena",
+		"--panel-url", fmt.Sprintf("http://127.0.0.1:%d", panelPort),
 		"serve",
 		"--transport", "http",
 		"--host", "127.0.0.1",
 		"--port", fmt.Sprintf("%d", ArenaGatewayPort),
-		"--panel-url", fmt.Sprintf("http://127.0.0.1:%d", panelPort),
 	)
 	cmd.Dir = pythonWorkDir(paths)
 	cmd.Env = buildPythonEnv(cfg, paths, nil)
