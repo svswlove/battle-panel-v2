@@ -899,3 +899,71 @@ def test_list_by_code_strict_stock_cleaning(tmp_path):
     dg_raw = c.get("/api/p/news/list?code=002077.SZ&days=30&view=all&strict=false").json()
     assert dg_raw["strict"] is False
     assert dg_raw["total"] >= 5 and "em:sec1" in {r["uid"] for r in dg_raw["rows"]}
+
+
+def test_rank_codes_prioritizes_title_and_limit_up_over_followers(tmp_path):
+    """回归：事件标题/涨停标的必须排在跟涨标的前面，不被源站乱序截断成只显示跟涨股。"""
+    db = tmp_path / "news.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(SCHEMA)
+    # 场景 1：无股票名在标题，正文「A、B涨停，C、D、E跟涨」，但源站把跟涨 C/D/E 排在前面
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "cls:r1", "cls", "r1", T0, "20261218", "", "2026-12-18T14:00:00+08:00",
+            "某某板块午后拉升 多股涨停",
+            "【某某板块午后拉升 多股涨停】财联社12月18日电，某某板块午后拉升，甲股、乙股涨停，丙股、丁股、戊股跟涨。",
+            "https://example.test/r1",
+            "000003 000004 000005 000001 000002",
+            "丙股 丁股 戊股 甲股 乙股",
+        ),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('cls:r1','U1','u2.1')")
+    # 场景 2：标题明确点名「华电辽能涨停」，但源站把两只跟涨股排在前面
+    conn.execute(
+        "INSERT INTO news_raw(uid,source,source_id,source_ts,trade_date,time_text,fetched_at,"
+        "title,content,url,stock_codes,stock_names) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "cls:r2", "cls", "r2", T0 - 60, "20261218", "", "2026-12-18T13:59:00+08:00",
+            "电力板块震荡拉升 华电辽能涨停",
+            "【电力板块震荡拉升 华电辽能涨停】财联社12月18日电，电力板块震荡拉升，华电辽能涨停，豫能控股、西昌电力、京能热力、杭州热电跟涨。",
+            "https://example.test/r2",
+            "600505 605011 600396 002893 001896",
+            "西昌电力 杭州热电 华电辽能 京能热力 豫能控股",
+        ),
+    )
+    conn.execute("INSERT INTO news_tag(uid,usability,rule_version) VALUES('cls:r2','U1','u2.1')")
+    conn.commit()
+    conn.close()
+
+    names_doc = {"names": {
+        "000001": "甲股", "000002": "乙股", "000003": "丙股", "000004": "丁股", "000005": "戊股",
+        "600396": "华电辽能", "001896": "豫能控股", "600505": "西昌电力", "002893": "京能热力", "605011": "杭州热电",
+    }}
+    app = FastAPI()
+    app.include_router(backend.register(FakeCtx(db, {"meta": {}, "items": []}, names_doc)), prefix="/api/p/news")
+    c = TestClient(app)
+
+    rows = {r["uid"]: r for r in c.get("/api/p/news/list?date=20261218&view=all").json()["rows"]}
+    assert rows["cls:r1"]["codes"] == ["000001", "000002"]
+    assert rows["cls:r1"]["names"] == ["甲股", "乙股"]
+    assert rows["cls:r1"]["codes_more"] == 3
+
+    assert rows["cls:r2"]["codes"] == ["600396", "001896"]
+    assert rows["cls:r2"]["names"] == ["华电辽能", "豫能控股"]
+    assert rows["cls:r2"]["codes_more"] == 3
+
+    # /item 详情端点也应保持一致顺序
+    item_r1 = c.get("/api/p/news/item?uid=cls:r1").json()["item"]
+    assert item_r1["codes"] == ["000001", "000002"]
+
+    # 同一股票同时出现在涨停分句和跟涨分句时，保留最强角色（涨停）
+    sf = backend._stock_filter
+    ranked = sf.rank_codes_for_text(
+        ["002213", "603316", "600171", "603690"],
+        {"002213": "大为股份", "603316": "诚邦股份", "600171": "上海贝岭", "603690": "至纯科技"},
+        "午后芯片产业链再度异动拉升 至纯科技等多股涨停",
+        "至纯科技、上海贝岭、诚邦股份涨停，大为股份、上海贝岭等快速跟涨。",
+    )
+    assert ranked == ["603690", "600171", "603316", "002213"]

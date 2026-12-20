@@ -146,7 +146,9 @@ def register(ctx):  # noqa: ANN001
                     continue
                 if tc not in codes_all:
                     codes_all.insert(0, tc)
-            names_all = [(names.get(c) or row_stocks.get(c) or fnames.get(c) or "").strip() or c for c in codes_all]
+            name_map = {c: (names.get(c) or row_stocks.get(c) or fnames.get(c) or "").strip() for c in codes_all}
+            codes_all = _stock_filter.rank_codes_for_text(codes_all, name_map, row.get("title_show") or row.get("title") or "", row.get("content") or "", tc=tc)
+            names_all = [name_map.get(c) or c for c in codes_all]
             if kw and kw not in text and kw not in codes_all and kw not in " ".join(names_all):
                 continue
             row.update(
@@ -162,9 +164,20 @@ def register(ctx):  # noqa: ANN001
             out.append(row)
         return out
 
+    def _rerank_merged(rep: dict) -> dict:
+        mcodes = list(rep.get("_codes_all") or rep.get("codes") or [])
+        if len(mcodes) <= 1:
+            return rep
+        mnames = list(rep.get("_names_all") or rep.get("names") or [])
+        nmap = {c: (mnames[i] if i < len(mnames) else "") for i, c in enumerate(mcodes)}
+        ranked = _stock_filter.rank_codes_for_text(mcodes, nmap, rep.get("title_show") or rep.get("title") or "", rep.get("content") or "")
+        rnames = [nmap.get(c) or c for c in ranked]
+        rep.update(codes=ranked[:2], names=rnames[:2], codes_more=max(0, len(ranked) - 2), _codes_all=ranked, _names_all=rnames)
+        return rep
+
     def _fold_and_grade(rows: list[dict]) -> list[dict]:
         rules = _grading.load_grading_rules(RULE_FILE)
-        return [_strip_internal({**rep, **_grading.grade_row(rep, rules)}) for rep in (_cleaning.merge_cluster(m) for m in _cleaning.cluster_rows(rows))]
+        return [_strip_internal({**rep, **_grading.grade_row(rep, rules)}) for rep in (_rerank_merged(_cleaning.merge_cluster(m)) for m in _cleaning.cluster_rows(rows))]
 
     def _replay_delta(date8: str, prev_ts: int, curr_ts: int, focus_codes: Any = None, *, db_read_fn: Any = None) -> list[dict[str, Any]]:
         d8, p_ts, c_ts = str(date8 or "").strip(), int(prev_ts or 0), int(curr_ts or 0)
@@ -199,7 +212,7 @@ def register(ctx):  # noqa: ANN001
             rules = _grading.load_grading_rules(RULE_FILE)
             built: list[dict[str, Any]] = []
             for members in _cleaning.cluster_rows(raw):
-                rep = _cleaning.merge_cluster(members)
+                rep = _rerank_merged(_cleaning.merge_cluster(members))
                 graded = {**rep, **_grading.grade_row(rep, rules)}
                 graded["_member_ts"] = sorted({int(m.get("source_ts") or 0) for m in members if int(m.get("source_ts") or 0) > 0})
                 built.append(graded)
@@ -383,7 +396,7 @@ def register(ctx):  # noqa: ANN001
         date8 = (doc.get("trade_date") or "").strip()
         members = _cleaning.find_cluster_members(uid, _fetch_day_raw(date8, "", focus, fnames)) if date8 else []
         if members:
-            merged = _cleaning.merge_cluster(members)
+            merged = _rerank_merged(_cleaning.merge_cluster(members))
             out_doc = dict(next((m for m in members if m["uid"] == uid), members[0]))
             out_doc.update({k: merged[k] for k in _MERGE_KEYS}, source_level=merged["source_level"] or out_doc.get("source_level") or "")
             m_out = [{"uid": m["uid"], "source": m["source"], "source_level": m.get("source_level") or "", "source_ts": m.get("source_ts"), "time": _fmt_ts(m.get("source_ts"), "%m-%d %H:%M"), "title_show": m.get("title_show") or _cleaning.clean_title_show(m.get("title"), m.get("content"), 80), "url": m.get("url") or "", "is_current": m["uid"] == uid} for m in members] if len(members) > 1 else []

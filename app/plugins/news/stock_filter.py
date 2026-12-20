@@ -253,3 +253,84 @@ def is_stock_important_marker(row: dict[str, Any], title_show: str) -> bool:
     if str(row.get("usability") or "U0").strip().upper() in ("U1", "U2"):
         return True
     return bool(_EVENT_RESCUE_RE.search(_norm_text(title_show)))
+
+
+_CLAUSE_SPLIT_RE = re.compile(r"[，,。；;！!?？]+")
+_CLAUSE_ROLE_RE = re.compile(
+    r"(?P<limit>涨停|跌停|封板|炸板|连板|\d+天\d+板|触及涨停|触及跌停|一字板|一字涨停|一字跌停)"
+    r"|(?P<strong>涨超|跌超|涨逾|跌逾|大涨|大跌|领涨|领跌|直线拉升|直线跳水|飙升|暴涨|暴跌|刷新年内新高|创历史新高|创年内新高|创半年新高|创阶段新高)"
+    r"|(?P<follow>跟涨|跟跌|跟随|伴随|小幅上涨|小幅下跌|小涨|小跌)"
+)
+_ROLE_RANK = {"limit": 0, "strong": 1, "neutral": 2, "follow": 3}
+
+
+def _entity_spans(text: str, code6: str, name: str) -> list[tuple[int, int]]:
+    if not text:
+        return []
+    spans: list[tuple[int, int]] = []
+    if code6:
+        for m in re.finditer(r"(?<!\d)" + re.escape(code6) + r"(?!\d)", text):
+            spans.append((m.start(), m.end()))
+    for nm in name_variants(name):
+        for m in re.finditer(re.escape(nm), text):
+            pre = text[max(0, m.start() - 8):m.start()]
+            post = text[m.end():m.end() + 8]
+            if post and _RIGHT_COMPOUND_BAD.match(post):
+                continue
+            if pre and _LEFT_COMPOUND_BAD.search(pre):
+                continue
+            if len(nm) <= 3 and pre and pre[-1] in _LEFT_BAD_PREFIX_CHAR and not _LEFT_VERB_ALLOW.search(pre):
+                continue
+            spans.append((m.start(), m.end()))
+    spans.sort()
+    return spans
+
+
+def rank_codes_for_text(
+    codes: list[str],
+    name_lookup: dict[str, str],
+    title_text: str,
+    content_text: str,
+    tc: str = "",
+) -> list[str]:
+    """按「目标股 > 标题提及 > 涨停/封板 > 大涨/领涨 > 普通 > 跟涨/跟跌 > 首次出现位置」排序关联标的。"""
+    if len(codes) <= 1:
+        return list(codes)
+    nttl = _norm_text(title_text)
+    nbody = _norm_text(content_text)
+    clauses: list[tuple[int, int, str]] = []
+    pos = 0
+    for m in _CLAUSE_SPLIT_RE.finditer(nbody):
+        if m.start() > pos:
+            clauses.append((pos, m.start(), nbody[pos:m.start()]))
+        pos = m.end()
+    if pos < len(nbody):
+        clauses.append((pos, len(nbody), nbody[pos:]))
+
+    def _role_for_pos(s_idx: int, e_idx: int) -> int:
+        for cs, ce, cl in clauses:
+            if cs <= s_idx < ce:
+                rel_e = max(0, min(len(cl), e_idx - cs))
+                rm = _CLAUSE_ROLE_RE.search(cl, rel_e)
+                if rm is not None and rm.lastgroup:
+                    return _ROLE_RANK[rm.lastgroup]
+                return _ROLE_RANK["neutral"]
+        return _ROLE_RANK["neutral"]
+
+    scored: list[tuple[tuple[int, int, int, int, int], str]] = []
+    for orig_i, c in enumerate(codes):
+        nm = (name_lookup.get(c) or "").strip()
+        is_tc = 0 if (tc and c == tc) else 1
+        t_spans = _entity_spans(nttl, c, nm)
+        in_title = 0 if t_spans else 1
+        t_pos = t_spans[0][0] if t_spans else 10**9
+        b_spans = _entity_spans(nbody, c, nm)
+        if b_spans:
+            best_role = min(_role_for_pos(s, e) for s, e in b_spans)
+            b_pos = b_spans[0][0]
+        else:
+            best_role = _ROLE_RANK["neutral"]
+            b_pos = 10**9
+        scored.append(((is_tc, in_title, best_role, t_pos if in_title == 0 else b_pos, orig_i), c))
+    scored.sort(key=lambda item: item[0])
+    return [c for _, c in scored]
