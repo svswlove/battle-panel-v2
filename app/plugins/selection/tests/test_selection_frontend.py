@@ -773,7 +773,7 @@ def test_selection_ui_offline_jsdom_suite() -> None:
         timeout=30,
     )
     assert proc.returncode == 0, f"test_selection_ui.mjs failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    assert "PASS 24/24" in proc.stdout
+    assert "PASS 25/25" in proc.stdout
 
 
 def test_selection_cards_no_duplicate_why_and_suppress_hover() -> None:

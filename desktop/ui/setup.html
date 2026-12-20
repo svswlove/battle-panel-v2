@@ -134,6 +134,16 @@
       <br>进入面板后，也可随时在「选股」或「复盘」页右上角点击 <code>✨ AI 复盘 / 提示词</code> 一键复制当日最新提示词与契约（给 Workbuddy 等任意 AI 使用），或在面板左侧边栏 <code>⚙ 设置 → AI 模型接口</code> 填入 API Key 一键直出复盘。
     </div>
     <div id="agentSkillStatus" class="status-line" style="margin-top:10px;margin-bottom:0"></div>
+    <div style="margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid rgba(138,180,248,.28);background:rgba(138,180,248,.07);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:260px">
+        <div style="font-size:13px;font-weight:600;margin-bottom:4px">🐾 可选：按需下载 18 姿势动态萌宠皮肤包（1.58 MB）</div>
+        <div class="hint" style="margin:0">为保持主程序 100% 纯 MIT 开源协议，内置默认搭载 16×16 像素宠；如需 8 套 × 18 姿势动态萌宠形象（CrossPet · CC BY-NC-SA 4.0，仅限个人非商业），可点击右侧自行一键下载，进入面板即刻生效。</div>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" type="button" id="btnInstallSkinPack" onclick="installDefaultSkinPack()">⬇ 一键下载萌宠皮肤包</button>
+      </div>
+    </div>
+    <div id="skinPackStatus" class="status-line" style="margin-top:8px;margin-bottom:0"></div>
     <details class="disclosure">
       <summary>查看渐进式披露目录结构与即将复制的提示词预览 ▾</summary>
       <div class="hint" style="margin-top:0;margin-bottom:8px">
@@ -165,7 +175,7 @@
 <script>
 const LAUNCHER_TOKEN = "__LAUNCHER_TOKEN__";
 const $ = (id) => document.getElementById(id);
-const IDLE_LABELS = { btnDemo: "立即 3 秒体验 DEMO", btnInit: "开始 19 步联网初始化", btnDaily: "📊 立即执行盘后日更", btnOnlineUpdate: "🔄 在线检查并一键热更" };
+const IDLE_LABELS = { btnDemo: "立即 3 秒体验 DEMO", btnInit: "开始 19 步联网初始化", btnDaily: "📊 立即执行盘后日更", btnOnlineUpdate: "🔄 在线检查并一键热更", btnInstallSkinPack: "⬇ 一键下载萌宠皮肤包" };
 let pollTimer = null, lastDiag = null, cachedSkillPrompt = "";
 
 async function api(path, opts = {}) {
@@ -298,6 +308,32 @@ const copyAgentSkillPrompt = () => copyPromptTask({
   btnId: "btnCopySkill", idleText: "📋 一键复制 AI 自动安装提示词", body: { copy: true }, statusId: "agentSkillStatus",
   okMsg: "✅ 已复制带真实本地路径的 AI 自动安装提示词！直接粘贴发给你的 Claude Code / Cursor / Antigravity / Codex，它就会自动安装好 battle-panel 技能。",
   failMsg: "获取技能提示词失败，请查看 app/docs/AI_AGENT_SKILLS_GUIDE.md。", fallback: cachedSkillPrompt, updatePreview: true,
+});
+
+const DEFAULT_SKIN_PACK = {
+  pack_id: "crosspet-chibi",
+  download_url: "https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip",
+  mirrors: ["https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/skin-packs/crosspet-chibi.zip"],
+  sha256: "9b97331dbf5d796dcebaa29c75b6e63ade8b1bb72306c425a8ae75c16e925d0f",
+};
+const installDefaultSkinPack = () => withBusy("btnInstallSkinPack", "⏳ 正在下载并校验…", "⬇ 一键下载萌宠皮肤包", "skinPackStatus", "下载皮肤包失败：", async () => {
+  showMsg("skinPackStatus", "⏳ 正在通过国内镜像下载并校验萌宠皮肤扩展包（1.58 MB）…", false);
+  let payload = DEFAULT_SKIN_PACK;
+  try {
+    const cat = await api("/api/launcher/skin-packs/catalog");
+    if (cat && cat.ok && Array.isArray(cat.packs) && cat.packs.length) {
+      const hit = cat.packs.find((p) => p && p.id === "crosspet-chibi") || cat.packs[0];
+      if (hit && hit.download_url) {
+        payload = { pack_id: hit.id || "", download_url: hit.download_url, mirrors: hit.mirrors || [], sha256: hit.sha256 || "" };
+      }
+    }
+  } catch (_) {}
+  const res = await post("/api/launcher/skin-packs/install", payload);
+  if (!res || !res.ok) {
+    showMsg("skinPackStatus", (res && res.error) || "下载失败，稍后可在面板「AI 伙伴管理台 → 皮肤扩展包中心」重试或手动导入 .zip", true);
+    return;
+  }
+  showMsg("skinPackStatus", `✅ 已安装「${(res.pack && (res.pack.name || res.pack.id)) || "萌宠皮肤包"}」（${(res.pack && res.pack.skin_count) || 8} 套形象），进入面板招募 AI 伙伴时即可直接选用！`, false);
 });
 
 const pickDir = () => withBusy("btnPickDir", "⏳ 等待选择文件夹…", "📂 手动选择本地文件夹…", "globalStatus", "打开文件夹选择器失败：", async () => {

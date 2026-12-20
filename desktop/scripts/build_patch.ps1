@@ -81,7 +81,15 @@ if ([string]::IsNullOrWhiteSpace($DownloadUrl)) {
 }
 
 $excludedDirNames = @("tests", "__pycache__", ".pytest_cache", "data", "_tmp", ".git")
-$excludedRelPrefixes = @("tools/data_sources/_out")
+$excludedRelPrefixes = @(
+    "tools/data_sources/_out",
+    "docs/archive",
+    "docs/AGENT_ARENA_ROADMAP.md",
+    "docs/AGENT_ARENA_TEST_FINDINGS_20261219.md",
+    "docs/cutover_gate_latest.md",
+    "docs/BUG_TO_PBT_MAP.md",
+    "docs/PERF_BENCHMARK_REPORT.md"
+)
 $excludedExtensions = @(".pyc", ".pyo", ".bak", ".db", ".db-wal", ".db-shm")
 
 function Test-ShouldIncludeRelPath {

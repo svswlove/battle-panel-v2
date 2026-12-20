@@ -2,13 +2,15 @@
 """tools/agent_arena/trade_ops.py · 白盒交易、PASS、条件单与盘中哨兵写操作编排。"""
 from __future__ import annotations
 
+import copy
+import time
 from typing import Any
 
-from tools.agent_arena import blind_mask as _bm, replay_ops as _replay_ops
+from tools.agent_arena import blind_mask as _bm, replay_ops as _replay_ops, spectate_pacing as _pacing
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
-from tools.agent_arena.storage import ArenaStorage, now_str
-from tools.agent_arena.style_profiles import validate_style_order_limits, validate_style_wake_rules
+from tools.agent_arena.storage import ArenaStorage, atomic_write_json, exclusive_lock, now_str, read_json_safe
+from tools.agent_arena.style_profiles import normalize_risk_contract, validate_style_order_limits, validate_style_wake_rules
 from tools.agent_arena.validators import (
     ToolTraceRecorder,
     check_evidence_fingerprint,
@@ -16,6 +18,52 @@ from tools.agent_arena.validators import (
     validate_place_order,
     validate_wake_rules,
 )
+
+
+IDEMPOTENCY_TTL_S = 300.0
+
+
+def _idempotency_lookup(storage: ArenaStorage, agent_id: str, target_uid: str, client_order_id: str) -> dict[str, Any] | None:
+    path = storage.agent_dir(agent_id) / "order_idempotency.json"
+    now_ts = time.time()
+    key = f"{target_uid}::{client_order_id}"
+    with exclusive_lock(path):
+        doc = read_json_safe(path, {})
+        entries = doc.get("entries") if isinstance(doc, dict) and isinstance(doc.get("entries"), dict) else {}
+        hit = entries.get(key)
+        if isinstance(hit, dict) and (now_ts - float(hit.get("saved_at") or 0.0)) <= IDEMPOTENCY_TTL_S:
+            resp = hit.get("response")
+            if isinstance(resp, dict):
+                return copy.deepcopy(resp)
+    return None
+
+
+def _idempotency_store(storage: ArenaStorage, agent_id: str, target_uid: str, client_order_id: str, response: dict[str, Any]) -> None:
+    path = storage.agent_dir(agent_id) / "order_idempotency.json"
+    now_ts = time.time()
+    key = f"{target_uid}::{client_order_id}"
+    with exclusive_lock(path):
+        doc = read_json_safe(path, {})
+        raw_entries = doc.get("entries") if isinstance(doc, dict) and isinstance(doc.get("entries"), dict) else {}
+        kept = {
+            k: v for k, v in raw_entries.items()
+            if isinstance(v, dict) and (now_ts - float(v.get("saved_at") or 0.0)) <= IDEMPOTENCY_TTL_S
+        }
+        kept[key] = {"saved_at": now_ts, "response": copy.deepcopy(response)}
+        atomic_write_json(path, {"schema_version": 1, "entries": kept})
+
+
+def _rejection_fix_hint(match_code: str, side: str) -> str:
+    mc = str(match_code or "").upper()
+    if mc in ("T1_LOCKED", "INSUFFICIENT_POSITION", "NO_AVAILABLE_QTY") or ("T+1" in mc):
+        return "A股实行 T+1 交收，当日新买股数锁定在 t1_locked_qty 不可当日卖出；请调用 get_account_state() 核对 available_qty。"
+    if mc == "PRICE_OUT_OF_LIMIT":
+        return "委托价超出当日涨跌停笼子（主板±10%/双创±20%/北交±30%），请调 get_stock_brief 核对 quote.limit_up 与 limit_down。"
+    if mc == "INSUFFICIENT_CASH":
+        return "可用现金不足（可能被未成交挂单冻结或仓位比例过高），请调小 qty / position_pct 或检查挂单状态。"
+    if mc == "INVALID_QTY":
+        return "A股买入股数须为 100 股（1 手）的正整数倍且至少 100 股，请调整 qty 或调高 position_pct。" if side == "BUY" else "请核对可卖持仓股数 available_qty。"
+    return ""
 
 
 def _sync_open_plan(storage: ArenaStorage, agent_id: str, validated: dict[str, Any], sim_res: dict[str, Any]) -> None:
@@ -63,9 +111,17 @@ def place_order_op(
     force_override: bool = False,
     override_reason: str = "",
     replay_uid: str | None = None,
+    thought: str = "",
+    client_role: str = "main",
+    client_order_id: str = "",
+    evidence_source: str = "",
 ) -> dict[str, Any]:
-    epoch = auth.require_write_epoch(seat, session_epoch)
+    epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
     target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    cid = str(client_order_id or "").strip()[:80]
+    if cid:
+        if cached := _idempotency_lookup(storage, seat["agent_id"], target_uid, cid):
+            return {**cached, "deduplicated": True, "client_order_id": cid}
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
     ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
     ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
@@ -74,6 +130,11 @@ def place_order_op(
     ts = normalize_ts_code(raw_ts)
     if not ts:
         raise ArenaValidationError(f"非法证券代码: {ts_code!r}", error_code="invalid_ts_code")
+    if position_pct is not None and (float(position_pct) <= 0.0 or float(position_pct) > 1.0):
+        raise ArenaValidationError(
+            f"position_pct={position_pct!r} 越界：必须传入 (0, 1] 小数比例（如 20% 仓位请传 0.2，勿传百分比 20）",
+            error_code="invalid_position_pct",
+        )
 
     eff_price = _bm.unscale_price(blind_spec, price) if (blind_spec and price is not None) else price
     eff_sl = _bm.unscale_price(blind_spec, stop_loss_1r) if (blind_spec and stop_loss_1r is not None) else stop_loss_1r
@@ -111,6 +172,8 @@ def place_order_op(
             acct_detail = panel.get_universe_detail(target_uid, sim_session=sim_session)
         except ArenaError:
             acct_detail = None
+    soul_cap = storage.load_soul_capsule(seat["agent_id"])
+    self_contract = soul_cap.get("risk_contract") if isinstance(soul_cap.get("risk_contract"), dict) else None
     style_check = validate_style_order_limits(
         seat.get("style_profile"),
         ts_code=validated["ts_code"],
@@ -123,15 +186,19 @@ def place_order_op(
         universe_detail=acct_detail,
         preview=preview if isinstance(preview, dict) else None,
         force_override=bool(force_override),
+        risk_contract=self_contract,
     )
     if style_check.get("warnings"):
         validated["warnings"] = list(validated["warnings"]) + list(style_check["warnings"])
+    eff_ev_src = str(evidence_source or ("script" if str(client_role or "").strip().lower() in ("script", "companion") else "")).strip()
     audit = check_evidence_fingerprint(
         thesis=validated["thesis"],
         rejected_candidates=validated["rejected_candidates"],
         trace_records=tracer.snapshot(seat["agent_id"], epoch),
         ts_code=validated["ts_code"],
         side=validated["side"],
+        allow_external_evidence=(blind_spec is None),
+        evidence_source=eff_ev_src,
     )
 
     for rej in validated["rejected_candidates"]:
@@ -180,6 +247,7 @@ def place_order_op(
             "discipline": disc_res, "style_breaches": style_breaches,
             "force_override": bool(force_override), "override_reason": str(override_reason or "")[:200],
             "status": status, "needs_confirm": needs_confirm,
+            "thought": _pacing.clean_thought(thought),
         },
     )
     if override_flag and status in ("FILLED", "PARTIAL", "PENDING"):
@@ -236,6 +304,8 @@ def place_order_op(
         "mode": mode,
         "status": status,
         "needs_confirm": needs_confirm,
+        "deduplicated": False,
+        "client_order_id": cid or None,
         "match_code": match_code or None,
         "match": match_out,
         "warnings": validated["warnings"],
@@ -245,12 +315,18 @@ def place_order_op(
         "execution": sim_res.get("execution"),
         "message": msg,
     }
+    if status == "REJECTED":
+        if r_hint := _rejection_fix_hint(match_code or msg, validated["side"]):
+            out["fix_hint"] = r_hint
     if needs_confirm:
         out["override_hint"] = {
             "force_override": True,
             "override_reason": "请说明经复核后仍需越过纪律红灯的具体理由",
         }
-    return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, out)
+    masked_out = _replay_ops.mask_tool_output_if_blind(storage, seat, camp, out)
+    if cid and not needs_confirm:
+        _idempotency_store(storage, seat["agent_id"], target_uid, cid, masked_out)
+    return masked_out
 
 
 def record_pass_op(
@@ -265,8 +341,10 @@ def record_pass_op(
     rejected_candidates: list[dict[str, Any]] | None = None,
     mood_tag: str = "冷静",
     replay_uid: str | None = None,
+    thought: str = "",
+    client_role: str = "main",
 ) -> dict[str, Any]:
-    epoch = auth.require_write_epoch(seat, session_epoch)
+    epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
     target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
     ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
@@ -296,7 +374,7 @@ def record_pass_op(
         agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
         session_epoch=epoch, event_type="ORDER_PASS",
         trade_date=ev_td, sim_time=ev_tm,
-        payload={"ts_code": v["ts_code"], "reason": v["reason"], "rejected_candidates": v["rejected_candidates"]},
+        payload={"ts_code": v["ts_code"], "reason": v["reason"], "rejected_candidates": v["rejected_candidates"], "thought": _pacing.clean_thought(thought)},
     )
     return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "decision": sim_res.get("decision")})
 
@@ -321,6 +399,8 @@ def manage_cond_order_op(
     cond_id: str = "",
     note: str = "",
     replay_uid: str | None = None,
+    thought: str = "",
+    client_role: str = "main",
 ) -> dict[str, Any]:
     target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
     blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
@@ -332,7 +412,7 @@ def manage_cond_order_op(
         detail = panel.get_universe_detail(target_uid, sim_session=sim_session)
         conds = ((detail.get("universe") or {}).get("cond_orders") or []) if isinstance(detail, dict) else []
         return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "cond_orders": conds})
-    epoch = auth.require_write_epoch(seat, session_epoch)
+    epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
     if act == "add":
         raw_ts = _bm.resolve_input_code(blind_spec, ts_code) if blind_spec else ts_code
         ts = normalize_ts_code(raw_ts)
@@ -353,7 +433,7 @@ def manage_cond_order_op(
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=epoch, event_type="ORDER_SUBMIT",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"kind": "cond_order_add", "cond_order": res.get("cond_order")},
+            payload={"kind": "cond_order_add", "cond_order": res.get("cond_order"), "thought": _pacing.clean_thought(thought or note)},
         )
         return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "cond_order": res.get("cond_order")})
     if act == "cancel":
@@ -369,13 +449,29 @@ def manage_cond_order_op(
         c_trig = cancelled_co.get("trigger_price")
         positions = uni.get("positions") if isinstance(uni.get("positions"), dict) else {}
         held_qty = int((positions.get(c_ts) or {}).get("qty") or 0) if c_ts and isinstance(positions.get(c_ts), dict) else 0
+        has_replacement = any(
+            isinstance(c, dict)
+            and str(c.get("cond_id") or c.get("id") or "") != cid
+            and str(c.get("ts_code") or "") == c_ts
+            and str(c.get("type") or "") in ("stop_loss", "trailing_sell", "ma5_break")
+            and str(c.get("status") or "").upper() == "ACTIVE"
+            for c in conds
+        )
         storage.append_event(
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=epoch, event_type="ORDER_SUBMIT",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"kind": "cond_order_cancel", "cond_id": cid, "ts_code": c_ts, "cond_type": c_type, "trigger_price": c_trig},
+            payload={
+                "kind": "cond_order_cancel",
+                "cond_id": cid,
+                "ts_code": c_ts,
+                "cond_type": c_type,
+                "trigger_price": c_trig,
+                "replaced_by_active_protection": has_replacement,
+                "thought": _pacing.clean_thought(thought),
+            },
         )
-        if c_type in ("stop_loss", "trailing_sell", "ma5_break") and held_qty > 0:
+        if c_type in ("stop_loss", "trailing_sell", "ma5_break") and held_qty > 0 and not has_replacement:
             storage.append_event(
                 agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
                 session_epoch=epoch, event_type="PLAN_BREACH",
@@ -398,10 +494,22 @@ def set_wake_rules_op(
     session_epoch: int,
     rules: list[dict[str, Any]],
     mode: str = "replace",
+    risk_contract: dict[str, Any] | None = None,
+    thought: str = "",
+    client_role: str = "main",
 ) -> dict[str, Any]:
-    epoch = auth.require_write_epoch(seat, session_epoch)
+    epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
     cleaned = validate_wake_rules(rules)
     cleaned, style_notes = validate_style_wake_rules(seat.get("style_profile"), cleaned)
+    saved_contract = None
+    if risk_contract is not None:
+        try:
+            saved_contract = normalize_risk_contract(risk_contract)
+        except (TypeError, ValueError) as exc:
+            raise ArenaValidationError(f"risk_contract 格式错误: {exc}", error_code="invalid_risk_contract") from None
+        cap_doc = storage.load_soul_capsule(seat["agent_id"])
+        cap_doc["risk_contract"] = saved_contract
+        storage.save_soul_capsule(seat["agent_id"], cap_doc)
     if str(mode or "replace").strip().lower() == "append":
         existing = list(storage.load_wake_rules(seat["agent_id"]).get("rules") or [])
         merged = (existing + cleaned)[-20:]
@@ -411,6 +519,9 @@ def set_wake_rules_op(
     storage.append_event(
         agent_id=seat["agent_id"], sim_uid=seat["sim_uid"], mode="live_paper",
         session_epoch=epoch, event_type="TOOL_SCAN",
-        payload={"tool": "set_wake_rules", "mode": mode, "rule_count": len(saved["rules"]), "style_notes": style_notes},
+        payload={"tool": "set_wake_rules", "mode": mode, "rule_count": len(saved["rules"]), "risk_contract": saved_contract, "style_notes": style_notes, "thought": _pacing.clean_thought(thought)},
     )
-    return {"ok": True, "agent_id": seat["agent_id"], "style_profile": seat.get("style_profile"), "style_notes": style_notes, "rule_count": len(saved["rules"]), "rules": saved["rules"]}
+    out = {"ok": True, "agent_id": seat["agent_id"], "style_profile": seat.get("style_profile"), "style_notes": style_notes, "rule_count": len(saved["rules"]), "rules": saved["rules"]}
+    if saved_contract is not None:
+        out["self_risk_contract"] = saved_contract
+    return out

@@ -8,15 +8,9 @@ const CORE_HIGHLIGHTS = new Set(['流畅中军', '板块核心']);
 export const FILTER_LABELS = { bad: '红灯', buy: '买点', near: '近防线', core: 'S/A核心' };
 export const hintOf = (code) => { const c6 = code6(code); return (c6 && MOD.hints && MOD.hints.map && MOD.hints.map[c6]) || null; };
 export const isRiskHit = (hit) => !!(hit && Array.isArray(hit[2]) && hit[2].some((a) => a && a[0] === 'bad'));
-export const isStealthDist = (it) => !!(it && it.risk_badge && it.risk_badge.stealth_dist);
 export const isCoreHit = (hit) => !!hit && (hit[6] === 'S' || hit[6] === 'A' || hit[9] === 'core');
 export const isMmddGroup = (g) => !!g && g.kind === 'stock' && /^\d{4}$/.test(String(g.name || '').trim());
 
-export const stealthTip = (it) => {
-  if (!isStealthDist(it)) return '';
-  const rb = it.risk_badge, fp = (v) => (v != null && isFinite(Number(v)) ? Math.round(Number(v) * 100) + '%' : '—');
-  return '5m暗中派发（近5日Smart-Money Q分位 ' + fp(rb.sm_q_pct) + '，均价上方占比分位 ' + fp(rb.vwap_pct) + '）';
-};
 export const isNearLevel = (S, code) => {
   const lv = S.levels[code] || S.levels[code6(code)];
   return !!(lv && lv.distance_pct != null && isFinite(Number(lv.distance_pct)) && (lv.effective === false || Math.abs(Number(lv.distance_pct)) <= 2));
@@ -36,8 +30,8 @@ export function hintTip(hit) {
   const parts = [hit[4], (hit[7] != null && isFinite(Number(hit[7]))) ? ('板块核心分 ' + Number(hit[7]).toFixed(1) + (hit[8] ? '（板块第' + hit[8] + '名）' : '')) : ''].filter(Boolean);
   return parts.join('｜') || '平稳观察';
 }
-export const klineAttrs = (it) => 'data-role="kline" data-open-kline="' + esc(it.code) + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '"';
-const sectorAttrs = (code, name) => 'data-role="sector" data-open-amv="' + esc(code || '') + '" data-open-name="' + esc(name || '') + '" data-code="' + esc(code || '') + '" data-name="' + esc(name || '') + '"';
+export const klineAttrs = (it) => 'data-role="kline" data-ctx="stock" data-open-kline="' + esc(it.code) + '" data-open-name="' + esc(it.name || '') + '" data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '"';
+const sectorAttrs = (code, name) => 'data-role="sector" data-ctx="sector" data-open-amv="' + esc(code || '') + '" data-open-name="' + esc(name || '') + '" data-code="' + esc(code || '') + '" data-name="' + esc(name || '') + '"';
 export function sectorLinksHtml(l2, tc, emptyHtml = '') {
   const mk = (code, name, tip, text) => '<span class="wl-sec-link" ' + sectorAttrs(code, name) + ' title="' + esc(tip) + '">' + esc(text) + '</span>';
   const base = l2 && l2.name ? mk(l2.code, l2.name, '点开板块详情：' + l2.name, l2.name) : emptyHtml;
@@ -47,7 +41,7 @@ export function sectorLinksHtml(l2, tc, emptyHtml = '') {
 }
 
 const FILTER_PRED = {
-  bad: (S, it, hit) => isRiskHit(hit) || isStealthDist(it),
+  bad: (S, it, hit) => isRiskHit(hit),
   buy: (_S, it) => (it.badges || []).length > 0,
   near: (S, it) => isNearLevel(S, it.code),
   core: (_S, _it, hit) => isCoreHit(hit),
@@ -108,9 +102,9 @@ export function sortedGroupItems(S, items, isSec) {
 
 export function stockRowMeta(S, it, maxChips) {
   const q = it.quote || {}, sec = it.sector || {}, hit = hintOf(it.code), { hasData, hasBad, chips } = buildHintChips(hit, maxChips);
-  const stealth = isStealthDist(it), rowHasBad = hasBad || stealth, scVal = (hit && hit[5] != null && isFinite(Number(hit[5]))) ? Number(hit[5]).toFixed(1) : '';
-  const scGrade = (hit && hit[6]) ? String(hit[6]) : '', tipStr = [stealth ? stealthTip(it) : '', hasData ? hintTip(hit) : ''].filter(Boolean).join('｜');
-  const allChips = stealth ? [{ cls: 'bad', txt: '5m暗中派发' }].concat(chips.slice(0, maxChips - 1)) : chips;
+  const rowHasBad = hasBad, scVal = (hit && hit[5] != null && isFinite(Number(hit[5]))) ? Number(hit[5]).toFixed(1) : '';
+  const scGrade = (hit && hit[6]) ? String(hit[6]) : '', tipStr = hasData ? hintTip(hit) : '';
+  const allChips = chips;
   const c6 = code6(it.code), ka = klineAttrs(it), qsrc = (S.mode === 'live' && it.quote_source === 'live') ? '实时（tick_feed）' : '收盘';
   return { q, sec, hit, hasData, rowHasBad, scVal, scGrade, tipStr, allChips, c6, ka, qsrc };
 }
@@ -121,7 +115,7 @@ function listStockRowHtml(S, it, idx) {
   const scTop = scVal ? '<div class="wl-sc-top"><span class="wl-sc-val">' + esc(scVal) + '</span>' + (scGrade ? '<i class="wl-dsg g-' + esc(scGrade) + '">' + esc(scGrade) + '</i>' : '') + '</div>' : '<div class="wl-sc-top"><span class="wl-hint-calm">—</span></div>';
   const secRank = (hit && hit[8] != null && Number(hit[8]) > 0) ? '<span class="wl-sec-rk" title="板块核心排名第 ' + esc(String(hit[8])) + ' 名">#' + esc(String(hit[8])) + '</span>' : '';
   const scoreCol = '<div class="wl-sc-cell">' + scTop + '<div class="wl-sc-sec">' + sectorLinksHtml(sec.l2, sec.true_cluster, '<span class="wl-hint-calm">—</span>') + secRank + '</div></div>';
-  const hintsCol = (hasData || isStealthDist(it))
+  const hintsCol = hasData
     ? (allChips.length ? '<div class="wl-hints" title="' + esc(tipStr) + '">' + allChips.map((c) => '<span class="wl-htag ' + c.cls + '">' + esc(c.txt) + '</span>').join('') + '</div>' : '<span class="wl-hint-calm" title="' + esc(tipStr) + '">平稳观察</span>')
     : '<span class="wl-hint-calm">—</span>';
   const lv = S.levels[it.code] || S.levels[c6];
@@ -129,7 +123,7 @@ function listStockRowHtml(S, it, idx) {
     const d = Number(lv.distance_pct), broken = lv.effective === false, mark = broken ? '·已破' : '';
     return '<span class="wl-list-lv ' + (broken ? 'is-broken' : (Math.abs(d) <= 2 ? 'is-near' : 'is-calm')) + '" title="' + esc((LV_CN[lv.level_type] || lv.level_type || '关键位') + ' ' + num(lv.price, 2) + mark) + '"><span>' + esc(LV_CN[lv.level_type] || lv.level_type || '—') + mark + '</span><span>' + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</span></span>';
   })() : '<span class="wl-list-lv is-calm">—</span>';
-  return '<tr class="wl-tr' + (rowHasBad ? ' is-risk' : '') + '" draggable="true" data-code="' + esc(it.code) + '" data-kind="stock" data-group="' + esc(it.group || '') + '">'
+  return '<tr class="wl-tr' + (rowHasBad ? ' is-risk' : '') + '" draggable="true" data-ctx="stock" data-code="' + esc(it.code) + '" data-name="' + esc(it.name || c6) + '" data-kind="stock" data-group="' + esc(it.group || '') + '">'
     + '<td><div class="wl-stk-cell"><div class="wl-stk-top"><span class="wl-nm is-link" ' + ka + '>' + esc(it.name || c6) + '</span>' + badges + '</div>'
     + '<div class="wl-stk-sub"><span class="wl-cd is-link" ' + ka + '>' + esc(c6) + '</span></div></div></td>'
     + '<td class="n"><div class="wl-px-cell" title="' + qsrc + '"><span class="wl-px-main">' + num(q.price, 2) + '</span><span class="wl-px-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></div></td>'
@@ -141,7 +135,7 @@ function listStockRowHtml(S, it, idx) {
 const regimeChipHtml = (rg, tip = '') => '<span class="wl-chip' + (rg === '多' ? ' is-bull' : (rg === '空' ? ' is-bear' : '')) + '"' + (tip ? ' title="' + tip + '"' : '') + '><i class="wl-dot ' + (DOT_CLS[rg] || 'dot-flat') + '"></i>' + esc(rg || '—') + '</span>';
 
 function listSectorRowHtml(it, idx) {
-  return '<tr class="wl-tr is-sec" draggable="true" data-code="' + esc(it.code) + '" data-kind="sector" data-level="' + esc(it.level || 'L2') + '" data-group="' + esc(it.group || '') + '">'
+  return '<tr class="wl-tr is-sec" draggable="true" data-ctx="sector" data-code="' + esc(it.code) + '" data-name="' + esc(it.name || it.code) + '" data-kind="sector" data-level="' + esc(it.level || 'L2') + '" data-group="' + esc(it.group || '') + '">'
     + '<td class="wl-ord">' + (idx + 1) + '</td><td><span class="wl-nm is-link" ' + sectorAttrs(it.code, it.name) + '>' + esc(it.name || it.code) + '</span></td>'
     + '<td>' + (it.level ? '<span class="wl-chip">' + esc(it.level) + '</span>' : '—') + '</td><td>' + regimeChipHtml(it.regime || '') + '</td>'
     + '<td class="n"><span class="' + signCls(it.pct) + '">' + pct(it.pct) + '</span></td><td class="n"><span class="wl-list-lv">' + esc(it.quote_date || '—') + '</span></td>'
@@ -164,7 +158,7 @@ export function listTableHtml(S, items, isSec) {
 }
 
 export function sectorCardHtml(it) {
-  return '<div class="wl-wc is-sec" draggable="true" data-code="' + esc(it.code) + '" data-kind="sector" data-level="' + esc(it.level || 'L2') + '" data-group="' + esc(it.group || '') + '" title="拖拽可改顺序 / 拖到其它同类型分组换组 · 点名称开板块详情">'
+  return '<div class="wl-wc is-sec" draggable="true" data-ctx="sector" data-code="' + esc(it.code) + '" data-name="' + esc(it.name || it.code) + '" data-kind="sector" data-level="' + esc(it.level || 'L2') + '" data-group="' + esc(it.group || '') + '" title="拖拽卡片空白处可改序换组 · 拖拽板块名可投喂桌宠">'
     + '<div class="wl-wc-hd"><span class="wl-nm is-link" ' + sectorAttrs(it.code, it.name) + ' title="点开板块详情">' + esc(it.name || it.code) + '</span>'
     + regimeChipHtml(it.regime || '', '板块多空（AMV 双轨）') + (it.level ? '<span class="wl-chip">' + esc(it.level) + '</span>' : '')
     + '<button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="从当前分组移出">✕</button></div>'

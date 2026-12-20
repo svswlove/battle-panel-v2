@@ -1,8 +1,8 @@
 # M4 切流门禁最新结果
 
-- 时间：2026-12-18 19:30:37
+- 时间：2026-12-19 01:21:49
 - 结论：**PASS**
-- 耗时：7.0s
+- 耗时：5.6s
 - 端点：http://127.0.0.1:8810
 
 | 项 | 结果 | 证据 |
@@ -12,12 +12,12 @@
 | 8810 路由与顶层结构基线 | PASS | exit=0 tchlist/*
   declared_retired /api/watchlist/reorder — 第三阶段清理：迁入 /api/p/watchlist/*
   declared_retired /api/watchlist/state — 第三阶段清理：迁入 /api/p/watchlist/*
-PASS  routes=262/180 methods=273/185 shapes_ok=77+2 skipped=9 retired_skipped=32 fails=0 extras=24 declared_new=123 declared_retired=41 (56 |
+PASS  routes=264/180 methods=275/185 shapes_ok=77+2 skipped=9 retired_skipped=32 fails=0 extras=24 declared_new=125 declared_retired=41 (44 |
 | AMV 快照 文件↔端点 | PASS | exit=0 amv_live: equal=True
 amv_regime_latest: equal=True
 position_cap_latest: equal=True |
 | 退役路由清理 & 只读防线 | PASS | legacy=无; kill=404 sign=404 (期望 404/405); sector/rank=405 (期望 405) |
-| 插件无写代码 | PASS | clean (373 files) |
+| 插件无写代码 | PASS | clean (380 files) |
 | kline 边界声明 | PASS | HTTP 200 intraday=False last=20261218 |
 
 ## 说明

@@ -264,7 +264,7 @@ def preload_replay_day(store: Any, md: SimMarketData, sid: str, d8: str, *, half
         return m_st, p_st
 
     def _task_emo() -> str:
-        if not (fns := [fn for h in ("emotion.prewarm_replay", "thermometer.prewarm_replay") if prev_d8 and callable(fn := get_hook(h))]):
+        if not (fns := [fn for h in ("emotion.prewarm_replay", "thermometer.prewarm_replay", "amv.prewarm_replay", "sector.prewarm_replay") if prev_d8 and callable(fn := get_hook(h))]):
             return "skipped"
         had_ok = had_err = False
         for fn in fns:
@@ -340,6 +340,20 @@ def preload_replay_day(store: Any, md: SimMarketData, sid: str, d8: str, *, half
     }
     with _PRELOAD_LOCK:
         _SESSION_PRELOAD_STATUS[sid_s] = _clone_status(summary)
+    if half_n == "full" and callable(list_fn := getattr(md, "list_trading_dates", None)):
+        def _lookahead() -> None:
+            with contextlib.suppress(Exception):
+                nxt = next((x for x in (list_fn(start_date=date8, limit=3) or []) if norm_date8(x) > date8), "")
+                if not nxt or cancel_ev.is_set():
+                    return
+                md.prewarm_day(sid_s, nxt, watch_codes=watch_codes)
+                s_doc = store_doc if store_doc is not None else _read_json_ro(_paths.panel_path("panic_breadth"))
+                leg = legacy or (lib_fn("panic_breadth") if callable(lib_fn := getattr(getattr(md, "ctx", None), "lib", None)) else None)
+                build_panic_day_table(md, sid_s, nxt, store_doc=s_doc if isinstance(s_doc, dict) else None, legacy=leg, max_hhmm=1500)
+                from app.plugins.sim import replay_amv as _replay_amv  # noqa: PLC0415
+                if callable(p_fn := getattr(_replay_amv, "preload_day", None)):
+                    p_fn(md, sid_s, nxt, half="full", cancel_event=cancel_ev)
+        threading.Thread(target=_lookahead, name=f"sim-lookahead-{sid_s[:8]}", daemon=True).start()
     return summary
 
 def ensure_half_preloaded(store: Any, md: SimMarketData, sid: str, d8: str, hhmm: int, *, watch_codes: list[str] | None = None) -> dict[str, Any] | None:

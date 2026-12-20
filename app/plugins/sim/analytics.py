@@ -89,15 +89,20 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
         r_mult = round(pnl / cur["risk_1r_total"], 2) if cur["risk_1r_total"] > 1e-6 else None
         mae, mfe, post_mfe, hold_tdays = _compute_excursion(code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn)
         flags = sorted(cur["flags"])
+        sl_first = cur["first_stop_loss"]
+        is_plan_stop = bool(pnl < 0 and sl_first is not None and exit_px <= float(sl_first) * 1.015)
+        gap_slip_r = round(r_mult + 1.0, 2) if (is_plan_stop and r_mult is not None and r_mult < -1.05) else None
         trips.append({
             "round_trip_id": f"rt_{len(trips) + 1:04d}", "ts_code": code, "name": cur["name"], "status": status,
             "entry_date": cur["entry_date"], "exit_date": cur["exit_date"],
             "hold_days": hold_tdays if hold_tdays is not None else _calendar_days(cur["entry_date"], cur["exit_date"]),
             "qty": qty, "entry_price": entry_px, "exit_price": exit_px, "fees": fees, "pnl": pnl, "pnl_pct": pnl_pct,
-            "stop_loss_1r": cur["first_stop_loss"], "r_multiple": r_mult,
+            "stop_loss_1r": sl_first, "r_multiple": r_mult, "is_plan_stop": is_plan_stop,
+            "exit_kind": "plan_stop" if is_plan_stop else ("profit_take" if pnl > 0 else "loss_cut"),
+            "gap_slippage_r": gap_slip_r,
             "mae_pct": mae, "mfe_pct": mfe, "post_exit_mfe_pct": post_mfe,
             "capture_ratio": round(pnl_pct / mfe, 3) if (mfe is not None and mfe > 0.1) else None,
-            "is_sold_too_early": bool(post_mfe is not None and post_mfe >= 5.0),
+            "is_sold_too_early": bool((not is_plan_stop) and pnl > 0 and post_mfe is not None and post_mfe >= 5.0),
             "discipline_flags": flags, "discipline_status": "violation" if any(c in _VIOLATION_CODES for c in flags) else "plan",
             "logic_tag": cur["logic_tag"] or "未标记", "mood_tag": cur["mood_tag"] or "",
             "env_regime": cur["env_regime"] or "未知", "sentiment_stage": cur["sentiment_stage"] or "未知",
@@ -268,7 +273,7 @@ def compute_summary(state: dict[str, Any], executions: list[dict[str, Any]], dec
         "total_return_pct": total_ret, "realized_pnl": realized,
         "unrealized_pnl": round(eq["equity"] - init_cash - realized, 2),
         "total_fees": round(sum(float(e.get("fee") or 0.0) for e in (executions or []) if isinstance(e, dict)), 2),
-        "trade_count": n, "exec_count": len(executions or []), "decision_count": len(decisions or []),
+        "trade_count": n, "roundtrip_count": n, "exec_count": len(executions or []), "fill_count": len(executions or []), "decision_count": len(decisions or []),
         "win_count": len(wins), "loss_count": len(losses), "win_rate": round(p_win * 100.0, 2),
         "avg_win_pct": avg_win, "avg_loss_pct": avg_loss,
         "payoff_ratio": round(avg_win / abs(avg_loss), 2) if abs(avg_loss) > 1e-6 else None,
@@ -281,6 +286,9 @@ def compute_summary(state: dict[str, Any], executions: list[dict[str, Any]], dec
         "avg_capture_ratio": _avg([float(r["capture_ratio"]) for r in rts if r.get("capture_ratio") is not None], 3),
         "avg_post_exit_mfe_pct": _avg([float(r["post_exit_mfe_pct"]) for r in rts if r.get("post_exit_mfe_pct") is not None]),
         "sold_too_early_count": sum(1 for r in rts if r.get("is_sold_too_early")),
+        "plan_stop_count": sum(1 for r in rts if r.get("is_plan_stop")),
+        "gap_through_1r_count": sum(1 for r in rts if r.get("gap_slippage_r") is not None),
+        "avg_gap_slippage_r": _avg([float(r["gap_slippage_r"]) for r in rts if r.get("gap_slippage_r") is not None]),
         "discipline_breakdown": {"plan": plan_stats, "violation": viol_stats, "violation_cost_pnl": viol_stats["total_pnl"]},
         "tiltmeter": compute_tiltmeter(decisions, rts),
         "regime_logic_matrix": [{"env_regime": reg, "logic_tag": tag, **_bucket_stats(grp)} for (reg, tag), grp in sorted(grouped.items())],
@@ -325,7 +333,9 @@ def generate_postmortem_markdown(universe: dict[str, Any], summary: dict[str, An
             if vpnl < 0 else f"**危险的“违纪赚钱”（`+{vpnl:.2f}` 元）**：市场这次奖励了你的坏习惯，下一次加倍奉还。"
         )
     if int(summary.get("sold_too_early_count") or 0) > 0:
-        verdicts.append(f"**卖飞 `{summary['sold_too_early_count']}` 笔**（卖后 5 日最高平均再涨 `{_fmt(summary.get('avg_post_exit_mfe_pct'), '%')}`），盈利单拿不住、稍微震荡就吓跑。")
+        verdicts.append(f"**卖飞 `{summary['sold_too_early_count']}` 笔**（盈利单卖后 5 日最高平均再涨 `{_fmt(summary.get('avg_post_exit_mfe_pct'), '%')}`），盈利单拿不住、稍微震荡就吓跑。")
+    if int(summary.get("gap_through_1r_count") or 0) > 0:
+        verdicts.append(f"**计划止损遭跳空/滑点穿透 `{summary['gap_through_1r_count']}` 笔**（相对 `-1.00R` 平均额外滑点 `{_fmt(summary.get('avg_gap_slippage_r'), 'R')}`；按纪律止损不计入卖飞）。")
     if (cap_ratio := summary.get("avg_capture_ratio")) is not None and float(cap_ratio) < 0.45:
         verdicts.append(f"**MFE 捕获率仅 `{float(cap_ratio) * 100:.1f}%`**：做对方向却吐回大半利润，止盈退出机制亟待打磨。")
     lines.append("")

@@ -24,7 +24,8 @@ function accountHtml(S) {
   const body = rows.map((p) => {
     const stale = p.price_source === 'cost_fallback', fz = frozen[p.ts_code];
     const pnlCls = Number(p.pnl_amount) > 0 ? 'up' : (Number(p.pnl_amount) < 0 ? 'down' : '');
-    return `<tr><td data-open-kline="${esc(code6(p.ts_code))}" data-open-name="${esc(p.name || '')}"><span class="pp-code">${esc(code6(p.ts_code))}</span>${esc(p.name || '')}</td><td class="n">${num(p.qty, 0)}</td><td class="n">${num(p.available_qty, 0)}</td>`
+    const ts = p.ts_code || code6(p.ts_code);
+    return `<tr data-ctx="stock" data-code="${esc(ts)}" data-name="${esc(p.name || '')}"><td data-open-kline="${esc(code6(p.ts_code))}" data-open-name="${esc(p.name || '')}"><span class="pp-code">${esc(code6(p.ts_code))}</span>${esc(p.name || '')}</td><td class="n">${num(p.qty, 0)}</td><td class="n">${num(p.available_qty, 0)}</td>`
       + `<td class="n">${num(p.cost_price, 3)}</td><td class="n"${stale ? ' title="无实时行情，回退成本价（不编造）"' : ''}>`
       + `${num(p.last_price, 3)}${stale ? '<span class="pp-code">成本</span>' : ''}</td><td class="n">${money(p.market_value)}</td>`
       + `<td class="n ${pnlCls}">${money(p.pnl_amount)}</td><td class="n">${fz == null ? '—' : num(fz, 0)}</td></tr>`;

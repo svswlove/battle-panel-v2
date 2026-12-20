@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import logging
 import sys
@@ -13,12 +14,14 @@ from tools.agent_arena.mcp_server import (
     DEFAULT_MCP_HOST,
     DEFAULT_MCP_PORT,
     assert_loopback_host,
+    build_http_gateway_app,
     build_mcp_server,
     create_default_service,
     dispatch_tool_call,
 )
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL
 from tools.agent_arena.prompts import render_invite_prompt, render_resume_prompt
+from tools.agent_arena.sdk_templates import VALID_ONBOARDING_MODES
 from tools.agent_arena.storage import ArenaStorage, VALID_WAKE_TRANSPORTS, redact_tokens
 
 
@@ -44,16 +47,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--panel-url", default=DEFAULT_PANEL_URL, help=f"panel-v2 本机地址（默认 {DEFAULT_PANEL_URL}）")
     sub = p.add_subparsers(dest="cmd")
 
-    sv = sub.add_parser("serve", help="前台启动外置 MCP 网关（stdio 或 127.0.0.1 HTTP）")
-    sv.add_argument("--transport", choices=("stdio", "http"), default="http")
+    sv = sub.add_parser("serve", help="前台启动外置竞技场本机网关（默认纯轻量 HTTP，兼容 MCP）")
+    sv.add_argument("--transport", choices=("http", "http-only", "stdio"), default="http")
     sv.add_argument("--host", default=DEFAULT_MCP_HOST)
     sv.add_argument("--port", type=int, default=DEFAULT_MCP_PORT)
     sv.add_argument("--token", default="", help="stdio 模式默认绑定的本机 Token（也可用 ARENA_TOKEN 环境变量）")
+    sv.add_argument("--wake-interval", type=float, default=15.0, help="网关内置盘中哨兵巡检间隔秒数（默认 15s）")
+    sv.add_argument("--no-wake-loop", action="store_true", help="关闭网关内置自动哨兵巡检守护线程")
 
     cs = sub.add_parser("create-seat", help="创建新席位并签发一次性本机 Token")
     cs.add_argument("--agent-id", required=True)
     cs.add_argument("--name", required=True)
     cs.add_argument("--style", choices=VALID_STYLE_PROFILES, default="balanced")
+    cs.add_argument("--onboarding-mode", choices=VALID_ONBOARDING_MODES, default="standard")
     cs.add_argument("--ap-budget", type=int, default=8)
     cs.add_argument("--wake-transport", choices=VALID_WAKE_TRANSPORTS, default="inbox_only")
     cs.add_argument("--print-invite", action="store_true", help="同时打印一键招宠邀请函")
@@ -64,6 +70,18 @@ def _build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--rotate", action="store_true", help="作废旧 Token 并立即重发新 Token")
     rv.add_argument("--print-invite", action="store_true")
     rv.add_argument("--port", type=int, default=DEFAULT_MCP_PORT)
+
+    ps = sub.add_parser("pause-seat", help="暂停席位盘中唤醒与交易（保留原密钥，随时恢复，零 Token 消耗）")
+    ps.add_argument("--agent-id", required=True)
+    ps.add_argument("--reason", default="", help="可选暂停原因")
+
+    rs = sub.add_parser("resume-seat", help="恢复已暂停席位参战（原密钥立即恢复生效）")
+    rs.add_argument("--agent-id", required=True)
+
+    ds = sub.add_parser("delete-seat", help="彻底删除席位并可选归档其模拟账本")
+    ds.add_argument("--agent-id", required=True)
+    ds.add_argument("--keep-files", action="store_true", help="保留本地 agents/<id>/ 目录文件")
+    ds.add_argument("--archive-ledger", action="store_true", help="同步通知 panel-v2 归档其专属模拟宇宙")
 
     pi = sub.add_parser("print-invite", help="打印招宠邀请函（需提供 --token，磁盘不保存明文 Token）")
     pi.add_argument("--agent-id", required=True)
@@ -86,7 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
     wl.add_argument("--once", action="store_true", help="仅执行单轮扫描并输出 JSON")
     wl.add_argument("--interval", type=float, default=15.0, help="循环间隔秒数（默认 15s）")
     wl.add_argument("--force", action="store_true", help="忽略休市/周末限制强制评估")
-    wl.add_argument("--no-fixed-pulses", action="store_true", help="关闭 09:25/14:40/15:05 固定脉冲")
+    wl.add_argument("--no-fixed-pulses", action="store_true", help="关闭 09:00/09:25/12:30/14:40/21:15 五段固定脉冲")
     wl.add_argument("--allow-cli-transport", action="store_true", help="显式允许 cli wake_transport（默认禁用）")
 
     return p
@@ -110,22 +128,40 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "serve":
             service = create_default_service(data_dir=args.data_dir or None, panel_url=args.panel_url)
-            mcp = build_mcp_server(service, default_token=args.token or None)
             if args.transport == "stdio":
+                mcp = build_mcp_server(service, default_token=args.token or None)
                 mcp.run(transport="stdio", show_banner=False)
-            else:
-                host = assert_loopback_host(args.host)
-                mcp.run(transport="http", host=host, port=int(args.port), show_banner=False)
+                return 0
+            host = assert_loopback_host(args.host)
+            wake_daemon = None
+            if not args.no_wake_loop:
+                from tools.agent_arena.wake_daemon import EmbeddedWakeDaemon  # noqa: PLC0415
+
+                wake_daemon = EmbeddedWakeDaemon(service.storage, args.panel_url, interval_s=float(args.wake_interval))
+                wake_daemon.start()
+            try:
+                if args.transport == "http" and importlib.util.find_spec("fastmcp") is not None:
+                    mcp = build_mcp_server(service, default_token=args.token or None)
+                    mcp.run(transport="http", host=host, port=int(args.port), show_banner=False)
+                else:
+                    import uvicorn  # noqa: PLC0415
+
+                    app = build_http_gateway_app(service)
+                    uvicorn.run(app, host=host, port=int(args.port), log_level="info")
+            finally:
+                if wake_daemon is not None:
+                    wake_daemon.stop()
             return 0
 
         if args.cmd == "create-seat":
             seat, raw_tok = auth.create_seat(
                 args.agent_id, args.name, style_profile=args.style,
                 ap_daily_budget=args.ap_budget, wake_transport=args.wake_transport,
+                onboarding_mode=args.onboarding_mode,
             )
             http_base = f"http://127.0.0.1:{int(args.port)}"
             if args.print_invite:
-                print(render_invite_prompt(seat, raw_tok, mcp_url=f"{http_base}/mcp", http_base=http_base))
+                print(render_invite_prompt(seat, raw_tok, mcp_url=f"{http_base}/mcp", http_base=http_base, existing_seats=storage.list_seats()))
             else:
                 _print_json({"ok": True, "seat": {k: v for k, v in seat.items() if k != "token_hash"}, "token": raw_tok})
             return 0
@@ -134,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             seat, new_tok = auth.revoke_or_rotate_token(args.agent_id, rotate=bool(args.rotate))
             http_base = f"http://127.0.0.1:{int(args.port)}"
             if args.print_invite and new_tok:
-                print(render_invite_prompt(seat, new_tok, mcp_url=f"{http_base}/mcp", http_base=http_base))
+                print(render_invite_prompt(seat, new_tok, mcp_url=f"{http_base}/mcp", http_base=http_base, existing_seats=storage.list_seats()))
             else:
                 _print_json({
                     "ok": True,
@@ -145,12 +181,39 @@ def main(argv: list[str] | None = None) -> int:
                 })
             return 0
 
+        if args.cmd == "pause-seat":
+            updated = auth.set_seat_paused(args.agent_id, paused=True, reason=args.reason)
+            _print_json({"ok": True, "agent_id": updated["agent_id"], "status": updated["status"], "pause_reason": updated.get("pause_reason")})
+            return 0
+
+        if args.cmd == "resume-seat":
+            updated = auth.set_seat_paused(args.agent_id, paused=False)
+            _print_json({"ok": True, "agent_id": updated["agent_id"], "status": updated["status"]})
+            return 0
+
+        if args.cmd == "delete-seat":
+            deleted = auth.delete_seat(args.agent_id, purge_files=not bool(args.keep_files))
+            ledger_archived = False
+            if args.archive_ledger and deleted.get("sim_uid"):
+                from tools.agent_arena.panel_client import PanelClient
+
+                panel = PanelClient(base_url=args.panel_url)
+                try:
+                    panel.delete_universe(str(deleted["sim_uid"]))
+                    ledger_archived = True
+                except ArenaError:
+                    ledger_archived = False
+                finally:
+                    panel.close()
+            _print_json({"ok": True, "deleted": deleted["agent_id"], "sim_uid": deleted.get("sim_uid"), "ledger_archived": ledger_archived})
+            return 0
+
         if args.cmd == "print-invite":
             seat = storage.get_seat(args.agent_id)
             if seat is None:
                 raise ArenaError(f"席位不存在: {args.agent_id}", status_code=404, error_code="not_found")
             http_base = f"http://127.0.0.1:{int(args.port)}"
-            print(render_invite_prompt(seat, args.token, mcp_url=f"{http_base}/mcp", http_base=http_base))
+            print(render_invite_prompt(seat, args.token, mcp_url=f"{http_base}/mcp", http_base=http_base, existing_seats=storage.list_seats()))
             return 0
 
         if args.cmd == "print-resume":

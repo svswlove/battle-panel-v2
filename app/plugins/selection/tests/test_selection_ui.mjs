@@ -302,6 +302,8 @@ function createMockEnv(opts = {}) {
     ],
   };
 
+  if (typeof opts.patchSelection === 'function') opts.patchSelection(selectionData);
+
   const calls = { get: [], post: [] };
   let prefsPostFail = null;
   let prefsReadbackTamper = null;
@@ -1154,6 +1156,40 @@ try {
     await sleep(20);
     assert.ok(env24.calls.post.some((c) => c.path === '/api/selection_slots/delete' && c.body.id === 'my_test_slot'));
     assert.equal(confirmCalls, 0, '全程零 window.confirm() 调用');
+    await card.unmount();
+  });
+  await test('25. 沿用昨收组：Tab 带「昨」角标与 title 说明，盘中横幅警示随切换恢复', async () => {
+    window.localStorage.clear();
+    const env25 = createMockEnv({
+      meta: { mode: 'intraday', generated_at: '2026-12-19 14:30:00' },
+      patchSelection: (d) => {
+        d.mode = 'intraday';
+        d.groups = d.groups.map((g) => (g.key === '砖形图' ? { ...g, carried_from: '2026-12-18' } : g));
+      },
+    });
+    await card.mount(root, { api: env25.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
+    const b1Tab = root.querySelector('.sel-tabs [data-g="B1"]');
+    const zhuTab = root.querySelector('.sel-tabs [data-g="砖形图"]');
+    assert.ok(b1Tab && zhuTab, 'Tab 应正常渲染');
+    assert.ok(zhuTab.textContent.includes('昨'), '带 carried_from 的分组 Tab 必须有「昨」角标');
+    assert.ok(!b1Tab.textContent.includes('昨'), '今日现算组不得带「昨」角标');
+    assert.ok(zhuTab.querySelector('.n[title="沿用盘后定稿"]'), '「昨」角标需带 title=沿用盘后定稿');
+    assert.ok(zhuTab.getAttribute('title').includes('沿用 2026-12-18 盘后定稿（未参与本次盘中现算）'), 'Tab title 需写明沿用说明');
+    assert.ok(!b1Tab.getAttribute('title').includes('沿用 2026-12-18'), '今日现算组标题不得写沿用');
+    // 默认激活 B1（现算）：横幅是正常盘中预估
+    assert.ok(root.querySelector('.sel-warn').textContent.includes('盘中预估'), '现算组横幅为正常盘中预估');
+    // 切到沿用昨收的砖形图：横幅改为醒目警示
+    click(zhuTab);
+    await sleep(20);
+    const note1 = root.querySelector('.sel-warn').textContent;
+    assert.ok(note1.includes('⚠ 当前分组「砖形图」未在本次盘中现算范围内'), '应显示醒目警示：' + note1);
+    assert.ok(note1.includes('沿用 2026-12-18 盘后定稿'), '警示需含沿用的盘后日期');
+    assert.ok(note1.includes('点击右上角「盘中现算 ▾」勾选该组后重算'));
+    // 切回 B1：横幅恢复正常盘中预估文案
+    click(root.querySelector('.sel-tabs [data-g="B1"]'));
+    await sleep(20);
+    const note2 = root.querySelector('.sel-warn').textContent;
+    assert.ok(note2.includes('盘中预估') && !note2.includes('未在本次盘中现算范围内'), '切回现算组应恢复正常文案：' + note2);
     await card.unmount();
   });
 } finally {

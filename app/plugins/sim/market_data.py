@@ -12,6 +12,7 @@ from typing import Any, Iterable
 
 from app.core import paths as _paths
 from app.plugins.sim._helpers import cap_from_regime_sent, code6 as _code6, db_query as _db_query_ctx, elapsed_trading_minutes as _elapsed_trading_minutes, fmt_hhmm as _fmt_hhmm, live_quote_phase, norm_hms as _norm_hms_sec, open_db as _open_db_ctx, read_json_ro as _read_json_ro, rows_as_dicts as _rows_as_dicts
+from app.plugins.sim.env_live_gate import resolve_intraday_replay_gate
 from app.plugins.sim.etf_catalog import CURATED_ACTIVE_ETFS, CURATED_LIQUID_STOCKS, ETF_NAME_MAP
 from app.plugins.sim.matching import calc_limit_prices, is_etf, normalize_ts_code, price_decimals, tick_size
 from app.plugins.sim.mem_cache import BREADTH_CODES, INDEX_CODES_10, INDEX_NAMES, MinuteBarTuple, SimMemCache, adjust_ohlc, daily_bar_dict, date8_to_iso, glb_to_ts, is_index_code, norm_date8, parse_hhmm, reanchor_qfq_price, resolve_parquet_file, ts_to_glb
@@ -413,12 +414,13 @@ class SimMarketData:
             today_bar = _synth(round(intra_bars[0]["open"], dec), round(max(b["high"] for b in intra_bars), dec), round(min(b["low"] for b in intra_bars), dec), round(intra_bars[-1]["close"], dec), round(sum(b["volume"] for b in intra_bars), 2), round(sum(b["amount"] for b in intra_bars), 2), vol_lots=round(sum(b["vol_lots"] for b in intra_bars), 2))
         else:
             exact = next((b for b in self.get_daily_bars(code, d8, limit=1, adjust=adjust, strict_before=False, anchor_date=d8, session_id=session_id) if b["trade_date"] == d8), None)
-            if exact is not None:
-                if cutoff >= 1500:
-                    today_bar = exact
-                elif cutoff >= 925:
-                    intraday_unavailable, op = True, exact["raw_open"]
-                    today_bar = _synth(op, op, op, op, 0.0, 0.0, intraday_unavailable=True)
+            if exact is not None and cutoff >= 1500:
+                today_bar = exact
+            elif cutoff >= 925:
+                auc = self.get_auction_series(code, d8, as_of_time=cutoff, session_id=session_id)
+                tups = self.mem_cache.get_1m_day(session_id, code, d8, allow_5m_fallback=True)[2] if not auc else ()
+                op = (float(auc[-1]["price"]) if auc else (round(float(tups[0][1]), dec) if (tups and int(tups[0][0]) <= 935 and float(tups[0][1]) > 0) else (float(exact["raw_open"]) if exact is not None else 0.0)))
+                intraday_unavailable, today_bar = True, (_synth(op, op, op, op, 0.0, 0.0, intraday_unavailable=True) if op > 0 else None)
             elif cutoff < 1500:
                 intraday_unavailable = True
         bars = [*hist_bars, today_bar] if today_bar is not None else list(hist_bars)
@@ -783,18 +785,14 @@ class SimMarketData:
         sent_stage = (sent or {}).get("stage")
         if is_live:
             regime, cap_doc = self._read_panel("amv_regime_latest") or {}, self._read_panel("position_cap_latest") or {}
-            cap_pct, top_sectors, stock_ranks = cap_doc.get("final_pct"), [], []
+            cap_pct, top_sectors, stock_ranks, gate_st = cap_doc.get("final_pct"), [], [], _derive_gate_status(regime.get("state"), sent_stage, cap_doc.get("final_pct"))
         else:
             amv = self._rebuild_historical_amv(w_daily, focus_ts_code=focus_ts_code)
             regime, top_sectors, stock_ranks = amv["regime"], amv["top_sectors"], amv["stock_sector_ranks"]
             base_pct, cap_pct = cap_from_regime_sent(regime.get("state"), sent_stage)
+            sent, cap_pct, gate_st = resolve_intraday_replay_gate(self, d8, cutoff, regime.get("state"), sent, cap_pct, _derive_gate_status(regime.get("state"), sent_stage, cap_pct))
             cap_doc = {"trade_date": date8_to_iso(w_daily), "regime": regime.get("state") or "转换期", "base_pct": base_pct, "final_pct": cap_pct, "source": "rebuilt_from_amv_board"}
-        return {
-            "is_live": is_live, "as_of_date": d8, "as_of_time": _fmt_hhmm(cutoff), "daily_watermark": w_daily,
-            "regime": regime, "position_cap": cap_doc, "position_cap_pct": cap_pct, "sentiment": sent, "panic_breadth": panic,
-            "index_880008": idx_series, "top_sectors": top_sectors, "stock_sector_ranks": stock_ranks,
-            "gate_status": _derive_gate_status(regime.get("state"), sent_stage, cap_pct),
-        }
+        return {"is_live": is_live, "as_of_date": d8, "as_of_time": _fmt_hhmm(cutoff), "daily_watermark": w_daily, "regime": regime, "position_cap": cap_doc, "position_cap_pct": cap_pct, "sentiment": sent, "panic_breadth": panic, "index_880008": idx_series, "top_sectors": top_sectors, "stock_sector_ranks": stock_ranks, "gate_status": gate_st}
 
     def _probe_parquet_range(self, name: str) -> dict[str, Any]:
         files = sorted(pdir.glob("*.parquet")) if (pdir := self._get_parquet_dir(name)) is not None else []

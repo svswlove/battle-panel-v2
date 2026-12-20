@@ -31,7 +31,8 @@ export function buildSeries(payload) {
     if (c != null) { filled += 1; lastClose = c; lastPct = v; lastCum = running; if (cLo == null || c < cLo) cLo = c; if (cHi == null || c > cHi) cHi = c; }
   });
   const avg = avgRaw.map((a) => (a == null || cLo == null || a < cLo * 0.8 || a > cHi * 1.2 || !pre ? null : (a / pre - 1) * 100));
-  return { ok: !!p.ok && filled > 0 && pre != null && pre > 0, date: p.date == null ? '' : String(p.date), pre, slots, close, pct: pcts, avg, amt, cum, lastClose, lastPct, lastCum, maxAmt, filled };
+  const preWait = !!p.pre_open_pending && filled === 0 && pre != null && pre > 0;
+  return { ok: !!p.ok && (filled > 0 || preWait) && pre != null && pre > 0, preOpen: preWait, date: p.date == null ? '' : String(p.date), pre, slots, close, pct: pcts, avg, amt, cum, lastClose: filled > 0 ? lastClose : (preWait ? pre : null), lastPct: filled > 0 ? lastPct : (preWait ? 0 : null), lastCum: filled > 0 ? lastCum : (preWait ? 0 : null), maxAmt, filled };
 }
 
 export function halfSpanOf(pcts) {

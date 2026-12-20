@@ -102,12 +102,16 @@ def build_rank(ctx: Any, date: Optional[str], level: str, period: int) -> Dict[s
     resp: Dict[str, Any] = {"date": ds, "level": level, "period": period, "n": len(out), "rows": out}
     if is_latest and period == 1 and out:
         board_pct, phase, live_meta = _live_pct.get_board_live_pct(ctx, ds, extra_codes=[r["code"] for r in out], owner=owner)
-        if board_pct and live_meta:
+        board_amv = (live_meta.get("board_amv_pct") or {}) if isinstance(live_meta, dict) else {}
+        if (board_pct or board_amv) and live_meta:
             applied = False
             for row in out:
+                if row["code"] in board_amv:
+                    row["amv_pct"], applied = board_amv[row["code"]], True
                 if row["code"] in board_pct:
                     row["real_pct"], applied = board_pct[row["code"]], True
-                    row["diverge"] = round(row["amv_pct"] - row["real_pct"], 2) if row.get("amv_pct") is not None else None
+                if row.get("amv_pct") is not None and row.get("real_pct") is not None:
+                    row["diverge"] = round(row["amv_pct"] - row["real_pct"], 2)
             if applied:
                 resp.update(real_pct_live=True, real_pct_date=live_meta["date"], live_phase=phase)
     return resp
@@ -268,6 +272,10 @@ def register(ctx: Any) -> APIRouter:
     def mainline(level: Optional[str] = Query(default=None), ver: Optional[str] = Query(default=None)): return _mainline.build_mainline(ctx, level=level, ver=ver)
     @router.get("/mainline_v3")
     def mainline_v3(level: Optional[str] = Query(default=None)): return _mainline.build_mainline(ctx, level=level, ver="v3")
+
+    if callable(reg_hook := getattr(ctx, "register_hook", None)):
+        reg_hook("sector.prewarm_replay", lambda wm8="": {"ok": bool(build_tree(ctx))})
+
     return router
 
 

@@ -1,7 +1,9 @@
 // 壳层主题工坊 / .zip 导入与卸载 / 字号 / 动效开关（纯 ESM，零裸色）
 import { createCruiseReportModal } from './shell_cruise_report.js';
+import { CRUISE_BEST_KEY, CRUISE_LAST_KEY, bindCruiseRecordWithModal, hydrateCruiseRecords } from './themes/cruise_store.js';
 import { buildDerivedCss } from './themes/derive.js';
 
+export { CRUISE_BEST_KEY, CRUISE_LAST_KEY };
 export const THEME_META_KEY = 'panel_theme_meta';
 let cruiseReportModal = null;
 const getCruiseReportModal = () => (cruiseReportModal ||= createCruiseReportModal());
@@ -11,8 +13,6 @@ const DEFAULT_THEMES = [
   { id: 'eyecare', name: '松烟暖纸', badge: '低蓝光护眼', description: '温润宣纸与静谧墨韵' },
 ];
 const THEME_ALIASES = { dark: 'dark', nightsail: 'dark', acrylic: 'dark', frostnight: 'dark', light: 'light', moonwhite: 'light', frostglass: 'light', comic: 'light', eyecare: 'eyecare', warmpaper: 'eyecare' };
-const AUTO_REASONS = new Set(['self_destruct', 'blackhole_boom', 'leverage_wipeout', 'a_kill', 'diban_fail', 'storm_drain']);
-const REASON_PREFIX = { leverage_wipeout: '💥 高杠杆穿仓归零：', a_kill: '📉 遭遇妖股 A 杀核按钮：', diban_fail: '💀 翘板失败连吃跌停闷杀：', storm_drain: '🩸 股灾退潮赖在村委会扣血自毁：', self_destruct: '💥 星舰能量耗尽自毁：' };
 
 const mk = (tag, cls, txt, attrs) => {
   const e = document.createElement(tag);
@@ -67,6 +67,7 @@ export function buildThemeSel({ seg, state, packs, normalizeTheme: normFn, onSel
       if (t.fxLabel) meta.append(mk('span', 'ts-fx', t.fxLabel));
       btn.append(meta);
     }
+    if (t.code === 'galaxy') hydrateCruiseRecords(win);
     const best = t.code === 'galaxy' ? win?.__PANEL_CRUISE_BEST : null;
     const shown = (best && (Number(best.score) > 0 || Number(best.peakScore) > 0)) ? best : (t.code === 'galaxy' ? win?.__PANEL_CRUISE_LAST : null);
     if (shown && (Number(shown.score) > 0 || Number(shown.peakScore) > 0)) {
@@ -168,19 +169,7 @@ export function buildFxSeg({ seg, state, defaultFx, onSelect, onPillSync }) {
   bindSeg(seg, 'fx', (btns) => (btns.some((b) => b.dataset.fx === state.fx) ? state.fx : defaultFx), (val, mark) => onSelect(val || defaultFx, mark), onPillSync);
 }
 export function bindCruiseRecord({ onRecord, toast }) {
-  const modal = getCruiseReportModal();
-  document.addEventListener('panel:cruise-record', (ev) => {
-    const d = ev?.detail || {}, score = Math.max(0, Math.round(Number(d.score) || 0));
-    const peakScore = Math.max(score, Math.round(Number(d.peakScore) || 0)), reason = String(d.reason || 'interact');
-    if (!(score > 0 || peakScore > 0 || AUTO_REASONS.has(reason))) return;
-    const rec = { ...d, score, peakScore, reason, maxCombo: Math.max(0, Math.round(Number(d.maxCombo) || 0)), tierName: String(d.tierName || '侦察星梭'), durationSec: Math.max(0, Number(d.durationSec) || 0) };
-    const prev = window.__PANEL_CRUISE_BEST, isBest = score > 0 && (!prev || rec.score > (Number(prev.score) || 0));
-    window.__PANEL_CRUISE_LAST = rec;
-    if (isBest) window.__PANEL_CRUISE_BEST = rec;
-    if (typeof toast === 'function') toast(`${reason === 'blackhole_boom' ? `💥 被「${d.bhName || '吸金主线'}」黑洞吞噬爆仓：` : (REASON_PREFIX[reason] || '🚀 巡航结算：')}${rec.score} 分 · 最高 ${rec.maxCombo} 连击 · ${rec.tierName}${isBest ? ' 🏆新纪录' : ''}`);
-    if (AUTO_REASONS.has(reason) && (rec.durationSec >= 3 || peakScore > 0 || score > 0)) modal.open(rec, { isBest });
-    onRecord?.();
-  });
+  bindCruiseRecordWithModal({ modal: getCruiseReportModal(), onRecord, toast });
 }
 export function applyTheme(state, defaultFx, base) {
   const root = typeof document !== 'undefined' ? document.documentElement : null;

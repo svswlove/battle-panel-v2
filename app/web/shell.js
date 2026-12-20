@@ -132,11 +132,11 @@ async function selectCard(key, args) {
   const sameGrp = !silent && !!state.active && state.active.key !== meta.key && keepAlive.sameGroup(state.active.key, meta.key, resolveParentKey);
   const sameDir = sameGrp ? getSubtabDir(state.active.key, meta.key) : 1;
   const hasArgs = !!(args && typeof args === 'object' && Object.keys(args).length > 0);
-  if (sameGrp && !hasArgs && keepAlive.restore(meta, state, el, { resolveParentKey, getSubtabDir, fxOff, stopRefreshTimer, startRefreshTimer, syncNavActive, persistActiveCard, runSilent, isReplay: simBridge.isReplay, isOffHours: () => isOffTradingHours(state) })) return;
+  if (sameGrp && !hasArgs && keepAlive.restore(meta, state, el, { resolveParentKey, getSubtabDir, fxOff, stopRefreshTimer, startRefreshTimer, syncNavActive, persistActiveCard, runSilent, isReplay: simBridge.isReplay, isOffHours: () => isOffTradingHours(state) })) { stageShield.end(); return; }
   if (sameGrp && hasArgs) await keepAlive.dropKey(meta.key);
 
   const seq = ++state.selectSeq; pendingArgs = args || null;
-  const shieldSeq = (silent || sameGrp) ? null : stageShield.begin(`正在加载「${meta.title}」…`, '正在等待服务器返回数据');
+  const shieldSeq = (silent || sameGrp) ? (stageShield.end(), null) : stageShield.begin(`正在加载「${meta.title}」…`, '正在等待服务器返回数据');
   if (!silent && !sameGrp) { shellFx.pulseTopBar('busy'); syncNavActive(meta.key); } else if (sameGrp) syncNavActive(meta.key, { immediate: true });
   if (sameGrp) { stopRefreshTimer(); keepAlive.park(state, el.stage?.scrollTop || 0, resolveParentKey); }
   else { await unmountActive(); await keepAlive.flushAll(); }

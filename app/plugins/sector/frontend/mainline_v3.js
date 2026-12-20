@@ -81,7 +81,7 @@ function buildStockPill(x, kind, pcBadges) {
     pcMark = `<span class="ml-stk-pc ${isS ? 'is-s' : 'is-a'}">${isS ? '✦' : '◇'}</span>`;
     tip += ` · 纯量价完美图(${pb[0] || ''} · 匹配度${Number(pb[1]).toFixed(1)}%)`;
   }
-  return el('span', { class: 'ml-stk', 'data-open-kline': x.code6, 'data-open-name': x.name || x.code6, title: tip,
+  return el('span', { class: 'ml-stk', 'data-ctx': 'stock', 'data-code': x.code6, 'data-name': x.name || x.code6, 'data-open-kline': x.code6, 'data-open-name': x.name || x.code6, title: tip,
     html: esc(x.name || x.code6) + (pctTxt ? `<b class="${clsSigned(x.pct)}" style="font-size:10px;font-family:var(--font-mono)">${esc(pctTxt)}</b>` : '') + badge + pcMark });
 }
 
@@ -90,7 +90,7 @@ function buildSubChipRow(label, items, level, c) {
   const row = el('div', { class: 'ml-th-subrow' });
   row.append(el('span', { class: 'ml-th-sublbl' }, label));
   for (const s of items) {
-    const chip = el('button', { type: 'button', class: 'ml-cl-chip', 'data-open-sector': s.code,
+    const chip = el('button', { type: 'button', class: 'ml-cl-chip', 'data-ctx': 'sector', 'data-code': s.code, 'data-name': s.name || s.code, 'data-open-sector': s.code,
       title: `${s.grade ? s.grade + '级 · ' : ''}强度 ${s.score != null ? Number(s.score).toFixed(1) : '—'}${s.ex_topK_breadth != null ? ` · 去头广度 ${(Number(s.ex_topK_breadth) * 100).toFixed(0)}%` : ''} · 点击打开板块详情`,
       onclick: (ev) => { ev.stopPropagation(); c._openDetail(s.code, s.name || s.code, level); } });
     chip.append(document.createTextNode((s.name || s.code) + (s.grade ? ' ' + s.grade : '')));
@@ -102,7 +102,7 @@ function buildSubChipRow(label, items, level, c) {
 
 function buildThemeCard(th, c) {
   const lc = v3LifecycleMeta(th.lifecycle_stage), pcBadges = getPerfectChartState()?.badges || {};
-  const card = el('div', { class: 'ml-th-card ' + lc.cls, 'data-theme-id': th.theme_id || '' }), hd = el('div', { class: 'ml-th-hd' });
+  const card = el('div', { class: 'ml-th-card ' + lc.cls, 'data-theme-id': th.theme_id || '', 'data-feed-card': '1' }), hd = el('div', { class: 'ml-th-hd' });
   hd.append(el('span', { class: 'ml-th-rank' }, String(th.rank || '')), el('span', { class: 'ml-th-nm' }, th.theme_name || th.theme_id || '未命名赛道'),
     el('span', { class: 'ml-gr' }, (th.theme_grade || 'B') + '级'), el('span', { class: 'ml-lc-pill ' + lc.cls, title: '五段因果生命周期：' + (th.lifecycle_cn || lc.cn) }, th.lifecycle_cn || lc.cn));
   if (th.crowd_score != null) {

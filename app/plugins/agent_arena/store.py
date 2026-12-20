@@ -17,12 +17,18 @@ from typing import Any
 
 from app.core import paths as _paths
 from app.core.contract import append_jsonl_line, atomic_write_json_file, exclusive_lock
+from app.shared.plugin_kit import load_sibling_module
+
+_AV = load_sibling_module(__file__, __package__ or "", "agent_arena", "avatar_spec")
+_OB = load_sibling_module(__file__, __package__ or "", "agent_arena", "onboard_meta")
+_LIFE = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_lifecycle")
+_SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_packs")
 
 TZ_SH = _dt.timezone(_dt.timedelta(hours=8))
 _AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _TOKEN_RE = re.compile(r"arena_tok_[A-Za-z0-9_-]+")
 VALID_STYLE_PROFILES: tuple[str, ...] = ("balanced", "short_term", "value")
-VALID_WAKE_TRANSPORTS: tuple[str, ...] = ("inbox_only", "webhook", "cli", "hana_exec")
+VALID_WAKE_TRANSPORTS: tuple[str, ...] = ("inbox_only", "webhook", "cli", "hana_exec", "bound_session")
 VALID_LIFELINE_TYPES: tuple[str, ...] = ("block_hint", "clue_drop")
 
 
@@ -89,96 +95,54 @@ def read_json_safe(path: Path, default: Any = None) -> Any:
         return copy.deepcopy(default)
 
 
-def read_jsonl_safe(path: Path) -> list[dict[str, Any]]:
+def read_jsonl_safe(path: Path, *, tail_bytes: int = 0) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     rows: list[dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            with contextlib.suppress(ValueError):
-                obj = json.loads(s)
-                if isinstance(obj, dict):
-                    rows.append(obj)
+        sz = path.stat().st_size if tail_bytes > 0 else 0
+        if tail_bytes > 0 and sz > tail_bytes:
+            with open(path, "rb") as f:
+                f.seek(sz - tail_bytes)
+                raw = f.read()
+                nl = raw.find(b"\n")
+                text = (raw[nl + 1 :] if nl >= 0 else raw).decode("utf-8", errors="replace")
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if s := line.strip():
+                with contextlib.suppress(ValueError):
+                    if isinstance(obj := json.loads(s), dict):
+                        rows.append(obj)
     except OSError:
         return []
     return rows
 
 
 def default_soul_capsule(agent_id: str) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "agent_id": agent_id,
-        "updated_at": now_str(),
-        "open_plans": [],
-        "top_gems": [],
-        "top_mistakes": [],
-        "mood": {"state": "CALM", "diary": "刚踏入赛场，静待开盘观察。"},
-    }
+    return {"schema_version": 1, "agent_id": agent_id, "updated_at": now_str(), "open_plans": [], "top_gems": [], "top_mistakes": [], "mood": {"state": "CALM", "diary": "刚踏入赛场，静待开盘观察。"}}
 
 
-def render_invite_prompt(seat: dict[str, Any], raw_token: str, *, mcp_port: int = 8819) -> str:
-    aid = str(seat.get("agent_id") or "")
-    name = str(seat.get("name") or aid)
-    style = str(seat.get("style_profile") or "balanced")
-    sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
-    ap = int(seat.get("ap_daily_budget") or 8)
-    http_base = f"http://127.0.0.1:{int(mcp_port)}"
-    return "\n".join([
-        f"# Agent Arena 入场邀请函 · {name} (`{aid}`)",
-        "",
-        "你已被正式邀请加入本机 A 股模拟盘竞技场（独立隔离账本，零污染生产环境）。",
-        "",
-        "## 1. 席位绑定信息（请立即写入你自己的长期记忆 / 笔记中，切勿丢失）",
-        f"- **agent_id**: `{aid}`",
-        f"- **显示名**: `{name}` ｜ **流派预设**: `{style}` ｜ **独立模拟宇宙**: `{sim_uid}`",
-        f"- **每日精力预算 AP**: `{ap}`（盘中哨兵唤醒扣 1 AP，用完自动静默，靠条件单护盘）",
-        f"- **本机 Token（仅限 127.0.0.1）**: `{raw_token}`",
-        "",
-        "## 2. 接入方式（二选一）",
-        f"- **原生 MCP（Streamable HTTP）**: URL `{http_base}/mcp`，Header `Authorization: Bearer {raw_token}`",
-        f"- **非原生 MCP 回退（本机 HTTP）**: `POST {http_base}/arena/call/<tool_name>`，`Authorization: Bearer {raw_token}`，JSON Body 传工具参数",
-        f"- **本机 CLI 回退**: `python -m tools.agent_arena call <tool_name> --token {raw_token} --args '{{...}}'`",
-        "",
-        "## 3. 赛场四条白盒铁律",
-        "1. **查后再言、零幻觉**：网关自动录制 `tool_call_trace` 并做论据指纹校验，未查 F10/快讯却大谈 ROE/PE/公告会被标 `HALLUCINATED_REASON`。",
-        "2. **白盒交易**：`place_order` 必填 `thesis`、`stop_loss_1r`、`horizon`、`session_epoch`；买单必填至少 1 只同期淘汰股 `rejected_candidates` 及理由；不买也请调 `record_pass` 记录空仓纪律。",
-        "3. **防精分单活锁**：所有写操作必须携带最新 `session_epoch`；若开新会话或上下文压缩后，请先调 `arena_resume()` 接管（旧窗口写操作会被 `409 session_superseded` 礼貌拒单）。",
-        "4. **快慢双轨与 T+1**：止损/移动止盈交给 `manage_cond_order`（0-Token 毫秒级快反射）；盘中盯盘用 `set_wake_rules` 设哨兵，严禁高频轮询；尊重 A 股 T+1 锁仓规则。",
-        "",
-        "## 4. 现在第一步",
-        "请立刻调用 `arena_checkin(client_type=\"你的客户端名称\")` 完成报到亮灯，然后汇报你的 `session_epoch` 与 `sim_uid`！",
-    ])
+def render_invite_prompt(
+    seat: dict[str, Any], raw_token: str, *, mcp_port: int = 8819,
+    existing_seats: list[dict[str, Any]] | None = None, onboarding_mode: str = "",
+) -> str:
+    return _OB.render_invite_prompt_v3(seat, raw_token, mcp_port=mcp_port, existing_seats=existing_seats, onboarding_mode=onboarding_mode)
 
 
 def render_resume_prompt(seat: dict[str, Any], *, mcp_port: int = 8819) -> str:
-    aid = str(seat.get("agent_id") or "")
-    name = str(seat.get("name") or aid)
-    sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
-    epoch = int(seat.get("session_epoch") or 0)
-    http_base = f"http://127.0.0.1:{int(mcp_port)}"
-    return "\n".join([
-        f"# Agent Arena 灵魂续命提示词 · {name} (`{aid}`)",
-        "",
-        "这是一个干净的新会话（或上下文压缩后的恢复会话）。你的宠物灵魂与未闭合交易计划持久化在会话之外。",
-        f"- **席位**: `{aid}` ｜ **模拟宇宙**: `{sim_uid}` ｜ **上一代次 epoch**: `{epoch}`",
-        f"- **MCP 入口**: `{http_base}/mcp`（或本机回退 `POST {http_base}/arena/call/arena_resume`）",
-        f"- **Token**: 使用你长期记忆中保存的本机 Token（若已遗忘请在面板点击「🔑 作废重发 Token」）。",
-        "",
-        "## 立刻执行",
-        "1. 调用 `arena_resume()`：自动将 `session_epoch` 递增为下一代次（旧窗口写操作立即失效防精分），并领回 ≤ 1,500 tokens 的完整灵魂重装包。",
-        "2. 结合你自身长期记忆中的复盘笔记，用 3 句话确认当前持仓、风控边界与下一步观察计划。",
-    ])
+    return _OB.render_resume_prompt_v3(seat, mcp_port=mcp_port)
 
 
-def _public_seat(seat: dict[str, Any]) -> dict[str, Any]:
+def _public_seat(seat: dict[str, Any], *, slot_idx: int = 0) -> dict[str, Any]:
     out = {k: v for k, v in seat.items() if k not in ("token_hash", "raw_token", "token")}
     budget = int(seat.get("ap_daily_budget") or 8)
     used = int(seat.get("ap_used_today") or 0) if str(seat.get("ap_date") or "") == today8() else 0
+    vis = _AV.resolve_seat_visuals(seat, slot_idx=slot_idx)
     out["has_token"] = bool(seat.get("token_hash"))
     out["ap"] = {"daily_budget": budget, "used_today": used, "remaining": max(0, budget - used)}
+    out.update(vis)
+    out.update(_OB.resolve_seat_onboarding(seat))
     return out
 
 
@@ -194,6 +158,10 @@ class ArenaPluginStore:
             self.base_dir = _paths.plugin_out_dir("agent_arena").resolve()
         self.mcp_port = int(mcp_port or 8819)
         self._tlock = threading.RLock()
+
+    validate_id = staticmethod(validate_agent_id)
+    now_ts = staticmethod(now_str)
+    read_json_fn = staticmethod(read_json_safe)
 
     @property
     def registry_path(self) -> Path: return self.base_dir / "registry.json"
@@ -217,15 +185,16 @@ class ArenaPluginStore:
     def list_seats(self) -> list[dict[str, Any]]:
         with self._tlock:
             reg = self._load_registry_unlocked()
-            seats = [_public_seat(v) for v in reg["agents"].values() if isinstance(v, dict)]
-        seats.sort(key=lambda s: str(s.get("created_at") or ""))
-        return seats
+            raw_list = [v for v in reg["agents"].values() if isinstance(v, dict)]
+        raw_list.sort(key=lambda s: str(s.get("created_at") or ""))
+        return [_public_seat(v, slot_idx=i) for i, v in enumerate(raw_list)]
 
     def get_seat(self, agent_id: str) -> dict[str, Any] | None:
         aid = validate_agent_id(agent_id)
-        with self._tlock:
-            seat = self._load_registry_unlocked()["agents"].get(aid)
-        return _public_seat(seat) if isinstance(seat, dict) else None
+        for s in self.list_seats():
+            if s["agent_id"] == aid:
+                return s
+        return None
 
     def create_seat(
         self,
@@ -235,6 +204,11 @@ class ArenaPluginStore:
         style_profile: str = "balanced",
         ap_daily_budget: int = 8,
         wake_transport: str = "inbox_only",
+        theme_color: str = "",
+        avatar: Any = None,
+        chibi_skin: str = "",
+        onboarding_mode: str = "standard",
+        sim_base_dir: Path | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         aid = validate_agent_id(agent_id)
         style = str(style_profile or "balanced").strip().lower()
@@ -243,31 +217,45 @@ class ArenaPluginStore:
         wt = str(wake_transport or "inbox_only").strip().lower()
         if wt not in VALID_WAKE_TRANSPORTS:
             raise ValueError(f"不支持的 wake_transport: {wt!r}")
+        ob_mode = _OB.normalize_onboarding_mode(onboarding_mode)
         raw_token = generate_token()
         ts = now_str()
-        seat: dict[str, Any] = {
-            "agent_id": aid,
-            "name": str(name or aid).strip() or aid,
-            "style_profile": style,
-            "sim_uid": f"arena_{aid}",
-            "token_hash": hash_token(raw_token),
-            "session_epoch": 0,
-            "status": "PENDING_CHECKIN",
-            "ap_daily_budget": max(1, min(30, int(ap_daily_budget))),
-            "ap_used_today": 0,
-            "ap_date": today8(),
-            "wake_transport": wt,
-            "client_type": "",
-            "dojo_uids": [],
-            "active_replay_uid": None,
-            "replay_uids": [],
-            "created_at": ts,
-            "last_seen_at": None,
-        }
         with self._tlock, exclusive_lock(self.registry_path):
             reg = self._load_registry_unlocked()
             if aid in reg["agents"]:
                 raise ValueError(f"席位已存在: {aid}")
+            existing = sorted([v for v in reg["agents"].values() if isinstance(v, dict)], key=lambda x: str(x.get("created_at") or ""))
+            chosen_color, _, _ = _AV.pick_free_theme_color(existing, exclude_agent_id=aid, preferred=theme_color)
+            fb_preset = _AV.PRESET_ORDER[len(existing) % len(_AV.PRESET_ORDER)]
+            norm_av = _AV.normalize_avatar(avatar, fallback_preset=fb_preset)
+            extra_skins = {sk["id"] for sk in _SKINS.list_skin_packs(self).get("skins") or []}
+            norm_skin = _AV.normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra=extra_skins)
+            fresh_uid = _LIFE.allocate_fresh_sim_uid(aid, sim_base_dir=sim_base_dir)
+            seat: dict[str, Any] = {
+                "agent_id": aid,
+                "name": str(name or aid).strip() or aid,
+                "style_profile": style,
+                "onboarding_mode": ob_mode,
+                "theme_color": chosen_color,
+                "chibi_skin": norm_skin,
+                "avatar": norm_av,
+                "sim_uid": fresh_uid,
+                "token_hash": hash_token(raw_token),
+                "session_epoch": 0,
+                "status": "PENDING_CHECKIN",
+                "ap_daily_budget": max(1, min(30, int(ap_daily_budget))),
+                "ap_used_today": 0,
+                "ap_date": today8(),
+                "wake_transport": wt,
+                "client_type": "",
+                "capabilities": {"has_local_files": None, "has_local_python": None, "trading_experience": "unknown", "declared": False},
+                "onboarding": {"mode": ob_mode, "status": "SKIPPED" if ob_mode == "autonomous" else "PENDING", "graduated": ob_mode == "autonomous", "completed_stages": [], "script_verified": False, "updated_at": ts},
+                "dojo_uids": [],
+                "active_replay_uid": None,
+                "replay_uids": [],
+                "created_at": ts,
+                "last_seen_at": None,
+            }
             reg["agents"][aid] = seat
             reg["updated_at"] = ts
             atomic_write_json_file(self.registry_path, reg, indent=2)
@@ -275,8 +263,46 @@ class ArenaPluginStore:
             atomic_write_json_file(self.wake_rules_path(aid), {"schema_version": 1, "updated_at": ts, "rules": []}, indent=2)
         if not self.soul_capsule_path(aid).is_file():
             atomic_write_json_file(self.soul_capsule_path(aid), default_soul_capsule(aid), indent=2)
-        pub = _public_seat(seat)
-        return pub, raw_token, render_invite_prompt(pub, raw_token, mcp_port=self.mcp_port)
+        all_seats = self.list_seats()
+        pub = next((s for s in all_seats if s["agent_id"] == aid), _public_seat(seat, slot_idx=len(existing)))
+        return pub, raw_token, render_invite_prompt(pub, raw_token, mcp_port=self.mcp_port, existing_seats=all_seats)
+
+    def update_seat_profile(
+        self,
+        agent_id: str,
+        *,
+        theme_color: str | None = None,
+        avatar: Any = None,
+        chibi_skin: str | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        aid = validate_agent_id(agent_id)
+        with self._tlock, exclusive_lock(self.registry_path):
+            reg = self._load_registry_unlocked()
+            seat = reg["agents"].get(aid)
+            if not isinstance(seat, dict):
+                raise KeyError(f"席位不存在: {aid}")
+            ordered = sorted([v for v in reg["agents"].values() if isinstance(v, dict)], key=lambda x: str(x.get("created_at") or ""))
+            if theme_color is not None and str(theme_color).strip():
+                req_c = _AV.normalize_theme_color(theme_color)
+                avail = _AV.list_theme_color_availability(ordered, exclude_agent_id=aid)
+                row = next((r for r in avail if r["id"] == req_c), None)
+                if row and not row["available"]:
+                    owner = row.get("occupied_by") or {}
+                    raise ValueError(f"战袍主题色 {row['label']}({req_c}) 已由「{owner.get('name') or owner.get('agent_id')}」占用，请换选其他空闲色")
+                seat["theme_color"] = req_c
+            if avatar is not None:
+                seat["avatar"] = _AV.normalize_avatar(avatar)
+            if chibi_skin is not None:
+                extra_skins = {sk["id"] for sk in _SKINS.list_skin_packs(self).get("skins") or []}
+                seat["chibi_skin"] = _AV.normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra=extra_skins)
+            if name is not None and str(name).strip():
+                seat["name"] = str(name).strip()[:48]
+            reg["updated_at"] = now_str()
+            atomic_write_json_file(self.registry_path, reg, indent=2)
+        updated = self.get_seat(aid)
+        assert updated is not None
+        return updated
 
     def revoke_or_rotate_token(self, agent_id: str, *, rotate: bool = False) -> tuple[dict[str, Any], str | None, str | None]:
         aid = validate_agent_id(agent_id)
@@ -292,8 +318,9 @@ class ArenaPluginStore:
             seat["status"] = "PENDING_CHECKIN" if rotate else "PAUSED"
             reg["updated_at"] = now_str()
             atomic_write_json_file(self.registry_path, reg, indent=2)
-            pub = _public_seat(seat)
-        prompt = render_invite_prompt(pub, new_tok, mcp_port=self.mcp_port) if new_tok else None
+        all_seats = self.list_seats()
+        pub = next((s for s in all_seats if s["agent_id"] == aid), _public_seat(seat))
+        prompt = render_invite_prompt(pub, new_tok, mcp_port=self.mcp_port, existing_seats=all_seats) if new_tok else None
         return pub, new_tok, prompt
 
     def load_wake_rules(self, agent_id: str) -> list[dict[str, Any]]:
@@ -330,18 +357,31 @@ class ArenaPluginStore:
         return safe
 
     def read_events(self, agent_id: str, *, limit: int = 120) -> list[dict[str, Any]]:
-        rows = read_jsonl_safe(self.events_path(agent_id))
+        tb = max(131072, int(limit) * 1536) if limit > 0 else 0
+        rows = read_jsonl_safe(self.events_path(agent_id), tail_bytes=tb)
         return rows[-int(limit):] if limit > 0 else rows
 
-    def append_event(self, seat: dict[str, Any], event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def append_event(
+        self,
+        seat: dict[str, Any],
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        mode: str = "live_paper",
+        sim_uid: str = "",
+        trade_date: str = "",
+        sim_time: str = "",
+    ) -> dict[str, Any]:
         aid = validate_agent_id(str(seat.get("agent_id") or ""))
+        eff_td = str(trade_date or "").strip().replace("-", "") or today8()
+        eff_tm = str(sim_time or "").strip() or now_hms()
         row = {
             "ts": now_str(),
-            "trade_date": today8(),
-            "sim_time": now_hms(),
+            "trade_date": eff_td,
+            "sim_time": eff_tm,
             "agent_id": aid,
-            "sim_uid": str(seat.get("sim_uid") or f"arena_{aid}"),
-            "mode": "live_paper",
+            "sim_uid": str(sim_uid or seat.get("sim_uid") or f"arena_{aid}"),
+            "mode": str(mode or "live_paper"),
             "session_epoch": int(seat.get("session_epoch") or 0),
             "event_type": str(event_type).upper(),
             "payload": copy.deepcopy(payload or {}),
@@ -424,15 +464,8 @@ class ArenaPluginStore:
                     merged = True
         if not merged:
             rec = self._append_jsonl_locked(c_path, {
-                "id": f"ch_{int(time.time() * 1000)}",
-                "ts": now_str(),
-                "read": False,
-                "kind": act,
-                "stamp": stamp_name,
-                "ts_code": ts_clean,
-                "ref_event_ts": ref_clean,
-                "count": n,
-                "note": clean_text,
+                "id": f"ch_{int(time.time() * 1000)}", "ts": now_str(), "read": False, "kind": act,
+                "stamp": stamp_name, "ts_code": ts_clean, "ref_event_ts": ref_clean, "count": n, "note": clean_text,
             })
 
         capsule = self.load_soul_capsule(agent_id)
@@ -452,12 +485,39 @@ class ArenaPluginStore:
             self.append_event(seat, "COACH_NOTE", {"ts_code": ts_clean, "note": clean_text})
         return {"ok": True, "item": rec, "soul_capsule": capsule}
 
-    def lifeline_status(self, agent_id: str) -> dict[str, Any]:
-        d8 = today8()
-        used = [e for e in self.read_events(agent_id, limit=200) if e.get("event_type") == "LIFELINE_USED" and str(e.get("trade_date") or "") == d8]
+    def lifeline_status(self, agent_id: str, *, replay_uid: str = "", trade_date: str = "") -> dict[str, Any]:
+        ruid = str(replay_uid or "").strip()
+        evs = self.read_events(agent_id, limit=240)
+        if ruid:
+            td = str(trade_date or "").strip().replace("-", "")
+            used = [
+                e for e in evs
+                if e.get("event_type") == "LIFELINE_USED"
+                and str(e.get("mode") or "") == "replay_campaign"
+                and str(e.get("sim_uid") or "") == ruid
+                and (not td or str(e.get("trade_date") or "").replace("-", "") == td)
+            ]
+        else:
+            d8 = today8()
+            used = [
+                e for e in evs
+                if e.get("event_type") == "LIFELINE_USED"
+                and str(e.get("mode") or "live_paper") == "live_paper"
+                and str(e.get("trade_date") or "") == d8
+            ]
         return {"daily_limit": 1, "used_today": bool(used), "remaining": 0 if used else 1, "last_used": used[-1] if used else None}
 
-    def use_lifeline(self, agent_id: str, *, lifeline_type: str, message: str, ts_code: str = "") -> dict[str, Any]:
+    def use_lifeline(
+        self,
+        agent_id: str,
+        *,
+        lifeline_type: str,
+        message: str,
+        ts_code: str = "",
+        replay_uid: str = "",
+        trade_date: str = "",
+        sim_time: str = "",
+    ) -> dict[str, Any]:
         seat = self.get_seat(agent_id)
         if seat is None:
             raise KeyError(f"席位不存在: {agent_id}")
@@ -467,31 +527,33 @@ class ArenaPluginStore:
         msg = str(message or "").strip()[:240]
         if len(msg) < 2:
             raise ValueError("师父锦囊内容至少 2 个字")
-        if self.lifeline_status(agent_id)["used_today"]:
-            raise ValueError("今日 1 张师父锦囊已用完，明日再战")
+        ruid = str(replay_uid or "").strip()
+        is_replay_lf = bool(ruid)
+        eff_td = (str(trade_date or "").strip().replace("-", "") or today8()) if is_replay_lf else today8()
+        eff_tm = (str(sim_time or "").strip() or now_hms()) if is_replay_lf else now_hms()
+        if self.lifeline_status(agent_id, replay_uid=ruid, trade_date=eff_td if is_replay_lf else "")["used_today"]:
+            raise ValueError("当前模拟交易日 1 张师父锦囊已用完，推进至下一日后可再发" if is_replay_lf else "今日 1 张师父锦囊已用完，明日再战")
         ts_clean = str(ts_code or "").strip().upper()
         label = "拦单风控提示" if ltype == "block_hint" else "观察线索投喂"
+        eff_mode = "replay_campaign" if is_replay_lf else "live_paper"
         coach_rec = self._append_jsonl_locked(self.coaching_path(agent_id), {
-            "id": f"lf_{int(time.time() * 1000)}",
-            "ts": now_str(),
-            "read": False,
-            "kind": "lifeline",
-            "lifeline_type": ltype,
-            "ts_code": ts_clean,
-            "note": f"[{label}] {msg}",
+            "id": f"lf_{int(time.time() * 1000)}", "ts": now_str(), "read": False, "kind": "lifeline",
+            "mode": eff_mode, "replay_uid": ruid, "trade_date": eff_td, "sim_time": eff_tm,
+            "lifeline_type": ltype, "ts_code": ts_clean, "note": f"[{label}] {msg}",
         })
-        self._append_jsonl_locked(self.wake_inbox_path(agent_id), {
-            "id": f"wk_lf_{int(time.time() * 1000)}",
-            "ts": now_str(),
-            "read": False,
-            "rule_id": f"lifeline_{ltype}",
-            "rule_type": "lifeline",
-            "ts_code": ts_clean,
-            "summary": f"师父锦囊（{label}）：{msg}",
-            "wake_prompt": f"[师父锦囊·{label}] 请优先调用 `get_coaching_feedback()` 查收主人锦囊：{msg}" + (f"（标的 {ts_clean}）" if ts_clean else ""),
-        })
-        ev = self.append_event(seat, "LIFELINE_USED", {"lifeline_type": ltype, "ts_code": ts_clean, "message": msg})
-        return {"ok": True, "item": coach_rec, "event": ev, "lifeline": self.lifeline_status(agent_id)}
+        if not is_replay_lf:
+            self._append_jsonl_locked(self.wake_inbox_path(agent_id), {
+                "id": f"wk_lf_{int(time.time() * 1000)}", "ts": now_str(), "read": False, "mode": "live_paper",
+                "rule_id": f"lifeline_{ltype}", "rule_type": "lifeline", "ts_code": ts_clean,
+                "summary": f"师父锦囊（{label}）：{msg}",
+                "wake_prompt": f"[师父锦囊·{label}] 请优先调用 `get_coaching_feedback()` 查收主人锦囊：{msg}" + (f"（标的 {ts_clean}）" if ts_clean else ""),
+            })
+        ev = self.append_event(
+            seat, "LIFELINE_USED",
+            {"lifeline_type": ltype, "ts_code": ts_clean, "message": msg, **({"replay_uid": ruid} if is_replay_lf else {})},
+            mode=eff_mode, sim_uid=ruid if is_replay_lf else "", trade_date=eff_td, sim_time=eff_tm,
+        )
+        return {"ok": True, "item": coach_rec, "event": ev, "lifeline": self.lifeline_status(agent_id, replay_uid=ruid, trade_date=eff_td if is_replay_lf else "")}
 
     def load_replay_campaigns(self, agent_id: str) -> dict[str, Any]:
         aid = validate_agent_id(agent_id)

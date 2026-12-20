@@ -6,13 +6,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-DNA_VER = "r3_v1"
-R1_FEATS: Tuple[str, ...] = ("idio_fade_rate_250", "idio_fade_giveback_250", "idio_a_kill_rate_250", "idio_vol_top_rate_250", "idio_fake_brk20_rate_250", "idio_t_friction_250", "idio_fake_yin_rate_250", "dna_sector_decouple_120")
+DNA_VER = "r3_v2"
+R1_FEATS: Tuple[str, ...] = ("idio_fade_rate_250", "idio_fade_giveback_250", "idio_a_kill_rate_250", "idio_vol_top_rate_250", "idio_t_friction_250", "idio_fake_yin_rate_250", "dna_sector_decouple_120")
 R1_SCALER_IS: Dict[str, Dict[str, float]] = {
     k: {"med": md, "scale": sc, "clip": 3.0} for k, md, sc in (
         ("idio_fade_rate_250", 0.117021, 0.055497), ("idio_fade_giveback_250", 0.005928, 0.003778),
         ("idio_a_kill_rate_250", 0.242857, 0.103493), ("idio_vol_top_rate_250", 0.590909, 0.138994),
-        ("idio_fake_brk20_rate_250", 0.291667, 0.123550), ("idio_t_friction_250", -0.009675, 0.206422),
+        ("idio_t_friction_250", -0.009675, 0.206422),
         ("idio_fake_yin_rate_250", 0.030568, 0.023722), ("dna_sector_decouple_120", 0.557617, 0.222064),
     )
 }
@@ -170,10 +170,6 @@ def compute_dna_r3(
     ex_ret5_at_r = ret5_at_r - l2_ret5_at_r
     idio_akill_r = raw_akill_r & np.isfinite(ret5_at_r) & np.isfinite(l2_ret5_at_r) & (((ex_ret5_at_r <= -0.04) & (l2_ret5_at_r > -0.04) & (mkt_ret5_at_r[:, None] > -0.03)) | (ex_ret5_at_r <= -0.08))
     victim_akill_r = raw_akill_r & (~idio_akill_r) & ((l2_ret5_at_r <= -0.04) | (mkt_ret5_at_r[:, None] <= -0.03))
-    hhv20_prev = _shift(_roll_extrema_2d(H, 20, True, min_p=12), 1)
-    brk_r = _shift(np.isfinite(C) & np.isfinite(hhv20_prev) & (C > hhv20_prev) & (_shift(C, 1) <= _shift(hhv20_prev, 1)), 5, False)
-    hhv_at_s = _shift(hhv20_prev, 5)
-    idio_fbrk_r = brk_r & np.isfinite(C) & np.isfinite(hhv_at_s) & (C < hhv_at_s) & np.isfinite(ret5_at_r) & np.isfinite(l2_ret5_at_r) & (ex_ret5_at_r <= -0.03) & (l2_ret5_at_r > -0.04)
     vm20_prev = _shift(_roll_mean(V, 20, min_p=12), 1)
     vs_r = _shift(np.isfinite(V) & np.isfinite(vm20_prev) & (vm20_prev > 0.0) & (V >= 2.0 * vm20_prev) & (ret1 > 0.0), 5, False)
     idio_vtop_r = vs_r & np.isfinite(ret5_at_r) & np.isfinite(l2_ret5_at_r) & (ex_ret5_at_r < 0.0)
@@ -184,11 +180,11 @@ def compute_dna_r3(
     feats_last = {
         "idio_fade_rate_250": _rate(idio_fade_day, spike_day), "idio_fade_giveback_250": _roll_mean(ex_gb_on_spike, 250, min_p=5)[last],
         "idio_a_kill_rate_250": _rate(idio_akill_r, imp_r & (~victim_akill_r)), "idio_vol_top_rate_250": _rate(idio_vtop_r, vs_r),
-        "idio_fake_brk20_rate_250": _rate(idio_fbrk_r, brk_r), "idio_t_friction_250": _roll_mean(ex_t_fric, 250, min_p=20)[last],
+        "idio_t_friction_250": _roll_mean(ex_t_fric, 250, min_p=20)[last],
         "idio_fake_yin_rate_250": (_cnt(idio_fake_yin, 250).astype(np.float32) / np.maximum(_cnt(valid_bar, 250).astype(np.float32), 1.0)).astype(np.float32),
         "dna_sector_decouple_120": (1.0 - r2_120[last]).astype(np.float32),
     }
-    imp_cnt_120, iak_cnt_120, vic_cnt_120, ifb_cnt_250_i = _cnt(imp_r, 120), _cnt(idio_akill_r, 120), _cnt(victim_akill_r, 120), _cnt(idio_fbrk_r, 250)
+    imp_cnt_120, iak_cnt_120, vic_cnt_120 = _cnt(imp_r, 120), _cnt(idio_akill_r, 120), _cnt(victim_akill_r, 120)
     r1_tox = np.zeros(S, dtype=np.float32)
     w_eq = 1.0 / float(len(R1_FEATS))
     for fn in R1_FEATS:
@@ -203,14 +199,14 @@ def compute_dna_r3(
     summary = {}
     for s_idx, c6 in enumerate(codes):
         ok_s = bool(v_mask[s_idx]) and bool(np.isfinite(r3_hybrid[s_idx]))
-        imp120, iak120, vic120, ifb250 = int(imp_cnt_120[s_idx]), int(iak_cnt_120[s_idx]), int(vic_cnt_120[s_idx]), int(ifb_cnt_250_i[s_idx])
+        imp120, iak120, vic120 = int(imp_cnt_120[s_idx]), int(iak_cnt_120[s_idx]), int(vic_cnt_120[s_idx])
         r3_v, sv_v = (round(float(r3_hybrid[s_idx]), 4) if ok_s else None), (_safe_round(sec_vol_pct[s_idx], 4) if ok_s else None)
         summary[str(c6)] = {
             "dna_r3_tox": r3_v, "dna_r1_pct": _safe_round(r1_pct[s_idx], 4) if ok_s else None, "dna_r2_pct": _safe_round(r2_pct[s_idx], 4) if ok_s else None,
             "dna_r3_score": round((1.0 - r3_v) * 100.0, 1) if r3_v is not None else None,
             "dna_badge": ("独立恶庄高危" if r3_v >= 0.90 else ("恶庄警惕" if r3_v >= 0.80 else "")) if r3_v is not None else "",
             "sec_vol_pct": sv_v, "sec_vol_badge": "高波板块" if (sv_v is not None and sv_v >= 0.80) else "",
-            "dna_idio_akill_120": iak120 if ok_s else 0, "dna_victim_akill_120": vic120 if ok_s else 0, "dna_idio_fbrk_250": ifb250 if ok_s else 0,
+            "dna_idio_akill_120": iak120 if ok_s else 0, "dna_victim_akill_120": vic120 if ok_s else 0, "dna_idio_fbrk_250": 0,
             "dna_drift_alarm": bool(ok_s and iak120 >= 2 and (float(iak120) / float(max(imp120, 1)) >= 0.50)), "dna_ver": DNA_VER,
         }
     t_ev0 = max(0, T - int(event_lookback))
@@ -219,13 +215,9 @@ def compute_dna_r3(
         ("mkt_ret1", mkt_ret1), ("mkt_ret5", mkt_ret5_at_r), ("mkt_gb", mkt_gb_day), ("mkt_fade_share", mkt_fade_share), ("mkt_fy_share", mkt_fy_share),
     )}}
     events: Dict[str, List[Dict[str, Any]]] = {}
-    ak_sub, fb_sub = idio_akill_r[t_ev0:T], idio_fbrk_r[t_ev0:T]
-    for ti_rel, si in zip(*np.nonzero(ak_sub | fb_sub)):
+    ak_sub = idio_akill_r[t_ev0:T]
+    for ti_rel, si in zip(*np.nonzero(ak_sub)):
         ti_r, si_i = int(ti_rel), int(si)
         r5_v, l2_r5_v = _safe_round(float(ret5_at_r[t_ev0 + ti_r, si_i]) * 100.0, 1), _safe_round(float(l2_ret5_at_r[t_ev0 + ti_r, si_i]) * 100.0, 1)
-        lst = events.setdefault(str(codes[si_i]), [])
-        if ak_sub[ti_r, si_i]:
-            lst.append({"d": dates_ymd[ti_r], "t": "akill", "r5": r5_v, "l2_r5": l2_r5_v})
-        if fb_sub[ti_r, si_i]:
-            lst.append({"d": dates_ymd[ti_r], "t": "fbrk", "r5": r5_v, "l2_r5": l2_r5_v})
+        events.setdefault(str(codes[si_i]), []).append({"d": dates_ymd[ti_r], "t": "akill", "r5": r5_v, "l2_r5": l2_r5_v})
     return {"summary": summary, "events": events, "mkt_ctx": mkt_ctx, "ver": DNA_VER}

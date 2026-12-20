@@ -291,10 +291,10 @@ def test_score_cache_plus_local_daily_full_contract(tmp_path: Path) -> None:
     assert body["impulses"][1]["t1"] is not None
     assert body["impulses"][1]["t5"] is not None
 
-    # 默认不请求 5m
+    # 默认不请求 5m；m5 深检已退役（2026-12-19），固定返退役态
     assert body["m5"]["requested"] is False
     assert body["m5"]["available"] is False
-    assert body["m5"]["status"] == "not_requested"
+    assert body["m5"]["status"] == "retired"
 
     # 二次请求命中 TTL 内存缓存，不重复读盘
     assert len(ctx.output_reads) == 2
@@ -350,7 +350,8 @@ def test_local_daily_fallback_when_missing_from_score_and_victim_exemption(tmp_p
     assert len(body["impulses"]) == 2
 
 
-def test_m5_graceful_unavailable_and_disguised_flag(tmp_path: Path) -> None:
+def test_m5_retired_fixed_state_no_5m_fetch(tmp_path: Path) -> None:
+    """2026-12-19：5分钟笑面虎深检已下线，include_5m=1 也不拉 5m K线，只返固定退役态。"""
     bars = _synth_daily_bars(25)
     db_path = tmp_path / "track_pool.db"
     _make_track_db(db_path, "000001.SZ", bars)
@@ -374,44 +375,17 @@ def test_m5_graceful_unavailable_and_disguised_flag(tmp_path: Path) -> None:
         ],
     }
 
-    # 1) ctx.quotes is None -> graceful unavailable
+    # 1) include_5m=1 固定返退役态
     ctx_no_q = _FakeCtx(db_path=db_path, outputs={("score", "latest"): score_latest}, quotes=None)
     b1 = _client(ctx_no_q).get("/api/p/kline/dna/000001.SZ?include_5m=1").json()
-    assert b1["m5"]["requested"] is True
-    assert b1["m5"]["available"] is False
-    assert b1["m5"]["status"] == "unavailable"
-    assert b1["m5"]["disguised_flag"] is False
+    assert b1["m5"] == {"requested": True, "available": False, "status": "retired", "n_bars": 0, "n_days": 0, "spike_fade_rate": None, "down_vol_share": None, "disguised_flag": False, "note": "5分钟笑面虎深检已按实证回测下线"}
 
-    # 2) quotes 抛异常 -> graceful unavailable
-    ctx_boom = _FakeCtx(db_path=db_path, outputs={("score", "latest"): score_latest}, quotes=_FakeQuotes(boom_5m=True))
-    b2 = _client(ctx_boom).get("/api/p/kline/dna/000001.SZ?include_5m=1").json()
-    assert b2["m5"]["status"] == "unavailable"
-
-    # 3) 构造高频冲高回落 + 放量砸盘 5m 数据 -> disguised_flag=True
-    m5_items: List[_BarObj] = []
-    base_dt = datetime(2026, 2, 15, 9, 35)
-    for i in range(20):
-        t = base_dt + timedelta(minutes=5 * i)
-        if i % 2 == 0:
-            # 放量冲高回落大阴：o=10.0, h=10.20 (+2%), l=9.85, c=9.88 -> (h-c)/(h-l)=0.91>=0.55 & c<o
-            m5_items.append(_BarObj(t, 10.0, 10.20, 9.85, 9.88, lots=500.0))
-        else:
-            # 缩量小阳
-            m5_items.append(_BarObj(t, 9.88, 9.91, 9.86, 9.90, lots=50.0))
-
-    fq = _FakeQuotes(m5_items=m5_items)
+    # 2) 即使给了 5m 行情源也不拉取（m5_calls 保持 0）
+    fq = _FakeQuotes(m5_items=[_BarObj(datetime(2026, 2, 15, 9, 35), 10.0, 10.20, 9.85, 9.88, lots=500.0)], boom_5m=True)
     ctx_ok = _FakeCtx(db_path=db_path, outputs={("score", "latest"): score_latest}, quotes=fq)
-    b3 = _client(ctx_ok).get("/api/p/kline/dna/000001.SZ?include_5m=1").json()
-    assert fq.m5_calls == 1
-    assert b3["m5"]["requested"] is True
-    assert b3["m5"]["available"] is True
-    assert b3["m5"]["status"] == "ok"
-    assert b3["m5"]["n_bars"] == 20
-    assert b3["m5"]["n_days"] == 1
-    assert b3["m5"]["spike_fade_rate"] >= 0.85
-    assert b3["m5"]["down_vol_share"] >= 0.85
-    assert b3["m5"]["disguised_flag"] is True
-    assert "伪装恶庄" in b3["m5"]["note"]
+    b2 = _client(ctx_ok).get("/api/p/kline/dna/000001.SZ?include_5m=1").json()
+    assert fq.m5_calls == 0
+    assert b2["m5"]["status"] == "retired" and b2["m5"]["available"] is False
 
 
 def test_clean_verdict_does_not_contradict_positive_idio_akill() -> None:
@@ -547,6 +521,34 @@ def test_marker_forensic_curve_and_counter_sector_divergence(tmp_path: Path) -> 
     assert dv["strong_resist_120"] >= 2
     assert dv["weird_days_120"] == dv["weird_dump_120"] + dv["weird_spike_120"]
     assert 0.0 <= dv["decouple_pct"] <= 100.0
+
+
+def test_build_verdict_fb_zero_omits_fake_breakout_wording() -> None:
+    """r3_v2：fb==0 时不再提「20日假突破」；fb>0 兼容旧快照/旧单测保持原话术。"""
+    for lvl in ("warn", "mid"):
+        v0 = dna_mod._build_verdict(lvl, 62.0, 2, 0, 0, False, "", True)
+        assert "20日假突破" not in v0 and "独立A杀 2 次" in v0
+        v4 = dna_mod._build_verdict(lvl, 62.0, 2, 0, 4, False, "", True)
+        assert "4 次20日假突破" in v4
+    v_clean = dna_mod._build_verdict("clean", 80.0, 2, 1, 0, False, "", True)
+    assert "20日假突破" not in v_clean and "2 次独立A杀" in v_clean
+    v_fb = dna_mod._build_verdict("clean", 80.0, 2, 1, 3, False, "", True)
+    assert "3 次20日假突破" in v_fb
+    v_fb_local = dna_mod._build_verdict("na", None, 0, 0, 0, False, "", True)
+    assert "20日假突破" not in v_fb_local and "独立A杀 0 次" in v_fb_local
+
+
+def test_local_r1_fallback_emits_no_fbrk_markers() -> None:
+    """本地兜底扫描停止生成 fbrk markers，fb250 恒 0（r3_v2）。"""
+    bars = _synth_daily_bars(50, start_date="20260102")
+    d = bars[40][0]
+    bars[40] = (d, 10.0, 10.75, 9.95, 10.7, 22000.0, 233200.0)  # 旧口径 20 日假突破起爆日
+    for k in range(41, 46):
+        bars[k] = (bars[k][0], 10.4, 10.5, 9.55, 9.6, 15000.0, 145500.0)  # T+5 兑现大跌
+    bdict = [{"t": b[0], "o": b[1], "h": b[2], "l": b[3], "c": b[4], "v": b[5]} for b in bars]
+    markers, ak120, vic120, fb250, drift = dna_mod._compute_local_r1_fallback(bdict, {})
+    assert fb250 == 0
+    assert all(m.get("t") == "akill" for m in markers)
 
 
 def test_dna_module_passes_arch_guard_and_no_banned_substrings() -> None:

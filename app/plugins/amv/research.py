@@ -44,8 +44,11 @@ def _rs_v(ser: Dict[str, List[Optional[float]]], s: str, i: int) -> float:
     return 0.0 if ((r := ser.get(s)) is None or r[i] is None) else float(r[i])
 
 
-def _rs_base(ctx: Any, level: str, days: int, owner: Any = None) -> Dict[str, Any]:
-    in_rep, w_iso, _, _ = _replay_info(ctx)
+def _rs_base(ctx: Any, level: str, days: int, owner: Any = None, *, w_iso_override: Optional[str] = None) -> Dict[str, Any]:
+    if w_iso_override:
+        in_rep, w_iso = True, w_iso_override
+    else:
+        in_rep, w_iso, _, _ = _replay_info(ctx)
     ck = ("_base", level, days, w_iso) if in_rep else ("_base", level, days)
     if (hit := _rc._rs_cache_get(ck, float(_owner_val(owner, "RS_TTL", _rc.RS_TTL)), owner=owner)) is not None:
         return hit

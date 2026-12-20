@@ -78,10 +78,10 @@ func main() {
 	// 同步注册表开机自启真实状态
 	cfg.Autostart = GetAutostart()
 
-	// 端口自动顺延 8810..8819（避免碰生产 8810）
-	gwPort, err := PickFreePort(8810, 8819)
+	// 端口自动顺延 8810..8818（8819 保留给按需受管 AI 伴侣网关）
+	gwPort, err := PickFreePort(8810, 8818)
 	if err != nil {
-		ShowMessageBox("端口被占用", "本地端口 8810..8819 均已被占用，请关闭多余程序后重试。", 0x10)
+		ShowMessageBox("端口被占用", "本地端口 8810..8818 均已被占用，请关闭多余程序后重试。", 0x10)
 		os.Exit(1)
 	}
 	_ = WriteRuntimePort(root, gwPort)
@@ -143,7 +143,7 @@ func runSelfCheck(root string) int {
 	pyExe, pyErr := ResolvePythonExe(root, cfg)
 	health := DetectDataHealth(paths, cfg)
 	appMainOK := fileExistsNonEmpty(filepath.Join(paths.AppDir, "app", "core", "main.py"))
-	gwPort, portErr := PickFreePort(8810, 8819)
+	gwPort, portErr := PickFreePort(8810, 8818)
 
 	thsEnum := "NOT_SET"
 	if HasTHSKey(root) {

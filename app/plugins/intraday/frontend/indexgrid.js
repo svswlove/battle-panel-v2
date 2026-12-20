@@ -167,9 +167,18 @@ export function bind(st) {
   }, sig);
   st.dom.grid.addEventListener('pointerleave', () => { if (st.cursors != null) { st.cursors = null; applyCursor(st); } }, sig);
 
+  let unlockedCell = null;
+  const restoreCellDrag = () => { if (unlockedCell) { unlockedCell.setAttribute('draggable', 'true'); unlockedCell = null; } };
+  st.dom.grid.addEventListener('pointerdown', (ev) => {
+    restoreCellDrag();
+    if (ev.target?.closest?.('.ig-name')) { const c = cellOf(ev); if (c) { unlockedCell = c; c.setAttribute('draggable', 'false'); } }
+  }, sig);
+  st.dom.grid.addEventListener('pointerup', restoreCellDrag, sig);
+  st.dom.grid.addEventListener('pointercancel', restoreCellDrag, sig);
+
   st.dom.grid.addEventListener('dragstart', (ev) => {
     const cell = cellOf(ev);
-    if (!cell) { ev.preventDefault(); return; }
+    if (!cell || ev.target?.closest?.('.ig-name') || cell.getAttribute('draggable') === 'false') { ev.preventDefault(); restoreCellDrag(); return; }
     st.dragTs = cell.getAttribute('data-code'); cell.classList.add('ig-dragging');
     if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', st.dragTs || ''); } catch (e) {} }
   }, sig);

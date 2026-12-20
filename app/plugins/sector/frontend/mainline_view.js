@@ -99,7 +99,7 @@ function matchQuery(s, q, cl) {
 
 function buildSectorCard(s, c, cl) {
   const bk = s.badge_key || 'watch';
-  const item = el('div', { class: 'ml-item is-' + bk, onclick: (ev) => { if (!ev.target?.closest?.('[data-open-kline],[data-cluster-toggle],[data-open-sector]')) c._openDetail(s.code, s.name, s.level); } });
+  const item = el('div', { class: 'ml-item is-' + bk, 'data-ctx': 'sector', 'data-code': s.code || '', 'data-name': s.name || s.code || '', onclick: (ev) => { if (!ev.target?.closest?.('[data-open-kline],[data-cluster-toggle],[data-open-sector]')) c._openDetail(s.code, s.name, s.level); } });
   const hd = el('div', { class: 'ml-hd' });
   hd.append(el('span', { class: 'ml-nm', title: `${s.code} · 点击打开板块详情` }, s.name || s.code));
   const bEl = mlBadgeEl(s); if (bEl) hd.append(bEl);
@@ -108,7 +108,7 @@ function buildSectorCard(s, c, cl) {
   if (siblings.length) {
     clBox = el('div', { class: 'ml-cl-chips', hidden: true });
     siblings.forEach((m) => {
-      const chip = el('button', { type: 'button', class: 'ml-cl-chip', 'data-open-sector': m.code, title: `${m.grade ? m.grade + '级 · ' : ''}强度 ${m.mainline_score != null ? Number(m.mainline_score).toFixed(1) : '—'} · 点击看板块详情`, onclick: (ev) => { ev.stopPropagation(); c._openDetail(m.code, m.name || m.code, 'CONCEPT'); } });
+      const chip = el('button', { type: 'button', class: 'ml-cl-chip', 'data-ctx': 'sector', 'data-code': m.code, 'data-name': m.name || m.code, 'data-open-sector': m.code, title: `${m.grade ? m.grade + '级 · ' : ''}强度 ${m.mainline_score != null ? Number(m.mainline_score).toFixed(1) : '—'} · 点击看板块详情`, onclick: (ev) => { ev.stopPropagation(); c._openDetail(m.code, m.name || m.code, 'CONCEPT'); } });
       chip.append(document.createTextNode(m.name || m.code)); if (m.pct != null) chip.append(el('b', { class: clsS(m.pct) }, fmtS(m.pct, '%'))); clBox.append(chip);
     });
     const pill = el('button', { type: 'button', class: 'ml-cl-pill', 'data-cluster-toggle': '1', title: '同源概念折叠（点击展开）：' + siblings.map((m) => m.name).join(' · '), onclick: (ev) => { ev.stopPropagation(); clBox.hidden = !clBox.hidden; pill.textContent = `+${siblings.length} 同源 ${clBox.hidden ? '▾' : '▴'}`; } }, `+${siblings.length} 同源 ▾`);
@@ -139,7 +139,7 @@ function buildSectorCard(s, c, cl) {
         const badge = isCore ? '<span class="role-badge role-core">军</span>' : (isMic ? '<span class="role-badge role-leader role-micro">微</span>' : '<span class="role-badge role-leader">龙</span>');
         const tip = isCore ? `去污权重中军：板块占比${x.rel_w_pct != null ? Number(x.rel_w_pct).toFixed(2) + '%' : '—'}${x.pct != null ? ' · 涨跌 ' + fmtS(x.pct, '%') : ''}`
           : `${isMic ? '<40亿微盘警示龙：' : '上涨龙头：'}15日${x.zt_15d || 0}涨停 / 最高${x.streak || 0}连板${x.leader_ew20 != null ? ` · 联动ew20=${Number(x.leader_ew20).toFixed(2)}` : ''}${x.pct != null ? ' · 涨跌 ' + fmtS(x.pct, '%') : ''}`;
-        row.append(el('span', { class: 'ml-stk', 'data-open-kline': x.code6, 'data-open-name': x.name || x.code6, title: tip, html: esc(x.name || x.code6) + badge }));
+        row.append(el('span', { class: 'ml-stk', 'data-ctx': 'stock', 'data-code': x.code6, 'data-name': x.name || x.code6, 'data-open-kline': x.code6, 'data-open-name': x.name || x.code6, title: tip, html: esc(x.name || x.code6) + badge }));
       }
       rolesBox.append(row);
     });

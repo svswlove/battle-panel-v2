@@ -56,7 +56,7 @@ def _seed_ai_ws(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path]:
     )
     (panel / "risk_badges_latest.json").write_text(
         json.dumps({
-            "meta": {"twin_asof": "2026-12-04", "m5_asof": "2026-12-14"},
+            "meta": {"retired": True, "retired_at": "2026-12-19", "note": "5m暗中派发经两年因果回测无排雷力已下线"},
             "by_code": {"603175": {"mae5_p50": -9.9, "stealth_dist": True}},
         }, ensure_ascii=False),
         encoding="utf-8",
@@ -105,7 +105,8 @@ def test_ai_review_prompt_only_checks_user_pools_and_generate_writes_md(tmp_path
     ps = bundle["pools_summary"]
     assert ps["holdings_count"] == 1 and ps["holdings"][0]["code6"] == "600400"
     assert ps["today_pool_count"] == 1 and ps["today_pool"][0]["code6"] == "603175"
-    assert ps["today_pool"][0]["stealth_dist"] is True
+    assert ps["today_pool"][0]["stealth_dist"] is False
+    assert "暗中派发" not in " ".join(ps["today_pool"][0].get("tags") or [])
     assert "平安银行" not in bundle["data_digest"]
     assert "超颖电子" in bundle["agent_prompt"]
     assert "battle-panel" in bundle["skill_install_prompt"]

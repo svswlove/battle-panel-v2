@@ -51,7 +51,7 @@ export default {
         const inPool = S.poolSet.has(r.code), vetoList = ((r.score || {}).veto_reason || []).filter((x) => /^(V1|V2)/.test(String(x)));
         const vetoTip = vetoList.length ? `一票否决：${vetoList.join('；')}` : '';
         const { pctVal, p5Val, pctTip, vrVal, vrTip } = liveMetaOf(r, S, isTradingNow, r.vol_ratio);
-        return `<div style="top:${top}px" class="sel-grid sel-r${vetoList.length ? ' veto' : ''}" data-code="${esc(r.code)}"${vetoTip ? ` title="${esc(vetoTip)}"` : ''}>`
+        return `<div style="top:${top}px" class="sel-grid sel-r${vetoList.length ? ' veto' : ''}" data-ctx="stock" data-code="${esc(r.code)}" data-name="${esc(r.name || r.code)}"${vetoTip ? ` title="${esc(vetoTip)}"` : ''}>`
           + `<div class="c c-nm" title="${esc([r.code, r.zg_buy_hint, vetoTip].filter(Boolean).join(' · '))}"><span class="sel-nm is-link" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}">${esc(r.name || r.code)}</span>${roleBadge(r)}${hitBadges(r)}${zgTags(r)}${pcStampHtml(r, S)}</div>`
           + `<div class="c c-sec">${sectorCell(r.sector, r.mainline, r.concept, r.true_cluster)}</div>`
           + `<div class="c num" data-k="pct"${pctTip ? ` title="${esc(pctTip)}"` : ''}>${numCell(pctVal, 2, true)}${gapWarnBadge(r, pctVal)}</div>`

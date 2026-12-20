@@ -229,13 +229,13 @@ def test_mcp_tool_registry_http_fallback_loopback_and_cli(tmp_path: Path, capsys
         reg_names = {t.name for t in registered}
         assert set(ALL_TOOL_NAMES) == reg_names
         assert len(V1_TOOL_NAMES) == 18
-        assert len(reg_names) == 25
+        assert len(reg_names) == len(ALL_TOOL_NAMES) == 31
 
         # 测试 /arena/health 与 /arena/call/{tool_name} 本机 JSON-HTTP 回退端点
         app = mcp.http_app()
         with TestClient(app) as client:
             h = client.get("/arena/health")
-            assert h.status_code == 200 and h.json()["tool_count"] == 25
+            assert h.status_code == 200 and h.json()["tool_count"] == len(ALL_TOOL_NAMES)
 
             unauth = client.post("/arena/call/arena_checkin", json={})
             assert unauth.status_code == 401

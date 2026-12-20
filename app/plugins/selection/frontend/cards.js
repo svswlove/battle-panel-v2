@@ -47,7 +47,7 @@ export function stockCardHtml(r, S, isTradingNow) {
   const m2 = turn != null ? kv('换手', `${esc(num(turn, 2))}%`) : kv('量比', numCell(vrVal, 2, false), vrAttr);
   const m3 = val ? kv(esc(val.label), esc(val.text)) : kv('市值', '—');
   const m4 = turn != null ? kv('量比', numCell(vrVal, 2, false), vrAttr) : kv('净额(亿)', numCell(r.flow_yi, 2, true));
-  return `<article class="sel-bcard pv-card${vetoList.length ? ' veto' : ''}${sc.grade ? ` is-g${esc(sc.grade)}` : ''}" data-code="${esc(r.code)}" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}" data-no-hover-card="1"${cardTip ? ` title="${esc(cardTip)}"` : ''}>`
+  return `<article class="sel-bcard pv-card${vetoList.length ? ' veto' : ''}${sc.grade ? ` is-g${esc(sc.grade)}` : ''}" data-ctx="stock" data-code="${esc(r.code)}" data-name="${esc(r.name || r.code)}" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}" data-no-hover-card="1"${cardTip ? ` title="${esc(cardTip)}"` : ''}>`
     + `<div class="sel-bc-top"><div class="sel-bc-head"><div class="sel-bc-id"><span class="sel-bc-name">${esc(r.name || r.code)}</span><span class="sel-bc-code">${esc(code6)}</span>${roleBadge(r)}</div>`
     + `<div class="sel-bc-right">${gradeHtml}${pctBox(pctVal, pctTip)}<button type="button" class="sel-star${inPool ? ' on' : ''}" data-pool="${esc(r.code)}" title="${inPool ? '移出选股池' : '加入选股池'}">${inPool ? '★' : '☆'}</button></div></div>`
     + `<div class="sel-bc-subrow"><div class="sel-bc-badges">${hitBadges(r)}${zgTags(r)}${pcStampHtml(r, S)}</div><div class="sel-bc-badges">${gapWarnBadge(r, pctVal)}${p5Html(p5Val, S.liveAt)}</div></div></div>`
@@ -61,7 +61,7 @@ export function etfCardHtml(r, S, isTradingNow) {
   const split = r.split_suspect ? '<span class="sel-dk warn" title="疑是份额折算（窗口内单日跳空>50%），价格序列不可比">折算</span>' : '';
   const bd = (r.badges || []).map((b) => `<span class="sel-sg ${esc(b.cls || '')}" title="${esc(b.desc || '')}">${esc(b.label || '')}</span>`).join('');
   const t30 = r.tail30 == null ? '<span class="mut">—</span>' : `<span class="${Number(r.tail30) >= 25 ? 'up' : ''}">${Number(r.tail30).toFixed(1)}%</span>`;
-  return `<article class="sel-bcard pv-card is-etf" data-code="${esc(r.code)}" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}" data-no-hover-card="1" title="${esc(r.code)}">`
+  return `<article class="sel-bcard pv-card is-etf" data-ctx="stock" data-code="${esc(r.code)}" data-name="${esc(r.name || r.code)}" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}" data-no-hover-card="1" title="${esc(r.code)}">`
     + `<div class="sel-bc-top"><div class="sel-bc-head"><div class="sel-bc-id"><span class="sel-bc-name">${esc(r.name || r.code)}</span><span class="sel-bc-code">${esc(code6)}</span></div>`
     + `<div class="sel-bc-right"><span class="sel-etf-cat" title="${esc(r.sub || '')}">${esc(r.cat || '—')}</span>${pctBox(pctVal, pctTip)}</div></div>`
     + `<div class="sel-bc-subrow"><div class="sel-bc-badges">${bd || '<span class="mut">平稳跟踪</span>'}${split}</div><div class="sel-bc-badges">${p5Html(p5Val, S.liveAt)}</div></div></div>`

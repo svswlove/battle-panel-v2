@@ -81,7 +81,7 @@ def read_sim_account(sim_uid: str, *, sim_base_dir: Path | None = None) -> dict[
             "stop_loss_1r": _safe_float(p.get("stop_loss_1r")),
         })
 
-    init_cash = _safe_float(st.get("initial_cash")) or 100000.0
+    init_cash = _safe_float(st.get("initial_cash")) or 500000.0
     cash = _safe_float(st.get("cash")) or 0.0
     equity = round(cash + pos_mv, 2)
     ret_pct = round(((equity / init_cash) - 1.0) * 100.0, 2) if init_cash > 0 else 0.0
@@ -301,7 +301,9 @@ def build_scout_funnel(
     stage3_rejects: list[dict[str, Any]] = []
     stage4_verdict: list[dict[str, Any]] = []
 
-    for w in reversed(wake_inbox[-10:]):
+    for w in reversed(wake_inbox[-12:]):
+        if str(w.get("mode") or "live_paper") == "replay_campaign":
+            continue
         stage1_wake.append({
             "id": str(w.get("id") or ""),
             "ts": str(w.get("triggered_at") or w.get("ts") or ""),

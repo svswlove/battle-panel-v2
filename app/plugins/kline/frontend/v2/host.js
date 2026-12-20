@@ -10,19 +10,20 @@ import { createCompareView } from './compare_view.js?v=0.9.72';
 import { createDrawingController } from './drawings.js?v=0.9.72';
 import { createOverlayController } from './overlays.js?v=0.9.72';
 import { createIndPanel } from './ind_panel.js?v=0.9.72';
-import { buildScoreModel, renderHudScoreChip } from './drawer_score.js?v=0.9.72';
+import { buildScoreModel, emitKlineScoreSignals, renderHudScoreChip } from './drawer_score.js?v=0.9.72';
 import { dispatchOpenSector, renderBoardStrip } from './split_info.js?v=0.9.72';
 import { createHostChrome, describeIntradayEmpty, fmtDate8 } from './host_chrome.js?v=0.9.72';
 import { bindSimClockRefresh, bindSplitLayout, buildHelperLines, buildHostApi, createHostAddons, createNoopHost, fetchCandleProgressive, mountRightDrawers, resolvePrimaryCost } from './host_addons.js?v=0.9.72';
 import { createOverlayDragController } from './overlay_drag.js?v=0.9.72';
 import { createHelperLineDragController, isHelperLineLocked } from './helper_line_drag.js?v=0.9.72';
+import { bindKlineReplayTween } from './replay_tween.js?v=0.9.72';
 
 const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']), ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' }), KBD_LS_KEY = 'v2.kline.kbdWizard';
 const todayStr8 = () => { const d = new Date(), p = (n) => (n < 10 ? '0' + n : String(n)); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`; };
 const isEditable = (el) => !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '') || el.closest?.('input,textarea,select,[contenteditable],[contenteditable="true"]')));
 const isElHidden = (el, doc) => !!(el && (el.isConnected === false || el.hidden || el.style?.display === 'none' || el.closest?.('[hidden]') || (typeof el.getClientRects === 'function' && el.getClientRects().length === 0 && (Object.prototype.hasOwnProperty.call(el, 'getClientRects') || !doc?.body?.getClientRects || doc.body.getClientRects().length > 0))));
 const candleSig = (p) => { const a = p?.bars || [], l = a[a.length - 1]; return [a.length, l?.t || l?.date, l?.c, l?.v, p?.mf?.['主力资金']?.length || p?.mf?.main?.length || 0].join('|'); };
-const intradaySig = (p) => (!p ? '' : (Array.isArray(p.days) ? `m|${p.days.length}|${p.days.map((d) => `${d.date || ''}:${d.points?.length || 0}`).join(',')}` : (() => { const pts = p.points || [], l = pts[pts.length - 1], auc = p.auction || [], la = auc[auc.length - 1]; return [p.date || '', pts.length, l?.t, l?.close, l?.volume, auc.length, la?.t, la?.price].join('|'); })()));
+const intradaySig = (p) => (!p ? '' : (Array.isArray(p.days) ? `m|${p.days.length}|${p.days.map((d) => `${d.date || ''}:${d.points?.length || 0}`).join(',')}` : (() => { const pts = p.points || [], l = pts[pts.length - 1], auc = p.auction || [], la = auc[auc.length - 1]; return [p.date || '', pts.length, l?.t, l?.close, l?.volume, auc.length, la?.t, la?.price, p.pre_open_pending ? 1 : 0].join('|'); })()));
 const cPeriodOf = (st) => (isCandlePeriod(st.period) ? st.period : (st.lastCandlePeriod || 'd'));
 
 export function createKlineKeyHandler(d) {
@@ -86,7 +87,7 @@ export function createKlineHost(store, dataCache, opts) {
   injectV2Css(doc);
   let destroyed = false, remoteLoaded = false, opening = false, syncingCmpPeriod = false, loadSeq = 0, liveTick = 0, liveTimer = 0, prefetchTimer = 0, repeatTimer = 0, dayStepTimer = 0, repeatCoalescing = false, stepInFlight = false, lastStepTs = 0, cmpMounted = false, lastCmpListKey = '';
   let drawMagnet = false, drawPin = false, drawVisible = true, pendingWheelDays = 0, blindMaskOn = !!cfg.chromePolicy?.blindMask, lastCandleSig = '', lastCandleKey = '', lastCandleHasChips = false, lastIntraSig = '', lastIntraKey = '';
-  let lastIntraPayload = null, curVolDiff = null, lastAlerts = [], lastOrderCtx = null, lastTrades = null, lastDefaultCandle = null, lastDefaultIntra = null, lastBoards = null, lastScoreModel = null, preSplitTab = null, lastVisKey = '', pendingLoad = null;
+  let lastIntraPayload = null, curVolDiff = null, lastAlerts = [], lastOrderCtx = null, lastTrades = null, lastDefaultCandle = null, lastDefaultIntra = null, lastBoards = null, lastScoreModel = null, klineReadyForCode = '', preSplitTab = null, lastVisKey = '', pendingLoad = null;
   let externalTrades = null, externalExtraLines = null, externalCost = null, customDrawerHandle = null, customTimeFmt = typeof cfg.timeFormatter === 'function' ? cfg.timeFormatter : null, customTickFmt = typeof cfg.tickMarkFormatter === 'function' ? cfg.tickMarkFormatter : null;
   let indPanel = null, overlays = null, candleChart = null, intradayChart = null, drawings = null, addons = null, overlayDrag = null, helperDrag = null, curHelperLines = [], compareView = null, drawers = null, splitCtl = null, resizeRaf1 = 0, resizeRaf2 = 0;
   const tape = createIntradayTapeStore(dataCache), cleanups = [];
@@ -96,10 +97,26 @@ export function createKlineHost(store, dataCache, opts) {
   const openRightTab = (tab) => { if (customDrawerCfg) return; const st = stNow(); store.setRightDrawerTab(tab); if (!st.rightDrawerOpen && st.viewMode !== 'split') store.toggleRightDrawer(tab); chrome.syncAll(); };
   const openSectorChip = (code, name) => { if (!dispatchOpenSector(doc, code, name)) chrome.showToast(`无法打开板块：${name || code}`, 'warn'); };
   const renderBoardsNow = () => { chrome.els.intraBoards.hidden = true; chrome.els.intraHudScore.hidden = true; if (blindMaskOn) { chrome.els.candleBoards.hidden = true; return; } renderBoardStrip(chrome.els.candleBoards, lastBoards, lastScoreModel, stNow().settings?.tools?.infoDensity || 'standard'); };
+  const clearScoreSignal = (rp = isReplayNow()) => emitKlineScoreSignals(win, null, { isReplay: rp, blindMode: blindMaskOn, cleared: true });
+  const emitScoreIfReady = (code) => {
+    const rp = isReplayNow();
+    if (rp || blindMaskOn || !stNow().open) { clearScoreSignal(rp); return; }
+    const c = String(code || '').trim().toUpperCase();
+    if (klineReadyForCode === c && lastScoreModel && lastScoreModel.code === c) emitKlineScoreSignals(win, lastScoreModel, { isReplay: false, blindMode: false, name: stNow().name || '', cleared: false });
+  };
   const syncScoreChip = (code, seq) => {
     chrome.els.intraBoards.hidden = true; chrome.els.intraHudScore.hidden = true;
+    const replayNow = isReplayNow();
+    if (replayNow || blindMaskOn) { clearScoreSignal(replayNow); return; }
     renderHudScoreChip(chrome.els.candleHudScore, code, dataCache, () => openRightTab('score'));
-    dataCache?.getScore?.(code, { scope: 'main_aux' }).then((sr) => { if (!destroyed && (seq == null || seq === loadSeq) && stNow().code === code) { lastScoreModel = buildScoreModel(code, sr); renderBoardsNow(); } }).catch(() => {});
+    dataCache?.getScore?.(code, { scope: 'main_aux' }).then((sr) => {
+      if (!destroyed && (seq == null || seq === loadSeq) && stNow().code === code) {
+        const rp = isReplayNow();
+        lastScoreModel = (rp || blindMaskOn) ? null : buildScoreModel(code, sr);
+        renderBoardsNow();
+        if (!lastScoreModel) clearScoreSignal(rp); else emitScoreIfReady(code);
+      }
+    }).catch(() => {});
   };
   const queueLoad = (o) => { pendingLoad = { ...(pendingLoad || {}), ...(o || {}) }; Promise.resolve().then(() => { if (destroyed || !pendingLoad) return; const x = pendingLoad; pendingLoad = null; loadCurrent(x); }); };
   const setPreviewAll = (price, side, label) => { if (price != null && Number.isFinite(Number(price)) && Number(price) > 0) { candleChart?.setPreviewLine?.(price, side, label); intradayChart?.setPreviewLine?.(price, side, label); } else { candleChart?.clearPreviewLine?.(); intradayChart?.clearPreviewLine?.(); } };
@@ -134,7 +151,7 @@ export function createKlineHost(store, dataCache, opts) {
     }
     if (st.viewMode === 'single' && isIntradayPeriod(st.period) && ser?.ok) {
       if (isMulti) { const d0 = ser.dayDates?.[0] || '', d1 = ser.dayDates?.[ser.dayDates.length - 1] || ''; chrome.setFootNote((!blindMaskOn && d0 && d1) ? `${ser.days}日分时 · ${fmtDate8(d0)} ~ ${fmtDate8(d1)}` : `${ser.days}日分时`); }
-      else { const dTxt = blindMaskOn ? '' : fmtDate8(ser.date || st.intradayDate || ''), preOpen = ser.isPreOpenPlaceholder || (ser.auction?.length > 0 && ser.filled === 0); chrome.setFootNote(preOpen ? (dTxt ? `竞价 · ${dTxt} · ${ser.auction.length}笔` : '') : (dTxt ? `分时 · ${dTxt} · ${ser.filled}点` : `分时 · ${ser.filled}点`)); }
+      else { const dTxt = blindMaskOn ? '' : fmtDate8(ser.date || st.intradayDate || ''), preOpen = ser.isPreOpenPlaceholder || (ser.auction?.length > 0 && ser.filled === 0); chrome.setFootNote(ser.preOpenWait ? (dTxt ? `盘前待开盘 · ${dTxt} · 昨收 ${ser.preClose.toFixed(2)}` : '盘前待开盘') : (preOpen ? (dTxt ? `竞价 · ${dTxt} · ${ser.auction.length}笔` : '') : (dTxt ? `分时 · ${dTxt} · ${ser.filled}点` : `分时 · ${ser.filled}点`))); }
     }
     if (st.viewMode === 'split') chrome.syncAll();
   }
@@ -363,6 +380,7 @@ export function createKlineHost(store, dataCache, opts) {
       drawers.overview.setLiveQuote(code, { last: last.close, change_pct: pct, pre_close: prev?.close ?? null, turnover: last.turnover });
       lastDefaultCandle = { bar: last, prev, ind: candleChart.getIndicatorsAt(kd.length - 1) || { yellow: last.yellow, white: last.white } };
       addons.onCandleData(kd, lastDefaultCandle.ind); chrome.renderCandleHud(last, prev, lastDefaultCandle.ind, st.settings); updateCandleFootNote(data.notice); drawers?.order?.syncFallbackPrice?.();
+      if (!pOpts?.soft) { klineReadyForCode = String(code || '').trim().toUpperCase(); emitScoreIfReady(code); }
     }
   }
   function loadCandleOverlays(code, period, seq) {
@@ -386,8 +404,8 @@ export function createKlineHost(store, dataCache, opts) {
   function paintIntradayPayload(code, data, seq, paintOpts) {
     const st = stNow(), isSoft = !!paintOpts?.soft, keepDc = !!paintOpts?.keepDayCount;
     lastIntraPayload = data; if (data?.date) tape.recordCal(code, [data.date]);
-    const pre = num(data?.prev_close ?? data?.pre_close), hasPts = !!data?.points?.length, hasAuction = !!data?.auction?.length && pre > 0;
-    if (!data || data.ok === false || (!hasPts && !hasAuction)) {
+    const pre = num(data?.prev_close ?? data?.pre_close), hasPts = !!data?.points?.length, hasAuction = !!data?.auction?.length && pre > 0, hasPreWait = !!data?.pre_open_pending && pre > 0;
+    if (!data || data.ok === false || (!hasPts && !hasAuction && !hasPreWait)) {
       const info = describeIntradayEmpty(data, st.intradayDate); clearIntraEmpty(info.title, info.body);
       if (st.viewMode === 'single') { chrome.setFootNote(''); if (info.isHist) chrome.setNotice(info.title, info.body, '回今日分时', resetHistToday, '切至日线', () => store.setPeriod('d')); else chrome.setNotice(info.title, info.body, '切至日线', () => store.setPeriod('d')); }
       return;
@@ -396,7 +414,10 @@ export function createKlineHost(store, dataCache, opts) {
     const sl = tape.sliceForAnchor(code, st.intradayDate || data.date || '');
     intradayChart.setData(data, { showAuction: !isGlobalIndex(code), soft: isSoft, preserveCrosshair: isSoft, keepDayCount: keepDc, ...(sl ? { multiTape: sl } : {}) });
     const ser = buildIntradayVolSeries(data), isPreOpen = hasAuction && (ser.filled === 0 || (ser.filled <= 2 && ser.maxVol === 0 && ser.maxAmt === 0));
-    if (isPreOpen) {
+    if (hasPreWait && !hasPts && !hasAuction) {
+      chrome.updateQuote(pre, 0); drawers.overview.setLiveQuote(code, { last: pre, change_pct: 0, pre_close: pre });
+      lastDefaultIntra = { inAuction: false, slotIdx: -1, time: '盘前', date: data.date || '', price: pre, pct: 0, avg: null, cumAmt: 0 };
+    } else if (isPreOpen) {
       const a = data.auction[data.auction.length - 1], ap = num(a?.price), apct = (ap > 0 && pre > 0) ? ((ap / pre - 1) * 100) : null;
       if (ap > 0) chrome.updateQuote(ap, apct);
       lastDefaultIntra = { inAuction: true, time: String(a?.t || '').slice(-8), price: ap, pct: apct, matched: a?.matched ?? a?.volume, unmatched: a?.unmatched, unDir: a?.un_dir };
@@ -488,13 +509,14 @@ export function createKlineHost(store, dataCache, opts) {
       if (needI || needC) loadCurrent({ soft: true, softLive: true, onlyIntraday: needI && !needC, onlyCandle: needC && !needI });
     }, 3000);
   }
-  if (win?.addEventListener && !customDrawerCfg) { const onSimReset = (ev) => { if (!ev?.detail || ev.detail.dateChanged !== false || ev.detail.revealChanged) tape.clearAll(); }; win.addEventListener('panel:sim-clock-change', onSimReset); cleanups.push(() => win.removeEventListener('panel:sim-clock-change', onSimReset)); }
+  if (win?.addEventListener && !customDrawerCfg) { const onSimReset = (ev) => { if (!ev?.detail || ev.detail.dateChanged !== false || ev.detail.revealChanged) tape.clearAll(); if (isReplayNow()) clearScoreSignal(true); }; win.addEventListener('panel:sim-clock-change', onSimReset); cleanups.push(() => win.removeEventListener('panel:sim-clock-change', onSimReset)); }
   cleanups.push(
-    bindSimClockRefresh({ win, chrome, dataCache, drawers, stNow, isDestroyed: () => destroyed, loadCurrent, skip: !!customDrawerCfg }),
+    bindSimClockRefresh({ win, chrome, dataCache, drawers, stNow, isDestroyed: () => destroyed, loadCurrent, resetHistToday, skip: !!customDrawerCfg }),
+    bindKlineReplayTween({ win, stNow, isDestroyed: () => destroyed, candleChart, intradayChart, chrome, drawers, addons, paintIntradayFrame: (c, d) => paintIntradayPayload(c, d, loadSeq, { soft: true, keepDayCount: true }) }),
     store.on('stock:change', () => {
       abortScopes(['main_cal', 'prefetch_multi', 'step_multi']); stepInFlight = false; lastStepTs = 0; pendingWheelDays = 0;
       tape.resetTape(stNow().code); intradayChart.setMultiTape(null); intradayChart.setDayCount(1, { silent: true });
-      lastDefaultCandle = lastDefaultIntra = curVolDiff = lastIntraPayload = lastBoards = lastScoreModel = null;
+      lastDefaultCandle = lastDefaultIntra = curVolDiff = lastIntraPayload = lastBoards = lastScoreModel = null; klineReadyForCode = ''; clearScoreSignal();
       chrome.els.candleBoards.dataset.expanded = '0'; renderBoardsNow(); chrome.syncAll(); chrome.syncListActive();
       if (!opening && !repeatCoalescing) queueLoad({ force: false, keepDayCount: false });
     }),
@@ -529,7 +551,7 @@ export function createKlineHost(store, dataCache, opts) {
     candleChart.setTimeFormatter(effectiveTimeFmt(), customTickFmt); overlays.renderLabels(); renderBoardsNow();
     const st = stNow(); if (!st.open || !st.code) return;
     loadCandleOverlays(st.code, cPeriodOf(st), loadSeq);
-    if (!blindMaskOn) syncScoreChip(st.code);
+    if (!blindMaskOn) syncScoreChip(st.code); else clearScoreSignal();
     if (lastDefaultCandle) chrome.renderCandleHud(lastDefaultCandle.bar, lastDefaultCandle.prev, lastDefaultCandle.ind, st.settings);
     updateCandleFootNote('');
   }
@@ -547,7 +569,7 @@ export function createKlineHost(store, dataCache, opts) {
     repeatCoalescing = false; stepInFlight = false; lastStepTs = 0; stopLive(); abortScopes(['main', 'main_multi', 'prefetch_multi', 'step_multi', 'main_cal', 'main_base', 'main_aux', 'vol_profile', 'more']);
     chrome.setBusy(false); chrome.closeSearch(); chrome.closePopovers(); overlays.closeMenus(); indPanel.close(); helperDrag.cancel(); overlayDrag.cancelAll(); drawers?.order?.resetTempLedger?.(); addons.onClose(); drawings.setActiveTool(null); drawings.clearRange();
     if (cmpMounted) { cmpMounted = false; lastCmpListKey = ''; compareView.unmount(); }
-    store.close(); if (!embedded) { chrome.root.style.display = 'none'; win?.__v2Overlay?.pop?.('kline'); }
+    klineReadyForCode = ''; clearScoreSignal(); store.close(); if (!embedded) { chrome.root.style.display = 'none'; win?.__v2Overlay?.pop?.('kline'); }
   }
   function refresh(force) {
     const st = stNow(); if (!st.open) return Promise.resolve();

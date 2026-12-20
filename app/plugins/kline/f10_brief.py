@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from app.core.contract import get_hook as _get_hook
 from app.shared.plugin_kit import load_sibling_module
 
@@ -15,7 +15,7 @@ _F10_SKELETON = {
     "holders": None, "holder_report": None, "main_net_today": None, "main_ratio_today": None, "main_net_5d": None, "gd_plans": [],
     "north": {"date": None, "ratio": None, "chg_pct": None}, "eps_forecast": {"year": None, "eps": None, "org_count": None},
     "perf": {"years": [], "revenue": [], "net": [], "yoy_rev": [], "yoy_net": []}, "rzrq": [],
-    "perf_q": {"periods": [], "count": None, "years": {str(y): {"sum": None, "count": None} for y in range(2026, 2019, -1)}}, "gdhs": {"periods": [], "count": None},
+    "perf_q": {"periods": [], "count": None, "years": {str(y): {"sum": None, "count": None} for y in range(datetime.now().year, 2019, -1)}}, "gdhs": {"periods": [], "count": None},
 }
 
 def _f10_date_str(v: Any) -> Optional[str]:
@@ -75,6 +75,12 @@ def build_f10_brief(ctx: Any, ts_code: str, force: bool = False) -> Dict[str, An
     if _C._is_broad_index(ctx, code):
         return {**copy.deepcopy(_F10_SKELETON), "code": code, "asof": _C._now_str(), "source": "broad_index(no stock fundamentals)"}
     glb = _C._glb(ctx, code)
+    postclose = _C._is_postclose(ctx) and (not _C._is_sim_replay(ctx))
+    cache_d8 = _C._cache_date8(ctx) if postclose else ""
+    cache_name = f"f10_brief_{glb}_{cache_d8}" if (postclose and cache_d8) else ""
+    if cache_name and not force:
+        if (cached := _C._disk_read(ctx, cache_name, 1, cache_d8)) and cached.get("code") == code:
+            return copy.deepcopy(cached)
     b1, b2 = _f10_b1(ctx, glb), _f10_b2(ctx, glb, force=force)
     val = b2.get("val") or {}
     out: Dict[str, Any] = {
@@ -90,6 +96,9 @@ def build_f10_brief(ctx: Any, ts_code: str, force: bool = False) -> Dict[str, An
             out["is_new"] = (datetime.now().date() - datetime.strptime(out["ipo_date"], "%Y-%m-%d").date()).days <= 365
         except ValueError:
             out["is_new"] = None
+    b1_ok = any(b1.get(k) is not None for k in ("ipo_date", "holders", "main_net_today"))
+    if cache_name and not b2.get("errors") and b1_ok:
+        _C._disk_write(ctx, cache_name, 1, cache_d8, out)
     return out
 
 def build_f10_quick(ctx: Any, ts_code: str) -> Dict[str, Any]:

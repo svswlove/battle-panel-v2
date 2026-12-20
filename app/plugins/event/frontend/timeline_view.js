@@ -15,7 +15,7 @@ export function targetsHtml(ev) {
     const rawCode = String(t?.code || '').trim(), norm = normalizeStockCode(rawCode), name = String(t?.name || '').trim(), role = String(t?.role || '').trim();
     const inner = esc(name || rawCode || '—') + (rawCode ? ` <small>${esc(rawCode)}</small>` : '') + (role ? ` <small>(${esc(role)})</small>` : '');
     return isPlayableCode(norm)
-      ? `<span class="ev-stk-pill" data-open-kline="${esc(norm)}" data-open-name="${esc(name || norm)}" title="打开 ${esc(norm)} K 线">${inner}</span>`
+      ? `<span class="ev-stk-pill" data-ctx="stock" data-code="${esc(norm)}" data-name="${esc(name || norm)}" data-open-kline="${esc(norm)}" data-open-name="${esc(name || norm)}" title="打开 ${esc(norm)} K 线">${inner}</span>`
       : `<span class="ev-stk-pill is-plain" title="非 A 股或无代码">${inner}</span>`;
   }).join('');
 }

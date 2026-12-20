@@ -1,5 +1,5 @@
 // app/plugins/agent_arena/frontend/stamps.js · 小鱼干/木鱼飘字动画与防抖批量提交辅助
-import { WOODFISH_ICON_SVG } from './homework.js?v=0.3.0';
+import { WOODFISH_ICON_SVG } from './homework.js?v=0.9.0';
 
 export function spawnFloatPop(layer, ev, btn, action, popTimers, isUnmountedFn) {
   if (!layer || isUnmountedFn()) return;
@@ -94,4 +94,22 @@ export async function commitStampBatch(hostObj, entry, emitToast, fireAndForget 
       emitToast(`批改提交失败：${err?.message || err}`);
     }
   }
+}
+
+export function enqueueStampClick(card, ev, stampBtn, emitToast) {
+  const action = stampBtn.getAttribute('data-aa-stamp');
+  const text = stampBtn.getAttribute('data-aa-text') || '';
+  const ts_code = stampBtn.getAttribute('data-aa-code') || '';
+  const ref_event_ts = stampBtn.getAttribute('data-aa-ref') || '';
+  card._spawnFloatPop(ev, stampBtn, action);
+  card._bumpCounterDom(action);
+  const key = `${card._activeId}|${action}|${ts_code}|${ref_event_ts}|${text}`;
+  const prev = card._stampBatches.get(key) || { agentId: card._activeId, action, text, ts_code, ref_event_ts, count: 0, timer: null };
+  prev.count += 1;
+  if (prev.timer) clearTimeout(prev.timer);
+  prev.timer = setTimeout(() => {
+    card._stampBatches.delete(key);
+    commitStampBatch(card, prev, emitToast, false);
+  }, 450);
+  card._stampBatches.set(key, prev);
 }

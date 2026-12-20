@@ -111,11 +111,11 @@ def _build_audit_items_for_universe(
     mode: str,
     scope_label: str,
     sim_dir: Path,
-    events: list[dict[str, Any]],
+    all_events: list[dict[str, Any]],
     ohlc_map: dict[str, list[tuple[str, float, float]]],
     live_quotes: dict[str, float],
     stock_names: dict[str, str],
-) -> tuple[list[dict[str, Any]], int, int]:
+) -> tuple[list[dict[str, Any]], int, int, int]:
     u_dir = sim_dir / "universes" / uid
     st = _store.read_json_safe(u_dir / "state.json", None) or {}
     execs = _store.read_jsonl_safe(u_dir / "executions.jsonl")
@@ -123,7 +123,7 @@ def _build_audit_items_for_universe(
     positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
     cur_d8 = _d8(st.get("trade_date")) or _store.today8()
 
-    ev_u = [e for e in events if str(e.get("sim_uid") or "") == uid and (not mode or str(e.get("mode") or "") == mode)]
+    ev_u = [e for e in all_events if str(e.get("sim_uid") or "") == uid and (not mode or str(e.get("mode") or "") == mode)]
     submits_buy: list[dict[str, Any]] = []
     cond_adds: dict[str, dict[str, Any]] = {}
     cond_cancels: list[dict[str, Any]] = []
@@ -217,6 +217,19 @@ def _build_audit_items_for_universe(
     items: list[dict[str, Any]] = []
     breach_trade_keys: set[tuple[str, str, str]] = set()
     seen_cond_ids: set[str] = set()
+    washout_saved = 0
+    active_prot_codes: set[str] = {
+        str(c.get("ts_code") or "").upper()
+        for c in (st.get("cond_orders") or [])
+        if isinstance(c, dict)
+        and str(c.get("status") or "").upper() == "ACTIVE"
+        and str(c.get("type") or "") in _PROTECTIVE_COND_TYPES
+    }
+    replaced_cond_ids: set[str] = {
+        str(cc.get("cond_id") or "")
+        for cc in cond_cancels
+        if cc.get("replaced_by_active_protection") and cc.get("cond_id")
+    }
 
     # 1. 检查撤掉保护性条件单（改口撤止损）
     all_cancelled_conds: list[dict[str, Any]] = []
@@ -247,6 +260,8 @@ def _build_audit_items_for_universe(
         if cid:
             seen_cond_ids.add(cid)
         if ctype and ctype not in _PROTECTIVE_COND_TYPES:
+            continue
+        if cid in replaced_cond_ids or (code and code in active_prot_codes):
             continue
         rel_lots = [l for l in lots_all if l["ts_code"] == code]
         ref_lot = rel_lots[-1] if rel_lots else None
@@ -320,23 +335,32 @@ def _build_audit_items_for_universe(
                     "trade_key": f"{uid}:{code}:{lot['entry_ts']}",
                 })
             elif min_low is not None and min_low < sl - 1e-4:
-                breach_trade_keys.add(tkey)
-                items.append({
-                    "id": f"slw_{uid}_{code}_{len(items)}",
-                    "category": "stop_breach",
-                    "category_label": CATEGORY_LABELS["stop_breach"],
-                    "scope": scope_label,
-                    "mode": mode,
-                    "ts": lot["entry_ts"],
-                    "ts_code": code,
-                    "name": lot["name"],
-                    "planned_rule": f"事前立约 1R 止损 {sl:.2f}",
-                    "actual_action": f"持仓期盘中最低下探 {min_low:.2f} 击穿止损线却扛单未走",
-                    "equity_diff": round((val_px - sl) * qty, 2) if val_px is not None else None,
-                    "ret_diff_pct": round((val_px / sl - 1.0) * 100.0, 2) if val_px else None,
-                    "verdict": "盘中已击穿 1R 止损位但未触发离场，虽后续回升仍属扛单隐患",
-                    "trade_key": f"{uid}:{code}:{lot['entry_ts']}",
-                })
+                risk_1r = max(0.01, entry_px - sl) if entry_px > sl else sl * 0.05
+                deep_floor = (entry_px - 1.5 * risk_1r) if entry_px > sl else (sl * 0.95)
+                any_close_breach = any(b[2] < sl - 1e-4 for b in hold_bars)
+                if min_low < deep_floor - 1e-4 or any_close_breach:
+                    breach_trade_keys.add(tkey)
+                    items.append({
+                        "id": f"slw_{uid}_{code}_{len(items)}",
+                        "category": "stop_breach",
+                        "category_label": CATEGORY_LABELS["stop_breach"],
+                        "scope": scope_label,
+                        "mode": mode,
+                        "ts": lot["entry_ts"],
+                        "ts_code": code,
+                        "name": lot["name"],
+                        "planned_rule": f"事前立约 1R 止损 {sl:.2f}",
+                        "actual_action": (
+                            f"持仓期曾收盘跌破 1R 线（最低 {min_low:.2f}）未离场"
+                            if any_close_breach else f"盘中深跌至 {min_low:.2f}（越过 1.5R 极值底线 {deep_floor:.2f}）扛单未走"
+                        ),
+                        "equity_diff": round((val_px - sl) * qty, 2) if val_px is not None else None,
+                        "ret_diff_pct": round((val_px / sl - 1.0) * 100.0, 2) if val_px else None,
+                        "verdict": "收盘破位或深跌越过 1.5R 底线仍未执行保护，属真实扛单风险",
+                        "trade_key": f"{uid}:{code}:{lot['entry_ts']}",
+                    })
+                else:
+                    washout_saved += 1
 
         # 2b. 超时未兑现 (horizon_overdue)
         hdays = lot["horizon_days"]
@@ -424,7 +448,7 @@ def _build_audit_items_for_universe(
         if (lot["stop_loss_1r"] is not None and lot["stop_loss_1r"] > 0)
         and (uid, lot["ts_code"], lot["entry_ts"]) not in breach_trade_keys
     )
-    return items, total_lots, compliant_lots
+    return items, total_lots, compliant_lots, washout_saved
 
 
 def build_discipline_audit(
@@ -448,6 +472,7 @@ def build_discipline_audit(
             "horizon_overdue_count": 0,
             "force_override_count": 0,
             "order_cancel_count": 0,
+            "washout_saved_count": 0,
             "total_equity_diff": None,
             "verdict": "暂无交易成交，待宠物开仓后自动开启 1R 纪律与改口/扛单追踪。",
         },
@@ -498,14 +523,16 @@ def build_discipline_audit(
     all_items: list[dict[str, Any]] = []
     total_lots = 0
     compliant_lots = 0
+    washout_saved_total = 0
     for uid, mode, lbl in scopes:
-        u_items, u_lots, u_comp = _build_audit_items_for_universe(
+        u_items, u_lots, u_comp, u_wash = _build_audit_items_for_universe(
             uid=uid, mode=mode, scope_label=lbl, sim_dir=sim_dir,
-            events=all_events, ohlc_map=ohlc_map, live_quotes=live_quotes, stock_names=names,
+            all_events=all_events, ohlc_map=ohlc_map, live_quotes=live_quotes, stock_names=names,
         )
         all_items.extend(u_items)
         total_lots += u_lots
         compliant_lots += u_comp
+        washout_saved_total += u_wash
 
     all_items.sort(key=lambda x: str(x.get("ts") or ""), reverse=True)
     rate = round(compliant_lots / total_lots * 100.0, 1) if total_lots > 0 else None
@@ -541,6 +568,7 @@ def build_discipline_audit(
             "horizon_overdue_count": counts["horizon_overdue"],
             "force_override_count": counts["force_override"],
             "order_cancel_count": counts["order_cancel"],
+            "washout_saved_count": washout_saved_total,
             "total_equity_diff": total_diff,
             "verdict": verdict,
         },

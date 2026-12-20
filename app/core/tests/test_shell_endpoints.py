@@ -186,3 +186,6 @@ def test_shell_document_forbids_cache_and_ships_critical_boot_style(tmp_path: Pa
             assert ":where(.drawer)" in res.text, path
             assert "translateX(-120%)" in res.text, path
             assert ".drawer:not(.on)" not in res.text, path
+            assert 'id="bp-setup-capsule"' in res.text, path
+            assert "#bp-setup-capsule,#launcher-setup-row[hidden]{display:none!important}" in res.text, path
+            assert 'id="btn-launcher-setup"' in res.text, path

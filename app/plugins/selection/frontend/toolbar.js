@@ -135,16 +135,20 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, top30DefaultStrats,
 
   const paintTabs = () => {
     const d = S.data || {}, gs = d.groups || [], t30 = resolveTop30Meta();
+    const cfOf = (x) => (x && x.carried_from) ? String(x.carried_from) : '';
+    const carryTip = (cf) => ` · 沿用 ${cf} 盘后定稿（未参与本次盘中现算）`;
+    const carryBadge = (cf) => cf ? '<span class="n" title="沿用盘后定稿">昨</span>' : '';
     const html = gs.map((x) => {
+      const cf = cfOf(x);
       if (x.key === '精选Top30') {
         const cnt = t30.rows.length, custom = t30.custom;
-        const tip = custom ? `精选Top30（自定义策略：${t30.selected.length ? t30.selected.join(' / ') : '未选'} · 当前 ${cnt} 只）` : '点击切换精选Top30；可在下方「精选策略」自由勾选参与战法';
-        return `<button type="button" class="sel-tab${x.key === S.group ? ' on' : ''}${custom ? ' part' : ''}" data-g="${esc(x.key)}" title="${esc(tip)}">${esc(x.name || x.key)}<span class="n">${cnt}</span>${custom ? `<span class="n">${t30.selected.length}策</span>` : ''}</button>`;
+        const tip = (custom ? `精选Top30（自定义策略：${t30.selected.length ? t30.selected.join(' / ') : '未选'} · 当前 ${cnt} 只）` : '点击切换精选Top30；可在下方「精选策略」自由勾选参与战法') + (cf ? carryTip(cf) : '');
+        return `<button type="button" class="sel-tab${x.key === S.group ? ' on' : ''}${custom ? ' part' : ''}" data-g="${esc(x.key)}" title="${esc(tip)}">${esc(x.name || x.key)}<span class="n">${cnt}</span>${custom ? `<span class="n">${t30.selected.length}策</span>` : ''}${carryBadge(cf)}</button>`;
       }
       const sigs = (d.group_sigs || {})[x.key] || [], sel = P.sigs && P.sigs[x.key], part = Array.isArray(sel) && sigs.length > 1 && sel.length < sigs.length;
       const zgOn = ZG_CLEAN_GROUPS.has(x.key) && P.zgClean !== false && x.clean_count != null, rawCnt = x.count != null ? x.count : (x.rows || []).length;
-      const tip = `${zgOn ? `精纯 ${x.clean_count} / 原始 ${rawCnt} · ` : ''}${sigs.length > 1 ? '点击切换分组；筛「类型」可只显示部分形态' : '点击切换分组'}`;
-      return `<button type="button" class="sel-tab${x.key === S.group ? ' on' : ''}${part ? ' part' : ''}" data-g="${esc(x.key)}" title="${esc(tip)}">${esc(x.name || x.key)}<span class="n">${zgOn ? x.clean_count : rawCnt}</span>${part ? `<span class="n">${sel.length}/${sigs.length}</span>` : ''}</button>`;
+      const tip = `${zgOn ? `精纯 ${x.clean_count} / 原始 ${rawCnt} · ` : ''}${sigs.length > 1 ? '点击切换分组；筛「类型」可只显示部分形态' : '点击切换分组'}${cf ? carryTip(cf) : ''}`;
+      return `<button type="button" class="sel-tab${x.key === S.group ? ' on' : ''}${part ? ' part' : ''}" data-g="${esc(x.key)}" title="${esc(tip)}">${esc(x.name || x.key)}<span class="n">${zgOn ? x.clean_count : rawCnt}</span>${part ? `<span class="n">${sel.length}/${sigs.length}</span>` : ''}${carryBadge(cf)}</button>`;
     }).join('');
     if (S.html.tabs !== html) { S.html.tabs = html; S.el.tabs.innerHTML = html; }
     if (!gs.length) S.el.tabs.innerHTML = '<span class="sel-hint">快照无分组。</span>';
@@ -245,6 +249,8 @@ export function createToolbarRenderer({ S, P, maOf, groupOf, top30DefaultStrats,
     const setNote = (txt) => { S.el.note.hidden = !txt; S.el.note.textContent = txt; };
     if (fr.state === 'stale') return setNote(`⚠ 选股快照已过期：当前快照 ${fr.snapshot_date || '—'}，应产日 ${fr.expected_date || '—'}（${fr.produce_by || '18:00'} 前应有新版）。下表是旧交易日的选股，不是今天的。`);
     if ((d.mode || fr.mode) === 'intraday') {
+      const curGrp = (typeof groupOf === 'function' ? groupOf(S.group) : null) || (d.groups || []).find((g) => g && g.key === S.group) || null;
+      if (curGrp && curGrp.carried_from) return setNote(`⚠ 当前分组「${curGrp.name || curGrp.key || S.group}」未在本次盘中现算范围内，沿用 ${curGrp.carried_from} 盘后定稿（仅行内涨跌幅叠加了实时行情）；点击右上角「盘中现算 ▾」勾选该组后重算。`);
       const meta = d.meta || {}, extra = (meta.notes || []).join('；');
       return setNote(`盘中预估（${meta.generated_at || fr.generated_at || '—'}）：信号与 9 列均按「历史收盘 + 今日实时 bar」重算；量能=至今累计（非全天），14:45 后最接近收盘口径。收盘后盘后链产出快照，本页自动切回盘后定稿。${extra ? ` ${extra}` : ''}`);
     }

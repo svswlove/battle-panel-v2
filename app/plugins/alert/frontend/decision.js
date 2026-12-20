@@ -150,7 +150,12 @@ export function renderReviewDraftsStrip(container, st, replay) {
   const ul = div('al-rv-list');
   list.forEach((d) => {
     const did = draftId(d), row = div('al-rv-row'), info = div('al-rv-info'), main = div('al-rv-main'), ops = div('al-rv-ops');
-    main.append(el('b', '', (d.name || d.code || '大盘') + (d.code ? ` (${d.code})` : '')), el('span', 'al-rv-rule', `${d.type_cn || d.type}${d.value != null ? ' ' + d.value : ''} · TTL ${d.ttl_days || 2}天`));
+    const cStr = String(d.code || '').trim(), nmStr = String(d.name || cStr || '');
+    const playable = Boolean(cStr && (/^\d{6}\.(SH|SZ|BJ)$/i.test(cStr) || /^\d{6}$/.test(cStr)));
+    if (playable) Object.assign(row.dataset, { ctx: 'stock', code: cStr, name: nmStr });
+    const titleB = el('b', '', (d.name || d.code || '大盘') + (d.code ? ` (${d.code})` : ''));
+    if (playable) { Object.assign(titleB.dataset, { openKline: cStr, openName: nmStr }); titleB.style.cursor = 'pointer'; }
+    main.append(titleB, el('span', 'al-rv-rule', `${d.type_cn || d.type}${d.value != null ? ' ' + d.value : ''} · TTL ${d.ttl_days || 2}天`));
     info.append(main); if (d.note) info.append(div('al-rv-note', d.note));
     ops.append(el('button', 'al-rv-btn pri', '一键设预警', { type: 'button', data: { act: 'rv-draft-add', did } }), el('button', 'al-rv-btn', '忽略', { type: 'button', data: { act: 'rv-draft-ignore', did } }));
     row.append(info, ops); ul.append(row);

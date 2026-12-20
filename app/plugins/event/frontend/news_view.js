@@ -42,12 +42,13 @@ export function newsChipsHtml(newsState) {
     const dis = v.id === 'mine' && m.focus && focus.ok === false, active = s.view === v.id, cnt = counts[v.countKey] == null ? '—' : num(counts[v.countKey]);
     return `<button type="button" class="ev-chip${active ? ' is-active' : ''}" data-news-view="${esc(v.id)}" aria-pressed="${active}"${dis ? ` disabled title="${esc(focus.reason || 'focus_levels.json 不可用')}"` : ''}><span>${esc(v.label)}</span><b>${esc(cnt)}</b>${dis ? '<span class="ev-chip-na">关注池不可用</span>' : ''}</button>`;
   }).join('');
-  const removed = Number(cl.removed || 0), noiseTotal = Number(cl.noise_total || 0), hideNoise = !!s.hideNoise;
+  const removed = Number(cl.removed || 0), folded = Number(cl.folded_total || 0), noiseTotal = Number(cl.noise_total || 0), hideNoise = !!s.hideNoise;
   const cleanPill = removed > 0 ? `<span class="ev-clean-badge" title="原始 ${num(cl.raw_total)} 条，清洗合并后 ${num(cl.dedup_total)} 条">已合 ${num(removed)} 条重复</span>` : '';
+  const foldPill = folded > 0 ? `<span class="ev-clean-badge ev-fold-badge" title="同份文件/同场会议共折叠 ${num(folded)} 条细则至 ${num(cl.fold_groups)} 张父卡（展开父卡可查看）">已折 ${num(folded)} 条同源</span>` : '';
   const noiseBtn = (s.view === 'all' && (noiseTotal > 0 || hideNoise)) ? `<button type="button" class="ev-chip ev-noise-btn${hideNoise ? ' is-active' : ''}" data-news-act="toggle-noise" aria-pressed="${hideNoise}" title="隐藏 C 级低噪杂讯与营销软文"><span>过滤噪音</span><b>${num(noiseTotal)}</b></button>` : '';
   const rowsLen = Array.isArray(s.rows) ? s.rows.length : 0, total = s.total == null ? rowsLen : Number(s.total);
   const summary = (s.loading && !rowsLen) ? '快讯加载中…' : `当前视图已展 ${rowsLen} / 共 ${num(total)} 条`;
-  return `${chips}${noiseBtn}${cleanPill}<span class="ev-bar-summary">${esc(summary)}</span>`;
+  return `${chips}${noiseBtn}${cleanPill}${foldPill}<span class="ev-bar-summary">${esc(summary)}</span>`;
 }
 
 function stockCapsulesHtml(row) {
@@ -56,10 +57,17 @@ function stockCapsulesHtml(row) {
   const tags = codes.map((raw, i) => {
     const code = String(raw || '').trim(), norm = normalizeStockCode(code), name = String(names[i] || '').trim(), text = name || code;
     return isPlayableCode(norm)
-      ? `<span class="ev-stk-pill" data-open-kline="${esc(norm)}" data-open-name="${esc(name || norm)}" title="点击打开 ${esc(norm)} K 线">${esc(text)}${name ? ` <small>${esc(code)}</small>` : ''}</span>`
+      ? `<span class="ev-stk-pill" data-ctx="stock" data-code="${esc(norm)}" data-name="${esc(name || norm)}" data-open-kline="${esc(norm)}" data-open-name="${esc(name || norm)}" title="点击打开 ${esc(norm)} K 线">${esc(text)}${name ? ` <small>${esc(code)}</small>` : ''}</span>`
       : `<span class="ev-stk-pill is-plain" title="${esc(code)}">${esc(text)}</span>`;
   }).join('');
   return `<div class="ev-stk-row">${tags}${Number(row.codes_more || 0) > 0 ? `<span class="ev-stk-pill is-plain">+${Number(row.codes_more)} 标的</span>` : ''}</div>`;
+}
+
+function foldMembersHtml(row) {
+  const kids = Array.isArray(row?.fold_members) ? row.fold_members : [];
+  if (!kids.length) return '';
+  const items = kids.map((k) => `<div class="ev-fold-row"><span class="ev-fold-t">${esc(k.time || '--:--')}</span><span class="ev-fold-ttl">${esc(k.title_show || '')}</span></div>`).join('');
+  return `<details class="ev-fold-details" onclick="event.stopPropagation()"><summary class="ev-fold-sum">含 ${kids.length} 条同源细则</summary><div class="ev-fold-list">${items}</div></details>`;
 }
 
 export function newsCardHtml(row, activeUid) {
@@ -68,11 +76,11 @@ export function newsCardHtml(row, activeUid) {
   const cleanBody = cleanNewsContent(r.content, titleShow), catText = String(r.category || '').trim();
   const dotCls = isMine ? 'is-mine' : imp.level >= 3 ? 'is-s3' : r.usability === 'U1' ? 'is-u1' : imp.level === 2 ? 'is-s2' : '';
   return `<div class="ev-nitem${isMine ? ' is-mine' : ''}${imp.level >= 3 ? ' is-high' : ''}"><div class="ev-ntime-col"><span class="ev-ntime">${esc(r.time || '--:--')}</span><span class="ev-ndot ${dotCls}" aria-hidden="true"></span></div>`
-    + `<article class="ev-ncard pv-card card${isMine ? ' is-mine' : ''}${imp.level >= 3 ? ' is-s3' : ''} is-s${imp.level}${isNoise ? ' is-noise' : ''}" data-news-uid="${esc(uid)}" aria-expanded="${!!uid && uid === activeUid}">`
+    + `<article class="ev-ncard pv-card card${isMine ? ' is-mine' : ''}${imp.level >= 3 ? ' is-s3' : ''} is-s${imp.level}${isNoise ? ' is-noise' : ''}" data-ctx="news" data-uid="${esc(uid)}" data-name="${esc(titleShow)}" data-news-uid="${esc(uid)}" aria-expanded="${!!uid && uid === activeUid}">`
     + `<div class="ev-ncard-top"><span class="ev-imp ${imp.cls}" title="${esc(imp.whyText || imp.label)}">${esc(imp.label)}</span>${isMine ? '<span class="ev-mine-tag">跟我有关</span>' : ''}`
     + (r.usability && r.usability !== 'U0' ? `<span class="ev-ubadge ${use.cls}">${esc(use.label)}</span>` : (catText ? `<span class="ev-ubadge is-dim">${esc(catText)}</span>` : ''))
     + `<span class="ev-src-tag" title="${esc(src.title)}">${src.levelLabel ? `<span class="ev-lv-tag">${esc(src.levelLabel)}</span>` : ''}<span>${esc(src.label)}</span><span class="ev-exp-cue">阅读 ↗</span></span></div>`
-    + `<div class="ev-ntitle">${esc(titleShow)}</div>${cleanBody && cleanBody !== titleShow && cleanBody.length > 18 ? `<div class="ev-nsnip">${esc(cleanBody)}</div>` : ''}${stockCapsulesHtml(r)}</article></div>`;
+    + `<div class="ev-ntitle">${esc(titleShow)}</div>${cleanBody && cleanBody !== titleShow && cleanBody.length > 18 ? `<div class="ev-nsnip">${esc(cleanBody)}</div>` : ''}${stockCapsulesHtml(r)}${foldMembersHtml(r)}</article></div>`;
 }
 
 function modalMembersHtml(members, groupSources) {

@@ -28,8 +28,8 @@ STYLE_PROFILES_META: dict[str, dict[str, Any]] = {
         "blocked_wake_text": "全部 6 类哨兵自由编排",
         "default_cooldown_min": 10,
         "min_cooldown_min": 1,
-        "prefer_fixed_pulses": ["pulse_0925", "pulse_1440", "pulse_1505"],
-        "pulse_text": "早盘 09:25 · 尾盘 14:40 · 收盘 15:05（可自定义规则）",
+        "prefer_fixed_pulses": ["pulse_0900", "pulse_0925", "pulse_1230", "pulse_1440", "pulse_2100_nightly", "pulse_2100_weekly"],
+        "pulse_text": "09:00 晨读 · 09:25 竞价 · 12:30 午整 · 14:40 尾审 · 21:00 复盘（周五/六静默、周日周结 · 免扣AP）",
     },
     "short_term": {
         "id": "short_term",
@@ -50,8 +50,8 @@ STYLE_PROFILES_META: dict[str, dict[str, Any]] = {
         "blocked_wake_text": "全部 6 类哨兵自由编排",
         "default_cooldown_min": 3,
         "min_cooldown_min": 1,
-        "prefer_fixed_pulses": ["pulse_0925", "pulse_1440", "pulse_1505"],
-        "pulse_text": "早盘 09:25 · 尾盘 14:40 · 收盘 15:05（可自定义规则）",
+        "prefer_fixed_pulses": ["pulse_0900", "pulse_0925", "pulse_1230", "pulse_1440", "pulse_2100_nightly", "pulse_2100_weekly"],
+        "pulse_text": "09:00 晨读 · 09:25 竞价 · 12:30 午整 · 14:40 尾审 · 21:00 复盘（周五/六静默、周日周结 · 免扣AP）",
     },
     "value": {
         "id": "value",
@@ -72,8 +72,8 @@ STYLE_PROFILES_META: dict[str, dict[str, Any]] = {
         "blocked_wake_text": "全部 6 类哨兵自由编排",
         "default_cooldown_min": 30,
         "min_cooldown_min": 1,
-        "prefer_fixed_pulses": ["pulse_0925", "pulse_1440", "pulse_1505"],
-        "pulse_text": "早盘 09:25 · 尾盘 14:40 · 收盘 15:05（可自定义规则）",
+        "prefer_fixed_pulses": ["pulse_0900", "pulse_0925", "pulse_1230", "pulse_1440", "pulse_2100_nightly", "pulse_2100_weekly"],
+        "pulse_text": "09:00 晨读 · 09:25 竞价 · 12:30 午整 · 14:40 尾审 · 21:00 复盘（周五/六静默、周日周结 · 免扣AP）",
     },
 }
 
@@ -120,7 +120,7 @@ def build_sentinel_status(
     today_d8 = cur_dt.strftime("%Y%m%d")
 
     state = "NEVER_STARTED"
-    state_label = "尚未启动外置哨兵"
+    state_label = "内置哨兵待命"
     tone = "dim"
     age_sec: int | None = None
     last_hb_at = ""
@@ -149,13 +149,13 @@ def build_sentinel_status(
         stale_limit = max(60.0, float(interval_s or 15.0) * 3.0)
         raw_status = str(hb.get("status") or "").upper()
         if raw_status == "STOPPED":
-            state, state_label, tone = "STOPPED", "外置哨兵已停止", "paused"
+            state, state_label, tone = "STOPPED", "后台哨兵已暂停", "paused"
         elif age_sec is None or age_sec > stale_limit:
-            state, state_label, tone = "STALE", "心跳超时（需启动 --loop）", "warn"
+            state, state_label, tone = "STALE", "等待网关哨兵心跳", "warn"
         elif raw_status == "OFF_HOURS" or str(hb.get("skipped_reason") or "") == "off_trading_hours":
-            state, state_label, tone = "OFF_HOURS", "休市待命（心跳正常）", "sleeping"
+            state, state_label, tone = "OFF_HOURS", "休市待命（内置哨兵在线）", "sleeping"
         else:
-            state, state_label, tone = "RUNNING", "外置哨兵巡检中", "online"
+            state, state_label, tone = "RUNNING", "内置哨兵自动巡检中", "online"
 
     aid = str(seat.get("agent_id") or "") if isinstance(seat, dict) else ""
     ap = (seat.get("ap") if isinstance(seat, dict) and isinstance(seat.get("ap"), dict) else {"daily_budget": 8, "used_today": 0, "remaining": 8})
@@ -192,10 +192,26 @@ def build_sentinel_status(
                     "ap_remaining": None,
                 })
 
+    s_doc = seat if isinstance(seat, dict) else {}
+    bs = s_doc.get("bound_session") if isinstance(s_doc.get("bound_session"), dict) else {}
+    bs_state = str(bs.get("state") or "").upper()
+    if s_doc.get("status") == "PAUSED":
+        wake_channel_label = "⏸ 休战静音中（0 Token 消耗）"
+    elif bs_state == "LOST":
+        wake_channel_label = "⚠️ 原看盘会话已清理 · 待换新会话接续"
+    elif bs.get("session_id"):
+        h_lbl = str(bs.get("host_label") or bs.get("host") or "本机")
+        a_lbl = str(bs.get("agent_name") or bs.get("agent_id") or "").strip()
+        who = f"{h_lbl} · {a_lbl}" if a_lbl and a_lbl != h_lbl else h_lbl
+        wake_channel_label = f"🔒 原会话自动续聊（{who}）"
+    else:
+        wake_channel_label = "⏳ 报到后自动锁定看盘会话"
+
     return {
         "state": state,
         "state_label": state_label,
         "tone": tone,
+        "wake_channel_label": wake_channel_label,
         "last_heartbeat_at": last_hb_at,
         "age_sec": age_sec,
         "interval_s": interval_s,
@@ -209,5 +225,5 @@ def build_sentinel_status(
         "unread_count": unread_count,
         "ap": ap,
         "recent_hits": recent_items[:8],
-        "start_command": "python -m tools.agent_arena wake-loop --loop --interval 15",
+        "start_command": "python -m tools.agent_arena serve --port 8819",
     }

@@ -174,6 +174,11 @@ func NewGatewayServer(rt *AppRuntime) *GatewayServer {
 	mux.HandleFunc("/api/launcher/open-panel", g.handleOpenPanel)
 	mux.HandleFunc("/api/launcher/open-external", g.handleOpenExternal)
 	mux.HandleFunc("/api/launcher/skill-prompt", g.handleSkillPrompt)
+	mux.HandleFunc("/api/launcher/arena-gateway", g.handleArenaGateway)
+	mux.HandleFunc("/api/launcher/skin-packs/catalog", g.handleSkinPacksCatalog)
+	mux.HandleFunc("/api/launcher/skin-packs/install", g.handleSkinPacksInstall)
+	mux.HandleFunc("/api/launcher/skin-packs/upload", g.handleSkinPacksUpload)
+	mux.HandleFunc("/api/launcher/skin-packs/uninstall", g.handleSkinPacksUninstall)
 	mux.HandleFunc("/api/shell/restart", g.handleShellRestartIntercept)
 	mux.HandleFunc("/", g.handleProxy)
 

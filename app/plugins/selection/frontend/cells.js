@@ -200,14 +200,14 @@ export function sectorCell(sec, ml, con, tc) {
 export function hintCell(r, S) {
   const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6Of(r)] : null;
   const ntypeBroken = !!(r.defense && r.defense.ntype_broken && RIGHT_SIDE_GROUPS.has(S && S.group));
-  const stealth = !!(r && r.risk_badge && r.risk_badge.stealth_dist), hasRs = !!(r && isNum(r.rs_u40_20d));
+  const hasRs = !!(r && isNum(r.rs_u40_20d));
   const rsNum = hasRs ? Number(r.rs_u40_20d) : null, rsWeak = hasRs && (r.rs_u40_ok === false || rsNum < 0);
   const rsChip = hasRs ? { cls: rsWeak ? 'warn' : 'rs', txt: `${rsWeak ? '跑输 ' : '跑赢 '}${rsNum >= 0 ? '+' : ''}${rsNum.toFixed(1)}%` } : null;
-  const chips = stealth ? [{ cls: 'bad', txt: '5m暗中派发' }] : [];
+  const chips = [];
   const render = (fb) => (chips.length ? `<div class="sel-hints">${chips.map((c) => `<span class="sel-htag ${c.cls}">${esc(c.txt)}</span>`).join('')}</div>` : `<span class="mut">${fb}</span>`);
   if (!h) { if (ntypeBroken) chips.push({ cls: 'warn', txt: '结构已破' }); if (rsChip) chips.push(rsChip); return render('—'); }
   const alerts = Array.isArray(h[2]) ? h[2] : [], wave = Number(h[1] || 0), highs = Array.isArray(h[3]) ? h[3] : [];
-  const hasBad = stealth || alerts.some((a) => a && a[0] === 'bad');
+  const hasBad = alerts.some((a) => a && a[0] === 'bad');
   for (const a of alerts) { if (chips.length >= 2) break; if (a && a[1]) chips.push({ cls: a[0] === 'bad' ? 'bad' : 'warn', txt: a[1] }); }
   if (ntypeBroken && chips.length < 2) chips.push({ cls: 'warn', txt: '结构已破' });
   if (rsWeak && chips.length < 3) chips.push(rsChip);
@@ -217,8 +217,7 @@ export function hintCell(r, S) {
   return render('平稳观察');
 }
 export function hintTip(r, S) {
-  const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6Of(r)] : null, parts = [], rb = r && r.risk_badge, d = r.defense;
-  if (rb && rb.stealth_dist) { const p = (v) => (v != null ? `${Math.round(Number(v) * 100)}%` : '—'); parts.push(`5m暗中派发（近5日Smart-Money Q分位 ${p(rb.sm_q_pct)}，均价上方占比分位 ${p(rb.vwap_pct)}）`); }
+  const h = (S && S.hints && S.hints.state === 'ok') ? S.hints.map[code6Of(r)] : null, parts = [], d = r.defense;
   if (h) { if (h[4]) parts.push(h[4]); if (h[7] != null) parts.push(`板块核心分 ${Number(h[7]).toFixed(1)}${h[8] ? `（板块第${h[8]}名）` : ''}`); }
   if (r && isNum(r.rs_u40_20d)) { const n = Number(r.rs_u40_20d), wk = r.rs_u40_ok === false || n < 0; parts.push(`20日相对U40均值 ${wk ? '' : '+'}${n.toFixed(1)}%（${wk ? '跑输均值，不入精纯Tier-1' : '跑赢均值≥0%，F6达标'}）`); }
   if (d) { const t = d.distance_pct, lb = d.label || d.kind || '防线'; if (d.status === 'broken_all' || (t != null && Number(t) < 0)) parts.push(`止损参考：全破 ${pct(t)}`); else if (t != null) parts.push(`止损参考：${lb} ${pct(t)}`); }

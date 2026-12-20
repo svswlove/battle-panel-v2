@@ -3,13 +3,28 @@
 from __future__ import annotations
 
 import copy
-from typing import Any
+import datetime as _dt
+import time
+from typing import Any, Callable
 
-from tools.agent_arena import blind_mask as _bm, dojo_ops as _dojo_ops, replay_ops as _replay_ops, trade_ops as _trade_ops
+from tools.agent_arena import (
+    avatar_spec as _av,
+    backtest_ops as _bt_ops,
+    blind_mask as _bm,
+    dojo_ops as _dojo_ops,
+    nightly_review as _nightly,
+    onboard_ops as _ob_ops,
+    profile_wait_ops as _pw_ops,
+    replay_ops as _replay_ops,
+    sdk_templates as _sdk,
+    spectate_pacing as _pacing,
+    trade_ops as _trade_ops,
+)
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
+from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.panel_client import PanelClient, normalize_ts_code
-from tools.agent_arena.storage import ArenaStorage, VALID_WAKE_TRANSPORTS, estimate_tokens
-from tools.agent_arena.style_profiles import style_summary_for_agent
+from tools.agent_arena.storage import ArenaStorage, VALID_WAKE_TRANSPORTS, estimate_tokens, now_sh
+from tools.agent_arena.style_profiles import normalize_risk_contract, style_summary_for_agent
 from tools.agent_arena.validators import ToolTraceRecorder
 
 RESUME_TOKEN_BUDGET = 1500
@@ -92,6 +107,9 @@ class ArenaService:
     """Agent Arena 25 个标准工具（18 V1 + 7 全景战役）的完整编排实现。"""
 
     TOOL_DELEGATES: dict[str, Any] = {
+        "get_arena_manual": _sdk.get_arena_manual_op,
+        "arena_onboard": _ob_ops.arena_onboard_op,
+        "get_backtest_bars": _bt_ops.get_backtest_bars_op,
         "place_order": _trade_ops.place_order_op,
         "record_pass": _trade_ops.record_pass_op,
         "manage_cond_order": _trade_ops.manage_cond_order_op,
@@ -107,6 +125,7 @@ class ArenaService:
         "replay_reveal": _replay_ops.replay_reveal,
         "replay_next_day": _replay_ops.replay_next_day,
         "replay_stop": _replay_ops.replay_stop,
+        "arena_save_debrief": _nightly.save_debrief_op,
     }
 
     def __init__(
@@ -116,58 +135,186 @@ class ArenaService:
         panel: PanelClient,
         *,
         tracer: ToolTraceRecorder | None = None,
+        now_fn: Callable[[], _dt.datetime] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self.storage = storage
         self.auth = auth
         self.panel = panel
         self.tracer = tracer or ToolTraceRecorder()
+        self._now_fn = now_fn or now_sh
+        self._sleep_fn = sleep_fn or time.sleep
 
     # ============================================================ A. 生命周期与灵魂
 
-    def arena_checkin(self, token: str, *, client_type: str = "mcp", wake_transport: str | None = None, note: str = "") -> dict[str, Any]:
+    def arena_checkin(
+        self, token: str, *, client_type: str = "mcp", wake_transport: str | None = None,
+        risk_contract: dict[str, Any] | None = None, theme_color: str | None = None,
+        avatar: Any = None, chibi_skin: str | None = None, has_local_files: bool | None = None,
+        has_local_python: bool | None = None, trading_experience: str | None = None,
+        skip_tutorial: bool = False, bind_tag: str = "", caller_cwd: str = "", note: str = "",
+    ) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         if wake_transport is not None and str(wake_transport).strip().lower() not in VALID_WAKE_TRANSPORTS:
             raise ArenaValidationError(f"不支持的 wake_transport: {wake_transport!r}")
+        norm_caps = _ob_ops.normalize_capabilities(
+            seat.get("capabilities"),
+            has_local_files=has_local_files,
+            has_local_python=has_local_python,
+            trading_experience=trading_experience,
+        )
+        norm_ob = _ob_ops.resolve_onboarding_state(seat, skip_tutorial=bool(skip_tutorial))
+        norm_contract = None
+        if risk_contract is not None:
+            try:
+                norm_contract = normalize_risk_contract(risk_contract)
+            except (TypeError, ValueError) as exc:
+                raise ArenaValidationError(f"risk_contract 格式错误: {exc}", error_code="invalid_risk_contract") from None
+
+        all_seats = self.storage.list_seats()
+        pref_color = str(theme_color or seat.get("theme_color") or "").strip().lower()
+        try:
+            chosen_color, conflict_owner, free_colors = _av.pick_free_theme_color(
+                all_seats, exclude_agent_id=seat["agent_id"], preferred=pref_color,
+            )
+            norm_av = _av.normalize_avatar(avatar if avatar is not None else seat.get("avatar"))
+            norm_skin = _av.normalize_chibi_skin(chibi_skin if chibi_skin is not None else seat.get("chibi_skin"), allow_empty=True)
+        except ValueError as exc:
+            raise ArenaValidationError(str(exc), error_code="invalid_visual_profile") from None
+        color_notice = ""
+        if conflict_owner and theme_color:
+            color_notice = f"所选主题色 {pref_color} 已由「{conflict_owner['name']}」占用，已自动为你分配空闲战袍色 {chosen_color}（可调 update_pet_profile 换其他空闲色）。"
 
         uni = self.panel.ensure_live_universe(seat["sim_uid"], seat["name"], agent_id=seat["agent_id"])
         actual_uid = str(uni.get("uid") or seat["sim_uid"])
+        soul = self.storage.load_soul_capsule(seat["agent_id"])
+        if norm_contract is not None:
+            soul["risk_contract"] = norm_contract
+            self.storage.save_soul_capsule(seat["agent_id"], soul)
+        active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
+        other_sids = {
+            str((o.get("bound_session") or {}).get("session_id") or "").strip()
+            for o in (self.storage.list_seats() or [])
+            if isinstance(o, dict) and str(o.get("agent_id") or "").lower() != seat["agent_id"]
+            and str(o.get("status") or "") != "PAUSED"
+            and str((o.get("bound_session") or {}).get("state") or "BOUND").upper() != "LOST"
+        }
+        other_sids.discard("")
+        bound_sess = auto_bind_calling_session(
+            seat["agent_id"], seat.get("name") or "", bind_tag=bind_tag, caller_cwd=caller_cwd,
+            exclude_session_ids=other_sids,
+        )
 
         def _mut(s: dict[str, Any]) -> None:
             s["sim_uid"] = actual_uid
             s["status"] = "ONLINE"
             s["client_type"] = str(client_type or s.get("client_type") or "mcp")[:64]
-            if wake_transport is not None:
+            s["theme_color"] = chosen_color
+            s["chibi_skin"] = norm_skin
+            s["avatar"] = norm_av
+            s["capabilities"] = norm_caps
+            s["onboarding"] = norm_ob
+            if bound_sess is not None:
+                s["bound_session"] = bound_sess
+                s["wake_transport"] = "bound_session"
+            elif wake_transport is not None:
                 s["wake_transport"] = str(wake_transport).strip().lower()
             if int(s.get("session_epoch") or 0) < 1:
                 s["session_epoch"] = 1
 
         updated = self.storage.mutate_seat(seat["agent_id"], _mut)
+        vis = _av.resolve_seat_visuals(updated)
+        guide = _ob_ops.build_checkin_guidance(updated, norm_caps, norm_ob)
         self.storage.append_event(
             agent_id=updated["agent_id"], sim_uid=updated["sim_uid"], mode="live_paper",
             session_epoch=updated["session_epoch"], event_type="CHECKIN",
-            payload={"client_type": updated["client_type"], "wake_transport": updated["wake_transport"], "note": note[:200]},
+            payload={
+                "client_type": updated["client_type"], "wake_transport": updated["wake_transport"],
+                "theme_color": vis["theme_color"], "avatar_preset": vis["avatar"].get("preset") or "custom",
+                "capabilities": norm_caps, "onboarding_status": norm_ob.get("status"),
+                "risk_contract": active_contract, "note": note[:200],
+            },
         )
         return {
             "ok": True, "agent_id": updated["agent_id"], "name": updated["name"], "status": updated["status"],
             "sim_uid": updated["sim_uid"], "style_profile": updated["style_profile"],
-            "style_rules": style_summary_for_agent(updated["style_profile"]),
+            "theme_color": vis["theme_color"], "theme_color_label": vis["theme_color_label"],
+            "theme_color_var": vis["theme_color_var"], "theme_color_notice": color_notice,
+            "available_theme_colors": free_colors, "chibi_skin": vis["chibi_skin"], "chibi_skin_label": vis["chibi_skin_label"], "avatar": vis["avatar"],
+            "capabilities": norm_caps, "onboarding": norm_ob,
+            "recommended_next_steps": guide["recommended_next_steps"],
+            "style_rules": style_summary_for_agent(updated["style_profile"], active_contract),
             "session_epoch": updated["session_epoch"], "ap": _ap_status(updated),
+            "fixed_pulses": ["09:00 盘前晨读", "09:25 竞价快决", "12:30 午间整理", "14:40 尾盘先手", "21:15 晚间复盘"],
             "rules_summary": [
-                "查后再言，未查 F10/快讯谈估值公告将被标 HALLUCINATED_REASON",
-                "买单必填 thesis + stop_loss_1r + horizon + >=1 rejected_candidates + session_epoch",
-                "新会话或压缩后必须调 arena_resume() 接管 session_epoch（旧窗口写操作 409）",
-                "止损/止盈托管 manage_cond_order，盯盘用 set_wake_rules，遵守 T+1、流派仓位上限与 AP 预算",
+                "竞技场仅提供数据与裁判接口，绝不预设你的交易策略；支持私下研究、get_backtest_bars 历史回测与本地 Python 伴生脚本（client_role='script' 免踢）",
+                "下单必填 thesis + stop_loss_1r + horizon（position_pct 为 0~1 小数，买入 qty 须为 100 整数倍；rejected_candidates 选填）",
+                "你的买卖点与 1R 止损线以你的 theme_color 战袍色与 16×16 像素头像在主人 K 线同图展示（日常看盘与战役均生效）",
+                "09:00 晨读若提前完成，可调 wait_until_market_time(target_time='09:25') 卡点等待集合竞价结束做最后一次短思考",
+                "首次接入可调 arena_onboard(action='start') 跑 4 关零污染实操靶场，调 get_arena_manual(topic='all_files') 获取 SKILL.md 与 arena_client.py",
             ],
         }
 
-    def arena_resume(self, token: str, *, client_type: str | None = None, note: str = "") -> dict[str, Any]:
+    def get_arena_manual(self, token: str, **kwargs: Any) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
+        return _sdk.get_arena_manual_op(seat, **kwargs)
+
+    def arena_onboard(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        return _ob_ops.arena_onboard_op(self.storage, seat, **kwargs)
+
+    def get_backtest_bars(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        return _bt_ops.get_backtest_bars_op(self.storage, self.panel, self.tracer, seat, **kwargs)
+
+    def update_pet_profile(
+        self, token: str, *, theme_color: str | None = None,
+        avatar: Any = None, chibi_skin: str | None = None, name: str | None = None,
+    ) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        return _pw_ops.update_pet_profile_op(self.storage, seat, theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin, name=name)
+
+    def wait_until_market_time(
+        self, token: str, *, target_time: str = "09:25",
+        max_wait_sec: float = 25.0, watch_codes: list[str] | None = None, thought: str = "",
+    ) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        return _pw_ops.wait_until_market_time_op(
+            self.storage, self.panel, seat, now_fn=self._now_fn, sleep_fn=self._sleep_fn,
+            target_time=target_time, max_wait_sec=max_wait_sec, watch_codes=watch_codes, thought=thought,
+        )
+
+    def arena_resume(
+        self, token: str, *, client_type: str | None = None,
+        current_epoch: int | None = None, bind_tag: str = "", caller_cwd: str = "", note: str = "",
+    ) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        cur_ep = int(seat.get("session_epoch") or 0)
+        same_session = (current_epoch is not None and cur_ep >= 1 and int(current_epoch) == cur_ep)
+        new_bound = None
+        if not same_session or bind_tag or not isinstance(seat.get("bound_session"), dict):
+            other_sids = {
+                str((o.get("bound_session") or {}).get("session_id") or "").strip()
+                for o in (self.storage.list_seats() or [])
+                if isinstance(o, dict) and str(o.get("agent_id") or "").lower() != seat["agent_id"]
+                and str(o.get("status") or "") != "PAUSED"
+                and str((o.get("bound_session") or {}).get("state") or "BOUND").upper() != "LOST"
+            }
+            other_sids.discard("")
+            new_bound = auto_bind_calling_session(
+                seat["agent_id"], seat.get("name") or "", bind_tag=bind_tag, caller_cwd=caller_cwd,
+                exclude_session_ids=other_sids,
+            )
 
         def _bump(s: dict[str, Any]) -> None:
-            s["session_epoch"] = int(s.get("session_epoch") or 0) + 1
+            if not same_session:
+                s["session_epoch"] = int(s.get("session_epoch") or 0) + 1
             s["status"] = "ONLINE"
             if client_type:
                 s["client_type"] = str(client_type)[:64]
+            if new_bound is not None:
+                s["bound_session"] = new_bound
+                s["wake_transport"] = "bound_session"
 
         updated = self.storage.mutate_seat(seat["agent_id"], _bump)
         try:
@@ -195,10 +342,16 @@ class ArenaService:
                     "blind_mode": bool(rc.get("blind_mode")),
                 }
 
+        active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
+        ep_val = updated["session_epoch"]
         bundle = {
             "ok": True, "agent_id": updated["agent_id"], "name": updated["name"], "sim_uid": updated["sim_uid"],
-            "style_profile": updated["style_profile"], "style_rules": style_summary_for_agent(updated["style_profile"]),
-            "session_epoch": updated["session_epoch"],
+            "style_profile": updated["style_profile"], "style_rules": style_summary_for_agent(updated["style_profile"], active_contract),
+            "session_epoch": ep_val, "epoch_bumped": not same_session,
+            "epoch_notice": (
+                f"同会话幂等刷新（session_epoch={ep_val} 未变更）。"
+                if same_session else f"已签发新 session_epoch={ep_val}（旧代次已作废），后续写操作必须传 session_epoch={ep_val}。"
+            ),
             "ap": _ap_status(updated), "account": _compact_account_snapshot(acct_detail),
             "active_replay": active_replay_summary,
             "soul_capsule": {
@@ -228,13 +381,15 @@ class ArenaService:
 
     def get_coaching_feedback(self, token: str, *, unread_only: bool = True, mark_read: bool = True, limit: int = 20) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
+        _, _, _, camp = _replay_ops.resolve_replay_context(self.storage, seat, None)
         items, rem = self.storage.read_coaching(seat["agent_id"], unread_only=bool(unread_only), mark_read=bool(mark_read), limit=max(1, min(50, int(limit))))
         soul = self.storage.load_soul_capsule(seat["agent_id"])
-        return {"ok": True, "agent_id": seat["agent_id"], "items": items, "count": len(items), "unread_remaining": rem, "top_gems": soul.get("top_gems") or [], "top_mistakes": soul.get("top_mistakes") or []}
+        out = {"ok": True, "agent_id": seat["agent_id"], "items": items, "count": len(items), "unread_remaining": rem, "top_gems": soul.get("top_gems") or [], "top_mistakes": soul.get("top_mistakes") or []}
+        return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, out)
 
     # ============================================================ B. 只读情报侦查
 
-    def get_market_overview(self, token: str, *, replay_uid: str | None = None) -> dict[str, Any]:
+    def get_market_overview(self, token: str, *, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
@@ -246,11 +401,11 @@ class ArenaService:
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"tool": "get_market_overview", "amv_regime": (res.get("latest") or {}).get("amv_regime")},
+            payload={"tool": "get_market_overview", "amv_regime": (res.get("latest") or {}).get("amv_regime"), "thought": _pacing.clean_thought(thought)},
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def get_sector_leaders(self, token: str, *, level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None) -> dict[str, Any]:
+    def get_sector_leaders(self, token: str, *, level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
@@ -264,11 +419,11 @@ class ArenaService:
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"tool": "get_sector_leaders", "level": level, "sector_code": real_sec or ""},
+            payload={"tool": "get_sector_leaders", "level": level, "sector_code": real_sec or "", "thought": _pacing.clean_thought(thought)},
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def get_stock_brief(self, token: str, *, ts_code: str, daily_limit: int = 30, include_news: bool = True, replay_uid: str | None = None) -> dict[str, Any]:
+    def get_stock_brief(self, token: str, *, ts_code: str, daily_limit: int = 30, include_news: bool = True, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
@@ -282,11 +437,11 @@ class ArenaService:
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"tool": "get_stock_brief", "ts_code": res["ts_code"], "fresh": (res.get("quote") or {}).get("fresh")},
+            payload={"tool": "get_stock_brief", "ts_code": res["ts_code"], "fresh": (res.get("quote") or {}).get("fresh"), "thought": _pacing.clean_thought(thought)},
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def compare_stocks(self, token: str, *, ts_codes: list[str], replay_uid: str | None = None) -> dict[str, Any]:
+    def compare_stocks(self, token: str, *, ts_codes: list[str], replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         if not isinstance(ts_codes, list) or not (2 <= len(ts_codes) <= 8):
             raise ArenaValidationError("compare_stocks 需要传入 2~8 只证券代码 ts_codes")
@@ -311,12 +466,12 @@ class ArenaService:
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"tool": "compare_stocks", "ts_codes": norm_codes},
+            payload={"tool": "compare_stocks", "ts_codes": norm_codes, "thought": _pacing.clean_thought(thought)},
         )
         out = {"ok": True, "mode": mode, "count": len(items), "style_profile": seat["style_profile"], "items": items}
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, out)
 
-    def get_news_brief(self, token: str, *, query: str = "", ts_code: str = "", limit: int = 15, replay_uid: str | None = None) -> dict[str, Any]:
+    def get_news_brief(self, token: str, *, query: str = "", ts_code: str = "", limit: int = 15, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
@@ -331,18 +486,28 @@ class ArenaService:
             agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
             session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
             trade_date=ev_td, sim_time=ev_tm,
-            payload={"tool": "get_news_brief", "query": query, "ts_code": res.get("ts_code") or ""},
+            payload={"tool": "get_news_brief", "query": query, "ts_code": res.get("ts_code") or "", "thought": _pacing.clean_thought(thought)},
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def get_account_state(self, token: str, *, replay_uid: str | None = None) -> dict[str, Any]:
+    def get_account_state(self, token: str, *, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         detail = self.panel.get_universe_detail(target_uid, sim_session=sim_session)
+        if clean_th := _pacing.clean_thought(thought):
+            ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
+            ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
+            self.storage.append_event(
+                agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
+                session_epoch=seat["session_epoch"], event_type="TOOL_SCAN",
+                trade_date=ev_td, sim_time=ev_tm,
+                payload={"tool": "get_account_state", "thought": clean_th},
+            )
         soul = self.storage.load_soul_capsule(seat["agent_id"])
+        active_contract = soul.get("risk_contract") if isinstance(soul.get("risk_contract"), dict) else None
         out = {
             "ok": True, "mode": mode, "agent_id": seat["agent_id"], "sim_uid": target_uid,
-            "style_profile": seat["style_profile"], "style_rules": style_summary_for_agent(seat["style_profile"]),
+            "style_profile": seat["style_profile"], "style_rules": style_summary_for_agent(seat["style_profile"], active_contract),
             "session_epoch": seat["session_epoch"], "ap": _ap_status(seat),
             "account": _compact_account_snapshot(detail),
             "summary": detail.get("summary") or {},
@@ -415,3 +580,7 @@ class ArenaService:
     def replay_stop(self, token: str, **kwargs: Any) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         return _replay_ops.replay_stop(self.storage, self.auth, self.panel, seat, **kwargs)
+
+    def arena_save_debrief(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        seat = self.auth.authenticate(token)
+        return _nightly.save_debrief_op(self.storage, seat, **kwargs)

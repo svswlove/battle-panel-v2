@@ -26,6 +26,8 @@ _F10_CLAIM_RE = re.compile(
 )
 _NEWS_CLAIM_RE = re.compile(r"(公告|快讯|中标|减持计划|业绩快报|突发消息|利好消息)")
 _CHIPS_CLAIM_RE = re.compile(r"(筹码峰|获利盘|套牢盘|筹码集中)")
+_EXTERNAL_RESEARCH_RE = re.compile(r"(回测|脚本|量化|自研|模型信号|师父|私下复盘|本地指标)")
+VALID_EXTERNAL_EVIDENCE_SOURCES: frozenset[str] = frozenset({"external", "backtest", "script", "coaching", "local"})
 
 
 class ToolTraceRecorder:
@@ -109,36 +111,79 @@ def validate_place_order(
     order_type: str = "limit",
     price: float | None = None,
     rejected_candidates: list[dict[str, Any]] | None = None,
+    require_rejected_candidates: bool = False,
     max_slippage_pct: float | None = None,
     allow_stale_limit: bool = False,
     quote: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """白盒下单硬校验：必填字段 + 止损方向 + 淘汰股 + 行情新鲜度守门 + 滑点保护。"""
+    """白盒下单硬校验：必填字段 + 整手股数 + 止损方向 + 可选淘汰股 + 行情新鲜度守门 + 滑点保护。"""
     ts = normalize_ts_code(ts_code)
     if not ts:
-        raise ArenaValidationError(f"非法证券代码: {ts_code!r}", error_code="invalid_ts_code")
+        raise ArenaValidationError(
+            f"非法证券代码: {ts_code!r}",
+            error_code="invalid_ts_code",
+            details={"fix_hint": "请传 6 位 A 股代码或带后缀代码，如 '600519.SH'、'000001.SZ'、'300750.SZ'。"},
+        )
     side_u = str(side or "").strip().upper()
     if side_u not in ("BUY", "SELL"):
-        raise ArenaValidationError(f"非法方向 side: {side!r}（仅允许 BUY / SELL）", error_code="invalid_side")
+        raise ArenaValidationError(
+            f"非法方向 side: {side!r}（仅允许 BUY / SELL）",
+            error_code="invalid_side",
+            details={"fix_hint": "买入请传 side='BUY'，卖出请传 side='SELL'。"},
+        )
     otype = str(order_type or "limit").strip().lower()
     if otype not in ("limit", "market"):
-        raise ArenaValidationError(f"非法委托方式 order_type: {order_type!r}（仅允许 limit / market）")
+        raise ArenaValidationError(
+            f"非法委托方式 order_type: {order_type!r}（仅允许 limit / market）",
+            details={"fix_hint": "限价单传 order_type='limit' 并配 price，市价单传 order_type='market'。"},
+        )
+    if position_pct is not None:
+        pct_v = float(position_pct)
+        if pct_v <= 0.0 or pct_v > 1.0:
+            raise ArenaValidationError(
+                f"position_pct={position_pct!r} 越界：必须传入 (0, 1] 小数比例（如 20% 仓位请传 0.2，勿传百分比 20）",
+                error_code="invalid_position_pct",
+                details={"fix_hint": f"请将 position_pct 改为 0~1 小数，例如 {round(min(1.0, max(0.05, pct_v / 100.0)), 2) if pct_v > 1 else 0.2}。"},
+            )
     if (qty is None or int(qty) <= 0) and (position_pct is None or float(position_pct) <= 0):
-        raise ArenaValidationError("qty 与 position_pct 必须至少提供一个正值", error_code="invalid_qty")
+        raise ArenaValidationError(
+            "qty 与 position_pct 必须至少提供一个正值",
+            error_code="invalid_qty",
+            details={"fix_hint": "按固定股数买请传 qty=100（100的整数倍），按比例买请传 position_pct=0.2。"},
+        )
+    if side_u == "BUY" and qty is not None and (int(qty) <= 0 or int(qty) % 100 != 0):
+        near_lot = max(100, (int(qty) // 100) * 100)
+        raise ArenaValidationError(
+            f"A股买入股数 qty={qty} 非法：买单必须是 100 股（1 手）的正整数倍",
+            error_code="odd_lot_buy_rejected",
+            details={"fix_hint": f"请将买入 qty 调整为 100 的正整数倍，例如 qty={near_lot}。"},
+        )
     thesis_s = str(thesis or "").strip()
     if len(thesis_s) < 8:
-        raise ArenaValidationError("白盒铁律：thesis（交易逻辑）不能为空且至少 8 字", error_code="missing_thesis")
+        raise ArenaValidationError(
+            "白盒铁律：thesis（交易逻辑）不能为空且至少 8 字",
+            error_code="missing_thesis",
+            details={"fix_hint": "请用至少 8 个字简明记录本次买卖的真实依据（回测信号、量价承接或离场理由均可）。"},
+        )
     horizon_s = str(horizon or "").strip()
     if not horizon_s:
-        raise ArenaValidationError("白盒铁律：horizon（预期持仓周期）不能为空", error_code="missing_horizon")
+        raise ArenaValidationError(
+            "白盒铁律：horizon（预期持仓周期）不能为空",
+            error_code="missing_horizon",
+            details={"fix_hint": "请传入预期周期，如 '1-3d'、'5d'、'2w' 或卖出时传 'exit'。"},
+        )
     if stop_loss_1r is None or float(stop_loss_1r) <= 0:
-        raise ArenaValidationError("白盒铁律：stop_loss_1r（事前 1R 止损价）必须为正数", error_code="missing_stop_loss_1r")
+        raise ArenaValidationError(
+            "白盒铁律：stop_loss_1r（事前 1R 止损价）必须为正数",
+            error_code="missing_stop_loss_1r",
+            details={"fix_hint": "买入请传严格低于买入价的事前 1R 逻辑失效位（会在 K 线同图画出止损虚线）。"},
+        )
     sl_val = round(float(stop_loss_1r), 4)
 
     norm_rej = validate_rejected_candidates(
         rejected_candidates,
         target_ts_code=ts,
-        required=(side_u == "BUY"),
+        required=(side_u == "BUY" and bool(require_rejected_candidates)),
     )
 
     q = quote if isinstance(quote, dict) else {}
@@ -154,11 +199,13 @@ def validate_place_order(
             raise ArenaValidationError(
                 f"STALE_QUOTE_REJECTED: {ts} 当前行情 fresh=False（休市或日线回退），严禁提交市价单。",
                 error_code="STALE_QUOTE_REJECTED",
+                details={"fix_hint": "休市时段请改用限价单 order_type='limit', price=..., allow_stale_limit=True，或等待连续竞价开盘。"},
             )
         if not allow_stale_limit:
             raise ArenaValidationError(
                 f"STALE_QUOTE_REJECTED: {ts} 当前行情 fresh=False，默认拒单（如确需休市联调限价挂单，请显式传 allow_stale_limit=true）。",
                 error_code="STALE_QUOTE_REJECTED",
+                details={"fix_hint": "若需在休市/盘前预埋限价挂单，请显式加上 allow_stale_limit=True。"},
             )
         warnings.append("STALE_QUOTE_WARNING")
 
@@ -196,6 +243,7 @@ def validate_place_order(
         raise ArenaValidationError(
             f"买单 1R 止损价 ({sl_val}) 必须严格低于参考买入价 ({ref_px})",
             error_code="invalid_stop_loss_1r",
+            details={"fix_hint": f"请将 stop_loss_1r 设为低于 {ref_px} 的逻辑失效价位（如 {round(ref_px * 0.96, 2)}）。"},
         )
 
     return {
@@ -220,10 +268,21 @@ def check_evidence_fingerprint(
     trace_records: list[dict[str, Any]],
     ts_code: str,
     side: str,
+    allow_external_evidence: bool = False,
+    evidence_source: str = "",
 ) -> dict[str, Any]:
-    """论据指纹校验：核对白盒论据是否与本回合实际 tool_call_trace 匹配，抓幻觉标 HALLUCINATED_REASON。"""
+    """论据指纹校验：盲测态严抓幻觉；非盲测态允许显式声明外部回测/伴生脚本/私下研究来源。"""
     ts = normalize_ts_code(ts_code)
     text_all = " ".join([str(thesis or ""), *(str(r.get("reason") or "") for r in (rejected_candidates or []))])
+    ev_src = str(evidence_source or "").strip().lower()
+    if allow_external_evidence and (ev_src in VALID_EXTERNAL_EVIDENCE_SOURCES or _EXTERNAL_RESEARCH_RE.search(text_all)):
+        return {
+            "hallucinated": False,
+            "flags": [],
+            "details": ["非盲测态命中外部回测/伴生脚本/私下研究来源，豁免网关内工具轨迹强校验"],
+            "evidence_source": ev_src or "external_inferred",
+            "tool_call_trace": trace_records[-15:],
+        }
     inspected_code = False
     viewed_f10 = False
     viewed_news = False
@@ -233,7 +292,7 @@ def check_evidence_fingerprint(
         secs = set(rec.get("sections") or [])
         tool = str(rec.get("tool") or "")
         if ts and ts in codes:
-            if tool in ("get_stock_brief", "compare_stocks"):
+            if tool in ("get_stock_brief", "compare_stocks", "get_backtest_bars"):
                 inspected_code = True
             if "f10" in secs:
                 viewed_f10 = True

@@ -12,8 +12,8 @@ from fastapi import APIRouter, HTTPException, Query
 from app.core.contract import get_sim_context, is_replay
 from app.shared.plugin_kit import load_sibling_module
 
-_ingest, _cleaning, _grading, _stock_filter = (
-    load_sibling_module(__file__, __package__ or "", "news", m) for m in ("ingest", "cleaning", "grading", "stock_filter")
+_ingest, _cleaning, _folding, _grading, _stock_filter = (
+    load_sibling_module(__file__, __package__ or "", "news", m) for m in ("ingest", "cleaning", "folding", "grading", "stock_filter")
 )
 TZ = timezone(timedelta(hours=8))
 USABILITY_ORDER, TRADEABLE, DEFAULT_VIEW = ("U0", "U1", "U2", "U3", "U4", "U5"), ("U1", "U2"), "home"
@@ -253,6 +253,10 @@ def register(ctx):  # noqa: ANN001
         raw = _fetch_day_raw(date8, kw, focus, fnames)
         return _fold_and_grade(raw), len(raw)
 
+    def _fold_display_rows(clusters: list[dict]) -> tuple[list[dict], dict[str, int]]:
+        folded = _folding.fold_clusters(clusters)
+        return folded, _folding.fold_stats(folded)
+
     def _slice_view(clusters: list[dict], view: str, hide_noise: bool = False) -> list[dict]:
         pred = _VIEW_PRED.get(view)
         sel = [r for r in clusters if (not pred or pred(r)) and not (hide_noise and r.get("is_noise"))]
@@ -288,9 +292,10 @@ def register(ctx):  # noqa: ANN001
         dates = _dates()
         date8, (focus, fnames, focus_reason) = _resolve_date8(date, dates), _focus_info(ctx)
         clusters, raw_total = _load_day_clusters(date8, q, focus, fnames)
-        gc = {g: sum(1 for r in clusters if str(r.get("grade") or "B") == g) for g in ("S", "A", "B", "C")}
-        cleaning = {"raw_total": raw_total, "dedup_total": len(clusters), "removed": max(0, raw_total - len(clusters)), "noise_total": sum(1 for r in clusters if r.get("is_noise")), "grade_counts": gc}
-        return {"ok": True, "date": date8, "dates": dates, "latest_date": dates[0] if dates else "", "counts": {v: len(_slice_view(clusters, v)) for v in VIEWS}, "cleaning": cleaning, "health": _health(), "focus": {"ok": focus is not None, "count": len(focus or ()), "reason": focus_reason}, "cooldown": _ingest.cooldown_left()}
+        folded_rows, fstats = _fold_display_rows(clusters)
+        gc = {g: sum(1 for r in folded_rows if str(r.get("grade") or "B") == g) for g in ("S", "A", "B", "C")}
+        cleaning = {"raw_total": raw_total, "dedup_total": len(clusters), "removed": max(0, raw_total - len(clusters)), "folded_total": fstats["folded_total"], "fold_groups": fstats["fold_groups"], "noise_total": sum(1 for r in folded_rows if r.get("is_noise")), "grade_counts": gc}
+        return {"ok": True, "date": date8, "dates": dates, "latest_date": dates[0] if dates else "", "counts": {v: len(_slice_view(folded_rows, v)) for v in VIEWS}, "cleaning": cleaning, "health": _health(), "focus": {"ok": focus is not None, "count": len(focus or ()), "reason": focus_reason}, "cooldown": _ingest.cooldown_left()}
 
     @router.get("/list")
     def list_rows(view: str = Query("major"), date: str = Query(""), q: str = Query(""), code: str = Query(""), days: int = Query(0, ge=0, le=365), hide_noise: bool = Query(False), strict: bool = Query(True), limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT), offset: int = Query(0, ge=0)) -> dict[str, Any]:
@@ -337,7 +342,7 @@ def register(ctx):  # noqa: ANN001
                 else:
                     rows = sorted([r for r in graded if not (hide_noise and r.get("is_noise"))], key=lambda r: (-(r.get("source_ts") or 0), r["uid"]))
         else:
-            rows = _slice_view(_load_day_clusters(date8, q, focus, fnames)[0], view, hide_noise=hide_noise)
+            rows = _slice_view(_fold_display_rows(_load_day_clusters(date8, q, focus, fnames)[0])[0], view, hide_noise=hide_noise)
         return {"ok": True, "view": view, "date": date8, **extra, "total": len(rows), "offset": offset, "limit": limit, "rows": rows[offset: offset + limit], "focus_ok": focus is not None, "focus_reason": focus_reason}
 
     @router.get("/latest")

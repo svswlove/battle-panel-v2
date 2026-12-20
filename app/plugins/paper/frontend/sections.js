@@ -71,7 +71,8 @@ export function ordersHtml(S) {
     const oid = o.paper_order_id || o.order_id || '';
     const px = o.limit_price != null ? num(o.limit_price, 3) : (o.filled_price != null ? num(o.filled_price, 3) : '—');
     const act = ORDER_ACTIVE.includes(st) && oid ? `<button type="button" class="pp-btn" data-cancel-order="${esc(oid)}">撤单</button>` : '<span class="pp-muted">—</span>';
-    return `<tr><td>${esc(hhmm(o.created_at))}</td>${codeCell(o.ts_code, o.name)}`
+    const rowCtx = o.ts_code ? ` data-ctx="stock" data-code="${esc(o.ts_code)}" data-name="${esc(o.name || '')}"` : '';
+    return `<tr${rowCtx}><td>${esc(hhmm(o.created_at))}</td>${codeCell(o.ts_code, o.name)}`
       + `<td class="${side === 'BUY' ? 'up' : 'down'}">${side === 'BUY' ? '买' : '卖'}</td>`
       + `<td class="n">${num(o.qty, 0)}${o.filled_qty ? `<span class="pp-code">成${num(o.filled_qty, 0)}</span>` : ''}</td>`
       + `<td class="n">${px}</td><td>${esc(cn(STATUS_CN, st))}</td><td>${esc(o.source || '—')}</td><td>${act}</td></tr>`;
@@ -91,7 +92,8 @@ export function condsHtml(S) {
   const body = conds.slice(0, 50).map((c) => {
     const st = String(c.status || '');
     const act = st === 'ACTIVE' && c.cond_id ? `<button type="button" class="pp-btn" data-cancel-cond="${esc(c.cond_id)}">撤单</button>` : '<span class="pp-muted">—</span>';
-    return `<tr><td>${esc(c.label || cn(COND_LABEL, c.type))}</td>${codeCell(c.code, c.name)}`
+    const rowCtx = c.code ? ` data-ctx="stock" data-code="${esc(c.code)}" data-name="${esc(c.name || '')}"` : '';
+    return `<tr${rowCtx}><td>${esc(c.label || cn(COND_LABEL, c.type))}</td>${codeCell(c.code, c.name)}`
       + `<td>${esc(condTriggerText(c))}</td><td class="n">${num(c.qty, 0)}</td>`
       + `<td>${esc(cn(STATUS_CN, st))}</td><td>${esc(day8(c.valid_until))}</td><td>${act}</td></tr>`;
   }).join('');

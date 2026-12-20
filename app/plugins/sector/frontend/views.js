@@ -86,7 +86,8 @@ function vizBind(host, rows, o) {
 export function renderGrid(o) {
   const { rows, C, levelName, idxMode } = o, mlMap = o.mainlineMap || {}, host = el('div');
   if (!rows.length) { host.append(el('div', { class: 'viz-cap' }, '该层暂无可视化数据')); return host; }
-  const cell = (r) => `<div class="viz-cell" tabindex="0" role="button" data-vkey="${r.side}|${r.code}" aria-label="${esc(r.name)}，权重变化 ${vizFmt(r.dw)} 个百分点"><div class="n">${esc(r.name)}${!idxMode ? mlBadgeHtml(mlMap[r.code]) : ''}${badgeOf(r)}</div>${sparkSvg(C, r.j)}<div class="f"><span class="${vizCls(r.dw)}">${vizFmt(r.dw)}pp</span><span class="${vizCls(r.pct)}">${vizFmt(r.pct)}%</span></div></div>`;
+  const cellCtx = (r) => ((idxMode && !/\.TI$/i.test(String(r.code || ''))) ? 'stock' : 'sector');
+  const cell = (r) => `<div class="viz-cell" tabindex="0" role="button" data-vkey="${r.side}|${r.code}" data-ctx="${cellCtx(r)}" data-code="${esc(r.code)}" data-name="${esc(r.name || r.code)}" aria-label="${esc(r.name)}，权重变化 ${vizFmt(r.dw)} 个百分点"><div class="n">${esc(r.name)}${!idxMode ? mlBadgeHtml(mlMap[r.code]) : ''}${badgeOf(r)}</div>${sparkSvg(C, r.j)}<div class="f"><span class="${vizCls(r.dw)}">${vizFmt(r.dw)}pp</span><span class="${vizCls(r.pct)}">${vizFmt(r.pct)}%</span></div></div>`;
   const col = (title, list, asc) => {
     const sorted = list.slice().sort((a, b) => (!!a.isExit !== !!b.isExit ? (a.isExit ? 1 : -1) : (asc ? a.dw - b.dw : b.dw - a.dw)));
     return `<div class="viz-col"><div class="viz-col-hd">${esc(title)}（${sorted.length}）</div><div class="viz-grid">${sorted.map(cell).join('')}</div></div>`;
@@ -185,21 +186,23 @@ export function renderQuad(o) {
   });
   out.push('</g>');
 
+  const quadCtxKind = (r) => ((isIdx && !/\.TI$/i.test(String(r.code || ''))) ? 'stock' : 'sector');
   draw.forEach((p) => {
     const k = keyOf(p.r), rawLabel = `${p.r.name || ''}，${p.q}，权重 ${p.r.weight.toFixed(2)}%，区间变化 ${vizFmt(p.r.dw)} pp，活跃涨跌 ${vizFmt(p.r.pct)}%`;
+    const semAttrs = `data-ctx="${quadCtxKind(p.r)}" data-code="${esc(p.r.code)}" data-name="${esc(p.r.name || p.r.code)}"`;
     if (celestialOn && celestialMap) {
       const item = quadItemByKey.get(k), info = celestialMap.get(k) || null, celTip = info ? formatCelestialTip(info, item, quadCtx) : null;
       const pinRingHtml = `<circle class="vq-ring" cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${f1(p.rr + (info?.kind === 'blackhole' ? 4.5 : 3.5))}" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/>`;
-      out.push(renderCelestialBubble(item, info, { scopeId, plotClipId, wrapperClass: 'vq-b', wrapperAttrs: `data-vkey="${esc(k)}" data-nocard`, dashAttr: dashOf(p.r), pinRingHtml, ariaLabel: celTip ? `${rawLabel}，${celTip.text}` : rawLabel, exitMark: Boolean(p.r.isExit) }));
+      out.push(renderCelestialBubble(item, info, { scopeId, plotClipId, wrapperClass: 'vq-b', wrapperAttrs: `data-vkey="${esc(k)}" ${semAttrs} data-nocard`, dashAttr: dashOf(p.r), pinRingHtml, ariaLabel: celTip ? `${rawLabel}，${celTip.text}` : rawLabel, exitMark: Boolean(p.r.isExit) }));
       return;
     }
-    out.push(`<g class="vq-b" data-vkey="${esc(k)}" data-nocard tabindex="0" role="button"${p.r.isExit ? ' opacity="0.45"' : ''} aria-label="${esc(rawLabel)}"><circle class="vq-ring" cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${f1(p.rr + 3.5)}" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/><circle cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${f1(p.rr)}" style="fill:${p.fill};stroke:${p.fill}" fill-opacity="0.80" stroke-width="1.6"${dashOf(p.r)}/>${p.r.isExit ? `<text class="vq-x" x="${f1(p.cx)}" y="${f1(p.cy + 3.5)}" text-anchor="middle">✕</text>` : ''}</g>`);
+    out.push(`<g class="vq-b" data-vkey="${esc(k)}" ${semAttrs} data-nocard tabindex="0" role="button"${p.r.isExit ? ' opacity="0.45"' : ''} aria-label="${esc(rawLabel)}"><circle class="vq-ring" cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${f1(p.rr + 3.5)}" fill="none" style="stroke:var(--accent)" stroke-width="1.4" stroke-dasharray="3 2"/><circle cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${f1(p.rr)}" style="fill:${p.fill};stroke:${p.fill}" fill-opacity="0.80" stroke-width="1.6"${dashOf(p.r)}/>${p.r.isExit ? `<text class="vq-x" x="${f1(p.cx)}" y="${f1(p.cy + 3.5)}" text-anchor="middle">✕</text>` : ''}</g>`);
   });
 
   const blabPlaced = placePinnedLabels(draw.filter((p) => S.pins.includes(keyOf(p.r))).map((p) => ({ cx: p.cx, cy: p.cy, r: p.rr, text: short(p.r.name), weight: p.r.weight, meta: p })), pts.map((p) => ({ cx: p.cx, cy: p.cy, r: p.rr })), plot, { lineHeight: 10.5, cjkPx: 10.5, asciiPx: 6.1 });
   blabPlaced.forEach((pl) => { if (pl.lead) out.push(`<line class="vq-lead" x1="${f1(pl.lead.x1)}" y1="${f1(pl.lead.y1)}" x2="${f1(pl.lead.x2)}" y2="${f1(pl.lead.y2)}"/>`); });
   blabPlaced.forEach((pl) => { const lx = f1(pl.rect.x + 1), ly = f1(pl.rect.y + pl.rect.h / 2), tx = esc(pl.item.text); out.push(`<text class="vq-blab-h" x="${lx}" y="${ly}">${tx}</text><text class="vq-blab" x="${lx}" y="${ly}" style="fill:${pl.item.meta.fill}">${tx}</text>`); });
-  labs.forEach((l) => { const p = l.p, lx = ML + plotW + 2; out.push(`<g class="vq-l" data-vkey="${keyOf(p.r)}" tabindex="0" role="button" aria-label="打开 ${esc(p.r.name)} 详情"><rect class="vq-hit" x="${lx}" y="${f1(l.y - step / 2)}" width="150" height="${f1(step)}"/><text class="vq-lab" x="${lx + 6}" y="${f1(l.y + 3.5)}" style="fill:${p.fill}">${esc(short(p.r.name))} ${vizFmt(p.r.dw)}</text></g>`); });
+  labs.forEach((l) => { const p = l.p, lx = ML + plotW + 2; out.push(`<g class="vq-l" data-vkey="${keyOf(p.r)}" data-ctx="${quadCtxKind(p.r)}" data-code="${esc(p.r.code)}" data-name="${esc(p.r.name || p.r.code)}" tabindex="0" role="button" aria-label="打开 ${esc(p.r.name)} 详情"><rect class="vq-hit" x="${lx}" y="${f1(l.y - step / 2)}" width="150" height="${f1(step)}"/><text class="vq-lab" x="${lx + 6}" y="${f1(l.y + 3.5)}" style="fill:${p.fill}">${esc(short(p.r.name))} ${vizFmt(p.r.dw)}</text></g>`); });
   out.push(`</svg><div class="vq-foot">右上领先（大而走强）· 左上改善（小而走强）· 左下落后（小而走弱）· 右下走弱（大而走弱）｜ 退出行半透明 ✕ ｜ 尾迹＝近 10 交易日（线径由细到粗＝由旧到新，头宽＝气泡直径 30%）｜ 标签 ${labShown}/${rows.length}（点气泡钉住可置顶）｜ ${rows.length} 个气泡</div>`);
   host.innerHTML = out.join('');
 

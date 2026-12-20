@@ -26,8 +26,8 @@ function openModal(self, titleHtml, bodyHtml, { aria = '', extraBtns = '' } = {}
 }
 
 function scoreCardInner(r, dims, { showFav, isFav, showBarTitle }) {
-  const raw = r.raw || {}, g = r.partial ? '部分分' : (r.grade || '缺失'), pill = `<span class="dx-pill ${gradePillCls(r)}">${esc(g)}</span>`;
-  return `<div class="dx-sc-it-top"><div><div class="dx-sc-it-name">${esc(r.name)}</div><div class="dx-sc-it-code">${esc(showFav ? r.code : (r.ts_code || r.code))}</div></div>${showFav ? `<div style="display:flex;align-items:center;gap:4px">${pill}${favBtn(r.code, isFav, '加入收藏')}</div>` : pill}</div>`
+  const raw = r.raw || {}, g = r.partial ? '部分分' : (r.grade || '缺失'), pill = `<span class="dx-pill ${gradePillCls(r)}">${esc(g)}</span>`, ts = r.ts_code || r.code;
+  return `<div class="dx-sc-it-top"><div><div class="dx-sc-it-name dx-stock-name" data-open-kline="${escAttr(ts)}" data-open-name="${escAttr(r.name)}" title="点击打开 K 线">${esc(r.name)}</div><div class="dx-sc-it-code">${esc(showFav ? r.code : ts)}</div></div>${showFav ? `<div style="display:flex;align-items:center;gap:4px">${pill}${favBtn(r.code, isFav, '加入收藏')}</div>` : pill}</div>`
     + `<div class="dx-sc-it-mid"><span class="dx-sc-it-score" style="color:${r.partial ? 'var(--dim)' : scoreColor(r.score)}">${num(r.score, 1)}<small style="font-size:0.72rem;color:var(--dim);font-weight:400"> /100</small></span><span>${r.partial ? `<span class="dx-muted" style="font-size:0.7rem">${showFav ? '部分分' : '部分分不评星'}</span>` : starsHtml(r.stars)}</span></div>`
     + `<div class="dx-sc-it-act">${esc(r.action || '部分维度评估')}</div>`
     + `<div class="dx-sc-kpis"><div class="dx-sc-kpi"><span>股息率</span><b>${num(raw.div, 2)}%</b></div><div class="dx-sc-kpi"><span>市净率</span><b>${num(raw.pb, 2)}</b></div><div class="dx-sc-kpi"><span>总市值</span><b>${num(raw.mcap, 0)}亿</b></div></div>`
@@ -57,8 +57,8 @@ export function paintTab3Rows(self) {
   if (sumBox) sumBox.innerHTML = `<div class="dx-sum-top"><span class="dx-sum-total">当前命中好股票 <b data-out="count">${rows.length}</b> 只</span><span class="dx-pill baby">买入区 ${buyN} 只</span><span class="dx-pill fair">观望区 ${watchN} 只</span><span class="dx-pill top">卖出/止盈区 ${sellN} 只</span><span class="dx-pill accent">贴合婴儿底 ${babyN} 只</span></div><div class="dx-sum-text">好股票仍需好价格：优先筛选距近 1 年低点较近（绿色 ≤10%）、PE 分位较低且处于买入/贴合婴儿底区间的标的。</div>`;
   const miss = (v, fn, d) => (v == null ? '<span class="miss">缺失</span>' : fn(v, d));
   pane.querySelector('tbody').innerHTML = rows.map((r) => {
-    const t = tempOf(r.pe_pct, self._b3.emo, self._b3.cap), [zone, act] = zoneOf(t), [mCh, mCls] = mktTag(r.code, r.market);
-    return `<tr><td><div class="dx-stock-cell">${favBtn(r.code, self._favs.has(String(r.code)), '加入我的收藏')}<span class="dx-mkt-tag ${mCls}">${mCh}</span><span class="dx-stock-name" data-open-kline="${escAttr(r.ts_code || r.code)}" data-open-name="${escAttr(r.name)}" title="点击打开 K 线">${esc(r.name)}</span><span class="dx-muted dx-mono" style="font-size:0.68rem">${esc(r.code)}</span></div></td>`
+    const t = tempOf(r.pe_pct, self._b3.emo, self._b3.cap), [zone, act] = zoneOf(t), [mCh, mCls] = mktTag(r.code, r.market), ts = r.ts_code || r.code;
+    return `<tr data-ctx="stock" data-code="${escAttr(ts)}" data-name="${escAttr(r.name)}"><td><div class="dx-stock-cell">${favBtn(r.code, self._favs.has(String(r.code)), '加入我的收藏')}<span class="dx-mkt-tag ${mCls}">${mCh}</span><span class="dx-stock-name" data-open-kline="${escAttr(ts)}" data-open-name="${escAttr(r.name)}" title="点击打开 K 线">${esc(r.name)}</span><span class="dx-muted dx-mono" style="font-size:0.68rem">${esc(r.code)}</span></div></td>`
       + `<td class="dx-mono">${esc(r.quote_time || '—')}</td><td class="n">${num(r.price, 2)}</td><td class="n ${clsNum(r.chg)}">${sgn(r.chg, 2)}%</td><td class="n">${num(r.pe, 2)}</td><td class="n">${num(r.pb, 2)}</td><td class="n">${miss(r.min_pb, num, 3)}</td><td class="dx-mono">${r.min_pb_date || '<span class="miss">缺失</span>'}</td><td class="n">${miss(r.min_pb_price, num, 2)}</td><td class="n">${miss(r.pb_ratio, (v) => `${num(v, 2)}x`)}</td><td class="n"><b>${num(r.div, 2)}%</b></td><td class="n" title="5Y 截至 ${escAttr(r.pe_window || '—')}，样本 ${esc(r.pe_n || 0)} 天">${miss(r.pe_pct, (v) => `${num(v, 1)}%`)}</td><td class="n" style="color:${distColor(r.dist_low)};font-weight:600">${miss(r.dist_low, (v) => `${sgn(v, 2)}%`)}</td><td class="n">${miniBar(t)}</td><td class="c"><span class="dx-pill ${pillClsOf(t)}">${esc(zone)}</span></td><td>${esc(act)}</td><td class="c">${r.baby ? `<span class="dx-pill ${babyMap[r.baby] || 'neutral'}">${esc(r.baby)}</span>` : '<span class="miss">缺失</span>'}</td><td class="c">${sMap.has(String(r.code)) ? `<span class="dx-link" data-jump-score="${escAttr(r.code)}">评分</span> · ` : ''}<span class="dx-link" data-open-kline="${escAttr(r.ts_code || r.code)}" data-open-name="${escAttr(r.name)}">K线</span></td></tr>`;
   }).join('') || '<tr><td colspan="18" class="dx-empty">当前筛选条件下无匹配好股票</td></tr>';
 }
@@ -106,6 +106,13 @@ function paintSpotCard(self, code) {
   const box = self._pane('4')?.querySelector('[data-spot="1"]');
   if (!box) return;
   const r = self._scoreMap().get(String(code)) || (self._data.branch4?.rows || [])[0];
+  if (r) {
+    box.setAttribute('data-ctx', 'stock');
+    box.setAttribute('data-code', String(r.ts_code || r.code || ''));
+    box.setAttribute('data-name', String(r.name || ''));
+  } else {
+    box.removeAttribute('data-ctx'); box.removeAttribute('data-code'); box.removeAttribute('data-name');
+  }
   box.innerHTML = r ? scoreCardInner(r, self._data.branch4?.dims || [], { showFav: false, showBarTitle: true }) : '<div class="dx-empty">暂无评分对象</div>';
 }
 
@@ -120,12 +127,12 @@ export function renderTab4List(self) {
   if (!rows.length) { host.innerHTML = '<div class="dx-empty">当前筛选或搜索无匹配标的</div>'; return; }
   if (self._b4.view === 'table') {
     host.innerHTML = `<div class="dx-tbl-wrap" style="max-height:min(62vh,680px)"><table class="dx-tbl"><thead><tr><th>名称 / 代码</th><th class="n">综合评分</th><th>五星</th><th class="c">评级</th><th>动作</th><th class="n">PE</th><th class="n">PB</th><th class="n">股息率%</th><th class="n">ROE%</th><th class="n">市值(亿)</th><th class="c">操作</th></tr></thead><tbody>${rows.map((r) => {
-      const raw = r.raw || {}, g = r.partial ? '部分分' : (r.grade || '缺失');
-      return `<tr data-code="${escAttr(r.code)}"><td><div class="dx-stock-cell">${favBtn(r.code, self._favs.has(String(r.code)))}<b>${esc(r.name)}</b> <span class="dx-muted dx-mono">${esc(r.code)}</span></div></td><td class="n"><b>${num(r.score, 1)}</b>${r.partial ? ' <span class="dx-muted" style="font-size:0.64rem">部分</span>' : ''}</td><td>${r.partial ? '<span class="dx-muted">—</span>' : starsHtml(r.stars)}</td><td class="c"><span class="dx-pill ${gradePillCls(r)}">${esc(g)}</span></td><td>${esc(r.action || '—')}</td><td class="n">${num(raw.pe, 2)}</td><td class="n">${num(raw.pb, 2)}</td><td class="n">${num(raw.div, 2)}%</td><td class="n">${num(raw.roe, 1)}%</td><td class="n">${num(raw.mcap, 0)}</td><td class="c"><span class="dx-link" data-score-detail="${escAttr(r.code)}">九维详情</span> · <span class="dx-link" data-open-kline="${escAttr(r.ts_code || r.code)}" data-open-name="${escAttr(r.name)}">K线</span></td></tr>`;
+      const raw = r.raw || {}, g = r.partial ? '部分分' : (r.grade || '缺失'), ts = r.ts_code || r.code;
+      return `<tr data-ctx="stock" data-code="${escAttr(ts)}" data-name="${escAttr(r.name)}"><td><div class="dx-stock-cell">${favBtn(r.code, self._favs.has(String(r.code)))}<b>${esc(r.name)}</b> <span class="dx-muted dx-mono">${esc(r.code)}</span></div></td><td class="n"><b>${num(r.score, 1)}</b>${r.partial ? ' <span class="dx-muted" style="font-size:0.64rem">部分</span>' : ''}</td><td>${r.partial ? '<span class="dx-muted">—</span>' : starsHtml(r.stars)}</td><td class="c"><span class="dx-pill ${gradePillCls(r)}">${esc(g)}</span></td><td>${esc(r.action || '—')}</td><td class="n">${num(raw.pe, 2)}</td><td class="n">${num(raw.pb, 2)}</td><td class="n">${num(raw.div, 2)}%</td><td class="n">${num(raw.roe, 1)}%</td><td class="n">${num(raw.mcap, 0)}</td><td class="c"><span class="dx-link" data-score-detail="${escAttr(r.code)}">九维详情</span> · <span class="dx-link" data-open-kline="${escAttr(ts)}" data-open-name="${escAttr(r.name)}">K线</span></td></tr>`;
     }).join('')}</tbody></table></div>`;
     return;
   }
-  host.innerHTML = `<div class="dx-score-grid">${rows.map((r) => `<div class="dx-sc-item">${scoreCardInner(r, dims, { showFav: true, isFav: self._favs.has(String(r.code)) })}</div>`).join('')}</div>`;
+  host.innerHTML = `<div class="dx-score-grid">${rows.map((r) => `<div class="dx-sc-item" data-ctx="stock" data-code="${escAttr(r.ts_code || r.code)}" data-name="${escAttr(r.name)}">${scoreCardInner(r, dims, { showFav: true, isFav: self._favs.has(String(r.code)) })}</div>`).join('')}</div>`;
 }
 
 function dimSubText(key, r, b4) {
@@ -163,7 +170,7 @@ export function showScoreModal(self, code) {
     ? `仅命中「${availDims.map((d) => d.label).join(' / ')}」${availDims.length} 个有效维度（有效权重 ${num(availW, 2)}），其余维度缺失，当前总分为有效权重归一化部分分，不可直接对等原站 9 维全分。`
     : `九维命中 ${availDims.length}/9 维（有效权重 ${num(availW, 2)}），综合评定为「${g}」，建议「${r.action || '—'}」。财报期 ${rdText}，总市值 ${num(raw.mcap, 0)} 亿。`;
   openModal(
-    self, `<b>${esc(r.name)}</b><span class="dx-modal-code">${esc(r.ts_code || r.code)}</span><span class="dx-pill ${gradePillCls(r)}">${esc(g)}</span>`,
+    self, `<span data-ctx="stock" data-code="${escAttr(r.ts_code || r.code)}" data-name="${escAttr(r.name)}" style="display:inline-flex;align-items:center;gap:8px"><b>${esc(r.name)}</b><span class="dx-modal-code">${esc(r.ts_code || r.code)}</span><span class="dx-pill ${gradePillCls(r)}">${esc(g)}</span></span>`,
     `<div class="dx-total-row"><div class="dx-total-num"><b style="color:${r.partial ? 'var(--dim)' : scoreColor(r.score)}">${num(r.score, 1)}</b><span class="dx-muted">/ 100</span>${r.partial ? '' : starsHtml(r.stars)}</div><div class="dx-total-meta"><b>${esc(r.action || '部分维度评估')}</b><span>有效维度 ${availDims.length} / 9（权重 ${num(availW, 2)}） · 财报期 ${esc(rdText)}</span></div></div><div class="dx-dim-list">${dimRowsHtml}</div><div class="dx-concl-box${r.partial ? ' warn' : ''}"><b>综合研判：</b>${esc(conclText)}</div>`,
     { aria: `${r.name} 九维评分详情`, extraBtns: `<button type="button" class="dx-btn mini" data-open-kline="${escAttr(r.ts_code || r.code)}" data-open-name="${escAttr(r.name)}">📈 打开 K 线</button>` },
   );

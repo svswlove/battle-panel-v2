@@ -165,11 +165,15 @@ def build_intraday_plugin(ctx: Any, ts_code: str, cache_ver: int = 2) -> Dict[st
     if _C._is_sim_replay(ctx):
         sim_bars, sim_pc, sim_d8, sim_auc = _sim_intraday_pack(ctx, _C._to_ts(ctx, ts_code) or ts_code)
         sim_now = _C._sim_now(ctx)
-        if sim_bars or sim_auc or _parse_hhmm(sim_now) < 930:
+        sim_hm = _parse_hhmm(sim_now)
+        if sim_bars or sim_auc or sim_hm < 930:
             pc, pts_root = _intraday_points(sim_bars, slots, sim_pc)
             pts_pl = [{k: p[k] for k in ("t", "close", "avg", "volume", "amount", "cum_volume")} for p in pts_root]
             last = pts_pl[-1]["close"] if pts_pl else (_C._f(sim_auc[-1].get("price")) if sim_auc else None)
-            return {"code": ts_code, "ok": True, "date": sim_d8 or sim_now.strftime("%Y%m%d"), "adj": "raw", "vol_unit": "股", "session": session, "auction": sim_auc, "points": pts_pl, "count": len(pts_pl), "pre_close": _C._r(pc, 3), "last": last, "pct": round((last / pc - 1) * 100, 4) if (last is not None and pc) else None, "source": "sim:intraday", "notice": _PLUGIN_NOTICE}
+            pre_wait = bool(not pts_pl and not sim_auc and sim_hm < 930 and pc and pc > 0)
+            eff_last = last if last is not None else (_C._r(pc, 3) if pre_wait else None)
+            eff_pct = round((last / pc - 1) * 100, 4) if (last is not None and pc) else (0.0 if pre_wait else None)
+            return {"code": ts_code, "ok": True, "date": sim_d8 or sim_now.strftime("%Y%m%d"), "adj": "raw", "vol_unit": "股", "session": session, "auction": sim_auc, "points": pts_pl, "count": len(pts_pl), "pre_close": _C._r(pc, 3), "last": eff_last, "pct": eff_pct, "pre_open_pending": pre_wait, "source": "sim:intraday", "notice": _PLUGIN_NOTICE}
     if not (bars := q.minute_bars(glb, 241)):
         return {"code": ts_code, "ok": False, "reason": "eltdx 分钟线不可用", "session": session, "points": [], "count": 0, "source": "eltdx:1m"}
     points = _raw_bars_to_points(bars, slots)
@@ -194,11 +198,13 @@ def build_intraday_root_core(ctx: Any, ts_code: str, date: Optional[str], today8
             return _pack(want, "none", None, [], [], True, False, sim_sealed=True, reason="回放态未来日期分时已封存"), want, False, []
         if not want or want == today8:
             sim_bars, sim_pc, sim_d8, sim_auc = _sim_intraday_pack(ctx, code)
-            if sim_bars or sim_auc or _parse_hhmm(_C._sim_now(ctx)) < 930:
+            sim_hm = _parse_hhmm(_C._sim_now(ctx))
+            if sim_bars or sim_auc or sim_hm < 930:
                 resolved = sim_d8 or today8
                 pc, pts = _intraday_points(sim_bars, slots, sim_pc)
-                extra = {"reason": "盘前尚无集合竞价或分时数据"} if (not pts and not sim_auc) else {}
-                return _pack(resolved, "sim:intraday", pc, sim_auc, pts, not pts and not sim_auc, False, **extra), resolved, False, pts
+                pre_wait = bool(not pts and not sim_auc and sim_hm < 930 and pc and pc > 0)
+                extra = {"pre_open_pending": True, "reason": "盘前待开盘（昨收基准已就绪，推进至竞价/开盘后自动绘线）"} if pre_wait else ({"reason": "盘前尚无集合竞价或分时数据"} if (not pts and not sim_auc) else {})
+                return _pack(resolved, "sim:intraday", pc, sim_auc, pts, not pts and not sim_auc and not pre_wait, False, **extra), resolved, False, pts
 
     days, bars, recent_want = {}, [], True
     if not want:

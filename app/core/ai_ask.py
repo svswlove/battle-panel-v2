@@ -28,9 +28,9 @@ BUILTIN_PROMPTS: list[dict[str, Any]] = [
     {"id": "stock_quick", "scope": "stock", "title": "⚡ 一眼体检", "default": True, "requires_holding": False, "max_tokens": 900,
      "instruction": "用不超过 180 字、严格 4 行给出盘中速览：\n1) **定性**：主线核心 / 跟随 / 排雷警戒；\n2) **位置量价**：相对近期高低位与均线位置；\n3) **核心矛盾**：当前最关键的支撑或压制；\n4) **观察禁区**：值得关注的确认条件与防守红线。"},
     {"id": "stock_deep", "scope": "stock", "title": "📊 深度诊断", "default": False, "requires_holding": False, "max_tokens": 2048,
-     "instruction": "按 4 个小节给出清晰紧凑的深度诊断：\n1) **趋势与关键位**（结合近期日线区间与均线）；\n2) **板块与主线卡位**（结合所属行业/AMV 主线等级）；\n3) **基本面与排雷**（结合 F10、v6 评分、DNA 毒性、暗中派发与近 7 日快讯）；\n4) **攻防条件剧本**（观察确认点与止损底线）。"},
+     "instruction": "按 4 个小节给出清晰紧凑的深度诊断：\n1) **趋势与关键位**（结合近期日线区间与均线）；\n2) **板块与主线卡位**（结合所属行业/AMV 主线等级）；\n3) **基本面与排雷**（结合 F10、v6 评分、DNA 毒性与近 7 日快讯）；\n4) **攻防条件剧本**（观察确认点与止损底线）。"},
     {"id": "stock_risk", "scope": "stock", "title": "🚨 排雷与异动归因", "default": False, "requires_holding": False, "max_tokens": 1200,
-     "instruction": "重点做排雷与异动归因：检查是否存在 DNA 高危/恶庄前科、5m 暗中派发、高位放量滞涨或借消息诱多风险，结合近 7 日快讯判断催化真伪，最后给出明确的风险等级（低/中/高）与规避条件。"},
+     "instruction": "重点做排雷与异动归因：检查是否存在 DNA 高危/恶庄前科、高位放量滞涨或借消息诱多风险，结合近 7 日快讯判断催化真伪，最后给出明确的风险等级（低/中/高）与规避条件。"},
     {"id": "stock_holding", "scope": "stock", "title": "🛡 持仓处置剧本", "default": False, "requires_holding": True, "max_tokens": 1400,
      "instruction": "结合用户当前持仓成本/仓位、大盘 AMV 体制与仓位上限，以及个股趋势和排雷信息，只给出「持有条件 / 减仓触发位 / 防守止损底线」三段条件剧本，严禁直接劝买卖或下单。"},
     {"id": "sector_quick", "scope": "sector", "title": "🧭 板块主线与虚正体检", "default": True, "requires_holding": False, "max_tokens": 1200,
@@ -206,7 +206,7 @@ def build_stock_context(code: str, name: str = "") -> dict[str, Any]:
 
     pdir = _panel_dir()
     amv, cap = _read_json(pdir / "amv_regime_latest.json") or {}, _read_json(pdir / "position_cap_latest.json") or {}
-    v3, risk_doc = _read_json(pdir / "amv_mainline_v3_latest.json") or {}, _read_json(pdir / "risk_badges_latest.json") or {}
+    v3 = _read_json(pdir / "amv_mainline_v3_latest.json") or {}
     score_map, wl_map = _load_score_by_c6(), _watchlist_map()
 
     kline_summary, dna_summary = {}, {}
@@ -230,7 +230,6 @@ def build_stock_context(code: str, name: str = "") -> dict[str, Any]:
             degraded.append("kline.f10_brief")
 
     sc = score_map.get(c6) or {}
-    rb = ((risk_doc.get("by_code") or {}).get(c6) or {}) if isinstance(risk_doc, dict) else {}
     sec_name = str(((v3.get("stock_summary") or {}).get(c6) or {}).get("role_sector_name") or f10_summary.get("industry") or "") if isinstance(v3, dict) else str(f10_summary.get("industry") or "")
     v3_grade = next((str(info.get("grade") or "") for info in ((v3.get("by_code") or {}).values() if isinstance(v3, dict) and sec_name else ()) if isinstance(info, dict) and str(info.get("name") or "") == sec_name), "")
 
@@ -246,7 +245,7 @@ def build_stock_context(code: str, name: str = "") -> dict[str, Any]:
         "score_risk": {
             "score": sc.get("score") or sc.get("total"), "grade": sc.get("grade"),
             "dna_r3_tox": sc.get("dna_r3_tox") if sc.get("dna_r3_tox") is not None else dna_summary.get("r3_tox"),
-            "stealth_dist": bool(rb.get("stealth_dist")) if rb else None, "dna": dna_summary,
+            "stealth_dist": False, "dna": dna_summary,
         },
         "sector_mainline": {"sector": sec_name, "v3_grade": v3_grade},
         "market": {"date": amv.get("date") or amv.get("trade_date") or "", "amv_state": amv.get("state") or amv.get("regime"), "position_cap": cap.get("cap_pct") or cap.get("cap")},

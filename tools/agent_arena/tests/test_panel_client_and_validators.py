@@ -104,11 +104,17 @@ def test_whitebox_order_validation_freshness_and_slippage() -> None:
         )
     assert e1.value.error_code == "missing_stop_loss_1r"
 
-    # 2. 买单缺淘汰股拒单
+    # 2. S3-C 去机械化：买单默认选填 rejected_candidates（脚本/单标的信号免凑数）；显式开启 require_rejected_candidates=True 时仍强校验
+    ok_no_rej = validate_place_order(
+        ts_code="600519.SH", side="BUY", thesis="主线回踩缩量企稳介入", stop_loss_1r=95.0,
+        horizon="1-3d", qty=100, rejected_candidates=[], quote=fresh_q,
+    )
+    assert ok_no_rej["rejected_candidates"] == []
+
     with pytest.raises(ArenaValidationError) as e2:
         validate_place_order(
             ts_code="600519.SH", side="BUY", thesis="主线回踩缩量企稳介入", stop_loss_1r=95.0,
-            horizon="1-3d", qty=100, rejected_candidates=[], quote=fresh_q,
+            horizon="1-3d", qty=100, rejected_candidates=[], require_rejected_candidates=True, quote=fresh_q,
         )
     assert e2.value.error_code == "missing_rejected_candidates"
 
@@ -191,3 +197,22 @@ def test_evidence_fingerprint_catches_hallucination_and_allows_verified_claims()
     ])
     assert rules[0]["ts_code"] == "600519.SH"
     assert len(rules) == 2
+
+
+def test_infer_quote_fresh_respects_quote5_stats_total_vol() -> None:
+    from tools.agent_arena.panel_client import _infer_quote_fresh
+
+    # 盘中平盘股（last == pre_close）但 stats.total_vol > 0 必须判 fresh，绝不能误杀拒单
+    ok_flat, reason_flat = _infer_quote_fresh({
+        "code": "600519.SH", "last": 100.0, "pre_close": 100.0,
+        "quote_time": "10:15:00", "stats": {"total_vol": 15230, "now_vol": 120},
+    })
+    assert ok_flat is True and reason_flat == "live_or_cached_depth"
+
+    # 昨收占位（last == pre_close 且 stats.total_vol == 0/None）才判 stale
+    bad_ph, reason_ph = _infer_quote_fresh({
+        "code": "600519.SH", "last": 100.0, "pre_close": 100.0,
+        "quote_time": "09:30:00", "stats": {"total_vol": 0, "now_vol": 0},
+    })
+    assert bad_ph is False and reason_ph == "prev_close_placeholder"
+

@@ -16,6 +16,13 @@ _CAMP = load_sibling_module(__file__, __package__ or "", "agent_arena", "campaig
 _STYLE = load_sibling_module(__file__, __package__ or "", "agent_arena", "sentinel_style")
 _DISC = load_sibling_module(__file__, __package__ or "", "agent_arena", "discipline")
 _PERF = load_sibling_module(__file__, __package__ or "", "agent_arena", "performance")
+_SPEC = load_sibling_module(__file__, __package__ or "", "agent_arena", "spectate")
+_DERBY = load_sibling_module(__file__, __package__ or "", "agent_arena", "derby")
+_AV = load_sibling_module(__file__, __package__ or "", "agent_arena", "avatar_spec")
+_KMARKS = load_sibling_module(__file__, __package__ or "", "agent_arena", "kline_marks")
+_LIFE = load_sibling_module(__file__, __package__ or "", "agent_arena", "seat_lifecycle")
+_COMP = load_sibling_module(__file__, __package__ or "", "agent_arena", "companion")
+_SKINS = load_sibling_module(__file__, __package__ or "", "agent_arena", "skin_packs")
 
 
 class CreateSeatBody(BaseModel):
@@ -24,10 +31,30 @@ class CreateSeatBody(BaseModel):
     style_profile: str = Field(default="balanced")
     ap_daily_budget: int = Field(default=8, ge=1, le=30)
     wake_transport: str = Field(default="inbox_only")
+    theme_color: str = Field(default="")
+    chibi_skin: str = Field(default="")
+    avatar: Any = Field(default=None)
+    onboarding_mode: str = Field(default="standard")
+
+
+class UpdateSeatProfileBody(BaseModel):
+    theme_color: Optional[str] = Field(default=None)
+    chibi_skin: Optional[str] = Field(default=None)
+    avatar: Any = Field(default=None)
+    name: Optional[str] = Field(default=None, max_length=48)
 
 
 class TokenActionBody(BaseModel):
     rotate: bool = Field(default=True)
+
+
+class PauseSeatBody(BaseModel):
+    paused: bool = Field(default=True)
+    reason: str = Field(default="", max_length=160)
+
+
+class DeleteSeatBody(BaseModel):
+    archive_ledger: bool = Field(default=True)
 
 
 class CoachBody(BaseModel):
@@ -42,16 +69,50 @@ class LifelineBody(BaseModel):
     lifeline_type: str = Field(..., description="block_hint | clue_drop")
     message: str = Field(..., min_length=2, max_length=240)
     ts_code: str = Field(default="")
+    replay_uid: str = Field(default="")
+    trade_date: str = Field(default="")
+    sim_time: str = Field(default="")
 
 
 class CampaignPromptBody(BaseModel):
     preset_id: str = Field(default="")
     start_date: str = Field(default="")
-    campaign_days: int = Field(default=5, ge=1, le=30)
-    initial_cash: float = Field(default=100000.0, gt=0)
+    campaign_days: int = Field(default=5, ge=2, le=30)
+    initial_cash: float = Field(default=500000.0, gt=0)
     blind_mode: bool = Field(default=False)
     title: str = Field(default="", max_length=80)
     notify_inbox: bool = Field(default=False)
+    auto_wake: bool = Field(default=True)
+
+
+class SpectateControlBody(BaseModel):
+    spectate_active: Optional[bool] = Field(default=None)
+    paused: Optional[bool] = Field(default=None)
+    pace: Optional[str] = Field(default=None)
+    clear_ticket: bool = Field(default=False)
+
+
+class CompanionAskBody(BaseModel):
+    ts_code: str = Field(default="", max_length=24)
+    stock_name: str = Field(default="", max_length=48)
+    prompt_kind: str = Field(default="watch_together", max_length=32)
+    message: str = Field(default="", max_length=280)
+
+
+class CompanionToggleBody(BaseModel):
+    enabled: bool = Field(default=True)
+
+
+class BatchCampaignPromptBody(BaseModel):
+    agent_ids: list[str] = Field(default_factory=list)
+    preset_id: str = Field(default="")
+    start_date: str = Field(default="")
+    campaign_days: int = Field(default=5, ge=2, le=30)
+    initial_cash: float = Field(default=500000.0, gt=0)
+    blind_mode: bool = Field(default=True)
+    title: str = Field(default="", max_length=80)
+    notify_inbox: bool = Field(default=False)
+    auto_wake: bool = Field(default=True)
 
 
 def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
@@ -61,6 +122,8 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
     store = _STORE.ArenaPluginStore(ctx=ctx, mcp_port=mcp_port)
 
     def _handle_err(exc: Exception) -> None:
+        if isinstance(exc, FileExistsError):
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         if isinstance(exc, KeyError):
             raise HTTPException(status_code=404, detail=str(exc)) from None
         if isinstance(exc, ValueError):
@@ -81,6 +144,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
         if seat is None:
             return {
                 "ok": True,
+                "arena_enabled": _COMP.is_arena_enabled(store),
                 "mcp_port": mcp_port,
                 "seats": [],
                 "active_agent_id": "",
@@ -98,12 +162,18 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 "style_meta": _STYLE.get_style_meta("balanced"),
                 "sentinel": _STYLE.build_sentinel_status(store, None),
                 "discipline_summary": _DISC.build_discipline_audit(ctx, store, None, sim_base_dir=sim_base_dir)["summary"],
+                "derby_brief": {"seat_count": 0, "active_replay_seats": 0, "crossfire_count": 0},
+                "theme_colors": _AV.list_theme_color_availability([], exclude_agent_id=""),
+                "avatar_presets": list(_AV.AVATAR_PRESETS.values()),
+                "chibi_skins": list(_AV.CHIBI_SKINS),
+                "skin_packs": _SKINS.public_skin_packs_summary(store),
             }
 
         names = _ALPHA.load_stock_names(ctx)
         events = store.read_events(active_id, limit=120)
         wake_rules = store.load_wake_rules(active_id)
-        wake_inbox = store.read_wake_inbox(active_id, limit=20)
+        wake_inbox_all = store.read_wake_inbox(active_id, limit=30)
+        wake_inbox = [w for w in wake_inbox_all if str(w.get("mode") or "live_paper") != "replay_campaign"][-20:]
         soul = store.load_soul_capsule(active_id)
         account = _ALPHA.read_sim_account(seat["sim_uid"], sim_base_dir=sim_base_dir)
         hw = _ALPHA.build_pick_alpha_homework(ctx, events, names)
@@ -119,6 +189,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
 
         return {
             "ok": True,
+            "arena_enabled": _COMP.is_arena_enabled(store),
             "mcp_port": mcp_port,
             "seats": seats,
             "active_agent_id": active_id,
@@ -137,6 +208,11 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             "style_meta": _STYLE.get_style_meta(seat.get("style_profile")),
             "sentinel": _STYLE.build_sentinel_status(store, seat, events=events, wake_inbox=wake_inbox),
             "discipline_summary": _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=events)["summary"],
+            "derby_brief": _DERBY.build_derby_brief(ctx, store, seats, sim_base_dir=sim_base_dir, stock_names=names),
+            "theme_colors": _AV.list_theme_color_availability(seats, exclude_agent_id=active_id),
+            "avatar_presets": list(_AV.AVATAR_PRESETS.values()),
+            "chibi_skins": list(_AV.CHIBI_SKINS),
+            "skin_packs": _SKINS.public_skin_packs_summary(store),
         }
 
     @router.post("/seats")
@@ -148,8 +224,28 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 style_profile=body.style_profile,
                 ap_daily_budget=body.ap_daily_budget,
                 wake_transport=body.wake_transport,
+                theme_color=body.theme_color,
+                chibi_skin=body.chibi_skin,
+                avatar=body.avatar,
+                onboarding_mode=body.onboarding_mode,
+                sim_base_dir=sim_base_dir,
             )
             return {"ok": True, "seat": seat, "token": raw_tok, "invite_prompt": invite_prompt}
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/seats/{agent_id}/profile")
+    def update_seat_profile(agent_id: str, body: UpdateSeatProfileBody) -> dict[str, Any]:
+        try:
+            seat = store.update_seat_profile(
+                agent_id,
+                theme_color=body.theme_color,
+                chibi_skin=body.chibi_skin,
+                avatar=body.avatar,
+                name=body.name,
+            )
+            return {"ok": True, "seat": seat}
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)
             raise
@@ -163,6 +259,24 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 out["token"] = new_tok
                 out["invite_prompt"] = prompt
             return out
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/seats/{agent_id}/pause")
+    def pause_or_resume_seat(agent_id: str, body: PauseSeatBody) -> dict[str, Any]:
+        try:
+            return _LIFE.set_seat_paused(store, agent_id, paused=bool(body.paused), reason=body.reason)
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/seats/{agent_id}/delete")
+    def delete_seat(agent_id: str, body: DeleteSeatBody) -> dict[str, Any]:
+        try:
+            return _LIFE.delete_seat(
+                store, agent_id, archive_ledger=bool(body.archive_ledger), sim_base_dir=sim_base_dir,
+            )
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)
             raise
@@ -201,7 +315,8 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             events = store.read_events(seat["agent_id"], limit=160)
             hw = _ALPHA.build_pick_alpha_homework(ctx, events, names)
             soul = store.load_soul_capsule(seat["agent_id"])
-            coaching = list(reversed(store.read_coaching(seat["agent_id"], limit=30)))
+            raw_coaching = store.read_coaching(seat["agent_id"], limit=40)
+            coaching = list(reversed([c for c in raw_coaching if str(c.get("mode") or "live_paper") != "replay_campaign"][-30:]))
             return {
                 "ok": True,
                 "agent_id": seat["agent_id"],
@@ -235,11 +350,23 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
     @router.post("/seats/{agent_id}/lifeline")
     def post_lifeline(agent_id: str, body: LifelineBody) -> dict[str, Any]:
         try:
+            ruid = str(body.replay_uid or "").strip()
+            td, tm = str(body.trade_date or "").strip(), str(body.sim_time or "").strip()
+            if ruid and (not td or not tm):
+                from app.core import paths as _paths  # noqa: PLC0415
+                sdir = Path(sim_base_dir).resolve() if sim_base_dir is not None else _paths.plugin_out_dir("sim").resolve()
+                st_doc = _STORE.read_json_safe(sdir / "universes" / ruid / "state.json", None)
+                if isinstance(st_doc, dict):
+                    td = td or str(st_doc.get("trade_date") or "")
+                    tm = tm or str(st_doc.get("sim_time") or "")
             return store.use_lifeline(
                 agent_id,
                 lifeline_type=body.lifeline_type,
                 message=body.message,
                 ts_code=body.ts_code,
+                replay_uid=ruid,
+                trade_date=td,
+                sim_time=tm,
             )
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)
@@ -266,6 +393,7 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 raise KeyError(f"席位不存在: {agent_id}")
             if not body.preset_id and not body.start_date:
                 raise ValueError("请选择预设战役或指定历史起始交易日")
+            ticket_info = _SPEC.create_launch_ticket(store, seat, body.model_dump())
             prompt = _CAMP.render_campaign_exam_prompt(
                 seat,
                 preset_id=body.preset_id,
@@ -282,7 +410,22 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 summary = f"全景模拟战役开考：{body.title or body.preset_id or body.start_date}（{mode_cn}，{body.campaign_days}日）"
                 store.dispatch_campaign_notice(seat["agent_id"], summary, prompt)
                 notified = True
-            return {"ok": True, "agent_id": seat["agent_id"], "exam_prompt": prompt, "notified_inbox": notified}
+            wake_info = (
+                _COMP.enqueue_campaign_wake(
+                    store, seat, exam_prompt=prompt,
+                    title=body.title or body.preset_id or body.start_date or "全景模拟战役",
+                    blind_mode=body.blind_mode, campaign_days=body.campaign_days,
+                )
+                if body.auto_wake else {"auto_wake": False, "wake_status": "MANUAL_COPY", "wake_label": "📋 手动复制开考指令", "req_id": ""}
+            )
+            return {
+                "ok": True,
+                "agent_id": seat["agent_id"],
+                "exam_prompt": prompt,
+                "notified_inbox": notified,
+                **ticket_info,
+                **wake_info,
+            }
         except Exception as exc:  # noqa: BLE001
             _handle_err(exc)
             raise
@@ -324,4 +467,132 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             _handle_err(exc)
             raise
 
+    @router.get("/seats/{agent_id}/spectate/poll")
+    def get_spectate_poll(
+        agent_id: str,
+        since_seq: int = Query(default=0),
+        ticket_id: str = Query(default=""),
+        replay_uid: str = Query(default=""),
+        heartbeat: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        try:
+            seat = store.get_seat(agent_id)
+            if seat is None:
+                raise KeyError(f"席位不存在: {agent_id}")
+            names = _ALPHA.load_stock_names(ctx)
+            return _SPEC.poll_spectate(
+                store, seat, since_seq=since_seq, ticket_id=ticket_id,
+                replay_uid=replay_uid, heartbeat=bool(heartbeat),
+                sim_base_dir=sim_base_dir, stock_names=names,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/seats/{agent_id}/spectate/control")
+    def post_spectate_control(agent_id: str, body: SpectateControlBody) -> dict[str, Any]:
+        try:
+            seat = store.get_seat(agent_id)
+            if seat is None:
+                raise KeyError(f"席位不存在: {agent_id}")
+            ctrl = _SPEC.update_control(
+                store, seat["agent_id"],
+                spectate_active=body.spectate_active,
+                paused=body.paused,
+                pace=body.pace,
+                clear_ticket=body.clear_ticket,
+            )
+            return {"ok": True, "agent_id": seat["agent_id"], "control": ctrl}
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.get("/derby")
+    def get_derby(
+        scope: str = Query(default="live"),
+        window_key: str = Query(default=""),
+    ) -> dict[str, Any]:
+        try:
+            names = _ALPHA.load_stock_names(ctx)
+            data = _DERBY.build_derby_dashboard(
+                ctx, store, scope=scope, window_key=window_key,
+                sim_base_dir=sim_base_dir, stock_names=names,
+            )
+            return {"ok": True, **data}
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/derby/campaign_prompts")
+    def post_derby_campaign_prompts(body: BatchCampaignPromptBody) -> dict[str, Any]:
+        try:
+            data = _DERBY.build_batch_campaign_prompts(store, body.model_dump(), mcp_port=mcp_port)
+            return {"ok": True, **data}
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.get("/kline_marks")
+    def get_kline_marks(
+        code: str = Query(default=""),
+        replay_uid: str = Query(default=""),
+        as_of_date: str = Query(default=""),
+        as_of_time: str = Query(default=""),
+    ) -> dict[str, Any]:
+        try:
+            names = _ALPHA.load_stock_names(ctx)
+            return _KMARKS.build_kline_marks(
+                ctx, store, code=code, replay_uid=replay_uid,
+                as_of_date=as_of_date, as_of_time=as_of_time,
+                sim_base_dir=sim_base_dir, stock_names=names,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.get("/companion/state")
+    def get_companion_state(agent_id: str = Query(default=""), code: str = Query(default="")) -> dict[str, Any]:
+        try:
+            return _COMP.build_companion_state(ctx, store, agent_id=agent_id, current_code=code, sim_base_dir=sim_base_dir)
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/companion/state")
+    def post_companion_toggle(body: CompanionToggleBody) -> dict[str, Any]:
+        try:
+            return _COMP.set_arena_enabled(store, bool(body.enabled))
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.get("/enabled")
+    def get_arena_enabled() -> dict[str, Any]:
+        return {"ok": True, "arena_enabled": _COMP.is_arena_enabled(store)}
+
+    @router.post("/enabled")
+    def post_arena_enabled(body: CompanionToggleBody) -> dict[str, Any]:
+        try:
+            return _COMP.set_arena_enabled(store, bool(body.enabled))
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/seats/{agent_id}/companion/ask")
+    def post_companion_ask(agent_id: str, body: CompanionAskBody) -> dict[str, Any]:
+        try:
+            return _COMP.enqueue_companion_ask(store, agent_id, ts_code=body.ts_code, stock_name=body.stock_name, prompt_kind=body.prompt_kind, message=body.message, ctx=ctx)
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    @router.post("/seats/{agent_id}/desktop")
+    def post_seat_desktop(agent_id: str, body: CompanionToggleBody) -> dict[str, Any]:
+        try:
+            return _COMP.set_seat_desktop_enabled(store, agent_id, bool(body.enabled))
+        except Exception as exc:  # noqa: BLE001
+            _handle_err(exc)
+            raise
+
+    _SKINS.register_skin_pack_routes(router, store)
     return router

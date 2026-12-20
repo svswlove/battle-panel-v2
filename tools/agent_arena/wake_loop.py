@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 import httpx
 
 from tools.agent_arena.auth import ArenaError, TokenRedactingFilter
+from tools.agent_arena.hana_wake import deliver_bound_session_wake
+from tools.agent_arena.nightly_review import is_evening_pulse_window, run_evening_reviews, update_wake_state_atomic
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient, normalize_ts_code
 from tools.agent_arena.storage import (
     ArenaStorage, TZ_SH, atomic_write_json, estimate_tokens,
@@ -29,10 +31,13 @@ LOGGER = logging.getLogger("agent_arena.wake_loop")
 WAKE_TOKEN_BUDGET = 2500
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 FIXED_PULSES: tuple[tuple[str, str, str], ...] = (
-    ("pulse_0925", "09:25", "早盘竞价定策"),
-    ("pulse_1440", "14:40", "尾盘终审"),
-    ("pulse_1505", "15:05", "收盘自省"),
+    ("pulse_0900", "09:00", "盘前晨读备战（读隔夜美股/昨晚复盘/早间消息，快模型可调 wait_until_market_time 卡点等 09:25 竞价）"),
+    ("pulse_0925", "09:25", "竞价开奖快决（09:25 集合竞价定格，开盘前最后一次短思考拍板）"),
+    ("pulse_1230", "12:30", "午间休市整理（复盘上午盘主线结构与午间公告，微调下午哨兵）"),
+    ("pulse_1440", "14:40", "尾盘先手终审（T+1 尾盘先手与隔夜仓位风控核查）"),
+    ("pulse_2115", "21:15", "晚间深度复盘（结合 21 点后复盘信息/龙虎榜/盘后消息面做全天自省）"),
 )
+FIXED_PULSE_ID_SET: frozenset[str] = frozenset(pid for pid, _, _ in FIXED_PULSES)
 
 
 def _now_dt(now: _dt.datetime | None = None) -> _dt.datetime:
@@ -49,15 +54,30 @@ def is_trading_window(now: _dt.datetime | None = None) -> bool:
     return ("09:15" <= hhmm <= "11:32") or ("12:58" <= hhmm <= "15:10")
 
 
+def is_pulse_window(now: _dt.datetime | None = None) -> bool:
+    """交易日全天定时脉冲窗口（08:55~23:35），确保 09:00 晨读、12:30 午盘整理与 21:15 晚间复盘准点放行。"""
+    dt = _now_dt(now)
+    if dt.weekday() >= 5:
+        return False
+    hhmm = dt.strftime("%H:%M")
+    return "08:55" <= hhmm <= "23:35"
+
+
 def _wake_state_path(storage: ArenaStorage, agent_id: str) -> Path:
     return storage.agent_dir(agent_id) / "wake_state.json"
 
 
 def _load_wake_state(storage: ArenaStorage, agent_id: str, trade_date: str) -> dict[str, Any]:
     doc = read_json_safe(_wake_state_path(storage, agent_id), None)
-    if not isinstance(doc, dict) or str(doc.get("trade_date") or "") != trade_date:
-        return {"trade_date": trade_date, "fired": {}}
-    return {"trade_date": trade_date, "fired": dict(doc.get("fired") or {})}
+    if not isinstance(doc, dict):
+        return {"trade_date": trade_date, "fired": {}, "last_nightly_date8": "", "last_weekly_date8": ""}
+    same_day = str(doc.get("trade_date") or "") == trade_date
+    return {
+        "trade_date": trade_date,
+        "fired": dict(doc.get("fired") or {}) if same_day else {},
+        "last_nightly_date8": str(doc.get("last_nightly_date8") or ""),
+        "last_weekly_date8": str(doc.get("last_weekly_date8") or ""),
+    }
 
 
 def _save_wake_state(storage: ArenaStorage, agent_id: str, state: dict[str, Any]) -> None:
@@ -229,11 +249,15 @@ def build_wake_packet(
     ap_rem = max(0, ap_budget - ap_used)
     ml = (market_overview or {}).get("latest") if isinstance(market_overview, dict) else {}
     note = str(rule.get("note") or "").strip()
+    skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").strip()
+    is_ev = str(rule.get("rule_id") or "") == "pulse_2115"
+    r_tag, r_ref = ("EVENING_DEBRIEF", "evening-debrief.md") if is_ev else ("LIVE_ARENA", "live-arena.md")
     wake_prompt = "\n".join([
-        f"[Agent Arena 哨兵唤醒] {name} (`{aid}`) · epoch={epoch} · 剩余AP={ap_rem}/{ap_budget}",
+        f"[ROUTE:{r_tag}] [Agent Arena 哨兵唤醒] {name} (`{aid}`) · epoch={epoch} · 剩余AP={ap_rem}/{ap_budget}",
+        f"- 渐进式技能路标: 按需读取本地 `{skill_dir}/SKILL.md`、`{skill_dir}/references/{r_ref}` 与 `{skill_dir}/seat_profile.md`（切勿写全局置顶记忆），用同目录 `scripts/arena_client.py` 鉴权执行。",
         f"- 触发事件: {summary}" + (f"（备注: {note[:80]}）" if note else ""),
         f"- 大盘环境: AMV={ml.get('amv_regime')} 仓位上限={ml.get('position_cap_pct')}% 情绪={ml.get('emotion_score')} 恐慌={ml.get('panic_state')}",
-        "- 请先调用 `get_wake_inbox()` 签收战情包，按需核查后决策（买单须带 `stop_loss_1r` + `rejected_candidates`，观望调 `record_pass`）。",
+        f"- 行动指引: 先运行 `python \"{skill_dir}/scripts/arena_client.py\" resume`（或调用 `get_wake_inbox()`）签收战情与持仓计划，结合你自己的策略做二次确认后决定出手、动态调整条件单/哨兵或调 `record_pass`（下单必填 `thesis` + `stop_loss_1r` + `horizon`，`rejected_candidates` 选填）。",
     ])
     raw = {
         "id": f"wk_{int(now_dt.timestamp() * 1000)}_{rule.get('rule_id') or 'hit'}",
@@ -261,9 +285,19 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def deliver_wake(
-    seat: dict[str, Any], packet: dict[str, Any], *, allow_cli_transport: bool = False, http_post: Any = None,
+    seat: dict[str, Any],
+    packet: dict[str, Any],
+    *,
+    allow_cli_transport: bool = False,
+    http_post: Any = None,
+    bound_deliver_fn: Any = None,
 ) -> dict[str, Any]:
+    bound = seat.get("bound_session")
     transport = str(seat.get("wake_transport") or "inbox_only").strip().lower()
+    if isinstance(bound, dict) and bound.get("session_id") and transport in ("bound_session", "inbox_only", "hana_exec"):
+        return (bound_deliver_fn or deliver_bound_session_wake)(seat, str(packet.get("wake_prompt") or ""))
+    if transport == "bound_session":
+        return {"transport": "bound_session", "delivered": False, "reason": "no_bound_session"}
     if transport == "inbox_only":
         return {"transport": "inbox_only", "delivered": True}
     target = seat.get("wake_target")
@@ -320,23 +354,34 @@ def _consume_ap(storage: ArenaStorage, agent_id: str, trade_date: str) -> dict[s
 
 def run_once(
     storage: ArenaStorage, panel: PanelClient, *, now: _dt.datetime | None = None,
-    force: bool = False, include_fixed_pulses: bool = True, allow_cli_transport: bool = False, http_post: Any = None,
+    force: bool = False, include_fixed_pulses: bool = True, fixed_pulses_cost_ap: bool = False,
+    allow_cli_transport: bool = False, http_post: Any = None, bound_deliver_fn: Any = None,
     mode: str = "once", interval_s: float | None = None, persist_heartbeat: bool = True,
 ) -> dict[str, Any]:
     now_dt = _now_dt(now)
     trade_date = now_dt.strftime("%Y%m%d")
     in_window = is_trading_window(now_dt)
-    if not force and not in_window:
+    in_pulse_win = is_pulse_window(now_dt)
+    in_evening_win = is_evening_pulse_window(now_dt)
+    if not force and not storage.is_arena_enabled():
+        res = {"ok": True, "skipped": "arena_disabled", "checked_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "hits": [], "t1_muted": [], "ap_exhausted": []}
+        if persist_heartbeat:
+            record_wake_heartbeat(storage, now_dt=now_dt, result=res, mode=mode, interval_s=interval_s, trading_window=False)
+        return res
+    if not force and not in_window and not in_pulse_win and not in_evening_win:
         res = {"ok": True, "skipped": "off_trading_hours", "checked_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "hits": [], "t1_muted": [], "ap_exhausted": []}
         if persist_heartbeat:
             record_wake_heartbeat(storage, now_dt=now_dt, result=res, mode=mode, interval_s=interval_s, trading_window=in_window)
         return res
 
-    active_seats = [s for s in storage.list_seats() if str(s.get("status") or "") in ("ONLINE", "SLEEPING")]
+    active_seats = [
+        s for s in storage.list_seats()
+        if str(s.get("status") or "") in ("ONLINE", "SLEEPING") and s.get("arena_enabled") is not False
+    ]
     if not active_seats:
         res = {"ok": True, "checked_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "seats_checked": 0, "hits": [], "t1_muted": [], "ap_exhausted": []}
         if persist_heartbeat:
-            record_wake_heartbeat(storage, now_dt=now_dt, result=res, mode=mode, interval_s=interval_s, trading_window=in_window)
+            record_wake_heartbeat(storage, now_dt=now_dt, result=res, mode=mode, interval_s=interval_s, trading_window=in_window or in_pulse_win)
         return res
 
     market_cache: dict[str, Any] | None = None
@@ -365,38 +410,48 @@ def run_once(
         return stock_cache[ts]
 
     for raw_seat in active_seats:
+        bs_cur = raw_seat.get("bound_session")
+        if isinstance(bs_cur, dict) and str(bs_cur.get("state") or "").upper() == "LOST":
+            continue
         seat = _prepare_seat_for_day(storage, raw_seat, trade_date)
         aid = seat["agent_id"]
-        if int(seat.get("ap_used_today") or 0) >= int(seat.get("ap_daily_budget") or 8):
+        ap_is_full = int(seat.get("ap_used_today") or 0) >= int(seat.get("ap_daily_budget") or 8)
+        if ap_is_full:
             if seat.get("status") != "SLEEPING":
                 storage.mutate_seat(aid, lambda s: s.__setitem__("status", "SLEEPING"))
             ap_exhausted.append(aid)
-            continue
+            if not include_fixed_pulses or fixed_pulses_cost_ap:
+                continue
 
         try: acct_detail = panel.get_universe_detail(seat["sim_uid"])
         except ArenaError: acct_detail = None
         positions = acct_detail.get("positions_list") if isinstance(acct_detail, dict) and isinstance(acct_detail.get("positions_list"), list) else []
 
         rules = list(storage.load_wake_rules(aid).get("rules") or [])
-        if include_fixed_pulses:
+        if include_fixed_pulses and (in_window or in_pulse_win or force):
             existing_ids = {str(r.get("rule_id") or "") for r in rules}
             rules.extend(
                 {"rule_id": pid, "type": "schedule_time", "at": at, "note": lbl, "enabled": True}
                 for pid, at, lbl in FIXED_PULSES
-                if pid not in existing_ids
+                if pid not in existing_ids and pid != "pulse_2115"
             )
 
         wstate, dirty = _load_wake_state(storage, aid, trade_date), False
         for rule in rules:
-            if int(seat.get("ap_used_today") or 0) >= int(seat.get("ap_daily_budget") or 8):
-                ap_exhausted.append(aid)
-                break
+            rid = str(rule.get("rule_id") or "")
             rtype = str(rule.get("type") or "").strip().lower()
+            is_fixed_pulse = rid in FIXED_PULSE_ID_SET
+            costs_ap = (not is_fixed_pulse) or bool(fixed_pulses_cost_ap)
+            if rtype != "schedule_time" and not (in_window or force):
+                continue
+            if costs_ap and int(seat.get("ap_used_today") or 0) >= int(seat.get("ap_daily_budget") or 8):
+                ap_exhausted.append(aid)
+                continue
             if not rule.get("enabled", True) or not _is_rule_cooled_down(rule, wstate, now_dt, min_cooldown_min=float(MIN_GLOBAL_COOLDOWN_MIN)):
                 continue
             ts_code = normalize_ts_code(str(rule.get("ts_code") or ""))
             if ts_code and _is_sell_side_rule(rule) and _is_t1_locked(positions, ts_code):
-                t1_muted.append({"agent_id": aid, "rule_id": rule.get("rule_id"), "ts_code": ts_code})
+                t1_muted.append({"agent_id": aid, "rule_id": rid, "ts_code": ts_code})
                 continue
 
             brief = _get_stock(ts_code) if ts_code and rtype in ("price_above", "price_below", "pct_change", "volume_spike") else None
@@ -404,25 +459,67 @@ def run_once(
             if not matched:
                 continue
 
-            seat = _consume_ap(storage, aid, trade_date)
-            packet = build_wake_packet(seat=seat, rule=rule, summary=summary, target_snapshot=snap, market_overview=_get_market(), acct_detail=acct_detail, now_dt=now_dt)
+            preview_seat = copy.deepcopy(seat)
+            if costs_ap:
+                preview_seat["ap_used_today"] = int(preview_seat.get("ap_used_today") or 0) + 1
+            packet = build_wake_packet(seat=preview_seat, rule=rule, summary=summary, target_snapshot=snap, market_overview=_get_market(), acct_detail=acct_detail, now_dt=now_dt)
+            packet["ap_exempt"] = not costs_ap
+            delivery = deliver_wake(seat, packet, allow_cli_transport=allow_cli_transport, http_post=http_post, bound_deliver_fn=bound_deliver_fn)
+            if delivery.get("busy"):
+                # 绑定会话此刻正在推理上一轮，礼貌避让不撞车、不扣 AP，留待下一轮 15s 巡检投递
+                break
+            is_lost = bool(delivery.get("session_lost"))
+            if is_lost:
+                rec_lost = redact_tokens({
+                    "ts": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                    "rule_id": rid,
+                    "transport": delivery.get("transport"),
+                    "delivered": False,
+                    "session_id": delivery.get("session_id") or "",
+                    "reason": delivery.get("reason") or "bound_session_deleted",
+                })
+
+                def _mark_lost(s: dict[str, Any], r: dict[str, Any] = rec_lost) -> None:
+                    s["last_wake_delivery"] = r
+                    if isinstance(s.get("bound_session"), dict):
+                        s["bound_session"]["state"] = "LOST"
+
+                storage.mutate_seat(aid, _mark_lost)
+                hits.append({"agent_id": aid, "wake_id": packet["id"], "rule_id": packet["rule_id"], "ap_exempt": True, "summary": summary, "delivery": delivery})
+                break
+            if costs_ap:
+                seat = _consume_ap(storage, aid, trade_date)
             storage.append_wake_inbox(aid, packet)
             storage.append_event(
                 agent_id=aid, sim_uid=seat["sim_uid"], mode="live_paper", session_epoch=int(seat.get("session_epoch") or 0),
                 event_type="WAKE_HIT", trade_date=trade_date, sim_time=now_dt.strftime("%H:%M:%S"),
-                payload={"wake_id": packet["id"], "rule_id": packet["rule_id"], "rule_type": packet["rule_type"], "ts_code": packet["ts_code"], "sector_code": packet["sector_code"], "summary": packet["summary"], "token_estimate": packet["token_estimate"], "ap_remaining": packet["ap"]["remaining"]},
+                payload={"wake_id": packet["id"], "rule_id": packet["rule_id"], "rule_type": packet["rule_type"], "ts_code": packet["ts_code"], "sector_code": packet["sector_code"], "summary": packet["summary"], "token_estimate": packet["token_estimate"], "ap_remaining": packet["ap"]["remaining"], "ap_exempt": not costs_ap},
             )
-            delivery = deliver_wake(seat, packet, allow_cli_transport=allow_cli_transport, http_post=http_post)
-            wstate["fired"][str(rule.get("rule_id") or "")] = now_dt.isoformat()
+            if delivery.get("transport") != "inbox_only":
+                rec = redact_tokens({
+                    "ts": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                    "rule_id": rid,
+                    "transport": delivery.get("transport"),
+                    "delivered": bool(delivery.get("delivered")),
+                    "session_id": delivery.get("session_id") or "",
+                    "reason": delivery.get("reason") or "",
+                })
+                storage.mutate_seat(aid, lambda s, r=rec: s.__setitem__("last_wake_delivery", r))
+            wstate["fired"][rid] = now_dt.isoformat()
             dirty = True
-            hits.append({"agent_id": aid, "wake_id": packet["id"], "rule_id": packet["rule_id"], "summary": summary, "delivery": delivery})
+            hits.append({"agent_id": aid, "wake_id": packet["id"], "rule_id": packet["rule_id"], "ap_exempt": not costs_ap, "summary": summary, "delivery": delivery})
 
         if dirty:
-            _save_wake_state(storage, aid, wstate)
+            fired_patch = dict(wstate["fired"])
+            update_wake_state_atomic(storage, aid, trade_date, lambda st, fp=fired_patch: st["fired"].update(fp))
+
+    if include_fixed_pulses and in_evening_win:
+        ev_res = run_evening_reviews(storage, now=now_dt, market_overview=market_cache, bound_deliver_fn=bound_deliver_fn)
+        hits.extend(ev_res.get("hits") or [])
 
     res = {"ok": True, "checked_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "seats_checked": len(active_seats), "hits": hits, "t1_muted": t1_muted, "ap_exhausted": sorted(set(ap_exhausted))}
     if persist_heartbeat:
-        record_wake_heartbeat(storage, now_dt=now_dt, result=res, mode=mode, interval_s=interval_s, trading_window=in_window)
+        record_wake_heartbeat(storage, now_dt=now_dt, result=res, mode=mode, interval_s=interval_s, trading_window=in_window or in_pulse_win)
     return res
 
 

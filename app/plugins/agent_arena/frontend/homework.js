@@ -1,5 +1,5 @@
 // app/plugins/agent_arena/frontend/homework.js · 灵魂②「红笔改作业 + 轻投喂」与淘汰股 Pick Alpha 对照
-import { esc, pct, clsSign } from '/web/shared/format.js';
+import { esc, pct, clsSign } from '../../../web/shared/format.js';
 
 export const WOODFISH_ICON_SVG = '<svg class="aa-wf-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 14.5c0-4.6 3.5-8 8.3-8 4.4 0 7.7 3 7.7 7.1 0 3.4-2.8 5.9-7.4 5.9H9.5c-2.9 0-5-2-5-5z" fill="currentColor" fill-opacity="0.16"/><path d="M13.5 13.8h6.7"/><circle cx="13.0" cy="13.8" r="1.1" fill="currentColor" stroke="none"/><path d="M4.0 4.6l5.2 2.4"/><circle cx="9.6" cy="7.2" r="1.45" fill="currentColor" stroke="none"/></svg>';
 
@@ -76,7 +76,7 @@ export function renderHomeworkCard(state, hw, opts = {}) {
   if (!seat) {
     return `
       <section class="aa-card">
-        <div class="aa-card-hd"><h3 class="aa-card-t">🖍️ 灵魂② · 红笔改作业 + 轻投喂</h3></div>
+        <div class="aa-card-hd"><h3 class="aa-card-t">📝 复盘投喂与批改</h3></div>
         <div class="aa-empty">招募并接入外部 AI 宠物后，这里会展示每笔「实买股 vs 淘汰备选股」的选股胜率对照，支持赏小鱼干存绝学与敲木鱼记错题。</div>
       </section>
     `;
@@ -142,7 +142,7 @@ export function renderHomeworkCard(state, hw, opts = {}) {
   return `
     <section class="aa-card">
       <div class="aa-card-hd">
-        <h3 class="aa-card-t">🖍️ 灵魂② · 红笔改作业 + 轻投喂</h3>
+        <h3 class="aa-card-t">📝 复盘投喂与批改</h3>
         <div class="aa-form-row">
           <span class="aa-cnt-badge is-gem" title="累计小鱼干">🐟 <span data-aa-fish-total>${fishTotal}</span></span>
           <span class="aa-cnt-badge is-mistake" title="累计敲木鱼">${WOODFISH_ICON_SVG}<span data-aa-woodfish-total>${woodfishTotal}</span></span>
@@ -163,4 +163,20 @@ export function renderHomeworkCard(state, hw, opts = {}) {
       <div data-aa-coach-log>${renderCoachLogSection(coachingRaw, showCoachLog)}</div>
     </section>
   `;
+}
+
+export function patchHomeworkTailDom(view, homework, state, showCoachLog, fishDelta = 0, woodfishDelta = 0) {
+  if (!view) return;
+  const hw = homework || {};
+  const cap = state?.soul_capsule || {};
+  const fEl = view.querySelector('[data-aa-fish-total]');
+  if (fEl) fEl.textContent = String(Number(hw.fish_count ?? cap.fish_count ?? 0) + Number(fishDelta || 0));
+  const wEl = view.querySelector('[data-aa-woodfish-total]');
+  if (wEl) wEl.textContent = String(Number(hw.woodfish_count ?? cap.woodfish_count ?? 0) + Number(woodfishDelta || 0));
+  const gEl = view.querySelector('[data-aa-gems]');
+  if (gEl) gEl.innerHTML = renderGemsChips(Array.isArray(hw.top_gems) ? hw.top_gems : (cap.top_gems || []));
+  const mEl = view.querySelector('[data-aa-mistakes]');
+  if (mEl) mEl.innerHTML = renderMistakesChips(Array.isArray(hw.top_mistakes) ? hw.top_mistakes : (cap.top_mistakes || []));
+  const cEl = view.querySelector('[data-aa-coach-log]');
+  if (cEl) cEl.innerHTML = renderCoachLogSection(Array.isArray(hw.coaching) ? hw.coaching : [], showCoachLog);
 }

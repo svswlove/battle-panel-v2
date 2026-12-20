@@ -2,7 +2,7 @@
 import {
   EMO, CAP, EMO_OPTS, CAP_OPTS, FLOW_OPTS, SIM_EMO_OPTS, esc, escAttr, clampPct, num, sgn,
   fmt2, clsNum, zoneOf, pillClsOf, oneLiner, tempOf, levelColor, miniBar, detailsBox,
-  parseInputNumber, thermoBarHtml, sigBadgeHtml,
+  parseInputNumber, thermoBarHtml, sigBadgeHtml, indexCodeMeta,
 } from './helpers.js';
 import { drawMainTempChart } from './charts.js';
 
@@ -26,7 +26,11 @@ export function renderTab1(self) {
     const c = levelColor(f.value), stale = f.key === 'val' && b.pe_stale, st = stale ? `（PE 截至 ${esc(b.pe_as_of || '—')}）` : '';
     return `<div class="dx-fac" title="${escAttr(f.hint + st)}"><div class="dx-fac-top"><span class="dx-fac-name">${esc(f.name)}${stale ? ' <span class="dx-warn">滞后</span>' : ''}</span><span class="dx-fac-w">权重 ${esc(f.weight)}%</span></div><div class="dx-fac-val-row"><span class="dx-fac-v" style="color:${c}">${num(f.value, 1)}</span><span class="dx-fac-contrib">贡献 ${num(f.contrib, 1)}</span></div><div class="dx-fac-track"><i class="dx-fac-fill" style="width:${clampPct(f.value)}%;background:${c}"></i></div><div class="dx-fac-desc">${esc(f.desc)}${st}</div></div>`;
   }).join('');
-  const peCards = b2Rows.map((r) => `<div class="dx-pe-card"><div class="dx-pe-top"><span class="dx-pe-name">${esc(r.name)} <small class="dx-muted">${esc(r.code)}</small></span><span class="dx-pe-win">${esc(r.type || '宽基')} · ${esc(r.pe_window_type || '2012起')}</span></div><div class="dx-pe-val-row"><span class="dx-pe-val">${r.pe == null ? '—' : `PE ${num(r.pe, 2)}`}</span><span class="dx-pill ${pillClsOf(r.pe_pct)}">PE分位 ${num(r.pe_pct, 1)}%</span></div><div class="dx-pe-bar"><div class="dx-pe-fill" style="width:${clampPct(r.pe_pct).toFixed(1)}%;background:${levelColor(r.pe_pct)}"></div></div><div class="dx-pe-foot"><span>点位 <b>${r.close == null ? '—' : num(r.close, 2)}</b>${r.price_pct == null ? '' : `（3年位置 ${num(clampPct(r.price_pct), 0)}%）`}</span><span>${esc(zoneOf(r.pe_pct)[0])}</span></div></div>`).join('');
+  const peCards = b2Rows.map((r) => {
+    const im = indexCodeMeta(r.code);
+    const kAttrs = im.kline ? ` class="dx-pe-name dx-stock-name" data-open-kline="${escAttr(im.tsCode)}" data-open-name="${escAttr(r.name)}" title="点击打开 K 线"` : ' class="dx-pe-name"';
+    return `<div class="dx-pe-card" data-ctx="stock" data-code="${escAttr(im.tsCode)}" data-name="${escAttr(r.name)}"><div class="dx-pe-top"><span${kAttrs}>${esc(r.name)} <small class="dx-muted">${esc(r.code)}</small></span><span class="dx-pe-win">${esc(r.type || '宽基')} · ${esc(r.pe_window_type || '2012起')}</span></div><div class="dx-pe-val-row"><span class="dx-pe-val">${r.pe == null ? '—' : `PE ${num(r.pe, 2)}`}</span><span class="dx-pill ${pillClsOf(r.pe_pct)}">PE分位 ${num(r.pe_pct, 1)}%</span></div><div class="dx-pe-bar"><div class="dx-pe-fill" style="width:${clampPct(r.pe_pct).toFixed(1)}%;background:${levelColor(r.pe_pct)}"></div></div><div class="dx-pe-foot"><span>点位 <b>${r.close == null ? '—' : num(r.close, 2)}</b>${r.price_pct == null ? '' : `（3年位置 ${num(clampPct(r.price_pct), 0)}%）`}</span><span>${esc(zoneOf(r.pe_pct)[0])}</span></div></div>`;
+  }).join('');
 
   const s = self._sim || {}, simT = tempOf(s.pePct, (EMO[s.accounts] + EMO[s.margin] + EMO[s.funds] + EMO[s.turnover]) / 4, (CAP[s.cap] + CAP[s.hj] + CAP[s.sb]) / 3);
   const pane1 = self._pane('1');
@@ -125,7 +129,11 @@ export function renderTab2(self) {
     const st = self._b2[i], catCls = cat === '双创' ? 'sc' : (cat === '风格' ? 'st' : '');
     const peAttr = ` title="${escAttr(`分位窗口：${r.pe_window_type || '2012起'}（${r.pe_window || ''} 起，${r.pe_n || 0} 个样本，来源：${r.pe_source || '中证指数'}${r.pe_as_of ? `，数据日：${r.pe_as_of}` : ''}）${r.note ? ` · ${r.note}` : ''}`)}"`;
     const staleTag = r.stale_cache && r.pe_as_of ? ` <small class="dx-muted" title="${escAttr(r.note || '')}">(${esc(r.pe_as_of.slice(5))}缓存)</small>` : '';
-    return `<tr data-i="${i}"><td><b>${esc(r.name)}</b> <span class="dx-muted dx-mono">${esc(r.code)}</span>${staleTag}</td><td class="c"><span class="dx-cat-pill ${catCls}">${esc(cat)}</span></td>`
+    const im = indexCodeMeta(r.code);
+    const nmHtml = im.kline
+      ? `<b class="dx-stock-name" data-open-kline="${escAttr(im.tsCode)}" data-open-name="${escAttr(r.name)}" title="点击打开 K 线">${esc(r.name)}</b>`
+      : `<b>${esc(r.name)}</b>`;
+    return `<tr data-i="${i}" data-ctx="stock" data-code="${escAttr(im.tsCode)}" data-name="${escAttr(r.name)}"><td>${nmHtml} <span class="dx-muted dx-mono">${esc(r.code)}</span>${staleTag}</td><td class="c"><span class="dx-cat-pill ${catCls}">${esc(cat)}</span></td>`
       + `<td class="n">${r.close == null ? '<span class="miss">缺失</span>' : `<b>${num(r.close, 2)}</b>${r.chg_20d != null ? ` <small class="${clsNum(r.chg_20d)}">${sgn(r.chg_20d, 1)}%</small>` : ''}`}</td><td class="n">${miniBar(r.price_pct, '%')}</td>`
       + numCell('pe', st.pe, `<b>${st.pe == null ? '—' : num(st.pe, 2)}</b>`)
       + numCell('pct', st.pct, `${miniBar(st.pct, '%')}${st.pct != null ? ` <small class="dx-muted">${esc(r.pe_window_type || '')}</small>` : ''}`, peAttr)

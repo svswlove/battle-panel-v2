@@ -1,5 +1,7 @@
-// app/plugins/agent_arena/frontend/campaign_view.js · 单宠全景模拟战役实时战况、历史战报与开考弹窗（全自然中文）
-import { esc, fmtNum, pct, clsSign } from '/web/shared/format.js';
+// app/plugins/agent_arena/frontend/campaign_view.js · 全景模拟战役实时战况、历史战报与多宠统一勾选开考弹窗（全自然中文）
+import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
+import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.0';
+import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.0';
 
 function calcDayProgressPct(hhmm) {
   const parts = String(hhmm || '08:30').split(':').map(Number);
@@ -12,29 +14,37 @@ function calcDayProgressPct(hhmm) {
 }
 
 export function renderCampaignTabs(state, activeTab) {
-  if (!state?.seat) return '';
+  if (!state?.seat && activeTab !== 'derby') return '';
   const act = state?.active_replay;
   const stats = state?.campaign_stats || {};
   const dRate = state?.discipline_summary?.discipline_1r_rate_pct;
+  const db = state?.derby_brief || {};
+  const seatCnt = Number(db.seat_count ?? (Array.isArray(state?.seats) ? state.seats.length : 0));
+  const cfCnt = Number(db.crossfire_count || 0);
   const campBadge = act
     ? `<span class="aa-badge is-up">进行中 · 第${esc(act.day_index)}/${esc(act.campaign_days)}日</span>`
     : (stats.finished_count ? `<span class="aa-badge">战报 ${esc(stats.finished_count)} 场</span>` : '');
   const perfBadge = dRate != null
     ? `<span class="aa-badge ${dRate >= 80 ? 'is-online' : (dRate < 60 ? 'is-paused' : 'is-pending')}">1R守纪 ${esc(fmtNum(dRate, 1))}%</span>`
     : '';
+  const derbyBadge = cfCnt > 0
+    ? `<span class="aa-badge is-up">${seatCnt}宠 · 交火 ${cfCnt}</span>`
+    : (seatCnt > 0 ? `<span class="aa-badge">${seatCnt}宠就位</span>` : '');
   return `
     <nav class="aa-tabs" aria-label="观战视图切换">
       <button type="button" class="aa-tab${activeTab === 'live' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="live">📡 实盘观战与改作业</button>
       <button type="button" class="aa-tab${activeTab === 'campaign' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="campaign">🕰️ 全景模拟战役与战报 ${campBadge}</button>
       <button type="button" class="aa-tab${activeTab === 'perf' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="perf">📊 战绩曲线与纪律审计 ${perfBadge}</button>
+      <button type="button" class="aa-tab${activeTab === 'derby' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="derby">🦗 多宠同台竞技 ${derbyBadge}</button>
     </nav>
   `;
 }
 
-export function renderActiveCampaignBanner(state) {
+export function renderActiveCampaignBanner(state, spectateUid = '') {
   const act = state?.active_replay;
   if (!act) return '';
   const retCls = clsSign(act.return_pct, 'aa-up', 'aa-down');
+  const watching = Boolean(spectateUid && spectateUid === act.replay_uid);
   return `
     <div class="aa-camp-banner">
       <div class="aa-form-row" style="min-width:0;flex:1 1 260px">
@@ -44,12 +54,15 @@ export function renderActiveCampaignBanner(state) {
         <span class="aa-sub aa-num">第 ${esc(act.day_index)}/${esc(act.campaign_days)} 日 · ${esc(act.trade_date || '')} ${esc(act.sim_time || '')} · ${esc(act.phase_label || '')}</span>
         <span class="aa-num ${retCls}"><strong>${act.return_pct != null ? pct(act.return_pct) : '—'}</strong></span>
       </div>
-      <button type="button" class="aa-btn primary mini" data-aa-act="switch-tab" data-aa-tab="campaign">查看实时战况 →</button>
+      <div class="aa-form-row">
+        <button type="button" class="aa-btn ${watching ? 'down' : 'up'} mini" data-aa-act="enter-spectate" data-aa-replay-uid="${esc(act.replay_uid)}">${watching ? '🎥 正在全屏观战（切至盘中）' : '🎥 切入全站全景跟看'}</button>
+        <button type="button" class="aa-btn primary mini" data-aa-act="switch-tab" data-aa-tab="campaign">战况面板 →</button>
+      </div>
     </div>
   `;
 }
 
-function renderActiveCampaignCard(act) {
+function renderActiveCampaignCard(act, spectateUid = '') {
   if (!act) {
     return `
       <section class="aa-card">
@@ -140,9 +153,10 @@ function renderActiveCampaignCard(act) {
         <div class="aa-form-row">
           <h3 class="aa-card-t">🕰️ ${esc(act.name || '全景模拟战役')}</h3>
           <span class="aa-badge is-online">${esc(act.phase_label || '推演中')}</span>
-          ${act.blind_mode ? '<span class="aa-badge is-sleeping" title="宠物端看到的是匿名日期、代号与缩放价格；本页主人监考视角展示真实标的">🕶️ 防背题盲测中（主人监考视角）</span>' : '<span class="aa-badge">👁️ 全要素明牌</span>'}
+          ${act.blind_mode ? '<span class="aa-badge is-sleeping" title="宠物端看到的是匿名日期与代号（真实股价与50万本金不变）；本页主人监考视角展示真实标的">🕶️ 防背题盲测中（主人监考视角）</span>' : '<span class="aa-badge">👁️ 全要素明牌</span>'}
         </div>
         <div class="aa-form-row">
+          <button type="button" class="aa-btn ${spectateUid === act.replay_uid ? 'down' : 'up'} mini" data-aa-act="enter-spectate" data-aa-replay-uid="${esc(act.replay_uid)}">${spectateUid === act.replay_uid ? '🎥 全屏观战中（跳转盘面）' : '🎥 切入全站全景跟看'}</button>
           <button type="button" class="aa-btn primary mini" data-aa-act="open-campaign-launch">🎯 新战役指令</button>
           <button type="button" class="aa-btn mini" data-aa-act="refresh">↻ 刷新战况</button>
           <button type="button" class="aa-btn danger mini" data-aa-act="archive-campaign" data-aa-replay-uid="${esc(act.replay_uid)}">⏹ 结束并归档</button>
@@ -286,48 +300,92 @@ function renderHistoryReportsCard(data) {
   `;
 }
 
-export function renderCampaignWorkspace(state, campaignsData) {
+export function renderCampaignWorkspace(state, campaignsData, spectateUid = '') {
   if (!state?.seat) {
     return '<section class="aa-card"><div class="aa-empty">请先招募并选择一个宠物席位，再开启全景模拟战役。</div></section>';
   }
   return `
     <div class="aa-col">
-      ${renderActiveCampaignCard(campaignsData?.active || null)}
+      ${renderActiveCampaignCard(campaignsData?.active || null, spectateUid)}
       ${renderHistoryReportsCard(campaignsData || {})}
     </div>
   `;
 }
 
-export function renderCampaignLaunchModal(modal) {
+function resolveSeatWakeHint(seat) {
+  const bsState = String(seat?.bound_session?.state || seat?.session_binding?.state || '').toUpperCase();
+  const hasSid = Boolean(seat?.bound_session?.session_id || seat?.session_binding?.session_id || bsState === 'BOUND');
+  if (seat?.status === 'PAUSED') return { text: '⏸ 休战中', cls: 'is-paused' };
+  if (seat?.status === 'PENDING_CHECKIN') return { text: '⏳ 待报到', cls: 'is-pending' };
+  if (bsState === 'LOST') return { text: '⚠️ 会话待接续（生成复制词）', cls: 'is-paused' };
+  if (hasSid) return { text: '🟢 原会话自动唤醒', cls: 'is-online' };
+  return { text: '📋 生成开考词', cls: 'is-pending' };
+}
+
+export function renderCampaignLaunchModal(modal, state = null) {
   const presets = Array.isArray(modal?.presets) ? modal.presets : [];
+  const seats = Array.isArray(modal?.seats) && modal.seats.length ? modal.seats : (Array.isArray(state?.seats) ? state.seats : []);
+  const activeId = state?.active_agent_id || seats[0]?.agent_id || '';
+  const checkedSet = new Set(Array.isArray(modal?.checkedIds) && modal.checkedIds.length ? modal.checkedIds : (activeId ? [activeId] : []));
   const defStart = modal?.defaultStartDate || (presets[0]?.start_date || '');
+  const defDays = Math.max(2, Number(presets[0]?.campaign_days || presets[0]?.days || 5));
+
   const presetHtml = presets.length
     ? `
       <div class="aa-field">
         <label>快速选择历史战役预设（点击自动填入）</label>
         <div class="aa-preset-grid">
-          ${presets.slice(0, 6).map((p) => `
-            <button type="button" class="aa-preset-btn" data-aa-pick-preset="${esc(p.id)}" data-aa-pdate="${esc(p.start_date)}" data-aa-pdays="${esc(p.campaign_days || 5)}" data-aa-ptitle="${esc(p.title || '')}">
-              <div class="aa-form-row" style="justify-content:space-between">
-                <strong>${esc(p.title || p.id)}</strong>
-                <span class="aa-badge">${esc(p.tier_label || '历史窗口')}</span>
-              </div>
-              <div class="aa-sub">${esc(p.start_date_iso || p.start_date || '')} · ${esc(p.campaign_days || 5)}日 · ${esc((p.subtitle || '').slice(0, 36))}</div>
-            </button>
-          `).join('')}
+          ${presets.slice(0, 6).map((p) => {
+            const pDays = Math.max(2, Number(p.campaign_days || p.days || 5));
+            return `
+              <button type="button" class="aa-preset-btn" data-aa-pick-preset="${esc(p.id)}" data-aa-pdate="${esc(p.start_date)}" data-aa-pdays="${esc(pDays)}" data-aa-ptitle="${esc(p.title || p.name || '')}">
+                <div class="aa-form-row" style="justify-content:space-between">
+                  <strong>${esc(p.title || p.name || p.id)}</strong>
+                  <span class="aa-badge">${esc(p.tier_label || '历史窗口')}</span>
+                </div>
+                <div class="aa-sub">${esc(p.start_date_iso || p.start_date || '')} · ${esc(pDays)}日 · ${esc((p.subtitle || '').slice(0, 36))}</div>
+              </button>
+            `;
+          }).join('')}
         </div>
       </div>
     `
     : '<div class="aa-sub">未能拉取预设列表（可手动填写下方历史起始日期）。</div>';
 
+  const seatQuickBtns = seats.length > 1
+    ? `<div class="aa-form-row"><button type="button" class="aa-btn mini" data-aa-check-pets="online">全选在线伙伴</button><button type="button" class="aa-btn mini" data-aa-check-pets="current">仅当前伙伴</button></div>`
+    : '';
+  const seatChecksHtml = seats.length
+    ? seats.map((s, idx) => {
+        const wh = resolveSeatWakeHint(s);
+        const skinId = resolveChibiSkinId(s.chibi_skin || '', s, idx);
+        const tcCls = themeColorClass(s.theme_color, idx);
+        return `
+          <label class="aa-row" style="cursor:pointer;justify-content:space-between">
+            <span class="aa-form-row">
+              <input type="checkbox" name="agent_ids" value="${esc(s.agent_id)}"${checkedSet.has(s.agent_id) ? ' checked' : ''}>
+              ${renderPetAvatarImg(skinId, { size: 22 })}
+              <strong>${esc(s.name)}</strong>
+              <span class="aa-tc-pill ${tcCls}"><i class="aa-tc-dot ${tcCls}"></i>${esc(s.theme_color_label || labelOfThemeColor(s.theme_color, idx))}</span>
+            </span>
+            <span class="aa-badge ${wh.cls}">${esc(wh.text)}</span>
+          </label>
+        `;
+      }).join('')
+    : '<div class="aa-sub">尚未招募伙伴席位，请先招募席位。</div>';
+
   return `
     <div class="aa-modal">
       <div class="aa-card-hd">
-        <h3 class="aa-card-t">🎯 发起单宠全景模拟战役</h3>
+        <h3 class="aa-card-t">🎯 发起全景模拟战役（自动唤醒参战伙伴）</h3>
         <button type="button" class="aa-btn mini" data-aa-act="close-modal">✕</button>
       </div>
-      <div class="aa-sub">生成开考提示词给外部 AI 宠物后，宠物会在独立时光机沙箱中按分钟推演，绝不干扰你的全局时光机与主模拟盘。</div>
+      <div class="aa-sub">勾选 1 只或多只伙伴同起点开考：已绑定专属看盘会话的伙伴将由后台<strong>1.5 秒内自动唤醒入场</strong>（免手动复制粘贴），未绑定或会话待接续的伙伴会自动提供一键复制开考词兜底！</div>
       <form class="aa-list" data-aa-campaign-form>
+        <div class="aa-field">
+          <div class="aa-card-hd"><label>勾选参战伙伴（单选直入全屏跟看 · 多选同题赛马并支持同场切视角）</label>${seatQuickBtns}</div>
+          <div class="aa-list">${seatChecksHtml}</div>
+        </div>
         ${presetHtml}
         <input type="hidden" name="preset_id" value="${esc(presets[0]?.id || '')}">
         <div class="aa-form-row">
@@ -342,25 +400,21 @@ export function renderCampaignLaunchModal(modal) {
         </div>
         <div class="aa-form-row">
           <div class="aa-field" style="flex:1">
-            <label>推演交易日数（1~30）</label>
-            <input class="aa-input" type="number" name="campaign_days" value="${esc(presets[0]?.campaign_days || 5)}" min="1" max="30">
+            <label>推演交易日数（2~30 日 · 遵循 A 股 T+1 交割）</label>
+            <input class="aa-input" type="number" name="campaign_days" value="${esc(defDays)}" min="2" max="30">
           </div>
           <div class="aa-field" style="flex:1">
             <label>初始模拟资金（元）</label>
-            <input class="aa-input" type="number" name="initial_cash" value="100000" min="10000" step="10000">
+            <input class="aa-input" type="number" name="initial_cash" value="500000" min="10000" step="10000">
           </div>
         </div>
         <label class="aa-check-row">
           <input type="checkbox" name="blind_mode" value="1" checked>
-          <span>🕶️ 开启防背题盲测罩（匿名日期与股票代码、价格同比例缩放，防止大模型凭记忆作弊）</span>
-        </label>
-        <label class="aa-check-row">
-          <input type="checkbox" name="notify_inbox" value="1" checked>
-          <span>📮 同时投递开考指令到宠物收件箱（支持自动唤醒巡检）</span>
+          <span>🕶️ 开启防背题盲测罩（仅匿名日期 Day-001.. 与股票/板块代号 STK-*，保留真实股价与 50 万初始资金）</span>
         </label>
         <div class="aa-form-row" style="justify-content:flex-end;margin-top:6px">
           <button type="button" class="aa-btn" data-aa-act="close-modal">取消</button>
-          <button type="submit" class="aa-btn primary">📋 生成全景开考提示词</button>
+          <button type="submit" class="aa-btn primary">🚀 发起战役并自动唤醒</button>
         </div>
       </form>
     </div>

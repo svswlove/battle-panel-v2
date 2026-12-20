@@ -2,7 +2,7 @@
 """kline 多票 spark 序列与四态/多空背景带（/api/kline_sparks & /api/kline_bg）。"""
 from __future__ import annotations
 
-import copy, time
+import copy, threading, time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from fastapi import HTTPException
 from app.shared.plugin_kit import load_sibling_module
@@ -11,20 +11,25 @@ _C, _GB, _LD, _D = (load_sibling_module(__file__, __package__ or "", "kline", n)
 SPARKS_TTL, SPARKS_CACHE_KEEP, SPARKS_MAX_CODES = 120.0, 16, 120
 SPARKS_VERSION, _SPARKS_DISK, _SPARKS_DISK_KEEP = "kline-sparks-v1", "kline_sparks", 8
 _LOCAL_SPARKS_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_SPARKS_CACHE_LOCK = threading.Lock()
+_BG_MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, Dict[str, Any]]] = {}
+_BG_MEMO_LOCK, _BG_MEMO_MAX, _BG_TTL_INTRADAY_S, _BG_TTL_POSTCLOSE_S = threading.Lock(), 256, 300.0, 1800.0
 
 def _cache_store(owner: Any) -> Dict[str, Tuple[float, Dict[str, Any]]]:
     return store if isinstance(store := getattr(owner, "_sparks_cache", None), dict) else _LOCAL_SPARKS_CACHE
 def _sparks_cache_get(key: str, *, owner: Any = None) -> Optional[Dict[str, Any]]:
     cache = _cache_store(owner)
-    if (hit := cache.get(key)) and (time.monotonic() - hit[0]) < SPARKS_TTL:
-        return hit[1]
-    cache.pop(key, None)
+    with _SPARKS_CACHE_LOCK:
+        if (hit := cache.get(key)) and (time.monotonic() - hit[0]) < SPARKS_TTL:
+            return hit[1]
+        cache.pop(key, None)
     return None
 def _sparks_cache_put(key: str, payload: Dict[str, Any], *, owner: Any = None) -> None:
     cache = _cache_store(owner)
-    if len(cache) >= SPARKS_CACHE_KEEP:
-        cache.pop(min(cache.items(), key=lambda kv: kv[1][0])[0], None)
-    cache[key] = (time.monotonic(), payload)
+    with _SPARKS_CACHE_LOCK:
+        if key not in cache and len(cache) >= SPARKS_CACHE_KEEP:
+            cache.pop(min(cache.items(), key=lambda kv: kv[1][0])[0], None)
+        cache[key] = (time.monotonic(), payload)
 def _sparks_disk_get(ctx: Any, key: str, expected8: str) -> Optional[Dict[str, Any]]:
     doc = _C._safe_call(ctx, "cache_read", _SPARKS_DISK) if expected8 else None
     if not isinstance(doc, dict) or doc.get("version") != SPARKS_VERSION or str(doc.get("date8") or "") != expected8:
@@ -37,8 +42,11 @@ def _sparks_disk_put(ctx: Any, key: str, expected8: str, payload: Dict[str, Any]
     doc = _C._safe_call(ctx, "cache_read", _SPARKS_DISK)
     ok_doc = isinstance(doc, dict) and doc.get("version") == SPARKS_VERSION and str(doc.get("date8") or "") == expected8 and isinstance(doc.get("items"), dict)
     items = dict(doc["items"]) if ok_doc else {}
+    items.pop(key, None)
     items[key] = payload
-    _C._safe_call(ctx, "cache_write", _SPARKS_DISK, {"version": SPARKS_VERSION, "date8": expected8, "items": {key: payload} if len(items) > _SPARKS_DISK_KEEP else items})
+    while len(items) > _SPARKS_DISK_KEEP:
+        items.pop(next(iter(items)))
+    _C._safe_call(ctx, "cache_write", _SPARKS_DISK, {"version": SPARKS_VERSION, "date8": expected8, "items": items})
 
 def _amv_maps_bulk(ctx: Any, codes: Sequence[str], dates8: Sequence[str]) -> Dict[str, Dict[str, float]]:
     if not dates8:
@@ -58,15 +66,15 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: An
     if not want:
         raise HTTPException(status_code=400, detail="codes 不能为空")
     sim_scope = _C._sim_scope(ctx, "stream")
-    key = "|".join(([sim_scope] if sim_scope else []) + [f"{tl}", f"{lim}", "1" if want_ohlcv else "0"] + sorted(want))
+    is_post = bool(_C._safe_call(getattr(ctx, "trade_clock", None), "postclose")) if not sim_scope else False
+    day_tag = str(_C._safe_call(getattr(ctx, "trade_clock", None), "expected_data_date8") or "") if not sim_scope else ""
+    key = "|".join(([sim_scope] if sim_scope else [f"live:{1 if is_post else 0}:{day_tag}"]) + [f"{tl}", f"{lim}", "1" if want_ohlcv else "0"] + sorted(want))
     if (cached := _sparks_cache_get(key, owner=owner)) is not None:
         return copy.deepcopy(cached)
-    expected8 = ""
-    if not sim_scope and not any(_GB.is_global_kline_code(ctx, c) for c in want) and _C._safe_call(getattr(ctx, "trade_clock", None), "postclose"):
-        expected8 = str(_C._safe_call(getattr(ctx, "trade_clock", None), "expected_data_date8") or "")
-        if (disk := _sparks_disk_get(ctx, key, expected8)) is not None:
-            _sparks_cache_put(key, disk, owner=owner)
-            return copy.deepcopy(disk)
+    expected8 = day_tag if (is_post and not any(_GB.is_global_kline_code(ctx, c) for c in want)) else ""
+    if expected8 and (disk := _sparks_disk_get(ctx, key, expected8)) is not None:
+        _sparks_cache_put(key, disk, owner=owner)
+        return copy.deepcopy(disk)
 
     windows, dates, items, last_t = {}, [], {}, None
     for code in want:
@@ -106,9 +114,10 @@ def build_kline_sparks(ctx: Any, codes: Sequence[str], tail: Any = 45, limit: An
             last_t = t_last
 
     payload: Dict[str, Any] = {"version": SPARKS_VERSION, "asof": last_t, "n": len(items), "tail": tl, "limit": lim, "items": items}
-    _sparks_cache_put(key, payload, owner=owner)
-    if expected8:
-        _sparks_disk_put(ctx, key, expected8, payload)
+    if items:
+        _sparks_cache_put(key, payload, owner=owner)
+        if expected8:
+            _sparks_disk_put(ctx, key, expected8, payload)
     return copy.deepcopy(payload)
 
 def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
@@ -119,6 +128,12 @@ def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
     if _GB.is_global_kline_code(ctx, raw):
         spec = _GB.resolve_global(ctx, raw) or {}
         return {"mode": m, "code": str(spec.get("code") or raw), "name": str(spec.get("name") or raw), "level": None, "items": {}, "reason": "外盘指数无 A 股板块/AMV背景带"}
+
+    postclose = _C._is_postclose(ctx) and (not _C._is_sim_replay(ctx))
+    cache_d8 = _C._cache_date8(ctx) if postclose else ""
+    bg_key = (id(ctx), m, raw.upper(), cache_d8, _C._sim_scope(ctx, "daily"))
+    if (hit := _C._ttl_get(_BG_MEMO, _BG_MEMO_LOCK, bg_key, ctx)) is not None:
+        return hit
 
     code, name, level, reason, rs = None, "", None, "", []
     if m in ("l2", "l3"):
@@ -163,4 +178,7 @@ def build_kline_bg(ctx: Any, ts_code: str, mode: str = "l2") -> Dict[str, Any]:
     items = {str(d).replace("-", ""): s for d, s in zip(dates, states) if s}
     if len(items) > _C.KLINE_BG_MAX_DAYS:
         items = dict(list(items.items())[-_C.KLINE_BG_MAX_DAYS:])
-    return {"mode": m, "code": code, "name": name, "level": level, "items": items, "reason": reason}
+    payload = {"mode": m, "code": code, "name": name, "level": level, "items": items, "reason": reason}
+    if items:
+        _C._ttl_put(_BG_MEMO, _BG_MEMO_LOCK, _BG_MEMO_MAX, bg_key, ctx, None, payload, _BG_TTL_POSTCLOSE_S if postclose else _BG_TTL_INTRADAY_S)
+    return payload

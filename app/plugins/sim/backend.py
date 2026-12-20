@@ -105,6 +105,8 @@ def _resolve_order_market(ctx: Any, md: SimMarketData, state: dict[str, Any], ts
 
 def _prepare_order_ctx(ctx: Any, md: SimMarketData, st: dict[str, Any], body: OrderBody, *, with_oid: bool = False) -> tuple[Any, ...]:
     ts, side = _require_ts(body.ts_code, body.code), str(body.side or "BUY").upper()
+    if body.position_pct is not None and (float(body.position_pct) <= 0.0 or float(body.position_pct) > 1.0):
+        raise HTTPException(status_code=400, detail="invalid_position_pct: position_pct 必须为 (0, 1] 小数比例（如 20% 仓位请传 0.2，勿传 20）")
     is_live, d8, hms, enforce_sess, in_sess, sess_msg = _session_ctx(st, ctx)
     eff_otype, eff_px = str(body.order_type or "limit").lower(), (body.price if body.price is not None else body.limit_price)
     q5, bar, pc, qsum = _resolve_order_market(ctx, md, st, ts, explicit_quote=body.quote)
@@ -298,7 +300,12 @@ def register(ctx: Any) -> APIRouter:
     def record_universe_pass(uid: str, body: Optional[PassBody] = None) -> dict[str, Any]:  # type: ignore[valid-type]
         with _locked_st(uid) as st:
             b = body or PassBody()
-            dec = store.append_decision(uid, {"trade_date": str(st.get("trade_date") or today8()), "action": "PASS", "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "", "logic_tag": b.logic_tag, "mood_tag": b.mood_tag, "note": b.note})
+            td = str(st.get("trade_date") or today8())
+            sim_t = str(st.get("sim_time") or "").strip()
+            rec: dict[str, Any] = {"trade_date": td, "action": "PASS", "ts_code": normalize_ts_code(b.ts_code) if b.ts_code else "", "logic_tag": b.logic_tag, "mood_tag": b.mood_tag, "note": b.note}
+            if sim_t:
+                rec["ts"] = f"{td[:4]}-{td[4:6]}-{td[6:8]} {sim_t}" if len(td) == 8 and td.isdigit() else f"{td} {sim_t}"
+            dec = store.append_decision(uid, rec)
             return {"ok": True, "decision": dec, "universe": st}
 
     @router.post("/live/import_legacy")

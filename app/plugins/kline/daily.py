@@ -38,9 +38,16 @@ def build_mf(ctx: Any, code: str, bars: List[Dict[str, Any]], lookback: Any = No
     if not bars:
         return _mf_skeleton(lb, "unavailable(无日线)")
     dates8, q = [str(b["t"])[:8] for b in bars], getattr(ctx, "quotes", None)
+    postclose = _C._is_postclose(ctx) and (not _C._is_sim_replay(ctx))
+    cache_d8 = _C._cache_date8(ctx) if postclose else ""
     mf_key = (id(ctx), id(q), code, lb, int(records), dates8[0], dates8[-1], len(dates8), _C._sim_scope(ctx, "daily"))
-    if not refresh and (hit := _C._ttl_get(_MF_MEMO, _MF_MEMO_LOCK, mf_key, ctx, q)) is not None:
-        return hit
+    mf_disk = f"mf_{code}_{lb}_{int(records)}_{dates8[0]}_{dates8[-1]}_{len(dates8)}_{cache_d8}" if (postclose and cache_d8) else ""
+    if not refresh:
+        if (hit := _C._ttl_get(_MF_MEMO, _MF_MEMO_LOCK, mf_key, ctx, q)) is not None:
+            return hit
+        if mf_disk and (disk := _C._disk_read(ctx, mf_disk, 1, cache_d8)) and not str(disk.get("source") or "").startswith("unavailable"):
+            _C._ttl_put(_MF_MEMO, _MF_MEMO_LOCK, _MF_MEMO_MAX, mf_key, ctx, q, disk, _MF_TTL_POSTCLOSE_S)
+            return copy.deepcopy(disk)
     try:
         lib = ctx.lib("l2_mf")
     except Exception as exc:  # noqa: BLE001
@@ -68,6 +75,8 @@ def build_mf(ctx: Any, code: str, bars: List[Dict[str, Any]], lookback: Any = No
     res["source"] = "unavailable(l2无覆盖)" if (src := str(out.get("source") or "none")) == "none" else src
     if not res["source"].startswith("unavailable"):
         _C._ttl_put(_MF_MEMO, _MF_MEMO_LOCK, _MF_MEMO_MAX, mf_key, ctx, q, res, _ttl(ctx, _MF_TTL_S, _MF_TTL_POSTCLOSE_S))
+        if mf_disk and dates8[-1] == cache_d8:
+            _C._disk_write(ctx, mf_disk, 1, cache_d8, res)
     return res
 
 def _bars_before(ctx: Any, glb: str, period: str, adjust: Optional[str], start8: str, end8_excl: str, max_pages: int) -> Tuple[List[Dict[str, Any]], bool]:

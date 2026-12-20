@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""tools/agent_arena/blind_mask.py · 防背题盲测罩（确定性匿名日期/代码 + 同比例价格资金缩放）。"""
+"""tools/agent_arena/blind_mask.py · 防背题盲测罩（仅确定性匿名日期/股票/板块代号，保持真实股价与初始资金不变）。"""
 from __future__ import annotations
 
 import copy
@@ -13,23 +13,13 @@ from tools.agent_arena.panel_client import normalize_ts_code
 _DATE8_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})$")
 _DT_TEXT_RE = re.compile(r"(?<!\d)(20\d{2})[-/](\d{2})[-/](\d{2})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?(?!\d)")
 _DATE8_TEXT_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)")
+_CN_YMD_TEXT_RE = re.compile(r"(?<!\d)(20\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月\s*([12]\d|3[01]|0?[1-9])\s*[日号]")
+_CN_MD_TEXT_RE = re.compile(r"(?<!\d)(1[0-2]|0?[1-9])\s*月\s*([12]\d|3[01]|0?[1-9])\s*[日号]")
 _TS_CODE_TEXT_RE = re.compile(r"\b(\d{6}\.(?:SH|SZ|BJ))\b", re.IGNORECASE)
-_CODE6_TEXT_RE = re.compile(r"(?<!\d)([036]\d{5})(?!\d)")
+_CODE6_TEXT_RE = re.compile(r"(?<![\d.])([036]\d{5})(?!\d|\.\d)")
 _STK_ALIAS_RE = re.compile(r"^STK-([A-Z]+)$", re.IGNORECASE)
 _SEC_ALIAS_RE = re.compile(r"^SEC-([A-Z]+)$", re.IGNORECASE)
 
-_PRICE_KEYS: frozenset[str] = frozenset({
-    "open", "high", "low", "close", "last", "pre_close", "prev_close",
-    "limit_up", "limit_down", "avg_cost", "last_price", "price", "filled_price",
-    "stop_loss_1r", "trigger_price", "limit_price", "ma5", "atr14",
-    "o", "h", "l", "c", "pc", "est_price",
-})
-_MONEY_KEYS: frozenset[str] = frozenset({
-    "initial_cash", "cash", "frozen_cash", "equity", "nav", "market_value",
-    "realized_pnl", "pnl", "day_pnl", "amount", "amt", "end_equity", "day_start_equity",
-    "est_amount", "fee", "commission", "stamp_duty", "transfer_fee", "total",
-    "float_mcap", "total_mcap", "flow_main_wan",
-})
 _DATE_KEYS: frozenset[str] = frozenset({
     "date", "trade_date", "as_of_date", "as_of_date_iso", "start_date",
     "start_date_iso", "trade_date_iso", "last_bar_date", "rq", "asof",
@@ -37,7 +27,7 @@ _DATE_KEYS: frozenset[str] = frozenset({
     "state_date", "prev_date", "last_switch",
 })
 _WALLCLOCK_KEYS: frozenset[str] = frozenset({
-    "created_at", "updated_at", "started_at", "ended_at", "fetched_at",
+    "created_at", "updated_at", "started_at", "ended_at", "fetched_at", "ts",
 })
 _CODE_KEYS: frozenset[str] = frozenset({
     "ts_code", "code", "chosen_ts_code", "stock_code", "code6",
@@ -49,8 +39,8 @@ _SECTOR_NAME_KEYS: frozenset[str] = frozenset({
     "sector", "sector_name", "sec_name", "board_name", "l1", "l2", "macro_theme_name",
 })
 _SAFE_PASSTHROUGH_KEYS: frozenset[str] = frozenset({
-    "uid", "session_id", "replay_uid", "cond_id", "mode", "status",
-    "phase", "error", "error_code", "match_code", "tool", "action", "side", "order_type",
+    "uid", "session_id", "replay_uid", "stopped_uid", "cond_id", "ticket_id", "req_id", "wake_id",
+    "mode", "status", "phase", "error", "error_code", "match_code", "tool", "action", "side", "order_type",
     "data_tier", "window_tier", "order", "source", "src", "style_profile",
     "freshness_reason", "agent_id", "sim_uid", "preset_id", "exec_id",
 })
@@ -73,24 +63,22 @@ def _norm_d8(raw: Any) -> str:
     return "".join(m.groups()) if m else ""
 
 
-def _deterministic_scale(replay_uid: str) -> float:
-    digest = hashlib.sha256(str(replay_uid or "blind").encode("utf-8")).digest()
-    raw_u = int.from_bytes(digest[:4], "big") / float(0xFFFFFFFF)
-    # 映射到 [0.45, 0.90] 或 [1.10, 2.35]，避开接近 1.0 防止裸价暴露
-    if raw_u < 0.5:
-        scale = 0.45 + (raw_u / 0.5) * 0.45
-    else:
-        scale = 1.10 + ((raw_u - 0.5) / 0.5) * 1.25
-    return round(scale, 4)
+def _deterministic_scale(seed: str) -> float:
+    _ = seed
+    return 1.0
 
 
-def create_blind_spec(replay_uid: str, start_date: str) -> dict[str, Any]:
+deterministic_scale = _deterministic_scale
+
+
+def create_blind_spec(replay_uid: str, start_date: str, *, price_scale: float | None = None) -> dict[str, Any]:
+    _ = price_scale
     d8 = _norm_d8(start_date) or str(start_date or "").strip()
     return {
         "enabled": True,
         "replay_uid": str(replay_uid),
         "start_date": d8,
-        "price_scale": _deterministic_scale(replay_uid),
+        "price_scale": 1.0,
         "code_to_alias": {},
         "alias_to_code": {},
         "name_to_alias": {},
@@ -223,7 +211,9 @@ def resolve_input_sector(spec: dict[str, Any] | None, raw_sector: str | None) ->
     return s
 
 
-def register_date(spec: dict[str, Any], raw_date: Any, *, day_index: int | None = None) -> str:
+def register_date(
+    spec: dict[str, Any], raw_date: Any, *, day_index: int | None = None, explicit_bind: bool = False,
+) -> str:
     s = str(raw_date or "").strip()
     if not s:
         return ""
@@ -238,12 +228,12 @@ def register_date(spec: dict[str, Any], raw_date: Any, *, day_index: int | None 
     if not d8:
         return s
     d2a = spec.setdefault("date_to_alias", {})
-    if day_index is not None and int(day_index) >= 1:
+    if d8 in d2a and not explicit_bind:
+        alias = d2a[d8]
+    elif day_index is not None and int(day_index) >= 1:
         alias = f"Day-{int(day_index):03d}"
         d2a[d8] = alias
         spec["day_counter"] = max(int(spec.get("day_counter") or 1), int(day_index))
-    elif d8 in d2a:
-        alias = d2a[d8]
     else:
         start_d8 = _norm_d8(spec.get("start_date"))
         if start_d8 and d8 < start_d8:
@@ -280,6 +270,41 @@ def unscale_price(spec: dict[str, Any] | None, val: Any, *, decimals: int = 2) -
     return round(fv / scale, decimals)
 
 
+def _resolve_cn_month_day(spec: dict[str, Any], month_s: str, day_s: str) -> str:
+    m_i, d_i = int(month_s), int(day_s)
+    start_d8 = _norm_d8(spec.get("start_date"))
+    if len(start_d8) == 8:
+        for d8_cand in sorted((spec.get("date_to_alias") or {}).keys()):
+            if len(d8_cand) == 8 and int(d8_cand[4:6]) == m_i and int(d8_cand[6:8]) == d_i:
+                return register_date(spec, d8_cand)
+        yr = int(start_d8[:4])
+        sm = int(start_d8[4:6])
+        if sm == 12 and m_i == 1:
+            yr += 1
+        elif sm == 1 and m_i == 12:
+            yr -= 1
+        try:
+            _dt.date(yr, m_i, d_i)
+            return register_date(spec, f"{yr:04d}{m_i:02d}{d_i:02d}")
+        except ValueError:
+            pass
+    return f"M{m_i:02d}D{d_i:02d}"
+
+
+def _mask_epoch_ts(spec: dict[str, Any], val: int | float) -> int | float:
+    fv = float(val)
+    if fv < 1_000_000_000:
+        return val
+    start_d8 = _norm_d8(spec.get("start_date")) or "20260101"
+    try:
+        base_dt = _dt.datetime.strptime(start_d8, "%Y%m%d").replace(tzinfo=_dt.timezone(_dt.timedelta(hours=8)))
+        base_ts = int(base_dt.timestamp())
+    except ValueError:
+        base_ts = 1_700_000_000
+    rel = int(round(fv)) - base_ts + 86400
+    return rel if isinstance(val, int) else float(rel)
+
+
 def _scrub_text(spec: dict[str, Any], text: str) -> str:
     out = str(text or "")
     if not out:
@@ -296,6 +321,8 @@ def _scrub_text(spec: dict[str, Any], text: str) -> str:
         out,
     )
     out = _DATE8_TEXT_RE.sub(lambda m: register_date(spec, f"{m.group(1)}{m.group(2)}{m.group(3)}"), out)
+    out = _CN_YMD_TEXT_RE.sub(lambda m: register_date(spec, f"{int(m.group(1)):04d}{int(m.group(2)):02d}{int(m.group(3)):02d}"), out)
+    out = _CN_MD_TEXT_RE.sub(lambda m: _resolve_cn_month_day(spec, m.group(1), m.group(2)), out)
     out = _CODE6_TEXT_RE.sub(lambda m: register_code(spec, m.group(1)), out)
     return out
 
@@ -339,9 +366,6 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
         if k == "years" and isinstance(v, list):
             out[k] = [f"Y{i + 1}" for i in range(len(v))]
             continue
-        if k in ("revenue", "net") and isinstance(v, list):
-            out[k] = [scale_price(spec, x, decimals=3) if isinstance(x, (int, float)) and not isinstance(x, bool) else x for x in v]
-            continue
         if k in ("mainline_top", "rank_top", "top_sectors", "sectors"):
             out[k] = _mask_any(spec, v, cur_day=cur_day, is_sector_ctx=True)
             continue
@@ -368,15 +392,24 @@ def _mask_dict(spec: dict[str, Any], obj: dict[str, Any], *, cur_day: int | None
         if k in _WALLCLOCK_KEYS and isinstance(v, str):
             out[k] = _mask_wallclock(v)
             continue
+        if k in ("source_ts", "trigger_ts") and isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = _mask_epoch_ts(spec, v)
+            continue
+        if k == "uid" and isinstance(v, str):
+            if v.startswith(("tm_", "arena_", "live_", "dojo_")):
+                out[k] = v
+            elif ":" in v or _DATE8_TEXT_RE.search(v):
+                out[k] = f"nws_{hashlib.sha1(v.encode('utf-8')).hexdigest()[:10]}"
+            else:
+                out[k] = v
+            continue
+        if k == "postmortem_markdown" and isinstance(v, str):
+            out[k] = _scrub_text(spec, v)
+            continue
         if k in _DATE_KEYS and isinstance(v, str):
-            d_idx = cur_day if k in ("as_of_date", "as_of_date_iso", "trade_date", "trade_date_iso") else None
+            is_sess_obj = ("sim_time" in obj) or ("campaign_days" in obj) or ("phase_label" in obj)
+            d_idx = cur_day if (is_sess_obj and k in ("as_of_date", "as_of_date_iso", "trade_date", "trade_date_iso")) else None
             out[k] = register_date(spec, v, day_index=d_idx)
-            continue
-        if k in _PRICE_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool):
-            out[k] = scale_price(spec, v, decimals=3)
-            continue
-        if k in _MONEY_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool):
-            out[k] = scale_price(spec, v, decimals=2)
             continue
         if isinstance(v, str):
             out[k] = v if k in _SAFE_PASSTHROUGH_KEYS else _scrub_text(spec, v)

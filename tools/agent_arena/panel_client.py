@@ -123,6 +123,11 @@ def _infer_quote_fresh(q5: dict[str, Any]) -> tuple[bool, str]:
     src = str(q5.get("source") or "").lower()
     if "fallback" in src:
         return False, "local_daily_fallback"
+    stats = q5.get("stats") if isinstance(q5.get("stats"), dict) else {}
+    pre_c = q5.get("pre_close") or q5.get("prev_close")
+    vol = q5.get("volume") if q5.get("volume") is not None else (stats.get("total_vol") if stats.get("total_vol") is not None else stats.get("now_vol"))
+    if pre_c and abs(float(q5["last"]) - float(pre_c)) < 1e-6 and not (vol and float(vol) > 0):
+        return False, "prev_close_placeholder"
     if q5.get("quote_time") or q5.get("asks") or q5.get("bids"):
         return True, "live_or_cached_depth"
     return False, "missing_depth_and_quote_time"
@@ -158,7 +163,7 @@ class PanelClient:
         self.base_url = str(base_url or DEFAULT_PANEL_URL).rstrip("/")
         self.cache_ttl_s = max(0.0, float(cache_ttl_s))
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(base_url=self.base_url, timeout=timeout_s)
+        self._client = http_client or httpx.Client(base_url=self.base_url, timeout=timeout_s, trust_env=False)
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
 
@@ -253,6 +258,14 @@ class PanelClient:
         emo = self._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session)
         panic = self._get_optional("/api/panic", use_cache=True, sim_session=sim_session)
         panic_series = normalize_time_series(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=15)
+        breadth = amv.get("breadth") if isinstance(amv.get("breadth"), dict) else {}
+        b_up, b_dn = int(breadth.get("up") or 0), int(breadth.get("down") or 0)
+        intraday_mood = None
+        if (b_up + b_dn) > 0:
+            ur = b_up / float(b_up + b_dn)
+            intraday_mood = "普涨修复" if ur >= 0.55 else ("分化震荡" if ur >= 0.40 else "普跌承压")
+        amv_d8 = str(amv.get("trade_date") or "").replace("-", "")[:8]
+        emo_d8 = str(emo.get("asof") or "").replace("-", "")[:8]
         latest = {
             "trade_date": amv.get("trade_date") or emo.get("asof") or panic.get("trade_date"),
             "asof": amv.get("asof") or panic.get("asof"),
@@ -262,9 +275,12 @@ class PanelClient:
             "position_cap_pct": (amv.get("position_cap") or {}).get("final_pct"),
             "emotion_score": emo.get("score"),
             "emotion_stage": emo.get("stage") or emo.get("band"),
+            "emotion_asof": emo.get("asof"),
+            "emotion_is_prev_close": bool(amv_d8 and emo_d8 and emo_d8 < amv_d8 and not emo.get("is_live")),
+            "intraday_breadth_mood": intraday_mood,
             "panic_value": panic.get("value"),
             "panic_state": panic.get("state") or panic.get("stage"),
-            "breadth": amv.get("breadth") or {},
+            "breadth": breadth,
         }
         return {
             "ok": True,
@@ -323,18 +339,27 @@ class PanelClient:
             })
         rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
         rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
+        amv_reg = (ml.get("amv_regime") or {}).get("state")
+        if not amv_reg:
+            amv_sum = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
+            amv_reg = (amv_sum.get("regime") or {}).get("state")
+        top_ml = mainline_top[0] if mainline_top else ({**rank_rows[0], "source": "rank_top_fallback"} if rank_rows else None)
         out: dict[str, Any] = {
             "ok": True,
             "style_profile": prof["id"],
             "latest": {
-                "asof": ml.get("asof") or rank.get("date"),
-                "amv_regime": (ml.get("amv_regime") or {}).get("state"),
-                "mkt_state3": ml.get("mkt_state3"),
-                "top_mainline": mainline_top[0] if mainline_top else None,
+                "asof": rank.get("real_pct_date") or ml.get("asof") or rank.get("date"),
+                "amv_regime": amv_reg,
+                "mkt_state3": ml.get("mkt_state3") or None,
+                "top_mainline": top_ml,
+                "real_pct_live": bool(rank.get("real_pct_live")),
+                "live_phase": rank.get("live_phase") or ml.get("live_phase"),
             },
             "mainline_top": mainline_top,
             "rank_top": rank_rows[:top_n],
         }
+        if not mainline_top and ml.get("sim_sealed"):
+            out["mainline_sealed_note"] = "回放态已封存现态主线池防剧透，latest.top_mainline 已回退至实时/历史活跃市值榜首（详见 rank_top）。"
         if sector_code:
             ld = self._get_optional(f"/api/p/sector/leaders/{sector_code}", params={"days": 10, "top_n": top_n}, use_cache=True, sim_session=sim_session)
             out["sector_leaders"] = normalize_time_series(ld.get("rows") if isinstance(ld.get("rows"), list) else [])
@@ -465,7 +490,7 @@ class PanelClient:
         name: str,
         *,
         agent_id: str = "",
-        initial_cash: float = 100000.0,
+        initial_cash: float = 500000.0,
     ) -> dict[str, Any]:
         existing = self._request_json("GET", f"/api/p/sim/universe/{sim_uid}", allow_404=True)
         if isinstance(existing, dict) and isinstance(existing.get("universe"), dict):

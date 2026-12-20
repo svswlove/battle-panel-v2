@@ -217,7 +217,7 @@ function mountCard(container, ctx) {
       const v = Number(val || 0);
       return `<div class="pc-dim-row"><span class="pc-dim-lab">${esc(k)}</span><div class="pc-dim-bar"><div class="pc-dim-fill" style="width:${Math.max(0, Math.min(100, v))}%"></div></div><span>${v.toFixed(0)}</span></div>`;
     }).join('');
-    const twins = (ru.twins_top3 || []).map((tw) => `<div class="pc-twin" data-open-kline="${esc(tw.code6)}" data-open-name="${esc(tw.name)}">
+    const twins = (ru.twins_top3 || []).map((tw) => `<div class="pc-twin" data-ctx="stock" data-code="${esc(tw.code6)}" data-name="${esc(tw.name)}" data-open-kline="${esc(tw.code6)}" data-open-name="${esc(tw.name)}">
       <div><strong>${esc(tw.name)}</strong> <span class="pc-mut">${esc(tw.code6)}</span><br/><span class="pc-mut" style="font-size:11px">${esc(tw.anchor_date)} · ${esc(tw.sub_prototype)}</span></div>
       <span class="pc-badge">sim ${(Number(tw.sim || 0) * 100).toFixed(0)}%</span></div>`).join('')
       || '<div class="pc-mut" style="font-size:12px;margin-top:6px">暂无同策略孪生记录</div>';
@@ -276,7 +276,7 @@ function mountCard(container, ctx) {
       const v6Cell = v6?.score != null
         ? `<span class="pc-v6-cell"><strong>${v6.score.toFixed(1)}</strong><span class="pc-mut">${esc(v6.grade)}</span>${(v6.mg === 'S' || v6.mg === 'A') ? `<span class="pc-badge ml">${esc(v6.mg)}主线</span>` : ''}${v6.bads.length ? `<span class="pc-badge dirty">${esc(v6.bads[0])}</span>` : ''}</span>`
         : '<span class="pc-mut">—</span>';
-      return `<tr class="${state.selected?.code6 === r.code6 ? 'sel' : ''}" data-row-code="${esc(r.code6)}">
+      return `<tr class="${state.selected?.code6 === r.code6 ? 'sel' : ''}" data-row-code="${esc(r.code6)}" data-ctx="stock" data-code="${esc(r.ts_code || r.code6)}" data-name="${esc(r.name)}">
         <td data-open-kline="${esc(r.ts_code || r.code6)}" data-open-name="${esc(r.name)}"><strong>${esc(r.name)}</strong> <span class="pc-mut">${esc(r.code6)}</span></td>
         <td>${fmtMatchStamp(sc)}</td><td>${v6Cell}</td>
         <td class="${pct >= 0 ? 'pc-up' : 'pc-dn'}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</td>

@@ -71,3 +71,18 @@ export const sigBadgeHtml = (val) => {
   const s = String(val || '中性');
   return `<span class="dx-sig-badge ${_SIG_COOL.has(s) ? 'cool' : (_SIG_HOT.has(s) ? 'hot' : 'mid')}">${esc(s)}</span>`;
 };
+
+const _DX_IDX_MAP = {
+  '000001': ['000001.SH', true], '000016': ['000016.SH', true], '000300': ['000300.SH', true],
+  '000688': ['000688.SH', true], '000905': ['000905.SH', true], '000852': ['000852.SH', true],
+  '399001': ['399001.SZ', true], '399006': ['399006.SZ', true], '399330': ['399330.SZ', true],
+  '899050': ['899050.BJ', true],
+  '931643': ['931643.CSI', false], '932000': ['932000.CSI', false],
+  '000985': ['000985.CSI', false], '000922': ['000922.CSI', false],
+};
+export function indexCodeMeta(code) {
+  const c = String(code || '').trim().toUpperCase();
+  if (_DX_IDX_MAP[c]) return { tsCode: _DX_IDX_MAP[c][0], kline: _DX_IDX_MAP[c][1] };
+  if (/^\d{6}\.(SH|SZ|BJ)$/.test(c)) return { tsCode: c, kline: true };
+  return { tsCode: c ? `${c}.CSI` : '', kline: false };
+}

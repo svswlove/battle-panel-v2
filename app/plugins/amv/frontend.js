@@ -83,8 +83,20 @@ export default {
         const tbody = table.querySelector("tbody");
         (idx.indices || []).slice(0, 6).forEach(r => {
           const tr = document.createElement("tr");
+          const ts = r.code === "ALL" ? "880008.SH" : String(r.code || "").trim();
+          const nm = r.name || ts;
+          if (/^\d{6}\.(SH|SZ|BJ)$/.test(ts)) {
+            tr.setAttribute("data-ctx", "stock");
+            tr.setAttribute("data-code", ts);
+            tr.setAttribute("data-name", nm);
+          }
           [r.name || r.code, fmtYi(r.amv), fmtPct(r.amv_pct)].forEach((v, i) => {
             const td = document.createElement("td"); td.textContent = v;
+            if (i === 0 && /^\d{6}\.(SH|SZ|BJ)$/.test(ts)) {
+              td.setAttribute("data-open-kline", ts);
+              td.setAttribute("data-open-name", nm);
+              td.style.cursor = "pointer";
+            }
             if (i === 2 && r.amv_pct != null) td.className = Number(r.amv_pct) > 0 ? "up" : (Number(r.amv_pct) < 0 ? "down" : "");
             tr.append(td);
           });

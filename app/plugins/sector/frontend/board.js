@@ -149,7 +149,8 @@ export function buildPanel(o) {
   const { hitDays, nRank } = idxMode ? { hitDays: [], nRank: 0 } : collectHitDays(C, inSide ? 'in' : 'out', state.dayB, state.winN, state.drillL1);
   const addRow = (r, i, isExit) => {
     const li = el('li', { class: 'row' + (isExit ? ' is-exit' : '') + (selCode && r.code === selCode ? ' sel' : '') });
-    li.dataset.code = r.code; li.dataset.j = String(r.j);
+    li.dataset.ctx = (idxMode && !/\.TI$/i.test(String(r.code || ''))) ? 'stock' : 'sector';
+    li.dataset.code = r.code; li.dataset.name = r.name || r.code; li.dataset.j = String(r.j);
     const row = el('button', { type: 'button', class: 'row-hd', 'aria-expanded': 'false', onclick: () => (idxMode && o.onSelect ? o.onSelect(r.code, r.name) : onOpen(r.code, r.name)) });
     const fm = flowMap[r.code] || {}, nm = el('span', { class: 'nm' });
     if (fm.bull != null) nm.append(el('span', { class: 'dk ' + (fm.bull ? 'bull' : 'bear'), title: fm.bull ? '双轨确认多头（AMV 站上 MA10 / 共振或二次确认）' : '双轨确认空头（AMV 跌破 MA10 / 共振或二次确认）' }, fm.bull ? '多' : '空'));

@@ -41,7 +41,7 @@ def dojo_start_blind(
     session_epoch: int,
     scenario: str = "mainline_seat",
     target_days: int | None = None,
-    initial_cash: float = 100000.0,
+    initial_cash: float = 500000.0,
     seed: int | None = None,
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
@@ -158,7 +158,13 @@ def dojo_order(
     if qty is not None:
         payload["qty"] = int(qty)
     if position_pct is not None:
-        payload["position_pct"] = float(position_pct)
+        pct_v = float(position_pct)
+        if pct_v <= 0.0 or pct_v > 1.0:
+            raise ArenaValidationError(
+                f"position_pct={position_pct!r} 越界：必须传入 (0, 1] 小数比例（如 20% 仓位请传 0.2，勿传百分比 20）",
+                error_code="invalid_position_pct",
+            )
+        payload["position_pct"] = pct_v
     if weight is not None:
         payload["weight"] = float(weight)
     if price is not None:

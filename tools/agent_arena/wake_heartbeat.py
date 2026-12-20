@@ -42,6 +42,7 @@ def _empty_heartbeat(trade_date: str) -> dict[str, Any]:
         "ap_exhausted": [],
         "recent_hits": [],
         "per_agent": {},
+        "hana_agents": [],
     }
 
 
@@ -65,9 +66,11 @@ def record_wake_heartbeat(
 
     with exclusive_lock(path):
         prev = read_json_safe(path, None)
+        prev_hana = list(prev.get("hana_agents") or []) if isinstance(prev, dict) else []
         if not isinstance(prev, dict) or str(prev.get("trade_date") or "") != trade_date:
             doc = _empty_heartbeat(trade_date)
             doc["started_at"] = now_s
+            doc["hana_agents"] = prev_hana
         else:
             doc = {**_empty_heartbeat(trade_date), **copy.deepcopy(prev)}
             if not doc.get("started_at"):
@@ -137,3 +140,62 @@ def mark_wake_stopped(storage: ArenaStorage, *, now_dt: _dt.datetime) -> dict[st
         safe = redact_tokens(doc)
         atomic_write_json(path, safe)
         return safe
+
+
+def update_heartbeat_extras(
+    storage: ArenaStorage,
+    *,
+    hana_agents: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    path = wake_heartbeat_path(storage)
+    with exclusive_lock(path):
+        prev = read_json_safe(path, None)
+        doc = copy.deepcopy(prev) if isinstance(prev, dict) else _empty_heartbeat("")
+        if hana_agents is not None:
+            doc["hana_agents"] = redact_tokens(hana_agents)
+        safe = redact_tokens(doc)
+        atomic_write_json(path, safe)
+        return safe
+
+
+def sync_agent_streaming_heartbeat(
+    storage: ArenaStorage,
+    streaming_map: dict[str, dict[str, Any]],
+    *,
+    now_dt: _dt.datetime,
+    force_write: bool = False,
+) -> bool:
+    """将绑定会话实时 is_streaming 状态轻量同步进 wake_heartbeat.json 的 per_agent[aid]（状态未变时免写盘）。"""
+    if not streaming_map and not force_write:
+        return False
+    path = wake_heartbeat_path(storage)
+    trade_date = now_dt.strftime("%Y%m%d")
+    now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    with exclusive_lock(path):
+        prev = read_json_safe(path, None)
+        if not isinstance(prev, dict) or str(prev.get("trade_date") or "") != trade_date:
+            doc = _empty_heartbeat(trade_date)
+            doc["started_at"] = now_s
+            doc["last_heartbeat_at"] = now_s
+            changed = True
+        else:
+            doc = copy.deepcopy(prev)
+            changed = bool(force_write)
+        per_agent = dict(doc.get("per_agent") or {})
+        for aid, info in streaming_map.items():
+            if not aid or not isinstance(info, dict):
+                continue
+            ent = dict(per_agent.get(aid) or {"hits_today": 0, "t1_muted_today": 0, "last_hit_at": None, "last_rule_id": "", "last_summary": ""})
+            want_stream = bool(info.get("is_streaming"))
+            if bool(ent.get("is_streaming")) != want_stream or force_write:
+                ent["is_streaming"] = want_stream
+                ent["streaming_updated_at"] = now_s
+                per_agent[aid] = ent
+                changed = True
+        if not changed:
+            return False
+        doc["per_agent"] = per_agent
+        if not doc.get("last_heartbeat_at"):
+            doc["last_heartbeat_at"] = now_s
+        atomic_write_json(path, redact_tokens(doc))
+        return True

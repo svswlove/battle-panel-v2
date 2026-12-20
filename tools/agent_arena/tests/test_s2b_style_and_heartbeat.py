@@ -203,22 +203,23 @@ def test_wake_loop_style_pulses_and_heartbeat_persistence(tmp_path: Path) -> Non
     for aid in ("st_cat", "val_cat"):
         storage.mutate_seat(aid, lambda s: s.update({"status": "ONLINE", "session_epoch": 1, "ap_date": "20261217", "ap_used_today": 0}))
 
-    # 14:41 时：全流派同等响应脉冲（均触发 pulse_0925 + pulse_1440）
+    # 14:41 时：全流派同等响应脉冲（均触发 14:41 前的 4 段脉冲：09:00 / 09:25 / 12:30 / 14:40）
     t_1441 = _dt.datetime(2026, 12, 17, 14, 41, tzinfo=TZ_SH)
     r1 = run_once(storage, panel, now=t_1441, include_fixed_pulses=True, mode="loop", interval_s=15.0)
     st_rules = [h["rule_id"] for h in r1["hits"] if h["agent_id"] == "st_cat"]
     val_rules = [h["rule_id"] for h in r1["hits"] if h["agent_id"] == "val_cat"]
-    assert set(st_rules) == {"pulse_0925", "pulse_1440"}
-    assert set(val_rules) == {"pulse_0925", "pulse_1440"}
+    expected_pulses = {"pulse_0900", "pulse_0925", "pulse_1230", "pulse_1440"}
+    assert set(st_rules) == expected_pulses
+    assert set(val_rules) == expected_pulses
 
     hb_path = storage.base_dir / "wake_heartbeat.json"
     assert hb_path.is_file()
     hb = json.loads(hb_path.read_text(encoding="utf-8"))
     assert hb["status"] == "RUNNING"
     assert hb["cycle_count"] == 1
-    assert hb["total_hits_today"] == 4
-    assert hb["per_agent"]["st_cat"]["hits_today"] == 2
-    assert hb["per_agent"]["val_cat"]["hits_today"] == 2
+    assert hb["total_hits_today"] == 8
+    assert hb["per_agent"]["st_cat"]["hits_today"] == 4
+    assert hb["per_agent"]["val_cat"]["hits_today"] == 4
     assert "arena_tok_" not in hb_path.read_text(encoding="utf-8")
 
     # run_loop 单周期退出的同时落盘 STOPPED 状态

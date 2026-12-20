@@ -305,12 +305,17 @@ def build_selection_snapshot(
         active_group_order, active_sel_groups, active_sig_to_grp, helpers = list(GROUP_ORDER), list(SELECTION_GROUPS), dict(_SIG_TO_GROUP), {}
 
     grouped, all_hits, board_map, top30_cands, warnings = {g: [] for g in active_group_order}, [], {}, [], []
-    custom_errors = evaluated_cnt = 0
+    custom_errors = evaluated_cnt = live_skipped = 0
+    if live and not live_bars:
+        log("[selection][live] 实时快照缺失：全池 0 只拿到快照，本轮全部跳过（绝不回落昨收）")
     for ts_code, bars in sorted(bars_by_ts.items()):
         c6 = ts_code.split(".")[0].zfill(6)
         sc_rec = score_by_c6.get(c6)
         nm = names_map.get(c6) or str((sc_rec or {}).get("name") or "").strip() or c6
         is_st, ml_info, sh, lb = "ST" in nm.replace(" ", "").upper(), ml_summary.get(c6) or {}, float_map.get(c6, 0.0), live_bars.get(ts_code)
+        if live and lb is None:
+            live_skipped += 1
+            continue
         eval_bars = (list(bars[:-1]) + [lb] if bars[-1][0] == lb[0] else list(bars) + [lb]) if (lb is not None and bars) else bars
         if not live and eval_bars and eval_bars[-1][0] != max_d8:
             continue
@@ -380,6 +385,8 @@ def build_selection_snapshot(
             if not ts_code.endswith(".BJ") and not is_st and (mcap_yi is None or mcap_yi >= 40.0) and (ml_g := str((sc_rec or {}).get("ml_grade") or ml_info.get("best_ml_grade") or "")) != "C":
                 top30_cands.append((sc_val + (100.0 if sc_grade in ("S", "A") else 0.0) + (10.0 if ml_g in ("S", "A") else 0.0) + (8.0 if len(core_groups) >= 2 else 0.0), ts_code, row_base))
 
+    if live and live_skipped:
+        log(f"[selection][live] 无实时快照跳过 {live_skipped} 只（绝不拿昨收冒充今日盘中信号）")
     if is_custom_slot and evaluated_cnt > 10 and custom_errors > evaluated_cnt * 0.5:
         raise RuntimeError(f"自定义公式在超过一半标的上抛错（{custom_errors}/{evaluated_cnt}）：{warnings[:2]}")
     if not is_custom_slot:
@@ -392,7 +399,7 @@ def build_selection_snapshot(
                 r["zg_rank"] = idx
     groups_out = [{"key": g, "name": g, "count": len(grouped[g]), "clean_count": len(grouped[g]), "rows": grouped[g]} for g in active_group_order]
     formula_tier = f"custom_python:{slot_key}" if is_custom_slot else "public_classic"
-    meta_doc = {"schema_version": "1.0.0", "document_type": "selection", "generated_at": now_str(), "source": "tools/selection_engine.py" + (f" --slot {slot_key}" if slot_key else "") + (" --live" if live else ""), "producer": "tools/selection_engine.py", "trade_date": signal_date, "signal_date": signal_date, "formula_tier": formula_tier, "slot_id": slot_key or "default", "slot_name": slot_name, "slot_kind": "custom_python" if is_custom_slot else ("builtin_public" if slot_key == "public_classic" else "default"), "disclaimer": slot_desc, "note": slot_desc, **({"mode": "intraday"} if live else {})}
+    meta_doc = {"schema_version": "1.0.0", "document_type": "selection", "generated_at": now_str(), "source": "tools/selection_engine.py" + (f" --slot {slot_key}" if slot_key else "") + (" --live" if live else ""), "producer": "tools/selection_engine.py", "trade_date": signal_date, "signal_date": signal_date, "formula_tier": formula_tier, "slot_id": slot_key or "default", "slot_name": slot_name, "slot_kind": "custom_python" if is_custom_slot else ("builtin_public" if slot_key == "public_classic" else "default"), "disclaimer": slot_desc, "note": slot_desc, **({"mode": "intraday", "live_skipped": live_skipped} if live else {})}
     gs, gf = _build_group_sigs_and_filters(active_sel_groups, custom_sig_meta)
     doc = _selection_doc_envelope(meta_doc, signal_date, {"state": amv_state, "asof": regime_doc.get("date") or signal_date, "amv": regime_doc.get("amv"), "ma10": regime_doc.get("ma10"), "pct": regime_doc.get("pct")}, {"asof": (ml_doc.get("meta") or {}).get("asof") or "", "counts": (ml_doc.get("meta") or {}).get("counts") or {}}, {"signal_date": signal_date, "quote": signal_date, "kline": signal_date, "amv": regime_doc.get("date") or "", "board": signal_date}, sorted(ind_names), sorted(con_names)[:100], gs, gf, board_map, formula_tier, groups_out, len(all_hits), len(grouped.get("精选Top30") or all_hits), warnings)
     if not dry_run:

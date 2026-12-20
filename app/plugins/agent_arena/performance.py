@@ -191,7 +191,7 @@ def build_live_equity_curve(
     if not st and not account:
         return empty
 
-    init_cash = _sf((account or {}).get("initial_cash")) or _sf(st.get("initial_cash")) or 100000.0
+    init_cash = _sf((account or {}).get("initial_cash")) or _sf(st.get("initial_cash")) or 500000.0
     cur_equity = _sf((account or {}).get("equity"))
     cur_d8 = _d8(st.get("trade_date")) or _store.today8()
     raw_curve = [pt for pt in (st.get("equity_curve") or []) if isinstance(pt, dict)]

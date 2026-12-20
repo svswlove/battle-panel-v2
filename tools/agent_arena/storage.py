@@ -8,6 +8,7 @@ import datetime as _dt
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -28,7 +29,7 @@ _AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _TOKEN_RE = re.compile(r"arena_tok_[A-Za-z0-9_-]+")
 
 VALID_STATUSES: tuple[str, ...] = ("PENDING_CHECKIN", "ONLINE", "SLEEPING", "PAUSED")
-VALID_WAKE_TRANSPORTS: tuple[str, ...] = ("inbox_only", "webhook", "cli", "hana_exec")
+VALID_WAKE_TRANSPORTS: tuple[str, ...] = ("bound_session", "inbox_only", "webhook", "cli", "hana_exec")
 VALID_EVENT_TYPES: tuple[str, ...] = (
     "CHECKIN",
     "RESUME",
@@ -43,6 +44,12 @@ VALID_EVENT_TYPES: tuple[str, ...] = (
     "COACH_STAMP",
     "COACH_NOTE",
     "LIFELINE_USED",
+    "ONBOARD_GRADUATED",
+    "SEAT_PAUSED",
+    "SEAT_RESUMED",
+    "COMPANION_ASK",
+    "NIGHTLY_REVIEW",
+    "WEEKLY_REVIEW",
 )
 
 
@@ -217,6 +224,10 @@ class ArenaStorage:
     def registry_path(self) -> Path:
         return self.base_dir / "registry.json"
 
+    def is_arena_enabled(self) -> bool:
+        doc = read_json_safe(self.registry_path, None)
+        return bool(doc.get("arena_enabled", True)) if isinstance(doc, dict) else True
+
     def agent_dir(self, agent_id: str) -> Path:
         return self.base_dir / "agents" / validate_agent_id(agent_id)
 
@@ -304,6 +315,34 @@ class ArenaStorage:
             reg["updated_at"] = now_str()
             atomic_write_json(self.registry_path, reg)
             return copy.deepcopy(seat)
+
+    def delete_seat(self, agent_id: str, *, purge_files: bool = True) -> dict[str, Any]:
+        aid = validate_agent_id(agent_id)
+        with self._tlock, exclusive_lock(self.registry_path):
+            reg = self._load_registry_unlocked()
+            seat = reg["agents"].pop(aid, None)
+            if not isinstance(seat, dict):
+                raise KeyError(f"席位不存在: {aid}")
+            tomb = {
+                "agent_id": aid,
+                "name": seat.get("name"),
+                "sim_uid": seat.get("sim_uid"),
+                "deleted_at": now_str(),
+            }
+            hist = [x for x in (reg.get("deleted_history") or []) if isinstance(x, dict)][-49:]
+            hist.append(tomb)
+            reg["deleted_history"] = hist
+            reg["updated_at"] = now_str()
+            atomic_write_json(self.registry_path, reg)
+        if purge_files:
+            adir = self.agent_dir(aid)
+            if adir.is_dir():
+                shutil.rmtree(adir, ignore_errors=True)
+        out = copy.deepcopy(seat)
+        out.pop("token_hash", None)
+        out.pop("raw_token", None)
+        out.pop("token", None)
+        return out
 
     # ------------------------------------------------------------ JSONL & JSON 状态文件
 
@@ -406,6 +445,25 @@ class ArenaStorage:
 
     def read_coaching(self, agent_id: str, *, unread_only: bool = True, mark_read: bool = False, limit: int = 20) -> tuple[list[dict[str, Any]], int]:
         return self._read_and_optionally_mark_read(self.coaching_path(agent_id), unread_only=unread_only, mark_read=mark_read, limit=limit)
+
+    def pop_unread_replay_lifelines(self, agent_id: str, replay_uid: str) -> list[dict[str, Any]]:
+        uid = str(replay_uid or "").strip()
+        path = self.coaching_path(agent_id)
+        if not uid or not path.is_file():
+            return []
+        with self._tlock, exclusive_lock(path):
+            rows = read_jsonl_safe(path)
+            hits: list[dict[str, Any]] = []
+            for r in rows:
+                if not r.get("read") and str(r.get("kind") or "") == "lifeline" and str(r.get("replay_uid") or "") == uid:
+                    r["read"] = True
+                    r["read_at"] = now_str()
+                    hits.append(copy.deepcopy(r))
+            if hits:
+                tmp = path.parent / f"{path.name}.{os.getpid()}.tmp"
+                tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+                os.replace(tmp, path)
+            return hits
 
     def load_soul_capsule(self, agent_id: str) -> dict[str, Any]:
         aid = validate_agent_id(agent_id)

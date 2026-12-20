@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any
 
+from tools.agent_arena.avatar_spec import PRESET_ORDER, normalize_avatar, pick_free_theme_color
 from tools.agent_arena.storage import (
     ArenaStorage,
     VALID_WAKE_TRANSPORTS,
@@ -54,8 +55,8 @@ class ArenaAuthError(ArenaError):
 
 
 class ArenaForbiddenError(ArenaError):
-    def __init__(self, message: str, *, error_code: str = "forbidden") -> None:
-        super().__init__(message, status_code=403, error_code=error_code)
+    def __init__(self, message: str, *, error_code: str = "forbidden", details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, status_code=403, error_code=error_code, details=details)
 
 
 class ArenaEpochConflictError(ArenaError):
@@ -65,7 +66,11 @@ class ArenaEpochConflictError(ArenaError):
             "请调用 arena_resume() 接管或仅执行只读查询。",
             status_code=409,
             error_code="session_superseded",
-            details={"provided_epoch": provided, "current_epoch": current},
+            details={
+                "provided_epoch": provided,
+                "current_epoch": current,
+                "fix_hint": "若你是主对话窗口请调用 arena_resume() 获取最新 session_epoch；若你是后台伴生 Python 脚本，请在写操作中传 client_role='script' 免受聊天窗口切换代次影响。",
+            },
         )
 
 
@@ -154,6 +159,9 @@ class AuthManager:
         style_profile: str = "balanced",
         ap_daily_budget: int = 8,
         wake_transport: str = "inbox_only",
+        theme_color: str = "",
+        avatar: Any = None,
+        onboarding_mode: str = "standard",
     ) -> tuple[dict[str, Any], str]:
         aid = validate_agent_id(agent_id)
         style = str(style_profile or "balanced").strip().lower()
@@ -162,14 +170,27 @@ class AuthManager:
         wt = str(wake_transport or "inbox_only").strip().lower()
         if wt not in VALID_WAKE_TRANSPORTS:
             raise ArenaValidationError(f"不支持的 wake_transport: {wt!r}（可选 {VALID_WAKE_TRANSPORTS}）")
-        if self.storage.get_seat(aid) is not None:
+        ob_mode = str(onboarding_mode or "standard").strip().lower()
+        if ob_mode not in ("novice", "standard", "autonomous"):
+            raise ArenaValidationError(f"不支持的 onboarding_mode: {onboarding_mode!r}（可选 ('novice', 'standard', 'autonomous')）")
+        existing = self.storage.list_seats()
+        if any(s.get("agent_id") == aid for s in existing):
             raise ArenaValidationError(f"席位已存在: {aid}")
+        try:
+            chosen_color, _, _ = pick_free_theme_color(existing, exclude_agent_id=aid, preferred=theme_color)
+            fb_preset = PRESET_ORDER[len(existing) % len(PRESET_ORDER)]
+            norm_av = normalize_avatar(avatar, fallback_preset=fb_preset)
+        except ValueError as exc:
+            raise ArenaValidationError(str(exc)) from None
         raw_token = generate_token()
         ts = now_str()
         seat: dict[str, Any] = {
             "agent_id": aid,
             "name": str(name or aid).strip() or aid,
             "style_profile": style,
+            "onboarding_mode": ob_mode,
+            "theme_color": chosen_color,
+            "avatar": norm_av,
             "sim_uid": f"arena_{aid}",
             "token_hash": hash_token(raw_token),
             "session_epoch": 0,
@@ -179,6 +200,15 @@ class AuthManager:
             "ap_date": today8(),
             "wake_transport": wt,
             "client_type": "",
+            "capabilities": {"has_local_files": None, "has_local_python": None, "trading_experience": "unknown", "declared": False},
+            "onboarding": {
+                "mode": ob_mode,
+                "status": "SKIPPED" if ob_mode == "autonomous" else "PENDING",
+                "graduated": ob_mode == "autonomous",
+                "completed_stages": [],
+                "script_verified": False,
+                "updated_at": ts,
+            },
             "dojo_uids": [],
             "active_replay_uid": None,
             "replay_uids": [],
@@ -205,6 +235,50 @@ class AuthManager:
             raise ArenaValidationError(str(exc)) from None
         return updated, new_raw
 
+    def set_seat_paused(self, agent_id: str, *, paused: bool, reason: str = "") -> dict[str, Any]:
+        aid = validate_agent_id(agent_id)
+        clean_reason = str(reason or "").strip()[:160]
+
+        def _mut(seat: dict[str, Any]) -> None:
+            if paused:
+                if seat.get("status") != "PAUSED":
+                    seat["paused_prev_status"] = str(seat.get("status") or "ONLINE")
+                seat["status"] = "PAUSED"
+                seat["paused_at"] = now_str()
+                seat["pause_reason"] = clean_reason or "主人手动暂停休战（省 Token / 停止交易）"
+            else:
+                if not seat.get("token_hash"):
+                    raise ArenaValidationError(
+                        f"席位 {aid} 此前已作废密钥，请使用重发密钥（rotate）恢复接入。",
+                        error_code="token_revoked",
+                    )
+                ep = int(seat.get("session_epoch") or 0)
+                seat["status"] = "ONLINE" if ep >= 1 else "PENDING_CHECKIN"
+                seat.pop("paused_at", None)
+                seat.pop("pause_reason", None)
+                seat.pop("paused_prev_status", None)
+
+        try:
+            updated = self.storage.mutate_seat(aid, _mut)
+        except KeyError as exc:
+            raise ArenaValidationError(str(exc)) from None
+        self.storage.append_event(
+            agent_id=aid,
+            sim_uid=str(updated.get("sim_uid") or f"arena_{aid}"),
+            mode="live_paper",
+            session_epoch=int(updated.get("session_epoch") or 0),
+            event_type="SEAT_PAUSED" if paused else "SEAT_RESUMED",
+            payload={"status": updated["status"], "reason": clean_reason},
+        )
+        return updated
+
+    def delete_seat(self, agent_id: str, *, purge_files: bool = True) -> dict[str, Any]:
+        aid = validate_agent_id(agent_id)
+        try:
+            return self.storage.delete_seat(aid, purge_files=purge_files)
+        except KeyError as exc:
+            raise ArenaValidationError(str(exc), error_code="not_found") from None
+
     def authenticate(self, raw_token: str | None, *, consume_rate: bool = True) -> dict[str, Any]:
         tok = str(raw_token or "").strip()
         if not tok:
@@ -221,7 +295,12 @@ class AuthManager:
 
         def _touch(s: dict[str, Any]) -> None:
             if s.get("status") == "PAUSED":
-                raise ArenaForbiddenError(f"席位 {matched_id} 已暂停/作废，禁止访问", error_code="seat_paused")
+                p_reason = str(s.get("pause_reason") or "省 Token / 停止交易")
+                raise ArenaForbiddenError(
+                    f"席位 {matched_id} 已处于暂停休战状态（{p_reason}），禁止调用与交易；待主人在面板点击「恢复参战」后原凭证自动恢复可用。",
+                    error_code="seat_paused",
+                    details={"paused": True, "fix_hint": "请立即停止脚本轮询或对话重试，节省 Token 消耗，等待主人恢复席位。"},
+                )
             d8 = today8()
             if str(s.get("ap_date") or "") != d8:
                 s["ap_date"] = d8
@@ -230,13 +309,17 @@ class AuthManager:
 
         return self.storage.mutate_seat(matched_id, _touch)
 
-    def require_write_epoch(self, seat: dict[str, Any], session_epoch: int | None) -> int:
+    def require_write_epoch(self, seat: dict[str, Any], session_epoch: int | None, *, client_role: str = "main") -> int:
         current = int(seat.get("session_epoch") or 0)
         if current < 1:
             raise ArenaValidationError(
                 "席位尚未报到（session_epoch=0），请先调用 arena_checkin() 完成报到。",
                 error_code="not_checked_in",
+                details={"fix_hint": "请先调用 arena_checkin(client_type=...) 完成首次报到初始化模拟宇宙。"},
             )
+        role = str(client_role or "main").strip().lower()
+        if role in ("script", "companion"):
+            return current
         if session_epoch is None:
             raise ArenaEpochConflictError(provided=None, current=current)
         try:

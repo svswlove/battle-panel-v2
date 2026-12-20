@@ -2,7 +2,7 @@
 """kline 本地日线（track_pool.db）读取与因子健康门禁模块。"""
 from __future__ import annotations
 
-import threading
+import os, threading
 from typing import Any, Dict, List, Optional, Tuple
 from app.shared.plugin_kit import load_sibling_module
 
@@ -12,6 +12,8 @@ FACTOR_HEALTH_BAD_STATUS, FACTOR_HEALTH_UNEXPLAINED_MAX, LOCAL_MAX_LAG_BARS = ("
 _INDEX_PREFIXES, _FUND_PREFIXES = {"SH": ("000", "880", "999"), "SZ": ("399",)}, {"SH": ("5",), "SZ": ("15", "16", "18")}
 _FACTOR_BAD_MEMO: Dict[Tuple[int, str], Tuple[float, Any, frozenset]] = {}
 _FACTOR_BAD_MEMO_LOCK, _FACTOR_BAD_MEMO_MAX, _FACTOR_BAD_MEMO_TTL_S = threading.Lock(), 16, 60.0
+_HIST_BARS_MEMO: Dict[Tuple[Any, ...], Tuple[float, float, Any, Any, List[Dict[str, Any]]]] = {}
+_HIST_BARS_MEMO_LOCK, _HIST_BARS_MEMO_MAX, _HIST_BARS_TTL_S = threading.Lock(), 256, 120.0
 _KLINE_SQL = "SELECT k.trade_date, k.open, k.high, k.low, k.close, k.vol, k.amount, f.qfq_scale, f.qfq_offset FROM kline k LEFT JOIN factor f ON f.ts_code = k.ts_code AND f.trade_date = k.trade_date "
 
 def _fetch_page(ctx: Any, glb: str, period: str, start: int, count: int, adjust: Optional[str]) -> Optional[List[Any]]:
@@ -69,8 +71,24 @@ def _local_daily_bars(ctx: Any, code: str, want: int, *, owner: Any = None) -> O
     elig_fn, bad_fn = getattr(owner, "_local_eligible", None), getattr(owner, "_factor_health_bad", None)
     if not (elig_fn(code) if callable(elig_fn) else _local_eligible(code, owner=owner)) or code in (bad_fn(ctx) if callable(bad_fn) else _factor_health_bad(ctx, owner=owner)):
         return None
-    rows = _C._db_rows(ctx, getattr(owner, "LOCAL_DAILY_DB", LOCAL_DAILY_DB), _KLINE_SQL + "WHERE k.ts_code = ? ORDER BY k.trade_date DESC LIMIT ?", (code, max(1, int(want))))
-    return _decode_local_rows(rows) if rows else None
+    db_path = str(getattr(owner, "LOCAL_DAILY_DB", LOCAL_DAILY_DB))
+    want_n = max(1, int(want))
+    use_memo = (not _C._is_sim_replay(ctx)) and (not _C._is_postclose(ctx))
+    db_sig = None
+    if use_memo and callable(rp := getattr(ctx, "db_path", None)):
+        try:
+            st = os.stat(rp(db_path))
+            db_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            db_sig = None
+    hkey = (id(ctx), db_path, code, want_n, _C._sim_now(ctx).strftime("%Y%m%d"), db_sig) if use_memo else None
+    if hkey is not None and (hit := _C._ttl_get(_HIST_BARS_MEMO, _HIST_BARS_MEMO_LOCK, hkey, ctx)) is not None:
+        return hit
+    rows = _C._db_rows(ctx, db_path, _KLINE_SQL + "WHERE k.ts_code = ? ORDER BY k.trade_date DESC LIMIT ?", (code, want_n))
+    out = _decode_local_rows(rows) if rows else None
+    if out and hkey is not None:
+        _C._ttl_put(_HIST_BARS_MEMO, _HIST_BARS_MEMO_LOCK, _HIST_BARS_MEMO_MAX, hkey, ctx, None, out, _HIST_BARS_TTL_S)
+    return out
 
 def build_factor_health(ctx: Any, *, owner: Any = None) -> Dict[str, Any]:
     mode, max_unexp = ("LOCAL" if bool(getattr(owner, "LOCAL_DAILY_ON", False)) else "ELTDX"), int(getattr(owner, "FACTOR_HEALTH_UNEXPLAINED_MAX", FACTOR_HEALTH_UNEXPLAINED_MAX))
@@ -131,6 +149,10 @@ def _local_daily_with_topup(ctx: Any, code: str, glb: str, period_key: str, want
                     local.append(tb)
                     merged = True
         return ((local[-want:] if len(local) > want else local), ("sim:local+intraday" if merged else "sim:local")) if local else None
+    if adjust is not None and adjust != "qfq":
+        return None
+    if adjust is None:
+        return None
     fn = getattr(owner, "_local_daily_bars", None)
     if not (local := fn(ctx, code, want) if callable(fn) else _local_daily_bars(ctx, code, want, owner=owner)):
         return None

@@ -1,5 +1,5 @@
 // app/plugins/agent_arena/frontend/funnel.js · 灵魂①「钻草丛架狙」哨兵清单、战情唤醒包与简化 4 幕侦查直播
-import { esc, fmtNum } from '/web/shared/format.js';
+import { esc, fmtNum } from '../../../web/shared/format.js';
 
 const RULE_LABELS = {
   price_above: '突破上沿',
@@ -14,8 +14,15 @@ const RULE_LABELS = {
 const WAKE_ID_META = {
   lifeline_block_hint: { head: '🧧 师父锦囊', label: '拦单风控提示' },
   lifeline_clue_drop: { head: '🧧 师父锦囊', label: '观察线索投喂' },
-  pulse_0925: { head: '⚡ 定时巡检', label: '早盘竞价定策（09:25）' },
-  pulse_1440: { head: '⚡ 定时巡检', label: '尾盘终审（14:40）' },
+  campaign_exam_assign: { head: '🕰️ 战役待命', label: '历史沙箱开考指令' },
+  derby_exam_assign: { head: '🦗 擂台待命', label: '多宠同题开考指令' },
+  pulse_0900: { head: '🌅 盘前晨读', label: '盘前晨读备战（09:00 · 免扣AP）' },
+  pulse_0925: { head: '⚡ 竞价快决', label: '竞价开奖快决（09:25 · 免扣AP）' },
+  pulse_1230: { head: '🍱 午间整理', label: '午间休市整理（12:30 · 免扣AP）' },
+  pulse_1440: { head: '🌇 尾盘先手', label: '尾盘先手终审（14:40 · 免扣AP）' },
+  pulse_2100_nightly: { head: '🌙 晚间复盘', label: '晚间复盘与次日计划（21:00 · 免扣AP）' },
+  pulse_2100_weekly: { head: '🗂️ 周度复盘', label: '周日周度总结与清理（21:00 · 免扣AP）' },
+  pulse_2115: { head: '🌙 历史脉冲', label: '晚间复盘（已合并至 21:00 · 免扣AP）' },
   pulse_1505: { head: '⚡ 定时巡检', label: '收盘自省（15:05）' },
 };
 
@@ -27,6 +34,7 @@ const TOOL_LABELS = {
   get_stock_news: '公告快讯排查',
   get_intraday_tape: '盘口分时追踪',
   get_account_state: '持仓核查',
+  wait_until_market_time: '卡点等待竞价',
 };
 
 const VERDICT_LABELS = {
@@ -51,41 +59,19 @@ function formatWakeMeta(w) {
 
 export function renderSniperCard(state) {
   const rules = Array.isArray(state?.wake_rules) ? state.wake_rules : [];
-  const inbox = Array.isArray(state?.wake_inbox) ? state.wake_inbox : [];
   const funnel = state?.funnel || { stage1_wake: [], stage2_scans: [], stage3_rejects: [], stage4_verdict: [] };
-  const unreadItems = inbox.filter((w) => !w.read);
   const sn = state?.sentinel || {};
-  const stMeta = state?.style_meta || {};
   const snCls = sn.tone === 'online' ? 'is-online' : (sn.tone === 'warn' ? 'is-pending' : (sn.tone === 'sleeping' ? 'is-sleeping' : (sn.tone === 'paused' ? 'is-paused' : '')));
-  const snAge = sn.age_sec != null ? `${sn.age_sec}s前心跳` : '尚未收到心跳';
+  const snAge = sn.age_sec != null ? `${sn.age_sec}s前巡检` : '等待巡检心跳';
   const sentinelBarHtml = `
     <div class="aa-sentinel-bar">
       <div class="aa-form-row">
-        <span class="aa-badge ${snCls}">🛰️ ${esc(sn.state_label || '尚未启动外置哨兵')}</span>
-        <span class="aa-sub aa-mono">${esc(snAge)}</span>
-        <span class="aa-sub aa-num">今日命中 <strong>${esc(sn.hits_today || 0)}</strong> 次 · T+1静音 <strong>${esc(sn.t1_muted_today || 0)}</strong> 次</span>
+        <span class="aa-badge ${snCls}">🛰️ ${esc(sn.state_label || '内置哨兵在线')}</span>
+        <span class="aa-sub">${esc(snAge)} · 今日触发 ${esc(sn.hits_today || 0)} 次</span>
       </div>
-      <span class="aa-sub">${esc(stMeta.blocked_wake_text || '全部 6 类哨兵自由编排')} · 默认冷却 ${esc(stMeta.default_cooldown_min || 10)} 分（可自定义）</span>
+      <span class="aa-sub">${esc(sn.wake_channel_label || '⏳ 报到后自动锁定看盘会话')}</span>
     </div>
   `;
-
-  const wakeAlertHtml = unreadItems.length
-    ? unreadItems.map((w) => {
-        const meta = formatWakeMeta(w);
-        return `
-        <div class="aa-row is-hit">
-          <div style="min-width:0;flex:1 1 220px">
-            <div><strong>${esc(meta.head)}</strong> · <span>${esc(meta.label)}</span></div>
-            <div class="aa-sub">${esc(w.summary || '')}</div>
-          </div>
-          <div class="aa-form-row">
-            <button type="button" class="aa-btn warn mini" data-aa-copy-wake="${esc(w.id)}">📋 复制战情唤醒包</button>
-            <button type="button" class="aa-btn mini" data-aa-ack-wake="${esc(w.id)}">✓ 已读</button>
-          </div>
-        </div>
-      `;
-      }).join('')
-    : '';
 
   const rulesHtml = rules.length
     ? rules.map((r) => {
@@ -160,11 +146,10 @@ export function renderSniperCard(state) {
   return `
     <section class="aa-card">
       <div class="aa-card-hd">
-        <h3 class="aa-card-t">🌿 灵魂① · 钻草丛架狙与 4 幕侦查直播</h3>
-        <span class="aa-sub">哨兵 ${rules.length} 条 · 未读唤醒 ${unreadItems.length} 条</span>
+        <h3 class="aa-card-t">🛰️ 盘中哨兵与侦查动态</h3>
+        <span class="aa-sub">自设盯盘 ${rules.length} 条 · 五段脉冲后台续聊</span>
       </div>
       ${sentinelBarHtml}
-      ${wakeAlertHtml ? `<div class="aa-list">${wakeAlertHtml}</div>` : ''}
       <div class="aa-list">${rulesHtml}</div>
       <div class="aa-funnel">
         <div class="aa-stage"><div class="aa-stage-hd"><span>① 哨兵破壁</span><span class="aa-sub">${(funnel.stage1_wake || []).length}</span></div>${s1}</div>

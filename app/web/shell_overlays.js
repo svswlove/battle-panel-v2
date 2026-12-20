@@ -159,7 +159,7 @@ function ctxItemsHtml(kind, code, name, groups, watchState, etfSec, list) {
   const isHold = kind === 'stock' && !!(ws.in_holdings || D?.getAiMenuMeta?.()?.isHolding?.(code));
   const holdItem = ci('ai-ask', isHold ? '🛡 持仓处置剧本（持仓）' : '🛡 持仓处置剧本', ' data-prompt="stock_holding"');
   const aiSub = kind === 'sector' ? ci('ai-ask', '🧭 板块主线与虚正体检', ' data-prompt="sector_quick"') : (isHold ? holdItem : '') + AI_STOCK_PROMPTS.map(([p, l]) => ci('ai-ask', l, ` data-prompt="${p}"`)).join('') + (isHold ? '' : holdItem);
-  return `<div class="ctx-head">${esc(name && name !== code ? `${name} · ${code}` : code)}</div><div class="ctx-item ctx-sub"><span>${hasWatch ? '加入自选 ★' : '加入自选'}</span><span class="ctx-arrow">›</span><div class="ctx-submenu ctx-menu">${gHtml}<div class="ctx-sep"></div>${ci('newgroup', '新建分组…')}</div></div>${mmddItem}<div class="ctx-sep"></div>${openItem}${cmpItem}${ci('copy', '复制代码')}<div class="ctx-sep"></div>${ci('ai-ask', '✨ AI 速诊', ` data-prompt="${kind === 'sector' ? 'sector_quick' : 'stock_quick'}"`)}<div class="ctx-item ctx-sub">🤖 问 AI<span class="ctx-arrow">›</span><div class="ctx-submenu ctx-menu">${aiSub}</div></div>`;
+  return `<div class="ctx-head">${esc(name && name !== code ? `${name} · ${code}` : code)}</div><div class="ctx-item ctx-sub"><span>${hasWatch ? '加入自选 ★' : '加入自选'}</span><span class="ctx-arrow">›</span><div class="ctx-submenu ctx-menu">${gHtml}<div class="ctx-sep"></div>${ci('newgroup', '新建分组…')}</div></div>${mmddItem}<div class="ctx-sep"></div>${openItem}${cmpItem}${ci('copy', '复制代码')}<div class="ctx-sep"></div><div class="ctx-item ctx-sub">🤖 问 AI<span class="ctx-arrow">›</span><div class="ctx-submenu ctx-menu">${aiSub}</div></div>`;
 }
 function ctxRunAction(item) {
   const s = ctxCtl.state, node = s.node;

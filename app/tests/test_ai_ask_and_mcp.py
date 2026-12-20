@@ -82,7 +82,7 @@ def _seed_workspace(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path]:
     )
     (panel / "risk_badges_latest.json").write_text(
         json.dumps({
-            "meta": {"m5_asof": "2026-12-14"},
+            "meta": {"retired": True, "retired_at": "2026-12-19", "note": "5m暗中派发经两年因果回测无排雷力已下线"},
             "by_code": {"603175": {"stealth_dist": False}},
         }, ensure_ascii=False),
         encoding="utf-8",

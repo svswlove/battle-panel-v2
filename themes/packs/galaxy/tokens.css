@@ -1,11 +1,10 @@
-/* 星河巡礼（galaxy）L2 宇宙星云材质覆写（仅声明 tokens.catalog.json 登记变量） */
+/* 星河巡礼（galaxy）L2 宇宙材质覆写（仅声明登记变量，精简径向叠加层降过绘） */
 [data-theme="galaxy"] {
   --purple-300: #b794f6;
   --cyan-300: #5eead4;
   --page-glow:
     radial-gradient(ellipse 68% 42% at 22% -6%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 68%),
-    radial-gradient(ellipse 56% 36% at 84% 4%, color-mix(in srgb, var(--purple-300) 15%, transparent), transparent 66%),
-    radial-gradient(ellipse 46% 32% at 52% 106%, color-mix(in srgb, var(--cyan-300) 10%, transparent), transparent 70%);
+    radial-gradient(ellipse 56% 36% at 84% 4%, color-mix(in srgb, var(--purple-300) 15%, transparent), transparent 66%);
   --card-hairline: inset 0 1px 0 color-mix(in srgb, var(--fg) 14%, transparent);
   --border-active: color-mix(in srgb, var(--accent) 58%, var(--line));
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 26%, transparent);

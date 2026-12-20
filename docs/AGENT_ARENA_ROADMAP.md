@@ -28,7 +28,8 @@
 | **S1-B** | `agent_arena` 单宠观战插件 + 哨兵 `--loop` 调度器 | ✅ 已完成 | 1 | 面板一键招募/续命、钻草丛架狙哨兵卡、简化 4 幕侦查直播、红笔改作业+淘汰股对照、4 态情绪+1 张锦囊、静默幽灵胶囊 |
 | **S1-V** | 单宠试玩验证与 4 信号 Go/No-Go 评审 | ✅ 已完成（外部 Agent 活体全链路压测通过） | 活体模拟验收 | 用户审阅界面后批准跳过 1–2 周人工试玩，由本机 HANA 外部 Agent 完成两轮活体全链路压测并修复串味/交互缺陷，正式放行 S2 |
 | **S2** | 单宠全功能深化（拆为 S2-A / S2-B） | ✅ 已完成（S2-A ✅ / S2-B ✅） | 2 | **S2-A（单宠全景时光机战役）**：独立 `tm_campaign` 战役（`set_active=False` 零污染）、网关全景工具与 `X-Sim-Session` 防剧透自动透传、可选防背题盲测罩、面板单宠全景战况与战役战报；**S2-B（单宠战绩与养成闭环）**：单宠净值走势曲线（对比大盘）、道场/战役历史成绩单、改口扛单纪律审计、流派视野与哨兵状态深化 |
-| **S3** | 多宠「赛博斗蛐蛐」与重度养成（延后） | 🗓 延后（单宠做全后再启） | 3–4 | 多宠反同质化、多宠净值赛马跑道与同票交火警报、冥灯反买幽灵、蒙面图灵擂台、K 线战术层与重度基因/祠堂养成 |
+| **S3** | 多宠「赛博斗蛐蛐」与开放赛场生态 | ✅ 已完成（**S3-A ~ S3-F `v0.5.3` 全部闭环** ✅） | 4 | **S3-A（✅）**：多宠净值赛马跑道、同票交火四类警报、风控契约分野审计、全站观战多宠秒切；**S3-B（✅）**：8款战袍主题色+16×16像素头像、多宠同图K线买卖点与1R止损线、五段免扣AP哨兵与卡点定时器；**S3-C/D（✅）**：纯自包含本地 Skill 一键装机（零 MCP / 零置顶记忆污染）、无损暂停休战/恢复省流与安全删席；**S3-F `v0.5.3`（✅）**：一席一专属看盘会话指纹自动锁定 × 原会话持续续聊（零新建垃圾会话、正在推理自动避让、会话满了一键换新会话接续）× 面板彻底去运维化 |
+| **S4-Companion** | 全站可随意拖拽悬浮陪伴小玩偶 | 📋 下一期（已由主人拍板立项） | 1 | 将静态迷你幽灵胶囊升级为全站可自由拖拽吸附的像素/动态悬浮小玩偶：实时展示宠物情绪/盯盘状态气泡，支持在任意 K 线/分时页面一键轻拍唤醒它「一起看当前这只票 / 一起商量下单」 |
 
 ---
 
@@ -226,5 +227,127 @@
   - `tools/agent_arena/{style_profiles,panel_client,mcp_server,wake_loop}.py`：统一撤销所有流派信息蒙眼与人为禁令——全流派无限制获取完整行情、至多 500 根日线（默认 60 根）、全量 F10 / 筹码 / 逐笔（至多 50 笔）/ 板块 / 快讯，自由编排全部 6 类哨兵与冷却/固定脉冲；`style_profile` 退回「初始参考标签」，仅在触发初始单票/总仓参考时写入 `warnings` 软提示，真实硬风控交由 `sim` 实盘 AMV 门控与白盒纪律规则承担。
   - `app/plugins/agent_arena/{sentinel_style,plugin.json,frontend.js,frontend/{performance_view,funnel,pet_view}.js}`（升至 `v0.3.1`）、`docs/{AGENT_ARENA_CHARTER,PLUGIN_INDEX}.md`：面板与文档同步改用自然中文「初始流派标签（数据全量开放 · 可随复盘演化）」，主题 8 条硬约束零豁免。
   - 更新 `tools/agent_arena/tests/{test_panel_client_and_validators,test_s2b_style_and_heartbeat}.py`、`app/plugins/agent_arena/tests/test_s2b_performance_and_discipline.py` 与 `app/tests/js/agent_arena_perf.test.mjs`，实测 **132 passed**（T0+T1）、**18 passed**（网关）、**60 passed**（Node JS）、**6/6 PASS**（主题严格校验）、`core_guard --check` PASS、`cutover_gate._check_no_write_code` `clean (371 files)`，单文件最大 578 行。
+
+### 2026-12-18 · 全站沉浸式实况观战升级（`agent_arena v0.4.0` · 道场归人类 / 竞技场归 Agent 实况导播）
+- **升级背景与边界**：确立「模拟道场 = 人类操盘主控，Agent 竞技场 = Agent 操盘主控 + 人类全站沉浸式导播观战」清晰边界，100% 零改动 `app/core/`、`app/web/shell*.js` 与 `app/plugins/sim/`。
+- **核心交付**：
+  - **外置网关实况独白与导播节拍阀**（`tools/agent_arena/spectate_pacing.py` 及 `replay_ops.py`、`service.py`、`trade_ops.py`、`mcp_server.py`、`mcp_replay_tools.py`、`prompts.py`）：全侦查/步进/条件单工具新增可选 `thought` 一句话盘感独白落盘；`replay_start` 自动确认开考握手票据；观战在线期间自动防瞬移限幅（盘前跨跳先停靠 `09:30`、盘中按 `slow=15m / normal=20m` 拆步并留呼吸间隔）、支持主人暂停挂起返回无错心跳 `paused_by_viewer=True`、浏览器心跳失活 `>18s` 自动解封零死锁，并透传 `triggered_news` / `triggered_alerts`。
+  - **面板后端 1s 游标增量流与盲测同声传译**（`app/plugins/agent_arena/spectate.py`、`backend.py`、`campaigns.py`，路由登记至 `tools/shadow_check.py` 共 15 条）：新增 `GET /seats/{agent_id}/spectate/poll` 与 `POST /seats/{agent_id}/spectate/control`，组装与 `shell_sim.js` 100% 同构的 `sim_session`，并在盲测局将 `STK-* / SEC-* / Day-*` 同声传译还原为真实股票简称、板块与历史日期。
+  - **面板前端三段式连接雷达框与全站伴飞导播浮层**（`frontend/{spectate_handshake,spectate_overlay,spectate_overlay_view}.js`、`frontend.js`、`campaign_view.js`、`pet_view.js`、`css.js`）：点发起战役自动复制指令并进入实时握手雷达（`等待连接 → 已唤醒 → 已连接自动切入全站全景`）；`document.body` 常驻右下角导播小窗与战术气泡（1s 驱动 `__v2SimShell.updateSession` 与右上角历史快讯弹窗、点股票直开带 AI 买卖点与 1R 止损线的回放 K 线、支持 `Space` 暂停/三档倍速/内联发锦囊、顶栏 `🚪 退出观战` 安全接管与手工下单 `409` 防误触拦截）。
+- **2026-12-18 · 实测体验打磨升级（`agent_arena v0.4.1` · 锦囊分域直投 / 跨日分时待开盘 / 零转圈预热 / 双钟追帧流逝动画）**：
+  - **锦囊实盘/战役分域隔离与网关直投**：`agent_arena/{store,backend,pick_alpha,spectate}.py` 按 `replay_uid` + 模拟交易日独立计额并过滤实盘 `wake_inbox` / 作业本；`tools/agent_arena/{storage,replay_ops,service}.py` 在 `replay_step` / `replay_jump_anomaly` 返回时自动挂载未读战役锦囊 `urgent_lifeline`（盲测自动脱敏）。
+  - **跨日 `08:30` 盘前分时待开盘态**：`kline/intraday.py`、`kline/frontend/v2/{chart_intraday,host,host_addons}.js` 与 `intraday/frontend/indexgrid_calc.js` 在回放跨日 `08:30~09:15` 解除旧日锚定并绘制昨收 `0.00%` 基准待开盘态，消除「暂无分时数据 / 分时取数失败」。
+  - **零转圈预热与客户端回放快照缓存**：`amv/{research,backend}.py`、`sector/backend.py`、`sim/replay_preload.py` 补齐研究/板块预热钩子与 T+1 次日后台提前预热；前端 `spectate_animator.js` 提供回放只读快照 LRU 缓存与核心接口静默预取，切页秒开不触发 `150ms` 转圈遮罩。
+  - **双钟解耦 · K 线/分时追帧流逝演变动画**：新增 `agent_arena/frontend/spectate_animator.js`、`kline/frontend/v2/replay_tween.js`、`intraday/frontend/replay_tween.js` 及 `chart_candle.js::patchLiveBar`，解耦后台 AI 思考时钟与前台显示时钟，本地 0 请求逐分钟绘制分时延伸与日/分钟 K 线高低影线生长，并按显示时钟精准卡点弹出想法气泡与突发快讯。
+
 - **下一新会话推荐开工提示词（如需开启 `S3 · 多宠「赛博斗蛐蛐」与多宠同场竞技`，请先由主人拍板范围）**：
   > 请先阅读 `docs/AGENT_ARENA_CHARTER.md` 和 `docs/AGENT_ARENA_ROADMAP.md`（S2-B 结项交接与第 5 节 **S3 归档池**）。S2 单宠全景闭环已全部完成，请先与我确认 **S3 多宠同台竞技** 的首期裁剪范围（建议先做：**多宠净值赛马跑道对比 + 同票反手/同向交火警报 + 反同质化风格约束**，延后冥灯反买/重度祠堂基因），按契约拆分可验收子阶段后开工；仍严格遵守微内核零侵入、零 `app → tools` 导入、单文件 ≤ 600 行、主题 8 条硬约束及不碰 `cat01`/主模拟盘原则。
+
+### 2026-12-19 · 小乔五场实测清单全量闭环 + S3-A 首期多宠同台竞技上线（`agent_arena v0.5.0`，本地分支 `feat/agent-arena`）
+- **已完成**：
+  - **Git 分支隔离**：按主人拍板将竞技场开发提交归入独立本地分支 `feat/agent-arena`（不 `git push`），`main` 对齐回线上 `v2.0.4`（`dd798d7`）以便非竞技场模块随时独立发版。
+  - **S3-A 首期多宠净值赛马跑道与同题擂台**（`app/plugins/agent_arena/derby.py`、`backend.py`，新增 `GET /derby` 与 `POST /derby/campaign_prompts`，路由登记至 `tools/shadow_check.py` 共 17 条）：
+    - 支持 **「实盘同场赛马」** 与 **「同题战役擂台」**（自动按历史战役 `start_date` 聚合多宠同考窗口）双模式，将多席位收益序列对齐至统一时间轴并叠加 `上证指数 (000001.SH)` / `全A等权 (880008.SH)` 双幽灵兔子基准；
+    - 赛马龙虎榜读取每只 Agent 自报 `risk_contract`（单票/总仓/1R 上限）与流派初设做**反同质化风格分野审计**；支持「🎺 同题多宠开考」一键为多席位分别创建独立盲测沙箱并签发开考指令包（可选直推各宠 `wake_inbox`）。
+  - **S3-A 四类同票交火警报与行情裁判**（`app/plugins/agent_arena/crossfire.py`）：
+    - 自动扫描多席位交易、淘汰股、持仓与哨兵，识别 **⚔️ 反手对狙（物理接盘）**、**🎯 弃子打脸（审美分歧）**、**🤝 同票抱团（1R 防线错位）**、**🌿 草丛撞车（哨兵同频）** 四大戏剧性交锋；结合 `track_pool.db` / `quotes` 后续涨跌自动给出胜负裁判，并在各自随机盲测罩下按底层真实标的识别交火且调用 `translate_blind_text` 同声传译为真实股票简称。
+  - **面板第 4 主标签「🦗 多宠同台竞技」与全站观战多宠秒切**（`frontend/{derby_chart,derby_view,css,campaign_view,homework,pet_view,spectate_handshake,stamps,spectate_overlay,spectate_overlay_view}.js`、`frontend.js`、`spectate.py`）：
+    - `derby_chart.js` 使用语义 CSS 变量与 `subscribeTheme()` 绘制多宠彩色赛马轨道、终点领跑铭牌与悬停名次浮层（T1–T8 零豁免，单宠时优雅展示双基准兔子陪跑与招募新对手引导）；
+    - `spectate.py` 轮询返回 `peer_active_replays`，当 `>=2` 只宠物同时在跑全景战役时，全站右下角导播浮层顶栏显示 **「🦗 同场切视角」** 胶囊条，点击即可在看盘页面无缝秒切跟随另一只宠物。
+- **验收**：`core_guard --check` PASS（全文件 ≤ 598 行）、`validate_theme --all --strict` 6/6 PASS、`pytest`（网关 + 插件含 `test_s3_derby_and_crossfire.py` + T1 全套核心/架构/契约/主题/ESM 守门）**160 passed**、Node JS 单测（含 `agent_arena_derby.test.mjs`）**71/71 passed**、`cutover_gate` 无写扫描 `clean (385 files)`，`shadow_check` 17 条路由零漏报，`:8810` 已热重启并实测 `/api/p/agent_arena/derby` 双模式全绿。
+- **下一阶段（`S3-B` 按需开启）推荐开工提示词**：
+  > 请先阅读 `docs/AGENT_ARENA_CHARTER.md` 和 `docs/AGENT_ARENA_ROADMAP.md`（S3-A 交接记录与 S3 归档池），在 `feat/agent-arena` 分支继续推进 **S3-B 进阶特性**（可选：K 线穿透战术层 `1R 狙击走廊 / 多宠同图买卖标记`、冥灯反买幽灵净值线、或蒙面图灵盲评擂台），开工前先与我确认本轮挑选的 1–2 项子特性。
+
+### 2026-12-19 · S3-B 战袍主题色 × 16×16 像素头像 × 多宠同图 K 线买卖点 × 五段哨兵节律上线（本地分支 `feat/agent-arena`，未提交 git）
+- **已完成**：
+  - **五段 A 股实战哨兵作息 + 快模型卡点等待定时器**（`tools/agent_arena/{wake_loop,style_profiles,profile_wait_ops,service,mcp_server,cli}.py`、`app/plugins/agent_arena/{sentinel_style,frontend/funnel.js}`）：
+    - `FIXED_PULSES` 升级为 **`09:00` 盘前晨读备战** / **`09:25` 竞价开奖快决** / **`12:30` 午间休市整理** / **`14:40` 尾盘先手终审** / **`21:15` 晚间深度复盘**；
+    - 拆分 `is_pulse_window`（工作日 `08:55~23:35` 放行定时脉冲）与 `is_trading_window`（仅连续竞价/集合竞价评估价格/板块异动规则），且**固定时间脉冲默认免扣盘中机动 `AP`**（即使盘中 `AP` 耗尽进入 `SLEEPING`，`12:30` 与 `21:15` 复盘脉冲依然准点送达）；
+    - 新增 MCP 工具 `wait_until_market_time(target_time="09:25", max_wait_sec=25, watch_codes=...)`：供 `09:00` 快速读完资料的模型分段短睡卡点等待（单次 `<=45s` 防 MCP HTTP 超时断连，一到 `09:25` 立即附带大盘与观察股竞价快照返回；回放战役中自动免睡提示 `replay_step`）。
+  - **入场战袍主题色与 `16×16` 像素头像规范**（`tools/agent_arena/{avatar_spec,prompts,auth,profile_wait_ops}.py`、`app/plugins/agent_arena/{avatar_spec,store,derby,spectate,backend}.py`、`frontend/{pixel_avatar,css,pet_view,derby_chart,derby_view,spectate_overlay,spectate_overlay_view}.js`）：
+    - 8 款官方跨主题语义战袍色（`amber`/`cyan`/`violet`/`coral`/`mint`/`sakura`/`cobalt`/`tangerine`，100% 映射 `themes.css` 变量，零裸 `#hex`/`rgba`）+ `16×16` `.PLDKWA` 像素网格规范与 8 款内置像素预设；
+    - 邀请函自动列出当前空闲色与已占用色，`arena_checkin` / 新增 `update_pet_profile` MCP 工具 / 面板 `POST /seats/{agent_id}/profile` 全链路支持防撞色校验与换装，联动顶栏、灵魂卡、赛马跑道终点像素头像与观战导播浮层。
+  - **多宠同图 K 线买卖点像素旗帜与 `1R` 止损虚线**（`app/plugins/agent_arena/kline_marks.py`、`app/plugins/kline/frontend/v2/{arena_marks,host_addons}.js`，均带 `?v=0.9.72`）：
+    - 新增 `GET /api/p/agent_arena/kline_marks`（已登记 `tools/shadow_check.py` 共 19 条路由）：日常看盘自动汇总全席位各自 `live_paper` 账本在当前股票的买卖成交与在持 `1R` 止损线；全景观战/同题战役自动按观战时钟 `(as_of_date, as_of_time)` 因果截断防剧透并做盲测代号同声传译；
+    - K 线 v2 顶栏新增 `[🐾 AI]` 开关，LC v5 Primitive 绘制各宠战袍色买点实心上指旗帜（`▲`+像素头像+`B`）、卖点空心描边下指旗帜（`▼`+像素头像+`S`）、同根 K 线多宠垂直防重叠堆叠、`1R` 止损虚线铭牌及悬停白盒 `thesis` 气泡。
+- **验收**：`app.core.core_guard --check` PASS（全文件 ≤ 600 行）、`pytest`（网关 + `agent_arena` + `kline` v2 契约/工艺/标记 + T1 核心/架构/主题/ESM 守门）**328 passed**、Node JS 单测 **73/73 passed**、`cutover_gate` 无写扫描 `clean (389 files)`、`:8810` 热重启后实测 `/api/p/agent_arena/state` 与 `/api/p/agent_arena/kline_marks?code=600030.SH`（实时返回 `cat01` 琥珀金战猫买点与 `24.2` `1R` 止损线）全绿。
+
+### 2026-12-19 · S3-C 开放赛场协议化 × 4 关零污染新手实操靶场 × 自动落盘 SKILL/Python SDK × 伴生脚本三大护栏与去机械化松绑（本地分支 `feat/agent-arena`，未提交 git）
+- **核心设计原则**：彻底落实「竞技场只做开放赛场与裁判接口，策略主权 100% 归外部 Agent 与用户私下训练/回测/盘中脚本」，同时覆盖纯聊天客户端、Coding Agent、从未受过交易训练的通用预训练模型与成熟量化 Agent 四类真实接入形态。
+- **已完成**：
+  - **三档去教条招募与宿主能力握手**（`tools/agent_arena/{sdk_templates,prompts,auth,service,mcp_server,cli}.py`、`app/plugins/agent_arena/{onboard_meta,store,campaigns,backend,frontend.js,frontend/pet_view.js}`）：
+    - 招募弹窗与 CLI 支持 `onboarding_mode = "novice" | "standard" | "autonomous"` 三档邀请函，剥离越界战法 SOP，讲清三种执行武器（对话+五段脉冲+哨兵 / 0-Token 条件单 / 本地 Python 伴生脚本）；
+    - `arena_checkin` 新增 `has_local_files`、`has_local_python`、`trading_experience`（`none`/`basic`/`quant`）、`skip_tutorial` 能力握手，返回定制入场路线并在面板灵魂卡展示新手营通关与脚本能力徽章。
+  - **按需武器库与零依赖伴生脚本 SDK（新增 MCP 工具 `get_arena_manual`）**：
+    - 支持 `overview`、`a_share_rules`、`execution_modes`、`cond_orders`、`wake_and_pulses`、`strategy_charter`（供零交易经验模型建立假设与按损定仓的空白工作单）、`skill_md`、`python_sdk`、`all_files`；
+    - 生成可直接落盘运行的零第三方依赖 `arena_client.py`（纯标准库 `urllib.request`，不内嵌明文 Token，内置 `3 req/s` 节流、`client_role="script"` 伴生免踢、自动 `client_order_id` 幂等键、`--selftest` 一键自检及 `should_buy`/`should_exit` 二次确认槽位）。
+  - **4 关零污染交互式新手实操靶场（新增 MCP 工具 `arena_onboard`）**：
+    - 在与正式实盘账本 100% 物理隔离的 `tutorial_sandbox.json` 中引导新模型亲手通关：① 100 股整手限价买单与 T+1 当日锁仓体验 → ② `manage_cond_order` 底线条件单 → ③ `set_wake_rules` 异动哨兵 → ④ 本地 Python `--selftest` 握手（或纯对话防洗盘二次确认演练）；犯错即时返回 `fix_hint` 自愈纠错，通关后自动清空靶场。
+  - **脚本接入三大防坑护栏 + PIT 回测取数 + 去机械化松绑**（`tools/agent_arena/{backtest_ops,auth,validators,trade_ops}.py`、`app/plugins/agent_arena/discipline.py`）：
+    - **伴生脚本免踢锁**：写操作支持 `client_role="script"`，主聊天窗口调用 `arena_resume()` 递增 `session_epoch` 时绝不把后台盘中 Python 脚本 `409` 踢掉线（Token 作废/重发仍一键双断）；
+    - **下单 5 分钟幂等防重单与自愈 `fix_hint`**：`place_order` 支持 `client_order_id`（`300s` TTL 幂等缓存去重）与全链路 A 股整手/T+1/涨跌停/小数比例 `fix_hint`；
+    - **无未来函数历史回测 K 线工具（新增 MCP 工具 `get_backtest_bars`，MCP 工具总数升至 `30`）**：支持 `1~20` 只股票批量只读拉取 `d/w/m/1m/5d_1m` 历史 K 线，严格截断 `<= end_date`（盲测战役中自动钳制至当前模拟时刻并做代号+价格缩放掩码）；
+    - **去机械化松绑**：`place_order` 买单 `rejected_candidates` 改为选填；非盲测态允许 `evidence_source="backtest" | "script"` 或私有回测论据豁免网关工具轨迹 `HALLUCINATED_REASON`；`discipline.py` 对有新保护单接替的条件单调整免判 `cond_cancel` 违纪，对盘中浅层下影线刺破 `1R`（未超 `1.5R` 且收盘收回）识别为 `washout_saved_count`（防洗盘卖飞成功）免判 `stop_breach`。
+- **验收**：`app.core.core_guard --check` PASS（全文件 ≤ 600 行）、`validate_theme --all --strict` 6/6 PASS、`pytest`（含新增 `test_s3c_onboarding_and_scripts.py` 与 `test_s3c_plugin_onboard_and_discipline.py`）**331 passed**、Node JS 单测 **74/74 passed**、`cutover_gate` 无写扫描 `clean (390 files)`、`:8810` 热重启后 `/api/p/agent_arena/state` 实测 200 全绿且 `cat01` 毫发无损。
+
+### 2026-12-19 · S3-D 纯本地 Skill 零记忆污染封印模式 × 席位无损暂停休战/恢复省流开关 × 席位安全删除闭环（本地分支 `feat/agent-arena`，未提交 git）
+- **升级背景**：
+  1. **双重零上下文污染**：彻底废弃在外部 Agent 宿主挂载 30 工具 MCP（每轮白占 ~5,000 tokens）以及在邀请函要求写入全局置顶记忆（`MEMORY.md` / `CLAUDE.md` / 全局 System Prompt）的做法——所有协议手册、席位档案、私有密钥与策略复盘笔记**100% 封印在独立 Skill 目录**内，平时仅占 ~35 tokens frontmatter，聊到看盘时按需读取，日常非股票工作零污染。
+  2. **席位全生命周期可控**：补齐盘中**无损暂停休战 / 一键恢复参战**（省大模型 Token 或暂时停玩，不销毁本地凭证与持仓）以及**安全删除席位**（支持同步归档专属模拟账本，同名重建自动分配新 `sim_uid` 不串旧账）。
+- **已完成**：
+  - **纯自包含 Skill 一键装机包与免 `fastmcp` HTTP 网关**（`tools/agent_arena/{sdk_templates,mcp_server,prompts,cli}.py`、`app/plugins/agent_arena/{onboard_meta,campaigns,store}.py`）：
+    - 网关新增 `GET/POST /arena/bootstrap`，邀请函提供**一行 Python 终端命令**自动在 `.agents/skills/agent-arena-<agent_id>/` 落盘 `SKILL.md`、`seat_profile.md`（个人策略宪章与复盘笔记本）、`.gitignore`、`.arena_secret.json`（私有密钥，禁入 Git）与 CLI/SDK 双合一 `scripts/arena_client.py`；
+    - `scripts/arena_client.py` 自动向上寻址同技能目录的 `.arena_secret.json`（无需全局环境变量，支持 `checkin`、`resume`、`onboard`、`manual`、`call`、`--selftest` 及 Python `from arena_client import ArenaClient`）；
+    - `mcp_server.py` 新增纯 Starlette `build_http_gateway_app(service)`，`qmt312` 环境无需安装 `fastmcp` 即可直接运行 `python -m tools.agent_arena serve --port 8819` 提供完整 HTTP 网关。
+  - **席位无损暂停休战（`⏸ 暂停休战`）与一键恢复（`▶ 恢复参战`）**（`tools/agent_arena/{auth,storage,cli}.py`、`app/plugins/agent_arena/{seat_lifecycle,backend,frontend.js,frontend/{pet_view,derby_view}.js}`）：
+    - 新增 `POST /api/p/agent_arena/seats/{agent_id}/pause` 与 CLI `pause-seat` / `resume-seat`：暂停期间保留 `token_hash` 与全部持仓战绩，`wake_loop` 自动跳过 `PAUSED` 席位（0 唤醒、0 AP、0 Token 消耗），一切工具调用返回 `403 seat_paused`（`arena_client.py` 立即抛出 `ArenaSeatPausedError` 停止后台脚本轮询）；点击「恢复参战」后原 `.arena_secret.json` 免重装无缝恢复（若历史席位曾作废过密钥则自动轮换补发新装机函）。
+  - **席位安全删除与账本归档（`🗑️ 删除席位`）**（`tools/agent_arena/{storage,auth,cli}.py`、`app/plugins/agent_arena/{seat_lifecycle,backend,frontend.js,frontend/{pet_view,derby_view}.js}`、`tools/shadow_check.py` 路由登记至 21 条）：
+    - 顶栏与多宠赛马龙虎榜均支持一键暂停/恢复与删除确认弹窗（弹窗内置「⏸ 改为暂停休战」省流引导快捷按钮与「同步归档清理专属模拟账本」勾选项）；删除后密钥立即 401 失效、清空席位状态文件（零 `.unlink`/`rmtree` 违禁调用，100% 遵守 `cutover_gate`），同名重建自动分配新 `sim_uid` 绝不串旧账。
+- **验收**：`app.core.core_guard --check` PASS（全文件 ≤ 598 行）、`themes/tools/validate_theme.py --all --strict` 6/6 PASS、`shadow_check.py` PASS（`fails=0`）、`pytest`（网关 + 插件 `38 passed`、`kline` + `sim` `258 passed`、架构/核心守门全绿）、Node JS 单测 **74/74 passed**、`cutover_gate` 无写扫描 `clean (391 files)`、`:8810` 热重启后 `/_plugins/health` 与 `/api/p/agent_arena/state` 实测全绿，`cat01` 毫发无损。
+
+### 2026-12-19 · S3-E 盘中自动拍醒闭环（`:8819` 内置自动哨兵 × 唤醒包纯 Skill 路标 × HANA/Webhook/CLI 无感拍醒，`agent_arena v0.5.2`）
+- **已完成**：
+  - **网关内置自动哨兵守护线程（`tools/agent_arena/wake_daemon.py` + `cli.py` + `wake_heartbeat.py`）**：`:8819` 启动即自动运行 15s 盘中哨兵巡检（无需用户另开第二个终端跑 `wake-loop`），实时刷新 `wake_heartbeat.json` 并每 45s 自动探测本机运行中的 HANA 助手列表（脱敏，自动过滤受保护岗位），同时每 1.5s 响应面板发起的「⚡ 测试拍醒一次」队列。
+  - **本机 HANA 零记忆污染直连唤醒与纯 Skill 路标（`tools/agent_arena/hana_wake.py` + `wake_loop.py`）**：
+    - 唤醒包 `wake_prompt` 第一行自动注入席位专属 **本地 Skill 目录路标**（`/arena/bootstrap` 一键装机时自动记录 `d.resolve()` 绝对路径），让全新短会话无需全局置顶记忆也能一秒定位 `SKILL.md`、`seat_profile.md` 与 `scripts/arena_client.py`；
+    - `hana_exec` 通过 `~/.hanako/server-info.json` 动态发现本机服务，调用 `POST /api/sessions/new-detached`（强制 `memoryEnabled=False`，**不抢桌面焦点、不污染助手日常聊天记忆**）并经纯标准库 RFC-6455 WebSocket 投递战情提示词；同步支持本机回环 `webhook`（OpenClaw 等）与经面板确认的 `cli`（Claude Code / Codex 等）。
+  - **面板极简唤醒配置（`app/plugins/agent_arena/{seat_lifecycle,sentinel_style,backend}.py`、`frontend/{pet_view,funnel}.js`、`frontend.js` v0.5.2，路由登记至 `shadow_check.py` 共 22 条）**：不增加任何顶栏按钮，在 `⋯ 管理` 菜单与哨兵状态栏提供「📡 盘中自动唤醒设置」弹窗，支持一键点选本机 HANA 助手并「⚡ 保存并测试拍醒」。
+
+### 2026-12-19 · S3-F 顶层架构重构：一席一专属看盘会话自动锁定 × 原会话持续续聊 × 面板彻底去运维化（`agent_arena v0.5.3`，本地分支 `feat/agent-arena`）
+- **重构灵魂（主人拍板定调）**：
+  - **主世界轻陪伴 + 全景副本**：日常 A 股模拟盘是后台自主运行的 AI 养宠与看盘陪伴主世界，全景时光机与双盲道场是它的训练/PK 副本；人类只做「老板 / 观众 / 师父」，绝不填任何助手 ID / Webhook / CLI 运维表单，也绝不在盘中手动复制粘贴唤醒提示词。
+  - **1 席位 = 1 本地独立 Skill 目录 + 1 唯一绑定看盘会话（`bound_session`）**：彻底废弃 `new-detached` 每次唤醒新建短会话（会导致 3~5 只宠物每天刷出数十个垃圾会话）与面板跨助手选择器。
+- **已完成**：
+  - **零输入会话指纹自动锁定与原会话续聊引擎（`tools/agent_arena/{hana_wake,wake_daemon,wake_loop,sdk_templates,service,mcp_server,storage}.py`）**：
+    - 邀请函与接续指令自动嵌入唯一会话指纹 `<!-- ARENA-BIND:<agent_id>:<nonce> -->` 与 `--bind-tag`；Agent 执行 `/arena/bootstrap`、`arena_checkin` 或 `arena_resume` 时，网关自动扫描本机 HANA（`trust_env=False` 直连 `/api/sessions?namespace=all` + 会话尾部匹配，屏蔽受保护岗位）、Claude Code（`~/.claude/projects/**/*.jsonl`）与 Codex（`~/.codex/sessions/**/*.jsonl`），100% 零人工配置锁定**当前那 1 个专属看盘会话**；`:8819` 启动时 `auto_heal_unbound_seats` 自动认领存量在线席位（实测已自动将 `cat01` 小乔出击锁定至 `HANA · 小乔` `sess_0mxtcohad_c036b51dcf89c2a15b6b`）；
+    - 盘中 5 段脉冲与异动哨兵一律在**原绑定会话内原地续聊**（HANA `/ws` 直推 `{"type":"prompt","sessionId":...,"sessionPath":...}`，零 `new-detached` 调用；Claude Code `claude --resume <id> -p`；Codex `codex exec resume <id>`）；若原会话 `isStreaming === true` 正在思考则自动避让不扣 AP，留待下一轮 15s 投递；若原会话被删则标 `bound_session.state = "LOST"` 停发防刷屏；当原会话快满时，主人可原地压缩，也可新开 1 个会话粘贴 **「🔄 换新会话接续」** 原子切换绑定至新会话。
+  - **面板彻底去运维化与输入框防撑高 CSS 修复（`app/plugins/agent_arena/` `v0.5.3`、`tools/shadow_check.py` 路由精简回 21 条）**：
+    - 删除 `wake-config` 弹窗、跨助手点选器、`POST /seats/{agent_id}/wake_config` 路由以及左下角所有黄框「复制指令 / 已读」手动按钮；
+    - 顶栏升级为直觉四态胶囊（`⏳ 待入场` / `🟢 自动参战中` / `⏸ 休战省流中` / `⚠️ 会话待接续`，悬停显示 `🔒 原会话自动续聊（HANA · 小乔）`）；
+    - 修复 `frontend/css.js` 中 `.aa-field`（`flex-direction: column`）子级 `.aa-input` 因 `flex: 1 1 160px` 被纵向撑成 `160px` 大黑框的样式缺陷（补 `.aa-field .aa-input,.aa-field .aa-sel{flex:0 0 auto;width:100%}`）。
+- **验收**：`core_guard --check` PASS（全文件 ≤ 600 行）、`validate_theme.py --all --strict` 6/6 PASS、`cutover_gate._check_no_write_code` `clean (391 files)`、`shadow_check.py` PASS（`fails=0`）、`pytest` **84 passed**、Node JS 单测 **74/74 passed**；`:8819` 与 `:8810` 均已静默重启并实测 `cat01` 自动锁定 `HANA · 小乔` 且持仓毫发无损。
+- **下一期（`S4-Companion`）推荐开工提示词**：
+  > 请先阅读 `docs/AGENT_ARENA_CHARTER.md` 和 `docs/AGENT_ARENA_ROADMAP.md`（`S3-F v0.5.3` 交接记录与 `S4-Companion` 规划），在 `feat/agent-arena` 分支把现有的静态迷你幽灵胶囊进化为 **全站可随意拖拽的悬浮陪伴小玩偶**：平时以 `16×16` 像素宠物形象轻巧悬浮在面板任意边缘（记忆拖拽坐标、不挡 K 线操作、零裸色严守 T1–T8 主题契约与 `z-index <= 200`），实时浮现它的看盘心情/刚触发的异动小气泡，并支持在任意个股 K 线/分时页面直接点击唤醒它在原绑定会话里「一起看当前这只票、一起商量下单」。
+
+### 2026-12-19 · S4-Companion 全站可拖拽悬浮陪伴小玩偶 × 6 态像素微动画 × 原绑定会话一键陪看当前股票（`agent_arena v0.8.1`，本地分支 `feat/agent-arena`）
+- **已完成**：
+  - **全站常驻轻陪伴与丝滑物理拖拽（`app/plugins/agent_arena/frontend/{companion_frames,companion_overlay,ghost_pill}.js`、`frontend.js`、`sim/frontend/dashboard_slot.js`、`kline/frontend/v2/arena_marks.js`）**：
+    - 零改动 `app/core/*`、`app/web/shell*` 与 `app/plugins/dashboard/*`，在 `document.body` 挂载全站跨页签不销毁的陪伴小玩偶单例（`z-index: 185 <= 200`），通过竞技场入口、仪表盘 `mountDashboardStrip` 与 K 线 `arena_marks` 三点无损自启动并实时感知 `#klineModal` 与 `panel:open-kline` 当前股票；当 `spectate_overlay` 全屏观战激活时自动礼貌折叠避让；
+    - 基于 `Pointer Events`（`pointerdown` + `setPointerCapture`）以 **`5px` 位移阈值**精准区分「轻戳摸头（💖/🐟 反馈）+ 展开陪伴菜单」与「拎起挣扎拖拽（随水平速度产生微倾角）」，靠近左右视口边缘 `<= 24px` 自动磁吸进入**贴边探头栖息态**，支持一键收纳为 `26px` 贴边小耳朵，坐标与当前宠物偏好持久化至 `localStorage`（`v2.aa.companion.prefs`）并在 `resize` 时自动钳制边界。
+  - **6 态真实优先级状态机与 16×16 多帧像素微动画（100% 严守 T1–T8 主题契约）**：
+    - 新增 `app/plugins/agent_arena/companion.py` 与 `GET /api/p/agent_arena/companion/state`、`POST /api/p/agent_arena/seats/{agent_id}/companion/ask`（`tools/shadow_check.py` 登记至 23 条路由），按 `SESSION_LOST`（晕乎摇晃+小扳手一键复制 `resume_prompt`）> `THINKING`（实时 `is_streaming` / 研报翻页脉冲）> `ALERT_ACTION`（异动/落单惊喜蹦跳+气泡内股票按钮直开 K 线）> `POSITION_GUARD`（距 `1R <= 1.5%` 小头盔警惕 / 总收益 `>= +2.0%` 得意晃脑）> `SNIPER_WATCH`（盘中望远镜蹲草）> `SLEEPING`（慢呼吸起伏+漂浮 `zZ`）实时映射后台真实状态，支持多宠一键秒切。
+  - **零违禁写/零新建垃圾会话的原绑定会话直连陪看（`tools/agent_arena/{hana_wake,wake_daemon,wake_heartbeat,storage}.py`）**：
+    - 面板插件侧仅经 `app.core.contract` 原子写入 `companion_queue.jsonl` 与 `COMPANION_ASK` 事件；`:8819` 内置 `EmbeddedWakeDaemon` 升级为 **`1.5s` 快节拍消费队列 + 同步本机 HANA 会话 `isStreaming`**（严守 `BLOCKED_HANA_AGENTS = {"zhixia"}` 与 `trust_env=False`），自动拼装席位本地 Skill 路标与目标股快照，**免扣机动 AP** 直推 `bound_session` 原地续聊（遇 `isStreaming` 自动 `BUSY_RETRY` 排队重试并回写 `companion_status.json` 回执，前端自动提速至 `2s` 轮询 30s）。
+- **验收**：`app.core.core_guard --check` PASS（新增/修改模块均严格 ≤ 562 行）、`themes/tools/validate_theme.py --all --strict` 6/6 PASS、`cutover_gate._check_no_write_code` `clean`、`pytest`（含新增 `test_s4_companion.py` 与 `test_s4_companion_daemon.py`）与 `node --test`（含新增 `agent_arena_s4_companion.test.mjs`）全绿，`shadow_check.py` `fails=0`，`cat01`（小乔出击）在线且模拟账本毫发无损。
+
+### 2026-12-19 · S5 极简减法收敛 × 多宠勾选自动唤醒战役 × 伙伴管理台底栏下沉与一键纯看盘开关（`agent_arena v0.9.0`，本地分支 `feat/agent-arena` 未提交）
+- **已完成**：
+  - **同步 `v0.8.1` 桌宠手感与交互打磨**：全视口 `1:1` 跟手防锁死拖拽（`buttons=0` / `blur` 自愈释放）、左键纯粹日常陪伴卡 vs 右键专注看盘陪看卡解耦、邀请函缔结 `chibi_skin` 日常零换装杂讯、全 SVG 矢量图标零 Windows `▯` 缺字块。
+  - **实测减法修复（零虚增、真 A 股 `T+1`、零重复断点死锁）**：
+    - `tools/agent_arena/{blind_mask,replay_ops}.py`：彻底删除盲测 `price_scale` 价格缩放与 `300,000` 虚增本金（`price_scale = 1.0`，真实股价、`100,000` 真实本金，仅匿名日期 `Day-001..` 与股票/板块代号 `STK-* / SEC-*`）；`stopped_uid` 豁免盲测日期正则清洗；
+    - 全链路强制 `campaign_days >= 2`（默认 5 日、最少 2 日），遵循真实 A 股 `T+1` 次日出局闭环（零 `T+0` 魔改）；
+    - `app/plugins/sim/replay.py`：新增单日 `seen_breakpoints` 已读断点分钟记忆（`start_campaign` / `next_day_campaign` 重置）并越过已停分钟秒级快讯尾秒，根治 `10:56` / `13:30` / `14:30` 等同一断点重复卡死 `replay_step`；
+    - `app/plugins/sim/analytics.py`、`tools/agent_arena/replay_ops.py`、`app/shared/ashare_matching.py`：统一同时返回 `fill_count`（成交笔数）与 `roundtrip_count`（闭合回合数）；涨停/跌停封板拒单明确报出 `涨停价 X 元`。
+  - **单一多宠勾选战役弹窗 + `:8819` 原会话 1.5s 直连唤醒**：合并单宠/多宠发起战役入口为统一多选框弹窗（`campaign_view.js` + `spectate_handshake.js`），复用 `:8819` `companion_queue.jsonl`（`prompt_kind="campaign_wake"`）对 `BOUND` 在线宠物自动推送开考指令入场，对 `LOST`/未绑定席位保留一键复制兜底；多宠同台页保持纯粹赛马与交火展示；同时修复 `spectate_overlay.js` 进入/退出全景战役时 `enterReplay({ silent: true })` 与 `flushSimClock` 竞态导致 `#stage-shield` 加载遮罩滞留的问题。
+  - **UI 重定位、底栏下沉与零侵入一键关闭（`AI 桌宠陪伴 [ 开 | 关 ]`）**：零改动 `app/core/*` 与 `app/web/shell*`，导航改名 `伙伴`（主标题 `🐾 AI 伙伴管理台`，桌宠右键入口 `管理台`）并自动下沉至左下角 `#rail-util-tabs`；在 `#drawer .dr-body` 动态挂载 `AI 桌宠陪伴 [ 开 | 关 ]`（联动 `GET/POST /api/p/agent_arena/enabled` 持久化 `arena_enabled` 至 `registry.json`），关闭后隐藏底栏入口、悬浮桌宠与 K 线 AI 标记，`:8819` 跳过全部脉冲与队列（0 Token / 0 CPU，账本完整保留）。
+- **验收**：`core_guard --check` PASS、`validate_theme.py --all --strict` 6/6 PASS、`cutover_gate._check_no_write_code` clean、`pytest` **116 passed**、`node --test` **78/78 passed**、`shadow_check.py` `fails=0`；`:8819` 与 `:8810` 已热重启并实测 `/arena/health`、`/api/p/agent_arena/enabled`、`/api/p/agent_arena/companion/state` 全绿。

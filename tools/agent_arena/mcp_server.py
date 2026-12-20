@@ -7,16 +7,21 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any
 
+from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
 
 from tools.agent_arena.auth import ArenaAuthError, ArenaError, ArenaValidationError, AuthManager
+from tools.agent_arena.hana_wake import auto_bind_calling_session
 from tools.agent_arena.mcp_replay_tools import REPLAY_TOOL_NAMES, register_replay_tools
 from tools.agent_arena.panel_client import DEFAULT_PANEL_URL, PanelClient
+from tools.agent_arena.sdk_templates import build_bootstrap_bundle
 from tools.agent_arena.service import ArenaService
+from tools.agent_arena.skin_packs_api import register_skin_pack_mcp_routes, skin_pack_starlette_routes
 from tools.agent_arena.storage import ArenaStorage, redact_tokens
 
 DEFAULT_MCP_HOST = "127.0.0.1"
@@ -43,7 +48,15 @@ V1_TOOL_NAMES: tuple[str, ...] = (
     "dojo_order",
     "dojo_reveal",
 )
-ALL_TOOL_NAMES: tuple[str, ...] = V1_TOOL_NAMES + REPLAY_TOOL_NAMES
+S3_TOOL_NAMES: tuple[str, ...] = (
+    "update_pet_profile",
+    "wait_until_market_time",
+    "get_arena_manual",
+    "arena_onboard",
+    "get_backtest_bars",
+    "arena_save_debrief",
+)
+ALL_TOOL_NAMES: tuple[str, ...] = V1_TOOL_NAMES + S3_TOOL_NAMES + REPLAY_TOOL_NAMES
 _INTERNAL_OP_ARGS: frozenset[str] = frozenset({"self", "storage", "auth", "panel", "tracer", "seat", "token"})
 
 
@@ -133,14 +146,96 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     # ---------------- A. 生命周期与灵魂 ----------------
 
     @mcp.tool()
-    def arena_checkin(client_type: str = "mcp", wake_transport: str | None = None, note: str = "", token: str | None = None) -> dict[str, Any]:
-        """首次报到亮灯，绑定隔离模拟宇宙并返回初始 session_epoch 与赛场规则。"""
-        return _run("arena_checkin", token, client_type=client_type, wake_transport=wake_transport, note=note)
+    def arena_checkin(
+        client_type: str = "mcp", wake_transport: str | None = None,
+        risk_contract: dict[str, Any] | None = None, theme_color: str | None = None,
+        avatar: Any = None, chibi_skin: str | None = None, has_local_files: bool | None = None,
+        has_local_python: bool | None = None, trading_experience: str | None = None,
+        skip_tutorial: bool = False, bind_tag: str = "", caller_cwd: str = "",
+        note: str = "", token: str | None = None,
+    ) -> dict[str, Any]:
+        """首次报到亮灯，自动锁定当前专属看盘会话、绑定隔离模拟宇宙并设定战袍色/16×16像素头像。"""
+        return _run(
+            "arena_checkin", token, client_type=client_type, wake_transport=wake_transport,
+            risk_contract=risk_contract, theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin,
+            has_local_files=has_local_files, has_local_python=has_local_python,
+            trading_experience=trading_experience, skip_tutorial=skip_tutorial,
+            bind_tag=bind_tag, caller_cwd=caller_cwd, note=note,
+        )
 
     @mcp.tool()
-    def arena_resume(client_type: str | None = None, note: str = "", token: str | None = None) -> dict[str, Any]:
-        """跨会话或上下文压缩后灵魂重装：递增 session_epoch 并返回 <=1500 tokens 完整状态胶囊。"""
-        return _run("arena_resume", token, client_type=client_type, note=note)
+    def get_arena_manual(
+        topic: str = "overview",
+        mcp_port: int = DEFAULT_MCP_PORT,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """按需获取纯协议武器说明书与可落盘文件（topic: overview / a_share_rules / execution_modes / cond_orders / wake_and_pulses / strategy_charter / skill_md / python_sdk / all_files）。"""
+        return _run("get_arena_manual", token, topic=topic, mcp_port=mcp_port)
+
+    @mcp.tool()
+    def arena_onboard(
+        action: str = "status",
+        ts_code: str = "600036.SH",
+        side: str = "BUY",
+        qty: int | None = None,
+        position_pct: float | None = None,
+        price: float | None = None,
+        stop_loss_1r: float | None = None,
+        horizon: str = "1-3d",
+        thesis: str = "",
+        cond_type: str = "stop_loss",
+        trigger_price: float | None = None,
+        trail_pct: float | None = None,
+        rules: list[dict[str, Any]] | None = None,
+        mode: str = "",
+        script_tag: str = "",
+        secondary_confirm_note: str = "",
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """零污染交互式新手实操靶场（与正式账本100%物理隔离，action: start / status / drill_order / drill_cond / drill_wake / drill_script / skip）。"""
+        return _run(
+            "arena_onboard", token, action=action, ts_code=ts_code, side=side,
+            qty=qty, position_pct=position_pct, price=price, stop_loss_1r=stop_loss_1r,
+            horizon=horizon, thesis=thesis, cond_type=cond_type, trigger_price=trigger_price,
+            trail_pct=trail_pct, rules=rules, mode=mode, script_tag=script_tag,
+            secondary_confirm_note=secondary_confirm_note,
+        )
+
+    @mcp.tool()
+    def update_pet_profile(
+        theme_color: str | None = None,
+        avatar: Any = None,
+        chibi_skin: str | None = None,
+        name: str | None = None,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """查询可选战袍主题色或修改本宠物的战袍主题色、Q版伴侣形象（whale/qwen/glm/claude/gemini/gpt/kimi/grok）、16×16像素头像与显示昵称。"""
+        return _run("update_pet_profile", token, theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin, name=name)
+
+    @mcp.tool()
+    def wait_until_market_time(
+        target_time: str = "09:25",
+        max_wait_sec: float = 25.0,
+        watch_codes: list[str] | None = None,
+        thought: str = "",
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """盘前/盘中卡点等待定时器：供 09:00 提前读完资料的快模型分段短睡等待至 09:25 竞价结束（单次 <=45s 防超时断连，到点即附大盘与观察股竞价快照返回）。"""
+        return _run(
+            "wait_until_market_time", token, target_time=target_time,
+            max_wait_sec=max_wait_sec, watch_codes=watch_codes, thought=thought,
+        )
+
+    @mcp.tool()
+    def arena_resume(
+        client_type: str | None = None, current_epoch: int | None = None,
+        bind_tag: str = "", caller_cwd: str = "", note: str = "", token: str | None = None,
+    ) -> dict[str, Any]:
+        """跨会话灵魂接续（递增 session_epoch 并自动将后台唤醒换绑至当前新会话；同会话仅重读状态请传 current_epoch）。"""
+        return _run(
+            "arena_resume", token, client_type=client_type,
+            current_epoch=current_epoch, bind_tag=bind_tag, caller_cwd=caller_cwd, note=note,
+        )
 
     @mcp.tool()
     def get_wake_inbox(mark_read: bool = True, limit: int = 10, token: str | None = None) -> dict[str, Any]:
@@ -152,37 +247,64 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         """拉取主人红笔批改、实买 vs 淘汰股 Pick Alpha 对照、绝学与错题。"""
         return _run("get_coaching_feedback", token, unread_only=unread_only, mark_read=mark_read, limit=limit)
 
+    @mcp.tool()
+    def arena_save_debrief(
+        summary: str, kind: str = "nightly_review", focus_stocks: list[str] | None = None,
+        trade_date: str = "", archive_scans: bool | None = None, token: str | None = None,
+    ) -> dict[str, Any]:
+        """保存 21:00 晚间/周度极简简报卡（≤3 短行、≤220 字、最多 2 个关注标的）并可选归档思考碎片。"""
+        return _run(
+            "arena_save_debrief", token, summary=summary, kind=kind,
+            focus_stocks=focus_stocks, trade_date=trade_date, archive_scans=archive_scans,
+        )
+
     # ---------------- B. 只读情报侦查 ----------------
 
     @mcp.tool()
-    def get_market_overview(replay_uid: str | None = None, token: str | None = None) -> dict[str, Any]:
-        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（升序 + latest；战役中自动防剧透）。"""
-        return _run("get_market_overview", token, replay_uid=replay_uid)
+    def get_market_overview(replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（升序 + latest；战役中自动防剧透，可传 thought 附一句话盘感）。"""
+        return _run("get_market_overview", token, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None, token: str | None = None) -> dict[str, Any]:
-        """主线板块强度与核心领涨/梯队标的（战役中自动防剧透）。"""
-        return _run("get_sector_leaders", token, level=level, top_n=top_n, sector_code=sector_code, replay_uid=replay_uid)
+    def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """主线板块强度与核心领涨/梯队标的（战役中自动防剧透，可传 thought 附一句话盘感）。"""
+        return _run("get_sector_leaders", token, level=level, top_n=top_n, sector_code=sector_code, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_stock_brief(ts_code: str, daily_limit: int = 60, include_news: bool = True, replay_uid: str | None = None, token: str | None = None) -> dict[str, Any]:
-        """单只标的量价日线（全流派放开，最高支持 500 根，升序+latest）、五档盘口与逐笔、完整 F10、筹码与关联快讯（盲测支持 STK-*）。"""
-        return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, replay_uid=replay_uid)
+    def get_stock_brief(ts_code: str, daily_limit: int = 60, include_news: bool = True, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """单只标的量价日线（全流派放开，最高支持 500 根，升序+latest）、五档盘口与逐笔、完整 F10、筹码与关联快讯（盲测支持 STK-*，可传 thought）。"""
+        return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def compare_stocks(ts_codes: list[str], replay_uid: str | None = None, token: str | None = None) -> dict[str, Any]:
-        """2~8 只候选股横向 PK（供选股对比与淘汰备选；盲测支持 STK-*）。"""
-        return _run("compare_stocks", token, ts_codes=ts_codes, replay_uid=replay_uid)
+    def compare_stocks(ts_codes: list[str], replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """2~8 只候选股横向 PK（供选股对比与淘汰备选；盲测支持 STK-*，可传 thought）。"""
+        return _run("compare_stocks", token, ts_codes=ts_codes, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_news_brief(query: str = "", ts_code: str = "", limit: int = 15, replay_uid: str | None = None, token: str | None = None) -> dict[str, Any]:
-        """关键词或标的关联的高信噪比快讯（升序 + latest；战役中严格按当前时刻截断防剧透）。"""
-        return _run("get_news_brief", token, query=query, ts_code=ts_code, limit=limit, replay_uid=replay_uid)
+    def get_news_brief(query: str = "", ts_code: str = "", limit: int = 15, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """关键词或标的关联的高信噪比快讯（升序 + latest；战役中严格按当前时刻截断防剧透，可传 thought）。"""
+        return _run("get_news_brief", token, query=query, ts_code=ts_code, limit=limit, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_account_state(replay_uid: str | None = None, token: str | None = None) -> dict[str, Any]:
+    def get_backtest_bars(
+        ts_codes: list[str],
+        end_date: str = "",
+        period: str = "d",
+        limit: int = 120,
+        adjust: str = "qfq",
+        replay_uid: str | None = None,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """只读拉取严格截断于 end_date（零未来函数泄露）的历史 K 线（支持 1~20 只代码，period: d/w/m/1m/5d_1m，最高 500 根），供外部 Agent 私有回测策略。"""
+        return _run(
+            "get_backtest_bars", token, ts_codes=ts_codes, end_date=end_date,
+            period=period, limit=limit, adjust=adjust, replay_uid=replay_uid,
+        )
+
+    @mcp.tool()
+    def get_account_state(replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
         """专属模拟宇宙实时资金、持仓、T+1 可卖股数、活跃挂单、条件单与未闭合计划。"""
-        return _run("get_account_state", token, replay_uid=replay_uid)
+        return _run("get_account_state", token, replay_uid=replay_uid, thought=thought)
 
     # ---------------- C. 白盒交易与哨兵 ----------------
 
@@ -204,16 +326,21 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         force_override: bool = False,
         override_reason: str = "",
         replay_uid: str | None = None,
+        thought: str = "",
+        client_role: str = "main",
+        client_order_id: str = "",
+        evidence_source: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon/session_epoch，买单必填 rejected_candidates；position_pct 为 0~1 小数如 0.2 表示 20% 仓位）。"""
+        """白盒下单到专属模拟宇宙（必填 thesis/stop_loss_1r/horizon；rejected_candidates 选填；伴生 Python 脚本请传 client_role='script' 与 client_order_id 享免踢与 5 分钟防重单）。"""
         return _run(
             "place_order", token, session_epoch=session_epoch, ts_code=ts_code, side=side,
             thesis=thesis, stop_loss_1r=stop_loss_1r, horizon=horizon, qty=qty,
             position_pct=position_pct, order_type=order_type, price=price,
             rejected_candidates=rejected_candidates, max_slippage_pct=max_slippage_pct,
             allow_stale_limit=allow_stale_limit, force_override=force_override,
-            override_reason=override_reason, replay_uid=replay_uid,
+            override_reason=override_reason, replay_uid=replay_uid, thought=thought,
+            client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source,
         )
 
     @mcp.tool()
@@ -224,13 +351,15 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         rejected_candidates: list[dict[str, Any]] | None = None,
         mood_tag: str = "冷静",
         replay_uid: str | None = None,
+        thought: str = "",
+        client_role: str = "main",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """放弃出手并提交白盒理由与淘汰标的，记录守纪 PASS。"""
+        """放弃出手并提交白盒理由与可选淘汰标的，记录守纪 PASS。"""
         return _run(
             "record_pass", token, session_epoch=session_epoch, reason=reason,
             ts_code=ts_code, rejected_candidates=rejected_candidates, mood_tag=mood_tag,
-            replay_uid=replay_uid,
+            replay_uid=replay_uid, thought=thought, client_role=client_role,
         )
 
     @mcp.tool()
@@ -249,15 +378,17 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         cond_id: str = "",
         note: str = "",
         replay_uid: str | None = None,
+        thought: str = "",
+        client_role: str = "main",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """查询/新增/撤销 sim 本地条件单（0-Token 快反射止损/止盈层）。"""
+        """查询/新增/撤销 sim 本地条件单（0-Token 快反射止损/止盈层；伴生脚本可传 client_role='script'）。"""
         return _run(
             "manage_cond_order", token, action=action, session_epoch=session_epoch,
             ts_code=ts_code, cond_type=cond_type, side=side, qty=qty,
             trigger_price=trigger_price, trail_pct=trail_pct, order_type=order_type,
             limit_price=limit_price, valid_until=valid_until, cond_id=cond_id, note=note,
-            replay_uid=replay_uid,
+            replay_uid=replay_uid, thought=thought, client_role=client_role,
         )
 
     @mcp.tool()
@@ -265,10 +396,13 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         session_epoch: int,
         rules: list[dict[str, Any]],
         mode: str = "replace",
+        risk_contract: dict[str, Any] | None = None,
+        thought: str = "",
+        client_role: str = "main",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """自设/更新盘中唤醒哨兵（写入专属 wake_rules.json，不碰生产 alert）。"""
-        return _run("set_wake_rules", token, session_epoch=session_epoch, rules=rules, mode=mode)
+        """自设/更新盘中唤醒哨兵（写入专属 wake_rules.json，可选同步更新自报风控契约 risk_contract）。"""
+        return _run("set_wake_rules", token, session_epoch=session_epoch, rules=rules, mode=mode, risk_contract=risk_contract, thought=thought, client_role=client_role)
 
     # ---------------- D. 道场双盲快测 ----------------
 
@@ -277,7 +411,7 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         session_epoch: int,
         scenario: str = "mainline_seat",
         target_days: int | None = None,
-        initial_cash: float = 100000.0,
+        initial_cash: float = 500000.0,
         seed: int | None = None,
         token: str | None = None,
     ) -> dict[str, Any]:
@@ -343,13 +477,61 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     # ---------------- E. 全景时光机战役（7 工具） ----------------
     register_replay_tools(mcp, _run)
 
-    # ---------------- 本机 JSON-HTTP 回退端点（非原生 MCP 客户端直连） ----------------
+    # ---------------- 本机 JSON-HTTP 网关端点（纯 Skill 直连 + 一键装机） ----------------
+    h_fn, b_fn, c_fn = _make_http_handlers(service)
+    mcp.custom_route("/arena/health", methods=["GET"])(h_fn)
+    mcp.custom_route("/arena/bootstrap", methods=["GET", "POST"])(b_fn)
+    mcp.custom_route("/arena/call/{tool_name}", methods=["POST"])(c_fn)
+    register_skin_pack_mcp_routes(mcp, service)
 
-    @mcp.custom_route("/arena/health", methods=["GET"])
+    return mcp
+
+
+def _make_http_handlers(service: ArenaService):
     async def arena_health(_request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "service": "agent_arena_mcp", "tools": list(ALL_TOOL_NAMES), "tool_count": len(ALL_TOOL_NAMES)})
+        return JSONResponse({"ok": True, "service": "agent_arena_gateway", "tools": list(ALL_TOOL_NAMES), "tool_count": len(ALL_TOOL_NAMES)})
 
-    @mcp.custom_route("/arena/call/{tool_name}", methods=["POST"])
+    async def arena_bootstrap(request: Request) -> JSONResponse:
+        body: dict[str, Any] = {}
+        if request.method == "POST":
+            try:
+                raw_body = await request.body()
+                parsed = await request.json() if raw_body else {}
+                if isinstance(parsed, dict):
+                    body = parsed
+            except Exception:  # noqa: BLE001
+                return JSONResponse({"ok": False, "error": "invalid_json", "message": "无法解析 JSON 请求体"}, status_code=400)
+        tok = _extract_bearer(dict(request.headers)) or str(body.get("token") or "").strip()
+        if not tok:
+            err = ArenaAuthError()
+            return JSONResponse(err.to_dict(), status_code=err.status_code)
+        try:
+            seat = service.auth.authenticate(tok)
+            req_skill_dir = str(body.get("skill_dir") or "").strip()[:260]
+            req_bind_tag = str(body.get("bind_tag") or "").strip()[:96]
+            req_cwd = str(body.get("cwd") or "").strip()[:260]
+            other_sids = {str((o.get("bound_session") or {}).get("session_id") or "").strip() for o in (service.storage.list_seats() or []) if isinstance(o, dict) and str(o.get("agent_id") or "").lower() != seat["agent_id"] and str(o.get("status") or "") != "PAUSED" and str((o.get("bound_session") or {}).get("state") or "BOUND").upper() != "LOST"} - {""}
+            bound_sess = auto_bind_calling_session(
+                seat["agent_id"], seat.get("name") or "", bind_tag=req_bind_tag, caller_cwd=req_cwd, exclude_session_ids=other_sids,
+            )
+            if req_skill_dir or bound_sess is not None:
+                def _upd(s: dict[str, Any]) -> None:
+                    if req_skill_dir:
+                        s["skill_dir"] = req_skill_dir
+                    if bound_sess is not None:
+                        s["bound_session"] = bound_sess
+                        s["wake_transport"] = "bound_session"
+                seat = service.storage.mutate_seat(seat["agent_id"], _upd)
+            host_hdr = str(request.headers.get("host") or f"{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}").strip()
+            scheme = str(request.url.scheme or "http")
+            http_base = str(body.get("http_base") or f"{scheme}://{host_hdr}").rstrip("/")
+            bundle = build_bootstrap_bundle(seat, http_base=http_base, raw_token=tok)
+            return JSONResponse(bundle, status_code=200)
+        except ArenaError as exc:
+            return JSONResponse(exc.to_dict(), status_code=exc.status_code)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "internal_error", "message": redact_tokens(str(exc))}, status_code=500)
+
     async def arena_http_call(request: Request) -> JSONResponse:
         tool_name = str(request.path_params.get("tool_name") or "").strip()
         try:
@@ -371,7 +553,20 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         except Exception as exc:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "internal_error", "message": redact_tokens(str(exc))}, status_code=500)
 
-    return mcp
+    return arena_health, arena_bootstrap, arena_http_call
+
+
+def build_http_gateway_app(service: ArenaService) -> Starlette:
+    """构造无需 fastmcp 依赖的纯轻量 Starlette HTTP 网关（供纯 Skill + arena_client.py 模式直连）。"""
+    h_fn, b_fn, c_fn = _make_http_handlers(service)
+    return Starlette(
+        routes=[
+            Route("/arena/health", h_fn, methods=["GET"]),
+            Route("/arena/bootstrap", b_fn, methods=["GET", "POST"]),
+            Route("/arena/call/{tool_name}", c_fn, methods=["POST"]),
+            *skin_pack_starlette_routes(service),
+        ]
+    )
 
 
 def create_default_service(*, data_dir: str | None = None, panel_url: str = DEFAULT_PANEL_URL) -> ArenaService:

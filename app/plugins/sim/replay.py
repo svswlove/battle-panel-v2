@@ -329,7 +329,7 @@ def start_campaign(store: SimStore, md: SimMarketData, *, start_date: str, campa
     if not wl_codes and (prev_d8 := md.prev_trading_date(d8)) and (conn_amv := _open_db(md, "amv_board.db")) is not None:
         with contextlib.suppress(Exception), contextlib.closing(conn_amv):
             wl_codes = list(dict.fromkeys(ts for (sc,) in conn_amv.execute("SELECT stock_code FROM stock_top WHERE date = ? ORDER BY amt DESC LIMIT 5", (date8_to_iso(prev_d8),)).fetchall() if (ts := normalize_ts_code(str(sc or "")))))
-    replay_meta = {"start_date": d8, "campaign_days": max(1, min(30, int(campaign_days or 5))), "day_index": 1, "revealed": False, "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev, "locked_plugins": list(DEFAULT_LOCKED_PLUGINS), "day_start_equity": round(float(initial_cash), 2), "breakpoints": [], "day_history": [], "reveal_data": None}
+    replay_meta = {"start_date": d8, "campaign_days": max(1, min(30, int(campaign_days or 5))), "day_index": 1, "revealed": False, "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev, "locked_plugins": list(DEFAULT_LOCKED_PLUGINS), "day_start_equity": round(float(initial_cash), 2), "breakpoints": [], "seen_breakpoints": [], "day_history": [], "reveal_data": None}
     state = store.create_universe(name=str(name or f"时光战役 {date8_to_iso(d8)}").strip(), mode="tm_campaign", uid=uid, initial_cash=initial_cash, trade_date=d8, sim_time="08:30:00", meta={**(meta if isinstance(meta, dict) else {}), "replay": replay_meta}, set_active=bool(set_active))
     state["watchlist"] = wl_codes
     state = store.save_universe(state)
@@ -479,7 +479,7 @@ def _collect_monitored_codes(state: dict[str, Any], *, alerts_doc: dict[str, Any
         raw_pool.extend(t.get("code") or "" for p in (alerts_doc.get("plans") or []) if isinstance(p, dict) and p.get("enabled") is not False for t in _extract_alert_terms(p)[1])
     return list(dict.fromkeys(ts for c in raw_pool if (ts := normalize_ts_code(str(c or "")))))
 
-def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hms: str, target_hms: str) -> tuple[int | None, list[dict[str, Any]]]:
+def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hms: str, target_hms: str, *, seen_bps: set[int] | None = None, news_prev_hms: str | None = None) -> tuple[int | None, list[dict[str, Any]]]:
     prev_hm, tgt_hm = parse_hhmm(prev_hms), parse_hhmm(target_hms)
     if tgt_hm <= prev_hm:
         return None, []
@@ -510,9 +510,9 @@ def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hm
             for item in (evaluate_cond_orders(code_conds, {code: b}, state=state) if code_conds else ()):
                 _ev(hm, t_lbl, "cond_trigger", code, name, f"{name}({code}) {t_lbl} 条件单触发：{item['detail']}", cond_id=item["cond_id"])
             prev_bar = b
-    prev_ts, tgt_ts = _to_stream_ts(d8, prev_hms), _to_stream_ts(d8, target_hms)
+    prev_ts, tgt_ts = _to_stream_ts(d8, news_prev_hms or prev_hms), _to_stream_ts(d8, target_hms)
     events.extend(_replay_news.scan_news_breakpoints(d8, prev_ts, tgt_ts, monitored, md))
-    if not events:
+    if not (events := ([e for e in events if int(e["hhmm"]) not in seen_bps] if seen_bps else events)):
         return None, []
     events.sort(key=lambda e: int(e["hhmm"]))
     earliest_hm = int(events[0]["hhmm"])
@@ -651,18 +651,18 @@ def step_campaign(store: SimStore, md: SimMarketData, *, session_id: str | None 
     st = _require_replay_state(store, session_id=session_id)
     uid, rm, d8, prev_hms = str(st["uid"]), st.setdefault("meta", {}).setdefault("replay", {}), norm_date8(st.get("trade_date")), _norm_time_hms(st.get("sim_time"), "08:30:00")
     planned_hms, _ = advance_trading_time(prev_hms, step=step, minutes=minutes if minutes is not None else delta_min, target_time=target_time, min_hm=830, jump_targets=_SESSION_JUMP_TARGETS)
-    planned_hm, prev_hm, focus_c6 = parse_hhmm(planned_hms), parse_hhmm(prev_hms), _replay_news.focus_codes6_for_state(st)
-    bp_hit, bp_msg, bp_events, final_hms, news_auto_paused = False, "", [], planned_hms, False
-    bp_hm, bp_found = _scan_breakpoints(st, md, d8, prev_hms, planned_hms) if (not ignore_breakpoints and planned_hm > prev_hm and planned_hm >= 930) else (None, [])
+    planned_hm, prev_hm, focus_c6, raw_seen = parse_hhmm(planned_hms), parse_hhmm(prev_hms), _replay_news.focus_codes6_for_state(st), [int(x) for x in (rm.get("seen_breakpoints") or []) if isinstance(x, (int, str)) and str(x).isdigit()]
+    seen_bps, news_prev, bp_hit, bp_msg, bp_events, final_hms, news_auto_paused = {prev_hm, *raw_seen}, (f"{prev_hms[:5]}:59" if prev_hm in raw_seen else prev_hms), False, "", [], planned_hms, False
+    bp_hm, bp_found = _scan_breakpoints(st, md, d8, prev_hms, planned_hms, seen_bps=seen_bps, news_prev_hms=news_prev) if (not ignore_breakpoints and planned_hm > prev_hm and planned_hm >= 930) else (None, [])
     alert_doc, alert_candidates = _scan_sim_alerts(store, md, uid, d8, prev_hms, planned_hms)
     eff_news_pause = news_auto_pause if news_auto_pause is not None else (auto_pause if isinstance(auto_pause, str) else "off")
-    news_hm, news_top = _replay_news.find_news_auto_pause_stop(uid, d8, prev_hms, planned_hms, focus_c6, eff_news_pause, md=md)
-    eff_auto_pause = bool(((alert_doc.get("meta") or {}).get("channels") or {}).get("auto_pause", True)) if (auto_pause is None or isinstance(auto_pause, str)) else bool(auto_pause)
-    alert_hm = int(alert_candidates[0]["hhmm"]) if alert_candidates else None
+    raw_news_hm, news_top = _replay_news.find_news_auto_pause_stop(uid, d8, news_prev, planned_hms, focus_c6, eff_news_pause, md=md)
+    news_hm, eff_auto_pause = (None if (raw_news_hm is not None and int(raw_news_hm) in seen_bps) else raw_news_hm), (bool(((alert_doc.get("meta") or {}).get("channels") or {}).get("auto_pause", True)) if (auto_pause is None or isinstance(auto_pause, str)) else bool(auto_pause))
+    alert_hm = next((int(a["hhmm"]) for a in alert_candidates if int(a["hhmm"]) not in seen_bps), None)
     stop_cands = [*([(bp_hm, "bp")] if (bp_hm is not None and bp_hm <= planned_hm) else []), *([(alert_hm, "alert")] if (eff_auto_pause and alert_hm is not None and alert_hm <= planned_hm) else []), *([(news_hm, "news")] if (news_hm is not None and news_hm <= planned_hm) else [])]
     if stop_cands:
         stop_hm, stop_src = min(stop_cands, key=lambda x: (x[0], 0 if x[1] == "alert" else (1 if x[1] == "news" else 2)))
-        final_hms, bp_hit, news_auto_paused = f"{stop_hm // 100:02d}:{stop_hm % 100:02d}:00", True, bool(news_hm is not None and news_hm == stop_hm)
+        final_hms, bp_hit, news_auto_paused, rm["seen_breakpoints"] = f"{stop_hm // 100:02d}:{stop_hm % 100:02d}:00", True, bool(news_hm is not None and news_hm == stop_hm), sorted({*raw_seen, int(stop_hm)})
         if stop_src == "alert":
             bp_msg = f"🔔 预警急停 @ {final_hms[:5]}：{next(a for a in alert_candidates if int(a['hhmm']) == stop_hm)['theme']}"
         else:
@@ -672,7 +672,7 @@ def step_campaign(store: SimStore, md: SimMarketData, *, session_id: str | None 
         bp_events = bp_found
     final_hm, st["sim_time"] = parse_hhmm(final_hms), final_hms
     triggered_alerts = _commit_sim_alert_hits(store, uid, d8, alert_doc, [a for a in alert_candidates if int(a["hhmm"]) <= final_hm])
-    triggered_news = _replay_news.collect_step_news(uid, d8, prev_hms, final_hms, focus_c6, popup_mode=news_popup_mode, paused_on_news=news_auto_paused, md=md)
+    triggered_news = _replay_news.collect_step_news(uid, d8, news_prev, f"{final_hms[:5]}:59" if bp_hit else final_hms, focus_c6, popup_mode=news_popup_mode, paused_on_news=news_auto_paused, md=md)
     if prev_hm <= 1130 and final_hm >= 1300:
         with contextlib.suppress(Exception):
             _preload.ensure_half_preloaded(store, md, uid, d8, final_hm, watch_codes=list(dict.fromkeys(list((st.get("positions") or {}).keys()) + list(st.get("watchlist") or []))))
@@ -765,7 +765,7 @@ def next_day_campaign(store: SimStore, md: SimMarketData, *, session_id: str | N
     roll_res = roll_to_date(st, nxt_d8, corp_actions=cas, mark_prices=prev_marks)
     tier, tier_label, has_news, has_rev = _classify_date_tier(nxt_d8, md.detect_data_windows())
     st["sim_time"] = "08:30:00"
-    rm.update({"day_index": int(rm.get("day_index") or 1) + 1, "revealed": False, "reveal_data": None, "breakpoints": [], "day_start_equity": eq_before["equity"], "locked_plugins": list(DEFAULT_LOCKED_PLUGINS), "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev})
+    rm.update({"day_index": int(rm.get("day_index") or 1) + 1, "revealed": False, "reveal_data": None, "breakpoints": [], "seen_breakpoints": [], "day_start_equity": eq_before["equity"], "locked_plugins": list(DEFAULT_LOCKED_PLUGINS), "data_tier": tier, "tier_label": tier_label, "news_available": has_news, "review_available": has_rev})
     st = store.save_universe(st)
     _invalidate_fast_state(uid); _replay_news.clear_replay_news_session(uid)
     _prewarm_day_best_effort(store, md, uid, nxt_d8, preload_half, list(dict.fromkeys(held_codes + list(st.get("watchlist") or []))), wait_budget_s=5.0)

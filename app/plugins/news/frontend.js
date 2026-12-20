@@ -19,7 +19,7 @@ const starLabel = (it) => {
 };
 const stockTagsHtml = (codes, names, more) => (codes || []).map((c, i) => {
   const n = (names || [])[i] || '';
-  return `<span class="news-tag" data-open-kline="${esc(c)}" data-open-name="${esc(n)}" title="${esc(`${n && n !== c ? `${n} · ` : ''}${c} · 点击看 K 线`)}">${esc(n || c)}</span>`;
+  return `<span class="news-tag" data-ctx="stock" data-code="${esc(c)}" data-name="${esc(n)}" data-open-kline="${esc(c)}" data-open-name="${esc(n)}" title="${esc(`${n && n !== c ? `${n} · ` : ''}${c} · 点击看 K 线`)}">${esc(n || c)}</span>`;
 }).join('') + (more ? `<span class="news-tag more">+${more}</span>` : '');
 
 export default {
@@ -67,7 +67,7 @@ export default {
       const rowHtml = (r) => {
         const dot = r.usability === 'U1' ? 'u1' : (r.usability === 'U2' ? 'u2' : ''), stars = Number(r.importance || 1), multi = (r.group_sources || 1) > 1;
         const srcLabel = multi ? `${r.group_sources} 源` : srcName(r.source);
-        return `<div class="news-row${r.mine ? ' mine' : ''}${S.seen.has(r.uid) ? ' seen' : ''}" data-uid="${esc(r.uid)}"><div class="news-t">${esc(r.time)}</div><div class="news-dot ${dot}"></div><div class="news-star s${stars}" title="${esc(r.importance_why || '')}">${starStr(stars)}</div><div class="news-main">${stockTagsHtml(r.codes, r.names, r.codes_more)}<span class="news-title" title="${esc(r.title_show)}">${esc(r.title_show)}</span></div><div class="news-src" title="${esc(multi ? `${r.group_sources} 家同报（已折叠为一行）` : srcLabel)}">${esc(srcLabel)}</div></div>`;
+        return `<div class="news-row${r.mine ? ' mine' : ''}${S.seen.has(r.uid) ? ' seen' : ''}" data-ctx="news" data-uid="${esc(r.uid)}" data-name="${esc(r.title_show)}"><div class="news-t">${esc(r.time)}</div><div class="news-dot ${dot}"></div><div class="news-star s${stars}" title="${esc(r.importance_why || '')}">${starStr(stars)}</div><div class="news-main">${stockTagsHtml(r.codes, r.names, r.codes_more)}<span class="news-title" title="${esc(r.title_show)}">${esc(r.title_show)}</span></div><div class="news-src" title="${esc(multi ? `${r.group_sources} 家同报（已折叠为一行）` : srcLabel)}">${esc(srcLabel)}</div></div>`;
       };
       const renderList = () => {
         if (!S.rows.length) return setEmpty((S.view === 'mine' && !S.meta?.focus?.ok) ? '关注池不可用（focus_levels.json 缺失），先跑一次焦点位构建' : (EMPTY_TXT[S.view] || '暂无条目'));

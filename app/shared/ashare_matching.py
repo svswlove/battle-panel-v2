@@ -696,9 +696,9 @@ def match_historical_bar(
     dec, eps = meta[3], meta[4] * 0.5
     if is_spot:
         if side_u == "BUY" and (bool(bar.get("sealed_up", False)) or is_limit_up_sealed(bar)):
-            return _book_result("REJECTED", "ONE_WORD_LIMIT_UP", f"涨停封板 ({lu or c}) 禁止买入", remaining_qty=req_qty)
+            return _book_result("REJECTED", "ONE_WORD_LIMIT_UP", f"涨停封板（涨停价 {lu or c} 元）禁止买入", remaining_qty=req_qty)
         if side_u == "SELL" and (bool(bar.get("sealed_down", False)) or is_limit_down_sealed(bar)):
-            return _book_result("REJECTED", "ONE_WORD_LIMIT_DOWN", f"跌停封板 ({ld or c}) 无法卖出", remaining_qty=req_qty)
+            return _book_result("REJECTED", "ONE_WORD_LIMIT_DOWN", f"跌停封板（跌停价 {ld or c} 元）无法卖出", remaining_qty=req_qty)
         if otype == "limit" and strict_price_cage and not is_call_auction and lp is not None:
             cage_ok, cage_reason = check_price_cage(side_u, lp, quote=bar, ref_price=c, ts_code=ts_code, strict=True, is_call_auction=False)
             if not cage_ok:
@@ -706,9 +706,9 @@ def match_historical_bar(
     else:
         flat_bar = abs(o - h) <= eps and abs(h - l) <= eps and abs(l - c) <= eps
         if side_u == "BUY" and lu is not None and flat_bar and c >= lu - eps:
-            return _book_result("REJECTED", "ONE_WORD_LIMIT_UP", f"一字涨停板 ({lu}) 严格拒单", remaining_qty=req_qty)
+            return _book_result("REJECTED", "ONE_WORD_LIMIT_UP", f"一字涨停板（涨停价 {lu} 元）严格拒单", remaining_qty=req_qty)
         if side_u == "SELL" and ld is not None and flat_bar and c <= ld + eps:
-            return _book_result("REJECTED", "ONE_WORD_LIMIT_DOWN", f"一字跌停板 ({ld}) 严格拒单", remaining_qty=req_qty)
+            return _book_result("REJECTED", "ONE_WORD_LIMIT_DOWN", f"一字跌停板（跌停价 {ld} 元）严格拒单", remaining_qty=req_qty)
         if side_u == "BUY" and lu is not None and l >= lu - eps:
             return _book_result("PENDING", "LIMIT_UP_SEALED_QUEUE", f"整根 Bar 封死涨停 ({lu})，排队等待开板", remaining_qty=req_qty)
         if side_u == "SELL" and ld is not None and h <= ld + eps:

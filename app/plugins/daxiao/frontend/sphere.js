@@ -36,7 +36,13 @@ export function createSphere(host, rawItems, opts) {
   const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'dx-sphere-svg', role: 'img', 'aria-label': '好股票 3D 星图' });
   const gLinks = svgEl('g', { class: 'dx-sphere-links' }, svg), gNodes = svgEl('g', {}, svg), lineEls = edges.map(() => svgEl('line', {}, gLinks));
   const nodeEls = pts.map((pt) => {
-    const g = svgEl('g', { class: 'dx-sphere-node', 'data-code': pt.item.code }, gNodes);
+    const g = svgEl('g', {
+      class: 'dx-sphere-node',
+      'data-ctx': 'stock',
+      'data-code': pt.item.ts_code || pt.item.code,
+      'data-raw-code': pt.item.code,
+      'data-name': pt.item.name || '',
+    }, gNodes);
     svgEl('circle', { r: 10, fill: pt.tone, opacity: 0.18 }, g); svgEl('circle', { r: 4.2, fill: pt.tone }, g);
     svgEl('text', { y: -8, 'text-anchor': 'middle', 'font-size': 11 }, g).textContent = String(pt.item.name || pt.item.code || '');
     return { g, pt };
@@ -73,11 +79,15 @@ export function createSphere(host, rawItems, opts) {
     if (autoSpin && !hovered && !dragging && !fxDisabled()) { yaw += 0.0042; project(); }
     ensureLoop();
   }
-  const nodeCode = (ev) => ev.target?.closest?.('.dx-sphere-node')?.getAttribute('data-code');
+  const nodeCode = (ev) => {
+    const n = ev.target?.closest?.('.dx-sphere-node');
+    return n ? (n.getAttribute('data-raw-code') || n.getAttribute('data-code')) : null;
+  };
   const binds = [
-    [svg, 'pointerdown', (ev) => { dragging = true; moved = false; lastX = downX = ev.clientX; lastY = downY = ev.clientY; }],
+    [svg, 'pointerdown', (ev) => { if (ev.button != null && ev.button !== 0) return; dragging = true; moved = false; lastX = downX = ev.clientX; lastY = downY = ev.clientY; }],
     [window, 'pointermove', (ev) => {
       if (!dragging) return;
+      if (typeof document !== 'undefined' && document.documentElement?.getAttribute('data-aa-feeding') === '1') { dragging = false; moved = true; return; }
       const dx = ev.clientX - lastX, dy = ev.clientY - lastY;
       lastX = ev.clientX; lastY = ev.clientY;
       if (Math.abs(ev.clientX - downX) + Math.abs(ev.clientY - downY) > 5) moved = true;

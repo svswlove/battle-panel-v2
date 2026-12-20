@@ -91,7 +91,8 @@ export function posHtml(ledger, gates, page) {
     const defInfo = defMap[normalizeStockCode(p.code)] || defMap[String(p.code || '').split('.')[0]] || null;
     const stale = p.price_source === 'cost_fallback', bought = finiteOrNull(p.bought_today) || 0, sold = finiteOrNull(p.sold_today) || 0, frozen = finiteOrNull(p.frozen_qty) || 0;
     const todayChip = (bought > 0 || sold > 0) ? `<span class="db-today-chip">${bought > 0 ? `买${num(bought, 0)}` : ''}${bought > 0 && sold > 0 ? '/' : ''}${sold > 0 ? `卖${num(sold, 0)}` : ''}</span>` : '';
-    return `<tr><td><span class="lg-code"${klineAttrs(p.code, p.name || p.code)}>${esc(p.name || p.code)}<i>${esc(String(p.code || '').slice(0, 6))}</i></span>${todayChip}</td>`
+    const rowCtx = p.code ? ` data-ctx="stock" data-code="${esc(p.code)}" data-name="${esc(p.name || p.code)}"` : '';
+    return `<tr${rowCtx}><td><span class="lg-code"${klineAttrs(p.code, p.name || p.code)}>${esc(p.name || p.code)}<i>${esc(String(p.code || '').slice(0, 6))}</i></span>${todayChip}</td>`
       + `<td class="n"><span>${num(p.qty, 0)}</span><span class="db-sub">可用 ${num(p.available_qty, 0)}${frozen > 0 ? ` · 冻 ${num(frozen, 0)}` : ''}</span></td>`
       + `<td class="n"><span class="${stale ? 'muted' : ''}" title="${stale ? '无实时行情，回退成本价' : `价源 ${esc(p.price_source || '')}`}">${num(p.price, 3)}${stale ? '<span class="src-tag">成本</span>' : ''}</span><span class="db-sub">成本 ${num(p.cost_price, 3)}</span></td>`
       + `<td class="n"><div class="db-pnl-cell"><span class="${signCls(p.pnl)}">${num(p.pnl)} · ${pct(p.pnl_pct)}</span>${pnlBarHtml(p.pnl_pct, maxAbsPct)}</div></td>`
@@ -107,7 +108,8 @@ function bookRow(o) {
   const dir = isCond ? esc(o.label || '条件') : `<b class="${o.side === 'BUY' ? 'up' : 'down'}">${o.side === 'BUY' ? '买' : '卖'}</b>`;
   const extra = isCond && o.raw_status === 'ACTIVE' && o.days_left != null ? `<span class="px">剩${esc(o.days_left)}天${o.expiring ? '⚠' : ''}</span>` : '';
   const btn = active ? `<button type="button" class="bk-mini" ${isCond ? `data-ccancel="${esc(o.id)}" title="撤销模拟条件单"` : `data-cancel="${esc(o.id)}" title="撤销模拟委托"`}>撤</button>` : '';
-  return `<div class="bk-fi"><i>${esc(o.time || '')}</i><span class="kd">${isCond ? '条件' : '委托'}</span><span class="nm"${klineAttrs(o.code, o.name)}>${esc(o.name || '')}</span>`
+  const rowCtx = o.code ? ` data-ctx="stock" data-code="${esc(o.code)}" data-name="${esc(o.name || '')}"` : '';
+  return `<div class="bk-fi"${rowCtx}><i>${esc(o.time || '')}</i><span class="kd">${isCond ? '条件' : '委托'}</span><span class="nm"${klineAttrs(o.code, o.name)}>${esc(o.name || '')}</span>`
     + `<span class="dr">${dir}</span><span class="px">${o.price > 0 ? `${num(o.price, 3)}×${num(o.qty, 0)}` : `×${num(o.qty, 0)}`}</span>${extra}<span class="st">${esc(o.status || '')}</span>${btn}</div>`;
 }
 
@@ -120,7 +122,8 @@ export function bookActiveHtml(ledger, page) {
 
 function tradeRowHtml(t) {
   const buy = String(t.side || '').toUpperCase() === 'BUY', label = t.name || String(t.code || '').slice(0, 6);
-  return `<div class="bk-fi"><i>${esc(t.time || '')}</i><span class="kd">成交</span><span class="nm"${klineAttrs(t.code, label)}>${esc(label)}</span>`
+  const rowCtx = t.code ? ` data-ctx="stock" data-code="${esc(t.code)}" data-name="${esc(label)}"` : '';
+  return `<div class="bk-fi"${rowCtx}><i>${esc(t.time || '')}</i><span class="kd">成交</span><span class="nm"${klineAttrs(t.code, label)}>${esc(label)}</span>`
     + `<b class="dr ${buy ? 'up' : 'down'}">${buy ? '买' : '卖'}</b><span class="px">${num(t.price, 3)}×${num(t.qty, 0)}</span>`
     + `<span class="st">${num(t.amount)}${t.fee == null ? '' : ` · 费${num(t.fee)}`}</span></div>`;
 }

@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/performance_view.js · 单宠战绩看板、纪律审计与流派哨兵视图
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { formatHoverSummary } from './perf_chart.js?v=0.3.0';
+import { formatHoverSummary } from './perf_chart.js?v=0.9.0';
 
 const DISC_FILTERS = [
   { id: 'all', label: '全部记录' },
@@ -250,7 +250,7 @@ function renderStyleAndSentinelCard(styleMeta, sentinel) {
           <div class="aa-stage-hd"><span>🛰️ 外置哨兵心跳</span><span class="aa-sub aa-mono">${esc(ageText)}</span></div>
           <div class="aa-row"><span>运行状态 / 周期</span><strong class="aa-sub aa-num">${esc(sn.state_label || '—')} · 第 ${esc(sn.cycle_count || 0)} 轮</strong></div>
           <div class="aa-row"><span>AP 精力与命中</span><strong class="aa-sub aa-num">余 ${esc(ap.remaining)}/${esc(ap.daily_budget)} AP · 今日命中 ${esc(sn.hits_today || 0)} 次 · T+1 静音 ${esc(sn.t1_muted_today || 0)} 次</strong></div>
-          <div class="aa-sub">启动命令：<code class="aa-mono">${esc(sn.start_command || 'python -m tools.agent_arena wake-loop --loop')}</code></div>
+          <div class="aa-sub">启动命令（已内置五段脉冲与陪看网关）：<code class="aa-mono">${esc(sn.start_command || 'python -m tools.agent_arena serve --port 8819')}</code></div>
           <div class="aa-list">${hitsHtml}</div>
         </div>
       </div>

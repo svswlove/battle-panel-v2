@@ -12,7 +12,8 @@ const PINCH_META = Object.freeze({ core: { cls: 'core', txt: '核心' }, head: {
 const CORE_HIGHLIGHTS = new Set(['流畅中军', '板块核心']), ML_RANK = Object.freeze({ S: 4, A: 3, B: 2, C: 1, D: 0 }), ML_ACTIVE = new Set(['S', 'A', 'B']);
 const STRAT_LABELS = Object.freeze([['B1', 'B1'], ['B2', 'B2'], ['BRICK', '砖形'], ['B3', 'B3'], ['NEEDLE', '单针'], ['F14_LEFT', '底背离']]);
 const SR250_SRC = Object.freeze({ yellow: '黄线压制', npeak250: '250日前高', cyq_peak: '筹码密集峰' });
-let disabledBy404 = false;
+export const KLINE_SCORE_SIGNAL_EVENT = 'panel:kline-score-signals';
+let disabledBy404 = false, scoreSignalSeq = 0;
 const hudSeqMap = typeof WeakMap === 'function' ? new WeakMap() : null;
 const fmt1 = (v) => { const n = num(v); return n != null ? n.toFixed(1) : ''; };
 const normMlGrade = (raw) => { const s = String(raw || '').trim().toUpperCase(); return !s ? '' : (Object.prototype.hasOwnProperty.call(ML_RANK, s[0]) ? s[0] : s); };
@@ -41,19 +42,40 @@ export function buildScoreModel(code, res) {
   if (wave) tags.push({ cls: wave.cls, txt: wave.txt });
   if (!hasBad) (Array.isArray(hit[3]) ? hit[3] : []).forEach((h) => { const txt = String(h || '').trim(); if (txt) tags.push({ cls: CORE_HIGHLIGHTS.has(txt) ? 'core' : 'good', txt }); });
   if (!tags.length) tags.push({ cls: 'mut', txt: '平稳观察' });
+  const highlights = (!hasBad && Array.isArray(hit[3]) ? hit[3] : []).map((h) => String(h || '').trim()).filter(Boolean);
   const ss = (card.strat_scores && typeof card.strat_scores === 'object') ? card.strat_scores : {}, asofRaw = String(res.asof || '').trim(), v7Score = num(card.ortho_v7?.score);
   return {
     code: String(code || '').trim().toUpperCase(), score: fmt1(hit[5]) || '—', grade: hit[6] ? String(hit[6]).trim().toUpperCase() : '', rank: num(card.rank),
     orthoV7: v7Score != null ? { score: v7Score.toFixed(1), grade: String(card.ortho_v7.grade || '').trim().toUpperCase() } : null,
     sectorCode, sectorName, sectorMainlineGrade, sectorMainlineLabel: String(card.sector_mainline_label || '').trim(), mainlineBadge, mainlineTone: mlToneCls(sectorMainlineGrade), assocMainline,
     bestHint: (isDiffSector && bestName && bestBadge) ? `${bestName}·${bestBadge}` : '', mainlineVer: String(card.mainline_ver || '').trim(), secScore: fmt1(hit[7]), secRank: num(hit[8]),
-    pinch: Object.prototype.hasOwnProperty.call(PINCH_META, pinchKey) ? PINCH_META[pinchKey] : null, wave, hasBad, badAlerts, tags,
+    pinchKey, pinch: Object.prototype.hasOwnProperty.call(PINCH_META, pinchKey) ? PINCH_META[pinchKey] : null, wave, hasBad, badAlerts, warnAlerts, highlights, tags,
     strats: STRAT_LABELS.map(([key, label]) => { const val = num(ss[key]); return { key, label, num: val, text: val === null ? '—' : val.toFixed(1) }; }),
     brokenCNames: Array.isArray(card.broken_c_names) ? card.broken_c_names.filter(Boolean).map(String) : [], leftSideHigh: !!card.left_side_high_score,
     sr250: { flip: !!card.support_flip_hold, flipPx: num(card.flipped_support), win: num(card.cyq_winner), poc: num(card.cyq_poc), dOver: num(card.sr250_d_overhead), overSrc: String(card.sr250_overhead_src || '').trim() },
     cleanCap: resolveCleanCap(hit, card, res), coolRem: num(card.v6?.p02_s1_cool_rem) ?? 0, detail: hit[4] ? String(hit[4]).trim() : '', gradeReason: card.grade_reason ? String(card.grade_reason).trim() : '',
     asofRaw, asofShort: /^\d{4}-\d{2}-\d{2}$/.test(asofRaw) ? asofRaw.slice(5) : asofRaw,
   };
+}
+
+export function emitKlineScoreSignals(win, model, opts = {}) {
+  const target = win || (typeof window !== 'undefined' ? window : null);
+  if (!target?.dispatchEvent || typeof CustomEvent !== 'function') return null;
+  const seq = (scoreSignalSeq += 1), isReplay = Boolean(opts.isReplay), blindMode = Boolean(opts.blindMode);
+  const detail = (isReplay || blindMode || !model || opts.cleared)
+    ? { seq, code: '', name: '', asof: '', isReplay, blindMode, cleared: true }
+    : {
+        seq, code: String(model.code || '').trim().toUpperCase(), name: String(opts.name || '').trim(), asof: String(model.asofRaw || '').trim(),
+        isReplay: false, blindMode: false, score: num(model.score), grade: String(model.grade || '').trim().toUpperCase(),
+        mainlineGrade: String(model.sectorMainlineGrade || model.assocMainline?.grade || '').trim().toUpperCase(),
+        mainlineLabel: String(model.sectorMainlineLabel || model.assocMainline?.badge || model.mainlineBadge || '').trim(),
+        pinch: String(model.pinchKey || '').trim(), coolRem: num(model.coolRem) ?? 0, hasBad: Boolean(model.hasBad),
+        badAlerts: (Array.isArray(model.badAlerts) ? model.badAlerts : []).slice(0, 2),
+        warnAlerts: (Array.isArray(model.warnAlerts) ? model.warnAlerts : []).slice(0, 2),
+        highlights: (Array.isArray(model.highlights) ? model.highlights : []).slice(0, 2),
+      };
+  target.dispatchEvent(new CustomEvent(KLINE_SCORE_SIGNAL_EVENT, { detail }));
+  return detail;
 }
 
 function fetchScoreSafe(code, dataCache, opts) {

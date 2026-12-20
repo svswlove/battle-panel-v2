@@ -13,6 +13,7 @@ const STRAT_KEYS = ['brick', 'b1', 'b2', 'b3'];
 const STRAT_KIND_MAP = { stardust: 'brick', b1_star: 'b1', meteor: 'b2', b3_star: 'b3' };
 const STRAT_DROPS = new Set(Object.keys(STRAT_KIND_MAP));
 const TRAIL_DROPS = new Set(['meteor', 'bullstar', 'fake_bull', 'asteroid']);
+const dist2 = (ax, ay, bx, by) => { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; };
 const EMPTY_BH = () => ({ key: '', name: '', x: 0, y: 0, r: 0, suck: 0, tickCd: 0, earned: 0, active: false });
 
 export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
@@ -215,13 +216,20 @@ export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
 
   function updateBlackHoleFarming(sx, sy, vx, vy, vw, vh, dt, cols) {
     if (score < 20) return { sx, sy, boom: false };
-    const cands = anchors.bhNodes.map((b) => ({ key: b.key, name: b.name || '吸金板块', x: b.cx, y: b.cy, r: b.r, outerR: b.r + 62, killR: Math.max(12, b.r * 0.62) }));
-    if (event?.kind === 'blackhole') cands.push({ key: event.key, name: event.name, x: event.x, y: event.y, r: event.killR, outerR: event.pullR, killR: event.killR });
-    let hit = null, hitDist = Infinity;
-    for (const c of cands) { const d = Math.hypot(c.x - sx, c.y - sy); if (d <= c.outerR && d < hitDist) { hit = c; hitDist = d; } }
+    let hit = null, hitDist2 = Infinity;
+    const bhs = anchors.bhNodes;
+    for (let i = 0; i < bhs.length; i += 1) {
+      const b = bhs[i], or = b.r + 62, d2 = dist2(b.cx, b.cy, sx, sy);
+      if (d2 <= or * or && d2 < hitDist2) { hitDist2 = d2; hit = { key: b.key, name: b.name || '吸金板块', x: b.cx, y: b.cy, r: b.r, outerR: or, killR: Math.max(12, b.r * 0.62) }; }
+    }
+    if (event?.kind === 'blackhole') {
+      const d2 = dist2(event.x, event.y, sx, sy);
+      if (d2 <= event.pullR * event.pullR && d2 < hitDist2) { hitDist2 = d2; hit = { key: event.key, name: event.name, x: event.x, y: event.y, r: event.killR, outerR: event.pullR, killR: event.killR }; }
+    }
     if (hit) {
+      const hitDist = Math.sqrt(hitDist2);
       if (!bhFarm.active || bhFarm.key !== hit.key) bhFarm = { key: hit.key, name: hit.name, x: hit.x, y: hit.y, r: hit.r, suck: 0.08, tickCd: 0.35, earned: 0, active: true };
-      else Object.assign(bhFarm, { x: hit.x, y: hit.y, r: hit.r });
+      else { bhFarm.x = hit.x; bhFarm.y = hit.y; bhFarm.r = hit.r; }
       const dist = hitDist || 1, pull = (0.22 + bhFarm.suck * 1.25) * (1 - dist / hit.outerR) * 135 * dt;
       offsetX += ((hit.x - sx) / dist) * pull; offsetY += ((hit.y - sy) / dist) * pull;
       sx = clamp(vx + offsetX, 16, Math.max(20, vw - 16)); sy = clamp(vy + offsetY, 16, Math.max(20, vh - 16));
@@ -230,7 +238,7 @@ export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
         bhFarm.tickCd = 0.45;
         bhFarm.earned += awardPoints(Math.min(BASE_REWARDS.bhCap - bhFarm.earned, Math.round(6 + bhFarm.suck * 12)), 6, 6, sx, sy, '💰 ' + bhFarm.name, cols.warn, false, false, vw, vh);
       }
-      if (Math.hypot(hit.x - sx, hit.y - sy) <= hit.killR || bhFarm.suck >= 1.0) { triggerSelfDestruct(sx, sy, cols, 'blackhole_boom', bhFarm.name); return { sx, sy, boom: true }; }
+      if (dist2(hit.x, hit.y, sx, sy) <= hit.killR * hit.killR || bhFarm.suck >= 1.0) { triggerSelfDestruct(sx, sy, cols, 'blackhole_boom', bhFarm.name); return { sx, sy, boom: true }; }
       return { sx, sy, boom: false };
     }
     if (bhFarm.active) {
@@ -257,8 +265,12 @@ export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
   }
 
   function trySpawn(vw, vh, sx, sy, cols) {
-    const stratCount = drops.filter((d) => STRAT_DROPS.has(d.kind)).length;
-    const specialCount = drops.filter((d) => d.kind !== 'asteroid' && !STRAT_DROPS.has(d.kind)).length;
+    let stratCount = 0, specialCount = 0;
+    for (let i = 0; i < drops.length; i += 1) {
+      const k = drops[i].kind;
+      if (STRAT_DROPS.has(k)) stratCount += 1;
+      else if (k !== 'asteroid') specialCount += 1;
+    }
     if (totalTrades === 0 && !manualStarted) { if (stratCount < 2) { spawnDrop(vw, vh, 'stardust', sx, sy); stratLastSpawn.brick = playTime; } spawnCd = 1.6; return; }
     if (feverT > 0) { if (stratCount < 8) { spawnDrop(vw, vh, 'meteor'); stratLastSpawn.b2 = playTime; } spawnCd = 0.52; return; }
     const r = Math.random(), bw = weather ? weather.bullWeight : 1, dw = weather ? weather.bearWeight : 1;
@@ -321,7 +333,7 @@ export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
     const ca = Math.cos(angle), sa = Math.sin(angle), tailX = sx - ca * 10, tailY = sy - sa * 10, lastTr = shipTrail[shipTrail.length - 1];
     if (!lastTr || Math.hypot(tailX - lastTr.x, tailY - lastTr.y) >= 2.2) {
       const wing = 10 + tier * 2.4; shipTrail.push({ x: tailX, y: tailY, lx: sx - ca * 7 - sa * wing, ly: sy - sa * 7 + ca * wing, rx: sx - ca * 7 + sa * wing, ry: sy - sa * 7 - ca * wing, age: 0, ttl: 0.3 });
-      if (shipTrail.length > 20) shipTrail.shift();
+      if (shipTrail.length > 14) shipTrail.shift();
     }
     if (!fanBand && score >= 160 && playTime >= 30 && (!event || event.kind === 'blackhole')) fanBand = createFanBand(vw, vh);
     const bandRes = stepFanBand(fanBand, { dt, sx, sy, vw, vh, speedScale: weather?.id === 'fan' ? 1.25 : 1 });
@@ -365,7 +377,9 @@ export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
 
     let eventBanner = '', shieldPhase = 'protect', activeShields = [];
     if (event?.kind === 'storm') {
-      const r = stepStormEvent(event, { dt, sx, sy, vw, vh, anchors, cols, scale, asteroidCount: drops.filter((d) => d.kind === 'asteroid').length, spawnDrop: (k) => spawnDrop(vw, vh, k), addPopup, addFuel: (df, gr) => { fuel = clamp(fuel + df, 0, 100); fuelGrace = Math.max(fuelGrace, gr || 0); }, drainFuel: (df) => { fuel = Math.max(0, fuel - df); fuelGrace = 0; return fuel <= 0; }, awardPoints: (p, xpg, fg, x, y, lbl, c, ac) => awardPoints(p, xpg, fg, x, y, lbl, c, ac, false, vw, vh), onEscape: () => { recorder.incHit('escape'); recorder.mark(playTime, score, 'escape', '离场'); } });
+      let asteroidCount = 0;
+      for (let i = 0; i < drops.length; i += 1) if (drops[i].kind === 'asteroid') asteroidCount += 1;
+      const r = stepStormEvent(event, { dt, sx, sy, vw, vh, anchors, cols, scale, asteroidCount, spawnDrop: (k) => spawnDrop(vw, vh, k), addPopup, addFuel: (df, gr) => { fuel = clamp(fuel + df, 0, 100); fuelGrace = Math.max(fuelGrace, gr || 0); }, drainFuel: (df) => { fuel = Math.max(0, fuel - df); fuelGrace = 0; return fuel <= 0; }, awardPoints: (p, xpg, fg, x, y, lbl, c, ac) => awardPoints(p, xpg, fg, x, y, lbl, c, ac, false, vw, vh), onEscape: () => { recorder.incHit('escape'); recorder.mark(playTime, score, 'escape', '离场'); } });
       ({ banner: eventBanner, shieldPhase, shields: activeShields } = r);
       if (r.drainedOut) return die(sx, sy, 'storm_drain');
       if (r.done) { event = null; nextEventAt = playTime + 24; }
@@ -503,7 +517,7 @@ export function createStarshipGame({ getAnchors, onCruiseEnd } = {}) {
   return {
     updateAndRender, launchNow,
     onInteract(reason) { stillTime = 0; dockAge = 0; if (mode === 'docked') mode = 'normal'; else if (mode === 'cruising') exitCruise(reason || 'interact'); },
-    isCruising() { return mode !== 'normal' || destructFx.length > 0; },
+    isCruising() { return mode !== 'normal' || destructFx.length > 0 || popups.length > 0 || slashes.length > 0; },
     getState() { return { mode, stillTime, dockAge, outEdgeT, veilAlpha, smoothSpeed, driveStance, score, xp, tier, tierName: SHIP_TIERS[tier].name, combo, maxCombo, shieldHp, fuel, playTime, feverT, drops, event, destructFx, shipTrail, bhFarm, leverage, boardStreak, tCount, squeezeT, wingmen, seatPerks, seatGates, fanBand, weather, recorder, totalTrades, strategyLossStreaks: { ...strategyLossStreaks } }; },
     destroy() { clearRun(); popups = []; seatPerks = []; nodeCd.clear(); },
   };

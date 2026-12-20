@@ -104,6 +104,12 @@ type AppRuntime struct {
 	pyJob    *ProcessJob
 	pyDone   chan struct{}
 
+	arenaMu     sync.Mutex
+	arenaCmd    *exec.Cmd
+	arenaCancel context.CancelFunc
+	arenaJob    *ProcessJob
+	arenaDone   chan struct{}
+
 	lastActivityNano      atomic.Int64
 	activeConns           atomic.Int64
 	liveRefreshBusy       atomic.Bool
@@ -370,9 +376,10 @@ func (r *AppRuntime) BeginAppSwap() func() {
 	}
 }
 
-// StopBackendForSwap 冻结网关自唤醒、终止所有旁路 Python 短任务，并停止受管 uvicorn 释放句柄。
+// StopBackendForSwap 冻结网关自唤醒、终止所有旁路 Python 短任务与受管伴侣网关，并停止受管 uvicorn 释放句柄。
 func (r *AppRuntime) StopBackendForSwap() {
 	r.swapFrozen.Store(true)
+	r.StopArenaGateway()
 	r.stopAllAuxPython(3 * time.Second)
 	r.stopBackend(false, true)
 }
@@ -708,6 +715,7 @@ func (r *AppRuntime) ensureBackendRunning(timeout time.Duration, allowDuringSwap
 	r.setState(StateRunning, "")
 	if !allowDuringSwap {
 		go r.ensureStandaloneSnapshotsAsync()
+		go r.SyncArenaGatewayOnDemand()
 	}
 	return nil
 }
@@ -1135,6 +1143,7 @@ func (r *AppRuntime) StartBackgroundLoops() {
 				r.tickLiveRefresh()
 				r.tickDailySchedule()
 				r.tickDragonSchedule()
+				r.SyncArenaGatewayOnDemand()
 			}
 		}
 	}()
@@ -1749,6 +1758,7 @@ func (r *AppRuntime) Shutdown() {
 		close(r.stopCh)
 	})
 	r.CloseWebView()
+	r.StopArenaGateway()
 	r.stopAllAuxPython(2 * time.Second)
 	r.StopBackend(false)
 	if r.Job != nil {

@@ -418,9 +418,17 @@ export function createCompareView(stageEl, store, cacheArg, callbacks) {
       if (ev.detail > 1 && !t.closest('[data-cmp-open]')) return;
       cb.onSelectStock?.(c.code, c.name || '', orderedCodes.slice());
     });
-    const clearDnd = () => { dropEl?.classList.remove('is-drop'); dropEl = null; gridEl?.querySelector('.klv2-cmp-card.is-dragging')?.classList.remove('is-dragging'); dragCode = null; };
+    let unlockedHd = null;
+    const restoreHdDrag = () => { if (unlockedHd) { unlockedHd.setAttribute('draggable', 'true'); unlockedHd = null; } };
+    gridEl.addEventListener('pointerdown', (ev) => {
+      restoreHdDrag();
+      if (ev.target?.closest?.('.klv2-cmp-nm')) { const hd = ev.target.closest('.klv2-cmp-hd'); if (hd) { unlockedHd = hd; hd.setAttribute('draggable', 'false'); } }
+    });
+    gridEl.addEventListener('pointerup', restoreHdDrag);
+    gridEl.addEventListener('pointercancel', restoreHdDrag);
+    const clearDnd = () => { restoreHdDrag(); dropEl?.classList.remove('is-drop'); dropEl = null; gridEl?.querySelector('.klv2-cmp-card.is-dragging')?.classList.remove('is-dragging'); dragCode = null; };
     gridEl.addEventListener('dragstart', (ev) => {
-      const card = ev.target?.closest?.('.klv2-cmp-hd')?.closest('.klv2-cmp-card'); if (!card) { ev.preventDefault(); return; }
+      const hd = ev.target?.closest?.('.klv2-cmp-hd'), card = hd?.closest('.klv2-cmp-card'); if (!card || ev.target?.closest?.('.klv2-cmp-nm') || hd.getAttribute('draggable') === 'false') { ev.preventDefault(); return; }
       dragCode = card.dataset.code || ''; card.classList.add('is-dragging');
       if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', dragCode); } catch (e) {} }
     });

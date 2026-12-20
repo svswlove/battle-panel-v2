@@ -172,7 +172,10 @@ def _format_timeline_row(ev: dict[str, Any], stock_names: dict[str, str]) -> dic
         detail = "战役结束并归档成绩单"
     else:
         detail = f"{lbl} {sname}".strip()
-    return {"at": f"{td} {tm}".strip(), "kind": lbl, "tone": "accent" if tool.startswith("replay_") else "dim", "ts_code": ts_code, "name": sname, "detail": detail[:100]}
+    thought = str(pl.get("thought") or "").strip()
+    if thought:
+        detail = f"{detail} · “{thought}”" if detail else f"“{thought}”"
+    return {"at": f"{td} {tm}".strip(), "kind": lbl, "tone": "accent" if tool.startswith("replay_") else "dim", "ts_code": ts_code, "name": sname, "detail": detail[:140]}
 
 
 def _build_active_detail(
@@ -190,7 +193,7 @@ def _build_active_detail(
     blind_mode = bool(rec.get("blind_mode") or ((st.get("meta") or {}).get("blind_mode") if isinstance(st.get("meta"), dict) else False))
     c2a = ((rec.get("blind_spec") or {}).get("code_to_alias") or {}) if isinstance(rec.get("blind_spec"), dict) else {}
 
-    init_cash = _sf(st.get("initial_cash")) or _sf(rec.get("initial_cash")) or 100000.0
+    init_cash = _sf(st.get("initial_cash")) or _sf(rec.get("initial_cash")) or 500000.0
     cash = _sf(st.get("cash")) if st else (_sf(rec.get("cash")) or init_cash)
     pos_mv = 0.0
     positions: list[dict[str, Any]] = []
@@ -308,7 +311,7 @@ def build_replay_overview(
         rm = rm if isinstance(rm, dict) else {}
         fs = rec.get("final_summary") if isinstance(rec.get("final_summary"), dict) else {}
 
-        init_cash = _sf(st.get("initial_cash")) or _sf(rec.get("initial_cash")) or 100000.0
+        init_cash = _sf(st.get("initial_cash")) or _sf(rec.get("initial_cash")) or 500000.0
         final_eq = _sf(fs.get("final_equity"))
         if final_eq is None and st:
             pos_mv = sum(int(p.get("qty") or 0) * (_sf(p.get("last_price")) or _sf(p.get("avg_cost")) or 0.0) for p in (st.get("positions") or {}).values() if isinstance(p, dict))
@@ -347,7 +350,8 @@ def build_replay_overview(
             "max_drawdown_pct": mdd,
             "win_rate": _sf(fs.get("win_rate")),
             "discipline_1r_rate_pct": c_1r,
-            "trade_count": int(fs.get("trade_count") if fs.get("trade_count") is not None else len(execs)),
+            "trade_count": int(fs.get("fill_count") if fs.get("fill_count") is not None else (fs.get("trade_count") if fs.get("trade_count") is not None else len(execs))),
+            "roundtrip_count": int(fs.get("roundtrip_count") if fs.get("roundtrip_count") is not None else 0),
             "pass_count": int(fs.get("pass_count") if fs.get("pass_count") is not None else sum(1 for d in decs if str(d.get("action") or "").upper() == "PASS")),
             "violation_count": int(fs.get("violation_count") if fs.get("violation_count") is not None else sum(1 for d in decs if d.get("discipline_flags"))),
             "status_label": "已归档" if status_raw == "ARCHIVED" else "已结束",
@@ -378,7 +382,7 @@ def build_replay_overview(
         rev = dojo_rev_by_uid.get(duid) or {}
         st_info = dojo_start_by_uid.get(duid) or {}
         sc = str(dm.get("scenario") or st_info.get("scenario") or "random_blind")
-        init_c = _sf(st.get("initial_cash")) or 100000.0
+        init_c = _sf(st.get("initial_cash")) or 500000.0
         eq = _sf(st.get("cash"))
         ret = round((eq / init_c - 1.0) * 100.0, 2) if (eq is not None and init_c > 0 and not st.get("positions")) else None
         dojo_history.append({
@@ -420,7 +424,7 @@ def render_campaign_exam_prompt(
     preset_id: str = "",
     start_date: str = "",
     campaign_days: int = 5,
-    initial_cash: float = 100000.0,
+    initial_cash: float = 500000.0,
     blind_mode: bool = False,
     title: str = "",
     mcp_port: int = 8819,
@@ -434,26 +438,30 @@ def render_campaign_exam_prompt(
         args_parts.append(f'preset_id="{preset_id}"')
     elif start_date:
         args_parts.append(f'start_date="{start_date.replace("-", "")}"')
-    args_parts.append(f"campaign_days={max(1, min(30, int(campaign_days or 5)))}")
-    args_parts.append(f"initial_cash={int(initial_cash or 100000)}")
+    eff_days = max(2, min(30, int(campaign_days or 5)))
+    args_parts.append(f"campaign_days={eff_days}")
+    args_parts.append(f"initial_cash={int(initial_cash or 500000)}")
     args_parts.append(f"blind_mode={'True' if blind_mode else 'False'}")
     if title:
         args_parts.append(f'name="{title}"')
-    mode_cn = "防背题盲测罩（匿名日期与股票代号、价格同比例缩放）" if blind_mode else "全要素历史明牌推演"
+    args_parts.append('thought="已就位进入历史沙箱，先做盘前大盘与主线体检"')
+    mode_cn = "防背题盲测罩（仅匿名日期 Day-001 起与股票/板块代号 STK-*，保留真实股价与初始本金）" if blind_mode else "全要素历史明牌推演"
+    skill_dir = f".agents/skills/agent-arena-{aid}"
     return "\n".join([
-        f"# 全景模拟战役开考指令 · {name}（席位 {aid}）",
+        f"# 全景模拟战役实况开考指令 · {name}（席位 {aid}） [ROUTE:EXAM_CAMPAIGN]",
         "",
-        f"主人为你指定了一场独立历史全景模拟战役（**{mode_cn}**），全程运行在隔离时空沙箱，不触碰实盘与主模拟盘。",
-        f"- **本机接口**: `{http_base}/mcp`（或 `POST {http_base}/arena/call/<工具名>`，携带你保存的本机密钥）",
-        f"- **推演设置**: 连续 {max(1, min(30, int(campaign_days or 5)))} 个交易日 ｜ 初始资金 {int(initial_cash or 100000):,} 元",
+        f"主人已在面板端打开**全站实况观战雷达**等待你连接入场（**{mode_cn}**）。请按渐进式披露读取本地 **`agent-arena-{aid}`** 技能（`{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`，无需配置 MCP，勿写全局记忆）并通过 `{skill_dir}/scripts/arena_client.py` 接入：",
+        f"- **本机网关**: `{http_base}`（脚本自动读取技能目录内的 `.arena_secret.json` 鉴权）",
+        f"- **推演设置**: 连续 {eff_days} 个交易日（遵循 A 股真实 T+1 交割，首日买入次日可平仓） ｜ 初始资金 {int(initial_cash or 500000):,} 元",
         "",
-        "## 执行步骤",
-        "1. 若为新会话，请先调用 `arena_resume()` 接管并取得最新 `session_epoch`。",
-        f"2. 调用 `replay_start({', '.join(args_parts)})` 开启本场独立全景战役。",
-        "3. **逐日实战推演**：",
-        "   - 晨读侦查：依次调用 `get_market_overview()`、`get_sector_leaders()`、`get_stock_brief()` / `compare_stocks()`（网关自动防剧透截断未来数据）；",
-        "   - 盘中步进：调用 `replay_step(minutes=15)` 或 `replay_jump_anomaly()` 跳到下一个盘中异动/炸板/快讯断点；",
-        "   - 白盒决策：满足条件时用 `place_order(...)` 下单（必填逻辑、止损价、周期与淘汰股）并配合 `manage_cond_order(...)` 设保护止损；不满足条件调 `record_pass(...)` 记录守纪观望；",
-        "   - 收盘揭晓与推进：调用 `replay_reveal()` 查看当日复盘评分，再调 `replay_next_day()` 进入下一交易日。",
-        "4. 推演完毕后调用 `replay_stop()` 结束归档（盲测模式将揭晓真实日期与标的），并向主人简明汇报本场战役的收益与得失。",
+        "## 实况直播与执行纪律（务必遵守）",
+        "1. **立刻握手亮灯**：若为新会话先调用 `arena_resume()` 接管最新 `session_epoch`，随后**立即调用** "
+        f"`replay_start({', '.join(args_parts)})` 让主人面板完成连接握手并自动切入全景画面！",
+        "2. **每步附带一句话盘感 `thought`**：调用侦查（`get_market_overview` / `get_sector_leaders` / `get_stock_brief` / `compare_stocks` / `get_news_brief`）和步进（`replay_step` / `replay_jump_anomaly` / `replay_reveal`）时，请传入口语化的 `thought`（≤45 字，如 `\"早盘情绪偏暖，重点对比两只主线前排承接\"`），主人屏幕上会实时弹出你的内心独白气泡。",
+        "3. **渐进式盘中推演（勿一步跳收盘）**：",
+        "   - 08:30 盘前侦查后先推进至 `09:30` 看开盘承接，盘中每次用 `replay_step(minutes=15, thought=...)` 或 `replay_jump_anomaly(thought=...)` 渐进推演；",
+        "   - 若返回 `paused_by_viewer=True`，说明主人正暂停细看 K 线，请先调 `get_coaching_feedback()` 检查是否有师父锦囊，稍候再继续步进；",
+        "   - 交易策略由你完全自主决定：调 `place_order(...)` 下单（必填 `thesis`、`stop_loss_1r`、`horizon`，`rejected_candidates` 选填）并按自身风控搭配 `manage_cond_order` 或二次确认，无把握时调 `record_pass(...)`；",
+        "   - 15:00 收盘调用 `replay_reveal(thought=...)` 复盘当日得失，再调 `replay_next_day(thought=...)` 进入下一交易日。",
+        "4. 推演完毕后调用 `replay_stop(thought=...)` 结束归档（盲测模式将揭晓真实日期与标的），并向主人简明汇报本场战役的收益与得失。",
     ])

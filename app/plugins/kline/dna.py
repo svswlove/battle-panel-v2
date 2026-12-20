@@ -2,7 +2,7 @@
 """kline 个股 Stock-DNA 体检模块（`/api/p/kline/dna/{ts_code}`）。"""
 from __future__ import annotations
 
-import math, statistics, threading, types
+import math, threading, types
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.shared.plugin_kit import load_sibling_module
 
@@ -226,18 +226,13 @@ def _compute_local_r1_fallback(bars: List[Dict[str, Any]], mkt_ret5_by_date: Dic
                         markers.append({"d": d_r, "t": "akill", "label": "独立A杀", "r5": round(ret5 * 100.0, 2), "l2_r5": round(mkt_r5 * 100.0, 2)})
                 else:
                     vic120 += int(r >= w120)
-        if s >= 13:
-            hhv_s, hhv_sm1 = max(float(bars[k]["h"]) for k in range(max(0, s - 20), s)), max(float(bars[k]["h"]) for k in range(max(0, s - 21), s - 1))
-            if (c_s > hhv_s) and (float(bars[s - 1]["c"]) <= hhv_sm1) and c_r < hhv_s and ((ret5 - mkt_r5) <= -0.03) and (mkt_r5 > -0.04):
-                fb250 += int(r >= w250)
-                if r >= w260:
-                    markers.append({"d": d_r, "t": "fbrk", "label": "20日假突破", "r5": round(ret5 * 100.0, 2), "l2_r5": round(mkt_r5 * 100.0, 2)})
     markers.sort(key=lambda x: (x["d"], x["t"]))
     return markers, ak120, vic120, fb250, bool(ak120 >= 2 and (ak120 / max(imp120, 1)) >= 0.50)
 
 def _build_verdict(level: str, r3_score: Optional[float], idio_akill_120: int, victim_akill_120: int, idio_fbrk_250: int, drift_alarm: bool, sec_vol_badge: str, has_bars: bool) -> str:
     sc, ak, vic, fb, drift, svb = (f"{r3_score:.0f}/100" if r3_score is not None else "--"), idio_akill_120, victim_akill_120, idio_fbrk_250, drift_alarm, sec_vol_badge
-    fixed = {"bad": f"独立恶庄高危（健康分 {sc}）：近半年独立A杀 {ak} 次，{'且近半年触发恶庄漂移预警，' if drift else ''}拉升后极易反手闷杀，建议回避。", "warn": f"恶庄警惕（健康分 {sc}）：近半年独立A杀 {ak} 次、20日假突破 {fb} 次，追高需严控节奏。", "mid": f"股性一般（健康分 {sc}）：近半年独立A杀 {ak} 次、20日假突破 {fb} 次，虽未触及恶庄红线，仍需留意洗盘与回撤波动。"}
+    fb_txt = f"、{fb} 次20日假突破" if fb > 0 else ""  # r3_v2：fb==0 时不再提20日假突破（fb>0 兼容旧快照/旧单测）
+    fixed = {"bad": f"独立恶庄高危（健康分 {sc}）：近半年独立A杀 {ak} 次，{'且近半年触发恶庄漂移预警，' if drift else ''}拉升后极易反手闷杀，建议回避。", "warn": f"恶庄警惕（健康分 {sc}）：近半年独立A杀 {ak} 次{fb_txt}，追高需严控节奏。", "mid": f"股性一般（健康分 {sc}）：近半年独立A杀 {ak} 次{fb_txt}，虽未触及恶庄红线，仍需留意洗盘与回撤波动。"}
     if level in fixed:
         return fixed[level]
     if level == "clean":
@@ -245,45 +240,14 @@ def _build_verdict(level: str, r3_score: Optional[float], idio_akill_120: int, v
             return f"历史基因尚可（{sc}），但近半年独立A杀 {ak} 次触发漂移预警，警惕近期变脸。"
         if ak == 0:
             return f"个股股性干净（健康分 {sc}），所属高波板块波动属行业属性，非个股恶庄。" if svb else (f"股性干净（健康分 {sc}），近半年 {vic} 次回撤系大盘/板块连累已免责。" if vic > 0 else f"股性相对干净（健康分 {sc}），近半年未见独立A杀记录。")
-        return f"总体股性正常（健康分 {sc}），近半年有 {ak} 次独立A杀、{fb} 次20日假突破{'；高波板块波动属行业属性。' if svb else '，未达恶庄高危线但追高仍需留心。'}"
+        return f"总体股性正常（健康分 {sc}），近半年有 {ak} 次独立A杀{fb_txt}{'；高波板块波动属行业属性。' if svb else '，未达恶庄高危线但追高仍需留心。'}"
     if not has_bars:
         return "未入打分库且暂无足够日线数据，暂无法完成股性体检。"
-    return f"未入打分库（本地体检）：近半年检测到 {ak} 次独立A杀，短线追高需谨慎。" if ak >= 2 else f"未入打分库（本地体检）：近半年独立A杀 {ak} 次、20日假突破 {fb} 次，暂未见明显恶庄痕迹。"
+    return f"未入打分库（本地体检）：近半年检测到 {ak} 次独立A杀，短线追高需谨慎。" if ak >= 2 else f"未入打分库（本地体检）：近半年独立A杀 {ak} 次{fb_txt}，暂未见明显恶庄痕迹。"
 
 def _compute_m5_check(ctx: Any, glb: str, r3_tox: Optional[float], include_5m: bool) -> Dict[str, Any]:
-    empty = lambda req, st, note: {"requested": req, "available": False, "status": st, "n_bars": 0, "n_days": 0, "spike_fade_rate": None, "down_vol_share": None, "disguised_flag": False, "note": note}
-    if not include_5m:
-        return empty(False, "not_requested", "未请求5分钟深检（按需触发）")
-    unavail = empty(True, "unavailable", "5分钟行情源暂不可用（离线或无分钟线数据）")
-    if getattr(ctx, "quotes", None) is None:
-        return unavail
-    try:
-        raw_items = _LD._fetch_page(ctx, glb, "5m", 0, 720, "qfq")
-    except Exception:  # noqa: BLE001
-        return unavail
-    m5_bars = sorted((b for it in (raw_items or ()) if (b := (_C._ohlcv(it, str(it.get("t") or "")) if (isinstance(it, dict) and it.get("t")) else _C._bar_dict(it, True))) is not None), key=lambda b: b["t"])
-    if len(m5_bars) < 5:
-        return unavail
-    spike_cnt = fade_cnt = 0
-    for i, b in enumerate(m5_bars):
-        o, h, l, c = float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"])
-        base, hl = max(o, float(m5_bars[i - 1]["c"]) if i > 0 else o), h - l
-        if base > 1e-6 and hl > 1e-6 and (h / base - 1.0) >= 0.006:
-            spike_cnt += 1
-            fade_cnt += int((h - c) / hl >= 0.55)
-    spike_fade_rate = round(fade_cnt / spike_cnt, 4) if spike_cnt > 0 else 0.0
-    pos_vols = [float(b["v"]) for b in m5_bars if float(b["v"]) > 0]
-    med_vol = statistics.median(pos_vols) if pos_vols else 0.0
-    hv_bars = [(i, b) for i, b in enumerate(m5_bars) if med_vol > 0 and float(b["v"]) >= 1.5 * med_vol]
-    if len(hv_bars) < 5:
-        hv_bars = [(i, b) for i, b in enumerate(m5_bars) if float(b["v"]) > 0]
-    total_hv = sum(float(b["v"]) for _, b in hv_bars)
-    down_hv = sum(float(b["v"]) for i, b in hv_bars if float(b["c"]) < float(b["o"]) or (float(b["c"]) == float(b["o"]) and float(b["c"]) < (float(m5_bars[i - 1]["c"]) if i > 0 else float(b["o"]))))
-    down_vol_share = round(down_hv / total_hv, 4) if total_hv > 0 else 0.0
-    m5_toxic = 0.5 * spike_fade_rate + 0.5 * down_vol_share
-    disguised = bool(r3_tox is not None and r3_tox < 0.70 and m5_toxic >= 0.75)
-    note = "警惕笑面虎（伪装恶庄）：日线看似温和，但5分钟高频冲高回落与放量砸盘特征显著。" if disguised else ("5分钟微结构偏燥，日内冲高回落或放量阴线占比较高，注意盘中承接。" if m5_toxic >= 0.65 else "5分钟微结构正常，未见明显日内伪装出货特征。")
-    return {"requested": True, "available": True, "status": "ok", "n_bars": len(m5_bars), "n_days": len({str(b["t"])[:8] for b in m5_bars if len(str(b["t"])) >= 8}), "spike_fade_rate": spike_fade_rate, "down_vol_share": down_vol_share, "disguised_flag": disguised, "note": note}
+    # 2026-12-19：5分钟笑面虎深检经实证回测无排雷力，下线为固定退役态（不再拉 5m K线，字段向后兼容）
+    return {"requested": bool(include_5m), "available": False, "status": "retired", "n_bars": 0, "n_days": 0, "spike_fade_rate": None, "down_vol_share": None, "disguised_flag": False, "note": "5分钟笑面虎深检已按实证回测下线"}
 
 def build_dna(ctx: Any, ts_code: str, include_5m: bool = False) -> Dict[str, Any]:
     if _GB.is_global_kline_code(ctx, ts_code):

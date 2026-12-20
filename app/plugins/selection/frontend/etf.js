@@ -17,7 +17,7 @@ export function createEtfController({
     const t30 = r.tail30 == null ? '<span class="mut">—</span>' : `<span class="${Number(r.tail30) >= 25 ? 'up' : ''}">${Number(r.tail30).toFixed(1)}%</span>`;
     const split = r.split_suspect ? '<span class="sel-dk warn" title="疑是份额折算（窗口内单日跳空>50%），价格序列不可比">折算</span>' : '';
     const bd = (r.badges || []).map((b) => `<span class="sel-sg ${esc(b.cls || '')}" title="${esc(b.desc || '')}">${esc(b.label || '')}</span>`).join('');
-    return `<div style="top:${top}px" class="sel-grid sel-r is-etf" data-code="${esc(r.code)}"><div class="c c-nm" title="${esc(r.code)}"><span class="sel-nm is-link" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}">${esc(r.name || r.code)}</span>${bd}${split}</div>`
+    return `<div style="top:${top}px" class="sel-grid sel-r is-etf" data-ctx="stock" data-code="${esc(r.code)}" data-name="${esc(r.name || r.code)}"><div class="c c-nm" title="${esc(r.code)}"><span class="sel-nm is-link" data-open-kline="${esc(r.code)}" data-open-name="${esc(r.name || r.code)}">${esc(r.name || r.code)}</span>${bd}${split}</div>`
       + `<div class="c c-cat" title="${esc(r.sub || '')}">${esc(r.cat || '—')}</div><div class="c num" data-k="pct"${pctTip ? ` title="${esc(pctTip)}"` : ''}>${numCell(pctVal, 2, true)}</div>`
       + `<div class="c num" data-k="pct_5m"${p5Val != null ? ` title="近5分钟涨速${S.liveAt ? ` · ${esc(S.liveAt)}` : ''}"` : ''}>${numCell(p5Val, 2, true)}</div>`
       + `<div class="c num">${numCell(r.pct5, 2, true)}</div><div class="c num">${numCell(r.pct20, 2, true)}</div><div class="c num">${numCell(r.above_ma20, 2, true)}</div>`

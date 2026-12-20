@@ -160,11 +160,24 @@ export function bindWatchlistActions({ S, api, wrap, input, drop, search, groups
   };
   const canReorder = () => !S.filter && (!S.sort || S.sort.key === 'order');
 
+  let unlockedCard = null;
+  const restoreCardDrag = () => { if (unlockedCard) { unlockedCard.setAttribute('draggable', 'true'); unlockedCard = null; } };
+  wrap.addEventListener('pointerdown', (ev) => {
+    restoreCardDrag();
+    if (closest(ev, '[data-role="kline"],[data-role="sector"]')) {
+      const c = closest(ev, '.wl-wc,.wl-tr');
+      if (c) { unlockedCard = c; c.setAttribute('draggable', 'false'); }
+    }
+  });
+  wrap.addEventListener('pointerup', restoreCardDrag);
+  wrap.addEventListener('pointercancel', restoreCardDrag);
+
   const setDrag = (ev, el, text) => { el.classList.add('is-drag'); try { ev.dataTransfer.setData('text/plain', text); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {} };
   wrap.addEventListener('dragstart', (ev) => {
+    if (closest(ev, '[data-role="kline"],[data-role="sector"]')) { ev.preventDefault(); restoreCardDrag(); return; }
     const grpEl = closest(ev, '.wl-group'), cardEl = !grpEl && closest(ev, '.wl-wc,.wl-tr');
     if (grpEl && grpEl.getAttribute('data-gid')) { S.gdrag = { id: grpEl.getAttribute('data-gid'), kind: grpEl.getAttribute('data-gkind'), el: grpEl }; setDrag(ev, grpEl, S.gdrag.id); }
-    else if (cardEl) { S.drag = { code: cardEl.dataset.code, kind: cardEl.dataset.kind, moved: false }; setDrag(ev, cardEl, S.drag.code); }
+    else if (cardEl && cardEl.getAttribute('draggable') !== 'false') { S.drag = { code: cardEl.dataset.code, kind: cardEl.dataset.kind, moved: false }; setDrag(ev, cardEl, S.drag.code); }
   });
   wrap.addEventListener('dragover', (ev) => {
     if (S.gdrag) {

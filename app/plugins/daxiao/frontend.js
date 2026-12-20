@@ -1,6 +1,6 @@
 // 大霄观测 · 前端入口（Node 纯函数单测安全：顶层不触碰 document / window / localStorage）
 import { DAXIAO_CSS } from './frontend/css.js';
-import { TABS, esc, tempOf, zoneOf, readFavs, writeFavs } from './frontend/helpers.js';
+import { TABS, esc, tempOf, zoneOf, indexCodeMeta, readFavs, writeFavs } from './frontend/helpers.js';
 import { drawMainTempChart } from './frontend/charts.js';
 import { renderTab1, renderTab2 } from './frontend/views_12.js';
 import { renderTab3, renderTab4, renderTab5 } from './frontend/views_345.js';
@@ -60,7 +60,12 @@ export default {
     _scoreMap() {
       if (this._scoreMapCache && this._scoreMapSrc === this._data) return this._scoreMapCache;
       this._scoreMapSrc = this._data;
-      return (this._scoreMapCache = new Map((this._data?.branch4?.rows || []).map((r) => [String(r.code), r])));
+      const m = new Map();
+      for (const r of (this._data?.branch4?.rows || [])) {
+        m.set(String(r.code), r);
+        if (r.ts_code) m.set(String(r.ts_code), r);
+      }
+      return (this._scoreMapCache = m);
     },
     _toggleFav(code) {
       const c = String(code || '');
@@ -98,3 +103,4 @@ export default {
 };
 
 export { tempOf, zoneOf };
+export { indexCodeMeta };

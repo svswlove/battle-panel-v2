@@ -49,17 +49,6 @@ function sampleDnaPayload(overrides) {
       { d: '20261202', ret1: 7.3, t1: -2.0, t3: -5.1, t5: -6.8, akill: true },
       { d: '20261209', ret1: 6.8, t1: 1.5, t3: 0.2, t5: null, akill: false },
     ],
-    m5: {
-      requested: false,
-      available: false,
-      status: 'skipped',
-      n_bars: 0,
-      n_days: 0,
-      spike_fade_rate: null,
-      down_vol_share: null,
-      disguised_flag: false,
-      note: '',
-    },
   }, overrides || {});
 }
 
@@ -84,7 +73,7 @@ test('data_cache: getDna hits /api/p/kline/dna/<code>?include_5m=0|1 and skips n
     return {
       ok: true,
       status: 200,
-      json: async () => sampleDnaPayload({ m5: { requested: inc5m, available: inc5m, status: inc5m ? 'ok' : 'skipped', n_bars: inc5m ? 480 : 0, n_days: inc5m ? 10 : 0, spike_fade_rate: inc5m ? 0.65 : null, down_vol_share: inc5m ? 0.58 : null, disguised_flag: inc5m, note: '' } }),
+      json: async () => sampleDnaPayload({ m5: { requested: inc5m, available: false, status: 'retired', n_bars: 0, n_days: 0, spike_fade_rate: null, down_vol_share: null, disguised_flag: false, note: '5分钟笑面虎深检已按实证回测下线' } }),
     };
   };
   const cache = createDataCache(fakeFetch);
@@ -105,10 +94,11 @@ test('data_cache: getDna hits /api/p/kline/dna/<code>?include_5m=0|1 and skips n
   assert.equal(r1Cached.code, '300750.SZ');
   assert.equal(calls.length, 1, 'second call should hit LRU cache');
 
-  // On-demand 5m deep check (include_5m=1)
+  // include_5m=1 仍向后兼容请求（后端固定退役态，前端不再主动触发）
   const r2 = await cache.getDna('300750.SZ', { include5m: true, force: true });
   assert.equal(r2.m5.requested, true);
-  assert.equal(r2.m5.available, true);
+  assert.equal(r2.m5.available, false);
+  assert.equal(r2.m5.status, 'retired');
   assert.equal(calls.length, 2);
   assert.equal(calls[1], '/api/p/kline/dna/300750.SZ?include_5m=1');
 });
@@ -287,7 +277,7 @@ test('dna_section: sec_vol_pct 0..1 fraction and 0..100 normalization + calm sec
   assert.equal(legacyPctVm.secVolCls, 'warn');
 });
 
-test('dna_section: buildDnaViewModel separates dual badges, formats drift, box250, top-5 impulses & 5m', () => {
+test('dna_section: buildDnaViewModel separates dual badges, formats drift, box250, top-5 impulses & drops retired m5', () => {
   const vm = buildDnaViewModel('300750.SZ', sampleDnaPayload());
   assert.equal(vm.available, true);
   assert.equal(vm.r3ScoreText, '72/100');
@@ -300,6 +290,7 @@ test('dna_section: buildDnaViewModel separates dual badges, formats drift, box25
   assert.equal(vm.box250.posClamped, 60);
   assert.equal(vm.impulses.length, 5, 'should cap to recent 5 impulses');
   assert.equal(vm.impulses[0].d, '20261209', 'sorted descending by date');
+  assert.equal('m5' in vm, false, '5分钟深检已退役，视图模型不再携 m5');
 
   // Unavailable fallback
   const emptyVm = buildDnaViewModel('600519.SH', { ok: true, available: false });

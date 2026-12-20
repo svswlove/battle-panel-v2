@@ -135,10 +135,17 @@ export function bindCompareEvents(st, act) {
     document.dispatchEvent(new CustomEvent('panel:open-kline', { detail: { code: cell.code, name: cell.name || '', list }, cancelable: true }));
   });
 
-  let dragCode = null, dropEl = null;
-  const clearDnd = () => { dropEl?.classList.remove('is-drop'); dropEl = null; dom.grid?.querySelector('.kcmp-cell.is-dragging')?.classList.remove('is-dragging'); dragCode = null; };
+  let dragCode = null, dropEl = null, unlockedHd = null;
+  const restoreHdDrag = () => { if (unlockedHd) { unlockedHd.setAttribute('draggable', 'true'); unlockedHd = null; } };
+  dom.grid.addEventListener('pointerdown', (ev) => {
+    restoreHdDrag();
+    if (hit(ev, '.kcmp-name')) { const hd = hit(ev, '.kcmp-hd'); if (hd) { unlockedHd = hd; hd.setAttribute('draggable', 'false'); } }
+  });
+  dom.grid.addEventListener('pointerup', restoreHdDrag);
+  dom.grid.addEventListener('pointercancel', restoreHdDrag);
+  const clearDnd = () => { restoreHdDrag(); dropEl?.classList.remove('is-drop'); dropEl = null; dom.grid?.querySelector('.kcmp-cell.is-dragging')?.classList.remove('is-dragging'); dragCode = null; };
   dom.grid.addEventListener('dragstart', (ev) => {
-    const cellEl = hit(ev, '.kcmp-hd')?.closest('.kcmp-cell'); if (!cellEl) return ev.preventDefault();
+    const hd = hit(ev, '.kcmp-hd'), cellEl = hd?.closest('.kcmp-cell'); if (!cellEl || hit(ev, '.kcmp-name') || hd.getAttribute('draggable') === 'false') return ev.preventDefault();
     dragCode = cellEl.getAttribute('data-code') || ''; cellEl.classList.add('is-dragging');
     if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', dragCode); } catch {} }
   });

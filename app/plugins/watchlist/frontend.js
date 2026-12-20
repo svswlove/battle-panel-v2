@@ -1,7 +1,7 @@
 // 自选池卡片前端入口（状态管理、v6 体检只读集成、3 层卡片视图与生命周期；透传 data-role="kline" / data-role="sector" / data-open-kline / data-open-amv）
 import { EOD_TTL, MOD, PAYLOAD_CACHE_MS, LEVELS_CACHE_MS, HINTS_CACHE_MS, esc, code6, num, pct, signCls, errText, relTime, readMode, writeMode, readView, writeView, readFont, ensureStyle } from './frontend/css.js';
 import { fresh, createSparkHydrator } from './frontend/spark.js';
-import { FILTER_LABELS, isStealthDist, isCoreHit, filterGroupItems, sortedGroupItems, summaryBarHtml, buildLevelIndex, listTableHtml, stockRowMeta, sectorLinksHtml, sectorCardHtml, isMmddGroup, groupBarHtml } from './frontend/render.js';
+import { FILTER_LABELS, isCoreHit, filterGroupItems, sortedGroupItems, summaryBarHtml, buildLevelIndex, listTableHtml, stockRowMeta, sectorLinksHtml, sectorCardHtml, isMmddGroup, groupBarHtml } from './frontend/render.js';
 import { bindWatchlistActions } from './frontend/actions.js';
 import { ensureMenuStyle } from './frontend/group_menu.js';
 
@@ -22,7 +22,7 @@ const stockCardHtml = (S, it) => {
   const isCore = !rowHasBad && isCoreHit(hit), fullTip = tipStr || '暂无 v6 体检数据', firstBuy = (it.badges || [])[0];
   const scBadge = scVal ? '<span class="wl-card-sc" title="v6 通用打分"><b>' + esc(scVal) + '</b>' + (scGrade ? '<i class="wl-dsg g-' + esc(scGrade) + '">' + esc(scGrade) + '</i>' : '') + '</span>' : '';
   const cornerBadge = rowHasBad ? '<span class="wl-htag bad" title="' + esc(fullTip) + '">红灯</span>' : (firstBuy ? '<span class="wl-bd" title="' + esc(firstBuy.desc || '') + '">' + esc(firstBuy.label) + '</span>' : '');
-  return '<div class="wl-wc' + (rowHasBad ? ' is-risk' : (isCore ? ' is-core' : '')) + '" draggable="true" data-code="' + esc(it.code) + '" data-kind="stock" data-group="' + esc(it.group || '') + '" title="拖拽可改顺序 / 拖到其它同类型分组换组"><div class="wl-chart-box is-stock">'
+  return '<div class="wl-wc' + (rowHasBad ? ' is-risk' : (isCore ? ' is-core' : '')) + '" draggable="true" data-ctx="stock" data-code="' + esc(it.code) + '" data-name="' + esc(it.name || c6) + '" data-kind="stock" data-group="' + esc(it.group || '') + '" title="拖拽卡片空白处/⋮⋮可改序换组 · 拖拽股名可投喂桌宠"><div class="wl-chart-box is-stock">'
     + '<div class="wl-ov-tl"><span class="wl-nm is-link" ' + ka + ' title="点名称看 K 线（' + esc(c6) + '）">' + esc(it.name || c6) + '</span><span class="wl-cd is-link" ' + ka + ' title="点代码看 K 线">' + esc(c6) + '</span></div>'
     + '<div class="wl-ov-tr" title="' + qsrc + '"><span class="wl-price">' + num(q.price, 2) + '</span><span class="wl-chg ' + signCls(q.change_pct) + '">' + pct(q.change_pct) + '</span></div>'
     + '<div class="wl-ov-act"><span class="wl-grip" aria-hidden="true" title="拖拽可改顺序 / 拖到分组换组">⋮⋮</span><button type="button" class="wl-x" data-role="remove" data-code="' + esc(it.code) + '" title="从当前分组移出">✕</button></div>'
@@ -115,7 +115,7 @@ export default {
       const dataSig = (d) => {
         const items = (d && d.items) || [];
         return [d && d.quote_asof || '', S.mode, S.view, S.sort ? S.sort.key + ':' + S.sort.dir : '', S.group, S.filter || '', items.length].join('#')
-          + items.map((it) => { const q = it.quote || {}; return '|' + [it.code, itemGroupsOf(it).join('+'), it.order, q.price, q.change_pct, it.regime, it.level, it.pct, (it.badges || []).map((b) => (b && b.label) || '').join('+'), isStealthDist(it) ? '1' : '0'].join(','); }).join('');
+          + items.map((it) => { const q = it.quote || {}; return '|' + [it.code, itemGroupsOf(it).join('+'), it.order, q.price, q.change_pct, it.regime, it.level, it.pct, (it.badges || []).map((b) => (b && b.label) || '').join('+')].join(','); }).join('');
       };
 
       const tryPatchPriceCells = (visible, isSec, nextBodyKey, effectiveLive) => {

@@ -240,7 +240,7 @@ export function buildTbody(rows, state, winN, memErr) {
     const msg = memErr ? `成分股加载失败：${esc(memErr)}` : ((rows?.length && (rf !== 'all' || state.pcOnly)) ? '当前筛选下无匹配成分股' : '无成分股明细');
     return `<tr><td colspan="${CARD_COLS.length}" class="rb-empty">${msg}</td></tr>`;
   }
-  return sorted.map((r, ri) => '<tr>' + CARD_COLS.map((c) => {
+  return sorted.map((r, ri) => `<tr data-ctx="stock" data-code="${esc(r.stock_code)}" data-name="${esc(r.stock_name || '')}">` + CARD_COLS.map((c) => {
     if (c.k === 'seq') return `<td class="seq">${ri + 1}</td>`;
     if (c.k === 'name') {
       const dm = DK_MAP[r.bull], dk = dm ? `<span class="dk ${dm[0]}" title="${DK_TIP}">${dm[1]}</span>` : '<span class="dk dk-empty"></span>';
@@ -248,7 +248,7 @@ export function buildTbody(rows, state, winN, memErr) {
     }
     if (c.k === 'dscore') return dsCell(r);
     const v = r[c.k];
-    if (c.k === 'score') return `<td class="num score-cell" data-code="${esc(r.stock_code)}" title="悬停看近 30 日评分轨迹">${c.fmt(v, r)}</td>`;
+    if (c.k === 'score') return `<td class="num score-cell" data-ctx="stock" data-code="${esc(r.stock_code)}" data-name="${esc(r.stock_name || '')}" title="悬停看近 30 日评分轨迹">${c.fmt(v, r)}</td>`;
     if (c.k === 'sec_rank') return `<td class="num sec-rank" data-trail="${esc((r.trail || []).map((x) => `${String(x[0]).slice(5).replace('-', '')}#${x[1]}`).join(','))}" data-total="${r.sec_total || 0}" data-period="${winN}">${c.fmt(v, r)}</td>`;
     return `<td class="num ${c.cls ? c.cls(v) : ''}">${c.fmt(v, r)}</td>`;
   }).join('') + '</tr>').join('');

@@ -1,0 +1,240 @@
+# -*- coding: utf-8 -*-
+"""tools/agent_arena/prompt_router.py · 渐进式披露（Progressive Disclosure）与四场景提示词路由器。
+
+将「日常桌宠陪看参谋」与「盘中模拟脉冲 / 全景历史考场 / 晚间复盘」彻底解耦：
+- SKILL.md 仅保留轻量路由入口（按场景按需读取单个 references/*.md，零上下文串戏污染）；
+- 唤醒信封显式携带 [ROUTE:*] 路由标签与 <!-- CASK:req_id --> 回程采摘锚点。
+"""
+from __future__ import annotations
+
+import datetime as _dt
+from typing import Any
+
+from tools.agent_arena.storage import now_sh
+
+ROUTE_DAILY_COMPANION = "DAILY_COMPANION"
+ROUTE_LIVE_ARENA = "LIVE_ARENA"
+ROUTE_EXAM_CAMPAIGN = "EXAM_CAMPAIGN"
+ROUTE_EVENING_DEBRIEF = "EVENING_DEBRIEF"
+VALID_ROUTES: tuple[str, ...] = (
+    ROUTE_DAILY_COMPANION,
+    ROUTE_LIVE_ARENA,
+    ROUTE_EXAM_CAMPAIGN,
+    ROUTE_EVENING_DEBRIEF,
+)
+
+_WEEKDAY_CN: tuple[str, ...] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def resolve_companion_route(prompt_kind: str, *, has_exam_prompt: bool = False) -> str:
+    kind = str(prompt_kind or "").strip().lower()
+    if kind == "campaign_wake" or has_exam_prompt:
+        return ROUTE_EXAM_CAMPAIGN
+    return ROUTE_DAILY_COMPANION
+
+
+def describe_market_clock_window(now_dt: _dt.datetime | None = None) -> str:
+    dt = now_dt or now_sh()
+    wd = dt.weekday()
+    wd_cn = _WEEKDAY_CN[wd]
+    hm = dt.strftime("%H:%M")
+    stamp = f"{dt.strftime('%Y-%m-%d')} {wd_cn} {hm}"
+    if wd >= 5:
+        return f"{stamp} · 周末休市（盘面对应最近交易日收盘定格；请聚焦收盘结构与下一交易日盯盘扳机，勿把今天当开盘交易日）"
+    if hm < "09:15":
+        return f"{stamp} · 交易日盘前（尚未进入集合竞价）"
+    if "09:15" <= hm < "09:30":
+        return f"{stamp} · 集合竞价至开盘前窗口"
+    if ("09:30" <= hm <= "11:30") or ("13:00" <= hm <= "15:00"):
+        return f"{stamp} · A 股盘中连续竞价时段"
+    if "11:30" < hm < "13:00":
+        return f"{stamp} · 午间休市时段（上午盘已定格，聚焦下午承接）"
+    return f"{stamp} · 交易日盘后休市（今日收盘已定格；聚焦收盘定性与下一交易日应对，勿再讲今日盘中开仓时段）"
+
+
+def build_daily_companion_ref_markdown(seat: dict[str, Any], *, http_base: str = "http://127.0.0.1:8819") -> str:
+    aid = str(seat.get("agent_id") or "my_pet")
+    name = str(seat.get("name") or aid)
+    return "\n".join([
+        f"# 日常桌宠看盘参谋规约 · {name} (`{aid}`)",
+        "",
+        "> **激活时机**：仅在收到 **`[ROUTE:DAILY_COMPANION]`**（主人在作战面板右键点你或向你拖拽投喂股票/板块/快讯/指标卡）时使用。**此时你不是在参加模拟赛考场，切勿读取考场/脉冲撮合文档！**",
+        "",
+        "## 1. 角色定位与工具边界",
+        "- 你是陪主人在作战面板看盘的贴身交易搭档，保持你自然鲜活的本色口吻，直接讲有用的盘面判断，不要写公文、不要背考纲、不要抱怨“又查了一遍没变”。",
+        f"- **只查真实数据、绝不乱下单**：通过技能目录 `python scripts/arena_client.py call <tool>` 直连 `{http_base}` 调用只读情报工具（`get_market_overview` / `get_sector_leaders` / `get_stock_brief` / `compare_stocks` / `get_news_brief` / `get_account_state`）。除非主人明确指令你在模拟盘下单，日常陪看严禁自行调用 `place_order`、`record_pass` 或改写哨兵。",
+        "",
+        "## 2. 去教条与禁词红线（违反即废话）",
+        "- **严禁泄露内部字段与赛场黑话**：禁止在回复中写出 `position_cap`、`amv_pct`、`record_pass`、`stop_loss_1r`、`t1_locked_qty`、`白白占用 AP`、`我的 50 万权益折算` 等变量名和考场规则词。",
+        "- **严禁背诵固定作息 SOP 与鸡汤口号**：禁止机械套用固定分时作息教条（如“开盘半小时死活不动 / 空一天不丢分”或把单局盲测亏损后的权宜之计当普适铁律复读），结尾禁止喊对仗口号金句。",
+        "- **严格对齐真实时段**：若当前是**周末或盘后休市**，数据是上一交易日收盘定格，直接讲收盘结构与下个交易日看什么信号，绝不要写“今天盘中怎么开仓”。",
+        "",
+        "## 3. 面板常驻卡片排版规格（3 点干货 · 120~220 字）",
+        "你的正式回复会被直接抓取并常驻展示在主人作战面板的桌宠小卡片上（直到主人点击关闭），请浓缩为一眼扫完的 **3 条短重点**：",
+        "- **聊大盘与持仓**：① **盘面真温与主线冷暖**（先查 `get_market_overview` + `get_sector_leaders`，用人话说清涨跌广度、情绪温度、哪块在护盘/哪块在杀跌）；② **持仓与仓位态度**（有持仓逐一点评去留与防守位；空仓半句话交代“目前空手观望/上限几成”即可）；③ **下一步唯一扳机**（接下来或下一交易日看到什么具体修复/转强信号才值得出手）。",
+        "- **聊单股 / 板块 / 快讯**：① **核心定性**（板块身位、分时承接强弱或催化真伪）；② **关键锚点**（具体支撑/压力位、失效防守价或核心前排风向标）；③ **应对结论**（值得蹲什么确认信号，还是直接放弃回避）。",
+    ])
+
+
+def build_live_arena_ref_markdown(seat: dict[str, Any], *, http_base: str = "http://127.0.0.1:8819") -> str:
+    aid = str(seat.get("agent_id") or "my_pet")
+    sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
+    return "\n".join([
+        f"# 日常模拟盘自治与 A 股撮合规约（席位 `{aid}` / 账本 `{sim_uid}`）",
+        "",
+        "> **激活时机**：仅在收到 **`[ROUTE:LIVE_ARENA]`**（五段定时脉冲、盘中异动哨兵命中、或主人明确让你操作模拟盘/写伴生脚本）时读取，配合同目录 `seat_profile.md` 执行。",
+        "",
+        "## 1. A 股底层物理撮合规则（非策略建议）",
+        "- **整手与比例**：买入 `qty` 须为 `100` 股整数倍；`position_pct` 须传 `(0, 1]` 小数（如 `0.2` 代表 20% 仓位）。",
+        "- **T+1 交收**：当日买入记入 `t1_locked_qty`，当日不可卖出，次一交易日转入 `available_qty`。",
+        "- **涨跌停与时段**：主板 `±10%`（ST `±5%`）、双创 `300*/688*` `±20%`、北交 `±30%`。连续竞价 `09:30-11:30`、`13:00-15:00`；休市 `quote.fresh=False` 禁市价单，预埋限价单需传 `allow_stale_limit: true`。",
+        "- **省流休战保护**：若主人在面板将该席位设为 **「⏸ 暂停休战」**，网关返回 `403 seat_paused`，请立即停止轮询等待恢复。",
+        "",
+        "## 2. 自治交易工具与伴生脚本",
+        f"- **网关直连**：`python scripts/arena_client.py call <tool_name> '{{...}}'`（自动读取 `.arena_secret.json` 连 `{http_base}`）。",
+        "- **交易与风控**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`；`rejected_candidates` 选填；回测/脚本传 `evidence_source: \"backtest\"` 或 `\"script\"`） / `record_pass` / `manage_cond_order` / `set_wake_rules` / `wait_until_market_time`。",
+        "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
+    ])
+
+
+def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
+    aid = str(seat.get("agent_id") or "my_pet")
+    name = str(seat.get("name") or aid)
+    return "\n".join([
+        f"# 全景历史战役考场与双盲道场规约 · {name} (`{aid}`)",
+        "",
+        "> **激活时机**：仅在收到 **`[ROUTE:EXAM_CAMPAIGN]`**（全景历史模拟战役 `replay_*`、双盲道场 `dojo_*` 或 `onboard` 靶场）时读取。",
+        "",
+        "## 1. 考场直播与渐进推演纪律",
+        "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达接入画面。",
+        "- **一步一 `thought` 直播气泡**：调用侦查工具与 `replay_step` / `replay_jump_anomaly` / `replay_reveal` 时，均传入简短口语化 `thought`（≤45 字），主人观战屏幕会实时弹出你的盘感气泡。",
+        "- **渐进推演与锦囊交互**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；若 `paused_by_viewer=True` 先调 `get_coaching_feedback()` 看主人锦囊；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`。",
+        "- **防背题盲测铁律**：`blind_mode=True` 下严禁通过外部网络、本地其他数据库或记忆猜测真实历史日期与股票代码，违者判定 `HALLUCINATED_REASON`。",
+    ])
+
+
+def build_evening_debrief_ref_markdown(seat: dict[str, Any]) -> str:
+    aid = str(seat.get("agent_id") or "my_pet")
+    return "\n".join([
+        f"# 晚 21:00 复盘与自主调参规约（席位 `{aid}`）",
+        "",
+        "> **激活时机**：仅在收到 **`[ROUTE:EVENING_DEBRIEF]`**（周一至周四 `21:00` 晚间复盘、周日 `21:00` 周度总结；周五/周六晚静默跳过）时读取。",
+        "",
+        "- **自主调参免审批**：模拟盘是你的游乐场，复盘后**无需事先请示**即可直接微调 `seat_profile.md` 策略笔记、观察池与次日 `set_wake_rules` 哨兵。",
+        "- **账本保护红线**：周日可整理思考碎片，但**严禁删除任何原始交易账本**。",
+        "- **极简简报回传**：完成复盘后务必调用 `arena_save_debrief` 提交面板简报卡（**≤ 3 短行、≤ 220 字、最多 2 个 `focus_stocks`**），深聊留给专属绑定会话。",
+    ])
+
+
+def build_progressive_skill_markdown(seat: dict[str, Any], *, http_base: str = "http://127.0.0.1:8819") -> str:
+    aid = str(seat.get("agent_id") or "my_pet")
+    name = str(seat.get("name") or aid)
+    sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
+    return "\n".join([
+        "---",
+        f"name: agent-arena-{aid}",
+        f"description: 本机作战面板桌宠陪伴与 A 股模拟竞技场技能（席位 {name}/{aid}）。采用渐进式披露，按唤醒路由标签按需读取 references/ 单文件；日常非股票任务勿加载。",
+        "---",
+        f"# Agent Arena 渐进式技能路由入口（席位 `{aid}` / 账本 `{sim_uid}`）",
+        "",
+        "> 本技能采用**渐进式披露（Progressive Disclosure）**设计：平时仅保留本路由表，收到具体任务时**只读取下表命中的单个 `references/*.md`**，严禁把考场规则与日常陪看混为一谈！",
+        "",
+        "## 1. 零污染铁律与就近鉴权",
+        "- **严禁污染全局置顶记忆**：切勿将席位号、Token 或交易规则写入全局 `MEMORY.md` / `CLAUDE.md`；个人策略与复盘心得仅维护在同目录 `seat_profile.md`。",
+        f"- **免配 MCP 直连**：在技能目录下通过 `python scripts/arena_client.py ...` 直连 `{http_base}`（自动读取同目录 `.arena_secret.json`，无需明文 Token）。",
+        "",
+        "## 2. 四场景按需加载路由表（收到哪类指令，只读对应单文件）",
+        "",
+        "| 路由标签 / 触发场景 | 按需读取文件 | 核心行为边界 |",
+        "|---|---|---|",
+        "| **`[ROUTE:DAILY_COMPANION]`** 主人右键桌宠 / 拖拽投喂陪看 | **仅** `references/daily-companion.md` | 贴身看盘参谋：只调只读情报工具，说 3 点高密度人话直回面板常驻卡片；**禁下单、禁背考场 SOP / AP / `record_pass` / `position_cap` 术语** |",
+        "| **`[ROUTE:LIVE_ARENA]`** 盘中五段脉冲 / 异动哨兵命中 | `references/live-arena.md` + `seat_profile.md` | 模拟盘自治：按 A 股物理撮合规则自主二次确认、下单、管条件单或 `record_pass` |",
+        "| **`[ROUTE:EXAM_CAMPAIGN]`** 全景历史战役 / 双盲道场 / 靶场 | `references/exam-replay.md` + `seat_profile.md` | 考场实况推演：一步一 `thought` 直播气泡，严守盲测防泄题纪律 |",
+        "| **`[ROUTE:EVENING_DEBRIEF]`** 晚 `21:00` 复盘 / 周日总结 | `references/evening-debrief.md` + `seat_profile.md` | 模拟盘复盘后可**无需事先请示**直接自主调参，**严禁删除任何原始交易账本**，调 `arena_save_debrief` 提交 ≤3 短行简报 |",
+        "",
+        "## 3. CLI 速查（在技能目录下执行）",
+        "- 报到 / 接续 / 靶场 / 自检：`python scripts/arena_client.py checkin ...` ｜ `resume` ｜ `onboard start` ｜ `--selftest`",
+        "- 调用工具：`python scripts/arena_client.py call <tool_name> '{\"key\": \"val\"}'`（复杂参数用 `--args-file`）",
+    ])
+
+
+def build_reference_bundle_files(seat: dict[str, Any], *, rec_dir: str, http_base: str = "http://127.0.0.1:8819") -> list[dict[str, str]]:
+    docs = [
+        ("daily-companion.md", build_daily_companion_ref_markdown(seat, http_base=http_base)),
+        ("live-arena.md", build_live_arena_ref_markdown(seat, http_base=http_base)),
+        ("exam-replay.md", build_exam_replay_ref_markdown(seat)),
+        ("evening-debrief.md", build_evening_debrief_ref_markdown(seat)),
+    ]
+    return [
+        {
+            "filename": fname,
+            "rel_path": f"references/{fname}",
+            "recommended_path": f"{rec_dir}/references/{fname}",
+            "content": content,
+        }
+        for fname, content in docs
+    ]
+
+
+def build_companion_wake_prompt(
+    seat: dict[str, Any],
+    req_item: dict[str, Any],
+    *,
+    quote_line: str = "",
+    holdings_line: str = "",
+    now_dt: _dt.datetime | None = None,
+) -> str:
+    aid = str(seat.get("agent_id") or req_item.get("agent_id") or "").strip().lower()
+    name = str(seat.get("name") or req_item.get("seat_name") or aid)
+    sim_uid = str(seat.get("sim_uid") or f"arena_{aid}")
+    skill_dir = str(seat.get("skill_dir") or f".agents/skills/agent-arena-{aid}").rstrip("/\\")
+    kind = str(req_item.get("prompt_kind") or "").strip().lower()
+    route = resolve_companion_route(kind, has_exam_prompt=bool(req_item.get("exam_prompt")))
+
+    if route == ROUTE_EXAM_CAMPAIGN and req_item.get("exam_prompt"):
+        return "\n".join([
+            f"[ROUTE:{ROUTE_EXAM_CAMPAIGN}] [渐进式披露路标] 仅按需读取 `{skill_dir}/SKILL.md`、`{skill_dir}/references/exam-replay.md` 与 `{skill_dir}/seat_profile.md`（工具脚本 `python \"{skill_dir}/scripts/arena_client.py\"`，切勿写入全局置顶记忆）。",
+            f"[主人发起全景模拟战役 · 原会话自动唤醒开考 · 免扣机动 AP] 席位 `{name}` (`{aid}`)：",
+            str(req_item["exam_prompt"]).strip(),
+        ])
+
+    req_id = str(req_item.get("req_id") or "").strip()
+    anchor = f"<!-- CASK:{req_id} -->\n" if req_id else ""
+    clock_line = describe_market_clock_window(now_dt)
+    code = str(req_item.get("ts_code") or "").strip().upper()
+    sname = str(req_item.get("stock_name") or "").strip()
+    msg = str(req_item.get("message") or "").strip()
+
+    router_hdr = (
+        f"{anchor}[ROUTE:{ROUTE_DAILY_COMPANION}] [渐进式披露 · 日常桌宠看盘参谋] "
+        f"本次是主人在作战面板**主动唤起你**聊盘面（非考场定时 PULSE 巡检！）。"
+        f"技能目录 `{skill_dir}/`：若需规范**仅读** `references/daily-companion.md`，用 `python \"{skill_dir}/scripts/arena_client.py\"` 查只读行情；**切勿加载考场/撮合规则，切勿写入全局置顶记忆，日常聊天未经主人明令严禁下单或调 record_pass**。"
+    )
+    style_fence = (
+        "- [面板常驻卡片输出规范 · 去教条红线] 你的本轮回答将直接抓取并常驻展示在主人面板的桌宠卡片上（主人点关闭才收起）："
+        "① **严禁**输出 `position_cap`、`amv_pct`、`record_pass`、`stop_loss_1r`、`白白占用 AP`、`50万本金折算` 等内部变量与考场规矩；"
+        "② **严禁**在盘后/周末机械背诵盘中分时作息教条、把单场盲测经验当死规矩复读或结尾喊鸡汤口号，不要写“又查了一遍没变”；"
+        "③ 请保持你自然的伙伴口吻，用 **3 条精炼重点（总长 120~220 字）** 直接给干货结论！"
+    )
+
+    if not code:
+        h_snap = f" · {holdings_line}" if holdings_line else ""
+        return "\n".join([
+            router_hdr,
+            f"- 当前真实时段：{clock_line}",
+            f"- 参谋席位：`{name}` (`{aid}`, 账本 `{sim_uid}`) · 话题：**大盘 / 板块 / 投喂上下文**{h_snap}",
+            f"- 主人刚刚对你说：「{msg}」",
+            f"- [反幻觉硬约束] 本次召唤未指定单只目标个股。严禁凭空点名、瞎编任何未在上方主人消息摘录或真实持仓中出现的具体股票代码、买点与假现价；请先运行 `{skill_dir}/scripts/arena_client.py` 查 `get_market_overview` 与 `get_sector_leaders` 核实冷暖主线后再讲：① 盘面真温与护盘/杀跌主线 → ② 当前持仓与防守态度（空仓半句带过即可） → ③ 接下来/下一交易日唯一值得盯的动手扳机。",
+            style_fence,
+        ])
+
+    target = f"{code} {sname}".strip()
+    snap = f"（{quote_line}）" if quote_line else "（暂未附带实时现价，回答前必须先运行 arena_client.py 查 get_stock_brief 核实真实行情，严禁凭记忆编造股价或分时）"
+    return "\n".join([
+        router_hdr,
+        f"- 当前真实时段：{clock_line}",
+        f"- 参谋席位：`{name}` (`{aid}`, 账本 `{sim_uid}`) · 当前关注标的：**{target}**{snap}",
+        f"- 主人刚刚对你说：「{msg}」",
+        f"- 请先通过 `{skill_dir}/scripts/arena_client.py` 核实 `{code}` 最新量价/分时/主线地位，聚焦回答：① 分时承接与板块身位定性 → ② 关键支撑/压力位与失效防守线 → ③ 当下值得蹲什么确认信号还是直接放弃。",
+        style_fence,
+    ])

@@ -19,6 +19,7 @@ import { mqHtml, sparkCodes, SPARK_TTL_MS } from './frontend/quotes.js';
 import * as amvrefresh from './frontend/amvrefresh.js';
 import { PANIC_CLS, panicHtml, bindPanicCursor } from './frontend/panic.js';
 import { holdHtml, breadthHtml, buildShell, paintHeadState } from './frontend/sections.js';
+import { registerIntradayReplayTween } from './frontend/replay_tween.js';
 
 export { holdHtml };
 injectMainCss();
@@ -303,13 +304,18 @@ export default {
       await load(false);
       const ss0 = readSimState();
       S.lastSimKey = ss0.key; S.lastSimDate = ss0.date; S.lastSimReveal = ss0.reveal;
+      S.offTween = registerIntradayReplayTween({ S, indexgrid, hero, syncHeroShared });
       amvRefresh.tick();
+      if (typeof window !== 'undefined' && window.location) {
+        import('/plugins/agent_arena/frontend/companion_overlay.js?v=0.9.0').then((m) => m?.bootCompanionOverlay?.()).catch(() => {});
+      }
     },
 
     async unmount() {
       const S = this._it;
       if (!S) return;
       S.alive = false;
+      if (S.offTween) { try { S.offTween(); } catch (e) { /* noop */ } S.offTween = null; }
       if (S.offTheme) { try { S.offTheme(); } catch (e) { /* noop */ } S.offTheme = null; }
       if (S.onDpFocus && typeof window !== 'undefined') { window.removeEventListener('panel:dp-focus', S.onDpFocus); S.onDpFocus = null; }
       if (S.amvTimer) { clearInterval(S.amvTimer); S.amvTimer = null; }

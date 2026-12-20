@@ -8,7 +8,7 @@ import importlib.util
 import json
 import sqlite3
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -275,3 +275,74 @@ def test_phase4_pure_stdlib_top_level_imports() -> None:
                     assert alias.name.split(".")[0] not in forbidden, f"{path.name} 顶层导入了 {alias.name}"
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.module.split(".")[0] not in forbidden, f"{path.name} 顶层导入了 {node.module}"
+
+
+# ---------------------------------------------------------------- 3.5 selection_engine --live 漏快照跳过（2026-12-19 修）
+def test_selection_engine_live_skips_missing_snapshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--live 下实时快照缺失的标的一律 continue 跳过，绝不拿昨收 bars 冒充今日信号；meta 记录 live_skipped。"""
+    from tools import selection_engine as se
+
+    data_dir, panel_dir = tmp_path / "data", tmp_path / "data" / "panel"
+    panel_dir.mkdir(parents=True, exist_ok=True)
+    dates8: List[str] = []
+    cur, back = dt.date(2026, 12, 18), 0
+    while len(dates8) < 30:
+        d = cur - dt.timedelta(days=back)
+        if d.weekday() < 5:
+            dates8.append(d.strftime("%Y%m%d"))
+        back += 1
+    dates8.reverse()
+    con = sqlite3.connect(str(data_dir / "track_pool.db"))
+    try:
+        con.executescript(
+            """
+            CREATE TABLE kline (ts_code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL, vol REAL, amount REAL);
+            CREATE TABLE float_anchor (code TEXT PRIMARY KEY, float_shares REAL);
+            """
+        )
+        for ts in ("600001.SH", "600002.SH"):
+            con.executemany("INSERT INTO kline VALUES(?,?,?,?,?,?,?,?)", [(ts, d8, 9.9, 10.1, 9.8, 10.0, 1e6, 1e7) for d8 in dates8])
+            con.execute("INSERT INTO float_anchor VALUES(?, 500000000.0)", (ts.split(".")[0],))
+        con.commit()
+    finally:
+        con.close()
+
+    seen_eval: List[str] = []
+
+    def _fake_eval(bars, *, code="", **kw):
+        seen_eval.append(code)
+        closes = [float(b[4]) for b in bars]
+        return se._pack_eval_result(
+            dates=[str(b[0]) for b in bars], highs=[float(b[2]) for b in bars], lows=[float(b[3]) for b in bars],
+            closes=closes, closes_raw=closes, vols=[float(b[5]) for b in bars], sigs=["B1_Y"],
+            nd_short=50.0, nd_long=80.0, st_now=9.0, j_now=20.0, sig_to_group=se._SIG_TO_GROUP,
+        )
+
+    live_map: Dict[str, Tuple[Any, ...]] = {}
+    monkeypatch.setattr(se, "today_d8", lambda: "20261219")
+    monkeypatch.setattr(se, "_fetch_live_bars_map", lambda codes, log=print: dict(live_map))
+    monkeypatch.setattr(se, "evaluate_stock_signals", _fake_eval)
+
+    # 1) 只有 600001 有实时快照 → 600002 必须跳过，不得拿昨收 bars 产出今日信号
+    live_map.clear()
+    live_map["600001.SH"] = ("20261219", 9.9, 10.3, 9.8, 10.2, 2e6, 10.2)
+    seen_eval.clear()
+    doc = build_selection_snapshot(data_dir, panel_dir, live=True, log=lambda _m: None)
+    assert doc["meta"]["mode"] == "intraday"
+    assert doc["meta"]["live_skipped"] == 1
+    assert seen_eval == ["600001.SH"]
+    assert doc["stats"]["hits"] == 1
+    dumped = json.dumps(doc, ensure_ascii=False)
+    assert "600002.SH" not in dumped, "漏快照标的不得混入任何分组/行"
+    assert "600001.SH" in dumped
+
+    # 2) 全池无实时快照 → 全部跳过，hits=0，日志明确提示（不静默回落昨收）
+    live_map.clear()
+    seen_eval.clear()
+    logs: List[str] = []
+    doc2 = build_selection_snapshot(data_dir, panel_dir, live=True, log=logs.append)
+    assert doc2["meta"]["live_skipped"] == 2
+    assert seen_eval == []
+    assert doc2["stats"]["hits"] == 0
+    assert all(len(g.get("rows") or []) == 0 for g in doc2["groups"])
+    assert any("实时快照缺失" in m for m in logs)

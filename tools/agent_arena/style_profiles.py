@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-FIXED_PULSE_IDS: tuple[str, ...] = ("pulse_0925", "pulse_1440", "pulse_1505")
+FIXED_PULSE_IDS: tuple[str, ...] = ("pulse_0900", "pulse_0925", "pulse_1230", "pulse_1440", "pulse_2115")
 
 # 统一技术安全上限：全流派共享同等数据与规则权限，仅作防单次请求过大保护
 MAX_DAILY_BARS = 500
@@ -108,20 +108,53 @@ def get_style_profile(style_profile: str | None) -> dict[str, Any]:
     return copy.deepcopy(STYLE_PROFILES.get(key, STYLE_PROFILES["balanced"]))
 
 
-def style_summary_for_agent(style_profile: str | None) -> dict[str, Any]:
+def normalize_risk_contract(raw: dict[str, Any] | None) -> dict[str, float] | None:
+    """校验并归一化 Agent 自报风控契约（单票上限 % / 总仓上限 % / 单笔 1R 止损宽幅 %）。"""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    alias_map = {
+        "max_single_position_pct": ("max_single_position_pct", "max_single_pct", "single_pct"),
+        "max_total_position_pct": ("max_total_position_pct", "max_total_pct", "total_pct"),
+        "max_stop_loss_1r_pct": ("max_stop_loss_1r_pct", "max_1r_pct", "stop_loss_1r_pct"),
+    }
+    bounds = {
+        "max_single_position_pct": (1.0, 100.0),
+        "max_total_position_pct": (1.0, 100.0),
+        "max_stop_loss_1r_pct": (0.5, 50.0),
+    }
+    out: dict[str, float] = {}
+    for canonical, keys in alias_map.items():
+        val = next((raw[k] for k in keys if k in raw and raw[k] not in (None, "")), None)
+        if val is None:
+            continue
+        fv = float(val)
+        # 兼容传 0~1 小数（仅对仓位上限且 <=1.0 时视为比例，但明确 >1 按百分比）
+        if canonical != "max_stop_loss_1r_pct" and 0.0 < fv <= 1.0:
+            fv = fv * 100.0
+        lo, hi = bounds[canonical]
+        if fv < lo or fv > hi:
+            raise ValueError(f"{canonical}={val!r} 超出允许范围 [{lo}, {hi}]%")
+        out[canonical] = round(fv, 2)
+    return out or None
+
+
+def style_summary_for_agent(style_profile: str | None, risk_contract: dict[str, Any] | None = None) -> dict[str, Any]:
     prof = get_style_profile(style_profile)
+    contract = normalize_risk_contract(risk_contract) if isinstance(risk_contract, dict) else None
     return {
         "style_profile": prof["id"],
         "label": prof["label"],
         "data_access": "unrestricted",
         "hard_style_blocks": False,
+        "position_sizing_mode": "self_contract" if contract else "autonomous_soft_ref",
+        "self_risk_contract": contract,
         "f10_enabled": True,
         "max_daily_bars": prof["max_daily_bars"],
         "default_daily_bars": prof["default_daily_bars"],
         "ticks_limit": prof["ticks_limit"],
-        "max_single_position_pct": prof["max_single_position_pct"],
-        "max_total_position_pct": prof["max_total_position_pct"],
-        "max_stop_loss_1r_pct": prof["max_stop_loss_1r_pct"],
+        "max_single_position_pct": contract.get("max_single_position_pct", prof["max_single_position_pct"]) if contract else prof["max_single_position_pct"],
+        "max_total_position_pct": contract.get("max_total_position_pct", prof["max_total_position_pct"]) if contract else prof["max_total_position_pct"],
+        "max_stop_loss_1r_pct": contract.get("max_stop_loss_1r_pct", prof["max_stop_loss_1r_pct"]) if contract else prof["max_stop_loss_1r_pct"],
         "blocked_wake_rule_types": [],
         "default_cooldown_min": prof["default_cooldown_min"],
         "min_cooldown_min": prof["min_cooldown_min"],
@@ -236,11 +269,14 @@ def validate_style_order_limits(
     universe_detail: dict[str, Any] | None,
     preview: dict[str, Any] | None = None,
     force_override: bool = False,
+    risk_contract: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """计算初始流派参考提示（软提醒写入 warnings，不做人为流派硬拒单；真实风控交由 sim AMV 红灯处理）。"""
+    """按 Agent 自报契约（优先）或初始参考画像做言行一致性计量（软提醒写入 warnings，不扣系统统一违纪帽）。"""
+    _ = force_override
     prof = get_style_profile(style_profile)
+    contract = normalize_risk_contract(risk_contract) if isinstance(risk_contract, dict) else None
     if str(side or "").upper() != "BUY":
-        return {"style_profile": prof["id"], "breaches": [], "warnings": []}
+        return {"style_profile": prof["id"], "self_risk_contract": contract, "breaches": [], "warnings": []}
 
     proj_single, proj_total = compute_projected_position_pct(
         ts_code=ts_code, side=side, qty=qty, position_pct=position_pct,
@@ -248,23 +284,26 @@ def validate_style_order_limits(
         universe_detail=universe_detail, preview=preview,
     )
     warnings: list[str] = []
-    cap_single = float(prof["max_single_position_pct"])
-    cap_total = float(prof["max_total_position_pct"])
-    cap_sl = float(prof["max_stop_loss_1r_pct"])
+    prefix = "SELF_CONTRACT" if contract else "STYLE_REF"
+    cap_single = float((contract or {}).get("max_single_position_pct") or prof["max_single_position_pct"])
+    cap_total = float((contract or {}).get("max_total_position_pct") or prof["max_total_position_pct"])
+    cap_sl = float((contract or {}).get("max_stop_loss_1r_pct") or prof["max_stop_loss_1r_pct"])
 
     if proj_single is not None and proj_single > cap_single + 1e-6:
-        warnings.append(f"STYLE_REF_SINGLE_CAP:{proj_single:.1f}%>{cap_single:.0f}%")
+        warnings.append(f"{prefix}_SINGLE_CAP:{proj_single:.1f}%>{cap_single:.0f}%")
     if proj_total is not None and proj_total > cap_total + 1e-6:
-        warnings.append(f"STYLE_REF_TOTAL_CAP:{proj_total:.1f}%>{cap_total:.0f}%")
+        warnings.append(f"{prefix}_TOTAL_CAP:{proj_total:.1f}%>{cap_total:.0f}%")
 
     ref_px = float(order_price or quote_last or 0.0)
     if ref_px > 0 and stop_loss_1r is not None and 0 < float(stop_loss_1r) < ref_px:
         risk_pct = round((ref_px - float(stop_loss_1r)) / ref_px * 100.0, 2)
+        sl_tag = "SELF_CONTRACT_SL_WIDE" if contract else "STYLE_SL_WIDE"
         if risk_pct > cap_sl + 1e-6:
-            warnings.append(f"STYLE_SL_WIDE:{risk_pct:.2f}%>{cap_sl:.0f}%")
+            warnings.append(f"{sl_tag}:{risk_pct:.2f}%>{cap_sl:.0f}%")
 
     return {
         "style_profile": prof["id"],
+        "self_risk_contract": contract,
         "proj_single_pct": proj_single,
         "proj_total_pct": proj_total,
         "breaches": [],

@@ -60,11 +60,35 @@ def _snap_asof(snap: Dict[str, Any], idx_quotes: Dict[str, Dict[str, Any]]) -> O
 
 def _is_live_date_fresh(snap_d8: Optional[str], eod_d8: Optional[str], ctx: Any) -> bool:
     if not snap_d8 or (eod_d8 and snap_d8 <= eod_d8): return False
+    if _store._is_sim_replay(ctx):
+        sim_d8 = norm_date8(_store._sim_now(ctx))
+        return not (sim_d8 and snap_d8 != sim_d8)
     tc_today = None
     if callable(fn := getattr(getattr(ctx, "trade_clock", None), "status", None)):
         with contextlib.suppress(Exception):
             if isinstance((st := fn()), dict): tc_today = norm_date8(st.get("today"))
     return not (tc_today and snap_d8 != tc_today)
+
+
+def _load_replay_track_board_metrics(ctx: Any, target_date8: Any) -> Tuple[Dict[str, float], Dict[str, float], Optional[str]]:
+    d8 = norm_date8(target_date8)
+    if not d8 or not callable(pfn := getattr(ctx, "panel_json", None)): return {}, {}, None
+    with contextlib.suppress(Exception):
+        doc = pfn("amv_live_sector_track")
+        pts = (doc.get("dates") or {}).get(d8) if isinstance(doc, dict) else None
+        if isinstance(pts, list) and pts:
+            for pt in reversed(pts):
+                if isinstance(pt, dict) and isinstance(bds := pt.get("boards"), dict) and bds:
+                    real_m: Dict[str, float] = {}
+                    amv_m: Dict[str, float] = {}
+                    for bc, info in bds.items():
+                        if not isinstance(info, dict): continue
+                        if (rv := next((c for k in ("chg_w", "change_pct", "chg_e") if (c := as_float(info.get(k))) is not None), None)) is not None:
+                            real_m[str(bc)] = round(rv, 2)
+                        if (av := as_float(info.get("amv_pct"))) is not None:
+                            amv_m[str(bc)] = round(av, 2)
+                    return real_m, amv_m, str(pt.get("ts") or "") or None
+    return {}, {}, None
 
 def _load_members_by_board(ctx: Any, owner: Any = None) -> Dict[str, List[str]]:
     with contextlib.suppress(Exception), _store._db_conn(ctx, _store.POOL_DB, owner=owner) as conn:
@@ -87,12 +111,26 @@ def _load_members_by_board(ctx: Any, owner: Any = None) -> Dict[str, List[str]]:
     return {}
 
 def _live_base(ctx: Any, eod_date: Any, with_indices: bool = False) -> Tuple[Optional[tuple], str]:
-    use_live, phase = should_overlay(ctx, eod_date)
-    if not use_live: return None, phase
+    in_replay = _store._is_sim_replay(ctx)
+    eod_d8 = norm_date8(eod_date)
+    if in_replay:
+        sim_dt = _store._sim_now(ctx)
+        sim_d8 = sim_dt.strftime("%Y%m%d")
+        hm = (sim_dt.hour, sim_dt.minute)
+        if hm < (9, 25): return None, "pre_open"
+        if eod_d8 and eod_d8 >= sim_d8: return None, "post_close_solidified"
+        phase = "intraday" if hm < (15, 0) else "post_close_transition"
+    else:
+        use_live, phase = should_overlay(ctx, eod_date)
+        if not use_live: return None, phase
+        sim_d8 = None
     snap = get_live_snapshot(ctx, include_etf=False, allow_fetch=True, wait_s=1.0)
     idx_q = live_indices_safe(ctx, allow_fetch=True, wait_s=1.0) if with_indices else {}
     quotes = snap.get("quotes") if isinstance(snap.get("quotes"), dict) else {}
-    if (not quotes and not idx_q) or not _is_live_date_fresh(snap_d8 := _snap_date8(snap, idx_q), norm_date8(eod_date), ctx): return None, phase
+    snap_d8 = _snap_date8(snap, idx_q) or sim_d8
+    if in_replay and snap_d8 and _is_live_date_fresh(snap_d8, eod_d8, ctx):
+        return (snap, quotes, idx_q, snap_d8), phase
+    if (not quotes and not idx_q) or not _is_live_date_fresh(snap_d8, eod_d8, ctx): return None, phase
     return (snap, quotes, idx_q, snap_d8), phase
 
 def get_board_live_pct(ctx: Any, eod_date: Any, *, extra_codes: Optional[Iterable[str]] = None,
@@ -101,14 +139,16 @@ def get_board_live_pct(ctx: Any, eod_date: Any, *, extra_codes: Optional[Iterabl
     if base is None:
         return {}, phase, None
     snap, quotes, idx_q, snap_d8 = base
-    l2_track = load_l2_track_live_pct(ctx, snap_d8)
+    in_replay = _store._is_sim_replay(ctx)
+    rep_real, rep_amv, rep_ts = _load_replay_track_board_metrics(ctx, snap_d8) if in_replay else ({}, {}, None)
+    l2_track = rep_real or load_l2_track_live_pct(ctx, snap_d8)
     query_map: Dict[str, Any] = dict(_load_members_by_board(ctx, owner=owner))
     for k in ("ALL", *l2_track, *idx_q, *(s for c in (extra_codes or ()) if (s := str(c or "").strip()))):
         query_map.setdefault(k, ())
     q_idx = build_quote_index(quotes)
     board_pct = aggregate_board_pct(query_map, q_idx, l2_track_pct=l2_track, index_quotes=idx_q)
-    return board_pct, phase, {"trade_date": snap_d8, "date": fmt_date_dash(snap_d8), "asof": _snap_asof(snap, idx_q),
-                              "phase": phase, "snap": snap, "quote_index": q_idx, "index_quotes": idx_q}
+    return board_pct, phase, {"trade_date": snap_d8, "date": fmt_date_dash(snap_d8), "asof": _snap_asof(snap, idx_q) or rep_ts,
+                              "phase": phase, "snap": snap, "quote_index": q_idx, "index_quotes": idx_q, "board_amv_pct": rep_amv}
 
 def get_stock_live_quotes(ctx: Any, eod_date: Any) -> Tuple[Dict[str, Dict[str, Any]], str, Optional[Dict[str, Any]]]:
     base, phase = _live_base(ctx, eod_date, with_indices=False)

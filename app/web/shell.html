@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>作战面板 v2</title>
 <link rel="icon" type="image/x-icon" href="/static/panel-v2.ico" />
-<style id="shell-critical-boot">:where(html,body){background:#0f1218;color:#e6edf7}:where(html[data-theme-base="light"],html[data-theme-base="light"] body){background:#f5f7fb;color:#1b2230}:where(.sr-only){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}:where(.drawer){position:fixed;left:0;top:0;transform:translateX(-120%)}:where(.np-drawer){position:fixed;right:0;top:0;transform:translateX(120%)}</style>
+<style id="shell-critical-boot">:where(html,body){background:#0f1218;color:#e6edf7}:where(html[data-theme-base="light"],html[data-theme-base="light"] body){background:#f5f7fb;color:#1b2230}:where(.sr-only){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}:where(.drawer){position:fixed;left:0;top:0;transform:translateX(-120%)}:where(.np-drawer){position:fixed;right:0;top:0;transform:translateX(120%)}#bp-setup-capsule,#launcher-setup-row[hidden]{display:none!important}#launcher-setup-row{margin-top:8px}</style>
 <link rel="stylesheet" href="/static/themes.css" />
 <link rel="stylesheet" href="/static/shared/components.css" />
 <link rel="stylesheet" href="/static/shared/quad_celestial.css" />
@@ -113,12 +113,25 @@
         <div class="ai-mcp-box" id="ai-mcp-box"><div class="ai-mcp-hd">🔌 外部 AI 接入（MCP · Cherry Studio / Claude）</div><div class="ai-mcp-url" id="ai-mcp-url">http://127.0.0.1:8810/mcp</div><div class="row"><button type="button" class="btn" id="btn-mcp-copy-url">📋 复制地址</button><button type="button" class="btn" id="btn-mcp-copy-cfg">🧩 复制配置 JSON</button></div></div>
       </details>
     </div>
-    <div class="sec"><div class="sec-t">服务与插件</div><div class="row dr-ops-row"><button type="button" class="btn" id="btn-reload">↻ 重新加载插件</button><button type="button" class="btn" id="btn-restart">⚡ 重启面板</button></div><div class="msg" id="svc-msg"></div><div class="msg" id="core-version"></div></div>
+    <div class="sec"><div class="sec-t">服务与插件</div><div class="row dr-ops-row"><button type="button" class="btn" id="btn-reload">↻ 重新加载插件</button><button type="button" class="btn" id="btn-restart">⚡ 重启面板</button></div><div class="row dr-ops-row" id="launcher-setup-row" hidden><button type="button" class="btn" id="btn-launcher-setup">🧭 引导与更新中心</button></div><div class="msg" id="svc-msg"></div><div class="msg" id="core-version"></div></div>
   </div>
   <div class="dr-ft">作战面板 v2 · 开源主题包体系</div>
 </aside>
 <div class="s-panel" id="s-panel" hidden><div class="sp-hd"><input id="s-input" type="text" placeholder="代码 / 名称 / 拼音首字母" autocomplete="off" spellcheck="false" /><button type="button" id="s-close" aria-label="关闭">✕</button></div><div id="s-body" class="sp-body"></div></div>
 <div class="toast" id="toast" hidden></div>
+<span id="bp-setup-capsule" data-un="1" hidden aria-hidden="true"></span>
+<script>
+(function () {
+  var row = document.getElementById('launcher-setup-row');
+  var btn = document.getElementById('btn-launcher-setup');
+  if (!row || !btn) return;
+  btn.addEventListener('click', function () { location.href = '/setup'; });
+  fetch('/api/launcher/status', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    .then(function (r) { return r && r.ok ? r.json() : null; })
+    .then(function (d) { if (d && d.ok === true) row.hidden = false; })
+    .catch(function () {});
+})();
+</script>
 <script type="module" src="/static/shell.js"></script>
 <script type="module" src="/static/v2_note.js"></script>
 </body>

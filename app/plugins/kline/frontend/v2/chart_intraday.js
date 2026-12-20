@@ -30,7 +30,8 @@ export function normalizeIntradayPayload(payload) {
     }
   });
   const auction = (!isMulti && Array.isArray(p.auction)) ? p.auction.filter((a) => a && num(a.price) > 0) : [], dayDates = daysArr.map((d) => String(d?.date || ''));
-  return { ok: (filled > 0 || auction.length > 0) && preClose > 0, isMulti, days, slotsPerDay: spd, totalSlots, preClose, preFallback, close, high, low, pct, avg, avgPct, vol, amt, cumAmt, cumVol, times, dates, dayDates, auction, lastIdx, filled, maxVol, maxAmt, isPreOpenPlaceholder: !isMulti && auction.length > 0 && filled <= 2 && maxVol === 0 && maxAmt === 0, date: dayDates[dayDates.length - 1] || '' };
+  const preOpenWait = Boolean(!isMulti && p.pre_open_pending && filled === 0 && auction.length === 0 && preClose > 0);
+  return { ok: (filled > 0 || auction.length > 0 || preOpenWait) && preClose > 0, isMulti, days, slotsPerDay: spd, totalSlots, preClose, preFallback, close, high, low, pct, avg, avgPct, vol, amt, cumAmt, cumVol, times, dates, dayDates, auction, lastIdx, filled, maxVol, maxAmt, preOpenWait, isPreOpenPlaceholder: preOpenWait || (!isMulti && auction.length > 0 && filled <= 2 && maxVol === 0 && maxAmt === 0), date: dayDates[dayDates.length - 1] || '' };
 }
 export function computeIntradayBounds(series, opts) {
   const o = opts || {}, pre = num(o.preClose ?? series?.preClose); if (!(pre > 0)) return null;
@@ -134,8 +135,10 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   if (isZoomed) ctx.restore();
   if (!series.isMulti) {
     const preWait = series.filled === 0 || series.isPreOpenPlaceholder;
-    const hint = preWait ? (compact ? (mr.w >= 48 ? '竞价中' : '') : (mr.w >= 180 ? '集合竞价中 (09:15–09:25)，09:30 开盘后绘制连续分时' : '')) : (!compact && series.auction.length > 0 && series.filled <= 2 && series.maxVol > 0 && mr.w >= 180 ? '竞价已撮合，等待 09:30 连续开盘' : '');
-    if (hint) withCanvasAlpha(ctx, 0.72, () => { ctx.fillStyle = pal.dim; ctx.font = compact ? '10px sans-serif' : '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(hint, mr.x + mr.w * 0.5, midY - 14); });
+    const hint = series.preOpenWait
+      ? (compact ? (mr.w >= 48 ? '盘前待开盘' : '') : (mr.w >= 180 ? `🌅 盘前待开盘（昨收 ${bounds.preClose.toFixed(2)}）· 推进至竞价/开盘后自动绘线` : ''))
+      : (preWait ? (compact ? (mr.w >= 48 ? '竞价中' : '') : (mr.w >= 180 ? '集合竞价中 (09:15–09:25)，09:30 开盘后绘制连续分时' : '')) : (!compact && series.auction.length > 0 && series.filled <= 2 && series.maxVol > 0 && mr.w >= 180 ? '竞价已撮合，等待 09:30 连续开盘' : ''));
+    if (hint) withCanvasAlpha(ctx, 0.76, () => { ctx.fillStyle = pal.dim; ctx.font = compact ? '10px sans-serif' : '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(hint, mr.x + mr.w * 0.5, midY - 14); });
   }
   if (layout.showAuction) drawCallAuction(ctx, layout, series.auction, bounds.preClose, pal);
   drawSubBands(ctx, layout, series, pal, o.crosshair?.slotIdx ?? series.lastIdx); paintIntradayTradeMarkers(ctx, layout, series, o.trades, pal);

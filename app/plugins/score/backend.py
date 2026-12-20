@@ -42,9 +42,9 @@ _BAD_RULES = (
     ("p02_s2_subpeak_yin", None, "次高点巨阴", "加速后次高点巨量长阴派发(10日冷却)"),
     ("p02_s4_double_top_yin", None, "双头巨量阴", "近40日高位双头双巨量长阴出货"),
     ("is_st", "ST股", "ST股", "ST股风控封顶"),
-    ("f17_yin34_locked_3d", "突破口3/4阴量假突破", "假突破阴", "突破口3/4阴量假突破(硬封顶64.9)"),
+    ("f17_yin34_locked_3d", "突破口3/4阴量假突破", "假突破阴", "60日高点突破口3/4阴量假突破(硬封顶64.9)"),
     ("is_centipede", "蜈蚣图", "蜈蚣图", "上影频繁/蜈蚣图(硬封顶64.9)"),
-    ("is_dead_fish", "低波死鱼", "低波死鱼", "长期低波动死鱼(资金不活跃)"),
+    ("is_dead_fish", "低波死鱼", "低波死鱼", "低波无趋势·短线低弹性(禁入S级)"),
     (None, "高位放量长阴", "高位长阴", "高位放量长阴出货风险"),
     (None, "高位放量滞涨", "放量滞涨", "高位放量滞涨/长上影3日未收复(硬封顶64.9)"),
     (None, "弱板孤立暴涨", "弱板孤拉", "弱板块孤立暴涨诱多风险(硬封顶64.9)"),
@@ -60,6 +60,8 @@ _BAD_RULES = (
     (None, "60日翻倍高位", "60日翻倍", "近60日低点已翻倍，高位慎追"),
 )
 _X_COVERED = frozenset({"出货冷却期", "次高点巨阴", "双头巨量阴", "假突破阴", "蜈蚣图", "高位长阴", "放量滞涨", "弱板孤拉", "跌停锁死", "面值退市"})
+# 2026-12-19 三大窗口态标签 → 引擎 win_tag_meta 键（高位长阴=s1 / 放量滞涨=f4c / 假突破阴=f17）
+_WIN_TAG_META_KEYS = {"高位长阴": "s1", "放量滞涨": "f4c", "假突破阴": "f17"}
 _ADV_WARN_RULES = (
     ("低价警惕", "低价警惕", "股价低于2.0元，注意低价波动风险"),
     ("低流动性提示", "低流动性", "近5日均额1000-3000万，注意冲击成本"),
@@ -245,6 +247,31 @@ def _s1_cool_detail(row: Dict[str, Any]) -> str:
     return f"加速高位天量大阴出货冷却期(剩{rem}日)" if rem is not None else "加速高位天量大阴出货冷却期"
 
 
+def _win_tag_meta(row: Dict[str, Any]) -> Dict[str, Any]:
+    m = row.get("win_tag_meta")
+    if isinstance(m, str):
+        try:
+            m = json.loads(m)
+        except (ValueError, TypeError):
+            m = None
+    return m if isinstance(m, dict) else {}
+
+
+def _win_tag_note(row: Dict[str, Any], key: str) -> str:
+    """窗口态标签触发日附注（兼容旧快照无 win_tag_meta）：当日触发 / 前N日触发·未收复。"""
+    item = _win_tag_meta(row).get(key) if key else None
+    if not isinstance(item, dict):
+        return ""
+    try:
+        ago = int(item.get("ago"))
+    except (TypeError, ValueError):
+        return ""
+    if ago <= 0:
+        return "（当日触发）"
+    d = str(item.get("d") or "").strip()
+    return f"（前{ago}日 {d} 触发·未收复）" if d else f"（前{ago}日触发·未收复）"
+
+
 def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
     risk_flags, sec_tags = set(row.get("risk_flags") or []), set(row.get("sector_tags") or [])
     strat_tags_map = row.get("strat_tags") if isinstance(row.get("strat_tags"), dict) else {}
@@ -272,8 +299,10 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
         if rkey == "is_st" and dna_tox is not None and dna_tox >= 0.90:
             ak = int(row.get("dna_idio_akill_120") or 0)
             _add("bad", "独立恶庄", f"近250日独立恶庄毒性{dna_tox * 100:.0f}%(健康分{dna_sc:.0f},近120日独立A杀{ak}次)" if dna_sc is not None else f"近250日独立恶庄毒性{dna_tox * 100:.0f}%")
+        if rkey == "is_dead_fish" and row.get("is_low_vol_trend"):
+            continue
         if (rkey and row.get(rkey)) or (rflag and rflag in risk_flags):
-            _add("bad", lbl, det)
+            _add("bad", lbl, det + _win_tag_note(row, _WIN_TAG_META_KEYS.get(lbl, "")))
     if atag == "O" or ptag == "O":
         _add("bad", "过热封顶", "乖离过热/高位红线(硬封顶64.9)")
     if atag == "X" and not (_X_COVERED & alert_seen):
@@ -286,6 +315,7 @@ def _row_to_hint(row: Dict[str, Any]) -> tuple[list, Dict[str, Any]]:
     # 2) 橙色警示
     for cond, lbl, det in (
         (row.get("p02_s5_top_green_fat"), "顶部绿肥红瘦", "高位顶部阴量大于阳量(绿肥红瘦警惕)"),
+        (bool(row.get("is_dead_fish")) and bool(row.get("is_low_vol_trend")), "低波稳爬", "低波趋势上行·短线低弹性(禁入S级)"),
         ("V1巨阴未复" in risk_flags, "巨阴未复", "近60日存在未收复放量巨阴(提示，不封顶)"),
         (dna_tox is not None and 0.80 <= dna_tox < 0.90, "恶庄警惕", f"近250日独立恶庄毒性{(dna_tox or 0) * 100:.0f}%(健康分{dna_sc:.0f},偏高警惕)" if dna_sc is not None else f"近250日独立恶庄毒性{(dna_tox or 0) * 100:.0f}%(警惕)"),
         (row.get("p03_has_down_keyk_20d"), "向下关键K", "近20日存在未收复放量向下关键K压制"),

@@ -43,7 +43,7 @@ def _build_system_prompt(daily_md: str) -> str:
         "2. 个股排雷只体检数据中给出的「用户持仓池」与「当日选股池」，空池一行带过，严禁铺排未入选个股或全量 Top30。\n"
         "3. 直接输出纯 Markdown 正文，不要在最外层包裹 ```markdown 代码围栏。\n"
         "4. 严禁在 `🎯 一句话`、`📌 三件事`、`🚨 次日方向` 或正文中写半截话与 `...`/`…` 省略号，每条结论都必须精炼完整成句。\n"
-        "5. 全文面向人类阅读，严禁输出任何英文代码枚举或内部缩写（如 `NON_MAINLINE`、`BROKEN`、`INDEX_PRICE_BELOW`、`PRICE_BELOW`、`TTL`、`mkt_state3`、`stealth_dist`、`pp`），一律写成自然中文术语（仅 `**关键数**：AMV ...` 首段前缀保留 `AMV` 以点亮顶部 KPI 条）。\n\n"
+        "5. 全文面向人类阅读，严禁输出任何英文代码枚举或内部缩写（如 `NON_MAINLINE`、`BROKEN`、`INDEX_PRICE_BELOW`、`PRICE_BELOW`、`TTL`、`mkt_state3`、`pp`），一律写成自然中文术语（仅 `**关键数**：AMV ...` 首段前缀保留 `AMV` 以点亮顶部 KPI 条）。\n\n"
         f"【唯一复盘契约规范（自动同步自 references/daily-review.md）】\n{_extract_canonical_review_spec(daily_md)}"
     )
 
@@ -125,7 +125,6 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
     real_acct, real_pos = _read_json(panel / "real_account.json") or {}, _read_json(panel / "real_positions.json") or {}
     sel_pool, sel_doc = _read_json(panel / "selection_pool.json") or {}, _read_json(panel / "selection_latest.json") or {}
     v3_doc, score_doc = _read_json(panel / "amv_mainline_v3_latest.json") or {}, _read_json(out_dir / "score" / "latest.json") or {}
-    risk_doc = _read_json(panel / "risk_badges_latest.json") or {}
 
     sel_by_c6: dict[str, dict[str, Any]] = {}
     for g in (sel_doc.get("groups") or ()) if isinstance(sel_doc, dict) else ():
@@ -144,9 +143,6 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
             score_by_c6 = {_code6(k): v for k, v in rows.items() if isinstance(v, dict)}
         elif isinstance(rows, list):
             score_by_c6 = {_code6(v.get("code") or v.get("code6")): v for v in rows if isinstance(v, dict)}
-
-    m5_fresh = isinstance(risk_doc, dict) and str((risk_doc.get("meta") or {}).get("m5_asof") or "") == target_dash
-    risk_by_c6 = (risk_doc.get("by_code") or {}) if m5_fresh else {}
 
     pos_rows: list[tuple[Any, Any, Any, Any]] = []
     pos_sources = [
@@ -178,12 +174,10 @@ def collect_user_pools(target_dash: str) -> dict[str, Any]:
         v2_sn, v2_g = str(ml.get("sn") or ""), str(ml.get("g") or "")
         v3_sec = (v3_by_name.get(v2_sn) if v2_sn else None) or v3_by_name.get(str((v3_stock.get(c6) or {}).get("role_sector_name") or ""))
         v3_g = str((v3_sec or {}).get("grade") or "D") if v3_doc else v2_g
-        r3, stealth = (score_by_c6.get(c6) or {}).get("dna_r3_tox"), bool((risk_by_c6.get(c6) or {}).get("stealth_dist"))
+        r3, stealth = (score_by_c6.get(c6) or {}).get("dna_r3_tox"), False
         tags = ([f"v2:{v2_g}→v3:{v3_g}"] if (v2_g and v3_g and v2_g != v3_g) else ([f"v3:{v3_g}"] if v3_g else []))
         if r3 is not None and float(r3) >= 0.80:
             tags.append(f"R3高危{float(r3):.2f}")
-        if stealth:
-            tags.append("5m暗中派发")
         pm = pos_meta.get(c6) or {}
         rec: dict[str, Any] = {
             "code": str(raw_code or c6), "code6": c6, "name": str(raw_name or sr.get("name") or c6),

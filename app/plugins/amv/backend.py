@@ -244,4 +244,15 @@ def register(ctx: Any) -> APIRouter:
                  live: int = Query(default=0), scope: str = Query(default="board")) -> Dict[str, Any]:
         return build_amv_research(ctx, level=level, code=code, days=days, live=live, scope=scope)
 
+    def _prewarm_replay(wm8: str) -> Dict[str, Any]:
+        d8 = _norm_date8(wm8)
+        if not d8:
+            return {"ok": False}
+        w_iso = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}"
+        res = _research._rs_base(ctx, "L2", RS_DAYS_DEFAULT, owner=_owner(), w_iso_override=w_iso)
+        return {"ok": bool(res.get("ok")), "wm_iso": w_iso}
+
+    if callable(reg_hook := getattr(ctx, "register_hook", None)):
+        reg_hook("amv.prewarm_replay", _prewarm_replay)
+
     return router

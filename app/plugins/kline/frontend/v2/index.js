@@ -22,8 +22,8 @@ function loadScriptOnce(spec) {
   const fail = () => new Error(`${spec.src} 装载失败`), exist = document.querySelector(`script[data-kline-v2-vendor="${spec.key}"]`);
   if (exist) {
     if (exist.dataset.state === 'done') return Promise.resolve();
-    if (exist.dataset.state === 'error') return Promise.reject(fail());
-    return new Promise((res, rej) => { exist.addEventListener('load', () => res(), { once: true }); exist.addEventListener('error', () => rej(fail()), { once: true }); });
+    if (exist.dataset.state === 'error') { exist.remove?.(); }
+    else return new Promise((res, rej) => { exist.addEventListener('load', () => res(), { once: true }); exist.addEventListener('error', () => rej(fail()), { once: true }); });
   }
   return new Promise((res, rej) => {
     const s = Object.assign(document.createElement('script'), { async: false, src: spec.src });
@@ -34,7 +34,7 @@ function loadScriptOnce(spec) {
 }
 async function ensureVendors() {
   if (typeof document === 'undefined' || (typeof window !== 'undefined' && window.LightweightCharts && window.LightweightChartsDrawing)) return true;
-  if (!_vendorPromise) _vendorPromise = (async () => { for (const spec of VENDOR_SCRIPTS) await loadScriptOnce(spec); if (typeof window !== 'undefined' && !window.LightweightCharts) throw new Error('LightweightCharts 未就绪'); return true; })().catch((err) => { _vendorPromise = null; throw err; });
+  if (!_vendorPromise) _vendorPromise = (async () => { await Promise.all(VENDOR_SCRIPTS.map((spec) => loadScriptOnce(spec))); if (typeof window !== 'undefined' && !window.LightweightCharts) throw new Error('LightweightCharts 未就绪'); return true; })().catch((err) => { _vendorPromise = null; throw err; });
   return _vendorPromise;
 }
 function ensureHost() {
