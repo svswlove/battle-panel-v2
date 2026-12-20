@@ -67,14 +67,14 @@ function drawTianyanFlowBars(ctx, barVals, n, i0, i1, ts, hr, bm, pal, style) {
   if (!(maxA > 0)) return;
   const fancy = style !== 'classic', maxH = bm.height * 0.34;
   const bw = Math.max(1, Math.floor(barSpacing(ts) * hr * (fancy ? 0.56 : 0.44))), half = Math.floor(bw / 2);
-  const rad = Math.min(1.6 * hr, bw * 0.4), hiA = pal.isDark ? 0.48 : 0.42, loA = pal.isDark ? 0.14 : 0.12;
+  const rad = Math.min(1.6 * hr, bw * 0.4), hiA = pal.isDark ? 0.82 : 0.72, loA = pal.isDark ? 0.34 : 0.26;
   for (let i = Math.max(0, i0); i <= end; i += 1) {
     const v = num(barVals[i]); if (v == null || v === 0) continue;
     const lx = ts.logicalToCoordinate(i); if (lx == null) continue;
     const bx = Math.round(lx * hr) - half; if (bx < -bw || bx > bm.width + bw) continue;
     const bh = Math.max(1, Math.round((Math.abs(v) / maxA) * maxH)), y = bm.height - bh, col = v > 0 ? pal.up : pal.down;
     if (fancy) fillCapGrad(ctx, bx, y, bw, bh, rad, true, col, hiA, loA);
-    else withCanvasAlpha(ctx, 0.38, () => { ctx.fillStyle = col; ctx.fillRect(bx, y, bw, bh); });
+    else withCanvasAlpha(ctx, pal.isDark ? 0.74 : 0.64, () => { ctx.fillStyle = col; ctx.fillRect(bx, y, bw, bh); });
   }
 }
 export function createTianyanPrimitive(opts) {
