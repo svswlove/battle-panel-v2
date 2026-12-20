@@ -36,7 +36,7 @@ class SelectionPrefsBody(BaseModel):
     sigs: Optional[Dict[str, Any]] = None; boardOn: Optional[bool] = None; hot: Optional[Dict[str, Any]] = None
     maBy: Optional[Dict[str, Any]] = None; ntype: Optional[Dict[str, Any]] = None; mcap: Optional[Dict[str, Any]] = None
     liveGroups: Optional[List[str]] = None; mainline: Optional[str] = None; zgClean: Optional[bool] = None
-    top30Strats: Optional[List[str]] = None
+    top30Strats: Optional[List[str]] = None; byGroup: Optional[Dict[str, Any]] = None
 
 class SelectionPoolAddBody(BaseModel):
     code: str; name: str = ""; group: str = ""; sig: str = ""

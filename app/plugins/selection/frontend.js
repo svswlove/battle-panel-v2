@@ -38,14 +38,14 @@ export default {
       const showToast = (text) => { if (!S.el.toast) return; S.el.toast.textContent = text; S.el.toast.hidden = false; if (S.toastTimer) clearTimeout(S.toastTimer); S.toastTimer = setTimeout(() => { if (S.el.toast) S.el.toast.hidden = true; }, TOAST_MS); };
       const setStatus = (text, kind) => { const el = S.el.status; if (!el) return; el.hidden = !text; el.textContent = text || ''; if (text) el.className = kind === 'err' ? 'sel-err' : 'sel-okbar'; };
       const {
-        P, maOf, applyPrefs, pickPrefs, groupOf,
+        P, maOf, gfOf, setGf, syncActiveGroup, applyPrefs, pickPrefs, groupOf,
         top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta,
         activeFilterItems, computeView,
       } = createPrefsAndFilter(S);
-      const prefsPayload = () => ({ pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: !!P.boardOn, sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false }, maBy: P.maBy || {}, ntype: P.ntype || { on: false }, mcap: P.mcap || null, mainline: P.mainline || 'off', zgClean: P.zgClean !== false, top30Strats: Array.isArray(P.top30Strats) ? P.top30Strats.slice() : null, liveGroups: (S.liveScope || []).slice() });
+      const prefsPayload = () => ({ pools: P.pools, ma: P.ma, pin: P.pin, boards: P.boards, boardOn: !!P.boardOn, sigs: P.sigs || {}, inds: P.inds, cons: P.cons, hot: { on: false }, maBy: P.maBy || {}, ntype: P.ntype || { on: false }, mcap: P.mcap || null, mainline: P.mainline || 'off', zgClean: P.zgClean !== false, top30Strats: Array.isArray(P.top30Strats) ? P.top30Strats.slice() : null, byGroup: P.byGroup || {}, liveGroups: (S.liveScope || []).slice() });
       let etfCtl = null;
       const top30Api = { top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta };
-      const isEtf = () => S.mode === 'etf', tb = createToolbarRenderer({ S, P, maOf, groupOf, ...top30Api, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow }), pr = createPanelRenderer({ S, P, maOf, groupOf, ...top30Api });
+      const isEtf = () => S.mode === 'etf', tb = createToolbarRenderer({ S, P, maOf, gfOf, groupOf, ...top30Api, activeFilterItems, setStatus, setSrc, isEtf, isTradingNow }), pr = createPanelRenderer({ S, P, maOf, gfOf, groupOf, ...top30Api });
 
       const rowHtmlStock = (r, top) => {
         const inPool = S.poolSet.has(r.code), vetoList = ((r.score || {}).veto_reason || []).filter((x) => /^(V1|V2)/.test(String(x)));
@@ -106,13 +106,13 @@ export default {
       };
 
       const renderAll = () => {
-        S.zgClean = P.zgClean !== false;
+        syncActiveGroup();
         if (isEtf()) return etfCtl.renderAllEtf();
         ensureStratScore(S.group); tb.paintTop(); tb.paintTabs(); tb.paintFilterBar(); pr.paintPanels();
         tb.paintRegimeBanner(); tb.paintSnapshot(); computeView(); tb.paintSortBar(); tb.paintHead(); tb.paintStat(); paintRowsAndEmpty();
       };
       const repaint = (keepPanel) => {
-        S.zgClean = P.zgClean !== false; ensureStratScore(S.group); tb.paintFilterBar(); tb.paintTabs();
+        syncActiveGroup(); ensureStratScore(S.group); tb.paintFilterBar(); tb.paintTabs();
         if (!keepPanel) { S.html.panels = null; pr.paintPanels(); }
         tb.paintRegimeBanner(); computeView(); tb.paintSortBar(); tb.paintStat(); S.html.range = null; paintRowsAndEmpty();
       };
@@ -214,7 +214,7 @@ export default {
       Object.assign(S, { openLiveMenu: liveCtl.openLiveMenu, closeLiveMenu: liveCtl.closeLiveMenu, liveRefresh: liveCtl.liveRefresh, liveQuotes: liveCtl.liveQuotes, kickLive: liveCtl.kickLive, syncLiveBtn: liveCtl.syncLiveBtn, onSimClockChange: liveCtl.onSimClockChange });
       const slotsCtl = createSlotsController({ S, api, div, showToast, setStatus, load, armAction, pr, tb });
       S.slotsCtl = slotsCtl; S.syncSlotBtn = slotsCtl.syncSlotBtn;
-      const pa = createPanelActions({ S, P, maOf, pr, tb, ...top30Api, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel });
+      const pa = createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, ...top30Api, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel });
 
       const onScroll = () => {
         if (S.alive && S.kickLive) S.kickLive();
@@ -252,7 +252,7 @@ export default {
         const gt = t.closest('[data-g]');
         if (gt) {
           const key = gt.getAttribute('data-g');
-          if (key && key !== S.group) { Object.assign(S, { group: key, panel: '', regimeOpen: false, sortOpen: false, showLpWatch: false, html: Object.create(null) }); S.el.vp.scrollTop = 0; renderAll(); }
+          if (key && key !== S.group) { Object.assign(S, { group: key, panel: '', regimeOpen: false, sortOpen: false, showLpWatch: false, html: Object.create(null) }); syncActiveGroup(); S.el.vp.scrollTop = 0; renderAll(); }
           return;
         }
         const pb = t.closest('[data-pool]');

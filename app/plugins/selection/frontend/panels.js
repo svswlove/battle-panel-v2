@@ -1,7 +1,7 @@
 // 选股卡内联设置托盘（股票池 / 流通市值 / 自选板块 / 形态 / KDJ / 均线 / 长短期 / 全部筛选 / 选股池）
 import { POOLS, LS_MCAP } from './css.js';
 import { esc } from './cells.js';
-import { ZG_CLEAN_GROUPS, ML_FILTER_OPTS, maDefaultJ, normMcap } from './prefs.js';
+import { ZG_CLEAN_GROUPS, ML_GRADE_OPTS, isMlActive, maDefaultJ, normMcap } from './prefs.js';
 
 const POOL_PRESETS = [
   { key: 'main', label: '仅主板', pools: ['mainboard'] }, { key: 'main_cy', label: '主板+创', pools: ['mainboard', 'chinext'] },
@@ -12,9 +12,9 @@ const MCAP_PRESETS = [
   { key: '40-300', label: '40–300亿', min: '40', max: '300' }, { key: '50-500', label: '50–500亿', min: '50', max: '500' },
   { key: '100-', label: '≥100亿', min: '100', max: '' },
 ];
-const KDJ_PRESETS = [{ key: '0', label: 'J<0', val: 0 }, { key: '13', label: 'J<13', val: 13 }, { key: '50', label: 'J<50', val: 50 }, { key: '80', label: 'J<80', val: 80 }, { key: 'default', label: '恢复默认', val: null }];
-const MA_PRESETS = [{ key: '1.000', label: '严格 1.000', val: 1.0 }, { key: '0.995', label: '默认 0.995', val: 0.995 }, { key: '0.985', label: '宽松 0.985', val: 0.985 }];
-const PIN_PRESETS = [{ key: '80,30', label: '默认 ≥80/≤30', lo: 80, hi: 30 }, { key: '85,25', label: '更严 ≥85/≤25', lo: 85, hi: 25 }];
+const KDJ_PRESETS = [{ key: 'off', label: '不限', val: null }, { key: '0', label: 'J<0', val: 0 }, { key: '13', label: 'J<13', val: 13 }, { key: '50', label: 'J<50', val: 50 }, { key: '80', label: 'J<80', val: 80 }];
+const MA_PRESETS = [{ key: 'off', label: '不限', val: null }, { key: '1.000', label: '严格 1.000', val: 1.0 }, { key: '0.995', label: '默认 0.995', val: 0.995 }, { key: '0.985', label: '宽松 0.985', val: 0.985 }];
+const PIN_PRESETS = [{ key: 'off', label: '不限', lo: null, hi: null }, { key: '80,30', label: '默认 ≥80/≤30', lo: 80, hi: 30 }, { key: '85,25', label: '更严 ≥85/≤25', lo: 85, hi: 25 }];
 const LVL_BADGE = { L2: { cls: 'l2', text: 'L2' }, L3: { cls: 'l3', text: 'L3' }, CONCEPT: { cls: 'con', text: '概念' } };
 const MCAP_MAP = { none: ['', ''], '40-300': ['40', '300'], '50-500': ['50', '500'], '100-': ['100', ''] };
 
@@ -22,7 +22,7 @@ export const POOL_PRESET_MAP = Object.fromEntries(POOL_PRESETS.map((p) => [p.key
 const presetsBar = (list, attrFn, isOnFn) => `<div class="sel-presets">${list.map((p) => `<button type="button" class="sel-preset${isOnFn(p) ? ' on' : ''}" ${attrFn(p)}>${esc(p.label)}</button>`).join('')}</div>`;
 const chk = (attr, checked, label) => `<label class="sel-opt"><input type="checkbox" ${attr}${checked ? ' checked' : ''}><span>${label}</span></label>`;
 
-export function createPanelRenderer({ S, P, maOf, groupOf, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom }) {
+export function createPanelRenderer({ S, P, maOf, gfOf, groupOf, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom }) {
   const boardMatches = (raw) => {
     const cat = (S.opts && S.opts.catalog) || [], q = String(raw || '').trim();
     if (!q) return null;
@@ -51,17 +51,17 @@ export function createPanelRenderer({ S, P, maOf, groupOf, top30StrategyOptions,
     return list.map((x) => { const lv = LVL_BADGE[x.level] || { cls: '', text: x.level || '板块' }; return `<button type="button" class="sel-bsug-item" data-board-pick-code="${esc(x.code || '')}" data-board-pick-name="${esc(x.name || x.code || '')}" title="点击一键加入自选板块筛选"><span class="sel-bsug-lvl ${lv.cls}">${esc(lv.text)}</span><span>${esc(x.name || x.code)}</span></button>`; }).join('');
   };
   const paintBoardSuggestions = (raw) => { const box = S.el.panels && S.el.panels.querySelector('[data-board-sugs]'); if (box) box.innerHTML = boardSugsHtml(raw); };
-  const samePools = (arr) => (P.pools || []).slice().sort().join(',') === arr.slice().sort().join(',');
+  const samePools = (arr) => (gfOf(S.group).pools || []).slice().sort().join(',') === arr.slice().sort().join(',');
   const poolPresetsHtml = () => presetsBar(POOL_PRESETS, (p) => `data-pool-preset="${p.key}"`, (p) => samePools(p.pools));
-  const poolChecksHtml = () => { const onSet = new Set(P.pools || []); return `<div class="sel-opts">${POOLS.map((p) => `<label class="sel-opt" title="${esc(p.hint)}"><input type="checkbox" data-poolopt="${p.key}"${onSet.has(p.key) ? ' checked' : ''}><span>${esc(p.label)}</span></label>`).join('')}</div>`; };
+  const poolChecksHtml = () => { const onSet = new Set(gfOf(S.group).pools || []); return `<div class="sel-opts">${POOLS.map((p) => `<label class="sel-opt" title="${esc(p.hint)}"><input type="checkbox" data-poolopt="${p.key}"${onSet.has(p.key) ? ' checked' : ''}><span>${esc(p.label)}</span></label>`).join('')}</div>`; };
   const mcapControlsHtml = () => {
     const curMin = S.mcap.min === '' ? '' : String(S.mcap.min), curMax = S.mcap.max === '' ? '' : String(S.mcap.max);
     return presetsBar(MCAP_PRESETS, (p) => (p.ge40 ? 'data-act="mcap-ge40"' : `data-mcap-preset="${p.key}"`), (p) => curMin === p.min && curMax === p.max)
       + `<div class="sel-frow"><span class="sel-fpair"><label>流通市值</label><input type="number" step="10" min="0" data-mcap="min" placeholder="下限" value="${esc(curMin)}" aria-label="流通市值下限"><span>–</span><input type="number" step="10" min="0" data-mcap="max" placeholder="上限" value="${esc(curMax)}" aria-label="流通市值上限"><span>亿</span></span><button type="button" class="sel-mini" data-act="mcap-apply">应用</button></div>`;
   };
-  const kdjPresetsHtml = (m) => presetsBar(KDJ_PRESETS, (p) => `data-kdj-preset="${p.key}"`, (p) => p.val != null && m.kdjOn && Math.abs(Number(m.jMax) - p.val) < 1e-6);
-  const maPresetsHtml = (m) => presetsBar(MA_PRESETS, (p) => `data-ma-preset="${p.key}"`, (p) => m.maOn && Math.abs(Number(m.shortOverLong) - p.val) < 1e-6 && Math.abs(Number(m.closeOverLong) - p.val) < 1e-6);
-  const pinPresetsHtml = () => presetsBar(PIN_PRESETS, (p) => `data-pin-preset="${p.key}"`, (p) => P.pin.on && Number(P.pin.longMin) === p.lo && Number(P.pin.shortMax) === p.hi);
+  const kdjPresetsHtml = (m) => presetsBar(KDJ_PRESETS, (p) => `data-kdj-preset="${p.key}"`, (p) => p.val === null ? !m.kdjOn : (m.kdjOn && Math.abs(Number(m.jMax) - p.val) < 1e-6));
+  const maPresetsHtml = (m) => presetsBar(MA_PRESETS, (p) => `data-ma-preset="${p.key}"`, (p) => p.val === null ? !m.maOn : (m.maOn && Math.abs(Number(m.shortOverLong) - p.val) < 1e-6 && Math.abs(Number(m.closeOverLong) - p.val) < 1e-6));
+  const pinPresetsHtml = () => presetsBar(PIN_PRESETS, (p) => `data-pin-preset="${p.key}"`, (p) => p.lo === null ? !P.pin.on : (P.pin.on && Number(P.pin.longMin) === p.lo && Number(P.pin.shortMax) === p.hi));
   const sigChecksHtml = (sigs) => {
     const cur = P.sigs && P.sigs[S.group], on = (c) => !Array.isArray(cur) || cur.includes(c);
     return `<div class="sel-opts">${sigs.map((x) => `<label class="sel-opt" title="${esc(x.desc || x.code)}"><input type="checkbox" data-sigopt="${esc(x.code)}"${on(x.code) ? ' checked' : ''}><span>${esc(x.label)} · ${esc(x.desc || x.code)}</span></label>`).join('')}</div>`
@@ -95,12 +95,25 @@ export function createPanelRenderer({ S, P, maOf, groupOf, top30StrategyOptions,
     const wrap = (title, note, body, extra = '') => `<div class="sel-panel"><div class="sel-panel-hd"><b>${esc(title)}</b>${note ? `<span class="n">${esc(note)}</span>` : ''}<span class="sel-panel-acts">${extra}<button type="button" class="sel-mini" data-act="panel-close">关闭</button></span></div>${body}</div>`;
     if (kind === 'pool') return wrap('股票池', '不选任一板块＝不显示任何票', `${poolPresetsHtml()}${poolChecksHtml()}<div class="sel-hint">含 ST 必须同时选板块；未勾「含ST」时剔除 ST/*ST。板块归属按代码前缀判定：主板 60/00、创业板 30、科创板 688、北交所 92。</div>`);
     if (kind === 'mcap') return wrap('流通市值筛选', '按流通市值剔除过小庄股或超大盘', `${mcapControlsHtml()}<div class="sel-hint">设了上下限时，缺流通市值字段的标的一律滤除（不猜值）。点击「≥40亿」可一键切换防小盘噪音。</div>`);
+    if (kind === 'mainline') {
+      const gfNow = gfOf(S.group);
+      const presets = [
+        { key: 'off', label: '不限', on: !isMlActive(gfNow) },
+        { key: 'sa', label: 'S/A主线', on: gfNow.mlGrades.length === 2 && gfNow.mlGrades.includes('S') && gfNow.mlGrades.includes('A') && !gfNow.mlRole && !gfNow.mlNoC },
+        { key: 'noc', label: '剔C走坏', on: !gfNow.mlGrades.length && !gfNow.mlRole && gfNow.mlNoC },
+        { key: 'salc', label: 'S/A·龙/军', on: gfNow.mlGrades.length === 2 && gfNow.mlGrades.includes('S') && gfNow.mlGrades.includes('A') && gfNow.mlRole && !gfNow.mlNoC },
+      ];
+      const gradeChks = ML_GRADE_OPTS.map((g) => chk(`data-mlgrade="${g}"`, gfNow.mlGrades.includes(g), `${g} 主线`)).join('');
+      return wrap(`主线与角色 · ${S.group || ''}`, '主线等级组内 OR（不选=不限），与龙/军、剔C走坏正交叠加（本组独立记忆）',
+        `${presetsBar(presets, (p) => `data-mlpreset="${p.key}"`, (p) => p.on)}`
+        + `<div class="sel-opts">${gradeChks}${chk('data-mlrole="1"', gfNow.mlRole, '龙 / 军（个股角色）')}${chk('data-mlnoc="1"', gfNow.mlNoC, '剔除 C 走坏')}</div>`);
+    }
     if (kind === 'board') {
-      const arr = P.boards || [], list = arr.length
+      const arr = P.boards || [], gfNow = gfOf(S.group), list = arr.length
         ? arr.map((x, i) => `<span class="sel-brow">${chk(`data-boardon="${i}"`, x.on !== false, esc(x.name || x.code))}<span class="c">${x.code ? esc(x.code) : '按名称'}</span><button type="button" class="x" data-boarddel="${i}" title="从清单删除（需二次点击）">×</button></span>`).join('')
         : '<span class="sel-hint">清单为空 —— 输入关键词从目录点选，或点「同步自选池板块」。</span>';
-      return wrap('自选板块筛选', `自选池收藏 ${((S.opts && S.opts.favorites) || []).length} 项 · 目录 ${((S.opts && S.opts.catalog) || []).length} 项`,
-        `<div class="sel-opts">${chk('data-boardenable="1"', P.boardOn, '启用自选板块筛选')}</div><div class="sel-frow"><input type="text" data-boardadd-inp placeholder="搜索二级/三级行业或概念名称/代码，如 机器人 / 881153.TI"><button type="button" class="sel-mini" data-act="board-add">添加</button><button type="button" class="sel-mini" data-act="board-sync">同步自选池板块</button></div><div class="sel-bsugs" data-board-sugs>${boardSugsHtml('')}</div><div class="sel-blist">${list}</div><div class="sel-hint">按代码精确匹配个股的<b>二级行业 ∪ 三级行业 ∪ 概念</b>（任一命中即通过）；清单为空 = 不筛。</div>`);
+      return wrap('自选板块筛选', `清单全局共享 · 开关按组独立记忆（当前：${gfNow.boardOn && arr.length ? '已启用' : '不限'}）`,
+        `<div class="sel-frow"><input type="text" data-boardadd-inp placeholder="搜索二级/三级行业或概念名称/代码，如 机器人 / 881153.TI"><button type="button" class="sel-mini" data-act="board-add">添加</button><button type="button" class="sel-mini" data-act="board-sync">同步自选池板块</button>${gfNow.boardOn ? '<button type="button" class="sel-mini" data-act="board-off">关闭筛选（不限）</button>' : ''}</div><div class="sel-bsugs" data-board-sugs>${boardSugsHtml('')}</div><div class="sel-blist">${list}</div><div class="sel-hint">添加或同步板块自动开启筛选；按代码精确匹配二级行业 ∪ 三级行业 ∪ 概念。</div>`);
     }
     if (kind === 'top30strats') {
       return wrap('精选Top30 参与策略', '自由勾选哪些战法进入精选观察池，取消后自动按打分重排补位',
@@ -108,22 +121,23 @@ export function createPanelRenderer({ S, P, maOf, groupOf, top30StrategyOptions,
     }
     if (kind === 'sig') return wrap(`显示形态 · ${(groupOf(S.group) || {}).name || S.group}`, '不勾＝一种都不显示（如实空，不回退全开）', sigChecksHtml(sigs));
     if (kind === 'kdj') {
-      return wrap(`KDJ 过滤 · ${S.group || ''}`, `本组独立记忆，默认 J<${maDefaultJ(S.group)}`, `<div class="sel-opts">${chk('data-kdj-on="1"', m.kdjOn, '启用 KDJ 过滤（J < 上限）')}</div>${kdjPresetsHtml(m)}<div class="sel-frow"><label>J 上限</label><input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}"></div><div class="sel-hint">缺 J 值即判不通过，不插值、不补 0。${S.group === '周B1' ? '周线组默认 <b>0</b>（周线 KDJ 小于 0 才有意义）。' : ''}</div>`);
+      return wrap(`KDJ 过滤 · ${S.group || ''}`, `单层直选 · 选预设或填阈值即启用，点「不限」关闭（默认 J<${maDefaultJ(S.group)}）`, `${kdjPresetsHtml(m)}<div class="sel-frow"><label>J 上限</label><input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}"></div><div class="sel-hint">缺 J 值即判不通过，不插值、不补 0。${S.group === '周B1' ? '周线组默认 <b>0</b>。' : ''}</div>`);
     }
     if (kind === 'ma') {
-      return wrap(`均线过滤 · ${S.group || ''}`, '本组独立记忆，默认 0.995', `<div class="sel-opts">${chk('data-ma-on="1"', m.maOn, '启用均线过滤（白线≥黄线、收盘≥黄线）')}</div>${maPresetsHtml(m)}<div class="sel-frow"><span class="sel-fpair"><label>白线 ≥ 黄线 ×</label><input type="number" step="0.001" data-ma="shortOverLong" value="${esc(m.shortOverLong)}"></span><span class="sel-fpair"><label>收盘 ≥ 黄线 ×</label><input type="number" step="0.001" data-ma="closeOverLong" value="${esc(m.closeOverLong)}"></span></div><div class="sel-hint">白线＝短期均线 · 黄线＝长期均线（与走势列同源）。默认 0.995（0.5% 容差）；缺值即判不通过。</div>`);
+      return wrap(`均线过滤 · ${S.group || ''}`, '单层直选 · 选预设或填系数即启用，点「不限」关闭（默认 0.995）', `${maPresetsHtml(m)}<div class="sel-frow"><span class="sel-fpair"><label>白线 ≥ 黄线 ×</label><input type="number" step="0.001" data-ma="shortOverLong" value="${esc(m.shortOverLong)}"></span><span class="sel-fpair"><label>收盘 ≥ 黄线 ×</label><input type="number" step="0.001" data-ma="closeOverLong" value="${esc(m.closeOverLong)}"></span></div><div class="sel-hint">白线＝短期均线 · 黄线＝长期均线；缺值判不通过。</div>`);
     }
-    if (kind === 'pin') return wrap('单针长短期过滤', 'needle_daily_builder.needle_signals 口径', `<div class="sel-opts">${chk('data-pin-on="1"', P.pin.on, '启用长短期 RSV 过滤')}</div>${pinPresetsHtml()}<div class="sel-frow"><span class="sel-fpair"><label>长 RSV ≥</label><input type="number" step="1" data-pin="longMin" value="${esc(P.pin.longMin)}"></span><span class="sel-fpair"><label>短 RSV ≤</label><input type="number" step="1" data-pin="shortMax" value="${esc(P.pin.shortMax)}"></span></div><div class="sel-hint">长 RSV 衡量大周期低位，短 RSV 衡量短线超卖；缺值判不通过。</div>`);
-    if (kind === 'all') {
-      const mlKey = P.mainline || 'off', boardsOn = (P.boards || []).filter((x) => x.on !== false).length, boardsAll = (P.boards || []).length;
-      return wrap(`全部筛选 · ${S.group || ''}`, '全局与当前分组条件一站式查看与调整',
-        `<div class="sel-all-grid"><div class="sel-all-sec"><div class="sel-all-title">股票池</div>${poolPresetsHtml()}${poolChecksHtml()}</div>`
-        + `<div class="sel-all-sec"><div class="sel-all-title">流通市值</div>${mcapControlsHtml()}</div>`
-        + `<div class="sel-all-sec"><div class="sel-all-title">0AMV 主线与角色</div><div class="sel-seg" role="group" aria-label="0AMV 主线筛选">${ML_FILTER_OPTS.map((o) => `<button type="button" class="sel-seg-btn${mlKey === o.key ? ' on' : ''}" data-mlopt="${o.key}" title="${esc(o.tip)}">${esc(o.label)}</button>`).join('')}</div><div class="sel-hint" style="margin:2px 0 0">基于 amv_mainline_latest.json 主线池，即点即滤。</div></div>`
-        + `<div class="sel-all-sec"><div class="sel-all-title"><span>自选板块</span><span class="mut">${boardsOn} / ${boardsAll} 项启用</span></div><div class="sel-frow">${chk('data-boardenable="1"', P.boardOn, '启用自选板块筛选')}<button type="button" class="sel-mini" data-panel="board">管理板块清单</button><button type="button" class="sel-mini" data-act="board-sync">同步收藏</button></div></div>`
-        + `<div class="sel-all-sec"><div class="sel-all-title">形态与结构（${esc(S.group || '')}）</div><div class="sel-opts">${ZG_CLEAN_GROUPS.has(S.group) ? chk('data-zgclean-chk="1"', P.zgClean !== false, '精纯公式') : ''}${chk('data-ntype-chk="1"', P.ntype && P.ntype.on, 'N型结构剔破')}</div>${S.group === '精选Top30' ? top30StratsHtml() : ''}${sigs.length > 1 ? sigChecksHtml(sigs) : ''}</div>`
-        + `<div class="sel-all-sec"><div class="sel-all-title">技术指标（${esc(S.group || '')} 独立记忆）</div><div class="sel-frow"><span class="sel-fpair">${chk('data-kdj-on="1"', m.kdjOn, 'KDJ J &lt;')}<input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}"></span>${kdjPresetsHtml(m)}</div><div class="sel-frow">${chk('data-ma-on="1"', m.maOn, '均线')}<span class="sel-fpair"><label>白/黄≥</label><input type="number" step="0.001" data-ma="shortOverLong" value="${esc(m.shortOverLong)}"></span><span class="sel-fpair"><label>收/黄≥</label><input type="number" step="0.001" data-ma="closeOverLong" value="${esc(m.closeOverLong)}"></span></div>${S.group === '单针' ? `<div class="sel-frow">${chk('data-pin-on="1"', P.pin.on, '长短期')}<span class="sel-fpair"><label>长≥</label><input type="number" step="1" data-pin="longMin" value="${esc(P.pin.longMin)}"></span><span class="sel-fpair"><label>短≤</label><input type="number" step="1" data-pin="shortMax" value="${esc(P.pin.shortMax)}"></span></div>` : ''}</div></div>`,
-        '<button type="button" class="sel-mini" data-act="reset-all">重置全部</button>');
+    if (kind === 'pin') return wrap('单针长短期过滤', '单层直选 · 注意：严阈值可能滤除大部分白金针', `${pinPresetsHtml()}<div class="sel-frow"><span class="sel-fpair"><label>长 RSV ≥</label><input type="number" step="1" data-pin="longMin" value="${esc(P.pin.longMin)}"></span><span class="sel-fpair"><label>短 RSV ≤</label><input type="number" step="1" data-pin="shortMax" value="${esc(P.pin.shortMax)}"></span></div>`);
+    if (kind === 'more' || kind === 'all') {
+      const gfNow = gfOf(S.group), boardsOn = (P.boards || []).filter((x) => x.on !== false).length, boardsAll = (P.boards || []).length;
+      return wrap(`更多筛选 · ${S.group || ''}`, '单层直选，按当前策略组独立记忆（选预设/填值即启用，点「不限」关闭）',
+        `<div class="sel-all-grid">`
+        + `<div class="sel-all-sec"><div class="sel-all-title"><span>自选板块</span><span class="mut">${gfNow.boardOn && boardsOn ? `启用 ${boardsOn}/${boardsAll}` : '不限'}</span></div><div class="sel-frow"><button type="button" class="sel-mini" data-panel="board">管理板块清单</button><button type="button" class="sel-mini" data-act="board-sync">同步收藏</button>${gfNow.boardOn ? '<button type="button" class="sel-mini" data-act="board-off">不限（关闭）</button>' : ''}</div></div>`
+        + `<div class="sel-all-sec"><div class="sel-all-title">结构过滤</div><div class="sel-opts">${chk('data-ntype-chk="1"', gfNow.ntype && gfNow.ntype.on, 'N型结构剔破')}</div></div>`
+        + `<div class="sel-all-sec"><div class="sel-all-title">KDJ（${esc(S.group || '')}）</div>${kdjPresetsHtml(m)}<div class="sel-frow"><label>J &lt;</label><input type="number" step="0.5" data-kdj="jMax" value="${esc(m.jMax)}"></div></div>`
+        + `<div class="sel-all-sec"><div class="sel-all-title">均线（${esc(S.group || '')}）</div>${maPresetsHtml(m)}<div class="sel-frow"><span class="sel-fpair"><label>白/黄≥</label><input type="number" step="0.001" data-ma="shortOverLong" value="${esc(m.shortOverLong)}"></span><span class="sel-fpair"><label>收/黄≥</label><input type="number" step="0.001" data-ma="closeOverLong" value="${esc(m.closeOverLong)}"></span></div></div>`
+        + (S.group === '单针' ? `<div class="sel-all-sec"><div class="sel-all-title">单针长短期（${P.pin.on ? `≥${esc(P.pin.longMin)}/≤${esc(P.pin.shortMax)}` : '不限'}）</div>${pinPresetsHtml()}<div class="sel-frow"><span class="sel-fpair"><label>长≥</label><input type="number" step="1" data-pin="longMin" value="${esc(P.pin.longMin)}"></span><span class="sel-fpair"><label>短≤</label><input type="number" step="1" data-pin="shortMax" value="${esc(P.pin.shortMax)}"></span></div><div class="sel-hint" style="margin:2px 0 0">提示：黄金针内置长≥79/短≤30，设过严会滤掉大部分白金针。</div></div>` : '')
+        + `</div>`,
+        '<button type="button" class="sel-mini" data-act="reset-all">重置本组</button>');
     }
     if (kind === 'poolview') {
       const pool = S.pool || {}, items = (pool.items || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0)), slots = pool.slots || [];
@@ -139,7 +153,7 @@ export function createPanelRenderer({ S, P, maOf, groupOf, top30StrategyOptions,
   return { boardMatches, boardSuggestions, paintBoardSuggestions, paintPanels };
 }
 
-export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel }) {
+export function createPanelActions({ S, P, maOf, gfOf, setGf, pr, tb, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, savePrefs, writeMa, armAction, showToast, repaint, repaintSearchOnly, setPanel }) {
   const commit = (keepPanel) => { savePrefs(); S.el.vp.scrollTop = 0; repaint(keepPanel); };
   const applyTop30Strats = (nextArr, keepPanel) => {
     const opts = top30StrategyOptions(), order = opts.map((o) => o.key), def = top30DefaultStrats();
@@ -156,7 +170,7 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
     else { const lo = S.el.panels.querySelector('[data-mcap="min"]'), hi = S.el.panels.querySelector('[data-mcap="max"]'); loV = lo ? parseFloat(lo.value) : NaN; hiV = hi ? parseFloat(hi.value) : NaN; }
     S.mcap = normMcap({ min: isFinite(loV) ? loV : '', max: isFinite(hiV) ? hiV : '' });
     try { localStorage.setItem(LS_MCAP, JSON.stringify(S.mcap)); } catch (e) { /* ignore */ }
-    P.mcap = { ...S.mcap }; commit(!!keepPanel);
+    setGf(S.group, { mcap: { ...S.mcap } }); commit(!!keepPanel);
   };
   S.applyMcap = applyMcap;
 
@@ -164,7 +178,7 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
     const item = { code: String(code || ''), name: String(name || code || ''), on: true };
     if (!item.code && !item.name) return;
     if (!(P.boards || []).some((x) => (item.code && x.code === item.code) || (!item.code && x.name === item.name))) P.boards.push(item);
-    P.boardOn = true; commit();
+    setGf(S.group, { boardOn: true }); commit();
   };
 
   const addBoardFromInput = () => {
@@ -177,25 +191,37 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
   const clearFilter = (key) => {
     if (key === 'search') { S.query = ''; S.el.vp.scrollTop = 0; repaintSearchOnly(); tb.paintFilterBar(); return; }
     if (key === 'mcap') return applyMcap('', '');
-    if (key === 'grade' || key === 'pconly') { if (key === 'grade') S.gradeFilter = ''; else S.pcOnly = false; S.el.vp.scrollTop = 0; repaint(); return; }
+    if (key === 'grade') { setGf(S.group, { grades: [] }); commit(); return; }
     if (key === 'kdj' || key === 'ma') { writeMa({ [key === 'kdj' ? 'kdjOn' : 'maOn']: false }); S.el.vp.scrollTop = 0; repaint(); return; }
-    const mut = { pool: () => { P.pools = POOLS.map((p) => p.key); }, mainline: () => { P.mainline = 'off'; }, board: () => { P.boardOn = false; }, sig: () => { delete P.sigs[S.group]; }, ntype: () => { P.ntype = { on: false }; }, zgclean: () => { P.zgClean = false; }, pin: () => { P.pin.on = false; }, top30strats: () => { P.top30Strats = null; } }[key];
+    const mut = {
+      pool: () => setGf(S.group, { pools: POOLS.map((p) => p.key) }),
+      mainline: () => setGf(S.group, { mlGrades: [], mlRole: false, mlNoC: false }),
+      board: () => setGf(S.group, { boardOn: false }),
+      sig: () => { delete P.sigs[S.group]; },
+      ntype: () => setGf(S.group, { ntype: { on: false } }),
+      zgclean: () => setGf(S.group, { zgClean: false }),
+      pin: () => { P.pin.on = false; },
+      top30strats: () => { P.top30Strats = null; },
+    }[key];
     if (mut) mut();
     commit();
   };
   const resetAllFilters = () => {
-    P.pools = POOLS.map((p) => p.key); S.mcap = { min: '', max: '' }; P.mcap = { min: '', max: '' };
+    S.mcap = { min: '', max: '' };
     try { localStorage.setItem(LS_MCAP, JSON.stringify(S.mcap)); } catch (e) { /* ignore */ }
-    Object.assign(P, { mainline: 'off', boardOn: false, ntype: { on: false }, zgClean: true }); P.pin.on = false; delete P.sigs[S.group];
+    setGf(S.group, { pools: POOLS.map((p) => p.key), mcap: { min: '', max: '' }, mlGrades: [], mlRole: false, mlNoC: false, boardOn: false, ntype: { on: false }, zgClean: true, grades: [] });
+    if (S.group === '单针') P.pin.on = false;
+    delete P.sigs[S.group];
     if (S.group === '精选Top30') P.top30Strats = null;
     const mCur = { ...maOf(S.group), kdjOn: false, maOn: false }; P.maBy = P.maBy || {}; P.maBy[S.group] = mCur;
     if (S.group === 'B1') P.ma = { ...(P.ma || {}), ...mCur };
-    S.query = ''; S.gradeFilter = ''; S.pcOnly = false; commit(); showToast('已重置当前筛选条件');
+    S.query = ''; commit(); showToast(`已重置「${S.group || '当前'}」筛选条件`);
   };
 
   const ACTS = {
     'panel-close': () => { S.panel = ''; S.html.panels = null; pr.paintPanels(); tb.paintFilterBar(); tb.paintTop(); },
     'mcap-apply': () => applyMcap(), 'reset-all': resetAllFilters, 'board-add': addBoardFromInput,
+    'board-off': () => { setGf(S.group, { boardOn: false }); commit(S.panel === 'board' || S.panel === 'more'); },
     'mcap-ge40': () => applyMcap((String(S.mcap.min) === '40' && S.mcap.max === '') ? '' : '40', ''),
     'search-clear': () => { S.query = ''; S.el.vp.scrollTop = 0; repaintSearchOnly(); tb.paintFilterBar(); },
     'board-sync': () => {
@@ -204,7 +230,7 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
       const have = new Set((P.boards || []).map((x) => x.code).filter(Boolean));
       let added = 0;
       favs.forEach((f) => { if (f.code && !have.has(f.code)) { P.boards.push({ code: f.code, name: f.name || f.code, on: true }); have.add(f.code); added++; } });
-      if (added) P.boardOn = true;
+      if (added) setGf(S.group, { boardOn: true });
       savePrefs(); repaint(); showToast(added ? `已同步 ${added} 个板块` : '清单已是最新');
     },
     'sig-all': () => { delete P.sigs[S.group]; commit(); }, 'sig-none': () => { P.sigs[S.group] = []; commit(); },
@@ -213,25 +239,39 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
   };
 
   const handleFilterClick = (t) => {
-    const mlBtn = t.closest('[data-mlopt]'); if (mlBtn) { const v = mlBtn.getAttribute('data-mlopt'); if (v && v !== P.mainline) { P.mainline = v; commit(); } return true; }
-    const grBtn = t.closest('[data-grade]'); if (grBtn) { const gv = grBtn.getAttribute('data-grade') || '', next = (gv && S.gradeFilter === gv) ? '' : gv; if (next !== S.gradeFilter) { S.gradeFilter = next; S.el.vp.scrollTop = 0; repaint(); } return true; }
+    const mlp = t.closest('[data-mlpreset]');
+    if (mlp) {
+      const k = mlp.getAttribute('data-mlpreset');
+      if (k === 'off') setGf(S.group, { mlGrades: [], mlRole: false, mlNoC: false });
+      else if (k === 'sa') setGf(S.group, { mlGrades: ['S', 'A'], mlRole: false, mlNoC: false });
+      else if (k === 'noc') setGf(S.group, { mlGrades: [], mlRole: false, mlNoC: true });
+      else if (k === 'salc') setGf(S.group, { mlGrades: ['S', 'A'], mlRole: true, mlNoC: false });
+      commit(false); return true;
+    }
+    const grBtn = t.closest('[data-grade]');
+    if (grBtn) {
+      const gv = grBtn.getAttribute('data-grade') || '';
+      if (!gv) { setGf(S.group, { grades: [] }); commit(); return true; }
+      const cur = new Set(gfOf(S.group).grades);
+      if (cur.has(gv)) cur.delete(gv); else cur.add(gv);
+      setGf(S.group, { grades: Array.from(cur) }); commit(); return true;
+    }
     const tog = t.closest('[data-toggle]');
     if (tog) {
-      const k = tog.getAttribute('data-toggle');
+      const k = tog.getAttribute('data-toggle'), gfNow = gfOf(S.group);
       const togMap = {
-        zgclean: () => { P.zgClean = !(P.zgClean !== false); commit(); },
-        pconly: () => { S.pcOnly = !S.pcOnly; S.el.vp.scrollTop = 0; repaint(); },
-        ntype: () => { P.ntype = { on: !(P.ntype && P.ntype.on) }; commit(); },
+        zgclean: () => { setGf(S.group, { zgClean: !(gfNow.zgClean !== false) }); commit(); },
+        ntype: () => { setGf(S.group, { ntype: { on: !(gfNow.ntype && gfNow.ntype.on) } }); commit(); },
         kdj: () => { writeMa({ kdjOn: !maOf(S.group).kdjOn }); S.el.vp.scrollTop = 0; repaint(); },
         ma: () => { writeMa({ maOn: !maOf(S.group).maOn }); S.el.vp.scrollTop = 0; repaint(); },
         pin: () => { P.pin.on = !P.pin.on; commit(); },
-        board: () => { if (!(P.boards || []).length) setPanel('board'); else { P.boardOn = !P.boardOn; commit(); } },
+        board: () => { if (!(P.boards || []).length) setPanel('board'); else { setGf(S.group, { boardOn: !gfNow.boardOn }); commit(); } },
       };
       if (togMap[k]) { togMap[k](); return true; }
     }
     const pan = t.closest('[data-panel]'); if (pan) { setPanel(pan.getAttribute('data-panel')); return true; }
     const clrF = t.closest('[data-clear-filter]'); if (clrF) { clearFilter(clrF.getAttribute('data-clear-filter')); return true; }
-    const pp = t.closest('[data-pool-preset]'); if (pp) { const arr = POOL_PRESET_MAP[pp.getAttribute('data-pool-preset')]; if (arr) { P.pools = arr.slice(); commit(); } return true; }
+    const pp = t.closest('[data-pool-preset]'); if (pp) { const arr = POOL_PRESET_MAP[pp.getAttribute('data-pool-preset')]; if (arr) { setGf(S.group, { pools: arr.slice() }); commit(); } return true; }
     const tp = t.closest('[data-top30-preset]');
     if (tp) {
       const k = tp.getAttribute('data-top30-preset'), def = top30DefaultStrats(), all = top30StrategyOptions().map((o) => o.key);
@@ -242,9 +282,9 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
       return true;
     }
     const mp = t.closest('[data-mcap-preset]'); if (mp) { const mv = MCAP_MAP[mp.getAttribute('data-mcap-preset')]; if (mv) applyMcap(mv[0], mv[1]); return true; }
-    const kp = t.closest('[data-kdj-preset]'); if (kp) { const k = kp.getAttribute('data-kdj-preset'); if (k === 'default') writeMa({ jMax: maDefaultJ(S.group) }); else { const v = parseFloat(k); if (isFinite(v)) writeMa({ jMax: v, kdjOn: true }); } S.el.vp.scrollTop = 0; repaint(); return true; }
-    const map = t.closest('[data-ma-preset]'); if (map) { const v = parseFloat(map.getAttribute('data-ma-preset')); if (isFinite(v)) { writeMa({ shortOverLong: v, closeOverLong: v, maOn: true }); S.el.vp.scrollTop = 0; repaint(); } return true; }
-    const pinp = t.closest('[data-pin-preset]'); if (pinp) { const [lo, hi] = String(pinp.getAttribute('data-pin-preset') || '').split(',').map(parseFloat); if (isFinite(lo) && isFinite(hi)) { Object.assign(P.pin, { longMin: lo, shortMax: hi, on: true }); commit(); } return true; }
+    const kp = t.closest('[data-kdj-preset]'); if (kp) { const k = kp.getAttribute('data-kdj-preset'); if (k === 'off') writeMa({ kdjOn: false }); else { const v = parseFloat(k); if (isFinite(v)) writeMa({ jMax: v, kdjOn: true }); } S.el.vp.scrollTop = 0; repaint(false); return true; }
+    const map = t.closest('[data-ma-preset]'); if (map) { const k = map.getAttribute('data-ma-preset'); if (k === 'off') writeMa({ maOn: false }); else { const v = parseFloat(k); if (isFinite(v)) writeMa({ shortOverLong: v, closeOverLong: v, maOn: true }); } S.el.vp.scrollTop = 0; repaint(false); return true; }
+    const pinp = t.closest('[data-pin-preset]'); if (pinp) { const k = pinp.getAttribute('data-pin-preset'); if (k === 'off') { P.pin.on = false; commit(false); } else { const [lo, hi] = String(k || '').split(',').map(parseFloat); if (isFinite(lo) && isFinite(hi)) { Object.assign(P.pin, { longMin: lo, shortMax: hi, on: true }); commit(false); } } return true; }
     const bpick = t.closest('[data-board-pick-code]'); if (bpick) { addBoardItem(bpick.getAttribute('data-board-pick-code'), bpick.getAttribute('data-board-pick-name')); return true; }
     const bdel = t.closest('[data-boarddel]'); if (bdel) { armAction(bdel, '×', '确认删？', 'x', () => { const i = Number(bdel.getAttribute('data-boarddel')); if (!isNaN(i)) P.boards.splice(i, 1); if (!P.boards.length) P.boardOn = false; savePrefs(); repaint(); }); return true; }
     const act = t.closest('[data-act]');
@@ -256,8 +296,10 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
   };
   const handleFilterChange = (t) => {
     const g = (a) => t.getAttribute(a);
-    if (g('data-poolopt')) { const set = new Set(P.pools || []); set[t.checked ? 'add' : 'delete'](g('data-poolopt')); P.pools = POOLS.map((p) => p.key).filter((k) => set.has(k)); return commit(); }
-    if (g('data-boardenable')) { P.boardOn = !!t.checked; return commit(S.panel === 'board'); }
+    if (g('data-mlgrade')) { const cur = new Set(gfOf(S.group).mlGrades); cur[t.checked ? 'add' : 'delete'](g('data-mlgrade')); setGf(S.group, { mlGrades: Array.from(cur) }); return commit(true); }
+    if (g('data-mlrole')) { setGf(S.group, { mlRole: !!t.checked }); return commit(true); }
+    if (g('data-mlnoc')) { setGf(S.group, { mlNoC: !!t.checked }); return commit(true); }
+    if (g('data-poolopt')) { const set = new Set(gfOf(S.group).pools || []); set[t.checked ? 'add' : 'delete'](g('data-poolopt')); setGf(S.group, { pools: POOLS.map((p) => p.key).filter((k) => set.has(k)) }); return commit(); }
     if (g('data-boardon') != null) { const i = Number(g('data-boardon')); if (P.boards[i]) P.boards[i].on = !!t.checked; savePrefs(); return repaint(S.panel === 'board'); }
     if (g('data-top30-strat')) {
       const key = g('data-top30-strat'), cur = new Set(top30SelectedStrats());
@@ -270,12 +312,11 @@ export function createPanelActions({ S, P, maOf, pr, tb, top30StrategyOptions, t
       if (cur.size === sigs.length) delete P.sigs[S.group]; else P.sigs[S.group] = sigs.map((x) => x.code).filter((c) => cur.has(c));
       return commit(true);
     }
-    if (g('data-zgclean-chk')) { P.zgClean = !!t.checked; return commit(true); }
-    if (g('data-ntype-chk')) { P.ntype = { on: !!t.checked }; return commit(true); }
-    if (g('data-kdj-on') || g('data-ma-on')) { writeMa({ [g('data-kdj-on') ? 'kdjOn' : 'maOn']: !!t.checked }); S.el.vp.scrollTop = 0; return repaint(); }
-    if (g('data-kdj') || g('data-ma')) { const v = parseFloat(t.value); if (isFinite(v)) writeMa({ [g('data-kdj') || g('data-ma')]: v }); return repaint(true); }
-    if (g('data-pin-on')) { P.pin.on = !!t.checked; return commit(); }
-    if (g('data-pin')) { const v = parseFloat(t.value); if (isFinite(v)) P.pin[g('data-pin')] = v; savePrefs(); return repaint(true); }
+    if (g('data-zgclean-chk')) { setGf(S.group, { zgClean: !!t.checked }); return commit(true); }
+    if (g('data-ntype-chk')) { setGf(S.group, { ntype: { on: !!t.checked } }); return commit(true); }
+    if (g('data-kdj')) { const v = parseFloat(t.value); if (isFinite(v)) writeMa({ jMax: v, kdjOn: true }); return repaint(true); }
+    if (g('data-ma')) { const v = parseFloat(t.value); if (isFinite(v)) writeMa({ [g('data-ma')]: v, maOn: true }); return repaint(true); }
+    if (g('data-pin')) { const v = parseFloat(t.value); if (isFinite(v)) { P.pin[g('data-pin')] = v; P.pin.on = true; } savePrefs(); return repaint(true); }
     if (g('data-mcap')) applyMcap(undefined, undefined, true);
   };
   const handleFilterKeydown = (ev) => {

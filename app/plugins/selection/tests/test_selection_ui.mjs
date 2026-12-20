@@ -2,12 +2,12 @@
 //
 // 覆盖 v0.3 统一交互语法与退役回归：
 //   1. 热门板块退役：服务端遗留 hot:{on:true} 不再过滤标的、UI 无「热门板块」按钮、提交恒发 hot:{on:false}
-//   2. 0AMV 主线内联分段控件（off/sa/noc/lc）一键直滤
-//   3. KDJ / 均线分裂胶囊（左键一键开关不弹面板、右侧 ⚙ 改阈值联动、按策略组独立记忆 B1 vs 砖形图）
-//   4. 单针「长短期」分裂胶囊与阈值编辑
+//   2. 主线与角色多选浮层（S/A/B + 龙/军 + 剔C走坏正交叠加与预设）
+//   3. 「更多筛选」单层抽屉：KDJ / 均线无内层复选框直选与「不限」关闭、按策略组独立记忆（B1 vs 砖形图）
+//   4. 单针「长短期」单层直选、冲突提示与「不限」关闭
 //   5. 流通市值下拉托盘、≥40亿 快捷切换、自定义区间与缺值滤除
-//   6. 自选板块分裂胶囊（空清单左键自动开托盘）、目录实时自动补全、勾选、二次点击删除、同步收藏
-//   7. 「全部筛选」统一面板编辑与「重置全部」
+//   6. 自选板块托盘（从「更多筛选」进入）、目录实时自动补全、勾选、二次点击删除、同步收藏与 board-off 关闭
+//   7. 「更多筛选」单层抽屉编辑与「重置本组」
 //   8. 个股 & ETF 关键词搜索（保持焦点不丢失、不写服务端偏好）
 //   9. 活跃筛选条件标签 × 单项清除
 //  10. Escape 一键关闭展开托盘与盘中现算范围浮层
@@ -469,79 +469,115 @@ try {
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
   });
 
-  await test('2. 0AMV 主线内联分段控件（off/sa/noc/lc）一键直滤且无需弹窗', async () => {
-    const mlBtns = root.querySelectorAll('.sel-fbar [data-mlopt]');
-    assert.equal(mlBtns.length, 4);
+  await test('2. 主线与角色多选浮层（S/A/B + 龙/军 + 剔C 正交叠加与预设）', async () => {
+    assert.equal(root.querySelector('.sel-fbar [data-mlopt]'), null, '旧内联主线分段按钮已移除');
+    assert.equal(root.querySelector('.sel-fbar [data-panel="all"]'), null, '旧「全部筛选」按钮已移除');
+    assert.ok(!root.querySelector('.sel-fbar').textContent.includes('仅看完美图'), 'UI 不得再出现仅看完美图');
+    const mlBtn = root.querySelector('.sel-fbar [data-panel="mainline"]');
+    assert.ok(mlBtn, '主线下拉胶囊存在');
+    assert.ok(mlBtn.textContent.includes('不限'));
     assert.equal(root.querySelector('.sel-panels').hidden, true);
-    click(root.querySelector('.sel-fbar [data-mlopt="sa"]'));
+    click(mlBtn);
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    // 预设 S/A主线（点击后浮层保持打开且 .on 高亮即时同步）
+    click(root.querySelector('[data-mlpreset="sa"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    assert.ok(root.querySelector('[data-mlpreset="sa"]').classList.contains('on'), '主线预设点击后 .on 即时高亮');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
-    assert.equal(root.querySelector('.sel-panels').hidden, true);
-    click(root.querySelector('.sel-fbar [data-mlopt="noc"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('S/A'));
+    // 预设 剔C走坏
+    click(root.querySelector('[data-mlpreset="noc"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '688004.SH', '600005.SH']);
-    click(root.querySelector('.sel-fbar [data-mlopt="lc"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('剔C'));
+    // 正交多选：S + A + 龙/军 + 剔C
+    click(root.querySelector('[data-mlpreset="off"]'));
+    setChecked(root.querySelector('[data-mlgrade="S"]'), true);
+    setChecked(root.querySelector('[data-mlgrade="A"]'), true);
+    setChecked(root.querySelector('[data-mlrole="1"]'), true);
+    setChecked(root.querySelector('[data-mlnoc="1"]'), true);
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
-    click(root.querySelector('.sel-fbar [data-mlopt="off"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('S/A·龙/军·剔C'));
+    // 仅选 S + 龙/军 -> 仅 600001.SH
+    setChecked(root.querySelector('[data-mlgrade="A"]'), false);
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    // 回到不限并关闭
+    click(root.querySelector('[data-mlpreset="off"]'));
     assert.equal(visibleCodes(root).length, 5);
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('不限'));
+    click(root.querySelector('[data-act="panel-close"]'));
   });
 
-  await test('3. KDJ & 均线分裂胶囊：左键一键开关不弹面板、右侧 ⚙ 改阈值、按组独立记忆（B1 vs 砖形图）', async () => {
-    // KDJ 左键直开（默认 J<13 → 仅 600001.SH j=8.5 通过，缺 j 的 688004 被排除）
-    click(root.querySelector('[data-toggle="kdj"]'));
-    assert.equal(root.querySelector('.sel-panels').hidden, true, '左键开关 KDJ 不应弹出托盘');
-    assert.deepEqual(visibleCodes(root), ['600001.SH']);
-    // 点右侧 ⚙ 打开 KDJ 托盘并修改阈值为 35 → 600001(8.5), 600002(32), 600005(18) 通过
-    click(root.querySelector('[data-panel="kdj"]'));
+  await test('3. KDJ & 均线单层直选（更多筛选抽屉，无内层复选框）与按组独立记忆（B1 vs 砖形图）', async () => {
+    assert.equal(root.querySelector('[data-toggle="kdj"]'), null, '顶栏已移除旧 KDJ 分裂胶囊');
+    assert.equal(root.querySelector('[data-toggle="ma"]'), null, '顶栏已移除旧均线分裂胶囊');
+    click(root.querySelector('[data-panel="more"]'));
     assert.equal(root.querySelector('.sel-panels').hidden, false);
+    assert.equal(root.querySelector('[data-kdj-on]'), null, '移除内层 data-kdj-on 复选框');
+    assert.equal(root.querySelector('[data-ma-on]'), null, '移除内层 data-ma-on 复选框');
+    assert.equal(root.querySelector('[data-pin-on]'), null, '移除内层 data-pin-on 复选框');
+    assert.equal(root.querySelector('[data-boardenable]'), null, '移除内层 data-boardenable 复选框');
+    // KDJ 单层直选：点 J<13 立即生效且 .on 高亮即时刷新（仅 600001.SH j=8.5 通过，缺 j 的 688004 被排除）
+    click(root.querySelector('[data-kdj-preset="13"]'));
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    assert.ok(root.querySelector('[data-kdj-preset="13"]').classList.contains('on'), 'KDJ 预设点击后 .on 即时高亮');
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
+    // 改阈值为 35 → 600001(8.5), 600002(32), 600005(18) 通过
     typeInput(root.querySelector('[data-kdj="jMax"]'), '35', true);
-    assert.ok(root.querySelector('[data-toggle="kdj"]').textContent.includes('J<35'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
-    click(root.querySelector('[data-act="panel-close"]'));
-
-    // 均线左键直开（默认 0.995 → 600001/600002/600005 通过，688004 无 spark 被排除，300003 0.96/0.95 被排除）
-    click(root.querySelector('[data-toggle="kdj"]')); // 先关 KDJ 测均线
+    // 点「不限」关闭 KDJ（无需内层复选框）
+    click(root.querySelector('[data-kdj-preset="off"]'));
+    assert.ok(root.querySelector('[data-kdj-preset="off"]').classList.contains('on'), 'KDJ 不限点击后 .on 即时高亮');
     assert.equal(visibleCodes(root).length, 5);
-    click(root.querySelector('[data-toggle="ma"]'));
-    assert.equal(root.querySelector('.sel-panels').hidden, true, '左键开关均线不应弹出托盘');
+
+    // 均线单层直选：点 0.995 → 600001/600002/600005 通过
+    click(root.querySelector('[data-ma-preset="0.995"]'));
+    assert.ok(root.querySelector('[data-ma-preset="0.995"]').classList.contains('on'), '均线预设点击后 .on 即时高亮');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
-    // 打开均线 ⚙ 切「严格 1.000」→ 600002(0.996) 也被排除
-    click(root.querySelector('[data-panel="ma"]'));
+    // 切「严格 1.000」→ 600002(0.996) 也被排除
     click(root.querySelector('[data-ma-preset="1.000"]'));
-    assert.ok(root.querySelector('[data-toggle="ma"]').textContent.includes('1'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600005.SH']);
-    click(root.querySelector('[data-act="panel-close"]'));
+    // 点「不限」关闭均线
+    click(root.querySelector('[data-ma-preset="off"]'));
+    assert.equal(visibleCodes(root).length, 5);
 
     // 验证按组独立记忆：B1 设为 KDJ开(J<35)+均线关，切砖形图再切回
-    click(root.querySelector('[data-toggle="ma"]')); // B1 关均线
-    click(root.querySelector('[data-toggle="kdj"]')); // B1 开 KDJ(35)
+    typeInput(root.querySelector('[data-kdj="jMax"]'), '35', true);
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH']);
     click(root.querySelector('[data-g="砖形图"]'));
-    assert.ok(!root.querySelector('[data-toggle="kdj"]').closest('.sel-split').classList.contains('on'), '砖形图 KDJ 应独立为关');
-    assert.ok(root.querySelector('[data-toggle="kdj"]').textContent.includes('J<13'), '砖形图默认 J<13');
+    click(root.querySelector('[data-panel="more"]'));
+    assert.ok(root.querySelector('[data-kdj-preset="off"]').classList.contains('on'), '砖形图 KDJ 应独立为关');
+    assert.equal(root.querySelector('[data-kdj="jMax"]').value, '13', '砖形图默认 J<13');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
-    click(root.querySelector('[data-toggle="ma"]')); // 砖形图开均线 → 仅 600001 通过
+    click(root.querySelector('[data-ma-preset="0.995"]')); // 砖形图开均线 → 仅 600001 通过
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
     click(root.querySelector('[data-g="B1"]'));
-    assert.ok(root.querySelector('[data-toggle="kdj"]').closest('.sel-split').classList.contains('on'), '切回 B1 仍记着 KDJ 开');
-    assert.ok(root.querySelector('[data-toggle="kdj"]').textContent.includes('J<35'));
-    assert.ok(!root.querySelector('[data-toggle="ma"]').closest('.sel-split').classList.contains('on'), 'B1 均线仍为关');
-    click(root.querySelector('[data-toggle="kdj"]')); // 复位 KDJ
+    click(root.querySelector('[data-panel="more"]'));
+    assert.ok(!root.querySelector('[data-kdj-preset="off"]').classList.contains('on'), '切回 B1 仍记着 KDJ 开');
+    assert.equal(root.querySelector('[data-kdj="jMax"]').value, '35');
+    assert.ok(root.querySelector('[data-ma-preset="off"]').classList.contains('on'), 'B1 均线仍为关');
+    click(root.querySelector('[data-kdj-preset="off"]')); // 复位 KDJ
+    click(root.querySelector('[data-act="panel-close"]'));
   });
 
-  await test('4. 单针「长短期」分裂胶囊：非单针隐藏、单针可一键开关与 ⚙ 改阈值', async () => {
-    assert.equal(root.querySelector('[data-toggle="pin"]'), null, 'B1 组不显示长短期控件');
+  await test('4. 单针「长短期」单层直选：非单针隐藏、单针可设阈值、含冲突提示与「不限」关闭', async () => {
+    assert.equal(root.querySelector('[data-toggle="pin"]'), null, '顶栏已移除旧长短期分裂胶囊');
+    click(root.querySelector('[data-panel="more"]'));
+    assert.equal(root.querySelector('[data-pin="longMin"]'), null, 'B1 组不显示长短期控件');
     click(root.querySelector('[data-g="单针"]'));
-    assert.ok(root.querySelector('[data-toggle="pin"]'), '单针组显示长短期开关');
+    click(root.querySelector('[data-panel="more"]'));
+    assert.ok(root.querySelector('[data-pin="longMin"]'), '单针组显示长短期控件');
+    assert.ok(root.querySelector('.sel-panel').textContent.includes('黄金针内置长≥79/短≤30'), '单针长短期显示冲突提示');
     assert.equal(visibleCodes(root).length, 3);
-    click(root.querySelector('[data-toggle="pin"]'));
-    assert.equal(root.querySelector('.sel-panels').hidden, true);
-    // v7 默认 long>=80, short<=30 → 600001(85/20) 通过，600002(72/33) 与 600005(null) 排除
+    // 点默认 ≥80/≤30 立即启用 → 600001(85/20) 通过
+    click(root.querySelector('[data-pin-preset="80,30"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
-    click(root.querySelector('[data-panel="pin"]'));
-    typeInput(root.querySelector('[data-pin="longMin"]'), '80', true);
     typeInput(root.querySelector('[data-pin="shortMax"]'), '25', true);
-    assert.ok(root.querySelector('[data-toggle="pin"]').textContent.includes('≥80/≤25'));
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
-    click(root.querySelector('[data-toggle="pin"]')); // 关掉
+    click(root.querySelector('[data-act="panel-close"]'));
+    click(root.querySelector('[data-panel="more"]'));
+    assert.ok(root.querySelector('.sel-panel').textContent.includes('≥80/≤25'));
+    click(root.querySelector('[data-pin-preset="off"]')); // 不限关闭
+    assert.equal(visibleCodes(root).length, 3);
     click(root.querySelector('[data-g="B1"]'));
   });
 
@@ -566,10 +602,12 @@ try {
     click(root.querySelector('[data-act="panel-close"]'));
   });
 
-  await test('6. 自选板块分裂胶囊：空清单左键自动开托盘、目录自动补全、勾选、同步收藏与二次点击删除', async () => {
-    // 此时 P.boards 为空 → 左键应直接打开 board 托盘（零死点）
-    click(root.querySelector('[data-toggle="board"]'));
+  await test('6. 自选板块托盘：从「更多筛选」进入、目录自动补全、勾选、同步收藏、二次点击删除与 board-off 关闭', async () => {
+    assert.equal(root.querySelector('[data-toggle="board"]'), null, '顶栏已移除旧自选板块分裂胶囊');
+    click(root.querySelector('[data-panel="more"]'));
+    click(root.querySelector('[data-panel="board"]'));
     assert.equal(root.querySelector('.sel-panels').hidden, false);
+    assert.equal(root.querySelector('[data-boardenable]'), null, '无内层 data-boardenable 复选框');
     const inp = root.querySelector('[data-boardadd-inp]');
     assert.ok(inp, '打开了自选板块托盘');
     // 实时目录自动补全
@@ -596,14 +634,13 @@ try {
     click(delBtn);
     assert.equal(root.querySelectorAll('[data-boarddel]').length, 2, '第二次点击后删除');
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
-    // 此时清单非空：先关面板，再点左键应一键关闭 boardOn 而不弹窗
-    click(root.querySelector('[data-act="panel-close"]'));
-    click(root.querySelector('[data-toggle="board"]'));
-    assert.equal(root.querySelector('.sel-panels').hidden, true);
+    // 点 board-off 关闭自选板块筛选（不限）
+    click(root.querySelector('[data-act="board-off"]'));
     assert.equal(visibleCodes(root).length, 5);
+    click(root.querySelector('[data-act="panel-close"]'));
   });
 
-  await test('7. 股票池 / 类型下拉托盘 + 全部筛选统一面板：一站式编辑与重置全部', async () => {
+  await test('7. 股票池 / 类型下拉托盘 + 「更多筛选」单层抽屉：一站式编辑与重置本组', async () => {
     // 股票池下拉托盘：取消创业板与科创板 → 滤除 300003.SZ、688004.SH
     click(root.querySelector('[data-panel="pool"]'));
     setChecked(root.querySelector('[data-poolopt="chinext"]'), false);
@@ -622,16 +659,15 @@ try {
     click(root.querySelector('[data-act="sig-all"]'));
     assert.equal(visibleCodes(root).length, 5);
 
-    // 全部筛选统一面板
-    click(root.querySelector('[data-panel="all"]'));
-    assert.ok(root.querySelector('.sel-all-grid'), '全部筛选网格渲染');
-    assert.equal(root.querySelectorAll('.sel-all-sec').length, 6);
-    // 切仅主板 + N型剔破 + 关精纯公式
-    click(root.querySelector('[data-pool-preset="main"]'));
+    // 更多筛选单层抽屉（B1 为 4 个 section：自选板块/结构过滤/KDJ/均线）
+    click(root.querySelector('[data-panel="more"]'));
+    assert.ok(root.querySelector('.sel-all-grid'), '更多筛选网格渲染');
+    assert.equal(root.querySelectorAll('.sel-all-sec').length, 4);
+    // N型剔破 + 主栏精纯公式关闭
     setChecked(root.querySelector('[data-ntype-chk="1"]'), true);
-    setChecked(root.querySelector('[data-zgclean-chk="1"]'), false);
-    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '600005.SH', '600006.SH']);
-    // 点「重置全部」恢复（含精纯公式重开）
+    click(root.querySelector('[data-toggle="zgclean"]'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '688004.SH', '600005.SH', '600006.SH']);
+    // 点「重置本组」恢复（含精纯公式重开）
     click(root.querySelector('[data-act="reset-all"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH', '300003.SZ', '688004.SH', '600005.SH']);
     click(root.querySelector('[data-act="panel-close"]'));
@@ -654,8 +690,11 @@ try {
   });
 
   await test('9. 活跃筛选标签 × 单项清除互不干扰', async () => {
-    click(root.querySelector('.sel-fbar [data-mlopt="noc"]'));
-    click(root.querySelector('[data-toggle="ntype"]'));
+    click(root.querySelector('.sel-fbar [data-panel="mainline"]'));
+    click(root.querySelector('[data-mlpreset="noc"]'));
+    click(root.querySelector('[data-panel="more"]'));
+    setChecked(root.querySelector('[data-ntype-chk="1"]'), true);
+    click(root.querySelector('[data-act="panel-close"]'));
     typeInput(root.querySelector('[data-search]'), '龙头');
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
     assert.ok(root.querySelector('[data-clear-filter="mainline"]'));
@@ -673,7 +712,7 @@ try {
   });
 
   await test('10. Escape 一键关闭已展开托盘与盘中现算范围浮层（草稿不落盘）', async () => {
-    click(root.querySelector('[data-panel="kdj"]'));
+    click(root.querySelector('[data-panel="more"]'));
     click(root.querySelector('[data-act="live-menu"]'));
     assert.equal(root.querySelector('.sel-panels').hidden, false);
     const menu = document.querySelector('.sel-menu');
@@ -820,12 +859,14 @@ try {
     click(root.querySelector('[data-act="panel-close"]'));
   });
 
-  await test('14. 偏好保存 300ms 防抖 + hot:{on:false} 兼容字段 + 回读一致/不一致/失败回执', async () => {
+  await test('14. 偏好保存 300ms 防抖 + hot:{on:false} 兼容字段 + 回读一致/不一致/失败回执 + byGroup 隔离', async () => {
     await sleep(400);
     const startPosts = env.calls.post.filter((x) => x.path === '/api/selection_prefs').length;
     // 连续触发 2 次修改，应合并为 1 次防抖 POST
-    click(root.querySelector('[data-toggle="ntype"]'));
-    click(root.querySelector('.sel-fbar [data-mlopt="sa"]'));
+    click(root.querySelector('[data-panel="more"]'));
+    setChecked(root.querySelector('[data-ntype-chk="1"]'), true);
+    click(root.querySelector('.sel-fbar [data-panel="mainline"]'));
+    click(root.querySelector('[data-mlpreset="sa"]'));
     assert.equal(env.calls.post.filter((x) => x.path === '/api/selection_prefs').length, startPosts, '300ms 内不得立即 POST');
     await sleep(420);
     const prefPosts = env.calls.post.filter((x) => x.path === '/api/selection_prefs');
@@ -833,16 +874,37 @@ try {
     assert.deepEqual(prefPosts[prefPosts.length - 1].body.hot, { on: false }, '提交载荷恒带 hot:{on:false}');
     assert.ok(root.querySelector('.sel-okbar').textContent.includes('回读一致'));
 
-    // 回读不一致告警
-    env.setPrefsReadbackTamper((doc) => Object.assign({}, doc, { mainline: 'off' }));
-    click(root.querySelector('.sel-fbar [data-mlopt="noc"]'));
+    // 回读不一致告警（按策略组独立记忆：tamper 当前组 byGroup.mlNoC）
+    env.setPrefsReadbackTamper((doc) => Object.assign({}, doc, { byGroup: Object.assign({}, doc.byGroup || {}, { [card._sel.group]: Object.assign({}, (doc.byGroup || {})[card._sel.group] || {}, { mlNoC: false }) }) }));
+    click(root.querySelector('[data-mlpreset="noc"]'));
     await sleep(420);
     assert.ok(root.querySelector('.sel-err').textContent.includes('回读与提交不一致'));
     env.setPrefsReadbackTamper(null);
 
+    // 验证 B1 与单针的 byGroup 筛选设置互相独立（主线 + 等级多选）
+    const gNow = card._sel.group;
+    click(root.querySelector('.sel-fbar [data-grade="S"]'));
+    click(root.querySelector('.sel-fbar [data-grade="A"]'));
+    click(root.querySelector('[data-g="单针"]'));
+    click(root.querySelector('.sel-fbar [data-panel="mainline"]'));
+    click(root.querySelector('[data-mlpreset="sa"]'));
+    click(root.querySelector('.sel-fbar [data-grade="B"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('S/A'), '单针应开启 S/A 主线');
+    assert.ok(root.querySelector('.sel-fbar [data-grade="B"]').classList.contains('on'), '单针等级 B 为开');
+    assert.ok(!root.querySelector('.sel-fbar [data-grade="S"]').classList.contains('on'), '单针等级 S 为关');
+    click(root.querySelector(`[data-g="${gNow}"]`));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('剔C'), '切回原组应保留原组主线筛选，不受单针影响');
+    assert.ok(root.querySelector('.sel-fbar [data-grade="S"]').classList.contains('on'), '原组等级 S 仍为开');
+    assert.ok(root.querySelector('.sel-fbar [data-grade="A"]').classList.contains('on'), '原组等级 A 仍为开');
+    assert.ok(!root.querySelector('.sel-fbar [data-grade="B"]').classList.contains('on'), '原组等级 B 仍为关');
+    click(root.querySelector('[data-g="单针"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-panel="mainline"]').textContent.includes('S/A'), '再次切到单针应保留 S/A 主线');
+    click(root.querySelector(`[data-g="${gNow}"]`));
+
     // 写入失败原样回执
     env.setPrefsPostFail('HTTP 500: disk full');
-    click(root.querySelector('.sel-fbar [data-mlopt="off"]'));
+    click(root.querySelector('.sel-fbar [data-panel="mainline"]'));
+    click(root.querySelector('[data-mlpreset="off"]'));
     await sleep(420);
     assert.ok(root.querySelector('.sel-err').textContent.includes('保存筛选偏好失败：HTTP 500: disk full'));
     env.setPrefsPostFail(null);
@@ -977,14 +1039,17 @@ try {
     assert.ok(df1.getAttribute('title').includes('20日相对U40均值 +6.4%'), '达标票悬停应含 20日相对U40均值');
     assert.ok(df2 && df2.textContent.includes('跑输 -3.2%'), '跑输票应渲染 跑输 -3.2% 标签');
     assert.ok(df2.getAttribute('title').includes('20日相对U40均值 -3.2%'), '跑输票悬停应含 20日相对U40均值');
-    // 切换单针组并打开 ⚙ 托盘，验证 80,30 快捷预设按钮存在且点击生效
+    // 切换单针组并打开更多筛选抽屉，验证 80,30 快捷预设按钮存在且点击生效
     click(root.querySelector('[data-g="单针"]'));
-    click(root.querySelector('[data-panel="pin"]'));
+    click(root.querySelector('[data-panel="more"]'));
     const btn8030 = root.querySelector('[data-pin-preset="80,30"]');
     assert.ok(btn8030, '单针托盘应包含默认 80,30 预设按钮');
     assert.equal(root.querySelector('[data-pin-preset="70,35"]'), null, '旧 70,35 预设按钮应已移除');
     click(btn8030);
-    assert.ok(root.querySelector('[data-toggle="pin"]').textContent.includes('≥80/≤30'));
+    assert.equal(root.querySelector('.sel-panels').hidden, false);
+    assert.ok(root.querySelector('[data-pin-preset="80,30"]').classList.contains('on'), '单针预设点击后 .on 即时高亮');
+    assert.ok(root.querySelector('.sel-panel').textContent.includes('≥80/≤30'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH']);
     await card.unmount();
   });
 
@@ -1055,7 +1120,9 @@ try {
     };
     await card.mount(root, { api: env20.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
     // 筛选 S/A 主线 → 应剩 25 只（超过默认首屏 15 张卡片的窗口边界）
-    click(root.querySelector('.sel-fbar [data-mlopt="sa"]'));
+    click(root.querySelector('.sel-fbar [data-panel="mainline"]'));
+    click(root.querySelector('[data-mlpreset="sa"]'));
+    click(root.querySelector('[data-act="panel-close"]'));
     const domCards = root.querySelectorAll('.sel-bcard[data-open-kline]');
     assert.ok(domCards.length < 25, '卡片网格仍走窗口化切片渲染');
     assert.equal(domCards[0]._klineList.length, 25, '卡片视图节点 _klineList 完整透传筛选后全部 25 只');
@@ -1080,7 +1147,7 @@ try {
     await card.unmount();
   });
 
-  await test('21. 评分等级筛选芯片（S/A/B）与卡片视图排序条（降序/升序/默认重置）', async () => {
+  await test('21. 评分等级多选芯片（S/A/B，如 S+A）与卡片视图排序条（降序/升序/默认重置）', async () => {
     window.localStorage.clear();
     const env21 = createMockEnv();
     await card.mount(root, { api: env21.api, plugin: { id: 'selection' }, card: { id: 'selection.main' }, log() {} });
@@ -1088,6 +1155,15 @@ try {
     click(root.querySelector('.sel-fbar [data-grade="S"]'));
     assert.deepEqual(visibleCodes(root), ['600001.SH']);
     assert.ok(root.querySelector('[data-clear-filter="grade"]'), '活跃标签显示等级筛选清除按钮');
+    // 叠加等级 A（S+A 多选） → 600001.SH + 600002.SH
+    click(root.querySelector('.sel-fbar [data-grade="A"]'));
+    assert.ok(root.querySelector('.sel-fbar [data-grade="S"]').classList.contains('on'));
+    assert.ok(root.querySelector('.sel-fbar [data-grade="A"]').classList.contains('on'));
+    assert.deepEqual(visibleCodes(root), ['600001.SH', '600002.SH']);
+    assert.ok(root.querySelector('[data-clear-filter="grade"]').closest('.sel-atag').textContent.includes('S/A'));
+    // 再点 S 取消 S，保留 A → 仅 600002.SH
+    click(root.querySelector('.sel-fbar [data-grade="S"]'));
+    assert.deepEqual(visibleCodes(root), ['600002.SH']);
     // 点 × 清除恢复
     click(root.querySelector('[data-clear-filter="grade"]'));
     assert.equal(visibleCodes(root).length, 5);

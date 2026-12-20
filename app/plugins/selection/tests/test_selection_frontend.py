@@ -326,14 +326,13 @@ def test_kdj_ma_filter_all_groups_split_switches() -> None:
 
 
 def test_kdj_ma_switches_render_for_every_group() -> None:
-    """v0.3 分裂胶囊契约：参数化筛选（KDJ/均线/长短期/自选板块）左半一键开关、右半 ⚙ 打开托盘。"""
+    """精简后单层直选契约：KDJ/均线/长短期/自选板块统一收进「更多筛选」单层托盘，零双层复选框嵌套。"""
     src = _src()
     toolbar_src = (PLUGIN_DIR / "frontend" / "toolbar.js").read_text(encoding="utf-8")
-    for kind in ("board", "kdj", "ma", "pin"):
-        assert f'data-toggle="{kind}"' in toolbar_src, f"缺少分裂胶囊左开关 data-toggle={kind}"
-        assert f'data-panel="{kind}"' in toolbar_src, f"缺少分裂胶囊右设置入口 data-panel={kind}"
-    assert toolbar_src.count(">⚙</button>") >= 4, "四个参数化分裂胶囊均须有可见 ⚙ 配置触发器"
-    assert "data-kdj-on" in src and "data-ma-on" in src and "data-pin-on" in src
+    panels_src = (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
+    assert 'data-panel="more"' in toolbar_src and "更多筛选" in toolbar_src
+    assert 'data-kdj-on' not in panels_src and 'data-ma-on' not in panels_src and 'data-pin-on' not in panels_src
+    assert "data-kdj-preset=" in panels_src and "data-ma-preset=" in panels_src and "data-pin-preset=" in panels_src
     assert "const writeMa = (patch) => {" in src
     assert "if (kind === 'kdj') {" in src and "if (kind === 'ma') {" in src
 
@@ -358,7 +357,7 @@ def test_hot_sector_retired_and_board_filter_standalone() -> None:
     assert m, "找不到 passFilter"
     pf_body = m.group(1)
     assert "P.hot" not in pf_body and "hotOn" not in pf_body, "passFilter 不得再按遗留 hot.on 过滤标的"
-    assert "const boardOn = P.boardOn && selBoards.length > 0;" in pf_body
+    assert "const boardOn = gf.boardOn && selBoards.length > 0;" in pf_body
     assert "bm.ind_codes" in pf_body and "bm.ind3_codes" in pf_body and "bm.con_codes" in pf_body
 
     # prefsPayload 仍显式回传 hot: { on: false } 保持后端 SelectionPrefsBody 向后兼容
@@ -382,7 +381,7 @@ def test_unified_escape_and_active_filter_clear_hooks() -> None:
     assert "data-clear-filter=" in toolbar_src
     assert "data-search" in toolbar_src and 'data-act="search-clear"' in toolbar_src
     assert "data-board-sugs" in panels_src and "data-board-pick-code=" in panels_src
-    assert 'data-panel="all"' in toolbar_src and "sel-all-grid" in panels_src
+    assert 'data-panel="more"' in toolbar_src and "sel-all-grid" in panels_src
     assert "data-etf-search" in etf_src and "data-clear-etf=" in etf_src
 
 
@@ -640,12 +639,12 @@ def test_mainline_and_regime_controls_present() -> None:
     backend_src = (PLUGIN_DIR / "backend.py").read_text(encoding="utf-8")
 
     assert "mainline: Optional[str] = None" in backend_src
-    assert "'mainline'" in prefs_src and "P.mainline === 'sa'" in prefs_src and "S.showLpWatch" in prefs_src
+    assert "'mainline'" in prefs_src and "gf.mlGrades.length" in prefs_src and "S.showLpWatch" in prefs_src
     for ml_key in ("'off'", "'sa'", "'noc'", "'lc'"):
         assert ml_key in prefs_src, f"ML_FILTER_OPTS 缺少档位 {ml_key}"
     assert "export function roleBadge(" in cells_src and "leader_pullback_watch" in cells_src
     assert "export function conceptTip(" in cells_src and "con.src === 'ml'" in cells_src
-    assert 'class="sel-seg"' in toolbar_src and 'data-mlopt="' in toolbar_src
+    assert 'class="sel-seg"' in toolbar_src and "'mainline'" in toolbar_src and 'data-mlpreset="' in (PLUGIN_DIR / "frontend" / "panels.js").read_text(encoding="utf-8")
     assert 'data-act="toggle-lp-watch"' in toolbar_src and "大盘空头防御中" in toolbar_src
     assert "roleBadge(r)" in src and "sectorCell(r.sector, r.mainline, r.concept, r.true_cluster)" in src
     assert "mainline: P.mainline || 'off'" in src
@@ -679,7 +678,7 @@ def test_zg_clean_top30_and_gap4_controls() -> None:
     assert "zgClean: Optional[bool] = None" in backend_src
     assert "'zgClean'" in prefs_src and "zgClean: true" in prefs_src
     assert 'data-toggle="zgclean"' in toolbar_src and "精选Top30" in toolbar_src
-    assert 'data-zgclean-chk="1"' in panels_src
+    assert "✦ 仅看完美图" not in toolbar_src and "pconly" not in toolbar_src
     assert "export function zgTags(" in cells_src and "export function gapWarnBadge(" in cells_src
     assert "超4%弃" in cells_src and "周多" in cells_src
     assert "zgTags(r)" in src and "gapWarnBadge(" in src

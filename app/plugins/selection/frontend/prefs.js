@@ -11,9 +11,38 @@ export const ML_FILTER_OPTS = [
   { key: 'off', label: '全部', tip: '不过滤主线或个股角色' }, { key: 'sa', label: 'S/A主线', tip: '只看所属最强活跃主线为 S 或 A 级的标的' },
   { key: 'noc', label: '剔C走坏', tip: '剔除归属走坏出池（C级）主线的标的' }, { key: 'lc', label: '龙/军', tip: '只看具有「龙」或「军」角色的个股' },
 ];
-const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot', 'maBy', 'ntype', 'liveGroups', 'mcap', 'mainline', 'zgClean', 'top30Strats'];
+const PREF_KEYS = ['pools', 'ma', 'pin', 'boards', 'boardOn', 'sigs', 'inds', 'cons', 'hot', 'maBy', 'ntype', 'liveGroups', 'mcap', 'mainline', 'zgClean', 'top30Strats', 'byGroup'];
 export const maDefaultJ = (g) => (g === '周B1' ? 0 : 13);
 const maUpgrade = (v, oldDefault) => (Math.abs(Number(v) - oldDefault) < 1e-9 ? 0.995 : Number(v));
+
+export const ML_GRADE_OPTS = ['S', 'A', 'B'];
+export const GRADE_OPTS = ['S', 'A', 'B'];
+export function normGrades(raw) {
+  if (Array.isArray(raw)) return Array.from(new Set(raw.filter((x) => GRADE_OPTS.includes(x))));
+  if (typeof raw === 'string' && GRADE_OPTS.includes(raw)) return [raw];
+  return [];
+}
+export function normMlState(rawMlGrades, rawMlRole, rawMlNoC, legacyMainline) {
+  if (Array.isArray(rawMlGrades) || typeof rawMlRole === 'boolean' || typeof rawMlNoC === 'boolean') {
+    return {
+      mlGrades: Array.isArray(rawMlGrades) ? Array.from(new Set(rawMlGrades.filter((x) => ML_GRADE_OPTS.includes(x)))) : [],
+      mlRole: !!rawMlRole,
+      mlNoC: !!rawMlNoC,
+    };
+  }
+  if (legacyMainline === 'sa') return { mlGrades: ['S', 'A'], mlRole: false, mlNoC: false };
+  if (legacyMainline === 'noc') return { mlGrades: [], mlRole: false, mlNoC: true };
+  if (legacyMainline === 'lc') return { mlGrades: [], mlRole: true, mlNoC: false };
+  return { mlGrades: [], mlRole: false, mlNoC: false };
+}
+export function mlSummary(gf) {
+  const parts = [];
+  if (Array.isArray(gf.mlGrades) && gf.mlGrades.length) parts.push(gf.mlGrades.join('/'));
+  if (gf.mlRole) parts.push('龙/军');
+  if (gf.mlNoC) parts.push('剔C');
+  return parts.length ? parts.join('·') : '不限';
+}
+export const isMlActive = (gf) => (Array.isArray(gf.mlGrades) && gf.mlGrades.length > 0) || !!gf.mlRole || !!gf.mlNoC;
 
 export function normMcap(raw) {
   if (!raw || typeof raw !== 'object') return { min: '', max: '' };
@@ -40,9 +69,72 @@ export function createPrefsAndFilter(S) {
   const P = {
     pools: POOLS.map((p) => p.key), ma: { on: false, ...MA_DEFAULTS }, maBy: {}, ntype: { on: false },
     pin: { on: false, longMin: 80, shortMax: 30 }, boards: [], boardOn: false, sigs: {},
-    inds: [], cons: [], hot: { on: false }, mcap: null, mainline: 'off', zgClean: true, top30Strats: null,
+    inds: [], cons: [], hot: { on: false }, mcap: null, mainline: 'off', zgClean: true, top30Strats: null, byGroup: {},
   };
   const maOf = (g) => maNorm((P.maBy || {})[g] || (g === 'B1' ? P.ma : null), true, g);
+  const normGroupPatch = (raw) => {
+    const o = {};
+    if (!raw || typeof raw !== 'object') return o;
+    if (Array.isArray(raw.pools)) o.pools = raw.pools.filter((k) => POOLS.some((p) => p.key === k));
+    if (raw.mcap && typeof raw.mcap === 'object') o.mcap = normMcap(raw.mcap);
+    if (['off', 'sa', 'noc', 'lc'].includes(raw.mainline)) o.mainline = raw.mainline;
+    if (Array.isArray(raw.mlGrades)) o.mlGrades = Array.from(new Set(raw.mlGrades.filter((x) => ML_GRADE_OPTS.includes(x))));
+    if (typeof raw.mlRole === 'boolean') o.mlRole = raw.mlRole;
+    if (typeof raw.mlNoC === 'boolean') o.mlNoC = raw.mlNoC;
+    if (Array.isArray(raw.grades)) o.grades = normGrades(raw.grades);
+    else if (typeof raw.gradeFilter === 'string') o.grades = normGrades(raw.gradeFilter);
+    if (typeof raw.boardOn === 'boolean') o.boardOn = raw.boardOn;
+    if (raw.ntype && typeof raw.ntype === 'object') o.ntype = { on: !!raw.ntype.on };
+    if (typeof raw.zgClean === 'boolean') o.zgClean = raw.zgClean;
+    return o;
+  };
+  const gfOf = (g) => {
+    const ov = (g && P.byGroup && P.byGroup[g]) || {};
+    const ml = normMlState(ov.mlGrades, ov.mlRole, ov.mlNoC, ov.mainline !== undefined ? ov.mainline : P.mainline);
+    const grades = Array.isArray(ov.grades) ? normGrades(ov.grades) : normGrades(ov.gradeFilter);
+    return {
+      pools: Array.isArray(ov.pools) ? ov.pools : P.pools,
+      mcap: (ov.mcap && typeof ov.mcap === 'object') ? normMcap(ov.mcap) : (P.mcap ? normMcap(P.mcap) : normMcap(S.mcap)),
+      mainline: ov.mainline || P.mainline || 'off',
+      mlGrades: ml.mlGrades,
+      mlRole: ml.mlRole,
+      mlNoC: ml.mlNoC,
+      grades,
+      gradeFilter: grades.length === 1 ? grades[0] : '',
+      boardOn: typeof ov.boardOn === 'boolean' ? ov.boardOn : !!P.boardOn,
+      ntype: (ov.ntype && typeof ov.ntype === 'object') ? { on: !!ov.ntype.on } : (P.ntype || { on: false }),
+      zgClean: typeof ov.zgClean === 'boolean' ? ov.zgClean : (P.zgClean !== false),
+    };
+  };
+  const setGf = (g, patch) => {
+    if (!g || !patch || typeof patch !== 'object') return;
+    P.byGroup = P.byGroup || {};
+    const cur = { ...(P.byGroup[g] || {}) };
+    if (Array.isArray(patch.pools)) cur.pools = patch.pools.slice();
+    if (patch.mcap && typeof patch.mcap === 'object') cur.mcap = normMcap(patch.mcap);
+    if (patch.mainline !== undefined) cur.mainline = patch.mainline;
+    if (Array.isArray(patch.mlGrades)) { cur.mlGrades = Array.from(new Set(patch.mlGrades.filter((x) => ML_GRADE_OPTS.includes(x)))); delete cur.mainline; }
+    if (patch.mlRole !== undefined) { cur.mlRole = !!patch.mlRole; delete cur.mainline; }
+    if (patch.mlNoC !== undefined) { cur.mlNoC = !!patch.mlNoC; delete cur.mainline; }
+    if (Array.isArray(patch.grades)) { cur.grades = normGrades(patch.grades); delete cur.gradeFilter; }
+    else if (patch.gradeFilter !== undefined) { cur.grades = normGrades(patch.gradeFilter); delete cur.gradeFilter; }
+    if (patch.boardOn !== undefined) cur.boardOn = !!patch.boardOn;
+    if (patch.ntype && typeof patch.ntype === 'object') cur.ntype = { on: !!patch.ntype.on };
+    if (patch.zgClean !== undefined) cur.zgClean = !!patch.zgClean;
+    P.byGroup[g] = cur;
+    if (g === S.group) {
+      if (patch.mcap && typeof patch.mcap === 'object') S.mcap = normMcap(patch.mcap);
+      if (patch.grades !== undefined || patch.gradeFilter !== undefined) S.gradeFilter = (cur.grades && cur.grades.length === 1) ? cur.grades[0] : '';
+      if (patch.zgClean !== undefined) S.zgClean = !!patch.zgClean;
+    }
+  };
+  const syncActiveGroup = () => {
+    const gf = gfOf(S.group);
+    S.mcap = normMcap(gf.mcap);
+    S.gradeFilter = gf.grades.length === 1 ? gf.grades[0] : '';
+    S.pcOnly = false;
+    S.zgClean = gf.zgClean !== false;
+  };
 
   const applyPrefs = (s) => {
     P.hot = { on: false };
@@ -67,6 +159,11 @@ export function createPrefsAndFilter(S) {
       ? Array.from(new Set(s.top30Strats.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())))
       : null;
     if (s.sigs && typeof s.sigs === 'object' && !Array.isArray(s.sigs)) P.sigs = Object.fromEntries(Object.entries(s.sigs).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.filter((x) => typeof x === 'string')]));
+    if (s.byGroup && typeof s.byGroup === 'object' && !Array.isArray(s.byGroup)) {
+      P.byGroup = Object.fromEntries(Object.entries(s.byGroup).filter(([, v]) => v && typeof v === 'object').map(([k, v]) => [k, normGroupPatch(v)]));
+    } else {
+      P.byGroup = {};
+    }
     if (Array.isArray(s.liveGroups)) { const keep = s.liveGroups.filter((x) => LIVE_GROUPS.includes(x)); if (keep.length) S.liveScope = keep; }
   };
 
@@ -194,9 +291,9 @@ export function createPrefsAndFilter(S) {
   };
 
   const passFilter = (r) => {
-    const pools = new Set(P.pools), bd = boardOf(r.code6), g = S.group || '';
+    const g = S.group || '', gf = gfOf(g), pools = new Set(gf.pools), bd = boardOf(r.code6);
     if (!bd || !pools.has(bd) || (!pools.has('st') && isST(r.name))) return false;
-    if (ZG_CLEAN_GROUPS.has(g) && P.zgClean !== false && r.zg_clean === false) return false;
+    if (ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false && r.zg_clean === false) return false;
     if (g) {
       const m = maOf(g);
       if (m.kdjOn && (r.j == null || !(Number(r.j) < m.jMax))) return false;
@@ -207,18 +304,17 @@ export function createPrefsAndFilter(S) {
         if (c == null || y == null || !(Number(c) >= Number(y) * m.closeOverLong)) return false;
       }
     }
-    if (P.ntype && P.ntype.on && r.defense && r.defense.ntype_broken) return false;
-    if (P.mainline === 'sa' && !['S', 'A'].includes(r.mainline && (r.mainline.g || r.mainline.grade))) return false;
-    if (P.mainline === 'noc' && r.mainline && (r.mainline.c || (r.mainline.g || r.mainline.grade) === 'C')) return false;
-    if (P.mainline === 'lc' && !['leader', 'core'].includes(r.role && (r.role.k || r.role.key))) return false;
-    if (S.gradeFilter && scoreInfo(r, S).grade !== S.gradeFilter) return false;
-    if (S.pcOnly && !(pcHitForRow(r, S) || {}).tier) return false;
+    if (gf.ntype && gf.ntype.on && r.defense && r.defense.ntype_broken) return false;
+    if (gf.mlGrades.length && !gf.mlGrades.includes(r.mainline && (r.mainline.g || r.mainline.grade))) return false;
+    if (gf.mlNoC && r.mainline && (r.mainline.c || (r.mainline.g || r.mainline.grade) === 'C')) return false;
+    if (gf.mlRole && !['leader', 'core'].includes(r.role && (r.role.k || r.role.key))) return false;
+    if (gf.grades.length && !gf.grades.includes(scoreInfo(r, S).grade)) return false;
     if (g === '单针' && P.pin.on) {
       const p = r.pin;
       if (!p || p.long == null || p.short == null || !(Number(p.long) >= P.pin.longMin) || !(Number(p.short) <= P.pin.shortMax)) return false;
     }
     const selBoards = (P.boards || []).filter((x) => x && x.on !== false && (x.code || x.name));
-    const boardOn = P.boardOn && selBoards.length > 0;
+    const boardOn = gf.boardOn && selBoards.length > 0;
     if (boardOn) {
       const bm = ((S.data || {}).board_map || {})[r.code6] || {};
       const codes = new Set([...(bm.ind_codes || []), ...(bm.ind3_codes || []), ...(bm.con_codes || [])]);
@@ -245,24 +341,23 @@ export function createPrefsAndFilter(S) {
   };
 
   const activeFilterItems = () => {
-    const out = [], g = S.group || '', mAct = maOf(g), add = (key, label) => out.push({ key, label });
+    const out = [], g = S.group || '', gf = gfOf(g), mAct = maOf(g), add = (key, label) => out.push({ key, label });
     if (g === '精选Top30' && isTop30Custom()) {
       const sel = top30SelectedStrats(), def = top30DefaultStrats();
       const missing = def.filter((k) => !sel.includes(k)), added = sel.filter((k) => !def.includes(k));
       const txt = !sel.length ? '未选' : (missing.length === 1 && !added.length ? `不含${missing[0]}` : `${sel.length}项(${sel.slice(0, 3).join('/')}${sel.length > 3 ? '…' : ''})`);
       add('top30strats', `精选策略: ${txt}`);
     }
-    if ((P.pools || []).length !== POOLS.length) add('pool', `股票池: ${P.pools.length ? P.pools.map((k) => (POOLS.find((p) => p.key === k) || {}).short || k).join('') : '无'}`);
+    if ((gf.pools || []).length !== POOLS.length) add('pool', `股票池: ${gf.pools.length ? gf.pools.map((k) => (POOLS.find((p) => p.key === k) || {}).short || k).join('') : '无'}`);
     if (S.mcap.min !== '' || S.mcap.max !== '') add('mcap', `市值: ${mcapLabel(S.mcap)}`);
-    if (P.mainline && P.mainline !== 'off') add('mainline', `主线: ${(ML_FILTER_OPTS.find((x) => x.key === P.mainline) || {}).label || P.mainline}`);
-    if (S.gradeFilter) add('grade', `等级: ${S.gradeFilter}`);
-    if (S.pcOnly) add('pconly', '✦ 仅看完美图');
+    if (isMlActive(gf)) add('mainline', `主线: ${mlSummary(gf)}`);
+    if (gf.grades.length) add('grade', `等级: ${gf.grades.join('/')}`);
     const onBoards = (P.boards || []).filter((x) => x.on !== false);
-    if (P.boardOn && onBoards.length) add('board', `自选板块: ${onBoards.length}项`);
-    if (ZG_CLEAN_GROUPS.has(g) && P.zgClean !== false) add('zgclean', '精纯公式');
+    if (gf.boardOn && onBoards.length) add('board', `自选板块: ${onBoards.length}项`);
+    if (ZG_CLEAN_GROUPS.has(g) && gf.zgClean !== false) add('zgclean', '精纯公式');
     const selArr = P.sigs && P.sigs[g], allSigs = ((S.data || {}).group_sigs || {})[g] || [];
     if (Array.isArray(selArr) && allSigs.length > 1 && selArr.length < allSigs.length) add('sig', `类型: ${selArr.length}/${allSigs.length}`);
-    if (P.ntype && P.ntype.on) add('ntype', 'N型剔破');
+    if (gf.ntype && gf.ntype.on) add('ntype', 'N型剔破');
     if (mAct.kdjOn) add('kdj', `KDJ J<${mAct.jMax}`);
     if (mAct.maOn) add('ma', `均线 ${mAct.shortOverLong === mAct.closeOverLong ? `≥${mAct.shortOverLong}` : `${mAct.shortOverLong}/${mAct.closeOverLong}`}`);
     if (g === '单针' && P.pin.on) add('pin', `长短期 ≥${P.pin.longMin}/≤${P.pin.shortMax}`);
@@ -276,5 +371,5 @@ export function createPrefsAndFilter(S) {
     S.view = sortRows(rawRows.filter((r) => (watchOn || sigOn(g.key, r.sig)) && passFilter(r) && mcapOk(r) && queryOk(r)), S);
   };
 
-  return { P, maOf, applyPrefs, pickPrefs, groupOf, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta, activeFilterItems, computeView };
+  return { P, maOf, gfOf, setGf, syncActiveGroup, applyPrefs, pickPrefs, groupOf, top30StrategyOptions, top30DefaultStrats, top30SelectedStrats, isTop30Custom, resolveTop30Meta, activeFilterItems, computeView };
 }
