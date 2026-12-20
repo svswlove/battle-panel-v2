@@ -17,7 +17,6 @@ import { bindSimClockRefresh, bindSplitLayout, buildHelperLines, buildHostApi, c
 import { createOverlayDragController } from './overlay_drag.js?v=0.9.72';
 import { createHelperLineDragController, isHelperLineLocked } from './helper_line_drag.js?v=0.9.72';
 import { bindKlineReplayTween } from './replay_tween.js?v=0.9.72';
-
 const PERIOD_CYCLE = Object.freeze(['t', 'd', 'w', 'm60', 'm30', 'm15', 'm5', 'm1']), ALT_PERIODS = Object.freeze({ 1: 't', 2: 't5', 3: 'd', 4: 'w', 5: 'm60', 6: 'm30', 7: 'm15', 8: 'm5', 9: 'm1' }), KBD_LS_KEY = 'v2.kline.kbdWizard';
 const todayStr8 = () => { const d = new Date(), p = (n) => (n < 10 ? '0' + n : String(n)); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`; };
 const isEditable = (el) => !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '') || el.closest?.('input,textarea,select,[contenteditable],[contenteditable="true"]')));
@@ -545,7 +544,6 @@ export function createKlineHost(store, dataCache, opts) {
     store.on('reload', (o) => refresh(!!o?.force)), store.on('notice', (msg) => chrome.showToast(msg, 'warn')),
     watchTheme(() => { candleChart.applyTheme(); intradayChart.applyTheme(); addons.applyTheme(); }, doc),
   );
-
   function setBlindMask(on, meta) {
     blindMaskOn = !!on; chrome.setBlindMask(blindMaskOn, meta); addons.setBlindMask(blindMaskOn);
     candleChart.setTimeFormatter(effectiveTimeFmt(), customTickFmt); overlays.renderLabels(); renderBoardsNow();

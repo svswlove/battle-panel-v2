@@ -70,7 +70,7 @@ def _listened_by_shell() -> set:
         if p.is_file():
             seen.add(mod_name)
             parts.append(_read(p))
-    src = "\n".join(parts)
+    src = "\n".join(parts + [_read(f) for f in CARD_FILES])
     return set(re.findall(r"""addEventListener\s*\(\s*['"](panel:[\w-]+)['"]""", src))
 
 

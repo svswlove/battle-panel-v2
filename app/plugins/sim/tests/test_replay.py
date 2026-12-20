@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from app.core import paths as _paths
+from app.core import contract as _contract, paths as _paths
 from app.core.contract import SimContext
 from app.plugins.sim import replay
 from app.plugins.sim.market_data import SimMarketData
@@ -82,6 +82,7 @@ class _ReplayCtx:
 
 
 def _build_replay_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delitem(_contract._HOOKS, "news.replay_delta", raising=False)
     # 1. track_pool.db
     tp_db = tmp_path / "track_pool.db"
     conn = sqlite3.connect(tp_db)

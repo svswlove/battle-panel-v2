@@ -104,6 +104,12 @@ _NEEDS_DATA_CASES = frozenset({
     # 同文件 stale / missing / ok=False 三条照常跑（它们本来就该判不活）。
     "app/tests/test_cond_watch_v2.py::test_panel_yields_when_heartbeat_fresh",
     "app/tests/test_cond_watch_v2.py::test_panel_resumes_and_logs_once_after_yield",
+    # 2026-12-20：无 data/panel 与 data/track_pool.db 时的实盘文件直读用例
+    "app/tests/test_sim_pluggable.py::test_sim_unplugged_or_disabled_zero_impact[removed]",
+    "app/tests/test_sim_pluggable.py::test_sim_unplugged_or_disabled_zero_impact[disabled]",
+    "app/plugins/sim/tests/test_destructive_v3.py::test_v3_panic_all_session_boundaries_and_flat_freeze",
+    "app/plugins/thermometer/tests/test_thermometer_contract.py::test_upstream_readings_agree_on_up_count",
+    "app/plugins/thermometer/tests/test_thermometer_contract.py::test_today_readings_match_page_numbers",
 })
 
 
