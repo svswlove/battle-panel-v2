@@ -46,7 +46,7 @@ export function computeExpiryModel(plan, refToday) {
   const thumbVal = (isPermanent || expired) ? daysElapsed : clamp(daysElapsed + Math.max(0, daysRemaining ?? 0), daysElapsed, spanMax);
   const thumbPct = spanMax > 0 ? round1(clamp((thumbVal / spanMax) * 100, elapsedPct, 100)) : elapsedPct;
   return {
-    today, createdDate, daysElapsed, ttlDays, expiresAt, isPermanent, daysRemaining, expired, urgent, totalDays,
+    today, createdDate, hasKnownElapsed: Boolean(createdDate || rawEl !== null), daysElapsed, ttlDays, expiresAt, isPermanent, daysRemaining, expired, urgent, totalDays,
     progressPct: round1(progressPct), spanMax, elapsedPct, thumbVal, thumbPct, remainPct: Math.max(0, round1(thumbPct - elapsedPct)),
     tone, sliderVal: clamp(ttlDays || totalDays || DEFAULT_TTL, SLIDER_MIN, SLIDER_MAX),
   };
@@ -54,7 +54,9 @@ export function computeExpiryModel(plan, refToday) {
 
 export function buildExpirySummary(model) {
   const m = model || {}, tail = m.expiresAt ? `（到期 ${m.expiresAt}）` : '';
-  const parts = [m.createdDate && `创建于 ${m.createdDate}（${m.daysElapsed} 天前）`, `已过 ${m.daysElapsed || 0} 天`,
+  const agePart = m.createdDate ? `创建于 ${m.createdDate}（${m.daysElapsed} 天前） · 已过 ${m.daysElapsed || 0} 天`
+    : (m.hasKnownElapsed ? `已过 ${m.daysElapsed || 0} 天` : '设定时间未知');
+  const parts = [agePart,
     m.isPermanent ? '长期有效' : m.expired ? `已过期 ${m.daysRemaining !== null ? Math.abs(m.daysRemaining) : 0} 天${tail}`
       : m.daysRemaining === 0 ? `今日到期${tail}` : `剩余 ${m.daysRemaining ?? 0} 天${tail}`].filter(Boolean);
   return parts.join(' · ');

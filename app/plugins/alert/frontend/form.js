@@ -148,7 +148,7 @@ export function renderFormDrawerContent(S, { st, onTypeChange }) {
   return frag;
 }
 
-export function createCardInteractions({ st, post, render, load, div: mkDiv, openAddFor }) {
+export function createCardInteractions({ st, post, render, load, div: mkDiv, openAddFor, onResetSort }) {
   let menuEl = null, menuOff = null, press = null;
 
   function closeCardMenu() {
@@ -169,17 +169,21 @@ export function createCardInteractions({ st, post, render, load, div: mkDiv, ope
     const m = mkDiv('al-menu');
     Object.assign(m.style, { left: Math.max(4, Math.min(x, (window.innerWidth || 1200) - 180)) + 'px', top: Math.max(4, Math.min(y, (window.innerHeight || 800) - 200)) + 'px' });
     const item = (label, fn, danger) => { const b = el('button', 'al-mi' + (danger ? ' danger' : ''), label, { type: 'button' }); b.onclick = (ev) => { ev.stopPropagation(); closeCardMenu(); fn(); }; m.append(b); };
+    const foldLim = (g.key === '__system__' || g.exit === 'L1') ? 6 : 2;
     if (g.code) item('打开 K 线', () => openKlineFor(g.code, g.name));
-    if ((g.plans || []).length > 3) item(st.open[g.key] ? '收起多余明细' : '展开全部明细', () => { st.open[g.key] = !st.open[g.key]; render(); });
+    if ((g.plans || []).length > foldLim) item(st.open[g.key] ? '收起多余明细' : '展开全部明细', () => { st.open[g.key] = !st.open[g.key]; render(); });
     if (g.code && typeof openAddFor === 'function') item('给这只票加预警', () => openAddFor(g.code, g.name || ''));
     item(g.frozen ? '恢复这张卡' : '静默这张卡', () => runMenuPost('静默切换失败', { action: 'toggle_group', code: g.code || '', exit: g.exit || '', enabled: g.frozen }));
-    item('恢复默认排序', () => runMenuPost('重置排序失败', { action: 'reorder_cards', order: [] }));
+    item('恢复默认排序', () => {
+      if (typeof onResetSort === 'function') onResetSort();
+      runMenuPost('重置排序失败', { action: 'reorder_cards', order: [] });
+    });
     document.body.appendChild(m); menuEl = m;
     menuOff = (ev) => { if (!m.contains(ev.target)) closeCardMenu(); };
     setTimeout(() => { if (menuEl === m) document.addEventListener('click', menuOff, true); }, 0);
   }
   function startPress(ev, key, cardNode) {
-    if ((ev.button !== undefined && ev.button !== 0) || press) return;
+    if (key === '__system__' || (ev.button !== undefined && ev.button !== 0) || press) return;
     if (ev.target && ev.target.closest && ev.target.closest('button, a, input, select, textarea, label, [data-open-kline]')) return;
     const p = { key, el: cardNode, x: ev.clientX, y: ev.clientY, active: false, ghost: null, target: null, lastEl: null, timer: null };
     press = p;
@@ -217,6 +221,7 @@ export function createCardInteractions({ st, post, render, load, div: mkDiv, ope
   function reorderCards(dragKey, targetKey) {
     const groups = (st.data.groups || []).slice(), from = groups.findIndex((x) => x.key === dragKey);
     if (from < 0 || groups.findIndex((x) => x.key === targetKey) < 0) return;
+    if (typeof onResetSort === 'function') onResetSort();
     const [moved] = groups.splice(from, 1);
     groups.splice(Math.max(0, groups.findIndex((x) => x.key === targetKey)), 0, moved);
     st.data.groups = groups; render();
@@ -225,5 +230,5 @@ export function createCardInteractions({ st, post, render, load, div: mkDiv, ope
       .catch((e) => { st.msg = '排序没存上：' + (e.message || e); st.msgErr = true; load(true); });
   }
 
-  return { closeCardMenu, openCardMenu, startPress };
+  return { closeCardMenu, openCardMenu, openKlineFor, startPress };
 }

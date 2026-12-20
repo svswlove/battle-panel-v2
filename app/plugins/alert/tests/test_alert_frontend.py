@@ -14,9 +14,9 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 FRONTEND_JS = PLUGIN_DIR / "frontend.js"
 FRONTEND_SUB_DIR = PLUGIN_DIR / "frontend"
 MANIFEST = PLUGIN_DIR / "plugin.json"
-NODE_TEST_FILE = PLUGIN_DIR / "tests" / "js" / "alert_frontend.test.mjs"
+NODE_TEST_DIR = PLUGIN_DIR / "tests" / "js"
 
-EXPECTED_SUBMODULES = ("css.js", "cards.js", "decision.js", "expiry.js", "form.js", "ruler.js", "utils.js")
+EXPECTED_SUBMODULES = ("banner.js", "css.js", "cards.js", "decision.js", "expiry.js", "form.js", "ruler.js", "utils.js")
 
 
 def _all_js_files() -> list:
@@ -109,7 +109,9 @@ def test_js_syntax_valid_with_node() -> None:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("Node.js 未安装，跳过 node --check")
-    for p in _all_js_files() + [NODE_TEST_FILE]:
+    test_files = sorted(NODE_TEST_DIR.glob("*.test.mjs"))
+    assert test_files
+    for p in _all_js_files() + test_files:
         res = subprocess.run([node_bin, "--check", str(p)], capture_output=True, text=True)
         assert res.returncode == 0, "%s 语法检查失败:\n%s" % (p.name, res.stderr)
 
@@ -118,9 +120,10 @@ def test_node_unit_tests_pass() -> None:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("Node.js 未安装，跳过 node --test")
-    assert NODE_TEST_FILE.exists()
+    test_files = [str(p) for p in sorted(NODE_TEST_DIR.glob("*.test.mjs"))]
+    assert len(test_files) >= 2
     res = subprocess.run(
-        [node_bin, "--test", str(NODE_TEST_FILE)],
+        [node_bin, "--test", *test_files],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     assert res.returncode == 0, "Node 单测失败:\n%s\n%s" % (res.stdout, res.stderr)

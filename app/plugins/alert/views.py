@@ -144,19 +144,20 @@ def _trigger_desc(p: Dict[str, Any], t0: Dict[str, Any], terms: List[Dict[str, A
 
 def _expiry_view(p: Dict[str, Any], *, today: Optional[_dt.date] = None) -> Dict[str, Any]:
     ref, created_d = today or _dt.date.today(), AS.parse_date10(p.get("created_at"))
-    elapsed = max(0, (ref - created_d).days) if created_d is not None else 0
+    elapsed: Optional[int] = max(0, (ref - created_d).days) if created_d is not None else None
     raw_ttl = p.get("ttl_days")
     ttl = int(raw_ttl) if isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool) else None
     exp_d = AS.parse_date10(p.get("expires_at")) if p.get("expires_at") else None
     if exp_d is None and ttl is not None: exp_d = (created_d or ref) + _dt.timedelta(days=ttl)
-    rem = (exp_d - ref).days if exp_d is not None else ((ttl - elapsed) if ttl is not None else None)
+    rem = (exp_d - ref).days if exp_d is not None else ((ttl - (elapsed or 0)) if ttl is not None else None)
     return {"created_at": p.get("created_at"), "updated_at": p.get("updated_at"), "ttl_days": ttl,
             "expires_at": exp_d.strftime("%Y-%m-%d") if exp_d is not None else None,
             "days_elapsed": elapsed, "days_remaining": rem, "expired_ttl": bool(rem is not None and rem < 0)}
 
 def _describe(p: Dict[str, Any], quotes: Dict[str, Any], focus: Dict[Any, Any] = None, *,
               focus_fn: Optional[Callable[[], Dict[Any, Any]]] = None,
-              index_pct_fn: Optional[Callable[[str], Any]] = None) -> Dict[str, Any]:
+              index_pct_fn: Optional[Callable[[str], Any]] = None,
+              today: Optional[_dt.date] = None) -> Dict[str, Any]:
     terms = (p.get("condition") or {}).get("terms") or []
     t0 = terms[0] if terms else {}
     code, kind, state = str(t0.get("code") or ""), AS.kind_of(p), str(p.get("state") or "")
@@ -173,7 +174,7 @@ def _describe(p: Dict[str, Any], quotes: Dict[str, Any], focus: Dict[Any, Any] =
         "notify": AS.notify_allowed(p), "enabled": enabled, "state": state, "state_cn": AS.STATE_CN.get(state, state),
         "delivery": _delivery_view(p), "note": p.get("note") or "", "quote_covered": bool(code and code in quotes),
         "badge": bg["text"], "dist_pct": bg["dist_pct"], "prox": None, "hot": False, "level_tag": p.get("level_tag") or "",
-        "broken": broken, "lit": lit, "trigger_desc": _trigger_desc(p, t0, terms), "condition_text": _format_condition_cn(terms), **_expiry_view(p),
+        "broken": broken, "lit": lit, "trigger_desc": _trigger_desc(p, t0, terms), "condition_text": _format_condition_cn(terms), **_expiry_view(p, today=today),
     }
     if lit and kind not in ("CHANGE_PCT", "INDEX_PCT_BELOW") and isinstance(out["dist_pct"], (int, float)) and (ad := abs(float(out["dist_pct"]))) <= 5.0:
         out["prox"], out["hot"] = round(max(0.0, min(1.0, (5.0 - ad) / 4.0)), 2), ad <= 1.0
@@ -210,11 +211,18 @@ def _group_plans(plans: List[Dict[str, Any]], order: Any = None) -> List[Dict[st
     for key, items in buckets.items():
         en = sum(1 for x in items if x["enabled"])
         dists = [abs(float(x["dist_pct"])) for x in items if isinstance(x.get("dist_pct"), (int, float)) and abs(float(x["dist_pct"])) <= 99]
+        created_list = sorted(str(x["created_at"]).strip() for x in items if AS.parse_date10(x.get("created_at")) is not None)
+        elapsed_list = [int(x["days_elapsed"]) for x in items if isinstance(x.get("days_elapsed"), int) and not isinstance(x.get("days_elapsed"), bool)]
         groups.append({
-            "key": key, "code": "" if key == "__system__" else key, "name": "大盘 / 全A" if key == "__system__" else (items[0].get("name") or key),
+            "key": key, "is_system": key == "__system__", "code": "" if key == "__system__" else key,
+            "name": "大盘 / 全A" if key == "__system__" else (items[0].get("name") or key),
             "exit": items[0].get("exit"), "plans": items, "total": len(items), "lit": sum(1 for x in items if x["lit"]),
             "push": sum(1 for x in items if x.get("notify")), "enabled": en, "frozen": en == 0,
-            "nearest": round(min(dists), 2) if dists else None, "last_hit_ts": max((str((x.get("last_hit") or {}).get("ts") or "") for x in items), default=""),
+            "nearest": round(min(dists), 2) if dists else None,
+            "last_hit_ts": max((str((x.get("last_hit") or {}).get("ts") or "") for x in items), default=""),
+            "oldest_created_at": created_list[0] if created_list else None,
+            "newest_created_at": created_list[-1] if created_list else None,
+            "max_days_elapsed": max(elapsed_list) if elapsed_list else None,
         })
     idx = {str(k): i for i, k in enumerate(order or []) if isinstance(k, str)}
     groups.sort(key=lambda g: (0, idx[g["key"]], "", 0.0) if g["key"] in idx else (

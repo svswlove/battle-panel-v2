@@ -15,6 +15,7 @@ from app.core import paths as _paths
 from app.shared.live_overlay import build_quote_index, lookup_quote
 from app.shared.plugin_kit import load_sibling_module
 from app.shared.values import is_finite as _is_finite
+from app.shared.watchlist_groups import item_in_group as _wl_item_in_group
 
 AS = load_sibling_module(__file__, __package__ or "", "alert", "schema")
 AA = load_sibling_module(__file__, __package__ or "", "alert", "builder")
@@ -28,7 +29,8 @@ _DEFAULT_PERSISTENT = PERSISTENT = os.path.join(PANEL_DIR, "alert_plan_persisten
 _DEFAULT_QUOTES = QUOTES = os.path.join(PANEL_DIR, "watchlist_quotes.json")
 FOCUS = os.path.join(PANEL_DIR, "focus_levels.json")
 _DEFAULT_INTRADAY = INTRADAY = os.path.join(PANEL_DIR, "intraday.json")
-ALERT_TODO = os.path.join(PANEL_DIR, "alert_todo.json")
+_DEFAULT_ALERT_TODO = ALERT_TODO = os.path.join(PANEL_DIR, "alert_todo.json")
+_DEFAULT_WATCHLIST = WATCHLIST = os.path.join(PANEL_DIR, "watchlist.json")
 
 _FOCUS_CACHE: Dict[str, Any] = {"ts": 0.0, "map": {}}
 _LOCK = threading.Lock()
@@ -82,6 +84,16 @@ def _read_panel(ctx: Any, name: str, path: str, default_path: str) -> Dict[str, 
 
 def _read_quotes_panel(ctx: Any = None) -> Dict[str, Any]: return _read_panel(ctx, "watchlist_quotes", QUOTES, _DEFAULT_QUOTES)
 def _read_intraday_panel(ctx: Any = None) -> Dict[str, Any]: return _read_panel(ctx, "intraday", INTRADAY, _DEFAULT_INTRADAY)
+def _read_watchlist_panel(ctx: Any = None) -> Dict[str, Any]: return _read_panel(ctx, "watchlist", WATCHLIST, _DEFAULT_WATCHLIST)
+def _read_todo_panel(ctx: Any = None) -> Dict[str, Any]: return _read_panel(ctx, "alert_todo", ALERT_TODO, _DEFAULT_ALERT_TODO)
+
+def _canon_stock_code(raw: Any) -> str:
+    s = str(raw or "").strip().upper()
+    if not s or "." in s: return s
+    if len(s) == 6 and s.isdigit():
+        sfx = ".BJ" if (s.startswith("92") or s[0] in ("4", "8")) else (".SH" if s[0] in ("6", "5", "9") else ".SZ")
+        return s + sfx
+    return s
 def _plan_stock_codes(plans: Sequence[Dict[str, Any]]) -> List[str]:
     return list(dict.fromkeys(c for p in (plans or ()) if isinstance(p, dict) and (c := _t0_code(p))))
 
@@ -153,19 +165,89 @@ def _badge(p: Dict[str, Any], t0: Dict[str, Any], quotes: Dict[str, Any], focus:
 
 def _describe(p: Dict[str, Any], quotes: Dict[str, Any], focus: Dict[Any, Any] = None,
               *, ctx: Any = None, idx_cache: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    return VIEWS._describe(p, quotes, focus, focus_fn=lambda: _focus_map(ctx), index_pct_fn=lambda c: _resolve_index_pct(ctx, c, idx_cache=idx_cache))
+    return VIEWS._describe(p, quotes, focus, focus_fn=lambda: _focus_map(ctx),
+                           index_pct_fn=lambda c: _resolve_index_pct(ctx, c, idx_cache=idx_cache),
+                           today=STORE.effective_date(ctx))
 
 def _quotes(ctx: Any = None, codes: Optional[Sequence[str]] = None) -> Dict[str, Any]: return _resolve_quotes(ctx, codes=codes)[0]
 
-def _todo_block(ctx: Any = None) -> Dict[str, Any]:
+def _watchlist_group_index(ctx: Any = None) -> Tuple[List[Dict[str, Any]], Dict[str, set], Dict[str, str]]:
+    wdoc = _read_watchlist_panel(ctx)
+    raw_groups = [g for g in (wdoc.get("groups") or []) if isinstance(g, dict) and str(g.get("id") or "").strip()]
+    raw_items = [x for x in (wdoc.get("items") or []) if isinstance(x, dict) and str(x.get("kind") or "stock") == "stock"]
+    if not raw_groups and raw_items:
+        raw_groups = [{"id": "stock_default", "name": "自选", "kind": "stock", "order": 0}]
+    stock_groups = sorted(
+        [g for g in raw_groups if str(g.get("kind") or "stock") == "stock"],
+        key=lambda g: (int(g["order"]) if isinstance(g.get("order"), int) else 999, str(g.get("id") or "")),
+    )
+    gmap = {str(g["id"]).strip(): g for g in raw_groups}
+    group_codes: Dict[str, set] = {}
+    name_map: Dict[str, str] = {}
+    out_groups: List[Dict[str, Any]] = []
+    for it in raw_items:
+        if (cc := _canon_stock_code(it.get("code"))) and (nm := str(it.get("name") or "").strip()):
+            name_map.setdefault(cc, nm)
+    for g in stock_groups:
+        gid = str(g["id"]).strip()
+        gname = str(g.get("name") or gid).strip() or gid
+        codes = {_canon_stock_code(it.get("code")) for it in raw_items if _wl_item_in_group(it, gid, gmap)}
+        codes.discard("")
+        group_codes[gid] = codes
+        out_groups.append({"id": gid, "name": gname, "count": len(codes)})
+    return out_groups, group_codes, name_map
+
+def _todo_block(ctx: Any = None, selected_group_ids: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     if _is_replay_ctx(ctx):
         return {"updated_at": STORE.now_str(ctx), "phase": "replay", "mode": "sim_replay",
-                "alerts": [], "todos": [], "source": "sim:replay（回放态已隔离实盘异动）", "sim_sealed": True}
-    doc = _read_json(ALERT_TODO)
-    return {"updated_at": doc.get("updated_at"), "phase": doc.get("phase"), "mode": doc.get("mode"),
-            "alerts": [a for a in (doc.get("alerts") or []) if isinstance(a, dict)][:20],
-            "todos": [t for t in (doc.get("todos") or []) if isinstance(t, dict) and str(t.get("status") or "OPEN") == "OPEN"][:20],
-            "source": "alert_todo.json（只读展示，不并入条件表）"}
+                "alerts": [], "todos": [], "groups": [], "selected_group_ids": [],
+                "raw_alert_count": 0, "raw_todo_count": 0,
+                "source": "sim:replay（回放态已隔离实盘异动）", "sim_sealed": True}
+    doc = _read_todo_panel(ctx)
+    wl_groups, group_codes, name_map = _watchlist_group_index(ctx)
+    gname_by_id = {g["id"]: g["name"] for g in wl_groups}
+    req_sel = list(dict.fromkeys(s for x in (selected_group_ids or ()) if (s := str(x or "").strip())))
+    active_sel = [gid for gid in req_sel if gid in gname_by_id] if wl_groups else req_sel
+    raw_alerts = [a for a in (doc.get("alerts") or []) if isinstance(a, dict)]
+    raw_todos = [t for t in (doc.get("todos") or []) if isinstance(t, dict) and str(t.get("status") or "OPEN") == "OPEN"]
+    allowed_codes = set().union(*(group_codes.get(gid, set()) for gid in active_sel)) if active_sel else set()
+
+    def _match_groups(cc: str) -> Tuple[List[str], List[str]]:
+        gids = [gid for gid in active_sel if cc in group_codes.get(gid, set()) and gid in gname_by_id]
+        return gids, [gname_by_id[gid] for gid in gids]
+
+    filtered_alerts: List[Dict[str, Any]] = []
+    filtered_todos: List[Dict[str, Any]] = []
+    if allowed_codes:
+        for a in raw_alerts:
+            cc = _canon_stock_code(a.get("ts_code") or a.get("code"))
+            if not cc or cc not in allowed_codes:
+                continue
+            msg = str(a.get("message") or "")
+            ev_id = str(a.get("id") or f"todo-al:{cc}:{a.get('source') or ''}:{a.get('ts') or ''}:{msg[:24]}")
+            m_ids, m_names = _match_groups(cc)
+            filtered_alerts.append({**a, "code": cc, "name": str(a.get("name") or name_map.get(cc) or ""),
+                                    "matched_group_ids": m_ids, "matched_groups": m_names, "event_id": ev_id})
+            if len(filtered_alerts) >= 30:
+                break
+        for t in raw_todos:
+            cc = _canon_stock_code(t.get("ts_code") or t.get("code"))
+            if not cc or cc not in allowed_codes:
+                continue
+            txt = str(t.get("text") or "")
+            ev_id = str(t.get("id") or f"todo-td:{cc}:{t.get('source') or ''}:{t.get('ts') or ''}:{txt[:24]}")
+            m_ids, m_names = _match_groups(cc)
+            filtered_todos.append({**t, "code": cc, "name": str(t.get("name") or name_map.get(cc) or ""),
+                                   "matched_group_ids": m_ids, "matched_groups": m_names, "event_id": ev_id})
+            if len(filtered_todos) >= 30:
+                break
+    return {
+        "updated_at": doc.get("updated_at"), "phase": doc.get("phase"), "mode": doc.get("mode"),
+        "groups": wl_groups, "selected_group_ids": active_sel,
+        "raw_alert_count": len(raw_alerts), "raw_todo_count": len(raw_todos),
+        "alerts": filtered_alerts, "todos": filtered_todos,
+        "source": "alert_todo.json（按自选分组过滤，只读展示）",
+    }
 
 def _load_review_drafts(ctx: Any, raw_plans: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     if _is_replay_ctx(ctx) or not callable(reader := getattr(ctx, "output_read", None) if ctx is not None else None):
@@ -272,14 +354,17 @@ def register(ctx: Any) -> APIRouter:
         focus, idx_cache = _focus_map(ctx), {}
         plans = sorted([_describe(p, quotes, focus, ctx=ctx, idx_cache=idx_cache) for p in raw_plans],
                        key=lambda x: (0 if x["state"] in (AS.MONITORING, AS.PENDING) else 1, 0 if x["exit"] == AS.EXIT_L1 else 1, x.get("theme") or ""))
+        todo_gids = snap.get("todo_group_ids") if isinstance(snap.get("todo_group_ids"), list) else []
         return {
             "ok": True, "trade_date": snap.get("trade_date"), "updated_at": snap.get("updated_at"),
             "channels": {**(snap.get("channels") or {}), **({"qq": False} if replay else {})},
+            "card_sort": snap.get("card_sort") or "urgency", "card_sort_saved": bool(snap.get("card_sort_saved")),
+            "todo_group_ids": todo_gids,
             "stats": snap.get("stats"), "plans": plans, "groups": _group_plans(plans, snap.get("card_order")), "flow": snap.get("flow") or [],
             "enums": {**snap.get("enums", {}), "type_cn": AA.TYPE_CN, "notify_origins": sorted(AS.NOTIFY_ORIGINS),
                       "types": [{"code": t, "name": AA.TYPE_CN.get(t, t)} for t in FORM_TYPE_ORDER if t in AA.ALERT_TYPES],
                       "origins": [{"code": o, "name": AS.ORIGIN_CN[o]} for o in AS.ALERT_ORIGINS]},
-            "todo": _todo_block(ctx), "review_drafts": _load_review_drafts(ctx, raw_plans), "notify": _notify_health(ctx),
+            "todo": _todo_block(ctx, selected_group_ids=todo_gids), "review_drafts": _load_review_drafts(ctx, raw_plans), "notify": _notify_health(ctx),
             "paths": {"store": "sim:sandbox" if replay else (PERSISTENT if PERSISTENT != _DEFAULT_PERSISTENT else STORE.store_path())},
             **({"sim_replay": True} if replay else {}),
         }
@@ -323,6 +408,13 @@ def register(ctx: Any) -> APIRouter:
                 return _safe_store(lambda: (STORE.bulk_update(_mut_rev, ctx=ctx), {"ok": True, "trade_date": today, "stats": stat})[1])
             if action == "reorder_cards":
                 return _err("order 须为数组") if not isinstance(order := p.get("order"), list) else _safe_store(lambda: {"ok": True, "count": len(STORE.set_card_order(order, ctx=ctx))})
+            if action == "set_todo_groups":
+                return _err("group_ids 须为数组") if not isinstance(gids := p.get("group_ids"), list) else _safe_store(lambda: {"ok": True, "todo_group_ids": STORE.set_todo_groups(gids, ctx=ctx)})
+            if action == "set_card_sort":
+                raw_sort = str(p.get("sort") or "").strip()
+                if raw_sort not in STORE.VALID_CARD_SORTS:
+                    return _err(f"sort 须为 {'/'.join(STORE.VALID_CARD_SORTS)}，收到 {raw_sort!r}")
+                return _safe_store(lambda: {"ok": True, "card_sort": STORE.set_card_sort(raw_sort, ctx=ctx)})
             if action == "update_expiry":
                 if not dp_id: return _err("缺 dp_id")
                 def _do_exp():
@@ -335,7 +427,7 @@ def register(ctx: Any) -> APIRouter:
             if action == "channels":
                 if not isinstance(ch := p.get("channels") or {}, dict): return _err("channels 须为对象")
                 return _safe_store(lambda: {"ok": True, "channels": STORE.set_channels({**ch, **({"qq": False} if _is_replay_ctx(ctx) else {})}, ctx=ctx)})
-            return _err(f"action 须为 add/remove/toggle/update_expiry/channels，收到 {action!r}")
+            return _err(f"action 须为 add/remove/toggle/update_expiry/channels/set_todo_groups/set_card_sort，收到 {action!r}")
 
     @router.get("/alert/decision_points")
     def alert_decision_points(date: Optional[str] = Query(default=None, description="YYYYMMDD，缺省=今天（自测/排障用）")) -> Dict[str, Any]:

@@ -1,6 +1,6 @@
-// 预警卡片 · 可折叠决策点分区、唤醒总开关横幅与流水/异动记录区（import 期零 DOM 副作用）。
+// 预警卡片 · 可折叠决策点分区、唤醒总开关横幅、流水与自选分组联动异动区（import 期零 DOM 副作用）。
 
-import { ageText, btn, div, el, esc, fmtNum, t8 } from './utils.js';
+import { ageText, btn, div, el, esc, fmtNum, normalizeStockCode, t8 } from './utils.js';
 
 const SEV_CN = { alert: '告警', action: '行动' };
 const QQ_STATUS_CN = { queued: '已入队', sent: '已发出', confirmed: '已确认', failed: '未送达' };
@@ -16,6 +16,57 @@ function dpEvalPill(ev) {
 function mkFoldBtn(open, onClick) {
   const b = el('button', 'al-fold-btn', open ? '收起 ▴' : '展开 ▾', { type: 'button', 'aria-expanded': String(open) });
   b.addEventListener('click', onClick); return b;
+}
+
+export function filterTodoByGroups(todo, selectedGroupIds) {
+  const td = todo || {};
+  if (td.sim_sealed) return { sealed: true, selectedIds: [], alerts: [], todos: [] };
+  const groups = Array.isArray(td.groups) ? td.groups : [];
+  const validGids = groups.length ? new Set(groups.map((g) => String((g && g.id) || '').trim()).filter(Boolean)) : null;
+  const rawSel = Array.isArray(selectedGroupIds) ? selectedGroupIds : (Array.isArray(td.selected_group_ids) ? td.selected_group_ids : []);
+  const selectedIds = [...new Set(rawSel.map((x) => String(x || '').trim()).filter((x) => x && (!validGids || validGids.has(x))))];
+  if (!selectedIds.length) return { sealed: false, selectedIds: [], alerts: [], todos: [] };
+
+  const selSet = new Set(selectedIds);
+  const gnameMap = Object.fromEntries(groups.map((g) => [String(g.id), String(g.name || g.id)]));
+  const itemCodeMap = new Map();
+  if (Array.isArray(td.watchlist_items)) {
+    td.watchlist_items.forEach((it) => {
+      if (!it || String(it.kind || 'stock') !== 'stock') return;
+      const code = normalizeStockCode(it.code);
+      if (!code) return;
+      const rawList = Array.isArray(it.groups) ? it.groups.map((x) => String(x || '').trim()).filter(Boolean) : [];
+      const single = String(it.group || '').trim();
+      if (single && !rawList.includes(single)) rawList.push(single);
+      const gs = rawList.length ? rawList : ['stock_default'];
+      const hitIds = gs.filter((g) => selSet.has(g));
+      if (hitIds.length) itemCodeMap.set(code, hitIds);
+    });
+  }
+
+  const matchItem = (entry) => {
+    if (!entry || typeof entry !== 'object') return null;
+    const code = normalizeStockCode(entry.code || entry.ts_code || '');
+    if (Array.isArray(entry.matched_group_ids)) {
+      const hit = entry.matched_group_ids.filter((g) => selSet.has(String(g)));
+      if (!hit.length) return null;
+      return { ...entry, code, matched_groups: hit.map((g) => gnameMap[g] || g) };
+    }
+    if (itemCodeMap.size > 0) {
+      const hit = code ? itemCodeMap.get(code) : null;
+      if (!hit || !hit.length) return null;
+      return { ...entry, code, matched_groups: hit.map((g) => gnameMap[g] || g) };
+    }
+    if (!code) return null;
+    return { ...entry, code };
+  };
+
+  const alerts = (Array.isArray(td.alerts) ? td.alerts : []).map(matchItem).filter(Boolean);
+  const todos = (Array.isArray(td.todos) ? td.todos : [])
+    .filter((t) => t && String(t.status || 'OPEN') === 'OPEN')
+    .map(matchItem)
+    .filter(Boolean);
+  return { sealed: false, selectedIds, alerts, todos };
 }
 
 export function renderWakeBanner(dp) {
@@ -90,8 +141,8 @@ export function renderDp({ st, onToggleFold }) {
   return box;
 }
 
-function makeFoldSection(key, title, pillText, open, onToggleFold, buildBodyFn) {
-  const sec = div('al-fold card pv-card' + (open ? ' is-open' : '')), hd = div('al-fold-hd'), left = div('al-fold-title');
+function makeFoldSection(key, title, pillText, open, onToggleFold, buildBodyFn, extraCls = '') {
+  const sec = div(`al-fold card pv-card${extraCls ? ' ' + extraCls : ''}${open ? ' is-open' : ''}`), hd = div('al-fold-hd'), left = div('al-fold-title');
   left.append(el('span', 'al-dp-ttl', title));
   if (pillText) left.append(el('span', 'al-fold-pill', pillText));
   hd.append(left, mkFoldBtn(open, () => { if (typeof onToggleFold === 'function') onToggleFold(key); }));
@@ -100,7 +151,27 @@ function makeFoldSection(key, title, pillText, open, onToggleFold, buildBodyFn) 
   return sec;
 }
 
-export function renderRecordsArea(data, { st, onToggleFold }) {
+function renderTodoEntryRow(entry, isAlert, flashCode) {
+  const code = normalizeStockCode(entry.code || entry.ts_code || '');
+  const isFlash = Boolean(flashCode && code && flashCode === code);
+  const row = div('al-td' + (isAlert && entry.level === 'danger' ? ' danger' : '') + (isFlash ? ' is-locate-flash' : ''), null, code ? { data: { code } } : null);
+  if (Array.isArray(entry.matched_groups) && entry.matched_groups.length) {
+    row.append(el('span', 'al-td-grp', entry.matched_groups.join('·')));
+  }
+  if (code) {
+    const stkBtn = el('button', 'al-td-stk', entry.name || code, {
+      type: 'button', title: `点击打开 ${entry.name || code} (${code}) K线`,
+      data: { openKline: code, openName: entry.name || code },
+    });
+    row.append(stkBtn);
+  }
+  const msg = isAlert ? (entry.message || '') : (entry.text || '');
+  const tsTail = entry.ts ? `（${String(entry.ts).slice(11, 16)}）` : '';
+  row.append(el('span', 'al-td-txt', `${msg}${tsTail}`));
+  return row;
+}
+
+export function renderRecordsArea(data, { st, replay = false, onToggleFold }) {
   const d = data || {}, frag = document.createDocumentFragment(), folds = st.folds || {}, flow = d.flow || [];
   frag.append(renderDp({ st, onToggleFold }));
   frag.append(makeFoldSection('flow', '今日状态流水', `${flow.length} 条`, folds.flow !== false, onToggleFold, (body) => {
@@ -116,18 +187,64 @@ export function renderRecordsArea(data, { st, onToggleFold }) {
     });
     body.append(fl);
   }));
-  const todo = d.todo || {}, todoAlerts = todo.alerts || [], todoItems = todo.todos || [];
-  frag.append(makeFoldSection('todo', '今日异动（只读 · alert_todo）', `${todoAlerts.length + todoItems.length} 条`, Boolean(folds.todo), onToggleFold, (body) => {
+
+  const todo = d.todo || {}, groups = Array.isArray(todo.groups) ? todo.groups : [];
+  const activeSel = Array.isArray(st.todoGroupIds) ? st.todoGroupIds : (Array.isArray(todo.selected_group_ids) ? todo.selected_group_ids : []);
+  const filtered = (replay || todo.sim_sealed)
+    ? { sealed: true, selectedIds: [], alerts: [], todos: [] }
+    : filterTodoByGroups(todo, activeSel);
+  const hitTotal = filtered.alerts.length + filtered.todos.length;
+  const todoPill = filtered.sealed
+    ? '回放已隔离'
+    : (filtered.selectedIds.length ? `已选 ${filtered.selectedIds.length} 组 · ${hitTotal} 条` : '未选分组 · 零噪音');
+
+  frag.append(makeFoldSection('todo', '今日异动（自选分组联动 · 只读）', todoPill, folds.todo !== false, onToggleFold, (body) => {
+    if (filtered.sealed) {
+      body.append(div('al-empty', '⏳ 回放态已隔离实盘异动（sim_sealed），不展示实盘自选异动。', { data: { todoSealed: '1' } }));
+      return;
+    }
+    const bar = div('al-todo-groups');
+    bar.append(el('span', 'al-tg-lbl', '启用分组：'));
+    if (!groups.length) {
+      bar.append(el('span', 'al-tg-hint', '暂无自选分组（可在「自选」页创建分组并添加标的）'));
+    } else {
+      const selSet = new Set(filtered.selectedIds);
+      groups.forEach((g) => {
+        const gid = String(g.id || ''), on = selSet.has(gid), cnt = typeof g.count === 'number' ? g.count : null;
+        const chip = el('button', 'al-tg-chip' + (on ? ' is-on' : ''), null, {
+          type: 'button', role: 'checkbox', 'aria-checked': String(on),
+          data: { act: 'todo-group', gid },
+          title: `${on ? '取消勾选' : '勾选启用'}「${g.name || gid}」异动提示`,
+        });
+        chip.append(
+          el('span', 'al-tg-box', on ? '✓' : ''),
+          el('span', 'al-tg-name', String(g.name || gid)),
+        );
+        if (cnt !== null) chip.append(el('span', 'al-tg-cnt', String(cnt)));
+        bar.append(chip);
+      });
+      if (filtered.selectedIds.length > 0) {
+        bar.append(el('button', 'al-tg-clr', '清空勾选', { type: 'button', data: { act: 'todo-group-clear' }, title: '取消全部分组勾选，恢复零噪音静默态' }));
+      }
+    }
+    body.append(bar);
+
     const td = div('al-todo');
-    todoAlerts.slice(0, 8).forEach((a) => td.append(div('al-td ' + (a.level === 'danger' ? 'danger' : ''), `· ${a.message || ''}${a.ts ? `（${String(a.ts).slice(11, 16)}）` : ''}`)));
-    todoItems.slice(0, 5).forEach((t) => td.append(div('al-td', '· ' + (t.text || ''))));
-    if (!todoAlerts.length && !todoItems.length) td.append(div('al-empty', '今日无异动（非盘中快照时这里可能是上一交易日的）。'));
+    if (!filtered.selectedIds.length) {
+      td.append(div('al-empty', '默认不勾选全市场异动（零噪音）。请勾选上方自选分组，仅接收所选分组内的异动提醒。', { data: { todoEmpty: 'unselected' } }));
+    } else if (!filtered.alerts.length && !filtered.todos.length) {
+      td.append(div('al-empty', '所选分组今日暂无异动。', { data: { todoEmpty: 'no-hits' } }));
+    } else {
+      filtered.alerts.slice(0, 15).forEach((a) => td.append(renderTodoEntryRow(a, true, st.flashTodoCode)));
+      filtered.todos.slice(0, 15).forEach((t) => td.append(renderTodoEntryRow(t, false, st.flashTodoCode)));
+    }
     body.append(td);
-  }));
+  }, 'al-todo-fold'));
+
   const nh = d.notify || {};
   frag.append(div('al-note', `存储：${(d.paths && d.paths.store) || '—'}\nQQ 通道：${nh.configured ? '已配置' : '未配置'}${nh.last_ok_ts ? '，最近成功 ' + nh.last_ok_ts : ''}${nh.consecutive_fails ? '，连续失败 ' + nh.consecutive_fails : ''}\n`
     + '徽标：亮 = 防线还在盯着；划掉 = 已触发/已失效；带 ✓ = 收盘确认「回踩不破」；点线边 = 自选池静默派生（只落盘不推送）。'
-    + '按住卡片空白区 0.3s 可拖动调序；默认按离防线最近排序，已触发预警自动置顶高亮。声音开关需手动点击一次以解锁浏览器音频。'));
+    + '按住个股卡片空白区 0.3s 可拖动调序；系统卡独立置顶通栏，个股超过 2 条防线自动折叠。声音开关需手动点击一次以解锁浏览器音频。'));
   return frag;
 }
 

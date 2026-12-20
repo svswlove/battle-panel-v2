@@ -572,7 +572,7 @@ test('JSDOM 全链路交互：吸顶指挥条、标尺卡片、滑出抽屉/Esc�
     assert.ok(kpiText.includes('已触发') && kpiText.includes('监控中') && kpiText.includes('今日决策点') && kpiText.includes('已静默'));
 
     // 已触发卡片置顶并带 .card / .pv-card / .is-triggered
-    const cardNodes = [...host.querySelectorAll('.al-grid > .wc')];
+    const cardNodes = [...host.querySelectorAll('.al-grid .wc')];
     assert.equal(cardNodes.length, 3);
     assert.equal(cardNodes[0].dataset.key, '600271.SH');
     assert.ok(cardNodes[0].classList.contains('card'));
@@ -588,16 +588,16 @@ test('JSDOM 全链路交互：吸顶指挥条、标尺卡片、滑出抽屉/Esc�
     const searchEl = host.querySelector('#al-search');
     searchEl.value = '宁德';
     searchEl.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    assert.equal(host.querySelectorAll('.al-grid > .wc').length, 1);
+    assert.equal(host.querySelectorAll('.al-grid .wc').length, 1);
     assert.equal(host.querySelector('#al-search'), searchEl);
     host.querySelector('.al-search-clr').click();
-    assert.equal(host.querySelectorAll('.al-grid > .wc').length, 3);
+    assert.equal(host.querySelectorAll('.al-grid .wc').length, 3);
 
     // 分段筛选器
     host.querySelector('.al-seg-btn[data-filter="muted"]').click();
-    assert.equal(host.querySelectorAll('.al-grid > .wc').length, 1);
+    assert.equal(host.querySelectorAll('.al-grid .wc').length, 1);
     host.querySelector('.al-seg-btn[data-filter="all"]').click();
-    assert.equal(host.querySelectorAll('.al-grid > .wc').length, 3);
+    assert.equal(host.querySelectorAll('.al-grid .wc').length, 3);
 
     // 滑出式玻璃表单抽屉：打开 -> Esc 关闭
     host.querySelector('[data-act="form-open"]').click();

@@ -247,6 +247,19 @@ def set_card_order(order: List[str], *, ctx: Any = None) -> List[str]:
     bulk_update(lambda doc, _td: doc.setdefault("meta", {}).__setitem__("card_order", keys) or [], ctx=ctx)
     return keys
 
+VALID_CARD_SORTS = ("urgency", "created_asc", "created_desc")
+
+def set_todo_groups(group_ids: List[Any], *, ctx: Any = None) -> List[str]:
+    keys = list(dict.fromkeys(s for k in (group_ids or []) if (s := str(k or "").strip())))
+    bulk_update(lambda doc, _td: doc.setdefault("meta", {}).__setitem__("todo_group_ids", keys) or [], ctx=ctx)
+    return keys
+
+def set_card_sort(sort_mode: Any, *, ctx: Any = None) -> str:
+    mode = str(sort_mode or "").strip()
+    mode = mode if mode in VALID_CARD_SORTS else "urgency"
+    bulk_update(lambda doc, _td: doc.setdefault("meta", {}).__setitem__("card_sort", mode) or [], ctx=ctx)
+    return mode
+
 def set_channels(channels: Dict[str, Any], *, ctx: Any = None) -> Dict[str, bool]:
     replay, out_box = _is_replay_ctx(ctx), {}
     def _mut(doc: Dict[str, Any], _td: Any) -> List[Dict[str, Any]]:
@@ -272,6 +285,10 @@ def snapshot(trade_date: Optional[str] = None, *, ctx: Any = None) -> Dict[str, 
     return {
         "ok": True, "schema_version": S.SCHEMA_VERSION, "trade_date": today, "updated_at": meta.get("updated_at"),
         "channels": meta.get("channels") or dict(S.DEFAULT_CHANNELS), "card_order": meta.get("card_order") or [],
+        "todo_group_ids": [str(x).strip() for x in (meta.get("todo_group_ids") or []) if str(x or "").strip()] if isinstance(meta.get("todo_group_ids"), list) else [],
+        "todo_groups_saved": "todo_group_ids" in meta,
+        "card_sort": str(meta.get("card_sort")) if str(meta.get("card_sort") or "") in VALID_CARD_SORTS else "urgency",
+        "card_sort_saved": "card_sort" in meta,
         "stats": {
             "total": len(plans), "enabled": sum(1 for p in plans if p.get("enabled") is not False),
             "monitoring": sum(1 for p in plans if p.get("state") == S.MONITORING),
