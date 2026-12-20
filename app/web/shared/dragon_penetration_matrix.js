@@ -151,7 +151,11 @@ export function buildAlignedChart({ idxId, idxObj, idxMap, masterDates, zoomStar
   for (let k = 0; k <= ySteps; k += 1) {
     const r = k / ySteps, y = (PAD_T + plotH * r).toFixed(1), yT = (Number(y) + 3).toFixed(1);
     const lv = leftExt.hi - (leftExt.hi - leftExt.lo) * r, rv = rightExt.hi - (rightExt.hi - rightExt.lo) * r;
-    gridSvg += `<line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="var(--line-soft)" stroke-width="1" stroke-dasharray="2 3"/><text x="${PAD_L - 4}" y="${yT}" text-anchor="end" fill="var(--dim)" font-size="${tickFont}" font-family="var(--font-num)">${esc(lv.toFixed(compact ? 1 : 2) + '%')}</text><text x="${W - PAD_R + 4}" y="${yT}" text-anchor="start" fill="var(--dim)" font-size="${tickFont}" font-family="var(--font-num)">${esc(rv.toFixed(0))}</text>`;
+    const dec = compact ? 1 : 2;
+    const dispLv = rawAlign ? (lv - rawAlign.p0) : lv;
+    const cleanLv = Math.abs(dispLv) < (compact ? 0.05 : 0.005) ? 0 : dispLv;
+    const lvText = rawAlign ? `${cleanLv > 0 ? '+' : ''}${cleanLv.toFixed(dec)}%` : `${cleanLv.toFixed(dec)}%`;
+    gridSvg += `<line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="var(--line-soft)" stroke-width="1" stroke-dasharray="2 3"/><text x="${PAD_L - 4}" y="${yT}" text-anchor="end" fill="var(--dim)" font-size="${tickFont}" font-family="var(--font-num)">${esc(lvText)}</text><text x="${W - PAD_R + 4}" y="${yT}" text-anchor="start" fill="var(--dim)" font-size="${tickFont}" font-family="var(--font-num)">${esc(rv.toFixed(0))}</text>`;
   }
   for (let t = 0; t < tickCount; t += 1) {
     const li = tickCount === 1 ? 0 : Math.round((t * (n - 1)) / (tickCount - 1)), dt = String(dates[li] || '');

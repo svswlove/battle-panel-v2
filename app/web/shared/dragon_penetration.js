@@ -86,7 +86,7 @@ export function createDragonPenetration(host, opts = {}) {
       if ((grade === 'A' || grade === 'B') && caliber !== 'sh' && Array.isArray(idxObj?.series) && idxObj.series.some((pt) => num(pt.p_sh) !== null)) shToggleHtml = segBtn('data-dp-action', 'toggle-sh', st.showShOverlay, '叠加纯沪市官档虚线', 'dp-btn-outline');
     }
     return `<div class="dp-toolbar"><div class="dp-tb-group">${renderTrackToggle()}${renderViewToggle()}<span class="dp-tb-lbl">区间</span><div class="dp-seg">${rangeBtns}</div>${zoomPillHtml}${calHtml}${shToggleHtml}</div>`
-      + `<div class="dp-tb-group"><span class="dp-meta-note"><span class="dp-meta-tag">截至 ${esc(meta?.as_of || idxObj?.latest?.date || '—')}</span>${meta?.sim_replay ? '<span class="dp-meta-tag">复盘回放</span>' : ''}<span>${esc(meta?.share_release_note || '盘后22:00放数')}</span></span>`
+      + `<div class="dp-tb-group"><span class="dp-hover-date" data-dp-hover-date="1" hidden></span><span class="dp-meta-note"><span class="dp-meta-tag">截至 ${esc(meta?.as_of || idxObj?.latest?.date || '—')}</span>${meta?.sim_replay ? '<span class="dp-meta-tag">复盘回放</span>' : ''}<span>${esc(meta?.share_release_note || '盘后22:00放数')}</span></span>`
       + (st.isCustomZoom ? '' : '<button type="button" class="dp-btn dp-btn-outline dp-btn-xs" data-dp-action="reset-zoom" title="重置到当前预设区间">↺ 重置视角</button>')
       + '<button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">刷新</button></div></div>';
   };
@@ -293,6 +293,8 @@ export function createDragonPenetration(host, opts = {}) {
       return;
     }
     const hoverDate = st.masterDates[gi] || '', li = gi - st.zoomStart;
+    const hDateEl = st.root?.querySelector('[data-dp-hover-date]');
+    if (hDateEl) { hDateEl.textContent = hoverDate || ''; hDateEl.hidden = !hoverDate; }
     st.chartRefs.forEach((ref) => {
       const { ctx } = ref;
       if (li < 0 || li >= ctx.dates.length) return;
@@ -318,6 +320,8 @@ export function createDragonPenetration(host, opts = {}) {
 
   const clearCrosshair = () => {
     st.hoverGi = null;
+    const hDateEl = st.root?.querySelector('[data-dp-hover-date]');
+    if (hDateEl) { hDateEl.textContent = ''; hDateEl.hidden = true; }
     st.chartRefs.forEach((ref) => {
       [ref.cross, ref.dotL, ref.dotR].forEach((el) => el?.setAttribute('hidden', ''));
       if (ref.tipEl) ref.tipEl.hidden = true;

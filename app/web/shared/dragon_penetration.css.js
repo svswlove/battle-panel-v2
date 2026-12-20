@@ -35,6 +35,7 @@ export const DP_CSS = `
 .dp-zoom-reset:hover { border-color: var(--accent); background: var(--accent-bg); color: var(--accent-ink); }
 .dp-meta-note { font-size: 11px; color: var(--dim); display: inline-flex; align-items: center; gap: 6px; }
 .dp-meta-tag { padding: 2px 7px; border-radius: var(--radius-pill); background: var(--dp-surface-2); border: 1px solid var(--dp-border-soft); color: var(--fg); font-family: var(--font-num); font-size: 11px; white-space: nowrap; }
+.dp-hover-date { display: inline-flex; align-items: center; min-width: 82px; justify-content: center; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--accent-bg); border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent); color: var(--accent-ink); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .dp-matrix-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dp-gap); align-items: stretch; }
 .dp-mcard { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px 8px; border-radius: var(--radius-md); border: 1px solid var(--dp-border); background: var(--dp-surface); box-shadow: var(--shadow-card); min-width: 0; transition: border-color var(--fx-fast) var(--ease-standard), box-shadow var(--fx-fast) var(--ease-standard), background-color var(--fx-fast) var(--ease-standard); }
 .dp-mcard:hover { border-color: var(--border-active); }
