@@ -16,6 +16,8 @@ import {
   FEED_DRAG_THRESHOLD_PX, FEED_GHOST_ID, FEED_HIT_PAD_PX, FEED_MSG_BUDGET,
   buildFeedPromptMessage, createCompanionFeedDragController, isReplayOrBlindContext, resolveFeedTargetFromNode,
 } from './companion_feed_drag.js?v=0.9.0';
+import { createCompanionHintController, resolveCurrentRoute } from './companion_hints.js?v=0.9.0';
+import { createCompanionSocialController } from './companion_social.js?v=0.9.0';
 
 export {
   COMPANION_LAYER_ID, COMPANION_STYLE_ID, COMPANION_CSS, deriveCompanionPose,
@@ -59,7 +61,7 @@ export function createCompanionOverlayController(opts = {}) {
   let arenaDisabled = readArenaDisabledPref(storage);
   let boostUntilMs = 0;
   let polling = false, destroyed = false;
-  let pollTimer = null, drawerSegEl = null, feedDragCtl = null;
+  let pollTimer = null, drawerSegEl = null, feedDragCtl = null, hintCtl = null, socialCtl = null;
 
   const getViewport = () => ({ vw: Math.max(320, Number(win?.innerWidth) || 1280), vh: Math.max(240, Number(win?.innerHeight) || 800) });
 
@@ -147,10 +149,11 @@ export function createCompanionOverlayController(opts = {}) {
     if (instances.has(agentId)) return instances.get(agentId);
     const inst = createPetInstance({
       agentId, slotIdx, isPrimary, win, doc, storage, nowFn, setTimer, clearTimer, reqFrame, cancelFrame,
-      getViewport, getArenaDisabled: () => arenaDisabled,
+      getViewport, getArenaDisabled: () => arenaDisabled, getCurrentRoute: () => resolveCurrentRoute(doc, win),
       onAskCompanion: (aid, kind, msg) => askCompanion(kind, msg, aid),
       onCopyResume: (aid) => copyResumeForActiveSeat(aid),
-      onOpenWatch: (aid) => closeOtherMenus(aid),
+      onOpenWatch: (aid) => { closeOtherMenus(aid); hintCtl?.clear?.(); socialCtl?.interrupt?.(); },
+      onSocialEvent: (kind) => { if (kind === 'interrupt') socialCtl?.interrupt?.(); else if (kind === 'settled') socialCtl?.checkProximity?.(false); },
       onScoreSignalDismiss: () => scoreGate.clear(),
       onScoreSignalAsk: (aid, prompt) => { void askCompanion('custom', prompt, aid); },
       onSkinSync: (aid, skinId) => {
@@ -194,6 +197,8 @@ export function createCompanionOverlayController(opts = {}) {
         inst.model.currentStock = { ...currentStock };
         if (!inst.model.stockSource) inst.model.stockSource = currentStockSource;
       }
+      const prevAsk = inst.model.snapshot?.companion?.last_ask || null;
+      const prevPose = inst.model.pose?.state || '';
       inst.applySnapshot({
         ok: true,
         arena_enabled: data.arena_enabled !== false,
@@ -203,7 +208,16 @@ export function createCompanionOverlayController(opts = {}) {
         seat: entry.seat,
         companion: entry.companion || null,
       });
+      const nextAsk = entry.companion?.last_ask || null;
+      const nextSt = String(nextAsk?.status || '').toUpperCase();
+      const prevSt = String(prevAsk?.status || '').toUpperCase();
+      if (nextSt === 'ANSWERED' && (nextAsk?.req_id !== prevAsk?.req_id || prevSt !== 'ANSWERED')) {
+        socialCtl?.handlePetEvent?.(aid, 'reply');
+      } else if (inst.model.pose?.state === 'THINKING' && prevPose && prevPose !== 'THINKING') {
+        socialCtl?.handlePetEvent?.(aid, 'thinking');
+      }
     });
+    if (instances.size >= 2 && opts.autoPoll !== false && !arenaDisabled) socialCtl?.scheduleTick?.();
   }
 
   function scheduleNextPoll() {
@@ -229,6 +243,8 @@ export function createCompanionOverlayController(opts = {}) {
     if (arenaDisabled) {
       if (pollTimer) { clearTimer(pollTimer); pollTimer = null; }
       feedDragCtl?.cancel?.();
+      hintCtl?.clear?.();
+      socialCtl?.interrupt?.();
       scoreGate.clear();
       for (const inst of instances.values()) inst.stopRuntime();
       const h = String(win?.location?.hash || '');
@@ -283,6 +299,7 @@ export function createCompanionOverlayController(opts = {}) {
       if (data.skin_packs) setInstalledSkinPacks(data.skin_packs);
       lastSnapshot = data;
       syncInstancesFromSnapshot(data);
+      hintCtl?.syncRoute?.();
       return data;
     } catch { return null; }
     finally { polling = false; scheduleNextPoll(); }
@@ -321,6 +338,7 @@ export function createCompanionOverlayController(opts = {}) {
     if (inst) {
       inst.model.boostUntilMs = boostUntilMs;
       inst.beginActiveAsk({ tsCode: nextStk.code, stockName: nextStk.name, promptKind, feedback: '正在直连原看盘会话…' });
+      socialCtl?.handlePetEvent?.(aid, 'thinking');
     }
     try {
       const res = await rawFetch(`/api/p/agent_arena/seats/${encodeURIComponent(aid)}/companion/ask`, {
@@ -392,6 +410,7 @@ export function createCompanionOverlayController(opts = {}) {
       currentStockSource = 'open_kline';
       for (const inst of instances.values()) { inst.setStockContext({ ...currentStock }, false, 'open_kline'); inst.wakeInteractively(); }
     }
+    hintCtl?.syncRoute?.();
   };
   const onVisibilityChange = () => {
     if (doc?.visibilityState === 'visible') {
@@ -399,6 +418,7 @@ export function createCompanionOverlayController(opts = {}) {
     } else {
       if (pollTimer) { clearTimer(pollTimer); pollTimer = null; }
       feedDragCtl?.cancel?.();
+      socialCtl?.interrupt?.();
       for (const inst of instances.values()) { if (inst.isDragging()) inst.finishPointer(null, true, true); inst.pauseMicroLife?.(); inst.stopMotion(); }
     }
   };
@@ -428,7 +448,7 @@ export function createCompanionOverlayController(opts = {}) {
       isBlocked: () => isReplayOrBlindContext(win, doc, hasAnySeatActiveReplay()),
       getPets: () => Array.from(instances.values()).filter((i) => !i.getElement()?.hidden),
       onBlockedAttempt: () => emitArenaToast('🔒 历史回放或盲测考场中已锁定拖拽投喂，防止实盘代码与评分泄题', doc),
-      onDragActiveChange: (active) => { for (const inst of instances.values()) inst.setFeedDragFreeze(active); },
+      onDragActiveChange: (active) => { if (active) socialCtl?.interrupt?.(); for (const inst of instances.values()) inst.setFeedDragFreeze(active); },
       onFeedHover: (hitId, cx, cy) => {
         for (const [id, inst] of instances.entries()) {
           inst.setFeedHover(id === hitId);
@@ -437,8 +457,35 @@ export function createCompanionOverlayController(opts = {}) {
       },
       onFeedDrop: (petId, payload) => {
         const inst = instances.get(petId);
-        if (inst) { activeAgentId = petId; closeOtherMenus(petId); inst.receiveFeedTarget(payload); }
+        if (inst) { activeAgentId = petId; closeOtherMenus(petId); hintCtl?.markActionUsed?.(payload?.kind === 'news' ? 'feed_drop_news' : 'feed_drop'); inst.receiveFeedTarget(payload); socialCtl?.handlePetEvent?.(petId, 'feed'); }
       },
+    });
+    hintCtl = createCompanionHintController({
+      win, doc, storage, nowFn, setTimer, clearTimer,
+      cooldownMs: opts.hintCooldownMs, throttleMs: opts.hintThrottleMs, displayMs: opts.hintDisplayMs, dwellMs: opts.hintDwellMs,
+      isEnabled: () => !destroyed && !arenaDisabled && instances.size > 0,
+      isReplayOrBlind: () => isReplayOrBlindContext(win, doc, hasAnySeatActiveReplay()),
+      canShowHint: () => {
+        const p = getPrimaryInstance();
+        if (!p || p.getElement()?.hidden) return false;
+        const pm = p.model;
+        return Boolean(pm.snapshot?.has_seats && !pm.sleepingEar && !pm.menuMode && !pm.hasPinnedCard && !pm.activeBubble && !pm.scoreSignal && !pm.socialBubble && !feedDragCtl?.isActive?.());
+      },
+      onHintChange: (hint) => {
+        if (destroyed) return;
+        if (!hint) { for (const inst of instances.values()) inst.setHintToast(null); return; }
+        getPrimaryInstance()?.setHintToast(hint);
+      },
+      onRouteChange: (route) => { for (const inst of instances.values()) inst.refreshShortcutsRoute?.(route); },
+    });
+    socialCtl = createCompanionSocialController({
+      doc, nowFn, setTimer, clearTimer,
+      proximityPx: opts.socialProximityPx, animCooldownMs: opts.socialAnimCooldownMs, chatCooldownMs: opts.socialChatCooldownMs,
+      bubbleMs: opts.socialBubbleMs, replyDelayMs: opts.socialReplyDelayMs, animMs: opts.socialAnimMs,
+      tickMs: opts.autoPoll === false ? 0 : opts.socialTickMs, chatChance: opts.socialChatChance, randomFn: opts.socialRandomFn,
+      getPets: () => Array.from(instances.values()),
+      isEnabled: () => !destroyed && !arenaDisabled && instances.size >= 2,
+      isFeedDragActive: () => Boolean(feedDragCtl?.isActive?.()),
     });
     win?.addEventListener?.('resize', onResize);
     win?.addEventListener?.('blur', onGlobalPointerCancel);
@@ -453,6 +500,8 @@ export function createCompanionOverlayController(opts = {}) {
   function destroy() {
     destroyed = true;
     feedDragCtl?.destroy?.(); feedDragCtl = null;
+    hintCtl?.destroy?.(); hintCtl = null;
+    socialCtl?.destroy?.(); socialCtl = null;
     scoreGate.destroy();
     if (pollTimer) { clearTimer(pollTimer); pollTimer = null; }
     for (const inst of instances.values()) inst.destroy();
@@ -481,6 +530,10 @@ export function createCompanionOverlayController(opts = {}) {
     getElements: () => Array.from(instances.values()).map((i) => i.getElement()).filter(Boolean),
     getPetIds: () => Array.from(instances.keys()),
     getPetInstance: (aid) => instances.get(aid) || null,
+    getHintState: () => hintCtl?.getState?.() || null,
+    getShortcutsForCurrentPage: () => hintCtl?.getCurrentShortcuts?.() || null,
+    getSocialState: () => socialCtl?.getState?.() || null,
+    checkSocialProximity: (forceChat = false) => socialCtl?.checkProximity?.(forceChat) || null,
     getState: () => {
       const p = getPrimaryInstance();
       const base = p ? p.getState() : { x: 0, y: 0, dockSide: '', sleepingEar: false, skinId: '', locomotion: 'stand', airborne: false, onLedge: false, faceDir: 1, gazeX: 0, gazeY: 0, menuOpen: false, menuMode: '', voiceLine: '', grabbed: false, activeAgentId, pose: null, currentStock: { ...currentStock }, activeBubble: null, askFeedback: '', fastMode: false };

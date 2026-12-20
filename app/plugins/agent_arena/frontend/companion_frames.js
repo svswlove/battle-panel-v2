@@ -12,7 +12,9 @@ import {
 
 import { COMPANION_MOOD_CSS, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml } from './companion_clash.js?v=0.9.0';
 import { COMPANION_REPLY_CARD_CSS, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml } from './companion_reply_card.js?v=0.9.0';
-export { CHIBI_SKIN_ORDER, CHIBI_SKINS, pickChibiVoiceLine, resolveChibiSkinId, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml };
+import { COMPANION_HINTS_CSS, renderHintToastHtml, renderShortcutCardHtml } from './companion_hints.js?v=0.9.0';
+import { COMPANION_SOCIAL_CSS, renderSocialBubbleHtml } from './companion_social.js?v=0.9.0';
+export { CHIBI_SKIN_ORDER, CHIBI_SKINS, pickChibiVoiceLine, resolveChibiSkinId, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml, renderHintToastHtml, renderShortcutCardHtml, renderSocialBubbleHtml };
 export const COMPANION_STYLE_ID = 'aa-companion-css';
 export const COMPANION_LAYER_ID = 'aa-companion-layer';
 export const COMPANION_STATES = Object.freeze([
@@ -36,6 +38,7 @@ const ICO_FOLD = '<svg class="aa-cp-ico" viewBox="0 0 16 16" aria-hidden="true">
 const ICO_ARENA = '<svg class="aa-cp-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5M9.5 2.5h4v4M13.2 2.8L7.5 8.5"/></svg>';
 const ICO_EYE = '<svg class="aa-cp-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.9"/></svg>';
 const ICO_SHIELD = '<svg class="aa-cp-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l4.8 1.8v3.7c0 3.1-2 5.3-4.8 6.3-2.8-1-4.8-3.2-4.8-6.3V4L8 2.2z"/></svg>';
+const ICO_KBD = '<svg class="aa-cp-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.6"/><path d="M4.3 6.5h1M7.3 6.5h1.4M10.7 6.5h1M4.3 9.5h7.4"/></svg>';
 
 export function deriveCompanionPose(snapshot, localHints = {}) {
   const seat = snapshot?.seat || null, comp = snapshot?.companion || {};
@@ -221,7 +224,7 @@ html[data-aa-feeding="1"],html[data-aa-feeding="1"] *{cursor:none!important}
 .aa-cp-inp{flex:1 1 120px;min-width:0;height:27px;padding:0 9px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--card);color:var(--fg);font-family:inherit;font-size:0.72rem;outline:none}
 .aa-cp-inp:focus-visible,.aa-cp-btn:focus-visible,.aa-cp-stk:focus-visible,.aa-cp-pet-chip:focus-visible,.aa-cp-ghost-ico:focus-visible,.aa-cp-foot-btn:focus-visible,.aa-cp-bub-x:focus-visible{outline:2px solid var(--accent);outline-offset:1px;box-shadow:var(--focus-ring)}
 .aa-cp-layer .is-tc-amber{--aa-pet-c:var(--warn)}.aa-cp-layer .is-tc-cyan{--aa-pet-c:var(--cyan-300)}.aa-cp-layer .is-tc-violet{--aa-pet-c:var(--purple-300)}.aa-cp-layer .is-tc-coral{--aa-pet-c:var(--up)}.aa-cp-layer .is-tc-mint{--aa-pet-c:var(--down)}.aa-cp-layer .is-tc-sakura{--aa-pet-c:var(--signal-main)}.aa-cp-layer .is-tc-cobalt{--aa-pet-c:var(--accent)}.aa-cp-layer .is-tc-tangerine{--aa-pet-c:var(--mf-orange)}
-${COMPANION_MOOD_CSS}${COMPANION_REPLY_CARD_CSS}`;
+${COMPANION_MOOD_CSS}${COMPANION_REPLY_CARD_CSS}${COMPANION_HINTS_CSS}${COMPANION_SOCIAL_CSS}`;
 
 export function ensureCompanionCss(doc) {
   const d = doc || (typeof document !== 'undefined' ? document : null);
@@ -311,7 +314,8 @@ export function resolveCompanionMenuParts(m, seat, comp, pose) {
     actionsHtml = `<button type="button" class="aa-cp-btn is-primary is-span2" data-cp-act="ask-market"${dis}>📊<span>聊当前大盘与持仓防线</span></button><button type="button" class="aa-cp-btn" data-cp-act="ask-watch" disabled title="请先打开 K 线、输入6位代码，或把股票拖拽投喂给桌宠">${ICO_EYE}<span>陪我看这只票</span></button><button type="button" class="aa-cp-btn" data-cp-act="ask-1r" disabled title="请先打开 K 线、输入6位代码，或把股票拖拽投喂给桌宠">${ICO_SHIELD}<span>评估买点与 1R</span></button>`;
   }
   const askFeedback = String(m.askFeedback || comp?.last_ask?.feedback || '');
-  return { ap, skinId, voiceLine, statusHtml, debriefHtml, clashHtml, stk, stockBadgeHtml, clearBtnHtml, headClearHtml, codeRowHidden, feedHtml, actionsHtml, canAsk, askFeedback };
+  const shortcutsHtml = m.shortcutsOpen ? renderShortcutCardHtml(m.shortcutsRoute) : '';
+  return { ap, skinId, voiceLine, statusHtml, debriefHtml, clashHtml, stk, stockBadgeHtml, clearBtnHtml, headClearHtml, codeRowHidden, feedHtml, actionsHtml, canAsk, askFeedback, shortcutsHtml };
 }
 
 export function renderMenuInnerHtml(m, seat, comp, pose, tcCls, opts = {}) {
@@ -323,8 +327,12 @@ export function renderMenuInnerHtml(m, seat, comp, pose, tcCls, opts = {}) {
         <span class="aa-cp-name">${esc(seat.name)}</span>
         <span class="aa-cp-pill ${pose.badgeCls}" data-cp-el="pose-pill">${esc(pose.emoji)} ${esc(pose.label)}</span>
         <span class="aa-cp-pill" data-cp-el="ap-pill" title="今日剩余盘中机动行动点（陪看直连免扣 AP）">AP ${esc(p.ap.remaining)}/${esc(p.ap.daily_budget)}</span>
-        <button type="button" class="aa-cp-btn is-mini" style="margin-left:auto" data-cp-act="open-arena" title="打开 AI 伙伴管理台">${ICO_ARENA}<span>管理台</span></button>
+        <span class="aa-cp-hd-r">
+          <button type="button" class="aa-cp-btn is-mini${m.shortcutsOpen ? ' is-active-tool' : ''}" data-cp-act="toggle-shortcuts" title="本页快捷键速查" aria-label="本页快捷键速查" aria-pressed="${m.shortcutsOpen ? 'true' : 'false'}">${ICO_KBD}<span>快捷键</span></button>
+          <button type="button" class="aa-cp-btn is-mini" data-cp-act="open-arena" title="打开 AI 伙伴管理台">${ICO_ARENA}<span>管理台</span></button>
+        </span>
       </div>
+      <div data-cp-el="shortcuts-slot">${p.shortcutsHtml}</div>
       <div data-cp-el="clash-slot">${p.clashHtml}</div>
       <div data-cp-el="status-slot">${p.statusHtml}</div>
       <div data-cp-el="debrief-slot">${p.debriefHtml}</div>
@@ -359,7 +367,7 @@ export function patchCompanionMenuDom(menuSlot, prevCache, m, seat, comp, pose, 
     menuSlot.innerHTML = renderMenuInnerHtml(m, seat, comp, pose, tcCls, { mode, enter: firstOpen });
     return {
       mountedFresh: firstOpen,
-      cache: { mode, agentKey, poseKey, apKey, clashHtml: p.clashHtml, statusHtml: p.statusHtml, debriefHtml: p.debriefHtml, stockBadgeHtml: p.stockBadgeHtml, clearBtnHtml: p.clearBtnHtml, headClearHtml: p.headClearHtml, codeRowHidden: p.codeRowHidden, feedHtml: p.feedHtml, actionsHtml: p.actionsHtml, stkCode, canAsk: p.canAsk, askFeedback: p.askFeedback },
+      cache: { mode, agentKey, poseKey, apKey, clashHtml: p.clashHtml, statusHtml: p.statusHtml, debriefHtml: p.debriefHtml, stockBadgeHtml: p.stockBadgeHtml, clearBtnHtml: p.clearBtnHtml, headClearHtml: p.headClearHtml, codeRowHidden: p.codeRowHidden, feedHtml: p.feedHtml, actionsHtml: p.actionsHtml, stkCode, canAsk: p.canAsk, askFeedback: p.askFeedback, shortcutsHtml: p.shortcutsHtml },
     };
   }
   const cache = prevCache, q = (sel) => menuSlot.querySelector?.(sel) || null;
@@ -387,6 +395,12 @@ export function patchCompanionMenuDom(menuSlot, prevCache, m, seat, comp, pose, 
     cache.canAsk = p.canAsk;
   }
   if (cache.askFeedback !== p.askFeedback) { const el = q('[data-cp-el="feedback"]'); if (el) { el.textContent = p.askFeedback; el.hidden = !p.askFeedback; } cache.askFeedback = p.askFeedback; }
+  if (cache.shortcutsHtml !== p.shortcutsHtml) {
+    const el = q('[data-cp-el="shortcuts-slot"]'); if (el) el.innerHTML = p.shortcutsHtml;
+    const btn = q('[data-cp-act="toggle-shortcuts"]');
+    if (btn) { btn.className = `aa-cp-btn is-mini${m.shortcutsOpen ? ' is-active-tool' : ''}`; btn.setAttribute?.('aria-pressed', m.shortcutsOpen ? 'true' : 'false'); }
+    cache.shortcutsHtml = p.shortcutsHtml;
+  }
   return { mountedFresh: false, cache };
 }
 
@@ -405,7 +419,9 @@ export function renderBubbleInnerHtml(m, pose, tcCls, nowMs = Date.now()) {
   const sigHtml = m.scoreSignal ? renderScoreSignalBubbleHtml(m.scoreSignal, tcCls) : '';
   if (sigHtml) return sigHtml;
   const clashHtml = renderClashStripHtml(m.snapshot?.companion?.clash, m.snapshot?.seat?.agent_id || '');
-  return clashHtml ? `<div class="aa-cp-clash-strip">${clashHtml}</div>` : '';
+  if (clashHtml) return `<div class="aa-cp-clash-strip">${clashHtml}</div>`;
+  if (m.socialBubble) return renderSocialBubbleHtml(m.socialBubble, tcCls);
+  return m.hintToast ? renderHintToastHtml(m.hintToast, tcCls) : '';
 }
 
 export function renderDollButtonHtml(m, seat, pose, tcCls, includePatInline = false) {

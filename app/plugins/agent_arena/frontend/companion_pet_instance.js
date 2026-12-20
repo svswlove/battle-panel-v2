@@ -55,8 +55,8 @@ export function isFeetHotspotTap(tapInfo, model) {
 export function createPetInstance(cfg) {
   const {
     agentId, slotIdx = 0, isPrimary = false, win, doc, storage, nowFn, setTimer, clearTimer,
-    reqFrame, cancelFrame, getViewport, getArenaDisabled, onAskCompanion, onCopyResume,
-    onOpenWatch, onScoreSignalDismiss, onScoreSignalAsk, onSkinSync,
+    reqFrame, cancelFrame, getViewport, getArenaDisabled, getCurrentRoute, onAskCompanion, onCopyResume,
+    onOpenWatch, onScoreSignalDismiss, onScoreSignalAsk, onSkinSync, onSocialEvent,
   } = cfg;
   let layerEl = null, anchorEl = null, bubSlot = null, menuSlot = null, dollSlot = null, menuCache = null;
   let bubbleTimer = null, patTimer = null, landTimer = null, alertTimer = null, enterTimer = null, lifeTimer = null, wakeTimer = null;
@@ -78,12 +78,12 @@ export function createPetInstance(cfg) {
     currentStock: { code: '', name: '' }, stockSource: '', feedTarget: null, feedHover: false, feedFreeze: false,
     codeDraftDirty: false, draftMsg: '', askFeedback: '', asking: false, lastAskParams: null,
     pendingAsk: null, trackedAskId: String(saved.trackedAskId || ''), dismissedAskId: String(saved.dismissedAskId || ''), hasPinnedCard: false,
-    activeBubble: null, scoreSignal: null, lastEventSeq: 0, lastBubbleSeq: 0, boostUntilMs: 0, awakeUntilMs: 0,
+    activeBubble: null, scoreSignal: null, hintToast: null, socialBubble: null, socialAnim: '', shortcutsOpen: false, shortcutsRoute: '', lastEventSeq: 0, lastBubbleSeq: 0, boostUntilMs: 0, awakeUntilMs: 0,
     localHints: { awaitingAsk: false, alertActive: false, awakeBoost: false, forceNap: false },
   };
 
   function resetTransientCardDrafts() {
-    model.draftMsg = ''; model.feedTarget = null;
+    model.draftMsg = ''; model.feedTarget = null; model.shortcutsOpen = false; model.shortcutsRoute = '';
     if (model.stockSource === 'feed' || model.stockSource === 'card_input' || model.codeDraftDirty) {
       model.currentStock = { code: '', name: '' }; model.stockSource = ''; model.codeDraftDirty = false;
     }
@@ -130,6 +130,7 @@ export function createPetInstance(cfg) {
     if (model.dockSide === 'left') cls.push('is-dock-left'); else if (model.dockSide === 'right') cls.push('is-dock-right');
     if (model.menuMode && !model.sleepingEar) cls.push('is-menu-open');
     if (model.feedHover) cls.push('is-feed-target');
+    if (model.socialAnim && !model.sleepingEar) cls.push(`is-social-${model.socialAnim}`);
     if (model.x < Math.min(320, vw * 0.42)) cls.push('is-pop-right');
     if (model.y < Math.min(300, vh * 0.44)) cls.push('is-pop-below');
     layerEl.className = cls.join(' ');
@@ -198,8 +199,8 @@ export function createPetInstance(cfg) {
   const physCtl = createCompanionPhysicsEngine({
     model, getViewport, doc, reqFrame, cancelFrame, nowFn,
     onPositionSync: syncLayerPosition,
-    onLand: () => { triggerLanding(); savePrefs(); render(); },
-    onStateChange: (persist) => { if (persist) savePrefs(); render(); },
+    onLand: () => { triggerLanding(); savePrefs(); render(); onSocialEvent?.('settled', agentId); },
+    onStateChange: (persist) => { if (persist) { savePrefs(); onSocialEvent?.('settled', agentId); } render(); },
   });
 
   function wakeInteractively(holdMs = AWAKE_ROAM_MS) {
@@ -251,11 +252,7 @@ export function createPetInstance(cfg) {
 
   function openWatchPanel() {
     if (model.sleepingEar) setSleepingEar(false);
-    const nextMode = model.menuMode === 'watch' ? '' : 'watch';
-    if (nextMode !== 'watch') {
-      closeMenu();
-      return;
-    }
+    if (model.menuMode === 'watch') { closeMenu(); return; }
     resetTransientCardDrafts();
     const domStk = detectActiveKlineStock(doc);
     const modal = doc?.getElementById?.('klineModal');
@@ -287,10 +284,7 @@ export function createPetInstance(cfg) {
     }
   }
 
-  function setFeedHover(on) {
-    const next = Boolean(on);
-    if (model.feedHover !== next) { model.feedHover = next; syncLayerPosition(); }
-  }
+  function setFeedHover(on) { const next = Boolean(on); if (model.feedHover !== next) { model.feedHover = next; syncLayerPosition(); } }
 
   function aimGazeAt(cx, cy) {
     if (destroyed || !layerEl || layerEl.hidden || model.sleepingEar) return;
@@ -327,12 +321,7 @@ export function createPetInstance(cfg) {
     onOpenWatch?.(agentId); setMenuMode('watch'); render();
   }
 
-  const closeMenu = () => {
-    if (model.menuMode) {
-      resetTransientCardDrafts();
-      setMenuMode(''); render();
-    }
-  };
+  const closeMenu = () => { if (model.menuMode) { resetTransientCardDrafts(); setMenuMode(''); render(); } };
 
   function handleHeadPat() {
     const wasSleeping = model.pose?.state === 'SLEEPING';
@@ -344,12 +333,12 @@ export function createPetInstance(cfg) {
   }
 
   const { onPointerDown, onPointerMove, finishPointer, isDragging } = createCompanionPointerDrag({
-    model, getViewport, getCaptureNode: () => layerEl, nowFn, physCtl, onStartDrag: () => { resetTransientCardDrafts(); render(); }, onSyncPos: syncLayerPosition,
+    model, getViewport, getCaptureNode: () => layerEl, nowFn, physCtl, onStartDrag: () => { resetTransientCardDrafts(); onSocialEvent?.('interrupt', agentId); render(); }, onSyncPos: syncLayerPosition,
     onEdgeLand: (mode, vx = 0, vy = 0) => {
       wakeInteractively();
       if (mode === 'drop') { physCtl.startGravityDrop(vx, vy); return; }
       if (mode) triggerLanding();
-      savePrefs(); render();
+      savePrefs(); render(); onSocialEvent?.('settled', agentId);
     },
     onTapDoll: (tapInfo) => {
       if (model.sleepingEar) { setSleepingEar(false); handleHeadPat(); return; }
@@ -383,6 +372,8 @@ export function createPetInstance(cfg) {
     else if (act === 'ask-score-signal') {
       const sg = model.scoreSignal;
       if (sg && !sg.isReplay && !sg.blindMode && !win?.__v2SimShell?.isReplay?.()) { model.scoreSignal = null; onScoreSignalAsk?.(agentId, sg.handoffPrompt); }
+    } else if (act === 'toggle-shortcuts') {
+      model.shortcutsOpen = !model.shortcutsOpen; model.shortcutsRoute = model.shortcutsOpen ? (getCurrentRoute?.() || 'default') : ''; render();
     } else if (act === 'open-arena') {
       setMenuMode(''); writeGhostPref(false);
       try { doc?.dispatchEvent?.(makeCustomEvent('aa:expand-arena', { agentId })); } catch {}
@@ -475,7 +466,7 @@ export function createPetInstance(cfg) {
     if (isDragging()) finishPointer(null, true, true);
     physCtl.stopMotion(); pauseMicroLife();
     model.activeLedge = null; model.airborne = false; model.grabbed = false;
-    setMenuMode(''); model.activeBubble = null; model.scoreSignal = null;
+    setMenuMode(''); model.activeBubble = null; model.scoreSignal = null; model.hintToast = null; model.socialBubble = null; model.socialAnim = '';
     if (layerEl) layerEl.hidden = true;
   }
 
@@ -493,9 +484,7 @@ export function createPetInstance(cfg) {
     savePrefs(); closeMenu(); render();
   }
 
-  function failActiveAsk(msg) {
-    model.pendingAsk = null; model.localHints.awaitingAsk = false; model.askFeedback = msg; render();
-  }
+  function failActiveAsk(msg) { model.pendingAsk = null; model.localHints.awaitingAsk = false; model.askFeedback = msg; render(); }
 
   function applySnapshot(data) {
     if (destroyed || !data) return;
@@ -574,6 +563,10 @@ export function createPetInstance(cfg) {
     clearKlineStockIfStale, setFeedDragFreeze, setFeedHover, aimGazeAt, getCatchRect, receiveFeedTarget,
     beginActiveAsk, confirmActiveAsk, failActiveAsk,
     setScoreSignal: (sig) => { if (!destroyed) { model.scoreSignal = sig; render(); } },
+    setHintToast: (hint) => { if (!destroyed) { model.hintToast = hint || null; render(); } },
+    setSocialState: (st) => { if (!destroyed) { model.socialBubble = st?.bubble || null; model.socialAnim = st?.anim || ''; syncLayerPosition(); render(); } },
+    facePoint: (tx, _ty) => { if (!destroyed && !model.sleepingEar && !model.grabbed && !model.airborne) { const dx = Number(tx) - (model.x + DOLL_W * 0.5); if (Math.abs(dx) > 2) { model.faceDir = dx >= 0 ? 1 : -1; syncGazeVars(); } } },
+    refreshShortcutsRoute: (route) => { if (!destroyed && model.shortcutsOpen && route && model.shortcutsRoute !== route) { model.shortcutsRoute = route; render(); } },
     setStockContext: (stk, forceRender = false, source = 'manual') => {
       model.currentStock = stk; model.stockSource = source; model.feedTarget = null; model.codeDraftDirty = false;
       if (forceRender || model.menuMode === 'watch') render();
@@ -585,7 +578,7 @@ export function createPetInstance(cfg) {
       faceDir: model.faceDir, gazeX: model.gazeX, gazeY: model.gazeY, menuOpen: Boolean(model.menuMode), menuMode: model.menuMode,
       voiceLine: model.voiceLine, patEmoji: model.patEmoji, grabbed: model.grabbed, activeAgentId: agentId,
       pose: model.pose, currentStock: { ...model.currentStock }, feedTarget: model.feedTarget, feedHover: model.feedHover,
-      activeBubble: model.activeBubble, scoreSignal: model.scoreSignal,
+      activeBubble: model.activeBubble, scoreSignal: model.scoreSignal, hintToast: model.hintToast, socialBubble: model.socialBubble, socialAnim: model.socialAnim, shortcutsOpen: Boolean(model.shortcutsOpen), shortcutsRoute: model.shortcutsRoute,
       pinnedAskCard: derivePinnedAskCard(model, nowFn()), dismissedAskId: model.dismissedAskId,
       askFeedback: model.askFeedback, fastMode: nowFn() < model.boostUntilMs || Boolean(model.pendingAsk) || model.localHints.awaitingAsk || model.pose?.state === 'THINKING',
     }),
