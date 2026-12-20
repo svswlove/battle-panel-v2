@@ -133,9 +133,15 @@ export function calcMACD(bars, opts) {
 export function calcRSI(bars, periods) {
   const arr = Array.isArray(bars) ? bars : [], ps = periods?.length ? periods : [6, 12, 24];
   return ps.map((s) => {
-    const out = mkArr(arr.length); if (s < 1 || arr.length < 2) return out;
+    const out = mkArr(arr.length); if (!(s >= 1) || arr.length < 2) return out;
     let gain = null, loss = null;
-    for (let i = 1; i < arr.length; i += 1) { const ch = arr[i].close - arr[i - 1].close; gain = smaWeight(Math.max(ch, 0), gain, s, 1); loss = smaWeight(Math.abs(ch), loss, s, 1); out[i] = i >= s ? (loss === 0 ? 100 : (gain / loss) * 100) : null; }
+    for (let i = 1; i < arr.length; i += 1) {
+      const cur = num(arr[i]?.close), prev = num(arr[i - 1]?.close);
+      if (cur == null || prev == null) continue;
+      const ch = cur - prev;
+      gain = smaWeight(Math.max(ch, 0), gain, s, 1); loss = smaWeight(Math.abs(ch), loss, s, 1);
+      out[i] = i >= s ? (loss === 0 ? (gain === 0 ? 50 : 100) : (gain / loss) * 100) : null;
+    }
     return out;
   });
 }

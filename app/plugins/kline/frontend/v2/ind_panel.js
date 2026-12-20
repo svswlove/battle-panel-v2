@@ -1,6 +1,6 @@
 /** K线 v2 顶栏「指标 ▾」与「图层 ▾」双浮层面板（纯 ESM，零裸色值）。 */
 import { clampPop, esc, lsGet, lsSet, readCssToken, readPalette } from './theme.js?v=0.9.72';
-import { INTRA_SUB_KEYS, MAIN_KEYS, SUB_KEYS } from './store.js?v=0.9.72';
+import { INTRA_SUB_KEYS, MAIN_KEYS, SUB_KEYS, TPL_COUNT } from './store.js?v=0.9.72';
 
 const POP_ID = 'klv2-popover', KBD_LS_KEY = 'v2.kline.kbdWizard';
 const MA_TOKENS = ['var(--accent)', 'var(--signal-main)', 'var(--mf-orange)', 'var(--purple-300)', 'var(--down)', 'var(--cyan-300)'];
@@ -40,7 +40,7 @@ export function createIndPanel(store) {
   const pureBackup = Object.create(null);
   const getPop = () => (typeof document !== 'undefined' ? document.getElementById(POP_ID) : null);
   const stNow = () => (store?.get?.() || { settings: { tpl: { active: 0, saved: [] }, main: {}, sub: {}, tools: {} }, visibleBars: 60, volDiffOn: true, volDiffBase: 'prev' });
-  const curTplIdx = () => (Number(stNow().activeTpl) === 1 ? 1 : 0);
+  const curTplIdx = () => { const n = Number(stNow().activeTpl); return Number.isInteger(n) && n >= 0 && n < TPL_COUNT ? n : 0; };
   const isPureMode = () => { const st = stNow().settings || {}, m = st.main || {}, su = st.sub || {}; return !MAIN_KEYS.some((k) => m[k]?.enabled) && !SUB_KEYS.some((k) => (k === 'rsi' ? !!su.rsi?.enabled : !!su[k])); };
   const commitTpl = (mutator) => { const st = stNow().settings, idx = curTplIdx(), saved = clone(st.tpl.saved); mutator(saved[idx].main, saved[idx].sub); store?.applySettings?.({ tpl: { active: idx, saved } }); };
 
@@ -84,7 +84,7 @@ export function createIndPanel(store) {
     indicators(pop) {
       const st = stNow().settings || {}, m = st.main || {}, su = st.sub || {}, idx = curTplIdx(), pure = isPureMode();
       const mOrd = Array.isArray(m.mainOrder) ? m.mainOrder : MAIN_KEYS, sOrd = Array.isArray(su.paneOrder) ? su.paneOrder : SUB_KEYS;
-      const tplSeg = `<div class="klv2-seg"><button type="button" class="klv2-seg-btn${!pure && idx === 0 ? ' is-on' : ''}" data-act="tpl" data-v="0">模板①</button><button type="button" class="klv2-seg-btn${!pure && idx === 1 ? ' is-on' : ''}" data-act="tpl" data-v="1">模板②</button><button type="button" class="klv2-seg-btn${pure ? ' is-on' : ''}" data-act="pure">纯净</button></div>`;
+      const tplSeg = `<div class="klv2-seg"><button type="button" class="klv2-seg-btn${!pure && idx === 0 ? ' is-on' : ''}" data-act="tpl" data-v="0">模板①</button><button type="button" class="klv2-seg-btn${!pure && idx === 1 ? ' is-on' : ''}" data-act="tpl" data-v="1">模板②</button><button type="button" class="klv2-seg-btn${!pure && idx === 2 ? ' is-on' : ''}" data-act="tpl" data-v="2">模板③</button><button type="button" class="klv2-seg-btn${pure ? ' is-on' : ''}" data-act="pure">纯净</button></div>`;
       const subBox = (body) => `<div style="padding:4px 6px 6px 14px;border-left:2px solid var(--line-soft);margin-bottom:4px">${body}</div>`;
       const mainRows = mOrd.map((k, i) => { const cfg = m[k]; if (!cfg) return ''; const pOpen = openParamKey === k; return dragRow('main', i, 'm_on', k, !!cfg.enabled, MAIN_META[k] || k, `<button type="button" class="klv2-mini-btn${pOpen ? ' is-on' : ''}" data-act="param" data-k="${k}" title="参数设置">⚙</button>`) + (pOpen ? subBox(paramHtml(k, cfg)) : ''); }).join('');
       const subRows = sOrd.map((k, i) => {

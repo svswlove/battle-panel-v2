@@ -71,7 +71,7 @@ export function createKlineKeyHandler(d) {
     if ((k === 'ArrowLeft' || k === 'ArrowRight') && !d.customDrawer && !d.keyPolicy?.onArrowRight && !hasOpenFloat() && st.viewMode !== 'compare' && ((st.viewMode === 'single' && isIntradayPeriod(st.period)) || (st.viewMode === 'split' && !!d.isSplitIntraFocused?.())) && !st.isTi) { ev.preventDefault(); ev.stopImmediatePropagation(); d.stepIntradayDay?.(k === 'ArrowLeft' ? -1 : 1, !!ev.repeat); return; }
     if (k === ' ') { if ((d.keyPolicy?.disableSpace || d.win?.__v2SimShell?.isReplay?.()) && !ev.shiftKey) return; ev.preventDefault(); if (st.viewMode === 'compare') d.compareView.toggleIntraday(); else if (st.viewMode === 'split') d.toggleSplitFocus(); else d.store.toggleIntradayCandle(); return; }
     if (k === '/' || /^[0-9]$/.test(k)) { ev.preventDefault(); return d.chrome.openSearch(k === '/' ? '' : k); }
-    if (k === 'Tab') { ev.preventDefault(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = Number(st.activeTpl) === 1 ? 0 : 1; d.store.switchTpl(n); d.chrome.showToast(`已切换K线指标模板${n === 1 ? '②' : '①'}`, 'ok'); return; }
+    if (k === 'Tab') { ev.preventDefault(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = (Number(st.activeTpl) + 1) % 3; d.store.switchTpl(n); d.chrome.showToast(`已切换K线指标模板${['①', '②', '③'][n]}`, 'ok'); return; }
     if (k === 'Delete' || k === 'Backspace') { if (d.drawings.deleteSelected() > 0) { ev.preventDefault(); d.chrome.showToast('划线已删除', 'ok'); } return; }
     if (k === 'Home') { ev.preventDefault(); return d.candleChart.resetView(); }
     if (isWizard() && /^[a-z]$/i.test(k)) { ev.preventDefault(); return d.chrome.openSearch(k); }
@@ -212,7 +212,7 @@ export function createKlineHost(store, dataCache, opts) {
     onToggleSplitLayout: () => { const nl = stNow().splitLayout === 'tb' ? 'lr' : 'tb'; store.setViewMode('split', nl); chrome.showToast(nl === 'tb' ? '分屏切换：上下布局' : '分屏切换：左K线 + 右上信息 + 右下分时', 'ok'); },
     onOpenInd: (a) => { overlays.closeMenus(); const st = stNow(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') indPanel.openIntradayIndicators(a); else indPanel.openIndicators(a); },
     onOpenIntraInd: (a) => { overlays.closeMenus(); indPanel.openIntradayIndicators(a); }, onOpenLayers: (a) => { overlays.closeMenus(); indPanel.openLayers(a); },
-    onSwitchTpl: () => { const st = stNow(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = Number(st.activeTpl) === 1 ? 0 : 1; store.switchTpl(n); chrome.showToast(`已切换K线指标模板${n === 1 ? '②' : '①'}`, 'ok'); },
+    onSwitchTpl: () => { const st = stNow(); if (isIntradayPeriod(st.period) && st.viewMode !== 'split') return; const n = (Number(st.activeTpl) + 1) % 3; store.switchTpl(n); chrome.showToast(`已切换K线指标模板${['①', '②', '③'][n]}`, 'ok'); },
     onOpenWatch: (a) => { indPanel.close(); overlays.openWatchPopover(a); }, onRefresh: () => refresh(true),
     onToggleList: () => store.toggleLeftList(), onToggleRight: () => store.toggleRightDrawer(), onToggleFocus: (f) => store.toggleFocus(f),
     onSelectStock: (c, nm) => { const st = stNow(), keepD = (st.viewMode === 'split' && st.settings?.tools?.splitDateLock && st.intradayDate) ? st.intradayDate : null; store.switchStock(c, nm, keepD ? { intradayDate: keepD } : undefined); },

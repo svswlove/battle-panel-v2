@@ -396,8 +396,8 @@ test('sub_legend: buildCandleHudIndicators & buildSubLegendRows cover all 7 sub-
     kdj: { j: [80, 92.3], stochShort: [70, 81.2], stochLong: [60, 74.5] },
     brick: { values: [1.2, 2.5], candles: [{ open: 1, close: 1.2 }, { open: 1.2, close: 2.5 }] },
     macd: { dif: [1.1, 1.5], dea: [0.9, 1.2], hist: [0.4, -0.3] },
-    rsiLines: [{ label: 'RSI6', period: 6, color: 'var(--signal-main)' }],
-    rsi: [[58, 64.2]],
+    rsiLines: [{ label: 'RSI6', period: 6, color: 'var(--signal-main)' }, { label: 'RSI12', period: 12, color: 'var(--accent)' }, { label: 'RSI24', period: 24, color: 'var(--warn)' }],
+    rsi: [[58, 64.2], [52, 55.1], [49, 50.4]],
   };
   const hud = buildCandleHudIndicators(ind, 1);
   assert.equal(hud.yellow, 101);
@@ -421,6 +421,8 @@ test('sub_legend: buildCandleHudIndicators & buildSubLegendRows cover all 7 sub-
   assert.ok(rows[0].parts.some((p) => p.label === '虚拟' && p.val === '16.00亿'));
   assert.ok(rows[2].parts.some((p) => p.label === 'KDJ'));
   assert.ok(rows[4].parts.some((p) => p.label === 'DIF' && p.color === 'var(--accent)'));
+  assert.deepEqual(rows[5].parts.map((p) => `${p.label}:${p.val}`), ['RSI6:64.2', 'RSI12:55.1', 'RSI24:50.4']);
+  assert.deepEqual(rows[5].parts.map((p) => p.color), ['var(--signal-main)', 'var(--accent)', 'var(--warn)']);
   const soloRows = buildSubLegendRows({ panes, keys, solo: 3, kd, ind, idx: 1 });
   assert.equal(soloRows.length, 1);
   assert.equal(soloRows[0].key, 'kdj');

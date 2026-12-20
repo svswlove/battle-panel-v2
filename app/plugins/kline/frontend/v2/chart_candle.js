@@ -149,8 +149,10 @@ export function createCandleChart(containerEl, store, dataCache, callbacks) {
         markersApi?.setMarkers(d.macd.signals.map((sg) => ({ time: sg.time, position: sg.dir === 1 ? 'belowBar' : 'aboveBar', color: sg.dir === 1 ? pal.up : pal.down, shape: 'square', size: 0, text: sg.label })));
       };
     } else if (key === 'rsi') {
-      (ind.rsiLines || []).forEach((l) => series.push(addSub(LC.LineSeries, lineOpts(resolveColor(l.color, pal, doc), 1, rOpt), pi))); const rPr = series[0] ? attachP(series[0], createSmoothLinesPrimitive({ palette: pal, doc }), prims) : null;
-      update = (d) => { const fancy = chartStyleOf() !== 'classic'; (d.rsiLines || []).forEach((l, i) => { if (series[i]) setLine(series[i], resolveColor(l.color, pal, doc), d.rsi[i], fancy); }); rPr?.update({ enabled: fancy, palette: pal, bars: kd, bands: [30, 70], lines: (d.rsiLines || []).map((l, i) => ({ values: d.rsi[i], color: resolveColor(l.color, pal, doc), alpha: 0.76, width: 1.25, orb: true })) }); };
+      (ind.rsiLines || []).forEach((l) => { const rs = addSub(LC.LineSeries, lineOpts(resolveColor(l.color, pal, doc), 1, { priceFormat: { type: 'custom', formatter: (v) => Number(v).toFixed(0) }, ...rOpt }), pi); safe(() => rs.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) })); series.push(rs); });
+      const refLines = series[0] ? [30, 50, 70].map((lv) => safe(() => series[0].createPriceLine({ price: lv, color: pal.dim, lineWidth: 1, lineStyle: dashed, axisLabelVisible: false, title: '' }))).filter(Boolean) : [];
+      const rPr = series[0] ? attachP(series[0], createSmoothLinesPrimitive({ palette: pal, doc }), prims) : null;
+      update = (d) => { const fancy = chartStyleOf() !== 'classic'; refLines.forEach((rl) => safe(() => rl.applyOptions({ lineVisible: !fancy }))); (d.rsiLines || []).forEach((l, i) => { if (series[i]) setLine(series[i], resolveColor(l.color, pal, doc), d.rsi[i], fancy); }); rPr?.update({ enabled: fancy, palette: pal, bars: kd, bands: [30, 70], lines: (d.rsiLines || []).map((l, i) => ({ values: d.rsi[i], color: resolveColor(l.color, pal, doc), alpha: 0.76, width: 1.25, orb: true })) }); };
     } else if (key === 'tianyan') {
       const h = createTianyanSubHandle({ LC, addSub, lineOpts, attachP, getPal: () => pal, doc, getStyle: chartStyleOf, getKd: () => kd, pi }); series.push(...h.series); prims.push(...h.prims); update = h.update;
     }

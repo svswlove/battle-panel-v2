@@ -320,9 +320,21 @@ test('store: classifiers, .TI guards, list navigation, dual templates & remote s
 
   store.switchTpl(1);
   assert.equal(store.get().activeTpl, 1);
+  assert.equal(store.get().settings.tpl.saved.length, 3);
+  store.switchTpl(2);
+  assert.equal(store.get().activeTpl, 2);
+  store.switchTpl(3);
+  assert.equal(store.get().activeTpl, 2);
+  const capped = mergeSettingsInto(createDefaultSettings(), {
+    tpl: { active: 3, saved: [{ sub: { kdj: false } }, { sub: { macd: false } }, { sub: { rsi: { enabled: true } } }, { sub: { brick: true } }] },
+  });
+  assert.equal(capped.tpl.saved.length, 3);
+  assert.equal(capped.tpl.saved[2].sub.rsi.enabled, true);
+  assert.equal(capped.tpl.active, 0);
   await store.flushRemoteSettings();
   assert.equal(remoteDoc.keepOtherKey, 42);
-  assert.equal(remoteDoc.kline_lc.tpl.active, 1);
+  assert.equal(remoteDoc.kline_lc.tpl.active, 2);
+  assert.equal(remoteDoc.kline_lc.tpl.saved.length, 3);
   assert.ok(calls.some((c) => c.method === 'PUT'));
 });
 
@@ -597,6 +609,22 @@ test('indicators: toTs, toKLineData, YellowWhite, MA, BOLL, Supertrend, KDJ, MAC
   assert.equal(rsi.length, 3);
   assert.equal(rsi[0][5], null);
   assert.ok(rsi[0][6] >= 0 && rsi[0][6] <= 100);
+  // RSI edge cases: rising -> 100, falling -> 0, flat (0/0) -> 50, short series -> all null, missing close -> no NaN
+  const mkSeq = (closes) => closes.map((c, idx) => ({ time: idx + 1, open: c, high: c, low: c, close: c, volume: 1 }));
+  const rsiUp = calcRSI(mkSeq([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]), [6, 12, 24]);
+  assert.equal(rsiUp[0][6], 100);
+  assert.equal(rsiUp[1][12], 100);
+  assert.equal(rsiUp[2][15], null);
+  const rsiDn = calcRSI(mkSeq([25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10]), [6, 12, 24]);
+  assert.equal(rsiDn[0][6], 0);
+  assert.equal(rsiDn[1][12], 0);
+  const rsiFlat = calcRSI(mkSeq(Array(15).fill(10)), [6, 12, 24]);
+  assert.equal(rsiFlat[0][6], 50);
+  assert.equal(rsiFlat[1][12], 50);
+  const rsiShort = calcRSI(mkSeq([10, 11, 12]), [6, 12, 24]);
+  assert.ok(rsiShort.every((arr) => arr.every((v) => v === null)));
+  const rsiGap = calcRSI([{ close: 10 }, { close: 11 }, { close: null }, { close: 12 }, { close: 13 }, { close: 14 }, { close: 15 }, { close: 16 }], [6]);
+  assert.ok(rsiGap[0].every((v) => v === null || Number.isFinite(v)));
   const brick = calcBrick(kd);
   assert.equal(brick.values.length, kd.length);
   assert.equal(brick.candles.length, kd.length);
