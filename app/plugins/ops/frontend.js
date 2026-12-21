@@ -12,6 +12,7 @@ import {
 import { buildLogPlainText, createLogDrawerController } from './frontend/log_drawer.js';
 import { createPulseController, dash, esc, formatAge } from './frontend/pulse.js';
 import { renderAlerts, renderClassicTables } from './frontend/tables.js';
+import { createTaskCenterController } from './frontend/task_center.js';
 
 const mkDiv = (cls) => Object.assign(document.createElement('div'), cls ? { className: cls } : {});
 
@@ -24,14 +25,15 @@ export default {
       root.textContent = '';
       const card = mkDiv('ops-card'), cmd = mkDiv('ops-cmd pv-card'), body = mkDiv('ops-card');
       const incStrip = mkDiv(), graphSection = mkDiv('ops-card'), graphHost = mkDiv(), inspectorEl = mkDiv();
-      const tablesSection = mkDiv('ops-card');
+      const tablesSection = mkDiv('ops-card'), tasksSection = mkDiv('ops-card');
       incStrip.hidden = true;
+      tasksSection.hidden = true;
       graphSection.append(graphHost, inspectorEl);
-      body.append(incStrip, graphSection, tablesSection);
+      body.append(incStrip, graphSection, tablesSection, tasksSection);
       card.append(cmd, body);
       root.append(card);
 
-      this._el = { root, card, cmd, body, incStrip, graphSection, inspectorEl, tablesSection };
+      this._el = { root, card, cmd, body, incStrip, graphSection, inspectorEl, tablesSection, tasksSection };
       this._ctx = ctx; this._dead = false; this._liveTimer = null; this._runTimers = new Set();
       this._topo = this._lastExpanded = null;
       this._st = {
@@ -41,6 +43,10 @@ export default {
       };
 
       this._log = createLogDrawerController({ api: ctx.api, isDead: () => this._dead, onChange: () => this._renderInspectorOnly() });
+      this._tc = createTaskCenterController({
+        hostEl: tasksSection, api: ctx.api, isDead: () => this._dead,
+        onToast: (msg, cls) => this._setMsg(msg, cls),
+      });
       this._pulse = createPulseController({
         api: ctx.api, isDead: () => this._dead,
         onBeats: (res, diff) => {
@@ -68,7 +74,12 @@ export default {
         if (hit('[data-pulse-toggle]')) return void this._pulse?.toggle();
         if (hit('[data-live-toggle]')) return void this._toggleLive();
         const vBtn = hit('[data-view]');
-        if (vBtn) { this._st.viewMode = vBtn.getAttribute('data-view') || 'all'; this._applyViewMode(); this._renderCmd(); }
+        if (vBtn) {
+          this._st.viewMode = vBtn.getAttribute('data-view') || 'all';
+          this._applyViewMode();
+          this._renderCmd();
+          if (this._st.viewMode === 'tasks') this._tc?.load().catch(() => {});
+        }
       });
 
       body.addEventListener('click', (ev) => {
@@ -100,8 +111,8 @@ export default {
       if (this._liveTimer) { clearInterval(this._liveTimer); this._liveTimer = null; }
       for (const tid of this._runTimers || []) clearTimeout(tid);
       this._runTimers?.clear();
-      this._pulse?.destroy(); this._log?.reset(); this._graph?.destroy();
-      this._pulse = this._log = this._graph = this._ctx = this._el = this._topo = this._lastExpanded = null;
+      this._pulse?.destroy(); this._log?.reset(); this._graph?.destroy(); this._tc?.destroy();
+      this._pulse = this._log = this._graph = this._tc = this._ctx = this._el = this._topo = this._lastExpanded = null;
     },
 
     async refresh() { if (!this._dead && this._ctx) await this._load(true); },
@@ -157,8 +168,9 @@ export default {
     _renderAll() { this._applyViewMode(); this._renderCmd(); this._renderGraphAndInspector(); this._renderTables(); },
     _applyViewMode() {
       if (!this._el) return;
-      const m = this._st.viewMode, showG = m === 'all' || m === 'graph', showT = m === 'all' || m === 'tables';
+      const m = this._st.viewMode, showG = m === 'all' || m === 'graph', showT = m === 'all' || m === 'tables', showTc = m === 'tasks';
       this._el.graphSection.hidden = !showG; this._el.tablesSection.hidden = !showT;
+      if (this._el.tasksSection) this._el.tasksSection.hidden = !showTc;
       this._el.incStrip.hidden = !(showG && Array.isArray(this._topo?.incidents) && this._topo.incidents.length > 0);
     },
     _renderCmd() { if (this._el) renderCommandBar(this._el.cmd, { topo: this._topo, ...this._st }); },

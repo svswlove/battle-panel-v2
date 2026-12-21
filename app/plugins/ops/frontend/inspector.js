@@ -32,7 +32,7 @@ export function renderCommandBar(cmdEl, state) {
   cmdEl.innerHTML =
     `<div class="ops-cmd-top"><div class="ops-cmd-status ${statusCls}"><i class="ops-sdot"></i><span>${esc(statusTxt)}</span></div>`
     + `<div class="ops-kpis">${kpiHtml}</div><div class="ops-cmd-actions"><div class="ops-seg" role="group" aria-label="视图切换">`
-    + ['all:全景', 'graph:仅图', 'tables:仅表'].map((s) => { const [k, l] = s.split(':'); return `<button type="button" data-view="${k}" class="${state.viewMode === k ? 'active' : ''}">${l}</button>`; }).join('')
+    + ['all:全景', 'graph:仅图', 'tables:仅表', 'tasks:任务中心'].map((s) => { const [k, l] = s.split(':'); return `<button type="button" data-view="${k}" class="${state.viewMode === k ? 'active' : ''}">${l}</button>`; }).join('')
     + `</div><button type="button" class="ops-btn subtle${state.pulseOn ? ' active is-pulse-on' : ''}" data-pulse-toggle="1" title="${esc(state.pulseTip || '5 秒轻量心跳脉动，点击切换开启/暂停')}"><i class="ops-pdot"></i>${state.pulseOn ? '脉动 5s · 开' : '脉动 5s'}</button>`
     + `<button type="button" class="ops-btn subtle${state.liveOn ? ' active' : ''}" data-live-toggle="1">${state.liveOn ? '实时 30s · 开' : '实时 30s'}</button>`
     + `<button type="button" class="ops-btn" data-refresh="1"${state.loading ? ' disabled' : ''}>${state.loading ? '刷新中…' : '刷新重算'}</button></div></div>`

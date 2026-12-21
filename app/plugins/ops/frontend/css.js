@@ -190,6 +190,13 @@ html[data-userfx="off"] .ops-edge-flow,html[data-userfx="off"] .ops-node-pulse,h
 .ops-attn-title:hover{color:var(--accent-ink);text-decoration:underline}.ops-foot{color:var(--dim);font-size:0.6875rem;line-height:1.7;margin-top:2px}
 .ops-retired{margin-top:6px;border-top:1px dashed var(--line);padding-top:8px}
 .ops-retired summary{cursor:pointer;font-size:0.78rem;color:var(--dim);outline:none;padding:2px 0}.ops-retired summary:hover{color:var(--fg)}.ops-retired[open] summary{color:var(--fg-strong)}
+.ops-tc{display:flex;flex-direction:column;gap:10px}
+.ops-tc-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line)}
+.ops-tc-date{padding:3px 8px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--card2);color:var(--fg);font-family:var(--font-mono);font-size:0.72rem}
+.ops-tc-date:focus-visible,.ops-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ops-btn:active{transform:translateY(1px)}
+.ops-tc-table th:first-child{width:108px}.ops-tc-table th:nth-child(2){width:24%}.ops-tc-table th:nth-child(3){width:18%}.ops-tc-table th:nth-child(4){width:24%}
+.ops-tc-log-row td{background:var(--bg);padding:8px 10px}
 @media(max-width:760px){.ops-table th:nth-child(4),.ops-table td:nth-child(4){display:none}}
 `;
 
