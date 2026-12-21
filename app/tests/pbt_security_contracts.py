@@ -202,6 +202,13 @@ def prop_ops_portable_ci_and_optional_dep_hygiene() -> None:
     pymgr_go = (ROOT / "desktop" / "python_mgr.go").read_text(encoding="utf-8")
     assert len(cfg_go) > 100 and len(pymgr_go) > 100
 
+    # 22bf774: desktop hotfix forces HTTP/1.1, aggregates manifest errors, drops ghfast.top
+    proxy_go = (ROOT / "desktop" / "proxy_windows.go").read_text(encoding="utf-8")
+    updater_go = (ROOT / "desktop" / "updater.go").read_text(encoding="utf-8")
+    assert "ForceAttemptHTTP2:     false" in proxy_go and "TLSNextProto" in proxy_go
+    assert "ghfast.top" not in cfg_go
+    assert "strings.Join(errs" in updater_go
+
     # 1a0f185: sync_local_dev.ps1 uses robocopy mirror
     sync_ps1 = ROOT / "tools" / "sync_local_dev.ps1"
     if sync_ps1.is_file():

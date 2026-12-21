@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from app.core import paths
+from app.core.contract import FileLockTimeout, atomic_write_json_file, exclusive_lock
 from app.shared.plugin_kit import load_sibling_module
 
 _reg = load_sibling_module(__file__, __package__ or "", "ops", "task_registry")
@@ -22,55 +23,23 @@ _MEM_LOCK = threading.Lock()
 
 @contextmanager
 def _exclusive_lock(target: Path, timeout_s: float = 5.0) -> Iterator[None]:
-    """轻量跨线程 + 跨进程互斥锁（避免直接依赖 app.core._file_io）。"""
-    lock_path = target.with_name(f"{target.name}.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + float(timeout_s)
-    acquired_mem = _MEM_LOCK.acquire(timeout=max(0.1, float(timeout_s)))
-    if not acquired_mem:
+    """轻量跨线程 + 跨进程互斥锁（复用核心契约 exclusive_lock）。"""
+    t = max(0.1, float(timeout_s))
+    deadline = time.monotonic() + t
+    if not _MEM_LOCK.acquire(timeout=t):
         raise TimeoutError(f"ledger thread lock timeout: {target}")
-    fd: Optional[int] = None
-    acquired_file = False
     try:
-        while True:
-            try:
-                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(fd, str(os.getpid()).encode("ascii"))
-                os.close(fd)
-                fd = None
-                acquired_file = True
-                break
-            except FileExistsError:
-                try:
-                    age = time.time() - lock_path.stat().st_mtime
-                    if age > 30.0:
-                        lock_path.unlink(missing_ok=True)
-                        continue
-                except OSError:
-                    continue
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"ledger file lock timeout: {lock_path}")
-                time.sleep(0.02)
-        yield
+        remaining = max(0.0, deadline - time.monotonic())
+        with exclusive_lock(target, timeout_s=remaining, poll_s=0.02):
+            yield
+    except FileLockTimeout as exc:
+        raise TimeoutError(str(exc)) from exc
     finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if acquired_file:
-            try:
-                lock_path.unlink(missing_ok=True)
-            except OSError:
-                pass
         _MEM_LOCK.release()
 
 
 def _atomic_write_json(path: Path, doc: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_json_file(path, doc, indent=2)
 
 LEDGER_SCHEMA = 1
 DEFAULT_STALE_S = 3600.0

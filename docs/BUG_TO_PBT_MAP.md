@@ -18,6 +18,7 @@ Complete 100% traceability matrix mapping all **75 historical commits** matching
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `22bf774` | 2026-12-21 | Desktop hotfix client used HTTP/2 (stalling on header timeout), returned only last manifest error instead of aggregating all sources, and retained `ghfast.top` mirror | Desktop updater, HTTP/1.1 transport & portable ops hygiene contracts preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `abb65e8` | 2026-12-21 | Pet buy/sell flags, 1R stop lines, and thesis tooltip only wired to K-line LC primitive and hidden `candlePane`, missing from intraday 2D canvas | Frontend ESM, zero-raw-color theme tokens, and DOM/stage overlay contracts remain valid | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `6128f8f` | 2026-12-21 | Duplicate floating VS clash cards rendered above pets instead of each pet's own stance bubble | Theme & frontend CSS/ESM style contracts remain zero-raw-color and well-formed | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `05bf3b0` | 2026-12-21 | Kline tianyan bottom flow bar opacity too faint across dark/light themes | Theme & frontend CSS/ESM style contracts remain zero-raw-color and well-formed | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |

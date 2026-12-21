@@ -60,16 +60,28 @@ def test_store_single_flight_and_stale_reconciliation(tmp_path):
     amv2 = next(t for t in snap2["tasks"] if t["id"] == "amv_refresh")
     assert amv2["status"] == "incomplete" and "lock_heartbeat_stale" in amv2["error_summary"]
 
-    # 等待方拿不到文件锁时不得误删持锁者的锁文件（P1-1 回归测试）
+    # 等待方拿不到文件锁时不得误删持锁者的锁文件，且 FileLockTimeout 转译为 TimeoutError（P1-1 回归测试）
+    import threading
+    from app.core.contract import exclusive_lock as _core_exclusive_lock
     lock_file = ledger.with_name(f"{ledger.name}.lock")
-    lock_file.write_text("99999", encoding="ascii")
+    held = threading.Event()
+    release = threading.Event()
+    def _holder():
+        # 直接持核心文件锁，绕过 _MEM_LOCK，覆盖跨进程 FileLockTimeout -> TimeoutError 分支
+        with _core_exclusive_lock(ledger, timeout_s=2.0):
+            held.set()
+            release.wait(timeout=2.0)
+    t = threading.Thread(target=_holder)
+    t.start()
     try:
+        assert held.wait(timeout=2.0)
         with pytest.raises(TimeoutError):
-            with task_store._exclusive_lock(ledger, timeout_s=0.05):
+            with task_store._exclusive_lock(ledger, timeout_s=0.12):
                 pass
         assert lock_file.exists(), "timeout waiter must not unlink holder lock file"
     finally:
-        lock_file.unlink(missing_ok=True)
+        release.set()
+        t.join(timeout=2.0)
 
     # 非法 status 强制降级为 incomplete
     fin = task_store.finish_job_run("amv_refresh", "20261221", status="bogus", path=ledger, now_ts=2010.0)
