@@ -460,7 +460,7 @@ def render_campaign_exam_prompt(
         "2. **每步附带一句话盘感 `thought`**：调用侦查（`get_market_overview` / `get_sector_leaders` / `get_stock_brief` / `compare_stocks` / `get_news_brief`）和步进（`replay_step` / `replay_jump_anomaly` / `replay_reveal`）时，请传入口语化的 `thought`（≤45 字，如 `\"早盘情绪偏暖，重点对比两只主线前排承接\"`），主人屏幕上会实时弹出你的内心独白气泡。",
         "3. **渐进式盘中推演（勿一步跳收盘）**：",
         "   - 08:30 盘前侦查后先推进至 `09:30` 看开盘承接，盘中每次用 `replay_step(minutes=15, thought=...)` 或 `replay_jump_anomaly(thought=...)` 渐进推演；",
-        "   - 若返回 `paused_by_viewer=True`，说明主人正暂停细看 K 线，请先调 `get_coaching_feedback()` 检查是否有师父锦囊，稍候再继续步进；",
+        "   - 若返回 `paused_by_viewer=True`（主人暂停细看盘面）或 `waiting_for_peers=True`（多宠同场同步等待同伴跟上/齐步跨日），网关已自动短等数秒，请稍候再继续调用步进或跨日工具；",
         "   - 交易策略由你完全自主决定：调 `place_order(...)` 下单（必填 `thesis`、`stop_loss_1r`、`horizon`，`rejected_candidates` 选填）并按自身风控搭配 `manage_cond_order` 或二次确认，无把握时调 `record_pass(...)`；",
         "   - 15:00 收盘调用 `replay_reveal(thought=...)` 复盘当日得失，再调 `replay_next_day(thought=...)` 进入下一交易日。",
         "4. 推演完毕后调用 `replay_stop(thought=...)` 结束归档（盲测模式将揭晓真实日期与标的），并向主人简明汇报本场战役的收益与得失。",

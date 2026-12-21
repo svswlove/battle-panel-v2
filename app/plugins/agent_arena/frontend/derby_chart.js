@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/derby_chart.js · 多宠净值赛马跑道与双基准幽灵兔子 Canvas 图表（T1-T8 零豁免）
 import { pct } from '../../../web/shared/format.js';
 import { readThemePalette, subscribeTheme } from '../../../web/shared/theme.js';
-import { cssVarOfThemeColor, drawPixelAvatarOnCanvas, extractAvatarRows, themeColorClass } from './pixel_avatar.js?v=0.9.1';
+import { cssVarOfThemeColor, drawPixelAvatarOnCanvas, extractAvatarRows, themeColorClass } from './pixel_avatar.js?v=0.9.2';
 
 const SEAT_COLOR_VARS = ['--accent', '--up', '--down', '--purple-300', '--cyan-300', '--mf-orange', '--signal-main', '--temp-mid'];
 

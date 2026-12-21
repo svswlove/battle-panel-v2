@@ -1,23 +1,23 @@
 // app/plugins/agent_arena/frontend/companion_overlay.js · 全站多宠同屏桌面陪伴协调器（独立坐标/管理台显隐/零按钮左键互动/右键看盘陪看）
-import { emitArenaToast, copyArenaText } from './spectate_handshake.js?v=0.9.1';
-import { KLINE_SCORE_SIGNAL_EVENT, createScoreSignalGate } from './companion_score_signal.js?v=0.9.1';
-import { setInstalledSkinPacks } from './companion_sprites.js?v=0.9.1';
+import { emitArenaToast, copyArenaText } from './spectate_handshake.js?v=0.9.2';
+import { KLINE_SCORE_SIGNAL_EVENT, createScoreSignalGate } from './companion_score_signal.js?v=0.9.2';
+import { setInstalledSkinPacks } from './companion_sprites.js?v=0.9.2';
 import {
   COMPANION_LAYER_ID, COMPANION_STYLE_ID, COMPANION_CSS,
   deriveCompanionPose, ensureCompanionCss,
-} from './companion_frames.js?v=0.9.1';
+} from './companion_frames.js?v=0.9.2';
 import {
   LS_COMPANION_KEY, DOLL_W, DOLL_H, EAR_W, DRAG_THRESHOLD_PX, EDGE_SNAP_PX,
   clampCompanionPosition, detectActiveKlineStock, normalizeCompanionCode,
   readCompanionPrefs, scanCardLedges, writeCompanionPrefs,
-} from './companion_physics.js?v=0.9.1';
-import { AWAKE_ROAM_MS, createPetInstance, computeStaggeredDefaultPos } from './companion_pet_instance.js?v=0.9.1';
+} from './companion_physics.js?v=0.9.2';
+import { AWAKE_ROAM_MS, createPetInstance, computeStaggeredDefaultPos } from './companion_pet_instance.js?v=0.9.2';
 import {
   FEED_DRAG_THRESHOLD_PX, FEED_GHOST_ID, FEED_HIT_PAD_PX, FEED_MSG_BUDGET,
   buildFeedPromptMessage, createCompanionFeedDragController, isReplayOrBlindContext, resolveFeedTargetFromNode,
-} from './companion_feed_drag.js?v=0.9.1';
-import { createCompanionHintController, resolveCurrentRoute } from './companion_hints.js?v=0.9.1';
-import { createCompanionSocialController } from './companion_social.js?v=0.9.1';
+} from './companion_feed_drag.js?v=0.9.2';
+import { createCompanionHintController, resolveCurrentRoute } from './companion_hints.js?v=0.9.2';
+import { createCompanionSocialController } from './companion_social.js?v=0.9.2';
 
 export {
   COMPANION_LAYER_ID, COMPANION_STYLE_ID, COMPANION_CSS, deriveCompanionPose,
@@ -509,6 +509,7 @@ export function createCompanionOverlayController(opts = {}) {
     drawerSegEl?.removeEventListener?.('click', onDrawerSegClick);
     drawerSegEl = null;
     if (singletonCompanion === api) singletonCompanion = null;
+    if (typeof window !== 'undefined' && window.__v2ArenaCompanionOverlay === api) window.__v2ArenaCompanionOverlay = null;
     win?.removeEventListener?.('resize', onResize);
     win?.removeEventListener?.('blur', onGlobalPointerCancel);
     win?.removeEventListener?.('pointerup', onGlobalPointerUp);
@@ -550,7 +551,17 @@ export function createCompanionOverlayController(opts = {}) {
   return api;
 }
 
+const GLOBAL_COMPANION_KEY = '__v2ArenaCompanionOverlay';
 let singletonCompanion = null;
-export const getCompanionOverlay = (opts = {}) => (singletonCompanion || (singletonCompanion = createCompanionOverlayController(opts)));
+const isDefaultBrowserEnv = (o) => !o || (o.win === undefined && o.doc === undefined && o.fetchFn === undefined && o.storage === undefined);
+export const getCompanionOverlay = (opts = {}) => {
+  const gWin = isDefaultBrowserEnv(opts) && typeof window !== 'undefined' ? window : null;
+  if (gWin?.[GLOBAL_COMPANION_KEY]) return (singletonCompanion = gWin[GLOBAL_COMPANION_KEY]);
+  if (!singletonCompanion) {
+    singletonCompanion = createCompanionOverlayController(opts);
+    if (gWin) gWin[GLOBAL_COMPANION_KEY] = singletonCompanion;
+  }
+  return singletonCompanion;
+};
 export const bootCompanionOverlay = (opts = {}) => { const ctl = getCompanionOverlay(opts); if (opts?.preferredAgentId) ctl.syncArenaPageState({ active_agent_id: opts.preferredAgentId }); return ctl; };
 export const syncCompanionStockContext = (stock) => { const ctl = getCompanionOverlay(); ctl.setStockContext(stock, 'open_kline'); return ctl; };

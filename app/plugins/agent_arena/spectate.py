@@ -120,6 +120,7 @@ def create_launch_ticket(store: Any, seat: dict[str, Any], params: dict[str, Any
         "connected_at": "",
         "title": str(params.get("title") or params.get("preset_id") or params.get("start_date") or "全景模拟战役"),
         "blind_mode": bool(params.get("blind_mode", False)),
+        "cohort_id": str(params.get("cohort_id") or "").strip(),
     }
 
     def _mut(doc: dict[str, Any]) -> None:
@@ -513,32 +514,11 @@ def poll_spectate(
     finished = bool(eff_uid and camp_status in ("FINISHED", "ARCHIVED"))
 
     if ctl.get("paused") and not finished:
-        agent_status = {
-            "icon": "⏸",
-            "label": "已为你暂停时钟，等待继续推演",
-            "thought": latest_camp_item["thought"] if latest_camp_item else "",
-            "ts_code": latest_camp_item["ts_code"] if latest_camp_item else "",
-            "stock_name": latest_camp_item["stock_name"] if latest_camp_item else "",
-            "blind_translated": bool(latest_camp_item and latest_camp_item["blind_translated"]),
-        }
+        agent_status = {"icon": "⏸", "label": "已为你暂停时钟，等待继续推演", "thought": latest_camp_item["thought"] if latest_camp_item else "", "ts_code": latest_camp_item["ts_code"] if latest_camp_item else "", "stock_name": latest_camp_item["stock_name"] if latest_camp_item else "", "blind_translated": bool(latest_camp_item and latest_camp_item["blind_translated"])}
     elif finished:
-        agent_status = {
-            "icon": "🏁",
-            "label": "本场全景战役已完赛归档",
-            "thought": latest_camp_item["thought"] if latest_camp_item else "",
-            "ts_code": "",
-            "stock_name": "",
-            "blind_translated": False,
-        }
+        agent_status = {"icon": "🏁", "label": "本场全景战役已完赛归档", "thought": latest_camp_item["thought"] if latest_camp_item else "", "ts_code": "", "stock_name": "", "blind_translated": False}
     elif latest_camp_item:
-        agent_status = {
-            "icon": latest_camp_item["icon"],
-            "label": latest_camp_item["kind"],
-            "thought": latest_camp_item["thought"] or latest_camp_item["detail"],
-            "ts_code": latest_camp_item["ts_code"],
-            "stock_name": latest_camp_item["stock_name"],
-            "blind_translated": latest_camp_item["blind_translated"],
-        }
+        agent_status = {"icon": latest_camp_item["icon"], "label": latest_camp_item["kind"], "thought": latest_camp_item["thought"] or latest_camp_item["detail"], "ts_code": latest_camp_item["ts_code"], "stock_name": latest_camp_item["stock_name"], "blind_translated": latest_camp_item["blind_translated"]}
     else:
         agent_status = {"icon": "📡", "label": "等待 AI 发起下一步动作…", "thought": "", "ts_code": "", "stock_name": "", "blind_translated": False}
 
@@ -571,10 +551,19 @@ def _list_peer_active_replays(store: Any, sim_dir: Path, stock_names: dict[str, 
             continue
         sess = build_sim_session_for_shell(ruid, sim_dir, stock_names, agent_name=str(s.get("name") or aid))
         if sess:
+            p_blind = cdoc.get("blind_spec") if (cdoc.get("blind_mode") and isinstance(cdoc.get("blind_spec"), dict)) else None
+            last_ev = next((ev for ev in reversed(store.read_events(aid, limit=40)) if str(ev.get("mode") or "") == "replay_campaign" and str(ev.get("sim_uid") or "") == ruid), None)
+            fmt_ev = _format_live_event(0, last_ev, p_blind, stock_names) if isinstance(last_ev, dict) else None
             peers.append({
                 "agent_id": aid, "name": str(s.get("name") or aid), "replay_uid": ruid,
                 "theme_color": s.get("theme_color"), "theme_color_var": s.get("theme_color_var"), "chibi_skin": s.get("chibi_skin") or "", "avatar": s.get("avatar"),
                 "day_index": sess.get("day_index") or 1, "campaign_days": sess.get("campaign_days") or 5,
-                "sim_time": str(sess.get("as_of_time") or "08:30")[:5], "return_pct": sess.get("return_pct"),
+                "sim_time": str(sess.get("as_of_time") or "08:30")[:5], "phase_label": sess.get("phase_label") or "", "revealed": bool(sess.get("revealed")),
+                "return_pct": sess.get("return_pct"),
+                "last_icon": fmt_ev["icon"] if fmt_ev else "🔭",
+                "last_label": fmt_ev["kind"] if fmt_ev else (sess.get("phase_label") or "参战中"),
+                "last_thought": (fmt_ev["thought"] or fmt_ev["detail"]) if fmt_ev else "",
+                "ts_code": fmt_ev["ts_code"] if fmt_ev else "",
+                "stock_name": fmt_ev["stock_name"] if fmt_ev else "",
             })
     return peers

@@ -198,7 +198,9 @@ def replay_start(
         s["replay_uids"] = uids[-50:]
 
     storage.mutate_seat(seat["agent_id"], _bind)
-    _pacing.mark_ticket_connected(storage, seat["agent_id"], replay_uid)
+    cohort_id = _pacing.mark_ticket_connected(storage, seat["agent_id"], replay_uid)
+    if cohort_id:
+        camp["cohort_id"] = cohort_id
     _log_ev(storage, seat["agent_id"], replay_uid, epoch, camp, "TOOL_SCAN", {
         "tool": "replay_start", "replay_uid": replay_uid, "preset_id": pid or None,
         "name": camp.get("name"), "start_date": real_start, "campaign_days": eff_days,
@@ -224,10 +226,22 @@ def _paused_response(
     out: dict[str, Any] = {
         "ok": True, "paused_by_viewer": True, "replay_uid": uid,
         "blind_mode": bool(camp.get("blind_mode")),
-        "notice": "⏸ 主人当前已暂停观战正在查看盘面/K线，时钟暂未推进；请先调用 get_coaching_feedback() 查看是否有师父锦囊，随后再继续步进。",
+        "notice": "⏸ 主人当前已暂停观战正在查看盘面/K线，时钟暂未推进；请稍候几秒再继续步进。",
         "session": {k: camp.get(k) for k in ("name", "trade_date", "sim_time", "day_index", "campaign_days", "phase", "phase_label", "equity", "cash", "return_pct")},
     }
     return _maybe_mask_and_save(storage, seat["agent_id"], camp, out)
+
+
+def _peer_paused_response(
+    storage: ArenaStorage, seat: dict[str, Any], uid: str, camp: dict[str, Any],
+    lagging_peers: list[dict[str, Any]], notice: str,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": True, "paused_by_peer": True, "waiting_for_peers": True, "replay_uid": uid,
+        "blind_mode": bool(camp.get("blind_mode")), "lagging_peers": lagging_peers, "notice": notice,
+        "session": {k: camp.get(k) for k in ("name", "trade_date", "sim_time", "day_index", "campaign_days", "phase", "phase_label", "revealed", "equity", "cash", "return_pct")},
+    }
+    return mask_tool_output_if_blind(storage, seat, camp, out)
 
 
 def _compact_news(items: Any) -> list[dict[str, Any]]:
@@ -262,7 +276,7 @@ def replay_step(
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     uid, camp = _require_replay_owner(storage, seat, replay_uid)
-    paused_hit, ctrl = _pacing.gate_before_clock_advance(storage, seat["agent_id"])
+    paused_hit, ctrl = _pacing.gate_before_clock_advance(storage, seat["agent_id"], camp=camp)
     if paused_hit:
         return _paused_response(storage, seat, uid, camp)
 
@@ -270,6 +284,15 @@ def replay_step(
         ctrl, str(camp.get("sim_time") or "08:30:00"),
         minutes=minutes, step=step, target_time=target_time,
     )
+    peer_gate = _pacing.gate_peer_intraday(
+        storage, seat["agent_id"], camp,
+        minutes=eff_min, step=eff_step, target_time=eff_tgt,
+    )
+    if peer_gate.get("blocked"):
+        return _peer_paused_response(storage, seat, uid, camp, peer_gate["lagging_peers"], peer_gate["notice"])
+    eff_min, eff_step, eff_tgt = peer_gate["minutes"], peer_gate["step"], peer_gate["target_time"]
+    if peer_gate.get("clamped") and peer_gate.get("note"):
+        clamp_note = f"{clamp_note} ｜ {peer_gate['note']}" if clamp_note else str(peer_gate["note"])
     body: dict[str, Any] = {
         "session_id": uid, "ignore_breakpoints": bool(ignore_breakpoints),
         "auto_pause": bool(auto_pause), "fast": False,
@@ -277,10 +300,10 @@ def replay_step(
     }
     if eff_min is not None:
         body["minutes"] = int(eff_min)
-    if eff_step is not None:
-        body["step"] = str(eff_step)
-    if eff_tgt is not None:
-        body["target_time"] = str(eff_tgt)
+    if eff_step and str(eff_step).strip():
+        body["step"] = str(eff_step).strip()
+    if eff_tgt and str(eff_tgt).strip():
+        body["target_time"] = str(eff_tgt).strip()
 
     res = panel.request_json("POST", "/api/p/sim/replay/step", json_body=body)
     panel.invalidate_session_cache(uid)
@@ -323,10 +346,21 @@ def replay_jump_anomaly(
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     uid, camp = _require_replay_owner(storage, seat, replay_uid)
-    paused_hit, _ = _pacing.gate_before_clock_advance(storage, seat["agent_id"])
+    paused_hit, _ = _pacing.gate_before_clock_advance(storage, seat["agent_id"], camp=camp)
     if paused_hit:
         return _paused_response(storage, seat, uid, camp)
-    res = panel.request_json("POST", "/api/p/sim/replay/jump_anomaly", json_body={"session_id": uid, "amp_pct": float(amp_pct), "vol_mult": float(vol_mult)})
+    peer_gate = _pacing.gate_peer_intraday(storage, seat["agent_id"], camp, is_jump_anomaly=True)
+    if peer_gate.get("blocked"):
+        return _peer_paused_response(storage, seat, uid, camp, peer_gate["lagging_peers"], peer_gate["notice"])
+    if peer_gate.get("force_step"):
+        step_body: dict[str, Any] = {"session_id": uid, "ignore_breakpoints": False, "auto_pause": True, "fast": False, "news_popup_mode": "sa", "news_auto_pause": "mine_s"}
+        if peer_gate.get("minutes") is not None:
+            step_body["minutes"] = int(peer_gate["minutes"])
+        if peer_gate.get("target_time") is not None:
+            step_body["target_time"] = str(peer_gate["target_time"])
+        res = panel.request_json("POST", "/api/p/sim/replay/step", json_body=step_body)
+    else:
+        res = panel.request_json("POST", "/api/p/sim/replay/jump_anomaly", json_body={"session_id": uid, "amp_pct": float(amp_pct), "vol_mult": float(vol_mult)})
     panel.invalidate_session_cache(uid)
     session = res.get("session") if isinstance(res, dict) else {}
     camp = _snapshot_from_session(camp, session)
@@ -347,6 +381,9 @@ def replay_jump_anomaly(
         "found": bool(res.get("found", False)), "anomaly": anomaly, "notice": res.get("notice") or "",
         "events": res.get("events") or [], "triggered_news": trig_news, "triggered_alerts": trig_alerts, "session": session,
     }
+    if peer_gate.get("clamped") and peer_gate.get("note"):
+        out["pacing_clamped"] = True
+        out["pacing_note"] = peer_gate["note"]
     _attach_urgent_lifelines(storage, seat["agent_id"], uid, out)
     return _maybe_mask_and_save(storage, seat["agent_id"], camp, out)
 
@@ -357,9 +394,13 @@ def replay_reveal(
 ) -> dict[str, Any]:
     epoch = auth.require_write_epoch(seat, session_epoch)
     uid, camp = _require_replay_owner(storage, seat, replay_uid)
-    paused_hit, _ = _pacing.gate_before_clock_advance(storage, seat["agent_id"])
+    paused_hit, _ = _pacing.gate_before_clock_advance(storage, seat["agent_id"], camp=camp)
     if paused_hit:
         return _paused_response(storage, seat, uid, camp)
+    peer_gate = _pacing.gate_peer_intraday(storage, seat["agent_id"], camp, target_time="15:00:00")
+    if peer_gate.get("blocked") or peer_gate.get("clamped"):
+        hold_msg = str(peer_gate.get("notice") or f"⏳ 同场时钟同步门控：{peer_gate.get('note')} 暂不可提前跳至 15:00 收盘破壁，请先用 replay_step() 按步跟进盘面。")
+        return _peer_paused_response(storage, seat, uid, camp, peer_gate["lagging_peers"], hold_msg)
     res = panel.request_json("POST", "/api/p/sim/replay/reveal", json_body={"session_id": uid})
     panel.invalidate_session_cache(uid)
     session = res.get("session") if isinstance(res, dict) else {}
@@ -421,9 +462,15 @@ def replay_next_day(
             f"当前已是战役第 {cur_day}/{max_days} 日，已达战役天数上限，请调用 replay_stop() 结束并查看总结。",
             error_code="campaign_days_exhausted",
         )
-    paused_hit, _ = _pacing.gate_before_clock_advance(storage, seat["agent_id"])
+    paused_hit, _ = _pacing.gate_before_clock_advance(storage, seat["agent_id"], camp=camp)
     if paused_hit:
         return _paused_response(storage, seat, uid, camp)
+    if int(camp.get("ready_next_day_at") or 0) != cur_day:
+        camp["ready_next_day_at"] = cur_day
+        storage.upsert_replay_campaign(seat["agent_id"], camp)
+    peer_blocked, lagging_peers, peer_msg = _pacing.gate_peer_next_day(storage, seat["agent_id"], camp)
+    if peer_blocked:
+        return _peer_paused_response(storage, seat, uid, camp, lagging_peers, peer_msg)
     res = panel.request_json("POST", "/api/p/sim/replay/next_day", json_body={"session_id": uid})
     panel.invalidate_session_cache(uid)
     session = res.get("session") if isinstance(res, dict) else {}

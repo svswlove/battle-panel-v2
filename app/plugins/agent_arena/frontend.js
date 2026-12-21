@@ -1,19 +1,19 @@
 // app/plugins/agent_arena/frontend.js · AI 伙伴管理台主入口（单宠陪伴养成 + 多宠同台观赛，支持一键纯看盘静默）
-import { ensureArenaCss } from './frontend/css.js?v=0.9.1';
-import { readGhostPref, writeGhostPref, renderGhostView } from './frontend/ghost_pill.js?v=0.9.1';
-import { renderTopbar, renderPetSoulCard, renderModal } from './frontend/pet_view.js?v=0.9.1';
-import { renderSniperCard } from './frontend/funnel.js?v=0.9.1';
-import { renderHomeworkCard, patchHomeworkTailDom } from './frontend/homework.js?v=0.9.1';
-import { renderCampaignTabs, renderActiveCampaignBanner, renderCampaignWorkspace } from './frontend/campaign_view.js?v=0.9.1';
-import { spawnFloatPop, commitStampBatch, enqueueStampClick } from './frontend/stamps.js?v=0.9.1';
-import { bindPerfChartTheme, drawPerfChart, formatHoverSummary, hitTestChartX } from './frontend/perf_chart.js?v=0.9.1';
-import { renderPerformanceWorkspace } from './frontend/performance_view.js?v=0.9.1';
-import { drawDerbyChart, formatDerbyHoverSummary, hitTestDerbyX } from './frontend/derby_chart.js?v=0.9.1';
-import { renderDerbyWorkspace } from './frontend/derby_view.js?v=0.9.1';
-import { emitArenaToast as emitToast, openArenaKline as openKline, copyArenaText as copyText, openCampaignLaunchModal, submitCampaignLaunchForm, archiveAgentCampaign, stopHandshakePoller } from './frontend/spectate_handshake.js?v=0.9.1';
-import { getSpectateOverlay } from './frontend/spectate_overlay.js?v=0.9.1';
-import { handleModalSkinPickClick } from './frontend/pixel_avatar.js?v=0.9.1';
-import { bootCompanionOverlay } from './frontend/companion_overlay.js?v=0.9.1';
+import { ensureArenaCss } from './frontend/css.js?v=0.9.2';
+import { readGhostPref, writeGhostPref, renderGhostView } from './frontend/ghost_pill.js?v=0.9.2';
+import { renderTopbar, renderPetSoulCard, renderModal } from './frontend/pet_view.js?v=0.9.2';
+import { renderSniperCard } from './frontend/funnel.js?v=0.9.2';
+import { renderHomeworkCard, patchHomeworkTailDom } from './frontend/homework.js?v=0.9.2';
+import { renderCampaignTabs, renderActiveCampaignBanner, renderCampaignWorkspace } from './frontend/campaign_view.js?v=0.9.2';
+import { spawnFloatPop, commitStampBatch, enqueueStampClick } from './frontend/stamps.js?v=0.9.2';
+import { bindPerfChartTheme, drawPerfChart, formatHoverSummary, hitTestChartX } from './frontend/perf_chart.js?v=0.9.2';
+import { renderPerformanceWorkspace } from './frontend/performance_view.js?v=0.9.2';
+import { drawDerbyChart, formatDerbyHoverSummary, hitTestDerbyX } from './frontend/derby_chart.js?v=0.9.2';
+import { renderDerbyWorkspace } from './frontend/derby_view.js?v=0.9.2';
+import { emitArenaToast as emitToast, openArenaKline as openKline, copyArenaText as copyText, openCampaignLaunchModal, submitCampaignLaunchForm, archiveAgentCampaign, stopHandshakePoller } from './frontend/spectate_handshake.js?v=0.9.2';
+import { getSpectateOverlay } from './frontend/spectate_overlay.js?v=0.9.2';
+import { handleModalSkinPickClick } from './frontend/pixel_avatar.js?v=0.9.2';
+import { bootCompanionOverlay } from './frontend/companion_overlay.js?v=0.9.2';
 
 const VALID_TABS = new Set(['live', 'campaign', 'perf', 'derby']);
 

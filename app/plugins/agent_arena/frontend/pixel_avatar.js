@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/pixel_avatar.js · 16×16 像素头像 SVG/Canvas 渲染器、战袍主题色映射与折叠式形象契约档案（零裸色、T1-T8 零豁免）
 import { esc } from '../../../web/shared/format.js';
-import { CHIBI_SKINS, getInstalledSkinPacks, getSkinCatalog, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
-import { handleSkinPackModalClick } from './skin_pack_modal.js?v=0.9.1';
+import { CHIBI_SKINS, getInstalledSkinPacks, getSkinCatalog, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
+import { handleSkinPackModalClick } from './skin_pack_modal.js?v=0.9.2';
 
 export const THEME_COLOR_ORDER = Object.freeze(['amber', 'cyan', 'violet', 'coral', 'mint', 'sakura', 'cobalt', 'tangerine']);
 

@@ -1,11 +1,11 @@
 // app/plugins/agent_arena/frontend/companion_pet_instance.js · 单只桌宠独立实例（独立坐标/拖拽/窗台/气泡/零按钮左键交互/右键看盘卡片）
 import { esc } from '../../../web/shared/format.js';
-import { writeGhostPref } from './ghost_pill.js?v=0.9.1';
-import { themeColorClass } from './pixel_avatar.js?v=0.9.1';
-import { openArenaKline } from './spectate_handshake.js?v=0.9.1';
-import { CHIBI_SKINS, COMPANION_LAYER_ID, deriveCompanionPose, derivePinnedAskCard, patchCompanionMenuDom, pickChibiVoiceLine, renderBubbleInnerHtml, renderDollButtonHtml, resolveChibiSkinId } from './companion_frames.js?v=0.9.1';
-import { DOLL_W, DOLL_H, EAR_W, clampCompanionPosition, computeCursorGaze, createCompanionPhysicsEngine, createCompanionPointerDrag, detectActiveKlineStock, normalizeCompanionCode, readCompanionPrefs, writeCompanionPrefs } from './companion_physics.js?v=0.9.1';
-import { FEED_HIT_PAD_PX, buildFeedPromptMessage } from './companion_feed_drag.js?v=0.9.1';
+import { writeGhostPref } from './ghost_pill.js?v=0.9.2';
+import { themeColorClass } from './pixel_avatar.js?v=0.9.2';
+import { openArenaKline } from './spectate_handshake.js?v=0.9.2';
+import { CHIBI_SKINS, COMPANION_LAYER_ID, deriveCompanionPose, derivePinnedAskCard, patchCompanionMenuDom, pickChibiVoiceLine, renderBubbleInnerHtml, renderDollButtonHtml, resolveChibiSkinId } from './companion_frames.js?v=0.9.2';
+import { DOLL_W, DOLL_H, EAR_W, clampCompanionPosition, computeCursorGaze, createCompanionPhysicsEngine, createCompanionPointerDrag, detectActiveKlineStock, normalizeCompanionCode, readCompanionPrefs, writeCompanionPrefs } from './companion_physics.js?v=0.9.2';
+import { FEED_HIT_PAD_PX, buildFeedPromptMessage } from './companion_feed_drag.js?v=0.9.2';
 
 export const AWAKE_ROAM_MS = 45000;
 export const FEET_HOTSPOT_RATIO = 0.75;
@@ -541,8 +541,14 @@ export function createPetInstance(cfg) {
   }
 
   if (doc?.body) {
-    const existing = isPrimary ? doc.getElementById?.(COMPANION_LAYER_ID) : null;
-    layerEl = existing || Object.assign(doc.createElement('div'), { id: isPrimary ? COMPANION_LAYER_ID : `${COMPANION_LAYER_ID}-${agentId}`, className: 'aa-cp-layer aa-cp-pet', hidden: true });
+    doc.querySelectorAll?.(`.aa-cp-pet[data-aa-pet-id="${agentId}"]`)?.forEach?.((n) => n.remove?.());
+    for (const ch of Array.from(doc.body.children || [])) {
+      if (ch?.getAttribute?.('data-aa-pet-id') === agentId) ch.remove?.();
+    }
+    const primarySlotEl = doc.getElementById?.(COMPANION_LAYER_ID);
+    const existing = (isPrimary && primarySlotEl && !primarySlotEl.getAttribute?.('data-aa-pet-id')) ? primarySlotEl : null;
+    const usePrimaryId = Boolean(existing || (isPrimary && !primarySlotEl));
+    layerEl = existing || Object.assign(doc.createElement('div'), { id: usePrimaryId ? COMPANION_LAYER_ID : `${COMPANION_LAYER_ID}-${agentId}`, className: 'aa-cp-layer aa-cp-pet', hidden: true });
     layerEl.setAttribute?.('data-aa-pet-id', agentId); layerEl.setAttribute?.('data-un', '1'); layerEl.setAttribute?.('data-no-hover-card', '1');
     if (!layerEl.parentNode) doc.body.appendChild(layerEl);
     [['pointerdown', onPointerDown], ['pointermove', onPointerMove], ['pointerup', onGlobalPointerUp], ['pointercancel', onGlobalPointerCancel], ['lostpointercapture', onLostPointerCapture], ['contextmenu', onLayerContextMenu], ['dragstart', onPreventDragStart], ['click', onLayerClick], ['input', onLayerInput], ['submit', onLayerSubmit]].forEach(([ev, fn]) => layerEl.addEventListener(ev, fn));

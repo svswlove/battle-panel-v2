@@ -137,7 +137,7 @@ export function mountDashboardStrip(detail) {
   }
   render(); loadUniverses();
   if (typeof window !== 'undefined' && window.location) {
-    import('/plugins/agent_arena/frontend/companion_overlay.js?v=0.9.0').then((m) => m?.bootCompanionOverlay?.()).catch(() => {});
+    import('/plugins/agent_arena/frontend/companion_overlay.js?v=0.9.2').then((m) => m?.bootCompanionOverlay?.()).catch(() => {});
   }
 }
 

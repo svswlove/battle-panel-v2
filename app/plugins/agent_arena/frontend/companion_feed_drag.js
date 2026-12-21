@@ -1,5 +1,5 @@
 // app/plugins/agent_arena/frontend/companion_feed_drag.js · 零侵入双通道拖拽投喂桌宠引擎（Pointer幽灵胶囊 + 原生HTML5被动接球 + <=240字微快照 + 盲测四重熔断）
-import { detectActiveKlineStock, normalizeCompanionCode } from './companion_physics.js?v=0.9.1';
+import { detectActiveKlineStock, normalizeCompanionCode } from './companion_physics.js?v=0.9.2';
 
 export const FEED_DRAG_THRESHOLD_PX = 12;
 export const FEED_HIT_PAD_PX = 22;

@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/campaign_view.js · 全景模拟战役实时战况、历史战报与多宠统一勾选开考弹窗（全自然中文）
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
-import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.1';
+import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
+import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.2';
 
 function calcDayProgressPct(hhmm) {
   const parts = String(hhmm || '08:30').split(':').map(Number);

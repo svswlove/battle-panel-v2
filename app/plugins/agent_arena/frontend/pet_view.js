@@ -1,10 +1,10 @@
 // app/plugins/agent_arena/frontend/pet_view.js · 顶部控制栏、席位招募邀请函（含伴侣形象防撞车画廊）与席位持仓状态卡片
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { renderCampaignLaunchModal } from './campaign_view.js?v=0.9.1';
-import { renderSpectateHandshakeModal } from './spectate_handshake.js?v=0.9.1';
-import { THEME_COLOR_META, THEME_COLOR_ORDER, labelOfThemeColor, renderChibiSkinGallery, renderProfileModal, themeColorClass } from './pixel_avatar.js?v=0.9.1';
-import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
-import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.1';
+import { renderCampaignLaunchModal } from './campaign_view.js?v=0.9.2';
+import { renderSpectateHandshakeModal } from './spectate_handshake.js?v=0.9.2';
+import { THEME_COLOR_META, THEME_COLOR_ORDER, labelOfThemeColor, renderChibiSkinGallery, renderProfileModal, themeColorClass } from './pixel_avatar.js?v=0.9.2';
+import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
+import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.2';
 
 function resolveSeatStatusBadge(seat) {
   if (!seat) return { text: '⚪ 暂无席位', cls: '', lost: false };

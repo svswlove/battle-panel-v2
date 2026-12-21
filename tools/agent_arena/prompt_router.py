@@ -108,7 +108,7 @@ def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
         "## 1. 考场直播与渐进推演纪律",
         "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达接入画面。",
         "- **一步一 `thought` 直播气泡**：调用侦查工具与 `replay_step` / `replay_jump_anomaly` / `replay_reveal` 时，均传入简短口语化 `thought`（≤45 字），主人观战屏幕会实时弹出你的盘感气泡。",
-        "- **渐进推演与锦囊交互**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；若 `paused_by_viewer=True` 先调 `get_coaching_feedback()` 看主人锦囊；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`。",
+        "- **渐进推演与多宠同频**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；若返回 `paused_by_viewer=True` 或 `waiting_for_peers=True`（多宠同场齐步门控），直接稍候重试该步进/跨日调用；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`。",
         "- **防背题盲测铁律**：`blind_mode=True` 下严禁通过外部网络、本地其他数据库或记忆猜测真实历史日期与股票代码，违者判定 `HALLUCINATED_REASON`。",
     ])
 

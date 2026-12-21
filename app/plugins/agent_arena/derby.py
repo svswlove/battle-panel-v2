@@ -2,6 +2,8 @@
 """app/plugins/agent_arena/derby.py · S3 首期多宠「赛博斗蛐蛐」净值赛马跑道、同题擂台与风控契约分野（零 import tools.*）。"""
 from __future__ import annotations
 
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -512,6 +514,8 @@ def build_batch_campaign_prompts(
     notify_inbox = bool(params.get("notify_inbox", False))
     auto_wake = bool(params.get("auto_wake", True))
     default_title = title or ("全景模拟战役" if len(target_seats) == 1 else "多宠同题战役")
+    cohort_prefix = "coh" if len(target_seats) >= 2 else "solo"
+    cohort_id = f"{cohort_prefix}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
 
     items: list[dict[str, Any]] = []
     for s in target_seats:
@@ -519,6 +523,7 @@ def build_batch_campaign_prompts(
         tk = _SPEC.create_launch_ticket(store, s, {
             "preset_id": preset_id, "start_date": start_date, "campaign_days": campaign_days,
             "initial_cash": initial_cash, "blind_mode": blind_mode, "title": default_title,
+            "cohort_id": cohort_id,
         })
         prompt = _CAMP.render_campaign_exam_prompt(
             s,

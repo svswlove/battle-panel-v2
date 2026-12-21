@@ -1,8 +1,8 @@
 // app/plugins/agent_arena/frontend/derby_view.js · 伙伴副本训练战绩、单场/同场副本净值走势对比与同副本交锋复盘（全自然中文）
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { seatSwatchClass, formatDerbyHoverSummary } from './derby_chart.js?v=0.9.1';
-import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.1';
-import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
+import { seatSwatchClass, formatDerbyHoverSummary } from './derby_chart.js?v=0.9.2';
+import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.2';
+import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.2';
 
 const STATUS_CN = {
   ONLINE: { text: '🟢 在线', cls: 'is-online' },

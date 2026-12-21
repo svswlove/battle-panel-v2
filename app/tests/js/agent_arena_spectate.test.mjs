@@ -1,16 +1,22 @@
 // app/tests/js/agent_arena_spectate.test.mjs · 全站 AI 伴飞观战浮层、握手弹窗与防误触护栏单测
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { renderSpectateHandshakeModal } from '../../plugins/agent_arena/frontend/spectate_handshake.js';
 import {
   buildEvolutionFrames,
   buildSpectateDockHtml,
+  computeTradingProgressPct,
   createSpectateOverlayController,
   isOrderMutationRequest,
+  LS_SPECTATE_POS_KEY,
   MAX_BUBBLES,
 } from '../../plugins/agent_arena/frontend/spectate_overlay.js';
 import { nextSpectatePace } from '../../plugins/agent_arena/frontend/spectate_overlay_view.js';
+import { createCompanionOverlayController } from '../../plugins/agent_arena/frontend/companion_overlay.js';
 import { normalizeIntradayPayload } from '../../plugins/kline/frontend/v2/chart_intraday.js';
 import { sliceIntradayAtTime, synthesizeDayBarFromPoints } from '../../plugins/kline/frontend/v2/replay_tween.js';
 import { buildSeries as buildIndexGridSeries } from '../../plugins/intraday/frontend/indexgrid_calc.js';
@@ -29,6 +35,12 @@ function makeFakeElement(tag, doc) {
     value: '',
     style: {},
     dataset: {},
+    classList: {
+      _set: new Set(),
+      add(c) { this._set.add(c); el.className = Array.from(new Set([...String(el.className || '').split(/\s+/), c])).filter(Boolean).join(' '); },
+      remove(c) { this._set.delete(c); el.className = String(el.className || '').split(/\s+/).filter((x) => x && x !== c).join(' '); },
+      toggle(c, on) { if (on === undefined ? !this._set.has(c) : on) this.add(c); else this.remove(c); },
+    },
     parentNode: null,
     children,
     set innerHTML(v) {
@@ -422,4 +434,139 @@ test('spectate enterReplay uses silent mode on autoJumpCard and exitSpectate cle
   assert.equal(fakeShield.hidden, true, 'exitSpectate must clear stuck #stage-shield overlay');
   assert.deepEqual(removedClasses, ['is-leaving']);
   ctl.destroy();
+});
+
+test('top #sim-chrono-hud mounts time progress bar, updates badge on pet switch, and split pets drag independently', async () => {
+  assert.equal(computeTradingProgressPct('08:30:00', false), 0);
+  assert.equal(computeTradingProgressPct('09:30:00', false), 4);
+  assert.equal(computeTradingProgressPct('11:30:00', false), 52);
+  assert.equal(computeTradingProgressPct('15:00:00', false), 100);
+
+  const posStoreMap = new Map();
+  const posStorage = {
+    getItem: (k) => (posStoreMap.has(k) ? posStoreMap.get(k) : null),
+    setItem: (k, v) => posStoreMap.set(k, String(v)),
+    removeItem: (k) => posStoreMap.delete(k),
+  };
+  const pollQueue = [
+    {
+      ok: true,
+      agent_id: 'zhixia',
+      agent_name: '趋势跟随猫',
+      watched_replay_uid: 'tm_zx_1',
+      cursor_seq: 3,
+      control: { spectate_active: true, paused: false, pace: 'normal' },
+      sim_session: { session_id: 'tm_zx_1', as_of_date: '20261204', as_of_time: '11:30:00', day_index: 1, campaign_days: 5, equity: 505000, return_pct: 1.0, positions: [] },
+      agent_status: { icon: '📈', label: '午盘确认', thought: '趋势主线缩量回踩承接良好' },
+      peer_active_replays: [
+        { agent_id: 'xiaoqiao', name: '狙击游资猫', replay_uid: 'tm_xq_1', chibi_skin: 'whale', day_index: 1, sim_time: '11:30', return_pct: 0.2, last_icon: '🔭', last_thought: '早盘分歧先看戏' },
+        { agent_id: 'zhixia', name: '趋势跟随猫', replay_uid: 'tm_zx_1', chibi_skin: 'gemini', day_index: 1, sim_time: '11:30', return_pct: 1.0, last_icon: '📈', last_thought: '趋势主线缩量回踩承接良好' },
+      ],
+    },
+  ];
+  const { win, doc, hud, badgeEl } = makeFakeEnv(pollQueue, []);
+  win.innerWidth = 1280;
+  win.innerHeight = 800;
+  const ctl = createSpectateOverlayController({
+    win, doc, storage: null, posStorage,
+    setTimer: () => 1, clearTimer: () => {}, setTick: () => 2, clearTick: () => {},
+  });
+
+  await ctl.start({
+    agentId: 'xiaoqiao',
+    agentName: '狙击游资猫',
+    replayUid: 'tm_xq_1',
+    cursorSeq: 2,
+    simSession: { session_id: 'tm_xq_1', as_of_date: '20261204', as_of_time: '10:30:00', day_index: 1, campaign_days: 5, equity: 501000, return_pct: 0.2, positions: [] },
+    peerReplays: [
+      { agent_id: 'xiaoqiao', name: '狙击游资猫', replay_uid: 'tm_xq_1', chibi_skin: 'whale', day_index: 1, sim_time: '10:30', return_pct: 0.2, last_icon: '🔭', last_thought: '早盘分歧先看戏' },
+      { agent_id: 'zhixia', name: '趋势跟随猫', replay_uid: 'tm_zx_1', chibi_skin: 'gemini', day_index: 1, sim_time: '10:30', return_pct: 1.0, last_icon: '📈', last_thought: '趋势主线承接稳' },
+    ],
+  });
+
+  // 1. 顶部 #sim-chrono-hud 中部挂载时间进度条，且右下角弹出层默认隐藏无常驻底座
+  const hudMid = ctl.getHudElement();
+  assert.ok(hudMid && hudMid.parentNode === hud, 'HUD middle time progress bar must mount inside #sim-chrono-hud');
+  assert.match(hudMid.innerHTML, /aa-sp-track/);
+  assert.match(hudMid.innerHTML, /第1\/5日/);
+  assert.match(hudMid.innerHTML, /10:30/);
+  assert.equal(badgeEl.textContent, '🤖 狙击游资猫 实况观战');
+
+  // 2. 两只参赛宠物分体渲染，坐标相互独立不重叠，且各自展示实时想法气泡
+  const fCtl = ctl.getFightersController();
+  const fRoot = fCtl.getElement();
+  assert.equal(fRoot.children.length, 2);
+  const pos0 = fCtl.getUnitPositions();
+  assert.equal(Math.abs(pos0.xiaoqiao.x - pos0.zhixia.x) >= 120, true, 'Two split pets must start at separated X coordinates');
+  assert.match(fRoot.children[1].children[0].innerHTML, /趋势主线承接稳/, 'Peer pet must display its own live thought bubble');
+
+  // 3. 拖拽第 1 只宠物移动 (-180, -140) -> 坐标更新并持久化到 localStorage，且不会误触切换视角
+  const pet1El = fRoot.children[0];
+  pet1El.dispatch('pointerdown', { button: 0, pointerId: 11, clientX: 900, clientY: 650, preventDefault() {} });
+  pet1El.dispatch('pointermove', { pointerId: 11, buttons: 1, clientX: 720, clientY: 510 });
+  pet1El.dispatch('pointerup', { pointerId: 11, clientX: 720, clientY: 510 });
+  const savedPos = JSON.parse(posStoreMap.get(LS_SPECTATE_POS_KEY) || '{}');
+  assert.equal(savedPos.xiaoqiao.x, pos0.xiaoqiao.x - 180);
+  assert.equal(savedPos.xiaoqiao.y, pos0.xiaoqiao.y - 140);
+  assert.equal(ctl.getState().agentId, 'xiaoqiao', 'Dragging a pet must not switch watched seat');
+
+  // 4. 轻点第 2 只宠物（位移 0px） -> 秒切全景视角至「趋势跟随猫」，且顶部 HUD 徽章同步更新
+  const pet2El = fRoot.children[1];
+  pet2El.dispatch('pointerdown', { button: 0, pointerId: 12, clientX: 600, clientY: 650, preventDefault() {} });
+  pet2El.dispatch('pointerup', { pointerId: 12, clientX: 600, clientY: 650 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ctl.getState().agentId, 'zhixia');
+  assert.equal(badgeEl.textContent, '🤖 趋势跟随猫 实况观战');
+
+  // 5. 退出观战干净移除顶栏中部进度条并隐藏分体战宠层
+  await ctl.exitSpectate({ stopCampaign: false, silent: true });
+  assert.equal(hudMid.parentNode, null);
+  assert.equal(fRoot.hidden, true);
+  ctl.destroy();
+});
+
+test('cross-plugin companion_overlay imports match plugin.json version and multi-controller sync never duplicates pet DOM nodes', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const appRoot = path.resolve(here, '../..');
+  const pluginVer = JSON.parse(fs.readFileSync(path.join(appRoot, 'plugins/agent_arena/plugin.json'), 'utf8')).version;
+  const checkFiles = [
+    'plugins/agent_arena/frontend.js',
+    'plugins/intraday/frontend.js',
+    'plugins/kline/frontend/v2/arena_marks.js',
+    'plugins/sim/frontend/dashboard_slot.js',
+  ];
+  for (const rel of checkFiles) {
+    const src = fs.readFileSync(path.join(appRoot, rel), 'utf8');
+    assert.match(src, new RegExp(`companion_overlay\\.js\\?v=${pluginVer.replace(/\./g, '\\.')}`), `${rel} must import companion_overlay.js?v=${pluginVer}`);
+  }
+
+  // 模拟两个 preferredAgentId 不同的控制器挂载到同一 document.body：每只 agent_id 严格只保留唯一 DOM 节点，绝不复制出双胞胎宠物
+  const snap = {
+    ok: true,
+    arena_enabled: true,
+    has_seats: true,
+    active_agent_id: 'xiaoqiao',
+    seats: [
+      { agent_id: 'xiaoqiao', name: '狙击游资猫', status: 'ONLINE', desktop_enabled: true, chibi_skin: 'whale' },
+      { agent_id: 'zhixia', name: '趋势跟随猫', status: 'ONLINE', desktop_enabled: true, chibi_skin: 'gemini' },
+    ],
+    desktop_pets: [
+      { agent_id: 'xiaoqiao', seat: { agent_id: 'xiaoqiao', name: '狙击游资猫', status: 'ONLINE', desktop_enabled: true, chibi_skin: 'whale' }, companion: { pose_state: 'IDLE' } },
+      { agent_id: 'zhixia', seat: { agent_id: 'zhixia', name: '趋势跟随猫', status: 'ONLINE', desktop_enabled: true, chibi_skin: 'gemini' }, companion: { pose_state: 'IDLE' } },
+    ],
+  };
+  const { win, doc } = makeFakeEnv([], []);
+  const fetchSnap = async () => new Response(JSON.stringify(snap), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const c1 = createCompanionOverlayController({ win, doc, storage: null, fetchFn: fetchSnap, autoPoll: false, preferredAgentId: 'zhixia' });
+  await c1.pollOnce();
+  const c2 = createCompanionOverlayController({ win, doc, storage: null, fetchFn: fetchSnap, autoPoll: false, preferredAgentId: 'xiaoqiao' });
+  await c2.pollOnce();
+
+  const petNodes = doc.body.children.filter((el) => el.getAttribute('data-aa-pet-id'));
+  const xqNodes = petNodes.filter((el) => el.getAttribute('data-aa-pet-id') === 'xiaoqiao');
+  const zxNodes = petNodes.filter((el) => el.getAttribute('data-aa-pet-id') === 'zhixia');
+  assert.equal(xqNodes.length, 1, 'xiaoqiao must never appear twice in document.body');
+  assert.equal(zxNodes.length, 1, 'zhixia must never appear twice in document.body');
+  c1.destroy();
+  c2.destroy();
 });

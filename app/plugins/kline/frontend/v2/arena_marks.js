@@ -394,7 +394,7 @@ export function createArenaMarksAddon(store, chrome, candleChart, opts) {
     if (!c || isTiIndex(c) || !fetchFn || blindMuted || isGlobalOff()) { rawMarks = []; rawStops = []; syncBtn(); return []; }
     if (win?.location && !o.fetch) {
       const sname = String(chrome?.getHeaderName?.() || store?.get?.()?.name || '').trim();
-      import('/plugins/agent_arena/frontend/companion_overlay.js?v=0.9.0').then((m) => m?.syncCompanionStockContext?.({ code: c, name: sname })).catch(() => {});
+      import('/plugins/agent_arena/frontend/companion_overlay.js?v=0.9.2').then((m) => m?.syncCompanionStockContext?.({ code: c, name: sname })).catch(() => {});
     }
     try {
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null; abortCtl = ctl;

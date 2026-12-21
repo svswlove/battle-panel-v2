@@ -524,6 +524,7 @@ class ArenaStorage:
             merged = {**(prev if isinstance(prev, dict) else {}), **copy.deepcopy(record)}
             merged["replay_uid"] = uid
             merged["updated_at"] = now_str()
+            merged["updated_ts"] = round(time.time(), 3)
             doc["campaigns"][uid] = redact_tokens(merged)
             doc["updated_at"] = now_str()
             atomic_write_json(path, doc)

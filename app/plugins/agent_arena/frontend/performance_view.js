@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/performance_view.js · 单宠实盘战绩看板、实盘纪律审计与流派哨兵视图
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { formatHoverSummary } from './perf_chart.js?v=0.9.1';
+import { formatHoverSummary } from './perf_chart.js?v=0.9.2';
 
 const DISC_FILTERS = [
   { id: 'all', label: '全部记录' },
