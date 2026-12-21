@@ -288,6 +288,10 @@ def check_script(name: str) -> tuple[list[str], str, int]:
         return [sys.executable, str(engine_py), "--data-dir", str(paths.DATA_DIR), "--panel-dir", str(paths.PANEL_DIR), "--out-dir", str(paths.OUT_DIR), "--slot", slot_id], str(ROOT), 240
     if key == "perfect_chart_refresh":
         return [sys.executable, str(_require_file(ROOT / "tools/perfect_chart_engine.py")), "--data-dir", str(paths.DATA_DIR), "--out-dir", str(paths.OUT_DIR / "perfect_chart")], str(ROOT), 180
+    if key == "dragon_penetration_backfill":
+        script_path = _require_file(ROOT / "tools/dragon_penetration_build.py")
+        py_bin = os.environ.get("PANEL_V2_PYTHON", "").strip() or sys.executable
+        return [py_bin, "-X", "utf8", str(script_path), "--backfill"], str(ROOT), 300
     scripts = _standalone_manual_scripts() if (_is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file()) else (getattr(_load_legacy(), "MANUAL_SCRIPTS", None) or {})
     if not (spec_raw := scripts.get(key)):
         raise ValueError(f"未登记的按需脚本：{key}（可选 {'/'.join(sorted(scripts))}）")

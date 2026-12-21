@@ -126,7 +126,8 @@ def run_task(
     res = env.get("result")
     ok = bool(isinstance(res, dict) and res.get("ok") is True)
     msg = str((res or {}).get("message") or (res or {}).get("detail") or ("已触发完成" if ok else "执行未成功")) if isinstance(res, dict) else "执行完成"
-    status = "done" if ok else ("incomplete" if (isinstance(res, dict) and res.get("status") in ("busy", "timeout", "incomplete")) else "failed")
+    is_busy = isinstance(res, dict) and (res.get("status") == "busy" or res.get("reason") == "busy")
+    status = "done" if ok else ("incomplete" if (isinstance(res, dict) and (is_busy or res.get("status") in ("timeout", "incomplete"))) else "failed")
     rc = 0 if ok else (None if status == "incomplete" else 1)
     rec = _store.finish_job_run(
         jid, day, status=status, exit_code=rc,
@@ -134,7 +135,8 @@ def run_task(
         message=msg,
         path=ledger_path,
     )
-    return {"ok": ok, "http": 200 if ok else 500, "status": status, "job_id": jid, "target_date": day, "downstream": bool(downstream), "force": bool(force), "message": msg, "record": rec}
+    http_code = 200 if ok else (409 if is_busy else 500)
+    return {"ok": ok, "http": http_code, "status": status, "job_id": jid, "target_date": day, "downstream": bool(downstream), "force": bool(force), "message": msg, "record": rec}
 
 
 def pause_task(job_id: str, paused: bool, *, ledger_path: Optional[Any] = None) -> Dict[str, Any]:

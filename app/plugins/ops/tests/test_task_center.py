@@ -24,7 +24,9 @@ def test_registry_tiers_and_shadow_defaults():
     dp = task_registry.get_task_spec("dragon_penetration")
     dc = task_registry.get_task_spec("daily_check")
     assert dp is not None and dp.tier == "phase1" and dp.auto_schedule_default is False
+    assert dp.ops_runner_mode == "script" and dp.ops_runner_key == "dragon_penetration_backfill"
     assert dc is not None and dc.tier == "phase1" and dc.auto_schedule_default is False
+    assert not dc.ops_runner_mode and not dc.ops_runner_key
     assert task_registry.get_task_spec("ext_keepalive").windows_task == "PanelV2_KeepAlive"
     assert task_registry.is_redline_job("qmt_autobuy_bot") is True
     assert task_registry.is_redline_job("amv_refresh") is False
@@ -93,8 +95,32 @@ def test_runner_guards_and_outcomes(tmp_path):
     assert task_runner.run_task(ctx_ok, "no_such_job", ledger_path=ledger)["http"] == 404
 
     # 影子只读任务（防双写）→ 409 incomplete
-    sh = task_runner.run_task(ctx_ok, "dragon_penetration", target_date="20261221", ledger_path=ledger)
+    sh = task_runner.run_task(ctx_ok, "daily_check", target_date="20261221", ledger_path=ledger)
     assert sh["http"] == 409 and sh["status"] == "incomplete" and sh["ok"] is False
+
+    # dragon_penetration 手动回填走固定 script 通道，保留单飞锁 409 与 auto_schedule=False
+    seen_calls = []
+    def fake_ctx_dp(name, args, timeout_s=30.0):
+        seen_calls.append((name, list(args), timeout_s))
+        payload = {"ok": True, "result": {"ok": True, "name": "dragon_penetration_backfill", "returncode": 0}}
+        return {"stdout": "__OPS_RUNNER_JSON__:" + json.dumps(payload), "stderr": "", "timed_out": False}
+    dp_ok = task_runner.run_task(SimpleNamespace(run_subprocess=fake_ctx_dp), "dragon_penetration", target_date="20261221", ledger_path=ledger)
+    assert dp_ok["http"] == 200 and dp_ok["status"] == "done" and dp_ok["ok"] is True
+    assert seen_calls == [("ops_runner", ["script", "dragon_penetration_backfill"], 310.0)]
+
+    # 已有 running 锁时重复触发 → 409 busy
+    import os
+    locked, _ = task_store.acquire_job_lock("dragon_penetration", "20261223", path=ledger, pid=os.getpid())
+    assert locked is True
+    dp_busy = task_runner.run_task(SimpleNamespace(run_subprocess=fake_ctx_dp), "dragon_penetration", target_date="20261223", ledger_path=ledger)
+    assert dp_busy["http"] == 409 and dp_busy["status"] == "busy" and dp_busy["ok"] is False
+
+    # ops_runner 返回 reason=busy 时同样返回 409
+    def fake_ctx_runner_busy(name, args, timeout_s=30.0):
+        payload = {"ok": True, "result": {"ok": False, "name": "dragon_penetration_backfill", "reason": "busy", "detail": "上一次还没跑完"}}
+        return {"stdout": "__OPS_RUNNER_JSON__:" + json.dumps(payload), "stderr": "", "timed_out": False}
+    dp_rbusy = task_runner.run_task(SimpleNamespace(run_subprocess=fake_ctx_runner_busy), "dragon_penetration", target_date="20261224", ledger_path=ledger)
+    assert dp_rbusy["http"] == 409 and dp_rbusy["status"] == "incomplete" and dp_rbusy["ok"] is False
 
     # 正常执行 → 200 done
     ok = task_runner.run_task(ctx_ok, "amv_refresh", target_date="20261221", ledger_path=ledger)
@@ -137,8 +163,11 @@ def test_task_center_routes(tmp_path, monkeypatch):
     r_bad = client.get("/ops/tasks?date=bad")
     assert r_bad.status_code == 422
 
-    r_shadow = client.post("/ops/tasks/dragon_penetration/run", json={"date": "20261221"})
+    r_shadow = client.post("/ops/tasks/daily_check/run", json={"date": "20261221"})
     assert r_shadow.status_code == 409
+
+    r_dp = client.post("/ops/tasks/dragon_penetration/run", json={"date": "20261221"})
+    assert r_dp.status_code == 200 and r_dp.json()["status"] == "done"
 
     r_ok = client.post("/ops/tasks/amv_refresh/run", json={"date": "20261221"})
     assert r_ok.status_code == 200 and r_ok.json()["status"] == "done"
@@ -171,3 +200,24 @@ def test_task_center_static_guards():
     ):
         line_count = len((OPS_DIR / rel).read_text(encoding="utf-8").splitlines())
         assert line_count <= 600, f"{rel} has {line_count} lines (>600)"
+
+
+def test_ops_runner_dragon_penetration_backfill_command(monkeypatch):
+    import sys
+    from tools import ops_runner
+
+    monkeypatch.setenv("PANEL_V2_PYTHON", "C:/fake/python.exe")
+    cmd, cwd, timeout_s = ops_runner.check_script("dragon_penetration_backfill")
+    assert cmd[0] == "C:/fake/python.exe"
+    assert cmd[1:3] == ["-X", "utf8"]
+    assert cmd[3].replace("\\", "/").endswith("tools/dragon_penetration_build.py")
+    assert cmd[4:] == ["--backfill"]
+    assert timeout_s == 300
+    assert Path(cwd).resolve() == ops_runner.ROOT.resolve()
+
+    monkeypatch.delenv("PANEL_V2_PYTHON", raising=False)
+    cmd2, _, _ = ops_runner.check_script("dragon_penetration_backfill")
+    assert cmd2[0] == sys.executable
+
+    with pytest.raises(ValueError):
+        ops_runner.check_script("dragon_penetration_backfill --evil")

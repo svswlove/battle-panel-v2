@@ -44,10 +44,12 @@ TASK_REGISTRY: Tuple[TaskSpec, ...] = (
         script="projects/panel-v2/tools/dragon_penetration_build.py",
         windows_task="OH_DragonPenetration_Daily",
         log_node_id="task:OH_DragonPenetration_Daily",
+        ops_runner_mode="script",
+        ops_runner_key="dragon_penetration_backfill",
         timeout_s=3600,
         earliest_time="22:15",
         auto_schedule_default=False,
-        cutover_note="影子期由 Windows OH_DragonPenetration_Daily 实跑；连续 2 交易日对账一致后再切流停用旧任务。",
+        cutover_note="自动调度仍由 Windows OH_DragonPenetration_Daily 实跑（防双写）；仅开放手动「一键回填」走 ops_runner 固定 --backfill 通道。",
     ),
     TaskSpec(
         id="daily_check",

@@ -34,7 +34,7 @@ export function createDragonPenetration(host, opts = {}) {
     alive: true, loading: false, loaded: false, loadSeq: 0, mode,
     trackMode: mode === 'intraday' ? 'live' : 'history', drillOpen: false,
     showFlowBars: readShowFlowBars(), showPenMask: readShowPenMask(),
-    reviewDate: opts.reviewDate || '', data: null, error: '',
+    reviewDate: opts.reviewDate || '', data: null, error: '', backfilling: false, backfillErr: '',
     intraData: null, intraLoaded: false, intraLoading: false, intraError: '', intraSeq: 0,
     intraSettings: readIntraSettings(), dismissedBannerKey: '',
     order: [], activeId: '000300.SH', rangeId: '1y',
@@ -59,7 +59,25 @@ export function createDragonPenetration(host, opts = {}) {
   const renderFallback = (title, desc) => {
     if (!st.root) return;
     st.chartRefs = [];
-    st.root.innerHTML = `<div class="dp-empty"><div class="dp-empty-title">${esc(title)}</div><div class="dp-empty-desc">${esc(desc)}</div><div><code class="dp-cmd">python tools/dragon_penetration_build.py --backfill</code></div><div><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh">重新加载</button></div></div>`;
+    const dis = st.backfilling ? ' disabled' : '', errHtml = st.backfillErr ? `<div class="dp-empty-err" data-dp-backfill-err="1" role="alert">${esc(st.backfillErr)}</div>` : '';
+    st.root.innerHTML = `<div class="dp-empty"><div class="dp-empty-title">${esc(title)}</div><div class="dp-empty-desc">${esc(desc)}</div><div class="dp-empty-acts"><button type="button" class="dp-btn dp-btn-primary" data-dp-action="backfill"${dis}>${st.backfilling ? '回填中...' : '一键回填'}</button><button type="button" class="dp-btn dp-btn-outline" data-dp-action="refresh"${dis}>重新加载</button></div>${errHtml}<div class="dp-empty-hint"><span>备用命令（后台执行失败时可在终端手动运行）：</span><code class="dp-cmd">python tools/dragon_penetration_build.py --backfill</code></div></div>`;
+  };
+  const runBackfill = async () => {
+    if (!st.alive || st.backfilling) return;
+    if (!api || typeof api.post !== 'function') { st.backfillErr = '缺少 api.post 客户端，请使用备用命令手动回填。'; render(); return; }
+    st.backfilling = true; st.backfillErr = ''; render();
+    let ok = false;
+    try {
+      const res = await api.post('/api/ops/tasks/dragon_penetration/run', {});
+      if (!st.alive) return;
+      if (res?.ok) ok = true; else st.backfillErr = res?.detail || res?.message || '回填未成功完成，请稍后重试或查看任务日志。';
+    } catch (e) {
+      if (!st.alive) return;
+      st.backfillErr = e?.payload?.detail || e?.payload?.message || (e?.status === 409 ? '回填任务已在运行中，请勿重复触发。' : errText(e));
+    }
+    if (!st.alive) return;
+    st.backfilling = false;
+    if (ok) { emitToast('✓ 龙队穿透率回填完成，正在刷新'); await loadHistory(true); } else render();
   };
   const ctxAttrsForIndex = (idxObj, fallbackId) => {
     const code = idxObj?.index_code || (fallbackId === 'all_a' ? '880008.SH' : fallbackId) || '';
@@ -453,7 +471,8 @@ export function createDragonPenetration(host, opts = {}) {
         else if (act === 'toggle-flow') { st.showFlowBars = !st.showFlowBars; writeShowFlowBars(st.showFlowBars); render(); }
         else if (act === 'toggle-pen-mask') { st.showPenMask = !st.showPenMask; writeShowPenMask(st.showPenMask); render(); }
         else if (act === 'reset-zoom') resetZoom(false);
-        else if (act === 'refresh') { await load(true); emitToast('✓ 龙队穿透数据已刷新'); }
+        else if (act === 'backfill') await runBackfill();
+        else if (act === 'refresh') { st.backfillErr = ''; await load(true); emitToast('✓ 龙队穿透数据已刷新'); }
       }
     }, sig);
     const onHoverMove = (ev) => {
