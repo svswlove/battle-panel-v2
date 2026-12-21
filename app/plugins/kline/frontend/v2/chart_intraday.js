@@ -5,6 +5,7 @@ import { SLOT_N, buildIntradayVolSeries, defaultSlots, ratioText } from './data_
 import { resolveColor } from './primitives.js?v=0.9.72';
 import { drawIntradayChipsOverlay } from './chips_render.js?v=0.9.72';
 import { hitTestPlacedLines, paintHelperLines, paintIntradayTradeMarkers } from './overlay_lines.js?v=0.9.72';
+import { paintIntradayArenaMarks } from './arena_marks.js?v=0.9.72';
 import { clampZoomView, clipPlotRect, computeZoomedBounds, computeZoomedTimeTicks, drawCallAuction, drawEmptyState, drawSubBands, drawVolDiffBackdrop, drawZoomBadge, isZoomedView, panIntradayView, resolveIntradayTapePayload, stepWheelState, syncMultiTapeWithLive } from './intraday_zoom.js?v=0.9.72';
 
 const MIN_HALF_PCT = 0.5, stopEv = (e) => { e?.preventDefault?.(); e?.stopPropagation?.(); };
@@ -142,6 +143,7 @@ export function paintIntradayCanvas(canvas, payload, opts) {
   }
   if (layout.showAuction) drawCallAuction(ctx, layout, series.auction, bounds.preClose, pal);
   drawSubBands(ctx, layout, series, pal, o.crosshair?.slotIdx ?? series.lastIdx); paintIntradayTradeMarkers(ctx, layout, series, o.trades, pal);
+  const arenaBoxes = paintIntradayArenaMarks(ctx, layout, series, o.arenaMarks, pal);
   ctx.save(); ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
   (compact ? [0, 2, 4] : [0, 1, 2, 3, 4]).forEach((step) => {
     const frac = step / 4, y = pr.y + pr.h * frac, px = bounds.hi - frac * (bounds.hi - bounds.lo), rawPc = bounds.preClose > 0 ? (px / bounds.preClose - 1) * 100 : 0, pc = Math.abs(rawPc) < 0.0005 ? 0 : rawPc, pctTxt = `${pc > 0 ? '+' : ''}${pc.toFixed(2)}%`;
@@ -163,16 +165,16 @@ export function paintIntradayCanvas(canvas, payload, opts) {
     if (ch.slotIdx != null && ch.slotIdx >= layout.viewStart && ch.slotIdx <= layout.viewEnd && series.pct[ch.slotIdx] != null) { const cy = layout.pctToY(series.pct[ch.slotIdx]); if (cy != null && cy >= pr.y - 1 && cy <= pr.y + pr.h + 1) dot(ctx, layout.slotToX(ch.slotIdx), cy, 3, series.pct[ch.slotIdx] >= 0 ? pal.up : pal.down); }
   }
   ctx.restore();
-  return { layout, series, bounds, zoomView, zoomBadgeRect: (!compact && (isZoomed || series.days > 1)) ? drawZoomBadge(ctx, layout, series, zoomView, pal) : null, placed };
+  return { layout, series, bounds, zoomView, zoomBadgeRect: (!compact && (isZoomed || series.days > 1)) ? drawZoomBadge(ctx, layout, series, zoomView, pal) : null, placed, arenaBoxes };
 }
 export function createIntradayChart(containerEl, store, dataCache, callbacks) {
   const cb = callbacks || {}, doc = containerEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
   if (!containerEl || !doc) {
     const noop = () => {}, rNull = () => null, r1 = () => 1;
-    return { setData: noop, setMultiTape: noop, setDayCount: r1, getDayCount: r1, getMaxDays: r1, getActiveSeries: rNull, setVolDiff: noop, setChips: noop, setTrades: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: rNull, clearSolo: noop, getSolo: rNull, resetZoom: () => false, getZoomView: rNull, getLastPrice: rNull, getRightAxisWidth: () => 56, getMainPaneHeight: () => 360, applyTheme: noop, priceAtY: rNull, yOfPrice: rNull, resize: noop, repaint: noop, destroy: noop };
+    return { setData: noop, setMultiTape: noop, setDayCount: r1, getDayCount: r1, getMaxDays: r1, getActiveSeries: rNull, setVolDiff: noop, setChips: noop, setTrades: noop, setArenaMarks: noop, setExtraLines: noop, setPreviewLine: noop, clearPreviewLine: noop, setHideCostPill: noop, setHelperHover: noop, hitTestHelper: rNull, hitTestArena: rNull, clearSolo: noop, getSolo: rNull, resetZoom: () => false, getZoomView: rNull, getLastPrice: rNull, getRightAxisWidth: () => 56, getMainPaneHeight: () => 360, applyTheme: noop, priceAtY: rNull, yOfPrice: rNull, resize: noop, repaint: noop, destroy: noop };
   }
   const canvas = mkEl('canvas', 'klv2-pane-canvas', null, doc); canvas.style.cssText = 'display:block;width:100%;height:100%;'; containerEl.appendChild(canvas);
-  let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, multiTape = null, curOpts = {}, curVolDiff = null, curChips = null, curTrades = [], curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false, dayCount = 1, zoomView = null, dragPan = null, wheelAcc = 0, wheelTs = 0, roRaf = 0;
+  let pal = readPalette(doc), destroyed = false, inRepaint = false, curPayload = null, multiTape = null, curOpts = {}, curVolDiff = null, curChips = null, curTrades = [], curArenaMarks = null, curExtraLines = [], curPreview = null, curCross = null, soloSub = null, lastRes = null, hoverLineId = null, hideCostPill = false, dayCount = 1, zoomView = null, dragPan = null, wheelAcc = 0, wheelTs = 0, roRaf = 0;
   const stGet = () => store?.get?.() || null, ptOf = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const getMaxDays = () => (multiTape?.days?.length ? clamp((() => { const a = curPayload && !Array.isArray(curPayload.days) ? d8Of(curPayload.date) : ''; return a.length === 8 ? multiTape.days.filter((d) => d8Of(d?.date) <= a).length : multiTape.days.length; })(), 1, 10) : (Array.isArray(curPayload?.days) ? clamp(curPayload.days.length, 1, 10) : 1));
   const hitZoomBadge = (x, y) => { const b = lastRes?.zoomBadgeRect; return !!(b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h); };
@@ -195,7 +197,7 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
         const hud = containerEl.querySelector('.klv2-hud');
         if (hud && !hud.hidden && hud.getBoundingClientRect) { const hr = hud.getBoundingClientRect(), cr = canvas.getBoundingClientRect(); if (hr.height > 0 && cr.height > 0 && hr.bottom > cr.top) dynPadT = Math.min(Math.round(cr.height * 0.36), Math.max(26, Math.ceil(hr.bottom - cr.top) + 6)); }
       }
-      lastRes = paintIntradayCanvas(canvas, resolveIntradayTapePayload(curPayload, multiTape, dayCount), { ...curOpts, ...(dynPadT != null ? { padT: dynPadT } : {}), doc, palette: pal, subPanes, soloSub, zoomView: dayCount > 1 ? null : zoomView, volDiff: curVolDiff || curOpts.volDiff || null, volDiffOn: st.volDiffOn !== false, chips: curChips, showChips: !!(curOpts.showChips || st.settings?.tools?.intradayChips), trades: curTrades, extraLines: curExtraLines, previewLine: curPreview, hoverLineId, hideCostPill, crosshair: curCross });
+      lastRes = paintIntradayCanvas(canvas, resolveIntradayTapePayload(curPayload, multiTape, dayCount), { ...curOpts, ...(dynPadT != null ? { padT: dynPadT } : {}), doc, palette: pal, subPanes, soloSub, zoomView: dayCount > 1 ? null : zoomView, volDiff: curVolDiff || curOpts.volDiff || null, volDiffOn: st.volDiffOn !== false, chips: curChips, showChips: !!(curOpts.showChips || st.settings?.tools?.intradayChips), trades: curTrades, arenaMarks: curArenaMarks || curOpts.arenaMarks || null, extraLines: curExtraLines, previewLine: curPreview, hoverLineId, hideCostPill, crosshair: curCross });
       if (lastRes?.series?.ok && dayCount === 1) zoomView = lastRes.zoomView || null;
       cb.onViewportChange?.();
     } finally { inRepaint = false; }
@@ -284,7 +286,7 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     setDayCount(n, opts) { const next = clamp(Math.round(Number(n) || 1), 1, 10); if (next === dayCount && !zoomView) return dayCount; dayCount = next; zoomView = null; wheelAcc = 0; curCross = null; repaint(); if (!opts?.silent) cb.onDayCountChange?.(dayCount, lastRes?.series); return dayCount; },
     getDayCount: () => dayCount, getMaxDays, getActiveSeries: () => lastRes?.series || null,
     setVolDiff(v) { curVolDiff = v || null; repaint(); }, setChips(vp, ticks) { curChips = (vp || ticks) ? { vp: vp || null, ticks: ticks || null } : null; repaint(); },
-    setTrades(t) { curTrades = Array.isArray(t) ? t : (Array.isArray(t?.points) ? t.points : []); repaint(); }, setExtraLines(l) { curExtraLines = Array.isArray(l) ? l : []; repaint(); },
+    setTrades(t) { curTrades = Array.isArray(t) ? t : (Array.isArray(t?.points) ? t.points : []); repaint(); }, setArenaMarks(a) { curArenaMarks = a || null; repaint(); }, setExtraLines(l) { curExtraLines = Array.isArray(l) ? l : []; repaint(); },
     setPreviewLine(price, side, label) { const p = num(price), next = p > 0 ? { price: p, side: side || 'preview', label: label || p.toFixed(2) } : null; if ((!curPreview && !next) || (curPreview && next && curPreview.price === next.price && curPreview.side === next.side && curPreview.label === next.label)) return; curPreview = next; repaint(); },
     clearPreviewLine() { if (curPreview) { curPreview = null; repaint(); } }, setHideCostPill(on) { if (hideCostPill !== !!on) { hideCostPill = !!on; repaint(); } },
     setHelperHover(id) { const next = id || null; if (hoverLineId !== next) { hoverLineId = next; repaint(); } }, resetZoom, getZoomView: () => (zoomView ? { ...zoomView } : null),
@@ -292,7 +294,9 @@ export function createIntradayChart(containerEl, store, dataCache, callbacks) {
     getRightAxisWidth: () => (Number.isFinite(lastRes?.layout?.padR) ? Math.ceil(lastRes.layout.padR) : 56),
     getMainPaneHeight: () => (lastRes?.layout?.priceRect ? Math.ceil(lastRes.layout.priceRect.y + lastRes.layout.priceRect.h) : (containerEl.clientHeight || 360)),
     clearSolo() { if (soloSub != null) { soloSub = null; repaint(); } }, getSolo: () => soloSub, applyTheme() { pal = readPalette(doc); repaint(); },
-    priceAtY: (y) => lastRes?.layout?.priceAtY(y) ?? null, yOfPrice: (p) => lastRes?.layout?.priceToY(p) ?? null, hitTestHelper: (y, x) => hitTestHelper(y, x, 8), resize: repaint, repaint,
+    priceAtY: (y) => lastRes?.layout?.priceAtY(y) ?? null, yOfPrice: (p) => lastRes?.layout?.priceToY(p) ?? null, hitTestHelper: (y, x) => hitTestHelper(y, x, 8),
+    hitTestArena: (x, y) => { const bs = lastRes?.arenaBoxes; if (x == null || y == null || !bs?.length) return null; const hits = bs.filter((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1); return hits.length ? { x, y, hits, targetEl: canvas } : null; },
+    resize: repaint, repaint,
     destroy() { if (destroyed) return; destroyed = true; dragPan = null; unsub(); rafStop(roRaf); try { ro?.disconnect(); } catch {} evs.forEach(([t, fn]) => canvas.removeEventListener(t, fn)); canvas.parentNode?.removeChild(canvas); },
   };
 }

@@ -303,7 +303,7 @@ export function createKlineHost(store, dataCache, opts) {
     },
   });
   intradayChart = createIntradayChart(chrome.els.intradayPane, store, dataCache, {
-    onCrosshair: (info) => { const st = stNow(); if (st.viewMode === 'compare' || (st.viewMode === 'single' && !isIntradayPeriod(st.period))) return; if (!info) return syncIntraHudAndFoot(); chrome.renderIntradayHud(info, info.isMultiDay ? null : curVolDiff, st); },
+    onCrosshair: (info) => { const st = stNow(); if (st.viewMode === 'compare' || (st.viewMode === 'single' && !isIntradayPeriod(st.period))) return; addons?.onIntraCrosshair?.(info); if (!info) return syncIntraHudAndFoot(); chrome.renderIntradayHud(info, info.isMultiDay ? null : curVolDiff, st); },
     onHelperLineHover: (hit) => overlayDrag?.setCostHover?.(!!(hit && !hit.locked && hit.kind === 'cost')),
     onHelperLinePointerDown: (ev, hit) => onHelperDown('intraday', ev, hit),
     onDayCountChange: (_dc, ser) => { const st = stNow(); if (!st.isTi) { syncIntradayOverlays(st.code, _dc > 1, loadSeq); if (_dc === 1 && lastIntraPayload && !Array.isArray(lastIntraPayload.auction)) loadCurrent({ force: false, soft: true, onlyIntraday: true, keepDayCount: true }); } syncIntraHudAndFoot(ser); },
@@ -327,7 +327,7 @@ export function createKlineHost(store, dataCache, opts) {
     onContextMenu: (ev, info) => overlays.openContextMenu(ev, { ...info, pane: 'candle', period: cPeriodOf(stNow()), hitLine: hitCandleMenuLine(info.x, info.y) }),
   });
   drawings.attach(candleChart.getLcHandle(), chrome.els.candlePane);
-  addons = createHostAddons({ store, chrome, candleChart, overlays, dataCache, onSyncExtraLines: syncExtraLines, initialBlindMask: blindMaskOn, skipRemoteAddons: !!customDrawerCfg });
+  addons = createHostAddons({ store, chrome, candleChart, intradayChart, overlays, dataCache, onSyncExtraLines: syncExtraLines, initialBlindMask: blindMaskOn, skipRemoteAddons: !!customDrawerCfg });
   overlayDrag = createOverlayDragController({
     doc, embedded, isActive: keyPolicy?.isActive, isCostLocked: isPrimaryCostLocked, candlePane: chrome.els.candlePane, intradayPane: chrome.els.intradayPane, candleChart, intradayChart,
     getState: stNow, getLastPrice: getLastPriceNow, getAvailCash: () => lastOrderCtx?.account?.available_cash || 0, getOrderHeaders: () => drawers?.order?.getOrderHeaders?.() || {},
