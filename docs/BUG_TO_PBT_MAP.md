@@ -14,10 +14,12 @@ Complete 100% traceability matrix mapping all **75 historical commits** matching
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 78/78 Commit Matrix
+## Complete 80/80 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `abb65e8` | 2026-12-21 | Pet buy/sell flags, 1R stop lines, and thesis tooltip only wired to K-line LC primitive and hidden `candlePane`, missing from intraday 2D canvas | Frontend ESM, zero-raw-color theme tokens, and DOM/stage overlay contracts remain valid | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `6128f8f` | 2026-12-21 | Duplicate floating VS clash cards rendered above pets instead of each pet's own stance bubble | Theme & frontend CSS/ESM style contracts remain zero-raw-color and well-formed | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `05bf3b0` | 2026-12-21 | Kline tianyan bottom flow bar opacity too faint across dark/light themes | Theme & frontend CSS/ESM style contracts remain zero-raw-color and well-formed | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `1c9610e` | 2026-12-20 | Desktop launcher passed `--panel-url` after `serve` subcommand when spawning `agent_arena` | Desktop/portable CLI & ops hygiene contracts remain valid | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `cf0a153` | 2026-12-20 | Galaxy comet cursor burst hidden beneath context menus (`--z-fx-burst` z-index order) | Theme token & frontend DOM/style contracts preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
