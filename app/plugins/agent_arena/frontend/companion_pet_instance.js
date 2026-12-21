@@ -70,7 +70,7 @@ export function createPetInstance(cfg) {
   const initPos = clampCompanionPosition(hasSavedPos ? saved.x : defPos.x, hasSavedPos ? saved.y : defPos.y, vp0.vw, vp0.vh, { sleepingEar: Boolean(saved.sleepingEar), forceDock: saved.dockSide || '', noSnap: !saved.dockSide });
 
   const model = {
-    agentId, activeAgentId: agentId, x: initPos.x, y: initPos.y, dockSide: initPos.dockSide,
+    agentId, activeAgentId: agentId, isPrimary: Boolean(isPrimary), x: initPos.x, y: initPos.y, dockSide: initPos.dockSide,
     sleepingEar: Boolean(saved.sleepingEar), skinId: String(saved.skinId || skinMap[agentId] || ''), skinMap,
     faceDir: 1, gazeX: 0, gazeY: 0, locomotion: 'stand', airborne: false, activeLedge: null,
     snapshot: null, pose: null, menuMode: '', menuOpen: false, grabbed: false, landing: false,

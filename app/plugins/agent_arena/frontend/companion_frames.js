@@ -10,11 +10,11 @@ import {
   resolveChibiSkinId,
 } from './companion_sprites.js?v=0.9.0';
 
-import { COMPANION_MOOD_CSS, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml } from './companion_clash.js?v=0.9.0';
+import { COMPANION_MOOD_CSS, renderClashSideBubbleHtml, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml } from './companion_clash.js?v=0.9.0';
 import { COMPANION_REPLY_CARD_CSS, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml } from './companion_reply_card.js?v=0.9.0';
 import { COMPANION_HINTS_CSS, renderHintToastHtml, renderShortcutCardHtml } from './companion_hints.js?v=0.9.0';
 import { COMPANION_SOCIAL_CSS, renderSocialBubbleHtml } from './companion_social.js?v=0.9.0';
-export { CHIBI_SKIN_ORDER, CHIBI_SKINS, pickChibiVoiceLine, resolveChibiSkinId, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml, renderHintToastHtml, renderShortcutCardHtml, renderSocialBubbleHtml };
+export { CHIBI_SKIN_ORDER, CHIBI_SKINS, pickChibiVoiceLine, resolveChibiSkinId, renderClashSideBubbleHtml, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml, renderHintToastHtml, renderShortcutCardHtml, renderSocialBubbleHtml };
 export const COMPANION_STYLE_ID = 'aa-companion-css';
 export const COMPANION_LAYER_ID = 'aa-companion-layer';
 export const COMPANION_STATES = Object.freeze([
@@ -418,8 +418,11 @@ export function renderBubbleInnerHtml(m, pose, tcCls, nowMs = Date.now()) {
   }
   const sigHtml = m.scoreSignal ? renderScoreSignalBubbleHtml(m.scoreSignal, tcCls) : '';
   if (sigHtml) return sigHtml;
-  const clashHtml = renderClashStripHtml(m.snapshot?.companion?.clash, m.snapshot?.seat?.agent_id || '');
-  if (clashHtml) return `<div class="aa-cp-clash-strip">${clashHtml}</div>`;
+  const clashHtml = renderClashSideBubbleHtml(m.snapshot?.companion?.clash, m.snapshot?.seat?.agent_id || '', Boolean(m.isPrimary));
+  if (clashHtml) {
+    const isSolo = clashHtml.includes('is-solo');
+    return `<div class="aa-cp-clash-strip${isSolo ? ' is-solo' : ''}">${clashHtml}</div>`;
+  }
   if (m.socialBubble) return renderSocialBubbleHtml(m.socialBubble, tcCls);
   return m.hintToast ? renderHintToastHtml(m.hintToast, tcCls) : '';
 }

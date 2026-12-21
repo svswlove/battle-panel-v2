@@ -21,16 +21,30 @@ export function renderMoodAccessorySvg(moodObj) {
   return '';
 }
 
+function renderClashSideItemHtml(s, activeAgentId = '', isSolo = false) {
+  const isBull = s.stance === 'bullish';
+  const isAct = Boolean(activeAgentId && s.agent_id === activeAgentId);
+  const toneCls = isBull ? 'is-up' : 'is-warn';
+  const icon = isBull ? '▲' : '◎';
+  const soloCls = isSolo ? ' is-solo' : '';
+  return `<div class="aa-cp-clash-btn ${themeColorClass(s.theme_color)} ${toneCls}${isAct ? ' is-active' : ''}${soloCls}" data-cp-clash-agent="${esc(s.agent_id)}" title="${esc(s.name)}：${esc(s.bubble || s.stance_label)}"><span class="aa-cp-clash-nm">${esc(s.name)}</span><span class="aa-cp-clash-txt">${icon} ${esc(s.bubble || s.stance_label)}</span></div>`;
+}
+
 export function renderClashStripHtml(clash, activeAgentId = '') {
   if (!clash?.has_clash || !Array.isArray(clash.sides) || clash.sides.length < 2) return '';
-  const items = clash.sides.slice(0, 2).map((s) => {
-    const isBull = s.stance === 'bullish';
-    const isAct = activeAgentId && s.agent_id === activeAgentId;
-    const toneCls = isBull ? 'is-up' : 'is-warn';
-    const icon = isBull ? '▲' : '◎';
-    return `<div class="aa-cp-clash-btn ${themeColorClass(s.theme_color)} ${toneCls}${isAct ? ' is-active' : ''}" data-cp-clash-agent="${esc(s.agent_id)}" title="${esc(s.name)}：${esc(s.bubble || s.stance_label)}"><span class="aa-cp-clash-nm">${esc(s.name)}</span><span class="aa-cp-clash-txt">${icon} ${esc(s.bubble || s.stance_label)}</span></div>`;
-  }).join('<span class="aa-cp-clash-vs" aria-hidden="true">VS</span>');
+  const items = clash.sides.slice(0, 2).map((s) => renderClashSideItemHtml(s, activeAgentId, false))
+    .join('<span class="aa-cp-clash-vs" aria-hidden="true">VS</span>');
   return `<div class="aa-cp-clash" role="group" aria-label="${esc(clash.headline || '多宠观点分歧')}">${items}</div>`;
+}
+
+export function renderClashSideBubbleHtml(clash, activeAgentId = '', isPrimary = false) {
+  if (!clash?.has_clash || !Array.isArray(clash.sides) || clash.sides.length < 2) return '';
+  const sides = clash.sides.slice(0, 2);
+  const mine = activeAgentId ? sides.find((s) => s && s.agent_id === activeAgentId) : null;
+  if (mine) {
+    return `<div class="aa-cp-clash is-solo" role="status" aria-label="${esc(mine.name)}：${esc(mine.bubble || mine.stance_label)}">${renderClashSideItemHtml(mine, activeAgentId, true)}</div>`;
+  }
+  return isPrimary ? renderClashStripHtml(clash, activeAgentId) : '';
 }
 
 export function renderScoreSignalBubbleHtml(sig, tcCls = '') {
@@ -60,6 +74,9 @@ export const COMPANION_MOOD_CSS = `
 .aa-cp-clash-nm{font-size:0.62rem;font-weight:700;line-height:1.1;opacity:.88;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .aa-cp-clash-txt{font-size:0.66rem;font-weight:600;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .aa-cp-clash-strip{position:absolute;bottom:calc(100% + 10px);right:0;width:max-content;max-width:276px;padding:5px 6px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow-pop),var(--card-hairline);z-index:186}
+.aa-cp-clash-strip.is-solo{max-width:196px}
+.aa-cp-clash.is-solo{display:flex}
+.aa-cp-clash-btn.is-solo{flex:0 1 auto;max-width:184px}
 .aa-cp-layer.is-pop-right .aa-cp-clash-strip{right:auto;left:0}
 .aa-cp-layer.is-pop-below .aa-cp-clash-strip{bottom:auto;top:calc(100% + 10px)}
 .aa-cp-sig-bub.is-warn{border-color:color-mix(in srgb,var(--warn) 58%,var(--line))}
