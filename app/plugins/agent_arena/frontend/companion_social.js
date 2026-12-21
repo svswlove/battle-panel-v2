@@ -6,7 +6,7 @@
 //   所有气泡严格遵守全局 4 分钟冷却、pointer-events: none、任意拖拽或开菜单即刻暂停收起。
 // 上下游调用：由 companion_frames.js 渲染样式与微气泡，由 companion_overlay.js 挂接实例集合与事件通知。
 import { esc } from '../../../web/shared/format.js';
-import { DOLL_H, DOLL_W } from './companion_physics.js?v=0.9.0';
+import { DOLL_H, DOLL_W } from './companion_physics.js?v=0.9.1';
 
 export const SOCIAL_PROXIMITY_PX = 160;
 export const SOCIAL_ANIM_COOLDOWN_MS = 18 * 1000;

@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/spectate_overlay_view.js · 全站 AI 伴飞实况导播台 × 副本参战宠物同框舞台（复用 8 大模型 Q 版精灵资源）
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { renderPixelAvatarSvg } from './pixel_avatar.js?v=0.9.0';
-import { CHIBI_SKINS, renderChibiSpriteStack, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.0';
+import { renderPixelAvatarSvg } from './pixel_avatar.js?v=0.9.1';
+import { CHIBI_SKINS, renderChibiSpriteStack, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
 
 export const SPECTATE_LAYER_ID = 'aa-spectate-layer';
 export const SPECTATE_STYLE_ID = 'aa-spectate-overlay-css';
@@ -254,7 +254,6 @@ export function buildSpectateDockHtml(m) {
     </div>
   `).join('');
 
-  const lfRem = m.lifeline ? Number(m.lifeline.remaining ?? 1) : 1;
   const paceId = PACE_META[ctrl.pace] ? ctrl.pace : 'normal';
   const [paceLbl, paceTip] = PACE_META[paceId];
 
@@ -271,7 +270,6 @@ export function buildSpectateDockHtml(m) {
       <span class="aa-sp-dot-wrap" aria-hidden="true"><span class="aa-sp-dot-ring"></span><span class="aa-sp-dot"></span></span>
       <button type="button" class="aa-sp-ibtn ${paused ? 'is-up' : 'is-warn'}" data-sp-act="toggle-pause" title="快捷键 Space 暂停或继续 AI 推演"${m.campaignFinished ? ' disabled' : ''}>${paused ? '▶ 继续' : '⏸ 暂停'}</button>
       <button type="button" class="aa-sp-chip is-on" data-sp-act="cycle-pace" data-sp-pace-cur="${paceId}" title="${paceTip}"${m.campaignFinished ? ' disabled' : ''}>${paceLbl}</button>
-      <button type="button" class="aa-sp-ibtn" data-sp-act="toggle-lifeline" title="向 AI 投递今日师父锦囊（剩余 ${lfRem} 张）"${lfRem <= 0 ? ' disabled' : ''}>🧧 锦囊(${lfRem})</button>
       ${evoBadge}<span class="aa-sp-clock">${esc(clockStr)}</span>
       <button type="button" class="aa-sp-ibtn" data-sp-act="toggle-menu" title="更多观战操作（盘中/板块/快讯/轨迹/退出/结束）" aria-expanded="${m.menuOpen ? 'true' : 'false'}">⋯</button>
       <button type="button" class="aa-sp-ibtn" data-sp-act="toggle-mini" title="收起为迷你条">—</button>
@@ -294,10 +292,6 @@ export function buildSpectateDockHtml(m) {
           <button type="button" class="aa-sp-ibtn is-danger" data-sp-act="stop-campaign" title="立即终止并归档本场 AI 战役">⏹ 结束</button>
         </div>
       </div>
-    </div>
-    <div class="aa-sp-lf-box"${m.lifelineOpen ? '' : ' hidden'}>
-      <input type="text" class="aa-sp-inp" data-sp-lf-input placeholder="给 AI 塞一句盘中提醒或线索…" value="${esc(m.lifelineDraft || '')}" />
-      <button type="button" class="aa-sp-ibtn is-warn" data-sp-act="send-lifeline">发送</button>
     </div>
     <div class="aa-sp-feed"${m.feedOpen ? '' : ' hidden'}>${feedRows || '<div class="aa-sub">暂无轨迹</div>'}</div>
   `;

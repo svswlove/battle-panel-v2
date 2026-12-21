@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/companion_clash.js · 战绩驱动微饰品 SVG（皇冠/创可贴/哈欠/闪光）与多宠分歧互呛短句条（零裸色值）
 import { esc } from '../../../web/shared/format.js';
-import { themeColorClass } from './pixel_avatar.js?v=0.9.0';
+import { themeColorClass } from './pixel_avatar.js?v=0.9.1';
 
 export const MOOD_KEYS = Object.freeze(['sparkle', 'crown', 'bandage', 'yawn', 'neutral']);
 

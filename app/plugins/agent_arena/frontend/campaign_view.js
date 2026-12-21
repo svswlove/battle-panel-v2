@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/campaign_view.js · 全景模拟战役实时战况、历史战报与多宠统一勾选开考弹窗（全自然中文）
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.0';
-import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.0';
+import { renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
+import { labelOfThemeColor, themeColorClass } from './pixel_avatar.js?v=0.9.1';
 
 function calcDayProgressPct(hhmm) {
   const parts = String(hhmm || '08:30').split(':').map(Number);
@@ -20,22 +20,23 @@ export function renderCampaignTabs(state, activeTab) {
   const dRate = state?.discipline_summary?.discipline_1r_rate_pct;
   const db = state?.derby_brief || {};
   const seatCnt = Number(db.seat_count ?? (Array.isArray(state?.seats) ? state.seats.length : 0));
-  const cfCnt = Number(db.crossfire_count || 0);
+  const actRepCnt = Number(db.active_replay_seats || 0);
+  const totalCamps = Number(db.total_campaigns || 0);
   const campBadge = act
     ? `<span class="aa-badge is-up">进行中 · 第${esc(act.day_index)}/${esc(act.campaign_days)}日</span>`
-    : (stats.finished_count ? `<span class="aa-badge">战报 ${esc(stats.finished_count)} 场</span>` : '');
+    : (stats.finished_count ? `<span class="aa-badge">已训 ${esc(stats.finished_count)} 场</span>` : '');
   const perfBadge = dRate != null
     ? `<span class="aa-badge ${dRate >= 80 ? 'is-online' : (dRate < 60 ? 'is-paused' : 'is-pending')}">1R守纪 ${esc(fmtNum(dRate, 1))}%</span>`
     : '';
-  const derbyBadge = cfCnt > 0
-    ? `<span class="aa-badge is-up">${seatCnt}宠 · 交火 ${cfCnt}</span>`
-    : (seatCnt > 0 ? `<span class="aa-badge">${seatCnt}宠就位</span>` : '');
+  const derbyBadge = actRepCnt > 0
+    ? `<span class="aa-badge is-up">${actRepCnt}宠参训中</span>`
+    : (totalCamps > 0 ? `<span class="aa-badge">累计 ${totalCamps} 场</span>` : (seatCnt > 0 ? `<span class="aa-badge">${seatCnt}宠就位</span>` : ''));
   return `
     <nav class="aa-tabs" aria-label="观战视图切换">
       <button type="button" class="aa-tab${activeTab === 'live' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="live">📡 实盘观战与改作业</button>
-      <button type="button" class="aa-tab${activeTab === 'campaign' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="campaign">🕰️ 全景模拟战役与战报 ${campBadge}</button>
-      <button type="button" class="aa-tab${activeTab === 'perf' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="perf">📊 战绩曲线与纪律审计 ${perfBadge}</button>
-      <button type="button" class="aa-tab${activeTab === 'derby' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="derby">🦗 多宠同台竞技 ${derbyBadge}</button>
+      <button type="button" class="aa-tab${activeTab === 'campaign' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="campaign">🕰️ 全景模拟战役 ${campBadge}</button>
+      <button type="button" class="aa-tab${activeTab === 'perf' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="perf">📊 实盘战绩 ${perfBadge}</button>
+      <button type="button" class="aa-tab${activeTab === 'derby' ? ' is-active' : ''}" data-aa-act="switch-tab" data-aa-tab="derby">🏰 副本训练战绩 ${derbyBadge}</button>
     </nav>
   `;
 }
@@ -67,12 +68,12 @@ function renderActiveCampaignCard(act, spectateUid = '') {
     return `
       <section class="aa-card">
         <div class="aa-card-hd">
-          <h3 class="aa-card-t">🕰️ 当前全景模拟战役</h3>
+          <h3 class="aa-card-t">🕰️ 当前全景模拟战役（单宠独闯 / 多宠同台）</h3>
           <button type="button" class="aa-btn primary" data-aa-act="open-campaign-launch">🎯 发起全景模拟战役</button>
         </div>
         <div class="aa-empty">
-          <p>当前没有进行中的全景模拟战役。</p>
-          <p class="aa-sub">全景模拟战役运行在独立的历史时空沙箱中，宠物可按分钟推演大盘、板块、个股与快讯（支持开启「防背题盲测罩」匿名日期与股票代码），<strong>绝不抢占你的全局时光机与主模拟盘</strong>。</p>
+          <p>当前伙伴没有进行中的全景模拟战役。</p>
+          <p class="aa-sub">勾选 <strong>1 只伙伴</strong> 即为单宠全景战役训练，勾选 <strong>多只伙伴</strong> 即为同起点多宠同台试炼（支持开启「防背题盲测罩」匿名日期与股票代码），完赛成绩统一沉淀至「🏰 副本训练战绩」。</p>
         </div>
       </section>
     `;

@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/companion_reply_card.js · 主动唤起常驻回复卡片（进度态 → 常驻结论卡，不自动消失，点关闭才收起）
 import { esc } from '../../../web/shared/format.js';
-import { renderPetAvatarImg } from './companion_sprites.js?v=0.9.0';
+import { renderPetAvatarImg } from './companion_sprites.js?v=0.9.1';
 
 const RECENT_COLD_RESTORE_MS = 20 * 60 * 1000;
 export const CLIENT_ASK_TIMEOUT_MS = 105 * 1000;

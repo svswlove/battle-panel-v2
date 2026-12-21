@@ -261,16 +261,19 @@ def build_derby_brief(
 ) -> dict[str, Any]:
     """供 /state 页签徽章轻量读取的多宠概览（席位数、活跃战役席位数、实盘交火数）。"""
     if not seats:
-        return {"seat_count": 0, "active_replay_seats": 0, "crossfire_count": 0}
+        return {"seat_count": 0, "active_replay_seats": 0, "crossfire_count": 0, "total_campaigns": 0}
     names = stock_names if isinstance(stock_names, dict) else _ALPHA.load_stock_names(ctx)
     sim_dir = Path(sim_base_dir).resolve() if sim_base_dir is not None else _paths.plugin_out_dir("sim").resolve()
     active_replays = 0
+    total_campaigns = 0
     bundles: list[dict[str, Any]] = []
     for s in seats:
         aid = str(s["agent_id"])
+        cdoc = store.load_replay_campaigns(aid).get("campaigns") or {}
+        all_uids = set(cdoc.keys()) | {str(u) for u in (s.get("replay_uids") or []) if u}
+        total_campaigns += len(all_uids)
         act_uid = str(s.get("active_replay_uid") or "").strip()
         if act_uid:
-            cdoc = store.load_replay_campaigns(aid).get("campaigns") or {}
             if str((cdoc.get(act_uid) or {}).get("status") or "ACTIVE").upper() == "ACTIVE":
                 active_replays += 1
         acct = _ALPHA.read_sim_account(s["sim_uid"], sim_base_dir=sim_dir)
@@ -285,6 +288,7 @@ def build_derby_brief(
         "seat_count": len(seats),
         "active_replay_seats": active_replays,
         "crossfire_count": int(cf["summary"]["total"]),
+        "total_campaigns": total_campaigns,
     }
 
 
@@ -307,15 +311,25 @@ def build_derby_dashboard(
     campaigns_by_win: dict[str, dict[str, tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]]] = {}
     win_titles: dict[str, str] = {}
     active_replay_by_seat: dict[str, dict[str, Any]] = {}
+    career_by_seat: dict[str, dict[str, Any]] = {}
 
     for s in seats:
         aid = str(s["agent_id"])
         cdoc = (store.load_replay_campaigns(aid).get("campaigns") or {})
         act_uid = str(s.get("active_replay_uid") or "").strip()
         all_uids = list(dict.fromkeys(list(cdoc.keys()) + [str(u) for u in (s.get("replay_uids") or []) if u]))
+        fin_rets: list[float] = []
+        act_cnt = 0
+        fin_cnt = 0
         for uid in all_uids:
             rec = cdoc.get(uid) or {"replay_uid": uid}
             pts, meta, pos = _extract_campaign_points(sim_dir, uid, rec)
+            if meta["status"] == "ACTIVE":
+                act_cnt += 1
+            else:
+                fin_cnt += 1
+                if meta.get("return_pct") is not None:
+                    fin_rets.append(float(meta["return_pct"]))
             if uid == act_uid and meta["status"] == "ACTIVE":
                 active_replay_by_seat[aid] = meta
             wkey = meta["start_date"]
@@ -325,6 +339,14 @@ def build_derby_dashboard(
             prev = campaigns_by_win.setdefault(wkey, {}).get(aid)
             if prev is None or (meta["status"] == "ACTIVE" and prev[1]["status"] != "ACTIVE") or uid == all_uids[-1]:
                 campaigns_by_win[wkey][aid] = (pts, meta, pos)
+        career_by_seat[aid] = {
+            "total_count": len(all_uids),
+            "finished_count": fin_cnt,
+            "active_count": act_cnt,
+            "avg_return_pct": round(sum(fin_rets) / len(fin_rets), 2) if fin_rets else None,
+            "best_return_pct": round(max(fin_rets), 2) if fin_rets else None,
+            "dojo_count": len(s.get("dojo_uids") or []),
+        }
 
     campaign_windows = sorted(
         [
@@ -389,7 +411,7 @@ def build_derby_dashboard(
                 "position_count": len((acct or {}).get("positions") or []),
                 "positions": (acct or {}).get("positions") or [],
                 "discipline_1r_rate_pct": disc_sum.get("discipline_1r_rate_pct"),
-                "risk_contract": rc, "active_replay": act_rep, "campaign_meta": None,
+                "risk_contract": rc, "active_replay": act_rep, "campaign_meta": None, "career": career_by_seat.get(aid),
             })
         else:
             entry = (campaigns_by_win.get(sel_win) or {}).get(aid) if sel_win else None
@@ -412,7 +434,7 @@ def build_derby_dashboard(
                     "win_rate_pct": cmeta["win_rate_pct"], "trade_count": cmeta["trade_count"],
                     "position_count": len(cpos), "positions": cpos,
                     "discipline_1r_rate_pct": disc_sum.get("discipline_1r_rate_pct"),
-                    "risk_contract": rc, "active_replay": act_rep, "campaign_meta": cmeta,
+                    "risk_contract": rc, "active_replay": act_rep, "campaign_meta": cmeta, "career": career_by_seat.get(aid),
                 })
             else:
                 leaderboard.append({
@@ -423,7 +445,7 @@ def build_derby_dashboard(
                     "equity": None, "return_pct": None, "max_drawdown_pct": None,
                     "win_rate_pct": None, "trade_count": 0, "position_count": 0, "positions": [],
                     "discipline_1r_rate_pct": disc_sum.get("discipline_1r_rate_pct"),
-                    "risk_contract": rc, "active_replay": act_rep, "campaign_meta": None,
+                    "risk_contract": rc, "active_replay": act_rep, "campaign_meta": None, "career": career_by_seat.get(aid),
                 })
 
     track = _align_multi_track(ctx, track_inputs)

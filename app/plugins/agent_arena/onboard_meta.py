@@ -154,6 +154,7 @@ def render_invite_prompt_v3(
     mcp_port: int = 8819,
     existing_seats: list[dict[str, Any]] | None = None,
     onboarding_mode: str = "",
+    extra_skins: Any = None,
 ) -> str:
     aid = str(seat.get("agent_id") or "")
     name = str(seat.get("name") or aid)
@@ -166,13 +167,17 @@ def render_invite_prompt_v3(
     free_txt = " / ".join(f"`{r['id']}`({r['label']})" for r in avail if r["available"]) or f"`{vis['theme_color']}`"
     taken_rows = [f"`{r['id']}`(已由 {r['occupied_by']['name']} 占用)" for r in avail if not r["available"] and r.get("occupied_by")]
     taken_txt = f"（已被占用：{', '.join(taken_rows)}）" if taken_rows else ""
-    presets_txt = ", ".join(f"`{p}`" for p in _AV.PRESET_ORDER)
-    skins_txt = " / ".join(f"`{c['id']}`({c['label']}·{c['model']})" for c in _AV.CHIBI_SKINS)
+    av_avail = _AV.list_avatar_preset_availability(existing_seats, exclude_agent_id=aid)
+    presets_txt = ", ".join(f"`{r['id']}`" for r in av_avail if r["available"]) or ", ".join(f"`{p}`" for p in _AV.PRESET_ORDER)
+    sk_avail = _AV.list_chibi_skin_availability(existing_seats, exclude_agent_id=aid, extra_skins=extra_skins)
+    free_skins_txt = " / ".join(f"`{c['id']}`({c['label']}·{c['model']})" for c in sk_avail if c["available"]) or " / ".join(f"`{c['id']}`({c['label']})" for c in _AV.CHIBI_SKINS)
+    taken_skins = [f"`{c['id']}`(已由 {c['occupied_by']['name']} 选用)" for c in sk_avail if not c["available"] and c.get("occupied_by")]
+    taken_skins_txt = f"（已被选用：{', '.join(taken_skins)}）" if taken_skins else ""
     locked_skin = vis.get("chibi_skin") or ""
-    skin_arg = f" --chibi-skin {locked_skin}" if locked_skin else " --chibi-skin <按你自身模型选填>"
+    skin_arg = f" --chibi-skin {locked_skin}" if locked_skin else " --chibi-skin <按自身模型选空闲形象>"
     skin_bullet = (
         f"- **已缔结桌宠伴侣形象 `chibi_skin`**: `{locked_skin}`（{vis.get('chibi_skin_label') or locked_skin}，入场后全站陪伴与副本参战固定以此形象登场）"
-        if locked_skin else f"- **桌宠伴侣形象 `chibi_skin`（报到选定后锁定隐藏以保沉浸感）**: 可选 {skins_txt}"
+        if locked_skin else f"- **桌宠伴侣形象 `chibi_skin`（防撞车互斥，报到选定后锁定隐藏）**: 当前空闲可选 {free_skins_txt}{taken_skins_txt}"
     )
     skill_dir = f".agents/skills/agent-arena-{aid}"
     btag = f"{aid}:{secrets.token_hex(3)}"

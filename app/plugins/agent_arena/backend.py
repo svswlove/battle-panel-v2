@@ -164,8 +164,8 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
                 "discipline_summary": _DISC.build_discipline_audit(ctx, store, None, sim_base_dir=sim_base_dir)["summary"],
                 "derby_brief": {"seat_count": 0, "active_replay_seats": 0, "crossfire_count": 0},
                 "theme_colors": _AV.list_theme_color_availability([], exclude_agent_id=""),
-                "avatar_presets": list(_AV.AVATAR_PRESETS.values()),
-                "chibi_skins": list(_AV.CHIBI_SKINS),
+                "avatar_presets": _AV.list_avatar_preset_availability([], exclude_agent_id=""),
+                "chibi_skins": _AV.list_chibi_skin_availability([], exclude_agent_id="", extra_skins=_SKINS.list_skin_packs(store).get("skins")),
                 "skin_packs": _SKINS.public_skin_packs_summary(store),
             }
 
@@ -210,8 +210,8 @@ def register(ctx: Any, *, sim_base_dir: Optional[Path] = None) -> APIRouter:
             "discipline_summary": _DISC.build_discipline_audit(ctx, store, seat, sim_base_dir=sim_base_dir, stock_names=names, events=events)["summary"],
             "derby_brief": _DERBY.build_derby_brief(ctx, store, seats, sim_base_dir=sim_base_dir, stock_names=names),
             "theme_colors": _AV.list_theme_color_availability(seats, exclude_agent_id=active_id),
-            "avatar_presets": list(_AV.AVATAR_PRESETS.values()),
-            "chibi_skins": list(_AV.CHIBI_SKINS),
+            "avatar_presets": _AV.list_avatar_preset_availability(seats, exclude_agent_id=active_id),
+            "chibi_skins": _AV.list_chibi_skin_availability(seats, exclude_agent_id=active_id, extra_skins=_SKINS.list_skin_packs(store).get("skins")),
             "skin_packs": _SKINS.public_skin_packs_summary(store),
         }
 

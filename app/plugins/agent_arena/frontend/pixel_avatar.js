@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/pixel_avatar.js · 16×16 像素头像 SVG/Canvas 渲染器、战袍主题色映射与折叠式形象契约档案（零裸色、T1-T8 零豁免）
 import { esc } from '../../../web/shared/format.js';
-import { CHIBI_SKINS, getInstalledSkinPacks, getSkinCatalog, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.0';
-import { handleSkinPackModalClick } from './skin_pack_modal.js?v=0.9.0';
+import { CHIBI_SKINS, getInstalledSkinPacks, getSkinCatalog, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
+import { handleSkinPackModalClick } from './skin_pack_modal.js?v=0.9.1';
 
 export const THEME_COLOR_ORDER = Object.freeze(['amber', 'cyan', 'violet', 'coral', 'mint', 'sakura', 'cobalt', 'tangerine']);
 
@@ -117,22 +117,55 @@ export function drawPixelAvatarOnCanvas(ctx, avatarOrRows, x, y, size, colors) {
   }
 }
 
-export function renderChibiSkinGallery(selectedSkin = '', attrName = 'data-aa-pick-skin', allowAuto = true) {
+function collectOccupiedSkins(seats, skinRows, excludeAgentId = '') {
+  const excl = String(excludeAgentId || '').trim().toLowerCase();
+  const taken = new Map();
+  if (Array.isArray(skinRows)) {
+    for (const r of skinRows) {
+      const sid = String(r?.id || '').trim().toLowerCase();
+      const occ = r?.occupied_by;
+      if (sid && r?.available === false && occ && String(occ.agent_id || '').trim().toLowerCase() !== excl) {
+        taken.set(sid, { agent_id: String(occ.agent_id || ''), name: String(occ.name || occ.agent_id || '其他伙伴') });
+      }
+    }
+  }
+  if (Array.isArray(seats)) {
+    for (const s of seats) {
+      const aid = String(s?.agent_id || '').trim().toLowerCase();
+      const rawSk = String(s?.chibi_skin || '').trim().toLowerCase();
+      if (!aid || aid === excl || !rawSk) continue;
+      const sk = resolveChibiSkinId(rawSk, null);
+      if (sk && !taken.has(sk)) {
+        taken.set(sk, { agent_id: aid, name: String(s?.name || aid) });
+      }
+    }
+  }
+  return taken;
+}
+
+export function renderChibiSkinGallery(selectedSkin = '', attrName = 'data-aa-pick-skin', allowAuto = true, opts = {}) {
   const sel = String(selectedSkin || '').trim().toLowerCase();
   const catalog = getSkinCatalog();
   const packInfo = getInstalledSkinPacks();
+  const takenBy = collectOccupiedSkins(opts.seats, opts.chibiSkins, opts.excludeAgentId);
+  const autoLbl = opts.autoLabel || '✨ 由受邀 AI 报到时按自身模型认领空闲形象';
   const autoBtn = allowAuto
-    ? `<button type="button" class="aa-btn mini${!sel ? ' primary' : ''}" ${attrName}="">✨ 由受邀 AI 报到时按自身模型认领</button>`
+    ? `<button type="button" class="aa-btn mini${(!sel || takenBy.has(sel)) ? ' primary' : ''}" ${attrName}="">${esc(autoLbl)}</button>`
     : '';
   const cards = catalog.map((sk) => {
-    const isSel = sel === sk.id;
+    const owner = takenBy.get(sk.id);
+    const isTaken = Boolean(owner);
+    const isSel = !isTaken && sel === sk.id;
     const thumb = renderPetAvatarImg(sk.id, { size: 36, themeColor: sk.defaultColor || 'amber', cls: 'aa-skin-fig' });
+    if (isTaken) {
+      return `<button type="button" class="aa-skin-card is-taken" disabled aria-disabled="true" title="已由「${esc(owner.name)}」选用，不可重复选择">${thumb}<span class="aa-skin-meta"><span class="aa-skin-name">${esc(sk.label)}</span><span class="aa-skin-tag">🔒 ${esc(owner.name)}已选</span></span></button>`;
+    }
     return `<button type="button" class="aa-skin-card${isSel ? ' is-sel' : ''}" ${attrName}="${esc(sk.id)}">${thumb}<span class="aa-skin-meta"><span class="aa-skin-name">${esc(sk.label)}</span><span class="aa-skin-tag">${esc(sk.model)} · ${esc(sk.badge)}</span></span></button>`;
   }).join('');
   const packHint = packInfo.has_external_packs
     ? `<div class="aa-form-row" style="justify-content:space-between"><span class="aa-sub">🧩 已加载 ${packInfo.pack_count} 个外置皮肤扩展包（共 ${packInfo.skin_count} 套形象）</span><button type="button" class="aa-btn mini" data-aa-act="open-skin-packs">📦 管理 / 导入皮肤包</button></div>`
     : '<div class="aa-sp-item"><div class="aa-sp-head"><span class="aa-sub">🎨 默认内置 MIT 16×16 像素宠 · 想要 <strong>18 姿势动态萌宠形象</strong>（免费非商业扩展包，按需自行下载）？</span><button type="button" class="aa-btn mini primary" data-aa-act="open-skin-packs">⬇ 一键获取萌宠皮肤包</button></div></div>';
-  return `${autoBtn ? `<div class="aa-form-row" style="justify-content:space-between"><span class="aa-sub">选定后日常卡片自动隐藏换装入口，守护陪伴沉浸感</span>${autoBtn}</div>` : ''}<div class="aa-skin-gallery">${cards}</div>${packHint}`;
+  return `${autoBtn ? `<div class="aa-form-row" style="justify-content:space-between"><span class="aa-sub">同场防撞车，已占用形象自动锁定；选定后日常卡片隐藏换装入口</span>${autoBtn}</div>` : ''}<div class="aa-skin-gallery">${cards}</div>${packHint}`;
 }
 
 export function renderProfileModal(modal, state) {
@@ -145,8 +178,12 @@ export function renderProfileModal(modal, state) {
   const curColor = resolveThemeColorId(modal?.draftColor || seat.theme_color);
   const curPreset = String(modal?.draftPreset ?? (seat.avatar?.preset || '')).trim();
   const curRows = extractAvatarRows(modal?.draftRows || seat.avatar);
-  const curSkin = modal?.draftSkin !== undefined ? String(modal.draftSkin || '') : resolveChibiSkinId(seat.chibi_skin || '', seat);
-  const curSkinMeta = CHIBI_SKINS[curSkin] || CHIBI_SKINS.whale;
+  const rawSeatSkin = String(seat.chibi_skin || '').trim();
+  const curSkin = modal?.draftSkin !== undefined ? String(modal.draftSkin || '').trim() : rawSeatSkin;
+  const shownSkinId = curSkin || resolveChibiSkinId('', seat);
+  const catHit = getSkinCatalog().find((x) => x.id === shownSkinId);
+  const curSkinMeta = catHit || CHIBI_SKINS[shownSkinId] || CHIBI_SKINS.whale;
+  const skinSumText = curSkin ? `${curSkinMeta.label} · ${curSkinMeta.badge}` : `自动认领（当前展示：${curSkinMeta.label}）`;
 
   const colorBtns = colors.map((c) => {
     const isSel = c.id === curColor;
@@ -157,6 +194,10 @@ export function renderProfileModal(modal, state) {
 
   const presetBtns = presets.map((p) => {
     const isSel = curPreset === p.id;
+    const isTaken = !isSel && p.available === false && p.occupied_by && p.occupied_by.agent_id !== seat.agent_id;
+    if (isTaken) {
+      return `<button type="button" class="aa-av-pick is-taken" disabled aria-disabled="true" title="已由「${esc(p.occupied_by.name)}」选用">${renderPixelAvatarSvg(p.rows, curColor, { size: 28 })}<span>${esc(p.label)}（${esc(p.occupied_by.name)}已选）</span></button>`;
+    }
     return `<button type="button" class="aa-av-pick${isSel ? ' is-sel' : ''}" data-aa-pick-avatar="${esc(p.id)}">${renderPixelAvatarSvg(p.rows, curColor, { size: 28 })}<span>${esc(p.label)}</span></button>`;
   }).join('');
 
@@ -178,8 +219,8 @@ export function renderProfileModal(modal, state) {
           <div class="aa-tc-grid">${colorBtns}</div>
         </div>
         <details class="aa-hs-fold">
-          <summary>🔒 伙伴形象契约已隐藏（当前：<span data-aa-skin-summary>${esc(curSkinMeta.label)} · ${esc(curSkinMeta.badge)}</span>，如需重签契约请展开）</summary>
-          ${renderChibiSkinGallery(curSkin, 'data-aa-pick-profile-skin', false)}
+          <summary>🔒 伙伴形象契约已隐藏（当前：<span data-aa-skin-summary>${esc(skinSumText)}</span>，如需重签契约请展开）</summary>
+          ${renderChibiSkinGallery(curSkin, 'data-aa-pick-profile-skin', !rawSeatSkin, { seats: state?.seats, chibiSkins: state?.chibi_skins, excludeAgentId: seat.agent_id, autoLabel: '✨ 保持按自身模型自动认领' })}
         </details>
         <details class="aa-hs-fold">
           <summary>🎯 K 线买卖点 16×16 像素微章（当前：${esc(curPreset || '自定义')}）</summary>
@@ -204,6 +245,7 @@ export async function handleModalSkinPickClick(host, ev, emitToast) {
   if (await handleSkinPackModalClick(host, ev, emitToast)) return true;
   const recBtn = ev.target?.closest?.('[data-aa-pick-recruit-skin]');
   if (recBtn && host._modal?.kind === 'recruit') {
+    if (recBtn.disabled || recBtn.classList.contains('is-taken')) return true;
     const sid = recBtn.getAttribute('data-aa-pick-recruit-skin') || '';
     host._modal.draftSkin = sid;
     const form = recBtn.closest('form'), hid = form?.querySelector('input[name="chibi_skin"]');
@@ -213,18 +255,21 @@ export async function handleModalSkinPickClick(host, ev, emitToast) {
   }
   const profBtn = ev.target?.closest?.('[data-aa-pick-profile-skin]');
   if (profBtn && host._modal?.kind === 'profile') {
+    if (profBtn.disabled || profBtn.classList.contains('is-taken')) return true;
     const sid = profBtn.getAttribute('data-aa-pick-profile-skin') || '';
     host._modal.draftSkin = sid;
     const form = profBtn.closest('form'), hid = form?.querySelector('input[name="chibi_skin"]');
     if (hid) hid.value = sid;
-    form?.querySelectorAll('[data-aa-pick-profile-skin]').forEach((b) => b.classList.toggle('is-sel', (b.getAttribute('data-aa-pick-profile-skin') || '') === sid));
+    form?.querySelectorAll('[data-aa-pick-profile-skin]').forEach((b) => b.classList.toggle(b.classList.contains('aa-skin-card') ? 'is-sel' : 'primary', (b.getAttribute('data-aa-pick-profile-skin') || '') === sid));
     const sumEl = form?.querySelector('[data-aa-skin-summary]');
-    if (sumEl && CHIBI_SKINS[sid]) sumEl.textContent = `${CHIBI_SKINS[sid].label} · ${CHIBI_SKINS[sid].badge}`;
+    const hitMeta = getSkinCatalog().find((x) => x.id === sid) || CHIBI_SKINS[sid];
+    if (sumEl) sumEl.textContent = sid && hitMeta ? `${hitMeta.label} · ${hitMeta.badge}` : '自动认领（按自身模型认领空闲形象）';
     profBtn.closest('details')?.removeAttribute('open');
     return true;
   }
   const invBtn = ev.target?.closest?.('[data-aa-pick-invite-skin]');
   if (invBtn && host._modal?.kind === 'prompt' && host._activeId) {
+    if (invBtn.disabled || invBtn.classList.contains('is-taken')) return true;
     const sid = invBtn.getAttribute('data-aa-pick-invite-skin') || '';
     await host._ctx.api.post(`/seats/${encodeURIComponent(host._activeId)}/profile`, { chibi_skin: sid });
     host._modal.inviteSkin = sid;

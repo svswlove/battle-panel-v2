@@ -1,19 +1,19 @@
 // app/plugins/agent_arena/frontend.js · AI 伙伴管理台主入口（单宠陪伴养成 + 多宠同台观赛，支持一键纯看盘静默）
-import { ensureArenaCss } from './frontend/css.js?v=0.9.0';
-import { readGhostPref, writeGhostPref, renderGhostView } from './frontend/ghost_pill.js?v=0.9.0';
-import { renderTopbar, renderPetSoulCard, renderModal } from './frontend/pet_view.js?v=0.9.0';
-import { renderSniperCard } from './frontend/funnel.js?v=0.9.0';
-import { renderHomeworkCard, patchHomeworkTailDom } from './frontend/homework.js?v=0.9.0';
-import { renderCampaignTabs, renderActiveCampaignBanner, renderCampaignWorkspace } from './frontend/campaign_view.js?v=0.9.0';
-import { spawnFloatPop, commitStampBatch, enqueueStampClick } from './frontend/stamps.js?v=0.9.0';
-import { bindPerfChartTheme, drawPerfChart, formatHoverSummary, hitTestChartX } from './frontend/perf_chart.js?v=0.9.0';
-import { renderPerformanceWorkspace } from './frontend/performance_view.js?v=0.9.0';
-import { drawDerbyChart, formatDerbyHoverSummary, hitTestDerbyX } from './frontend/derby_chart.js?v=0.9.0';
-import { renderDerbyWorkspace } from './frontend/derby_view.js?v=0.9.0';
-import { emitArenaToast as emitToast, openArenaKline as openKline, copyArenaText as copyText, openCampaignLaunchModal, submitCampaignLaunchForm, archiveAgentCampaign, stopHandshakePoller } from './frontend/spectate_handshake.js?v=0.9.0';
-import { getSpectateOverlay } from './frontend/spectate_overlay.js?v=0.9.0';
-import { handleModalSkinPickClick } from './frontend/pixel_avatar.js?v=0.9.0';
-import { bootCompanionOverlay } from './frontend/companion_overlay.js?v=0.9.0';
+import { ensureArenaCss } from './frontend/css.js?v=0.9.1';
+import { readGhostPref, writeGhostPref, renderGhostView } from './frontend/ghost_pill.js?v=0.9.1';
+import { renderTopbar, renderPetSoulCard, renderModal } from './frontend/pet_view.js?v=0.9.1';
+import { renderSniperCard } from './frontend/funnel.js?v=0.9.1';
+import { renderHomeworkCard, patchHomeworkTailDom } from './frontend/homework.js?v=0.9.1';
+import { renderCampaignTabs, renderActiveCampaignBanner, renderCampaignWorkspace } from './frontend/campaign_view.js?v=0.9.1';
+import { spawnFloatPop, commitStampBatch, enqueueStampClick } from './frontend/stamps.js?v=0.9.1';
+import { bindPerfChartTheme, drawPerfChart, formatHoverSummary, hitTestChartX } from './frontend/perf_chart.js?v=0.9.1';
+import { renderPerformanceWorkspace } from './frontend/performance_view.js?v=0.9.1';
+import { drawDerbyChart, formatDerbyHoverSummary, hitTestDerbyX } from './frontend/derby_chart.js?v=0.9.1';
+import { renderDerbyWorkspace } from './frontend/derby_view.js?v=0.9.1';
+import { emitArenaToast as emitToast, openArenaKline as openKline, copyArenaText as copyText, openCampaignLaunchModal, submitCampaignLaunchForm, archiveAgentCampaign, stopHandshakePoller } from './frontend/spectate_handshake.js?v=0.9.1';
+import { getSpectateOverlay } from './frontend/spectate_overlay.js?v=0.9.1';
+import { handleModalSkinPickClick } from './frontend/pixel_avatar.js?v=0.9.1';
+import { bootCompanionOverlay } from './frontend/companion_overlay.js?v=0.9.1';
 
 const VALID_TABS = new Set(['live', 'campaign', 'perf', 'derby']);
 
@@ -38,7 +38,7 @@ export default {
       this._derby = null;
       const reqTab = String(ctx?.card?.args?.tab || '');
       this._tab = VALID_TABS.has(reqTab) ? reqTab : 'live';
-      this._derbyScope = 'live';
+      this._derbyScope = 'campaign';
       this._derbyWindow = '';
       this._cfFilter = 'all';
       this._benchMode = 'both';
@@ -346,13 +346,12 @@ export default {
       const deskCb = ev.target?.closest?.('[data-aa-desk-toggle]');
       if (deskCb) {
         const aid = deskCb.getAttribute('data-aa-desk-toggle') || '', on = Boolean(deskCb.checked);
+        const sName = (this._state?.seats || []).find((s) => s.agent_id === aid)?.name || aid;
         await this._ctx.api.post(`/seats/${encodeURIComponent(aid)}/desktop`, { enabled: on });
         await this._loadAll(true);
-        emitToast(on ? `🐾 已在桌面显示「${aid}」` : `🔇 已从桌面隐藏「${aid}」`);
+        emitToast(on ? `🐾 已在桌面常驻显示「${sName}」` : `🔇 已取消「${sName}」桌面常驻`);
         return;
       }
-      const sel = ev.target?.closest?.('[data-aa-seat-sel]');
-      if (sel) { this._activeId = String(sel.value || ''); await this._loadAll(); return; }
       const winSel = ev.target?.closest?.('[data-aa-derby-win]');
       if (winSel) { this._derbyWindow = String(winSel.value || ''); await this._loadDerby(); this._render(); return; }
       const tcRadio = ev.target?.closest?.('[data-aa-profile-form] input[name="theme_color"]');
@@ -419,9 +418,12 @@ export default {
         this._render();
         return;
       }
-      if (act === 'set-derby-scope') { this._derbyScope = actBtn.getAttribute('data-aa-scope') === 'campaign' ? 'campaign' : 'live'; this._hoverIdx = -1; await this._loadDerby(); this._render(); return; }
       if (act === 'set-cf-filter') { this._cfFilter = actBtn.getAttribute('data-aa-cf') || 'all'; this._render(); return; }
-      if (act === 'select-seat') { const aid = actBtn.getAttribute('data-aa-agent') || ''; if (aid) { this._activeId = aid; this._tab = 'live'; await this._loadAll(); } return; }
+      if (act === 'select-seat') {
+        const aid = actBtn.getAttribute('data-aa-agent') || '', keepTab = actBtn.getAttribute('data-aa-keep-tab') === '1';
+        if (aid && (!keepTab || aid !== this._activeId)) { this._activeId = aid; if (!keepTab) this._tab = 'live'; await this._loadAll(); }
+        return;
+      }
       if (act === 'spectate-seat') {
         const aid = actBtn.getAttribute('data-aa-agent') || this._activeId, ruid = actBtn.getAttribute('data-aa-replay-uid') || '';
         if (!aid || !ruid) return;
@@ -583,14 +585,6 @@ export default {
           await this._loadAll(true);
         } else if (form.matches('[data-aa-campaign-form]')) {
           await submitCampaignLaunchForm(this, fd, (poll) => this._launchSpectateFromPoll(poll, 'intraday.main'));
-        } else if (form.matches('[data-aa-lifeline-form]') && this._activeId) {
-          const lifeline_type = String(fd.get('lifeline_type') || 'block_hint');
-          const ts_code = String(fd.get('ts_code') || '').trim();
-          const message = String(fd.get('message') || '').trim();
-          if (!message) return;
-          await this._ctx.api.post(`/seats/${encodeURIComponent(this._activeId)}/lifeline`, { lifeline_type, ts_code, message });
-          emitToast('🧧 今日师父锦囊已送达宠物收件箱！');
-          await this._loadAll(true);
         }
       } catch (err) {
         emitToast(`操作失败：${err?.message || err}`);

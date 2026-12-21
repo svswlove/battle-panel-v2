@@ -1,11 +1,11 @@
 // app/plugins/agent_arena/frontend/companion_pet_instance.js · 单只桌宠独立实例（独立坐标/拖拽/窗台/气泡/零按钮左键交互/右键看盘卡片）
 import { esc } from '../../../web/shared/format.js';
-import { writeGhostPref } from './ghost_pill.js?v=0.9.0';
-import { themeColorClass } from './pixel_avatar.js?v=0.9.0';
-import { openArenaKline } from './spectate_handshake.js?v=0.9.0';
-import { CHIBI_SKINS, COMPANION_LAYER_ID, deriveCompanionPose, derivePinnedAskCard, patchCompanionMenuDom, pickChibiVoiceLine, renderBubbleInnerHtml, renderDollButtonHtml, resolveChibiSkinId } from './companion_frames.js?v=0.9.0';
-import { DOLL_W, DOLL_H, EAR_W, clampCompanionPosition, computeCursorGaze, createCompanionPhysicsEngine, createCompanionPointerDrag, detectActiveKlineStock, normalizeCompanionCode, readCompanionPrefs, writeCompanionPrefs } from './companion_physics.js?v=0.9.0';
-import { FEED_HIT_PAD_PX, buildFeedPromptMessage } from './companion_feed_drag.js?v=0.9.0';
+import { writeGhostPref } from './ghost_pill.js?v=0.9.1';
+import { themeColorClass } from './pixel_avatar.js?v=0.9.1';
+import { openArenaKline } from './spectate_handshake.js?v=0.9.1';
+import { CHIBI_SKINS, COMPANION_LAYER_ID, deriveCompanionPose, derivePinnedAskCard, patchCompanionMenuDom, pickChibiVoiceLine, renderBubbleInnerHtml, renderDollButtonHtml, resolveChibiSkinId } from './companion_frames.js?v=0.9.1';
+import { DOLL_W, DOLL_H, EAR_W, clampCompanionPosition, computeCursorGaze, createCompanionPhysicsEngine, createCompanionPointerDrag, detectActiveKlineStock, normalizeCompanionCode, readCompanionPrefs, writeCompanionPrefs } from './companion_physics.js?v=0.9.1';
+import { FEED_HIT_PAD_PX, buildFeedPromptMessage } from './companion_feed_drag.js?v=0.9.1';
 
 export const AWAKE_ROAM_MS = 45000;
 export const FEET_HOTSPOT_RATIO = 0.75;

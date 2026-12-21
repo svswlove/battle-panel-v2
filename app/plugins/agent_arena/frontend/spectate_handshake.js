@@ -60,7 +60,7 @@ export function renderSpectateHandshakeModal(modal) {
       ? `🟢 已有 ${connCnt}/${items.length} 只伙伴入场开考！`
       : `🎺 已发起 ${items.length} 宠同题战役（自动唤醒 ${autoCnt} 宠），等待握手入场…`;
     const mSub = connCnt > 0
-      ? '你可直接切入全屏全景跟看（底栏支持同场一键秒切不同伙伴视角），或留在多宠赛马台观赛。'
+      ? '你可直接切入全屏全景跟看（底栏支持同场一键秒切不同伙伴视角），或前往副本训练战绩页对比走势。'
       : '已绑定看盘会话的伙伴将在 1.5s 内自动开考；未绑定或会话待接续的伙伴可点击右侧按钮复制开考词发送。';
     const rowsHtml = items.map((it, idx) => {
       const itConn = it.stage === 'connected';
@@ -101,7 +101,7 @@ export function renderSpectateHandshakeModal(modal) {
         <div class="aa-list">${rowsHtml}</div>
         <div class="aa-form-row" style="justify-content:flex-end;margin-top:4px">
           ${modal?.connectedPoll ? '<button type="button" class="aa-btn up" data-aa-act="enter-handshake-now">🚀 切入全屏多宠同台观战</button>' : ''}
-          <button type="button" class="aa-btn primary" data-aa-act="finish-multi-to-derby">🦗 前往多宠赛马台观赛</button>
+          <button type="button" class="aa-btn primary" data-aa-act="finish-multi-to-derby">🏰 前往副本训练战绩观赛</button>
         </div>
       </div>
     `;

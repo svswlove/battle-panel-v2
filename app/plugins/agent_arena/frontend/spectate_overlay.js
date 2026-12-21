@@ -1,7 +1,7 @@
 // app/plugins/agent_arena/frontend/spectate_overlay.js · 全站常驻 AI 伴飞实况导播控制器与防误触护栏
-import { emitArenaToast, openArenaKline } from './spectate_handshake.js?v=0.9.0';
-import { buildEvolutionFrames, createSpectateAnimator, createSpectateSnapshotCache } from './spectate_animator.js?v=0.9.0';
-import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, buildSpectateBubbleHtml, buildSpectateDockHtml } from './spectate_overlay_view.js?v=0.9.0';
+import { emitArenaToast, openArenaKline } from './spectate_handshake.js?v=0.9.1';
+import { buildEvolutionFrames, createSpectateAnimator, createSpectateSnapshotCache } from './spectate_animator.js?v=0.9.1';
+import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, buildSpectateBubbleHtml, buildSpectateDockHtml } from './spectate_overlay_view.js?v=0.9.1';
 
 export { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, buildSpectateBubbleHtml, buildSpectateDockHtml, buildEvolutionFrames };
 
@@ -150,7 +150,7 @@ export function createSpectateOverlayController(opts = {}) {
       guardedFetch = function spectateFetchGuard(input, init) {
         const origin = getOrigin();
         if (active && isOrderMutationRequest(input, init, origin)) {
-          emitArenaToast(`🎥 当前正在观战「${model.agentName}」操盘，已拦截手工改单（可点右下角「🧧 锦囊」指点它）`, doc);
+          emitArenaToast(`🎥 当前正在观战「${model.agentName}」独立副本推演，已拦截手工改单（考场只读监考模式）`, doc);
           return Promise.resolve(new Response(JSON.stringify({ ok: false, error: 'spectate_read_only', detail: '观战模式下禁止手工修改 AI 账本' }), {
             status: 409,
             headers: { 'Content-Type': 'application/json' },

@@ -138,9 +138,9 @@ test('filterDisciplineItems and renderPerformanceWorkspace output clean Chinese 
 
   assert.equal(filterDisciplineItems(perf.discipline.items, 'cond_cancel').length, 1);
   const html = renderPerformanceWorkspace(state, perf, { benchMode: 'both', discFilter: 'all', hoverIdx: 2 });
-  assert.match(html, /单宠净值走势曲线/);
-  assert.match(html, /多维度战绩档案/);
-  assert.match(html, /单宠纪律审计/);
+  assert.match(html, /实盘净值走势曲线/);
+  assert.match(html, /实盘交易档案与选股成色/);
+  assert.match(html, /实盘纪律审计/);
   assert.match(html, /短线游资/);
   assert.match(html, /全量开放/);
   assert.match(html, /外置哨兵巡检中/);

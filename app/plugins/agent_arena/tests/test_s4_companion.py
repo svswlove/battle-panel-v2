@@ -297,6 +297,17 @@ def test_invitation_chibi_skin_contract_and_persistence(tmp_path: Path) -> None:
     r_bad = client.post("/api/p/agent_arena/seats/gem_pet/profile", json={"chibi_skin": "invalid_skin"})
     assert r_bad.status_code == 400
 
+    # 伙伴形象防撞车：已被 gem_pet 选用的 gemini 不可被新席位或其他席位重复选择（即使原席位休战仍保留专属形象）
+    r_dup_create = client.post("/api/p/agent_arena/seats", json={"agent_id": "other_pet", "name": "二号伙伴", "chibi_skin": "gemini"})
+    assert r_dup_create.status_code == 400 and "小乔出击" in r_dup_create.json()["detail"]
+
+    r_ok2 = client.post("/api/p/agent_arena/seats", json={"agent_id": "other_pet", "name": "二号伙伴", "chibi_skin": "qwen"})
+    assert r_ok2.status_code == 200 and r_ok2.json()["seat"]["chibi_skin"] == "qwen"
+
+    client.post("/api/p/agent_arena/seats/gem_pet/pause", json={"paused": True})
+    r_dup_prof = client.post("/api/p/agent_arena/seats/other_pet/profile", json={"chibi_skin": "gemini"})
+    assert r_dup_prof.status_code == 400 and "小乔出击" in r_dup_prof.json()["detail"]
+
 
 def test_arena_enabled_toggle_and_multi_pet_campaign_auto_wake(tmp_path: Path) -> None:
     client, _, _, arena_dir, _ = _setup_env(tmp_path)

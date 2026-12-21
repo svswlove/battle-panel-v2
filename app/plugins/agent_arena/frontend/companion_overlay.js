@@ -1,23 +1,23 @@
 // app/plugins/agent_arena/frontend/companion_overlay.js · 全站多宠同屏桌面陪伴协调器（独立坐标/管理台显隐/零按钮左键互动/右键看盘陪看）
-import { emitArenaToast, copyArenaText } from './spectate_handshake.js?v=0.9.0';
-import { KLINE_SCORE_SIGNAL_EVENT, createScoreSignalGate } from './companion_score_signal.js?v=0.9.0';
-import { setInstalledSkinPacks } from './companion_sprites.js?v=0.9.0';
+import { emitArenaToast, copyArenaText } from './spectate_handshake.js?v=0.9.1';
+import { KLINE_SCORE_SIGNAL_EVENT, createScoreSignalGate } from './companion_score_signal.js?v=0.9.1';
+import { setInstalledSkinPacks } from './companion_sprites.js?v=0.9.1';
 import {
   COMPANION_LAYER_ID, COMPANION_STYLE_ID, COMPANION_CSS,
   deriveCompanionPose, ensureCompanionCss,
-} from './companion_frames.js?v=0.9.0';
+} from './companion_frames.js?v=0.9.1';
 import {
   LS_COMPANION_KEY, DOLL_W, DOLL_H, EAR_W, DRAG_THRESHOLD_PX, EDGE_SNAP_PX,
   clampCompanionPosition, detectActiveKlineStock, normalizeCompanionCode,
   readCompanionPrefs, scanCardLedges, writeCompanionPrefs,
-} from './companion_physics.js?v=0.9.0';
-import { AWAKE_ROAM_MS, createPetInstance, computeStaggeredDefaultPos } from './companion_pet_instance.js?v=0.9.0';
+} from './companion_physics.js?v=0.9.1';
+import { AWAKE_ROAM_MS, createPetInstance, computeStaggeredDefaultPos } from './companion_pet_instance.js?v=0.9.1';
 import {
   FEED_DRAG_THRESHOLD_PX, FEED_GHOST_ID, FEED_HIT_PAD_PX, FEED_MSG_BUDGET,
   buildFeedPromptMessage, createCompanionFeedDragController, isReplayOrBlindContext, resolveFeedTargetFromNode,
-} from './companion_feed_drag.js?v=0.9.0';
-import { createCompanionHintController, resolveCurrentRoute } from './companion_hints.js?v=0.9.0';
-import { createCompanionSocialController } from './companion_social.js?v=0.9.0';
+} from './companion_feed_drag.js?v=0.9.1';
+import { createCompanionHintController, resolveCurrentRoute } from './companion_hints.js?v=0.9.1';
+import { createCompanionSocialController } from './companion_social.js?v=0.9.1';
 
 export {
   COMPANION_LAYER_ID, COMPANION_STYLE_ID, COMPANION_CSS, deriveCompanionPose,

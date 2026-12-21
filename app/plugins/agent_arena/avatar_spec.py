@@ -61,182 +61,54 @@ def normalize_chibi_skin(raw: Any, *, allow_empty: bool = True, allowed_extra: s
 
 
 AVATAR_PRESETS: dict[str, dict[str, Any]] = {
-    "pixel_cat": {
-        "id": "pixel_cat",
-        "label": "像素战猫",
-        "rows": [
-            "..KK........KK..",
-            ".KLPK......KPLK.",
-            ".KPPKKKKKKKKPPK.",
-            ".KPPPPPPPPPPPPK.",
-            "KPLLPPPPPPPPLLPK",
-            "KPWWKPPPPPPKWWPK",
-            "KPWKKPPPPPPKKWPK",
-            "KPPPPPPAAAPPPPPK",
-            "KKPPPPPPPPPPPPKK",
-            ".KDPPPKPPKPPPDK.",
-            "..KKDDDDDDDDKK..",
-            "...KPPPPPPPPK...",
-            "..KPLLPPPPLLPK..",
-            "..KPDPKKKKPDPK..",
-            "..KKK......KKK..",
-            "................",
-        ],
-    },
-    "pixel_fox": {
-        "id": "pixel_fox",
-        "label": "灵狐游资",
-        "rows": [
-            ".KK..........KK.",
-            "KLPK........KPLK",
-            "KPPPK......KPPPK",
-            "KPPPPKKKKKKPPPPK",
-            ".KPPPPPPPPPPPPK.",
-            ".KPPKWWPPWWKPPK.",
-            ".KPPKKWPPWKKPPK.",
-            ".KPPPWWAAWWPPPK.",
-            "..KWWWWWWWWWWK..",
-            "...KKWWWWWWKK...",
-            "....KPPPPPPK....",
-            "...KPPPPPPPPK...",
-            "..KPPDWWWWDPPK..",
-            "..KPPK....KPPK..",
-            "...KK......KK...",
-            "................",
-        ],
-    },
-    "pixel_shiba": {
-        "id": "pixel_shiba",
-        "label": "柴犬猎手",
-        "rows": [
-            "..KKK......KKK..",
-            ".KPPPK....KPPPK.",
-            ".KPPPKKKKKKPPPK.",
-            "KPPPPPPPPPPPPPPK",
-            "KPPLLPWWWWPLLPPK",
-            "KPPKKPPPPPPKKPPK",
-            "KPPWWPPPPPPWWPPK",
-            "KPWWWWKAAKWWWWPK",
-            ".KWWWWWWWWWWWWK.",
-            "..KKWWWWWWWWKK..",
-            "...KPPPPPPPPK...",
-            "..KPLLWWWWLLPK..",
-            "..KPPDWWWWDPPK..",
-            "..KPPK....KPPK..",
-            "...KK......KK...",
-            "................",
-        ],
-    },
-    "pixel_owl": {
-        "id": "pixel_owl",
-        "label": "夜枭量化",
-        "rows": [
-            "..KK........KK..",
-            ".KLLKKKKKKKKLLK.",
-            ".KPPPPPPPPPPPPK.",
-            "KPPWWWWKKWWWWPPK",
-            "KPPWKKWKKWKKWPPK",
-            "KPPWWWWKKWWWWPPK",
-            "KPPPPPPAAAPPPPPK",
-            "KPPDDPPPPPPDDPPK",
-            ".KPPDLLLLLLDPPK.",
-            ".KPPDLLLLLLDPPK.",
-            ".KPPDDDDDDDDPPK.",
-            "..KPPPPPPPPPPK..",
-            "...KKAA..AAKK...",
-            "...KAAK..KAAK...",
-            "................",
-            "................",
-        ],
-    },
-    "pixel_turtle": {
-        "id": "pixel_turtle",
-        "label": "玄武价投",
-        "rows": [
-            "................",
-            ".....KKKKKK.....",
-            "...KKLLLLLLKK...",
-            "..KLLPPPPPPPLK..",
-            ".KLPDDPPPPDDPLK.",
-            ".KPPDDPPPPDDPPK.",
-            "KKPPPPDDDDPPPPKK",
-            "KLKKKKKKKKKKKKLK",
-            "KWWWWKPPPPKWWWWK",
-            ".KKKKKPPPPKWWKK.",
-            "..KPPK....KPPK..",
-            "..KDDK....KDDK..",
-            "..KKK......KKK..",
-            "................",
-            "................",
-            "................",
-        ],
-    },
-    "pixel_dragon": {
-        "id": "pixel_dragon",
-        "label": "青龙主线",
-        "rows": [
-            "..AA........AA..",
-            ".KAAK..KK..KAAK.",
-            "..KKPPKLLKPPKK..",
-            "..KPPPPPPPPPPK..",
-            ".KPPWWPPPPWWPPK.",
-            ".KPPWKKPPKKWPPK.",
-            ".KPPPPPPPPPPPPK.",
-            "..KPPAA..AAPPK..",
-            "...KKPPPPPPKK...",
-            "..KLLPPPPPPPLK..",
-            ".KPPPLLAAALLPPK.",
-            ".KPPKPPPPPPKPPK.",
-            "..KK.KPPPPK.KK..",
-            ".....KK..KK.....",
-            "................",
-            "................",
-        ],
-    },
-    "pixel_crab": {
-        "id": "pixel_crab",
-        "label": "铁钳护盘",
-        "rows": [
-            ".KKK........KKK.",
-            "KPPPK......KPPPK",
-            "KPPK........KPPK",
-            ".KK..KK..KK..KK.",
-            "....KWWKKWWK....",
-            "...KKKKKKKKKK...",
-            "..KLLLLLLLLLLK..",
-            ".KPPPPPPPPPPPPK.",
-            ".KPPAAAPPPPAAAPK",
-            ".KDDDDDDDDDDDDK.",
-            "KK.KKKKKKKKKK.KK",
-            "K..K.K....K.K..K",
-            "...K.K....K.K...",
-            "................",
-            "................",
-            "................",
-        ],
-    },
-    "pixel_mech": {
-        "id": "pixel_mech",
-        "label": "赛博机甲",
-        "rows": [
-            ".......AA.......",
-            "......KAAK......",
-            "...KKKKKKKKKK...",
-            "..KLLLLLLLLLLK..",
-            ".KPPKKKKKKKKPPK.",
-            ".KPPKAAWWAAKPPK.",
-            "KKPPKKKKKKKKPPKK",
-            "KLPPPPPPPPPPPPLK",
-            "KKPPDDDDDDDDPPKK",
-            "..KKKKKKKKKKKK..",
-            "...KPPKAAKPPK...",
-            "..KPPPKPPKPPPK..",
-            "..KDDK....KDDK..",
-            "..KKK......KKK..",
-            "................",
-            "................",
-        ],
-    },
+    "pixel_cat": {"id": "pixel_cat", "label": "像素战猫", "rows": [
+        "..KK........KK..", ".KLPK......KPLK.", ".KPPKKKKKKKKPPK.", ".KPPPPPPPPPPPPK.",
+        "KPLLPPPPPPPPLLPK", "KPWWKPPPPPPKWWPK", "KPWKKPPPPPPKKWPK", "KPPPPPPAAAPPPPPK",
+        "KKPPPPPPPPPPPPKK", ".KDPPPKPPKPPPDK.", "..KKDDDDDDDDKK..", "...KPPPPPPPPK...",
+        "..KPLLPPPPLLPK..", "..KPDPKKKKPDPK..", "..KKK......KKK..", "................",
+    ]},
+    "pixel_fox": {"id": "pixel_fox", "label": "灵狐游资", "rows": [
+        ".KK..........KK.", "KLPK........KPLK", "KPPPK......KPPPK", "KPPPPKKKKKKPPPPK",
+        ".KPPPPPPPPPPPPK.", ".KPPKWWPPWWKPPK.", ".KPPKKWPPWKKPPK.", ".KPPPWWAAWWPPPK.",
+        "..KWWWWWWWWWWK..", "...KKWWWWWWKK...", "....KPPPPPPK....", "...KPPPPPPPPK...",
+        "..KPPDWWWWDPPK..", "..KPPK....KPPK..", "...KK......KK...", "................",
+    ]},
+    "pixel_shiba": {"id": "pixel_shiba", "label": "柴犬猎手", "rows": [
+        "..KKK......KKK..", ".KPPPK....KPPPK.", ".KPPPKKKKKKPPPK.", "KPPPPPPPPPPPPPPK",
+        "KPPLLPWWWWPLLPPK", "KPPKKPPPPPPKKPPK", "KPPWWPPPPPPWWPPK", "KPWWWWKAAKWWWWPK",
+        ".KWWWWWWWWWWWWK.", "..KKWWWWWWWWKK..", "...KPPPPPPPPK...", "..KPLLWWWWLLPK..",
+        "..KPPDWWWWDPPK..", "..KPPK....KPPK..", "...KK......KK...", "................",
+    ]},
+    "pixel_owl": {"id": "pixel_owl", "label": "夜枭量化", "rows": [
+        "..KK........KK..", ".KLLKKKKKKKKLLK.", ".KPPPPPPPPPPPPK.", "KPPWWWWKKWWWWPPK",
+        "KPPWKKWKKWKKWPPK", "KPPWWWWKKWWWWPPK", "KPPPPPPAAAPPPPPK", "KPPDDPPPPPPDDPPK",
+        ".KPPDLLLLLLDPPK.", ".KPPDLLLLLLDPPK.", ".KPPDDDDDDDDPPK.", "..KPPPPPPPPPPK..",
+        "...KKAA..AAKK...", "...KAAK..KAAK...", "................", "................",
+    ]},
+    "pixel_turtle": {"id": "pixel_turtle", "label": "玄武价投", "rows": [
+        "................", ".....KKKKKK.....", "...KKLLLLLLKK...", "..KLLPPPPPPPLK..",
+        ".KLPDDPPPPDDPLK.", ".KPPDDPPPPDDPPK.", "KKPPPPDDDDPPPPKK", "KLKKKKKKKKKKKKLK",
+        "KWWWWKPPPPKWWWWK", ".KKKKKPPPPKWWKK.", "..KPPK....KPPK..", "..KDDK....KDDK..",
+        "..KKK......KKK..", "................", "................", "................",
+    ]},
+    "pixel_dragon": {"id": "pixel_dragon", "label": "青龙主线", "rows": [
+        "..AA........AA..", ".KAAK..KK..KAAK.", "..KKPPKLLKPPKK..", "..KPPPPPPPPPPK..",
+        ".KPPWWPPPPWWPPK.", ".KPPWKKPPKKWPPK.", ".KPPPPPPPPPPPPK.", "..KPPAA..AAPPK..",
+        "...KKPPPPPPKK...", "..KLLPPPPPPPLK..", ".KPPPLLAAALLPPK.", ".KPPKPPPPPPKPPK.",
+        "..KK.KPPPPK.KK..", ".....KK..KK.....", "................", "................",
+    ]},
+    "pixel_crab": {"id": "pixel_crab", "label": "铁钳护盘", "rows": [
+        ".KKK........KKK.", "KPPPK......KPPPK", "KPPK........KPPK", ".KK..KK..KK..KK.",
+        "....KWWKKWWK....", "...KKKKKKKKKK...", "..KLLLLLLLLLLK..", ".KPPPPPPPPPPPPK.",
+        ".KPPAAAPPPPAAAPK", ".KDDDDDDDDDDDDK.", "KK.KKKKKKKKKK.KK", "K..K.K....K.K..K",
+        "...K.K....K.K...", "................", "................", "................",
+    ]},
+    "pixel_mech": {"id": "pixel_mech", "label": "赛博机甲", "rows": [
+        ".......AA.......", "......KAAK......", "...KKKKKKKKKK...", "..KLLLLLLLLLLK..",
+        ".KPPKKKKKKKKPPK.", ".KPPKAAWWAAKPPK.", "KKPPKKKKKKKKPPKK", "KLPPPPPPPPPPPPLK",
+        "KKPPDDDDDDDDPPKK", "..KKKKKKKKKKKK..", "...KPPKAAKPPK...", "..KPPPKPPKPPPK..",
+        "..KDDK....KDDK..", "..KKK......KKK..", "................", "................",
+    ]},
 }
 PRESET_ORDER: tuple[str, ...] = tuple(AVATAR_PRESETS.keys())
 _SHORT_PRESET_ALIASES: dict[str, str] = {k.replace("pixel_", ""): k for k in PRESET_ORDER}
@@ -293,6 +165,189 @@ def pick_free_theme_color(
         return fallback, row["occupied_by"], free_ids
     chosen = free_ids[0] if free_ids else THEME_COLOR_ORDER[len(existing_seats or []) % len(THEME_COLOR_ORDER)]
     return chosen, None, free_ids
+
+
+def _iter_skin_defs(extra_skins: Any = None) -> tuple[list[dict[str, str]], set[str]]:
+    catalog: list[dict[str, str]] = [dict(c) for c in CHIBI_SKINS]
+    seen = {c["id"] for c in catalog}
+    extra_ids: set[str] = set()
+    for item in (extra_skins or []):
+        if isinstance(item, dict):
+            sid = str(item.get("id") or "").strip().lower()
+            if sid and _CUSTOM_SKIN_RE.fullmatch(sid):
+                extra_ids.add(sid)
+                if sid not in seen:
+                    seen.add(sid)
+                    catalog.append({
+                        "id": sid,
+                        "label": str(item.get("label") or sid),
+                        "model": str(item.get("model") or "扩展形象"),
+                        "badge": str(item.get("badge") or "皮肤包"),
+                    })
+        elif isinstance(item, str):
+            sid = item.strip().lower()
+            if sid and _CUSTOM_SKIN_RE.fullmatch(sid):
+                extra_ids.add(sid)
+                if sid not in seen:
+                    seen.add(sid)
+                    catalog.append({"id": sid, "label": sid, "model": "扩展形象", "badge": "皮肤包"})
+    return catalog, extra_ids
+
+
+def list_chibi_skin_availability(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+    extra_skins: Any = None,
+) -> list[dict[str, Any]]:
+    excl = str(exclude_agent_id or "").strip().lower()
+    catalog, extra_ids = _iter_skin_defs(extra_skins)
+    taken_by: dict[str, dict[str, str]] = {}
+    for s in (existing_seats or []):
+        if not isinstance(s, dict):
+            continue
+        aid = str(s.get("agent_id") or "").strip().lower()
+        if not aid or aid == excl:
+            continue
+        raw_sk = str(s.get("chibi_skin") or "").strip().lower()
+        if not raw_sk:
+            continue
+        try:
+            sk = normalize_chibi_skin(raw_sk, allow_empty=True, allowed_extra=extra_ids | {raw_sk})
+        except ValueError:
+            sk = ""
+        if sk:
+            if sk not in {c["id"] for c in catalog}:
+                catalog.append({"id": sk, "label": sk, "model": "扩展形象", "badge": "皮肤包"})
+            taken_by.setdefault(sk, {"agent_id": aid, "name": str(s.get("name") or aid)})
+    return [
+        {**c, "available": c["id"] not in taken_by, "occupied_by": taken_by.get(c["id"])}
+        for c in catalog
+    ]
+
+
+def _preset_id_of_avatar(av_raw: Any) -> str:
+    if isinstance(av_raw, dict):
+        pid = str(av_raw.get("preset") or "").strip().lower()
+        if pid in AVATAR_PRESETS:
+            return pid
+        rows = av_raw.get("rows")
+        if isinstance(rows, list) and len(rows) == PIXEL_SIZE:
+            for k, p in AVATAR_PRESETS.items():
+                if rows == p["rows"]:
+                    return k
+    elif isinstance(av_raw, str):
+        low = av_raw.strip().lower()
+        if low in AVATAR_PRESETS:
+            return low
+        if low in _SHORT_PRESET_ALIASES:
+            return _SHORT_PRESET_ALIASES[low]
+    return ""
+
+
+def list_avatar_preset_availability(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+) -> list[dict[str, Any]]:
+    excl = str(exclude_agent_id or "").strip().lower()
+    taken_by: dict[str, dict[str, str]] = {}
+    for s in (existing_seats or []):
+        if not isinstance(s, dict):
+            continue
+        aid = str(s.get("agent_id") or "").strip().lower()
+        if not aid or aid == excl:
+            continue
+        pid = _preset_id_of_avatar(s.get("avatar"))
+        if pid:
+            taken_by.setdefault(pid, {"agent_id": aid, "name": str(s.get("name") or aid)})
+    return [
+        {**p, "available": pid not in taken_by, "occupied_by": taken_by.get(pid)}
+        for pid, p in AVATAR_PRESETS.items()
+    ]
+
+
+def pick_free_avatar_preset(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+) -> str:
+    avail = list_avatar_preset_availability(existing_seats, exclude_agent_id=exclude_agent_id)
+    free = [r["id"] for r in avail if r["available"]]
+    return free[0] if free else PRESET_ORDER[len(existing_seats or []) % len(PRESET_ORDER)]
+
+
+def resolve_new_seat_visuals(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+    theme_color: str = "",
+    avatar: Any = None,
+    chibi_skin: str = "",
+    extra_skins: Any = None,
+) -> tuple[str, dict[str, Any], str]:
+    chosen_color, _, _ = pick_free_theme_color(existing_seats, exclude_agent_id=exclude_agent_id, preferred=theme_color)
+    _, extra_ids = _iter_skin_defs(extra_skins)
+    norm_skin = normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra=extra_ids)
+    if norm_skin:
+        sk_rows = list_chibi_skin_availability(existing_seats, exclude_agent_id=exclude_agent_id, extra_skins=extra_skins)
+        sk_hit = next((r for r in sk_rows if r["id"] == norm_skin), None)
+        if sk_hit and not sk_hit["available"]:
+            owner = sk_hit.get("occupied_by") or {}
+            raise ValueError(f"伙伴形象 {sk_hit['label']}({norm_skin}) 已由「{owner.get('name') or owner.get('agent_id')}」选用，请换选其他空闲形象")
+    fb_preset = pick_free_avatar_preset(existing_seats, exclude_agent_id=exclude_agent_id)
+    norm_av = normalize_avatar(avatar, fallback_preset=fb_preset)
+    if avatar not in (None, ""):
+        av_pid = _preset_id_of_avatar(norm_av)
+        if av_pid:
+            av_rows = list_avatar_preset_availability(existing_seats, exclude_agent_id=exclude_agent_id)
+            av_hit = next((r for r in av_rows if r["id"] == av_pid), None)
+            if av_hit and not av_hit["available"]:
+                owner = av_hit.get("occupied_by") or {}
+                raise ValueError(f"像素头像 {av_hit['label']}({av_pid}) 已由「{owner.get('name') or owner.get('agent_id')}」选用，请换选其他空闲头像")
+    return chosen_color, norm_av, norm_skin
+
+
+def apply_seat_profile_visuals(
+    seat: dict[str, Any],
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+    theme_color: str | None = None,
+    avatar: Any = None,
+    chibi_skin: str | None = None,
+    extra_skins: Any = None,
+) -> None:
+    if theme_color is not None and str(theme_color).strip():
+        req_c = normalize_theme_color(theme_color)
+        avail = list_theme_color_availability(existing_seats, exclude_agent_id=exclude_agent_id)
+        row = next((r for r in avail if r["id"] == req_c), None)
+        if row and not row["available"]:
+            owner = row.get("occupied_by") or {}
+            raise ValueError(f"战袍主题色 {row['label']}({req_c}) 已由「{owner.get('name') or owner.get('agent_id')}」占用，请换选其他空闲色")
+        seat["theme_color"] = req_c
+    if avatar is not None:
+        norm_av = normalize_avatar(avatar)
+        prev_rows = (seat.get("avatar") or {}).get("rows") if isinstance(seat.get("avatar"), dict) else None
+        if norm_av.get("rows") != prev_rows:
+            av_pid = _preset_id_of_avatar(norm_av)
+            if av_pid:
+                av_rows = list_avatar_preset_availability(existing_seats, exclude_agent_id=exclude_agent_id)
+                av_hit = next((r for r in av_rows if r["id"] == av_pid), None)
+                if av_hit and not av_hit["available"]:
+                    owner = av_hit.get("occupied_by") or {}
+                    raise ValueError(f"像素头像 {av_hit['label']}({av_pid}) 已由「{owner.get('name') or owner.get('agent_id')}」选用，请换选其他空闲头像")
+        seat["avatar"] = norm_av
+    if chibi_skin is not None:
+        _, extra_ids = _iter_skin_defs(extra_skins)
+        norm_skin = normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra=extra_ids)
+        if norm_skin and norm_skin != str(seat.get("chibi_skin") or "").strip().lower():
+            sk_rows = list_chibi_skin_availability(existing_seats, exclude_agent_id=exclude_agent_id, extra_skins=extra_skins)
+            sk_hit = next((r for r in sk_rows if r["id"] == norm_skin), None)
+            if sk_hit and not sk_hit["available"]:
+                owner = sk_hit.get("occupied_by") or {}
+                raise ValueError(f"伙伴形象 {sk_hit['label']}({norm_skin}) 已由「{owner.get('name') or owner.get('agent_id')}」选用，请换选其他空闲形象")
+        seat["chibi_skin"] = norm_skin
 
 
 def _clean_pixel_row(line: str, row_idx: int) -> str:

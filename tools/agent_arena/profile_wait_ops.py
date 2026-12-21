@@ -51,13 +51,39 @@ def update_pet_profile_op(
             next_av = _av.normalize_avatar(avatar)
         except ValueError as exc:
             raise ArenaValidationError(str(exc), error_code="invalid_avatar") from None
+        prev_rows = (seat.get("avatar") or {}).get("rows") if isinstance(seat.get("avatar"), dict) else None
+        if next_av.get("rows") != prev_rows:
+            av_pid = _av._preset_id_of_avatar(next_av)
+            if av_pid:
+                av_avail = _av.list_avatar_preset_availability(all_seats, exclude_agent_id=seat["agent_id"])
+                av_free = [r["id"] for r in av_avail if r["available"]]
+                av_row = next((r for r in av_avail if r["id"] == av_pid), None)
+                if av_row and not av_row["available"]:
+                    owner = av_row.get("occupied_by") or {}
+                    raise ArenaValidationError(
+                        f"像素头像 {av_pid} 已由席位「{owner.get('name') or owner.get('agent_id')}」选用；当前可选空闲头像: {av_free}",
+                        error_code="avatar_occupied",
+                        details={"occupied_by": owner, "available_avatar_presets": av_free},
+                    )
 
     next_skin: str | None = None
     if chibi_skin is not None:
+        cur_skin = str(seat.get("chibi_skin") or "").strip().lower()
         try:
-            next_skin = _av.normalize_chibi_skin(chibi_skin, allow_empty=True)
+            next_skin = _av.normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra={cur_skin} if cur_skin else None)
         except ValueError as exc:
             raise ArenaValidationError(str(exc), error_code="invalid_chibi_skin") from None
+        if next_skin and next_skin != cur_skin:
+            sk_avail = _av.list_chibi_skin_availability(all_seats, exclude_agent_id=seat["agent_id"])
+            sk_free = [r["id"] for r in sk_avail if r["available"]]
+            sk_row = next((r for r in sk_avail if r["id"] == next_skin), None)
+            if sk_row and not sk_row["available"]:
+                owner = sk_row.get("occupied_by") or {}
+                raise ArenaValidationError(
+                    f"伙伴形象 {next_skin} 已由席位「{owner.get('name') or owner.get('agent_id')}」选用；当前可选空闲形象: {sk_free}",
+                    error_code="chibi_skin_occupied",
+                    details={"occupied_by": owner, "available_chibi_skins": sk_free},
+                )
     clean_name = str(name).strip()[:48] if (name is not None and str(name).strip()) else ""
 
     def _mut(s: dict[str, Any]) -> None:

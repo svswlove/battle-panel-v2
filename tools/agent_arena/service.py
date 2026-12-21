@@ -172,18 +172,12 @@ class ArenaService:
                 raise ArenaValidationError(f"risk_contract 格式错误: {exc}", error_code="invalid_risk_contract") from None
 
         all_seats = self.storage.list_seats()
-        pref_color = str(theme_color or seat.get("theme_color") or "").strip().lower()
         try:
-            chosen_color, conflict_owner, free_colors = _av.pick_free_theme_color(
-                all_seats, exclude_agent_id=seat["agent_id"], preferred=pref_color,
+            chosen_color, norm_av, norm_skin, free_colors, color_notice = _av.resolve_checkin_visuals(
+                all_seats, seat, theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin,
             )
-            norm_av = _av.normalize_avatar(avatar if avatar is not None else seat.get("avatar"))
-            norm_skin = _av.normalize_chibi_skin(chibi_skin if chibi_skin is not None else seat.get("chibi_skin"), allow_empty=True)
         except ValueError as exc:
             raise ArenaValidationError(str(exc), error_code="invalid_visual_profile") from None
-        color_notice = ""
-        if conflict_owner and theme_color:
-            color_notice = f"所选主题色 {pref_color} 已由「{conflict_owner['name']}」占用，已自动为你分配空闲战袍色 {chosen_color}（可调 update_pet_profile 换其他空闲色）。"
 
         uni = self.panel.ensure_live_universe(seat["sim_uid"], seat["name"], agent_id=seat["agent_id"])
         actual_uid = str(uni.get("uid") or seat["sim_uid"])

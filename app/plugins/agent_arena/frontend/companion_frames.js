@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/companion_frames.js · S4.5 沉浸式双态优雅卡片（左键轻盈对话陪伴 × 右键专注看盘陪看，零换装杂讯、零缺字方框、零闪烁原位更新）
 import { esc, fmtNum } from '../../../web/shared/format.js';
-import { extractAvatarRows, renderPixelAvatarSvg, themeColorClass } from './pixel_avatar.js?v=0.9.0';
+import { extractAvatarRows, renderPixelAvatarSvg, themeColorClass } from './pixel_avatar.js?v=0.9.1';
 import {
   CHIBI_SKIN_ORDER,
   CHIBI_SKINS,
@@ -8,12 +8,12 @@ import {
   renderChibiSpriteStack,
   renderPetAvatarImg,
   resolveChibiSkinId,
-} from './companion_sprites.js?v=0.9.0';
+} from './companion_sprites.js?v=0.9.1';
 
-import { COMPANION_MOOD_CSS, renderClashSideBubbleHtml, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml } from './companion_clash.js?v=0.9.0';
-import { COMPANION_REPLY_CARD_CSS, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml } from './companion_reply_card.js?v=0.9.0';
-import { COMPANION_HINTS_CSS, renderHintToastHtml, renderShortcutCardHtml } from './companion_hints.js?v=0.9.0';
-import { COMPANION_SOCIAL_CSS, renderSocialBubbleHtml } from './companion_social.js?v=0.9.0';
+import { COMPANION_MOOD_CSS, renderClashSideBubbleHtml, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml } from './companion_clash.js?v=0.9.1';
+import { COMPANION_REPLY_CARD_CSS, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml } from './companion_reply_card.js?v=0.9.1';
+import { COMPANION_HINTS_CSS, renderHintToastHtml, renderShortcutCardHtml } from './companion_hints.js?v=0.9.1';
+import { COMPANION_SOCIAL_CSS, renderSocialBubbleHtml } from './companion_social.js?v=0.9.1';
 export { CHIBI_SKIN_ORDER, CHIBI_SKINS, pickChibiVoiceLine, resolveChibiSkinId, renderClashSideBubbleHtml, renderClashStripHtml, renderMoodAccessorySvg, renderScoreSignalBubbleHtml, derivePinnedAskCard, formatReplyCardBodyHtml, renderPinnedAskCardHtml, renderHintToastHtml, renderShortcutCardHtml, renderSocialBubbleHtml };
 export const COMPANION_STYLE_ID = 'aa-companion-css';
 export const COMPANION_LAYER_ID = 'aa-companion-layer';

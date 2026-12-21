@@ -1,10 +1,10 @@
-// app/plugins/agent_arena/frontend/pet_view.js · 顶部控制栏、席位招募邀请函（含伴侣形象缔结画廊）与灵魂③（情绪+1张锦囊）
+// app/plugins/agent_arena/frontend/pet_view.js · 顶部控制栏、席位招募邀请函（含伴侣形象防撞车画廊）与席位持仓状态卡片
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { renderCampaignLaunchModal } from './campaign_view.js?v=0.9.0';
-import { renderSpectateHandshakeModal } from './spectate_handshake.js?v=0.9.0';
-import { THEME_COLOR_META, THEME_COLOR_ORDER, labelOfThemeColor, renderChibiSkinGallery, renderProfileModal, themeColorClass } from './pixel_avatar.js?v=0.9.0';
-import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.0';
-import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.0';
+import { renderCampaignLaunchModal } from './campaign_view.js?v=0.9.1';
+import { renderSpectateHandshakeModal } from './spectate_handshake.js?v=0.9.1';
+import { THEME_COLOR_META, THEME_COLOR_ORDER, labelOfThemeColor, renderChibiSkinGallery, renderProfileModal, themeColorClass } from './pixel_avatar.js?v=0.9.1';
+import { CHIBI_SKINS, renderPetAvatarImg, resolveChibiSkinId } from './companion_sprites.js?v=0.9.1';
+import { renderSkinPacksModal } from './skin_pack_modal.js?v=0.9.1';
 
 function resolveSeatStatusBadge(seat) {
   if (!seat) return { text: '⚪ 暂无席位', cls: '', lost: false };
@@ -24,17 +24,10 @@ const STYLE_LABELS = {
 
 export function renderTopbar(state) {
   const seats = Array.isArray(state?.seats) ? state.seats : [];
-  const activeId = state?.active_agent_id || '';
+  const activeId = state?.active_agent_id || state?.seat?.agent_id || '';
   const seat = state?.seat || null;
   const st = resolveSeatStatusBadge(seat);
   const sbTitle = seat?.session_binding?.label || '';
-  const opts = seats.length
-    ? seats.map((s) => `<option value="${esc(s.agent_id)}"${s.agent_id === activeId ? ' selected' : ''}>${esc(s.name)} (${esc(s.agent_id)})</option>`).join('')
-    : '<option value="">尚未招募席位</option>';
-  const skinId = seat ? resolveChibiSkinId(seat.chibi_skin || '', seat) : 'whale';
-  const avLead = seat
-    ? `<button type="button" class="aa-av-btn ${themeColorClass(seat.theme_color)}" data-aa-act="open-profile" title="席位档案与 K 线战袍色（${esc(seat.theme_color_label || labelOfThemeColor(seat.theme_color))}）">${renderPetAvatarImg(skinId, { size: 20 })}</button>`
-    : '<span>🐾</span>';
   const menuItems = seat ? `
     ${seat.status === 'PAUSED'
       ? `<button type="button" class="aa-menu-item" data-aa-act="toggle-pause-seat" data-aa-agent="${esc(seat.agent_id)}" data-aa-paused="0">▶ 恢复参战</button>`
@@ -52,27 +45,27 @@ export function renderTopbar(state) {
     <button type="button" class="aa-menu-item" data-aa-act="disable-arena">🔇 关闭桌宠陪伴（纯看盘）</button>
   `;
 
-  const deskItems = seats.map((s) => {
+  const deskItems = seats.map((s, idx) => {
     const onDesk = s.desktop_enabled !== false;
-    const sSkin = resolveChibiSkinId(s.chibi_skin || '', s);
-    return `<label class="aa-desk-chip ${themeColorClass(s.theme_color)}${onDesk ? ' is-on' : ''}" title="勾选后在桌面常驻显示 ${esc(s.name)}"><input type="checkbox" data-aa-desk-toggle="${esc(s.agent_id)}"${onDesk ? ' checked' : ''}>${renderPetAvatarImg(sSkin, { size: 15 })}<span>${esc(s.name)}</span></label>`;
+    const isActive = s.agent_id === activeId;
+    const sSkin = resolveChibiSkinId(s.chibi_skin || '', s, idx);
+    const pauseTag = s.status === 'PAUSED' ? ' · 休战中' : '';
+    return `<div class="aa-desk-chip ${themeColorClass(s.theme_color, idx)}${onDesk ? ' is-on' : ''}${isActive ? ' is-active' : ''}"><label class="aa-desk-chk" title="勾选在桌面常驻显示 ${esc(s.name)}"><input type="checkbox" data-aa-desk-toggle="${esc(s.agent_id)}"${onDesk ? ' checked' : ''} aria-label="桌面常驻显示 ${esc(s.name)}"></label><button type="button" class="aa-desk-pick" data-aa-act="select-seat" data-aa-keep-tab="1" data-aa-agent="${esc(s.agent_id)}" aria-current="${isActive ? 'true' : 'false'}" title="点击切换查看「${esc(s.name)}」(${esc(s.agent_id)})${pauseTag}">${renderPetAvatarImg(sSkin, { size: 15 })}<span>${esc(s.name)}</span></button></div>`;
   }).join('');
   const deskBarHtml = seats.length
-    ? `<div class="aa-desk-bar" role="group" aria-label="桌面常驻宠物"><span class="aa-sub">🖥️ 桌面常驻：</span>${deskItems}</div>`
+    ? `<div class="aa-desk-bar" role="group" aria-label="伙伴切换与桌面常驻"><span class="aa-sub">🖥️ 伙伴常驻 / 点击切换：</span>${deskItems}</div>`
     : '';
 
   return `
     <header class="aa-topbar">
       <div class="aa-topbar-l">
-        <h2 class="aa-title">${avLead} AI 伙伴管理台</h2>
-        <select class="aa-sel" data-aa-seat-sel aria-label="切换席位">${opts}</select>
+        <h2 class="aa-title"><span aria-hidden="true">🐾</span> AI 伙伴管理台</h2>
         <span class="aa-badge ${st.cls}"${sbTitle ? ` title="${esc(sbTitle)}"` : ''}>${esc(st.text)}</span>
         ${seat?.status === 'PAUSED' ? `<button type="button" class="aa-btn mini" data-aa-act="toggle-pause-seat" data-aa-agent="${esc(seat.agent_id)}" data-aa-paused="0">▶ 恢复参战</button>` : ''}
         ${st.lost ? `<button type="button" class="aa-btn mini warn" data-aa-act="copy-resume">🔄 换新会话接续</button>` : ''}
       </div>
       <div class="aa-topbar-r">
         <button type="button" class="aa-btn primary" data-aa-act="open-recruit">+ 招募席位</button>
-        ${seat ? `<button type="button" class="aa-btn" data-aa-act="open-campaign-launch">🕰️ 发起战役</button>` : ''}
         <button type="button" class="aa-btn aa-icon-btn" data-aa-act="refresh" title="刷新状态" aria-label="刷新状态">↻</button>
         <details class="aa-more">
           <summary class="aa-btn" title="席位管理与更多操作">⋯ 管理</summary>
@@ -88,7 +81,6 @@ export function renderPetSoulCard(state) {
   const seat = state?.seat;
   const mood = state?.mood || { emoji: '🐾', label: '待招募', diary: '点击上方「招募席位」生成专属邀请函迎入外部 Agent。' };
   const acct = state?.account || null;
-  const lf = state?.lifeline || { daily_limit: 1, used_today: false, remaining: 1 };
   const ap = seat?.ap || { daily_budget: 8, used_today: 0, remaining: 8 };
   const apPct = ap.daily_budget > 0 ? Math.round((ap.remaining / ap.daily_budget) * 100) : 0;
 
@@ -135,8 +127,6 @@ export function renderPetSoulCard(state) {
       }).join('')
     : `<div class="aa-sub">${acct ? '当前空仓，静待猎物。' : '模拟账本尚未初始化（宠物完成首次报到后自动建立）。'}</div>`;
 
-  const lfDisabled = lf.used_today ? 'disabled' : '';
-  const lfUsedMsg = lf.used_today && lf.last_used?.payload?.message ? `今日已用：${lf.last_used.payload.message}` : '';
   const ob = seat.onboarding || {};
   const showObBadge = Boolean(ob.badge && (ob.graduated || (ob.completed_stages || []).length > 0 || (ob.mode && ob.mode !== 'standard')));
   const styleLabel = state?.style_meta?.label || STYLE_LABELS[seat.style_profile] || '全能均衡';
@@ -180,19 +170,6 @@ export function renderPetSoulCard(state) {
         </div>
       </div>
       <div class="aa-list">${posHtml}</div>
-      <div class="aa-card-hd" style="margin-top:4px">
-        <span class="aa-sub"><strong>🧧 每日 1 张师父锦囊</strong>（余 ${lf.remaining}/${lf.daily_limit}）</span>
-        ${lfUsedMsg ? `<span class="aa-sub">${esc(lfUsedMsg)}</span>` : ''}
-      </div>
-      <form class="aa-form-row" data-aa-lifeline-form autocomplete="off">
-        <select class="aa-sel" name="lifeline_type" ${lfDisabled} aria-label="锦囊类型">
-          <option value="block_hint">🛑 拦单风控提示</option>
-          <option value="clue_drop">💡 塞一条观察线索</option>
-        </select>
-        <input class="aa-input" name="ts_code" autocomplete="off" spellcheck="false" placeholder="标的(可选如000001.SZ)" style="flex:0 1 135px" ${lfDisabled}>
-        <input class="aa-input" name="message" autocomplete="off" spellcheck="false" placeholder="给宠物的一句轻量干预锦囊…" required ${lfDisabled}>
-        <button type="submit" class="aa-btn" ${lfDisabled}>${lf.used_today ? '今日已用' : '发锦囊'}</button>
-      </form>
     </section>
   `;
 }
@@ -233,7 +210,17 @@ export function renderModal(modal, state = null) {
   }
   if (modal.kind === 'recruit') {
     const draftSkin = String(modal.draftSkin || '');
-    const colorOpts = `<option value="">自动分配空闲战袍色（宠物报到时也可自选）</option>` + THEME_COLOR_ORDER.map((id) => `<option value="${id}">${THEME_COLOR_META[id].label} (${id})</option>`).join('');
+    const seats = Array.isArray(state?.seats) ? state.seats : [];
+    const takenColors = new Map();
+    for (const s of seats) {
+      if (s?.agent_id && String(s.status || '').toUpperCase() !== 'PAUSED' && s.theme_color) {
+        takenColors.set(String(s.theme_color).toLowerCase(), String(s.name || s.agent_id));
+      }
+    }
+    const colorOpts = `<option value="">自动分配空闲战袍色（宠物报到时也可自选）</option>` + THEME_COLOR_ORDER.map((id) => {
+      const owner = takenColors.get(id);
+      return `<option value="${id}"${owner ? ' disabled' : ''}>${THEME_COLOR_META[id].label} (${id})${owner ? ` · ${esc(owner)}占用` : ''}</option>`;
+    }).join('');
     return `
       <div class="aa-modal">
         <div class="aa-card-hd">
@@ -253,8 +240,8 @@ export function renderModal(modal, state = null) {
             </div>
           </div>
           <div class="aa-field">
-            <label>缔结伴侣形象（随邀请函一并定型，入场后隐藏换装面板）</label>
-            ${renderChibiSkinGallery(draftSkin, 'data-aa-pick-recruit-skin', true)}
+            <label>缔结伴侣形象（防撞车互斥，已被其他伙伴选用的形象不可重复选择）</label>
+            ${renderChibiSkinGallery(draftSkin, 'data-aa-pick-recruit-skin', true, { seats, chibiSkins: state?.chibi_skins, excludeAgentId: '' })}
           </div>
           <div class="aa-field">
             <label>入场引导档位（纯本地 Skill 封印 · 免配 MCP · 零置顶记忆污染）</label>
@@ -294,7 +281,7 @@ export function renderModal(modal, state = null) {
   const inviteSkin = modal.isInvite && seat ? (modal.inviteSkin !== undefined ? modal.inviteSkin : (seat.chibi_skin || '')) : '';
   const inviteSkinMeta = inviteSkin && CHIBI_SKINS[inviteSkin] ? CHIBI_SKINS[inviteSkin] : null;
   const inviteSkinHtml = (modal.isInvite && seat)
-    ? `<details class="aa-hs-fold" data-aa-invite-skin-fold><summary>${inviteSkinMeta ? `🔒 邀请函已缔结形象：${esc(inviteSkinMeta.label)}（${esc(inviteSkinMeta.model)} · 点此在发函前调整，选完自动收起）` : '✨ 邀请函伴侣形象：由受邀 AI 报到时按自身模型认领（点此可直接指定，选完自动收起）'}</summary>${renderChibiSkinGallery(inviteSkin, 'data-aa-pick-invite-skin', true)}</details>`
+    ? `<details class="aa-hs-fold" data-aa-invite-skin-fold><summary>${inviteSkinMeta ? `🔒 邀请函已缔结形象：${esc(inviteSkinMeta.label)}（${esc(inviteSkinMeta.model)} · 点此在发函前调整，选完自动收起）` : '✨ 邀请函伴侣形象：由受邀 AI 报到时按自身模型认领空闲形象（点此可直接指定，选完自动收起）'}</summary>${renderChibiSkinGallery(inviteSkin, 'data-aa-pick-invite-skin', true, { seats: state?.seats, chibiSkins: state?.chibi_skins, excludeAgentId: seat.agent_id })}</details>`
     : '';
   return `
     <div class="aa-modal">

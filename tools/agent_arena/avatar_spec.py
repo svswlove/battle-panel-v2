@@ -296,6 +296,150 @@ def pick_free_theme_color(
     return chosen, None, free_ids
 
 
+def list_chibi_skin_availability(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+) -> list[dict[str, Any]]:
+    excl = str(exclude_agent_id or "").strip().lower()
+    catalog: list[dict[str, str]] = [dict(c) for c in CHIBI_SKINS]
+    seen = {c["id"] for c in catalog}
+    taken_by: dict[str, dict[str, str]] = {}
+    for s in (existing_seats or []):
+        if not isinstance(s, dict):
+            continue
+        aid = str(s.get("agent_id") or "").strip().lower()
+        if not aid or aid == excl:
+            continue
+        raw_sk = str(s.get("chibi_skin") or "").strip().lower()
+        if not raw_sk:
+            continue
+        try:
+            sk = normalize_chibi_skin(raw_sk, allow_empty=True, allowed_extra={raw_sk})
+        except ValueError:
+            sk = ""
+        if sk:
+            if sk not in seen:
+                seen.add(sk)
+                catalog.append({"id": sk, "label": sk, "model": "扩展形象", "badge": "皮肤包"})
+            taken_by.setdefault(sk, {"agent_id": aid, "name": str(s.get("name") or aid)})
+    return [
+        {**c, "available": c["id"] not in taken_by, "occupied_by": taken_by.get(c["id"])}
+        for c in catalog
+    ]
+
+
+def pick_free_chibi_skin(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+    preferred: str = "",
+    allowed_extra: set[str] | frozenset[str] | None = None,
+) -> tuple[str, dict[str, str] | None, list[str]]:
+    avail_rows = list_chibi_skin_availability(existing_seats, exclude_agent_id=exclude_agent_id)
+    free_ids = [r["id"] for r in avail_rows if r["available"]]
+    norm_pref = normalize_chibi_skin(preferred, allow_empty=True, allowed_extra=allowed_extra)
+    if not norm_pref:
+        return "", None, free_ids
+    hit = next((r for r in avail_rows if r["id"] == norm_pref), None)
+    if hit and not hit["available"]:
+        fallback = free_ids[0] if free_ids else ""
+        return fallback, hit.get("occupied_by"), free_ids
+    return norm_pref, None, free_ids
+
+
+def _preset_id_of_avatar(av_raw: Any) -> str:
+    if isinstance(av_raw, dict):
+        pid = str(av_raw.get("preset") or "").strip().lower()
+        if pid in AVATAR_PRESETS:
+            return pid
+        rows = av_raw.get("rows")
+        if isinstance(rows, list) and len(rows) == PIXEL_SIZE:
+            for k, p in AVATAR_PRESETS.items():
+                if rows == p["rows"]:
+                    return k
+    elif isinstance(av_raw, str):
+        low = av_raw.strip().lower()
+        if low in AVATAR_PRESETS:
+            return low
+        if low in _SHORT_PRESET_ALIASES:
+            return _SHORT_PRESET_ALIASES[low]
+    return ""
+
+
+def list_avatar_preset_availability(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+) -> list[dict[str, Any]]:
+    excl = str(exclude_agent_id or "").strip().lower()
+    taken_by: dict[str, dict[str, str]] = {}
+    for s in (existing_seats or []):
+        if not isinstance(s, dict):
+            continue
+        aid = str(s.get("agent_id") or "").strip().lower()
+        if not aid or aid == excl:
+            continue
+        pid = _preset_id_of_avatar(s.get("avatar"))
+        if pid:
+            taken_by.setdefault(pid, {"agent_id": aid, "name": str(s.get("name") or aid)})
+    return [
+        {**p, "available": pid not in taken_by, "occupied_by": taken_by.get(pid)}
+        for pid, p in AVATAR_PRESETS.items()
+    ]
+
+
+def pick_free_avatar(
+    existing_seats: list[dict[str, Any]] | None,
+    *,
+    exclude_agent_id: str = "",
+    requested_avatar: Any = None,
+    current_avatar: Any = None,
+) -> tuple[dict[str, Any], dict[str, str] | None]:
+    avail = list_avatar_preset_availability(existing_seats, exclude_agent_id=exclude_agent_id)
+    free_ids = [r["id"] for r in avail if r["available"]]
+    fb = free_ids[0] if free_ids else PRESET_ORDER[len(existing_seats or []) % len(PRESET_ORDER)]
+    norm_av = normalize_avatar(requested_avatar if requested_avatar is not None else current_avatar, fallback_preset=fb)
+    if requested_avatar is not None:
+        pid = _preset_id_of_avatar(norm_av)
+        hit = next((r for r in avail if r["id"] == pid), None) if pid else None
+        if hit and not hit["available"]:
+            return normalize_avatar(fb), hit.get("occupied_by")
+    return norm_av, None
+
+
+def resolve_checkin_visuals(
+    all_seats: list[dict[str, Any]],
+    seat: dict[str, Any],
+    *,
+    theme_color: str | None = None,
+    avatar: Any = None,
+    chibi_skin: str | None = None,
+) -> tuple[str, dict[str, Any], str, list[str], str]:
+    pref_color = str(theme_color or seat.get("theme_color") or "").strip().lower()
+    cur_skin = str(seat.get("chibi_skin") or "").strip().lower()
+    req_skin = chibi_skin if chibi_skin is not None else cur_skin
+    chosen_color, conflict_owner, free_colors = pick_free_theme_color(
+        all_seats, exclude_agent_id=seat["agent_id"], preferred=pref_color,
+    )
+    norm_av, av_conflict_owner = pick_free_avatar(
+        all_seats, exclude_agent_id=seat["agent_id"],
+        requested_avatar=avatar, current_avatar=seat.get("avatar"),
+    )
+    norm_skin, skin_conflict_owner, _ = pick_free_chibi_skin(
+        all_seats, exclude_agent_id=seat["agent_id"], preferred=req_skin,
+        allowed_extra={cur_skin} if cur_skin else None,
+    )
+    notices: list[str] = []
+    if conflict_owner and theme_color:
+        notices.append(f"所选主题色 {pref_color} 已由「{conflict_owner['name']}」占用，已自动分配空闲色 {chosen_color}。")
+    if skin_conflict_owner and chibi_skin:
+        notices.append(f"所选伙伴形象 {chibi_skin} 已由「{skin_conflict_owner['name']}」选用，已自动分配空闲形象 {norm_skin or '默认'}。")
+    if av_conflict_owner and avatar is not None:
+        notices.append(f"所选像素头像已由「{av_conflict_owner['name']}」选用，已自动分配空闲头像 {norm_av.get('preset') or '默认'}。")
+    return chosen_color, norm_av, norm_skin, free_colors, " ".join(notices)
+
+
 def _clean_pixel_row(line: str, row_idx: int) -> str:
     s = str(line or "").strip("\r\n")
     if len(s) != PIXEL_SIZE:

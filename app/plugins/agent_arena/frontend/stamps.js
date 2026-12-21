@@ -1,5 +1,5 @@
 // app/plugins/agent_arena/frontend/stamps.js · 小鱼干/木鱼飘字动画与防抖批量提交辅助
-import { WOODFISH_ICON_SVG } from './homework.js?v=0.9.0';
+import { WOODFISH_ICON_SVG } from './homework.js?v=0.9.1';
 
 export function spawnFloatPop(layer, ev, btn, action, popTimers, isUnmountedFn) {
   if (!layer || isUnmountedFn()) return;

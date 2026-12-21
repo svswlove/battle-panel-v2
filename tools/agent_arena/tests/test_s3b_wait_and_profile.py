@@ -43,16 +43,20 @@ def test_invite_theme_colors_collision_and_custom_pixel_avatar(tmp_path: Path) -
     inv2 = render_invite_prompt(s2, tok2, existing_seats=storage.list_seats())
     assert "已被占用" in inv2 and "amber" in inv2 and "16×16" in inv2 and "wait_until_market_time" in inv2
 
-    # 报到时若抢占已被占用的 amber，优雅顺延空闲色并返回提示
-    ck1 = svc.arena_checkin(tok1, theme_color="amber", avatar="pixel_cat")
-    assert ck1["theme_color"] == "amber"
-    ck2 = svc.arena_checkin(tok2, theme_color="amber", avatar="pixel_fox")
-    assert ck2["theme_color"] != "amber"
-    assert "占用" in ck2["theme_color_notice"]
+    # 报到时若抢占已被占用的 amber / whale / pixel_cat，优雅顺延空闲色、空闲形象与空闲头像预设并返回提示
+    ck1 = svc.arena_checkin(tok1, theme_color="amber", chibi_skin="whale", avatar="pixel_cat")
+    assert ck1["theme_color"] == "amber" and ck1["chibi_skin"] == "whale" and ck1["avatar"]["preset"] == "pixel_cat"
+    ck2 = svc.arena_checkin(tok2, theme_color="amber", chibi_skin="whale", avatar="pixel_cat")
+    assert ck2["theme_color"] != "amber" and ck2["chibi_skin"] != "whale" and ck2["avatar"]["preset"] != "pixel_cat"
+    assert "占用" in ck2["theme_color_notice"] and "伙伴形象" in ck2["theme_color_notice"] and "像素头像" in ck2["theme_color_notice"]
 
-    # update_pet_profile 显式撞色拦截，换空闲色与自绘 16×16 网格放行
+    # update_pet_profile 显式撞色、撞伙伴形象或撞像素头像预设均拦截，换空闲项与自绘 16×16 网格放行
     with pytest.raises(ArenaValidationError, match="已由席位"):
         svc.update_pet_profile(tok2, theme_color="amber")
+    with pytest.raises(ArenaValidationError, match="伙伴形象"):
+        svc.update_pet_profile(tok2, chibi_skin="whale")
+    with pytest.raises(ArenaValidationError, match="像素头像"):
+        svc.update_pet_profile(tok2, avatar="pixel_cat")
 
     custom_rows = ["..PPPPPPPPPPPP.."] * 16
     prof = svc.update_pet_profile(tok2, theme_color="violet", avatar={"rows": custom_rows}, name="紫衣灵狐")

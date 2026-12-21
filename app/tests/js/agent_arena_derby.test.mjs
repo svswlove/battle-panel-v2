@@ -16,6 +16,9 @@ import {
 } from '../../plugins/agent_arena/frontend/derby_view.js';
 import { renderCampaignLaunchModal, renderCampaignTabs } from '../../plugins/agent_arena/frontend/campaign_view.js';
 import { buildSpectateDockHtml } from '../../plugins/agent_arena/frontend/spectate_overlay_view.js';
+import { renderModal, renderPetSoulCard, renderTopbar } from '../../plugins/agent_arena/frontend/pet_view.js';
+import { renderHomeworkCard } from '../../plugins/agent_arena/frontend/homework.js';
+import { renderProfileModal } from '../../plugins/agent_arena/frontend/pixel_avatar.js';
 
 const SAMPLE_TRACK = {
   available: true,
@@ -91,27 +94,29 @@ test('drawDerbyChart renders multi-pet lines with semantic CSS tokens and cleans
 
 test('renderCampaignTabs, renderDerbyWorkspace, unified renderCampaignLaunchModal and spectate peer switcher output clean Chinese UI', () => {
   const state = {
-    seat: { agent_id: 'alpha_cat', name: '猛虎猫', status: 'ONLINE' },
+    active_agent_id: 'alpha_cat',
+    seat: { agent_id: 'alpha_cat', name: '猛虎猫', status: 'ONLINE', chibi_skin: 'whale', theme_color: 'amber' },
     seats: [
-      { agent_id: 'alpha_cat', name: '猛虎猫', status: 'ONLINE' },
-      { agent_id: 'beta_turtle', name: '玄武龟', status: 'ONLINE' },
+      { agent_id: 'alpha_cat', name: '猛虎猫', status: 'ONLINE', chibi_skin: 'whale', theme_color: 'amber' },
+      { agent_id: 'beta_turtle', name: '玄武龟', status: 'ONLINE', chibi_skin: 'gemini', theme_color: 'cyan' },
     ],
-    derby_brief: { seat_count: 2, active_replay_seats: 2, crossfire_count: 2 },
+    derby_brief: { seat_count: 2, active_replay_seats: 2, crossfire_count: 2, total_campaigns: 3 },
   };
   const tabsHtml = renderCampaignTabs(state, 'derby');
-  assert.match(tabsHtml, /多宠同台竞技/);
-  assert.match(tabsHtml, /2宠 · 交火 2/);
+  assert.match(tabsHtml, /实盘战绩/);
+  assert.match(tabsHtml, /副本训练战绩/);
+  assert.match(tabsHtml, /2宠参训中/);
 
   const derby = {
-    scope: 'live',
+    scope: 'campaign',
     seat_count: 2,
-    selected_window: '',
-    campaign_windows: [],
+    selected_window: '20261210',
+    campaign_windows: [{ window_key: '20261210', label: '2026-12-10 起 · 冰点反核（2宠参赛）' }],
     track: SAMPLE_TRACK,
     diversity: { status: 'diverse', tone: 'up', summary: '风格错位清晰：进攻端「猛虎猫」（单票≤45%）vs 稳健端「玄武龟」（单票≤20%）' },
     leaderboard: [
-      { rank: 1, slot_idx: 0, agent_id: 'alpha_cat', name: '猛虎猫', status: 'ONLINE', mood_emoji: '🔥', participating: true, equity: 108000, return_pct: 8.0, excess_vs_sh_pct: 6.0, max_drawdown_pct: 1.2, win_rate_pct: 100.0, trade_count: 2, discipline_1r_rate_pct: 100.0, risk_contract: { declared: true, source_label: '自报契约', style_label: '短线游资', max_single_pct: 45, max_total_pct: 95, max_1r_pct: 7 }, active_replay: { replay_uid: 'tm_1', day_index: 2, campaign_days: 5 } },
-      { rank: 2, slot_idx: 1, agent_id: 'beta_turtle', name: '玄武龟', status: 'SLEEPING', mood_emoji: '🧘', participating: true, equity: 101000, return_pct: 1.0, excess_vs_sh_pct: -1.0, max_drawdown_pct: 0.5, win_rate_pct: 50.0, trade_count: 2, discipline_1r_rate_pct: 100.0, risk_contract: { declared: false, source_label: '流派初设', style_label: '价值波段', max_single_pct: 35, max_total_pct: 90, max_1r_pct: 12 }, active_replay: { replay_uid: 'tm_2', day_index: 2, campaign_days: 5 } },
+      { rank: 1, slot_idx: 0, agent_id: 'alpha_cat', name: '猛虎猫', status: 'ONLINE', mood_emoji: '🔥', participating: true, equity: 108000, return_pct: 8.0, excess_vs_sh_pct: 6.0, max_drawdown_pct: 1.2, win_rate_pct: 100.0, trade_count: 2, discipline_1r_rate_pct: 100.0, career: { finished_count: 2, active_count: 1, avg_return_pct: 5.2, best_return_pct: 8.0 }, risk_contract: { declared: true, source_label: '自报契约', style_label: '短线游资', max_single_pct: 45, max_total_pct: 95, max_1r_pct: 7 }, active_replay: { replay_uid: 'tm_1', day_index: 2, campaign_days: 5 } },
+      { rank: 2, slot_idx: 1, agent_id: 'beta_turtle', name: '玄武龟', status: 'SLEEPING', mood_emoji: '🧘', participating: true, equity: 101000, return_pct: 1.0, excess_vs_sh_pct: -1.0, max_drawdown_pct: 0.5, win_rate_pct: 50.0, trade_count: 2, discipline_1r_rate_pct: 100.0, career: { finished_count: 1, active_count: 1, avg_return_pct: 1.0, best_return_pct: 1.0 }, risk_contract: { declared: false, source_label: '流派初设', style_label: '价值波段', max_single_pct: 35, max_total_pct: 90, max_1r_pct: 12 }, active_replay: { replay_uid: 'tm_2', day_index: 2, campaign_days: 5 } },
     ],
     crossfire: {
       summary: { total: 2, head_on: 1, reject_slap: 1, co_hold: 0, sentinel_clash: 0 },
@@ -124,12 +129,14 @@ test('renderCampaignTabs, renderDerbyWorkspace, unified renderCampaignLaunchModa
 
   assert.equal(filterCrossfireItems(derby.crossfire.items, 'head_on').length, 1);
   const html = renderDerbyWorkspace(state, derby, { benchMode: 'both', cfFilter: 'all', spectateUid: 'tm_1' });
-  assert.match(html, /多宠净值赛马跑道/);
-  assert.match(html, /赛马龙虎榜与自报风控契约分野/);
-  assert.match(html, /同票交火警报台/);
+  assert.match(html, /副本训练净值走势/);
+  assert.match(html, /伙伴副本训练战绩榜与风控契约分野/);
+  assert.match(html, /完赛 2 场/);
+  assert.match(html, /同副本同票交锋复盘/);
   assert.match(html, /自报契约 · 短线游资/);
   assert.match(html, /反手对狙 · 物理接盘/);
   assert.match(html, /弃子打脸 · 审美分歧/);
+  assert.doesNotMatch(html, /set-derby-scope/);
 
   const visible = html.replace(/<[^>]+>/g, ' ');
   assert.equal(visible.includes('head_on'), false);
@@ -168,4 +175,40 @@ test('renderCampaignTabs, renderDerbyWorkspace, unified renderCampaignLaunchModa
   });
   assert.match(dockHtml, /点击秒切全景视角跟随/);
   assert.match(dockHtml, /data-sp-switch-agent="beta_turtle"/);
+  assert.doesNotMatch(dockHtml, /toggle-lifeline|aa-sp-lf-box/);
+
+  // 顶栏移除冗余下拉框与发起战役，底部胶囊拆为左勾常驻 + 右点切换；主面板去掉师父锦囊并保留轻投喂；伙伴形象互斥防撞车
+  const topHtml = renderTopbar(state);
+  assert.doesNotMatch(topHtml, /data-aa-seat-sel/);
+  assert.doesNotMatch(topHtml, /open-campaign-launch/);
+  assert.match(topHtml, /data-aa-desk-toggle="alpha_cat"/);
+  assert.match(topHtml, /data-aa-act="select-seat" data-aa-keep-tab="1" data-aa-agent="beta_turtle"/);
+  assert.match(topHtml, /aa-desk-chip[^"]*is-active/);
+
+  const soulHtml = renderPetSoulCard(state);
+  assert.doesNotMatch(soulHtml, /data-aa-lifeline-form|师父锦囊/);
+  const hwHtml = renderHomeworkCard(state, {});
+  assert.match(hwHtml, /data-aa-feed-form/);
+  assert.match(hwHtml, /轻投喂/);
+
+  const recLockHtml = renderModal({ kind: 'recruit', draftSkin: '' }, state);
+  assert.match(recLockHtml, /猛虎猫已选/);
+  assert.match(recLockHtml, /玄武龟已选/);
+  assert.doesNotMatch(recLockHtml, /data-aa-pick-recruit-skin="whale"/);
+  assert.doesNotMatch(recLockHtml, /data-aa-pick-recruit-skin="gemini"/);
+  assert.match(recLockHtml, /data-aa-pick-recruit-skin="qwen"/);
+
+  const profLockHtml = renderProfileModal({ kind: 'profile' }, state);
+  assert.match(profLockHtml, /data-aa-pick-profile-skin="whale"/);
+  assert.doesNotMatch(profLockHtml, /data-aa-pick-profile-skin="gemini"/);
+  assert.match(profLockHtml, /玄武龟已选/);
+
+  // 空 chibi_skin（自动认领）席位打开档案弹窗时隐藏域保持空串，不误填他人已占用的派生形象
+  const autoSeatState = {
+    ...state,
+    active_agent_id: 'gamma_auto',
+    seat: { agent_id: 'gamma_auto', name: '鲸鱼三号', status: 'ONLINE', chibi_skin: '', theme_color: 'cobalt' },
+  };
+  const autoProfHtml = renderProfileModal({ kind: 'profile' }, autoSeatState);
+  assert.match(autoProfHtml, /name="chibi_skin" value=""/);
 });

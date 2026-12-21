@@ -1,6 +1,6 @@
-// app/plugins/agent_arena/frontend/performance_view.js · 单宠战绩看板、纪律审计与流派哨兵视图
+// app/plugins/agent_arena/frontend/performance_view.js · 单宠实盘战绩看板、实盘纪律审计与流派哨兵视图
 import { esc, fmtNum, pct, clsSign } from '../../../web/shared/format.js';
-import { formatHoverSummary } from './perf_chart.js?v=0.9.0';
+import { formatHoverSummary } from './perf_chart.js?v=0.9.1';
 
 const DISC_FILTERS = [
   { id: 'all', label: '全部记录' },
@@ -53,7 +53,7 @@ function renderCurveCard(curve, discSum, benchMode, hoverIdx) {
     <section class="aa-card">
       <div class="aa-card-hd">
         <div class="aa-form-row">
-          <h3 class="aa-card-t">📈 单宠净值走势曲线（对比大盘基准）</h3>
+          <h3 class="aa-card-t">📈 实盘净值走势曲线（对比大盘基准）</h3>
           <span class="aa-sub">上证指数 · 全A等权</span>
         </div>
         <div class="aa-form-row">${modeBtns}</div>
@@ -97,61 +97,37 @@ function renderCurveCard(curve, discSum, benchMode, hoverIdx) {
 
 function renderArchiveCard(archive) {
   const live = archive?.live || {};
-  const camp = archive?.campaign || {};
-  const dojo = archive?.dojo || {};
   const ov = archive?.overall || {};
   const diffCls = clsSign(ov.total_equity_diff, 'aa-up', 'aa-down');
+  const retCls = clsSign(live.return_pct, 'aa-up', 'aa-down');
+  const alphaCls = clsSign(live.avg_pick_alpha_pct, 'aa-up', 'aa-down');
 
   return `
     <section class="aa-card">
       <div class="aa-card-hd">
-        <h3 class="aa-card-t">🏆 多维度战绩档案（实盘 × 全景战役 × 双盲道场）</h3>
+        <h3 class="aa-card-t">🏅 实盘交易档案与选股成色</h3>
         <div class="aa-form-row">
-          <span class="aa-sub">累计决策 <strong>${esc(ov.total_decisions || 0)}</strong> 次</span>
-          <span class="aa-sub">1R 合规 <strong>${ov.discipline_1r_rate_pct != null ? `${fmtNum(ov.discipline_1r_rate_pct, 1)}%` : '—'}</strong></span>
           <span class="aa-sub">违纪净值差 <strong class="aa-num ${diffCls}">${fmtYuanDiff(ov.total_equity_diff)}</strong></span>
+          <button type="button" class="aa-btn mini" data-aa-act="switch-tab" data-aa-tab="derby">查看副本训练战绩 →</button>
         </div>
       </div>
-
-      <div class="aa-tbl-wrap">
-        <table class="aa-hw-tbl">
-          <thead>
-            <tr>
-              <th>考核维度</th>
-              <th class="num">规模 / 场次</th>
-              <th class="num">收益率</th>
-              <th class="num">胜率 / 优良率</th>
-              <th class="num">最大回撤</th>
-              <th class="num">核心亮点与风险</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>📡 实盘模拟</strong></td>
-              <td class="num">${live.trade_count || 0} 笔成交 / ${live.pass_count || 0} 观望</td>
-              <td class="num ${clsSign(live.return_pct, 'aa-up', 'aa-down')}"><strong>${live.return_pct != null ? pct(live.return_pct) : '—'}</strong></td>
-              <td class="num">${live.win_rate_pct != null ? `${fmtNum(live.win_rate_pct, 1)}% (${live.win_trades}/${live.closed_trades})` : '待平仓'}</td>
-              <td class="num">${live.max_drawdown_pct != null ? `${fmtNum(live.max_drawdown_pct, 2)}%` : '—'}</td>
-              <td class="num">选股超额 ${live.avg_pick_alpha_pct != null ? pct(live.avg_pick_alpha_pct) : '—'} · 幻觉 ${live.hallucinated_count || 0}</td>
-            </tr>
-            <tr>
-              <td><strong>🕰️ 全景模拟战役</strong></td>
-              <td class="num">完赛 ${camp.finished_count || 0} 场${camp.active_count ? ' (+1进行中)' : ''}</td>
-              <td class="num ${clsSign(camp.avg_return_pct, 'aa-up', 'aa-down')}"><strong>${camp.avg_return_pct != null ? `均 ${pct(camp.avg_return_pct)}` : '—'}</strong></td>
-              <td class="num">${camp.win_rate_pct != null ? `${fmtNum(camp.win_rate_pct, 1)}%` : '—'}</td>
-              <td class="num">${camp.avg_max_drawdown_pct != null ? `${fmtNum(camp.avg_max_drawdown_pct, 2)}%` : '—'}</td>
-              <td class="num">最佳 ${camp.best_return_pct != null ? pct(camp.best_return_pct) : '—'} · 违纪 ${camp.total_violations || 0}</td>
-            </tr>
-            <tr>
-              <td><strong>🥋 双盲道场快测</strong></td>
-              <td class="num">已揭晓 ${dojo.revealed_count || 0}/${dojo.total_count || 0} 局</td>
-              <td class="num ${clsSign(dojo.avg_return_pct, 'aa-up', 'aa-down')}"><strong>${dojo.avg_return_pct != null ? `均 ${pct(dojo.avg_return_pct)}` : '—'}</strong></td>
-              <td class="num">${dojo.high_grade_rate_pct != null ? `优良 ${fmtNum(dojo.high_grade_rate_pct, 1)}%` : '—'}</td>
-              <td class="num">—</td>
-              <td class="num">平均得分 ${dojo.avg_score != null ? fmtNum(dojo.avg_score, 1) : '—'}</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="aa-kpis">
+        <div class="aa-kpi">
+          <span class="aa-kpi-l">实盘成交 / 观望</span>
+          <span class="aa-kpi-v">${live.trade_count || 0} 笔 / ${live.pass_count || 0} 次</span>
+        </div>
+        <div class="aa-kpi">
+          <span class="aa-kpi-l">实盘平仓胜率</span>
+          <span class="aa-kpi-v">${live.win_rate_pct != null ? `${fmtNum(live.win_rate_pct, 1)}% (${live.win_trades || 0}/${live.closed_trades || 0})` : '待平仓'}</span>
+        </div>
+        <div class="aa-kpi">
+          <span class="aa-kpi-l">选股超额（实买 vs 淘汰）</span>
+          <span class="aa-kpi-v ${alphaCls}">${live.avg_pick_alpha_pct != null ? pct(live.avg_pick_alpha_pct) : '—'}</span>
+        </div>
+        <div class="aa-kpi">
+          <span class="aa-kpi-l">实盘收益 / 幻觉拦截</span>
+          <span class="aa-kpi-v ${retCls}">${live.return_pct != null ? pct(live.return_pct) : '—'} · 幻觉 ${live.hallucinated_count || 0}</span>
+        </div>
       </div>
     </section>
   `;
@@ -200,7 +176,7 @@ function renderDisciplineCard(disc, filterId) {
     <section class="aa-card">
       <div class="aa-card-hd">
         <div class="aa-form-row">
-          <h3 class="aa-card-t">⚖️ 单宠纪律审计（改口 / 扛单 / 强闯红灯复盘）</h3>
+          <h3 class="aa-card-t">⚖️ 实盘纪律审计（改口 / 扛单 / 强闯红灯复盘）</h3>
           <span class="aa-badge">${esc(sum.compliant_trades || 0)}/${esc(sum.total_planned_trades || 0)} 笔守纪</span>
         </div>
         <div class="aa-form-row">

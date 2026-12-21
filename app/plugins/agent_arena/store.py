@@ -125,9 +125,9 @@ def default_soul_capsule(agent_id: str) -> dict[str, Any]:
 
 def render_invite_prompt(
     seat: dict[str, Any], raw_token: str, *, mcp_port: int = 8819,
-    existing_seats: list[dict[str, Any]] | None = None, onboarding_mode: str = "",
+    existing_seats: list[dict[str, Any]] | None = None, onboarding_mode: str = "", extra_skins: Any = None,
 ) -> str:
-    return _OB.render_invite_prompt_v3(seat, raw_token, mcp_port=mcp_port, existing_seats=existing_seats, onboarding_mode=onboarding_mode)
+    return _OB.render_invite_prompt_v3(seat, raw_token, mcp_port=mcp_port, existing_seats=existing_seats, onboarding_mode=onboarding_mode, extra_skins=extra_skins)
 
 
 def render_resume_prompt(seat: dict[str, Any], *, mcp_port: int = 8819) -> str:
@@ -225,11 +225,11 @@ class ArenaPluginStore:
             if aid in reg["agents"]:
                 raise ValueError(f"席位已存在: {aid}")
             existing = sorted([v for v in reg["agents"].values() if isinstance(v, dict)], key=lambda x: str(x.get("created_at") or ""))
-            chosen_color, _, _ = _AV.pick_free_theme_color(existing, exclude_agent_id=aid, preferred=theme_color)
-            fb_preset = _AV.PRESET_ORDER[len(existing) % len(_AV.PRESET_ORDER)]
-            norm_av = _AV.normalize_avatar(avatar, fallback_preset=fb_preset)
-            extra_skins = {sk["id"] for sk in _SKINS.list_skin_packs(self).get("skins") or []}
-            norm_skin = _AV.normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra=extra_skins)
+            extra_skins = _SKINS.list_skin_packs(self).get("skins") or []
+            chosen_color, norm_av, norm_skin = _AV.resolve_new_seat_visuals(
+                existing, exclude_agent_id=aid, theme_color=theme_color,
+                avatar=avatar, chibi_skin=chibi_skin, extra_skins=extra_skins,
+            )
             fresh_uid = _LIFE.allocate_fresh_sim_uid(aid, sim_base_dir=sim_base_dir)
             seat: dict[str, Any] = {
                 "agent_id": aid,
@@ -265,7 +265,7 @@ class ArenaPluginStore:
             atomic_write_json_file(self.soul_capsule_path(aid), default_soul_capsule(aid), indent=2)
         all_seats = self.list_seats()
         pub = next((s for s in all_seats if s["agent_id"] == aid), _public_seat(seat, slot_idx=len(existing)))
-        return pub, raw_token, render_invite_prompt(pub, raw_token, mcp_port=self.mcp_port, existing_seats=all_seats)
+        return pub, raw_token, render_invite_prompt(pub, raw_token, mcp_port=self.mcp_port, existing_seats=all_seats, extra_skins=extra_skins)
 
     def update_seat_profile(
         self,
@@ -283,19 +283,11 @@ class ArenaPluginStore:
             if not isinstance(seat, dict):
                 raise KeyError(f"席位不存在: {aid}")
             ordered = sorted([v for v in reg["agents"].values() if isinstance(v, dict)], key=lambda x: str(x.get("created_at") or ""))
-            if theme_color is not None and str(theme_color).strip():
-                req_c = _AV.normalize_theme_color(theme_color)
-                avail = _AV.list_theme_color_availability(ordered, exclude_agent_id=aid)
-                row = next((r for r in avail if r["id"] == req_c), None)
-                if row and not row["available"]:
-                    owner = row.get("occupied_by") or {}
-                    raise ValueError(f"战袍主题色 {row['label']}({req_c}) 已由「{owner.get('name') or owner.get('agent_id')}」占用，请换选其他空闲色")
-                seat["theme_color"] = req_c
-            if avatar is not None:
-                seat["avatar"] = _AV.normalize_avatar(avatar)
-            if chibi_skin is not None:
-                extra_skins = {sk["id"] for sk in _SKINS.list_skin_packs(self).get("skins") or []}
-                seat["chibi_skin"] = _AV.normalize_chibi_skin(chibi_skin, allow_empty=True, allowed_extra=extra_skins)
+            extra_skins = _SKINS.list_skin_packs(self).get("skins") or []
+            _AV.apply_seat_profile_visuals(
+                seat, ordered, exclude_agent_id=aid,
+                theme_color=theme_color, avatar=avatar, chibi_skin=chibi_skin, extra_skins=extra_skins,
+            )
             if name is not None and str(name).strip():
                 seat["name"] = str(name).strip()[:48]
             reg["updated_at"] = now_str()
@@ -320,7 +312,8 @@ class ArenaPluginStore:
             atomic_write_json_file(self.registry_path, reg, indent=2)
         all_seats = self.list_seats()
         pub = next((s for s in all_seats if s["agent_id"] == aid), _public_seat(seat))
-        prompt = render_invite_prompt(pub, new_tok, mcp_port=self.mcp_port, existing_seats=all_seats) if new_tok else None
+        extra_skins = _SKINS.list_skin_packs(self).get("skins") or []
+        prompt = render_invite_prompt(pub, new_tok, mcp_port=self.mcp_port, existing_seats=all_seats, extra_skins=extra_skins) if new_tok else None
         return pub, new_tok, prompt
 
     def load_wake_rules(self, agent_id: str) -> list[dict[str, Any]]:

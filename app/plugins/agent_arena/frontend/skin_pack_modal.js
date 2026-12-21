@@ -1,6 +1,6 @@
 // app/plugins/agent_arena/frontend/skin_pack_modal.js · 面板内「皮肤扩展包中心」（在线一键安装/更新/卸载 + 本地 .zip 拖入导入）
 import { esc } from '../../../web/shared/format.js';
-import { getInstalledSkinPacks, setInstalledSkinPacks } from './companion_sprites.js?v=0.9.0';
+import { getInstalledSkinPacks, setInstalledSkinPacks } from './companion_sprites.js?v=0.9.1';
 
 const GUARD_HEADERS = { 'X-Requested-With': 'BattlePanel-V2' };
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
