@@ -111,7 +111,7 @@ func FetchLatestManifest(ctx context.Context, sources []string) (*VersionManifes
 		return nil, "", errors.New("未配置有效的热更新源")
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	type res struct {
@@ -121,10 +121,10 @@ func FetchLatestManifest(ctx context.Context, sources []string) (*VersionManifes
 	}
 	ch := make(chan res, len(cleanSources))
 	// 复用支持 Windows 系统代理 + 快速失败超时的 Transport（裸连 GitHub 不再黑洞傻等）
-	tr := newHotfixTransport(5*time.Second, 5*time.Second, 7*time.Second)
+	tr := newHotfixTransport(5*time.Second, 5*time.Second, 10*time.Second)
 	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout:   8 * time.Second,
+		Timeout:   12 * time.Second,
 		Transport: tr,
 	}
 
@@ -173,18 +173,18 @@ func FetchLatestManifest(ctx context.Context, sources []string) (*VersionManifes
 		close(ch)
 	}()
 
-	var lastErr error
+	var errs []string
 	for r := range ch {
 		if r.err == nil && r.m != nil {
 			cancel()
 			return r.m, r.src, nil
 		}
-		lastErr = r.err
+		errs = append(errs, fmt.Sprintf("%s → %v", r.src, r.err))
 	}
-	if lastErr == nil {
-		lastErr = errors.New("所有更新源均超时")
+	if len(errs) == 0 {
+		return nil, "", errors.New("所有更新源均超时")
 	}
-	return nil, "", lastErr
+	return nil, "", errors.New(strings.Join(errs, "；"))
 }
 
 // ExtractPatchZipSafe 安全解压补丁 zip 到目标目录（防御 ZipSlip 路径穿越）。

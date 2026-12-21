@@ -847,6 +847,38 @@ func TestHotfixTransportFastFailTimeouts(t *testing.T) {
 		t.Fatalf("hotfix transport must carry system proxy + fast-fail timeouts, got proxy=%v dial=%v tls=%v header=%v",
 			tr.Proxy != nil, tr.DialContext != nil, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}
+	if tr.ForceAttemptHTTP2 {
+		t.Fatal("hotfix transport must set ForceAttemptHTTP2=false to avoid http2 header timeout stalls")
+	}
+	if tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 {
+		t.Fatalf("hotfix transport must disable HTTP/2 via non-nil empty TLSNextProto, got %#v", tr.TLSNextProto)
+	}
+}
+
+func TestFetchLatestManifestAggregatesErrors(t *testing.T) {
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv404.Close()
+
+	srv502 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srv502.Close()
+
+	u1 := srv404.URL + "/version.json"
+	u2 := srv502.URL + "/version.json"
+	_, _, err := FetchLatestManifest(context.Background(), []string{u1, u2})
+	if err == nil {
+		t.Fatal("expected aggregated error when all manifest sources fail")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, u1+" → HTTP 404") || !strings.Contains(msg, u2+" → HTTP 502") {
+		t.Fatalf("expected both per-source errors in message, got %q", msg)
+	}
+	if !strings.Contains(msg, "；") {
+		t.Fatalf("expected errors joined with fullwidth semicolon, got %q", msg)
+	}
 }
 
 func TestBuildPatchCandidateURLsPriorityAndDedup(t *testing.T) {

@@ -55,9 +55,8 @@ func DefaultLauncherConfig() LauncherConfig {
 		DailyUpdateTime:  "16:15",
 		DragonUpdateTime: "22:15",
 		UpdateSources: []string{
-			"https://svswlove.github.io/battle-panel-v2/hotfix/version.json",
-			"https://ghfast.top/https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/version.json",
 			"https://github.com/svswlove/battle-panel-v2/releases/download/hotfix-latest/version.json",
+			"https://svswlove.github.io/battle-panel-v2/hotfix/version.json",
 		},
 		TrustedPublicKey: "F300Q0KtiQ/a1RUNExuqKfOxeqJMyP+SUekbZxuLTZw=",
 	}
