@@ -1,8 +1,8 @@
 /** K线 v2 知行天眼副图计算、模式解析与高质感图元（纯 ESM，零裸色值，Node 可导入）。 */
-import { d8Of, num, withCanvasAlpha } from './theme.js?v=0.9.72';
-import { aText, barSpacing, collectRuns, makeBmPrimitive, visibleBounds } from './candle_trend_render.js?v=0.9.72';
-import { drawSmoothLineRuns, fillCapGrad } from './sub_render.js?v=0.9.72';
-import { fillBelowRun } from './tianyan_floor.js?v=0.9.72';
+import { d8Of, num } from './theme.js?v=0.9.72';
+import { aText, collectRuns, makeBmPrimitive, visibleBounds } from './candle_trend_render.js?v=0.9.72';
+import { drawSmoothLineRuns } from './sub_render.js?v=0.9.72';
+import { drawTianyanFlowBars, fillBelowRun } from './tianyan_floor.js?v=0.9.72';
 import { isEtfCode, isGlobalIndex, isMarketIndex, isStockCode, isTiIndex } from './store.js?v=0.9.72';
 
 export const TIANYAN_MODES = Object.freeze(['auto', 'l2', 'kline']);
@@ -56,27 +56,7 @@ export function resolveTianyanSeries(bars, l2Payload, opts) {
   }
   return (period === 'd' && l2?.covered > 0) ? mkL2() : mkRed(period === 'w' ? '周线自动' : (period !== 'd' ? '非日线自动' : (l2Loading ? 'L2加载中' : '无L2自动')));
 }
-function drawTianyanFlowBars(ctx, barVals, n, i0, i1, ts, hr, bm, pal, style) {
-  if (!Array.isArray(barVals) || !n || i1 < i0 || !(bm.height > 0) || !ts) return;
-  const end = Math.min(i1, n - 1, barVals.length - 1);
-  let maxA = 0;
-  for (let i = Math.max(0, i0); i <= end; i += 1) {
-    const v = num(barVals[i]);
-    if (v != null && v !== 0) { const a = Math.abs(v); if (a > maxA) maxA = a; }
-  }
-  if (!(maxA > 0)) return;
-  const fancy = style !== 'classic', maxH = bm.height * 0.34;
-  const bw = Math.max(1, Math.floor(barSpacing(ts) * hr * (fancy ? 0.56 : 0.44))), half = Math.floor(bw / 2);
-  const rad = Math.min(1.6 * hr, bw * 0.4), hiA = pal.isDark ? 0.82 : 0.72, loA = pal.isDark ? 0.34 : 0.26;
-  for (let i = Math.max(0, i0); i <= end; i += 1) {
-    const v = num(barVals[i]); if (v == null || v === 0) continue;
-    const lx = ts.logicalToCoordinate(i); if (lx == null) continue;
-    const bx = Math.round(lx * hr) - half; if (bx < -bw || bx > bm.width + bw) continue;
-    const bh = Math.max(1, Math.round((Math.abs(v) / maxA) * maxH)), y = bm.height - bh, col = v > 0 ? pal.up : pal.down;
-    if (fancy) fillCapGrad(ctx, bx, y, bw, bh, rad, true, col, hiA, loA);
-    else withCanvasAlpha(ctx, pal.isDark ? 0.74 : 0.64, () => { ctx.fillStyle = col; ctx.fillRect(bx, y, bw, bh); });
-  }
-}
+export const pickTianyanFlowBars = (ty) => (ty?.activeKind === 'l2' ? (ty.dailyRatio || []) : (ty?.activeKind === 'kline' ? (ty.delta || []) : []));
 export function createTianyanPrimitive(opts) {
   return makeBmPrimitive((ctx, S, pal, hr, vr, bm, ts) => {
     if (!S.enabled) return;
@@ -107,8 +87,7 @@ export function createTianyanSubHandle({ LC, addSub, lineOpts, attachP, getPal: 
     if (lastFmtKind !== ty.activeKind) { lastFmtKind = ty.activeKind; patch.priceFormat = { type: 'custom', formatter: isL2 ? (v) => (num(v) != null ? num(v).toFixed(2) : '') : fmtRedAxis }; }
     sLine.applyOptions(patch);
     sLine.setData(kd.map((b, i) => (Number.isFinite(ty.values?.[i]) ? { time: b.time, value: ty.values[i] } : { time: b.time })));
-    const flowBars = ty.activeKind === 'l2' ? (ty.dailyRatio || []) : (ty.activeKind === 'kline' ? (ty.delta || []) : []);
-    pr.update({ enabled: true, palette: pal, style: cs, activeKind: ty.activeKind, values: ty.values || [], bars: flowBars, fallbackReason: ty.fallbackReason || '' });
+    pr.update({ enabled: true, palette: pal, style: cs, activeKind: ty.activeKind, values: ty.values || [], bars: pickTianyanFlowBars(ty), fallbackReason: ty.fallbackReason || '' });
   };
   return { series: [sLine], prims, markersApi: null, update };
 }

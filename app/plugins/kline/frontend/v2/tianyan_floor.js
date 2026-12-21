@@ -1,6 +1,7 @@
 /** K线 v2 主图底部「天眼地平线」高质感图元（纯 ESM，零裸色值，零 shadowBlur，Node 可导入）。 */
 import { num, withCanvasAlpha } from './theme.js?v=0.9.72';
-import { aCircle, aFill, aStroke, aText, clamp, drawOrb, makeBmPrimitive, strokeLine, subCurve, traceSmooth, visibleBounds } from './candle_trend_render.js?v=0.9.72';
+import { aCircle, aFill, aStroke, aText, barSpacing, clamp, drawOrb, makeBmPrimitive, strokeLine, subCurve, traceSmooth, visibleBounds } from './candle_trend_render.js?v=0.9.72';
+import { fillCapGrad } from './sub_render.js?v=0.9.72';
 
 export function computeHorizonEma(values, period = 12) {
   const arr = Array.isArray(values) ? values : [], out = new Array(arr.length).fill(null), k = 2 / (Math.max(2, Math.floor(Number(period) || 12)) + 1);
@@ -57,8 +58,32 @@ export function fillBelowRun(ctx, run, floorY, col, alpha) {
 const strokeSimpleRun = (ctx, run, col, a, lw) => { if (run?.length >= 2 && a > 0.002) aStroke(ctx, a, col, lw, () => traceSmooth(ctx, run)); };
 const fmtCompactVal = (v, isL2) => { const n = num(v); if (n == null) return ''; if (isL2) return (n > 0 ? '+' : '') + n.toFixed(2); const a = Math.abs(n); return a >= 1e8 ? (n / 1e8).toFixed(1) + '亿' : (a >= 1e4 ? (n / 1e4).toFixed(0) + '万' : n.toFixed(0)); };
 
+export function drawTianyanFlowBars(ctx, barVals, n, i0, i1, ts, hr, bm, pal, style, opts) {
+  if (!Array.isArray(barVals) || !n || i1 < i0 || !(bm.height > 0) || !ts) return;
+  const end = Math.min(i1, n - 1, barVals.length - 1);
+  let maxA = 0;
+  for (let i = Math.max(0, i0); i <= end; i += 1) {
+    const v = num(barVals[i]);
+    if (v != null && v !== 0) { const a = Math.abs(v); if (a > maxA) maxA = a; }
+  }
+  if (!(maxA > 0)) return;
+  const o = opts || {}, fancy = style !== 'classic';
+  const baseY = o.baseY != null ? o.baseY : bm.height, maxH = o.maxH != null ? o.maxH : (bm.height * 0.34);
+  if (!(maxH > 0)) return;
+  const bw = Math.max(1, Math.floor(barSpacing(ts) * hr * (fancy ? (o.fancyWR ?? 0.56) : (o.classicWR ?? 0.44)))), half = Math.floor(bw / 2);
+  const rad = Math.min(1.6 * hr, bw * 0.4), hiA = o.hiA ?? (pal.isDark ? 0.82 : 0.72), loA = o.loA ?? (pal.isDark ? 0.34 : 0.26);
+  const clA = o.classicA ?? (pal.isDark ? 0.74 : 0.64);
+  for (let i = Math.max(0, i0); i <= end; i += 1) {
+    const v = num(barVals[i]); if (v == null || v === 0) continue;
+    const lx = ts.logicalToCoordinate(i); if (lx == null) continue;
+    const bx = Math.round(lx * hr) - half; if (bx < -bw || bx > bm.width + bw) continue;
+    const bh = Math.max(1, Math.round((Math.abs(v) / maxA) * maxH)), y = baseY - bh, col = v > 0 ? pal.up : (pal.down || pal.dim);
+    if (fancy) fillCapGrad(ctx, bx, y, bw, bh, rad, true, col, hiA, loA);
+    else withCanvasAlpha(ctx, clA, () => { ctx.fillStyle = col; ctx.fillRect(bx, y, bw, bh); });
+  }
+}
 export function createTianyanFloorPrimitive(opts) {
-  const init = { enabled: false, style: 'glass', activeKind: 'kline', values: [], bars: [], fallbackReason: '', intradayPatched: false, hoverIdx: null, ...(opts || {}) };
+  const init = { enabled: false, style: 'glass', activeKind: 'kline', values: [], bars: [], flowBars: [], fallbackReason: '', intradayPatched: false, hoverIdx: null, ...(opts || {}) };
   return makeBmPrimitive([['bottom', (ctx, S, pal, hr, vr, bm, ts) => {
     if (!S.enabled) return;
     const geom = computeFloorBandGeometry(bm.height, vr); if (!geom) return;
@@ -72,6 +97,9 @@ export function createTianyanFloorPrimitive(opts) {
     if (!mapped?.runs.length) { ctx.restore(); return; }
     const fancy = S.style !== 'classic', isL2 = S.activeKind === 'l2', spineCol = isL2 ? pal.purple : pal.up, fillCol = isL2 ? pal.pPurple : pal.up, ghostCol = isL2 ? pal.pPurple500 : pal.up;
     withCanvasAlpha(ctx, 0.32, () => { ctx.lineWidth = Math.max(0.5, 0.75 * vr); strokeLine(ctx, 0, Math.round(geom.floorY) + 0.5, bm.width, Math.round(geom.floorY) + 0.5, pal.grid); });
+    if (S.activeKind === 'l2' || S.activeKind === 'kline') {
+      drawTianyanFlowBars(ctx, S.flowBars, n, i0, i1, ts, hr, bm, pal, S.style, { baseY: geom.floorY, maxH: geom.bandH * 0.66, fancyWR: 0.52, classicWR: 0.42, hiA: pal.isDark ? 0.54 : 0.44, loA: pal.isDark ? 0.18 : 0.14, classicA: pal.isDark ? 0.46 : 0.36 });
+    }
     ctx.lineCap = ctx.lineJoin = 'round';
     if (fancy) mapped.emaRuns.forEach((er) => { fillBelowRun(ctx, er, geom.floorY, ghostCol, pal.isDark ? 0.042 : 0.032); strokeSimpleRun(ctx, er, ghostCol, pal.isDark ? 0.18 : 0.15, Math.max(0.7, 0.75 * hr)); });
     const mistA = fancy ? (isL2 ? (pal.isDark ? 0.115 : 0.085) : (pal.isDark ? 0.085 : 0.065)) : 0.05;

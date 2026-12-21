@@ -15,7 +15,9 @@ import {
   calcTianyan26,
   canFetchTianyanL2,
   createTianyanPrimitive,
+  createTianyanSubHandle,
   inferVolHandsScale,
+  pickTianyanFlowBars,
   resolveTianyanSeries,
 } from '../../frontend/v2/tianyan_calc.js?v=0.9.72';
 import {
@@ -516,6 +518,105 @@ test('tianyan_floor pure helpers, L2-only divergence detection, bottom zOrder & 
   assert.ok(fills.some((p) => p.some((pt) => pt.y === geom.floorY)), 'floor fills must anchor strictly down to floorY');
   assert.ok(texts.some((t) => t.includes('天眼·L2')), 'corner watermark must render');
   assert.ok(texts.some((t) => t.includes('顶背离')), 'divergence suffix must render on L2 divergence bar');
+});
+
+test('createTianyanFloorPrimitive draws single-sided red/green flow bars anchored at floorY behind curves', () => {
+  const pal = {
+    isDark: true, purple: 'var(--purple-300)', pPurple: 'var(--p-purple-300)', pPurple500: 'var(--p-purple-500)',
+    up: 'var(--up)', down: 'var(--down)', warn: 'var(--warn)', dim: 'var(--dim)', grid: 'var(--line-soft)',
+  };
+  const runFloor = (spec, bmH = 400) => {
+    const fills = [];
+    const rects = [];
+    let curPath = [];
+    let lastGrad = null;
+    const ctx = {
+      globalAlpha: 1, fillStyle: null,
+      save() {}, restore() {},
+      beginPath() { curPath = []; },
+      moveTo(x, y) { curPath.push({ op: 'M', x, y }); },
+      lineTo(x, y) { curPath.push({ op: 'L', x, y }); },
+      quadraticCurveTo(cx, cy, x, y) { curPath.push({ op: 'Q', x, y }); },
+      rect(x, y, w, h) { curPath.push({ op: 'R', x, y, w, h }); },
+      closePath() { curPath.push({ op: 'Z' }); },
+      fill() { fills.push({ style: this.fillStyle, alpha: this.globalAlpha, path: curPath.slice(), stops: lastGrad ? lastGrad.stops.slice() : null }); lastGrad = null; },
+      fillRect(x, y, w, h) { rects.push({ style: this.fillStyle, alpha: this.globalAlpha, x, y, w, h }); },
+      stroke() {}, arc() {}, fillText() {}, measureText: (s) => ({ width: String(s).length * 6 }),
+      createLinearGradient(x0, y0, x1, y1) {
+        const g = { x0, y0, x1, y1, stops: [], addColorStop(off, col) { this.stops.push({ off, col }); } };
+        lastGrad = g;
+        return g;
+      },
+    };
+    const count = Math.max(1, (spec.values || []).length);
+    const ts = { getVisibleLogicalRange: () => ({ from: 0, to: count - 1 }), logicalToCoordinate: (i) => 20 + i * 24 };
+    const pr = createTianyanFloorPrimitive({ palette: pal, enabled: true, ...spec });
+    pr.attached({ chart: { timeScale: () => ts }, series: {}, requestUpdate: () => {} });
+    pr.paneViews()[0].renderer().draw({
+      useBitmapCoordinateSpace: (fn) => fn({ context: ctx, horizontalPixelRatio: 1, verticalPixelRatio: 1, bitmapSize: { width: 320, height: bmH } }),
+    });
+    return { fills, rects, geom: computeFloorBandGeometry(bmH, 1) };
+  };
+
+  const bars = [{ close: 10 }, { close: 10.5 }, { close: 10.2 }, { close: 10.8 }];
+  // 1. L2 glass mode: positive (pal.up) & negative (pal.down) bars anchored at floorY, strictly inside bandH, behind EMA/mist fills
+  const l2 = runFloor({ style: 'glass', activeKind: 'l2', values: [-0.8, -0.4, -0.5, -0.2], bars, flowBars: [0.06, -0.12, 0, null] });
+  const barFills = l2.fills.filter((f) => f.stops && f.stops.some((s) => s.col === pal.up || s.col === pal.down));
+  assert.equal(barFills.length, 2, 'must draw exactly 2 flow bars (skipping 0 and null)');
+  assert.ok(barFills[0].stops.some((s) => s.col === pal.up));
+  assert.ok(barFills[1].stops.some((s) => s.col === pal.down));
+  const mistIdx = l2.fills.findIndex((f) => f.stops && f.stops.some((s) => s.col === pal.pPurple));
+  assert.ok(mistIdx > 1, 'floor flow bars must draw behind L2 mist & spine curve');
+  barFills.forEach((bf) => {
+    const ys = bf.path.filter((p) => p.y != null).map((p) => p.y);
+    assert.equal(Math.max(...ys), l2.geom.floorY, 'floor flow bars must anchor strictly at floorY');
+    assert.ok(Math.min(...ys) >= l2.geom.bandTop, 'floor flow bars must never spill above floor bandTop');
+  });
+
+  // 2. K-line classic mode: fillRect anchored at floorY with red/green
+  const kc = runFloor({ style: 'classic', activeKind: 'kline', values: [100, 60, 90, 90], bars, flowBars: [500, -250, 120, 0] });
+  assert.equal(kc.rects.length, 3);
+  assert.equal(kc.rects[0].style, pal.up);
+  assert.equal(kc.rects[1].style, pal.down);
+  assert.equal(kc.rects[0].y + kc.rects[0].h, kc.geom.floorY);
+  assert.ok(kc.rects[0].y >= kc.geom.bandTop);
+
+  // 3. Unavailable mode skips flow bars
+  const un = runFloor({ style: 'glass', activeKind: 'unavailable', values: [1, 2], bars: bars.slice(0, 2), flowBars: [0.2, -0.3] });
+  assert.equal(un.fills.length, 0);
+  assert.equal(un.rects.length, 0);
+
+  // 4. vol style + shorter/longer flowBars length mismatch + too-short pane (geom == null)
+  const volRes = runFloor({ style: 'vol', activeKind: 'kline', values: [100, 60, 90, 90], bars, flowBars: [400, -200] });
+  const volBars = volRes.fills.filter((f) => f.stops && (f.stops[0].col === pal.up || f.stops[0].col === pal.down));
+  assert.ok(volBars.length >= 2, 'vol style with shorter flowBars must render cleanly without out-of-bounds');
+  const longerRes = runFloor({ style: 'classic', activeKind: 'l2', values: [0.1, 0.2], bars: bars.slice(0, 2), flowBars: [0.05, -0.02, 0.09, 0.12] });
+  assert.equal(longerRes.rects.length, 2, 'longer flowBars must clamp to values length');
+  const tinyRes = runFloor({ style: 'glass', activeKind: 'l2', values: [0.1, 0.2], bars: bars.slice(0, 2), flowBars: [0.05, -0.02] }, 80);
+  assert.equal(tinyRes.geom, null);
+  assert.equal(tinyRes.fills.length, 0, 'too-short pane (geom == null) must draw nothing');
+
+  // 5. pickTianyanFlowBars & createTianyanSubHandle wiring
+  assert.deepEqual(pickTianyanFlowBars({ activeKind: 'l2', dailyRatio: [0.1, -0.2], delta: [9] }), [0.1, -0.2]);
+  assert.deepEqual(pickTianyanFlowBars({ activeKind: 'kline', dailyRatio: [0.1], delta: [9, -3] }), [9, -3]);
+  assert.deepEqual(pickTianyanFlowBars({ activeKind: 'unavailable', dailyRatio: [0.1], delta: [9] }), []);
+  assert.deepEqual(pickTianyanFlowBars(null), []);
+  let lastPrState = null;
+  const subH = createTianyanSubHandle({
+    LC: { LineSeries: 'L' },
+    addSub: () => ({ applyOptions() {}, setData() {} }),
+    lineOpts: () => ({}),
+    attachP: (_s, pr) => ({ update(next) { lastPrState = next; return pr.update(next); } }),
+    getPal: () => pal,
+    doc: null,
+    getStyle: () => 'glass',
+    getKd: () => [{ time: 1 }, { time: 2 }],
+    pi: 1,
+  });
+  subH.update({ tianyan: { activeKind: 'l2', values: [0.1, 0.2], dailyRatio: [0.04, -0.02] } });
+  assert.deepEqual(lastPrState.bars, [0.04, -0.02]);
+  subH.update({ tianyan: { activeKind: 'kline', values: [10, 20], delta: [10, 10] } });
+  assert.deepEqual(lastPrState.bars, [10, 10]);
 });
 
 test('createCandleChart keeps standard K-line scaleMargins (zero lifting) when tools.tianyanFloor is toggled ON', () => {
