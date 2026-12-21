@@ -1,5 +1,6 @@
 // 多指数龙队穿透率 · 3×3 同步矩阵 & 主交易日历纯计算与渲染模块
 import { esc, num, fmtNum, pct, pp, clsSign, code6 } from './format.js';
+import { deriveDailyFlows, buildFlowBarsSvg } from './dragon_penetration_chip.js';
 
 export const MIN_ZOOM_DAYS = 15;
 export const MATRIX_SVG = { W: 420, H: 156, PAD_L: 40, PAD_R: 42, PAD_T: 10, PAD_B: 20 };
@@ -123,12 +124,14 @@ function buildStepPath(pts, xAt, yAt, valFn, carryVal) {
   }
   return d;
 }
-export function buildAlignedChart({ idxId, idxObj, idxMap, masterDates, zoomStart, zoomEnd, caliber = 'main', showShOverlay = false, compact = false }) {
+export function buildAlignedChart({ idxId, idxObj, idxMap, masterDates, zoomStart, zoomEnd, caliber = 'main', showShOverlay = false, showFlowBars = true, compact = false }) {
   const isGradeC = isGradeCIndex(idxId, idxObj), dates = masterDates.slice(zoomStart, zoomEnd + 1), n = dates.length;
   const pts = dates.map((d) => idxMap?.byDate.get(d) || null), geo = compact ? MATRIX_SVG : SINGLE_SVG, { W, PAD_L, PAD_R, PAD_T, PAD_B } = geo;
   const H_MAIN = compact ? MATRIX_SVG.H : SINGLE_SVG.H_MAIN, l2RawObj = !compact && isGradeC ? idxObj?.l2_proxy : null;
   const l2Raw = Array.isArray(l2RawObj) ? l2RawObj : (Array.isArray(l2RawObj?.series) ? l2RawObj.series : []), hasL2 = !compact && isGradeC && l2Raw.length > 0;
   const totalH = H_MAIN + (hasL2 ? SINGLE_SVG.H_L2 + 12 : 0), plotW = W - PAD_L - PAD_R, plotH = H_MAIN - PAD_T - PAD_B;
+  const prevBeforePt = (zoomStart > 0 && idxMap) ? (idxMap.byDate.get(masterDates[zoomStart - 1]) || findLatestOnOrBefore(idxMap.sorted, masterDates[zoomStart - 1])) : null;
+  const flows = deriveDailyFlows(pts, prevBeforePt);
   let carryAnchorVal = null;
   if (isGradeC && idxMap && n) {
     const before = findLatestOnOrBefore(idxMap.sorted, dates[0]);
@@ -188,22 +191,29 @@ export function buildAlignedChart({ idxId, idxObj, idxMap, masterDates, zoomStar
     l2Svg += `<line x1="${PAD_L}" y1="${l2Mid.toFixed(1)}" x2="${W - PAD_R}" y2="${l2Mid.toFixed(1)}" stroke="var(--line-soft)" stroke-width="1"/><text x="${PAD_L - 6}" y="${(l2Mid + 3).toFixed(1)}" text-anchor="end" fill="var(--dim)" font-size="9">L2代理</text>`;
     vals.forEach((v, li) => { if (v === null) return; const h = Math.max(1.2, (Math.abs(v) / maxAbs) * (SINGLE_SVG.H_L2 / 2 - 4)); l2Svg += `<rect x="${(xAt(li) - barW / 2).toFixed(1)}" y="${(v >= 0 ? l2Mid - h : l2Mid).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${v >= 0 ? 'var(--up)' : 'var(--down)'}" opacity="0.78"/>`; });
   }
+  const flowH = plotH * (compact ? 0.38 : 0.34);
+  const flowSvg = showFlowBars ? buildFlowBarsSvg({ flows, xAt, plotW, barTop: PAD_T + plotH - flowH, barH: flowH, compact }) : '';
   const plotBottom = H_MAIN - PAD_B;
   const overlaySvg = `<rect class="dp-brush-rect" x="0" y="${PAD_T}" width="0" height="${plotH}" hidden/><line class="dp-brush-l dp-brush-edge" x1="0" y1="${PAD_T}" x2="0" y2="${plotBottom}" hidden/><line class="dp-brush-r dp-brush-edge" x1="0" y1="${PAD_T}" x2="0" y2="${plotBottom}" hidden/><line class="dp-cross-x" x1="0" y1="${PAD_T}" x2="0" y2="${plotBottom}" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 3" hidden/><circle class="dp-cross-dot-l" cx="0" cy="0" r="${compact ? '3.4' : '4'}" fill="var(--accent)" stroke="var(--card)" stroke-width="1.4" hidden/><circle class="dp-cross-dot-r" cx="0" cy="0" r="${compact ? '2.8' : '3.2'}" fill="var(--dp-idx-accent, var(--mf-orange))" stroke="var(--card)" stroke-width="1.2" hidden/>`;
-  const svgHtml = `<svg class="dp-svg" viewBox="0 0 ${W} ${totalH}" role="img" aria-label="${esc((idxObj?.short_name || idxId) + '龙队穿透率双轴趋势图')}">${gridSvg}${alignBaseSvg}${xTicksSvg}${seriesSvg}${alignOriginSvg}${l2Svg}${overlaySvg}</svg>`;
-  return { svgHtml, ctx: { idxId, idxObj, idxMap, isGradeC, caliber, compact, dates, pts, zoomStart, zoomEnd, W, H_MAIN, totalH, PAD_L, PAD_R, PAD_T, PAD_B, plotW, plotH, leftExt, rightExt, alignInfo, xAt, yLeft, yRight } };
+  const svgHtml = `<svg class="dp-svg" viewBox="0 0 ${W} ${totalH}" role="img" aria-label="${esc((idxObj?.short_name || idxId) + '龙队穿透率双轴趋势图')}">${gridSvg}${alignBaseSvg}${xTicksSvg}${flowSvg}${seriesSvg}${alignOriginSvg}${l2Svg}${overlaySvg}</svg>`;
+  return { svgHtml, ctx: { idxId, idxObj, idxMap, isGradeC, caliber, compact, dates, pts, flows, zoomStart, zoomEnd, W, H_MAIN, totalH, PAD_L, PAD_R, PAD_T, PAD_B, plotW, plotH, leftExt, rightExt, alignInfo, xAt, yLeft, yRight } };
 }
-export function formatMatrixReadout(idxObj, lookupRes, hoverDate, isGradeC, caliber = 'main') {
+export function formatMatrixReadout(idxObj, lookupRes, hoverDate, isGradeC, caliber = 'main', flowVal = undefined) {
+  const flowChip = (v) => (v !== null ? `<span class="dp-mr-flow ${signCls(v)}" title="当日跟踪ETF净申赎额"><span class="dp-mr-tag">${v < 0 ? '赎' : '申'}</span>${esc(fmtSignedYi(v, 1))}</span>` : '');
+  const penLead = '<span class="dp-mr-dot dp-mr-dot-pen" aria-hidden="true"></span><span class="dp-mr-tag">穿</span>';
   if (!hoverDate) {
     const lt = idxObj?.latest || {}, pen = caliber === 'alt' ? (lt.pen_alt_pct ?? lt.pen_pct) : (caliber === 'sh' ? (lt.pen_sh_pct ?? lt.pen_pct) : lt.pen_pct);
-    return `<span class="dp-mr-left"><span class="dp-mr-pen">${esc(fmtPctPlain(pen, 2))}</span><span class="dp-mr-chg ${signCls(lt.chg_1d_pp)}">${esc(pp(lt.chg_1d_pp, 2))}</span></span><span class="dp-mr-right"><span class="dp-mr-idx">${esc(fmtNum(lt.index_close, 1))}</span></span>`;
+    const ser = Array.isArray(idxObj?.series) ? idxObj.series : [];
+    const lastF = ser.length ? deriveDailyFlows([ser[ser.length - 1]], ser.length > 1 ? ser[ser.length - 2] : null)[0] : null;
+    return `<span class="dp-mr-left" title="龙队穿透率及日变动">${penLead}<span class="dp-mr-pen">${esc(fmtPctPlain(pen, 2))}</span><span class="dp-mr-chg ${signCls(lt.chg_1d_pp)}">${esc(pp(lt.chg_1d_pp, 2))}</span></span><span class="dp-mr-right">${flowChip(lastF)}<span class="dp-mr-idx" title="对应指数收盘点位"><span class="dp-mr-tag">指</span>${esc(fmtNum(lt.index_close, 1))}</span></span>`;
   }
   const pt = lookupRes?.pt, prevPt = lookupRes?.prevPt, isCarry = Boolean(lookupRes?.isCarryAnchor);
-  if (!pt) return `<span class="dp-mr-left"><span class="dp-mr-pen">—</span></span><span class="dp-mr-right"><span class="dp-mr-date">${esc(hoverDate.slice(2))}</span></span>`;
+  if (!pt) return `<span class="dp-mr-left">${penLead}<span class="dp-mr-pen">—</span></span><span class="dp-mr-right"><span class="dp-mr-date">${esc(hoverDate.slice(5))}</span></span>`;
   const val = pickSeriesVal(pt, caliber), prevVal = prevPt ? pickSeriesVal(prevPt, caliber) : null, chgPp = (val !== null && prevVal !== null && !isCarry) ? (val - prevVal) : null;
   const idxClose = num(pt.idx), prevIdx = prevPt ? num(prevPt.idx) : null, idxPct = (idxClose !== null && prevIdx !== null && prevIdx > 0 && !isCarry) ? ((idxClose / prevIdx - 1) * 100) : null;
+  const fVal = flowVal !== undefined ? flowVal : (!isCarry ? deriveDailyFlows([pt], prevPt)[0] : null);
   const midHtml = (isGradeC && (isCarry || pt.anchor)) ? `<span class="dp-mr-anchor">锚 ${esc(String(pt.d || '').slice(2))}</span>` : (chgPp !== null ? `<span class="dp-mr-chg ${signCls(chgPp)}">${esc(pp(chgPp, 2))}</span>` : '');
-  return `<span class="dp-mr-left"><span class="dp-mr-pen">${esc(fmtPctPlain(val, 2))}</span>${midHtml}</span><span class="dp-mr-right"><span class="dp-mr-idx">${esc(fmtNum(idxClose, 1))}</span>${idxPct !== null ? `<span class="${signCls(idxPct)}">${esc(pct(idxPct, 1))}</span>` : ''}<span class="dp-mr-date">${esc(hoverDate.slice(5))}</span></span>`;
+  return `<span class="dp-mr-left" title="龙队穿透率及日变动">${penLead}<span class="dp-mr-pen">${esc(fmtPctPlain(val, 2))}</span>${midHtml}</span><span class="dp-mr-right">${flowChip(fVal)}<span class="dp-mr-idx" title="对应指数收盘点位"><span class="dp-mr-tag">指</span>${esc(fmtNum(idxClose, 1))}</span>${idxPct !== null ? `<span class="${signCls(idxPct)}" title="指数当日涨跌幅">${esc(pct(idxPct, 1))}</span>` : ''}</span>`;
 }
 export function renderMatrixOverviewCard(allAObj, sentinel) {
   const quads = normalizeStyleBreakdown(allAObj?.style_breakdown), totalShare = quads.reduce((acc, q) => acc + (q.share || 0), 0) || 100;
@@ -218,7 +228,7 @@ export function renderMatrixOverviewCard(allAObj, sentinel) {
   }).join('')}</div>` : (vs.mode !== 'historical' ? `<div class="dp-dim" style="font-size:11px">✓ 核心宽基${vs.mode === 'live' ? '盘中' : '当日'}暂无集中放量异动</div>` : '');
   const watchMini = watches.length ? watches.map((w) => `<div class="dp-ov-quad-cell"><span><b>${esc(w.name || w.id || '观察')}</b></span><span>${esc(fmtPctPlain(w.pen_pct, 2))} · ${esc(fmtYi(w.aum_yi, 0))}</span></div>`).join('') : '<div class="dp-dim" style="font-size:11px">暂无常态观察池</div>';
   const anomMini = anomalies.length ? `<div class="dp-anom-item" style="padding:4px 7px;font-size:11px">⚠ ${esc(String(anomalies.length))} 条非核心宽基放量/净申购异动，详见下方哨兵雷达</div>` : (!surgeItems.length ? '<div class="dp-dim" style="font-size:11px">✓ 当前无非核心宽基放量 / 净申购异动</div>' : '');
-  return `<div class="dp-mcard-overview" data-dp-overview="1"><div class="dp-ov-top"><div class="dp-ov-block"><div class="dp-ov-hd"><span>全A 龙队宽基风格四象限</span><span class="dp-card-sub">占比 · 近5日流向</span></div>${quadBar}${quadCells}</div><div class="dp-ov-block"><div class="dp-ov-hd"><span>异动哨兵速览</span><span class="dp-card-sub">${esc(vsModeLabel)}</span></div><div class="dp-ov-sentinel">${surgeMini}${watchMini}${anomMini}</div></div></div><div class="dp-ov-tips"><span><span class="dp-kbd">右键左→右</span>放大选区</span><span><span class="dp-kbd">右键右→左</span>缩小视图</span><span><span class="dp-kbd">左键拖动</span>平移窗口</span><span><span class="dp-kbd">缩放</span>左侧双线自动对齐</span><span><span class="dp-kbd">双击</span>重置视角</span><span><span class="dp-kbd">点卡头</span>联动ETF明细</span></div></div>`;
+  return `<div class="dp-mcard-overview" data-dp-overview="1"><div class="dp-ov-top"><div class="dp-ov-block"><div class="dp-ov-hd"><span>全A 龙队宽基风格四象限</span><span class="dp-card-sub">占比 · 近5日流向</span></div>${quadBar}${quadCells}</div><div class="dp-ov-block"><div class="dp-ov-hd"><span>异动哨兵速览</span><span class="dp-card-sub">${esc(vsModeLabel)}</span></div><div class="dp-ov-sentinel">${surgeMini}${watchMini}${anomMini}</div></div></div><div class="dp-ov-tips"><span><span class="dp-kbd">点精研 ↗</span>弹悬浮精研舱(←/→秒切)</span><span><span class="dp-kbd">右键左→右</span>放大选区</span><span><span class="dp-kbd">右键右→左</span>缩小视图</span><span><span class="dp-kbd">左键拖动</span>平移窗口</span><span><span class="dp-kbd">双击</span>重置视角</span><span><span class="dp-kbd">点卡头</span>联动ETF明细</span></div></div>`;
 }
 export function pickLiveEtfForIndex(idxObj, live) {
   if (!live?.available) return null;
@@ -231,4 +241,38 @@ export function pickLiveEtfForIndex(idxObj, live) {
     for (const te of topEtfs) { const c6 = code6(te?.code); if (c6 && liveBy6.has(c6)) return { etf: liveBy6.get(c6), matchedIndex: true, totalCount: liveEtfs.length }; }
   }
   return { etf: liveEtfs[0], matchedIndex: false, totalCount: liveEtfs.length };
+}
+export function renderLiveKpiCard(idxObj, live) {
+  let liveVal = '收盘定格', liveSub = '盘后官档定格';
+  if (live?.available) {
+    const picked = pickLiveEtfForIndex(idxObj, live), topLive = picked?.etf;
+    if (topLive) {
+      liveVal = `${topLive.name || code6(topLive.code)} ${pct(num(topLive.pct_chg ?? topLive.chg_pct ?? topLive.pct), 2)}`;
+      const tmMatch = String(live.asof || '').match(/(\d{2}:\d{2})/), tm = tmMatch ? tmMatch[1] : '盘中';
+      const amt = topLive.amount_yi != null ? fmtYi(topLive.amount_yi, 1) : '';
+      liveSub = `${tm}${amt ? ` · ${amt}` : ''}${picked.matchedIndex ? ' · 本指数龙头' : ''}`;
+    } else { liveVal = '实时在线'; liveSub = String(live.asof || '盘中实时').slice(-8); }
+  }
+  return `<div class="dp-kpi" data-dp-kpi-live="1"><div class="dp-kpi-k"><span>盘中脉冲</span></div><div class="dp-kpi-v dp-kpi-v-sm">${esc(liveVal)}</div><div class="dp-kpi-sub">${esc(liveSub)}</div></div>`;
+}
+export function renderKpis(idxObj, caliber, live) {
+  const lt = idxObj?.latest || {}, curPen = caliber === 'alt' ? (lt.pen_alt_pct ?? lt.pen_pct) : (caliber === 'sh' ? (lt.pen_sh_pct ?? lt.pen_pct) : lt.pen_pct);
+  const shPct = num(idxObj?.sh_share_pct), max3 = lt.max_3y || {}, min3 = lt.min_3y || {}, pctile = num(lt.pctile_3y);
+  const splitText = `沪 ${fmtYi(lt.sh_aum_yi, 1)} / 深 ${fmtYi(lt.sz_aum_yi, 1)}${shPct !== null ? ` · 沪占比 ${shPct.toFixed(1)}%` : ''}`;
+  return '<div class="dp-kpis">'
+    + `<div class="dp-kpi"><div class="dp-kpi-k"><span>当前穿透率</span>${gradeBadge(idxObj?.precision_grade)}</div><div class="dp-kpi-v">${esc(fmtPctPlain(curPen, 2))}</div><div class="dp-kpi-sub">日变 <span class="${signCls(lt.chg_1d_pp)}">${esc(pp(lt.chg_1d_pp, 2))}</span> · ${esc(lt.date || '—')}</div></div>`
+    + `<div class="dp-kpi"><div class="dp-kpi-k"><span>近5日 · 20日变动</span></div><div class="dp-kpi-v ${signCls(lt.chg_5d_pp)}">${esc(pp(lt.chg_5d_pp, 2))}</div><div class="dp-kpi-sub">近20日 <span class="${signCls(lt.chg_20d_pp)}">${esc(pp(lt.chg_20d_pp, 2))}</span></div></div>`
+    + `<div class="dp-kpi"><div class="dp-kpi-k"><span>跟踪ETF总规模</span><span>${esc(String(idxObj?.etf_count || 0))}只</span></div><div class="dp-kpi-v">${esc(fmtYi(lt.aum_yi, 1))}</div><div class="dp-kpi-sub">${esc(splitText)}</div></div>`
+    + `<div class="dp-kpi"><div class="dp-kpi-k"><span>3年历史分位</span></div><div class="dp-kpi-v">${esc(pctile !== null ? `${pctile.toFixed(1)}%` : '—')}</div><div class="dp-kpi-sub">高 ${esc(fmtPctPlain(max3.val, 2))}(${esc(String(max3.date || '—').slice(2))}) · 低 ${esc(fmtPctPlain(min3.val, 2))}(${esc(String(min3.date || '—').slice(2))})</div></div>`
+    + `<div class="dp-kpi"><div class="dp-kpi-k"><span>对应指数点位</span><span>${esc(idxObj?.index_code || '—')}</span></div><div class="dp-kpi-v">${esc(fmtNum(lt.index_close, 2))}</div><div class="dp-kpi-sub">自由流通分母 ${esc(fmtYi(lt.denom_yi, 0))}</div></div>`
+    + `${renderLiveKpiCard(idxObj, live)}</div>`;
+}
+export function renderStyleQuad(idxId, idxObj) {
+  if (idxId !== 'all_a') return '';
+  const quads = normalizeStyleBreakdown(idxObj?.style_breakdown);
+  if (!quads.length) return '';
+  const totalShare = quads.reduce((acc, q) => acc + (q.share || 0), 0) || 100;
+  const barSegs = quads.map((q, i) => `<div class="dp-quad-seg dp-quad-seg-${i % 4}" style="width:${(((q.share || 0) / totalShare) * 100).toFixed(2)}%" title="${esc(`${q.name} ${fmtPctPlain(q.share, 1)}`)}"></div>`).join('');
+  const items = quads.map((q, i) => `<div class="dp-quad-item"><div class="dp-quad-hd"><span><span class="dp-quad-dot dp-quad-seg-${i % 4}"></span>${esc(q.name)}</span><span>${esc(fmtPctPlain(q.share, 1))}</span></div><div class="dp-quad-meta"><span>规模 ${esc(fmtYi(q.aum, 1))}</span><span class="${signCls(q.chg5d)}">近5日 ${esc(fmtSignedYi(q.chg5d, 1))}</span></div></div>`).join('');
+  return `<div class="dp-card dp-modal-chart"><div class="dp-card-hd"><span class="dp-card-title">全A 龙队宽基风格四象限分布</span><span class="dp-card-sub">大盘蓝筹 / 中盘500 / 小盘1000 / 双创规模占比与近5日资金流向</span></div><div class="dp-quad-bar">${barSegs}</div><div class="dp-quad-grid">${items}</div></div>`;
 }

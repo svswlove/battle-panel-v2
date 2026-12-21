@@ -36,11 +36,12 @@ def dom_out() -> dict:
 
 
 def test_penetration_shared_theme_guard_zero_violations() -> None:
-    """共享组件四文件必须 100% 通过 T1–T8 主题合规守门（零裸色、零硬编码时长、零滚动条覆写）。"""
+    """共享组件五文件必须 100% 通过 T1–T8 主题合规守门（零裸色、零硬编码时长、零滚动条覆写）。"""
     official = load_official_tokens(PANEL)
     for fname in (
         "dragon_penetration.js",
         "dragon_penetration_matrix.js",
+        "dragon_penetration_chip.js",
         "dragon_penetration_intraday.js",
         "dragon_penetration.css.js",
     ):
@@ -92,7 +93,7 @@ def test_matrix_initial_layout_and_left_edge_alignment(dom_out: dict) -> None:
     assert init["eighthIsOverview"] is True, "全A 龙队宽基风格四象限速览卡必须紧跟在最底行全A卡片正右侧"
     assert init["hasOverview"] is True
     assert init["allSameViewBox"] is True, "7 张小图必须使用完全一致的 SVG viewBox 保证 X 轴垂直对齐"
-    assert init["matrixBtnPressed"] == "true", "默认应进入多指数矩阵模式"
+    assert init["hasViewToggle"] is False, "单图页面模式已取消，工具栏不得再保留多图/单图切换按钮"
     assert init["hasSvgHiddenCss"] is True, "必须包含 .dp-svg [hidden] 规则避免残影"
     align = init["leftAlignInitial"]
     assert align["count"] == 7 and align["allHaveOrigin"] is True and align["maxDiffY"] <= 0.25, (
@@ -104,6 +105,12 @@ def test_matrix_initial_layout_and_left_edge_alignment(dom_out: dict) -> None:
     assert init["zoomPillVisible"] is False
     assert init["defaultRange1yPressed"] is True, "历史穿透默认周期必须为「近1年」"
     assert init["defaultWindowDays"] == 250, "近1年默认窗口应为 250 个交易日而非全3年"
+    assert init["rootNoTranslate"] is True, ".dp-root 必须带 translate=no 与 notranslate 防止翻译插件制造双日期/双数字"
+    assert init["readoutHasSingleCharLabels"] is True, "多图矩阵读数必须带 穿 / 申(赎) / 指 单字前缀"
+    shell_html = (PANEL / "app" / "web" / "shell.html").read_text(encoding="utf-8")
+    assert 'translate="no"' in shell_html and 'class="notranslate"' in shell_html and 'content="notranslate"' in shell_html, (
+        "shell.html 必须启用全局防翻译标记，防止 AMV/日期等纯数字文本被浏览器翻译插件重复"
+    )
 
 
 def test_sync_hover_crosshair_all_7_charts(dom_out: dict) -> None:
@@ -111,6 +118,7 @@ def test_sync_hover_crosshair_all_7_charts(dom_out: dict) -> None:
     assert hv["visibleCrossCount"] == 7, "悬停任意一图时全部 7 图十字线同步显示"
     assert hv["alignedSingleX"] is True, "全部 7 图十字线 X 坐标严格垂直对齐"
     assert hv["cybHasDailyPct"] is True, "升级为 A 级日频后的创业板应直接展示日频穿透率而非季报锚点"
+    assert hv["headerDateVisible"] is True and hv["clearedOnMoveToHeader"] is True and hv["headerDateHiddenAfterLeave"] is True, "悬停日期应展示在小卡标题栏并在移出图表区域或离开后立即隐藏"
     assert hv["hiddenAfterLeave"] is True, "移出图表后全部 7 图十字线隐藏复位"
 
 
@@ -160,12 +168,49 @@ def test_card_selection_drilldown_preserves_zoom_and_qa_fixes(dom_out: dict) -> 
     assert "科创50" in sel["etfCardTitle"], "点击矩阵卡头应联动刷新下方核心跟踪 ETF 明细表"
 
     sd = dom_out["singleDrill"]
-    assert sd["storedViewMode"] == "single"
-    assert sd["zoomPreserved"] is True, "从矩阵点「精研 ↗」切单图必须保持同一缩放窗口"
+    assert sd["modalOpen"] is True and sd["matrixKeptUnderneath"] is True, "点「精研 ↗」应弹出居中悬浮舱并保留底层矩阵"
+    assert sd["modalTabCount"] == 7, "精研悬浮舱顶栏必须内置 7 指数迷你切换胶囊"
+    assert sd["zoomPreserved"] is True, "从矩阵点「精研 ↗」打开悬浮舱必须保持同一缩放窗口"
     assert sd["liveMatchedIndexEtf"] is True, "单图 KPI 第 6 卡必须优先匹配当前指数 top_etfs 龙头实时数据"
     assert sd["tooltipVisible"] is True
     assert sd["tooltipHasDateSpan"] is True
     assert sd["tooltipSingleSrcTag"] is True, "悬停浮卡不得重复显示 src 行"
+    assert sd["tooltipNoRawEnglishEnum"] is True, "浮卡数据来源标签必须翻译为中文，不得透出 dual_official 等英文枚举"
+
+    fl = dom_out["flowBarsToggle"]
+    assert fl["defaultPressed"] is True and fl["matrixBarsOn"] > 0
+    assert fl["matrixReadoutHasFlow"] is True, "多图矩阵读数必须追加当日净申赎"
+    assert fl["matrixBarsOff"] == 0 and fl["storedOff"] == "0"
+    assert fl["matrixBarsRestored"] > 0 and fl["storedOn"] == "1"
+
+    cw = dom_out["chipWall"]
+    assert cw["isChipSvg"] is True and cw["viewBox"] == "0 0 960 300"
+    assert cw["kpiCount"] == 6 and cw["hasCostLine"] is True and cw["hasPriceLine"] is True
+    assert cw["noRestingPeakBand"] is True, "左图静态不得残留常驻灰色峰档带"
+    assert cw["minDotDxOk"] is True, "加仓圆点横向间距必须 >= 9px 防叠团"
+    assert cw["penMaskOnDefault"] is True, "精研图默认必须叠加龙队穿透率雾面山体蒙版"
+    assert cw["binCount"] >= 8 and cw["flowBarCount"] > 0 and cw["addDotCount"] > 0
+    assert cw["leftHoverLitBin"] == 1 and cw["leftHoverTipHasChipFields"] is True
+    assert cw["rightHoverBandVisible"] is True and cw["rightHoverHitCount"] > 0
+    assert cw["rightHoverTipHasBin"] is True and cw["hoverDateClearedOnBin"] is True
+    assert cw["binPinnedOnClick"] is True and cw["dblclickBinKeptZoom"] is True, "点击筹码档位必须钉住，且双击档位不得误重置缩放"
+    assert cw["pinKeptBandOnLeftHover"] is True and cw["pinLeftHoverShowsDateTip"] is True and cw["pinKeptAfterMaskToggle"] is True, "钉住档位后移到左图看日期或切换蒙版开关，水平价格带与命中柱点必须保持常亮"
+    assert cw["escUnpinnedKeptModal"] is True, "有钉住档位时首按 Esc 应先取消钉住并清掉悬停浮卡，不误关悬浮舱"
+    assert cw["penLineDashed"] is True, "穿透率山脊线应保持虚线轮廓样式"
+    assert cw["penMaskOffAfterToggle"] is True and cw["storedPenMaskOff"] == "0"
+    assert cw["penMaskRestored"] is True and cw["storedPenMaskOn"] == "1"
+    assert cw["sameModalHeaderBtnCount"] is True, "切指数时悬浮舱顶栏按钮数必须恒定，避免换行跳变"
+    assert cw["switchedTo300Selected"] is True and cw["switchedTo300Etf"] is True and cw["zoomKeptOnModalSwitch"] is True
+    assert cw["arrowRightActiveId"] == "000016.SH" and cw["arrowLeftActiveId"] == "000300.SH"
+    assert cw["closedByEsc"] is True and cw["openedByDblclickHd"] is True and cw["closedByBackdrop"] is True
+
+    ca = dom_out["chipAlgo"]
+    assert ca["unitFlows"] == [None, None, 0, 12.5, 0], f"deriveDailyFlows 数值异常: {ca}"
+    assert ca["costLast"] == pytest.approx(1100.0) and ca["costStaysFlatOnRedeem"] is True
+    assert ca["costPnlYi"] == pytest.approx(30.0) and ca["costNetFlow"] == pytest.approx(155.0)
+    assert ca["noBuyFallbackCost"] == pytest.approx(3500.0) and ca["noBuyDevNull"] is True
+    assert ca["preClearoutCostsMasked"] is True and ca["postClearoutCostClean"] is True, "清仓归零前的微尘成本跳变必须截断屏蔽"
+    assert ca["fullExitCostAndDevNull"] is True, "清仓归零后未再买入时滚动成本与偏离率必须置空"
 
 
 def test_dblclick_reset_and_destroy_cleanup(dom_out: dict) -> None:

@@ -110,12 +110,13 @@ export function buildIntradayChart({ idxId, idxObj, times, settings, compact = t
 }
 export function formatIntradayReadout(idxObj, bucket, settings) {
   const showRatio = !settings || settings.showCumRatio !== false;
+  const tag = (t) => `<span class="dp-mr-tag">${t}</span>`;
   if (bucket) {
     const surgeTag = bucket.isSurge ? `<span class="dp-intra-pill${bucket.isProtect ? ' is-protect' : ''}">${esc(bucket.tag || '突击')}</span>` : '';
-    return `<span class="dp-mcard-dt">${esc(bucket.t)}</span><span class="dp-mcard-pen">${esc(fmtYi(bucket.a, 2))}</span>${showRatio ? `<span class="dp-mcard-chg ${bucket.isSurge ? 'dp-up' : 'dp-dim'}">${esc(fmtRatio(bucket.ratio))}</span>` : ''}<span class="dp-mcard-chg ${signCls(bucket.i)}">${esc(pct(bucket.i, 2))}</span>${settings?.showPremium ? `<span class="dp-mcard-idx ${signCls(bucket.p)}">${esc(fmtBp(bucket.p))}</span>` : ''}${surgeTag}`;
+    return `<span class="dp-mr-left"><span class="dp-mr-pen" title="该时段跟踪ETF成交额">${tag('额')}${esc(fmtYi(bucket.a, 2))}</span>${showRatio ? `<span class="dp-mr-chg ${bucket.isSurge ? 'dp-up' : 'dp-dim'}" title="相对基线放量倍数">${tag('比')}${esc(fmtRatio(bucket.ratio))}</span>` : ''}</span><span class="dp-mr-right"><span class="dp-mr-chg ${signCls(bucket.i)}" title="指数分时涨跌幅">${tag('指')}${esc(pct(bucket.i, 2))}</span>${settings?.showPremium ? `<span class="dp-mr-idx ${signCls(bucket.p)}" title="ETF相对指数溢价差(bp)">${tag('溢')}${esc(fmtBp(bucket.p))}</span>` : ''}${surgeTag}</span>`;
   }
   const sm = idxObj?.summary || {}, ratioCls = (num(sm.cum_ratio) ?? -1) >= 1.5 ? 'dp-up' : 'dp-dim';
-  return `<span class="dp-mcard-pen">${esc(fmtYi(sm.amt_yi, 1))}</span>${showRatio ? `<span class="dp-mcard-chg ${ratioCls}">量比${esc(fmtRatio(sm.cum_ratio))}</span>` : ''}<span class="dp-mcard-chg ${signCls(sm.idx_pct)}">指${esc(pct(sm.idx_pct, 2))}</span>${settings?.showPremium ? `<span class="dp-mcard-idx ${signCls(sm.prem_bp)}">${esc(fmtBp(sm.prem_bp))}</span>` : ''}`;
+  return `<span class="dp-mr-left"><span class="dp-mr-pen" title="盘中累计跟踪ETF成交额">${tag('额')}${esc(fmtYi(sm.amt_yi, 1))}</span>${showRatio ? `<span class="dp-mr-chg ${ratioCls}" title="盘中累计量比">${tag('比')}${esc(fmtRatio(sm.cum_ratio))}</span>` : ''}</span><span class="dp-mr-right"><span class="dp-mr-chg ${signCls(sm.idx_pct)}" title="指数分时涨跌幅">${tag('指')}${esc(pct(sm.idx_pct, 2))}</span>${settings?.showPremium ? `<span class="dp-mr-idx ${signCls(sm.prem_bp)}" title="ETF相对指数溢价差(bp)">${tag('溢')}${esc(fmtBp(sm.prem_bp))}</span>` : ''}</span>`;
 }
 export function renderIntradayAlertBanner(timeline, meta, settings, dismissedKey = '') {
   if (!settings || settings.showBanner === false || !Array.isArray(timeline) || !timeline.length) return '';

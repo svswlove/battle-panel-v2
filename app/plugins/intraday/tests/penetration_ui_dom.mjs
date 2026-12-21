@@ -14,6 +14,7 @@ const JSDOM = jsdomMod.JSDOM || (jsdomMod.default && jsdomMod.default.JSDOM);
 
 const mod = await import(new URL('../../../web/shared/dragon_penetration.js', import.meta.url).href);
 const matMod = await import(new URL('../../../web/shared/dragon_penetration_matrix.js', import.meta.url).href);
+const chipMod = await import(new URL('../../../web/shared/dragon_penetration_chip.js', import.meta.url).href);
 
 function parsePathFirstPoint(dAttr) {
   const m = String(dAttr || '').match(/M\s*([-+]?\d+(?:\.\d+)?),([-+]?\d+(?:\.\d+)?)/);
@@ -85,8 +86,8 @@ function makePayload() {
       p: Number((basePen + Math.sin(i / 7) * 0.25 + i * 0.004).toFixed(2)),
       p_sh: Number((basePen * 0.8 + i * 0.003).toFixed(2)),
       p_alt: Number((basePen * 1.1 + i * 0.004).toFixed(2)),
-      aum: Number((2000 + i * 5).toFixed(1)),
-      idx: Number((baseIdx + i * 2.5).toFixed(2)),
+      aum: Number((2000 + i * 12 + Math.sin(i / 4) * 35).toFixed(1)),
+      idx: Number((baseIdx + i * 2.5 + Math.sin(i / 9) * 18).toFixed(2)),
       src: 'dual_official',
       anchor: false,
     }));
@@ -385,10 +386,10 @@ async function run() {
   const extraApiCallsOnSettings = apiUrls.length - apiCountBeforeSettings;
   const storedIntra = JSON.parse(dom.window.localStorage.getItem('v2.dp.intraSettings') || '{}');
 
-  // Test single drill-down in intraday mode then return to matrix
+  // Test single drill-down modal in intraday mode then close
   host.querySelector('[data-dp-drill="000300.SH"]').click();
-  const singleDrillHasLegend = Boolean(host.querySelector('.dp-legend') && host.querySelector('[data-dp-chart-id="000300.SH"]'));
-  host.querySelector('[data-dp-view="matrix"]').click();
+  const singleDrillHasLegend = Boolean(host.querySelector('[data-dp-modal="1"] .dp-legend') && host.querySelector('[data-dp-modal="1"] [data-dp-chart-id="000300.SH"]'));
+  host.querySelector('[data-dp-modal-close="1"]').click();
 
   out.intradayMode = {
     trackLivePressed: host.querySelector('[data-dp-track="live"]').getAttribute('aria-pressed'),
@@ -460,7 +461,7 @@ async function run() {
     hasOverview: Boolean(host.querySelector('[data-dp-overview]')),
     allSameViewBox: new Set(viewBoxes).size === 1,
     viewBox: viewBoxes[0],
-    matrixBtnPressed: host.querySelector('[data-dp-view="matrix"]').getAttribute('aria-pressed'),
+    hasViewToggle: Boolean(host.querySelector('[data-dp-view]')),
     hasSvgHiddenCss: Boolean(styleEl && styleEl.textContent.includes('.dp-svg [hidden]')),
     leftAlignInitial: checkAllChartsLeftAligned(host),
     overviewSurgeCount: host.querySelectorAll('[data-dp-overview] [data-dp-surge-item]').length,
@@ -469,6 +470,33 @@ async function run() {
     zoomPillVisible: Boolean(host.querySelector('[data-dp-zoom-pill]')),
     defaultRange1yPressed: host.querySelector('[data-dp-range="1y"]').getAttribute('aria-pressed') === 'true',
     defaultWindowDays: (host.querySelector('[data-dp-chart-id="000300.SH"] path').getAttribute('d').match(/[ML]/g) || []).length,
+    rootNoTranslate: Boolean(host.querySelector('.dp-root.notranslate[translate="no"]')),
+    readoutHasSingleCharLabels: (() => {
+      const txt = host.querySelector('[data-dp-mcard="000300.SH"] [data-dp-mreadout]')?.textContent || '';
+      return txt.includes('穿') && txt.includes('指') && (txt.includes('申') || txt.includes('赎'));
+    })(),
+  };
+
+  // 1b. Matrix flow bars toggle & persistence check
+  const flowBtnInit = host.querySelector('[data-dp-action="toggle-flow"]');
+  const flowDefaultPressed = flowBtnInit && flowBtnInit.getAttribute('aria-pressed') === 'true';
+  const matrixBarsOn = host.querySelectorAll('[data-dp-matrix="1"] .dp-flow-bar').length;
+  const matrixReadoutHasFlow = Boolean(host.querySelector('[data-dp-mcard="000300.SH"] .dp-mr-flow'));
+  flowBtnInit.click();
+  const matrixBarsOff = host.querySelectorAll('[data-dp-matrix="1"] .dp-flow-bar').length;
+  const storedOff = dom.window.localStorage.getItem('v2.dp.showFlowBars');
+  host.querySelector('[data-dp-action="toggle-flow"]').click();
+  patchSvgRects(host);
+  const matrixBarsRestored = host.querySelectorAll('[data-dp-matrix="1"] .dp-flow-bar').length;
+  const storedOn = dom.window.localStorage.getItem('v2.dp.showFlowBars');
+  out.flowBarsToggle = {
+    defaultPressed: flowDefaultPressed,
+    matrixBarsOn,
+    matrixReadoutHasFlow,
+    matrixBarsOff,
+    storedOff,
+    matrixBarsRestored,
+    storedOn,
   };
 
   // 2. Synchronized hover crosshair across all 7 charts
@@ -480,14 +508,25 @@ async function run() {
   const crossXSet = new Set(visibleCross.map((el) => el.getAttribute('x1')));
   const cybCard = host.querySelector('[data-dp-mcard="399006.SZ"]');
   const cybReadoutOnHover = cybCard.querySelector('[data-dp-mreadout]').textContent;
+  const headerDateOnHover = host.querySelector('[data-dp-mdate="000300.SH"]');
+  const headerDateVisible = Boolean(headerDateOnHover && !headerDateOnHover.hidden && /^\d{2}-\d{2}$/.test(headerDateOnHover.textContent.trim()));
 
+  // Moving pointer onto card header (outside .dp-svg-wrap, still inside .dp-root) must clear hover state cleanly
+  host.querySelector('[data-dp-mcard="000300.SH"] .dp-mcard-hd').dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 140, clientY: 20 }));
+  const clearedOnMoveToHeader = Array.from(host.querySelectorAll('.dp-cross-x')).every((el) => el.hasAttribute('hidden')) && Boolean(host.querySelector('[data-dp-mdate="000300.SH"]')?.hidden);
+
+  firstWrap.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 250, clientY: 100 }));
   firstWrap.dispatchEvent(new dom.window.MouseEvent('pointerleave', { bubbles: true }));
   const hiddenAfterLeave = Array.from(host.querySelectorAll('.dp-cross-x')).every((el) => el.hasAttribute('hidden'));
+  const headerDateHiddenAfterLeave = Boolean(host.querySelector('[data-dp-mdate="000300.SH"]')?.hidden);
 
   out.hover = {
     visibleCrossCount: visibleCross.length,
     alignedSingleX: crossXSet.size === 1,
     cybHasDailyPct: cybReadoutOnHover.includes('%') && !cybReadoutOnHover.includes('锚'),
+    headerDateVisible,
+    clearedOnMoveToHeader,
+    headerDateHiddenAfterLeave,
     hiddenAfterLeave,
   };
 
@@ -605,27 +644,136 @@ async function run() {
     selectedClass: host.querySelector('[data-dp-mcard="000688.SH"]').classList.contains('is-selected'),
   };
 
-  // 8. Drill-down 「精研 ↗」 switches to single mode, preserves zoom window, and fixes KPI #6 & tooltip
+  // 8. Drill-down 「精研 ↗」 opens centered modal card, keeps matrix underneath, preserves zoom, KPI #6 & tooltip
   host.querySelector('[data-dp-drill="000688.SH"]').click();
-  patchSvgRects(host, 860, 250);
-  const singleZoomText = host.querySelector('[data-dp-zoom-pill]') ? host.querySelector('[data-dp-zoom-pill]').textContent : '';
-  const liveKpiText = host.querySelector('[data-dp-kpi-live]').textContent;
-  const singleWrap = host.querySelector('[data-dp-svg-wrap]');
+  patchSvgRects(host, 420, 156);
+  const modalSvgEl = host.querySelector('[data-dp-modal="1"] .dp-svg');
+  if (modalSvgEl) modalSvgEl.getBoundingClientRect = () => ({ left: 100, top: 50, width: 960, height: 300, right: 1060, bottom: 350 });
+  const modalEl = host.querySelector('[data-dp-modal="1"]');
+  const singleZoomText = modalEl?.querySelector('[data-dp-zoom-pill]') ? modalEl.querySelector('[data-dp-zoom-pill]').textContent : '';
+  const liveKpiText = modalEl?.querySelector('[data-dp-kpi-live]') ? modalEl.querySelector('[data-dp-kpi-live]').textContent : '';
+  const singleWrap = modalEl?.querySelector('[data-dp-svg-wrap]');
   singleWrap.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 400 }));
-  const tipEl = host.querySelector('[data-dp-tip]');
+  const tipEl = modalEl?.querySelector('[data-dp-tip]');
   const tipHtml = tipEl ? tipEl.innerHTML : '';
 
   out.singleDrill = {
-    storedViewMode: dom.window.localStorage.getItem('v2.dp.viewMode'),
+    modalOpen: Boolean(modalEl),
+    matrixKeptUnderneath: Boolean(host.querySelector('[data-dp-matrix="1"]')),
+    modalTabCount: modalEl ? modalEl.querySelectorAll('[data-dp-modal-idx]').length : 0,
     zoomPreserved: singleZoomText === preDrillZoomText,
     liveMatchedIndexEtf: liveKpiText.includes('科创50ETF') && liveKpiText.includes('本指数龙头'),
     tooltipVisible: Boolean(tipEl && !tipEl.hidden),
     tooltipHasDateSpan: tipHtml.includes('dp-tip-date'),
     tooltipSingleSrcTag: (tipHtml.match(/dp-meta-tag/g) || []).length === 1,
+    tooltipNoRawEnglishEnum: !tipHtml.includes('dual_official') && tipHtml.includes('沪深双官档'),
+  };
+
+  // 8b. Modal chip wall + mountain penetration mask + anti-clustering dots + bidirectional hover
+  const chipSvg = modalEl.querySelector('.dp-svg-chip');
+  const dotXs = Array.from(modalEl.querySelectorAll('.dp-chip-dot')).map((el) => Number(el.getAttribute('cx'))).sort((a, b) => a - b);
+  let minDotDx = Infinity;
+  for (let i = 1; i < dotXs.length; i += 1) minDotDx = Math.min(minDotDx, dotXs[i] - dotXs[i - 1]);
+  const leftHoverLitBin = modalEl.querySelectorAll('.dp-chip-row.is-hover').length;
+  const leftHoverTipHasChipFields = tipHtml.includes('滚动成本') && tipHtml.includes('当日净申赎') && tipHtml.includes('龙队穿透率');
+  const activeBinEl = Array.from(modalEl.querySelectorAll('.dp-chip-row[data-dp-bin]')).find((g) => g.querySelector('.dp-chip-bar'));
+  if (activeBinEl) activeBinEl.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 860, clientY: 120 }));
+  const bandHl = modalEl.querySelector('.dp-band-hl');
+  const rightHoverBandVisible = Boolean(bandHl && !bandHl.hasAttribute('hidden'));
+  const rightHoverHitCount = modalEl.querySelectorAll('.dp-flow-bar.is-band-hit, .dp-chip-dot.is-band-hit').length;
+  const rightHoverTipHasBin = Boolean(tipEl && !tipEl.hidden && tipEl.innerHTML.includes('筹码档位') && tipEl.innerHTML.includes('累计加仓'));
+  const hoverDateClearedOnBin = Boolean(modalEl.querySelector('[data-dp-modal-hover-date]')?.hidden && host.querySelector('[data-dp-hover-date]')?.hidden);
+  // Click chip bin to pin -> dblclick bin does NOT reset zoom -> move mouse to left chart -> toggle mask keeps pin -> Esc unpins & clears tip
+  if (activeBinEl) activeBinEl.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  const pinPillEl = modalEl.querySelector('[data-dp-pin-pill]');
+  const binPinnedOnClick = Boolean(activeBinEl?.classList.contains('is-pinned') && pinPillEl && !pinPillEl.hidden);
+  if (activeBinEl) activeBinEl.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, clientX: 860, clientY: 120 }));
+  const dblclickBinKeptZoom = Boolean(host.querySelector('[data-dp-modal="1"] [data-dp-zoom-pill]'));
+  const modalSvgWrap = modalEl.querySelector('[data-dp-modal-svg="1"]');
+  modalSvgWrap.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 250, clientY: 120 }));
+  const pinKeptBandOnLeftHover = Boolean(bandHl && !bandHl.hasAttribute('hidden') && modalEl.querySelectorAll('.dp-flow-bar.is-band-hit, .dp-chip-dot.is-band-hit').length > 0);
+  const pinLeftHoverShowsDateTip = Boolean(tipEl && !tipEl.hidden && tipEl.innerHTML.includes('滚动成本'));
+  modalEl.querySelector('[data-dp-action="toggle-pen-mask"]').click();
+  const pinKeptAfterMaskToggle = Boolean(host.querySelector('[data-dp-modal="1"] .dp-chip-row.is-pinned') && !host.querySelector('[data-dp-modal="1"] .dp-band-hl')?.hasAttribute('hidden'));
+  host.querySelector('[data-dp-modal="1"] [data-dp-action="toggle-pen-mask"]').click();
+  patchSvgRects(host);
+  const refreshedBin = host.querySelector('[data-dp-modal="1"] .dp-chip-row.is-pinned');
+  if (refreshedBin) refreshedBin.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 860, clientY: 120 }));
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  const modalNow = host.querySelector('[data-dp-modal="1"]');
+  const escUnpinnedKeptModal = Boolean(modalNow && !modalNow.querySelector('.dp-chip-row.is-pinned') && !modalNow.querySelector('.dp-chip-row.is-hover') && modalNow.querySelector('[data-dp-pin-pill]')?.hidden && modalNow.querySelector('.dp-band-hl')?.hasAttribute('hidden') && modalNow.querySelector('[data-dp-tip="1"]')?.hidden);
+  const penMaskOnDefault = Boolean(modalNow.querySelector('.dp-pen-area') && modalNow.querySelector('.dp-pen-line'));
+  const modalActsCountBefore = modalNow.querySelectorAll('.dp-modal-acts button').length;
+  const chipSnap = {
+    isChipSvg: Boolean(chipSvg),
+    viewBox: chipSvg ? chipSvg.getAttribute('viewBox') : '',
+    kpiCount: modalNow.querySelectorAll('[data-dp-chip-kpis="1"] .dp-kpi').length,
+    hasCostLine: Boolean(modalNow.querySelector('.dp-chip-cost-line')),
+    hasPriceLine: Boolean(modalNow.querySelector('.dp-chip-price-line')),
+    noRestingPeakBand: modalNow.querySelectorAll('.dp-chip-peak-band').length === 0,
+    minDotDxOk: dotXs.length <= 1 || minDotDx >= 9,
+    penMaskOnDefault,
+    penLineDashed: (styleEl?.textContent || '').includes('.dp-pen-line { fill: none; stroke: var(--purple-300); stroke-width: 1.3; stroke-dasharray: 3 2;'),
+    binCount: modalNow.querySelectorAll('.dp-chip-row[data-dp-bin]').length,
+    flowBarCount: modalNow.querySelectorAll('.dp-svg-chip .dp-flow-bar').length,
+    addDotCount: dotXs.length,
+    leftHoverLitBin,
+    leftHoverTipHasChipFields,
+    rightHoverBandVisible,
+    rightHoverHitCount,
+    rightHoverTipHasBin,
+    hoverDateClearedOnBin,
+    binPinnedOnClick,
+    dblclickBinKeptZoom,
+    pinKeptBandOnLeftHover,
+    pinLeftHoverShowsDateTip,
+    pinKeptAfterMaskToggle,
+    escUnpinnedKeptModal,
+  };
+  modalNow.querySelector('[data-dp-action="toggle-pen-mask"]').click();
+  const penMaskOffAfterToggle = host.querySelectorAll('[data-dp-modal="1"] .dp-pen-area').length === 0;
+  const storedPenMaskOff = dom.window.localStorage.getItem('v2.dp.showPenMask');
+  host.querySelector('[data-dp-modal="1"] [data-dp-action="toggle-pen-mask"]').click();
+  const penMaskRestored = host.querySelectorAll('[data-dp-modal="1"] .dp-pen-area').length > 0;
+  const storedPenMaskOn = dom.window.localStorage.getItem('v2.dp.showPenMask');
+
+  // 8c. Modal in-place 7-index capsule switch (identical topbar button count -> zero jump!), keyboard ←/→/Esc, header dblclick & backdrop close
+  host.querySelector('[data-dp-modal-idx="000300.SH"]').click();
+  const modalActsCount300 = host.querySelectorAll('[data-dp-modal="1"] .dp-modal-acts button').length;
+  const switchedTo300Selected = host.querySelector('[data-dp-mcard="000300.SH"]').classList.contains('is-selected');
+  const switchedTo300EtfTitle = host.querySelector('[data-dp-etf-card] .dp-card-title').textContent;
+  const zoomKeptOnModalSwitch = Boolean(host.querySelector('[data-dp-modal="1"] [data-dp-zoom-pill]')?.textContent === preDrillZoomText);
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  const arrowRightActiveId = host.querySelector('[data-dp-modal-idx][aria-pressed="true"]')?.getAttribute('data-dp-modal-idx');
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  const arrowLeftActiveId = host.querySelector('[data-dp-modal-idx][aria-pressed="true"]')?.getAttribute('data-dp-modal-idx');
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  const closedByEsc = !host.querySelector('[data-dp-modal="1"]');
+  host.querySelector('[data-dp-mcard="000905.SH"] .dp-mcard-hd').dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }));
+  const openedByDblclickHd = host.querySelector('[data-dp-modal-idx][aria-pressed="true"]')?.getAttribute('data-dp-modal-idx') === '000905.SH';
+  host.querySelector('[data-dp-modal-backdrop="1"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  const closedByBackdrop = !host.querySelector('[data-dp-modal="1"]');
+  patchSvgRects(host);
+
+  out.chipWall = {
+    ...chipSnap,
+    penMaskOffAfterToggle,
+    storedPenMaskOff,
+    penMaskRestored,
+    storedPenMaskOn,
+    sameModalHeaderBtnCount: modalActsCountBefore === modalActsCount300,
+    switchedTo300Selected,
+    switchedTo300Etf: switchedTo300EtfTitle.includes('沪深300'),
+    zoomKeptOnModalSwitch,
+    arrowRightActiveId,
+    arrowLeftActiveId,
+    closedByEsc,
+    openedByDblclickHd,
+    closedByBackdrop,
   };
 
   // 9. Double-click reset view
-  singleWrap.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }));
+  host.querySelector('[data-dp-mcard="000300.SH"] [data-dp-svg-wrap]').dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }));
   out.dblclickReset = {
     zoomPillGone: !host.querySelector('[data-dp-zoom-pill]'),
     resetToastEmitted: toasts.some((t) => String(t).includes('已恢复默认视角')),
@@ -659,6 +807,53 @@ async function run() {
   const reviewIntradayUrlHasDate = revUrls.some((u) => u.includes('/penetration-intraday') && u.includes('date=20261214'));
   revInst.destroy();
   out.reviewMode = { defaultTrackHistory, defaultRange1yPressed, reviewIntradayUrlHasDate };
+
+  // 12. Pure algorithm unit checks for deriveDailyFlows & computeChipModel
+  const unitPts = [
+    { d: '2026-09-30', aum: 1000, idx: 1000, anchor: true },
+    { d: '2026-10-08', aum: 1050, idx: 1000, anchor: false }, // prev was anchor -> null
+    { d: '2026-10-09', aum: 1102.5, idx: 1050, anchor: false }, // fallback: 1102.5 - 1050*(1050/1000) = 0 -> 0
+    { d: '2026-10-10', aum: 1120, idx: 1000, flow: 12.5, anchor: false }, // explicit flow priority
+    { d: '2026-10-11', aum: 1120, idx: 1000, flow: 0.004, anchor: false }, // |v|<0.01 -> 0
+  ];
+  const unitFlows = chipMod.deriveDailyFlows(unitPts, null);
+  const costPts = [
+    { d: '2026-11-01', idx: 1000, flow: 100 }, // Q=0.1, M=100, C=1000
+    { d: '2026-11-02', idx: 1200, flow: 120 }, // Q=0.2, M=220, C=1100
+    { d: '2026-11-03', idx: 1300, flow: -65 }, // Q=0.15, C stays 1100
+  ];
+  const costMod = chipMod.computeChipModel(costPts, [100, 120, -65]);
+  const noBuyPts = [
+    { d: '2026-11-01', idx: 3500, flow: -10 },
+    { d: '2026-11-02', idx: 3600, flow: 0 },
+  ];
+  const noBuyMod = chipMod.computeChipModel(noBuyPts, [-10, 0]);
+  // Verify clearout (Q->0) suppresses pre-clearout zombie cost line & tiny dust jumps
+  const clearoutPts = Array.from({ length: 12 }, (_, i) => ({
+    d: `2026-07-${String(i + 1).padStart(2, '0')}`,
+    idx: i < 5 ? 4800 : 4000,
+    flow: i === 0 ? 10 : (i === 1 ? -100 : (i === 2 ? 2 : (i === 3 ? -50 : (i >= 6 ? 200 : 0)))),
+  }));
+  const clearoutMod = chipMod.computeChipModel(clearoutPts, clearoutPts.map((x) => x.flow));
+  // Full clearout with NO subsequent re-entry: lastCost and devPct/pnlPct must be null (never stale 4800)
+  const fullExitPts = Array.from({ length: 12 }, (_, i) => ({
+    d: `2026-08-${String(i + 1).padStart(2, '0')}`,
+    idx: i < 2 ? 4800 : 4000,
+    flow: i === 0 ? 10 : (i === 1 ? -100 : 0),
+  }));
+  const fullExitMod = chipMod.computeChipModel(fullExitPts, fullExitPts.map((x) => x.flow));
+  out.chipAlgo = {
+    unitFlows,
+    costLast: Number(costMod.lastCost.toFixed(2)),
+    costStaysFlatOnRedeem: costMod.costs[1] === costMod.costs[2],
+    costPnlYi: Number(costMod.pnlYi.toFixed(2)), // 0.15 * (1300 - 1100) = 30
+    costNetFlow: Number(costMod.netFlowSum.toFixed(2)), // 155
+    noBuyFallbackCost: noBuyMod.lastCost, // 3500
+    noBuyDevNull: noBuyMod.devPct === null,
+    preClearoutCostsMasked: clearoutMod.costs.slice(0, 6).every((c) => c === null),
+    postClearoutCostClean: clearoutMod.costs[11] === 4000,
+    fullExitCostAndDevNull: fullExitMod.lastCost === null && fullExitMod.devPct === null && fullExitMod.pnlPct === null,
+  };
 
   console.log(JSON.stringify(out));
 }

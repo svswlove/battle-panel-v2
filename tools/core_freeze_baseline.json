@@ -3,9 +3,9 @@
   "files": {
     "app/core/__init__.py": 1,
     "app/core/_file_io.py": 131,
-    "app/core/ai_ask.py": 511,
+    "app/core/ai_ask.py": 510,
     "app/core/ai_mcp.py": 140,
-    "app/core/ai_review.py": 477,
+    "app/core/ai_review.py": 471,
     "app/core/ai_service.py": 481,
     "app/core/amvlive.py": 53,
     "app/core/arch_guard.py": 473,
@@ -31,10 +31,11 @@
     "app/core/trade_clock.py": 216,
     "app/web/shared/components.css": 35,
     "app/web/shared/dom.js": 74,
-    "app/web/shared/dragon_penetration.css.js": 191,
-    "app/web/shared/dragon_penetration.js": 504,
-    "app/web/shared/dragon_penetration_intraday.js": 142,
-    "app/web/shared/dragon_penetration_matrix.js": 234,
+    "app/web/shared/dragon_penetration.css.js": 259,
+    "app/web/shared/dragon_penetration.js": 576,
+    "app/web/shared/dragon_penetration_chip.js": 302,
+    "app/web/shared/dragon_penetration_intraday.js": 143,
+    "app/web/shared/dragon_penetration_matrix.js": 278,
     "app/web/shared/format.js": 51,
     "app/web/shared/http.js": 59,
     "app/web/shared/quad_celestial.css": 49,
@@ -67,9 +68,9 @@
     "app/web/shell_news_banner_view.js": 146,
     "app/web/shell_overlays.js": 198,
     "app/web/shell_search.js": 103,
-    "app/web/shell_sim.js": 269,
+    "app/web/shell_sim.js": 268,
     "app/web/shell_sim_hotkeys.js": 101,
     "app/web/shell_status.js": 101,
-    "app/web/shell_theme.js": 260
+    "app/web/shell_theme.js": 249
   }
 }

@@ -92,10 +92,8 @@ def _run_pool(fn: Callable[[Any], Any], items: Any, max_workers: int) -> list[tu
     return out
 
 def _interp_date_pts(pts: list[tuple[dt.date, float]], cur_dt: dt.date) -> float:
-    if cur_dt <= pts[0][0]:
-        return pts[0][1]
-    if cur_dt >= pts[-1][0]:
-        return pts[-1][1]
+    if cur_dt <= pts[0][0]: return pts[0][1]
+    if cur_dt >= pts[-1][0]: return pts[-1][1]
     idx = bisect.bisect_right([p[0] for p in pts], cur_dt) - 1
     (d0, v0), (d1, v1) = pts[idx], pts[idx + 1]
     return v0 + ((cur_dt - d0).days / span if (span := (d1 - d0).days) > 0 else 0.0) * (v1 - v0)
@@ -105,9 +103,7 @@ def import_phase1_sse_cache() -> int:
     copied = 0
     for src in PHASE1_SSE_CACHE.glob("*.json") if PHASE1_SSE_CACHE.is_dir() else ():
         dst = CACHE_SSE_DIR / src.name
-        if not dst.is_file() or dst.stat().st_size < 100:
-            shutil.copy2(src, dst)
-            copied += 1
+        if not dst.is_file() or dst.stat().st_size < 100: shutil.copy2(src, dst); copied += 1
     return copied
 
 def fetch_sse_day_raw(date_iso: str, max_retries: int = 4) -> dict[str, float]:
@@ -179,8 +175,7 @@ def _read_xlsx_rows(xlsx_bytes: bytes, label: str = "深交所 xlsx") -> list[di
 
 def _parse_szse_rows(xlsx_bytes: bytes, label: str, by_date: bool) -> Any:
     if not (rows := _read_xlsx_rows(xlsx_bytes, label)):
-        if not by_date:
-            raise RuntimeError(f"{label} 内容为空")
+        if not by_date: raise RuntimeError(f"{label} 内容为空")
         return {}
     hdr = rows[0]
     date_col, code_col = next((i for i, v in hdr.items() if "日期" in v), 0), next((i for i, v in hdr.items() if "代码" in v), 1 if by_date else 0)
@@ -188,14 +183,11 @@ def _parse_szse_rows(xlsx_bytes: bytes, label: str, by_date: bool) -> Any:
     divisor, out = (1e4 if (by_date and "万份" in str(hdr.get(vol_col, ""))) else 1e8), {}
     for row in rows[1:]:
         code, v = row.get(code_col, "").strip(), safe_float(row.get(vol_col, "").replace(",", "").strip())
-        if len(code) != 6 or not code.isdigit() or v is None:
-            continue
+        if len(code) != 6 or not code.isdigit() or v is None: continue
         val = v / divisor
         if by_date:
-            if _DATE_ISO_RE.match(d_raw := row.get(date_col, "").strip()) and val >= 0:
-                out.setdefault(d_raw, {})[code] = val
-        else:
-            out[code] = val
+            if _DATE_ISO_RE.match(d_raw := row.get(date_col, "").strip()) and val >= 0: out.setdefault(d_raw, {})[code] = val
+        else: out[code] = val
     return out
 
 def fetch_szse_hist_range(start_iso: str, end_iso: str, max_retries: int = 3) -> dict[str, dict[str, float]]:
@@ -376,6 +368,16 @@ def _compute_latest_summary(series: list[dict[str, Any]], latest_sh_aum: float, 
         "pctile_3y": round(sum(1 for v in p_vals if v <= p_cur) / len(p_vals) * 100.0, 1) if p_vals else 0.0,
     }
 
+def _calc_day_flow(d: str, dp: str | None, sh_codes: list[str], sz_codes: list[str], sse_sh: dict[str, dict[str, float]], szse_sh: dict[str, dict[str, float]], prices: dict[str, dict[str, dict[str, float]]], split_m: dict[tuple[str, str], float], sz_split: dict[tuple[str, str], float], aum: float, prev_aum: float | None, idx_c: float | None, prev_idx: float | None) -> float | None:
+    if not dp: return None
+    has_split = any((c, d) in split_m for c in sh_codes) or any((c, d) in sz_split for c in sz_codes)
+    if not has_split and (not sh_codes or (d in sse_sh and dp in sse_sh)) and (not sz_codes or (d in szse_sh and dp in szse_sh)):
+        sh_c, sh_p, sz_c, sz_p = sse_sh.get(d) or {}, sse_sh.get(dp) or {}, szse_sh.get(d) or {}, szse_sh.get(dp) or {}
+        flow = sum((sh_c[c] - sh_p[c]) * p["close"] for c in sh_codes if c in sh_c and c in sh_p and (p := (prices.get(f"sh{c}") or {}).get(d)))
+        flow += sum((sz_c[c] - sz_p[c]) * p["close"] for c in sz_codes if c in sz_c and c in sz_p and (p := (prices.get(f"sz{c}") or {}).get(d)))
+        return round(flow, 2)
+    return round(aum - prev_aum * (idx_c / prev_idx), 2) if (prev_aum is not None and idx_c and prev_idx and prev_idx > 0) else None
+
 def _build_index_daily_mv(
     idx_cfg: dict[str, Any], all_dates: list[str], calc_dates: list[str], sse_shares: dict[str, dict[str, float]],
     szse_official: dict[str, dict[str, float]], prices: dict[str, dict[str, dict[str, float]]], gmbd: dict[str, list[dict[str, Any]]],
@@ -438,7 +440,9 @@ def _build_index_daily_mv(
                 src, is_anc = ((("official_szse" if is_off else "quarterly_anchor"), not is_off) if not sh_codes else
                                (("official_sse" if not sz_codes else ("dual_official" if is_off else "sse_plus_sz_mv_ratio")), False) if grade == "A" else
                                (("dual_official" if is_off else ("quarterly_anchor" if d in sz_anchor_dates else "sse_plus_sz_mv_ratio")), d in sz_anchor_dates))
-            series.append({"d": d, "p": round(aum / denom_ff * 100.0, 4), "p_sh": p_sh_val, "p_alt": p_alt_val, "aum": round(aum, 2), "idx": round(idx_c, 2), "src": src, "anchor": is_anc})
+            prv = series[-1] if series else None
+            fl = None if (is_anc or not prv or prv.get("anchor")) else _calc_day_flow(d, prv["d"], sh_codes, sz_codes, sse_shares, szse_official, prices, split_mults, sz_split, aum, prv["aum"], idx_c, prv["idx"])
+            series.append({"d": d, "p": round(aum / denom_ff * 100.0, 4), "p_sh": p_sh_val, "p_alt": p_alt_val, "aum": round(aum, 2), "idx": round(idx_c, 2), "flow": fl, "src": src, "anchor": is_anc})
     return {"sh_mv_daily": sh_mv_daily, "sz_mv_daily": sz_mv_daily, "total_mv_daily": total_mv_daily, "series": series}
 
 def _build_top_etfs(idx_cfgs: list[dict[str, Any]], last_date: str, prev_date: str | None, sse_shares: dict[str, dict[str, float]], szse_official: dict[str, dict[str, float]], prices: dict[str, dict[str, dict[str, float]]], limit: int = 12) -> list[dict[str, Any]]:
@@ -548,7 +552,9 @@ def build_artifact(start_date: str = DEFAULT_START_DATE, end_date: str | None = 
             ltsz_val = last_ltsz * (c8 / last_880008) if (last_ltsz and last_880008 and c8 and c8 > 0) else (last_ltsz or 880000.0)
         all_a_denom[d] = ltsz_val * ALL_A_FF_RATIO
     core_sec_cfgs, watch_cfgs = [c for c in registry["indices"] if c.get("include_in_all_a")], [c for c in registry["indices"] if c.get("tier") == "watch"]
-    all_a_codes = [code for c in core_sec_cfgs for code in (c["sh_etfs"] + c["sz_etfs"])]
+    all_a_sh_codes = [c for cfg in core_sec_cfgs for c in cfg["sh_etfs"]]
+    all_a_sz_codes = [c for cfg in core_sec_cfgs for c in cfg["sz_etfs"]]
+    all_a_codes = all_a_sh_codes + all_a_sz_codes
     assert len(all_a_codes) == len(set(all_a_codes)), "Duplicate ETF in all_a"
     all_a_series, all_a_sh_mv, all_a_sz_mv = [], {}, {}
     for d in calc_dates:
@@ -556,7 +562,9 @@ def build_artifact(start_date: str = DEFAULT_START_DATE, end_date: str | None = 
         sz_sum = sum(idx_results[c["id"]]["sz_mv_daily"].get(d, 0.0) for c in core_sec_cfgs)
         tot_sum, watch_sum, denom, c8 = sh_sum + sz_sum, sum(idx_results[c["id"]]["total_mv_daily"].get(d, 0.0) for c in watch_cfgs), all_a_denom[d], (idx_880008.get(d) or {}).get("close")
         all_a_sh_mv[d], all_a_sz_mv[d] = sh_sum, sz_sum
-        all_a_series.append({"d": d, "p": round(tot_sum / denom * 100.0, 4), "p_sh": round(sh_sum / denom * 100.0, 4), "p_alt": round((tot_sum + watch_sum) / denom * 100.0, 4), "aum": round(tot_sum, 2), "idx": round(c8, 2) if c8 else None, "src": "dual_official" if d in szse_official else "sse_plus_sz_mv_ratio", "anchor": False})
+        prv = all_a_series[-1] if all_a_series else None
+        fl = _calc_day_flow(d, prv["d"], all_a_sh_codes, all_a_sz_codes, sse_shares, szse_official, prices, split_mults, sz_split_mults, tot_sum, prv["aum"], c8, prv["idx"]) if prv else None
+        all_a_series.append({"d": d, "p": round(tot_sum / denom * 100.0, 4), "p_sh": round(sh_sum / denom * 100.0, 4), "p_alt": round((tot_sum + watch_sum) / denom * 100.0, 4), "aum": round(tot_sum, 2), "idx": round(c8, 2) if c8 else None, "flow": fl, "src": "dual_official" if d in szse_official else "sse_plus_sz_mv_ratio", "anchor": False})
     tot_last, _mv_sum = all_a_sh_mv[last_date] + all_a_sz_mv[last_date], (lambda cfgs, d: sum(idx_results[c["id"]]["total_mv_daily"].get(d, 0.0) for c in cfgs) if d else None)
     style_breakdown = [
         {"key": bk, "label": bl, "aum_yi": round(cur, 2), "share_pct": round(cur / tot_last * 100.0, 2) if tot_last > 0 else 0.0,
@@ -592,15 +600,12 @@ def build_artifact(start_date: str = DEFAULT_START_DATE, end_date: str | None = 
     return artifact
 
 def _find_prev_trade_day(target_iso: str, known_dates: list[str] | None = None) -> str | None:
-    if known_dates and (prev := [d for d in known_dates if d < target_iso]):
-        return prev[-1]
-    if CACHE_SSE_DIR.is_dir() and (cached := sorted(p.stem for p in CACHE_SSE_DIR.glob("*.json") if p.stem < target_iso)):
-        return cached[-1]
+    if known_dates and (prev := [d for d in known_dates if d < target_iso]): return prev[-1]
+    if CACHE_SSE_DIR.is_dir() and (cached := sorted(p.stem for p in CACHE_SSE_DIR.glob("*.json") if p.stem < target_iso)): return cached[-1]
     d = dt.date.fromisoformat(target_iso)
     for _ in range(10):
         d -= dt.timedelta(days=1)
-        if d.weekday() < 5:
-            return d.isoformat()
+        if d.weekday() < 5: return d.isoformat()
     return None
 
 def _standalone_build_dual_exchange(target_iso: str, known_dates: list[str] | None = None) -> dict[str, Any]:
@@ -715,15 +720,9 @@ def main(argv: list[str] | None = None) -> int:
         ap.add_argument(flag, **kw)
     args = ap.parse_args(argv)
     configure_paths(ws_dir=args.ws, data_dir=args.data_dir, out_dir=args.out_dir)
-    if args.audit_holdings:
-        return run_audit_holdings()
-    if args.update_today:
-        return run_update_today(args.date, wait_retry=args.wait_retry, retry_interval=args.retry_interval, max_retries=args.max_retries)
-    if args.backfill:
-        build_artifact(start_date=args.start, end_date=args.end, force_prices=args.force_prices)
-        return 0
-    ap.print_help()
-    return 1
+    if args.audit_holdings: return run_audit_holdings()
+    if args.update_today: return run_update_today(args.date, wait_retry=args.wait_retry, retry_interval=args.retry_interval, max_retries=args.max_retries)
+    if args.backfill: build_artifact(start_date=args.start, end_date=args.end, force_prices=args.force_prices); return 0
+    ap.print_help(); return 1
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__ == "__main__": raise SystemExit(main())
