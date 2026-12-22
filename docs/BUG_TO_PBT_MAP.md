@@ -18,6 +18,7 @@ Complete 100% traceability matrix mapping all **75 historical commits** matching
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `c8e8dd7` | 2026-12-22 | `run_daily.ps1` / `run_pytest_parallel.py` leaked `PANEL_KLINE_LOCAL=1` from `ensure_8810.ps1`, `tools/common` namespace package shadowed `engine/common` in `ops_runner`, `/api/ops/tasks*` missed shadow baseline declarations, and sim destructive replay test hardcoded an expired 10-day date | Ops CI/environment hygiene, shadow route baseline, and replay/quote contracts preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `6f3c600` | 2026-12-22 | `penetration-intraday` hit 5000ms timeout under sequential 26-symbol TDX fetch + auto-refresh `?force=1` stampede, and transient refresh errors wiped already-loaded charts | Intraday/penetration chart contracts and volume-dim invariants preserved | `test_pbt_panic_calc_volume_dim_and_intraday_contracts` |
 | `42d2c71` | 2026-12-22 | `task_store.py` duplicated atomic JSON file I/O instead of reusing `app.core.file_io` single-source contract | Ops task center & portable CI/file-I/O hygiene contracts preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `22bf774` | 2026-12-21 | Desktop hotfix client used HTTP/2 (stalling on header timeout), returned only last manifest error instead of aggregating all sources, and retained `ghfast.top` mirror | Desktop updater, HTTP/1.1 transport & portable ops hygiene contracts preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
