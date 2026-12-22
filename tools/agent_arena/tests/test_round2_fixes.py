@@ -161,3 +161,21 @@ def test_replay_step_clamp_notice_reflects_actual_premarket_clock_jump(tmp_path:
     assert out["pacing_clamped"] is True
     assert "+55 分钟" in out["pacing_note"] and "08:30→09:25" in out["pacing_note"]
     assert out["pacing_actual_note"] in out["notice"]
+
+
+def test_fix_step_note_actual_lunch_and_unit_hour_format() -> None:
+    from tools.agent_arena.replay_ops import _fix_step_note_actual
+
+    # 跨午休 11:20→13:10：交易钟只走 +20，不把时钟跨度 +110 误当实际推进
+    note = "节拍限幅：本次步进按 +20 分钟执行。"
+    fixed, actual = _fix_step_note_actual(note, "11:20:00", "13:10:00")
+    assert fixed == note and actual == ""
+    assert "+110" not in fixed
+
+    # 单数字小时 8:30:00→09:25:00：实际推进 +55，补校正说明
+    fixed2, actual2 = _fix_step_note_actual(note, "8:30:00", "09:25:00")
+    assert "08:30→09:25" in fixed2 and "+55 分钟" in fixed2
+    assert "+55 分钟" in actual2 and actual2 in fixed2
+    # 时钟未推进或反向：原样返回
+    assert _fix_step_note_actual(note, "09:25:00", "09:25:00") == (note, "")
+    assert _fix_step_note_actual(note, "10:00:00", "09:25:00") == (note, "")

@@ -27,12 +27,14 @@ def resolve_intraday_replay_gate(
     up = int(br.get("up") or 0)
     down = int(br.get("down") or 0)
     lu = int(br.get("limit_up") or 0)
-    ld = int(br.get("limit_down") or 0)
+    ld_raw = br.get("limit_down")
+    ld = int(ld_raw) if ld_raw is not None else None
     tot = up + down
     if tot <= 0:
         return sent, cap_pct, gate_status
     up_ratio = up / float(tot)
-    repaired = up_ratio >= 0.48 or (lu >= 25 and ld <= 15 and up_ratio >= 0.42)
+    # 盘中 880006 跌停数缺失（None）时绝不当作 0，避免误触发反核修复条件
+    repaired = up_ratio >= 0.48 or (lu >= 25 and ld is not None and ld <= 15 and up_ratio >= 0.42)
     prev_stage = (sent or {}).get("stage")
     if repaired and prev_stage in ("冰点", "退潮"):
         live_sent = {

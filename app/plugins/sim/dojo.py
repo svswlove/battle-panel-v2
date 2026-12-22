@@ -987,7 +987,7 @@ def _score_to_grade(score: float, thresholds: tuple[float, float, float, float] 
     return next((g for g, th in zip(("S", "A", "B", "C"), thresholds) if score >= th), "D")
 
 def _review_dict(rev_doc: dict[str, Any], *, with_filename: bool = False) -> dict[str, Any]:
-    return {"found": bool(rev_doc.get("found")), "trade_date": rev_doc.get("trade_date") or "", "excerpt": str(rev_doc.get("content") or "")[:1200], **({"filename": rev_doc.get("filename") or ""} if with_filename else {})}
+    return {"found": bool(rev_doc.get("found")), "trade_date": rev_doc.get("trade_date") or "", "excerpt": str(rev_doc.get("content") or "")[:1200], "future_filtered": bool(rev_doc.get("future_filtered")), **({"notice": str(rev_doc["notice"])} if rev_doc.get("notice") else {}), **({"filename": rev_doc.get("filename") or ""} if with_filename else {})}
 
 def _diagnose_quadrant_and_grade(*, scenario: str, user_ret: float, bh_ret: float | None, ma5_ret: float | None, summary: dict[str, Any], round_trips: list[dict[str, Any]], pass_count: int) -> tuple[str, str, str, float]:
     viol_cnt, trade_cnt = int(((summary.get("discipline_breakdown") or {}).get("violation") or {}).get("count") or 0), int(summary.get("exec_count") or 0)

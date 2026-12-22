@@ -1,6 +1,6 @@
 # Historical Bugs → Property-Based Tests Traceability Map
 
-Complete 100% traceability matrix mapping all **75 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
+Complete 100% traceability matrix mapping all **114 historical commits** matching `git log --grep=fix -i` in `panel-v2` to deterministic, zero-external-dependency property-based tests (powered by [`app/tests/_prop.py`](../app/tests/_prop.py)).
 
 ## Test Suite Layout
 
@@ -14,10 +14,21 @@ Complete 100% traceability matrix mapping all **75 historical commits** matching
 | `app/tests/pbt_security_contracts.py` | Review/concept/alert/news XSS & SVG path containment, `check_panel_consistency` C1/C2, frontend ESM/STYLE_ID/theme/DOM contracts, ops freshness/off-hours, desktop workspace guard & CI hygiene |
 | `app/tests/test_historical_bugs_pbt.py` | Pytest entrypoint, framework self-tests, and 100% traceability gate against this document |
 
-## Complete 81/81 Commit Matrix
+## Complete 114/114 Commit Matrix
 
 | Commit | Date | Root Cause | Property Invariant | Test Function |
 |---|---|---|---|---|
+| `745e740` | 2026-12-23 | Round-2 arena gaps: cache keys lacked `trade_date#day_index`, `_infer_quote_fresh` compared replay `asof` to real wall clock, peer intraday gate compared bare `sim_time` across days, step clamp note used stale `+20` text, and `get_daily_review` lacked future written-date header filtering | Replay PIT isolation, cross-day continuous clock monotonicity, and quote/cache hygiene preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
+| `1e283ee` | 2026-12-23 | Parallel audit fixes: reverted intraday `limit_down` heuristic from `880006` 1m `open`, fixed `sim.dojo`→`sim.main` cardId, decoupled `shell_sim_ledger` popover | Frontend ESM/DOM contracts and replay breadth invariants preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `84ec96b` | 2026-12-23 | `spectate_overlay.js` imported `shell_sim_ledger` via broken relative `../../../web/` path causing 404 | Frontend ESM module path & import contracts remain valid | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `947a5ce` | 2026-12-23 | Replay turnover/vol_ratio missed `stock_aux` cache, `09:30` halt check was loose, and sim close timestamps diverged | Replay PIT consistency and matching boundary contracts preserved | `test_pbt_cancel_lock_window_invariant` |
+| `fcb3644` | 2026-12-23 | `frozen_qty` coupled to available qty, wall-clock `closed_at` leaked into sim, and `09:30` bar/premarket mainline lacked separation | Frozen-field conservation, sim clock isolation, and sector mainline contracts preserved | `test_pbt_selection_filters_and_sector_ma10_contracts` |
+| `2d0a92b` | 2026-12-23 | `round_trips` leaked future executions beyond `max_date` and `cond_order` lifecycle permitted orphan/duplicate stops | Replay PIT cutoff and conditional-order validator invariants preserved | `test_pbt_cond_target_tol_validator_and_preopen_marker` |
+| `a901693` | 2026-12-23 | Panoramic replay issues across MAE/MFE, `limit_down`, pacing notice, `09:30` pct, limit slippage, and 1m pulse label | A-share matching, slippage, and frontend label invariants preserved | `test_pbt_pre_open_auction_matching_and_intraday_pnl` |
+| `54fd09d` | 2026-12-22 | Spectate F5 reload lost active stop `cond_order` tracking and inline holdings/ops menu state | Frontend ESM/DOM and conditional-order tracking invariants preserved | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
+| `8094644` | 2026-12-22 | Minor validation, reporting, and SDK contract mismatches in `agent_arena` / `sim` | Replay PIT, validation, and ops/CI hygiene invariants preserved | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
+| `f0ef2f6` | 2026-12-22 | Five major MCP / `cond_order` lifecycle bugs and unguarded validation paths | Conditional-order parameter validation and replay matching invariants preserved | `test_pbt_cond_target_tol_validator_and_preopen_marker` |
+| `450c669` | 2026-12-22 | Duplicate VS clash strip rendered on unmatched floating pet bubble | Frontend DOM/style zero-raw-color contracts remain valid | `test_pbt_frontend_esm_style_theme_and_dom_contracts` |
 | `960150a` | 2026-12-22 | `ops_runner.check_script()` dialed `_load_legacy()` on invalid/injected script names in CI without legacy `engine/`, and `task_store._now_iso()`/`_today_ymd()`/`task_runner.normalize_date()` used OS local naive time instead of CST, bypassing scheduler cooldown on UTC runners | Invalid script names rejected with `ValueError` before legacy load; CST ledger timestamps preserve scheduler cooldown and date-boundary invariants | `test_pbt_ops_portable_ci_and_optional_dep_hygiene` |
 | `21db338` | 2026-12-22 | Arena gateway lacked `cancel_order`, `pending_orders` details, `compact`/`sections` brief trimming, gateway-side fail-closed replay news cutoff, and defaulted multi-pet campaigns to `blind_mode=True` | Cancel-lock window, replay PIT non-leakage, and frontend ESM/theme contracts preserved | `test_pbt_blind_synth_dates_and_alias_non_leakage` |
 | `e0a61a3` | 2026-12-22 | Replay sealed `mainline_top` to empty when historical mainline artifacts were absent, and `1.0s` live snapshot wait timed out into stale static sector dates | Sector mainline/ranking and selection filter contracts preserved | `test_pbt_selection_filters_and_sector_ma10_contracts` |
