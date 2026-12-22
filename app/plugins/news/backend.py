@@ -36,17 +36,22 @@ _LATEST_STR = (("source", ""), ("time", "--:--"), ("title_show", ""), ("grade", 
 _LATEST_INT = (("importance", 1), ("major", 0), ("codes_more", 0), ("group_n", 1), ("group_sources", 1))
 _MERGE_KEYS = ("codes", "names", "codes_more", "mine", "usability", "group_n", "group_sources", "merged_count", "sources_list")
 
-def _sim_replay_clock() -> tuple[bool, int, datetime | None]:
+def _sim_replay_clock() -> tuple[bool, int, datetime | None, str]:
     if not is_replay():
-        return False, 0, None
+        return False, 0, None, ""
     sc = get_sim_context()
-    if (epoch := int(getattr(sc, "as_of_epoch", 0) or 0)) > 0:
-        return True, epoch, datetime.fromtimestamp(epoch, TZ)
+    rep_d8 = str(getattr(sc, "as_of_date", "") or "").replace("-", "")[:8]
+    if (epoch := int(getattr(sc, "as_of_epoch", 0) or 0) or int(getattr(sc, "stream_ts", 0) or 0)) > 0:
+        dt = datetime.fromtimestamp(epoch, TZ)
+        return True, epoch, dt, (rep_d8 if len(rep_d8) == 8 and rep_d8.isdigit() else dt.strftime("%Y%m%d"))
     try:
-        dt = datetime.strptime(f"{str(getattr(sc, 'as_of_date', '') or '').replace('-', '')[:8]} {str(getattr(sc, 'as_of_time', '') or '15:00:00').strip()[:8]}", "%Y%m%d %H:%M:%S").replace(tzinfo=TZ)
-        return True, int(dt.timestamp()), dt
+        hms = str(getattr(sc, "as_of_time", "") or "").strip()[:8] or "00:00:00"
+        if len(hms) == 5:
+            hms += ":00"
+        dt = datetime.strptime(f"{rep_d8} {hms}", "%Y%m%d %H:%M:%S").replace(tzinfo=TZ)
+        return True, int(dt.timestamp()), dt, dt.strftime("%Y%m%d")
     except ValueError:
-        return True, 0, None
+        return True, -1, None, (rep_d8 if len(rep_d8) == 8 and rep_d8.isdigit() else "")
 
 _fmt_ts = lambda ts, fmt, empty="": datetime.fromtimestamp(int(ts), TZ).strftime(fmt) if ts else empty
 _normalize_code6 = lambda raw: m.group(1) if (m := re.search(r"(?<!\d)(\d{6})(?!\d)", (raw or "").strip())) else ""
@@ -127,10 +132,23 @@ def register(ctx):  # noqa: ANN001
             _names_cache["v"] = names
         return _names_cache["v"]
 
-    _dates = lambda: [r["trade_date"] for r in _query_rows("SELECT trade_date, COUNT(*) AS n FROM news_raw WHERE trade_date <> '' GROUP BY trade_date ORDER BY trade_date DESC LIMIT 7")]
+    def _dates() -> list[str]:
+        in_rep, rep_ep, _, rep_d8 = _sim_replay_clock()
+        if in_rep and rep_ep < 0:
+            return []
+        where, args = "WHERE trade_date <> ''", []
+        if in_rep and rep_d8:
+            where, args = f"{where} AND trade_date <= ?", [*args, rep_d8]
+        if in_rep and rep_ep > 0:
+            where, args = f"{where} AND source_ts <= ?", [*args, rep_ep]
+        return [r["trade_date"] for r in _query_rows(f"SELECT trade_date, COUNT(*) AS n FROM news_raw {where} GROUP BY trade_date ORDER BY trade_date DESC LIMIT 7", args)]
 
     def _resolve_date8(date: str, dates: list[str] | None = None) -> str:
-        if not (d := (date or "").strip() or ((dates if dates is not None else _dates()) or [""])[0]):
+        in_rep, _, _, rep_d8 = _sim_replay_clock()
+        req = (date or "").strip().replace("-", "")[:8]
+        if in_rep and rep_d8 and req and req > rep_d8:
+            req = rep_d8
+        if not (d := req or ((dates if dates is not None else _dates()) or [rep_d8 if in_rep else ""])[0]):
             raise HTTPException(503, "快讯库还没有数据（先跑一次采集）")
         return d
 
@@ -254,6 +272,13 @@ def register(ctx):  # noqa: ANN001
         reg("news.replay_delta", _replay_delta)
 
     def _fetch_news(where: str, args: list, group_expr: str, kw: str, focus: set | None, fnames: dict[str, str], tc: str = "", tn: str = "") -> list[dict]:
+        in_rep, rep_ep, _, rep_d8 = _sim_replay_clock()
+        if in_rep and rep_ep < 0:
+            return []
+        if in_rep and rep_d8:
+            where, args = f"({where}) AND r.trade_date <= ?", [*args, rep_d8]
+        if in_rep and rep_ep > 0:
+            where, args = f"({where}) AND r.source_ts <= ?", [*args, rep_ep]
         sql = f"SELECT {_NEWS_COLS}, {group_expr}, {_GROUP_SOURCES_EXPR} {_NEWS_JOIN} WHERE {where}"
         if kw:
             sql, args = sql + _KW_SQL, [*args, *[f"%{kw}%"] * 4]
@@ -288,7 +313,7 @@ def register(ctx):  # noqa: ANN001
                 pass
         finally:
             conn.close()
-        as_of_ts, (in_rep, _, rep_dt) = ((as_of["ts"] if as_of else None) or None), _sim_replay_clock()
+        as_of_ts, (in_rep, _, rep_dt, _) = ((as_of["ts"] if as_of else None) or None), _sim_replay_clock()
         base = {"as_of_ts": as_of_ts, "as_of": _fmt_ts(as_of_ts, "%m-%d %H:%M"), "as_of_hm": _fmt_ts(as_of_ts, "%H:%M", "--:--"), "sources": states}
         if in_rep:
             now = rep_dt or datetime.now(TZ)
@@ -361,9 +386,18 @@ def register(ctx):  # noqa: ANN001
     @router.get("/latest")
     def latest(cursor: str = Query(""), grades: str = Query("S,A"), mine_only: bool = Query(False), limit: int = Query(40, ge=1, le=100)) -> dict[str, Any]:
         wanted = {g.strip().upper() for g in (grades or "").split(",") if g.strip().upper() in ("S", "A", "B", "C")} or {"S", "A"}
-        st = (_query_rows("SELECT MAX(trade_date) AS latest_date, MAX(source_ts) AS max_ts, COUNT(*) AS raw_count FROM news_raw WHERE trade_date <> ''") or [{}])[0]
+        in_rep, rep_ep, _, rep_d8 = _sim_replay_clock()
+        if in_rep and rep_ep < 0:
+            return {"ok": True, "changed": False, "date": "", "cursor": "", "max_ts": 0, "raw_count": 0, "server_ts": 0, "rows": []}
+        where, args = "WHERE trade_date <> ''", []
+        if in_rep and rep_d8:
+            where += " AND trade_date <= ?"
+            args.append(rep_d8)
+        if in_rep and rep_ep > 0:
+            where += " AND source_ts <= ?"
+            args.append(rep_ep)
+        st = (_query_rows(f"SELECT MAX(trade_date) AS latest_date, MAX(source_ts) AS max_ts, COUNT(*) AS raw_count FROM news_raw {where}", args) or [{}])[0]
         latest_date, max_ts, raw_count = st.get("latest_date") or "", int(st.get("max_ts") or 0), int(st.get("raw_count") or 0)
-        in_rep, rep_ep, _ = _sim_replay_clock()
         cur_cursor = f"{latest_date}:{max_ts}:{raw_count}" if latest_date else ""
         base = {"ok": True, "changed": False, "date": latest_date, "cursor": cur_cursor, "max_ts": max_ts, "raw_count": raw_count, "server_ts": rep_ep if (in_rep and rep_ep > 0) else int(datetime.now(TZ).timestamp()), "rows": []}
         if not latest_date or (cursor and cursor.strip() == cur_cursor):
