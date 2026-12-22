@@ -10,12 +10,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 PROJECT = Path(__file__).resolve().parents[2]
 for _p in (str(PROJECT), str(Path(__file__).resolve().parent)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+    if _p not in sys.path: sys.path.insert(0, _p)
 from app.plugins.daxiao import calc  # noqa: E402
 from tools._common import default_ws, fmt_d10, now_str, read_json, resolve_path, ro_connect, safe_float, today_d8, write_json_atomic  # noqa: E402
-import eltdx_data as ed  # noqa: E402
-import jzz_macro  # noqa: E402
+import eltdx_data as ed, jzz_macro  # noqa: E402
 
 WS = default_ws()
 DB_PATH, OUT_DIR = WS / "data/track_pool.db", resolve_path(os.environ.get("PANEL_V2_OUT_DIR"), WS / "data/panel_v2") / "daxiao"
@@ -95,8 +93,7 @@ def http_json(url: str, headers: Dict[str, str], timeout: float = 30.0, retries:
     return json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
 def write_outputs(artifact: Dict[str, Any], run_date8: str, keep: int) -> Path:
     latest = OUT_DIR / "daxiao_latest.json"
-    for p in (OUT_DIR / f"hist/daxiao_{run_date8}.json", latest, OUT_DIR / "latest.json"):
-        write_json_atomic(p, artifact, compact=True)
+    for p in (OUT_DIR / f"hist/daxiao_{run_date8}.json", latest, OUT_DIR / "latest.json"): write_json_atomic(p, artifact, compact=True)
     for old in sorted((OUT_DIR / "hist").glob("daxiao_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[keep:]:
         try: old.unlink()
         except OSError: pass
@@ -322,8 +319,14 @@ def build_branch2(csi: Dict[str, Dict[str, Any]], as_of: str, target: Optional[s
             "signal_note": "定性信号由该指数自身 PE 分位自动派生（≤45 增持/入场/偏冷，≤65 持平/不动/中性，>65 减持/偏热）；默认只读自动展示，可切至沙盘试算模式手改。"}
 def _sync_eltdx(cache: ed.EltCache, client: ed.EltClient, args, base: List[str], universe: Dict[str, Dict[str, Any]], run_date: str, quote_iso: str, deadline: float) -> Tuple[List[str], List[str], Dict[str, float], Dict[str, Any]]:
     now, stopped, brk, outcomes = now_str(), False, False, {}
+    by_c6 = {q["code6"]: ts for ts, q in universe.items() if q.get("code6")}
+    pri_list = [by_c6[c6] for c6 in BENCHMARK_CODES if by_c6.get(c6) in universe]
+    with ro_connect(DB_PATH) as conn:
+        pri_list.extend(ts for sql in ("select ts_code from pool where status='active'", "select ts_code from holdings") for (ts,) in conn.execute(sql) if ts in universe)
+    use_probe = not (args.skip_eltdx or args.retry_failed or args.full)
+    div_probe = ed.ep.probe_and_log_div(quote_iso, HTTP_CACHE_DIR, DB_PATH, (*base, *pri_list), DISABLE_HTTP_CACHE, log) if use_probe else None
     if not (args.skip_eltdx or args.retry_failed):
-        div_jobs = ed.build_div_jobs(cache, base, quote_iso, bool(args.full))
+        div_jobs = ed.build_div_jobs(cache, base, quote_iso, bool(args.full), run_date=run_date, div_probe=div_probe)
         stopped, brk = ed.run_stock_jobs(cache, client, div_jobs, run_date=run_date, now=now, deadline=deadline, outcomes=outcomes, replace_full=bool(args.full), label="分支三分红", log_step=50, log_fn=log)
     candidates, div_map, missing, low = [], {}, 0, 0
     for ts in base:
@@ -333,18 +336,15 @@ def _sync_eltdx(cache: ed.EltCache, client: ed.EltClient, args, base: List[str],
         elif (y := dps / price * 100.0) < 3.0: low += 1
         else: div_map[ts], _ = round(y, 4), candidates.append(ts)
     log(f"分支三股息率过滤：≥3% {len(candidates)} 只（missing {missing} / 低于3% {low}）")
-    todo, by_c6 = (candidates[:args.limit] if args.limit else candidates), {q["code6"]: ts for ts, q in universe.items() if q.get("code6")}
-    pri_list = [by_c6[c6] for c6 in BENCHMARK_CODES if by_c6.get(c6) in universe]
-    with ro_connect(DB_PATH) as conn:
-        pri_list.extend(ts for sql in ("select ts_code from pool where status='active'", "select ts_code from holdings") for (ts,) in conn.execute(sql) if ts in universe)
-    pool, pri = list(dict.fromkeys([ts for ts in todo if ts in universe] + pri_list)), set(pri_list)
+    todo, pri = (candidates[:args.limit] if args.limit else candidates), set(pri_list)
+    pool = list(dict.fromkeys([ts for ts in todo if ts in universe] + pri_list))
     if len(pool) > MAX_SCORE_POOL:
         pool = [ts for ts in pool if ts in pri] + sorted([ts for ts in pool if ts not in pri], key=lambda ts: -(universe[ts].get("mcap") or 0))[:max(0, MAX_SCORE_POOL - len(pri))]
+    fin_probe = ed.ep.probe_and_log_fin(quote_iso, HTTP_CACHE_DIR, pool, DISABLE_HTTP_CACHE, log) if (use_probe and not stopped) else None
     stopped, brk = ed.sync_pool_and_todo(
-        cache, client, pool=pool, todo=todo, universe=universe, by_c6=by_c6, run_date=run_date, quote_iso=quote_iso,
-        now=now, deadline=deadline, outcomes=outcomes, full=bool(args.full), retry_failed=bool(args.retry_failed),
-        skip_eltdx=bool(args.skip_eltdx), stopped=stopped, brk=brk, log_fn=log,
-    )
+        cache, client, pool=pool, todo=todo, universe=universe, by_c6=by_c6, run_date=run_date, quote_iso=quote_iso, now=now, deadline=deadline,
+        outcomes=outcomes, full=bool(args.full), retry_failed=bool(args.retry_failed), skip_eltdx=bool(args.skip_eltdx), stopped=stopped, brk=brk,
+        log_fn=log, fin_probe=fin_probe, div_probe=div_probe)
     ok, fail = sum(1 for v in outcomes.values() if v), sum(1 for v in outcomes.values() if not v)
     info = {"ok": ok, "fail": fail, "stopped": stopped, "breaker": brk, "full": bool(args.full and not (args.skip_eltdx or args.retry_failed)), "fail_rate": round(fail / (ok + fail), 4) if (ok + fail) else 0.0, "budget_s": ELT_BUDGET_S}
     log(f"     评分池 {len(pool)} 只 / eltdx 成功 {ok} / 失败 {fail} / 预算用尽 {'是' if stopped else '否'}")
@@ -586,10 +586,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         cache.close(); client.close(); conn2.close()
     tot = fetch_info["ok"] + fetch_info["fail"]
     write_outputs(mk_art({k: fetch_info[k] for k in ("ok", "fail", "stopped", "full", "budget_s")},
-                         {**base_src, "branch2_pe": "中证 index-perf（peg 字段，2012 起）", "branch3_quote": "腾讯 qt.gtimg.cn",
-                          "branch3_value": "eltdx stock_pepb_percentile（5Y）", "branch3_div": "eltdx dividend_financing（TTM 派息 / 现价，div_as_of=行情日）",
-                          "branch4_value": "eltdx stock_pepb_percentile / finance_report / dividend_financing / 7709 文本 F10", "local_db": "data/track_pool.db（股本 / kline+factor / 财报）"},
-                         b3, b4), run_date8, args.keep)
+                         {**base_src, "branch2_pe": "中证 index-perf（peg 字段，2012 起）", "branch3_quote": "腾讯 qt.gtimg.cn", "branch3_value": "eltdx stock_pepb_percentile（5Y）",
+                          "branch3_div": "eltdx dividend_financing（TTM 派息 / 现价，div_as_of=行情日）", "branch4_value": "eltdx stock_pepb_percentile / finance_report / dividend_financing / 7709 文本 F10",
+                          "local_db": "data/track_pool.db（股本 / kline+factor / 财报）"}, b3, b4), run_date8, args.keep)
     return (log("eltdx 预算用尽或失败率过高：产物已写，链上告警"), 4)[1] if (fetch_info["stopped"] or (tot and fetch_info["fail"] > max(5, tot * 0.05))) else 0
 if __name__ == "__main__":
     sys.exit(main())

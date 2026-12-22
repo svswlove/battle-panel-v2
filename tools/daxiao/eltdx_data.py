@@ -11,6 +11,7 @@ from eltdx import F10Client, TdxClient
 import eltdx.f10._http as _elt_http
 import eltdx.f10.client as _elt_fc
 from tools._common import fmt_d10, now_str, open_db, safe_float
+from tools.daxiao import event_probe as ep
 
 DEFAULT_WORKERS = 2
 MAX_WORKERS = 3
@@ -85,8 +86,8 @@ class EltCache:
         return (row[0], int(row[1] or 0)) if row else (None, 0)
     def failed_today(self, run_date: str) -> List[Tuple[str, str]]:
         return [(r[0], r[1]) for r in self.conn.execute("select code, interface from fetch_log where run_date=? and ok=0", (run_date,))]
-    def log(self, code: str, interface: str, run_date: str, ok: bool, error: Optional[str] = None, *, commit: bool = True) -> None:
-        self._replace("fetch_log", "code,interface,run_date,fetched_at,ok,error", [(code, interface, run_date, now_str(), int(bool(ok)), error)], commit=commit)
+    def log(self, code: str, interface: str, run_date: str, ok: bool, error: Optional[str] = None, *, commit: bool = True, fetched_at: Optional[str] = None) -> None:
+        self._replace("fetch_log", "code,interface,run_date,fetched_at,ok,error", [(code, interface, run_date, fetched_at or now_str(), int(bool(ok)), error)], commit=commit)
     def put_pepb(self, code: str, indicator: str, rows: Iterable[Sequence[Any]], fetched_at: str, replace: bool = True, *, commit: bool = True) -> int:
         return self._replace("pepb", "code,indicator,trade_date,value,close,fetched_at",
                              [(code, indicator, r[0], r[1], r[2], fetched_at) for r in rows], "code=? and indicator=?" if replace else "", (code, indicator), commit=commit)
@@ -116,30 +117,16 @@ def cache_fresh(cache: EltCache, code6: str, interface: str, days: int = 7, ref_
 
 
 def finance_ttl_days(code6: str, ref_iso: Optional[str], latest_rq: Optional[str]) -> int:
-    """按 A 股法定财报披露期 + 已入库报告期双因子分档 TTL，防披露期漏新财报与跨月踏空。"""
+    """按 A 股法定财报披露期 + 已入库报告期双因子分档 TTL（探针异常时的安全降级兜底）。"""
     ref_dt = _parse_d10(ref_iso) or _parse_d10(now_str())
     if not ref_dt:
         return 7
-    y, m, d = ref_dt.year, ref_dt.month, ref_dt.day
-    rq = fmt_d10(latest_rq)
-    settled_rq = (
-        f"{y - 1}-09-30" if m <= 4
-        else f"{y}-03-31" if m <= 8
-        else f"{y}-06-30" if m <= 10
-        else f"{y}-09-30"
-    )
-    if not rq or rq < settled_rq:
+    y, m, d, rq = ref_dt.year, ref_dt.month, ref_dt.day, fmt_d10(latest_rq)
+    if ep.is_lagging_settled_rq(ref_iso, rq):
         return 2
-    active_rq = (
-        f"{y}-03-31" if m == 4
-        else f"{y - 1}-12-31" if ((m == 1 and d >= 15) or m in (2, 3))
-        else f"{y}-06-30" if m in (7, 8)
-        else f"{y}-09-30" if m == 10
-        else None
-    )
-    if active_rq and rq < active_rq:
-        return 3 + _stagger(code6, 3)
-    return 24 + _stagger(code6, 7)
+    active_rq = (f"{y}-03-31" if m == 4 else f"{y - 1}-12-31" if ((m == 1 and d >= 15) or m in (2, 3))
+                 else f"{y}-06-30" if m in (7, 8) else f"{y}-09-30" if m == 10 else None)
+    return (3 + _stagger(code6, 3)) if (active_rq and rq < active_rq) else (24 + _stagger(code6, 7))
 
 
 def dividend_ttl_days(code6: str, ref_iso: Optional[str], div_rows: Sequence[Dict[str, Any]]) -> int:
@@ -407,9 +394,9 @@ def commit_interface_result(
             cache.put_finance(code6, iface[4:], payload, int(nh_out or 0), now, commit=False)
         elif iface == "bank":
             cache.put_bank(code6, fmt_d10(payload.get("rq")) or fmt_d10(run_date) or run_date, payload, now, commit=False)
-        cache.log(code6, iface, run_date, True, None, commit=commit)
+        cache.log(code6, iface, run_date, True, None, commit=commit, fetched_at=now)
     else:
-        cache.log(code6, iface, run_date, False, err, commit=commit)
+        cache.log(code6, iface, run_date, False, err, commit=commit, fetched_at=now)
 
 
 def run_stock_jobs(
@@ -499,9 +486,16 @@ def run_stock_jobs(
                 pass
     return stopped, breaker_tripped
 
-def build_div_jobs(cache: EltCache, codes: Sequence[str], quote_iso: str, full: bool) -> List[StockJob]:
-    return [StockJob(ts, c6, [("dividend", "")], had_dividend=bool(dr)) for ts in codes for c6 in (ts.split(".")[0],)
-            for dr in (cache.get_dividend(c6),) if (full or not cache_fresh(cache, c6, "dividend", dividend_ttl_days(c6, quote_iso, dr), quote_iso))]
+def build_div_jobs(
+    cache: EltCache, codes: Sequence[str], quote_iso: str, full: bool, *,
+    run_date: str = "", div_probe: Optional[ep.DivProbeResult] = None,
+) -> List[StockJob]:
+    return [
+        StockJob(ts, c6, [("dividend", "")], had_dividend=bool(dr))
+        for ts in codes for c6 in (ts.split(".")[0],) for dr in (cache.get_dividend(c6),)
+        if ep.dividend_needs_sync(cache, c6, quote_iso, dr, full=full, run_date=run_date, probe=div_probe,
+                                  fallback_ttl_fn=dividend_ttl_days, cache_fresh_fn=cache_fresh)[0]
+    ]
 
 def build_retry_jobs(cache: EltCache, pairs: Sequence[Tuple[str, str]], by_c6: Dict[str, str], quote_iso: str, full: bool) -> List[StockJob]:
     grouped: Dict[str, List[Tuple[str, str]]] = {}
@@ -517,6 +511,7 @@ def sync_pool_and_todo(
     now: str, deadline: float, outcomes: Dict[Tuple[str, str], bool], full: bool = False,
     retry_failed: bool = False, skip_eltdx: bool = False, stopped: bool = False, brk: bool = False,
     log_fn: Optional[Callable[[str], None]] = None,
+    fin_probe: Optional[ep.FinProbeResult] = None, div_probe: Optional[ep.DivProbeResult] = None,
 ) -> Tuple[bool, bool]:
     run_kw = dict(run_date=run_date, now=now, deadline=deadline, outcomes=outcomes, replace_full=full, log_fn=log_fn)
     if retry_failed:
@@ -528,18 +523,27 @@ def sync_pool_and_todo(
     for ts in pool:
         c6, live_pb = ts.split(".")[0], (universe.get(ts) or {}).get("pb")
         dr = cache.get_dividend(c6)
-        tasks = [(f"pepb_{ind}", pl) for ind in ("0", "1") if (pl := pepb_sync_plan(cache, c6, ind, quote_iso, live_pb=live_pb, full=full))]
-        if (c6, "dividend") not in outcomes and (full or not cache_fresh(cache, c6, "dividend", dividend_ttl_days(c6, quote_iso, dr), quote_iso)):
-            tasks.append(("dividend", ""))
-        known_nh, fin_due = 0, False
+        known_nh, fin_due, fin_hit, fin_tasks = 0, False, False, []
         for rt in ("zcfzb", "lyb", "xjllb"):
             rq, nh_c = cache.latest_finance_rq(c6, rt)
             known_nh = nh_c or known_nh
-            if full or not (rq and cache_fresh(cache, c6, f"fin_{rt}", finance_ttl_days(c6, quote_iso, rq), quote_iso)):
-                tasks.append((f"fin_{rt}", ""))
-                fin_due = True
+            due, rsn = ep.finance_needs_sync(cache, c6, f"fin_{rt}", quote_iso, rq, full=full, run_date=run_date,
+                                             probe=fin_probe, fallback_ttl_fn=finance_ttl_days, cache_fresh_fn=cache_fresh)
+            if due:
+                fin_tasks.append((f"fin_{rt}", ""))
+                fin_due, fin_hit = True, (fin_hit or rsn == "probe_hit")
+        tasks = [(f"pepb_{ind}", pl) for ind in ("0", "1")
+                 if (pl := pepb_sync_plan(cache, c6, ind, quote_iso, live_pb=live_pb, full=full,
+                                          force_due=(fin_hit and not cache.fetched_today(c6, f"pepb_{ind}", run_date))))]
+        if (c6, "dividend") not in outcomes and ep.dividend_needs_sync(
+            cache, c6, quote_iso, dr, full=full, run_date=run_date, probe=div_probe,
+            fallback_ttl_fn=dividend_ttl_days, cache_fresh_fn=cache_fresh,
+        )[0]:
+            tasks.append(("dividend", ""))
+        tasks.extend(fin_tasks)
         bc = cache.get_bank(c6)
-        if full or not (bc and cache_fresh(cache, c6, "bank", max(3, finance_ttl_days(c6, quote_iso, fmt_d10(bc.get("rq")))), quote_iso)):
+        if ep.finance_needs_sync(cache, c6, "bank", quote_iso, (bc or {}).get("rq"), full=full, run_date=run_date,
+                                 probe=fin_probe, fallback_ttl_fn=finance_ttl_days, cache_fresh_fn=cache_fresh)[0]:
             if known_nh == 1:
                 tasks.append(("bank", ""))
             elif known_nh == 0 and fin_due:

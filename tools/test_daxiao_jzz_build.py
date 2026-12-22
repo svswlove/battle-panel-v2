@@ -17,6 +17,7 @@ import pytest
 
 pytest.importorskip("eltdx")
 from tools.daxiao import eltdx_data as ed  # noqa: E402
+from tools.daxiao import event_probe as ep  # noqa: E402
 from tools.daxiao import jzz_build as jb  # noqa: E402
 
 
@@ -320,3 +321,247 @@ def test_local_index_bar_cache_skips_redundant_refetch(tmp_path, monkeypatch):
     monkeypatch.setattr(jb, "_fetch_eltdx_index_kline", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should hit local bar cache")))
     got = jb.fetch_hs300("20261222")
     assert got["dates"][-1] == "2026-12-22"
+
+
+def test_event_probe_finance_t0_hit_restatement_30d_baseline_and_pepb_wakeup(tmp_path):
+    cache = ed.EltCache(tmp_path / "eltdx.sqlite")
+    client = ed.EltClient(interval=0.0, timeout=1.0, workers=1)
+    fetched = []
+    client.fetch_interface = lambda ts, iface, mode="", had_dividend=False: (  # type: ignore[method-assign]
+        fetched.append((ts, iface, mode))
+        or (
+            ([("2027-01-05", 18.0, 1500.0)], None) if iface.startswith("pepb_")
+            else ([("2026-12-31", {"T039": 100.0})], (1 if ts.startswith("600036") else 0)) if iface.startswith("fin_")
+            else ({"rq": "2026-12-31", "core_tier1": 14.5, "capital": 18.2, "npl": 0.93, "coverage": 392.0}, None)
+        )
+    )
+    try:
+        for c6, nh in (("600519", 0), ("600036", 1), ("300750", 0)):
+            _seed_pepb_history(cache, c6, "0", n=300, last_day="2027-01-04", fetched_at="2027-01-04 16:35:00")
+            _seed_pepb_history(cache, c6, "1", n=300, last_day="2027-01-04", fetched_at="2027-01-04 16:35:00")
+            cache.put_dividend(c6, [{"rq": "2026-06-30", "announce": "2026-08-20", "plan": "10派10元", "eps": 1.5,
+                                     "roe": 15.0, "payout": 40.0, "ex_date": "2026-09-20", "pay_date": "2026-09-20",
+                                     "status": "实施方案", "raw": "{}"}], "2026-12-25 16:35:00")
+            cache.conn.execute("insert or replace into fetch_log values(?,?,?,?,1,null)", (c6, "dividend", "20261225", "2026-12-25 16:35:00"))
+            for rt in ("zcfzb", "lyb", "xjllb"):
+                cache.put_finance(c6, rt, [("2026-09-30", {"T039": 90.0})], nh, "2026-12-25 16:35:00")
+                cache.conn.execute("insert or replace into fetch_log values(?,?,?,?,1,null)", (c6, f"fin_{rt}", "20261225", "2026-12-25 16:35:00"))
+            if nh == 1:
+                cache.put_bank(c6, "2026-09-30", {"core_tier1": 14.39, "capital": 18.0, "npl": 0.94, "coverage": 391.0}, "2026-12-25 16:35:00")
+                cache.conn.execute("insert or replace into fetch_log values(?,?,?,?,1,null)", (c6, "bank", "20261225", "2026-12-25 16:35:00"))
+        cache.conn.commit()
+
+        # 2027-01-05（距上次同步 11 天 < 24~30d 保底）：600519 新披露年报，600036 同日披露会计更正，300750 无事件应完全跳过
+        fin_probe = ep.FinProbeResult(
+            ok=True,
+            signals={
+                "600519": ep.FinSignal(max_rq="2026-12-31", max_update="2027-01-05"),
+                "600036": ep.FinSignal(max_rq="2026-09-30", max_update="2027-01-05"),
+            },
+        )
+        div_probe = ep.DivProbeResult(ok=True, events={}, corp_ex_dates={})
+        pool = ["600519.SH", "600036.SH", "300750.SZ"]
+        univ = {ts: {"pb": 2.5} for ts in pool}
+        by_c6 = {ts.split(".")[0]: ts for ts in pool}
+        outcomes = {}
+        ed.sync_pool_and_todo(
+            cache, client, pool=pool, todo=[], universe=univ, by_c6=by_c6,
+            run_date="20270105", quote_iso="2027-01-05", now="2027-01-05 16:35:00",
+            deadline=jb.time.monotonic() + 30.0, outcomes=outcomes, fin_probe=fin_probe, div_probe=div_probe,
+        )
+        by_ts = {}
+        for ts, iface, _m in fetched:
+            by_ts.setdefault(ts, set()).add(iface)
+        assert "300750.SZ" not in by_ts  # 未命中探针且在 24~30d 保底期内 -> 0 请求
+        assert {"fin_zcfzb", "fin_lyb", "fin_xjllb", "pepb_0", "pepb_1"}.issubset(by_ts["600519.SH"])
+        assert {"fin_zcfzb", "fin_lyb", "fin_xjllb", "bank"}.issubset(by_ts["600036.SH"])
+
+        # 次日（2027-01-06）：因 01-05 系下午 16:35 收盘链拉取（<22:00），为防 01-05 晚间 20:00 盘后同日修订漏刷，01-06 会做 1 次盘后确认补刷；
+        # 补刷落盘后（2027-01-06 16:35），第三日（2027-01-07）及后续连续运行必须安静封口（False），绝不连日死循环！
+        assert ep.finance_needs_sync(
+            cache, "600036", "fin_lyb", "2027-01-06", "2026-09-30", run_date="20270106",
+            probe=fin_probe, fallback_ttl_fn=ed.finance_ttl_days, cache_fresh_fn=ed.cache_fresh,
+        ) == (True, "probe_hit")
+        cache.log("600036", "fin_lyb", "20270106", True, None, fetched_at="2027-01-06 16:35:00")
+        assert ep.finance_needs_sync(
+            cache, "600036", "fin_lyb", "2027-01-07", "2026-09-30", run_date="20270107",
+            probe=fin_probe, fallback_ttl_fn=ed.finance_ttl_days, cache_fresh_fn=ed.cache_fresh,
+        ) == (False, "")
+        # 若当日已是 22:15 晚间手工重跑（>=22:00），次日无需额外确认即直接跳过
+        cache.log("600036", "fin_zcfzb", "20270105", True, None, fetched_at="2027-01-05 22:15:00")
+        assert ep.finance_needs_sync(
+            cache, "600036", "fin_zcfzb", "2027-01-06", "2026-09-30", run_date="20270106",
+            probe=fin_probe, fallback_ttl_fn=ed.finance_ttl_days, cache_fresh_fn=ed.cache_fresh,
+        ) == (False, "")
+
+        # 超过 30 天保底周期后（2027-01-26，距 12-25 已 32 天 > 30d）：300750 即使无探针事件也必须触发 baseline_30d 对账
+        assert ep.finance_needs_sync(
+            cache, "300750", "fin_lyb", "2027-01-26", "2026-09-30", run_date="20270126",
+            probe=fin_probe, fallback_ttl_fn=ed.finance_ttl_days, cache_fresh_fn=ed.cache_fresh,
+        ) == (True, "baseline_30d")
+    finally:
+        cache.close()
+
+
+def test_event_probe_dividend_new_plan_new_exdate_local_corp_action_and_anti_loop(tmp_path):
+    import sqlite3
+    tp_db = tmp_path / "track_pool.db"
+    with sqlite3.connect(tp_db) as conn:
+        conn.execute("create table corp_action(ts_code text, event_date integer, m real, c real, source text, updated_at text)")
+        # 600282 特别分红（东财定期分红表不含，本地权息表已捕获）+ 600519 已有权息（相差 1 天不应误触发）
+        conn.executemany(
+            "insert into corp_action values(?,?,?,?,?,?)",
+            [
+                ("600282.SH", 20261224, 1.0, 0.06, "gbbq", "20261221 19:00:00"),
+                ("600519.SH", 20261215, 1.0, 2.38, "gbbq", "20261210 19:00:00"),
+            ],
+        )
+        conn.commit()
+
+    def fake_em_page(params, _timeout):
+        assert params["reportName"] == "RPT_SHAREBONUS_DET"
+        return {
+            "code": 0,
+            "result": {
+                "pages": 1,
+                "data": [
+                    # 600036：已有中期预案（ex_date=None），今日新增除权除息日
+                    {"SECURITY_CODE": "600036", "REPORT_DATE": "2026-06-30 00:00:00", "PLAN_NOTICE_DATE": "2026-11-20 00:00:00",
+                     "NOTICE_DATE": "2026-12-22 00:00:00", "EX_DIVIDEND_DATE": "2026-12-30 00:00:00",
+                     "ASSIGN_PROGRESS": "实施分配", "IMPL_PLAN_PROFILE": "10派10.43元(含税)", "PRETAX_BONUS_RMB": 10.43},
+                    # 000858：全新三季报现金分红预案
+                    {"SECURITY_CODE": "000858", "REPORT_DATE": "2026-09-30 00:00:00", "PLAN_NOTICE_DATE": "2026-12-22 00:00:00",
+                     "NOTICE_DATE": "2026-12-22 00:00:00", "EX_DIVIDEND_DATE": None,
+                     "ASSIGN_PROGRESS": "董事会决议通过", "IMPL_PLAN_PROFILE": "10派25.00元(含税)", "PRETAX_BONUS_RMB": 25.0},
+                    # 600100：0 分红股的不分配/停止实施记录，不应死循环重拉
+                    {"SECURITY_CODE": "600100", "REPORT_DATE": "2026-09-30 00:00:00", "PLAN_NOTICE_DATE": "2026-12-10 00:00:00",
+                     "NOTICE_DATE": "2026-12-10 00:00:00", "EX_DIVIDEND_DATE": None,
+                     "ASSIGN_PROGRESS": "停止实施", "IMPL_PLAN_PROFILE": "不分配不转增", "PRETAX_BONUS_RMB": 0},
+                ],
+            },
+        }
+
+    probe = ep.probe_dividends("2026-12-22", cache_dir=tmp_path / "http", db_path=tp_db, force=True, fetch_page_fn=fake_em_page)
+    assert probe.ok is True
+
+    cache = ed.EltCache(tmp_path / "eltdx.sqlite")
+    try:
+        # 播种至 2026-12-20（仅过 2 天，旧逻辑对 600036 待实施预案 5-7d 会高频轮询，对无事件票 10-14d 也会重拉）
+        cache.put_dividend("600036", [{"rq": "2026-06-30", "announce": "2026-11-20", "plan": "每10股派10.43元",
+                                       "eps": 2.9, "roe": 8.0, "payout": 35.0, "ex_date": None, "pay_date": None,
+                                       "status": "董事会预案", "raw": "{}"}], "2026-12-20 16:35:00")
+        cache.put_dividend("600900", [{"rq": "2026-06-30", "announce": "2026-10-30", "plan": "每10股派2.1元",
+                                       "eps": 1.1, "roe": 10.0, "payout": 50.0, "ex_date": None, "pay_date": None,
+                                       "status": "董事会预案", "raw": "{}"}], "2026-12-12 16:35:00")
+        cache.put_dividend("000858", [{"rq": "2025-12-31", "announce": "2026-04-28", "plan": "每10股派46元",
+                                       "eps": 7.8, "roe": 22.0, "payout": 60.0, "ex_date": "2026-07-05", "pay_date": "2026-07-05",
+                                       "status": "实施方案", "raw": "{}"}], "2026-12-20 16:35:00")
+        cache.put_dividend("600282", [{"rq": "2026-06-30", "announce": "2026-08-21", "plan": "每10股派1.072元",
+                                       "eps": 0.21, "roe": 5.0, "payout": 50.0, "ex_date": "2026-09-15", "pay_date": "2026-09-16",
+                                       "status": "实施方案", "raw": "{}"}], "2026-12-20 16:35:00")
+        cache.put_dividend("600519", [{"rq": "2026-09-30", "announce": "2026-11-09", "plan": "每10股派23.8元",
+                                       "eps": 48.0, "roe": 24.0, "payout": 50.0, "ex_date": "2026-12-14", "pay_date": "2026-12-15",
+                                       "status": "实施方案", "raw": "{}"}], "2026-12-20 16:35:00")
+        for c6, dt in (("600036", "2026-12-20"), ("600900", "2026-12-12"), ("000858", "2026-12-20"),
+                       ("600282", "2026-12-20"), ("600519", "2026-12-20"), ("600100", "2026-12-20")):
+            cache.conn.execute("insert into fetch_log values(?,?,?,?,1,null)", (c6, "dividend", dt.replace("-", ""), f"{dt} 16:35:00"))
+        cache.conn.commit()
+
+        codes = ["600036.SH", "600900.SH", "000858.SZ", "600282.SH", "600519.SH", "600100.SH"]
+        jobs = ed.build_div_jobs(cache, codes, "2026-12-22", full=False, run_date="20261222", div_probe=probe)
+        due_c6 = {j.code6 for j in jobs}
+        # 600036(新除息日)、000858(新预案)、600282(本地corp_action特别分红) 精准命中；
+        # 600900(待除息但过10天仍无新公告)、600519(股权登记日12-14与除息日12-15差1天已对齐)、600100(不分配) 全部安静跳过！
+        assert due_c6 == {"600036", "000858", "600282"}
+
+        # 非季末 rq（如通达信把三季报特别分红记为 rq='2026-11-12', announce='2026-11-12'，东财记为 REPORT_DATE='2026-09-30', PLAN_NOTICE_DATE='2026-11-12'）：
+        # 连续多日运行不应因 rq 键名差异而死循环重拉
+        cache.put_dividend("300750", [{"rq": "2026-11-12", "announce": "2026-11-12", "plan": "每10股派12.3元",
+                                       "eps": 11.0, "roe": 20.0, "payout": 15.0, "ex_date": "2026-12-10", "pay_date": "2026-12-11",
+                                       "status": "实施方案", "raw": "{}"}], "2026-12-15 16:35:00")
+        cache.log("300750", "dividend", "20261215", True, None, fetched_at="2026-12-15 16:35:00")
+        nq_probe = ep.DivProbeResult(
+            ok=True,
+            events={"300750": [ep.DivEvent(rq="2026-09-30", notice_date="2026-12-05", plan_notice_date="2026-11-12", ex_date="2026-12-11", has_cash=True)]},
+            corp_ex_dates={"300750": ["2026-12-11"]},
+        )
+        assert ed.build_div_jobs(cache, ["300750.SZ"], "2026-12-22", full=False, run_date="20261222", div_probe=nq_probe) == []
+        assert ed.build_div_jobs(cache, ["300750.SZ"], "2026-12-23", full=False, run_date="20261223", div_probe=nq_probe) == []
+    finally:
+        cache.close()
+
+
+def test_event_probe_empty_9201_peak_scoped_fallback_and_outage_degradation(tmp_path):
+    # 1. 东财 code=9201 空集语义应视为 ok=True, 0 条更新（绝不误判为接口故障）
+    p_empty = ep.probe_finance("2026-12-22", force=True, fetch_page_fn=lambda _p, _t: {"code": 9201, "message": "返回数据为空", "result": None})
+    assert p_empty.ok is True and p_empty.rows == 0 and p_empty.signals == {}
+
+    # 2. 披露最高峰日（如 4 月末全市场 pages=27 > MAX_MARKET_PAGES=6）：自动切换目标池 SECURITY_CODE in (...) 分块防截断
+    seen_filters = []
+
+    def peak_page_fn(params, _timeout):
+        seen_filters.append(params["filter"])
+        if "SECURITY_CODE in" not in params["filter"]:
+            return {"code": 0, "result": {"pages": 27, "data": [{"SECURITY_CODE": "999999", "REPORTDATE": "2026-03-31", "UPDATE_DATE": "2026-04-29"}]}}
+        return {"code": 0, "result": {"pages": 1, "data": [{"SECURITY_CODE": "600519", "REPORTDATE": "2026-03-31", "UPDATE_DATE": "2026-04-29"}]}}
+
+    p_peak = ep.probe_finance("2026-04-29", scope_codes=["600519.SH", "600036.SH"], force=True, fetch_page_fn=peak_page_fn)
+    assert p_peak.ok is True and "600519" in p_peak.signals and len(seen_filters) == 2
+
+    # 若未传 scope_codes 且全市场超出 6 页：拒绝静默截断，返回 ok=False 交由分档 TTL 兜底
+    p_unscoped = ep.probe_finance("2026-04-29", scope_codes=None, force=True, fetch_page_fn=peak_page_fn)
+    assert p_unscoped.ok is False
+
+    # 3. 探针网络超时或字段变更（code=9501）时：自动安全降级至披露期分档 TTL（4 月披露期 3~5d 触发刷新，绝不漏财报）
+    p_err = ep.probe_finance("2027-04-10", scope_codes=["600519"], force=True, fetch_page_fn=lambda _p, _t: {"code": 9501, "message": "schema changed"})
+    assert p_err.ok is False
+    cache = ed.EltCache(tmp_path / "fallback.sqlite")
+    try:
+        cache.put_finance("600519", "lyb", [("2026-12-31", {"T039": 1.0})], 0, "2027-04-01 16:35:00")
+        cache.conn.execute("insert into fetch_log values('600519','fin_lyb','20270401','2027-04-01 16:35:00',1,null)")
+        cache.conn.commit()
+        # 4 月一季报窗口已过 9 天：若探针 ok 且无事件本可跳过到 24~30d，但探针失败时自动回退 3~5d 分档 TTL 立即触发重拉！
+        assert ep.finance_needs_sync(
+            cache, "600519", "fin_lyb", "2027-04-10", "2026-12-31", run_date="20270410",
+            probe=p_err, fallback_ttl_fn=ed.finance_ttl_days, cache_fresh_fn=ed.cache_fresh,
+        ) == (True, "fallback_ttl")
+
+        # 4. 分红探针失败时同样自动降级回 dividend_ttl_days（待实施预案 5~7d TTL 过期立即重拉）
+        pending = [{"rq": "2026-12-31", "plan": "10派15元", "ex_date": None}]
+        cache.put_dividend("600036", [{"rq": "2026-12-31", "announce": "2027-03-25", "plan": "10派15元", "eps": 5.0,
+                                       "roe": 12.0, "payout": 30.0, "ex_date": None, "pay_date": None, "status": "预案", "raw": "{}"}], "2027-04-01 16:35:00")
+        cache.log("600036", "dividend", "20270401", True, None, fetched_at="2027-04-01 16:35:00")
+        div_err = ep.DivProbeResult(ok=False, error="timeout")
+        assert ep.dividend_needs_sync(
+            cache, "600036", "2027-04-10", pending, run_date="20270410",
+            probe=div_err, fallback_ttl_fn=ed.dividend_ttl_days, cache_fresh_fn=ed.cache_fresh,
+        ) == (True, "fallback_ttl")
+    finally:
+        cache.close()
+
+    # 5. 探针本地缓存隔离性校验：分块子集缓存可复用子集、超集必须重拉、更宽 lookback(cutoff) 或 force(--no-cache) 必须穿透
+    cdir = tmp_path / "probe_cache"
+    cdir.mkdir()
+    calls = 0
+
+    def counting_peak_fn(params, _t):
+        nonlocal calls
+        calls += 1
+        if "SECURITY_CODE in" not in params["filter"]:
+            return {"code": 0, "result": {"pages": 1, "count": 4000, "data": []}}  # count=4000 反推 8 页 > 6 页，防 pages 缺失截断
+        return {"code": 0, "result": {"pages": 1, "count": 1, "data": [{"SECURITY_CODE": "600519", "REPORTDATE": "2026-03-31", "UPDATE_DATE": "2026-04-30"}]}}
+
+    r1 = ep.probe_finance("2026-04-29", cache_dir=cdir, scope_codes=["600519", "600036"], lookback_days=35, fetch_page_fn=counting_peak_fn)
+    assert r1.ok is True and not r1.cached and calls == 2 and r1.signals["600519"].max_update == "2026-04-29"  # T+1 公告日钳制至 ref_d10
+    # 子集请求命中缓存（0 网络请求）
+    r2 = ep.probe_finance("2026-04-29", cache_dir=cdir, scope_codes=["600519"], lookback_days=35, fetch_page_fn=counting_peak_fn)
+    assert r2.ok is True and r2.cached is True and calls == 2
+    # 超集请求（新增 000858 不在原缓存 scope 内）必须穿透重拉
+    r3 = ep.probe_finance("2026-04-29", cache_dir=cdir, scope_codes=["600519", "600036", "000858"], lookback_days=35, fetch_page_fn=counting_peak_fn)
+    assert r3.ok is True and r3.cached is False and calls == 4
+    # 更宽回看窗（lookback_days=60 -> cutoff 更早）必须穿透重拉
+    r4 = ep.probe_finance("2026-04-29", cache_dir=cdir, scope_codes=["600519"], lookback_days=60, fetch_page_fn=counting_peak_fn)
+    assert r4.ok is True and r4.cached is False and calls == 6
+    # force=True（对应 --no-cache）必须强制穿透
+    r5 = ep.probe_finance("2026-04-29", cache_dir=cdir, scope_codes=["600519"], lookback_days=60, force=True, fetch_page_fn=counting_peak_fn)
+    assert r5.ok is True and r5.cached is False and calls == 8
