@@ -327,8 +327,14 @@ class SimMarketData:
                     cand_tot = max(int(round(max(float(x["high"]) for x in b5))), up_m + flat_m)
                 amt_sum = round(sum(float(x.get("amount") or 0.0) for x in b5), 2)
                 today.update({"up": up_m, "flat": flat_m, "total": cand_tot or None, "down": max(0, cand_tot - up_m - flat_m) if cand_tot > 0 else None, **({"amount": amt_sum} if amt_sum > 0 else {})})
-        if today["limit_up"] is None and (b6 := self.get_intraday_1m("880006.SH", d8, as_of_time=cutoff, session_id=session_id).get("bars") or []):
-            today["limit_up"] = int(round(float(b6[-1]["close"])))
+        if today["limit_up"] is None or today["limit_down"] is None:
+            m6 = self.get_intraday_1m("880006.SH", d8, as_of_time=cutoff, session_id=session_id)
+            if b6 := m6.get("bars") or []:
+                last6 = b6[-1]
+                if today["limit_up"] is None:
+                    today["limit_up"] = int(round(float(last6["close"])))
+                if today["limit_down"] is None and last6.get("open") is not None and (m6.get("freq") != "1m_hist" or abs(float(last6["open"]) - float(last6["close"])) > 1e-6):
+                    today["limit_down"] = int(round(float(last6["open"])))
         return {"today": today, "prev": prev, "source": "sim:breadth_880", "sim_sealed": False}
 
     def get_daily_bars(self, ts_code: str, as_of_date: str, *, limit: int = 180, adjust: str = "qfq_at_asof", strict_before: bool = False, anchor_date: str | None = None, session_id: str = "default") -> list[dict[str, Any]]:
@@ -386,12 +392,15 @@ class SimMarketData:
 
     def compute_pct_5m_from_1m(self, ts_code: str, date8: str, as_of_time: str, *, session_id: str = "default") -> float | None:
         d8, code, cutoff = norm_date8(date8), glb_to_ts(ts_code), parse_hhmm(as_of_time)
-        if not d8 or not code or cutoff < 931:
+        if not d8 or not code or cutoff < 930:
             return None
         pack = self.get_intraday_1m(code, d8, as_of_time=cutoff, session_id=session_id, allow_5m_fallback=True)
         bars = pack.get("bars") or []
-        if len(bars) < 2 or (cur_c := float(bars[-1]["close"])) <= 0:
+        if not bars or (cur_c := float(bars[-1]["close"])) <= 0:
             return None
+        if len(bars) < 2:
+            pc = float(pack.get("prev_close") or 0.0)
+            return round((cur_c / pc - 1.0) * 100.0, 2) if pc > 0 else None
         ref_c = float(bars[max(0, len(bars) - (2 if pack.get("freq") == "5m" else 6))]["close"])
         return round((cur_c / ref_c - 1.0) * 100.0, 2) if ref_c > 0 else None
 

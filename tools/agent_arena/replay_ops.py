@@ -335,6 +335,12 @@ def replay_step(
     if clamp_note:
         out["pacing_clamped"] = True
         out["pacing_note"] = clamp_note
+        cur_notice = str(out.get("notice") or "").strip()
+        if clamp_note not in cur_notice:
+            out["notice"] = f"{cur_notice}；{clamp_note}" if cur_notice else clamp_note
+    elif ctrl.get("spectate_active") and not _pacing.is_viewer_watching(ctrl):
+        out["pacing_clamped"] = False
+        out["pacing_note"] = "观战心跳已超时，本次按未限幅步幅推进。"
     _attach_urgent_lifelines(storage, seat["agent_id"], uid, out)
     return _maybe_mask_and_save(storage, seat["agent_id"], camp, out)
 

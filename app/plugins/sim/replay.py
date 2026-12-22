@@ -15,7 +15,7 @@ from typing import Any
 from app.core import paths as _paths
 from app.core.contract import SimContext, append_jsonl_line, atomic_write_json_file
 from app.plugins.sim import analytics as _analytics, replay_news as _replay_news, replay_preload as _preload
-from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, TZ_SH as _TZ_SH, active_conds, advance_trading_time, append_equity_point, calc_return_pct, cap_from_regime_sent, date8_to_iso, elapsed_trading_minutes as _elapsed_trading_minutes, find_cond, glb_to_ts as _glb_to_ts, live_quote_phase as _live_quote_phase, make_pending_rec, norm_date8, norm_hms as _norm_time_hms, now_str, open_db as _open_db, parse_hhmm, pending_rem, read_json_ro as _read_json_ro, read_jsonl_safe, update_partial_fill
+from app.plugins.sim._helpers import DEFAULT_INITIAL_CASH, TZ_SH as _TZ_SH, active_conds, advance_trading_time, append_equity_point, calc_return_pct, cap_from_regime_sent, date8_to_iso, elapsed_trading_minutes as _elapsed_trading_minutes, find_cond, glb_to_ts as _glb_to_ts, live_quote_phase as _live_quote_phase, make_pending_rec, make_price_series_fn, norm_date8, norm_hms as _norm_time_hms, now_str, open_db as _open_db, parse_hhmm, pending_rem, read_json_ro as _read_json_ro, read_jsonl_safe, update_partial_fill
 from app.plugins.sim.market_data import BREADTH_CODES, INDEX_CODES_10, INDEX_NAMES, SimMarketData, build_instant_exec_bar
 from app.plugins.sim.matching import apply_fill_to_state, calc_fees, calc_limit_prices, calc_pending_buy_fees, compute_available_qty, compute_equity, evaluate_cond_orders, execute_order, normalize_ts_code, price_decimals, roll_to_date, round_price, sync_frozen_fields, sync_position_fields, tick_size, universe_lock
 from app.plugins.sim.store import SimStore
@@ -499,7 +499,7 @@ def _scan_breakpoints(state: dict[str, Any], md: SimMarketData, d8: str, prev_hm
                 continue
             t_lbl, o, h, l, c = b["time"], float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"])
             if (ref := float(prev_bar["close"]) if prev_bar else o) > 0 and abs(pulse := (c / ref - 1.0) * 100.0) >= 3.0:
-                _ev(hm, t_lbl, "impulse", code, name, f"{name}({code}) {t_lbl} 盘中脉冲 {pulse:+.2f}%（现价 {c:.2f}）")
+                _ev(hm, t_lbl, "impulse", code, name, f"{name}({code}) {t_lbl} 1分钟脉冲 {pulse:+.2f}%（较上分，现价 {c:.2f}）")
             if lim_up is not None:
                 if h >= lim_up - eps and not was_sealed_up:
                     _ev(hm, t_lbl, "limit_up", code, name, f"{name}({code}) {t_lbl} 触及涨停 {lim_up:.2f}")
@@ -730,7 +730,7 @@ def reveal_campaign(store: SimStore, md: SimMarketData, *, session_id: str | Non
     marks = _mark_prices_for_state(st, md, sync_d8=d8)
     eq, execs, decs = compute_equity(st, marks), store.load_executions(uid), store.load_decisions(uid)
     today_execs, today_decs = [e for e in execs if norm_date8(e.get("trade_date")) == d8], [d for d in decs if norm_date8(d.get("trade_date")) == d8]
-    rts = _analytics.build_round_trips(execs, decs)
+    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid))
     summary = _analytics.compute_summary(st, execs, decs, rts)
     pm_note = (st.get("premarket_notes") or {}).get(d8)
     cnt = pm_note.get("content") if isinstance(pm_note, dict) else None
