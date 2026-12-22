@@ -1,5 +1,6 @@
 // 面板 v2 壳 · 可插拔时光机桥（仅在 /_plugins 存在已启用的 sim 插件时激活；禁用时零请求/零 DOM/原样透传 fetch）
 import { createSimHotkeyController } from './shell_sim_hotkeys.js';
+import { createSimLedgerPopover } from './shell_sim_ledger.js';
 
 export const SIM_SS_KEY = 'v2.sim.replaySession', SIM_UNIVERSE_LS_KEY = 'v2.sim.activeUniverse', DEFAULT_LOCKED_PLUGINS = ['concept', 'valuation', 'ops', 'daxiao'], AUTOPLAY_SPEEDS = [0.5, 1, 2];
 export const AUTOPLAY_CFG = { 0.5: { minutes: 1, delayMs: 2400 }, 1: { minutes: 1, delayMs: 1200 }, 2: { minutes: 1, delayMs: 600 }, turbo: { minutes: 1, delayMs: 120, fast: true } };
@@ -7,7 +8,7 @@ const HUD_ID = 'sim-chrono-hud', ALERT_POP_ID = 'sim-alert-toast', SEP_CLS = 'ra
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' }, TIER_LABELS = { full_fidelity: '满血20日', campaign_65d: '65日战役', dojo_2y: '2年道场' };
 const HUD_MARKUP = '<div class="sim-hud-meta"><span class="sim-hud-badge">REPLAY</span><span class="sim-hud-turbo-ind" data-sim-field="turbo" hidden>⚡ TURBO</span><span class="sim-hud-clock" data-sim-field="clock">—</span><span class="sim-hud-phase" data-sim-field="phase">盘中</span><span class="sim-hud-tier" data-sim-field="tier">时光回放</span></div>'
   + '<div class="sim-hud-steps"><button type="button" class="sim-hud-btn" data-sim-step="1" title="单步推进 1 分钟（→）">+1m</button><button type="button" class="sim-hud-btn" data-sim-step="5">+5m</button>' + ['10:00', '13:00', '14:30', '15:00'].map((t) => `<button type="button" class="sim-hud-btn" data-sim-target="${t}:00">${t}</button>`).join('') + '<button type="button" class="sim-hud-btn is-anomaly" data-sim-act="jump_anomaly" title="跳转至下一次异动分钟">⚡异动</button><span class="sim-hud-playgrp"><button type="button" class="sim-hud-btn" data-sim-act="autoplay" aria-pressed="false" title="播放/暂停（短按 Space）">▶ 自动</button><button type="button" class="sim-hud-btn is-speed" data-sim-act="speed" title="切换倍速（0.5x / 1x / 2x）">1x</button><button type="button" class="sim-hud-btn is-turbo" data-sim-act="turbo" aria-pressed="false" title="极速流逝 +1m/120ms（长按 Space）">⚡</button></span></div>'
-  + '<div class="sim-hud-flow"><button type="button" class="sim-hud-btn is-reveal" data-sim-act="reveal">🔓 破壁揭晓</button><button type="button" class="sim-hud-btn is-next" data-sim-act="next_day" disabled>⏭ 下一日</button></div><div class="sim-hud-right"><button type="button" class="sim-hud-ledger" data-sim-act="open_sim" title="前往模拟道场查看战役账本"><span class="sim-hud-kv">净值 <b data-sim-field="equity">—</b></span><span class="sim-hud-kv" data-sim-field="pnl">—</span><span class="sim-hud-kv">持仓 <b data-sim-field="pos">0</b></span></button><button type="button" class="sim-hud-exit" data-sim-act="exit">⏏ 返回实盘</button></div>';
+  + '<div class="sim-hud-flow"><button type="button" class="sim-hud-btn is-reveal" data-sim-act="reveal">🔓 破壁揭晓</button><button type="button" class="sim-hud-btn is-next" data-sim-act="next_day" disabled>⏭ 下一日</button></div><div class="sim-hud-right"><button type="button" class="sim-hud-ledger" data-sim-act="open_sim" aria-expanded="false" aria-haspopup="dialog" title="查看持仓总览（点击标的切换分时/K线）"><span class="sim-hud-kv">净值 <b data-sim-field="equity">—</b></span><span class="sim-hud-kv" data-sim-field="pnl">—</span><span class="sim-hud-kv">持仓 <b data-sim-field="pos">0</b></span></button><button type="button" class="sim-hud-exit" data-sim-act="exit">⏏ 返回实盘</button></div>';
 
 export const isSimPluginEnabled = (plugins) => Array.isArray(plugins) && plugins.some((p) => !!(p && p.id === 'sim' && p.enabled !== false));
 export const normalizeSimTime = (raw) => { const s = String(raw || '').trim(); if (/^\d{2}:\d{2}:\d{2}$/.test(s)) return s; if (/^\d{2}:\d{2}$/.test(s)) return s + ':00'; const d = s.replace(/\D/g, ''); return d.length === 4 ? `${d.slice(0, 2)}:${d.slice(2, 4)}:00` : (d.length >= 6 ? `${d.slice(0, 2)}:${d.slice(2, 4)}:${d.slice(4, 6)}` : '09:30:00'); };
@@ -65,7 +66,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   let simEnabled = false, session = null, activeUniverse = '', railModified = false, hudEl = null, hudRO = null, alertEl = null, alertTimer = null, lastDashSlot = null;
   let busy = false, hudLocking = false, lastHudH = 0, exiting = false, pendingFlush = false, pendingPlayKick = 0, hudLedgerSyncing = false, flushInflight = null;
   let autoPlaying = false, autoSpeed = 1, turboActive = false, turboPrev = null, autoTimer = null, playGen = 0, lastClockPromises = [];
-  let origFetch = null, wrappedFetch = null, railClickBound = false, utilClickBound = false, dashSlotBound = false, dashSlotLoaded = false, newsPopLoaded = false, pendingNewsPop = null, hotkeyCtl = null, unregHudHotkeys = null;
+  let origFetch = null, wrappedFetch = null, railClickBound = false, utilClickBound = false, dashSlotBound = false, dashSlotLoaded = false, newsPopLoaded = false, pendingNewsPop = null, hotkeyCtl = null, unregHudHotkeys = null, ledgerPop = null;
   const cacheClearers = new Set(), dashSlotHandlers = new Set(), newsPopHandlers = new Set(), noteLockEls = new Set();
 
   const getOrigin = () => ((loc?.origin && loc.origin !== 'null') ? loc.origin : 'http://localhost');
@@ -165,6 +166,9 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   const onRailClick = (ev) => { const b = isReplay() ? ev?.target?.closest?.('.rail-btn.is-sim-locked') : null; if (!b) return; stopEv(ev); notify(`🔒 「${b.dataset?.simOrigLabel || '该页面'}」时光机防剧透已锁定`); };
   const toggleEv = (t, type, fn, cap, cur, on) => { if (!t) return cur; if (on && !cur) { t.addEventListener?.(type, fn, cap); return true; } if (!on && cur) { t.removeEventListener?.(type, fn, cap); return false; } return cur; };
   const bindRailClick = (on) => { railClickBound = toggleEv(el?.railTabs, 'click', onRailClick, true, railClickBound, on); utilClickBound = toggleEv(el?.railUtilTabs, 'click', onRailClick, true, utilClickBound, on); };
+  const openSimDojo = () => { const pool = (state?.allCards?.length ? state.allCards : state?.cards) || []; selectCard?.(pool.find((c) => c && (c.key === 'sim::sim.main' || c.pluginId === 'sim'))?.key || 'sim::sim.main'); };
+  const buildHumanLedgerAccounts = () => (session ? [{ id: 'human', name: '我', isHuman: true, positions: Array.isArray(session.positions) ? session.positions : [], cond_orders: Array.isArray(session.cond_orders) ? session.cond_orders : [], pending_orders: Array.isArray(session.pending_orders) ? session.pending_orders : [] }] : []);
+  const ensureLedgerPop = () => (ledgerPop || (ledgerPop = createSimLedgerPopover({ win, doc, onOpenKline: (code, name) => { if (code && typeof CustomEvent === 'function') doc?.dispatchEvent?.(new CustomEvent('panel:open-kline', { detail: { code, name: name || '' }, bubbles: true, cancelable: true })); }, onOpenDojo: openSimDojo })));
   function ensureHud() {
     const host = doc?.body || el?.main; if (hudEl || !doc?.createElement || !host) return hudEl;
     const bar = doc.createElement('div'); if (!bar) return null;
@@ -173,7 +177,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
       const btn = ev.target?.closest?.('button'); if (!btn || btn.disabled) return;
       if (btn.dataset.simStep) { stopAutoplay({ flush: busy }); step({ minutes: Number(btn.dataset.simStep) }); return; }
       if (btn.dataset.simTarget) { stopAutoplay({ flush: busy }); step({ target_time: btn.dataset.simTarget }); return; }
-      ({ autoplay: toggleAutoplay, speed: cycleSpeed, turbo: () => (turboActive ? exitTurbo(turboPrev) : enterTurbo()), jump_anomaly: () => { stopAutoplay({ flush: busy }); jumpAnomaly(); }, reveal: () => { stopAutoplay({ flush: busy }); reveal(); }, next_day: () => { stopAutoplay({ flush: busy }); nextDay(); }, exit: () => exitReplay({ hardReload: true }), open_sim: () => { const pool = (state?.allCards?.length ? state.allCards : state?.cards) || []; selectCard?.(pool.find((c) => c && (c.key === 'sim::sim.main' || c.pluginId === 'sim'))?.key || 'sim::sim.main'); } })[btn.dataset.simAct]?.();
+      ({ autoplay: toggleAutoplay, speed: cycleSpeed, turbo: () => (turboActive ? exitTurbo(turboPrev) : enterTurbo()), jump_anomaly: () => { stopAutoplay({ flush: busy }); jumpAnomaly(); }, reveal: () => { stopAutoplay({ flush: busy }); reveal(); }, next_day: () => { stopAutoplay({ flush: busy }); nextDay(); }, exit: () => exitReplay({ hardReload: true }), open_sim: () => { ensureLedgerPop().toggle(btn, buildHumanLedgerAccounts(), { title: '我的模拟持仓' }); } })[btn.dataset.simAct]?.();
     });
     if (host.appendChild) host.appendChild(bar); else host.insertBefore?.(bar, host.firstChild);
     hudEl = bar; const RO = win?.ResizeObserver || (typeof ResizeObserver === 'function' ? ResizeObserver : null); if (RO) { hudRO = new RO(syncHudHeight); try { hudRO.observe(bar); } catch (_) {} }
@@ -182,7 +186,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
   function renderHud() {
     const active = isReplay() && session;
     if (doc?.documentElement) { if (active) { if (doc.documentElement.getAttribute('data-sim-mode') !== 'replay') doc.documentElement.setAttribute('data-sim-mode', 'replay'); } else doc.documentElement.removeAttribute('data-sim-mode'); }
-    if (!active) { if (hudEl) { hudEl.hidden = true; hudEl.classList.remove('is-turbo'); } lastHudH = 0; setRootStyle('--sim-hud-h', null); return; }
+    if (!active) { ledgerPop?.close?.(); if (hudEl) { hudEl.hidden = true; hudEl.classList.remove('is-turbo'); } lastHudH = 0; setRootStyle('--sim-hud-h', null); return; }
     const bar = ensureHud(); if (!bar) return; if (bar.hidden) bar.hidden = false; bar.classList.toggle('is-turbo', turboActive);
     const q = (s) => bar.querySelector(s), setTxt = (s, t) => { const n = q(s); if (n && n.textContent !== t) n.textContent = t; return n; }, setCls = (n, c) => { if (n && n.className !== c) n.className = c; }, setDis = (n, d) => { if (n && Boolean(n.disabled) !== Boolean(d)) n.disabled = Boolean(d); };
     const turboInd = q('[data-sim-field="turbo"]'); if (turboInd && turboInd.hidden !== !turboActive) turboInd.hidden = !turboActive;
@@ -197,6 +201,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     if (turboBtn) { setDis(turboBtn, session.reveal || closed); turboBtn.classList.toggle('is-active', turboActive); turboBtn.setAttribute('aria-pressed', String(turboActive)); }
     if (revBtn) { setDis(revBtn, lk || session.reveal); revBtn.classList.toggle('is-ready', closed && !session.reveal); revBtn.classList.toggle('is-done', session.reveal); revBtn.textContent = session.reveal ? '🔓 已揭晓' : '🔓 破壁揭晓'; }
     if (nextBtn) { setDis(nextBtn, lk || !session.can_next_day); nextBtn.title = session.can_next_day ? '推进至下一交易日 09:25' : '请先在 15:00 后破壁揭晓当日'; }
+    if (ledgerPop?.isOpen?.()) ledgerPop.update(buildHumanLedgerAccounts(), { title: '我的模拟持仓' });
     syncHudHeight();
   }
 
@@ -239,7 +244,7 @@ export function createSimShellBridge({ el, state, selectCard, syncNavActive, toa
     safeEach(dashSlotHandlers, (fn) => fn(detail));
   }
   function teardownBridge(clearDom) {
-    stopAutoplay({ flush: false }); hideAlertPopup(); dispatchNewsPop({ action: clearDom ? 'destroy' : 'clear' }); unregHudHotkeys?.(); unregHudHotkeys = null; hotkeyCtl?.destroy(); hotkeyCtl = null;
+    stopAutoplay({ flush: false }); hideAlertPopup(); ledgerPop?.destroy?.(); ledgerPop = null; dispatchNewsPop({ action: clearDom ? 'destroy' : 'clear' }); unregHudHotkeys?.(); unregHudHotkeys = null; hotkeyCtl?.destroy(); hotkeyCtl = null;
     if (win && wrappedFetch && win.fetch === wrappedFetch && origFetch) win.fetch = origFetch; wrappedFetch = origFetch = null;
     bindRailClick(false); dashSlotBound = toggleEv(doc, 'panel:dashboard-slot', handleDashboardSlot, false, dashSlotBound, false); syncNoteLocks(false); setRootStyle('--sim-hud-h', null); hudRO?.disconnect(); hudRO = null;
     if (clearDom) {

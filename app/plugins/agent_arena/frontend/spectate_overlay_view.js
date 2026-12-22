@@ -274,4 +274,37 @@ export function buildSpectateDockHtml(m) {
   return `${buildSpectateHudMidHtml(m)}${buildSpectatePopoverHtml(m)}${renderSpectateFightersHtml(m)}`;
 }
 
+export function buildSpectateLedgerAccounts(m) {
+  const peers = Array.isArray(m?.peerReplays) && m.peerReplays.length
+    ? m.peerReplays
+    : (m?.agentId ? [{
+        agent_id: m.agentId,
+        name: m.agentName || m.agentId,
+        replay_uid: m.replayUid || '',
+        chibi_skin: m.chibiSkin || '',
+        avatar: m.avatar || null,
+        theme_color: m.themeColor || '',
+        positions: m.simSession?.positions || [],
+        cond_orders: m.simSession?.cond_orders || [],
+        pending_orders: m.simSession?.pending_orders || [],
+      }] : []);
+  const usedSkins = new Set();
+  return peers.map((p, idx) => {
+    const isCur = p.agent_id === m.agentId && (!p.replay_uid || !m.replayUid || p.replay_uid === m.replayUid);
+    let skinId = resolveChibiSkinId('', p);
+    if (peers.length >= 2 && usedSkins.has(skinId)) skinId = resolveChibiSkinId('', p, idx);
+    usedSkins.add(skinId);
+    const sess = isCur && m.simSession ? m.simSession : p;
+    return {
+      id: String(p.agent_id || `pet_${idx}`),
+      name: String(p.name || p.agent_id || 'AI'),
+      isHuman: false,
+      avatarHtml: renderPetAvatarImg(skinId, { size: 18, avatar: p.avatar, themeColor: p.theme_color }),
+      positions: Array.isArray(sess?.positions) ? sess.positions : (Array.isArray(p.positions) ? p.positions : []),
+      cond_orders: Array.isArray(sess?.cond_orders) ? sess.cond_orders : (Array.isArray(p.cond_orders) ? p.cond_orders : []),
+      pending_orders: Array.isArray(sess?.pending_orders) ? sess.pending_orders : (Array.isArray(p.pending_orders) ? p.pending_orders : []),
+    };
+  });
+}
+
 export { renderPixelAvatarSvg, renderSpectateFightersHtml };

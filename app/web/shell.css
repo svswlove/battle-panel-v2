@@ -400,6 +400,32 @@ html[data-sim-mode="replay"] .sim-hud.is-turbo:not([hidden]){border-bottom-color
 .sim-hud-btn.is-reveal.is-done{background:var(--down-bg);border-color:color-mix(in srgb,var(--down) 48%,transparent);color:var(--down-ink)}
 .sim-hud-ledger{display:inline-flex;align-items:center;gap:8px;height:26px;padding:0 9px;cursor:pointer;border-radius:var(--radius-sm);border:var(--border-w) var(--border-style) var(--border-color);background:var(--card2);color:var(--fg);font-family:var(--font-num);font-size:0.72rem;font-variant-numeric:tabular-nums;white-space:nowrap;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard),transform var(--fx-fast) var(--ease-press)}
 .sim-hud-ledger:hover{border-color:var(--accent);background:var(--accent-bg)}
+.sim-ledger-pop{position:fixed;z-index:205;width:min(340px,calc(100vw - 16px));max-height:min(380px,calc(100vh - var(--sim-hud-h,44px) - 24px));display:flex;flex-direction:column;border-radius:var(--radius-md);background:var(--card);color:var(--fg);border:var(--border-w) var(--border-style) color-mix(in srgb,var(--accent) 44%,var(--border-color));box-shadow:var(--shadow-pop),var(--card-hairline);font-family:var(--font-ui);font-size:0.74rem;overflow:hidden}
+.sim-ledger-pop[hidden]{display:none}
+.sim-ledger-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-bottom:1px solid var(--line-soft);background:color-mix(in srgb,var(--card2) 72%,var(--card))}
+.sim-ledger-title{font-weight:700;color:var(--fg-strong)}
+.sim-ledger-cnt{font-family:var(--font-mono);font-size:0.66rem;color:var(--dim)}
+.sim-ledger-body{display:flex;flex-direction:column;gap:4px;padding:6px;overflow-y:auto}
+.sim-ledger-row{display:grid;grid-template-columns:minmax(90px,1.2fr) auto auto auto;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid var(--line-soft);border-radius:var(--radius-sm);background:var(--card2);color:var(--fg);cursor:pointer;text-align:left;font-family:inherit;font-size:0.72rem;transition:border-color var(--fx-fast) var(--ease-standard),background var(--fx-fast) var(--ease-standard)}
+.sim-ledger-row:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent-bg) 52%,var(--card2))}
+.sim-ledger-stk{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.sim-ledger-stk b{color:var(--fg-strong);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sim-ledger-stk em{font-style:normal;font-family:var(--font-mono);font-size:0.62rem;color:var(--dim)}
+.sim-ledger-pnl{font-family:var(--font-mono);font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sim-ledger-pnl.is-up{color:var(--up)}
+.sim-ledger-pnl.is-down{color:var(--down)}
+.sim-ledger-stop{font-family:var(--font-mono);font-size:0.65rem;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.sim-ledger-stop.is-warn{color:var(--warn-ink);font-weight:700}
+.sim-ledger-avs{display:inline-flex;align-items:center;justify-content:flex-end;flex:0 0 auto}
+.sim-ledger-av{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--card);background:var(--card2);color:var(--fg-strong);font-size:0.6rem;font-weight:700;overflow:hidden;flex:0 0 auto}
+.sim-ledger-av+.sim-ledger-av{margin-left:-6px}
+.sim-ledger-av.is-human{background:var(--accent-solid);color:var(--accent-on)}
+.sim-ledger-av.is-pet .aa-pet-av-img,.sim-ledger-av.is-pet .aa-pet-av-px{width:18px;height:18px;border-radius:50%;object-fit:cover;display:block}
+.sim-ledger-av.is-more{background:var(--bg);color:var(--dim);font-family:var(--font-mono);font-size:0.58rem}
+.sim-ledger-empty{padding:14px 8px;text-align:center;color:var(--dim);font-size:0.72rem}
+.sim-ledger-ft{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-top:1px solid var(--line-soft);background:color-mix(in srgb,var(--card2) 55%,var(--card));font-size:0.67rem;color:var(--dim)}
+.sim-ledger-dojo{border:0;background:transparent;color:var(--accent-ink);cursor:pointer;font-family:inherit;font-size:0.68rem;font-weight:600;padding:2px 5px;border-radius:var(--radius-sm)}
+.sim-ledger-dojo:hover{background:var(--accent-bg)}
 .sim-hud-kv b{color:var(--fg-strong);font-weight:700}
 .sim-hud-kv.is-up{color:var(--up);font-weight:700}
 .sim-hud-kv.is-down{color:var(--down);font-weight:700}

@@ -269,6 +269,8 @@ def build_replay_session_payload(state: dict[str, Any], store: SimStore, md: Sim
             lp, pc = pack.get("last_price"), pack.get("prev_close")
             wl_rows.append({"code": ts, "name": md.get_stock_name(ts) or ts, "last": lp, "pct": calc_return_pct(float(lp), float(pc)) if (lp and pc and float(pc) > 0) else None})
     day_index, campaign_days, has_next, pm_notes = int(rm.get("day_index") or 1), int(rm.get("campaign_days") or 5), bool(_next_trading_date(md, d8)), state.get("premarket_notes") or {}
+    cond_list = [{"cond_id": str(c.get("cond_id") or c.get("id") or ""), "ts_code": str(c.get("ts_code") or c.get("code") or ""), "type": str(c.get("type") or "stop_loss"), "side": str(c.get("side") or "SELL").upper(), "trigger_price": c.get("trigger_price"), "status": str(c.get("status") or "ACTIVE")} for c in (state.get("cond_orders") or []) if isinstance(c, dict) and str(c.get("status") or "ACTIVE").upper() == "ACTIVE"]
+    pend_list = [{"order_id": str(o.get("order_id") or ""), "ts_code": str(o.get("ts_code") or ""), "side": str(o.get("side") or "BUY").upper(), "qty": int(o.get("qty") or 0), "price": o.get("price"), "status": str(o.get("status") or "PENDING")} for o in (state.get("pending_orders") or []) if isinstance(o, dict) and str(o.get("status") or "PENDING").upper() in ("PENDING", "PARTIAL", "OPEN", "SUBMITTED")]
     acct = {"initial_cash": round(init_cash, 2), "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"], "day_pnl_pct": day_pnl_pct, "pnl_pct": ret_pct, "return_pct": ret_pct, "position_count": len(positions_list), "realized_pnl": round(float(state.get("realized_pnl") or 0.0), 2)}
     return {
         "session_id": uid, "uid": uid, "name": str(state.get("name") or uid), "mode": "tm_campaign",
@@ -281,7 +283,7 @@ def build_replay_session_payload(state: dict[str, Any], store: SimStore, md: Sim
         "start_date": str(rm.get("start_date") or d8), "day_index": day_index, "campaign_days": campaign_days,
         "equity": eq["equity"], "nav": eq["equity"], "cash": eq["cash"], "market_value": eq["market_value"],
         "pnl_pct": ret_pct, "return_pct": ret_pct, "day_pnl_pct": day_pnl_pct,
-        "pos_count": len(positions_list), "position_count": len(positions_list), "positions": positions_list, "account": acct,
+        "pos_count": len(positions_list), "position_count": len(positions_list), "positions": positions_list, "cond_orders": cond_list, "pending_orders": pend_list, "account": acct,
         "watchlist": wl_rows, "watchlist_codes": wl_codes, "premarket_note": pm_notes.get(d8) if isinstance(pm_notes, dict) else None,
         "breakpoints": list(rm.get("breakpoints") or []), "day_history": list(rm.get("day_history") or []),
         "reveal_data": rm.get("reveal_data") if revealed else None, "preload": _preload.get_preload_status(uid),

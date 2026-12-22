@@ -1,7 +1,8 @@
 // app/plugins/agent_arena/frontend/spectate_overlay.js · 全站常驻 AI 伴飞实况导播控制器（顶栏时间进度条 + 独立分体拖拽桌宠 + 防误触护栏）
 import { emitArenaToast, openArenaKline } from './spectate_handshake.js?v=0.9.2';
 import { buildEvolutionFrames, createSpectateAnimator, createSpectateSnapshotCache } from './spectate_animator.js?v=0.9.2';
-import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml } from './spectate_overlay_view.js?v=0.9.2';
+import { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, nextSpectatePace, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, buildSpectateLedgerAccounts } from './spectate_overlay_view.js?v=0.9.2';
+import { createSimLedgerPopover } from '../../../web/shell_sim_ledger.js';
 import { SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, clampSpectatePetPos, computeSpectatePetPositions, createSpectateFightersController, renderSpectateFightersHtml } from './spectate_fighters.js?v=0.9.2';
 
 export { SPECTATE_LAYER_ID, SPECTATE_STYLE_ID, SPECTATE_HUD_MID_ID, SPECTATE_FIGHTERS_ID, LS_SPECTATE_POS_KEY, FIGHTER_DRAG_THRESHOLD_PX, SPECTATE_SS_KEY, MAX_BUBBLES, SPECTATE_CSS, ensureSpectateCss, isOrderMutationRequest, computeTradingProgressPct, buildSpectateBubbleHtml, buildSpectateHudMidHtml, buildSpectatePopoverHtml, buildSpectateDockHtml, renderSpectateFightersHtml, clampSpectatePetPos, computeSpectatePetPositions, buildEvolutionFrames };
@@ -32,7 +33,7 @@ export function createSpectateOverlayController(opts = {}) {
     control: { spectate_active: true, paused: false, pace: 'normal' },
     feedItems: [], bubbles: [], peerReplays: [],
   };
-  const snapCache = createSpectateSnapshotCache();
+  const snapCache = createSpectateSnapshotCache(); const ledgerPop = createSimLedgerPopover({ win, doc, onOpenKline: (code, sname) => openArenaKline(code, sname, doc), onOpenDojo: () => emitCardJump('sim.dojo') });
   const fightersCtl = createSpectateFightersController({
     win,
     doc,
@@ -252,12 +253,9 @@ export function createSpectateOverlayController(opts = {}) {
 
   function onDocCaptureClick(ev) {
     if (!active) return;
-    if (model.menuOpen && !ev.target?.closest?.('.aa-sp-menu,[data-sp-act="toggle-menu"],[data-sim-act="open_sim"]')) { model.menuOpen = false; renderDock(); }
+    if (model.menuOpen && !ev.target?.closest?.('.aa-sp-menu,[data-sp-act="toggle-menu"]')) { model.menuOpen = false; renderDock(); }
     const ledgerHit = ev.target?.closest?.('[data-sim-act="open_sim"]');
-    if (ledgerHit && ledgerHit.closest?.('.sim-hud')) {
-      ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.();
-      model.menuOpen = !model.menuOpen; renderDock(); return;
-    }
+    if (ledgerHit && ledgerHit.closest?.('.sim-hud')) { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); ledgerPop.toggle(ledgerHit, buildSpectateLedgerAccounts(model), { title: '参战持仓总览' }); return; }
     const exitHit = ev.target?.closest?.('[data-sim-act="exit"]');
     const inHud = exitHit && exitHit.closest?.('.sim-hud');
     if (inHud) {
@@ -452,8 +450,7 @@ export function createSpectateOverlayController(opts = {}) {
         model.campaignFinished = true;
         emitArenaToast(`🏁 「${model.agentName}」已完成本场全景战役！`, doc);
       }
-      model.animating = animator.isAnimating();
-      renderDock();
+      model.animating = animator.isAnimating(); if (ledgerPop.isOpen()) ledgerPop.update(buildSpectateLedgerAccounts(model), { title: '参战持仓总览' }); renderDock();
     } catch {
       /* ignore transient error */
     } finally {
@@ -512,7 +509,7 @@ export function createSpectateOverlayController(opts = {}) {
     const myGen = ++sessionGen, aid = model.agentId, ruid = model.replayUid, aname = model.agentName;
     active = false; polling = false; lastPopHtml = ''; lastHudHtml = '';
     if (pollTimer) { clearTick(pollTimer); pollTimer = null; }
-    animator.reset(null); snapCache.clear(); clearAllBubbles();
+    animator.reset(null); snapCache.clear(); clearAllBubbles(); ledgerPop.close();
     fightersCtl.render(model, false); syncHudChrome(false); removeGuards();
     doc?.documentElement?.removeAttribute?.('data-aa-spectate');
     if (layerEl) layerEl.hidden = true;
@@ -534,7 +531,7 @@ export function createSpectateOverlayController(opts = {}) {
   function destroy() {
     if (active) void exitSpectate({ stopCampaign: false, silent: true });
     if (pollTimer) { clearTick(pollTimer); pollTimer = null; }
-    animator.reset(null); snapCache.clear(); clearAllBubbles();
+    animator.reset(null); snapCache.clear(); clearAllBubbles(); ledgerPop.destroy();
     fightersCtl.destroy(); syncHudChrome(false); removeGuards();
     layerEl?.remove?.(); layerEl = bubblesEl = popEl = hudMidEl = null;
   }

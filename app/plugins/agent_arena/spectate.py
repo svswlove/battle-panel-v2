@@ -273,6 +273,8 @@ def build_sim_session_for_shell(
     day_idx, camp_days = int(rm.get("day_index") or 1), int(rm.get("campaign_days") or 5)
     base_tier = str(rm.get("tier_label") or "时光回放")
     locked = [p for p in (rm.get("locked_plugins") or DEFAULT_LOCKED_PLUGINS) if p not in ("alert", "selection", "event")]
+    cond_list = [{"cond_id": str(c.get("cond_id") or c.get("id") or ""), "ts_code": str(c.get("ts_code") or c.get("code") or ""), "type": str(c.get("type") or "stop_loss"), "side": str(c.get("side") or "SELL").upper(), "trigger_price": _sf(c.get("trigger_price")), "status": str(c.get("status") or "ACTIVE")} for c in (st.get("cond_orders") or []) if isinstance(c, dict) and str(c.get("status") or "ACTIVE").upper() == "ACTIVE"]
+    pend_list = [{"order_id": str(o.get("order_id") or ""), "ts_code": str(o.get("ts_code") or ""), "side": str(o.get("side") or "BUY").upper(), "qty": int(o.get("qty") or 0), "price": _sf(o.get("price")), "status": str(o.get("status") or "PENDING")} for o in (st.get("pending_orders") or []) if isinstance(o, dict) and str(o.get("status") or "PENDING").upper() in ("PENDING", "PARTIAL", "OPEN", "SUBMITTED")]
     return {
         "session_id": replay_uid, "uid": replay_uid, "name": str(st.get("name") or replay_uid), "mode": "tm_campaign",
         "as_of_date": d8, "as_of_date_iso": _fmt_d8(d8), "as_of_time": hms, "trade_date": d8, "sim_time": hms,
@@ -281,7 +283,7 @@ def build_sim_session_for_shell(
         "locked_plugins": locked, "day_index": day_idx, "campaign_days": camp_days,
         "initial_cash": round(init_cash, 2), "equity": equity, "nav": equity, "cash": round(cash_v, 2),
         "market_value": round(pos_mv, 2), "return_pct": ret_pct, "pnl_pct": ret_pct, "day_pnl_pct": day_pnl_pct,
-        "position_count": len(positions), "positions": positions,
+        "position_count": len(positions), "positions": positions, "cond_orders": cond_list, "pending_orders": pend_list,
     }
 
 
@@ -565,5 +567,8 @@ def _list_peer_active_replays(store: Any, sim_dir: Path, stock_names: dict[str, 
                 "last_thought": (fmt_ev["thought"] or fmt_ev["detail"]) if fmt_ev else "",
                 "ts_code": fmt_ev["ts_code"] if fmt_ev else "",
                 "stock_name": fmt_ev["stock_name"] if fmt_ev else "",
+                "positions": sess.get("positions") or [],
+                "cond_orders": sess.get("cond_orders") or [],
+                "pending_orders": sess.get("pending_orders") or [],
             })
     return peers
