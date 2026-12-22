@@ -264,6 +264,7 @@ def get_tasks_snapshot(
     path: Optional[Path] = None,
     now_ts: Optional[float] = None,
     pid_checker: Callable[[Any], bool] = _pid_alive,
+    scheduler_status: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     p = path or default_ledger_path()
     day = str(target_date or "").strip() or _today_ymd()
@@ -292,7 +293,7 @@ def get_tasks_snapshot(
             "target_date": day,
             "status": status,
             "paused": paused,
-            "auto_schedule": False,
+            "auto_schedule": bool(spec.auto_schedule_default),
             "last_run": (rec or {}).get("finished_at") or (rec or {}).get("started_at") or "",
             "duration_s": (rec or {}).get("duration_s"),
             "attempt": int((rec or {}).get("attempt") or 0),
@@ -302,12 +303,15 @@ def get_tasks_snapshot(
             "lock": (rec or {}).get("lock"),
             "can_retry": (not spec.redline) and bool(spec.ops_runner_mode),
         })
+    auto_jobs_count = sum(1 for t in items if t.get("auto_schedule"))
     return {
         "ok": True,
         "date": day,
         "shadow_mode": not bool(doc.get("auto_schedule", False)),
         "auto_schedule": bool(doc.get("auto_schedule", False)),
+        "auto_jobs_count": auto_jobs_count,
         "summary": counts,
         "tasks": items,
+        "scheduler": scheduler_status if isinstance(scheduler_status, dict) else {"thread_alive": False, "active_jobs": []},
         "updated_at": doc.get("updated_at") or _now_iso(now_ts),
     }

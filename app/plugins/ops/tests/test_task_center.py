@@ -23,7 +23,7 @@ def test_registry_tiers_and_shadow_defaults():
     assert tiers == {"phase1", "phase2", "external"}
     dp = task_registry.get_task_spec("dragon_penetration")
     dc = task_registry.get_task_spec("daily_check")
-    assert dp is not None and dp.tier == "phase1" and dp.auto_schedule_default is False
+    assert dp is not None and dp.tier == "phase1" and dp.auto_schedule_default is True
     assert dp.ops_runner_mode == "script" and dp.ops_runner_key == "dragon_penetration_backfill"
     assert dc is not None and dc.tier == "phase1" and dc.auto_schedule_default is False
     assert not dc.ops_runner_mode and not dc.ops_runner_key

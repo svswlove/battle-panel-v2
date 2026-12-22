@@ -307,6 +307,10 @@ def check_script(name: str) -> tuple[list[str], str, int]:
         script_path = _require_file(ROOT / "tools/dragon_penetration_build.py")
         py_bin = os.environ.get("PANEL_V2_PYTHON", "").strip() or sys.executable
         return [py_bin, "-X", "utf8", str(script_path), "--backfill"], str(ROOT), 300
+    if key == "dragon_penetration_update":
+        script_path = _require_file(ROOT / "tools/dragon_penetration_build.py")
+        py_bin = os.environ.get("PANEL_V2_PYTHON", "").strip() or sys.executable
+        return [py_bin, "-X", "utf8", str(script_path), "--update-today", "--wait-retry", "--max-retries", "0"], str(ROOT), 280
     scripts = _standalone_manual_scripts() if (_is_standalone_ws() and not Path(LEGACY_OPS_STATUS).is_file()) else (getattr(_load_legacy(), "MANUAL_SCRIPTS", None) or {})
     if not (spec_raw := scripts.get(key)):
         raise ValueError(f"未登记的按需脚本：{key}（可选 {'/'.join(sorted(scripts))}）")

@@ -158,7 +158,7 @@ export function createTaskCenterController({ hostEl, api, onToast, isDead }) {
         ${kpi('', '外部托管', S.external)}
       </div>
       <div class="ops-cmd-actions">
-        <span class="ops-pill ops-warn">${d?.shadow_mode !== false ? '影子模式 · 防双写' : '自动调度已启用'}</span>
+        <span class="ops-pill ops-warn">${d?.shadow_mode !== false ? (d?.auto_jobs_count > 0 ? `部分自动调度 (${esc(d.auto_jobs_count)} 项) · 其余影子模式` : '影子模式 · 防双写') : '自动调度已启用'}</span>
         <input type="date" class="ops-tc-date" data-tc-date value="${esc(ymdVal)}" aria-label="补跑目标日期" />
         <button type="button" class="ops-btn subtle" data-tc-refresh${st.loading ? ' disabled' : ''}>${st.loading ? '刷新中…' : '刷新任务'}</button>
       </div>

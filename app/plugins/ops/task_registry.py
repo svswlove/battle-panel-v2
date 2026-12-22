@@ -48,8 +48,8 @@ TASK_REGISTRY: Tuple[TaskSpec, ...] = (
         ops_runner_key="dragon_penetration_backfill",
         timeout_s=3600,
         earliest_time="22:15",
-        auto_schedule_default=False,
-        cutover_note="自动调度仍由 Windows OH_DragonPenetration_Daily 实跑（防双写）；仅开放手动「一键回填」走 ops_runner 固定 --backfill 通道。",
+        auto_schedule_default=True,
+        cutover_note="已切流至 panel-v2 任务中心自动调度（周一~五 22:15 CST，--update-today --wait-retry）；Windows OH_DragonPenetration_Daily 已停用保留 XML 备份。手动按钮保留 --backfill 供空态初始化。",
     ),
     TaskSpec(
         id="daily_check",
