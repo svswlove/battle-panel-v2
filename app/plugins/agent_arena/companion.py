@@ -150,7 +150,7 @@ def _resolve_active_replay(store: Any, seat: dict[str, Any] | None) -> dict[str,
         return None
     return {
         "replay_uid": act_uid,
-        "blind_mode": bool(cdoc.get("blind_mode", True)) if isinstance(cdoc, dict) else True,
+        "blind_mode": bool(cdoc.get("blind_mode", False)) if isinstance(cdoc, dict) else False,
         "name": str((cdoc or {}).get("name") or "全景模拟战役")[:48],
     }
 
@@ -568,7 +568,7 @@ def evaluate_wake_eligibility(store: Any, seat: dict[str, Any]) -> dict[str, Any
 
 
 def enqueue_campaign_wake(
-    store: Any, seat: dict[str, Any], *, exam_prompt: str, title: str = "", blind_mode: bool = True, campaign_days: int = 5,
+    store: Any, seat: dict[str, Any], *, exam_prompt: str, title: str = "", blind_mode: bool = False, campaign_days: int = 5,
 ) -> dict[str, Any]:
     aid = str(seat.get("agent_id") or "").strip().lower()
     elig = evaluate_wake_eligibility(store, seat)

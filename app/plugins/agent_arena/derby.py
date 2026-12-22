@@ -509,7 +509,7 @@ def build_batch_campaign_prompts(
         raise ValueError("A 股实行 T+1 交割制度，全景模拟战役最少为 2 个交易日（推荐 5 日）")
     campaign_days = max(2, min(30, raw_days))
     initial_cash = float(params.get("initial_cash") or 500000.0)
-    blind_mode = bool(params.get("blind_mode", True))
+    blind_mode = bool(params.get("blind_mode", False))
     title = str(params.get("title") or "").strip()
     notify_inbox = bool(params.get("notify_inbox", False))
     auto_wake = bool(params.get("auto_wake", True))

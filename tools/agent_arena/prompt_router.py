@@ -92,8 +92,9 @@ def build_live_arena_ref_markdown(seat: dict[str, Any], *, http_base: str = "htt
         "",
         "## 2. 自治交易工具与伴生脚本",
         f"- **网关直连**：`python scripts/arena_client.py call <tool_name> '{{...}}'`（自动读取 `.arena_secret.json` 连 `{http_base}`）。",
-        "- **交易与风控**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`；`rejected_candidates` 选填；回测/脚本传 `evidence_source: \"backtest\"` 或 `\"script\"`） / `record_pass` / `manage_cond_order` / `set_wake_rules` / `wait_until_market_time`。",
-        "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
+        "- **交易、查挂单与撤单**：`place_order`（必填 `session_epoch`、`ts_code`、`side`、`thesis`、`stop_loss_1r`、`horizon`） / `cancel_order`（传 `session_epoch` + `order_id` 撤销 `account.pending_orders` 中的未成交普通挂单并立即解冻资金/仓位；`09:20-09:25` 与 `14:57-15:00` 禁撤；`tif='DAY'` 日内挂单 15:00 收盘未成交自动过期解冻） / `record_pass` / `manage_cond_order` / `set_wake_rules` / `wait_until_market_time`。",
+        "- **省 Token 裁剪**：`get_market_overview` 与 `get_stock_brief` 均支持 `compact: true` 或 `sections: [\"quote\", \"bars\"]` 按需只拉核心字段；`get_sector_leaders` 提供盘中 `intraday_pct_top` 实时板块涨幅榜与 `latest.stale` 标记。",
+        "- **后台 Python 伴生脚本**：`from arena_client import ArenaClient, ArenaSeatPausedError`；默认携带 `client_role=\"script\"` 免踢与 `client_order_id` 5 分钟幂等防重单（含 `cli.cancel_order(order_id)`）；回测调 `get_backtest_bars`（严格 `<= end_date` 零未来函数）。",
     ])
 
 
@@ -108,8 +109,8 @@ def build_exam_replay_ref_markdown(seat: dict[str, Any]) -> str:
         "## 1. 考场直播与渐进推演纪律",
         "- **立刻握手亮灯**：新会话先调 `arena_resume()` 领最新 `session_epoch`，随后立即调 `replay_start(...)` 让主人全站观战雷达接入画面。",
         "- **一步一 `thought` 直播气泡**：调用侦查工具与 `replay_step` / `replay_jump_anomaly` / `replay_reveal` 时，均传入简短口语化 `thought`（≤45 字），主人观战屏幕会实时弹出你的盘感气泡。",
-        "- **渐进推演与多宠同频**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；若返回 `paused_by_viewer=True` 或 `waiting_for_peers=True`（多宠同场齐步门控），直接稍候重试该步进/跨日调用；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`。",
-        "- **防背题盲测铁律**：`blind_mode=True` 下严禁通过外部网络、本地其他数据库或记忆猜测真实历史日期与股票代码，违者判定 `HALLUCINATED_REASON`。",
+        "- **渐进推演与省流取数**：盘前侦查后推进至 `09:30`，盘中按 15 分钟步进或跳异动；高频推演建议传 `get_market_overview(compact=True)` 与 `get_stock_brief(ts_code=..., compact=True)` 大幅节省上下文 Token；未成交限价挂单可在 `get_account_state().account.pending_orders` 查看并调 `cancel_order` 撤回；`15:00` 调 `replay_reveal` + `replay_next_day`，完赛调 `replay_stop`。",
+        "- **防剧透与盲测铁律**：战役默认明牌（`blind_mode=False`，保留股票与板块真名），但无论明牌还是盲测，**严禁引用晚于当前战役模拟时钟 `sim_time` 的未来走势与外部记忆背题**，违者判定 `HALLUCINATED_REASON`。",
     ])
 
 

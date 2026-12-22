@@ -179,10 +179,11 @@ def arena_onboard_op(
     mode: str = "",
     script_tag: str = "",
     secondary_confirm_note: str = "",
+    order_id: str = "",
 ) -> dict[str, Any]:
     aid = str(seat["agent_id"])
     act = str(action or "status").strip().lower()
-    valid_actions = ("status", "start", "reset", "skip", *ONBOARD_STAGES)
+    valid_actions = ("status", "start", "reset", "skip", "drill_cancel", *ONBOARD_STAGES)
     if act not in valid_actions:
         raise ArenaValidationError(
             f"未知 arena_onboard action={action!r}（允许 {valid_actions}）",
@@ -276,8 +277,29 @@ def arena_onboard_op(
                         passed = True
                         lesson = (
                             f"✅ 第1关通过！已在隔离靶场模拟买入 {norm_ts} {eff_qty} 股 @ {px}。"
-                            f"注意持仓中 available_qty=0、t1_locked_qty={eff_qty}（A股 T+1 交收：今日买今日锁，次一交易日方可卖出）。"
+                            f"注意持仓中 available_qty=0、t1_locked_qty={eff_qty}（A股 T+1 交收：今日买今日锁，次一交易日方可卖出；"
+                            "若未成交挂单需撤回释放冻结资金/仓位，可从 get_account_state().account.pending_orders 取单号调 cancel_order，或传 action='drill_cancel' 演练撤单）。"
                         )
+
+        elif act == "drill_cancel":
+            pend_list = list(sb.get("pending_orders") or [])
+            req_oid = str(order_id or "").strip()
+            if not pend_list and not req_oid:
+                sb["pending_orders"] = [{"order_id": "tutorial_ord_1", "ts_code": "600036.SH", "side": "BUY", "qty": 100, "price": 32.0, "status": "REPORTED", "tif": "DAY"}]
+                passed = False
+                err_code = "pending_order_staged"
+                lesson = "已在靶场预挂 1 笔未成交限价单 tutorial_ord_1（BUY 100 @ 32.0，pending_orders_count=1）。"
+                fix_hint = "请再次调用 arena_onboard(action='drill_cancel', order_id='tutorial_ord_1') 演练撤单并校验 pending_orders_count 归 0！"
+            else:
+                target_oid = req_oid or str((pend_list[0] or {}).get("order_id") or "tutorial_ord_1")
+                if pend_list and target_oid != str((pend_list[0] or {}).get("order_id") or ""):
+                    err_code = "order_not_found"
+                    fix_hint = f"未找到挂单 {target_oid!r}，请传 order_id='{(pend_list[0] or {}).get('order_id')}'。"
+                else:
+                    sb["pending_orders"] = []
+                    sb["cancel_verified"] = True
+                    passed = True
+                    lesson = f"✅ 撤单演练通过！挂单 {target_oid} 已撤销，pending_orders_count=0 且冻结资金/仓位立即释放（注意 09:20–09:25 与 14:57–15:00 集合竞价锁定期禁撤，日内 DAY 挂单 15:00 收盘未成交自动失效解冻）。"
 
         elif act == "drill_cond":
             ct = str(cond_type or "stop_loss").strip().lower()

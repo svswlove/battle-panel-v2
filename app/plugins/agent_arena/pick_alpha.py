@@ -340,7 +340,7 @@ def build_scout_funnel(
                 "chosen_ts_code": str(pl.get("chosen_ts_code") or ""),
             })
         elif et in ("ORDER_SUBMIT", "ORDER_PASS") and len(stage4_verdict) < 12:
-            if pl.get("kind") in ("cond_order_add", "cond_order_cancel"):
+            if pl.get("kind") in ("cond_order_add", "cond_order_cancel", "order_cancel"):
                 continue
             code = str(pl.get("ts_code") or "")
             audit = pl.get("evidence_audit") if isinstance(pl.get("evidence_audit"), dict) else {}

@@ -136,6 +136,8 @@ def _format_timeline_row(ev: dict[str, Any], stock_names: dict[str, str]) -> dic
             return {"at": f"{td} {tm}".strip(), "kind": "条件单", "tone": "warn", "ts_code": c_code, "name": _name_of(c_code, stock_names), "detail": f"挂出保护条件单（触发价 {co.get('trigger_price') or '自动'}）"}
         if pl.get("kind") == "cond_order_cancel":
             return {"at": f"{td} {tm}".strip(), "kind": "撤条件单", "tone": "dim", "ts_code": "", "name": "", "detail": "撤销原条件单"}
+        if pl.get("kind") == "order_cancel":
+            return {"at": f"{td} {tm}".strip(), "kind": "撤回挂单", "tone": "dim", "ts_code": ts_code, "name": sname, "detail": str(pl.get("reason") or f"撤回挂单 {pl.get('order_id') or ''}").strip()[:90]}
         side = str(pl.get("side") or "").upper()
         act_cn = "买入下单" if side == "BUY" else ("卖出下单" if side == "SELL" else "下单")
         return {"at": f"{td} {tm}".strip(), "kind": act_cn, "tone": "up" if side == "BUY" else "down", "ts_code": ts_code, "name": sname, "detail": str(pl.get("thesis") or "")[:90]}

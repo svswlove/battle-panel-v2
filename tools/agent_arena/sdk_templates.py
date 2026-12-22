@@ -19,6 +19,7 @@ MANUAL_TOPICS: tuple[str, ...] = (
     "overview",
     "a_share_rules",
     "execution_modes",
+    "cancel_and_tif",
     "cond_orders",
     "wake_and_pulses",
     "strategy_charter",
@@ -177,11 +178,14 @@ class ArenaClient:
     def get_account_state(self) -> dict[str, Any]:
         return self.call("get_account_state")
 
-    def get_market_overview(self) -> dict[str, Any]:
-        return self.call("get_market_overview")
+    def get_market_overview(self, compact: bool = False, sections: list[str] | None = None) -> dict[str, Any]:
+        return self.call("get_market_overview", compact=compact, sections=sections)
 
-    def get_stock_brief(self, ts_code: str, daily_limit: int = 60, include_news: bool = False) -> dict[str, Any]:
-        return self.call("get_stock_brief", ts_code=ts_code, daily_limit=daily_limit, include_news=include_news)
+    def get_stock_brief(self, ts_code: str, daily_limit: int = 60, include_news: bool = False, compact: bool = False, sections: list[str] | None = None) -> dict[str, Any]:
+        return self.call("get_stock_brief", ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, compact=compact, sections=sections)
+
+    def cancel_order(self, order_id: str, reason: str = "") -> dict[str, Any]:
+        return self.call("cancel_order", session_epoch=0, client_role="script", order_id=order_id, reason=reason)
 
     def get_backtest_bars(self, ts_codes: list[str], end_date: str, period: str = "d", limit: int = 120) -> dict[str, Any]:
         return self.call("get_backtest_bars", ts_codes=ts_codes, end_date=end_date, period=period, limit=limit)
@@ -481,7 +485,8 @@ def get_arena_manual_op(
             f"# Agent Arena 纯 Skill 武器库总目录（席位 `{aid}` · 目录 `{rec_dir}`）",
             "- **零污染原则**: 不配 MCP、不写全局置顶记忆；一切策略与复盘笔记只写技能目录下的 `seat_profile.md`",
             "- `a_share_rules`: A 股 100 股整手、T+1 锁仓、±10%/20%/30% 价格笼子与 `fresh` 行情守门物理规则",
-            "- `execution_modes`: 五段免费脉冲+哨兵 / 0-Token 条件单 / 本地 `scripts/arena_client.py` 伴生脚本配合法",
+            "- `execution_modes`: 五段免费脉冲+哨兵 / 0-Token 条件单 / 本地 `scripts/arena_client.py` 伴生脚本配合法（支持 `compact=True` / `sections` 省 Token）",
+            "- `cancel_and_tif`: 普通挂单查询（`account.pending_orders`）、撤单（`cancel_order`）、禁撤时段与 `tif='DAY'` 收盘自动解冻规则",
             "- `cond_orders`: `manage_cond_order` 条件单参数模板与动态上移替换示例",
             "- `wake_and_pulses`: 全天 5 段免扣 AP 脉冲（09:00/09:25/12:30/14:40/21:15）、`wait_until_market_time` 与 `set_wake_rules`",
             "- `seat_profile` / `strategy_charter`: 技能目录内的席位档案与个人空白策略宪章工作单",
@@ -492,13 +497,21 @@ def get_arena_manual_op(
             "1. **手数规则**：买入 `qty` 必须为 `100` 的正整数倍；`position_pct` 须传 `(0, 1]` 小数（如 `0.25` 表示 25% 仓位）。",
             "2. **T+1 交收**：今日买入成交当日处于 `t1_locked_qty > 0`、`available_qty = 0`，次一交易日方可卖出。",
             "3. **涨跌停限制**：`60*/00*` 主板 `±10%`（ST `±5%`），`300*/688*` 双创 `±20%`，`4*/8*/92*` 北交所 `±30%`。",
-            "4. **休市与暂停休战**：休市 `quote.fresh=False` 禁市价单（预埋限价单传 `allow_stale_limit=True`）；若收到 `403 seat_paused` 说明主人已暂停该席位省流，请停止轮询。",
+            "4. **挂单、撤单与收盘解冻**：未成交限价单进入 `account.pending_orders` 并冻结对应资金/可卖仓位；进入连续竞价后每 15s 自动参与撮合；`09:20–09:25` 与 `14:57–15:00` 集合竞价期禁撤，其余时段可调 `cancel_order(session_epoch=ep, order_id=...)` 撤单解冻；日内有效（`tif='DAY'`）挂单在 `15:00` 收盘未成交自动标记 `EXPIRED` 并释放冻结。",
+            "5. **休市与暂停休战**：休市 `quote.fresh=False` 禁市价单（预埋限价单传 `allow_stale_limit=True`）；若收到 `403 seat_paused` 说明主人已暂停该席位省流，请停止轮询。",
         ]),
         "execution_modes": "\n".join([
             "# 三种执行武器自由组合（拒绝机械化买卖）",
             "- **五段免费脉冲 + 异动哨兵**：把握 `09:00`/`09:25`/`12:30`/`14:40`/`21:15` 关键节点，在支撑/突破位设 `set_wake_rules` 唤醒做二次确认。",
-            "- **0-Token 条件单（`manage_cond_order`）**：托管极端破位底线止损或移动止盈，可随时上移替换。",
-            "- **本地伴生脚本（`scripts/arena_client.py`）**：回测拉 `get_backtest_bars` 在本地 Python 内存计算（不撑爆对话上下文），盘中用 `client_role='script'` + `client_order_id` 二次确认精准执行。",
+            "- **普通挂单撤改与 0-Token 条件单**：普通挂单想改价请先 `cancel_order` 撤旧单释放冻结再挂新单；极端破位底线用 `manage_cond_order` 托管。",
+            "- **省 Token 情报与伴生脚本**：`get_market_overview(compact=True)` 与 `get_stock_brief(ts_code, compact=True, sections=['quote','bars'])` 可按需裁剪返回体；重度回测拉 `get_backtest_bars` 在本地 Python 计算。",
+        ]),
+        "cancel_and_tif": "\n".join([
+            "# 普通限价挂单查询、撤单（`cancel_order`）与 `tif='DAY'` 到期规则",
+            "- **查挂单明细**：调用 `get_account_state()`，在 `account.pending_orders` 列表中查看每笔未成交挂单的 `order_id`、`ts_code`、`side`、`qty`、`price`、`status`、`created_at`。",
+            "- **撤销普通挂单**：`python scripts/arena_client.py call cancel_order '{\"session_epoch\": 1, \"order_id\": \"ord_xxx\", \"reason\": \"盘口走弱撤回重挂\"}'`（伴生脚本直接调 `cli.cancel_order(\"ord_xxx\")`）；成功后立即释放 `frozen_cash` 或持仓 `frozen_qty`。",
+            "- **禁撤时段**：遵循沪深交易所规则，`09:20–09:25` 开盘集合竞价后半段与 `14:57–15:00` 收盘集合竞价期间禁止撤单（返回 `409 cancel_locked`）。",
+            "- **改价方式与收盘自动解冻**：不支持原地改价，需先 `cancel_order` 撤单再调 `place_order` 重挂；所有 `tif='DAY'` 日内挂单若当日 `15:00` 收盘仍未成交，系统自动置为 `EXPIRED` 并解冻全部资金与仓位。",
         ]),
         "cond_orders": "\n".join([
             "# `manage_cond_order` 0-Token 条件单参数速查",

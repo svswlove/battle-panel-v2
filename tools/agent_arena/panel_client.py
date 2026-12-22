@@ -253,19 +253,23 @@ class PanelClient:
 
     # ------------------------------------------------------------ 只读情报端点
 
-    def get_market_overview(self, *, sim_session: str | None = None) -> dict[str, Any]:
-        amv = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
-        emo = self._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session)
-        panic = self._get_optional("/api/panic", use_cache=True, sim_session=sim_session)
-        panic_series = normalize_time_series(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=15)
+    def get_market_overview(
+        self, *, sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None,
+    ) -> dict[str, Any]:
+        want = {str(x).strip().lower() for x in (sections or []) if str(x).strip()}
+        need_amv = not want or bool(want & {"latest", "amv", "breadth"})
+        need_emo = not want or bool(want & {"latest", "emotion"})
+        need_panic = not want or bool(want & {"latest", "panic"})
+        amv = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session) if need_amv else {}
+        emo = self._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session) if need_emo else {}
+        panic = self._get_optional("/api/panic", use_cache=True, sim_session=sim_session) if need_panic else {}
+        panic_lim = 3 if compact else 15
+        panic_series = normalize_time_series(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=panic_lim)
         breadth = amv.get("breadth") if isinstance(amv.get("breadth"), dict) else {}
-        b_up, b_dn = int(breadth.get("up") or 0), int(breadth.get("down") or 0)
-        intraday_mood = None
-        if (b_up + b_dn) > 0:
-            ur = b_up / float(b_up + b_dn)
-            intraday_mood = "普涨修复" if ur >= 0.55 else ("分化震荡" if ur >= 0.40 else "普跌承压")
-        amv_d8 = str(amv.get("trade_date") or "").replace("-", "")[:8]
-        emo_d8 = str(emo.get("asof") or "").replace("-", "")[:8]
+        b_up = int(breadth.get("up") if breadth.get("up") is not None else (breadth.get("advance") or 0))
+        b_dn = int(breadth.get("down") if breadth.get("down") is not None else (breadth.get("decline") or 0))
+        intraday_mood = ("普涨修复" if (ur := b_up / float(b_up + b_dn)) >= 0.55 else ("分化震荡" if ur >= 0.40 else "普跌承压")) if (b_up + b_dn) > 0 else None
+        amv_d8, emo_d8 = str(amv.get("trade_date") or "").replace("-", "")[:8], str(emo.get("asof") or "").replace("-", "")[:8]
         latest = {
             "trade_date": amv.get("trade_date") or emo.get("asof") or panic.get("trade_date"),
             "asof": amv.get("asof") or panic.get("asof"),
@@ -282,28 +286,23 @@ class PanelClient:
             "panic_state": panic.get("state") or panic.get("stage"),
             "breadth": breadth,
         }
-        return {
-            "ok": True,
-            "latest": latest,
-            "amv": {
-                "trade_date": amv.get("trade_date"),
-                "asof": amv.get("asof"),
-                "phase": amv.get("phase"),
-                "amv": amv.get("amv"),
-                "amv_pct": amv.get("amv_pct"),
-                "regime": amv.get("regime") or {},
-                "position_cap": amv.get("position_cap") or {},
-                "breadth": amv.get("breadth") or {},
-            },
-            "emotion": {k: emo.get(k) for k in ("asof", "score", "band", "stage", "is_live", "live_phase", "live_time")},
-            "panic": {
-                "asof": panic.get("asof"),
-                "value": panic.get("value"),
-                "state": panic.get("state"),
-                "stage": panic.get("stage"),
-                "series": panic_series,
-            },
-        }
+        if compact and not want:
+            return {"ok": True, "compact": True, "latest": latest}
+        reg_raw = dict(amv.get("regime") or {})
+        cap_raw = dict(amv.get("position_cap") or {})
+        if compact:
+            reg_raw = {k: reg_raw.get(k) for k in ("state", "date", "asof", "pct", "amv", "ma10") if k in reg_raw}
+            cap_raw = {k: cap_raw.get(k) for k in ("final_pct", "base_pct", "regime", "note") if k in cap_raw}
+        out: dict[str, Any] = {"ok": True, "latest": latest}
+        if compact:
+            out["compact"] = True
+        if not want or "amv" in want:
+            out["amv"] = {"trade_date": amv.get("trade_date"), "asof": amv.get("asof"), "phase": amv.get("phase"), "amv": amv.get("amv"), "amv_pct": amv.get("amv_pct"), "regime": reg_raw, "position_cap": cap_raw, "breadth": breadth}
+        if not want or "emotion" in want:
+            out["emotion"] = {k: emo.get(k) for k in ("asof", "score", "band", "stage", "is_live", "live_phase", "live_time")}
+        if not want or "panic" in want:
+            out["panic"] = {"asof": panic.get("asof"), "value": panic.get("value"), "state": panic.get("state"), "stage": panic.get("stage"), **({} if compact else {"series": panic_series})}
+        return out
 
     def get_sector_leaders(
         self,
@@ -339,24 +338,39 @@ class PanelClient:
             })
         rank_rows = [r for r in (rank.get("rows") or []) if isinstance(r, dict)]
         rank_rows.sort(key=lambda r: int(r.get("rank") or 9999))
-        amv_reg = (ml.get("amv_regime") or {}).get("state")
-        if not amv_reg:
-            amv_sum = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
-            amv_reg = (amv_sum.get("regime") or {}).get("state")
-        top_ml = mainline_top[0] if mainline_top else ({**rank_rows[0], "source": "rank_top_fallback"} if rank_rows else None)
+        intraday_pct_top = sorted(
+            [r for r in rank_rows if isinstance(r.get("real_pct"), (int, float))],
+            key=lambda r: float(r.get("real_pct") or -999.0),
+            reverse=True,
+        )[:top_n]
+        amv_sum = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session)
+        amv_reg = (ml.get("amv_regime") or {}).get("state") or (amv_sum.get("regime") or {}).get("state")
+        ref_d8 = str(amv_sum.get("trade_date") or "").replace("-", "")[:8]
+        sol_asof = ml.get("asof") or rank.get("date")
+        live_date = rank.get("real_pct_date") or ml.get("live_date")
+        eff_asof = live_date or sol_asof
+        eff_d8 = str(eff_asof or "").replace("-", "")[:8]
+        live_active = bool(rank.get("real_pct_live") or ml.get("live_pct_applied"))
+        is_stale = bool(ref_d8 and eff_d8 and eff_d8 < ref_d8 and not live_active)
+        top_ml = mainline_top[0] if mainline_top else ({**(intraday_pct_top[0] if intraday_pct_top else rank_rows[0]), "source": "rank_top_fallback"} if rank_rows else None)
         out: dict[str, Any] = {
             "ok": True,
             "style_profile": prof["id"],
             "latest": {
-                "asof": rank.get("real_pct_date") or ml.get("asof") or rank.get("date"),
+                "asof": eff_asof,
+                "solidified_asof": sol_asof,
+                "live_asof": ml.get("live_asof") or live_date,
+                "stale": is_stale,
+                "stale_reason": f"板块静态日结库停留在 {sol_asof}（早于 {amv_sum.get('trade_date')} 且暂无盘中叠加）" if is_stale else "",
                 "amv_regime": amv_reg,
                 "mkt_state3": ml.get("mkt_state3") or None,
                 "top_mainline": top_ml,
-                "real_pct_live": bool(rank.get("real_pct_live")),
+                "real_pct_live": live_active,
                 "live_phase": rank.get("live_phase") or ml.get("live_phase"),
             },
             "mainline_top": mainline_top,
             "rank_top": rank_rows[:top_n],
+            "intraday_pct_top": intraday_pct_top,
         }
         if not mainline_top and ml.get("sim_sealed"):
             out["mainline_sealed_note"] = "回放态已封存现态主线池防剧透，latest.top_mainline 已回退至实时/历史活跃市值榜首（详见 rank_top）。"
@@ -373,75 +387,85 @@ class PanelClient:
         include_news: bool = True,
         style_profile: str = "balanced",
         sim_session: str | None = None,
+        compact: bool = False,
+        sections: list[str] | None = None,
+        max_trade_date: str = "",
+        max_source_ts: int = 0,
     ) -> dict[str, Any]:
         ts = normalize_ts_code(ts_code)
         if not ts:
             raise ArenaValidationError(f"非法证券代码: {ts_code!r}")
-        lim = max(5, min(MAX_DAILY_BARS, int(daily_limit or DEFAULT_DAILY_BARS)))
+        eff_dl = min(int(daily_limit or DEFAULT_DAILY_BARS), 10) if (compact and int(daily_limit or DEFAULT_DAILY_BARS) >= 30) else int(daily_limit or DEFAULT_DAILY_BARS)
+        lim = max(5, min(MAX_DAILY_BARS, eff_dl))
+        want = {("bars" if s == "daily_bars" else ("quote5" if s == "quote" else s)) for raw in (sections or []) if (s := str(raw).strip().lower())}
+        do_bars = not want or "bars" in want
+        do_q5 = not want or "quote5" in want
+        do_chips = (not compact and not want) or "chips" in want
+        do_f10 = not want or "f10" in want
+        do_news = (include_news and not want and not compact) or ("news" in want) or (include_news and compact and not want)
 
-        bars_doc = self._get_optional(f"/api/p/kline/bars/{ts}", params={"limit": lim, "adjust": "qfq"}, use_cache=True, sim_session=sim_session)
-        q5_doc = self._get_optional(f"/api/p/kline/quote5/{ts}", use_cache=True, sim_session=sim_session)
-        chips_doc = self._get_optional(f"/api/p/kline/volume_profile/{ts}", use_cache=True, sim_session=sim_session)
-        f10_doc = self._get_optional(f"/api/f10_brief/{ts}", use_cache=True, sim_session=sim_session)
+        bars_doc = self._get_optional(f"/api/p/kline/bars/{ts}", params={"limit": lim, "adjust": "qfq"}, use_cache=True, sim_session=sim_session) if do_bars else {}
+        q5_doc = self._get_optional(f"/api/p/kline/quote5/{ts}", use_cache=True, sim_session=sim_session) if do_q5 else {}
+        chips_doc = self._get_optional(f"/api/p/kline/volume_profile/{ts}", use_cache=True, sim_session=sim_session) if do_chips else {"_skipped": True}
+        f10_doc = self._get_optional(f"/api/f10_brief/{ts}", use_cache=True, sim_session=sim_session) if do_f10 else {"_skipped": True}
         news_series: dict[str, Any] = {"order": "ascending_old_to_new", "count": 0, "items": [], "latest": None}
-        if include_news:
-            news_doc = self._get_optional("/api/p/news/list", params={"code": code6_of(ts), "limit": 8}, use_cache=True, sim_session=sim_session)
-            news_series = normalize_time_series(news_doc.get("rows") if isinstance(news_doc.get("rows"), list) else [], limit=8)
+        if do_news:
+            n_lim = 3 if compact else 8
+            n_params: dict[str, Any] = {"code": code6_of(ts), "limit": n_lim}
+            if max_trade_date:
+                n_params["date"] = max_trade_date
+            news_doc = self._get_optional("/api/p/news/list", params=n_params, use_cache=True, sim_session=sim_session)
+            n_rows = [
+                r for r in (news_doc.get("rows") if isinstance(news_doc.get("rows"), list) else [])
+                if isinstance(r, dict)
+                and (not max_trade_date or (bool(rd := str(r.get("trade_date") or "").replace("-", "")[:8]) and rd <= max_trade_date))
+                and (max_source_ts == 0 or (max_source_ts > 0 and r.get("source_ts") not in (None, "") and int(r["source_ts"]) <= max_source_ts))
+            ]
+            news_series = normalize_time_series(n_rows, limit=n_lim)
 
         bars_series = normalize_time_series(bars_doc.get("bars") if isinstance(bars_doc.get("bars"), list) else [], limit=lim)
-        fresh, fresh_reason = _infer_quote_fresh(q5_doc)
+        fresh, fresh_reason = _infer_quote_fresh(q5_doc) if do_q5 else (False, "skipped")
         quote_view = {
-            "ts_code": ts,
-            "last": q5_doc.get("last"),
-            "pre_close": q5_doc.get("pre_close"),
-            "change_pct": q5_doc.get("change_pct"),
-            "high": q5_doc.get("high"),
-            "low": q5_doc.get("low"),
-            "limit_up": q5_doc.get("limit_up"),
-            "limit_down": q5_doc.get("limit_down"),
-            "quote_time": q5_doc.get("quote_time"),
-            "asof": q5_doc.get("asof"),
-            "asks": (q5_doc.get("asks") or [])[:5],
-            "bids": (q5_doc.get("bids") or [])[:5],
+            "ts_code": ts, "last": q5_doc.get("last"), "pre_close": q5_doc.get("pre_close"), "change_pct": q5_doc.get("change_pct"),
+            "high": q5_doc.get("high"), "low": q5_doc.get("low"), "limit_up": q5_doc.get("limit_up"), "limit_down": q5_doc.get("limit_down"),
+            "quote_time": q5_doc.get("quote_time"), "asof": q5_doc.get("asof"),
+            "asks": (q5_doc.get("asks") or [])[: (3 if compact else 5)],
+            "bids": (q5_doc.get("bids") or [])[: (3 if compact else 5)],
             "stats": q5_doc.get("stats") or {},
-            "ticks": (q5_doc.get("ticks") or [])[:MAX_TICKS_LIMIT],
-            "fresh": fresh,
-            "freshness_reason": fresh_reason,
+            "ticks": [] if compact else (q5_doc.get("ticks") or [])[:MAX_TICKS_LIMIT],
+            "fresh": fresh, "freshness_reason": fresh_reason,
         }
-        sections_viewed = ["bars", "quote5"]
-        if not f10_doc.get("_error"):
+        sections_viewed = [s for s, flag in (("bars", do_bars), ("quote5", do_q5)) if flag]
+        if do_f10 and not f10_doc.get("_error"):
             sections_viewed.append("f10")
-        if not chips_doc.get("_error"):
+        if do_chips and not chips_doc.get("_error"):
             sections_viewed.append("chips")
-        if include_news:
+        if do_news:
             sections_viewed.append("news")
-
-        return {
-            "ok": True,
-            "ts_code": ts,
-            "style_profile": style_profile,
-            "sections_viewed": sections_viewed,
+        f10_out = {k: f10_doc.get(k) for k in ("code", "asof", "sector", "pe_ttm", "pb_mrq", "roe", "total_mcap", "float_mcap") if k in f10_doc} if (compact and isinstance(f10_doc, dict)) else f10_doc
+        out: dict[str, Any] = {
+            "ok": True, "ts_code": ts, "style_profile": style_profile, "sections_viewed": sections_viewed,
             "latest": {
                 "ts_code": ts,
                 "last": quote_view["last"] if quote_view["last"] is not None else (bars_series["latest"] or {}).get("close"),
-                "change_pct": quote_view["change_pct"],
-                "quote_time": quote_view["quote_time"],
-                "fresh": fresh,
+                "change_pct": quote_view["change_pct"], "quote_time": quote_view["quote_time"], "fresh": fresh,
                 "last_bar_date": (bars_series["latest"] or {}).get("time_label"),
-                "pe_ttm": f10_doc.get("pe_ttm"),
-                "pb_mrq": f10_doc.get("pb_mrq"),
+                "pe_ttm": f10_doc.get("pe_ttm"), "pb_mrq": f10_doc.get("pb_mrq"),
             },
-            "quote": quote_view,
-            "daily_bars": bars_series,
-            "f10": f10_doc,
-            "chips": {
-                "asof": chips_doc.get("asof"),
-                "total_v": chips_doc.get("total_v"),
-                "max_v": chips_doc.get("max_v"),
-                "buckets_count": len(chips_doc.get("buckets") or []) if isinstance(chips_doc.get("buckets"), list) else 0,
-            },
-            "news": news_series,
         }
+        if compact:
+            out["compact"] = True
+        if do_q5:
+            out["quote"] = quote_view
+        if do_bars:
+            out["daily_bars"] = bars_series
+        if do_f10:
+            out["f10"] = f10_out
+        if do_chips:
+            out["chips"] = {"asof": chips_doc.get("asof"), "total_v": chips_doc.get("total_v"), "max_v": chips_doc.get("max_v"), "buckets_count": len(chips_doc.get("buckets") or []) if isinstance(chips_doc.get("buckets"), list) else 0}
+        if do_news:
+            out["news"] = news_series
+        return out
 
     def get_news_brief(
         self,
@@ -451,34 +475,38 @@ class PanelClient:
         limit: int = 15,
         style_profile: str = "balanced",
         sim_session: str | None = None,
+        max_trade_date: str = "",
+        max_source_ts: int = 0,
     ) -> dict[str, Any]:
         _ = style_profile
         lim = max(1, min(MAX_NEWS_LIMIT, int(limit or 15)))
+        max_d8 = str(max_trade_date or "").replace("-", "")[:8]
         if ts_code or query:
-            doc = self._get_optional(
-                "/api/p/news/list",
-                params={"q": query.strip(), "code": code6_of(ts_code), "limit": lim, "hide_noise": "true"},
-                use_cache=True,
-                sim_session=sim_session,
-            )
+            l_params: dict[str, Any] = {"q": query.strip(), "code": code6_of(ts_code), "limit": lim, "hide_noise": "true"}
+            if max_d8:
+                l_params["date"] = max_d8
+            doc = self._get_optional("/api/p/news/list", params=l_params, use_cache=True, sim_session=sim_session)
         else:
             doc = self._get_optional("/api/p/news/latest", params={"limit": lim}, use_cache=True, sim_session=sim_session)
-        rows = doc.get("rows") if isinstance(doc.get("rows"), list) else []
-        compact = [
-            {
-                "uid": r.get("uid"),
-                "source_ts": r.get("source_ts"),
-                "trade_date": r.get("trade_date"),
+            if max_d8 and not doc.get("rows"):
+                doc = self._get_optional("/api/p/news/list", params={"date": max_d8, "limit": lim, "hide_noise": "true"}, use_cache=True, sim_session=sim_session)
+        rows = [] if max_source_ts < 0 else (doc.get("rows") if isinstance(doc.get("rows"), list) else [])
+        compact = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            rd8 = str(r.get("trade_date") or "").replace("-", "")[:8]
+            if max_d8 and (not rd8 or rd8 > max_d8):
+                continue
+            if max_source_ts > 0 and (r.get("source_ts") in (None, "") or int(r["source_ts"]) > max_source_ts):
+                continue
+            compact.append({
+                "uid": r.get("uid"), "source_ts": r.get("source_ts"), "trade_date": r.get("trade_date"),
                 "time_label": f"{r.get('trade_date') or ''} {r.get('time') or ''}".strip(),
-                "grade": r.get("grade"),
-                "source": r.get("source"),
+                "grade": r.get("grade"), "source": r.get("source"),
                 "title": r.get("title_show") or r.get("title") or "",
-                "codes": r.get("codes") or [],
-                "names": r.get("names") or [],
-            }
-            for r in rows
-            if isinstance(r, dict)
-        ]
+                "codes": r.get("codes") or [], "names": r.get("names") or [],
+            })
         series = normalize_time_series(compact, time_keys=("source_ts", "time_label"), limit=lim)
         return {"ok": True, "query": query, "ts_code": normalize_ts_code(ts_code) if ts_code else "", "news": series, "latest": series["latest"]}
 
@@ -517,6 +545,9 @@ class PanelClient:
 
     def place_order(self, sim_uid: str, payload: dict[str, Any], *, sim_session: str | None = None) -> dict[str, Any]:
         return self.request_json("POST", f"/api/p/sim/universe/{sim_uid}/order", json_body=payload, sim_session=sim_session)
+
+    def cancel_order(self, sim_uid: str, order_id: str, *, sim_session: str | None = None) -> dict[str, Any]:
+        return self.request_json("POST", f"/api/p/sim/universe/{sim_uid}/order/{order_id}/cancel", sim_session=sim_session)
 
     def record_pass(self, sim_uid: str, payload: dict[str, Any], *, sim_session: str | None = None) -> dict[str, Any]:
         return self.request_json("POST", f"/api/p/sim/universe/{sim_uid}/pass", json_body=payload, sim_session=sim_session)

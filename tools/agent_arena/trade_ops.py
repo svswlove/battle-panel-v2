@@ -379,6 +379,57 @@ def record_pass_op(
     return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, {"ok": True, "mode": mode, "decision": sim_res.get("decision")})
 
 
+def cancel_order_op(
+    storage: ArenaStorage,
+    auth: AuthManager,
+    panel: PanelClient,
+    seat: dict[str, Any],
+    *,
+    session_epoch: int,
+    order_id: str,
+    reason: str = "",
+    replay_uid: str | None = None,
+    thought: str = "",
+    client_role: str = "main",
+) -> dict[str, Any]:
+    epoch = auth.require_write_epoch(seat, session_epoch, client_role=client_role)
+    oid = str(order_id or "").strip()
+    if not oid:
+        raise ArenaValidationError("cancel_order 必须提供未成交挂单的 order_id（可从 get_account_state().account.pending_orders 查看）", error_code="missing_order_id")
+    target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(storage, seat, replay_uid)
+    ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
+    ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
+    try:
+        res = panel.cancel_order(target_uid, oid, sim_session=sim_session)
+    except ArenaError as exc:
+        if exc.status_code == 409 and "cancel_locked" in str(exc):
+            raise ArenaError(
+                f"当前处于集合竞价禁撤时段（09:20–09:25 或 14:57–15:00），暂不可撤单: {oid}",
+                status_code=409, error_code="cancel_locked",
+                details={"order_id": oid, "fix_hint": "请等待 09:25 或 15:00 竞价窗口结束后再查询或撤单。"},
+            ) from None
+        if exc.status_code == 404:
+            raise ArenaError(
+                f"未找到活跃挂单 {oid}（可能已成交、已撤销或收盘自动过期）",
+                status_code=404, error_code="order_not_pending",
+                details={"order_id": oid, "fix_hint": "请先调用 get_account_state() 核对 account.pending_orders 与 positions。"},
+            ) from None
+        raise
+    uni = res.get("universe") if isinstance(res, dict) and isinstance(res.get("universe"), dict) else {}
+    storage.append_event(
+        agent_id=seat["agent_id"], sim_uid=target_uid, mode=mode,
+        session_epoch=epoch, event_type="ORDER_SUBMIT",
+        trade_date=ev_td, sim_time=ev_tm,
+        payload={"kind": "order_cancel", "order_id": oid, "reason": str(reason or "")[:160], "status": "CANCELLED", "thought": _pacing.clean_thought(thought or reason)},
+    )
+    out = {
+        "ok": True, "mode": mode, "order_id": oid, "status": str(res.get("status") or "CANCELLED"),
+        "cash": uni.get("cash"), "frozen_cash": uni.get("frozen_cash"),
+        "pending_orders_count": len(uni.get("pending_orders") or []),
+    }
+    return _replay_ops.mask_tool_output_if_blind(storage, seat, camp, out)
+
+
 def manage_cond_order_op(
     storage: ArenaStorage,
     auth: AuthManager,

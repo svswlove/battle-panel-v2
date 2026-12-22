@@ -109,7 +109,7 @@ class BatchCampaignPromptBody(BaseModel):
     start_date: str = Field(default="")
     campaign_days: int = Field(default=5, ge=2, le=30)
     initial_cash: float = Field(default=500000.0, gt=0)
-    blind_mode: bool = Field(default=True)
+    blind_mode: bool = Field(default=False)
     title: str = Field(default="", max_length=80)
     notify_inbox: bool = Field(default=False)
     auto_wake: bool = Field(default=True)

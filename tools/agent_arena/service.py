@@ -8,17 +8,9 @@ import time
 from typing import Any, Callable
 
 from tools.agent_arena import (
-    avatar_spec as _av,
-    backtest_ops as _bt_ops,
-    blind_mask as _bm,
-    dojo_ops as _dojo_ops,
-    nightly_review as _nightly,
-    onboard_ops as _ob_ops,
-    profile_wait_ops as _pw_ops,
-    replay_ops as _replay_ops,
-    sdk_templates as _sdk,
-    spectate_pacing as _pacing,
-    trade_ops as _trade_ops,
+    avatar_spec as _av, backtest_ops as _bt_ops, blind_mask as _bm, dojo_ops as _dojo_ops,
+    nightly_review as _nightly, onboard_ops as _ob_ops, profile_wait_ops as _pw_ops,
+    replay_ops as _replay_ops, sdk_templates as _sdk, spectate_pacing as _pacing, trade_ops as _trade_ops,
 )
 from tools.agent_arena.auth import ArenaError, ArenaValidationError, AuthManager
 from tools.agent_arena.hana_wake import auto_bind_calling_session
@@ -36,15 +28,40 @@ def _ap_status(seat: dict[str, Any]) -> dict[str, Any]:
     return {"daily_budget": budget, "used_today": used, "remaining": max(0, budget - used)}
 
 
+def _replay_cutoff_ts(trade_date: str, sim_time: str) -> int:
+    d8 = str(trade_date or "").replace("-", "")[:8]
+    hms = str(sim_time or "").strip()[:8] or "00:00:00"
+    if len(hms) == 5:
+        hms += ":00"
+    if len(d8) != 8 or not d8.isdigit():
+        return -1
+    try:
+        tz8 = _dt.timezone(_dt.timedelta(hours=8))
+        return int(_dt.datetime.strptime(f"{d8} {hms}", "%Y%m%d %H:%M:%S").replace(tzinfo=tz8).timestamp())
+    except ValueError:
+        return -1
+
+
 def _compact_account_snapshot(detail: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(detail, dict):
         return {"available": False}
     uni = detail.get("universe") if isinstance(detail.get("universe"), dict) else {}
     pos_list = detail.get("positions_list") if isinstance(detail.get("positions_list"), list) else []
     compact_pos = [
-        {k: p.get(k) for k in ("ts_code", "name", "qty", "available_qty", "t1_locked_qty", "avg_cost", "last_price", "pnl_pct", "stop_loss_1r")}
+        {k: p.get(k) for k in ("ts_code", "name", "qty", "available_qty", "t1_locked_qty", "frozen_qty", "avg_cost", "last_price", "pnl_pct", "stop_loss_1r") if k in p}
         for p in pos_list[:12]
         if isinstance(p, dict)
+    ]
+    raw_pend = [o for o in (uni.get("pending_orders") or []) if isinstance(o, dict)]
+    pending_list = [
+        {
+            "order_id": o.get("order_id"), "ts_code": o.get("ts_code"), "name": o.get("name"),
+            "side": o.get("side"), "qty": o.get("qty"), "filled_qty": o.get("filled_qty") or 0,
+            "price": o.get("price"), "order_type": o.get("order_type") or "limit",
+            "status": o.get("status") or "REPORTED", "tif": o.get("tif") or "DAY",
+            "created_at": o.get("created_at"),
+        }
+        for o in raw_pend[:10]
     ]
     active_conds = [
         {"cond_id": c.get("cond_id") or c.get("id"), "ts_code": c.get("ts_code"), "type": c.get("type"), "side": c.get("side"), "trigger_price": c.get("trigger_price")}
@@ -52,14 +69,10 @@ def _compact_account_snapshot(detail: dict[str, Any] | None) -> dict[str, Any]:
         if isinstance(c, dict) and str(c.get("status") or "").upper() == "ACTIVE"
     ][:10]
     return {
-        "available": True,
-        "uid": uni.get("uid"),
-        "cash": uni.get("cash"),
-        "frozen_cash": uni.get("frozen_cash"),
-        "realized_pnl": uni.get("realized_pnl"),
-        "positions": compact_pos,
-        "pending_orders_count": len(uni.get("pending_orders") or []),
-        "active_cond_orders": active_conds,
+        "available": True, "uid": uni.get("uid"), "cash": uni.get("cash"),
+        "frozen_cash": uni.get("frozen_cash"), "realized_pnl": uni.get("realized_pnl"),
+        "positions": compact_pos, "pending_orders_count": len(raw_pend),
+        "pending_orders": pending_list, "active_cond_orders": active_conds,
     }
 
 
@@ -111,6 +124,7 @@ class ArenaService:
         "arena_onboard": _ob_ops.arena_onboard_op,
         "get_backtest_bars": _bt_ops.get_backtest_bars_op,
         "place_order": _trade_ops.place_order_op,
+        "cancel_order": _trade_ops.cancel_order_op,
         "record_pass": _trade_ops.record_pass_op,
         "manage_cond_order": _trade_ops.manage_cond_order_op,
         "set_wake_rules": _trade_ops.set_wake_rules_op,
@@ -383,12 +397,15 @@ class ArenaService:
 
     # ============================================================ B. 只读情报侦查
 
-    def get_market_overview(self, token: str, *, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
+    def get_market_overview(
+        self, token: str, *, compact: bool = False, sections: list[str] | None = None,
+        replay_uid: str | None = None, thought: str = "",
+    ) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
         ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
-        res = self.panel.get_market_overview(sim_session=sim_session)
+        res = self.panel.get_market_overview(sim_session=sim_session, compact=bool(compact), sections=sections)
         res["mode"] = mode
         self.tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_market_overview", sections=["market"])
         self.storage.append_event(
@@ -417,14 +434,23 @@ class ArenaService:
         )
         return _replay_ops.mask_tool_output_if_blind(self.storage, seat, camp, res)
 
-    def get_stock_brief(self, token: str, *, ts_code: str, daily_limit: int = 30, include_news: bool = True, replay_uid: str | None = None, thought: str = "") -> dict[str, Any]:
+    def get_stock_brief(
+        self, token: str, *, ts_code: str, daily_limit: int = 30, include_news: bool = True,
+        compact: bool = False, sections: list[str] | None = None,
+        replay_uid: str | None = None, thought: str = "",
+    ) -> dict[str, Any]:
         seat = self.auth.authenticate(token)
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         blind_spec = (camp.get("blind_spec") if isinstance(camp, dict) and camp.get("blind_mode") else None)
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
         ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
         real_ts = _bm.resolve_input_code(blind_spec, ts_code) if blind_spec else ts_code
-        res = self.panel.get_stock_brief(real_ts, daily_limit=daily_limit, include_news=include_news, style_profile=seat["style_profile"], sim_session=sim_session)
+        cut_ts = _replay_cutoff_ts(ev_td, ev_tm) if mode == "replay_campaign" else 0
+        res = self.panel.get_stock_brief(
+            real_ts, daily_limit=daily_limit, include_news=include_news, style_profile=seat["style_profile"],
+            sim_session=sim_session, compact=bool(compact), sections=sections,
+            max_trade_date=ev_td if mode == "replay_campaign" else "", max_source_ts=cut_ts,
+        )
         res["mode"] = mode
         self.tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_stock_brief", ts_codes=[res["ts_code"]], sections=res.get("sections_viewed") or [])
         self.storage.append_event(
@@ -472,7 +498,11 @@ class ArenaService:
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
         ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
         real_ts = _bm.resolve_input_code(blind_spec, ts_code) if (blind_spec and ts_code) else ts_code
-        res = self.panel.get_news_brief(query=query, ts_code=real_ts, limit=limit, style_profile=seat["style_profile"], sim_session=sim_session)
+        cut_ts = _replay_cutoff_ts(ev_td, ev_tm) if mode == "replay_campaign" else 0
+        res = self.panel.get_news_brief(
+            query=query, ts_code=real_ts, limit=limit, style_profile=seat["style_profile"],
+            sim_session=sim_session, max_trade_date=ev_td if mode == "replay_campaign" else "", max_source_ts=cut_ts,
+        )
         res["mode"] = mode
         codes = [res["ts_code"]] if res.get("ts_code") else []
         self.tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_news_brief", ts_codes=codes, sections=["news"])
@@ -511,70 +541,26 @@ class ArenaService:
 
     # ============================================================ C. 白盒交易与哨兵（委托 trade_ops）
 
-    def place_order(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _trade_ops.place_order_op(self.storage, self.auth, self.panel, self.tracer, seat, **kwargs)
-
-    def record_pass(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _trade_ops.record_pass_op(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def manage_cond_order(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _trade_ops.manage_cond_order_op(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def set_wake_rules(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _trade_ops.set_wake_rules_op(self.storage, self.auth, seat, **kwargs)
+    def place_order(self, token: str, **kwargs: Any) -> dict[str, Any]: return _trade_ops.place_order_op(self.storage, self.auth, self.panel, self.tracer, self.auth.authenticate(token), **kwargs)
+    def cancel_order(self, token: str, **kwargs: Any) -> dict[str, Any]: return _trade_ops.cancel_order_op(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def record_pass(self, token: str, **kwargs: Any) -> dict[str, Any]: return _trade_ops.record_pass_op(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def manage_cond_order(self, token: str, **kwargs: Any) -> dict[str, Any]: return _trade_ops.manage_cond_order_op(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def set_wake_rules(self, token: str, **kwargs: Any) -> dict[str, Any]: return _trade_ops.set_wake_rules_op(self.storage, self.auth, self.auth.authenticate(token), **kwargs)
 
     # ============================================================ D. 道场双盲快测（委托 dojo_ops）
 
-    def dojo_start_blind(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _dojo_ops.dojo_start_blind(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def dojo_step(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _dojo_ops.dojo_step(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def dojo_order(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _dojo_ops.dojo_order(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def dojo_reveal(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _dojo_ops.dojo_reveal(self.storage, self.auth, self.panel, seat, **kwargs)
+    def dojo_start_blind(self, token: str, **kwargs: Any) -> dict[str, Any]: return _dojo_ops.dojo_start_blind(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def dojo_step(self, token: str, **kwargs: Any) -> dict[str, Any]: return _dojo_ops.dojo_step(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def dojo_order(self, token: str, **kwargs: Any) -> dict[str, Any]: return _dojo_ops.dojo_order(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def dojo_reveal(self, token: str, **kwargs: Any) -> dict[str, Any]: return _dojo_ops.dojo_reveal(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
 
     # ============================================================ E. 全景时光机战役（委托 replay_ops）
 
-    def replay_list_presets(self, token: str) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_list_presets(self.storage, self.panel, seat)
-
-    def replay_start(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_start(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def replay_step(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_step(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def replay_jump_anomaly(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_jump_anomaly(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def replay_reveal(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_reveal(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def replay_next_day(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_next_day(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def replay_stop(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _replay_ops.replay_stop(self.storage, self.auth, self.panel, seat, **kwargs)
-
-    def arena_save_debrief(self, token: str, **kwargs: Any) -> dict[str, Any]:
-        seat = self.auth.authenticate(token)
-        return _nightly.save_debrief_op(self.storage, seat, **kwargs)
+    def replay_list_presets(self, token: str) -> dict[str, Any]: return _replay_ops.replay_list_presets(self.storage, self.panel, self.auth.authenticate(token))
+    def replay_start(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_start(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_step(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_step(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_jump_anomaly(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_jump_anomaly(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_reveal(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_reveal(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_next_day(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_next_day(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def replay_stop(self, token: str, **kwargs: Any) -> dict[str, Any]: return _replay_ops.replay_stop(self.storage, self.auth, self.panel, self.auth.authenticate(token), **kwargs)
+    def arena_save_debrief(self, token: str, **kwargs: Any) -> dict[str, Any]: return _nightly.save_debrief_op(self.storage, self.auth.authenticate(token), **kwargs)

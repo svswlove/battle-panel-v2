@@ -410,6 +410,10 @@ def run_once(
         return stock_cache[ts]
 
     for raw_seat in active_seats:
+        try:
+            acct_detail = panel.get_universe_detail(raw_seat["sim_uid"])
+        except ArenaError:
+            acct_detail = None
         bs_cur = raw_seat.get("bound_session")
         if isinstance(bs_cur, dict) and str(bs_cur.get("state") or "").upper() == "LOST":
             continue
@@ -423,8 +427,6 @@ def run_once(
             if not include_fixed_pulses or fixed_pulses_cost_ap:
                 continue
 
-        try: acct_detail = panel.get_universe_detail(seat["sim_uid"])
-        except ArenaError: acct_detail = None
         positions = acct_detail.get("positions_list") if isinstance(acct_detail, dict) and isinstance(acct_detail.get("positions_list"), list) else []
 
         rules = list(storage.load_wake_rules(aid).get("rules") or [])

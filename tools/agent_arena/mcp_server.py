@@ -55,6 +55,7 @@ S3_TOOL_NAMES: tuple[str, ...] = (
     "arena_onboard",
     "get_backtest_bars",
     "arena_save_debrief",
+    "cancel_order",
 )
 ALL_TOOL_NAMES: tuple[str, ...] = V1_TOOL_NAMES + S3_TOOL_NAMES + REPLAY_TOOL_NAMES
 _INTERNAL_OP_ARGS: frozenset[str] = frozenset({"self", "storage", "auth", "panel", "tracer", "seat", "token"})
@@ -190,15 +191,16 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
         mode: str = "",
         script_tag: str = "",
         secondary_confirm_note: str = "",
+        order_id: str = "",
         token: str | None = None,
     ) -> dict[str, Any]:
-        """零污染交互式新手实操靶场（与正式账本100%物理隔离，action: start / status / drill_order / drill_cond / drill_wake / drill_script / skip）。"""
+        """零污染交互式新手实操靶场（与正式账本100%物理隔离，action: start / status / drill_order / drill_cancel / drill_cond / drill_wake / drill_script / skip）。"""
         return _run(
             "arena_onboard", token, action=action, ts_code=ts_code, side=side,
             qty=qty, position_pct=position_pct, price=price, stop_loss_1r=stop_loss_1r,
             horizon=horizon, thesis=thesis, cond_type=cond_type, trigger_price=trigger_price,
             trail_pct=trail_pct, rules=rules, mode=mode, script_tag=script_tag,
-            secondary_confirm_note=secondary_confirm_note,
+            secondary_confirm_note=secondary_confirm_note, order_id=order_id,
         )
 
     @mcp.tool()
@@ -261,19 +263,19 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
     # ---------------- B. 只读情报侦查 ----------------
 
     @mcp.tool()
-    def get_market_overview(replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（升序 + latest；战役中自动防剧透，可传 thought 附一句话盘感）。"""
-        return _run("get_market_overview", token, replay_uid=replay_uid, thought=thought)
+    def get_market_overview(compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """大盘全景：AMV 体制、仓位上限、情绪温度计与恐慌广度（可传 compact=True 或 sections 省 Token；战役中自动防剧透）。"""
+        return _run("get_market_overview", token, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
     def get_sector_leaders(level: str = "L2", top_n: int = 8, sector_code: str | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """主线板块强度与核心领涨/梯队标的（战役中自动防剧透，可传 thought 附一句话盘感）。"""
+        """主线板块强度、盘中实时板块涨幅榜与核心领涨/梯队标的（含 stale 状态标记；战役中自动防剧透）。"""
         return _run("get_sector_leaders", token, level=level, top_n=top_n, sector_code=sector_code, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
-    def get_stock_brief(ts_code: str, daily_limit: int = 60, include_news: bool = True, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
-        """单只标的量价日线（全流派放开，最高支持 500 根，升序+latest）、五档盘口与逐笔、完整 F10、筹码与关联快讯（盲测支持 STK-*，可传 thought）。"""
-        return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, replay_uid=replay_uid, thought=thought)
+    def get_stock_brief(ts_code: str, daily_limit: int = 60, include_news: bool = True, compact: bool = False, sections: list[str] | None = None, replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
+        """单只标的量价日线、五档盘口、F10、筹码与快讯（支持 compact=True 或 sections=['quote','bars'] 裁剪省 Token）。"""
+        return _run("get_stock_brief", token, ts_code=ts_code, daily_limit=daily_limit, include_news=include_news, compact=compact, sections=sections, replay_uid=replay_uid, thought=thought)
 
     @mcp.tool()
     def compare_stocks(ts_codes: list[str], replay_uid: str | None = None, thought: str = "", token: str | None = None) -> dict[str, Any]:
@@ -342,6 +344,14 @@ def build_mcp_server(service: ArenaService, *, default_token: str | None = None)
             override_reason=override_reason, replay_uid=replay_uid, thought=thought,
             client_role=client_role, client_order_id=client_order_id, evidence_source=evidence_source,
         )
+
+    @mcp.tool()
+    def cancel_order(
+        session_epoch: int, order_id: str, reason: str = "", replay_uid: str | None = None,
+        thought: str = "", client_role: str = "main", token: str | None = None,
+    ) -> dict[str, Any]:
+        """撤销未成交的普通限价挂单并立即释放冻结资金/可卖股数（09:20–09:25 与 14:57–15:00 竞价锁定期禁撤）。"""
+        return _run("cancel_order", token, session_epoch=session_epoch, order_id=order_id, reason=reason, replay_uid=replay_uid, thought=thought, client_role=client_role)
 
     @mcp.tool()
     def record_pass(

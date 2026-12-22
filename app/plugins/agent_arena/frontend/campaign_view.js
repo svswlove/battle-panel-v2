@@ -410,8 +410,8 @@ export function renderCampaignLaunchModal(modal, state = null) {
           </div>
         </div>
         <label class="aa-check-row">
-          <input type="checkbox" name="blind_mode" value="1" checked>
-          <span>🕶️ 开启防背题盲测罩（仅匿名日期 Day-001.. 与股票/板块代号 STK-*，保留真实股价与 50 万初始资金）</span>
+          <input type="checkbox" name="blind_mode" value="1">
+          <span>🕶️ 开启防背题盲测罩（默认不勾选以保留真实股票与板块名称；勾选后匿名日期 Day-001.. 与代号 STK-*）</span>
         </label>
         <div class="aa-form-row" style="justify-content:flex-end;margin-top:6px">
           <button type="button" class="aa-btn" data-aa-act="close-modal">取消</button>

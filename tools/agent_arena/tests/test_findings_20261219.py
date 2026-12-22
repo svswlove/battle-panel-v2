@@ -137,15 +137,21 @@ def _build_findings_mock_panel() -> tuple[PanelClient, dict[str, Any]]:
                 "ok": True,
                 "rows": [
                     {
-                        "uid": "em:202611201900112233", "source_ts": 1795180800,
+                        "uid": "em:202611200810112233", "source_ts": 1795133400,
                         "trade_date": "20261120", "time": "08:10",
                         "title_show": "财联社11月20日早间新闻精选：中际旭创获大单",
                         "codes": ["300308.SZ"], "names": ["中际旭创"],
                     },
                     {
-                        "uid": "cls:202611230820998877", "source_ts": 1795393200,
-                        "trade_date": "20261123", "time": "08:20",
-                        "title_show": "2026年11月23日投资避雷针与11月22号晚间公告汇总",
+                        "uid": "cls:202611200820998877", "source_ts": 1795134000,
+                        "trade_date": "20261120", "time": "08:20",
+                        "title_show": "2026年11月23日股东会预告与11月22号路演汇总",
+                        "codes": [], "names": [],
+                    },
+                    {
+                        "uid": "cls:202611231900998877", "source_ts": 1795393200,
+                        "trade_date": "20261123", "time": "19:00",
+                        "title_show": "未来盘后剧透：算力订单超200亿元",
                         "codes": [], "names": [],
                     },
                 ],
@@ -283,11 +289,12 @@ def test_findings_a2_c2_b1_b2_b3_b4_b5_b6_b8_blind_and_replay_consistency(tmp_pa
     assert sec["latest"]["top_mainline"] is not None
     assert sec["latest"]["top_mainline"]["source"] == "rank_top_fallback"
 
-    # B1 & B3: 中文日期（11月20日 / 2026年11月23日 / 11月22号）、新闻 uid 与 Unix source_ts 全脱敏且保持升序
+    # B1 & B3: 中文日期（11月20日 / 2026年11月23日 / 11月22号）、新闻 uid 与 Unix source_ts 全脱敏且保持升序，同时未来日快讯被硬截断
     news_res = svc.get_news_brief(tok)
     items = news_res["news"]["items"]
+    assert len(items) == 2
     raw_dump = json.dumps(news_res, ensure_ascii=False)
-    for leaked in ("11月20日", "11月23日", "11月22号", "20261120", "20261123", "1795180800", "1795393200", "中际旭创"):
+    for leaked in ("11月20日", "11月23日", "11月22号", "20261120", "20261123", "1795133400", "1795134000", "1795393200", "未来盘后剧透", "中际旭创"):
         assert leaked not in raw_dump
     assert all(str(it["uid"]).startswith("nws_") for it in items)
     assert items[0]["source_ts"] < items[1]["source_ts"]
