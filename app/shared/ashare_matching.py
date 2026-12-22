@@ -690,6 +690,10 @@ def match_historical_bar(
     vs_fast = _bg("volume_shares")
     bar_shares, vol_explicit = (float(vs_fast), True) if ((type(vs_fast) is int or type(vs_fast) is float) and 0 < vs_fast < 1e300) else bar_volume_shares(bar, default_volume_unit=default_volume_unit)
     if vol_explicit and bar_shares <= 0:
+        _bt = str(_bg("time") or _bg("quote_time") or "").strip()
+        if _bt.startswith("09:30") or _bt.endswith("09:30") or _bt.endswith("09:30:00") or " 09:30" in _bt:
+            return _book_result("REJECTED" if otype in ("market", "auction") else "PENDING", "BAR_NOT_FORMED",
+                                "09:30 首根 1 分钟 K 线尚未成型，暂未产生成交量，市价单拒单" if otype in ("market", "auction") else "09:30 首根 1 分钟 K 线尚未成型，暂未产生成交量，限价单挂单等待", remaining_qty=req_qty)
         return _book_result("REJECTED" if otype in ("market", "auction") else "PENDING", "SUSPENDED_ZERO_VOLUME",
                             "当前 K 线成交量为 0（停牌/无成交），市价单拒单" if otype in ("market", "auction") else "当前 K 线成交量为 0（停牌/无成交），限价单挂单等待", remaining_qty=req_qty)
     meta = _code_meta(ts_code)

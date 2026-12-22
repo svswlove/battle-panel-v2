@@ -471,7 +471,8 @@ def evaluate_cond_orders(
             continue
         if (vu_raw := cond.get("valid_until")) and len(td_d8) == 8 and (vu_d8 := norm_date8(vu_raw)) and vu_d8 < td_d8:
             cond["status"] = "EXPIRED"
-            cond.setdefault("closed_at", now_str())
+            sim_exp_ts = f"{td_d8[:4]}-{td_d8[4:6]}-{td_d8[6:8]} {str(state.get('sim_time') or '15:00:00')}" if (isinstance(state, dict) and len(td_d8) == 8 and str(state.get("mode") or "live_paper") != "live_paper") else now_str()
+            cond.setdefault("closed_at", sim_exp_ts)
             continue
         code = normalize_ts_code(str(cond.get("ts_code") or ""))
         snap = market_by_code.get(code) or market_by_code.get(str(cond.get("ts_code") or ""))

@@ -134,8 +134,8 @@ def _build_universe_detail(ctx: Any, store: SimStore, md: SimMarketData, state: 
         px = float(qsum["last"]) if (qsum.get("last") is not None and float(qsum["last"]) > 0) else float(pos.get("last_price") or pos.get("avg_cost") or 0.0)
         if px > 0:
             marks[code] = px
-        avail, cost = compute_available_qty(pos, d8, code, state=state), float(pos.get("avg_cost") or 0.0)
-        positions_list.append({"ts_code": code, "name": pos.get("name") or md.get_stock_name(code) or code, "qty": qty, "available_qty": avail, "t1_locked_qty": max(0, qty - avail), "frozen_qty": int(pos.get("frozen_qty") or 0), "avg_cost": round(cost, 4), "last_price": round(px, 4), "market_value": round(qty * px, 2), "pnl": round((px - cost) * qty, 2), "pnl_pct": round((px / cost - 1.0) * 100.0, 2) if cost > 0 else 0.0, "stop_loss_1r": pos.get("stop_loss_1r")})
+        avail, frozen, cost = compute_available_qty(pos, d8, code, state=state), max(0, int(pos.get("frozen_qty") or 0)), float(pos.get("avg_cost") or 0.0)
+        positions_list.append({"ts_code": code, "name": pos.get("name") or md.get_stock_name(code) or code, "qty": qty, "available_qty": avail, "t1_locked_qty": max(0, qty - avail - frozen), "frozen_qty": frozen, "avg_cost": round(cost, 4), "last_price": round(px, 4), "market_value": round(qty * px, 2), "pnl": round((px - cost) * qty, 2), "pnl_pct": round((px / cost - 1.0) * 100.0, 2) if cost > 0 else 0.0, "stop_loss_1r": pos.get("stop_loss_1r")})
     execs, decs = store.load_executions(uid), store.load_decisions(uid)
     rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md), max_date=None if is_live else norm_date8(d8))
     state_view = copy.deepcopy(state)
@@ -328,7 +328,14 @@ def register(ctx: Any) -> APIRouter:
         with _locked_st(uid) as st:
             if (target := find_cond(st, cond_id)) is None:
                 raise HTTPException(status_code=404, detail=f"条件单不存在: {cond_id}")
-            target["status"], target["closed_at"] = "CANCELLED", now_str()
+            is_live = str(st.get("mode") or "live_paper") == "live_paper"
+            if is_live:
+                closed_ts = now_str()
+            else:
+                d8 = norm_date8(st.get("trade_date") or "") or ""
+                hms = str(st.get("sim_time") or "09:30:00")
+                closed_ts = f"{date8_to_iso(d8)} {hms}" if len(d8) == 8 else now_str()
+            target["status"], target["closed_at"] = "CANCELLED", closed_ts
             return {"ok": True, "cond_id": cond_id, "status": "CANCELLED", "universe": _save_and_sync(st, uid, mirror=False)}
 
     @router.post("/universe/{uid}/pass")

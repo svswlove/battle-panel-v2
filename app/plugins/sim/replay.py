@@ -255,7 +255,7 @@ def build_replay_session_payload(state: dict[str, Any], store: SimStore, md: Sim
     tier_label = str(rm.get("tier_label") or _TIER_LABELS.get(tier, "时光回放"))
     eff_marks = marks if marks is not None else (_mark_prices_for_state(state, md) if refresh_marks else {})
     positions_list = [
-        {"ts_code": code, "name": pos.get("name") or md.get_stock_name(code) or code, "qty": (qty := int(pos["qty"])), "available_qty": compute_available_qty(pos, d8, code), "avg_cost": round(ac := float(pos.get("avg_cost") or 0.0), 3), "last_price": round(lp := (eff_marks.get(code) or float(pos.get("last_price") or ac)), 3), "market_value": round(qty * lp, 2), "pnl": round((lp - ac) * qty, 2), "pnl_pct": calc_return_pct(lp, ac), "stop_loss_1r": pos.get("stop_loss_1r")}
+        {"ts_code": code, "name": pos.get("name") or md.get_stock_name(code) or code, "qty": (qty := int(pos["qty"])), "available_qty": (avail := compute_available_qty(pos, d8, code, state=state)), "t1_locked_qty": max(0, qty - avail - (frz := max(0, int(pos.get("frozen_qty") or 0)))), "frozen_qty": frz, "avg_cost": round(ac := float(pos.get("avg_cost") or 0.0), 3), "last_price": round(lp := (eff_marks.get(code) or float(pos.get("last_price") or ac)), 3), "market_value": round(qty * lp, 2), "pnl": round((lp - ac) * qty, 2), "pnl_pct": calc_return_pct(lp, ac), "stop_loss_1r": pos.get("stop_loss_1r")}
         for code, pos in (state.get("positions") or {}).items() if isinstance(pos, dict) and int(pos.get("qty") or 0) > 0
     ]
     eq, init_cash = compute_equity(state, eff_marks or None), float(state.get("initial_cash") or DEFAULT_INITIAL_CASH)

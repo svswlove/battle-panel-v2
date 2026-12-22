@@ -65,6 +65,7 @@ def _build_replay_fallback_mainline(ctx: Any, level: Optional[str] = None) -> Li
             score = round(max(40.0, 95.0 - min(45.0, (rk - 1) * 1.5) + (float(pct) * 2.5 if pct is not None else 0.0)), 1)
             scored.append((pct if pct is not None else -999.0, -rk, score, r, pct))
         scored.sort(key=lambda x: (-x[0], x[1]))
+        is_pre_mkt = _store._sim_now(ctx).strftime("%H:%M") < "09:30"
         for idx, (_, _, sc, r, pct) in enumerate(scored[:12]):
             tops = _store._top_of_sector(conn, ds, r["code"], 5) if lv_q == "L2" else []
             leaders = []
@@ -75,8 +76,8 @@ def _build_replay_fallback_mainline(ctx: Any, level: Optional[str] = None) -> Li
             grade = "S" if idx == 0 and (pct or 0) >= 1.5 else ("A" if idx < 3 else "B")
             rows.append({
                 "code": r["code"], "name": r["name"], "level": lv_q, "grade": grade,
-                "state": "REPLAY_LIVE" if pct is not None else "REPLAY_HIST",
-                "lifecycle_cn": "回放盘中领涨" if pct is not None else "回放历史前排",
+                "state": "REPLAY_LIVE" if pct is not None else ("PRE_MARKET" if is_pre_mkt else "REPLAY_HIST"),
+                "lifecycle_cn": "回放盘中领涨" if pct is not None else ("盘前暂无实时主线" if is_pre_mkt else "回放历史前排"),
                 "mainline_score": sc, "pct": pct, "leaders": leaders, "core_mids": [],
             })
     return rows

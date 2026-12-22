@@ -237,7 +237,8 @@ def _peer_paused_response(
     lagging_peers: list[dict[str, Any]], notice: str,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
-        "ok": True, "paused_by_peer": True, "waiting_for_peers": True, "replay_uid": uid,
+        "ok": True, "advanced": False, "retry_after_sec": 3,
+        "paused_by_peer": True, "waiting_for_peers": True, "replay_uid": uid,
         "blind_mode": bool(camp.get("blind_mode")), "lagging_peers": lagging_peers, "notice": notice,
         "session": {k: camp.get(k) for k in ("name", "trade_date", "sim_time", "day_index", "campaign_days", "phase", "phase_label", "revealed", "equity", "cash", "return_pct")},
     }
