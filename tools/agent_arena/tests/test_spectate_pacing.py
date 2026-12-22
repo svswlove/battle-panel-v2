@@ -310,13 +310,14 @@ def test_multi_pet_clock_lockstep_barrier_30m_lead_cap_cross_day_and_stale_fallb
     assert not nd_ok.get("waiting_for_peers")
     assert nd_ok["session"]["day_index"] == 2
 
-    # 快宠在第 2 日 08:30 试图偷跑第 2 日开盘，而慢宠尚未调用 replay_next_day -> 先在 08:30 等慢宠进第 2 日
-    d2_hold = svc.replay_step(tok_a, session_epoch=ep_a, target_time="09:30:00")
-    assert d2_hold["waiting_for_peers"] is True
-    svc.replay_next_day(tok_b, session_epoch=ep_b)
+    # 快宠在第 2 日 08:30：慢宠仍在第 1 日 15:00（连续交易钟上两者对齐为同一刻）→ 不再被裸时间误挡，可正常开到 09:30；
+    # 但跨日仍受 30 交易分钟领跑上限约束：欲跳到 10:05 会被限幅对齐到 10:00
     d2_go = svc.replay_step(tok_a, session_epoch=ep_a, target_time="09:30:00")
     assert not d2_go.get("waiting_for_peers")
     assert d2_go["session"]["sim_time"] == "09:30:00"
+    d2_cap = svc.replay_step(tok_a, session_epoch=ep_a, target_time="10:05:00")
+    assert d2_cap.get("pacing_clamped") is True and d2_cap["session"]["sim_time"] == "10:00:00"
+    svc.replay_next_day(tok_b, session_epoch=ep_b)
 
     # 4. 两只都在 15:00 未调 replay_reveal 直接调 replay_next_day 时通过 ready_next_day_at 握手无互锁
     svc.replay_step(tok_b, session_epoch=ep_b, target_time="09:30:00")

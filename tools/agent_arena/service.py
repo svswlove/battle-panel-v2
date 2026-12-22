@@ -405,7 +405,8 @@ class ArenaService:
         target_uid, mode, sim_session, camp = _replay_ops.resolve_replay_context(self.storage, seat, replay_uid)
         ev_td = str(camp.get("trade_date") or "") if isinstance(camp, dict) else ""
         ev_tm = str(camp.get("sim_time") or "") if isinstance(camp, dict) else ""
-        res = self.panel.get_market_overview(sim_session=sim_session, compact=bool(compact), sections=sections)
+        day_tag = f"{ev_td}#{camp.get('day_index') or ''}" if (isinstance(camp, dict) and sim_session) else ""
+        res = self.panel.get_market_overview(sim_session=sim_session, compact=bool(compact), sections=sections, **(({"sim_day": day_tag}) if day_tag else {}))
         res["mode"] = mode
         self.tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_market_overview", sections=["market"])
         self.storage.append_event(
@@ -450,6 +451,7 @@ class ArenaService:
             real_ts, daily_limit=daily_limit, include_news=include_news, style_profile=seat["style_profile"],
             sim_session=sim_session, compact=bool(compact), sections=sections,
             max_trade_date=ev_td if mode == "replay_campaign" else "", max_source_ts=cut_ts,
+            **(({"sim_date": ev_td}) if mode == "replay_campaign" and ev_td else {}),
         )
         res["mode"] = mode
         self.tracer.record(seat["agent_id"], seat["session_epoch"], tool="get_stock_brief", ts_codes=[res["ts_code"]], sections=res.get("sections_viewed") or [])
@@ -474,7 +476,7 @@ class ArenaService:
             raise ArenaValidationError(f"compare_stocks 含非法证券代码: {ts_codes!r}")
         items, all_sections = [], set()
         for code in norm_codes:
-            brief = self.panel.get_stock_brief(code, daily_limit=20, include_news=False, compact=compact, sections=sections, style_profile=seat["style_profile"], sim_session=sim_session)
+            brief = self.panel.get_stock_brief(code, daily_limit=20, include_news=False, compact=compact, sections=sections, style_profile=seat["style_profile"], sim_session=sim_session, **(({"sim_date": ev_td}) if mode == "replay_campaign" and ev_td else {}))
             all_sections.update(brief.get("sections_viewed") or [])
             items.append({
                 "ts_code": code, "latest": brief["latest"],

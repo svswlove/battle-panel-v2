@@ -169,14 +169,16 @@ def list_active_peer_campaigns(
         if last_ts > 0.0 and stale_timeout_s > 0.0 and (cur - last_ts) > stale_timeout_s:
             continue
         phm = _parse_hhmm(str(pcamp.get("sim_time") or "08:30:00")) or 830
+        pday = int(pcamp.get("day_index") or 1)
         peers.append({
             "agent_id": pid,
             "name": str(s.get("name") or pid),
             "replay_uid": puid,
-            "day_index": int(pcamp.get("day_index") or 1),
+            "day_index": pday,
             "sim_time": str(pcamp.get("sim_time") or "08:30:00")[:5],
             "hhmm": phm,
             "trading_idx": _hhmm_to_trading_idx(phm),
+            "abs_idx": (pday - 1) * 240 + _hhmm_to_trading_idx(phm),
             "revealed": bool(pcamp.get("revealed", False)),
             "ready_next_day_at": int(pcamp.get("ready_next_day_at") or 0),
         })
@@ -431,52 +433,42 @@ def gate_peer_intraday(
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """多宠同场盘中领跑限幅：防止快宠领先慢宠超过 max_lead_minutes（默认 30 交易分钟）或提前抢跑新交易日。"""
+    """多宠同场盘中领跑限幅：用连续交易钟 (day_index, sim_time) 元组比较，防止快宠领先慢宠超过 max_lead_minutes（默认 30 交易分钟）。
+
+    连续钟 abs_idx=(day_index-1)*240+trading_idx，使「前一日 15:00」与「次日 08:30 盘前」对齐为同一刻，
+    跨日后盘前不再被同伴前一日收盘裸时间误挡；超前仍受 30 交易分钟上限约束（跨日提前抢跑由 gate_peer_next_day 把关）。
+    """
     cur_day = int(camp.get("day_index") or 1)
     cur_hm = _parse_hhmm(str(camp.get("sim_time") or "08:30:00")) or 830
     self_idx = _hhmm_to_trading_idx(cur_hm)
+    day_base = (cur_day - 1) * 240
+    self_abs = day_base + self_idx
     wait_budget = DEFAULT_PEER_SYNC_WAIT_SEC if peer_wait_s is None else max(0.0, float(peer_wait_s))
     deadline = clock_fn() + wait_budget
     lead_cap = max(5, int(max_lead_minutes))
 
     eff_min, eff_step, eff_tgt, had_unparsed_jump = normalize_step_inputs(minutes, step, target_time)
+    allow = lambda: {"blocked": False, "minutes": eff_min, "step": eff_step, "target_time": eff_tgt, "clamped": False, "note": "", "force_step": False, "lagging_peers": []}
     while True:
         now_v = clock_fn()
         peers = list_active_peer_campaigns(storage, agent_id, camp, now_ts=now_v, stale_timeout_s=stale_timeout_s)
         if not peers:
-            return {"blocked": False, "minutes": eff_min, "step": eff_step, "target_time": eff_tgt, "clamped": False, "note": "", "force_step": False, "lagging_peers": []}
+            return allow()
 
-        prev_day_peers = [p for p in peers if p["day_index"] < cur_day]
-        if prev_day_peers:
-            rem = deadline - clock_fn()
-            if rem <= 0:
-                desc = "、".join(f"「{p['name']}」(第{p['day_index']}日 {p['sim_time']})" for p in prev_day_peers[:3])
-                return {
-                    "blocked": True,
-                    "lagging_peers": _public_peers(prev_day_peers),
-                    "notice": f"⏳ 同场时钟同步门控：伙伴 {desc} 尚未跨入第 {cur_day} 日，时钟暂留 {str(camp.get('sim_time') or '08:30')[:5]} 等待同日开盘；请稍候再调用 replay_step()。",
-                }
-            sleep_fn(min(0.25, rem))
-            continue
-
-        same_day_peers = [p for p in peers if p["day_index"] == cur_day]
-        if not same_day_peers:
-            return {"blocked": False, "minutes": eff_min, "step": eff_step, "target_time": eff_tgt, "clamped": False, "note": "", "force_step": False, "lagging_peers": []}
-
-        slowest = min(same_day_peers, key=lambda p: p["trading_idx"])
-        cap_idx = min(240, slowest["trading_idx"] + lead_cap)
+        slowest = min(peers, key=lambda p: int(p.get("abs_idx") or ((p["day_index"] - 1) * 240 + p["trading_idx"])))
+        cap_abs = int(slowest.get("abs_idx") or ((slowest["day_index"] - 1) * 240 + slowest["trading_idx"])) + lead_cap
+        cap_idx = cap_abs - day_base
         if cap_idx >= 240:
-            return {"blocked": False, "minutes": eff_min, "step": eff_step, "target_time": eff_tgt, "clamped": False, "note": "", "force_step": False, "lagging_peers": []}
-
-        if self_idx >= cap_idx:
+            return allow()
+        if self_abs >= cap_abs:
             rem = deadline - clock_fn()
             if rem <= 0:
-                lag = [p for p in same_day_peers if p["trading_idx"] + lead_cap <= self_idx] or [slowest]
-                desc = "、".join(f"「{p['name']}」({p['sim_time']})" for p in lag[:3])
+                lag = [p for p in peers if int(p.get("abs_idx") or 0) + lead_cap <= self_abs] or [slowest]
+                desc = "、".join(f"「{p['name']}」(第{p['day_index']}日 {p['sim_time']})" for p in lag[:3])
                 return {
                     "blocked": True,
                     "lagging_peers": _public_peers(lag),
-                    "notice": f"⏳ 同场时钟同步门控：你当前在 {str(camp.get('sim_time') or '')[:5]}，已领先伙伴 {desc} 达 {lead_cap} 分钟上限；时钟暂未推进，请稍候几秒再继续步进。",
+                    "notice": f"⏳ 同场时钟同步门控：你当前在第 {cur_day} 日 {str(camp.get('sim_time') or '')[:5]}，已领先伙伴 {desc} 达 {lead_cap} 交易分钟上限；时钟暂未推进，请稍候几秒再继续步进。",
                 }
             sleep_fn(min(0.25, rem))
             continue

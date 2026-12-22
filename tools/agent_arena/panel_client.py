@@ -109,7 +109,8 @@ def normalize_time_series(
     }
 
 
-def _infer_quote_fresh(q5: dict[str, Any]) -> tuple[bool, str]:
+def _infer_quote_fresh(q5: dict[str, Any], *, sim_date: str | None = None) -> tuple[bool, str]:
+    """盘口新鲜度判定；回放态（sim_date 非空或 source=sim:replay）与模拟日比对，不拿现实日期判旧。"""
     if not isinstance(q5, dict) or not q5.get("last"):
         return False, "quote_unavailable"
     if "fresh" in q5:
@@ -126,7 +127,15 @@ def _infer_quote_fresh(q5: dict[str, Any]) -> tuple[bool, str]:
     if pre_c and abs(float(q5["last"]) - float(pre_c)) < 1e-6 and not (vol and float(vol) > 0):
         return False, "prev_close_placeholder"
     if q5.get("quote_time") or q5.get("asks") or q5.get("bids"):
-        if q5.get("asof") and str(q5.get("asof")).replace("-", "")[:8] < datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d"):
+        asof_d8 = "".join(ch for ch in str(q5.get("asof") or "") if ch.isdigit())[:8]
+        sim_d8 = "".join(ch for ch in str(sim_date or "") if ch.isdigit())[:8]
+        if sim_d8:
+            if asof_d8 and asof_d8 < sim_d8:
+                return False, "stale_quote_date"
+            return True, "replay_quote_date"
+        if "sim:replay" in src:
+            return True, "replay_quote"
+        if asof_d8 and asof_d8 < datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d"):
             return False, "stale_quote_date"
         return True, "live_or_cached_depth"
     return False, "missing_depth_and_quote_time"
@@ -193,11 +202,13 @@ class PanelClient:
         use_cache: bool = False,
         allow_404: bool = False,
         sim_session: str | None = None,
+        cache_tag: str = "",
     ) -> Any:
         clean_params = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
         sid = str(sim_session or "").strip()
         scope = sid or "live"
-        cache_key = f"{scope}|{method}:{path}?{urlencode(sorted(clean_params.items()))}" if use_cache else ""
+        tag = str(cache_tag or "").strip()
+        cache_key = f"{scope}|{tag + '|' if tag else ''}{method}:{path}?{urlencode(sorted(clean_params.items()))}" if use_cache else ""
         if use_cache and self.cache_ttl_s > 0:
             now_m = time.monotonic()
             with self._cache_lock:
@@ -243,9 +254,10 @@ class PanelClient:
         params: dict[str, Any] | None = None,
         use_cache: bool = True,
         sim_session: str | None = None,
+        cache_tag: str = "",
     ) -> dict[str, Any]:
         try:
-            res = self.request_json("GET", path, params=params, use_cache=use_cache, sim_session=sim_session)
+            res = self.request_json("GET", path, params=params, use_cache=use_cache, sim_session=sim_session, cache_tag=cache_tag)
             return res if isinstance(res, dict) else {"data": res}
         except ArenaError as exc:
             return {"_error": str(exc), "_status": exc.status_code}
@@ -253,8 +265,10 @@ class PanelClient:
     # ------------------------------------------------------------ 只读情报端点
 
     def get_market_overview(
-        self, *, sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None,
+        self, *, sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, sim_day: str = "",
     ) -> dict[str, Any]:
+        day_tag = str(sim_day or "").strip()
+        day_kw = {"cache_tag": day_tag} if day_tag else {}
         valid_secs = {"latest", "amv", "breadth", "emotion", "panic"}
         raw_secs = [sections] if isinstance(sections, str) else (sections or [])
         want = {str(x).strip().lower() for x in raw_secs if str(x).strip()}
@@ -263,9 +277,9 @@ class PanelClient:
         need_amv = not want or bool(want & {"latest", "amv", "breadth"})
         need_emo = not want or bool(want & {"latest", "emotion"})
         need_panic = not want or bool(want & {"latest", "panic"})
-        amv = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session) if need_amv else {}
-        emo = self._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session) if need_emo else {}
-        panic = self._get_optional("/api/panic", use_cache=True, sim_session=sim_session) if need_panic else {}
+        amv = self._get_optional("/api/p/amv/summary", use_cache=True, sim_session=sim_session, **day_kw) if need_amv else {}
+        emo = self._get_optional("/api/p/emotion/meta", use_cache=True, sim_session=sim_session, **day_kw) if need_emo else {}
+        panic = self._get_optional("/api/panic", use_cache=True, sim_session=sim_session, **day_kw) if need_panic else {}
         panic_lim = 3 if compact else 15
         panic_series = normalize_time_series(panic.get("series") if isinstance(panic.get("series"), list) else [], limit=panic_lim)
         breadth = amv.get("breadth") if isinstance(amv.get("breadth"), dict) else {}
@@ -385,7 +399,7 @@ class PanelClient:
             out["sector_leaders"] = normalize_time_series(ld.get("rows") if isinstance(ld.get("rows"), list) else [])
         return out
 
-    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = True, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0) -> dict[str, Any]:
+    def get_stock_brief(self, ts_code: str, *, daily_limit: int = DEFAULT_DAILY_BARS, include_news: bool = True, style_profile: str = "balanced", sim_session: str | None = None, compact: bool = False, sections: list[str] | None = None, max_trade_date: str = "", max_source_ts: int = 0, sim_date: str = "") -> dict[str, Any]:
         ts = normalize_ts_code(ts_code)
         if not ts:
             raise ArenaValidationError(f"非法证券代码: {ts_code!r}")
@@ -419,7 +433,7 @@ class PanelClient:
             news_series = normalize_time_series(n_rows, limit=n_lim)
 
         bars_series = normalize_time_series(bars_doc.get("bars") if isinstance(bars_doc.get("bars"), list) else [], limit=lim)
-        fresh, fresh_reason = _infer_quote_fresh(q5_doc) if do_q5 else (False, "skipped")
+        fresh, fresh_reason = _infer_quote_fresh(q5_doc, sim_date=sim_date or None) if do_q5 else (False, "skipped")
         if fresh and sim_session is None and isinstance(q5_doc, dict) and "fresh" not in q5_doc:
             _n = datetime.now(timezone(timedelta(hours=8))); _hm = _n.hour * 60 + _n.minute
             if _n.weekday() >= 5 or not ((555 <= _hm <= 695) or (775 <= _hm <= 905)): fresh, fresh_reason = False, "off_hours_cached_quote"

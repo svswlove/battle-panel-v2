@@ -842,5 +842,13 @@ class SimMarketData:
         fname = f"日复盘 {iso}.md" if (iso := date8_to_iso(d8)) else ""
         if fname and (rdir := self._get_text_dir("daily_review")) is not None and (fpath := rdir / fname).is_file():
             with contextlib.suppress(OSError):
-                return {"found": True, "trade_date": d8, "filename": fname, "content": fpath.read_text(encoding="utf-8")}
-        return {"found": False, "trade_date": d8, "filename": fname, "content": ""}
+                text = fpath.read_text(encoding="utf-8")
+                # 防周末/事后补写未来消息泄露：仅匹配文首独立元信息行中的写作/生成/创建日期（避免误拦「下次更新日期」）
+                import re as _re
+                hdr = "\n".join(text.splitlines()[:25])
+                m_dt = _re.search(r"^(?:>\s*|\s*[-*]?\s*)(?:写作日期|撰写日期|生成日期|撰写时间|生成时间|写于|generated_at|created)\s*[:：]\s*(\d{4}[-/]\d{2}[-/]\d{2})", hdr, _re.I | _re.M)
+                written_iso = m_dt.group(1).replace("/", "-") if m_dt else ""
+                if written_iso and norm_date8(written_iso) > d8:
+                    return {"found": True, "trade_date": d8, "filename": fname, "content": "", "future_filtered": True, "written_date": written_iso, "notice": f"该日复盘写于 {written_iso}（晚于交易日 {iso}），已拦截以防周末/未来消息泄露。"}
+                return {"found": True, "trade_date": d8, "filename": fname, "content": text, "future_filtered": False}
+        return {"found": False, "trade_date": d8, "filename": fname, "content": "", "future_filtered": False}

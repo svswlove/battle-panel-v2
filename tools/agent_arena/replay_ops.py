@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 from tools.agent_arena import blind_mask as _bm, spectate_pacing as _pacing
@@ -269,6 +270,31 @@ def _attach_urgent_lifelines(storage: ArenaStorage, agent_id: str, uid: str, out
     out["notice"] = f"{lead} ｜ {out['notice']}" if out.get("notice") else lead
 
 
+def _fix_step_note_actual(note: str, prev_sim: str, next_sim: str) -> tuple[str, str]:
+    """按响应里的真实时钟跨度校正「+N 分钟」限幅文案（跨午休按交易分钟计算），返回 (校正后 note, 实际跨度说明)。"""
+    def _hm_min(s: Any) -> tuple[int, str] | None:
+        m = re.search(r"(\d{1,2}):(\d{2})", str(s or ""))
+        if not m:
+            return None
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return None
+        return hh * 60 + mm, f"{hh:02d}:{mm:02d}"
+    pre_t, post_t = _hm_min(prev_sim), _hm_min(next_sim)
+    if not note or pre_t is None or post_t is None or post_t[0] <= pre_t[0]:
+        return note, ""
+    pre, pre_lbl = pre_t
+    post, post_lbl = post_t
+    # 若跨过午休 11:30–13:00，扣除重叠的 90 分钟午休时间
+    lunch_overlap = max(0, min(post, 13 * 60) - max(pre, 11 * 60 + 30))
+    actual = post - pre - lunch_overlap
+    claimed = {int(x) for x in re.findall(r"\+(\d+)\s*分钟", note)}
+    if claimed and actual not in claimed:
+        add = f"（本次时钟实际推进 {pre_lbl}→{post_lbl}，共 +{actual} 分钟）"
+        return f"{note.rstrip('。；; ')}{add}。", add
+    return note, ""
+
+
 def replay_step(
     storage: ArenaStorage, auth: AuthManager, panel: PanelClient, seat: dict[str, Any], *,
     session_epoch: int, replay_uid: str = "", minutes: int | None = None, step: str | None = None,
@@ -285,6 +311,7 @@ def replay_step(
         ctrl, str(camp.get("sim_time") or "08:30:00"),
         minutes=minutes, step=step, target_time=target_time,
     )
+    prev_sim_time = str(camp.get("sim_time") or "08:30:00")
     peer_gate = _pacing.gate_peer_intraday(
         storage, seat["agent_id"], camp,
         minutes=eff_min, step=eff_step, target_time=eff_tgt,
@@ -335,7 +362,10 @@ def replay_step(
     }
     if clamp_note:
         out["pacing_clamped"] = True
+        clamp_note, actual_note = _fix_step_note_actual(clamp_note, prev_sim_time, str(camp.get("sim_time") or ""))
         out["pacing_note"] = clamp_note
+        if actual_note:
+            out["pacing_actual_note"] = actual_note
         cur_notice = str(out.get("notice") or "").strip()
         if clamp_note not in cur_notice:
             out["notice"] = f"{cur_notice}；{clamp_note}" if cur_notice else clamp_note
