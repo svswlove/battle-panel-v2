@@ -92,6 +92,18 @@ def test_zero_volume_0930_bar_not_formed_vs_real_halt() -> None:
     res_mid = match_historical_bar("BUY", 100, order_type="limit", limit_price=10.0, bar=bar_mid, ts_code="600036.SH")
     assert res_mid["code"] == "SUSPENDED_ZERO_VOLUME"
 
+    bar_halt_open = {"time": "09:30", "open": 10.0, "high": 10.0, "low": 10.0, "close": 10.0, "volume": 0, "halted": True}
+    res_halt_open = match_historical_bar("BUY", 100, order_type="limit", limit_price=10.0, bar=bar_halt_open, ts_code="600036.SH")
+    assert res_halt_open["code"] == "SUSPENDED_ZERO_VOLUME"
+
+    bar_spot_no_keys = {"time": "09:30", "open": 10.0, "high": 10.0, "low": 10.0, "close": 10.0, "volume": 0, "is_spot": True}
+    res_spot_no_keys = match_historical_bar("BUY", 100, order_type="limit", limit_price=10.0, bar=bar_spot_no_keys, ts_code="600036.SH")
+    assert res_spot_no_keys["code"] == "BAR_NOT_FORMED"
+
+    bar_spot_empty = {"time": "09:30", "open": 10.0, "high": 10.0, "low": 10.0, "close": 10.0, "volume": 0, "is_spot": True, "bids": [], "asks": []}
+    res_spot_empty = match_historical_bar("BUY", 100, order_type="limit", limit_price=10.0, bar=bar_spot_empty, ts_code="600036.SH")
+    assert res_spot_empty["code"] == "SUSPENDED_ZERO_VOLUME"
+
 
 def test_peer_paused_response_fields() -> None:
     class _FakeStorage:

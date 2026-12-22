@@ -428,7 +428,7 @@ def apply_fill_to_state(state: dict[str, Any], order: dict[str, Any], match_resu
         if rem_pos_qty <= 0:
             positions.pop(ts_code, None)
         td_d8 = norm_date8(trade_date)
-        sim_close_ts = str(order.get("ts") or "") or (f"{td_d8[:4]}-{td_d8[4:6]}-{td_d8[6:8]} {str(state.get('sim_time') or '15:00:00')}" if (len(td_d8) == 8 and str(state.get("mode") or "") != "live_paper") else now_str())
+        sim_close_ts = _resolve_sim_close_ts(state, td_d8, fallback_ts=str(order.get("ts") or "") or None)
         for co in (state.get("cond_orders") or []):
             if not isinstance(co, dict) or str(co.get("status") or "ACTIVE").upper() != "ACTIVE":
                 continue
@@ -458,6 +458,15 @@ def execute_order(state: dict[str, Any], order: dict[str, Any], **kwargs: Any) -
 
 # ------------------------------------------------------------ 条件单评估 & 纪律审计官
 
+def _resolve_sim_close_ts(state: dict[str, Any] | None, td_d8: str, *, fallback_ts: str | None = None) -> str:
+    """回放态统一返回仿真时间戳，非回放态返回当前系统时间。"""
+    if fallback_ts:
+        return fallback_ts
+    if isinstance(state, dict) and len(td_d8) == 8 and str(state.get("mode") or "live_paper") != "live_paper":
+        return f"{td_d8[:4]}-{td_d8[4:6]}-{td_d8[6:8]} {str(state.get('sim_time') or '15:00:00')}"
+    return now_str()
+
+
 def evaluate_cond_orders(
     cond_orders: list[dict[str, Any]], market_by_code: dict[str, dict[str, Any]], *,
     state: dict[str, Any] | None = None, t_plus_zero: bool | None = None,
@@ -471,8 +480,7 @@ def evaluate_cond_orders(
             continue
         if (vu_raw := cond.get("valid_until")) and len(td_d8) == 8 and (vu_d8 := norm_date8(vu_raw)) and vu_d8 < td_d8:
             cond["status"] = "EXPIRED"
-            sim_exp_ts = f"{td_d8[:4]}-{td_d8[4:6]}-{td_d8[6:8]} {str(state.get('sim_time') or '15:00:00')}" if (isinstance(state, dict) and len(td_d8) == 8 and str(state.get("mode") or "live_paper") != "live_paper") else now_str()
-            cond.setdefault("closed_at", sim_exp_ts)
+            cond.setdefault("closed_at", _resolve_sim_close_ts(state, td_d8))
             continue
         code = normalize_ts_code(str(cond.get("ts_code") or ""))
         snap = market_by_code.get(code) or market_by_code.get(str(cond.get("ts_code") or ""))

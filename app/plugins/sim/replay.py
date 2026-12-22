@@ -1014,11 +1014,40 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
                 return SimContext(mode="replay", session_id=str(st["uid"]), as_of_date=d8, as_of_time=_norm_time_hms(stime, st_hms) if stime else st_hms, reveal=truthy(srev) if srev != "" else bool(rm.get("revealed", False)), blind=truthy(sblind))
         return SimContext(mode="replay", session_id=sid or "adhoc", as_of_date=d8_only, as_of_time=_norm_time_hms(stime, "15:00:00"), reveal=truthy(srev), blind=truthy(sblind)) if (d8_only := norm_date8(sdate)) else None
 
+    _stock_aux_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    def _replay_elapsed_minutes(hms_str: str) -> int:
+        hm = parse_hhmm(hms_str)
+        if hm < 930:
+            return 0
+        hh, mm = hm // 100, hm % 100
+        m = hh * 60 + mm
+        if m <= 11 * 60 + 30:
+            return max(1, m - (9 * 60 + 30))
+        if m < 13 * 60:
+            return 120
+        return min(240, 120 + (m - 13 * 60))
+
     def sim_quotes(method: str, sim_ctx: SimContext, *args: Any, **kwargs: Any) -> Any:
         if (parts := _sim_ctx_parts(md, sim_ctx)) is None:
             return None
         d8, hms, sid, w_daily, asof_s = parts
         ts0 = _glb_to_ts(args[0]) if args else ""
+
+        def _cached_stock_aux(ts: str) -> dict[str, Any]:
+            if not ts:
+                return {"avg5": None, "circ": None, "limit_up": None, "limit_down": None}
+            ck = (sid, ts, d8, w_daily)
+            if (hit := _stock_aux_cache.get(ck)) is not None:
+                return hit
+            hist = md.get_daily_bars(ts, d8, limit=6, adjust="raw", strict_before=True, session_id=sid)
+            prev_c = float(hist[-1]["raw_close"]) if hist else None
+            lu, ld = calc_limit_prices(prev_c, ts, md.get_stock_name(ts)) if (prev_c and prev_c > 0) else (None, None)
+            val = {"avg5": round(sum(float(b.get("volume") or 0.0) / 100.0 for b in hist[-5:]) / 5.0, 2) if len(hist) >= 5 else None, "circ": _query_free_float(md, ts, w_daily), "limit_up": lu, "limit_down": ld}
+            if len(_stock_aux_cache) > 2048:
+                _stock_aux_cache.clear()
+            _stock_aux_cache[ck] = val
+            return val
 
         def _intra_with_pc(ts: str, td: str, cut: str) -> tuple[list[dict[str, Any]], float | None]:
             pack, hist = md.get_intraday_bars(ts, td, as_of_time=cut, freq="auto", session_id=sid), md.get_daily_bars(ts, td, limit=1, adjust="raw", strict_before=True, session_id=sid)
@@ -1054,12 +1083,7 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
         if method == "depth":
             return _synth_depth_record(ts0, md.get_bars_with_intraday_synthesis(ts0, d8, hms, limit=5, adjust="raw", session_id=sid)) if ts0 else None
         if method == "stock_aux":
-            if not ts0:
-                return {"avg5": None, "circ": None, "limit_up": None, "limit_down": None}
-            hist = md.get_daily_bars(ts0, d8, limit=6, adjust="raw", strict_before=True, session_id=sid)
-            prev_c = float(hist[-1]["raw_close"]) if hist else None
-            lu, ld = calc_limit_prices(prev_c, ts0, md.get_stock_name(ts0)) if (prev_c and prev_c > 0) else (None, None)
-            return {"avg5": round(sum(float(b.get("volume") or 0.0) / 100.0 for b in hist[-5:]) / 5.0, 2) if len(hist) >= 5 else None, "circ": _query_free_float(md, ts0, w_daily), "limit_up": lu, "limit_down": ld}
+            return _cached_stock_aux(ts0)
         if method == "order_metrics":
             return _compute_atr14_ma5(md.get_daily_bars(ts0, w_daily, limit=35, adjust="qfq_at_asof", session_id=sid)) if ts0 else {"atr14": None, "ma5": None}
         if method == "order_quote":
@@ -1067,7 +1091,12 @@ def register_sim_hooks(ctx: Any, store: SimStore, md: SimMarketData) -> dict[str
                 return {}
             metrics, pre, last = _compute_atr14_ma5(pack.get("bars") or []), pack.get("prev_close"), float(rec.last_price)
             ch = round(last - float(pre), 3) if pre else None
-            return {"code": ts0, "last": last, "pre_close": round(float(pre), 3) if pre else None, "change": ch, "change_pct": round(ch / float(pre) * 100.0, 3) if (ch is not None and pre and float(pre) > 0) else None, "high": rec.high_price, "low": rec.low_price, "limit_up": pack.get("limit_up"), "limit_down": pack.get("limit_down"), "quote_time": hms, "asks": [{"price": lv.price, "vol": lv.volume} for lv in rec.sell_levels], "bids": [{"price": lv.price, "vol": lv.volume} for lv in rec.buy_levels], "stats": {"total_vol": rec.total_hand, "now_vol": rec.current_hand, "outer": rec.outer_disc, "inner": rec.inside_dish, "turnover": None, "vol_ratio": None}, "ticks": [], "asof": asof_s, "source": "sim:replay", "src": "sim:replay", "fresh": True, "atr14": metrics["atr14"], "ma5": metrics["ma5"]}
+            aux = _cached_stock_aux(ts0)
+            total_h = int(rec.total_hand or 0)
+            turnover = round(total_h * 10000.0 / float(aux["circ"]), 2) if (aux.get("circ") and float(aux["circ"]) > 0 and total_h > 0) else None
+            em = _replay_elapsed_minutes(hms)
+            vol_ratio = round((total_h / float(em)) / (float(aux["avg5"]) / 240.0), 3) if (aux.get("avg5") and float(aux["avg5"]) > 0 and total_h > 0 and em > 0) else None
+            return {"code": ts0, "last": last, "pre_close": round(float(pre), 3) if pre else None, "change": ch, "change_pct": round(ch / float(pre) * 100.0, 3) if (ch is not None and pre and float(pre) > 0) else None, "high": rec.high_price, "low": rec.low_price, "limit_up": pack.get("limit_up"), "limit_down": pack.get("limit_down"), "quote_time": hms, "asks": [{"price": lv.price, "vol": lv.volume} for lv in rec.sell_levels], "bids": [{"price": lv.price, "vol": lv.volume} for lv in rec.buy_levels], "stats": {"total_vol": rec.total_hand, "now_vol": rec.current_hand, "outer": rec.outer_disc, "inner": rec.inside_dish, "turnover": turnover, "vol_ratio": vol_ratio}, "ticks": [], "asof": asof_s, "source": "sim:replay", "src": "sim:replay", "fresh": True, "atr14": metrics["atr14"], "ma5": metrics["ma5"]}
         if method == "minute_bars":
             if not ts0:
                 return []

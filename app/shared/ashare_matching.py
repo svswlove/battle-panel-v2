@@ -691,7 +691,10 @@ def match_historical_bar(
     bar_shares, vol_explicit = (float(vs_fast), True) if ((type(vs_fast) is int or type(vs_fast) is float) and 0 < vs_fast < 1e300) else bar_volume_shares(bar, default_volume_unit=default_volume_unit)
     if vol_explicit and bar_shares <= 0:
         _bt = str(_bg("time") or _bg("quote_time") or "").strip()
-        if _bt.startswith("09:30") or _bt.endswith("09:30") or _bt.endswith("09:30:00") or " 09:30" in _bt:
+        _explicit_halt = bool(_bg("halted") or _bg("suspended") or _bg("is_suspended"))
+        _has_book_keys = any(k in bar for k in ("bids", "asks", "buy_levels", "sell_levels"))
+        _spot_empty_book = is_spot and _has_book_keys and not (_bg("bids") or _bg("asks") or _bg("buy_levels") or _bg("sell_levels"))
+        if (not _explicit_halt) and (not _spot_empty_book) and (_bt.startswith("09:30") or _bt.endswith("09:30") or _bt.endswith("09:30:00") or " 09:30" in _bt):
             return _book_result("REJECTED" if otype in ("market", "auction") else "PENDING", "BAR_NOT_FORMED",
                                 "09:30 首根 1 分钟 K 线尚未成型，暂未产生成交量，市价单拒单" if otype in ("market", "auction") else "09:30 首根 1 分钟 K 线尚未成型，暂未产生成交量，限价单挂单等待", remaining_qty=req_qty)
         return _book_result("REJECTED" if otype in ("market", "auction") else "PENDING", "SUSPENDED_ZERO_VOLUME",
