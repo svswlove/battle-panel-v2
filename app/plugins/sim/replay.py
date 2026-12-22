@@ -625,6 +625,11 @@ def _process_pending_and_conds(state: dict[str, Any], store: SimStore, md: SimMa
             for trig in evaluate_cond_orders(still_active, {code: snap}, state=state):
                 cid = trig["cond_id"]
                 if trig.get("t1_blocked"):
+                    co_live = find_cond(state, cid)
+                    if co_live is not None and str(co_live.get("last_t1_blocked_date") or "") == d8:
+                        continue
+                    if co_live is not None:
+                        co_live["last_t1_blocked_date"] = d8
                     filled_events.append({"kind": "cond_t1_blocked", "ts_code": trig["ts_code"], "cond_id": cid, "detail": f"条件单 {trig['ts_code']} 触发但受 T+1 锁定：{trig['detail']}"})
                     continue
                 qty = int(trig.get("qty") or 0) or (compute_available_qty((state.get("positions") or {}).get(code), d8, code, state=state) if trig["side"] == "SELL" else 0)
@@ -730,7 +735,7 @@ def reveal_campaign(store: SimStore, md: SimMarketData, *, session_id: str | Non
     marks = _mark_prices_for_state(st, md, sync_d8=d8)
     eq, execs, decs = compute_equity(st, marks), store.load_executions(uid), store.load_decisions(uid)
     today_execs, today_decs = [e for e in execs if norm_date8(e.get("trade_date")) == d8], [d for d in decs if norm_date8(d.get("trade_date")) == d8]
-    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid))
+    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md, limit=260, session_id=uid), max_date=norm_date8(d8))
     summary = _analytics.compute_summary(st, execs, decs, rts)
     pm_note = (st.get("premarket_notes") or {}).get(d8)
     cnt = pm_note.get("content") if isinstance(pm_note, dict) else None

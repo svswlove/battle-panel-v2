@@ -424,8 +424,21 @@ def apply_fill_to_state(state: dict[str, Any], order: dict[str, Any], match_resu
         realized_pct_out = round((realized_out / cost_closed) * 100.0, 2) if cost_closed > 0 else 0.0
         state["realized_pnl"] = round(float(state.get("realized_pnl") or 0.0) + realized_out, 2)
         sync_position_fields(pos, trade_date, mark_price=px, t_plus_zero=t0, state=state)
-        if int(pos.get("qty") or 0) <= 0:
+        rem_pos_qty = int(pos.get("qty") or 0)
+        if rem_pos_qty <= 0:
             positions.pop(ts_code, None)
+        td_d8 = norm_date8(trade_date)
+        sim_close_ts = str(order.get("ts") or "") or (f"{td_d8[:4]}-{td_d8[4:6]}-{td_d8[6:8]} {str(state.get('sim_time') or '15:00:00')}" if (len(td_d8) == 8 and str(state.get("mode") or "") != "live_paper") else now_str())
+        for co in (state.get("cond_orders") or []):
+            if not isinstance(co, dict) or str(co.get("status") or "ACTIVE").upper() != "ACTIVE":
+                continue
+            if normalize_ts_code(str(co.get("ts_code") or co.get("code") or "")) != ts_code or str(co.get("side") or "SELL").upper() != "SELL":
+                continue
+            if rem_pos_qty <= 0:
+                co["status"], co["closed_at"], co["cancel_reason"] = "CANCELLED", sim_close_ts, "position_closed"
+            elif (c_qty := int(co.get("qty") or 0)) > rem_pos_qty:
+                co.setdefault("orig_qty", c_qty)
+                co["qty"], co["adjusted_at"], co["adjust_reason"] = rem_pos_qty, sim_close_ts, "position_reduced"
     return {
         "exec_id": f"ex_{uuid.uuid4().hex[:12]}", "order_id": str(order.get("order_id") or f"ord_{uuid.uuid4().hex[:10]}"),
         "ts": str(order.get("ts") or now_str()), "trade_date": trade_date, "ts_code": ts_code,

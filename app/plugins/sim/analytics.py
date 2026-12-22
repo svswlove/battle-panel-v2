@@ -46,17 +46,23 @@ def _extract_env_regime(env: Any) -> tuple[str, str]:
     stg = str(sb.get("stage") or "") if isinstance(sb, dict) else (sb if isinstance(sb, str) else "")
     return reg or "未知", stg or "未知"
 
-def _compute_excursion(ts_code: str, entry_date: str, exit_date: str, entry_price: float, exit_price: float, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None) -> tuple[float | None, float | None, float | None, int | None]:
+def _compute_excursion(ts_code: str, entry_date: str, exit_date: str, entry_price: float, exit_price: float, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None, *, max_date: str | None = None) -> tuple[float | None, float | None, float | None, int | None]:
     if not callable(price_series_fn) or entry_price <= 0 or exit_price <= 0 or not entry_date or not exit_date:
         return None, None, None, None
+    md8 = _d8(max_date) if max_date else ""
     try:
-        end_probe = (_dt.datetime.strptime(exit_date, "%Y%m%d").date() + _dt.timedelta(days=14)).strftime("%Y%m%d")
+        raw_end = (_dt.datetime.strptime(exit_date, "%Y%m%d").date() + _dt.timedelta(days=14)).strftime("%Y%m%d")
+        end_probe = min(raw_end, md8) if md8 else raw_end
+        if end_probe < entry_date:
+            return None, None, None, None
         bars = price_series_fn(ts_code, entry_date, end_probe) or []
     except Exception:  # noqa: BLE001
         return None, None, None, None
     hold_bars, post_bars = [], []
     for b in bars:
         if isinstance(b, dict) and (bd := _d8(b.get("trade_date") or b.get("date") or b.get("t"))):
+            if md8 and bd > md8:
+                continue
             if entry_date <= bd <= exit_date:
                 hold_bars.append(b)
             elif bd > exit_date:
@@ -70,7 +76,7 @@ def _compute_excursion(ts_code: str, entry_date: str, exit_date: str, entry_pric
         post_mfe = round(max(0.0, (max_after / exit_price - 1.0) * 100.0), 2)
     return mae, mfe, post_mfe, hold_tdays
 
-def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str, Any]] | None = None, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
+def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str, Any]] | None = None, price_series_fn: Callable[[str, str, str], list[dict[str, Any]]] | None = None, *, max_date: str | None = None) -> list[dict[str, Any]]:
     by_order, by_key = _index_decisions(decisions)
     ordered = sorted([e for e in (executions or []) if isinstance(e, dict)], key=lambda e: (_d8(e.get("trade_date")), str(e.get("ts") or ""), str(e.get("exec_id") or "")))
     open_lots: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
@@ -87,7 +93,7 @@ def build_round_trips(executions: list[dict[str, Any]], decisions: list[dict[str
         cost_base = cur["buy_notional"] + cur["buy_fees"]
         pnl_pct = round((pnl / cost_base) * 100.0, 2) if cost_base > 0 else 0.0
         r_mult = round(pnl / cur["risk_1r_total"], 2) if cur["risk_1r_total"] > 1e-6 else None
-        mae, mfe, post_mfe, hold_tdays = _compute_excursion(code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn)
+        mae, mfe, post_mfe, hold_tdays = _compute_excursion(code, cur["entry_date"], cur["exit_date"], entry_px, exit_px, price_series_fn, max_date=max_date)
         flags = sorted(cur["flags"])
         sl_first = cur["first_stop_loss"]
         is_plan_stop = bool(pnl < 0 and sl_first is not None and exit_px <= float(sl_first) * 1.015)

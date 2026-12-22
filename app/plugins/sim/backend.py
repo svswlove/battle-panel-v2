@@ -137,7 +137,7 @@ def _build_universe_detail(ctx: Any, store: SimStore, md: SimMarketData, state: 
         avail, cost = compute_available_qty(pos, d8, code, state=state), float(pos.get("avg_cost") or 0.0)
         positions_list.append({"ts_code": code, "name": pos.get("name") or md.get_stock_name(code) or code, "qty": qty, "available_qty": avail, "t1_locked_qty": max(0, qty - avail), "frozen_qty": int(pos.get("frozen_qty") or 0), "avg_cost": round(cost, 4), "last_price": round(px, 4), "market_value": round(qty * px, 2), "pnl": round((px - cost) * qty, 2), "pnl_pct": round((px / cost - 1.0) * 100.0, 2) if cost > 0 else 0.0, "stop_loss_1r": pos.get("stop_loss_1r")})
     execs, decs = store.load_executions(uid), store.load_decisions(uid)
-    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md))
+    rts = _analytics.build_round_trips(execs, decs, price_series_fn=make_price_series_fn(md), max_date=None if is_live else norm_date8(d8))
     state_view = copy.deepcopy(state)
     for code, px in marks.items():
         if code in (state_view.get("positions") or {}):
@@ -287,12 +287,35 @@ def register(ctx: Any) -> APIRouter:
             ts, cid, is_live = _require_ts(body.ts_code, body.code), f"cond_{uuid.uuid4().hex[:10]}", st["mode"] == "live_paper"
             d8, hms = (today8() if is_live else str(st.get("trade_date") or today8())), (now_str()[11:19] if is_live else str(st.get("sim_time") or "09:30:00"))
             eff_side, req_qty = str(body.side or ("BUY" if body.type == "breakout_buy" else "SELL")).upper(), int(body.qty or 0)
+            active_all = [c for c in (st.get("cond_orders") or []) if isinstance(c, dict) and str(c.get("status") or "ACTIVE").upper() == "ACTIVE"]
+            def _same_opt_num(a: Any, b: Any) -> bool:
+                if a is None and b is None:
+                    return True
+                if a is None or b is None:
+                    return False
+                try:
+                    return abs(float(a) - float(b)) <= 1e-6
+                except (TypeError, ValueError):
+                    return str(a) == str(b)
+            for ex_c in active_all:
+                if normalize_ts_code(str(ex_c.get("ts_code") or ex_c.get("code") or "")) == ts and str(ex_c.get("type") or "").lower() == str(body.type or "").lower() and str(ex_c.get("side") or "SELL").upper() == eff_side:
+                    ex_trig, req_trig = ex_c.get("trigger_price"), body.trigger_price
+                    req_trail = body.trail_pct if body.trail_pct is not None else body.pct
+                    if _same_opt_num(ex_trig, req_trig) and (str(body.type or "").lower() != "trailing_sell" or _same_opt_num(ex_c.get("trail_pct"), req_trail)):
+                        raise HTTPException(status_code=400, detail={"error_code": "duplicate_cond_order", "message": f"已存在相同的活跃条件单（{ts} {body.type} {eff_side} 触发价 {req_trig}）。", "ts_code": ts, "existing_cond_id": ex_c.get("cond_id") or ex_c.get("id")})
             if eff_side == "SELL":
                 avail = compute_available_qty((st.get("positions") or {}).get(ts), d8, ts, state=st)
                 if avail <= 0:
-                    raise HTTPException(status_code=400, detail={"error_code": "no_sellable_position", "message": f"当前 {ts} 无可卖持仓（available_qty=0），无法挂出卖出条件单。", "ts_code": ts, "available_qty": avail})
+                    raise HTTPException(status_code=400, detail={"error_code": "no_sellable_position", "message": f"当前 {ts} 无可卖持仓（available_qty=0，T+1 锁定当日不可卖），无法挂出卖出条件单。", "ts_code": ts, "available_qty": avail})
                 if req_qty > 0 and req_qty > avail:
                     raise HTTPException(status_code=400, detail={"error_code": "insufficient_sellable_qty", "message": f"条件单卖出股数 {req_qty} 大于当前可卖持仓 {avail}。", "ts_code": ts, "requested_qty": req_qty, "available_qty": avail})
+                same_sell_active = [c for c in active_all if normalize_ts_code(str(c.get("ts_code") or c.get("code") or "")) == ts and str(c.get("side") or "SELL").upper() == "SELL"]
+                existing_sum = sum(int(c.get("qty") or 0) for c in same_sell_active)
+                rem_quota = max(0, avail - existing_sum)
+                if any(int(c.get("qty") or 0) == 0 for c in same_sell_active):
+                    raise HTTPException(status_code=400, detail={"error_code": "cond_qty_exceeds_available", "message": f"已有覆盖全部剩余可卖持仓（qty=0）的活跃卖出条件单，剩余可挂额度为 0。", "ts_code": ts, "available_qty": avail, "existing_cond_qty": existing_sum, "remaining_quota": 0, "fix_hint": "请先撤销原 qty=0 条件单后再新增，或改用明确股数拆分挂单。"})
+                if (req_qty > 0 and existing_sum + req_qty > avail) or (req_qty == 0 and rem_quota <= 0):
+                    raise HTTPException(status_code=400, detail={"error_code": "cond_qty_exceeds_available", "message": f"活跃卖出条件单累计股数超过可卖持仓 {avail}（已挂 {existing_sum}，剩余额度 {rem_quota}）。", "ts_code": ts, "available_qty": avail, "existing_cond_qty": existing_sum, "remaining_quota": rem_quota, "fix_hint": f"请将本次股数调低至 <= {rem_quota}，或先撤销旧卖出条件单。"})
             rec = {"cond_id": cid, "id": cid, "ts_code": ts, "code": ts, "name": body.name or md.get_stock_name(ts) or ts, "type": body.type, "side": eff_side, "qty": req_qty, "trigger_price": body.trigger_price, "trail_pct": body.trail_pct if body.trail_pct is not None else body.pct, "order_type": str(body.order_type or "market"), "limit_price": float(body.limit_price) if body.limit_price is not None else None, "valid_until": norm_date8(body.valid_until) if body.valid_until else None, "status": "ACTIVE", "created_at": f"{date8_to_iso(d8)} {hms}", "note": body.note}
             st.setdefault("cond_orders", []).append(rec)
             st = _save_and_sync(st, uid, mirror=False)
